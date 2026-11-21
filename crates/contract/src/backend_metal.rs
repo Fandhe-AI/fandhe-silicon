@@ -10995,6 +10995,129 @@ mod imp {
         }
     }
 
+    /// 模擬の OOM の後の継続の device の要る試験（TASK-315 の 2/3）。故障の差し込みのデコレータを具体型の device に
+    /// かぶせて 3 回目の `allocate` を失敗させ、失敗の前後の遅延解放の件数・再利用の件数・確保 API の呼び出しの回数と、
+    /// その後の `allocate`・`submit` を照らす。`wait_blocking` は 5 秒の上限つきで呼ぶ。
+    #[cfg(all(test, feature = "native-blocking-wait", feature = "fault-injection"))]
+    mod oom_device_tests {
+        use super::*;
+        use fandhe_silicon_core::fault::decorator::{FaultInjecting, FaultScript};
+        use std::time::Duration;
+
+        const LEN: u64 = 16;
+        const WAIT_LIMIT: Duration = Duration::from_secs(5);
+
+        fn new_device() -> MetalDevice {
+            let device = MTLCreateSystemDefaultDevice().expect("default device");
+            let queue = device.newCommandQueue().expect("queue");
+            MetalDevice::new(
+                __backend_next_device_id().expect("id"),
+                take_next(&NEXT_GENERATION).expect("generation"),
+                String::new(),
+                LimitsTable {
+                    max_buffer_bytes: 1 << 20,
+                    max_dispatch_dims: [u32::MAX; 3],
+                    max_texture_size: MAX_TEXTURE_SIZE,
+                },
+                device,
+                queue,
+            )
+        }
+
+        fn rw() -> BufferUsage {
+            BufferUsage::STORAGE | BufferUsage::UPLOAD | BufferUsage::DOWNLOAD
+        }
+
+        fn ramp() -> Vec<u8> {
+            (0..LEN as u8).collect()
+        }
+
+        /// デコレータ越しに `LEN` バイトを確保する。
+        fn allocate_through(
+            decorator: &FaultInjecting<&MetalDevice>,
+        ) -> Result<BufferHandle, ContractError> {
+            decorator.allocate_with(LEN, |device, byte_len| device.allocate(byte_len, rw()))
+        }
+
+        /// デコレータ越しに、`record` で記録を積んだ記録先 1 つの投入を流す。
+        fn submit_through(
+            decorator: &FaultInjecting<&MetalDevice>,
+            record: impl FnOnce(&MetalDevice, &mut CommandEncoder) -> Result<(), ContractError>,
+        ) -> SubmitToken {
+            decorator
+                .submit_with(|device| {
+                    let mut enc = device.create_encoder();
+                    record(device, &mut enc)?;
+                    device.submit(enc, &[])
+                })
+                .expect("submit")
+        }
+
+        /// (遅延解放の件数, 再利用の一覧から取り出した回数, 再利用の一覧の件数, 確保 API の呼び出しの回数)。
+        fn counts(device: &MetalDevice) -> (usize, u64, usize, u64) {
+            (
+                device.test_pending_release_count(),
+                device.test_pool_reuse_count(),
+                device.test_pool_len(),
+                device.test_native_allocation_calls(),
+            )
+        }
+
+        /// 3 回目の `allocate` を差し込みで失敗させると `AllocationFailed { requested_bytes: 16 }` で、前後で
+        /// 遅延解放の件数・再利用の件数・確保 API の回数は変わらない。その後の `allocate`・`submit` は通り、
+        /// 写した先が元の並びと一致する。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn the_third_allocation_fails_and_the_device_keeps_working() {
+            let device = new_device();
+            let pass = FaultInjecting::new(&device, FaultScript::PassThrough);
+            let oom = FaultInjecting::new(&device, FaultScript::AllocationFails);
+            let first = allocate_through(&pass).expect("first allocate");
+            device.free(first);
+            assert_eq!(counts(&device), (0, 0, 1, 1));
+            let second = allocate_through(&pass).expect("second allocate");
+            assert_eq!(counts(&device), (0, 1, 0, 1));
+            device.hold_commits();
+            let held = submit_through(&pass, |device, enc| {
+                device.clear_buffer(enc, &second, 0, LEN)
+            });
+            assert_eq!(device.poll(held), CompletionState::Pending);
+            device.free(second);
+            let before = counts(&device);
+            assert_eq!(before, (1, 1, 0, 1));
+            assert_eq!(
+                allocate_through(&oom).err(),
+                Some(ContractError::AllocationFailed {
+                    requested_bytes: LEN
+                })
+            );
+            assert_eq!(counts(&device), before);
+            let src = allocate_through(&pass).expect("allocate after the failure");
+            assert_eq!(src.size(), LEN);
+            assert_eq!(counts(&device), (1, 1, 0, 2));
+            device.release_held_commits();
+            assert_eq!(device.wait_blocking(held, Some(WAIT_LIMIT)), Ok(()));
+            assert_eq!(device.poll(held), CompletionState::Complete);
+            assert_eq!(counts(&device), (0, 1, 1, 2));
+            device.upload(&src, 0, &ramp()).expect("upload");
+            let dst = allocate_through(&pass).expect("allocate from the pool");
+            assert_eq!(counts(&device), (0, 2, 0, 2));
+            let token = submit_through(&pass, |device, enc| {
+                device.copy_buffer_to_buffer(enc, &src, 0, &dst, 0, LEN)
+            });
+            assert_eq!(device.wait_blocking(token, Some(WAIT_LIMIT)), Ok(()));
+            assert_eq!(device.poll(token), CompletionState::Complete);
+            assert_eq!(
+                device.download_blocking(&dst, 0, LEN).expect("download"),
+                ramp()
+            );
+            assert_eq!(pass.submit_call_count(), 2);
+            assert_eq!(oom.submit_call_count(), 0);
+            device.free(src);
+            device.free(dst);
+        }
+    }
+
     /// ロストの後の操作の拒否と、作り直した device の動きの device の要る試験（TASK-186 の 2/3）。
     /// ロストの通知・世代の進み方・13 の操作の拒否・自動で作り直さないこと・新しい `request` の device での
     /// 確保から読み戻しまでを、具体型の device と公開の `request` の戻りで照らす。
