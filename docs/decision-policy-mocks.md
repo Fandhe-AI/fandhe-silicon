@@ -52,8 +52,45 @@ cargo test -p fandhe-silicon-contract --test policy_mocks_decision
 
 5 件が流れる。背後実装の feature は要らない。
 
+## Metal の request の失敗と能力の問合せの結果を利用コードの模擬へ流す試験（2/3）
+
+| 項目 | 値 |
+| ---- | -- |
+| ファイル | `crates/contract/tests/backend_metal_decision_policies.rs`（`mod policy_mocks;` で上の模擬を取り込む） |
+| `required-features` | `backend-metal`・`fault-injection`（`crates/contract/Cargo.toml` の `[[test]]`） |
+| cfg | `target_os = "macos"`（macOS 以外では 0 件） |
+| `#[ignore]` | 1 本。`touches the Metal device; run only in a dedicated device session` |
+
+| 試験 | 呼ぶ口 | 照らす値 |
+| ---- | ------ | -------- |
+| `fail_fast_returns_the_injected_request_failure_as_is` | `MetalDefaultDeviceNoneProvider::request` と `request_or_fail::<MetalDefaultDeviceNoneProvider>`（`Metal`・`ComputeOnly`・`ProductIndependent`）。device に触らない | 直接の `request` は `DeviceUnavailable("MTLCreateSystemDefaultDevice returned None (injected)")`。模擬の戻りは `Err(FailFastError::Request(<同じ値>))` |
+| `the_metal_source_names_no_product` | `crates/contract/src/backend_metal.rs` のソース | 1/3 の `the_decision_source_names_no_product` と同じ 8 語を含まない（大小文字を区別しない） |
+| `metal_query_results_flow_into_both_policies`（`#[ignore]`） | `request_or_fail::<MetalDeviceProvider>` で作った device の、下の 11 の機能の `query_ex` | 機能ごとに `decision_for(<段階>)` を 2 つの模擬に渡し、`Route(候補)` は `Ok(候補)` と `PrimarySlot::Route(候補)`、それ以外は `Err(NoRoute(<その値>))` と `Unavailable`。イベントは候補なしの機能ごとに 1 つで、問い合わせの順。`query_ex` の値、`backend()`（`Metal`）、`diagnostics()` は流す前後で同じ。`backend_name` は `metal`、`adapter_name` は空でない |
+
+11 の機能: `feature:EXPERIMENTAL_COOPERATIVE_MATRIX`・`feature:SHADER_F16`・`feature:SUBGROUP`・`feature:SUBGROUP_BARRIER`・`feature:SHADER_FLOAT32_ATOMIC`・`feature:TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES`・`feature:MAPPABLE_PRIMARY_BUFFERS`・`feature:VULKAN_EXTERNAL_MEMORY_FD`・`feature:MULTI_DRAW_INDIRECT_COUNT`・`feature:TEXTURE_COMPRESSION_ASTC_HDR`・`feature:EXPERIMENTAL_MESH_SHADER`（問い合わせの順）。
+
+`metal_query_results_flow_into_both_policies` が標準出力に出す行。
+
+| 行 | 数 |
+| -- | -- |
+| `diagnostics: adapter=<adapter_name> backend=<backend_name>` | 1 |
+| `decision: <機能> level=<段階> output=<output> reason=<reason> fail_fast=<route_or_fail の戻り> slot=<slot の戻り>` | 11（問い合わせの順） |
+
+確かめ方（macOS）:
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-metal,fault-injection --test backend_metal_decision_policies
+```
+
+2 件が流れ、1 件が `ignored` と数えられる。Linux での型検査:
+
+```bash
+cargo clippy -p fandhe-silicon-contract --target aarch64-apple-darwin --all-targets --features backend-metal,fault-injection -- -D warnings
+```
+
 ## 段
 
 | 段 | 内容 | Issue |
 | -- | ---- | ----- |
 | 1/3 | 決定表の出力を受ける 2 つの利用コードの模擬と試験を足す | #3896 |
+| 2/3 | request の失敗の試験と、能力の問合せの結果を利用コードの模擬へ流す device の要る試験を ignore 付きで足す | #3897 |
