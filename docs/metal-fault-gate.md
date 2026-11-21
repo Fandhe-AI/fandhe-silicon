@@ -102,3 +102,128 @@ cargo test -p fandhe-silicon-contract --features backend-metal,native-blocking-w
 ```
 
 実行の結果の `ignored` の件数を見る（macOS 以外では 0 件）。
+
+## 完了の条件の確かめ（4/4）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-319。ポインタのみ）。
+
+時点のコミット: `ff4aff4c`。`docs/spec` の gitlink は `ac56f928301ffca0c15d857b56302916a3cce0fb`。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| (1) | 試験の宣言 | `ff4aff4c` の `crates/contract/src/backend_metal.rs` の 3 つの module の所在と、行頭の `#[ignore` の数 | 出力 (1) |
+| (2) | 受け手の試験の名前 | `git grep -n` で 8 つの関数名を 1 つずつ引く | 出力 (2) |
+| (3) | 門の所在 | `git grep -n -F` で 4 つの字句を引く | 出力 (3) |
+| (4) | device に触らない試験 | `cargo test -p fandhe-silicon-contract` の 2 つの実行 | 出力 (4) |
+| (5) | 依存と crates の差 | `3e316ff2^` からの差 | 出力 (5) |
+| (6) | CI | 3/4 のマージの後の main の push の run | 出力 (6) |
+
+`3e316ff2` は 1/4 の squash のコミットで、`3e316ff2^` はその親。(4) の `cargo test` は作業木で流した。
+
+出力 (1):
+
+```text
+$ git grep -n -F 'mod gate_tests {' ff4aff4c -- crates/contract/src/backend_metal.rs
+ff4aff4c:crates/contract/src/backend_metal.rs:14493:mod gate_tests {
+$ git grep -n -F 'mod gate_device_tests {' ff4aff4c -- crates/contract/src/backend_metal.rs
+ff4aff4c:crates/contract/src/backend_metal.rs:10567:    mod gate_device_tests {
+$ git grep -n -F 'mod pending_release_device_tests {' ff4aff4c -- crates/contract/src/backend_metal.rs
+ff4aff4c:crates/contract/src/backend_metal.rs:10737:    mod pending_release_device_tests {
+$ git show ff4aff4c:crates/contract/src/backend_metal.rs | grep -c '^[[:space:]]*#\[ignore'
+119
+```
+
+出力 (2):
+
+```text
+$ git grep -n "fn a_gated_submission_stays_pending_until_the_gate_opens(" ff4aff4c -- crates/contract/src/backend_metal.rs
+ff4aff4c:crates/contract/src/backend_metal.rs:10631:        fn a_gated_submission_stays_pending_until_the_gate_opens() {
+$ git grep -n "fn a_closed_gate_opens_after_the_expiry(" ff4aff4c -- crates/contract/src/backend_metal.rs
+ff4aff4c:crates/contract/src/backend_metal.rs:10658:        fn a_closed_gate_opens_after_the_expiry() {
+$ git grep -n "fn opening_before_the_submit_leaves_it_ungated(" ff4aff4c -- crates/contract/src/backend_metal.rs
+ff4aff4c:crates/contract/src/backend_metal.rs:10672:        fn opening_before_the_submit_leaves_it_ungated() {
+$ git grep -n "fn a_rejected_submit_keeps_the_arming(" ff4aff4c -- crates/contract/src/backend_metal.rs
+ff4aff4c:crates/contract/src/backend_metal.rs:10685:        fn a_rejected_submit_keeps_the_arming() {
+$ git grep -n "fn dropping_the_device_opens_the_gate_first(" ff4aff4c -- crates/contract/src/backend_metal.rs
+ff4aff4c:crates/contract/src/backend_metal.rs:10710:        fn dropping_the_device_opens_the_gate_first() {
+$ git grep -n "fn destroying_the_device_opens_the_gate_first(" ff4aff4c -- crates/contract/src/backend_metal.rs
+ff4aff4c:crates/contract/src/backend_metal.rs:10723:        fn destroying_the_device_opens_the_gate_first() {
+$ git grep -n "fn freeing_a_buffer_of_a_gated_copy_defers_its_release_until_reclaim(" ff4aff4c -- crates/contract/src/backend_metal.rs
+ff4aff4c:crates/contract/src/backend_metal.rs:10796:        fn freeing_a_buffer_of_a_gated_copy_defers_its_release_until_reclaim() {
+$ git grep -n "fn the_pending_list_decides_when_a_freed_buffer_returns_to_the_pool(" ff4aff4c -- crates/contract/src/backend_metal.rs
+ff4aff4c:crates/contract/src/backend_metal.rs:10833:        fn the_pending_list_decides_when_a_freed_buffer_returns_to_the_pool() {
+```
+
+出力 (3):
+
+```text
+$ git grep -n -F 'fn arm_gate(&self) -> Result<(), ContractError> {' ff4aff4c -- crates/contract/src/backend_metal.rs
+ff4aff4c:crates/contract/src/backend_metal.rs:4541:        fn arm_gate(&self) -> Result<(), ContractError> {
+$ git grep -n -F 'fn open_gate(&self) -> Result<(), ContractError> {' ff4aff4c -- crates/contract/src/backend_metal.rs
+ff4aff4c:crates/contract/src/backend_metal.rs:4559:        fn open_gate(&self) -> Result<(), ContractError> {
+$ git grep -n -F 'buffer.encodeWaitForEvent_value(event, value);' ff4aff4c -- crates/contract/src/backend_metal.rs
+ff4aff4c:crates/contract/src/backend_metal.rs:3575:        buffer.encodeWaitForEvent_value(event, value);
+$ git grep -n -F 'const GATE_EXPIRY: std::time::Duration = std::time::Duration::from_millis(500);' ff4aff4c -- crates/contract/src/backend_metal.rs
+ff4aff4c:crates/contract/src/backend_metal.rs:1132:const GATE_EXPIRY: std::time::Duration = std::time::Duration::from_millis(500);
+```
+
+出力 (4):
+
+```text
+$ cargo test -p fandhe-silicon-contract --features backend-metal,fault-injection --lib backend_metal::gate_tests 2>&1 | grep -E '^(running|test result:)'
+running 8 tests
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 211 filtered out; finished in 0.00s
+$ cargo test -p fandhe-silicon-contract --test backend_metal_unsafe_count --test backend_metal_no_recording 2>&1 | grep -E '^(running|test result:)'
+running 9 tests
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+running 1 test
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+```
+
+出力 (5):
+
+```text
+$ git diff --stat 3e316ff2^ ff4aff4c -- Cargo.lock deps-approved.toml Cargo.toml crates/contract/tests/backend_metal_unsafe_count.rs
+$ git diff -U0 3e316ff2^ 3e316ff2 -- crates/contract/Cargo.toml | grep '^[-+]' | grep -v -e '^+++ ' -e '^--- '
+-# fault-injection は core の同名 feature（故障の差し込み口）へ転送する（説明は docs/contract-fault-injection.md）。
+-fault-injection = ["fandhe-silicon-core/fault-injection"]
++# fault-injection は core の同名 feature（故障の差し込み口）へ転送し、Metal の背後実装の試験用の門のために objc2-metal の 1 つの header の feature を有効にする（説明は docs/contract-fault-injection.md・docs/metal-fault-gate.md）。
++fault-injection = ["fandhe-silicon-core/fault-injection", "objc2-metal?/MTLEvent"]
+```
+
+出力 (6):
+
+```text
+$ gh run list --branch main --event push --commit ff4aff4c357f5a52adae450ed4f6c98ac160d42a --workflow ci.yml --json databaseId --jq '.[].databaseId'
+44941538060
+$ gh run view 44941538060 --json conclusion,headSha,jobs --jq '.conclusion, .headSha, (.jobs[]|select(.name|test("^make (verify|deny)"))|"\(.name): \(.conclusion)")'
+success
+ff4aff4c357f5a52adae450ed4f6c98ac160d42a
+make verify (fmt + clippy + test): success
+make verify + build-profiles (macos-latest): success
+make deny (cargo-deny): success
+$ gh run view 44941538060 --json jobs --jq '.jobs[]|select(.name|test("macos"))|"\(.databaseId) \(.name)"'
+136959600020 hook script tests (macos-latest)
+136959600054 wasm32 build + size + node (macos-latest)
+136959600114 make verify + build-profiles (macos-latest)
+$ gh run view 44941538060 --job 136959600114 --log | grep -oE '(gate_device_tests|pending_release_device_tests)::[a-z_]+ \.\.\. (ok|ignored, touches the Metal device; run only in a dedicated device session)' | sort | uniq -c
+      2 gate_device_tests::a_closed_gate_opens_after_the_expiry ... ignored, touches the Metal device; run only in a dedicated device session
+      2 gate_device_tests::a_gated_submission_stays_pending_until_the_gate_opens ... ignored, touches the Metal device; run only in a dedicated device session
+      2 gate_device_tests::a_rejected_submit_keeps_the_arming ... ignored, touches the Metal device; run only in a dedicated device session
+      2 gate_device_tests::destroying_the_device_opens_the_gate_first ... ignored, touches the Metal device; run only in a dedicated device session
+      2 gate_device_tests::dropping_the_device_opens_the_gate_first ... ignored, touches the Metal device; run only in a dedicated device session
+      2 gate_device_tests::opening_before_the_submit_leaves_it_ungated ... ignored, touches the Metal device; run only in a dedicated device session
+      2 pending_release_device_tests::freeing_a_buffer_of_a_gated_copy_defers_its_release_until_reclaim ... ignored, touches the Metal device; run only in a dedicated device session
+      2 pending_release_device_tests::the_pending_list_decides_when_a_freed_buffer_returns_to_the_pool ... ignored, touches the Metal device; run only in a dedicated device session
+$ gh run view 44941538060 --json jobs --jq '.jobs[]|select(.name=="make verify (fmt + clippy + test)")|"\(.databaseId) \(.name)"'
+136959599916 make verify (fmt + clippy + test)
+$ gh run view 44941538060 --job 136959599916 --log | grep -oE 'backend_metal::gate_tests::[a-z_0-9]+ \.\.\. ok' | sort | uniq -c
+      3 backend_metal::gate_tests::an_exhausted_value_is_an_error_and_keeps_the_state ... ok
+      3 backend_metal::gate_tests::arming_gives_the_next_wait_value ... ok
+      3 backend_metal::gate_tests::expiry_opens_up_to_its_value_and_never_lowers ... ok
+      3 backend_metal::gate_tests::issuing_consumes_the_arming ... ok
+      3 backend_metal::gate_tests::opening_all_raises_to_the_highest_issued_value_once ... ok
+      3 backend_metal::gate_tests::opening_without_an_issued_gate_only_disarms ... ok
+      3 backend_metal::gate_tests::reading_the_wait_value_keeps_the_arming ... ok
+      3 backend_metal::gate_tests::the_gate_expiry_is_500_ms ... ok
+```
