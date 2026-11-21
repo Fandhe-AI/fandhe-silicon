@@ -18,7 +18,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 ## ハンドルの照らしと試験（1/2）
 
-`import_semaphore_timeline(external, wait_value)` は、ハンドルの種類、fd の有無の順に照らし、最初に当たったものを返す。
+`import_semaphore_timeline(external, wait_value)` は、ハンドルを照らす前に device がロストしていないかを照らす。ロストしていない device では、ハンドルの種類、fd の有無の順に照らし、最初に当たったものを返す。下の表はロストしていない device での値。
 
 | 入力 | 返す値 |
 | ---- | ------ |
