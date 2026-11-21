@@ -13,6 +13,10 @@ publish.workspace = true
 name = "accept-kernel"
 path = "src/bin/accept-kernel.rs"
 
+[[bin]]
+name = "accept-kernel-with-options"
+path = "src/bin/accept-kernel-with-options.rs"
+
 [dependencies]
 fandhe-silicon-core = { path = "../../../crates/core", features = ["test-support"] }
 measure-metal-gemm-arm = { path = "../metal-gemm-arm" }
