@@ -10561,6 +10561,176 @@ mod imp {
         }
     }
 
+    /// 試験用の門の device の要る試験（TASK-319 の 2/4）。具体型の device の `fault_hooks` の口から門を仕込み、
+    /// 門で止めた投入の状態・門の開け・上限・device の破棄での開けを照らす。待ちはどれも上限を持つ。
+    #[cfg(all(test, feature = "native-blocking-wait", feature = "fault-injection"))]
+    mod gate_device_tests {
+        use super::super::GATE_EXPIRY;
+        use super::*;
+        use fandhe_silicon_core::fault::{HookFault, inject};
+        use std::time::{Duration, Instant};
+
+        const LEN: u64 = 64;
+        const WAIT_LIMIT: Duration = Duration::from_secs(5);
+
+        fn new_device() -> MetalDevice {
+            let device = MTLCreateSystemDefaultDevice().expect("default device");
+            let queue = device.newCommandQueue().expect("queue");
+            MetalDevice::new(
+                __backend_next_device_id().expect("id"),
+                take_next(&NEXT_GENERATION).expect("generation"),
+                String::new(),
+                LimitsTable {
+                    max_buffer_bytes: 1 << 20,
+                    max_dispatch_dims: [u32::MAX; 3],
+                    max_texture_size: MAX_TEXTURE_SIZE,
+                },
+                device,
+                queue,
+            )
+        }
+
+        fn rw() -> BufferUsage {
+            BufferUsage::STORAGE | BufferUsage::UPLOAD | BufferUsage::DOWNLOAD
+        }
+
+        fn buffer_with(device: &MetalDevice, bytes: &[u8]) -> BufferHandle {
+            let handle = device.allocate(bytes.len() as u64, rw()).expect("allocate");
+            device.upload(&handle, 0, bytes).expect("upload");
+            handle
+        }
+
+        fn ramp() -> Vec<u8> {
+            (0..LEN as u8).collect()
+        }
+
+        /// `src` の全体を `dst` へ写す記録を 1 つ持つ投入を流す。
+        fn submit_copy(
+            device: &MetalDevice,
+            src: &BufferHandle,
+            dst: &BufferHandle,
+        ) -> SubmitToken {
+            let mut enc = device.create_encoder();
+            device
+                .copy_buffer_to_buffer(&mut enc, src, 0, dst, 0, LEN)
+                .expect("copy");
+            device.submit(enc, &[]).expect("submit")
+        }
+
+        fn arm(device: &MetalDevice) {
+            assert_eq!(inject(device.fault_hooks(), HookFault::ArmGate), Ok(()));
+        }
+
+        fn open(device: &MetalDevice) {
+            assert_eq!(inject(device.fault_hooks(), HookFault::OpenGate), Ok(()));
+        }
+
+        /// 門で止めた投入は開けるまで `Pending` で、書き先は使用中として読めない。開けると完了し、書き先が元と一致する。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn a_gated_submission_stays_pending_until_the_gate_opens() {
+            let device = new_device();
+            let src = buffer_with(&device, &ramp());
+            let dst = buffer_with(&device, &[0xEE; LEN as usize]);
+            arm(&device);
+            let started = Instant::now();
+            let token = submit_copy(&device, &src, &dst);
+            std::thread::sleep(Duration::from_millis(50));
+            assert_eq!(device.poll(token), CompletionState::Pending);
+            assert!(matches!(
+                device.download_blocking(&dst, 0, LEN),
+                Err(ContractError::InvalidArgument(_))
+            ));
+            assert!(started.elapsed() < GATE_EXPIRY / 2);
+            open(&device);
+            open(&device);
+            assert_eq!(device.wait_blocking(token, Some(WAIT_LIMIT)), Ok(()));
+            assert_eq!(device.poll(token), CompletionState::Complete);
+            assert_eq!(
+                device.download_blocking(&dst, 0, LEN).expect("download"),
+                ramp()
+            );
+        }
+
+        /// 開けない門は、積んでから上限が過ぎると開き、投入が完了する。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn a_closed_gate_opens_after_the_expiry() {
+            let device = new_device();
+            arm(&device);
+            let started = Instant::now();
+            let token = device.submit(device.create_encoder(), &[]).expect("submit");
+            assert_eq!(device.wait_blocking(token, Some(WAIT_LIMIT)), Ok(()));
+            let elapsed = started.elapsed();
+            assert!(elapsed >= GATE_EXPIRY, "{elapsed:?}");
+            assert!(elapsed < WAIT_LIMIT, "{elapsed:?}");
+        }
+
+        /// 投入の前に開けた仕込みは外れ、次の投入は止まらない。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn opening_before_the_submit_leaves_it_ungated() {
+            let device = new_device();
+            arm(&device);
+            open(&device);
+            let started = Instant::now();
+            let token = device.submit(device.create_encoder(), &[]).expect("submit");
+            assert_eq!(device.wait_blocking(token, Some(WAIT_LIMIT)), Ok(()));
+            assert!(started.elapsed() < GATE_EXPIRY / 2);
+        }
+
+        /// 拒まれた投入は仕込みを外さず、次に確定する投入が止まる。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn a_rejected_submit_keeps_the_arming() {
+            let device = new_device();
+            let src = buffer_with(&device, &ramp());
+            let dst = buffer_with(&device, &[0xEE; LEN as usize]);
+            arm(&device);
+            let mut enc = device.create_encoder();
+            device
+                .copy_buffer_to_buffer(&mut enc, &src, 0, &dst, 0, LEN)
+                .expect("copy");
+            device.free(src);
+            assert!(matches!(
+                device.submit(enc, &[]),
+                Err(ContractError::InvalidArgument(_))
+            ));
+            let started = Instant::now();
+            let token = device.submit(device.create_encoder(), &[]).expect("submit");
+            assert_eq!(device.poll(token), CompletionState::Pending);
+            assert!(started.elapsed() < GATE_EXPIRY / 2);
+            open(&device);
+            assert_eq!(device.wait_blocking(token, Some(WAIT_LIMIT)), Ok(()));
+        }
+
+        /// device の `Drop` は積んだ門を開けてから待つので、上限を待たずに戻る。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn dropping_the_device_opens_the_gate_first() {
+            let device = new_device();
+            arm(&device);
+            let token = device.submit(device.create_encoder(), &[]).expect("submit");
+            assert_eq!(device.poll(token), CompletionState::Pending);
+            let started = Instant::now();
+            drop(device);
+            assert!(started.elapsed() < GATE_EXPIRY / 2);
+        }
+
+        /// `Device::destroy` も積んだ門を開けてから待つので、上限を待たずに戻る。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn destroying_the_device_opens_the_gate_first() {
+            let device = new_device();
+            arm(&device);
+            let token = device.submit(device.create_encoder(), &[]).expect("submit");
+            assert_eq!(device.poll(token), CompletionState::Pending);
+            let started = Instant::now();
+            Device::destroy(Box::new(device));
+            assert!(started.elapsed() < GATE_EXPIRY / 2);
+        }
+    }
+
     /// ロストの後の操作の拒否と、作り直した device の動きの device の要る試験（TASK-186 の 2/3）。
     /// ロストの通知・世代の進み方・13 の操作の拒否・自動で作り直さないこと・新しい `request` の device での
     /// 確保から読み戻しまでを、具体型の device と公開の `request` の戻りで照らす。
