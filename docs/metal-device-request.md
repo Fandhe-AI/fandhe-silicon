@@ -223,7 +223,7 @@ test result: ok. 159 passed; 0 failed; 0 ignored; 0 measured; 13 filtered out; f
 
 | 試験 | 照らす値 |
 | ---- | -------- |
-| `backend_metal_code_has_no_words_beyond_compute_dispatch` | コード本体（行頭の空白の後が `//` の行を除く）の各行に、`FORBIDDEN_WORDS` の 12 語のどれもが、大文字と小文字を区別しない部分一致で現れないこと。12 語は描画・イベント・完了ハンドラなどの語で、コピー・クリアの語（`blitCommandEncoder`・`copyFromBuffer`・`fillBuffer`）は入っていない |
+| `backend_metal_code_has_no_words_beyond_compute_dispatch` | コード本体（行頭の空白の後が `//` の行を除く）の各行に、`FORBIDDEN_WORDS` の 12 語のどれもが、大文字と小文字を区別しない部分一致で現れないこと（次の行の例外の 1 行を除く）。12 語は描画・イベント・完了ハンドラなどの語で、コピー・クリアの語（`blitCommandEncoder`・`copyFromBuffer`・`fillBuffer`）は入っていない |
 | `the_gate_wait_is_the_only_event_wait_and_sits_in_the_fault_injection_gate` | 上の照らしの例外の条件。例外は、語が `encodeWaitForEvent` で、前後の空白を除いた行が `buffer.encodeWaitForEvent_value(event, value);` と一致するときだけ。その行がコード本体にちょうど 1 つ、前の空白を除いて `fn encode_gate_wait(` で始まる行もちょうど 1 つで、待ちの行が宣言の行より後にあり、その間のコード本体の行に `fn ` を部分一致で含む行が無いこと。さらに、宣言の行より前のコード本体の行のうち、前の空白を除いて `#[` で始まる最後の行が `#[cfg(feature = "fault-injection")]` と一致すること（宣言の行と隣り合うかは照らさない。TASK-319） |
 | `objc2_metal_features_do_not_include_other_encoder_headers` | `objc2-metal` の依存の行の feature に `MTLRenderCommandEncoder`・`MTLBlitPass`・`MTLComputePass`・`MTLRenderPass` が無いこと |
 | `backend_metal_contents_safety_comments_state_the_completed_submission_rationale` | 下の印のどれも含まない `// SAFETY:` がちょうど 2 つで、どちらも `contents()` と根拠の語句を含むこと |
