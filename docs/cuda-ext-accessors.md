@@ -176,3 +176,12 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 | ------ | --------------- | -------------- |
 | 「相互運用と故障の差し込みの口（2/4）」の `FaultHooks` の文 | `simulate_device_lost` だけを上書きし、ほかの 4 操作は既定の本体のまま → `simulate_device_lost`・`arm_gate`・`open_gate` を上書きし、`simulate_runtime_error`・`simulate_validation_report` は既定の本体のまま（所在は [cuda-fault-gate](cuda-fault-gate.md)） | `grep -n 'fn arm_gate\|fn open_gate\|fn simulate_device_lost' crates/contract/src/backend_cuda.rs` |
 | 同じ節の対応する試験の文 | `arm_gate` が既定の本体を返すこと → `arm_gate`・`open_gate` が `Ok(())`、`simulate_runtime_error` が既定の本体を返すこと | `grep -n 'hooks\.' crates/contract/tests/backend_cuda_ext_interop.rs` |
+
+## 今の値の補い（base 6e269d6）
+
+記録時点の表と既存の節は書き換えない。以下は base `ff4aff4` に対するこの変更の後の今の値。
+
+| 表の行 | 前の値 → 今の値 | 測ったコマンド |
+| ------ | --------------- | -------------- |
+| 「相互運用と故障の差し込みの口（2/4）」の拡張の 4 操作の文 | 4 操作とも上書きしておらず、trait の既定の本体のまま → `export_image`・`import_image`・`export_semaphore_timeline` は既定の本体のまま。`import_semaphore_timeline` は unix のビルドで上書きする（所在は [cuda-import-semaphore-timeline](cuda-import-semaphore-timeline.md)） | `git grep -n -F "fn import_semaphore_timeline(" -- crates/contract/src/backend_cuda.rs` |
+| 同じ節の対応する試験の文 | 拡張の timeline 2 操作の既定の本体 → `export_semaphore_timeline` は既定の本体、fd の無い timeline のハンドルの `import_semaphore_timeline` は `InvalidArgument` | `grep -n -e "fn extension_ops_keep_the_trait_defaults" -e "carries an fd" crates/contract/tests/backend_cuda_ext_interop.rs` |
