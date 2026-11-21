@@ -44,3 +44,32 @@ cargo test -p fandhe-silicon-contract --test backend_metal_unsafe_count --test b
 ```
 
 1 本目は、実行の結果の `ignored` の件数を見る（macOS 以外では 0 件）。
+
+## 模擬の OOM の後の継続の device の要る試験（2/3）
+
+device に触る試験で、`#[ignore]` を付けてあり、既定では流れない（実行の結果の `ignored` の件数に数えられる）。device は具体型で作り（上限は 1 MiB）、故障の差し込みのデコレータ `FaultInjecting` を 2 つかぶせる（筋書きが `PassThrough` のものと `AllocationFails` のもの）。確保はどれも 16 バイトで、デコレータの `allocate_with` 越しに呼ぶ。投入はデコレータの `submit_with` 越しに呼ぶ。`wait_blocking` は 5 秒の上限つきで呼ぶ。
+
+lib の `backend_metal::imp::oom_device_tests` の `the_third_allocation_fails_and_the_device_keeps_working`。表の「4 つの数」は (遅延解放の件数, 再利用の一覧から取り出した回数, 再利用の一覧の件数, 確保 API の呼び出しの回数)。
+
+| 順 | 呼ぶ口 | 照らす値 |
+| -- | ------ | -------- |
+| 1 | `PassThrough` 越しに 1 回目の確保をして `free` する | 4 つの数は (0, 0, 1, 1) |
+| 2 | `PassThrough` 越しに 2 回目の確保をする | 4 つの数は (0, 1, 0, 1) |
+| 3 | 確定を遅らせてから、2 回目のバッファの 0 埋めを 1 つ持つ投入をし、2 回目のバッファを `free` する | 投入の `poll` は `Pending`。4 つの数は (1, 1, 0, 1) |
+| 4 | `AllocationFails` 越しに 3 回目の確保をする | `AllocationFailed { requested_bytes: 16 }`。4 つの数は 3 と同じ |
+| 5 | `PassThrough` 越しに 4 回目の確保をする | `Ok` で、`size()` は 16。4 つの数は (1, 1, 0, 2) |
+| 6 | 遅らせた確定を流し、3 の投入の `wait_blocking` と `poll` を呼ぶ | `wait_blocking` は `Ok(())`、`poll` は `Complete`。4 つの数は (0, 1, 1, 2) |
+| 7 | 4 回目のバッファに 0 から 15 の並びを `upload` し、`PassThrough` 越しに 5 回目の確保をする | 4 つの数は (0, 2, 0, 2) |
+| 8 | `PassThrough` 越しに 4 回目から 5 回目へのコピーを 1 つ持つ投入をし、`wait_blocking`・`poll`・`download_blocking` を呼ぶ | `wait_blocking` は `Ok(())`、`poll` は `Complete`、5 回目のバッファの読み戻しは 0 から 15 の並びと一致する。`PassThrough` の `submit_call_count()` は 2、`AllocationFails` の `submit_call_count()` は 0 |
+
+| 項目 | 値 |
+| ---- | -- |
+| module | `oom_device_tests`（`crates/contract/src/backend_metal.rs` の `imp` の中） |
+| `cfg` | `#[cfg(all(test, feature = "native-blocking-wait", feature = "fault-injection"))]` |
+| `#[ignore]` | `touches the Metal device; run only in a dedicated device session` |
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-metal,native-blocking-wait,fault-injection --lib backend_metal::imp::oom_device_tests
+```
+
+実行の結果の `ignored` の件数を見る（macOS 以外では 0 件）。
