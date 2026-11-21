@@ -10731,6 +10731,146 @@ mod imp {
         }
     }
 
+    /// 門で止めた投入が参照するバッファの `free` の遅延解放の device の要る試験（TASK-319 の 3/4）。
+    /// 遅延解放の件数・再利用の一覧の件数・slot・読み戻しを照らす。待ちはどれも上限を持つ。
+    #[cfg(all(test, feature = "native-blocking-wait", feature = "fault-injection"))]
+    mod pending_release_device_tests {
+        use super::super::GATE_EXPIRY;
+        use super::*;
+        use fandhe_silicon_core::fault::{HookFault, inject};
+        use std::time::{Duration, Instant};
+
+        const LEN: u64 = 64;
+        const WAIT_LIMIT: Duration = Duration::from_secs(5);
+
+        fn new_device() -> MetalDevice {
+            let device = MTLCreateSystemDefaultDevice().expect("default device");
+            let queue = device.newCommandQueue().expect("queue");
+            MetalDevice::new(
+                __backend_next_device_id().expect("id"),
+                take_next(&NEXT_GENERATION).expect("generation"),
+                String::new(),
+                LimitsTable {
+                    max_buffer_bytes: 1 << 20,
+                    max_dispatch_dims: [u32::MAX; 3],
+                    max_texture_size: MAX_TEXTURE_SIZE,
+                },
+                device,
+                queue,
+            )
+        }
+
+        fn rw() -> BufferUsage {
+            BufferUsage::STORAGE | BufferUsage::UPLOAD | BufferUsage::DOWNLOAD
+        }
+
+        fn buffer_with(device: &MetalDevice, bytes: &[u8]) -> BufferHandle {
+            let handle = device.allocate(bytes.len() as u64, rw()).expect("allocate");
+            device.upload(&handle, 0, bytes).expect("upload");
+            handle
+        }
+
+        fn ramp() -> Vec<u8> {
+            (0..LEN as u8).collect()
+        }
+
+        /// 門を仕込み、`src` の全体を `dst` へ写す投入を流す。
+        fn gated_copy(device: &MetalDevice, src: &BufferHandle, dst: &BufferHandle) -> SubmitToken {
+            assert_eq!(inject(device.fault_hooks(), HookFault::ArmGate), Ok(()));
+            let mut enc = device.create_encoder();
+            device
+                .copy_buffer_to_buffer(&mut enc, src, 0, dst, 0, LEN)
+                .expect("copy");
+            device.submit(enc, &[]).expect("submit")
+        }
+
+        fn open(device: &MetalDevice) {
+            assert_eq!(inject(device.fault_hooks(), HookFault::OpenGate), Ok(()));
+        }
+
+        // MEM-8
+        /// 門で止めた投入が読むバッファを `free` すると、遅延解放の件数が 1 になり、slot は再利用されない。
+        /// 門を開けて完了を待つ回収の後は 0 になり、書き先が CPU の参照と一致し、同じ長さの確保がその slot を 0 埋めで返す。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn freeing_a_buffer_of_a_gated_copy_defers_its_release_until_reclaim() {
+            let device = new_device();
+            let src = buffer_with(&device, &ramp());
+            let dst = buffer_with(&device, &[0xEE; LEN as usize]);
+            let src_slot = device.test_slot_of(&src).expect("slot");
+            let pool_before = device.test_pool_len();
+            let started = Instant::now();
+            let token = gated_copy(&device, &src, &dst);
+            device.free(src);
+            assert_eq!(device.test_pending_release_count(), 1);
+            assert_eq!(device.test_pool_len(), pool_before);
+            let other = device.allocate(LEN, rw()).expect("allocate");
+            assert_ne!(device.test_slot_of(&other), Some(src_slot));
+            assert_eq!(device.test_pending_release_count(), 1);
+            assert_eq!(device.poll(token), CompletionState::Pending);
+            assert!(started.elapsed() < GATE_EXPIRY / 2);
+            open(&device);
+            assert_eq!(device.wait_blocking(token, Some(WAIT_LIMIT)), Ok(()));
+            assert_eq!(device.test_pending_release_count(), 0);
+            assert_eq!(device.test_pool_len(), pool_before + 1);
+            assert_eq!(
+                device.download_blocking(&dst, 0, LEN).expect("download"),
+                ramp()
+            );
+            let reused = device.allocate(LEN, rw()).expect("allocate");
+            assert_eq!(device.test_slot_of(&reused), Some(src_slot));
+            assert_eq!(
+                device.download_blocking(&reused, 0, LEN).expect("download"),
+                vec![0u8; LEN as usize]
+            );
+        }
+
+        // MEM-8
+        /// 表から外したバッファは、投入の command buffer が完了しても、回収の点を通るまで一覧に残り、再利用の一覧に入らない。
+        /// 回収の点の `poll` で一覧から外れ、再利用の一覧に入る。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn the_pending_list_decides_when_a_freed_buffer_returns_to_the_pool() {
+            let device = new_device();
+            let src = buffer_with(&device, &ramp());
+            let dst = buffer_with(&device, &[0xEE; LEN as usize]);
+            let pool_before = device.test_pool_len();
+            let started = Instant::now();
+            let token = gated_copy(&device, &src, &dst);
+            device.free(src);
+            assert_eq!(device.test_pending_release_count(), 1);
+            assert!(started.elapsed() < GATE_EXPIRY / 2);
+            open(&device);
+            let group = device
+                .lock_submissions()
+                .pending
+                .values()
+                .next_back()
+                .expect("pending group")
+                .clone();
+            let deadline = Instant::now() + WAIT_LIMIT;
+            while !group
+                .iter()
+                .all(|buffer| buffer.status() == MTLCommandBufferStatus::Completed)
+            {
+                assert!(
+                    Instant::now() < deadline,
+                    "command buffers did not complete"
+                );
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert_eq!(device.test_pending_release_count(), 1);
+            assert_eq!(device.test_pool_len(), pool_before);
+            assert_eq!(device.poll(token), CompletionState::Complete);
+            assert_eq!(device.test_pending_release_count(), 0);
+            assert_eq!(device.test_pool_len(), pool_before + 1);
+            assert_eq!(
+                device.download_blocking(&dst, 0, LEN).expect("download"),
+                ramp()
+            );
+        }
+    }
+
     /// ロストの後の操作の拒否と、作り直した device の動きの device の要る試験（TASK-186 の 2/3）。
     /// ロストの通知・世代の進み方・13 の操作の拒否・自動で作り直さないこと・新しい `request` の device での
     /// 確保から読み戻しまでを、具体型の device と公開の `request` の戻りで照らす。

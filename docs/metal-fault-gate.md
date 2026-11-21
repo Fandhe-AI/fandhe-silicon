@@ -79,3 +79,26 @@ cargo test -p fandhe-silicon-contract --features backend-metal,native-blocking-w
 ```
 
 実行の結果の `ignored` の件数を見る（macOS 以外では 0 件）。
+
+## 遅延解放の device の要る試験（3/4）
+
+device に触る試験で、どれも `#[ignore]` を付けてあり、既定では流れない（実行の結果の `ignored` の件数に数えられる）。待ちはどれも上限（`wait_blocking` の 5 秒、門の 500 ms）を持つ。投入は、門を仕込んでからのバッファ間のコピー 1 つ（書き元を `free` する）。
+
+lib の `backend_metal::imp::pending_release_device_tests`:
+
+| 試験 | 呼ぶ口 | 照らす値 |
+| ---- | ------ | -------- |
+| `freeing_a_buffer_of_a_gated_copy_defers_its_release_until_reclaim` | 門で止めたコピーの書き元を `free` し、同じ長さを確保し、門を開けて `wait_blocking` を呼ぶ | 門が閉じている間は、遅延解放の件数が 1、再利用の一覧の件数が変わらず、新しい確保は書き元の slot を使わず、`poll` は `Pending`。`wait_blocking` の後は件数が 0、再利用の一覧が 1 増え、書き先が CPU の参照と一致し、次の同じ長さの確保が書き元の slot を全バイト 0 で返す |
+| `the_pending_list_decides_when_a_freed_buffer_returns_to_the_pool` | 門で止めたコピーの書き元を `free` し、門を開け、投入のコマンドバッファの状態が完了になるまで（上限 5 秒）見てから `poll` を呼ぶ | コマンドバッファが完了しても、`poll` の前は遅延解放の件数が 1 で、再利用の一覧の件数が変わらない。`poll` が `Complete` を返した後は件数が 0 で、再利用の一覧が 1 増え、書き先が CPU の参照と一致する |
+
+| 項目 | 値 |
+| ---- | -- |
+| module | `pending_release_device_tests`（`crates/contract/src/backend_metal.rs` の `imp` の中） |
+| `cfg` | `#[cfg(all(test, feature = "native-blocking-wait", feature = "fault-injection"))]` |
+| `#[ignore]` | `touches the Metal device; run only in a dedicated device session` |
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-metal,native-blocking-wait,fault-injection --lib backend_metal::imp::pending_release_device_tests
+```
+
+実行の結果の `ignored` の件数を見る（macOS 以外では 0 件）。
