@@ -154,6 +154,7 @@ success
 b2757ae4685368d3e7c064d4d0f006f983caea66
 make deny (cargo-deny): success
 make verify (fmt + clippy + test): success
+make verify + build-profiles (macos-latest): success
 $ gh run view 44951833083 --json jobs --jq '.jobs[]|select(.name|test("macos"))|"\(.databaseId) \(.name)"'
 136991273384 wasm32 build + size + node (macos-latest)
 136991273530 hook script tests (macos-latest)
