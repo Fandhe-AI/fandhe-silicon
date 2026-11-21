@@ -228,9 +228,9 @@ test result: ok. 159 passed; 0 failed; 0 ignored; 0 measured; 13 filtered out; f
 | `objc2_metal_features_do_not_include_other_encoder_headers` | `objc2-metal` の依存の行の feature に `MTLRenderCommandEncoder`・`MTLBlitPass`・`MTLComputePass`・`MTLRenderPass` が無いこと |
 | `backend_metal_contents_safety_comments_state_the_completed_submission_rationale` | 下の印のどれも含まない `// SAFETY:` がちょうど 2 つで、どちらも `contents()` と根拠の語句を含むこと |
 | `backend_metal_encoder_safety_comments_state_the_cpu_side_preconditions` | 4 つの呼び出し（`setBuffer_offset_atIndex`・`setBytes_length_atIndex`・`setThreadgroupMemoryLength_atIndex`・`copyFromBuffer_sourceOffset_toBuffer_destinationOffset_size`）の `// SAFETY:` がそれぞれちょうど 1 つで、前提の語句を含み、`contents()` を含まないこと |
-| `backend_metal_target_descriptor_safety_comments_state_the_validated_size` | 描画先の記述子の `setWidth`・`setHeight` の `// SAFETY:` がそれぞれちょうど 1 つで、大きさの検査の語句を含むこと |
-| `backend_metal_constant_safety_comment_keeps_its_rationale` | 関数の定数の設定（`setConstantValue_type_atIndex`）の `// SAFETY:` がちょうど 1 つで、根拠の語句を含むこと |
-| `backend_metal_descriptor_safety_comment_keeps_its_rationale` | テクスチャの記述子を作る呼び出し（`texture2DDescriptorWithPixelFormat_width_height_mipmapped`）の `// SAFETY:` がちょうど 1 つで、根拠の語句を含むこと |
+| `backend_metal_target_descriptor_safety_comments_state_the_validated_size` | 描画先の記述子の `setWidth`・`setHeight` の `// SAFETY:` がそれぞれちょうど 1 つで、大きさの検査の語句を含み、`contents()` を含まないこと |
+| `backend_metal_constant_safety_comment_keeps_its_rationale` | 関数の定数の設定（`setConstantValue_type_atIndex`）の `// SAFETY:` がちょうど 1 つで、根拠の語句を含み、`contents()` を含まないこと |
+| `backend_metal_descriptor_safety_comment_keeps_its_rationale` | テクスチャの記述子を作る呼び出し（`texture2DDescriptorWithPixelFormat_width_height_mipmapped`）の `// SAFETY:` がちょうど 1 つで、根拠の語句を含み、`contents()` を含まないこと |
 | `backend_metal_dispatch_execution_gate_stays_closed_outside_unit_tests` | `const DISPATCH_EXECUTION_ENABLED: bool = cfg!(test);` と、記録のある投入を拒む `commit_records` の条件の行がソースにあること |
 
 - 確かめ方: `grep -n '^fn \|^const ' crates/contract/tests/backend_metal_no_recording.rs`
