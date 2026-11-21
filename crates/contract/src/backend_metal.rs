@@ -3513,6 +3513,10 @@ mod imp {
         /// 製品のビルドには存在しない。
         #[cfg(test)]
         commit_hold: Mutex<Option<Vec<CommandBuffer>>>,
+        /// 試験専用。`allocate` が Metal の確保 API（`newBufferWithLength_options`）を呼んだ回数の通算。
+        /// 呼ぶ直前に 1 つ増やす。製品のビルドには存在しない。
+        #[cfg(test)]
+        native_allocation_calls: AtomicU64,
         /// 試験用の門の値と共有の event（TASK-319）。門の上限の見張りのスレッドと共有する。
         #[cfg(feature = "fault-injection")]
         gate: Arc<Mutex<GateInner>>,
@@ -4114,6 +4118,8 @@ mod imp {
                 targets: Mutex::new(TargetTable::new()),
                 #[cfg(test)]
                 commit_hold: Mutex::new(None),
+                #[cfg(test)]
+                native_allocation_calls: AtomicU64::new(0),
                 #[cfg(feature = "fault-injection")]
                 gate: Arc::new(Mutex::new(GateInner::default())),
             }
@@ -4237,6 +4243,12 @@ mod imp {
         #[cfg(test)]
         fn test_pending_release_count(&self) -> usize {
             self.lock_buffers().pending.len()
+        }
+
+        /// 試験専用。`allocate` が Metal の確保 API を呼んだ回数の通算。
+        #[cfg(test)]
+        fn test_native_allocation_calls(&self) -> u64 {
+            self.native_allocation_calls.load(Ordering::SeqCst)
         }
 
         /// 試験専用。ハンドルが指す表のバッファの slot。表に無ければ `None`。
@@ -5974,6 +5986,8 @@ mod imp {
                 None => {
                     // 錠を放してから確保し、取り直す。
                     drop(buffers);
+                    #[cfg(test)]
+                    self.native_allocation_calls.fetch_add(1, Ordering::SeqCst);
                     let buffer = self
                         .device
                         .newBufferWithLength_options(length, MTLResourceOptions::StorageModeShared)
@@ -10868,6 +10882,116 @@ mod imp {
                 device.download_blocking(&dst, 0, LEN).expect("download"),
                 ramp()
             );
+        }
+    }
+
+    /// `allocate` の上限の device の要る試験（TASK-315 の 1/3）。上限を 1 バイト超える確保が Metal の確保 API を
+    /// 呼ぶ前に `InvalidArgument` で拒まれ、上限ちょうどの確保が確保 API を 1 回呼んで通ることを、
+    /// 具体型の device の確保 API の呼び出しの回数で照らす。
+    #[cfg(test)]
+    mod allocate_limit_device_tests {
+        use super::*;
+
+        /// 上限の小さい device の上限。
+        const SMALL_LIMIT: u64 = 1 << 20;
+
+        fn rw() -> BufferUsage {
+            BufferUsage::STORAGE | BufferUsage::UPLOAD | BufferUsage::DOWNLOAD
+        }
+
+        /// `max_buffer_bytes` を `limit` にした device。
+        fn device_with_limit(limit: u64) -> MetalDevice {
+            let device = MTLCreateSystemDefaultDevice().expect("default device");
+            let queue = device.newCommandQueue().expect("queue");
+            MetalDevice::new(
+                __backend_next_device_id().expect("id"),
+                take_next(&NEXT_GENERATION).expect("generation"),
+                String::new(),
+                LimitsTable {
+                    max_buffer_bytes: limit,
+                    max_dispatch_dims: [u32::MAX; 3],
+                    max_texture_size: MAX_TEXTURE_SIZE,
+                },
+                device,
+                queue,
+            )
+        }
+
+        /// `max_buffer_bytes` を Metal の `maxBufferLength` にした device（`request` と同じ値）。
+        fn device_with_the_native_limit() -> MetalDevice {
+            let native = MTLCreateSystemDefaultDevice().expect("default device");
+            let limit = u64::try_from(native.maxBufferLength()).expect("fits in u64");
+            device_with_limit(limit)
+        }
+
+        /// 上限を超える確保の拒否の値（共通の `validate_allocation_size` の文言）。
+        fn over_the_limit(byte_len: u64, limit: u64) -> Option<ContractError> {
+            Some(ContractError::InvalidArgument(format!(
+                "allocation size ({byte_len}) exceeds max_buffer_bytes ({limit})"
+            )))
+        }
+
+        /// 上限を 1 バイト超える確保は `InvalidArgument` で、確保 API を呼ばない。表と 2 つの一覧は 0 件のまま。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn one_byte_over_the_limit_is_rejected_before_the_native_call() {
+            let device = device_with_limit(SMALL_LIMIT);
+            let over = SMALL_LIMIT + 1;
+            assert_eq!(
+                device.allocate(over, rw()).err(),
+                over_the_limit(over, SMALL_LIMIT)
+            );
+            assert_eq!(device.test_native_allocation_calls(), 0);
+            assert_eq!(device.lock_buffers().map.len(), 0);
+            assert_eq!(device.test_pool_len(), 0);
+            assert_eq!(device.test_pending_release_count(), 0);
+        }
+
+        /// 上限ちょうどの確保は通り、確保 API を 1 回呼ぶ。ハンドルの大きさは上限と同じ。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn an_allocation_at_the_limit_succeeds_with_one_native_call() {
+            let device = device_with_limit(SMALL_LIMIT);
+            let handle = device.allocate(SMALL_LIMIT, rw()).expect("allocate");
+            assert_eq!(handle.size(), SMALL_LIMIT);
+            assert_eq!(device.test_native_allocation_calls(), 1);
+            device.free(handle);
+        }
+
+        /// 上限を 1 バイト超えて拒んだ後も、同じ device の上限ちょうどの確保は通り、確保 API の回数は 1 だけ増える。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn a_rejected_allocation_leaves_the_next_one_at_the_limit_working() {
+            let device = device_with_limit(SMALL_LIMIT);
+            let over = SMALL_LIMIT + 1;
+            assert_eq!(
+                device.allocate(over, rw()).err(),
+                over_the_limit(over, SMALL_LIMIT)
+            );
+            assert_eq!(
+                device.allocate(over, rw()).err(),
+                over_the_limit(over, SMALL_LIMIT)
+            );
+            assert_eq!(device.test_native_allocation_calls(), 0);
+            let handle = device.allocate(SMALL_LIMIT, rw()).expect("allocate");
+            assert_eq!(handle.size(), SMALL_LIMIT);
+            assert_eq!(device.test_native_allocation_calls(), 1);
+            device.free(handle);
+        }
+
+        /// `maxBufferLength` を上限にした device でも、1 バイト超える確保は確保 API を呼ばずに `InvalidArgument`。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn one_byte_over_the_native_limit_is_rejected_before_the_native_call() {
+            let device = device_with_the_native_limit();
+            let limit = device.limits().max_buffer_bytes;
+            let over = limit.checked_add(1).expect("limit plus one");
+            assert_eq!(
+                device.allocate(over, rw()).err(),
+                over_the_limit(over, limit)
+            );
+            assert_eq!(device.test_native_allocation_calls(), 0);
+            assert_eq!(device.lock_buffers().map.len(), 0);
         }
     }
 
