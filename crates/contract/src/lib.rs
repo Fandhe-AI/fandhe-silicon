@@ -52,3 +52,13 @@ mod metal_flow_device_tests;
 // バッチの積和と部分 Top-k の device の要る試験とその純粋な部品（TASK-485 のポインタ）。
 #[cfg(all(test, feature = "backend-metal", feature = "test-support"))]
 mod metal_batch_topk_device_tests;
+
+// `Ptx` の入力から作ったパイプラインを投入する device の要る試験とその純粋な部品（TASK-524 のポインタ）。
+#[cfg(all(
+    test,
+    feature = "backend-cuda",
+    feature = "native-blocking-wait",
+    feature = "test-support",
+    not(target_arch = "wasm32")
+))]
+mod cuda_ptx_device_tests;
