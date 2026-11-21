@@ -36,7 +36,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | ---- | ---------- |
 | `tests/options.rs` の `msl_row_becomes_msl_with_safe_math` | `msl` の行で `MslWithOptions` と `Safe` |
 | `tests/options.rs` の `specialized_row_becomes_specialized_with_safe_math_and_precise_functions` | `specialized` の行で `MslSpecializedWithOptions` と `Safe`・`Precise`、定数の並び |
-| `tests/options_cmd.rs`（macOS 以外で 6 本、macOS で 8 本） | 上の「コマンド」の終了コードと出力 |
+| `tests/options_cmd.rs`（macOS 以外の unix で 6 本、macOS で 8 本、unix でない OS で 5 本） | 上の「コマンド」の終了コードと出力。UTF-8 でない引数と、macOS の 3 つの照合の失敗は、標準エラーの文で止まった段も照らす |
 | `tests/options_device.rs` の `msl_entries_return_pipelines_with_options`・`specialized_entries_return_pipelines_with_options` | 一覧の行ごとに子プロセスを起動し、全行が終了コード 0（1 行の待ちは 60 秒まで。超えたら止めて `timeout` と数える） |
 
 ## 確かめ方

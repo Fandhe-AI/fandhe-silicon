@@ -148,6 +148,11 @@ fn non_utf8_argument_is_usage_error() {
         .expect("spawn accept-kernel-with-options");
     assert_eq!(o.status.code(), Some(2));
     assert!(o.stdout.is_empty());
+    assert!(
+        String::from_utf8_lossy(&o.stderr).contains("arg 4: not valid UTF-8"),
+        "stderr: {}",
+        String::from_utf8_lossy(&o.stderr)
+    );
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -198,11 +203,18 @@ mod macos {
         o
     }
 
+    /// 標準エラーに、止まった照合の段の文があることを照らす。
+    fn assert_stage(o: &Output, stage: &str) {
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert!(err.contains(stage), "stderr: {err}");
+    }
+
     #[test]
     fn missing_source_fails_before_the_device() {
         let o = case("macos-missing-marker", SOURCE, None);
         assert_eq!(o.status.code(), Some(1));
         assert!(o.stdout.is_empty());
+        assert_stage(&o, "cannot read the source file");
     }
 
     #[test]
@@ -214,6 +226,7 @@ mod macos {
         );
         assert_eq!(o.status.code(), Some(1));
         assert!(o.stdout.is_empty());
+        assert_stage(&o, "source sha256 differs from the pinned value");
     }
 
     #[test]
@@ -223,5 +236,6 @@ mod macos {
         // 一覧は 1 入口、ソースは 2 入口。sha256 は合うので並びの照合で落ちる。
         assert_eq!(o.status.code(), Some(1));
         assert!(o.stdout.is_empty());
+        assert_stage(&o, "entry list differs from the source");
     }
 }
