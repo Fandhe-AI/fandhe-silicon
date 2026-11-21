@@ -230,12 +230,12 @@ $ gh run view 44941538060 --job 136959599916 --log | grep -oE 'backend_metal::ga
 
 ## 今の値の補い（base 6e269d6b）
 
-記録時点の表と既存の節は書き換えない。「device の要る試験（2/4）」と「遅延解放の device の要る試験（3/4）」の「待ちはどれも上限（`wait_blocking` の 5 秒、門の 500 ms）を持つ。」は、今のコードでは上限を持つ待ちと持たない待ちに分かれる。
+記録時点の表と既存の節は書き換えない。「device の要る試験（2/4）」と「遅延解放の device の要る試験（3/4）」の「待ちはどれも上限（`wait_blocking` の 5 秒、門の 500 ms）を持つ。」は、今のコードでは 5 秒の期限を持つ待ち、決まった時間だけ眠ってから門を開ける見張り、期限を持たない待ちに分かれる。
 
-| 待ち | 置き場 | 上限 |
+| 待ち | 置き場 | 期限 |
 | ---- | ------ | ---- |
-| `wait_blocking(token, Some(WAIT_LIMIT))` | 2 つの module の試験（`WAIT_LIMIT` は 5 秒） | 持つ。1 ms 間隔で `poll` を確かめ、上限を過ぎると `Err(ContractError::Timeout)` を返す |
-| 門の見張り | `spawn_gate_expiry`（`GATE_EXPIRY`） | 持つ。積んでから 500 ms 眠った後、門の錠だけを取ってその値まで門を開ける |
+| `wait_blocking(token, Some(WAIT_LIMIT))` | 2 つの module の試験（`WAIT_LIMIT` は 5 秒） | 持つ。周回ごとに先に `poll` を確かめ、`Pending` 以外ならその結果を返す。`Pending` のまま経過が上限に達していれば `Err(ContractError::Timeout)` を返し、達していなければ残りの時間と 1 ms の短い方だけ眠って次の周回へ進む |
+| 門の見張り | `spawn_gate_expiry`（`GATE_EXPIRY`） | 見張りのスレッドが 500 ms 眠った後、門の錠を取ってその値まで門を開ける。500 ms は眠る時間で、開けるまでの時間の上限ではない（スレッドの割り当てと錠の取得の分だけ遅れうる）。期限を渡す待ちとは別のもの |
 | コマンドバッファの状態の見張り | `the_pending_list_decides_when_a_freed_buffer_returns_to_the_pool` | 持つ。状態が完了になるまで 1 ms 間隔で見て、5 秒の期限を過ぎると落ちる |
 | `Drop for MetalDevice` の完了待ち | `finish_all` → `wait_pending` | 持たない。投入済みの列のコマンドバッファごとに `waitUntilCompleted` を呼び、終わるまで戻らない（`Drop` の rustdoc にも書いてある） |
 | `Device::destroy` の完了待ち | `destroy_in_order` の `wait` → `wait_pending` | 持たない。`Drop` と同じく `waitUntilCompleted` を呼ぶ |
