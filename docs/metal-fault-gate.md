@@ -52,3 +52,30 @@ device に触らない試験 `gate_tests` の 8 本が、門の値の状態を�
 cargo test -p fandhe-silicon-contract --features backend-metal,fault-injection --lib backend_metal::gate_tests
 cargo test -p fandhe-silicon-contract --test backend_metal_unsafe_count --test backend_metal_no_recording
 ```
+
+## device の要る試験（2/4）
+
+device に触る試験で、どれも `#[ignore]` を付けてあり、既定では流れない（実行の結果の `ignored` の件数に数えられる）。待ちはどれも上限（`wait_blocking` の 5 秒、門の 500 ms）を持つ。
+
+lib の `backend_metal::imp::gate_device_tests`:
+
+| 試験 | 呼ぶ口 | 照らす値 |
+| ---- | ------ | -------- |
+| `a_gated_submission_stays_pending_until_the_gate_opens` | 門を仕込んでバッファ間のコピーを投入し、`poll`・`download_blocking`・`open_gate` を呼ぶ | 開けるまで `Pending` で、書き先の読み戻しは `InvalidArgument`。2 回開けても `Ok(())`、開けると完了し、書き先が元と一致する |
+| `a_closed_gate_opens_after_the_expiry` | 門を仕込んで空の投入をし、開けない | `wait_blocking` が `Ok(())` で、かかった時間は上限の 500 ms 以上、5 秒未満 |
+| `opening_before_the_submit_leaves_it_ungated` | 門を仕込んで開けてから空の投入をする | 上限の半分より早く完了する |
+| `a_rejected_submit_keeps_the_arming` | 門を仕込み、解放したバッファを記録した投入を拒ませてから空の投入をする | 拒んだ投入は `InvalidArgument`、次の投入が `Pending` で、開けると完了する |
+| `dropping_the_device_opens_the_gate_first` | 閉じた門を積んだまま `drop` する | 上限の半分より早く戻る |
+| `destroying_the_device_opens_the_gate_first` | 閉じた門を積んだまま `destroy` する | 上限の半分より早く戻る |
+
+| 項目 | 値 |
+| ---- | -- |
+| module | `gate_device_tests`（`crates/contract/src/backend_metal.rs` の `imp` の中） |
+| `cfg` | `#[cfg(all(test, feature = "native-blocking-wait", feature = "fault-injection"))]` |
+| `#[ignore]` | `touches the Metal device; run only in a dedicated device session` |
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-metal,native-blocking-wait,fault-injection --lib backend_metal::imp::gate_device_tests
+```
+
+実行の結果の `ignored` の件数を見る（macOS 以外では 0 件）。
