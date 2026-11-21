@@ -10562,7 +10562,7 @@ mod imp {
     }
 
     /// 試験用の門の device の要る試験（TASK-319 の 2/4）。具体型の device の `fault_hooks` の口から門を仕込み、
-    /// 門で止めた投入の状態・門の開け・上限・device の破棄での開けを照らす。待ちはどれも上限を持つ。
+    /// 門で止めた投入の状態・門の開け・上限・device の破棄での開けを照らす。device の破棄の完了待ちのほかは、待ちに上限を持つ。
     #[cfg(all(test, feature = "native-blocking-wait", feature = "fault-injection"))]
     mod gate_device_tests {
         use super::super::GATE_EXPIRY;
@@ -10732,7 +10732,7 @@ mod imp {
     }
 
     /// 門で止めた投入が参照するバッファの `free` の遅延解放の device の要る試験（TASK-319 の 3/4）。
-    /// 遅延解放の件数・再利用の一覧の件数・slot・読み戻しを照らす。待ちはどれも上限を持つ。
+    /// 遅延解放の件数・再利用の一覧の件数・slot・読み戻しを照らす。device の破棄の完了待ちのほかは、待ちに上限を持つ。
     #[cfg(all(test, feature = "native-blocking-wait", feature = "fault-injection"))]
     mod pending_release_device_tests {
         use super::super::GATE_EXPIRY;

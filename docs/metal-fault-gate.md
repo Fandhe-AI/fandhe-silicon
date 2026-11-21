@@ -227,3 +227,20 @@ $ gh run view 44941538060 --job 136959599916 --log | grep -oE 'backend_metal::ga
       3 backend_metal::gate_tests::reading_the_wait_value_keeps_the_arming ... ok
       3 backend_metal::gate_tests::the_gate_expiry_is_500_ms ... ok
 ```
+
+## 今の値の補い（base 6e269d6b）
+
+記録時点の表と既存の節は書き換えない。「device の要る試験（2/4）」と「遅延解放の device の要る試験（3/4）」の「待ちはどれも上限（`wait_blocking` の 5 秒、門の 500 ms）を持つ。」は、今のコードでは上限を持つ待ちと持たない待ちに分かれる。
+
+| 待ち | 置き場 | 上限 |
+| ---- | ------ | ---- |
+| `wait_blocking(token, Some(WAIT_LIMIT))` | 2 つの module の試験（`WAIT_LIMIT` は 5 秒） | 持つ。1 ms 間隔で `poll` を確かめ、上限を過ぎると `Err(ContractError::Timeout)` を返す |
+| 門の見張り | `spawn_gate_expiry`（`GATE_EXPIRY`） | 持つ。積んでから 500 ms 眠った後、門の錠だけを取ってその値まで門を開ける |
+| コマンドバッファの状態の見張り | `the_pending_list_decides_when_a_freed_buffer_returns_to_the_pool` | 持つ。状態が完了になるまで 1 ms 間隔で見て、5 秒の期限を過ぎると落ちる |
+| `Drop for MetalDevice` の完了待ち | `finish_all` → `wait_pending` | 持たない。投入済みの列のコマンドバッファごとに `waitUntilCompleted` を呼び、終わるまで戻らない（`Drop` の rustdoc にも書いてある） |
+| `Device::destroy` の完了待ち | `destroy_in_order` の `wait` → `wait_pending` | 持たない。`Drop` と同じく `waitUntilCompleted` を呼ぶ |
+
+- `Drop` と `Device::destroy` は、どちらも完了待ちの前に `open_all_gates` で積んだ門を全部開ける（試験のビルドでは、続けて溜めた確定も流す）。門で止めた投入は、門の上限を待たずに先へ進む。
+- `dropping_the_device_opens_the_gate_first`・`destroying_the_device_opens_the_gate_first` は、破棄の呼び出しに期限を渡さない。戻った後に、かかった時間が `GATE_EXPIRY` の半分未満であることを照らす。
+- どの試験も、終わりに device を落とすときに `Drop` の同じ完了待ちを通る。
+- 確かめ方: `grep -n 'waitUntilCompleted\|fn open_all_gates\|fn wait_pending\|const WAIT_LIMIT' crates/contract/src/backend_metal.rs`
