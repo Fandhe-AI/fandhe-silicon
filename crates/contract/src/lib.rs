@@ -62,3 +62,13 @@ mod metal_batch_topk_device_tests;
     not(target_arch = "wasm32")
 ))]
 mod cuda_ptx_device_tests;
+
+// `CudaC` の入力から作ったパイプラインで GEMM→加算→Relu とバッチの積和→部分 Top-k を投入する device の要る試験とその純粋な部品（TASK-525 のポインタ）。
+#[cfg(all(
+    test,
+    feature = "backend-cuda",
+    feature = "native-blocking-wait",
+    feature = "test-support",
+    not(target_arch = "wasm32")
+))]
+mod cuda_cudac_flow_device_tests;
