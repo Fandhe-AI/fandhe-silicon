@@ -18,7 +18,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 ## ハンドルの照らしと試験（1/2）
 
-`import_semaphore_timeline(external, wait_value)` は、ハンドルを照らす前に device がロストしていないかを照らす。ロストしていない device では、ハンドルの種類、fd の有無の順に照らし、最初に当たったものを返す。下の表はロストしていない device での値。
+`import_semaphore_timeline(external, wait_value)` は、ハンドルの種類、fd の有無の順に照らし、最初に当たったものを返す。
 
 | 入力 | 返す値 |
 | ---- | ------ |
@@ -35,7 +35,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | `import_semaphore_timeline_rejects_a_binary_handle` | `crates/contract/tests/backend_cuda_ext_interop.rs` | `Box<dyn Device>` の `external_interop()` から、fd を持つ・持たない binary のハンドルがどちらも上の表の 1 行目の値 |
 | `import_semaphore_timeline_rejects_a_handle_without_an_fd` | 同上 | 同じ口から、fd の無い timeline のハンドルが上の表の 2 行目の値 |
 | `import_semaphore_timeline_does_not_import_a_handle_with_an_fd` | 同上 | 同じ口から、fd を持つ timeline のハンドルが上の表の 3 行目の値 |
-| `extension_ops_keep_the_trait_defaults` | 同上 | `export_semaphore_timeline` は `UnsupportedExtensionDefault`。fd の無い timeline のハンドルの `import_semaphore_timeline` は、unix のビルドでは上の表の 2 行目の値、それ以外のビルドでは trait の既定の本体の `UnsupportedExtensionDefault` |
+| `extension_ops_keep_the_trait_defaults` | 同上 | `export_semaphore_timeline` は `UnsupportedExtensionDefault`、fd の無い timeline のハンドルの `import_semaphore_timeline` は上の表の 2 行目の値 |
 
 `backend_cuda_ext_interop.rs` の試験は CUDA の device に触るので `#[ignore = "requires a CUDA device"]` を付け、通常の確認では走らず `ignored` になる。
 

@@ -3305,8 +3305,7 @@ impl ExternalInterop for CudaDevice {
             backend: BACKEND,
         })
     }
-    /// ロストしていない device では、ハンドルの種類、fd の有無の順に照らし、最初に当たったものを `InvalidArgument` で返す（下位の API を呼ばない）。
-    /// ハンドルを照らす前に device がロストしていないかを照らす。
+    /// ハンドルの種類、fd の有無の順に照らし、最初に当たったものを `InvalidArgument` で返す（下位の API を呼ばない）。
     /// 照らしを通ったハンドルも取り込まず、`Unsupported { op: "import_semaphore_timeline", backend: Cuda }` を返す。
     #[cfg(unix)]
     fn import_semaphore_timeline(
