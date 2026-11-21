@@ -73,3 +73,95 @@ cargo test -p fandhe-silicon-contract --features backend-metal,native-blocking-w
 ```
 
 実行の結果の `ignored` の件数を見る（macOS 以外では 0 件）。
+
+## 完了の条件の確かめ（3/3）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-315。ポインタのみ）。
+
+時点のコミット: `b2757ae4`。`docs/spec` の gitlink は `ac56f928301ffca0c15d857b56302916a3cce0fb`。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| (1) | 試験の宣言 | `b2757ae4` の `crates/contract/src/backend_metal.rs` の 2 つの module の所在と、行頭の `#[ignore` の数 | 出力 (1) |
+| (2) | 受け手の試験の名前 | `git grep -n` で 5 つの関数名を 1 つずつ引く | 出力 (2) |
+| (3) | 計数の所在 | `git grep -n -F` で 3 つの字句を引く | 出力 (3) |
+| (4) | device に触らない試験 | `cargo test -p fandhe-silicon-contract` の実行 | 出力 (4) |
+| (5) | 依存と crates の差 | `48805173^` からの差 | 出力 (5) |
+| (6) | CI | 2/3 のマージの後の main の push の run | 出力 (6) |
+
+`48805173` は 1/3 の squash のコミットで、`48805173^` はその親。(4) の `cargo test` は作業木で流した。
+
+出力 (1):
+
+```text
+$ git grep -n -F 'mod allocate_limit_device_tests {' b2757ae4 -- crates/contract/src/backend_metal.rs
+b2757ae4:crates/contract/src/backend_metal.rs:10892:    mod allocate_limit_device_tests {
+$ git grep -n -F 'mod oom_device_tests {' b2757ae4 -- crates/contract/src/backend_metal.rs
+b2757ae4:crates/contract/src/backend_metal.rs:11002:    mod oom_device_tests {
+$ git show b2757ae4:crates/contract/src/backend_metal.rs | grep -c '^[[:space:]]*#\[ignore'
+124
+```
+
+出力 (2):
+
+```text
+$ git grep -n "fn one_byte_over_the_limit_is_rejected_before_the_native_call(" b2757ae4 -- crates/contract/src/backend_metal.rs
+b2757ae4:crates/contract/src/backend_metal.rs:10937:        fn one_byte_over_the_limit_is_rejected_before_the_native_call() {
+$ git grep -n "fn an_allocation_at_the_limit_succeeds_with_one_native_call(" b2757ae4 -- crates/contract/src/backend_metal.rs
+b2757ae4:crates/contract/src/backend_metal.rs:10953:        fn an_allocation_at_the_limit_succeeds_with_one_native_call() {
+$ git grep -n "fn a_rejected_allocation_leaves_the_next_one_at_the_limit_working(" b2757ae4 -- crates/contract/src/backend_metal.rs
+b2757ae4:crates/contract/src/backend_metal.rs:10964:        fn a_rejected_allocation_leaves_the_next_one_at_the_limit_working() {
+$ git grep -n "fn one_byte_over_the_native_limit_is_rejected_before_the_native_call(" b2757ae4 -- crates/contract/src/backend_metal.rs
+b2757ae4:crates/contract/src/backend_metal.rs:10985:        fn one_byte_over_the_native_limit_is_rejected_before_the_native_call() {
+$ git grep -n "fn the_third_allocation_fails_and_the_device_keeps_working(" b2757ae4 -- crates/contract/src/backend_metal.rs
+b2757ae4:crates/contract/src/backend_metal.rs:11071:        fn the_third_allocation_fails_and_the_device_keeps_working() {
+```
+
+出力 (3):
+
+```text
+$ git grep -n -F 'self.native_allocation_calls.fetch_add(1, Ordering::SeqCst);' b2757ae4 -- crates/contract/src/backend_metal.rs
+b2757ae4:crates/contract/src/backend_metal.rs:5990:                    self.native_allocation_calls.fetch_add(1, Ordering::SeqCst);
+$ git grep -n -F 'fn test_native_allocation_calls(&self) -> u64 {' b2757ae4 -- crates/contract/src/backend_metal.rs
+b2757ae4:crates/contract/src/backend_metal.rs:4250:        fn test_native_allocation_calls(&self) -> u64 {
+$ git grep -n -F 'validate_allocation_request(byte_len, self.limits.max_buffer_bytes)?;' b2757ae4 -- crates/contract/src/backend_metal.rs
+b2757ae4:crates/contract/src/backend_metal.rs:5972:            validate_allocation_request(byte_len, self.limits.max_buffer_bytes)?;
+```
+
+出力 (4):
+
+```text
+$ cargo test -p fandhe-silicon-contract --test backend_metal_unsafe_count --test backend_metal_no_recording 2>&1 | grep -E '^(running|test result:)'
+running 9 tests
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+running 1 test
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+```
+
+出力 (5):
+
+```text
+$ git diff --stat 48805173^ b2757ae4 -- Cargo.lock deps-approved.toml Cargo.toml crates/contract/Cargo.toml crates/core crates/contract/tests
+```
+
+出力 (6):
+
+```text
+$ gh run list --branch main --event push --commit b2757ae4685368d3e7c064d4d0f006f983caea66 --workflow ci.yml --json databaseId --jq '.[].databaseId'
+44951833083
+$ gh run view 44951833083 --json conclusion,headSha,jobs --jq '.conclusion, .headSha, (.jobs[]|select(.name|test("^make (verify|deny)"))|"\(.name): \(.conclusion)")'
+success
+b2757ae4685368d3e7c064d4d0f006f983caea66
+make deny (cargo-deny): success
+make verify (fmt + clippy + test): success
+$ gh run view 44951833083 --json jobs --jq '.jobs[]|select(.name|test("macos"))|"\(.databaseId) \(.name)"'
+136991273384 wasm32 build + size + node (macos-latest)
+136991273530 hook script tests (macos-latest)
+136991273560 make verify + build-profiles (macos-latest)
+$ gh run view 44951833083 --job 136991273560 --log | grep -oE '(allocate_limit_device_tests|oom_device_tests)::[a-z_]+ \.\.\. (ok|ignored, touches the Metal device; run only in a dedicated device session)' | sort | uniq -c
+      8 allocate_limit_device_tests::a_rejected_allocation_leaves_the_next_one_at_the_limit_working ... ignored, touches the Metal device; run only in a dedicated device session
+      8 allocate_limit_device_tests::an_allocation_at_the_limit_succeeds_with_one_native_call ... ignored, touches the Metal device; run only in a dedicated device session
+      8 allocate_limit_device_tests::one_byte_over_the_limit_is_rejected_before_the_native_call ... ignored, touches the Metal device; run only in a dedicated device session
+      8 allocate_limit_device_tests::one_byte_over_the_native_limit_is_rejected_before_the_native_call ... ignored, touches the Metal device; run only in a dedicated device session
+      2 oom_device_tests::the_third_allocation_fails_and_the_device_keeps_working ... ignored, touches the Metal device; run only in a dedicated device session
+```
