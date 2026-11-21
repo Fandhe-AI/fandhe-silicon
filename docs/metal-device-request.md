@@ -218,7 +218,7 @@ test result: ok. 159 passed; 0 failed; 0 ignored; 0 measured; 13 filtered out; f
 
 記録時点の表と既存の節は書き換えない。「振る舞い」の「投入するコマンドバッファが持つ記録の操作は compute の dispatch だけで、コピー・クリア・描画は持たない」と、「対応するテスト」の `crates/contract/tests/backend_metal_no_recording.rs` の行は記録時点の値である。今の値は次のとおり。
 
-- 単体試験のビルドでは、投入するコマンドバッファは、compute の dispatch の記録に加えて、バッファのコピー・クリアの記録（blit encoder の生成・バッファ間のコピー・0 埋め）も積む。製品のビルドでは、コピー・クリアだけの投入も含め、記録のある投入を何も積まずに `Unsupported` で拒む（`DISPATCH_EXECUTION_ENABLED`）。所在と試験は [metal-buffer-copy-clear](metal-buffer-copy-clear.md) に置く（TASK-610）。
+- 単体試験のビルドでは、投入するコマンドバッファは、compute の dispatch の記録に加えて、バッファのコピー・クリアの記録（blit encoder の生成・バッファ間のコピー・0 埋め）も積む。製品のビルドでは、記録の照らし（記録したバッファの検査）を通った記録のある投入を、コピー・クリアだけの投入も含め、何も積まずに `Unsupported` で拒む（`DISPATCH_EXECUTION_ENABLED`）。照らしで落ちる投入は、`Unsupported` の前に照らしの失敗を返す。所在と試験は [metal-buffer-copy-clear](metal-buffer-copy-clear.md) に置く（TASK-610）。
 - `backend_metal_no_recording.rs` の試験は 9 本ある。どれも `src/backend_metal.rs` と `Cargo.toml` のソースの文字列だけを読み、device に触らない。
 
 | 試験 | 照らす値 |

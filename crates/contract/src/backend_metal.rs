@@ -10562,7 +10562,8 @@ mod imp {
     }
 
     /// 試験用の門の device の要る試験（TASK-319 の 2/4）。具体型の device の `fault_hooks` の口から門を仕込み、
-    /// 門で止めた投入の状態・門の開け・上限・device の破棄での開けを照らす。device の破棄の完了待ちのほかは、待ちに 5 秒の期限を持つ（門の 500 ms は見張りが眠る時間で、待ちの期限ではない）。
+    /// 門で止めた投入の状態・門の開け・上限・device の破棄での開けを照らす。`wait_blocking` には 5 秒の期限（`WAIT_LIMIT`）を渡す。
+    /// device の破棄の完了待ちは期限を持たない。門の 500 ms は見張りが眠る時間で、待ちの期限ではない。
     #[cfg(all(test, feature = "native-blocking-wait", feature = "fault-injection"))]
     mod gate_device_tests {
         use super::super::GATE_EXPIRY;
@@ -10732,7 +10733,8 @@ mod imp {
     }
 
     /// 門で止めた投入が参照するバッファの `free` の遅延解放の device の要る試験（TASK-319 の 3/4）。
-    /// 遅延解放の件数・再利用の一覧の件数・slot・読み戻しを照らす。device の破棄の完了待ちのほかは、待ちに 5 秒の期限を持つ（門の 500 ms は見張りが眠る時間で、待ちの期限ではない）。
+    /// 遅延解放の件数・再利用の一覧の件数・slot・読み戻しを照らす。`wait_blocking` に渡す期限と、コマンドバッファの状態を見る周回の期限は、
+    /// どちらも 5 秒（`WAIT_LIMIT`）。device の破棄の完了待ちは期限を持たない。門の 500 ms は見張りが眠る時間で、待ちの期限ではない。
     #[cfg(all(test, feature = "native-blocking-wait", feature = "fault-injection"))]
     mod pending_release_device_tests {
         use super::super::GATE_EXPIRY;
