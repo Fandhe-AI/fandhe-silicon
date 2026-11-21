@@ -158,6 +158,10 @@ name = "backend_metal_copy_clear"
 required-features = ["backend-metal", "native-blocking-wait"]
 
 [[test]]
+name = "backend_metal_decision_policies"
+required-features = ["backend-metal", "fault-injection"]
+
+[[test]]
 name = "backend_metal_destroy"
 required-features = ["backend-metal"]
 
