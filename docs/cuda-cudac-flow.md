@@ -56,8 +56,126 @@ cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wa
 
 10 件が通り、5 件が `ignored` と数えられる。
 
+## 完了の条件の確かめ（2/2）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-525。ポインタのみ）。
+
+時点のコミット: `858674c5`。`docs/spec` の gitlink は `ac56f928301ffca0c15d857b56302916a3cce0fb`。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| (1) | 試験の宣言 | `858674c5` の `crates/contract/src/cuda_cudac_flow_device_tests.rs` に `grep -c` を当て、`crates/contract/src/lib.rs` に `git grep -n -F` を当てる | 出力 (1) |
+| (2) | 受け手の試験の名前 | `git grep -n` で 5 つの関数名を 1 つずつ引く | 出力 (2) |
+| (3) | 投入の門の所在 | `git grep -n -F` で `DISPATCH_EXECUTION_ENABLED` の宣言の行を引く | 出力 (3) |
+| (4) | device に触らない試験 | `cargo test -p fandhe-silicon-contract` の 2 つの実行 | 出力 (4) |
+| (5) | 依存と crates の差 | `858674c5^ 858674c5` の差 | 出力 (5) |
+| (6) | CI | 1/2 のマージの後の main の push の run | 出力 (6) |
+
+`858674c5^` は 1/2 の squash `858674c5` の親。(4) の `cargo test` は作業木で流した。
+
+出力 (1):
+
+```text
+$ git show 858674c5:crates/contract/src/cuda_cudac_flow_device_tests.rs | grep -c '^[[:space:]]*#\[test\]'
+15
+$ git show 858674c5:crates/contract/src/cuda_cudac_flow_device_tests.rs | grep -c '^[[:space:]]*#\[ignore'
+5
+$ git grep -n -F 'mod cuda_cudac_flow_device_tests;' 858674c5 -- crates/contract/src/lib.rs
+858674c5:crates/contract/src/lib.rs:74:mod cuda_cudac_flow_device_tests;
+```
+
+出力 (2):
+
+```text
+$ git grep -n "fn cudac_gemm_add_relu_odd_matches_reference(" 858674c5 -- crates/contract/src/cuda_cudac_flow_device_tests.rs
+858674c5:crates/contract/src/cuda_cudac_flow_device_tests.rs:1429:    fn cudac_gemm_add_relu_odd_matches_reference() {
+$ git grep -n "fn cudac_gemm_add_relu_sq512_matches_reference(" 858674c5 -- crates/contract/src/cuda_cudac_flow_device_tests.rs
+858674c5:crates/contract/src/cuda_cudac_flow_device_tests.rs:1437:    fn cudac_gemm_add_relu_sq512_matches_reference() {
+$ git grep -n "fn cudac_gemm_add_relu_sq2048_matches_reference(" 858674c5 -- crates/contract/src/cuda_cudac_flow_device_tests.rs
+858674c5:crates/contract/src/cuda_cudac_flow_device_tests.rs:1445:    fn cudac_gemm_add_relu_sq2048_matches_reference() {
+$ git grep -n "fn cudac_scores_and_topk_small_match_reference(" 858674c5 -- crates/contract/src/cuda_cudac_flow_device_tests.rs
+858674c5:crates/contract/src/cuda_cudac_flow_device_tests.rs:1453:    fn cudac_scores_and_topk_small_match_reference() {
+$ git grep -n "fn cudac_scores_and_topk_large_match_reference(" 858674c5 -- crates/contract/src/cuda_cudac_flow_device_tests.rs
+858674c5:crates/contract/src/cuda_cudac_flow_device_tests.rs:1461:    fn cudac_scores_and_topk_large_match_reference() {
+```
+
+出力 (3):
+
+```text
+$ git grep -n -F 'const DISPATCH_EXECUTION_ENABLED: bool = cfg!(test);' 858674c5 -- crates/contract/src/backend_cuda.rs
+858674c5:crates/contract/src/backend_cuda.rs:1764:const DISPATCH_EXECUTION_ENABLED: bool = cfg!(test);
+```
+
+出力 (4):
+
+```text
+$ cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait,test-support --lib cuda_cudac_flow_device_tests 2>&1 | grep -E '^(running|test result:)|\.\.\. ignored, requires a CUDA device$'
+running 15 tests
+test cuda_cudac_flow_device_tests::device::cudac_gemm_add_relu_odd_matches_reference ... ignored, requires a CUDA device
+test cuda_cudac_flow_device_tests::device::cudac_gemm_add_relu_sq2048_matches_reference ... ignored, requires a CUDA device
+test cuda_cudac_flow_device_tests::device::cudac_gemm_add_relu_sq512_matches_reference ... ignored, requires a CUDA device
+test cuda_cudac_flow_device_tests::device::cudac_scores_and_topk_large_match_reference ... ignored, requires a CUDA device
+test cuda_cudac_flow_device_tests::device::cudac_scores_and_topk_small_match_reference ... ignored, requires a CUDA device
+test result: ok. 10 passed; 0 failed; 5 ignored; 0 measured; 199 filtered out; finished in 0.07s
+$ cargo test -p fandhe-silicon-contract --features backend-cuda --test backend_cuda_unsafe_count 2>&1 | grep -E '^(running|test result:)'
+running 1 test
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+```
+
+出力 (5):
+
+```text
+$ git diff --stat 858674c5^ 858674c5 -- Cargo.lock deps-approved.toml Cargo.toml crates/core crates/contract/Cargo.toml crates/contract/src/backend_cuda.rs crates/contract/tests
+$ git diff -U0 858674c5^ 858674c5 -- crates/contract/src/lib.rs | grep '^[-+]' | grep -v -e '^+++ ' -e '^--- '
++
++// `CudaC` の入力から作ったパイプラインで GEMM→加算→Relu とバッチの積和→部分 Top-k を投入する device の要る試験とその純粋な部品（TASK-525 のポインタ）。
++#[cfg(all(
++    test,
++    feature = "backend-cuda",
++    feature = "native-blocking-wait",
++    feature = "test-support",
++    not(target_arch = "wasm32")
++))]
++mod cuda_cudac_flow_device_tests;
+$ git diff --name-only 858674c5^ 858674c5 -- crates
+crates/contract/src/cuda_cudac_flow_device_tests.rs
+crates/contract/src/lib.rs
+```
+
+出力 (6):
+
+```text
+$ gh run list --branch main --event push --commit 858674c5a3d9a8b9c241b40c41ae1921be54e686 --workflow ci.yml --json databaseId --jq '.[].databaseId'
+44949760398
+$ gh run view 44949760398 --json conclusion,headSha,jobs --jq '.conclusion, .headSha, (.jobs[]|select(.name|test("^make (verify|deny)"))|"\(.name): \(.conclusion)")'
+success
+858674c5a3d9a8b9c241b40c41ae1921be54e686
+make verify + build-profiles (macos-latest): success
+make deny (cargo-deny): success
+make verify (fmt + clippy + test): success
+$ gh run view 44949760398 --json jobs --jq '.jobs[]|select(.name=="make verify (fmt + clippy + test)")|.databaseId'
+136984874107
+$ gh run view 44949760398 --job 136984874107 --log | grep -oE 'test cuda_cudac_flow_device_tests::(device::cudac_[a-z0-9_]+|pure_tests::[a-z0-9_]+) \.\.\. (ok|ignored, requires a CUDA device)' | sort | uniq -c
+      2 test cuda_cudac_flow_device_tests::device::cudac_gemm_add_relu_odd_matches_reference ... ignored, requires a CUDA device
+      2 test cuda_cudac_flow_device_tests::device::cudac_gemm_add_relu_sq2048_matches_reference ... ignored, requires a CUDA device
+      2 test cuda_cudac_flow_device_tests::device::cudac_gemm_add_relu_sq512_matches_reference ... ignored, requires a CUDA device
+      2 test cuda_cudac_flow_device_tests::device::cudac_scores_and_topk_large_match_reference ... ignored, requires a CUDA device
+      2 test cuda_cudac_flow_device_tests::device::cudac_scores_and_topk_small_match_reference ... ignored, requires a CUDA device
+      2 test cuda_cudac_flow_device_tests::pure_tests::batch_launch_shapes_and_scale_checks ... ok
+      2 test cuda_cudac_flow_device_tests::pure_tests::byte_conversions_and_the_output_line ... ok
+      2 test cuda_cudac_flow_device_tests::pure_tests::each_dispatch_takes_one_constant_of_packed_u32 ... ok
+      2 test cuda_cudac_flow_device_tests::pure_tests::elementwise_launch_uses_256_threads_and_rejects_zero ... ok
+      2 test cuda_cudac_flow_device_tests::pure_tests::flow_reference_is_ascending_mul_add_then_add_then_relu ... ok
+      2 test cuda_cudac_flow_device_tests::pure_tests::flow_rows_have_their_input_and_addend_lengths ... ok
+      2 test cuda_cudac_flow_device_tests::pure_tests::gemm_launch_covers_columns_and_rows_with_16x16_blocks ... ok
+      2 test cuda_cudac_flow_device_tests::pure_tests::kernel_sources_declare_their_entries_without_headers ... ok
+      2 test cuda_cudac_flow_device_tests::pure_tests::merge_candidates_drops_sentinels_and_orders_by_total_order_then_index ... ok
+      2 test cuda_cudac_flow_device_tests::pure_tests::scores_reference_and_inputs_are_deterministic ... ok
+```
+
 ## 段
 
 | 段 | 内容 | Issue |
 | -- | ---- | ----- |
 | 1/2 | CUDA C の入力のフローの device の要る試験を ignore 付きで足す | #5007 |
+| 2/2 | 完了の条件の確かめ | #5008 |
