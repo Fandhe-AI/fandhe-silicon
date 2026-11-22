@@ -210,6 +210,10 @@ name = "backend_metal_request_no_other_provider"
 required-features = ["backend-metal", "backend-vulkan", "backend-cuda", "fault-injection"]
 
 [[test]]
+name = "backend_metal_texture"
+required-features = ["backend-metal", "graphics", "fault-injection"]
+
+[[test]]
 name = "backend_metal_usage_role"
 required-features = ["backend-metal", "native-blocking-wait"]
 
