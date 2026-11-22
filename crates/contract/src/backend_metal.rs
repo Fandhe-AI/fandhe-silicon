@@ -10403,6 +10403,7 @@ mod imp {
         // DEV-98
         /// 世代が `c`（0〜7）より高い `supportsFamily` に `NO` と答えた device で、family の 7 行の
         /// `query_ex` が表の値どおり、`query` が同じ段階。`NoApi` の行は変わらない。
+        /// 前提: 試験を流す機材の最高世代は 7 以上（上限 `c` ちょうどまで本物が真と答える）。
         #[test]
         #[ignore = "touches the Metal device; run only in a dedicated device session"]
         fn a_no_above_the_ceiling_gives_the_table_values_over_the_device() {
