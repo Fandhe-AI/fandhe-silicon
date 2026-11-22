@@ -117,19 +117,19 @@ $ git grep -n -F 'fn capture_with_no_above(' 2826fc5b -- crates/contract/src/bac
 (4)
 
 ```text
-$ cargo test -p fandhe-silicon-contract --all-features --lib backend_metal::family_answer_tests 2>&1 | grep -E '^(running|test result:)|^test backend_metal::family_answer_tests::'
+$ cargo test -p fandhe-silicon-contract --all-features --lib backend_metal::family_answer_tests -- --test-threads=1 2>&1 | grep -E '^(running|test result:)|^test backend_metal::family_answer_tests::'
 running 3 tests
 test backend_metal::family_answer_tests::a_no_above_the_ceiling_gives_the_table_value_and_not_s0 ... ok
 test backend_metal::family_answer_tests::expected_names_every_family_row_once ... ok
 test backend_metal::family_answer_tests::the_first_yes_is_captured_and_no_call_is_made_above_the_ceiling ... ok
 test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 594 filtered out; finished in 0.00s
-$ cargo test -p fandhe-silicon-contract --features backend-metal --lib backend_metal::family_answer_tests
+$ cargo test -p fandhe-silicon-contract --features backend-metal --lib backend_metal::family_answer_tests 2>&1 | grep -E '^(running|test result:)'
 running 3 tests
 test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 198 filtered out; finished in 0.00s
-$ cargo test -p fandhe-silicon-contract --all-features --lib backend_metal::capability_tests
+$ cargo test -p fandhe-silicon-contract --all-features --lib backend_metal::capability_tests 2>&1 | grep -E '^(running|test result:)'
 running 8 tests
 test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 589 filtered out; finished in 0.00s
-$ cargo test -p fandhe-silicon-contract --all-features --test backend_metal_unsafe_count
+$ cargo test -p fandhe-silicon-contract --all-features --test backend_metal_unsafe_count 2>&1 | grep -E '^(running|test result:)'
 running 1 test
 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
 ```
@@ -153,6 +153,7 @@ $ gh run list --branch main --event push --commit 2826fc5b8adf4138a1fa5bfdf847c4
 $ gh run view 45012167343 --json conclusion,headSha,jobs --jq '.conclusion, .headSha, (.jobs[]|select(.name|test("^make (verify|deny)"))|"\(.name): \(.conclusion)")'
 success
 2826fc5b8adf4138a1fa5bfdf847c40f75344584
+make verify + build-profiles (macos-latest): success
 make verify (fmt + clippy + test): success
 make deny (cargo-deny): success
 $ gh run view 45012167343 --json jobs --jq '.jobs[]|select(.name=="make verify + build-profiles (macos-latest)")|.databaseId'
