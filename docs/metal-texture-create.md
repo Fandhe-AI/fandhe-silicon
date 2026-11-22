@@ -150,16 +150,16 @@ $ git grep -n 'impl TextureOps for MetalDevice\|fn textures(&self)\|const CREATE
 ### 出力 (4)
 
 ```text
-$ cargo test -p fandhe-silicon-contract --features backend-metal,graphics --lib texture_plan_tests
+$ cargo test -p fandhe-silicon-contract --features backend-metal,graphics --lib texture_plan_tests 2>&1 | grep -E '^(running|test result:)'
 running 6 tests
 test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 212 filtered out; finished in 0.00s
-$ cargo test -p fandhe-silicon-contract --features backend-metal,graphics --lib create_key_tests
+$ cargo test -p fandhe-silicon-contract --features backend-metal,graphics --lib create_key_tests 2>&1 | grep -E '^(running|test result:)'
 running 2 tests
 test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 216 filtered out; finished in 0.00s
-$ cargo test -p fandhe-silicon-contract --features backend-metal --lib create_key_tests
+$ cargo test -p fandhe-silicon-contract --features backend-metal --lib create_key_tests 2>&1 | grep -E '^(running|test result:)'
 running 2 tests
 test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 201 filtered out; finished in 0.00s
-$ cargo test -p fandhe-silicon-contract --all-features --test backend_metal_unsafe_count --test backend_metal_no_recording
+$ cargo test -p fandhe-silicon-contract --all-features --test backend_metal_unsafe_count --test backend_metal_no_recording 2>&1 | grep -E '^(running|test result:)'
 running 10 tests
 test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
 running 1 test
@@ -186,7 +186,7 @@ $ git show 9d63bb5e^:crates/contract/tests/backend_metal_unsafe_count.rs | grep 
         block: 10,
 $ git show 331b7b77:crates/contract/tests/backend_metal_unsafe_count.rs | grep 'block:'
         block: 11,
-$ cargo test -p fandhe-silicon-contract --all-features --test backend_metal_unsafe_count
+$ cargo test -p fandhe-silicon-contract --all-features --test backend_metal_unsafe_count 2>&1 | grep -E '^(running|test result:)'
 running 1 test
 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
 ```
