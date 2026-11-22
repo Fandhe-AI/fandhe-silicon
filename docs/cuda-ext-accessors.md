@@ -184,4 +184,4 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 | 表の行 | 前の値 → 今の値 | 測ったコマンド |
 | ------ | --------------- | -------------- |
 | 「相互運用と故障の差し込みの口（2/4）」の拡張の 4 操作の文 | 4 操作とも上書きしておらず、trait の既定の本体のまま → `export_image`・`import_image`・`export_semaphore_timeline` は既定の本体のまま。`import_semaphore_timeline` は unix のビルドで上書きする（所在は [cuda-import-semaphore-timeline](cuda-import-semaphore-timeline.md)） | `git grep -n -F "fn import_semaphore_timeline(" -- crates/contract/src/backend_cuda.rs` |
-| 同じ節の対応する試験の文 | 拡張の timeline 2 操作の既定の本体 → `export_semaphore_timeline` は既定の本体、fd の無い timeline のハンドルの `import_semaphore_timeline` は `InvalidArgument` | `grep -n -e "fn extension_ops_keep_the_trait_defaults" -e "carries an fd" crates/contract/tests/backend_cuda_ext_interop.rs` |
+| 同じ節の対応する試験の文 | 拡張の timeline 2 操作の既定の本体 → `export_semaphore_timeline` は既定の本体、unix のビルドでは、fd の無い timeline のハンドルの `import_semaphore_timeline` は `InvalidArgument` | `grep -n -e "fn extension_ops_keep_the_trait_defaults" -e "carries an fd" crates/contract/tests/backend_cuda_ext_interop.rs` |
