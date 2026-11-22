@@ -215,3 +215,11 @@ make deny (cargo-deny): success
 | 表の行 | 前の値 → 今の値 | 照らす試験 |
 | ------ | --------------- | ---------- |
 | 「入力の分類と配置の検査（1/4）」の `create_pipeline` が照らす順 | 順 1 は入力の分類 → 入力の分類の前に `check_not_lost` を呼ぶ。模擬のロストの後は、呼んだ時点の世代の `DeviceLost { generation }` を返し、入力の分類・`layout.slots` の重複・NUL のバイトの照らしと NVRTC のコンパイルに入らない | `create_pipeline_after_the_loss_returns_device_lost_without_compiling`（device の要る試験） |
+
+## 今の値の補い（base 931ba492）
+
+記録時点の表と既存の節は書き換えない。以下は base `931ba492` に対するこの変更の後の今の値。所在は [cuda-sticky-error](cuda-sticky-error.md) の 1/2 の節（TASK-194）。
+
+| 表の行 | 前の値 → 今の値 | 照らす試験 |
+| ------ | --------------- | ---------- |
+| 「NVRTC のコンパイルとパイプラインの表（2/4）」の失敗の表の、ドライバのそのほかの失敗（不正なアドレスを含む） | `BackendFailure { op: "cuModuleLoadData" / "cuModuleGetFunction" }` → sticky error の 11 の値は、成果物の分類より先に、移した後の世代の `DeviceLost { generation }` で device をロストへ移す。ほかは前の値のまま | `a_sticky_error_on_each_call_path_returns_device_lost_and_notifies_once`（device の要る試験） |

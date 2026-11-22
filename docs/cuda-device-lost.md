@@ -354,3 +354,11 @@ $ gh run view 44897887185 --job 136827333610 --log | grep -oE 'test [a-z_:]*(a_w
 | 3/3 | 完了の条件の確かめ | #3836 |
 | 4/5 | device の要る試験を強める | #8436 |
 | 5/5 | 完了の条件の確かめ | #8437 |
+
+## 今の値の補い（base 931ba492）
+
+記録時点の表と既存の節は書き換えない。以下は base `931ba492` に対するこの変更の後の今の値。所在は [cuda-sticky-error](cuda-sticky-error.md) の 1/2 の節（TASK-194）。
+
+| 表の行 | 前の値 → 今の値 | 照らす試験 |
+| ------ | --------------- | ---------- |
+| 「所在」の `check_not_lost` の行の `is_lost` | `fault-injection` の無いビルドでは常に偽 → CUDA の呼び出しの sticky error を受けた後と、feature `fault-injection` のビルドの模擬のロストの後に真 | `after_a_sticky_error_every_operation_returns_device_lost`（device の要る試験） |

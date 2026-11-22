@@ -263,3 +263,11 @@ $ gh run view 44700838580 --job 136168551823 --log | awk -F'\t' '$2=="make deps-
 $ git diff 3dd568dec28b556be7b014adcf235cea8e90de29^ 298023cab4e686ba9487b1ad9264083c5df99782 -- crates/contract/src/backend_cuda.rs | grep -c '^[-+].*unsafe'
 0
 ```
+
+## 今の値の補い（base 931ba492）
+
+記録時点の表と既存の節は書き換えない。以下は base `931ba492` に対するこの変更の後の今の値。所在は [cuda-sticky-error](cuda-sticky-error.md) の 1/2 の節（TASK-194）。
+
+| 表の行 | 前の値 → 今の値 | 照らす試験 |
+| ------ | --------------- | ---------- |
+| 「所在」の「失敗の写し」の行 | 4 つの関数 → device の操作の中の CUDA の呼び出しの失敗は、4 つの関数より先に `CudaDevice::enter_lost_if_sticky` を通り、sticky error は `DeviceLost { generation }`。4 つの関数の返す値は前のまま | `sticky_error_description_covers_the_eleven_codes_and_not_the_others`・`a_non_sticky_error_keeps_the_device`（device の要る試験） |
