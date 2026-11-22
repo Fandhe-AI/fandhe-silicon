@@ -252,3 +252,12 @@ record: commit=371a82d97296979a98969bbc84e0838b81bd7b9c documents=10 public_item
 | 表の行 | 前の値 → 今の値 | 照らす試験 |
 | ------ | --------------- | ---------- |
 | 「一括投入（3/5）」の、投入済みの表を回収する場所の列挙（`submit`・`submit_many`・`poll`・`on_complete`） | その 4 つ → feature `native-blocking-wait` のビルドでは `wait_blocking` も、待つ前と待った後に投入済みの表を回収し、待った後に終端になった登録済みの callback を呼ぶ | `the_wait_releases_held_buffers_and_calls_registered_callbacks`（device の要る試験） |
+
+## 今の値の補い（base 931ba492）
+
+記録時点の表と既存の節は書き換えない。以下は base `931ba492` に対するこの変更の後の今の値。所在は [cuda-sticky-error](cuda-sticky-error.md) の 1/2 の節（TASK-194）。
+
+| 表の行 | 前の値 → 今の値 | 照らす試験 |
+| ------ | --------------- | ---------- |
+| 「記録先の集合と submit（1/5）」の順 5（event の記録の失敗） | `BackendFailure { op: "record_event" }` → sticky error は移した後の世代の `DeviceLost { generation }` で device をロストへ移す。ほかは `BackendFailure { op: "record_event" }` | `every_sticky_code_is_reported_with_its_own_name`・`a_non_sticky_error_keeps_the_device`（device の要る試験） |
+| 「投入の完了の問い合わせ（2/5）」の event の問い合わせの失敗 | `Lost` → `Lost`。失敗が sticky error なら device をロストへ移す | `a_sticky_error_from_the_event_query_loses_the_device`（device の要る試験） |
