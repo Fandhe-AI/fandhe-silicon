@@ -107,6 +107,57 @@ $ cargo test -p fandhe-silicon-contract --features backend-metal,test-support --
 
 `test result: ok. 10 passed; 0 failed; 0 ignored` が出る（純粋な部分の 10 本）。
 
+## 定数と精度を付けた作成と投入（4/5）
+
+### 所在
+
+| 項目 | 事実 | 確かめ方 |
+| ---- | ---- | -------- |
+| ファイル | `crates/contract/src/metal_specialized_options_device_tests.rs` | `crates/contract/src/lib.rs` の `mod metal_specialized_options_device_tests;`（`cfg` は `test`・`backend-metal`・`test-support`） |
+| device の部分 | 同ファイルの `device` module（`cfg` は `target_os = "macos"` と `native-blocking-wait`）。2 本とも `#[ignore]` | `device` の `#[test]` |
+| 純粋な部分 | 同ファイルの `pure_tests`（どの OS でも走る） | 下の「確かめ方」 |
+
+### 組む入力
+
+| 項目 | 値 |
+| ---- | -- |
+| `PipelineInput` | `MslSpecializedWithOptions` |
+| 数学モード | `MslMathMode::Safe` |
+| 関数の精度 | `MslFloatFunctions::Precise` |
+| 定数 | 番号 0 が `U32`、番号 1 が `Bool` |
+| `BindingLayout` | slot 0 の 1 件 |
+| 宣言 | slot 0 の `U32`・shape `[2]`・stride `[1]`・alignment 4 |
+
+### device の要る試験
+
+| 試験 | 照らすもの | 出す行の形 |
+| ---- | ---------- | ---------- |
+| `specialized_safe_precise_is_created_through_both_entries` | 定数 `(7, true)` の入力が `create_pipeline` と `create_pipeline_checked` のどちらでも `Ok` | `<口の名前> result=<ok または種類>` |
+| `specialized_constants_reach_the_output_after_one_dispatch` | 定数 `(7, true)` と `(9, false)` のそれぞれで `create_pipeline_checked` と `dispatch_checked` を 1 回ずつ流し、出力の 2 語が `[7, 1]`・`[9, 0]` | `constants value=<数> flag=<真偽> words=<語,語>` |
+
+### 既存の試験との当て先
+
+| 照らすもの | 試験 |
+| ---------- | ---- |
+| 定数・`Safe`・`Precise` を付けた `create_pipeline` の作成 | `backend_metal.rs` の `msl_specialized_with_options_is_created_for_every_mode_and_function_choice`（数学モード 2 値と関数の精度 2 値の組で `Ok`） |
+| 同じ作成の `create_pipeline_checked` の側 | この節の `specialized_safe_precise_is_created_through_both_entries` |
+| 1 回の投入で定数の値が出ること | この節の `specialized_constants_reach_the_output_after_one_dispatch` |
+| `Fast` と `Fast` の組の作成 | `msl_specialized_with_options_is_created_for_every_mode_and_function_choice` |
+| キャッシュキーの分け（device に触れない） | `backend_metal.rs` の `specialized_with_options_keys_do_not_mix_with_other_inputs` |
+
+### 待ちの上限
+
+- 1 回の投入の完了の待ちは 60 秒まで（`WAIT`）。
+- 各試験の本体は 600 秒まで（`LIMIT`）。超えると失敗にする。
+
+### 確かめ方
+
+```console
+$ cargo test -p fandhe-silicon-contract --features backend-metal,test-support --lib metal_specialized_options_device_tests
+```
+
+`test result: ok. 8 passed; 0 failed; 0 ignored` が出る（純粋な部分の 8 本）。
+
 ## 確かめ方
 
 ```console
@@ -120,3 +171,4 @@ $ make measure-verify
 | 1/5 | 数学モードと関数の精度を付けた入力で一覧の全入口を受け付けるコマンド（1/5） |
 | 2/5 | 4 つのカーネルの照らし（2/5） |
 | 3/5 | 数学モード Safe の MSL と metallib の 17 ケース（3/5） |
+| 4/5 | 定数と精度を付けた作成と投入（4/5） |
