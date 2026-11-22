@@ -81,9 +81,143 @@ cargo test -p fandhe-silicon-contract --features backend-metal,graphics,fault-in
 
 macOS では 5 件が `ignored` と数えられる。macOS 以外では `running 0 tests` になる。
 
+## 完了の条件の確かめ（3/3）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-385。ポインタのみ）。
+
+時点のコミット: `331b7b77`（2/3 のマージの後の main）。`docs/spec` の gitlink: `8b7ee91d68bbe1e1e16c7028bc83d0bcba671fc8`。1/3 の squash のコミット: `9d63bb5e`。
+コマンドは時点のコミットに当てた。`cargo test` は作業木で流した。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| --- | --- | --- | --- |
+| (1) | 試験の宣言 | 時点のコミットの `backend_metal_texture.rs` の `#[test]`・`#[ignore` の数と、`backend_metal.rs` の `texture_plan_tests`・`create_key_tests` の `#[test]` の数（`awk` で module の範囲を切って数える） | 出力 (1) |
+| (2) | 受け手の試験の名前 | 2/3 の 5 本と `texture_plan_tests` の 6 本を、名前ごとに `git grep -n` で引く | 出力 (2) |
+| (3) | 作る操作の所在 | `impl TextureOps for MetalDevice`・`fn textures(&self)`・`const CREATE_TEXTURE_QUERY` を `git grep -n` で引く | 出力 (3) |
+| (4) | device に触らない試験 | `texture_plan_tests`・`create_key_tests`（2 つの feature の組）・`backend_metal_unsafe_count`・`backend_metal_no_recording` を流す | 出力 (4) |
+| (5) | 依存と `[[test]]` の 1 節 | 1/3 の squash のコミットの親から時点のコミットまでの差と `make deps-check` | 出力 (5) |
+| (6) | `unsafe` の数 | `backend_metal_unsafe_count.rs` の `block:` の行を 1/3 の親と時点のコミットで引き、試験を流す | 出力 (6) |
+| (7) | CI | 時点のコミットの main の push の run の conclusion と headSha、3 つの job の conclusion、`verify-macos` の job のログの 5 本の `... ignored` の行 | 出力 (7) |
+
+### 出力 (1)
+
+```text
+$ git show 331b7b77:crates/contract/tests/backend_metal_texture.rs | grep -c '^#\[test\]'
+5
+$ git show 331b7b77:crates/contract/tests/backend_metal_texture.rs | grep -c '^#\[ignore'
+5
+$ git show 331b7b77:crates/contract/src/backend_metal.rs | awk '/^mod texture_plan_tests \{/,/^\}/' | grep -c '^[[:space:]]*#\[test\]'
+6
+$ git show 331b7b77:crates/contract/src/backend_metal.rs | awk '/^mod create_key_tests \{/,/^\}/' | grep -c '^[[:space:]]*#\[test\]'
+3
+```
+
+### 出力 (2)
+
+```text
+$ git grep -n "fn both_profiles_have_textures_and_answer_s2_for_the_create_texture_key(" 331b7b77 -- crates
+331b7b77:crates/contract/tests/backend_metal_texture.rs:89:fn both_profiles_have_textures_and_answer_s2_for_the_create_texture_key() {
+$ git grep -n "fn queries_return_the_creation_values_for_every_kind(" 331b7b77 -- crates
+331b7b77:crates/contract/tests/backend_metal_texture.rs:117:fn queries_return_the_creation_values_for_every_kind() {
+$ git grep -n "fn every_format_without_a_required_feature_creates_a_2d_texture(" 331b7b77 -- crates
+331b7b77:crates/contract/tests/backend_metal_texture.rs:209:fn every_format_without_a_required_feature_creates_a_2d_texture() {
+$ git grep -n "fn rejected_descriptors_do_not_use_an_identifier(" 331b7b77 -- crates
+331b7b77:crates/contract/tests/backend_metal_texture.rs:243:fn rejected_descriptors_do_not_use_an_identifier() {
+$ git grep -n "fn creation_after_a_simulated_loss_is_device_lost(" 331b7b77 -- crates
+331b7b77:crates/contract/tests/backend_metal_texture.rs:303:fn creation_after_a_simulated_loss_is_device_lost() {
+$ git grep -n "fn dimension_layers_and_samples_select_the_texture_kind(" 331b7b77 -- crates
+331b7b77:crates/contract/src/backend_metal.rs:2943:    fn dimension_layers_and_samples_select_the_texture_kind() {
+$ git grep -n "fn mip_levels_and_bytes_follow_the_descriptor(" 331b7b77 -- crates
+331b7b77:crates/contract/src/backend_metal.rs:2986:    fn mip_levels_and_bytes_follow_the_descriptor() {
+$ git grep -n "fn usages_map_to_the_metal_flags(" 331b7b77 -- crates
+331b7b77:crates/contract/src/backend_metal.rs:3002:    fn usages_map_to_the_metal_flags() {
+$ git grep -n "fn the_common_check_runs_first_with_the_metal_limits(" 331b7b77 -- crates
+331b7b77:crates/contract/src/backend_metal.rs:3070:    fn the_common_check_runs_first_with_the_metal_limits() {
+$ git grep -n "fn descriptors_outside_the_provided_range_are_unsupported(" 331b7b77 -- crates
+331b7b77:crates/contract/src/backend_metal.rs:3127:    fn descriptors_outside_the_provided_range_are_unsupported() {
+$ git grep -n "fn every_floor_format_needs_no_feature_and_takes_the_basic_usages(" 331b7b77 -- crates
+331b7b77:crates/contract/src/backend_metal.rs:3162:    fn every_floor_format_needs_no_feature_and_takes_the_basic_usages() {
+```
+
+### 出力 (3)
+
+```text
+$ git grep -n 'impl TextureOps for MetalDevice\|fn textures(&self)\|const CREATE_TEXTURE_QUERY' 331b7b77 -- crates/contract/src/backend_metal.rs
+331b7b77:crates/contract/src/backend_metal.rs:3391:const CREATE_TEXTURE_QUERY: CapabilityQuery = CapabilityQuery {
+331b7b77:crates/contract/src/backend_metal.rs:5327:        fn textures(&self) -> Option<&dyn TextureOps> {
+331b7b77:crates/contract/src/backend_metal.rs:6462:    impl TextureOps for MetalDevice {
+```
+
+### 出力 (4)
+
+```text
+$ cargo test -p fandhe-silicon-contract --features backend-metal,graphics --lib texture_plan_tests
+running 6 tests
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 212 filtered out; finished in 0.00s
+$ cargo test -p fandhe-silicon-contract --features backend-metal,graphics --lib create_key_tests
+running 2 tests
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 216 filtered out; finished in 0.00s
+$ cargo test -p fandhe-silicon-contract --features backend-metal --lib create_key_tests
+running 2 tests
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 201 filtered out; finished in 0.00s
+$ cargo test -p fandhe-silicon-contract --all-features --test backend_metal_unsafe_count --test backend_metal_no_recording
+running 10 tests
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+running 1 test
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+```
+
+### 出力 (5)
+
+```text
+$ git diff --stat 9d63bb5e^..331b7b77 -- Cargo.lock deps-approved.toml Cargo.toml
+$ git diff -U0 9d63bb5e^..331b7b77 -- crates/contract/Cargo.toml | grep '^[-+]' | grep -v -e '^+++ ' -e '^--- '
++[[test]]
++name = "backend_metal_texture"
++required-features = ["backend-metal", "graphics", "fault-injection"]
++
+$ make deps-check; echo "exit=$?"
+exit=0
+```
+
+### 出力 (6)
+
+```text
+$ git show 9d63bb5e^:crates/contract/tests/backend_metal_unsafe_count.rs | grep 'block:'
+        block: 10,
+$ git show 331b7b77:crates/contract/tests/backend_metal_unsafe_count.rs | grep 'block:'
+        block: 11,
+$ cargo test -p fandhe-silicon-contract --all-features --test backend_metal_unsafe_count
+running 1 test
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+```
+
+### 出力 (7)
+
+```text
+$ gh run view 45021485673 --json conclusion,headSha
+{"conclusion":"success","headSha":"331b7b77ef22f25feae852a17a6af8c7a98f1e95"}
+$ gh run view 45021485673 --json jobs --jq '.jobs[] | select(.name=="make verify (fmt + clippy + test)" or .name=="make verify + build-profiles (macos-latest)" or .name=="make deny (cargo-deny)") | .name + " " + .conclusion'
+make verify (fmt + clippy + test) success
+make verify + build-profiles (macos-latest) success
+make deny (cargo-deny) success
+$ gh run view 45021485673 --json jobs --jq '.jobs[] | select(.name=="make verify + build-profiles (macos-latest)") | .databaseId'
+137205166881
+$ gh run view 45021485673 --job 137205166881 --log | grep -oE 'both_profiles_have_textures_and_answer_s2_for_the_create_texture_key \.\.\. ignored' | sort | uniq -c
+      2 both_profiles_have_textures_and_answer_s2_for_the_create_texture_key ... ignored
+$ gh run view 45021485673 --job 137205166881 --log | grep -oE 'queries_return_the_creation_values_for_every_kind \.\.\. ignored' | sort | uniq -c
+      2 queries_return_the_creation_values_for_every_kind ... ignored
+$ gh run view 45021485673 --job 137205166881 --log | grep -oE 'every_format_without_a_required_feature_creates_a_2d_texture \.\.\. ignored' | sort | uniq -c
+      2 every_format_without_a_required_feature_creates_a_2d_texture ... ignored
+$ gh run view 45021485673 --job 137205166881 --log | grep -oE 'rejected_descriptors_do_not_use_an_identifier \.\.\. ignored' | sort | uniq -c
+      2 rejected_descriptors_do_not_use_an_identifier ... ignored
+$ gh run view 45021485673 --job 137205166881 --log | grep -oE 'creation_after_a_simulated_loss_is_device_lost \.\.\. ignored' | sort | uniq -c
+      2 creation_after_a_simulated_loss_is_device_lost ... ignored
+```
+
 ## 段
 
 | 段 | 内容 | Issue |
 | --- | --- | --- |
 | 1/3 | テクスチャの作成と作成の鍵を実装する | #4609 |
 | 2/3 | テクスチャの作成と問い合わせの device の要る試験を ignore 付きで足す | #4610 |
+| 3/3 | 完了の条件の確かめ | #4611 |
