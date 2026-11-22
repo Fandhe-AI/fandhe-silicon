@@ -2720,6 +2720,17 @@ struct MetalCapabilitySnapshot {
     apple_family: Option<u8>,
 }
 
+/// Apple の GPU family の世代を 9 から 1 へ順に `supports` で問い、最初に真を返した世代を返す。
+/// どの世代でも偽なら `None`（Apple の family なし）。真を返した後の世代は問わない。
+/// `no_above` が `Some(c)` なら、世代が `c` より高い問いは `supports` を呼ばずに偽と答える。
+/// `imp` の `capture_with_no_above` が `supportsFamily` の答えを渡して呼ぶ。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn highest_apple_family(no_above: Option<u8>, mut supports: impl FnMut(u8) -> bool) -> Option<u8> {
+    (1..=9).rev().find(|&generation| {
+        no_above.is_none_or(|ceiling| generation <= ceiling) && supports(generation)
+    })
+}
+
 /// family の行が `S2` にならない device で返す値。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3064,6 +3075,122 @@ mod capability_tests {
     }
 }
 
+#[cfg(test)]
+mod family_answer_tests {
+    //! GPU family の問いの答えと能力の表の値の確かめ（TASK-185。どの OS でも流れる）。
+    use super::*;
+
+    /// `S2`・理由なし・`RuntimeApi`。
+    const YES: CapabilityQuery = CapabilityQuery {
+        level: CapabilityLevel::S2,
+        unsupported_reason: None,
+        evidence: Some(CapabilityEvidence::RuntimeApi),
+    };
+    /// `Unsupported`・`NotSupported`・`RuntimeApi`。
+    const NO: CapabilityQuery = CapabilityQuery {
+        level: CapabilityLevel::Unsupported,
+        unsupported_reason: Some(UnsupportedReason::NotSupported),
+        evidence: Some(CapabilityEvidence::RuntimeApi),
+    };
+    /// 表に行の無い鍵と同じ値。
+    const UNL: CapabilityQuery = UNLISTED_FEATURE_QUERY;
+
+    /// family の 7 行の値。添字は `NO` と答えない世代の上限 `c`（0〜9。0 はどの世代も `NO`）。
+    pub(super) const EXPECTED: [(FeatureId, [CapabilityQuery; 10]); 7] = [
+        (
+            FEATURE_EXPERIMENTAL_COOPERATIVE_MATRIX,
+            [UNL, NO, NO, NO, NO, NO, NO, YES, YES, YES],
+        ),
+        (
+            FEATURE_SHADER_F16,
+            [UNL, YES, YES, YES, YES, YES, YES, YES, YES, YES],
+        ),
+        (
+            FEATURE_SUBGROUP,
+            [UNL, UNL, UNL, UNL, UNL, UNL, UNL, YES, YES, YES],
+        ),
+        (
+            FEATURE_SUBGROUP_BARRIER,
+            [UNL, UNL, UNL, UNL, YES, YES, YES, YES, YES, YES],
+        ),
+        (
+            FEATURE_SHADER_FLOAT32_ATOMIC,
+            [UNL, UNL, UNL, UNL, UNL, UNL, UNL, YES, YES, YES],
+        ),
+        (
+            FEATURE_MAPPABLE_PRIMARY_BUFFERS,
+            [NO, YES, YES, YES, YES, YES, YES, YES, YES, YES],
+        ),
+        (
+            FEATURE_TEXTURE_COMPRESSION_ASTC_HDR,
+            [UNL, NO, NO, NO, NO, NO, YES, YES, YES, YES],
+        ),
+    ];
+
+    /// 9 から 1 へ順に問い、最初に真を返した世代で止まる。どれも偽なら `None`。
+    /// 上限より高い世代では `supports` を呼ばない。
+    #[test]
+    fn the_first_yes_is_captured_and_no_call_is_made_above_the_ceiling() {
+        /// (上限, 真を返す世代の上限, 捕捉する世代, `supports` を呼んだ世代の並び)
+        type Case = (Option<u8>, u8, Option<u8>, &'static [u8]);
+        let cases: [Case; 7] = [
+            (None, 9, Some(9), &[9]),
+            (None, 6, Some(6), &[9, 8, 7, 6]),
+            (None, 0, None, &[9, 8, 7, 6, 5, 4, 3, 2, 1]),
+            (Some(9), 9, Some(9), &[9]),
+            (Some(6), 9, Some(6), &[6]),
+            (Some(6), 4, Some(4), &[6, 5, 4]),
+            (Some(0), 9, None, &[]),
+        ];
+        for (no_above, yes_up_to, captured, called) in cases {
+            let mut calls = Vec::new();
+            let got = highest_apple_family(no_above, |generation| {
+                calls.push(generation);
+                generation <= yes_up_to
+            });
+            assert_eq!(got, captured, "{no_above:?} {yes_up_to}");
+            assert_eq!(calls, called, "{no_above:?} {yes_up_to}");
+        }
+    }
+
+    // DEV-98
+    /// 世代が `c` より高い問いに `NO` と答えた捕捉では、family の 7 行が表の値どおりで、
+    /// どれも `S0` でない（捕捉の失敗の `S0` とは別）。`NoApi` の行は変わらない。
+    #[test]
+    fn a_no_above_the_ceiling_gives_the_table_value_and_not_s0() {
+        for ceiling in 0..=9u8 {
+            let snapshot = MetalCapabilitySnapshot {
+                apple_family: highest_apple_family(Some(ceiling), |_| true),
+            };
+            for (feature, values) in EXPECTED {
+                let got = metal_capability_of(Some(&snapshot), feature);
+                assert_eq!(got, values[usize::from(ceiling)], "{feature:?} {ceiling}");
+                assert_ne!(got.level, CapabilityLevel::S0, "{feature:?} {ceiling}");
+            }
+            assert_eq!(
+                metal_capability_of(Some(&snapshot), FEATURE_VULKAN_EXTERNAL_MEMORY_FD),
+                CapabilityQuery {
+                    level: CapabilityLevel::Unsupported,
+                    unsupported_reason: Some(UnsupportedReason::NoApi),
+                    evidence: Some(CapabilityEvidence::RuntimeApi),
+                }
+            );
+        }
+    }
+
+    /// 表の family の行と `EXPECTED` の鍵が 1 対 1 で、同じ並び。
+    #[test]
+    fn expected_names_every_family_row_once() {
+        let family_rows: Vec<FeatureId> = METAL_FEATURE_TABLE
+            .iter()
+            .filter(|row| matches!(row.rule, MetalRule::AppleFamily { .. }))
+            .map(|row| row.feature)
+            .collect();
+        let expected: Vec<FeatureId> = EXPECTED.iter().map(|(feature, _)| *feature).collect();
+        assert_eq!(family_rows, expected);
+    }
+}
+
 #[cfg(target_os = "macos")]
 mod imp {
     use std::collections::HashMap;
@@ -3094,7 +3221,7 @@ mod imp {
         DISPATCH_EXECUTION_ENABLED, MAX_FUNCTION_CONSTANT_INDEX, cache_key_version, host_range,
         metal_cache_key, usage_access_range,
     };
-    use super::{MetalCapabilitySnapshot, metal_capability_of};
+    use super::{MetalCapabilitySnapshot, highest_apple_family, metal_capability_of};
     #[cfg(feature = "graphics")]
     use super::{TargetTable, create_pair_or_release, offscreen_target_plan};
     use super::{destroy_in_order, run_callbacks};
@@ -3236,6 +3363,9 @@ mod imp {
         command_queue_none: bool,
         /// 能力の判定の材料を捕捉せず、捕捉の失敗として扱う（`query` は family の行で `S0` を返す）。
         capability_capture_fails: bool,
+        /// `Some(c)` なら、能力の判定の材料を捕捉し直し、世代が `c` より高い Apple の family の
+        /// `supportsFamily` を呼ばずに `NO` と答える（`Some(0)` はどの世代も `NO`）。
+        apple_family_no_above: Option<u8>,
     }
 
     /// 要求の組み合わせを照らし、device を作って返す。本物の `request` と差し込みの型が共有する。
@@ -3335,6 +3465,9 @@ mod imp {
         let adapter_name = device.name().to_string();
 
         let mut created = MetalDevice::new(id, generation, adapter_name, limits, device, queue);
+        if let Some(ceiling) = faults.apple_family_no_above {
+            created.capabilities = Some(capture_with_no_above(&created.device, Some(ceiling)));
+        }
         if faults.capability_capture_fails {
             created.capabilities = None;
         }
@@ -4483,21 +4616,32 @@ mod imp {
 
     /// device が満たす Apple の GPU family の最も高い世代を問い合わせる。`MetalDevice::new` が 1 回だけ呼ぶ。
     fn capture_capabilities(device: &ProtocolObject<dyn MTLDevice>) -> MetalCapabilitySnapshot {
-        const APPLE_FAMILIES: [(MTLGPUFamily, u8); 9] = [
-            (MTLGPUFamily::Apple9, 9),
-            (MTLGPUFamily::Apple8, 8),
-            (MTLGPUFamily::Apple7, 7),
-            (MTLGPUFamily::Apple6, 6),
-            (MTLGPUFamily::Apple5, 5),
-            (MTLGPUFamily::Apple4, 4),
-            (MTLGPUFamily::Apple3, 3),
-            (MTLGPUFamily::Apple2, 2),
-            (MTLGPUFamily::Apple1, 1),
+        capture_with_no_above(device, None)
+    }
+
+    /// `capture_capabilities` の本体。`no_above` が `Some(c)` なら、世代が `c` より高い family の
+    /// `supportsFamily` を呼ばずに `NO` と答える（`request_with` の `Faults` の差し込みが渡す）。
+    fn capture_with_no_above(
+        device: &ProtocolObject<dyn MTLDevice>,
+        no_above: Option<u8>,
+    ) -> MetalCapabilitySnapshot {
+        /// 世代 1〜9 の Apple の GPU family（添字は世代から 1 を引いた値）。
+        const APPLE_FAMILIES: [MTLGPUFamily; 9] = [
+            MTLGPUFamily::Apple1,
+            MTLGPUFamily::Apple2,
+            MTLGPUFamily::Apple3,
+            MTLGPUFamily::Apple4,
+            MTLGPUFamily::Apple5,
+            MTLGPUFamily::Apple6,
+            MTLGPUFamily::Apple7,
+            MTLGPUFamily::Apple8,
+            MTLGPUFamily::Apple9,
         ];
-        let apple_family = APPLE_FAMILIES
-            .iter()
-            .find(|(family, _)| device.supportsFamily(*family))
-            .map(|&(_, generation)| generation);
+        let apple_family = highest_apple_family(no_above, |generation| {
+            APPLE_FAMILIES
+                .get(usize::from(generation).wrapping_sub(1))
+                .is_some_and(|&family| device.supportsFamily(family))
+        });
         MetalCapabilitySnapshot { apple_family }
     }
 
