@@ -46,8 +46,27 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 確かめ方: `cargo test -p fandhe-silicon-contract --all-features --lib backend_metal::family_answer_tests`（3 件が通る）。
 
+## 答えを差し替えた device の試験（2/3）
+
+`imp` module の `family_no_device_tests` に、`Faults::apple_family_no_above` を付けて `request_with` で作った device の試験を 2 本置く。`cargo test` の既定では流れない。
+
+| 項目 | 値 |
+| ---- | -- |
+| module | `backend_metal::imp::family_no_device_tests`（macOS でだけビルドされる） |
+| `#[ignore]` | `touches the Metal device; run only in a dedicated device session` |
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `a_no_above_the_ceiling_gives_the_table_values_over_the_device` | 上限 `c` が 0〜7 の device で、family の 7 行の `query_ex` が 1/3 の表の値、`query` がその段階。`FEATURE_VULKAN_EXTERNAL_MEMORY_FD` が `Unsupported`・`NoApi`・`RuntimeApi` |
+| `an_answered_no_is_distinct_from_the_capture_failure` | 上限 0 の device の family の 7 行が 1/3 の表の `c` = 0 の値で、`query` が `Unsupported`。`Faults::capability_capture_fails` の device と、2 つの差し込みを重ねた device の 7 行は `S0`・理由なし・根拠なし |
+
+期待の値は 1/3 の試験と同じ表（`family_answer_tests::EXPECTED`）から取る。
+
+確かめ方: `cargo test -p fandhe-silicon-contract --features backend-metal --lib backend_metal::imp::family_no_device_tests`（macOS で 2 件が `ignored` と数えられる）。
+
 ## 段
 
 | 段 | 内容 | Issue |
 | -- | ---- | ----- |
 | 1/3 | GPU family の問いの答えの差し込みと能力の表の値の試験を足す | #3812 |
+| 2/3 | GPU family の問いの答えを差し替えた device の要る試験を ignore 付きで足す | #3813 |

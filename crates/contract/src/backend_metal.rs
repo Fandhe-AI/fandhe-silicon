@@ -10371,6 +10371,101 @@ mod imp {
         }
     }
 
+    #[cfg(test)]
+    mod family_no_device_tests {
+        //! `supportsFamily` の答えを `NO` に差し替えた device の能力の問合せの確かめ（TASK-185 のポインタ）。
+        use super::super::family_answer_tests::EXPECTED;
+        use super::*;
+        use fandhe_silicon_core::capability::CapabilityEvidence;
+        use fandhe_silicon_core::error::UnsupportedReason;
+        use fandhe_silicon_core::feature_key::FEATURE_VULKAN_EXTERNAL_MEMORY_FD;
+
+        fn compute_request() -> DeviceRequest {
+            DeviceRequest {
+                backend: BackendKind::Metal,
+                profile: Profile::ComputeOnly,
+                ownership: DeviceOwnership::ProductIndependent,
+            }
+        }
+
+        /// 世代が `ceiling` より高い `supportsFamily` に `NO` と答える device を作る。
+        fn device_answering_no_above(ceiling: u8) -> Box<dyn Device> {
+            request_with(
+                compute_request(),
+                Faults {
+                    apple_family_no_above: Some(ceiling),
+                    ..Faults::default()
+                },
+            )
+            .expect("request")
+        }
+
+        // DEV-98
+        /// 世代が `c`（0〜7）より高い `supportsFamily` に `NO` と答えた device で、family の 7 行の
+        /// `query_ex` が表の値どおり、`query` が同じ段階。`NoApi` の行は変わらない。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn a_no_above_the_ceiling_gives_the_table_values_over_the_device() {
+            for ceiling in 0..=7u8 {
+                let device = device_answering_no_above(ceiling);
+                for (feature, values) in EXPECTED {
+                    let want = values[usize::from(ceiling)];
+                    assert_eq!(device.query_ex(feature), want, "{feature:?} {ceiling}");
+                    assert_eq!(device.query(feature), want.level, "{feature:?} {ceiling}");
+                }
+                assert_eq!(
+                    device.query_ex(FEATURE_VULKAN_EXTERNAL_MEMORY_FD),
+                    CapabilityQuery {
+                        level: CapabilityLevel::Unsupported,
+                        unsupported_reason: Some(UnsupportedReason::NoApi),
+                        evidence: Some(CapabilityEvidence::RuntimeApi),
+                    }
+                );
+            }
+        }
+
+        // DEV-98
+        /// どの世代にも `NO` と答えた device の family の行は `Unsupported` で、捕捉の失敗を差し込んだ
+        /// device の `S0` と違う。2 つの差し込みを重ねると捕捉の失敗の `S0` になる。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn an_answered_no_is_distinct_from_the_capture_failure() {
+            let failed = CapabilityQuery {
+                level: CapabilityLevel::S0,
+                unsupported_reason: None,
+                evidence: None,
+            };
+            let no = device_answering_no_above(0);
+            let capture_failed = request_with(
+                compute_request(),
+                Faults {
+                    capability_capture_fails: true,
+                    ..Faults::default()
+                },
+            )
+            .expect("request");
+            let both = request_with(
+                compute_request(),
+                Faults {
+                    capability_capture_fails: true,
+                    apple_family_no_above: Some(0),
+                    ..Faults::default()
+                },
+            )
+            .expect("request");
+            for (feature, values) in EXPECTED {
+                assert_eq!(no.query_ex(feature), values[0], "{feature:?}");
+                assert_eq!(
+                    no.query(feature),
+                    CapabilityLevel::Unsupported,
+                    "{feature:?}"
+                );
+                assert_eq!(capture_failed.query_ex(feature), failed, "{feature:?}");
+                assert_eq!(both.query_ex(feature), failed, "{feature:?}");
+            }
+        }
+    }
+
     /// バッファのコピーとクリアの記録と、投入の後の内容・解放の扱いの device の要る確かめ（TASK-610 のポインタ）。
     ///
     /// 投入は単体試験のビルドで開くので、結果は `download_blocking` の読み戻しを host で作った期待と全バイトで比べる。
