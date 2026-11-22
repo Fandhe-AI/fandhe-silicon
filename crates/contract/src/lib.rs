@@ -61,6 +61,10 @@ mod metal_options_flow_device_tests;
 #[cfg(all(test, feature = "backend-metal", feature = "test-support"))]
 mod metal_options_parity_device_tests;
 
+// 定数と数学モード・関数の精度を付けた特殊化の MSL の作成と投入の device の要る試験とその純粋な部品（TASK-486 のポインタ）。
+#[cfg(all(test, feature = "backend-metal", feature = "test-support"))]
+mod metal_specialized_options_device_tests;
+
 // `Ptx` の入力から作ったパイプラインを投入する device の要る試験とその純粋な部品（TASK-524 のポインタ）。
 #[cfg(all(
     test,
