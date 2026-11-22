@@ -11,6 +11,7 @@
 //! 呼ぶメソッドごとに 1 つずつあり、CPU 側で確かめた前提の語句を保つ。関数の定数の設定の SAFETY
 //! （記録に関わらない `setConstantValue_type_atIndex` の呼び出し）は別に 1 つだけ数える。
 //! テクスチャの記述子を作る呼び出し（`texture2DDescriptorWithPixelFormat_width_height_mipmapped`）の SAFETY も別に 1 つだけ数える。
+//! `create_texture` の記述子へ大きさなどを渡す呼び出し（`texture_plan` の値を渡す）の SAFETY も別に 1 つだけ数える。
 //! 対象はソースの文字列なので feature・target ではゲートせず、Metal の型にも device にも触らない
 //! （どの OS でも流れる）。`unsafe` の個数の試験（`backend_metal_unsafe_count.rs`）と同じ読み方をする。
 
@@ -176,6 +177,17 @@ const DESCRIPTOR_SAFETY_MARKER: &str = "texture2DDescriptorWithPixelFormat_width
 /// 記述子を作る呼び出しの `// SAFETY:` が含んでいなければならない、根拠の語句。
 const DESCRIPTOR_SAFETY_RATIONALE: &[&str] = &["幅と高さ", "定数", "この関数の中だけ"];
 
+/// `create_texture` の記述子へ値を渡す呼び出しに結びつく `// SAFETY:` を見分ける語句。
+const TEXTURE_PLAN_SAFETY_MARKER: &str = "texture_plan";
+
+/// `create_texture` の記述子へ値を渡す呼び出しの `// SAFETY:` が含んでいなければならない、根拠の語句。
+const TEXTURE_PLAN_SAFETY_RATIONALE: &[&str] = &[
+    "validate_texture_descriptor",
+    "1 以上・上限以下",
+    "try_from",
+    "この関数の中だけ",
+];
+
 /// compute encoder へ設定する 3 つの呼び出しの印と、それぞれの `// SAFETY:` が含んでいなければならない語句。
 const ENCODER_SAFETY: &[(&str, &[&str])] = &[
     ("setBuffer_offset_atIndex", &["Retained", "offset", "index"]),
@@ -217,6 +229,7 @@ fn backend_metal_contents_safety_comments_state_the_completed_submission_rationa
             let flat = flatten(text);
             !flat.contains(CONSTANT_SAFETY_MARKER)
                 && !flat.contains(DESCRIPTOR_SAFETY_MARKER)
+                && !flat.contains(TEXTURE_PLAN_SAFETY_MARKER)
                 && !ENCODER_SAFETY
                     .iter()
                     .any(|(marker, _)| flat.contains(marker))
@@ -412,5 +425,40 @@ fn backend_metal_dispatch_execution_gate_stays_closed_outside_unit_tests() {
             "if !DISPATCH_EXECUTION_ENABLED && records.iter().any(|group| !group.is_empty())"
         ),
         "commit_records must reject recorded dispatches while the gate is closed"
+    );
+}
+
+#[test]
+fn backend_metal_texture_plan_safety_comment_keeps_its_rationale() {
+    let comments = safety_comments();
+    let plan: Vec<_> = comments
+        .iter()
+        .filter(|(_, text)| flatten(text).contains(TEXTURE_PLAN_SAFETY_MARKER))
+        .collect();
+    assert_eq!(
+        plan.len(),
+        1,
+        "expected exactly one `// SAFETY:` comment for `{TEXTURE_PLAN_SAFETY_MARKER}`"
+    );
+    let mut misses = Vec::new();
+    for (no, text) in &plan {
+        let flat = flatten(text);
+        if flat.contains("contents()") {
+            misses.push(format!(
+                "src/backend_metal.rs:{no}: the texture plan SAFETY must not mention `contents()`"
+            ));
+        }
+        for phrase in TEXTURE_PLAN_SAFETY_RATIONALE {
+            if !flat.contains(phrase) {
+                misses.push(format!(
+                    "src/backend_metal.rs:{no}: missing `{phrase}` in the texture plan SAFETY comment"
+                ));
+            }
+        }
+    }
+    assert!(
+        misses.is_empty(),
+        "the texture plan SAFETY comment lost its rationale:\n{}",
+        misses.join("\n")
     );
 }

@@ -89,6 +89,12 @@ use fandhe_silicon_core::memory::{
 };
 #[cfg(feature = "graphics")]
 use fandhe_silicon_core::render_target::RenderTargetHandle;
+#[cfg(feature = "graphics")]
+use fandhe_silicon_core::texture::{
+    TextureDescriptor, TextureDimension, TextureUsage, validate_texture_descriptor,
+};
+#[cfg(feature = "graphics")]
+use fandhe_silicon_core::texture_format::TextureFormat;
 
 /// 部分範囲 `[offset, offset + len)` を確保長 `allocation_len` に照らし、ホストの `usize` の組にして返す。
 ///
@@ -2544,6 +2550,213 @@ fn create_pair_or_release<E>(
     }
 }
 
+/// テクスチャの作成で受ける 3 次元の 1 辺の上限。`create_texture` の作成の検査に渡す。
+#[cfg(feature = "graphics")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const MAX_TEXTURE_DIMENSION_3D: u32 = 2048;
+
+/// テクスチャの作成で受ける配列の層数の上限。`create_texture` の作成の検査に渡す。
+#[cfg(feature = "graphics")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const MAX_TEXTURE_ARRAY_LAYERS: u32 = 2048;
+
+/// テクスチャの作成で受けるマルチサンプルのサンプル数。
+#[cfg(feature = "graphics")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const TEXTURE_MULTISAMPLE_COUNT: u32 = 4;
+
+/// Metal のテクスチャの種類（`MTLTextureType` の 5 つの値に当たる）。`texture_plan` が選ぶ。
+#[cfg(feature = "graphics")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TextureKind {
+    /// 1 次元。
+    D1,
+    /// 2 次元・1 層・1 サンプル。
+    D2,
+    /// 2 次元・2 層以上・1 サンプル。
+    D2Array,
+    /// 2 次元・1 層・2 サンプル以上。
+    D2Multisample,
+    /// 3 次元。
+    D3,
+}
+
+/// Metal に渡す用途の旗と置き場の選び。`texture_plan` が記述子の用途と `view_formats` から作る。
+#[cfg(feature = "graphics")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct TextureUsagePlan {
+    /// `ShaderRead` を付ける（`TEXTURE_BINDING`・`STORAGE_BINDING`）。
+    shader_read: bool,
+    /// `ShaderWrite` を付ける（`STORAGE_BINDING`）。
+    shader_write: bool,
+    /// `RenderTarget` を付ける（`RENDER_ATTACHMENT`）。
+    render_target: bool,
+    /// `PixelFormatView` を付ける（`view_formats` に元と違う形式がある）。
+    pixel_format_view: bool,
+    /// 置き場を `Memoryless` にする（`TRANSIENT_ATTACHMENT`）。偽なら `Private`。
+    memoryless: bool,
+}
+
+/// `create_texture` が Metal を呼ぶ前に作る計画。値はどれも作成の検査を通った記述子から作る。
+#[cfg(feature = "graphics")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TexturePlan {
+    /// テクスチャの種類。
+    kind: TextureKind,
+    /// 幅。1 以上。
+    width: usize,
+    /// 高さ。1 以上（1 次元は 1）。
+    height: usize,
+    /// 奥行き。1 以上（3 次元のほかは 1）。
+    depth: usize,
+    /// 配列の長さ。1 以上（2 次元の配列のほかは 1）。
+    array_length: usize,
+    /// mip の段数。1 以上。
+    mip_level_count: usize,
+    /// サンプル数。1 か `TEXTURE_MULTISAMPLE_COUNT`。
+    sample_count: usize,
+    /// 用途の旗と置き場。
+    usage: TextureUsagePlan,
+    /// Metal が作れなかったときに `AllocationFailed` に載せるバイト数（mip 0 の全部の層・サンプル）。
+    requested_bytes: u64,
+}
+
+/// 形式ごとに、受ける用途・4 サンプルのマルチサンプルを受けるか・1 テクセルのバイト数を返す。
+///
+/// 値は wgpu 30.0.1 の `TextureFormat::guaranteed_format_features` を機能なしで引いた用途と
+/// `MULTISAMPLE_X4` の有無で、使うのに機能の要らない形式だけを持つ。`None` の形式はこの背後実装が作らない。
+#[cfg(feature = "graphics")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn texture_format_floor(format: TextureFormat) -> Option<(TextureUsage, bool, u64)> {
+    use TextureFormat as F;
+    let basic = TextureUsage::COPY_SRC | TextureUsage::COPY_DST | TextureUsage::TEXTURE_BINDING;
+    let attachment = basic | TextureUsage::RENDER_ATTACHMENT | TextureUsage::TRANSIENT_ATTACHMENT;
+    let storage = basic | TextureUsage::STORAGE_BINDING;
+    let all = attachment | TextureUsage::STORAGE_BINDING;
+    let row = match format {
+        F::R8Unorm | F::R8Uint | F::R8Sint | F::Stencil8 => (attachment, true, 1),
+        F::R8Snorm => (basic, false, 1),
+        F::R16Uint
+        | F::R16Sint
+        | F::R16Float
+        | F::Rg8Unorm
+        | F::Rg8Uint
+        | F::Rg8Sint
+        | F::Depth16Unorm => (attachment, true, 2),
+        F::Rg8Snorm => (basic, false, 2),
+        F::R32Uint | F::R32Sint => (all, false, 4),
+        F::R32Float | F::Rgba8Unorm | F::Rgba8Uint | F::Rgba8Sint => (all, true, 4),
+        F::Rg16Uint
+        | F::Rg16Sint
+        | F::Rg16Float
+        | F::Rgba8UnormSrgb
+        | F::Bgra8Unorm
+        | F::Bgra8UnormSrgb
+        | F::Rgb10a2Uint
+        | F::Rgb10a2Unorm
+        | F::Depth24Plus
+        | F::Depth32Float => (attachment, true, 4),
+        F::Rgba8Snorm => (storage, false, 4),
+        F::Rgb9e5Ufloat => (basic, false, 4),
+        F::Rg11b10Ufloat => (basic, true, 4),
+        F::Rg32Uint | F::Rg32Sint | F::Rg32Float => (all, false, 8),
+        F::Rgba16Uint | F::Rgba16Sint | F::Rgba16Float => (all, true, 8),
+        F::Depth24PlusStencil8 => (attachment, true, 8),
+        F::Rgba32Uint | F::Rgba32Sint | F::Rgba32Float => (all, false, 16),
+        _ => return None,
+    };
+    Some(row)
+}
+
+/// テクスチャの作成の記述子を、Metal を呼ぶ前に照らして計画にする。device に触らない。
+///
+/// 共通の crate の作成の検査 `validate_texture_descriptor` を、1 次元・2 次元の上限 `max_texture_size`、
+/// 3 次元の上限 `MAX_TEXTURE_DIMENSION_3D`、層数の上限 `MAX_TEXTURE_ARRAY_LAYERS` で先に通し、そのエラーは値のまま返す。
+/// 続けて、この背後実装が作る範囲の外の記述子を `Unsupported` で返す: Apple の GPU family を捕捉していない device、
+/// `texture_format_floor` に無い形式、その形式の受ける用途の外の用途、2 以上のサンプル数で
+/// `TEXTURE_MULTISAMPLE_COUNT` でないか・形式が受けないか・層数が 2 以上のもの。`create_texture` が使う。
+#[cfg(feature = "graphics")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn texture_plan(
+    desc: &TextureDescriptor<'_>,
+    max_texture_size: u32,
+    apple_family: Option<u8>,
+) -> Result<TexturePlan, ContractError> {
+    validate_texture_descriptor(
+        desc,
+        max_texture_size,
+        max_texture_size,
+        MAX_TEXTURE_DIMENSION_3D,
+        MAX_TEXTURE_ARRAY_LAYERS,
+    )?;
+    let unsupported = || ContractError::Unsupported {
+        op: "create_texture",
+        backend: BackendKind::Metal,
+    };
+    if apple_family.is_none() {
+        return Err(unsupported());
+    }
+    let (allowed, multisample, texel_bytes) =
+        texture_format_floor(desc.format).ok_or_else(unsupported)?;
+    if !allowed.contains(desc.usage) {
+        return Err(unsupported());
+    }
+    let layers = desc.size.depth_or_array_layers;
+    if desc.sample_count > 1
+        && (desc.sample_count != TEXTURE_MULTISAMPLE_COUNT || !multisample || layers > 1)
+    {
+        return Err(unsupported());
+    }
+    let kind = match desc.dimension {
+        TextureDimension::D1 => TextureKind::D1,
+        TextureDimension::D2 if desc.sample_count > 1 => TextureKind::D2Multisample,
+        TextureDimension::D2 if layers > 1 => TextureKind::D2Array,
+        TextureDimension::D2 => TextureKind::D2,
+        TextureDimension::D3 => TextureKind::D3,
+        _ => return Err(unsupported()),
+    };
+    let (depth, array_length) = match kind {
+        TextureKind::D3 => (layers, 1),
+        TextureKind::D2Array => (1, layers),
+        _ => (1, 1),
+    };
+    let usage = TextureUsagePlan {
+        shader_read: desc.usage.contains(TextureUsage::TEXTURE_BINDING)
+            || desc.usage.contains(TextureUsage::STORAGE_BINDING),
+        shader_write: desc.usage.contains(TextureUsage::STORAGE_BINDING),
+        render_target: desc.usage.contains(TextureUsage::RENDER_ATTACHMENT),
+        pixel_format_view: desc.view_formats.iter().any(|f| *f != desc.format),
+        memoryless: desc.usage.contains(TextureUsage::TRANSIENT_ATTACHMENT),
+    };
+    let too_large =
+        || ContractError::InvalidArgument("texture size in bytes overflows u64".to_string());
+    let requested_bytes = u64::from(desc.size.width)
+        .checked_mul(u64::from(desc.size.height))
+        .and_then(|v| v.checked_mul(u64::from(layers)))
+        .and_then(|v| v.checked_mul(u64::from(desc.sample_count)))
+        .and_then(|v| v.checked_mul(texel_bytes))
+        .ok_or_else(too_large)?;
+    let to_usize = |v: u32| {
+        usize::try_from(v).map_err(|_| {
+            ContractError::InvalidArgument(format!("texture value does not fit in usize: {v}"))
+        })
+    };
+    Ok(TexturePlan {
+        kind,
+        width: to_usize(desc.size.width)?,
+        height: to_usize(desc.size.height)?,
+        depth: to_usize(depth)?,
+        array_length: to_usize(array_length)?,
+        mip_level_count: to_usize(desc.mip_level_count)?,
+        sample_count: to_usize(desc.sample_count)?,
+        usage,
+        requested_bytes,
+    })
+}
+
 /// 描画先の部品（`TargetTable`・`offscreen_target_plan`・`create_pair_or_release`）の単体試験。device に触らない。
 #[cfg(all(test, feature = "graphics"))]
 mod offscreen_target_tests {
@@ -2687,6 +2900,281 @@ mod offscreen_target_tests {
         .unwrap();
         assert_eq!((color.__backend_id(), depth.__backend_id()), (1, 2));
         assert_eq!(released.get(), 0);
+    }
+}
+
+/// テクスチャの作成の計画（`texture_plan`・`texture_format_floor`）の単体試験。device に触らない。
+#[cfg(all(test, feature = "graphics"))]
+mod texture_plan_tests {
+    use super::*;
+    use fandhe_silicon_core::texture::TextureExtent;
+
+    const MAX: u32 = 16384;
+    const APPLE9: Option<u8> = Some(9);
+
+    fn desc(
+        dimension: TextureDimension,
+        width: u32,
+        height: u32,
+        layers: u32,
+        format: TextureFormat,
+        usage: TextureUsage,
+    ) -> TextureDescriptor<'static> {
+        TextureDescriptor::new(
+            dimension,
+            TextureExtent {
+                width,
+                height,
+                depth_or_array_layers: layers,
+            },
+            format,
+            usage,
+        )
+    }
+
+    fn unsupported() -> ContractError {
+        ContractError::Unsupported {
+            op: "create_texture",
+            backend: BackendKind::Metal,
+        }
+    }
+
+    #[test]
+    fn dimension_layers_and_samples_select_the_texture_kind() {
+        let bind = TextureUsage::TEXTURE_BINDING;
+        let rt = TextureUsage::RENDER_ATTACHMENT;
+        let f = TextureFormat::Rgba8Unorm;
+        let cases = [
+            (
+                desc(TextureDimension::D1, 64, 1, 1, f, bind),
+                TextureKind::D1,
+                (64, 1, 1, 1),
+            ),
+            (
+                desc(TextureDimension::D2, 64, 32, 1, f, bind),
+                TextureKind::D2,
+                (64, 32, 1, 1),
+            ),
+            (
+                desc(TextureDimension::D2, 64, 32, 6, f, bind),
+                TextureKind::D2Array,
+                (64, 32, 1, 6),
+            ),
+            (
+                desc(TextureDimension::D3, 16, 8, 4, f, bind),
+                TextureKind::D3,
+                (16, 8, 4, 1),
+            ),
+        ];
+        for (d, kind, (w, h, depth, array)) in cases {
+            let plan = texture_plan(&d, MAX, APPLE9).unwrap();
+            assert_eq!(plan.kind, kind);
+            assert_eq!(
+                (plan.width, plan.height, plan.depth, plan.array_length),
+                (w, h, depth, array)
+            );
+            assert_eq!((plan.mip_level_count, plan.sample_count), (1, 1));
+        }
+        let mut ms = desc(TextureDimension::D2, 64, 32, 1, f, rt);
+        ms.sample_count = 4;
+        let plan = texture_plan(&ms, MAX, APPLE9).unwrap();
+        assert_eq!(plan.kind, TextureKind::D2Multisample);
+        assert_eq!(plan.sample_count, 4);
+    }
+
+    #[test]
+    fn mip_levels_and_bytes_follow_the_descriptor() {
+        let mut d = desc(
+            TextureDimension::D2,
+            256,
+            128,
+            3,
+            TextureFormat::Rgba16Float,
+            TextureUsage::TEXTURE_BINDING,
+        );
+        d.mip_level_count = 9;
+        let plan = texture_plan(&d, MAX, APPLE9).unwrap();
+        assert_eq!(plan.mip_level_count, 9);
+        assert_eq!(plan.requested_bytes, 256 * 128 * 3 * 8);
+    }
+
+    #[test]
+    fn usages_map_to_the_metal_flags() {
+        let f = TextureFormat::Rgba8Unorm;
+        let plan = |usage| {
+            texture_plan(&desc(TextureDimension::D2, 8, 8, 1, f, usage), MAX, APPLE9)
+                .unwrap()
+                .usage
+        };
+        assert_eq!(
+            plan(TextureUsage::COPY_SRC | TextureUsage::COPY_DST),
+            TextureUsagePlan::default()
+        );
+        assert_eq!(
+            plan(TextureUsage::TEXTURE_BINDING),
+            TextureUsagePlan {
+                shader_read: true,
+                ..TextureUsagePlan::default()
+            }
+        );
+        assert_eq!(
+            plan(TextureUsage::STORAGE_BINDING),
+            TextureUsagePlan {
+                shader_read: true,
+                shader_write: true,
+                ..TextureUsagePlan::default()
+            }
+        );
+        assert_eq!(
+            plan(TextureUsage::RENDER_ATTACHMENT),
+            TextureUsagePlan {
+                render_target: true,
+                ..TextureUsagePlan::default()
+            }
+        );
+        assert_eq!(
+            plan(TextureUsage::RENDER_ATTACHMENT | TextureUsage::TRANSIENT_ATTACHMENT),
+            TextureUsagePlan {
+                render_target: true,
+                memoryless: true,
+                ..TextureUsagePlan::default()
+            }
+        );
+        let views = [TextureFormat::Rgba8UnormSrgb];
+        let mut d = desc(
+            TextureDimension::D2,
+            8,
+            8,
+            1,
+            f,
+            TextureUsage::TEXTURE_BINDING,
+        );
+        d.view_formats = &views;
+        assert!(
+            texture_plan(&d, MAX, APPLE9)
+                .unwrap()
+                .usage
+                .pixel_format_view
+        );
+        let same = [f];
+        d.view_formats = &same;
+        assert!(
+            !texture_plan(&d, MAX, APPLE9)
+                .unwrap()
+                .usage
+                .pixel_format_view
+        );
+    }
+
+    #[test]
+    fn the_common_check_runs_first_with_the_metal_limits() {
+        let f = TextureFormat::Rgba8Unorm;
+        let bind = TextureUsage::TEXTURE_BINDING;
+        let invalid = |d: &TextureDescriptor<'_>| {
+            matches!(
+                texture_plan(d, MAX, APPLE9),
+                Err(ContractError::InvalidArgument(_))
+            )
+        };
+        assert!(invalid(&desc(
+            TextureDimension::D2,
+            8,
+            8,
+            1,
+            f,
+            TextureUsage::empty()
+        )));
+        assert!(invalid(&desc(TextureDimension::D2, MAX + 1, 8, 1, f, bind)));
+        assert!(invalid(&desc(TextureDimension::D1, MAX + 1, 1, 1, f, bind)));
+        assert!(invalid(&desc(TextureDimension::D3, 2049, 1, 1, f, bind)));
+        assert!(invalid(&desc(TextureDimension::D2, 8, 8, 2049, f, bind)));
+        assert!(
+            texture_plan(
+                &desc(TextureDimension::D2, MAX, MAX, 1, f, bind),
+                MAX,
+                APPLE9
+            )
+            .is_ok()
+        );
+        assert!(
+            texture_plan(
+                &desc(TextureDimension::D3, 2048, 2048, 2048, f, bind),
+                MAX,
+                APPLE9
+            )
+            .is_ok()
+        );
+        assert!(
+            texture_plan(
+                &desc(TextureDimension::D2, 8, 8, 2048, f, bind),
+                MAX,
+                APPLE9
+            )
+            .is_ok()
+        );
+        // 作成の検査の値は、Apple の GPU family を捕捉していない device でもそのまま返す。
+        assert!(matches!(
+            texture_plan(
+                &desc(TextureDimension::D2, 8, 8, 1, f, TextureUsage::empty()),
+                MAX,
+                None
+            ),
+            Err(ContractError::InvalidArgument(_))
+        ));
+    }
+
+    #[test]
+    fn descriptors_outside_the_provided_range_are_unsupported() {
+        let bind = TextureUsage::TEXTURE_BINDING;
+        let rt = TextureUsage::RENDER_ATTACHMENT;
+        let d2 = |format, usage| desc(TextureDimension::D2, 8, 8, 1, format, usage);
+        let rejected = |d: &TextureDescriptor<'_>, family| {
+            assert_eq!(texture_plan(d, MAX, family), Err(unsupported()), "{d:?}");
+        };
+        rejected(&d2(TextureFormat::Rgba8Unorm, bind), None);
+        rejected(&d2(TextureFormat::Bc1RgbaUnorm, bind), APPLE9);
+        rejected(&d2(TextureFormat::R16Unorm, bind), APPLE9);
+        rejected(&d2(TextureFormat::Depth32FloatStencil8, rt), APPLE9);
+        rejected(&d2(TextureFormat::R8Snorm, rt), APPLE9);
+        rejected(
+            &d2(TextureFormat::Bgra8Unorm, TextureUsage::STORAGE_BINDING),
+            APPLE9,
+        );
+        rejected(
+            &d2(
+                TextureFormat::R32Uint,
+                TextureUsage::STORAGE_BINDING | TextureUsage::STORAGE_ATOMIC,
+            ),
+            APPLE9,
+        );
+        let mut ms = d2(TextureFormat::R32Uint, rt);
+        ms.sample_count = 4;
+        rejected(&ms, APPLE9);
+        let mut ms8 = d2(TextureFormat::Rgba8Unorm, rt);
+        ms8.sample_count = 8;
+        rejected(&ms8, APPLE9);
+        let mut ms_array = desc(TextureDimension::D2, 8, 8, 2, TextureFormat::Rgba8Unorm, rt);
+        ms_array.sample_count = 4;
+        rejected(&ms_array, APPLE9);
+    }
+
+    #[test]
+    fn every_floor_format_needs_no_feature_and_takes_the_basic_usages() {
+        let basic = TextureUsage::COPY_SRC | TextureUsage::COPY_DST | TextureUsage::TEXTURE_BINDING;
+        let mut provided = 0;
+        for &format in TextureFormat::all() {
+            match texture_format_floor(format) {
+                Some((usage, _, bytes)) => {
+                    provided += 1;
+                    assert_eq!(format.required_feature(), None, "{format:?}");
+                    assert!(usage.contains(basic), "{format:?}");
+                    assert!(!usage.contains(TextureUsage::STORAGE_ATOMIC), "{format:?}");
+                    assert!([1, 2, 4, 8, 16].contains(&bytes), "{format:?}");
+                }
+                None => assert!(format.required_feature().is_some(), "{format:?}"),
+            }
+        }
+        assert_eq!(provided, 42);
     }
 }
 
@@ -2897,6 +3385,15 @@ fn metal_evaluate(rule: &MetalRule, snapshot: Option<&MetalCapabilitySnapshot>) 
     }
 }
 
+/// テクスチャを作る操作の行の鍵（`API_DEVICE_CREATE_TEXTURE`）の値。捕捉の値によらない。
+#[cfg(feature = "graphics")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const CREATE_TEXTURE_QUERY: CapabilityQuery = CapabilityQuery {
+    level: CapabilityLevel::S2,
+    unsupported_reason: None,
+    evidence: None,
+};
+
 /// 表示先の鍵の表。`METAL_FEATURE_TABLE` に行の無い鍵のときに引く。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 static METAL_SURFACE_TABLE: [FeatureRow<MetalRule>; 1] = [FeatureRow {
@@ -2906,12 +3403,17 @@ static METAL_SURFACE_TABLE: [FeatureRow<MetalRule>; 1] = [FeatureRow {
 }];
 
 /// 捕捉した値と表から 1 つの機能の値を決める純粋な関数。下位の API を呼ばない。
-/// `MetalDevice` の `query`・`query_ex` から呼ばれる。
+/// `MetalDevice` の `query`・`query_ex` から呼ばれる。feature `graphics` のビルドでは、テクスチャを作る操作の
+/// 行の鍵に、表を引かずに `CREATE_TEXTURE_QUERY` を返す。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn metal_capability_of(
     snapshot: Option<&MetalCapabilitySnapshot>,
     feature: FeatureId,
 ) -> CapabilityQuery {
+    #[cfg(feature = "graphics")]
+    if feature == fandhe_silicon_core::capability::API_DEVICE_CREATE_TEXTURE {
+        return CREATE_TEXTURE_QUERY;
+    }
     let table: &[FeatureRow<MetalRule>] = if find_row(&METAL_FEATURE_TABLE, feature).is_some() {
         &METAL_FEATURE_TABLE
     } else {
@@ -3191,6 +3693,64 @@ mod family_answer_tests {
     }
 }
 
+/// テクスチャとサンプラーを作る操作の行の 2 つの鍵の値の試験（TASK-385。どの OS でも流れる）。
+#[cfg(test)]
+mod create_key_tests {
+    use super::*;
+    use fandhe_silicon_core::capability::{API_DEVICE_CREATE_SAMPLER, API_DEVICE_CREATE_TEXTURE};
+
+    /// 捕捉の値 5 つ: 捕捉の失敗・Apple の family なし・世代 1・6・9。
+    fn captures() -> [Option<MetalCapabilitySnapshot>; 5] {
+        let snap = |g| Some(MetalCapabilitySnapshot { apple_family: g });
+        [
+            None,
+            snap(None),
+            snap(Some(1)),
+            snap(Some(6)),
+            snap(Some(9)),
+        ]
+    }
+
+    #[cfg(feature = "graphics")]
+    #[test]
+    fn create_texture_key_is_s2_without_reason_or_evidence_for_every_capture() {
+        for s in captures() {
+            assert_eq!(
+                metal_capability_of(s.as_ref(), API_DEVICE_CREATE_TEXTURE),
+                CapabilityQuery {
+                    level: CapabilityLevel::S2,
+                    unsupported_reason: None,
+                    evidence: None,
+                },
+                "{s:?}"
+            );
+        }
+    }
+
+    #[cfg(not(feature = "graphics"))]
+    #[test]
+    fn create_texture_key_has_no_row_without_graphics() {
+        for s in captures() {
+            assert_eq!(
+                metal_capability_of(s.as_ref(), API_DEVICE_CREATE_TEXTURE),
+                UNLISTED_FEATURE_QUERY,
+                "{s:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn create_sampler_key_has_no_row() {
+        for s in captures() {
+            assert_eq!(
+                metal_capability_of(s.as_ref(), API_DEVICE_CREATE_SAMPLER),
+                UNLISTED_FEATURE_QUERY,
+                "{s:?}"
+            );
+        }
+    }
+}
+
 #[cfg(target_os = "macos")]
 mod imp {
     use std::collections::HashMap;
@@ -3224,6 +3784,8 @@ mod imp {
     use super::{MetalCapabilitySnapshot, highest_apple_family, metal_capability_of};
     #[cfg(feature = "graphics")]
     use super::{TargetTable, create_pair_or_release, offscreen_target_plan};
+    #[cfg(feature = "graphics")]
+    use super::{TextureKind, TexturePlan, texture_plan};
     use super::{destroy_in_order, run_callbacks};
     #[cfg(feature = "graphics")]
     use fandhe_silicon_core::execution::ConstantBinding;
@@ -3234,6 +3796,12 @@ mod imp {
     };
     #[cfg(feature = "graphics")]
     use fandhe_silicon_core::render_target::RenderTargetHandle;
+    #[cfg(feature = "graphics")]
+    use fandhe_silicon_core::sampler::{SamplerDescriptor, SamplerHandle};
+    #[cfg(feature = "graphics")]
+    use fandhe_silicon_core::texture::{TextureDescriptor, TextureHandle, TextureOps, TextureView};
+    #[cfg(feature = "graphics")]
+    use fandhe_silicon_core::texture_format::TextureFormat;
 
     #[cfg(feature = "artifact-inspection")]
     use super::{ARTIFACT_READ_LIMIT, artifact_path_str, read_written_artifact};
@@ -3641,6 +4209,9 @@ mod imp {
         /// 描画先のテクスチャの表（色と深度）。テクスチャを作る間は錠を握らない。
         #[cfg(feature = "graphics")]
         targets: Mutex<TargetTable<Retained<ProtocolObject<dyn MTLTexture>>>>,
+        /// `create_texture` が作ったテクスチャの表。テクスチャを作る間は錠を握らない。
+        #[cfg(feature = "graphics")]
+        textures: Mutex<TargetTable<Retained<ProtocolObject<dyn MTLTexture>>>>,
         /// 試験専用。`Some` の間は `commit_records` が確定を遅らせ、ここに溜める（`None` なら従来どおり即確定）。
         /// 確定していないコマンドバッファは完了しないので、登録の時点で未完了の状態を決定的に作れる。
         /// 製品のビルドには存在しない。
@@ -4249,6 +4820,8 @@ mod imp {
                 graphics_enabled: false,
                 #[cfg(feature = "graphics")]
                 targets: Mutex::new(TargetTable::new()),
+                #[cfg(feature = "graphics")]
+                textures: Mutex::new(TargetTable::new()),
                 #[cfg(test)]
                 commit_hold: Mutex::new(None),
                 #[cfg(test)]
@@ -4746,6 +5319,12 @@ mod imp {
 
         #[cfg(feature = "artifact-inspection")]
         fn artifact_hooks(&self) -> Option<&dyn ArtifactHooks> {
+            Some(self)
+        }
+
+        /// テクスチャを作る操作の実装（この型自身）を返す。プロファイルによらない（TASK-385 のポインタ）。
+        #[cfg(feature = "graphics")]
+        fn textures(&self) -> Option<&dyn TextureOps> {
             Some(self)
         }
 
@@ -5766,6 +6345,171 @@ mod imp {
                     backend: BACKEND,
                 },
             )
+        }
+    }
+
+    #[cfg(feature = "graphics")]
+    impl MetalDevice {
+        /// テクスチャの表の錠を取る。表は壊れない更新だけなので、汚れていても中身を使う。
+        fn lock_textures(
+            &self,
+        ) -> MutexGuard<'_, TargetTable<Retained<ProtocolObject<dyn MTLTexture>>>> {
+            self.textures.lock().unwrap_or_else(|e| e.into_inner())
+        }
+
+        /// 計画のとおりの記述子でテクスチャを 1 つ作る。`create_texture` が使う。Metal が作れなかった場合は `None`。
+        fn new_texture(
+            &self,
+            plan: &TexturePlan,
+            pixel_format: MTLPixelFormat,
+        ) -> Option<Retained<ProtocolObject<dyn MTLTexture>>> {
+            let descriptor = MTLTextureDescriptor::new();
+            descriptor.setTextureType(match plan.kind {
+                TextureKind::D1 => MTLTextureType::Type1D,
+                TextureKind::D2 => MTLTextureType::Type2D,
+                TextureKind::D2Array => MTLTextureType::Type2DArray,
+                TextureKind::D2Multisample => MTLTextureType::Type2DMultisample,
+                TextureKind::D3 => MTLTextureType::Type3D,
+            });
+            descriptor.setPixelFormat(pixel_format);
+            // SAFETY: 記述子の大きさ・奥行き・配列の長さ・mip の段数・サンプル数の 6 つの setter だけを呼ぶ。
+            // 渡す値は `texture_plan` が返した値で、`validate_texture_descriptor` を通った記述子から作り、
+            // どれも 1 以上・上限以下で、`usize` への変換は `try_from` で確かめた。記述子はこの関数の中だけで持つ。
+            unsafe {
+                descriptor.setWidth(plan.width);
+                descriptor.setHeight(plan.height);
+                descriptor.setDepth(plan.depth);
+                descriptor.setArrayLength(plan.array_length);
+                descriptor.setMipmapLevelCount(plan.mip_level_count);
+                descriptor.setSampleCount(plan.sample_count);
+            }
+            descriptor.setStorageMode(if plan.usage.memoryless {
+                MTLStorageMode::Memoryless
+            } else {
+                MTLStorageMode::Private
+            });
+            let mut usage = MTLTextureUsage::Unknown;
+            if plan.usage.shader_read {
+                usage |= MTLTextureUsage::ShaderRead;
+            }
+            if plan.usage.shader_write {
+                usage |= MTLTextureUsage::ShaderWrite;
+            }
+            if plan.usage.render_target {
+                usage |= MTLTextureUsage::RenderTarget;
+            }
+            if plan.usage.pixel_format_view {
+                usage |= MTLTextureUsage::PixelFormatView;
+            }
+            descriptor.setUsage(usage);
+            self.device.newTextureWithDescriptor(&descriptor)
+        }
+    }
+
+    /// テクスチャの形式を Metal の形式に写す。`texture_plan` が受けた形式だけを呼び、ほかは `None`。
+    #[cfg(feature = "graphics")]
+    fn metal_texture_format(format: TextureFormat) -> Option<MTLPixelFormat> {
+        use TextureFormat as F;
+        let pixel_format = match format {
+            F::R8Unorm => MTLPixelFormat::R8Unorm,
+            F::R8Snorm => MTLPixelFormat::R8Snorm,
+            F::R8Uint => MTLPixelFormat::R8Uint,
+            F::R8Sint => MTLPixelFormat::R8Sint,
+            F::R16Uint => MTLPixelFormat::R16Uint,
+            F::R16Sint => MTLPixelFormat::R16Sint,
+            F::R16Float => MTLPixelFormat::R16Float,
+            F::Rg8Unorm => MTLPixelFormat::RG8Unorm,
+            F::Rg8Snorm => MTLPixelFormat::RG8Snorm,
+            F::Rg8Uint => MTLPixelFormat::RG8Uint,
+            F::Rg8Sint => MTLPixelFormat::RG8Sint,
+            F::R32Uint => MTLPixelFormat::R32Uint,
+            F::R32Sint => MTLPixelFormat::R32Sint,
+            F::R32Float => MTLPixelFormat::R32Float,
+            F::Rg16Uint => MTLPixelFormat::RG16Uint,
+            F::Rg16Sint => MTLPixelFormat::RG16Sint,
+            F::Rg16Float => MTLPixelFormat::RG16Float,
+            F::Rgba8Unorm => MTLPixelFormat::RGBA8Unorm,
+            F::Rgba8UnormSrgb => MTLPixelFormat::RGBA8Unorm_sRGB,
+            F::Rgba8Snorm => MTLPixelFormat::RGBA8Snorm,
+            F::Rgba8Uint => MTLPixelFormat::RGBA8Uint,
+            F::Rgba8Sint => MTLPixelFormat::RGBA8Sint,
+            F::Bgra8Unorm => MTLPixelFormat::BGRA8Unorm,
+            F::Bgra8UnormSrgb => MTLPixelFormat::BGRA8Unorm_sRGB,
+            F::Rgb9e5Ufloat => MTLPixelFormat::RGB9E5Float,
+            F::Rgb10a2Uint => MTLPixelFormat::RGB10A2Uint,
+            F::Rgb10a2Unorm => MTLPixelFormat::RGB10A2Unorm,
+            F::Rg11b10Ufloat => MTLPixelFormat::RG11B10Float,
+            F::Rg32Uint => MTLPixelFormat::RG32Uint,
+            F::Rg32Sint => MTLPixelFormat::RG32Sint,
+            F::Rg32Float => MTLPixelFormat::RG32Float,
+            F::Rgba16Uint => MTLPixelFormat::RGBA16Uint,
+            F::Rgba16Sint => MTLPixelFormat::RGBA16Sint,
+            F::Rgba16Float => MTLPixelFormat::RGBA16Float,
+            F::Rgba32Uint => MTLPixelFormat::RGBA32Uint,
+            F::Rgba32Sint => MTLPixelFormat::RGBA32Sint,
+            F::Rgba32Float => MTLPixelFormat::RGBA32Float,
+            F::Stencil8 => MTLPixelFormat::Stencil8,
+            F::Depth16Unorm => MTLPixelFormat::Depth16Unorm,
+            F::Depth24Plus | F::Depth32Float => MTLPixelFormat::Depth32Float,
+            F::Depth24PlusStencil8 => MTLPixelFormat::Depth32Float_Stencil8,
+            _ => return None,
+        };
+        Some(pixel_format)
+    }
+
+    /// テクスチャを作る操作。作成とテクスチャの破棄の口を持ち、view の破棄は何もしない。サンプラーは作らない。
+    #[cfg(feature = "graphics")]
+    impl TextureOps for MetalDevice {
+        /// ロストの照らし、作成の計画（`texture_plan`）、形式の写しの順に Metal を呼ぶ前に照らし、テクスチャを 1 つ作る。
+        ///
+        /// ロストの後は `DeviceLost`。計画のエラーはそのまま返す。2 以上のサンプル数を device が受けないときと、
+        /// 写し先の無い形式は `Unsupported`。Metal が作れなかった場合と識別子が尽きた場合は
+        /// `AllocationFailed`（mip 0 の全部の層・サンプルのバイト数）。handle は記述子の値をそのまま持つ。
+        fn create_texture(
+            &self,
+            desc: &TextureDescriptor<'_>,
+        ) -> Result<TextureHandle, ContractError> {
+            self.check_not_lost()?;
+            let generation = self.current_generation();
+            let apple_family = self.capabilities.as_ref().and_then(|c| c.apple_family);
+            let plan = texture_plan(desc, self.limits.max_texture_size, apple_family)?;
+            let unsupported = || ContractError::Unsupported {
+                op: "create_texture",
+                backend: BACKEND,
+            };
+            if plan.sample_count > 1 && !self.device.supportsTextureSampleCount(plan.sample_count) {
+                return Err(unsupported());
+            }
+            let pixel_format = metal_texture_format(desc.format).ok_or_else(unsupported)?;
+            let failed = || ContractError::AllocationFailed {
+                requested_bytes: plan.requested_bytes,
+            };
+            let texture = self.new_texture(&plan, pixel_format).ok_or_else(failed)?;
+            let id = self.lock_textures().insert(texture).ok_or_else(failed)?;
+            Ok(TextureHandle::__backend_new(generation, id, self.id, desc))
+        }
+
+        fn destroy_texture(&self, texture: TextureHandle) {
+            // 別の device の handle は無視する。自分の表から外すと、テクスチャは最後の参照が落ちて解放される。
+            if texture.__backend_device_id() != self.id {
+                return;
+            }
+            let removed = self.lock_textures().remove(texture.__backend_id());
+            drop(removed);
+        }
+
+        fn destroy_view<'t>(&self, view: TextureView<'t>) {
+            let _ = view;
+        }
+
+        fn create_sampler(
+            &self,
+            _desc: &SamplerDescriptor<'_>,
+        ) -> Result<SamplerHandle, ContractError> {
+            Err(ContractError::Unsupported {
+                op: "create_sampler",
+                backend: BACKEND,
+            })
         }
     }
 
