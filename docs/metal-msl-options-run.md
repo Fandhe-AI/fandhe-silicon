@@ -39,6 +39,43 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | `tests/options_cmd.rs`（macOS 以外の unix で 6 本、macOS で 8 本、unix でない OS で 5 本） | 上の「コマンド」の終了コードと出力。UTF-8 でない引数と、macOS の 3 つの照合の失敗は、標準エラーの文で止まった段も照らす |
 | `tests/options_device.rs` の `msl_entries_return_pipelines_with_options`・`specialized_entries_return_pipelines_with_options` | 一覧の行ごとに子プロセスを起動し、全行が終了コード 0（1 行の待ちは 60 秒まで。超えたら止めて `timeout` と数える） |
 
+## 4 つのカーネルの照らし（2/5）
+
+### 所在
+
+| 項目 | 事実 | 確かめ方 |
+| ---- | ---- | -------- |
+| ファイル | `crates/contract/src/metal_options_flow_device_tests.rs` | `crates/contract/src/lib.rs` の `mod metal_options_flow_device_tests;`（`cfg` は `test`・`backend-metal`・`test-support`） |
+| device の部分 | 同ファイルの `device` module（`cfg` は `target_os = "macos"` と `native-blocking-wait`）。5 本とも `#[ignore]` | `device::gemm`・`device::flow` の `#[test]` |
+| 純粋な部分 | 同ファイルの `pure_tests`（どの OS でも走る） | 下の「確かめ方」 |
+
+### 組む入力
+
+| 役割 | 組む `PipelineInput` | 数学モード | 関数の精度 |
+| ---- | -------------------- | ---------- | ---------- |
+| 特殊化する GEMM | `MslSpecializedWithOptions` | `MslMathMode::Safe` | `MslFloatFunctions::Precise` |
+| 特殊化しない GEMM・加算・Relu | `MslWithOptions` | `MslMathMode::Safe` | （欄なし） |
+
+### device の要る試験
+
+| 試験 | 照らすもの |
+| ---- | ---------- |
+| `device::gemm` の `specialized_gemm_sq512_matches_reference_with_options`・`specialized_gemm_sq2048_matches_reference_with_options` | 特殊化する GEMM の出力と CPU の参照 |
+| `device::flow` の `gemm_add_relu_sq512_matches_reference_with_options`・`gemm_add_relu_sq2048_matches_reference_with_options`・`gemm_add_relu_odd_matches_reference_with_options` | GEMM→加算→Relu の各段の出力と CPU の参照 |
+
+### 待ちの上限
+
+- 1 回の投入の完了の待ちは 60 秒まで（`WAIT`）。
+- 各試験の本体は 600 秒まで（`LIMIT`）。超えると失敗にする。
+
+### 確かめ方
+
+```console
+$ cargo test -p fandhe-silicon-contract --features backend-metal,test-support --lib metal_options_flow_device_tests
+```
+
+`test result: ok. 17 passed; 0 failed; 0 ignored` が出る（純粋な部分の 17 本）。
+
 ## 確かめ方
 
 ```console
@@ -50,3 +87,4 @@ $ make measure-verify
 | 段 | 節 |
 | -- | -- |
 | 1/5 | 数学モードと関数の精度を付けた入力で一覧の全入口を受け付けるコマンド（1/5） |
+| 2/5 | 4 つのカーネルの照らし（2/5） |
