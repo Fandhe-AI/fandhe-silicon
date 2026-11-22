@@ -60,7 +60,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | `a_no_above_the_ceiling_gives_the_table_values_over_the_device` | 上限 `c` が 0〜7 の device で、family の 7 行の `query_ex` が 1/3 の表の値、`query` がその段階。`FEATURE_VULKAN_EXTERNAL_MEMORY_FD` が `Unsupported`・`NoApi`・`RuntimeApi` |
 | `an_answered_no_is_distinct_from_the_capture_failure` | 上限 0 の device の family の 7 行が 1/3 の表の `c` = 0 の値で、`query` が `Unsupported`。`Faults::capability_capture_fails` の device と、2 つの差し込みを重ねた device の 7 行は `S0`・理由なし・根拠なし |
 
-期待の値は 1/3 の試験と同じ表（`family_answer_tests::EXPECTED`）から取る。前提: 上限 `c` ちょうどの世代まで本物の device が `supportsFamily` に真と答えるので、試験を流す機材の最高世代は 7 以上であること（7 未満では表の値と合わない）。
+期待の値は 1/3 の試験と同じ表（`family_answer_tests::EXPECTED`）から取る。
 
 確かめ方: `cargo test -p fandhe-silicon-contract --features backend-metal --lib backend_metal::imp::family_no_device_tests`（macOS で 2 件が `ignored` と数えられる）。
 
