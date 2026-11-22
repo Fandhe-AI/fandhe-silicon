@@ -68,6 +68,8 @@ cargo test -p fandhe-silicon-contract --features backend-cuda,ext-interop --test
 | (5) | 依存と crates の差 | `d4ea79ad^ d4ea79ad` の差 | 出力 (5) |
 | (6) | CI | 1/2 のマージの後の main の push の run | 出力 (6) |
 
+出力 (1) の `backend_cuda_ext_interop.rs` の 9 件のうち 1 件 `fault_hooks_are_present_with_default_bodies` は `#[cfg(feature = "fault-injection")]` の下でだけ有効で、`backend-cuda,ext-interop` の実行（出力 (4)）では数えられないので、実行は 8 件になる。
+
 `d4ea79ad^` は 1/2 の squash `d4ea79ad` の親。(4) の `cargo test` は作業木で流した。
 
 出力 (1):
