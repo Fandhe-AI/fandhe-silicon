@@ -3305,6 +3305,39 @@ impl ExternalInterop for CudaDevice {
             backend: BACKEND,
         })
     }
+    /// ハンドルの種類、fd の有無の順に照らし、最初に当たったものを `InvalidArgument` で返す（下位の API を呼ばない）。
+    /// 照らしを通ったハンドルも取り込まず、`Unsupported { op: "import_semaphore_timeline", backend: Cuda }` を返す。
+    #[cfg(unix)]
+    fn import_semaphore_timeline(
+        &self,
+        mut external: ExternalSemaphoreHandle,
+        _wait_value: u64,
+    ) -> Result<ImportedSemaphoreHandle, ContractError> {
+        self.check_not_lost()?;
+        let _fd = take_timeline_fd(&mut external)?;
+        Err(ContractError::Unsupported {
+            op: "import_semaphore_timeline",
+            backend: BACKEND,
+        })
+    }
+}
+
+/// `import_semaphore_timeline` が受けたハンドルの種類と fd を照らし、通れば fd を取り出して返す。
+/// binary のハンドルは fd を取り出さずに、fd の無いハンドルはそのまま `InvalidArgument` を返す。
+#[cfg(all(feature = "ext-interop", unix))]
+fn take_timeline_fd(
+    external: &mut ExternalSemaphoreHandle,
+) -> Result<std::os::fd::OwnedFd, ContractError> {
+    if !external.__backend_timeline() {
+        return Err(ContractError::InvalidArgument(
+            "import_semaphore_timeline requires a timeline semaphore handle".into(),
+        ));
+    }
+    external.__backend_take_fd().ok_or_else(|| {
+        ContractError::InvalidArgument(
+            "import_semaphore_timeline requires a handle that carries an fd".into(),
+        )
+    })
 }
 
 /// 模擬のロストと試験用の門を持つ故障の差し込みの口。実際の故障ではない。
@@ -11606,5 +11639,83 @@ mod submission_state_device_tests {
             assert_eq!(read_words(&d, &out), vec![1, 2, 3, 4]);
             d.free(out);
         });
+    }
+}
+
+/// `import_semaphore_timeline` のハンドルの照らしを、device に触らずに確かめる（TASK-727）。
+#[cfg(all(test, feature = "ext-interop", unix))]
+mod timeline_import_tests {
+    use super::*;
+    use std::os::fd::{AsRawFd, OwnedFd};
+    use std::os::unix::net::UnixStream;
+
+    const NOT_TIMELINE: &str = "import_semaphore_timeline requires a timeline semaphore handle";
+    const NO_FD: &str = "import_semaphore_timeline requires a handle that carries an fd";
+
+    fn an_fd() -> OwnedFd {
+        let (fd, _peer) = UnixStream::pair().expect("socket pair");
+        OwnedFd::from(fd)
+    }
+
+    /// 取り込みのハンドルを `submit` の今の引数の形のまま `wait` に渡す書き方。試験は呼ばずに型だけを見る。
+    fn import_then_submit(
+        device: &dyn Device,
+        external: ExternalSemaphoreHandle,
+    ) -> Result<SubmitToken, ContractError> {
+        let Some(interop) = device.external_interop() else {
+            return Err(ContractError::Unsupported {
+                op: "external_interop",
+                backend: BACKEND,
+            });
+        };
+        let semaphore = interop.import_semaphore_timeline(external, 7)?;
+        let queue = device.queue();
+        queue.submit(queue.create_encoder(), &[semaphore])
+    }
+
+    // INTEROP-31
+    #[test]
+    fn an_imported_handle_can_be_written_into_the_submit_wait() {
+        let _: fn(&dyn Device, ExternalSemaphoreHandle) -> Result<SubmitToken, ContractError> =
+            import_then_submit;
+    }
+
+    // INTEROP-60
+    #[test]
+    fn a_binary_handle_is_rejected_without_taking_its_fd() {
+        let mut with_fd =
+            ExternalSemaphoreHandle::__backend_new(1, false).__backend_with_fd(an_fd());
+        assert_eq!(
+            take_timeline_fd(&mut with_fd).map(|_| ()),
+            Err(ContractError::InvalidArgument(NOT_TIMELINE.into()))
+        );
+        assert!(with_fd.__backend_take_fd().is_some());
+        let mut without_fd = ExternalSemaphoreHandle::__backend_new(2, false);
+        assert_eq!(
+            take_timeline_fd(&mut without_fd).map(|_| ()),
+            Err(ContractError::InvalidArgument(NOT_TIMELINE.into()))
+        );
+    }
+
+    // INTEROP-47
+    #[test]
+    fn a_timeline_handle_without_an_fd_is_rejected() {
+        let mut external = ExternalSemaphoreHandle::__backend_new(3, true);
+        assert_eq!(
+            take_timeline_fd(&mut external).map(|_| ()),
+            Err(ContractError::InvalidArgument(NO_FD.into()))
+        );
+    }
+
+    #[test]
+    fn a_timeline_handle_with_an_fd_passes_and_gives_up_the_fd() {
+        let fd = an_fd();
+        let raw = fd.as_raw_fd();
+        let mut external = ExternalSemaphoreHandle::__backend_new(4, true).__backend_with_fd(fd);
+        assert_eq!(
+            take_timeline_fd(&mut external).map(|fd| fd.as_raw_fd()),
+            Ok(raw)
+        );
+        assert!(external.__backend_take_fd().is_none());
     }
 }
