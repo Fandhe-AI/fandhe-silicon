@@ -3311,13 +3311,15 @@ impl CudaDevice {
     /// `drive_callbacks` の本体。最初の panic の中身を再送出せずに返す。
     fn drive_callbacks_catching(&self) -> Option<Box<dyn std::any::Any + Send>> {
         // ロストへ移した後の通知と古い世代の callback を、終端になった callback より先に呼ぶ（模擬のロストと同じ順）。
-        let lost_panic = self.deliver_lost();
+        let early_panic = self.deliver_lost();
         let (judged, ready) = {
             let mut subs = self.lock_submissions();
             subs.reclaim(|e| self.classify_event(e));
             let judged = self.current_generation();
             (judged, subs.take_ready(judged, |e| self.classify_event(e)))
         };
+        // 回収と取り出しの中で移した場合も含めるため、錠を放した後にもう一度配る。
+        let lost_panic = first_panic_of(early_panic, self.deliver_lost());
         // 呼ぶ直前に世代を読み直す。
         let ready = ready
             .into_iter()
@@ -3721,6 +3723,7 @@ impl MemoryOps for CudaDevice {
             .map_err(|_| ContractError::InvalidArgument("length exceeds usize".into()))?;
         self.release_finished();
         self.settle_pool();
+        self.check_not_lost()?;
         // id は確保の前に払い出す。尽きたときに device のメモリを確保しない。
         // 一覧からの取り出しは id の払い出しの後に行い、id が尽きたときに一覧のバッファを減らさない。
         let key = (byte_len, usage.bits());
@@ -3994,7 +3997,7 @@ impl CommandQueue for CudaDevice {
         };
         self.release_finished();
         self.drive_callbacks();
-        result
+        self.check_not_lost().and(result)
     }
     /// 複数の記録先を 1 回で投入し、印を 1 つ返す。
     ///
@@ -4033,7 +4036,7 @@ impl CommandQueue for CudaDevice {
         };
         self.release_finished();
         self.drive_callbacks();
-        result
+        self.check_not_lost().and(result)
     }
     /// 完了の問合せ。待たない。
     ///
@@ -4053,6 +4056,9 @@ impl CommandQueue for CudaDevice {
             subs.reclaim_and_state_of(token.sequence, |e| self.classify_event(e))
         };
         self.drive_callbacks();
+        if self.is_lost() {
+            return CompletionState::Lost;
+        }
         state
     }
     /// 終端の状態で `callback` をちょうど 1 回呼ぶ。待たない。
@@ -4071,7 +4077,8 @@ impl CommandQueue for CudaDevice {
             if token.generation != self.current_generation() {
                 Some((callback, CompletionState::Lost))
             } else {
-                match subs.reclaim_and_state_of(token.sequence, |e| self.classify_event(e)) {
+                let state = subs.reclaim_and_state_of(token.sequence, |e| self.classify_event(e));
+                match delivered_state(state, token.generation, self.current_generation()) {
                     CompletionState::Pending => {
                         subs.callbacks
                             .push((token.sequence, token.generation, callback));
@@ -4082,8 +4089,11 @@ impl CommandQueue for CudaDevice {
                 }
             }
         };
-        let own_panic =
-            terminal.and_then(|(callback, state)| run_callbacks(vec![(callback, state)]));
+        let lost_panic = self.deliver_lost();
+        let own_panic = first_panic_of(
+            lost_panic,
+            terminal.and_then(|(callback, state)| run_callbacks(vec![(callback, state)])),
+        );
         let drive_panic = self.drive_callbacks_catching();
         if let Some(payload) = own_panic {
             if let Some(extra) = drive_panic {
@@ -4121,6 +4131,7 @@ impl CommandQueue for CudaDevice {
             };
             (step, event)
         };
+        self.check_not_lost()?;
         let result = match step {
             WaitStep::Unissued { last } => {
                 return Err(unissued_wait_error(token.sequence, last));
@@ -4129,10 +4140,9 @@ impl CommandQueue for CudaDevice {
             WaitStep::Done => Ok(()),
             WaitStep::Wait => self.wait_issued(token.sequence, event, timeout),
         };
-        let result = self.check_not_lost().and(result);
         self.release_finished();
         self.drive_callbacks();
-        result
+        self.check_not_lost().and(result)
     }
     /// dispatch 1 件を、記録の時点に照らしてから記録先に積む。stream へ積むのは投入の時。
     ///
