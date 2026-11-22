@@ -69,7 +69,7 @@ fn required_interop_ops_are_unsupported() {
 }
 
 /// `export_semaphore_timeline` は trait の既定の本体の `UnsupportedExtensionDefault`。
-/// fd の無い timeline のハンドルを渡した `import_semaphore_timeline` は `InvalidArgument`。
+/// unix のビルドでは、fd の無い timeline のハンドルを渡した `import_semaphore_timeline` は `InvalidArgument`。
 #[test]
 #[ignore = "requires a CUDA device"]
 fn extension_ops_keep_the_trait_defaults() {
@@ -83,6 +83,7 @@ fn extension_ops_keep_the_trait_defaults() {
             op: "export_semaphore_timeline"
         }
     );
+    #[cfg(unix)]
     assert_eq!(
         interop
             .import_semaphore_timeline(ExternalSemaphoreHandle::__backend_new(1, true), 1)
