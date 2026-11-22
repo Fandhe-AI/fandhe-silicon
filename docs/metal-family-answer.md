@@ -19,9 +19,9 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 ## 問いの答えと能力の表の値（1/3）
 
 `highest_apple_family` は、世代 9 から 1 へ順に答えを問い、最初に真を返した世代を返す。どの世代でも偽なら Apple の family なし（`None`）。真を返した後の世代は問わない。上限 `Some(c)` を渡すと、世代が `c` より高い問いは答えの関数を呼ばずに偽とする（`c` が 0 のときはどの世代も偽）。
-`Faults::apple_family_no_above` が `Some(c)` のとき、`request_with` は device を作った後に能力の判定の材料を捕捉し直し、その上限を `highest_apple_family` に渡す（世代が `c` より高い family の `supportsFamily` は呼ばれない）。
+`Faults::apple_family_no_above` が `Some(c)` のとき、`request_with` は device を作った後に能力の判定の材料を捕捉し直し、その上限を `highest_apple_family` に渡す。上限を渡すのはこの捕捉し直しだけで、捕捉し直しでは世代が `c` より高い family の `supportsFamily` を呼ばない。device を作るときの最初の捕捉（`capture_capabilities`）には上限を渡さない。能力の判定に使うのは捕捉し直した値。
 
-`c` ごとの family の 7 行の値:
+`c` ごとの family の 7 行の値（答えの関数が、上限以下のどの世代の問いにも真を返すとき。下の 2 本目の試験の条件）:
 
 | 鍵 | `c` = 0 | 1〜3 | 4〜5 | 6 | 7〜9 |
 | -- | ------- | ---- | ---- | - | ---- |
