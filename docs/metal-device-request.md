@@ -213,3 +213,24 @@ test result: ok. 159 passed; 0 failed; 0 ignored; 0 measured; 13 filtered out; f
 
 `Capabilities` の `query`・`query_ex` は、device を作るときに捕捉した Apple の GPU family と能力の表から答える（詳しくは [metal-capability-query](metal-capability-query.md)、TASK-173）。
 表に行の無い機能 ID（例 `feature:any`）は `Unsupported`・`UnknownFeature`・`None` を返す。
+
+## 今の値の補い（base 6e269d6b）
+
+記録時点の表と既存の節は書き換えない。「振る舞い」の「投入するコマンドバッファが持つ記録の操作は compute の dispatch だけで、コピー・クリア・描画は持たない」と、「対応するテスト」の `crates/contract/tests/backend_metal_no_recording.rs` の行は記録時点の値である。今の値は次のとおり。
+
+- 単体試験のビルドでは、投入するコマンドバッファは、compute の dispatch の記録に加えて、バッファのコピー・クリアの記録（blit encoder の生成・バッファ間のコピー・0 埋め）も積む。製品のビルドでは、記録の照らし（記録したバッファの検査）を通った記録のある投入を、コピー・クリアだけの投入も含め、何も積まずに `Unsupported` で拒む（`DISPATCH_EXECUTION_ENABLED`）。照らしで落ちる投入は、`Unsupported` の前に照らしの失敗を返す。所在と試験は [metal-buffer-copy-clear](metal-buffer-copy-clear.md) に置く（TASK-610）。
+- `backend_metal_no_recording.rs` の試験は 9 本ある。どれも `src/backend_metal.rs` と `Cargo.toml` のソースの文字列だけを読み、device に触らない。
+
+| 試験 | 照らす値 |
+| ---- | -------- |
+| `backend_metal_code_has_no_words_beyond_compute_dispatch` | コード本体（行頭の空白の後が `//` の行を除く）の各行に、`FORBIDDEN_WORDS` の 12 語のどれもが、大文字と小文字を区別しない部分一致で現れないこと（次の行の例外の 1 行を除く）。12 語は描画・イベント・完了ハンドラなどの語で、コピー・クリアの語（`blitCommandEncoder`・`copyFromBuffer`・`fillBuffer`）は入っていない |
+| `the_gate_wait_is_the_only_event_wait_and_sits_in_the_fault_injection_gate` | 上の照らしの例外の条件。例外は、語が `encodeWaitForEvent` で、前後の空白を除いた行が `buffer.encodeWaitForEvent_value(event, value);` と一致するときだけ。その行がコード本体にちょうど 1 つ、前の空白を除いて `fn encode_gate_wait(` で始まる行もちょうど 1 つで、待ちの行が宣言の行より後にあり、その間のコード本体の行に `fn ` を部分一致で含む行が無いこと。さらに、宣言の行より前のコード本体の行のうち、前の空白を除いて `#[` で始まる最後の行が `#[cfg(feature = "fault-injection")]` と一致すること（宣言の行と隣り合うかは照らさない。TASK-319） |
+| `objc2_metal_features_do_not_include_other_encoder_headers` | `objc2-metal` の依存の行の feature に `MTLRenderCommandEncoder`・`MTLBlitPass`・`MTLComputePass`・`MTLRenderPass` が無いこと |
+| `backend_metal_contents_safety_comments_state_the_completed_submission_rationale` | 下の印のどれも含まない `// SAFETY:` がちょうど 2 つで、どちらも `contents()` と根拠の語句を含むこと |
+| `backend_metal_encoder_safety_comments_state_the_cpu_side_preconditions` | 4 つの呼び出し（`setBuffer_offset_atIndex`・`setBytes_length_atIndex`・`setThreadgroupMemoryLength_atIndex`・`copyFromBuffer_sourceOffset_toBuffer_destinationOffset_size`）の `// SAFETY:` がそれぞれちょうど 1 つで、前提の語句を含み、`contents()` を含まないこと |
+| `backend_metal_target_descriptor_safety_comments_state_the_validated_size` | 描画先の記述子の `setWidth`・`setHeight` の `// SAFETY:` がそれぞれちょうど 1 つで、大きさの検査の語句を含み、`contents()` を含まないこと |
+| `backend_metal_constant_safety_comment_keeps_its_rationale` | 関数の定数の設定（`setConstantValue_type_atIndex`）の `// SAFETY:` がちょうど 1 つで、根拠の語句を含み、`contents()` を含まないこと |
+| `backend_metal_descriptor_safety_comment_keeps_its_rationale` | テクスチャの記述子を作る呼び出し（`texture2DDescriptorWithPixelFormat_width_height_mipmapped`）の `// SAFETY:` がちょうど 1 つで、根拠の語句を含み、`contents()` を含まないこと |
+| `backend_metal_dispatch_execution_gate_stays_closed_outside_unit_tests` | `const DISPATCH_EXECUTION_ENABLED: bool = cfg!(test);` と、記録のある投入を拒む `commit_records` の条件の行がソースにあること |
+
+- 確かめ方: `grep -n '^fn \|^const ' crates/contract/tests/backend_metal_no_recording.rs`
