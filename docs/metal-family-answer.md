@@ -64,9 +64,115 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 確かめ方: `cargo test -p fandhe-silicon-contract --features backend-metal --lib backend_metal::imp::family_no_device_tests`（macOS で 2 件が `ignored` と数えられる）。
 
+## 完了の条件の確かめ（3/3）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-185。ポインタのみ）。
+
+時点のコミット: `2826fc5b`（2/3 のマージの後の main）。`docs/spec` の gitlink: `8b7ee91d`。1/3 の時点のコミット: `c5169097`。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| 1 | 試験の宣言の数 | 時点のコミットの `crates/contract/src/backend_metal.rs` の行頭の `#[test]`・`#[ignore` を `grep -c` で数える | 出力 (1) |
+| 2 | 受け手の試験の名前 | 5 本の関数を `git grep -n "fn <名前>("` で 1 本ずつ引く（3 本は `family_answer_tests`、2 本は `family_no_device_tests`） | 出力 (2) |
+| 3 | 差し込みの所在 | `highest_apple_family` の署名・`apple_family_no_above` の欄・`capture_with_no_above` の宣言を `git grep -n -F` で引く | 出力 (3) |
+| 4 | device に触らない試験 | `family_answer_tests`（`--all-features` と `backend-metal` だけ）・`capability_tests`・`backend_metal_unsafe_count` の 4 コマンド | 出力 (4) |
+| 5 | 依存と crates の差 | 1/3 と 2/3 の各 squash で、依存の記録・`crates/core`・契約の crate の `Cargo.toml` と `tests` の差を取り、変えた `crates` のファイルの名前を出す | 出力 (5) |
+| 6 | CI | 時点のコミットの main の push の run の結論と job、`family_no_device_tests` の 2 本の `ignored` の行と、`family_answer_tests` の 3 本の `ok` の行を数える | 出力 (6) |
+
+(1)
+
+```text
+$ git show 2826fc5b:crates/contract/src/backend_metal.rs | grep -c '^[[:space:]]*#\[test\]'
+363
+$ git show 2826fc5b:crates/contract/src/backend_metal.rs | grep -c '^[[:space:]]*#\[ignore'
+126
+```
+
+(2)
+
+```text
+$ git grep -n "fn the_first_yes_is_captured_and_no_call_is_made_above_the_ceiling(" 2826fc5b -- crates/contract/src/backend_metal.rs
+2826fc5b:crates/contract/src/backend_metal.rs:3133:    fn the_first_yes_is_captured_and_no_call_is_made_above_the_ceiling() {
+$ git grep -n "fn a_no_above_the_ceiling_gives_the_table_value_and_not_s0(" 2826fc5b -- crates/contract/src/backend_metal.rs
+2826fc5b:crates/contract/src/backend_metal.rs:3160:    fn a_no_above_the_ceiling_gives_the_table_value_and_not_s0() {
+$ git grep -n "fn expected_names_every_family_row_once(" 2826fc5b -- crates/contract/src/backend_metal.rs
+2826fc5b:crates/contract/src/backend_metal.rs:3183:    fn expected_names_every_family_row_once() {
+$ git grep -n "fn a_no_above_the_ceiling_gives_the_table_values_over_the_device(" 2826fc5b -- crates/contract/src/backend_metal.rs
+2826fc5b:crates/contract/src/backend_metal.rs:10409:        fn a_no_above_the_ceiling_gives_the_table_values_over_the_device() {
+$ git grep -n "fn an_answered_no_is_distinct_from_the_capture_failure(" 2826fc5b -- crates/contract/src/backend_metal.rs
+2826fc5b:crates/contract/src/backend_metal.rs:10433:        fn an_answered_no_is_distinct_from_the_capture_failure() {
+```
+
+(3)
+
+```text
+$ git grep -n -F 'fn highest_apple_family(no_above: Option<u8>, mut supports: impl FnMut(u8) -> bool) -> Option<u8> {' 2826fc5b -- crates/contract/src/backend_metal.rs
+2826fc5b:crates/contract/src/backend_metal.rs:2728:fn highest_apple_family(no_above: Option<u8>, mut supports: impl FnMut(u8) -> bool) -> Option<u8> {
+$ git grep -n -F 'apple_family_no_above: Option<u8>,' 2826fc5b -- crates/contract/src/backend_metal.rs
+2826fc5b:crates/contract/src/backend_metal.rs:3368:        apple_family_no_above: Option<u8>,
+$ git grep -n -F 'fn capture_with_no_above(' 2826fc5b -- crates/contract/src/backend_metal.rs
+2826fc5b:crates/contract/src/backend_metal.rs:4624:    fn capture_with_no_above(
+```
+
+(4)
+
+```text
+$ cargo test -p fandhe-silicon-contract --all-features --lib backend_metal::family_answer_tests -- --test-threads=1 2>&1 | grep -E '^(running|test result:)|^test backend_metal::family_answer_tests::'
+running 3 tests
+test backend_metal::family_answer_tests::a_no_above_the_ceiling_gives_the_table_value_and_not_s0 ... ok
+test backend_metal::family_answer_tests::expected_names_every_family_row_once ... ok
+test backend_metal::family_answer_tests::the_first_yes_is_captured_and_no_call_is_made_above_the_ceiling ... ok
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 594 filtered out; finished in 0.00s
+$ cargo test -p fandhe-silicon-contract --features backend-metal --lib backend_metal::family_answer_tests 2>&1 | grep -E '^(running|test result:)'
+running 3 tests
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 198 filtered out; finished in 0.00s
+$ cargo test -p fandhe-silicon-contract --all-features --lib backend_metal::capability_tests 2>&1 | grep -E '^(running|test result:)'
+running 8 tests
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 589 filtered out; finished in 0.00s
+$ cargo test -p fandhe-silicon-contract --all-features --test backend_metal_unsafe_count 2>&1 | grep -E '^(running|test result:)'
+running 1 test
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+```
+
+(5)
+
+```text
+$ git diff --stat c5169097^ c5169097 -- Cargo.lock deps-approved.toml Cargo.toml crates/core crates/contract/Cargo.toml crates/contract/tests
+$ git diff --name-only c5169097^ c5169097 -- crates
+crates/contract/src/backend_metal.rs
+$ git diff --stat 2826fc5b^ 2826fc5b -- Cargo.lock deps-approved.toml Cargo.toml crates/core crates/contract/Cargo.toml crates/contract/tests
+$ git diff --name-only 2826fc5b^ 2826fc5b -- crates
+crates/contract/src/backend_metal.rs
+```
+
+(6)
+
+```text
+$ gh run list --branch main --event push --commit 2826fc5b8adf4138a1fa5bfdf847c40f75344584 --workflow ci.yml --json databaseId --jq '.[].databaseId'
+45012167343
+$ gh run view 45012167343 --json conclusion,headSha,jobs --jq '.conclusion, .headSha, (.jobs[]|select(.name|test("^make (verify|deny)"))|"\(.name): \(.conclusion)")'
+success
+2826fc5b8adf4138a1fa5bfdf847c40f75344584
+make verify + build-profiles (macos-latest): success
+make verify (fmt + clippy + test): success
+make deny (cargo-deny): success
+$ gh run view 45012167343 --json jobs --jq '.jobs[]|select(.name=="make verify + build-profiles (macos-latest)")|.databaseId'
+137176644997
+$ gh run view 45012167343 --job 137176644997 --log | grep -oE 'test backend_metal::imp::family_no_device_tests::(a_no_above_the_ceiling_gives_the_table_values_over_the_device|an_answered_no_is_distinct_from_the_capture_failure) \.\.\. ignored, touches the Metal device; run only in a dedicated device session' | sort | uniq -c
+      8 test backend_metal::imp::family_no_device_tests::a_no_above_the_ceiling_gives_the_table_values_over_the_device ... ignored, touches the Metal device; run only in a dedicated device session
+      8 test backend_metal::imp::family_no_device_tests::an_answered_no_is_distinct_from_the_capture_failure ... ignored, touches the Metal device; run only in a dedicated device session
+$ gh run view 45012167343 --json jobs --jq '.jobs[]|select(.name=="make verify (fmt + clippy + test)")|.databaseId'
+137176645060
+$ gh run view 45012167343 --job 137176645060 --log | grep -oE 'test backend_metal::family_answer_tests::[a-z_0-9]+ \.\.\. ok' | sort | uniq -c
+      8 test backend_metal::family_answer_tests::a_no_above_the_ceiling_gives_the_table_value_and_not_s0 ... ok
+      8 test backend_metal::family_answer_tests::expected_names_every_family_row_once ... ok
+      8 test backend_metal::family_answer_tests::the_first_yes_is_captured_and_no_call_is_made_above_the_ceiling ... ok
+```
+
 ## 段
 
 | 段 | 内容 | Issue |
 | -- | ---- | ----- |
 | 1/3 | GPU family の問いの答えの差し込みと能力の表の値の試験を足す | #3812 |
 | 2/3 | GPU family の問いの答えを差し替えた device の要る試験を ignore 付きで足す | #3813 |
+| 3/3 | 完了の条件の確かめ | #3814 |
