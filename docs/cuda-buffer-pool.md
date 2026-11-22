@@ -179,3 +179,12 @@ record: commit=6ec43df8046efae3e65048d4abeb85f6c3e42058 documents=10 public_item
 | ------ | --------------- | ---------- |
 | 「再利用の一覧とゼロ化（1/4）」の `free` の表 | コピーに使っていないバッファの `free` は保留されない → 加えて、コピーに使ったバッファの `free` は投入の完了まで保留される | `buffers_freed_while_their_copy_is_gated_are_held_until_completion` |
 | 同上 | 保留の解き方の記述なし → 保留したバッファは `allocate`・`submit`・`submit_many`・`poll` のどれを呼んでも、投入が終わっていれば解かれる | `held_buffers_are_released_at_each_recovery_point` |
+
+## 今の値の補い（base 931ba492）
+
+記録時点の表と既存の節は書き換えない。以下は base `931ba492` に対するこの変更の後の今の値。所在は [cuda-sticky-error](cuda-sticky-error.md) の 1/2 の節（TASK-194）。
+
+| 表の行 | 前の値 → 今の値 | 照らす試験 |
+| ------ | --------------- | ---------- |
+| 「再利用の一覧とゼロ化（1/4）」の `free` の順 3 の、積めないとき | 一覧に入れずに解放する → 一覧に入れずに解放する。失敗が sticky error なら device をロストへ移し、`free` が戻るまでに通知を呼ぶ | `a_sticky_error_while_freeing_loses_the_device`（device の要る試験） |
+| 「再利用の一覧とゼロ化（1/4）」の `allocate` の順 4 の、新規の確保の失敗 | 今までどおり → `alloc_zeros`・`synchronize` の sticky error は移した後の世代の `DeviceLost { generation }` で device をロストへ移す。ほかは今までどおり | `a_sticky_error_on_each_call_path_returns_device_lost_and_notifies_once`（device の要る試験） |
