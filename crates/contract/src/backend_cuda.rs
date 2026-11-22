@@ -11451,6 +11451,137 @@ mod lost_pipeline_device_tests {
     }
 }
 
+/// CUDA の device に触る、明示の破棄と理由を指定した模擬のロストで通知に届く理由の試験（TASK-293 のポインタ）。
+/// device の無い環境では流さない。
+#[cfg(all(test, feature = "fault-injection"))]
+mod lost_reason_device_tests {
+    use super::*;
+    use fandhe_silicon_core::fault::{HookFault, inject};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    /// 各試験の上限。
+    const LIMIT: Duration = Duration::from_secs(30);
+
+    /// ロストの通知・完了の callback・検証の報告の受け口が受けた値。
+    #[derive(Debug, Clone, PartialEq)]
+    enum Event {
+        Lost(DeviceLostReason),
+        Completion(CompletionState),
+        Report(ContractError),
+    }
+
+    /// 受けた値を呼ばれた順に溜める入れ物。
+    type Log = Arc<Mutex<Vec<Event>>>;
+
+    /// `body` を別のスレッドで流し、`LIMIT` を過ぎたら失敗とする。`body` の panic はそのまま送り直す。
+    fn within(body: impl FnOnce() + Send + 'static) {
+        let (sender, receiver) = mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            body();
+            let _ = sender.send(());
+        });
+        match receiver.recv_timeout(LIMIT) {
+            Ok(()) => {
+                let _ = handle.join();
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                if let Err(payload) = handle.join() {
+                    std::panic::resume_unwind(payload);
+                }
+                panic!("the test body ended without reporting");
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                panic!("the test body did not end within {LIMIT:?}")
+            }
+        }
+    }
+
+    fn device() -> CudaDevice {
+        open_device(DeviceRequest {
+            backend: BACKEND,
+            profile: Profile::ComputeOnly,
+            ownership: DeviceOwnership::ProductIndependent,
+        })
+        .expect("CUDA device")
+    }
+
+    fn lose(d: &dyn Device, reason: DeviceLostReason) {
+        inject(d.fault_hooks(), HookFault::DeviceLost(reason)).expect("loss");
+    }
+
+    /// ロストの通知と検証の報告の受け口に、受けた値を `log` へ足す関数を登録する。
+    fn register(d: &CudaDevice, log: &Log) {
+        let sink = Arc::clone(log);
+        d.set_lost_callback(Box::new(move |r| sink.lock().unwrap().push(Event::Lost(r))));
+        let sink = Arc::clone(log);
+        ValidationIntake::set_validation_callback(
+            d,
+            Box::new(move |e| sink.lock().unwrap().push(Event::Report(e))),
+        );
+    }
+
+    // ERR-32
+    /// 門で止めた投入に完了の callback を登録した device を明示に破棄すると、完了の callback が `Lost` を 1 回受けた後に、
+    /// ロストの通知が `Destroyed` を 1 回受ける。検証の報告の受け口に登録した関数は呼ばれない。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn destroy_notifies_destroyed_once_after_the_gated_completion_callback() {
+        within(|| {
+            let d = device();
+            let log = Log::default();
+            register(&d, &log);
+            assert_eq!(d.arm_gate(), Ok(()));
+            let token = d.submit(d.create_encoder(), &[]).expect("submit");
+            assert_eq!(d.poll(token), CompletionState::Pending);
+            let sink = Arc::clone(&log);
+            d.on_complete(
+                token,
+                Box::new(move |s| sink.lock().unwrap().push(Event::Completion(s))),
+            );
+            assert_eq!(*log.lock().unwrap(), Vec::<Event>::new());
+
+            (Box::new(d) as Box<dyn Device>).destroy();
+            assert_eq!(
+                *log.lock().unwrap(),
+                vec![
+                    Event::Completion(CompletionState::Lost),
+                    Event::Lost(DeviceLostReason::Destroyed),
+                ]
+            );
+        });
+    }
+
+    // ERR-34
+    /// 理由に `ValidationError` を指定した模擬のロストは、通知にその理由で 1 回届き、世代が進む。2 回目の模擬のロストは
+    /// 通知も世代も変えない。検証の報告の受け口に登録した関数は呼ばれず、届けた報告も届けなかった報告も 0。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn a_simulated_validation_error_loss_reaches_only_the_lost_callback() {
+        within(|| {
+            let d = device();
+            let log = Log::default();
+            register(&d, &log);
+            let before = d.generation();
+
+            lose(&d, DeviceLostReason::ValidationError("injected".into()));
+            let after = d.generation();
+            assert!(after > before);
+            lose(&d, DeviceLostReason::Unknown);
+            assert_eq!(d.generation(), after);
+
+            assert_eq!(
+                *log.lock().unwrap(),
+                vec![Event::Lost(DeviceLostReason::ValidationError(
+                    "injected".into()
+                ))]
+            );
+            assert_eq!(d.validation.delivered_count(), 0);
+            assert_eq!(d.validation.undelivered_count(), 0);
+        });
+    }
+}
+
 /// CUDA の device に触る、dispatch を記録した記録先の破棄と、門で止めた dispatch に束縛したバッファの解放の保留の試験（TASK-347）。
 /// device の無い環境では流さない。
 #[cfg(all(test, feature = "native-blocking-wait", feature = "fault-injection"))]
