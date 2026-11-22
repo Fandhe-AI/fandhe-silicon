@@ -76,6 +76,37 @@ $ cargo test -p fandhe-silicon-contract --features backend-metal,test-support --
 
 `test result: ok. 17 passed; 0 failed; 0 ignored` が出る（純粋な部分の 17 本）。
 
+## 数学モード Safe の MSL と metallib の 17 ケース（3/5）
+
+### 所在
+
+| 項目 | 事実 | 確かめ方 |
+| ---- | ---- | -------- |
+| ファイル | `crates/contract/src/metal_options_parity_device_tests.rs` | `crates/contract/src/lib.rs` の `mod metal_options_parity_device_tests;`（`cfg` は `test`・`backend-metal`・`test-support`） |
+| device の部分 | 同ファイルの `device` module（`cfg` は `target_os = "macos"` と `native-blocking-wait`）。3 本とも `#[ignore]`。`artifact-inspection` の無い組では 1 本 | `device` の `#[test]` |
+| 純粋な部分 | 同ファイルの `pure_tests`（どの OS でも走る） | 下の「確かめ方」 |
+
+### device の要る試験
+
+| 試験 | 入口の組 | 比べるもの | 出す行の形 |
+| ---- | -------- | ---------- | ---------- |
+| `safe_msl_runs_the_17_cases_and_matches_the_reference` | `MslWithOptions`（`Safe`）の `create_pipeline` と `dispatch_ex` | 17 ケースの出力と CPU の参照（GEMM と Relu は `T1` と特殊値の規則、Top-k は `compare_topk`） | `output case=<名前> len=<要素数> sha256=<64 桁> bytes=<16 進>` と `cases matched=<数>/<数>` |
+| `safe_msl_and_the_precompiled_library_give_identical_bits_via_create_pipeline` | 前者は上と同じ。後者は事前にコンパイルした成果物の `create_pipeline_checked_from_metallib` と `dispatch_checked` | 2 つの経路の出力のバイト列が 17 ケースすべてで同じ。前者の出力と CPU の参照 | `identical case=<名前> sha256=<64 桁> same=<true または false>` と `cases matched=<数>/<数>` |
+| `safe_msl_and_the_precompiled_library_give_identical_bits_via_create_pipeline_checked` | 前者は `MslWithOptions`（`Safe`）の `create_pipeline_checked` と `dispatch_checked`。後者は上と同じ | 上と同じ | 上と同じ |
+
+### 待ちの上限
+
+- 1 回の投入の完了の待ちは 60 秒まで（`WAIT`）。
+- 各試験の本体は 600 秒まで（`LIMIT`）。超えると失敗にする。
+
+### 確かめ方
+
+```console
+$ cargo test -p fandhe-silicon-contract --features backend-metal,test-support --lib metal_options_parity_device_tests
+```
+
+`test result: ok. 10 passed; 0 failed; 0 ignored` が出る（純粋な部分の 10 本）。
+
 ## 確かめ方
 
 ```console
@@ -88,3 +119,4 @@ $ make measure-verify
 | -- | -- |
 | 1/5 | 数学モードと関数の精度を付けた入力で一覧の全入口を受け付けるコマンド（1/5） |
 | 2/5 | 4 つのカーネルの照らし（2/5） |
+| 3/5 | 数学モード Safe の MSL と metallib の 17 ケース（3/5） |
