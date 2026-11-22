@@ -158,6 +158,190 @@ $ cargo test -p fandhe-silicon-contract --features backend-metal,test-support --
 
 `test result: ok. 8 passed; 0 failed; 0 ignored` が出る（純粋な部分の 8 本）。
 
+## 完了の条件の確かめ（5/5）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-486。ポインタのみ）。
+
+時点のコミット: `e761f6a5`。`docs/spec` の gitlink は `8b7ee91d68bbe1e1e16c7028bc83d0bcba671fc8`。
+
+| # | 確かめる項目 | 受ける試験・ファイル | 方法 | 結果 |
+| - | ------------ | -------------------- | ---- | ---- |
+| (1) | 一覧の全入口を受け付けるコマンドと入力の組み立て | `measure/crates/kernel-accept` の `src/options.rs`・bin `accept-kernel-with-options`・`tests/options.rs`・`tests/options_cmd.rs`・`tests/options_device.rs` | `[[bin]]` の所在、行頭の `#[test]` と `#[ignore` の数、device の要る 2 本の名前を `git grep -n` で引く | 出力 (1) |
+| (2) | 4 つのカーネルの照らし | `crates/contract/src/metal_options_flow_device_tests.rs` と `lib.rs` の `mod` の行 | 行頭の `#[test]` と `#[ignore` の数、5 本の名前を `git grep -n` で引く | 出力 (2) |
+| (3) | 数学モード Safe の MSL と metallib の 17 ケース | `crates/contract/src/metal_options_parity_device_tests.rs` と `lib.rs` の `mod` の行 | 行頭の `#[test]` と `#[ignore` の数、3 本の名前を `git grep -n` で引く | 出力 (3) |
+| (4) | 定数と精度を付けた作成と投入と既存の試験の当て先 | `crates/contract/src/metal_specialized_options_device_tests.rs` の 2 本と `crates/contract/src/backend_metal.rs` の 2 本 | 行頭の `#[test]` と `#[ignore` の数、4 本の名前を `git grep -n` で引く | 出力 (4) |
+| (5) | device に触らない試験 | 上の各ファイルの純粋な部分 | `cargo test` の実行 | 出力 (5) |
+| (6) | 依存・本体・既存の試験の差 | 1/5〜4/5 の squash のコミット | コミットごとの差と変更したファイルの名前 | 出力 (6) |
+| (7) | CI | 4/5 のマージの後の main の push の run | `gh run` | 出力 (7) |
+
+`8643e43c`・`25a7ce97`・`4ef8d105`・`e761f6a5` は 1/5〜4/5 の squash のコミット。(5) の `cargo test` は作業木で流した。
+
+出力 (1):
+
+```text
+$ git show e761f6a5:measure/crates/kernel-accept/Cargo.toml | grep -n -A2 '^\[\[bin\]\]$'
+14:[[bin]]
+15-name = "accept-kernel"
+16-path = "src/bin/accept-kernel.rs"
+--
+18:[[bin]]
+19-name = "accept-kernel-with-options"
+20-path = "src/bin/accept-kernel-with-options.rs"
+$ git grep -n "fn msl_entries_return_pipelines_with_options(" e761f6a5 -- measure/crates/kernel-accept/tests/options_device.rs
+e761f6a5:measure/crates/kernel-accept/tests/options_device.rs:106:fn msl_entries_return_pipelines_with_options() {
+$ git grep -n "fn specialized_entries_return_pipelines_with_options(" e761f6a5 -- measure/crates/kernel-accept/tests/options_device.rs
+e761f6a5:measure/crates/kernel-accept/tests/options_device.rs:113:fn specialized_entries_return_pipelines_with_options() {
+$ git show e761f6a5:measure/crates/kernel-accept/tests/options.rs | grep -c '^[[:space:]]*#\[test\]'
+2
+$ git show e761f6a5:measure/crates/kernel-accept/tests/options.rs | grep -c '^[[:space:]]*#\[ignore'
+0
+$ git show e761f6a5:measure/crates/kernel-accept/tests/options_cmd.rs | grep -c '^[[:space:]]*#\[test\]'
+9
+$ git show e761f6a5:measure/crates/kernel-accept/tests/options_cmd.rs | grep -c '^[[:space:]]*#\[ignore'
+0
+$ git show e761f6a5:measure/crates/kernel-accept/tests/options_device.rs | grep -c '^[[:space:]]*#\[test\]'
+2
+$ git show e761f6a5:measure/crates/kernel-accept/tests/options_device.rs | grep -c '^[[:space:]]*#\[ignore'
+2
+```
+
+出力 (2):
+
+```text
+$ git grep -n -F 'mod metal_options_flow_device_tests;' e761f6a5 -- crates/contract/src/lib.rs
+e761f6a5:crates/contract/src/lib.rs:58:mod metal_options_flow_device_tests;
+$ git show e761f6a5:crates/contract/src/metal_options_flow_device_tests.rs | grep -c '^[[:space:]]*#\[test\]'
+22
+$ git show e761f6a5:crates/contract/src/metal_options_flow_device_tests.rs | grep -c '^[[:space:]]*#\[ignore'
+5
+$ git grep -n "fn specialized_gemm_sq512_matches_reference_with_options(" e761f6a5 -- crates/contract/src/metal_options_flow_device_tests.rs
+e761f6a5:crates/contract/src/metal_options_flow_device_tests.rs:1174:        fn specialized_gemm_sq512_matches_reference_with_options() {
+$ git grep -n "fn specialized_gemm_sq2048_matches_reference_with_options(" e761f6a5 -- crates/contract/src/metal_options_flow_device_tests.rs
+e761f6a5:crates/contract/src/metal_options_flow_device_tests.rs:1187:        fn specialized_gemm_sq2048_matches_reference_with_options() {
+$ git grep -n "fn gemm_add_relu_sq512_matches_reference_with_options(" e761f6a5 -- crates/contract/src/metal_options_flow_device_tests.rs
+e761f6a5:crates/contract/src/metal_options_flow_device_tests.rs:1204:        fn gemm_add_relu_sq512_matches_reference_with_options() {
+$ git grep -n "fn gemm_add_relu_sq2048_matches_reference_with_options(" e761f6a5 -- crates/contract/src/metal_options_flow_device_tests.rs
+e761f6a5:crates/contract/src/metal_options_flow_device_tests.rs:1211:        fn gemm_add_relu_sq2048_matches_reference_with_options() {
+$ git grep -n "fn gemm_add_relu_odd_matches_reference_with_options(" e761f6a5 -- crates/contract/src/metal_options_flow_device_tests.rs
+e761f6a5:crates/contract/src/metal_options_flow_device_tests.rs:1224:        fn gemm_add_relu_odd_matches_reference_with_options() {
+```
+
+出力 (3):
+
+```text
+$ git grep -n -F 'mod metal_options_parity_device_tests;' e761f6a5 -- crates/contract/src/lib.rs
+e761f6a5:crates/contract/src/lib.rs:62:mod metal_options_parity_device_tests;
+$ git show e761f6a5:crates/contract/src/metal_options_parity_device_tests.rs | grep -c '^[[:space:]]*#\[test\]'
+13
+$ git show e761f6a5:crates/contract/src/metal_options_parity_device_tests.rs | grep -c '^[[:space:]]*#\[ignore'
+3
+$ git grep -n "fn safe_msl_runs_the_17_cases_and_matches_the_reference(" e761f6a5 -- crates/contract/src/metal_options_parity_device_tests.rs
+e761f6a5:crates/contract/src/metal_options_parity_device_tests.rs:1067:    fn safe_msl_runs_the_17_cases_and_matches_the_reference() {
+$ git grep -n "fn safe_msl_and_the_precompiled_library_give_identical_bits_via_create_pipeline(" e761f6a5 -- crates/contract/src/metal_options_parity_device_tests.rs
+e761f6a5:crates/contract/src/metal_options_parity_device_tests.rs:1269:        fn safe_msl_and_the_precompiled_library_give_identical_bits_via_create_pipeline() {
+$ git grep -n "fn safe_msl_and_the_precompiled_library_give_identical_bits_via_create_pipeline_checked(" e761f6a5 -- crates/contract/src/metal_options_parity_device_tests.rs
+e761f6a5:crates/contract/src/metal_options_parity_device_tests.rs:1281:        fn safe_msl_and_the_precompiled_library_give_identical_bits_via_create_pipeline_checked() {
+```
+
+出力 (4):
+
+```text
+$ git grep -n -F 'mod metal_specialized_options_device_tests;' e761f6a5 -- crates/contract/src/lib.rs
+e761f6a5:crates/contract/src/lib.rs:66:mod metal_specialized_options_device_tests;
+$ git show e761f6a5:crates/contract/src/metal_specialized_options_device_tests.rs | grep -c '^[[:space:]]*#\[test\]'
+10
+$ git show e761f6a5:crates/contract/src/metal_specialized_options_device_tests.rs | grep -c '^[[:space:]]*#\[ignore'
+2
+$ git grep -n "fn specialized_safe_precise_is_created_through_both_entries(" e761f6a5 -- crates/contract/src/metal_specialized_options_device_tests.rs
+e761f6a5:crates/contract/src/metal_specialized_options_device_tests.rs:466:    fn specialized_safe_precise_is_created_through_both_entries() {
+$ git grep -n "fn specialized_constants_reach_the_output_after_one_dispatch(" e761f6a5 -- crates/contract/src/metal_specialized_options_device_tests.rs
+e761f6a5:crates/contract/src/metal_specialized_options_device_tests.rs:513:    fn specialized_constants_reach_the_output_after_one_dispatch() {
+$ git grep -n "fn msl_specialized_with_options_is_created_for_every_mode_and_function_choice(" e761f6a5 -- crates/contract/src/backend_metal.rs
+e761f6a5:crates/contract/src/backend_metal.rs:7230:        fn msl_specialized_with_options_is_created_for_every_mode_and_function_choice() {
+$ git grep -n "fn specialized_with_options_keys_do_not_mix_with_other_inputs(" e761f6a5 -- crates/contract/src/backend_metal.rs
+e761f6a5:crates/contract/src/backend_metal.rs:13781:    fn specialized_with_options_keys_do_not_mix_with_other_inputs() {
+```
+
+出力 (5):
+
+```text
+$ cargo test -p fandhe-silicon-contract --features backend-metal,test-support --lib metal_options_flow_device_tests 2>&1 | grep -E '^(running|test result:)'
+running 17 tests
+test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 253 filtered out; finished in 0.04s
+$ cargo test -p fandhe-silicon-contract --features backend-metal,test-support --lib metal_options_parity_device_tests 2>&1 | grep -E '^(running|test result:)'
+running 10 tests
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 260 filtered out; finished in 0.00s
+$ cargo test -p fandhe-silicon-contract --features backend-metal,test-support --lib metal_specialized_options_device_tests 2>&1 | grep -E '^(running|test result:)'
+running 8 tests
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 262 filtered out; finished in 0.00s
+$ cargo test --manifest-path measure/Cargo.toml --locked -p measure-kernel-accept --test options --test options_cmd --test options_device 2>&1 | grep -E '^(running|test result:)'
+running 2 tests
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+running 6 tests
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+running 0 tests
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+```
+
+出力 (6):
+
+```text
+$ git diff --stat 8643e43c^ 8643e43c -- Cargo.lock deps-approved.toml Cargo.toml crates/contract/Cargo.toml measure/Cargo.toml measure/Cargo.lock crates/core crates/exec crates/upper crates/contract/src/backend_metal.rs crates/contract/tests
+$ git diff --stat 25a7ce97^ 25a7ce97 -- Cargo.lock deps-approved.toml Cargo.toml crates/contract/Cargo.toml measure/Cargo.toml measure/Cargo.lock crates/core crates/exec crates/upper crates/contract/src/backend_metal.rs crates/contract/tests
+$ git diff --stat 4ef8d105^ 4ef8d105 -- Cargo.lock deps-approved.toml Cargo.toml crates/contract/Cargo.toml measure/Cargo.toml measure/Cargo.lock crates/core crates/exec crates/upper crates/contract/src/backend_metal.rs crates/contract/tests
+$ git diff --stat e761f6a5^ e761f6a5 -- Cargo.lock deps-approved.toml Cargo.toml crates/contract/Cargo.toml measure/Cargo.toml measure/Cargo.lock crates/core crates/exec crates/upper crates/contract/src/backend_metal.rs crates/contract/tests
+$ git diff --name-only 8643e43c^ 8643e43c
+CLAUDE.md
+README.md
+docs/metal-msl-options-run.md
+measure/crates/kernel-accept/Cargo.toml
+measure/crates/kernel-accept/src/bin/accept-kernel-with-options.rs
+measure/crates/kernel-accept/src/lib.rs
+measure/crates/kernel-accept/src/options.rs
+measure/crates/kernel-accept/tests/options.rs
+measure/crates/kernel-accept/tests/options_cmd.rs
+measure/crates/kernel-accept/tests/options_device.rs
+$ git diff --name-only 25a7ce97^ 25a7ce97
+CLAUDE.md
+README.md
+crates/contract/src/lib.rs
+crates/contract/src/metal_options_flow_device_tests.rs
+docs/metal-msl-options-run.md
+$ git diff --name-only 4ef8d105^ 4ef8d105
+CLAUDE.md
+README.md
+crates/contract/src/lib.rs
+crates/contract/src/metal_options_parity_device_tests.rs
+docs/metal-msl-options-run.md
+$ git diff --name-only e761f6a5^ e761f6a5
+CLAUDE.md
+README.md
+crates/contract/src/lib.rs
+crates/contract/src/metal_specialized_options_device_tests.rs
+docs/metal-msl-options-run.md
+```
+
+出力 (7):
+
+```text
+$ gh run list --branch main --event push --commit e761f6a5f75b9249dd8efb6e2d86acad0941a768 --workflow ci.yml --json databaseId --jq '.[].databaseId'
+44986291438
+$ gh run view 44986291438 --json conclusion,headSha,jobs --jq '.conclusion, .headSha, (.jobs[]|select(.name|test("^make (verify|deny)"))|"\(.name): \(.conclusion)")'
+success
+e761f6a5f75b9249dd8efb6e2d86acad0941a768
+make verify (fmt + clippy + test): success
+make verify + build-profiles (macos-latest): success
+make deny (cargo-deny): success
+$ gh run view 44986291438 --json jobs --jq '.jobs[]|select(.name|test("macos"))|"\(.databaseId) \(.name)"'
+137097476029 wasm32 build + size + node (macos-latest)
+137097476098 make verify + build-profiles (macos-latest)
+137097476165 hook script tests (macos-latest)
+$ gh run view 44986291438 --job 137097476098 --log | grep -oE '(metal_options_flow_device_tests|metal_options_parity_device_tests|metal_specialized_options_device_tests)::[a-z_:0-9]+ \.\.\. (ok|ignored)' | sort -u | wc -l
+45
+$ gh run view 44986291438 --job 137097476098 --log | grep -oE '(metal_options_flow_device_tests|metal_options_parity_device_tests|metal_specialized_options_device_tests)::[a-z_:0-9]+ \.\.\. ignored' | sort -u | wc -l
+10
+```
+
 ## 確かめ方
 
 ```console
@@ -172,3 +356,4 @@ $ make measure-verify
 | 2/5 | 4 つのカーネルの照らし（2/5） |
 | 3/5 | 数学モード Safe の MSL と metallib の 17 ケース（3/5） |
 | 4/5 | 定数と精度を付けた作成と投入（4/5） |
+| 5/5 | 完了の条件の確かめ（5/5） |
