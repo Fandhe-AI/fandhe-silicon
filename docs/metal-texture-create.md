@@ -55,8 +55,35 @@ cargo clippy --target aarch64-apple-darwin -p fandhe-silicon-contract --all-targ
 cargo test -p fandhe-silicon-contract --all-features --test backend_metal_unsafe_count --test backend_metal_no_recording
 ```
 
+## device の要る試験（2/3）
+
+`crates/contract/tests/backend_metal_texture.rs` の 5 本は、公開の口（`MetalDeviceProvider::request` が返す `Box<dyn Device>`）だけを呼ぶ。
+
+| 試験 | 呼ぶ口 | 照らす値 |
+| --- | --- | --- |
+| `both_profiles_have_textures_and_answer_s2_for_the_create_texture_key` | `ComputeOnly`・`Graphics` の device の `textures()`・`query_ex`・`query` | `textures()` が `Some`。`API_DEVICE_CREATE_TEXTURE` の `query_ex` が `S2`・理由なし・根拠なし、`query` が `S2`。`API_DEVICE_CREATE_SAMPLER` の `query_ex` が表に行の無い鍵の値 |
+| `queries_return_the_creation_values_for_every_kind` | `Graphics` の device の `create_texture`・`destroy_texture` | 1 次元、mip 7 の 2 次元、6 層の 2 次元、4 サンプルの 2 次元、mip 3 の 3 次元、`Depth24PlusStencil8`、`RENDER_ATTACHMENT \| TRANSIENT_ATTACHMENT`、`view_formats` に `Rgba8UnormSrgb` を持つ記述子の 8 つが `Ok`。9 つの問い合わせが記述子の値と等しい。識別子が 1 から 8、device の識別子と世代が同じ device のバッファと等しい |
+| `every_format_without_a_required_feature_creates_a_2d_texture` | `ComputeOnly` の device の `create_texture` | `TextureFormat::all()` のうち `required_feature()` が `None` の 42 形式は `Ok` で 9 つの問い合わせが記述子の値と等しい。ほかの形式は `Unsupported { op: "create_texture", backend: Metal }` |
+| `rejected_descriptors_do_not_use_an_identifier` | `Graphics` の device の `create_texture`・`destroy_texture` | `R8Snorm` の `RENDER_ATTACHMENT`、8 サンプル、`R32Uint` の 4 サンプルが `Unsupported`。空の用途、3 次元の幅 2049、層数 2049 が `InvalidArgument`。その後の作成の識別子が 1、破棄の後の作成の識別子が 2 |
+| `creation_after_a_simulated_loss_is_device_lost` | `Graphics` の device の `create_texture` と `fault_hooks()` の模擬のロスト | ロストの後の作成が `DeviceLost` で、その世代は前に作った handle の世代と違う。前に作った handle の 9 つの問い合わせは記述子の値のまま |
+
+| 項目 | 値 |
+| --- | --- |
+| ファイル | `crates/contract/tests/backend_metal_texture.rs`（`#![cfg(target_os = "macos")]`） |
+| `required-features` | `["backend-metal", "graphics", "fault-injection"]` |
+| `#[ignore]` | 5 本とも、既存の Metal の device の要る試験と同じ理由文 |
+
+### 確かめ方（2/3）
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-metal,graphics,fault-injection --test backend_metal_texture
+```
+
+macOS では 5 件が `ignored` と数えられる。macOS 以外では `running 0 tests` になる。
+
 ## 段
 
 | 段 | 内容 | Issue |
 | --- | --- | --- |
 | 1/3 | テクスチャの作成と作成の鍵を実装する | #4609 |
+| 2/3 | テクスチャの作成と問い合わせの device の要る試験を ignore 付きで足す | #4610 |
