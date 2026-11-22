@@ -3382,7 +3382,7 @@ impl CudaDevice {
         access_range(op, role, entry.usage, entry.slice.len() as u64, offset, len)
     }
 
-    /// バッファの範囲を host へ読む。同期まで同じ関数の中で終える。
+    /// バッファの範囲を host へ読む。同期まで同じ関数の中で終える。未通知のロストは呼ぶ側が配る。
     fn read(
         &self,
         op: &'static str,
@@ -3390,7 +3390,6 @@ impl CudaDevice {
         offset: u64,
         len: u64,
     ) -> Result<Vec<u8>, ContractError> {
-        let _deliver = self.lost_delivery();
         self.check_not_lost()?;
         let buffers = self.lock();
         let (start, end) = self.range(
@@ -3818,6 +3817,7 @@ impl MemoryOps for CudaDevice {
         src_offset: u64,
         byte_len: u64,
     ) -> Result<Vec<u8>, ContractError> {
+        let _deliver = self.lost_delivery();
         self.read("download_blocking", src, src_offset, byte_len)
     }
 
@@ -3829,7 +3829,13 @@ impl MemoryOps for CudaDevice {
         callback: Box<dyn FnOnce(Result<Vec<u8>, ContractError>) + Send>,
     ) {
         // ロックは `read` の中で離れているので、コールバックはロックの外で呼ばれる。
-        callback(self.read("download_async", src, src_offset, byte_len));
+        let result = self.read("download_async", src, src_offset, byte_len);
+        // ロストの通知と古い世代の完了の callback が panic しても、コールバックに結果を渡してから最初の panic を再送出する。
+        let lost_panic = self.deliver_lost();
+        let own_panic = catch_unwind(AssertUnwindSafe(|| callback(result))).err();
+        if let Some(payload) = first_panic_of(lost_panic, own_panic) {
+            std::panic::resume_unwind(payload);
+        }
     }
 
     /// 表から外したバッファを、再利用の一覧へ回すか、解放を保留する。
