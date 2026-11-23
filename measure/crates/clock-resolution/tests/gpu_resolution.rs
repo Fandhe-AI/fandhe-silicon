@@ -9,7 +9,7 @@ use fandhe_silicon_core::hash::sha256_bytes;
 use measure_clock_resolution::gpu::{
     BuildInfo, GPU_MEASURED, GPU_WARMUP, GpuConfig, GpuError, LIBRARY_VERSIONS, PROBE_MAX_BYTES,
     RunValues, build_record, cargo_lock_sha256, parse_gpu_args, resolution_of, run_main, run_probe,
-    run_probe_within, run_with,
+    run_probe_within, run_with, validation_layers_from,
 };
 use measure_clock_resolution::{ResolutionError, runs};
 use measure_metal_gemm_arm::ArmError;
@@ -139,12 +139,22 @@ fn run_default(
     out: &mut Vec<u8>,
     distinct: bool,
 ) -> (Result<(), GpuError>, usize, bool) {
+    run_default_with(config, out, distinct, &build_info())
+}
+
+/// [`run_default`] のビルドの欄を差し替えられる版。
+fn run_default_with(
+    config: &GpuConfig,
+    out: &mut Vec<u8>,
+    distinct: bool,
+    build: &BuildInfo,
+) -> (Result<(), GpuError>, usize, bool) {
     let probes = Cell::new(0_usize);
     let measured = Cell::new(false);
     let secs = Cell::new(WALL_START);
     let result = run_with(
         config,
-        &build_info(),
+        build,
         out,
         || {
             probes.set(probes.get() + 1);
@@ -507,15 +517,15 @@ fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..")
 }
 
-#[test]
-fn the_written_record_is_eligible_in_a_synthetic_session() {
-    let dir = TempDir::new("session");
+/// 合成の回に `build` で書いた記録を渡し、`perf-record-check.sh --session` の終了コードと標準出力を返す。
+fn session_verdict(tag: &str, build: &BuildInfo) -> (Option<i32>, String) {
+    let dir = TempDir::new(tag);
     let runs_dir = dir.0.join("runs");
     std::fs::create_dir_all(&runs_dir).unwrap();
     let config = config_in(&runs_dir);
     let mut out = Vec::new();
     // probe の時刻は回の窓の中に置く。
-    let (result, _, _) = run_default(&config, &mut out, true);
+    let (result, _, _) = run_default_with(&config, &mut out, true, build);
     assert_eq!(result, Ok(()));
     let session = dir.0.join("session.json");
     std::fs::write(
@@ -537,14 +547,29 @@ fn the_written_record_is_eligible_in_a_synthetic_session() {
         .arg(&record)
         .output()
         .unwrap();
-    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-    assert_eq!(
+    (
         output.status.code(),
-        Some(0),
-        "stdout: {stdout}\nstderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+    )
+}
+
+#[test]
+fn the_written_record_is_eligible_in_a_synthetic_session() {
+    let (code, stdout) = session_verdict("session", &build_info());
+    assert_eq!(code, Some(0), "stdout: {stdout}");
     assert_eq!(stdout, "session: eligible\nrun 1: eligible\n");
+}
+
+#[test]
+fn a_record_written_with_the_validation_layers_enabled_is_excluded_from_the_session() {
+    let mut build = build_info();
+    build.validation_layers = ValidationLayers::Enabled;
+    let (code, stdout) = session_verdict("session-validation", &build);
+    assert_eq!(code, Some(1), "stdout: {stdout}");
+    assert_eq!(
+        stdout,
+        "session: eligible\nrun 1: excluded: validation-layers-enabled\n"
+    );
 }
 
 #[cfg(unix)]
@@ -729,4 +754,29 @@ fn the_device_run_writes_one_record() {
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+#[test]
+fn a_validation_variable_that_is_present_enables_the_layers_whatever_its_value() {
+    use std::ffi::OsString;
+    let with = |present: &'static [(&'static str, &'static str)]| {
+        validation_layers_from(move |name| {
+            present
+                .iter()
+                .find(|(n, _)| *n == name)
+                .map(|(_, v)| OsString::from(v))
+        })
+    };
+    assert_eq!(with(&[]), ValidationLayers::Disabled);
+    assert_eq!(with(&[("MTL_DEBUG_LAYER", "1")]), ValidationLayers::Enabled);
+    assert_eq!(
+        with(&[("MTL_SHADER_VALIDATION", "0")]),
+        ValidationLayers::Enabled
+    );
+    assert_eq!(with(&[("MTL_DEBUG_LAYER", "")]), ValidationLayers::Enabled);
+    assert_eq!(
+        with(&[("MTL_DEBUG_LAYER", "1"), ("MTL_SHADER_VALIDATION", "1")]),
+        ValidationLayers::Enabled
+    );
+    assert_eq!(with(&[("OTHER", "1")]), ValidationLayers::Disabled);
 }

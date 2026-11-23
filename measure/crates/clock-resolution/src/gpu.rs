@@ -16,7 +16,7 @@ use crate::{
     parse_base, parse_keys, report_error, reserve, write_summary_json,
 };
 use fandhe_silicon_core::hash::sha256_bytes;
-use fandhe_silicon_core::parity::gemm_gate::ValidationLayerSetting;
+use fandhe_silicon_core::parity::gemm_gate::{DEBUG_LAYER_ENV, SHADER_VALIDATION_ENV};
 use measure_metal_gemm_arm::ArmError;
 use measure_metal_gemm_arm::single_add::{
     ADDEND_VALUE, INITIAL_VALUE, LaunchTime, SingleAddGpuTimes,
@@ -241,6 +241,21 @@ pub fn cargo_lock_sha256() -> Result<Sha256, GpuError> {
     Sha256::parse(&hex(&sha256_bytes(CARGO_LOCK))).map_err(|_| GpuError::Value)
 }
 
+/// 検証レイヤーの環境変数が 1 つでも在れば（値が `0` や空でも）有効として扱う。
+///
+/// 環境の読みは `lookup` で受ける（実行では `std::env::var_os`）。核の `ValidationLayerSetting` は
+/// 両方がちょうど `"1"` のときだけ有効と読むが、記録では取りこぼさないよう、在るだけで有効にする。
+pub fn validation_layers_from(lookup: impl Fn(&str) -> Option<OsString>) -> ValidationLayers {
+    if [DEBUG_LAYER_ENV, SHADER_VALIDATION_ENV]
+        .into_iter()
+        .any(|name| lookup(name).is_some())
+    {
+        ValidationLayers::Enabled
+    } else {
+        ValidationLayers::Disabled
+    }
+}
+
 impl BuildInfo {
     /// この bin のビルドと環境変数から作る。コンパイル時の設定の実際の値を書くだけで、選ばない。
     pub fn current() -> Result<Self, GpuError> {
@@ -265,11 +280,7 @@ impl BuildInfo {
                 BuildProfile::Release
             },
             target_features,
-            validation_layers: if ValidationLayerSetting::from_env().is_enabled() {
-                ValidationLayers::Enabled
-            } else {
-                ValidationLayers::Disabled
-            },
+            validation_layers: validation_layers_from(|name| std::env::var_os(name)),
             cargo_lock_sha256: cargo_lock_sha256()?,
         })
     }
