@@ -1,6 +1,7 @@
-//! 要素数 1 の加算の投入（`run_single_element_add_gpu_times`）を device で 1 回流す試験（TASK-2950 のポインタ）。
+//! 要素数 1 の加算の投入（`run_single_element_add_gpu_times`）の試験（TASK-2950 のポインタ）。
 //!
-//! device に触るので `#[ignore]` を付け、専用の実機の回でだけ `--ignored` で流す。
+//! 入力の拒否の試験は device を作る前に返るので `#[ignore]` を付けず、通常の試験として流す。
+//! ソースを読む試験と device で投入する試験は `#[ignore]` を付け、専用の実機の回でだけ `--ignored` で流す。
 //! 動作の確認だけで、時刻の値は出力しない。標準出力には何も書かない。
 #![cfg(target_os = "macos")]
 
@@ -43,10 +44,9 @@ fn pinned_source_is_accepted_without_a_device() {
     assert!(verify_elementwise_source(source.as_bytes()).is_ok());
 }
 
+/// device を作る前に返る拒否。ソースが固定の sha256 に合わないと `SourceMismatch`、計測の回数が 0 だと `LengthMismatch`。
 #[test]
-#[ignore = "touches the Metal device; run only in a dedicated device session"]
-fn single_element_add_returns_one_time_per_launch() {
-    // device を作る前に済む拒否。ソースが固定の sha256 に合わないと `SourceMismatch`、計測の回数が 0 だと `LengthMismatch`。
+fn invalid_inputs_are_rejected_before_the_device() {
     assert_eq!(
         run_single_element_add_gpu_times("kernel void k() {}\n", WARMUP, MEASURED).err(),
         Some(ArmError::SourceMismatch)
@@ -55,7 +55,11 @@ fn single_element_add_returns_one_time_per_launch() {
         run_single_element_add_gpu_times("", WARMUP, 0).err(),
         Some(ArmError::LengthMismatch)
     );
+}
 
+#[test]
+#[ignore = "touches the Metal device; run only in a dedicated device session"]
+fn single_element_add_returns_one_time_per_launch() {
     let source = load_pinned_source();
     for (warmup, measured) in COUNTS {
         let times = match run_single_element_add_gpu_times(&source, warmup, measured) {
