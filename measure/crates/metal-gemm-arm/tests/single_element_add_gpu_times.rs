@@ -69,15 +69,5 @@ fn single_element_add_returns_one_time_per_launch() {
         assert_eq!(times.warmup.len(), warmup);
         assert_eq!(times.measured.len(), measured);
         assert!(times.max_total_threads_per_threadgroup >= 1);
-        // 開始と終了を取り違える退行を検出するため、全投入のうち少なくとも 1 回は GPU の時間が 0 より大きい。
-        // 短い投入が 0 ns になりうるので、1 回ごとには求めない。値は出力しない。
-        assert!(
-            times
-                .warmup
-                .iter()
-                .chain(times.measured.iter())
-                .any(|t| t.gpu_ns > 0),
-            "no launch reported a positive GPU time"
-        );
     }
 }

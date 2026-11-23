@@ -237,6 +237,7 @@ struct Numel {
 /// 2 つの 1 要素のバッファを投入ごとに入れ替えて、定数 1.0 のバッファを足していき、
 /// 最後の値が投入の回数と一致しなければ `Err(ArmError::OutputMismatch)` を返す。
 /// 結果の列は投入の前に確保し、計時の区間の中では確保しない。
+/// GPU の時刻が不正なとき、または `GPUStartTime`・`GPUEndTime` のセレクタが実装されていないときは `Err(ArmError::InvalidGpuTime)`。
 pub fn run_single_element_add_gpu_times(
     source: &str,
     warmup: usize,

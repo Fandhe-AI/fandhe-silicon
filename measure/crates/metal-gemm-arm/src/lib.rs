@@ -105,6 +105,7 @@ pub enum ArmError {
     /// 投入の結果の値が、投入の回数から決まる期待と一致しない。
     OutputMismatch,
     /// GPU の時刻が有限でない・始まりが 0 以下・終わりが始まりより前・整数の ns に収まらない。
+    /// `GPUStartTime` か `GPUEndTime` のセレクタが実装されていない環境でも返す。
     InvalidGpuTime,
 }
 
