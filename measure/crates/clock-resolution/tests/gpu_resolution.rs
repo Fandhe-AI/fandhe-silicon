@@ -9,7 +9,8 @@ use fandhe_silicon_core::hash::sha256_bytes;
 use measure_clock_resolution::gpu::{
     BuildInfo, GPU_MEASURED, GPU_WARMUP, GpuConfig, GpuError, LIBRARY_VERSIONS, PROBE_MAX_BYTES,
     RunValues, build_record, cargo_lock_sha256, confirm_machine_named, parse_gpu_args,
-    resolution_of, run_main, run_probe, run_probe_with_grace, run_with, validation_layers_from,
+    profile_from, resolution_of, run_main, run_probe, run_probe_with_grace, run_with,
+    target_features_from, validation_layers_from,
 };
 use measure_clock_resolution::{ResolutionError, runs};
 use measure_metal_gemm_arm::ArmError;
@@ -80,8 +81,10 @@ fn config_in(out_dir: &Path) -> GpuConfig {
 fn build_info() -> BuildInfo {
     BuildInfo {
         os_name: OsName::Macos,
-        build_profile: BuildProfile::Release,
-        target_features: Vec::new(),
+        // このテストのビルドが埋めた設定を使う（記録の形が実際の feature の名前で通ることを回の判定まで確かめる）。
+        build_profile: profile_from(env!("CLOCK_RESOLUTION_PROFILE"), cfg!(debug_assertions))
+            .unwrap(),
+        target_features: target_features_from(env!("CLOCK_RESOLUTION_TARGET_FEATURES")).unwrap(),
         validation_layers: ValidationLayers::Disabled,
         cargo_lock_sha256: cargo_lock_sha256().unwrap(),
     }
@@ -892,5 +895,59 @@ fn an_unreadable_machine_output_is_refused() {
     assert_eq!(
         confirm_machine_named(|| Err(GpuError::Machine), "Example Machine"),
         Err(GpuError::Machine)
+    );
+}
+
+#[test]
+fn the_profile_is_recorded_only_for_the_standard_pairs() {
+    assert_eq!(profile_from("debug", true), Ok(BuildProfile::Dev));
+    assert_eq!(profile_from("release", false), Ok(BuildProfile::Release));
+    for (profile, assertions) in [
+        ("debug", false),
+        ("release", true),
+        ("", true),
+        ("bench", false),
+        ("Release", false),
+    ] {
+        assert_eq!(profile_from(profile, assertions), Err(GpuError::Value));
+    }
+}
+
+#[test]
+fn target_features_are_sorted_deduplicated_and_validated() {
+    let names = |s: &str| {
+        target_features_from(s).map(|v| v.iter().map(|t| t.as_str().to_owned()).collect::<Vec<_>>())
+    };
+    assert_eq!(names(""), Ok(Vec::new()));
+    assert_eq!(
+        names("sha2,aes,neon,aes"),
+        Ok(vec!["aes".to_owned(), "neon".to_owned(), "sha2".to_owned()])
+    );
+    for bad in ["neon,", ",neon", "a b", "_x", "a/b"] {
+        assert_eq!(names(bad), Err(GpuError::Value), "{bad:?}");
+    }
+}
+
+/// このテストのビルドが埋めた値は、埋めた形のまま記録の値になる（手元の target の feature の名前がすべて通る）。
+#[test]
+fn the_embedded_build_settings_are_recordable() {
+    let features = target_features_from(env!("CLOCK_RESOLUTION_TARGET_FEATURES")).unwrap();
+    let names: Vec<_> = features.iter().map(|t| t.as_str().to_owned()).collect();
+    let mut sorted = names.clone();
+    sorted.sort();
+    assert_eq!(names, sorted);
+    assert!(profile_from(env!("CLOCK_RESOLUTION_PROFILE"), cfg!(debug_assertions)).is_ok());
+}
+
+#[test]
+fn the_current_build_info_carries_the_embedded_settings() {
+    let current = BuildInfo::current().unwrap();
+    assert_eq!(
+        current.target_features,
+        target_features_from(env!("CLOCK_RESOLUTION_TARGET_FEATURES")).unwrap()
+    );
+    assert_eq!(
+        current.build_profile,
+        profile_from(env!("CLOCK_RESOLUTION_PROFILE"), cfg!(debug_assertions)).unwrap()
     );
 }

@@ -255,6 +255,36 @@ pub fn cargo_lock_sha256() -> Result<Sha256, GpuError> {
     Sha256::parse(&hex(&sha256_bytes(CARGO_LOCK))).map_err(|_| GpuError::Value)
 }
 
+/// ビルドのプロファイルの名前（cargo が build script に渡す `PROFILE`）と `debug_assertions` の有無から、記録の値を決める。
+///
+/// 標準の組（`debug` と真、`release` と偽）だけを受け、それ以外は [`GpuError::Value`]（別のビルドの形を記録の値に寄せない）。
+pub fn profile_from(profile: &str, debug_assertions: bool) -> Result<BuildProfile, GpuError> {
+    match (profile, debug_assertions) {
+        ("debug", true) => Ok(BuildProfile::Dev),
+        ("release", false) => Ok(BuildProfile::Release),
+        _ => Err(GpuError::Value),
+    }
+}
+
+/// ビルドで有効な target feature（cargo が build script に渡す `CARGO_CFG_TARGET_FEATURE`。コンマ区切り）を、
+/// 並べ替えて重複を除いた記録の列にする。
+///
+/// 空文字の全体は feature なし。空の要素や `OptionToken` の形に合わない名前が 1 つでもあれば [`GpuError::Value`]。
+pub fn target_features_from(list: &str) -> Result<Vec<OptionToken>, GpuError> {
+    if list.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut names: Vec<&str> = reserve(list.split(',').count())?;
+    names.extend(list.split(','));
+    names.sort_unstable();
+    names.dedup();
+    let mut out: Vec<OptionToken> = reserve(names.len())?;
+    for n in names {
+        out.push(OptionToken::parse(n).map_err(|_| GpuError::Value)?);
+    }
+    Ok(out)
+}
+
 /// 検証レイヤーの環境変数が 1 つでも在れば（値が `0` や空でも）有効として扱う。
 ///
 /// 環境の読みは `lookup` で受ける（実行では `std::env::var_os`）。核の `ValidationLayerSetting` は
@@ -282,18 +312,10 @@ impl BuildInfo {
         } else {
             return Err(GpuError::Unsupported);
         };
-        let mut target_features = Vec::new();
-        if cfg!(target_feature = "neon") {
-            target_features.push(OptionToken::parse("neon").map_err(|_| GpuError::Value)?);
-        }
         Ok(Self {
             os_name,
-            build_profile: if cfg!(debug_assertions) {
-                BuildProfile::Dev
-            } else {
-                BuildProfile::Release
-            },
-            target_features,
+            build_profile: profile_from(env!("CLOCK_RESOLUTION_PROFILE"), cfg!(debug_assertions))?,
+            target_features: target_features_from(env!("CLOCK_RESOLUTION_TARGET_FEATURES"))?,
             validation_layers: validation_layers_from(|name| std::env::var_os(name)),
             cargo_lock_sha256: cargo_lock_sha256()?,
         })
