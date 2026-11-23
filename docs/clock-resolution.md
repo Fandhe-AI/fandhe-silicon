@@ -71,8 +71,8 @@ bin `gpu-resolution` は、`measure-metal-gemm-arm` の `run_single_element_add_
 
 | 項目 | 値 |
 | ---- | -- |
-| 引数（すべて必須。`--session-ref` だけ任意で、無ければ `_none`） | `--run-id`・`--session-ref`・`--repo-commit`・`--out-dir`（作らない。在るディレクトリ）・`--probe-script`（起動する `scripts/metal-session.sh` のパス）・`--kernel-source`（固定の sha256 と照らすカーネルのソース）・`--cpu`・`--os-version`・`--rustc-version`・`--xcode-version`・`--metal-toolchain`。未知の引数・重複・値の欠け・必須の欠け・形に合わない値は、標準出力に書かず終了コード 2 |
-| 手順 | 出力先の事前確認（ディレクトリが無い・記録のファイルが既にあるときは測らずに失敗）→ 測定の直前の probe → 測定 → 測定の直後の probe → 分解能の算出 → 記録の書き出し → 結果の 1 行（出力へ直に書く。記録を書いた後に標準出力へ書けなければ終了コード 1） |
+| 引数（すべて必須。`--session-ref` だけ任意で、無ければ `_none`） | `--run-id`・`--session-ref`・`--repo-commit`・`--out-dir`（作らない。在るディレクトリ）・`--probe-script`（起動する `scripts/metal-session.sh` のパス）・`--kernel-source`（固定の sha256 と照らすカーネルのソース）・`--cpu`・`--os-version`・`--rustc-version`・`--xcode-version`・`--metal-toolchain`。未知の引数・重複・値の欠け・必須の欠け・形に合わない値・空のパス（`--out-dir`・`--probe-script`・`--kernel-source`）は、標準出力に書かず終了コード 2 |
+| 手順 | 出力先の事前確認（ディレクトリが無い・記録のファイルが既にあるときは測らずに失敗）→ 測定の直前の probe → 測定 → 測定の直後の probe → 分解能の算出 → 記録の書き出し → 結果の 1 行（出力へ直に書く。記録を書いた後に標準出力へ書けない・flush できないときは終了コード 1 だが、書いた記録は残り、同じ run の ID の再実行は `FileExists`〔終了コード 1〕で測らずに止まる） |
 | ビルドの設定 | `build.rs` が `PROFILE` と `CARGO_CFG_TARGET_FEATURE` をコンパイル時の環境変数に埋める。記録の `build_profile` は標準の組（`debug` と `debug_assertions` が真で `dev`、`release` と偽で `release`）だけを受け、ほかの組は測らずに失敗。`target_features` は有効な feature をすべて、並べ替えて重複を除いて記録し、記録の形に合わない名前があれば失敗 |
 | 機種の確認 | 測る前に `/usr/sbin/system_profiler -json -detailLevel mini SPHardwareDataType` を probe と同じ時間の上限・プロセスグループの扱いで流し、`machine_name` だけを読んで、記録の機材の名前に当たる機種名（`gpu.rs` の定数 1 か所）と完全一致しなければ測らずに失敗（終了コード 1）。読めない出力も同じ。出力の中身は誤り・記録に出さない |
 | probe | `<パス> probe` をシェルを介さずに起動する（標準入力・標準エラーは捨てる。相対パスは絶対パスにして起動する）。終了コードが 0 でない・標準出力が 65536 バイトを超える・起動できない・60 秒（`PROBE_TIMEOUT`）の中に終わらないときは失敗（独立したプロセスグループで起動し、時間切れ・出力の上限超過ではグループへ TERM、1 秒の猶予の後に KILL を送って直下の子を回収する。期限を過ぎてからの成功も失敗）。標準出力は `measure_perf::probe::env_snapshot_from_probe` に渡し、断面を作れないときも失敗 |
@@ -97,7 +97,9 @@ bin `gpu-resolution` は、`measure-metal-gemm-arm` の `run_single_element_add_
 | `a_failing_probe_before_stops_the_measurement_and_writes_nothing` | 前の probe の失敗では測らず、何も書かない |
 | `a_failing_probe_after_writes_nothing` | 後の probe の失敗では、測った後でも何も書かない |
 | `an_unusable_snapshot_or_measurement_or_clock_writes_nothing` | `unavailable` が非空の probe の出力・測定の失敗・壁時計が秒未満で戻るときは、何も書かない |
-| `a_failing_stdout_is_an_output_error_after_the_record_is_written` | 標準出力に書けないときは `Output`（終了コード 1） |
+| `a_failing_stdout_is_an_output_error_after_the_record_is_written`・`a_failing_stdout_after_the_record_keeps_the_record_and_blocks_a_rerun` | 標準出力に書けないときは `Output`（終了コード 1）。記録は残り、同じ run の ID の再実行は測らずに `FileExists` |
+| `the_launch_total_is_bounded_by_the_exactly_countable_limit` | 投入の総数が 2 の 24 乗は通り、それを超えると `Value`。最後の出力が総数と違っても `Value` |
+| `empty_path_arguments_are_usage_errors` | 空のパスは `Usage`（終了コード 2） |
 | `the_written_record_is_eligible_in_a_synthetic_session` | 合成の回の記録と書いた記録を `scripts/perf-record-check.sh --session` に渡すと、終了コード 0 で `session: eligible` と `run 1: eligible` |
 | `the_machine_name_must_equal_the_expected_name_exactly`・`an_unreadable_machine_output_is_refused` | 合成の出力で、完全一致だけが通り、前後の空白・大文字小文字の違い・空・欠け・型の誤りは `Machine`。文言は固定 |
 | `the_profile_is_recorded_only_for_the_standard_pairs`・`target_features_are_sorted_deduplicated_and_validated`・`the_embedded_build_settings_are_recordable`・`the_current_build_info_carries_the_embedded_settings` | 標準の組だけを受ける・並び・重複・形に合わない名前の拒否・手元のビルドが埋めた値がそのまま記録の値になる |

@@ -8,9 +8,9 @@
 use fandhe_silicon_core::hash::sha256_bytes;
 use measure_clock_resolution::gpu::{
     BuildInfo, GPU_MEASURED, GPU_WARMUP, GpuConfig, GpuError, LIBRARY_VERSIONS, PROBE_MAX_BYTES,
-    RunValues, build_record, cargo_lock_sha256, confirm_machine_named, parse_gpu_args,
-    profile_from, resolution_of, run_main, run_probe, run_probe_with_grace, run_with,
-    target_features_from, validation_layers_from,
+    RunValues, build_record, cargo_lock_sha256, check_launch_total, confirm_machine_named,
+    parse_gpu_args, profile_from, resolution_of, run_main, run_probe, run_probe_with_grace,
+    run_with, target_features_from, validation_layers_from,
 };
 use measure_clock_resolution::{ResolutionError, runs};
 use measure_metal_gemm_arm::ArmError;
@@ -950,4 +950,59 @@ fn the_current_build_info_carries_the_embedded_settings() {
         current.build_profile,
         profile_from(env!("CLOCK_RESOLUTION_PROFILE"), cfg!(debug_assertions)).unwrap()
     );
+}
+
+#[test]
+fn the_launch_total_is_bounded_by_the_exactly_countable_limit() {
+    let limit = 1_usize << 24;
+    assert_eq!(check_launch_total(limit, 16_777_216.0), Ok(()));
+    assert_eq!(
+        check_launch_total(limit + 1, 16_777_217.0),
+        Err(GpuError::Value)
+    );
+    assert_eq!(check_launch_total(1020, 1020.0), Ok(()));
+    assert_eq!(check_launch_total(1020, 1019.0), Err(GpuError::Value));
+    assert_eq!(check_launch_total(0, 0.0), Ok(()));
+    assert_eq!(check_launch_total(70_000, 70_000.0), Ok(()));
+}
+
+#[test]
+fn empty_path_arguments_are_usage_errors() {
+    for key in ["--out-dir", "--probe-script", "--kernel-source"] {
+        let mut argv = full_args("out");
+        let at = argv.iter().position(|a| a == key).unwrap();
+        argv[at + 1] = String::new();
+        let err = parse_gpu_args(&argv).unwrap_err();
+        assert!(matches!(err, GpuError::Usage(_)), "{key}");
+        assert_eq!(err.exit_code(), 2);
+    }
+}
+
+#[test]
+fn a_failing_stdout_after_the_record_keeps_the_record_and_blocks_a_rerun() {
+    struct Failing;
+    impl std::io::Write for Failing {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::other("write"))
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let dir = TempDir::new("stdout-keep");
+    let config = config_in(&dir.0);
+    let secs = Cell::new(WALL_START);
+    let first = run_with(
+        &config,
+        &build_info(),
+        &mut Failing,
+        || Ok(probe_json("2000-01-01T00:02:00Z")),
+        || Ok(synthetic_times(true)),
+        clock(&secs),
+    );
+    assert_eq!(first, Err(GpuError::Output));
+    assert!(dir.0.join(format!("{RUN_ID}.json")).is_file());
+    let (second, probes, measured) = run_default(&config, &mut Vec::new(), true);
+    assert_eq!(second, Err(GpuError::FileExists));
+    assert_eq!((probes, measured), (0, false));
 }

@@ -20,7 +20,7 @@ use fandhe_silicon_core::hash::sha256_bytes;
 use fandhe_silicon_core::parity::gemm_gate::{DEBUG_LAYER_ENV, SHADER_VALIDATION_ENV};
 use measure_metal_gemm_arm::ArmError;
 use measure_metal_gemm_arm::single_add::{
-    ADDEND_VALUE, INITIAL_VALUE, LaunchTime, SingleAddGpuTimes,
+    ADDEND_VALUE, INITIAL_VALUE, LaunchTime, SingleAddGpuTimes, check_final_value,
 };
 use measure_metal_gemm_arm::source::{ELEMENTWISE_ADD_ENTRY, ELEMENTWISE_SOURCE_SHA256};
 use measure_perf::evidence::{HashTable, VersionTable};
@@ -219,14 +219,37 @@ pub fn parse_gpu_args(args: &[String]) -> Result<GpuConfig, GpuError> {
     fn required<'a>(v: Option<&'a str>, m: &'static str) -> Result<&'a str, GpuError> {
         v.ok_or(GpuError::Usage(m))
     }
+    // パスの引数は空文字を受けない（空のパスは現在のディレクトリや起動の失敗に化けるため）。
+    fn path_arg(
+        v: Option<&str>,
+        missing: &'static str,
+        empty: &'static str,
+    ) -> Result<PathBuf, GpuError> {
+        match required(v, missing)? {
+            "" => Err(GpuError::Usage(empty)),
+            p => Ok(PathBuf::from(p)),
+        }
+    }
     let bad = |_: RecordError| GpuError::Usage("invalid value");
     let version =
         |v: Option<&str>, m: &'static str| VersionText::parse(required(v, m)?).map_err(bad);
     Ok(GpuConfig {
         base,
-        out_dir: PathBuf::from(required(out_dir, "--out-dir is required")?),
-        probe_script: PathBuf::from(required(probe_script, "--probe-script is required")?),
-        kernel_source: PathBuf::from(required(kernel_source, "--kernel-source is required")?),
+        out_dir: path_arg(
+            out_dir,
+            "--out-dir is required",
+            "--out-dir must not be empty",
+        )?,
+        probe_script: path_arg(
+            probe_script,
+            "--probe-script is required",
+            "--probe-script must not be empty",
+        )?,
+        kernel_source: path_arg(
+            kernel_source,
+            "--kernel-source is required",
+            "--kernel-source must not be empty",
+        )?,
         cpu: DeviceName::parse(required(cpu, "--cpu is required")?).map_err(bad)?,
         os_version: version(os_version, "--os-version is required")?,
         rustc_version: version(rustc_version, "--rustc-version is required")?,
@@ -373,6 +396,13 @@ pub struct RunValues<'a> {
     pub times: &'a SingleAddGpuTimes,
 }
 
+/// 投入の総数が `f32` で正確に数えられる上限（`MAX_LAUNCHES`）以下で、最後の出力の値が総数と一致することを確かめる。
+///
+/// Metal 側の `check_final_value` と同じ検査で、超過・不一致はどちらも [`GpuError::Value`]。
+pub fn check_launch_total(total: usize, final_value: f32) -> Result<(), GpuError> {
+    check_final_value(Some(final_value), total).map_err(|_| GpuError::Value)
+}
+
 /// 設定・ビルドの欄・実行ごとの値から、run ごとの記録を作る（device にも時計にも触れない）。
 ///
 /// 欄の値は引数・ビルドの設定・測定の結果・前後の断面から作る（組み立ての中身は試験 `the_record_carries_the_fixed_fields` が示す）。
@@ -388,10 +418,7 @@ pub fn build_record(
         .len()
         .checked_add(times.measured.len())
         .ok_or(GpuError::Value)?;
-    let total_f32 = f32::from(u16::try_from(total).map_err(|_| GpuError::Value)?);
-    if times.final_value != total_f32 {
-        return Err(GpuError::Value);
-    }
+    check_launch_total(total, times.final_value)?;
     let device_name = DeviceName::parse(&times.device_name).map_err(|_| GpuError::Value)?;
     let submissions = u64::try_from(total).map_err(|_| GpuError::Value)?;
     let counts = SampleCounts {
@@ -571,6 +598,9 @@ fn precheck(config: &GpuConfig) -> Result<(), GpuError> {
 /// 順は、出力先の事前確認、前の probe（失敗なら測らない）、始まりの時刻、測定、終わりの時刻、後の probe、
 /// 分解能の算出、結果の 1 行の組み立て、記録の書き出し、結果の 1 行の出力。どこかが失敗したら記録を書かない。
 /// 壁時計が戻ったとき（秒未満まで比べる）は [`GpuError::InvalidTime`]。
+///
+/// 記録を書いた後に標準出力へ書けない（または flush できない）ときは [`GpuError::Output`]（終了コード 1）を返すが、
+/// 書いた記録は残る。同じ run の ID で再実行すると、事前確認が [`GpuError::FileExists`] で止める。
 pub fn run_with<P, M, N>(
     config: &GpuConfig,
     build: &BuildInfo,
