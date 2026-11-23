@@ -11238,6 +11238,71 @@ mod lost_invalidation_device_tests {
             .map(Arc::strong_count)
     }
 
+    /// 未通知のロストをここで作る（通知は配らない）。次の device の操作の戻りで配られる。
+    fn mark_lost_without_delivery(d: &CudaDevice) {
+        d.lost
+            .mark(DeviceLostReason::Unknown, &d.generation, &NEXT_GENERATION)
+            .expect("mark lost");
+    }
+
+    /// ロストの通知が panic しても、`download_async` の callback には `DeviceLost` が 1 回渡り、panic は呼び出し側へ届く（TASK-194）。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn a_panicking_lost_notice_still_hands_device_lost_to_download_async() {
+        within(|| {
+            let d = device();
+            let a = d.allocate(LEN, usage()).expect("buffer");
+            d.set_lost_callback(Box::new(|_| panic!("lost notice panic")));
+            mark_lost_without_delivery(&d);
+            let generation = d.generation();
+
+            let got: Received = Arc::new(Mutex::new(Vec::new()));
+            let sink = Arc::clone(&got);
+            let caught = catch_unwind(AssertUnwindSafe(|| {
+                d.download_async(&a, 0, LEN, Box::new(move |r| sink.lock().unwrap().push(r)));
+            }));
+            let payload = caught.expect_err("the notice panic reaches the caller");
+            assert_eq!(payload.downcast_ref::<&str>(), Some(&"lost notice panic"));
+            assert_eq!(
+                *got.lock().unwrap(),
+                vec![Err(ContractError::DeviceLost { generation })]
+            );
+        });
+    }
+
+    /// 世代の古い完了の callback が panic しても、`download_async` の callback には `DeviceLost` が 1 回渡り、panic は呼び出し側へ届く（TASK-194）。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn a_panicking_stale_completion_callback_still_hands_device_lost_to_download_async() {
+        within(|| {
+            let d = device();
+            let a = d.allocate(LEN, usage()).expect("buffer");
+            let old_generation = d.current_generation();
+            d.lock_submissions().callbacks.push((
+                1,
+                old_generation,
+                Box::new(|_| panic!("stale callback panic")),
+            ));
+            mark_lost_without_delivery(&d);
+            let generation = d.generation();
+
+            let got: Received = Arc::new(Mutex::new(Vec::new()));
+            let sink = Arc::clone(&got);
+            let caught = catch_unwind(AssertUnwindSafe(|| {
+                d.download_async(&a, 0, LEN, Box::new(move |r| sink.lock().unwrap().push(r)));
+            }));
+            let payload = caught.expect_err("the stale callback panic reaches the caller");
+            assert_eq!(
+                payload.downcast_ref::<&str>(),
+                Some(&"stale callback panic")
+            );
+            assert_eq!(
+                *got.lock().unwrap(),
+                vec![Err(ContractError::DeviceLost { generation })]
+            );
+        });
+    }
+
     // DEV-139
     // DEV-140
     /// 2 回の模擬のロストでも通知は 1 回で、世代は 1 回目にだけ進む。
