@@ -432,6 +432,9 @@ pub fn validation_layers_from(lookup: impl Fn(&str) -> Option<OsString>) -> Vali
 
 impl BuildInfo {
     /// この bin のビルドと環境変数から作る。コンパイル時の設定の実際の値を書くだけで、選ばない。
+    ///
+    /// 確かめたビルドの入口の印の判定（[`reject_unpinned_build`]）はこの中にある。[`run_with`]・[`run_steps`] は
+    /// 呼び手が渡した [`BuildInfo`] を信じる（印の判定をやり直さない）。
     pub fn current() -> Result<Self, GpuError> {
         reject_unpinned_build(env!("CLOCK_RESOLUTION_PINNED_BUILD"))?;
         reject_extra_rustflags(env!("CLOCK_RESOLUTION_RUSTFLAGS_SET"))?;

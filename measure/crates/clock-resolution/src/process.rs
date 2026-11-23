@@ -294,6 +294,8 @@ mod unix {
         if Instant::now() >= deadline {
             return None;
         }
+        // 起動の前に、読み取りの上限を作れることを確かめる（作れないまま子を起動しない）。
+        let limit = u64::try_from(max_bytes).ok()?.checked_add(1)?;
         let mut child = Command::new(program)
             .args(args)
             .stdin(Stdio::null())
@@ -301,7 +303,6 @@ mod unix {
             .stderr(Stdio::null())
             .spawn()
             .ok()?;
-        let limit = u64::try_from(max_bytes).ok()?.checked_add(1)?;
         let Some(out) = child.stdout.take() else {
             reap_bounded(child, deadline);
             return None;
@@ -482,7 +483,9 @@ mod unix {
         match drive(&mut ops, deadline, grace) {
             Outcome::Exited { success: true } => {
                 // 停止の後に出力が受け取れない（グループを抜けた子孫が持ち続けている）・上限を超えていれば失敗。
-                match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                // グループの停止を確かめた後なので EOF は直後に来る前提で、上限は残り時間でなく固定の `HELPER_TIMEOUT`
+                // （期限を過ぎた後始末のせいで成功が失敗に化けないようにする）。
+                match rx.recv_timeout(HELPER_TIMEOUT) {
                     Ok(Ok(bytes)) if bytes.len() <= max_bytes => Ok(bytes),
                     _ => Err(RunFailure),
                 }

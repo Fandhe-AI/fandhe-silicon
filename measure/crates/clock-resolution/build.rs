@@ -26,8 +26,12 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     // 確かめたビルドの入口が付ける印。値をそのまま埋める（判定は実行時）。
     println!("cargo:rerun-if-env-changed=CLOCK_RESOLUTION_PINNED_BUILD");
-    let pinned = std::env::var("CLOCK_RESOLUTION_PINNED_BUILD").unwrap_or_default();
-    println!("cargo:rustc-env=CLOCK_RESOLUTION_PINNED_BUILD={pinned}");
+    // 値はそのまま埋めず、ちょうど `1` のときだけ `1`、それ以外は空（改行の注入や値の混入を無くす）。
+    let pinned = std::env::var("CLOCK_RESOLUTION_PINNED_BUILD").is_ok_and(|v| v == "1");
+    println!(
+        "cargo:rustc-env=CLOCK_RESOLUTION_PINNED_BUILD={}",
+        if pinned { "1" } else { "" }
+    );
     // rustc に渡る追加のフラグ（`RUSTFLAGS`・設定ファイルの `rustflags` を含む）が空でないかだけを埋める（値は埋めない）。
     println!("cargo:rerun-if-env-changed=CARGO_ENCODED_RUSTFLAGS");
     let flags_set = std::env::var_os("CARGO_ENCODED_RUSTFLAGS").is_some_and(|v| !v.is_empty());
