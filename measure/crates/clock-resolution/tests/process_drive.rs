@@ -319,8 +319,12 @@ fn live_processes_of_a_group_are_counted_from_the_ps_listing() {
     let listing = b"  100 Ss\n  200 S\n  200 Z\n  200 R+\n  300 Z\n  200 S+\n";
     assert_eq!(count_live_in_group(listing, 200), Some(3));
     assert_eq!(count_live_in_group(listing, 300), Some(0));
-    assert_eq!(count_live_in_group(listing, 999), Some(0));
-    assert_eq!(count_live_in_group(b"", 200), Some(0));
+    // 対象のグループに `Z` の行（未回収のリーダー）が無い出力は、グループを見られていないので数えない。
+    assert_eq!(count_live_in_group(listing, 999), None);
+    assert_eq!(count_live_in_group(b"", 200), None);
+    assert_eq!(count_live_in_group(b"  100 Ss\n  300 Z\n", 200), None);
+    // 生きた行だけの出力も、リーダーが見えないので数えない（確認は失敗の側に倒れる）。
+    assert_eq!(count_live_in_group(b"  200 S\n  200 R+\n", 200), None);
     for unreadable in [&b"200\n"[..], b"x S\n", b"200 S\nbad\n", &[0xff, 0xfe]] {
         assert_eq!(count_live_in_group(unreadable, 200), None);
     }

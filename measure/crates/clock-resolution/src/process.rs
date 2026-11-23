@@ -19,7 +19,7 @@
 //!
 //! - 観測が `Z`（終了して未回収）で期限内: グループへ `KILL` を送り（終了コードは見ない）、`ps -A` で
 //!   そのグループに `Z` 以外が居ないことを 2 秒を上限に確かめ、確かめられたら回収して分類する。確かめられない・
-//!   `ps` の失敗は失敗（止める段へ進む）。期限の判定は `Z` を見た時点に一本化し、後始末で期限を少し超えても成功のまま。
+//!   `ps` の失敗は失敗（止める段へ進む）。期限の判定は `Z` を見た時点に一本化し、後始末で期限を超えても成功のまま（後始末は補助の上限 2 秒が `KILL`・停止の確認・回収の 3 つで、最大約 6 秒）。
 //! - 期限切れ・`Z` を見たときに期限が過ぎていた・観測できない（`ps` の失敗・空・読めない形）: 未回収のまま
 //!   `TERM`、猶予、`KILL`、回収（`ps` に依存しない）、失敗。
 //!
@@ -78,18 +78,25 @@ pub fn parse_ps_stat(output: &[u8]) -> ChildState {
 /// `ps -A -o pgid=,stat=` の標準出力から、グループ `pgid` の `Z` 以外の process の数を数える。
 ///
 /// 各行は空白で区切った「グループの ID・状態」。読めない行が 1 つでもあれば `None`（数えない）。
+/// 呼ぶのは、リーダーが未回収の `Z` で残っているときだけなので、対象のグループに `Z` の行が 1 行も無い出力
+/// （空・対象の行が無い・生きた行だけ）は、グループを見られていないとして `None`（確かめたことにしない）。
 pub fn count_live_in_group(output: &[u8], pgid: u32) -> Option<usize> {
     let text = std::str::from_utf8(output).ok()?;
     let mut live = 0;
+    let mut zombies = 0;
     for line in text.lines().filter(|l| !l.trim().is_empty()) {
         let mut fields = line.split_whitespace();
         let id: u32 = fields.next()?.parse().ok()?;
         let stat = fields.next()?;
-        if id == pgid && !stat.starts_with('Z') {
-            live += 1;
+        if id == pgid {
+            if stat.starts_with('Z') {
+                zombies += 1;
+            } else {
+                live += 1;
+            }
         }
     }
-    Some(live)
+    (zombies > 0).then_some(live)
 }
 
 /// 回収のない観測の結果。
