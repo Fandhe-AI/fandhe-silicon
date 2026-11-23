@@ -642,23 +642,45 @@ mod probe_process {
         assert_eq!(run_probe(&dir.0.join("absent.sh")), Err(GpuError::Probe));
     }
 
+    /// 偽のスクリプトを時間切れまで流し、スクリプトが書いた pid の列を返す。
+    ///
+    /// `body_for` は pid を書き出すファイルのパス（`names` と同じ順）を受けてスクリプトの本体を返す。
+    /// 負荷が高いとスクリプトが書く前に時間切れになりうるので、pid が 1 つも出なかった実行（スクリプトが
+    /// 始まっていない）だけを最大 3 回やり直す。出た pid が止まっていないことの確認は呼び手が行う。
+    fn run_until_started(
+        tag: &str,
+        names: &[&str],
+        body_for: impl Fn(&[PathBuf]) -> String,
+    ) -> Vec<String> {
+        for attempt in 0..3 {
+            let dir = TempDir::new(&format!("{tag}-{attempt}"));
+            let files: Vec<PathBuf> = names.iter().map(|n| dir.0.join(n)).collect();
+            let path = script(&dir, &body_for(&files));
+            let started = std::time::Instant::now();
+            assert_eq!(
+                run_probe_with_grace(&path, Duration::from_secs(2), Duration::from_millis(100)),
+                Err(GpuError::Probe)
+            );
+            assert!(started.elapsed() < Duration::from_secs(20));
+            let pids: Vec<String> = files
+                .iter()
+                .filter_map(|f| std::fs::read_to_string(f).ok())
+                .map(|t| t.trim().to_owned())
+                .filter(|t| !t.is_empty())
+                .collect();
+            if pids.len() == files.len() {
+                return pids;
+            }
+        }
+        panic!("the probe script never started");
+    }
+
     /// 短い上限で `body` の偽のスクリプトを流し、時間切れの失敗と、子が残らないことを確かめる。
     fn assert_times_out_and_leaves_no_child(tag: &str, body: &str) {
-        let dir = TempDir::new(tag);
-        let pid_file = dir.0.join("pid");
-        let path = script(&dir, &format!("echo $$ > '{}'\n{body}", pid_file.display()));
-        let started = std::time::Instant::now();
-        assert_eq!(
-            run_probe_with_grace(
-                &path,
-                Duration::from_millis(300),
-                Duration::from_millis(100)
-            ),
-            Err(GpuError::Probe)
-        );
-        assert!(started.elapsed() < Duration::from_secs(10));
-        let pid = std::fs::read_to_string(&pid_file).unwrap();
-        assert!(stopped(&pid), "the probe child is still running");
+        let pids = run_until_started(tag, &["pid"], |files| {
+            format!("echo $$ > '{}'\n{body}", files[0].display())
+        });
+        assert!(stopped(&pids[0]), "the probe child is still running");
     }
 
     #[test]
@@ -696,27 +718,16 @@ mod probe_process {
 
     /// 孫を持つ偽のスクリプトを短い上限で流し、直下の子も孫も残らないことを確かめる。
     fn assert_descendant_is_gone(tag: &str, prelude: &str) {
-        let dir = TempDir::new(tag);
-        let (pid_file, grand_file) = (dir.0.join("pid"), dir.0.join("grand"));
-        let path = script(
-            &dir,
-            &format!(
+        // 孫の pid、続けて自分の pid の順に書く（自分の pid が出ていれば孫の pid も出ている）。
+        let pids = run_until_started(tag, &["grand", "pid"], |files| {
+            format!(
                 "{prelude}\nsleep 30 &\necho $! > '{}'\necho $$ > '{}'\nwhile :; do sleep 1; done",
-                grand_file.display(),
-                pid_file.display()
-            ),
-        );
-        assert_eq!(
-            run_probe_with_grace(
-                &path,
-                Duration::from_millis(400),
-                Duration::from_millis(100)
-            ),
-            Err(GpuError::Probe)
-        );
-        for file in [&pid_file, &grand_file] {
-            let pid = std::fs::read_to_string(file).unwrap();
-            assert!(stopped(&pid), "a process of the probe is still running");
+                files[0].display(),
+                files[1].display()
+            )
+        });
+        for pid in &pids {
+            assert!(stopped(pid), "a process of the probe is still running");
         }
     }
 
