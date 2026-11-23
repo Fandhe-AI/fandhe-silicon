@@ -361,8 +361,7 @@ fn add_with_device(
 
 /// 完了した command buffer の `GPUStartTime`・`GPUEndTime`（秒）を読んで返す。
 ///
-/// 呼び出し側は完了の状態を確かめた後にだけ呼ぶ。`objc2-metal` の 2 つのメソッドは別の feature の裏にあり、
-/// 依存の feature を足さないために `msg_send!` で読む。呼ぶ前に 2 つのセレクタの実装を確かめ、無ければ `InvalidGpuTime`。
+/// 呼び出し側は完了の状態を確かめた後にだけ呼ぶ。呼ぶ前に 2 つのセレクタの実装を確かめ、無ければ `InvalidGpuTime`。
 fn command_buffer_gpu_seconds(
     command_buffer: &ProtocolObject<dyn MTLCommandBuffer>,
 ) -> Result<(f64, f64), ArmError> {
@@ -371,12 +370,8 @@ fn command_buffer_gpu_seconds(
     {
         return Err(ArmError::InvalidGpuTime);
     }
-    // SAFETY: 直前の `respondsToSelector` で、`command_buffer`（完了済みの生きている `MTLCommandBuffer`）が
-    // `GPUStartTime` を実装していると確かめた。このセレクタは引数を取らず `CFTimeInterval`（`f64`）を返し、
-    // 読むだけで状態を変えない。
-    let start: f64 = unsafe { msg_send![command_buffer, GPUStartTime] };
-    // SAFETY: 上と同じ。`GPUEndTime` の実装も直前の確認で確かめ済みで、引数なしで `f64` を返し、読むだけ。
-    let end: f64 = unsafe { msg_send![command_buffer, GPUEndTime] };
+    let start = command_buffer.GPUStartTime();
+    let end = command_buffer.GPUEndTime();
     Ok((start, end))
 }
 
