@@ -190,20 +190,25 @@ TASK-1008 の 5/5（#6313）として、ここまでの成果物を本リポで�
 5 引数の形に `src/source.rs` の `SOURCE_REV`・`ELEMENTWISE_SOURCE_PATH`・`ELEMENTWISE_SOURCE_SHA256` を渡す（`CLONE` は該当のリポジトリの clone、`OUTPUT` は repo の外の書き出し先）。
 値は 64 桁の小文字の 16 進で、定数と一致する。
 
+Metal の device がある macOS で流し、`#[ignore]` 付きの 2 本が実際に流れて合格したことを出力で確かめる（試験ファイルは `#![cfg(target_os = "macos")]` なので、ほかの OS では 0 本のまま成功する。下の例は macOS 以外では失敗させる）。
+
 ```sh
-# 取得元の clone のパス（例）と、repo の外の一時ディレクトリの下の、まだ無い書き出し先。
-CLONE="$HOME/src/fandhe-ai"
-WORK="$(mktemp -d)"
-OUTPUT="$WORK/elementwise.metal"
+(
+  set -eu
+  [ "$(uname -s)" = Darwin ]
+  # 取得元の clone のパス（例）と、repo の外の一時ディレクトリの下の、まだ無い書き出し先。
+  CLONE="$HOME/src/fandhe-ai"
+  WORK="$(mktemp -d)"
+  trap 'rm -rf "$WORK"' EXIT
+  OUTPUT="$WORK/elementwise.metal"
 
-cargo run --manifest-path measure/Cargo.toml -p measure-metal-gemm-arm --bin fetch-kernel-source -- \
-  "$CLONE" "$OUTPUT" b3c935c7d5816766c272388bc90b4e02fd498d7a \
-  crates/backend-metal/src/shaders/elementwise.metal \
-  3e2056a2849fca0b4ecde463d18a0109253a9ee9a1dba01c87edd0e863558bad
+  cargo run --manifest-path measure/Cargo.toml -p measure-metal-gemm-arm --bin fetch-kernel-source -- \
+    "$CLONE" "$OUTPUT" b3c935c7d5816766c272388bc90b4e02fd498d7a \
+    crates/backend-metal/src/shaders/elementwise.metal \
+    3e2056a2849fca0b4ecde463d18a0109253a9ee9a1dba01c87edd0e863558bad
 
-# 取得したファイルで、この試験ファイルだけを流す。
-FANDHE_SILICON_ELEMENTWISE_SOURCE="$OUTPUT" cargo test --manifest-path measure/Cargo.toml \
-  -p measure-metal-gemm-arm --test single_element_add_gpu_times -- --ignored
-
-rm -rf "$WORK"
+  # 取得したファイルで、この試験ファイルだけを流す。
+  FANDHE_SILICON_ELEMENTWISE_SOURCE="$OUTPUT" cargo test --manifest-path measure/Cargo.toml \
+    -p measure-metal-gemm-arm --test single_element_add_gpu_times -- --ignored
+)
 ```
