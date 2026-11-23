@@ -747,21 +747,54 @@ where
     .map_err(|_| GpuError::Output)
 }
 
+/// bin の手順の順を固定して流す。外へ出る処理は引数で受ける（実行では実物、試験では差し替え）。
+///
+/// 順は、出力先と記録のファイルの事前確認、ビルドの設定、カーネルのソースの読み込み、機種の確認、
+/// [`run_with`]（前の probe、測定、後の probe、記録）。事前確認を先に済ませるので、既存の run の ID では
+/// ソースの読み込み・機種の確認・probe のどれも起動せずに [`GpuError::FileExists`] で止まる。
+/// 事前確認は [`run_with`] の中にも残る（それ単体で使う口の守りで、読むだけの確認なので重複しても害がない）。
+#[allow(clippy::too_many_arguments)]
+pub fn run_steps<S, B, L, C, P, M, N>(
+    config: &GpuConfig,
+    out: &mut impl Write,
+    build: B,
+    load_source: L,
+    confirm: C,
+    probe: P,
+    measure: M,
+    now: N,
+) -> Result<(), GpuError>
+where
+    B: FnOnce() -> Result<BuildInfo, GpuError>,
+    L: FnOnce() -> Result<S, GpuError>,
+    C: FnOnce() -> Result<(), GpuError>,
+    P: FnMut() -> Result<Vec<u8>, GpuError>,
+    M: FnOnce(&S) -> Result<SingleAddGpuTimes, ArmError>,
+    N: FnMut() -> Result<Duration, GpuError>,
+{
+    precheck(config)?;
+    let build = build()?;
+    let source = load_source()?;
+    confirm()?;
+    run_with(config, &build, out, probe, || measure(&source), now)
+}
+
 /// 実の device で測る。macOS だけ。ソースは device を作る前に固定の sha256 と照らす。
 #[cfg(target_os = "macos")]
 fn run_device(config: &GpuConfig, out: &mut impl Write) -> Result<(), GpuError> {
     use measure_metal_gemm_arm::run_single_element_add_gpu_times;
     use measure_metal_gemm_arm::source::load_source_against;
-    let build = BuildInfo::current()?;
-    let source = load_source_against(&config.kernel_source, &ELEMENTWISE_SOURCE_SHA256)
-        .map_err(|_| GpuError::Source)?;
-    confirm_machine(run_machine_profiler)?;
-    run_with(
+    run_steps(
         config,
-        &build,
         out,
+        BuildInfo::current,
+        || {
+            load_source_against(&config.kernel_source, &ELEMENTWISE_SOURCE_SHA256)
+                .map_err(|_| GpuError::Source)
+        },
+        || confirm_machine(run_machine_profiler),
         || run_probe(&config.probe_script),
-        || run_single_element_add_gpu_times(&source, GPU_WARMUP, GPU_MEASURED),
+        |source: &String| run_single_element_add_gpu_times(source, GPU_WARMUP, GPU_MEASURED),
         wall_now,
     )
 }

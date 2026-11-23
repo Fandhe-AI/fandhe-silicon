@@ -11,7 +11,7 @@ use measure_clock_resolution::gpu::{
     RunValues, build_record, cargo_lock_sha256, check_launch_total, confirm_machine_named,
     embedded_build_profile, parse_gpu_args, profile_dir_from_out_dir, profile_from,
     reject_extra_rustflags, reject_profile_overrides, resolution_of, run_main, run_probe,
-    run_probe_with_grace, run_with, target_features_from, validation_layers_from,
+    run_probe_with_grace, run_steps, run_with, target_features_from, validation_layers_from,
 };
 use measure_clock_resolution::{ResolutionError, runs};
 use measure_metal_gemm_arm::ArmError;
@@ -1180,4 +1180,71 @@ fn the_state_of_a_child_is_read_from_the_first_letter_of_the_ps_output() {
 fn a_build_with_extra_rustflags_is_refused() {
     assert_eq!(reject_extra_rustflags(""), Ok(()));
     assert_eq!(reject_extra_rustflags("1"), Err(GpuError::Value));
+}
+
+/// 外へ出る処理の呼び出し回数を数える `run_steps` の呼び出し。
+fn run_steps_counted(config: &GpuConfig) -> (Result<(), GpuError>, [usize; 5]) {
+    let counts: [Cell<usize>; 5] = Default::default();
+    let bump = |i: usize| counts[i].set(counts[i].get() + 1);
+    let secs = Cell::new(WALL_START);
+    let result = run_steps(
+        config,
+        &mut Vec::new(),
+        || {
+            bump(0);
+            Ok(build_info())
+        },
+        || {
+            bump(1);
+            Ok(String::new())
+        },
+        || {
+            bump(2);
+            Ok(())
+        },
+        || {
+            bump(3);
+            Ok(probe_json("2000-01-01T00:02:00Z"))
+        },
+        |_: &String| {
+            bump(4);
+            Ok(synthetic_times(true))
+        },
+        clock(&secs),
+    );
+    (result, [0, 1, 2, 3, 4].map(|i| counts[i].get()))
+}
+
+#[test]
+fn an_existing_record_stops_before_the_source_the_machine_check_or_any_probe() {
+    let dir = TempDir::new("order");
+    let config = config_in(&dir.0);
+    std::fs::write(dir.0.join(format!("{RUN_ID}.json")), b"existing").unwrap();
+    let (result, counts) = run_steps_counted(&config);
+    assert_eq!(result, Err(GpuError::FileExists));
+    assert_eq!(counts, [0, 0, 0, 0, 0]);
+    // 既存のファイルは触らない。
+    assert_eq!(
+        std::fs::read(dir.0.join(format!("{RUN_ID}.json"))).unwrap(),
+        b"existing"
+    );
+}
+
+#[test]
+fn a_missing_output_directory_stops_before_the_source_the_machine_check_or_any_probe() {
+    let dir = TempDir::new("order-nodir");
+    let config = config_in(&dir.0.join("absent"));
+    let (result, counts) = run_steps_counted(&config);
+    assert_eq!(result, Err(GpuError::MissingDirectory));
+    assert_eq!(counts, [0, 0, 0, 0, 0]);
+}
+
+#[test]
+fn the_steps_run_in_the_fixed_order_when_the_precheck_passes() {
+    let dir = TempDir::new("order-ok");
+    let config = config_in(&dir.0);
+    let (result, counts) = run_steps_counted(&config);
+    assert_eq!(result, Ok(()));
+    // ビルド・ソース・機種の確認は 1 回ずつ、probe は前後の 2 回、測定は 1 回。
+    assert_eq!(counts, [1, 1, 1, 2, 1]);
 }
