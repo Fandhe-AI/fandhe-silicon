@@ -51,7 +51,7 @@ bin `clock-resolution` は `Instant::now()` を 1,000,000 回続けて読み、�
 | `the_summary_line_of_fixed_readings_is_the_fixed_text` | 1 万個の固定の読みの 1 行を、全文の字句と末尾の改行で照らす |
 | `an_unallocatable_argument_count_is_an_allocation_error` | 長さ `usize::MAX` を名乗る引数の列は、panic せずに `Allocation` |
 | `usage_errors_exit_with_2_and_other_failures_with_1` | `Usage` の終了コードは 2、ほかの 8 つの列挙子は 1 |
-| `run_main_returns_the_exit_code_of_each_failure_and_writes_one_line` | 未知の引数は 2 で標準エラーに `error: usage: unknown argument` の 1 行、確保できない引数の列は 1 で `error: cannot allocate memory` の 1 行、標準出力に書けないときは 1。どれも標準出力は空。成功は 0 で、標準出力に 1 行、標準エラーは空 |
+| `run_main_returns_the_exit_code_of_each_failure_and_writes_one_line` | 未知の引数は 2 で標準エラーに `error: usage: unknown argument` の 1 行、確保できない引数の列は 1 で `error: cannot allocate memory` の 1 行、標準出力に書けないときは 1 で標準エラーに 1 行。標準出力が空なのは、未知の引数と確保できない引数の列の 2 つで確かめる。成功は 0 で、標準出力に 1 行、標準エラーは空 |
 | `a_failure_to_write_the_diagnostic_keeps_the_exit_code` | 標準エラーに書けない・flush できないときも、引数の誤りは 2、確保の失敗は 1 |
 | `a_non_utf8_argument_is_a_usage_error_with_exit_code_2` | UTF-8 でない引数は `args_from_os` で `Usage`（`invalid value`）。bin に渡すと終了コード 2、標準出力は空、標準エラーは `error: usage: invalid value` の 1 行（Unix だけ） |
 

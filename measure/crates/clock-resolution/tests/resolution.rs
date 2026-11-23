@@ -288,7 +288,7 @@ fn a_non_utf8_argument_is_a_usage_error_with_exit_code_2() {
     assert_eq!(out.stderr, b"error: usage: invalid value\n");
 }
 
-/// 1 万個の読みの固定の列（差は 0〜1002 ns の 30 通り）。
+/// 1 万個の読みの固定の列（差は 0〜1002 ns の 16 種類）。
 fn fixed_readings() -> Vec<u64> {
     let steps = [0_u64, 41, 42, 83, 41, 125, 0, 42, 1000, 41];
     let mut readings = vec![0_u64];

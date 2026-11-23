@@ -238,7 +238,8 @@ pub fn elapsed_ns(readings: &[Instant]) -> Result<Vec<u64>, ResolutionError> {
     let mut out = reserve(readings.len())?;
     let mut prev = first;
     for t in readings {
-        if t.checked_duration_since(prev).is_none() {
+        // Windows の std は誤差の範囲内の逆行を Some(0) に丸めるので、Instant の比較で逆行を見る。
+        if *t < prev {
             return Err(ResolutionError::InvalidTime);
         }
         prev = *t;
