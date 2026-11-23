@@ -476,15 +476,17 @@ mod unix {
             stop(&mut ops, grace);
             return Err(RunFailure);
         }
-        let bytes = match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-            Ok(Ok(bytes)) if bytes.len() <= max_bytes => bytes,
-            _ => {
-                stop(&mut ops, grace);
-                return Err(RunFailure);
-            }
-        };
+        // 読み取りは起動直後から動かしたまま、先に終了の観測とグループの停止を行い、その後で出力を受け取る
+        // （標準出力を継承した子孫が残っていても、グループへの `KILL` で止まれば読み切れる）。
+        // 読み取りが上限で止まって子が書き込みで詰まるときは、`drive` が期限切れの経路で止める。
         match drive(&mut ops, deadline, grace) {
-            Outcome::Exited { success: true } => Ok(bytes),
+            Outcome::Exited { success: true } => {
+                // 停止の後に出力が受け取れない（グループを抜けた子孫が持ち続けている）・上限を超えていれば失敗。
+                match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                    Ok(Ok(bytes)) if bytes.len() <= max_bytes => Ok(bytes),
+                    _ => Err(RunFailure),
+                }
+            }
             Outcome::Exited { success: false } | Outcome::Failed => Err(RunFailure),
         }
     }

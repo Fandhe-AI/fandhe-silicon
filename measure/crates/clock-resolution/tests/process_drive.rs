@@ -422,6 +422,28 @@ mod real {
         assert!(stopped(&pid), "the grandchild is still running");
     }
 
+    /// 標準出力を継承した孫が残る probe でも、終了の観測とグループの停止が先に済み、孫が止まって標準出力が閉じるので、
+    /// 時間切れにならずに成功になる（標準出力の EOF を待ってから終了を見ると、孫が持つ間は時間切れになる）。
+    #[test]
+    fn a_grandchild_holding_stdout_does_not_make_a_clean_probe_time_out() {
+        let dir = TempDir::new("holder");
+        let pid_file = dir.0.join("grand");
+        let script = format!("sleep 30 &\necho $! > '{}'\nprintf ok", pid_file.display());
+        let started = Instant::now();
+        assert_eq!(sh(&script, Duration::from_secs(20)), Ok(b"ok".to_vec()));
+        assert!(started.elapsed() < Duration::from_secs(10));
+        let pid = std::fs::read_to_string(&pid_file).unwrap();
+        assert!(stopped(&pid), "the grandchild is still running");
+    }
+
+    /// 出力が上限を超える probe は、読み取りが止まっても失敗で返り、子が書き込みで詰まって残らない。
+    #[test]
+    fn a_probe_that_writes_more_than_the_limit_fails_and_does_not_hang() {
+        let started = Instant::now();
+        assert!(sh("yes", Duration::from_secs(10)).is_err());
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
     #[test]
     fn a_child_is_reaped_with_its_status_and_a_stuck_child_is_handed_off_without_blocking() {
         let child = Command::new("/bin/sh")
