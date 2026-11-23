@@ -93,6 +93,9 @@ pub trait MemoryOps {
     ) -> Result<(), ContractError>;
 
     /// 解放待ちの個数。観測できない背後実装は既定の `None` を返す（MEM-82 のポインタ）。
+    ///
+    /// 数えるのは、`free` に渡されたが、最後に使った投入がまだ終わっていないために解放を保留しているバッファだけで、
+    /// 投入が終わって回収の点で保留から外れたバッファは数えない。
     fn pending_release_count(&self) -> Option<u64> {
         None
     }
