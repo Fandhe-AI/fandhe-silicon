@@ -188,7 +188,7 @@ TASK-1008 の 5/5（#6313）として、ここまでの成果物を本リポで�
 
 2 引数の形（clone と書き出し先だけを渡す）は GEMM のソースを取り出すので、要素ごとの演算の試験には使えない。
 5 引数の形に `src/source.rs` の `SOURCE_REV`・`ELEMENTWISE_SOURCE_PATH`・`ELEMENTWISE_SOURCE_SHA256` を渡す（`CLONE` は該当のリポジトリの clone、`OUTPUT` は repo の外の書き出し先）。
-値は 64 桁の小文字の 16 進で、定数と一致する。
+64 桁の小文字の 16 進で渡す値は `ELEMENTWISE_SOURCE_SHA256` で、定数と一致する。
 
 Metal の device がある macOS で流し、`#[ignore]` 付きの 2 本が実際に流れて合格したことを出力で確かめる（試験ファイルは `#![cfg(target_os = "macos")]` なので、ほかの OS では 0 本のまま成功する。下の例は macOS 以外では失敗させる）。
 

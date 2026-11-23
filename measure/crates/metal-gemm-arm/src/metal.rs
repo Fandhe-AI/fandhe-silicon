@@ -245,7 +245,18 @@ pub fn run_single_element_add_gpu_times(
     let total = check_launch_counts(warmup, measured)?;
     let source =
         verify_elementwise_source(source.as_bytes()).map_err(|_| ArmError::SourceMismatch)?;
+    // device の作成から最後の照らしまでの一時オブジェクトは、この外側の pool が排出する。
+    // pool の外へ出すのは `SingleAddGpuTimes` か `ArmError` だけで、pool の中の参照は持ち出さない。
+    autoreleasepool(|_| add_with_device(source, warmup, measured, total))
+}
 
+/// 検査を終えた入力で device を作り、投入と最後の照らしまでを行う。外側の pool の中から呼ばれる。
+fn add_with_device(
+    source: &str,
+    warmup: usize,
+    measured: usize,
+    total: usize,
+) -> Result<SingleAddGpuTimes, ArmError> {
     let device = MTLCreateSystemDefaultDevice().ok_or(ArmError::NoDevice)?;
     let source_string = make_nsstring(source)?;
     let library = new_library(&device, &source_string, &MTLCompileOptions::new())?;
