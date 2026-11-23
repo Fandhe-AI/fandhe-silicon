@@ -278,15 +278,57 @@ pub fn cargo_lock_sha256() -> Result<Sha256, GpuError> {
     Sha256::parse(&hex(&sha256_bytes(CARGO_LOCK))).map_err(|_| GpuError::Value)
 }
 
-/// ビルドのプロファイルの名前（cargo が build script に渡す `PROFILE`）と `debug_assertions` の有無から、記録の値を決める。
+/// build script の `OUT_DIR` から、プロファイルのディレクトリ名 `<dir>` を取り出す。
 ///
-/// 標準の組（`debug` と真、`release` と偽）だけを受け、それ以外は [`GpuError::Value`]（別のビルドの形を記録の値に寄せない）。
-pub fn profile_from(profile: &str, debug_assertions: bool) -> Result<BuildProfile, GpuError> {
-    match (profile, debug_assertions) {
-        ("debug", true) => Ok(BuildProfile::Dev),
-        ("release", false) => Ok(BuildProfile::Release),
+/// 受ける形は `<target>/[<triple>/]<dir>/build/<pkg>/out` と、cargo の新しい配置の
+/// `<target>/[<triple>/]<dir>/build/<pkg>/<hash>/out` の 2 つで、どちらでもなければ `None`（通さない）。
+pub fn profile_dir_from_out_dir(out_dir: &str) -> Option<&str> {
+    let path = Path::new(out_dir);
+    if path.file_name()?.to_str()? != "out" {
+        return None;
+    }
+    let above = path.parent()?.parent()?;
+    let build = if above.file_name()?.to_str()? == "build" {
+        above
+    } else {
+        let build = above.parent()?;
+        if build.file_name()?.to_str()? != "build" {
+            return None;
+        }
+        build
+    };
+    build.parent()?.file_name()?.to_str()
+}
+
+/// ビルドで観測した値から、記録の `build_profile` を決める。
+///
+/// 受けるのは次の 2 組だけで、ほかは [`GpuError::Value`]（別のビルドの形を記録の値に寄せない）。
+/// - `dev`: `PROFILE=debug`・ディレクトリ名 `debug`・`OPT_LEVEL=0`・`debug_assertions` が真
+/// - `release`: `PROFILE=release`・ディレクトリ名 `release`・`OPT_LEVEL=3`・`debug_assertions` が偽
+///
+/// `out_dir` は build script の `OUT_DIR` で、形が想定と違えば失敗にする。
+pub fn profile_from(
+    profile: &str,
+    out_dir: &str,
+    opt_level: &str,
+    debug_assertions: bool,
+) -> Result<BuildProfile, GpuError> {
+    let dir = profile_dir_from_out_dir(out_dir).ok_or(GpuError::Value)?;
+    match (profile, dir, opt_level, debug_assertions) {
+        ("debug", "debug", "0", true) => Ok(BuildProfile::Dev),
+        ("release", "release", "3", false) => Ok(BuildProfile::Release),
         _ => Err(GpuError::Value),
     }
+}
+
+/// この bin のビルドが埋めた値から、記録の `build_profile` を決める（[`profile_from`]）。
+pub fn embedded_build_profile() -> Result<BuildProfile, GpuError> {
+    profile_from(
+        env!("CLOCK_RESOLUTION_PROFILE"),
+        env!("CLOCK_RESOLUTION_OUT_DIR"),
+        env!("CLOCK_RESOLUTION_OPT_LEVEL"),
+        cfg!(debug_assertions),
+    )
 }
 
 /// ビルドで有効な target feature（cargo が build script に渡す `CARGO_CFG_TARGET_FEATURE`。コンマ区切り）を、
@@ -337,7 +379,7 @@ impl BuildInfo {
         };
         Ok(Self {
             os_name,
-            build_profile: profile_from(env!("CLOCK_RESOLUTION_PROFILE"), cfg!(debug_assertions))?,
+            build_profile: embedded_build_profile()?,
             target_features: target_features_from(env!("CLOCK_RESOLUTION_TARGET_FEATURES"))?,
             validation_layers: validation_layers_from(|name| std::env::var_os(name)),
             cargo_lock_sha256: cargo_lock_sha256()?,

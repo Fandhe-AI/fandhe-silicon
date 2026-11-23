@@ -9,8 +9,9 @@ use fandhe_silicon_core::hash::sha256_bytes;
 use measure_clock_resolution::gpu::{
     BuildInfo, GPU_MEASURED, GPU_WARMUP, GpuConfig, GpuError, LIBRARY_VERSIONS, PROBE_MAX_BYTES,
     RunValues, build_record, cargo_lock_sha256, check_launch_total, confirm_machine_named,
-    parse_gpu_args, profile_from, resolution_of, run_main, run_probe, run_probe_with_grace,
-    run_with, target_features_from, validation_layers_from,
+    embedded_build_profile, parse_gpu_args, profile_dir_from_out_dir, profile_from, resolution_of,
+    run_main, run_probe, run_probe_with_grace, run_with, target_features_from,
+    validation_layers_from,
 };
 use measure_clock_resolution::{ResolutionError, runs};
 use measure_metal_gemm_arm::ArmError;
@@ -82,8 +83,7 @@ fn build_info() -> BuildInfo {
     BuildInfo {
         os_name: OsName::Macos,
         // このテストのビルドが埋めた設定を使う（記録の形が実際の feature の名前で通ることを回の判定まで確かめる）。
-        build_profile: profile_from(env!("CLOCK_RESOLUTION_PROFILE"), cfg!(debug_assertions))
-            .unwrap(),
+        build_profile: embedded_build_profile().unwrap(),
         target_features: target_features_from(env!("CLOCK_RESOLUTION_TARGET_FEATURES")).unwrap(),
         validation_layers: ValidationLayers::Disabled,
         cargo_lock_sha256: cargo_lock_sha256().unwrap(),
@@ -898,19 +898,76 @@ fn an_unreadable_machine_output_is_refused() {
     );
 }
 
+const DEBUG_OUT: &str = "/t/target/debug/build/pkg-1a2b/out";
+const RELEASE_OUT: &str = "/t/target/release/build/pkg-1a2b/out";
+
 #[test]
-fn the_profile_is_recorded_only_for_the_standard_pairs() {
-    assert_eq!(profile_from("debug", true), Ok(BuildProfile::Dev));
-    assert_eq!(profile_from("release", false), Ok(BuildProfile::Release));
-    for (profile, assertions) in [
-        ("debug", false),
-        ("release", true),
-        ("", true),
-        ("bench", false),
-        ("Release", false),
-    ] {
-        assert_eq!(profile_from(profile, assertions), Err(GpuError::Value));
+fn the_profile_is_recorded_only_for_the_two_standard_builds() {
+    assert_eq!(
+        profile_from("debug", DEBUG_OUT, "0", true),
+        Ok(BuildProfile::Dev)
+    );
+    assert_eq!(
+        profile_from("release", RELEASE_OUT, "3", false),
+        Ok(BuildProfile::Release)
+    );
+    // 三角を付けた target のディレクトリでも、プロファイルのディレクトリ名は取れる。
+    assert_eq!(
+        profile_from(
+            "debug",
+            "/t/target/x86_64-unknown-linux-gnu/debug/build/p/out",
+            "0",
+            true
+        ),
+        Ok(BuildProfile::Dev)
+    );
+    let rejected = [
+        // 標準でない組。
+        ("debug", DEBUG_OUT, "0", false),
+        ("release", RELEASE_OUT, "3", true),
+        ("", DEBUG_OUT, "0", true),
+        ("bench", RELEASE_OUT, "3", false),
+        // 最適化の水準が違う（`CARGO_PROFILE_RELEASE_OPT_LEVEL=2` など）。
+        ("release", RELEASE_OUT, "2", false),
+        ("debug", DEBUG_OUT, "1", true),
+        // カスタムプロファイル（`PROFILE` は継承元の名前になるが、ディレクトリ名は別）。
+        ("release", "/t/target/custom/build/pkg/out", "3", false),
+        ("debug", "/t/target/custom/build/pkg/out", "0", true),
+        // `PROFILE` とディレクトリ名の食い違い。
+        ("release", DEBUG_OUT, "3", false),
+        // `OUT_DIR` の形が想定と違う。
+        ("debug", "", "0", true),
+        ("debug", "/t/target/debug/build/pkg/other", "0", true),
+        ("debug", "/t/target/debug/notbuild/pkg/out", "0", true),
+        ("debug", "out", "0", true),
+    ];
+    for (profile, out, opt, assertions) in rejected {
+        assert_eq!(
+            profile_from(profile, out, opt, assertions),
+            Err(GpuError::Value),
+            "{profile:?} {out:?} {opt:?} {assertions}"
+        );
     }
+}
+
+#[test]
+fn the_profile_directory_is_taken_from_the_end_of_the_out_dir() {
+    assert_eq!(profile_dir_from_out_dir(DEBUG_OUT), Some("debug"));
+    assert_eq!(
+        profile_dir_from_out_dir("/t/target/aarch64-apple-darwin/custom/build/p-1/out"),
+        Some("custom")
+    );
+    // cargo の新しい配置（`build/<pkg>/<hash>/out`）。
+    assert_eq!(
+        profile_dir_from_out_dir("/t/target/release/build/pkg/0123abcd/out"),
+        Some("release")
+    );
+    assert_eq!(
+        profile_dir_from_out_dir("/t/target/release/other/pkg/0123abcd/out"),
+        None
+    );
+    assert_eq!(profile_dir_from_out_dir("/out"), None);
+    assert_eq!(profile_dir_from_out_dir("build/pkg/out"), None);
 }
 
 #[test]
@@ -936,7 +993,7 @@ fn the_embedded_build_settings_are_recordable() {
     let mut sorted = names.clone();
     sorted.sort();
     assert_eq!(names, sorted);
-    assert!(profile_from(env!("CLOCK_RESOLUTION_PROFILE"), cfg!(debug_assertions)).is_ok());
+    assert!(embedded_build_profile().is_ok());
 }
 
 #[test]
@@ -946,10 +1003,7 @@ fn the_current_build_info_carries_the_embedded_settings() {
         current.target_features,
         target_features_from(env!("CLOCK_RESOLUTION_TARGET_FEATURES")).unwrap()
     );
-    assert_eq!(
-        current.build_profile,
-        profile_from(env!("CLOCK_RESOLUTION_PROFILE"), cfg!(debug_assertions)).unwrap()
-    );
+    assert_eq!(current.build_profile, embedded_build_profile().unwrap());
 }
 
 #[test]
