@@ -1103,9 +1103,15 @@ cat >"${pbbin}/cargo.tmpl" <<'TMPL'
   env | sort | sed "s/^/ENV:/"
   if [ -d "$CARGO_HOME" ] && [ -z "$(ls -A "$CARGO_HOME")" ]; then echo "HOME_EMPTY=yes"; else echo "HOME_EMPTY=no"; fi
 } >"__REC__"
+if [ -e "__HOLD__" ]; then
+  echo $$ >"__PID__"
+  exec sleep 30
+fi
 exit "$(cat "__RC__" 2>/dev/null || echo 0)"
 TMPL
-sed -e "s|__REC__|${PB_REC}|" -e "s|__RC__|${PB_RC}|" "${pbbin}/cargo.tmpl" >"${pbbin}/cargo"
+PB_HOLD="${work}/pb-hold"
+PB_PID="${work}/pb-pid"
+sed -e "s|__REC__|${PB_REC}|" -e "s|__RC__|${PB_RC}|" -e "s|__HOLD__|${PB_HOLD}|" -e "s|__PID__|${PB_PID}|" "${pbbin}/cargo.tmpl" >"${pbbin}/cargo"
 rm -f "${pbbin}/cargo.tmpl"
 chmod +x "${pbbin}/cargo"
 
@@ -1211,6 +1217,81 @@ for cfg in "${pbrepo}/.cargo/config" "${pbrepo}/.cargo/config.toml" "${pb}/.carg
 done
 msp pinned-build --target-dir "${pbt}"
 expect "pinned-build: accepted again once the config files are gone" 0
+
+# 出力先: シンボリックリンクは拒否する。相対パスは物理パスの絶対パスにして渡す。
+mkdir -p "${work}/pb-link-real"
+ln -s "${work}/pb-link-real" "${work}/pb-link-target"
+rm -f "${PB_REC}"
+msp pinned-build --target-dir "${work}/pb-link-target"
+expect "pinned-build: a symbolic link target is refused" 2 "--target-dir must not exist"
+check "pinned-build: nothing is built for a symbolic link target" "$([ ! -e "${PB_REC}" ] && echo 0 || echo 1)"
+rm -f "${PB_REC}"
+(cd "${work}" && PATH="${pbbin}:${PATH}" "${BASH}" "${MSP}" pinned-build --target-dir pb-relative-target >"${OUT_F}" 2>"${ERR_F}" </dev/null) && rc=0 || rc=$?
+expect "pinned-build: a relative target is accepted" 0
+check "pinned-build: a relative target is passed as an absolute physical path" "$(grep -qx "ARG=$(cd "${work}" && pwd -P)/pb-relative-target" "${PB_REC}" && echo 0 || echo 1)"
+
+# リポジトリへのパスがシンボリックリンクを通るとき、物理パスの祖先の設定ファイルで止まる。
+phys="${work}/phys"
+mkdir -p "${phys}/.cargo" "${phys}/repo/scripts" "${phys}/repo/measure"
+cp "${MS}" "${DIR}/lib.sh" "${phys}/repo/scripts/"
+: >"${phys}/repo/measure/Cargo.toml"
+git -C "${phys}/repo" init -q
+git -C "${phys}/repo" add -A
+git -C "${phys}/repo" -c user.name=example -c user.email=example@example.invalid commit -q -m init
+ln -s "${phys}/repo" "${work}/logic-repo"
+: >"${phys}/.cargo/config.toml"
+rm -f "${PB_REC}"
+rc=0
+PATH="${pbbin}:${PATH}" "${BASH}" "${work}/logic-repo/scripts/metal-session.sh" pinned-build --target-dir "${pbt}" >"${OUT_F}" 2>"${ERR_F}" </dev/null || rc=$?
+expect "pinned-build: a config at a physical ancestor is refused through a symbolic link" 2 "cargo config file"
+check "pinned-build: nothing is built through the symbolic link" "$([ ! -e "${PB_REC}" ] && echo 0 || echo 1)"
+rm -f "${phys}/.cargo/config.toml"
+rc=0
+PATH="${pbbin}:${PATH}" "${BASH}" "${work}/logic-repo/scripts/metal-session.sh" pinned-build --target-dir "${pbt}" >"${OUT_F}" 2>"${ERR_F}" </dev/null || rc=$?
+expect "pinned-build: accepted through the symbolic link without a config" 0
+check "pinned-build: cargo runs at the physical path" "$(grep -qx "CWD=$(cd "${phys}/repo" && pwd -P)" "${PB_REC}" && echo 0 || echo 1)"
+
+# TMPDIR に空白や単引用符が入っても、一時の CARGO_HOME は作られて消える。
+odd_tmp="${work}/tmp dir with 'quote"
+mkdir -p "${odd_tmp}"
+rm -f "${PB_REC}"
+TMPDIR="${odd_tmp}" msp pinned-build --target-dir "${pbt}"
+expect "pinned-build: TMPDIR with a space and a quote works" 0
+odd_home="$(sed -n 's/^ENV:CARGO_HOME=//p' "${PB_REC}")"
+check "pinned-build: the temporary CARGO_HOME lived under that TMPDIR and is removed" "$(case "${odd_home}" in "${odd_tmp}"/*) [ ! -e "${odd_home}" ] && echo 0 || echo 1 ;; *) echo 1 ;; esac)"
+check "pinned-build: nothing is left in that TMPDIR" "$([ -z "$(ls -A -- "${odd_tmp}")" ] && echo 0 || echo 1)"
+
+# INT・TERM を受けたら、cargo を止めて、一時の CARGO_HOME を消し、非 0（130・143）で終わる。
+for sig in TERM INT; do
+  case "${sig}" in TERM) want=143 ;; INT) want=130 ;; esac
+  rm -f "${PB_REC}" "${PB_PID}"
+  : >"${PB_HOLD}"
+  got="$(PATH="${pbbin}:${PATH}" python3 -I - "${sig}" "${BASH}" "${MSP}" "${pbt}" "${PB_PID}" <<'PY'
+import os, signal, subprocess, sys, time
+sig, bash, ms, target, pidfile = sys.argv[1:6]
+null = subprocess.DEVNULL
+cmd = [bash, ms, "pinned-build", "--target-dir", target]
+p = subprocess.Popen(cmd, stdin=null, stdout=null, stderr=null)
+deadline = time.time() + 30
+while time.time() < deadline and not (os.path.exists(pidfile) and os.path.getsize(pidfile) > 0):
+    time.sleep(0.05)
+p.send_signal(getattr(signal, "SIG" + sig))
+try:
+    rc = p.wait(timeout=30)
+except subprocess.TimeoutExpired:
+    p.kill()
+    rc = -1
+print(rc)
+PY
+)"
+  rm -f "${PB_HOLD}"
+  cargo_pid="$(cat "${PB_PID}" 2>/dev/null || echo 0)"
+  held_home="$(sed -n 's/^ENV:CARGO_HOME=//p' "${PB_REC}")"
+  sleep 0.3
+  check "pinned-build: ${sig} ends with ${want}" "$([ "${got}" = "${want}" ] && echo 0 || echo 1)"
+  check "pinned-build: ${sig} removes the temporary CARGO_HOME" "$([ -n "${held_home}" ] && [ ! -e "${held_home}" ] && echo 0 || echo 1)"
+  check "pinned-build: ${sig} stops the cargo it started" "$(! kill -0 "${cargo_pid}" 2>/dev/null && echo 0 || echo 1)"
+done
 
 # 使い方の一覧に出る。
 ms

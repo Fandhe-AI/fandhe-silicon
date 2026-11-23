@@ -221,13 +221,27 @@ PY
 
 # ---- pinned-build ----
 
+# pinned-build が使う一時のディレクトリと、起動した cargo の pid（EXIT・INT・TERM の trap が読む。値は trap の文字列に展開しない）。
+PINNED_TMP=""
+PINNED_CHILD=""
+
+# INT・TERM を受けたとき: 起動した cargo を止めて回収し、与えられた終了コードで終わる
+# （一時の CARGO_HOME は EXIT の trap が消す）。
+pinned_on_signal() {
+  if [ -n "${PINNED_CHILD}" ]; then
+    kill "${PINNED_CHILD}" 2>/dev/null || true
+    wait "${PINNED_CHILD}" 2>/dev/null || true
+  fi
+  exit "$1"
+}
+
 # pinned-build --target-dir <dir>: Cargo の設定の影響を受けない形でビルドし、確かめたビルドの印を付ける。
 cmd_pinned_build() {
   [ "$#" -eq 2 ] && [ "$1" = "--target-dir" ] || usage
   local target="$2"
   [ -n "${target}" ] || die "--target-dir must not be empty"
   if [ -e "${target}" ] || [ -L "${target}" ]; then
-    if [ -L "${target}" ] || [ ! -d "${target}" ] || [ -n "$(ls -A "${target}")" ]; then
+    if [ -L "${target}" ] || [ ! -d "${target}" ] || [ -n "$(ls -A -- "${target}")" ]; then
       die "--target-dir must not exist or must be an empty directory"
     fi
   fi
@@ -238,8 +252,11 @@ cmd_pinned_build() {
   local dirty
   dirty="$(git -C "${ROOT_DIR}" status --porcelain 2>/dev/null)" || die "not a git work tree"
   [ -z "${dirty}" ] || die "work tree is not clean"
-  # リポジトリのルートとその祖先の全部に cargo の設定ファイルが無いこと。
-  local dir="${ROOT_DIR}" f
+  # リポジトリのルートとその祖先の全部に cargo の設定ファイルが無いこと。cargo は物理パスの祖先を読むので、
+  # 走査の起点と cargo の作業ディレクトリは物理パス（`pwd -P`）にする。
+  local root dir f
+  root="$(cd "${ROOT_DIR}" && pwd -P)" || die "cannot resolve the repository root"
+  dir="${root}"
   while :; do
     for f in "${dir}/.cargo/config" "${dir}/.cargo/config.toml"; do
       if [ -e "${f}" ] || [ -L "${f}" ]; then
@@ -252,22 +269,26 @@ cmd_pinned_build() {
   # 出力先は絶対パスにして渡す（cargo はリポジトリのルートで流す）。
   case "${target}" in
     /*) ;;
-    *) target="${PWD}/${target}" ;;
+    *) target="$(pwd -P)/${target}" ;;
   esac
-  local cargo_home
-  cargo_home="$(mktemp -d "${TMPDIR:-/tmp}/pinned-build-cargo-home.XXXXXX")"
-  # shellcheck disable=SC2064 # 展開は今の値で固定する
-  trap "rm -rf '${cargo_home}'" EXIT
-  local envargs=("PATH=${PATH}" "HOME=${HOME}" "CARGO_HOME=${cargo_home}" "CLOCK_RESOLUTION_PINNED_BUILD=1")
+  PINNED_TMP="$(mktemp -d "${TMPDIR:-/tmp}/pinned-build-cargo-home.XXXXXX")"
+  trap 'rm -rf -- "${PINNED_TMP:?}"' EXIT
+  trap 'pinned_on_signal 130' INT
+  trap 'pinned_on_signal 143' TERM
+  local envargs=("PATH=${PATH}" "HOME=${HOME}" "CARGO_HOME=${PINNED_TMP}" "CLOCK_RESOLUTION_PINNED_BUILD=1")
   if [ -n "${RUSTUP_HOME:-}" ]; then
     envargs+=("RUSTUP_HOME=${RUSTUP_HOME}")
   fi
   local rc=0
+  # 背景で流して `wait` で待つ（INT・TERM を受けたら、待ちの途中でも trap が動いて cargo を止められる）。
   (
-    cd "${ROOT_DIR}"
-    env -i "${envargs[@]}" cargo build --locked --release --manifest-path measure/Cargo.toml \
+    cd "${root}"
+    exec env -i "${envargs[@]}" cargo build --locked --release --manifest-path measure/Cargo.toml \
       -p measure-clock-resolution --bins --target-dir "${target}"
-  ) || rc=$?
+  ) &
+  PINNED_CHILD=$!
+  wait "${PINNED_CHILD}" || rc=$?
+  PINNED_CHILD=""
   return "${rc}"
 }
 
