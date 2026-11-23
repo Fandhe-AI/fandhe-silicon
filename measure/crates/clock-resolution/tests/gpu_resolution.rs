@@ -731,20 +731,6 @@ mod probe_process {
     }
 
     #[test]
-    fn an_exit_after_the_deadline_is_not_accepted() {
-        use measure_clock_resolution::process::accept_exit;
-        use std::time::Instant;
-        let deadline = Instant::now();
-        assert!(accept_exit(true, deadline, deadline));
-        assert!(!accept_exit(
-            true,
-            deadline + Duration::from_nanos(1),
-            deadline
-        ));
-        assert!(!accept_exit(false, deadline, deadline));
-    }
-
-    #[test]
     fn a_probe_that_finishes_after_its_deadline_is_a_failure() {
         let dir = TempDir::new("p-late");
         let path = script(&dir, "sleep 1\nprintf '{}'");
@@ -1163,56 +1149,41 @@ fn a_profile_override_in_the_environment_is_refused() {
 }
 
 #[test]
-fn the_state_of_a_child_is_read_from_the_first_letter_of_the_ps_output() {
-    use measure_clock_resolution::process::{ChildState, parse_ps_stat};
-    assert_eq!(parse_ps_stat(b"Z   \n"), ChildState::Zombie);
-    assert_eq!(parse_ps_stat(b"Z+\n"), ChildState::Zombie);
-    assert_eq!(parse_ps_stat(b"S   \n"), ChildState::Running);
-    assert_eq!(parse_ps_stat(b"R+\n"), ChildState::Running);
-    assert_eq!(parse_ps_stat(b""), ChildState::Unknown);
-    assert_eq!(parse_ps_stat(b"  \n"), ChildState::Unknown);
-    assert_eq!(parse_ps_stat(b"z\n"), ChildState::Unknown);
-    assert_eq!(parse_ps_stat(b"1\n"), ChildState::Unknown);
-    assert_eq!(parse_ps_stat(&[0xff, 0xfe]), ChildState::Unknown);
-}
-
-#[test]
 fn a_build_with_extra_rustflags_is_refused() {
     assert_eq!(reject_extra_rustflags(""), Ok(()));
     assert_eq!(reject_extra_rustflags("1"), Err(GpuError::Value));
 }
 
-/// 外へ出る処理の呼び出し回数を数える `run_steps` の呼び出し。
-fn run_steps_counted(config: &GpuConfig) -> (Result<(), GpuError>, [usize; 5]) {
-    let counts: [Cell<usize>; 5] = Default::default();
-    let bump = |i: usize| counts[i].set(counts[i].get() + 1);
+/// 外へ出る処理の呼び出しを 1 つの列に記録する `run_steps` の呼び出し。
+fn run_steps_logged(config: &GpuConfig) -> (Result<(), GpuError>, Vec<&'static str>) {
+    let log = std::cell::RefCell::new(Vec::new());
     let secs = Cell::new(WALL_START);
     let result = run_steps(
         config,
         &mut Vec::new(),
         || {
-            bump(0);
+            log.borrow_mut().push("build");
             Ok(build_info())
         },
         || {
-            bump(1);
+            log.borrow_mut().push("load-source");
             Ok(String::new())
         },
         || {
-            bump(2);
+            log.borrow_mut().push("confirm-machine");
             Ok(())
         },
         || {
-            bump(3);
+            log.borrow_mut().push("probe");
             Ok(probe_json("2000-01-01T00:02:00Z"))
         },
         |_: &String| {
-            bump(4);
+            log.borrow_mut().push("measure");
             Ok(synthetic_times(true))
         },
         clock(&secs),
     );
-    (result, [0, 1, 2, 3, 4].map(|i| counts[i].get()))
+    (result, log.into_inner())
 }
 
 #[test]
@@ -1220,9 +1191,9 @@ fn an_existing_record_stops_before_the_source_the_machine_check_or_any_probe() {
     let dir = TempDir::new("order");
     let config = config_in(&dir.0);
     std::fs::write(dir.0.join(format!("{RUN_ID}.json")), b"existing").unwrap();
-    let (result, counts) = run_steps_counted(&config);
+    let (result, log) = run_steps_logged(&config);
     assert_eq!(result, Err(GpuError::FileExists));
-    assert_eq!(counts, [0, 0, 0, 0, 0]);
+    assert!(log.is_empty(), "{log:?}");
     // 既存のファイルは触らない。
     assert_eq!(
         std::fs::read(dir.0.join(format!("{RUN_ID}.json"))).unwrap(),
@@ -1234,17 +1205,26 @@ fn an_existing_record_stops_before_the_source_the_machine_check_or_any_probe() {
 fn a_missing_output_directory_stops_before_the_source_the_machine_check_or_any_probe() {
     let dir = TempDir::new("order-nodir");
     let config = config_in(&dir.0.join("absent"));
-    let (result, counts) = run_steps_counted(&config);
+    let (result, log) = run_steps_logged(&config);
     assert_eq!(result, Err(GpuError::MissingDirectory));
-    assert_eq!(counts, [0, 0, 0, 0, 0]);
+    assert!(log.is_empty(), "{log:?}");
 }
 
 #[test]
 fn the_steps_run_in_the_fixed_order_when_the_precheck_passes() {
     let dir = TempDir::new("order-ok");
     let config = config_in(&dir.0);
-    let (result, counts) = run_steps_counted(&config);
+    let (result, log) = run_steps_logged(&config);
     assert_eq!(result, Ok(()));
-    // ビルド・ソース・機種の確認は 1 回ずつ、probe は前後の 2 回、測定は 1 回。
-    assert_eq!(counts, [1, 1, 1, 2, 1]);
+    assert_eq!(
+        log,
+        [
+            "build",
+            "load-source",
+            "confirm-machine",
+            "probe",
+            "measure",
+            "probe"
+        ]
+    );
 }
