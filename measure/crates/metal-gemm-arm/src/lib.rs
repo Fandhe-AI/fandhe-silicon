@@ -15,7 +15,8 @@
 //! `run_single_element_add_gpu_times` は固定のソース（[`source::ELEMENTWISE_SOURCE_SHA256`]）の f32 の加算を要素数 1 で投入し、
 //! 投入ごとの CPU の時間と GPU の時間を [`single_add`] の型で返す（TASK-2950 のポインタ）。`unsafe fn` ではない。
 //! 門の 1 セルを device で流す試験は `tests/gate.rs`（`run_g6`）・`tests/gate_g7.rs`（`run_g7`）・`tests/gate_g5.rs`（`run_g5`）にあり、いずれも `#[ignore]` 付き。
-//! 要素数 1 の加算の試験は `tests/single_element_add_gpu_times.rs`（`#[ignore]` 付き）。
+//! 要素数 1 の加算の試験は `tests/single_element_add_gpu_times.rs` にある。入力の拒否の 1 本は macOS で通常実行され、
+//! 固定のソースの受理と device での投入の 2 本が `#[ignore]` 付き。
 
 use std::fmt;
 

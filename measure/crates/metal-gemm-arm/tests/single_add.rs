@@ -21,13 +21,18 @@ fn pinned_values_have_the_expected_shape() {
     assert!(ELEMENTWISE_SOURCE_PATH.ends_with("/elementwise.metal"));
 }
 
+/// 合成の入力が `verify_elementwise_source` に拒否されることだけを確かめる。
+///
+/// 照合先のハッシュの取り違え（別のカーネルの値を指していないか）はこの試験では検出しない。
+/// 固定のソースの受理は、`tests/single_element_add_gpu_times.rs` の `#[ignore]` 付きの
+/// `pinned_source_is_accepted_without_a_device` が確かめる。
 #[test]
-fn elementwise_source_is_checked_against_its_own_digest() {
+fn synthetic_inputs_are_rejected_by_the_elementwise_digest() {
     assert_eq!(
         verify_elementwise_source(b"synthetic"),
         Err(SourceError::DigestMismatch)
     );
-    // 別の入力の sha256 では通らない（照らす対象が取り違えられていないこと）。
+    // 合成の入力の sha256 は固定の値と異なり、拒否される。
     let bytes = b"kernel void k() {}\n";
     assert_ne!(sha256_bytes(bytes), ELEMENTWISE_SOURCE_SHA256);
     assert_eq!(
