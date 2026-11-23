@@ -234,11 +234,3 @@ worktree のルートで実行する。
 | 箇所 | 前の値 → 今の値 |
 | ---- | --------------- |
 | 所在の表の「外部依存」の行 | Metal は macOS 向けに `objc2` 系の 4 件、CUDA は wasm32 以外に `cudarc` の 1 件 → 加えて Vulkan は wasm32 以外に `ash` の 1 件（`deps-approved.toml`）。ほかの crate は 0 件 |
-
-## 今の値の補い（base 4f2e2aac）
-
-記録時点の表と既存の節は書き換えない。以下は base `4f2e2aac` の上で観測した今の値（実行環境は macOS）。
-
-| 節・行 | 前の値 → 今の値 | 確かめ方 |
-| ------ | --------------- | -------- |
-| 前の補い（base 2446902）の `measure/crates/metal-gemm-arm` の行（block 15・fn 1・ほか 0、`#[allow(unsafe_code)]` は `src/lib.rs` の 25 行目） | block 15・fn 1・ほか 0 → block 17・fn 1・ほか 0（表は今も `src/metal.rs` の 1 行だけ）。増えた 2 つは `command_buffer_gpu_ns` の `msg_send!` で、`GPUStartTime`・`GPUEndTime` を読む。公開の関数 `run_single_element_add_gpu_times` は safe な `fn`。`#[allow(unsafe_code)]` は 25 行目 → 29 行目（直後の 30 行目が `mod metal;`）で、箇所は増えない。依存の feature は足していない | `grep -n 'const EXPECTED' -A1 measure/crates/metal-gemm-arm/tests/unsafe_count.rs`、`grep -n 'allow(unsafe_code)' measure/crates/metal-gemm-arm/src/lib.rs`、`cargo test --manifest-path measure/Cargo.toml -p measure-metal-gemm-arm --test unsafe_count` |

@@ -352,14 +352,20 @@ pub fn run_single_element_add_gpu_times(
 /// 完了した command buffer の `GPUStartTime`・`GPUEndTime`（秒）を読み、整数の ns の差にする。
 ///
 /// 呼び出し側は完了の状態を確かめた後にだけ呼ぶ。`objc2-metal` の 2 つのメソッドは別の feature の裏にあり、
-/// 依存の feature を足さないために `msg_send!` で読む。
+/// 依存の feature を足さないために `msg_send!` で読む。呼ぶ前に 2 つのセレクタの実装を確かめ、無ければ `InvalidGpuTime`。
 fn command_buffer_gpu_ns(
     command_buffer: &ProtocolObject<dyn MTLCommandBuffer>,
 ) -> Result<u64, ArmError> {
-    // SAFETY: `command_buffer` は完了済みの生きている `MTLCommandBuffer` で、`GPUStartTime` は引数を取らず
-    // `CFTimeInterval`（`f64`）を返す。読むだけで状態を変えない。
+    if !command_buffer.respondsToSelector(sel!(GPUStartTime))
+        || !command_buffer.respondsToSelector(sel!(GPUEndTime))
+    {
+        return Err(ArmError::InvalidGpuTime);
+    }
+    // SAFETY: 直前の `respondsToSelector` で、`command_buffer`（完了済みの生きている `MTLCommandBuffer`）が
+    // `GPUStartTime` を実装していると確かめた。このセレクタは引数を取らず `CFTimeInterval`（`f64`）を返し、
+    // 読むだけで状態を変えない。
     let start: f64 = unsafe { msg_send![command_buffer, GPUStartTime] };
-    // SAFETY: 上と同じ。`GPUEndTime` も引数なしで `CFTimeInterval`（`f64`）を返し、読むだけ。
+    // SAFETY: 上と同じ。`GPUEndTime` の実装も直前の確認で確かめ済みで、引数なしで `f64` を返し、読むだけ。
     let end: f64 = unsafe { msg_send![command_buffer, GPUEndTime] };
     gpu_ns_from_seconds(start, end)
 }
