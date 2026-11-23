@@ -5,7 +5,8 @@
 //! （未回収のリーダーだけが残るグループへの送信・`SIGCHLD` を無視した環境）は Unix だけで流れる。
 
 use measure_clock_resolution::process::{
-    ChildState, HELPER_TIMEOUT, Observation, Ops, Outcome, POLL_STEP, Signal, drive, parse_ps_stat,
+    ChildState, HELPER_TIMEOUT, Observation, Ops, Outcome, POLL_STEP, Signal, TryWait, drive,
+    parse_ps_stat,
 };
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -16,6 +17,7 @@ enum Event {
     Observe(Duration),
     Signal(Signal, Duration),
     KillLeader,
+    TryWait(TryWait),
     Reap,
     Sleep(Duration),
 }
@@ -24,11 +26,14 @@ enum Event {
 struct Fake {
     base: Instant,
     offsets: Vec<Duration>,
+    /// `offsets` が空のとき、呼び出しごとに進める時間。
+    step: Duration,
     calls: usize,
     observations: VecDeque<Observation>,
     kill_ok: bool,
     term_ok: bool,
     reap: Option<bool>,
+    try_wait: TryWait,
     events: Vec<Event>,
 }
 
@@ -40,11 +45,13 @@ impl Fake {
                 .iter()
                 .map(|ms| Duration::from_millis(*ms))
                 .collect(),
+            step: Duration::ZERO,
             calls: 0,
             observations: observations.iter().copied().collect(),
             kill_ok: true,
             term_ok: true,
             reap: Some(true),
+            try_wait: TryWait::Running,
             events: Vec::new(),
         }
     }
@@ -52,15 +59,16 @@ impl Fake {
 
 impl Ops for Fake {
     fn now(&mut self) -> Instant {
-        let i = self.calls.min(self.offsets.len().saturating_sub(1));
+        let i = self.calls;
         self.calls += 1;
-        self.base + self.offsets.get(i).copied().unwrap_or_default()
+        if self.offsets.is_empty() {
+            return self.base + self.step * u32::try_from(i).unwrap();
+        }
+        self.base + self.offsets[i.min(self.offsets.len() - 1)]
     }
     fn observe(&mut self, limit: Duration) -> Observation {
         self.events.push(Event::Observe(limit));
-        self.observations
-            .pop_front()
-            .unwrap_or(Observation::Running)
+        self.observations.pop_front().unwrap_or(Observation::Zombie)
     }
     fn signal(&mut self, signal: Signal, limit: Duration) -> bool {
         self.events.push(Event::Signal(signal, limit));
@@ -71,6 +79,10 @@ impl Ops for Fake {
     }
     fn kill_leader(&mut self) {
         self.events.push(Event::KillLeader);
+    }
+    fn try_wait(&mut self) -> TryWait {
+        self.events.push(Event::TryWait(self.try_wait));
+        self.try_wait
     }
     fn reap(&mut self) -> Option<bool> {
         self.events.push(Event::Reap);
@@ -83,12 +95,14 @@ impl Ops for Fake {
 
 const GRACE: Duration = Duration::from_millis(1000);
 
-/// 「回収」が「シグナル」より前に来ない（最後のシグナルが最初の回収より前）。
+/// 「回収」が「シグナル」より前に来ない（回収の後にシグナルが来ない）。回収は `Reap` と、回収した `try_wait`。
 fn signals_precede_reaping(events: &[Event]) -> bool {
     let last_signal = events
         .iter()
         .rposition(|e| matches!(e, Event::Signal(..) | Event::KillLeader));
-    let first_reap = events.iter().position(|e| *e == Event::Reap);
+    let first_reap = events
+        .iter()
+        .position(|e| matches!(e, Event::Reap | Event::TryWait(TryWait::Reaped)));
     match (last_signal, first_reap) {
         (Some(s), Some(r)) => s < r,
         _ => true,
@@ -171,6 +185,7 @@ fn an_expired_deadline_stops_with_term_grace_kill_then_reaps() {
             Event::Signal(Signal::Term, HELPER_TIMEOUT),
             Event::Sleep(GRACE),
             Event::Signal(Signal::Kill, HELPER_TIMEOUT),
+            Event::Observe(HELPER_TIMEOUT),
             Event::Reap,
         ]
     );
@@ -190,6 +205,7 @@ fn a_zombie_seen_after_the_deadline_is_stopped_unreaped_and_fails() {
             Event::Signal(Signal::Term, HELPER_TIMEOUT),
             Event::Sleep(GRACE),
             Event::Signal(Signal::Kill, HELPER_TIMEOUT),
+            Event::Observe(HELPER_TIMEOUT),
             Event::Reap,
         ]
     );
@@ -197,11 +213,85 @@ fn a_zombie_seen_after_the_deadline_is_stopped_unreaped_and_fails() {
 }
 
 #[test]
-fn a_missing_pid_sends_no_signal_and_does_not_reap() {
-    let fake = Fake::new(&[Observation::PidMissing], &[0]);
+fn a_missing_pid_that_is_still_our_child_is_stopped_before_reaping() {
+    let mut fake = Fake::new(&[Observation::PidMissing, Observation::Zombie], &[0]);
+    fake.try_wait = TryWait::Running;
     let (outcome, events) = run(fake);
     assert_eq!(outcome, Outcome::Failed);
-    assert_eq!(events, [Event::Observe(HELPER_TIMEOUT)]);
+    assert_eq!(
+        events,
+        [
+            Event::Observe(HELPER_TIMEOUT),
+            Event::TryWait(TryWait::Running),
+            Event::Signal(Signal::Term, HELPER_TIMEOUT),
+            Event::Sleep(GRACE),
+            Event::Signal(Signal::Kill, HELPER_TIMEOUT),
+            Event::Observe(HELPER_TIMEOUT),
+            Event::Reap,
+        ]
+    );
+    assert!(signals_precede_reaping(&events));
+}
+
+#[test]
+fn a_missing_pid_that_try_wait_cannot_confirm_sends_no_signal() {
+    let mut fake = Fake::new(&[Observation::PidMissing], &[0]);
+    fake.try_wait = TryWait::Gone;
+    let (outcome, events) = run(fake);
+    assert_eq!(outcome, Outcome::Failed);
+    assert_eq!(
+        events,
+        [
+            Event::Observe(HELPER_TIMEOUT),
+            Event::TryWait(TryWait::Gone)
+        ]
+    );
+    assert!(signals_precede_reaping(&events));
+}
+
+#[test]
+fn a_missing_pid_that_try_wait_reaps_sends_no_signal_afterwards() {
+    let mut fake = Fake::new(&[Observation::PidMissing], &[0]);
+    fake.try_wait = TryWait::Reaped;
+    let (outcome, events) = run(fake);
+    assert_eq!(outcome, Outcome::Failed);
+    assert_eq!(
+        events,
+        [
+            Event::Observe(HELPER_TIMEOUT),
+            Event::TryWait(TryWait::Reaped)
+        ]
+    );
+    assert!(signals_precede_reaping(&events));
+}
+
+#[test]
+fn a_zombie_that_never_shows_up_after_the_kill_is_not_waited_for() {
+    // 時計は呼び出しごとに 700 ms 進む。`Z` は見えず、上限（2 秒）で回収せずに失敗で返る。
+    let mut fake = Fake::new(
+        &[
+            Observation::Unrunnable,
+            Observation::Running,
+            Observation::Running,
+            Observation::Running,
+            Observation::Running,
+        ],
+        &[],
+    );
+    fake.step = Duration::from_millis(700);
+    let (outcome, events) = run(fake);
+    assert_eq!(outcome, Outcome::Failed);
+    assert!(!events.contains(&Event::Reap));
+    assert!(events.contains(&Event::Signal(Signal::Kill, HELPER_TIMEOUT)));
+    assert!(signals_precede_reaping(&events));
+}
+
+#[test]
+fn a_zombie_that_is_not_observable_after_the_kill_is_not_waited_for() {
+    let fake = Fake::new(&[Observation::Unrunnable, Observation::PidMissing], &[0]);
+    let (outcome, events) = run(fake);
+    assert_eq!(outcome, Outcome::Failed);
+    assert!(!events.contains(&Event::Reap));
 }
 
 #[test]
@@ -216,6 +306,7 @@ fn a_ps_that_could_not_run_is_stopped_like_a_timeout() {
             Event::Signal(Signal::Term, HELPER_TIMEOUT),
             Event::Sleep(GRACE),
             Event::Signal(Signal::Kill, HELPER_TIMEOUT),
+            Event::Observe(HELPER_TIMEOUT),
             Event::Reap,
         ]
     );
@@ -236,6 +327,7 @@ fn a_failing_group_signal_falls_back_to_killing_the_leader_before_reaping() {
             Event::Signal(Signal::Term, HELPER_TIMEOUT),
             Event::Signal(Signal::Kill, HELPER_TIMEOUT),
             Event::KillLeader,
+            Event::Observe(HELPER_TIMEOUT),
             Event::Reap,
         ]
     );
@@ -256,12 +348,10 @@ fn helper_time_limits_are_the_smaller_of_two_seconds_and_the_time_left() {
     assert_eq!(events[0], Event::Observe(Duration::from_millis(500)));
     // 待ちの長さは、観測の後に取り直した時刻から計算する（残り 10 ms）。
     assert_eq!(events[1], Event::Sleep(Duration::from_millis(10)));
-    // 2 回目の観測と `Z` の後の送信の上限は、残り時間（10 ms）。
+    // 2 回目の観測の上限は、残り時間（10 ms）。
     assert_eq!(events[2], Event::Observe(Duration::from_millis(10)));
-    assert_eq!(
-        events[3],
-        Event::Signal(Signal::Kill, Duration::from_millis(10))
-    );
+    // `Z` の後の `KILL` の上限は残り時間でなく固定（残りが数 ms でも送れる）。
+    assert_eq!(events[3], Event::Signal(Signal::Kill, HELPER_TIMEOUT));
     assert_eq!(events[4], Event::Reap);
 }
 
@@ -271,7 +361,8 @@ fn no_helper_runs_when_no_time_is_left() {
     let fake = Fake::new(&[Observation::Zombie], &[10_000]);
     let (outcome, events) = run(fake);
     assert_eq!(outcome, Outcome::Failed);
-    assert!(!events.iter().any(|e| matches!(e, Event::Observe(_))));
+    // 期限切れの経路へ直に進む（最初の操作が `TERM`。期限前の観測は無い）。
+    assert!(matches!(events[0], Event::Signal(Signal::Term, _)));
     assert!(signals_precede_reaping(&events));
 }
 

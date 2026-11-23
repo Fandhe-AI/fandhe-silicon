@@ -12,12 +12,15 @@
 //!
 //! - 観測が `Z`（終了して未回収）で期限内: 回収の前にグループへ `KILL` を 1 回送って残った子孫を止め
 //!   （失敗は無視する。未回収のリーダーだけが残るグループへの送信は環境によって失敗する）、その後に回収して分類する。
-//!   正常終了も非ゼロ終了も同じ経路。
-//! - 期限切れ・`Z` を見たときに期限が過ぎていた・`ps` を流せなかった: 未回収のまま `TERM`、猶予、`KILL`、回収、失敗。
-//! - pid が無い（`ps` が動いて結果が空）: 自分が回収していないのに無いので、自動回収などで pid が再利用されている
-//!   おそれがある。シグナルも回収も行わず失敗にする。
+//!   正常終了も非ゼロ終了も同じ経路。期限の判定は `Z` を見た時点に一本化し、期限内に `Z` を見たら、後始末で期限を
+//!   少し超えても成功のまま。この `KILL` の上限は残り時間でなく固定の [`HELPER_TIMEOUT`]。
+//! - 期限切れ・`Z` を見たときに期限が過ぎていた・`ps` を流せなかった: 未回収のまま `TERM`、猶予、`KILL`、
+//!   `Z` の確認（上限つき）、回収、失敗。`Z` が見えなければ回収せずに失敗で返し、`wait` で止まり続けない。
+//! - pid が無い（`ps` が動いて結果が空）: `try_wait` で確定する。まだ自分の子なら（`Ok(None)`）未回収の前提で止める段へ進む。
+//!   確かめられない・自動回収された（`Err`）と、この時点で回収された（`Ok(Some(_))`）はシグナルを送らず失敗にする
+//!   （回収の後にシグナルを送らない）。この経路だけ `try_wait` を使う。
 //!
-//! `ps`・`/bin/kill` の起動も時間の上限つきで、観測と `Z` の後の `KILL` は `min(2 秒, 残り時間)`、止める段は 2 秒。
+//! `ps`・`/bin/kill` の起動も時間の上限つきで（終了の待ちを含む）、観測は `min(2 秒, 残り時間)`、止める段は 2 秒。
 //! 読み取りスレッドは `join` しない（孫が標準出力を持ち続けても詰まらない）。
 //! 失敗は値を含まない固定の種類 [`RunFailure`] だけで、出力の中身・パスは外へ出さない。
 
@@ -105,6 +108,17 @@ pub enum Outcome {
     Failed,
 }
 
+/// `try_wait` の結果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TryWait {
+    /// まだ動いていて、自分の子として未回収（`Ok(None)`）。
+    Running,
+    /// この呼び出しで回収された（`Ok(Some(_))`）。
+    Reaped,
+    /// 確かめられない・自動回収された（`Err`、`ECHILD` など）。
+    Gone,
+}
+
 /// [`drive`] が外へ出る操作。実行では実物、試験では差し替える。
 pub trait Ops {
     /// 今の時刻。
@@ -115,15 +129,18 @@ pub trait Ops {
     fn signal(&mut self, signal: Signal, limit: Duration) -> bool;
     /// グループへ送れなかったときの代わりに、直下の子を直に止める。
     fn kill_leader(&mut self);
+    /// 子を回収せずに `try_wait` で確かめる（pid が無いと見えたときの確定にだけ使う）。
+    fn try_wait(&mut self) -> TryWait;
     /// 子を回収する。終了コードが 0 なら `Some(true)`、0 でない・シグナル終了は `Some(false)`、回収できなければ `None`。
     fn reap(&mut self) -> Option<bool>;
     /// 待つ。
     fn sleep(&mut self, duration: Duration);
 }
 
-/// 止める段。未回収のままグループへ `TERM`、猶予、`KILL`（送れなければ直下の子を直に止める）、回収する。
+/// 止める段。未回収のままグループへ `TERM`、猶予、`KILL`（送れなければ直下の子を直に止める）、`Z` の確認、回収する。
 ///
-/// 全部の失敗の経路がここを通る。シグナルは必ず回収の前。
+/// 全部の失敗の経路がここを通る。シグナルは必ず回収の前。`Z` は [`HELPER_TIMEOUT`] を上限に観測して待ち、
+/// 見えたら回収する。見えなければ（自動回収・観測できない・上限）回収せずに失敗で返し、`wait` で止まり続けない。
 pub fn stop<O: Ops>(ops: &mut O, grace: Duration) -> Outcome {
     if ops.signal(Signal::Term, HELPER_TIMEOUT) {
         ops.sleep(grace);
@@ -131,7 +148,21 @@ pub fn stop<O: Ops>(ops: &mut O, grace: Duration) -> Outcome {
     if !ops.signal(Signal::Kill, HELPER_TIMEOUT) {
         ops.kill_leader();
     }
-    let _ = ops.reap();
+    let wait_end = ops.now() + HELPER_TIMEOUT;
+    loop {
+        let now = ops.now();
+        if now >= wait_end {
+            break;
+        }
+        match ops.observe(HELPER_TIMEOUT.min(wait_end - now)) {
+            Observation::Zombie => {
+                let _ = ops.reap();
+                break;
+            }
+            Observation::Running => ops.sleep(POLL_STEP.min(wait_end - now)),
+            Observation::PidMissing | Observation::Unrunnable => break,
+        }
+    }
     Outcome::Failed
 }
 
@@ -162,14 +193,21 @@ pub fn drive<O: Ops>(ops: &mut O, deadline: Instant, grace: Duration) -> Outcome
                 }
                 // リーダーは終わっているので `TERM` の猶予は要らない。回収の前に残った子孫を `KILL` で止める。
                 // 結果は見ない（未回収のリーダーだけのグループへの送信は環境によって失敗するため）。
-                let _ = ops.signal(Signal::Kill, HELPER_TIMEOUT.min(deadline - now));
+                let _ = ops.signal(Signal::Kill, HELPER_TIMEOUT);
                 return match ops.reap() {
                     Some(success) => Outcome::Exited { success },
                     None => Outcome::Failed,
                 };
             }
-            // 回収していないのに pid が無い。pid とグループの ID が再利用されているおそれがあるので、何も送らない。
-            Observation::PidMissing => return Outcome::Failed,
+            // `ps` が空でも子が生きていることがあるので、`try_wait` で確定する。
+            Observation::PidMissing => {
+                return match ops.try_wait() {
+                    // まだ自分の子で未回収。pid は再利用されていないので、止める段へ進む。
+                    TryWait::Running => stop(ops, grace),
+                    // 確かめられない・自動回収された、またはこの時点で回収された。回収の後なので何も送らない。
+                    TryWait::Gone | TryWait::Reaped => Outcome::Failed,
+                };
+            }
             Observation::Unrunnable => return stop(ops, grace),
         }
     }
@@ -178,7 +216,8 @@ pub fn drive<O: Ops>(ops: &mut O, deadline: Instant, grace: Duration) -> Outcome
 #[cfg(unix)]
 mod unix {
     use super::{
-        ChildState, Observation, Ops, Outcome, RunFailure, Signal, drive, parse_ps_stat, stop,
+        ChildState, Observation, Ops, Outcome, RunFailure, Signal, TryWait, drive, parse_ps_stat,
+        stop,
     };
     use std::io::Read;
     use std::path::Path;
@@ -200,6 +239,7 @@ mod unix {
     /// 標準出力を読み切るまでを別スレッドで待ち、時間切れでは止めて回収し `None`。起動できなければ `None`。
     /// 終了コードは標準出力を読み切った後に回収して読む（回収できなくても標準出力は返す）。
     fn run_helper(program: &str, args: &[&str], timeout: Duration) -> Option<Helper> {
+        let deadline = Instant::now().checked_add(timeout)?;
         let mut child = Command::new(program)
             .args(args)
             .stdin(Stdio::null())
@@ -225,7 +265,22 @@ mod unix {
         }
         match rx.recv_timeout(timeout) {
             Ok(Ok(stdout)) => {
-                let code = child.wait().ok().map(|s| s.code().unwrap_or(-1));
+                // 標準出力を閉じても終わらない補助で止まらないよう、終了の待ちも同じ期限の中に収める。
+                let code = loop {
+                    match child.try_wait() {
+                        Ok(Some(status)) => break Some(status.code().unwrap_or(-1)),
+                        Ok(None) if Instant::now() < deadline => {
+                            thread::sleep(Duration::from_millis(2));
+                        }
+                        Ok(None) => {
+                            let _ = child.kill();
+                            let _ = child.wait();
+                            return None;
+                        }
+                        // 自動回収された。終了コードは分からない。
+                        Err(_) => break None,
+                    }
+                };
                 Some(Helper { stdout, code })
             }
             _ => {
@@ -275,6 +330,14 @@ mod unix {
 
         fn kill_leader(&mut self) {
             let _ = self.child.kill();
+        }
+
+        fn try_wait(&mut self) -> TryWait {
+            match self.child.try_wait() {
+                Ok(None) => TryWait::Running,
+                Ok(Some(_)) => TryWait::Reaped,
+                Err(_) => TryWait::Gone,
+            }
         }
 
         fn reap(&mut self) -> Option<bool> {
