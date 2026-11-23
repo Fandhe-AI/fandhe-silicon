@@ -12,7 +12,8 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 項目 | 事実 | 確かめ方 |
 | ---- | ---- | -------- |
 | crate | `measure/crates/clock-resolution`（package `measure-clock-resolution`。測定の別 workspace `measure/` の member） | `grep -n 'crates/clock-resolution' measure/Cargo.toml` |
-| 純粋な関数 | `src/lib.rs` の `adjacent_differences`・`min_nonzero`・`histogram`・`runs`・`distinct_differences`・`min_distinct_difference`・`seconds_span_to_ns`・`elapsed_ns`・`cpu_resolution`・`args_from_os`・`check_time_order`・`write_summary` | `grep -n '^pub fn' measure/crates/clock-resolution/src/lib.rs` |
+| 純粋な関数 | `src/lib.rs` の `adjacent_differences`・`min_nonzero`・`histogram`・`runs`・`distinct_differences`・`min_distinct_difference`・`seconds_span_to_ns`・`elapsed_ns`・`cpu_resolution`・`args_from_os`・`check_time_order` | `grep -n '^pub fn' measure/crates/clock-resolution/src/lib.rs` |
+| 出力を担う関数 | `src/lib.rs` の `write_summary`（渡された `Write` に結果の 1 行を書いて flush する）・`run`・`report_error` | `grep -n '^pub fn' measure/crates/clock-resolution/src/lib.rs` |
 | bin | `clock-resolution`（`src/main.rs`。終了コードと失敗の 1 行は `src/lib.rs` の `run_main`・`report_error`・`ResolutionError::exit_code`） | `grep -n 'name = "clock-resolution"' measure/crates/clock-resolution/Cargo.toml` |
 | 試験 | `measure/crates/clock-resolution/tests/resolution.rs`・`src/lib.rs` の単体試験 | 下の「CPU の時計の分解能（1/4）」 |
 
@@ -54,8 +55,11 @@ bin `clock-resolution` は `Instant::now()` を 1,000,000 回続けて読み、�
 | `write_summary_maps_a_failing_output_to_the_output_error` | 固定の読みと時刻で、書き込みも flush も失敗する出力へは `Output` |
 | `write_summary_maps_a_failing_flush_to_the_output_error` | 書き込みは通り flush だけ失敗する出力へも `Output`（改行は 1 つ書かれる） |
 | `usage_errors_exit_with_2_and_other_failures_with_1` | `Usage` の終了コードは 2、ほかの 8 つの列挙子は 1 |
-| `run_main_returns_the_exit_code_of_each_failure_and_writes_one_line` | 未知の引数は 2 で標準エラーに `error: usage: unknown argument` の 1 行、確保できない引数の列は 1 で `error: cannot allocate memory` の 1 行、標準出力に書けないときは 1 で標準エラーに 1 行。標準出力が空なのは、未知の引数と確保できない引数の列の 2 つで確かめる。成功は 0 で、標準出力に 1 行、標準エラーは空 |
-| `a_failure_to_write_the_diagnostic_keeps_the_exit_code` | 標準エラーに書けない・flush できないときも、引数の誤りは 2、確保の失敗は 1 |
+| `run_main_returns_the_exit_code_of_each_failure_and_writes_one_line` | 未知の引数は 2 で標準エラーに `error: usage: unknown argument` の 1 行、確保できない引数の列は 1 で `error: cannot allocate memory` の 1 行。どちらも標準出力は空。実の時計を読む `--run-id r1` は、成功なら 0 で標準出力に 1 行・標準エラーは空、壁時計が戻ったときは 1 で標準エラーが `error: invalid time value` の 1 行 |
+| `run_main_with_exits_1_with_the_output_message_when_stdout_cannot_be_written`（`src/lib.rs`） | 固定の測定のもと、標準出力に書けないときは 1 で、標準エラーは `error: cannot write the output` の 1 行 |
+| `run_main_with_exits_0_with_one_line_on_stdout_and_empty_stderr`（`src/lib.rs`） | 固定の測定のもと、成功は 0 で標準出力に 1 行、標準エラーは空 |
+| `a_failure_to_write_the_diagnostic_keeps_the_exit_code` | 標準エラーに書けないときも、引数の誤りは 2、確保の失敗は 1 |
+| `a_failure_to_flush_the_diagnostic_keeps_the_exit_code` | 標準エラーへの書き込みは通り flush だけ失敗するときも、`report_error` は渡された終了コード、引数の誤りは 2、確保の失敗は 1。書かれた 1 行は変わらない |
 | `a_non_utf8_argument_is_a_usage_error_with_exit_code_2` | UTF-8 でない引数は `args_from_os` で `Usage`（`invalid value`）。bin に渡すと終了コード 2、標準出力は空、標準エラーは `error: usage: invalid value` の 1 行（Unix だけ） |
 
 ## 確かめ方

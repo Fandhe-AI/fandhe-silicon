@@ -437,27 +437,24 @@ fn run_main_returns_the_exit_code_of_each_failure_and_writes_one_line() {
         "error: cannot allocate memory\n"
     );
 
-    // 標準出力に書けないときは 1（測る間に壁時計が戻ったときも 1 なので、文言は照らさない）。
-    let mut err = Sink::default();
-    assert_eq!(
-        run_main(["--run-id".into(), "r1".into()], &mut Broken, &mut err),
-        1
-    );
-    assert_eq!(err.bytes.iter().filter(|b| **b == b'\n').count(), 1);
-
-    // 成功は 0 で、標準出力に 1 行、標準エラーは空（実の時計を読む）。
+    // 実の時計を読む bin 全体の経路。壁時計が戻ったときは `InvalidTime` の 1 になるので、どちらも許す。
     let mut out = Sink::default();
     let mut err = Sink::default();
-    assert_eq!(
-        run_main(["--run-id".into(), "r1".into()], &mut out, &mut err),
-        0
-    );
-    assert_eq!(out.bytes.iter().filter(|b| **b == b'\n').count(), 1);
-    assert!(
-        out.bytes
-            .starts_with(b"{\"task_id\":\"TASK-2950\",\"run_id\":\"r1\",")
-    );
-    assert_eq!(err.bytes, b"");
+    match run_main(["--run-id".into(), "r1".into()], &mut out, &mut err) {
+        0 => {
+            assert_eq!(out.bytes.iter().filter(|b| **b == b'\n').count(), 1);
+            assert!(
+                out.bytes
+                    .starts_with(b"{\"task_id\":\"TASK-2950\",\"run_id\":\"r1\",")
+            );
+            assert_eq!(err.bytes, b"");
+        }
+        1 => {
+            assert_eq!(out.bytes, b"");
+            assert_eq!(err.bytes, b"error: invalid time value\n");
+        }
+        code => panic!("unexpected exit code {code}"),
+    }
 }
 
 #[test]
@@ -475,4 +472,28 @@ fn a_failure_to_write_the_diagnostic_keeps_the_exit_code() {
         2
     );
     assert_eq!(run_main(HugeArgs, &mut Sink::default(), &mut Broken), 1);
+}
+
+#[test]
+fn a_failure_to_flush_the_diagnostic_keeps_the_exit_code() {
+    let failing = || Sink {
+        fail_flush: true,
+        ..Sink::default()
+    };
+    let mut err = failing();
+    assert_eq!(report_error(&mut err, &ResolutionError::Allocation, 1), 1);
+    assert_eq!(err.bytes, b"error: cannot allocate memory\n");
+    let mut err = failing();
+    assert_eq!(
+        run_main(
+            ["--bogus".into(), "x".into()],
+            &mut Sink::default(),
+            &mut err
+        ),
+        2
+    );
+    assert_eq!(err.bytes, b"error: usage: unknown argument\n");
+    let mut err = failing();
+    assert_eq!(run_main(HugeArgs, &mut Sink::default(), &mut err), 1);
+    assert_eq!(err.bytes, b"error: cannot allocate memory\n");
 }

@@ -219,8 +219,13 @@ pub fn read_cpu_clock(count: usize) -> Result<Vec<u64>, ResolutionError> {
         return Err(ResolutionError::Empty);
     }
     let mut readings: Vec<Instant> = reserve(count)?;
-    for _ in 0..count {
-        readings.push(Instant::now());
+    // 測定ループの `push` で初めてページに触れると、ページフォールトが読みの差に入る。
+    // 先に全要素を初期化し、ループでは初期化済みの要素を上書きする。
+    readings.resize(count, Instant::now());
+    // 列は外へ漏れないので、最適化で上の書き込みが消されないよう black_box を通す。
+    std::hint::black_box(readings.as_mut_slice());
+    for slot in &mut readings {
+        *slot = Instant::now();
     }
     elapsed_ns(&readings)
 }
@@ -494,9 +499,27 @@ pub fn write_summary(
 
 /// CPU の時計を [`CPU_READINGS`] 回読み、[`write_summary`] で結果の 1 行を `out` に書く。
 pub fn run(config: &Config, out: &mut impl Write) -> Result<(), ResolutionError> {
+    run_with(config, out, measure_cpu)
+}
+
+/// 壁時計の始まりと終わりと、CPU の時計の読みの列（先頭からの ns）。
+type Measurement = (Duration, Duration, Vec<u64>);
+
+/// 実の時計で測る。[`run`] が [`run_with`] に渡す。
+fn measure_cpu() -> Result<Measurement, ResolutionError> {
     let started = wall_now()?;
     let readings = read_cpu_clock(CPU_READINGS)?;
     let ended = wall_now()?;
+    Ok((started, ended, readings))
+}
+
+/// [`run`] の本体。測定を `measure` で受け、結果を [`write_summary`] で `out` に書く。
+fn run_with(
+    config: &Config,
+    out: &mut impl Write,
+    measure: impl FnOnce() -> Result<Measurement, ResolutionError>,
+) -> Result<(), ResolutionError> {
+    let (started, ended, readings) = measure()?;
     write_summary(config, started, ended, &readings, out)
 }
 
@@ -518,9 +541,23 @@ where
     I: IntoIterator<Item = OsString>,
     I::IntoIter: ExactSizeIterator,
 {
+    run_main_with(args, out, err, measure_cpu)
+}
+
+/// [`run_main`] の本体。測定を `measure` で受け、`run_main` は実の測定を渡す。
+fn run_main_with<I>(
+    args: I,
+    out: &mut impl Write,
+    err: &mut impl Write,
+    measure: impl FnOnce() -> Result<Measurement, ResolutionError>,
+) -> u8
+where
+    I: IntoIterator<Item = OsString>,
+    I::IntoIter: ExactSizeIterator,
+{
     match args_from_os(args)
         .and_then(|args| parse_args(&args))
-        .and_then(|config| run(&config, out))
+        .and_then(|config| run_with(&config, out, measure))
     {
         Ok(()) => 0,
         Err(e) => report_error(err, &e, e.exit_code()),
@@ -530,9 +567,64 @@ where
 #[cfg(test)]
 mod tests {
     use super::{
-        ResolutionError, adjacent_differences_in, distinct_differences_in, reserve,
+        ResolutionError, adjacent_differences_in, distinct_differences_in, reserve, run_main_with,
         write_json_string,
     };
+    use std::io::Write;
+    use std::time::Duration;
+
+    /// 固定の壁時計の始まり・終わりと、読みの列 `[0, 41, 83]`。
+    fn fixed_measurement() -> Result<super::Measurement, ResolutionError> {
+        Ok((
+            Duration::new(1_795_132_800, 0),
+            Duration::new(1_795_132_801, 0),
+            vec![0, 41, 83],
+        ))
+    }
+
+    /// 書き込みで失敗する出力。
+    struct FailingWrite;
+
+    impl Write for FailingWrite {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::other("write"))
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn run_main_with_exits_1_with_the_output_message_when_stdout_cannot_be_written() {
+        let mut err = Vec::new();
+        let code = run_main_with(
+            ["--run-id".into(), "r1".into()],
+            &mut FailingWrite,
+            &mut err,
+            fixed_measurement,
+        );
+        assert_eq!(code, 1);
+        assert_eq!(
+            String::from_utf8(err).unwrap(),
+            "error: cannot write the output\n"
+        );
+    }
+
+    #[test]
+    fn run_main_with_exits_0_with_one_line_on_stdout_and_empty_stderr() {
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let code = run_main_with(
+            ["--run-id".into(), "r1".into()],
+            &mut out,
+            &mut err,
+            fixed_measurement,
+        );
+        assert_eq!(code, 0);
+        assert_eq!(out.iter().filter(|b| **b == b'\n').count(), 1);
+        assert!(out.ends_with(b"\n"));
+        assert!(out.starts_with(b"{\"task_id\":\"TASK-2950\",\"run_id\":\"r1\","));
+        assert!(err.is_empty());
+    }
 
     #[test]
     fn adjacent_differences_return_a_failure_to_allocate_the_differences() {
