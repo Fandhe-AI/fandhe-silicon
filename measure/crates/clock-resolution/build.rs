@@ -24,6 +24,13 @@ fn main() {
     println!("cargo:rerun-if-env-changed=OPT_LEVEL");
     println!("cargo:rerun-if-env-changed=CARGO_CFG_TARGET_FEATURE");
     println!("cargo:rerun-if-changed=build.rs");
+    // rustc に渡る追加のフラグ（`RUSTFLAGS`・設定ファイルの `rustflags` を含む）が空でないかだけを埋める（値は埋めない）。
+    println!("cargo:rerun-if-env-changed=CARGO_ENCODED_RUSTFLAGS");
+    let flags_set = std::env::var_os("CARGO_ENCODED_RUSTFLAGS").is_some_and(|v| !v.is_empty());
+    println!(
+        "cargo:rustc-env=CLOCK_RESOLUTION_RUSTFLAGS_SET={}",
+        if flags_set { "1" } else { "" }
+    );
     // 環境変数での上書きが在るかを埋める（値は埋めず、在った変数の名前だけ）。設定ファイルの上書きは見ない。
     let mut present = Vec::new();
     for profile in ["DEV", "RELEASE"] {

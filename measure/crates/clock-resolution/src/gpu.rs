@@ -357,6 +357,18 @@ pub fn reject_profile_overrides(overrides: &str) -> Result<(), GpuError> {
     }
 }
 
+/// rustc に追加のフラグが渡ったビルドなら [`GpuError::Value`]。
+///
+/// `flags_set` は `build.rs` が埋めた印（フラグが空でなければ `"1"`、空なら空文字）。`RUSTFLAGS` や設定ファイルの
+/// `rustflags` は、コード生成を変えて記録の `build_profile`・`target_features` を実際と食い違わせうるので通さない。
+pub fn reject_extra_rustflags(flags_set: &str) -> Result<(), GpuError> {
+    if flags_set.is_empty() {
+        Ok(())
+    } else {
+        Err(GpuError::Value)
+    }
+}
+
 /// この bin のビルドが埋めた値から、記録の `build_profile` を決める（[`profile_from`]）。
 ///
 /// コード生成に関わる上書きが環境にあるビルドは [`reject_profile_overrides`] で失敗にする。
@@ -407,6 +419,7 @@ pub fn validation_layers_from(lookup: impl Fn(&str) -> Option<OsString>) -> Vali
 impl BuildInfo {
     /// この bin のビルドと環境変数から作る。コンパイル時の設定の実際の値を書くだけで、選ばない。
     pub fn current() -> Result<Self, GpuError> {
+        reject_extra_rustflags(env!("CLOCK_RESOLUTION_RUSTFLAGS_SET"))?;
         let os_name = if cfg!(target_os = "macos") {
             OsName::Macos
         } else if cfg!(target_os = "linux") {
