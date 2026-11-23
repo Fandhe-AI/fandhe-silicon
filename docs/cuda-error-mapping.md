@@ -271,3 +271,10 @@ $ git diff 3dd568dec28b556be7b014adcf235cea8e90de29^ 298023cab4e686ba9487b1ad926
 | 表の行 | 前の値 → 今の値 | 照らす試験 |
 | ------ | --------------- | ---------- |
 | 「所在」の「失敗の写し」の行 | 4 つの関数 → device の操作の中の CUDA の呼び出しの失敗は、4 つの関数より先に `CudaDevice::enter_lost_if_sticky` を通り、sticky error は `DeviceLost { generation }`。4 つの関数の返す値は前のまま | `sticky_error_description_covers_the_eleven_codes_and_not_the_others`・`a_non_sticky_error_keeps_the_device`（device の要る試験） |
+
+## 今の値の補い（base 80037e6b）
+
+記録時点の表と既存の節は書き換えない。以下は base `80037e6b` で確かめた今の値。
+
+この頁が挙げる device の要る試験（`pipeline_error_device_tests`）のうち、`unsupported_inputs_are_rejected_without_entering_nvrtc_or_the_driver` と `artifact_failures_name_the_failed_call_and_add_no_pipeline` は、どちらも `CudaC` の入力を `create_pipeline` に渡す（前者は受け付けない入力の後の 1 回）。`create_pipeline` は `CudaC` の入力だけを `module_input` 経由で `CudaDevice::compile_with_nvrtc` に渡し、そこから `compile_cuda_c` が NVRTC（実行時に CUDA C をコンパイルするライブラリ）を呼ぶ。そのため、この 2 件は device のほかに NVRTC のライブラリが読めることを前提にする（ライブラリが無いと `compile_cuda_c` は `Unsupported` を返す）。
+`Ptx` の入力は `compile_with_nvrtc` を通らず、テキストをそのまま PTX として読み込む。
