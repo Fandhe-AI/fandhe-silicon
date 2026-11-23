@@ -14,6 +14,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | crate | `measure/crates/clock-resolution`（package `measure-clock-resolution`。測定の別 workspace `measure/` の member） | `grep -n 'crates/clock-resolution' measure/Cargo.toml` |
 | 純粋な関数 | `src/lib.rs` の `adjacent_differences`・`min_nonzero`・`histogram`・`runs`・`distinct_differences`・`min_distinct_difference`・`seconds_span_to_ns`・`elapsed_ns`・`cpu_resolution`・`args_from_os`・`check_time_order` | `grep -n '^pub fn' measure/crates/clock-resolution/src/lib.rs` |
 | 出力を担う関数 | `src/lib.rs` の `write_summary`（渡された `Write` に結果の 1 行を書いて flush する）・`run`・`report_error` | `grep -n '^pub fn' measure/crates/clock-resolution/src/lib.rs` |
+| 既定の bin | `cargo run -p measure-clock-resolution -- <引数>` は `clock-resolution` を起動する（`Cargo.toml` の `default-run`。`gpu-resolution` は `--bin` で選ぶ） |
 | bin | `clock-resolution`（`src/main.rs`。終了コードと失敗の 1 行は `src/lib.rs` の `run_main`・`report_error`・`ResolutionError::exit_code`） | `grep -n 'name = "clock-resolution"' measure/crates/clock-resolution/Cargo.toml` |
 | 試験 | `measure/crates/clock-resolution/tests/resolution.rs`・`src/lib.rs` の単体試験 | 下の「CPU の時計の分解能（1/4）」 |
 | GPU の時計の部品 | `src/gpu.rs`（引数の解析 `parse_gpu_args`・分解能の算出 `resolution_of`・記録の組み立て `build_record`・probe の起動 `run_probe`・本体 `run_with`・`run_main`）と、`src/lib.rs` の `gpu_resolution` | `grep -n '^pub fn' measure/crates/clock-resolution/src/gpu.rs` |
@@ -72,11 +73,11 @@ bin `gpu-resolution` は、`measure-metal-gemm-arm` の `run_single_element_add_
 | 項目 | 値 |
 | ---- | -- |
 | 引数（すべて必須。`--session-ref` だけ任意で、無ければ `_none`） | `--run-id`・`--session-ref`・`--repo-commit`・`--out-dir`（作らない。在るディレクトリ）・`--probe-script`（起動する `scripts/metal-session.sh` のパス）・`--kernel-source`（固定の sha256 と照らすカーネルのソース）・`--cpu`・`--os-version`・`--rustc-version`・`--xcode-version`・`--metal-toolchain`。未知の引数・重複・値の欠け・必須の欠け・形に合わない値・空のパス（`--out-dir`・`--probe-script`・`--kernel-source`）は、標準出力に書かず終了コード 2 |
-| 手順 | 出力先の事前確認（ディレクトリが無い・記録のファイルが既にあるときは測らずに失敗）→ 測定の直前の probe → 測定 → 測定の直後の probe → 分解能の算出 → 記録の書き出し → 結果の 1 行（出力へ直に書く。記録を書いた後に標準出力へ書けない・flush できないときは終了コード 1 だが、書いた記録は残り、同じ run の ID の再実行は `FileExists`〔終了コード 1〕で測らずに止まる） |
-| ビルドの設定 | `build.rs` が `PROFILE` と `CARGO_CFG_TARGET_FEATURE` をコンパイル時の環境変数に埋める。記録の `build_profile` は標準の組（`debug` と `debug_assertions` が真で `dev`、`release` と偽で `release`）だけを受け、ほかの組は測らずに失敗。`target_features` は有効な feature をすべて、並べ替えて重複を除いて記録し、記録の形に合わない名前があれば失敗 |
+| 手順 | 出力先の事前確認（ディレクトリが無い・記録のファイルが既にあるときは測らずに失敗）→ 測定の直前の probe → 測定 → 測定の直後の probe → 分解能の算出 → 記録の書き出し → 結果の 1 行を標準出力へ（出力へ直に書く。記録を書いた後に標準出力へ書けない・flush できないときは終了コード 1 だが、書いた記録は残り、同じ run の ID の再実行は `FileExists`〔終了コード 1〕で測らずに止まる） |
+| ビルドの設定 | `build.rs` が `PROFILE`・`OPT_LEVEL`・`OUT_DIR`・`CARGO_CFG_TARGET_FEATURE` をコンパイル時の環境変数に埋める。記録の `build_profile` は 2 組だけを受ける（`dev`: `PROFILE=debug`・プロファイルのディレクトリ名 `debug`・`OPT_LEVEL=0`・`debug_assertions` 真、`release`: `PROFILE=release`・ディレクトリ名 `release`・`OPT_LEVEL=3`・`debug_assertions` 偽）。ディレクトリ名は `OUT_DIR` の `<dir>/build/<pkg>/out` または `<dir>/build/<pkg>/<hash>/out` から取り、カスタムプロファイル・最適化の水準の上書き・形が想定と違う `OUT_DIR` は測らずに失敗。`target_features` は有効な feature をすべて、並べ替えて重複を除いて記録し、記録の形に合わない名前があれば失敗 |
 | 機種の確認 | 測る前に `/usr/sbin/system_profiler -json -detailLevel mini SPHardwareDataType` を probe と同じ時間の上限・プロセスグループの扱いで流し、`machine_name` だけを読んで、記録の機材の名前に当たる機種名（`gpu.rs` の定数 1 か所）と完全一致しなければ測らずに失敗（終了コード 1）。読めない出力も同じ。出力の中身は誤り・記録に出さない |
 | probe | `<パス> probe` をシェルを介さずに起動する（標準入力・標準エラーは捨てる。相対パスは絶対パスにして起動する）。終了コードが 0 でない・標準出力が 65536 バイトを超える・起動できない・60 秒（`PROBE_TIMEOUT`）の中に終わらないときは失敗（独立したプロセスグループで起動し、時間切れ・出力の上限超過ではグループへ TERM、1 秒の猶予の後に KILL を送って直下の子を回収する。直下の子の状態を読めないときはシグナルを送らず失敗にする。直下の子が正常終了した後は、残った子孫にシグナルを送らない。期限を過ぎてからの成功も失敗）。標準出力は `measure_perf::probe::env_snapshot_from_probe` に渡し、断面を作れないときも失敗 |
-| 記録 | 測定と 2 回の probe がすべて成功した後に、`<out-dir>/<run-id>.json` へ 1 回だけ書く（既存のファイルは上書きしない）。失敗の経路ではファイルを残さない |
+| 記録 | 測定と 2 回の probe がすべて成功した後に、`<out-dir>/<run-id>.json` へ 1 回だけ書く（既存のファイルは上書きしない）。ファイルを作る前の失敗では記録は残らない。記録を書いた後の標準出力の失敗だけは、終了コード 1 で記録が残り、同じ run の ID は `FileExists` で止まる |
 | 分解能 | 計測の区間の 1,000 個の GPU 時間（整数 ns）の、異なる値の間の 0 でない最小の差。異なる値が 2 つ未満（全投入が同じ値を含む）なら `NoDistinctPair` で終了コード 1 となり、記録も書かない |
 | 結果の 1 行 | `clock-resolution` と同じ欄の順で、`clock` は `gpu-command-buffer`、`readings` は 1000、`differences` は異なる値の隣どうしの差の `[差の ns, 回数]` の組（差の昇順） |
 | 終了コード | 引数の誤りは 2、ほかの失敗は 1。失敗の 1 行は標準エラーに `error: <文言>`。文言は固定の英語で、環境の値・probe の中身・パスを含まない |
@@ -100,9 +101,11 @@ bin `gpu-resolution` は、`measure-metal-gemm-arm` の `run_single_element_add_
 | `a_failing_stdout_is_an_output_error_after_the_record_is_written`・`a_failing_stdout_after_the_record_keeps_the_record_and_blocks_a_rerun` | 標準出力に書けないときは `Output`（終了コード 1）。記録は残り、同じ run の ID の再実行は測らずに `FileExists` |
 | `the_launch_total_is_bounded_by_the_exactly_countable_limit` | 投入の総数が 2 の 24 乗は通り、それを超えると `Value`。最後の出力が総数と違っても `Value` |
 | `empty_path_arguments_are_usage_errors` | 空のパスは `Usage`（終了コード 2） |
+| `an_option_value_starting_with_a_dash_is_a_usage_error` | 値が `-` で始まる引数（値が欠けて次のオプションを値に取った形）は `Usage`。`./` を付けた `-` 始まりのパスは通る |
+| `the_deadline_is_checked_before_the_child_is_polled` | 期限を過ぎていれば、子を `try_wait` で回収する前に止める段へ進む判定 |
 | `the_written_record_is_eligible_in_a_synthetic_session` | 合成の回の記録と書いた記録を `scripts/perf-record-check.sh --session` に渡すと、終了コード 0 で `session: eligible` と `run 1: eligible` |
 | `the_machine_name_must_equal_the_expected_name_exactly`・`an_unreadable_machine_output_is_refused` | 合成の出力で、完全一致だけが通り、前後の空白・大文字小文字の違い・空・欠け・型の誤りは `Machine`。文言は固定 |
-| `the_profile_is_recorded_only_for_the_standard_pairs`・`target_features_are_sorted_deduplicated_and_validated`・`the_embedded_build_settings_are_recordable`・`the_current_build_info_carries_the_embedded_settings` | 標準の組だけを受ける・並び・重複・形に合わない名前の拒否・手元のビルドが埋めた値がそのまま記録の値になる |
+| `the_profile_is_recorded_only_for_the_two_standard_builds`・`the_profile_directory_is_taken_from_the_end_of_the_out_dir`・`target_features_are_sorted_deduplicated_and_validated`・`the_embedded_build_settings_are_recordable`・`the_current_build_info_carries_the_embedded_settings` | 標準の組だけを受ける・並び・重複・形に合わない名前の拒否・手元のビルドが埋めた値がそのまま記録の値になる |
 | `probe_process::*`（unix） | 偽のスクリプトを `probe` の引数つきで起動して標準出力を返す・終了コード 1・上限を超える出力・無いファイルは失敗。出力せず終わらない・標準出力を閉じて終わらない偽のスクリプトは、短い上限（`run_probe_within`）で失敗し、子が残らない。失敗する probe では測らず、ファイルを残さない |
 | `run_main_exits_2_for_usage_errors_with_an_empty_stdout`・`run_main_rejects_a_non_utf8_argument_with_exit_code_2` | 引数の誤りは 2、標準出力は空 |
 | `run_main_fails_with_exit_code_1_outside_macos`（macOS 以外） | 引数が正しくても終了コード 1 で、記録を作らない |
