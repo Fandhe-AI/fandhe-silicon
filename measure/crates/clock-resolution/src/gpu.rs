@@ -94,6 +94,8 @@ pub enum GpuError {
     InvalidTime,
     /// 出力先のディレクトリが無い。
     MissingDirectory,
+    /// 書く先の記録のファイルの有無を調べられない（権限など。パスは含めない）。
+    Precheck,
     /// 書く先の記録のファイルが既にある。
     FileExists,
     /// probe を起動できない・終了コードが 0 でない・出力が上限を超える。
@@ -126,6 +128,7 @@ impl fmt::Display for GpuError {
             Self::Clock => f.write_str("cannot read the wall clock"),
             Self::InvalidTime => f.write_str("invalid time value"),
             Self::MissingDirectory => f.write_str("output directory does not exist"),
+            Self::Precheck => f.write_str("cannot check the record file"),
             Self::FileExists => f.write_str("record file already exists"),
             Self::Probe => f.write_str("probe did not succeed"),
             Self::Snapshot(e) => write!(f, "environment snapshot rejected: {e}"),
@@ -646,14 +649,18 @@ fn record_path(config: &GpuConfig) -> PathBuf {
 }
 
 /// 測る前に、出力先のディレクトリが在り、書く記録のファイルが無いことを確かめる。
+///
+/// 記録のファイルの有無を調べられないとき（検索権限が無いなど）は [`GpuError::Precheck`]。probe も測定も流さない。
 fn precheck(config: &GpuConfig) -> Result<(), GpuError> {
     if !config.out_dir.is_dir() {
         return Err(GpuError::MissingDirectory);
     }
-    if record_path(config).symlink_metadata().is_ok() {
-        return Err(GpuError::FileExists);
+    // 在る（`Ok`）は既存の失敗、無い（`NotFound`）だけ続行、調べられない（権限など）は事前確認の失敗にする。
+    match record_path(config).symlink_metadata() {
+        Ok(_) => Err(GpuError::FileExists),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(_) => Err(GpuError::Precheck),
     }
-    Ok(())
 }
 
 /// 測定・probe・壁時計を受けて、記録を 1 回だけ書き、結果の 1 行を `out` に書く。

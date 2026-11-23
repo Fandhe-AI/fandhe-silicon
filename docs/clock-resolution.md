@@ -73,7 +73,7 @@ bin `gpu-resolution` は、`measure-metal-gemm-arm` の `run_single_element_add_
 | 項目 | 値 |
 | ---- | -- |
 | 引数（すべて必須。`--session-ref` だけ任意で、無ければ `_none`） | `--run-id`・`--session-ref`・`--repo-commit`・`--out-dir`（作らない。在るディレクトリ）・`--probe-script`（起動する `scripts/metal-session.sh` のパス）・`--kernel-source`（固定の sha256 と照らすカーネルのソース）・`--cpu`・`--os-version`・`--rustc-version`・`--xcode-version`・`--metal-toolchain`。未知の引数・重複・値の欠け・必須の欠け・形に合わない値・空のパス（`--out-dir`・`--probe-script`・`--kernel-source`）は、標準出力に書かず終了コード 2 |
-| 手順 | 出力先の事前確認（ディレクトリが無い・記録のファイルが既にあるときは測らずに失敗）→ 測定の直前の probe → 測定 → 測定の直後の probe → 分解能の算出 → 記録の書き出し → 結果の 1 行を標準出力へ（出力へ直に書く。記録を書いた後に標準出力へ書けない・flush できないときは終了コード 1 だが、書いた記録は残り、同じ run の ID の再実行は `FileExists`〔終了コード 1〕で測らずに止まる） |
+| 手順 | 出力先の事前確認（ディレクトリが無い・記録のファイルが既にある・記録のファイルの有無を調べられないときは測らずに失敗）→ 測定の直前の probe → 測定 → 測定の直後の probe → 分解能の算出 → 記録の書き出し → 結果の 1 行を標準出力へ（出力へ直に書く。記録を書いた後に標準出力へ書けない・flush できないときは終了コード 1 だが、書いた記録は残り、同じ run の ID の再実行は `FileExists`〔終了コード 1〕で測らずに止まる） |
 | ビルドの設定 | `build.rs` が `PROFILE`・`OPT_LEVEL`・`OUT_DIR`・`CARGO_CFG_TARGET_FEATURE` をコンパイル時の環境変数に埋める。記録の `build_profile` は 2 組だけを受ける（`dev`: `PROFILE=debug`・プロファイルのディレクトリ名 `debug`・`OPT_LEVEL=0`・`debug_assertions` 真、`release`: `PROFILE=release`・ディレクトリ名 `release`・`OPT_LEVEL=3`・`debug_assertions` 偽）。ディレクトリ名は `OUT_DIR` の `<dir>/build/<pkg>/out` または `<dir>/build/<pkg>/<hash>/out` から取り、カスタムプロファイル・最適化の水準の上書き・形が想定と違う `OUT_DIR` は測らずに失敗。`target_features` は有効な feature をすべて、並べ替えて重複を除いて記録し、記録の形に合わない名前があれば失敗 |
 | 機種の確認 | 測る前に `/usr/sbin/system_profiler -json -detailLevel mini SPHardwareDataType` を probe と同じ時間の上限・プロセスグループの扱いで流し、`machine_name` だけを読んで、記録の機材の名前に当たる機種名（`gpu.rs` の定数 1 か所）と完全一致しなければ測らずに失敗（終了コード 1）。読めない出力も同じ。出力の中身は誤り・記録に出さない |
 | probe | `<パス> probe` をシェルを介さずに起動する（標準入力・標準エラーは捨てる。相対パスは絶対パスにして起動する）。終了コードが 0 でない・標準出力が 65536 バイトを超える・起動できない・60 秒（`PROBE_TIMEOUT`）の中に終わらないときは失敗（独立したプロセスグループで起動し、時間切れ・出力の上限超過ではグループへ TERM、1 秒の猶予の後に KILL を送って直下の子を回収する。直下の子の状態を読めないときはシグナルを送らず失敗にする。直下の子が正常終了した後は、残った子孫にシグナルを送らない。期限を過ぎてからの成功も失敗）。標準出力は `measure_perf::probe::env_snapshot_from_probe` に渡し、断面を作れないときも失敗 |
@@ -94,6 +94,7 @@ bin `gpu-resolution` は、`measure-metal-gemm-arm` の `run_single_element_add_
 | `the_library_versions_match_the_pinned_manifest` | 定数の版が `metal-gemm-arm/Cargo.toml` の `=x.y.z` と一致する |
 | `a_successful_run_writes_one_record_and_one_summary_line` | probe 2 回・測定 1 回で、記録が 1 行 1 ファイル、結果の 1 行が固定の字句。2 回目は測らずに `FileExists` |
 | `a_missing_output_directory_stops_before_any_probe` | 出力先が無ければ probe も測定も流さない |
+| `an_output_directory_that_cannot_be_searched_stops_before_any_probe`（unix） | 検索権限の無い出力先では、記録のファイルの有無を調べられず `Precheck`（パスを含まない固定の文言）で、probe も測定も流さない。権限が効かない環境（root など）では前提が成り立たないので、その旨を標準エラーに出して検査しない |
 | `identical_gpu_times_fail_without_writing_a_record_or_a_line` | 全投入が同じ値なら、ファイルも標準出力も空 |
 | `a_failing_probe_before_stops_the_measurement_and_writes_nothing` | 前の probe の失敗では測らず、何も書かない |
 | `a_failing_probe_after_writes_nothing` | 後の probe の失敗では、測った後でも何も書かない |

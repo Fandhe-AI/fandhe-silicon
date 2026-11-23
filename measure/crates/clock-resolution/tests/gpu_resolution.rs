@@ -368,6 +368,38 @@ fn a_successful_run_writes_one_record_and_one_summary_line() {
     assert!(again.is_empty());
 }
 
+#[cfg(unix)]
+#[test]
+fn an_output_directory_that_cannot_be_searched_stops_before_any_probe() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TempDir::new("nosearch");
+    let out_dir = dir.0.join("closed");
+    std::fs::create_dir_all(&out_dir).unwrap();
+    std::fs::set_permissions(&out_dir, std::fs::Permissions::from_mode(0o600)).unwrap();
+    // 権限が効かない環境（root など）では、この検査の前提が成り立たない。前提が成り立つときだけ検査する。
+    let effective = matches!(
+        std::fs::symlink_metadata(out_dir.join("probe-target")),
+        Err(ref e) if e.kind() == std::io::ErrorKind::PermissionDenied
+    );
+    let result = if effective {
+        let config = config_in(&out_dir);
+        Some(run_default(&config, &mut Vec::new(), true))
+    } else {
+        eprintln!("skipped: directory permissions are not enforced in this environment");
+        None
+    };
+    // 後始末のために権限を戻す。
+    std::fs::set_permissions(&out_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    if let Some((result, probes, measured)) = result {
+        assert_eq!(result, Err(GpuError::Precheck));
+        assert_eq!((probes, measured), (0, false));
+        assert_eq!(
+            GpuError::Precheck.to_string(),
+            "cannot check the record file"
+        );
+    }
+}
+
 #[test]
 fn a_missing_output_directory_stops_before_any_probe() {
     let dir = TempDir::new("nodir");
