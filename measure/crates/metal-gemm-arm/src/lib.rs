@@ -12,13 +12,17 @@
 //! `run_g5` は実行時に照らしたソースを library にコンパイルして 1 セルを 1 回投入する（TASK-1009 のポインタ）。
 //! `run_g7` は MSL を offline compiler で metallib にして読み、cooperative matrix の 1 セルを 1 回投入する（TASK-1009 のポインタ）。
 //! `unsafe` を書くのは `src/metal.rs` だけで、個数は `tests/unsafe_count.rs` の表が固定する。
+//! `run_single_element_add_gpu_times` は固定のソース（[`source::ELEMENTWISE_SOURCE_SHA256`]）の f32 の加算を要素数 1 で投入し、
+//! 投入ごとの CPU の時間と GPU の時間を [`single_add`] の型で返す（TASK-2950 のポインタ）。`unsafe fn` ではない。
 //! 門の 1 セルを device で流す試験は `tests/gate.rs`（`run_g6`）・`tests/gate_g7.rs`（`run_g7`）・`tests/gate_g5.rs`（`run_g5`）にあり、いずれも `#[ignore]` 付き。
+//! 要素数 1 の加算の試験は `tests/single_element_add_gpu_times.rs`（`#[ignore]` 付き）。
 
 use std::fmt;
 
 pub mod coopmat;
 pub mod external;
 pub mod launch;
+pub mod single_add;
 pub mod source;
 
 #[cfg(target_os = "macos")]
@@ -28,7 +32,7 @@ mod metal;
 mod metallib;
 
 #[cfg(target_os = "macos")]
-pub use metal::{run_g5, run_g6, run_g7};
+pub use metal::{run_g5, run_g6, run_g7, run_single_element_add_gpu_times};
 
 /// 投入した metallib の pipeline について読み出した事実。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -97,6 +101,10 @@ pub enum ArmError {
     ValidationLayerRequired,
     /// カーネルの設定が未設定または不正。
     KernelSettingsInvalid,
+    /// 投入の結果の値が、投入の回数から決まる期待と一致しない。
+    OutputMismatch,
+    /// GPU の時刻が有限でない・始まりが 0 以下・終わりが始まりより前・整数の ns に収まらない。
+    InvalidGpuTime,
 }
 
 impl fmt::Display for ArmError {
@@ -120,6 +128,8 @@ impl fmt::Display for ArmError {
             ArmError::LibraryLoadFailed => "metallib loading failed",
             ArmError::ValidationLayerRequired => "validation layer is required for this arm",
             ArmError::KernelSettingsInvalid => "kernel settings are missing or invalid",
+            ArmError::OutputMismatch => "output differs from the value implied by the launch count",
+            ArmError::InvalidGpuTime => "GPU timestamps are not usable",
         };
         f.write_str(text)
     }

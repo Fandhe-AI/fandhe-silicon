@@ -22,6 +22,18 @@ pub const GEMM_SOURCE_SHA256: [u8; 32] = [
     0xc6, 0xd8, 0x37, 0xb1, 0xd3, 0xee, 0x4d, 0x57, 0xfb, 0x19, 0x14, 0x95, 0x23, 0xd9, 0xd1, 0xa4,
 ];
 
+/// 要素ごとの演算のカーネルのソースの、clone の中のパス（rev は [`SOURCE_REV`] と同じ）。
+pub const ELEMENTWISE_SOURCE_PATH: &str = "crates/backend-metal/src/shaders/elementwise.metal";
+
+/// 要素ごとの演算のカーネルのソースの sha256。
+pub const ELEMENTWISE_SOURCE_SHA256: [u8; 32] = [
+    0x3e, 0x20, 0x56, 0xa2, 0x84, 0x9f, 0xca, 0x0b, 0x4e, 0xcd, 0xe4, 0x63, 0xd1, 0x8a, 0x01, 0x09,
+    0x25, 0x3a, 0x9e, 0xe9, 0xa1, 0xdb, 0xa0, 0x1c, 0x87, 0xed, 0xd0, 0xe8, 0x63, 0x55, 0x8b, 0xad,
+];
+
+/// 要素ごとの演算のカーネルのうち、f32 の加算の入口名。
+pub const ELEMENTWISE_ADD_ENTRY: &str = "ew_add_f32";
+
 /// 受け付けるソースの最大バイト数。超える入力はハッシュの前に拒否する。
 pub const MAX_SOURCE_BYTES: usize = 1024 * 1024;
 
@@ -69,6 +81,11 @@ pub fn verify_source_against<'a>(
 /// `bytes` を [`GEMM_SOURCE_SHA256`] で照らす。
 pub fn verify_source(bytes: &[u8]) -> Result<&str, SourceError> {
     verify_source_against(bytes, &GEMM_SOURCE_SHA256)
+}
+
+/// `bytes` を [`ELEMENTWISE_SOURCE_SHA256`] で照らす。要素ごとの演算の腕が device を作る前に呼ぶ。
+pub fn verify_elementwise_source(bytes: &[u8]) -> Result<&str, SourceError> {
+    verify_source_against(bytes, &ELEMENTWISE_SOURCE_SHA256)
 }
 
 /// `path` の通常のファイルを上限つきで読み、[`verify_source`] を通ったものだけを返す。
