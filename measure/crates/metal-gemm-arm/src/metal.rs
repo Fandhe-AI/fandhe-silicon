@@ -34,8 +34,9 @@ use crate::launch::{
     BufferLayout, ConstantValue, Launch, OutputKind, crop_matrix, launch_for, pad_matrix, pad8_dim,
 };
 use crate::single_add::{
-    BINDING_COUNT, ELEMENTS, LaunchTime, SingleAddGpuTimes, check_dispatch_dims,
-    check_launch_counts, check_operands, gpu_ns_from_seconds,
+    BINDING_COUNT, BINDING_OFFSETS, ELEMENTS, LaunchTime, SingleAddGpuTimes, check_binding_offsets,
+    check_dispatch_dims, check_final_value, check_launch_counts, check_operands,
+    gpu_ns_from_seconds, is_warmup_launch,
 };
 use crate::source::{ELEMENTWISE_ADD_ENTRY, SourceError, verify_elementwise_source};
 use crate::{ArmError, MetallibFacts, PipelineFacts, SourceFacts};
@@ -290,6 +291,11 @@ pub fn run_single_element_add_gpu_times(
         let encoder = command_buffer
             .computeCommandEncoder()
             .ok_or(ArmError::SubmitFailed)?;
+        if let Err(e) = check_binding_offsets(BINDING_OFFSETS, buffer_lens) {
+            // 作ったエンコーダは閉じてから捨てる。
+            encoder.endEncoding();
+            return Err(e);
+        }
         encoder.setComputePipelineState(&pipeline);
         bind_buffers(&encoder, &[current, &ones, next]);
         set_bytes(&encoder, &numel, 3);
@@ -307,14 +313,16 @@ pub fn run_single_element_add_gpu_times(
         );
         encoder.endEncoding();
         command_buffer.commit();
-        let cpu_ns = u64::try_from(started.elapsed().as_nanos()).map_err(|_| ArmError::Overflow)?;
+        // 時刻は `commit` の直後に取り、変換の失敗は完了の待ちの後に返す。
+        let elapsed = started.elapsed();
         command_buffer.waitUntilCompleted();
         if command_buffer.status() != MTLCommandBufferStatus::Completed {
             return Err(ArmError::SubmitFailed);
         }
+        let cpu_ns = u64::try_from(elapsed.as_nanos()).map_err(|_| ArmError::Overflow)?;
         let gpu_ns = command_buffer_gpu_ns(&command_buffer)?;
         let time = LaunchTime { cpu_ns, gpu_ns };
-        if index < warmup {
+        if is_warmup_launch(index, warmup) {
             warmup_times.push(time);
         } else {
             measured_times.push(time);
@@ -324,10 +332,7 @@ pub fn run_single_element_add_gpu_times(
 
     // 最後の投入の出力は、入れ替えの後の `current` にある。
     let last = read_buffer::<f32>(current, 1)?;
-    let expected = u32::try_from(total).map_err(|_| ArmError::Overflow)? as f32;
-    if last.first().copied() != Some(expected) {
-        return Err(ArmError::OutputMismatch);
-    }
+    check_final_value(last.first().copied(), total)?;
     Ok(SingleAddGpuTimes {
         warmup: warmup_times,
         measured: measured_times,

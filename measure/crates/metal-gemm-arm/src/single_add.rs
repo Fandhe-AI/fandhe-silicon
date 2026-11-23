@@ -20,6 +20,9 @@ pub const BUFFER_BYTES: u64 = 4;
 /// 束縛（buffer 0〜2）の数。
 pub const BINDING_COUNT: usize = 3;
 
+/// 3 つの束縛の offset（バイト）。
+pub const BINDING_OFFSETS: [u64; BINDING_COUNT] = [0; BINDING_COUNT];
+
 /// 定数（`numel`）の slot。
 pub const CONSTANT_SLOT: u32 = 3;
 
@@ -111,9 +114,18 @@ pub fn check_operands(
         },
     ];
     let bindings = [
-        OperandBinding { slot: 0, offset: 0 },
-        OperandBinding { slot: 1, offset: 0 },
-        OperandBinding { slot: 2, offset: 0 },
+        OperandBinding {
+            slot: 0,
+            offset: BINDING_OFFSETS[0],
+        },
+        OperandBinding {
+            slot: 1,
+            offset: BINDING_OFFSETS[1],
+        },
+        OperandBinding {
+            slot: 2,
+            offset: BINDING_OFFSETS[2],
+        },
     ];
     let numel = ELEMENTS.to_ne_bytes();
     let consts = [OperandConstant {
@@ -132,13 +144,40 @@ pub fn check_operands(
         },
         max_buffer_bytes,
     )
-    .map_err(|_| ArmError::LengthMismatch)?;
-    for (b, len) in bindings.iter().zip(buffer_lens) {
-        if b.offset >= len {
-            return Err(ArmError::LengthMismatch);
-        }
+    .map_err(|_| ArmError::LengthMismatch)
+}
+
+/// 束縛ごとの offset がバッファ長より小さいことを確かめる。
+///
+/// 橋の module が command buffer とエンコーダを作った後、dispatch の前に呼ぶ。1 つでも長さ以上なら `Err(LengthMismatch)`。
+pub fn check_binding_offsets(
+    offsets: [u64; BINDING_COUNT],
+    buffer_lens: [u64; BINDING_COUNT],
+) -> Result<(), ArmError> {
+    if offsets.iter().zip(buffer_lens).any(|(o, len)| *o >= len) {
+        return Err(ArmError::LengthMismatch);
     }
     Ok(())
+}
+
+/// 投入の番号 `index`（0 始まり）が warmup の区間に入るかを返す。
+pub fn is_warmup_launch(index: usize, warmup: usize) -> bool {
+    index < warmup
+}
+
+/// 最後の値が、投入の総数を `f32` にした値と一致することを確かめる。値が無い・不一致は `Err(OutputMismatch)`。
+///
+/// `total` は [`MAX_LAUNCHES`] 以下で `f32` が正確に表せる。それを超える値は `Err(Overflow)`。
+pub fn check_final_value(last: Option<f32>, total: usize) -> Result<(), ArmError> {
+    if total > MAX_LAUNCHES {
+        return Err(ArmError::Overflow);
+    }
+    let expected = u32::try_from(total).map_err(|_| ArmError::Overflow)? as f32;
+    if last == Some(expected) {
+        Ok(())
+    } else {
+        Err(ArmError::OutputMismatch)
+    }
 }
 
 /// `GPUStartTime`・`GPUEndTime`（秒）の差を `round((end − start) × 1e9)`（0.5 は 0 から遠い側）で整数の ns にする。

@@ -3,8 +3,8 @@
 use fandhe_silicon_core::hash::sha256_bytes;
 use measure_metal_gemm_arm::ArmError;
 use measure_metal_gemm_arm::single_add::{
-    BUFFER_BYTES, MAX_LAUNCHES, check_dispatch_dims, check_launch_counts, check_operands,
-    gpu_ns_from_seconds,
+    BINDING_OFFSETS, BUFFER_BYTES, MAX_LAUNCHES, check_binding_offsets, check_dispatch_dims,
+    check_final_value, check_launch_counts, check_operands, gpu_ns_from_seconds, is_warmup_launch,
 };
 use measure_metal_gemm_arm::source::{
     ELEMENTWISE_ADD_ENTRY, ELEMENTWISE_SOURCE_PATH, ELEMENTWISE_SOURCE_SHA256, SourceError,
@@ -99,8 +99,61 @@ fn gpu_seconds_become_rounded_integer_ns() {
     assert_eq!(gpu_ns_from_seconds(1.0, 1.0), Ok(0));
     assert_eq!(gpu_ns_from_seconds(1.0, 3.0), Ok(2_000_000_000));
     assert_eq!(gpu_ns_from_seconds(1.0, 1.000_001), Ok(1000));
-    // 差がちょうど 2.5 ns のときは 0 から遠い側の 3。
-    assert_eq!(gpu_ns_from_seconds(2.5e-9, 5e-9), Ok(3));
+    // 差が 2^-10 秒なら × 1e9 は厳密に 976562.5 で、0 から遠い側の 976563。
+    assert_eq!(gpu_ns_from_seconds(1.0, 1.0 + 1.0 / 1024.0), Ok(976_563));
+    // 差が 3 × 2^-10 秒なら 2929687.5 で、2929688。
+    assert_eq!(gpu_ns_from_seconds(1.0, 1.0 + 3.0 / 1024.0), Ok(2_929_688));
+}
+
+#[test]
+fn binding_offsets_must_be_below_lengths() {
+    let lens = [BUFFER_BYTES; 3];
+    assert_eq!(check_binding_offsets(BINDING_OFFSETS, lens), Ok(()));
+    assert_eq!(
+        check_binding_offsets([0, BUFFER_BYTES, 0], lens),
+        Err(ArmError::LengthMismatch)
+    );
+    assert_eq!(
+        check_binding_offsets([0, 0, BUFFER_BYTES + 1], lens),
+        Err(ArmError::LengthMismatch)
+    );
+    assert_eq!(
+        check_binding_offsets([BUFFER_BYTES - 1, 0, 0], lens),
+        Ok(())
+    );
+}
+
+#[test]
+fn final_value_must_equal_the_launch_total() {
+    assert_eq!(check_final_value(Some(1020.0), 1020), Ok(()));
+    assert_eq!(
+        check_final_value(Some(1019.0), 1020),
+        Err(ArmError::OutputMismatch)
+    );
+    assert_eq!(check_final_value(None, 1), Err(ArmError::OutputMismatch));
+    assert_eq!(
+        check_final_value(Some(f32::NAN), 1),
+        Err(ArmError::OutputMismatch)
+    );
+    assert_eq!(
+        check_final_value(Some(MAX_LAUNCHES as f32), MAX_LAUNCHES),
+        Ok(())
+    );
+    assert_eq!(
+        check_final_value(Some(MAX_LAUNCHES as f32), MAX_LAUNCHES + 1),
+        Err(ArmError::Overflow)
+    );
+}
+
+#[test]
+fn launches_split_into_warmup_then_measured() {
+    // warmup 0 なら最初から計測。
+    assert!(!is_warmup_launch(0, 0));
+    assert!(is_warmup_launch(0, 1));
+    assert!(is_warmup_launch(19, 20));
+    assert!(!is_warmup_launch(20, 20));
+    let warm = (0..1020).filter(|i| is_warmup_launch(*i, 20)).count();
+    assert_eq!(warm, 20);
 }
 
 #[test]
