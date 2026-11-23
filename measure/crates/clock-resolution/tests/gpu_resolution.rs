@@ -1161,3 +1161,17 @@ fn a_profile_override_in_the_environment_is_refused() {
         Err(GpuError::Value)
     );
 }
+
+#[test]
+fn the_state_of_a_child_is_read_from_the_first_letter_of_the_ps_output() {
+    use measure_clock_resolution::process::{ChildState, parse_ps_stat};
+    assert_eq!(parse_ps_stat(b"Z   \n"), ChildState::Zombie);
+    assert_eq!(parse_ps_stat(b"Z+\n"), ChildState::Zombie);
+    assert_eq!(parse_ps_stat(b"S   \n"), ChildState::Running);
+    assert_eq!(parse_ps_stat(b"R+\n"), ChildState::Running);
+    assert_eq!(parse_ps_stat(b""), ChildState::Unknown);
+    assert_eq!(parse_ps_stat(b"  \n"), ChildState::Unknown);
+    assert_eq!(parse_ps_stat(b"z\n"), ChildState::Unknown);
+    assert_eq!(parse_ps_stat(b"1\n"), ChildState::Unknown);
+    assert_eq!(parse_ps_stat(&[0xff, 0xfe]), ChildState::Unknown);
+}
