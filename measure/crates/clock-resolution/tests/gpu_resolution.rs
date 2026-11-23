@@ -1093,3 +1093,19 @@ fn an_option_value_starting_with_a_dash_is_a_usage_error() {
     assert!(set("--probe-script", "./-probe.sh").is_ok());
     assert!(set("--kernel-source", "./-kernel.metal").is_ok());
 }
+
+#[test]
+fn the_deadline_is_checked_before_the_child_is_polled() {
+    use measure_clock_resolution::process::must_terminate_before_poll;
+    use std::time::Instant;
+    let deadline = Instant::now();
+    assert!(must_terminate_before_poll(deadline, deadline));
+    assert!(must_terminate_before_poll(
+        deadline + Duration::from_millis(1),
+        deadline
+    ));
+    assert!(!must_terminate_before_poll(
+        deadline,
+        deadline + Duration::from_millis(1)
+    ));
+}

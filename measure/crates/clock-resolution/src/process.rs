@@ -29,6 +29,14 @@ pub fn accept_exit(success: bool, now: Instant, deadline: Instant) -> bool {
     success && now <= deadline
 }
 
+/// 待ちの 1 回の前に、期限を過ぎていて子を止める段へ進むべきか。
+///
+/// 真なら `try_wait` を呼ばずに（子を回収せずに）[`terminate`] へ進む。回収の後にグループへ送る経路を作らないため、
+/// 期限の確認は必ず `try_wait` の前に行う。
+pub fn must_terminate_before_poll(now: Instant, deadline: Instant) -> bool {
+    now >= deadline
+}
+
 /// `/bin/kill -s <signal> -- -<pgid>` でグループへシグナルを送る。起動できない・失敗したときは `false`。
 fn signal_group(signal: &str, pgid: u32) -> bool {
     Command::new("/bin/kill")
@@ -107,6 +115,10 @@ pub fn run_bounded(
     };
     loop {
         let now = Instant::now();
+        if must_terminate_before_poll(now, deadline) {
+            terminate(&mut child, grace);
+            return Err(RunFailure);
+        }
         match child.try_wait() {
             Ok(Some(status)) => {
                 return if accept_exit(status.success(), Instant::now(), deadline) {
@@ -114,10 +126,6 @@ pub fn run_bounded(
                 } else {
                     Err(RunFailure)
                 };
-            }
-            Ok(None) if now >= deadline => {
-                terminate(&mut child, grace);
-                return Err(RunFailure);
             }
             Ok(None) => thread::sleep(POLL_STEP.min(deadline.saturating_duration_since(now))),
             // 状態を読めない子は回収済みで pid が再利用されているおそれがあるので、シグナルを送らない。
