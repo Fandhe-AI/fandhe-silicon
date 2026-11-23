@@ -114,7 +114,7 @@ fn gap(prev: u64, next: u64) -> Result<u64, ResolutionError> {
 }
 
 /// 長さ `len` の空の列を、確保の失敗を [`ResolutionError::Allocation`] にして作る。
-pub(crate) fn reserve<T>(len: usize) -> Result<Vec<T>, ResolutionError> {
+fn reserve<T>(len: usize) -> Result<Vec<T>, ResolutionError> {
     let mut out = Vec::new();
     out.try_reserve_exact(len)
         .map_err(|_| ResolutionError::Allocation)?;
@@ -364,7 +364,7 @@ where
 }
 
 /// 引数の列を、`keys` の並びの値の配列にする。未知の引数・値の欠け・重複は `Err`（[`ResolutionError::Usage`] の文言）。
-pub(crate) fn parse_keys<'a, const N: usize>(
+fn parse_keys<'a, const N: usize>(
     args: &'a [String],
     keys: &[&str; N],
 ) -> Result<[Option<&'a str>; N], &'static str> {
@@ -385,7 +385,7 @@ pub(crate) fn parse_keys<'a, const N: usize>(
 }
 
 /// `--run-id`・`--session-ref`・`--repo-commit` の値から設定を作る。`--run-id` が無い・形に合わない値は `Err`。
-pub(crate) fn parse_base(
+fn parse_base(
     run_id: Option<&str>,
     session_ref: Option<&str>,
     repo_commit: Option<&str>,

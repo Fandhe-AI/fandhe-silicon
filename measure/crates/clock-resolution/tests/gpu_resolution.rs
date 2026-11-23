@@ -9,7 +9,7 @@ use fandhe_silicon_core::hash::sha256_bytes;
 use measure_clock_resolution::gpu::{
     BuildInfo, GPU_MEASURED, GPU_WARMUP, GpuConfig, GpuError, LIBRARY_VERSIONS, PROBE_MAX_BYTES,
     RunValues, build_record, cargo_lock_sha256, parse_gpu_args, resolution_of, run_main, run_probe,
-    run_with,
+    run_probe_within, run_with,
 };
 use measure_clock_resolution::{ResolutionError, runs};
 use measure_metal_gemm_arm::ArmError;
@@ -580,6 +580,37 @@ mod probe_process {
         let path = script(&dir, &format!("head -c {} /dev/zero", PROBE_MAX_BYTES + 1));
         assert_eq!(run_probe(&path), Err(GpuError::Probe));
         assert_eq!(run_probe(&dir.0.join("absent.sh")), Err(GpuError::Probe));
+    }
+
+    /// 短い上限で `body` の偽のスクリプトを流し、時間切れの失敗と、子が残らないことを確かめる。
+    fn assert_times_out_and_leaves_no_child(tag: &str, body: &str) {
+        let dir = TempDir::new(tag);
+        let pid_file = dir.0.join("pid");
+        let path = script(&dir, &format!("echo $$ > '{}'\n{body}", pid_file.display()));
+        let started = std::time::Instant::now();
+        assert_eq!(
+            run_probe_within(&path, Duration::from_millis(300)),
+            Err(GpuError::Probe)
+        );
+        assert!(started.elapsed() < Duration::from_secs(10));
+        let pid = std::fs::read_to_string(&pid_file).unwrap();
+        let alive = Command::new("kill")
+            .args(["-0", pid.trim()])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap()
+            .success();
+        assert!(!alive, "the probe child is still running");
+    }
+
+    #[test]
+    fn a_probe_that_never_prints_or_ends_times_out_and_is_killed() {
+        assert_times_out_and_leaves_no_child("p-hang", "exec sleep 30");
+    }
+
+    #[test]
+    fn a_probe_that_closes_stdout_but_never_ends_times_out_and_is_killed() {
+        assert_times_out_and_leaves_no_child("p-closed", "exec 1>&-\nexec sleep 30");
     }
 
     #[test]

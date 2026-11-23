@@ -1,6 +1,7 @@
 # clock-resolution: 時刻の分解能を測る測定の bin（TASK-2950 のポインタ）。
 # bin `clock-resolution` は結果を 1 行の JSON で出し、bin `gpu-resolution` は run ごとの記録を書く（Issue #8400 のポインタ）。
-# 向きは測定 → 製品の一方向だけで、製品の crate（共通）にだけ path で依存する。
+# 測定の crate（`measure-perf`・`measure-metal-gemm-arm`）と製品の共通の crate（core）に path で依存する。
+# 向きは測定 → 製品の一方向だけにする。
 [package]
 name = "measure-clock-resolution"
 version = "0.0.0"

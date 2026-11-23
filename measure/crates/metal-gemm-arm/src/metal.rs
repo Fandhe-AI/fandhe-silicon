@@ -35,9 +35,9 @@ use crate::launch::{
 };
 use crate::single_add::{
     ADDEND_VALUE, BINDING_COUNT, BINDING_OFFSETS, CONSTANT_INDEX, DISPATCH_GROUPS,
-    DISPATCH_THREADS, ELEMENTS, INITIAL_VALUE, LaunchTime, SingleAddGpuTimes,
-    check_binding_offsets, check_dispatch_dims, check_final_value, check_launch_counts,
-    check_operands, is_warmup_launch, launch_time,
+    DISPATCH_THREADS, ELEMENTS, INITIAL_VALUE, LaunchTime, MAX_DEVICE_NAME_BYTES,
+    SingleAddGpuTimes, check_binding_offsets, check_dispatch_dims, check_final_value,
+    check_launch_counts, check_operands, display_bounded, is_warmup_launch, launch_time,
 };
 use crate::source::{ELEMENTWISE_ADD_ENTRY, SourceError, verify_elementwise_source};
 use crate::{ArmError, MetallibFacts, PipelineFacts, SourceFacts};
@@ -366,20 +366,9 @@ fn add_with_device(
     })
 }
 
-/// device の名前の文字列の確保の上限（バイト）。これを超える名前は `AllocationFailed`。
-const MAX_DEVICE_NAME_BYTES: usize = 256;
-
-/// device が返した名前を、確保を先に済ませた `String` に写す（`unsafe` を使わない）。
+/// device が返した名前を、上限つきで `String` に写す（`unsafe` を使わない）。
 fn device_name_string(device: &ProtocolObject<dyn MTLDevice>) -> Result<String, ArmError> {
-    use std::fmt::Write as _;
-    let mut out = String::new();
-    out.try_reserve_exact(MAX_DEVICE_NAME_BYTES)
-        .map_err(|_| ArmError::AllocationFailed)?;
-    write!(out, "{}", device.name()).map_err(|_| ArmError::AllocationFailed)?;
-    if out.len() > MAX_DEVICE_NAME_BYTES {
-        return Err(ArmError::AllocationFailed);
-    }
-    Ok(out)
+    display_bounded(&device.name(), MAX_DEVICE_NAME_BYTES)
 }
 
 /// 完了した command buffer の `GPUStartTime`・`GPUEndTime`（秒）を読んで返す。

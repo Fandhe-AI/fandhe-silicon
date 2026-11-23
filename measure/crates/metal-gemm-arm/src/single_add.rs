@@ -247,3 +247,41 @@ pub fn launch_time(
     let gpu_ns = gpu_ns_from_seconds(gpu_start, gpu_end)?;
     Ok(LaunchTime { cpu_ns, gpu_ns })
 }
+
+/// device の名前を持つ文字列の上限（バイト）。これを超える名前は拒む。
+pub const MAX_DEVICE_NAME_BYTES: usize = 256;
+
+/// 上限を超えて書こうとした時点で `fmt::Error` を返す、書き込み先。確保は作るときの 1 回だけで、後から伸びない。
+struct BoundedWriter {
+    text: String,
+    max: usize,
+}
+
+impl std::fmt::Write for BoundedWriter {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        let total = self
+            .text
+            .len()
+            .checked_add(s.len())
+            .ok_or(std::fmt::Error)?;
+        if total > self.max {
+            return Err(std::fmt::Error);
+        }
+        self.text.push_str(s);
+        Ok(())
+    }
+}
+
+/// `value` の表示を、`max` バイトまでの `String` にする。
+///
+/// 領域は先に `max` バイトだけ確保し、超えて書こうとした時点で `Err(AllocationFailed)` を返す
+/// （確保できないときも同じ）。橋の module が device の名前の読み出しに使う。
+pub fn display_bounded(value: &impl std::fmt::Display, max: usize) -> Result<String, ArmError> {
+    use std::fmt::Write as _;
+    let mut text = String::new();
+    text.try_reserve_exact(max)
+        .map_err(|_| ArmError::AllocationFailed)?;
+    let mut writer = BoundedWriter { text, max };
+    write!(writer, "{value}").map_err(|_| ArmError::AllocationFailed)?;
+    Ok(writer.text)
+}

@@ -35,8 +35,10 @@ use std::ffi::OsString;
 use std::fmt;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant};
 #[cfg(target_os = "macos")]
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -417,11 +419,30 @@ pub fn build_record(
     RunRecord::new(envelope, Body::PerfSamples(body)).map_err(GpuError::Record)
 }
 
-/// `script probe` をシェルを介さずに起動し、標準出力のバイト列を返す。
+/// probe を待つ時間の上限。超えたら子を止めて [`GpuError::Probe`] にする。
+pub const PROBE_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// `script probe` をシェルを介さずに起動し、標準出力のバイト列を返す。上限は [`PROBE_TIMEOUT`]。
 ///
 /// 相対パスは絶対パスにしてから起動する（`PATH` を探させない）。標準入力・標準エラーは捨てる。
-/// 標準出力が [`PROBE_MAX_BYTES`] を超える・読めない・終了コードが 0 でない・起動できないときは [`GpuError::Probe`]。
+/// 標準出力が [`PROBE_MAX_BYTES`] を超える・読めない・終了コードが 0 でない・起動できない・時間切れのときは [`GpuError::Probe`]。
 pub fn run_probe(script: &Path) -> Result<Vec<u8>, GpuError> {
+    run_probe_within(script, PROBE_TIMEOUT)
+}
+
+/// 子を止めて回収する。失敗は無視する（既に終わっていてよい）。
+fn stop(child: &mut Child) {
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// [`run_probe`] の本体。起動から終了までを `timeout` の中で待つ。
+///
+/// 読み取りは別スレッドで行い、`recv_timeout` で待つ。時間切れでは子を `kill` して `wait` し、
+/// 読み取りスレッドは `join` しない（孫が標準出力を持ち続けても詰まらない）。
+/// 標準出力が閉じても子が終わらないときは、残りの時間の中で `try_wait` で待ち、切れたら `kill` と `wait`。
+pub fn run_probe_within(script: &Path, timeout: Duration) -> Result<Vec<u8>, GpuError> {
+    let deadline = Instant::now().checked_add(timeout).ok_or(GpuError::Probe)?;
     let path = std::path::absolute(script).map_err(|_| GpuError::Probe)?;
     let mut child = Command::new(path)
         .arg("probe")
@@ -431,21 +452,45 @@ pub fn run_probe(script: &Path) -> Result<Vec<u8>, GpuError> {
         .spawn()
         .map_err(|_| GpuError::Probe)?;
     let Some(stdout) = child.stdout.take() else {
-        let _ = child.kill();
-        let _ = child.wait();
+        stop(&mut child);
         return Err(GpuError::Probe);
     };
-    let limit = u64::try_from(PROBE_MAX_BYTES + 1).map_err(|_| GpuError::Probe)?;
-    let mut bytes = Vec::new();
-    let read = stdout.take(limit).read_to_end(&mut bytes);
-    if read.is_err() || bytes.len() > PROBE_MAX_BYTES {
-        let _ = child.kill();
-        let _ = child.wait();
+    let Ok(limit) = u64::try_from(PROBE_MAX_BYTES + 1) else {
+        stop(&mut child);
+        return Err(GpuError::Probe);
+    };
+    let (tx, rx) = mpsc::channel();
+    let spawned = thread::Builder::new().spawn(move || {
+        let mut bytes = Vec::new();
+        let read = stdout.take(limit).read_to_end(&mut bytes);
+        // 受け手が時間切れで去っていたら送れないが、捨ててよい。
+        let _ = tx.send(read.map(|_| bytes));
+    });
+    if spawned.is_err() {
+        stop(&mut child);
         return Err(GpuError::Probe);
     }
-    match child.wait() {
-        Ok(status) if status.success() => Ok(bytes),
-        _ => Err(GpuError::Probe),
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    let bytes = match rx.recv_timeout(remaining) {
+        Ok(Ok(bytes)) if bytes.len() <= PROBE_MAX_BYTES => bytes,
+        _ => {
+            stop(&mut child);
+            return Err(GpuError::Probe);
+        }
+    };
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => return Ok(bytes),
+            Ok(Some(_)) | Err(_) => {
+                stop(&mut child);
+                return Err(GpuError::Probe);
+            }
+            Ok(None) if Instant::now() >= deadline => {
+                stop(&mut child);
+                return Err(GpuError::Probe);
+            }
+            Ok(None) => thread::sleep(Duration::from_millis(5)),
+        }
     }
 }
 
