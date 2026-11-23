@@ -11,7 +11,7 @@ spec の本文と決定の内容は転記しない（[spec-confidentiality](../.
 | 項目 | 所在 |
 | ---- | ---- |
 | タスクの中身と決定の記録 | private spec 側（`docs/spec/05-tasks.md` の TASK-19・TASK-28）。本リポには決定の内容・理由・経緯を置かない |
-| 手順を助けるスクリプト | `scripts/metal-session.sh`（`probe` / `run` / `redact` / `scan`）。回帰テストは `scripts/test-metal-session.sh`（`make test-metal-session`） |
+| 手順を助けるスクリプト | `scripts/metal-session.sh`（`probe` / `pinned-build` / `run` / `redact` / `scan`）。回帰テストは `scripts/test-metal-session.sh`（`make test-metal-session`） |
 | 回ごとの記録の形の検査 | `scripts/session-record-check.sh`。回帰テストは `scripts/test-session-record-check.sh`（`make test-session-record-check`）。記入例は [session-record.example.json](./session-record.example.json) |
 | 回と run の記録の突き合わせの検査 | `scripts/perf-record-check.sh --session`（make ターゲットは無い）。回帰テストは `scripts/test-perf-record-check.sh`（`make test-perf-record-check`）。記録の並び（`<dir>/session.json` と `<dir>/runs/<ID>.json`）は [measurement-tool](./measurement-tool.md) の該当の表を指す |
 | 実機の試験の CI での扱い | [ci-job-split](./ci-job-split.md) |
@@ -71,6 +71,19 @@ macOS の上でだけ動く（それ以外は終了コード 2。JSON を出さ�
 - 門の run の 1 セルを検証レイヤーの下で流す例: `scripts/metal-session.sh run --combination metal-mac-mini --validation-layer --gate-cell g6-sq512-f32 -- cargo test -p fandhe-silicon-contract <腕の試験>`（`<腕の試験>` は各腕のタスクが置く。枠は [gemm-test-inputs](./gemm-test-inputs.md)）
 - 組み合わせの名前の正は `crates/core/src/test_frame/combination.rs`
 - feature の組は `scripts/build-profiles.sh` を指す
+
+### 2a. `pinned-build`（確かめたビルドの入口）
+
+`measure-clock-resolution` の bin を、Cargo の設定の影響を受けない形でビルドし、確かめたビルドの印（環境変数 `CLOCK_RESOLUTION_PINNED_BUILD=1`）を付ける。
+
+| 項目 | 振る舞い |
+| ---- | -------- |
+| 引数 | `--target-dir <dir>` だけ。`<dir>` は存在しない、または空のディレクトリに限る（ほかは何もビルドせず終了コード 2） |
+| ビルドの前の確認 | 作業ツリーが clean であること（未追跡のファイルも無いこと）。リポジトリのルートとその祖先の全部に `.cargo/config`・`.cargo/config.toml` が無いこと。どれかに当たれば何もビルドせず終了コード 2 |
+| 環境 | `mktemp -d` の空の `CARGO_HOME` を使い、`env -i` で `PATH`・`HOME`・`CARGO_HOME`・（設定されているときだけ）`RUSTUP_HOME` に絞る。`CARGO_*`・`RUSTFLAGS` 系は渡さない。その環境でだけ `CLOCK_RESOLUTION_PINNED_BUILD=1` を付ける |
+| コマンド | `cargo build --locked --release --manifest-path measure/Cargo.toml -p measure-clock-resolution --bins --target-dir <dir>`（リポジトリのルートで流す。`--config` は渡さない） |
+| 後始末・終了コード | 一時の `CARGO_HOME` を消す。cargo の終了コードをそのまま返す |
+| 注意 | 空の `CARGO_HOME` なので、依存の取得にはネットワークが要る。印はこの入口が設定を確かめて付けるもので、手で環境変数を付けたビルドはこの確かめを通っていない |
 
 ### 3. 回の記録の形の検査
 
@@ -149,6 +162,7 @@ example-dir<TAB><example-place>
 
 | 振る舞い | 確かめるケース |
 | -------- | -------------- |
+| `pinned-build` が固定のコマンドを絞った環境で流し、clean でない作業ツリー・ルートと祖先の設定ファイル・不適な出力先・誤用を何もビルドせずに拒む | `pinned-build: ...`・`usage: lists pinned-build` |
 | `probe` が決まった入力から決まった JSON を出す | `probe: values from fixed input`・`probe: time comes from date` |
 | コマンドが混ぜた余計な文字列を出力に出さない | `probe: noise from commands not echoed` |
 | 取れない値・範囲外の値・不正な時刻を null と一覧で示し、1 で終わる | `probe: ... unavailable`・`probe: ... exits 1`・`probe: all values null and listed` |
