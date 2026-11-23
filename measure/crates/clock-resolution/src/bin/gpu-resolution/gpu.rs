@@ -304,42 +304,20 @@ pub(crate) fn cargo_lock_sha256() -> Result<Sha256, GpuError> {
     Sha256::parse(&hex(&sha256_bytes(CARGO_LOCK))).map_err(|_| GpuError::Value)
 }
 
-/// build script の `OUT_DIR` から、プロファイルのディレクトリ名 `<dir>` を取り出す。
-///
-/// 受ける形は `<target>/[<triple>/]<dir>/build/<pkg>/out` と、cargo の新しい配置の
-/// `<target>/[<triple>/]<dir>/build/<pkg>/<hash>/out` の 2 つで、どちらでもなければ `None`（通さない）。
-pub(crate) fn profile_dir_from_out_dir(out_dir: &str) -> Option<&str> {
-    let path = Path::new(out_dir);
-    if path.file_name()?.to_str()? != "out" {
-        return None;
-    }
-    let above = path.parent()?.parent()?;
-    let build = if above.file_name()?.to_str()? == "build" {
-        above
-    } else {
-        let build = above.parent()?;
-        if build.file_name()?.to_str()? != "build" {
-            return None;
-        }
-        build
-    };
-    build.parent()?.file_name()?.to_str()
-}
-
 /// ビルドで観測した値から、記録の `build_profile` を決める。
 ///
 /// 受けるのは次の 2 組だけで、ほかは [`GpuError::Value`]（別のビルドの形を記録の値に寄せない）。
 /// - `dev`: `PROFILE=debug`・ディレクトリ名 `debug`・`OPT_LEVEL=0`・`debug_assertions` が真
 /// - `release`: `PROFILE=release`・ディレクトリ名 `release`・`OPT_LEVEL=3`・`debug_assertions` が偽
 ///
-/// `out_dir` は build script の `OUT_DIR` で、形が想定と違えば失敗にする。
+/// `dir` は `build.rs` が `OUT_DIR` から抜いたプロファイルのディレクトリ名で、`debug`・`release` のときだけ入り、
+/// 形が想定と違う・カスタムプロファイルのときは空（失敗になる）。
 pub(crate) fn profile_from(
     profile: &str,
-    out_dir: &str,
+    dir: &str,
     opt_level: &str,
     debug_assertions: bool,
 ) -> Result<BuildProfile, GpuError> {
-    let dir = profile_dir_from_out_dir(out_dir).ok_or(GpuError::Value)?;
     match (profile, dir, opt_level, debug_assertions) {
         ("debug", "debug", "0", true) => Ok(BuildProfile::Dev),
         ("release", "release", "3", false) => Ok(BuildProfile::Release),
@@ -391,7 +369,7 @@ pub(crate) fn embedded_build_profile() -> Result<BuildProfile, GpuError> {
     reject_profile_overrides(env!("CLOCK_RESOLUTION_PROFILE_OVERRIDES"))?;
     profile_from(
         env!("CLOCK_RESOLUTION_PROFILE"),
-        env!("CLOCK_RESOLUTION_OUT_DIR"),
+        env!("CLOCK_RESOLUTION_PROFILE_DIR"),
         env!("CLOCK_RESOLUTION_OPT_LEVEL"),
         cfg!(debug_assertions),
     )

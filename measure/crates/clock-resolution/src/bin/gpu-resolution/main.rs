@@ -12,6 +12,9 @@
 // 非 macOS の構成では測定の経路が無く、試験だけが使う項目がある。
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
+// `build.rs` と共有する純粋な関数。bin の本体は使わず、試験だけが呼ぶ。
+#[cfg(test)]
+mod build_inputs;
 mod gpu;
 #[cfg(test)]
 mod gpu_tests;

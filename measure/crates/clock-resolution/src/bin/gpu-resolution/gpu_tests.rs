@@ -8,10 +8,9 @@
 use crate::gpu::{
     BuildInfo, GPU_MEASURED, GPU_WARMUP, GpuConfig, GpuError, LIBRARY_VERSIONS, PROBE_MAX_BYTES,
     RunValues, build_record, cargo_lock_sha256, check_launch_total, confirm_machine_named,
-    embedded_build_profile, parse_gpu_args, profile_dir_from_out_dir, profile_from,
-    reject_extra_rustflags, reject_profile_overrides, reject_unpinned_build, resolution_of,
-    run_main, run_probe, run_probe_with_grace, run_steps, run_with, target_features_from,
-    validation_layers_from,
+    embedded_build_profile, parse_gpu_args, profile_from, reject_extra_rustflags,
+    reject_profile_overrides, reject_unpinned_build, resolution_of, run_main, run_probe,
+    run_probe_with_grace, run_steps, run_with, target_features_from, validation_layers_from,
 };
 use fandhe_silicon_core::hash::sha256_bytes;
 use measure_clock_resolution::{ResolutionError, runs};
@@ -935,61 +934,47 @@ fn an_unreadable_machine_output_is_refused() {
     );
 }
 
-const DEBUG_OUT: &str = "/t/target/debug/build/pkg-1a2b/out";
-const RELEASE_OUT: &str = "/t/target/release/build/pkg-1a2b/out";
-
 #[test]
 fn the_profile_is_recorded_only_for_the_two_standard_builds() {
     assert_eq!(
-        profile_from("debug", DEBUG_OUT, "0", true),
+        profile_from("debug", "debug", "0", true),
         Ok(BuildProfile::Dev)
     );
     assert_eq!(
-        profile_from("release", RELEASE_OUT, "3", false),
+        profile_from("release", "release", "3", false),
         Ok(BuildProfile::Release)
-    );
-    // 三角を付けた target のディレクトリでも、プロファイルのディレクトリ名は取れる。
-    assert_eq!(
-        profile_from(
-            "debug",
-            "/t/target/x86_64-unknown-linux-gnu/debug/build/p/out",
-            "0",
-            true
-        ),
-        Ok(BuildProfile::Dev)
     );
     let rejected = [
         // 標準でない組。
-        ("debug", DEBUG_OUT, "0", false),
-        ("release", RELEASE_OUT, "3", true),
-        ("", DEBUG_OUT, "0", true),
-        ("bench", RELEASE_OUT, "3", false),
+        ("debug", "debug", "0", false),
+        ("release", "release", "3", true),
+        ("", "debug", "0", true),
+        ("bench", "release", "3", false),
         // 最適化の水準が違う（`CARGO_PROFILE_RELEASE_OPT_LEVEL=2` など）。
-        ("release", RELEASE_OUT, "2", false),
-        ("debug", DEBUG_OUT, "1", true),
-        // カスタムプロファイル（`PROFILE` は継承元の名前になるが、ディレクトリ名は別）。
-        ("release", "/t/target/custom/build/pkg/out", "3", false),
-        ("debug", "/t/target/custom/build/pkg/out", "0", true),
-        // `PROFILE` とディレクトリ名の食い違い。
-        ("release", DEBUG_OUT, "3", false),
-        // `OUT_DIR` の形が想定と違う。
+        ("release", "release", "2", false),
+        ("debug", "debug", "1", true),
+        ("debug", "debug", "", true),
+        // カスタムプロファイル・形が想定と違う `OUT_DIR`（ディレクトリ名が空）。
+        ("release", "", "3", false),
         ("debug", "", "0", true),
-        ("debug", "/t/target/debug/build/pkg/other", "0", true),
-        ("debug", "/t/target/debug/notbuild/pkg/out", "0", true),
-        ("debug", "out", "0", true),
+        ("debug", "custom", "0", true),
+        // `PROFILE` とディレクトリ名の食い違い。
+        ("release", "debug", "3", false),
     ];
-    for (profile, out, opt, assertions) in rejected {
+    for (profile, dir, opt, assertions) in rejected {
         assert_eq!(
-            profile_from(profile, out, opt, assertions),
+            profile_from(profile, dir, opt, assertions),
             Err(GpuError::Value),
-            "{profile:?} {out:?} {opt:?} {assertions}"
+            "{profile:?} {dir:?} {opt:?} {assertions}"
         );
     }
 }
 
 #[test]
 fn the_profile_directory_is_taken_from_the_end_of_the_out_dir() {
-    assert_eq!(profile_dir_from_out_dir(DEBUG_OUT), Some("debug"));
+    use crate::build_inputs::{embedded_profile_dir, profile_dir_from_out_dir};
+    let debug_out = "/t/target/debug/build/pkg-1a2b/out";
+    assert_eq!(profile_dir_from_out_dir(debug_out), Some("debug"));
     assert_eq!(
         profile_dir_from_out_dir("/t/target/aarch64-apple-darwin/custom/build/p-1/out"),
         Some("custom")
@@ -1005,6 +990,45 @@ fn the_profile_directory_is_taken_from_the_end_of_the_out_dir() {
     );
     assert_eq!(profile_dir_from_out_dir("/out"), None);
     assert_eq!(profile_dir_from_out_dir("build/pkg/out"), None);
+    // 埋めるのは `debug`・`release` のときだけ。ほかは空。
+    assert_eq!(embedded_profile_dir(debug_out), "debug");
+    assert_eq!(
+        embedded_profile_dir("/t/target/x86_64-unknown-linux-gnu/release/build/p/out"),
+        "release"
+    );
+    for other in [
+        "/t/target/custom/build/pkg/out",
+        "/t/target/debug/build/pkg/other",
+        "/t/target/debug/notbuild/pkg/out",
+        "out",
+        "",
+    ] {
+        assert_eq!(embedded_profile_dir(other), "", "{other:?}");
+    }
+}
+
+#[test]
+fn environment_values_are_embedded_only_when_they_fit_the_allowed_characters() {
+    use crate::build_inputs::{only_allowed, target_features_value};
+    assert_eq!(only_allowed("release"), "release");
+    assert_eq!(only_allowed("s"), "s");
+    for bad in ["", "a b", "a\nb", "a=b", "a;b", "é", "a/b", "a\"b"] {
+        assert_eq!(only_allowed(bad), "", "{bad:?}");
+    }
+    assert_eq!(target_features_value(""), "");
+    assert_eq!(
+        target_features_value("neon,aes,v8.4a,rustc_x+y-z"),
+        "neon,aes,v8.4a,rustc_x+y-z"
+    );
+    // 収まらない値は、feature なしとして通らない印（記録の形に合わない）にする。
+    for bad in ["neon\nx", "a b", "a=b", "é"] {
+        let marked = target_features_value(bad);
+        assert_eq!(
+            target_features_from(&marked),
+            Err(GpuError::Value),
+            "{bad:?}"
+        );
+    }
 }
 
 #[test]
