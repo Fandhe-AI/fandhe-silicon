@@ -1,10 +1,14 @@
 //! 要素数 1 の加算の腕の、device の要らない部分の試験（TASK-2950 のポインタ）。値は合成のものだけ。
 
 use fandhe_silicon_core::hash::sha256_bytes;
+use std::time::Duration;
+
 use measure_metal_gemm_arm::ArmError;
+use measure_metal_gemm_arm::single_add::LaunchTime;
 use measure_metal_gemm_arm::single_add::{
     BINDING_OFFSETS, BUFFER_BYTES, MAX_LAUNCHES, check_binding_offsets, check_dispatch_dims,
     check_final_value, check_launch_counts, check_operands, gpu_ns_from_seconds, is_warmup_launch,
+    launch_time,
 };
 use measure_metal_gemm_arm::source::{
     ELEMENTWISE_ADD_ENTRY, ELEMENTWISE_SOURCE_PATH, ELEMENTWISE_SOURCE_SHA256, SourceError,
@@ -188,4 +192,39 @@ fn unusable_gpu_times_are_rejected() {
     assert_eq!(gpu_ns_from_seconds(1.0, f64::NAN), bad);
     assert_eq!(gpu_ns_from_seconds(1.0, f64::INFINITY), bad);
     assert_eq!(gpu_ns_from_seconds(1.0, 1.0e11), bad);
+}
+
+#[test]
+fn launch_time_keeps_cpu_and_gpu_values_apart() {
+    // CPU は 1500 ns、GPU は 2000 ns。入れ替わる・片方が 0 になる実装は落ちる。
+    let time = launch_time(Duration::from_nanos(1500), 1.0, 1.0 + 2.0e-6).expect("ok");
+    assert_eq!(time.cpu_ns, 1500);
+    assert_eq!(time.gpu_ns, 2000);
+    assert_eq!(
+        launch_time(Duration::from_nanos(7), 1.0, 3.0),
+        Ok(LaunchTime {
+            cpu_ns: 7,
+            gpu_ns: 2_000_000_000
+        })
+    );
+}
+
+#[test]
+fn launch_time_rejects_overflow_and_bad_gpu_times() {
+    assert_eq!(
+        launch_time(Duration::MAX, 1.0, 2.0),
+        Err(ArmError::Overflow)
+    );
+    assert_eq!(
+        launch_time(Duration::from_nanos(1), 2.0, 1.0),
+        Err(ArmError::InvalidGpuTime)
+    );
+    assert_eq!(
+        launch_time(Duration::from_nanos(1), 0.0, 1.0),
+        Err(ArmError::InvalidGpuTime)
+    );
+    assert_eq!(
+        launch_time(Duration::from_nanos(1), f64::NAN, 1.0),
+        Err(ArmError::InvalidGpuTime)
+    );
 }

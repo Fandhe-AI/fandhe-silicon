@@ -180,7 +180,7 @@ TASK-1008 の 5/5（#6313）として、ここまでの成果物を本リポで�
 | 表の行 | 前の値 → 今の値 | 確かめ方 |
 | ------ | --------------- | -------- |
 | 橋の module から出す関数 | `run_g5`・`run_g6`・`run_g7` → 加えて safe な `run_single_element_add_gpu_times`（固定のソースの f32 の加算を要素数 1 で投入し、投入ごとの CPU の時間と GPU の時間〔整数 ns〕を warmup と計測に分けて返す）。ソースは `src/source.rs` の `ELEMENTWISE_SOURCE_SHA256` で照らし、合わなければ `SourceMismatch` | `grep -n 'pub use metal' measure/crates/metal-gemm-arm/src/lib.rs`、`grep -n 'pub fn run_single_element_add_gpu_times' measure/crates/metal-gemm-arm/src/metal.rs` |
-| OS に依らない部分 | なし → `src/single_add.rs`（回数・dispatch の大きさ・束縛の宣言の検査と、GPU の時刻の秒の差を整数 ns にする関数）。試験は `tests/single_add.rs`（11 本） | `grep -c '^#\[test\]' measure/crates/metal-gemm-arm/tests/single_add.rs` |
+| OS に依らない部分 | なし → `src/single_add.rs`（回数・dispatch の大きさ・束縛の宣言の検査と、GPU の時刻の秒の差を整数 ns にする関数）。試験は `tests/single_add.rs`（13 本） | `grep -c '^#\[test\]' measure/crates/metal-gemm-arm/tests/single_add.rs` |
 | `ArmError` の variant | 18 件 → 20 件（`OutputMismatch`・`InvalidGpuTime` が加わる） | `sed -n '/^pub enum ArmError/,/^}/p' measure/crates/metal-gemm-arm/src/lib.rs` |
 | device の要る試験 | `#[ignore]` 付きは `gate`・`device`・`gate_g7`・`gate_g5` → 加えて `tests/single_element_add_gpu_times.rs`（3 本のうち `#[ignore]` 付きは 2 本。`FANDHE_SILICON_ELEMENTWISE_SOURCE` にソースのパスを渡す。`unsafe fn` を呼ばないので `allow(unsafe_code)` は付かない） | `grep -c '^#\[ignore' measure/crates/metal-gemm-arm/tests/single_element_add_gpu_times.rs` |
 

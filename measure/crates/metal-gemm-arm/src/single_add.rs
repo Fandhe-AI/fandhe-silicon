@@ -9,6 +9,8 @@ use fandhe_silicon_core::execution::{
     OperandBinding, OperandConstant, OperandSpec, validate_dispatch_operands,
 };
 
+use std::time::Duration;
+
 use crate::ArmError;
 
 /// 加算の 1 つの束縛が持つ要素数。
@@ -216,4 +218,18 @@ pub fn gpu_ns_from_seconds(start: f64, end: f64) -> Result<u64, ArmError> {
     }
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     Ok(ns as u64)
+}
+
+/// CPU の経過時間と GPU の開始・終了の秒から、1 回の投入の [`LaunchTime`] を作る。
+///
+/// `cpu_ns` は経過時間の ns で、`u64` に収まらなければ `Err(Overflow)`。`gpu_ns` は [`gpu_ns_from_seconds`] の値で、
+/// 不正な時刻は `Err(InvalidGpuTime)`。橋の module が完了の待ちと状態の確認の後に呼ぶ。
+pub fn launch_time(
+    elapsed: Duration,
+    gpu_start: f64,
+    gpu_end: f64,
+) -> Result<LaunchTime, ArmError> {
+    let cpu_ns = u64::try_from(elapsed.as_nanos()).map_err(|_| ArmError::Overflow)?;
+    let gpu_ns = gpu_ns_from_seconds(gpu_start, gpu_end)?;
+    Ok(LaunchTime { cpu_ns, gpu_ns })
 }

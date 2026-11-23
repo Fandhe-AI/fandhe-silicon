@@ -36,7 +36,7 @@ use crate::launch::{
 use crate::single_add::{
     BINDING_COUNT, BINDING_OFFSETS, CONSTANT_INDEX, DISPATCH_GROUPS, DISPATCH_THREADS, ELEMENTS,
     LaunchTime, SingleAddGpuTimes, check_binding_offsets, check_dispatch_dims, check_final_value,
-    check_launch_counts, check_operands, gpu_ns_from_seconds, is_warmup_launch,
+    check_launch_counts, check_operands, is_warmup_launch, launch_time,
 };
 use crate::source::{ELEMENTWISE_ADD_ENTRY, SourceError, verify_elementwise_source};
 use crate::{ArmError, MetallibFacts, PipelineFacts, SourceFacts};
@@ -338,9 +338,8 @@ fn add_with_device(
             if command_buffer.status() != MTLCommandBufferStatus::Completed {
                 return Err(ArmError::SubmitFailed);
             }
-            let cpu_ns = u64::try_from(elapsed.as_nanos()).map_err(|_| ArmError::Overflow)?;
-            let gpu_ns = command_buffer_gpu_ns(&command_buffer)?;
-            Ok(LaunchTime { cpu_ns, gpu_ns })
+            let (start, end) = command_buffer_gpu_seconds(&command_buffer)?;
+            launch_time(elapsed, start, end)
         })?;
         if is_warmup_launch(index, warmup) {
             warmup_times.push(time);
@@ -360,13 +359,13 @@ fn add_with_device(
     })
 }
 
-/// 完了した command buffer の `GPUStartTime`・`GPUEndTime`（秒）を読み、整数の ns の差にする。
+/// 完了した command buffer の `GPUStartTime`・`GPUEndTime`（秒）を読んで返す。
 ///
 /// 呼び出し側は完了の状態を確かめた後にだけ呼ぶ。`objc2-metal` の 2 つのメソッドは別の feature の裏にあり、
 /// 依存の feature を足さないために `msg_send!` で読む。呼ぶ前に 2 つのセレクタの実装を確かめ、無ければ `InvalidGpuTime`。
-fn command_buffer_gpu_ns(
+fn command_buffer_gpu_seconds(
     command_buffer: &ProtocolObject<dyn MTLCommandBuffer>,
-) -> Result<u64, ArmError> {
+) -> Result<(f64, f64), ArmError> {
     if !command_buffer.respondsToSelector(sel!(GPUStartTime))
         || !command_buffer.respondsToSelector(sel!(GPUEndTime))
     {
@@ -378,7 +377,7 @@ fn command_buffer_gpu_ns(
     let start: f64 = unsafe { msg_send![command_buffer, GPUStartTime] };
     // SAFETY: 上と同じ。`GPUEndTime` の実装も直前の確認で確かめ済みで、引数なしで `f64` を返し、読むだけ。
     let end: f64 = unsafe { msg_send![command_buffer, GPUEndTime] };
-    gpu_ns_from_seconds(start, end)
+    Ok((start, end))
 }
 
 /// 門の `G7` のセルを、MSL から作った metallib で 1 回だけ投入し、出力（M×N、行優先）と事実を返す。
