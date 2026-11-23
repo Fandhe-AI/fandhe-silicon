@@ -1,7 +1,22 @@
 //! ビルドの設定（プロファイルと有効な target feature）を、実行時に記録へ書けるようコンパイル時の環境変数に埋める。
 //!
-//! 値は検証せずそのまま渡す。意味づけと検証は `src/gpu.rs` の `profile_from`・`target_features_from` が行う
+//! 値は検証せずそのまま渡す（プロファイルの上書きは名前だけ）。意味づけと検証は `src/gpu.rs` の `profile_from`・`target_features_from` が行う
 //! （TASK-2950・Issue #8400 のポインタ）。
+
+/// コード生成に関わるプロファイルの設定の名前（`CARGO_PROFILE_{DEV,RELEASE}_<名前>` の環境変数で上書きできる）。
+const CODEGEN_KEYS: [&str; 11] = [
+    "OPT_LEVEL",
+    "LTO",
+    "CODEGEN_UNITS",
+    "DEBUG_ASSERTIONS",
+    "OVERFLOW_CHECKS",
+    "PANIC",
+    "DEBUG",
+    "INCREMENTAL",
+    "STRIP",
+    "SPLIT_DEBUGINFO",
+    "RPATH",
+];
 
 fn main() {
     // cargo が build script に渡す値が変わったら、埋めた値を作り直す。
@@ -9,6 +24,21 @@ fn main() {
     println!("cargo:rerun-if-env-changed=OPT_LEVEL");
     println!("cargo:rerun-if-env-changed=CARGO_CFG_TARGET_FEATURE");
     println!("cargo:rerun-if-changed=build.rs");
+    // 環境変数での上書きが在るかを埋める（値は埋めず、在った変数の名前だけ）。設定ファイルの上書きは見ない。
+    let mut present = Vec::new();
+    for profile in ["DEV", "RELEASE"] {
+        for key in CODEGEN_KEYS {
+            let name = format!("CARGO_PROFILE_{profile}_{key}");
+            println!("cargo:rerun-if-env-changed={name}");
+            if std::env::var_os(&name).is_some() {
+                present.push(name);
+            }
+        }
+    }
+    println!(
+        "cargo:rustc-env=CLOCK_RESOLUTION_PROFILE_OVERRIDES={}",
+        present.join(",")
+    );
     for (from, to) in [
         ("PROFILE", "CLOCK_RESOLUTION_PROFILE"),
         ("OPT_LEVEL", "CLOCK_RESOLUTION_OPT_LEVEL"),

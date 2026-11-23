@@ -9,9 +9,9 @@ use fandhe_silicon_core::hash::sha256_bytes;
 use measure_clock_resolution::gpu::{
     BuildInfo, GPU_MEASURED, GPU_WARMUP, GpuConfig, GpuError, LIBRARY_VERSIONS, PROBE_MAX_BYTES,
     RunValues, build_record, cargo_lock_sha256, check_launch_total, confirm_machine_named,
-    embedded_build_profile, parse_gpu_args, profile_dir_from_out_dir, profile_from, resolution_of,
-    run_main, run_probe, run_probe_with_grace, run_with, target_features_from,
-    validation_layers_from,
+    embedded_build_profile, parse_gpu_args, profile_dir_from_out_dir, profile_from,
+    reject_profile_overrides, resolution_of, run_main, run_probe, run_probe_with_grace, run_with,
+    target_features_from, validation_layers_from,
 };
 use measure_clock_resolution::{ResolutionError, runs};
 use measure_metal_gemm_arm::ArmError;
@@ -1147,4 +1147,17 @@ fn the_deadline_is_checked_before_the_child_is_polled() {
         deadline,
         deadline + Duration::from_millis(1)
     ));
+}
+
+#[test]
+fn a_profile_override_in_the_environment_is_refused() {
+    assert_eq!(reject_profile_overrides(""), Ok(()));
+    assert_eq!(
+        reject_profile_overrides("CARGO_PROFILE_RELEASE_LTO"),
+        Err(GpuError::Value)
+    );
+    assert_eq!(
+        reject_profile_overrides("CARGO_PROFILE_DEV_OPT_LEVEL,CARGO_PROFILE_RELEASE_PANIC"),
+        Err(GpuError::Value)
+    );
 }

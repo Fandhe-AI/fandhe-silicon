@@ -345,8 +345,23 @@ pub fn profile_from(
     }
 }
 
+/// コード生成に関わるプロファイルの上書きが環境変数に 1 つでも在れば [`GpuError::Value`]。
+///
+/// `overrides` は `build.rs` が埋めた、在った変数の名前のコンマ区切り（無ければ空）。
+/// 見ているのは環境変数の上書きだけで、Cargo の設定ファイルの上書きは見ない。
+pub fn reject_profile_overrides(overrides: &str) -> Result<(), GpuError> {
+    if overrides.is_empty() {
+        Ok(())
+    } else {
+        Err(GpuError::Value)
+    }
+}
+
 /// この bin のビルドが埋めた値から、記録の `build_profile` を決める（[`profile_from`]）。
+///
+/// コード生成に関わる上書きが環境にあるビルドは [`reject_profile_overrides`] で失敗にする。
 pub fn embedded_build_profile() -> Result<BuildProfile, GpuError> {
+    reject_profile_overrides(env!("CLOCK_RESOLUTION_PROFILE_OVERRIDES"))?;
     profile_from(
         env!("CLOCK_RESOLUTION_PROFILE"),
         env!("CLOCK_RESOLUTION_OUT_DIR"),
