@@ -5,8 +5,7 @@
 //! 時刻の値は固定で、実機の値は使わない。書き込みは一時ディレクトリだけで、終わりに消す。
 //! device を使う 1 本は `#[ignore]` 付きで、通常の実行では流れない。`bash` と `python3` が無ければ失敗させる（skip しない）。
 
-use fandhe_silicon_core::hash::sha256_bytes;
-use measure_clock_resolution::gpu::{
+use crate::gpu::{
     BuildInfo, GPU_MEASURED, GPU_WARMUP, GpuConfig, GpuError, LIBRARY_VERSIONS, PROBE_MAX_BYTES,
     RunValues, build_record, cargo_lock_sha256, check_launch_total, confirm_machine_named,
     embedded_build_profile, parse_gpu_args, profile_dir_from_out_dir, profile_from,
@@ -14,6 +13,7 @@ use measure_clock_resolution::gpu::{
     run_main, run_probe, run_probe_with_grace, run_steps, run_with, target_features_from,
     validation_layers_from,
 };
+use fandhe_silicon_core::hash::sha256_bytes;
 use measure_clock_resolution::{ResolutionError, runs};
 use measure_metal_gemm_arm::ArmError;
 use measure_metal_gemm_arm::single_add::{LaunchTime, SingleAddGpuTimes};
@@ -1141,7 +1141,7 @@ fn an_option_value_starting_with_a_dash_is_a_usage_error() {
 
 #[test]
 fn the_deadline_is_checked_before_the_child_is_polled() {
-    use measure_clock_resolution::process::must_terminate_before_poll;
+    use crate::process::must_terminate_before_poll;
     use std::time::Instant;
     let deadline = Instant::now();
     assert!(must_terminate_before_poll(deadline, deadline));

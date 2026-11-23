@@ -18,7 +18,7 @@ path = "src/main.rs"
 
 [[bin]]
 name = "gpu-resolution"
-path = "src/bin/gpu-resolution.rs"
+path = "src/bin/gpu-resolution/main.rs"
 
 [dependencies]
 # sha256 と検証レイヤーの環境変数の読み取りを使う（後者は test-support の裏にある）。

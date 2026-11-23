@@ -3,7 +3,7 @@
 //! 注入した操作の列で、どの経路でも「回収」が「シグナル」より前に来ないことと、時間の上限を縛る。
 //! 実物の `ps`・`/bin/kill` を使う試験は Unix だけで流れる。
 
-use measure_clock_resolution::process::{
+use crate::process::{
     ChildState, HELPER_TIMEOUT, Observation, Ops, Outcome, POLL_STEP, Signal, count_live_in_group,
     drive, parse_ps_stat,
 };
@@ -346,7 +346,7 @@ fn live_processes_of_a_group_are_counted_from_the_ps_listing() {
 #[cfg(unix)]
 mod real {
     use super::*;
-    use measure_clock_resolution::process::{Reap, reap_bounded, run_bounded};
+    use crate::process::{Reap, reap_bounded, run_bounded};
     use std::path::{Path, PathBuf};
     use std::process::{Command, Stdio};
 
@@ -368,10 +368,7 @@ mod real {
         }
     }
 
-    fn sh(
-        script: &str,
-        timeout: Duration,
-    ) -> Result<Vec<u8>, measure_clock_resolution::process::RunFailure> {
+    fn sh(script: &str, timeout: Duration) -> Result<Vec<u8>, crate::process::RunFailure> {
         run_bounded(
             Path::new("/bin/sh"),
             &["-c", script],
@@ -444,6 +441,42 @@ mod real {
         assert!(started.elapsed() < Duration::from_secs(10));
     }
 
+    /// 出力を持ったままグループを抜けた子孫（新しいセッション）が残ると、読み取りスレッドは読み取りで止まったまま
+    /// 失敗で返る。切り離したスレッドを待たずにプロセスが終わることを、別プロセスで確かめる
+    /// （失敗するとプロセスが終わり、読み取りスレッドと FD はそこで解放される、という前提）。
+    #[test]
+    fn a_stuck_reader_thread_does_not_keep_the_process_alive() {
+        const MARKER: &str = "FANDHE_PROCESS_STUCK_READER_INNER";
+        if let Some(dir) = std::env::var_os(MARKER) {
+            // 孫が新しいセッションに移ってから、リーダーが終わる（移る前だとグループへの `KILL` で止まってしまう）。
+            let ready = Path::new(&dir).join("ready");
+            let ready_path = ready.display();
+            let start = format!(
+                "perl -e 'use POSIX; POSIX::setsid(); open(F, \">\", $ARGV[0]); close(F); exec q(sleep), q(8)' '{ready_path}' &"
+            );
+            let wait = format!("while [ ! -e '{ready_path}' ]; do sleep 0.05; done");
+            let script = format!("{start}\n{wait}\nprintf ok");
+            assert!(sh(&script, Duration::from_secs(10)).is_err());
+            return;
+        }
+        let dir = TempDir::new("stuck-reader");
+        let started = Instant::now();
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "process_tests::real::a_stuck_reader_thread_does_not_keep_the_process_alive",
+                "--test-threads=1",
+            ])
+            .env(MARKER, &dir.0)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success(), "the inner test failed");
+        // 孫は 8 秒眠る。プロセスはそれを待たずに、出力の受け取りの上限（2 秒）の後に終わる。
+        assert!(started.elapsed() < Duration::from_secs(7));
+    }
+
     #[test]
     fn a_child_is_reaped_with_its_status_and_a_stuck_child_is_handed_off_without_blocking() {
         let child = Command::new("/bin/sh")
@@ -489,7 +522,7 @@ mod real {
         let status = Command::new("bash")
             .arg("-c")
             .arg(
-                "trap '' CHLD; exec \"$0\" --exact real::with_sigchld_ignored_no_probe_is_started --test-threads=1",
+                "trap '' CHLD; exec \"$0\" --exact process_tests::real::with_sigchld_ignored_no_probe_is_started --test-threads=1",
             )
             .arg(exe)
             .env(MARKER, &dir.0)

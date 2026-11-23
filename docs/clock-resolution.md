@@ -17,9 +17,9 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 既定の bin | `cargo run -p measure-clock-resolution -- <引数>` は `clock-resolution` を起動する（`Cargo.toml` の `default-run`。`gpu-resolution` は `--bin` で選ぶ） |
 | bin | `clock-resolution`（`src/main.rs`。終了コードと失敗の 1 行は `src/lib.rs` の `run_main`・`report_error`・`ResolutionError::exit_code`） | `grep -n 'name = "clock-resolution"' measure/crates/clock-resolution/Cargo.toml` |
 | 試験 | `measure/crates/clock-resolution/tests/resolution.rs`・`src/lib.rs` の単体試験 | 下の「CPU の時計の分解能（1/4）」 |
-| GPU の時計の部品 | `src/gpu.rs`（引数の解析 `parse_gpu_args`・分解能の算出 `resolution_of`・記録の組み立て `build_record`・probe の起動 `run_probe`・本体 `run_with`・`run_main`）と、`src/lib.rs` の `gpu_resolution` | `grep -n '^pub fn' measure/crates/clock-resolution/src/gpu.rs` |
-| GPU の時計の bin | `gpu-resolution`（`src/bin/gpu-resolution.rs`。macOS だけで測る） | `grep -n 'name = "gpu-resolution"' measure/crates/clock-resolution/Cargo.toml` |
-| GPU の時計の試験 | `measure/crates/clock-resolution/tests/gpu_resolution.rs` | 下の「GPU の時計の分解能と記録」 |
+| GPU の時計の部品 | bin `gpu-resolution` の中の module（lib の公開面には出さない）。`src/bin/gpu-resolution/gpu.rs`（引数の解析 `parse_gpu_args`・分解能の算出 `resolution_of`・記録の組み立て `build_record`・probe の起動 `run_probe`・本体 `run_with`・`run_main`）と、子の起動・待ち・回収の `src/bin/gpu-resolution/process.rs`。1 回の実行で終わる CLI のプロセスの中だけで使い、同じプロセスにほかの子の回収処理は無い。失敗するとプロセスが終わるので、切り離した読み取りスレッドと FD はそこで解放される | `grep -n "^pub(crate) fn" measure/crates/clock-resolution/src/bin/gpu-resolution/gpu.rs` |
+| GPU の時計の bin | `gpu-resolution`（`src/bin/gpu-resolution/main.rs`。macOS だけで測る） | `grep -n 'name = "gpu-resolution"' measure/crates/clock-resolution/Cargo.toml` |
+| GPU の時計の試験 | bin の中の `#[cfg(test)]` の module `src/bin/gpu-resolution/gpu_tests.rs`・`process_tests.rs` | 下の「GPU の時計の分解能と記録」 |
 
 ## CPU の時計の分解能（1/4）
 
@@ -83,7 +83,7 @@ bin `gpu-resolution` は、`measure-metal-gemm-arm` の `run_single_element_add_
 | 結果の 1 行 | `clock-resolution` と同じ欄の順で、`clock` は `gpu-command-buffer`、`readings` は 1000、`differences` は異なる値の隣どうしの差の `[差の ns, 回数]` の組（差の昇順） |
 | 終了コード | 引数の誤りは 2、ほかの失敗は 1。失敗の 1 行は標準エラーに `error: <文言>`。文言は固定の英語で、環境の値・probe の中身・パスを含まない |
 
-記録の欄の埋め方は `src/gpu.rs` の `build_record` が示し、試験 `the_record_carries_the_fixed_fields` が字句を照らす。
+記録の欄の埋め方は `src/bin/gpu-resolution/gpu.rs` の `build_record` が示し、試験 `the_record_carries_the_fixed_fields` が字句を照らす。
 
 | 試験 | 照らす値 |
 | ---- | -------- |
@@ -110,13 +110,14 @@ bin `gpu-resolution` は、`measure-metal-gemm-arm` の `run_single_element_add_
 | `the_state_of_a_child_is_read_from_the_first_letter_of_the_ps_output` | `Z` で始まれば回収待ち、ほかの大文字なら動作中、空・小文字・数字・非 UTF-8 は観測できない |
 | `an_existing_record_stops_before_the_source_the_machine_check_or_any_probe`・`a_missing_output_directory_stops_before_the_source_the_machine_check_or_any_probe`・`the_steps_run_in_the_fixed_order_when_the_precheck_passes` | 手順の本体 `run_steps` を差し替えた処理で流し、呼び出しを 1 つの列に記録する。既存の run の ID・出力先なしでは、ビルドの設定・ソース・機種の確認・probe・測定のどれも呼ばれない。通るときの列は、ビルドの設定、ソースの読み込み、機種の確認、前の probe、測定、後の probe の順 |
 | `the_deadline_is_checked_before_the_child_is_polled` | 残り 0 以下なら、観測せず止める段へ進む判定 |
-| `a_clean_exit_goes_through_observe_signal_group_check_reap_in_that_order`・`a_nonzero_or_signalled_exit_takes_the_same_path_and_is_a_failed_exit`・`a_failing_kill_after_the_zombie_does_not_turn_a_clean_exit_into_a_failure`・`an_unreapable_leader_after_the_group_stopped_is_a_failure`（`process_drive.rs`） | 注入した操作の列で、正常終了・非ゼロ終了・シグナル終了が観測 → `KILL` → グループの確認 → 回収の同じ列を通り、`KILL` が失敗しても正常終了は失敗にならない |
+| `a_clean_exit_goes_through_observe_signal_group_check_reap_in_that_order`・`a_nonzero_or_signalled_exit_takes_the_same_path_and_is_a_failed_exit`・`a_failing_kill_after_the_zombie_does_not_turn_a_clean_exit_into_a_failure`・`an_unreapable_leader_after_the_group_stopped_is_a_failure`（`process_tests.rs`） | 注入した操作の列で、正常終了・非ゼロ終了・シグナル終了が観測 → `KILL` → グループの確認 → 回収の同じ列を通り、`KILL` が失敗しても正常終了は失敗にならない |
 | `a_success_waits_until_the_group_has_no_live_process`・`a_group_that_never_stops_fails_through_the_stop_stage`・`a_ps_that_cannot_count_the_group_fails_through_the_stop_stage` | グループに `Z` 以外が居る間は待ち、居なくなってから回収する。止まらない・数えられないときは止める段を通って失敗 |
 | `an_expired_deadline_stops_with_term_grace_kill_then_reaps_without_ps`・`a_zombie_seen_after_the_deadline_is_stopped_unreaped_and_fails`・`an_unobservable_child_is_stopped_like_a_timeout`・`a_failing_group_signal_falls_back_to_killing_the_leader_before_reaping` | 期限切れ・`Z` と期限の競合・観測できない・グループへ送れない経路は、`TERM`・猶予・`KILL`・回収の順で、回収がシグナルより前に来ず、回収の前に `ps` を流さない |
 | `no_helper_runs_when_no_time_is_left`・`helper_time_limits_are_the_smaller_of_two_seconds_and_the_time_left` | 残り 0 なら観測を流さない。観測の上限は `min(2 秒, 残り時間)` で、待ちの長さは観測の後に取り直した時刻から計算し、`Z` の後の `KILL` と回収の上限は固定の 2 秒 |
 | `the_group_check_gives_up_without_sleeping_when_the_clock_passed_its_end_during_a_helper` | グループの停止の確認で、補助の後に取り直した時刻が期限を過ぎていれば、待たずに止める段へ進む |
 | `live_processes_of_a_group_are_counted_from_the_ps_listing` | `ps -A -o pgid=,stat=` の出力から、グループの `Z` 以外の数を数える。読めない行がある・対象のグループに `Z` の行（未回収のリーダー）が無い（空・対象の行が無い・生きた行だけ）ときは数えず、確認は失敗になる |
-| `real::*`（`process_drive.rs`・unix） | 実物の `ps`・`/bin/kill` で、正常終了が成功のまま返る。リーダーが終わって孫（標準出力を持たない）が残る probe は、孫が止まってから成功になる。`reap_bounded` は回収した状態を返し、終わらない子は期限で止めて切り離し、呼び手を止めない。標準出力を持つ孫が残る probe は、孫が止まって標準出力が閉じるので時間切れにならず成功になる。上限を超えて書く probe は失敗で返る。Linux では `SIGCHLD` を無視して起動したとき、確認の子が回収できず probe が起動されない（macOS は実行中に設定したときだけ自動回収になるため、この試験は Linux だけ） |
+| `a_stuck_reader_thread_does_not_keep_the_process_alive`（`process_tests.rs`・unix） | 出力を持ったままグループを抜けた子孫が残る probe は失敗で返り、別プロセスで流すと、切り離した読み取りスレッドを待たずにプロセスが終わる |
+| `real::*`（`process_tests.rs`・unix） | 実物の `ps`・`/bin/kill` で、正常終了が成功のまま返る。リーダーが終わって孫（標準出力を持たない）が残る probe は、孫が止まってから成功になる。`reap_bounded` は回収した状態を返し、終わらない子は期限で止めて切り離し、呼び手を止めない。標準出力を持つ孫が残る probe は、孫が止まって標準出力が閉じるので時間切れにならず成功になる。上限を超えて書く probe は失敗で返る。Linux では `SIGCHLD` を無視して起動したとき、確認の子が回収できず probe が起動されない（macOS は実行中に設定したときだけ自動回収になるため、この試験は Linux だけ） |
 | `the_written_record_is_eligible_in_a_synthetic_session` | 合成の回の記録と書いた記録を `scripts/perf-record-check.sh --session` に渡すと、終了コード 0 で `session: eligible` と `run 1: eligible` |
 | `the_machine_name_must_equal_the_expected_name_exactly`・`an_unreadable_machine_output_is_refused` | 合成の出力で、完全一致だけが通り、前後の空白・大文字小文字の違い・空・欠け・型の誤りは `Machine`。文言は固定 |
 | `the_profile_is_recorded_only_for_the_two_standard_builds`・`the_profile_directory_is_taken_from_the_end_of_the_out_dir`・`target_features_are_sorted_deduplicated_and_validated`・`the_embedded_build_settings_are_recordable`・`the_current_build_info_carries_the_embedded_settings` | 標準の組だけを受ける・並び・重複・形に合わない名前の拒否・手元のビルドが埋めた値がそのまま記録の値になる |

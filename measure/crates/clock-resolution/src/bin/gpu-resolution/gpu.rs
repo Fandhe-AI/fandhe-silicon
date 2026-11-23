@@ -1,6 +1,7 @@
 //! GPU の時計の分解能を測り、run ごとの記録を書く部品（TASK-2950・Issue #8400 のポインタ）。
 //!
-//! bin `gpu-resolution`（`src/bin/gpu-resolution.rs`）が [`run_main`] を呼ぶ。測定の本体は
+//! bin `gpu-resolution`（`src/bin/gpu-resolution/main.rs`）が [`run_main`] を呼ぶ。この module は bin の中だけにあり、
+//! 1 回の実行で終わる CLI のプロセスの中だけで使う（lib の公開面には出さない）。測定の本体は
 //! `measure_metal_gemm_arm::run_single_element_add_gpu_times`（macOS だけ）で、ここは次の順に進める。
 //! 出力先と記録のファイルの事前確認、ビルドの設定、カーネルのソースの読み込み、機種の確認、測定の直前の probe、測定、
 //! 測定の直後の probe、分解能の算出、記録の書き出し、結果の 1 行（順の本体は [`run_steps`]）。
@@ -15,12 +16,12 @@
 //! 失敗の文言は固定の英語にし、環境の値・probe の中身・パスを含めない。
 
 use crate::process::{TERM_GRACE, run_bounded};
-use crate::{
-    Config, Resolution, ResolutionError, args_from_os, check_time_order, gpu_resolution,
-    parse_base, parse_keys, report_error, reserve, write_summary_json,
-};
 use fandhe_silicon_core::hash::sha256_bytes;
 use fandhe_silicon_core::parity::gemm_gate::{DEBUG_LAYER_ENV, SHADER_VALIDATION_ENV};
+use measure_clock_resolution::{
+    Config, ResolutionError, args_from_os, check_time_order, distinct_differences, report_error,
+    runs,
+};
 use measure_metal_gemm_arm::ArmError;
 use measure_metal_gemm_arm::single_add::{
     ADDEND_VALUE, INITIAL_VALUE, LaunchTime, SingleAddGpuTimes, check_final_value,
@@ -38,29 +39,29 @@ use measure_perf::record::{
 use measure_perf::sample::{PhaseSamples, SampleCounts, SubmissionSample};
 use std::ffi::OsString;
 use std::fmt;
-use std::io::Write;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 #[cfg(target_os = "macos")]
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// 記録の `task_ids` に載せるタスクの ID。
-pub const TASK_ID: &str = "TASK-2950";
+pub(crate) const TASK_ID: &str = "TASK-2950";
 
 /// 結果の 1 行の `clock` に載せる、GPU の時計の名前。
-pub const CLOCK_GPU: &str = "gpu-command-buffer";
+pub(crate) const CLOCK_GPU: &str = "gpu-command-buffer";
 
 /// 計測の前に置く投入の回数。
-pub const GPU_WARMUP: usize = 20;
+pub(crate) const GPU_WARMUP: usize = 20;
 
 /// 計測の区間の投入の回数。
-pub const GPU_MEASURED: usize = 1_000;
+pub(crate) const GPU_MEASURED: usize = 1_000;
 
 /// probe の標準出力を読む上限（バイト）。超えたら失敗にする。
-pub const PROBE_MAX_BYTES: usize = 64 * 1024;
+pub(crate) const PROBE_MAX_BYTES: usize = 64 * 1024;
 
 /// 記録の `library_versions` に載せる、依存の固定版（`measure/crates/metal-gemm-arm/Cargo.toml` の `=x.y.z` と同じ）。
-pub const LIBRARY_VERSIONS: [(&str, &str); 3] = [
+pub(crate) const LIBRARY_VERSIONS: [(&str, &str); 3] = [
     ("objc2", "0.6.5"),
     ("objc2-core-graphics", "0.3.2"),
     ("objc2-metal", "0.3.2"),
@@ -76,15 +77,15 @@ const PROFILER_PROGRAM: &str = "/usr/sbin/system_profiler";
 const PROFILER_ARGS: [&str; 4] = ["-json", "-detailLevel", "mini", "SPHardwareDataType"];
 
 /// 機種名を読むコマンドの出力を読む上限（バイト）。
-pub const PROFILER_MAX_BYTES: usize = 256 * 1024;
+pub(crate) const PROFILER_MAX_BYTES: usize = 256 * 1024;
 
 /// ビルド時に埋め込む `measure/Cargo.lock`。
-const CARGO_LOCK: &[u8] = include_bytes!("../../../Cargo.lock");
+const CARGO_LOCK: &[u8] = include_bytes!("../../../../../Cargo.lock");
 
 /// bin の失敗。文言は固定の英語で、環境の値・probe の中身・パスを含まない。
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
-pub enum GpuError {
+pub(crate) enum GpuError {
     /// 引数の誤り。
     Usage(&'static str),
     /// 列の領域を確保できない。
@@ -149,7 +150,7 @@ impl std::error::Error for GpuError {}
 
 impl GpuError {
     /// bin の終了コード。引数の誤り（[`GpuError::Usage`]）は 2、ほかの失敗は 1。
-    pub fn exit_code(&self) -> u8 {
+    pub(crate) fn exit_code(&self) -> u8 {
         match self {
             Self::Usage(_) => 2,
             _ => 1,
@@ -169,29 +170,29 @@ impl From<ResolutionError> for GpuError {
 
 /// bin の設定。引数で受ける値だけを持つ（どれも欠けると記録の欄が取得不能になるので必須）。
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GpuConfig {
+pub(crate) struct GpuConfig {
     /// run の ID・回への参照・commit。
-    pub base: Config,
+    pub(crate) base: Config,
     /// 記録を書くディレクトリ（作らない）。
-    pub out_dir: PathBuf,
+    pub(crate) out_dir: PathBuf,
     /// 起動する probe のスクリプトのパス。
-    pub probe_script: PathBuf,
+    pub(crate) probe_script: PathBuf,
     /// カーネルのソースのパス（固定の sha256 と照らす）。
-    pub kernel_source: PathBuf,
+    pub(crate) kernel_source: PathBuf,
     /// CPU の名前。
-    pub cpu: DeviceName,
+    pub(crate) cpu: DeviceName,
     /// OS の版。
-    pub os_version: VersionText,
+    pub(crate) os_version: VersionText,
     /// rustc の版。
-    pub rustc_version: VersionText,
+    pub(crate) rustc_version: VersionText,
     /// Xcode の版。
-    pub xcode_version: VersionText,
+    pub(crate) xcode_version: VersionText,
     /// Metal toolchain の版。
-    pub metal_toolchain: VersionText,
+    pub(crate) metal_toolchain: VersionText,
 }
 
 /// 引数（プログラム名を除く）を解析する。未知の引数・重複・値の欠け・必須の欠け・形に合わない値は `Err`。
-pub fn parse_gpu_args(args: &[String]) -> Result<GpuConfig, GpuError> {
+pub(crate) fn parse_gpu_args(args: &[String]) -> Result<GpuConfig, GpuError> {
     const KEYS: [&str; 11] = [
         "--run-id",
         "--session-ref",
@@ -285,21 +286,21 @@ pub fn parse_gpu_args(args: &[String]) -> Result<GpuConfig, GpuError> {
 
 /// ビルドの設定から決まる欄。
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BuildInfo {
+pub(crate) struct BuildInfo {
     /// OS の呼び名。
-    pub os_name: OsName,
+    pub(crate) os_name: OsName,
     /// ビルドのプロファイル。
-    pub build_profile: BuildProfile,
+    pub(crate) build_profile: BuildProfile,
     /// 有効な target feature。
-    pub target_features: Vec<OptionToken>,
+    pub(crate) target_features: Vec<OptionToken>,
     /// 検証レイヤーの有無。
-    pub validation_layers: ValidationLayers,
+    pub(crate) validation_layers: ValidationLayers,
     /// 埋め込んだ `measure/Cargo.lock` の sha256。
-    pub cargo_lock_sha256: Sha256,
+    pub(crate) cargo_lock_sha256: Sha256,
 }
 
 /// 埋め込んだ `measure/Cargo.lock` の sha256。
-pub fn cargo_lock_sha256() -> Result<Sha256, GpuError> {
+pub(crate) fn cargo_lock_sha256() -> Result<Sha256, GpuError> {
     Sha256::parse(&hex(&sha256_bytes(CARGO_LOCK))).map_err(|_| GpuError::Value)
 }
 
@@ -307,7 +308,7 @@ pub fn cargo_lock_sha256() -> Result<Sha256, GpuError> {
 ///
 /// 受ける形は `<target>/[<triple>/]<dir>/build/<pkg>/out` と、cargo の新しい配置の
 /// `<target>/[<triple>/]<dir>/build/<pkg>/<hash>/out` の 2 つで、どちらでもなければ `None`（通さない）。
-pub fn profile_dir_from_out_dir(out_dir: &str) -> Option<&str> {
+pub(crate) fn profile_dir_from_out_dir(out_dir: &str) -> Option<&str> {
     let path = Path::new(out_dir);
     if path.file_name()?.to_str()? != "out" {
         return None;
@@ -332,7 +333,7 @@ pub fn profile_dir_from_out_dir(out_dir: &str) -> Option<&str> {
 /// - `release`: `PROFILE=release`・ディレクトリ名 `release`・`OPT_LEVEL=3`・`debug_assertions` が偽
 ///
 /// `out_dir` は build script の `OUT_DIR` で、形が想定と違えば失敗にする。
-pub fn profile_from(
+pub(crate) fn profile_from(
     profile: &str,
     out_dir: &str,
     opt_level: &str,
@@ -350,7 +351,7 @@ pub fn profile_from(
 ///
 /// `overrides` は `build.rs` が埋めた、在った変数の名前のコンマ区切り（無ければ空）。
 /// 見ているのは環境変数の上書きだけで、Cargo の設定ファイルの上書きは見ない。
-pub fn reject_profile_overrides(overrides: &str) -> Result<(), GpuError> {
+pub(crate) fn reject_profile_overrides(overrides: &str) -> Result<(), GpuError> {
     if overrides.is_empty() {
         Ok(())
     } else {
@@ -363,7 +364,7 @@ pub fn reject_profile_overrides(overrides: &str) -> Result<(), GpuError> {
 /// `pinned` は `build.rs` が環境変数 `CLOCK_RESOLUTION_PINNED_BUILD` から埋めた値で、ちょうど `1` のときだけ通す。
 /// Cargo の設定（設定ファイルの package 単位の上書きなど）は bin から確かめられない。印は、それを確かめたビルドの入口が付けるもので、
 /// bin はその確かめ自体をしない。印の無いビルドは記録を作らない。
-pub fn reject_unpinned_build(pinned: &str) -> Result<(), GpuError> {
+pub(crate) fn reject_unpinned_build(pinned: &str) -> Result<(), GpuError> {
     if pinned == "1" {
         Ok(())
     } else {
@@ -375,7 +376,7 @@ pub fn reject_unpinned_build(pinned: &str) -> Result<(), GpuError> {
 ///
 /// `flags_set` は `build.rs` が埋めた印（フラグが空でなければ `"1"`、空なら空文字）。`RUSTFLAGS` や設定ファイルの
 /// `rustflags` は、コード生成を変えて記録の `build_profile`・`target_features` を実際と食い違わせうるので通さない。
-pub fn reject_extra_rustflags(flags_set: &str) -> Result<(), GpuError> {
+pub(crate) fn reject_extra_rustflags(flags_set: &str) -> Result<(), GpuError> {
     if flags_set.is_empty() {
         Ok(())
     } else {
@@ -386,7 +387,7 @@ pub fn reject_extra_rustflags(flags_set: &str) -> Result<(), GpuError> {
 /// この bin のビルドが埋めた値から、記録の `build_profile` を決める（[`profile_from`]）。
 ///
 /// コード生成に関わる上書きが環境にあるビルドは [`reject_profile_overrides`] で失敗にする。
-pub fn embedded_build_profile() -> Result<BuildProfile, GpuError> {
+pub(crate) fn embedded_build_profile() -> Result<BuildProfile, GpuError> {
     reject_profile_overrides(env!("CLOCK_RESOLUTION_PROFILE_OVERRIDES"))?;
     profile_from(
         env!("CLOCK_RESOLUTION_PROFILE"),
@@ -400,7 +401,7 @@ pub fn embedded_build_profile() -> Result<BuildProfile, GpuError> {
 /// 並べ替えて重複を除いた記録の列にする。
 ///
 /// 空文字の全体は feature なし。空の要素や `OptionToken` の形に合わない名前が 1 つでもあれば [`GpuError::Value`]。
-pub fn target_features_from(list: &str) -> Result<Vec<OptionToken>, GpuError> {
+pub(crate) fn target_features_from(list: &str) -> Result<Vec<OptionToken>, GpuError> {
     if list.is_empty() {
         return Ok(Vec::new());
     }
@@ -419,7 +420,9 @@ pub fn target_features_from(list: &str) -> Result<Vec<OptionToken>, GpuError> {
 ///
 /// 環境の読みは `lookup` で受ける（実行では `std::env::var_os`）。核の `ValidationLayerSetting` は
 /// 両方がちょうど `"1"` のときだけ有効と読むが、記録では取りこぼさないよう、在るだけで有効にする。
-pub fn validation_layers_from(lookup: impl Fn(&str) -> Option<OsString>) -> ValidationLayers {
+pub(crate) fn validation_layers_from(
+    lookup: impl Fn(&str) -> Option<OsString>,
+) -> ValidationLayers {
     if [DEBUG_LAYER_ENV, SHADER_VALIDATION_ENV]
         .into_iter()
         .any(|name| lookup(name).is_some())
@@ -435,7 +438,7 @@ impl BuildInfo {
     ///
     /// 確かめたビルドの入口の印の判定（[`reject_unpinned_build`]）はこの中にある。[`run_with`]・[`run_steps`] は
     /// 呼び手が渡した [`BuildInfo`] を信じる（印の判定をやり直さない）。
-    pub fn current() -> Result<Self, GpuError> {
+    pub(crate) fn current() -> Result<Self, GpuError> {
         reject_unpinned_build(env!("CLOCK_RESOLUTION_PINNED_BUILD"))?;
         reject_extra_rustflags(env!("CLOCK_RESOLUTION_RUSTFLAGS_SET"))?;
         let os_name = if cfg!(target_os = "macos") {
@@ -487,31 +490,176 @@ fn measured_gpu_ns(times: &[LaunchTime]) -> Result<Vec<u64>, GpuError> {
     Ok(out)
 }
 
+/// 長さ `len` の空の列を、確保の失敗を [`ResolutionError::Allocation`] にして作る。
+fn reserve<T>(len: usize) -> Result<Vec<T>, ResolutionError> {
+    let mut out = Vec::new();
+    out.try_reserve_exact(len)
+        .map_err(|_| ResolutionError::Allocation)?;
+    Ok(out)
+}
+
+/// 分解能と差の分布。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct GpuResolution {
+    readings: u64,
+    resolution_ns: u64,
+    differences: Vec<u64>,
+}
+
+#[cfg(test)]
+impl GpuResolution {
+    /// 読んだ回数。
+    pub(crate) fn readings(&self) -> u64 {
+        self.readings
+    }
+
+    /// 異なる値の間の 0 でない最小の差（ns）。
+    pub(crate) fn resolution_ns(&self) -> u64 {
+        self.resolution_ns
+    }
+
+    /// 異なる値を昇順に並べたときの隣どうしの差（ns）を、昇順に並べた列。
+    pub(crate) fn differences(&self) -> &[u64] {
+        &self.differences
+    }
+}
+
+/// GPU の時計の値（整数の ns）から、異なる値の間の 0 でない最小の差と、その差の分布を作る。
+///
+/// 空なら [`ResolutionError::Empty`]、異なる値が 2 つ未満（全部同じ値を含む）なら
+/// [`ResolutionError::NoDistinctPair`]、列の領域を確保できなければ [`ResolutionError::Allocation`]。
+fn gpu_resolution(values: &[u64]) -> Result<GpuResolution, ResolutionError> {
+    if values.is_empty() {
+        return Err(ResolutionError::Empty);
+    }
+    let mut differences = distinct_differences(values)?;
+    differences.sort_unstable();
+    let resolution_ns = *differences.first().ok_or(ResolutionError::NoDistinctPair)?;
+    let readings = u64::try_from(values.len()).map_err(|_| ResolutionError::Overflow)?;
+    Ok(GpuResolution {
+        readings,
+        resolution_ns,
+        differences,
+    })
+}
+
 /// 測定の結果から分解能を作る。計測の区間の GPU 時間だけを使い、全投入が同じ値なら
 /// [`GpuError::Resolution`]（`NoDistinctPair`）にする。
-pub fn resolution_of(times: &SingleAddGpuTimes) -> Result<Resolution, GpuError> {
+pub(crate) fn resolution_of(times: &SingleAddGpuTimes) -> Result<GpuResolution, GpuError> {
     Ok(gpu_resolution(&measured_gpu_ns(&times.measured)?)?)
+}
+
+/// JSON の文字列リテラル（引用符つき）を `out` に書く。
+fn write_json_string(out: &mut impl Write, s: &str) -> io::Result<()> {
+    let mut text = String::new();
+    measure_perf::json::push_string(&mut text, s);
+    out.write_all(text.as_bytes())
+}
+
+/// 結果の 1 行の JSON（欄の順は固定・末尾の改行なし）を `out` に書く。
+fn write_summary_json(
+    out: &mut impl Write,
+    config: &Config,
+    started: &UtcTime,
+    ended: &UtcTime,
+    clock: &str,
+    r: &GpuResolution,
+) -> io::Result<()> {
+    out.write_all(b"{\"task_id\":")?;
+    write_json_string(out, TASK_ID)?;
+    for (key, value) in [
+        ("run_id", config.run_id.as_str()),
+        ("session_ref", config.session_ref.as_str()),
+        ("started_utc", started.as_str()),
+        ("ended_utc", ended.as_str()),
+    ] {
+        write!(out, ",\"{key}\":")?;
+        write_json_string(out, value)?;
+    }
+    out.write_all(b",\"repo_commit\":")?;
+    match &config.repo_commit {
+        Some(c) => write_json_string(out, c.as_str())?,
+        None => out.write_all(b"null")?,
+    }
+    out.write_all(b",\"clock\":")?;
+    write_json_string(out, clock)?;
+    write!(
+        out,
+        ",\"readings\":{},\"resolution_ns\":{},\"differences\":[",
+        r.readings, r.resolution_ns
+    )?;
+    for (i, (value, count)) in runs(&r.differences).enumerate() {
+        if i > 0 {
+            out.write_all(b",")?;
+        }
+        write!(out, "[{value},{count}]")?;
+    }
+    out.write_all(b"]}")
+}
+
+/// 引数の列を、`keys` の並びの値の配列にする。未知の引数・値の欠け・重複は `Err`（[`GpuError::Usage`] の文言）。
+fn parse_keys<'a, const N: usize>(
+    args: &'a [String],
+    keys: &[&str; N],
+) -> Result<[Option<&'a str>; N], &'static str> {
+    let mut values = [None; N];
+    let mut it = args.iter();
+    while let Some(key) = it.next() {
+        let slot = keys
+            .iter()
+            .position(|k| *k == key.as_str())
+            .and_then(|i| values.get_mut(i))
+            .ok_or("unknown argument")?;
+        let value = it.next().ok_or("missing value")?;
+        if slot.replace(value.as_str()).is_some() {
+            return Err("duplicate argument");
+        }
+    }
+    Ok(values)
+}
+
+/// `--run-id`・`--session-ref`・`--repo-commit` の値から設定を作る。`--run-id` が無い・形に合わない値は `Err`。
+fn parse_base(
+    run_id: Option<&str>,
+    session_ref: Option<&str>,
+    repo_commit: Option<&str>,
+) -> Result<Config, ResolutionError> {
+    let bad = |_: RecordError| ResolutionError::Usage("invalid value");
+    let run_id = run_id.ok_or(ResolutionError::Usage("--run-id is required"))?;
+    Ok(Config {
+        run_id: measure_perf::record::Id::parse(run_id).map_err(bad)?,
+        session_ref: match session_ref {
+            Some(v) => measure_perf::record::SessionRef::Session(
+                measure_perf::record::Id::parse(v).map_err(bad)?,
+            ),
+            None => measure_perf::record::SessionRef::NoSession,
+        },
+        repo_commit: repo_commit
+            .map(measure_perf::record::CommitSha::parse)
+            .transpose()
+            .map_err(bad)?,
+    })
 }
 
 /// 記録の組み立てに渡す、実行ごとの値。
 #[derive(Debug, Clone)]
-pub struct RunValues<'a> {
+pub(crate) struct RunValues<'a> {
     /// run の開始。
-    pub started: UtcTime,
+    pub(crate) started: UtcTime,
     /// run の終了。
-    pub ended: UtcTime,
+    pub(crate) ended: UtcTime,
     /// 測定の直前の断面。
-    pub before: EnvSnapshot,
+    pub(crate) before: EnvSnapshot,
     /// 測定の直後の断面。
-    pub after: EnvSnapshot,
+    pub(crate) after: EnvSnapshot,
     /// 測定の結果。
-    pub times: &'a SingleAddGpuTimes,
+    pub(crate) times: &'a SingleAddGpuTimes,
 }
 
 /// 投入の総数が `f32` で正確に数えられる上限（`MAX_LAUNCHES`）以下で、最後の出力の値が総数と一致することを確かめる。
 ///
 /// Metal 側の `check_final_value` と同じ検査で、超過・不一致はどちらも [`GpuError::Value`]。
-pub fn check_launch_total(total: usize, final_value: f32) -> Result<(), GpuError> {
+pub(crate) fn check_launch_total(total: usize, final_value: f32) -> Result<(), GpuError> {
     check_final_value(Some(final_value), total).map_err(|_| GpuError::Value)
 }
 
@@ -519,7 +667,7 @@ pub fn check_launch_total(total: usize, final_value: f32) -> Result<(), GpuError
 ///
 /// 欄の値は引数・ビルドの設定・測定の結果・前後の断面から作る（組み立ての中身は試験 `the_record_carries_the_fixed_fields` が示す）。
 /// 測定の最後の出力が投入の総数と食い違う・device の名前が記録の形に合わないときは [`GpuError::Value`]。
-pub fn build_record(
+pub(crate) fn build_record(
     config: &GpuConfig,
     build: &BuildInfo,
     run: &RunValues<'_>,
@@ -606,13 +754,13 @@ pub fn build_record(
 }
 
 /// probe を待つ時間の上限。超えたら子を止めて [`GpuError::Probe`] にする。
-pub const PROBE_TIMEOUT: Duration = Duration::from_secs(60);
+pub(crate) const PROBE_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// `script probe` をシェルを介さずに起動し、標準出力のバイト列を返す。上限は [`PROBE_TIMEOUT`]。
 ///
 /// 相対パスは絶対パスにしてから起動する（`PATH` を探させない）。標準入力・標準エラーは捨てる。
 /// 標準出力が [`PROBE_MAX_BYTES`] を超える・読めない・終了コードが 0 でない・起動できない・時間切れ（期限の後の成功を含む）のときは [`GpuError::Probe`]。
-pub fn run_probe(script: &Path) -> Result<Vec<u8>, GpuError> {
+pub(crate) fn run_probe(script: &Path) -> Result<Vec<u8>, GpuError> {
     run_probe_within(script, PROBE_TIMEOUT)
 }
 
@@ -620,12 +768,12 @@ pub fn run_probe(script: &Path) -> Result<Vec<u8>, GpuError> {
 ///
 /// 起動・待ち・時間切れの扱いは [`crate::process::run_bounded`] に従う（独立したプロセスグループで起動し、
 /// 時間切れや上限超過ではグループへ `TERM`、[`TERM_GRACE`] の後に `KILL`）。
-pub fn run_probe_within(script: &Path, timeout: Duration) -> Result<Vec<u8>, GpuError> {
+pub(crate) fn run_probe_within(script: &Path, timeout: Duration) -> Result<Vec<u8>, GpuError> {
     run_probe_with_grace(script, timeout, TERM_GRACE)
 }
 
 /// [`run_probe_within`] の、`TERM` から `KILL` までの猶予も引数に取る版（試験が短くするために公開する）。
-pub fn run_probe_with_grace(
+pub(crate) fn run_probe_with_grace(
     script: &Path,
     timeout: Duration,
     grace: Duration,
@@ -635,7 +783,7 @@ pub fn run_probe_with_grace(
 }
 
 /// 実機の機種名を読むコマンドを、probe と同じ時間の上限とプロセスグループの扱いで流し、標準出力を返す。
-pub fn run_machine_profiler() -> Result<Vec<u8>, GpuError> {
+pub(crate) fn run_machine_profiler() -> Result<Vec<u8>, GpuError> {
     run_bounded(
         Path::new(PROFILER_PROGRAM),
         &PROFILER_ARGS,
@@ -650,7 +798,7 @@ pub fn run_machine_profiler() -> Result<Vec<u8>, GpuError> {
 ///
 /// 読めない出力（JSON でない・`SPHardwareDataType` の先頭が無い・`machine_name` が文字列でない）と不一致は
 /// どちらも [`GpuError::Machine`]。出力の中身は誤りにも記録にも出さない。
-pub fn confirm_machine_named(
+pub(crate) fn confirm_machine_named(
     read: impl FnOnce() -> Result<Vec<u8>, GpuError>,
     expected: &str,
 ) -> Result<(), GpuError> {
@@ -670,7 +818,9 @@ pub fn confirm_machine_named(
 }
 
 /// [`confirm_machine_named`] を記録の機材の名前に当たる機種名で行う。
-pub fn confirm_machine(read: impl FnOnce() -> Result<Vec<u8>, GpuError>) -> Result<(), GpuError> {
+pub(crate) fn confirm_machine(
+    read: impl FnOnce() -> Result<Vec<u8>, GpuError>,
+) -> Result<(), GpuError> {
     confirm_machine_named(read, EXPECTED_MACHINE_NAME)
 }
 
@@ -718,7 +868,7 @@ fn precheck(config: &GpuConfig) -> Result<(), GpuError> {
 ///
 /// 記録を書いた後の失敗は別で、標準出力へ書けない（または flush できない）ときは [`GpuError::Output`]（終了コード 1）を返し、
 /// 書いた記録は残る。同じ run の ID で再実行すると、事前確認が [`GpuError::FileExists`] で止める。
-pub fn run_with<P, M, N>(
+pub(crate) fn run_with<P, M, N>(
     config: &GpuConfig,
     build: &BuildInfo,
     out: &mut impl Write,
@@ -772,7 +922,7 @@ where
 /// ソースの読み込み・機種の確認・probe のどれも起動せずに [`GpuError::FileExists`] で止まる。
 /// 事前確認は [`run_with`] の中にも残る（それ単体で使う口の守りで、読むだけの確認なので重複しても害がない）。
 #[allow(clippy::too_many_arguments)]
-pub fn run_steps<S, B, L, C, P, M, N>(
+pub(crate) fn run_steps<S, B, L, C, P, M, N>(
     config: &GpuConfig,
     out: &mut impl Write,
     build: B,
@@ -827,7 +977,7 @@ fn run_device(_config: &GpuConfig, _out: &mut impl Write) -> Result<(), GpuError
 ///
 /// 成功は 0。失敗は [`report_error`] で `err` に `error: <文言>` の 1 行を書き、[`GpuError::exit_code`]
 /// （引数の誤りは 2、ほかは 1）を返す。
-pub fn run_main<I>(args: I, out: &mut impl Write, err: &mut impl Write) -> u8
+pub(crate) fn run_main<I>(args: I, out: &mut impl Write, err: &mut impl Write) -> u8
 where
     I: IntoIterator<Item = OsString>,
     I::IntoIter: ExactSizeIterator,

@@ -1,6 +1,8 @@
 //! 外部のコマンドを、時間と出力の上限つきで起動して標準出力を集める部品（TASK-2950・Issue #8400 のポインタ）。
 //!
 //! `gpu` module が probe と機種の確認の起動に使う。`unsafe` も新しい依存も使わない。
+//! bin `gpu-resolution` の中だけにあり、**1 回の実行で終わる CLI のプロセスの中だけ**で使う。同じプロセスにほかの子の
+//! 回収処理は無い。失敗するとプロセスが終わるので、切り離した読み取りスレッドと開いたままの FD はそこで解放される。
 //! Unix だけで子を起動し、Unix 以外では何も起動せず [`RunFailure`] を返す（`/bin/kill`・`ps` に届かない）。
 //! 子は独立したプロセスグループで起動し、標準出力の読み取りは別スレッドで行って `recv_timeout` で待つ。
 //!
@@ -33,26 +35,26 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 /// `TERM` を送ってから `KILL` を送るまでの猶予。
-pub const TERM_GRACE: Duration = Duration::from_secs(1);
+pub(crate) const TERM_GRACE: Duration = Duration::from_secs(1);
 
 /// 子の状態を見る間隔の最長。
-pub const POLL_STEP: Duration = Duration::from_millis(20);
+pub(crate) const POLL_STEP: Duration = Duration::from_millis(20);
 
 /// `ps`・`/bin/kill`・回収 1 回に許す時間の上限。
-pub const HELPER_TIMEOUT: Duration = Duration::from_secs(2);
+pub(crate) const HELPER_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// 起動・待ち・読み取りの失敗（値を含まない）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RunFailure;
+pub(crate) struct RunFailure;
 
 /// 待ちの 1 回の前に、期限に達していて子を止める段へ進むべきか（残り 0 を含む）。
-pub fn must_terminate_before_poll(now: Instant, deadline: Instant) -> bool {
+pub(crate) fn must_terminate_before_poll(now: Instant, deadline: Instant) -> bool {
     now >= deadline
 }
 
 /// `ps -o stat=` が返した子の状態（標準出力の中身だけから決まる）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ChildState {
+pub(crate) enum ChildState {
     /// 終了して未回収（`Z` で始まる）。
     Zombie,
     /// まだ動いている（`Z` 以外の英大文字で始まる）。
@@ -64,7 +66,7 @@ pub enum ChildState {
 /// `ps -o stat=` の標準出力を [`ChildState`] にする。
 ///
 /// 前後の空白を除いた先頭が英大文字なら、`Z` は `Zombie`、ほかは `Running`。それ以外は `Unreadable`。
-pub fn parse_ps_stat(output: &[u8]) -> ChildState {
+pub(crate) fn parse_ps_stat(output: &[u8]) -> ChildState {
     let Ok(text) = std::str::from_utf8(output) else {
         return ChildState::Unreadable;
     };
@@ -80,7 +82,7 @@ pub fn parse_ps_stat(output: &[u8]) -> ChildState {
 /// 各行は空白で区切った「グループの ID・状態」。読めない行が 1 つでもあれば `None`（数えない）。
 /// 呼ぶのは、リーダーが未回収の `Z` で残っているときだけなので、対象のグループに `Z` の行が 1 行も無い出力
 /// （空・対象の行が無い・生きた行だけ）は、グループを見られていないとして `None`（確かめたことにしない）。
-pub fn count_live_in_group(output: &[u8], pgid: u32) -> Option<usize> {
+pub(crate) fn count_live_in_group(output: &[u8], pgid: u32) -> Option<usize> {
     let text = std::str::from_utf8(output).ok()?;
     let mut live = 0;
     let mut zombies = 0;
@@ -101,7 +103,7 @@ pub fn count_live_in_group(output: &[u8], pgid: u32) -> Option<usize> {
 
 /// 回収のない観測の結果。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Observation {
+pub(crate) enum Observation {
     /// 終了して未回収。
     Zombie,
     /// まだ動いている。
@@ -112,7 +114,7 @@ pub enum Observation {
 
 /// グループへ送るシグナル。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Signal {
+pub(crate) enum Signal {
     /// `TERM`。
     Term,
     /// `KILL`。
@@ -121,7 +123,7 @@ pub enum Signal {
 
 /// 待ちの結果。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Outcome {
+pub(crate) enum Outcome {
     /// 期限内に終了し、グループの停止を確かめて、回収した。`success` は終了コードが 0 か。
     Exited {
         /// 終了コードが 0 か（シグナル終了は偽）。
@@ -132,7 +134,7 @@ pub enum Outcome {
 }
 
 /// [`drive`] が外へ出る操作。実行では実物、試験では差し替える。
-pub trait Ops {
+pub(crate) trait Ops {
     /// 今の時刻。
     fn now(&mut self) -> Instant;
     /// 子を回収せずに観測する。実行に `limit` を超えて時間をかけない。
@@ -153,7 +155,7 @@ pub trait Ops {
 /// 止める段。未回収のままグループへ `TERM`、猶予、`KILL`（送れなければ直下の子を直に止める）、回収する。
 ///
 /// 全部の失敗の経路がここを通る。シグナルは必ず回収の前で、最後のシグナルの後の回収は `ps` に依存しない。
-pub fn stop<O: Ops>(ops: &mut O, grace: Duration) -> Outcome {
+pub(crate) fn stop<O: Ops>(ops: &mut O, grace: Duration) -> Outcome {
     if ops.signal(Signal::Term, HELPER_TIMEOUT) {
         ops.sleep(grace);
     }
@@ -191,7 +193,7 @@ fn group_stopped<O: Ops>(ops: &mut O) -> bool {
 ///
 /// 観測の間隔は [`POLL_STEP`]、1 回の観測は `min(`[`HELPER_TIMEOUT`]`, 残り時間)`。残り 0 なら流さず期限切れの
 /// 経路（[`stop`]）へ進む。補助の実行の後は時刻を取り直し、次の待ちの長さはその値から計算する。
-pub fn drive<O: Ops>(ops: &mut O, deadline: Instant, grace: Duration) -> Outcome {
+pub(crate) fn drive<O: Ops>(ops: &mut O, deadline: Instant, grace: Duration) -> Outcome {
     loop {
         let now = ops.now();
         if must_terminate_before_poll(now, deadline) {
@@ -242,7 +244,7 @@ mod unix {
 
     /// [`reap_bounded`] の結果。
     #[derive(Debug)]
-    pub enum Reap {
+    pub(crate) enum Reap {
         /// 回収した。
         Status(ExitStatus),
         /// 回収できない（`ECHILD`。`SIGCHLD` を無視して子が自動で回収された、など）。
@@ -255,7 +257,7 @@ mod unix {
     ///
     /// `try_wait` を期限まで繰り返し、超えたら子を `kill` してから `Child` を切り離したスレッドへ渡して `wait` させ、
     /// 呼び手は止まらずに返る。
-    pub fn reap_bounded(mut child: Child, deadline: Instant) -> Reap {
+    pub(crate) fn reap_bounded(mut child: Child, deadline: Instant) -> Reap {
         loop {
             match child.try_wait() {
                 Ok(Some(status)) => return Reap::Status(status),
@@ -496,7 +498,8 @@ mod unix {
 }
 
 #[cfg(unix)]
-pub use unix::{Reap, reap_bounded};
+#[cfg(test)]
+pub(crate) use unix::{Reap, reap_bounded};
 
 /// `program args...` を独立したプロセスグループで起動し、標準出力を返す。
 ///
@@ -504,7 +507,7 @@ pub use unix::{Reap, reap_bounded};
 /// 標準出力が `max_bytes` 以下で、グループの停止を確かめられて、終了コードが 0 のときだけ `Ok`。
 /// 標準入力・標準エラーは捨てる。待ちの順は [`drive`] に従う。Unix 以外では何も起動せず失敗にする。
 #[cfg(unix)]
-pub fn run_bounded(
+pub(crate) fn run_bounded(
     program: &Path,
     args: &[&str],
     timeout: Duration,
@@ -516,7 +519,7 @@ pub fn run_bounded(
 
 /// Unix 以外では何も起動せず、明示の失敗を返す。
 #[cfg(not(unix))]
-pub fn run_bounded(
+pub(crate) fn run_bounded(
     _program: &Path,
     _args: &[&str],
     _timeout: Duration,

@@ -2,20 +2,15 @@
 //!
 //! 測定専用の別 workspace `measure/` に置く crate で、製品の crate からは使われない。
 //! bin `clock-resolution`（`src/main.rs`）が [`parse_args`] と [`run`] を呼ぶ。
-//! bin `gpu-resolution`（`src/bin/gpu-resolution.rs`）は GPU の時計について、[`gpu`] module の関数を呼ぶ。
 //! CPU の時計は `Instant::now()` を [`CPU_READINGS`] 回続けて読み、隣り合う値の差のうち 0 でない最小の値と、
 //! 差の分布（差の値 → 回数）を出す。結果は 1 行の JSON にして標準出力へ書き、ファイルは作らない。
 //! 差の計算・最小の値・分布・秒の区間から整数 ns への丸めは、device に触れない純粋な関数として置く。
-//! GPU の時計の分解能は [`gpu_resolution`] が出し、記録を書くのは [`gpu`] module だけ。
 //! 値を 0 で埋めず、0 でない差が無いとき・時刻が戻ったとき・有限でないときは [`ResolutionError`] を返す。
 //! 読んだ回数・値の数に比例する領域は `try_reserve_exact` で確保した列だけにし、確保できないときは panic せずに
 //! [`ResolutionError::Allocation`] を返す。分布は確保した列を並べて連なりを数え、JSON は出力へ直に書く。
 //! 時刻の順は隣り合う値どうしで比べ、壁時計は秒未満まで比べる。
 //!
 //! spec との対応: `docs/spec/05-tasks.md` の TASK-2950（ポインタのみ）。
-
-pub mod gpu;
-pub mod process;
 
 use measure_perf::record::{CommitSha, Id, RecordError, SessionRef, UtcTime};
 use measure_perf::sample::duration_to_ns;
@@ -303,26 +298,6 @@ pub fn cpu_resolution(readings_ns: &[u64]) -> Result<Resolution, ResolutionError
         .copied()
         .find(|d| *d != 0)
         .ok_or(ResolutionError::NoNonzeroDifference)?;
-    Ok(Resolution {
-        readings,
-        resolution_ns,
-        differences,
-    })
-}
-
-/// GPU の時計の値（整数の ns）から、異なる値の間の 0 でない最小の差と、その差の分布を作る。
-///
-/// 読んだ回数は値の個数。差は異なる値を昇順に並べたときの隣どうしの差で、昇順に並べて持つ。
-/// 空なら [`ResolutionError::Empty`]、異なる値が 2 つ未満（全部同じ値を含む）なら
-/// [`ResolutionError::NoDistinctPair`]、列の領域を確保できなければ [`ResolutionError::Allocation`]。
-pub fn gpu_resolution(values: &[u64]) -> Result<Resolution, ResolutionError> {
-    if values.is_empty() {
-        return Err(ResolutionError::Empty);
-    }
-    let mut differences = distinct_differences(values)?;
-    differences.sort_unstable();
-    let resolution_ns = *differences.first().ok_or(ResolutionError::NoDistinctPair)?;
-    let readings = u64::try_from(values.len()).map_err(|_| ResolutionError::Overflow)?;
     Ok(Resolution {
         readings,
         resolution_ns,
