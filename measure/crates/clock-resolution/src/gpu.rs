@@ -212,6 +212,25 @@ pub fn parse_gpu_args(args: &[String]) -> Result<GpuConfig, GpuError> {
         xcode_version,
         metal_toolchain,
     ] = parse_keys(args, &KEYS).map_err(GpuError::Usage)?;
+    // 値が `-` で始まるものは、直前のオプションの値が欠けて次のオプションを値として取った形なので拒む
+    // （`-` 始まりのパスは `./` を付けて渡す）。共有の解析は変えず、この bin の側で検査する。
+    for value in [
+        run_id,
+        session_ref,
+        repo_commit,
+        out_dir,
+        probe_script,
+        kernel_source,
+        cpu,
+        os_version,
+        rustc_version,
+        xcode_version,
+        metal_toolchain,
+    ] {
+        if value.is_some_and(|v| v.starts_with('-')) {
+            return Err(GpuError::Usage("value must not start with '-'"));
+        }
+    }
     let base = parse_base(run_id, session_ref, repo_commit)?;
     if base.repo_commit.is_none() {
         return Err(GpuError::Usage("--repo-commit is required"));

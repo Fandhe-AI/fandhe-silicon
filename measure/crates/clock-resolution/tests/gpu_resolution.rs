@@ -1060,3 +1060,36 @@ fn a_failing_stdout_after_the_record_keeps_the_record_and_blocks_a_rerun() {
     assert_eq!(second, Err(GpuError::FileExists));
     assert_eq!((probes, measured), (0, false));
 }
+
+#[test]
+fn an_option_value_starting_with_a_dash_is_a_usage_error() {
+    let set = |key: &str, value: &str| {
+        let mut argv = full_args("out");
+        let at = argv.iter().position(|a| a == key).unwrap();
+        argv[at + 1] = value.to_owned();
+        parse_gpu_args(&argv)
+    };
+    // 値が欠けて次のオプションを値として取った形。
+    for key in [
+        "--run-id",
+        "--session-ref",
+        "--repo-commit",
+        "--out-dir",
+        "--probe-script",
+        "--kernel-source",
+        "--cpu",
+        "--os-version",
+        "--rustc-version",
+        "--xcode-version",
+        "--metal-toolchain",
+    ] {
+        let err = set(key, "--extra").unwrap_err();
+        assert!(matches!(err, GpuError::Usage(_)), "{key}");
+        assert_eq!(err.exit_code(), 2);
+    }
+    // `./` を付けた `-` 始まりのパスは通る。
+    let ok = set("--out-dir", "./-dir").unwrap();
+    assert_eq!(ok.out_dir, PathBuf::from("./-dir"));
+    assert!(set("--probe-script", "./-probe.sh").is_ok());
+    assert!(set("--kernel-source", "./-kernel.metal").is_ok());
+}
