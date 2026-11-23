@@ -34,9 +34,10 @@ use crate::launch::{
     BufferLayout, ConstantValue, Launch, OutputKind, crop_matrix, launch_for, pad_matrix, pad8_dim,
 };
 use crate::single_add::{
-    BINDING_COUNT, BINDING_OFFSETS, CONSTANT_INDEX, DISPATCH_GROUPS, DISPATCH_THREADS, ELEMENTS,
-    LaunchTime, SingleAddGpuTimes, check_binding_offsets, check_dispatch_dims, check_final_value,
-    check_launch_counts, check_operands, is_warmup_launch, launch_time,
+    ADDEND_VALUE, BINDING_COUNT, BINDING_OFFSETS, CONSTANT_INDEX, DISPATCH_GROUPS,
+    DISPATCH_THREADS, ELEMENTS, INITIAL_VALUE, LaunchTime, SingleAddGpuTimes,
+    check_binding_offsets, check_dispatch_dims, check_final_value, check_launch_counts,
+    check_operands, is_warmup_launch, launch_time,
 };
 use crate::source::{ELEMENTWISE_ADD_ENTRY, SourceError, verify_elementwise_source};
 use crate::{ArmError, MetallibFacts, PipelineFacts, SourceFacts};
@@ -237,6 +238,7 @@ struct Numel {
 /// 2 つの 1 要素のバッファを投入ごとに入れ替えて、定数 1.0 のバッファを足していき、
 /// 最後の値が投入の回数と一致しなければ `Err(ArmError::OutputMismatch)` を返す。
 /// 結果の列は投入の前に確保し、計時の区間の中では確保しない。
+/// 返す値には、device が返した名前（`device_name`）と最後の出力の値（`final_value`）を含む。
 /// GPU の時刻が不正なとき、または `GPUStartTime`・`GPUEndTime` のセレクタが実装されていないときは `Err(ArmError::InvalidGpuTime)`。
 pub fn run_single_element_add_gpu_times(
     source: &str,
@@ -259,6 +261,7 @@ fn add_with_device(
     total: usize,
 ) -> Result<SingleAddGpuTimes, ArmError> {
     let device = MTLCreateSystemDefaultDevice().ok_or(ArmError::NoDevice)?;
+    let device_name = device_name_string(&device)?;
     let source_string = make_nsstring(source)?;
     let library = new_library(&device, &source_string, &MTLCompileOptions::new())?;
     let name_string = make_nsstring(ELEMENTWISE_ADD_ENTRY)?;
@@ -274,9 +277,9 @@ fn add_with_device(
     let first = new_shared_buffer(&device, elems, size_of::<f32>())?;
     let second = new_shared_buffer(&device, elems, size_of::<f32>())?;
     let ones = new_shared_buffer(&device, elems, size_of::<f32>())?;
-    zero_buffer(&first)?;
+    write_buffer(&first, &[INITIAL_VALUE])?;
     zero_buffer(&second)?;
-    write_buffer(&ones, &[1.0_f32])?;
+    write_buffer(&ones, &[ADDEND_VALUE])?;
     let lens: [usize; BINDING_COUNT] = [first.length(), ones.length(), second.length()];
     let mut buffer_lens = [0_u64; BINDING_COUNT];
     for (out, len) in buffer_lens.iter_mut().zip(lens) {
@@ -352,12 +355,31 @@ fn add_with_device(
 
     // 最後の投入の出力は、入れ替えの後の `current` にある。
     let last = read_buffer::<f32>(current, 1)?;
-    check_final_value(last.first().copied(), total)?;
+    let final_value = last.first().copied();
+    check_final_value(final_value, total)?;
     Ok(SingleAddGpuTimes {
         warmup: warmup_times,
         measured: measured_times,
         max_total_threads_per_threadgroup: max_threads,
+        device_name,
+        final_value: final_value.ok_or(ArmError::OutputMismatch)?,
     })
+}
+
+/// device の名前の文字列の確保の上限（バイト）。これを超える名前は `AllocationFailed`。
+const MAX_DEVICE_NAME_BYTES: usize = 256;
+
+/// device が返した名前を、確保を先に済ませた `String` に写す（`unsafe` を使わない）。
+fn device_name_string(device: &ProtocolObject<dyn MTLDevice>) -> Result<String, ArmError> {
+    use std::fmt::Write as _;
+    let mut out = String::new();
+    out.try_reserve_exact(MAX_DEVICE_NAME_BYTES)
+        .map_err(|_| ArmError::AllocationFailed)?;
+    write!(out, "{}", device.name()).map_err(|_| ArmError::AllocationFailed)?;
+    if out.len() > MAX_DEVICE_NAME_BYTES {
+        return Err(ArmError::AllocationFailed);
+    }
+    Ok(out)
 }
 
 /// 完了した command buffer の `GPUStartTime`・`GPUEndTime`（秒）を読んで返す。

@@ -1,9 +1,10 @@
-# clock-resolution: 時刻の分解能を測り、結果を 1 行の JSON で出す測定の bin（TASK-2950 のポインタ）。
-# 向きは測定 → 製品の一方向だけで、製品の crate には依存しない。
+# clock-resolution: 時刻の分解能を測る測定の bin（TASK-2950 のポインタ）。
+# bin `clock-resolution` は結果を 1 行の JSON で出し、bin `gpu-resolution` は run ごとの記録を書く（Issue #8400 のポインタ）。
+# 向きは測定 → 製品の一方向だけで、製品の crate（共通）にだけ path で依存する。
 [package]
 name = "measure-clock-resolution"
 version = "0.0.0"
-description = "時刻の分解能を測り、結果を 1 行の JSON で出す測定の bin"
+description = "時刻の分解能を測る測定の bin（CPU の時計は 1 行の JSON、GPU の時計は run ごとの記録）"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -13,7 +14,14 @@ publish.workspace = true
 name = "clock-resolution"
 path = "src/main.rs"
 
+[[bin]]
+name = "gpu-resolution"
+path = "src/bin/gpu-resolution.rs"
+
 [dependencies]
+# sha256 と検証レイヤーの環境変数の読み取りを使う（後者は test-support の裏にある）。
+fandhe-silicon-core = { path = "../../../crates/core", features = ["test-support"] }
+measure-metal-gemm-arm = { path = "../metal-gemm-arm" }
 measure-perf = { path = "../perf" }
 
 [lints]

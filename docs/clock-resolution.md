@@ -16,6 +16,9 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 出力を担う関数 | `src/lib.rs` の `write_summary`（渡された `Write` に結果の 1 行を書いて flush する）・`run`・`report_error` | `grep -n '^pub fn' measure/crates/clock-resolution/src/lib.rs` |
 | bin | `clock-resolution`（`src/main.rs`。終了コードと失敗の 1 行は `src/lib.rs` の `run_main`・`report_error`・`ResolutionError::exit_code`） | `grep -n 'name = "clock-resolution"' measure/crates/clock-resolution/Cargo.toml` |
 | 試験 | `measure/crates/clock-resolution/tests/resolution.rs`・`src/lib.rs` の単体試験 | 下の「CPU の時計の分解能（1/4）」 |
+| GPU の時計の部品 | `src/gpu.rs`（引数の解析 `parse_gpu_args`・分解能の算出 `resolution_of`・記録の組み立て `build_record`・probe の起動 `run_probe`・本体 `run_with`・`run_main`）と、`src/lib.rs` の `gpu_resolution` | `grep -n '^pub fn' measure/crates/clock-resolution/src/gpu.rs` |
+| GPU の時計の bin | `gpu-resolution`（`src/bin/gpu-resolution.rs`。macOS だけで測る） | `grep -n 'name = "gpu-resolution"' measure/crates/clock-resolution/Cargo.toml` |
+| GPU の時計の試験 | `measure/crates/clock-resolution/tests/gpu_resolution.rs` | 下の「GPU の時計の分解能と記録」 |
 
 ## CPU の時計の分解能（1/4）
 
@@ -62,6 +65,43 @@ bin `clock-resolution` は `Instant::now()` を 1,000,000 回続けて読み、�
 | `a_failure_to_flush_the_diagnostic_keeps_the_exit_code` | 標準エラーへの書き込みは通り flush だけ失敗するときも、`report_error` は渡された終了コード、引数の誤りは 2、確保の失敗は 1。書かれた 1 行は変わらない |
 | `a_non_utf8_argument_is_a_usage_error_with_exit_code_2` | UTF-8 でない引数は `args_from_os` で `Usage`（`invalid value`）。bin に渡すと終了コード 2、標準出力は空、標準エラーは `error: usage: invalid value` の 1 行（Unix だけ） |
 
+## GPU の時計の分解能と記録
+
+bin `gpu-resolution` は、`measure-metal-gemm-arm` の `run_single_element_add_gpu_times`（要素数 1 の f32 の加算を 20 回の warmup と 1,000 回の計測で投入する）の GPU 時間から、run ごとの記録を 1 ファイル書き、結果を 1 行の JSON で標準出力に書く。macOS 以外では測らず、標準エラーに 1 行を出して終了コード 1。
+
+| 項目 | 値 |
+| ---- | -- |
+| 引数（すべて必須。`--session-ref` だけ任意で、無ければ `_none`） | `--run-id`・`--session-ref`・`--repo-commit`・`--out-dir`（作らない。在るディレクトリ）・`--probe-script`（起動する `scripts/metal-session.sh` のパス）・`--kernel-source`（固定の sha256 と照らすカーネルのソース）・`--cpu`・`--os-version`・`--rustc-version`・`--xcode-version`・`--metal-toolchain`。未知の引数・重複・値の欠け・必須の欠け・形に合わない値は、標準出力に書かず終了コード 2 |
+| 手順 | 出力先の事前確認（ディレクトリが無い・記録のファイルが既にあるときは測らずに失敗）→ 測定の直前の probe → 測定 → 測定の直後の probe → 分解能の算出 → 記録の書き出し → 結果の 1 行（出力へ直に書く。記録を書いた後に標準出力へ書けなければ終了コード 1） |
+| probe | `<パス> probe` をシェルを介さずに起動する（標準入力・標準エラーは捨てる。相対パスは絶対パスにして起動する）。終了コードが 0 でない・標準出力が 65536 バイトを超える・起動できないときは失敗。標準出力は `measure_perf::probe::env_snapshot_from_probe` に渡し、断面を作れないときも失敗 |
+| 記録 | 測定と 2 回の probe がすべて成功した後に、`<out-dir>/<run-id>.json` へ 1 回だけ書く（既存のファイルは上書きしない）。失敗の経路ではファイルを残さない |
+| 分解能 | 計測の区間の 1,000 個の GPU 時間（整数 ns）の、異なる値の間の 0 でない最小の差。異なる値が 2 つ未満（全投入が同じ値を含む）なら `NoDistinctPair` で終了コード 1 となり、記録も書かない |
+| 結果の 1 行 | `clock-resolution` と同じ欄の順で、`clock` は `gpu-command-buffer`、`readings` は 1000、`differences` は異なる値の隣どうしの差の `[差の ns, 回数]` の組（差の昇順） |
+| 終了コード | 引数の誤りは 2、ほかの失敗は 1。失敗の 1 行は標準エラーに `error: <文言>`。文言は固定の英語で、環境の値・probe の中身・パスを含まない |
+
+記録の欄の埋め方は `src/gpu.rs` の `build_record` が示し、試験 `the_record_carries_the_fixed_fields` が字句を照らす。
+
+| 試験 | 照らす値 |
+| ---- | -------- |
+| `arguments_require_every_field_and_reject_bad_input` | 引数を 1 つずつ外すと `--session-ref` 以外は `Usage`（終了コード 2）。未知・重複・値の欠け・形に合わない版も `Usage` |
+| `resolution_is_the_smallest_gap_between_distinct_values` | 合成の GPU 時間 1000・1042・1084 の分解能は 42、差は `[42, 42]`。1125 を混ぜると 41 で、差は `[41, 42, 42]` |
+| `identical_gpu_times_have_no_resolution` | 全投入が同じ値なら `Resolution(NoDistinctPair)` |
+| `the_record_carries_the_fixed_fields` | 上の表の欄の字句。`cargo_lock_sha256` はその場で読んだファイルの sha256 と一致する |
+| `the_record_is_refused_when_the_run_disagrees_with_the_launch_count` | 最後の出力が投入の総数と食い違う・device の名前が記録の形に合わない・計測の区間が空のときは作らない |
+| `the_library_versions_match_the_pinned_manifest` | 定数の版が `metal-gemm-arm/Cargo.toml` の `=x.y.z` と一致する |
+| `a_successful_run_writes_one_record_and_one_summary_line` | probe 2 回・測定 1 回で、記録が 1 行 1 ファイル、結果の 1 行が固定の字句。2 回目は測らずに `FileExists` |
+| `a_missing_output_directory_stops_before_any_probe` | 出力先が無ければ probe も測定も流さない |
+| `identical_gpu_times_fail_without_writing_a_record_or_a_line` | 全投入が同じ値なら、ファイルも標準出力も空 |
+| `a_failing_probe_before_stops_the_measurement_and_writes_nothing` | 前の probe の失敗では測らず、何も書かない |
+| `a_failing_probe_after_writes_nothing` | 後の probe の失敗では、測った後でも何も書かない |
+| `an_unusable_snapshot_or_measurement_or_clock_writes_nothing` | `unavailable` が非空の probe の出力・測定の失敗・壁時計が秒未満で戻るときは、何も書かない |
+| `a_failing_stdout_is_an_output_error_after_the_record_is_written` | 標準出力に書けないときは `Output`（終了コード 1） |
+| `the_written_record_is_eligible_in_a_synthetic_session` | 合成の回の記録と書いた記録を `scripts/perf-record-check.sh --session` に渡すと、終了コード 0 で `session: eligible` と `run 1: eligible` |
+| `probe_process::*`（unix） | 偽のスクリプトを `probe` の引数つきで起動して標準出力を返す・終了コード 1・上限を超える出力・無いファイルは失敗。失敗する probe では測らず、ファイルを残さない |
+| `run_main_exits_2_for_usage_errors_with_an_empty_stdout`・`run_main_rejects_a_non_utf8_argument_with_exit_code_2` | 引数の誤りは 2、標準出力は空 |
+| `run_main_fails_with_exit_code_1_outside_macos`（macOS 以外） | 引数が正しくても終了コード 1 で、記録を作らない |
+| `the_device_run_writes_one_record`（macOS・`#[ignore]`） | device・固定のソース・probe のスクリプトで 1 回流して記録を書く。通常の試験では流さない |
+
 ## 確かめ方
 
 ```bash
@@ -74,3 +114,4 @@ make measure-verify
 | 段 | 内容 | Issue |
 | -- | ---- | ----- |
 | 1/4 | CPU の時計の分解能を測る bin と純粋な関数を足す | #7348 |
+| GPU | GPU の時計の分解能を測って run ごとの記録を書く bin を足す | #8400 |

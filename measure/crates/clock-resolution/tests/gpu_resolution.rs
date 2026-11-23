@@ -1,0 +1,701 @@
+//! GPU の時計の分解能の bin `gpu-resolution` の、device に触れない部分の試験（TASK-2950・Issue #8400 のポインタ）。
+//!
+//! 引数の解析・分解能の算出・記録の組み立て・probe の失敗で記録を書かないこと・全投入が同じ値のときの失敗・
+//! 書いた記録が `scripts/perf-record-check.sh --session` で判定に使えると判定されることを、合成の値で確かめる。
+//! 時刻の値は固定で、実機の値は使わない。書き込みは一時ディレクトリだけで、終わりに消す。
+//! device を使う 1 本は `#[ignore]` 付きで、通常の実行では流れない。`bash` と `python3` が無ければ失敗させる（skip しない）。
+
+use fandhe_silicon_core::hash::sha256_bytes;
+use measure_clock_resolution::gpu::{
+    BuildInfo, GPU_MEASURED, GPU_WARMUP, GpuConfig, GpuError, LIBRARY_VERSIONS, PROBE_MAX_BYTES,
+    RunValues, build_record, cargo_lock_sha256, parse_gpu_args, resolution_of, run_main, run_probe,
+    run_with,
+};
+use measure_clock_resolution::{ResolutionError, runs};
+use measure_metal_gemm_arm::ArmError;
+use measure_metal_gemm_arm::single_add::{LaunchTime, SingleAddGpuTimes};
+use measure_perf::evidence::ValidationLayers;
+use measure_perf::probe::{ProbeError, env_snapshot_from_probe};
+use measure_perf::record::{BuildProfile, Machine, OsName, UtcTime};
+use std::cell::Cell;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+
+const SESSION_ID: &str = "synthetic-session";
+const RUN_ID: &str = "synthetic-run";
+
+/// 回の記録の機材。記録を書く側と同じ列挙子の綴りを使う。
+const MACHINE: &str = Machine::MacMini.name();
+
+/// 回の窓（2000-01-01T00:02:00Z〜00:03:00Z）の中の壁時計の開始。
+const WALL_START: u64 = 946_684_920;
+
+/// 合成の probe の出力。
+fn probe_json(utc: &str) -> Vec<u8> {
+    format!(
+        "{{\"utc\":\"{utc}\",\"power_source\":\"ac\",\"low_power_mode\":false,\"thermal_warning\":false,\
+\"loadavg\":[0.5,1.0,2.25],\"reference\":{{\"sleep_minutes\":0}},\"unavailable\":[],\
+\"not_probed\":[\"resident_process_stopped\",\"gui_login_state\"]}}"
+    )
+    .into_bytes()
+}
+
+fn args(v: &[&str]) -> Vec<String> {
+    v.iter().map(|s| (*s).to_owned()).collect()
+}
+
+/// 全部の引数がそろった列。`out_dir` は呼び手が渡す。
+fn full_args(out_dir: &str) -> Vec<String> {
+    args(&[
+        "--run-id",
+        RUN_ID,
+        "--session-ref",
+        SESSION_ID,
+        "--repo-commit",
+        &"0".repeat(40),
+        "--out-dir",
+        out_dir,
+        "--probe-script",
+        "probe.sh",
+        "--kernel-source",
+        "kernel.metal",
+        "--cpu",
+        "Example CPU",
+        "--os-version",
+        "0.0.0",
+        "--rustc-version",
+        "0.0.1",
+        "--xcode-version",
+        "0.0.2",
+        "--metal-toolchain",
+        "0.0.3",
+    ])
+}
+
+fn config_in(out_dir: &Path) -> GpuConfig {
+    parse_gpu_args(&full_args(out_dir.to_str().unwrap())).unwrap()
+}
+
+fn build_info() -> BuildInfo {
+    BuildInfo {
+        os_name: OsName::Macos,
+        build_profile: BuildProfile::Release,
+        target_features: Vec::new(),
+        validation_layers: ValidationLayers::Disabled,
+        cargo_lock_sha256: cargo_lock_sha256().unwrap(),
+    }
+}
+
+/// 20 回の warmup と 1000 回の計測の合成の時刻。GPU 時間は `base` から 42 ns 刻みの周期の値（異なる値が複数ある）。
+fn synthetic_times(distinct: bool) -> SingleAddGpuTimes {
+    let launch = |i: usize| LaunchTime {
+        cpu_ns: 1_000 + u64::try_from(i).unwrap(),
+        gpu_ns: if distinct {
+            1_000 + 42 * u64::try_from(i % 3).unwrap()
+        } else {
+            1_000
+        },
+    };
+    let total = GPU_WARMUP + GPU_MEASURED;
+    SingleAddGpuTimes {
+        warmup: (0..GPU_WARMUP).map(launch).collect(),
+        measured: (GPU_WARMUP..total).map(launch).collect(),
+        max_total_threads_per_threadgroup: 1024,
+        device_name: "Example GPU".to_owned(),
+        final_value: f32::from(u16::try_from(total).unwrap()),
+    }
+}
+
+/// 一時ディレクトリ（終わりに消す）。
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(tag: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("gpu-res-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn clock(secs: &Cell<u64>) -> impl FnMut() -> Result<Duration, GpuError> + '_ {
+    move || {
+        let t = secs.get();
+        secs.set(t + 10);
+        Ok(Duration::from_secs(t))
+    }
+}
+
+/// 既定の経路を通す `run_with` の呼び出し。probe は前後で同じ出力、測定は合成の時刻。
+fn run_default(
+    config: &GpuConfig,
+    out: &mut Vec<u8>,
+    distinct: bool,
+) -> (Result<(), GpuError>, usize, bool) {
+    let probes = Cell::new(0_usize);
+    let measured = Cell::new(false);
+    let secs = Cell::new(WALL_START);
+    let result = run_with(
+        config,
+        &build_info(),
+        out,
+        || {
+            probes.set(probes.get() + 1);
+            Ok(probe_json("2000-01-01T00:02:00Z"))
+        },
+        || {
+            measured.set(true);
+            Ok(synthetic_times(distinct))
+        },
+        clock(&secs),
+    );
+    (result, probes.get(), measured.get())
+}
+
+#[test]
+fn arguments_require_every_field_and_reject_bad_input() {
+    let ok = parse_gpu_args(&full_args("out")).unwrap();
+    assert_eq!(ok.base.run_id.as_str(), RUN_ID);
+    assert_eq!(ok.out_dir, PathBuf::from("out"));
+    assert_eq!(ok.probe_script, PathBuf::from("probe.sh"));
+    assert_eq!(ok.kernel_source, PathBuf::from("kernel.metal"));
+
+    let full = full_args("out");
+    // 値を持つ引数 1 つずつを外す。`--session-ref` だけは任意で、無ければ回に属さない。
+    for i in (0..full.len()).step_by(2) {
+        let mut cut = full.clone();
+        cut.drain(i..i + 2);
+        let got = parse_gpu_args(&cut);
+        if full[i] == "--session-ref" {
+            assert!(got.is_ok(), "{}", full[i]);
+        } else {
+            assert!(matches!(got, Err(GpuError::Usage(_))), "{}", full[i]);
+            assert_eq!(got.unwrap_err().exit_code(), 2);
+        }
+    }
+    let mut unknown = full.clone();
+    unknown.extend(args(&["--extra", "x"]));
+    assert_eq!(
+        parse_gpu_args(&unknown),
+        Err(GpuError::Usage("unknown argument"))
+    );
+    let mut dup = full.clone();
+    dup.extend(args(&["--cpu", "Other CPU"]));
+    assert_eq!(
+        parse_gpu_args(&dup),
+        Err(GpuError::Usage("duplicate argument"))
+    );
+    let mut missing_value = full.clone();
+    missing_value.push("--cpu".to_owned());
+    assert!(matches!(
+        parse_gpu_args(&missing_value),
+        Err(GpuError::Usage(_))
+    ));
+    let mut bad_version = full.clone();
+    let at = bad_version
+        .iter()
+        .position(|a| a == "--os-version")
+        .unwrap();
+    bad_version[at + 1] = "not a version".to_owned();
+    assert_eq!(
+        parse_gpu_args(&bad_version),
+        Err(GpuError::Usage("invalid value"))
+    );
+}
+
+#[test]
+fn resolution_is_the_smallest_gap_between_distinct_values() {
+    let times = synthetic_times(true);
+    let r = resolution_of(&times).unwrap();
+    assert_eq!(r.readings(), 1000);
+    assert_eq!(r.resolution_ns(), 42);
+    assert_eq!(r.differences(), &[42, 42]);
+    assert_eq!(runs(r.differences()).collect::<Vec<_>>(), vec![(42, 2)]);
+
+    // 異なる値の間の差だけを数える（重複は 1 つにまとめる）。
+    let mut uneven = synthetic_times(true);
+    uneven.measured[0].gpu_ns = 1_000 + 42 + 83;
+    let r = resolution_of(&uneven).unwrap();
+    assert_eq!(r.resolution_ns(), 41);
+    assert_eq!(r.differences(), &[41, 42, 42]);
+}
+
+#[test]
+fn identical_gpu_times_have_no_resolution() {
+    assert_eq!(
+        resolution_of(&synthetic_times(false)).unwrap_err(),
+        GpuError::Resolution(ResolutionError::NoDistinctPair)
+    );
+}
+
+#[test]
+fn the_record_carries_the_fixed_fields() {
+    let config = config_in(Path::new("out"));
+    let before = env_snapshot_from_probe(&probe_json("2000-01-01T00:02:00Z")).unwrap();
+    let after = env_snapshot_from_probe(&probe_json("2000-01-01T00:02:30Z")).unwrap();
+    let times = synthetic_times(true);
+    let run = RunValues {
+        started: UtcTime::parse("2000-01-01T00:02:10Z").unwrap(),
+        ended: UtcTime::parse("2000-01-01T00:02:20Z").unwrap(),
+        before,
+        after,
+        times: &times,
+    };
+    let json = build_record(&config, &build_info(), &run)
+        .unwrap()
+        .to_json()
+        .unwrap();
+    let lock_hash = hex(&sha256_bytes(
+        &std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.lock")).unwrap(),
+    ));
+    let one = hex(&sha256_bytes(&1.0_f32.to_le_bytes()));
+    let zero = hex(&sha256_bytes(&0.0_f32.to_le_bytes()));
+    let output = hex(&sha256_bytes(&1020.0_f32.to_le_bytes()));
+    for expected in [
+        "\"task_ids\":[\"TASK-2950\"]".to_owned(),
+        "\"label\":\"pending\"".to_owned(),
+        "\"adapter_backend\":\"metal\"".to_owned(),
+        "\"adapter_name\":\"Example GPU\"".to_owned(),
+        "\"gpu\":\"Example GPU\"".to_owned(),
+        "\"cpu\":\"Example CPU\"".to_owned(),
+        "\"artifact_sha256\":{}".to_owned(),
+        format!("\"input_sha256\":{{\"addend\":\"{one}\",\"initial\":\"{zero}\"}}"),
+        format!("\"output_sha256\":\"{output}\""),
+        format!("\"cargo_lock_sha256\":\"{lock_hash}\""),
+        "\"feature_set\":[]".to_owned(),
+        "\"shader_compile_options\":[]".to_owned(),
+        "\"library_versions\":{\"objc2\":\"0.6.5\",\"objc2-core-graphics\":\"0.3.2\",\"objc2-metal\":\"0.3.2\"}"
+            .to_owned(),
+        "\"validation_layers\":\"disabled\"".to_owned(),
+        "\"xcode_version\":\"0.0.2\"".to_owned(),
+        "\"metal_toolchain\":\"0.0.3\"".to_owned(),
+        "\"sample_counts\":{\"cold\":0,\"warmup\":20,\"measured\":1000}".to_owned(),
+        "\"submission_count\":1020".to_owned(),
+        "\"utc\":\"2000-01-01T00:02:30Z\"".to_owned(),
+    ] {
+        assert!(json.contains(&expected), "missing: {expected}");
+    }
+    assert!(json.contains("\"kernel_sha256\":{\"ew_add_f32\":\""));
+    assert_eq!(cargo_lock_sha256().unwrap().as_str(), lock_hash);
+}
+
+#[test]
+fn the_record_is_refused_when_the_run_disagrees_with_the_launch_count() {
+    let config = config_in(Path::new("out"));
+    let snap = env_snapshot_from_probe(&probe_json("2000-01-01T00:02:00Z")).unwrap();
+    let make = |times: &SingleAddGpuTimes| {
+        build_record(
+            &config,
+            &build_info(),
+            &RunValues {
+                started: UtcTime::parse("2000-01-01T00:02:10Z").unwrap(),
+                ended: UtcTime::parse("2000-01-01T00:02:20Z").unwrap(),
+                before: snap.clone(),
+                after: snap.clone(),
+                times,
+            },
+        )
+        .map(|_| ())
+    };
+    let mut wrong_final = synthetic_times(true);
+    wrong_final.final_value = 1019.0;
+    assert_eq!(make(&wrong_final), Err(GpuError::Value));
+    let mut odd_name = synthetic_times(true);
+    odd_name.device_name = "bad/name".to_owned();
+    assert_eq!(make(&odd_name), Err(GpuError::Value));
+    let mut short = synthetic_times(true);
+    short.measured.clear();
+    short.final_value = 20.0;
+    assert!(make(&short).is_err());
+}
+
+#[test]
+fn the_library_versions_match_the_pinned_manifest() {
+    let manifest = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../metal-gemm-arm/Cargo.toml"),
+    )
+    .unwrap();
+    for (lib, version) in LIBRARY_VERSIONS {
+        let expected = format!("{lib} = {{ version = \"={version}\"");
+        assert!(manifest.contains(&expected), "{lib}");
+    }
+}
+
+#[test]
+fn a_successful_run_writes_one_record_and_one_summary_line() {
+    let dir = TempDir::new("ok");
+    let config = config_in(&dir.0);
+    let mut out = Vec::new();
+    let (result, probes, measured) = run_default(&config, &mut out, true);
+    assert_eq!(result, Ok(()));
+    assert_eq!(probes, 2);
+    assert!(measured);
+    let record = std::fs::read_to_string(dir.0.join(format!("{RUN_ID}.json"))).unwrap();
+    assert!(record.ends_with('\n'));
+    assert_eq!(record.matches('\n').count(), 1);
+    assert_eq!(
+        String::from_utf8(out).unwrap(),
+        "{\"task_id\":\"TASK-2950\",\"run_id\":\"synthetic-run\",\"session_ref\":\"synthetic-session\",\
+\"started_utc\":\"2000-01-01T00:02:00Z\",\"ended_utc\":\"2000-01-01T00:02:10Z\",\
+\"repo_commit\":\"0000000000000000000000000000000000000000\",\"clock\":\"gpu-command-buffer\",\
+\"readings\":1000,\"resolution_ns\":42,\"differences\":[[42,2]]}\n"
+    );
+    // 2 回目は既存のファイルを上書きせず、測らずに失敗する。
+    let mut again = Vec::new();
+    let (result, probes, measured) = run_default(&config, &mut again, true);
+    assert_eq!(result, Err(GpuError::FileExists));
+    assert_eq!((probes, measured), (0, false));
+    assert!(again.is_empty());
+}
+
+#[test]
+fn a_missing_output_directory_stops_before_any_probe() {
+    let dir = TempDir::new("nodir");
+    let config = config_in(&dir.0.join("absent"));
+    let (result, probes, measured) = run_default(&config, &mut Vec::new(), true);
+    assert_eq!(result, Err(GpuError::MissingDirectory));
+    assert_eq!((probes, measured), (0, false));
+}
+
+#[test]
+fn identical_gpu_times_fail_without_writing_a_record_or_a_line() {
+    let dir = TempDir::new("same");
+    let config = config_in(&dir.0);
+    let mut out = Vec::new();
+    let (result, probes, measured) = run_default(&config, &mut out, false);
+    assert_eq!(
+        result,
+        Err(GpuError::Resolution(ResolutionError::NoDistinctPair))
+    );
+    assert_eq!((probes, measured), (2, true));
+    assert!(out.is_empty());
+    assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 0);
+}
+
+/// `fail_at` 番目（1 始まり）の probe が失敗する実行。記録も出力も残らず、前の probe の失敗では測らない。
+fn run_with_failing_probe(fail_at: usize, tag: &str) -> (Result<(), GpuError>, bool, usize, bool) {
+    let dir = TempDir::new(tag);
+    let config = config_in(&dir.0);
+    let probes = Cell::new(0_usize);
+    let measured = Cell::new(false);
+    let secs = Cell::new(WALL_START);
+    let mut out = Vec::new();
+    let result = run_with(
+        &config,
+        &build_info(),
+        &mut out,
+        || {
+            probes.set(probes.get() + 1);
+            if probes.get() == fail_at {
+                Err(GpuError::Probe)
+            } else {
+                Ok(probe_json("2000-01-01T00:02:00Z"))
+            }
+        },
+        || {
+            measured.set(true);
+            Ok(synthetic_times(true))
+        },
+        clock(&secs),
+    );
+    let files = std::fs::read_dir(&dir.0).unwrap().count();
+    (result, measured.get(), files, out.is_empty())
+}
+
+#[test]
+fn a_failing_probe_before_stops_the_measurement_and_writes_nothing() {
+    let (result, measured, files, out_empty) = run_with_failing_probe(1, "pre");
+    assert_eq!(result, Err(GpuError::Probe));
+    assert!(!measured);
+    assert_eq!(files, 0);
+    assert!(out_empty);
+}
+
+#[test]
+fn a_failing_probe_after_writes_nothing() {
+    let (result, measured, files, out_empty) = run_with_failing_probe(2, "post");
+    assert_eq!(result, Err(GpuError::Probe));
+    assert!(measured);
+    assert_eq!(files, 0);
+    assert!(out_empty);
+}
+
+#[test]
+fn an_unusable_snapshot_or_measurement_or_clock_writes_nothing() {
+    let dir = TempDir::new("bad");
+    let config = config_in(&dir.0);
+    let secs = Cell::new(WALL_START);
+    let unavailable =
+        b"{\"utc\":\"2000-01-01T00:02:00Z\",\"power_source\":\"ac\",\"low_power_mode\":false,\
+\"thermal_warning\":false,\"loadavg\":[0.5,1.0,2.25],\"unavailable\":[\"thermal_warning\"]}"
+            .to_vec();
+    let result = run_with(
+        &config,
+        &build_info(),
+        &mut Vec::new(),
+        || Ok(unavailable.clone()),
+        || Ok(synthetic_times(true)),
+        clock(&secs),
+    );
+    assert_eq!(result, Err(GpuError::Snapshot(ProbeError::Unavailable)));
+
+    let result = run_with(
+        &config,
+        &build_info(),
+        &mut Vec::new(),
+        || Ok(probe_json("2000-01-01T00:02:00Z")),
+        || Err(ArmError::SubmitFailed),
+        clock(&secs),
+    );
+    assert_eq!(result, Err(GpuError::Measure(ArmError::SubmitFailed)));
+
+    // 壁時計が秒未満で戻ったとき。
+    let ticks = Cell::new(0_u32);
+    let result = run_with(
+        &config,
+        &build_info(),
+        &mut Vec::new(),
+        || Ok(probe_json("2000-01-01T00:02:00Z")),
+        || Ok(synthetic_times(true)),
+        || {
+            let n = ticks.get();
+            ticks.set(n + 1);
+            Ok(Duration::new(
+                WALL_START,
+                if n == 0 { 900_000_000 } else { 100_000_000 },
+            ))
+        },
+    );
+    assert_eq!(result, Err(GpuError::InvalidTime));
+    assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 0);
+}
+
+#[test]
+fn a_failing_stdout_is_an_output_error_after_the_record_is_written() {
+    struct Failing;
+    impl std::io::Write for Failing {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::other("write"))
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let dir = TempDir::new("stdout");
+    let config = config_in(&dir.0);
+    let secs = Cell::new(WALL_START);
+    let result = run_with(
+        &config,
+        &build_info(),
+        &mut Failing,
+        || Ok(probe_json("2000-01-01T00:02:00Z")),
+        || Ok(synthetic_times(true)),
+        clock(&secs),
+    );
+    assert_eq!(result, Err(GpuError::Output));
+    assert_eq!(GpuError::Output.exit_code(), 1);
+}
+
+fn repo_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..")
+}
+
+#[test]
+fn the_written_record_is_eligible_in_a_synthetic_session() {
+    let dir = TempDir::new("session");
+    let runs_dir = dir.0.join("runs");
+    std::fs::create_dir_all(&runs_dir).unwrap();
+    let config = config_in(&runs_dir);
+    let mut out = Vec::new();
+    // probe の時刻は回の窓の中に置く。
+    let (result, _, _) = run_default(&config, &mut out, true);
+    assert_eq!(result, Ok(()));
+    let session = dir.0.join("session.json");
+    std::fs::write(
+        &session,
+        format!(
+            "{{\"schema_version\":\"1\",\"session\":\"{SESSION_ID}\",\"machine\":\"{MACHINE}\",\
+\"asked_utc\":\"2000-01-01T00:00:00Z\",\"answered_utc\":\"2000-01-01T00:01:00Z\",\
+\"started_utc\":\"2000-01-01T00:01:30Z\",\"ended_utc\":\"2000-01-01T00:04:00Z\",\"owner_answer\":1,\
+\"run_ids\":[\"{RUN_ID}\"],\"interrupted\":false,\"low_power_mode\":false,\
+\"resident_process_stopped\":\"not-stopped\",\"gui_login_state\":\"logged-out\"}}\n"
+        ),
+    )
+    .unwrap();
+    let record = runs_dir.join(format!("{RUN_ID}.json"));
+    let output = Command::new("bash")
+        .arg(repo_root().join("scripts/perf-record-check.sh"))
+        .arg("--session")
+        .arg(&session)
+        .arg(&record)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stdout: {stdout}\nstderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(stdout, "session: eligible\nrun 1: eligible\n");
+}
+
+#[cfg(unix)]
+mod probe_process {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    /// 一時ディレクトリに実行できる偽のスクリプトを書く。
+    fn script(dir: &TempDir, body: &str) -> PathBuf {
+        let path = dir.0.join("probe.sh");
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    #[test]
+    fn the_probe_runs_with_the_probe_argument_and_returns_its_stdout() {
+        let dir = TempDir::new("p-ok");
+        let path = script(&dir, "[ \"$1\" = probe ] || exit 3\nprintf '{\"k\":1}'");
+        assert_eq!(run_probe(&path), Ok(b"{\"k\":1}".to_vec()));
+    }
+
+    #[test]
+    fn a_probe_that_exits_nonzero_is_a_failure_even_with_output() {
+        let dir = TempDir::new("p-exit1");
+        let path = script(&dir, "printf '{}'\nexit 1");
+        assert_eq!(run_probe(&path), Err(GpuError::Probe));
+    }
+
+    #[test]
+    fn a_probe_with_oversized_output_or_no_such_file_is_a_failure() {
+        let dir = TempDir::new("p-big");
+        let path = script(&dir, &format!("head -c {} /dev/zero", PROBE_MAX_BYTES + 1));
+        assert_eq!(run_probe(&path), Err(GpuError::Probe));
+        assert_eq!(run_probe(&dir.0.join("absent.sh")), Err(GpuError::Probe));
+    }
+
+    #[test]
+    fn a_failing_probe_script_leaves_no_record_through_run_with() {
+        let dir = TempDir::new("p-run");
+        let bad = script(&dir, "printf '{\"unavailable\":[\"x\"]}'\nexit 1");
+        let out_dir = dir.0.join("out");
+        std::fs::create_dir_all(&out_dir).unwrap();
+        let config = config_in(&out_dir);
+        let measured = Cell::new(false);
+        let secs = Cell::new(WALL_START);
+        let result = run_with(
+            &config,
+            &build_info(),
+            &mut Vec::new(),
+            || run_probe(&bad),
+            || {
+                measured.set(true);
+                Ok(synthetic_times(true))
+            },
+            clock(&secs),
+        );
+        assert_eq!(result, Err(GpuError::Probe));
+        assert!(!measured.get());
+        assert_eq!(std::fs::read_dir(&out_dir).unwrap().count(), 0);
+    }
+}
+
+#[test]
+fn run_main_exits_2_for_usage_errors_with_an_empty_stdout() {
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = run_main(["--run-id".into(), "r1".into()], &mut out, &mut err);
+    assert_eq!(code, 2);
+    assert!(out.is_empty());
+    assert_eq!(
+        String::from_utf8(err).unwrap(),
+        "error: usage: --repo-commit is required\n"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn run_main_rejects_a_non_utf8_argument_with_exit_code_2() {
+    use std::os::unix::ffi::OsStringExt;
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = run_main(
+        [std::ffi::OsString::from_vec(vec![0xff])],
+        &mut out,
+        &mut err,
+    );
+    assert_eq!(code, 2);
+    assert!(out.is_empty());
+    assert_eq!(
+        String::from_utf8(err).unwrap(),
+        "error: usage: invalid value\n"
+    );
+}
+
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn run_main_fails_with_exit_code_1_outside_macos() {
+    let dir = TempDir::new("nonmac");
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let argv: Vec<std::ffi::OsString> = full_args(dir.0.to_str().unwrap())
+        .into_iter()
+        .map(Into::into)
+        .collect();
+    assert_eq!(run_main(argv, &mut out, &mut err), 1);
+    assert!(out.is_empty());
+    assert_eq!(
+        String::from_utf8(err).unwrap(),
+        "error: measurement is supported on macOS only\n"
+    );
+    assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 0);
+}
+
+/// 実の device で測り、記録を 1 つ書く。固定の sha256 に合うソースと実在の probe のスクリプトが要る。
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "needs a device, the pinned kernel source and the probe script; run only in a dedicated device session"]
+fn the_device_run_writes_one_record() {
+    let source = std::env::var_os("FANDHE_SILICON_ELEMENTWISE_SOURCE")
+        .filter(|v| !v.is_empty())
+        .expect("kernel source path env is not set");
+    let dir = TempDir::new("device");
+    let mut argv = full_args(dir.0.to_str().unwrap());
+    let set = |argv: &mut Vec<String>, key: &str, value: String| {
+        let at = argv.iter().position(|a| a == key).unwrap();
+        argv[at + 1] = value;
+    };
+    set(
+        &mut argv,
+        "--probe-script",
+        repo_root()
+            .join("scripts/metal-session.sh")
+            .to_str()
+            .unwrap()
+            .to_owned(),
+    );
+    set(
+        &mut argv,
+        "--kernel-source",
+        source.to_str().unwrap().to_owned(),
+    );
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = run_main(
+        argv.into_iter()
+            .map(std::ffi::OsString::from)
+            .collect::<Vec<_>>(),
+        &mut out,
+        &mut err,
+    );
+    assert_eq!(code, 0, "{}", String::from_utf8_lossy(&err));
+    assert!(dir.0.join(format!("{RUN_ID}.json")).is_file());
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}

@@ -56,6 +56,12 @@ pub const CONSTANT_SLOT: u32 = 3;
 /// 1 回の呼び出しで投入できる回数の上限。出力の f32 が投入の回数を正確に数えられる最大の整数（2 の 24 乗）。
 pub const MAX_LAUNCHES: usize = 1 << 24;
 
+/// 加算の最初の入力（読み取りの `current` の初期値）。
+pub const INITIAL_VALUE: f32 = 0.0;
+
+/// 加算の加数（定数のバッファの値）。投入のたびに出力へ足される。
+pub const ADDEND_VALUE: f32 = 1.0;
+
 /// 1 回の投入の時刻。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LaunchTime {
@@ -66,7 +72,7 @@ pub struct LaunchTime {
 }
 
 /// 投入を並べた結果。先頭の `warmup` 回と、続く計測の回の時刻を分けて持つ。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SingleAddGpuTimes {
     /// 計測の前に置いた投入の時刻。
     pub warmup: Vec<LaunchTime>,
@@ -74,6 +80,10 @@ pub struct SingleAddGpuTimes {
     pub measured: Vec<LaunchTime>,
     /// pipeline が受け付ける threadgroup あたりのスレッド数の上限。
     pub max_total_threads_per_threadgroup: usize,
+    /// 投入に使った device が返した名前（変換せずそのまま持つ）。
+    pub device_name: String,
+    /// 最後の投入の出力の値。投入の総数を `f32` にした値と一致したものだけがここに入る。
+    pub final_value: f32,
 }
 
 /// 投入の回数を検査し、合計を返す。

@@ -2,15 +2,19 @@
 //!
 //! 測定専用の別 workspace `measure/` に置く crate で、製品の crate からは使われない。
 //! bin `clock-resolution`（`src/main.rs`）が [`parse_args`] と [`run`] を呼ぶ。
+//! bin `gpu-resolution`（`src/bin/gpu-resolution.rs`）は GPU の時計について、[`gpu`] module の関数を呼ぶ。
 //! CPU の時計は `Instant::now()` を [`CPU_READINGS`] 回続けて読み、隣り合う値の差のうち 0 でない最小の値と、
 //! 差の分布（差の値 → 回数）を出す。結果は 1 行の JSON にして標準出力へ書き、ファイルは作らない。
 //! 差の計算・最小の値・分布・秒の区間から整数 ns への丸めは、device に触れない純粋な関数として置く。
+//! GPU の時計の分解能は [`gpu_resolution`] が出し、記録を書くのは [`gpu`] module だけ。
 //! 値を 0 で埋めず、0 でない差が無いとき・時刻が戻ったとき・有限でないときは [`ResolutionError`] を返す。
 //! 読んだ回数・値の数に比例する領域は `try_reserve_exact` で確保した列だけにし、確保できないときは panic せずに
 //! [`ResolutionError::Allocation`] を返す。分布は確保した列を並べて連なりを数え、JSON は出力へ直に書く。
 //! 時刻の順は隣り合う値どうしで比べ、壁時計は秒未満まで比べる。
 //!
 //! spec との対応: `docs/spec/05-tasks.md` の TASK-2950（ポインタのみ）。
+
+pub mod gpu;
 
 use measure_perf::record::{CommitSha, Id, RecordError, SessionRef, UtcTime};
 use measure_perf::sample::duration_to_ns;
@@ -110,7 +114,7 @@ fn gap(prev: u64, next: u64) -> Result<u64, ResolutionError> {
 }
 
 /// 長さ `len` の空の列を、確保の失敗を [`ResolutionError::Allocation`] にして作る。
-fn reserve<T>(len: usize) -> Result<Vec<T>, ResolutionError> {
+pub(crate) fn reserve<T>(len: usize) -> Result<Vec<T>, ResolutionError> {
     let mut out = Vec::new();
     out.try_reserve_exact(len)
         .map_err(|_| ResolutionError::Allocation)?;
@@ -305,6 +309,26 @@ pub fn cpu_resolution(readings_ns: &[u64]) -> Result<Resolution, ResolutionError
     })
 }
 
+/// GPU の時計の値（整数の ns）から、異なる値の間の 0 でない最小の差と、その差の分布を作る。
+///
+/// 読んだ回数は値の個数。差は異なる値を昇順に並べたときの隣どうしの差で、昇順に並べて持つ。
+/// 空なら [`ResolutionError::Empty`]、異なる値が 2 つ未満（全部同じ値を含む）なら
+/// [`ResolutionError::NoDistinctPair`]、列の領域を確保できなければ [`ResolutionError::Allocation`]。
+pub fn gpu_resolution(values: &[u64]) -> Result<Resolution, ResolutionError> {
+    if values.is_empty() {
+        return Err(ResolutionError::Empty);
+    }
+    let mut differences = distinct_differences(values)?;
+    differences.sort_unstable();
+    let resolution_ns = *differences.first().ok_or(ResolutionError::NoDistinctPair)?;
+    let readings = u64::try_from(values.len()).map_err(|_| ResolutionError::Overflow)?;
+    Ok(Resolution {
+        readings,
+        resolution_ns,
+        differences,
+    })
+}
+
 /// bin の設定。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
@@ -340,7 +364,7 @@ where
 }
 
 /// 引数の列を、`keys` の並びの値の配列にする。未知の引数・値の欠け・重複は `Err`（[`ResolutionError::Usage`] の文言）。
-fn parse_keys<'a, const N: usize>(
+pub(crate) fn parse_keys<'a, const N: usize>(
     args: &'a [String],
     keys: &[&str; N],
 ) -> Result<[Option<&'a str>; N], &'static str> {
@@ -361,7 +385,7 @@ fn parse_keys<'a, const N: usize>(
 }
 
 /// `--run-id`・`--session-ref`・`--repo-commit` の値から設定を作る。`--run-id` が無い・形に合わない値は `Err`。
-fn parse_base(
+pub(crate) fn parse_base(
     run_id: Option<&str>,
     session_ref: Option<&str>,
     repo_commit: Option<&str>,

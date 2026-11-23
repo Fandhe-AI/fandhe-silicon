@@ -1,0 +1,576 @@
+//! GPU の時計の分解能を測り、run ごとの記録を書く部品（TASK-2950・Issue #8400 のポインタ）。
+//!
+//! bin `gpu-resolution`（`src/bin/gpu-resolution.rs`）が [`run_main`] を呼ぶ。測定の本体は
+//! `measure_metal_gemm_arm::run_single_element_add_gpu_times`（macOS だけ）で、ここは次の順に進める。
+//! 出力先の事前確認、測定の直前の probe、測定、測定の直後の probe、分解能の算出、記録の書き出し、結果の 1 行。
+//! probe は `scripts/metal-session.sh probe` を引数で受けたパスで直に起動し（シェルを介さない）、
+//! 標準出力を `measure_perf::probe::env_snapshot_from_probe` に渡す。終了コードが 0 でない・出力が上限を超える・
+//! 断面を作れないときは、記録を書かずに失敗にする。記録は測定と 2 回の probe がすべて成功した後に
+//! `write_new` で 1 回だけ書き（既存のファイルは上書きしない）、失敗の経路でファイルを残さない。
+//! 分解能は計測の区間の GPU 時間の、異なる値の間の 0 でない最小の差で、異なる値が 2 つ未満なら `NoDistinctPair` で失敗にする。
+//! 記録の組み立て（[`build_record`]）・分解能の算出・引数の解析は device に触れない純粋な関数で、
+//! 失敗の文言は固定の英語にし、環境の値・probe の中身・パスを含めない。
+
+use crate::{
+    Config, Resolution, ResolutionError, args_from_os, check_time_order, gpu_resolution,
+    parse_base, parse_keys, report_error, reserve, write_summary_json,
+};
+use fandhe_silicon_core::hash::sha256_bytes;
+use fandhe_silicon_core::parity::gemm_gate::ValidationLayerSetting;
+use measure_metal_gemm_arm::ArmError;
+use measure_metal_gemm_arm::single_add::{
+    ADDEND_VALUE, INITIAL_VALUE, LaunchTime, SingleAddGpuTimes,
+};
+use measure_metal_gemm_arm::source::{ELEMENTWISE_ADD_ENTRY, ELEMENTWISE_SOURCE_SHA256};
+use measure_perf::evidence::{HashTable, VersionTable};
+use measure_perf::probe::{ProbeError, env_snapshot_from_probe};
+use measure_perf::record::{
+    AdapterBackend, BackendEnv, Body, BuildProfile, DeviceName, EnvSnapshot, Envelope, Environment,
+    Evidence, Label, Machine, MachineCombination, Name, OptionToken, OsName, OutputHash,
+    PerfSamplesBody, RecordError, RefId, RunRecord, Sha256, UtcTime, ValidationLayers, VersionText,
+    write_new,
+};
+use measure_perf::sample::{PhaseSamples, SampleCounts, SubmissionSample};
+use std::ffi::OsString;
+use std::fmt;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::Duration;
+#[cfg(target_os = "macos")]
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// 記録の `task_ids` に載せるタスクの ID。
+pub const TASK_ID: &str = "TASK-2950";
+
+/// 結果の 1 行の `clock` に載せる、GPU の時計の名前。
+pub const CLOCK_GPU: &str = "gpu-command-buffer";
+
+/// 計測の前に置く投入の回数。
+pub const GPU_WARMUP: usize = 20;
+
+/// 計測の区間の投入の回数。
+pub const GPU_MEASURED: usize = 1_000;
+
+/// probe の標準出力を読む上限（バイト）。超えたら失敗にする。
+pub const PROBE_MAX_BYTES: usize = 64 * 1024;
+
+/// 記録の `library_versions` に載せる、依存の固定版（`measure/crates/metal-gemm-arm/Cargo.toml` の `=x.y.z` と同じ）。
+pub const LIBRARY_VERSIONS: [(&str, &str); 3] = [
+    ("objc2", "0.6.5"),
+    ("objc2-core-graphics", "0.3.2"),
+    ("objc2-metal", "0.3.2"),
+];
+
+/// ビルド時に埋め込む `measure/Cargo.lock`。
+const CARGO_LOCK: &[u8] = include_bytes!("../../../Cargo.lock");
+
+/// bin の失敗。文言は固定の英語で、環境の値・probe の中身・パスを含まない。
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum GpuError {
+    /// 引数の誤り。
+    Usage(&'static str),
+    /// 列の領域を確保できない。
+    Allocation,
+    /// 壁時計を読めない。
+    Clock,
+    /// 壁時計の終わりが始まりより前。
+    InvalidTime,
+    /// 出力先のディレクトリが無い。
+    MissingDirectory,
+    /// 書く先の記録のファイルが既にある。
+    FileExists,
+    /// probe を起動できない・終了コードが 0 でない・出力が上限を超える。
+    Probe,
+    /// probe の出力から環境の断面を作れない。
+    Snapshot(ProbeError),
+    /// 測定の失敗。
+    Measure(ArmError),
+    /// カーネルのソースを読めない、または固定の sha256 と合わない。
+    Source,
+    /// 分解能を作れない（全投入が同じ値を含む）。
+    Resolution(ResolutionError),
+    /// 値が記録の欄の形に合わない、または測定の結果が投入の回数と食い違う。
+    Value,
+    /// 記録を作れない・書けない。
+    Record(RecordError),
+    /// 標準出力に書けない。
+    Output,
+    /// この OS では測れない。
+    Unsupported,
+}
+
+impl fmt::Display for GpuError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Usage(m) => write!(f, "usage: {m}"),
+            Self::Allocation => f.write_str("cannot allocate memory"),
+            Self::Clock => f.write_str("cannot read the wall clock"),
+            Self::InvalidTime => f.write_str("invalid time value"),
+            Self::MissingDirectory => f.write_str("output directory does not exist"),
+            Self::FileExists => f.write_str("record file already exists"),
+            Self::Probe => f.write_str("probe did not succeed"),
+            Self::Snapshot(e) => write!(f, "environment snapshot rejected: {e}"),
+            Self::Measure(e) => write!(f, "measurement failed: {e}"),
+            Self::Source => f.write_str("kernel source is unreadable or differs from the pin"),
+            Self::Resolution(e) => write!(f, "resolution unavailable: {e}"),
+            Self::Value => f.write_str("value cannot be recorded"),
+            Self::Record(e) => write!(f, "record failed: {e}"),
+            Self::Output => f.write_str("cannot write the output"),
+            Self::Unsupported => f.write_str("measurement is supported on macOS only"),
+        }
+    }
+}
+
+impl std::error::Error for GpuError {}
+
+impl GpuError {
+    /// bin の終了コード。引数の誤り（[`GpuError::Usage`]）は 2、ほかの失敗は 1。
+    pub fn exit_code(&self) -> u8 {
+        match self {
+            Self::Usage(_) => 2,
+            _ => 1,
+        }
+    }
+}
+
+impl From<ResolutionError> for GpuError {
+    fn from(e: ResolutionError) -> Self {
+        match e {
+            ResolutionError::Allocation => Self::Allocation,
+            ResolutionError::Usage(m) => Self::Usage(m),
+            other => Self::Resolution(other),
+        }
+    }
+}
+
+/// bin の設定。引数で受ける値だけを持つ（どれも欠けると記録の欄が取得不能になるので必須）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GpuConfig {
+    /// run の ID・回への参照・commit。
+    pub base: Config,
+    /// 記録を書くディレクトリ（作らない）。
+    pub out_dir: PathBuf,
+    /// 起動する probe のスクリプトのパス。
+    pub probe_script: PathBuf,
+    /// カーネルのソースのパス（固定の sha256 と照らす）。
+    pub kernel_source: PathBuf,
+    /// CPU の名前。
+    pub cpu: DeviceName,
+    /// OS の版。
+    pub os_version: VersionText,
+    /// rustc の版。
+    pub rustc_version: VersionText,
+    /// Xcode の版。
+    pub xcode_version: VersionText,
+    /// Metal toolchain の版。
+    pub metal_toolchain: VersionText,
+}
+
+/// 引数（プログラム名を除く）を解析する。未知の引数・重複・値の欠け・必須の欠け・形に合わない値は `Err`。
+pub fn parse_gpu_args(args: &[String]) -> Result<GpuConfig, GpuError> {
+    const KEYS: [&str; 11] = [
+        "--run-id",
+        "--session-ref",
+        "--repo-commit",
+        "--out-dir",
+        "--probe-script",
+        "--kernel-source",
+        "--cpu",
+        "--os-version",
+        "--rustc-version",
+        "--xcode-version",
+        "--metal-toolchain",
+    ];
+    let [
+        run_id,
+        session_ref,
+        repo_commit,
+        out_dir,
+        probe_script,
+        kernel_source,
+        cpu,
+        os_version,
+        rustc_version,
+        xcode_version,
+        metal_toolchain,
+    ] = parse_keys(args, &KEYS).map_err(GpuError::Usage)?;
+    let base = parse_base(run_id, session_ref, repo_commit)?;
+    if base.repo_commit.is_none() {
+        return Err(GpuError::Usage("--repo-commit is required"));
+    }
+    fn required<'a>(v: Option<&'a str>, m: &'static str) -> Result<&'a str, GpuError> {
+        v.ok_or(GpuError::Usage(m))
+    }
+    let bad = |_: RecordError| GpuError::Usage("invalid value");
+    let version =
+        |v: Option<&str>, m: &'static str| VersionText::parse(required(v, m)?).map_err(bad);
+    Ok(GpuConfig {
+        base,
+        out_dir: PathBuf::from(required(out_dir, "--out-dir is required")?),
+        probe_script: PathBuf::from(required(probe_script, "--probe-script is required")?),
+        kernel_source: PathBuf::from(required(kernel_source, "--kernel-source is required")?),
+        cpu: DeviceName::parse(required(cpu, "--cpu is required")?).map_err(bad)?,
+        os_version: version(os_version, "--os-version is required")?,
+        rustc_version: version(rustc_version, "--rustc-version is required")?,
+        xcode_version: version(xcode_version, "--xcode-version is required")?,
+        metal_toolchain: version(metal_toolchain, "--metal-toolchain is required")?,
+    })
+}
+
+/// ビルドの設定から決まる欄。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuildInfo {
+    /// OS の呼び名。
+    pub os_name: OsName,
+    /// ビルドのプロファイル。
+    pub build_profile: BuildProfile,
+    /// 有効な target feature。
+    pub target_features: Vec<OptionToken>,
+    /// 検証レイヤーの有無。
+    pub validation_layers: ValidationLayers,
+    /// 埋め込んだ `measure/Cargo.lock` の sha256。
+    pub cargo_lock_sha256: Sha256,
+}
+
+/// 埋め込んだ `measure/Cargo.lock` の sha256。
+pub fn cargo_lock_sha256() -> Result<Sha256, GpuError> {
+    Sha256::parse(&hex(&sha256_bytes(CARGO_LOCK))).map_err(|_| GpuError::Value)
+}
+
+impl BuildInfo {
+    /// この bin のビルドと環境変数から作る。コンパイル時の設定の実際の値を書くだけで、選ばない。
+    pub fn current() -> Result<Self, GpuError> {
+        let os_name = if cfg!(target_os = "macos") {
+            OsName::Macos
+        } else if cfg!(target_os = "linux") {
+            OsName::Linux
+        } else if cfg!(target_os = "windows") {
+            OsName::Windows
+        } else {
+            return Err(GpuError::Unsupported);
+        };
+        let mut target_features = Vec::new();
+        if cfg!(target_feature = "neon") {
+            target_features.push(OptionToken::parse("neon").map_err(|_| GpuError::Value)?);
+        }
+        Ok(Self {
+            os_name,
+            build_profile: if cfg!(debug_assertions) {
+                BuildProfile::Dev
+            } else {
+                BuildProfile::Release
+            },
+            target_features,
+            validation_layers: if ValidationLayerSetting::from_env().is_enabled() {
+                ValidationLayers::Enabled
+            } else {
+                ValidationLayers::Disabled
+            },
+            cargo_lock_sha256: cargo_lock_sha256()?,
+        })
+    }
+}
+
+/// バイト列の小文字 16 進。
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn name(s: &str) -> Result<Name, GpuError> {
+    Name::parse(s).map_err(|_| GpuError::Value)
+}
+
+fn sha(bytes: &[u8]) -> Result<Sha256, GpuError> {
+    Sha256::parse(&hex(&sha256_bytes(bytes))).map_err(|_| GpuError::Value)
+}
+
+/// 投入ごとの時刻を標本の列にする。領域を確保できなければ [`GpuError::Allocation`]。
+fn to_samples(times: &[LaunchTime]) -> Result<Vec<SubmissionSample>, GpuError> {
+    let mut out: Vec<SubmissionSample> = reserve(times.len())?;
+    out.extend(times.iter().map(|t| SubmissionSample {
+        cpu_ns: t.cpu_ns,
+        gpu_ns: Some(t.gpu_ns),
+    }));
+    Ok(out)
+}
+
+/// 計測の区間の GPU 時間（ns）の列。領域を確保できなければ [`GpuError::Allocation`]。
+fn measured_gpu_ns(times: &[LaunchTime]) -> Result<Vec<u64>, GpuError> {
+    let mut out: Vec<u64> = reserve(times.len())?;
+    out.extend(times.iter().map(|t| t.gpu_ns));
+    Ok(out)
+}
+
+/// 測定の結果から分解能を作る。計測の区間の GPU 時間だけを使い、全投入が同じ値なら
+/// [`GpuError::Resolution`]（`NoDistinctPair`）にする。
+pub fn resolution_of(times: &SingleAddGpuTimes) -> Result<Resolution, GpuError> {
+    Ok(gpu_resolution(&measured_gpu_ns(&times.measured)?)?)
+}
+
+/// 記録の組み立てに渡す、実行ごとの値。
+#[derive(Debug, Clone)]
+pub struct RunValues<'a> {
+    /// run の開始。
+    pub started: UtcTime,
+    /// run の終了。
+    pub ended: UtcTime,
+    /// 測定の直前の断面。
+    pub before: EnvSnapshot,
+    /// 測定の直後の断面。
+    pub after: EnvSnapshot,
+    /// 測定の結果。
+    pub times: &'a SingleAddGpuTimes,
+}
+
+/// 設定・ビルドの欄・実行ごとの値から、run ごとの記録を作る（device にも時計にも触れない）。
+///
+/// 欄の値は引数・ビルドの設定・測定の結果・前後の断面から作る（組み立ての中身は試験 `the_record_carries_the_fixed_fields` が示す）。
+/// 測定の最後の出力が投入の総数と食い違う・device の名前が記録の形に合わないときは [`GpuError::Value`]。
+pub fn build_record(
+    config: &GpuConfig,
+    build: &BuildInfo,
+    run: &RunValues<'_>,
+) -> Result<RunRecord, GpuError> {
+    let times = run.times;
+    let total = times
+        .warmup
+        .len()
+        .checked_add(times.measured.len())
+        .ok_or(GpuError::Value)?;
+    let total_f32 = f32::from(u16::try_from(total).map_err(|_| GpuError::Value)?);
+    if times.final_value != total_f32 {
+        return Err(GpuError::Value);
+    }
+    let device_name = DeviceName::parse(&times.device_name).map_err(|_| GpuError::Value)?;
+    let submissions = u64::try_from(total).map_err(|_| GpuError::Value)?;
+    let counts = SampleCounts {
+        cold: 0,
+        warmup: times.warmup.len(),
+        measured: times.measured.len(),
+    };
+    let samples = PhaseSamples {
+        cold: Vec::new(),
+        warmup: to_samples(&times.warmup)?,
+        measured: to_samples(&times.measured)?,
+    };
+    let body = PerfSamplesBody::new(counts, samples, submissions, submissions)
+        .map_err(GpuError::Record)?;
+
+    let mut kernel_sha256 = HashTable::new();
+    kernel_sha256.insert(
+        name(ELEMENTWISE_ADD_ENTRY)?,
+        Sha256::parse(&hex(&ELEMENTWISE_SOURCE_SHA256)).map_err(|_| GpuError::Value)?,
+    );
+    let mut input_sha256 = HashTable::new();
+    input_sha256.insert(name("initial")?, sha(&INITIAL_VALUE.to_le_bytes())?);
+    input_sha256.insert(name("addend")?, sha(&ADDEND_VALUE.to_le_bytes())?);
+    let mut library_versions = VersionTable::new();
+    for (lib, version) in LIBRARY_VERSIONS {
+        library_versions.insert(
+            name(lib)?,
+            VersionText::parse(version).map_err(|_| GpuError::Value)?,
+        );
+    }
+    let envelope = Envelope {
+        run_id: config.base.run_id.clone(),
+        task_ids: vec![RefId::parse(TASK_ID).map_err(GpuError::Record)?],
+        behavior_ids: Vec::new(),
+        machine_combination: MachineCombination::MetalMacMini,
+        machine: Machine::MacMini,
+        label: Label::Pending,
+        started_utc: run.started.clone(),
+        ended_utc: run.ended.clone(),
+        session_ref: config.base.session_ref.clone(),
+        evidence: Evidence {
+            adapter_backend: Some(AdapterBackend::Metal),
+            adapter_name: Some(device_name.clone()),
+            kernel_sha256: Some(kernel_sha256),
+            artifact_sha256: Some(HashTable::new()),
+            input_sha256: Some(input_sha256),
+            output_sha256: OutputHash::Sha256(sha(&times.final_value.to_le_bytes())?),
+        },
+        environment: Environment {
+            gpu: Some(device_name),
+            cpu: Some(config.cpu.clone()),
+            os_name: Some(build.os_name),
+            os_version: Some(config.os_version.clone()),
+            rustc_version: Some(config.rustc_version.clone()),
+            repo_commit: config.base.repo_commit.clone(),
+            cargo_lock_sha256: Some(build.cargo_lock_sha256.clone()),
+            build_profile: Some(build.build_profile),
+            feature_set: Some(Vec::new()),
+            target_features: Some(build.target_features.clone()),
+            shader_compile_options: Some(Vec::new()),
+            library_versions: Some(library_versions),
+            validation_layers: Some(build.validation_layers),
+            backend_env: BackendEnv::Metal {
+                xcode_version: Some(config.xcode_version.clone()),
+                metal_toolchain: Some(config.metal_toolchain.clone()),
+            },
+            before: run.before.clone(),
+            after: run.after.clone(),
+        },
+        wgpu_baseline: None,
+    };
+    RunRecord::new(envelope, Body::PerfSamples(body)).map_err(GpuError::Record)
+}
+
+/// `script probe` をシェルを介さずに起動し、標準出力のバイト列を返す。
+///
+/// 相対パスは絶対パスにしてから起動する（`PATH` を探させない）。標準入力・標準エラーは捨てる。
+/// 標準出力が [`PROBE_MAX_BYTES`] を超える・読めない・終了コードが 0 でない・起動できないときは [`GpuError::Probe`]。
+pub fn run_probe(script: &Path) -> Result<Vec<u8>, GpuError> {
+    let path = std::path::absolute(script).map_err(|_| GpuError::Probe)?;
+    let mut child = Command::new(path)
+        .arg("probe")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| GpuError::Probe)?;
+    let Some(stdout) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(GpuError::Probe);
+    };
+    let limit = u64::try_from(PROBE_MAX_BYTES + 1).map_err(|_| GpuError::Probe)?;
+    let mut bytes = Vec::new();
+    let read = stdout.take(limit).read_to_end(&mut bytes);
+    if read.is_err() || bytes.len() > PROBE_MAX_BYTES {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(GpuError::Probe);
+    }
+    match child.wait() {
+        Ok(status) if status.success() => Ok(bytes),
+        _ => Err(GpuError::Probe),
+    }
+}
+
+/// 壁時計の今の時刻（UNIX 時刻からの経過。秒未満を含む）。実の device で測る経路だけが使う。
+#[cfg(target_os = "macos")]
+fn wall_now() -> Result<Duration, GpuError> {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| GpuError::Clock)
+}
+
+/// UNIX 時刻からの経過を、秒未満を切り捨てた UTC 時刻にする。
+fn utc_of(since_epoch: Duration) -> Result<UtcTime, GpuError> {
+    UtcTime::from_unix_secs(since_epoch.as_secs()).map_err(|_| GpuError::Clock)
+}
+
+/// 記録の書き先（`<out-dir>/<run の ID>.json`）。
+fn record_path(config: &GpuConfig) -> PathBuf {
+    config
+        .out_dir
+        .join(format!("{}.json", config.base.run_id.as_str()))
+}
+
+/// 測る前に、出力先のディレクトリが在り、書く記録のファイルが無いことを確かめる。
+fn precheck(config: &GpuConfig) -> Result<(), GpuError> {
+    if !config.out_dir.is_dir() {
+        return Err(GpuError::MissingDirectory);
+    }
+    if record_path(config).symlink_metadata().is_ok() {
+        return Err(GpuError::FileExists);
+    }
+    Ok(())
+}
+
+/// 測定・probe・壁時計を受けて、記録を 1 回だけ書き、結果の 1 行を `out` に書く。
+///
+/// 順は、出力先の事前確認、前の probe（失敗なら測らない）、始まりの時刻、測定、終わりの時刻、後の probe、
+/// 分解能の算出、結果の 1 行の組み立て、記録の書き出し、結果の 1 行の出力。どこかが失敗したら記録を書かない。
+/// 壁時計が戻ったとき（秒未満まで比べる）は [`GpuError::InvalidTime`]。
+pub fn run_with<P, M, N>(
+    config: &GpuConfig,
+    build: &BuildInfo,
+    out: &mut impl Write,
+    mut probe: P,
+    measure: M,
+    mut now: N,
+) -> Result<(), GpuError>
+where
+    P: FnMut() -> Result<Vec<u8>, GpuError>,
+    M: FnOnce() -> Result<SingleAddGpuTimes, ArmError>,
+    N: FnMut() -> Result<Duration, GpuError>,
+{
+    precheck(config)?;
+    let before = env_snapshot_from_probe(&probe()?).map_err(GpuError::Snapshot)?;
+    let started_at = now()?;
+    let times = measure().map_err(GpuError::Measure)?;
+    let ended_at = now()?;
+    let after = env_snapshot_from_probe(&probe()?).map_err(GpuError::Snapshot)?;
+    check_time_order(started_at, ended_at).map_err(|_| GpuError::InvalidTime)?;
+    let (started, ended) = (utc_of(started_at)?, utc_of(ended_at)?);
+    let resolution = resolution_of(&times)?;
+    let run = RunValues {
+        started,
+        ended,
+        before,
+        after,
+        times: &times,
+    };
+    let record = build_record(config, build, &run)?;
+    write_new(&record_path(config), &record).map_err(|e| match e {
+        RecordError::Io(std::io::ErrorKind::AlreadyExists) => GpuError::FileExists,
+        other => GpuError::Record(other),
+    })?;
+    write_summary_json(
+        out,
+        &config.base,
+        &run.started,
+        &run.ended,
+        CLOCK_GPU,
+        &resolution,
+    )
+    .and_then(|()| out.write_all(b"\n"))
+    .and_then(|()| out.flush())
+    .map_err(|_| GpuError::Output)
+}
+
+/// 実の device で測る。macOS だけ。ソースは device を作る前に固定の sha256 と照らす。
+#[cfg(target_os = "macos")]
+fn run_device(config: &GpuConfig, out: &mut impl Write) -> Result<(), GpuError> {
+    use measure_metal_gemm_arm::run_single_element_add_gpu_times;
+    use measure_metal_gemm_arm::source::load_source_against;
+    let build = BuildInfo::current()?;
+    let source = load_source_against(&config.kernel_source, &ELEMENTWISE_SOURCE_SHA256)
+        .map_err(|_| GpuError::Source)?;
+    run_with(
+        config,
+        &build,
+        out,
+        || run_probe(&config.probe_script),
+        || run_single_element_add_gpu_times(&source, GPU_WARMUP, GPU_MEASURED),
+        wall_now,
+    )
+}
+
+/// macOS 以外では測らず、明示の失敗にする。
+#[cfg(not(target_os = "macos"))]
+fn run_device(_config: &GpuConfig, _out: &mut impl Write) -> Result<(), GpuError> {
+    Err(GpuError::Unsupported)
+}
+
+/// bin `gpu-resolution` の本体。引数（プログラム名を除く）を解析して測り、終了コードを返す。
+///
+/// 成功は 0。失敗は [`report_error`] で `err` に `error: <文言>` の 1 行を書き、[`GpuError::exit_code`]
+/// （引数の誤りは 2、ほかは 1）を返す。
+pub fn run_main<I>(args: I, out: &mut impl Write, err: &mut impl Write) -> u8
+where
+    I: IntoIterator<Item = OsString>,
+    I::IntoIter: ExactSizeIterator,
+{
+    match args_from_os(args)
+        .map_err(GpuError::from)
+        .and_then(|args| parse_gpu_args(&args))
+        .and_then(|config| run_device(&config, out))
+    {
+        Ok(()) => 0,
+        Err(e) => report_error(err, &e, e.exit_code()),
+    }
+}
