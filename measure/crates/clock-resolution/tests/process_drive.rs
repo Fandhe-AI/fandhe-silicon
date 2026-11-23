@@ -215,6 +215,19 @@ fn a_ps_that_cannot_count_the_group_fails_through_the_stop_stage() {
 }
 
 #[test]
+fn the_group_check_gives_up_without_sleeping_when_the_clock_passed_its_end_during_a_helper() {
+    // 時刻の列: 期限判定 0、`Z` の後 0、確認の終わりの基準 0、確認の先頭 0、`group_live` の後に取り直した 3000 ms。
+    let mut fake = Fake::new(&[Observation::Zombie], &[0, 0, 0, 0, 3_000]);
+    fake.group_live = [Some(1)].into();
+    let (outcome, events) = run(fake);
+    assert_eq!(outcome, Outcome::Failed);
+    // 取り直した時刻が確認の期限を過ぎているので、待たずに止める段へ進む（`Sleep(POLL_STEP)` が無い）。
+    assert!(!events.contains(&Event::Sleep(POLL_STEP)), "{events:?}");
+    assert!(events.ends_with(&stop_events()), "{events:?}");
+    assert!(signals_precede_reaping(&events));
+}
+
+#[test]
 fn an_unreapable_leader_after_the_group_stopped_is_a_failure() {
     let mut fake = Fake::new(&[Observation::Zombie], &[0]);
     fake.reap = None;
@@ -388,13 +401,6 @@ mod real {
         }
     }
 
-    /// `/bin/kill` が成功するか。止めたい子へ `KILL` を送る（回収の試験の後始末）。
-    fn kill_pid(pid: u32) {
-        let _ = Command::new("/bin/kill")
-            .args(["-s", "KILL", &pid.to_string()])
-            .status();
-    }
-
     /// 未回収のリーダーだけが残るグループへ `/bin/kill` を送った終了コードは環境で違う（失敗しうる）。
     /// どちらでも、`drive` は回収の前に送った結果を見ないので、正常終了は失敗に化けない。
     #[test]
@@ -434,8 +440,7 @@ mod real {
         let reaped = reap_bounded(child, Instant::now() + Duration::from_millis(200));
         assert!(matches!(reaped, Reap::TimedOut), "{reaped:?}");
         assert!(started.elapsed() < Duration::from_secs(5));
-        // 切り離したスレッドが回収する。止めれば回収されて消える。
-        kill_pid(pid);
+        // 時間切れでは子を止めてから回収を切り離す。止まって回収されて消える。
         assert!(stopped(&pid.to_string()));
     }
 

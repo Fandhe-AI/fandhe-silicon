@@ -174,7 +174,14 @@ fn group_stopped<O: Ops>(ops: &mut O) -> bool {
         }
         match ops.group_live(HELPER_TIMEOUT.min(end - now)) {
             Some(0) => return true,
-            Some(_) => ops.sleep(POLL_STEP.min(end - now)),
+            Some(_) => {
+                // 補助の後に時刻を取り直し、期限を過ぎていれば待たずに返る。待ちの長さは取り直した時刻から計算する。
+                let now = ops.now();
+                if now >= end {
+                    return false;
+                }
+                ops.sleep(POLL_STEP.min(end - now));
+            }
             None => return false,
         }
     }
@@ -240,13 +247,14 @@ mod unix {
         Status(ExitStatus),
         /// 回収できない（`ECHILD`。`SIGCHLD` を無視して子が自動で回収された、など）。
         Unreapable,
-        /// 期限までに終わらなかった。`Child` は切り離したスレッドへ渡した。
+        /// 期限までに終わらなかった。子を止めて、`Child` は切り離したスレッドへ渡した。
         TimedOut,
     }
 
     /// 子を `deadline` までに回収する。回収の部品はこの 1 つだけで、ブロックする `wait` を呼び手の経路に残さない。
     ///
-    /// `try_wait` を期限まで繰り返し、超えたら `Child` を切り離したスレッドへ渡して `wait` させ、呼び手は止まらずに返る。
+    /// `try_wait` を期限まで繰り返し、超えたら子を `kill` してから `Child` を切り離したスレッドへ渡して `wait` させ、
+    /// 呼び手は止まらずに返る。
     pub fn reap_bounded(mut child: Child, deadline: Instant) -> Reap {
         loop {
             match child.try_wait() {
@@ -256,7 +264,8 @@ mod unix {
                 Ok(None) => break,
             }
         }
-        // 切り離したスレッドが回収する。起動できなければ `Child` は捨てる（未回収のまま残りうる）。
+        // 止めてから、切り離したスレッドが回収する。起動できなければ `Child` は捨てる（未回収のまま残りうる）。
+        let _ = child.kill();
         let _ = thread::Builder::new().spawn(move || {
             let _ = child.wait();
         });
@@ -271,17 +280,20 @@ mod unix {
         code: Option<i32>,
     }
 
-    /// 短い補助のコマンド（`ps`・`/bin/kill`）を `timeout` の中で流す。
+    /// 短い補助のコマンド（`ps`・`/bin/kill`）を、呼び手が渡した `deadline` の中で流す。
     ///
-    /// 標準出力は別スレッドで `max_bytes` まで読み、超えたら失敗。起動できない・時間切れは `None`
-    /// （時間切れでは止めて、回収は切り離す）。終了の回収は [`reap_bounded`]。
+    /// 標準出力は別スレッドで `max_bytes` まで読み、超えたら失敗。`Some` を返すのは、期限内に終了を観測できたときだけ。
+    /// 起動できない・時間切れは `None`（時間切れでは必ず `kill` してから回収を切り離す）。終了の回収は [`reap_bounded`]。
+    /// 期限は 1 本だけで、ここで待ち直さない。
     fn run_helper(
         program: &str,
         args: &[&str],
-        timeout: Duration,
+        deadline: Instant,
         max_bytes: usize,
     ) -> Option<Helper> {
-        let deadline = Instant::now().checked_add(timeout)?;
+        if Instant::now() >= deadline {
+            return None;
+        }
         let mut child = Command::new(program)
             .args(args)
             .stdin(Stdio::null())
@@ -291,8 +303,7 @@ mod unix {
             .ok()?;
         let limit = u64::try_from(max_bytes).ok()?.checked_add(1)?;
         let Some(out) = child.stdout.take() else {
-            let _ = child.kill();
-            reap_bounded(child, Instant::now() + HELPER_TIMEOUT);
+            reap_bounded(child, deadline);
             return None;
         };
         let (tx, rx) = mpsc::channel();
@@ -302,23 +313,21 @@ mod unix {
             let _ = tx.send(read.map(|_| bytes));
         });
         if spawned.is_err() {
-            let _ = child.kill();
-            reap_bounded(child, Instant::now() + HELPER_TIMEOUT);
+            reap_bounded(child, deadline);
             return None;
         }
-        // 標準出力を読み切るまでの待ちは、全体の `timeout` でなく期限までの残り時間。
+        // 標準出力を読み切るまでの待ちは、期限までの残り時間。
         let remaining = deadline.saturating_duration_since(Instant::now());
         let stdout = match rx.recv_timeout(remaining) {
             Ok(Ok(bytes)) if bytes.len() <= max_bytes => bytes,
             _ => {
-                let _ = child.kill();
-                reap_bounded(child, Instant::now() + HELPER_TIMEOUT);
+                reap_bounded(child, deadline);
                 return None;
             }
         };
         let code = match reap_bounded(child, deadline) {
-            Reap::Status(status) => status.code(),
-            Reap::Unreapable | Reap::TimedOut => None,
+            Reap::Status(status) if Instant::now() <= deadline => status.code(),
+            Reap::Status(_) | Reap::Unreapable | Reap::TimedOut => return None,
         };
         Some(Helper { stdout, code })
     }
@@ -331,7 +340,12 @@ mod unix {
     /// 回収が `ECHILD` で失敗する（`SIGCHLD` が無視されて子が自動で回収される）か時間切れなら、子を起動してはいけない。
     /// 未回収の子の pid（とグループの ID）が再利用されない、という以降の全経路の前提がここで確かめられる。
     /// 前提は、実行中にこのプロセスの `SIGCHLD` の扱いを変えないこと。
-    fn children_are_reapable() -> bool {
+    fn children_are_reapable(deadline: Instant) -> bool {
+        let now = Instant::now();
+        if now >= deadline {
+            return false;
+        }
+        let reap_deadline = now + HELPER_TIMEOUT.min(deadline - now);
         let Ok(child) = Command::new("/usr/bin/true")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -341,7 +355,7 @@ mod unix {
             return false;
         };
         matches!(
-            reap_bounded(child, Instant::now() + HELPER_TIMEOUT),
+            reap_bounded(child, reap_deadline),
             Reap::Status(status) if status.success()
         )
     }
@@ -360,13 +374,14 @@ mod unix {
         fn observe(&mut self, limit: Duration) -> Observation {
             let pid = self.pid.to_string();
             let args = ["-o", "stat=", "-p", &pid];
-            match run_helper("/bin/ps", &args, limit, HELPER_MAX_BYTES) {
-                Some(helper) => match parse_ps_stat(&helper.stdout) {
+            let deadline = Instant::now() + limit;
+            match run_helper("/bin/ps", &args, deadline, HELPER_MAX_BYTES) {
+                Some(helper) if helper.code == Some(0) => match parse_ps_stat(&helper.stdout) {
                     ChildState::Zombie => Observation::Zombie,
                     ChildState::Running => Observation::Running,
                     ChildState::Unreadable => Observation::Unobservable,
                 },
-                None => Observation::Unobservable,
+                Some(_) | None => Observation::Unobservable,
             }
         }
 
@@ -376,7 +391,8 @@ mod unix {
                 Signal::Kill => "KILL",
             };
             let target = format!("-{}", self.pid);
-            run_helper("/bin/kill", &["-s", name, "--", &target], limit, 4096)
+            let deadline = Instant::now() + limit;
+            run_helper("/bin/kill", &["-s", name, "--", &target], deadline, 4096)
                 .is_some_and(|h| h.code == Some(0))
         }
 
@@ -387,10 +403,11 @@ mod unix {
         }
 
         fn group_live(&mut self, limit: Duration) -> Option<usize> {
+            let deadline = Instant::now() + limit;
             let helper = run_helper(
                 "/bin/ps",
                 &["-A", "-o", "pgid=,stat="],
-                limit,
+                deadline,
                 HELPER_MAX_BYTES,
             )?;
             if helper.code != Some(0) {
@@ -424,7 +441,7 @@ mod unix {
             .ok()
             .and_then(|n| n.checked_add(1))
             .ok_or(RunFailure)?;
-        if !children_are_reapable() {
+        if !children_are_reapable(deadline) {
             return Err(RunFailure);
         }
         let mut command = Command::new(program);
@@ -434,6 +451,10 @@ mod unix {
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
         std::os::unix::process::CommandExt::process_group(&mut command, 0);
+        // 入口の確認に時間を使ったので、起動の直前にも全体の期限を確かめる。
+        if Instant::now() >= deadline {
+            return Err(RunFailure);
+        }
         let mut child = command.spawn().map_err(|_| RunFailure)?;
         let stdout = child.stdout.take();
         let mut ops = RealOps {
