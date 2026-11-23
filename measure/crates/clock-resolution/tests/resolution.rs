@@ -96,11 +96,11 @@ fn seconds_span_rounds_half_away_from_zero() {
 #[test]
 fn cpu_resolution_reports_min_nonzero_and_distribution() {
     let r = cpu_resolution(&[0, 0, 41, 83, 83, 125]).unwrap();
-    assert_eq!(r.readings, 6);
-    assert_eq!(r.resolution_ns, 41);
-    assert_eq!(r.differences, vec![0, 0, 41, 42, 42]);
+    assert_eq!(r.readings(), 6);
+    assert_eq!(r.resolution_ns(), 41);
+    assert_eq!(r.differences(), [0, 0, 41, 42, 42]);
     assert_eq!(
-        runs(&r.differences).collect::<Vec<_>>(),
+        runs(r.differences()).collect::<Vec<_>>(),
         vec![(0, 2), (41, 1), (42, 2)]
     );
     assert_eq!(
@@ -336,6 +336,27 @@ fn an_unallocatable_argument_count_is_an_allocation_error() {
     assert_eq!(args_from_os(HugeArgs), Err(ResolutionError::Allocation));
 }
 
+/// 実際の要素数より短い長さを名乗る引数の列（`len()` は 1 を返すが 3 つ返す）。
+struct ShortLen(std::vec::IntoIter<std::ffi::OsString>);
+
+impl Iterator for ShortLen {
+    type Item = std::ffi::OsString;
+    fn next(&mut self) -> Option<Self::Item> {
+        self.0.next()
+    }
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (1, Some(1))
+    }
+}
+
+impl ExactSizeIterator for ShortLen {}
+
+#[test]
+fn an_argument_list_longer_than_its_declared_length_is_returned_whole() {
+    let list = ShortLen(vec!["--run-id".into(), "r1".into(), "x".into()].into_iter());
+    assert_eq!(args_from_os(list), Ok(args(&["--run-id", "r1", "x"])));
+}
+
 /// 書き込みも flush も失敗する出力。
 struct Broken;
 
@@ -346,6 +367,33 @@ impl Write for Broken {
     fn flush(&mut self) -> std::io::Result<()> {
         Err(std::io::Error::other("flush"))
     }
+}
+
+#[test]
+fn write_summary_maps_a_failing_output_to_the_output_error() {
+    let config = parse_args(&args(&["--run-id", "r1"])).unwrap();
+    let start = Duration::new(1_795_132_800, 0);
+    let end = Duration::new(1_795_132_801, 0);
+    assert_eq!(
+        write_summary(&config, start, end, &[0, 41, 83], &mut Broken),
+        Err(ResolutionError::Output)
+    );
+}
+
+#[test]
+fn write_summary_maps_a_failing_flush_to_the_output_error() {
+    let config = parse_args(&args(&["--run-id", "r1"])).unwrap();
+    let start = Duration::new(1_795_132_800, 0);
+    let end = Duration::new(1_795_132_801, 0);
+    let mut out = Sink {
+        fail_flush: true,
+        ..Sink::default()
+    };
+    assert_eq!(
+        write_summary(&config, start, end, &[0, 41, 83], &mut out),
+        Err(ResolutionError::Output)
+    );
+    assert_eq!(out.bytes.iter().filter(|b| **b == b'\n').count(), 1);
 }
 
 #[test]

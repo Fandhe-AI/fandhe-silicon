@@ -254,12 +254,29 @@ pub fn elapsed_ns(readings: &[Instant]) -> Result<Vec<u64>, ResolutionError> {
 /// 分解能と差の分布。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Resolution {
+    readings: u64,
+    resolution_ns: u64,
+    differences: Vec<u64>,
+}
+
+impl Resolution {
     /// 読んだ回数。
-    pub readings: u64,
+    pub fn readings(&self) -> u64 {
+        self.readings
+    }
+
     /// 0 でない最小の差（ns）。
-    pub resolution_ns: u64,
+    pub fn resolution_ns(&self) -> u64 {
+        self.resolution_ns
+    }
+
     /// 差の値（ns）を昇順に並べた列。分布（差の値 → 回数）は [`runs`] で数える。
-    pub differences: Vec<u64>,
+    ///
+    /// フィールドは非公開で、[`cpu_resolution`] だけが作る。書き出し（`write_summary_json`）が
+    /// 「昇順・値ごとに 1 回」の形を保てるようにするため。
+    pub fn differences(&self) -> &[u64] {
+        &self.differences
+    }
 }
 
 /// 続けて読んだ時刻（先頭からの ns）から、CPU の時計の分解能と差の分布を作る。
@@ -304,6 +321,11 @@ where
     let args = args.into_iter();
     let mut out = reserve(args.len())?;
     for a in args {
+        // `len()` は safe な trait の申告で実数より小さいことがあるので、足りなければ try_reserve で増やす。
+        if out.len() == out.capacity() {
+            out.try_reserve(1)
+                .map_err(|_| ResolutionError::Allocation)?;
+        }
         out.push(
             a.into_string()
                 .map_err(|_| ResolutionError::Usage("invalid value"))?,
@@ -531,12 +553,22 @@ mod tests {
             "q\"b\\s\n\r\t\u{1}\u{7f}",
             "\u{e9}\u{1f600}",
         ] {
-            let mut expected = String::new();
-            measure_perf::json::push_string(&mut expected, s);
-            let mut got = Vec::new();
-            write_json_string(&mut got, s).unwrap();
-            assert_eq!(got, expected.as_bytes());
+            assert_same_bytes(s);
         }
+        // 全 Unicode スカラー値を 1 文字ずつ。
+        let mut buf = [0u8; 4];
+        for c in char::MIN..=char::MAX {
+            assert_same_bytes(c.encode_utf8(&mut buf));
+        }
+    }
+
+    /// `s` を両方の書き方で出し、バイトが同じことを確かめる。
+    fn assert_same_bytes(s: &str) {
+        let mut expected = String::new();
+        measure_perf::json::push_string(&mut expected, s);
+        let mut got = Vec::new();
+        write_json_string(&mut got, s).unwrap();
+        assert_eq!(got, expected.as_bytes(), "input {s:?}");
     }
 
     #[test]
