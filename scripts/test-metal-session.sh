@@ -244,6 +244,21 @@ echo "{ 1.0 2.0 }" >"${fix}/loadavg"
 ms probe
 pj "probe: short load average is unavailable" 'd["loadavg"] is None'
 
+# 負荷平均の桁の境界は、ほかの値を正常に戻して負荷平均だけで終了コードが決まる形で確かめる。
+write_probe_fixtures
+echo "{ 0.0001 1 1 }" >"${fix}/loadavg"
+ms probe
+expect "probe: four fraction digits exits 1" 1 "1 value(s) unavailable"
+pj "probe: four fraction digits is unavailable" 'd["loadavg"] is None and d["unavailable"] == ["loadavg"]'
+echo "{ 1234567 1 1 }" >"${fix}/loadavg"
+ms probe
+expect "probe: seven integer digits exits 1" 1 "1 value(s) unavailable"
+pj "probe: seven integer digits is unavailable" 'd["loadavg"] is None and d["unavailable"] == ["loadavg"]'
+echo "{ 999999.999 0.000 1 }" >"${fix}/loadavg"
+ms probe
+expect "probe: boundary load average exits 0" 0 '!value(s) unavailable'
+pj "probe: boundary load average is kept" 'd["loadavg"] == [999999.999, 0.0, 1.0] and d["unavailable"] == []'
+
 rm -f "${fix}/pmset_g"
 ms probe
 expect "probe: pmset failure exits 1" 1

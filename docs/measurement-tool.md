@@ -382,3 +382,17 @@ run ごとの記録を読んで run 間の集計を標準出力に出すコマ�
 | 表の行 | 前の値 → 今の値 | 測ったコマンド |
 | ------ | --------------- | -------------- |
 | 「今の値の補い（base 55fd9c1）」の `measure/Cargo.lock` の `[[package]]` の件数 | 13 件 → 15 件。13 件に `dispatch2` と `measure-kernel-accept` が加わった（`objc2` 系は 6 件のまま） | `grep -c '^\[\[package\]\]' measure/Cargo.lock`（15 が返る）、`grep '^name = ' measure/Cargo.lock`、`grep -c '^name = "objc2' measure/Cargo.lock`（6 が返る） |
+
+## probe の JSON から環境の断面を作る部品（TASK-2950・Issue #8488）
+
+`measure-perf` に、`scripts/metal-session.sh probe` の標準出力のバイト列から `EnvSnapshot` を作る `probe`（`measure/crates/perf/src/probe.rs`・外部依存は増えない）を足した。OS に依らず、probe を起動する処理は持たない。
+
+| 項目 | 振る舞い | 試験 |
+| ---- | -------- | ---- |
+| 公開面 | `env_snapshot_from_probe(&[u8]) -> Result<EnvSnapshot, ProbeError>`。`ProbeError` は `Json`・`Missing`・`WrongType`・`InvalidValue`・`Unavailable` の固定の種類で、値を含まない | `tests/probe.rs` の `errors_do_not_echo_values` |
+| 読むキー | `utc`・`power_source`・`low_power_mode`・`thermal_warning`・`loadavg`。`unavailable` を先に調べ、空の配列のときだけ読む（probe が取れなかった欄は null で `unavailable` に載るので `Unavailable` になる）。5 欄とも `Some` で返す。`unavailable` が空のときの欠け・null は `Missing`、型の誤りは `WrongType`、時刻・電源の綴り・負荷平均の字句の誤りは `InvalidValue` | `missing_keys_fail`・`null_values_fail`・`wrong_types_fail`・`malformed_values_fail` |
+| `loadavg` | 数 3 つの配列。字句を空白 1 つで連結して `LoadAvg::parse` に渡す（`f64` を経由しない）。長さが 3 でない・数でない要素は失敗 | `loadavg_keeps_lexemes` |
+| `unavailable` | 空の配列のときだけ通す。非空・欠け・null・配列でない値は `Unavailable`。`reference.*` だけが原因で 5 値が有効な出力（probe は終了コード 1）も失敗 | `unavailable_must_be_an_empty_array` |
+| 読まないキー | `reference`・`not_probed`。JSON を出すときの probe の終了コードは `unavailable` の配列で決まり、空なら 0、非空なら 1 | `reference_and_not_probed_are_not_read` |
+
+確かめ方は `make measure-verify`（`cargo test --manifest-path measure/Cargo.toml --locked --test probe` で単独でも流せる）。

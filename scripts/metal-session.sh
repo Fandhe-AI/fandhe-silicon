@@ -183,7 +183,8 @@ else:
     put(out, "thermal_warning", None)
 
 la = read("loadavg")
-num = r"([0-9]+(?:\.[0-9]+)?)"
+# 受ける範囲は measure-perf の LoadAvg::parse に揃える（整数部 1〜6 桁、小数部は無しか 1〜3 桁）。
+num = r"([0-9]{1,6}(?:\.[0-9]{1,3})?)"
 m = None if la is None else re.fullmatch(r"\s*\{?\s*" + num + r"\s+" + num + r"\s+" + num + r"\s*\}?\s*", la)
 put(out, "loadavg", None if m is None else [float(x) for x in m.groups()])
 
