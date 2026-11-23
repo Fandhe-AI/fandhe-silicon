@@ -77,7 +77,7 @@ test-session-record-check: ## scripts/session-record-check.sh 自体の回帰テ
 test-perf-record-check: ## scripts/perf-record-check.sh 自体の回帰テスト（合成 fixture。bash + python3。cargo・ネットワーク不要）。検査本体は引数が要るので make ターゲットを持たない（直接: scripts/perf-record-check.sh <path>）。直接: scripts/test-perf-record-check.sh
 	@scripts/test-perf-record-check.sh
 
-test-metal-session: ## scripts/metal-session.sh 自体の回帰テスト（macOS のコマンドは偽のコマンドで差し替える。bash + python3 + git。ネットワーク不要・Linux でも流れる）。本体はサブコマンドと引数が要るので make ターゲットを持たない（直接: scripts/metal-session.sh <probe|run|redact|scan>）。直接: scripts/test-metal-session.sh
+test-metal-session: ## scripts/metal-session.sh 自体の回帰テスト（macOS のコマンドは偽のコマンドで差し替える。bash + python3 + git。ネットワーク不要・Linux でも流れる）。本体はサブコマンドと引数が要るので make ターゲットを持たない（直接: scripts/metal-session.sh <probe|pinned-build|run|redact|scan>）。直接: scripts/test-metal-session.sh
 	@scripts/test-metal-session.sh
 
 wasm-node-check: ## wasm32 の .wasm を wasm-bindgen の glue 越しに Node で呼び、結果を参照と照合して行ごとに match / mismatch / not-run を出す土台（Node v24.13.0 と wasm-bindgen の CLI が要る実物の実行。CI の wasm-macos ジョブが呼ぶ）。直接: scripts/wasm-node-check.sh [--wasm <path>] [--wasm-simd128 <path>] [--cases <path>] [--output-dir <dir>] [--record-dir <dir> --record-combination <name>] / scripts/wasm-node-check.sh --recount <dir> [--expect-cases <cases.json>]（書き出しは選んだときだけ。選ばなければ出力と終了コードは不変）

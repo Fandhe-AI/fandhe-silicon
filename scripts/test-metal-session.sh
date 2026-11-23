@@ -1078,6 +1078,144 @@ done
 ms run --combination metal-mac-mini --gate-cell "$(python3 -I -c "print('a' * 65)")" --developer-dir "${devdir}" -- cargo test
 expect "run: gate cell over 64 bytes" 2 "too long"
 
+# ---- pinned-build ----
+
+# 一時のリポジトリ（本体と lib.sh の写し・空の measure/Cargo.toml）で流す。本物のリポジトリは触らない。
+pb="${work}/pb"
+pbrepo="${pb}/repo"
+pbbin="${work}/pbbin"
+mkdir -p "${pbrepo}/scripts" "${pbrepo}/measure" "${pbbin}"
+cp "${MS}" "${DIR}/lib.sh" "${pbrepo}/scripts/"
+: >"${pbrepo}/measure/Cargo.toml"
+git -C "${pbrepo}" init -q
+git -C "${pbrepo}" add -A
+git -C "${pbrepo}" -c user.name=example -c user.email=example@example.invalid commit -q -m init
+MSP="${pbrepo}/scripts/metal-session.sh"
+PB_REC="${work}/pb-cargo.txt"
+PB_RC="${work}/pb-rc"
+# 偽の cargo: 引数・作業ディレクトリ・環境（名前と値の全部）と、CARGO_HOME が空のディレクトリかを控える。
+# `env -i` で環境が絞られるので、控えの置き場と終了コードの置き場は、この場で埋め込む。
+cat >"${pbbin}/cargo.tmpl" <<'TMPL'
+#!/bin/sh
+{
+  echo "CWD=$(pwd)"
+  for a in "$@"; do echo "ARG=$a"; done
+  env | sort | sed "s/^/ENV:/"
+  if [ -d "$CARGO_HOME" ] && [ -z "$(ls -A "$CARGO_HOME")" ]; then echo "HOME_EMPTY=yes"; else echo "HOME_EMPTY=no"; fi
+} >"__REC__"
+exit "$(cat "__RC__" 2>/dev/null || echo 0)"
+TMPL
+sed -e "s|__REC__|${PB_REC}|" -e "s|__RC__|${PB_RC}|" "${pbbin}/cargo.tmpl" >"${pbbin}/cargo"
+rm -f "${pbbin}/cargo.tmpl"
+chmod +x "${pbbin}/cargo"
+
+# msp <引数...>: 一時のリポジトリの本体を、偽の cargo を先頭にした PATH で流す。
+msp() {
+  rc=0
+  PATH="${pbbin}:${PATH}" "${BASH}" "${MSP}" "$@" >"${OUT_F}" 2>"${ERR_F}" </dev/null || rc=$?
+}
+
+pbt="${work}/pb-target"
+rm -f "${PB_REC}"
+RUSTFLAGS='-C opt-level=1' CARGO_ENCODED_RUSTFLAGS='x' CARGO_BUILD_RUSTFLAGS='y' CARGO_PROFILE_RELEASE_LTO=true \
+  CARGO_TARGET_DIR="${work}/other-target" CARGO_INCREMENTAL=1 RUSTC_WRAPPER=example-wrapper \
+  msp pinned-build --target-dir "${pbt}"
+expect "pinned-build: exits 0 when the checks pass" 0
+check "pinned-build: cargo gets the fixed command" "$(grep -qx 'ARG=build' "${PB_REC}" && grep -qx 'ARG=--locked' "${PB_REC}" && grep -qx 'ARG=--release' "${PB_REC}" && grep -qx 'ARG=--manifest-path' "${PB_REC}" && grep -qx 'ARG=measure/Cargo.toml' "${PB_REC}" && grep -qx 'ARG=-p' "${PB_REC}" && grep -qx 'ARG=measure-clock-resolution' "${PB_REC}" && grep -qx 'ARG=--bins' "${PB_REC}" && grep -qx "ARG=${pbt}" "${PB_REC}" && echo 0 || echo 1)"
+check "pinned-build: no --config is passed" "$(grep -q 'ARG=--config' "${PB_REC}" && echo 1 || echo 0)"
+check "pinned-build: runs at the repository root" "$(grep -qx "CWD=$(cd "${pbrepo}" && pwd -P)" "${PB_REC}" && echo 0 || echo 1)"
+check "pinned-build: the pin is set" "$(grep -qx 'ENV:CLOCK_RESOLUTION_PINNED_BUILD=1' "${PB_REC}" && echo 0 || echo 1)"
+check "pinned-build: CARGO_HOME is an empty directory" "$(grep -qx 'HOME_EMPTY=yes' "${PB_REC}" && grep -q '^ENV:CARGO_HOME=' "${PB_REC}" && echo 0 || echo 1)"
+check "pinned-build: the caller's cargo and rustc variables are not passed" "$(grep -E '^ENV:(RUSTFLAGS|CARGO_ENCODED_RUSTFLAGS|CARGO_BUILD_RUSTFLAGS|CARGO_PROFILE_RELEASE_LTO|CARGO_TARGET_DIR|CARGO_INCREMENTAL|RUSTC_WRAPPER)=' "${PB_REC}" >/dev/null && echo 1 || echo 0)"
+check "pinned-build: only the narrowed variables reach cargo" "$(grep '^ENV:' "${PB_REC}" | sed 's/=.*//' | grep -vE '^ENV:(PATH|HOME|CARGO_HOME|CLOCK_RESOLUTION_PINNED_BUILD|RUSTUP_HOME|PWD|SHLVL|_|OLDPWD)$' >/dev/null && echo 1 || echo 0)"
+cargo_home_used="$(sed -n 's/^ENV:CARGO_HOME=//p' "${PB_REC}")"
+check "pinned-build: the temporary CARGO_HOME is removed afterwards" "$([ -n "${cargo_home_used}" ] && [ ! -e "${cargo_home_used}" ] && echo 0 || echo 1)"
+
+# RUSTUP_HOME は設定されているときだけ渡す。
+rm -f "${PB_REC}"
+RUSTUP_HOME="${work}/example-rustup" msp pinned-build --target-dir "${pbt}"
+expect "pinned-build: exits 0 with RUSTUP_HOME set" 0
+check "pinned-build: RUSTUP_HOME is passed when set" "$(grep -qx "ENV:RUSTUP_HOME=${work}/example-rustup" "${PB_REC}" && echo 0 || echo 1)"
+rm -f "${PB_REC}"
+env -u RUSTUP_HOME PATH="${pbbin}:${PATH}" "${BASH}" "${MSP}" pinned-build --target-dir "${pbt}" >"${OUT_F}" 2>"${ERR_F}" </dev/null && rc=0 || rc=$?
+expect "pinned-build: exits 0 without RUSTUP_HOME" 0
+check "pinned-build: RUSTUP_HOME is not invented" "$(grep -q '^ENV:RUSTUP_HOME=' "${PB_REC}" && echo 1 || echo 0)"
+
+# cargo の終了コードをそのまま返す。
+rm -f "${PB_REC}"
+echo 7 >"${PB_RC}"
+msp pinned-build --target-dir "${pbt}"
+rm -f "${PB_RC}"
+expect "pinned-build: returns the cargo exit code" 7
+
+# 空のディレクトリは使える。
+mkdir -p "${work}/pb-empty-target"
+rm -f "${PB_REC}"
+msp pinned-build --target-dir "${work}/pb-empty-target"
+expect "pinned-build: an empty target directory is accepted" 0
+
+# 出力先の条件・引数の誤用。何もビルドしない。
+mkdir -p "${work}/pb-full-target"
+: >"${work}/pb-full-target/file"
+: >"${work}/pb-file-target"
+for bad in "${work}/pb-full-target" "${work}/pb-file-target" ''; do
+  rm -f "${PB_REC}"
+  msp pinned-build --target-dir "${bad}"
+  expect "pinned-build: refuses target '${bad##*/}'" 2 "error:"
+  check "pinned-build: nothing is built for target '${bad##*/}'" "$([ ! -e "${PB_REC}" ] && echo 0 || echo 1)"
+done
+for bad_args in "" "--target-dir" "--other x" "--target-dir x y" "x"; do
+  rm -f "${PB_REC}"
+  # shellcheck disable=SC2086 # 合成の固定の語を分割して渡す
+  msp pinned-build ${bad_args}
+  expect "pinned-build: usage error for '${bad_args}'" 2 "usage:"
+  check "pinned-build: nothing is built for usage error '${bad_args}'" "$([ ! -e "${PB_REC}" ] && echo 0 || echo 1)"
+done
+
+# 作業ツリーが clean でないとき（未追跡のファイル・変更）。
+: >"${pbrepo}/untracked.txt"
+rm -f "${PB_REC}"
+msp pinned-build --target-dir "${pbt}"
+expect "pinned-build: an untracked file is refused" 2 "work tree is not clean"
+check "pinned-build: nothing is built with an untracked file" "$([ ! -e "${PB_REC}" ] && echo 0 || echo 1)"
+rm -f "${pbrepo}/untracked.txt"
+echo changed >"${pbrepo}/measure/Cargo.toml"
+msp pinned-build --target-dir "${pbt}"
+expect "pinned-build: a modified file is refused" 2 "work tree is not clean"
+: >"${pbrepo}/measure/Cargo.toml"
+msp pinned-build --target-dir "${pbt}"
+expect "pinned-build: a clean tree is accepted again" 0
+
+# リポジトリのルートとその祖先の cargo の設定ファイル。
+for cfg in "${pbrepo}/.cargo/config" "${pbrepo}/.cargo/config.toml" "${pb}/.cargo/config" "${pb}/.cargo/config.toml" "${work}/.cargo/config.toml"; do
+  mkdir -p "$(dirname "${cfg}")"
+  : >"${cfg}"
+  rm -f "${PB_REC}"
+  # ルートの設定ファイルは未追跡のファイルでもあるので、先に追跡して clean にする。
+  case "${cfg}" in
+    "${pbrepo}"/*)
+      git -C "${pbrepo}" add -f -A
+      git -C "${pbrepo}" -c user.name=example -c user.email=example@example.invalid commit -q -m cfg
+      ;;
+  esac
+  msp pinned-build --target-dir "${pbt}"
+  expect "pinned-build: a cargo config at ${cfg#"${work}"/} is refused" 2 "cargo config file"
+  check "pinned-build: nothing is built with a cargo config at ${cfg#"${work}"/}" "$([ ! -e "${PB_REC}" ] && echo 0 || echo 1)"
+  case "${cfg}" in
+    "${pbrepo}"/*)
+      git -C "${pbrepo}" rm -q -f --cached "${cfg#"${pbrepo}"/}"
+      git -C "${pbrepo}" -c user.name=example -c user.email=example@example.invalid commit -q -m uncfg
+      ;;
+  esac
+  rm -f "${cfg}"
+done
+msp pinned-build --target-dir "${pbt}"
+expect "pinned-build: accepted again once the config files are gone" 0
+
+# 使い方の一覧に出る。
+ms
+expect "usage: lists pinned-build" 2 "pinned-build --target-dir"
+
 # ---- 綴りの同期 ----
 
 # 環境変数の名前と組み合わせの名前が、Rust 側（試験の枠）と本体で揃っていること。

@@ -6,6 +6,7 @@
 #
 # 使い方:
 #   scripts/metal-session.sh probe
+#   scripts/metal-session.sh pinned-build --target-dir <dir>
 #   scripts/metal-session.sh run --combination <name> [--permissions <csv>] [--validation-layer] [--gate-cell <id>] [--developer-dir <dir>] [--no-caffeinate] -- <command> [args...]
 #   scripts/metal-session.sh redact <words-file> <input> <output>
 #   scripts/metal-session.sh scan <words-file> <file>...
@@ -19,6 +20,16 @@
 #   コマンドの出力は全文を流さず、正規表現で数値と決まった語だけを取り出す
 #   （ホスト名・ユーザー名・プロセス名・識別子は出力に出ない）。
 #   常駐プロセスと GUI のログインの状態は人が記入する欄で、触れない（`not_probed` に名前を出す）。
+# pinned-build: `measure-clock-resolution` の bin を、Cargo の設定の影響を受けない形でビルドする入口。
+#   引数は出力先の --target-dir <dir> だけで、<dir> は存在しない、または空のディレクトリに限る。ビルドの前に、
+#   作業ツリーが clean であること（未追跡のファイルも無いこと）と、リポジトリのルートとその祖先の全部に
+#   `.cargo/config`・`.cargo/config.toml` が無いことを確かめ、どれかに当たれば何もビルドせず 2 で終わる。
+#   `mktemp -d` の空の CARGO_HOME を使い、`env -i` で環境を絞る（PATH・HOME・RUSTUP_HOME〔設定されているときだけ〕と
+#   CARGO_HOME だけ。`CARGO_*` と RUSTFLAGS 系は渡さない）。その環境でだけ CLOCK_RESOLUTION_PINNED_BUILD=1 を付け、
+#   `cargo build --locked --release --manifest-path measure/Cargo.toml -p measure-clock-resolution --bins --target-dir <dir>` を流す
+#   （`--config` は渡さない）。終わったら一時の CARGO_HOME を消す。cargo の終了コードをそのまま返す。
+#   空の CARGO_HOME なので、依存の取得にはネットワークが要る。この印は、このスクリプトが設定を確かめて付ける。
+#   手で環境変数を付けたビルドは、この確かめを通っていない。
 # run: 試験の枠が読む環境変数と DEVELOPER_DIR を設定して、`--` 以降のコマンドを exec する。
 #   --validation-layer を付けたときだけ、検証レイヤーの環境変数（MTL_DEBUG_LAYER・MTL_SHADER_VALIDATION）を
 #   どちらも 1 にする。付けないときは 2 つとも外し、呼び出し側の環境から引き継がない。
@@ -72,6 +83,7 @@ usage() {
   cat >&2 <<'EOF'
 usage:
   metal-session.sh probe
+  metal-session.sh pinned-build --target-dir <dir>
   metal-session.sh run --combination <name> [--permissions <csv>] [--validation-layer] [--gate-cell <id>] [--developer-dir <dir>] [--no-caffeinate] -- <command> [args...]
       example name: metal-mac-mini
   metal-session.sh redact <words-file> <input> <output>
@@ -205,6 +217,58 @@ if unavailable:
     print("error: %d value(s) unavailable" % len(unavailable), file=sys.stderr)
     sys.exit(1)
 PY
+}
+
+# ---- pinned-build ----
+
+# pinned-build --target-dir <dir>: Cargo の設定の影響を受けない形でビルドし、確かめたビルドの印を付ける。
+cmd_pinned_build() {
+  [ "$#" -eq 2 ] && [ "$1" = "--target-dir" ] || usage
+  local target="$2"
+  [ -n "${target}" ] || die "--target-dir must not be empty"
+  if [ -e "${target}" ] || [ -L "${target}" ]; then
+    if [ -L "${target}" ] || [ ! -d "${target}" ] || [ -n "$(ls -A "${target}")" ]; then
+      die "--target-dir must not exist or must be an empty directory"
+    fi
+  fi
+  [ -n "${HOME:-}" ] || die "HOME is not set"
+  require_cmd git || exit 2
+  require_cmd cargo || exit 2
+  # 作業ツリーが clean であること（未追跡のファイルを含む）。
+  local dirty
+  dirty="$(git -C "${ROOT_DIR}" status --porcelain 2>/dev/null)" || die "not a git work tree"
+  [ -z "${dirty}" ] || die "work tree is not clean"
+  # リポジトリのルートとその祖先の全部に cargo の設定ファイルが無いこと。
+  local dir="${ROOT_DIR}" f
+  while :; do
+    for f in "${dir}/.cargo/config" "${dir}/.cargo/config.toml"; do
+      if [ -e "${f}" ] || [ -L "${f}" ]; then
+        die "a cargo config file exists at the repository root or an ancestor"
+      fi
+    done
+    [ "${dir}" != "/" ] || break
+    dir="$(dirname "${dir}")"
+  done
+  # 出力先は絶対パスにして渡す（cargo はリポジトリのルートで流す）。
+  case "${target}" in
+    /*) ;;
+    *) target="${PWD}/${target}" ;;
+  esac
+  local cargo_home
+  cargo_home="$(mktemp -d "${TMPDIR:-/tmp}/pinned-build-cargo-home.XXXXXX")"
+  # shellcheck disable=SC2064 # 展開は今の値で固定する
+  trap "rm -rf '${cargo_home}'" EXIT
+  local envargs=("PATH=${PATH}" "HOME=${HOME}" "CARGO_HOME=${cargo_home}" "CLOCK_RESOLUTION_PINNED_BUILD=1")
+  if [ -n "${RUSTUP_HOME:-}" ]; then
+    envargs+=("RUSTUP_HOME=${RUSTUP_HOME}")
+  fi
+  local rc=0
+  (
+    cd "${ROOT_DIR}"
+    env -i "${envargs[@]}" cargo build --locked --release --manifest-path measure/Cargo.toml \
+      -p measure-clock-resolution --bins --target-dir "${target}"
+  ) || rc=$?
+  return "${rc}"
 }
 
 # ---- run ----
@@ -818,6 +882,7 @@ sub="$1"
 shift
 case "${sub}" in
   probe) cmd_probe "$@" ;;
+  pinned-build) cmd_pinned_build "$@" ;;
   run) cmd_run "$@" ;;
   redact) cmd_redact "$@" ;;
   scan) cmd_scan "$@" ;;
