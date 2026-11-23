@@ -10,8 +10,9 @@ use measure_clock_resolution::gpu::{
     BuildInfo, GPU_MEASURED, GPU_WARMUP, GpuConfig, GpuError, LIBRARY_VERSIONS, PROBE_MAX_BYTES,
     RunValues, build_record, cargo_lock_sha256, check_launch_total, confirm_machine_named,
     embedded_build_profile, parse_gpu_args, profile_dir_from_out_dir, profile_from,
-    reject_extra_rustflags, reject_profile_overrides, resolution_of, run_main, run_probe,
-    run_probe_with_grace, run_steps, run_with, target_features_from, validation_layers_from,
+    reject_extra_rustflags, reject_profile_overrides, reject_unpinned_build, resolution_of,
+    run_main, run_probe, run_probe_with_grace, run_steps, run_with, target_features_from,
+    validation_layers_from,
 };
 use measure_clock_resolution::{ResolutionError, runs};
 use measure_metal_gemm_arm::ArmError;
@@ -1034,7 +1035,15 @@ fn the_embedded_build_settings_are_recordable() {
 
 #[test]
 fn the_current_build_info_carries_the_embedded_settings() {
-    let current = BuildInfo::current().unwrap();
+    // 印の無いビルド（通常の試験のビルド）では作れない。印のあるビルドでは埋めた設定がそのまま入る。
+    let current = match BuildInfo::current() {
+        Ok(current) => current,
+        Err(e) => {
+            assert_eq!(e, GpuError::Value);
+            assert_ne!(env!("CLOCK_RESOLUTION_PINNED_BUILD"), "1");
+            return;
+        }
+    };
     assert_eq!(
         current.target_features,
         target_features_from(env!("CLOCK_RESOLUTION_TARGET_FEATURES")).unwrap()
@@ -1238,4 +1247,53 @@ fn the_steps_run_in_the_fixed_order_when_the_precheck_passes() {
             "probe"
         ]
     );
+}
+
+#[test]
+fn a_build_without_the_pin_is_refused() {
+    assert_eq!(reject_unpinned_build("1"), Ok(()));
+    for other in ["", "0", "true", "11", " 1", "1 "] {
+        assert_eq!(
+            reject_unpinned_build(other),
+            Err(GpuError::Value),
+            "{other:?}"
+        );
+    }
+}
+
+#[test]
+fn the_build_step_fails_without_the_pin_before_the_source_the_machine_check_or_any_probe() {
+    // 手順の本体は、ビルドの段の失敗でソースの読み込み・機種の確認・probe を呼ばない。
+    let dir = TempDir::new("order-unpinned");
+    let config = config_in(&dir.0);
+    let log = std::cell::RefCell::new(Vec::new());
+    let secs = Cell::new(WALL_START);
+    let result = run_steps(
+        &config,
+        &mut Vec::new(),
+        || {
+            log.borrow_mut().push("build");
+            reject_unpinned_build("").map(|()| build_info())
+        },
+        || {
+            log.borrow_mut().push("load-source");
+            Ok(String::new())
+        },
+        || {
+            log.borrow_mut().push("confirm-machine");
+            Ok(())
+        },
+        || {
+            log.borrow_mut().push("probe");
+            Ok(probe_json("2000-01-01T00:02:00Z"))
+        },
+        |_: &String| {
+            log.borrow_mut().push("measure");
+            Ok(synthetic_times(true))
+        },
+        clock(&secs),
+    );
+    assert_eq!(result, Err(GpuError::Value));
+    assert_eq!(*log.borrow(), ["build"]);
+    assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 0);
 }

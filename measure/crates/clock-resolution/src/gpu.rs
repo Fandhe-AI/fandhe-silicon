@@ -358,6 +358,19 @@ pub fn reject_profile_overrides(overrides: &str) -> Result<(), GpuError> {
     }
 }
 
+/// 確かめたビルドの入口の印が無いビルドなら [`GpuError::Value`]。
+///
+/// `pinned` は `build.rs` が環境変数 `CLOCK_RESOLUTION_PINNED_BUILD` から埋めた値で、ちょうど `1` のときだけ通す。
+/// Cargo の設定（設定ファイルの package 単位の上書きなど）は bin から確かめられない。印は、それを確かめたビルドの入口が付けるもので、
+/// bin はその確かめ自体をしない。印の無いビルドは記録を作らない。
+pub fn reject_unpinned_build(pinned: &str) -> Result<(), GpuError> {
+    if pinned == "1" {
+        Ok(())
+    } else {
+        Err(GpuError::Value)
+    }
+}
+
 /// rustc に追加のフラグが渡ったビルドなら [`GpuError::Value`]。
 ///
 /// `flags_set` は `build.rs` が埋めた印（フラグが空でなければ `"1"`、空なら空文字）。`RUSTFLAGS` や設定ファイルの
@@ -420,6 +433,7 @@ pub fn validation_layers_from(lookup: impl Fn(&str) -> Option<OsString>) -> Vali
 impl BuildInfo {
     /// この bin のビルドと環境変数から作る。コンパイル時の設定の実際の値を書くだけで、選ばない。
     pub fn current() -> Result<Self, GpuError> {
+        reject_unpinned_build(env!("CLOCK_RESOLUTION_PINNED_BUILD"))?;
         reject_extra_rustflags(env!("CLOCK_RESOLUTION_RUSTFLAGS_SET"))?;
         let os_name = if cfg!(target_os = "macos") {
             OsName::Macos
