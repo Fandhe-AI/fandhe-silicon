@@ -6,17 +6,42 @@
 
 use std::path::Path;
 
-use measure_metal_gemm_arm::source::{ELEMENTWISE_SOURCE_SHA256, load_source_against};
+use measure_metal_gemm_arm::source::{
+    ELEMENTWISE_SOURCE_SHA256, load_source_against, verify_elementwise_source,
+};
 use measure_metal_gemm_arm::{ArmError, run_single_element_add_gpu_times};
 
 /// 照合済みのカーネルのソースのパスを渡す環境変数の名前。
 const SOURCE_ENV: &str = "FANDHE_SILICON_ELEMENTWISE_SOURCE";
 
-/// 試験の warmup の回数。
+/// 試験の (warmup, 計測) の回数の組。合計が偶数（8）と奇数（7）の両方を流し、
+/// 最後の出力が残るバッファが 2 通りに分かれる経路を両方通す。
+const COUNTS: [(usize, usize); 2] = [(3, 5), (3, 4)];
+
+/// 拒否の試験に使う warmup の回数。
 const WARMUP: usize = 3;
 
-/// 試験の計測の回数。
+/// 拒否の試験に使う計測の回数。
 const MEASURED: usize = 5;
+
+/// 環境変数が指す、固定の sha256 に合うソースを読む。環境変数が無い・照合が通らないときは panic する。
+fn load_pinned_source() -> String {
+    let path = std::env::var_os(SOURCE_ENV).filter(|v| !v.is_empty());
+    let Some(path) = path else {
+        panic!("kernel source path env is not set");
+    };
+    match load_source_against(Path::new(&path), &ELEMENTWISE_SOURCE_SHA256) {
+        Ok(s) => s,
+        Err(e) => panic!("kernel source rejected: {e}"),
+    }
+}
+
+#[test]
+#[ignore = "reads the kernel source file named by the environment; run only in a dedicated device session"]
+fn pinned_source_is_accepted_without_a_device() {
+    let source = load_pinned_source();
+    assert!(verify_elementwise_source(source.as_bytes()).is_ok());
+}
 
 #[test]
 #[ignore = "touches the Metal device; run only in a dedicated device session"]
@@ -31,19 +56,14 @@ fn single_element_add_returns_one_time_per_launch() {
         Some(ArmError::LengthMismatch)
     );
 
-    let path = std::env::var_os(SOURCE_ENV).filter(|v| !v.is_empty());
-    let Some(path) = path else {
-        panic!("kernel source path env is not set");
-    };
-    let source = match load_source_against(Path::new(&path), &ELEMENTWISE_SOURCE_SHA256) {
-        Ok(s) => s,
-        Err(e) => panic!("kernel source rejected: {e}"),
-    };
-    let times = match run_single_element_add_gpu_times(&source, WARMUP, MEASURED) {
-        Ok(t) => t,
-        Err(e) => panic!("single element add failed: {e}"),
-    };
-    assert_eq!(times.warmup.len(), WARMUP);
-    assert_eq!(times.measured.len(), MEASURED);
-    assert!(times.max_total_threads_per_threadgroup >= 1);
+    let source = load_pinned_source();
+    for (warmup, measured) in COUNTS {
+        let times = match run_single_element_add_gpu_times(&source, warmup, measured) {
+            Ok(t) => t,
+            Err(e) => panic!("single element add failed: {e}"),
+        };
+        assert_eq!(times.warmup.len(), warmup);
+        assert_eq!(times.measured.len(), measured);
+        assert!(times.max_total_threads_per_threadgroup >= 1);
+    }
 }
