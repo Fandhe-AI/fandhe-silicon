@@ -2,7 +2,8 @@
 //!
 //! bin `gpu-resolution`（`src/bin/gpu-resolution.rs`）が [`run_main`] を呼ぶ。測定の本体は
 //! `measure_metal_gemm_arm::run_single_element_add_gpu_times`（macOS だけ）で、ここは次の順に進める。
-//! 出力先の事前確認、測定の直前の probe、測定、測定の直後の probe、分解能の算出、記録の書き出し、結果の 1 行。
+//! 出力先と記録のファイルの事前確認、ビルドの設定、カーネルのソースの読み込み、機種の確認、測定の直前の probe、測定、
+//! 測定の直後の probe、分解能の算出、記録の書き出し、結果の 1 行（順の本体は [`run_steps`]）。
 //! probe は `scripts/metal-session.sh probe` を引数で受けたパスで直に起動し（シェルを介さない）、
 //! 標準出力を `measure_perf::probe::env_snapshot_from_probe` に渡す。終了コードが 0 でない・出力が上限を超える・
 //! 断面を作れないときは、記録を書かずに失敗にする。記録は測定と 2 回の probe がすべて成功した後に
