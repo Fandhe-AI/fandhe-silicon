@@ -47,7 +47,7 @@ macOS の上でだけ動く（それ以外は終了コード 2。JSON を出さ�
 | `power_source` | `ac` / `battery` / `ups` | `pmset -g batt` の先頭の `Now drawing from` の行 |
 | `low_power_mode` | 真偽 | `pmset -g` の `lowpowermode`（0 / 1 のときだけ） |
 | `thermal_warning` | 偽 | `pmset -g therm` に「警告の記録なし」の注記があるときだけ偽。注記が無ければ言い切れないので null |
-| `loadavg` | 数 3 つ | `sysctl -n vm.loadavg` |
+| `loadavg` | 数 3 つ（各値は整数部 1〜6 桁、小数部は無しか 1〜3 桁。範囲の外は取れなかった値として null） | `sysctl -n vm.loadavg` |
 | `reference` | オブジェクト | 回の記録の欄には入らない参考の値。`sleep_minutes`・`display_sleep_minutes`・`disk_sleep_minutes`（`pmset -g` の同名の行の整数） |
 | `unavailable` | 文字列の配列 | 取れなかった値のキー名（`reference` の中は `reference.<名前>`） |
 | `not_probed` | 文字列の配列 | 取らない欄（`resident_process_stopped`・`gui_login_state`）。スクリプトは触れない |
