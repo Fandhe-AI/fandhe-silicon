@@ -51,8 +51,8 @@ backend-dx12-compute = ["contract-core"]
 # テスト・診断専用（本番ビルドに含めない）
 # test-support は core の同名 feature（検証用の道具）へ転送する（説明は docs/parity-tool.md の「所在」）。
 test-support = ["fandhe-silicon-core/test-support"]
-# fault-injection は core の同名 feature（故障の差し込み口）へ転送する（説明は docs/contract-fault-injection.md）。
-fault-injection = ["fandhe-silicon-core/fault-injection"]
+# fault-injection は core の同名 feature（故障の差し込み口）へ転送し、Metal の背後実装の試験用の門のために objc2-metal の 1 つの header の feature を有効にする（説明は docs/contract-fault-injection.md・docs/metal-fault-gate.md）。
+fault-injection = ["fandhe-silicon-core/fault-injection", "objc2-metal?/MTLEvent"]
 artifact-inspection = ["backend-metal", "fandhe-silicon-core/artifact-inspection", "objc2-metal?/MTLBinaryArchive"]
 # pvrtc-probe も backend-metal を要求し、Metal の device で PVRTC の形式のテクスチャの作成を試みる単体試験のために objc2-metal の 2 つの header の feature を有効にする（説明は docs/metal-pvrtc-create-check.md）。
 pvrtc-probe = ["backend-metal", "objc2-metal?/MTLPixelFormat", "objc2-metal?/MTLTexture"]
@@ -62,12 +62,20 @@ name = "backend_cuda_capability"
 required-features = ["backend-cuda", "test-support"]
 
 [[test]]
+name = "backend_cuda_capability_insufficient"
+required-features = ["backend-cuda", "fault-injection"]
+
+[[test]]
 name = "backend_cuda_destroy"
 required-features = ["backend-cuda"]
 
 [[test]]
 name = "backend_cuda_device"
 required-features = ["backend-cuda", "native-blocking-wait"]
+
+[[test]]
+name = "backend_cuda_device_lost"
+required-features = ["backend-cuda", "native-blocking-wait", "fault-injection"]
 
 [[test]]
 name = "backend_cuda_ext_interop"
@@ -118,6 +126,10 @@ name = "backend_cuda_request_no_other_provider"
 required-features = ["backend-cuda", "backend-vulkan", "fault-injection"]
 
 [[test]]
+name = "backend_cuda_submission_state"
+required-features = ["backend-cuda", "fault-injection", "native-blocking-wait"]
+
+[[test]]
 name = "backend_cuda_submit"
 required-features = ["backend-cuda"]
 
@@ -144,6 +156,10 @@ required-features = ["backend-metal", "test-support"]
 [[test]]
 name = "backend_metal_copy_clear"
 required-features = ["backend-metal", "native-blocking-wait"]
+
+[[test]]
+name = "backend_metal_decision_policies"
+required-features = ["backend-metal", "fault-injection"]
 
 [[test]]
 name = "backend_metal_destroy"
@@ -192,6 +208,10 @@ required-features = ["backend-metal", "fault-injection"]
 [[test]]
 name = "backend_metal_request_no_other_provider"
 required-features = ["backend-metal", "backend-vulkan", "backend-cuda", "fault-injection"]
+
+[[test]]
+name = "backend_metal_texture"
+required-features = ["backend-metal", "graphics", "fault-injection"]
 
 [[test]]
 name = "backend_metal_usage_role"
@@ -279,6 +299,10 @@ required-features = ["cpu-ops", "test-support"]
 
 [[test]]
 name = "cpu_ops_gemm_scalar_rules"
+required-features = ["cpu-ops", "test-support"]
+
+[[test]]
+name = "cpu_ops_gemm_neon_rules"
 required-features = ["cpu-ops", "test-support"]
 
 [[test]]

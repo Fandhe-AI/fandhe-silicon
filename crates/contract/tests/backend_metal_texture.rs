@@ -1,0 +1,333 @@
+//! Metal の背後実装のテクスチャの作成と、handle の 9 つの問い合わせの確認（TASK-385 のポインタ）。
+//!
+//! `textures()` の口と作成の鍵の値、作ったテクスチャの問い合わせが記述子の値を返すこと、受けない記述子が
+//! 識別子を使わずに拒まれること、模擬のロストの後の作成の拒否を確かめる。
+//! どの試験も Metal の device に触るので `#[ignore]` を付ける。macOS 以外ではこのファイルは 0 件になる。
+
+#![cfg(target_os = "macos")]
+
+use fandhe_silicon_contract::backend_metal::MetalDeviceProvider;
+use fandhe_silicon_core::capability::{
+    API_DEVICE_CREATE_SAMPLER, API_DEVICE_CREATE_TEXTURE, BackendKind, CapabilityLevel,
+    CapabilityQuery,
+};
+use fandhe_silicon_core::capability_table::UNLISTED_FEATURE_QUERY;
+use fandhe_silicon_core::device::{
+    Device, DeviceOwnership, DeviceProvider, DeviceRequest, Profile,
+};
+use fandhe_silicon_core::error::{ContractError, DeviceLostReason};
+use fandhe_silicon_core::fault::{HookFault, inject};
+use fandhe_silicon_core::memory::BufferUsage;
+use fandhe_silicon_core::texture::{
+    TextureDescriptor, TextureDimension, TextureExtent, TextureHandle, TextureOps, TextureUsage,
+};
+use fandhe_silicon_core::texture_format::TextureFormat;
+
+/// 指定のプロファイルで device を作る。`Box<dyn Device>` は `Debug` を持たないので `match` で取り出す。
+fn new_device(profile: Profile) -> Box<dyn Device> {
+    match MetalDeviceProvider::request(DeviceRequest {
+        backend: BackendKind::Metal,
+        profile,
+        ownership: DeviceOwnership::ProductIndependent,
+    }) {
+        Ok(device) => device,
+        Err(e) => panic!("request must succeed: {e:?}"),
+    }
+}
+
+/// `textures()` の口。無ければ落とす。
+fn textures(device: &dyn Device) -> &dyn TextureOps {
+    match device.textures() {
+        Some(ops) => ops,
+        None => panic!("textures() must be Some"),
+    }
+}
+
+/// 記述子を作る。mip の段数・サンプル数は引数の値にする。
+fn desc(
+    dimension: TextureDimension,
+    size: (u32, u32, u32),
+    mip_level_count: u32,
+    sample_count: u32,
+    format: TextureFormat,
+    usage: TextureUsage,
+) -> TextureDescriptor<'static> {
+    let mut d = TextureDescriptor::new(
+        dimension,
+        TextureExtent {
+            width: size.0,
+            height: size.1,
+            depth_or_array_layers: size.2,
+        },
+        format,
+        usage,
+    );
+    d.mip_level_count = mip_level_count;
+    d.sample_count = sample_count;
+    d
+}
+
+/// handle の 9 つの問い合わせが記述子の値と等しいことを照らす。
+fn assert_queries(handle: &TextureHandle, d: &TextureDescriptor<'_>) {
+    assert_eq!(handle.size(), d.size, "{d:?}");
+    assert_eq!(handle.width(), d.size.width, "{d:?}");
+    assert_eq!(handle.height(), d.size.height, "{d:?}");
+    assert_eq!(
+        handle.depth_or_array_layers(),
+        d.size.depth_or_array_layers,
+        "{d:?}"
+    );
+    assert_eq!(handle.mip_level_count(), d.mip_level_count, "{d:?}");
+    assert_eq!(handle.sample_count(), d.sample_count, "{d:?}");
+    assert_eq!(handle.dimension(), d.dimension, "{d:?}");
+    assert_eq!(handle.format(), d.format, "{d:?}");
+    assert_eq!(handle.usage(), d.usage, "{d:?}");
+}
+
+#[test]
+#[ignore = "touches the Metal device; run only in a dedicated device session"]
+fn both_profiles_have_textures_and_answer_s2_for_the_create_texture_key() {
+    for profile in [Profile::ComputeOnly, Profile::Graphics] {
+        let device = new_device(profile);
+        assert!(device.textures().is_some(), "{profile:?}");
+        assert_eq!(
+            device.query_ex(API_DEVICE_CREATE_TEXTURE),
+            CapabilityQuery {
+                level: CapabilityLevel::S2,
+                unsupported_reason: None,
+                evidence: None,
+            },
+            "{profile:?}"
+        );
+        assert_eq!(
+            device.query(API_DEVICE_CREATE_TEXTURE),
+            CapabilityLevel::S2,
+            "{profile:?}"
+        );
+        assert_eq!(
+            device.query_ex(API_DEVICE_CREATE_SAMPLER),
+            UNLISTED_FEATURE_QUERY,
+            "{profile:?}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "touches the Metal device; run only in a dedicated device session"]
+fn queries_return_the_creation_values_for_every_kind() {
+    let device = new_device(Profile::Graphics);
+    let ops = textures(device.as_ref());
+    let srgb = [TextureFormat::Rgba8UnormSrgb];
+    let mut viewed = desc(
+        TextureDimension::D2,
+        (32, 32, 1),
+        1,
+        1,
+        TextureFormat::Rgba8Unorm,
+        TextureUsage::TEXTURE_BINDING,
+    );
+    viewed.view_formats = &srgb;
+    let cases = [
+        desc(
+            TextureDimension::D1,
+            (256, 1, 1),
+            1,
+            1,
+            TextureFormat::Rgba8Unorm,
+            TextureUsage::TEXTURE_BINDING | TextureUsage::COPY_DST,
+        ),
+        desc(
+            TextureDimension::D2,
+            (64, 32, 1),
+            7,
+            1,
+            TextureFormat::Bgra8Unorm,
+            TextureUsage::RENDER_ATTACHMENT | TextureUsage::TEXTURE_BINDING,
+        ),
+        desc(
+            TextureDimension::D2,
+            (16, 16, 6),
+            1,
+            1,
+            TextureFormat::R32Float,
+            TextureUsage::STORAGE_BINDING | TextureUsage::COPY_SRC,
+        ),
+        desc(
+            TextureDimension::D2,
+            (64, 64, 1),
+            1,
+            4,
+            TextureFormat::Rgba8Unorm,
+            TextureUsage::RENDER_ATTACHMENT,
+        ),
+        desc(
+            TextureDimension::D3,
+            (16, 8, 4),
+            3,
+            1,
+            TextureFormat::Rgba16Float,
+            TextureUsage::TEXTURE_BINDING,
+        ),
+        desc(
+            TextureDimension::D2,
+            (128, 128, 1),
+            1,
+            1,
+            TextureFormat::Depth24PlusStencil8,
+            TextureUsage::RENDER_ATTACHMENT,
+        ),
+        desc(
+            TextureDimension::D2,
+            (128, 128, 1),
+            1,
+            1,
+            TextureFormat::Rgba8Unorm,
+            TextureUsage::RENDER_ATTACHMENT | TextureUsage::TRANSIENT_ATTACHMENT,
+        ),
+        viewed,
+    ];
+    let buffer = match device.memory().allocate(16, BufferUsage::STORAGE) {
+        Ok(b) => b,
+        Err(e) => panic!("allocate must succeed: {e:?}"),
+    };
+    for (i, d) in cases.iter().enumerate() {
+        let handle = match ops.create_texture(d) {
+            Ok(h) => h,
+            Err(e) => panic!("create_texture must succeed for {d:?}: {e:?}"),
+        };
+        assert_queries(&handle, d);
+        assert_eq!(handle.__backend_id(), i as u64 + 1, "{d:?}");
+        assert_eq!(handle.__backend_device_id(), buffer.__backend_device_id());
+        assert_eq!(handle.__backend_generation(), buffer.__backend_generation());
+        ops.destroy_texture(handle);
+    }
+    device.memory().free(buffer);
+}
+
+#[test]
+#[ignore = "touches the Metal device; run only in a dedicated device session"]
+fn every_format_without_a_required_feature_creates_a_2d_texture() {
+    let device = new_device(Profile::ComputeOnly);
+    let ops = textures(device.as_ref());
+    let usage = TextureUsage::TEXTURE_BINDING | TextureUsage::COPY_SRC | TextureUsage::COPY_DST;
+    let mut created = 0;
+    for &format in TextureFormat::all() {
+        let (w, h) = format.block_dimensions();
+        let d = desc(TextureDimension::D2, (w * 4, h * 4, 1), 1, 1, format, usage);
+        let result = ops.create_texture(&d);
+        if format.required_feature().is_none() {
+            match result {
+                Ok(handle) => {
+                    created += 1;
+                    assert_queries(&handle, &d);
+                    ops.destroy_texture(handle);
+                }
+                Err(e) => panic!("create_texture must succeed for {format:?}: {e:?}"),
+            }
+        } else {
+            assert_eq!(
+                result.err(),
+                Some(ContractError::Unsupported {
+                    op: "create_texture",
+                    backend: BackendKind::Metal,
+                }),
+                "{format:?}"
+            );
+        }
+    }
+    assert_eq!(created, 42);
+}
+
+#[test]
+#[ignore = "touches the Metal device; run only in a dedicated device session"]
+fn rejected_descriptors_do_not_use_an_identifier() {
+    let device = new_device(Profile::Graphics);
+    let ops = textures(device.as_ref());
+    let unsupported = Some(ContractError::Unsupported {
+        op: "create_texture",
+        backend: BackendKind::Metal,
+    });
+    let bind = TextureUsage::TEXTURE_BINDING;
+    let rt = TextureUsage::RENDER_ATTACHMENT;
+    let d2 =
+        |format, usage, samples| desc(TextureDimension::D2, (8, 8, 1), 1, samples, format, usage);
+    for d in [
+        d2(TextureFormat::R8Snorm, rt, 1),
+        d2(TextureFormat::Rgba8Unorm, rt, 8),
+        d2(TextureFormat::R32Uint, rt, 4),
+    ] {
+        assert_eq!(ops.create_texture(&d).err(), unsupported, "{d:?}");
+    }
+    for d in [
+        d2(TextureFormat::Rgba8Unorm, TextureUsage::empty(), 1),
+        desc(
+            TextureDimension::D3,
+            (2049, 1, 1),
+            1,
+            1,
+            TextureFormat::Rgba8Unorm,
+            bind,
+        ),
+        desc(
+            TextureDimension::D2,
+            (8, 8, 2049),
+            1,
+            1,
+            TextureFormat::Rgba8Unorm,
+            bind,
+        ),
+    ] {
+        assert!(
+            matches!(
+                ops.create_texture(&d),
+                Err(ContractError::InvalidArgument(_))
+            ),
+            "{d:?}"
+        );
+    }
+    let first = match ops.create_texture(&d2(TextureFormat::Rgba8Unorm, bind, 1)) {
+        Ok(h) => h,
+        Err(e) => panic!("create_texture must succeed: {e:?}"),
+    };
+    assert_eq!(first.__backend_id(), 1);
+    ops.destroy_texture(first);
+    let second = match ops.create_texture(&d2(TextureFormat::Rgba8Unorm, bind, 1)) {
+        Ok(h) => h,
+        Err(e) => panic!("create_texture must succeed: {e:?}"),
+    };
+    assert_eq!(second.__backend_id(), 2);
+}
+
+#[test]
+#[ignore = "touches the Metal device; run only in a dedicated device session"]
+fn creation_after_a_simulated_loss_is_device_lost() {
+    let device = new_device(Profile::Graphics);
+    let ops = textures(device.as_ref());
+    let d = desc(
+        TextureDimension::D2,
+        (8, 8, 1),
+        1,
+        1,
+        TextureFormat::Rgba8Unorm,
+        TextureUsage::TEXTURE_BINDING,
+    );
+    let before = match ops.create_texture(&d) {
+        Ok(h) => h,
+        Err(e) => panic!("create_texture must succeed: {e:?}"),
+    };
+    let generation = before.__backend_generation();
+    if let Err(e) = inject(
+        device.fault_hooks(),
+        HookFault::DeviceLost(DeviceLostReason::Unknown),
+    ) {
+        panic!("loss must be injected: {e:?}");
+    }
+    match ops.create_texture(&d) {
+        Err(ContractError::DeviceLost { generation: g }) => assert_ne!(g, generation),
+        other => panic!(
+            "expected DeviceLost, got {:?}",
+            other.map(|h| h.__backend_id())
+        ),
+    }
+    assert_queries(&before, &d);
+}

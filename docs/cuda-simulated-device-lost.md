@@ -209,3 +209,11 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 | 表の行 | 前の値 → 今の値 | 測ったコマンド |
 | ------ | --------------- | -------------- |
 | 「模擬のロスト（2/4）」の `FaultHooks` の行 | `arm_gate`・`open_gate`・`simulate_runtime_error`・`simulate_validation_report` は既定の本体のまま → `arm_gate`・`open_gate` は上書き（[cuda-fault-gate](cuda-fault-gate.md)）、`simulate_runtime_error`・`simulate_validation_report` は既定の本体のまま | `grep -n 'fn arm_gate\|fn open_gate\|fn simulate_device_lost' crates/contract/src/backend_cuda.rs` |
+
+## 今の値の補い（base 931ba492）
+
+記録時点の表と既存の節は書き換えない。以下は base `931ba492` に対するこの変更の後の今の値。所在は [cuda-sticky-error](cuda-sticky-error.md) の 1/2 の節（TASK-194）。
+
+| 表の行 | 前の値 → 今の値 | 照らす試験 |
+| ------ | --------------- | ---------- |
+| 「模擬のロスト（2/4）」の部品の置き場の文 | feature `backend-cuda` と `fault-injection` の両方を付けたビルドにある → ロストの状態と `Submissions::take_stale` は feature `backend-cuda` のビルドにあり、`simulate_device_lost` と `set_lost_callback` は `fault-injection` も付けたビルドにある | `mark_keeps_the_callback_until_the_notice_is_taken`（`backend-cuda` のビルドで流れる） |

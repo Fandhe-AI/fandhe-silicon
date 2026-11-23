@@ -28,6 +28,12 @@
 //! `submit`・`submit_many`・`wait_blocking` は、ほかの照らしより前に、呼んだ時点の `generation()` を載せた `DeviceLost` を返し、
 //! `poll`・`poll_ex` は `Lost` を返す（TASK-186）。
 //!
+//! feature `fault-injection` のビルドでは、`FaultHooks::arm_gate` が、次に確定する投入の先頭に門の待ち（共有の event の
+//! 値の待ち）を積む門を仕込み、`open_gate`・device の `Drop`・`Device::destroy` が積んだ門を全部開ける（TASK-319 のポインタ）。
+//! 積んだ門は、積んでから 500 ms が過ぎると門の上限の見張りのスレッドが開ける。このスレッドは門の錠と event だけに触り、
+//! バッファ・投入済みの表・callback には触らない。門は投入の完了を遅らせるだけで、`free` の保留・読み書きの照らし・回収は、
+//! 最後に使った投入の完了の状態で決まる。
+//!
 //! 製品のビルドでは、記録のある投入は `Unsupported` で拒む（`DISPATCH_EXECUTION_ENABLED`）。カーネルが触る範囲の保証が
 //! 入るまで、safe な経路から任意の MSL を走らせない。積み込みの形は単体試験のビルドだけが確かめる。
 //!
@@ -83,6 +89,12 @@ use fandhe_silicon_core::memory::{
 };
 #[cfg(feature = "graphics")]
 use fandhe_silicon_core::render_target::RenderTargetHandle;
+#[cfg(feature = "graphics")]
+use fandhe_silicon_core::texture::{
+    TextureDescriptor, TextureDimension, TextureUsage, validate_texture_descriptor,
+};
+#[cfg(feature = "graphics")]
+use fandhe_silicon_core::texture_format::TextureFormat;
 
 /// 部分範囲 `[offset, offset + len)` を確保長 `allocation_len` に照らし、ホストの `usize` の組にして返す。
 ///
@@ -1117,6 +1129,82 @@ impl LostState {
             callback(reason);
         }
         Ok(true)
+    }
+}
+
+/// 門の待ちの上限。積んでからこの時間が過ぎると、門が閉じたままでも門を開け、投入が先へ進む。
+#[cfg(feature = "fault-injection")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const GATE_EXPIRY: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// 門の待ちの値が尽きて、次の門を積めないことを表す。状態は変わっていない。
+#[cfg(feature = "fault-injection")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+struct GateValueExhausted;
+
+/// 試験用の門の値の状態（TASK-319）。仕込みの有無・積んだ門の最大の値・開けた値を持つ。
+///
+/// 門は共有の event の値で表す。値 `n` の門は event の値が `n` 以上になると開く。開けた値は下げない。
+/// device に触らない純粋な型で、`MetalDevice` が錠の中に 1 つ持つ。event への書き込みは呼び出し側が、
+/// 返された値で行う。
+#[cfg(feature = "fault-injection")]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+struct GateValues {
+    /// 門が仕込まれているか。次に確定する投入が積んで外す。
+    armed: bool,
+    /// 積んだ門の最大の値。0 は 1 つも積んでいない。
+    issued: u64,
+    /// event に書いた最大の値。
+    opened: u64,
+}
+
+#[cfg(feature = "fault-injection")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+impl GateValues {
+    /// 門を仕込む。仕込み済みなら何もしない。
+    fn arm(&mut self) {
+        self.armed = true;
+    }
+
+    /// 仕込みがあれば、次に積む門の値を返す。仕込みは外さない（確定の後に `issue` で外す）。
+    /// 仕込みが無ければ `Ok(None)`。値が尽きていたら `Err`。
+    fn next_wait(&self) -> Result<Option<u64>, GateValueExhausted> {
+        if !self.armed {
+            return Ok(None);
+        }
+        self.issued
+            .checked_add(1)
+            .map(Some)
+            .ok_or(GateValueExhausted)
+    }
+
+    /// 値 `value` の門を積んだとして、仕込みを外す。
+    fn issue(&mut self, value: u64) {
+        self.armed = false;
+        self.issued = value;
+    }
+
+    /// 仕込みを外し、積んだ門を全部開ける値を返す。開ける門が無ければ `None`。
+    fn open_all(&mut self) -> Option<u64> {
+        self.armed = false;
+        self.raise(self.issued)
+    }
+
+    /// 上限の過ぎた値 `value` の門を開ける値を返す。もう開いていれば `None`。
+    fn expire(&mut self, value: u64) -> Option<u64> {
+        self.raise(value)
+    }
+
+    /// 開けた値を `value` まで上げる。上がったときだけ `Some(value)`。下げない。
+    fn raise(&mut self, value: u64) -> Option<u64> {
+        if value > self.opened {
+            self.opened = value;
+            Some(value)
+        } else {
+            None
+        }
     }
 }
 
@@ -2462,6 +2550,213 @@ fn create_pair_or_release<E>(
     }
 }
 
+/// テクスチャの作成で受ける 3 次元の 1 辺の上限。`create_texture` の作成の検査に渡す。
+#[cfg(feature = "graphics")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const MAX_TEXTURE_DIMENSION_3D: u32 = 2048;
+
+/// テクスチャの作成で受ける配列の層数の上限。`create_texture` の作成の検査に渡す。
+#[cfg(feature = "graphics")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const MAX_TEXTURE_ARRAY_LAYERS: u32 = 2048;
+
+/// テクスチャの作成で受けるマルチサンプルのサンプル数。
+#[cfg(feature = "graphics")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const TEXTURE_MULTISAMPLE_COUNT: u32 = 4;
+
+/// Metal のテクスチャの種類（`MTLTextureType` の 5 つの値に当たる）。`texture_plan` が選ぶ。
+#[cfg(feature = "graphics")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TextureKind {
+    /// 1 次元。
+    D1,
+    /// 2 次元・1 層・1 サンプル。
+    D2,
+    /// 2 次元・2 層以上・1 サンプル。
+    D2Array,
+    /// 2 次元・1 層・2 サンプル以上。
+    D2Multisample,
+    /// 3 次元。
+    D3,
+}
+
+/// Metal に渡す用途の旗と置き場の選び。`texture_plan` が記述子の用途と `view_formats` から作る。
+#[cfg(feature = "graphics")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct TextureUsagePlan {
+    /// `ShaderRead` を付ける（`TEXTURE_BINDING`・`STORAGE_BINDING`）。
+    shader_read: bool,
+    /// `ShaderWrite` を付ける（`STORAGE_BINDING`）。
+    shader_write: bool,
+    /// `RenderTarget` を付ける（`RENDER_ATTACHMENT`）。
+    render_target: bool,
+    /// `PixelFormatView` を付ける（`view_formats` に元と違う形式がある）。
+    pixel_format_view: bool,
+    /// 置き場を `Memoryless` にする（`TRANSIENT_ATTACHMENT`）。偽なら `Private`。
+    memoryless: bool,
+}
+
+/// `create_texture` が Metal を呼ぶ前に作る計画。値はどれも作成の検査を通った記述子から作る。
+#[cfg(feature = "graphics")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TexturePlan {
+    /// テクスチャの種類。
+    kind: TextureKind,
+    /// 幅。1 以上。
+    width: usize,
+    /// 高さ。1 以上（1 次元は 1）。
+    height: usize,
+    /// 奥行き。1 以上（3 次元のほかは 1）。
+    depth: usize,
+    /// 配列の長さ。1 以上（2 次元の配列のほかは 1）。
+    array_length: usize,
+    /// mip の段数。1 以上。
+    mip_level_count: usize,
+    /// サンプル数。1 か `TEXTURE_MULTISAMPLE_COUNT`。
+    sample_count: usize,
+    /// 用途の旗と置き場。
+    usage: TextureUsagePlan,
+    /// Metal が作れなかったときに `AllocationFailed` に載せるバイト数（mip 0 の全部の層・サンプル）。
+    requested_bytes: u64,
+}
+
+/// 形式ごとに、受ける用途・4 サンプルのマルチサンプルを受けるか・1 テクセルのバイト数を返す。
+///
+/// 値は wgpu 30.0.1 の `TextureFormat::guaranteed_format_features` を機能なしで引いた用途と
+/// `MULTISAMPLE_X4` の有無で、使うのに機能の要らない形式だけを持つ。`None` の形式はこの背後実装が作らない。
+#[cfg(feature = "graphics")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn texture_format_floor(format: TextureFormat) -> Option<(TextureUsage, bool, u64)> {
+    use TextureFormat as F;
+    let basic = TextureUsage::COPY_SRC | TextureUsage::COPY_DST | TextureUsage::TEXTURE_BINDING;
+    let attachment = basic | TextureUsage::RENDER_ATTACHMENT | TextureUsage::TRANSIENT_ATTACHMENT;
+    let storage = basic | TextureUsage::STORAGE_BINDING;
+    let all = attachment | TextureUsage::STORAGE_BINDING;
+    let row = match format {
+        F::R8Unorm | F::R8Uint | F::R8Sint | F::Stencil8 => (attachment, true, 1),
+        F::R8Snorm => (basic, false, 1),
+        F::R16Uint
+        | F::R16Sint
+        | F::R16Float
+        | F::Rg8Unorm
+        | F::Rg8Uint
+        | F::Rg8Sint
+        | F::Depth16Unorm => (attachment, true, 2),
+        F::Rg8Snorm => (basic, false, 2),
+        F::R32Uint | F::R32Sint => (all, false, 4),
+        F::R32Float | F::Rgba8Unorm | F::Rgba8Uint | F::Rgba8Sint => (all, true, 4),
+        F::Rg16Uint
+        | F::Rg16Sint
+        | F::Rg16Float
+        | F::Rgba8UnormSrgb
+        | F::Bgra8Unorm
+        | F::Bgra8UnormSrgb
+        | F::Rgb10a2Uint
+        | F::Rgb10a2Unorm
+        | F::Depth24Plus
+        | F::Depth32Float => (attachment, true, 4),
+        F::Rgba8Snorm => (storage, false, 4),
+        F::Rgb9e5Ufloat => (basic, false, 4),
+        F::Rg11b10Ufloat => (basic, true, 4),
+        F::Rg32Uint | F::Rg32Sint | F::Rg32Float => (all, false, 8),
+        F::Rgba16Uint | F::Rgba16Sint | F::Rgba16Float => (all, true, 8),
+        F::Depth24PlusStencil8 => (attachment, true, 8),
+        F::Rgba32Uint | F::Rgba32Sint | F::Rgba32Float => (all, false, 16),
+        _ => return None,
+    };
+    Some(row)
+}
+
+/// テクスチャの作成の記述子を、Metal を呼ぶ前に照らして計画にする。device に触らない。
+///
+/// 共通の crate の作成の検査 `validate_texture_descriptor` を、1 次元・2 次元の上限 `max_texture_size`、
+/// 3 次元の上限 `MAX_TEXTURE_DIMENSION_3D`、層数の上限 `MAX_TEXTURE_ARRAY_LAYERS` で先に通し、そのエラーは値のまま返す。
+/// 続けて、この背後実装が作る範囲の外の記述子を `Unsupported` で返す: Apple の GPU family を捕捉していない device、
+/// `texture_format_floor` に無い形式、その形式の受ける用途の外の用途、2 以上のサンプル数で
+/// `TEXTURE_MULTISAMPLE_COUNT` でないか・形式が受けないか・層数が 2 以上のもの。`create_texture` が使う。
+#[cfg(feature = "graphics")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn texture_plan(
+    desc: &TextureDescriptor<'_>,
+    max_texture_size: u32,
+    apple_family: Option<u8>,
+) -> Result<TexturePlan, ContractError> {
+    validate_texture_descriptor(
+        desc,
+        max_texture_size,
+        max_texture_size,
+        MAX_TEXTURE_DIMENSION_3D,
+        MAX_TEXTURE_ARRAY_LAYERS,
+    )?;
+    let unsupported = || ContractError::Unsupported {
+        op: "create_texture",
+        backend: BackendKind::Metal,
+    };
+    if apple_family.is_none() {
+        return Err(unsupported());
+    }
+    let (allowed, multisample, texel_bytes) =
+        texture_format_floor(desc.format).ok_or_else(unsupported)?;
+    if !allowed.contains(desc.usage) {
+        return Err(unsupported());
+    }
+    let layers = desc.size.depth_or_array_layers;
+    if desc.sample_count > 1
+        && (desc.sample_count != TEXTURE_MULTISAMPLE_COUNT || !multisample || layers > 1)
+    {
+        return Err(unsupported());
+    }
+    let kind = match desc.dimension {
+        TextureDimension::D1 => TextureKind::D1,
+        TextureDimension::D2 if desc.sample_count > 1 => TextureKind::D2Multisample,
+        TextureDimension::D2 if layers > 1 => TextureKind::D2Array,
+        TextureDimension::D2 => TextureKind::D2,
+        TextureDimension::D3 => TextureKind::D3,
+        _ => return Err(unsupported()),
+    };
+    let (depth, array_length) = match kind {
+        TextureKind::D3 => (layers, 1),
+        TextureKind::D2Array => (1, layers),
+        _ => (1, 1),
+    };
+    let usage = TextureUsagePlan {
+        shader_read: desc.usage.contains(TextureUsage::TEXTURE_BINDING)
+            || desc.usage.contains(TextureUsage::STORAGE_BINDING),
+        shader_write: desc.usage.contains(TextureUsage::STORAGE_BINDING),
+        render_target: desc.usage.contains(TextureUsage::RENDER_ATTACHMENT),
+        pixel_format_view: desc.view_formats.iter().any(|f| *f != desc.format),
+        memoryless: desc.usage.contains(TextureUsage::TRANSIENT_ATTACHMENT),
+    };
+    let too_large =
+        || ContractError::InvalidArgument("texture size in bytes overflows u64".to_string());
+    let requested_bytes = u64::from(desc.size.width)
+        .checked_mul(u64::from(desc.size.height))
+        .and_then(|v| v.checked_mul(u64::from(layers)))
+        .and_then(|v| v.checked_mul(u64::from(desc.sample_count)))
+        .and_then(|v| v.checked_mul(texel_bytes))
+        .ok_or_else(too_large)?;
+    let to_usize = |v: u32| {
+        usize::try_from(v).map_err(|_| {
+            ContractError::InvalidArgument(format!("texture value does not fit in usize: {v}"))
+        })
+    };
+    Ok(TexturePlan {
+        kind,
+        width: to_usize(desc.size.width)?,
+        height: to_usize(desc.size.height)?,
+        depth: to_usize(depth)?,
+        array_length: to_usize(array_length)?,
+        mip_level_count: to_usize(desc.mip_level_count)?,
+        sample_count: to_usize(desc.sample_count)?,
+        usage,
+        requested_bytes,
+    })
+}
+
 /// 描画先の部品（`TargetTable`・`offscreen_target_plan`・`create_pair_or_release`）の単体試験。device に触らない。
 #[cfg(all(test, feature = "graphics"))]
 mod offscreen_target_tests {
@@ -2608,6 +2903,281 @@ mod offscreen_target_tests {
     }
 }
 
+/// テクスチャの作成の計画（`texture_plan`・`texture_format_floor`）の単体試験。device に触らない。
+#[cfg(all(test, feature = "graphics"))]
+mod texture_plan_tests {
+    use super::*;
+    use fandhe_silicon_core::texture::TextureExtent;
+
+    const MAX: u32 = 16384;
+    const APPLE9: Option<u8> = Some(9);
+
+    fn desc(
+        dimension: TextureDimension,
+        width: u32,
+        height: u32,
+        layers: u32,
+        format: TextureFormat,
+        usage: TextureUsage,
+    ) -> TextureDescriptor<'static> {
+        TextureDescriptor::new(
+            dimension,
+            TextureExtent {
+                width,
+                height,
+                depth_or_array_layers: layers,
+            },
+            format,
+            usage,
+        )
+    }
+
+    fn unsupported() -> ContractError {
+        ContractError::Unsupported {
+            op: "create_texture",
+            backend: BackendKind::Metal,
+        }
+    }
+
+    #[test]
+    fn dimension_layers_and_samples_select_the_texture_kind() {
+        let bind = TextureUsage::TEXTURE_BINDING;
+        let rt = TextureUsage::RENDER_ATTACHMENT;
+        let f = TextureFormat::Rgba8Unorm;
+        let cases = [
+            (
+                desc(TextureDimension::D1, 64, 1, 1, f, bind),
+                TextureKind::D1,
+                (64, 1, 1, 1),
+            ),
+            (
+                desc(TextureDimension::D2, 64, 32, 1, f, bind),
+                TextureKind::D2,
+                (64, 32, 1, 1),
+            ),
+            (
+                desc(TextureDimension::D2, 64, 32, 6, f, bind),
+                TextureKind::D2Array,
+                (64, 32, 1, 6),
+            ),
+            (
+                desc(TextureDimension::D3, 16, 8, 4, f, bind),
+                TextureKind::D3,
+                (16, 8, 4, 1),
+            ),
+        ];
+        for (d, kind, (w, h, depth, array)) in cases {
+            let plan = texture_plan(&d, MAX, APPLE9).unwrap();
+            assert_eq!(plan.kind, kind);
+            assert_eq!(
+                (plan.width, plan.height, plan.depth, plan.array_length),
+                (w, h, depth, array)
+            );
+            assert_eq!((plan.mip_level_count, plan.sample_count), (1, 1));
+        }
+        let mut ms = desc(TextureDimension::D2, 64, 32, 1, f, rt);
+        ms.sample_count = 4;
+        let plan = texture_plan(&ms, MAX, APPLE9).unwrap();
+        assert_eq!(plan.kind, TextureKind::D2Multisample);
+        assert_eq!(plan.sample_count, 4);
+    }
+
+    #[test]
+    fn mip_levels_and_bytes_follow_the_descriptor() {
+        let mut d = desc(
+            TextureDimension::D2,
+            256,
+            128,
+            3,
+            TextureFormat::Rgba16Float,
+            TextureUsage::TEXTURE_BINDING,
+        );
+        d.mip_level_count = 9;
+        let plan = texture_plan(&d, MAX, APPLE9).unwrap();
+        assert_eq!(plan.mip_level_count, 9);
+        assert_eq!(plan.requested_bytes, 256 * 128 * 3 * 8);
+    }
+
+    #[test]
+    fn usages_map_to_the_metal_flags() {
+        let f = TextureFormat::Rgba8Unorm;
+        let plan = |usage| {
+            texture_plan(&desc(TextureDimension::D2, 8, 8, 1, f, usage), MAX, APPLE9)
+                .unwrap()
+                .usage
+        };
+        assert_eq!(
+            plan(TextureUsage::COPY_SRC | TextureUsage::COPY_DST),
+            TextureUsagePlan::default()
+        );
+        assert_eq!(
+            plan(TextureUsage::TEXTURE_BINDING),
+            TextureUsagePlan {
+                shader_read: true,
+                ..TextureUsagePlan::default()
+            }
+        );
+        assert_eq!(
+            plan(TextureUsage::STORAGE_BINDING),
+            TextureUsagePlan {
+                shader_read: true,
+                shader_write: true,
+                ..TextureUsagePlan::default()
+            }
+        );
+        assert_eq!(
+            plan(TextureUsage::RENDER_ATTACHMENT),
+            TextureUsagePlan {
+                render_target: true,
+                ..TextureUsagePlan::default()
+            }
+        );
+        assert_eq!(
+            plan(TextureUsage::RENDER_ATTACHMENT | TextureUsage::TRANSIENT_ATTACHMENT),
+            TextureUsagePlan {
+                render_target: true,
+                memoryless: true,
+                ..TextureUsagePlan::default()
+            }
+        );
+        let views = [TextureFormat::Rgba8UnormSrgb];
+        let mut d = desc(
+            TextureDimension::D2,
+            8,
+            8,
+            1,
+            f,
+            TextureUsage::TEXTURE_BINDING,
+        );
+        d.view_formats = &views;
+        assert!(
+            texture_plan(&d, MAX, APPLE9)
+                .unwrap()
+                .usage
+                .pixel_format_view
+        );
+        let same = [f];
+        d.view_formats = &same;
+        assert!(
+            !texture_plan(&d, MAX, APPLE9)
+                .unwrap()
+                .usage
+                .pixel_format_view
+        );
+    }
+
+    #[test]
+    fn the_common_check_runs_first_with_the_metal_limits() {
+        let f = TextureFormat::Rgba8Unorm;
+        let bind = TextureUsage::TEXTURE_BINDING;
+        let invalid = |d: &TextureDescriptor<'_>| {
+            matches!(
+                texture_plan(d, MAX, APPLE9),
+                Err(ContractError::InvalidArgument(_))
+            )
+        };
+        assert!(invalid(&desc(
+            TextureDimension::D2,
+            8,
+            8,
+            1,
+            f,
+            TextureUsage::empty()
+        )));
+        assert!(invalid(&desc(TextureDimension::D2, MAX + 1, 8, 1, f, bind)));
+        assert!(invalid(&desc(TextureDimension::D1, MAX + 1, 1, 1, f, bind)));
+        assert!(invalid(&desc(TextureDimension::D3, 2049, 1, 1, f, bind)));
+        assert!(invalid(&desc(TextureDimension::D2, 8, 8, 2049, f, bind)));
+        assert!(
+            texture_plan(
+                &desc(TextureDimension::D2, MAX, MAX, 1, f, bind),
+                MAX,
+                APPLE9
+            )
+            .is_ok()
+        );
+        assert!(
+            texture_plan(
+                &desc(TextureDimension::D3, 2048, 2048, 2048, f, bind),
+                MAX,
+                APPLE9
+            )
+            .is_ok()
+        );
+        assert!(
+            texture_plan(
+                &desc(TextureDimension::D2, 8, 8, 2048, f, bind),
+                MAX,
+                APPLE9
+            )
+            .is_ok()
+        );
+        // 作成の検査の値は、Apple の GPU family を捕捉していない device でもそのまま返す。
+        assert!(matches!(
+            texture_plan(
+                &desc(TextureDimension::D2, 8, 8, 1, f, TextureUsage::empty()),
+                MAX,
+                None
+            ),
+            Err(ContractError::InvalidArgument(_))
+        ));
+    }
+
+    #[test]
+    fn descriptors_outside_the_provided_range_are_unsupported() {
+        let bind = TextureUsage::TEXTURE_BINDING;
+        let rt = TextureUsage::RENDER_ATTACHMENT;
+        let d2 = |format, usage| desc(TextureDimension::D2, 8, 8, 1, format, usage);
+        let rejected = |d: &TextureDescriptor<'_>, family| {
+            assert_eq!(texture_plan(d, MAX, family), Err(unsupported()), "{d:?}");
+        };
+        rejected(&d2(TextureFormat::Rgba8Unorm, bind), None);
+        rejected(&d2(TextureFormat::Bc1RgbaUnorm, bind), APPLE9);
+        rejected(&d2(TextureFormat::R16Unorm, bind), APPLE9);
+        rejected(&d2(TextureFormat::Depth32FloatStencil8, rt), APPLE9);
+        rejected(&d2(TextureFormat::R8Snorm, rt), APPLE9);
+        rejected(
+            &d2(TextureFormat::Bgra8Unorm, TextureUsage::STORAGE_BINDING),
+            APPLE9,
+        );
+        rejected(
+            &d2(
+                TextureFormat::R32Uint,
+                TextureUsage::STORAGE_BINDING | TextureUsage::STORAGE_ATOMIC,
+            ),
+            APPLE9,
+        );
+        let mut ms = d2(TextureFormat::R32Uint, rt);
+        ms.sample_count = 4;
+        rejected(&ms, APPLE9);
+        let mut ms8 = d2(TextureFormat::Rgba8Unorm, rt);
+        ms8.sample_count = 8;
+        rejected(&ms8, APPLE9);
+        let mut ms_array = desc(TextureDimension::D2, 8, 8, 2, TextureFormat::Rgba8Unorm, rt);
+        ms_array.sample_count = 4;
+        rejected(&ms_array, APPLE9);
+    }
+
+    #[test]
+    fn every_floor_format_needs_no_feature_and_takes_the_basic_usages() {
+        let basic = TextureUsage::COPY_SRC | TextureUsage::COPY_DST | TextureUsage::TEXTURE_BINDING;
+        let mut provided = 0;
+        for &format in TextureFormat::all() {
+            match texture_format_floor(format) {
+                Some((usage, _, bytes)) => {
+                    provided += 1;
+                    assert_eq!(format.required_feature(), None, "{format:?}");
+                    assert!(usage.contains(basic), "{format:?}");
+                    assert!(!usage.contains(TextureUsage::STORAGE_ATOMIC), "{format:?}");
+                    assert!([1, 2, 4, 8, 16].contains(&bytes), "{format:?}");
+                }
+                None => assert!(format.required_feature().is_some(), "{format:?}"),
+            }
+        }
+        assert_eq!(provided, 42);
+    }
+}
+
 /// `Bgra8Unorm`・`Rgba32Float` の描画先の作成の前の計画が返すバイト数の試験（TASK-380）。device に触らない。
 #[cfg(all(test, feature = "graphics"))]
 mod offscreen_format_plan_tests {
@@ -2636,6 +3206,17 @@ mod offscreen_format_plan_tests {
 struct MetalCapabilitySnapshot {
     /// device が満たす Apple の GPU family の最も高い世代（1〜9）。1 つも満たさないときは `None`。
     apple_family: Option<u8>,
+}
+
+/// Apple の GPU family の世代を 9 から 1 へ順に `supports` で問い、最初に真を返した世代を返す。
+/// どの世代でも偽なら `None`（Apple の family なし）。真を返した後の世代は問わない。
+/// `no_above` が `Some(c)` なら、世代が `c` より高い問いは `supports` を呼ばずに偽と答える。
+/// `imp` の `capture_with_no_above` が `supportsFamily` の答えを渡して呼ぶ。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn highest_apple_family(no_above: Option<u8>, mut supports: impl FnMut(u8) -> bool) -> Option<u8> {
+    (1..=9).rev().find(|&generation| {
+        no_above.is_none_or(|ceiling| generation <= ceiling) && supports(generation)
+    })
 }
 
 /// family の行が `S2` にならない device で返す値。
@@ -2804,6 +3385,15 @@ fn metal_evaluate(rule: &MetalRule, snapshot: Option<&MetalCapabilitySnapshot>) 
     }
 }
 
+/// テクスチャを作る操作の行の鍵（`API_DEVICE_CREATE_TEXTURE`）の値。捕捉の値によらない。
+#[cfg(feature = "graphics")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const CREATE_TEXTURE_QUERY: CapabilityQuery = CapabilityQuery {
+    level: CapabilityLevel::S2,
+    unsupported_reason: None,
+    evidence: None,
+};
+
 /// 表示先の鍵の表。`METAL_FEATURE_TABLE` に行の無い鍵のときに引く。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 static METAL_SURFACE_TABLE: [FeatureRow<MetalRule>; 1] = [FeatureRow {
@@ -2813,12 +3403,17 @@ static METAL_SURFACE_TABLE: [FeatureRow<MetalRule>; 1] = [FeatureRow {
 }];
 
 /// 捕捉した値と表から 1 つの機能の値を決める純粋な関数。下位の API を呼ばない。
-/// `MetalDevice` の `query`・`query_ex` から呼ばれる。
+/// `MetalDevice` の `query`・`query_ex` から呼ばれる。feature `graphics` のビルドでは、テクスチャを作る操作の
+/// 行の鍵に、表を引かずに `CREATE_TEXTURE_QUERY` を返す。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn metal_capability_of(
     snapshot: Option<&MetalCapabilitySnapshot>,
     feature: FeatureId,
 ) -> CapabilityQuery {
+    #[cfg(feature = "graphics")]
+    if feature == fandhe_silicon_core::capability::API_DEVICE_CREATE_TEXTURE {
+        return CREATE_TEXTURE_QUERY;
+    }
     let table: &[FeatureRow<MetalRule>] = if find_row(&METAL_FEATURE_TABLE, feature).is_some() {
         &METAL_FEATURE_TABLE
     } else {
@@ -2982,6 +3577,180 @@ mod capability_tests {
     }
 }
 
+#[cfg(test)]
+mod family_answer_tests {
+    //! GPU family の問いの答えと能力の表の値の確かめ（TASK-185。どの OS でも流れる）。
+    use super::*;
+
+    /// `S2`・理由なし・`RuntimeApi`。
+    const YES: CapabilityQuery = CapabilityQuery {
+        level: CapabilityLevel::S2,
+        unsupported_reason: None,
+        evidence: Some(CapabilityEvidence::RuntimeApi),
+    };
+    /// `Unsupported`・`NotSupported`・`RuntimeApi`。
+    const NO: CapabilityQuery = CapabilityQuery {
+        level: CapabilityLevel::Unsupported,
+        unsupported_reason: Some(UnsupportedReason::NotSupported),
+        evidence: Some(CapabilityEvidence::RuntimeApi),
+    };
+    /// 表に行の無い鍵と同じ値。
+    const UNL: CapabilityQuery = UNLISTED_FEATURE_QUERY;
+
+    /// family の 7 行の値。添字は `NO` と答えない世代の上限 `c`（0〜9。0 はどの世代も `NO`）。
+    pub(super) const EXPECTED: [(FeatureId, [CapabilityQuery; 10]); 7] = [
+        (
+            FEATURE_EXPERIMENTAL_COOPERATIVE_MATRIX,
+            [UNL, NO, NO, NO, NO, NO, NO, YES, YES, YES],
+        ),
+        (
+            FEATURE_SHADER_F16,
+            [UNL, YES, YES, YES, YES, YES, YES, YES, YES, YES],
+        ),
+        (
+            FEATURE_SUBGROUP,
+            [UNL, UNL, UNL, UNL, UNL, UNL, UNL, YES, YES, YES],
+        ),
+        (
+            FEATURE_SUBGROUP_BARRIER,
+            [UNL, UNL, UNL, UNL, YES, YES, YES, YES, YES, YES],
+        ),
+        (
+            FEATURE_SHADER_FLOAT32_ATOMIC,
+            [UNL, UNL, UNL, UNL, UNL, UNL, UNL, YES, YES, YES],
+        ),
+        (
+            FEATURE_MAPPABLE_PRIMARY_BUFFERS,
+            [NO, YES, YES, YES, YES, YES, YES, YES, YES, YES],
+        ),
+        (
+            FEATURE_TEXTURE_COMPRESSION_ASTC_HDR,
+            [UNL, NO, NO, NO, NO, NO, YES, YES, YES, YES],
+        ),
+    ];
+
+    /// 9 から 1 へ順に問い、最初に真を返した世代で止まる。どれも偽なら `None`。
+    /// 上限より高い世代では `supports` を呼ばない。
+    #[test]
+    fn the_first_yes_is_captured_and_no_call_is_made_above_the_ceiling() {
+        /// (上限, 真を返す世代の上限, 捕捉する世代, `supports` を呼んだ世代の並び)
+        type Case = (Option<u8>, u8, Option<u8>, &'static [u8]);
+        let cases: [Case; 7] = [
+            (None, 9, Some(9), &[9]),
+            (None, 6, Some(6), &[9, 8, 7, 6]),
+            (None, 0, None, &[9, 8, 7, 6, 5, 4, 3, 2, 1]),
+            (Some(9), 9, Some(9), &[9]),
+            (Some(6), 9, Some(6), &[6]),
+            (Some(6), 4, Some(4), &[6, 5, 4]),
+            (Some(0), 9, None, &[]),
+        ];
+        for (no_above, yes_up_to, captured, called) in cases {
+            let mut calls = Vec::new();
+            let got = highest_apple_family(no_above, |generation| {
+                calls.push(generation);
+                generation <= yes_up_to
+            });
+            assert_eq!(got, captured, "{no_above:?} {yes_up_to}");
+            assert_eq!(calls, called, "{no_above:?} {yes_up_to}");
+        }
+    }
+
+    // DEV-98
+    /// 世代が `c` より高い問いに `NO` と答えた捕捉では、family の 7 行が表の値どおりで、
+    /// どれも `S0` でない（捕捉の失敗の `S0` とは別）。`NoApi` の行は変わらない。
+    #[test]
+    fn a_no_above_the_ceiling_gives_the_table_value_and_not_s0() {
+        for ceiling in 0..=9u8 {
+            let snapshot = MetalCapabilitySnapshot {
+                apple_family: highest_apple_family(Some(ceiling), |_| true),
+            };
+            for (feature, values) in EXPECTED {
+                let got = metal_capability_of(Some(&snapshot), feature);
+                assert_eq!(got, values[usize::from(ceiling)], "{feature:?} {ceiling}");
+                assert_ne!(got.level, CapabilityLevel::S0, "{feature:?} {ceiling}");
+            }
+            assert_eq!(
+                metal_capability_of(Some(&snapshot), FEATURE_VULKAN_EXTERNAL_MEMORY_FD),
+                CapabilityQuery {
+                    level: CapabilityLevel::Unsupported,
+                    unsupported_reason: Some(UnsupportedReason::NoApi),
+                    evidence: Some(CapabilityEvidence::RuntimeApi),
+                }
+            );
+        }
+    }
+
+    /// 表の family の行と `EXPECTED` の鍵が 1 対 1 で、同じ並び。
+    #[test]
+    fn expected_names_every_family_row_once() {
+        let family_rows: Vec<FeatureId> = METAL_FEATURE_TABLE
+            .iter()
+            .filter(|row| matches!(row.rule, MetalRule::AppleFamily { .. }))
+            .map(|row| row.feature)
+            .collect();
+        let expected: Vec<FeatureId> = EXPECTED.iter().map(|(feature, _)| *feature).collect();
+        assert_eq!(family_rows, expected);
+    }
+}
+
+/// テクスチャとサンプラーを作る操作の行の 2 つの鍵の値の試験（TASK-385。どの OS でも流れる）。
+#[cfg(test)]
+mod create_key_tests {
+    use super::*;
+    use fandhe_silicon_core::capability::{API_DEVICE_CREATE_SAMPLER, API_DEVICE_CREATE_TEXTURE};
+
+    /// 捕捉の値 5 つ: 捕捉の失敗・Apple の family なし・世代 1・6・9。
+    fn captures() -> [Option<MetalCapabilitySnapshot>; 5] {
+        let snap = |g| Some(MetalCapabilitySnapshot { apple_family: g });
+        [
+            None,
+            snap(None),
+            snap(Some(1)),
+            snap(Some(6)),
+            snap(Some(9)),
+        ]
+    }
+
+    #[cfg(feature = "graphics")]
+    #[test]
+    fn create_texture_key_is_s2_without_reason_or_evidence_for_every_capture() {
+        for s in captures() {
+            assert_eq!(
+                metal_capability_of(s.as_ref(), API_DEVICE_CREATE_TEXTURE),
+                CapabilityQuery {
+                    level: CapabilityLevel::S2,
+                    unsupported_reason: None,
+                    evidence: None,
+                },
+                "{s:?}"
+            );
+        }
+    }
+
+    #[cfg(not(feature = "graphics"))]
+    #[test]
+    fn create_texture_key_has_no_row_without_graphics() {
+        for s in captures() {
+            assert_eq!(
+                metal_capability_of(s.as_ref(), API_DEVICE_CREATE_TEXTURE),
+                UNLISTED_FEATURE_QUERY,
+                "{s:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn create_sampler_key_has_no_row() {
+        for s in captures() {
+            assert_eq!(
+                metal_capability_of(s.as_ref(), API_DEVICE_CREATE_SAMPLER),
+                UNLISTED_FEATURE_QUERY,
+                "{s:?}"
+            );
+        }
+    }
+}
+
 #[cfg(target_os = "macos")]
 mod imp {
     use std::collections::HashMap;
@@ -3012,9 +3781,11 @@ mod imp {
         DISPATCH_EXECUTION_ENABLED, MAX_FUNCTION_CONSTANT_INDEX, cache_key_version, host_range,
         metal_cache_key, usage_access_range,
     };
-    use super::{MetalCapabilitySnapshot, metal_capability_of};
+    use super::{MetalCapabilitySnapshot, highest_apple_family, metal_capability_of};
     #[cfg(feature = "graphics")]
     use super::{TargetTable, create_pair_or_release, offscreen_target_plan};
+    #[cfg(feature = "graphics")]
+    use super::{TextureKind, TexturePlan, texture_plan};
     use super::{destroy_in_order, run_callbacks};
     #[cfg(feature = "graphics")]
     use fandhe_silicon_core::execution::ConstantBinding;
@@ -3025,6 +3796,12 @@ mod imp {
     };
     #[cfg(feature = "graphics")]
     use fandhe_silicon_core::render_target::RenderTargetHandle;
+    #[cfg(feature = "graphics")]
+    use fandhe_silicon_core::sampler::{SamplerDescriptor, SamplerHandle};
+    #[cfg(feature = "graphics")]
+    use fandhe_silicon_core::texture::{TextureDescriptor, TextureHandle, TextureOps, TextureView};
+    #[cfg(feature = "graphics")]
+    use fandhe_silicon_core::texture_format::TextureFormat;
 
     #[cfg(feature = "artifact-inspection")]
     use super::{ARTIFACT_READ_LIMIT, artifact_path_str, read_written_artifact};
@@ -3073,6 +3850,8 @@ mod imp {
         MTLFunctionConstantValues, MTLGPUFamily, MTLLibrary, MTLMathFloatingPointFunctions,
         MTLMathMode, MTLPipelineOption, MTLResourceOptions, MTLSize,
     };
+    #[cfg(feature = "fault-injection")]
+    use objc2_metal::{MTLEvent, MTLSharedEvent};
     #[cfg(feature = "graphics")]
     use objc2_metal::{
         MTLPixelFormat, MTLStorageMode, MTLTexture, MTLTextureDescriptor, MTLTextureType,
@@ -3152,6 +3931,9 @@ mod imp {
         command_queue_none: bool,
         /// 能力の判定の材料を捕捉せず、捕捉の失敗として扱う（`query` は family の行で `S0` を返す）。
         capability_capture_fails: bool,
+        /// `Some(c)` なら、能力の判定の材料を捕捉し直し、世代が `c` より高い Apple の family の
+        /// `supportsFamily` を呼ばずに `NO` と答える（`Some(0)` はどの世代も `NO`）。
+        apple_family_no_above: Option<u8>,
     }
 
     /// 要求の組み合わせを照らし、device を作って返す。本物の `request` と差し込みの型が共有する。
@@ -3251,6 +4033,9 @@ mod imp {
         let adapter_name = device.name().to_string();
 
         let mut created = MetalDevice::new(id, generation, adapter_name, limits, device, queue);
+        if let Some(ceiling) = faults.apple_family_no_above {
+            created.capabilities = Some(capture_with_no_above(&created.device, Some(ceiling)));
+        }
         if faults.capability_capture_fails {
             created.capabilities = None;
         }
@@ -3424,11 +4209,101 @@ mod imp {
         /// 描画先のテクスチャの表（色と深度）。テクスチャを作る間は錠を握らない。
         #[cfg(feature = "graphics")]
         targets: Mutex<TargetTable<Retained<ProtocolObject<dyn MTLTexture>>>>,
+        /// `create_texture` が作ったテクスチャの表。テクスチャを作る間は錠を握らない。
+        #[cfg(feature = "graphics")]
+        textures: Mutex<TargetTable<Retained<ProtocolObject<dyn MTLTexture>>>>,
         /// 試験専用。`Some` の間は `commit_records` が確定を遅らせ、ここに溜める（`None` なら従来どおり即確定）。
         /// 確定していないコマンドバッファは完了しないので、登録の時点で未完了の状態を決定的に作れる。
         /// 製品のビルドには存在しない。
         #[cfg(test)]
         commit_hold: Mutex<Option<Vec<CommandBuffer>>>,
+        /// 試験専用。`allocate` が Metal の確保 API（`newBufferWithLength_options`）を呼んだ回数の通算。
+        /// 呼ぶ直前に 1 つ増やす。製品のビルドには存在しない。
+        #[cfg(test)]
+        native_allocation_calls: AtomicU64,
+        /// 試験用の門の値と共有の event（TASK-319）。門の上限の見張りのスレッドと共有する。
+        #[cfg(feature = "fault-injection")]
+        gate: Arc<Mutex<GateInner>>,
+    }
+
+    /// 試験用の門の錠の中身。値の状態と、最初の `arm_gate` で作る共有の event。
+    #[cfg(feature = "fault-injection")]
+    #[derive(Default)]
+    struct GateInner {
+        values: super::GateValues,
+        event: Option<Retained<ProtocolObject<dyn MTLSharedEvent>>>,
+    }
+
+    /// 積んだ門を全部開ける。仕込みも外す。event の値は上げるだけで下げない。
+    #[cfg(feature = "fault-injection")]
+    fn open_gates(inner: &mut GateInner) {
+        if let Some(value) = inner.values.open_all()
+            && let Some(event) = inner.event.as_ref()
+        {
+            event.setSignaledValue(value);
+        }
+    }
+
+    /// 上限の過ぎた値 `value` の門を開ける。もう開いていれば何もしない。
+    #[cfg(feature = "fault-injection")]
+    fn expire_gate(inner: &mut GateInner, value: u64) {
+        if let Some(value) = inner.values.expire(value)
+            && let Some(event) = inner.event.as_ref()
+        {
+            event.setSignaledValue(value);
+        }
+    }
+
+    /// 門が仕込まれていれば、コマンドバッファに門の待ちを積み、その値を返す。仕込みは外さない。
+    ///
+    /// `commit_records` が、どの encoder も開く前に呼ぶ。仕込みが無ければ何も積まずに `Ok(None)`。
+    /// 値が尽きているか event が無いときは、何も積まずに `BackendFailure` を返す。
+    #[cfg(feature = "fault-injection")]
+    fn encode_gate_wait(
+        inner: &GateInner,
+        buffer: &CommandBuffer,
+    ) -> Result<Option<u64>, ContractError> {
+        let failure = |detail: &str| ContractError::BackendFailure {
+            op: "submit",
+            backend: BACKEND,
+            detail: detail.into(),
+        };
+        let Some(value) = inner
+            .values
+            .next_wait()
+            .map_err(|_| failure("gate value space is exhausted"))?
+        else {
+            return Ok(None);
+        };
+        let event = inner
+            .event
+            .as_ref()
+            .ok_or_else(|| failure("gate event is missing"))?;
+        let event: &ProtocolObject<dyn MTLEvent> = ProtocolObject::from_ref(&**event);
+        buffer.encodeWaitForEvent_value(event, value);
+        Ok(Some(value))
+    }
+
+    /// 値 `value` の門の上限の見張りを、別のスレッドで始める。
+    ///
+    /// スレッドは `GATE_EXPIRY` だけ眠り、門の錠だけを取って `expire_gate` を呼んで終わる。バッファ・投入済みの表・
+    /// callback には触らない。スレッドを始められなければ `BackendFailure` を返す（呼び出し側は確定しない）。
+    #[cfg(feature = "fault-injection")]
+    fn spawn_gate_expiry(gate: &Arc<Mutex<GateInner>>, value: u64) -> Result<(), ContractError> {
+        let shared = Arc::clone(gate);
+        std::thread::Builder::new()
+            .name("metal-gate-expiry".into())
+            .spawn(move || {
+                std::thread::sleep(super::GATE_EXPIRY);
+                let mut inner = shared.lock().unwrap_or_else(|e| e.into_inner());
+                expire_gate(&mut inner, value);
+            })
+            .map(drop)
+            .map_err(|e| ContractError::BackendFailure {
+                op: "submit",
+                backend: BACKEND,
+                detail: format!("gate expiry thread could not start: {e}"),
+            })
     }
 
     /// 投入した 1 つのコマンドバッファ。
@@ -3744,6 +4619,18 @@ mod imp {
             self.submissions.lock().unwrap_or_else(|e| e.into_inner())
         }
 
+        /// 試験用の門の錠を取る。汚れていても中身を使う。錠の順は投入済みの表の錠の後、`commit_hold` の前。
+        #[cfg(feature = "fault-injection")]
+        fn lock_gate(&self) -> MutexGuard<'_, GateInner> {
+            self.gate.lock().unwrap_or_else(|e| e.into_inner())
+        }
+
+        /// 積んだ門を全部開ける。`open_gate`・`Drop`・`Device::destroy` が呼ぶ。取る錠は門の錠だけ。
+        #[cfg(feature = "fault-injection")]
+        fn open_all_gates(&self) {
+            open_gates(&mut self.lock_gate());
+        }
+
         /// 記録を、バッファの確かめ・積み・確定・登録の順で投入し、通し番号の印を返す。
         ///
         /// `submit`・`submit_many` が共有する。`records` は記録先ごとの記録の列（渡した順）。
@@ -3752,7 +4639,7 @@ mod imp {
         /// 記録の順に、続く dispatch は compute encoder、続くコピー・クリアは blit encoder を 1 つ開いて積んで閉じ、確定し、
         /// 使った各バッファの最後に使った投入を払い出した通し番号にする。記録がまったく無いときは encoder を開かず、
         /// 空の command buffer を確定する。
-        /// 錠の順は バッファの表 -> パイプラインの表 -> 投入済みの表 -> `commit_hold`。
+        /// 錠の順は バッファの表 -> パイプラインの表 -> 投入済みの表 -> 門（`fault-injection`）-> `commit_hold`。
         /// 錠の中の `commandBuffer()` は、キューの未完了の上限に当たると確定済みの仕事の進みを待つだけで戻る。
         /// 製品の経路では、確定していないコマンドバッファを錠の中で溜めない（溜めると戻らなくなる）。
         /// 試験ビルドだけ、`commit_or_hold` で確定を遅らせて溜めることがある（数個まで。上限には届かない）。
@@ -3838,6 +4725,11 @@ mod imp {
                         backend: BACKEND,
                         detail: "commandBuffer returned None".into(),
                     })?;
+            // 門が仕込まれていれば、どの encoder よりも前に門の待ちを積む。仕込みは確定の後に外す。
+            #[cfg(feature = "fault-injection")]
+            let mut gate = self.lock_gate();
+            #[cfg(feature = "fault-injection")]
+            let gate_wait = encode_gate_wait(&gate, &buffer)?;
             for step in steps {
                 match step {
                     Step::Compute(runs) => {
@@ -3866,10 +4758,21 @@ mod imp {
                     }
                 }
             }
+            // 門の上限の見張りを始めてから確定する。始められなければ確定せず、仕込みも残す。
+            #[cfg(feature = "fault-injection")]
+            if let Some(value) = gate_wait {
+                spawn_gate_expiry(&self.gate, value)?;
+            }
             #[cfg(not(test))]
             buffer.commit();
             #[cfg(test)]
             self.commit_or_hold(&buffer);
+            #[cfg(feature = "fault-injection")]
+            if let Some(value) = gate_wait {
+                gate.values.issue(value);
+            }
+            #[cfg(feature = "fault-injection")]
+            drop(gate);
             subs.next_sequence = next;
             subs.pending.insert(sequence, vec![buffer]);
             for id in touched_ids {
@@ -3917,8 +4820,14 @@ mod imp {
                 graphics_enabled: false,
                 #[cfg(feature = "graphics")]
                 targets: Mutex::new(TargetTable::new()),
+                #[cfg(feature = "graphics")]
+                textures: Mutex::new(TargetTable::new()),
                 #[cfg(test)]
                 commit_hold: Mutex::new(None),
+                #[cfg(test)]
+                native_allocation_calls: AtomicU64::new(0),
+                #[cfg(feature = "fault-injection")]
+                gate: Arc::new(Mutex::new(GateInner::default())),
             }
         }
 
@@ -4040,6 +4949,12 @@ mod imp {
         #[cfg(test)]
         fn test_pending_release_count(&self) -> usize {
             self.lock_buffers().pending.len()
+        }
+
+        /// 試験専用。`allocate` が Metal の確保 API を呼んだ回数の通算。
+        #[cfg(test)]
+        fn test_native_allocation_calls(&self) -> u64 {
+            self.native_allocation_calls.load(Ordering::SeqCst)
         }
 
         /// 試験専用。ハンドルが指す表のバッファの slot。表に無ければ `None`。
@@ -4240,11 +5155,15 @@ mod imp {
 
     impl Drop for MetalDevice {
         /// 開いている記録先の記録を投入せずに捨て、投入済みの列を登録の有無に関わらず全部待つ。
+        /// `fault-injection` のビルドでは、待つ前に試験用の門を全部開ける。
         ///
         /// そのあと残りの callback を `poll` と同じ判定の値で 1 回ずつ呼び、最後に欄を解放する。
         /// ロストの通知は呼ばない。待ちに上限は無く、確定済みの command buffer が終わるまで戻らない。
         /// callback の panic は捨てる。本体は `finish_all`。
         fn drop(&mut self) {
+            // 積んだ門を先に開ける（門の上限まで待たないため）。
+            #[cfg(feature = "fault-injection")]
+            self.open_all_gates();
             // 溜めた確定を先に流す（確定されない列を待たないため）。
             #[cfg(test)]
             self.release_held_commits();
@@ -4270,21 +5189,32 @@ mod imp {
 
     /// device が満たす Apple の GPU family の最も高い世代を問い合わせる。`MetalDevice::new` が 1 回だけ呼ぶ。
     fn capture_capabilities(device: &ProtocolObject<dyn MTLDevice>) -> MetalCapabilitySnapshot {
-        const APPLE_FAMILIES: [(MTLGPUFamily, u8); 9] = [
-            (MTLGPUFamily::Apple9, 9),
-            (MTLGPUFamily::Apple8, 8),
-            (MTLGPUFamily::Apple7, 7),
-            (MTLGPUFamily::Apple6, 6),
-            (MTLGPUFamily::Apple5, 5),
-            (MTLGPUFamily::Apple4, 4),
-            (MTLGPUFamily::Apple3, 3),
-            (MTLGPUFamily::Apple2, 2),
-            (MTLGPUFamily::Apple1, 1),
+        capture_with_no_above(device, None)
+    }
+
+    /// `capture_capabilities` の本体。`no_above` が `Some(c)` なら、世代が `c` より高い family の
+    /// `supportsFamily` を呼ばずに `NO` と答える（`request_with` の `Faults` の差し込みが渡す）。
+    fn capture_with_no_above(
+        device: &ProtocolObject<dyn MTLDevice>,
+        no_above: Option<u8>,
+    ) -> MetalCapabilitySnapshot {
+        /// 世代 1〜9 の Apple の GPU family（添字は世代から 1 を引いた値）。
+        const APPLE_FAMILIES: [MTLGPUFamily; 9] = [
+            MTLGPUFamily::Apple1,
+            MTLGPUFamily::Apple2,
+            MTLGPUFamily::Apple3,
+            MTLGPUFamily::Apple4,
+            MTLGPUFamily::Apple5,
+            MTLGPUFamily::Apple6,
+            MTLGPUFamily::Apple7,
+            MTLGPUFamily::Apple8,
+            MTLGPUFamily::Apple9,
         ];
-        let apple_family = APPLE_FAMILIES
-            .iter()
-            .find(|(family, _)| device.supportsFamily(*family))
-            .map(|&(_, generation)| generation);
+        let apple_family = highest_apple_family(no_above, |generation| {
+            APPLE_FAMILIES
+                .get(usize::from(generation).wrapping_sub(1))
+                .is_some_and(|&family| device.supportsFamily(family))
+        });
         MetalCapabilitySnapshot { apple_family }
     }
 
@@ -4304,10 +5234,10 @@ mod imp {
         }
     }
 
-    /// 模擬のロストだけを持つ故障の差し込みの口。実際の故障ではない。
+    /// 模擬のロストと試験用の門を持つ故障の差し込みの口。実際の故障ではない。
     ///
-    /// `arm_gate`・`open_gate`・`simulate_runtime_error`・`simulate_validation_report` は既定の本体のまま
-    /// （`UnsupportedExtensionDefault`）。ロストの後の操作の拒否は `Device` の各操作の先頭の `check_not_lost` が持つ。
+    /// `simulate_runtime_error`・`simulate_validation_report` は既定の本体のまま（`UnsupportedExtensionDefault`）。
+    /// ロストの後の操作の拒否は `Device` の各操作の先頭の `check_not_lost` が持つ。
     #[cfg(feature = "fault-injection")]
     impl FaultHooks for MetalDevice {
         /// 1 回目は理由を記録し、世代を取り直し、登録されたコールバックを錠の外で 1 回呼ぶ。2 回目以降は何もせず `Ok`。
@@ -4330,6 +5260,33 @@ mod imp {
                     |callback: Callback, state| callback(state),
                 );
             }
+            Ok(())
+        }
+
+        /// 次に確定する投入の先頭に積む門を仕込む。仕込み済みなら何もしない。
+        ///
+        /// 門の共有の event は最初の呼び出しで作る。作れなければ状態を変えずに `BackendFailure` を返す。
+        /// 積んだ門は `open_gate` か、積んでから `GATE_EXPIRY` が過ぎると開く。
+        fn arm_gate(&self) -> Result<(), ContractError> {
+            let mut inner = self.lock_gate();
+            if inner.event.is_none() {
+                let event =
+                    self.device
+                        .newSharedEvent()
+                        .ok_or_else(|| ContractError::BackendFailure {
+                            op: "arm_gate",
+                            backend: BACKEND,
+                            detail: "newSharedEvent returned None".into(),
+                        })?;
+                inner.event = Some(event);
+            }
+            inner.values.arm();
+            Ok(())
+        }
+
+        /// 仕込みを外し、積んだ門を全部開ける。何度呼んでもよい。常に `Ok`。
+        fn open_gate(&self) -> Result<(), ContractError> {
+            self.open_all_gates();
             Ok(())
         }
     }
@@ -4365,6 +5322,12 @@ mod imp {
             Some(self)
         }
 
+        /// テクスチャを作る操作の実装（この型自身）を返す。プロファイルによらない（TASK-385 のポインタ）。
+        #[cfg(feature = "graphics")]
+        fn textures(&self) -> Option<&dyn TextureOps> {
+            Some(self)
+        }
+
         /// `create_pipeline` を持つ `ComputeOps` の実装（この型自身）を返す（TASK-2956 のポインタ）。
         fn compute(&self) -> Option<&dyn ComputeOps> {
             Some(self)
@@ -4392,6 +5355,7 @@ mod imp {
         }
 
         /// 登録済みの完了の callback を待たずに `Lost` で呼び切り、投入済みの列を全部待つ。
+        /// `fault-injection` のビルドでは、待つ前に試験用の門を全部開ける。
         ///
         /// `fault-injection` のビルドではロストの通知を `Destroyed` で 1 回呼んでから解放する。
         /// callback と通知先の最初の panic は、解放の後に再送出する。本体は `destroy_in_order`。
@@ -4405,6 +5369,8 @@ mod imp {
                 )
             };
             let wait = |d: &Self| {
+                #[cfg(feature = "fault-injection")]
+                d.open_all_gates();
                 #[cfg(test)]
                 d.release_held_commits();
                 d.lock_submissions().wait_pending(|group| {
@@ -5383,6 +6349,171 @@ mod imp {
     }
 
     #[cfg(feature = "graphics")]
+    impl MetalDevice {
+        /// テクスチャの表の錠を取る。表は壊れない更新だけなので、汚れていても中身を使う。
+        fn lock_textures(
+            &self,
+        ) -> MutexGuard<'_, TargetTable<Retained<ProtocolObject<dyn MTLTexture>>>> {
+            self.textures.lock().unwrap_or_else(|e| e.into_inner())
+        }
+
+        /// 計画のとおりの記述子でテクスチャを 1 つ作る。`create_texture` が使う。Metal が作れなかった場合は `None`。
+        fn new_texture(
+            &self,
+            plan: &TexturePlan,
+            pixel_format: MTLPixelFormat,
+        ) -> Option<Retained<ProtocolObject<dyn MTLTexture>>> {
+            let descriptor = MTLTextureDescriptor::new();
+            descriptor.setTextureType(match plan.kind {
+                TextureKind::D1 => MTLTextureType::Type1D,
+                TextureKind::D2 => MTLTextureType::Type2D,
+                TextureKind::D2Array => MTLTextureType::Type2DArray,
+                TextureKind::D2Multisample => MTLTextureType::Type2DMultisample,
+                TextureKind::D3 => MTLTextureType::Type3D,
+            });
+            descriptor.setPixelFormat(pixel_format);
+            // SAFETY: 記述子の大きさ・奥行き・配列の長さ・mip の段数・サンプル数の 6 つの setter だけを呼ぶ。
+            // 渡す値は `texture_plan` が返した値で、`validate_texture_descriptor` を通った記述子から作り、
+            // どれも 1 以上・上限以下で、`usize` への変換は `try_from` で確かめた。記述子はこの関数の中だけで持つ。
+            unsafe {
+                descriptor.setWidth(plan.width);
+                descriptor.setHeight(plan.height);
+                descriptor.setDepth(plan.depth);
+                descriptor.setArrayLength(plan.array_length);
+                descriptor.setMipmapLevelCount(plan.mip_level_count);
+                descriptor.setSampleCount(plan.sample_count);
+            }
+            descriptor.setStorageMode(if plan.usage.memoryless {
+                MTLStorageMode::Memoryless
+            } else {
+                MTLStorageMode::Private
+            });
+            let mut usage = MTLTextureUsage::Unknown;
+            if plan.usage.shader_read {
+                usage |= MTLTextureUsage::ShaderRead;
+            }
+            if plan.usage.shader_write {
+                usage |= MTLTextureUsage::ShaderWrite;
+            }
+            if plan.usage.render_target {
+                usage |= MTLTextureUsage::RenderTarget;
+            }
+            if plan.usage.pixel_format_view {
+                usage |= MTLTextureUsage::PixelFormatView;
+            }
+            descriptor.setUsage(usage);
+            self.device.newTextureWithDescriptor(&descriptor)
+        }
+    }
+
+    /// テクスチャの形式を Metal の形式に写す。`texture_plan` が受けた形式だけを呼び、ほかは `None`。
+    #[cfg(feature = "graphics")]
+    fn metal_texture_format(format: TextureFormat) -> Option<MTLPixelFormat> {
+        use TextureFormat as F;
+        let pixel_format = match format {
+            F::R8Unorm => MTLPixelFormat::R8Unorm,
+            F::R8Snorm => MTLPixelFormat::R8Snorm,
+            F::R8Uint => MTLPixelFormat::R8Uint,
+            F::R8Sint => MTLPixelFormat::R8Sint,
+            F::R16Uint => MTLPixelFormat::R16Uint,
+            F::R16Sint => MTLPixelFormat::R16Sint,
+            F::R16Float => MTLPixelFormat::R16Float,
+            F::Rg8Unorm => MTLPixelFormat::RG8Unorm,
+            F::Rg8Snorm => MTLPixelFormat::RG8Snorm,
+            F::Rg8Uint => MTLPixelFormat::RG8Uint,
+            F::Rg8Sint => MTLPixelFormat::RG8Sint,
+            F::R32Uint => MTLPixelFormat::R32Uint,
+            F::R32Sint => MTLPixelFormat::R32Sint,
+            F::R32Float => MTLPixelFormat::R32Float,
+            F::Rg16Uint => MTLPixelFormat::RG16Uint,
+            F::Rg16Sint => MTLPixelFormat::RG16Sint,
+            F::Rg16Float => MTLPixelFormat::RG16Float,
+            F::Rgba8Unorm => MTLPixelFormat::RGBA8Unorm,
+            F::Rgba8UnormSrgb => MTLPixelFormat::RGBA8Unorm_sRGB,
+            F::Rgba8Snorm => MTLPixelFormat::RGBA8Snorm,
+            F::Rgba8Uint => MTLPixelFormat::RGBA8Uint,
+            F::Rgba8Sint => MTLPixelFormat::RGBA8Sint,
+            F::Bgra8Unorm => MTLPixelFormat::BGRA8Unorm,
+            F::Bgra8UnormSrgb => MTLPixelFormat::BGRA8Unorm_sRGB,
+            F::Rgb9e5Ufloat => MTLPixelFormat::RGB9E5Float,
+            F::Rgb10a2Uint => MTLPixelFormat::RGB10A2Uint,
+            F::Rgb10a2Unorm => MTLPixelFormat::RGB10A2Unorm,
+            F::Rg11b10Ufloat => MTLPixelFormat::RG11B10Float,
+            F::Rg32Uint => MTLPixelFormat::RG32Uint,
+            F::Rg32Sint => MTLPixelFormat::RG32Sint,
+            F::Rg32Float => MTLPixelFormat::RG32Float,
+            F::Rgba16Uint => MTLPixelFormat::RGBA16Uint,
+            F::Rgba16Sint => MTLPixelFormat::RGBA16Sint,
+            F::Rgba16Float => MTLPixelFormat::RGBA16Float,
+            F::Rgba32Uint => MTLPixelFormat::RGBA32Uint,
+            F::Rgba32Sint => MTLPixelFormat::RGBA32Sint,
+            F::Rgba32Float => MTLPixelFormat::RGBA32Float,
+            F::Stencil8 => MTLPixelFormat::Stencil8,
+            F::Depth16Unorm => MTLPixelFormat::Depth16Unorm,
+            F::Depth24Plus | F::Depth32Float => MTLPixelFormat::Depth32Float,
+            F::Depth24PlusStencil8 => MTLPixelFormat::Depth32Float_Stencil8,
+            _ => return None,
+        };
+        Some(pixel_format)
+    }
+
+    /// テクスチャを作る操作。作成とテクスチャの破棄の口を持ち、view の破棄は何もしない。サンプラーは作らない。
+    #[cfg(feature = "graphics")]
+    impl TextureOps for MetalDevice {
+        /// ロストの照らし、作成の計画（`texture_plan`）、形式の写しの順に Metal を呼ぶ前に照らし、テクスチャを 1 つ作る。
+        ///
+        /// ロストの後は `DeviceLost`。計画のエラーはそのまま返す。2 以上のサンプル数を device が受けないときと、
+        /// 写し先の無い形式は `Unsupported`。Metal が作れなかった場合と識別子が尽きた場合は
+        /// `AllocationFailed`（mip 0 の全部の層・サンプルのバイト数）。handle は記述子の値をそのまま持つ。
+        fn create_texture(
+            &self,
+            desc: &TextureDescriptor<'_>,
+        ) -> Result<TextureHandle, ContractError> {
+            self.check_not_lost()?;
+            let generation = self.current_generation();
+            let apple_family = self.capabilities.as_ref().and_then(|c| c.apple_family);
+            let plan = texture_plan(desc, self.limits.max_texture_size, apple_family)?;
+            let unsupported = || ContractError::Unsupported {
+                op: "create_texture",
+                backend: BACKEND,
+            };
+            if plan.sample_count > 1 && !self.device.supportsTextureSampleCount(plan.sample_count) {
+                return Err(unsupported());
+            }
+            let pixel_format = metal_texture_format(desc.format).ok_or_else(unsupported)?;
+            let failed = || ContractError::AllocationFailed {
+                requested_bytes: plan.requested_bytes,
+            };
+            let texture = self.new_texture(&plan, pixel_format).ok_or_else(failed)?;
+            let id = self.lock_textures().insert(texture).ok_or_else(failed)?;
+            Ok(TextureHandle::__backend_new(generation, id, self.id, desc))
+        }
+
+        fn destroy_texture(&self, texture: TextureHandle) {
+            // 別の device の handle は無視する。自分の表から外すと、テクスチャは最後の参照が落ちて解放される。
+            if texture.__backend_device_id() != self.id {
+                return;
+            }
+            let removed = self.lock_textures().remove(texture.__backend_id());
+            drop(removed);
+        }
+
+        fn destroy_view<'t>(&self, view: TextureView<'t>) {
+            let _ = view;
+        }
+
+        fn create_sampler(
+            &self,
+            _desc: &SamplerDescriptor<'_>,
+        ) -> Result<SamplerHandle, ContractError> {
+            Err(ContractError::Unsupported {
+                op: "create_sampler",
+                backend: BACKEND,
+            })
+        }
+    }
+
+    #[cfg(feature = "graphics")]
     impl GraphicsOps for MetalDevice {
         fn create_render_pipeline(
             &self,
@@ -5743,6 +6874,8 @@ mod imp {
                 None => {
                     // 錠を放してから確保し、取り直す。
                     drop(buffers);
+                    #[cfg(test)]
+                    self.native_allocation_calls.fetch_add(1, Ordering::SeqCst);
                     let buffer = self
                         .device
                         .newBufferWithLength_options(length, MTLResourceOptions::StorageModeShared)
@@ -9245,9 +10378,9 @@ mod imp {
             fn the_hooks_are_present_and_only_the_loss_is_overridden() {
                 let device = new_device();
                 assert!(device.fault_hooks().is_some());
+                assert_eq!(inject(device.fault_hooks(), HookFault::ArmGate), Ok(()));
+                assert_eq!(inject(device.fault_hooks(), HookFault::OpenGate), Ok(()));
                 for fault in [
-                    HookFault::ArmGate,
-                    HookFault::OpenGate,
                     HookFault::RuntimeError("x".into()),
                     HookFault::ValidationReport("x".into()),
                 ] {
@@ -9982,6 +11115,101 @@ mod imp {
         }
     }
 
+    #[cfg(test)]
+    mod family_no_device_tests {
+        //! `supportsFamily` の答えを `NO` に差し替えた device の能力の問合せの確かめ（TASK-185 のポインタ）。
+        use super::super::family_answer_tests::EXPECTED;
+        use super::*;
+        use fandhe_silicon_core::capability::CapabilityEvidence;
+        use fandhe_silicon_core::error::UnsupportedReason;
+        use fandhe_silicon_core::feature_key::FEATURE_VULKAN_EXTERNAL_MEMORY_FD;
+
+        fn compute_request() -> DeviceRequest {
+            DeviceRequest {
+                backend: BackendKind::Metal,
+                profile: Profile::ComputeOnly,
+                ownership: DeviceOwnership::ProductIndependent,
+            }
+        }
+
+        /// 世代が `ceiling` より高い `supportsFamily` に `NO` と答える device を作る。
+        fn device_answering_no_above(ceiling: u8) -> Box<dyn Device> {
+            request_with(
+                compute_request(),
+                Faults {
+                    apple_family_no_above: Some(ceiling),
+                    ..Faults::default()
+                },
+            )
+            .expect("request")
+        }
+
+        // DEV-98
+        /// 世代が `c`（0〜7）より高い `supportsFamily` に `NO` と答えた device で、family の 7 行の
+        /// `query_ex` が表の値どおり、`query` が同じ段階。`NoApi` の行は変わらない。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn a_no_above_the_ceiling_gives_the_table_values_over_the_device() {
+            for ceiling in 0..=7u8 {
+                let device = device_answering_no_above(ceiling);
+                for (feature, values) in EXPECTED {
+                    let want = values[usize::from(ceiling)];
+                    assert_eq!(device.query_ex(feature), want, "{feature:?} {ceiling}");
+                    assert_eq!(device.query(feature), want.level, "{feature:?} {ceiling}");
+                }
+                assert_eq!(
+                    device.query_ex(FEATURE_VULKAN_EXTERNAL_MEMORY_FD),
+                    CapabilityQuery {
+                        level: CapabilityLevel::Unsupported,
+                        unsupported_reason: Some(UnsupportedReason::NoApi),
+                        evidence: Some(CapabilityEvidence::RuntimeApi),
+                    }
+                );
+            }
+        }
+
+        // DEV-98
+        /// どの世代にも `NO` と答えた device の family の行は `Unsupported` で、捕捉の失敗を差し込んだ
+        /// device の `S0` と違う。2 つの差し込みを重ねると捕捉の失敗の `S0` になる。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn an_answered_no_is_distinct_from_the_capture_failure() {
+            let failed = CapabilityQuery {
+                level: CapabilityLevel::S0,
+                unsupported_reason: None,
+                evidence: None,
+            };
+            let no = device_answering_no_above(0);
+            let capture_failed = request_with(
+                compute_request(),
+                Faults {
+                    capability_capture_fails: true,
+                    ..Faults::default()
+                },
+            )
+            .expect("request");
+            let both = request_with(
+                compute_request(),
+                Faults {
+                    capability_capture_fails: true,
+                    apple_family_no_above: Some(0),
+                    ..Faults::default()
+                },
+            )
+            .expect("request");
+            for (feature, values) in EXPECTED {
+                assert_eq!(no.query_ex(feature), values[0], "{feature:?}");
+                assert_eq!(
+                    no.query(feature),
+                    CapabilityLevel::Unsupported,
+                    "{feature:?}"
+                );
+                assert_eq!(capture_failed.query_ex(feature), failed, "{feature:?}");
+                assert_eq!(both.query_ex(feature), failed, "{feature:?}");
+            }
+        }
+    }
+
     /// バッファのコピーとクリアの記録と、投入の後の内容・解放の扱いの device の要る確かめ（TASK-610 のポインタ）。
     ///
     /// 投入は単体試験のビルドで開くので、結果は `download_blocking` の読み戻しを host で作った期待と全バイトで比べる。
@@ -10327,6 +11555,551 @@ mod imp {
             device.wait_blocking(token, None).expect("wait_blocking");
             assert_eq!(device.poll(token), CompletionState::Complete);
             assert_eq!(device.test_pending_release_count(), 0);
+        }
+    }
+
+    /// 試験用の門の device の要る試験（TASK-319 の 2/4）。具体型の device の `fault_hooks` の口から門を仕込み、
+    /// 門で止めた投入の状態・門の開け・上限・device の破棄での開けを照らす。`wait_blocking` には 5 秒の期限（`WAIT_LIMIT`）を渡す。
+    /// device の破棄の完了待ちは期限を持たない。門の 500 ms は見張りが眠る時間で、待ちの期限ではない。
+    #[cfg(all(test, feature = "native-blocking-wait", feature = "fault-injection"))]
+    mod gate_device_tests {
+        use super::super::GATE_EXPIRY;
+        use super::*;
+        use fandhe_silicon_core::fault::{HookFault, inject};
+        use std::time::{Duration, Instant};
+
+        const LEN: u64 = 64;
+        const WAIT_LIMIT: Duration = Duration::from_secs(5);
+
+        fn new_device() -> MetalDevice {
+            let device = MTLCreateSystemDefaultDevice().expect("default device");
+            let queue = device.newCommandQueue().expect("queue");
+            MetalDevice::new(
+                __backend_next_device_id().expect("id"),
+                take_next(&NEXT_GENERATION).expect("generation"),
+                String::new(),
+                LimitsTable {
+                    max_buffer_bytes: 1 << 20,
+                    max_dispatch_dims: [u32::MAX; 3],
+                    max_texture_size: MAX_TEXTURE_SIZE,
+                },
+                device,
+                queue,
+            )
+        }
+
+        fn rw() -> BufferUsage {
+            BufferUsage::STORAGE | BufferUsage::UPLOAD | BufferUsage::DOWNLOAD
+        }
+
+        fn buffer_with(device: &MetalDevice, bytes: &[u8]) -> BufferHandle {
+            let handle = device.allocate(bytes.len() as u64, rw()).expect("allocate");
+            device.upload(&handle, 0, bytes).expect("upload");
+            handle
+        }
+
+        fn ramp() -> Vec<u8> {
+            (0..LEN as u8).collect()
+        }
+
+        /// `src` の全体を `dst` へ写す記録を 1 つ持つ投入を流す。
+        fn submit_copy(
+            device: &MetalDevice,
+            src: &BufferHandle,
+            dst: &BufferHandle,
+        ) -> SubmitToken {
+            let mut enc = device.create_encoder();
+            device
+                .copy_buffer_to_buffer(&mut enc, src, 0, dst, 0, LEN)
+                .expect("copy");
+            device.submit(enc, &[]).expect("submit")
+        }
+
+        fn arm(device: &MetalDevice) {
+            assert_eq!(inject(device.fault_hooks(), HookFault::ArmGate), Ok(()));
+        }
+
+        fn open(device: &MetalDevice) {
+            assert_eq!(inject(device.fault_hooks(), HookFault::OpenGate), Ok(()));
+        }
+
+        /// 門で止めた投入は開けるまで `Pending` で、書き先は使用中として読めない。開けると完了し、書き先が元と一致する。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn a_gated_submission_stays_pending_until_the_gate_opens() {
+            let device = new_device();
+            let src = buffer_with(&device, &ramp());
+            let dst = buffer_with(&device, &[0xEE; LEN as usize]);
+            arm(&device);
+            let started = Instant::now();
+            let token = submit_copy(&device, &src, &dst);
+            std::thread::sleep(Duration::from_millis(50));
+            assert_eq!(device.poll(token), CompletionState::Pending);
+            assert!(matches!(
+                device.download_blocking(&dst, 0, LEN),
+                Err(ContractError::InvalidArgument(_))
+            ));
+            assert!(started.elapsed() < GATE_EXPIRY / 2);
+            open(&device);
+            open(&device);
+            assert_eq!(device.wait_blocking(token, Some(WAIT_LIMIT)), Ok(()));
+            assert_eq!(device.poll(token), CompletionState::Complete);
+            assert_eq!(
+                device.download_blocking(&dst, 0, LEN).expect("download"),
+                ramp()
+            );
+        }
+
+        /// 開けない門は、積んでから上限が過ぎると開き、投入が完了する。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn a_closed_gate_opens_after_the_expiry() {
+            let device = new_device();
+            arm(&device);
+            let started = Instant::now();
+            let token = device.submit(device.create_encoder(), &[]).expect("submit");
+            assert_eq!(device.wait_blocking(token, Some(WAIT_LIMIT)), Ok(()));
+            let elapsed = started.elapsed();
+            assert!(elapsed >= GATE_EXPIRY, "{elapsed:?}");
+            assert!(elapsed < WAIT_LIMIT, "{elapsed:?}");
+        }
+
+        /// 投入の前に開けた仕込みは外れ、次の投入は止まらない。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn opening_before_the_submit_leaves_it_ungated() {
+            let device = new_device();
+            arm(&device);
+            open(&device);
+            let started = Instant::now();
+            let token = device.submit(device.create_encoder(), &[]).expect("submit");
+            assert_eq!(device.wait_blocking(token, Some(WAIT_LIMIT)), Ok(()));
+            assert!(started.elapsed() < GATE_EXPIRY / 2);
+        }
+
+        /// 拒まれた投入は仕込みを外さず、次に確定する投入が止まる。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn a_rejected_submit_keeps_the_arming() {
+            let device = new_device();
+            let src = buffer_with(&device, &ramp());
+            let dst = buffer_with(&device, &[0xEE; LEN as usize]);
+            arm(&device);
+            let mut enc = device.create_encoder();
+            device
+                .copy_buffer_to_buffer(&mut enc, &src, 0, &dst, 0, LEN)
+                .expect("copy");
+            device.free(src);
+            assert!(matches!(
+                device.submit(enc, &[]),
+                Err(ContractError::InvalidArgument(_))
+            ));
+            let started = Instant::now();
+            let token = device.submit(device.create_encoder(), &[]).expect("submit");
+            assert_eq!(device.poll(token), CompletionState::Pending);
+            assert!(started.elapsed() < GATE_EXPIRY / 2);
+            open(&device);
+            assert_eq!(device.wait_blocking(token, Some(WAIT_LIMIT)), Ok(()));
+        }
+
+        /// device の `Drop` は積んだ門を開けてから待つので、上限を待たずに戻る。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn dropping_the_device_opens_the_gate_first() {
+            let device = new_device();
+            arm(&device);
+            let token = device.submit(device.create_encoder(), &[]).expect("submit");
+            assert_eq!(device.poll(token), CompletionState::Pending);
+            let started = Instant::now();
+            drop(device);
+            assert!(started.elapsed() < GATE_EXPIRY / 2);
+        }
+
+        /// `Device::destroy` も積んだ門を開けてから待つので、上限を待たずに戻る。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn destroying_the_device_opens_the_gate_first() {
+            let device = new_device();
+            arm(&device);
+            let token = device.submit(device.create_encoder(), &[]).expect("submit");
+            assert_eq!(device.poll(token), CompletionState::Pending);
+            let started = Instant::now();
+            Device::destroy(Box::new(device));
+            assert!(started.elapsed() < GATE_EXPIRY / 2);
+        }
+    }
+
+    /// 門で止めた投入が参照するバッファの `free` の遅延解放の device の要る試験（TASK-319 の 3/4）。
+    /// 遅延解放の件数・再利用の一覧の件数・slot・読み戻しを照らす。`wait_blocking` に渡す期限と、コマンドバッファの状態を見る周回の期限は、
+    /// どちらも 5 秒（`WAIT_LIMIT`）。device の破棄の完了待ちは期限を持たない。門の 500 ms は見張りが眠る時間で、待ちの期限ではない。
+    #[cfg(all(test, feature = "native-blocking-wait", feature = "fault-injection"))]
+    mod pending_release_device_tests {
+        use super::super::GATE_EXPIRY;
+        use super::*;
+        use fandhe_silicon_core::fault::{HookFault, inject};
+        use std::time::{Duration, Instant};
+
+        const LEN: u64 = 64;
+        const WAIT_LIMIT: Duration = Duration::from_secs(5);
+
+        fn new_device() -> MetalDevice {
+            let device = MTLCreateSystemDefaultDevice().expect("default device");
+            let queue = device.newCommandQueue().expect("queue");
+            MetalDevice::new(
+                __backend_next_device_id().expect("id"),
+                take_next(&NEXT_GENERATION).expect("generation"),
+                String::new(),
+                LimitsTable {
+                    max_buffer_bytes: 1 << 20,
+                    max_dispatch_dims: [u32::MAX; 3],
+                    max_texture_size: MAX_TEXTURE_SIZE,
+                },
+                device,
+                queue,
+            )
+        }
+
+        fn rw() -> BufferUsage {
+            BufferUsage::STORAGE | BufferUsage::UPLOAD | BufferUsage::DOWNLOAD
+        }
+
+        fn buffer_with(device: &MetalDevice, bytes: &[u8]) -> BufferHandle {
+            let handle = device.allocate(bytes.len() as u64, rw()).expect("allocate");
+            device.upload(&handle, 0, bytes).expect("upload");
+            handle
+        }
+
+        fn ramp() -> Vec<u8> {
+            (0..LEN as u8).collect()
+        }
+
+        /// 門を仕込み、`src` の全体を `dst` へ写す投入を流す。
+        fn gated_copy(device: &MetalDevice, src: &BufferHandle, dst: &BufferHandle) -> SubmitToken {
+            assert_eq!(inject(device.fault_hooks(), HookFault::ArmGate), Ok(()));
+            let mut enc = device.create_encoder();
+            device
+                .copy_buffer_to_buffer(&mut enc, src, 0, dst, 0, LEN)
+                .expect("copy");
+            device.submit(enc, &[]).expect("submit")
+        }
+
+        fn open(device: &MetalDevice) {
+            assert_eq!(inject(device.fault_hooks(), HookFault::OpenGate), Ok(()));
+        }
+
+        // MEM-8
+        /// 門で止めた投入が読むバッファを `free` すると、遅延解放の件数が 1 になり、slot は再利用されない。
+        /// 門を開けて完了を待つ回収の後は 0 になり、書き先が CPU の参照と一致し、同じ長さの確保がその slot を 0 埋めで返す。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn freeing_a_buffer_of_a_gated_copy_defers_its_release_until_reclaim() {
+            let device = new_device();
+            let src = buffer_with(&device, &ramp());
+            let dst = buffer_with(&device, &[0xEE; LEN as usize]);
+            let src_slot = device.test_slot_of(&src).expect("slot");
+            let pool_before = device.test_pool_len();
+            let started = Instant::now();
+            let token = gated_copy(&device, &src, &dst);
+            device.free(src);
+            assert_eq!(device.test_pending_release_count(), 1);
+            assert_eq!(device.test_pool_len(), pool_before);
+            let other = device.allocate(LEN, rw()).expect("allocate");
+            assert_ne!(device.test_slot_of(&other), Some(src_slot));
+            assert_eq!(device.test_pending_release_count(), 1);
+            assert_eq!(device.poll(token), CompletionState::Pending);
+            assert!(started.elapsed() < GATE_EXPIRY / 2);
+            open(&device);
+            assert_eq!(device.wait_blocking(token, Some(WAIT_LIMIT)), Ok(()));
+            assert_eq!(device.test_pending_release_count(), 0);
+            assert_eq!(device.test_pool_len(), pool_before + 1);
+            assert_eq!(
+                device.download_blocking(&dst, 0, LEN).expect("download"),
+                ramp()
+            );
+            let reused = device.allocate(LEN, rw()).expect("allocate");
+            assert_eq!(device.test_slot_of(&reused), Some(src_slot));
+            assert_eq!(
+                device.download_blocking(&reused, 0, LEN).expect("download"),
+                vec![0u8; LEN as usize]
+            );
+        }
+
+        // MEM-8
+        /// 表から外したバッファは、投入の command buffer が完了しても、回収の点を通るまで一覧に残り、再利用の一覧に入らない。
+        /// 回収の点の `poll` で一覧から外れ、再利用の一覧に入る。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn the_pending_list_decides_when_a_freed_buffer_returns_to_the_pool() {
+            let device = new_device();
+            let src = buffer_with(&device, &ramp());
+            let dst = buffer_with(&device, &[0xEE; LEN as usize]);
+            let pool_before = device.test_pool_len();
+            let started = Instant::now();
+            let token = gated_copy(&device, &src, &dst);
+            device.free(src);
+            assert_eq!(device.test_pending_release_count(), 1);
+            assert!(started.elapsed() < GATE_EXPIRY / 2);
+            open(&device);
+            let group = device
+                .lock_submissions()
+                .pending
+                .values()
+                .next_back()
+                .expect("pending group")
+                .clone();
+            let deadline = Instant::now() + WAIT_LIMIT;
+            while !group
+                .iter()
+                .all(|buffer| buffer.status() == MTLCommandBufferStatus::Completed)
+            {
+                assert!(
+                    Instant::now() < deadline,
+                    "command buffers did not complete"
+                );
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert_eq!(device.test_pending_release_count(), 1);
+            assert_eq!(device.test_pool_len(), pool_before);
+            assert_eq!(device.poll(token), CompletionState::Complete);
+            assert_eq!(device.test_pending_release_count(), 0);
+            assert_eq!(device.test_pool_len(), pool_before + 1);
+            assert_eq!(
+                device.download_blocking(&dst, 0, LEN).expect("download"),
+                ramp()
+            );
+        }
+    }
+
+    /// `allocate` の上限の device の要る試験（TASK-315 の 1/3）。上限を 1 バイト超える確保が Metal の確保 API を
+    /// 呼ぶ前に `InvalidArgument` で拒まれ、上限ちょうどの確保が確保 API を 1 回呼んで通ることを、
+    /// 具体型の device の確保 API の呼び出しの回数で照らす。
+    #[cfg(test)]
+    mod allocate_limit_device_tests {
+        use super::*;
+
+        /// 上限の小さい device の上限。
+        const SMALL_LIMIT: u64 = 1 << 20;
+
+        fn rw() -> BufferUsage {
+            BufferUsage::STORAGE | BufferUsage::UPLOAD | BufferUsage::DOWNLOAD
+        }
+
+        /// `max_buffer_bytes` を `limit` にした device。
+        fn device_with_limit(limit: u64) -> MetalDevice {
+            let device = MTLCreateSystemDefaultDevice().expect("default device");
+            let queue = device.newCommandQueue().expect("queue");
+            MetalDevice::new(
+                __backend_next_device_id().expect("id"),
+                take_next(&NEXT_GENERATION).expect("generation"),
+                String::new(),
+                LimitsTable {
+                    max_buffer_bytes: limit,
+                    max_dispatch_dims: [u32::MAX; 3],
+                    max_texture_size: MAX_TEXTURE_SIZE,
+                },
+                device,
+                queue,
+            )
+        }
+
+        /// `max_buffer_bytes` を Metal の `maxBufferLength` にした device（`request` と同じ値）。
+        fn device_with_the_native_limit() -> MetalDevice {
+            let native = MTLCreateSystemDefaultDevice().expect("default device");
+            let limit = u64::try_from(native.maxBufferLength()).expect("fits in u64");
+            device_with_limit(limit)
+        }
+
+        /// 上限を超える確保の拒否の値（共通の `validate_allocation_size` の文言）。
+        fn over_the_limit(byte_len: u64, limit: u64) -> Option<ContractError> {
+            Some(ContractError::InvalidArgument(format!(
+                "allocation size ({byte_len}) exceeds max_buffer_bytes ({limit})"
+            )))
+        }
+
+        /// 上限を 1 バイト超える確保は `InvalidArgument` で、確保 API を呼ばない。表と 2 つの一覧は 0 件のまま。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn one_byte_over_the_limit_is_rejected_before_the_native_call() {
+            let device = device_with_limit(SMALL_LIMIT);
+            let over = SMALL_LIMIT + 1;
+            assert_eq!(
+                device.allocate(over, rw()).err(),
+                over_the_limit(over, SMALL_LIMIT)
+            );
+            assert_eq!(device.test_native_allocation_calls(), 0);
+            assert_eq!(device.lock_buffers().map.len(), 0);
+            assert_eq!(device.test_pool_len(), 0);
+            assert_eq!(device.test_pending_release_count(), 0);
+        }
+
+        /// 上限ちょうどの確保は通り、確保 API を 1 回呼ぶ。ハンドルの大きさは上限と同じ。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn an_allocation_at_the_limit_succeeds_with_one_native_call() {
+            let device = device_with_limit(SMALL_LIMIT);
+            let handle = device.allocate(SMALL_LIMIT, rw()).expect("allocate");
+            assert_eq!(handle.size(), SMALL_LIMIT);
+            assert_eq!(device.test_native_allocation_calls(), 1);
+            device.free(handle);
+        }
+
+        /// 上限を 1 バイト超えて拒んだ後も、同じ device の上限ちょうどの確保は通り、確保 API の回数は 1 だけ増える。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn a_rejected_allocation_leaves_the_next_one_at_the_limit_working() {
+            let device = device_with_limit(SMALL_LIMIT);
+            let over = SMALL_LIMIT + 1;
+            assert_eq!(
+                device.allocate(over, rw()).err(),
+                over_the_limit(over, SMALL_LIMIT)
+            );
+            assert_eq!(
+                device.allocate(over, rw()).err(),
+                over_the_limit(over, SMALL_LIMIT)
+            );
+            assert_eq!(device.test_native_allocation_calls(), 0);
+            let handle = device.allocate(SMALL_LIMIT, rw()).expect("allocate");
+            assert_eq!(handle.size(), SMALL_LIMIT);
+            assert_eq!(device.test_native_allocation_calls(), 1);
+            device.free(handle);
+        }
+
+        /// `maxBufferLength` を上限にした device でも、1 バイト超える確保は確保 API を呼ばずに `InvalidArgument`。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn one_byte_over_the_native_limit_is_rejected_before_the_native_call() {
+            let device = device_with_the_native_limit();
+            let limit = device.limits().max_buffer_bytes;
+            let over = limit.checked_add(1).expect("limit plus one");
+            assert_eq!(
+                device.allocate(over, rw()).err(),
+                over_the_limit(over, limit)
+            );
+            assert_eq!(device.test_native_allocation_calls(), 0);
+            assert_eq!(device.lock_buffers().map.len(), 0);
+        }
+    }
+
+    /// 模擬の OOM の後の継続の device の要る試験（TASK-315 の 2/3）。故障の差し込みのデコレータを具体型の device に
+    /// かぶせて 3 回目の `allocate` を失敗させ、失敗の前後の遅延解放の件数・再利用の件数・確保 API の呼び出しの回数と、
+    /// その後の `allocate`・`submit` を照らす。`wait_blocking` は 5 秒の上限つきで呼ぶ。
+    #[cfg(all(test, feature = "native-blocking-wait", feature = "fault-injection"))]
+    mod oom_device_tests {
+        use super::*;
+        use fandhe_silicon_core::fault::decorator::{FaultInjecting, FaultScript};
+        use std::time::Duration;
+
+        const LEN: u64 = 16;
+        const WAIT_LIMIT: Duration = Duration::from_secs(5);
+
+        fn new_device() -> MetalDevice {
+            let device = MTLCreateSystemDefaultDevice().expect("default device");
+            let queue = device.newCommandQueue().expect("queue");
+            MetalDevice::new(
+                __backend_next_device_id().expect("id"),
+                take_next(&NEXT_GENERATION).expect("generation"),
+                String::new(),
+                LimitsTable {
+                    max_buffer_bytes: 1 << 20,
+                    max_dispatch_dims: [u32::MAX; 3],
+                    max_texture_size: MAX_TEXTURE_SIZE,
+                },
+                device,
+                queue,
+            )
+        }
+
+        fn rw() -> BufferUsage {
+            BufferUsage::STORAGE | BufferUsage::UPLOAD | BufferUsage::DOWNLOAD
+        }
+
+        fn ramp() -> Vec<u8> {
+            (0..LEN as u8).collect()
+        }
+
+        /// デコレータ越しに `LEN` バイトを確保する。
+        fn allocate_through(
+            decorator: &FaultInjecting<&MetalDevice>,
+        ) -> Result<BufferHandle, ContractError> {
+            decorator.allocate_with(LEN, |device, byte_len| device.allocate(byte_len, rw()))
+        }
+
+        /// デコレータ越しに、`record` で記録を積んだ記録先 1 つの投入を流す。
+        fn submit_through(
+            decorator: &FaultInjecting<&MetalDevice>,
+            record: impl FnOnce(&MetalDevice, &mut CommandEncoder) -> Result<(), ContractError>,
+        ) -> SubmitToken {
+            decorator
+                .submit_with(|device| {
+                    let mut enc = device.create_encoder();
+                    record(device, &mut enc)?;
+                    device.submit(enc, &[])
+                })
+                .expect("submit")
+        }
+
+        /// (遅延解放の件数, 再利用の一覧から取り出した回数, 再利用の一覧の件数, 確保 API の呼び出しの回数)。
+        fn counts(device: &MetalDevice) -> (usize, u64, usize, u64) {
+            (
+                device.test_pending_release_count(),
+                device.test_pool_reuse_count(),
+                device.test_pool_len(),
+                device.test_native_allocation_calls(),
+            )
+        }
+
+        /// 3 回目の `allocate` を差し込みで失敗させると `AllocationFailed { requested_bytes: 16 }` で、前後で
+        /// 遅延解放の件数・再利用の件数・確保 API の回数は変わらない。その後の `allocate`・`submit` は通り、
+        /// 写した先が元の並びと一致する。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn the_third_allocation_fails_and_the_device_keeps_working() {
+            let device = new_device();
+            let pass = FaultInjecting::new(&device, FaultScript::PassThrough);
+            let oom = FaultInjecting::new(&device, FaultScript::AllocationFails);
+            let first = allocate_through(&pass).expect("first allocate");
+            device.free(first);
+            assert_eq!(counts(&device), (0, 0, 1, 1));
+            let second = allocate_through(&pass).expect("second allocate");
+            assert_eq!(counts(&device), (0, 1, 0, 1));
+            device.hold_commits();
+            let held = submit_through(&pass, |device, enc| {
+                device.clear_buffer(enc, &second, 0, LEN)
+            });
+            assert_eq!(device.poll(held), CompletionState::Pending);
+            device.free(second);
+            let before = counts(&device);
+            assert_eq!(before, (1, 1, 0, 1));
+            assert_eq!(
+                allocate_through(&oom).err(),
+                Some(ContractError::AllocationFailed {
+                    requested_bytes: LEN
+                })
+            );
+            assert_eq!(counts(&device), before);
+            let src = allocate_through(&pass).expect("allocate after the failure");
+            assert_eq!(src.size(), LEN);
+            assert_eq!(counts(&device), (1, 1, 0, 2));
+            device.release_held_commits();
+            assert_eq!(device.wait_blocking(held, Some(WAIT_LIMIT)), Ok(()));
+            assert_eq!(device.poll(held), CompletionState::Complete);
+            assert_eq!(counts(&device), (0, 1, 1, 2));
+            device.upload(&src, 0, &ramp()).expect("upload");
+            let dst = allocate_through(&pass).expect("allocate from the pool");
+            assert_eq!(counts(&device), (0, 2, 0, 2));
+            let token = submit_through(&pass, |device, enc| {
+                device.copy_buffer_to_buffer(enc, &src, 0, &dst, 0, LEN)
+            });
+            assert_eq!(device.wait_blocking(token, Some(WAIT_LIMIT)), Ok(()));
+            assert_eq!(device.poll(token), CompletionState::Complete);
+            assert_eq!(
+                device.download_blocking(&dst, 0, LEN).expect("download"),
+                ramp()
+            );
+            assert_eq!(pass.submit_call_count(), 2);
+            assert_eq!(oom.submit_call_count(), 0);
+            device.free(src);
+            device.free(dst);
         }
     }
 
@@ -13945,6 +15718,103 @@ mod lost_state_tests {
             .lose(DeviceLostReason::Unknown, &generation, &source)
             .unwrap();
         assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+}
+
+#[cfg(all(test, feature = "fault-injection"))]
+mod gate_tests {
+    //! 試験用の門の値の状態 `GateValues` の固定（device に触らない。どの OS でも流れる。TASK-319）。
+    use super::*;
+
+    fn issued(values: &mut GateValues) -> u64 {
+        values.arm();
+        let value = values.next_wait().expect("next_wait").expect("armed");
+        values.issue(value);
+        value
+    }
+
+    /// 仕込みの無いときは積む値が無く、仕込むと積んだ最大の値の次の値になる。2 回仕込んでも同じ値。
+    #[test]
+    fn arming_gives_the_next_wait_value() {
+        let mut values = GateValues::default();
+        assert_eq!(values.next_wait(), Ok(None));
+        values.arm();
+        assert_eq!(values.next_wait(), Ok(Some(1)));
+        values.arm();
+        assert_eq!(values.next_wait(), Ok(Some(1)));
+    }
+
+    /// `next_wait` は仕込みを外さない。確定しなかった投入の後も、次の投入が同じ値で積む。
+    #[test]
+    fn reading_the_wait_value_keeps_the_arming() {
+        let mut values = GateValues::default();
+        values.arm();
+        assert_eq!(values.next_wait(), Ok(Some(1)));
+        assert_eq!(values.next_wait(), Ok(Some(1)));
+        assert!(values.armed);
+    }
+
+    /// `issue` は仕込みを外し、次の仕込みは 1 つ大きい値で積む。
+    #[test]
+    fn issuing_consumes_the_arming() {
+        let mut values = GateValues::default();
+        assert_eq!(issued(&mut values), 1);
+        assert_eq!(values.next_wait(), Ok(None));
+        assert_eq!(issued(&mut values), 2);
+    }
+
+    /// `open_all` は仕込みを外し、積んだ最大の値まで開ける。2 回目は何も開けない。
+    #[test]
+    fn opening_all_raises_to_the_highest_issued_value_once() {
+        let mut values = GateValues::default();
+        issued(&mut values);
+        issued(&mut values);
+        values.arm();
+        assert_eq!(values.open_all(), Some(2));
+        assert_eq!(values.next_wait(), Ok(None));
+        assert_eq!(values.open_all(), None);
+    }
+
+    /// 積んだ門が無いときの `open_all` は何も開けず、仕込みだけを外す。
+    #[test]
+    fn opening_without_an_issued_gate_only_disarms() {
+        let mut values = GateValues::default();
+        values.arm();
+        assert_eq!(values.open_all(), None);
+        assert_eq!(values.next_wait(), Ok(None));
+    }
+
+    /// 上限の過ぎた門はその値まで開け、開けた値を下げない。
+    #[test]
+    fn expiry_opens_up_to_its_value_and_never_lowers() {
+        let mut values = GateValues::default();
+        issued(&mut values);
+        issued(&mut values);
+        assert_eq!(values.expire(1), Some(1));
+        assert_eq!(values.expire(1), None);
+        assert_eq!(values.open_all(), Some(2));
+        assert_eq!(values.expire(2), None);
+        assert_eq!(values.expire(1), None);
+        assert_eq!(values.opened, 2);
+    }
+
+    /// 値が尽きていたら `Err` を返し、状態を変えない。
+    #[test]
+    fn an_exhausted_value_is_an_error_and_keeps_the_state() {
+        let values = GateValues {
+            armed: true,
+            issued: u64::MAX,
+            opened: 0,
+        };
+        let before = values;
+        assert_eq!(values.next_wait(), Err(GateValueExhausted));
+        assert_eq!(values, before);
+    }
+
+    /// 門の待ちの上限は 500 ms。
+    #[test]
+    fn the_gate_expiry_is_500_ms() {
+        assert_eq!(GATE_EXPIRY, std::time::Duration::from_millis(500));
     }
 }
 

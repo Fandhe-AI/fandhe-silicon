@@ -24,7 +24,7 @@
 //! 記録の順に stream へ積んでから event を記録する。投入はコピー・クリアの各バッファに最後に使った投入の番号を付け、
 //! その投入が投入済みの表に残っている間の `free` は解放を保留し、`submit`・`submit_many`・`poll`・`allocate`・
 //! `wait_blocking`（feature `native-blocking-wait` の下）の中で投入済みの表から外れたものを再利用の一覧へ回す
-//! （TASK-624・TASK-606）。`dispatch_ex` は `Unsupported` を返す。
+//! （TASK-624・TASK-606）。
 //!
 //! `query`・`query_ex` は、`request` の時点で捕捉した compute capability とホストメモリのマップの可否の属性と、
 //! 能力の表から答える（TASK-175）。
@@ -58,9 +58,33 @@
 //!
 //! `create_pipeline` は `Ptx` の入力を NVRTC に渡さず、テキストをそのままモジュールとして読み込む。`CudaC` の入力だけを
 //! device の NVRTC の呼び出し口 `compile_with_nvrtc` に渡し、試験のビルドの device はその呼び出し口に入った回数を持つ（TASK-804）。
+//!
+//! `dispatch_ex`（簡易版の `dispatch` を含む）は記録の時点に記録先・パイプライン・束縛のバッファ・slot・定数・共有メモリの合計を
+//! 照らして記録先に積み、束縛のポインタは投入の時に解決する。投入は記録したバッファの解放済みの確かめの後に、利用者のカーネルを
+//! 走らせる門（`DISPATCH_EXECUTION_ENABLED`。単体の試験のビルドだけで開く）に照らし、閉じていれば dispatch の記録を含む記録先を
+//! `Unsupported` で拒んで何も積まない。開いていれば、全 dispatch のポインタの解決とカーネルの仮引数の大きさの照らしを積む前に済ませ、
+//! 記録の順に起動する（TASK-805）。
+//! `dispatch_ex` は束縛のバッファの後・slot の前に、`dispatch_dims` の 0 と `limits().max_dispatch_dims` を超える要素も
+//! 記録の時点に照らす（TASK-806）。
+//!
+//! feature `fault-injection` のビルドで模擬のロストの後は、`allocate`・`upload`・`download_blocking`・`download_async`・
+//! `copy_buffer_to_buffer`・`clear_buffer`・`dispatch_ex`・`submit`・`submit_many`・`wait_blocking` が、呼んだ時点の世代を
+//! 載せた `DeviceLost` を返す（`download_async` は callback に渡す）。`allocate` の 0 の長さ、`upload` の表に無いハンドル、
+//! `copy_buffer_to_buffer`・`clear_buffer` の開いていない記録先、`dispatch_ex` の開いていない記録先と 0 の要素、`submit` の
+//! 空でない `wait`、空の `submit_many` でも同じ値を返す。`poll`・`poll_ex` はロストの前の印に、`poll` は今の世代の印にも
+//! `Lost` を返す。`arm_gate` で止めた投入を待っている間に模擬のロストが起き、`open_gate` で門を開けると、`wait_blocking` は
+//! `DeviceLost` を返す。`download_blocking`・`wait_blocking` は feature `native-blocking-wait` も有効なビルドにある（TASK-188）。
+//!
+//! feature `fault-injection` のビルドで模擬のロストの後は、`create_pipeline` と、引数の宣言が合う `create_pipeline_checked` も、
+//! 呼んだ時点の世代を載せた `DeviceLost` を返し、NVRTC の呼び出し口とモジュールの読み込みに入らない。模擬のロストは、理由に
+//! `Unknown`・`Unrecoverable` のどちらを指定してもその理由で通知し、検証の報告の受け口に登録した関数を呼ばない（TASK-561）。
+//!
+//! device の操作の中で CUDA の呼び出しが sticky error（`sticky_error_description` が説明を返す 11 値）を返すと、
+//! 失敗を共通のエラー型へ写す 1 か所（`CudaDevice::enter_lost_if_sticky`）で device をロストへ移し、その呼び出しは
+//! 移した後の世代を載せた `DeviceLost`（`poll` は `Lost`）を返す。ロストの通知と世代の古い完了の callback は、
+//! 操作が device の錠を放してから呼ぶ（`LostDelivery`・`drive_callbacks`。TASK-194）。
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
-#[cfg(feature = "fault-injection")]
 use std::ffi::c_void;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -71,7 +95,7 @@ use std::sync::{Condvar, PoisonError};
 use std::time::Duration;
 
 use cudarc::driver::{
-    CudaContext, CudaEvent, CudaFunction, CudaModule, CudaSlice, CudaStream, DriverError,
+    CudaContext, CudaEvent, CudaFunction, CudaModule, CudaSlice, CudaStream, DevicePtr, DriverError,
 };
 use cudarc::nvrtc::{CompileError, CompileOptions, Ptx};
 use fandhe_silicon_core::capability::{
@@ -84,8 +108,8 @@ use fandhe_silicon_core::device::{
     DeviceRequest, Profile,
 };
 #[cfg(feature = "fault-injection")]
-use fandhe_silicon_core::device_lost::{DeviceLostNotify, LostCallback};
-#[cfg(feature = "fault-injection")]
+use fandhe_silicon_core::device_lost::DeviceLostNotify;
+use fandhe_silicon_core::device_lost::LostCallback;
 use fandhe_silicon_core::error::DeviceLostReason;
 use fandhe_silicon_core::error::{CompletionState, ContractError, UnsupportedReason};
 use fandhe_silicon_core::execution::{
@@ -149,7 +173,6 @@ fn take_next(counter: &AtomicU64) -> Option<u64> {
 }
 
 /// 世代の源が尽きて、ロストの世代を取り直せなかったことを表す。状態は変わっていない。
-#[cfg(feature = "fault-injection")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct GenerationExhausted;
 
@@ -286,27 +309,27 @@ unsafe extern "C" fn gate_host_fn(arg: *mut c_void) {
     let _ = latch.wait_open(GATE_EXPIRY);
 }
 
-/// 模擬のロストの状態。最初のロストの理由と、登録されたコールバック 1 つを錠の中に持つ。
+/// ロストの状態。最初のロストの理由と、登録されたコールバック 1 つと、呼んでいない通知を錠の中に持つ。
 ///
 /// device に触らない純粋な型で、CUDA の device の型 `CudaDevice` が 1 つ持つ（TASK-2934）。
 /// 世代の格納先と取り直しの源は呼び出し側が渡すので、device が無い環境でも単体で確かめられる。
-/// `Drop` ではコールバックを呼ばない。
-#[cfg(feature = "fault-injection")]
+/// ロストへ移す（`mark`）のと通知を呼ぶ（`take_notice` の後に呼ぶ側が呼ぶ）のを分け、device の錠を持ったまま
+/// 移せるようにする。この型の錠はほかの錠を取らない（TASK-194）。`Drop` ではコールバックを呼ばない。
 #[derive(Default)]
 struct LostState {
     inner: Mutex<LostInner>,
 }
 
-#[cfg(feature = "fault-injection")]
 #[derive(Default)]
 struct LostInner {
     /// 最初のロストの理由。`Some` になったら 2 回目以降のロストは無視する。
     reason: Option<DeviceLostReason>,
     /// 登録されたコールバック。ロストで `take` されるので、ロストの後に登録したものは呼ばれない。
     callback: Option<LostCallback>,
+    /// ロストへ移した後に呼んでいない通知。理由と、移した時点で登録されていたコールバック。
+    notice: Option<(DeviceLostReason, Option<LostCallback>)>,
 }
 
-#[cfg(feature = "fault-injection")]
 impl LostState {
     /// 毒化していても中身を取り出す。panic しない。
     fn lock(&self) -> MutexGuard<'_, LostInner> {
@@ -314,16 +337,44 @@ impl LostState {
     }
 
     /// コールバックを登録する。登録済みなら上書きし、ロスト済みなら保持するだけで呼ばない。
+    #[cfg(any(test, feature = "fault-injection"))]
     fn set_callback(&self, callback: LostCallback) {
         // 上書きされた古いコールバックの `Drop` が再入しても詰まらないよう、錠を放してから捨てる。
         let old = self.lock().callback.replace(callback);
         drop(old);
     }
 
-    /// 模擬のロストが起きたか。単体の試験と `wait_blocking` が読む。
-    #[cfg(any(test, feature = "native-blocking-wait"))]
+    /// ロストへ移したか。device の操作の照らし（`CudaDevice::is_lost`）と単体の試験が読む。
     fn is_lost(&self) -> bool {
         self.lock().reason.is_some()
+    }
+
+    /// 1 回目だけ、錠の中で世代を取り直してから理由を記録し、コールバックを取り出して未通知として残す。
+    /// 1 回目なら `Ok(true)`、2 回目以降は何もせず `Ok(false)`。コールバックは呼ばない。
+    ///
+    /// 世代は `source` から 1 つ取って `generation` へ書く。`source` が尽きていたら、理由も世代も
+    /// コールバックも変えずに `Err` を返す。
+    fn mark(
+        &self,
+        reason: DeviceLostReason,
+        generation: &AtomicU64,
+        source: &AtomicU64,
+    ) -> Result<bool, GenerationExhausted> {
+        let mut inner = self.lock();
+        if inner.reason.is_some() {
+            return Ok(false);
+        }
+        let next = take_next(source).ok_or(GenerationExhausted)?;
+        generation.store(next, Ordering::Release);
+        inner.reason = Some(reason.clone());
+        let callback = inner.callback.take();
+        inner.notice = Some((reason, callback));
+        Ok(true)
+    }
+
+    /// 呼んでいない通知を 1 回だけ取り出す。無ければ `None`。呼ぶのは錠を放してから。
+    fn take_notice(&self) -> Option<(DeviceLostReason, Option<LostCallback>)> {
+        self.lock().notice.take()
     }
 
     /// 1 回目だけ、理由の記録・世代の取り直し・コールバックの取り出しを錠の中で行い、錠を放してから
@@ -333,7 +384,7 @@ impl LostState {
     ///
     /// 世代は `source` から 1 つ取って `generation` へ書く。`source` が尽きていたら、理由も世代も
     /// コールバックも変えずに `Err` を返す。コールバックの中から同じ状態を呼んでも詰まらない。
-    #[cfg(test)]
+    #[cfg(all(test, feature = "fault-injection"))]
     fn lose(
         &self,
         reason: DeviceLostReason,
@@ -351,25 +402,102 @@ impl LostState {
     ///
     /// 理由と世代は panic の前に記録済みなので、呼ぶ側は返った中身を、後続の処理（古い世代の完了の
     /// callback の通知など）を終えてから再送出すること。
+    #[cfg(feature = "fault-injection")]
     fn lose_catching(
         &self,
         reason: DeviceLostReason,
         generation: &AtomicU64,
         source: &AtomicU64,
     ) -> Result<(bool, Option<Box<dyn std::any::Any + Send>>), GenerationExhausted> {
-        let callback = {
-            let mut inner = self.lock();
-            if inner.reason.is_some() {
-                return Ok((false, None));
+        let first = self.mark(reason, generation, source)?;
+        Ok((first, self.notify_catching()))
+    }
+
+    /// 未通知があれば錠を放してからその理由でコールバックを 1 回呼び、panic したらその中身を返す。
+    #[cfg(feature = "fault-injection")]
+    fn notify_catching(&self) -> Option<Box<dyn std::any::Any + Send>> {
+        let (reason, callback) = self.take_notice()?;
+        callback.and_then(|callback| catch_unwind(AssertUnwindSafe(|| callback(reason))).err())
+    }
+}
+
+/// CUDA の driver の戻り値が sticky error に当たれば、通知の理由に載せる英語の説明を返す。当たらなければ `None`。
+///
+/// 当たるのは 11 値（`CUDA_ERROR_ILLEGAL_ADDRESS`・`LAUNCH_TIMEOUT`・`ASSERT`・`HARDWARE_STACK_ERROR`・
+/// `ILLEGAL_INSTRUCTION`・`MISALIGNED_ADDRESS`・`INVALID_ADDRESS_SPACE`・`INVALID_PC`・`LAUNCH_FAILED`・
+/// `MPS_CLIENT_TERMINATED`・`EXTERNAL_DEVICE`）。driver を呼ばない（TASK-194）。
+fn sticky_error_description(code: cudarc::driver::sys::CUresult) -> Option<&'static str> {
+    use cudarc::driver::sys::CUresult as R;
+    match code {
+        R::CUDA_ERROR_ILLEGAL_ADDRESS => Some("a kernel accessed an invalid memory address"),
+        R::CUDA_ERROR_LAUNCH_TIMEOUT => Some("a kernel took too long to execute"),
+        R::CUDA_ERROR_ASSERT => Some("a device-side assert triggered during kernel execution"),
+        R::CUDA_ERROR_HARDWARE_STACK_ERROR => Some("a kernel hit a device stack error"),
+        R::CUDA_ERROR_ILLEGAL_INSTRUCTION => Some("a kernel executed an illegal instruction"),
+        R::CUDA_ERROR_MISALIGNED_ADDRESS => Some("a kernel accessed a misaligned memory address"),
+        R::CUDA_ERROR_INVALID_ADDRESS_SPACE => {
+            Some("a kernel used an address outside the allowed address space")
+        }
+        R::CUDA_ERROR_INVALID_PC => Some("the device program counter wrapped its address space"),
+        R::CUDA_ERROR_LAUNCH_FAILED => Some("an exception occurred on the device during a kernel"),
+        R::CUDA_ERROR_MPS_CLIENT_TERMINATED => Some("the MPS server terminated this client"),
+        R::CUDA_ERROR_EXTERNAL_DEVICE => Some("a device outside CUDA reported an async error"),
+        _ => None,
+    }
+}
+
+/// sticky error を受けたときのロストの理由。名前（`CUresult` の `Debug`。driver を呼ばない）と説明を `: ` でつなぐ。
+/// sticky error でなければ `None`。
+fn sticky_lost_reason(code: cudarc::driver::sys::CUresult) -> Option<DeviceLostReason> {
+    let description = sticky_error_description(code)?;
+    Some(DeviceLostReason::Unrecoverable(format!(
+        "{code:?}: {description}"
+    )))
+}
+
+/// 試験のビルドだけで使う、driver の呼び出しの結果の差し替え。1 回分を `arm` で仕込み、名前の合う呼び出しの結果を
+/// 1 回だけ失敗に置き換える（TASK-194）。
+#[cfg(test)]
+#[derive(Default)]
+struct DriverInjection {
+    armed: Mutex<Option<(&'static str, cudarc::driver::sys::CUresult)>>,
+}
+
+#[cfg(test)]
+impl DriverInjection {
+    /// 次に `op` の名前で通る呼び出しの結果を `code` の失敗にする。仕込み済みなら上書きする。
+    fn arm(&self, op: &'static str, code: cudarc::driver::sys::CUresult) {
+        *self
+            .armed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((op, code));
+    }
+
+    /// 仕込みの名前が `op` と合えば、仕込みを外して仕込んだ値を返す。合わなければ `None`。
+    fn take(&self, op: &'static str) -> Option<cudarc::driver::sys::CUresult> {
+        let mut armed = self
+            .armed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match *armed {
+            Some((target, code)) if target == op => {
+                *armed = None;
+                Some(code)
             }
-            let next = take_next(source).ok_or(GenerationExhausted)?;
-            generation.store(next, Ordering::Release);
-            inner.reason = Some(reason.clone());
-            inner.callback.take()
-        };
-        let panic =
-            callback.and_then(|callback| catch_unwind(AssertUnwindSafe(|| callback(reason))).err());
-        Ok((true, panic))
+            _ => None,
+        }
+    }
+
+    /// 仕込みの名前が `op` と合えば、仕込みを外して `result` を捨て、仕込んだ値の失敗を返す。合わなければ `result` のまま。
+    /// 呼び出し自体は済んでいる（結果だけを置き換える）。
+    fn apply<T>(&self, op: &'static str, result: Result<T, DriverError>) -> Result<T, DriverError> {
+        match self.take(op) {
+            Some(code) => {
+                drop(result);
+                Err(DriverError(code))
+            }
+            None => result,
+        }
     }
 }
 
@@ -560,8 +688,9 @@ fn open_device(req: DeviceRequest) -> Result<CudaDevice, ContractError> {
         Ok(CudaDevice {
             id,
             generation: AtomicU64::new(generation),
-            #[cfg(feature = "fault-injection")]
             lost: LostState::default(),
+            #[cfg(test)]
+            injection: DriverInjection::default(),
             #[cfg(feature = "fault-injection")]
             gate: GateState::default(),
             ownership: DeviceOwnership::ProductIndependent,
@@ -584,6 +713,8 @@ fn open_device(req: DeviceRequest) -> Result<CudaDevice, ContractError> {
             pipelines: Mutex::new(Pipelines::default()),
             #[cfg(test)]
             nvrtc_calls: AtomicU64::new(0),
+            #[cfg(test)]
+            pipeline_driver_calls: AtomicU64::new(0),
             open: Arc::new(OpenEncoders::default()),
             submissions: Mutex::new(Submissions::new()),
             validation: ValidationReporter::new(),
@@ -826,10 +957,12 @@ enum AcceptedInput<'a> {
 
 /// `create_pipeline` の入力を分類し、受け付ける `CudaC`・`Ptx` の入力を返す。
 /// device にも下位の API にも触らない。`ComputeOps::create_pipeline` から最初に呼ばれる。
+/// `Msl` 系・`SpirV`・`Dxil` は `ArtifactRejected { kind: "unsupported-input" }` で、理由に受け取った variant と
+/// 受け付ける `CudaC`・`Ptx` を載せる（`MslSpecializedWithOptions` は Metal 専用であることも載せる）。
 fn classify_pipeline_input<'a>(
     input: &PipelineInput<'a>,
 ) -> Result<AcceptedInput<'a>, ContractError> {
-    let variant = match input {
+    let (variant, note) = match input {
         PipelineInput::CudaC {
             source,
             entry_point,
@@ -854,12 +987,14 @@ fn classify_pipeline_input<'a>(
                 backend: BACKEND,
             });
         }
-        PipelineInput::Msl { .. } => "Msl",
-        PipelineInput::SpirV { .. } => "SpirV",
-        PipelineInput::Dxil { .. } => "Dxil",
-        PipelineInput::MslSpecialized { .. } => "MslSpecialized",
-        PipelineInput::MslWithOptions { .. } => "MslWithOptions",
-        PipelineInput::MslSpecializedWithOptions { .. } => "MslSpecializedWithOptions",
+        PipelineInput::Msl { .. } => ("Msl", ""),
+        PipelineInput::SpirV { .. } => ("SpirV", ""),
+        PipelineInput::Dxil { .. } => ("Dxil", ""),
+        PipelineInput::MslSpecialized { .. } => ("MslSpecialized", ""),
+        PipelineInput::MslWithOptions { .. } => ("MslWithOptions", ""),
+        PipelineInput::MslSpecializedWithOptions { .. } => {
+            ("MslSpecializedWithOptions", " is Metal-only and")
+        }
         _ => {
             return Err(ContractError::Unsupported {
                 op: "create_pipeline",
@@ -870,7 +1005,7 @@ fn classify_pipeline_input<'a>(
     Err(ContractError::ArtifactRejected {
         kind: "unsupported-input",
         reason: format!(
-            "pipeline input {variant} is not accepted by the CUDA backend; accepted inputs are CudaC and Ptx"
+            "pipeline input {variant}{note} is not accepted by the CUDA backend; accepted inputs are CudaC and Ptx"
         ),
     })
 }
@@ -1071,6 +1206,7 @@ enum GroupState {
 /// event の完了を待たずに問い合わせる。問合せの失敗と panic は `Failed`。
 ///
 /// 投入済みの表は event を `Arc` で持ち、再利用の一覧は値で持つので、どちらからも呼べる形にする。
+/// device の `Drop` だけが使う。device の操作は sticky error を見る `CudaDevice::classify_event` を使う。
 fn event_state<E: std::borrow::Borrow<CudaEvent>>(event: &E) -> GroupState {
     let event: &CudaEvent = event.borrow();
     match catch_unwind(AssertUnwindSafe(|| event.try_is_complete())) {
@@ -1190,7 +1326,6 @@ impl<G> Submissions<G> {
     }
 
     /// 登録の世代が `current_generation` より小さい callback を全部外し、`Lost` を付けて返す。呼ぶのは錠を放してから。
-    #[cfg(any(test, feature = "fault-injection"))]
     fn take_stale(
         &mut self,
         current_generation: u64,
@@ -1392,6 +1527,8 @@ enum TransferRecord {
         offset: u64,
         size: u64,
     },
+    /// `dispatch_ex` が照らしの後に積む dispatch 1 件（TASK-805）。
+    Dispatch(DispatchRecord),
 }
 
 impl TransferRecord {
@@ -1400,8 +1537,142 @@ impl TransferRecord {
         match self {
             TransferRecord::Copy { src, dst, .. } => vec![*src, *dst],
             TransferRecord::Clear { buffer, .. } => vec![*buffer],
+            TransferRecord::Dispatch(dispatch) => dispatch
+                .args
+                .iter()
+                .filter_map(|arg| match arg {
+                    RecordedArg::Buffer { buffer, .. } => Some(*buffer),
+                    RecordedArg::Constant { .. } => None,
+                })
+                .collect(),
         }
     }
+}
+
+/// 記録した dispatch の引数 1 件。カーネルの引数の並びの 1 つに当たり、driver の型を持たない。
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum RecordedArg {
+    /// 束縛のバッファ。ポインタは投入の時に表から解決し、`offset` を足す。
+    Buffer {
+        slot: u32,
+        buffer: RecordedBuffer,
+        offset: u64,
+    },
+    /// 定数。bytes は記録の時点の写し。
+    Constant { slot: u32, bytes: Vec<u8> },
+}
+
+/// 記録した dispatch 1 件。引数は束縛と定数をあわせて slot の昇順に並べ、パイプラインは表の識別子で指す。
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DispatchRecord {
+    pipeline: u64,
+    args: Vec<RecordedArg>,
+    grid: [u32; 3],
+    block: [u32; 3],
+    /// `ThreadgroupMemory` の各 `bytes` の合計（動的な共有メモリのバイト数）。
+    shared_mem_bytes: u32,
+}
+
+/// `check_dispatch_record` に渡す束縛 1 件の事実。表の照らしを通った後の値。
+#[derive(Debug, Clone, Copy)]
+struct DispatchBufferArg {
+    slot: u32,
+    buffer: RecordedBuffer,
+    offset: u64,
+}
+
+/// `dispatch_ex` の記録の時点の、slot・定数・共有メモリの照らし。device に触らない。
+///
+/// 照らす順は、slot（束縛・定数の順に slot ごとに重なり・配置に無い、その後で配置にあって渡されない）、定数の空、共有メモリの合計の
+/// あふれ。最初に当たったものを
+/// `dispatch_ex: ` を前置した `InvalidArgument` で返す。通れば、束縛と定数を slot の昇順に並べた記録を返す。
+/// `offset` はバッファの長さと比べない。
+fn check_dispatch_record(
+    pipeline: u64,
+    layout_slots: &[u32],
+    bindings: &[DispatchBufferArg],
+    consts: &[(u32, &[u8])],
+    dispatch_dims: [u32; 3],
+    threads_per_threadgroup: [u32; 3],
+    threadgroup_memory: &[u32],
+) -> Result<DispatchRecord, ContractError> {
+    let invalid = |msg: String| {
+        Err(ContractError::InvalidArgument(format!(
+            "dispatch_ex: {msg}"
+        )))
+    };
+    let mut used = BTreeSet::new();
+    for slot in bindings
+        .iter()
+        .map(|b| b.slot)
+        .chain(consts.iter().map(|(slot, _)| *slot))
+    {
+        if !used.insert(slot) {
+            return invalid(format!("duplicate slot in dispatch: {slot}"));
+        }
+        if !layout_slots.contains(&slot) {
+            return invalid(format!("slot {slot} is not in the binding layout"));
+        }
+    }
+    if let Some(slot) = layout_slots.iter().find(|slot| !used.contains(slot)) {
+        return invalid(format!("slot {slot} of the binding layout is not provided"));
+    }
+    if let Some((slot, _)) = consts.iter().find(|(_, bytes)| bytes.is_empty()) {
+        return invalid(format!("constant slot {slot} is empty"));
+    }
+    let Some(shared_mem_bytes) = threadgroup_memory
+        .iter()
+        .try_fold(0_u32, |total, bytes| total.checked_add(*bytes))
+    else {
+        return invalid("threadgroup memory total overflows".into());
+    };
+    let mut args: Vec<RecordedArg> = bindings
+        .iter()
+        .map(|b| RecordedArg::Buffer {
+            slot: b.slot,
+            buffer: b.buffer,
+            offset: b.offset,
+        })
+        .chain(consts.iter().map(|(slot, bytes)| RecordedArg::Constant {
+            slot: *slot,
+            bytes: bytes.to_vec(),
+        }))
+        .collect();
+    args.sort_by_key(|arg| match arg {
+        RecordedArg::Buffer { slot, .. } | RecordedArg::Constant { slot, .. } => *slot,
+    });
+    Ok(DispatchRecord {
+        pipeline,
+        args,
+        grid: dispatch_dims,
+        block: threads_per_threadgroup,
+        shared_mem_bytes,
+    })
+}
+
+/// `dispatch_ex` の記録の時点の、`dispatch_dims` の照らし。device に触らない。
+///
+/// どれかの要素が 0 なら `dispatch_dims contains zero`、0 を含まずにどれかの要素が `max_dispatch_dims` の
+/// 同じ軸の値を超えれば `dispatch_dims exceeds the limit` の `InvalidArgument` を返す（TASK-806）。
+fn check_dispatch_dims(
+    dispatch_dims: [u32; 3],
+    max_dispatch_dims: [u32; 3],
+) -> Result<(), ContractError> {
+    if dispatch_dims.contains(&0) {
+        return Err(ContractError::InvalidArgument(
+            "dispatch_dims contains zero".into(),
+        ));
+    }
+    if dispatch_dims
+        .iter()
+        .zip(max_dispatch_dims)
+        .any(|(dim, max)| *dim > max)
+    {
+        return Err(ContractError::InvalidArgument(
+            "dispatch_dims exceeds the limit".into(),
+        ));
+    }
+    Ok(())
 }
 
 /// コピー・クリアの記録の時点で、表から引いたバッファ 1 本の事実。
@@ -1566,7 +1837,7 @@ fn check_clear_record(
 }
 
 /// 投入の時に stream へ積む 1 件。バッファは識別子で指し、範囲は表の長さで照らし直した `usize` の `[start, end)`。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum TransferJob {
     Copy {
         src: u64,
@@ -1578,6 +1849,8 @@ enum TransferJob {
         buffer: u64,
         range: (usize, usize),
     },
+    /// 照らしを通った dispatch 1 件。ポインタの解決は積む前に `prepare_launches` が全件まとめて行う。
+    Dispatch(DispatchRecord),
 }
 
 impl TransferJob {
@@ -1586,8 +1859,118 @@ impl TransferJob {
         match self {
             TransferJob::Copy { src, dst, .. } => vec![*src, *dst],
             TransferJob::Clear { buffer, .. } => vec![*buffer],
+            TransferJob::Dispatch(dispatch) => dispatch
+                .args
+                .iter()
+                .filter_map(|arg| match arg {
+                    RecordedArg::Buffer { buffer, .. } => Some(buffer.buffer_id),
+                    RecordedArg::Constant { .. } => None,
+                })
+                .collect(),
         }
     }
+}
+
+/// 利用者のカーネルを走らせる門。単体の試験のビルドだけで開き、ほかのビルドでは dispatch の記録を含む投入を `Unsupported` で拒む。
+const DISPATCH_EXECUTION_ENABLED: bool = cfg!(test);
+
+/// dispatch の記録を含む記録先の列を、カーネルを走らせる門に照らす。門が閉じていれば `Unsupported`（`op` は `submit`）。
+///
+/// 解放済みの確かめと範囲の照らし（`plan_transfers`）の後に呼ぶ。コピー・クリアだけの列は門に関わらず通す。
+fn check_dispatch_gate(jobs: &[TransferJob], enabled: bool) -> Result<(), ContractError> {
+    if !enabled
+        && jobs
+            .iter()
+            .any(|job| matches!(job, TransferJob::Dispatch(_)))
+    {
+        return Err(ContractError::Unsupported {
+            op: "submit",
+            backend: BACKEND,
+        });
+    }
+    Ok(())
+}
+
+/// カーネルの仮引数の数と大きさを、記録した引数のバイト数と照らす。device に触らない。
+///
+/// `query(i)` は i 番目の仮引数の大きさを返し、仮引数が無ければ `None`。引数の数と同じ番号まで問い、数・大きさの
+/// どちらかが食い違えば `submit: ` を前置した `InvalidArgument`。問う回数は引数の数 + 1 以下。
+fn check_kernel_params(
+    arg_lens: &[usize],
+    mut query: impl FnMut(usize) -> Result<Option<usize>, ContractError>,
+) -> Result<(), ContractError> {
+    let invalid = |msg: String| Err(ContractError::InvalidArgument(format!("submit: {msg}")));
+    for (index, len) in arg_lens.iter().enumerate() {
+        match query(index)? {
+            Some(size) if size == *len => {}
+            Some(size) => {
+                return invalid(format!(
+                    "kernel parameter {index} takes {size} bytes but {len} were recorded"
+                ));
+            }
+            None => {
+                return invalid(format!(
+                    "the kernel takes {index} parameters but {} were recorded",
+                    arg_lens.len()
+                ));
+            }
+        }
+    }
+    if query(arg_lens.len())?.is_some() {
+        return invalid(format!(
+            "the kernel takes more than the {} recorded parameters",
+            arg_lens.len()
+        ));
+    }
+    Ok(())
+}
+
+/// `function` の `index` 番目の仮引数の大きさを driver に問う。仮引数が無ければ（`CUDA_ERROR_INVALID_VALUE`）`None`。
+///
+/// ほかの driver の失敗は `failure` が写した値（device の操作からは `CudaDevice::enter_lost_if_sticky` を先に通す）、
+/// driver に関数が無いときの panic は `BackendFailure`（`op` は `cuFuncGetParamInfo`）。
+fn kernel_param_size(
+    function: &CudaFunction,
+    index: usize,
+    failure: impl FnOnce(cudarc::driver::sys::CUresult) -> ContractError,
+) -> Result<Option<usize>, ContractError> {
+    guard_memory_panic("cuFuncGetParamInfo", || {
+        let mut offset = 0_usize;
+        let mut size = 0_usize;
+        // SAFETY: `function` は読み込まれたモジュールの関数で、呼ぶ側がモジュールの `Arc` を持つ `CudaFunction` を借りている。
+        // 2 つの出力のポインタは、この呼び出しの間生きるこの関数の局所の `usize` を指し、driver はそこへ書くだけで保持しない。
+        let result = unsafe {
+            cudarc::driver::sys::cuFuncGetParamInfo(
+                function.cu_function(),
+                index,
+                &raw mut offset,
+                &raw mut size,
+            )
+        };
+        match result {
+            cudarc::driver::sys::CUresult::CUDA_SUCCESS => Ok(Some(size)),
+            cudarc::driver::sys::CUresult::CUDA_ERROR_INVALID_VALUE => Ok(None),
+            other => Err(failure(other)),
+        }
+    })
+}
+
+/// 起動 1 件の引数 1 つ。`kernelParams` の各要素はこの値を指す。
+enum LaunchArg<'a> {
+    /// 束縛のポインタ。解決と `offset` の足し算を終えた値。
+    Pointer(cudarc::driver::sys::CUdeviceptr),
+    /// 定数。件の bytes を借りる。
+    Bytes(&'a [u8]),
+}
+
+/// 投入の時に積む前に組み立てた起動 1 件。引数はカーネルの引数の並びの順。
+struct PreparedLaunch<'a> {
+    /// 関数。モジュールの参照を持つので、起動の間モジュールは読み込まれたまま。
+    function: CudaFunction,
+    args: Vec<LaunchArg<'a>>,
+    grid: [u32; 3],
+    block: [u32; 3],
+    shared_mem_bytes: u32,
 }
 
 /// `[offset, offset + size)` がバッファの長さ `len` に収まるかをあふれなく照らし、`usize` の範囲に直す。
@@ -1607,17 +1990,28 @@ fn transfer_range(offset: u64, size: u64, len: u64) -> Result<(usize, usize), Co
 ///
 /// `lookup` は識別子から（払い出しの世代, 長さ）を引く。先に全記録の全バッファを並びの順に見て、表に無い・表の世代が
 /// 記録の世代と違う・記録の世代が今の世代と違うものがあれば、範囲を見ずに `InvalidArgument`。通れば各記録の範囲を
-/// 表の長さで照らし直す。
+/// 表の長さで照らし直す。dispatch の束縛の解放済みは、文に束縛の slot を載せる。dispatch の記録はそのまま件にする。
 fn plan_transfers(
     records: &[TransferRecord],
     lookup: impl Fn(u64) -> Option<(u64, u64)>,
     current_generation: u64,
 ) -> Result<Vec<TransferJob>, ContractError> {
-    for buffer in records.iter().flat_map(TransferRecord::buffers) {
-        let alive = buffer.generation == current_generation
-            && lookup(buffer.buffer_id).map(|(generation, _)| generation)
-                == Some(buffer.generation);
-        if !alive {
+    let alive = |buffer: &RecordedBuffer| {
+        buffer.generation == current_generation
+            && lookup(buffer.buffer_id).map(|(generation, _)| generation) == Some(buffer.generation)
+    };
+    for record in records {
+        if let TransferRecord::Dispatch(dispatch) = record {
+            for arg in &dispatch.args {
+                if let RecordedArg::Buffer { slot, buffer, .. } = arg
+                    && !alive(buffer)
+                {
+                    return Err(ContractError::InvalidArgument(format!(
+                        "a bound buffer was freed before submit (binding slot {slot})"
+                    )));
+                }
+            }
+        } else if !record.buffers().iter().all(alive) {
             return Err(ContractError::InvalidArgument(
                 "a copied or cleared buffer was freed before submit".into(),
             ));
@@ -1651,6 +2045,7 @@ fn plan_transfers(
                 buffer: buffer.buffer_id,
                 range: transfer_range(*offset, *size, length_of(buffer.buffer_id)?)?,
             }),
+            TransferRecord::Dispatch(dispatch) => Ok(TransferJob::Dispatch(dispatch.clone())),
         })
         .collect()
 }
@@ -1754,6 +2149,16 @@ fn check_token_owner(
         return Err(ContractError::DeviceLost {
             generation: token.generation,
         });
+    }
+    Ok(())
+}
+
+/// ロスト済みなら、渡した世代を載せた `DeviceLost` を返す。device に触らない。
+///
+/// `CudaDevice::check_not_lost` が device の状態と呼んだ時点の世代を渡して呼ぶ。
+fn lost_result(lost: bool, generation: u64) -> Result<(), ContractError> {
+    if lost {
+        return Err(ContractError::DeviceLost { generation });
     }
     Ok(())
 }
@@ -2066,9 +2471,11 @@ struct PipelineEntry {
 struct CudaDevice {
     id: u64,
     generation: AtomicU64,
-    /// 模擬のロストの状態。
-    #[cfg(feature = "fault-injection")]
+    /// ロストの状態。sticky error と、feature `fault-injection` のビルドの模擬のロストが移す。
     lost: LostState,
+    /// driver の呼び出しの結果の差し替え。試験のビルドだけにある。
+    #[cfg(test)]
+    injection: DriverInjection,
     /// 試験用の門の状態。
     #[cfg(feature = "fault-injection")]
     gate: GateState,
@@ -2089,6 +2496,10 @@ struct CudaDevice {
     /// `compile_with_nvrtc` に入った回数。試験のビルドだけで数える。
     #[cfg(test)]
     nvrtc_calls: AtomicU64,
+    /// `create_pipeline` が `bind_to_thread`・モジュールの読み込み・関数の取り出しを呼ぶ前に 1 ずつ足す回数。
+    /// 試験のビルドだけで数える。
+    #[cfg(test)]
+    pipeline_driver_calls: AtomicU64,
     open: Arc<OpenEncoders>,
     submissions: Mutex<Submissions<Arc<CudaEvent>>>,
     /// 検証の報告の受け口の登録を置く部品。この背後実装は報告を出さない（TASK-607）。
@@ -2239,6 +2650,40 @@ fn run_callbacks<C: FnOnce(CompletionState)>(
     first_panic
 }
 
+/// 2 つの panic の中身のうち先のものを返し、両方あれば後のものを捨てる。
+fn first_panic_of(
+    first: Option<Box<dyn std::any::Any + Send>>,
+    second: Option<Box<dyn std::any::Any + Send>>,
+) -> Option<Box<dyn std::any::Any + Send>> {
+    match (first, second) {
+        (Some(payload), extra) => {
+            if let Some(extra) = extra {
+                discard_panic(extra);
+            }
+            Some(payload)
+        }
+        (None, second) => second,
+    }
+}
+
+/// device の操作が戻る時に、未通知のロストを錠の外で配る印（TASK-194）。
+///
+/// 操作の先頭で作り、その操作の錠の guard より後に捨てる（宣言の逆順）。callback の panic は、ほかに panic で
+/// 巻き戻している最中なら捨て、そうでなければ再送出する。
+struct LostDelivery<'a>(&'a CudaDevice);
+
+impl Drop for LostDelivery<'_> {
+    fn drop(&mut self) {
+        if let Some(payload) = self.0.deliver_lost() {
+            if std::thread::panicking() {
+                discard_panic(payload);
+            } else {
+                std::panic::resume_unwind(payload);
+            }
+        }
+    }
+}
+
 impl CudaDevice {
     /// 今の世代。
     fn current_generation(&self) -> u64 {
@@ -2260,19 +2705,103 @@ impl CudaDevice {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// 模擬のロスト済みか。`fault-injection` の無いビルドでは常に偽。
-    #[cfg(feature = "native-blocking-wait")]
+    /// ロスト済みか。sticky error を受けたか、feature `fault-injection` のビルドで模擬のロストを起こした後は真。
     fn is_lost(&self) -> bool {
-        #[cfg(feature = "fault-injection")]
-        let lost = self.lost.is_lost();
-        #[cfg(not(feature = "fault-injection"))]
-        let lost = false;
-        lost
+        self.lost.is_lost()
+    }
+
+    /// ロスト済みなら、呼んだ時点の世代を載せた `DeviceLost` を返す。
+    ///
+    /// 世代はロストの照らしの後に読む。照らしの前に読んだ世代は、照らしが通ればロストの前の値である
+    /// （模擬のロストは、ロストの状態の錠の中で世代を書いてから理由を置く）。
+    fn check_not_lost(&self) -> Result<(), ContractError> {
+        let lost = self.is_lost();
+        lost_result(lost, self.current_generation())
+    }
+
+    /// CUDA の呼び出しの失敗を共通のエラー型へ写す 1 か所（TASK-194）。
+    ///
+    /// `code` が sticky error なら、ロストの状態の錠だけを取って device をロストへ移し（1 回目だけ世代を取り直して
+    /// 通知を未通知として残す）、移した後の世代を載せた `DeviceLost` を返す。ロスト済みなら今の世代の `DeviceLost`。
+    /// 世代の源が尽きていたら、状態を変えずに `BackendFailure`（`op` は受けた呼び出しの名前）。sticky error でなければ `None`。
+    /// device の錠を持ったまま呼んでよい。通知は `LostDelivery` が錠の外で呼ぶ。
+    fn enter_lost_if_sticky(
+        &self,
+        op: &'static str,
+        code: cudarc::driver::sys::CUresult,
+    ) -> Option<ContractError> {
+        let reason = sticky_lost_reason(code)?;
+        Some(
+            match self.lost.mark(reason, &self.generation, &NEXT_GENERATION) {
+                Ok(_) => ContractError::DeviceLost {
+                    generation: self.current_generation(),
+                },
+                Err(GenerationExhausted) => ContractError::BackendFailure {
+                    op,
+                    backend: BACKEND,
+                    detail: "device generation space is exhausted".into(),
+                },
+            },
+        )
+    }
+
+    /// driver の呼び出しの結果を写す。失敗は `enter_lost_if_sticky` を先に通し、sticky error でなければ `other` の値。
+    /// 試験のビルドでは、`op` の名前で仕込んだ差し替えがあれば結果を置き換える。
+    fn driver_result<T>(
+        &self,
+        op: &'static str,
+        result: Result<T, DriverError>,
+        other: impl FnOnce(DriverError) -> ContractError,
+    ) -> Result<T, ContractError> {
+        #[cfg(test)]
+        let result = self.injection.apply(op, result);
+        result.map_err(|e| {
+            self.enter_lost_if_sticky(op, e.0)
+                .unwrap_or_else(|| other(e))
+        })
+    }
+
+    /// 投入済みの表と再利用の一覧の event を、待たずに問い合わせる。問合せの失敗と panic は `Failed`。
+    /// 失敗が sticky error なら `enter_lost_if_sticky` で device をロストへ移す。試験のビルドでは `cuEventQuery` の差し替えを当てる。
+    fn classify_event<E: std::borrow::Borrow<CudaEvent>>(&self, event: &E) -> GroupState {
+        let event: &CudaEvent = event.borrow();
+        let queried = catch_unwind(AssertUnwindSafe(|| {
+            let result = event.try_is_complete();
+            #[cfg(test)]
+            let result = self.injection.apply("cuEventQuery", result);
+            result
+        }));
+        match queried {
+            Ok(Ok(true)) => GroupState::Completed,
+            Ok(Ok(false)) => GroupState::Pending,
+            Ok(Err(e)) => {
+                let _ = self.enter_lost_if_sticky("cuEventQuery", e.0);
+                GroupState::Failed
+            }
+            Err(_) => GroupState::Failed,
+        }
+    }
+
+    /// 未通知のロストがあれば、錠の外でロストの通知を 1 回呼び、世代の古い完了の callback を `Lost` で呼ぶ。
+    /// device の錠を持たずに呼ぶ。最初の panic の中身を返す（残りは捨てる）。
+    fn deliver_lost(&self) -> Option<Box<dyn std::any::Any + Send>> {
+        let (reason, callback) = self.lost.take_notice()?;
+        let lost_panic =
+            callback.and_then(|callback| catch_unwind(AssertUnwindSafe(|| callback(reason))).err());
+        let stale = self
+            .lock_submissions()
+            .take_stale(self.current_generation());
+        first_panic_of(lost_panic, run_callbacks(stale))
+    }
+
+    /// 戻る時に `deliver_lost` を呼ぶ印を作る。device の操作の先頭で、錠の guard より先に作る。
+    fn lost_delivery(&self) -> LostDelivery<'_> {
+        LostDelivery(self)
     }
 
     /// 投入済みの表にある通し番号の完了を待つ。錠を持たずに呼ぶ。`wait_blocking` から呼ばれる。
     ///
-    /// `None` は `event` を同期し、失敗は `BackendFailure`（`op` は `event_synchronize`）で番号に印を付ける。
+    /// `None` は `event` を同期し、失敗は `BackendFailure`（`op` は `event_synchronize`。sticky error は `DeviceLost`）で番号に印を付ける。
     /// `Some(limit)` は表の錠を確かめのたびに取り直して完了を確かめ、届かなければ `Timeout`（印は付けない）。
     /// 待った後の状態が `Lost` なら番号に返す値、`Pending` なら `BackendFailure`。
     #[cfg(feature = "native-blocking-wait")]
@@ -2286,9 +2815,9 @@ impl CudaDevice {
             None => {
                 if let Some(event) = event {
                     let synced = guard_memory_panic("event_synchronize", || {
-                        event
-                            .synchronize()
-                            .map_err(|e| backend_failure("event_synchronize", e))
+                        self.driver_result("event_synchronize", event.synchronize(), |e| {
+                            backend_failure("event_synchronize", e)
+                        })
                     });
                     if let Err(error) = synced {
                         self.lock_submissions()
@@ -2297,7 +2826,7 @@ impl CudaDevice {
                     }
                 }
                 self.lock_submissions()
-                    .reclaim_and_state_of(sequence, event_state)
+                    .reclaim_and_state_of(sequence, |e| self.classify_event(e))
             }
             Some(limit) => {
                 let started = std::time::Instant::now();
@@ -2305,7 +2834,7 @@ impl CudaDevice {
                     limit,
                     || {
                         self.lock_submissions()
-                            .reclaim_and_state_of(sequence, event_state)
+                            .reclaim_and_state_of(sequence, |e| self.classify_event(e))
                     },
                     || started.elapsed(),
                     std::thread::sleep,
@@ -2368,9 +2897,9 @@ impl CudaDevice {
     /// 記録先の列を stream に積んでから event を記録し、通し番号を払い出して印を返す。呼ぶ側がバッファの表と投入済みの表の錠を持つ。
     ///
     /// `jobs` を記録の順に積み、通れば各バッファの最後に使った投入をこの番号にする。積む途中と event の記録の失敗は
-    /// `BackendFailure` で、番号を消費せず最後に使った投入を変えない。完了は待たない。
+    /// `BackendFailure`（sticky error は `DeviceLost`）で、番号を消費せず最後に使った投入を変えない。完了は待たない。
     /// `fault-injection` のビルドで門を仕込んであれば、event の前に門を積む。積めなければ `BackendFailure`
-    /// （`op` は `launch_host_function`）で仕込みを残す。門を積んだ後に event の記録が失敗したら、門は積んだまま残り `open_gate` で開く。
+    /// （`op` は `launch_host_function`。sticky error は `DeviceLost`）で仕込みを残す。門を積んだ後に event の記録が失敗したら、門は積んだまま残り `open_gate` で開く。
     fn issue_event(
         &self,
         subs: &mut Submissions<Arc<CudaEvent>>,
@@ -2378,17 +2907,18 @@ impl CudaDevice {
         map: &mut BTreeMap<u64, BufferEntry>,
         jobs: &[TransferJob],
     ) -> Result<SubmitToken, ContractError> {
+        let mut launches = self.prepare_launches(map, jobs)?;
         let sequence = subs.issue(|| {
             #[cfg(feature = "fault-injection")]
             self.gate.attach_with(|latch| {
                 guard_memory_panic("launch_host_function", || self.launch_gate(latch))
             })?;
-            self.launch_transfers(map, jobs)?;
+            self.launch_transfers(map, jobs, &mut launches)?;
             guard_memory_panic("record_event", || {
-                self.stream
-                    .record_event(None)
-                    .map(Arc::new)
-                    .map_err(|e| backend_failure("record_event", e))
+                self.driver_result("record_event", self.stream.record_event(None), |e| {
+                    backend_failure("record_event", e)
+                })
+                .map(Arc::new)
             })
         })?;
         for id in jobs.iter().flat_map(TransferJob::buffer_ids) {
@@ -2402,11 +2932,13 @@ impl CudaDevice {
     /// 記録の順に、コピー・クリアを stream へ積む。host は待たない。
     ///
     /// 範囲は件ごとに積む前に `try_slice`・`try_slice_mut` で切り、外れれば `InvalidArgument`。
-    /// driver の失敗と panic は `BackendFailure`（`op` は `memcpy_dtod`・`memset_zeros`）で、積んだ分は戻さない。
+    /// driver の失敗と panic は `BackendFailure`（`op` は `memcpy_dtod`・`memset_zeros`・`cuLaunchKernel`。driver の sticky error は `DeviceLost`）で、積んだ分は戻さない。
+    /// dispatch の件は `launches` の先頭から順に 1 件ずつ取って起動する。
     fn launch_transfers(
         &self,
         map: &mut BTreeMap<u64, BufferEntry>,
         jobs: &[TransferJob],
+        launches: &mut std::vec::IntoIter<PreparedLaunch<'_>>,
     ) -> Result<(), ContractError> {
         let unknown = || ContractError::InvalidArgument("unknown buffer handle".into());
         for job in jobs {
@@ -2427,9 +2959,11 @@ impl CudaDevice {
                         .try_slice_mut(dst_range.0..dst_range.1)
                         .ok_or_else(unknown)?;
                     guard_memory_panic("memcpy_dtod", || {
-                        self.stream
-                            .memcpy_dtod(&view, &mut target)
-                            .map_err(|e| backend_failure("memcpy_dtod", e))
+                        self.driver_result(
+                            "memcpy_dtod",
+                            self.stream.memcpy_dtod(&view, &mut target),
+                            |e| backend_failure("memcpy_dtod", e),
+                        )
                     })?;
                 }
                 TransferJob::Clear { buffer, range } => {
@@ -2439,14 +2973,180 @@ impl CudaDevice {
                         .try_slice_mut(range.0..range.1)
                         .ok_or_else(unknown)?;
                     guard_memory_panic("memset_zeros", || {
-                        self.stream
-                            .memset_zeros(&mut target)
-                            .map_err(|e| backend_failure("memset_zeros", e))
+                        self.driver_result(
+                            "memset_zeros",
+                            self.stream.memset_zeros(&mut target),
+                            |e| backend_failure("memset_zeros", e),
+                        )
                     })?;
+                }
+                TransferJob::Dispatch(_) => {
+                    let mut launch =
+                        launches
+                            .next()
+                            .ok_or_else(|| ContractError::BackendFailure {
+                                op: "cuLaunchKernel",
+                                backend: BACKEND,
+                                detail: "the dispatch has no prepared launch".into(),
+                            })?;
+                    guard_memory_panic("cuLaunchKernel", || self.launch_kernel(&mut launch))?;
                 }
             }
         }
         Ok(())
+    }
+
+    /// 投入の時に、dispatch の全件について、パイプラインの関数を引いてカーネルの仮引数と照らし、束縛のポインタを解決する。
+    ///
+    /// コピー・クリア・カーネルを stream に積む前に呼ぶ。1 件でも引けない・食い違う・解決できなければ、コピー・クリア・カーネルを
+    /// 何も積まずに `InvalidArgument` を返す（all-or-nothing）。先に全件の関数と仮引数を照らし（ポインタは 8 バイトの引数として数える）、
+    /// その後で全件のポインタを解決する。ポインタと `offset` の和があふれる場合も `InvalidArgument`。和がバッファの長さを超えるかは
+    /// 照らさない。ポインタの解決は cudarc の event の待ち・記録を stream に積むことがあり、その失敗は解決の後に `BackendFailure`
+    /// （`op` は `device_ptr`。sticky error は `DeviceLost`）で返す。錠は呼ぶ側が持つ「バッファの表 → 投入済みの表」の後に、パイプラインの表を取る。
+    fn prepare_launches<'a>(
+        &self,
+        map: &BTreeMap<u64, BufferEntry>,
+        jobs: &'a [TransferJob],
+    ) -> Result<std::vec::IntoIter<PreparedLaunch<'a>>, ContractError> {
+        let dispatches: Vec<&DispatchRecord> = jobs
+            .iter()
+            .filter_map(|job| match job {
+                TransferJob::Dispatch(dispatch) => Some(dispatch),
+                _ => None,
+            })
+            .collect();
+        if dispatches.is_empty() {
+            return Ok(Vec::new().into_iter());
+        }
+        guard_memory_panic("bind_to_thread", || {
+            self.driver_result(
+                "bind_to_thread",
+                self.stream.context().bind_to_thread(),
+                |e| backend_failure("bind_to_thread", e),
+            )
+        })?;
+        let functions = {
+            let pipelines = self
+                .pipelines
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut functions = Vec::with_capacity(dispatches.len());
+            for dispatch in &dispatches {
+                let function = pipelines
+                    .map
+                    .get(&dispatch.pipeline)
+                    .map(|entry| entry._function.clone())
+                    .ok_or_else(|| {
+                        ContractError::InvalidArgument("submit: unknown pipeline".into())
+                    })?;
+                let lens: Vec<usize> = dispatch
+                    .args
+                    .iter()
+                    .map(|arg| match arg {
+                        RecordedArg::Buffer { .. } => {
+                            std::mem::size_of::<cudarc::driver::sys::CUdeviceptr>()
+                        }
+                        RecordedArg::Constant { bytes, .. } => bytes.len(),
+                    })
+                    .collect();
+                let failure = |code| {
+                    self.enter_lost_if_sticky("cuFuncGetParamInfo", code)
+                        .unwrap_or_else(|| backend_failure("cuFuncGetParamInfo", code))
+                };
+                check_kernel_params(&lens, |index| {
+                    // 試験のビルドでは、仕込んだ値を driver を呼ぶ前に失敗として返す。
+                    #[cfg(test)]
+                    if let Some(code) = self.injection.take("cuFuncGetParamInfo") {
+                        return Err(failure(code));
+                    }
+                    kernel_param_size(&function, index, failure)
+                })?;
+                functions.push(function);
+            }
+            functions
+        };
+        let mut launches = Vec::with_capacity(dispatches.len());
+        for (dispatch, function) in dispatches.into_iter().zip(functions) {
+            let mut args = Vec::with_capacity(dispatch.args.len());
+            for arg in &dispatch.args {
+                match arg {
+                    RecordedArg::Buffer {
+                        slot,
+                        buffer,
+                        offset,
+                    } => {
+                        let entry = map.get(&buffer.buffer_id).ok_or_else(|| {
+                            ContractError::InvalidArgument(format!(
+                                "submit: bound buffer of slot {slot} is not resolvable"
+                            ))
+                        })?;
+                        let base = guard_memory_panic("device_ptr", || {
+                            let (base, _record) = entry.slice.device_ptr(&self.stream);
+                            Ok(base)
+                        })?;
+                        let pointer = base.checked_add(*offset).ok_or_else(|| {
+                            ContractError::InvalidArgument(format!(
+                                "submit: pointer of slot {slot} plus offset overflows"
+                            ))
+                        })?;
+                        args.push(LaunchArg::Pointer(pointer));
+                    }
+                    RecordedArg::Constant { bytes, .. } => args.push(LaunchArg::Bytes(bytes)),
+                }
+            }
+            launches.push(PreparedLaunch {
+                function,
+                args,
+                grid: dispatch.grid,
+                block: dispatch.block,
+                shared_mem_bytes: dispatch.shared_mem_bytes,
+            });
+        }
+        self.driver_result("device_ptr", self.stream.context().check_err(), |e| {
+            backend_failure("device_ptr", e)
+        })?;
+        Ok(launches.into_iter())
+    }
+
+    /// 組み立てた起動 1 件を stream に積む。host は待たない。driver の失敗は `BackendFailure`（`op` は `cuLaunchKernel`。sticky error は `DeviceLost`）。
+    fn launch_kernel(&self, launch: &mut PreparedLaunch<'_>) -> Result<(), ContractError> {
+        let mut params: Vec<*mut c_void> = launch
+            .args
+            .iter_mut()
+            .map(|arg| match arg {
+                LaunchArg::Pointer(pointer) => std::ptr::from_mut(pointer).cast::<c_void>(),
+                LaunchArg::Bytes(bytes) => bytes.as_ptr().cast_mut().cast::<c_void>(),
+            })
+            .collect();
+        let [gx, gy, gz] = launch.grid;
+        let [bx, by, bz] = launch.block;
+        // SAFETY: `function` は `PreparedLaunch` が持つ `CudaFunction` の clone で、そのモジュールの `Arc` を持つ。
+        // パイプラインの表もモジュールの `Arc` を持ち、表から外すのは device の `Drop` が stream の同期を確かめた後だけ
+        // （確かめられなければ解放しない）なので、積んだカーネルが走り終えるまで読み込みは外されない。context は `prepare_launches` でこのスレッドに結び、stream は `self` が持つ。
+        // `params` の要素数は `args` と同じで、`prepare_launches` の `check_kernel_params` が、関数の仮引数の数と各仮引数の
+        // 大きさが `args` の数と各要素のバイト数（ポインタは 8 バイト、定数は件の bytes の長さ）にちょうど等しいことを確かめた
+        // （driver が host 側で読む範囲は各要素が指す値の中に収まる）。`args`・件の bytes・`params` はこの呼び出しが戻るまで生き、
+        // driver は呼び出しの中で値を写して書かない（定数の要素は共有の借用から作ったポインタ）。束縛のポインタは同じ
+        // `submit` の錠の中で解放済みでないと確かめたバッファの先頭に `offset` を足した値で、そのバッファは `issue_event` が
+        // 最後に使った投入をこの投入にするので、この投入が終わるまで `free` は解放を保留する。後の件を積むのに失敗して
+        // この投入が番号を持たずに終わるときは保留しないが、`free` の後のゼロ化と解放（`free_async` か stream の同期の後の解放）も
+        // 同じ stream に積むか stream を待つので、積んだカーネルより先には走らない。この device のバッファに触る命令は
+        // device を作るときに作った stream 1 本だけに積むので、前後のコピー・クリア・読み戻しとの順は stream の順で決まる。カーネルが範囲の外に触れるかは
+        // `offset` を照らさないので保証しない。その経路は `DISPATCH_EXECUTION_ENABLED` の門が単体の試験のビルドの外では閉じる。
+        // ポインタの解決で cudarc が記録した event は起動より前の点を指すが、命令は stream 1 本だけに積むので順は崩れない。
+        let launched = unsafe {
+            cudarc::driver::result::launch_kernel(
+                launch.function.cu_function(),
+                (gx, gy, gz),
+                (bx, by, bz),
+                launch.shared_mem_bytes,
+                self.stream.cu_stream(),
+                &mut params,
+            )
+        };
+        self.driver_result("cuLaunchKernel", launched, |e| {
+            backend_failure("cuLaunchKernel", e)
+        })
     }
 
     /// ハンドル 1 本について、記録の時点の照らしに渡す事実を表から引く。driver を呼ばない。
@@ -2500,14 +3200,16 @@ impl CudaDevice {
         map: &BTreeMap<u64, BufferEntry>,
         records: &[TransferRecord],
     ) -> Result<Vec<TransferJob>, ContractError> {
-        plan_transfers(
+        let jobs = plan_transfers(
             records,
             |id| {
                 map.get(&id)
                     .map(|entry| (entry.generation, entry.slice.len() as u64))
             },
             self.current_generation(),
-        )
+        )?;
+        check_dispatch_gate(&jobs, DISPATCH_EXECUTION_ENABLED)?;
+        Ok(jobs)
     }
 
     /// 解放を保留したバッファのうち、最後に使った投入が投入済みの表から外れたものを再利用の一覧へ回す。
@@ -2520,7 +3222,7 @@ impl CudaDevice {
         let finished = catch_unwind(AssertUnwindSafe(|| {
             let mut buffers = self.lock();
             let mut subs = self.lock_submissions();
-            subs.reclaim(event_state);
+            subs.reclaim(|e| self.classify_event(e));
             let finished = buffers
                 .pending
                 .take_finished(|sequence| subs.is_unfinished(sequence));
@@ -2549,8 +3251,20 @@ impl CudaDevice {
                 slice,
                 |len| self.lock().pool.would_accept(len),
                 |slice| {
-                    self.stream.memset_zeros(slice)?;
-                    self.stream.record_event(None)
+                    // 失敗は一覧へ回さず解放するだけだが、sticky error なら device をロストへ移す。
+                    let observe = |op: &'static str| {
+                        move |e: &DriverError| {
+                            let _ = self.enter_lost_if_sticky(op, e.0);
+                        }
+                    };
+                    let zeroed = self.stream.memset_zeros(slice);
+                    #[cfg(test)]
+                    let zeroed = self.injection.apply("memset_zeros", zeroed);
+                    zeroed.inspect_err(observe("memset_zeros"))?;
+                    let recorded = self.stream.record_event(None);
+                    #[cfg(test)]
+                    let recorded = self.injection.apply("record_event", recorded);
+                    recorded.inspect_err(observe("record_event"))
                 },
                 |slice, done| self.lock().pool.retire(key, slot, slice, done),
             )
@@ -2563,23 +3277,26 @@ impl CudaDevice {
     /// 門を待つ host の関数を stream に積む。門の参照を 1 つ `Arc::into_raw` で渡し、取り戻さない。
     #[cfg(feature = "fault-injection")]
     fn launch_gate(&self, latch: &Arc<GateLatch>) -> Result<(), ContractError> {
-        self.stream
-            .context()
-            .bind_to_thread()
-            .map_err(|e| backend_failure("launch_host_function", e))?;
+        self.driver_result(
+            "bind_to_thread",
+            self.stream.context().bind_to_thread(),
+            |e| backend_failure("launch_host_function", e),
+        )?;
         let arg = Arc::into_raw(Arc::clone(latch)).cast_mut().cast::<c_void>();
         // SAFETY: stream は `self` が `Arc<CudaStream>` で持ち、ここでは破棄しない。context は直前でこのスレッドに結んだ。
         // `gate_host_fn` の署名は `launch_host_function` が受ける関数の型と同じで、CUDA の API を呼ばない。
         // `arg` は `Arc::into_raw` で作り、どこでも取り戻さないので、`gate_host_fn` が呼ばれる回数と、
         // 積めなかったときの driver の動きに依らず、指す先は有効なまま（`gate_host_fn` の `# Safety` を満たす）。
-        unsafe {
+        let launched = unsafe {
             cudarc::driver::result::stream::launch_host_function(
                 self.stream.cu_stream(),
                 gate_host_fn,
                 arg,
             )
-        }
-        .map_err(|e| backend_failure("launch_host_function", e))
+        };
+        self.driver_result("launch_host_function", launched, |e| {
+            backend_failure("launch_host_function", e)
+        })
     }
 
     /// 回収してから、終端になった登録済みの callback を錠の外で呼ぶ。
@@ -2593,12 +3310,16 @@ impl CudaDevice {
 
     /// `drive_callbacks` の本体。最初の panic の中身を再送出せずに返す。
     fn drive_callbacks_catching(&self) -> Option<Box<dyn std::any::Any + Send>> {
+        // ロストへ移した後の通知と古い世代の callback を、終端になった callback より先に呼ぶ（模擬のロストと同じ順）。
+        let early_panic = self.deliver_lost();
         let (judged, ready) = {
             let mut subs = self.lock_submissions();
-            subs.reclaim(event_state);
+            subs.reclaim(|e| self.classify_event(e));
             let judged = self.current_generation();
-            (judged, subs.take_ready(judged, event_state))
+            (judged, subs.take_ready(judged, |e| self.classify_event(e)))
         };
+        // 回収と取り出しの中で移した場合も含めるため、錠を放した後にもう一度配る。
+        let lost_panic = first_panic_of(early_panic, self.deliver_lost());
         // 呼ぶ直前に世代を読み直す。
         let ready = ready
             .into_iter()
@@ -2609,7 +3330,7 @@ impl CudaDevice {
                 (deliver, state)
             })
             .collect();
-        run_callbacks(ready)
+        first_panic_of(lost_panic, run_callbacks(ready))
     }
 
     /// バッファの表のロックを取る。poison されていても中身を使う。
@@ -2622,11 +3343,13 @@ impl CudaDevice {
     /// 再利用の一覧の待つ側の完了を確かめ、確かめられないバッファを解放する。`allocate` の入口から呼ばれる。
     fn settle_pool(&self) {
         let dropped = catch_unwind(AssertUnwindSafe(|| {
-            self.lock().pool.settle(|event| match event_state(event) {
-                GroupState::Completed => Ok(true),
-                GroupState::Pending => Ok(false),
-                GroupState::Failed => Err(()),
-            })
+            self.lock()
+                .pool
+                .settle(|event| match self.classify_event(event) {
+                    GroupState::Completed => Ok(true),
+                    GroupState::Pending => Ok(false),
+                    GroupState::Failed => Err(()),
+                })
         }))
         .unwrap_or_default();
         // ドライバへの解放はロックの外で呼ぶ。
@@ -2659,7 +3382,7 @@ impl CudaDevice {
         access_range(op, role, entry.usage, entry.slice.len() as u64, offset, len)
     }
 
-    /// バッファの範囲を host へ読む。同期まで同じ関数の中で終える。
+    /// バッファの範囲を host へ読む。同期まで同じ関数の中で終える。未通知のロストは呼ぶ側が配る。
     fn read(
         &self,
         op: &'static str,
@@ -2667,6 +3390,7 @@ impl CudaDevice {
         offset: u64,
         len: u64,
     ) -> Result<Vec<u8>, ContractError> {
+        self.check_not_lost()?;
         let buffers = self.lock();
         let (start, end) = self.range(
             op,
@@ -2694,16 +3418,18 @@ impl CudaDevice {
         // 転送が終わったか、転送が始まらなかったと分かったときだけ `true` にする。
         let mut settled = false;
         let copied = guard_memory_panic("memcpy_dtoh", || {
-            if let Err(e) = self
+            let copied = self
                 .stream
-                .memcpy_dtoh(&slice.slice(start..end), out.as_mut_slice())
+                .memcpy_dtoh(&slice.slice(start..end), out.as_mut_slice());
+            if let Err(e) =
+                self.driver_result("memcpy_dtoh", copied, |e| backend_failure("memcpy_dtoh", e))
             {
                 settled = true;
-                return Err(backend_failure("memcpy_dtoh", e));
+                return Err(e);
             }
-            self.stream
-                .synchronize()
-                .map_err(|e| backend_failure("synchronize", e))?;
+            self.driver_result("synchronize", self.stream.synchronize(), |e| {
+                backend_failure("synchronize", e)
+            })?;
             settled = true;
             Ok(())
         });
@@ -2844,6 +3570,39 @@ impl ExternalInterop for CudaDevice {
             backend: BACKEND,
         })
     }
+    /// ハンドルの種類、fd の有無の順に照らし、最初に当たったものを `InvalidArgument` で返す（下位の API を呼ばない）。
+    /// 照らしを通ったハンドルも取り込まず、`Unsupported { op: "import_semaphore_timeline", backend: Cuda }` を返す。
+    #[cfg(unix)]
+    fn import_semaphore_timeline(
+        &self,
+        mut external: ExternalSemaphoreHandle,
+        _wait_value: u64,
+    ) -> Result<ImportedSemaphoreHandle, ContractError> {
+        self.check_not_lost()?;
+        let _fd = take_timeline_fd(&mut external)?;
+        Err(ContractError::Unsupported {
+            op: "import_semaphore_timeline",
+            backend: BACKEND,
+        })
+    }
+}
+
+/// `import_semaphore_timeline` が受けたハンドルの種類と fd を照らし、通れば fd を取り出して返す。
+/// binary のハンドルは fd を取り出さずに、fd の無いハンドルはそのまま `InvalidArgument` を返す。
+#[cfg(all(feature = "ext-interop", unix))]
+fn take_timeline_fd(
+    external: &mut ExternalSemaphoreHandle,
+) -> Result<std::os::fd::OwnedFd, ContractError> {
+    if !external.__backend_timeline() {
+        return Err(ContractError::InvalidArgument(
+            "import_semaphore_timeline requires a timeline semaphore handle".into(),
+        ));
+    }
+    external.__backend_take_fd().ok_or_else(|| {
+        ContractError::InvalidArgument(
+            "import_semaphore_timeline requires a handle that carries an fd".into(),
+        )
+    })
 }
 
 /// 模擬のロストと試験用の門を持つ故障の差し込みの口。実際の故障ではない。
@@ -2856,30 +3615,17 @@ impl FaultHooks for CudaDevice {
     /// 完了の callback を表から外して `Lost` で 1 回ずつ呼ぶ。2 回目以降は何もせず `Ok`。
     /// 世代の源が尽きていたら、状態を変えずに `BackendFailure` を返す。
     fn simulate_device_lost(&self, reason: DeviceLostReason) -> Result<(), ContractError> {
-        let (first, lost_panic) = self
-            .lost
-            .lose_catching(reason, &self.generation, &NEXT_GENERATION)
+        self.lost
+            .mark(reason, &self.generation, &NEXT_GENERATION)
             .map_err(|_| ContractError::BackendFailure {
                 op: "simulate_device_lost",
                 backend: BACKEND,
                 detail: "device generation space is exhausted".into(),
             })?;
-        if first {
-            // 投入済みの表の錠はこの文の終わりで放してから、利用者の callback を呼ぶ。
-            // ロスト通知が panic していても、古い世代の完了の callback は先に `Lost` で呼び切る。
-            let stale = self
-                .lock_submissions()
-                .take_stale(self.current_generation());
-            let stale_panic = run_callbacks(stale);
-            if let Some(payload) = lost_panic {
-                if let Some(extra) = stale_panic {
-                    discard_panic(extra);
-                }
-                std::panic::resume_unwind(payload);
-            }
-            if let Some(payload) = stale_panic {
-                std::panic::resume_unwind(payload);
-            }
+        // 通知と古い世代の完了の callback は `deliver_lost` が錠の外で呼ぶ（sticky error の経路と同じ）。
+        // ロスト通知が panic していても、古い世代の完了の callback は先に `Lost` で呼び切る。
+        if let Some(payload) = self.deliver_lost() {
+            std::panic::resume_unwind(payload);
         }
         Ok(())
     }
@@ -2927,6 +3673,7 @@ impl MemoryOps for CudaDevice {
         dst_offset: u64,
         size: u64,
     ) -> Result<(), ContractError> {
+        self.check_not_lost()?;
         self.ensure_encoder_open(encoder)?;
         let (src_operand, dst_operand) = {
             let buffers = self.lock();
@@ -2951,6 +3698,7 @@ impl MemoryOps for CudaDevice {
         offset: u64,
         size: u64,
     ) -> Result<(), ContractError> {
+        self.check_not_lost()?;
         self.ensure_encoder_open(encoder)?;
         let operand = {
             let buffers = self.lock();
@@ -2960,6 +3708,10 @@ impl MemoryOps for CudaDevice {
     }
 
     fn allocate(&self, byte_len: u64, usage: BufferUsage) -> Result<BufferHandle, ContractError> {
+        let _deliver = self.lost_delivery();
+        // 世代はロストの照らしの前に読み、照らしが通ればハンドルと表の項目にその値を使う。
+        let generation = self.current_generation();
+        self.check_not_lost()?;
         if byte_len == 0 {
             return Err(ContractError::InvalidArgument(
                 "allocation length must not be zero".into(),
@@ -2970,6 +3722,7 @@ impl MemoryOps for CudaDevice {
             .map_err(|_| ContractError::InvalidArgument("length exceeds usize".into()))?;
         self.release_finished();
         self.settle_pool();
+        self.check_not_lost()?;
         // id は確保の前に払い出す。尽きたときに device のメモリを確保しない。
         // 一覧からの取り出しは id の払い出しの後に行い、id が尽きたときに一覧のバッファを減らさない。
         let key = (byte_len, usage.bits());
@@ -2989,13 +3742,14 @@ impl MemoryOps for CudaDevice {
                 Some((slot, slice)) => (slice, slot),
                 None => {
                     let slice = guard_memory_panic("alloc_zeros", || {
-                        let slice = self
-                            .stream
-                            .alloc_zeros::<u8>(len)
-                            .map_err(|e| allocation_failure("alloc_zeros", byte_len, e))?;
-                        self.stream
-                            .synchronize()
-                            .map_err(|e| allocation_failure("synchronize", byte_len, e))?;
+                        let slice = self.driver_result(
+                            "alloc_zeros",
+                            self.stream.alloc_zeros::<u8>(len),
+                            |e| allocation_failure("alloc_zeros", byte_len, e),
+                        )?;
+                        self.driver_result("synchronize", self.stream.synchronize(), |e| {
+                            allocation_failure("synchronize", byte_len, e)
+                        })?;
                         Ok(slice)
                     })?;
                     let mut buffers = self.lock();
@@ -3007,7 +3761,6 @@ impl MemoryOps for CudaDevice {
                     (slice, buffers.next_slot)
                 }
             };
-        let generation = self.current_generation();
         self.lock().map.insert(
             id,
             BufferEntry {
@@ -3029,6 +3782,8 @@ impl MemoryOps for CudaDevice {
         dst_offset: u64,
         bytes: &[u8],
     ) -> Result<(), ContractError> {
+        let _deliver = self.lost_delivery();
+        self.check_not_lost()?;
         let mut buffers = self.lock();
         let (start, end) = self.range(
             "upload",
@@ -3047,10 +3802,11 @@ impl MemoryOps for CudaDevice {
             .ok_or_else(|| ContractError::InvalidArgument("unknown buffer handle".into()))?
             .slice;
         guard_memory_panic("memcpy_htod", || {
-            self.stream
+            let copied = self
+                .stream
                 .memcpy_htod(bytes, &mut slice.slice_mut(start..end))
-                .and_then(|()| self.stream.synchronize())
-                .map_err(|e| backend_failure("memcpy_htod", e))
+                .and_then(|()| self.stream.synchronize());
+            self.driver_result("memcpy_htod", copied, |e| backend_failure("memcpy_htod", e))
         })
     }
 
@@ -3061,6 +3817,7 @@ impl MemoryOps for CudaDevice {
         src_offset: u64,
         byte_len: u64,
     ) -> Result<Vec<u8>, ContractError> {
+        let _deliver = self.lost_delivery();
         self.read("download_blocking", src, src_offset, byte_len)
     }
 
@@ -3072,7 +3829,13 @@ impl MemoryOps for CudaDevice {
         callback: Box<dyn FnOnce(Result<Vec<u8>, ContractError>) + Send>,
     ) {
         // ロックは `read` の中で離れているので、コールバックはロックの外で呼ばれる。
-        callback(self.read("download_async", src, src_offset, byte_len));
+        let result = self.read("download_async", src, src_offset, byte_len);
+        // ロストの通知と古い世代の完了の callback が panic しても、コールバックに結果を渡してから最初の panic を再送出する。
+        let lost_panic = self.deliver_lost();
+        let own_panic = catch_unwind(AssertUnwindSafe(|| callback(result))).err();
+        if let Some(payload) = first_panic_of(lost_panic, own_panic) {
+            std::panic::resume_unwind(payload);
+        }
     }
 
     /// 表から外したバッファを、再利用の一覧へ回すか、解放を保留する。
@@ -3081,6 +3844,7 @@ impl MemoryOps for CudaDevice {
     /// 保留したバッファは `submit`・`submit_many`・`poll`・`allocate`・`wait_blocking`（feature `native-blocking-wait` の下）の中で、
     /// 投入済みの表から外れた後に一覧へ回る（TASK-624・TASK-606）。
     fn free(&self, buffer: BufferHandle) {
+        let _deliver = self.lost_delivery();
         if buffer.__backend_device_id() != self.id {
             return;
         }
@@ -3100,7 +3864,7 @@ impl MemoryOps for CudaDevice {
                 None => Some(entry),
                 Some(sequence) => {
                     let mut subs = self.lock_submissions();
-                    subs.reclaim(event_state);
+                    subs.reclaim(|e| self.classify_event(e));
                     let released = hold_or_release(
                         entry,
                         Some(sequence),
@@ -3132,19 +3896,27 @@ impl ComputeOps for CudaDevice {
     /// 関数と配置の写しを device のパイプラインの表に登録してハンドルを返す。
     /// NVRTC のライブラリが無ければ `Unsupported`。
     /// 通った `Ptx` はテキストをそのまま読み込み、NVRTC の呼び出し口を通らない。
+    /// feature `fault-injection` のビルドで模擬のロストの後は、入力を照らす前に、呼んだ時点の世代を載せた `DeviceLost` を返す。
     fn create_pipeline(
         &self,
         input: PipelineInput<'_>,
         layout: &BindingLayout,
     ) -> Result<PipelineHandle, ContractError> {
+        let _deliver = self.lost_delivery();
+        self.check_not_lost()?;
         let accepted = classify_pipeline_input(&input)?;
         check_unique_slots(&layout.slots)?;
         let (ptx, entry_point) = module_input(accepted, |source| self.compile_with_nvrtc(source))?;
         let ctx = self.stream.context();
         let (module, function) = guard_pipeline_panic(|| {
-            ctx.bind_to_thread()
-                .map_err(|e| backend_failure("bind_to_thread", e))?;
-            let module = ctx.load_module(ptx).map_err(|e| {
+            #[cfg(test)]
+            self.pipeline_driver_calls.fetch_add(1, Ordering::SeqCst);
+            self.driver_result("bind_to_thread", ctx.bind_to_thread(), |e| {
+                backend_failure("bind_to_thread", e)
+            })?;
+            #[cfg(test)]
+            self.pipeline_driver_calls.fetch_add(1, Ordering::SeqCst);
+            let module = self.driver_result("cuModuleLoadData", ctx.load_module(ptx), |e| {
                 artifact_failure(
                     "module",
                     "cuModuleLoadData",
@@ -3152,7 +3924,10 @@ impl ComputeOps for CudaDevice {
                     e,
                 )
             })?;
-            let function = module.load_function(entry_point).map_err(|e| {
+            #[cfg(test)]
+            self.pipeline_driver_calls.fetch_add(1, Ordering::SeqCst);
+            let loaded = module.load_function(entry_point);
+            let function = self.driver_result("cuModuleGetFunction", loaded, |e| {
                 artifact_failure(
                     "function",
                     "cuModuleGetFunction",
@@ -3211,12 +3986,14 @@ impl CommandQueue for CudaDevice {
         mut commands: CommandEncoder,
         wait: &[ImportedSemaphoreHandle],
     ) -> Result<SubmitToken, ContractError> {
+        let _deliver = self.lost_delivery();
         let result = {
             let mut buffers = self.lock();
             let mut subs = self.lock_submissions();
-            subs.reclaim(event_state);
+            subs.reclaim(|e| self.classify_event(e));
             let generation = self.current_generation();
-            reject_wait("submit(wait)", wait)
+            self.check_not_lost()
+                .and_then(|()| reject_wait("submit(wait)", wait))
                 .and_then(|()| self.open.claim(&[commands.__backend_id()]))
                 .and_then(|records| self.plan(&buffers.map, &records))
                 .and_then(|jobs| {
@@ -3226,7 +4003,7 @@ impl CommandQueue for CudaDevice {
         };
         self.release_finished();
         self.drive_callbacks();
-        result
+        self.check_not_lost().and(result)
     }
     /// 複数の記録先を 1 回で投入し、印を 1 つ返す。
     ///
@@ -3241,12 +4018,16 @@ impl CommandQueue for CudaDevice {
         after: &[SubmitToken],
         wait: &[ImportedSemaphoreHandle],
     ) -> Result<SubmitToken, ContractError> {
+        let _deliver = self.lost_delivery();
         let result = {
             let mut buffers = self.lock();
             let mut subs = self.lock_submissions();
-            subs.reclaim(event_state);
+            subs.reclaim(|e| self.classify_event(e));
             let generation = self.current_generation();
-            precheck_submit_many(commands.len(), after, wait, self.id, generation)
+            self.check_not_lost()
+                .and_then(|()| {
+                    precheck_submit_many(commands.len(), after, wait, self.id, generation)
+                })
                 .and_then(|()| {
                     let ids: Vec<u64> = commands.iter().map(CommandEncoder::__backend_id).collect();
                     self.open.claim(&ids)
@@ -3261,22 +4042,29 @@ impl CommandQueue for CudaDevice {
         };
         self.release_finished();
         self.drive_callbacks();
-        result
+        self.check_not_lost().and(result)
     }
     /// 完了の問合せ。待たない。
     ///
     /// 別 device・世代違いの印、払い出していない番号、失敗した列は `Lost`。
     /// 回収のあとで、終端になった登録済みの callback を錠の外で呼ぶ。
     fn poll(&self, token: SubmitToken) -> CompletionState {
+        let _deliver = self.lost_delivery();
         self.release_finished();
+        if self.is_lost() {
+            return CompletionState::Lost;
+        }
         if check_token_owner(&token, self.id, self.current_generation()).is_err() {
             return CompletionState::Lost;
         }
         let state = {
             let mut subs = self.lock_submissions();
-            subs.reclaim_and_state_of(token.sequence, event_state)
+            subs.reclaim_and_state_of(token.sequence, |e| self.classify_event(e))
         };
         self.drive_callbacks();
+        if self.is_lost() {
+            return CompletionState::Lost;
+        }
         state
     }
     /// 終端の状態で `callback` をちょうど 1 回呼ぶ。待たない。
@@ -3284,6 +4072,7 @@ impl CommandQueue for CudaDevice {
     /// 終端ならこの呼び出しの中で呼ぶ。未完了なら登録して戻り、`submit`・`submit_many`・`poll`・`poll_ex`・`on_complete`・
     /// `wait_blocking`（feature `native-blocking-wait` の下）のどれかの中で終端と分かった時に、その呼び出しを行ったスレッドで呼ぶ。
     fn on_complete(&self, token: SubmitToken, callback: Box<dyn FnOnce(CompletionState) + Send>) {
+        let _deliver = self.lost_delivery();
         if check_token_owner(&token, self.id, self.current_generation()).is_err() {
             callback(CompletionState::Lost);
             return;
@@ -3294,7 +4083,8 @@ impl CommandQueue for CudaDevice {
             if token.generation != self.current_generation() {
                 Some((callback, CompletionState::Lost))
             } else {
-                match subs.reclaim_and_state_of(token.sequence, event_state) {
+                let state = subs.reclaim_and_state_of(token.sequence, |e| self.classify_event(e));
+                match delivered_state(state, token.generation, self.current_generation()) {
                     CompletionState::Pending => {
                         subs.callbacks
                             .push((token.sequence, token.generation, callback));
@@ -3305,8 +4095,11 @@ impl CommandQueue for CudaDevice {
                 }
             }
         };
-        let own_panic =
-            terminal.and_then(|(callback, state)| run_callbacks(vec![(callback, state)]));
+        let lost_panic = self.deliver_lost();
+        let own_panic = first_panic_of(
+            lost_panic,
+            terminal.and_then(|(callback, state)| run_callbacks(vec![(callback, state)])),
+        );
         let drive_panic = self.drive_callbacks_catching();
         if let Some(payload) = own_panic {
             if let Some(extra) = drive_panic {
@@ -3331,11 +4124,12 @@ impl CommandQueue for CudaDevice {
         token: SubmitToken,
         timeout: Option<std::time::Duration>,
     ) -> Result<(), ContractError> {
+        let _deliver = self.lost_delivery();
         self.release_finished();
         check_wait_token(self.is_lost(), &token, self.id, self.current_generation())?;
         let (step, event) = {
             let mut subs = self.lock_submissions();
-            subs.reclaim(event_state);
+            subs.reclaim(|e| self.classify_event(e));
             let step = subs.wait_step(token.sequence);
             let event = match step {
                 WaitStep::Wait => subs.pending.get(&token.sequence).cloned(),
@@ -3343,6 +4137,7 @@ impl CommandQueue for CudaDevice {
             };
             (step, event)
         };
+        self.check_not_lost()?;
         let result = match step {
             WaitStep::Unissued { last } => {
                 return Err(unissued_wait_error(token.sequence, last));
@@ -3353,22 +4148,78 @@ impl CommandQueue for CudaDevice {
         };
         self.release_finished();
         self.drive_callbacks();
-        result
+        self.check_not_lost().and(result)
     }
+    /// dispatch 1 件を、記録の時点に照らしてから記録先に積む。stream へ積むのは投入の時。
+    ///
+    /// 照らす順は、記録先（開いていなければ `InvalidArgument`）、パイプライン（別の device は `DeviceMismatch`、
+    /// 表に無ければ `InvalidArgument`）、束縛の各バッファ（`copy_buffer_to_buffer` と同じ device・世代・表・大きさ）、
+    /// `dispatch_dims`（`check_dispatch_dims`。0 と `limits().max_dispatch_dims` の超過）、
+    /// slot・定数・共有メモリ（`check_dispatch_record`）。拒否は記録先を変えない。定数の bytes は記録の時点に写す。
     fn dispatch_ex(
         &self,
-        _encoder: &mut CommandEncoder,
-        _pipeline: &PipelineHandle,
-        _bindings: &[Binding<'_>],
-        _consts: &[ConstantBinding<'_>],
-        _dispatch_dims: [u32; 3],
-        _threads_per_threadgroup: [u32; 3],
-        _threadgroup_memory: &[ThreadgroupMemory],
+        encoder: &mut CommandEncoder,
+        pipeline: &PipelineHandle,
+        bindings: &[Binding<'_>],
+        consts: &[ConstantBinding<'_>],
+        dispatch_dims: [u32; 3],
+        threads_per_threadgroup: [u32; 3],
+        threadgroup_memory: &[ThreadgroupMemory],
     ) -> Result<(), ContractError> {
-        Err(ContractError::Unsupported {
-            op: "dispatch_ex",
-            backend: BACKEND,
-        })
+        self.check_not_lost()?;
+        self.ensure_encoder_open(encoder)?;
+        if pipeline.__backend_device_id() != self.id {
+            return Err(ContractError::DeviceMismatch);
+        }
+        let layout_slots = {
+            let pipelines = self
+                .pipelines
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            pipelines
+                .map
+                .get(&pipeline.__backend_id())
+                .map(|entry| entry._layout.slots.clone())
+                .ok_or_else(|| {
+                    ContractError::InvalidArgument("dispatch_ex: unknown pipeline".into())
+                })?
+        };
+        let buffer_args = {
+            let buffers = self.lock();
+            bindings
+                .iter()
+                .map(|binding| {
+                    check_transfer_operand(self.transfer_operand(&buffers, binding.buffer))
+                        .map(|entry| DispatchBufferArg {
+                            slot: binding.slot,
+                            buffer: RecordedBuffer {
+                                buffer_id: entry.buffer_id,
+                                generation: entry.generation,
+                            },
+                            offset: binding.offset,
+                        })
+                        .map_err(|e| match e {
+                            ContractError::InvalidArgument(msg) => {
+                                ContractError::InvalidArgument(format!("dispatch_ex: {msg}"))
+                            }
+                            other => other,
+                        })
+                })
+                .collect::<Result<Vec<_>, _>>()?
+        };
+        check_dispatch_dims(dispatch_dims, self.limits.max_dispatch_dims)?;
+        let const_args: Vec<(u32, &[u8])> = consts.iter().map(|c| (c.slot, c.bytes)).collect();
+        let memory: Vec<u32> = threadgroup_memory.iter().map(|m| m.bytes).collect();
+        let record = check_dispatch_record(
+            pipeline.__backend_id(),
+            &layout_slots,
+            &buffer_args,
+            &const_args,
+            dispatch_dims,
+            threads_per_threadgroup,
+            &memory,
+        )?;
+        self.record_transfer(encoder, Ok(Some(TransferRecord::Dispatch(record))))
     }
     /// `limits()` の `max_buffer_bytes` と同じ値を返す。
     fn max_buffer_bytes(&self) -> u64 {
@@ -4791,7 +5642,7 @@ mod tests {
         };
         assert_eq!(
             reason,
-            "pipeline input MslSpecializedWithOptions is not accepted by the CUDA backend; accepted inputs are CudaC and Ptx"
+            "pipeline input MslSpecializedWithOptions is Metal-only and is not accepted by the CUDA backend; accepted inputs are CudaC and Ptx"
         );
     }
 
@@ -5138,10 +5989,12 @@ mod device_tests {
                 HookFault::DeviceLost(DeviceLostReason::Unknown),
             )
             .expect("loss");
-            assert!(matches!(
+            assert_eq!(
                 d.upload(&h, 0, &[1]),
-                Err(ContractError::InvalidArgument(_))
-            ));
+                Err(ContractError::DeviceLost {
+                    generation: d.generation()
+                })
+            );
             assert_eq!(d.lock().map.len(), 1);
 
             let again = BufferHandle::__backend_new(
@@ -8566,6 +9419,3481 @@ mod ptx_pipeline_device_tests {
             d.create_pipeline(add_one_cuda_c(), &layout)
                 .expect("cuda c pipeline");
             assert_eq!(nvrtc_calls(&d), 1);
+        });
+    }
+}
+
+/// `create_pipeline` の受け付けない入力の理由と、失敗の写しの関数が返す値の、device に触らない試験（TASK-291 のポインタ）。
+#[cfg(test)]
+mod pipeline_error_tests {
+    use super::*;
+    use fandhe_silicon_core::execution::{
+        FunctionConstant, FunctionConstantValue, MslFloatFunctions, MslMathMode,
+    };
+
+    /// 入力のソースの字句。理由の文に載らないことを照らす。
+    const SOURCE: &str = "SOURCE-TEXT-OF-THE-INPUT";
+
+    // ERR-7
+    /// 受け付けない 6 つの入力は `unsupported-input` で、理由に受け取った variant と受け付ける `CudaC`・`Ptx` を載せる。
+    /// `MslSpecializedWithOptions` の理由だけが Metal 専用であることを載せる。入力のソースは理由に載らない。
+    #[test]
+    fn unsupported_inputs_name_the_variant_and_the_accepted_inputs() {
+        let constants = [FunctionConstant {
+            index: 0,
+            value: FunctionConstantValue::U32(4),
+        }];
+        let words = [0x0723_0203_u32];
+        let bytes = [0x44_u8];
+        let cases = [
+            (
+                PipelineInput::Msl {
+                    source: SOURCE,
+                    entry_point: "k",
+                },
+                "pipeline input Msl is not accepted by the CUDA backend; accepted inputs are CudaC and Ptx",
+            ),
+            (
+                PipelineInput::MslSpecialized {
+                    source: SOURCE,
+                    entry_point: "k",
+                    function_constants: &constants,
+                },
+                "pipeline input MslSpecialized is not accepted by the CUDA backend; accepted inputs are CudaC and Ptx",
+            ),
+            (
+                PipelineInput::MslWithOptions {
+                    source: SOURCE,
+                    entry_point: "k",
+                    math_mode: MslMathMode::Safe,
+                },
+                "pipeline input MslWithOptions is not accepted by the CUDA backend; accepted inputs are CudaC and Ptx",
+            ),
+            (
+                PipelineInput::MslSpecializedWithOptions {
+                    source: SOURCE,
+                    entry_point: "k",
+                    function_constants: &constants,
+                    math_mode: MslMathMode::Safe,
+                    float_functions: MslFloatFunctions::Precise,
+                },
+                "pipeline input MslSpecializedWithOptions is Metal-only and is not accepted by the CUDA backend; accepted inputs are CudaC and Ptx",
+            ),
+            (
+                PipelineInput::SpirV {
+                    words: &words,
+                    entry_point: "k",
+                },
+                "pipeline input SpirV is not accepted by the CUDA backend; accepted inputs are CudaC and Ptx",
+            ),
+            (
+                PipelineInput::Dxil {
+                    bytes: &bytes,
+                    entry_point: "k",
+                },
+                "pipeline input Dxil is not accepted by the CUDA backend; accepted inputs are CudaC and Ptx",
+            ),
+        ];
+        for (input, expected) in &cases {
+            let Err(ContractError::ArtifactRejected { kind, reason }) =
+                classify_pipeline_input(input)
+            else {
+                panic!("{input:?} is not ArtifactRejected");
+            };
+            assert_eq!(kind, "unsupported-input", "{input:?}");
+            assert_eq!(reason, *expected, "{input:?}");
+            assert!(!reason.contains(SOURCE), "{input:?}: {reason}");
+        }
+    }
+
+    // ERR-11
+    /// ドライバの呼び出しの失敗は、呼び出しの名前と `Debug` の文字列を載せた `BackendFailure` になる。
+    /// `allocate` のメモリ不足は `AllocationFailed` で、要求したバイト数を載せる。
+    #[test]
+    fn driver_failures_carry_the_call_name_and_the_debug_text() {
+        assert_eq!(
+            backend_failure("memcpy_htod", "detail"),
+            ContractError::BackendFailure {
+                op: "memcpy_htod",
+                backend: BackendKind::Cuda,
+                detail: "\"detail\"".to_string(),
+            }
+        );
+        assert_eq!(
+            allocation_failure(
+                "alloc_zeros",
+                64,
+                DriverError(cudarc::driver::sys::CUresult::CUDA_ERROR_OUT_OF_MEMORY)
+            ),
+            ContractError::AllocationFailed {
+                requested_bytes: 64
+            }
+        );
+    }
+
+    // ERR-63
+    /// 成果物の読み込みの失敗は、入力の成果物に原因があれば `ArtifactRejected` で理由に呼び出しの名前と `Debug` の文字列を載せ、
+    /// ほかは `BackendFailure` で `op` に呼び出しの名前を載せる。NVRTC のコンパイルの失敗は `cuda-c` で `nvrtcCompileProgram` を載せる。
+    #[test]
+    fn artifact_failures_carry_the_call_name_and_the_debug_text() {
+        for (kind, call) in [
+            ("module", "cuModuleLoadData"),
+            ("function", "cuModuleGetFunction"),
+        ] {
+            assert_eq!(
+                artifact_failure(kind, call, true, "detail"),
+                ContractError::ArtifactRejected {
+                    kind,
+                    reason: format!("{call}: \"detail\""),
+                }
+            );
+            assert_eq!(
+                artifact_failure(kind, call, false, "detail"),
+                ContractError::BackendFailure {
+                    op: call,
+                    backend: BackendKind::Cuda,
+                    detail: "\"detail\"".to_string(),
+                }
+            );
+        }
+        use cudarc::nvrtc::result::NvrtcError;
+        use cudarc::nvrtc::sys::nvrtcResult;
+        let compile = CompileError::CompileError {
+            nvrtc: NvrtcError(nvrtcResult::NVRTC_ERROR_COMPILATION),
+            options: vec![],
+            log: std::ffi::CString::new("log").unwrap(),
+        };
+        let expected = format!("nvrtcCompileProgram: {compile:?}");
+        assert_eq!(
+            nvrtc_failure(compile),
+            ContractError::ArtifactRejected {
+                kind: "cuda-c",
+                reason: expected,
+            }
+        );
+        let out_of_memory =
+            CompileError::CreationError(NvrtcError(nvrtcResult::NVRTC_ERROR_OUT_OF_MEMORY));
+        let detail = format!("{out_of_memory:?}");
+        assert_eq!(
+            nvrtc_failure(out_of_memory),
+            ContractError::BackendFailure {
+                op: "nvrtcCreateProgram",
+                backend: BackendKind::Cuda,
+                detail,
+            }
+        );
+    }
+}
+
+/// `create_pipeline` の受け付けない入力と成果物の生成の失敗の、CUDA の device に触る試験。
+/// device の無い環境では流さない（TASK-291 のポインタ）。
+#[cfg(test)]
+mod pipeline_error_device_tests {
+    use super::*;
+    use fandhe_silicon_core::execution::{
+        FunctionConstant, FunctionConstantValue, MslFloatFunctions, MslMathMode,
+    };
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    /// 各試験の上限。
+    const LIMIT: Duration = Duration::from_secs(30);
+
+    /// 要素に 1 を足す小さなカーネル。
+    const ADD_ONE: &str = "extern \"C\" __global__ void add_one(float* out, const float* inp, unsigned int n) { unsigned int i = blockIdx.x * blockDim.x + threadIdx.x; if (i < n) { out[i] = inp[i] + 1.0f; } }";
+
+    /// 入口 `k` の MSL。Metal の背後実装の試験の `KERNEL` と同じ文字列。
+    const MSL_KERNEL: &str = "#include <metal_stdlib>\n\
+        using namespace metal;\n\
+        kernel void k(device float* out [[buffer(0)]], uint tid [[thread_position_in_grid]]) {\n\
+            out[tid] = 1.0;\n\
+        }\n";
+
+    /// function constant の 0 番（`uint`）と 1 番（`bool`）を持つ入口 `k` の MSL。Metal の背後実装の試験の `SPECIALIZED_KERNEL` と同じ文字列。
+    const MSL_SPECIALIZED_KERNEL: &str = "#include <metal_stdlib>\n\
+        using namespace metal;\n\
+        constant uint N [[function_constant(0)]];\n\
+        constant bool B [[function_constant(1)]];\n\
+        kernel void k(device uint* out [[buffer(0)]]) {\n\
+            out[0] = N;\n\
+            if (B) { out[1] = 1; }\n\
+        }\n";
+
+    /// 公開の SPIR-V の仕様のバイナリ形式で組んだ、何もしない compute の入口 `k` の語の列
+    /// （`Shader`・`Logical GLSL450`・`GLCompute`・`LocalSize 1 1 1`）。
+    const SPIRV_WORDS: [u32; 34] = [
+        0x0723_0203,
+        0x0001_0000,
+        0,
+        5,
+        0,
+        0x0002_0011,
+        1,
+        0x0003_000E,
+        0,
+        1,
+        0x0004_000F,
+        5,
+        3,
+        0x0000_006B,
+        0x0006_0010,
+        3,
+        17,
+        1,
+        1,
+        1,
+        0x0002_0013,
+        1,
+        0x0003_0021,
+        2,
+        1,
+        0x0005_0036,
+        1,
+        3,
+        0,
+        2,
+        0x0002_00F8,
+        4,
+        0x0001_00FD,
+        0x0001_0038,
+    ];
+
+    /// DXBC のコンテナの見出しだけの 32 バイト（`DXBC`・0 の digest・版 1.0・全体の長さ 32・部の数 0）。
+    const DXBC_HEADER: [u8; 32] = [
+        0x44, 0x58, 0x42, 0x43, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x01, 0x00, 0x00,
+        0x00, 0x20, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    ];
+
+    /// `body` を別のスレッドで流し、`LIMIT` を過ぎたら失敗とする。`body` の panic はそのまま送り直す。
+    fn within(body: impl FnOnce() + Send + 'static) {
+        let (sender, receiver) = mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            body();
+            let _ = sender.send(());
+        });
+        match receiver.recv_timeout(LIMIT) {
+            Ok(()) => {
+                let _ = handle.join();
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                if let Err(payload) = handle.join() {
+                    std::panic::resume_unwind(payload);
+                }
+                panic!("the test body ended without reporting");
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                panic!("the test body did not end within {LIMIT:?}")
+            }
+        }
+    }
+
+    fn device() -> CudaDevice {
+        open_device(DeviceRequest {
+            backend: BACKEND,
+            profile: Profile::ComputeOnly,
+            ownership: DeviceOwnership::ProductIndependent,
+        })
+        .expect("CUDA device")
+    }
+
+    fn table_len(d: &CudaDevice) -> usize {
+        d.pipelines
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .map
+            .len()
+    }
+
+    /// device の NVRTC の呼び出し口に入った回数。
+    fn nvrtc_calls(d: &CudaDevice) -> u64 {
+        d.nvrtc_calls.load(Ordering::SeqCst)
+    }
+
+    /// `create_pipeline` が `bind_to_thread`・モジュールの読み込み・関数の取り出しの前に数えた回数。
+    fn driver_calls(d: &CudaDevice) -> u64 {
+        d.pipeline_driver_calls.load(Ordering::SeqCst)
+    }
+
+    // ERR-7
+    /// 受け付けない 6 つの入力は `unsupported-input` で、理由に受け取った variant と `CudaC`・`Ptx` を載せ、
+    /// `Metal` の語は `MslSpecializedWithOptions` の理由だけに載る。表に足さず、NVRTC の呼び出し口にも
+    /// 下位の API の呼び出しにも入らない。続く `CudaC` の生成は NVRTC に 1 回、下位の API に 3 回入る。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn unsupported_inputs_are_rejected_without_entering_nvrtc_or_the_driver() {
+        within(|| {
+            let d = device();
+            let layout = BindingLayout::new(vec![0]);
+            let constants = [
+                FunctionConstant {
+                    index: 0,
+                    value: FunctionConstantValue::U32(4),
+                },
+                FunctionConstant {
+                    index: 1,
+                    value: FunctionConstantValue::Bool(true),
+                },
+            ];
+            let before = table_len(&d);
+            let cases = [
+                (
+                    PipelineInput::Msl {
+                        source: MSL_KERNEL,
+                        entry_point: "k",
+                    },
+                    "Msl",
+                    false,
+                ),
+                (
+                    PipelineInput::MslSpecialized {
+                        source: MSL_SPECIALIZED_KERNEL,
+                        entry_point: "k",
+                        function_constants: &constants,
+                    },
+                    "MslSpecialized",
+                    false,
+                ),
+                (
+                    PipelineInput::MslWithOptions {
+                        source: MSL_KERNEL,
+                        entry_point: "k",
+                        math_mode: MslMathMode::Safe,
+                    },
+                    "MslWithOptions",
+                    false,
+                ),
+                (
+                    PipelineInput::MslSpecializedWithOptions {
+                        source: MSL_SPECIALIZED_KERNEL,
+                        entry_point: "k",
+                        function_constants: &constants,
+                        math_mode: MslMathMode::Safe,
+                        float_functions: MslFloatFunctions::Precise,
+                    },
+                    "MslSpecializedWithOptions",
+                    true,
+                ),
+                (
+                    PipelineInput::SpirV {
+                        words: &SPIRV_WORDS,
+                        entry_point: "k",
+                    },
+                    "SpirV",
+                    false,
+                ),
+                (
+                    PipelineInput::Dxil {
+                        bytes: &DXBC_HEADER,
+                        entry_point: "k",
+                    },
+                    "Dxil",
+                    false,
+                ),
+            ];
+            for (input, variant, metal_only) in cases {
+                match d.create_pipeline(input, &layout) {
+                    Err(ContractError::ArtifactRejected { kind, reason }) => {
+                        assert_eq!(kind, "unsupported-input", "{variant}");
+                        assert!(
+                            reason.starts_with(&format!("pipeline input {variant} ")),
+                            "{variant}: {reason}"
+                        );
+                        assert!(reason.contains("CudaC"), "{variant}: {reason}");
+                        assert!(reason.contains("Ptx"), "{variant}: {reason}");
+                        assert_eq!(reason.contains("Metal"), metal_only, "{variant}: {reason}");
+                        assert!(!reason.contains("metal_stdlib"), "{variant}: {reason}");
+                    }
+                    other => panic!("{variant}: {other:?}"),
+                }
+                assert_eq!(table_len(&d), before, "{variant}");
+                assert_eq!(nvrtc_calls(&d), 0, "{variant}");
+                assert_eq!(driver_calls(&d), 0, "{variant}");
+            }
+            d.create_pipeline(
+                PipelineInput::CudaC {
+                    source: ADD_ONE,
+                    entry_point: "add_one",
+                },
+                &BindingLayout::new(vec![0, 1, 2]),
+            )
+            .expect("cuda c pipeline");
+            assert_eq!(nvrtc_calls(&d), 1);
+            assert_eq!(driver_calls(&d), 3);
+            assert_eq!(table_len(&d), before + 1);
+        });
+    }
+
+    // ERR-63
+    /// コンパイルできない `CudaC` は `cuda-c`、無い入口名は `function`、読み込めない `Ptx` は `module` で、
+    /// 理由は失敗した呼び出しの名前で始まる。どれも表に足さない。NVRTC の呼び出し口と下位の API に入った回数は、
+    /// 失敗した呼び出しまでの分だけ増える。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn artifact_failures_name_the_failed_call_and_add_no_pipeline() {
+        within(|| {
+            let d = device();
+            let layout = BindingLayout::new(vec![0, 1, 2]);
+            let before = table_len(&d);
+            let cases = [
+                (
+                    PipelineInput::CudaC {
+                        source: "this is not CUDA C",
+                        entry_point: "add_one",
+                    },
+                    "cuda-c",
+                    "nvrtcCompileProgram: ",
+                    1,
+                    0,
+                ),
+                (
+                    PipelineInput::CudaC {
+                        source: ADD_ONE,
+                        entry_point: "absent",
+                    },
+                    "function",
+                    "cuModuleGetFunction: ",
+                    2,
+                    3,
+                ),
+                (
+                    PipelineInput::Ptx {
+                        source: "this is not PTX",
+                        entry_point: "add_one",
+                    },
+                    "module",
+                    "cuModuleLoadData: ",
+                    2,
+                    5,
+                ),
+            ];
+            for (input, expected_kind, call, nvrtc, driver) in cases {
+                match d.create_pipeline(input, &layout) {
+                    Err(ContractError::ArtifactRejected { kind, reason }) => {
+                        assert_eq!(kind, expected_kind, "{call}");
+                        assert!(reason.starts_with(call), "{call}: {reason}");
+                    }
+                    other => panic!("{call}: {other:?}"),
+                }
+                assert_eq!(table_len(&d), before, "{call}");
+                assert_eq!(nvrtc_calls(&d), nvrtc, "{call}");
+                assert_eq!(driver_calls(&d), driver, "{call}");
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+mod dispatch_record_tests {
+    use super::*;
+
+    /// 試験の記録が使う世代。
+    const GEN: u64 = 7;
+
+    fn recorded(id: u64) -> RecordedBuffer {
+        RecordedBuffer {
+            buffer_id: id,
+            generation: GEN,
+        }
+    }
+
+    fn arg(slot: u32, id: u64, offset: u64) -> DispatchBufferArg {
+        DispatchBufferArg {
+            slot,
+            buffer: recorded(id),
+            offset,
+        }
+    }
+
+    /// `InvalidArgument` で、理由の文が `expected` と全文で同じことを照らす。
+    fn assert_invalid<T: std::fmt::Debug>(result: Result<T, ContractError>, expected: &str) {
+        match result {
+            Err(ContractError::InvalidArgument(msg)) => assert_eq!(msg, expected),
+            other => panic!("expected InvalidArgument {expected:?}, got {other:?}"),
+        }
+    }
+
+    // COMP-3
+    // COMP-4
+    // COMP-5
+    // BIND-9
+    /// 束縛と定数を slot の昇順に並べ、定数の bytes を写し、共有メモリの合計を持つ。`index` は使わない。
+    #[test]
+    fn record_orders_buffers_and_constants_by_slot_and_sums_shared_memory() {
+        let bytes = [1_u8, 2, 3, 4];
+        let record = check_dispatch_record(
+            5,
+            &[0, 1, 2],
+            &[arg(2, 3, 16), arg(0, 1, 0)],
+            &[(1, &bytes[..])],
+            [4, 2, 1],
+            [32, 1, 1],
+            &[64, 128],
+        )
+        .expect("record");
+        assert_eq!(
+            record,
+            DispatchRecord {
+                pipeline: 5,
+                args: vec![
+                    RecordedArg::Buffer {
+                        slot: 0,
+                        buffer: recorded(1),
+                        offset: 0,
+                    },
+                    RecordedArg::Constant {
+                        slot: 1,
+                        bytes: vec![1, 2, 3, 4],
+                    },
+                    RecordedArg::Buffer {
+                        slot: 2,
+                        buffer: recorded(3),
+                        offset: 16,
+                    },
+                ],
+                grid: [4, 2, 1],
+                block: [32, 1, 1],
+                shared_mem_bytes: 192,
+            }
+        );
+        assert_eq!(
+            TransferRecord::Dispatch(record).buffers(),
+            vec![recorded(1), recorded(3)]
+        );
+    }
+
+    // COMP-88
+    /// `offset` はバッファの長さと比べず、そのまま記録する。
+    #[test]
+    fn record_keeps_the_offset_without_an_upper_check() {
+        let record = check_dispatch_record(
+            1,
+            &[0],
+            &[arg(0, 1, u64::MAX)],
+            &[],
+            [1, 1, 1],
+            [1, 1, 1],
+            &[],
+        )
+        .expect("record");
+        assert_eq!(
+            record.args,
+            vec![RecordedArg::Buffer {
+                slot: 0,
+                buffer: recorded(1),
+                offset: u64::MAX,
+            }]
+        );
+    }
+
+    // COMP-29
+    /// 空の定数は、slot を含む `InvalidArgument`。配置にあって渡されない slot は、空の定数より先に当たる。
+    #[test]
+    fn record_rejects_an_empty_constant_with_its_slot() {
+        let empty: &[u8] = &[];
+        assert_invalid(
+            check_dispatch_record(
+                1,
+                &[0, 3],
+                &[arg(0, 1, 0)],
+                &[(3, empty)],
+                [1, 1, 1],
+                [1, 1, 1],
+                &[],
+            ),
+            "dispatch_ex: constant slot 3 is empty",
+        );
+        assert_invalid(
+            check_dispatch_record(
+                1,
+                &[0, 3, 5],
+                &[arg(0, 1, 0)],
+                &[(3, empty)],
+                [1, 1, 1],
+                [1, 1, 1],
+                &[],
+            ),
+            "dispatch_ex: slot 5 of the binding layout is not provided",
+        );
+    }
+
+    // BIND-3
+    // COMP-35
+    /// slot ごとの重なり・配置に無い slot と、その後の配置にあって渡されない slot を拒む。
+    #[test]
+    fn record_rejects_duplicate_unknown_and_missing_slots_in_this_order() {
+        let four = [0_u8; 4];
+        assert_invalid(
+            check_dispatch_record(
+                1,
+                &[0],
+                &[arg(0, 1, 0)],
+                &[(0, &four[..])],
+                [1, 1, 1],
+                [1, 1, 1],
+                &[],
+            ),
+            "dispatch_ex: duplicate slot in dispatch: 0",
+        );
+        assert_invalid(
+            check_dispatch_record(
+                1,
+                &[0],
+                &[arg(0, 1, 0), arg(9, 2, 0)],
+                &[],
+                [1, 1, 1],
+                [1, 1, 1],
+                &[],
+            ),
+            "dispatch_ex: slot 9 is not in the binding layout",
+        );
+        assert_invalid(
+            check_dispatch_record(1, &[0, 1], &[arg(0, 1, 0)], &[], [1, 1, 1], [1, 1, 1], &[]),
+            "dispatch_ex: slot 1 of the binding layout is not provided",
+        );
+        // 束縛を定数より先に見るので、束縛の配置に無い slot が、定数の配置に無い slot より先に当たる。
+        assert_invalid(
+            check_dispatch_record(
+                1,
+                &[0],
+                &[arg(9, 1, 0)],
+                &[(8, &four[..])],
+                [1, 1, 1],
+                [1, 1, 1],
+                &[],
+            ),
+            "dispatch_ex: slot 9 is not in the binding layout",
+        );
+        // slot ごとに重なり・配置に無いの順で見るので、配置に無い slot の 2 回目より先に、1 回目の配置に無いが当たる。
+        assert_invalid(
+            check_dispatch_record(
+                1,
+                &[0],
+                &[arg(9, 1, 0), arg(9, 2, 0)],
+                &[],
+                [1, 1, 1],
+                [1, 1, 1],
+                &[],
+            ),
+            "dispatch_ex: slot 9 is not in the binding layout",
+        );
+    }
+
+    /// 共有メモリの合計が `u32` をあふれると `InvalidArgument`。空の定数は、合計のあふれより先に当たる。
+    #[test]
+    fn record_rejects_a_shared_memory_total_that_overflows() {
+        assert_invalid(
+            check_dispatch_record(1, &[], &[], &[], [1, 1, 1], [1, 1, 1], &[u32::MAX, 1]),
+            "dispatch_ex: threadgroup memory total overflows",
+        );
+        let empty: &[u8] = &[];
+        assert_invalid(
+            check_dispatch_record(
+                1,
+                &[0],
+                &[],
+                &[(0, empty)],
+                [1, 1, 1],
+                [1, 1, 1],
+                &[u32::MAX, 1],
+            ),
+            "dispatch_ex: constant slot 0 is empty",
+        );
+        let record = check_dispatch_record(1, &[], &[], &[], [1, 1, 1], [1, 1, 1], &[u32::MAX, 0])
+            .expect("record");
+        assert_eq!(record.shared_mem_bytes, u32::MAX);
+    }
+
+    fn dispatch_record(slot: u32, id: u64) -> TransferRecord {
+        TransferRecord::Dispatch(
+            check_dispatch_record(
+                1,
+                &[slot],
+                &[arg(slot, id, 0)],
+                &[],
+                [1, 1, 1],
+                [1, 1, 1],
+                &[],
+            )
+            .expect("record"),
+        )
+    }
+
+    fn table(id: u64) -> Option<(u64, u64)> {
+        (1..=3).contains(&id).then_some((GEN, 64))
+    }
+
+    // COMP-39
+    /// 束縛のバッファの解放済みは、範囲を見ずに slot を載せた `InvalidArgument`。前のコピー・クリアの記録より先に、全記録を見る。
+    #[test]
+    fn plan_rejects_a_freed_bound_buffer_with_its_slot() {
+        assert_invalid(
+            plan_transfers(&[dispatch_record(4, 9)], table, GEN),
+            "a bound buffer was freed before submit (binding slot 4)",
+        );
+        assert_invalid(
+            plan_transfers(&[dispatch_record(4, 1)], table, GEN + 1),
+            "a bound buffer was freed before submit (binding slot 4)",
+        );
+        let clear = TransferRecord::Clear {
+            buffer: recorded(1),
+            offset: 64,
+            size: 4,
+        };
+        assert_invalid(
+            plan_transfers(&[clear, dispatch_record(2, 9)], table, GEN),
+            "a bound buffer was freed before submit (binding slot 2)",
+        );
+    }
+
+    /// dispatch の記録はそのまま件になり、門が閉じていれば dispatch の件を含む列は `Unsupported`（`op` は `submit`）。
+    /// コピー・クリアだけの列と、開いた門は通す。
+    #[test]
+    fn gate_rejects_lists_with_a_dispatch_only_when_closed() {
+        let dispatch = dispatch_record(0, 1);
+        let clear = TransferRecord::Clear {
+            buffer: recorded(2),
+            offset: 0,
+            size: 4,
+        };
+        let jobs = plan_transfers(&[clear.clone(), dispatch.clone()], table, GEN).expect("plan");
+        let TransferRecord::Dispatch(record) = dispatch else {
+            unreachable!()
+        };
+        assert_eq!(
+            jobs,
+            vec![
+                TransferJob::Clear {
+                    buffer: 2,
+                    range: (0, 4),
+                },
+                TransferJob::Dispatch(record),
+            ]
+        );
+        assert_eq!(jobs[1].buffer_ids(), vec![1]);
+        assert_eq!(
+            check_dispatch_gate(&jobs, false),
+            Err(ContractError::Unsupported {
+                op: "submit",
+                backend: BACKEND,
+            })
+        );
+        assert_eq!(check_dispatch_gate(&jobs, true), Ok(()));
+        let clear_only = plan_transfers(&[clear], table, GEN).expect("plan");
+        assert_eq!(check_dispatch_gate(&clear_only, false), Ok(()));
+    }
+
+    /// 仮引数の数と大きさが記録した引数とちょうど同じなら通り、問う回数は引数の数 + 1。
+    #[test]
+    fn kernel_params_pass_when_count_and_sizes_match() {
+        let sizes = [8_usize, 4, 8];
+        let mut asked = Vec::new();
+        let result = check_kernel_params(&[8, 4, 8], |index| {
+            asked.push(index);
+            Ok(sizes.get(index).copied())
+        });
+        assert_eq!(result, Ok(()));
+        assert_eq!(asked, vec![0, 1, 2, 3]);
+        assert_eq!(check_kernel_params(&[], |_| Ok(None)), Ok(()));
+    }
+
+    /// 大きさの食い違い・仮引数が少ない・仮引数が多いは `InvalidArgument` で、問い合わせの失敗はそのまま返す。
+    #[test]
+    fn kernel_params_reject_size_and_count_mismatches() {
+        let sizes = [8_usize, 4];
+        let query = |index: usize| Ok(sizes.get(index).copied());
+        assert_invalid(
+            check_kernel_params(&[8, 8], query),
+            "submit: kernel parameter 1 takes 4 bytes but 8 were recorded",
+        );
+        assert_invalid(
+            check_kernel_params(&[8, 4, 4], query),
+            "submit: the kernel takes 2 parameters but 3 were recorded",
+        );
+        assert_invalid(
+            check_kernel_params(&[8], query),
+            "submit: the kernel takes more than the 1 recorded parameters",
+        );
+        let failure = ContractError::BackendFailure {
+            op: "cuFuncGetParamInfo",
+            backend: BACKEND,
+            detail: "x".into(),
+        };
+        assert_eq!(
+            check_kernel_params(&[8], |_| Err(failure.clone())),
+            Err(failure)
+        );
+    }
+}
+
+#[cfg(all(test, feature = "native-blocking-wait"))]
+mod dispatch_device_tests {
+    use super::*;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    /// 各試験の上限。
+    const LIMIT: Duration = Duration::from_secs(30);
+
+    /// `out[i] = inp[i] * k + bias` を n 要素で書く。引数の順は slot 0〜4。
+    const SCALE: &str = "extern \"C\" __global__ void scale(float* out, const float* inp, float k, float bias, unsigned int n) { unsigned int i = blockIdx.x * blockDim.x + threadIdx.x; if (i < n) { out[i] = inp[i] * k + bias; } }";
+
+    /// ブロックごとに動的な共有メモリへ写し、ブロックの中で逆順に書き戻す。
+    const REVERSE: &str = "extern \"C\" __global__ void reverse(float* out, const float* inp) { extern __shared__ float tile[]; unsigned int t = threadIdx.x; unsigned int base = blockIdx.x * blockDim.x; tile[t] = inp[base + t]; __syncthreads(); out[base + t] = tile[blockDim.x - 1 - t]; }";
+
+    /// 各スレッドが、ブロックの番号とブロックの大きさを書く。
+    const SHAPE: &str = "extern \"C\" __global__ void shape(unsigned int* out) { unsigned int i = blockIdx.x * blockDim.x + threadIdx.x; out[2 * i] = blockIdx.x; out[2 * i + 1] = blockDim.x; }";
+
+    /// 2 つのポインタのアドレスを整数にしてから差を書く。ポインタの先は読まない。
+    const DIFF: &str = "extern \"C\" __global__ void diff(unsigned long long* out, const char* a, const char* b) { out[0] = (unsigned long long)b - (unsigned long long)a; }";
+
+    /// `body` を別のスレッドで流し、`LIMIT` を過ぎたら失敗とする。`body` の panic はそのまま送り直す。
+    fn within(body: impl FnOnce() + Send + 'static) {
+        let (sender, receiver) = mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            body();
+            let _ = sender.send(());
+        });
+        match receiver.recv_timeout(LIMIT) {
+            Ok(()) => {
+                let _ = handle.join();
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                if let Err(payload) = handle.join() {
+                    std::panic::resume_unwind(payload);
+                }
+                panic!("the test body ended without reporting");
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                panic!("the test body did not end within {LIMIT:?}")
+            }
+        }
+    }
+
+    fn device() -> CudaDevice {
+        open_device(DeviceRequest {
+            backend: BACKEND,
+            profile: Profile::ComputeOnly,
+            ownership: DeviceOwnership::ProductIndependent,
+        })
+        .expect("CUDA device")
+    }
+
+    fn usage() -> BufferUsage {
+        BufferUsage::STORAGE | BufferUsage::UPLOAD | BufferUsage::DOWNLOAD
+    }
+
+    fn pipeline(
+        d: &CudaDevice,
+        source: &'static str,
+        entry: &'static str,
+        slots: Vec<u32>,
+    ) -> PipelineHandle {
+        d.create_pipeline(
+            PipelineInput::CudaC {
+                source,
+                entry_point: entry,
+            },
+            &BindingLayout::new(slots),
+        )
+        .expect("pipeline")
+    }
+
+    fn floats(d: &CudaDevice, values: &[f32]) -> BufferHandle {
+        let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_ne_bytes()).collect();
+        let h = d.allocate(bytes.len() as u64, usage()).expect("allocate");
+        d.upload(&h, 0, &bytes).expect("upload");
+        h
+    }
+
+    fn read_floats(d: &CudaDevice, h: &BufferHandle) -> Vec<f32> {
+        let bytes = d.download_blocking(h, 0, h.size()).expect("download");
+        let (words, rest) = bytes.as_chunks::<4>();
+        assert!(rest.is_empty());
+        words.iter().map(|w| f32::from_ne_bytes(*w)).collect()
+    }
+
+    fn records_of(d: &CudaDevice, encoder: &CommandEncoder) -> usize {
+        d.open
+            .lock()
+            .get(&encoder.__backend_id())
+            .map_or(0, Vec::len)
+    }
+
+    // COMP-3
+    // COMP-4
+    // COMP-26
+    // COMP-27
+    // COMP-32
+    // COMP-6
+    /// 束縛と定数を slot の順にカーネル引数として渡し、グリッドとブロックの大きさで起動した結果が CPU 参照と一致する。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn dispatch_ex_passes_bindings_and_constants_and_launches_the_grid() {
+        within(|| {
+            let d = device();
+            let p = pipeline(&d, SCALE, "scale", vec![0, 1, 2, 3, 4]);
+            let input: Vec<f32> = (0..50).map(|i| i as f32).collect();
+            let inp = floats(&d, &input);
+            let out = floats(&d, &[0.0; 64]);
+            let (k, bias, n) = (
+                3.0_f32.to_ne_bytes(),
+                0.5_f32.to_ne_bytes(),
+                50_u32.to_ne_bytes(),
+            );
+            let mut e = d.create_encoder();
+            d.dispatch_ex(
+                &mut e,
+                &p,
+                &[Binding::new(1, &inp, 0), Binding::new(0, &out, 0)],
+                &[
+                    ConstantBinding::new(4, &n),
+                    ConstantBinding::new(2, &k),
+                    ConstantBinding::new(3, &bias),
+                ],
+                [2, 1, 1],
+                [32, 1, 1],
+                &[],
+            )
+            .expect("dispatch_ex");
+            d.submit(e, &[]).expect("submit");
+            let got = read_floats(&d, &out);
+            for (i, value) in got.iter().enumerate() {
+                let expected = if i < 50 { input[i] * 3.0 + 0.5 } else { 0.0 };
+                assert_eq!(value.to_bits(), expected.to_bits(), "element {i}");
+            }
+        });
+    }
+
+    // COMP-33
+    /// `ThreadgroupMemory` の `bytes` の合計を動的な共有メモリとして起動し、`index` は使わない。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn dispatch_ex_launches_with_the_sum_of_threadgroup_memory_as_dynamic_shared_memory() {
+        within(|| {
+            let d = device();
+            let p = pipeline(&d, REVERSE, "reverse", vec![0, 1]);
+            let input: Vec<f32> = (0..128).map(|i| i as f32).collect();
+            let inp = floats(&d, &input);
+            let out = floats(&d, &[0.0; 128]);
+            let mut e = d.create_encoder();
+            d.dispatch_ex(
+                &mut e,
+                &p,
+                &[Binding::new(0, &out, 0), Binding::new(1, &inp, 0)],
+                &[],
+                [2, 1, 1],
+                [64, 1, 1],
+                &[
+                    ThreadgroupMemory::new(7, 128),
+                    ThreadgroupMemory::new(7, 128),
+                ],
+            )
+            .expect("dispatch_ex");
+            d.submit(e, &[]).expect("submit");
+            let got = read_floats(&d, &out);
+            let expected: Vec<f32> = (0..2)
+                .flat_map(|block| (0..64).rev().map(move |t| (block * 64 + t) as f32))
+                .collect();
+            assert_eq!(got, expected);
+        });
+    }
+
+    // COMP-34
+    /// 簡易版の `dispatch` は、ブロックの大きさ `[1, 1, 1]` で起動する。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn dispatch_launches_blocks_of_one_thread() {
+        within(|| {
+            let d = device();
+            let p = pipeline(&d, SHAPE, "shape", vec![0]);
+            let out = d.allocate(32, usage()).expect("allocate");
+            d.upload(&out, 0, &[0xff; 32]).expect("upload");
+            let mut e = d.create_encoder();
+            d.dispatch(&mut e, &p, &[Binding::new(0, &out, 0)], [4, 1, 1])
+                .expect("dispatch");
+            d.submit(e, &[]).expect("submit");
+            let bytes = d.download_blocking(&out, 0, 32).expect("download");
+            let got: Vec<u32> = bytes
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|w| u32::from_ne_bytes(*w))
+                .collect();
+            assert_eq!(got, vec![0, 1, 1, 1, 2, 1, 3, 1]);
+        });
+    }
+
+    // COMP-36
+    /// 同じ記録先に記録した 2 つの dispatch とクリアは記録の順に走り、後の dispatch は前の書き込みを読む。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn dispatches_run_in_record_order_and_see_earlier_writes() {
+        within(|| {
+            let d = device();
+            let p = pipeline(&d, SCALE, "scale", vec![0, 1, 2, 3, 4]);
+            let input: Vec<f32> = (0..32).map(|i| i as f32).collect();
+            let a = floats(&d, &input);
+            let b = floats(&d, &[0.0; 32]);
+            let c = floats(&d, &[0.0; 32]);
+            let n = 32_u32.to_ne_bytes();
+            let (two, one, zero) = (
+                2.0_f32.to_ne_bytes(),
+                1.0_f32.to_ne_bytes(),
+                0.0_f32.to_ne_bytes(),
+            );
+            let mut e = d.create_encoder();
+            // b = a * 2 + 1
+            d.dispatch_ex(
+                &mut e,
+                &p,
+                &[Binding::new(0, &b, 0), Binding::new(1, &a, 0)],
+                &[
+                    ConstantBinding::new(2, &two),
+                    ConstantBinding::new(3, &one),
+                    ConstantBinding::new(4, &n),
+                ],
+                [1, 1, 1],
+                [32, 1, 1],
+                &[],
+            )
+            .expect("first");
+            // a の先頭 16 バイトを 0 にする。
+            d.clear_buffer(&mut e, &a, 0, 16).expect("clear");
+            // c = b * 2 + 0
+            d.dispatch_ex(
+                &mut e,
+                &p,
+                &[Binding::new(0, &c, 0), Binding::new(1, &b, 0)],
+                &[
+                    ConstantBinding::new(2, &two),
+                    ConstantBinding::new(3, &zero),
+                    ConstantBinding::new(4, &n),
+                ],
+                [1, 1, 1],
+                [32, 1, 1],
+                &[],
+            )
+            .expect("second");
+            d.submit(e, &[]).expect("submit");
+            let expected: Vec<f32> = input.iter().map(|x| (x * 2.0 + 1.0) * 2.0).collect();
+            assert_eq!(read_floats(&d, &c), expected);
+            let mut cleared = input.clone();
+            cleared[..4].fill(0.0);
+            assert_eq!(read_floats(&d, &a), cleared);
+        });
+    }
+
+    // COMP-88
+    /// 束縛のポインタには `offset` を足し、`offset` はバッファの長さと比べない（ポインタの先は読まない）。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn dispatch_ex_adds_the_offset_to_the_pointer_without_an_upper_check() {
+        within(|| {
+            let d = device();
+            let p = pipeline(&d, DIFF, "diff", vec![0, 1, 2]);
+            let out = d.allocate(8, usage()).expect("allocate");
+            let target = d.allocate(64, usage()).expect("allocate");
+            for offset in [16_u64, 4096] {
+                let mut e = d.create_encoder();
+                d.dispatch_ex(
+                    &mut e,
+                    &p,
+                    &[
+                        Binding::new(0, &out, 0),
+                        Binding::new(1, &target, 0),
+                        Binding::new(2, &target, offset),
+                    ],
+                    &[],
+                    [1, 1, 1],
+                    [1, 1, 1],
+                    &[],
+                )
+                .expect("dispatch_ex");
+                d.submit(e, &[]).expect("submit");
+                let got = d.download_blocking(&out, 0, 8).expect("download");
+                assert_eq!(u64::from_ne_bytes(got.try_into().expect("8 bytes")), offset);
+            }
+        });
+    }
+
+    // COMP-29
+    /// 空の定数は記録の時点で slot を含む `InvalidArgument` で、記録先に何も足さない。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn dispatch_ex_rejects_an_empty_constant_before_recording() {
+        within(|| {
+            let d = device();
+            let p = pipeline(&d, SCALE, "scale", vec![0, 1, 2, 3, 4]);
+            let a = floats(&d, &[0.0; 4]);
+            let four = [0_u8; 4];
+            let mut e = d.create_encoder();
+            let result = d.dispatch_ex(
+                &mut e,
+                &p,
+                &[Binding::new(0, &a, 0), Binding::new(1, &a, 0)],
+                &[
+                    ConstantBinding::new(2, &four),
+                    ConstantBinding::new(3, &[]),
+                    ConstantBinding::new(4, &four),
+                ],
+                [1, 1, 1],
+                [1, 1, 1],
+                &[],
+            );
+            match result {
+                Err(ContractError::InvalidArgument(msg)) => {
+                    assert_eq!(msg, "dispatch_ex: constant slot 3 is empty")
+                }
+                other => panic!("unexpected: {other:?}"),
+            }
+            assert_eq!(records_of(&d, &e), 0);
+        });
+    }
+
+    // COMP-35
+    /// 配置にある slot を省いた dispatch は、記録の時点で欠けた slot を含む `InvalidArgument` で、記録先に何も足さない。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn dispatch_ex_rejects_an_omitted_slot_before_recording() {
+        within(|| {
+            let d = device();
+            let p = pipeline(&d, REVERSE, "reverse", vec![0, 1]);
+            let a = floats(&d, &[0.0; 4]);
+            let mut e = d.create_encoder();
+            d.dispatch_ex(
+                &mut e,
+                &p,
+                &[Binding::new(0, &a, 0), Binding::new(1, &a, 0)],
+                &[],
+                [1, 1, 1],
+                [4, 1, 1],
+                &[ThreadgroupMemory::new(0, 16)],
+            )
+            .expect("first");
+            let result = d.dispatch_ex(
+                &mut e,
+                &p,
+                &[Binding::new(0, &a, 0)],
+                &[],
+                [1, 1, 1],
+                [4, 1, 1],
+                &[ThreadgroupMemory::new(0, 16)],
+            );
+            match result {
+                Err(ContractError::InvalidArgument(msg)) => {
+                    assert_eq!(
+                        msg,
+                        "dispatch_ex: slot 1 of the binding layout is not provided"
+                    )
+                }
+                other => panic!("unexpected: {other:?}"),
+            }
+            assert_eq!(records_of(&d, &e), 1);
+        });
+    }
+
+    // COMP-39
+    /// 束縛したバッファを投入の前に `free` すると、投入は slot を含む `InvalidArgument` で、同じ記録先の前のクリアも積まない。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn submit_rejects_a_bound_buffer_freed_before_submit_and_enqueues_nothing() {
+        within(|| {
+            let d = device();
+            let p = pipeline(&d, REVERSE, "reverse", vec![0, 1]);
+            let kept = floats(&d, &[5.0; 4]);
+            let freed = floats(&d, &[1.0; 4]);
+            let mut e = d.create_encoder();
+            d.clear_buffer(&mut e, &kept, 0, 16).expect("clear");
+            d.dispatch_ex(
+                &mut e,
+                &p,
+                &[Binding::new(0, &kept, 0), Binding::new(1, &freed, 0)],
+                &[],
+                [1, 1, 1],
+                [4, 1, 1],
+                &[ThreadgroupMemory::new(0, 16)],
+            )
+            .expect("dispatch_ex");
+            d.free(freed);
+            match d.submit(e, &[]) {
+                Err(ContractError::InvalidArgument(msg)) => {
+                    assert_eq!(
+                        msg,
+                        "a bound buffer was freed before submit (binding slot 1)"
+                    )
+                }
+                other => panic!("unexpected: {other:?}"),
+            }
+            assert_eq!(read_floats(&d, &kept), vec![5.0; 4]);
+        });
+    }
+
+    /// カーネルの仮引数と記録した引数の数が食い違うと（記録が多い・少ないのどちらも）、投入は `InvalidArgument` で、
+    /// 同じ記録先の前のクリアも積まない。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn submit_rejects_a_parameter_count_mismatch_and_enqueues_nothing() {
+        within(|| {
+            let d = device();
+            // カーネルの仮引数は 2 つで、配置は 3 つの slot を宣言する。
+            let p = pipeline(&d, REVERSE, "reverse", vec![0, 1, 2]);
+            let kept = floats(&d, &[5.0; 4]);
+            let four = 4_u32.to_ne_bytes();
+            let mut e = d.create_encoder();
+            d.clear_buffer(&mut e, &kept, 0, 16).expect("clear");
+            d.dispatch_ex(
+                &mut e,
+                &p,
+                &[Binding::new(0, &kept, 0), Binding::new(1, &kept, 0)],
+                &[ConstantBinding::new(2, &four)],
+                [1, 1, 1],
+                [4, 1, 1],
+                &[ThreadgroupMemory::new(0, 16)],
+            )
+            .expect("dispatch_ex");
+            match d.submit(e, &[]) {
+                Err(ContractError::InvalidArgument(msg)) => {
+                    assert_eq!(
+                        msg,
+                        "submit: the kernel takes 2 parameters but 3 were recorded"
+                    )
+                }
+                other => panic!("unexpected: {other:?}"),
+            }
+            assert_eq!(read_floats(&d, &kept), vec![5.0; 4]);
+            // カーネルの仮引数は 3 つで、配置は 2 つの slot を宣言する。
+            let short = pipeline(&d, DIFF, "diff", vec![0, 1]);
+            let mut e = d.create_encoder();
+            d.clear_buffer(&mut e, &kept, 0, 16).expect("clear");
+            d.dispatch_ex(
+                &mut e,
+                &short,
+                &[Binding::new(0, &kept, 0), Binding::new(1, &kept, 0)],
+                &[],
+                [1, 1, 1],
+                [1, 1, 1],
+                &[],
+            )
+            .expect("dispatch_ex");
+            match d.submit(e, &[]) {
+                Err(ContractError::InvalidArgument(msg)) => {
+                    assert_eq!(
+                        msg,
+                        "submit: the kernel takes more than the 2 recorded parameters"
+                    )
+                }
+                other => panic!("unexpected: {other:?}"),
+            }
+            assert_eq!(read_floats(&d, &kept), vec![5.0; 4]);
+        });
+    }
+
+    // COMP-3
+    /// 別の device のパイプラインを渡した `dispatch` と `dispatch_ex` は `DeviceMismatch` で、記録先に何も足さない。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn dispatch_and_dispatch_ex_reject_a_pipeline_of_another_device_before_recording() {
+        within(|| {
+            let d = device();
+            let other = device();
+            let p = pipeline(&other, SHAPE, "shape", vec![0]);
+            let out = d.allocate(32, usage()).expect("allocate");
+            let mut e = d.create_encoder();
+            assert_eq!(
+                d.dispatch(&mut e, &p, &[Binding::new(0, &out, 0)], [4, 1, 1]),
+                Err(ContractError::DeviceMismatch)
+            );
+            assert_eq!(
+                d.dispatch_ex(
+                    &mut e,
+                    &p,
+                    &[Binding::new(0, &out, 0)],
+                    &[],
+                    [4, 1, 1],
+                    [1, 1, 1],
+                    &[],
+                ),
+                Err(ContractError::DeviceMismatch)
+            );
+            assert_eq!(records_of(&d, &e), 0);
+        });
+    }
+}
+
+#[cfg(test)]
+mod dispatch_check_tests {
+    use super::*;
+
+    /// 試験の上限。x は 2^31 - 1、y・z は 65,535。
+    const MAX: [u32; 3] = [2_147_483_647, 65_535, 65_535];
+
+    /// `InvalidArgument` で、理由の文が `expected` と全文で同じことを照らす。
+    fn assert_invalid(result: Result<(), ContractError>, expected: &str) {
+        match result {
+            Err(ContractError::InvalidArgument(msg)) => assert_eq!(msg, expected),
+            other => panic!("expected InvalidArgument {expected:?}, got {other:?}"),
+        }
+    }
+
+    // COMP-86
+    /// 各軸が上限ちょうどまでの `dispatch_dims` は通る。
+    #[test]
+    fn dispatch_dims_pass_up_to_the_limit_on_each_axis() {
+        for dims in [
+            [1, 1, 1],
+            [2_147_483_647, 1, 1],
+            [1, 65_535, 1],
+            [1, 1, 65_535],
+            [2_147_483_647, 65_535, 65_535],
+        ] {
+            assert_eq!(check_dispatch_dims(dims, MAX), Ok(()), "{dims:?}");
+        }
+        assert_eq!(check_dispatch_dims([u32::MAX; 3], [u32::MAX; 3]), Ok(()));
+    }
+
+    // COMP-82
+    /// どれかの軸が 0 なら、上限を超える軸があっても 0 の文を返す。
+    #[test]
+    fn dispatch_dims_reject_a_zero_on_any_axis_before_the_limit() {
+        for dims in [
+            [0, 1, 1],
+            [1, 0, 1],
+            [1, 1, 0],
+            [0, 0, 0],
+            [0, 65_536, 1],
+            [2_147_483_648, 1, 0],
+        ] {
+            assert_invalid(
+                check_dispatch_dims(dims, MAX),
+                "dispatch_dims contains zero",
+            );
+        }
+    }
+
+    // COMP-86
+    /// どれかの軸が上限を 1 でも超えれば、上限の文を返す。
+    #[test]
+    fn dispatch_dims_reject_one_more_than_the_limit_on_each_axis() {
+        for (dims, max) in [
+            ([2_147_483_648, 1, 1], MAX),
+            ([1, 65_536, 1], MAX),
+            ([1, 1, 65_536], MAX),
+            ([u32::MAX, u32::MAX, u32::MAX], MAX),
+            ([5, 1, 1], [4, 4, 4]),
+        ] {
+            assert_invalid(
+                check_dispatch_dims(dims, max),
+                "dispatch_dims exceeds the limit",
+            );
+        }
+    }
+}
+
+/// dispatch の記録の時点の拒否の、CUDA の device に触る試験。拒んだ呼び出しが記録先の記録を変えないことを照らし、
+/// 通った記録は投入して結果を読む。device の無い環境では流さない（TASK-806 のポインタ）。
+#[cfg(all(test, feature = "native-blocking-wait"))]
+mod dispatch_check_device_tests {
+    use super::*;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    /// 各試験の上限。
+    const LIMIT: Duration = Duration::from_secs(30);
+
+    /// 各スレッドが `out[0]` に 1 を足す。`out` の先頭の 1 語だけを使う。
+    const COUNT: &str =
+        "extern \"C\" __global__ void count(unsigned int* out) { atomicAdd(out, 1u); }";
+
+    /// `body` を別のスレッドで流し、`LIMIT` を過ぎたら失敗とする。`body` の panic はそのまま送り直す。
+    fn within(body: impl FnOnce() + Send + 'static) {
+        let (sender, receiver) = mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            body();
+            let _ = sender.send(());
+        });
+        match receiver.recv_timeout(LIMIT) {
+            Ok(()) => {
+                let _ = handle.join();
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                if let Err(payload) = handle.join() {
+                    std::panic::resume_unwind(payload);
+                }
+                panic!("the test body ended without reporting");
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                panic!("the test body did not end within {LIMIT:?}")
+            }
+        }
+    }
+
+    fn device() -> CudaDevice {
+        open_device(DeviceRequest {
+            backend: BACKEND,
+            profile: Profile::ComputeOnly,
+            ownership: DeviceOwnership::ProductIndependent,
+        })
+        .expect("CUDA device")
+    }
+
+    fn usage() -> BufferUsage {
+        BufferUsage::STORAGE | BufferUsage::UPLOAD | BufferUsage::DOWNLOAD
+    }
+
+    /// `COUNT` のパイプライン。配置は slot 0 だけ。
+    fn count_pipeline(d: &CudaDevice) -> PipelineHandle {
+        d.create_pipeline(
+            PipelineInput::CudaC {
+                source: COUNT,
+                entry_point: "count",
+            },
+            &BindingLayout::new(vec![0]),
+        )
+        .expect("pipeline")
+    }
+
+    /// 0 で始まる 4 バイトの数え先。
+    fn counter(d: &CudaDevice) -> BufferHandle {
+        let h = d.allocate(4, usage()).expect("allocate");
+        d.upload(&h, 0, &[0; 4]).expect("upload");
+        h
+    }
+
+    fn read_count(d: &CudaDevice, h: &BufferHandle) -> u32 {
+        let bytes = d.download_blocking(h, 0, 4).expect("download");
+        let (words, rest) = bytes.as_chunks::<4>();
+        assert!(rest.is_empty());
+        assert_eq!(words.len(), 1);
+        u32::from_ne_bytes(words[0])
+    }
+
+    fn records_of(d: &CudaDevice, encoder: &CommandEncoder) -> usize {
+        d.open
+            .lock()
+            .get(&encoder.__backend_id())
+            .map_or(0, Vec::len)
+    }
+
+    /// `InvalidArgument` で、理由の文が `expected` と全文で同じことを照らす。
+    fn assert_invalid(result: Result<(), ContractError>, expected: &str) {
+        match result {
+            Err(ContractError::InvalidArgument(msg)) => assert_eq!(msg, expected),
+            other => panic!("expected InvalidArgument {expected:?}, got {other:?}"),
+        }
+    }
+
+    // COMP-77
+    /// 内部 id 999,999 の偽造したパイプラインを渡す `dispatch` と `dispatch_ex` は `dispatch_ex: unknown pipeline` で、
+    /// 記録先の前の記録を変えない。偽造したパイプラインは、0 を含む `dispatch_dims` より先に当たる。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn dispatch_and_dispatch_ex_reject_a_forged_pipeline_before_recording() {
+        within(|| {
+            let d = device();
+            let p = count_pipeline(&d);
+            assert_ne!(p.__backend_id(), 999_999);
+            let forged = PipelineHandle::__backend_new(999_999, d.id);
+            let out = counter(&d);
+            let mut e = d.create_encoder();
+            d.dispatch(&mut e, &p, &[Binding::new(0, &out, 0)], [4, 1, 1])
+                .expect("dispatch");
+            assert_invalid(
+                d.dispatch(&mut e, &forged, &[Binding::new(0, &out, 0)], [4, 1, 1]),
+                "dispatch_ex: unknown pipeline",
+            );
+            assert_invalid(
+                d.dispatch_ex(
+                    &mut e,
+                    &forged,
+                    &[Binding::new(0, &out, 0)],
+                    &[],
+                    [0, 1, 1],
+                    [1, 1, 1],
+                    &[],
+                ),
+                "dispatch_ex: unknown pipeline",
+            );
+            assert_eq!(records_of(&d, &e), 1);
+            d.submit(e, &[]).expect("submit");
+            assert_eq!(read_count(&d, &out), 4);
+        });
+    }
+
+    // COMP-78
+    /// 別の device で作った、自 device のパイプラインと同じ内部 id のパイプラインを渡す `dispatch` と `dispatch_ex` は
+    /// `DeviceMismatch` で、記録先の前の記録を変えない。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn dispatch_and_dispatch_ex_reject_a_pipeline_of_another_device_with_the_same_id() {
+        within(|| {
+            let d = device();
+            let other = device();
+            let p = count_pipeline(&d);
+            let q = count_pipeline(&other);
+            assert_eq!(q.__backend_id(), p.__backend_id());
+            assert_ne!(q.__backend_device_id(), p.__backend_device_id());
+            let out = counter(&d);
+            let mut e = d.create_encoder();
+            d.dispatch(&mut e, &p, &[Binding::new(0, &out, 0)], [4, 1, 1])
+                .expect("dispatch");
+            assert_eq!(
+                d.dispatch(&mut e, &q, &[Binding::new(0, &out, 0)], [4, 1, 1]),
+                Err(ContractError::DeviceMismatch)
+            );
+            assert_eq!(
+                d.dispatch_ex(
+                    &mut e,
+                    &q,
+                    &[Binding::new(0, &out, 0)],
+                    &[],
+                    [4, 1, 1],
+                    [1, 1, 1],
+                    &[],
+                ),
+                Err(ContractError::DeviceMismatch)
+            );
+            assert_eq!(records_of(&d, &e), 1);
+            d.submit(e, &[]).expect("submit");
+            assert_eq!(read_count(&d, &out), 4);
+        });
+    }
+
+    // COMP-89
+    /// 作っていない記録先・投入した記録先と同じ id の値・別の device の記録先を渡す `dispatch` と `dispatch_ex` は
+    /// `encoder is not open on this device` で、どの記録先にも記録しない。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn dispatch_and_dispatch_ex_reject_an_encoder_that_is_not_open() {
+        within(|| {
+            let d = device();
+            let other = device();
+            let p = count_pipeline(&d);
+            let out = counter(&d);
+            let mut done = d.create_encoder();
+            let done_id = done.__backend_id();
+            d.dispatch(&mut done, &p, &[Binding::new(0, &out, 0)], [4, 1, 1])
+                .expect("dispatch");
+            d.submit(done, &[]).expect("submit");
+            let mut forged = CommandEncoder::__backend_new(u64::MAX, None);
+            let mut stale = CommandEncoder::__backend_new(done_id, None);
+            let mut foreign = other.create_encoder();
+            for e in [&mut forged, &mut stale, &mut foreign] {
+                assert_invalid(
+                    d.dispatch(e, &p, &[Binding::new(0, &out, 0)], [4, 1, 1]),
+                    "encoder is not open on this device",
+                );
+                assert_invalid(
+                    d.dispatch_ex(
+                        e,
+                        &p,
+                        &[Binding::new(0, &out, 0)],
+                        &[],
+                        [4, 1, 1],
+                        [1, 1, 1],
+                        &[],
+                    ),
+                    "encoder is not open on this device",
+                );
+                assert_eq!(records_of(&d, e), 0);
+            }
+            assert_eq!(records_of(&other, &foreign), 0);
+            assert_eq!(read_count(&d, &out), 4);
+        });
+    }
+
+    // COMP-82
+    /// どれかの軸が 0 の `dispatch_dims` を渡す `dispatch` と `dispatch_ex` は `dispatch_dims contains zero` で、
+    /// 記録先の前の記録を変えない。未知のバッファは 0 より先に、0 は配置にあって渡されない slot より先に当たる。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn dispatch_and_dispatch_ex_reject_dispatch_dims_with_a_zero_before_recording() {
+        within(|| {
+            let d = device();
+            let p = count_pipeline(&d);
+            let out = counter(&d);
+            let unknown =
+                BufferHandle::__backend_new(d.current_generation(), 999_999, d.id, 4, usage());
+            let mut e = d.create_encoder();
+            d.dispatch(&mut e, &p, &[Binding::new(0, &out, 0)], [4, 1, 1])
+                .expect("dispatch");
+            for dims in [[0, 1, 1], [1, 0, 1], [1, 1, 0]] {
+                assert_invalid(
+                    d.dispatch(&mut e, &p, &[Binding::new(0, &out, 0)], dims),
+                    "dispatch_dims contains zero",
+                );
+                assert_invalid(
+                    d.dispatch_ex(
+                        &mut e,
+                        &p,
+                        &[Binding::new(0, &out, 0)],
+                        &[],
+                        dims,
+                        [1, 1, 1],
+                        &[],
+                    ),
+                    "dispatch_dims contains zero",
+                );
+            }
+            assert_invalid(
+                d.dispatch_ex(
+                    &mut e,
+                    &p,
+                    &[Binding::new(0, &unknown, 0)],
+                    &[],
+                    [0, 1, 1],
+                    [1, 1, 1],
+                    &[],
+                ),
+                "dispatch_ex: unknown buffer handle",
+            );
+            assert_invalid(
+                d.dispatch_ex(&mut e, &p, &[], &[], [0, 1, 1], [1, 1, 1], &[]),
+                "dispatch_dims contains zero",
+            );
+            assert_eq!(records_of(&d, &e), 1);
+            d.submit(e, &[]).expect("submit");
+            assert_eq!(read_count(&d, &out), 4);
+        });
+    }
+
+    // COMP-86
+    /// y・z が 65,535 の `dispatch_dims` は記録して起動し、y・z の 65,536 と、x が `limits().max_dispatch_dims` の x を
+    /// 1 超える値は `dispatch_dims exceeds the limit` で記録しない。上限の超過は、配置にあって渡されない slot より先に当たる。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn dispatch_and_dispatch_ex_record_the_y_and_z_limit_and_reject_one_more() {
+        within(|| {
+            let d = device();
+            assert_eq!(d.limits().max_dispatch_dims[1], 65_535);
+            assert_eq!(d.limits().max_dispatch_dims[2], 65_535);
+            let p = count_pipeline(&d);
+            let y = counter(&d);
+            let z = counter(&d);
+            let mut e = d.create_encoder();
+            d.dispatch(&mut e, &p, &[Binding::new(0, &y, 0)], [1, 65_535, 1])
+                .expect("dispatch");
+            d.dispatch_ex(
+                &mut e,
+                &p,
+                &[Binding::new(0, &z, 0)],
+                &[],
+                [1, 1, 65_535],
+                [1, 1, 1],
+                &[],
+            )
+            .expect("dispatch_ex");
+            let x = d.limits().max_dispatch_dims[0] + 1;
+            for dims in [[x, 1, 1], [1, 65_536, 1], [1, 1, 65_536]] {
+                assert_invalid(
+                    d.dispatch(&mut e, &p, &[Binding::new(0, &y, 0)], dims),
+                    "dispatch_dims exceeds the limit",
+                );
+                assert_invalid(
+                    d.dispatch_ex(
+                        &mut e,
+                        &p,
+                        &[Binding::new(0, &z, 0)],
+                        &[],
+                        dims,
+                        [1, 1, 1],
+                        &[],
+                    ),
+                    "dispatch_dims exceeds the limit",
+                );
+            }
+            assert_invalid(
+                d.dispatch_ex(&mut e, &p, &[], &[], [1, 65_536, 1], [1, 1, 1], &[]),
+                "dispatch_dims exceeds the limit",
+            );
+            assert_eq!(records_of(&d, &e), 2);
+            d.submit(e, &[]).expect("submit");
+            assert_eq!(read_count(&d, &y), 65_535);
+            assert_eq!(read_count(&d, &z), 65_535);
+        });
+    }
+}
+
+/// ロストの後の操作の照らし `lost_result` の、device に触らない試験（TASK-188）。
+#[cfg(test)]
+mod lost_check_tests {
+    use super::*;
+
+    #[test]
+    fn lost_result_passes_when_not_lost() {
+        for g in [1_u64, 7, u64::MAX] {
+            assert_eq!(lost_result(false, g), Ok(()));
+        }
+    }
+
+    #[test]
+    fn lost_result_carries_the_given_generation_when_lost() {
+        for g in [1_u64, 7, u64::MAX] {
+            assert_eq!(
+                lost_result(true, g),
+                Err(ContractError::DeviceLost { generation: g })
+            );
+        }
+    }
+}
+
+/// CUDA の device に触る、模擬のロストの後の操作の拒否と作り直した device の試験（TASK-188）。device の無い環境では流さない。
+#[cfg(all(test, feature = "native-blocking-wait", feature = "fault-injection"))]
+mod lost_invalidation_device_tests {
+    use super::*;
+    use fandhe_silicon_core::error::CompletionStateEx;
+    use fandhe_silicon_core::execution::{DType, OperandSpec};
+    use fandhe_silicon_core::fault::{HookFault, inject};
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    /// 各試験の上限。
+    const LIMIT: Duration = Duration::from_secs(30);
+
+    /// 各スレッドが `out[0]` に 1 を足す。`out` の先頭の 1 語だけを使う。
+    const COUNT: &str =
+        "extern \"C\" __global__ void count(unsigned int* out) { atomicAdd(out, 1u); }";
+
+    /// 確保の長さ。
+    const LEN: u64 = 64;
+
+    /// `download_async` の callback が受けた結果を溜める入れ物。
+    type Received = Arc<Mutex<Vec<Result<Vec<u8>, ContractError>>>>;
+
+    /// `body` を別のスレッドで流し、`LIMIT` を過ぎたら失敗とする。`body` の panic はそのまま送り直す。
+    fn within(body: impl FnOnce() + Send + 'static) {
+        let (sender, receiver) = mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            body();
+            let _ = sender.send(());
+        });
+        match receiver.recv_timeout(LIMIT) {
+            Ok(()) => {
+                let _ = handle.join();
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                if let Err(payload) = handle.join() {
+                    std::panic::resume_unwind(payload);
+                }
+                panic!("the test body ended without reporting");
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                panic!("the test body did not end within {LIMIT:?}")
+            }
+        }
+    }
+
+    fn request() -> DeviceRequest {
+        DeviceRequest {
+            backend: BACKEND,
+            profile: Profile::ComputeOnly,
+            ownership: DeviceOwnership::ProductIndependent,
+        }
+    }
+
+    fn device() -> CudaDevice {
+        open_device(request()).expect("CUDA device")
+    }
+
+    fn usage() -> BufferUsage {
+        BufferUsage::STORAGE | BufferUsage::UPLOAD | BufferUsage::DOWNLOAD
+    }
+
+    fn lose(d: &dyn Device) {
+        inject(
+            d.fault_hooks(),
+            HookFault::DeviceLost(DeviceLostReason::Unknown),
+        )
+        .expect("loss");
+    }
+
+    /// `COUNT` のパイプライン。配置は slot 0 だけ。
+    fn count_pipeline(compute: &dyn ComputeOps) -> PipelineHandle {
+        compute
+            .create_pipeline(
+                PipelineInput::CudaC {
+                    source: COUNT,
+                    entry_point: "count",
+                },
+                &BindingLayout::new(vec![0]),
+            )
+            .expect("pipeline")
+    }
+
+    fn pattern() -> Vec<u8> {
+        (0..LEN)
+            .map(|i| (i as u8).wrapping_mul(7).wrapping_add(3))
+            .collect()
+    }
+
+    /// 開いている記録先の記録の数。集合に無い記録先は `None`。
+    fn records_of(d: &CudaDevice, encoder: &CommandEncoder) -> Option<usize> {
+        d.open.lock().get(&encoder.__backend_id()).map(Vec::len)
+    }
+
+    /// 投入済みの表にある通し番号の完了の印の持ち手の数。表に無い番号は `None`。
+    fn event_holders(d: &CudaDevice, sequence: u64) -> Option<usize> {
+        d.lock_submissions()
+            .pending
+            .get(&sequence)
+            .map(Arc::strong_count)
+    }
+
+    /// 未通知のロストをここで作る（通知は配らない）。次の device の操作の戻りで配られる。
+    fn mark_lost_without_delivery(d: &CudaDevice) {
+        d.lost
+            .mark(DeviceLostReason::Unknown, &d.generation, &NEXT_GENERATION)
+            .expect("mark lost");
+    }
+
+    /// ロストの通知が panic しても、`download_async` の callback には `DeviceLost` が 1 回渡り、panic は呼び出し側へ届く（TASK-194）。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn a_panicking_lost_notice_still_hands_device_lost_to_download_async() {
+        within(|| {
+            let d = device();
+            let a = d.allocate(LEN, usage()).expect("buffer");
+            d.set_lost_callback(Box::new(|_| panic!("lost notice panic")));
+            mark_lost_without_delivery(&d);
+            let generation = d.generation();
+
+            let got: Received = Arc::new(Mutex::new(Vec::new()));
+            let sink = Arc::clone(&got);
+            let caught = catch_unwind(AssertUnwindSafe(|| {
+                d.download_async(&a, 0, LEN, Box::new(move |r| sink.lock().unwrap().push(r)));
+            }));
+            let payload = caught.expect_err("the notice panic reaches the caller");
+            assert_eq!(payload.downcast_ref::<&str>(), Some(&"lost notice panic"));
+            assert_eq!(
+                *got.lock().unwrap(),
+                vec![Err(ContractError::DeviceLost { generation })]
+            );
+        });
+    }
+
+    /// 世代の古い完了の callback が panic しても、`download_async` の callback には `DeviceLost` が 1 回渡り、panic は呼び出し側へ届く（TASK-194）。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn a_panicking_stale_completion_callback_still_hands_device_lost_to_download_async() {
+        within(|| {
+            let d = device();
+            let a = d.allocate(LEN, usage()).expect("buffer");
+            let old_generation = d.current_generation();
+            d.lock_submissions().callbacks.push((
+                1,
+                old_generation,
+                Box::new(|_| panic!("stale callback panic")),
+            ));
+            mark_lost_without_delivery(&d);
+            let generation = d.generation();
+
+            let got: Received = Arc::new(Mutex::new(Vec::new()));
+            let sink = Arc::clone(&got);
+            let caught = catch_unwind(AssertUnwindSafe(|| {
+                d.download_async(&a, 0, LEN, Box::new(move |r| sink.lock().unwrap().push(r)));
+            }));
+            let payload = caught.expect_err("the stale callback panic reaches the caller");
+            assert_eq!(
+                payload.downcast_ref::<&str>(),
+                Some(&"stale callback panic")
+            );
+            assert_eq!(
+                *got.lock().unwrap(),
+                vec![Err(ContractError::DeviceLost { generation })]
+            );
+        });
+    }
+
+    // DEV-139
+    // DEV-140
+    /// 2 回の模擬のロストでも通知は 1 回で、世代は 1 回目にだけ進む。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn two_losses_call_the_callback_once_and_move_the_generation_once() {
+        within(|| {
+            let d = device();
+            let seen = Arc::new(Mutex::new(Vec::new()));
+            let sink = Arc::clone(&seen);
+            d.set_lost_callback(Box::new(move |r| sink.lock().unwrap().push(r)));
+            let before = d.generation();
+            lose(&d);
+            let after = d.generation();
+            lose(&d);
+            assert_eq!(*seen.lock().unwrap(), vec![DeviceLostReason::Unknown]);
+            assert!(after > before);
+            assert_eq!(d.generation(), after);
+        });
+    }
+
+    // DEV-141
+    /// ロストの後は、並べた操作が呼んだ時点の世代の `DeviceLost`（`poll`・`poll_ex` は `Lost`）を返し、何も記録・投入・払い出しをしない。
+    /// 0 の長さ・表に無いハンドル・開いていない記録先・0 の要素・空でない `wait`・空の `submit_many` も `DeviceLost` になる。
+    /// 2 回繰り返しても同じで、世代は変わらない。ロスト前のバッファは `free` で表から外れる。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn the_listed_operations_issue_nothing_after_the_loss() {
+        within(|| {
+            let d = device();
+            let a = d.allocate(LEN, usage()).expect("allocate a");
+            let b = d.allocate(LEN, usage()).expect("allocate b");
+            let c = d.allocate(4, usage()).expect("allocate c");
+            d.upload(&a, 0, &pattern()).expect("upload");
+            let issued = d.submit(d.create_encoder(), &[]).expect("submit");
+            d.wait_blocking(issued, None).expect("wait_blocking");
+            let p = count_pipeline(&d);
+            let recorded = |count: usize| -> Vec<CommandEncoder> {
+                (0..count)
+                    .map(|_| {
+                        let mut e = d.create_encoder();
+                        d.dispatch(&mut e, &p, &[Binding::new(0, &c, 0)], [4, 1, 1])
+                            .expect("dispatch");
+                        e
+                    })
+                    .collect()
+            };
+            let mut for_submit = recorded(2);
+            let mut for_many = recorded(2);
+            let mut empties = [d.create_encoder(), d.create_encoder()];
+            let buffers_before = {
+                let guard = d.lock();
+                (guard.map.len(), guard.next_id)
+            };
+            let sequence_before = d.lock_submissions().next_sequence;
+
+            lose(&d);
+            let generation = d.generation();
+            let lost = || Err(ContractError::DeviceLost { generation });
+            let forged = BufferHandle::__backend_new(generation, 999_999, d.id, LEN, usage());
+            let shape = [1_u64];
+            let stride = [1_i64];
+            let declared = [OperandSpec {
+                slot: 0,
+                dtype: DType::U32,
+                shape: &shape,
+                stride: &stride,
+                alignment: 4,
+            }];
+
+            for empty in &mut empties {
+                assert_eq!(d.allocate(LEN, usage()).map(|_| ()), lost());
+                assert_eq!(d.allocate(0, usage()).map(|_| ()), lost());
+                assert_eq!(d.upload(&a, 0, &pattern()), lost());
+                assert_eq!(d.upload(&forged, 0, &[1]), lost());
+                assert_eq!(d.download_blocking(&a, 0, LEN).map(|_| ()), lost());
+                let got: Received = Arc::new(Mutex::new(Vec::new()));
+                let sink = Arc::clone(&got);
+                d.download_async(&a, 0, LEN, Box::new(move |r| sink.lock().unwrap().push(r)));
+                assert_eq!(*got.lock().unwrap(), vec![lost().map(|()| Vec::new())]);
+                let started = Instant::now();
+                assert_eq!(
+                    d.wait_blocking(issued, Some(Duration::from_secs(5))),
+                    lost()
+                );
+                assert!(started.elapsed() < Duration::from_secs(5));
+                assert_eq!(
+                    d.dispatch(empty, &p, &[Binding::new(0, &c, 0)], [4, 1, 1]),
+                    lost()
+                );
+                assert_eq!(
+                    d.dispatch_ex(
+                        &mut CommandEncoder::__backend_new(u64::MAX, None),
+                        &p,
+                        &[Binding::new(0, &c, 0)],
+                        &[],
+                        [0, 1, 1],
+                        [1, 1, 1],
+                        &[],
+                    ),
+                    lost()
+                );
+                assert_eq!(
+                    d.dispatch_checked(
+                        empty,
+                        &p,
+                        &[Binding::new(0, &c, 0)],
+                        &[],
+                        &declared,
+                        [4, 1, 1],
+                        [1, 1, 1],
+                        &[],
+                    ),
+                    lost()
+                );
+                assert_eq!(d.copy_buffer_to_buffer(empty, &a, 0, &b, 0, LEN), lost());
+                assert_eq!(d.clear_buffer(empty, &a, 0, LEN), lost());
+                assert_eq!(
+                    d.copy_buffer_to_buffer(
+                        &mut CommandEncoder::__backend_new(u64::MAX, None),
+                        &a,
+                        0,
+                        &b,
+                        0,
+                        LEN
+                    ),
+                    lost()
+                );
+                assert_eq!(
+                    d.clear_buffer(
+                        &mut CommandEncoder::__backend_new(u64::MAX, None),
+                        &a,
+                        0,
+                        LEN
+                    ),
+                    lost()
+                );
+                assert_eq!(d.submit(for_submit.remove(0), &[]).map(|_| ()), lost());
+                assert_eq!(
+                    d.submit(
+                        d.create_encoder(),
+                        &[ImportedSemaphoreHandle::__backend_new(1)]
+                    )
+                    .map(|_| ()),
+                    lost()
+                );
+                assert_eq!(
+                    d.submit_many(vec![for_many.remove(0)], &[], &[])
+                        .map(|_| ()),
+                    lost()
+                );
+                assert_eq!(d.submit_many(Vec::new(), &[], &[]).map(|_| ()), lost());
+                assert_eq!(d.poll(issued), CompletionState::Lost);
+                assert_eq!(d.poll_ex(issued), CompletionStateEx::Lost);
+                assert_eq!(
+                    d.poll(SubmitToken::__backend_new(
+                        generation,
+                        issued.sequence,
+                        d.id
+                    )),
+                    CompletionState::Lost
+                );
+                assert_eq!(records_of(&d, empty), Some(0));
+                assert_eq!(d.generation(), generation);
+            }
+
+            {
+                let guard = d.lock();
+                assert_eq!((guard.map.len(), guard.next_id), buffers_before);
+            }
+            assert_eq!(d.lock_submissions().next_sequence, sequence_before);
+            d.free(a);
+            assert_eq!(d.lock().map.len(), buffers_before.0 - 1);
+        });
+    }
+
+    // DEV-141
+    /// 門で止めた投入の待ちに入ったこと（完了の印の持ち手が 2 つになること）を見てから模擬のロストを起こし、門を開けて
+    /// 投入が終わると、待ちは呼んだ後の世代の `DeviceLost` を返す。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn a_wait_that_spans_the_loss_returns_device_lost() {
+        within(|| {
+            let d = device();
+            let started = Instant::now();
+            assert_eq!(d.arm_gate(), Ok(()));
+            let token = d.submit(d.create_encoder(), &[]).expect("submit");
+            assert_eq!(event_holders(&d, token.sequence), Some(1));
+            std::thread::scope(|s| {
+                let waiter = s.spawn(|| d.wait_blocking(token, Some(Duration::from_secs(10))));
+                while event_holders(&d, token.sequence) != Some(2) {
+                    assert!(!waiter.is_finished(), "the wait ended before the loss");
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                assert!(
+                    started.elapsed() < GATE_EXPIRY / 2,
+                    "the wait was reached too late"
+                );
+                lose(&d);
+                assert_eq!(d.open_gate(), Ok(()));
+                assert_eq!(
+                    waiter.join().expect("waiter"),
+                    Err(ContractError::DeviceLost {
+                        generation: d.generation()
+                    })
+                );
+            });
+            assert_eq!(d.poll(token), CompletionState::Lost);
+        });
+    }
+
+    // DEV-147
+    /// ロストの後に `request` で得た新しい device は、確保・upload・コピーと dispatch の投入・読み戻しが通る。
+    /// ロストした device は作り直されず、`allocate` は `DeviceLost` のまま。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn a_new_request_after_the_loss_runs_a_dispatch_and_reads_back() {
+        within(|| {
+            let lost_device = device();
+            let before = lost_device.generation();
+            lose(&lost_device);
+            let after = lost_device.generation();
+
+            let fresh = CudaDeviceProvider::request(request()).expect("request");
+            assert!(fresh.generation() > before);
+            assert!(fresh.generation() > after);
+            let memory = fresh.memory();
+            let queue = fresh.queue();
+            let src = memory.allocate(LEN, usage()).expect("allocate src");
+            let dst = memory.allocate(LEN, usage()).expect("allocate dst");
+            let counter = memory.allocate(4, usage()).expect("allocate counter");
+            memory.upload(&src, 0, &pattern()).expect("upload");
+            memory.upload(&counter, 0, &[0; 4]).expect("upload counter");
+            let p = count_pipeline(fresh.compute().expect("compute"));
+            let mut e = queue.create_encoder();
+            memory
+                .copy_buffer_to_buffer(&mut e, &src, 0, &dst, 0, LEN)
+                .expect("copy");
+            queue
+                .dispatch(&mut e, &p, &[Binding::new(0, &counter, 0)], [16, 1, 1])
+                .expect("dispatch");
+            let token = queue.submit(e, &[]).expect("submit");
+            queue
+                .wait_blocking(token, Some(Duration::from_secs(10)))
+                .expect("wait_blocking");
+            assert_eq!(
+                memory.download_blocking(&dst, 0, LEN).expect("download"),
+                pattern()
+            );
+            assert_eq!(
+                memory
+                    .download_blocking(&counter, 0, 4)
+                    .expect("download counter"),
+                16_u32.to_ne_bytes()
+            );
+            assert_eq!(
+                lost_device.allocate(LEN, usage()).map(|_| ()),
+                Err(ContractError::DeviceLost {
+                    generation: lost_device.generation()
+                })
+            );
+        });
+    }
+}
+
+/// CUDA の device に触る、模擬のロストの後のパイプラインの生成とロストの理由の試験（TASK-561）。device の無い環境では流さない。
+#[cfg(all(test, feature = "fault-injection"))]
+mod lost_pipeline_device_tests {
+    use super::*;
+    use fandhe_silicon_core::execution::{DType, OperandSpec};
+    use fandhe_silicon_core::fault::{HookFault, inject};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    /// 各試験の上限。
+    const LIMIT: Duration = Duration::from_secs(30);
+
+    /// 各スレッドが `out[0]` に 1 を足す。`out` の先頭の 1 語だけを使う。
+    const COUNT: &str =
+        "extern \"C\" __global__ void count(unsigned int* out) { atomicAdd(out, 1u); }";
+
+    /// `body` を別のスレッドで流し、`LIMIT` を過ぎたら失敗とする。`body` の panic はそのまま送り直す。
+    fn within(body: impl FnOnce() + Send + 'static) {
+        let (sender, receiver) = mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            body();
+            let _ = sender.send(());
+        });
+        match receiver.recv_timeout(LIMIT) {
+            Ok(()) => {
+                let _ = handle.join();
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                if let Err(payload) = handle.join() {
+                    std::panic::resume_unwind(payload);
+                }
+                panic!("the test body ended without reporting");
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                panic!("the test body did not end within {LIMIT:?}")
+            }
+        }
+    }
+
+    fn device() -> CudaDevice {
+        open_device(DeviceRequest {
+            backend: BACKEND,
+            profile: Profile::ComputeOnly,
+            ownership: DeviceOwnership::ProductIndependent,
+        })
+        .expect("CUDA device")
+    }
+
+    fn lose(d: &dyn Device, reason: DeviceLostReason) {
+        inject(d.fault_hooks(), HookFault::DeviceLost(reason)).expect("loss");
+    }
+
+    /// `COUNT` の入力。
+    fn count() -> PipelineInput<'static> {
+        PipelineInput::CudaC {
+            source: COUNT,
+            entry_point: "count",
+        }
+    }
+
+    /// パイプラインの表の件数と次の識別子。
+    fn pipelines_of(d: &CudaDevice) -> (usize, u64) {
+        let pipelines = d
+            .pipelines
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        (pipelines.map.len(), pipelines.next_id)
+    }
+
+    /// NVRTC の呼び出し口に入った回数と、パイプラインの生成が下位の呼び出しの前に数えた回数。
+    fn calls_of(d: &CudaDevice) -> (u64, u64) {
+        (
+            d.nvrtc_calls.load(Ordering::SeqCst),
+            d.pipeline_driver_calls.load(Ordering::SeqCst),
+        )
+    }
+
+    // ERR-55
+    /// ロストの後は、`create_pipeline` が `CudaC`・`Ptx`・`Msl`・`Wgsl`・ソースに NUL のバイトを持つ `CudaC`・重複した slot の
+    /// どれにも呼んだ時点の世代の `DeviceLost` を返し、NVRTC の呼び出し口と下位の呼び出しに入らず、パイプラインの表を変えない。
+    /// 引数の宣言が合う `create_pipeline_checked` と、`Device::compute` から呼んでも同じ。2 回繰り返しても同じで、世代は変わらない。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn create_pipeline_after_the_loss_returns_device_lost_without_compiling() {
+        within(|| {
+            let d = device();
+            let layout = BindingLayout::new(vec![0]);
+            let calls_at_open = calls_of(&d);
+            d.create_pipeline(count(), &layout)
+                .expect("pipeline before the loss");
+            let pipelines_before = pipelines_of(&d);
+            let calls_before = calls_of(&d);
+            assert!(calls_before.0 > calls_at_open.0);
+            assert!(calls_before.1 > calls_at_open.1);
+
+            lose(&d, DeviceLostReason::Unknown);
+            let generation = d.generation();
+            let lost = || Err(ContractError::DeviceLost { generation });
+            let shape = [1_u64];
+            let stride = [1_i64];
+            let declared = [OperandSpec {
+                slot: 0,
+                dtype: DType::U32,
+                shape: &shape,
+                stride: &stride,
+                alignment: 4,
+            }];
+
+            for _ in 0..2 {
+                assert_eq!(d.create_pipeline(count(), &layout).map(|_| ()), lost());
+                assert_eq!(
+                    d.create_pipeline(
+                        PipelineInput::Ptx {
+                            source: "",
+                            entry_point: "count",
+                        },
+                        &layout,
+                    )
+                    .map(|_| ()),
+                    lost()
+                );
+                assert_eq!(
+                    d.create_pipeline(
+                        PipelineInput::Msl {
+                            source: "",
+                            entry_point: "count",
+                        },
+                        &layout,
+                    )
+                    .map(|_| ()),
+                    lost()
+                );
+                assert_eq!(
+                    d.create_pipeline(
+                        PipelineInput::Wgsl {
+                            source: "",
+                            entry_point: "count",
+                        },
+                        &layout,
+                    )
+                    .map(|_| ()),
+                    lost()
+                );
+                assert_eq!(
+                    d.create_pipeline(
+                        PipelineInput::CudaC {
+                            source: "\0",
+                            entry_point: "count",
+                        },
+                        &layout,
+                    )
+                    .map(|_| ()),
+                    lost()
+                );
+                assert_eq!(
+                    d.create_pipeline(count(), &BindingLayout::new(vec![0, 0]))
+                        .map(|_| ()),
+                    lost()
+                );
+                assert_eq!(
+                    d.create_pipeline_checked(count(), &layout, &declared)
+                        .map(|_| ()),
+                    lost()
+                );
+                let compute = (&d as &dyn Device).compute().expect("compute");
+                assert_eq!(
+                    compute.create_pipeline(count(), &layout).map(|_| ()),
+                    lost()
+                );
+                assert_eq!(d.generation(), generation);
+            }
+
+            assert_eq!(pipelines_of(&d), pipelines_before);
+            assert_eq!(calls_of(&d), calls_before);
+        });
+    }
+
+    // ERR-34
+    /// 理由に `Unknown`・`Unrecoverable` を指定した模擬のロストは、通知にその理由で 1 回届く。検証の報告の受け口に登録した
+    /// 関数は、報告を模す差し込み（`UnsupportedExtensionDefault` を返し、ロストもしない）でも、模擬のロストでも呼ばれない。
+    /// ロストの後の `create_pipeline` は、呼んだ時点の世代の `DeviceLost` を返す。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn a_simulated_loss_keeps_its_reason_and_calls_no_validation_callback() {
+        within(|| {
+            for reason in [
+                DeviceLostReason::Unknown,
+                DeviceLostReason::Unrecoverable("injected".into()),
+            ] {
+                let d = device();
+                let notified = Arc::new(Mutex::new(Vec::new()));
+                let sink = Arc::clone(&notified);
+                d.set_lost_callback(Box::new(move |r| sink.lock().unwrap().push(r)));
+                let reports = Arc::new(Mutex::new(Vec::new()));
+                let sink = Arc::clone(&reports);
+                ValidationIntake::set_validation_callback(
+                    &d,
+                    Box::new(move |e| sink.lock().unwrap().push(e)),
+                );
+                let before = d.generation();
+
+                assert_eq!(
+                    d.simulate_validation_report("injected".into()),
+                    Err(ContractError::UnsupportedExtensionDefault {
+                        op: "simulate_validation_report"
+                    })
+                );
+                assert!(!d.lost.is_lost());
+                assert_eq!(d.generation(), before);
+
+                lose(&d, reason.clone());
+                assert_eq!(*notified.lock().unwrap(), vec![reason]);
+                assert!(d.generation() > before);
+                assert!(reports.lock().unwrap().is_empty());
+                assert_eq!(d.validation.delivered_count(), 0);
+                assert_eq!(d.validation.undelivered_count(), 0);
+                assert_eq!(
+                    d.create_pipeline(count(), &BindingLayout::new(vec![0]))
+                        .map(|_| ()),
+                    Err(ContractError::DeviceLost {
+                        generation: d.generation()
+                    })
+                );
+            }
+        });
+    }
+}
+
+/// CUDA の device に触る、明示の破棄と理由を指定した模擬のロストで通知に届く理由の試験（TASK-293 のポインタ）。
+/// device の無い環境では流さない。
+#[cfg(all(test, feature = "fault-injection"))]
+mod lost_reason_device_tests {
+    use super::*;
+    use fandhe_silicon_core::fault::{HookFault, inject};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    /// 各試験の上限。
+    const LIMIT: Duration = Duration::from_secs(30);
+
+    /// ロストの通知・完了の callback・検証の報告の受け口が受けた値。
+    #[derive(Debug, Clone, PartialEq)]
+    enum Event {
+        Lost(DeviceLostReason),
+        Completion(CompletionState),
+        Report(ContractError),
+    }
+
+    /// 受けた値を呼ばれた順に溜める入れ物。
+    type Log = Arc<Mutex<Vec<Event>>>;
+
+    /// `body` を別のスレッドで流し、`LIMIT` を過ぎたら失敗とする。`body` の panic はそのまま送り直す。
+    fn within(body: impl FnOnce() + Send + 'static) {
+        let (sender, receiver) = mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            body();
+            let _ = sender.send(());
+        });
+        match receiver.recv_timeout(LIMIT) {
+            Ok(()) => {
+                let _ = handle.join();
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                if let Err(payload) = handle.join() {
+                    std::panic::resume_unwind(payload);
+                }
+                panic!("the test body ended without reporting");
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                panic!("the test body did not end within {LIMIT:?}")
+            }
+        }
+    }
+
+    fn device() -> CudaDevice {
+        open_device(DeviceRequest {
+            backend: BACKEND,
+            profile: Profile::ComputeOnly,
+            ownership: DeviceOwnership::ProductIndependent,
+        })
+        .expect("CUDA device")
+    }
+
+    fn lose(d: &dyn Device, reason: DeviceLostReason) {
+        inject(d.fault_hooks(), HookFault::DeviceLost(reason)).expect("loss");
+    }
+
+    /// ロストの通知と検証の報告の受け口に、受けた値を `log` へ足す関数を登録する。
+    fn register(d: &CudaDevice, log: &Log) {
+        let sink = Arc::clone(log);
+        d.set_lost_callback(Box::new(move |r| sink.lock().unwrap().push(Event::Lost(r))));
+        let sink = Arc::clone(log);
+        ValidationIntake::set_validation_callback(
+            d,
+            Box::new(move |e| sink.lock().unwrap().push(Event::Report(e))),
+        );
+    }
+
+    // ERR-32
+    /// 門で止めた投入に完了の callback を登録した device を明示に破棄すると、完了の callback が `Lost` を 1 回受けた後に、
+    /// ロストの通知が `Destroyed` を 1 回受ける。検証の報告の受け口に登録した関数は呼ばれない。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn destroy_notifies_destroyed_once_after_the_gated_completion_callback() {
+        within(|| {
+            let d = device();
+            let log = Log::default();
+            register(&d, &log);
+            assert_eq!(d.arm_gate(), Ok(()));
+            let token = d.submit(d.create_encoder(), &[]).expect("submit");
+            assert_eq!(d.poll(token), CompletionState::Pending);
+            let sink = Arc::clone(&log);
+            d.on_complete(
+                token,
+                Box::new(move |s| sink.lock().unwrap().push(Event::Completion(s))),
+            );
+            assert_eq!(*log.lock().unwrap(), Vec::<Event>::new());
+
+            (Box::new(d) as Box<dyn Device>).destroy();
+            assert_eq!(
+                *log.lock().unwrap(),
+                vec![
+                    Event::Completion(CompletionState::Lost),
+                    Event::Lost(DeviceLostReason::Destroyed),
+                ]
+            );
+        });
+    }
+
+    // ERR-34
+    /// 理由に `ValidationError` を指定した模擬のロストは、通知にその理由で 1 回届き、世代が進む。2 回目の模擬のロストは
+    /// 通知も世代も変えない。検証の報告の受け口に登録した関数は呼ばれず、届けた報告も届けなかった報告も 0。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn a_simulated_validation_error_loss_reaches_only_the_lost_callback() {
+        within(|| {
+            let d = device();
+            let log = Log::default();
+            register(&d, &log);
+            let before = d.generation();
+
+            lose(&d, DeviceLostReason::ValidationError("injected".into()));
+            let after = d.generation();
+            assert!(after > before);
+            lose(&d, DeviceLostReason::Unknown);
+            assert_eq!(d.generation(), after);
+
+            assert_eq!(
+                *log.lock().unwrap(),
+                vec![Event::Lost(DeviceLostReason::ValidationError(
+                    "injected".into()
+                ))]
+            );
+            assert_eq!(d.validation.delivered_count(), 0);
+            assert_eq!(d.validation.undelivered_count(), 0);
+        });
+    }
+}
+
+/// CUDA の device に触る、dispatch を記録した記録先の破棄と、門で止めた dispatch に束縛したバッファの解放の保留の試験（TASK-347）。
+/// device の無い環境では流さない。
+#[cfg(all(test, feature = "native-blocking-wait", feature = "fault-injection"))]
+mod submission_state_device_tests {
+    use super::*;
+    use fandhe_silicon_core::error::CompletionStateEx;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    /// 各試験の上限。
+    const LIMIT: Duration = Duration::from_secs(30);
+
+    /// 各スレッドが `out[threadIdx.x]` に `value` を書く。
+    const FILL: &str = "extern \"C\" __global__ void fill(unsigned int* out, unsigned int value) { out[threadIdx.x] = value; }";
+
+    /// 各スレッドが `inp[threadIdx.x]` を `out[threadIdx.x]` に写す。
+    const COPY: &str = "extern \"C\" __global__ void copy_words(unsigned int* out, const unsigned int* inp) { out[threadIdx.x] = inp[threadIdx.x]; }";
+
+    /// `body` を別のスレッドで流し、`LIMIT` を過ぎたら失敗とする。`body` の panic はそのまま送り直す。
+    fn within(body: impl FnOnce() + Send + 'static) {
+        let (sender, receiver) = mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            body();
+            let _ = sender.send(());
+        });
+        match receiver.recv_timeout(LIMIT) {
+            Ok(()) => {
+                let _ = handle.join();
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                if let Err(payload) = handle.join() {
+                    std::panic::resume_unwind(payload);
+                }
+                panic!("the test body ended without reporting");
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                panic!("the test body did not end within {LIMIT:?}")
+            }
+        }
+    }
+
+    fn device() -> CudaDevice {
+        open_device(DeviceRequest {
+            backend: BACKEND,
+            profile: Profile::ComputeOnly,
+            ownership: DeviceOwnership::ProductIndependent,
+        })
+        .expect("CUDA device")
+    }
+
+    fn usage() -> BufferUsage {
+        BufferUsage::STORAGE | BufferUsage::UPLOAD | BufferUsage::DOWNLOAD
+    }
+
+    fn pipeline(d: &CudaDevice, source: &'static str, entry: &'static str) -> PipelineHandle {
+        d.create_pipeline(
+            PipelineInput::CudaC {
+                source,
+                entry_point: entry,
+            },
+            &BindingLayout::new(vec![0, 1]),
+        )
+        .expect("pipeline")
+    }
+
+    fn words(d: &CudaDevice, values: &[u32]) -> BufferHandle {
+        let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_ne_bytes()).collect();
+        let h = d.allocate(bytes.len() as u64, usage()).expect("allocate");
+        d.upload(&h, 0, &bytes).expect("upload");
+        h
+    }
+
+    fn read_words(d: &CudaDevice, h: &BufferHandle) -> Vec<u32> {
+        let bytes = d.download_blocking(h, 0, h.size()).expect("download");
+        let (chunks, rest) = bytes.as_chunks::<4>();
+        assert!(rest.is_empty());
+        chunks.iter().map(|w| u32::from_ne_bytes(*w)).collect()
+    }
+
+    fn records_of(d: &CudaDevice, encoder: &CommandEncoder) -> usize {
+        d.open
+            .lock()
+            .get(&encoder.__backend_id())
+            .map_or(0, Vec::len)
+    }
+
+    /// 印の写しを返す。
+    fn copy_of(t: &SubmitToken) -> SubmitToken {
+        SubmitToken::__backend_new(t.generation, t.sequence, t.__backend_device_id())
+    }
+
+    /// `out` の 4 語に `value` を書く dispatch を `encoder` に記録する。
+    fn record_fill(
+        d: &CudaDevice,
+        encoder: &mut CommandEncoder,
+        p: &PipelineHandle,
+        out: &BufferHandle,
+        value: &[u8],
+    ) {
+        d.dispatch_ex(
+            encoder,
+            p,
+            &[Binding::new(0, out, 0)],
+            &[ConstantBinding::new(1, value)],
+            [1, 1, 1],
+            [4, 1, 1],
+            &[],
+        )
+        .expect("dispatch_ex");
+    }
+
+    // MEM-26
+    /// dispatch を記録した記録先を投入せずに捨てると、開いている数は 0 → 1 → 0 で、投入の回数と解放の保留の数は変わらない。
+    /// 記録の後も捨てた後の空の投入の後も出力は書かれず、同じ dispatch を記録した別の記録先を投入すると書かれる。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn dropping_an_encoder_with_a_recorded_dispatch_submits_and_launches_nothing() {
+        within(|| {
+            let d = device();
+            let p = pipeline(&d, FILL, "fill");
+            let out = words(&d, &[0; 4]);
+            let value = 7_u32.to_ne_bytes();
+            let submitted = d.test_submitted_count();
+            assert_eq!(d.test_open_encoder_count(), 0);
+            let mut dropped = d.create_encoder();
+            record_fill(&d, &mut dropped, &p, &out, &value);
+            assert_eq!(records_of(&d, &dropped), 1);
+            assert_eq!(d.test_open_encoder_count(), 1);
+            assert_eq!(read_words(&d, &out), vec![0; 4]);
+            drop(dropped);
+            assert_eq!(d.test_open_encoder_count(), 0);
+            assert_eq!(d.test_submitted_count(), submitted);
+            assert_eq!(d.pending_release_count(), Some(0));
+            let t = d.submit(d.create_encoder(), &[]).expect("submit");
+            assert_eq!(d.wait_blocking(t, None), Ok(()));
+            assert_eq!(read_words(&d, &out), vec![0; 4]);
+            assert_eq!(d.pending_release_count(), Some(0));
+            let mut kept = d.create_encoder();
+            record_fill(&d, &mut kept, &p, &out, &value);
+            let t = d.submit(kept, &[]).expect("submit");
+            assert_eq!(d.wait_blocking(t, None), Ok(()));
+            assert_eq!(read_words(&d, &out), vec![7; 4]);
+            assert_eq!(d.test_submitted_count(), submitted + 2);
+            assert_eq!(d.test_open_encoder_count(), 0);
+            d.free(out);
+        });
+    }
+
+    // MEM-21
+    /// 門で止めた dispatch に束縛した入力を `free` すると数が 1 になり、期限 100 ms の待ちが `Timeout` を返した後も 1 のままで、
+    /// 状態は `Pending`。門を開けて待ち終えると 0 で、出力は入力の写しになる。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn a_timeout_keeps_a_freed_buffer_bound_to_a_gated_dispatch_held() {
+        within(|| {
+            let d = device();
+            let p = pipeline(&d, COPY, "copy_words");
+            let inp = words(&d, &[1, 2, 3, 4]);
+            let out = words(&d, &[0; 4]);
+            assert_eq!(d.pending_release_count(), Some(0));
+            assert_eq!(d.arm_gate(), Ok(()));
+            let mut e = d.create_encoder();
+            d.dispatch_ex(
+                &mut e,
+                &p,
+                &[Binding::new(0, &out, 0), Binding::new(1, &inp, 0)],
+                &[],
+                [1, 1, 1],
+                [4, 1, 1],
+                &[],
+            )
+            .expect("dispatch_ex");
+            let t = d.submit(e, &[]).expect("submit");
+            d.free(inp);
+            assert_eq!(d.pending_release_count(), Some(1));
+            assert_eq!(
+                d.wait_blocking(copy_of(&t), Some(Duration::from_millis(100))),
+                Err(ContractError::Timeout)
+            );
+            assert_eq!(d.pending_release_count(), Some(1));
+            assert_eq!(d.poll_ex(copy_of(&t)), CompletionStateEx::Pending);
+            assert_eq!(d.pending_release_count(), Some(1));
+            assert_eq!(d.open_gate(), Ok(()));
+            assert_eq!(d.wait_blocking(copy_of(&t), None), Ok(()));
+            assert_eq!(d.pending_release_count(), Some(0));
+            assert_eq!(read_words(&d, &out), vec![1, 2, 3, 4]);
+            d.free(out);
+        });
+    }
+}
+
+/// `import_semaphore_timeline` のハンドルの照らしを、device に触らずに確かめる（TASK-727）。
+#[cfg(all(test, feature = "ext-interop", unix))]
+mod timeline_import_tests {
+    use super::*;
+    use std::os::fd::{AsRawFd, OwnedFd};
+    use std::os::unix::net::UnixStream;
+
+    const NOT_TIMELINE: &str = "import_semaphore_timeline requires a timeline semaphore handle";
+    const NO_FD: &str = "import_semaphore_timeline requires a handle that carries an fd";
+
+    fn an_fd() -> OwnedFd {
+        let (fd, _peer) = UnixStream::pair().expect("socket pair");
+        OwnedFd::from(fd)
+    }
+
+    /// 取り込みのハンドルを `submit` の今の引数の形のまま `wait` に渡す書き方。試験は呼ばずに型だけを見る。
+    fn import_then_submit(
+        device: &dyn Device,
+        external: ExternalSemaphoreHandle,
+    ) -> Result<SubmitToken, ContractError> {
+        let Some(interop) = device.external_interop() else {
+            return Err(ContractError::Unsupported {
+                op: "external_interop",
+                backend: BACKEND,
+            });
+        };
+        let semaphore = interop.import_semaphore_timeline(external, 7)?;
+        let queue = device.queue();
+        queue.submit(queue.create_encoder(), &[semaphore])
+    }
+
+    // INTEROP-31
+    #[test]
+    fn an_imported_handle_can_be_written_into_the_submit_wait() {
+        let _: fn(&dyn Device, ExternalSemaphoreHandle) -> Result<SubmitToken, ContractError> =
+            import_then_submit;
+    }
+
+    // INTEROP-60
+    #[test]
+    fn a_binary_handle_is_rejected_without_taking_its_fd() {
+        let mut with_fd =
+            ExternalSemaphoreHandle::__backend_new(1, false).__backend_with_fd(an_fd());
+        assert_eq!(
+            take_timeline_fd(&mut with_fd).map(|_| ()),
+            Err(ContractError::InvalidArgument(NOT_TIMELINE.into()))
+        );
+        assert!(with_fd.__backend_take_fd().is_some());
+        let mut without_fd = ExternalSemaphoreHandle::__backend_new(2, false);
+        assert_eq!(
+            take_timeline_fd(&mut without_fd).map(|_| ()),
+            Err(ContractError::InvalidArgument(NOT_TIMELINE.into()))
+        );
+    }
+
+    // INTEROP-47
+    #[test]
+    fn a_timeline_handle_without_an_fd_is_rejected() {
+        let mut external = ExternalSemaphoreHandle::__backend_new(3, true);
+        assert_eq!(
+            take_timeline_fd(&mut external).map(|_| ()),
+            Err(ContractError::InvalidArgument(NO_FD.into()))
+        );
+    }
+
+    #[test]
+    fn a_timeline_handle_with_an_fd_passes_and_gives_up_the_fd() {
+        let fd = an_fd();
+        let raw = fd.as_raw_fd();
+        let mut external = ExternalSemaphoreHandle::__backend_new(4, true).__backend_with_fd(fd);
+        assert_eq!(
+            take_timeline_fd(&mut external).map(|fd| fd.as_raw_fd()),
+            Ok(raw)
+        );
+        assert!(external.__backend_take_fd().is_none());
+    }
+}
+
+/// sticky error の判定と、ロストの状態の移しと通知の分けと、driver の結果の差し替えを device に触らずに確かめる（TASK-194）。
+#[cfg(test)]
+mod sticky_error_tests {
+    use super::*;
+    use cudarc::driver::sys::CUresult as R;
+    use std::sync::atomic::AtomicUsize;
+
+    /// sticky error の 11 値。
+    const STICKY: [R; 11] = [
+        R::CUDA_ERROR_ILLEGAL_ADDRESS,
+        R::CUDA_ERROR_LAUNCH_TIMEOUT,
+        R::CUDA_ERROR_ASSERT,
+        R::CUDA_ERROR_HARDWARE_STACK_ERROR,
+        R::CUDA_ERROR_ILLEGAL_INSTRUCTION,
+        R::CUDA_ERROR_MISALIGNED_ADDRESS,
+        R::CUDA_ERROR_INVALID_ADDRESS_SPACE,
+        R::CUDA_ERROR_INVALID_PC,
+        R::CUDA_ERROR_LAUNCH_FAILED,
+        R::CUDA_ERROR_MPS_CLIENT_TERMINATED,
+        R::CUDA_ERROR_EXTERNAL_DEVICE,
+    ];
+
+    /// sticky error に当たらない値の例。成功・引数・メモリ不足・成果物・context・起動の資源・不明など。
+    const NOT_STICKY: [R; 16] = [
+        R::CUDA_SUCCESS,
+        R::CUDA_ERROR_INVALID_VALUE,
+        R::CUDA_ERROR_OUT_OF_MEMORY,
+        R::CUDA_ERROR_NOT_INITIALIZED,
+        R::CUDA_ERROR_DEINITIALIZED,
+        R::CUDA_ERROR_INVALID_CONTEXT,
+        R::CUDA_ERROR_ECC_UNCORRECTABLE,
+        R::CUDA_ERROR_INVALID_PTX,
+        R::CUDA_ERROR_INVALID_IMAGE,
+        R::CUDA_ERROR_NOT_FOUND,
+        R::CUDA_ERROR_NOT_READY,
+        R::CUDA_ERROR_LAUNCH_OUT_OF_RESOURCES,
+        R::CUDA_ERROR_LAUNCH_INCOMPATIBLE_TEXTURING,
+        R::CUDA_ERROR_CONTEXT_IS_DESTROYED,
+        R::CUDA_ERROR_NOT_PERMITTED,
+        R::CUDA_ERROR_UNKNOWN,
+    ];
+
+    /// 呼ばれた回数と最後の理由を数えるコールバック。
+    fn counting_callback(
+        calls: &Arc<AtomicUsize>,
+        last: &Arc<Mutex<Option<DeviceLostReason>>>,
+    ) -> LostCallback {
+        let calls = Arc::clone(calls);
+        let last = Arc::clone(last);
+        Box::new(move |reason| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            *last.lock().expect("last") = Some(reason);
+        })
+    }
+
+    /// 11 値は説明を返し、ほかの例の 16 値は `None`。説明は空でない英語の 1 行。
+    #[test]
+    fn sticky_error_description_covers_the_eleven_codes_and_not_the_others() {
+        for code in STICKY {
+            let description = sticky_error_description(code);
+            assert!(
+                description.is_some_and(|d| !d.is_empty() && d.is_ascii() && !d.contains('\n')),
+                "{code:?}"
+            );
+        }
+        for code in NOT_STICKY {
+            assert_eq!(sticky_error_description(code), None, "{code:?}");
+        }
+    }
+
+    /// 理由は `Unrecoverable` で、名前（`CUresult` の `Debug`）・`: `・説明の順。sticky error でなければ `None`。
+    #[test]
+    fn sticky_lost_reason_carries_the_name_and_the_description() {
+        for code in STICKY {
+            let description = sticky_error_description(code).expect("sticky");
+            assert_eq!(
+                sticky_lost_reason(code),
+                Some(DeviceLostReason::Unrecoverable(format!(
+                    "{code:?}: {description}"
+                ))),
+            );
+        }
+        assert_eq!(
+            sticky_lost_reason(R::CUDA_ERROR_ILLEGAL_ADDRESS),
+            Some(DeviceLostReason::Unrecoverable(
+                "CUDA_ERROR_ILLEGAL_ADDRESS: a kernel accessed an invalid memory address".into()
+            )),
+        );
+        for code in NOT_STICKY {
+            assert_eq!(sticky_lost_reason(code), None, "{code:?}");
+        }
+    }
+
+    /// 別の錠を持ったまま移しても、コールバックは呼ばれない。世代は進み、ロスト済みになる。
+    /// 通知を取り出して錠の外で呼ぶと 1 回だけ届き、2 回目の取り出しは `None`。
+    #[test]
+    fn mark_keeps_the_callback_until_the_notice_is_taken() {
+        let state = LostState::default();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let last = Arc::new(Mutex::new(None));
+        state.set_callback(counting_callback(&calls, &last));
+        let generation = AtomicU64::new(7);
+        let source = AtomicU64::new(40);
+        let outer = Mutex::new(());
+        {
+            let _held = outer.lock().expect("outer");
+            let reason = sticky_lost_reason(R::CUDA_ERROR_LAUNCH_FAILED).expect("sticky");
+            assert_eq!(state.mark(reason, &generation, &source), Ok(true));
+            assert_eq!(calls.load(Ordering::SeqCst), 0);
+        }
+        assert!(state.is_lost());
+        assert_eq!(generation.load(Ordering::SeqCst), 40);
+        assert_eq!(source.load(Ordering::SeqCst), 41);
+        let (reason, callback) = state.take_notice().expect("notice");
+        assert_eq!(
+            reason,
+            sticky_lost_reason(R::CUDA_ERROR_LAUNCH_FAILED).expect("sticky")
+        );
+        callback.expect("callback")(reason);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            *last.lock().expect("last"),
+            sticky_lost_reason(R::CUDA_ERROR_LAUNCH_FAILED)
+        );
+        assert!(state.take_notice().is_none());
+    }
+
+    /// 2 回目の移しは何もせず `Ok(false)` で、世代も最初の理由も変えず、通知を足さない。
+    /// 移した後に登録したコールバックは、通知に入らない。
+    #[test]
+    fn mark_is_once_and_a_later_callback_is_not_noticed() {
+        let state = LostState::default();
+        let generation = AtomicU64::new(1);
+        let source = AtomicU64::new(10);
+        let first = sticky_lost_reason(R::CUDA_ERROR_ILLEGAL_ADDRESS).expect("sticky");
+        assert_eq!(state.mark(first.clone(), &generation, &source), Ok(true));
+        let (reason, callback) = state.take_notice().expect("notice");
+        assert_eq!(reason, first);
+        assert!(callback.is_none());
+        let calls = Arc::new(AtomicUsize::new(0));
+        let last = Arc::new(Mutex::new(None));
+        state.set_callback(counting_callback(&calls, &last));
+        let second = sticky_lost_reason(R::CUDA_ERROR_ASSERT).expect("sticky");
+        assert_eq!(state.mark(second, &generation, &source), Ok(false));
+        assert_eq!(generation.load(Ordering::SeqCst), 10);
+        assert_eq!(source.load(Ordering::SeqCst), 11);
+        assert!(state.take_notice().is_none());
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    /// 世代の源が尽きていれば `Err` で、ロスト済みにならず、世代・通知・登録を変えない。
+    #[test]
+    fn mark_with_an_exhausted_source_changes_nothing() {
+        let state = LostState::default();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let last = Arc::new(Mutex::new(None));
+        state.set_callback(counting_callback(&calls, &last));
+        let generation = AtomicU64::new(3);
+        let source = AtomicU64::new(u64::MAX);
+        let reason = sticky_lost_reason(R::CUDA_ERROR_INVALID_PC).expect("sticky");
+        assert_eq!(
+            state.mark(reason, &generation, &source),
+            Err(GenerationExhausted)
+        );
+        assert!(!state.is_lost());
+        assert_eq!(generation.load(Ordering::SeqCst), 3);
+        assert!(state.take_notice().is_none());
+        let next = sticky_lost_reason(R::CUDA_ERROR_INVALID_PC).expect("sticky");
+        assert_eq!(state.mark(next, &generation, &AtomicU64::new(5)), Ok(true));
+        let (_, callback) = state.take_notice().expect("notice");
+        assert!(
+            callback.is_some(),
+            "the registration survives the failed mark"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    /// 仕込みは名前の合う呼び出しの結果を 1 回だけ失敗に置き換え、合わない名前と 2 回目は元の結果のまま。
+    #[test]
+    fn injection_replaces_one_matching_result_only() {
+        let injection = DriverInjection::default();
+        assert!(matches!(
+            injection.apply("record_event", Ok::<u8, _>(1)),
+            Ok(1)
+        ));
+        injection.arm("record_event", R::CUDA_ERROR_LAUNCH_FAILED);
+        assert!(matches!(
+            injection.apply("memcpy_dtod", Ok::<u8, _>(2)),
+            Ok(2)
+        ));
+        assert!(matches!(
+            injection.apply("record_event", Ok::<u8, _>(3)),
+            Err(DriverError(R::CUDA_ERROR_LAUNCH_FAILED))
+        ));
+        assert!(matches!(
+            injection.apply("record_event", Ok::<u8, _>(4)),
+            Ok(4)
+        ));
+        injection.arm("cuEventQuery", R::CUDA_ERROR_ILLEGAL_ADDRESS);
+        injection.arm("cuEventQuery", R::CUDA_ERROR_INVALID_VALUE);
+        assert!(matches!(
+            injection.apply(
+                "cuEventQuery",
+                Err::<u8, _>(DriverError(R::CUDA_ERROR_NOT_READY))
+            ),
+            Err(DriverError(R::CUDA_ERROR_INVALID_VALUE))
+        ));
+    }
+}
+
+/// CUDA の device に触る、driver の結果に sticky error を差し込んだときのロストへの移しの試験（TASK-194）。
+/// device の無い環境では流さない。
+#[cfg(all(test, feature = "fault-injection", feature = "native-blocking-wait"))]
+mod sticky_error_device_tests {
+    use super::*;
+    use cudarc::driver::sys::CUresult as R;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    /// 各試験の上限。
+    const LIMIT: Duration = Duration::from_secs(60);
+
+    /// 各スレッドが `out[0]` に 1 を足す。`out` の先頭の 1 語だけを使う。
+    const COUNT: &str =
+        "extern \"C\" __global__ void count(unsigned int* out) { atomicAdd(out, 1u); }";
+
+    /// `body` を別のスレッドで流し、`LIMIT` を過ぎたら失敗とする。`body` の panic はそのまま送り直す。
+    fn within(body: impl FnOnce() + Send + 'static) {
+        let (sender, receiver) = mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            body();
+            let _ = sender.send(());
+        });
+        match receiver.recv_timeout(LIMIT) {
+            Ok(()) => {
+                let _ = handle.join();
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                if let Err(payload) = handle.join() {
+                    std::panic::resume_unwind(payload);
+                }
+                panic!("the test body ended without reporting");
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                panic!("the test body did not end within {LIMIT:?}")
+            }
+        }
+    }
+
+    fn device() -> CudaDevice {
+        open_device(DeviceRequest {
+            backend: BACKEND,
+            profile: Profile::ComputeOnly,
+            ownership: DeviceOwnership::ProductIndependent,
+        })
+        .expect("CUDA device")
+    }
+
+    fn rw() -> BufferUsage {
+        BufferUsage::STORAGE | BufferUsage::UPLOAD | BufferUsage::DOWNLOAD
+    }
+
+    /// 印の写しを返す。
+    fn copy_of(t: &SubmitToken) -> SubmitToken {
+        SubmitToken::__backend_new(t.generation, t.sequence, t.__backend_device_id())
+    }
+
+    /// `COUNT` の入力。
+    fn count() -> PipelineInput<'static> {
+        PipelineInput::CudaC {
+            source: COUNT,
+            entry_point: "count",
+        }
+    }
+
+    /// ロストの通知が受けた理由の列。
+    fn notices(d: &CudaDevice) -> Arc<Mutex<Vec<DeviceLostReason>>> {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&seen);
+        d.set_lost_callback(Box::new(move |reason| {
+            sink.lock().expect("notices").push(reason);
+        }));
+        seen
+    }
+
+    /// 完了の callback が受けた状態の列と、その callback。
+    fn states() -> (Arc<Mutex<Vec<CompletionState>>>, CompletionCallback) {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&seen);
+        (
+            seen,
+            Box::new(move |state| sink.lock().expect("states").push(state)),
+        )
+    }
+
+    fn reason(code: R) -> DeviceLostReason {
+        sticky_lost_reason(code).expect("sticky")
+    }
+
+    /// 前の状態を作ってから `arm` を呼び、差し込んだ後の操作を 1 つ呼ぶ。`arm` は `op` の名前の呼び出しの結果を差し替える。
+    struct Case {
+        name: &'static str,
+        op: &'static str,
+        run: fn(&CudaDevice, &dyn Fn()) -> Result<(), ContractError>,
+    }
+
+    /// `COUNT` のパイプラインと、`out` に束縛した 1 件の dispatch を記録した記録先。
+    fn counted(d: &CudaDevice, out: &BufferHandle) -> CommandEncoder {
+        let p = d
+            .create_pipeline(count(), &BindingLayout::new(vec![0]))
+            .expect("pipeline");
+        let mut e = d.create_encoder();
+        d.dispatch(&mut e, &p, &[Binding::new(0, out, 0)], [1, 1, 1])
+            .expect("dispatch");
+        e
+    }
+
+    const CASES: [Case; 16] = [
+        Case {
+            name: "allocate",
+            op: "alloc_zeros",
+            run: |d, arm| {
+                arm();
+                d.allocate(64, rw()).map(|_| ())
+            },
+        },
+        Case {
+            name: "allocate",
+            op: "synchronize",
+            run: |d, arm| {
+                arm();
+                d.allocate(64, rw()).map(|_| ())
+            },
+        },
+        Case {
+            name: "upload",
+            op: "memcpy_htod",
+            run: |d, arm| {
+                let h = d.allocate(64, rw()).expect("allocate");
+                arm();
+                d.upload(&h, 0, &[1u8; 64])
+            },
+        },
+        Case {
+            name: "download_blocking",
+            op: "memcpy_dtoh",
+            run: |d, arm| {
+                let h = d.allocate(64, rw()).expect("allocate");
+                arm();
+                d.download_blocking(&h, 0, 64).map(|_| ())
+            },
+        },
+        Case {
+            name: "download_blocking",
+            op: "synchronize",
+            run: |d, arm| {
+                let h = d.allocate(64, rw()).expect("allocate");
+                arm();
+                d.download_blocking(&h, 0, 64).map(|_| ())
+            },
+        },
+        Case {
+            name: "create_pipeline",
+            op: "bind_to_thread",
+            run: |d, arm| {
+                arm();
+                d.create_pipeline(count(), &BindingLayout::new(vec![0]))
+                    .map(|_| ())
+            },
+        },
+        Case {
+            name: "create_pipeline",
+            op: "cuModuleLoadData",
+            run: |d, arm| {
+                arm();
+                d.create_pipeline(count(), &BindingLayout::new(vec![0]))
+                    .map(|_| ())
+            },
+        },
+        Case {
+            name: "create_pipeline",
+            op: "cuModuleGetFunction",
+            run: |d, arm| {
+                arm();
+                d.create_pipeline(count(), &BindingLayout::new(vec![0]))
+                    .map(|_| ())
+            },
+        },
+        Case {
+            name: "submit",
+            op: "record_event",
+            run: |d, arm| {
+                arm();
+                d.submit(d.create_encoder(), &[]).map(|_| ())
+            },
+        },
+        Case {
+            name: "submit of a dispatch",
+            op: "bind_to_thread",
+            run: |d, arm| {
+                let out = d.allocate(64, rw()).expect("allocate");
+                let e = counted(d, &out);
+                arm();
+                d.submit(e, &[]).map(|_| ())
+            },
+        },
+        Case {
+            name: "submit of a dispatch",
+            op: "cuFuncGetParamInfo",
+            run: |d, arm| {
+                let out = d.allocate(64, rw()).expect("allocate");
+                let e = counted(d, &out);
+                arm();
+                d.submit(e, &[]).map(|_| ())
+            },
+        },
+        Case {
+            name: "submit of a dispatch",
+            op: "device_ptr",
+            run: |d, arm| {
+                let out = d.allocate(64, rw()).expect("allocate");
+                let e = counted(d, &out);
+                arm();
+                d.submit(e, &[]).map(|_| ())
+            },
+        },
+        Case {
+            name: "submit of a dispatch",
+            op: "cuLaunchKernel",
+            run: |d, arm| {
+                let out = d.allocate(64, rw()).expect("allocate");
+                let e = counted(d, &out);
+                arm();
+                d.submit(e, &[]).map(|_| ())
+            },
+        },
+        Case {
+            name: "submit of a copy",
+            op: "memcpy_dtod",
+            run: |d, arm| {
+                let a = d.allocate(64, rw()).expect("allocate");
+                let b = d.allocate(64, rw()).expect("allocate");
+                let mut e = d.create_encoder();
+                d.copy_buffer_to_buffer(&mut e, &a, 0, &b, 0, 64)
+                    .expect("copy");
+                arm();
+                d.submit(e, &[]).map(|_| ())
+            },
+        },
+        Case {
+            name: "submit of a clear",
+            op: "memset_zeros",
+            run: |d, arm| {
+                let a = d.allocate(64, rw()).expect("allocate");
+                let mut e = d.create_encoder();
+                d.clear_buffer(&mut e, &a, 0, 64).expect("clear");
+                arm();
+                d.submit(e, &[]).map(|_| ())
+            },
+        },
+        Case {
+            name: "submit with an armed gate",
+            op: "launch_host_function",
+            run: |d, arm| {
+                assert_eq!(d.arm_gate(), Ok(()));
+                arm();
+                d.submit(d.create_encoder(), &[]).map(|_| ())
+            },
+        },
+    ];
+
+    /// `wait_blocking` の待ちの経路。門で止めた投入を待つ。
+    fn wait_case(d: &CudaDevice, arm: &dyn Fn()) -> Result<(), ContractError> {
+        assert_eq!(d.arm_gate(), Ok(()));
+        let t = d.submit(d.create_encoder(), &[]).expect("submit");
+        arm();
+        d.wait_blocking(t, None)
+    }
+
+    // DEV-143
+    /// 17 の呼び出しの経路のどれでも、sticky error を受けた呼び出しは移した後の世代の `DeviceLost` を返し、
+    /// 世代が 1 回だけ進み、ロストの通知が受けたエラーの名前の `Unrecoverable` で 1 回届く。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn a_sticky_error_on_each_call_path_returns_device_lost_and_notifies_once() {
+        within(|| {
+            let wait = Case {
+                name: "wait_blocking",
+                op: "event_synchronize",
+                run: wait_case,
+            };
+            for case in CASES.into_iter().chain([wait]) {
+                let label = format!("{} / {}", case.name, case.op);
+                let d = device();
+                let seen = notices(&d);
+                let before = d.generation();
+                let got = (case.run)(&d, &|| {
+                    d.injection.arm(case.op, R::CUDA_ERROR_ILLEGAL_ADDRESS)
+                });
+                let after = d.generation();
+                assert!(after > before, "{label}");
+                assert_eq!(
+                    got,
+                    Err(ContractError::DeviceLost { generation: after }),
+                    "{label}"
+                );
+                assert_eq!(
+                    *seen.lock().expect("notices"),
+                    vec![reason(R::CUDA_ERROR_ILLEGAL_ADDRESS)],
+                    "{label}"
+                );
+                assert_eq!(d.open_gate(), Ok(()));
+            }
+        });
+    }
+
+    // DEV-143
+    /// `free` のゼロ化の積みで sticky error を受けると、device はロストへ移り、`free` が戻るまでに通知が 1 回届く。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn a_sticky_error_while_freeing_loses_the_device() {
+        within(|| {
+            for op in ["memset_zeros", "record_event"] {
+                let d = device();
+                let seen = notices(&d);
+                let before = d.generation();
+                let h = d.allocate(64, rw()).expect("allocate");
+                d.injection.arm(op, R::CUDA_ERROR_ILLEGAL_ADDRESS);
+                d.free(h);
+                let generation = d.generation();
+                assert!(generation > before, "{op}");
+                assert!(d.is_lost(), "{op}");
+                assert_eq!(
+                    *seen.lock().expect("notices"),
+                    vec![reason(R::CUDA_ERROR_ILLEGAL_ADDRESS)],
+                    "{op}"
+                );
+                assert_eq!(
+                    d.allocate(64, rw()).map(|_| ()),
+                    Err(ContractError::DeviceLost { generation }),
+                    "{op}"
+                );
+            }
+        });
+    }
+
+    // DEV-146
+    /// sticky error の後は、同じ device のどの操作も `DeviceLost`（`poll` は `Lost`）で、世代は動かず、通知は増えない。
+    /// ロストの前に登録した完了の callback は、受けた呼び出しの中で、ロストの通知の後に `Lost` を 1 回受ける。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn after_a_sticky_error_every_operation_returns_device_lost() {
+        within(|| {
+            let d = device();
+            let seen = notices(&d);
+            let h = d.allocate(64, rw()).expect("allocate");
+            assert_eq!(d.arm_gate(), Ok(()));
+            let t = d.submit(d.create_encoder(), &[]).expect("submit");
+            // 完了の callback は、受けた状態と、その時点でロストの通知が届いていた数を積む。
+            let registered = Arc::new(Mutex::new(Vec::new()));
+            let (sink, noticed) = (Arc::clone(&registered), Arc::clone(&seen));
+            d.on_complete(
+                copy_of(&t),
+                Box::new(move |state| {
+                    let count = noticed.lock().expect("notices").len();
+                    sink.lock().expect("states").push((state, count));
+                }),
+            );
+            assert_eq!(*registered.lock().expect("states"), Vec::new());
+            d.injection.arm("record_event", R::CUDA_ERROR_LAUNCH_FAILED);
+            let lost = d.submit(d.create_encoder(), &[]);
+            let generation = d.generation();
+            assert_eq!(lost, Err(ContractError::DeviceLost { generation }));
+            assert_eq!(
+                *registered.lock().expect("states"),
+                vec![(CompletionState::Lost, 1)]
+            );
+            for _ in 0..2 {
+                let expected = Err(ContractError::DeviceLost { generation });
+                assert_eq!(d.allocate(64, rw()).map(|_| ()), expected);
+                assert_eq!(d.upload(&h, 0, &[1u8; 64]), expected);
+                assert_eq!(d.download_blocking(&h, 0, 64).map(|_| ()), expected);
+                assert_eq!(
+                    d.create_pipeline(count(), &BindingLayout::new(vec![0]))
+                        .map(|_| ()),
+                    expected
+                );
+                assert_eq!(d.submit(d.create_encoder(), &[]).map(|_| ()), expected);
+                assert_eq!(d.wait_blocking(copy_of(&t), None), expected);
+                assert_eq!(d.poll(copy_of(&t)), CompletionState::Lost);
+                let (later, callback) = states();
+                d.on_complete(copy_of(&t), callback);
+                assert_eq!(*later.lock().expect("states"), vec![CompletionState::Lost]);
+                assert_eq!(d.generation(), generation);
+            }
+            assert_eq!(
+                *seen.lock().expect("notices"),
+                vec![reason(R::CUDA_ERROR_LAUNCH_FAILED)]
+            );
+            assert_eq!(
+                *registered.lock().expect("states"),
+                vec![(CompletionState::Lost, 1)]
+            );
+            assert_eq!(d.open_gate(), Ok(()));
+        });
+    }
+
+    // DEV-143
+    /// 投入の完了の問い合わせが sticky error を受けると、`poll` は `Lost` を返し、device はロストへ移り、通知が 1 回届く。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn a_sticky_error_from_the_event_query_loses_the_device() {
+        within(|| {
+            let d = device();
+            let seen = notices(&d);
+            let before = d.generation();
+            assert_eq!(d.arm_gate(), Ok(()));
+            let t = d.submit(d.create_encoder(), &[]).expect("submit");
+            d.injection
+                .arm("cuEventQuery", R::CUDA_ERROR_MISALIGNED_ADDRESS);
+            assert_eq!(d.poll(copy_of(&t)), CompletionState::Lost);
+            let generation = d.generation();
+            assert!(generation > before);
+            assert_eq!(
+                *seen.lock().expect("notices"),
+                vec![reason(R::CUDA_ERROR_MISALIGNED_ADDRESS)]
+            );
+            assert_eq!(
+                d.allocate(64, rw()).map(|_| ()),
+                Err(ContractError::DeviceLost { generation })
+            );
+            assert_eq!(d.open_gate(), Ok(()));
+        });
+    }
+
+    // DEV-143
+    /// 11 の値のどれを受けても、通知の理由はその値の名前と説明の `Unrecoverable` で、呼び出しは `DeviceLost`。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn every_sticky_code_is_reported_with_its_own_name() {
+        within(|| {
+            for code in [
+                R::CUDA_ERROR_ILLEGAL_ADDRESS,
+                R::CUDA_ERROR_LAUNCH_TIMEOUT,
+                R::CUDA_ERROR_ASSERT,
+                R::CUDA_ERROR_HARDWARE_STACK_ERROR,
+                R::CUDA_ERROR_ILLEGAL_INSTRUCTION,
+                R::CUDA_ERROR_MISALIGNED_ADDRESS,
+                R::CUDA_ERROR_INVALID_ADDRESS_SPACE,
+                R::CUDA_ERROR_INVALID_PC,
+                R::CUDA_ERROR_LAUNCH_FAILED,
+                R::CUDA_ERROR_MPS_CLIENT_TERMINATED,
+                R::CUDA_ERROR_EXTERNAL_DEVICE,
+            ] {
+                let d = device();
+                let seen = notices(&d);
+                d.injection.arm("record_event", code);
+                let got = d.submit(d.create_encoder(), &[]).map(|_| ());
+                assert_eq!(
+                    got,
+                    Err(ContractError::DeviceLost {
+                        generation: d.generation()
+                    }),
+                    "{code:?}"
+                );
+                assert_eq!(
+                    *seen.lock().expect("notices"),
+                    vec![reason(code)],
+                    "{code:?}"
+                );
+            }
+        });
+    }
+
+    // DEV-143
+    /// sticky error でない失敗は、これまでどおり `BackendFailure` で、device はロストへ移らず、通知は届かず、次の投入は通る。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn a_non_sticky_error_keeps_the_device() {
+        within(|| {
+            let d = device();
+            let seen = notices(&d);
+            let before = d.generation();
+            d.injection.arm("record_event", R::CUDA_ERROR_INVALID_VALUE);
+            let got = d.submit(d.create_encoder(), &[]).map(|_| ());
+            assert_eq!(
+                got,
+                Err(ContractError::BackendFailure {
+                    op: "record_event",
+                    backend: BACKEND,
+                    detail: format!("{:?}", DriverError(R::CUDA_ERROR_INVALID_VALUE)),
+                })
+            );
+            assert!(!d.is_lost());
+            assert_eq!(d.generation(), before);
+            assert_eq!(*seen.lock().expect("notices"), Vec::new());
+            let t = d.submit(d.create_encoder(), &[]).expect("submit");
+            assert_eq!(d.wait_blocking(t, None), Ok(()));
         });
     }
 }

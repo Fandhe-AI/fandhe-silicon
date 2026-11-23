@@ -4,11 +4,14 @@
 //! 持つのは compute の dispatch の記録（compute encoder の生成・バッファ・定数・共有メモリの設定・dispatch）と、
 //! バッファのコピー・クリアの記録（blit encoder の生成・バッファ間のコピー・0 埋め）。
 //! 描画・イベント・完了ハンドラに当たる呼び出しがコード本体に現れたら落とす。
+//! ただし feature `fault-injection` の試験用の門の待ちを積む 1 行（`encode_gate_wait` の中）だけは除き、
+//! その行がコード本体にちょうど 1 つで、門の関数の中にあることを別の試験で照らす（TASK-319 のポインタ）。
 //! `contents()` 越しの `copy_nonoverlapping` による読み書きの 2 つの `// SAFETY:` は、最後に使った投入が
 //! 完了していることの確かめに根拠を置く。compute encoder へ設定する 3 つの `unsafe` ブロックの `// SAFETY:` は、
 //! 呼ぶメソッドごとに 1 つずつあり、CPU 側で確かめた前提の語句を保つ。関数の定数の設定の SAFETY
 //! （記録に関わらない `setConstantValue_type_atIndex` の呼び出し）は別に 1 つだけ数える。
 //! テクスチャの記述子を作る呼び出し（`texture2DDescriptorWithPixelFormat_width_height_mipmapped`）の SAFETY も別に 1 つだけ数える。
+//! `create_texture` の記述子へ大きさなどを渡す呼び出し（`texture_plan` の値を渡す）の SAFETY も別に 1 つだけ数える。
 //! 対象はソースの文字列なので feature・target ではゲートせず、Metal の型にも device にも触らない
 //! （どの OS でも流れる）。`unsafe` の個数の試験（`backend_metal_unsafe_count.rs`）と同じ読み方をする。
 
@@ -41,6 +44,13 @@ const FORBIDDEN_FEATURES: &[&str] = &[
 
 const MANIFEST: &str = include_str!("../Cargo.toml");
 
+/// `FORBIDDEN_WORDS` の照らしから除く、試験用の門の待ちを積む 1 行（前後の空白を除いた字句）。
+const GATE_WAIT_LINE: &str = "buffer.encodeWaitForEvent_value(event, value);";
+
+/// `GATE_WAIT_LINE` を持ってよい関数の宣言の行と、その直前に置く cfg の行。
+const GATE_WAIT_FN: &str = "fn encode_gate_wait(";
+const GATE_WAIT_CFG: &str = "#[cfg(feature = \"fault-injection\")]";
+
 /// `contents()` の 2 つの `// SAFETY:` が含んでいなければならない、根拠の語句。
 const SAFETY_RATIONALE: &[&str] = &["最後に使った投入", "完了していること", "表の錠"];
 
@@ -64,6 +74,9 @@ fn backend_metal_code_has_no_words_beyond_compute_dispatch() {
     let mut hits = Vec::new();
     for (no, line) in code_lines() {
         for word in FORBIDDEN_WORDS {
+            if *word == "encodeWaitForEvent" && line.trim() == GATE_WAIT_LINE {
+                continue;
+            }
             if line.to_lowercase().contains(&word.to_lowercase()) {
                 hits.push(format!(
                     "src/backend_metal.rs:{no}: `{word}` in `{}`",
@@ -77,6 +90,39 @@ fn backend_metal_code_has_no_words_beyond_compute_dispatch() {
         "backend_metal.rs must only record compute dispatches and buffer copy/clear:\n{}\n{FIX_HINT}",
         hits.join("\n")
     );
+}
+
+/// 門の待ちの行はコード本体にちょうど 1 つで、`fault-injection` の cfg の付いた `encode_gate_wait` の中にある。
+#[test]
+fn the_gate_wait_is_the_only_event_wait_and_sits_in_the_fault_injection_gate() {
+    let code: Vec<(usize, &str)> = code_lines().collect();
+    let waits: Vec<usize> = code
+        .iter()
+        .filter(|(_, line)| line.trim() == GATE_WAIT_LINE)
+        .map(|(i, _)| *i)
+        .collect();
+    assert_eq!(waits.len(), 1, "gate wait lines: {waits:?}\n{FIX_HINT}");
+    let fns: Vec<usize> = code
+        .iter()
+        .filter(|(_, line)| line.trim_start().starts_with(GATE_WAIT_FN))
+        .map(|(i, _)| *i)
+        .collect();
+    assert_eq!(fns.len(), 1, "gate fn lines: {fns:?}\n{FIX_HINT}");
+    let (start, wait) = (fns[0], waits[0]);
+    let between = code
+        .iter()
+        .filter(|(i, line)| *i > start && *i < wait && line.contains("fn "))
+        .count();
+    assert!(
+        start < wait && between == 0,
+        "gate wait is outside {GATE_WAIT_FN}\n{FIX_HINT}"
+    );
+    let cfg = code
+        .iter()
+        .rev()
+        .find(|(i, line)| *i < start && line.trim_start().starts_with("#["))
+        .map(|(_, line)| line.trim());
+    assert_eq!(cfg, Some(GATE_WAIT_CFG), "{FIX_HINT}");
 }
 
 #[test]
@@ -131,6 +177,17 @@ const DESCRIPTOR_SAFETY_MARKER: &str = "texture2DDescriptorWithPixelFormat_width
 /// 記述子を作る呼び出しの `// SAFETY:` が含んでいなければならない、根拠の語句。
 const DESCRIPTOR_SAFETY_RATIONALE: &[&str] = &["幅と高さ", "定数", "この関数の中だけ"];
 
+/// `create_texture` の記述子へ値を渡す呼び出しに結びつく `// SAFETY:` を見分ける語句。
+const TEXTURE_PLAN_SAFETY_MARKER: &str = "texture_plan";
+
+/// `create_texture` の記述子へ値を渡す呼び出しの `// SAFETY:` が含んでいなければならない、根拠の語句。
+const TEXTURE_PLAN_SAFETY_RATIONALE: &[&str] = &[
+    "validate_texture_descriptor",
+    "1 以上・上限以下",
+    "try_from",
+    "この関数の中だけ",
+];
+
 /// compute encoder へ設定する 3 つの呼び出しの印と、それぞれの `// SAFETY:` が含んでいなければならない語句。
 const ENCODER_SAFETY: &[(&str, &[&str])] = &[
     ("setBuffer_offset_atIndex", &["Retained", "offset", "index"]),
@@ -172,6 +229,7 @@ fn backend_metal_contents_safety_comments_state_the_completed_submission_rationa
             let flat = flatten(text);
             !flat.contains(CONSTANT_SAFETY_MARKER)
                 && !flat.contains(DESCRIPTOR_SAFETY_MARKER)
+                && !flat.contains(TEXTURE_PLAN_SAFETY_MARKER)
                 && !ENCODER_SAFETY
                     .iter()
                     .any(|(marker, _)| flat.contains(marker))
@@ -367,5 +425,40 @@ fn backend_metal_dispatch_execution_gate_stays_closed_outside_unit_tests() {
             "if !DISPATCH_EXECUTION_ENABLED && records.iter().any(|group| !group.is_empty())"
         ),
         "commit_records must reject recorded dispatches while the gate is closed"
+    );
+}
+
+#[test]
+fn backend_metal_texture_plan_safety_comment_keeps_its_rationale() {
+    let comments = safety_comments();
+    let plan: Vec<_> = comments
+        .iter()
+        .filter(|(_, text)| flatten(text).contains(TEXTURE_PLAN_SAFETY_MARKER))
+        .collect();
+    assert_eq!(
+        plan.len(),
+        1,
+        "expected exactly one `// SAFETY:` comment for `{TEXTURE_PLAN_SAFETY_MARKER}`"
+    );
+    let mut misses = Vec::new();
+    for (no, text) in &plan {
+        let flat = flatten(text);
+        if flat.contains("contents()") {
+            misses.push(format!(
+                "src/backend_metal.rs:{no}: the texture plan SAFETY must not mention `contents()`"
+            ));
+        }
+        for phrase in TEXTURE_PLAN_SAFETY_RATIONALE {
+            if !flat.contains(phrase) {
+                misses.push(format!(
+                    "src/backend_metal.rs:{no}: missing `{phrase}` in the texture plan SAFETY comment"
+                ));
+            }
+        }
+    }
+    assert!(
+        misses.is_empty(),
+        "the texture plan SAFETY comment lost its rationale:\n{}",
+        misses.join("\n")
     );
 }

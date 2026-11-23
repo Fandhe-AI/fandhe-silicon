@@ -305,3 +305,11 @@ crates/contract/src/backend_cuda.rs:2109:            self.gate.attach_with(|latc
 | 4/6 | 解放を保留しているバッファの数を CUDA の device で返す | #4458 |
 | 5/6 | 解放の保留の数の device の要る試験を ignore 付きで足す | #4459 |
 | 6/6 | 完了の条件の確かめ | #4460 |
+
+## 今の値の補い（base 931ba492）
+
+記録時点の表と既存の節は書き換えない。以下は base `931ba492` に対するこの変更の後の今の値。所在は [cuda-sticky-error](cuda-sticky-error.md) の 1/2 の節（TASK-194）。
+
+| 表の行 | 前の値 → 今の値 | 照らす試験 |
+| ------ | --------------- | ---------- |
+| 「門の仕込みと開け（1/3）」の投入の行の、門を積めないとき | `BackendFailure`（`op` は `launch_host_function`） → sticky error は移した後の世代の `DeviceLost { generation }` で device をロストへ移す。ほかは `BackendFailure`（`op` は `launch_host_function`） | `a_sticky_error_on_each_call_path_returns_device_lost_and_notifies_once`（device の要る試験） |

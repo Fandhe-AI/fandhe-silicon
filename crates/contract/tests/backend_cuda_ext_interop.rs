@@ -68,7 +68,8 @@ fn required_interop_ops_are_unsupported() {
     );
 }
 
-/// 拡張の timeline の 2 操作は上書きされておらず、trait の既定の本体の `UnsupportedExtensionDefault`。
+/// `export_semaphore_timeline` は trait の既定の本体の `UnsupportedExtensionDefault`。
+/// unix のビルドでは、fd の無い timeline のハンドルを渡した `import_semaphore_timeline` は `InvalidArgument`。
 #[test]
 #[ignore = "requires a CUDA device"]
 fn extension_ops_keep_the_trait_defaults() {
@@ -82,13 +83,73 @@ fn extension_ops_keep_the_trait_defaults() {
             op: "export_semaphore_timeline"
         }
     );
+    #[cfg(unix)]
     assert_eq!(
         interop
             .import_semaphore_timeline(ExternalSemaphoreHandle::__backend_new(1, true), 1)
             .unwrap_err(),
-        ContractError::UnsupportedExtensionDefault {
-            op: "import_semaphore_timeline"
-        }
+        ContractError::InvalidArgument(
+            "import_semaphore_timeline requires a handle that carries an fd".into()
+        )
+    );
+}
+
+/// binary のハンドルは、fd を持っていても持っていなくても `InvalidArgument` で拒む。
+// INTEROP-60
+#[cfg(unix)]
+#[test]
+#[ignore = "requires a CUDA device"]
+fn import_semaphore_timeline_rejects_a_binary_handle() {
+    let device = new_device();
+    let interop = device.external_interop().expect("external_interop");
+    let (fd, _peer) = std::os::unix::net::UnixStream::pair().expect("socket pair");
+    for handle in [
+        ExternalSemaphoreHandle::__backend_new(2, false).__backend_with_fd(fd.into()),
+        ExternalSemaphoreHandle::__backend_new(3, false),
+    ] {
+        assert_eq!(
+            interop.import_semaphore_timeline(handle, 1).unwrap_err(),
+            ContractError::InvalidArgument(
+                "import_semaphore_timeline requires a timeline semaphore handle".into()
+            )
+        );
+    }
+}
+
+/// fd の無い timeline のハンドルは `InvalidArgument` で拒む。
+// INTEROP-47
+#[cfg(unix)]
+#[test]
+#[ignore = "requires a CUDA device"]
+fn import_semaphore_timeline_rejects_a_handle_without_an_fd() {
+    let device = new_device();
+    let interop = device.external_interop().expect("external_interop");
+    assert_eq!(
+        interop
+            .import_semaphore_timeline(ExternalSemaphoreHandle::__backend_new(4, true), 9)
+            .unwrap_err(),
+        ContractError::InvalidArgument(
+            "import_semaphore_timeline requires a handle that carries an fd".into()
+        )
+    );
+}
+
+/// 照らしを通る fd を持つ timeline のハンドルも取り込まず、`Unsupported` を返す。
+#[cfg(unix)]
+#[test]
+#[ignore = "requires a CUDA device"]
+fn import_semaphore_timeline_does_not_import_a_handle_with_an_fd() {
+    let device = new_device();
+    let interop = device.external_interop().expect("external_interop");
+    let (fd, _peer) = std::os::unix::net::UnixStream::pair().expect("socket pair");
+    assert_eq!(
+        interop
+            .import_semaphore_timeline(
+                ExternalSemaphoreHandle::__backend_new(5, true).__backend_with_fd(fd.into()),
+                9
+            )
+            .unwrap_err(),
+        unsupported("import_semaphore_timeline")
     );
 }
 

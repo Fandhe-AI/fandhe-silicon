@@ -52,3 +52,35 @@ mod metal_flow_device_tests;
 // バッチの積和と部分 Top-k の device の要る試験とその純粋な部品（TASK-485 のポインタ）。
 #[cfg(all(test, feature = "backend-metal", feature = "test-support"))]
 mod metal_batch_topk_device_tests;
+
+// 数学モードと関数の精度を付けた入力の GEMM と GEMM→加算→Relu の device の要る試験とその純粋な部品（TASK-486 のポインタ）。
+#[cfg(all(test, feature = "backend-metal", feature = "test-support"))]
+mod metal_options_flow_device_tests;
+
+// 数学モード Safe の MSL で作った 3 演算の 17 ケースと、事前にコンパイルした成果物との出力の一致の device の要る試験とその純粋な部品（TASK-486 のポインタ）。
+#[cfg(all(test, feature = "backend-metal", feature = "test-support"))]
+mod metal_options_parity_device_tests;
+
+// 定数と数学モード・関数の精度を付けた特殊化の MSL の作成と投入の device の要る試験とその純粋な部品（TASK-486 のポインタ）。
+#[cfg(all(test, feature = "backend-metal", feature = "test-support"))]
+mod metal_specialized_options_device_tests;
+
+// `Ptx` の入力から作ったパイプラインを投入する device の要る試験とその純粋な部品（TASK-524 のポインタ）。
+#[cfg(all(
+    test,
+    feature = "backend-cuda",
+    feature = "native-blocking-wait",
+    feature = "test-support",
+    not(target_arch = "wasm32")
+))]
+mod cuda_ptx_device_tests;
+
+// `CudaC` の入力から作ったパイプラインで GEMM→加算→Relu とバッチの積和→部分 Top-k を投入する device の要る試験とその純粋な部品（TASK-525 のポインタ）。
+#[cfg(all(
+    test,
+    feature = "backend-cuda",
+    feature = "native-blocking-wait",
+    feature = "test-support",
+    not(target_arch = "wasm32")
+))]
+mod cuda_cudac_flow_device_tests;
