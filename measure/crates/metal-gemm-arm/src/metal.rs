@@ -13,7 +13,7 @@ use std::time::Instant;
 
 use fandhe_silicon_core::parity::gemm_gate::{GateInputs, GateOutput};
 use fandhe_silicon_core::parity::gemm_population::{GemmGateArm, GemmGateCell};
-use objc2::rc::{Allocated, Retained};
+use objc2::rc::{Allocated, Retained, autoreleasepool};
 use objc2::runtime::{AnyClass, AnyObject, NSObjectProtocol, ProtocolObject};
 use objc2::{msg_send, sel};
 // コマンドラインのプログラムで `MTLCreateSystemDefaultDevice` が既定の device を返すには、
@@ -34,9 +34,9 @@ use crate::launch::{
     BufferLayout, ConstantValue, Launch, OutputKind, crop_matrix, launch_for, pad_matrix, pad8_dim,
 };
 use crate::single_add::{
-    BINDING_COUNT, BINDING_OFFSETS, ELEMENTS, LaunchTime, SingleAddGpuTimes, check_binding_offsets,
-    check_dispatch_dims, check_final_value, check_launch_counts, check_operands,
-    gpu_ns_from_seconds, is_warmup_launch,
+    BINDING_COUNT, BINDING_OFFSETS, CONSTANT_INDEX, DISPATCH_GROUPS, DISPATCH_THREADS, ELEMENTS,
+    LaunchTime, SingleAddGpuTimes, check_binding_offsets, check_dispatch_dims, check_final_value,
+    check_launch_counts, check_operands, gpu_ns_from_seconds, is_warmup_launch,
 };
 use crate::source::{ELEMENTWISE_ADD_ENTRY, SourceError, verify_elementwise_source};
 use crate::{ArmError, MetallibFacts, PipelineFacts, SourceFacts};
@@ -284,44 +284,53 @@ pub fn run_single_element_add_gpu_times(
     let numel = Numel { value: ELEMENTS };
     let (mut current, mut next) = (&first, &second);
     for index in 0..total {
-        let started = Instant::now();
-        check_operands(buffer_lens, max_buffer_bytes)?;
-        check_dispatch_dims([1, 1, 1], [1, 1, 1], max_threads)?;
-        let command_buffer = queue.commandBuffer().ok_or(ArmError::SubmitFailed)?;
-        let encoder = command_buffer
-            .computeCommandEncoder()
-            .ok_or(ArmError::SubmitFailed)?;
-        if let Err(e) = check_binding_offsets(BINDING_OFFSETS, buffer_lens) {
-            // 作ったエンコーダは閉じてから捨てる。
+        // 1 回分の Objective-C の一時オブジェクトを、計時の区間の外（`commit` の後に時刻を取り終えてから）で
+        // 排出するため、pool は `Instant::now()` より前に開く。失敗の経路も pool の中で閉じる。
+        let time = autoreleasepool(|_| -> Result<LaunchTime, ArmError> {
+            let started = Instant::now();
+            check_operands(buffer_lens, max_buffer_bytes)?;
+            check_dispatch_dims(DISPATCH_GROUPS, DISPATCH_THREADS, max_threads)?;
+            let command_buffer = queue.commandBuffer().ok_or(ArmError::SubmitFailed)?;
+            let encoder = command_buffer
+                .computeCommandEncoder()
+                .ok_or(ArmError::SubmitFailed)?;
+            if let Err(e) = check_binding_offsets(BINDING_OFFSETS, buffer_lens) {
+                // 作ったエンコーダは閉じてから捨てる。
+                encoder.endEncoding();
+                return Err(e);
+            }
+            encoder.setComputePipelineState(&pipeline);
+            // 束縛は slot 0 が読み取りの `current`、slot 1 が読み取りの `ones`、slot 2 が書き込み先の `next`。
+            // 固定のソースの `ew_add_f32` は、slot 0・1 を読み取り、slot 2 に書き、slot 3 を `u32` の要素数として読む。
+            // 書き込み・読み出しは、グリッドの位置が要素数より小さいときの同じ位置の要素だけ。要素数 1・グリッド 1 の
+            // この投入が触るのは、3 つのバッファの要素 0（先頭の 4 バイト）だけで、各バッファは 1 要素分の長さを持つ。
+            // 検査した `buffer_lens`・`BINDING_OFFSETS`・`DISPATCH_*` と、ここで束縛・dispatch する値は同じ定数・同じバッファ。
+            bind_buffers(&encoder, &[current, &ones, next]);
+            set_bytes(&encoder, &numel, CONSTANT_INDEX);
+            encoder.dispatchThreadgroups_threadsPerThreadgroup(
+                MTLSize {
+                    width: DISPATCH_GROUPS[0],
+                    height: DISPATCH_GROUPS[1],
+                    depth: DISPATCH_GROUPS[2],
+                },
+                MTLSize {
+                    width: DISPATCH_THREADS[0],
+                    height: DISPATCH_THREADS[1],
+                    depth: DISPATCH_THREADS[2],
+                },
+            );
             encoder.endEncoding();
-            return Err(e);
-        }
-        encoder.setComputePipelineState(&pipeline);
-        bind_buffers(&encoder, &[current, &ones, next]);
-        set_bytes(&encoder, &numel, 3);
-        encoder.dispatchThreadgroups_threadsPerThreadgroup(
-            MTLSize {
-                width: 1,
-                height: 1,
-                depth: 1,
-            },
-            MTLSize {
-                width: 1,
-                height: 1,
-                depth: 1,
-            },
-        );
-        encoder.endEncoding();
-        command_buffer.commit();
-        // 時刻は `commit` の直後に取り、変換の失敗は完了の待ちの後に返す。
-        let elapsed = started.elapsed();
-        command_buffer.waitUntilCompleted();
-        if command_buffer.status() != MTLCommandBufferStatus::Completed {
-            return Err(ArmError::SubmitFailed);
-        }
-        let cpu_ns = u64::try_from(elapsed.as_nanos()).map_err(|_| ArmError::Overflow)?;
-        let gpu_ns = command_buffer_gpu_ns(&command_buffer)?;
-        let time = LaunchTime { cpu_ns, gpu_ns };
+            command_buffer.commit();
+            // 時刻は `commit` の直後に取り、変換の失敗は完了の待ちの後に返す。
+            let elapsed = started.elapsed();
+            command_buffer.waitUntilCompleted();
+            if command_buffer.status() != MTLCommandBufferStatus::Completed {
+                return Err(ArmError::SubmitFailed);
+            }
+            let cpu_ns = u64::try_from(elapsed.as_nanos()).map_err(|_| ArmError::Overflow)?;
+            let gpu_ns = command_buffer_gpu_ns(&command_buffer)?;
+            Ok(LaunchTime { cpu_ns, gpu_ns })
+        })?;
         if is_warmup_launch(index, warmup) {
             warmup_times.push(time);
         } else {
@@ -765,6 +774,9 @@ fn bind_buffers(
     // `run_g5` の `# Safety` の契約として呼び出し側が保証する（照合・入口名の形の検査・検証レイヤーは
     // 補助で、データ競合や束縛の契約までは保証しない）。内容は kernel が読む型（f32 か binary16）の
     // 行優先の列で、C だけが書かれる。
+    // 要素ごとの加算の腕（`run_single_element_add_gpu_times`）では、固定のソースの入口が slot 0・1 を読み、
+    // slot 2 に書くだけで、要素数 1・グリッド 1 のため各バッファの先頭の 1 要素にしか触れない
+    // （呼び出し箇所のコメントに根拠がある）。
     unsafe {
         for (index, buffer) in buffers.iter().enumerate() {
             encoder.setBuffer_offset_atIndex(Some(&***buffer), 0, index);

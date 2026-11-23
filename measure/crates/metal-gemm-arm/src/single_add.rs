@@ -21,7 +21,29 @@ pub const BUFFER_BYTES: u64 = 4;
 pub const BINDING_COUNT: usize = 3;
 
 /// 3 つの束縛の offset（バイト）。
+///
+/// 橋の module の `bind_buffers` は offset を 0 に固定して束縛する。検査に渡す値と実際の束縛を揃えるため、
+/// すべて 0 であることをコンパイル時に縛る。0 以外にするときは `bind_buffers` の形も変える必要がある。
 pub const BINDING_OFFSETS: [u64; BINDING_COUNT] = [0; BINDING_COUNT];
+
+const _: () = {
+    let mut i = 0;
+    while i < BINDING_COUNT {
+        assert!(BINDING_OFFSETS[i] == 0);
+        i += 1;
+    }
+};
+
+/// dispatch の threadgroup の数（検査と dispatch の両方で使う）。
+pub const DISPATCH_GROUPS: [usize; 3] = [1, 1, 1];
+
+/// dispatch の threadgroup あたりのスレッド数（検査と dispatch の両方で使う）。
+pub const DISPATCH_THREADS: [usize; 3] = [1, 1, 1];
+
+/// 定数（`numel`）を `setBytes` で渡す index。[`CONSTANT_SLOT`] と同じ値。
+pub const CONSTANT_INDEX: usize = 3;
+
+const _: () = assert!(CONSTANT_SLOT as usize == CONSTANT_INDEX);
 
 /// 定数（`numel`）の slot。
 pub const CONSTANT_SLOT: u32 = 3;

@@ -62,11 +62,16 @@ fn dispatch_dims_reject_zero_and_oversize() {
         check_dispatch_dims(one, [1, 0, 1], 1024),
         Err(ArmError::LengthMismatch)
     );
-    let over = usize::try_from(u32::MAX).expect("64-bit") + 1;
-    assert_eq!(
-        check_dispatch_dims([over, 1, 1], one, usize::MAX),
-        Err(ArmError::LengthMismatch)
-    );
+    // `u32::MAX` 超えは `usize` で表せる環境だけで試す。
+    if let Some(over) = usize::try_from(u32::MAX)
+        .ok()
+        .and_then(|m| m.checked_add(1))
+    {
+        assert_eq!(
+            check_dispatch_dims([over, 1, 1], one, usize::MAX),
+            Err(ArmError::LengthMismatch)
+        );
+    }
     assert_eq!(
         check_dispatch_dims(one, [2, 1, 1], 1),
         Err(ArmError::ThreadsExceeded)
