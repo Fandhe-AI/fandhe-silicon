@@ -658,13 +658,7 @@ mod probe_process {
         );
         assert!(started.elapsed() < Duration::from_secs(10));
         let pid = std::fs::read_to_string(&pid_file).unwrap();
-        let alive = Command::new("kill")
-            .args(["-0", pid.trim()])
-            .stderr(std::process::Stdio::null())
-            .status()
-            .unwrap()
-            .success();
-        assert!(!alive, "the probe child is still running");
+        assert!(stopped(&pid), "the probe child is still running");
     }
 
     #[test]
@@ -677,14 +671,27 @@ mod probe_process {
         assert_times_out_and_leaves_no_child("p-closed", "exec 1>&-\nexec sleep 30");
     }
 
-    /// `pid` の process が生きているか。
-    fn alive(pid: &str) -> bool {
-        Command::new("kill")
-            .args(["-0", pid.trim()])
-            .stderr(std::process::Stdio::null())
-            .status()
-            .unwrap()
-            .success()
+    /// `pid` の process が動いていない（無い、または回収待ちの `Z`）ことを、短い期限の中で繰り返し確かめる。
+    ///
+    /// `ps -o stat=` の結果が空（無い）または `Z` で始まる（回収待ち）なら止まっている。動いている間は繰り返す。
+    fn stopped(pid: &str) -> bool {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let out = Command::new("ps")
+                .args(["-o", "stat=", "-p", pid.trim()])
+                .stderr(std::process::Stdio::null())
+                .output()
+                .unwrap();
+            let stat = String::from_utf8_lossy(&out.stdout);
+            let stat = stat.trim();
+            if stat.is_empty() || stat.starts_with('Z') {
+                return true;
+            }
+            if std::time::Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     /// 孫を持つ偽のスクリプトを短い上限で流し、直下の子も孫も残らないことを確かめる。
@@ -709,7 +716,7 @@ mod probe_process {
         );
         for file in [&pid_file, &grand_file] {
             let pid = std::fs::read_to_string(file).unwrap();
-            assert!(!alive(&pid), "a process of the probe is still running");
+            assert!(stopped(&pid), "a process of the probe is still running");
         }
     }
 
