@@ -2,17 +2,18 @@
 //!
 //! この crate で `unsafe` を書くのはこのファイルだけ（`src/lib.rs` の `mod metal;` の宣言にだけ lint の許可を付ける）。
 //! 呼び出し元は腕の試験（門の枠の `run_cell` に渡す腕）で、
-//! 外へ出すのは `unsafe fn` の [`run_g5`]（実行時に受けるカーネルの安全条件を呼び出し側が保証する）と、safe な [`run_g6`] と [`run_g7`] だけ。起動の表（[`crate::launch`]）の値を Metal の呼び出しに写し、
+//! 外へ出すのは `unsafe fn` の [`run_g5`]（実行時に受けるカーネルの安全条件を呼び出し側が保証する）と、safe な [`run_g6`]・[`run_g7`]・[`run_single_element_add_gpu_times`] だけ。起動の表（[`crate::launch`]）の値を Metal の呼び出しに写し、
 //! 完了を待ってからだけ出力を読む。`objc2-foundation` は使わず、`NSString` と 2 つの生成の呼び出しは
 //! `msg_send!` で扱う。エラーの中身は読まず、固定の [`ArmError`] にする。
 
 use std::ffi::c_void;
 use std::path::Path;
 use std::ptr::{self, NonNull};
+use std::time::Instant;
 
 use fandhe_silicon_core::parity::gemm_gate::{GateInputs, GateOutput};
 use fandhe_silicon_core::parity::gemm_population::{GemmGateArm, GemmGateCell};
-use objc2::rc::{Allocated, Retained};
+use objc2::rc::{Allocated, Retained, autoreleasepool};
 use objc2::runtime::{AnyClass, AnyObject, NSObjectProtocol, ProtocolObject};
 use objc2::{msg_send, sel};
 // コマンドラインのプログラムで `MTLCreateSystemDefaultDevice` が既定の device を返すには、
@@ -32,7 +33,12 @@ use crate::external::{
 use crate::launch::{
     BufferLayout, ConstantValue, Launch, OutputKind, crop_matrix, launch_for, pad_matrix, pad8_dim,
 };
-use crate::source::SourceError;
+use crate::single_add::{
+    BINDING_COUNT, BINDING_OFFSETS, CONSTANT_INDEX, DISPATCH_GROUPS, DISPATCH_THREADS, ELEMENTS,
+    LaunchTime, SingleAddGpuTimes, check_binding_offsets, check_dispatch_dims, check_final_value,
+    check_launch_counts, check_operands, is_warmup_launch, launch_time,
+};
+use crate::source::{ELEMENTWISE_ADD_ENTRY, SourceError, verify_elementwise_source};
 use crate::{ArmError, MetallibFacts, PipelineFacts, SourceFacts};
 
 /// UTF-8 を表す `NSStringEncoding` の値。
@@ -212,6 +218,162 @@ pub fn run_g6(
         }
         _ => Err(ArmError::DtypeMismatch),
     }
+}
+
+/// `numel`（buffer 3）。要素ごとの演算のカーネルが読む要素数。
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Numel {
+    value: u32,
+}
+
+/// 固定のソースの f32 の加算を、要素数 1 で `warmup + measured` 回だけ 1 つずつ投入し、投入ごとの時刻を返す。
+///
+/// `source` は device を作る前に [`verify_elementwise_source`] で固定の sha256 と照らし、
+/// 一致しないときは何もコンパイルせず `Err(ArmError::SourceMismatch)` を返す。回数は
+/// [`check_launch_counts`] で検査する。投入ごとの手順は、時刻を取る、束縛の宣言の検査、dispatch の大きさの検査、
+/// command buffer とエンコーダの作成、束縛の offset とバッファ長の比較、dispatch、`commit` の直後に時刻を取る、の順で、
+/// 続けて完了を待ち、完了の状態を確かめてから `GPUStartTime`・`GPUEndTime` を読む。
+/// 2 つの 1 要素のバッファを投入ごとに入れ替えて、定数 1.0 のバッファを足していき、
+/// 最後の値が投入の回数と一致しなければ `Err(ArmError::OutputMismatch)` を返す。
+/// 結果の列は投入の前に確保し、計時の区間の中では確保しない。
+/// GPU の時刻が不正なとき、または `GPUStartTime`・`GPUEndTime` のセレクタが実装されていないときは `Err(ArmError::InvalidGpuTime)`。
+pub fn run_single_element_add_gpu_times(
+    source: &str,
+    warmup: usize,
+    measured: usize,
+) -> Result<SingleAddGpuTimes, ArmError> {
+    let total = check_launch_counts(warmup, measured)?;
+    let source =
+        verify_elementwise_source(source.as_bytes()).map_err(|_| ArmError::SourceMismatch)?;
+    // device の作成から最後の照らしまでの一時オブジェクトは、この外側の pool が排出する。
+    // pool の外へ出すのは `SingleAddGpuTimes` か `ArmError` だけで、pool の中の参照は持ち出さない。
+    autoreleasepool(|_| add_with_device(source, warmup, measured, total))
+}
+
+/// 検査を終えた入力で device を作り、投入と最後の照らしまでを行う。外側の pool の中から呼ばれる。
+fn add_with_device(
+    source: &str,
+    warmup: usize,
+    measured: usize,
+    total: usize,
+) -> Result<SingleAddGpuTimes, ArmError> {
+    let device = MTLCreateSystemDefaultDevice().ok_or(ArmError::NoDevice)?;
+    let source_string = make_nsstring(source)?;
+    let library = new_library(&device, &source_string, &MTLCompileOptions::new())?;
+    let name_string = make_nsstring(ELEMENTWISE_ADD_ENTRY)?;
+    let function = new_function_by_name(&library, &name_string)?;
+    let pipeline = device
+        .newComputePipelineStateWithFunction_error(&function)
+        .map_err(|_| ArmError::PipelineFailed)?;
+    let max_threads = pipeline.maxTotalThreadsPerThreadgroup();
+    let max_buffer_bytes =
+        u64::try_from(device.maxBufferLength()).map_err(|_| ArmError::Overflow)?;
+
+    let elems = usize::try_from(ELEMENTS).map_err(|_| ArmError::Overflow)?;
+    let first = new_shared_buffer(&device, elems, size_of::<f32>())?;
+    let second = new_shared_buffer(&device, elems, size_of::<f32>())?;
+    let ones = new_shared_buffer(&device, elems, size_of::<f32>())?;
+    zero_buffer(&first)?;
+    zero_buffer(&second)?;
+    write_buffer(&ones, &[1.0_f32])?;
+    let lens: [usize; BINDING_COUNT] = [first.length(), ones.length(), second.length()];
+    let mut buffer_lens = [0_u64; BINDING_COUNT];
+    for (out, len) in buffer_lens.iter_mut().zip(lens) {
+        *out = u64::try_from(len).map_err(|_| ArmError::Overflow)?;
+    }
+
+    let mut warmup_times = Vec::new();
+    warmup_times
+        .try_reserve_exact(warmup)
+        .map_err(|_| ArmError::AllocationFailed)?;
+    let mut measured_times = Vec::new();
+    measured_times
+        .try_reserve_exact(measured)
+        .map_err(|_| ArmError::AllocationFailed)?;
+
+    let queue = device.newCommandQueue().ok_or(ArmError::AllocationFailed)?;
+    let numel = Numel { value: ELEMENTS };
+    let (mut current, mut next) = (&first, &second);
+    for index in 0..total {
+        // 1 回分の Objective-C の一時オブジェクトを、計時の区間の外（`commit` の後に時刻を取り終えてから）で
+        // 排出するため、pool は `Instant::now()` より前に開く。失敗の経路も pool の中で閉じる。
+        let time = autoreleasepool(|_| -> Result<LaunchTime, ArmError> {
+            let started = Instant::now();
+            check_operands(buffer_lens, max_buffer_bytes)?;
+            check_dispatch_dims(DISPATCH_GROUPS, DISPATCH_THREADS, max_threads)?;
+            let command_buffer = queue.commandBuffer().ok_or(ArmError::SubmitFailed)?;
+            let encoder = command_buffer
+                .computeCommandEncoder()
+                .ok_or(ArmError::SubmitFailed)?;
+            if let Err(e) = check_binding_offsets(BINDING_OFFSETS, buffer_lens) {
+                // 作ったエンコーダは閉じてから捨てる。
+                encoder.endEncoding();
+                return Err(e);
+            }
+            encoder.setComputePipelineState(&pipeline);
+            // 束縛は slot 0 が読み取りの `current`、slot 1 が読み取りの `ones`、slot 2 が書き込み先の `next`。
+            // 固定のソースの `ew_add_f32` は、slot 0・1 を読み取り、slot 2 に書き、slot 3 を `u32` の要素数として読む。
+            // 書き込み・読み出しは、グリッドの位置が要素数より小さいときの同じ位置の要素だけ。要素数 1・グリッド 1 の
+            // この投入が触るのは、3 つのバッファの要素 0（先頭の 4 バイト）だけで、各バッファは 1 要素分の長さを持つ。
+            // 検査した `buffer_lens`・`BINDING_OFFSETS`・`DISPATCH_*` と、ここで束縛・dispatch する値は同じ定数・同じバッファ。
+            bind_buffers(&encoder, &[current, &ones, next]);
+            set_bytes(&encoder, &numel, CONSTANT_INDEX);
+            encoder.dispatchThreadgroups_threadsPerThreadgroup(
+                MTLSize {
+                    width: DISPATCH_GROUPS[0],
+                    height: DISPATCH_GROUPS[1],
+                    depth: DISPATCH_GROUPS[2],
+                },
+                MTLSize {
+                    width: DISPATCH_THREADS[0],
+                    height: DISPATCH_THREADS[1],
+                    depth: DISPATCH_THREADS[2],
+                },
+            );
+            encoder.endEncoding();
+            command_buffer.commit();
+            // 時刻は `commit` の直後に取り、変換の失敗は完了の待ちの後に返す。
+            let elapsed = started.elapsed();
+            command_buffer.waitUntilCompleted();
+            if command_buffer.status() != MTLCommandBufferStatus::Completed {
+                return Err(ArmError::SubmitFailed);
+            }
+            let (start, end) = command_buffer_gpu_seconds(&command_buffer)?;
+            launch_time(elapsed, start, end)
+        })?;
+        if is_warmup_launch(index, warmup) {
+            warmup_times.push(time);
+        } else {
+            measured_times.push(time);
+        }
+        std::mem::swap(&mut current, &mut next);
+    }
+
+    // 最後の投入の出力は、入れ替えの後の `current` にある。
+    let last = read_buffer::<f32>(current, 1)?;
+    check_final_value(last.first().copied(), total)?;
+    Ok(SingleAddGpuTimes {
+        warmup: warmup_times,
+        measured: measured_times,
+        max_total_threads_per_threadgroup: max_threads,
+    })
+}
+
+/// 完了した command buffer の `GPUStartTime`・`GPUEndTime`（秒）を読んで返す。
+///
+/// 呼び出し側は完了の状態を確かめた後にだけ呼ぶ。呼ぶ前に 2 つのセレクタの実装を確かめ、無ければ `InvalidGpuTime`。
+fn command_buffer_gpu_seconds(
+    command_buffer: &ProtocolObject<dyn MTLCommandBuffer>,
+) -> Result<(f64, f64), ArmError> {
+    if !command_buffer.respondsToSelector(sel!(GPUStartTime))
+        || !command_buffer.respondsToSelector(sel!(GPUEndTime))
+    {
+        return Err(ArmError::InvalidGpuTime);
+    }
+    let start = command_buffer.GPUStartTime();
+    let end = command_buffer.GPUEndTime();
+    Ok((start, end))
 }
 
 /// 門の `G7` のセルを、MSL から作った metallib で 1 回だけ投入し、出力（M×N、行優先）と事実を返す。
@@ -624,6 +786,9 @@ fn bind_buffers(
     // `run_g5` の `# Safety` の契約として呼び出し側が保証する（照合・入口名の形の検査・検証レイヤーは
     // 補助で、データ競合や束縛の契約までは保証しない）。内容は kernel が読む型（f32 か binary16）の
     // 行優先の列で、C だけが書かれる。
+    // 要素ごとの加算の腕（`run_single_element_add_gpu_times`）では、固定のソースの入口が slot 0・1 を読み、
+    // slot 2 に書くだけで、要素数 1・グリッド 1 のため各バッファの先頭の 1 要素にしか触れない
+    // （呼び出し箇所のコメントに根拠がある）。
     unsafe {
         for (index, buffer) in buffers.iter().enumerate() {
             encoder.setBuffer_offset_atIndex(Some(&***buffer), 0, index);

@@ -172,3 +172,43 @@ TASK-1008 の 5/5（#6313）として、ここまでの成果物を本リポで�
 | 表の行 | 前の値 → 今の値 | 測ったコマンド |
 | ------ | --------------- | -------------- |
 | 完了の条件の確かめの表の項目 1（`members` と `record:` の行） | `members = ["crates/cpu-ops-arm", "crates/detect", "crates/metal-gemm-arm", "crates/perf"]`（4 件）、`measure_pkgs=4 measure_contract_pkgs=1` → `members = ["crates/cpu-ops-arm", "crates/detect", "crates/kernel-accept", "crates/metal-gemm-arm", "crates/perf"]`（5 件）、`measure_pkgs=5 measure_contract_pkgs=2`（`measure_forbidden=0`、`exclude` は変わらない。終了コード 0） | `grep -n '^members' measure/Cargo.toml`、`grep -n '^exclude' Cargo.toml`、`make upper-layer-check` |
+
+## 今の値の補い（base 4f2e2aac）
+
+記録時点の表と既存の節は書き換えない。以下は base `4f2e2aac` の上で観測した今の値（TASK-2950 のポインタ）。
+
+| 表の行 | 前の値 → 今の値 | 確かめ方 |
+| ------ | --------------- | -------- |
+| 橋の module から出す関数 | `run_g5`・`run_g6`・`run_g7` → 加えて safe な `run_single_element_add_gpu_times`（固定のソースの f32 の加算を要素数 1 で投入し、投入ごとの CPU の時間と GPU の時間〔整数 ns〕を warmup と計測に分けて返す）。ソースは `src/source.rs` の `ELEMENTWISE_SOURCE_SHA256` で照らし、合わなければ `SourceMismatch` | `grep -n 'pub use metal' measure/crates/metal-gemm-arm/src/lib.rs`、`grep -n 'pub fn run_single_element_add_gpu_times' measure/crates/metal-gemm-arm/src/metal.rs` |
+| OS に依らない部分 | なし → `src/single_add.rs`（回数・dispatch の大きさ・束縛の宣言の検査と、GPU の時刻の秒の差を整数 ns にする関数）。試験は `tests/single_add.rs`（13 本） | `grep -c '^#\[test\]' measure/crates/metal-gemm-arm/tests/single_add.rs` |
+| `ArmError` の variant | 18 件 → 20 件（`OutputMismatch`・`InvalidGpuTime` が加わる） | `sed -n '/^pub enum ArmError/,/^}/p' measure/crates/metal-gemm-arm/src/lib.rs` |
+| device の要る試験 | `#[ignore]` 付きは `gate`・`device`・`gate_g7`・`gate_g5` → 加えて `tests/single_element_add_gpu_times.rs`（3 本のうち `#[ignore]` 付きは 2 本。`FANDHE_SILICON_ELEMENTWISE_SOURCE` にソースのパスを渡す。`unsafe fn` を呼ばないので `allow(unsafe_code)` は付かない） | `grep -c '^#\[ignore' measure/crates/metal-gemm-arm/tests/single_element_add_gpu_times.rs` |
+
+### 要素ごとの演算のソースの取得と試験の流し方
+
+2 引数の形（clone と書き出し先だけを渡す）は GEMM のソースを取り出すので、要素ごとの演算の試験には使えない。
+5 引数の形に `src/source.rs` の `SOURCE_REV`・`ELEMENTWISE_SOURCE_PATH`・`ELEMENTWISE_SOURCE_SHA256` を渡す（`CLONE` は該当のリポジトリの clone、`OUTPUT` は repo の外の書き出し先）。
+64 桁の小文字の 16 進で渡す値は `ELEMENTWISE_SOURCE_SHA256` で、定数と一致する。
+
+Metal の device がある macOS で流し、`#[ignore]` 付きの 2 本が実際に流れて合格したことを出力で確かめる（試験ファイルは `#![cfg(target_os = "macos")]` なので、ほかの OS では 0 本のまま成功する。下の例は macOS 以外では失敗させる）。
+
+```sh
+(
+  set -eu
+  [ "$(uname -s)" = Darwin ]
+  # 取得元の clone のパス（例）と、repo の外の一時ディレクトリの下の、まだ無い書き出し先。
+  CLONE="$HOME/src/fandhe-ai"
+  WORK="$(mktemp -d)"
+  trap 'rm -rf "$WORK"' EXIT
+  OUTPUT="$WORK/elementwise.metal"
+
+  cargo run --manifest-path measure/Cargo.toml -p measure-metal-gemm-arm --bin fetch-kernel-source -- \
+    "$CLONE" "$OUTPUT" b3c935c7d5816766c272388bc90b4e02fd498d7a \
+    crates/backend-metal/src/shaders/elementwise.metal \
+    3e2056a2849fca0b4ecde463d18a0109253a9ee9a1dba01c87edd0e863558bad
+
+  # 取得したファイルで、この試験ファイルだけを流す。
+  FANDHE_SILICON_ELEMENTWISE_SOURCE="$OUTPUT" cargo test --manifest-path measure/Cargo.toml \
+    -p measure-metal-gemm-arm --test single_element_add_gpu_times -- --ignored
+)
+```
