@@ -73,6 +73,7 @@ bin `gpu-resolution` は、`measure-metal-gemm-arm` の `run_single_element_add_
 | ---- | -- |
 | 引数（すべて必須。`--session-ref` だけ任意で、無ければ `_none`） | `--run-id`・`--session-ref`・`--repo-commit`・`--out-dir`（作らない。在るディレクトリ）・`--probe-script`（起動する `scripts/metal-session.sh` のパス）・`--kernel-source`（固定の sha256 と照らすカーネルのソース）・`--cpu`・`--os-version`・`--rustc-version`・`--xcode-version`・`--metal-toolchain`。未知の引数・重複・値の欠け・必須の欠け・形に合わない値は、標準出力に書かず終了コード 2 |
 | 手順 | 出力先の事前確認（ディレクトリが無い・記録のファイルが既にあるときは測らずに失敗）→ 測定の直前の probe → 測定 → 測定の直後の probe → 分解能の算出 → 記録の書き出し → 結果の 1 行（出力へ直に書く。記録を書いた後に標準出力へ書けなければ終了コード 1） |
+| 機種の確認 | 測る前に `/usr/sbin/system_profiler -json -detailLevel mini SPHardwareDataType` を probe と同じ時間の上限・プロセスグループの扱いで流し、`machine_name` だけを読んで、記録の機材の名前に当たる機種名（`gpu.rs` の定数 1 か所）と完全一致しなければ測らずに失敗（終了コード 1）。読めない出力も同じ。出力の中身は誤り・記録に出さない |
 | probe | `<パス> probe` をシェルを介さずに起動する（標準入力・標準エラーは捨てる。相対パスは絶対パスにして起動する）。終了コードが 0 でない・標準出力が 65536 バイトを超える・起動できない・60 秒（`PROBE_TIMEOUT`）の中に終わらないときは失敗（独立したプロセスグループで起動し、時間切れ・出力の上限超過ではグループへ TERM、1 秒の猶予の後に KILL を送って直下の子を回収する。期限を過ぎてからの成功も失敗）。標準出力は `measure_perf::probe::env_snapshot_from_probe` に渡し、断面を作れないときも失敗 |
 | 記録 | 測定と 2 回の probe がすべて成功した後に、`<out-dir>/<run-id>.json` へ 1 回だけ書く（既存のファイルは上書きしない）。失敗の経路ではファイルを残さない |
 | 分解能 | 計測の区間の 1,000 個の GPU 時間（整数 ns）の、異なる値の間の 0 でない最小の差。異なる値が 2 つ未満（全投入が同じ値を含む）なら `NoDistinctPair` で終了コード 1 となり、記録も書かない |
@@ -97,6 +98,7 @@ bin `gpu-resolution` は、`measure-metal-gemm-arm` の `run_single_element_add_
 | `an_unusable_snapshot_or_measurement_or_clock_writes_nothing` | `unavailable` が非空の probe の出力・測定の失敗・壁時計が秒未満で戻るときは、何も書かない |
 | `a_failing_stdout_is_an_output_error_after_the_record_is_written` | 標準出力に書けないときは `Output`（終了コード 1） |
 | `the_written_record_is_eligible_in_a_synthetic_session` | 合成の回の記録と書いた記録を `scripts/perf-record-check.sh --session` に渡すと、終了コード 0 で `session: eligible` と `run 1: eligible` |
+| `the_machine_name_must_equal_the_expected_name_exactly`・`an_unreadable_machine_output_is_refused` | 合成の出力で、完全一致だけが通り、前後の空白・大文字小文字の違い・空・欠け・型の誤りは `Machine`。文言は固定 |
 | `probe_process::*`（unix） | 偽のスクリプトを `probe` の引数つきで起動して標準出力を返す・終了コード 1・上限を超える出力・無いファイルは失敗。出力せず終わらない・標準出力を閉じて終わらない偽のスクリプトは、短い上限（`run_probe_within`）で失敗し、子が残らない。失敗する probe では測らず、ファイルを残さない |
 | `run_main_exits_2_for_usage_errors_with_an_empty_stdout`・`run_main_rejects_a_non_utf8_argument_with_exit_code_2` | 引数の誤りは 2、標準出力は空 |
 | `run_main_fails_with_exit_code_1_outside_macos`（macOS 以外） | 引数が正しくても終了コード 1 で、記録を作らない |

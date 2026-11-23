@@ -24,6 +24,7 @@ use measure_metal_gemm_arm::single_add::{
 };
 use measure_metal_gemm_arm::source::{ELEMENTWISE_ADD_ENTRY, ELEMENTWISE_SOURCE_SHA256};
 use measure_perf::evidence::{HashTable, VersionTable};
+use measure_perf::jsonread;
 use measure_perf::probe::{ProbeError, env_snapshot_from_probe};
 use measure_perf::record::{
     AdapterBackend, BackendEnv, Body, BuildProfile, DeviceName, EnvSnapshot, Envelope, Environment,
@@ -62,6 +63,18 @@ pub const LIBRARY_VERSIONS: [(&str, &str); 3] = [
     ("objc2-metal", "0.3.2"),
 ];
 
+/// 記録の機材の名前に当たる、実機の機種名。測る前に実機の機種名と完全一致を求める（この定数が比較の 1 か所）。
+const EXPECTED_MACHINE_NAME: &str = "Mac mini";
+
+/// 実機の機種名を読むコマンド。
+const PROFILER_PROGRAM: &str = "/usr/sbin/system_profiler";
+
+/// [`PROFILER_PROGRAM`] の引数。機種名（`machine_name`）だけを読めればよいので詳細度は最小にする。
+const PROFILER_ARGS: [&str; 4] = ["-json", "-detailLevel", "mini", "SPHardwareDataType"];
+
+/// 機種名を読むコマンドの出力を読む上限（バイト）。
+pub const PROFILER_MAX_BYTES: usize = 256 * 1024;
+
 /// ビルド時に埋め込む `measure/Cargo.lock`。
 const CARGO_LOCK: &[u8] = include_bytes!("../../../Cargo.lock");
 
@@ -97,6 +110,8 @@ pub enum GpuError {
     Record(RecordError),
     /// 標準出力に書けない。
     Output,
+    /// 実機の機種名を読めない、または記録の機材の名前と一致しない。
+    Machine,
     /// この OS では測れない。
     Unsupported,
 }
@@ -118,6 +133,7 @@ impl fmt::Display for GpuError {
             Self::Value => f.write_str("value cannot be recorded"),
             Self::Record(e) => write!(f, "record failed: {e}"),
             Self::Output => f.write_str("cannot write the output"),
+            Self::Machine => f.write_str("machine name could not be confirmed"),
             Self::Unsupported => f.write_str("measurement is supported on macOS only"),
         }
     }
@@ -457,6 +473,46 @@ pub fn run_probe_with_grace(
     run_bounded(&path, &["probe"], timeout, grace, PROBE_MAX_BYTES).map_err(|_| GpuError::Probe)
 }
 
+/// 実機の機種名を読むコマンドを、probe と同じ時間の上限とプロセスグループの扱いで流し、標準出力を返す。
+pub fn run_machine_profiler() -> Result<Vec<u8>, GpuError> {
+    run_bounded(
+        Path::new(PROFILER_PROGRAM),
+        &PROFILER_ARGS,
+        PROBE_TIMEOUT,
+        TERM_GRACE,
+        PROFILER_MAX_BYTES,
+    )
+    .map_err(|_| GpuError::Machine)
+}
+
+/// 機種名を読むコマンドの出力から `machine_name` だけを読み、`expected` と完全一致するかを確かめる。
+///
+/// 読めない出力（JSON でない・`SPHardwareDataType` の先頭が無い・`machine_name` が文字列でない）と不一致は
+/// どちらも [`GpuError::Machine`]。出力の中身は誤りにも記録にも出さない。
+pub fn confirm_machine_named(
+    read: impl FnOnce() -> Result<Vec<u8>, GpuError>,
+    expected: &str,
+) -> Result<(), GpuError> {
+    let root = jsonread::parse(&read()?).map_err(|_| GpuError::Machine)?;
+    let name = root
+        .get("SPHardwareDataType")
+        .and_then(|v| v.as_array())
+        .and_then(|a| a.first())
+        .and_then(|h| h.get("machine_name"))
+        .and_then(|n| n.as_str())
+        .ok_or(GpuError::Machine)?;
+    if name == expected {
+        Ok(())
+    } else {
+        Err(GpuError::Machine)
+    }
+}
+
+/// [`confirm_machine_named`] を記録の機材の名前に当たる機種名で行う。
+pub fn confirm_machine(read: impl FnOnce() -> Result<Vec<u8>, GpuError>) -> Result<(), GpuError> {
+    confirm_machine_named(read, EXPECTED_MACHINE_NAME)
+}
+
 /// 壁時計の今の時刻（UNIX 時刻からの経過。秒未満を含む）。実の device で測る経路だけが使う。
 #[cfg(target_os = "macos")]
 fn wall_now() -> Result<Duration, GpuError> {
@@ -548,6 +604,7 @@ fn run_device(config: &GpuConfig, out: &mut impl Write) -> Result<(), GpuError> 
     let build = BuildInfo::current()?;
     let source = load_source_against(&config.kernel_source, &ELEMENTWISE_SOURCE_SHA256)
         .map_err(|_| GpuError::Source)?;
+    confirm_machine(run_machine_profiler)?;
     run_with(
         config,
         &build,

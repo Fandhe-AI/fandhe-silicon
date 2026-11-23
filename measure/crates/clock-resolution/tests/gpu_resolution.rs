@@ -8,8 +8,8 @@
 use fandhe_silicon_core::hash::sha256_bytes;
 use measure_clock_resolution::gpu::{
     BuildInfo, GPU_MEASURED, GPU_WARMUP, GpuConfig, GpuError, LIBRARY_VERSIONS, PROBE_MAX_BYTES,
-    RunValues, build_record, cargo_lock_sha256, parse_gpu_args, resolution_of, run_main, run_probe,
-    run_probe_with_grace, run_with, validation_layers_from,
+    RunValues, build_record, cargo_lock_sha256, confirm_machine_named, parse_gpu_args,
+    resolution_of, run_main, run_probe, run_probe_with_grace, run_with, validation_layers_from,
 };
 use measure_clock_resolution::{ResolutionError, runs};
 use measure_metal_gemm_arm::ArmError;
@@ -853,4 +853,44 @@ fn a_validation_variable_that_is_present_enables_the_layers_whatever_its_value()
         ValidationLayers::Enabled
     );
     assert_eq!(with(&[("OTHER", "1")]), ValidationLayers::Disabled);
+}
+
+#[test]
+fn the_machine_name_must_equal_the_expected_name_exactly() {
+    let json = |name: &str| {
+        format!("{{\"SPHardwareDataType\":[{{\"machine_name\":\"{name}\",\"other\":1}}]}}")
+            .into_bytes()
+    };
+    let check = |bytes: Vec<u8>| confirm_machine_named(|| Ok(bytes), "Example Machine");
+    assert_eq!(check(json("Example Machine")), Ok(()));
+    for wrong in ["Example machine", "Example Machine ", "Example", ""] {
+        assert_eq!(check(json(wrong)), Err(GpuError::Machine), "{wrong:?}");
+    }
+}
+
+#[test]
+fn an_unreadable_machine_output_is_refused() {
+    let check = |bytes: &[u8]| confirm_machine_named(|| Ok(bytes.to_vec()), "Example Machine");
+    for bad in [
+        &b""[..],
+        b"not json",
+        b"{}",
+        b"{\"SPHardwareDataType\":[]}",
+        b"{\"SPHardwareDataType\":{}}",
+        b"{\"SPHardwareDataType\":[{}]}",
+        b"{\"SPHardwareDataType\":[{\"machine_name\":null}]}",
+        b"{\"SPHardwareDataType\":[{\"machine_name\":7}]}",
+    ] {
+        assert_eq!(check(bad), Err(GpuError::Machine));
+    }
+    // 読めない出力は文言に中身を含まない。
+    assert_eq!(
+        GpuError::Machine.to_string(),
+        "machine name could not be confirmed"
+    );
+    // コマンドの失敗はそのまま返る。
+    assert_eq!(
+        confirm_machine_named(|| Err(GpuError::Machine), "Example Machine"),
+        Err(GpuError::Machine)
+    );
 }
