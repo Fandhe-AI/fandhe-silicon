@@ -120,10 +120,8 @@ pub fn run_bounded(
                 return Err(RunFailure);
             }
             Ok(None) => thread::sleep(POLL_STEP.min(deadline.saturating_duration_since(now))),
-            Err(_) => {
-                terminate(&mut child, grace);
-                return Err(RunFailure);
-            }
+            // 状態を読めない子は回収済みで pid が再利用されているおそれがあるので、シグナルを送らない。
+            Err(_) => return Err(RunFailure),
         }
     }
 }
