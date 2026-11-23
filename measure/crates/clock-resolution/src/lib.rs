@@ -15,6 +15,7 @@
 //! spec との対応: `docs/spec/05-tasks.md` の TASK-2950（ポインタのみ）。
 
 pub mod gpu;
+pub mod process;
 
 use measure_perf::record::{CommitSha, Id, RecordError, SessionRef, UtcTime};
 use measure_perf::sample::duration_to_ns;

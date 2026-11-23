@@ -9,7 +9,7 @@ use fandhe_silicon_core::hash::sha256_bytes;
 use measure_clock_resolution::gpu::{
     BuildInfo, GPU_MEASURED, GPU_WARMUP, GpuConfig, GpuError, LIBRARY_VERSIONS, PROBE_MAX_BYTES,
     RunValues, build_record, cargo_lock_sha256, parse_gpu_args, resolution_of, run_main, run_probe,
-    run_probe_within, run_with, validation_layers_from,
+    run_probe_with_grace, run_with, validation_layers_from,
 };
 use measure_clock_resolution::{ResolutionError, runs};
 use measure_metal_gemm_arm::ArmError;
@@ -614,7 +614,11 @@ mod probe_process {
         let path = script(&dir, &format!("echo $$ > '{}'\n{body}", pid_file.display()));
         let started = std::time::Instant::now();
         assert_eq!(
-            run_probe_within(&path, Duration::from_millis(300)),
+            run_probe_with_grace(
+                &path,
+                Duration::from_millis(300),
+                Duration::from_millis(100)
+            ),
             Err(GpuError::Probe)
         );
         assert!(started.elapsed() < Duration::from_secs(10));
@@ -636,6 +640,76 @@ mod probe_process {
     #[test]
     fn a_probe_that_closes_stdout_but_never_ends_times_out_and_is_killed() {
         assert_times_out_and_leaves_no_child("p-closed", "exec 1>&-\nexec sleep 30");
+    }
+
+    /// `pid` の process が生きているか。
+    fn alive(pid: &str) -> bool {
+        Command::new("kill")
+            .args(["-0", pid.trim()])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+    }
+
+    /// 孫を持つ偽のスクリプトを短い上限で流し、直下の子も孫も残らないことを確かめる。
+    fn assert_descendant_is_gone(tag: &str, prelude: &str) {
+        let dir = TempDir::new(tag);
+        let (pid_file, grand_file) = (dir.0.join("pid"), dir.0.join("grand"));
+        let path = script(
+            &dir,
+            &format!(
+                "{prelude}\nsleep 30 &\necho $! > '{}'\necho $$ > '{}'\nwhile :; do sleep 1; done",
+                grand_file.display(),
+                pid_file.display()
+            ),
+        );
+        assert_eq!(
+            run_probe_with_grace(
+                &path,
+                Duration::from_millis(400),
+                Duration::from_millis(100)
+            ),
+            Err(GpuError::Probe)
+        );
+        for file in [&pid_file, &grand_file] {
+            let pid = std::fs::read_to_string(file).unwrap();
+            assert!(!alive(&pid), "a process of the probe is still running");
+        }
+    }
+
+    #[test]
+    fn a_timed_out_probe_leaves_no_grandchild() {
+        assert_descendant_is_gone("p-grand", "");
+    }
+
+    #[test]
+    fn a_probe_group_that_ignores_term_is_killed_after_the_grace() {
+        assert_descendant_is_gone("p-ignore-term", "trap '' TERM");
+    }
+
+    #[test]
+    fn an_exit_after_the_deadline_is_not_accepted() {
+        use measure_clock_resolution::process::accept_exit;
+        use std::time::Instant;
+        let deadline = Instant::now();
+        assert!(accept_exit(true, deadline, deadline));
+        assert!(!accept_exit(
+            true,
+            deadline + Duration::from_nanos(1),
+            deadline
+        ));
+        assert!(!accept_exit(false, deadline, deadline));
+    }
+
+    #[test]
+    fn a_probe_that_finishes_after_its_deadline_is_a_failure() {
+        let dir = TempDir::new("p-late");
+        let path = script(&dir, "sleep 1\nprintf '{}'");
+        assert_eq!(
+            run_probe_with_grace(&path, Duration::from_millis(200), Duration::from_millis(50)),
+            Err(GpuError::Probe)
+        );
     }
 
     #[test]

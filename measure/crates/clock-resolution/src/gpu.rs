@@ -11,6 +11,7 @@
 //! 記録の組み立て（[`build_record`]）・分解能の算出・引数の解析は device に触れない純粋な関数で、
 //! 失敗の文言は固定の英語にし、環境の値・probe の中身・パスを含めない。
 
+use crate::process::{TERM_GRACE, run_bounded};
 use crate::{
     Config, Resolution, ResolutionError, args_from_os, check_time_order, gpu_resolution,
     parse_base, parse_keys, report_error, reserve, write_summary_json,
@@ -33,12 +34,9 @@ use measure_perf::record::{
 use measure_perf::sample::{PhaseSamples, SampleCounts, SubmissionSample};
 use std::ffi::OsString;
 use std::fmt;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::sync::mpsc;
-use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 #[cfg(target_os = "macos")]
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -436,73 +434,27 @@ pub const PROBE_TIMEOUT: Duration = Duration::from_secs(60);
 /// `script probe` をシェルを介さずに起動し、標準出力のバイト列を返す。上限は [`PROBE_TIMEOUT`]。
 ///
 /// 相対パスは絶対パスにしてから起動する（`PATH` を探させない）。標準入力・標準エラーは捨てる。
-/// 標準出力が [`PROBE_MAX_BYTES`] を超える・読めない・終了コードが 0 でない・起動できない・時間切れのときは [`GpuError::Probe`]。
+/// 標準出力が [`PROBE_MAX_BYTES`] を超える・読めない・終了コードが 0 でない・起動できない・時間切れ（期限の後の成功を含む）のときは [`GpuError::Probe`]。
 pub fn run_probe(script: &Path) -> Result<Vec<u8>, GpuError> {
     run_probe_within(script, PROBE_TIMEOUT)
 }
 
-/// 子を止めて回収する。失敗は無視する（既に終わっていてよい）。
-fn stop(child: &mut Child) {
-    let _ = child.kill();
-    let _ = child.wait();
-}
-
 /// [`run_probe`] の本体。起動から終了までを `timeout` の中で待つ。
 ///
-/// 読み取りは別スレッドで行い、`recv_timeout` で待つ。時間切れでは子を `kill` して `wait` し、
-/// 読み取りスレッドは `join` しない（孫が標準出力を持ち続けても詰まらない）。
-/// 標準出力が閉じても子が終わらないときは、残りの時間の中で `try_wait` で待ち、切れたら `kill` と `wait`。
+/// 起動・待ち・時間切れの扱いは [`crate::process::run_bounded`] に従う（独立したプロセスグループで起動し、
+/// 時間切れや上限超過ではグループへ `TERM`、[`TERM_GRACE`] の後に `KILL`）。
 pub fn run_probe_within(script: &Path, timeout: Duration) -> Result<Vec<u8>, GpuError> {
-    let deadline = Instant::now().checked_add(timeout).ok_or(GpuError::Probe)?;
+    run_probe_with_grace(script, timeout, TERM_GRACE)
+}
+
+/// [`run_probe_within`] の、`TERM` から `KILL` までの猶予も引数に取る版（試験が短くするために公開する）。
+pub fn run_probe_with_grace(
+    script: &Path,
+    timeout: Duration,
+    grace: Duration,
+) -> Result<Vec<u8>, GpuError> {
     let path = std::path::absolute(script).map_err(|_| GpuError::Probe)?;
-    let mut child = Command::new(path)
-        .arg("probe")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|_| GpuError::Probe)?;
-    let Some(stdout) = child.stdout.take() else {
-        stop(&mut child);
-        return Err(GpuError::Probe);
-    };
-    let Ok(limit) = u64::try_from(PROBE_MAX_BYTES + 1) else {
-        stop(&mut child);
-        return Err(GpuError::Probe);
-    };
-    let (tx, rx) = mpsc::channel();
-    let spawned = thread::Builder::new().spawn(move || {
-        let mut bytes = Vec::new();
-        let read = stdout.take(limit).read_to_end(&mut bytes);
-        // 受け手が時間切れで去っていたら送れないが、捨ててよい。
-        let _ = tx.send(read.map(|_| bytes));
-    });
-    if spawned.is_err() {
-        stop(&mut child);
-        return Err(GpuError::Probe);
-    }
-    let remaining = deadline.saturating_duration_since(Instant::now());
-    let bytes = match rx.recv_timeout(remaining) {
-        Ok(Ok(bytes)) if bytes.len() <= PROBE_MAX_BYTES => bytes,
-        _ => {
-            stop(&mut child);
-            return Err(GpuError::Probe);
-        }
-    };
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) if status.success() => return Ok(bytes),
-            Ok(Some(_)) | Err(_) => {
-                stop(&mut child);
-                return Err(GpuError::Probe);
-            }
-            Ok(None) if Instant::now() >= deadline => {
-                stop(&mut child);
-                return Err(GpuError::Probe);
-            }
-            Ok(None) => thread::sleep(Duration::from_millis(5)),
-        }
-    }
+    run_bounded(&path, &["probe"], timeout, grace, PROBE_MAX_BYTES).map_err(|_| GpuError::Probe)
 }
 
 /// 壁時計の今の時刻（UNIX 時刻からの経過。秒未満を含む）。実の device で測る経路だけが使う。
