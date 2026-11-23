@@ -16,8 +16,11 @@ use crate::ArmError;
 /// 加算の 1 つの束縛が持つ要素数。
 pub const ELEMENTS: u32 = 1;
 
-/// 1 つの束縛のバイト数（f32 が 1 要素）。
-pub const BUFFER_BYTES: u64 = 4;
+/// 1 つの束縛のバイト数（f32 が [`ELEMENTS`] 要素）。
+pub const BUFFER_BYTES: u64 = ELEMENTS_U64 * 4;
+
+/// [`ELEMENTS`] を `u64` にした値。`u32` から `u64` への変換で値は失われない。
+const ELEMENTS_U64: u64 = ELEMENTS as u64;
 
 /// 束縛（buffer 0〜2）の数。
 pub const BINDING_COUNT: usize = 3;
@@ -116,7 +119,8 @@ pub fn check_operands(
     buffer_lens: [u64; BINDING_COUNT],
     max_buffer_bytes: u64,
 ) -> Result<(), ArmError> {
-    static SHAPE: [u64; 1] = [1];
+    // 宣言の形は `ELEMENTS` から導き、バッファの確保と `numel` と同じ定数を見る。
+    static SHAPE: [u64; 1] = [ELEMENTS_U64];
     static STRIDE: [i64; 1] = [1];
     let buffer_spec = |slot: u32| OperandSpec {
         slot,
