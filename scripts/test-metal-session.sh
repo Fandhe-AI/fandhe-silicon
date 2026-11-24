@@ -1080,6 +1080,18 @@ expect "run: gate cell over 64 bytes" 2 "too long"
 
 # ---- pinned-build ----
 
+# under_and_gone <パス> <親>: パスが親の下にあり、いま存在しなければ 0（`$(...)` の外に置く。bash 3.2 は
+# `$(...)` の中の case のパターンの `)` を読み違える）。
+under_and_gone() {
+  case "$1" in
+    "$2"/*)
+      if [ -e "$1" ]; then echo 1; else echo 0; fi
+      ;;
+    *) echo 1 ;;
+  esac
+}
+
+
 # 一時のリポジトリ（本体と lib.sh の写し・空の measure/Cargo.toml）で流す。本物のリポジトリは触らない。
 pb="${work}/pb"
 pbrepo="${pb}/repo"
@@ -1258,7 +1270,7 @@ rm -f "${PB_REC}"
 TMPDIR="${odd_tmp}" msp pinned-build --target-dir "${pbt}"
 expect "pinned-build: TMPDIR with a space and a quote works" 0
 odd_home="$(sed -n 's/^ENV:CARGO_HOME=//p' "${PB_REC}")"
-check "pinned-build: the temporary CARGO_HOME lived under that TMPDIR and is removed" "$(case "${odd_home}" in "${odd_tmp}"/*) [ ! -e "${odd_home}" ] && echo 0 || echo 1 ;; *) echo 1 ;; esac)"
+check "pinned-build: the temporary CARGO_HOME lived under that TMPDIR and is removed" "$(under_and_gone "${odd_home}" "${odd_tmp}")"
 check "pinned-build: nothing is left in that TMPDIR" "$([ -z "$(ls -A -- "${odd_tmp}")" ] && echo 0 || echo 1)"
 
 # INT・TERM を受けたら、cargo を止めて、一時の CARGO_HOME を消し、非 0（130・143）で終わる。
