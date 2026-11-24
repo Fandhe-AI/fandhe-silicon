@@ -226,8 +226,22 @@ PY
 
 # ---- pinned-build ----
 
-# pinned-build が使う一時のディレクトリ（EXIT の trap が読む。値は trap の文字列に展開しない）。
+# pinned-build が使う一時のディレクトリと、出力先の中の印のディレクトリ（EXIT の trap が読む。値は trap の文字列に展開しない）。
 PINNED_TMP=""
+PINNED_LOCK=""
+
+# EXIT の trap: 一時のディレクトリを消し、自分が作った印のディレクトリだけを消す
+# （`PINNED_LOCK` は `mkdir` に成功した実行だけが設定する。競合に負けた実行は、勝った実行の印を消さない）。
+# 印を消すので、失敗・中断した実行は出力先を「空のディレクトリ」に戻す。成功した実行は成果物が残るので出力先は空でなくなり、
+# 次回は「空でない」として拒まれる（出力先は 1 回の実行ごとに空のものを渡す）。
+pinned_cleanup() {
+  if [ -n "${PINNED_TMP}" ]; then
+    rm -rf -- "${PINNED_TMP}"
+  fi
+  if [ -n "${PINNED_LOCK}" ]; then
+    rmdir -- "${PINNED_LOCK}" 2>/dev/null || true
+  fi
+}
 
 # pinned-git <git の引数...>: git の場所・設定・オブジェクトを環境変数で差し替えられない形で git を流す
 # （`GIT_DIR`・`GIT_WORK_TREE`・`GIT_INDEX_FILE`・`GIT_OBJECT_DIRECTORY`・`GIT_ALTERNATE_OBJECT_DIRECTORIES`・`GIT_COMMON_DIR`・
@@ -241,8 +255,9 @@ pinned_git() {
   while IFS= read -r name; do
     unset_args+=(-u "${name}")
   done < <(env | sed -n 's/^\(GIT_CONFIG[A-Za-z0-9_]*\)=.*/\1/p')
-  # 利用者のグローバル・システムの git の設定（filter・autocrlf・attributes など）に左右されないようにする。
-  env "${unset_args[@]}" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git "$@"
+  # 利用者のグローバル・システムの git の設定（filter・autocrlf など）と、システムの属性ファイル
+  # （`GIT_ATTR_NOSYSTEM`）に左右されないようにする。
+  env "${unset_args[@]}" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1 git "$@"
 }
 
 # pinned-build --target-dir <dir>: Cargo の設定の影響を受けない形でビルドし、確かめたビルドの印を付ける。
@@ -268,6 +283,25 @@ cmd_pinned_build() {
     listing="$(ls -A -- "${target}" 2>/dev/null && printf x)" || die "--target-dir cannot be listed"
     [ "${listing}" = "x" ] || die "--target-dir must not exist or must be an empty directory"
   fi
+  # 出力先は絶対パスにして渡す。
+  case "${target}" in
+    /*) ;;
+    *) target="$(pwd -P)/${target}" ;;
+  esac
+  # 中断は、前景の cargo が終わってから bash が trap を走らせる（端末の INT は cargo と rustc にも同じグループで届く。
+  # スクリプトだけに TERM が来たときは、cargo の終了を待ってから 143 で終わるので、終わるときに子孫は残らない）。
+  trap 'pinned_cleanup' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  # 出力先を排他的に確保してから、clone・ビルドに進む（同じ出力先に 2 つの実行が並行して、どちらも空と判定しても、
+  # 印のディレクトリの `mkdir` に成功した 1 つだけが進み、負けた実行は何も書かずに 2 で終わる）。出力先が無ければ
+  # `mkdir`（既にあれば失敗）で作る。
+  if [ ! -e "${target}" ] && [ ! -L "${target}" ]; then
+    mkdir -p -- "$(dirname -- "${target}")" 2>/dev/null || die "cannot create the parent of --target-dir"
+    mkdir -- "${target}" 2>/dev/null || die "--target-dir is being created by another run"
+  fi
+  mkdir -- "${target}/.pinned-build.lock" 2>/dev/null || die "--target-dir is held by another pinned-build"
+  PINNED_LOCK="${target}/.pinned-build.lock"
   [ -n "${HOME:-}" ] || die "HOME is not set"
   require_cmd git || exit 2
   require_cmd cargo || exit 2
@@ -287,33 +321,32 @@ cmd_pinned_build() {
   # ビルド元の commit（印の値になる。実行時に `--repo-commit` と照合される）。
   head_sha="$(pinned_git -C "${root}" rev-parse --verify HEAD 2>/dev/null)" || die "cannot read HEAD"
   printf '%s\n' "${head_sha}" | grep -Eqx '[0-9a-f]{40}' || die "HEAD is not a 40-digit commit id"
-  # 出力先は絶対パスにして渡す。
-  case "${target}" in
-    /*) ;;
-    *) target="$(pwd -P)/${target}" ;;
-  esac
   # `TMPDIR` は先に絶対パス（物理パス）へ解決し、その配下に作る（相対パスでも、cargo に渡す場所と消す場所が一致する）。
   # 一時のディレクトリの中に、空の CARGO_HOME と、確かめた SHA の木の取り出し先を置く（trap が丸ごと消す）。
-  local tmp_base src_dir cargo_home build_root src_head src_dirty attrs
+  local tmp_base src_dir cargo_home build_root src_head src_dirty tree_list tree_path
   tmp_base="$(CDPATH='' cd -P -- "${TMPDIR:-/tmp}" && pwd -P)" || die "cannot resolve TMPDIR"
   PINNED_TMP="$(mktemp -d "${tmp_base}/pinned-build-cargo-home.XXXXXX")" || die "cannot create a temporary directory"
-  trap 'rm -rf -- "${PINNED_TMP:?}"' EXIT
-  # 中断は、前景の cargo が終わってから bash が trap を走らせる（端末の INT は cargo と rustc にも同じグループで届く。
-  # スクリプトだけに TERM が来たときは、cargo の終了を待ってから 143 で終わるので、終わるときに子孫は残らない）。
-  trap 'exit 130' INT
-  trap 'exit 143' TERM
   src_dir="${PINNED_TMP}/src"
   cargo_home="${PINNED_TMP}/cargo-home"
   mkdir "${cargo_home}" || die "cannot create a temporary directory"
   # 確かめた SHA の木だけを、一時のディレクトリへ取り出してビルドする（確認の後に別の端末でブランチが切り替わっても、
   # 埋め込む SHA と違うソースをビルドしない）。取り出しは、利用者の git の設定（filter・autocrlf・attributes など）に
-  # 左右されない形（pinned_git が global・system の設定を読まない・autocrlf を切る・属性ファイルを `/dev/null` にする）の
-  # local clone ＋ `checkout --detach <SHA>`。属性そのものは、木に `.gitattributes` が 1 つでもあれば止める
-  # （clone は `info/attributes` を持たず、木の `.gitattributes` が無ければ、checkout の変換・展開は何も起きない）。
+  # 左右されない形（pinned_git が global・system の設定を読まない・システムの属性ファイルを読まない・autocrlf を切る・
+  # 属性ファイルを `/dev/null` にする）の local clone ＋ `checkout --detach <SHA>`。属性そのものは、木に `.gitattributes` が
+  # 1 つでもあれば止める（clone は `info/attributes` を持たず、木の `.gitattributes` が無ければ、利用者側の属性の経路は
+  # すべて塞がれているので、checkout の変換・展開は何も起きない）。
   # `git archive` は `export-ignore`・`export-subst` が木の属性で内容を変えうるので使わない。
   pinned_git clone --quiet --no-checkout --no-hardlinks -- "${root}" "${src_dir}" >/dev/null 2>&1 || die "cannot copy the repository"
-  attrs="$(pinned_git -C "${src_dir}" ls-tree -r --name-only "${head_sha}" 2>/dev/null | grep -E '(^|/)\.gitattributes$' || true)"
-  [ -z "${attrs}" ] || die "the tree has a .gitattributes file"
+  # 木のパスは `-z` の NUL 区切りの未加工の形で読み（引用符付きや改行入りのパスに左右されない）、各パスの最後の要素が
+  # `.gitattributes` かを確かめる。`ls-tree` の成功は必須で、終了コードは一時のファイルに書いてから確かめる
+  # （パイプやプロセス置換では、bash 3.2 で終了コードを取りこぼす）。
+  tree_list="${PINNED_TMP}/tree-list"
+  pinned_git -C "${src_dir}" ls-tree -r -z --name-only "${head_sha}" >"${tree_list}" 2>/dev/null || die "cannot list the tree"
+  while IFS= read -r -d '' tree_path; do
+    case "${tree_path##*/}" in
+      .gitattributes) die "the tree has a .gitattributes file" ;;
+    esac
+  done <"${tree_list}"
   pinned_git -C "${src_dir}" -c core.autocrlf=false -c core.attributesFile=/dev/null checkout --quiet --detach "${head_sha}" >/dev/null 2>&1 || die "cannot check out the commit"
   build_root="$(CDPATH='' cd -P -- "${src_dir}" && pwd -P)" || die "cannot resolve the extracted source"
   # 取り出した木が、埋め込む SHA の木と一致すること（HEAD が SHA で、未追跡のファイルを含めて変更が無い）。

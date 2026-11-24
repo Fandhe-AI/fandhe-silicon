@@ -1456,6 +1456,16 @@ mkdir -p "${pbgitbin}"
 real_git="$(command -v git)"
 cat >"${pbgitbin}/git.tmpl" <<'TMPL'
 #!/bin/sh
+case "${PB_GIT_HOOK:-}" in
+  lstreefail)
+    case "$*" in
+      *ls-tree*) exit 1 ;;
+    esac
+    ;;
+  envlog)
+    echo "${GIT_ATTR_NOSYSTEM-unset} ${GIT_CONFIG_NOSYSTEM-unset}" >>"__ENVLOG__"
+    ;;
+esac
 "__GIT__" "$@"
 rc=$?
 case "${PB_GIT_HOOK:-}" in
@@ -1479,7 +1489,8 @@ case "${PB_GIT_HOOK:-}" in
 esac
 exit "$rc"
 TMPL
-sed -e "s|__GIT__|${real_git}|g" "${pbgitbin}/git.tmpl" >"${pbgitbin}/git"
+PB_ENVLOG="${work}/pb-git-env.log"
+sed -e "s|__GIT__|${real_git}|g" -e "s|__ENVLOG__|${PB_ENVLOG}|g" "${pbgitbin}/git.tmpl" >"${pbgitbin}/git"
 rm -f "${pbgitbin}/git.tmpl"
 chmod +x "${pbgitbin}/git"
 
@@ -1521,6 +1532,75 @@ expect "pinned-build: still builds when the original work tree is rewritten afte
 check "pinned-build: the original HEAD really moved" "$([ "$(git -C "${pbrepo}" rev-parse HEAD)" != "${before_sha}" ] && echo 0 || echo 1)"
 check "pinned-build: the pin is the SHA that was checked" "$(grep -qx "ENV:CLOCK_RESOLUTION_PINNED_BUILD=${before_sha}" "${PB_REC}" && echo 0 || echo 1)"
 check "pinned-build: the built tree is the checked SHA's tree, not the rewritten one" "$(grep -qx 'MARKER=v1' "${PB_REC}" && echo 0 || echo 1)"
+
+# 取り出しと検証の git は、システムの属性ファイルを読まない（GIT_ATTR_NOSYSTEM=1。システムの設定も読まない）。
+rm -f "${PB_REC}" "${PB_ENVLOG}"
+rc=0
+PB_GIT_HOOK=envlog PATH="${pbgitbin}:${pbbin}:${PATH}" "${BASH}" "${MSP}" pinned-build --target-dir "${pbt}" >"${OUT_F}" 2>"${ERR_F}" </dev/null || rc=$?
+expect "pinned-build: runs with the git environment logged" 0
+check "pinned-build: every git call ran with GIT_ATTR_NOSYSTEM=1 and GIT_CONFIG_NOSYSTEM=1" "$([ -s "${PB_ENVLOG}" ] && ! grep -qvx '1 1' "${PB_ENVLOG}" && echo 0 || echo 1)"
+
+# `ls-tree` が失敗したら止まる（失敗を隠さない）。
+rm -f "${PB_REC}"
+rc=0
+PB_GIT_HOOK=lstreefail PATH="${pbgitbin}:${pbbin}:${PATH}" "${BASH}" "${MSP}" pinned-build --target-dir "${pbt}" >"${OUT_F}" 2>"${ERR_F}" </dev/null || rc=$?
+expect "pinned-build: a failing ls-tree stops it" 2 "cannot list the tree"
+check "pinned-build: nothing is built when ls-tree fails" "$([ ! -e "${PB_REC}" ] && echo 0 || echo 1)"
+
+# 非 ASCII のディレクトリの下の `.gitattributes` も見つける（引用符付きのパスに左右されない）。
+mkdir -p "${pbrepo}/日本語"
+echo '* -text' >"${pbrepo}/日本語/.gitattributes"
+git -C "${pbrepo}" add -A 2>/dev/null
+git -C "${pbrepo}" -c user.name=example -c user.email=example@example.invalid commit -q -m nonascii
+rm -f "${PB_REC}"
+msp pinned-build --target-dir "${pbt}"
+expect "pinned-build: a .gitattributes under a non-ASCII directory is refused" 2 "the tree has a .gitattributes file"
+check "pinned-build: nothing is built for the non-ASCII .gitattributes" "$([ ! -e "${PB_REC}" ] && echo 0 || echo 1)"
+git -C "${pbrepo}" rm -q -r -f 日本語
+git -C "${pbrepo}" -c user.name=example -c user.email=example@example.invalid commit -q -m nonascii-removed
+
+# 出力先の排他的な確保: 空と判定した後に、別の実行が先に印を作った状況を、偽の ls で作る。
+pblsbin="${work}/pblsbin"
+mkdir -p "${pblsbin}"
+real_ls="$(command -v ls)"
+cat >"${pblsbin}/ls.tmpl" <<'TMPL'
+#!/bin/sh
+"__LS__" "$@"
+rc=$?
+if [ -n "${PB_LS_HOOK:-}" ] && [ "$rc" = 0 ]; then
+  for last; do :; done
+  mkdir "$last/.pinned-build.lock" 2>/dev/null
+fi
+exit "$rc"
+TMPL
+sed -e "s|__LS__|${real_ls}|g" "${pblsbin}/ls.tmpl" >"${pblsbin}/ls"
+rm -f "${pblsbin}/ls.tmpl"
+chmod +x "${pblsbin}/ls"
+mkdir -p "${work}/pb-race-target"
+rm -f "${PB_REC}"
+rc=0
+PB_LS_HOOK=1 PATH="${pblsbin}:${pbbin}:${PATH}" "${BASH}" "${MSP}" pinned-build --target-dir "${work}/pb-race-target" >"${OUT_F}" 2>"${ERR_F}" </dev/null || rc=$?
+expect "pinned-build: the run that loses the race ends with 2 and writes nothing" 2 "held by another pinned-build"
+check "pinned-build: cargo is not called by the run that loses the race" "$([ ! -e "${PB_REC}" ] && echo 0 || echo 1)"
+check "pinned-build: the winner's mark is left alone by the loser" "$([ -d "${work}/pb-race-target/.pinned-build.lock" ] && echo 0 || echo 1)"
+rm -f "${PB_REC}"
+msp pinned-build --target-dir "${work}/pb-race-target"
+expect "pinned-build: a target that already holds a mark is refused" 2 "--target-dir must not exist"
+check "pinned-build: cargo is not called for a target that holds a mark" "$([ ! -e "${PB_REC}" ] && echo 0 || echo 1)"
+rm -rf "${work}/pb-race-target"
+
+# 出力先が無ければ作り、印は終わりに消える（失敗・中断した実行は出力先を空に戻す）。
+rm -rf "${work}/pb-new-parent"
+rm -f "${PB_REC}"
+msp pinned-build --target-dir "${work}/pb-new-parent/out"
+expect "pinned-build: a missing target (and its parent) is created" 0
+check "pinned-build: the created target is an empty directory (the mark is removed)" "$([ -d "${work}/pb-new-parent/out" ] && [ -z "$(ls -A -- "${work}/pb-new-parent/out")" ] && echo 0 || echo 1)"
+check "pinned-build: cargo gets the created target as an absolute path" "$(grep -qx "ARG=${work}/pb-new-parent/out" "${PB_REC}" || grep -qx "ARG=$(cd "${work}" && pwd -P)/pb-new-parent/out" "${PB_REC}" && echo 0 || echo 1)"
+echo 9 >"${PB_RC}"
+msp pinned-build --target-dir "${work}/pb-new-parent/out"
+rm -f "${PB_RC}"
+expect "pinned-build: a failing build returns its code" 9
+check "pinned-build: a failing build leaves the target empty again" "$([ -z "$(ls -A -- "${work}/pb-new-parent/out")" ] && echo 0 || echo 1)"
 
 # 使い方の一覧に出る。
 ms
