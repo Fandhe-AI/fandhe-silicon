@@ -8,7 +8,9 @@
 #[path = "src/bin/gpu-resolution/build_inputs.rs"]
 mod build_inputs;
 
-use build_inputs::{embedded_profile_dir, only_allowed, target_features_value};
+use build_inputs::{
+    embedded_profile_dir, only_allowed, pinned_commit_value, target_features_value,
+};
 
 /// コード生成に関わるプロファイルの設定の名前（`CARGO_PROFILE_{DEV,RELEASE}_<名前>` の環境変数で上書きできる）。
 const CODEGEN_KEYS: [&str; 11] = [
@@ -49,11 +51,10 @@ fn main() {
         println!("cargo:rerun-if-env-changed={name}");
     }
 
-    // 確かめたビルドの入口が付ける印。ちょうど `1` のときだけ `1`、それ以外は空。
-    let pinned = env_or_empty("CLOCK_RESOLUTION_PINNED_BUILD") == "1";
+    // 確かめたビルドの入口が付ける印（ビルド元の commit の 40 桁の SHA）。その形のときだけ埋め、それ以外は空。
     emit(
         "CLOCK_RESOLUTION_PINNED_BUILD",
-        if pinned { "1" } else { "" },
+        &pinned_commit_value(&env_or_empty("CLOCK_RESOLUTION_PINNED_BUILD")),
     );
 
     // rustc に渡る追加のフラグ（`RUSTFLAGS`・設定ファイルの `rustflags` を含む）が空でないかだけを埋める（値は埋めない）。

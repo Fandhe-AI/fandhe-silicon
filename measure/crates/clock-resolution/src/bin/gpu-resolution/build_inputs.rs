@@ -20,6 +20,20 @@ pub(crate) fn only_allowed(value: &str) -> String {
     }
 }
 
+/// 確かめたビルドの入口が付ける印を埋める形にする。40 桁の小文字の 16 進（ビルド元の commit の SHA）のときだけ
+/// そのまま、それ以外は空。
+pub(crate) fn pinned_commit_value(value: &str) -> String {
+    if value.len() == 40
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        value.to_owned()
+    } else {
+        String::new()
+    }
+}
+
 /// `CARGO_CFG_TARGET_FEATURE` の値を埋める形にする。
 ///
 /// 空（feature なし）はそのまま空。許す文字だけならそのまま。収まらないときは、記録の形に合わない印（空白を含む）にして、

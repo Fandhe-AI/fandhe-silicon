@@ -826,13 +826,27 @@ fn run_main_fails_with_exit_code_1_outside_macos() {
 }
 
 /// 実の device で測り、記録を 1 つ書く。固定の sha256 に合うソースと実在の probe のスクリプトが要る。
+///
+/// ハーネスの中では測らず、環境変数 `GPU_RESOLUTION_BIN` が指す `scripts/metal-session.sh pinned-build` の成果物の
+/// `gpu-resolution` を子として起動する。`--repo-commit` はそのビルド元の commit（このリポジトリの `HEAD`）を渡す。
 #[cfg(target_os = "macos")]
 #[test]
-#[ignore = "needs a device, the pinned kernel source and the probe script; run only in a dedicated device session"]
+#[ignore = "needs a device, the pinned kernel source, the probe script and GPU_RESOLUTION_BIN; run only in a dedicated device session"]
 fn the_device_run_writes_one_record() {
+    let bin = std::env::var_os("GPU_RESOLUTION_BIN")
+        .filter(|v| !v.is_empty())
+        .expect("GPU_RESOLUTION_BIN must name the gpu-resolution built by scripts/metal-session.sh pinned-build");
     let source = std::env::var_os("FANDHE_SILICON_ELEMENTWISE_SOURCE")
         .filter(|v| !v.is_empty())
         .expect("kernel source path env is not set");
+    let head = Command::new("git")
+        .arg("-C")
+        .arg(repo_root())
+        .args(["rev-parse", "--verify", "HEAD"])
+        .output()
+        .expect("git must run");
+    assert!(head.status.success(), "cannot read HEAD");
+    let head = String::from_utf8(head.stdout).unwrap().trim().to_owned();
     let dir = TempDir::new("device");
     let mut argv = full_args(dir.0.to_str().unwrap());
     let set = |argv: &mut Vec<String>, key: &str, value: String| {
@@ -853,15 +867,13 @@ fn the_device_run_writes_one_record() {
         "--kernel-source",
         source.to_str().unwrap().to_owned(),
     );
-    let (mut out, mut err) = (Vec::new(), Vec::new());
-    let code = run_main(
-        argv.into_iter()
-            .map(std::ffi::OsString::from)
-            .collect::<Vec<_>>(),
-        &mut out,
-        &mut err,
+    set(&mut argv, "--repo-commit", head);
+    let output = Command::new(bin).args(&argv).output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
     );
-    assert_eq!(code, 0, "{}", String::from_utf8_lossy(&err));
     assert!(dir.0.join(format!("{RUN_ID}.json")).is_file());
 }
 
@@ -1060,7 +1072,7 @@ fn the_embedded_build_settings_are_recordable() {
 #[test]
 fn the_current_build_info_carries_the_embedded_settings() {
     // 印の無いビルド（通常の試験のビルド）では作れない。印のあるビルドでは埋めた設定がそのまま入る。
-    let current = match BuildInfo::current() {
+    let current = match BuildInfo::current(env!("CLOCK_RESOLUTION_PINNED_BUILD")) {
         Ok(current) => current,
         Err(e) => {
             assert_eq!(e, GpuError::Value);
@@ -1274,14 +1286,42 @@ fn the_steps_run_in_the_fixed_order_when_the_precheck_passes() {
 }
 
 #[test]
-fn a_build_without_the_pin_is_refused() {
-    assert_eq!(reject_unpinned_build("1"), Ok(()));
-    for other in ["", "0", "true", "11", " 1", "1 "] {
+fn a_build_without_the_pin_or_from_another_commit_is_refused() {
+    let sha = "0123456789abcdef0123456789abcdef01234567";
+    assert_eq!(reject_unpinned_build(sha, sha), Ok(()));
+    // 印が空・`--repo-commit` と食い違う・形が違う印は拒む。
+    for (pinned, commit) in [
+        ("", sha),
+        ("", ""),
+        (sha, "fedcba9876543210fedcba9876543210fedcba98"),
+        (sha, ""),
+        ("1", sha),
+        ("1", "1"),
+    ] {
         assert_eq!(
-            reject_unpinned_build(other),
+            reject_unpinned_build(pinned, commit),
             Err(GpuError::Value),
-            "{other:?}"
+            "{pinned:?} {commit:?}"
         );
+    }
+}
+
+#[test]
+fn the_pin_is_embedded_only_when_it_is_a_40_digit_lowercase_hex() {
+    use crate::build_inputs::pinned_commit_value;
+    let sha = "0123456789abcdef0123456789abcdef01234567";
+    assert_eq!(pinned_commit_value(sha), sha);
+    for bad in [
+        "",
+        "1",
+        "0123456789ABCDEF0123456789abcdef01234567",
+        "0123456789abcdef0123456789abcdef0123456",
+        "0123456789abcdef0123456789abcdef012345678",
+        "0123456789abcdef0123456789abcdef0123456g",
+        "0123456789abcdef0123456789abcdef01234567\n",
+        "0123456789abcdef0123456789abcdef0123456 ",
+    ] {
+        assert_eq!(pinned_commit_value(bad), "", "{bad:?}");
     }
 }
 
@@ -1297,7 +1337,7 @@ fn the_build_step_fails_without_the_pin_before_the_source_the_machine_check_or_a
         &mut Vec::new(),
         || {
             log.borrow_mut().push("build");
-            reject_unpinned_build("").map(|()| build_info())
+            reject_unpinned_build("", &"0".repeat(40)).map(|()| build_info())
         },
         || {
             log.borrow_mut().push("load-source");

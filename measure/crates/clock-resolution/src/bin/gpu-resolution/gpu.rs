@@ -337,13 +337,18 @@ pub(crate) fn reject_profile_overrides(overrides: &str) -> Result<(), GpuError> 
     }
 }
 
-/// 確かめたビルドの入口の印が無いビルドなら [`GpuError::Value`]。
+/// 確かめたビルドの入口の印が無い、またはビルド元の commit が `--repo-commit` と一致しないビルドなら [`GpuError::Value`]。
 ///
-/// `pinned` は `build.rs` が環境変数 `CLOCK_RESOLUTION_PINNED_BUILD` から埋めた値で、ちょうど `1` のときだけ通す。
+/// `pinned` は `build.rs` が環境変数 `CLOCK_RESOLUTION_PINNED_BUILD` から埋めた値で、40 桁の小文字の 16 進
+/// （ビルド元の commit の SHA）のときだけ非空になる。空なら拒み、非空でも `repo_commit` と食い違えば拒む。
 /// Cargo の設定（設定ファイルの package 単位の上書きなど）は bin から確かめられない。印は、それを確かめたビルドの入口が付けるもので、
 /// bin はその確かめ自体をしない。印の無いビルドは記録を作らない。
-pub(crate) fn reject_unpinned_build(pinned: &str) -> Result<(), GpuError> {
-    if pinned == "1" {
+pub(crate) fn reject_unpinned_build(pinned: &str, repo_commit: &str) -> Result<(), GpuError> {
+    let is_commit_id = pinned.len() == 40
+        && pinned
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    if is_commit_id && pinned == repo_commit {
         Ok(())
     } else {
         Err(GpuError::Value)
@@ -416,8 +421,8 @@ impl BuildInfo {
     ///
     /// 確かめたビルドの入口の印の判定（[`reject_unpinned_build`]）はこの中にある。[`run_with`]・[`run_steps`] は
     /// 呼び手が渡した [`BuildInfo`] を信じる（印の判定をやり直さない）。
-    pub(crate) fn current() -> Result<Self, GpuError> {
-        reject_unpinned_build(env!("CLOCK_RESOLUTION_PINNED_BUILD"))?;
+    pub(crate) fn current(repo_commit: &str) -> Result<Self, GpuError> {
+        reject_unpinned_build(env!("CLOCK_RESOLUTION_PINNED_BUILD"), repo_commit)?;
         reject_extra_rustflags(env!("CLOCK_RESOLUTION_RUSTFLAGS_SET"))?;
         let os_name = if cfg!(target_os = "macos") {
             OsName::Macos
@@ -933,7 +938,7 @@ fn run_device(config: &GpuConfig, out: &mut impl Write) -> Result<(), GpuError> 
     run_steps(
         config,
         out,
-        BuildInfo::current,
+        || BuildInfo::current(config.base.repo_commit.as_ref().map_or("", |c| c.as_str())),
         || {
             load_source_against(&config.kernel_source, &ELEMENTWISE_SOURCE_SHA256)
                 .map_err(|_| GpuError::Source)
