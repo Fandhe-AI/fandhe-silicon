@@ -110,6 +110,14 @@ P0 と P1 はいずれも codex ジョブを失敗させる（マージ前に解
 - **コミット・承認フロー（P1/P2）**: 日本語 Conventional Commits（`scripts/hooks/commit-msg-check.sh`
   が許容する type のみ）。`--no-verify` によるフック回避の痕跡は P1。依存の追加・更新、
   スコープ外の変更の混入は P1（別 Issue・別 PR で扱う）
+- **測定・比較の道具の想定範囲（P2 に留める）**: `measure/`・`baseline-wgpu/` の crate と、
+  実行者が手元や測定機で流す `scripts/` の道具（`scripts/metal-session.sh` など）は、製品の
+  公開 API ではなく、実行者自身が起動する道具である。これらでは、実行者自身が設定する
+  環境変数・シェルの設定（`CDPATH`・`TMPDIR`・`PATH`・`GIT_*`・`CARGO_*` など）や Git・Cargo の
+  利用者設定による誤動作と、改行だけの名前のような通常の運用で作らないファイル名による誤動作を、
+  攻撃者の入力として扱わない。指摘する場合は P2 とする。前提は各道具の文書に事実として書く。
+  ただし、文書の前提どおりの使い方で起きる誤り、秘密情報・private spec の漏えい、`unsafe` の
+  規約違反、製品の workspace に及ぶ変更は、この節の対象の外で、上の優先度に従う
 
 ## Fandhe-AI/actions の参照方式（@latest）
 
