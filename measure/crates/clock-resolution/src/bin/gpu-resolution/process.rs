@@ -186,8 +186,8 @@ pub(crate) trait Ops {
     fn signal(&mut self, signal: Signal, limit: Duration) -> bool;
     /// グループへ送れなかったときの代わりに、直下の子を直に止める。
     fn kill_leader(&mut self);
-    /// グループに `Z` 以外が何個居るか。数えられなければ `None`。実行に `limit` を超えて時間をかけない。
-    fn group_live(&mut self, limit: Duration) -> Option<usize>;
+    /// グループに `Z` 以外が何個居るか。数えられなければ `None`。絶対の期限 `deadline` を超えて時間をかけない。
+    fn group_live(&mut self, deadline: Instant) -> Option<usize>;
     /// 子を `limit` を上限に回収する。終了コードが 0 なら `Some(true)`、0 でない・シグナル終了は `Some(false)`、
     /// 回収できなかった・上限を超えたら `None`。上限を超えても呼び手は止まらない。
     fn reap(&mut self, limit: Duration) -> Option<bool>;
@@ -221,8 +221,12 @@ fn group_stopped<O: Ops>(ops: &mut O) -> bool {
         if now >= end {
             return false;
         }
-        match ops.group_live(HELPER_TIMEOUT.min(end - now)) {
-            Some(0) => return true,
+        // 補助には絶対の期限（確認の終わり）を渡す。補助の中で期限を作り直させない。
+        match ops.group_live(end) {
+            Some(0) => {
+                // 居なくなったという結果も、確認の期限内に得たものだけを受け入れる（期限を過ぎた結果は確かめたことにしない）。
+                return ops.now() < end;
+            }
             Some(_) => {
                 // 補助の後に時刻を取り直し、期限を過ぎていれば待たずに返る。待ちの長さは取り直した時刻から計算する。
                 let now = ops.now();
@@ -459,8 +463,7 @@ mod unix {
             }
         }
 
-        fn group_live(&mut self, limit: Duration) -> Option<usize> {
-            let deadline = Instant::now() + limit;
+        fn group_live(&mut self, deadline: Instant) -> Option<usize> {
             let helper = run_helper(
                 "/bin/ps",
                 &["-A", "-o", "pgid=,stat="],
@@ -497,7 +500,8 @@ mod unix {
     ///   その標準出力は本来のコマンドと共有する（出力・終了コードは本来のコマンドのもの）。
     /// - 標準入力は fd 3 に写し、見張り（バックグラウンドの subshell）だけが読む。本来のコマンドは標準入力を `/dev/null`、
     ///   fd 3 を閉じて起動する。非対話のシェルのバックグラウンドは標準入力が `/dev/null` になるので、fd 3 への写しが要る。
-    /// - 見張りは EOF が来たら、自分のグループへ `TERM`、1 秒の後に `KILL` を送る。`TERM` は自分も受けるので無視にして
+    /// - 見張りは EOF が来たら、自分のグループへ `TERM`、1 秒の後（`/bin/sleep`。`PATH` から探さない。`/bin/kill` と同じ
+    ///   固定のパス）に `KILL` を送る。`TERM` は自分も受けるので無視にして
     ///   おく（`KILL` まで残るため）。標準出力は `/dev/null` にして、本来の出力のパイプの書き込み端を持たない。
     /// - 本来のコマンドが終わったら、包みはその終了コードで終わる。見張りは止めない（直下のコマンドが同じグループに
     ///   子孫を残したまま終わり、親がグループへ停止を送る前に中断されても、見張りが EOF でグループを止められるように）。
@@ -508,7 +512,7 @@ exec 3<&0
 ( trap '' TERM
     while read -r _ <&3; do :; done
     /bin/kill -s TERM -- "-$pg"
-    sleep 1
+    /bin/sleep 1
     /bin/kill -s KILL -- "-$pg" ) >/dev/null 2>&1 &
 "$@" </dev/null 3<&- &
 c=$!

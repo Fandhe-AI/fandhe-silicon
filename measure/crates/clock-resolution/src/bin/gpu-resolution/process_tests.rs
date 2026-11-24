@@ -78,8 +78,10 @@ impl Ops for Fake {
     fn kill_leader(&mut self) {
         self.events.push(Event::KillLeader);
     }
-    fn group_live(&mut self, limit: Duration) -> Option<usize> {
-        self.events.push(Event::GroupLive(limit));
+    fn group_live(&mut self, deadline: Instant) -> Option<usize> {
+        self.events.push(Event::GroupLive(
+            deadline.saturating_duration_since(self.base),
+        ));
         // 台本が尽きたらグループは止まっている。
         self.group_live.pop_front().unwrap_or(Some(0))
     }
@@ -205,6 +207,31 @@ fn a_success_waits_until_the_group_has_no_live_process() {
         ]
     );
     assert!(signals_precede_reaping(&events));
+}
+
+#[test]
+fn a_stopped_result_received_after_the_check_deadline_is_not_accepted() {
+    // 時刻の列: 期限判定 0、`Z` の後 0、確認の終わりの基準 0、確認の先頭 0、`group_live` の後に取り直した 3000 ms。
+    // `group_live` は「止まった」を返すが、その時点で確認の期限（2 秒）を過ぎているので、確かめたことにしない。
+    let mut fake = Fake::new(&[Observation::Zombie], &[0, 0, 0, 0, 3_000]);
+    fake.group_live = [Some(0)].into();
+    let (outcome, events) = run(fake);
+    assert_eq!(outcome, Outcome::Failed(FailureStage::GroupStop));
+    assert!(events.ends_with(&stop_events()), "{events:?}");
+    assert!(signals_precede_reaping(&events));
+}
+
+#[test]
+fn a_helper_is_given_the_absolute_end_of_the_check() {
+    // 補助へ渡すのは、確認の終わり（基準の時刻から 2 秒）の絶対の期限で、補助の中で作り直した期限ではない。
+    let mut fake = Fake::new(&[Observation::Zombie], &[0]);
+    fake.group_live = [Some(0)].into();
+    let (outcome, events) = run(fake);
+    assert_eq!(outcome, Outcome::Exited { success: true });
+    assert!(
+        events.contains(&Event::GroupLive(HELPER_TIMEOUT)),
+        "{events:?}"
+    );
 }
 
 #[test]
@@ -734,6 +761,64 @@ mod real {
             );
             std::thread::sleep(Duration::from_millis(50));
         }
+    }
+
+    /// 見張りの `sleep` は固定のパス（`/bin/sleep`）で呼ばれ、`PATH` に偽の `sleep` があっても `TERM` の 1 秒後に `KILL` が届く。
+    ///
+    /// 偽の `sleep` はすぐ終わる。`PATH` から探していれば `KILL` がすぐ届き、`TERM` を無視する子孫が 0.5 秒後には居なくなる。
+    #[test]
+    fn the_watcher_sleeps_with_the_fixed_path_even_when_path_has_a_fake_sleep() {
+        let _serial = super::real_process_guard();
+        let dir = TempDir::new("fake-sleep");
+        let bin = dir.0.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let fake = bin.join("sleep");
+        std::fs::write(&fake, "#!/bin/sh\nexit 0\n").unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let mut command = Command::new("/bin/sh");
+        command
+            .args(["-c", crate::process::WATCHER_WRAPPER, "sh", "/bin/sh", "-c"])
+            // 直下のコマンドは、`TERM` を無視して回り続ける背景の子孫を残して 0 で終わる（待ちは固定のパスの `sleep`）。
+            .arg("trap '' TERM; while :; do /bin/sleep 0.1; done >/dev/null 2>&1 &")
+            .env(
+                "PATH",
+                format!("{}:/usr/bin:/bin:/usr/sbin:/sbin", bin.display()),
+            )
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
+        let mut wrapper = command.spawn().unwrap();
+        let group = wrapper.id().to_string();
+        let write_end = wrapper.stdin.take().unwrap();
+        assert!(wrapper.wait().unwrap().success());
+        let waiting = Instant::now();
+        while live_in_group(&group) < 2 {
+            assert!(
+                waiting.elapsed() < Duration::from_secs(5),
+                "the descendant and the watcher must still be in the group"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        drop(write_end);
+        let closed = Instant::now();
+        // `TERM` は無視され、`KILL` は 1 秒後。0.5 秒の時点ではまだ居る。
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(
+            live_in_group(&group) >= 1,
+            "the group must survive TERM until the KILL after one second"
+        );
+        while live_in_group(&group) != 0 {
+            assert!(
+                closed.elapsed() < Duration::from_secs(8),
+                "the group {group} is still alive after the KILL"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(closed.elapsed() >= Duration::from_millis(900));
     }
 
     /// 包みと見張りが居ても、本来のコマンドの終了コード・標準出力・グループの停止の確認は変わらない。
