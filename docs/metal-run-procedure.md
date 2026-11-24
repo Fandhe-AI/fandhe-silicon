@@ -74,13 +74,13 @@ macOS の上でだけ動く（それ以外は終了コード 2。JSON を出さ�
 
 ### 2a. `pinned-build`（確かめたビルドの入口）
 
-`measure-clock-resolution` の bin を、Cargo の設定の影響を受けない形でビルドし、確かめたビルドの印（環境変数 `CLOCK_RESOLUTION_PINNED_BUILD=1`）を付ける。
+`measure-clock-resolution` の bin を、Cargo の設定の影響を受けない形でビルドし、確かめたビルドの印（環境変数 `CLOCK_RESOLUTION_PINNED_BUILD` に、ビルド元の `HEAD` の 40 桁の SHA）を付ける。
 
 | 項目 | 振る舞い |
 | ---- | -------- |
-| 引数 | `--target-dir <dir>` だけ。`<dir>` は存在しない、または空のディレクトリに限る（ほかは何もビルドせず終了コード 2） |
-| ビルドの前の確認 | 作業ツリーが clean であること（未追跡のファイルも無いこと）。リポジトリのルートとその祖先の全部に `.cargo/config`・`.cargo/config.toml` が無いこと。どれかに当たれば何もビルドせず終了コード 2 |
-| 環境 | `mktemp -d` の空の `CARGO_HOME` を使い、`env -i` で `PATH`・`HOME`・`CARGO_HOME`・（設定されているときだけ）`RUSTUP_HOME` に絞る。`CARGO_*`・`RUSTFLAGS` 系は渡さない。その環境でだけ `CLOCK_RESOLUTION_PINNED_BUILD=1` を付ける |
+| 引数 | `--target-dir <dir>` だけ。`<dir>` は存在しない、または空のディレクトリに限る（シンボリックリンク・列挙できないディレクトリ・空でないものは何もビルドせず終了コード 2。末尾のスラッシュは除いてから検査し、相対パスは物理パスの絶対パスにして渡す） |
+| ビルドの前の確認 | 作業ツリーが clean であること（`git status --porcelain --untracked-files=all --ignore-submodules=none` が空。利用者の git の設定に左右されない）。`HEAD` が 40 桁の小文字の 16 進であること。リポジトリのルートとその祖先の全部に `.cargo/config`・`.cargo/config.toml` が無いこと。どれかに当たれば何もビルドせず終了コード 2 |
+| 環境 | `mktemp -d` の空の `CARGO_HOME` を使い、`env -i` で `PATH`・`HOME`・`CARGO_HOME`・（設定されているときだけ）`RUSTUP_HOME` に絞る。`CARGO_*`・`RUSTFLAGS` 系は渡さない。その環境でだけ `CLOCK_RESOLUTION_PINNED_BUILD=<HEAD の SHA>` を付ける。`TMPDIR` が相対パスでも、一時の `CARGO_HOME` は `cd` の前に絶対パス（物理パス）にして、cargo と後始末の両方で同じ値を使う |
 | コマンド | `cargo build --locked --release --manifest-path measure/Cargo.toml -p measure-clock-resolution --bins --target-dir <dir>`（リポジトリのルートで流す。`--config` は渡さない） |
 | 後始末・終了コード | 一時の `CARGO_HOME` を消す。cargo の終了コードをそのまま返す |
 | 注意 | 空の `CARGO_HOME` なので、依存の取得にはネットワークが要る。印はこの入口が設定を確かめて付けるもので、手で環境変数を付けたビルドはこの確かめを通っていない |
@@ -89,7 +89,7 @@ macOS の上でだけ動く（それ以外は終了コード 2。JSON を出さ�
 - clean の判定は `git status --porcelain` の結果が空であることで、submodule のずれも dirty に数える。無視されたファイルと、`skip-worktree` などで隠された変更は見ない。
 - 設定ファイルの走査の起点と cargo の作業ディレクトリは、リポジトリのルートの物理パス（`pwd -P`）で、リポジトリへのパスがシンボリックリンクを通っても物理パスの祖先を走査する。
 - 出力先がリポジトリの中で無視の対象の外にあると、ビルドの出力で作業ツリーが dirty になり、次回の実行が拒まれる。
-- `INT`・`TERM` を受けたときは、起動した cargo を止めて一時の `CARGO_HOME` を消し、それぞれ 130・143 で終わる。
+- cargo は前景で流す。`INT` は端末から cargo と rustc にも同じグループで届き、cargo が終わってから 130 で終わる。スクリプトだけに `TERM` が来たときは、bash が前景の cargo の終了を待ってから trap を走らせて 143 で終わる（終わるときに子孫は残らない）。どちらも一時の `CARGO_HOME` が消える。
 
 ### 3. 回の記録の形の検査
 
