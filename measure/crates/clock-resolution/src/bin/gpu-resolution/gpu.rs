@@ -482,6 +482,10 @@ fn reserve<T>(len: usize) -> Result<Vec<T>, ResolutionError> {
 }
 
 /// 分解能と差の分布。
+///
+/// `resolution_ns` は、開始・終了時刻（浮動小数点の秒）の差を整数 ns に丸めた実行時間のうち、異なる値の間の
+/// 0 でない最小差。丸めの前の浮動小数点の誤差で、隣り合う整数値が出ると 1 ns になり得るので、GPU の時計の刻みそのものとは
+/// 限らない。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct GpuResolution {
     readings: u64,
@@ -496,7 +500,8 @@ impl GpuResolution {
         self.readings
     }
 
-    /// 異なる値の間の 0 でない最小の差（ns）。
+    /// 異なる値の間の 0 でない最小の差（ns）。丸めた実行時間の差であり、GPU の時計の刻みそのものとは限らない
+    /// （[`GpuResolution`] の説明を参照）。
     pub(crate) fn resolution_ns(&self) -> u64 {
         self.resolution_ns
     }
