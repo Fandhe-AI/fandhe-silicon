@@ -92,6 +92,21 @@ impl Ops for Fake {
     }
 }
 
+/// 実物の子を起動する試験を、プロセスの中で 1 つずつ流すための共有の錠。
+///
+/// macOS の std は `pipe2` が無いので、パイプを `pipe()` で作ってから close-on-exec を付ける（2 回の呼び出しで、
+/// 原子的でない）。`Command` の起動は `posix_spawn` で、`POSIX_SPAWN_CLOEXEC_DEFAULT` は付けない。このため、
+/// 別のスレッドが子を起動する瞬間にパイプを作っていると、書き込み端がその子に漏れうる。漏れた先が長生きの子
+/// （`sleep` など）だと、標準出力の EOF がその子の終わりまで来ない。試験は既定で並行に流れるので、子を起動する試験は
+/// この錠を持って直列にする。本番の bin は 1 つのスレッドから順に子を起動するので、この競合には当たらない
+/// （そのため `process.rs` には錠を置かない）。
+pub(crate) fn real_process_guard() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    // 別の試験が panic して錠が汚れていても、直列にする目的には影響しないので中身を使う。
+    LOCK.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 const GRACE: Duration = Duration::from_millis(1000);
 
 /// 回収の後にシグナルが来ない（最後のシグナルが最初の回収より前）。
@@ -439,12 +454,14 @@ mod real {
     /// どちらでも、`drive` は回収の前に送った結果を見ないので、正常終了は失敗に化けない。
     #[test]
     fn a_clean_exit_stays_a_success_whatever_kill_reports_for_a_zombie_only_group() {
+        let _serial = super::real_process_guard();
         assert_eq!(sh("printf ok", Duration::from_secs(10)), Ok(b"ok".to_vec()));
     }
 
     /// リーダーが終わって孫が残る probe は、孫が止まってから成功になる（孫は標準出力を持たない）。
     #[test]
     fn a_leader_that_exits_leaving_a_grandchild_succeeds_only_after_the_grandchild_stops() {
+        let _serial = super::real_process_guard();
         let dir = TempDir::new("orphan");
         let pid_file = dir.0.join("grand");
         let script = format!(
@@ -460,6 +477,7 @@ mod real {
     /// 時間切れにならずに成功になる（標準出力の EOF を待ってから終了を見ると、孫が持つ間は時間切れになる）。
     #[test]
     fn a_grandchild_holding_stdout_does_not_make_a_clean_probe_time_out() {
+        let _serial = super::real_process_guard();
         let dir = TempDir::new("holder");
         let pid_file = dir.0.join("grand");
         let script = format!("sleep 30 &\necho $! > '{}'\nprintf ok", pid_file.display());
@@ -473,6 +491,7 @@ mod real {
     /// 出力が上限を超える probe は、読み取りが止まっても失敗で返り、子が書き込みで詰まって残らない。
     #[test]
     fn a_probe_that_writes_more_than_the_limit_fails_and_does_not_hang() {
+        let _serial = super::real_process_guard();
         let started = Instant::now();
         assert!(sh("yes", Duration::from_secs(10)).is_err());
         assert!(started.elapsed() < Duration::from_secs(10));
@@ -483,6 +502,7 @@ mod real {
     /// （失敗するとプロセスが終わり、読み取りスレッドと FD はそこで解放される、という前提）。
     #[test]
     fn a_stuck_reader_thread_does_not_keep_the_process_alive() {
+        let _serial = super::real_process_guard();
         const MARKER: &str = "FANDHE_PROCESS_STUCK_READER_INNER";
         if let Some(dir) = std::env::var_os(MARKER) {
             // 孫が新しいセッションに移ってから、リーダーが終わる（移る前だとグループへの `KILL` で止まってしまう）。
@@ -652,6 +672,7 @@ mod real {
 
     #[test]
     fn a_probe_group_does_not_outlive_a_parent_ended_by_sigint() {
+        let _serial = super::real_process_guard();
         parent_death_case(
             "a_probe_group_does_not_outlive_a_parent_ended_by_sigint",
             Some("INT"),
@@ -660,6 +681,7 @@ mod real {
 
     #[test]
     fn a_probe_group_does_not_outlive_a_parent_ended_by_sigterm() {
+        let _serial = super::real_process_guard();
         parent_death_case(
             "a_probe_group_does_not_outlive_a_parent_ended_by_sigterm",
             Some("TERM"),
@@ -668,6 +690,7 @@ mod real {
 
     #[test]
     fn a_probe_group_does_not_outlive_a_parent_ended_by_sigkill() {
+        let _serial = super::real_process_guard();
         parent_death_case(
             "a_probe_group_does_not_outlive_a_parent_ended_by_sigkill",
             None,
@@ -677,6 +700,7 @@ mod real {
     /// 包みと見張りが居ても、本来のコマンドの終了コード・標準出力・グループの停止の確認は変わらない。
     #[test]
     fn the_watcher_wrapper_keeps_the_exit_status_and_output_of_the_command() {
+        let _serial = super::real_process_guard();
         assert_eq!(sh("printf ok", Duration::from_secs(10)), Ok(b"ok".to_vec()));
         assert_eq!(
             sh("exit 3", Duration::from_secs(10)),
@@ -706,6 +730,7 @@ mod real {
 
     #[test]
     fn a_child_is_reaped_with_its_status_and_a_stuck_child_is_handed_off_without_blocking() {
+        let _serial = super::real_process_guard();
         let child = Command::new("/bin/sh")
             .args(["-c", "exit 3"])
             .spawn()
@@ -734,6 +759,7 @@ mod real {
     #[cfg(target_os = "linux")]
     #[test]
     fn with_sigchld_ignored_no_probe_is_started() {
+        let _serial = super::real_process_guard();
         const MARKER: &str = "FANDHE_PROCESS_DRIVE_SIGCHLD_INNER";
         if let Some(dir) = std::env::var_os(MARKER) {
             let started_file = Path::new(&dir).join("started");

@@ -575,6 +575,7 @@ fn repo_root() -> PathBuf {
 
 /// 合成の回に `build` で書いた記録を渡し、`perf-record-check.sh --session` の終了コードと標準出力を返す。
 fn session_verdict(tag: &str, build: &BuildInfo) -> (Option<i32>, String) {
+    let _serial = crate::process_tests::real_process_guard();
     let dir = TempDir::new(tag);
     let runs_dir = dir.0.join("runs");
     std::fs::create_dir_all(&runs_dir).unwrap();
@@ -643,6 +644,7 @@ mod probe_process {
 
     #[test]
     fn the_probe_runs_with_the_probe_argument_and_returns_its_stdout() {
+        let _serial = crate::process_tests::real_process_guard();
         let dir = TempDir::new("p-ok");
         let path = script(&dir, "[ \"$1\" = probe ] || exit 3\nprintf '{\"k\":1}'");
         assert_eq!(run_probe(&path), Ok(b"{\"k\":1}".to_vec()));
@@ -650,6 +652,7 @@ mod probe_process {
 
     #[test]
     fn a_probe_that_exits_nonzero_is_a_failure_even_with_output() {
+        let _serial = crate::process_tests::real_process_guard();
         let dir = TempDir::new("p-exit1");
         let path = script(&dir, "printf '{}'\nexit 1");
         assert_eq!(
@@ -660,6 +663,7 @@ mod probe_process {
 
     #[test]
     fn a_probe_with_oversized_output_or_no_such_file_is_a_failure() {
+        let _serial = crate::process_tests::real_process_guard();
         let dir = TempDir::new("p-big");
         let path = script(&dir, &format!("head -c {} /dev/zero", PROBE_MAX_BYTES + 1));
         // 出力が上限を超える probe は、読み取りの上限か書き込み側の終了のどちらかで落ちる（段は 1 つに決まらない）。
@@ -719,11 +723,13 @@ mod probe_process {
 
     #[test]
     fn a_probe_that_never_prints_or_ends_times_out_and_is_killed() {
+        let _serial = crate::process_tests::real_process_guard();
         assert_times_out_and_leaves_no_child("p-hang", "exec sleep 30");
     }
 
     #[test]
     fn a_probe_that_closes_stdout_but_never_ends_times_out_and_is_killed() {
+        let _serial = crate::process_tests::real_process_guard();
         assert_times_out_and_leaves_no_child("p-closed", "exec 1>&-\nexec sleep 30");
     }
 
@@ -767,16 +773,19 @@ mod probe_process {
 
     #[test]
     fn a_timed_out_probe_leaves_no_grandchild() {
+        let _serial = crate::process_tests::real_process_guard();
         assert_descendant_is_gone("p-grand", "");
     }
 
     #[test]
     fn a_probe_group_that_ignores_term_is_killed_after_the_grace() {
+        let _serial = crate::process_tests::real_process_guard();
         assert_descendant_is_gone("p-ignore-term", "trap '' TERM");
     }
 
     #[test]
     fn a_probe_that_finishes_after_its_deadline_is_a_failure() {
+        let _serial = crate::process_tests::real_process_guard();
         let dir = TempDir::new("p-late");
         let path = script(&dir, "sleep 1\nprintf '{}'");
         assert!(
@@ -792,6 +801,7 @@ mod probe_process {
 
     #[test]
     fn a_failing_probe_script_leaves_no_record_through_run_with() {
+        let _serial = crate::process_tests::real_process_guard();
         let dir = TempDir::new("p-run");
         let bad = script(&dir, "printf '{\"unavailable\":[\"x\"]}'\nexit 1");
         let out_dir = dir.0.join("out");
