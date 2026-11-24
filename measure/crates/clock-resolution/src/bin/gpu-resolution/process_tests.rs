@@ -697,6 +697,45 @@ mod real {
         );
     }
 
+    /// 直下のコマンドが背景の子孫を残して 0 で終わっても、親がグループへ停止を送る前に書き込み端を閉じれば、
+    /// 見張りが EOF でグループを止める（親を kill する競合に頼らず、包みだけを起動して決定的に確かめる）。
+    #[test]
+    fn a_descendant_left_by_a_finished_command_is_stopped_when_only_the_pipe_is_closed() {
+        let _serial = super::real_process_guard();
+        let mut command = Command::new("/bin/sh");
+        command
+            .args(["-c", crate::process::WATCHER_WRAPPER, "sh", "/bin/sh", "-c"])
+            // 直下のコマンドは、標準出力を持たない背景の子孫を残して 0 で終わる。
+            .arg("sleep 60 >/dev/null 2>&1 &")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
+        let mut wrapper = command.spawn().unwrap();
+        let group = wrapper.id().to_string();
+        let write_end = wrapper.stdin.take().unwrap();
+        // 包みは直下のコマンドの終了コード 0 で終わる。回収した後も、グループには子孫と見張りが居る。
+        assert!(wrapper.wait().unwrap().success());
+        let waiting = Instant::now();
+        while live_in_group(&group) < 2 {
+            assert!(
+                waiting.elapsed() < Duration::from_secs(5),
+                "the descendant and the watcher must still be in the group"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // グループ停止は送らず、パイプだけを閉じる。見張りの `TERM`・1 秒・`KILL` でグループが消える。
+        drop(write_end);
+        let closed = Instant::now();
+        while live_in_group(&group) != 0 {
+            assert!(
+                closed.elapsed() < Duration::from_secs(8),
+                "the group {group} is still alive after the pipe was closed"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
     /// 包みと見張りが居ても、本来のコマンドの終了コード・標準出力・グループの停止の確認は変わらない。
     #[test]
     fn the_watcher_wrapper_keeps_the_exit_status_and_output_of_the_command() {

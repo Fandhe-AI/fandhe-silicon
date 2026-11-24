@@ -278,6 +278,10 @@ pub(crate) fn drive<O: Ops>(ops: &mut O, deadline: Instant, grace: Duration) -> 
     }
 }
 
+/// 子を起動する包みの中身（試験が、親の停止を介さずに包みだけを起動するために使う）。
+#[cfg(all(unix, test))]
+pub(crate) use unix::WATCHER_WRAPPER;
+
 #[cfg(unix)]
 mod unix {
     use super::{
@@ -495,22 +499,21 @@ mod unix {
     ///   fd 3 を閉じて起動する。非対話のシェルのバックグラウンドは標準入力が `/dev/null` になるので、fd 3 への写しが要る。
     /// - 見張りは EOF が来たら、自分のグループへ `TERM`、1 秒の後に `KILL` を送る。`TERM` は自分も受けるので無視にして
     ///   おく（`KILL` まで残るため）。標準出力は `/dev/null` にして、本来の出力のパイプの書き込み端を持たない。
-    /// - 本来のコマンドが終わったら、包みは見張りを `KILL` で止めて、本来のコマンドの終了コードで終わる。正常終了と
-    ///   期限の停止は親の `drive` の経路が先に済ませ、その後で親が書き込み端を閉じても、見張りはもう居ない（害が無い）。
-    const WATCHER_WRAPPER: &str = r#"pg=$$
+    /// - 本来のコマンドが終わったら、包みはその終了コードで終わる。見張りは止めない（直下のコマンドが同じグループに
+    ///   子孫を残したまま終わり、親がグループへ停止を送る前に中断されても、見張りが EOF でグループを止められるように）。
+    ///   見張りは、親が `drive` の成功の経路でグループへ送る `KILL`（リーダーが終わった後に必ず送り、グループに `Z` 以外が
+    ///   居ないことを確かめてから回収する）か、期限切れの `stop` の `KILL` で止まる。
+    pub(crate) const WATCHER_WRAPPER: &str = r#"pg=$$
 exec 3<&0
 ( trap '' TERM
     while read -r _ <&3; do :; done
     /bin/kill -s TERM -- "-$pg"
     sleep 1
     /bin/kill -s KILL -- "-$pg" ) >/dev/null 2>&1 &
-w=$!
 "$@" </dev/null 3<&- &
 c=$!
 wait "$c"
-rc=$?
-kill -s KILL "$w" 2>/dev/null
-exit "$rc""#;
+exit $?"#;
 
     pub(super) fn run_bounded(
         program: &Path,
