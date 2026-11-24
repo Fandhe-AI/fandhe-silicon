@@ -78,18 +78,19 @@ macOS の上でだけ動く（それ以外は終了コード 2。JSON を出さ�
 
 | 項目 | 振る舞い |
 | ---- | -------- |
-| 引数 | `--target-dir <dir>` だけ。`<dir>` は存在しない、または空のディレクトリに限る（シンボリックリンク・列挙できないディレクトリ・空でないものは何もビルドせず終了コード 2。末尾のスラッシュは除いてから検査し、相対パスは物理パスの絶対パスにして渡す） |
-| ビルドの前の確認 | 作業ツリーが clean であること（`git status --porcelain --untracked-files=all --ignore-submodules=none` が空。利用者の git の設定に左右されない）。`HEAD` が 40 桁の小文字の 16 進であること。リポジトリのルートとその祖先の全部に `.cargo/config`・`.cargo/config.toml` が無いこと。どれかに当たれば何もビルドせず終了コード 2 |
-| 環境 | `mktemp -d` の空の `CARGO_HOME` を使い、`env -i` で `PATH`・`HOME`・`CARGO_HOME`・（設定されているときだけ）`RUSTUP_HOME` に絞る。`CARGO_*`・`RUSTFLAGS` 系は渡さない。その環境でだけ `CLOCK_RESOLUTION_PINNED_BUILD=<HEAD の SHA>` を付ける。`TMPDIR` が相対パスでも、一時の `CARGO_HOME` は `cd` の前に絶対パス（物理パス）にして、cargo と後始末の両方で同じ値を使う |
-| コマンド | `cargo build --locked --release --manifest-path measure/Cargo.toml -p measure-clock-resolution --bins --target-dir <dir>`（リポジトリのルートで流す。`--config` は渡さない） |
-| 後始末・終了コード | 一時の `CARGO_HOME` を消す。cargo の終了コードをそのまま返す |
+| 引数 | `--target-dir <dir>` だけ。`<dir>` は存在しない、または空のディレクトリに限る（シンボリックリンク・列挙できないディレクトリ・空でないものは何もビルドせず終了コード 2。末尾のスラッシュは除いてから検査し、最後の要素が `.`・`..` の指定〔`link/.`・`dir/./`・`..`〕も拒む。相対パスは物理パスの絶対パスにして渡す） |
+| ビルドの前の確認 | 作業ツリーが clean であること（`git status --porcelain --untracked-files=all --ignore-submodules=none` が空。利用者の git の設定に左右されない）。`HEAD` が 40 桁の小文字の 16 進であること。その SHA の木を一時のディレクトリへ取り出し（下の「取り出し」）、取り出した側のルートとその祖先の全部に `.cargo/config`・`.cargo/config.toml` が無いこと。どれかに当たれば何もビルドせず終了コード 2 |
+| 取り出し | 確かめた SHA の木だけを、一時のディレクトリ（`TMPDIR` の下）の `src` へ取り出してビルドする。確認の後に別の端末でブランチが切り替わっても、埋め込む SHA と違うソースをビルドしない。手段は、global・system の git の設定を読まない（`GIT_CONFIG_GLOBAL=/dev/null`・`GIT_CONFIG_NOSYSTEM=1`）local clone ＋ `checkout --detach <SHA>` で、autocrlf を切り、属性ファイルを `/dev/null` にする。木に `.gitattributes` が 1 つでもあれば止める（clone は `info/attributes` を持たないので、木の属性が無ければ checkout の変換・展開は起きない）。`git archive` は木の属性（`export-ignore`・`export-subst`）で内容が変わりうるので使わない。取り出した後に、取り出した側の `HEAD` が SHA と一致し、`status --porcelain --untracked-files=all --ignore-submodules=none` が空であることを確かめる。submodule（`docs/spec` など）は取り出さない。`measure` のビルドは submodule に依存しない |
+| 環境 | 一時のディレクトリの中の空の `CARGO_HOME`（取り出した木とは別のディレクトリ）を使い、`env -i` で `PATH`・`HOME`・`CARGO_HOME`・（設定されているときだけ）`RUSTUP_HOME` に絞る。`CARGO_*`・`RUSTFLAGS` 系は渡さない。その環境でだけ `CLOCK_RESOLUTION_PINNED_BUILD=<HEAD の SHA>` を付ける。`TMPDIR` が相対パスでも、一時のディレクトリは `cd` の前に絶対パス（物理パス）にして、cargo と後始末の両方で同じ値を使う |
+| コマンド | `cargo build --locked --release --manifest-path measure/Cargo.toml -p measure-clock-resolution --bins --target-dir <dir>`（取り出した側のルートで流し、`--manifest-path` も取り出した側を指す。`--config` は渡さない） |
+| 後始末・終了コード | 一時のディレクトリ（`CARGO_HOME` と取り出した木）を消す。cargo の終了コードをそのまま返す |
 | 注意 | 空の `CARGO_HOME` なので、依存の取得にはネットワークが要る。印はこの入口が設定を確かめて付けるもので、手で環境変数を付けたビルドはこの確かめを通っていない |
 
 - `cargo` は呼び手の `PATH` で探す。`PATH` は実行者が管理する前提で、スクリプトは `PATH` の中身を確かめない。
 - clean の判定は `git status --porcelain` の結果が空であることで、submodule のずれも dirty に数える。無視されたファイルと、`skip-worktree` などで隠された変更は見ない。
-- 設定ファイルの走査の起点と cargo の作業ディレクトリは、リポジトリのルートの物理パス（`pwd -P`）で、リポジトリへのパスがシンボリックリンクを通っても物理パスの祖先を走査する。
+- 設定ファイルの走査の起点と cargo の作業ディレクトリは、取り出した側のルートの物理パス（`pwd -P`）で、`TMPDIR` がシンボリックリンクを通っても物理パスの祖先を走査する。元の作業ツリーの祖先は cargo の作業ディレクトリの祖先ではないので、走査しない。
 - 出力先がリポジトリの中で無視の対象の外にあると、ビルドの出力で作業ツリーが dirty になり、次回の実行が拒まれる。
-- cargo は前景で流す。`INT` は端末から cargo と rustc にも同じグループで届き、cargo が終わってから 130 で終わる。スクリプトだけに `TERM` が来たときは、bash が前景の cargo の終了を待ってから trap を走らせて 143 で終わる（終わるときに子孫は残らない）。どちらも一時の `CARGO_HOME` が消える。
+- cargo は前景で流す。`INT` は端末から cargo と rustc にも同じグループで届き、cargo が終わってから 130 で終わる。スクリプトだけに `TERM` が来たときは、bash が前景の cargo の終了を待ってから trap を走らせて 143 で終わる（終わるときに子孫は残らない）。どちらも一時のディレクトリが消える。
 
 ### 3. 回の記録の形の検査
 
