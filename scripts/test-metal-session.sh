@@ -1374,6 +1374,81 @@ check "pinned-build: nothing is built with a hidden untracked file" "$([ ! -e "$
 rm -f "${pbrepo}/untracked-hidden.txt"
 git -C "${pbrepo}" config --unset status.showUntrackedFiles
 
+# git の環境変数で別のリポジトリを指しても、検証とビルドの対象はスクリプトのリポジトリのまま。
+pbother="${work}/pb-other"
+mkdir -p "${pbother}"
+git -C "${pbother}" init -q
+echo other >"${pbother}/other.txt"
+git -C "${pbother}" add -A
+git -C "${pbother}" -c user.name=example -c user.email=example@example.invalid commit -q -m other
+rm -f "${PB_REC}"
+GIT_DIR="${pbother}/.git" GIT_WORK_TREE="${pbother}" msp pinned-build --target-dir "${pbt}"
+expect "pinned-build: GIT_DIR and GIT_WORK_TREE do not redirect the checks" 0
+check "pinned-build: the pin is this repository's HEAD, not the other one's" "$(grep -qx "ENV:CLOCK_RESOLUTION_PINNED_BUILD=$(git -C "${pbrepo}" rev-parse HEAD)" "${PB_REC}" && echo 0 || echo 1)"
+: >"${pbrepo}/untracked-env.txt"
+rm -f "${PB_REC}"
+GIT_DIR="${pbother}/.git" GIT_WORK_TREE="${pbother}" GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=status.showUntrackedFiles GIT_CONFIG_VALUE_0=no \
+  GIT_INDEX_FILE="${pbother}/.git/index" GIT_CEILING_DIRECTORIES="${work}" msp pinned-build --target-dir "${pbt}"
+expect "pinned-build: git environment variables do not hide an untracked file" 2 "work tree is not clean"
+check "pinned-build: nothing is built with a hidden untracked file (env)" "$([ ! -e "${PB_REC}" ] && echo 0 || echo 1)"
+rm -f "${pbrepo}/untracked-env.txt"
+
+# git の作業ツリーのルートが、スクリプトのリポジトリのルートと違えば止まる（上位のリポジトリの中の部分木）。
+outer="${work}/pb-outer"
+mkdir -p "${outer}/sub/scripts" "${outer}/sub/measure"
+cp "${MS}" "${DIR}/lib.sh" "${outer}/sub/scripts/"
+: >"${outer}/sub/measure/Cargo.toml"
+git -C "${outer}" init -q
+git -C "${outer}" add -A
+git -C "${outer}" -c user.name=example -c user.email=example@example.invalid commit -q -m outer
+rm -f "${PB_REC}"
+rc=0
+PATH="${pbbin}:${PATH}" "${BASH}" "${outer}/sub/scripts/metal-session.sh" pinned-build --target-dir "${pbt}" >"${OUT_F}" 2>"${ERR_F}" </dev/null || rc=$?
+expect "pinned-build: a git root different from the repository root is refused" 2 "differs from the repository root"
+check "pinned-build: nothing is built under another git root" "$([ ! -e "${PB_REC}" ] && echo 0 || echo 1)"
+
+# 名前が改行だけの項目のある出力先は、空でないとして拒む。
+mkdir -p "${work}/pb-newline-target"
+nl=$'\n'
+: >"${work}/pb-newline-target/${nl}"
+check "pinned-build: the newline-only name exists in the fixture" "$([ -e "${work}/pb-newline-target/${nl}" ] && echo 0 || echo 1)"
+rm -f "${PB_REC}"
+msp pinned-build --target-dir "${work}/pb-newline-target"
+expect "pinned-build: a target holding a newline-only name is refused" 2 "--target-dir must not exist"
+check "pinned-build: nothing is built for a newline-only name" "$([ ! -e "${PB_REC}" ] && echo 0 || echo 1)"
+
+# CDPATH を設定した相対の TMPDIR でも、作った場所・cargo に渡す場所・消す場所が一致する。
+mkdir -p "${work}/pb-decoy/pb-cdtmp" "${work}/pb-cdtmp"
+rm -f "${PB_REC}"
+(cd "${work}" && CDPATH="${work}/pb-decoy" TMPDIR=pb-cdtmp PATH="${pbbin}:${PATH}" "${BASH}" "${MSP}" pinned-build --target-dir "${pbt}" >"${OUT_F}" 2>"${ERR_F}" </dev/null) && rc=0 || rc=$?
+expect "pinned-build: a relative TMPDIR with CDPATH works" 0
+cd_home="$(sed -n 's/^ENV:CARGO_HOME=//p' "${PB_REC}")"
+check "pinned-build: CARGO_HOME is under the cwd-relative TMPDIR, not under CDPATH" "$(abs_under_and_gone "${cd_home}" "$(cd "${work}/pb-cdtmp" && pwd -P)")"
+check "pinned-build: nothing is left in either directory" "$([ -z "$(ls -A -- "${work}/pb-cdtmp")" ] && [ -z "$(ls -A -- "${work}/pb-decoy/pb-cdtmp")" ] && echo 0 || echo 1)"
+
+# `cd` に失敗したら cargo を呼ばない（最後の git の呼び出しの直後に、リポジトリが無くなる状況を、偽の git で作る）。
+pbgitbin="${work}/pbgitbin"
+mkdir -p "${pbgitbin}"
+real_git="$(command -v git)"
+cat >"${pbgitbin}/git.tmpl" <<'TMPL'
+#!/bin/sh
+"__GIT__" "$@"
+rc=$?
+case "$*" in
+  *"rev-parse --verify HEAD"*) mv "__REPO__" "__REPO__.gone" ;;
+esac
+exit "$rc"
+TMPL
+sed -e "s|__GIT__|${real_git}|" -e "s|__REPO__|${pbrepo}|g" "${pbgitbin}/git.tmpl" >"${pbgitbin}/git"
+rm -f "${pbgitbin}/git.tmpl"
+chmod +x "${pbgitbin}/git"
+rm -f "${PB_REC}"
+rc=0
+PATH="${pbgitbin}:${pbbin}:${PATH}" "${BASH}" "${MSP}" pinned-build --target-dir "${pbt}" >"${OUT_F}" 2>"${ERR_F}" </dev/null || rc=$?
+if [ -e "${pbrepo}.gone" ]; then mv "${pbrepo}.gone" "${pbrepo}"; fi
+expect "pinned-build: a failing cd is a failure" 2 "cannot enter the repository root"
+check "pinned-build: cargo is not called when cd fails" "$([ ! -e "${PB_REC}" ] && echo 0 || echo 1)"
+
 # 使い方の一覧に出る。
 ms
 expect "usage: lists pinned-build" 2 "pinned-build --target-dir"

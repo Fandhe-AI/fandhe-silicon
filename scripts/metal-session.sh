@@ -65,6 +65,8 @@
 #   `xcode-select` の呼び出し、ネットワーク、プロセスの一覧の取得。
 # 実行環境: 実機（macOS）でも流すので bash 3.2 互換・Python 3.8 以上の標準ライブラリだけ。
 set -euo pipefail
+# `CDPATH` を引き継がない（`cd` が別の場所へ移ったり、標準出力へパスを出したりしないように）。
+unset CDPATH
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=./lib.sh
 source "${DIR}/lib.sh"
@@ -224,6 +226,21 @@ PY
 # pinned-build が使う一時のディレクトリ（EXIT の trap が読む。値は trap の文字列に展開しない）。
 PINNED_TMP=""
 
+# pinned-git <git の引数...>: git の場所・設定・オブジェクトを環境変数で差し替えられない形で git を流す
+# （`GIT_DIR`・`GIT_WORK_TREE`・`GIT_INDEX_FILE`・`GIT_OBJECT_DIRECTORY`・`GIT_ALTERNATE_OBJECT_DIRECTORIES`・`GIT_COMMON_DIR`・
+# `GIT_CEILING_DIRECTORIES`・`GIT_DISCOVERY_ACROSS_FILESYSTEM`・`GIT_CONFIG*` を外す）。
+pinned_git() {
+  local unset_args=() name
+  for name in GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES \
+    GIT_COMMON_DIR GIT_CEILING_DIRECTORIES GIT_DISCOVERY_ACROSS_FILESYSTEM; do
+    unset_args+=(-u "${name}")
+  done
+  while IFS= read -r name; do
+    unset_args+=(-u "${name}")
+  done < <(env | sed -n 's/^\(GIT_CONFIG[A-Za-z0-9_]*\)=.*/\1/p')
+  env "${unset_args[@]}" git "$@"
+}
+
 # pinned-build --target-dir <dir>: Cargo の設定の影響を受けない形でビルドし、確かめたビルドの印を付ける。
 cmd_pinned_build() {
   [ "$#" -eq 2 ] && [ "$1" = "--target-dir" ] || usage
@@ -238,25 +255,31 @@ cmd_pinned_build() {
     if [ -L "${target}" ] || [ ! -d "${target}" ]; then
       die "--target-dir must not exist or must be an empty directory"
     fi
-    # 列挙が成功して結果が空のときだけ進む（読めないディレクトリは拒む）。
-    listing="$(ls -A -- "${target}" 2>/dev/null)" || die "--target-dir cannot be listed"
-    [ -z "${listing}" ] || die "--target-dir must not exist or must be an empty directory"
+    # 列挙が成功して結果が空のときだけ進む（読めないディレクトリは拒む）。`$(...)` は末尾の改行を落とすので、
+    # 列挙の後に印（x）を足して比べる（名前が改行だけの項目も「空でない」と判定できる）。
+    listing="$(ls -A -- "${target}" 2>/dev/null && printf x)" || die "--target-dir cannot be listed"
+    [ "${listing}" = "x" ] || die "--target-dir must not exist or must be an empty directory"
   fi
   [ -n "${HOME:-}" ] || die "HOME is not set"
   require_cmd git || exit 2
   require_cmd cargo || exit 2
+  # リポジトリのルートは物理パス（`pwd -P`）にする。cargo は物理パスの祖先を読むので、設定ファイルの走査の起点と
+  # cargo の作業ディレクトリも同じ値にする。
+  local root top top_phys dirty head_sha dir f
+  root="$(CDPATH='' cd -P -- "${ROOT_DIR}" && pwd -P)" || die "cannot resolve the repository root"
+  # git の検証は、環境変数で場所・設定を差し替えられない形で流す。git の作業ツリーのルートが、cargo の作業
+  # ディレクトリ（物理パス）と一致しなければ止める。
+  top="$(pinned_git -C "${root}" rev-parse --show-toplevel 2>/dev/null)" || die "not a git work tree"
+  top_phys="$(CDPATH='' cd -P -- "${top}" && pwd -P)" || die "cannot resolve the git work tree root"
+  [ "${top_phys}" = "${root}" ] || die "the git work tree root differs from the repository root"
   # 作業ツリーが clean であること（未追跡のファイル・submodule のずれを含む。利用者の git の設定で
   # `status.showUntrackedFiles` などが変わっても、同じ判定になるよう引数で固定する）。
-  local dirty head_sha
-  dirty="$(git -C "${ROOT_DIR}" status --porcelain --untracked-files=all --ignore-submodules=none 2>/dev/null)" || die "not a git work tree"
+  dirty="$(pinned_git -C "${root}" status --porcelain --untracked-files=all --ignore-submodules=none 2>/dev/null)" || die "not a git work tree"
   [ -z "${dirty}" ] || die "work tree is not clean"
   # ビルド元の commit（印の値になる。実行時に `--repo-commit` と照合される）。
-  head_sha="$(git -C "${ROOT_DIR}" rev-parse --verify HEAD 2>/dev/null)" || die "cannot read HEAD"
+  head_sha="$(pinned_git -C "${root}" rev-parse --verify HEAD 2>/dev/null)" || die "cannot read HEAD"
   printf '%s\n' "${head_sha}" | grep -Eqx '[0-9a-f]{40}' || die "HEAD is not a 40-digit commit id"
-  # リポジトリのルートとその祖先の全部に cargo の設定ファイルが無いこと。cargo は物理パスの祖先を読むので、
-  # 走査の起点と cargo の作業ディレクトリは物理パス（`pwd -P`）にする。
-  local root dir f
-  root="$(cd "${ROOT_DIR}" && pwd -P)" || die "cannot resolve the repository root"
+  # リポジトリのルートとその祖先の全部に cargo の設定ファイルが無いこと。
   dir="${root}"
   while :; do
     for f in "${dir}/.cargo/config" "${dir}/.cargo/config.toml"; do
@@ -272,23 +295,26 @@ cmd_pinned_build() {
     /*) ;;
     *) target="$(pwd -P)/${target}" ;;
   esac
-  PINNED_TMP="$(mktemp -d "${TMPDIR:-/tmp}/pinned-build-cargo-home.XXXXXX")"
+  # `TMPDIR` は先に絶対パス（物理パス）へ解決し、その配下に作る（相対パスでも、cargo に渡す場所と消す場所が一致する）。
+  local tmp_base
+  tmp_base="$(CDPATH='' cd -P -- "${TMPDIR:-/tmp}" && pwd -P)" || die "cannot resolve TMPDIR"
+  PINNED_TMP="$(mktemp -d "${tmp_base}/pinned-build-cargo-home.XXXXXX")" || die "cannot create a temporary directory"
   trap 'rm -rf -- "${PINNED_TMP:?}"' EXIT
   # 中断は、前景の cargo が終わってから bash が trap を走らせる（端末の INT は cargo と rustc にも同じグループで届く。
   # スクリプトだけに TERM が来たときは、cargo の終了を待ってから 143 で終わるので、終わるときに子孫は残らない）。
   trap 'exit 130' INT
   trap 'exit 143' TERM
-  # `TMPDIR` が相対パスでも、`cd` の後で同じ場所を指すよう、絶対パス（物理パス）にして Cargo と trap の両方で使う。
-  local tmp_abs
-  tmp_abs="$(cd "${PINNED_TMP}" && pwd -P)" || die "cannot resolve the temporary directory"
-  PINNED_TMP="${tmp_abs}"
   local envargs=("PATH=${PATH}" "HOME=${HOME}" "CARGO_HOME=${PINNED_TMP}" "CLOCK_RESOLUTION_PINNED_BUILD=${head_sha}")
   if [ -n "${RUSTUP_HOME:-}" ]; then
     envargs+=("RUSTUP_HOME=${RUSTUP_HOME}")
   fi
   local rc=0
   (
-    cd "${root}"
+    # `cd` の成功を明示の条件にする（`set -e` に頼らない）。移動できなければ cargo を呼ばない。
+    CDPATH='' cd -P -- "${root}" || {
+      echo "error: cannot enter the repository root" >&2
+      exit 2
+    }
     env -i "${envargs[@]}" cargo build --locked --release --manifest-path measure/Cargo.toml \
       -p measure-clock-resolution --bins --target-dir "${target}"
   ) || rc=$?
