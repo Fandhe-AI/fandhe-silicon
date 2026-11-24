@@ -1080,6 +1080,14 @@ expect "run: gate cell over 64 bytes" 2 "too long"
 
 # ---- pinned-build ----
 
+# abs_under_and_gone <パス> <親>: 絶対パスでなければ 1。
+abs_under_and_gone() {
+  case "$1" in
+    /*) under_and_gone "$1" "$2" ;;
+    *) echo 1 ;;
+  esac
+}
+
 # under_and_gone <パス> <親>: パスが親の下にあり、いま存在しなければ 0（`$(...)` の外に置く。bash 3.2 は
 # `$(...)` の中の case のパターンの `)` を読み違える）。
 under_and_gone() {
@@ -1142,7 +1150,7 @@ expect "pinned-build: exits 0 when the checks pass" 0
 check "pinned-build: cargo gets the fixed command" "$(grep -qx 'ARG=build' "${PB_REC}" && grep -qx 'ARG=--locked' "${PB_REC}" && grep -qx 'ARG=--release' "${PB_REC}" && grep -qx 'ARG=--manifest-path' "${PB_REC}" && grep -qx 'ARG=measure/Cargo.toml' "${PB_REC}" && grep -qx 'ARG=-p' "${PB_REC}" && grep -qx 'ARG=measure-clock-resolution' "${PB_REC}" && grep -qx 'ARG=--bins' "${PB_REC}" && grep -qx "ARG=${pbt}" "${PB_REC}" && echo 0 || echo 1)"
 check "pinned-build: no --config is passed" "$(grep -q 'ARG=--config' "${PB_REC}" && echo 1 || echo 0)"
 check "pinned-build: runs at the repository root" "$(grep -qx "CWD=$(cd "${pbrepo}" && pwd -P)" "${PB_REC}" && echo 0 || echo 1)"
-check "pinned-build: the pin is set" "$(grep -qx 'ENV:CLOCK_RESOLUTION_PINNED_BUILD=1' "${PB_REC}" && echo 0 || echo 1)"
+check "pinned-build: the pin is the 40-digit HEAD commit" "$(grep -qx "ENV:CLOCK_RESOLUTION_PINNED_BUILD=$(git -C "${pbrepo}" rev-parse HEAD)" "${PB_REC}" && git -C "${pbrepo}" rev-parse HEAD | grep -Eqx '[0-9a-f]{40}' && echo 0 || echo 1)"
 check "pinned-build: CARGO_HOME is an empty directory" "$(grep -qx 'HOME_EMPTY=yes' "${PB_REC}" && grep -q '^ENV:CARGO_HOME=' "${PB_REC}" && echo 0 || echo 1)"
 check "pinned-build: the caller's cargo and rustc variables are not passed" "$(grep -E '^ENV:(RUSTFLAGS|CARGO_ENCODED_RUSTFLAGS|CARGO_BUILD_RUSTFLAGS|CARGO_PROFILE_RELEASE_LTO|CARGO_TARGET_DIR|CARGO_INCREMENTAL|RUSTC_WRAPPER)=' "${PB_REC}" >/dev/null && echo 1 || echo 0)"
 check "pinned-build: only the narrowed variables reach cargo" "$(grep '^ENV:' "${PB_REC}" | sed 's/=.*//' | grep -vE '^ENV:(PATH|HOME|CARGO_HOME|CLOCK_RESOLUTION_PINNED_BUILD|RUSTUP_HOME|PWD|SHLVL|_|OLDPWD)$' >/dev/null && echo 1 || echo 0)"
@@ -1270,40 +1278,101 @@ rm -f "${PB_REC}"
 TMPDIR="${odd_tmp}" msp pinned-build --target-dir "${pbt}"
 expect "pinned-build: TMPDIR with a space and a quote works" 0
 odd_home="$(sed -n 's/^ENV:CARGO_HOME=//p' "${PB_REC}")"
-check "pinned-build: the temporary CARGO_HOME lived under that TMPDIR and is removed" "$(under_and_gone "${odd_home}" "${odd_tmp}")"
+check "pinned-build: the temporary CARGO_HOME lived under that TMPDIR and is removed" "$(under_and_gone "${odd_home}" "$(cd "${odd_tmp}" && pwd -P)")"
 check "pinned-build: nothing is left in that TMPDIR" "$([ -z "$(ls -A -- "${odd_tmp}")" ] && echo 0 || echo 1)"
 
-# INT・TERM を受けたら、cargo を止めて、一時の CARGO_HOME を消し、非 0（130・143）で終わる。
-for sig in TERM INT; do
-  case "${sig}" in TERM) want=143 ;; INT) want=130 ;; esac
-  rm -f "${PB_REC}" "${PB_PID}"
-  : >"${PB_HOLD}"
-  got="$(PATH="${pbbin}:${PATH}" python3 -I - "${sig}" "${BASH}" "${MSP}" "${pbt}" "${PB_PID}" <<'PY'
+# 中断: cargo は前景で流れる。端末の INT は cargo にも同じグループで届き、cargo が終わってから 130 で終わる。
+# スクリプトだけに TERM が来たときは、cargo の終了を待ってから 143 で終わる（終わるときに子孫は残らない）。
+# どちらも一時の CARGO_HOME が消える。INT は背景起動では無視されて始まるので、python で起動して送る。
+sig_run() {
+  # sig_run <TERM|INT> <グループに送るか 0|1>: 結果を「終了コード script_alive_after_signal」で標準出力へ出す。
+  PATH="${pbbin}:${PATH}" python3 -I - "$1" "$2" "${BASH}" "${MSP}" "${pbt}" "${PB_PID}" <<'PY'
 import os, signal, subprocess, sys, time
-sig, bash, ms, target, pidfile = sys.argv[1:6]
+sig, group, bash, ms, target, pidfile = sys.argv[1:7]
 null = subprocess.DEVNULL
 cmd = [bash, ms, "pinned-build", "--target-dir", target]
-p = subprocess.Popen(cmd, stdin=null, stdout=null, stderr=null)
+p = subprocess.Popen(cmd, stdin=null, stdout=null, stderr=null, start_new_session=True)
 deadline = time.time() + 30
 while time.time() < deadline and not (os.path.exists(pidfile) and os.path.getsize(pidfile) > 0):
     time.sleep(0.05)
-p.send_signal(getattr(signal, "SIG" + sig))
+cargo_pid = int(open(pidfile).read().strip())
+signum = getattr(signal, "SIG" + sig)
+if group == "1":
+    os.killpg(p.pid, signum)
+else:
+    os.kill(p.pid, signum)
+time.sleep(0.5)
+alive = p.poll() is None
+if alive:
+    # スクリプトだけに送ったときは、cargo が終わるまでスクリプトは待っている。cargo を止めると終わる。
+    os.kill(cargo_pid, signal.SIGKILL)
 try:
     rc = p.wait(timeout=30)
 except subprocess.TimeoutExpired:
     p.kill()
     rc = -1
-print(rc)
+print(rc, int(alive))
 PY
-)"
+}
+
+for sig in TERM INT; do
+  case "${sig}" in
+    TERM) want=143; group=0 ;;
+    INT) want=130; group=1 ;;
+  esac
+  rm -f "${PB_REC}" "${PB_PID}"
+  : >"${PB_HOLD}"
+  got="$(sig_run "${sig}" "${group}")"
   rm -f "${PB_HOLD}"
   cargo_pid="$(cat "${PB_PID}" 2>/dev/null || echo 0)"
   held_home="$(sed -n 's/^ENV:CARGO_HOME=//p' "${PB_REC}")"
   sleep 0.3
-  check "pinned-build: ${sig} ends with ${want}" "$([ "${got}" = "${want}" ] && echo 0 || echo 1)"
+  check "pinned-build: ${sig} ends with ${want}" "$([ "${got%% *}" = "${want}" ] && echo 0 || echo 1)"
   check "pinned-build: ${sig} removes the temporary CARGO_HOME" "$([ -n "${held_home}" ] && [ ! -e "${held_home}" ] && echo 0 || echo 1)"
-  check "pinned-build: ${sig} stops the cargo it started" "$(! kill -0 "${cargo_pid}" 2>/dev/null && echo 0 || echo 1)"
+  check "pinned-build: no cargo is left after ${sig}" "$(! kill -0 "${cargo_pid}" 2>/dev/null && echo 0 || echo 1)"
+  if [ "${group}" = "0" ]; then
+    # スクリプトだけに送ったときは、cargo が動いている間は終わらない（cargo の終了を待ってから 143 で終わる）。
+    check "pinned-build: ${sig} to the script alone waits for cargo to finish" "$([ "${got#* }" = "1" ] && echo 0 || echo 1)"
+  fi
 done
+
+# TMPDIR が相対パスでも、一時の CARGO_HOME は絶対パスで Cargo に渡り、消える。
+mkdir -p "${work}/pb-reltmp"
+rm -f "${PB_REC}"
+(cd "${work}" && TMPDIR=pb-reltmp PATH="${pbbin}:${PATH}" "${BASH}" "${MSP}" pinned-build --target-dir "${pbt}" >"${OUT_F}" 2>"${ERR_F}" </dev/null) && rc=0 || rc=$?
+expect "pinned-build: a relative TMPDIR works" 0
+rel_home="$(sed -n 's/^ENV:CARGO_HOME=//p' "${PB_REC}")"
+check "pinned-build: CARGO_HOME is an absolute path under the relative TMPDIR" "$(abs_under_and_gone "${rel_home}" "$(cd "${work}/pb-reltmp" && pwd -P)")"
+check "pinned-build: nothing is left in the relative TMPDIR" "$([ -z "$(ls -A -- "${work}/pb-reltmp")" ] && echo 0 || echo 1)"
+
+# 出力先: 末尾のスラッシュの付いたシンボリックリンク・読めないディレクトリ。
+rm -f "${PB_REC}"
+msp pinned-build --target-dir "${work}/pb-link-target/"
+expect "pinned-build: a symbolic link target with a trailing slash is refused" 2 "--target-dir must not exist"
+check "pinned-build: nothing is built for a trailing-slash link" "$([ ! -e "${PB_REC}" ] && echo 0 || echo 1)"
+mkdir -p "${work}/pb-unreadable"
+: >"${work}/pb-unreadable/f"
+chmod 000 "${work}/pb-unreadable"
+if ls -A -- "${work}/pb-unreadable" >/dev/null 2>&1; then
+  # root など、権限が効かない環境では、この検査の前提が成り立たない。
+  echo "skipped: directory permissions are not enforced in this environment" >&2
+else
+  rm -f "${PB_REC}"
+  msp pinned-build --target-dir "${work}/pb-unreadable"
+  expect "pinned-build: an unreadable target directory is refused" 2 "cannot be listed"
+  check "pinned-build: nothing is built for an unreadable target" "$([ ! -e "${PB_REC}" ] && echo 0 || echo 1)"
+fi
+chmod 755 "${work}/pb-unreadable"
+
+# 利用者の git の設定（status.showUntrackedFiles=no）があっても、未追跡のファイルで止まる。
+git -C "${pbrepo}" config status.showUntrackedFiles no
+: >"${pbrepo}/untracked-hidden.txt"
+rm -f "${PB_REC}"
+msp pinned-build --target-dir "${pbt}"
+expect "pinned-build: an untracked file stops it even with showUntrackedFiles=no" 2 "work tree is not clean"
+check "pinned-build: nothing is built with a hidden untracked file" "$([ ! -e "${PB_REC}" ] && echo 0 || echo 1)"
+rm -f "${pbrepo}/untracked-hidden.txt"
+git -C "${pbrepo}" config --unset status.showUntrackedFiles
 
 # 使い方の一覧に出る。
 ms
