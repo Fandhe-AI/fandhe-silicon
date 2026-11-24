@@ -98,7 +98,7 @@ pub fn verify_elementwise_source(bytes: &[u8]) -> Result<&str, SourceError> {
 ///   `#define O_NONBLOCK 00004000`（8 進。16 進で `0x800`）
 ///
 /// 上のどれでもない Unix の target では値を確かめていないので `None` にし、フラグを付けずに開く（ビルドは止めない）。
-/// その target でも、開いた後の記述子の種別の検査は変わらず行うので、通常のファイル以外は拒む。ただし、開く操作の前に
+/// その target でも、開く前のパスの検査と開いた後の記述子の検査は変わらず行うので、通常のファイル以外は拒む。ただし、2 つの検査の間に
 /// パスが FIFO に置き換わると、`open` が書き手が現れるまで止まりうる（フラグを付ける target との違いはここだけ）。
 #[cfg(target_os = "macos")]
 const O_NONBLOCK: Option<i32> = Some(0x0004);
@@ -145,10 +145,15 @@ const O_NONBLOCK: Option<i32> = None;
 
 /// `path` を読み取りで開き、**開いた記述子**が通常のファイルであることを確かめて返す。
 ///
-/// 種別の検査は開いた後の記述子（`File::metadata`）に対するものだけを正とする（開く前のパスの検査と開く操作の間に、
-/// パスが別の種別へ置き換わっても、誤読せずに拒む）。macOS と値を確かめた Linux の arch では `O_NONBLOCK` で開き
-/// （FIFO でも `open` が止まらない）、それ以外の target ではフラグを付けずに開く（種別の検査は同じ）。
+/// 検査は 2 段。開く前に `fs::metadata(path)` が通常のファイルであることを確かめ（初めから FIFO などを指すパスでは `open` を呼ばない）、
+/// 開いた後に記述子（`File::metadata`）でもう一度確かめる（2 つの間にパスが別の種別へ置き換わっても、誤読せずに拒む）。
+/// macOS と値を確かめた Linux の arch では `O_NONBLOCK` で開くので、置き換わった FIFO でも `open` が止まらない。
+/// それ以外の target ではフラグを付けずに開くので、開く前の検査と開く操作の間の置き換えだけは `open` が止まりうる。
 fn open_regular_file(path: &Path) -> Result<File, SourceError> {
+    let before = std::fs::metadata(path).map_err(|_| SourceError::Unreadable)?;
+    if !before.is_file() {
+        return Err(SourceError::Unreadable);
+    }
     let mut options = OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
