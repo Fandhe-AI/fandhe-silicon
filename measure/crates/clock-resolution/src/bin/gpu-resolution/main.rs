@@ -18,6 +18,7 @@ mod build_inputs;
 mod gpu;
 #[cfg(test)]
 mod gpu_tests;
+mod outdir;
 mod process;
 #[cfg(test)]
 mod process_tests;

@@ -15,6 +15,7 @@
 //! 記録の組み立て（[`build_record`]）・分解能の算出・引数の解析は device に触れない純粋な関数で、
 //! 失敗の文言は固定の英語にし、環境の値・probe の中身・パスを含めない。
 
+use crate::outdir::{DirFault, secure_out_dir};
 use crate::process::{FailureStage, TERM_GRACE, run_bounded};
 use crate::publish::publish_new;
 use fandhe_silicon_core::hash::sha256_bytes;
@@ -102,6 +103,8 @@ pub(crate) enum GpuError {
     FileExists,
     /// probe を起動できない・終了コードが 0 でない・出力が上限を超える。落ちた段を持つ。
     Probe(FailureStage),
+    /// 出力先のディレクトリが、自分と root 以外に名前を差し替えられうる場所にある（何も書かずに拒む）。
+    OutputDir(DirFault),
     /// 前後の probe の時刻が測定の区間を挟まない（秒の精度で `前 <= 開始 <= 終了 <= 後` が成り立たない）。
     ProbeTime(ProbeTimeFault),
     /// probe の出力から環境の断面を作れない。
@@ -137,6 +140,7 @@ impl fmt::Display for GpuError {
             Self::Precheck => f.write_str("cannot check the record file"),
             Self::FileExists => f.write_str("record file already exists"),
             Self::Probe(_) => f.write_str("probe did not succeed"),
+            Self::OutputDir(fault) => write!(f, "output directory is not safe: {fault}"),
             Self::ProbeTime(fault) => {
                 write!(f, "probe time does not bracket the measurement: {fault}")
             }
@@ -969,6 +973,20 @@ where
     .map_err(|_| GpuError::Output)
 }
 
+/// 出力先を [`secure_out_dir`] で実パスにして安全を確かめ、出力先をその実パスに差し替えた設定を返す。
+///
+/// 出力先が無いときは [`GpuError::MissingDirectory`]、安全でなければ [`GpuError::OutputDir`]（何も作らない）。
+fn secure_config(config: &GpuConfig) -> Result<GpuConfig, GpuError> {
+    match secure_out_dir(&config.out_dir) {
+        Ok(real) => Ok(GpuConfig {
+            out_dir: real,
+            ..config.clone()
+        }),
+        Err(None) => Err(GpuError::MissingDirectory),
+        Err(Some(fault)) => Err(GpuError::OutputDir(fault)),
+    }
+}
+
 /// bin の手順の順を固定して流す。外へ出る処理は引数で受ける（実行では実物、試験では差し替え）。
 ///
 /// 順は、出力先と記録のファイルの事前確認、ビルドの設定、カーネルのソースの読み込み、機種の確認、
@@ -994,6 +1012,9 @@ where
     M: FnOnce(&S) -> Result<SingleAddGpuTimes, ArmError>,
     N: FnMut() -> Result<Duration, GpuError>,
 {
+    // 何かを書く前に、出力先を実パスにして安全を確かめる。以降の操作はすべてその実パスで行う。
+    let secured = secure_config(config)?;
+    let config = &secured;
     precheck(config)?;
     let build = build()?;
     let source = load_source()?;

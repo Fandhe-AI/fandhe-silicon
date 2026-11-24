@@ -1570,3 +1570,43 @@ fn a_work_directory_left_by_an_interrupted_write_does_not_block_the_same_run_id(
     names.sort();
     assert_eq!(names, [".w1-0".to_owned(), format!("{RUN_ID}.json")]);
 }
+
+/// 自分と root 以外が書き込める出力先は、どの手順も流さず何も作らずに拒む（終了コード 1）。
+#[test]
+fn an_unsafe_output_directory_is_refused_before_any_step_and_nothing_is_written() {
+    use std::os::unix::fs::PermissionsExt;
+    let _serial = crate::process_tests::real_process_guard();
+    let dir = TempDir::new("unsafe-out");
+    std::fs::set_permissions(&dir.0, std::fs::Permissions::from_mode(0o777)).unwrap();
+    let config = config_in(&dir.0);
+    let (result, log) = run_steps_logged(&config);
+    let error = result.unwrap_err();
+    assert!(
+        matches!(&error, GpuError::OutputDir(f) if f.reason == crate::outdir::DirReason::Writable),
+        "{error:?}"
+    );
+    assert_eq!(error.exit_code(), 1);
+    assert!(
+        error
+            .to_string()
+            .starts_with("output directory is not safe: writable by others")
+    );
+    assert!(log.is_empty(), "{log:?}");
+    assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 0);
+}
+
+/// 出力先は実パスにされ、実パスの出力先に記録が書かれる（シンボリックリンク越しの指定でも）。
+#[test]
+fn a_symlinked_output_directory_is_written_through_its_real_path() {
+    use std::os::unix::fs::symlink;
+    let _serial = crate::process_tests::real_process_guard();
+    let target = TempDir::new("real-out");
+    let holder = TempDir::new("link-out");
+    let link = holder.0.join("via");
+    symlink(&target.0, &link).unwrap();
+    let config = config_in(&link);
+    let (result, log) = run_steps_logged(&config);
+    assert_eq!(result, Ok(()));
+    assert!(!log.is_empty());
+    assert!(target.0.join(format!("{RUN_ID}.json")).is_file());
+}
