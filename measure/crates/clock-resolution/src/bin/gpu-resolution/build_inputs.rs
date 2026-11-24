@@ -20,7 +20,7 @@ pub(crate) fn only_allowed(value: &str) -> String {
     }
 }
 
-/// 確かめたビルドの入口が付ける印を埋める形にする。40 桁の小文字の 16 進（ビルド元の commit の SHA）のときだけ
+/// ビルドのときに環境変数で付ける印を埋める形にする。40 桁の小文字の 16 進（ビルド元の commit の SHA）のときだけ
 /// そのまま、それ以外は空。
 pub(crate) fn pinned_commit_value(value: &str) -> String {
     if value.len() == 40

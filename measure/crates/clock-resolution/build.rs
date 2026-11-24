@@ -51,7 +51,7 @@ fn main() {
         println!("cargo:rerun-if-env-changed={name}");
     }
 
-    // 確かめたビルドの入口が付ける印（ビルド元の commit の 40 桁の SHA）。その形のときだけ埋め、それ以外は空。
+    // ビルドのときに環境変数で付ける印（ビルド元の commit の 40 桁の SHA）。その形のときだけ埋め、それ以外は空。
     emit(
         "CLOCK_RESOLUTION_PINNED_BUILD",
         &pinned_commit_value(&env_or_empty("CLOCK_RESOLUTION_PINNED_BUILD")),

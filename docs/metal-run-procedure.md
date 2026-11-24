@@ -11,7 +11,7 @@ spec の本文と決定の内容は転記しない（[spec-confidentiality](../.
 | 項目 | 所在 |
 | ---- | ---- |
 | タスクの中身と決定の記録 | private spec 側（`docs/spec/05-tasks.md` の TASK-19・TASK-28）。本リポには決定の内容・理由・経緯を置かない |
-| 手順を助けるスクリプト | `scripts/metal-session.sh`（`probe` / `pinned-build` / `run` / `redact` / `scan`）。回帰テストは `scripts/test-metal-session.sh`（`make test-metal-session`） |
+| 手順を助けるスクリプト | `scripts/metal-session.sh`（`probe` / `run` / `redact` / `scan`）。回帰テストは `scripts/test-metal-session.sh`（`make test-metal-session`） |
 | 回ごとの記録の形の検査 | `scripts/session-record-check.sh`。回帰テストは `scripts/test-session-record-check.sh`（`make test-session-record-check`）。記入例は [session-record.example.json](./session-record.example.json) |
 | 回と run の記録の突き合わせの検査 | `scripts/perf-record-check.sh --session`（make ターゲットは無い）。回帰テストは `scripts/test-perf-record-check.sh`（`make test-perf-record-check`）。記録の並び（`<dir>/session.json` と `<dir>/runs/<ID>.json`）は [measurement-tool](./measurement-tool.md) の該当の表を指す |
 | 実機の試験の CI での扱い | [ci-job-split](./ci-job-split.md) |
@@ -71,27 +71,6 @@ macOS の上でだけ動く（それ以外は終了コード 2。JSON を出さ�
 - 門の run の 1 セルを検証レイヤーの下で流す例: `scripts/metal-session.sh run --combination metal-mac-mini --validation-layer --gate-cell g6-sq512-f32 -- cargo test -p fandhe-silicon-contract <腕の試験>`（`<腕の試験>` は各腕のタスクが置く。枠は [gemm-test-inputs](./gemm-test-inputs.md)）
 - 組み合わせの名前の正は `crates/core/src/test_frame/combination.rs`
 - feature の組は `scripts/build-profiles.sh` を指す
-
-### 2a. `pinned-build`（確かめたビルドの入口）
-
-`measure-clock-resolution` の bin を、Cargo の設定の影響を受けない形でビルドし、確かめたビルドの印（環境変数 `CLOCK_RESOLUTION_PINNED_BUILD` に、ビルド元の `HEAD` の 40 桁の SHA）を付ける。
-
-| 項目 | 振る舞い |
-| ---- | -------- |
-| 引数 | `--target-dir <dir>` だけ。`<dir>` は存在しない、または空のディレクトリに限る（シンボリックリンク・列挙できないディレクトリ・空でないものは何もビルドせず終了コード 2。末尾のスラッシュは除いてから検査し、最後の要素が `.`・`..` の指定〔`link/.`・`dir/./`・`..`〕も拒む。相対パスは物理パスの絶対パスにして渡す） |
-| ビルドの前の確認 | 作業ツリーが clean であること（`git status --porcelain --untracked-files=all --ignore-submodules=none` が空。利用者の git の設定に左右されない）。`HEAD` が 40 桁の小文字の 16 進であること。その SHA の木を一時のディレクトリへ取り出し（下の「取り出し」）、取り出した側のルートとその祖先の全部に `.cargo/config`・`.cargo/config.toml` が無いこと。どれかに当たれば何もビルドせず終了コード 2 |
-| 取り出し | 確かめた SHA の木だけを、一時のディレクトリ（`TMPDIR` の下）の `src` へ取り出してビルドする。確認の後に別の端末でブランチが切り替わっても、埋め込む SHA と違うソースをビルドしない。手段は、global・system の git の設定とシステムの属性ファイルを読まない（`GIT_CONFIG_GLOBAL=/dev/null`・`GIT_CONFIG_NOSYSTEM=1`・`GIT_ATTR_NOSYSTEM=1`）local clone ＋ `checkout --detach <SHA>` で、autocrlf を切り、属性ファイルを `/dev/null` にする。木に `.gitattributes` が 1 つでもあれば止める（`ls-tree -r -z --name-only` の NUL 区切りの未加工のパスで、各パスの最後の要素を見る。非 ASCII のパスの引用符に左右されず、`ls-tree` が失敗すれば止まる。clone は `info/attributes` を持たないので、木の属性が無ければ checkout の変換・展開は起きない）。`git archive` は木の属性（`export-ignore`・`export-subst`）で内容が変わりうるので使わない。取り出した後に、取り出した側の `HEAD` が SHA と一致し、`status --porcelain --untracked-files=all --ignore-submodules=none` が空であることを確かめる。submodule（`docs/spec` など）は取り出さない。`measure` のビルドは submodule に依存しない |
-| 出力先の確保 | 出力先の空の判定の後、clone・ビルドに進む前に、出力先を排他的に確保する。出力先が無ければ `mkdir`（既にあれば失敗）で作り（親は作る）、中に印のディレクトリ `.pinned-build.lock` を `mkdir`（既にあれば失敗）で作る。作成に成功した 1 つだけが進み、同じ出力先に並行した実行は、どちらも空と判定しても、負けた方が何も書かずに終了コード 2 で終わる（勝った実行の印は消さない）。印は終わり（失敗・中断を含む）に消すので、失敗・中断した実行は出力先を空のディレクトリに戻す。成功した実行は成果物が残るので、次回はその出力先を空でないものとして拒む（出力先は 1 回の実行ごとに空のものを渡す） |
-| 環境 | 一時のディレクトリの中の空の `CARGO_HOME`（取り出した木とは別のディレクトリ）を使い、`env -i` で `PATH`・`HOME`・`CARGO_HOME`・（設定されているときだけ）`RUSTUP_HOME` に絞る。`CARGO_*`・`RUSTFLAGS` 系は渡さない。その環境でだけ `CLOCK_RESOLUTION_PINNED_BUILD=<HEAD の SHA>` を付ける。`TMPDIR` が相対パスでも、一時のディレクトリは `cd` の前に絶対パス（物理パス）にして、cargo と後始末の両方で同じ値を使う |
-| コマンド | `cargo build --locked --release --manifest-path measure/Cargo.toml -p measure-clock-resolution --bins --target-dir <dir>`（取り出した側のルートで流し、`--manifest-path` も取り出した側を指す。`--config` は渡さない） |
-| 後始末・終了コード | 一時のディレクトリ（`CARGO_HOME` と取り出した木）を消す。cargo の終了コードをそのまま返す |
-| 注意 | 空の `CARGO_HOME` なので、依存の取得にはネットワークが要る。印はこの入口が設定を確かめて付けるもので、手で環境変数を付けたビルドはこの確かめを通っていない |
-
-- `cargo` は呼び手の `PATH` で探す。`PATH` は実行者が管理する前提で、スクリプトは `PATH` の中身を確かめない。
-- clean の判定は `git status --porcelain` の結果が空であることで、submodule のずれも dirty に数える。無視されたファイルと、`skip-worktree` などで隠された変更は見ない。
-- 設定ファイルの走査の起点と cargo の作業ディレクトリは、取り出した側のルートの物理パス（`pwd -P`）で、`TMPDIR` がシンボリックリンクを通っても物理パスの祖先を走査する。元の作業ツリーの祖先は cargo の作業ディレクトリの祖先ではないので、走査しない。
-- 出力先がリポジトリの中で無視の対象の外にあると、ビルドの出力で作業ツリーが dirty になり、次回の実行が拒まれる。
-- cargo は前景で流す。`INT` は端末から cargo と rustc にも同じグループで届き、cargo が終わってから 130 で終わる。スクリプトだけに `TERM` が来たときは、bash が前景の cargo の終了を待ってから trap を走らせて 143 で終わる（終わるときに子孫は残らない）。どちらも一時のディレクトリが消える。
 
 ### 3. 回の記録の形の検査
 
@@ -170,7 +149,6 @@ example-dir<TAB><example-place>
 
 | 振る舞い | 確かめるケース |
 | -------- | -------------- |
-| `pinned-build` が固定のコマンドを絞った環境で流し、clean でない作業ツリー・ルートと祖先の設定ファイル・不適な出力先・誤用を何もビルドせずに拒む | `pinned-build: ...`・`usage: lists pinned-build` |
 | `probe` が決まった入力から決まった JSON を出す | `probe: values from fixed input`・`probe: time comes from date` |
 | コマンドが混ぜた余計な文字列を出力に出さない | `probe: noise from commands not echoed` |
 | 取れない値・範囲外の値・不正な時刻を null と一覧で示し、1 で終わる | `probe: ... unavailable`・`probe: ... exits 1`・`probe: all values null and listed` |

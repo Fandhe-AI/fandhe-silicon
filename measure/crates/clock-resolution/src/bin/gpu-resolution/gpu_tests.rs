@@ -827,7 +827,7 @@ fn run_main_fails_with_exit_code_1_outside_macos() {
 
 /// 実の device で測り、記録を 1 つ書く。固定の sha256 に合うソースと実在の probe のスクリプトが要る。
 ///
-/// ハーネスの中では測らず、環境変数 `GPU_RESOLUTION_BIN` が指す `scripts/metal-session.sh pinned-build` の成果物の
+/// ハーネスの中では測らず、環境変数 `GPU_RESOLUTION_BIN` が指す、印を付けてビルドした
 /// `gpu-resolution` を子として起動する。`--repo-commit` はそのビルド元の commit（このリポジトリの `HEAD`）を渡す。
 #[cfg(target_os = "macos")]
 #[test]
@@ -835,7 +835,7 @@ fn run_main_fails_with_exit_code_1_outside_macos() {
 fn the_device_run_writes_one_record() {
     let bin = std::env::var_os("GPU_RESOLUTION_BIN")
         .filter(|v| !v.is_empty())
-        .expect("GPU_RESOLUTION_BIN must name the gpu-resolution built by scripts/metal-session.sh pinned-build");
+        .expect("GPU_RESOLUTION_BIN must name the gpu-resolution built with the build mark");
     let source = std::env::var_os("FANDHE_SILICON_ELEMENTWISE_SOURCE")
         .filter(|v| !v.is_empty())
         .expect("kernel source path env is not set");
