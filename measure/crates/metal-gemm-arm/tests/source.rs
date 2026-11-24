@@ -112,7 +112,27 @@ fn display_has_no_hex_or_path() {
 }
 
 /// FIFO のパスを渡しても、開く操作が止まらず `Unreadable` を返す（書き手が現れるまで止まる `open` を避ける）。
-#[cfg(unix)]
+///
+/// `O_NONBLOCK` を付けて開く target（`src/source.rs` の定数が `Some` の macOS と、値を確かめた Linux の arch）だけで流す。
+/// それ以外の Unix ではフラグを付けずに開くので、FIFO の `open` は止まりうる（種別の検査は同じ）。
+#[cfg(any(
+    target_os = "macos",
+    all(
+        target_os = "linux",
+        any(
+            target_arch = "x86",
+            target_arch = "x86_64",
+            target_arch = "arm",
+            target_arch = "aarch64",
+            target_arch = "riscv32",
+            target_arch = "riscv64",
+            target_arch = "powerpc",
+            target_arch = "powerpc64",
+            target_arch = "s390x",
+            target_arch = "loongarch64",
+        )
+    )
+))]
 #[test]
 fn a_fifo_is_rejected_without_blocking() {
     use std::process::Command;

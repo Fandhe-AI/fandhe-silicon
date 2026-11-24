@@ -88,7 +88,7 @@ pub fn verify_elementwise_source(bytes: &[u8]) -> Result<&str, SourceError> {
     verify_source_against(bytes, &ELEMENTWISE_SOURCE_SHA256)
 }
 
-/// Unix で、読みの前に開く操作が止まらないようにするフラグ `O_NONBLOCK`。
+/// Unix で、読みの前に開く操作が止まらないようにするフラグ `O_NONBLOCK`（値が確かめてある target だけ `Some`）。
 ///
 /// 開く前の検査の後に、パスが FIFO に置き換わると、ブロックする `open` は書き手が現れるまで止まり続ける。
 /// `O_NONBLOCK` を付けると FIFO の読み取り専用の `open` はすぐ返るので、開いた後の記述子の種別の検査（通常のファイルか）で拒める。
@@ -96,8 +96,12 @@ pub fn verify_elementwise_source(bytes: &[u8]) -> Result<&str, SourceError> {
 /// - macOS: `<sys/fcntl.h>` の `#define O_NONBLOCK 0x00000004`
 /// - Linux（x86・arm・aarch64・riscv・powerpc・s390x・loongarch の共通の定義）: `include/uapi/asm-generic/fcntl.h` の
 ///   `#define O_NONBLOCK 00004000`（8 進。16 進で `0x800`）
+///
+/// 上のどれでもない Unix の target では値を確かめていないので `None` にし、フラグを付けずに開く（ビルドは止めない）。
+/// その target でも、開いた後の記述子の種別の検査は変わらず行うので、通常のファイル以外は拒む。ただし、開く操作の前に
+/// パスが FIFO に置き換わると、`open` が書き手が現れるまで止まりうる（フラグを付ける target との違いはここだけ）。
 #[cfg(target_os = "macos")]
-const O_NONBLOCK: i32 = 0x0004;
+const O_NONBLOCK: Option<i32> = Some(0x0004);
 
 #[cfg(all(
     target_os = "linux",
@@ -114,7 +118,7 @@ const O_NONBLOCK: i32 = 0x0004;
         target_arch = "loongarch64",
     )
 ))]
-const O_NONBLOCK: i32 = 0o4000;
+const O_NONBLOCK: Option<i32> = Some(0o4000);
 
 #[cfg(all(
     unix,
@@ -137,19 +141,22 @@ const O_NONBLOCK: i32 = 0o4000;
         )
     ))
 ))]
-compile_error!("O_NONBLOCK is not defined for this target; add its value from the OS headers");
+const O_NONBLOCK: Option<i32> = None;
 
 /// `path` を読み取りで開き、**開いた記述子**が通常のファイルであることを確かめて返す。
 ///
 /// 種別の検査は開いた後の記述子（`File::metadata`）に対するものだけを正とする（開く前のパスの検査と開く操作の間に、
-/// パスが別の種別へ置き換わっても、止まらず・誤読せずに拒む）。Unix では `O_NONBLOCK` で開く（FIFO でも `open` が止まらない）。
+/// パスが別の種別へ置き換わっても、誤読せずに拒む）。macOS と値を確かめた Linux の arch では `O_NONBLOCK` で開き
+/// （FIFO でも `open` が止まらない）、それ以外の target ではフラグを付けずに開く（種別の検査は同じ）。
 fn open_regular_file(path: &Path) -> Result<File, SourceError> {
     let mut options = OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(O_NONBLOCK);
+        if let Some(flag) = O_NONBLOCK {
+            options.custom_flags(flag);
+        }
     }
     let file = options.open(path).map_err(|_| SourceError::Unreadable)?;
     let opened = file.metadata().map_err(|_| SourceError::Unreadable)?;
