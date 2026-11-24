@@ -15,7 +15,7 @@
 //! 記録の組み立て（[`build_record`]）・分解能の算出・引数の解析は device に触れない純粋な関数で、
 //! 失敗の文言は固定の英語にし、環境の値・probe の中身・パスを含めない。
 
-use crate::process::{TERM_GRACE, run_bounded};
+use crate::process::{RunFailure, TERM_GRACE, run_bounded};
 use fandhe_silicon_core::hash::sha256_bytes;
 use fandhe_silicon_core::parity::gemm_gate::{DEBUG_LAYER_ENV, SHADER_VALIDATION_ENV};
 use measure_clock_resolution::{
@@ -767,7 +767,10 @@ pub(crate) fn run_probe_with_grace(
     grace: Duration,
 ) -> Result<Vec<u8>, GpuError> {
     let path = std::path::absolute(script).map_err(|_| GpuError::Probe)?;
-    run_bounded(&path, &["probe"], timeout, grace, PROBE_MAX_BYTES).map_err(|_| GpuError::Probe)
+    run_bounded(&path, &["probe"], timeout, grace, PROBE_MAX_BYTES).map_err(|failure| {
+        report_failed_stage(failure);
+        GpuError::Probe
+    })
 }
 
 /// 実機の機種名を読むコマンドを、probe と同じ時間の上限とプロセスグループの扱いで流し、標準出力を返す。
@@ -779,7 +782,17 @@ pub(crate) fn run_machine_profiler() -> Result<Vec<u8>, GpuError> {
         TERM_GRACE,
         PROFILER_MAX_BYTES,
     )
-    .map_err(|_| GpuError::Machine)
+    .map_err(|failure| {
+        report_failed_stage(failure);
+        GpuError::Machine
+    })
+}
+
+/// 子の起動・待ちが失敗した段を、標準エラーへ 1 行出す（固定の語だけで、環境の値・出力の中身・パスは含まない）。
+///
+/// 標準出力の契約（成功のときの 1 行）と終了コードは変えない。失敗の診断（特に試験の失敗の原因の切り分け）用。
+fn report_failed_stage(failure: RunFailure) {
+    eprintln!("process stage: {:?}", failure.0);
 }
 
 /// 機種名を読むコマンドの出力から `machine_name` だけを読み、`expected` と完全一致するかを確かめる。

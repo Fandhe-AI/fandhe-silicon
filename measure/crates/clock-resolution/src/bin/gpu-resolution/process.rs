@@ -31,7 +31,7 @@
 //! `wait` させ、呼び手は止まらずに返る。ブロックする `wait` を呼び手の経路に残さない。
 //! `ps`・`/bin/kill` の起動も時間の上限つきで、観測は `min(2 秒, 残り時間)`、そのほかは 2 秒。
 //! 読み取りスレッドは `join` しない（孫が標準出力を持ち続けても詰まらない）。
-//! 失敗は値を含まない固定の種類 [`RunFailure`] だけで、出力の中身・パスは外へ出さない。
+//! 失敗は落ちた段 [`FailureStage`] だけを持つ [`RunFailure`] で、出力の中身・パスは外へ出さない。
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -73,6 +73,7 @@ pub(crate) enum FailureStage {
     /// 出力の読み取りが失敗した。
     OutputRead,
     /// Unix 以外で起動しない。
+    #[cfg(not(unix))]
     Unsupported,
 }
 
