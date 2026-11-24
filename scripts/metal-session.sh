@@ -21,13 +21,16 @@
 #   （ホスト名・ユーザー名・プロセス名・識別子は出力に出ない）。
 #   常駐プロセスと GUI のログインの状態は人が記入する欄で、触れない（`not_probed` に名前を出す）。
 # pinned-build: `measure-clock-resolution` の bin を、Cargo の設定の影響を受けない形でビルドする入口。
-#   引数は出力先の --target-dir <dir> だけで、<dir> は存在しない、または空のディレクトリに限る。ビルドの前に、
-#   作業ツリーが clean であること（未追跡のファイルも無いこと）と、リポジトリのルートとその祖先の全部に
-#   `.cargo/config`・`.cargo/config.toml` が無いことを確かめ、どれかに当たれば何もビルドせず 2 で終わる。
-#   `mktemp -d` の空の CARGO_HOME を使い、`env -i` で環境を絞る（PATH・HOME・RUSTUP_HOME〔設定されているときだけ〕と
+#   引数は出力先の --target-dir <dir> だけで、<dir> は存在しない、または空のディレクトリに限る（シンボリックリンクと、
+#   最後の要素が `.`・`..` の指定は拒む）。ビルドの前に、作業ツリーが clean であること（未追跡のファイルも無いこと）を確かめ、
+#   `HEAD` の SHA を読む。その SHA の木だけを一時のディレクトリへ取り出し（local clone ＋ `checkout --detach`。確認の後に
+#   別の端末でブランチが切り替わっても、埋め込む SHA と違うソースをビルドしない）、取り出した側が SHA の木と一致することを確かめる。
+#   取り出した側のルートとその祖先の全部に `.cargo/config`・`.cargo/config.toml` が無いことを確かめ、どれかに当たれば
+#   何もビルドせず 2 で終わる。
+#   一時のディレクトリの空の CARGO_HOME を使い、`env -i` で環境を絞る（PATH・HOME・RUSTUP_HOME〔設定されているときだけ〕と
 #   CARGO_HOME だけ。`CARGO_*` と RUSTFLAGS 系は渡さない）。その環境でだけ CLOCK_RESOLUTION_PINNED_BUILD=<HEAD の 40 桁の SHA> を付け、
-#   `cargo build --locked --release --manifest-path measure/Cargo.toml -p measure-clock-resolution --bins --target-dir <dir>` を流す
-#   （`--config` は渡さない）。終わったら一時の CARGO_HOME を消す。cargo の終了コードをそのまま返す。
+#   取り出した側で `cargo build --locked --release --manifest-path measure/Cargo.toml -p measure-clock-resolution --bins --target-dir <dir>` を流す
+#   （`--config` は渡さない）。終わったら一時のディレクトリ（CARGO_HOME と取り出した木）を消す。cargo の終了コードをそのまま返す。
 #   空の CARGO_HOME なので、依存の取得にはネットワークが要る。この印は、このスクリプトが設定を確かめて付ける。
 #   手で環境変数を付けたビルドは、この確かめを通っていない。
 # run: 試験の枠が読む環境変数と DEVELOPER_DIR を設定して、`--` 以降のコマンドを exec する。
@@ -238,7 +241,8 @@ pinned_git() {
   while IFS= read -r name; do
     unset_args+=(-u "${name}")
   done < <(env | sed -n 's/^\(GIT_CONFIG[A-Za-z0-9_]*\)=.*/\1/p')
-  env "${unset_args[@]}" git "$@"
+  # 利用者のグローバル・システムの git の設定（filter・autocrlf・attributes など）に左右されないようにする。
+  env "${unset_args[@]}" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git "$@"
 }
 
 # pinned-build --target-dir <dir>: Cargo の設定の影響を受けない形でビルドし、確かめたビルドの印を付ける。
@@ -250,6 +254,10 @@ cmd_pinned_build() {
   while [ "${#target}" -gt 1 ] && [ "${target%/}" != "${target}" ]; do
     target="${target%/}"
   done
+  # 最後の要素が `.`・`..` の指定（`link/.`・`dir/./`・`..`）は、シンボリックリンクの検査をすり抜けるので拒む。
+  case "${target##*/}" in
+    . | ..) die "--target-dir must not end with . or .." ;;
+  esac
   if [ -e "${target}" ] || [ -L "${target}" ]; then
     local listing
     if [ -L "${target}" ] || [ ! -d "${target}" ]; then
@@ -279,24 +287,14 @@ cmd_pinned_build() {
   # ビルド元の commit（印の値になる。実行時に `--repo-commit` と照合される）。
   head_sha="$(pinned_git -C "${root}" rev-parse --verify HEAD 2>/dev/null)" || die "cannot read HEAD"
   printf '%s\n' "${head_sha}" | grep -Eqx '[0-9a-f]{40}' || die "HEAD is not a 40-digit commit id"
-  # リポジトリのルートとその祖先の全部に cargo の設定ファイルが無いこと。
-  dir="${root}"
-  while :; do
-    for f in "${dir}/.cargo/config" "${dir}/.cargo/config.toml"; do
-      if [ -e "${f}" ] || [ -L "${f}" ]; then
-        die "a cargo config file exists at the repository root or an ancestor"
-      fi
-    done
-    [ "${dir}" != "/" ] || break
-    dir="$(dirname "${dir}")"
-  done
-  # 出力先は絶対パスにして渡す（cargo はリポジトリのルートで流す）。
+  # 出力先は絶対パスにして渡す。
   case "${target}" in
     /*) ;;
     *) target="$(pwd -P)/${target}" ;;
   esac
   # `TMPDIR` は先に絶対パス（物理パス）へ解決し、その配下に作る（相対パスでも、cargo に渡す場所と消す場所が一致する）。
-  local tmp_base
+  # 一時のディレクトリの中に、空の CARGO_HOME と、確かめた SHA の木の取り出し先を置く（trap が丸ごと消す）。
+  local tmp_base src_dir cargo_home build_root src_head src_dirty attrs
   tmp_base="$(CDPATH='' cd -P -- "${TMPDIR:-/tmp}" && pwd -P)" || die "cannot resolve TMPDIR"
   PINNED_TMP="$(mktemp -d "${tmp_base}/pinned-build-cargo-home.XXXXXX")" || die "cannot create a temporary directory"
   trap 'rm -rf -- "${PINNED_TMP:?}"' EXIT
@@ -304,15 +302,46 @@ cmd_pinned_build() {
   # スクリプトだけに TERM が来たときは、cargo の終了を待ってから 143 で終わるので、終わるときに子孫は残らない）。
   trap 'exit 130' INT
   trap 'exit 143' TERM
-  local envargs=("PATH=${PATH}" "HOME=${HOME}" "CARGO_HOME=${PINNED_TMP}" "CLOCK_RESOLUTION_PINNED_BUILD=${head_sha}")
+  src_dir="${PINNED_TMP}/src"
+  cargo_home="${PINNED_TMP}/cargo-home"
+  mkdir "${cargo_home}" || die "cannot create a temporary directory"
+  # 確かめた SHA の木だけを、一時のディレクトリへ取り出してビルドする（確認の後に別の端末でブランチが切り替わっても、
+  # 埋め込む SHA と違うソースをビルドしない）。取り出しは、利用者の git の設定（filter・autocrlf・attributes など）に
+  # 左右されない形（pinned_git が global・system の設定を読まない・autocrlf を切る・属性ファイルを `/dev/null` にする）の
+  # local clone ＋ `checkout --detach <SHA>`。属性そのものは、木に `.gitattributes` が 1 つでもあれば止める
+  # （clone は `info/attributes` を持たず、木の `.gitattributes` が無ければ、checkout の変換・展開は何も起きない）。
+  # `git archive` は `export-ignore`・`export-subst` が木の属性で内容を変えうるので使わない。
+  pinned_git clone --quiet --no-checkout --no-hardlinks -- "${root}" "${src_dir}" >/dev/null 2>&1 || die "cannot copy the repository"
+  attrs="$(pinned_git -C "${src_dir}" ls-tree -r --name-only "${head_sha}" 2>/dev/null | grep -E '(^|/)\.gitattributes$' || true)"
+  [ -z "${attrs}" ] || die "the tree has a .gitattributes file"
+  pinned_git -C "${src_dir}" -c core.autocrlf=false -c core.attributesFile=/dev/null checkout --quiet --detach "${head_sha}" >/dev/null 2>&1 || die "cannot check out the commit"
+  build_root="$(CDPATH='' cd -P -- "${src_dir}" && pwd -P)" || die "cannot resolve the extracted source"
+  # 取り出した木が、埋め込む SHA の木と一致すること（HEAD が SHA で、未追跡のファイルを含めて変更が無い）。
+  src_head="$(pinned_git -C "${build_root}" rev-parse HEAD 2>/dev/null)" || die "cannot read the extracted HEAD"
+  [ "${src_head}" = "${head_sha}" ] || die "the extracted tree is not the commit"
+  src_dirty="$(pinned_git -C "${build_root}" status --porcelain --untracked-files=all --ignore-submodules=none 2>/dev/null)" || die "cannot check the extracted tree"
+  [ -z "${src_dirty}" ] || die "the extracted tree differs from the commit"
+  # cargo の作業ディレクトリになる取り出した側の、ルートとその祖先の全部に cargo の設定ファイルが無いこと。
+  # cargo は物理パスの祖先を読むので、走査の起点は物理パス（`pwd -P`）。
+  dir="${build_root}"
+  while :; do
+    for f in "${dir}/.cargo/config" "${dir}/.cargo/config.toml"; do
+      if [ -e "${f}" ] || [ -L "${f}" ]; then
+        die "a cargo config file exists at the build root or an ancestor"
+      fi
+    done
+    [ "${dir}" != "/" ] || break
+    dir="$(dirname "${dir}")"
+  done
+  local envargs=("PATH=${PATH}" "HOME=${HOME}" "CARGO_HOME=${cargo_home}" "CLOCK_RESOLUTION_PINNED_BUILD=${head_sha}")
   if [ -n "${RUSTUP_HOME:-}" ]; then
     envargs+=("RUSTUP_HOME=${RUSTUP_HOME}")
   fi
   local rc=0
   (
     # `cd` の成功を明示の条件にする（`set -e` に頼らない）。移動できなければ cargo を呼ばない。
-    CDPATH='' cd -P -- "${root}" || {
-      echo "error: cannot enter the repository root" >&2
+    CDPATH='' cd -P -- "${build_root}" || {
+      echo "error: cannot enter the extracted source" >&2
       exit 2
     }
     env -i "${envargs[@]}" cargo build --locked --release --manifest-path measure/Cargo.toml \

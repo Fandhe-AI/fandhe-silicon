@@ -1107,6 +1107,7 @@ pbbin="${work}/pbbin"
 mkdir -p "${pbrepo}/scripts" "${pbrepo}/measure" "${pbbin}"
 cp "${MS}" "${DIR}/lib.sh" "${pbrepo}/scripts/"
 : >"${pbrepo}/measure/Cargo.toml"
+echo v1 >"${pbrepo}/marker.txt"
 git -C "${pbrepo}" init -q
 git -C "${pbrepo}" add -A
 git -C "${pbrepo}" -c user.name=example -c user.email=example@example.invalid commit -q -m init
@@ -1119,6 +1120,7 @@ cat >"${pbbin}/cargo.tmpl" <<'TMPL'
 #!/bin/sh
 {
   echo "CWD=$(pwd)"
+  echo "MARKER=$(cat marker.txt 2>/dev/null || echo MISSING)"
   for a in "$@"; do echo "ARG=$a"; done
   env | sort | sed "s/^/ENV:/"
   if [ -d "$CARGO_HOME" ] && [ -z "$(ls -A "$CARGO_HOME")" ]; then echo "HOME_EMPTY=yes"; else echo "HOME_EMPTY=no"; fi
@@ -1149,7 +1151,10 @@ RUSTFLAGS='-C opt-level=1' CARGO_ENCODED_RUSTFLAGS='x' CARGO_BUILD_RUSTFLAGS='y'
 expect "pinned-build: exits 0 when the checks pass" 0
 check "pinned-build: cargo gets the fixed command" "$(grep -qx 'ARG=build' "${PB_REC}" && grep -qx 'ARG=--locked' "${PB_REC}" && grep -qx 'ARG=--release' "${PB_REC}" && grep -qx 'ARG=--manifest-path' "${PB_REC}" && grep -qx 'ARG=measure/Cargo.toml' "${PB_REC}" && grep -qx 'ARG=-p' "${PB_REC}" && grep -qx 'ARG=measure-clock-resolution' "${PB_REC}" && grep -qx 'ARG=--bins' "${PB_REC}" && grep -qx "ARG=${pbt}" "${PB_REC}" && echo 0 || echo 1)"
 check "pinned-build: no --config is passed" "$(grep -q 'ARG=--config' "${PB_REC}" && echo 1 || echo 0)"
-check "pinned-build: runs at the repository root" "$(grep -qx "CWD=$(cd "${pbrepo}" && pwd -P)" "${PB_REC}" && echo 0 || echo 1)"
+first_cwd="$(sed -n 's/^CWD=//p' "${PB_REC}")"
+first_home="$(sed -n 's/^ENV:CARGO_HOME=//p' "${PB_REC}")"
+check "pinned-build: cargo runs in the extracted tree next to CARGO_HOME, not in the original" "$([ "${first_cwd}" = "$(dirname "${first_home}")/src" ] && [ "${first_cwd}" != "$(cd "${pbrepo}" && pwd -P)" ] && echo 0 || echo 1)"
+check "pinned-build: the extracted tree holds the committed files" "$(grep -qx 'MARKER=v1' "${PB_REC}" && echo 0 || echo 1)"
 check "pinned-build: the pin is the 40-digit HEAD commit" "$(grep -qx "ENV:CLOCK_RESOLUTION_PINNED_BUILD=$(git -C "${pbrepo}" rev-parse HEAD)" "${PB_REC}" && git -C "${pbrepo}" rev-parse HEAD | grep -Eqx '[0-9a-f]{40}' && echo 0 || echo 1)"
 check "pinned-build: CARGO_HOME is an empty directory" "$(grep -qx 'HOME_EMPTY=yes' "${PB_REC}" && grep -q '^ENV:CARGO_HOME=' "${PB_REC}" && echo 0 || echo 1)"
 check "pinned-build: the caller's cargo and rustc variables are not passed" "$(grep -E '^ENV:(RUSTFLAGS|CARGO_ENCODED_RUSTFLAGS|CARGO_BUILD_RUSTFLAGS|CARGO_PROFILE_RELEASE_LTO|CARGO_TARGET_DIR|CARGO_INCREMENTAL|RUSTC_WRAPPER)=' "${PB_REC}" >/dev/null && echo 1 || echo 0)"
@@ -1212,31 +1217,39 @@ expect "pinned-build: a modified file is refused" 2 "work tree is not clean"
 msp pinned-build --target-dir "${pbt}"
 expect "pinned-build: a clean tree is accepted again" 0
 
-# リポジトリのルートとその祖先の cargo の設定ファイル。
-for cfg in "${pbrepo}/.cargo/config" "${pbrepo}/.cargo/config.toml" "${pb}/.cargo/config" "${pb}/.cargo/config.toml" "${work}/.cargo/config.toml"; do
+# 取り出した木のルートの設定ファイル（追跡されていれば取り出される）。
+for cfg in ".cargo/config" ".cargo/config.toml"; do
+  mkdir -p "${pbrepo}/.cargo"
+  : >"${pbrepo}/${cfg}"
+  rm -f "${PB_REC}"
+  git -C "${pbrepo}" add -f -A
+  git -C "${pbrepo}" -c user.name=example -c user.email=example@example.invalid commit -q -m cfg
+  msp pinned-build --target-dir "${pbt}"
+  expect "pinned-build: a tracked ${cfg} is extracted and refused" 2 "cargo config file"
+  check "pinned-build: nothing is built with a tracked ${cfg}" "$([ ! -e "${PB_REC}" ] && echo 0 || echo 1)"
+  git -C "${pbrepo}" rm -q -f "${cfg}"
+  git -C "${pbrepo}" -c user.name=example -c user.email=example@example.invalid commit -q -m uncfg
+done
+# 取り出した側の祖先（TMPDIR の物理パスの祖先）の設定ファイル。
+mkdir -p "${work}/pb-anc/base/tmp"
+for cfg in "${work}/pb-anc/base/.cargo/config.toml" "${work}/pb-anc/.cargo/config"; do
   mkdir -p "$(dirname "${cfg}")"
   : >"${cfg}"
   rm -f "${PB_REC}"
-  # ルートの設定ファイルは未追跡のファイルでもあるので、先に追跡して clean にする。
-  case "${cfg}" in
-    "${pbrepo}"/*)
-      git -C "${pbrepo}" add -f -A
-      git -C "${pbrepo}" -c user.name=example -c user.email=example@example.invalid commit -q -m cfg
-      ;;
-  esac
-  msp pinned-build --target-dir "${pbt}"
-  expect "pinned-build: a cargo config at ${cfg#"${work}"/} is refused" 2 "cargo config file"
+  TMPDIR="${work}/pb-anc/base/tmp" msp pinned-build --target-dir "${pbt}"
+  expect "pinned-build: a cargo config at ${cfg#"${work}"/} (ancestor of the build directory) is refused" 2 "cargo config file"
   check "pinned-build: nothing is built with a cargo config at ${cfg#"${work}"/}" "$([ ! -e "${PB_REC}" ] && echo 0 || echo 1)"
-  case "${cfg}" in
-    "${pbrepo}"/*)
-      git -C "${pbrepo}" rm -q -f --cached "${cfg#"${pbrepo}"/}"
-      git -C "${pbrepo}" -c user.name=example -c user.email=example@example.invalid commit -q -m uncfg
-      ;;
-  esac
   rm -f "${cfg}"
 done
-msp pinned-build --target-dir "${pbt}"
+TMPDIR="${work}/pb-anc/base/tmp" msp pinned-build --target-dir "${pbt}"
 expect "pinned-build: accepted again once the config files are gone" 0
+# 元の作業ツリーの祖先の設定ファイルは、cargo の作業ディレクトリ（取り出した側）の祖先ではないので、止めない。
+mkdir -p "${pb}/.cargo"
+: >"${pb}/.cargo/config.toml"
+msp pinned-build --target-dir "${pbt}"
+expect "pinned-build: a config above the original work tree does not matter (cargo never reads it)" 0
+rm -f "${pb}/.cargo/config.toml"
+
 
 # 出力先: シンボリックリンクは拒否する。相対パスは物理パスの絶対パスにして渡す。
 mkdir -p "${work}/pb-link-real"
@@ -1250,26 +1263,35 @@ rm -f "${PB_REC}"
 expect "pinned-build: a relative target is accepted" 0
 check "pinned-build: a relative target is passed as an absolute physical path" "$(grep -qx "ARG=$(cd "${work}" && pwd -P)/pb-relative-target" "${PB_REC}" && echo 0 || echo 1)"
 
-# リポジトリへのパスがシンボリックリンクを通るとき、物理パスの祖先の設定ファイルで止まる。
+# TMPDIR がシンボリックリンクを通るとき、取り出した側の物理パスの祖先の設定ファイルで止まる。
+mkdir -p "${work}/phys-tmp/.cargo" "${work}/phys-tmp/real"
+ln -s "${work}/phys-tmp/real" "${work}/logic-tmp"
+: >"${work}/phys-tmp/.cargo/config.toml"
+rm -f "${PB_REC}"
+TMPDIR="${work}/logic-tmp" msp pinned-build --target-dir "${pbt}"
+expect "pinned-build: a config at a physical ancestor of TMPDIR is refused through a symbolic link" 2 "cargo config file"
+check "pinned-build: nothing is built through the TMPDIR link" "$([ ! -e "${PB_REC}" ] && echo 0 || echo 1)"
+rm -f "${work}/phys-tmp/.cargo/config.toml"
+TMPDIR="${work}/logic-tmp" msp pinned-build --target-dir "${pbt}"
+expect "pinned-build: accepted through the TMPDIR link without a config" 0
+link_home="$(sed -n 's/^ENV:CARGO_HOME=//p' "${PB_REC}")"
+check "pinned-build: CARGO_HOME is a physical path under the linked TMPDIR" "$(under_and_gone "${link_home}" "$(cd "${work}/phys-tmp/real" && pwd -P)")"
+
+# リポジトリへのパスがシンボリックリンクを通っても動く（取り出しはそのリポジトリの SHA）。
 phys="${work}/phys"
-mkdir -p "${phys}/.cargo" "${phys}/repo/scripts" "${phys}/repo/measure"
+mkdir -p "${phys}/repo/scripts" "${phys}/repo/measure"
 cp "${MS}" "${DIR}/lib.sh" "${phys}/repo/scripts/"
 : >"${phys}/repo/measure/Cargo.toml"
+echo v1 >"${phys}/repo/marker.txt"
 git -C "${phys}/repo" init -q
 git -C "${phys}/repo" add -A
 git -C "${phys}/repo" -c user.name=example -c user.email=example@example.invalid commit -q -m init
 ln -s "${phys}/repo" "${work}/logic-repo"
-: >"${phys}/.cargo/config.toml"
 rm -f "${PB_REC}"
 rc=0
 PATH="${pbbin}:${PATH}" "${BASH}" "${work}/logic-repo/scripts/metal-session.sh" pinned-build --target-dir "${pbt}" >"${OUT_F}" 2>"${ERR_F}" </dev/null || rc=$?
-expect "pinned-build: a config at a physical ancestor is refused through a symbolic link" 2 "cargo config file"
-check "pinned-build: nothing is built through the symbolic link" "$([ ! -e "${PB_REC}" ] && echo 0 || echo 1)"
-rm -f "${phys}/.cargo/config.toml"
-rc=0
-PATH="${pbbin}:${PATH}" "${BASH}" "${work}/logic-repo/scripts/metal-session.sh" pinned-build --target-dir "${pbt}" >"${OUT_F}" 2>"${ERR_F}" </dev/null || rc=$?
-expect "pinned-build: accepted through the symbolic link without a config" 0
-check "pinned-build: cargo runs at the physical path" "$(grep -qx "CWD=$(cd "${phys}/repo" && pwd -P)" "${PB_REC}" && echo 0 || echo 1)"
+expect "pinned-build: accepted through a symbolic link to the repository" 0
+check "pinned-build: the pin is the HEAD of the linked repository" "$(grep -qx "ENV:CLOCK_RESOLUTION_PINNED_BUILD=$(git -C "${phys}/repo" rev-parse HEAD)" "${PB_REC}" && echo 0 || echo 1)"
 
 # TMPDIR に空白や単引用符が入っても、一時の CARGO_HOME は作られて消える。
 odd_tmp="${work}/tmp dir with 'quote"
@@ -1426,7 +1448,9 @@ cd_home="$(sed -n 's/^ENV:CARGO_HOME=//p' "${PB_REC}")"
 check "pinned-build: CARGO_HOME is under the cwd-relative TMPDIR, not under CDPATH" "$(abs_under_and_gone "${cd_home}" "$(cd "${work}/pb-cdtmp" && pwd -P)")"
 check "pinned-build: nothing is left in either directory" "$([ -z "$(ls -A -- "${work}/pb-cdtmp")" ] && [ -z "$(ls -A -- "${work}/pb-decoy/pb-cdtmp")" ] && echo 0 || echo 1)"
 
-# `cd` に失敗したら cargo を呼ばない（最後の git の呼び出しの直後に、リポジトリが無くなる状況を、偽の git で作る）。
+# 偽の git: 環境変数 PB_GIT_HOOK で、決まった git の呼び出しの直後に、状況を作る。
+#   rewrite: 元の作業ツリーの `rev-parse --verify HEAD` の直後に、元の作業ツリーを書き換えて commit する。
+#   movesrc: 取り出した側（`.../src`）の `status` の直後に、取り出した側を動かす。
 pbgitbin="${work}/pbgitbin"
 mkdir -p "${pbgitbin}"
 real_git="$(command -v git)"
@@ -1434,20 +1458,69 @@ cat >"${pbgitbin}/git.tmpl" <<'TMPL'
 #!/bin/sh
 "__GIT__" "$@"
 rc=$?
-case "$*" in
-  *"rev-parse --verify HEAD"*) mv "__REPO__" "__REPO__.gone" ;;
+case "${PB_GIT_HOOK:-}" in
+  rewrite)
+    case "$*" in
+      *"rev-parse --verify HEAD"*)
+        echo v2 >"$2/marker.txt"
+        "__GIT__" -C "$2" -c user.name=example -c user.email=example@example.invalid commit -q -am v2
+        ;;
+    esac
+    ;;
+  movesrc)
+    case "$*" in
+      *"status --porcelain"*)
+        case "$2" in
+          */src) mv "$2" "$2.gone" ;;
+        esac
+        ;;
+    esac
+    ;;
 esac
 exit "$rc"
 TMPL
-sed -e "s|__GIT__|${real_git}|" -e "s|__REPO__|${pbrepo}|g" "${pbgitbin}/git.tmpl" >"${pbgitbin}/git"
+sed -e "s|__GIT__|${real_git}|g" "${pbgitbin}/git.tmpl" >"${pbgitbin}/git"
 rm -f "${pbgitbin}/git.tmpl"
 chmod +x "${pbgitbin}/git"
+
+# `cd` に失敗したら cargo を呼ばない。
 rm -f "${PB_REC}"
 rc=0
-PATH="${pbgitbin}:${pbbin}:${PATH}" "${BASH}" "${MSP}" pinned-build --target-dir "${pbt}" >"${OUT_F}" 2>"${ERR_F}" </dev/null || rc=$?
-if [ -e "${pbrepo}.gone" ]; then mv "${pbrepo}.gone" "${pbrepo}"; fi
-expect "pinned-build: a failing cd is a failure" 2 "cannot enter the repository root"
+PB_GIT_HOOK=movesrc PATH="${pbgitbin}:${pbbin}:${PATH}" "${BASH}" "${MSP}" pinned-build --target-dir "${pbt}" >"${OUT_F}" 2>"${ERR_F}" </dev/null || rc=$?
+expect "pinned-build: a failing cd is a failure" 2 "cannot enter the extracted source"
 check "pinned-build: cargo is not called when cd fails" "$([ ! -e "${PB_REC}" ] && echo 0 || echo 1)"
+
+# 木に `.gitattributes` があれば、取り出しが属性に左右されないよう、止める。
+echo '* text eol=crlf' >"${pbrepo}/.gitattributes"
+git -C "${pbrepo}" add -A 2>/dev/null
+git -C "${pbrepo}" -c user.name=example -c user.email=example@example.invalid commit -q -m attrs
+rm -f "${PB_REC}"
+msp pinned-build --target-dir "${pbt}"
+expect "pinned-build: a tree with .gitattributes is refused" 2 ".gitattributes"
+check "pinned-build: nothing is built for a tree with .gitattributes" "$([ ! -e "${PB_REC}" ] && echo 0 || echo 1)"
+git -C "${pbrepo}" rm -q -f .gitattributes
+git -C "${pbrepo}" -c user.name=example -c user.email=example@example.invalid commit -q -m noattrs
+
+# 出力先の最後の要素が `.`・`..` の指定は、シンボリックリンクを通っても拒む（リンク先に何も書かれない）。
+mkdir -p "${work}/pb-dot-real"
+ln -s "${work}/pb-dot-real" "${work}/pb-dot-link"
+for dot in "${work}/pb-dot-link/." "${work}/pb-dot-link/./" "${work}/pb-dot-real/." "${work}/pb-dot-real/.." ".." "."; do
+  rm -f "${PB_REC}"
+  msp pinned-build --target-dir "${dot}"
+  expect "pinned-build: target '${dot##*/}' ending with . or .. is refused" 2 "must not end with"
+  check "pinned-build: nothing is built for target '${dot##*/}'" "$([ ! -e "${PB_REC}" ] && echo 0 || echo 1)"
+done
+check "pinned-build: the linked directory stays empty" "$([ -z "$(ls -A -- "${work}/pb-dot-real")" ] && echo 0 || echo 1)"
+
+# 確認（`HEAD` の読み取り）の後に元の作業ツリーが書き換わっても（commit が進んでも）、ビルドされる木は埋め込む SHA の木。
+before_sha="$(git -C "${pbrepo}" rev-parse HEAD)"
+rm -f "${PB_REC}"
+rc=0
+PB_GIT_HOOK=rewrite PATH="${pbgitbin}:${pbbin}:${PATH}" "${BASH}" "${MSP}" pinned-build --target-dir "${pbt}" >"${OUT_F}" 2>"${ERR_F}" </dev/null || rc=$?
+expect "pinned-build: still builds when the original work tree is rewritten after the HEAD check" 0
+check "pinned-build: the original HEAD really moved" "$([ "$(git -C "${pbrepo}" rev-parse HEAD)" != "${before_sha}" ] && echo 0 || echo 1)"
+check "pinned-build: the pin is the SHA that was checked" "$(grep -qx "ENV:CLOCK_RESOLUTION_PINNED_BUILD=${before_sha}" "${PB_REC}" && echo 0 || echo 1)"
+check "pinned-build: the built tree is the checked SHA's tree, not the rewritten one" "$(grep -qx 'MARKER=v1' "${PB_REC}" && echo 0 || echo 1)"
 
 # 使い方の一覧に出る。
 ms
