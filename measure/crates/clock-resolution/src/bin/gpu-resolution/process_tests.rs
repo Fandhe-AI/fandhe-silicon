@@ -452,13 +452,45 @@ mod real {
             let ready = Path::new(&dir).join("ready");
             let ready_path = ready.display();
             let start = format!(
-                "perl -e 'use POSIX; POSIX::setsid(); open(F, \">\", $ARGV[0]); close(F); exec q(sleep), q(8)' '{ready_path}' &"
+                "perl -e 'use POSIX; POSIX::setsid(); open(F, \">\", $ARGV[0]); print F $$; close(F); exec q(sleep), q(8)' '{ready_path}' &"
             );
             let wait = format!("while [ ! -e '{ready_path}' ]; do sleep 0.05; done");
             let script = format!("{start}\n{wait}\nprintf ok");
-            assert!(sh(&script, Duration::from_secs(10)).is_err());
+            let started = Instant::now();
+            let result = sh(&script, Duration::from_secs(10));
+            let elapsed = started.elapsed();
+            assert!(result.is_err());
+            // 読み取り待ちの失敗の経路を通った（出力の受け取りの上限の 2 秒を待った）ときだけ成功にする。
+            // 別の理由（入口の確認・起動・時間切れ）で早く失敗した場合は、ここで落ちる。
+            assert!(
+                elapsed >= Duration::from_millis(1900),
+                "failed before the reader wait: {elapsed:?}"
+            );
+            // 準備完了のファイルができ、孫が新しいセッションに移っている（孫自身がグループのリーダー）。
+            let pid = std::fs::read_to_string(&ready)
+                .expect("the ready file must exist")
+                .trim()
+                .to_owned();
+            assert!(!pid.is_empty(), "the ready file is empty");
+            let pgid = Command::new("ps")
+                .args(["-o", "pgid=", "-p", &pid])
+                .output()
+                .unwrap();
+            assert_eq!(
+                String::from_utf8_lossy(&pgid.stdout).trim(),
+                pid,
+                "the grandchild did not move to its own group"
+            );
             return;
         }
+        // 孫を作るのに perl（POSIX 付き）を使う。無い環境では前提を明示して失敗にする。
+        let perl = Command::new("perl")
+            .args(["-e", "use POSIX; exit 0"])
+            .status();
+        assert!(
+            perl.is_ok_and(|s| s.success()),
+            "this test needs perl with POSIX to start a grandchild in a new session"
+        );
         let dir = TempDir::new("stuck-reader");
         let started = Instant::now();
         let status = Command::new(std::env::current_exe().unwrap())
