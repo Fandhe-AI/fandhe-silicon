@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use fandhe_silicon_core::hash::sha256_bytes;
 use measure_metal_gemm_arm::source::{
     GEMM_SOURCE_PATH, GEMM_SOURCE_SHA256, MAX_SOURCE_BYTES, SOURCE_REV, SourceError, load_source,
-    verify_source, verify_source_against,
+    load_source_against, verify_source, verify_source_against,
 };
 
 fn tmp(name: &str) -> PathBuf {
@@ -109,4 +109,48 @@ fn display_has_no_hex_or_path() {
         assert!(!s.contains('/'));
         assert!(!s.contains("7c0127"));
     }
+}
+
+/// FIFO のパスを渡しても、開く操作が止まらず `Unreadable` を返す（書き手が現れるまで止まる `open` を避ける）。
+#[cfg(unix)]
+#[test]
+fn a_fifo_is_rejected_without_blocking() {
+    use std::process::Command;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let path = tmp("fifo");
+    let _ = fs::remove_file(&path);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let made = Command::new("mkfifo").arg(&path).status().unwrap();
+    assert!(made.success(), "mkfifo must work for this test");
+    let (tx, rx) = mpsc::channel();
+    let target = path.clone();
+    std::thread::spawn(move || {
+        let against = load_source_against(&target, &GEMM_SOURCE_SHA256);
+        let plain = load_source(&target);
+        let _ = tx.send((against, plain));
+    });
+    let got = rx.recv_timeout(Duration::from_secs(10));
+    let _ = fs::remove_file(&path);
+    let (against, plain) = got.expect("opening a FIFO must not block");
+    assert_eq!(against, Err(SourceError::Unreadable));
+    assert_eq!(plain, Err(SourceError::Unreadable));
+}
+
+/// ディレクトリ・無いパスは拒む（開いた後の記述子の種別の検査を正にしても変わらない）。
+#[test]
+fn a_directory_and_a_missing_path_are_unreadable() {
+    let dir = tmp("a-directory");
+    fs::create_dir_all(&dir).unwrap();
+    assert_eq!(
+        load_source_against(&dir, &GEMM_SOURCE_SHA256),
+        Err(SourceError::Unreadable)
+    );
+    assert_eq!(load_source(&dir), Err(SourceError::Unreadable));
+    assert_eq!(
+        load_source_against(&tmp("never-created"), &GEMM_SOURCE_SHA256),
+        Err(SourceError::Unreadable)
+    );
+    let _ = fs::remove_dir(&dir);
 }

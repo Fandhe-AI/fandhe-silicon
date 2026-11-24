@@ -4,7 +4,7 @@
 //! 後続の腕が [`load_source`] で書き出し済みのファイルを読み直す。取得したソースは repo に置かない。
 
 use std::fmt;
-use std::fs::{self, File};
+use std::fs::{File, OpenOptions};
 use std::io::Read;
 use std::path::Path;
 
@@ -88,13 +88,80 @@ pub fn verify_elementwise_source(bytes: &[u8]) -> Result<&str, SourceError> {
     verify_source_against(bytes, &ELEMENTWISE_SOURCE_SHA256)
 }
 
-/// `path` の通常のファイルを上限つきで読み、[`verify_source`] を通ったものだけを返す。
-pub fn load_source(path: &Path) -> Result<String, SourceError> {
-    let meta = fs::metadata(path).map_err(|_| SourceError::Unreadable)?;
-    if !meta.is_file() {
+/// Unix で、読みの前に開く操作が止まらないようにするフラグ `O_NONBLOCK`。
+///
+/// 開く前の検査の後に、パスが FIFO に置き換わると、ブロックする `open` は書き手が現れるまで止まり続ける。
+/// `O_NONBLOCK` を付けると FIFO の読み取り専用の `open` はすぐ返るので、開いた後の記述子の種別の検査（通常のファイルか）で拒める。
+/// 通常のファイルでは読みの動作に影響しない。値は OS ごとの一次情報の定数で、`libc` に依存せずに置く。
+/// - macOS: `<sys/fcntl.h>` の `#define O_NONBLOCK 0x00000004`
+/// - Linux（x86・arm・aarch64・riscv・powerpc・s390x・loongarch の共通の定義）: `include/uapi/asm-generic/fcntl.h` の
+///   `#define O_NONBLOCK 00004000`（8 進。16 進で `0x800`）
+#[cfg(target_os = "macos")]
+const O_NONBLOCK: i32 = 0x0004;
+
+#[cfg(all(
+    target_os = "linux",
+    any(
+        target_arch = "x86",
+        target_arch = "x86_64",
+        target_arch = "arm",
+        target_arch = "aarch64",
+        target_arch = "riscv32",
+        target_arch = "riscv64",
+        target_arch = "powerpc",
+        target_arch = "powerpc64",
+        target_arch = "s390x",
+        target_arch = "loongarch64",
+    )
+))]
+const O_NONBLOCK: i32 = 0o4000;
+
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "macos",
+        all(
+            target_os = "linux",
+            any(
+                target_arch = "x86",
+                target_arch = "x86_64",
+                target_arch = "arm",
+                target_arch = "aarch64",
+                target_arch = "riscv32",
+                target_arch = "riscv64",
+                target_arch = "powerpc",
+                target_arch = "powerpc64",
+                target_arch = "s390x",
+                target_arch = "loongarch64",
+            )
+        )
+    ))
+))]
+compile_error!("O_NONBLOCK is not defined for this target; add its value from the OS headers");
+
+/// `path` を読み取りで開き、**開いた記述子**が通常のファイルであることを確かめて返す。
+///
+/// 種別の検査は開いた後の記述子（`File::metadata`）に対するものだけを正とする（開く前のパスの検査と開く操作の間に、
+/// パスが別の種別へ置き換わっても、止まらず・誤読せずに拒む）。Unix では `O_NONBLOCK` で開く（FIFO でも `open` が止まらない）。
+fn open_regular_file(path: &Path) -> Result<File, SourceError> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(O_NONBLOCK);
+    }
+    let file = options.open(path).map_err(|_| SourceError::Unreadable)?;
+    let opened = file.metadata().map_err(|_| SourceError::Unreadable)?;
+    if !opened.is_file() {
         return Err(SourceError::Unreadable);
     }
-    let file = File::open(path).map_err(|_| SourceError::Unreadable)?;
+    Ok(file)
+}
+
+/// `path` の通常のファイルを上限つきで読み、[`verify_source`] を通ったものだけを返す。
+pub fn load_source(path: &Path) -> Result<String, SourceError> {
+    let file = open_regular_file(path)?;
     let mut buf = Vec::new();
     file.take(MAX_SOURCE_BYTES as u64 + 1)
         .read_to_end(&mut buf)
@@ -104,17 +171,9 @@ pub fn load_source(path: &Path) -> Result<String, SourceError> {
 
 /// `path` の通常のファイルを上限つきで読み、`expected` に一致したものだけを返す。
 ///
-/// 検査は [`load_source`] と同じで、期待の sha256 を引数で受ける。開いたファイルの上でも通常のファイルかを確かめ直す。
+/// 検査は [`load_source`] と同じで、期待の sha256 を引数で受ける。通常のファイルかは、開いた後の記述子で確かめる。
 pub fn load_source_against(path: &Path, expected: &[u8; 32]) -> Result<String, SourceError> {
-    let meta = fs::metadata(path).map_err(|_| SourceError::Unreadable)?;
-    if !meta.is_file() {
-        return Err(SourceError::Unreadable);
-    }
-    let file = File::open(path).map_err(|_| SourceError::Unreadable)?;
-    let opened = file.metadata().map_err(|_| SourceError::Unreadable)?;
-    if !opened.is_file() {
-        return Err(SourceError::Unreadable);
-    }
+    let file = open_regular_file(path)?;
     let mut buf = Vec::new();
     file.take(MAX_SOURCE_BYTES as u64 + 1)
         .read_to_end(&mut buf)
