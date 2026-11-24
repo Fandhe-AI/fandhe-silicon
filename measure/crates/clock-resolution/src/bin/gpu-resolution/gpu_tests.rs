@@ -7,11 +7,13 @@
 
 use crate::gpu::{
     BuildInfo, GPU_MEASURED, GPU_WARMUP, GpuConfig, GpuError, LIBRARY_VERSIONS, PROBE_MAX_BYTES,
-    RunValues, build_record, cargo_lock_sha256, check_launch_total, confirm_machine_named,
-    embedded_build_profile, parse_gpu_args, profile_from, reject_extra_rustflags,
-    reject_profile_overrides, reject_unpinned_build, resolution_of, run_main, run_probe,
-    run_probe_with_grace, run_steps, run_with, target_features_from, validation_layers_from,
+    ProbeTimeFault, RunValues, build_record, cargo_lock_sha256, check_launch_total,
+    check_probes_bracket, confirm_machine_named, embedded_build_profile, parse_gpu_args,
+    profile_from, reject_extra_rustflags, reject_profile_overrides, reject_unpinned_build,
+    report_gpu_error, resolution_of, run_main, run_probe, run_probe_with_grace, run_steps,
+    run_with, target_features_from, validation_layers_from,
 };
+use crate::process::FailureStage;
 use fandhe_silicon_core::hash::sha256_bytes;
 use measure_clock_resolution::{ResolutionError, runs};
 use measure_metal_gemm_arm::ArmError;
@@ -41,6 +43,21 @@ fn probe_json(utc: &str) -> Vec<u8> {
 \"not_probed\":[\"resident_process_stopped\",\"gui_login_state\"]}}"
     )
     .into_bytes()
+}
+
+/// 呼び出しの回数で時刻を変える probe の出力。1 回目は測定の開始（`WALL_START`）と同じ秒、2 回目以降は終了より後。
+fn next_probe(calls: &Cell<u32>) -> Vec<u8> {
+    calls.set(calls.get() + 1);
+    probe_json(if calls.get() == 1 {
+        "2000-01-01T00:02:00Z"
+    } else {
+        "2000-01-01T00:02:30Z"
+    })
+}
+
+fn bracketing_probes() -> impl FnMut() -> Result<Vec<u8>, GpuError> {
+    let calls = Cell::new(0_u32);
+    move || Ok(next_probe(&calls))
 }
 
 fn args(v: &[&str]) -> Vec<String> {
@@ -161,7 +178,11 @@ fn run_default_with(
         out,
         || {
             probes.set(probes.get() + 1);
-            Ok(probe_json("2000-01-01T00:02:00Z"))
+            Ok(probe_json(if probes.get() == 1 {
+                "2000-01-01T00:02:00Z"
+            } else {
+                "2000-01-01T00:02:30Z"
+            }))
         },
         || {
             measured.set(true);
@@ -439,7 +460,7 @@ fn run_with_failing_probe(fail_at: usize, tag: &str) -> (Result<(), GpuError>, b
         || {
             probes.set(probes.get() + 1);
             if probes.get() == fail_at {
-                Err(GpuError::Probe)
+                Err(GpuError::Probe(FailureStage::ExitStatus))
             } else {
                 Ok(probe_json("2000-01-01T00:02:00Z"))
             }
@@ -457,7 +478,7 @@ fn run_with_failing_probe(fail_at: usize, tag: &str) -> (Result<(), GpuError>, b
 #[test]
 fn a_failing_probe_before_stops_the_measurement_and_writes_nothing() {
     let (result, measured, files, out_empty) = run_with_failing_probe(1, "pre");
-    assert_eq!(result, Err(GpuError::Probe));
+    assert_eq!(result, Err(GpuError::Probe(FailureStage::ExitStatus)));
     assert!(!measured);
     assert_eq!(files, 0);
     assert!(out_empty);
@@ -466,7 +487,7 @@ fn a_failing_probe_before_stops_the_measurement_and_writes_nothing() {
 #[test]
 fn a_failing_probe_after_writes_nothing() {
     let (result, measured, files, out_empty) = run_with_failing_probe(2, "post");
-    assert_eq!(result, Err(GpuError::Probe));
+    assert_eq!(result, Err(GpuError::Probe(FailureStage::ExitStatus)));
     assert!(measured);
     assert_eq!(files, 0);
     assert!(out_empty);
@@ -540,7 +561,7 @@ fn a_failing_stdout_is_an_output_error_after_the_record_is_written() {
         &config,
         &build_info(),
         &mut Failing,
-        || Ok(probe_json("2000-01-01T00:02:00Z")),
+        bracketing_probes(),
         || Ok(synthetic_times(true)),
         clock(&secs),
     );
@@ -631,15 +652,22 @@ mod probe_process {
     fn a_probe_that_exits_nonzero_is_a_failure_even_with_output() {
         let dir = TempDir::new("p-exit1");
         let path = script(&dir, "printf '{}'\nexit 1");
-        assert_eq!(run_probe(&path), Err(GpuError::Probe));
+        assert_eq!(
+            run_probe(&path),
+            Err(GpuError::Probe(FailureStage::ExitStatus))
+        );
     }
 
     #[test]
     fn a_probe_with_oversized_output_or_no_such_file_is_a_failure() {
         let dir = TempDir::new("p-big");
         let path = script(&dir, &format!("head -c {} /dev/zero", PROBE_MAX_BYTES + 1));
-        assert_eq!(run_probe(&path), Err(GpuError::Probe));
-        assert_eq!(run_probe(&dir.0.join("absent.sh")), Err(GpuError::Probe));
+        // 出力が上限を超える probe は、読み取りの上限か書き込み側の終了のどちらかで落ちる（段は 1 つに決まらない）。
+        assert!(matches!(run_probe(&path), Err(GpuError::Probe(_))));
+        assert_eq!(
+            run_probe(&dir.0.join("absent.sh")),
+            Err(GpuError::Probe(FailureStage::Spawn))
+        );
     }
 
     /// 偽のスクリプトを時間切れまで流し、スクリプトが書いた pid の列を返す。
@@ -657,9 +685,15 @@ mod probe_process {
             let files: Vec<PathBuf> = names.iter().map(|n| dir.0.join(n)).collect();
             let path = script(&dir, &body_for(&files));
             let started = std::time::Instant::now();
-            assert_eq!(
-                run_probe_with_grace(&path, Duration::from_secs(2), Duration::from_millis(100)),
-                Err(GpuError::Probe)
+            // 期限切れ。残りの短い待ちで `ps` が間に合わないと、観測できない段で止まる（どちらも期限による失敗）。
+            assert!(
+                matches!(
+                    run_probe_with_grace(&path, Duration::from_secs(2), Duration::from_millis(100)),
+                    Err(GpuError::Probe(
+                        FailureStage::Expired | FailureStage::Unobservable
+                    ))
+                ),
+                "a probe that never ends must fail at the deadline"
             );
             assert!(started.elapsed() < Duration::from_secs(20));
             let pids: Vec<String> = files
@@ -745,9 +779,14 @@ mod probe_process {
     fn a_probe_that_finishes_after_its_deadline_is_a_failure() {
         let dir = TempDir::new("p-late");
         let path = script(&dir, "sleep 1\nprintf '{}'");
-        assert_eq!(
-            run_probe_with_grace(&path, Duration::from_millis(200), Duration::from_millis(50)),
-            Err(GpuError::Probe)
+        assert!(
+            matches!(
+                run_probe_with_grace(&path, Duration::from_millis(200), Duration::from_millis(50)),
+                Err(GpuError::Probe(
+                    FailureStage::Expired | FailureStage::Unobservable
+                ))
+            ),
+            "a probe that ends after its deadline must fail"
         );
     }
 
@@ -771,7 +810,7 @@ mod probe_process {
             },
             clock(&secs),
         );
-        assert_eq!(result, Err(GpuError::Probe));
+        assert_eq!(result, Err(GpuError::Probe(FailureStage::ExitStatus)));
         assert!(!measured.get());
         assert_eq!(std::fs::read_dir(&out_dir).unwrap().count(), 0);
     }
@@ -1136,7 +1175,7 @@ fn a_failing_stdout_after_the_record_keeps_the_record_and_blocks_a_rerun() {
         &config,
         &build_info(),
         &mut Failing,
-        || Ok(probe_json("2000-01-01T00:02:00Z")),
+        bracketing_probes(),
         || Ok(synthetic_times(true)),
         clock(&secs),
     );
@@ -1218,6 +1257,7 @@ fn a_build_with_extra_rustflags_is_refused() {
 /// 外へ出る処理の呼び出しを 1 つの列に記録する `run_steps` の呼び出し。
 fn run_steps_logged(config: &GpuConfig) -> (Result<(), GpuError>, Vec<&'static str>) {
     let log = std::cell::RefCell::new(Vec::new());
+    let probe_calls = Cell::new(0_u32);
     let secs = Cell::new(WALL_START);
     let result = run_steps(
         config,
@@ -1236,7 +1276,7 @@ fn run_steps_logged(config: &GpuConfig) -> (Result<(), GpuError>, Vec<&'static s
         },
         || {
             log.borrow_mut().push("probe");
-            Ok(probe_json("2000-01-01T00:02:00Z"))
+            Ok(next_probe(&probe_calls))
         },
         |_: &String| {
             log.borrow_mut().push("measure");
@@ -1336,6 +1376,7 @@ fn the_build_step_fails_without_the_pin_before_the_source_the_machine_check_or_a
     let dir = TempDir::new("order-unpinned");
     let config = config_in(&dir.0);
     let log = std::cell::RefCell::new(Vec::new());
+    let probe_calls = Cell::new(0_u32);
     let secs = Cell::new(WALL_START);
     let result = run_steps(
         &config,
@@ -1354,7 +1395,7 @@ fn the_build_step_fails_without_the_pin_before_the_source_the_machine_check_or_a
         },
         || {
             log.borrow_mut().push("probe");
-            Ok(probe_json("2000-01-01T00:02:00Z"))
+            Ok(next_probe(&probe_calls))
         },
         |_: &String| {
             log.borrow_mut().push("measure");
@@ -1365,4 +1406,135 @@ fn the_build_step_fails_without_the_pin_before_the_source_the_machine_check_or_a
     assert_eq!(result, Err(GpuError::Value));
     assert_eq!(*log.borrow(), ["build"]);
     assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 0);
+}
+
+/// 前後の probe の時刻と測定の開始・終了（`WALL_START` から 10 秒）を与えて `run_with` を流す。
+/// 返すのは結果・書かれたファイルの数。
+fn run_with_probe_times(tag: &str, before: &str, after: &str) -> (Result<(), GpuError>, usize) {
+    let dir = TempDir::new(tag);
+    let config = config_in(&dir.0);
+    let secs = Cell::new(WALL_START);
+    let calls = Cell::new(0_u32);
+    let result = run_with(
+        &config,
+        &build_info(),
+        &mut Vec::new(),
+        || {
+            calls.set(calls.get() + 1);
+            Ok(probe_json(if calls.get() == 1 { before } else { after }))
+        },
+        || Ok(synthetic_times(true)),
+        clock(&secs),
+    );
+    (result, std::fs::read_dir(&dir.0).unwrap().count())
+}
+
+#[test]
+fn a_before_probe_later_than_the_start_writes_no_record() {
+    // 測定の開始は 00:02:00、終了は 00:02:10。前の probe が 00:02:01 なら開始より後。
+    let (result, files) = run_with_probe_times(
+        "bracket-before",
+        "2000-01-01T00:02:01Z",
+        "2000-01-01T00:02:30Z",
+    );
+    assert_eq!(
+        result,
+        Err(GpuError::ProbeTime(ProbeTimeFault::BeforeAfterStart))
+    );
+    assert_eq!(files, 0);
+    assert_eq!(result.unwrap_err().exit_code(), 1);
+}
+
+#[test]
+fn an_after_probe_earlier_than_the_end_writes_no_record() {
+    let (result, files) = run_with_probe_times(
+        "bracket-after",
+        "2000-01-01T00:02:00Z",
+        "2000-01-01T00:02:09Z",
+    );
+    assert_eq!(
+        result,
+        Err(GpuError::ProbeTime(ProbeTimeFault::AfterBeforeEnd))
+    );
+    assert_eq!(files, 0);
+}
+
+#[test]
+fn probe_times_equal_to_the_start_and_the_end_pass() {
+    let (result, files) = run_with_probe_times(
+        "bracket-equal",
+        "2000-01-01T00:02:00Z",
+        "2000-01-01T00:02:10Z",
+    );
+    assert_eq!(result, Ok(()));
+    assert_eq!(files, 1);
+}
+
+#[test]
+fn a_missing_probe_time_cannot_bracket_the_measurement() {
+    let t = |s: &str| UtcTime::parse(s).unwrap();
+    let (start, end) = (t("2000-01-01T00:02:00Z"), t("2000-01-01T00:02:10Z"));
+    assert_eq!(
+        check_probes_bracket(None, &start, &end, Some(&end)),
+        Err(GpuError::ProbeTime(ProbeTimeFault::Missing))
+    );
+    assert_eq!(
+        check_probes_bracket(Some(&start), &start, &end, None),
+        Err(GpuError::ProbeTime(ProbeTimeFault::Missing))
+    );
+    assert_eq!(
+        check_probes_bracket(Some(&start), &start, &end, Some(&end)),
+        Ok(())
+    );
+}
+
+/// 書き込みも flush も失敗する `err`。
+struct BrokenErr;
+impl std::io::Write for BrokenErr {
+    fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+        Err(std::io::Error::other("write"))
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Err(std::io::Error::other("flush"))
+    }
+}
+
+/// 子の起動・待ちの段を持つ失敗を、`run_main` の `err` への書き出しの経路（`report_failed_stage` と `report_error`）に通す。
+fn report_through_run_main_path(error: &GpuError, err: &mut impl std::io::Write) -> u8 {
+    report_gpu_error(err, error)
+}
+
+#[test]
+fn the_failed_stage_line_reaches_err_before_the_error_line() {
+    let mut err = Vec::new();
+    let code = report_through_run_main_path(&GpuError::Probe(FailureStage::Expired), &mut err);
+    assert_eq!(code, 1);
+    assert_eq!(
+        String::from_utf8(err).unwrap(),
+        "process stage: Expired\nerror: probe did not succeed\n"
+    );
+    let mut err = Vec::new();
+    let code =
+        report_through_run_main_path(&GpuError::MachineCommand(FailureStage::Spawn), &mut err);
+    assert_eq!(code, 1);
+    assert_eq!(
+        String::from_utf8(err).unwrap(),
+        "process stage: Spawn\nerror: machine name could not be confirmed\n"
+    );
+    // 段の無い失敗は段の行を出さない。
+    let mut err = Vec::new();
+    assert_eq!(report_through_run_main_path(&GpuError::Source, &mut err), 1);
+    assert!(!String::from_utf8(err).unwrap().contains("process stage"));
+}
+
+#[test]
+fn a_failing_err_does_not_change_the_exit_code_or_panic() {
+    assert_eq!(
+        report_through_run_main_path(&GpuError::Probe(FailureStage::GroupStop), &mut BrokenErr),
+        1
+    );
+    assert_eq!(
+        report_through_run_main_path(&GpuError::Usage("x"), &mut BrokenErr),
+        2
+    );
 }

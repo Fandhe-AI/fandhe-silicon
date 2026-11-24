@@ -15,7 +15,7 @@
 //! 記録の組み立て（[`build_record`]）・分解能の算出・引数の解析は device に触れない純粋な関数で、
 //! 失敗の文言は固定の英語にし、環境の値・probe の中身・パスを含めない。
 
-use crate::process::{RunFailure, TERM_GRACE, run_bounded};
+use crate::process::{FailureStage, TERM_GRACE, run_bounded};
 use fandhe_silicon_core::hash::sha256_bytes;
 use fandhe_silicon_core::parity::gemm_gate::{DEBUG_LAYER_ENV, SHADER_VALIDATION_ENV};
 use measure_clock_resolution::{
@@ -100,8 +100,10 @@ pub(crate) enum GpuError {
     Precheck,
     /// 書く先の記録のファイルが既にある。
     FileExists,
-    /// probe を起動できない・終了コードが 0 でない・出力が上限を超える。
-    Probe,
+    /// probe を起動できない・終了コードが 0 でない・出力が上限を超える。落ちた段を持つ。
+    Probe(FailureStage),
+    /// 前後の probe の時刻が測定の区間を挟まない（秒の精度で `前 <= 開始 <= 終了 <= 後` が成り立たない）。
+    ProbeTime(ProbeTimeFault),
     /// probe の出力から環境の断面を作れない。
     Snapshot(ProbeError),
     /// 測定の失敗。
@@ -118,6 +120,8 @@ pub(crate) enum GpuError {
     Output,
     /// 実機の機種名を読めない、または記録の機材の名前と一致しない。
     Machine,
+    /// 機種名を読むコマンドの起動・待ちが失敗した（落ちた段を持つ。文言は [`GpuError::Machine`] と同じ）。
+    MachineCommand(FailureStage),
     /// この OS では測れない。
     Unsupported,
 }
@@ -132,7 +136,10 @@ impl fmt::Display for GpuError {
             Self::MissingDirectory => f.write_str("output directory does not exist"),
             Self::Precheck => f.write_str("cannot check the record file"),
             Self::FileExists => f.write_str("record file already exists"),
-            Self::Probe => f.write_str("probe did not succeed"),
+            Self::Probe(_) => f.write_str("probe did not succeed"),
+            Self::ProbeTime(fault) => {
+                write!(f, "probe time does not bracket the measurement: {fault}")
+            }
             Self::Snapshot(e) => write!(f, "environment snapshot rejected: {e}"),
             Self::Measure(e) => write!(f, "measurement failed: {e}"),
             Self::Source => f.write_str("kernel source is unreadable or differs from the pin"),
@@ -140,7 +147,9 @@ impl fmt::Display for GpuError {
             Self::Value => f.write_str("value cannot be recorded"),
             Self::Record(e) => write!(f, "record failed: {e}"),
             Self::Output => f.write_str("cannot write the output"),
-            Self::Machine => f.write_str("machine name could not be confirmed"),
+            Self::Machine | Self::MachineCommand(_) => {
+                f.write_str("machine name could not be confirmed")
+            }
             Self::Unsupported => f.write_str("measurement is supported on macOS only"),
         }
     }
@@ -150,6 +159,14 @@ impl std::error::Error for GpuError {}
 
 impl GpuError {
     /// bin の終了コード。引数の誤り（[`GpuError::Usage`]）は 2、ほかの失敗は 1。
+    /// 子の起動・待ちが失敗したときの落ちた段（それ以外の失敗は `None`）。
+    pub(crate) fn failed_stage(&self) -> Option<FailureStage> {
+        match self {
+            Self::Probe(stage) | Self::MachineCommand(stage) => Some(*stage),
+            _ => None,
+        }
+    }
+
     pub(crate) fn exit_code(&self) -> u8 {
         match self {
             Self::Usage(_) => 2,
@@ -766,11 +783,9 @@ pub(crate) fn run_probe_with_grace(
     timeout: Duration,
     grace: Duration,
 ) -> Result<Vec<u8>, GpuError> {
-    let path = std::path::absolute(script).map_err(|_| GpuError::Probe)?;
-    run_bounded(&path, &["probe"], timeout, grace, PROBE_MAX_BYTES).map_err(|failure| {
-        report_failed_stage(failure);
-        GpuError::Probe
-    })
+    let path = std::path::absolute(script).map_err(|_| GpuError::Probe(FailureStage::Arguments))?;
+    run_bounded(&path, &["probe"], timeout, grace, PROBE_MAX_BYTES)
+        .map_err(|failure| GpuError::Probe(failure.0))
 }
 
 /// 実機の機種名を読むコマンドを、probe と同じ時間の上限とプロセスグループの扱いで流し、標準出力を返す。
@@ -782,17 +797,7 @@ pub(crate) fn run_machine_profiler() -> Result<Vec<u8>, GpuError> {
         TERM_GRACE,
         PROFILER_MAX_BYTES,
     )
-    .map_err(|failure| {
-        report_failed_stage(failure);
-        GpuError::Machine
-    })
-}
-
-/// 子の起動・待ちが失敗した段を、標準エラーへ 1 行出す（固定の語だけで、環境の値・出力の中身・パスは含まない）。
-///
-/// 標準出力の契約（成功のときの 1 行）と終了コードは変えない。失敗の診断（特に試験の失敗の原因の切り分け）用。
-fn report_failed_stage(failure: RunFailure) {
-    eprintln!("process stage: {:?}", failure.0);
+    .map_err(|failure| GpuError::MachineCommand(failure.0))
 }
 
 /// 機種名を読むコマンドの出力から `machine_name` だけを読み、`expected` と完全一致するかを確かめる。
@@ -860,12 +865,56 @@ fn precheck(config: &GpuConfig) -> Result<(), GpuError> {
     }
 }
 
+/// 前後の probe の時刻が測定の区間を挟まないときの種類。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ProbeTimeFault {
+    /// 前または後の probe の時刻が無い（挟むかを確かめられない）。
+    Missing,
+    /// 前の probe の時刻が測定の開始より後。
+    BeforeAfterStart,
+    /// 後の probe の時刻が測定の終了より前。
+    AfterBeforeEnd,
+}
+
+impl fmt::Display for ProbeTimeFault {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Missing => "probe time is missing",
+            Self::BeforeAfterStart => "the before probe is later than the start",
+            Self::AfterBeforeEnd => "the after probe is earlier than the end",
+        })
+    }
+}
+
+/// 前の probe の時刻 ≤ 測定の開始 ≤ 測定の終了 ≤ 後の probe の時刻 を、記録と同じ秒の精度で確かめる（等しいのは通る）。
+///
+/// 外れたら [`GpuError::ProbeTime`]。呼び手（[`run_with`]）は記録を書かずに失敗にする。
+/// 開始と終了の前後は [`check_time_order`] が先に見るので、ここは probe との並びだけを見る。
+pub(crate) fn check_probes_bracket(
+    before: Option<&UtcTime>,
+    started: &UtcTime,
+    ended: &UtcTime,
+    after: Option<&UtcTime>,
+) -> Result<(), GpuError> {
+    let (Some(before), Some(after)) = (before, after) else {
+        return Err(GpuError::ProbeTime(ProbeTimeFault::Missing));
+    };
+    if before > started {
+        return Err(GpuError::ProbeTime(ProbeTimeFault::BeforeAfterStart));
+    }
+    if after < ended {
+        return Err(GpuError::ProbeTime(ProbeTimeFault::AfterBeforeEnd));
+    }
+    Ok(())
+}
+
 /// 測定・probe・壁時計を受けて、記録を 1 回だけ書き、結果の 1 行を `out` に書く。
 ///
 /// 順は、出力先の事前確認、前の probe（失敗なら測らない）、始まりの時刻、測定、終わりの時刻、後の probe、
 /// 分解能の算出、記録の書き出し、結果の 1 行の出力（出力へ直に書く）。
 /// ファイルを作る前の失敗（事前確認・probe・測定・分解能・記録の組み立てなど）では記録を書かず、ファイルも残らない。
-/// 壁時計が戻ったとき（秒未満まで比べる）は [`GpuError::InvalidTime`]。
+/// 壁時計が戻ったとき（秒未満まで比べる）は [`GpuError::InvalidTime`]。前後の probe の時刻が測定の区間を挟まないとき
+/// （秒の精度で `前 <= 開始 <= 終了 <= 後` が成り立たない）は [`GpuError::ProbeTime`]（記録を書かない）。
 ///
 /// 記録を書いた後の失敗は別で、標準出力へ書けない（または flush できない）ときは [`GpuError::Output`]（終了コード 1）を返し、
 /// 書いた記録は残る。同じ run の ID で再実行すると、事前確認が [`GpuError::FileExists`] で止める。
@@ -890,6 +939,7 @@ where
     let after = env_snapshot_from_probe(&probe()?).map_err(GpuError::Snapshot)?;
     check_time_order(started_at, ended_at).map_err(|_| GpuError::InvalidTime)?;
     let (started, ended) = (utc_of(started_at)?, utc_of(ended_at)?);
+    check_probes_bracket(before.utc.as_ref(), &started, &ended, after.utc.as_ref())?;
     let resolution = resolution_of(&times)?;
     let run = RunValues {
         started,
@@ -989,6 +1039,24 @@ where
         .and_then(|config| run_device(&config, out))
     {
         Ok(()) => 0,
-        Err(e) => report_error(err, &e, e.exit_code()),
+        Err(e) => report_gpu_error(err, &e),
+    }
+}
+
+/// 失敗を `err` へ書き、終了コードを返す。段があれば先に [`report_failed_stage`] の 1 行、続けて [`report_error`] の `error: <文言>`。
+///
+/// どちらも書けない・flush できないときも、終了コードは [`GpuError::exit_code`] のまま（診断の出力の失敗で変えない）。
+pub(crate) fn report_gpu_error(err: &mut impl Write, error: &GpuError) -> u8 {
+    report_failed_stage(err, error);
+    report_error(err, error, error.exit_code())
+}
+
+/// 子の起動・待ちが失敗した段があれば、`process stage: <段>` の 1 行を `err` に書いて flush する。
+///
+/// 固定の語だけで、環境の値・出力の中身・パスは含まない。書けない・flush できないときも何もしない
+/// （診断の出力の失敗で終了コードを変えない。[`report_error`] と同じ扱い）。標準出力の契約は変えない。
+fn report_failed_stage(err: &mut impl Write, error: &GpuError) {
+    if let Some(stage) = error.failed_stage() {
+        let _ = writeln!(err, "process stage: {stage:?}").and_then(|()| err.flush());
     }
 }
