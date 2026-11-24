@@ -22,6 +22,8 @@
 //! - 観測が `Z`（終了して未回収）で期限内: グループへ `KILL` を送り（終了コードは見ない）、`ps -A` で
 //!   そのグループに `Z` 以外が居ないことを 2 秒を上限に確かめ、確かめられたら回収して分類する。確かめられない・
 //!   `ps` の失敗は失敗（止める段へ進む）。期限の判定は `Z` を見た時点に一本化し、後始末で期限を超えても成功のまま（後始末は補助の上限 2 秒が `KILL`・停止の確認・回収の 3 つで、最大約 6 秒）。
+//! - 観測が遷移の途中（`ps` の状態が `?` で始まる。macOS が `exec`・終了の途中の瞬間に出す）: `Running` と同じに待って観測し直す。
+//!   期限は同じく効くので、落ち着かなければ期限切れの経路へ進む。
 //! - 期限切れ・`Z` を見たときに期限が過ぎていた・観測できない（`ps` の失敗・空・読めない形）: 未回収のまま
 //!   `TERM`、猶予、`KILL`、回収（`ps` に依存しない）、失敗。
 //!
@@ -43,9 +45,40 @@ pub(crate) const POLL_STEP: Duration = Duration::from_millis(20);
 /// `ps`・`/bin/kill`・回収 1 回に許す時間の上限。
 pub(crate) const HELPER_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// 起動・待ち・読み取りの失敗（値を含まない）。
+/// 失敗した段。固定の種類だけで、出力の中身・パスは含まない。
+///
+/// 試験の失敗と `Debug` で、どの段で落ちたかを読めるようにするためのもの。成否の判定には使わない。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct RunFailure;
+pub(crate) enum FailureStage {
+    /// 期限が計算できない・出力の上限が数にならない（引数の段）。
+    Arguments,
+    /// 入口の確認（子が回収できること）が通らない。
+    Precondition,
+    /// 子を起動できない・標準出力を取れない・読み取りスレッドを作れない。
+    Spawn,
+    /// 期限切れ（観測の前・`Running` の後・`Z` を見たとき）。
+    Expired,
+    /// 観測できない（`ps` の失敗・空・読めない形）。
+    Unobservable,
+    /// `Z` を見た後に、グループの停止を確かめられない。
+    GroupStop,
+    /// グループの停止を確かめた後の回収が上限内に終わらない。
+    Reap,
+    /// 終了コードが 0 でない（シグナル終了を含む）。
+    ExitStatus,
+    /// 停止の後に、出力を上限の時間内に受け取れない。
+    OutputTimeout,
+    /// 出力が上限を超えた。
+    OutputLimit,
+    /// 出力の読み取りが失敗した。
+    OutputRead,
+    /// Unix 以外で起動しない。
+    Unsupported,
+}
+
+/// 起動・待ち・読み取りの失敗（値を含まない。落ちた段だけを持つ）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RunFailure(pub(crate) FailureStage);
 
 /// 待ちの 1 回の前に、期限に達していて子を止める段へ進むべきか（残り 0 を含む）。
 pub(crate) fn must_terminate_before_poll(now: Instant, deadline: Instant) -> bool {
@@ -59,13 +92,16 @@ pub(crate) enum ChildState {
     Zombie,
     /// まだ動いている（`Z` 以外の英大文字で始まる）。
     Running,
-    /// 空・英大文字で始まらない・非 UTF-8（観測できない）。
+    /// 状態が遷移の途中（`?` で始まる。macOS の `ps` は `exec`・終了の途中の瞬間に `?NE` のような値を出す）。
+    /// 少し後には `Running` か `Zombie` に落ち着くので、観測し直す。
+    Transient,
+    /// 空・英大文字でも `?` でも始まらない・非 UTF-8（観測できない）。
     Unreadable,
 }
 
 /// `ps -o stat=` の標準出力を [`ChildState`] にする。
 ///
-/// 前後の空白を除いた先頭が英大文字なら、`Z` は `Zombie`、ほかは `Running`。それ以外は `Unreadable`。
+/// 前後の空白を除いた先頭が英大文字なら、`Z` は `Zombie`、ほかは `Running`。`?` なら `Transient`。それ以外は `Unreadable`。
 pub(crate) fn parse_ps_stat(output: &[u8]) -> ChildState {
     let Ok(text) = std::str::from_utf8(output) else {
         return ChildState::Unreadable;
@@ -73,6 +109,7 @@ pub(crate) fn parse_ps_stat(output: &[u8]) -> ChildState {
     match text.trim().chars().next() {
         Some('Z') => ChildState::Zombie,
         Some(c) if c.is_ascii_uppercase() => ChildState::Running,
+        Some('?') => ChildState::Transient,
         _ => ChildState::Unreadable,
     }
 }
@@ -108,6 +145,8 @@ pub(crate) enum Observation {
     Zombie,
     /// まだ動いている。
     Running,
+    /// 状態が遷移の途中。観測し直す（期限は `Running` と同じく効く）。
+    Transient,
     /// 観測できない（`ps` を流せなかった・結果が空・読めない形）。
     Unobservable,
 }
@@ -129,8 +168,8 @@ pub(crate) enum Outcome {
         /// 終了コードが 0 か（シグナル終了は偽）。
         success: bool,
     },
-    /// 失敗。
-    Failed,
+    /// 失敗。落ちた段を持つ。
+    Failed(FailureStage),
 }
 
 /// [`drive`] が外へ出る操作。実行では実物、試験では差し替える。
@@ -155,7 +194,7 @@ pub(crate) trait Ops {
 /// 止める段。未回収のままグループへ `TERM`、猶予、`KILL`（送れなければ直下の子を直に止める）、回収する。
 ///
 /// 全部の失敗の経路がここを通る。シグナルは必ず回収の前で、最後のシグナルの後の回収は `ps` に依存しない。
-pub(crate) fn stop<O: Ops>(ops: &mut O, grace: Duration) -> Outcome {
+pub(crate) fn stop<O: Ops>(ops: &mut O, grace: Duration, stage: FailureStage) -> Outcome {
     if ops.signal(Signal::Term, HELPER_TIMEOUT) {
         ops.sleep(grace);
     }
@@ -163,10 +202,14 @@ pub(crate) fn stop<O: Ops>(ops: &mut O, grace: Duration) -> Outcome {
         ops.kill_leader();
     }
     let _ = ops.reap(HELPER_TIMEOUT);
-    Outcome::Failed
+    Outcome::Failed(stage)
 }
 
 /// グループに `Z` 以外が居なくなったことを、[`HELPER_TIMEOUT`] を上限に確かめる。確かめられなければ `false`。
+///
+/// `ps -A` の行の状態が `?` で始まる（遷移の途中）process は `Z` 以外として数える（居なくなっていない扱い）。
+/// ここは `drive` の観測と違い、遷移の途中を「止めた」とは数えず、`Some(n)` の周回で待って数え直す。
+/// 落ち着かなければ 2 秒の上限で `false` になる。
 fn group_stopped<O: Ops>(ops: &mut O) -> bool {
     let end = ops.now() + HELPER_TIMEOUT;
     loop {
@@ -197,13 +240,15 @@ pub(crate) fn drive<O: Ops>(ops: &mut O, deadline: Instant, grace: Duration) -> 
     loop {
         let now = ops.now();
         if must_terminate_before_poll(now, deadline) {
-            return stop(ops, grace);
+            return stop(ops, grace, FailureStage::Expired);
         }
         match ops.observe(HELPER_TIMEOUT.min(deadline - now)) {
-            Observation::Running => {
+            // `Transient` は `Running` と同じに待って観測し直す。遷移の途中は一瞬で、止める根拠にならない。
+            // 落ち着かないまま続いても、期限の判定（ここと次の周回の先頭）で止まる。
+            Observation::Running | Observation::Transient => {
                 let now = ops.now();
                 if must_terminate_before_poll(now, deadline) {
-                    return stop(ops, grace);
+                    return stop(ops, grace, FailureStage::Expired);
                 }
                 ops.sleep(POLL_STEP.min(deadline - now));
             }
@@ -211,20 +256,20 @@ pub(crate) fn drive<O: Ops>(ops: &mut O, deadline: Instant, grace: Duration) -> 
                 // `Z` を見た時点で期限を確かめる。過ぎていれば未回収のまま止める。
                 let now = ops.now();
                 if must_terminate_before_poll(now, deadline) {
-                    return stop(ops, grace);
+                    return stop(ops, grace, FailureStage::Expired);
                 }
                 // リーダーは終わっているので `TERM` の猶予は要らない。回収の前に残った子孫を `KILL` で止める。
                 // 終了コードは見ない（未回収のリーダーだけのグループへの送信は環境によって失敗するため）。
                 let _ = ops.signal(Signal::Kill, HELPER_TIMEOUT);
                 if !group_stopped(ops) {
-                    return stop(ops, grace);
+                    return stop(ops, grace, FailureStage::GroupStop);
                 }
                 return match ops.reap(HELPER_TIMEOUT) {
                     Some(success) => Outcome::Exited { success },
-                    None => Outcome::Failed,
+                    None => Outcome::Failed(FailureStage::Reap),
                 };
             }
-            Observation::Unobservable => return stop(ops, grace),
+            Observation::Unobservable => return stop(ops, grace, FailureStage::Unobservable),
         }
     }
 }
@@ -232,7 +277,7 @@ pub(crate) fn drive<O: Ops>(ops: &mut O, deadline: Instant, grace: Duration) -> 
 #[cfg(unix)]
 mod unix {
     use super::{
-        ChildState, HELPER_TIMEOUT, Observation, Ops, Outcome, RunFailure, Signal,
+        ChildState, FailureStage, HELPER_TIMEOUT, Observation, Ops, Outcome, RunFailure, Signal,
         count_live_in_group, drive, parse_ps_stat, stop,
     };
     use std::io::Read;
@@ -382,6 +427,7 @@ mod unix {
                 Some(helper) if helper.code == Some(0) => match parse_ps_stat(&helper.stdout) {
                     ChildState::Zombie => Observation::Zombie,
                     ChildState::Running => Observation::Running,
+                    ChildState::Transient => Observation::Transient,
                     ChildState::Unreadable => Observation::Unobservable,
                 },
                 Some(_) | None => Observation::Unobservable,
@@ -439,13 +485,15 @@ mod unix {
         grace: Duration,
         max_bytes: usize,
     ) -> Result<Vec<u8>, RunFailure> {
-        let deadline = Instant::now().checked_add(timeout).ok_or(RunFailure)?;
+        let deadline = Instant::now()
+            .checked_add(timeout)
+            .ok_or(RunFailure(FailureStage::Arguments))?;
         let limit = u64::try_from(max_bytes)
             .ok()
             .and_then(|n| n.checked_add(1))
-            .ok_or(RunFailure)?;
+            .ok_or(RunFailure(FailureStage::Arguments))?;
         if !children_are_reapable(deadline) {
-            return Err(RunFailure);
+            return Err(RunFailure(FailureStage::Precondition));
         }
         let mut command = Command::new(program);
         command
@@ -456,17 +504,19 @@ mod unix {
         std::os::unix::process::CommandExt::process_group(&mut command, 0);
         // 入口の確認に時間を使ったので、起動の直前にも全体の期限を確かめる。
         if Instant::now() >= deadline {
-            return Err(RunFailure);
+            return Err(RunFailure(FailureStage::Expired));
         }
-        let mut child = command.spawn().map_err(|_| RunFailure)?;
+        let mut child = command
+            .spawn()
+            .map_err(|_| RunFailure(FailureStage::Spawn))?;
         let stdout = child.stdout.take();
         let mut ops = RealOps {
             pid: child.id(),
             child: Some(child),
         };
         let Some(stdout) = stdout else {
-            stop(&mut ops, grace);
-            return Err(RunFailure);
+            stop(&mut ops, grace, FailureStage::Spawn);
+            return Err(RunFailure(FailureStage::Spawn));
         };
         let (tx, rx) = mpsc::channel();
         let spawned = thread::Builder::new().spawn(move || {
@@ -476,8 +526,8 @@ mod unix {
             let _ = tx.send(read.map(|_| bytes));
         });
         if spawned.is_err() {
-            stop(&mut ops, grace);
-            return Err(RunFailure);
+            stop(&mut ops, grace, FailureStage::Spawn);
+            return Err(RunFailure(FailureStage::Spawn));
         }
         // 読み取りは起動直後から動かしたまま、先に終了の観測とグループの停止を行い、その後で出力を受け取る
         // （標準出力を継承した子孫が残っていても、グループへの `KILL` で止まれば読み切れる）。
@@ -489,10 +539,13 @@ mod unix {
                 // （期限を過ぎた後始末のせいで成功が失敗に化けないようにする）。
                 match rx.recv_timeout(HELPER_TIMEOUT) {
                     Ok(Ok(bytes)) if bytes.len() <= max_bytes => Ok(bytes),
-                    _ => Err(RunFailure),
+                    Ok(Ok(_)) => Err(RunFailure(FailureStage::OutputLimit)),
+                    Ok(Err(_)) => Err(RunFailure(FailureStage::OutputRead)),
+                    Err(_) => Err(RunFailure(FailureStage::OutputTimeout)),
                 }
             }
-            Outcome::Exited { success: false } | Outcome::Failed => Err(RunFailure),
+            Outcome::Exited { success: false } => Err(RunFailure(FailureStage::ExitStatus)),
+            Outcome::Failed(stage) => Err(RunFailure(stage)),
         }
     }
 }
@@ -526,5 +579,5 @@ pub(crate) fn run_bounded(
     _grace: Duration,
     _max_bytes: usize,
 ) -> Result<Vec<u8>, RunFailure> {
-    Err(RunFailure)
+    Err(RunFailure(FailureStage::Unsupported))
 }

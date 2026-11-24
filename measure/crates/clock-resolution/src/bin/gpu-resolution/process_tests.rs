@@ -4,8 +4,8 @@
 //! 実物の `ps`・`/bin/kill` を使う試験は Unix だけで流れる。
 
 use crate::process::{
-    ChildState, HELPER_TIMEOUT, Observation, Ops, Outcome, POLL_STEP, Signal, count_live_in_group,
-    drive, parse_ps_stat,
+    ChildState, FailureStage, HELPER_TIMEOUT, Observation, Ops, Outcome, POLL_STEP, Signal,
+    count_live_in_group, drive, parse_ps_stat,
 };
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -199,7 +199,7 @@ fn a_group_that_never_stops_fails_through_the_stop_stage() {
     fake.step = Duration::from_millis(700);
     fake.group_live = std::iter::repeat_n(Some(1), 10).collect();
     let (outcome, events) = run(fake);
-    assert_eq!(outcome, Outcome::Failed);
+    assert_eq!(outcome, Outcome::Failed(FailureStage::GroupStop));
     assert!(events.ends_with(&stop_events()), "{events:?}");
     assert!(signals_precede_reaping(&events));
 }
@@ -209,7 +209,7 @@ fn a_ps_that_cannot_count_the_group_fails_through_the_stop_stage() {
     let mut fake = Fake::new(&[Observation::Zombie], &[0]);
     fake.group_live = [None].into();
     let (outcome, events) = run(fake);
-    assert_eq!(outcome, Outcome::Failed);
+    assert_eq!(outcome, Outcome::Failed(FailureStage::GroupStop));
     assert!(events.ends_with(&stop_events()), "{events:?}");
     assert!(signals_precede_reaping(&events));
 }
@@ -220,7 +220,7 @@ fn the_group_check_gives_up_without_sleeping_when_the_clock_passed_its_end_durin
     let mut fake = Fake::new(&[Observation::Zombie], &[0, 0, 0, 0, 3_000]);
     fake.group_live = [Some(1)].into();
     let (outcome, events) = run(fake);
-    assert_eq!(outcome, Outcome::Failed);
+    assert_eq!(outcome, Outcome::Failed(FailureStage::GroupStop));
     // 取り直した時刻が確認の期限を過ぎているので、待たずに止める段へ進む（`Sleep(POLL_STEP)` が無い）。
     assert!(!events.contains(&Event::Sleep(POLL_STEP)), "{events:?}");
     assert!(events.ends_with(&stop_events()), "{events:?}");
@@ -232,7 +232,7 @@ fn an_unreapable_leader_after_the_group_stopped_is_a_failure() {
     let mut fake = Fake::new(&[Observation::Zombie], &[0]);
     fake.reap = None;
     let (outcome, _) = run(fake);
-    assert_eq!(outcome, Outcome::Failed);
+    assert_eq!(outcome, Outcome::Failed(FailureStage::Reap));
 }
 
 #[test]
@@ -240,7 +240,7 @@ fn an_expired_deadline_stops_with_term_grace_kill_then_reaps_without_ps() {
     // 1 回目の時刻は期限内、観測の後は期限の後。
     let fake = Fake::new(&[Observation::Running], &[0, 10_001]);
     let (outcome, events) = run(fake);
-    assert_eq!(outcome, Outcome::Failed);
+    assert_eq!(outcome, Outcome::Failed(FailureStage::Expired));
     assert_eq!(events[0], Event::Observe(HELPER_TIMEOUT));
     assert_eq!(events[1..], stop_events());
     assert!(signals_precede_reaping(&events));
@@ -251,7 +251,7 @@ fn a_zombie_seen_after_the_deadline_is_stopped_unreaped_and_fails() {
     // `Z` を見た後の時刻が期限を過ぎている（`Z` と期限の競合）。
     let fake = Fake::new(&[Observation::Zombie], &[0, 10_000]);
     let (outcome, events) = run(fake);
-    assert_eq!(outcome, Outcome::Failed);
+    assert_eq!(outcome, Outcome::Failed(FailureStage::Expired));
     assert_eq!(events[0], Event::Observe(HELPER_TIMEOUT));
     assert_eq!(events[1..], stop_events());
     assert!(signals_precede_reaping(&events));
@@ -261,7 +261,39 @@ fn a_zombie_seen_after_the_deadline_is_stopped_unreaped_and_fails() {
 fn an_unobservable_child_is_stopped_like_a_timeout() {
     let fake = Fake::new(&[Observation::Unobservable], &[0]);
     let (outcome, events) = run(fake);
-    assert_eq!(outcome, Outcome::Failed);
+    assert_eq!(outcome, Outcome::Failed(FailureStage::Unobservable));
+    assert_eq!(events[0], Event::Observe(HELPER_TIMEOUT));
+    assert_eq!(events[1..], stop_events());
+    assert!(signals_precede_reaping(&events));
+}
+
+#[test]
+fn a_transient_state_is_observed_again_like_a_running_child() {
+    // `?NE` を見ても止めず、`Running` と同じに待って観測し直す。次に `Z` を見れば正常に終わる。
+    let fake = Fake::new(&[Observation::Transient, Observation::Zombie], &[0]);
+    let (outcome, events) = run(fake);
+    assert_eq!(outcome, Outcome::Exited { success: true });
+    assert_eq!(
+        events[..3],
+        [
+            Event::Observe(HELPER_TIMEOUT),
+            Event::Sleep(POLL_STEP),
+            Event::Observe(HELPER_TIMEOUT),
+        ]
+    );
+    assert!(
+        !events.contains(&Event::Signal(Signal::Term, HELPER_TIMEOUT)),
+        "{events:?}"
+    );
+    assert!(signals_precede_reaping(&events));
+}
+
+#[test]
+fn a_transient_state_that_never_settles_is_stopped_by_the_deadline() {
+    // 遷移の途中が続いても期限は効く。観測の後の時刻が期限を過ぎていれば、止める段へ進む。
+    let fake = Fake::new(&[Observation::Transient], &[0, 10_001]);
+    let (outcome, events) = run(fake);
+    assert_eq!(outcome, Outcome::Failed(FailureStage::Expired));
     assert_eq!(events[0], Event::Observe(HELPER_TIMEOUT));
     assert_eq!(events[1..], stop_events());
     assert!(signals_precede_reaping(&events));
@@ -273,7 +305,7 @@ fn a_failing_group_signal_falls_back_to_killing_the_leader_before_reaping() {
     fake.term_ok = false;
     fake.kill_ok = false;
     let (outcome, events) = run(fake);
-    assert_eq!(outcome, Outcome::Failed);
+    assert_eq!(outcome, Outcome::Failed(FailureStage::Unobservable));
     assert_eq!(
         events,
         [
@@ -312,7 +344,7 @@ fn no_helper_runs_when_no_time_is_left() {
     // 最初の時刻がもう期限。観測を流さず、期限切れの経路（止める段）へ進む。
     let fake = Fake::new(&[Observation::Zombie], &[10_000]);
     let (outcome, events) = run(fake);
-    assert_eq!(outcome, Outcome::Failed);
+    assert_eq!(outcome, Outcome::Failed(FailureStage::Expired));
     assert_eq!(events, stop_events());
 }
 
@@ -322,6 +354,9 @@ fn the_state_of_a_child_is_read_from_the_first_letter_of_the_ps_output() {
     assert_eq!(parse_ps_stat(b"Z+\n"), ChildState::Zombie);
     assert_eq!(parse_ps_stat(b"S   \n"), ChildState::Running);
     assert_eq!(parse_ps_stat(b"R+\n"), ChildState::Running);
+    // 遷移の途中の状態（macOS の `ps` が出す値）は、読めない形と区別する。
+    assert_eq!(parse_ps_stat(b"?NE \n"), ChildState::Transient);
+    assert_eq!(parse_ps_stat(b" ?\n"), ChildState::Transient);
     for unreadable in [&b""[..], b"  \n", b"z\n", b"1\n", &[0xff, 0xfe]] {
         assert_eq!(parse_ps_stat(unreadable), ChildState::Unreadable);
     }
@@ -336,6 +371,8 @@ fn live_processes_of_a_group_are_counted_from_the_ps_listing() {
     assert_eq!(count_live_in_group(listing, 999), None);
     assert_eq!(count_live_in_group(b"", 200), None);
     assert_eq!(count_live_in_group(b"  100 Ss\n  300 Z\n", 200), None);
+    // 遷移の途中（`?` で始まる）の行は `Z` 以外として数える（止まっていない扱い）。
+    assert_eq!(count_live_in_group(b"  200 ?NE\n  200 Z\n", 200), Some(1));
     // 生きた行だけの出力も、リーダーが見えないので数えない（確認は失敗の側に倒れる）。
     assert_eq!(count_live_in_group(b"  200 S\n  200 R+\n", 200), None);
     for unreadable in [&b"200\n"[..], b"x S\n", b"200 S\nbad\n", &[0xff, 0xfe]] {
