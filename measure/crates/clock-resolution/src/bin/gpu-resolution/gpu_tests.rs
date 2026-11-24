@@ -1075,8 +1075,13 @@ fn the_current_build_info_carries_the_embedded_settings() {
     let current = match BuildInfo::current(env!("CLOCK_RESOLUTION_PINNED_BUILD")) {
         Ok(current) => current,
         Err(e) => {
+            // `Err` を許すのは、埋めた印が空のときだけ。40 桁の SHA が埋まっているのに `Err` なら失敗にする。
             assert_eq!(e, GpuError::Value);
-            assert_ne!(env!("CLOCK_RESOLUTION_PINNED_BUILD"), "1");
+            assert_eq!(
+                env!("CLOCK_RESOLUTION_PINNED_BUILD"),
+                "",
+                "a pinned build must produce a BuildInfo"
+            );
             return;
         }
     };
