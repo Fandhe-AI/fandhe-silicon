@@ -666,7 +666,7 @@ mod probe_process {
         assert!(matches!(run_probe(&path), Err(GpuError::Probe(_))));
         assert_eq!(
             run_probe(&dir.0.join("absent.sh")),
-            Err(GpuError::Probe(FailureStage::Spawn))
+            Err(GpuError::Probe(FailureStage::ExitStatus))
         );
     }
 
@@ -1537,4 +1537,30 @@ fn a_failing_err_does_not_change_the_exit_code_or_panic() {
         report_through_run_main_path(&GpuError::Usage("x"), &mut BrokenErr),
         2
     );
+}
+
+/// 中断した実行が残した一時のファイル（記録と同じ名前から作る隠しの名前）は、事前確認に引っかからず、次の実行を妨げない。
+#[test]
+fn a_temp_file_left_by_an_interrupted_write_does_not_block_the_same_run_id() {
+    let dir = TempDir::new("stale-temp");
+    let config = config_in(&dir.0);
+    let stale = dir.0.join(format!(".{RUN_ID}.json.tmp.1.0"));
+    std::fs::write(&stale, b"half").unwrap();
+    let (result, _, measured) = run_default(&config, &mut Vec::new(), true);
+    assert_eq!(result, Ok(()));
+    assert!(measured);
+    assert!(dir.0.join(format!("{RUN_ID}.json")).is_file());
+    assert_eq!(std::fs::read(&stale).unwrap(), b"half");
+    // 記録は 1 つだけ（一時のファイルの名前は `.json` で終わらない）。
+    let records = std::fs::read_dir(&dir.0)
+        .unwrap()
+        .filter(|e| {
+            e.as_ref()
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .ends_with(".json")
+        })
+        .count();
+    assert_eq!(records, 1);
 }

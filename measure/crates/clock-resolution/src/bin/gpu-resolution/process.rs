@@ -5,6 +5,9 @@
 //! 回収処理は無い。失敗するとプロセスが終わるので、切り離した読み取りスレッドと開いたままの FD はそこで解放される。
 //! Unix だけで子を起動し、Unix 以外では何も起動せず [`RunFailure`] を返す（`/bin/kill`・`ps` に届かない）。
 //! 子は独立したプロセスグループで起動し、標準出力の読み取りは別スレッドで行って `recv_timeout` で待つ。
+//! 子は `/bin/sh` の包みの下で動く。親が `SIGINT`・`SIGTERM`・`SIGKILL` で終わっても（子のグループには端末の
+//! `SIGINT` が届かない）、包みの見張りが標準入力のパイプの EOF で親の死を知り、グループを止める
+//! （詳細は `WATCHER_WRAPPER` のコメント）。
 //!
 //! # 前提
 //!
@@ -479,6 +482,36 @@ mod unix {
         }
     }
 
+    /// 子として起動する `/bin/sh` の包みの中身（親の死を標準入力の EOF で知る見張り）。
+    ///
+    /// 子は親と別のプロセスグループ（端末の `SIGINT` が届かない）で動くので、親が `SIGINT`・`SIGTERM`・`SIGKILL` で
+    /// 終わると、期限の監視も回収も無いまま子のグループが残る。`unsafe` もシグナルのハンドラも置けない
+    /// （`unsafe` を書かない・依存を足さない）ので、親が書き込み端を持つパイプを包みの標準入力にして、親が死んで
+    /// 書き込み端が閉じたことを、子の側が EOF で知る形にする（親の死に方に依らない）。
+    ///
+    /// - 引数は `"$@"`（`program args...`）。シェルの文字列に連結せず、そのまま渡す。包みのプロセスがグループの先頭で、
+    ///   その標準出力は本来のコマンドと共有する（出力・終了コードは本来のコマンドのもの）。
+    /// - 標準入力は fd 3 に写し、見張り（バックグラウンドの subshell）だけが読む。本来のコマンドは標準入力を `/dev/null`、
+    ///   fd 3 を閉じて起動する。非対話のシェルのバックグラウンドは標準入力が `/dev/null` になるので、fd 3 への写しが要る。
+    /// - 見張りは EOF が来たら、自分のグループへ `TERM`、1 秒の後に `KILL` を送る。`TERM` は自分も受けるので無視にして
+    ///   おく（`KILL` まで残るため）。標準出力は `/dev/null` にして、本来の出力のパイプの書き込み端を持たない。
+    /// - 本来のコマンドが終わったら、包みは見張りを `KILL` で止めて、本来のコマンドの終了コードで終わる。正常終了と
+    ///   期限の停止は親の `drive` の経路が先に済ませ、その後で親が書き込み端を閉じても、見張りはもう居ない（害が無い）。
+    const WATCHER_WRAPPER: &str = r#"pg=$$
+exec 3<&0
+( trap '' TERM
+    while read -r _ <&3; do :; done
+    /bin/kill -s TERM -- "-$pg"
+    sleep 1
+    /bin/kill -s KILL -- "-$pg" ) >/dev/null 2>&1 &
+w=$!
+"$@" </dev/null 3<&- &
+c=$!
+wait "$c"
+rc=$?
+kill -s KILL "$w" 2>/dev/null
+exit "$rc""#;
+
     pub(super) fn run_bounded(
         program: &Path,
         args: &[&str],
@@ -496,10 +529,12 @@ mod unix {
         if !children_are_reapable(deadline) {
             return Err(RunFailure(FailureStage::Precondition));
         }
-        let mut command = Command::new(program);
+        let mut command = Command::new("/bin/sh");
         command
+            .args(["-c", WATCHER_WRAPPER, "sh"])
+            .arg(program)
             .args(args)
-            .stdin(Stdio::null())
+            .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
         std::os::unix::process::CommandExt::process_group(&mut command, 0);
@@ -511,6 +546,8 @@ mod unix {
             .spawn()
             .map_err(|_| RunFailure(FailureStage::Spawn))?;
         let stdout = child.stdout.take();
+        // 親が持つ書き込み端。関数を出るまで（`drive` の停止・回収と出力の受け取りが済むまで）閉じない。
+        let _watch_guard = child.stdin.take();
         let mut ops = RealOps {
             pid: child.id(),
             child: Some(child),

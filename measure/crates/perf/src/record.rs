@@ -705,7 +705,9 @@ impl RunRecord {
 /// 記録を新しいファイルへ書く。既存のファイルは上書きせず `Err(Io(AlreadyExists))`。
 ///
 /// ディレクトリは作らない（呼び手の責務）。末尾に改行を 1 つ足す。
-/// 書き込みに失敗したときは、この呼び出しが作ったファイルを消して再試行できる状態に戻す。
+/// 書き込みは同じディレクトリの一意な一時のファイルへ行い、書き切って `sync_all` してから最終のパスへ
+/// `hard_link` で公開する（既にあれば失敗するので上書きしない）。途中で中断しても最終のパスには何もできず、
+/// 同じ名前での再実行を妨げない。失敗したときは、この呼び出しが作った一時のファイルを消す。
 pub fn write_new(path: &Path, record: &RunRecord) -> Result<(), RecordError> {
     let json = record.to_json()?;
     write_new_with(path, |f| {
@@ -714,24 +716,48 @@ pub fn write_new(path: &Path, record: &RunRecord) -> Result<(), RecordError> {
     })
 }
 
-/// `create_new` で作ったファイルへ `body` で書く。`body` が失敗したら作ったファイルを消す。
+/// 一時のファイルの名前を一意にする通し番号（同じプロセスの中の衝突を避ける。別のプロセスは pid で分かれる）。
+static TEMP_SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// 最終のパスと同じディレクトリの、一時のファイルのパス。名前は `.` で始まり、`.json` で終わらない
+/// （記録を数える側・探す側が一時のファイルを記録と取り違えない）。
+fn temp_path_for(path: &Path) -> Result<std::path::PathBuf, RecordError> {
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or(RecordError::Io(std::io::ErrorKind::InvalidInput))?;
+    let n = TEMP_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    Ok(path.with_file_name(format!(".{name}.tmp.{}.{n}", std::process::id())))
+}
+
+/// 一時のファイルへ `body` で書き、`sync_all` してから、最終のパスへ `hard_link` で公開する。
 ///
-/// 既存ファイルを開けなかった（`AlreadyExists` 等）ときは何も作っていないので消さない。
+/// 最終のパスが既にあれば `AlreadyExists`（何も壊さない）。どの失敗でも、作った一時のファイルは消す。
+/// 公開できたら一時のファイルを消す（最終のパスは同じ中身を指したまま残る）。
 fn write_new_with(
     path: &Path,
     body: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
 ) -> Result<(), RecordError> {
-    let mut f = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-        .map_err(|e| RecordError::Io(e.kind()))?;
-    body(&mut f).map_err(|e| {
-        drop(f);
-        // 部分ファイルを残すと再試行が AlreadyExists になるため、自分が作ったものを消す。
-        let _ = std::fs::remove_file(path);
-        RecordError::Io(e.kind())
-    })
+    let (temp, mut f) = create_temp_file(path)?;
+    let written = body(&mut f).and_then(|()| f.sync_all());
+    drop(f);
+    let published = written.and_then(|()| std::fs::hard_link(&temp, path));
+    // 公開の成否に関わらず一時のファイルを消す。消せなくても、記録（最終のパス）の成否は変えない。
+    let _ = std::fs::remove_file(&temp);
+    published.map_err(|e| RecordError::Io(e.kind()))
+}
+
+/// 一時のファイルを `create_new` で作る。名前が衝突したときだけ、番号を変えて数回やり直す。
+fn create_temp_file(path: &Path) -> Result<(std::path::PathBuf, std::fs::File), RecordError> {
+    for _ in 0..8 {
+        let temp = temp_path_for(path)?;
+        match OpenOptions::new().write(true).create_new(true).open(&temp) {
+            Ok(f) => return Ok((temp, f)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(RecordError::Io(e.kind())),
+        }
+    }
+    Err(RecordError::Io(std::io::ErrorKind::AlreadyExists))
 }
 
 #[cfg(test)]
@@ -756,6 +782,78 @@ mod tests {
         let err = write_new_with(&path, |_| Ok(())).unwrap_err();
         assert_eq!(err, RecordError::Io(std::io::ErrorKind::AlreadyExists));
         assert!(path.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn scratch_dir(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("perf-wn-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// ディレクトリの中の名前の一覧（並べ替え済み）。
+    fn names(dir: &Path) -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn an_existing_final_path_is_never_overwritten_and_no_temp_file_is_left() {
+        let dir = scratch_dir("exists");
+        let path = dir.join("rec.json");
+        std::fs::write(&path, b"first").unwrap();
+        let err = write_new_with(&path, |f| f.write_all(b"second")).unwrap_err();
+        assert_eq!(err, RecordError::Io(std::io::ErrorKind::AlreadyExists));
+        assert_eq!(std::fs::read(&path).unwrap(), b"first");
+        assert_eq!(names(&dir), ["rec.json"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_failure_midway_never_creates_the_final_path_or_leaves_a_temp_file() {
+        let dir = scratch_dir("midway");
+        let path = dir.join("rec.json");
+        let err = write_new_with(&path, |f| {
+            f.write_all(b"partial")?;
+            Err(std::io::Error::other("interrupted"))
+        })
+        .unwrap_err();
+        assert_eq!(err, RecordError::Io(std::io::ErrorKind::Other));
+        assert!(!path.exists());
+        assert!(names(&dir).is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_published_record_has_its_whole_content_and_only_the_final_name_remains() {
+        let dir = scratch_dir("publish");
+        let path = dir.join("rec.json");
+        write_new_with(&path, |f| f.write_all(b"whole")).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"whole");
+        assert_eq!(names(&dir), ["rec.json"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_temp_file_left_by_an_aborted_run_does_not_block_the_next_write() {
+        let dir = scratch_dir("stale");
+        let path = dir.join("rec.json");
+        // 中断した実行が残した一時のファイル（今の実行の名前とは別）。
+        let stale = dir.join(".rec.json.tmp.1.0");
+        std::fs::write(&stale, b"half").unwrap();
+        write_new_with(&path, |f| f.write_all(b"ok")).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"ok");
+        assert_eq!(std::fs::read(&stale).unwrap(), b"half");
+        assert!(
+            !names(&dir)
+                .iter()
+                .any(|n| n.ends_with(".json") && n != "rec.json")
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

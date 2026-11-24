@@ -5,7 +5,7 @@
 //! `measure_metal_gemm_arm::run_single_element_add_gpu_times`（macOS だけ）で、ここは次の順に進める。
 //! 出力先と記録のファイルの事前確認、ビルドの設定、カーネルのソースの読み込み、機種の確認、測定の直前の probe、測定、
 //! 測定の直後の probe、分解能の算出、記録の書き出し、結果の 1 行（順の本体は [`run_steps`]）。
-//! probe は `scripts/metal-session.sh probe` を引数で受けたパスで直に起動し（シェルを介さない）、
+//! probe は `scripts/metal-session.sh probe` を引数で受けたパスで起動し（固定の `/bin/sh` の包みの下で、パスと引数は位置パラメータ `"$@"` で渡す。文字列に連結しない）、
 //! 標準出力を `measure_perf::probe::env_snapshot_from_probe` に渡す。終了コードが 0 でない・出力が上限を超える・
 //! 断面を作れないときは、記録を書かずに失敗にする。記録は測定と 2 回の probe がすべて成功した後に
 //! `write_new` で 1 回だけ書く（既存のファイルは上書きしない）。ファイルを作る前の失敗では記録は残らない。
@@ -761,7 +761,8 @@ pub(crate) fn build_record(
 /// probe を待つ時間の上限。超えたら子を止めて [`GpuError::Probe`] にする。
 pub(crate) const PROBE_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// `script probe` をシェルを介さずに起動し、標準出力のバイト列を返す。上限は [`PROBE_TIMEOUT`]。
+/// `script probe` を固定の `/bin/sh` の包み（親の死を見張る。`process` module の `WATCHER_WRAPPER`）の下で起動し、
+/// 標準出力のバイト列を返す。パスと引数は位置パラメータで渡し、シェルの文字列に連結しない。上限は [`PROBE_TIMEOUT`]。
 ///
 /// 相対パスは絶対パスにしてから起動する（`PATH` を探させない）。標準入力・標準エラーは捨てる。
 /// 標準出力が [`PROBE_MAX_BYTES`] を超える・読めない・終了コードが 0 でない・起動できない・時間切れ（期限の後の成功を含む）のときは [`GpuError::Probe`]。

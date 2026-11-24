@@ -383,7 +383,7 @@ fn live_processes_of_a_group_are_counted_from_the_ps_listing() {
 #[cfg(unix)]
 mod real {
     use super::*;
-    use crate::process::{Reap, reap_bounded, run_bounded};
+    use crate::process::{Reap, RunFailure, reap_bounded, run_bounded};
     use std::path::{Path, PathBuf};
     use std::process::{Command, Stdio};
 
@@ -496,7 +496,7 @@ mod real {
             let started = Instant::now();
             let result = sh(&script, Duration::from_secs(10));
             let elapsed = started.elapsed();
-            assert!(result.is_err());
+            assert_eq!(result, Err(RunFailure(FailureStage::OutputTimeout)));
             // 読み取り待ちの失敗の経路を通った（出力の受け取りの上限の 2 秒を待った）ときだけ成功にする。
             // 別の理由（入口の確認・起動・時間切れ）で早く失敗した場合は、ここで落ちる。
             assert!(
@@ -544,6 +544,164 @@ mod real {
         assert!(status.success(), "the inner test failed");
         // 孫は 8 秒眠る。プロセスはそれを待たずに、出力の受け取りの上限（2 秒）の後に終わる。
         assert!(started.elapsed() < Duration::from_secs(7));
+    }
+
+    /// 親が `SIGINT`・`SIGTERM`・`SIGKILL` で終わっても、長い probe のグループが決めた時間の内に居なくなる。
+    ///
+    /// 親は、この試験のバイナリ自身を子として起動し直したもの（内側）。内側が長い probe を起動して pid を書いた後、
+    /// 外側が内側を終わらせ、probe のグループ（包みがグループの先頭で、グループの ID は包みの pid）が消えることを見る。
+    /// 見張りは親の死を標準入力の EOF で知り、グループへ `TERM`、1 秒の後に `KILL` を送る。
+    fn parent_death_case(test_name: &str, signal: Option<&str>) {
+        const MARKER: &str = "FANDHE_PROCESS_PARENT_DEATH_INNER";
+        if let Some(dir) = std::env::var_os(MARKER) {
+            let pid_file = Path::new(&dir).join("probe-pid");
+            let script = format!("echo $$ > '{}'\nsleep 60", pid_file.display());
+            // 外側に終わらされるまで戻らない。戻ったとき（60 秒の後）の結果は見ない。
+            let _ = sh(&script, Duration::from_secs(60));
+            return;
+        }
+        let dir = TempDir::new(test_name);
+        let pid_file = dir.0.join("probe-pid");
+        // 内側の `SIGINT`・`SIGTERM` の扱いを既定に戻してから起動し直す（バックグラウンドのジョブから流されると
+        // `SIGINT` の無視が継承され、シグナルで終わらなくなる）。pid は `exec` の前後で変わらない。
+        let mut inner = Command::new("perl")
+            .args([
+                "-e",
+                "$SIG{INT} = 'DEFAULT'; $SIG{TERM} = 'DEFAULT'; exec @ARGV",
+            ])
+            .arg(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                &format!("process_tests::real::{test_name}"),
+                "--test-threads=1",
+            ])
+            .env(MARKER, &dir.0)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let waiting = Instant::now();
+        let probe_pid = loop {
+            if let Ok(text) = std::fs::read_to_string(&pid_file)
+                && !text.trim().is_empty()
+            {
+                break text.trim().to_owned();
+            }
+            assert!(
+                waiting.elapsed() < Duration::from_secs(20),
+                "the inner probe did not start"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        let group = Command::new("ps")
+            .args(["-o", "pgid=", "-p", &probe_pid])
+            .output()
+            .unwrap();
+        let group = String::from_utf8_lossy(&group.stdout).trim().to_owned();
+        assert!(!group.is_empty(), "the probe is not running");
+        assert!(live_in_group(&group) >= 1, "the probe group is empty");
+        // 内側（親）を終わらせる。
+        match signal {
+            Some(name) => {
+                let sent = Command::new("/bin/kill")
+                    .args(["-s", name, &inner.id().to_string()])
+                    .status()
+                    .unwrap();
+                assert!(sent.success(), "could not signal the inner parent");
+            }
+            None => inner.kill().unwrap(),
+        }
+        let waiting_exit = Instant::now();
+        let status = loop {
+            if let Some(status) = inner.try_wait().unwrap() {
+                break status;
+            }
+            if waiting_exit.elapsed() >= Duration::from_secs(10) {
+                let _ = inner.kill();
+                let _ = inner.wait();
+                panic!("the inner parent did not end after the signal");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert!(!status.success(), "the inner parent must not exit cleanly");
+        let ended = Instant::now();
+        // 見張りの `TERM`・1 秒・`KILL` で、数秒のうちにグループが居なくなる。
+        while live_in_group(&group) != 0 {
+            assert!(
+                ended.elapsed() < Duration::from_secs(8),
+                "the probe group {group} is still alive after the parent ended"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// グループ `pgid` の、`Z` でない process の数。
+    fn live_in_group(pgid: &str) -> usize {
+        let listing = Command::new("ps")
+            .args(["-A", "-o", "pgid=,stat="])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&listing.stdout)
+            .lines()
+            .filter(|line| {
+                let mut fields = line.split_whitespace();
+                fields.next() == Some(pgid) && !fields.next().is_some_and(|s| s.starts_with('Z'))
+            })
+            .count()
+    }
+
+    #[test]
+    fn a_probe_group_does_not_outlive_a_parent_ended_by_sigint() {
+        parent_death_case(
+            "a_probe_group_does_not_outlive_a_parent_ended_by_sigint",
+            Some("INT"),
+        );
+    }
+
+    #[test]
+    fn a_probe_group_does_not_outlive_a_parent_ended_by_sigterm() {
+        parent_death_case(
+            "a_probe_group_does_not_outlive_a_parent_ended_by_sigterm",
+            Some("TERM"),
+        );
+    }
+
+    #[test]
+    fn a_probe_group_does_not_outlive_a_parent_ended_by_sigkill() {
+        parent_death_case(
+            "a_probe_group_does_not_outlive_a_parent_ended_by_sigkill",
+            None,
+        );
+    }
+
+    /// 包みと見張りが居ても、本来のコマンドの終了コード・標準出力・グループの停止の確認は変わらない。
+    #[test]
+    fn the_watcher_wrapper_keeps_the_exit_status_and_output_of_the_command() {
+        assert_eq!(sh("printf ok", Duration::from_secs(10)), Ok(b"ok".to_vec()));
+        assert_eq!(
+            sh("exit 3", Duration::from_secs(10)),
+            Err(RunFailure(FailureStage::ExitStatus))
+        );
+        assert_eq!(
+            sh("kill -KILL $$", Duration::from_secs(10)),
+            Err(RunFailure(FailureStage::ExitStatus))
+        );
+        // 成功のあとに見張りが残らない（正常終了では包みが見張りを止める）。
+        let dir = TempDir::new("wrapper-clean");
+        let pid_file = dir.0.join("pgid");
+        let script = format!("ps -o pgid= -p $$ > '{}'\nprintf ok", pid_file.display());
+        assert_eq!(sh(&script, Duration::from_secs(10)), Ok(b"ok".to_vec()));
+        let group = std::fs::read_to_string(&pid_file).unwrap();
+        let group = group.trim();
+        assert!(!group.is_empty());
+        let waiting = Instant::now();
+        while live_in_group(group) != 0 {
+            assert!(
+                waiting.elapsed() < Duration::from_secs(5),
+                "a watcher is left in the group"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 
     #[test]
