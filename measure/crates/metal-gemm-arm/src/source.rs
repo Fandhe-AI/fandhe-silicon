@@ -154,6 +154,15 @@ fn open_regular_file(path: &Path) -> Result<File, SourceError> {
     if !before.is_file() {
         return Err(SourceError::Unreadable);
     }
+    let file = open_for_read(path).map_err(|_| SourceError::Unreadable)?;
+    ensure_regular_file(file)
+}
+
+/// `path` を読み取りで開く（検査はしない）。`O_NONBLOCK` を付ける target では、FIFO でも `open` が止まらない。
+///
+/// [`open_regular_file`] の開く部分。種別の再検査（[`ensure_regular_file`]）と分けて、試験が FIFO を直に渡せるようにする。
+#[doc(hidden)]
+pub fn open_for_read(path: &Path) -> std::io::Result<File> {
     let mut options = OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -163,7 +172,14 @@ fn open_regular_file(path: &Path) -> Result<File, SourceError> {
             options.custom_flags(flag);
         }
     }
-    let file = options.open(path).map_err(|_| SourceError::Unreadable)?;
+    options.open(path)
+}
+
+/// 開いた記述子（`File::metadata`）が通常のファイルであることを確かめ、そうでなければ [`SourceError::Unreadable`]。
+///
+/// [`open_regular_file`] の開いた後の部分。開く前のパスの検査の後でパスが別の種別へ置き換わっても、誤読せずに拒む。
+#[doc(hidden)]
+pub fn ensure_regular_file(file: File) -> Result<File, SourceError> {
     let opened = file.metadata().map_err(|_| SourceError::Unreadable)?;
     if !opened.is_file() {
         return Err(SourceError::Unreadable);
