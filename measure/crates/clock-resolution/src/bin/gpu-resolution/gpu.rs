@@ -8,7 +8,7 @@
 //! probe は `scripts/metal-session.sh probe` を引数で受けたパスで起動し（固定の `/bin/sh` の包みの下で、パスと引数は位置パラメータ `"$@"` で渡す。文字列に連結しない）、
 //! 標準出力を `measure_perf::probe::env_snapshot_from_probe` に渡す。終了コードが 0 でない・出力が上限を超える・
 //! 断面を作れないときは、記録を書かずに失敗にする。記録は測定と 2 回の probe がすべて成功した後に
-//! `write_new` で 1 回だけ書く（既存のファイルは上書きしない）。ファイルを作る前の失敗では記録は残らない。
+//! `publish_new`（一時のファイルへ書き切って `hard_link` で公開）で 1 回だけ書く（既存のファイルは上書きしない）。ファイルを作る前の失敗では記録は残らない。
 //! 記録を書いた後に標準出力へ書けない（または flush できない）ときだけは、終了コード 1 で記録が残り、
 //! 同じ run の ID の再実行は `FileExists` で測らずに止まる。
 //! 分解能は計測の区間の GPU 時間の、異なる値の間の 0 でない最小の差で、異なる値が 2 つ未満なら `NoDistinctPair` で失敗にする。
@@ -16,6 +16,7 @@
 //! 失敗の文言は固定の英語にし、環境の値・probe の中身・パスを含めない。
 
 use crate::process::{FailureStage, TERM_GRACE, run_bounded};
+use crate::publish::publish_new;
 use fandhe_silicon_core::hash::sha256_bytes;
 use fandhe_silicon_core::parity::gemm_gate::{DEBUG_LAYER_ENV, SHADER_VALIDATION_ENV};
 use measure_clock_resolution::{
@@ -34,7 +35,6 @@ use measure_perf::record::{
     AdapterBackend, BackendEnv, Body, BuildProfile, DeviceName, EnvSnapshot, Envelope, Environment,
     Evidence, Label, Machine, MachineCombination, Name, OptionToken, OsName, OutputHash,
     PerfSamplesBody, RecordError, RefId, RunRecord, Sha256, UtcTime, ValidationLayers, VersionText,
-    write_new,
 };
 use measure_perf::sample::{PhaseSamples, SampleCounts, SubmissionSample};
 use std::ffi::OsString;
@@ -950,9 +950,11 @@ where
         times: &times,
     };
     let record = build_record(config, build, &run)?;
-    write_new(&record_path(config), &record).map_err(|e| match e {
-        RecordError::Io(std::io::ErrorKind::AlreadyExists) => GpuError::FileExists,
-        other => GpuError::Record(other),
+    let mut bytes = record.to_json().map_err(GpuError::Record)?.into_bytes();
+    bytes.push(b'\n');
+    publish_new(&record_path(config), &bytes).map_err(|e| match e.kind() {
+        std::io::ErrorKind::AlreadyExists => GpuError::FileExists,
+        kind => GpuError::Record(RecordError::Io(kind)),
     })?;
     write_summary_json(
         out,

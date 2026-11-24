@@ -21,6 +21,7 @@ mod gpu_tests;
 mod process;
 #[cfg(test)]
 mod process_tests;
+mod publish;
 
 use std::process::ExitCode;
 
