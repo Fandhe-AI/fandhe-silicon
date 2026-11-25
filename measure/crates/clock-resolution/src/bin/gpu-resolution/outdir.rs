@@ -201,7 +201,10 @@ pub(crate) fn hold_checked(
 ) -> Result<SecuredDir, Option<DirFault>> {
     let depth = depth_of(&real);
     let fault = |reason| Some(DirFault { depth, reason });
-    let held = std::fs::File::open(&real).map_err(|_| fault(DirReason::Unreadable))?;
+    // 確かめた後に FIFO へ差し替えられても `open` で止まらないよう、`O_NONBLOCK` を付ける target ではそれを付けて開き、
+    // 種別と身元は開いた記述子で判定する（付けない target では、その差し替えだけは `open` が止まりうる）。
+    let held = measure_metal_gemm_arm::source::open_for_read(&real)
+        .map_err(|_| fault(DirReason::Unreadable))?;
     let meta = held.metadata().map_err(|_| fault(DirReason::Unreadable))?;
     judge_dir(
         uid,
@@ -560,6 +563,30 @@ mod tests {
             );
             // 確かめたディレクトリそのものなら通る。
             assert!(hold_checked(uid, real, id).is_ok());
+        }
+
+        /// 確かめた後・開く前に出力先が FIFO へ差し替わった形でも、開く操作で止まらずに拒む（`O_NONBLOCK` を付ける target）。
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        #[test]
+        fn a_fifo_swapped_in_before_the_open_is_refused_without_blocking() {
+            let _serial = crate::process_tests::real_process_guard();
+            let checked = private("od-fifo-checked");
+            let (_, id) = secure_out_dir_checked(&checked.0).unwrap();
+            let uid = std::fs::metadata(&checked.0).unwrap().uid();
+            let fifo = std::fs::canonicalize(&checked.0).unwrap().join("swapped");
+            let made = std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .unwrap();
+            assert!(made.success(), "mkfifo must work for this test");
+            let (tx, rx) = std::sync::mpsc::channel();
+            let target = fifo.clone();
+            std::thread::spawn(move || {
+                let _ = tx.send(hold_checked(uid, target, id).is_err());
+            });
+            let refused = rx.recv_timeout(std::time::Duration::from_secs(10));
+            let _ = std::fs::remove_file(&fifo);
+            assert_eq!(refused, Ok(true), "the open must not block and must refuse");
         }
 
         #[test]

@@ -422,7 +422,19 @@ mod unix {
     /// [`reap_bounded`] は終了を回収すると期限を見ずに返すので、回収の後の時刻を確認の期限と照らす（[`run_helper`] と同じ）。
     /// 確認が遅れて期限の後に回収したときは、全体の期限の中でも時間切れとして扱い、子を起動しない。
     pub(crate) fn reaped_in_time(reaped: &Reap, now: Instant, reap_deadline: Instant) -> bool {
-        matches!(reaped, Reap::Status(status) if status.success()) && now <= reap_deadline
+        status_in_time(reaped, now, reap_deadline) == Some(true)
+    }
+
+    /// 回収の結果を、回収を見た時刻 `now` と同じ絶対の期限 `deadline` で照らす。期限の中で回収したときだけ
+    /// `Some(成功か)`、期限の後の回収・回収できない・時間切れは `None`（呼び手の回収の段の失敗）。
+    ///
+    /// [`reap_bounded`] は終了を回収すると期限を見ずに返す（呼び手が止められて期限の後に再開しても `Status` になる）ので、
+    /// 回収の後の時刻を期限と照らす。`RealOps::reap` と入口の確認（[`reaped_in_time`]）が使う。
+    pub(crate) fn status_in_time(reaped: &Reap, now: Instant, deadline: Instant) -> Option<bool> {
+        match reaped {
+            Reap::Status(status) if now <= deadline => Some(status.success()),
+            Reap::Status(_) | Reap::Unreapable | Reap::TimedOut => None,
+        }
     }
 
     /// 実物の操作。子の pid と、未回収の間だけ持つ `Child`。
@@ -482,10 +494,9 @@ mod unix {
 
         fn reap(&mut self, limit: Duration) -> Option<bool> {
             let child = self.child.take()?;
-            match reap_bounded(child, Instant::now() + limit) {
-                Reap::Status(status) => Some(status.success()),
-                Reap::Unreapable | Reap::TimedOut => None,
-            }
+            let deadline = Instant::now() + limit;
+            let reaped = reap_bounded(child, deadline);
+            status_in_time(&reaped, Instant::now(), deadline)
         }
 
         fn sleep(&mut self, duration: Duration) {
@@ -610,7 +621,7 @@ exit $?"#;
 
 #[cfg(unix)]
 #[cfg(test)]
-pub(crate) use unix::{Reap, reap_bounded, reaped_in_time};
+pub(crate) use unix::{Reap, reap_bounded, reaped_in_time, status_in_time};
 
 /// `program args...` を独立したプロセスグループで起動し、標準出力を返す。
 ///

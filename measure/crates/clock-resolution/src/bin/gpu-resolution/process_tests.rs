@@ -445,7 +445,9 @@ fn live_processes_of_a_group_are_counted_from_the_ps_listing() {
 #[cfg(unix)]
 mod real {
     use super::*;
-    use crate::process::{Reap, RunFailure, reap_bounded, reaped_in_time, run_bounded};
+    use crate::process::{
+        Reap, RunFailure, reap_bounded, reaped_in_time, run_bounded, status_in_time,
+    };
     use crate::test_dir::TempDir;
     use std::path::Path;
     use std::process::{Command, Stdio};
@@ -904,6 +906,28 @@ mod real {
         assert!(!reaped_in_time(&failed, deadline, deadline));
         assert!(!reaped_in_time(&Reap::Unreapable, deadline, deadline));
         assert!(!reaped_in_time(&Reap::TimedOut, deadline, deadline));
+    }
+
+    #[test]
+    fn a_reap_observed_after_its_deadline_is_a_reap_failure_even_for_a_success() {
+        let _serial = super::real_process_guard();
+        let child = Command::new("/usr/bin/true").spawn().unwrap();
+        let ok = reap_bounded(child, Instant::now() + Duration::from_secs(10));
+        let child = Command::new("/bin/sh")
+            .args(["-c", "exit 1"])
+            .spawn()
+            .unwrap();
+        let failed = reap_bounded(child, Instant::now() + Duration::from_secs(10));
+        let deadline = Instant::now();
+        // 期限の中（等しいのも中）なら終了の成否をそのまま返す。
+        assert_eq!(status_in_time(&ok, deadline, deadline), Some(true));
+        assert_eq!(status_in_time(&failed, deadline, deadline), Some(false));
+        // 回収を見たのが期限の後なら、成功の終了でも回収の失敗（`None`）にする。
+        let late = deadline + Duration::from_millis(1);
+        assert_eq!(status_in_time(&ok, late, deadline), None);
+        assert_eq!(status_in_time(&failed, late, deadline), None);
+        assert_eq!(status_in_time(&Reap::Unreapable, deadline, deadline), None);
+        assert_eq!(status_in_time(&Reap::TimedOut, deadline, deadline), None);
     }
 
     /// 確認の子が回収できない環境（`SIGCHLD` を無視して子が自動で回収される）では、probe を起動しない。
