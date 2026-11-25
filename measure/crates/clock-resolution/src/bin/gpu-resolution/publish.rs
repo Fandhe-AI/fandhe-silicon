@@ -43,10 +43,33 @@ fn work_name() -> OsString {
     OsString::from(format!(".w{}-{n}", std::process::id()))
 }
 
+/// 公開の失敗。作業用のディレクトリを確保できなかった失敗と、最終のパスへ公開できなかった失敗を区別する。
+///
+/// 呼び手は、公開の側の `AlreadyExists`（最終のパスが既にある）だけを「記録が既にある」にする。作業用のディレクトリの
+/// 名前がすべて衝突した `AlreadyExists` は、記録が既にあるのではないので、確保の失敗の側に入れる。
+#[derive(Debug)]
+pub(crate) enum PublishError {
+    /// 作業用のディレクトリを作れない、または一時のファイルへ書けない（最終のパスには何もできていない）。
+    Work(io::Error),
+    /// 最終のパスへの公開（`hard_link`）に失敗した。
+    Publish(io::Error),
+}
+
 /// 作業用のディレクトリを作る（`mode(0o700)`・再帰しない）。名前が衝突したときだけ名前を変えてやり直す。
 fn create_work_dir(parent: &Path) -> io::Result<PathBuf> {
-    for _ in 0..NAME_ATTEMPTS {
-        let dir = parent.join(work_name());
+    create_work_dir_with(
+        parent,
+        std::iter::repeat_with(work_name).take(NAME_ATTEMPTS as usize),
+    )
+}
+
+/// [`create_work_dir`] の、試す名前の列を引数に取る版（試験が、すべての名前が衝突する場合を作るために使う）。
+fn create_work_dir_with(
+    parent: &Path,
+    names: impl Iterator<Item = OsString>,
+) -> io::Result<PathBuf> {
+    for name in names {
+        let dir = parent.join(name);
         let mut builder = DirBuilder::new();
         builder.recursive(false);
         #[cfg(unix)]
@@ -60,38 +83,41 @@ fn create_work_dir(parent: &Path) -> io::Result<PathBuf> {
     Err(io::Error::from(io::ErrorKind::AlreadyExists))
 }
 
-/// `bytes` を最終のパスへ新しいファイルとして公開する。最終のパスが既にあれば `AlreadyExists` で、中身は変えない。
-pub(crate) fn publish_new(final_path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let work = create_work_dir(&parent_of(final_path))?;
+/// `bytes` を最終のパスへ新しいファイルとして公開する。最終のパスが既にあれば `Publish(AlreadyExists)` で、中身は変えない。
+pub(crate) fn publish_new(final_path: &Path, bytes: &[u8]) -> Result<(), PublishError> {
+    let work = create_work_dir(&parent_of(final_path)).map_err(PublishError::Work)?;
+    publish_in(&work, final_path, bytes)
+}
+
+/// 確保した作業用のディレクトリの中で書いて公開し、成否に関わらず片づける。
+fn publish_in(work: &Path, final_path: &Path, bytes: &[u8]) -> Result<(), PublishError> {
     let temp = work.join(TEMP_NAME);
     let result = write_and_link(&temp, final_path, bytes);
     // 成否に関わらず片づける。片づけの失敗は、記録（最終のパス）の成否を変えない。
     let _ = std::fs::remove_file(&temp);
-    let _ = std::fs::remove_dir(&work);
+    let _ = std::fs::remove_dir(work);
     result
 }
 
 /// 一時のファイルへ書き切って `sync_all` し、最終のパスへ `hard_link` する。
-fn write_and_link(temp: &Path, final_path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let mut file = OpenOptions::new().write(true).create_new(true).open(temp)?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
+fn write_and_link(temp: &Path, final_path: &Path, bytes: &[u8]) -> Result<(), PublishError> {
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(temp)
+        .map_err(PublishError::Work)?;
+    file.write_all(bytes).map_err(PublishError::Work)?;
+    file.sync_all().map_err(PublishError::Work)?;
     drop(file);
-    std::fs::hard_link(temp, final_path)
+    std::fs::hard_link(temp, final_path).map_err(PublishError::Publish)
 }
 
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use crate::test_dir::TempDir;
     use std::ffi::OsStr;
     use std::os::unix::ffi::{OsStrExt, OsStringExt};
-
-    fn scratch(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("publish-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
-    }
 
     fn names(dir: &Path) -> Vec<OsString> {
         let mut v: Vec<OsString> = std::fs::read_dir(dir)
@@ -102,103 +128,121 @@ mod tests {
         v
     }
 
-    #[test]
-    fn a_published_file_has_the_whole_content_and_only_the_final_name_remains() {
-        let dir = scratch("whole");
-        let path = dir.join("rec.json");
-        publish_new(&path, b"whole\n").unwrap();
-        assert_eq!(std::fs::read(&path).unwrap(), b"whole\n");
-        assert_eq!(names(&dir), [OsString::from("rec.json")]);
-        std::fs::remove_dir_all(&dir).unwrap();
+    fn kind(error: &PublishError) -> (&'static str, io::ErrorKind) {
+        match error {
+            PublishError::Work(e) => ("work", e.kind()),
+            PublishError::Publish(e) => ("publish", e.kind()),
+        }
     }
 
     #[test]
-    fn an_existing_final_path_is_not_overwritten_and_no_work_directory_is_left() {
-        let dir = scratch("exists");
-        let path = dir.join("rec.json");
+    fn a_published_file_has_the_whole_content_and_only_the_final_name_remains() {
+        let dir = TempDir::new("pub-whole");
+        let path = dir.0.join("rec.json");
+        publish_new(&path, b"whole\n").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"whole\n");
+        assert_eq!(names(&dir.0), [OsString::from("rec.json")]);
+    }
+
+    #[test]
+    fn an_existing_final_path_is_not_overwritten_and_is_a_publish_failure() {
+        let dir = TempDir::new("pub-exists");
+        let path = dir.0.join("rec.json");
         std::fs::write(&path, b"first").unwrap();
         let err = publish_new(&path, b"second").unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(kind(&err), ("publish", io::ErrorKind::AlreadyExists));
         assert_eq!(std::fs::read(&path).unwrap(), b"first");
-        assert_eq!(names(&dir), [OsString::from("rec.json")]);
-        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(names(&dir.0), [OsString::from("rec.json")]);
     }
 
     #[test]
     fn a_failure_midway_leaves_no_final_path_and_no_work_directory() {
-        let dir = scratch("midway");
-        // 最終のパスのディレクトリが無い（作業用のディレクトリも作れない）: どちらも残らない。
-        let missing = dir.join("absent").join("rec.json");
-        assert!(publish_new(&missing, b"x").is_err());
-        assert!(!dir.join("absent").exists());
-        // 作業用のディレクトリは作れたが、公開に失敗する（最終のパスが空でないディレクトリ）: 片づけて元の誤りを返す。
-        let blocked = dir.join("rec.json");
+        let dir = TempDir::new("pub-midway");
+        // 最終のパスのディレクトリが無い（作業用のディレクトリも作れない）: 確保の失敗で、どちらも残らない。
+        let missing = dir.0.join("absent").join("rec.json");
+        let err = publish_new(&missing, b"x").unwrap_err();
+        assert_eq!(kind(&err), ("work", io::ErrorKind::NotFound));
+        assert!(!dir.0.join("absent").exists());
+        // 作業用のディレクトリは作れたが、公開に失敗する（最終のパスが空でないディレクトリ）: 片づけて公開の失敗を返す。
+        let blocked = dir.0.join("rec.json");
         std::fs::create_dir_all(blocked.join("child")).unwrap();
         let err = publish_new(&blocked, b"x").unwrap_err();
+        assert_eq!(kind(&err), ("publish", io::ErrorKind::AlreadyExists));
+        assert_eq!(names(&dir.0), [OsString::from("rec.json")]);
+    }
+
+    #[test]
+    fn exhausting_the_work_directory_names_is_a_work_failure_not_an_existing_record() {
+        let dir = TempDir::new("pub-collide");
+        let taken: Vec<OsString> = (0..3).map(|n| OsString::from(format!(".c{n}"))).collect();
+        for name in &taken {
+            std::fs::create_dir(dir.0.join(name)).unwrap();
+        }
+        // 試す名前がすべて既にある: 確保の失敗（`AlreadyExists` でも「記録が既にある」ではない）。
+        let err = create_work_dir_with(&dir.0, taken.clone().into_iter()).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
-        assert_eq!(names(&dir), [OsString::from("rec.json")]);
-        std::fs::remove_dir_all(&dir).unwrap();
+        let as_publish_error = PublishError::Work(err);
+        assert_eq!(
+            kind(&as_publish_error),
+            ("work", io::ErrorKind::AlreadyExists)
+        );
+        // 最終のパスは作られず、作業用のディレクトリは増えない。
+        assert_eq!(names(&dir.0), taken);
     }
 
     #[test]
     fn a_work_directory_left_by_an_aborted_run_does_not_block_and_is_not_removed() {
-        let dir = scratch("stale");
-        let stale = dir.join(".w1-0");
+        let dir = TempDir::new("pub-stale");
+        let stale = dir.0.join(".w1-0");
         std::fs::create_dir(&stale).unwrap();
         std::fs::write(stale.join("r.tmp"), b"half").unwrap();
-        let path = dir.join("rec.json");
+        let path = dir.0.join("rec.json");
         publish_new(&path, b"ok").unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"ok");
         assert_eq!(std::fs::read(stale.join("r.tmp")).unwrap(), b"half");
         assert_eq!(
-            names(&dir),
+            names(&dir.0),
             [OsString::from(".w1-0"), OsString::from("rec.json")]
         );
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn a_non_utf8_final_name_can_be_written() {
-        let dir = scratch("nonutf8");
+        let dir = TempDir::new("pub-nonutf8");
         let name = OsString::from_vec(vec![b'r', 0xff, 0xfe, b'.', b'j']);
         assert!(OsStr::from_bytes(name.as_bytes()).to_str().is_none());
-        let path = dir.join(&name);
+        let path = dir.0.join(&name);
         // 非 UTF-8 の名前を受け付けないファイルシステム（macOS の APFS は `EILSEQ`）では、前提が成り立たないので流さない。
         // 受け付ける環境（Linux など）では、下の公開が名前を `to_str` に通さずに通ることを確かめる。
         if std::fs::write(&path, b"").is_err() {
-            std::fs::remove_dir_all(&dir).unwrap();
             return;
         }
         std::fs::remove_file(&path).unwrap();
         publish_new(&path, b"bytes").unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"bytes");
-        assert_eq!(names(&dir), [name]);
-        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(names(&dir.0), [name]);
     }
 
     #[test]
     fn a_long_final_name_does_not_fail_on_the_temporary_side() {
-        let dir = scratch("long");
+        let dir = TempDir::new("pub-long");
         // 名前の上限（多くの環境で 255 バイト）ぎりぎり。一時の名前は最終の名前から作らないので、足されても超えない。
         let name = "a".repeat(250) + ".json";
-        let path = dir.join(&name);
+        let path = dir.0.join(&name);
         publish_new(&path, b"long").unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"long");
-        assert_eq!(names(&dir), [OsString::from(name)]);
-        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(names(&dir.0), [OsString::from(name)]);
     }
 
     #[test]
     fn the_work_directory_is_private_and_not_created_recursively() {
-        let dir = scratch("mode");
-        let work = create_work_dir(&dir).unwrap();
+        let dir = TempDir::new("pub-mode");
+        let work = create_work_dir(&dir.0).unwrap();
         use std::os::unix::fs::PermissionsExt;
         let mode = std::fs::metadata(&work).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o700);
         // 親が無ければ作らずに失敗する（再帰しない）。
-        let err = create_work_dir(&dir.join("absent")).unwrap_err();
+        let err = create_work_dir(&dir.0.join("absent")).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::NotFound);
-        std::fs::remove_dir(&work).unwrap();
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

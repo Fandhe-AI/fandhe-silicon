@@ -17,7 +17,7 @@
 
 use crate::outdir::{DirFault, secure_out_dir};
 use crate::process::{FailureStage, TERM_GRACE, run_bounded};
-use crate::publish::publish_new;
+use crate::publish::{PublishError, publish_new};
 use fandhe_silicon_core::hash::sha256_bytes;
 use fandhe_silicon_core::parity::gemm_gate::{DEBUG_LAYER_ENV, SHADER_VALIDATION_ENV};
 use measure_clock_resolution::{
@@ -956,9 +956,14 @@ where
     let record = build_record(config, build, &run)?;
     let mut bytes = record.to_json().map_err(GpuError::Record)?.into_bytes();
     bytes.push(b'\n');
-    publish_new(&record_path(config), &bytes).map_err(|e| match e.kind() {
-        std::io::ErrorKind::AlreadyExists => GpuError::FileExists,
-        kind => GpuError::Record(RecordError::Io(kind)),
+    publish_new(&record_path(config), &bytes).map_err(|e| match e {
+        // 最終のパスへの公開で `AlreadyExists` のときだけ「記録が既にある」。作業用のディレクトリの確保の失敗は別。
+        PublishError::Publish(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            GpuError::FileExists
+        }
+        PublishError::Publish(e) | PublishError::Work(e) => {
+            GpuError::Record(RecordError::Io(e.kind()))
+        }
     })?;
     write_summary_json(
         out,

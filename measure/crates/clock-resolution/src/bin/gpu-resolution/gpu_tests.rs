@@ -14,6 +14,7 @@ use crate::gpu::{
     run_with, target_features_from, validation_layers_from,
 };
 use crate::process::FailureStage;
+use crate::test_dir::TempDir;
 use fandhe_silicon_core::hash::sha256_bytes;
 use measure_clock_resolution::{ResolutionError, runs};
 use measure_metal_gemm_arm::ArmError;
@@ -124,24 +125,6 @@ fn synthetic_times(distinct: bool) -> SingleAddGpuTimes {
         max_total_threads_per_threadgroup: 1024,
         device_name: "Example GPU".to_owned(),
         final_value: f32::from(u16::try_from(total).unwrap()),
-    }
-}
-
-/// 一時ディレクトリ（終わりに消す）。
-struct TempDir(PathBuf);
-
-impl TempDir {
-    fn new(tag: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("gpu-res-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        Self(dir)
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 
@@ -1265,7 +1248,10 @@ fn a_build_with_extra_rustflags_is_refused() {
 }
 
 /// 外へ出る処理の呼び出しを 1 つの列に記録する `run_steps` の呼び出し。
+///
+/// `run_steps` は出力先の安全確認で実物の子（`id`・`ls`・包み）を起動するので、実物の子を起動する試験の錠を取る。
 fn run_steps_logged(config: &GpuConfig) -> (Result<(), GpuError>, Vec<&'static str>) {
+    let _serial = crate::process_tests::real_process_guard();
     let log = std::cell::RefCell::new(Vec::new());
     let probe_calls = Cell::new(0_u32);
     let secs = Cell::new(WALL_START);
@@ -1382,6 +1368,7 @@ fn the_pin_is_embedded_only_when_it_is_a_40_digit_lowercase_hex() {
 
 #[test]
 fn the_build_step_fails_without_the_pin_before_the_source_the_machine_check_or_any_probe() {
+    let _serial = crate::process_tests::real_process_guard();
     // 手順の本体は、ビルドの段の失敗でソースの読み込み・機種の確認・probe を呼ばない。
     let dir = TempDir::new("order-unpinned");
     let config = config_in(&dir.0);
@@ -1575,7 +1562,6 @@ fn a_work_directory_left_by_an_interrupted_write_does_not_block_the_same_run_id(
 #[test]
 fn an_unsafe_output_directory_is_refused_before_any_step_and_nothing_is_written() {
     use std::os::unix::fs::PermissionsExt;
-    let _serial = crate::process_tests::real_process_guard();
     let dir = TempDir::new("unsafe-out");
     std::fs::set_permissions(&dir.0, std::fs::Permissions::from_mode(0o777)).unwrap();
     let config = config_in(&dir.0);
@@ -1599,7 +1585,6 @@ fn an_unsafe_output_directory_is_refused_before_any_step_and_nothing_is_written(
 #[test]
 fn a_symlinked_output_directory_is_written_through_its_real_path() {
     use std::os::unix::fs::symlink;
-    let _serial = crate::process_tests::real_process_guard();
     let target = TempDir::new("real-out");
     let holder = TempDir::new("link-out");
     let link = holder.0.join("via");
@@ -1609,4 +1594,30 @@ fn a_symlinked_output_directory_is_written_through_its_real_path() {
     assert_eq!(result, Ok(()));
     assert!(!log.is_empty());
     assert!(target.0.join(format!("{RUN_ID}.json")).is_file());
+}
+
+/// 作業用のディレクトリを確保できない失敗は、記録が既にあるという誤り（`FileExists`）にならず、記録の失敗になる。
+#[test]
+fn a_work_directory_failure_is_a_record_failure_not_an_existing_record() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TempDir::new("work-fail");
+    std::fs::set_permissions(&dir.0, std::fs::Permissions::from_mode(0o500)).unwrap();
+    // 権限を無視する実行者（root など）では、書き込めない前提が成り立たないので流さない。
+    let probe_dir = dir.0.join("probe-write");
+    if std::fs::create_dir(&probe_dir).is_ok() {
+        std::fs::set_permissions(&dir.0, std::fs::Permissions::from_mode(0o700)).unwrap();
+        return;
+    }
+    let config = config_in(&dir.0);
+    let (result, _, measured) = run_default(&config, &mut Vec::new(), true);
+    std::fs::set_permissions(&dir.0, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(measured);
+    assert_eq!(
+        result,
+        Err(GpuError::Record(measure_perf::record::RecordError::Io(
+            std::io::ErrorKind::PermissionDenied
+        )))
+    );
+    assert_ne!(result, Err(GpuError::FileExists));
+    assert!(!dir.0.join(format!("{RUN_ID}.json")).exists());
 }

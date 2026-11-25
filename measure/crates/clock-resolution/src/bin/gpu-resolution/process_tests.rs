@@ -64,8 +64,10 @@ impl Ops for Fake {
         }
         self.base + self.offsets[i.min(self.offsets.len() - 1)]
     }
-    fn observe(&mut self, limit: Duration) -> Observation {
-        self.events.push(Event::Observe(limit));
+    fn observe(&mut self, deadline: Instant) -> Observation {
+        self.events.push(Event::Observe(
+            deadline.saturating_duration_since(self.base),
+        ));
         self.observations.pop_front().unwrap_or(Observation::Zombie)
     }
     fn signal(&mut self, signal: Signal, limit: Duration) -> bool {
@@ -370,15 +372,33 @@ fn helper_time_limits_are_the_smaller_of_two_seconds_and_the_time_left() {
     );
     let (outcome, events) = run(fake);
     assert_eq!(outcome, Outcome::Exited { success: true });
-    // 観測の上限は残り時間（500 ms）。
-    assert_eq!(events[0], Event::Observe(Duration::from_millis(500)));
+    // 観測へ渡すのは絶対の期限で、1 回の上限（2 秒）と全体の期限（10 秒）の早い方（ここでは全体の期限）。
+    assert_eq!(events[0], Event::Observe(Duration::from_secs(10)));
     // 待ちの長さは、観測の後に取り直した時刻から計算する（残り 10 ms）。
     assert_eq!(events[1], Event::Sleep(Duration::from_millis(10)));
-    // 2 回目の観測の上限は、残り時間（10 ms）。
-    assert_eq!(events[2], Event::Observe(Duration::from_millis(10)));
+    // 2 回目も同じ絶対の期限（作り直さない）。
+    assert_eq!(events[2], Event::Observe(Duration::from_secs(10)));
     // `Z` の後の `KILL` と回収の上限は残り時間でなく固定（残りが数 ms でも送れる）。
     assert_eq!(events[3], Event::Signal(Signal::Kill, HELPER_TIMEOUT));
     assert_eq!(events.last(), Some(&Event::Reap(HELPER_TIMEOUT)));
+}
+
+#[test]
+fn an_unobservable_result_received_after_the_deadline_is_an_expiry_not_unobservable() {
+    // 観測の後に取り直した時刻が期限を過ぎている。結果が観測できなかったでも、期限切れとして止める。
+    let fake = Fake::new(&[Observation::Unobservable], &[0, 10_001]);
+    let (outcome, events) = run(fake);
+    assert_eq!(outcome, Outcome::Failed(FailureStage::Expired));
+    assert_eq!(events[0], Event::Observe(HELPER_TIMEOUT));
+    assert_eq!(events[1..], stop_events());
+}
+
+#[test]
+fn an_observation_is_given_the_earlier_of_the_helper_limit_and_the_overall_deadline() {
+    // 全体の期限の残りが 2 秒より長ければ、観測の期限は 2 秒先。
+    let fake = Fake::new(&[Observation::Zombie], &[0]);
+    let (_, events) = run(fake);
+    assert_eq!(events[0], Event::Observe(HELPER_TIMEOUT));
 }
 
 #[test]
@@ -426,26 +446,9 @@ fn live_processes_of_a_group_are_counted_from_the_ps_listing() {
 mod real {
     use super::*;
     use crate::process::{Reap, RunFailure, reap_bounded, run_bounded};
-    use std::path::{Path, PathBuf};
+    use crate::test_dir::TempDir;
+    use std::path::Path;
     use std::process::{Command, Stdio};
-
-    /// 一時ディレクトリ（終わりに消す）。
-    struct TempDir(PathBuf);
-
-    impl TempDir {
-        fn new(tag: &str) -> Self {
-            let dir = std::env::temp_dir().join(format!("proc-{tag}-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&dir);
-            std::fs::create_dir_all(&dir).unwrap();
-            Self(dir)
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
 
     fn sh(script: &str, timeout: Duration) -> Result<Vec<u8>, crate::process::RunFailure> {
         run_bounded(
@@ -520,7 +523,11 @@ mod real {
     fn a_probe_that_writes_more_than_the_limit_fails_and_does_not_hang() {
         let _serial = super::real_process_guard();
         let started = Instant::now();
-        assert!(sh("yes", Duration::from_secs(10)).is_err());
+        // 読み取り側が上限に達して閉じると、子は `SIGPIPE` で非ゼロで終わる。上限を超えたことを報告する。
+        assert_eq!(
+            sh("yes", Duration::from_secs(10)),
+            Err(RunFailure(FailureStage::OutputLimit))
+        );
         assert!(started.elapsed() < Duration::from_secs(10));
     }
 

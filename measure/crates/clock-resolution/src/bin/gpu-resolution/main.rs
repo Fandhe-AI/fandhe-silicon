@@ -23,6 +23,8 @@ mod process;
 #[cfg(test)]
 mod process_tests;
 mod publish;
+#[cfg(test)]
+mod test_dir;
 
 use std::process::ExitCode;
 

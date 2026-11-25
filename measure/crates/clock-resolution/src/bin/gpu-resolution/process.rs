@@ -180,8 +180,8 @@ pub(crate) enum Outcome {
 pub(crate) trait Ops {
     /// 今の時刻。
     fn now(&mut self) -> Instant;
-    /// 子を回収せずに観測する。実行に `limit` を超えて時間をかけない。
-    fn observe(&mut self, limit: Duration) -> Observation;
+    /// 子を回収せずに観測する。絶対の期限 `deadline` を超えて時間をかけない（補助の中で期限を作り直さない）。
+    fn observe(&mut self, deadline: Instant) -> Observation;
     /// グループへシグナルを送る。送れたら `true`。実行に `limit` を超えて時間をかけない。
     fn signal(&mut self, signal: Signal, limit: Duration) -> bool;
     /// グループへ送れなかったときの代わりに、直下の子を直に止める。
@@ -250,22 +250,21 @@ pub(crate) fn drive<O: Ops>(ops: &mut O, deadline: Instant, grace: Duration) -> 
         if must_terminate_before_poll(now, deadline) {
             return stop(ops, grace, FailureStage::Expired);
         }
-        match ops.observe(HELPER_TIMEOUT.min(deadline - now)) {
+        // 補助には絶対の期限（1 回の観測の上限 2 秒と、全体の期限の早い方）を渡す。
+        let observation = ops.observe((now + HELPER_TIMEOUT).min(deadline));
+        // 観測の結果を分類する前に、全体の期限を確かめ直す。期限を過ぎていれば、結果が何であっても使わず、
+        // 期限切れとして止める（期限切れで観測できなかったものを `Unobservable` にしない）。
+        let after = ops.now();
+        if must_terminate_before_poll(after, deadline) {
+            return stop(ops, grace, FailureStage::Expired);
+        }
+        match observation {
             // `Transient` は `Running` と同じに待って観測し直す。遷移の途中は一瞬で、止める根拠にならない。
             // 落ち着かないまま続いても、期限の判定（ここと次の周回の先頭）で止まる。
             Observation::Running | Observation::Transient => {
-                let now = ops.now();
-                if must_terminate_before_poll(now, deadline) {
-                    return stop(ops, grace, FailureStage::Expired);
-                }
-                ops.sleep(POLL_STEP.min(deadline - now));
+                ops.sleep(POLL_STEP.min(deadline - after));
             }
             Observation::Zombie => {
-                // `Z` を見た時点で期限を確かめる。過ぎていれば未回収のまま止める。
-                let now = ops.now();
-                if must_terminate_before_poll(now, deadline) {
-                    return stop(ops, grace, FailureStage::Expired);
-                }
                 // リーダーは終わっているので `TERM` の猶予は要らない。回収の前に残った子孫を `KILL` で止める。
                 // 終了コードは見ない（未回収のリーダーだけのグループへの送信は環境によって失敗するため）。
                 let _ = ops.signal(Signal::Kill, HELPER_TIMEOUT);
@@ -431,10 +430,9 @@ mod unix {
             Instant::now()
         }
 
-        fn observe(&mut self, limit: Duration) -> Observation {
+        fn observe(&mut self, deadline: Instant) -> Observation {
             let pid = self.pid.to_string();
             let args = ["-o", "stat=", "-p", &pid];
-            let deadline = Instant::now() + limit;
             match run_helper("/bin/ps", &args, deadline, HELPER_MAX_BYTES) {
                 Some(helper) if helper.code == Some(0) => match parse_ps_stat(&helper.stdout) {
                     ChildState::Zombie => Observation::Zombie,
@@ -589,7 +587,16 @@ exit $?"#;
                     Err(_) => Err(RunFailure(FailureStage::OutputTimeout)),
                 }
             }
-            Outcome::Exited { success: false } => Err(RunFailure(FailureStage::ExitStatus)),
+            Outcome::Exited { success: false } => {
+                // 読み取り側が上限に達していれば、子が `SIGPIPE` などで非ゼロで終わったのは上限を超えたため。
+                // 子の停止と回収は `drive` が済ませているので、読み取りの結果が届くのを固定の上限で待って分類だけを変える。
+                match rx.recv_timeout(HELPER_TIMEOUT) {
+                    Ok(Ok(bytes)) if bytes.len() > max_bytes => {
+                        Err(RunFailure(FailureStage::OutputLimit))
+                    }
+                    _ => Err(RunFailure(FailureStage::ExitStatus)),
+                }
+            }
             Outcome::Failed(stage) => Err(RunFailure(stage)),
         }
     }
