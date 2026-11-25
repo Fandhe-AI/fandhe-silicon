@@ -128,6 +128,19 @@ fn synthetic_times(distinct: bool) -> SingleAddGpuTimes {
     }
 }
 
+/// 試験用の固定の代わり。cwd は変えず（試験は 1 プロセスの複数スレッドなので、プロセスの cwd を変えてはいけない）、
+/// 書き込み先に設定の実パスを返す。実物の固定は、子として起動した試験の bin で確かめる。
+fn base_of(config: &GpuConfig) -> impl FnOnce() -> Result<PathBuf, GpuError> {
+    let dir = config.out_dir.clone();
+    move || Ok(dir)
+}
+
+/// `run_steps` 用の、cwd を変えない固定の代わり。経路が保持した記述子と同じディレクトリを指すことだけ確かめる。
+fn test_pin(dir: &crate::outdir::SecuredDir) -> Result<PathBuf, GpuError> {
+    dir.check_path_identity().map_err(GpuError::OutputDir)?;
+    Ok(dir.real().to_path_buf())
+}
+
 fn clock(secs: &Cell<u64>) -> impl FnMut() -> Result<Duration, GpuError> + '_ {
     move || {
         let t = secs.get();
@@ -172,6 +185,7 @@ fn run_default_with(
             Ok(synthetic_times(distinct))
         },
         clock(&secs),
+        base_of(config),
     );
     (result, probes.get(), measured.get())
 }
@@ -453,6 +467,7 @@ fn run_with_failing_probe(fail_at: usize, tag: &str) -> (Result<(), GpuError>, b
             Ok(synthetic_times(true))
         },
         clock(&secs),
+        base_of(&config),
     );
     let files = std::fs::read_dir(&dir.0).unwrap().count();
     (result, measured.get(), files, out.is_empty())
@@ -492,6 +507,7 @@ fn an_unusable_snapshot_or_measurement_or_clock_writes_nothing() {
         || Ok(unavailable.clone()),
         || Ok(synthetic_times(true)),
         clock(&secs),
+        base_of(&config),
     );
     assert_eq!(result, Err(GpuError::Snapshot(ProbeError::Unavailable)));
 
@@ -502,6 +518,7 @@ fn an_unusable_snapshot_or_measurement_or_clock_writes_nothing() {
         || Ok(probe_json("2000-01-01T00:02:00Z")),
         || Err(ArmError::SubmitFailed),
         clock(&secs),
+        base_of(&config),
     );
     assert_eq!(result, Err(GpuError::Measure(ArmError::SubmitFailed)));
 
@@ -521,6 +538,7 @@ fn an_unusable_snapshot_or_measurement_or_clock_writes_nothing() {
                 if n == 0 { 900_000_000 } else { 100_000_000 },
             ))
         },
+        base_of(&config),
     );
     assert_eq!(result, Err(GpuError::InvalidTime));
     assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 0);
@@ -547,6 +565,7 @@ fn a_failing_stdout_is_an_output_error_after_the_record_is_written() {
         bracketing_probes(),
         || Ok(synthetic_times(true)),
         clock(&secs),
+        base_of(&config),
     );
     assert_eq!(result, Err(GpuError::Output));
     assert_eq!(GpuError::Output.exit_code(), 1);
@@ -802,6 +821,7 @@ mod probe_process {
                 Ok(synthetic_times(true))
             },
             clock(&secs),
+            base_of(&config),
         );
         assert_eq!(result, Err(GpuError::Probe(FailureStage::ExitStatus)));
         assert!(!measured.get());
@@ -1171,6 +1191,7 @@ fn a_failing_stdout_after_the_record_keeps_the_record_and_blocks_a_rerun() {
         bracketing_probes(),
         || Ok(synthetic_times(true)),
         clock(&secs),
+        base_of(&config),
     );
     assert_eq!(first, Err(GpuError::Output));
     assert!(dir.0.join(format!("{RUN_ID}.json")).is_file());
@@ -1279,6 +1300,7 @@ fn run_steps_logged(config: &GpuConfig) -> (Result<(), GpuError>, Vec<&'static s
             Ok(synthetic_times(true))
         },
         clock(&secs),
+        test_pin,
     );
     (result, log.into_inner())
 }
@@ -1399,6 +1421,7 @@ fn the_build_step_fails_without_the_pin_before_the_source_the_machine_check_or_a
             Ok(synthetic_times(true))
         },
         clock(&secs),
+        test_pin,
     );
     assert_eq!(result, Err(GpuError::Value));
     assert_eq!(*log.borrow(), ["build"]);
@@ -1422,6 +1445,7 @@ fn run_with_probe_times(tag: &str, before: &str, after: &str) -> (Result<(), Gpu
         },
         || Ok(synthetic_times(true)),
         clock(&secs),
+        base_of(&config),
     );
     (result, std::fs::read_dir(&dir.0).unwrap().count())
 }
@@ -1536,26 +1560,25 @@ fn a_failing_err_does_not_change_the_exit_code_or_panic() {
     );
 }
 
-/// 中断した実行が残した作業用のディレクトリは、事前確認に引っかからず、次の実行を妨げず、消されない。
+/// 中断した実行が残した一時のファイルは、事前確認に引っかからず、次の実行を妨げず、消されない。
 #[test]
-fn a_work_directory_left_by_an_interrupted_write_does_not_block_the_same_run_id() {
-    let dir = TempDir::new("stale-work");
+fn a_temporary_file_left_by_an_interrupted_write_does_not_block_the_same_run_id() {
+    let dir = TempDir::new("stale-temp");
     let config = config_in(&dir.0);
-    let stale = dir.0.join(".w1-0");
-    std::fs::create_dir(&stale).unwrap();
-    std::fs::write(stale.join("r.tmp"), b"half").unwrap();
+    let stale = dir.0.join(".tstale");
+    std::fs::write(&stale, b"half").unwrap();
     let (result, _, measured) = run_default(&config, &mut Vec::new(), true);
     assert_eq!(result, Ok(()));
     assert!(measured);
     assert!(dir.0.join(format!("{RUN_ID}.json")).is_file());
-    assert_eq!(std::fs::read(stale.join("r.tmp")).unwrap(), b"half");
-    // 記録は 1 つだけ（作業用のディレクトリの名前は `.json` で終わらず、片づけ済みの今の実行の分は残らない）。
+    assert_eq!(std::fs::read(&stale).unwrap(), b"half");
+    // 記録は 1 つだけ（一時のファイルの名前は `.json` で終わらず、片づけ済みの今の実行の分は残らない）。
     let mut names: Vec<String> = std::fs::read_dir(&dir.0)
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
     names.sort();
-    assert_eq!(names, [".w1-0".to_owned(), format!("{RUN_ID}.json")]);
+    assert_eq!(names, [".tstale".to_owned(), format!("{RUN_ID}.json")]);
 }
 
 /// 自分と root 以外が書き込める出力先は、どの手順も流さず何も作らずに拒む（終了コード 1）。
@@ -1596,11 +1619,11 @@ fn a_symlinked_output_directory_is_written_through_its_real_path() {
     assert!(target.0.join(format!("{RUN_ID}.json")).is_file());
 }
 
-/// 作業用のディレクトリを確保できない失敗は、記録が既にあるという誤り（`FileExists`）にならず、記録の失敗になる。
+/// 一時のファイルを作れない失敗は、記録が既にあるという誤り（`FileExists`）にならず、記録の失敗になる。
 #[test]
-fn a_work_directory_failure_is_a_record_failure_not_an_existing_record() {
+fn a_temporary_file_failure_is_a_record_failure_not_an_existing_record() {
     use std::os::unix::fs::PermissionsExt;
-    let dir = TempDir::new("work-fail");
+    let dir = TempDir::new("temp-fail");
     std::fs::set_permissions(&dir.0, std::fs::Permissions::from_mode(0o500)).unwrap();
     // 権限を無視する実行者（root など）では、書き込めない前提が成り立たないので流さない。
     let probe_dir = dir.0.join("probe-write");
@@ -1620,4 +1643,160 @@ fn a_work_directory_failure_is_a_record_failure_not_an_existing_record() {
     );
     assert_ne!(result, Err(GpuError::FileExists));
     assert!(!dir.0.join(format!("{RUN_ID}.json")).exists());
+}
+
+/// 試験の本体を、子として起動し直したこの試験の bin の中で流す（外側は結果だけ確かめる）。
+///
+/// 出力先の固定はプロセス全体の cwd を変えるので、1 プロセスの複数スレッドで流れる試験の中では行わない。内側は
+/// `--test-threads=1` の別プロセスで、cwd を変えても他の試験に影響しない（SIGINT の試験と同じ形）。
+fn in_child_process(test: &str, body: impl FnOnce()) {
+    const MARKER: &str = "FANDHE_GPU_PIN_INNER";
+    if std::env::var_os(MARKER).is_some() {
+        body();
+        return;
+    }
+    let _serial = crate::process_tests::real_process_guard();
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &format!("gpu_tests::{test}"), "--test-threads=1"])
+        .env(MARKER, "1")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "the inner test failed:\n{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// 出力先を固定した後に、経路を改名してリンクに差し替えても、記録は検査したディレクトリにだけでき、おとりには何も起きない。
+#[test]
+fn a_path_swapped_after_the_pin_does_not_redirect_the_record() {
+    in_child_process(
+        "a_path_swapped_after_the_pin_does_not_redirect_the_record",
+        || {
+            use std::os::unix::fs::PermissionsExt;
+            let base = TempDir::new("pin-after");
+            let out = base.0.join("out");
+            std::fs::create_dir(&out).unwrap();
+            std::fs::set_permissions(&out, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let held = crate::outdir::hold_out_dir(&out).unwrap();
+            held.pin().unwrap();
+            assert_eq!(
+                std::fs::canonicalize(std::env::current_dir().unwrap()).unwrap(),
+                std::fs::canonicalize(&out).unwrap()
+            );
+            // 固定の後に、経路を改名してリンクに差し替える。
+            let decoy = base.0.join("decoy");
+            std::fs::create_dir(&decoy).unwrap();
+            let moved = base.0.join("moved");
+            std::fs::rename(&out, &moved).unwrap();
+            std::os::unix::fs::symlink(&decoy, &out).unwrap();
+            crate::publish::publish_new(Path::new("."), std::ffi::OsStr::new("rec.json"), b"rec")
+                .unwrap();
+            assert_eq!(std::fs::read(moved.join("rec.json")).unwrap(), b"rec");
+            assert_eq!(std::fs::read_dir(&decoy).unwrap().count(), 0);
+            assert!(
+                std::fs::symlink_metadata(&out)
+                    .unwrap()
+                    .file_type()
+                    .is_symlink()
+            );
+            // 検査したディレクトリには、記録以外（一時のファイル）が残らない。
+            assert_eq!(std::fs::read_dir(&moved).unwrap().count(), 1);
+        },
+    );
+}
+
+/// 固定の前に経路を差し替えたら、身元の食い違いで何も書かずに失敗する（cwd も変えない）。
+#[test]
+fn a_path_swapped_before_the_pin_fails_without_writing_or_changing_the_directory() {
+    use std::os::unix::fs::PermissionsExt;
+    let _serial = crate::process_tests::real_process_guard();
+    let base = TempDir::new("pin-before");
+    let out = base.0.join("out");
+    std::fs::create_dir(&out).unwrap();
+    std::fs::set_permissions(&out, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let decoy = base.0.join("decoy");
+    std::fs::create_dir(&decoy).unwrap();
+    let moved = base.0.join("moved");
+    let config = config_in(&out);
+    let cwd_before = std::env::current_dir().unwrap();
+    let result = run_steps(
+        &config,
+        &mut Vec::new(),
+        || Ok(build_info()),
+        || Ok(String::new()),
+        || Ok(()),
+        bracketing_probes(),
+        |_: &String| {
+            // 測定の最中（固定の前）に、経路を差し替える。
+            std::fs::rename(&out, &moved).unwrap();
+            std::os::unix::fs::symlink(&decoy, &out).unwrap();
+            Ok(synthetic_times(true))
+        },
+        clock(&Cell::new(WALL_START)),
+        crate::gpu::pin_real,
+    );
+    let error = result.unwrap_err();
+    assert!(
+        matches!(&error, GpuError::OutputDir(f) if f.reason == crate::outdir::DirReason::Identity),
+        "{error:?}"
+    );
+    assert_eq!(error.exit_code(), 1);
+    assert_eq!(std::env::current_dir().unwrap(), cwd_before);
+    assert_eq!(std::fs::read_dir(&decoy).unwrap().count(), 0);
+    assert_eq!(std::fs::read_dir(&moved).unwrap().count(), 0);
+}
+
+/// 相対の `--out-dir` と相対の probe・ソースのパスで、本番の固定を使って最後まで通る。
+/// 相対のパスは固定より前に使い終わり、子（probe）の cwd は出力先になっていない。
+#[test]
+fn relative_paths_run_to_the_end_with_the_real_pin_and_children_keep_the_original_directory() {
+    in_child_process(
+        "relative_paths_run_to_the_end_with_the_real_pin_and_children_keep_the_original_directory",
+        || {
+            use std::os::unix::fs::PermissionsExt;
+            let base = TempDir::new("pin-relative");
+            std::env::set_current_dir(&base.0).unwrap();
+            std::fs::create_dir("out").unwrap();
+            std::fs::set_permissions("out", std::fs::Permissions::from_mode(0o700)).unwrap();
+            std::fs::write("kernel.metal", b"kernel").unwrap();
+            let first = String::from_utf8(probe_json("2000-01-01T00:02:00Z")).unwrap();
+            let later = String::from_utf8(probe_json("2000-01-01T00:02:30Z")).unwrap();
+            std::fs::write(
+                "probe.sh",
+                format!(
+                    "#!/bin/sh\nd=$(dirname \"$0\")\npwd -P > \"$d/cwd.txt\"\nif [ -e \"$d/seen\" ]; then printf '%s' '{later}'; else : > \"$d/seen\"; printf '%s' '{first}'; fi\n"
+                ),
+            )
+            .unwrap();
+            std::fs::set_permissions("probe.sh", std::fs::Permissions::from_mode(0o755)).unwrap();
+            // `full_args` は相対の `probe.sh`・`kernel.metal` を持つ。出力先も相対の `out`。
+            let config = parse_gpu_args(&full_args("out")).unwrap();
+            let result = run_steps(
+                &config,
+                &mut Vec::new(),
+                || Ok(build_info()),
+                || std::fs::read_to_string(&config.kernel_source).map_err(|_| GpuError::Source),
+                || Ok(()),
+                || run_probe(&config.probe_script),
+                |_: &String| Ok(synthetic_times(true)),
+                clock(&Cell::new(WALL_START)),
+                crate::gpu::pin_real,
+            );
+            assert_eq!(result, Ok(()));
+            let real_base = std::fs::canonicalize(&base.0).unwrap();
+            let real_out = real_base.join("out");
+            // 記録は検査したディレクトリにでき、cwd はそこに固定されている。
+            assert!(real_out.join(format!("{RUN_ID}.json")).is_file());
+            assert_eq!(std::fs::canonicalize(".").unwrap(), real_out);
+            // 出力先には記録のほかに何も残らない。
+            assert_eq!(std::fs::read_dir(&real_out).unwrap().count(), 1);
+            // probe の cwd は出力先ではない（固定より前に起動した）。
+            let probe_cwd = std::fs::read_to_string(real_base.join("cwd.txt")).unwrap();
+            assert_eq!(Path::new(probe_cwd.trim()), real_base);
+            assert_ne!(Path::new(probe_cwd.trim()), real_out);
+        },
+    );
 }

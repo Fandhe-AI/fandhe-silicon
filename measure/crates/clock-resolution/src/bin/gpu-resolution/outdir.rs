@@ -3,7 +3,8 @@
 //! `gpu` module の `run_steps` が、何かを書く前に 1 回だけ呼ぶ。指定されたパスを、`canonicalize` に頼らず、根から
 //! 部品を 1 つずつ自前でたどって絶対の実パスにする。たどったディレクトリはすべて「自分と root 以外が名前を差し替えられない
 //! 場所」であること、たどったシンボリックリンクはすべて持ち主が自分か root であること（リンクの置かれた親は、その時点で
-//! 判定済み）を確かめる。通れば実パスを返し、以降の操作（事前確認・作業用ディレクトリ・公開・片づけ）はすべてその実パスで行う。
+//! 判定済み）を確かめる。通れば実パスを返し、最後のディレクトリを開いて保持する（[`hold_out_dir`]）。公開の直前に [`SecuredDir::pin`] で
+//! cwd をそこへ固定し、以後の書き込みは 1 部品の相対名だけで行う（固定の後に経路を差し替えられても、検査したディレクトリの外には書かない）。
 //! 指定されたパスの途中にあるリンクも、リンクの中身の途中にあるリンクも同じ規則でたどるので、たどったディレクトリとリンクは
 //! 自分と root 以外には差し替えられない（`unsafe` も依存も使わない）。
 //!
@@ -55,6 +56,8 @@ pub(crate) enum DirReason {
     LinkOwner,
     /// シンボリックリンクをたどる回数が上限を超えた（ループを含む）。
     LinkLoop,
+    /// 検査したディレクトリと、後で見たものの身元（dev・ino）が食い違う（経路が差し替えられた）。
+    Identity,
     /// 自分の uid を取れない。
     Uid,
 }
@@ -79,6 +82,7 @@ impl std::fmt::Display for DirFault {
             DirReason::Unreadable => "cannot be inspected",
             DirReason::LinkOwner => "a symbolic link owned by neither the current user nor root",
             DirReason::LinkLoop => "too many symbolic links",
+            DirReason::Identity => "the directory changed after the check",
             DirReason::Uid => "the current user id is unavailable",
         };
         write!(f, "{why} (directory depth {})", self.depth)
@@ -157,6 +161,112 @@ fn dir_has_acl(dir: &Path) -> Result<bool, DirReason> {
 #[cfg(not(target_os = "macos"))]
 fn dir_has_acl(_dir: &Path) -> Result<bool, DirReason> {
     Ok(false)
+}
+
+/// 検査して開いたまま保持した出力先のディレクトリ。公開の直前に [`SecuredDir::pin`] で cwd を固定する。
+///
+/// 検査したディレクトリの記述子を bin の終わりまで保持する（inode の番号の再利用も防ぐ）。cwd は inode に結びつくので、
+/// 固定の後に経路（リンク・改名・マウント）を差し替えられても、1 部品の相対名の操作は検査したディレクトリの外へ出ない。
+#[derive(Debug)]
+pub(crate) struct SecuredDir {
+    real: PathBuf,
+    held: std::fs::File,
+    id: (u64, u64),
+    uid: u32,
+}
+
+fn id_of(meta: &std::fs::Metadata) -> (u64, u64) {
+    (meta.dev(), meta.ino())
+}
+
+/// 出力先を [`secure_out_dir`] で確かめ、最後のディレクトリを開いて保持する。
+///
+/// 開いた記述子の種別・持ち主・mode を出力先の規則（sticky でも拒む）で判定し直し、経路の確認で見たものと
+/// dev・ino が一致することも確かめる。出力先が無いときは `Err(None)`。
+pub(crate) fn hold_out_dir(path: &Path) -> Result<SecuredDir, Option<DirFault>> {
+    let uid = own_uid().ok_or(Some(DirFault {
+        depth: 0,
+        reason: DirReason::Uid,
+    }))?;
+    let real = secure_out_dir(path)?;
+    let depth = depth_of(&real);
+    let fault = |reason| Some(DirFault { depth, reason });
+    let held = std::fs::File::open(&real).map_err(|_| fault(DirReason::Unreadable))?;
+    let meta = held.metadata().map_err(|_| fault(DirReason::Unreadable))?;
+    judge_dir(
+        uid,
+        meta.uid(),
+        meta.mode(),
+        meta.file_type().is_dir(),
+        false,
+    )
+    .map_err(fault)?;
+    let seen = std::fs::symlink_metadata(&real).map_err(|_| fault(DirReason::Unreadable))?;
+    if id_of(&seen) != id_of(&meta) {
+        return Err(fault(DirReason::Identity));
+    }
+    Ok(SecuredDir {
+        real,
+        held,
+        id: id_of(&meta),
+        uid,
+    })
+}
+
+impl SecuredDir {
+    /// 検査した実パス。
+    pub(crate) fn real(&self) -> &Path {
+        &self.real
+    }
+
+    fn fault(&self, reason: DirReason) -> DirFault {
+        DirFault {
+            depth: depth_of(&self.real),
+            reason,
+        }
+    }
+
+    /// 経路が、保持した記述子と同じディレクトリを指すか（cwd は変えない）。食い違えば拒む。
+    pub(crate) fn check_path_identity(&self) -> Result<(), DirFault> {
+        let now = std::fs::metadata(&self.real).map_err(|_| self.fault(DirReason::Unreadable))?;
+        if id_of(&now) != self.id {
+            return Err(self.fault(DirReason::Identity));
+        }
+        Ok(())
+    }
+
+    /// cwd を検査した実パスへ固定し、`.` の身元が保持した記述子と一致することを確かめて、所有者・mode（macOS は ACL も）を
+    /// 判定し直す。以後は 1 部品の相対名だけで操作する。
+    ///
+    /// cwd はプロセス全体の状態なので、固定の前に起動する子（probe・機種の確認・`ps`・`id`）には継がせない。呼ぶのは測定と
+    /// 後の probe が終わり、ほかの子を起動しない公開の直前（`ls` だけは固定の後に起動する）。
+    /// 何かが食い違えば何も書かずに失敗にする。
+    pub(crate) fn pin(&self) -> Result<(), DirFault> {
+        // 経路が違うものを指していれば、cwd を変えずに拒む。
+        self.check_path_identity()?;
+        std::env::set_current_dir(&self.real).map_err(|_| self.fault(DirReason::Unreadable))?;
+        // 固定した後の `.` が保持した記述子と同じ inode であること（確認から固定までの間の差し替えを拒む）。
+        let dot = std::fs::metadata(".").map_err(|_| self.fault(DirReason::Unreadable))?;
+        if id_of(&dot) != self.id {
+            return Err(self.fault(DirReason::Identity));
+        }
+        let meta = self
+            .held
+            .metadata()
+            .map_err(|_| self.fault(DirReason::Unreadable))?;
+        judge_dir(
+            self.uid,
+            meta.uid(),
+            meta.mode(),
+            meta.file_type().is_dir(),
+            false,
+        )
+        .map_err(|r| self.fault(r))?;
+        if dir_has_acl(Path::new(".")).map_err(|r| self.fault(r))? {
+            return Err(self.fault(DirReason::Acl));
+        }
+        Ok(())
+    }
 }
 
 /// たどる途中のパスの部品。

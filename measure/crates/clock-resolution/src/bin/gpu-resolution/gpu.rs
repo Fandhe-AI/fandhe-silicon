@@ -8,7 +8,7 @@
 //! probe は `scripts/metal-session.sh probe` を引数で受けたパスで起動し（固定の `/bin/sh` の包みの下で、パスと引数は位置パラメータ `"$@"` で渡す。文字列に連結しない）、
 //! 標準出力を `measure_perf::probe::env_snapshot_from_probe` に渡す。終了コードが 0 でない・出力が上限を超える・
 //! 断面を作れないときは、記録を書かずに失敗にする。記録は測定と 2 回の probe がすべて成功した後に
-//! `publish_new`（一時のファイルへ書き切って `hard_link` で公開）で 1 回だけ書く（既存のファイルは上書きしない）。ファイルを作る前の失敗では記録は残らない。
+//! `publish_new`（固定したディレクトリの中の一時のファイルへ書き切って `hard_link` で公開）で 1 回だけ書く（既存のファイルは上書きしない）。ファイルを作る前の失敗では記録は残らない。
 //! 記録を書いた後に標準出力へ書けない（または flush できない）ときだけは、終了コード 1 で記録が残り、
 //! 同じ run の ID の再実行は `FileExists` で測らずに止まる。
 //! 分解能は計測の区間の GPU 時間の、異なる値の間の 0 でない最小の差で、異なる値が 2 つ未満なら `NoDistinctPair` で失敗にする。
@@ -16,10 +16,14 @@
 //! 失敗の文言は固定の英語にし、環境の値・probe の中身・パスを含めない。
 
 #[cfg(unix)]
-use crate::outdir::{DirFault, secure_out_dir};
+use crate::outdir::{DirFault, SecuredDir, hold_out_dir};
 use crate::process::{FailureStage, TERM_GRACE, run_bounded};
 #[cfg(unix)]
 use crate::publish::{PublishError, publish_new};
+
+/// Unix 以外では出力先を固定できない（測定の経路も無い）。型だけを置いて、非対応の経路までビルドできるようにする。
+#[cfg(not(unix))]
+pub(crate) struct SecuredDir;
 use fandhe_silicon_core::hash::sha256_bytes;
 use fandhe_silicon_core::parity::gemm_gate::{DEBUG_LAYER_ENV, SHADER_VALIDATION_ENV};
 use measure_clock_resolution::{
@@ -852,11 +856,14 @@ fn utc_of(since_epoch: Duration) -> Result<UtcTime, GpuError> {
     UtcTime::from_unix_secs(since_epoch.as_secs()).map_err(|_| GpuError::Clock)
 }
 
-/// 記録の書き先（`<out-dir>/<run の ID>.json`）。
+/// 記録の最終の名前（`<run の ID>.json`、1 部品）。
+fn record_file_name(config: &GpuConfig) -> std::ffi::OsString {
+    std::ffi::OsString::from(format!("{}.json", config.base.run_id.as_str()))
+}
+
+/// 記録の書き先（`<out-dir>/<run の ID>.json`。事前確認だけが使う。書くのは固定の後の 1 部品の名前）。
 fn record_path(config: &GpuConfig) -> PathBuf {
-    config
-        .out_dir
-        .join(format!("{}.json", config.base.run_id.as_str()))
+    config.out_dir.join(record_file_name(config))
 }
 
 /// 測る前に、出力先のディレクトリが在り、書く記録のファイルが無いことを確かめる。
@@ -920,25 +927,29 @@ pub(crate) fn check_probes_bracket(
 /// 測定・probe・壁時計を受けて、記録を 1 回だけ書き、結果の 1 行を `out` に書く。
 ///
 /// 順は、出力先の事前確認、前の probe（失敗なら測らない）、始まりの時刻、測定、終わりの時刻、後の probe、
-/// 分解能の算出、記録の書き出し、結果の 1 行の出力（出力へ直に書く）。
+/// 分解能の算出、記録の組み立て、出力先の固定（`pin`）、記録の書き出し、結果の 1 行の出力（出力へ直に書く）。
+/// `pin` は、ほかの子を起動しない公開の直前に 1 回だけ呼ばれ、記録を書く先のディレクトリ（本番は固定した cwd の `.`、試験は実パス）を返す。
+/// 固定に失敗したら何も書かない。
 /// ファイルを作る前の失敗（事前確認・probe・測定・分解能・記録の組み立てなど）では記録を書かず、ファイルも残らない。
 /// 壁時計が戻ったとき（秒未満まで比べる）は [`GpuError::InvalidTime`]。前後の probe の時刻が測定の区間を挟まないとき
 /// （秒の精度で `前 <= 開始 <= 終了 <= 後` が成り立たない）は [`GpuError::ProbeTime`]（記録を書かない）。
 ///
 /// 記録を書いた後の失敗は別で、標準出力へ書けない（または flush できない）ときは [`GpuError::Output`]（終了コード 1）を返し、
 /// 書いた記録は残る。同じ run の ID で再実行すると、事前確認が [`GpuError::FileExists`] で止める。
-pub(crate) fn run_with<P, M, N>(
+pub(crate) fn run_with<P, M, N, F>(
     config: &GpuConfig,
     build: &BuildInfo,
     out: &mut impl Write,
     mut probe: P,
     measure: M,
     mut now: N,
+    pin: F,
 ) -> Result<(), GpuError>
 where
     P: FnMut() -> Result<Vec<u8>, GpuError>,
     M: FnOnce() -> Result<SingleAddGpuTimes, ArmError>,
     N: FnMut() -> Result<Duration, GpuError>,
+    F: FnOnce() -> Result<PathBuf, GpuError>,
 {
     precheck(config)?;
     let before = env_snapshot_from_probe(&probe()?).map_err(GpuError::Snapshot)?;
@@ -960,7 +971,9 @@ where
     let record = build_record(config, build, &run)?;
     let mut bytes = record.to_json().map_err(GpuError::Record)?.into_bytes();
     bytes.push(b'\n');
-    write_record(&record_path(config), &bytes)?;
+    // 測定と probe が終わり、ほかの子を起動しない。ここで出力先を固定し、以後は 1 部品の相対名だけで書く。
+    let base = pin()?;
+    write_record(&base, &record_file_name(config), &bytes)?;
     write_summary_json(
         out,
         &config.base,
@@ -974,36 +987,41 @@ where
     .map_err(|_| GpuError::Output)
 }
 
-/// 記録の 1 ファイルを公開する。最終のパスへの公開で `AlreadyExists` のときだけ [`GpuError::FileExists`]（記録が既にある）。
-/// 作業用のディレクトリの確保などの失敗は記録の失敗。Unix 以外では何も書かず非対応を返す。
+/// 記録の 1 ファイルを、固定したディレクトリ `base` の下の 1 部品の名前へ公開する。公開で `AlreadyExists` のときだけ
+/// [`GpuError::FileExists`]（記録が既にある）。ほかの失敗は記録の失敗。Unix 以外では何も書かず非対応を返す。
 #[cfg(unix)]
-fn write_record(path: &Path, bytes: &[u8]) -> Result<(), GpuError> {
-    publish_new(path, bytes).map_err(|e| match e {
+fn write_record(base: &Path, name: &std::ffi::OsStr, bytes: &[u8]) -> Result<(), GpuError> {
+    publish_new(base, name, bytes).map_err(|e| match e {
         PublishError::Publish(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
             GpuError::FileExists
         }
         PublishError::Publish(e) | PublishError::Work(e) => {
             GpuError::Record(RecordError::Io(e.kind()))
         }
+        // 公開した名前の身元が書いたファイルと違う（リンクへの差し替え等）。
+        PublishError::Mismatch => GpuError::Record(RecordError::Io(std::io::ErrorKind::Other)),
     })
 }
 
 /// Unix 以外では記録を書かない（測定の経路が無い）。
 #[cfg(not(unix))]
-fn write_record(_path: &Path, _bytes: &[u8]) -> Result<(), GpuError> {
+fn write_record(_base: &Path, _name: &std::ffi::OsStr, _bytes: &[u8]) -> Result<(), GpuError> {
     Err(GpuError::Unsupported)
 }
 
-/// 出力先を [`secure_out_dir`] で実パスにして安全を確かめ、出力先をその実パスに差し替えた設定を返す。
+/// 出力先を [`hold_out_dir`] で確かめて開いたまま保持し、出力先をその実パスに差し替えた設定と、保持したディレクトリを返す。
 ///
 /// 出力先が無いときは [`GpuError::MissingDirectory`]、安全でなければ [`GpuError::OutputDir`]（何も作らない）。
 #[cfg(unix)]
-fn secure_config(config: &GpuConfig) -> Result<GpuConfig, GpuError> {
-    match secure_out_dir(&config.out_dir) {
-        Ok(real) => Ok(GpuConfig {
-            out_dir: real,
-            ..config.clone()
-        }),
+fn secure_config(config: &GpuConfig) -> Result<(GpuConfig, SecuredDir), GpuError> {
+    match hold_out_dir(&config.out_dir) {
+        Ok(dir) => Ok((
+            GpuConfig {
+                out_dir: dir.real().to_path_buf(),
+                ..config.clone()
+            },
+            dir,
+        )),
         Err(None) => Err(GpuError::MissingDirectory),
         Err(Some(fault)) => Err(GpuError::OutputDir(fault)),
     }
@@ -1011,7 +1029,20 @@ fn secure_config(config: &GpuConfig) -> Result<GpuConfig, GpuError> {
 
 /// Unix 以外では出力先の安全確認ができないので、何も書かず非対応を返す。
 #[cfg(not(unix))]
-fn secure_config(_config: &GpuConfig) -> Result<GpuConfig, GpuError> {
+fn secure_config(_config: &GpuConfig) -> Result<(GpuConfig, SecuredDir), GpuError> {
+    Err(GpuError::Unsupported)
+}
+
+/// 本番の固定。cwd を検査したディレクトリへ移し、`.` を書き込み先にする（[`SecuredDir::pin`]）。
+#[cfg(unix)]
+pub(crate) fn pin_real(dir: &SecuredDir) -> Result<PathBuf, GpuError> {
+    dir.pin().map_err(GpuError::OutputDir)?;
+    Ok(PathBuf::from("."))
+}
+
+/// Unix 以外では固定できない。
+#[cfg(not(unix))]
+pub(crate) fn pin_real(_dir: &SecuredDir) -> Result<PathBuf, GpuError> {
     Err(GpuError::Unsupported)
 }
 
@@ -1022,7 +1053,7 @@ fn secure_config(_config: &GpuConfig) -> Result<GpuConfig, GpuError> {
 /// ソースの読み込み・機種の確認・probe のどれも起動せずに [`GpuError::FileExists`] で止まる。
 /// 事前確認は [`run_with`] の中にも残る（それ単体で使う口の守りで、読むだけの確認なので重複しても害がない）。
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn run_steps<S, B, L, C, P, M, N>(
+pub(crate) fn run_steps<S, B, L, C, P, M, N, F>(
     config: &GpuConfig,
     out: &mut impl Write,
     build: B,
@@ -1031,6 +1062,7 @@ pub(crate) fn run_steps<S, B, L, C, P, M, N>(
     probe: P,
     measure: M,
     now: N,
+    pin: F,
 ) -> Result<(), GpuError>
 where
     B: FnOnce() -> Result<BuildInfo, GpuError>,
@@ -1039,15 +1071,27 @@ where
     P: FnMut() -> Result<Vec<u8>, GpuError>,
     M: FnOnce(&S) -> Result<SingleAddGpuTimes, ArmError>,
     N: FnMut() -> Result<Duration, GpuError>,
+    F: FnOnce(&SecuredDir) -> Result<PathBuf, GpuError>,
 {
-    // 何かを書く前に、出力先を実パスにして安全を確かめる。以降の操作はすべてその実パスで行う。
-    let secured = secure_config(config)?;
+    // 何かを書く前に、出力先を実パスにして安全を確かめ、最後のディレクトリを開いて bin の終わりまで保持する。
+    // 以降の事前確認はその実パスで行い、書くのは公開の直前の固定（`pin`）の後。
+    // 相対のパスの引数（probe・カーネルのソースなど）は、固定の前に使い終わる（ソースの読み込み・probe はここと
+    // `run_with` の固定の前）。固定の後に開く相対のパスは無い。
+    let (secured, dir) = secure_config(config)?;
     let config = &secured;
     precheck(config)?;
     let build = build()?;
     let source = load_source()?;
     confirm()?;
-    run_with(config, &build, out, probe, || measure(&source), now)
+    run_with(
+        config,
+        &build,
+        out,
+        probe,
+        || measure(&source),
+        now,
+        || pin(&dir),
+    )
 }
 
 /// 実の device で測る。macOS だけ。ソースは device を作る前に固定の sha256 と照らす。
@@ -1067,6 +1111,7 @@ fn run_device(config: &GpuConfig, out: &mut impl Write) -> Result<(), GpuError> 
         || run_probe(&config.probe_script),
         |source: &String| run_single_element_add_gpu_times(source, GPU_WARMUP, GPU_MEASURED),
         wall_now,
+        pin_real,
     )
 }
 
