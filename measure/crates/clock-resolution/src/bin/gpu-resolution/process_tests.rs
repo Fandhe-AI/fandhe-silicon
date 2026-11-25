@@ -837,6 +837,55 @@ mod real {
         }
     }
 
+    /// 親の終了でグループが孤立すると、止まったメンバーの居るグループには OS が `HUP`（と `CONT`）を送る。見張りは
+    /// `HUP` を無視するので、`HUP` を受けた後でも書き込み端の EOF でグループを止める（`HUP` を無視する子孫も残らない）。
+    ///
+    /// 孤立の `HUP` の代わりに、グループへ `HUP` を直に送って決定的に確かめる。
+    #[test]
+    fn the_watcher_survives_a_hangup_to_the_group_and_still_stops_it() {
+        let _serial = super::real_process_guard();
+        let mut command = Command::new("/bin/sh");
+        command
+            .args(["-c", crate::process::WATCHER_WRAPPER, "sh", "/bin/sh", "-c"])
+            // 直下のコマンドは、`HUP` と `TERM` を無視して回り続ける背景の子孫を残して 0 で終わる。
+            .arg("trap '' HUP TERM; while :; do /bin/sleep 0.1; done >/dev/null 2>&1 &")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
+        let mut wrapper = command.spawn().unwrap();
+        let group = wrapper.id().to_string();
+        let write_end = wrapper.stdin.take().unwrap();
+        assert!(wrapper.wait().unwrap().success());
+        let waiting = Instant::now();
+        while live_in_group(&group) < 2 {
+            assert!(
+                waiting.elapsed() < Duration::from_secs(5),
+                "the descendant and the watcher must still be in the group"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let hup = Command::new("/bin/kill")
+            .args(["-s", "HUP", "--", &format!("-{group}")])
+            .status()
+            .unwrap();
+        assert!(hup.success());
+        // `HUP` が届いて処理されるのを待つ（見張りが `HUP` で終わる形なら、ここで居なくなる）。
+        std::thread::sleep(Duration::from_millis(300));
+        drop(write_end);
+        let closed = Instant::now();
+        while live_in_group(&group) != 0 {
+            if closed.elapsed() >= Duration::from_secs(8) {
+                // 後片づけ（残った子孫を止める）をしてから失敗にする。
+                let _ = Command::new("/bin/kill")
+                    .args(["-s", "KILL", "--", &format!("-{group}")])
+                    .status();
+                panic!("the group {group} is still alive after a hangup and the closed pipe");
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
     /// 見張りの `sleep` は固定のパス（`/bin/sleep`）で呼ばれ、`PATH` に偽の `sleep` があっても `TERM` の 1 秒後に `KILL` が届く。
     ///
     /// 偽の `sleep` はすぐ終わる。`PATH` から探していれば `KILL` がすぐ届き、`TERM` を無視する子孫が 0.5 秒後には居なくなる。

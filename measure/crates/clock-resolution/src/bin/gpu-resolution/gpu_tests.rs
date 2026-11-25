@@ -1930,3 +1930,38 @@ fn the_validation_layer_names_match_the_common_crate() {
         fandhe_silicon_core::parity::gemm_gate::SHADER_VALIDATION_ENV
     );
 }
+
+/// カーネルのソースの読み込み（`measure_metal_gemm_arm::source`）に FIFO のパスを渡しても、開く前の検査で拒み、
+/// `open` を呼ばずに `Unreadable` を返す（書き手が現れるまで止まる `open` を避ける）。
+///
+/// 実物の FIFO は、試験の一時ディレクトリ（`TempDir`。置き場を確かめてから作成時から `0o700` で作る）の中だけに作る。
+#[test]
+fn a_fifo_given_as_the_kernel_source_is_rejected_without_blocking() {
+    use measure_metal_gemm_arm::source::{
+        GEMM_SOURCE_SHA256, SourceError, load_source, load_source_against,
+    };
+    use std::sync::mpsc;
+
+    let dir = TempDir::new("source-fifo");
+    let path = dir.0.join("fifo");
+    let made = {
+        let _serial = crate::process_tests::real_process_guard();
+        std::process::Command::new("mkfifo")
+            .arg(&path)
+            .status()
+            .unwrap()
+    };
+    assert!(made.success(), "mkfifo must work for this test");
+    let (tx, rx) = mpsc::channel();
+    let target = path.clone();
+    std::thread::spawn(move || {
+        let against = load_source_against(&target, &GEMM_SOURCE_SHA256);
+        let plain = load_source(&target);
+        let _ = tx.send((against, plain));
+    });
+    let (against, plain) = rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("opening a FIFO must not block");
+    assert_eq!(against, Err(SourceError::Unreadable));
+    assert_eq!(plain, Err(SourceError::Unreadable));
+}
