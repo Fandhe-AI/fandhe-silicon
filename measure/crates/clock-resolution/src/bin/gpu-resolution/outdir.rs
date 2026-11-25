@@ -237,7 +237,16 @@ pub(crate) fn secure_out_dir_in(
             }
             Part::Cur => {}
             // リンクを解決した後の実パスで 1 つ上に戻る（根では動かない）。戻った先は判定済み。
+            // OS は `<今のディレクトリ>/..` を、今のディレクトリを経由して検索する（検索の権限が要る）ので、
+            // 戻る前に、今の実パスのディレクトリで検索が成り立つことを確かめる（`symlink_metadata("<今>/.")`）。
+            // 成り立たなければ、OS では解決できないパスを `<親>` として通してしまうので拒む。
             Part::Parent => {
+                if std::fs::symlink_metadata(resolved.join(".")).is_err() {
+                    return Err(Some(DirFault {
+                        depth: depth_of(&resolved),
+                        reason: DirReason::Unreadable,
+                    }));
+                }
                 resolved.pop();
             }
             Part::Name(name) => {
@@ -551,6 +560,38 @@ mod tests {
             assert_eq!(
                 secure_out_dir_in(None, &real.join("a/up")).unwrap(),
                 real.join("c")
+            );
+        }
+
+        /// 検索の権限が無いディレクトリ（自分が持つ `0o600`）を経由した `..` は拒む。OS では解決できない。
+        /// 通常の `..` は今までどおり通る。
+        #[test]
+        fn a_dotdot_through_a_directory_without_search_permission_is_refused() {
+            let _serial = crate::process_tests::real_process_guard();
+            let top = private("od-dd");
+            let closed = top.0.join("closed");
+            std::fs::create_dir(&closed).unwrap();
+            mode(&closed, 0o600);
+            // 権限を無視する実行者（root など）では前提が成り立たないので流さない。
+            if std::fs::symlink_metadata(closed.join(".")).is_ok() {
+                mode(&closed, 0o700);
+                return;
+            }
+            let result = secure_out_dir(&closed.join(".."));
+            mode(&closed, 0o700);
+            assert_eq!(
+                result,
+                Err(Some(DirFault {
+                    depth: depth_of(&closed),
+                    reason: DirReason::Unreadable
+                }))
+            );
+            // 通常の `..`（検索できるディレクトリを経由する）は通る。
+            std::fs::create_dir(top.0.join("open")).unwrap();
+            mode(&top.0.join("open"), 0o700);
+            assert_eq!(
+                secure_out_dir(&top.0.join("open").join("..")).unwrap(),
+                std::fs::canonicalize(&top.0).unwrap()
             );
         }
 
