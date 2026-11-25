@@ -322,10 +322,17 @@ mod tests {
         let a = random_hex();
         let b = random_hex();
         assert_eq!(a.len(), 32);
-        assert!(a.bytes().all(|c| c.is_ascii_hexdigit()));
+        assert!(a.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')));
         assert_ne!(a, b);
         let name = temp_name();
         let name = name.to_str().unwrap();
         assert!(name.starts_with(".t") && !name.ends_with(".json"));
+        // 実行者が消す対象を選ぶ形（`.t` と 32 文字の小文字の 16 進だけ）に合う。
+        assert_eq!(name.len(), 34);
+        assert!(
+            name[2..]
+                .bytes()
+                .all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
+        );
     }
 }
