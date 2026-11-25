@@ -104,11 +104,36 @@ impl Ops for Fake {
 /// （`sleep` など）だと、標準出力の EOF がその子の終わりまで来ない。試験は既定で並行に流れるので、子を起動する試験は
 /// この錠を持って直列にする。本番の bin は 1 つのスレッドから順に子を起動するので、この競合には当たらない
 /// （そのため `process.rs` には錠を置かない）。
-pub(crate) fn real_process_guard() -> std::sync::MutexGuard<'static, ()> {
+///
+/// 同じスレッドが既に持っているときは取り直さず、何もしない印を返す（錠を持つ試験の中から、錠を取る部品
+/// 〔試験の一時ディレクトリの確認〕を呼んでも止まらない）。
+pub(crate) fn real_process_guard() -> ProcessGuard {
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    if HELD.with(std::cell::Cell::get) {
+        return ProcessGuard(None);
+    }
     // 別の試験が panic して錠が汚れていても、直列にする目的には影響しないので中身を使う。
-    LOCK.lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    let guard = LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    HELD.with(|held| held.set(true));
+    ProcessGuard(Some(guard))
+}
+
+thread_local! {
+    /// このスレッドが [`real_process_guard`] の錠を持っているか。
+    static HELD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// [`real_process_guard`] が返す印。錠を取ったときだけ中身を持ち、落とすときに持っている印を外してから錠を放す。
+pub(crate) struct ProcessGuard(Option<std::sync::MutexGuard<'static, ()>>);
+
+impl Drop for ProcessGuard {
+    fn drop(&mut self) {
+        if self.0.is_some() {
+            HELD.with(|held| held.set(false));
+        }
+    }
 }
 
 const GRACE: Duration = Duration::from_millis(1000);
@@ -1004,4 +1029,17 @@ mod real {
             .unwrap();
         assert!(status.success(), "the inner test failed");
     }
+}
+
+#[test]
+fn the_process_guard_is_not_taken_again_on_the_same_thread_and_is_released_after() {
+    let outer = real_process_guard();
+    // 同じスレッドの内側の呼び出しは取り直さない（取り直すと止まる）。
+    let inner = real_process_guard();
+    drop(inner);
+    drop(outer);
+    // 外側を落とした後は、別のスレッドが取れる。
+    std::thread::spawn(|| drop(real_process_guard()))
+        .join()
+        .unwrap();
 }

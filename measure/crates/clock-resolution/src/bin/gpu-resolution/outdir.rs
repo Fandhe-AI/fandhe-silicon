@@ -144,14 +144,14 @@ fn run_fixed(program: &str, args: &[&str]) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
-/// 自分の uid（`/usr/bin/id -u`）。
-fn own_uid() -> Option<u32> {
+/// 自分の uid（`/usr/bin/id -u`）。試験の一時ディレクトリの確認（`test_dir`）も使う。
+pub(crate) fn own_uid() -> Option<u32> {
     run_fixed("/usr/bin/id", &["-u"])?.trim().parse().ok()
 }
 
 /// macOS で、ディレクトリに拡張の ACL が付いているか（`/bin/ls -lde -- <dir>`）。
 #[cfg(target_os = "macos")]
-fn dir_has_acl(dir: &Path) -> Result<bool, DirReason> {
+pub(crate) fn dir_has_acl(dir: &Path) -> Result<bool, DirReason> {
     let dir = dir.to_str().ok_or(DirReason::AclCheck)?;
     let output = run_fixed("/bin/ls", &["-lde", "--", dir]).ok_or(DirReason::AclCheck)?;
     Ok(ls_output_has_acl(&output))
@@ -159,7 +159,7 @@ fn dir_has_acl(dir: &Path) -> Result<bool, DirReason> {
 
 /// macOS 以外では ACL の判定を足さない（Linux の POSIX ACL は mask が group のビットに表れ、[`judge_dir`] で拒める）。
 #[cfg(not(target_os = "macos"))]
-fn dir_has_acl(_dir: &Path) -> Result<bool, DirReason> {
+pub(crate) fn dir_has_acl(_dir: &Path) -> Result<bool, DirReason> {
     Ok(false)
 }
 

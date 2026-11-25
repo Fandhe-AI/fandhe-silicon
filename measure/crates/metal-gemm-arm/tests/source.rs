@@ -2,16 +2,48 @@
 
 use std::fs;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use fandhe_silicon_core::hash::sha256_bytes;
 use measure_metal_gemm_arm::source::{
-    GEMM_SOURCE_PATH, GEMM_SOURCE_SHA256, MAX_SOURCE_BYTES, SOURCE_REV, SourceError,
-    ensure_regular_file, load_source, load_source_against, open_for_read, verify_source,
-    verify_source_against,
+    GEMM_SOURCE_PATH, GEMM_SOURCE_SHA256, MAX_SOURCE_BYTES, SOURCE_REV, SourceError, load_source,
+    load_source_against, verify_source, verify_source_against,
 };
 
-fn tmp(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("source-{name}"))
+/// 名前の通し番号（同じプロセスの中の衝突を避ける。別のプロセスは pid で分かれる）。
+static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+/// 試験ごとの専用のディレクトリ。`CARGO_TARGET_TMPDIR` の下に、既にある名前を使わずに新しく作る（`create_dir`。
+/// 名前が既にあれば通し番号を変えてやり直す）。フィクスチャはこの中だけに作り、`Drop` でこのディレクトリだけを消す
+/// （同じ target のディレクトリを使う別の試験のプロセスや、前からあったファイルに触れない）。
+struct Fixture(PathBuf);
+
+impl Fixture {
+    fn new(tag: &str) -> Self {
+        let base = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+        fs::create_dir_all(&base).unwrap();
+        for _ in 0..1000 {
+            let n = SEQUENCE.fetch_add(1, Ordering::Relaxed);
+            let dir = base.join(format!("source-{tag}-{}-{n}", std::process::id()));
+            match fs::create_dir(&dir) {
+                Ok(()) => return Self(dir),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => panic!("cannot create a fixture directory: {e}"),
+            }
+        }
+        panic!("no unused fixture directory name");
+    }
+
+    /// この試験の専用のディレクトリの中のパス。
+    fn path(&self, name: &str) -> PathBuf {
+        self.0.join(name)
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
 }
 
 #[test]
@@ -76,26 +108,25 @@ fn pinned_constants_have_expected_shape() {
 #[test]
 fn load_source_missing_file_is_unreadable() {
     assert_eq!(
-        load_source(&tmp("missing-never-created")),
+        load_source(&Fixture::new("missing").path("never-created")),
         Err(SourceError::Unreadable)
     );
 }
 
 #[test]
 fn load_source_directory_is_unreadable() {
-    let dir = tmp("dir");
-    fs::create_dir_all(&dir).unwrap();
+    let fixture = Fixture::new("dir");
+    let dir = fixture.path("dir");
+    fs::create_dir(&dir).unwrap();
     assert_eq!(load_source(&dir), Err(SourceError::Unreadable));
-    fs::remove_dir(&dir).unwrap();
 }
 
 #[test]
 fn load_source_synthetic_content_mismatches() {
-    let p = tmp("synthetic-file");
+    let fixture = Fixture::new("synthetic");
+    let p = fixture.path("synthetic-file");
     fs::write(&p, b"synthetic content").unwrap();
-    let r = load_source(&p);
-    fs::remove_file(&p).unwrap();
-    assert_eq!(r, Err(SourceError::DigestMismatch));
+    assert_eq!(load_source(&p), Err(SourceError::DigestMismatch));
 }
 
 #[test]
@@ -122,9 +153,8 @@ fn a_fifo_is_rejected_without_blocking() {
     use std::sync::mpsc;
     use std::time::Duration;
 
-    let path = tmp("fifo");
-    let _ = fs::remove_file(&path);
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let fixture = Fixture::new("fifo");
+    let path = fixture.path("fifo");
     let made = Command::new("mkfifo").arg(&path).status().unwrap();
     assert!(made.success(), "mkfifo must work for this test");
     let (tx, rx) = mpsc::channel();
@@ -135,7 +165,6 @@ fn a_fifo_is_rejected_without_blocking() {
         let _ = tx.send((against, plain));
     });
     let got = rx.recv_timeout(Duration::from_secs(10));
-    let _ = fs::remove_file(&path);
     let (against, plain) = got.expect("opening a FIFO must not block");
     assert_eq!(against, Err(SourceError::Unreadable));
     assert_eq!(plain, Err(SourceError::Unreadable));
@@ -144,18 +173,18 @@ fn a_fifo_is_rejected_without_blocking() {
 /// ディレクトリ・無いパスは拒む（開いた後の記述子の種別の検査を正にしても変わらない）。
 #[test]
 fn a_directory_and_a_missing_path_are_unreadable() {
-    let dir = tmp("a-directory");
-    fs::create_dir_all(&dir).unwrap();
+    let fixture = Fixture::new("a-directory");
+    let dir = fixture.path("a-directory");
+    fs::create_dir(&dir).unwrap();
     assert_eq!(
         load_source_against(&dir, &GEMM_SOURCE_SHA256),
         Err(SourceError::Unreadable)
     );
     assert_eq!(load_source(&dir), Err(SourceError::Unreadable));
     assert_eq!(
-        load_source_against(&tmp("never-created"), &GEMM_SOURCE_SHA256),
+        load_source_against(&fixture.path("never-created"), &GEMM_SOURCE_SHA256),
         Err(SourceError::Unreadable)
     );
-    let _ = fs::remove_dir(&dir);
 }
 
 /// 開いた後の記述子の再検査（`ensure_regular_file`）に FIFO を直に渡すと、期限内に `Unreadable` が返る。
@@ -183,13 +212,13 @@ fn a_directory_and_a_missing_path_are_unreadable() {
 ))]
 #[test]
 fn a_fifo_given_to_the_recheck_is_rejected_within_the_deadline() {
+    use measure_metal_gemm_arm::source::{ensure_regular_file, open_for_read};
     use std::process::Command;
     use std::sync::mpsc;
     use std::time::Duration;
 
-    let path = tmp("fifo-recheck");
-    let _ = fs::remove_file(&path);
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let fixture = Fixture::new("fifo-recheck");
+    let path = fixture.path("fifo");
     let made = Command::new("mkfifo").arg(&path).status().unwrap();
     assert!(made.success(), "mkfifo must work for this test");
     let (tx, rx) = mpsc::channel();
@@ -202,7 +231,6 @@ fn a_fifo_given_to_the_recheck_is_rejected_within_the_deadline() {
         let _ = tx.send(result);
     });
     let got = rx.recv_timeout(Duration::from_secs(10));
-    let _ = fs::remove_file(&path);
     let opened = got.expect("opening a FIFO with O_NONBLOCK must not block");
     let rechecked =
         opened.expect("the FIFO must be opened so that the recheck runs on its descriptor");

@@ -6,7 +6,7 @@
 //! 作る前に、親（一時ディレクトリの実パス）とその祖先がすべて、自分と root 以外に名前を差し替えられない場所であることを
 //! 出力先の祖先と同じ規則（`outdir::judge_dir`。持ち主が自分か root、group・other の書き込みのビットが無いか sticky）で
 //! 確かめ、満たさなければ panic する。これで、作ったディレクトリを他人が改名して同じ名前に別のものを置くことはできない。
-//! macOS の拡張の ACL は見ない（試験だけの部品で、出力先の確認のような `ls` の起動は増やさない）。
+//! macOS では、拡張の ACL が付いていないことも出力先の確認と同じ部品（`outdir::dir_has_acl`）で確かめる。
 //! 片づけは `Drop` で、そのパスがまだ作ったときのディレクトリ（同じ dev・inode）のときだけ再帰で消す。
 
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
@@ -23,36 +23,37 @@ const ATTEMPTS: u32 = 1000;
 /// 自分で作った一時ディレクトリ。`Drop` で、自分が作ったこのディレクトリだけを消す。
 pub(crate) struct TempDir(pub(crate) PathBuf, (u64, u64));
 
-/// 自分の uid（固定のパスの `/usr/bin/id -u` を 1 回だけ流して読む）。
-///
-/// すぐ終わる子なので、子を起動する試験の錠（`process_tests::real_process_guard`）は持たない（錠を持つ試験の中からも呼ぶため）。
-fn own_uid() -> u32 {
-    static UID: OnceLock<u32> = OnceLock::new();
-    *UID.get_or_init(|| {
-        let output = std::process::Command::new("/usr/bin/id")
-            .arg("-u")
-            .output()
-            .expect("cannot run /usr/bin/id");
-        assert!(output.status.success(), "/usr/bin/id failed");
-        String::from_utf8(output.stdout)
-            .expect("uid is not UTF-8")
-            .trim()
-            .parse()
-            .expect("uid is not a number")
-    })
-}
-
 /// 一時ディレクトリの実パスを返す。そのパスと祖先が、自分と root 以外に名前を差し替えられない場所でなければ panic する。
+///
+/// 確かめるのはプロセスで 1 回だけ。uid（`outdir::own_uid`）と macOS の拡張の ACL（`outdir::dir_has_acl`）は出力先の確認と
+/// 同じ部品で読み、どちらも子を起動するので、子を起動する試験の錠（`process_tests::real_process_guard`）の中で行う。
+/// 錠は初期化に入る前に取る（錠を持つスレッドが初期化の完了を待ち、初期化する側が錠を待つ形にしない）。
 fn safe_parent() -> PathBuf {
-    let parent = std::fs::canonicalize(std::env::temp_dir())
-        .expect("cannot resolve the temporary directory");
-    let uid = own_uid();
-    for dir in parent.ancestors() {
-        let meta = std::fs::symlink_metadata(dir).expect("cannot inspect the temporary directory");
-        crate::outdir::judge_dir(uid, meta.uid(), meta.mode(), meta.is_dir(), true)
-            .unwrap_or_else(|reason| panic!("the temporary directory is not safe: {reason:?}"));
+    static PARENT: OnceLock<PathBuf> = OnceLock::new();
+    if let Some(parent) = PARENT.get() {
+        return parent.clone();
     }
-    parent
+    let _serial = crate::process_tests::real_process_guard();
+    PARENT
+        .get_or_init(|| {
+            let parent = std::fs::canonicalize(std::env::temp_dir())
+                .expect("cannot resolve the temporary directory");
+            let uid = crate::outdir::own_uid().expect("cannot read the own uid");
+            for dir in parent.ancestors() {
+                let meta =
+                    std::fs::symlink_metadata(dir).expect("cannot inspect the temporary directory");
+                crate::outdir::judge_dir(uid, meta.uid(), meta.mode(), meta.is_dir(), true)
+                    .unwrap_or_else(|reason| {
+                        panic!("the temporary directory is not safe: {reason:?}")
+                    });
+                let acl = crate::outdir::dir_has_acl(dir).unwrap_or_else(|reason| {
+                    panic!("cannot check the temporary directory: {reason:?}")
+                });
+                assert!(!acl, "the temporary directory has an extended ACL");
+            }
+            parent
+        })
+        .clone()
 }
 
 /// ディレクトリの身元（dev・inode）。
@@ -98,7 +99,9 @@ fn a_temporary_directory_is_private_from_creation() {
     let meta = std::fs::symlink_metadata(&dir.0).unwrap();
     assert!(meta.is_dir());
     assert_eq!(meta.mode() & 0o7777, 0o700);
-    assert_eq!(meta.uid(), own_uid());
+    // uid を読む子の起動も、子を起動する試験の錠の中で行う。
+    let _serial = crate::process_tests::real_process_guard();
+    assert_eq!(Some(meta.uid()), crate::outdir::own_uid());
 }
 
 #[test]
