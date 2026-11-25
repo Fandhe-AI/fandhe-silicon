@@ -1830,3 +1830,16 @@ fn relative_paths_run_to_the_end_with_the_real_pin_and_children_keep_the_origina
         },
     );
 }
+
+#[test]
+fn the_validation_layer_names_match_the_common_crate() {
+    // 通常の経路は試験専用の feature に頼らず bin の定数を使うので、共通の crate の定数と値が一致することをここで照らす。
+    assert_eq!(
+        crate::gpu::DEBUG_LAYER_ENV,
+        fandhe_silicon_core::parity::gemm_gate::DEBUG_LAYER_ENV
+    );
+    assert_eq!(
+        crate::gpu::SHADER_VALIDATION_ENV,
+        fandhe_silicon_core::parity::gemm_gate::SHADER_VALIDATION_ENV
+    );
+}

@@ -27,7 +27,6 @@ use crate::publish::{PublishError, publish_new};
 #[cfg(not(unix))]
 pub(crate) struct SecuredDir;
 use fandhe_silicon_core::hash::sha256_bytes;
-use fandhe_silicon_core::parity::gemm_gate::{DEBUG_LAYER_ENV, SHADER_VALIDATION_ENV};
 use measure_clock_resolution::{
     Config, ResolutionError, args_from_os, check_time_order, distinct_differences, report_error,
     runs,
@@ -65,6 +64,13 @@ pub(crate) const GPU_WARMUP: usize = 20;
 
 /// 計測の区間の投入の回数。
 pub(crate) const GPU_MEASURED: usize = 1_000;
+
+/// 検証レイヤーの環境変数の名前（Metal の debug layer）。共通の crate の `parity::gemm_gate::DEBUG_LAYER_ENV` と同じ値で、
+/// 一致は試験 `the_validation_layer_names_match_the_common_crate` が照らす（その定数は試験専用の feature の裏にあるので、
+/// 通常の経路からは参照しない）。
+pub(crate) const DEBUG_LAYER_ENV: &str = "MTL_DEBUG_LAYER";
+/// 検証レイヤーの環境変数の名前（シェーダーの検証）。共通の crate の `parity::gemm_gate::SHADER_VALIDATION_ENV` と同じ値。
+pub(crate) const SHADER_VALIDATION_ENV: &str = "MTL_SHADER_VALIDATION";
 
 /// probe の標準出力を読む上限（バイト）。超えたら失敗にする。
 pub(crate) const PROBE_MAX_BYTES: usize = 64 * 1024;

@@ -21,10 +21,14 @@ name = "gpu-resolution"
 path = "src/bin/gpu-resolution/main.rs"
 
 [dependencies]
-# sha256 と検証レイヤーの環境変数の読み取りを使う（後者は test-support の裏にある）。
-fandhe-silicon-core = { path = "../../../crates/core", features = ["test-support"] }
+# sha256 を使う（条件なしの `hash`）。試験専用の feature は通常の依存で要求しない。
+fandhe-silicon-core = { path = "../../../crates/core" }
 measure-metal-gemm-arm = { path = "../metal-gemm-arm" }
 measure-perf = { path = "../perf" }
+
+[dev-dependencies]
+# 検証レイヤーの環境変数の名前が共通の crate の定数（test-support の裏）と一致することを試験で照らす。
+fandhe-silicon-core = { path = "../../../crates/core", features = ["test-support"] }
 
 [lints]
 workspace = true

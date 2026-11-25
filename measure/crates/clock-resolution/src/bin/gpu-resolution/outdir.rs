@@ -565,8 +565,28 @@ mod tests {
             assert!(hold_checked(uid, real, id).is_ok());
         }
 
-        /// 確かめた後・開く前に出力先が FIFO へ差し替わった形でも、開く操作で止まらずに拒む（`O_NONBLOCK` を付ける target）。
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        /// 確かめた後・開く前に出力先が FIFO へ差し替わった形でも、開く操作で止まらずに拒む。
+        ///
+        /// 条件は、開く部品（`measure_metal_gemm_arm::source::open_for_read`）が `O_NONBLOCK` を付ける target と同じ
+        /// （macOS と、値を確かめた Linux の arch）。それ以外の target では、この差し替えで `open` が止まりうる。
+        #[cfg(any(
+            target_os = "macos",
+            all(
+                target_os = "linux",
+                any(
+                    target_arch = "x86",
+                    target_arch = "x86_64",
+                    target_arch = "arm",
+                    target_arch = "aarch64",
+                    target_arch = "riscv32",
+                    target_arch = "riscv64",
+                    target_arch = "powerpc",
+                    target_arch = "powerpc64",
+                    target_arch = "s390x",
+                    target_arch = "loongarch64",
+                )
+            )
+        ))]
         #[test]
         fn a_fifo_swapped_in_before_the_open_is_refused_without_blocking() {
             let _serial = crate::process_tests::real_process_guard();
