@@ -16,14 +16,18 @@
 #[cfg(test)]
 mod build_inputs;
 mod gpu;
-#[cfg(test)]
+// 試験と、Unix のファイルシステムに頼る部品（出力先の安全確認・記録の公開）は Unix だけ。Unix 以外では測定の経路が無く、
+// `run_device` が非対応を返す。
+#[cfg(all(test, unix))]
 mod gpu_tests;
+#[cfg(unix)]
 mod outdir;
 mod process;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod process_tests;
+#[cfg(unix)]
 mod publish;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod test_dir;
 
 use std::process::ExitCode;

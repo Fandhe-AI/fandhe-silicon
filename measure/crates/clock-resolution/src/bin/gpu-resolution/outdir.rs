@@ -1,9 +1,17 @@
 //! 出力先のディレクトリの安全確認（TASK-2950・Issue #8400 のポインタ）。
 //!
-//! `gpu` module の `run_steps` が、何かを書く前に 1 回だけ呼ぶ。出力先を `std::fs::canonicalize` で絶対の実パスにし、
-//! 実パスの根から出力先まで、各ディレクトリが「自分と root 以外が名前を差し替えられない場所」であることを確かめる。
-//! 通れば実パスを返し、以降の操作（事前確認・作業用ディレクトリ・公開・片づけ）はすべてその実パスで行う。
-//! 安全な場所にしか書かないので、パスによる操作は差し替えられない（`unsafe` も依存も使わない）。
+//! `gpu` module の `run_steps` が、何かを書く前に 1 回だけ呼ぶ。指定されたパスを、`canonicalize` に頼らず、根から
+//! 部品を 1 つずつ自前でたどって絶対の実パスにする。たどったディレクトリはすべて「自分と root 以外が名前を差し替えられない
+//! 場所」であること、たどったシンボリックリンクはすべて持ち主が自分か root であること（リンクの置かれた親は、その時点で
+//! 判定済み）を確かめる。通れば実パスを返し、以降の操作（事前確認・作業用ディレクトリ・公開・片づけ）はすべてその実パスで行う。
+//! 指定されたパスの途中にあるリンクも、リンクの中身の途中にあるリンクも同じ規則でたどるので、たどったディレクトリとリンクは
+//! 自分と root 以外には差し替えられない（`unsafe` も依存も使わない）。
+//!
+//! たどり方: 相対のパスは `std::env::current_dir()` を起点にし、起点のパスも根から同じ規則でたどる。部品は 1 つずつ
+//! `symlink_metadata` で見る。ディレクトリなら祖先の規則で判定して進む。シンボリックリンクなら、リンク自体の持ち主を確かめ、
+//! `read_link` の中身を残りの部品の前に差し込む（絶対のリンクなら根からやり直す）。`.` は飛ばし、`..` はリンクを解決した後の
+//! 実パスで 1 つ上に戻る。リンクをたどる回数には上限（[`MAX_LINKS`]）を置き、超えたら拒む。最後に着いたディレクトリは、
+//! 出力先の規則（sticky でも拒む）で判定し直す。
 //!
 //! 各ディレクトリの条件（判定は [`judge_dir`]。metadata の値を受ける純粋な関数）:
 //! - ディレクトリである（実パスなのでシンボリックリンクは無い）。
@@ -25,6 +33,9 @@ use std::time::Duration;
 /// `id`・`ls` を待つ時間の上限。
 const HELPER_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// たどるシンボリックリンクの回数の上限。
+const MAX_LINKS: usize = 40;
+
 /// 出力先のディレクトリを拒む理由。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DirReason {
@@ -38,8 +49,12 @@ pub(crate) enum DirReason {
     Acl,
     /// ACL の有無を確かめられない（macOS）。
     AclCheck,
-    /// metadata を読めない・実パスにできない。
+    /// metadata を読めない・パスをたどれない。
     Unreadable,
+    /// シンボリックリンクの持ち主が自分でも root でもない。
+    LinkOwner,
+    /// シンボリックリンクをたどる回数が上限を超えた（ループを含む）。
+    LinkLoop,
     /// 自分の uid を取れない。
     Uid,
 }
@@ -62,6 +77,8 @@ impl std::fmt::Display for DirFault {
             DirReason::Acl => "has an extended ACL",
             DirReason::AclCheck => "the ACL could not be checked",
             DirReason::Unreadable => "cannot be inspected",
+            DirReason::LinkOwner => "a symbolic link owned by neither the current user nor root",
+            DirReason::LinkLoop => "too many symbolic links",
             DirReason::Uid => "the current user id is unavailable",
         };
         write!(f, "{why} (directory depth {})", self.depth)
@@ -142,45 +159,148 @@ fn dir_has_acl(_dir: &Path) -> Result<bool, DirReason> {
     Ok(false)
 }
 
-/// 出力先を実パスにし、根から出力先までのすべてのディレクトリが安全であることを確かめて、実パスを返す。
+/// たどる途中のパスの部品。
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Part {
+    /// 根（絶対のパスの先頭）。
+    Root,
+    /// `.`。
+    Cur,
+    /// `..`。
+    Parent,
+    /// 名前。
+    Name(std::ffi::OsString),
+}
+
+/// パスを部品の列にする（先頭から順）。
+fn parts_of(path: &Path) -> Vec<Part> {
+    use std::path::Component;
+    path.components()
+        .map(|c| match c {
+            Component::RootDir | Component::Prefix(_) => Part::Root,
+            Component::CurDir => Part::Cur,
+            Component::ParentDir => Part::Parent,
+            Component::Normal(n) => Part::Name(n.to_os_string()),
+        })
+        .collect()
+}
+
+/// 深さ（根が 0）。
+fn depth_of(resolved: &Path) -> usize {
+    resolved
+        .components()
+        .filter(|c| matches!(c, std::path::Component::Normal(_)))
+        .count()
+}
+
+/// 出力先を、根から自前でたどって絶対の実パスにし、たどったものがすべて安全であることを確かめて、実パスを返す。
 ///
-/// 出力先が無いときは `Err(None)`（呼び手が既存の「出力先が無い」の誤りにする）。安全でなければ `Err(Some(DirFault))`。
+/// 相対のパスは今のディレクトリを起点にする。出力先が無いときは `Err(None)`（呼び手が既存の「出力先が無い」の誤りにする）。
+/// 安全でなければ `Err(Some(DirFault))`。
 pub(crate) fn secure_out_dir(path: &Path) -> Result<PathBuf, Option<DirFault>> {
-    let real = match std::fs::canonicalize(path) {
-        Ok(p) => p,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(None),
-        Err(_) => {
-            return Err(Some(DirFault {
+    let base = if path.is_absolute() {
+        None
+    } else {
+        Some(std::env::current_dir().map_err(|_| {
+            Some(DirFault {
                 depth: 0,
                 reason: DirReason::Unreadable,
-            }));
-        }
+            })
+        })?)
     };
+    secure_out_dir_in(base.as_deref(), path)
+}
+
+/// [`secure_out_dir`] の、相対のパスの起点を引数に取る版（試験が今のディレクトリを変えずに使う）。
+pub(crate) fn secure_out_dir_in(
+    base: Option<&Path>,
+    path: &Path,
+) -> Result<PathBuf, Option<DirFault>> {
     let uid = own_uid().ok_or(Some(DirFault {
         depth: 0,
         reason: DirReason::Uid,
     }))?;
-    let mut chain: Vec<&Path> = real.ancestors().collect();
-    chain.reverse();
-    let last = chain.len();
-    for (depth, dir) in chain.into_iter().enumerate() {
-        let fault = |reason| Some(DirFault { depth, reason });
-        let meta = std::fs::symlink_metadata(dir).map_err(|_| fault(DirReason::Unreadable))?;
-        // sticky の例外は祖先にだけ当てる（出力先そのものは最後の要素）。
-        let is_target = depth + 1 == last;
-        judge_dir(
-            uid,
-            meta.uid(),
-            meta.mode(),
-            meta.file_type().is_dir(),
-            !is_target,
-        )
-        .map_err(fault)?;
-        if dir_has_acl(dir).map_err(fault)? {
-            return Err(fault(DirReason::Acl));
+    // 残りの部品（先頭が次にたどるもの）。起点のパスも根から同じ規則でたどる。
+    let mut pending: std::collections::VecDeque<Part> = std::collections::VecDeque::new();
+    if let Some(base) = base {
+        pending.extend(parts_of(base));
+    }
+    pending.extend(parts_of(path));
+    let mut resolved = PathBuf::from("/");
+    let mut links = 0_usize;
+    // 根自体も祖先の規則で判定する。
+    check_dir(uid, &resolved, true)?;
+    while let Some(part) = pending.pop_front() {
+        match part {
+            Part::Root => {
+                resolved = PathBuf::from("/");
+            }
+            Part::Cur => {}
+            // リンクを解決した後の実パスで 1 つ上に戻る（根では動かない）。戻った先は判定済み。
+            Part::Parent => {
+                resolved.pop();
+            }
+            Part::Name(name) => {
+                let candidate = resolved.join(&name);
+                let fault = |reason| {
+                    Some(DirFault {
+                        depth: depth_of(&resolved),
+                        reason,
+                    })
+                };
+                let meta = match std::fs::symlink_metadata(&candidate) {
+                    Ok(m) => m,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(None),
+                    Err(_) => return Err(fault(DirReason::Unreadable)),
+                };
+                if meta.file_type().is_symlink() {
+                    links += 1;
+                    if links > MAX_LINKS {
+                        return Err(fault(DirReason::LinkLoop));
+                    }
+                    // リンクの置かれた親（`resolved`）は判定済み。リンク自体の持ち主が自分か root であること。
+                    if meta.uid() != uid && meta.uid() != 0 {
+                        return Err(fault(DirReason::LinkOwner));
+                    }
+                    let target =
+                        std::fs::read_link(&candidate).map_err(|_| fault(DirReason::Unreadable))?;
+                    // 中身を残りの部品の前に差し込む。絶対なら、先頭の根で根からやり直す。
+                    for part in parts_of(&target).into_iter().rev() {
+                        pending.push_front(part);
+                    }
+                } else {
+                    resolved = candidate;
+                    check_dir(uid, &resolved, true)?;
+                }
+            }
         }
     }
-    Ok(real)
+    // 最後に着いたディレクトリは、出力先の規則（sticky でも拒む）で判定し直す。
+    check_dir(uid, &resolved, false)?;
+    Ok(resolved)
+}
+
+/// 実パス `dir`（シンボリックリンクを含まない）が安全なディレクトリかを確かめる。`ancestor` は祖先か（出力先でないか）。
+fn check_dir(uid: u32, dir: &Path, ancestor: bool) -> Result<(), Option<DirFault>> {
+    let fault = |reason| {
+        Some(DirFault {
+            depth: depth_of(dir),
+            reason,
+        })
+    };
+    let meta = std::fs::symlink_metadata(dir).map_err(|_| fault(DirReason::Unreadable))?;
+    judge_dir(
+        uid,
+        meta.uid(),
+        meta.mode(),
+        meta.file_type().is_dir(),
+        ancestor,
+    )
+    .map_err(fault)?;
+    if dir_has_acl(dir).map_err(fault)? {
+        return Err(fault(DirReason::Acl));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -343,6 +463,128 @@ mod tests {
             mode(&top.0, 0o1777);
             assert!(secure_out_dir(&inner).is_ok());
             mode(&top.0, 0o700);
+        }
+
+        /// 安全な親の中に置いた自分のリンク越しなら書ける（リンクの先は実パスで返る）。
+        #[test]
+        fn a_link_owned_by_the_current_user_in_a_safe_parent_is_followed() {
+            let _serial = crate::process_tests::real_process_guard();
+            let target = private("od-lk-target");
+            let holder = private("od-lk-holder");
+            symlink(&target.0, holder.0.join("via")).unwrap();
+            let real = secure_out_dir(&holder.0.join("via")).unwrap();
+            assert_eq!(real, std::fs::canonicalize(&target.0).unwrap());
+        }
+
+        /// `0o777`（sticky なし）の親の中に置いたリンク越しなら拒む（リンクを付け替えられうる）。
+        #[test]
+        fn a_link_inside_a_world_writable_parent_is_refused() {
+            let _serial = crate::process_tests::real_process_guard();
+            let target = private("od-lw-target");
+            let holder = private("od-lw-holder");
+            symlink(&target.0, holder.0.join("via")).unwrap();
+            mode(&holder.0, 0o777);
+            assert_eq!(
+                secure_out_dir(&holder.0.join("via")),
+                Err(Some(DirFault {
+                    depth: depth_of(&holder.0),
+                    reason: DirReason::Writable
+                }))
+            );
+            mode(&holder.0, 0o700);
+        }
+
+        /// リンクの中にさらにリンクがあり、途中のディレクトリが安全でなければ拒む。
+        #[test]
+        fn a_chain_of_links_through_an_unsafe_directory_is_refused() {
+            let _serial = crate::process_tests::real_process_guard();
+            let safe = private("od-chain-safe");
+            let unsafe_dir = private("od-chain-unsafe");
+            let inner = unsafe_dir.0.join("inner");
+            std::fs::create_dir(&inner).unwrap();
+            mode(&inner, 0o700);
+            // l1 -> l2（安全な親の中）、l2 -> 安全でない親の下のディレクトリ。
+            let l2 = safe.0.join("l2");
+            symlink(&inner, &l2).unwrap();
+            let l1 = safe.0.join("l1");
+            symlink(&l2, &l1).unwrap();
+            mode(&unsafe_dir.0, 0o777);
+            assert_eq!(
+                secure_out_dir(&l1),
+                Err(Some(DirFault {
+                    depth: depth_of(&unsafe_dir.0),
+                    reason: DirReason::Writable
+                }))
+            );
+            mode(&unsafe_dir.0, 0o700);
+        }
+
+        /// 相対のリンクと `.`・`..` が、リンクを解決した後の実パスで正しく解決される。
+        #[test]
+        fn relative_links_dot_and_dotdot_resolve_through_the_real_path() {
+            let _serial = crate::process_tests::real_process_guard();
+            let top = private("od-rel");
+            let real = std::fs::canonicalize(&top.0).unwrap();
+            std::fs::create_dir_all(real.join("a/b")).unwrap();
+            std::fs::create_dir_all(real.join("c")).unwrap();
+            for d in ["a", "a/b", "c"] {
+                mode(&real.join(d), 0o700);
+            }
+            // `link` -> `a/b`（相対）。`link/..` は、リンクを解決した後の実パスで 1 つ上の `a`。
+            symlink("a/b", real.join("link")).unwrap();
+            assert_eq!(
+                secure_out_dir_in(None, &real.join("link").join("..")).unwrap(),
+                real.join("a")
+            );
+            // `.` は飛ばし、`..` は 1 つ上に戻る。
+            assert_eq!(
+                secure_out_dir_in(None, &real.join("./a/./b/../../c")).unwrap(),
+                real.join("c")
+            );
+            // 相対のパスは起点から。起点自体も同じ規則でたどる（起点がリンクを含んでもよい）。
+            assert_eq!(
+                secure_out_dir_in(Some(&real.join("link")), Path::new("../../c")).unwrap(),
+                real.join("c")
+            );
+            // 相対のリンクの中の `..`。
+            symlink("../c", real.join("a").join("up")).unwrap();
+            assert_eq!(
+                secure_out_dir_in(None, &real.join("a/up")).unwrap(),
+                real.join("c")
+            );
+        }
+
+        /// リンクがループしていたら拒む。
+        #[test]
+        fn a_link_loop_is_refused() {
+            let _serial = crate::process_tests::real_process_guard();
+            let top = private("od-loop");
+            symlink("self", top.0.join("self")).unwrap();
+            symlink("b", top.0.join("a")).unwrap();
+            symlink("a", top.0.join("b")).unwrap();
+            for name in ["self", "a"] {
+                assert_eq!(
+                    secure_out_dir(&top.0.join(name)),
+                    Err(Some(DirFault {
+                        depth: depth_of(&top.0),
+                        reason: DirReason::LinkLoop
+                    }))
+                );
+            }
+        }
+
+        /// macOS の `/var` -> `private/var` のような root のリンク越しでも通る。
+        #[cfg(target_os = "macos")]
+        #[test]
+        fn a_root_owned_link_in_the_path_is_followed() {
+            let _serial = crate::process_tests::real_process_guard();
+            let dir = private("od-rootlink");
+            let real = std::fs::canonicalize(&dir.0).unwrap();
+            let via_var = real
+                .strip_prefix("/private")
+                .map(|rest| Path::new("/").join(rest))
+                .expect("a temporary directory under /private on macOS");
+            assert_eq!(secure_out_dir(&via_var).unwrap(), real);
         }
 
         #[test]

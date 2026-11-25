@@ -15,8 +15,10 @@
 //! 記録の組み立て（[`build_record`]）・分解能の算出・引数の解析は device に触れない純粋な関数で、
 //! 失敗の文言は固定の英語にし、環境の値・probe の中身・パスを含めない。
 
+#[cfg(unix)]
 use crate::outdir::{DirFault, secure_out_dir};
 use crate::process::{FailureStage, TERM_GRACE, run_bounded};
+#[cfg(unix)]
 use crate::publish::{PublishError, publish_new};
 use fandhe_silicon_core::hash::sha256_bytes;
 use fandhe_silicon_core::parity::gemm_gate::{DEBUG_LAYER_ENV, SHADER_VALIDATION_ENV};
@@ -104,6 +106,7 @@ pub(crate) enum GpuError {
     /// probe を起動できない・終了コードが 0 でない・出力が上限を超える。落ちた段を持つ。
     Probe(FailureStage),
     /// 出力先のディレクトリが、自分と root 以外に名前を差し替えられうる場所にある（何も書かずに拒む）。
+    #[cfg(unix)]
     OutputDir(DirFault),
     /// 前後の probe の時刻が測定の区間を挟まない（秒の精度で `前 <= 開始 <= 終了 <= 後` が成り立たない）。
     ProbeTime(ProbeTimeFault),
@@ -140,6 +143,7 @@ impl fmt::Display for GpuError {
             Self::Precheck => f.write_str("cannot check the record file"),
             Self::FileExists => f.write_str("record file already exists"),
             Self::Probe(_) => f.write_str("probe did not succeed"),
+            #[cfg(unix)]
             Self::OutputDir(fault) => write!(f, "output directory is not safe: {fault}"),
             Self::ProbeTime(fault) => {
                 write!(f, "probe time does not bracket the measurement: {fault}")
@@ -956,15 +960,7 @@ where
     let record = build_record(config, build, &run)?;
     let mut bytes = record.to_json().map_err(GpuError::Record)?.into_bytes();
     bytes.push(b'\n');
-    publish_new(&record_path(config), &bytes).map_err(|e| match e {
-        // 最終のパスへの公開で `AlreadyExists` のときだけ「記録が既にある」。作業用のディレクトリの確保の失敗は別。
-        PublishError::Publish(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-            GpuError::FileExists
-        }
-        PublishError::Publish(e) | PublishError::Work(e) => {
-            GpuError::Record(RecordError::Io(e.kind()))
-        }
-    })?;
+    write_record(&record_path(config), &bytes)?;
     write_summary_json(
         out,
         &config.base,
@@ -978,9 +974,30 @@ where
     .map_err(|_| GpuError::Output)
 }
 
+/// 記録の 1 ファイルを公開する。最終のパスへの公開で `AlreadyExists` のときだけ [`GpuError::FileExists`]（記録が既にある）。
+/// 作業用のディレクトリの確保などの失敗は記録の失敗。Unix 以外では何も書かず非対応を返す。
+#[cfg(unix)]
+fn write_record(path: &Path, bytes: &[u8]) -> Result<(), GpuError> {
+    publish_new(path, bytes).map_err(|e| match e {
+        PublishError::Publish(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            GpuError::FileExists
+        }
+        PublishError::Publish(e) | PublishError::Work(e) => {
+            GpuError::Record(RecordError::Io(e.kind()))
+        }
+    })
+}
+
+/// Unix 以外では記録を書かない（測定の経路が無い）。
+#[cfg(not(unix))]
+fn write_record(_path: &Path, _bytes: &[u8]) -> Result<(), GpuError> {
+    Err(GpuError::Unsupported)
+}
+
 /// 出力先を [`secure_out_dir`] で実パスにして安全を確かめ、出力先をその実パスに差し替えた設定を返す。
 ///
 /// 出力先が無いときは [`GpuError::MissingDirectory`]、安全でなければ [`GpuError::OutputDir`]（何も作らない）。
+#[cfg(unix)]
 fn secure_config(config: &GpuConfig) -> Result<GpuConfig, GpuError> {
     match secure_out_dir(&config.out_dir) {
         Ok(real) => Ok(GpuConfig {
@@ -990,6 +1007,12 @@ fn secure_config(config: &GpuConfig) -> Result<GpuConfig, GpuError> {
         Err(None) => Err(GpuError::MissingDirectory),
         Err(Some(fault)) => Err(GpuError::OutputDir(fault)),
     }
+}
+
+/// Unix 以外では出力先の安全確認ができないので、何も書かず非対応を返す。
+#[cfg(not(unix))]
+fn secure_config(_config: &GpuConfig) -> Result<GpuConfig, GpuError> {
+    Err(GpuError::Unsupported)
 }
 
 /// bin の手順の順を固定して流す。外へ出る処理は引数で受ける（実行では実物、試験では差し替え）。
