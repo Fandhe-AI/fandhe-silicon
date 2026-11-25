@@ -19,7 +19,7 @@
 
 #[cfg(unix)]
 use crate::outdir::{DirFault, SecuredDir, hold_out_dir};
-use crate::process::{FailureStage, TERM_GRACE, run_bounded};
+use crate::process::{FailureStage, RunFailure, TERM_GRACE, run_bounded};
 #[cfg(unix)]
 use crate::publish::{PublishError, publish_new};
 
@@ -115,8 +115,8 @@ pub(crate) enum GpuError {
     Precheck,
     /// 書く先の記録のファイルが既にある。
     FileExists,
-    /// probe を起動できない・終了コードが 0 でない・出力が上限を超える。落ちた段を持つ。
-    Probe(FailureStage),
+    /// probe を起動できない・終了コードが 0 でない・出力が上限を超える。落ちた段（と止める段の後始末で確かめられなかったこと）を持つ。
+    Probe(RunFailure),
     /// 出力先のディレクトリが、自分と root 以外に名前を差し替えられうる場所にある（何も書かずに拒む）。
     #[cfg(unix)]
     OutputDir(DirFault),
@@ -138,8 +138,9 @@ pub(crate) enum GpuError {
     Output,
     /// 実機の機種名を読めない、または記録の機材の名前と一致しない。
     Machine,
-    /// 機種名を読むコマンドの起動・待ちが失敗した（落ちた段を持つ。文言は [`GpuError::Machine`] と同じ）。
-    MachineCommand(FailureStage),
+    /// 機種名を読むコマンドの起動・待ちが失敗した（落ちた段と止める段の後始末で確かめられなかったことを持つ。
+    /// 文言は [`GpuError::Machine`] と同じ）。
+    MachineCommand(RunFailure),
     /// この OS では測れない。
     Unsupported,
 }
@@ -179,10 +180,10 @@ impl std::error::Error for GpuError {}
 
 impl GpuError {
     /// bin の終了コード。引数の誤り（[`GpuError::Usage`]）は 2、ほかの失敗は 1。
-    /// 子の起動・待ちが失敗したときの落ちた段（それ以外の失敗は `None`）。
-    pub(crate) fn failed_stage(&self) -> Option<FailureStage> {
+    /// 子の起動・待ちが失敗したときの失敗（落ちた段と後始末で確かめられなかったこと。それ以外の失敗は `None`）。
+    pub(crate) fn process_failure(&self) -> Option<RunFailure> {
         match self {
-            Self::Probe(stage) | Self::MachineCommand(stage) => Some(*stage),
+            Self::Probe(failure) | Self::MachineCommand(failure) => Some(*failure),
             _ => None,
         }
     }
@@ -804,9 +805,9 @@ pub(crate) fn run_probe_with_grace(
     timeout: Duration,
     grace: Duration,
 ) -> Result<Vec<u8>, GpuError> {
-    let path = std::path::absolute(script).map_err(|_| GpuError::Probe(FailureStage::Arguments))?;
-    run_bounded(&path, &["probe"], timeout, grace, PROBE_MAX_BYTES)
-        .map_err(|failure| GpuError::Probe(failure.0))
+    let path = std::path::absolute(script)
+        .map_err(|_| GpuError::Probe(RunFailure(FailureStage::Arguments, None)))?;
+    run_bounded(&path, &["probe"], timeout, grace, PROBE_MAX_BYTES).map_err(GpuError::Probe)
 }
 
 /// 実機の機種名を読むコマンドを、probe と同じ時間の上限とプロセスグループの扱いで流し、標準出力を返す。
@@ -818,7 +819,7 @@ pub(crate) fn run_machine_profiler() -> Result<Vec<u8>, GpuError> {
         TERM_GRACE,
         PROFILER_MAX_BYTES,
     )
-    .map_err(|failure| GpuError::MachineCommand(failure.0))
+    .map_err(GpuError::MachineCommand)
 }
 
 /// 機種名を読むコマンドの出力から `machine_name` だけを読み、`expected` と完全一致するかを確かめる。
@@ -1148,7 +1149,7 @@ where
     }
 }
 
-/// 失敗を `err` へ書き、終了コードを返す。段があれば先に [`report_failed_stage`] の 1 行、続けて [`report_error`] の `error: <文言>`。
+/// 失敗を `err` へ書き、終了コードを返す。段があれば先に [`report_failed_stage`] の 1〜2 行、続けて [`report_error`] の `error: <文言>`。
 ///
 /// どちらも書けない・flush できないときも、終了コードは [`GpuError::exit_code`] のまま（診断の出力の失敗で変えない）。
 pub(crate) fn report_gpu_error(err: &mut impl Write, error: &GpuError) -> u8 {
@@ -1156,12 +1157,17 @@ pub(crate) fn report_gpu_error(err: &mut impl Write, error: &GpuError) -> u8 {
     report_error(err, error, error.exit_code())
 }
 
-/// 子の起動・待ちが失敗した段があれば、`process stage: <段>` の 1 行を `err` に書いて flush する。
+/// 子の起動・待ちが失敗した段があれば、`process stage: <段>` の 1 行を `err` に書いて flush する。止める段の後始末で
+/// 確かめられなかったこと（グループへの `KILL` を送れなかった・直下の子を回収できなかった）があれば、続けて
+/// `process cleanup: <種類>` の 1 行を書く（落ちた段は元のまま）。
 ///
 /// 固定の語だけで、環境の値・出力の中身・パスは含まない。書けない・flush できないときも何もしない
 /// （診断の出力の失敗で終了コードを変えない。[`report_error`] と同じ扱い）。標準出力の契約は変えない。
 fn report_failed_stage(err: &mut impl Write, error: &GpuError) {
-    if let Some(stage) = error.failed_stage() {
+    if let Some(RunFailure(stage, cleanup)) = error.process_failure() {
         let _ = writeln!(err, "process stage: {stage:?}").and_then(|()| err.flush());
+        if let Some(cleanup) = cleanup {
+            let _ = writeln!(err, "process cleanup: {cleanup:?}").and_then(|()| err.flush());
+        }
     }
 }

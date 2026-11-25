@@ -4,8 +4,8 @@
 //! 実物の `ps`・`/bin/kill` を使う試験は Unix だけで流れる。
 
 use crate::process::{
-    ChildState, FailureStage, HELPER_TIMEOUT, Observation, Ops, Outcome, POLL_STEP, Signal,
-    count_live_in_group, drive, parse_ps_stat,
+    ChildState, CleanupFault, FailureStage, HELPER_TIMEOUT, Observation, Ops, Outcome, POLL_STEP,
+    Signal, count_live_in_group, drive, parse_ps_stat,
 };
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -218,7 +218,7 @@ fn a_stopped_result_received_after_the_check_deadline_is_not_accepted() {
     let mut fake = Fake::new(&[Observation::Zombie], &[0, 0, 0, 0, 3_000]);
     fake.group_live = [Some(0)].into();
     let (outcome, events) = run(fake);
-    assert_eq!(outcome, Outcome::Failed(FailureStage::GroupStop));
+    assert_eq!(outcome, Outcome::Failed(FailureStage::GroupStop, None));
     assert!(events.ends_with(&stop_events()), "{events:?}");
     assert!(signals_precede_reaping(&events));
 }
@@ -243,7 +243,7 @@ fn a_group_that_never_stops_fails_through_the_stop_stage() {
     fake.step = Duration::from_millis(700);
     fake.group_live = std::iter::repeat_n(Some(1), 10).collect();
     let (outcome, events) = run(fake);
-    assert_eq!(outcome, Outcome::Failed(FailureStage::GroupStop));
+    assert_eq!(outcome, Outcome::Failed(FailureStage::GroupStop, None));
     assert!(events.ends_with(&stop_events()), "{events:?}");
     assert!(signals_precede_reaping(&events));
 }
@@ -253,7 +253,7 @@ fn a_ps_that_cannot_count_the_group_fails_through_the_stop_stage() {
     let mut fake = Fake::new(&[Observation::Zombie], &[0]);
     fake.group_live = [None].into();
     let (outcome, events) = run(fake);
-    assert_eq!(outcome, Outcome::Failed(FailureStage::GroupStop));
+    assert_eq!(outcome, Outcome::Failed(FailureStage::GroupStop, None));
     assert!(events.ends_with(&stop_events()), "{events:?}");
     assert!(signals_precede_reaping(&events));
 }
@@ -264,7 +264,7 @@ fn the_group_check_gives_up_without_sleeping_when_the_clock_passed_its_end_durin
     let mut fake = Fake::new(&[Observation::Zombie], &[0, 0, 0, 0, 3_000]);
     fake.group_live = [Some(1)].into();
     let (outcome, events) = run(fake);
-    assert_eq!(outcome, Outcome::Failed(FailureStage::GroupStop));
+    assert_eq!(outcome, Outcome::Failed(FailureStage::GroupStop, None));
     // 取り直した時刻が確認の期限を過ぎているので、待たずに止める段へ進む（`Sleep(POLL_STEP)` が無い）。
     assert!(!events.contains(&Event::Sleep(POLL_STEP)), "{events:?}");
     assert!(events.ends_with(&stop_events()), "{events:?}");
@@ -276,7 +276,7 @@ fn an_unreapable_leader_after_the_group_stopped_is_a_failure() {
     let mut fake = Fake::new(&[Observation::Zombie], &[0]);
     fake.reap = None;
     let (outcome, _) = run(fake);
-    assert_eq!(outcome, Outcome::Failed(FailureStage::Reap));
+    assert_eq!(outcome, Outcome::Failed(FailureStage::Reap, None));
 }
 
 #[test]
@@ -284,7 +284,7 @@ fn an_expired_deadline_stops_with_term_grace_kill_then_reaps_without_ps() {
     // 1 回目の時刻は期限内、観測の後は期限の後。
     let fake = Fake::new(&[Observation::Running], &[0, 10_001]);
     let (outcome, events) = run(fake);
-    assert_eq!(outcome, Outcome::Failed(FailureStage::Expired));
+    assert_eq!(outcome, Outcome::Failed(FailureStage::Expired, None));
     assert_eq!(events[0], Event::Observe(HELPER_TIMEOUT));
     assert_eq!(events[1..], stop_events());
     assert!(signals_precede_reaping(&events));
@@ -295,7 +295,7 @@ fn a_zombie_seen_after_the_deadline_is_stopped_unreaped_and_fails() {
     // `Z` を見た後の時刻が期限を過ぎている（`Z` と期限の競合）。
     let fake = Fake::new(&[Observation::Zombie], &[0, 10_000]);
     let (outcome, events) = run(fake);
-    assert_eq!(outcome, Outcome::Failed(FailureStage::Expired));
+    assert_eq!(outcome, Outcome::Failed(FailureStage::Expired, None));
     assert_eq!(events[0], Event::Observe(HELPER_TIMEOUT));
     assert_eq!(events[1..], stop_events());
     assert!(signals_precede_reaping(&events));
@@ -305,7 +305,7 @@ fn a_zombie_seen_after_the_deadline_is_stopped_unreaped_and_fails() {
 fn an_unobservable_child_is_stopped_like_a_timeout() {
     let fake = Fake::new(&[Observation::Unobservable], &[0]);
     let (outcome, events) = run(fake);
-    assert_eq!(outcome, Outcome::Failed(FailureStage::Unobservable));
+    assert_eq!(outcome, Outcome::Failed(FailureStage::Unobservable, None));
     assert_eq!(events[0], Event::Observe(HELPER_TIMEOUT));
     assert_eq!(events[1..], stop_events());
     assert!(signals_precede_reaping(&events));
@@ -337,7 +337,7 @@ fn a_transient_state_that_never_settles_is_stopped_by_the_deadline() {
     // 遷移の途中が続いても期限は効く。観測の後の時刻が期限を過ぎていれば、止める段へ進む。
     let fake = Fake::new(&[Observation::Transient], &[0, 10_001]);
     let (outcome, events) = run(fake);
-    assert_eq!(outcome, Outcome::Failed(FailureStage::Expired));
+    assert_eq!(outcome, Outcome::Failed(FailureStage::Expired, None));
     assert_eq!(events[0], Event::Observe(HELPER_TIMEOUT));
     assert_eq!(events[1..], stop_events());
     assert!(signals_precede_reaping(&events));
@@ -349,7 +349,11 @@ fn a_failing_group_signal_falls_back_to_killing_the_leader_before_reaping() {
     fake.term_ok = false;
     fake.kill_ok = false;
     let (outcome, events) = run(fake);
-    assert_eq!(outcome, Outcome::Failed(FailureStage::Unobservable));
+    // 落ちた段は元のまま、グループへの `KILL` を送れなかったことを後始末の失敗として添える。
+    assert_eq!(
+        outcome,
+        Outcome::Failed(FailureStage::Unobservable, Some(CleanupFault::GroupKill))
+    );
     assert_eq!(
         events,
         [
@@ -361,6 +365,42 @@ fn a_failing_group_signal_falls_back_to_killing_the_leader_before_reaping() {
         ]
     );
     assert!(signals_precede_reaping(&events));
+}
+
+#[test]
+fn a_stop_that_cannot_reap_keeps_the_original_stage_and_reports_the_cleanup() {
+    // グループへの `KILL` は送れたが回収できない。
+    let mut fake = Fake::new(&[Observation::Running], &[0, 10_001]);
+    fake.reap = None;
+    let (outcome, events) = run(fake);
+    assert_eq!(
+        outcome,
+        Outcome::Failed(FailureStage::Expired, Some(CleanupFault::Reap))
+    );
+    assert_eq!(events[1..], stop_events());
+    // グループへの `KILL` も送れず、回収もできない。
+    let mut fake = Fake::new(&[Observation::Unobservable], &[0]);
+    fake.kill_ok = false;
+    fake.reap = None;
+    let (outcome, events) = run(fake);
+    assert_eq!(
+        outcome,
+        Outcome::Failed(
+            FailureStage::Unobservable,
+            Some(CleanupFault::GroupKillAndReap)
+        )
+    );
+    assert!(events.contains(&Event::KillLeader), "{events:?}");
+    assert!(signals_precede_reaping(&events));
+}
+
+#[test]
+fn a_stop_that_reaps_a_nonzero_exit_has_no_cleanup_fault() {
+    // 止めた子の終了コードは見ない。回収できれば後始末の失敗は無い。
+    let mut fake = Fake::new(&[Observation::Running], &[0, 10_001]);
+    fake.reap = Some(false);
+    let (outcome, _) = run(fake);
+    assert_eq!(outcome, Outcome::Failed(FailureStage::Expired, None));
 }
 
 #[test]
@@ -388,7 +428,7 @@ fn an_unobservable_result_received_after_the_deadline_is_an_expiry_not_unobserva
     // 観測の後に取り直した時刻が期限を過ぎている。結果が観測できなかったでも、期限切れとして止める。
     let fake = Fake::new(&[Observation::Unobservable], &[0, 10_001]);
     let (outcome, events) = run(fake);
-    assert_eq!(outcome, Outcome::Failed(FailureStage::Expired));
+    assert_eq!(outcome, Outcome::Failed(FailureStage::Expired, None));
     assert_eq!(events[0], Event::Observe(HELPER_TIMEOUT));
     assert_eq!(events[1..], stop_events());
 }
@@ -406,7 +446,7 @@ fn no_helper_runs_when_no_time_is_left() {
     // 最初の時刻がもう期限。観測を流さず、期限切れの経路（止める段）へ進む。
     let fake = Fake::new(&[Observation::Zombie], &[10_000]);
     let (outcome, events) = run(fake);
-    assert_eq!(outcome, Outcome::Failed(FailureStage::Expired));
+    assert_eq!(outcome, Outcome::Failed(FailureStage::Expired, None));
     assert_eq!(events, stop_events());
 }
 
@@ -528,7 +568,7 @@ mod real {
         // 読み取り側が上限に達して閉じると、子は `SIGPIPE` で非ゼロで終わる。上限を超えたことを報告する。
         assert_eq!(
             sh("yes", Duration::from_secs(10)),
-            Err(RunFailure(FailureStage::OutputLimit))
+            Err(RunFailure(FailureStage::OutputLimit, None))
         );
         assert!(started.elapsed() < Duration::from_secs(10));
     }
@@ -552,7 +592,7 @@ mod real {
             let started = Instant::now();
             let result = sh(&script, Duration::from_secs(10));
             let elapsed = started.elapsed();
-            assert_eq!(result, Err(RunFailure(FailureStage::OutputTimeout)));
+            assert_eq!(result, Err(RunFailure(FailureStage::OutputTimeout, None)));
             // 読み取り待ちの失敗の経路を通った（出力の受け取りの上限の 2 秒を待った）ときだけ成功にする。
             // 別の理由（入口の確認・起動・時間切れ）で早く失敗した場合は、ここで落ちる。
             assert!(
@@ -837,11 +877,11 @@ mod real {
         assert_eq!(sh("printf ok", Duration::from_secs(10)), Ok(b"ok".to_vec()));
         assert_eq!(
             sh("exit 3", Duration::from_secs(10)),
-            Err(RunFailure(FailureStage::ExitStatus))
+            Err(RunFailure(FailureStage::ExitStatus, None))
         );
         assert_eq!(
             sh("kill -KILL $$", Duration::from_secs(10)),
-            Err(RunFailure(FailureStage::ExitStatus))
+            Err(RunFailure(FailureStage::ExitStatus, None))
         );
         // 成功のあとに見張りが残らない（正常終了では包みが見張りを止める）。
         let dir = TempDir::new("wrapper-clean");

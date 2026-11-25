@@ -34,7 +34,8 @@
 //! `wait` させ、呼び手は止まらずに返る。ブロックする `wait` を呼び手の経路に残さない。
 //! `ps`・`/bin/kill` の起動も時間の上限つきで、観測は `min(2 秒, 残り時間)`、そのほかは 2 秒。
 //! 読み取りスレッドは `join` しない（孫が標準出力を持ち続けても詰まらない）。
-//! 失敗は落ちた段 [`FailureStage`] だけを持つ [`RunFailure`] で、出力の中身・パスは外へ出さない。
+//! 失敗は落ちた段 [`FailureStage`] と、止める段の後始末で確かめられなかったこと [`CleanupFault`]（あれば）を持つ
+//! [`RunFailure`] で、出力の中身・パスは外へ出さない。
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -80,9 +81,22 @@ pub(crate) enum FailureStage {
     Unsupported,
 }
 
-/// 起動・待ち・読み取りの失敗（値を含まない。落ちた段だけを持つ）。
+/// 止める段（[`stop`]）の後始末で確かめられなかったこと。固定の種類だけで、出力の中身・パスは含まない。
+///
+/// 落ちた段（[`FailureStage`]）は元のまま保ち、これは診断のために添えるだけ。成否の判定には使わない。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct RunFailure(pub(crate) FailureStage);
+pub(crate) enum CleanupFault {
+    /// グループへの `KILL` を送れず、直下の子だけを止めた（グループの子孫が残りうる）。直下の子は回収できた。
+    GroupKill,
+    /// グループへの `KILL` は送れたが、直下の子を上限内に回収できなかった。
+    Reap,
+    /// グループへの `KILL` を送れず、直下の子も上限内に回収できなかった。
+    GroupKillAndReap,
+}
+
+/// 起動・待ち・読み取りの失敗（値を含まない）。落ちた段と、止める段の後始末で確かめられなかったこと（あれば）を持つ。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RunFailure(pub(crate) FailureStage, pub(crate) Option<CleanupFault>);
 
 /// 待ちの 1 回の前に、期限に達していて子を止める段へ進むべきか（残り 0 を含む）。
 pub(crate) fn must_terminate_before_poll(now: Instant, deadline: Instant) -> bool {
@@ -172,8 +186,8 @@ pub(crate) enum Outcome {
         /// 終了コードが 0 か（シグナル終了は偽）。
         success: bool,
     },
-    /// 失敗。落ちた段を持つ。
-    Failed(FailureStage),
+    /// 失敗。落ちた段と、止める段の後始末で確かめられなかったこと（止める段を通らなかった・全部確かめられたら `None`）。
+    Failed(FailureStage, Option<CleanupFault>),
 }
 
 /// [`drive`] が外へ出る操作。実行では実物、試験では差し替える。
@@ -198,15 +212,30 @@ pub(crate) trait Ops {
 /// 止める段。未回収のままグループへ `TERM`、猶予、`KILL`（送れなければ直下の子を直に止める）、回収する。
 ///
 /// 全部の失敗の経路がここを通る。シグナルは必ず回収の前で、最後のシグナルの後の回収は `ps` に依存しない。
+/// 落ちた段は `stage` のまま返し、グループへの `KILL` を送れなかった・直下の子を回収できなかったことは
+/// [`CleanupFault`] として添える（[`stop_cleanup`]）。
 pub(crate) fn stop<O: Ops>(ops: &mut O, grace: Duration, stage: FailureStage) -> Outcome {
+    Outcome::Failed(stage, stop_cleanup(ops, grace))
+}
+
+/// 止める段の本体。`TERM`、猶予、`KILL`（送れなければ直下の子を直に止める）、回収の順に行い、確かめられなかったことを返す。
+///
+/// 回収の結果は、終了コードによらず回収できたか（`Some`）だけを見る（止めた子の終了コードは失敗の分類に使わない）。
+fn stop_cleanup<O: Ops>(ops: &mut O, grace: Duration) -> Option<CleanupFault> {
     if ops.signal(Signal::Term, HELPER_TIMEOUT) {
         ops.sleep(grace);
     }
-    if !ops.signal(Signal::Kill, HELPER_TIMEOUT) {
+    let group_killed = ops.signal(Signal::Kill, HELPER_TIMEOUT);
+    if !group_killed {
         ops.kill_leader();
     }
-    let _ = ops.reap(HELPER_TIMEOUT);
-    Outcome::Failed(stage)
+    let reaped = ops.reap(HELPER_TIMEOUT).is_some();
+    match (group_killed, reaped) {
+        (true, true) => None,
+        (false, true) => Some(CleanupFault::GroupKill),
+        (true, false) => Some(CleanupFault::Reap),
+        (false, false) => Some(CleanupFault::GroupKillAndReap),
+    }
 }
 
 /// グループに `Z` 以外が居なくなったことを、[`HELPER_TIMEOUT`] を上限に確かめる。確かめられなければ `false`。
@@ -273,7 +302,7 @@ pub(crate) fn drive<O: Ops>(ops: &mut O, deadline: Instant, grace: Duration) -> 
                 }
                 return match ops.reap(HELPER_TIMEOUT) {
                     Some(success) => Outcome::Exited { success },
-                    None => Outcome::Failed(FailureStage::Reap),
+                    None => Outcome::Failed(FailureStage::Reap, None),
                 };
             }
             Observation::Unobservable => return stop(ops, grace, FailureStage::Unobservable),
@@ -289,7 +318,7 @@ pub(crate) use unix::WATCHER_WRAPPER;
 mod unix {
     use super::{
         ChildState, FailureStage, HELPER_TIMEOUT, Observation, Ops, Outcome, RunFailure, Signal,
-        count_live_in_group, drive, parse_ps_stat, stop,
+        count_live_in_group, drive, parse_ps_stat, stop_cleanup,
     };
     use std::io::Read;
     use std::path::Path;
@@ -543,13 +572,13 @@ exit $?"#;
     ) -> Result<Vec<u8>, RunFailure> {
         let deadline = Instant::now()
             .checked_add(timeout)
-            .ok_or(RunFailure(FailureStage::Arguments))?;
+            .ok_or(RunFailure(FailureStage::Arguments, None))?;
         let limit = u64::try_from(max_bytes)
             .ok()
             .and_then(|n| n.checked_add(1))
-            .ok_or(RunFailure(FailureStage::Arguments))?;
+            .ok_or(RunFailure(FailureStage::Arguments, None))?;
         if !children_are_reapable(deadline) {
-            return Err(RunFailure(FailureStage::Precondition));
+            return Err(RunFailure(FailureStage::Precondition, None));
         }
         let mut command = Command::new("/bin/sh");
         command
@@ -562,11 +591,11 @@ exit $?"#;
         std::os::unix::process::CommandExt::process_group(&mut command, 0);
         // 入口の確認に時間を使ったので、起動の直前にも全体の期限を確かめる。
         if Instant::now() >= deadline {
-            return Err(RunFailure(FailureStage::Expired));
+            return Err(RunFailure(FailureStage::Expired, None));
         }
         let mut child = command
             .spawn()
-            .map_err(|_| RunFailure(FailureStage::Spawn))?;
+            .map_err(|_| RunFailure(FailureStage::Spawn, None))?;
         let stdout = child.stdout.take();
         // 親が持つ書き込み端。関数を出るまで（`drive` の停止・回収と出力の受け取りが済むまで）閉じない。
         let _watch_guard = child.stdin.take();
@@ -575,8 +604,10 @@ exit $?"#;
             child: Some(child),
         };
         let Some(stdout) = stdout else {
-            stop(&mut ops, grace, FailureStage::Spawn);
-            return Err(RunFailure(FailureStage::Spawn));
+            return Err(RunFailure(
+                FailureStage::Spawn,
+                stop_cleanup(&mut ops, grace),
+            ));
         };
         let (tx, rx) = mpsc::channel();
         let spawned = thread::Builder::new().spawn(move || {
@@ -586,8 +617,10 @@ exit $?"#;
             let _ = tx.send(read.map(|_| bytes));
         });
         if spawned.is_err() {
-            stop(&mut ops, grace, FailureStage::Spawn);
-            return Err(RunFailure(FailureStage::Spawn));
+            return Err(RunFailure(
+                FailureStage::Spawn,
+                stop_cleanup(&mut ops, grace),
+            ));
         }
         // 読み取りは起動直後から動かしたまま、先に終了の観測とグループの停止を行い、その後で出力を受け取る
         // （標準出力を継承した子孫が残っていても、グループへの `KILL` で止まれば読み切れる）。
@@ -599,9 +632,9 @@ exit $?"#;
                 // （期限を過ぎた後始末のせいで成功が失敗に化けないようにする）。
                 match rx.recv_timeout(HELPER_TIMEOUT) {
                     Ok(Ok(bytes)) if bytes.len() <= max_bytes => Ok(bytes),
-                    Ok(Ok(_)) => Err(RunFailure(FailureStage::OutputLimit)),
-                    Ok(Err(_)) => Err(RunFailure(FailureStage::OutputRead)),
-                    Err(_) => Err(RunFailure(FailureStage::OutputTimeout)),
+                    Ok(Ok(_)) => Err(RunFailure(FailureStage::OutputLimit, None)),
+                    Ok(Err(_)) => Err(RunFailure(FailureStage::OutputRead, None)),
+                    Err(_) => Err(RunFailure(FailureStage::OutputTimeout, None)),
                 }
             }
             Outcome::Exited { success: false } => {
@@ -609,12 +642,12 @@ exit $?"#;
                 // 子の停止と回収は `drive` が済ませているので、読み取りの結果が届くのを固定の上限で待って分類だけを変える。
                 match rx.recv_timeout(HELPER_TIMEOUT) {
                     Ok(Ok(bytes)) if bytes.len() > max_bytes => {
-                        Err(RunFailure(FailureStage::OutputLimit))
+                        Err(RunFailure(FailureStage::OutputLimit, None))
                     }
-                    _ => Err(RunFailure(FailureStage::ExitStatus)),
+                    _ => Err(RunFailure(FailureStage::ExitStatus, None)),
                 }
             }
-            Outcome::Failed(stage) => Err(RunFailure(stage)),
+            Outcome::Failed(stage, cleanup) => Err(RunFailure(stage, cleanup)),
         }
     }
 }
@@ -648,5 +681,5 @@ pub(crate) fn run_bounded(
     _grace: Duration,
     _max_bytes: usize,
 ) -> Result<Vec<u8>, RunFailure> {
-    Err(RunFailure(FailureStage::Unsupported))
+    Err(RunFailure(FailureStage::Unsupported, None))
 }

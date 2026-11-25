@@ -13,7 +13,7 @@ use crate::gpu::{
     report_gpu_error, resolution_of, run_main, run_probe, run_probe_with_grace, run_steps,
     run_with, target_features_from, validation_layers_from,
 };
-use crate::process::FailureStage;
+use crate::process::{CleanupFault, FailureStage, RunFailure};
 use crate::test_dir::TempDir;
 use fandhe_silicon_core::hash::sha256_bytes;
 use measure_clock_resolution::{ResolutionError, runs};
@@ -457,7 +457,7 @@ fn run_with_failing_probe(fail_at: usize, tag: &str) -> (Result<(), GpuError>, b
         || {
             probes.set(probes.get() + 1);
             if probes.get() == fail_at {
-                Err(GpuError::Probe(FailureStage::ExitStatus))
+                Err(GpuError::Probe(RunFailure(FailureStage::ExitStatus, None)))
             } else {
                 Ok(probe_json("2000-01-01T00:02:00Z"))
             }
@@ -476,7 +476,10 @@ fn run_with_failing_probe(fail_at: usize, tag: &str) -> (Result<(), GpuError>, b
 #[test]
 fn a_failing_probe_before_stops_the_measurement_and_writes_nothing() {
     let (result, measured, files, out_empty) = run_with_failing_probe(1, "pre");
-    assert_eq!(result, Err(GpuError::Probe(FailureStage::ExitStatus)));
+    assert_eq!(
+        result,
+        Err(GpuError::Probe(RunFailure(FailureStage::ExitStatus, None)))
+    );
     assert!(!measured);
     assert_eq!(files, 0);
     assert!(out_empty);
@@ -485,7 +488,10 @@ fn a_failing_probe_before_stops_the_measurement_and_writes_nothing() {
 #[test]
 fn a_failing_probe_after_writes_nothing() {
     let (result, measured, files, out_empty) = run_with_failing_probe(2, "post");
-    assert_eq!(result, Err(GpuError::Probe(FailureStage::ExitStatus)));
+    assert_eq!(
+        result,
+        Err(GpuError::Probe(RunFailure(FailureStage::ExitStatus, None)))
+    );
     assert!(measured);
     assert_eq!(files, 0);
     assert!(out_empty);
@@ -659,7 +665,7 @@ mod probe_process {
         let path = script(&dir, "printf '{}'\nexit 1");
         assert_eq!(
             run_probe(&path),
-            Err(GpuError::Probe(FailureStage::ExitStatus))
+            Err(GpuError::Probe(RunFailure(FailureStage::ExitStatus, None)))
         );
     }
 
@@ -672,7 +678,7 @@ mod probe_process {
         assert!(matches!(run_probe(&path), Err(GpuError::Probe(_))));
         assert_eq!(
             run_probe(&dir.0.join("absent.sh")),
-            Err(GpuError::Probe(FailureStage::ExitStatus))
+            Err(GpuError::Probe(RunFailure(FailureStage::ExitStatus, None)))
         );
     }
 
@@ -695,9 +701,10 @@ mod probe_process {
             assert!(
                 matches!(
                     run_probe_with_grace(&path, Duration::from_secs(2), Duration::from_millis(100)),
-                    Err(GpuError::Probe(
-                        FailureStage::Expired | FailureStage::Unobservable
-                    ))
+                    Err(GpuError::Probe(RunFailure(
+                        FailureStage::Expired | FailureStage::Unobservable,
+                        _
+                    )))
                 ),
                 "a probe that never ends must fail at the deadline"
             );
@@ -793,9 +800,10 @@ mod probe_process {
         assert!(
             matches!(
                 run_probe_with_grace(&path, Duration::from_millis(200), Duration::from_millis(50)),
-                Err(GpuError::Probe(
-                    FailureStage::Expired | FailureStage::Unobservable
-                ))
+                Err(GpuError::Probe(RunFailure(
+                    FailureStage::Expired | FailureStage::Unobservable,
+                    _
+                )))
             ),
             "a probe that ends after its deadline must fail"
         );
@@ -823,7 +831,10 @@ mod probe_process {
             clock(&secs),
             base_of(&config),
         );
-        assert_eq!(result, Err(GpuError::Probe(FailureStage::ExitStatus)));
+        assert_eq!(
+            result,
+            Err(GpuError::Probe(RunFailure(FailureStage::ExitStatus, None)))
+        );
         assert!(!measured.get());
         assert_eq!(std::fs::read_dir(&out_dir).unwrap().count(), 0);
     }
@@ -1552,30 +1563,56 @@ fn report_through_run_main_path(error: &GpuError, err: &mut impl std::io::Write)
 #[test]
 fn the_failed_stage_line_reaches_err_before_the_error_line() {
     let mut err = Vec::new();
-    let code = report_through_run_main_path(&GpuError::Probe(FailureStage::Expired), &mut err);
+    let code = report_through_run_main_path(
+        &GpuError::Probe(RunFailure(FailureStage::Expired, None)),
+        &mut err,
+    );
     assert_eq!(code, 1);
     assert_eq!(
         String::from_utf8(err).unwrap(),
         "process stage: Expired\nerror: probe did not succeed\n"
     );
     let mut err = Vec::new();
-    let code =
-        report_through_run_main_path(&GpuError::MachineCommand(FailureStage::Spawn), &mut err);
+    let code = report_through_run_main_path(
+        &GpuError::MachineCommand(RunFailure(FailureStage::Spawn, None)),
+        &mut err,
+    );
     assert_eq!(code, 1);
     assert_eq!(
         String::from_utf8(err).unwrap(),
         "process stage: Spawn\nerror: machine name could not be confirmed\n"
     );
+    // 止める段の後始末で確かめられなかったことがあれば、元の段の行の後に後始末の行を出す（段は元のまま）。
+    for (cleanup, name) in [
+        (CleanupFault::GroupKill, "GroupKill"),
+        (CleanupFault::Reap, "Reap"),
+        (CleanupFault::GroupKillAndReap, "GroupKillAndReap"),
+    ] {
+        let mut err = Vec::new();
+        let error = GpuError::Probe(RunFailure(FailureStage::Expired, Some(cleanup)));
+        assert_eq!(report_through_run_main_path(&error, &mut err), 1);
+        assert_eq!(
+            String::from_utf8(err).unwrap(),
+            format!(
+                "process stage: Expired\nprocess cleanup: {name}\nerror: probe did not succeed\n"
+            )
+        );
+    }
     // 段の無い失敗は段の行を出さない。
     let mut err = Vec::new();
     assert_eq!(report_through_run_main_path(&GpuError::Source, &mut err), 1);
-    assert!(!String::from_utf8(err).unwrap().contains("process stage"));
+    let text = String::from_utf8(err).unwrap();
+    assert!(!text.contains("process stage"));
+    assert!(!text.contains("process cleanup"));
 }
 
 #[test]
 fn a_failing_err_does_not_change_the_exit_code_or_panic() {
     assert_eq!(
-        report_through_run_main_path(&GpuError::Probe(FailureStage::GroupStop), &mut BrokenErr),
+        report_through_run_main_path(
+            &GpuError::Probe(RunFailure(FailureStage::GroupStop, None)),
+            &mut BrokenErr
+        ),
         1
     );
     assert_eq!(
@@ -1679,23 +1716,38 @@ fn a_temporary_file_failure_is_a_record_failure_not_an_existing_record() {
 ///
 /// 出力先の固定はプロセス全体の cwd を変えるので、1 プロセスの複数スレッドで流れる試験の中では行わない。内側は
 /// `--test-threads=1` の別プロセスで、cwd を変えても他の試験に影響しない（SIGINT の試験と同じ形）。
+///
+/// 内側は本体を最後まで流した後に、試験の名前を含む完了の印の 1 行を標準出力に書く（`--nocapture` で外側へ届く）。
+/// 外側は終了ステータスに加えて、その印が出たことを確かめる（名前のずれで 0 件の実行のまま成功にしない）。
 fn in_child_process(test: &str, body: impl FnOnce()) {
     const MARKER: &str = "FANDHE_GPU_PIN_INNER";
+    let done = format!("{MARKER}_DONE gpu_tests::{test}");
     if std::env::var_os(MARKER).is_some() {
         body();
+        // libtest は `test <名前> ... ` を改行なしで先に出すので、印を独立した行にするため改行から書く。
+        println!("\n{done}");
         return;
     }
     let _serial = crate::process_tests::real_process_guard();
     let output = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", &format!("gpu_tests::{test}"), "--test-threads=1"])
+        .args([
+            "--exact",
+            &format!("gpu_tests::{test}"),
+            "--test-threads=1",
+            "--nocapture",
+        ])
         .env(MARKER, "1")
         .output()
         .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
         output.status.success(),
-        "the inner test failed:\n{}\n{}",
-        String::from_utf8_lossy(&output.stdout),
+        "the inner test failed:\n{stdout}\n{}",
         String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        stdout.lines().any(|line| line == done),
+        "the inner test did not run to the end:\n{stdout}"
     );
 }
 
