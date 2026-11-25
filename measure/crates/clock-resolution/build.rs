@@ -58,6 +58,8 @@ fn main() {
     );
 
     // rustc に渡る追加のフラグ（`RUSTFLAGS`・設定ファイルの `rustflags` を含む）が空でないかだけを埋める（値は埋めない）。
+    // `cargo rustc -- <flags>` で最終のターゲットにだけ直に渡したフラグは `CARGO_ENCODED_RUSTFLAGS` に表れず、
+    // ここでは検出できない（印を付けるビルドの手順の側で使わない）。
     let flags_set = std::env::var_os("CARGO_ENCODED_RUSTFLAGS").is_some_and(|v| !v.is_empty());
     emit(
         "CLOCK_RESOLUTION_RUSTFLAGS_SET",
