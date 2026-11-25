@@ -1111,6 +1111,10 @@ fn target_features_are_sorted_deduplicated_and_validated() {
 }
 
 /// このテストのビルドが埋めた値は、埋めた形のまま記録の値になる（手元の target の feature の名前がすべて通る）。
+///
+/// プロファイルは、このテスト自体のビルドの条件で結果が決まる。標準の dev・release で上書きが無ければ受け、
+/// そうでなければ拒む（`CARGO_PROFILE_DEV_DEBUG=0` などで流したときも、拒むことを確かめるだけで失敗にしない）。
+/// 標準だけを受ける規則そのものは、固定の入力の試験（`profile_from`・`reject_profile_overrides`）が確かめる。
 #[test]
 fn the_embedded_build_settings_are_recordable() {
     let features = target_features_from(env!("CLOCK_RESOLUTION_TARGET_FEATURES")).unwrap();
@@ -1118,7 +1122,17 @@ fn the_embedded_build_settings_are_recordable() {
     let mut sorted = names.clone();
     sorted.sort();
     assert_eq!(names, sorted);
-    assert!(embedded_build_profile().is_ok());
+    let standard = env!("CLOCK_RESOLUTION_PROFILE_OVERRIDES").is_empty()
+        && matches!(
+            (
+                env!("CLOCK_RESOLUTION_PROFILE"),
+                env!("CLOCK_RESOLUTION_PROFILE_DIR"),
+                env!("CLOCK_RESOLUTION_OPT_LEVEL"),
+                cfg!(debug_assertions),
+            ),
+            ("debug", "debug", "0", true) | ("release", "release", "3", false)
+        );
+    assert_eq!(embedded_build_profile().is_ok(), standard);
 }
 
 #[test]
@@ -1429,7 +1443,7 @@ fn the_build_step_fails_without_the_pin_before_the_source_the_machine_check_or_a
 }
 
 /// 前後の probe の時刻と測定の開始・終了（`WALL_START` から 10 秒）を与えて `run_with` を流す。
-/// 返すのは結果・書かれたファイルの数。
+/// 返すのは結果・書かれた記録（`.json` で終わる名前）の数。公開で残す一時のファイルは数えない。
 fn run_with_probe_times(tag: &str, before: &str, after: &str) -> (Result<(), GpuError>, usize) {
     let dir = TempDir::new(tag);
     let config = config_in(&dir.0);
@@ -1447,7 +1461,17 @@ fn run_with_probe_times(tag: &str, before: &str, after: &str) -> (Result<(), Gpu
         clock(&secs),
         base_of(&config),
     );
-    (result, std::fs::read_dir(&dir.0).unwrap().count())
+    let records = std::fs::read_dir(&dir.0)
+        .unwrap()
+        .filter(|e| {
+            e.as_ref()
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .ends_with(".json")
+        })
+        .count();
+    (result, records)
 }
 
 #[test]
@@ -1560,7 +1584,7 @@ fn a_failing_err_does_not_change_the_exit_code_or_panic() {
     );
 }
 
-/// 中断した実行が残した一時のファイルは、事前確認に引っかからず、次の実行を妨げず、消されない。
+/// 中断した実行が残した一時のファイルは、事前確認に引っかからず、次の実行を妨げず、消されない（今の実行の分も消さない）。
 #[test]
 fn a_temporary_file_left_by_an_interrupted_write_does_not_block_the_same_run_id() {
     let dir = TempDir::new("stale-temp");
@@ -1572,13 +1596,19 @@ fn a_temporary_file_left_by_an_interrupted_write_does_not_block_the_same_run_id(
     assert!(measured);
     assert!(dir.0.join(format!("{RUN_ID}.json")).is_file());
     assert_eq!(std::fs::read(&stale).unwrap(), b"half");
-    // 記録は 1 つだけ（一時のファイルの名前は `.json` で終わらず、片づけ済みの今の実行の分は残らない）。
+    // 記録は 1 つだけ。一時のファイルの名前は `.t` で始まり `.json` で終わらない。今の実行の一時のファイルも消さずに残る
+    // （記録と同じ inode のハードリンク。消すのは実行者）。
     let mut names: Vec<String> = std::fs::read_dir(&dir.0)
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
     names.sort();
-    assert_eq!(names, [".tstale".to_owned(), format!("{RUN_ID}.json")]);
+    let records: Vec<&String> = names.iter().filter(|n| n.ends_with(".json")).collect();
+    assert_eq!(records, [&format!("{RUN_ID}.json")]);
+    let temps: Vec<&String> = names.iter().filter(|n| n.starts_with(".t")).collect();
+    assert_eq!(temps.len(), 2, "{names:?}");
+    assert!(temps.contains(&&".tstale".to_owned()));
+    assert_eq!(names.len(), 3, "{names:?}");
 }
 
 /// 自分と root 以外が書き込める出力先は、どの手順も流さず何も作らずに拒む（終了コード 1）。
@@ -1702,8 +1732,8 @@ fn a_path_swapped_after_the_pin_does_not_redirect_the_record() {
                     .file_type()
                     .is_symlink()
             );
-            // 検査したディレクトリには、記録以外（一時のファイル）が残らない。
-            assert_eq!(std::fs::read_dir(&moved).unwrap().count(), 1);
+            // 検査したディレクトリには、記録と、記録と同じ inode の一時のファイル（消さずに残す）だけがある。
+            assert_eq!(std::fs::read_dir(&moved).unwrap().count(), 2);
         },
     );
 }
@@ -1791,8 +1821,8 @@ fn relative_paths_run_to_the_end_with_the_real_pin_and_children_keep_the_origina
             // 記録は検査したディレクトリにでき、cwd はそこに固定されている。
             assert!(real_out.join(format!("{RUN_ID}.json")).is_file());
             assert_eq!(std::fs::canonicalize(".").unwrap(), real_out);
-            // 出力先には記録のほかに何も残らない。
-            assert_eq!(std::fs::read_dir(&real_out).unwrap().count(), 1);
+            // 出力先には、記録と、記録と同じ inode の一時のファイル（消さずに残す）だけがある。
+            assert_eq!(std::fs::read_dir(&real_out).unwrap().count(), 2);
             // probe の cwd は出力先ではない（固定より前に起動した）。
             let probe_cwd = std::fs::read_to_string(real_base.join("cwd.txt")).unwrap();
             assert_eq!(Path::new(probe_cwd.trim()), real_base);
