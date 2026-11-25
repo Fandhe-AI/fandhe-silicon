@@ -132,6 +132,8 @@ pub(crate) enum GpuError {
     Resolution(ResolutionError),
     /// 値が記録の欄の形に合わない、または測定の結果が投入の回数と食い違う。
     Value,
+    /// この bin のビルドが記録を作れる形でない（何も測らずに拒む。理由は固定の種類だけ）。
+    Build(BuildFault),
     /// 記録を作れない・書けない。
     Record(RecordError),
     /// 標準出力に書けない。
@@ -166,6 +168,7 @@ impl fmt::Display for GpuError {
             Self::Source => f.write_str("kernel source is unreadable or differs from the pin"),
             Self::Resolution(e) => write!(f, "resolution unavailable: {e}"),
             Self::Value => f.write_str("value cannot be recorded"),
+            Self::Build(fault) => write!(f, "build cannot be recorded: {fault}"),
             Self::Record(e) => write!(f, "record failed: {e}"),
             Self::Output => f.write_str("cannot write the output"),
             Self::Machine | Self::MachineCommand(_) => {
@@ -322,6 +325,35 @@ pub(crate) fn parse_gpu_args(args: &[String]) -> Result<GpuConfig, GpuError> {
     })
 }
 
+/// この bin のビルドを記録に使えない理由。文言は固定の英語で、値・パスを含まない。
+///
+/// 直すのが再ビルドか引数かを見分けられるように、条件ごとに分ける。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BuildFault {
+    /// ビルドの印が無い（印を付けるビルドの手順で作っていない）。
+    Unpinned,
+    /// ビルドの印の commit が `--repo-commit` と一致しない。
+    CommitMismatch,
+    /// rustc に追加のフラグが渡った。
+    ExtraRustflags,
+    /// コード生成に関わるプロファイルの上書きが環境変数に在った。
+    ProfileOverride,
+    /// プロファイルが標準の dev・release のどちらでもない。
+    Profile,
+}
+
+impl fmt::Display for BuildFault {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Unpinned => "the build has no pin mark",
+            Self::CommitMismatch => "the pinned commit differs from --repo-commit",
+            Self::ExtraRustflags => "extra rustc flags were set",
+            Self::ProfileOverride => "profile overrides were set in the environment",
+            Self::Profile => "the build profile is neither the standard dev nor release",
+        })
+    }
+}
+
 /// ビルドの設定から決まる欄。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct BuildInfo {
@@ -344,7 +376,7 @@ pub(crate) fn cargo_lock_sha256() -> Result<Sha256, GpuError> {
 
 /// ビルドで観測した値から、記録の `build_profile` を決める。
 ///
-/// 受けるのは次の 2 組だけで、ほかは [`GpuError::Value`]（別のビルドの形を記録の値に寄せない）。
+/// 受けるのは次の 2 組だけで、ほかは [`BuildFault::Profile`]（別のビルドの形を記録の値に寄せない）。
 /// - `dev`: `PROFILE=debug`・ディレクトリ名 `debug`・`OPT_LEVEL=0`・`debug_assertions` が真
 /// - `release`: `PROFILE=release`・ディレクトリ名 `release`・`OPT_LEVEL=3`・`debug_assertions` が偽
 ///
@@ -359,11 +391,11 @@ pub(crate) fn profile_from(
     match (profile, dir, opt_level, debug_assertions) {
         ("debug", "debug", "0", true) => Ok(BuildProfile::Dev),
         ("release", "release", "3", false) => Ok(BuildProfile::Release),
-        _ => Err(GpuError::Value),
+        _ => Err(GpuError::Build(BuildFault::Profile)),
     }
 }
 
-/// コード生成に関わるプロファイルの上書きが環境変数に 1 つでも在れば [`GpuError::Value`]。
+/// コード生成に関わるプロファイルの上書きが環境変数に 1 つでも在れば [`BuildFault::ProfileOverride`]。
 ///
 /// `overrides` は `build.rs` が埋めた、在った変数の名前のコンマ区切り（無ければ空）。
 /// 見ているのは環境変数の上書きだけで、Cargo の設定ファイルの上書きは見ない。
@@ -371,11 +403,12 @@ pub(crate) fn reject_profile_overrides(overrides: &str) -> Result<(), GpuError> 
     if overrides.is_empty() {
         Ok(())
     } else {
-        Err(GpuError::Value)
+        Err(GpuError::Build(BuildFault::ProfileOverride))
     }
 }
 
-/// ビルドの印が無い、またはビルド元の commit が `--repo-commit` と一致しないビルドなら [`GpuError::Value`]。
+/// ビルドの印が無ければ [`BuildFault::Unpinned`]、ビルド元の commit が `--repo-commit` と一致しなければ
+/// [`BuildFault::CommitMismatch`]。
 ///
 /// `pinned` は `build.rs` が環境変数 `CLOCK_RESOLUTION_PINNED_BUILD` から埋めた値で、40 桁の小文字の 16 進
 /// （ビルド元の commit の SHA）のときだけ非空になる。空なら拒み、非空でも `repo_commit` と食い違えば拒む。
@@ -386,14 +419,16 @@ pub(crate) fn reject_unpinned_build(pinned: &str, repo_commit: &str) -> Result<(
         && pinned
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
-    if is_commit_id && pinned == repo_commit {
-        Ok(())
+    if !is_commit_id {
+        Err(GpuError::Build(BuildFault::Unpinned))
+    } else if pinned != repo_commit {
+        Err(GpuError::Build(BuildFault::CommitMismatch))
     } else {
-        Err(GpuError::Value)
+        Ok(())
     }
 }
 
-/// rustc に追加のフラグが渡ったビルドなら [`GpuError::Value`]。
+/// rustc に追加のフラグが渡ったビルドなら [`BuildFault::ExtraRustflags`]。
 ///
 /// `flags_set` は `build.rs` が埋めた印（フラグが空でなければ `"1"`、空なら空文字）。`RUSTFLAGS` や設定ファイルの
 /// `rustflags` は、コード生成を変えて記録の `build_profile`・`target_features` を実際と食い違わせうるので通さない。
@@ -401,7 +436,7 @@ pub(crate) fn reject_extra_rustflags(flags_set: &str) -> Result<(), GpuError> {
     if flags_set.is_empty() {
         Ok(())
     } else {
-        Err(GpuError::Value)
+        Err(GpuError::Build(BuildFault::ExtraRustflags))
     }
 }
 

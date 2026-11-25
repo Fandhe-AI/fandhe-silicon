@@ -6,12 +6,12 @@
 //! device を使う 1 本は `#[ignore]` 付きで、通常の実行では流れない。`bash` と `python3` が無ければ失敗させる（skip しない）。
 
 use crate::gpu::{
-    BuildInfo, GPU_MEASURED, GPU_WARMUP, GpuConfig, GpuError, LIBRARY_VERSIONS, PROBE_MAX_BYTES,
-    ProbeTimeFault, RunValues, build_record, cargo_lock_sha256, check_launch_total,
-    check_probes_bracket, confirm_machine_named, embedded_build_profile, parse_gpu_args,
-    profile_from, reject_extra_rustflags, reject_profile_overrides, reject_unpinned_build,
-    report_gpu_error, resolution_of, run_main, run_probe, run_probe_with_grace, run_steps,
-    run_with, target_features_from, validation_layers_from,
+    BuildFault, BuildInfo, GPU_MEASURED, GPU_WARMUP, GpuConfig, GpuError, LIBRARY_VERSIONS,
+    PROBE_MAX_BYTES, ProbeTimeFault, RunValues, build_record, cargo_lock_sha256,
+    check_launch_total, check_probes_bracket, confirm_machine_named, embedded_build_profile,
+    parse_gpu_args, profile_from, reject_extra_rustflags, reject_profile_overrides,
+    reject_unpinned_build, report_gpu_error, resolution_of, run_main, run_probe,
+    run_probe_with_grace, run_steps, run_with, target_features_from, validation_layers_from,
 };
 use crate::process::{CleanupFault, FailureStage, RunFailure};
 use crate::test_dir::TempDir;
@@ -1039,7 +1039,7 @@ fn the_profile_is_recorded_only_for_the_two_standard_builds() {
     for (profile, dir, opt, assertions) in rejected {
         assert_eq!(
             profile_from(profile, dir, opt, assertions),
-            Err(GpuError::Value),
+            Err(GpuError::Build(BuildFault::Profile)),
             "{profile:?} {dir:?} {opt:?} {assertions}"
         );
     }
@@ -1153,7 +1153,7 @@ fn the_current_build_info_carries_the_embedded_settings() {
         Ok(current) => current,
         Err(e) => {
             // `Err` を許すのは、埋めた印が空のときだけ。40 桁の SHA が埋まっているのに `Err` なら失敗にする。
-            assert_eq!(e, GpuError::Value);
+            assert_eq!(e, GpuError::Build(BuildFault::Unpinned));
             assert_eq!(
                 env!("CLOCK_RESOLUTION_PINNED_BUILD"),
                 "",
@@ -1279,18 +1279,49 @@ fn a_profile_override_in_the_environment_is_refused() {
     assert_eq!(reject_profile_overrides(""), Ok(()));
     assert_eq!(
         reject_profile_overrides("CARGO_PROFILE_RELEASE_LTO"),
-        Err(GpuError::Value)
+        Err(GpuError::Build(BuildFault::ProfileOverride))
     );
     assert_eq!(
         reject_profile_overrides("CARGO_PROFILE_DEV_OPT_LEVEL,CARGO_PROFILE_RELEASE_PANIC"),
-        Err(GpuError::Value)
+        Err(GpuError::Build(BuildFault::ProfileOverride))
     );
 }
 
 #[test]
 fn a_build_with_extra_rustflags_is_refused() {
     assert_eq!(reject_extra_rustflags(""), Ok(()));
-    assert_eq!(reject_extra_rustflags("1"), Err(GpuError::Value));
+    assert_eq!(
+        reject_extra_rustflags("1"),
+        Err(GpuError::Build(BuildFault::ExtraRustflags))
+    );
+}
+
+#[test]
+fn each_build_fault_has_its_own_fixed_message_and_exit_code_one() {
+    let cases = [
+        (BuildFault::Unpinned, "the build has no pin mark"),
+        (
+            BuildFault::CommitMismatch,
+            "the pinned commit differs from --repo-commit",
+        ),
+        (BuildFault::ExtraRustflags, "extra rustc flags were set"),
+        (
+            BuildFault::ProfileOverride,
+            "profile overrides were set in the environment",
+        ),
+        (
+            BuildFault::Profile,
+            "the build profile is neither the standard dev nor release",
+        ),
+    ];
+    for (fault, text) in cases {
+        let error = GpuError::Build(fault);
+        assert_eq!(
+            error.to_string(),
+            format!("build cannot be recorded: {text}")
+        );
+        assert_eq!(error.exit_code(), 1);
+    }
 }
 
 /// 外へ出る処理の呼び出しを 1 つの列に記録する `run_steps` の呼び出し。
@@ -1377,18 +1408,22 @@ fn the_steps_run_in_the_fixed_order_when_the_precheck_passes() {
 fn a_build_without_the_pin_or_from_another_commit_is_refused() {
     let sha = "0123456789abcdef0123456789abcdef01234567";
     assert_eq!(reject_unpinned_build(sha, sha), Ok(()));
-    // 印が空・`--repo-commit` と食い違う・形が違う印は拒む。
-    for (pinned, commit) in [
-        ("", sha),
-        ("", ""),
-        (sha, "fedcba9876543210fedcba9876543210fedcba98"),
-        (sha, ""),
-        ("1", sha),
-        ("1", "1"),
+    // 印が空・形が違う印は印が無い扱い、印が `--repo-commit` と食い違えば commit の食い違いとして、別々の理由で拒む。
+    for (pinned, commit, fault) in [
+        ("", sha, BuildFault::Unpinned),
+        ("", "", BuildFault::Unpinned),
+        ("1", sha, BuildFault::Unpinned),
+        ("1", "1", BuildFault::Unpinned),
+        (
+            sha,
+            "fedcba9876543210fedcba9876543210fedcba98",
+            BuildFault::CommitMismatch,
+        ),
+        (sha, "", BuildFault::CommitMismatch),
     ] {
         assert_eq!(
             reject_unpinned_build(pinned, commit),
-            Err(GpuError::Value),
+            Err(GpuError::Build(fault)),
             "{pinned:?} {commit:?}"
         );
     }
@@ -1448,7 +1483,7 @@ fn the_build_step_fails_without_the_pin_before_the_source_the_machine_check_or_a
         clock(&secs),
         test_pin,
     );
-    assert_eq!(result, Err(GpuError::Value));
+    assert_eq!(result, Err(GpuError::Build(BuildFault::Unpinned)));
     assert_eq!(*log.borrow(), ["build"]);
     assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 0);
 }
