@@ -17,8 +17,9 @@
 //! 同じ中身のハードリンク）。消すのは実行者。身元を確かめてから名前で消す形は、確かめと消すの間に同じ uid の別のプロセスが
 //! 名前を差し替えると、別のファイルを消しうるので採らない。
 //!
-//! 一時のファイルの名前は `.` で始まり `.json` で終わらない、128 ビットの乱数の 16 進。乱数の出どころは
-//! `std::collections::hash_map::RandomState`（std が OS の乱数で種を作る）で、`unsafe` も依存も足さない。
+//! 一時のファイルの名前は `.` で始まり `.json` で終わらない、衝突を避けるための 32 桁の 16 進。値の出どころは
+//! `std::collections::hash_map::RandomState` のハッシュ（std が OS の乱数で作った種を使う）で、`unsafe` も依存も足さない。
+//! 名前の排他は乱数の強さに頼らず、`create_new` で確保する（既にある名前なら作らずに別の名前でやり直す）。
 //! 最終の名前が非 UTF-8 でも長くても、一時の側の名前で失敗しない。残った一時のファイルは次の実行を妨げない。
 //! 出力先にハードリンクを作れることを要する。
 
@@ -31,16 +32,17 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// 乱数の入力に混ぜる通し番号（同じプロセスの中で入力を分ける。名前の安全は乱数の側にある）。
+/// ハッシュの入力に混ぜる通し番号（同じプロセスの中で入力を分ける。名前の排他は `create_new` が確保する）。
 static SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 /// 一時のファイルの名前を試す回数（名前の衝突だけで増える）。
 const NAME_ATTEMPTS: u32 = 16;
 
-/// 128 ビットの乱数の 16 進（32 文字）。
+/// 衝突を避けるための名前の 16 進（32 文字）。
 ///
-/// `RandomState` の種は std が OS の乱数（Linux は `getrandom`、macOS は `CCRandomGenerateBytes`）で作る。
-/// 種の違う 2 つのハッシュ（pid と通し番号を入力に加える）の 64 ビットを並べる。
+/// `RandomState` の種は std が OS の乱数（Linux は `getrandom`、macOS は `CCRandomGenerateBytes`）で作る。std は同じスレッドの
+/// 中で種を使い回し、呼ぶごとに鍵を変えるだけなので、2 つの `RandomState` のハッシュ（pid と通し番号を入力に加える）の
+/// 64 ビットを並べても、128 ビットの乱数の強さは導けない。名前は衝突を避けるためのもので、排他は `create_new` が確保する。
 fn random_hex() -> String {
     let n = SEQUENCE.fetch_add(1, Ordering::Relaxed);
     let word = |salt: u64| {

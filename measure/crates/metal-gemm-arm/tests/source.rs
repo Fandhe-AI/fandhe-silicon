@@ -1,7 +1,8 @@
 //! `source` module の純粋な関数と定数の試験（TASK-1008 のポインタ）。値は合成のものだけ。
 
+use std::cell::RefCell;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use fandhe_silicon_core::hash::sha256_bytes;
@@ -13,20 +14,80 @@ use measure_metal_gemm_arm::source::{
 /// 名前の通し番号（同じプロセスの中の衝突を避ける。別のプロセスは pid で分かれる）。
 static SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
-/// 試験ごとの専用のディレクトリ。`CARGO_TARGET_TMPDIR` の下に、既にある名前を使わずに新しく作る（`create_dir`。
-/// 名前が既にあれば通し番号を変えてやり直す）。フィクスチャはこの中だけに作り、`Drop` でこのディレクトリだけを消す
-/// （同じ target のディレクトリを使う別の試験のプロセスや、前からあったファイルに触れない）。
-struct Fixture(PathBuf);
+/// 試験ごとの専用のディレクトリ。`CARGO_TARGET_TMPDIR` の実パスの下に、既にある名前を使わずに新しく作る（`create_dir`。
+/// 名前が既にあれば通し番号を変えてやり直す）。フィクスチャはこの中だけに作る。
+///
+/// Unix では、作った後に、親（`CARGO_TARGET_TMPDIR` の実パス）とその祖先がすべて、持ち主が自分（作ったディレクトリの
+/// 持ち主）か root で、group・other の書き込みのビットが無いか sticky であること（自分と root 以外に名前を差し替えられない
+/// 場所）を確かめ、満たさなければ作ったディレクトリだけを消して panic する。
+/// `Drop` は、パスがまだ作ったときのディレクトリ（Unix では同じ dev・inode）のときだけ、[`Fixture::path`] で払い出した
+/// 名前を 1 つずつ（再帰せずに）消してから、空のディレクトリを消す（試験が作っていないものは消さない）。
+struct Fixture {
+    dir: PathBuf,
+    id: Option<(u64, u64)>,
+    names: RefCell<Vec<String>>,
+}
+
+/// ディレクトリの身元（Unix は dev・inode。ほかの OS は見分けない）。
+fn dir_id(path: &Path) -> Option<(u64, u64)> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        fs::symlink_metadata(path)
+            .ok()
+            .filter(fs::Metadata::is_dir)
+            .map(|m| (m.dev(), m.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+/// 親とその祖先が、自分と root 以外に名前を差し替えられない場所か（Unix だけ。ほかの OS は確かめない）。
+fn parent_is_safe(parent: &Path, created: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let Ok(me) = fs::symlink_metadata(created).map(|m| m.uid()) else {
+            return false;
+        };
+        parent.ancestors().all(|dir| {
+            fs::symlink_metadata(dir).is_ok_and(|m| {
+                m.is_dir()
+                    && (m.uid() == me || m.uid() == 0)
+                    && (m.mode() & 0o022 == 0 || m.mode() & 0o1000 != 0)
+            })
+        })
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (parent, created);
+        true
+    }
+}
 
 impl Fixture {
     fn new(tag: &str) -> Self {
         let base = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
         fs::create_dir_all(&base).unwrap();
+        let base = fs::canonicalize(&base).unwrap();
         for _ in 0..1000 {
             let n = SEQUENCE.fetch_add(1, Ordering::Relaxed);
             let dir = base.join(format!("source-{tag}-{}-{n}", std::process::id()));
             match fs::create_dir(&dir) {
-                Ok(()) => return Self(dir),
+                Ok(()) => {
+                    if !parent_is_safe(&base, &dir) {
+                        let _ = fs::remove_dir(&dir);
+                        panic!("the fixture parent can be replaced by others");
+                    }
+                    return Self {
+                        id: dir_id(&dir),
+                        dir,
+                        names: RefCell::new(Vec::new()),
+                    };
+                }
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
                 Err(e) => panic!("cannot create a fixture directory: {e}"),
             }
@@ -34,15 +95,26 @@ impl Fixture {
         panic!("no unused fixture directory name");
     }
 
-    /// この試験の専用のディレクトリの中のパス。
+    /// この試験の専用のディレクトリの中のパス。名前を覚えておき、`Drop` でその名前だけを消す。
     fn path(&self, name: &str) -> PathBuf {
-        self.0.join(name)
+        self.names.borrow_mut().push(name.to_owned());
+        self.dir.join(name)
     }
 }
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        // 作ったときと同じディレクトリでなければ何も消さない。消せなくても試験の結果は変えない。
+        if dir_id(&self.dir) != self.id {
+            return;
+        }
+        for name in self.names.borrow().iter() {
+            let path = self.dir.join(name);
+            if fs::remove_file(&path).is_err() {
+                let _ = fs::remove_dir(&path);
+            }
+        }
+        let _ = fs::remove_dir(&self.dir);
     }
 }
 
@@ -235,4 +307,26 @@ fn a_fifo_given_to_the_recheck_is_rejected_within_the_deadline() {
     let rechecked =
         opened.expect("the FIFO must be opened so that the recheck runs on its descriptor");
     assert_eq!(rechecked, Err(SourceError::Unreadable));
+}
+
+/// 試験の専用のディレクトリが別のディレクトリに置き換わっていたら、片づけは何も消さない。
+#[cfg(unix)]
+#[test]
+fn a_fixture_directory_put_in_place_of_the_created_one_is_not_removed() {
+    let fixture = Fixture::new("swap");
+    let path = fixture.dir.clone();
+    let named = fixture.path("keep");
+    let moved = path.with_file_name(format!(
+        "{}-moved",
+        path.file_name().unwrap().to_str().unwrap()
+    ));
+    fs::rename(&path, &moved).unwrap();
+    fs::create_dir(&path).unwrap();
+    fs::write(&named, b"keep").unwrap();
+    drop(fixture);
+    // 置かれた別のディレクトリと、その中の払い出した名前のファイルは消さない。
+    assert_eq!(fs::read(&named).unwrap(), b"keep");
+    fs::remove_file(&named).unwrap();
+    fs::remove_dir(&path).unwrap();
+    fs::remove_dir(&moved).unwrap();
 }
