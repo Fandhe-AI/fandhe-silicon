@@ -413,10 +413,16 @@ mod unix {
         else {
             return false;
         };
-        matches!(
-            reap_bounded(child, reap_deadline),
-            Reap::Status(status) if status.success()
-        )
+        let reaped = reap_bounded(child, reap_deadline);
+        reaped_in_time(&reaped, Instant::now(), reap_deadline)
+    }
+
+    /// 入口の確認の判定。成功で回収でき、回収を見た時刻 `now` が確認の期限 `reap_deadline` を過ぎていないときだけ `true`。
+    ///
+    /// [`reap_bounded`] は終了を回収すると期限を見ずに返すので、回収の後の時刻を確認の期限と照らす（[`run_helper`] と同じ）。
+    /// 確認が遅れて期限の後に回収したときは、全体の期限の中でも時間切れとして扱い、子を起動しない。
+    pub(crate) fn reaped_in_time(reaped: &Reap, now: Instant, reap_deadline: Instant) -> bool {
+        matches!(reaped, Reap::Status(status) if status.success()) && now <= reap_deadline
     }
 
     /// 実物の操作。子の pid と、未回収の間だけ持つ `Child`。
@@ -604,7 +610,7 @@ exit $?"#;
 
 #[cfg(unix)]
 #[cfg(test)]
-pub(crate) use unix::{Reap, reap_bounded};
+pub(crate) use unix::{Reap, reap_bounded, reaped_in_time};
 
 /// `program args...` を独立したプロセスグループで起動し、標準出力を返す。
 ///

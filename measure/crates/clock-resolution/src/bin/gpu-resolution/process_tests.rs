@@ -445,7 +445,7 @@ fn live_processes_of_a_group_are_counted_from_the_ps_listing() {
 #[cfg(unix)]
 mod real {
     use super::*;
-    use crate::process::{Reap, RunFailure, reap_bounded, run_bounded};
+    use crate::process::{Reap, RunFailure, reap_bounded, reaped_in_time, run_bounded};
     use crate::test_dir::TempDir;
     use std::path::Path;
     use std::process::{Command, Stdio};
@@ -880,6 +880,30 @@ mod real {
         assert!(started.elapsed() < Duration::from_secs(5));
         // 時間切れでは子を止めてから回収を切り離す。止まって回収されて消える。
         assert!(stopped(&pid.to_string()));
+    }
+
+    #[test]
+    fn the_reapability_check_needs_a_success_reaped_by_its_own_deadline() {
+        let _serial = super::real_process_guard();
+        let child = Command::new("/usr/bin/true").spawn().unwrap();
+        let reaped = reap_bounded(child, Instant::now() + Duration::from_secs(10));
+        let deadline = Instant::now();
+        // 確認の期限の中（等しいのも中）で成功を回収したときだけ通る。
+        assert!(reaped_in_time(&reaped, deadline, deadline));
+        // 回収を見たのが確認の期限の後なら、全体の期限の中でも通らない。
+        assert!(!reaped_in_time(
+            &reaped,
+            deadline + Duration::from_millis(1),
+            deadline
+        ));
+        let child = Command::new("/bin/sh")
+            .args(["-c", "exit 1"])
+            .spawn()
+            .unwrap();
+        let failed = reap_bounded(child, Instant::now() + Duration::from_secs(10));
+        assert!(!reaped_in_time(&failed, deadline, deadline));
+        assert!(!reaped_in_time(&Reap::Unreapable, deadline, deadline));
+        assert!(!reaped_in_time(&Reap::TimedOut, deadline, deadline));
     }
 
     /// 確認の子が回収できない環境（`SIGCHLD` を無視して子が自動で回収される）では、probe を起動しない。

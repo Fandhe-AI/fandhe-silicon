@@ -195,15 +195,16 @@ fn a_fifo_given_to_the_recheck_is_rejected_within_the_deadline() {
     let (tx, rx) = mpsc::channel();
     let target = path.clone();
     std::thread::spawn(move || {
+        // 開けたことと、開いた記述子を再検査が拒んだことを分けて返す（開く側の失敗で試験が通らないように）。
         let result = open_for_read(&target)
-            .map_err(|_| SourceError::Unreadable)
-            .and_then(ensure_regular_file);
-        let _ = tx.send(result.map(|_| ()));
+            .map(|file| ensure_regular_file(file).map(|_| ()))
+            .map_err(|e| e.kind());
+        let _ = tx.send(result);
     });
     let got = rx.recv_timeout(Duration::from_secs(10));
     let _ = fs::remove_file(&path);
-    assert_eq!(
-        got.expect("opening a FIFO with O_NONBLOCK must not block"),
-        Err(SourceError::Unreadable)
-    );
+    let opened = got.expect("opening a FIFO with O_NONBLOCK must not block");
+    let rechecked =
+        opened.expect("the FIFO must be opened so that the recheck runs on its descriptor");
+    assert_eq!(rechecked, Err(SourceError::Unreadable));
 }

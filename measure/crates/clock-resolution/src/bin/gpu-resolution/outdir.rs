@@ -181,14 +181,24 @@ fn id_of(meta: &std::fs::Metadata) -> (u64, u64) {
 
 /// 出力先を [`secure_out_dir`] で確かめ、最後のディレクトリを開いて保持する。
 ///
-/// 開いた記述子の種別・持ち主・mode を出力先の規則（sticky でも拒む）で判定し直し、経路の確認で見たものと
-/// dev・ino が一致することも確かめる。出力先が無いときは `Err(None)`。
+/// 開いた記述子の種別・持ち主・mode を出力先の規則（sticky でも拒む）で判定し直し、開いた記述子の dev・ino が
+/// 経路の確認の最後の判定で見たもの（[`secure_out_dir_checked`] が返す）と一致することを確かめる（確かめてから開くまでの
+/// 間に、同じ持ち主・mode の別のディレクトリへ差し替えられたときに拒む）。出力先が無いときは `Err(None)`。
 pub(crate) fn hold_out_dir(path: &Path) -> Result<SecuredDir, Option<DirFault>> {
     let uid = own_uid().ok_or(Some(DirFault {
         depth: 0,
         reason: DirReason::Uid,
     }))?;
-    let real = secure_out_dir(path)?;
+    let (real, checked) = secure_out_dir_checked(path)?;
+    hold_checked(uid, real, checked)
+}
+
+/// [`hold_out_dir`] の、経路の確認の結果（実パスと、最後の判定で見た dev・ino）を受けて開く部分。
+pub(crate) fn hold_checked(
+    uid: u32,
+    real: PathBuf,
+    checked: (u64, u64),
+) -> Result<SecuredDir, Option<DirFault>> {
     let depth = depth_of(&real);
     let fault = |reason| Some(DirFault { depth, reason });
     let held = std::fs::File::open(&real).map_err(|_| fault(DirReason::Unreadable))?;
@@ -201,8 +211,7 @@ pub(crate) fn hold_out_dir(path: &Path) -> Result<SecuredDir, Option<DirFault>> 
         false,
     )
     .map_err(fault)?;
-    let seen = std::fs::symlink_metadata(&real).map_err(|_| fault(DirReason::Unreadable))?;
-    if id_of(&seen) != id_of(&meta) {
+    if id_of(&meta) != checked {
         return Err(fault(DirReason::Identity));
     }
     Ok(SecuredDir {
@@ -306,8 +315,16 @@ fn depth_of(resolved: &Path) -> usize {
 /// 出力先を、根から自前でたどって絶対の実パスにし、たどったものがすべて安全であることを確かめて、実パスを返す。
 ///
 /// 相対のパスは今のディレクトリを起点にする。出力先が無いときは `Err(None)`（呼び手が既存の「出力先が無い」の誤りにする）。
-/// 安全でなければ `Err(Some(DirFault))`。
+/// 安全でなければ `Err(Some(DirFault))`。実パスだけを返す版で、試験が使う（bin の経路は [`hold_out_dir`]）。
+#[cfg(test)]
 pub(crate) fn secure_out_dir(path: &Path) -> Result<PathBuf, Option<DirFault>> {
+    secure_out_dir_checked(path).map(|(real, _)| real)
+}
+
+/// [`secure_out_dir`] の、最後に着いたディレクトリの判定で見た dev・ino も返す版（[`hold_out_dir`] が開いた記述子と照らす）。
+pub(crate) fn secure_out_dir_checked(
+    path: &Path,
+) -> Result<(PathBuf, (u64, u64)), Option<DirFault>> {
     let base = if path.is_absolute() {
         None
     } else {
@@ -318,14 +335,23 @@ pub(crate) fn secure_out_dir(path: &Path) -> Result<PathBuf, Option<DirFault>> {
             })
         })?)
     };
-    secure_out_dir_in(base.as_deref(), path)
+    secure_out_dir_checked_in(base.as_deref(), path)
 }
 
 /// [`secure_out_dir`] の、相対のパスの起点を引数に取る版（試験が今のディレクトリを変えずに使う）。
+#[cfg(test)]
 pub(crate) fn secure_out_dir_in(
     base: Option<&Path>,
     path: &Path,
 ) -> Result<PathBuf, Option<DirFault>> {
+    secure_out_dir_checked_in(base, path).map(|(real, _)| real)
+}
+
+/// [`secure_out_dir_checked`] の、相対のパスの起点を引数に取る版。
+fn secure_out_dir_checked_in(
+    base: Option<&Path>,
+    path: &Path,
+) -> Result<(PathBuf, (u64, u64)), Option<DirFault>> {
     let uid = own_uid().ok_or(Some(DirFault {
         depth: 0,
         reason: DirReason::Uid,
@@ -394,13 +420,17 @@ pub(crate) fn secure_out_dir_in(
             }
         }
     }
-    // 最後に着いたディレクトリは、出力先の規則（sticky でも拒む）で判定し直す。
-    check_dir(uid, &resolved, false)?;
-    Ok(resolved)
+    // 最後に着いたディレクトリは、出力先の規則（sticky でも拒む）で判定し直し、判定で見た dev・ino を返す。
+    let checked = check_dir(uid, &resolved, false)?;
+    Ok((resolved, checked))
 }
 
-/// 実パス `dir`（シンボリックリンクを含まない）が安全なディレクトリかを確かめる。`ancestor` は祖先か（出力先でないか）。
-fn check_dir(uid: u32, dir: &Path, ancestor: bool) -> Result<(), Option<DirFault>> {
+/// 実パス `dir`（シンボリックリンクを含まない）が安全なディレクトリかを確かめ、判定したものの dev・ino を返す。
+/// `ancestor` は祖先か（出力先でないか）。
+///
+/// mode の判定と ACL の判定が同じディレクトリに当たったことを、ACL を見た後に dev・ino を見直して確かめる
+/// （食い違えば拒む）。
+fn check_dir(uid: u32, dir: &Path, ancestor: bool) -> Result<(u64, u64), Option<DirFault>> {
     let fault = |reason| {
         Some(DirFault {
             depth: depth_of(dir),
@@ -419,7 +449,11 @@ fn check_dir(uid: u32, dir: &Path, ancestor: bool) -> Result<(), Option<DirFault
     if dir_has_acl(dir).map_err(fault)? {
         return Err(fault(DirReason::Acl));
     }
-    Ok(())
+    let after = std::fs::symlink_metadata(dir).map_err(|_| fault(DirReason::Unreadable))?;
+    if id_of(&after) != id_of(&meta) {
+        return Err(fault(DirReason::Identity));
+    }
+    Ok(id_of(&meta))
 }
 
 #[cfg(test)]
@@ -505,6 +539,27 @@ mod tests {
             let dir = private("od-private");
             let real = secure_out_dir(&dir.0).unwrap();
             assert_eq!(real, std::fs::canonicalize(&dir.0).unwrap());
+        }
+
+        #[test]
+        fn the_checked_identity_is_returned_and_a_directory_swapped_before_the_open_is_refused() {
+            let _serial = crate::process_tests::real_process_guard();
+            let checked = private("od-checked");
+            let other = private("od-swapped-in");
+            let (real, id) = secure_out_dir_checked(&checked.0).unwrap();
+            assert_eq!(id, id_of(&std::fs::metadata(&checked.0).unwrap()));
+            let uid = std::fs::metadata(&checked.0).unwrap().uid();
+            // 同じ持ち主・mode の別のディレクトリが、確かめた後・開く前にその実パスに来た形: 開いた記述子の身元が
+            // 確かめたときの身元と違うので拒む。
+            let swapped = std::fs::canonicalize(&other.0).unwrap();
+            assert_eq!(
+                hold_checked(uid, swapped, id)
+                    .unwrap_err()
+                    .map(|f| f.reason),
+                Some(DirReason::Identity)
+            );
+            // 確かめたディレクトリそのものなら通る。
+            assert!(hold_checked(uid, real, id).is_ok());
         }
 
         #[test]
