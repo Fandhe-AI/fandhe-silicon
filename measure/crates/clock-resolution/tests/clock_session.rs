@@ -2,9 +2,11 @@
 //! （TASK-2950・Issue #8489 のポインタ）。device に触れない。
 //!
 //! 1 行は bin と同じ書き出しの関数 `write_summary_json` で作り（読みは 100 万回分）、回の記録・probe の記録は
-//! 明らかなダミーの値で一時ディレクトリに置く。bash と python3 が無い環境では失敗にする（飛ばさない）。
-//! 作業ディレクトリは、既存の名前を避けて自分で新しく作ったものだけを使い、消さずに残す（名前で消すと、確かめてから
-//! 消すまでの間に置き換えられたものを消しうるため。片づけはシステムの一時ディレクトリの掃除に任せる）。
+//! 明らかなダミーの値で作業ディレクトリに置く。bash と python3 が無い環境では失敗にする（飛ばさない）。
+//! 作業ディレクトリは、共有の一時ディレクトリでなく、Cargo が統合テストに渡すビルドの出力先の中のディレクトリ
+//! （`CARGO_TARGET_TMPDIR`。祖先は作業ツリーとビルドの出力先で、第三者が名前を差し替える共有の場所ではない）の下に、
+//! 既存の名前を避けて自分で新しく作り、消さずに残す（名前で消すと、確かめてから消すまでの間に置き換えられたものを
+//! 消しうるため。片づけはビルドの出力先の掃除に任せる）。
 #![cfg(unix)]
 
 use measure_clock_resolution::{
@@ -15,18 +17,18 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const SESSION: &str = "example-session";
-const PROBE_BEFORE: &str = "{\"utc\":\"2000-01-01T00:02:00Z\",\"power_source\":\"ac\",\"low_power_mode\":false,\"thermal_warning\":false,\"loadavg\":[1.5,0.25,12.0],\"reference\":{},\"unavailable\":[],\"not_probed\":[\"resident_process_stopped\",\"gui_login_state\"]}\n";
-const PROBE_AFTER: &str = "{\"utc\":\"2000-01-01T00:02:30Z\",\"power_source\":\"ac\",\"low_power_mode\":false,\"thermal_warning\":false,\"loadavg\":[1.5,0.25,12.0],\"reference\":{},\"unavailable\":[],\"not_probed\":[\"resident_process_stopped\",\"gui_login_state\"]}\n";
+const PROBE_BEFORE: &str = "{\"utc\":\"2000-01-01T00:02:00Z\",\"power_source\":\"ac\",\"low_power_mode\":false,\"thermal_warning\":false,\"loadavg\":[1.5,0.25,12.0],\"reference\":{\"sleep_minutes\":1,\"display_sleep_minutes\":2,\"disk_sleep_minutes\":3},\"unavailable\":[],\"not_probed\":[\"resident_process_stopped\",\"gui_login_state\"]}\n";
+const PROBE_AFTER: &str = "{\"utc\":\"2000-01-01T00:02:30Z\",\"power_source\":\"ac\",\"low_power_mode\":false,\"thermal_warning\":false,\"loadavg\":[1.5,0.25,12.0],\"reference\":{\"sleep_minutes\":1,\"display_sleep_minutes\":2,\"disk_sleep_minutes\":3},\"unavailable\":[],\"not_probed\":[\"resident_process_stopped\",\"gui_login_state\"]}\n";
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..")
 }
 
-/// 試験ごとの空の作業ディレクトリ。名前が既にあれば通し番号を変えてやり直し、既存のものは使わず・消さない。
-/// 作るときから mode `0o700`。
+/// 試験ごとの空の作業ディレクトリ（`CARGO_TARGET_TMPDIR` の下）。名前が既にあれば通し番号を変えてやり直し、
+/// 既存のものは使わず・消さない。作るときから mode `0o700`。
 fn work_dir(tag: &str) -> PathBuf {
     use std::os::unix::fs::DirBuilderExt;
-    let parent = std::env::temp_dir();
+    let parent = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
     for n in 0..1000u32 {
         let d = parent.join(format!(
             "measure-clock-session-{tag}-{}-{n}",
