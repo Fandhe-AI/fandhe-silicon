@@ -411,8 +411,8 @@ PB_AFTER="${work}/pb-after-base.json"
 RC_F="${CS}/clock/rc.json"
 RC2_F="${CS}/clock/rc2.json"
 printf '%s' '{"task_id":"TASK-2950","run_id":"example-clock-a","session_ref":"example-session","started_utc":"2000-01-01T00:02:10Z","ended_utc":"2000-01-01T00:02:20Z","repo_commit":"0000000000000000000000000000000000000000","clock":"cpu-instant","readings":1000000,"resolution_ns":41,"differences":[[0,999990],[41,9]]}' >"${RC_BASE}"
-printf '%s' '{"utc":"2000-01-01T00:02:00Z","power_source":"ac","low_power_mode":false,"thermal_warning":false,"loadavg":[1.5,0.25,12.0],"reference":{"sleep_minutes":1},"unavailable":[],"not_probed":["resident_process_stopped","gui_login_state"]}' >"${PB_BEFORE}"
-printf '%s' '{"utc":"2000-01-01T00:02:30Z","power_source":"ac","low_power_mode":false,"thermal_warning":false,"loadavg":[1.5,0.25,12.0],"reference":{"sleep_minutes":1},"unavailable":[],"not_probed":["resident_process_stopped","gui_login_state"]}' >"${PB_AFTER}"
+printf '%s' '{"utc":"2000-01-01T00:02:00Z","power_source":"ac","low_power_mode":false,"thermal_warning":false,"loadavg":[1.5,0.25,12.0],"reference":{"sleep_minutes":1,"display_sleep_minutes":2,"disk_sleep_minutes":3},"unavailable":[],"not_probed":["resident_process_stopped","gui_login_state"]}' >"${PB_BEFORE}"
+printf '%s' '{"utc":"2000-01-01T00:02:30Z","power_source":"ac","low_power_mode":false,"thermal_warning":false,"loadavg":[1.5,0.25,12.0],"reference":{"sleep_minutes":1,"display_sleep_minutes":2,"disk_sleep_minutes":3},"unavailable":[],"not_probed":["resident_process_stopped","gui_login_state"]}' >"${PB_AFTER}"
 
 # cs_reset <rc の python 文> <前の probe の python 文> <後の probe の python 文>: 良い一式を作り直して 1 か所ずつ変える。
 cs_reset() {
@@ -437,6 +437,20 @@ clk "clock: eligible" 0 "clock 1: eligible" 'pass' 'pass' 'pass'
 clk "clock: eligible with equal probe and run times" 0 "clock 1: eligible" 'd["started_utc"] = "2000-01-01T00:02:00Z"; d["ended_utc"] = "2000-01-01T00:02:30Z"' 'pass' 'pass'
 clk "clock: loadavg with long fraction rejected as invalid probe" 1 "clock 1: excluded: probe-invalid" 'pass' 'd["loadavg"] = [1.2345, 0.25, 12.0]' 'pass'
 clk "clock: loadavg integers accepted" 0 "clock 1: eligible" 'pass' 'd["loadavg"] = [1, 2, 3]' 'pass'
+for pair in \
+  'reference missing|del d["reference"]' \
+  'reference not an object|d["reference"] = []' \
+  'reference key missing|del d["reference"]["disk_sleep_minutes"]' \
+  'reference extra key|d["reference"]["zzz"] = 1' \
+  'reference negative|d["reference"]["sleep_minutes"] = -1' \
+  'reference string|d["reference"]["sleep_minutes"] = "1"' \
+  'not_probed missing|del d["not_probed"]' \
+  'not_probed not a list|d["not_probed"] = "x"' \
+  'not_probed number item|d["not_probed"] = [1]' \
+  'unavailable missing|del d["unavailable"]'; do
+  clk "clock: probe shape: ${pair%%|*}" 1 "clock 1: excluded: probe-invalid" 'pass' 'pass' "${pair#*|}"
+done
+clk "clock: probe reference null is unavailable" 1 "clock 1: excluded: unavailable-field" 'pass' 'd["reference"]["sleep_minutes"] = None; d["unavailable"] = ["reference.sleep_minutes"]' 'pass'
 
 # 時計の行 2 つ・run との組み合わせ
 cs_reset 'pass' 'pass' 'pass'
@@ -536,10 +550,22 @@ judge "clock: duplicate field is invalid shape" 1 "session: eligible${NL}clock 1
 # 置き場を確かめた後に読めない行は、その行の除外にして次の行の判定を続ける（標準出力を途中で打ち切らない）。
 cs_reset 'pass' 'pass' 'pass'
 mut "${RC_BASE}" "${RC2_F}" 'd["run_id"] = "example-clock-b"'
+printf '\377\376' >"${RC_F}"
+run_check --session "${CS}/session.json" --clock "${RC_F}" --clock "${RC2_F}"
+judge "clock: line not readable as JSON is excluded and the next line is judged" 1 "session: eligible${NL}clock 1: excluded: invalid-shape${NL}clock 2: eligible" "FAILED:"
+# 開けない 1 行（読みの権限を外す）。権限を迂回できる環境では読めるので、その環境で読めるかに合わせて期待を決める。
+mut "${RC_BASE}" "${RC_F}" 'pass'
 chmod 000 "${RC_F}"
+if [ -r "${RC_F}" ]; then
+  want_first="clock 1: eligible"
+  want_code=0
+else
+  want_first="clock 1: excluded: invalid-shape"
+  want_code=1
+fi
 run_check --session "${CS}/session.json" --clock "${RC_F}" --clock "${RC2_F}"
 chmod 600 "${RC_F}"
-judge "clock: unreadable line is excluded and the next line is judged" 1 "session: eligible${NL}clock 1: excluded: invalid-shape${NL}clock 2: eligible" "FAILED:"
+judge "clock: unopenable line is excluded and the next line is judged" "${want_code}" "session: eligible${NL}${want_first}${NL}clock 2: eligible"
 rm -f "${RC2_F}"
 
 # logs/ や probe のファイルが回の外を指すリンクなら、probe は無いものとして扱う。

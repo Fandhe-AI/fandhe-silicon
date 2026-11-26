@@ -27,9 +27,12 @@
 #   `--clock` を 1 つ以上渡したときだけ見る（渡さなければ出力は従来と同じで、`logs/` も読まない）。
 #   `--session` なしの `--clock` は誤用（終了コード 2）。各ファイルは回の記録のディレクトリ直下の
 #   `clock/`（リンクでない実体のディレクトリ）の通常のファイルでなければならない（実パスで比べる。違えば終了コード 2・
-#   出力の前に止める）。読むのは置き場を確かめた実パスで、読めないときはその行を invalid-shape にして次の行へ進む。
+#   出力の前に止める）。回のディレクトリ・`clock/`・`logs/` は記述子で開いて持ち、ファイルはその記述子を基準に
+#   リンクをたどらず・待たずに開いて、開いた記述子が通常のファイルであることを確かめてから同じ記述子で読む。
+#   読めないときはその行を invalid-shape にして次の行へ進む。
 #   回の前後の環境は `logs/probe-before.json`・`logs/probe-after.json`（`metal-session.sh probe` の出力）から読む
-#   （`logs/` も同じくリンクでない実体のディレクトリに限り、実体がその直下に無い probe は probe-missing）。
+#   （`logs/` も同じくリンクでない実体のディレクトリに限り、その直下のリンクでない通常のファイルでない probe は
+#   probe-missing。`reference`〔3 つの整数または null〕・`unavailable`・`not_probed` の欄と型も見る）。
 #   `resolution_ns`・差・回数は u64 の範囲、`session_ref` は `_none` か ID の形。
 #   形の検査（invalid-shape。JSON として読めない場合も同じ）→ 回の側の除外（session-excluded）→
 #   duplicate-run-id（ほかの `--clock` の行または渡した run と同じ run_id）→ no-session → session-mismatch →
@@ -177,6 +180,11 @@ def load(path, what):
             raw = f.read(MAX_BYTES + 1)
     except OSError:
         raise Fatal(2, "error: %s not found or unreadable" % what)
+    return parse_bytes(raw, what)
+
+
+def parse_bytes(raw, what):
+    """読んだバイト列を厳格に JSON として解く。失敗は Fatal（値は出さない）。"""
     if len(raw) > MAX_BYTES:
         raise Fatal(1, "error: %s too large" % what)
     try:
@@ -589,44 +597,87 @@ def check_clock(data):
     return viol
 
 
-def real_subdir(base_real, name):
-    """回のディレクトリ（実パス）の直下の実体のディレクトリ `name` の実パス。リンク・無い・ディレクトリでないなら None。"""
-    path = os.path.join(base_real, name)
+# 置き場を確かめたものと読むものを一致させるため、回のディレクトリ・`clock/`・`logs/` は記述子で開いて持ち、
+# ファイルはその記述子を基準に 1 部品の名前で開く。リンクはたどらず（O_NOFOLLOW）、FIFO などで待たない（O_NONBLOCK）。
+DIR_FLAGS = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+FILE_FLAGS = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+
+
+def open_dir(name, dir_fd=None):
+    """ディレクトリを開いて記述子を返す（`dir_fd` があればその直下の 1 部品。リンクはたどらない）。開けなければ None。"""
     try:
-        ok = stat.S_ISDIR(os.lstat(path).st_mode)
+        fd = os.open(name, DIR_FLAGS, dir_fd=dir_fd)
     except OSError:
-        ok = False
-    return path if ok else None
-
-
-def placed_file(dir_real, path):
-    """`path` の実体が `dir_real` の直下の通常のファイルならその実パス。違えば None。"""
-    if dir_real is None:
         return None
-    real = os.path.realpath(path)
     try:
-        regular = stat.S_ISREG(os.stat(real).st_mode)
+        if stat.S_ISDIR(os.fstat(fd).st_mode):
+            return fd
     except OSError:
-        regular = False
-    return real if regular and os.path.dirname(real) == dir_real else None
+        pass
+    os.close(fd)
+    return None
 
 
-def read_probe(logs_real, name):
+def is_placed(dir_fd, name):
+    """`dir_fd` の直下の `name` が、リンクでない通常のファイルとして今あるか（読む前の置き場の確かめ）。"""
+    try:
+        return stat.S_ISREG(os.stat(name, dir_fd=dir_fd, follow_symlinks=False).st_mode)
+    except OSError:
+        return False
+
+
+def read_at(dir_fd, name, what):
+    """`dir_fd` の直下の `name` を開き、開いた記述子が通常のファイルであることを fstat で確かめて、同じ記述子から読む。
+
+    開けない・通常のファイルでない・大きすぎる・JSON でないときは Fatal（値は出さない）。"""
+    try:
+        fd = os.open(name, FILE_FLAGS, dir_fd=dir_fd)
+    except OSError:
+        raise Fatal(2, "error: %s not found or unreadable" % what)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise Fatal(1, "error: %s is not a regular file" % what)
+        if st.st_size > MAX_BYTES:
+            raise Fatal(1, "error: %s too large" % what)
+        chunks, total = [], 0
+        while total <= MAX_BYTES:
+            chunk = os.read(fd, MAX_BYTES + 1 - total)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+    except OSError:
+        raise Fatal(2, "error: %s not found or unreadable" % what)
+    finally:
+        os.close(fd)
+    return parse_bytes(b"".join(chunks), what)
+
+
+REFERENCE_KEYS = ["sleep_minutes", "display_sleep_minutes", "disk_sleep_minutes"]
+
+
+def read_probe(logs_fd, name):
     """probe の JSON を読む。("missing"|"invalid"|"ok", 値)。失敗は理由の語だけで、値や経路は出さない。
 
-    `logs/` が回のディレクトリの直下の実体のディレクトリで、ファイルの実体がその直下の通常のファイルのときだけ読む
-    （回の外を指すリンクは無いものとして扱う）。読むのは置き場を確かめた実パス。"""
-    real = placed_file(logs_real, os.path.join(logs_real, name)) if logs_real else None
-    if real is None:
+    `logs/` が回のディレクトリの直下のリンクでない実体のディレクトリで、`name` がその直下のリンクでない通常のファイルの
+    ときだけ読む（回の外を指すリンクは無いものとして扱う）。読むのは確かめた記述子からの 1 部品の名前。"""
+    if logs_fd is None or not is_placed(logs_fd, name):
         return "missing", None
     try:
-        d = load(real, "probe")
+        d = read_at(logs_fd, name, "probe")
     except Fatal:
         return "invalid", None
-    if type(d) is not dict or not all(k in d for k in PROBE_KEYS):
+    if type(d) is not dict or not all(k in d for k in PROBE_KEYS + ("reference", "unavailable", "not_probed")):
         return "invalid", None
-    un = d.get("unavailable")
+    un = d["unavailable"]
     if type(un) is not list or not all(type(x) is str for x in un):
+        return "invalid", None
+    ref = d["reference"]
+    if type(ref) is not dict or list(ref.keys()) != REFERENCE_KEYS or not all(is_opt_uint(v) for v in ref.values()):
+        return "invalid", None
+    np = d["not_probed"]
+    if type(np) is not list or not all(type(x) is str for x in np):
         return "invalid", None
     checks = {
         "utc": is_time,
@@ -668,6 +719,7 @@ def clock_exclusion(rc, session, probes):
         before["unavailable"]
         or after["unavailable"]
         or any(p[k] is None for p in (before, after) for k in PROBE_KEYS)
+        or any(v is None for p in (before, after) for v in p["reference"].values())
         or rc["repo_commit"] is None
     ):
         return "unavailable-field"
@@ -728,14 +780,21 @@ def main():
 
     # 時計の行の置き場の検査は出力の前に済ませる（誤用は標準出力を空のまま終了コード 2）。`clock/` は回のディレクトリの
     # 直下の実体のディレクトリに限り（回の外を指すリンクは拒む）、後で読むのは置き場を確かめた実パス。
-    base_real = os.path.realpath(os.path.dirname(os.path.abspath(args.session)))
-    clock_dir = real_subdir(base_real, "clock") if clocks else None
+    base_fd = open_dir(os.path.dirname(os.path.abspath(args.session))) if clocks else None
+    clock_fd = open_dir("clock", dir_fd=base_fd) if base_fd is not None else None
     placed = []
     for c in clocks:
-        real = placed_file(clock_dir, c)
-        if real is None:
+        # 渡したパスの親が、開いた `clock/` と同じディレクトリで、名前がその直下のリンクでない通常のファイルであること。
+        name = os.path.basename(c)
+        try:
+            parent = os.stat(os.path.dirname(os.path.abspath(c)))
+            held = os.fstat(clock_fd) if clock_fd is not None else None
+        except OSError:
+            parent = held = None
+        same = held is not None and (parent.st_dev, parent.st_ino) == (held.st_dev, held.st_ino)
+        if not same or name in ("", ".", "..") or not is_placed(clock_fd, name):
             raise Fatal(2, "error: --clock must be a regular file directly under clock/ next to the session record")
-        placed.append(real)
+        placed.append(name)
 
     # 回の記録の形は session-record-check.sh に任せる（同じ検査を二重に書かない）。
     checker = os.path.join(here, "session-record-check.sh")
@@ -799,9 +858,9 @@ def main():
             bad += 1
 
     probes = None
-    for i, path in enumerate(placed, 1):
+    for i, name in enumerate(placed, 1):
         try:
-            data = load(path, "clock record")
+            data = read_at(clock_fd, name, "clock record")
             viol = check_clock(data)
         except Fatal as f:
             # 置き場は確かめ済みなので、読めない（権限・形）ことはその行の除外にして、次の行の判定を続ける。
@@ -817,8 +876,8 @@ def main():
             reason = "duplicate-run-id"
         else:
             if probes is None:
-                logs_real = real_subdir(base_real, "logs")
-                probes = [read_probe(logs_real, n) for n in ("probe-before.json", "probe-after.json")]
+                logs_fd = open_dir("logs", dir_fd=base_fd)
+                probes = [read_probe(logs_fd, n) for n in ("probe-before.json", "probe-after.json")]
             reason = clock_exclusion(data, session, probes)
         seen.add(data["run_id"])
         if reason is None:
