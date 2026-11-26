@@ -1,0 +1,66 @@
+# Vulkan の背後実装の能力の問合せ（TASK-174）の所在と本リポの現状
+
+TASK-174 の作業のうち、Vulkan の背後実装の `Capabilities::query`・`query_ex` が答える能力の表と問合せの所在と、本リポで観測できる事実を置く。
+spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）。
+
+## 記録の所在
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-174。ポインタのみ）。内容・理由・経緯は本書に置かない。
+
+## 所在
+
+| 項目 | 事実 | 確かめ方 |
+| ---- | ---- | -------- |
+| 実装 | `crates/contract/src/backend_vulkan.rs` の 1 ファイル | `crates/contract/src/backend_vulkan.rs` |
+| 部品 | `instance_api_version`・`CapabilitySnapshot`・`VulkanRule`・`VULKAN_FEATURE_TABLE`・`vulkan_capability_of` | `grep -n 'instance_api_version\|CapabilitySnapshot\|VULKAN_FEATURE_TABLE\|vulkan_capability_of' crates/contract/src/backend_vulkan.rs` |
+| cfg | feature `backend-vulkan` かつ `not(target_arch = "wasm32")` | `crates/contract/src/lib.rs` |
+| 試験 | 同じファイルの `tests` module。device に触らない | `cargo test -p fandhe-silicon-contract --features backend-vulkan --lib backend_vulkan` |
+
+## 能力の表と問合せ（1/3）
+
+device を作る時点（`request`）で、判定の材料を 1 回だけ捕捉する。
+`query`・`query_ex` は捕捉した値と能力の表だけから答え、下位の API を呼ばない。`query` は `query_ex` の level と同じ値を返す。
+
+捕捉の手順:
+
+| 順 | 呼び出し | 捕捉する値 |
+| -- | -------- | ---------- |
+| 1 | `try_enumerate_instance_version` | instance に指定する版。`Ok(Some(v))` は `v` と 1.3 の小さいほう、`Ok(None)` は 1.0。失敗は 1.0 で instance を作り、捕捉の失敗にする（`request` は失敗させない） |
+| 2 | `get_physical_device_properties` | 物理 device の `apiVersion`。版は instance に指定した版と物理 device の `apiVersion` の小さいほう |
+| 3 | `get_physical_device_properties2`（`pNext` に `VkPhysicalDeviceSubgroupProperties`） | `supportedOperations`・`supportedStages`。版が 1.1 以上のときだけ呼ぶ |
+
+表は次の 3 行:
+
+| 鍵 | 規則 | `source` |
+| -- | ---- | -------- |
+| `FEATURE_SUBGROUP` | 版が 1.1 以上で、`supportedOperations` が `BASIC`・`VOTE`・`ARITHMETIC`・`BALLOT`・`SHUFFLE`・`SHUFFLE_RELATIVE`・`QUAD` をすべて含み、`supportedStages` が `COMPUTE` を含む | Vulkan: VkPhysicalDeviceSubgroupProperties |
+| `FEATURE_SUBGROUP_BARRIER` | `FEATURE_SUBGROUP` と同じ | Vulkan: VkPhysicalDeviceSubgroupProperties |
+| `FEATURE_MAPPABLE_PRIMARY_BUFFERS` | 常に満たす | Vulkan: vkMapMemory (HOST_VISIBLE \| HOST_COHERENT memory type) |
+
+返す値:
+
+| 入力 | level | 理由 | 根拠 |
+| ---- | ----- | ---- | ---- |
+| 捕捉の失敗（表の 3 行） | `S0` | なし | なし |
+| 表の行で、規則を満たす | `S2` | なし | `RuntimeApi` |
+| 表の行で、規則を満たさない | `Unsupported` | `NotSupported` | `RuntimeApi` |
+| 表に行の無い鍵（捕捉の成否によらない） | `Unsupported` | `UnknownFeature` | なし（core の `UNLISTED_FEATURE_QUERY`） |
+
+`S3` 以上を返す分岐は無い。
+
+試験（device に触らない）:
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `instance_api_version_caps_and_marks_failures` | 1.4.329 が 1.3 に、1.2.198 がそのまま、`Ok(None)` が 1.0、失敗が 1.0 と捕捉の失敗になる |
+| `subgroup_rows_follow_the_version_operations_and_stages` | subgroup の 2 行が版 1.1・1.3 と 7 つの操作と `COMPUTE` で `S2`、版 1.0・性質なし・`COMPUTE` なし・操作のどれか 1 つの欠けで `Unsupported` |
+| `mappable_is_s2_whenever_the_capture_holds` | `FEATURE_MAPPABLE_PRIMARY_BUFFERS` が版 1.0 で性質なしでも、版 1.3 で操作が `BASIC` だけでも `S2` |
+| `capture_failure_gives_s0_on_the_rows` | 版の問合せの失敗で捕捉が無く、表の 3 行が `S0`・理由なし・根拠なし、行の無い鍵が `UNLISTED_FEATURE_QUERY` |
+| `no_key_returns_s3_or_above` | 鍵の一覧のすべての鍵 × 捕捉の失敗と版 1.0・1.1・1.3 × 性質 3 通りで、level が `S0`・`S2`・`Unsupported` のどれか |
+| `keys_without_a_row_are_unlisted` | 表に行の無い鍵が、どの捕捉の値でも `UNLISTED_FEATURE_QUERY` と等しく、その数が鍵の一覧の数から 3 を引いた数 |
+| `ids_outside_the_key_list_are_unlisted` | 鍵の一覧の外の 5 つの ID が、どの捕捉の値でも `UNLISTED_FEATURE_QUERY` と等しい |
+| `table_passes_the_common_checks` | 表の鍵が一覧にあり重ならない（`check_table_keys`）。一覧のすべての鍵の値が共通の規則を通る（`check_table_queries`）。feature `test-support` を付けたときだけある |
+
+確かめ方: `cargo test -p fandhe-silicon-contract --features backend-vulkan --lib backend_vulkan`（`test-support` を足すと `table_passes_the_common_checks` も走る）
+
+unsafe の個数: `src/backend_vulkan.rs` の block は 11 から 13 になる（`try_enumerate_instance_version` と `get_physical_device_properties2` の 2 つ）。確かめ方: `cargo test -p fandhe-silicon-contract --test backend_vulkan_unsafe_count`

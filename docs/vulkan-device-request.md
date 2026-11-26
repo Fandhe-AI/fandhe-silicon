@@ -175,3 +175,14 @@ ok: all 3 configurations match
 | 3/5 | 初期化の失敗の差し込みと失敗の種類の試験 | #3712 |
 | 4/5 | device の要る試験を ignore 付きで足す | #3713 |
 | 5/5 | 完了の条件の確かめ | #3714 |
+
+## 今の値の補い（base 048a922c）
+
+上の節の値のうち、TASK-174 の 1/3 で変わったもの。上の節は書き換えていない。所在の詳細は [vulkan-capability-query](vulkan-capability-query.md)。
+
+| 節と値 | 今の値 | 確かめ方 |
+| ------ | ------ | -------- |
+| 「device の取得と診断（2/5）」の呼び出しの表の 2 の行（API 版 1.0） | `create_instance` の前に `try_enumerate_instance_version` を呼び、instance の版はその値と 1.3 の小さいほう（1.0 のローダと問合せの失敗では 1.0） | `grep -n 'try_enumerate_instance_version\|MAX_INSTANCE_API_VERSION' crates/contract/src/backend_vulkan.rs` |
+| 同じ節の「呼ぶ Vulkan の関数は 1.0 core のものだけ」 | 版が 1.1 以上のときに `get_physical_device_properties2` も呼ぶ | `grep -n 'get_physical_device_properties2' crates/contract/src/backend_vulkan.rs` |
+| 同じ節の device の値の表の `query` / `query_ex` の行（全部 `Unsupported` / `UNLISTED_FEATURE_QUERY`） | `FEATURE_SUBGROUP`・`FEATURE_SUBGROUP_BARRIER`・`FEATURE_MAPPABLE_PRIMARY_BUFFERS` の 3 行は能力の表の規則の値。ほかの鍵は今も `UNLISTED_FEATURE_QUERY` | `grep -n 'static VULKAN_FEATURE_TABLE' crates/contract/src/backend_vulkan.rs` |
+| 「完了の条件の確かめ（5/5）」の表の 2 の行（11 passed） | `--features backend-vulkan` で 18 passed（足した 7 本は [vulkan-capability-query](vulkan-capability-query.md) の 1/3 の節） | `cargo test -p fandhe-silicon-contract --features backend-vulkan --lib backend_vulkan` |
