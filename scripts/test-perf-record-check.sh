@@ -476,6 +476,15 @@ misuse "clock: missing file in clock dir" --session "${CS}/session.json" --clock
 misuse "clock: directory in clock dir" --session "${CS}/session.json" --clock "${CS}/clock/nested"
 misuse "clock: --clock without value" --session "${CS}/session.json" --clock
 rm -rf "${CS}/clock/nested" "${CS}/clock/link.json" "${CS}/rc-outside.json"
+# clock/ 自体が回の外を指すリンクなら、その先のファイルは置き場の検査を通らない。
+mkdir "${work}/cs-outside-clock"
+cp "${RC_F}" "${work}/cs-outside-clock/rc.json"
+mv "${CS}/clock" "${CS}/clock-real"
+ln -s "${work}/cs-outside-clock" "${CS}/clock"
+misuse "clock: clock dir is a symlink pointing outside" --session "${CS}/session.json" --clock "${CS}/clock/rc.json"
+rm "${CS}/clock"
+mv "${CS}/clock-real" "${CS}/clock"
+rm -rf "${work}/cs-outside-clock"
 rc=0
 (cd "${CS}/clock" && "${BASH}" "${CHECK}" --session ../session.json --clock rc.json) >"${OUT_F}" 2>"${ERR_F}" </dev/null || rc=$?
 judge "clock: relative paths from another cwd" 0 "session: eligible${NL}clock 1: eligible"
@@ -488,6 +497,11 @@ for pair in \
   'task id|d["task_id"] = "TASK-1"' \
   'run id upper|d["run_id"] = "Run-1"' \
   'session_ref number|d["session_ref"] = 1' \
+  'session_ref empty|d["session_ref"] = ""' \
+  'session_ref not an id|d["session_ref"] = "Bad Ref"' \
+  'resolution over u64|d["resolution_ns"] = 2**64; d["differences"] = [[0, 999990], [2**64, 9]]' \
+  'difference over u64|d["differences"] = [[0, 999990], [41, 8], [2**64, 1]]' \
+  'count over u64|d["differences"] = [[0, 2**64], [41, 9]]' \
   'started format|d["started_utc"] = "2000-01-01T00:02:10"' \
   'started after ended|d["started_utc"] = "2000-01-01T00:02:30Z"' \
   'repo_commit short|d["repo_commit"] = "abc"' \
@@ -518,6 +532,31 @@ judge "clock: not json is invalid shape" 1 "session: eligible${NL}clock 1: exclu
 printf '%s' '{"run_id":"a","run_id":"b"}' >"${RC_F}"
 run_check --session "${CS}/session.json" --clock "${RC_F}"
 judge "clock: duplicate field is invalid shape" 1 "session: eligible${NL}clock 1: excluded: invalid-shape" "duplicate field"
+
+# 置き場を確かめた後に読めない行は、その行の除外にして次の行の判定を続ける（標準出力を途中で打ち切らない）。
+cs_reset 'pass' 'pass' 'pass'
+mut "${RC_BASE}" "${RC2_F}" 'd["run_id"] = "example-clock-b"'
+chmod 000 "${RC_F}"
+run_check --session "${CS}/session.json" --clock "${RC_F}" --clock "${RC2_F}"
+chmod 600 "${RC_F}"
+judge "clock: unreadable line is excluded and the next line is judged" 1 "session: eligible${NL}clock 1: excluded: invalid-shape${NL}clock 2: eligible" "FAILED:"
+rm -f "${RC2_F}"
+
+# logs/ や probe のファイルが回の外を指すリンクなら、probe は無いものとして扱う。
+cs_reset 'pass' 'pass' 'pass'
+mkdir "${work}/cs-outside-logs"
+cp "${CS}/logs/probe-before.json" "${CS}/logs/probe-after.json" "${work}/cs-outside-logs/"
+rm -rf "${CS}/logs"
+ln -s "${work}/cs-outside-logs" "${CS}/logs"
+run_check --session "${CS}/session.json" --clock "${RC_F}"
+judge "clock: logs dir is a symlink pointing outside" 1 "session: eligible${NL}clock 1: excluded: probe-missing"
+rm "${CS}/logs"
+mkdir "${CS}/logs"
+cp "${work}/cs-outside-logs/probe-before.json" "${CS}/logs/probe-before.json"
+ln -s "${work}/cs-outside-logs/probe-after.json" "${CS}/logs/probe-after.json"
+run_check --session "${CS}/session.json" --clock "${RC_F}"
+judge "clock: probe file is a symlink pointing outside" 1 "session: eligible${NL}clock 1: excluded: probe-missing"
+rm -rf "${work}/cs-outside-logs"
 
 # 回の側・突き合わせ
 cs_reset 'pass' 'pass' 'pass'
