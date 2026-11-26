@@ -3385,12 +3385,21 @@ fn metal_evaluate(rule: &MetalRule, snapshot: Option<&MetalCapabilitySnapshot>) 
     }
 }
 
-/// テクスチャを作る操作の行の鍵（`API_DEVICE_CREATE_TEXTURE`）の値。捕捉の値によらない。
+/// テクスチャを作る操作の行の鍵（`API_DEVICE_CREATE_TEXTURE`）の、Apple の GPU family を捕捉した device の値。
 #[cfg(feature = "graphics")]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const CREATE_TEXTURE_QUERY: CapabilityQuery = CapabilityQuery {
     level: CapabilityLevel::S2,
     unsupported_reason: None,
+    evidence: None,
+};
+
+/// 作成の鍵の、捕捉に失敗した device の値。作成も捕捉が無ければ拒むので同じ向きになる。
+#[cfg(feature = "graphics")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const CREATE_TEXTURE_UNCAPTURED_QUERY: CapabilityQuery = CapabilityQuery {
+    level: CapabilityLevel::Unsupported,
+    unsupported_reason: Some(UnsupportedReason::NotSupported),
     evidence: None,
 };
 
@@ -3404,7 +3413,7 @@ static METAL_SURFACE_TABLE: [FeatureRow<MetalRule>; 1] = [FeatureRow {
 
 /// 捕捉した値と表から 1 つの機能の値を決める純粋な関数。下位の API を呼ばない。
 /// `MetalDevice` の `query`・`query_ex` から呼ばれる。feature `graphics` のビルドでは、テクスチャを作る操作の
-/// 行の鍵に、表を引かずに `CREATE_TEXTURE_QUERY` を返す。
+/// 行の鍵に、表を引かずに捕捉の値で 3 通りの値（Apple の family あり・family なし・捕捉の失敗）を返す。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn metal_capability_of(
     snapshot: Option<&MetalCapabilitySnapshot>,
@@ -3412,7 +3421,11 @@ fn metal_capability_of(
 ) -> CapabilityQuery {
     #[cfg(feature = "graphics")]
     if feature == fandhe_silicon_core::capability::API_DEVICE_CREATE_TEXTURE {
-        return CREATE_TEXTURE_QUERY;
+        return match snapshot {
+            Some(s) if s.apple_family.is_some() => CREATE_TEXTURE_QUERY,
+            Some(_) => metal_runtime_decided(false),
+            None => CREATE_TEXTURE_UNCAPTURED_QUERY,
+        };
     }
     let table: &[FeatureRow<MetalRule>] = if find_row(&METAL_FEATURE_TABLE, feature).is_some() {
         &METAL_FEATURE_TABLE
@@ -3713,8 +3726,11 @@ mod create_key_tests {
 
     #[cfg(feature = "graphics")]
     #[test]
-    fn create_texture_key_is_s2_without_reason_or_evidence_for_every_capture() {
-        for s in captures() {
+    fn create_texture_key_is_s2_when_an_apple_family_is_captured() {
+        for g in [1, 6, 9] {
+            let s = Some(MetalCapabilitySnapshot {
+                apple_family: Some(g),
+            });
             assert_eq!(
                 metal_capability_of(s.as_ref(), API_DEVICE_CREATE_TEXTURE),
                 CapabilityQuery {
@@ -3725,6 +3741,33 @@ mod create_key_tests {
                 "{s:?}"
             );
         }
+    }
+
+    #[cfg(feature = "graphics")]
+    #[test]
+    fn create_texture_key_is_unsupported_when_no_apple_family_is_captured() {
+        let s = Some(MetalCapabilitySnapshot { apple_family: None });
+        assert_eq!(
+            metal_capability_of(s.as_ref(), API_DEVICE_CREATE_TEXTURE),
+            CapabilityQuery {
+                level: CapabilityLevel::Unsupported,
+                unsupported_reason: Some(UnsupportedReason::NotSupported),
+                evidence: Some(CapabilityEvidence::RuntimeApi),
+            }
+        );
+    }
+
+    #[cfg(feature = "graphics")]
+    #[test]
+    fn create_texture_key_is_unsupported_without_evidence_when_the_capture_failed() {
+        assert_eq!(
+            metal_capability_of(None, API_DEVICE_CREATE_TEXTURE),
+            CapabilityQuery {
+                level: CapabilityLevel::Unsupported,
+                unsupported_reason: Some(UnsupportedReason::NotSupported),
+                evidence: None,
+            }
+        );
     }
 
     #[cfg(not(feature = "graphics"))]
@@ -11166,6 +11209,45 @@ mod imp {
                     }
                 );
             }
+        }
+
+        /// どの世代にも `NO` と答えた device は、テクスチャを作る操作の行の鍵に `Unsupported` を返し、作成も
+        /// `Unsupported` で拒む。
+        #[cfg(feature = "graphics")]
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn an_answered_no_gives_unsupported_for_the_create_texture_key() {
+            use fandhe_silicon_core::capability::API_DEVICE_CREATE_TEXTURE;
+            use fandhe_silicon_core::texture::{TextureDimension, TextureExtent, TextureUsage};
+            let device = device_answering_no_above(0);
+            let want = CapabilityQuery {
+                level: CapabilityLevel::Unsupported,
+                unsupported_reason: Some(UnsupportedReason::NotSupported),
+                evidence: Some(CapabilityEvidence::RuntimeApi),
+            };
+            assert_eq!(device.query_ex(API_DEVICE_CREATE_TEXTURE), want);
+            assert_eq!(
+                device.query(API_DEVICE_CREATE_TEXTURE),
+                CapabilityLevel::Unsupported
+            );
+            let ops = device.textures().expect("textures");
+            let d = TextureDescriptor::new(
+                TextureDimension::D2,
+                TextureExtent {
+                    width: 8,
+                    height: 8,
+                    depth_or_array_layers: 1,
+                },
+                TextureFormat::Rgba8Unorm,
+                TextureUsage::TEXTURE_BINDING,
+            );
+            assert_eq!(
+                ops.create_texture(&d).err(),
+                Some(ContractError::Unsupported {
+                    op: "create_texture",
+                    backend: BackendKind::Metal,
+                })
+            );
         }
 
         // DEV-98

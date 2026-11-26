@@ -3,6 +3,9 @@
 //! `textures()` の口と作成の鍵の値、作ったテクスチャの問い合わせが記述子の値を返すこと、受けない記述子が
 //! 識別子を使わずに拒まれること、模擬のロストの後の作成の拒否を確かめる。
 //! どの試験も Metal の device に触るので `#[ignore]` を付ける。macOS 以外ではこのファイルは 0 件になる。
+//! どの試験も Apple の GPU family を持つ device（Apple Silicon の Mac）を前提にする。Apple の family の無い
+//! device では作成の鍵が `Unsupported` を返すので（`backend_metal` の `create_key_tests` が device 無しで確かめる）、
+//! 実機の回はこの前提を満たす機材で流す。
 
 #![cfg(target_os = "macos")]
 
@@ -84,6 +87,8 @@ fn assert_queries(handle: &TextureHandle, d: &TextureDescriptor<'_>) {
     assert_eq!(handle.usage(), d.usage, "{d:?}");
 }
 
+/// 実機の要件: Apple の GPU family を持つ device。family の無い device の `Unsupported` は
+/// `backend_metal::create_key_tests` が device 無しで確かめる。
 #[test]
 #[ignore = "touches the Metal device; run only in a dedicated device session"]
 fn both_profiles_have_textures_and_answer_s2_for_the_create_texture_key() {
