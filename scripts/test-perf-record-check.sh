@@ -630,6 +630,22 @@ for mode in session clock; do
 done
 rm -r "${work}/swap"
 cs_reset 'pass' 'pass' 'pass'
+# 回の記録は読む段で形の検査と同じ上限を当てる（上限を超えれば形の検査を起動せずに 1）。上限の値は両スクリプトで同じ。
+cs_reset 'pass' 'pass' 'pass'
+python3 -I -c '
+import sys
+open(sys.argv[1], "a").write(" " * (1024 * 1024))' "${CS}/session.json"
+run_check --session "${CS}/session.json"
+judge "session: a session record over the shape check limit is refused when read" 1 "" "session record too large"
+run_check --session "${CS}/session.json" --clock "${RC_F}"
+judge "clock: a session record over the shape check limit is refused when read" 1 "" "session record too large"
+lim_p="$(grep -E '^SESSION_MAX_BYTES = ' "${CHECK}" | sed 's/^SESSION_MAX_BYTES = //')"
+lim_s="$(grep -E '^MAX_BYTES = ' "${DIR}/session-record-check.sh" | sed 's/^MAX_BYTES = //')"
+if [ -n "${lim_p}" ] && [ "${lim_p}" = "${lim_s}" ]; then
+  report_ok "sync: session record limit matches session-record-check"
+else
+  report_fail "sync: session record limit matches session-record-check" "${lim_p} vs ${lim_s}"
+fi
 # 権限の 2 は、大きすぎる回の記録の違反の 1 より先に出す。
 python3 -I -c '
 import sys
@@ -993,7 +1009,8 @@ python3 -I -c '
 import sys
 open(sys.argv[1], "a").write(" " * (1024 * 1024))' "${CS}/session.json"
 run_check --session "${CS}/session.json" --clock "${RC_F}"
-judge "clock: session record over the shape check limit through the pipe" 1 "" "input too large" "FAILED:"
+# 上限を超える回の記録は、読む段で止まり、形の検査（パイプ）へは渡さない。
+judge "clock: session record over the shape check limit is not passed to the pipe" 1 "" "session record too large" "!input too large"
 mut "${SESSION_EX}" "${CS}/session.json" 'd["zzz"] = 1'
 run_check --session "${CS}/session.json" --clock "${RC_F}"
 judge "clock: session shape violation through the pipe" 1 "" "FAILED:"

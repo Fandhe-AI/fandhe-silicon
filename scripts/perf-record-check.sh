@@ -98,6 +98,9 @@ import sys
 # 標本の配列が入るため回の記録より大きく取る。標本数の上限を道具が持たないので、
 # 読み込む量の上限をここで決める（資源の枯渇を防ぐ）。
 MAX_BYTES = 8 * 1024 * 1024
+# 回の記録の大きさの上限。`session-record-check.sh` の `MAX_BYTES` と同じ値に保つ（回帰テストが突き合わせる）。読む段で
+# この上限を当て、超えると分かっている記録を全部は読まず、形の検査も起動しない。
+SESSION_MAX_BYTES = 1024 * 1024
 U64_MAX = (1 << 64) - 1
 # 中央値の上限。書き出し側（measure の stats の MAX_EXACT_NS）と同じ 1 << 52。
 MAX_EXACT_NS = 1 << 52
@@ -1191,7 +1194,7 @@ def main():
             raise Fatal(2, "error: --clock must be a regular file directly under clock/ next to the session record")
         placed.append(fd if state == "ok" else None)
     try:
-        session_raw = read_raw(session_fd, "session record")
+        session_raw = read_raw(session_fd, "session record", SESSION_MAX_BYTES)
     finally:
         os.close(session_fd)
 
@@ -1202,7 +1205,7 @@ def main():
     r = pass_by_pipe(checker, session_raw)
     if r.returncode != 0:
         sys.exit(r.returncode)
-    session = parse_bytes(session_raw, "session record")
+    session = parse_bytes(session_raw, "session record", SESSION_MAX_BYTES)
 
     # 実在の検査。パスは回の記録の場所から決め（cwd に依存しない）、ID も番号でしか出力しない。`runs/` は回の記録を開いた
     # 回のディレクトリの記述子から開く（開き直さない。字句で `..` を畳んだパスも使わない）。`runs/` の中の名前の有無で
