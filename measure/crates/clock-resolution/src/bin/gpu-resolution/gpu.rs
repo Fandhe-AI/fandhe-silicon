@@ -9,10 +9,11 @@
 //! 標準出力を `measure_perf::probe::env_snapshot_from_probe` に渡す。終了コードが 0 でない・出力が上限を超える・
 //! 断面を作れないときは、記録を書かずに失敗にする。記録は測定と 2 回の probe がすべて成功した後に
 //! `publish_new`（固定したディレクトリの中の一時のファイルへ書き切って `hard_link` で公開）で 1 回だけ書く（既存のファイルは上書きしない）。ファイルを作る前の失敗では記録は残らない。
-//! 最終の名前が残る失敗は 3 つある。記録を書いた後に標準出力へ書けない（または flush できない）ときは、終了コード 1 で
-//! 有効な記録が残る。`hard_link` で公開した後に最終の名前の身元が書いた記述子と食い違う（`publish::PublishError::Mismatch`）
-//! とき、または公開した後にディレクトリを同期できない（`publish::PublishError::Sync`）ときは、終了コード 1 で最終の名前が
-//! 残るが、有効な記録として扱わない（別の run の ID で測り直す）。
+//! 最終の名前が残る失敗は 3 つある。記録を書いた後に標準出力へ書けない（または flush できない）とき、または公開して身元を
+//! 確かめた後にディレクトリを同期できない（`publish::PublishError::Sync`。中身は書き切って同期済みで、欠けるのは障害の後に
+//! 名前が残る保証だけ）ときは、終了コード 1 で有効な記録が残る。`hard_link` で公開した後に最終の名前の身元が書いた記述子と
+//! 食い違う（`publish::PublishError::Mismatch`）ときは、終了コード 1 で最終の名前が残るが、有効な記録として扱わない
+//! （別の run の ID で測り直す）。
 //! どちらも、同じ run の ID の再実行は `FileExists` で測らずに止まる。
 //! 分解能は計測の区間の GPU 時間の、異なる値の間の 0 でない最小の差で、異なる値が 2 つ未満なら `NoDistinctPair` で失敗にする。
 //! 記録の組み立て（[`build_record`]）・分解能の算出・引数の解析は device に触れない純粋な関数で、
@@ -1045,7 +1046,7 @@ fn write_record(base: &Path, name: &std::ffi::OsStr, bytes: &[u8]) -> Result<(),
         }
         // 公開した名前の身元が書いたファイルと違う（リンクへの差し替え等）。
         PublishError::Mismatch => GpuError::Record(RecordError::Io(std::io::ErrorKind::Other)),
-        // 公開した後にディレクトリを同期できなかった（最終の名前は残る）。
+        // 公開した後にディレクトリを同期できなかった（最終の名前は有効な記録として残る）。
         PublishError::Sync(e) => GpuError::Record(RecordError::Io(e.kind())),
     })
 }
