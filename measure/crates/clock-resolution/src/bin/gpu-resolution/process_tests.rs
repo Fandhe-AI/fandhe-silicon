@@ -639,10 +639,12 @@ pub(crate) mod real {
     fn a_stuck_reader_thread_does_not_keep_the_process_alive() {
         let _serial = super::real_process_guard();
         const MARKER: &str = "FANDHE_PROCESS_STUCK_READER_INNER";
+        const STUCK_READER: &str = "a_stuck_reader_thread_does_not_keep_the_process_alive";
         if let Some(dir) = std::env::var_os(MARKER) {
             // 孫が新しいセッションに移ってから、リーダーが終わる（移る前だとグループへの `KILL` で止まってしまう）。
             let ready = Path::new(&dir).join("ready");
-            let start = "perl -e 'use POSIX; POSIX::setsid(); open(F, \">\", $ARGV[0]); print F $$; close(F); exec q(sleep), q(8)' \"$1\" &";
+            // 準備完了の印は、既にある名前を拒んで作る（`O_EXCL`。引き継いだ環境変数の先の既存のファイルを上書きしない）。
+            let start = "perl -e 'use POSIX; use Fcntl; POSIX::setsid(); sysopen(F, $ARGV[0], O_WRONLY|O_CREAT|O_EXCL, 0600) or exit 1; print F $$; close(F); exec q(sleep), q(8)' \"$1\" &";
             let wait = "while [ ! -e \"$1\" ]; do sleep 0.05; done";
             let script = format!("{start}\n{wait}\nprintf ok");
             let started = Instant::now();
@@ -670,6 +672,8 @@ pub(crate) mod real {
                 pid,
                 "the grandchild did not move to its own group"
             );
+            // libtest は `test <名前> ... ` を改行なしで先に出すので、印を独立した行にするため改行から書く。
+            println!("\n{}", inner_done(MARKER, STUCK_READER));
             return;
         }
         // 孫を作るのに perl（POSIX 付き）を使う。無い環境では前提を明示して失敗にする。
@@ -682,18 +686,21 @@ pub(crate) mod real {
         );
         let dir = TempDir::new("stuck-reader");
         let started = Instant::now();
-        let status = Command::new(std::env::current_exe().unwrap())
+        let output = Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                "process_tests::real::a_stuck_reader_thread_does_not_keep_the_process_alive",
+                &format!("process_tests::real::{STUCK_READER}"),
                 "--test-threads=1",
+                "--nocapture",
             ])
             .env(MARKER, &dir.0)
-            .stdout(Stdio::null())
+            .stdout(Stdio::piped())
             .stderr(Stdio::null())
-            .status()
+            .spawn()
+            .unwrap()
+            .wait_with_output()
             .unwrap();
-        assert!(status.success(), "the inner test failed");
+        assert_inner_ran(&output, MARKER, STUCK_READER);
         // 孫は 8 秒眠る。プロセスはそれを待たずに、出力の受け取りの上限（2 秒）の後に終わる。
         assert!(started.elapsed() < Duration::from_secs(7));
     }
@@ -709,7 +716,8 @@ pub(crate) mod real {
             let pid_file = Path::new(&dir).join("probe-pid");
             // 外側に終わらされるまで戻らない。戻ったとき（60 秒の後）の結果は見ない。
             let _ = sh_with(
-                "echo $$ > \"$1\"\nsleep 60",
+                // 既にある名前は上書きしない（`set -C`。引き継いだ環境変数の先の既存のファイルに書かない）。
+                "set -C\necho $$ > \"$1\"\nsleep 60",
                 &[&pid_file],
                 Duration::from_secs(60),
             );
@@ -791,6 +799,22 @@ pub(crate) mod real {
     }
 
     /// グループ `pgid` の、`Z` でない process の数。
+    /// 内側の試験が最後まで流れたことの印の行（名前が変わって 0 件で終わった内側を、成功と取り違えない）。
+    fn inner_done(marker: &str, test: &str) -> String {
+        format!("{marker}_DONE process_tests::real::{test}")
+    }
+
+    /// 内側の試験が成功で終わり、最後まで流れた印の行を標準出力に出したことを確かめる。
+    fn assert_inner_ran(output: &std::process::Output, marker: &str, test: &str) {
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "the inner test failed:\n{stdout}");
+        let done = inner_done(marker, test);
+        assert!(
+            stdout.lines().any(|line| line == done),
+            "the inner test did not run to the end:\n{stdout}"
+        );
+    }
+
     fn live_in_group(pgid: &str) -> usize {
         let listing = Command::new("ps")
             .args(["-A", "-o", "pgid=,stat="])
@@ -1115,12 +1139,13 @@ pub(crate) mod real {
     fn with_sigchld_ignored_no_probe_is_started() {
         let _serial = super::real_process_guard();
         const MARKER: &str = "FANDHE_PROCESS_DRIVE_SIGCHLD_INNER";
+        const SIGCHLD_IGNORED: &str = "with_sigchld_ignored_no_probe_is_started";
         if let Some(dir) = std::env::var_os(MARKER) {
             let started_file = Path::new(&dir).join("started");
             let started = Instant::now();
             assert!(
                 sh_with(
-                    "echo started > \"$1\"\nprintf ok",
+                    "set -C\necho started > \"$1\"\nprintf ok",
                     &[&started_file],
                     Duration::from_secs(10)
                 )
@@ -1128,22 +1153,25 @@ pub(crate) mod real {
             );
             assert!(started.elapsed() < Duration::from_secs(5));
             assert!(!started_file.exists(), "the probe must not be started");
+            println!("\n{}", inner_done(MARKER, SIGCHLD_IGNORED));
             return;
         }
         let dir = TempDir::new("sigchld");
         let exe = std::env::current_exe().unwrap();
-        let status = Command::new("bash")
+        let output = Command::new("bash")
             .arg("-c")
             .arg(
-                "trap '' CHLD; exec \"$0\" --exact process_tests::real::with_sigchld_ignored_no_probe_is_started --test-threads=1",
+                "trap '' CHLD; exec \"$0\" --exact process_tests::real::with_sigchld_ignored_no_probe_is_started --test-threads=1 --nocapture",
             )
             .arg(exe)
             .env(MARKER, &dir.0)
-            .stdout(Stdio::null())
+            .stdout(Stdio::piped())
             .stderr(Stdio::null())
-            .status()
+            .spawn()
+            .unwrap()
+            .wait_with_output()
             .unwrap();
-        assert!(status.success(), "the inner test failed");
+        assert_inner_ran(&output, MARKER, SIGCHLD_IGNORED);
     }
 }
 
