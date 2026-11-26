@@ -904,6 +904,9 @@ fn run_main_fails_with_exit_code_1_outside_macos() {
 #[test]
 #[ignore = "needs a device, the pinned kernel source, the probe script and GPU_RESOLUTION_BIN; run only in a dedicated device session"]
 fn the_device_run_writes_one_record() {
+    // `git` と bin の 2 つの子の起動を、ほかの子を起動する試験と直列にする（`--include-ignored` で一緒に流れても、
+    // パイプの書き込み端がほかの試験の子へ漏れない）。
+    let _serial = crate::process_tests::real_process_guard();
     let bin = std::env::var_os("GPU_RESOLUTION_BIN")
         .filter(|v| !v.is_empty())
         .expect("GPU_RESOLUTION_BIN must name the gpu-resolution built with the build mark");

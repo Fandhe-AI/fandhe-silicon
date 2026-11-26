@@ -149,7 +149,7 @@ bin `gpu-resolution` は、`measure-metal-gemm-arm` の `run_single_element_add_
 | `probe_process::*`（unix） | 偽のスクリプトを `probe` の引数つきで起動して標準出力を返す・終了コード 1・上限を超える出力・無いファイルは失敗。出力せず終わらない・標準出力を閉じて終わらない偽のスクリプトは、短い上限（`run_probe_with_grace`）で失敗し、子が残らない（負荷でスクリプトが始まらなかった実行だけを最大 3 回やり直す）。失敗する probe では測らず、ファイルを残さない |
 | `run_main_exits_2_for_usage_errors_with_an_empty_stdout`・`run_main_rejects_a_non_utf8_argument_with_exit_code_2` | 引数の誤りは 2、標準出力は空 |
 | `run_main_fails_with_exit_code_1_outside_macos`（macOS 以外） | 引数が正しくても終了コード 1 で、記録を作らない |
-| `the_device_run_writes_one_record`（macOS・`#[ignore]`） | 環境変数 `GPU_RESOLUTION_BIN` が指す、印を付けてビルドした `gpu-resolution` を子として起動し、device・固定のソース（`FANDHE_SILICON_ELEMENTWISE_SOURCE`）・probe のスクリプトで 1 回流して記録を書く。`--repo-commit` はこのリポジトリの `HEAD`。ハーネスの中では測らず、変数が無ければ理由を出して失敗する。通常の試験では流さない |
+| `the_device_run_writes_one_record`（macOS・`#[ignore]`） | 環境変数 `GPU_RESOLUTION_BIN` が指す、印を付けてビルドした `gpu-resolution` を子として起動し、device・固定のソース（`FANDHE_SILICON_ELEMENTWISE_SOURCE`）・probe のスクリプトで 1 回流して記録を書く。`git` と bin の子の起動は、子を起動する試験の錠の中で行う。`--repo-commit` はこのリポジトリの `HEAD`。ハーネスの中では測らず、変数が無ければ理由を出して失敗する。通常の試験では流さない |
 
 ## 確かめ方
 
