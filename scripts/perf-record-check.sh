@@ -28,7 +28,9 @@
 #   `--session` なしの `--clock` は誤用（終了コード 2）。各ファイルは回の記録のディレクトリ直下の
 #   `clock/`（リンクでない実体のディレクトリ）の通常のファイルでなければならない（実パスで比べる。違えば終了コード 2・
 #   出力の前に止める）。回のディレクトリ（それ自体のリンクはたどる）・`clock/`・`logs/` は記述子で開いて持ち、
-#   回の記録（形の検査には同じ記述子を `/dev/fd/<番号>` で渡す）・`runs/`・時計の行・probe はその記述子から参照する。
+#   回の記録（直下のリンクでない通常のファイルに限り、1 回だけ読んだバイト列を名前の無い一時のファイルに写して形の検査に
+#   `/dev/fd/<番号>` で渡し、判定にも同じバイト列を使う）・`runs/`（`runs/` も `<ID>.json` もリンクをたどらない）・
+#   時計の行・probe はその記述子から参照する。
 #   時計の行と probe は、置き場の検査で取った身元（dev と inode）を、リンクをたどらず・待たずに開いた記述子の fstat と
 #   照らし、同じ通常のファイルであることを確かめてから同じ記述子で読む。渡したパスの親は OS の解決の順で開いて照らす。
 #   読めないときはその行を invalid-shape にして次の行へ進む。
@@ -64,6 +66,7 @@ import re
 import stat
 import subprocess
 import sys
+import tempfile
 
 # 標本の配列が入るため回の記録より大きく取る。標本数の上限を道具が持たないので、
 # 読み込む量の上限をここで決める（資源の枯渇を防ぐ）。
@@ -647,9 +650,9 @@ def same_dir(fd_a, path):
     return (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino)
 
 
-def read_fd(fd, what, ident=None):
-    """開いた記述子 `fd` が通常のファイルで（`ident` があればその身元と同じで）あることを fstat で確かめ、先頭から読んで
-    厳格に JSON として解く。違う・大きすぎる・読めない・JSON でないときは Fatal（値は出さない）。"""
+def read_raw(fd, what, ident=None):
+    """開いた記述子 `fd` が通常のファイルで（`ident` があればその身元と同じで）あることを fstat で確かめてから、先頭から
+    上限つきで 1 回だけ読んでバイト列を返す。違う・大きすぎる・読めないときは Fatal（値は出さない）。"""
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
@@ -668,20 +671,28 @@ def read_fd(fd, what, ident=None):
             total += len(chunk)
     except OSError:
         raise Fatal(2, "error: %s not found or unreadable" % what)
-    return parse_bytes(b"".join(chunks), what)
+    raw = b"".join(chunks)
+    if len(raw) > MAX_BYTES:
+        raise Fatal(1, "error: %s too large" % what)
+    return raw
 
 
-def read_at(dir_fd, name, what, ident):
+def read_at_raw(dir_fd, name, what, ident):
     """`dir_fd` の直下の `name` をリンクをたどらず・待たずに開き、置き場の検査で取った身元 `ident` と同じ通常のファイルで
-    あることを fstat で確かめてから、同じ記述子から読む（[`read_fd`]）。開けないときも Fatal。"""
+    あることを fstat で確かめてから、同じ記述子から上限つきで読んだバイト列を返す（[`read_raw`]）。開けないときも Fatal。"""
     try:
         fd = os.open(name, FILE_FLAGS, dir_fd=dir_fd)
     except OSError:
         raise Fatal(2, "error: %s not found or unreadable" % what)
     try:
-        return read_fd(fd, what, ident)
+        return read_raw(fd, what, ident)
     finally:
         os.close(fd)
+
+
+def read_at(dir_fd, name, what, ident):
+    """[`read_at_raw`] で読んだバイト列を、厳格に JSON として解く。"""
+    return parse_bytes(read_at_raw(dir_fd, name, what, ident), what)
 
 
 REFERENCE_KEYS = ["sleep_minutes", "display_sleep_minutes", "disk_sleep_minutes"]
@@ -814,16 +825,16 @@ def main():
     # `--clock` があるときは、回のディレクトリを OS の解決の順で 1 回だけ開いて持ち（回のディレクトリ自体のリンクは
     # たどる）、回の記録・`runs/`・`clock/`・`logs/` をすべてこの記述子から参照する（途中で入れ替わった別の回と混ぜない）。
     base_fd = None
-    session_fd = None
+    session_raw = None
     if clocks:
+        # 回の記録は、回のディレクトリの直下のリンクでない通常のファイルに限り、上限つきで 1 回だけ読む（FIFO などは
+        # 開いた記述子の fstat で拒み、読まない）。
         base_fd = open_dir(os.path.dirname(args.session) or ".", follow=True)
         name = os.path.basename(args.session)
-        try:
-            if base_fd is None or name in ("", ".", ".."):
-                raise OSError()
-            session_fd = os.open(name, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0), dir_fd=base_fd)
-        except OSError:
-            raise Fatal(2, "error: session record not found or unreadable")
+        ident = placed_identity(base_fd, name) if base_fd is not None and name not in ("", ".", "..") else None
+        if ident is None:
+            raise Fatal(2, "error: session record must be a regular file (not a link) in the session directory")
+        session_raw = read_at_raw(base_fd, name, "session record", ident)
     clock_fd = open_dir("clock", dir_fd=base_fd) if base_fd is not None else None
     placed = []
     for c in clocks:
@@ -835,27 +846,35 @@ def main():
             raise Fatal(2, "error: --clock must be a regular file directly under clock/ next to the session record")
         placed.append((name, ident))
 
-    # 回の記録の形は session-record-check.sh に任せる（同じ検査を二重に書かない）。`--clock` があるときは、開いた記述子を
-    # `/dev/fd/<番号>` で渡し、形の検査と判定に同じファイルのバイト列を使う。
+    # 回の記録の形は session-record-check.sh に任せる（同じ検査を二重に書かない）。`--clock` があるときは、1 回だけ読んだ
+    # バイト列を名前の無い一時のファイルに写して `/dev/fd/<番号>` で渡し、形の検査と判定に同じバイト列を使う。
     checker = os.path.join(here, "session-record-check.sh")
-    if session_fd is not None:
-        os.lseek(session_fd, 0, os.SEEK_SET)
-        r = subprocess.run(
-            ["bash", checker, "/dev/fd/%d" % session_fd], stdout=subprocess.DEVNULL, pass_fds=(session_fd,)
-        )
+    if session_raw is not None:
+        try:
+            with tempfile.TemporaryFile() as copy:
+                copy.write(session_raw)
+                copy.flush()
+                copy.seek(0)
+                r = subprocess.run(
+                    ["bash", checker, "/dev/fd/%d" % copy.fileno()],
+                    stdout=subprocess.DEVNULL,
+                    pass_fds=(copy.fileno(),),
+                )
+        except OSError:
+            raise Fatal(2, "error: session record could not be passed to the shape check")
     else:
         r = subprocess.run(["bash", checker, args.session], stdout=subprocess.DEVNULL)
     if r.returncode != 0:
         sys.exit(r.returncode)
-    if session_fd is not None:
-        session = read_fd(session_fd, "session record")
+    if session_raw is not None:
+        session = parse_bytes(session_raw, "session record")
     else:
         session = load(args.session, "session record")
 
     # 実在の検査。パスは回の記録の場所から決め（cwd に依存しない）、ID も番号でしか出力しない。`--clock` があるときは
     # 持っている回のディレクトリの記述子から `runs/` を開いて見る。
     base = os.path.dirname(os.path.abspath(args.session))
-    runs_fd = open_dir("runs", dir_fd=base_fd, follow=True) if base_fd is not None else None
+    runs_fd = open_dir("runs", dir_fd=base_fd) if base_fd is not None else None
     missing = []
     for n, rid in enumerate(session["run_ids"], 1):
         if not is_id(rid):
@@ -864,7 +883,7 @@ def main():
             if base_fd is not None:
                 if runs_fd is None:
                     raise OSError()
-                found = stat.S_ISREG(os.stat(rid + ".json", dir_fd=runs_fd).st_mode)
+                found = stat.S_ISREG(os.stat(rid + ".json", dir_fd=runs_fd, follow_symlinks=False).st_mode)
             else:
                 found = stat.S_ISREG(os.stat(os.path.join(base, "runs", rid + ".json")).st_mode)
         except OSError:

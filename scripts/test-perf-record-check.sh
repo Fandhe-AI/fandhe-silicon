@@ -503,6 +503,25 @@ ln -s "${CS}" "${work}/cs-link"
 run_check --session "${work}/cs-link/session.json" --clock "${work}/cs-link/clock/rc.json"
 judge "clock: session directory reached through a symlink" 0 "session: eligible${NL}clock 1: eligible"
 rm "${work}/cs-link"
+# --clock があるとき、回の記録は回のディレクトリの直下のリンクでない通常のファイルに限る。
+cs_reset 'pass' 'pass' 'pass'
+mv "${CS}/session.json" "${work}/cs-session-real.json"
+ln -s "${work}/cs-session-real.json" "${CS}/session.json"
+misuse "clock: session record is a symlink" --session "${CS}/session.json" --clock "${RC_F}"
+rm "${CS}/session.json"
+mkfifo "${CS}/session.json"
+run_check --session "${CS}/session.json" --clock "${RC_F}"
+judge "clock: session record is a fifo" 2 "" "!Traceback"
+rm "${CS}/session.json"
+mv "${work}/cs-session-real.json" "${CS}/session.json"
+# --clock があるとき、runs/<ID>.json が回の外を指すリンクなら、run の記録は無いものとして回を除外する。
+cs_reset 'pass' 'pass' 'pass'
+mv "${CS}/runs/example-run-a.json" "${work}/cs-run-a.json"
+ln -s "${work}/cs-run-a.json" "${CS}/runs/example-run-a.json"
+run_check --session "${CS}/session.json" --clock "${RC_F}"
+judge "clock: run record reached through a symlink is missing" 1 "session: excluded: run-record-missing${NL}clock 1: excluded: session-excluded"
+rm "${CS}/runs/example-run-a.json"
+mv "${work}/cs-run-a.json" "${CS}/runs/example-run-a.json"
 # clock/ 自体が回の外を指すリンクなら、その先のファイルは置き場の検査を通らない。
 mkdir "${work}/cs-outside-clock"
 cp "${RC_F}" "${work}/cs-outside-clock/rc.json"
