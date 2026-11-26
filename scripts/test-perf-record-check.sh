@@ -455,6 +455,9 @@ for pair in \
   clk "clock: probe shape: ${pair%%|*}" 1 "clock 1: excluded: probe-invalid" 'pass' 'pass' "${pair#*|}"
 done
 clk "clock: probe reference key order does not matter" 0 "clock 1: eligible" 'pass' 'd["reference"] = dict(reversed(list(d["reference"].items())))' 'pass'
+# probe は 16 KiB まで。整数は数に変える前に 20 桁までに限る。
+clk "clock: probe over the size limit" 1 "clock 1: excluded: probe-invalid" 'pass' 'd["unavailable"] = ["x" * 20000]' 'pass'
+clk "clock: probe integer over 20 digits" 1 "clock 1: excluded: probe-invalid" 'pass' 'pass' 'd["reference"]["sleep_minutes"] = 10 ** 25'
 clk "clock: probe not_probed order does not matter" 0 "clock 1: eligible" 'pass' 'pass' 'd["not_probed"] = ["gui_login_state", "resident_process_stopped"]'
 clk "clock: probe reference null is unavailable" 1 "clock 1: excluded: unavailable-field" 'pass' 'd["reference"]["sleep_minutes"] = None; d["unavailable"] = ["reference.sleep_minutes"]' 'pass'
 
@@ -489,6 +492,15 @@ judge "clock: a fifo run is excluded without waiting and the clock line is judge
 run_check "${work}/fifo-run.json"
 judge "input: a fifo run is rejected without waiting" 1 "" "not a regular file"
 rm "${work}/fifo-run.json"
+# JSON の整数は数に変える前に 20 桁までに限る（極端に長い整数でも時間をかけずに拒む）。
+python3 -I -c '
+import sys
+open(sys.argv[1], "w").write("{\"run_id\":" + "1" * 1000000 + "}")' "${work}/long-int-run.json"
+run_check "${work}/long-int-run.json"
+judge "input: integer over 20 digits is rejected before conversion" 1 "" "integer longer than 20 digits"
+run_check --session "${CS}/session.json" --clock "${RC_F}" "${work}/long-int-run.json"
+judge "clock: a run with a long integer is excluded and the clock line is judged" 1 "session: eligible${NL}run 1: excluded: invalid-shape${NL}clock 1: eligible" "integer longer than 20 digits"
+rm "${work}/long-int-run.json"
 # `--clock` なしは従来どおり、壊れた run で止まる（終了コード 1、run の行を出さない）。
 printf '%s' '{"run_id":' >"${work}/broken-run.json"
 run_check --session "${CS}/session.json" "${work}/broken-run.json"

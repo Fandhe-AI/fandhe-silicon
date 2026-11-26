@@ -83,6 +83,22 @@ class Const(Exception):
     pass
 
 
+class LongNumber(Exception):
+    pass
+
+
+# JSON の整数の桁数の上限（u64 の最大が 20 桁。どの記録の欄もこれを超える整数を受けない）。
+MAX_INT_DIGITS = 20
+
+
+def bounded_int(t):
+    """JSON の整数を数に変える前に桁数を見る。Python 3.8 には整数の桁数の制限が無く、極端に長い整数の変換に入力の長さの
+    二乗の時間がかかるので、変換の前に拒む。"""
+    if len(t) - t.startswith("-") > MAX_INT_DIGITS:
+        raise LongNumber()
+    return int(t)
+
+
 def pairs_hook(pairs):
     seen = set()
     for k, _ in pairs:
@@ -213,9 +229,11 @@ def main():
     if text is None or text.startswith("﻿"):
         fail(["error: input is not strict UTF-8 without BOM"])
     try:
-        data = json.loads(text, object_pairs_hook=pairs_hook, parse_constant=bad_const)
+        data = json.loads(text, object_pairs_hook=pairs_hook, parse_constant=bad_const, parse_int=bounded_int)
     except Dup:
         fail(["error: duplicate field"])
+    except LongNumber:
+        fail(["error: integer longer than %d digits" % MAX_INT_DIGITS])
     except (Const, ValueError, RecursionError):
         fail(["error: input is not valid JSON"])
     if type(data) is not dict:

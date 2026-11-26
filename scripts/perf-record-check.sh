@@ -41,6 +41,8 @@
 #   検査のときに開いて読むまで記述子を持つので、`--clock` は 1 回に 64 まで（超えれば終了コード 2。記述子が尽きたときも
 #   入力の違反と区別して 2）。渡したパスの親は OS の解決の順で開いて照らす。開けない・読めないときはその行を
 #   invalid-shape にして次の行へ進む。run の記録も開く前に stat で型を見て、待たずに開いた記述子で確かめてから読む。
+#   probe は 16 KiB まで（定数 `PROBE_MAX_BYTES`。超えれば probe-invalid）で、回との突き合わせを通った行でだけ読む。
+#   どの記録も、JSON の整数は数に変える前に 20 桁まで（u64 の最大）に限る（超えれば形の違反）。
 #   守るのは、置き場の確かめと読みの間に名前を別のものへ差し替えられても、置き場の直下で開いた通常のファイルの中身しか
 #   読まないことまで。回のディレクトリに書ける者がファイルの中身を書き換えることは防がない（回のディレクトリは測る人の
 #   ものを前提にする）。
@@ -161,6 +163,22 @@ class Const(Exception):
     pass
 
 
+class LongNumber(Exception):
+    pass
+
+
+# JSON の整数の桁数の上限（u64 の最大が 20 桁。どの記録の欄もこれを超える整数を受けない）。
+MAX_INT_DIGITS = 20
+
+
+def bounded_int(t):
+    """JSON の整数を数に変える前に桁数を見る。Python 3.8 には整数の桁数の制限が無く、極端に長い整数の変換に入力の長さの
+    二乗の時間がかかるので、変換の前に拒む。"""
+    if len(t) - t.startswith("-") > MAX_INT_DIGITS:
+        raise LongNumber()
+    return int(t)
+
+
 class Fatal(Exception):
     def __init__(self, code, msg):
         Exception.__init__(self)
@@ -217,9 +235,12 @@ def parse_bytes(raw, what, limit=MAX_BYTES):
             object_pairs_hook=pairs_hook,
             parse_constant=bad_const,
             parse_float=Dec,
+            parse_int=bounded_int,
         )
     except Dup:
         raise Fatal(1, "error: %s has a duplicate field" % what)
+    except LongNumber:
+        raise Fatal(1, "error: %s has an integer longer than %d digits" % (what, MAX_INT_DIGITS))
     except (Const, ValueError, RecursionError):
         raise Fatal(1, "error: %s is not valid JSON" % what)
 
@@ -673,10 +694,12 @@ FILE_FLAGS = os.O_RDONLY | NOFOLLOW | getattr(os, "O_NONBLOCK", 0)
 
 def open_dir(name, dir_fd=None, follow=False):
     """ディレクトリを開いて記述子を返す（`dir_fd` があればその直下の 1 部品）。`follow` が偽なら末尾のリンクはたどらない。
-    開けなければ None。"""
+    開けなければ None。記述子が尽きたときは、入力の欠けと区別して Fatal（終了コード 2）。"""
     try:
         fd = os.open(name, DIR_FLAGS | (0 if follow else NOFOLLOW), dir_fd=dir_fd)
-    except OSError:
+    except OSError as e:
+        if e.errno in (errno.EMFILE, errno.ENFILE):
+            raise Fatal(2, "error: too many open files")
         return None
     try:
         if stat.S_ISDIR(os.fstat(fd).st_mode):
@@ -799,6 +822,9 @@ def pass_by_pipe(checker, raw):
 REFERENCE_KEYS = ["sleep_minutes", "display_sleep_minutes", "disk_sleep_minutes"]
 # `metal-session.sh probe` が取らない欄の名前（その出力の `not_probed`）。判定に使う欄が載る probe は矛盾として退ける。
 NOT_PROBED = ["resident_process_stopped", "gui_login_state"]
+# probe の大きさの上限。`metal-session.sh probe` の出力は数百バイトの決まった形（`unavailable` に欄の名前を並べても
+# 1 KiB ほど）なので、run の記録の 8 MiB でなく小さな上限で読む。
+PROBE_MAX_BYTES = 16 * 1024
 
 
 def read_probe(logs_fd, name):
@@ -812,7 +838,7 @@ def read_probe(logs_fd, name):
     if state != "ok":
         return "invalid", None
     try:
-        d = parse_bytes(read_raw(fd, "probe"), "probe")
+        d = parse_bytes(read_raw(fd, "probe", PROBE_MAX_BYTES), "probe", PROBE_MAX_BYTES)
     except Fatal:
         return "invalid", None
     finally:
@@ -848,8 +874,11 @@ def read_probe(logs_fd, name):
     return "ok", d
 
 
-def clock_exclusion(rc, session, probes):
-    """時計の 1 行が判定に使えない最初の理由。使えるなら None。回の側・重複は呼び側が先に見る。"""
+def clock_exclusion(rc, session, get_probes):
+    """時計の 1 行が判定に使えない最初の理由。使えるなら None。回の側・重複は呼び側が先に見る。
+
+    probe は回との突き合わせ（no-session から outside-session-window まで）を通った行でだけ `get_probes()` で読む
+    （probe を読む段の失敗で、先に決まる理由を隠さない）。"""
     if rc["session_ref"] == NO_SESSION:
         return "no-session"
     if rc["session_ref"] != session["session"]:
@@ -858,6 +887,7 @@ def clock_exclusion(rc, session, probes):
         return "in-run-ids"
     if rc["started_utc"] < session["started_utc"] or rc["ended_utc"] > session["ended_utc"]:
         return "outside-session-window"
+    probes = get_probes()
     states = [p[0] for p in probes]
     if "missing" in states:
         return "probe-missing"
@@ -912,7 +942,7 @@ def clock_verdict(fd, session_ok, seen, session, get_probes):
     elif data["run_id"] in seen:
         reason = "duplicate-run-id"
     else:
-        reason = clock_exclusion(data, session, get_probes())
+        reason = clock_exclusion(data, session, get_probes)
     return [], reason, data["run_id"]
 
 

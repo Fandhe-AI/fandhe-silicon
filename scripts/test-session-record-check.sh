@@ -261,6 +261,13 @@ misuse "misuse: two arguments" "${EXAMPLE}" "${EXAMPLE}"
 misuse "misuse: missing path" "${work}/no-such-file"
 misuse "misuse: unknown option" --no-such-option
 
+# JSON の整数は数に変える前に 20 桁までに限る（極端に長い整数でも時間をかけずに拒む）。
+bad "json: integer over 20 digits" 'd["owner_answer"] = 10 ** 25' 1 "integer longer than 20 digits"
+python3 -I -c '
+import sys
+open(sys.argv[1], "w").write("{\"owner_answer\":" + "1" * 900000 + "}")' "${IN_F}"
+bad_raw "json: very long integer is rejected before conversion" 1 "integer longer than 20 digits"
+
 # --input-fd: 呼び出し側が開いた記述子から読む（通常のファイルでもパイプでもよい）。記述子 3 は呼び出しに付けた
 # リダイレクトで開き、run_check の中の検査へそのまま渡る。
 run_check --input-fd 3 3<"${EXAMPLE}"
