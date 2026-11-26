@@ -32,6 +32,8 @@ struct Fake {
     kill_ok: bool,
     term_ok: bool,
     reap: Option<bool>,
+    /// 標準出力が上限を超えたと分かっているかの台本。尽きたら `false`。
+    over_limit: VecDeque<bool>,
     events: Vec<Event>,
 }
 
@@ -50,6 +52,7 @@ impl Fake {
             kill_ok: true,
             term_ok: true,
             reap: Some(true),
+            over_limit: VecDeque::new(),
             events: Vec::new(),
         }
     }
@@ -90,6 +93,9 @@ impl Ops for Fake {
     fn reap(&mut self, limit: Duration) -> Option<bool> {
         self.events.push(Event::Reap(limit));
         self.reap
+    }
+    fn output_over_limit(&mut self) -> bool {
+        self.over_limit.pop_front().unwrap_or(false)
     }
     fn sleep(&mut self, duration: Duration) {
         self.events.push(Event::Sleep(duration));
@@ -336,6 +342,25 @@ fn an_expired_deadline_stops_with_term_grace_kill_then_reaps_without_ps() {
     assert_eq!(outcome, Outcome::Failed(FailureStage::Expired, None));
     assert_eq!(events[0], Event::Observe(HELPER_TIMEOUT));
     assert!(is_stop(&events[1..]), "{events:?}");
+    assert!(signals_precede_reaping(&events));
+}
+
+#[test]
+fn an_output_over_the_limit_stops_the_running_child_without_waiting_for_the_deadline() {
+    // 観測を 2 回した後に、標準出力が上限を超えたと分かる。期限（10 秒）を待たずに止める段へ進む。
+    let mut fake = Fake::new(&[Observation::Running, Observation::Running], &[0]);
+    fake.over_limit = [false, true].into();
+    let (outcome, events) = run(fake);
+    assert_eq!(outcome, Outcome::Failed(FailureStage::OutputLimit, None));
+    assert_eq!(
+        events[..3],
+        [
+            Event::Observe(HELPER_TIMEOUT),
+            Event::Sleep(POLL_STEP),
+            Event::Observe(HELPER_TIMEOUT),
+        ]
+    );
+    assert!(is_stop(&events[3..]), "{events:?}");
     assert!(signals_precede_reaping(&events));
 }
 
@@ -700,6 +725,22 @@ pub(crate) mod real {
         // 読み取り側が上限に達して閉じると、子は `SIGPIPE` で非ゼロで終わる。上限を超えたことを報告する。
         assert_eq!(
             sh("yes", Duration::from_secs(10)),
+            Err(RunFailure(FailureStage::OutputLimit, None))
+        );
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    /// 上限を超えて書いた後も動き続ける probe は、期限を待たずに止めて、上限を超えたことを報告する。
+    #[test]
+    fn a_probe_that_keeps_running_after_writing_over_the_limit_is_stopped_early() {
+        let _serial = super::real_process_guard();
+        let started = Instant::now();
+        // 書いた量はパイプに収まるので、書き込みで詰まらずに 30 秒眠り続ける。
+        assert_eq!(
+            sh(
+                "head -c 2048 /dev/zero; exec /bin/sleep 30",
+                Duration::from_secs(20)
+            ),
             Err(RunFailure(FailureStage::OutputLimit, None))
         );
         assert!(started.elapsed() < Duration::from_secs(10));

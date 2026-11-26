@@ -213,6 +213,8 @@ pub(crate) trait Ops {
     /// 子を `limit` を上限に回収する。終了コードが 0 なら `Some(true)`、0 でない・シグナル終了は `Some(false)`、
     /// 回収できなかった・上限を超えたら `None`。上限を超えても呼び手は止まらない。
     fn reap(&mut self, limit: Duration) -> Option<bool>;
+    /// 標準出力が上限を超えたと分かっているか。読み取りの結果が届いていて上限を超えていれば `true`。待たない。
+    fn output_over_limit(&mut self) -> bool;
     /// 待つ。
     fn sleep(&mut self, duration: Duration);
 }
@@ -306,6 +308,10 @@ pub(crate) fn drive<O: Ops>(ops: &mut O, deadline: Instant, grace: Duration) -> 
             // `Transient` は `Running` と同じに待って観測し直す。遷移の途中は一瞬で、止める根拠にならない。
             // 落ち着かないまま続いても、期限の判定（ここと次の周回の先頭）で止まる。
             Observation::Running | Observation::Transient => {
+                // 標準出力が上限を超えたと分かれば、失敗は確定しているので、期限を待たずに止める。
+                if ops.output_over_limit() {
+                    return stop(ops, grace, FailureStage::OutputLimit);
+                }
                 ops.sleep(POLL_STEP.min(deadline - after));
             }
             Observation::Zombie => {
@@ -481,10 +487,27 @@ mod unix {
         }
     }
 
-    /// 実物の操作。子の pid と、未回収の間だけ持つ `Child`。
+    /// 標準出力の読み取りの結果（上限より 1 バイト多く読んだか EOF で届く）。
+    type ReadResult = std::io::Result<Vec<u8>>;
+
+    /// 実物の操作。子の pid と、未回収の間だけ持つ `Child` と、標準出力の読み取りの結果を受け取るチャネル。
     struct RealOps {
         pid: u32,
         child: Option<Child>,
+        output: Option<mpsc::Receiver<ReadResult>>,
+        received: Option<ReadResult>,
+        max_bytes: usize,
+    }
+
+    impl RealOps {
+        /// 読み取りの結果を受け取る。[`Ops::output_over_limit`] で先に届いていればそれを、無ければ `limit` を上限に待つ。
+        /// 届かなければ `None`。
+        fn take_output(&mut self, limit: Duration) -> Option<ReadResult> {
+            if let Some(result) = self.received.take() {
+                return Some(result);
+            }
+            self.output.as_ref()?.recv_timeout(limit).ok()
+        }
     }
 
     impl Ops for RealOps {
@@ -541,6 +564,15 @@ mod unix {
             let deadline = Instant::now() + limit;
             let reaped = reap_bounded(child, deadline);
             status_in_time(&reaped, Instant::now(), deadline)
+        }
+
+        fn output_over_limit(&mut self) -> bool {
+            if self.received.is_none()
+                && let Some(Ok(result)) = self.output.as_ref().map(mpsc::Receiver::try_recv)
+            {
+                self.received = Some(result);
+            }
+            matches!(&self.received, Some(Ok(bytes)) if bytes.len() > self.max_bytes)
         }
 
         fn sleep(&mut self, duration: Duration) {
@@ -621,6 +653,9 @@ exit $?"#;
         let mut ops = RealOps {
             pid: child.id(),
             child: Some(child),
+            output: None,
+            received: None,
+            max_bytes,
         };
         let Some(stdout) = stdout else {
             return Err(RunFailure(
@@ -641,26 +676,27 @@ exit $?"#;
                 stop_cleanup(&mut ops, grace),
             ));
         }
+        ops.output = Some(rx);
         // 読み取りは起動直後から動かしたまま、先に終了の観測とグループの停止を行い、その後で出力を受け取る
         // （標準出力を継承した子孫が残っていても、グループへの `KILL` で止まれば読み切れる）。
-        // 読み取りが上限で止まって子が書き込みで詰まるときは、`drive` が期限切れの経路で止める。
+        // 読み取りが上限を超えたと分かれば、`drive` が期限を待たずに止める（`OutputLimit`）。
         match drive(&mut ops, deadline, grace) {
             Outcome::Exited { success: true } => {
                 // 停止の後に出力が受け取れない（グループを抜けた子孫が持ち続けている）・上限を超えていれば失敗。
                 // グループの停止を確かめた後なので EOF は直後に来る前提で、上限は残り時間でなく固定の `HELPER_TIMEOUT`
                 // （期限を過ぎた後始末のせいで成功が失敗に化けないようにする）。
-                match rx.recv_timeout(HELPER_TIMEOUT) {
-                    Ok(Ok(bytes)) if bytes.len() <= max_bytes => Ok(bytes),
-                    Ok(Ok(_)) => Err(RunFailure(FailureStage::OutputLimit, None)),
-                    Ok(Err(_)) => Err(RunFailure(FailureStage::OutputRead, None)),
-                    Err(_) => Err(RunFailure(FailureStage::OutputTimeout, None)),
+                match ops.take_output(HELPER_TIMEOUT) {
+                    Some(Ok(bytes)) if bytes.len() <= max_bytes => Ok(bytes),
+                    Some(Ok(_)) => Err(RunFailure(FailureStage::OutputLimit, None)),
+                    Some(Err(_)) => Err(RunFailure(FailureStage::OutputRead, None)),
+                    None => Err(RunFailure(FailureStage::OutputTimeout, None)),
                 }
             }
             Outcome::Exited { success: false } => {
                 // 読み取り側が上限に達していれば、子が `SIGPIPE` などで非ゼロで終わったのは上限を超えたため。
                 // 子の停止と回収は `drive` が済ませているので、読み取りの結果が届くのを固定の上限で待って分類だけを変える。
-                match rx.recv_timeout(HELPER_TIMEOUT) {
-                    Ok(Ok(bytes)) if bytes.len() > max_bytes => {
+                match ops.take_output(HELPER_TIMEOUT) {
+                    Some(Ok(bytes)) if bytes.len() > max_bytes => {
                         Err(RunFailure(FailureStage::OutputLimit, None))
                     }
                     _ => Err(RunFailure(FailureStage::ExitStatus, None)),
