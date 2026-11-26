@@ -23,7 +23,7 @@
 #
 # パスで受けた記録は、置き場のディレクトリ（リンクを解いた実体の親）の持ち主が自分か root で group・other の書き込みの
 # ビットが無く、macOS では拡張の ACL が無いときだけ読む（満たさなければ 2）。開いたファイル自体も同じ条件で確かめる。
-# 置き場が読み取りの権限を持たず検索の権限だけを持つときは、検索だけの記述子で開く。
+# 置き場が読み取りの権限を持たず検索の権限だけを持つときは、検索だけの記述子で開く。権限の 2 は大きさの違反の 1 より先。
 # 入力の値と表に無い欄の名前は出力に出さない。ファイルを作らず、ネットワークを使わない。
 # 実行環境: 実機（macOS）でも流すので bash 3.2 互換・Python 3.8 以上の標準ライブラリだけ。
 set -euo pipefail
@@ -265,8 +265,6 @@ def read_path(path):
             unreadable()
         if not stat.S_ISREG(st.st_mode) or (st.st_dev, st.st_ino) != (st0.st_dev, st0.st_ino):
             unreadable()
-        if st.st_size > MAX_BYTES:
-            fail(["error: input too large"])
         flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
         try:
             fd = os.open(name, flags, dir_fd=parent_fd)
@@ -280,6 +278,9 @@ def read_path(path):
             unreadable()
         if not only_mine(st, fd, unsafe_file):
             unsafe_file()
+        # 大きさは型・身元・権限を確かめてから見る（権限の 2 を、記録の違反の 1 より先に出す）。
+        if st.st_size > MAX_BYTES:
+            fail(["error: input too large"])
         chunks, total = [], 0
         while total <= MAX_BYTES:
             chunk = os.read(fd, MAX_BYTES + 1 - total)

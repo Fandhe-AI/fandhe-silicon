@@ -291,6 +291,17 @@ done
 chmod 644 "${work}/open-dir/session.json"
 run_check "${work}/open-dir/session.json"
 judge "input: record with mode 644 is accepted" 0 "ok: session record shape"
+# 権限の 2 は、大きすぎる記録の違反の 1 より先に出す。
+python3 -I -c '
+import sys
+open(sys.argv[1], "w").write(" " * (2 * 1024 * 1024))' "${work}/open-dir/big.json"
+chmod 664 "${work}/open-dir/big.json"
+run_check "${work}/open-dir/big.json"
+judge "input: a too large record writable by others stops with 2" 2 "" "can be changed by others" "!too large"
+chmod 600 "${work}/open-dir/big.json"
+run_check "${work}/open-dir/big.json"
+judge "input: a too large private record is a violation" 1 "" "too large"
+rm "${work}/open-dir/big.json"
 # 読み取りの権限が無く検索の権限だけがある置き場でも読める。
 chmod 300 "${work}/open-dir"
 run_check "${work}/open-dir/session.json"

@@ -591,6 +591,44 @@ judge "clock: runs dir writable by others is refused" 2 "" "can be changed by ot
 run_check --session "${CS}/session.json"
 judge "session: runs dir writable by others is refused" 2 "" "can be changed by others"
 chmod 700 "${CS}/runs"
+# 回の記録は 1 回だけ読み、形の検査と判定に同じバイト列を使う（--clock の有無によらない）。形の検査の後に回の記録を
+# 低電力モードの内容へ差し替える偽の形の検査を置き、判定が差し替えの前の内容のままであることを確かめる。
+mkdir "${work}/swap"
+cp "${CHECK}" "${DIR}/lib.sh" "${work}/swap/"
+cat >"${work}/swap/session-record-check.sh" <<'EOF'
+#!/usr/bin/env bash
+python3 -I -c '
+import json, sys
+p = sys.argv[1]
+d = json.load(open(p))
+d["low_power_mode"] = True
+open(p, "w").write(json.dumps(d))' "${SWAP_SESSION}"
+EOF
+for mode in session clock; do
+  cs_reset 'pass' 'pass' 'pass'
+  set -- --session "${CS}/session.json"
+  want="session: eligible"
+  if [ "${mode}" = "clock" ]; then
+    set -- "$@" --clock "${RC_F}"
+    want="session: eligible${NL}clock 1: eligible"
+  fi
+  rc=0
+  SWAP_SESSION="${CS}/session.json" "${BASH}" "${work}/swap/perf-record-check.sh" "$@" >"${OUT_F}" 2>"${ERR_F}" </dev/null || rc=$?
+  judge "${mode}: the session record is read once for the shape check and the verdict" 0 "${want}" "!low-power-mode"
+done
+rm -r "${work}/swap"
+cs_reset 'pass' 'pass' 'pass'
+# 権限の 2 は、大きすぎる回の記録の違反の 1 より先に出す。
+python3 -I -c '
+import sys
+open(sys.argv[1], "a").write(" " * (9 * 1024 * 1024))' "${CS}/session.json"
+chmod 664 "${CS}/session.json"
+run_check --session "${CS}/session.json"
+judge "session: a too large session record writable by others stops with 2" 2 "" "can be changed by others"
+run_check --session "${CS}/session.json" --clock "${RC_F}"
+judge "clock: a too large session record writable by others stops with 2" 2 "" "can be changed by others"
+chmod 600 "${CS}/session.json"
+cs_reset 'pass' 'pass' 'pass'
 # 読み取りの権限が無く検索の権限だけがある置き場でも、名前は引ける（欠けにしない）。検索できなければ欠けにせず 2。
 cs_reset 'pass' 'pass' 'pass'
 chmod 300 "${CS}/runs"

@@ -35,7 +35,8 @@
 #   解けない run もその run の invalid-shape にして、時計の行の判定を続ける。回のディレクトリ（それ自体のリンクはたどる）・`clock/`・`logs/` は記述子で開いて持ち、
 #   回の記録（直下のリンクでない通常のファイルに限り、1 回だけ読んだバイト列をパイプで形の検査〔`--input-fd`〕に
 #   渡し、判定にも同じバイト列を使う）・`runs/`（`runs/` も `<ID>.json` もリンクをたどらない）・
-#   時計の行・probe はその記述子から参照する。
+#   時計の行・probe はその記述子から参照する。`--clock` が無いときも、回の記録は 1 回だけ読み（[`load_raw`]）、同じく
+#   パイプで形の検査に渡したバイト列で判定する（パスを開き直さない）。
 #   回の記録・時計の行・probe は、開く前に lstat で型を見て（リンク・装置・FIFO などは開かない）、リンクをたどらず・待たずに
 #   開き、型の判定は開いた記述子の fstat を正にして、その記述子の中身だけを読む（名前を開き直さない）。時計の行は置き場の
 #   検査のときに開いて読むまで記述子を持つので、`--clock` は 1 回に 64 まで（超えれば終了コード 2。記述子が尽きたときも
@@ -295,7 +296,12 @@ def bad_const(_):
 
 
 def load(path, what):
-    """ファイルを厳格に読んで JSON の値を返す。失敗は Fatal（値は出さない）。
+    """ファイルを厳格に読んで JSON の値を返す（読むのは [`load_raw`]）。失敗は Fatal（値は出さない）。"""
+    return parse_bytes(load_raw(path, what), what)
+
+
+def load_raw(path, what):
+    """ファイルを上限つきで 1 回だけ読んでバイト列を返す。失敗は Fatal（値は出さない）。
 
     渡したパスを OS の規則で stat して（解決できなければ終了コード 2・通常のファイルでなければ 1）、その実体の身元を
     控える。リンクを解いた実体の親ディレクトリを開いて持ち、自分と root 以外が書き換えられないことを確かめてから
@@ -335,10 +341,9 @@ def load(path, what):
         if (st.st_dev, st.st_ino) != (st0.st_dev, st0.st_ino):
             raise Fatal(2, "error: %s not found or unreadable" % what)
         require_private_file(fd)
-        raw = read_raw(fd, what)
+        return read_raw(fd, what)
     finally:
         os.close(fd)
-    return parse_bytes(raw, what)
 
 
 def parse_bytes(raw, what, limit=MAX_BYTES):
@@ -1189,20 +1194,16 @@ def main():
         finally:
             os.close(session_fd)
 
-    # 回の記録の形は session-record-check.sh に任せる（同じ検査を二重に書かない）。`--clock` があるときは、1 回だけ読んだ
-    # バイト列をパイプで `--input-fd <番号>` に渡し（ファイルを作らない）、形の検査と判定に同じバイト列を使う。
+    # 回の記録の形は session-record-check.sh に任せる（同じ検査を二重に書かない）。`--clock` の有無によらず、1 回だけ読んだ
+    # バイト列をパイプで `--input-fd <番号>` に渡し（ファイルを作らない）、形の検査と判定に同じバイト列を使う（パスを
+    # 開き直して、形の検査を通っていない別の内容で判定しない）。`--clock` が無いときは [`load_raw`] で読む。
     checker = os.path.join(here, "session-record-check.sh")
-    if session_raw is not None:
-        r = pass_by_pipe(checker, session_raw)
-    else:
-        # `--` の後に置き、`-` で始まるパスも子のオプションとして読ませない。
-        r = subprocess.run(["bash", checker, "--", args.session], stdout=subprocess.DEVNULL)
+    if session_raw is None:
+        session_raw = load_raw(args.session, "session record")
+    r = pass_by_pipe(checker, session_raw)
     if r.returncode != 0:
         sys.exit(r.returncode)
-    if session_raw is not None:
-        session = parse_bytes(session_raw, "session record")
-    else:
-        session = load(args.session, "session record")
+    session = parse_bytes(session_raw, "session record")
 
     # 実在の検査。パスは回の記録の場所から決め（cwd に依存しない）、ID も番号でしか出力しない。`runs/` は回の記録の親を
     # OS の解決の順で開いた記述子から開く（`--clock` があるときは持っている回のディレクトリの記述子。無いときもここで同じ
