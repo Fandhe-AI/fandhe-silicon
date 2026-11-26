@@ -680,7 +680,7 @@ fn open_device(req: &DeviceRequest) -> Result<VulkanDevice, ContractError> {
         limits,
         capabilities,
         #[cfg(test)]
-        app_api_version: instance_version,
+        app_api_version: app_info.api_version,
         #[cfg(test)]
         physical,
         native,
@@ -1069,15 +1069,14 @@ mod tests {
         // SAFETY: `_entry` は `device` が持つ生きているローダ。出力は ash が用意する 1 つだけ。
         let enumerated = unsafe { device.native._entry.try_enumerate_instance_version() };
         // ローダの版から、上限 1.3 の規則を直にリテラルで当てた期待値。製品側の関数は使わない。
-        let loader_version = enumerated
-            .expect("instance version")
-            .unwrap_or(vk::API_VERSION_1_0);
-        let expected_app_version = if (
-            vk::api_version_major(loader_version),
-            vk::api_version_minor(loader_version),
-        ) >= (1, 3)
-        {
-            vk::make_api_version(0, 1, 3, 0)
+        // variant（ビット 29 以上）が 0 以外の版は 1.0 として扱う規則を、試験の中でリテラルで書く。
+        let foreign = |v: u32| (v >> 29) != 0;
+        let loader_version = match enumerated.expect("instance version") {
+            Some(v) if !foreign(v) => v,
+            _ => 1 << 22,
+        };
+        let expected_app_version = if loader_version >= (1 << 22) | (3 << 12) {
+            (1 << 22) | (3 << 12)
         } else {
             loader_version
         };
@@ -1087,7 +1086,12 @@ mod tests {
         let physical = device.physical;
         // SAFETY: `physical` は `open_device` が選んだ、この instance の物理 device。
         let properties = unsafe { instance.get_physical_device_properties(physical) };
-        let api_version = instance_version.min(properties.api_version);
+        let physical_version = if foreign(properties.api_version) {
+            1 << 22
+        } else {
+            properties.api_version
+        };
+        let api_version = instance_version.min(physical_version);
         let mut subgroup = vk::PhysicalDeviceSubgroupProperties::default();
         if (
             vk::api_version_major(api_version),
@@ -1143,6 +1147,15 @@ mod tests {
             Ok(vk::API_VERSION_1_3)
         );
         assert_eq!(instance_api_version::<()>(Ok(Some(v1_2))), Ok(v1_2));
+        // variant が 0 以外のローダの版は 1.0 として扱う（variant 1 の 1.3.0 と 1.4.0）。
+        assert_eq!(
+            instance_api_version::<()>(Ok(Some((1 << 29) | (1 << 22) | (3 << 12)))),
+            Ok(1 << 22)
+        );
+        assert_eq!(
+            instance_api_version::<()>(Ok(Some((1 << 29) | (1 << 22) | (4 << 12)))),
+            Ok(1 << 22)
+        );
         assert_eq!(
             instance_api_version::<()>(Ok(None)),
             Ok(vk::API_VERSION_1_0)
@@ -1196,11 +1209,14 @@ mod tests {
     /// 上限 1.3 の丸めは minor で決まる。1.3.250 は 1.3.0 になり、1.2.198 と 1.3 未満の patch は残る。
     #[test]
     fn clamp_uses_major_minor_and_ignores_foreign_variants() {
+        const V1_1: u32 = (1 << 22) | (1 << 12);
         const V1_2_198: u32 = (1 << 22) | (2 << 12) | 198;
         const V1_3: u32 = (1 << 22) | (3 << 12);
         const V1_3_250: u32 = V1_3 | 250;
         const V2_0: u32 = 2 << 22;
         const FOREIGN_1_4: u32 = (1 << 29) | (1 << 22) | (4 << 12);
+        assert_eq!(clamp_api_version(V1_3), V1_3);
+        assert_eq!(clamp_api_version(V1_1), V1_1);
         assert_eq!(clamp_api_version(V1_2_198), V1_2_198);
         assert_eq!(clamp_api_version(V1_3_250), V1_3);
         assert_eq!(clamp_api_version(V2_0), V1_3);
