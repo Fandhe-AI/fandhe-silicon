@@ -22,7 +22,7 @@
 //!   **出力先そのもの**には sticky の例外を当てない（sticky でも、他の人は新しい名前を作れ、記録の名前を先に置かれると
 //!   測定が止まる）。Linux の POSIX ACL は mask が group のビットに表れるので、この判定で拒める。
 //! - macOS では、拡張の ACL が付いていない。mode のビットに表れず std では読めないので、固定のパスの
-//!   `/bin/ls -lde -- <dir>` を期限付きで流して判定する。
+//!   `/bin/ls -ldeq -- <dir>` を期限付きで流して判定する。
 //!
 //! 自分の uid は、固定のパスの `/usr/bin/id -u` を期限付きで流して読む（`unsafe` を使わない）。取れなければ拒む。
 
@@ -113,7 +113,7 @@ pub(crate) fn judge_dir(
     Ok(())
 }
 
-/// `ls -lde` の出力から、ディレクトリに拡張の ACL が付いているかを読む。
+/// `ls -ldeq` の出力から、ディレクトリに拡張の ACL が付いているかを読む。
 ///
 /// 1 行目の最初の項目が `+` で終わる、または 2 行目以降に ACL の項目の行（`<番号>: ...`）がある。拡張属性（`@`）が付くと
 /// `ls` は `+` の代わりに `@` を出すので、`-e` が出す ACL の項目の行も見る。
@@ -149,11 +149,12 @@ pub(crate) fn own_uid() -> Option<u32> {
     run_fixed("/usr/bin/id", &["-u"])?.trim().parse().ok()
 }
 
-/// macOS で、ディレクトリに拡張の ACL が付いているか（`/bin/ls -lde -- <dir>`）。
+/// macOS で、ディレクトリに拡張の ACL が付いているか（`/bin/ls -ldeq -- <dir>`。`-q` で名前の中の改行などの制御文字を
+/// `?` にして、名前の一部を ACL の行と取り違えない）。
 #[cfg(target_os = "macos")]
 pub(crate) fn dir_has_acl(dir: &Path) -> Result<bool, DirReason> {
     let dir = dir.to_str().ok_or(DirReason::AclCheck)?;
-    let output = run_fixed("/bin/ls", &["-lde", "--", dir]).ok_or(DirReason::AclCheck)?;
+    let output = run_fixed("/bin/ls", &["-ldeq", "--", dir]).ok_or(DirReason::AclCheck)?;
     Ok(ls_output_has_acl(&output))
 }
 
