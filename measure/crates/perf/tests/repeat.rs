@@ -7,6 +7,8 @@
 //! 書き込みは一時ディレクトリだけで、終わりに消す。作業ツリーと環境変数は変えない。
 //! `bash` と `python3` が無ければテストを失敗させる（skip しない）。
 
+mod common;
+
 use measure_perf::across::across_runs;
 use measure_perf::record::*;
 use measure_perf::sample::{self, PhaseSamples, SampleCounts, SubmissionSample};
@@ -172,23 +174,11 @@ fn dummy_measure(counts: SampleCounts) -> PhaseSamples {
     .unwrap()
 }
 
-/// 試験ごとの新しい作業ディレクトリ（一時ディレクトリの下）。名前が既にあれば通し番号を変えてやり直し、既存のものは
-/// 使わず・消さず・mode も変えない。検査（`perf-record-check.sh`）は記録を置くディレクトリを自分と root 以外が書き換え
-/// られると終了コード 2 で止めるので、umask によらず作るときから mode `0o700`（unix）。
-fn work_dir(tag: &str) -> PathBuf {
-    let parent = std::env::temp_dir();
-    for n in 0..1000u32 {
-        let d = parent.join(format!(
-            "measure-perf-repeat-{tag}-{}-{n}",
-            std::process::id()
-        ));
-        match new_private_dir(&d) {
-            Ok(()) => return d,
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(e) => panic!("cannot create a work directory: {e}"),
-        }
-    }
-    panic!("no free work directory name");
+/// 試験ごとの新しい作業のディレクトリ（[`common::WorkDir`]。経路を差し替えられない一時の領域の直下に mode `0o700` で
+/// 排他的に作り、落とすときに作った実体だけを消す）。検査（`perf-record-check.sh`）は記録を置くディレクトリを自分と root
+/// 以外が書き換えられると終了コード 2 で止めるので、umask によらず作るときから `0o700`（unix）。
+fn work_dir(tag: &str) -> common::WorkDir {
+    common::WorkDir::new(&format!("repeat-{tag}"))
 }
 
 /// `d` を新しく作る（既にあれば `AlreadyExists`。リンクの先も含めて既存のものに触れない）。unix では作るときから mode `0o700`。
@@ -251,7 +241,8 @@ fn r1_synthetic_samples_repeat_to_identical_bytes() {
 
 #[test]
 fn r2_cpu_only_dummy_measurement_repeats_with_same_shape() {
-    let dir = work_dir("r2");
+    let work = work_dir("r2");
+    let dir = work.path().to_path_buf();
     let counts = SampleCounts {
         cold: 2,
         warmup: 1,
@@ -308,12 +299,12 @@ fn r2_cpu_only_dummy_measurement_repeats_with_same_shape() {
         assert!(t.trim_end().ends_with("\"gpu_ns\":null}}}"));
     }
     assert!(across_runs(&medians).is_ok());
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn r3_checker_accepts_every_branch_of_real_output() {
-    let dir = work_dir("r3");
+    let work = work_dir("r3");
+    let dir = work.path().to_path_buf();
     let mut cases: Vec<(String, RunRecord)> = Vec::new();
     for (i, (combo, m)) in [
         (MachineCombination::MetalMacMini, Machine::MacMini),
@@ -448,12 +439,12 @@ fn r3_checker_accepts_every_branch_of_real_output() {
         let json = rec.to_json().unwrap();
         assert_eq!(check_json(&dir, &format!("{tag}.json"), &json), 0, "{tag}");
     }
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn r4_checker_rejects_added_and_removed_fields() {
-    let dir = work_dir("r4");
+    let work = work_dir("r4");
+    let dir = work.path().to_path_buf();
     let json = make_record(
         test_envelope(
             "mutate-run",
@@ -491,12 +482,12 @@ fn r4_checker_rejects_added_and_removed_fields() {
         let m = json.replacen(from, to, 1);
         assert_eq!(check_json(&dir, &format!("{tag}.json"), &m), 1, "{tag}");
     }
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn r5_session_mode_uses_the_documented_examples() {
-    let dir = work_dir("r5");
+    let work = work_dir("r5");
+    let dir = work.path().to_path_buf();
     // 記入例は作業ディレクトリの下へ写して渡す（検査は記録とそれを置くディレクトリを自分と root 以外が書き換えられると 2 で
     // 止め、リポジトリの docs/ とその中のファイルは umask で group に書ける形でありうる）。
     let examples = dir.join("examples");
@@ -547,7 +538,6 @@ fn r5_session_mode_uses_the_documented_examples() {
     // 誤用は 2。
     assert_eq!(run_check(&[]), 2);
     assert_eq!(run_check(&[&dir.join("missing.json")]), 2);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

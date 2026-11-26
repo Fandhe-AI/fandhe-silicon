@@ -1,6 +1,8 @@
 //! `record` / `json` の公開テスト。run ごとの記録を書く側の振る舞い（TASK-27 のポインタ）を確かめる。
 //! 書き込みは一時ディレクトリだけで、作業ツリーと環境変数は変えない。
 
+mod common;
+
 use measure_perf::PerfError;
 use measure_perf::json;
 use measure_perf::record::*;
@@ -412,15 +414,10 @@ fn t12_body_kind_and_fields() {
     assert!(j.contains("\"body_kind\":\"perf-samples\""));
 }
 
-fn temp_dir(tag: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("measure-perf-record-{tag}-{}", std::process::id()));
-    std::fs::create_dir_all(&d).unwrap();
-    d
-}
-
 #[test]
 fn t13_write_new_does_not_overwrite() {
-    let dir = temp_dir("t13");
+    let work = common::WorkDir::new("record-t13");
+    let dir = work.path();
     let path = dir.join("run.json");
     let r = record(Label::Ok, false);
     write_new(&path, &r).unwrap();
@@ -435,7 +432,6 @@ fn t13_write_new_does_not_overwrite() {
     let err = write_new(&path, &record(Label::Ng, false)).unwrap_err();
     assert_eq!(err, RecordError::Io(std::io::ErrorKind::AlreadyExists));
     assert_eq!(std::fs::read_to_string(&path).unwrap(), written);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// t13b が umask 000 の子のプロセスへ、書く先のパスを渡す環境変数の名前。
@@ -451,38 +447,10 @@ const T13B_CHILD_PATH: &str = "MEASURE_PERF_T13B_CHILD_PATH";
 #[cfg(unix)]
 #[test]
 fn t13b_write_new_mode_holds_under_umask_000() {
-    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
-    // 作業のディレクトリは、リンクを解いた一時の領域の直下に mode 0o700 で排他的に作る（既にある名前は使わず、通し
-    // 番号を変えてやり直す。消すのも自分で作ったこのディレクトリだけ）。
-    let base = std::fs::canonicalize(std::env::temp_dir()).unwrap();
-    let work = (0..1000)
-        .find_map(|n| {
-            let d = base.join(format!(
-                "measure-perf-record-t13b-{}-{n}",
-                std::process::id()
-            ));
-            match std::fs::DirBuilder::new().mode(0o700).create(&d) {
-                Ok(()) => Some(d),
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => None,
-                Err(e) => panic!("cannot create the work dir: {e}"),
-            }
-        })
-        .expect("no free work dir name");
-    // 作ってから消すまでの間に、ほかの人が経路を差し替えられないことを確かめる。一時の領域とその祖先は、持ち主が
-    // 自分か root で、group・other が書けないか、sticky（ほかの人が自分の項目の名前を変えられない）であること。
-    // 満たさなければ、経路を引き直す後始末をせずに落とす。
-    let me = std::fs::metadata(&work).unwrap().uid();
-    for a in base.ancestors() {
-        let m = std::fs::symlink_metadata(a).unwrap();
-        let mode = m.permissions().mode();
-        assert!(
-            m.is_dir()
-                && (m.uid() == me || m.uid() == 0)
-                && (mode & 0o022 == 0 || mode & 0o1000 != 0),
-            "the temp dir path can be changed by others: {}",
-            a.display()
-        );
-    }
+    use std::os::unix::fs::PermissionsExt;
+    // 作業のディレクトリは、経路を差し替えられない一時の領域の直下に排他的に作る（[`common::WorkDir`]）。
+    let work_dir = common::WorkDir::new("record-t13b");
+    let work = work_dir.path();
     #[cfg(target_os = "linux")]
     {
         // 既定の ACL は持ち主なら外せる（無ければ何もしない）。std に xattr の口が無いので python3 で外す。
@@ -515,7 +483,6 @@ except OSError as e:\n    sys.exit(0 if e.errno in (errno.ENODATA, errno.ENOTSUP
     assert_eq!(control, 0o666, "control mode {control:o}");
     let mode = mode_of(&child_path);
     assert_eq!(mode, 0o644, "mode {mode:o}");
-    let _ = std::fs::remove_dir_all(&work);
 }
 
 /// [`t13b_write_new_mode_holds_under_umask_000`] が umask 000 で起こす子の入口（単独では何もしない）。渡されたパスへ
