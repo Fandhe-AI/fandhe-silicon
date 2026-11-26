@@ -280,6 +280,17 @@ judge "input: private dir is accepted" 0 "ok: session record shape"
 ln -s "${work}/open-dir/session.json" "${work}/session-link.json"
 run_check "${work}/session-link.json"
 judge "input: a link to a record in a private dir is accepted" 0 "ok: session record shape"
+# 記録のファイル自体を自分と root 以外が書き換えられるときも 2（リンクの先の実体で見る）。
+for m in 664 646 666; do
+  chmod "${m}" "${work}/open-dir/session.json"
+  run_check "${work}/open-dir/session.json"
+  judge "input: record with mode ${m} is refused" 2 "" "can be changed by others"
+  run_check "${work}/session-link.json"
+  judge "input: a link to a record with mode ${m} is refused" 2 "" "can be changed by others"
+done
+chmod 644 "${work}/open-dir/session.json"
+run_check "${work}/open-dir/session.json"
+judge "input: record with mode 644 is accepted" 0 "ok: session record shape"
 rm -r "${work}/open-dir" "${work}/session-link.json"
 # macOS では、置き場のディレクトリに拡張の ACL があれば（拒む項目だけでも）2。
 if [ "$(uname -s)" = "Darwin" ]; then
@@ -291,6 +302,10 @@ if [ "$(uname -s)" = "Darwin" ]; then
   chmod -N "${work}/acl-dir"
   run_check "${work}/acl-dir/session.json"
   judge "input: dir without an ACL is accepted on macOS" 0 "ok: session record shape"
+  chmod +a "group:everyone deny delete" "${work}/acl-dir/session.json"
+  run_check "${work}/acl-dir/session.json"
+  judge "input: record with an extended ACL is refused on macOS" 2 "" "can be changed by others"
+  chmod -N "${work}/acl-dir/session.json"
   rm -r "${work}/acl-dir"
 fi
 # パスは OS の規則で解決する（無い途中の要素の後の `..` を畳まない。通常のファイルの後の `/` は解決できない）。

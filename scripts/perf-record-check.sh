@@ -46,7 +46,9 @@
 #   記録を読むディレクトリ（回のディレクトリ・`runs/`・`clock/`・`logs/`・run の記録とパスで渡した回の記録の実体の親）は、
 #   持った記述子で、持ち主が自分か root で group・other の書き込みのビットが無く（sticky でも同じ）、macOS では拡張の ACL が
 #   無いことを確かめ、満たさなければ終了コード 2（混ぜて渡した run でも 2。型を確かめてから開くまでの間に名前を装置などへ
-#   差し替えさせず、`runs/`・`logs/` に名前を足させない）。
+#   差し替えさせず、`runs/`・`logs/` に名前を足させない）。採否に使うファイル（回の記録・run の記録・時計の行・probe）も、
+#   開いた記述子で同じ条件を確かめ、満たさなければ 2（ディレクトリに書けない他人にファイルの中身を書き換えさせない）。
+#   `runs/` は `--clock` の有無によらず、回の記録のパスの親を OS の解決の順で開いた記述子から開く（字句で畳まない）。
 #   回の記録は開いて記述子を持ったまま時計の行の置き場を確かめ、その後に読む（置き場の誤用の 2 を先に出す）。probe の欄の
 #   集合は `metal-session.sh probe` の出力（8 つ）と完全に一致させる。
 #   probe は 16 KiB まで（定数 `PROBE_MAX_BYTES`。超えれば probe-invalid）で、回との突き合わせを通った行でだけ読む。
@@ -209,13 +211,21 @@ class UnsafeDir(Fatal):
         Fatal.__init__(self, 2, "error: a directory holding a record can be changed by others")
 
 
+class UnsafeFile(UnsafeDir):
+    """採否に使う記録のファイル自体を自分と root 以外が書き換えられる（[`UnsafeDir`] と同じく終了コード 2 で止める）。"""
+
+    def __init__(self):
+        Fatal.__init__(self, 2, "error: a record can be changed by others")
+
+
 # macOS の拡張 ACL の種類（`sys/acl.h` の `ACL_TYPE_EXTENDED`）。
 ACL_TYPE_EXTENDED = 0x00000100
 
 
 def fd_has_acl(fd):
-    """macOS で、記述子 `fd` のディレクトリに拡張の ACL が付いているか（`acl_get_fd_np`。付いていなければ ENOENT）。
-    確かめられなければ [`UnsafeDir`]。macOS 以外は常に偽（mode のビットだけで判定する）。"""
+    """macOS で、記述子 `fd` のディレクトリかファイルに拡張の ACL が付いているか（`acl_get_fd_np`。付いていなければ
+    ENOENT）。確かめられなければ None（呼び出し側は付いているものと同じに扱う）。macOS 以外は常に偽（mode のビットだけで
+    判定する）。"""
     if sys.platform != "darwin":
         return False
     import ctypes
@@ -227,7 +237,7 @@ def fd_has_acl(fd):
         get.argtypes = [ctypes.c_int, ctypes.c_int]
         libc.acl_free.argtypes = [ctypes.c_void_p]
     except (OSError, AttributeError):
-        raise UnsafeDir()
+        return None
     ctypes.set_errno(0)
     acl = get(fd, ACL_TYPE_EXTENDED)
     if acl:
@@ -235,19 +245,32 @@ def fd_has_acl(fd):
         return True
     if ctypes.get_errno() == errno.ENOENT:
         return False
-    raise UnsafeDir()
+    return None
 
 
-def require_private_dir(fd):
-    """開いて持ったディレクトリの記述子 `fd` が、持ち主が自分か root で、group・other の書き込みのビットが無く、macOS では
-    拡張の ACL が付いていないことを確かめる（満たさなければ [`UnsafeDir`]）。名前を引くディレクトリを他人が書き換え
-    られなければ、型を確かめてから開くまでの間に名前を装置などへ差し替えられず、名前を足して置くこともできない。"""
+def only_mine(fd):
+    """開いて持った記述子 `fd` の実体が、持ち主が自分か root で、group・other の書き込みのビットが無く、macOS では
+    拡張の ACL が付いていないか（確かめられなければ偽）。"""
     try:
         st = os.fstat(fd)
     except OSError:
+        return False
+    return st.st_uid in (os.geteuid(), 0) and not st.st_mode & 0o022 and fd_has_acl(fd) is False
+
+
+def require_private_dir(fd):
+    """開いて持ったディレクトリの記述子 `fd` を [`only_mine`] で確かめる（満たさなければ [`UnsafeDir`]）。名前を引く
+    ディレクトリを他人が書き換えられなければ、型を確かめてから開くまでの間に名前を装置などへ差し替えられず、名前を足して
+    置くこともできない。"""
+    if not only_mine(fd):
         raise UnsafeDir()
-    if st.st_uid not in (os.geteuid(), 0) or st.st_mode & 0o022 or fd_has_acl(fd):
-        raise UnsafeDir()
+
+
+def require_private_file(fd):
+    """開いて持った記録のファイルの記述子 `fd` を [`only_mine`] で確かめる（満たさなければ [`UnsafeFile`]）。ディレクトリに
+    書けない他人でも、ファイル自体に書ければ中身を変えられるので、採否に使うファイルも同じ条件に限る。"""
+    if not only_mine(fd):
+        raise UnsafeFile()
 
 
 def pairs_hook(pairs):
@@ -270,7 +293,8 @@ def load(path, what):
     控える。リンクを解いた実体の親ディレクトリを開いて持ち、自分と root 以外が書き換えられないことを確かめてから
     （[`require_private_dir`]。満たさなければ終了コード 2）、その記述子の直下の名前を lstat で通常のファイルと確かめ
     （装置などを開く副作用を起こさない）、リンクをたどらず・待たずに開いた記述子を fstat でもう一度確かめ、身元が
-    最初の stat と同じときだけ上限つきで読む（[`read_raw`]）。"""
+    最初の stat と同じで、ファイル自体も自分と root 以外が書き換えられないとき（[`require_private_file`]。満たさなければ
+    終了コード 2）だけ上限つきで読む（[`read_raw`]）。"""
     try:
         st0 = os.stat(path)
     except OSError:
@@ -302,6 +326,7 @@ def load(path, what):
         st = os.fstat(fd)
         if (st.st_dev, st.st_ino) != (st0.st_dev, st0.st_ino):
             raise Fatal(2, "error: %s not found or unreadable" % what)
+        require_private_file(fd)
         raw = read_raw(fd, what)
     finally:
         os.close(fd)
@@ -817,7 +842,8 @@ def open_placed(dir_fd, name):
 
     開く前に lstat で型を見て、リンク・装置・FIFO などは開かない（開く副作用を起こさない）。開くのはリンクをたどらず・
     待たずにで、型と身元の判定は開いた記述子の fstat を正にする（開く前の確かめと開くまでの間に差し替えられたものは、
-    開いた記述子が通常のファイルでなければ拒み、通常のファイルならその記述子の中身だけを読む）。記述子が尽きたときは、
+    開いた記述子が通常のファイルでなければ拒み、通常のファイルならその記述子の中身だけを読む）。開いたファイル自体を
+    自分と root 以外が書き換えられるときは [`UnsafeFile`]（終了コード 2）。記述子が尽きたときは、
     入力の欠けや形の違反と区別して Fatal（終了コード 2）。"""
     if dir_fd is None or name in ("", ".", ".."):
         return "missing", None
@@ -837,6 +863,9 @@ def open_placed(dir_fd, name):
     if not regular:
         os.close(fd)
         return "missing", None
+    if not only_mine(fd):
+        os.close(fd)
+        raise UnsafeFile()
     return "ok", fd
 
 
@@ -1144,15 +1173,16 @@ def main():
     else:
         session = load(args.session, "session record")
 
-    # 実在の検査。パスは回の記録の場所から決め（cwd に依存しない）、ID も番号でしか出力しない。`--clock` があるときは
-    # 持っている回のディレクトリの記述子から `runs/` を開いて見る。
-    base = os.path.dirname(os.path.abspath(args.session))
-    # `runs/` の中の名前の有無で回の採否を決めるので、`runs/` も他人が名前を足せない場所に限る（満たさなければ 2）。
-    # どちらの経路でも `<ID>.json` のリンクはたどらない。
+    # 実在の検査。パスは回の記録の場所から決め（cwd に依存しない）、ID も番号でしか出力しない。`runs/` は回の記録の親を
+    # OS の解決の順で開いた記述子から開く（`--clock` があるときは持っている回のディレクトリの記述子。無いときもここで同じ
+    # 順で開く。字句で `..` を畳んだパスは使わない。途中のリンクの先と字句の先が違っても、読んだ回の記録の隣の `runs/` を
+    # 見る）。`runs/` の中の名前の有無で回の採否を決めるので、回のディレクトリと `runs/` も他人が名前を足せない場所に
+    # 限る（満たさなければ 2）。どちらの経路でも `<ID>.json` のリンクはたどらない。
+    if base_fd is None:
+        base_fd = open_dir(os.path.dirname(args.session) or ".", follow=True)
     if base_fd is not None:
-        runs_fd = open_dir("runs", dir_fd=base_fd)
-    else:
-        runs_fd = open_dir(os.path.join(base, "runs"), follow=True)
+        require_private_dir(base_fd)
+    runs_fd = open_dir("runs", dir_fd=base_fd) if base_fd is not None else None
     if runs_fd is not None:
         require_private_dir(runs_fd)
     missing = []

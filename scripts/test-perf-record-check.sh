@@ -591,6 +591,59 @@ judge "clock: runs dir writable by others is refused" 2 "" "can be changed by ot
 run_check --session "${CS}/session.json"
 judge "session: runs dir writable by others is refused" 2 "" "can be changed by others"
 chmod 700 "${CS}/runs"
+# 採否に使うファイル自体を自分と root 以外が書き換えられるときも 2（ディレクトリに書けない他人でも中身を変えられる）。
+for m in 664 646; do
+  cs_reset 'pass' 'pass' 'pass'
+  mut "${RUN_EX}" "${IN_F}" 'pass'
+  chmod "${m}" "${CS}/session.json"
+  run_check --session "${CS}/session.json" --clock "${RC_F}"
+  judge "clock: session record with mode ${m} is refused" 2 "" "can be changed by others"
+  run_check --session "${CS}/session.json" "${IN_F}"
+  judge "session: session record with mode ${m} is refused" 2 "" "can be changed by others"
+  chmod 600 "${CS}/session.json"
+  chmod "${m}" "${RC_F}"
+  run_check --session "${CS}/session.json" --clock "${RC_F}"
+  judge "clock: clock record with mode ${m} is refused" 2 "" "can be changed by others"
+  chmod 600 "${RC_F}"
+  chmod "${m}" "${CS}/logs/probe-before.json"
+  run_check --session "${CS}/session.json" --clock "${RC_F}"
+  judge "clock: probe with mode ${m} is refused" 2 "session: eligible" "can be changed by others"
+  chmod 600 "${CS}/logs/probe-before.json"
+  chmod "${m}" "${IN_F}"
+  run_check "${IN_F}"
+  judge "input: run record with mode ${m} is refused" 2 "" "can be changed by others"
+  run_check --session "${CS}/session.json" "${IN_F}"
+  judge "session: run record with mode ${m} is refused" 2 "session: eligible" "can be changed by others"
+  run_check --session "${CS}/session.json" --clock "${RC_F}" "${IN_F}"
+  judge "clock: run record with mode ${m} stops with 2 (not invalid-shape)" 2 "session: eligible" "can be changed by others" "!FAILED:"
+  chmod 600 "${IN_F}"
+done
+cs_reset 'pass' 'pass' 'pass'
+run_check --session "${CS}/session.json" --clock "${RC_F}" "${IN_F}"
+judge "clock: files without write bits for others are accepted" 0 "session: eligible${NL}run 1: eligible${NL}clock 1: eligible"
+# macOS では、ファイルに拡張の ACL があれば（拒む項目だけでも）2。
+if [ "$(uname -s)" = "Darwin" ]; then
+  chmod +a "group:everyone deny delete" "${IN_F}"
+  run_check "${IN_F}"
+  judge "input: run record with an extended ACL is refused on macOS" 2 "" "can be changed by others"
+  chmod -N "${IN_F}"
+  chmod +a "group:everyone deny delete" "${RC_F}"
+  run_check --session "${CS}/session.json" --clock "${RC_F}"
+  judge "clock: clock record with an extended ACL is refused on macOS" 2 "" "can be changed by others"
+  chmod -N "${RC_F}"
+fi
+# --clock なしでも、runs/ は回の記録の親を OS の解決の順で開いて見る（途中のリンクの後の `..` を字句で畳んだ先の
+# runs/ は見ない）。`l/../s/session.json` は OS では `x/s/session.json` で、字句では `s/session.json`。
+mkdir -p "${work}/lex/x/inner" "${work}/lex/x/s/runs" "${work}/lex/s/runs"
+ln -s x/inner "${work}/lex/l"
+cp "${CS}/session.json" "${work}/lex/x/s/session.json"
+cp "${CS}/runs/"*.json "${work}/lex/s/runs/"
+run_check --session "${work}/lex/l/../s/session.json"
+judge "session: runs next to the record resolved by the OS (not the lexical one)" 1 "session: excluded: run-record-missing" "run record not found"
+cp "${CS}/runs/"*.json "${work}/lex/x/s/runs/"
+run_check --session "${work}/lex/l/../s/session.json"
+judge "session: runs next to the record resolved by the OS are found" 0 "session: eligible"
+rm -r "${work}/lex"
 # 記述子が尽きたときは、どの段（置き場・回の記録・run の記録・probe）でも入力の違反にせず 2 で止める。
 # 記述子の上限を下げ、時計の行の数を変えて尽きる段をずらす（尽きたと出たら終了コード 2 で、標準出力に行を出さない）。
 cs_reset 'pass' 'pass' 'pass'
