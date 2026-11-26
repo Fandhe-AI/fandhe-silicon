@@ -221,3 +221,27 @@ $ gh run view 45021485673 --job 137205166881 --log | grep -oE 'creation_after_a_
 | 1/3 | テクスチャの作成と作成の鍵を実装する | #4609 |
 | 2/3 | テクスチャの作成と問い合わせの device の要る試験を ignore 付きで足す | #4610 |
 | 3/3 | 完了の条件の確かめ | #4611 |
+
+## Apple の family の無い device の作成の鍵（4/4）
+
+feature `graphics` のビルドで、テクスチャを作る操作の行の鍵（`API_DEVICE_CREATE_TEXTURE`）は、表を引かずに捕捉の値で次の 3 通りを返す。作成（`texture_plan`）が Apple の GPU family の無い device を `Unsupported` で拒む向きと、問合せの答えをそろえる。
+
+| 捕捉の値 | 段階 | 理由 | 根拠 |
+| --- | --- | --- | --- |
+| Apple の family あり | `S2` | なし | なし |
+| 捕捉あり・Apple の family なし | `Unsupported` | `NotSupported` | `RuntimeApi` |
+| 捕捉の失敗 | `Unsupported` | `NotSupported` | なし |
+
+feature `graphics` の無いビルドの作成の鍵（行なし）とサンプラーの作成の鍵（行なし）の値は変わらない。
+
+### 照らす試験
+
+- device の要らない試験（`create_key_tests`）: `create_texture_key_is_s2_when_an_apple_family_is_captured`・`create_texture_key_is_unsupported_when_no_apple_family_is_captured`・`create_texture_key_is_unsupported_without_evidence_when_the_capture_failed`
+- device の要る試験（`#[ignore]` 付き。理由文は既存の Metal の device の要る試験と同じ）: `imp::family_no_device_tests::an_answered_no_gives_unsupported_for_the_create_texture_key`。`query_ex`・`query` の値と、`create_texture` の `Unsupported` を照らす
+
+### 確かめ方
+
+```text
+cargo test -p fandhe-silicon-contract --features backend-metal,graphics --lib create_key_tests   # 4 passed
+cargo test -p fandhe-silicon-contract --features backend-metal --lib create_key_tests            # 2 passed
+```
