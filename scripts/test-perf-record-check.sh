@@ -636,18 +636,30 @@ run_check --session "${CS}/session.json" --clock "${RC_F}"
 judge "clock: a search-only runs dir is used" 0 "session: eligible${NL}clock 1: eligible"
 run_check --session "${CS}/session.json"
 judge "session: a search-only runs dir is used" 0 "session: eligible"
+# 検索のビットを外しても、権限を迂回できる実行者（root など）では検索できる。そのときは名前が引けて採ることを確かめる。
 chmod 600 "${CS}/runs"
-run_check --session "${CS}/session.json" --clock "${RC_F}"
-judge "clock: an unsearchable runs dir stops with 2 (not run-record-missing)" 2 "" "cannot be searched" "!run-record-missing"
-run_check --session "${CS}/session.json"
-judge "session: an unsearchable runs dir stops with 2 (not run-record-missing)" 2 "" "cannot be searched" "!run-record-missing"
+if [ -e "${CS}/runs/example-run-a.json" ]; then
+  run_check --session "${CS}/session.json" --clock "${RC_F}"
+  judge "clock: a runs dir searchable despite the mode is used" 0 "session: eligible${NL}clock 1: eligible"
+  run_check --session "${CS}/session.json"
+  judge "session: a runs dir searchable despite the mode is used" 0 "session: eligible"
+else
+  run_check --session "${CS}/session.json" --clock "${RC_F}"
+  judge "clock: an unsearchable runs dir stops with 2 (not run-record-missing)" 2 "" "cannot be searched" "!run-record-missing"
+  run_check --session "${CS}/session.json"
+  judge "session: an unsearchable runs dir stops with 2 (not run-record-missing)" 2 "" "cannot be searched" "!run-record-missing"
+fi
 chmod 700 "${CS}/runs"
 chmod 300 "${CS}/logs"
 run_check --session "${CS}/session.json" --clock "${RC_F}"
 judge "clock: a search-only logs dir is used" 0 "session: eligible${NL}clock 1: eligible"
 chmod 600 "${CS}/logs"
 run_check --session "${CS}/session.json" --clock "${RC_F}"
-judge "clock: an unsearchable logs dir stops with 2 (not probe-missing)" 2 "session: eligible" "cannot be searched" "!probe-missing"
+if [ -e "${CS}/logs/probe-before.json" ]; then
+  judge "clock: a logs dir searchable despite the mode is used" 0 "session: eligible${NL}clock 1: eligible"
+else
+  judge "clock: an unsearchable logs dir stops with 2 (not probe-missing)" 2 "session: eligible" "cannot be searched" "!probe-missing"
+fi
 chmod 700 "${CS}/logs"
 mkdir "${work}/search-dir"
 mut "${RUN_EX}" "${work}/search-dir/run.json" 'pass'
@@ -793,10 +805,15 @@ cs_reset 'pass' 'pass' 'pass'
 mv "${CS}/session.json" "${work}/cs-session-real.json"
 ln -s "${work}/cs-session-real.json" "${CS}/session.json"
 misuse "clock: session record is a symlink" --session "${CS}/session.json" --clock "${RC_F}"
+# --clock が無くても、回の記録は回のディレクトリの直下のリンクでない通常のファイルに限る（runs/ と同じ記述子から引く）。
+run_check --session "${CS}/session.json"
+judge "session: session record is a symlink" 2 "" "regular file (not a link) in the session directory"
 rm "${CS}/session.json"
 mkfifo "${CS}/session.json"
 run_check --session "${CS}/session.json" --clock "${RC_F}"
 judge "clock: session record is a fifo" 2 "" "!Traceback"
+run_check --session "${CS}/session.json"
+judge "session: a fifo session record is refused without waiting" 2 "" "!Traceback"
 rm "${CS}/session.json"
 mv "${work}/cs-session-real.json" "${CS}/session.json"
 # --clock があるとき、runs/<ID>.json が回の外を指すリンクなら、run の記録は無いものとして回を除外する。
