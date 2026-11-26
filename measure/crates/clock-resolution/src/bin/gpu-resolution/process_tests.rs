@@ -361,7 +361,7 @@ fn an_unreapable_leader_after_the_group_stopped_is_a_failure() {
 }
 
 #[test]
-fn an_expired_deadline_stops_with_term_grace_kill_then_reaps_without_ps() {
+fn an_expired_deadline_stops_with_term_grace_kill_and_the_group_check_then_reaps() {
     // 1 回目の時刻は期限内、観測の後は期限の後。
     let fake = Fake::new(&[Observation::Running], &[0, 10_001]);
     let (outcome, events) = run(fake);
