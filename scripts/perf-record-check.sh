@@ -261,6 +261,58 @@ def fd_has_acl(fd):
     return None
 
 
+def name_has_acl(dir_fd, name):
+    """macOS で、記述子 `dir_fd` の直下の `name` に拡張の ACL が付いているかを、中身を読む権限に依らずに見る
+    （`acl_get_link_np`。読み取りを拒む ACL で開けないファイルも見落とさない）。名前を引くのは `dir_fd` を作業の
+    ディレクトリにした間だけで、終われば元に戻す。確かめられなければ None。macOS 以外は常に偽。"""
+    if sys.platform != "darwin":
+        return False
+    import ctypes
+
+    try:
+        libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
+        get = libc.acl_get_link_np
+        get.restype = ctypes.c_void_p
+        get.argtypes = [ctypes.c_char_p, ctypes.c_int]
+        libc.acl_free.argtypes = [ctypes.c_void_p]
+    except (OSError, AttributeError):
+        return None
+    try:
+        try:
+            cwd = os.open(".", DIR_FLAGS)
+        except PermissionError:
+            cwd = os.open(".", SEARCH_FLAGS)
+    except (OSError, TypeError):
+        return None
+    try:
+        try:
+            os.fchdir(dir_fd)
+        except OSError:
+            return None
+        ctypes.set_errno(0)
+        acl = get(os.fsencode(name), ACL_TYPE_EXTENDED)
+        err = ctypes.get_errno()
+        if acl:
+            libc.acl_free(acl)
+            return True
+        return False if err == errno.ENOENT else None
+    finally:
+        try:
+            os.fchdir(cwd)
+        except OSError:
+            # 元の作業のディレクトリへ戻れなければ、相対のパスを取り違えないように止める。
+            raise UnsafeFile()
+        finally:
+            os.close(cwd)
+
+
+def open_denied(dir_fd, name):
+    """所有者と書き込みのビットを確かめた後に、`dir_fd` の直下の `name` を読み取りで開けなかった（`EACCES`・`EPERM`）。
+    macOS で ACL が付いている・確かめられないなら、記録の違反にせず [`UnsafeFile`]（終了コード 2）。"""
+    if name_has_acl(dir_fd, name) is not False:
+        raise UnsafeFile()
+
+
 def mode_only_mine(st):
     """stat の結果 `st` の持ち主が自分か root で、group・other の書き込みのビットが無いか（ACL は見ない）。開く前に
     メタデータで見て、読み取りの権限が無いために開けないファイルでも、他人が書き換えられるものを見落とさない。"""
@@ -349,6 +401,8 @@ def load_raw(path, what):
         except OSError as e:
             if e.errno in (errno.EMFILE, errno.ENFILE):
                 raise OutOfFds()
+            if e.errno in (errno.EACCES, errno.EPERM):
+                open_denied(parent_fd, name)
             raise Fatal(2, "error: %s not found or unreadable" % what)
     finally:
         os.close(parent_fd)
@@ -915,6 +969,8 @@ def open_placed(dir_fd, name):
     except OSError as e:
         if e.errno in (errno.EMFILE, errno.ENFILE):
             raise OutOfFds()
+        if e.errno in (errno.EACCES, errno.EPERM):
+            open_denied(dir_fd, name)
         return ("missing" if e.errno in (errno.ENOENT, errno.ELOOP, errno.ENOTDIR) else "unreadable"), None
     try:
         regular = stat.S_ISREG(os.fstat(fd).st_mode)

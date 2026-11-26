@@ -123,7 +123,7 @@ spec の本文・決定の内容は転記しない（[spec-confidentiality](../.
 | `Machine`・`MachineCombination`・`Label`・`NotRunReason`・`IndeterminateReason` | 綴りは `crates/core` の `test_frame` のソースと突き合わせる。理由は理由を持つラベルのときだけ `label_reason` として出る（t5・t6） |
 | `PerfSamplesBody`・`Body` | GPU 時間の取得不能は要素ごとに `null`、計測の区間に 1 つでもあれば GPU の統計は `null`。数の食い違い・空・上限超えは `Err`（t7・t8・t8b・t12） |
 | `RunRecord::to_json`・`json` | 欄の順序は固定で同じ入力から同じバイト列。出力は ASCII だけ。中央値は整数か `.5` の 10 進（t9・t10・t11） |
-| `write_new` | 既存のファイルは上書きせず `Err`。ディレクトリは作らない。unix では作るときに mode `0o644` を指定する。実際の権限はそこから umask のビットを外したもの（umask 022 なら `0o644`、077 なら `0o600`）で、umask によらず group・other の書き込みのビットは付かない（t13）。node の機材も同じ形（t14） |
+| `write_new` | 既存のファイルは上書きせず `Err`。ディレクトリは作らない。unix では作るときに mode `0o644` を指定する。親のディレクトリに継承される ACL（Linux の既定の ACL）が無ければ、実際の権限はそこから umask のビットを外したもの（umask 022 なら `0o644`、077 なら `0o600`）。既定の ACL があれば umask は使われず、権限はその ACL を指定の mode で絞ったものになるので、group・other に読み取りが付くことがある（記録を置くディレクトリでは継承される ACL も確かめる）。どちらでも group・other の書き込みのビットは付かない（t13）。node の機材も同じ形（t14） |
 
 確かめ方は `make measure-verify`（3/8 と同じ）。
 

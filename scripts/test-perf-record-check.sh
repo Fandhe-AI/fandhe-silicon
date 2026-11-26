@@ -769,6 +769,22 @@ if [ "$(uname -s)" = "Darwin" ]; then
   run_check --session "${CS}/session.json" --clock "${RC_F}"
   judge "clock: clock record with an extended ACL is refused on macOS" 2 "" "can be changed by others"
   chmod -N "${RC_F}"
+  # 読み取りを拒む ACL で開けないファイルも、中身を読まずに ACL を見て 2（invalid-shape・probe-invalid にしない）。
+  me="$(id -un)"
+  chmod +a "user:${me} deny read" "${RC_F}"
+  run_check --session "${CS}/session.json" --clock "${RC_F}"
+  judge "clock: clock record with a read-denying ACL is refused on macOS" 2 "" "can be changed by others"
+  chmod -N "${RC_F}"
+  chmod +a "user:${me} deny read" "${CS}/logs/probe-before.json"
+  run_check --session "${CS}/session.json" --clock "${RC_F}"
+  judge "clock: probe with a read-denying ACL is refused on macOS" 2 "session: eligible" "can be changed by others" "!probe-invalid"
+  chmod -N "${CS}/logs/probe-before.json"
+  chmod +a "user:${me} deny read" "${IN_F}"
+  run_check "${IN_F}"
+  judge "input: run record with a read-denying ACL is refused on macOS" 2 "" "can be changed by others"
+  run_check --session "${CS}/session.json" --clock "${RC_F}" "${IN_F}"
+  judge "clock: run record with a read-denying ACL stops with 2 (not invalid-shape)" 2 "session: eligible" "can be changed by others" "!FAILED:"
+  chmod -N "${IN_F}"
 fi
 # --clock なしでも、runs/ は回の記録の親を OS の解決の順で開いて見る（途中のリンクの後の `..` を字句で畳んだ先の
 # runs/ は見ない）。`l/../s/session.json` は OS では `x/s/session.json` で、字句では `s/session.json`。
