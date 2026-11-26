@@ -292,6 +292,15 @@ run_check --input-fd 99999999999999999999
 judge "misuse: input-fd too large for a descriptor" 2 "" "descriptor number of 3 or more" "!Traceback" "!99999999999999999999"
 run_check --input-fd SECRET-FD-VALUE
 judge "misuse: input-fd value not echoed" 2 "" "descriptor number of 3 or more" "!SECRET-FD-VALUE"
+# 先頭のゼロがいくつあっても、ゼロを除いた値で記述子を読む（整数の桁数の制限に当たらない）。
+cp "${EXAMPLE}" "${IN_F}"
+run_check --input-fd "$(python3 -I -c 'print("0" * 5000 + "3")')" 3<"${IN_F}"
+judge "input-fd: many leading zeros" 0 "ok: session record shape"
+# 引数の解析の誤りは、入力の語を含まない固定の文言で 2 にする。
+run_check --input-fd 3 --SECRET-OPTION-VALUE
+judge "misuse: unknown option is not echoed" 2 "" "usage: session-record-check.sh" "!SECRET-OPTION-VALUE"
+run_check --input-fd 3 --input-fd 4 SECRET-EXTRA-VALUE
+judge "misuse: extra argument is not echoed" 2 "" "!SECRET-EXTRA-VALUE"
 # `-` で始まるパスは `--` の後に置けば、オプションでなく記録のパスとして読む。
 cp "${EXAMPLE}" "${work}/--input-fd"
 rc=0

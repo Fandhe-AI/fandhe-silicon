@@ -146,8 +146,15 @@ def fail(messages):
     sys.exit(1)
 
 
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        # argparse の既定は入力の語を含む文言を出すので、固定の文言に置き換える。
+        print("usage: session-record-check.sh [--] <path> | --input-fd <n>", file=sys.stderr)
+        sys.exit(2)
+
+
 def main():
-    ap = argparse.ArgumentParser(prog="session-record-check.sh")
+    ap = Parser(prog="session-record-check.sh")
     ap.add_argument("path", nargs="?")
     ap.add_argument("--input-fd")
     try:
@@ -161,10 +168,11 @@ def main():
         # 記述子の番号は 3 以上の 10 進（0 は Python 本体を渡すヒアドキュメント、1・2 は出力）。値は出力に出さない。
         fd = args.input_fd
         # 先頭のゼロは除いて桁数を見る（`0000000003` も 3）。9 桁までなら記述子の型に収まる。
-        if not (fd.isascii() and fd.isdigit() and len(fd.lstrip("0")) <= 9 and int(fd) >= 3):
+        digits = fd.lstrip("0") if fd.isascii() and fd.isdigit() else None
+        if digits is None or len(digits) > 9 or int(digits or "0") < 3:
             print("error: --input-fd needs a descriptor number of 3 or more", file=sys.stderr)
             sys.exit(2)
-        fd = int(fd)
+        fd = int(digits)
         # 呼び出し側が開いて渡した記述子（パイプでもよい）から終わりまで読む。通常のファイルかどうかは見ない。
         try:
             chunks, total = [], 0

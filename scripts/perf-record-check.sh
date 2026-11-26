@@ -28,7 +28,9 @@
 #   `--session` なしの `--clock` は誤用（終了コード 2）。各ファイルは回の記録のディレクトリ直下の
 #   `clock/`（リンクでない実体のディレクトリ）の通常のファイルでなければならない（実パスで比べる。違えば終了コード 2・
 #   出力の前に止める）。中身は 1 行（末尾の改行は 1 つまで。CR を含まない）で、複数行は invalid-shape。大きさの上限は
-#   run の記録（8 MiB）でなく、書き出しの形から出した時計の 1 行の上限（定数 `CLOCK_MAX_BYTES`。約 30 MB）。回のディレクトリ（それ自体のリンクはたどる）・`clock/`・`logs/` は記述子で開いて持ち、
+#   run の記録（8 MiB）でなく、書き出しの形から出した時計の 1 行の上限（定数 `CLOCK_MAX_BYTES`。約 30 MB）。
+#   JSON として展開する前に、同じく書き出しの形から出した構造の上限（オブジェクト・入れ子・配列・カンマ・文字列の数と
+#   数値の桁数。定数 `CLOCK_MAX_*`）を字句で数え、超えれば invalid-shape。回のディレクトリ（それ自体のリンクはたどる）・`clock/`・`logs/` は記述子で開いて持ち、
 #   回の記録（直下のリンクでない通常のファイルに限り、1 回だけ読んだバイト列をパイプで形の検査〔`--input-fd`〕に
 #   渡し、判定にも同じバイト列を使う）・`runs/`（`runs/` も `<ID>.json` もリンクをたどらない）・
 #   時計の行・probe はその記述子から参照する。
@@ -544,6 +546,44 @@ CLOCK_READINGS = 1000000
 # 読みの数 - 1 なので組は高々 999,999 個。1 組は区切りを含めて高々 `[<u64 の最大 20 桁>,<回数の最大 6 桁>],` の 30 バイト。
 # 組の外の欄（鍵と、長さの決まった値・64 文字までの ID）は 1 KiB に収まるので、余裕を見て 4 KiB を足す。
 CLOCK_MAX_BYTES = (CLOCK_READINGS - 1) * len("[18446744073709551615,999999],") + 4096
+# JSON として展開する前に、書き出しの形から出した構造の上限で字句を数える（上限の内の大きさでも、短い配列や文字列を
+# 大量に並べた 1 行を展開してメモリを使い切らせない）。正規の 1 行は、オブジェクトが 1 つ・入れ子は 3 段
+# （`{` `[` `[`）・配列は高々 1 + 999,999 個・区切りのカンマは高々 9 + 999,998 + 999,999 個・文字列は鍵 10 と値 7 の
+# 17 個・数値は 20 桁まで。
+CLOCK_MAX_OBJECTS = 1
+CLOCK_MAX_DEPTH = 3
+CLOCK_MAX_ARRAYS = CLOCK_READINGS
+CLOCK_MAX_COMMAS = 2 * (CLOCK_READINGS - 1) + 16
+CLOCK_MAX_STRINGS = 32
+CLOCK_MAX_DIGITS = 20
+STRING_TOKEN_RE = re.compile(rb'"(?:[^"\\]|\\.)*"')
+LONG_DIGITS_RE = re.compile(rb"[0-9]{%d,}" % (CLOCK_MAX_DIGITS + 1))
+BRACKET_RE = re.compile(rb"[\[\]{}]")
+
+
+def clock_prescan(raw):
+    """時計の 1 行のバイト列を展開する前に、構造の上限（上の定数）を超えていないかを字句で数える。超えれば Fatal。
+    文字列は中身を見ずに空の文字列へ置き換えてから数える（文字列の中の括弧やカンマを数えない）。"""
+    s = STRING_TOKEN_RE.sub(b'""', raw)
+    over = (
+        s.count(b'"') > 2 * CLOCK_MAX_STRINGS
+        or s.count(b",") > CLOCK_MAX_COMMAS
+        or s.count(b"{") > CLOCK_MAX_OBJECTS
+        or s.count(b"[") > CLOCK_MAX_ARRAYS
+        or LONG_DIGITS_RE.search(s) is not None
+    )
+    if not over:
+        depth = 0
+        for m in BRACKET_RE.finditer(s):
+            if m.group() in (b"[", b"{"):
+                depth += 1
+                if depth > CLOCK_MAX_DEPTH:
+                    over = True
+                    break
+            else:
+                depth -= 1
+    if over:
+        raise Fatal(1, "error: clock record exceeds the limits of the written form")
 LOAD_RE = re.compile(r"[0-9]{1,6}(\.[0-9]{1,3})?")
 PROBE_KEYS = ("utc", "power_source", "low_power_mode", "thermal_warning", "loadavg")
 
@@ -971,6 +1011,7 @@ def main():
             body = raw[:-1] if raw.endswith(b"\n") else raw
             if b"\n" in body or b"\r" in body:
                 raise Fatal(1, "error: clock record is not a single line")
+            clock_prescan(raw)
             data = parse_bytes(raw, "clock record", CLOCK_MAX_BYTES)
             viol = check_clock(data)
         except Fatal as f:

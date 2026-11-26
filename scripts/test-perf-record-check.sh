@@ -623,6 +623,18 @@ open(sys.argv[1], "w").write(t + " " * (n - len(t)) + "\n")' "${RC_F}" "${size}"
     judge "clock: size limit: ${size}" "${want}" "session: eligible${NL}${line}"
   fi
 done
+# 展開する前の構造の上限（書き出しの形から出したもの）。超える 1 行は中身を展開せずに形の違反にする。
+for pair in \
+  'two objects|d["differences"] = [[41, {}]]' \
+  'nested four deep|d["differences"] = [[[41], 1]]' \
+  'number over 20 digits|d["resolution_ns"] = 10 ** 21' \
+  'too many strings|d["differences"] = [["x", 1]] * 40' \
+  'too many arrays|d["differences"] = [[]] * 1000001' \
+  'too many commas|d["differences"] = [0] * 2000020'; do
+  clk "clock: written-form limit: ${pair%%|*}" 1 "clock 1: excluded: invalid-shape" "${pair#*|}" 'pass' 'pass' "exceeds the limits of the written form" "FAILED:"
+done
+# 文字列の中の括弧・カンマ・引用符（エスケープしたもの）は数えない（値の形の違反として見る）。
+clk "clock: written-form limit: brackets inside a string are not counted" 1 "clock 1: excluded: invalid-shape" 'd["clock"] = "a\\\"[[[[{{,,"' 'pass' 'pass' "field clock: invalid value" "!exceeds the limits"
 # `--clock` なしでは回の記録のパスを子へ `--` の後に渡す。オプションに似た名前でも子が同じファイルを検査する。
 cs_reset 'pass' 'pass' 'pass'
 mut "${SESSION_EX}" "${CS}/--input-fd" 'd["run_ids"] = []'
