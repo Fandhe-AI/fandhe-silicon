@@ -418,20 +418,44 @@ fn temp_dir(tag: &str) -> PathBuf {
     d
 }
 
+/// t13 が umask 000 の子のプロセスへ、書く先のパスを渡す環境変数の名前。
+#[cfg(unix)]
+const T13_CHILD_PATH: &str = "MEASURE_PERF_T13_CHILD_PATH";
+
 #[test]
 fn t13_write_new_does_not_overwrite() {
+    // 下の umask 000 の子として呼ばれたときは、渡されたパスへ書くだけで終える。
+    #[cfg(unix)]
+    if let Some(p) = std::env::var_os(T13_CHILD_PATH) {
+        write_new(std::path::Path::new(&p), &record(Label::Ok, false)).unwrap();
+        return;
+    }
     let dir = temp_dir("t13");
     let path = dir.join("run.json");
     let r = record(Label::Ok, false);
     write_new(&path, &r).unwrap();
     let written = std::fs::read_to_string(&path).unwrap();
     assert_eq!(written, format!("{}\n", r.to_json().unwrap()));
-    // unix では作るときから mode `0o644` なので、umask によらず group・other の書き込みのビットは付かない。
+    // unix では作るときに mode `0o644` を指定するので、umask によらず group・other の書き込みのビットは付かない。
+    // umask 022 の下では指定が無くても同じ結果になるので、umask 000 にした子のプロセス（同じ試験の実行ファイル）で
+    // 書かせて、指定の mode そのものになることを確かめる（このプロセスの umask は変えず、並ぶ試験に波及させない）。
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         let mode = std::fs::metadata(&path).unwrap().permissions().mode();
         assert_eq!(mode & 0o022, 0, "mode {mode:o}");
+        let child_path = dir.join("umask-000.json");
+        let status = std::process::Command::new("sh")
+            .arg("-c")
+            .arg("umask 000 && exec \"$0\" --exact t13_write_new_does_not_overwrite --test-threads=1")
+            .arg(std::env::current_exe().unwrap())
+            .env(T13_CHILD_PATH, &child_path)
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let mode = std::fs::metadata(&child_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o644, "mode {mode:o}");
     }
     let err = write_new(&path, &record(Label::Ng, false)).unwrap_err();
     assert_eq!(err, RecordError::Io(std::io::ErrorKind::AlreadyExists));
