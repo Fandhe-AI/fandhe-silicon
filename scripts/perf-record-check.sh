@@ -55,7 +55,8 @@
 #   回の記録は開いて記述子を持ったまま時計の行の置き場を確かめ、その後に読む（置き場の誤用の 2 を先に出す）。probe の欄の
 #   集合は `metal-session.sh probe` の出力（8 つ）と完全に一致させる。
 #   probe は 16 KiB まで（定数 `PROBE_MAX_BYTES`。超えれば probe-invalid）で、回との突き合わせを通った行でだけ読む。
-#   どの記録も、JSON の整数は数に変える前に 20 桁まで（u64 の最大）に限る（超えれば形の違反）。
+#   どの記録も、JSON を解く段で整数は数に変える前に 20 桁までに限る（超えれば形の違反。桁数の制限で、値の範囲は
+#   欄ごとの検査で別に見る）。
 #   守るのは、置き場の確かめと読みの間に名前を別のものへ差し替えられても、置き場の直下で開いた通常のファイルの中身しか
 #   読まないことまで。回のディレクトリに書ける者がファイルの中身を書き換えることは防がない（回のディレクトリは測る人の
 #   ものを前提にする）。
@@ -184,7 +185,7 @@ class LongNumber(Exception):
     pass
 
 
-# JSON の整数の桁数の上限（u64 の最大が 20 桁。どの記録の欄もこれを超える整数を受けない）。
+# JSON の整数の桁数の上限（u64 の最大が 20 桁なので、どの欄の値の範囲もこの桁数に収まる。値の範囲は欄ごとに別に見る）。
 MAX_INT_DIGITS = 20
 
 
@@ -1294,12 +1295,16 @@ def main():
         try:
             if runs_fd is None:
                 raise OSError()
-            found = stat.S_ISREG(os.stat(rid + ".json", dir_fd=runs_fd, follow_symlinks=False).st_mode)
+            st = os.stat(rid + ".json", dir_fd=runs_fd, follow_symlinks=False)
+            found = stat.S_ISREG(st.st_mode)
         except OSError as e:
             # 権限が足りず確かめられないものは欠けにしない（2 で止める）。
             if e.errno in (errno.EACCES, errno.EPERM):
                 raise NoAccess()
             found = False
+        # 実在で回の採否を決める run の記録も、他人が書き換えられるなら 2（持ち主・書き込みのビット・macOS の ACL）。
+        if found and (not mode_only_mine(st) or name_has_acl(runs_fd, rid + ".json") is not False):
+            raise UnsafeFile()
         if not found:
             missing.append(n)
             print(

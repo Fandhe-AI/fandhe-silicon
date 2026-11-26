@@ -598,6 +598,22 @@ if [ "$(uname -s)" = "Darwin" ]; then
   chmod -N "${CS}/logs"
 fi
 rm -r "${work}/open-dir"
+# 実在で回の採否を決める runs/<ID>.json も、他人が書き換えられるなら 2（位置引数で渡さなくても）。
+for m in 664 646; do
+  cs_reset 'pass' 'pass' 'pass'
+  chmod "${m}" "${CS}/runs/example-run-a.json"
+  run_check --session "${CS}/session.json"
+  judge "session: runs entry with mode ${m} is refused" 2 "" "can be changed by others"
+  run_check --session "${CS}/session.json" --clock "${RC_F}"
+  judge "clock: runs entry with mode ${m} is refused" 2 "" "can be changed by others"
+  chmod 600 "${CS}/runs/example-run-a.json"
+done
+if [ "$(uname -s)" = "Darwin" ]; then
+  chmod +a "group:everyone deny delete" "${CS}/runs/example-run-a.json"
+  run_check --session "${CS}/session.json"
+  judge "session: runs entry with an extended ACL is refused on macOS" 2 "" "can be changed by others"
+  chmod -N "${CS}/runs/example-run-a.json"
+fi
 # run_ids が空の回は runs/ を見ない（他人が書ける runs/ が残っていても、run を渡さなければ合格）。
 cs_reset 'pass' 'pass' 'pass'
 mut "${SESSION_EX}" "${CS}/session.json" 'd["run_ids"] = []'
