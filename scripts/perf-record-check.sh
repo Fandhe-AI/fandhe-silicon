@@ -460,11 +460,17 @@ def load_raw(path, what):
                 raise OutOfFds()
             if e.errno in (errno.EACCES, errno.EPERM):
                 open_denied(parent_fd, name)
+                raise Fatal(2, "error: %s not found or unreadable" % what)
+            # 欠け・読み取りの権限の不足のほかの理由（I/O の障害など）で開けないものは、確かめられないとして 2。
+            lookup_failed(e)
             raise Fatal(2, "error: %s not found or unreadable" % what)
     finally:
         os.close(parent_fd)
     try:
-        st = os.fstat(fd)
+        try:
+            st = os.fstat(fd)
+        except OSError:
+            raise CheckFailed()
         if (st.st_dev, st.st_ino) != (st0.st_dev, st0.st_ino):
             raise Fatal(2, "error: %s not found or unreadable" % what)
         require_private_file(fd)
