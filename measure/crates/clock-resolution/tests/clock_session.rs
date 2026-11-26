@@ -3,6 +3,9 @@
 //!
 //! 1 行は bin と同じ書き出しの関数 `write_summary_json` で作り（読みは 100 万回分）、回の記録・probe の記録は
 //! 明らかなダミーの値で一時ディレクトリに置く。bash と python3 が無い環境では失敗にする（飛ばさない）。
+//! 作業ディレクトリは、既存の名前を避けて自分で新しく作ったものだけを使い、消さずに残す（名前で消すと、確かめてから
+//! 消すまでの間に置き換えられたものを消しうるため。片づけはシステムの一時ディレクトリの掃除に任せる）。
+#![cfg(unix)]
 
 use measure_clock_resolution::{
     CLOCK_CPU, CPU_READINGS, Config, cpu_resolution, write_summary_json,
@@ -19,15 +22,23 @@ fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..")
 }
 
-/// 試験ごとの空の作業ディレクトリ（プロセス ID を名前に含め、既存なら作り直す）。
+/// 試験ごとの空の作業ディレクトリ。名前が既にあれば通し番号を変えてやり直し、既存のものは使わず・消さない。
+/// 作るときから mode `0o700`。
 fn work_dir(tag: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!(
-        "measure-clock-session-{tag}-{}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    d
+    use std::os::unix::fs::DirBuilderExt;
+    let parent = std::env::temp_dir();
+    for n in 0..1000u32 {
+        let d = parent.join(format!(
+            "measure-clock-session-{tag}-{}-{n}",
+            std::process::id()
+        ));
+        match std::fs::DirBuilder::new().mode(0o700).create(&d) {
+            Ok(()) => return d,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => panic!("cannot create a work directory: {e}"),
+        }
+    }
+    panic!("no free work directory name");
 }
 
 /// 100 万回の読みから、書き出しの関数が出す 1 行のバイト列を作る（差は 0 が大半で 41 が 9 回）。
@@ -80,7 +91,6 @@ fn verdict(tag: &str, probe_after: &str) -> (Option<i32>, String) {
         .arg(&line)
         .output()
         .expect("bash and python3 are required");
-    let _ = std::fs::remove_dir_all(&dir);
     (
         output.status.code(),
         String::from_utf8_lossy(&output.stdout).into_owned(),
