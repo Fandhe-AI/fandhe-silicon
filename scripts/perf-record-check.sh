@@ -1085,7 +1085,8 @@ def read_raw(fd, what, limit=MAX_BYTES):
             chunks.append(chunk)
             total += len(chunk)
     except OSError:
-        raise Fatal(2, "error: %s not found or unreadable" % what)
+        # 開いた後の fstat・lseek・read の失敗（I/O の障害など）は、確かめられないとして 2（記録の違反にしない）。
+        raise CheckFailed()
     raw = b"".join(chunks)
     if len(raw) > limit:
         raise Fatal(1, "error: %s too large" % what)
@@ -1151,6 +1152,8 @@ def read_probe(logs_fd, name):
         return "invalid", None
     try:
         d = parse_bytes(read_raw(fd, "probe", PROBE_MAX_BYTES), "probe", PROBE_MAX_BYTES)
+    except CheckFailed:
+        raise
     except Fatal:
         return "invalid", None
     finally:
@@ -1245,6 +1248,9 @@ def clock_verdict(fd, session_ok, seen, session, get_probes):
         clock_prescan(raw)
         data = parse_bytes(raw, "clock record", CLOCK_MAX_BYTES)
         viol = check_clock(data)
+    except CheckFailed:
+        # 読む段の I/O の障害などは、その行の除外にせず 2 で止める。
+        raise
     except Fatal as f:
         # 置き場は確かめ済みなので、読めない（権限・形）ことはその行の除外にして、次の行の判定を続ける。
         return [f.msg], None, None
