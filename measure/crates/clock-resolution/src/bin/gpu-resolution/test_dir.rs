@@ -106,18 +106,20 @@ fn a_temporary_directory_is_private_from_creation() {
 
 #[test]
 fn a_directory_put_in_place_of_the_created_one_is_not_removed() {
-    let dir = TempDir::new("swap");
-    let path = dir.0.clone();
-    let moved = path.with_file_name(format!(
-        "{}-moved",
-        path.file_name().unwrap().to_str().unwrap()
-    ));
+    // 元の名前も移動先も、この試験が新しく作った親の中に置く（前からあるエントリに触れない）。
+    let outer = TempDir::new("swap");
+    let path = outer.0.join("made");
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&path)
+        .unwrap();
+    let dir = TempDir(path.clone(), id_of(&path).unwrap());
+    let moved = outer.0.join("moved");
     std::fs::rename(&path, &moved).unwrap();
     std::fs::create_dir(&path).unwrap();
     std::fs::write(path.join("keep"), b"keep").unwrap();
     drop(dir);
     // 置かれた別のディレクトリは消さない（作ったディレクトリとは身元が違う）。
     assert_eq!(std::fs::read(path.join("keep")).unwrap(), b"keep");
-    std::fs::remove_dir_all(&path).unwrap();
-    std::fs::remove_dir_all(&moved).unwrap();
+    assert!(moved.is_dir());
 }
