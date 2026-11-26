@@ -399,6 +399,220 @@ rc=0
 judge "session: relative paths from another cwd" 0 "session: eligible${NL}run 1: eligible"
 rmdir "${work}/sub"
 
+# ---- CPU の時計の分解能の 1 行（--clock。TASK-2950・Issue #8489 のポインタ）----
+
+CS="${work}/cs"
+mkdir -p "${CS}/runs" "${CS}/clock" "${CS}/logs"
+cp "${RUN_EX}" "${CS}/runs/example-run-a.json"
+cp "${work}/runs/example-run-b.json" "${CS}/runs/example-run-b.json"
+RC_BASE="${work}/rc-base.json"
+PB_BEFORE="${work}/pb-before-base.json"
+PB_AFTER="${work}/pb-after-base.json"
+RC_F="${CS}/clock/rc.json"
+RC2_F="${CS}/clock/rc2.json"
+printf '%s' '{"task_id":"TASK-2950","run_id":"example-clock-a","session_ref":"example-session","started_utc":"2000-01-01T00:02:10Z","ended_utc":"2000-01-01T00:02:20Z","repo_commit":"0000000000000000000000000000000000000000","clock":"cpu-instant","readings":1000000,"resolution_ns":41,"differences":[[0,999990],[41,9]]}' >"${RC_BASE}"
+printf '%s' '{"utc":"2000-01-01T00:02:00Z","power_source":"ac","low_power_mode":false,"thermal_warning":false,"loadavg":[1.5,0.25,12.0],"reference":{"sleep_minutes":1},"unavailable":[],"not_probed":["resident_process_stopped","gui_login_state"]}' >"${PB_BEFORE}"
+printf '%s' '{"utc":"2000-01-01T00:02:30Z","power_source":"ac","low_power_mode":false,"thermal_warning":false,"loadavg":[1.5,0.25,12.0],"reference":{"sleep_minutes":1},"unavailable":[],"not_probed":["resident_process_stopped","gui_login_state"]}' >"${PB_AFTER}"
+
+# cs_reset <rc の python 文> <前の probe の python 文> <後の probe の python 文>: 良い一式を作り直して 1 か所ずつ変える。
+cs_reset() {
+  rm -rf "${CS}/clock" "${CS}/logs"
+  mkdir "${CS}/clock" "${CS}/logs"
+  mut "${SESSION_EX}" "${CS}/session.json" 'pass'
+  mut "${RC_BASE}" "${RC_F}" "$1"
+  mut "${PB_BEFORE}" "${CS}/logs/probe-before.json" "$2"
+  mut "${PB_AFTER}" "${CS}/logs/probe-after.json" "$3"
+}
+
+# clk <名前> <期待コード> <時計の行の期待> <rc 文> <前 probe 文> <後 probe 文> [部分一致...]
+clk() {
+  local name="$1" want="$2" line="$3" rce="$4" be="$5" ae="$6"
+  shift 6
+  cs_reset "${rce}" "${be}" "${ae}"
+  run_check --session "${CS}/session.json" --clock "${RC_F}"
+  judge "${name}" "${want}" "session: eligible${NL}${line}" "$@"
+}
+
+clk "clock: eligible" 0 "clock 1: eligible" 'pass' 'pass' 'pass'
+clk "clock: eligible with equal probe and run times" 0 "clock 1: eligible" 'd["started_utc"] = "2000-01-01T00:02:00Z"; d["ended_utc"] = "2000-01-01T00:02:30Z"' 'pass' 'pass'
+clk "clock: loadavg with long fraction rejected as invalid probe" 1 "clock 1: excluded: probe-invalid" 'pass' 'd["loadavg"] = [1.2345, 0.25, 12.0]' 'pass'
+clk "clock: loadavg integers accepted" 0 "clock 1: eligible" 'pass' 'd["loadavg"] = [1, 2, 3]' 'pass'
+
+# 時計の行 2 つ・run との組み合わせ
+cs_reset 'pass' 'pass' 'pass'
+mut "${RC_BASE}" "${RC2_F}" 'd["run_id"] = "example-clock-b"'
+run_check --session "${CS}/session.json" --clock "${RC_F}" --clock "${RC2_F}"
+judge "clock: two eligible lines" 0 "session: eligible${NL}clock 1: eligible${NL}clock 2: eligible"
+mut "${RC_BASE}" "${RC2_F}" 'd["task_id"] = "TASK-0"'
+run_check --session "${CS}/session.json" --clock "${RC2_F}" --clock "${RC_F}"
+judge "clock: numbering follows the argument order" 1 "session: eligible${NL}clock 1: excluded: invalid-shape${NL}clock 2: eligible" "FAILED:"
+mut "${RC_BASE}" "${RC2_F}" 'pass'
+run_check --session "${CS}/session.json" --clock "${RC_F}" --clock "${RC2_F}"
+judge "clock: duplicate run id between clock lines" 1 "session: eligible${NL}clock 1: eligible${NL}clock 2: excluded: duplicate-run-id"
+mut "${RUN_EX}" "${IN_F}" 'pass'
+run_check --session "${CS}/session.json" --clock "${RC_F}" "${IN_F}"
+judge "clock: run lines come first" 0 "session: eligible${NL}run 1: eligible${NL}clock 1: eligible"
+mut "${RC_BASE}" "${RC2_F}" 'd["run_id"] = "example-run-a"'
+run_check --session "${CS}/session.json" --clock "${RC2_F}" "${IN_F}"
+judge "clock: duplicate run id with a passed run" 1 "session: eligible${NL}run 1: eligible${NL}clock 1: excluded: duplicate-run-id"
+
+# --clock なしは従来のまま。logs/ は読まない（壊れた probe があっても出力は変わらない）。
+printf '%s' 'not json' >"${CS}/logs/probe-before.json"
+rm -f "${CS}/logs/probe-after.json"
+run_check --session "${CS}/session.json" "${IN_F}"
+judge "clock: without --clock output is unchanged and logs are not read" 0 "session: eligible${NL}run 1: eligible"
+
+# 誤用: 出力の前に終了コード 2 で止まる。
+cs_reset 'pass' 'pass' 'pass'
+misuse "clock: --clock without --session" --clock "${RC_F}"
+cp "${RC_F}" "${CS}/rc-outside.json"
+misuse "clock: file outside clock dir" --session "${CS}/session.json" --clock "${CS}/rc-outside.json"
+mkdir "${CS}/clock/nested"
+cp "${RC_F}" "${CS}/clock/nested/rc.json"
+misuse "clock: file in a subdirectory of clock" --session "${CS}/session.json" --clock "${CS}/clock/nested/rc.json"
+ln -s "${CS}/rc-outside.json" "${CS}/clock/link.json"
+misuse "clock: symlink in clock dir pointing outside" --session "${CS}/session.json" --clock "${CS}/clock/link.json"
+misuse "clock: missing file in clock dir" --session "${CS}/session.json" --clock "${CS}/clock/missing.json"
+misuse "clock: directory in clock dir" --session "${CS}/session.json" --clock "${CS}/clock/nested"
+misuse "clock: --clock without value" --session "${CS}/session.json" --clock
+rm -rf "${CS}/clock/nested" "${CS}/clock/link.json" "${CS}/rc-outside.json"
+rc=0
+(cd "${CS}/clock" && "${BASH}" "${CHECK}" --session ../session.json --clock rc.json) >"${OUT_F}" 2>"${ERR_F}" </dev/null || rc=$?
+judge "clock: relative paths from another cwd" 0 "session: eligible${NL}clock 1: eligible"
+
+# 形（invalid-shape）
+for pair in \
+  'missing key|del d["clock"]' \
+  'extra key|d["zzz-extra-key"] = 1' \
+  'reordered keys|d = dict(reversed(list(d.items())))' \
+  'task id|d["task_id"] = "TASK-1"' \
+  'run id upper|d["run_id"] = "Run-1"' \
+  'session_ref number|d["session_ref"] = 1' \
+  'started format|d["started_utc"] = "2000-01-01T00:02:10"' \
+  'started after ended|d["started_utc"] = "2000-01-01T00:02:30Z"' \
+  'repo_commit short|d["repo_commit"] = "abc"' \
+  'repo_commit upper|d["repo_commit"] = "A" * 40' \
+  'clock name|d["clock"] = "gpu"' \
+  'readings small|d["readings"] = 999999' \
+  'readings bool|d["readings"] = True' \
+  'resolution zero|d["resolution_ns"] = 0' \
+  'resolution mismatch|d["resolution_ns"] = 42' \
+  'resolution float|d["resolution_ns"] = 41.5' \
+  'differences not list|d["differences"] = 1' \
+  'differences descending|d["differences"] = [[41, 9], [0, 999990]]' \
+  'differences repeated value|d["differences"] = [[0, 999990], [0, 9]]' \
+  'differences sum|d["differences"] = [[0, 999990], [41, 8]]' \
+  'differences zero count|d["differences"] = [[0, 999999], [41, 0]]' \
+  'differences negative|d["differences"] = [[-1, 1], [41, 999998]]' \
+  'differences all zero|d["differences"] = [[0, 999999]]' \
+  'differences pair length|d["differences"] = [[0, 999990, 1], [41, 9]]' \
+  'differences bool|d["differences"] = [[0, 999990], [True, 9]]'; do
+  clk "clock: invalid shape: ${pair%%|*}" 1 "clock 1: excluded: invalid-shape" "${pair#*|}" 'pass' 'pass' "FAILED:"
+done
+clk "clock: shape accepts no diff-0 pair" 0 "clock 1: eligible" 'd["differences"] = [[41, 999999]]' 'pass' 'pass'
+clk "clock: secret value not echoed" 1 "clock 1: excluded: invalid-shape" 'd["clock"] = "SECRET-MARKER-VALUE"' 'pass' 'pass' "!SECRET-MARKER-VALUE" "!${CS}"
+cs_reset 'pass' 'pass' 'pass'
+printf '%s' '{"task_id":' >"${RC_F}"
+run_check --session "${CS}/session.json" --clock "${RC_F}"
+judge "clock: not json is invalid shape" 1 "session: eligible${NL}clock 1: excluded: invalid-shape" "not valid JSON" "FAILED:"
+printf '%s' '{"run_id":"a","run_id":"b"}' >"${RC_F}"
+run_check --session "${CS}/session.json" --clock "${RC_F}"
+judge "clock: duplicate field is invalid shape" 1 "session: eligible${NL}clock 1: excluded: invalid-shape" "duplicate field"
+
+# 回の側・突き合わせ
+cs_reset 'pass' 'pass' 'pass'
+mut "${SESSION_EX}" "${CS}/session.json" 'd["interrupted"] = True'
+run_check --session "${CS}/session.json" --clock "${RC_F}"
+judge "clock: session excluded" 1 "session: excluded: interrupted${NL}clock 1: excluded: session-excluded"
+clk "clock: no session" 1 "clock 1: excluded: no-session" 'd["session_ref"] = "_none"' 'pass' 'pass'
+clk "clock: session mismatch" 1 "clock 1: excluded: session-mismatch" 'd["session_ref"] = "other-session"; d["run_id"] = "secret-marker-id"' 'pass' 'pass' "!secret-marker-id" "!other-session"
+clk "clock: run id listed in run_ids" 1 "clock 1: excluded: in-run-ids" 'd["run_id"] = "example-run-b"' 'pass' 'pass'
+clk "clock: session window start" 1 "clock 1: excluded: outside-session-window" 'd["started_utc"] = "2000-01-01T00:01:59Z"' 'pass' 'pass'
+clk "clock: session window end" 1 "clock 1: excluded: outside-session-window" 'd["ended_utc"] = "2000-01-01T00:03:01Z"' 'pass' 'pass'
+clk "clock: no-session wins over run_ids" 1 "clock 1: excluded: no-session" 'd["session_ref"] = "_none"; d["run_id"] = "example-run-b"' 'pass' 'pass'
+clk "clock: in-run-ids wins over window" 1 "clock 1: excluded: in-run-ids" 'd["run_id"] = "example-run-b"; d["started_utc"] = "2000-01-01T00:01:00Z"' 'pass' 'pass'
+
+# probe の有無・形
+cs_reset 'pass' 'pass' 'pass'
+rm "${CS}/logs/probe-before.json"
+run_check --session "${CS}/session.json" --clock "${RC_F}"
+judge "clock: before probe missing" 1 "session: eligible${NL}clock 1: excluded: probe-missing" "!probe-before"
+cs_reset 'pass' 'pass' 'pass'
+rm "${CS}/logs/probe-after.json"
+run_check --session "${CS}/session.json" --clock "${RC_F}"
+judge "clock: after probe missing" 1 "session: eligible${NL}clock 1: excluded: probe-missing"
+cs_reset 'pass' 'pass' 'pass'
+rm "${CS}/logs/probe-after.json"
+mkdir "${CS}/logs/probe-after.json"
+run_check --session "${CS}/session.json" --clock "${RC_F}"
+judge "clock: probe is a directory" 1 "session: eligible${NL}clock 1: excluded: probe-missing"
+cs_reset 'pass' 'pass' 'pass'
+rm -rf "${CS}/logs"
+run_check --session "${CS}/session.json" --clock "${RC_F}"
+judge "clock: logs directory missing" 1 "session: eligible${NL}clock 1: excluded: probe-missing"
+cs_reset 'pass' 'pass' 'pass'
+printf '%s' 'not json' >"${CS}/logs/probe-after.json"
+run_check --session "${CS}/session.json" --clock "${RC_F}"
+judge "clock: probe not json" 1 "session: eligible${NL}clock 1: excluded: probe-invalid"
+cs_reset 'pass' 'pass' 'pass'
+rm "${CS}/logs/probe-before.json"
+printf '%s' 'not json' >"${CS}/logs/probe-after.json"
+run_check --session "${CS}/session.json" --clock "${RC_F}"
+judge "clock: missing wins over invalid" 1 "session: eligible${NL}clock 1: excluded: probe-missing"
+cs_reset 'pass' 'pass' 'pass'
+printf '%s' '[]' >"${CS}/logs/probe-before.json"
+run_check --session "${CS}/session.json" --clock "${RC_F}"
+judge "clock: probe top level array" 1 "session: eligible${NL}clock 1: excluded: probe-invalid"
+for pair in \
+  'missing power_source|del d["power_source"]' \
+  'missing unavailable|del d["unavailable"]' \
+  'unavailable not list|d["unavailable"] = "utc"' \
+  'unavailable item not string|d["unavailable"] = [1]' \
+  'power_source value|d["power_source"] = "solar"' \
+  'low_power_mode string|d["low_power_mode"] = "false"' \
+  'thermal_warning number|d["thermal_warning"] = 0' \
+  'utc format|d["utc"] = "2000-01-01 00:02:00"' \
+  'loadavg two items|d["loadavg"] = [1.5, 0.25]' \
+  'loadavg string item|d["loadavg"] = [1.5, "x", 3.0]' \
+  'loadavg bool item|d["loadavg"] = [1.5, True, 3.0]' \
+  'loadavg negative|d["loadavg"] = [-1.5, 0.25, 3.0]'; do
+  clk "clock: invalid before probe: ${pair%%|*}" 1 "clock 1: excluded: probe-invalid" 'pass' "${pair#*|}" 'pass'
+done
+clk "clock: invalid after probe" 1 "clock 1: excluded: probe-invalid" 'pass' 'pass' 'd["power_source"] = "solar"'
+
+# 取得不能
+clk "clock: probe unavailable list" 1 "clock 1: excluded: unavailable-field" 'pass' 'd["unavailable"] = ["thermal_warning"]' 'pass'
+clk "clock: after probe unavailable list" 1 "clock 1: excluded: unavailable-field" 'pass' 'pass' 'd["unavailable"] = ["loadavg"]'
+clk "clock: null utc" 1 "clock 1: excluded: unavailable-field" 'pass' 'd["utc"] = None; d["unavailable"] = ["utc"]' 'pass'
+clk "clock: null utc without a listing" 1 "clock 1: excluded: unavailable-field" 'pass' 'd["utc"] = None' 'pass'
+clk "clock: null thermal warning" 1 "clock 1: excluded: unavailable-field" 'pass' 'pass' 'd["thermal_warning"] = None'
+clk "clock: null low power mode" 1 "clock 1: excluded: unavailable-field" 'pass' 'd["low_power_mode"] = None' 'pass'
+clk "clock: null loadavg" 1 "clock 1: excluded: unavailable-field" 'pass' 'd["loadavg"] = None' 'pass'
+clk "clock: null power source" 1 "clock 1: excluded: unavailable-field" 'pass' 'd["power_source"] = None' 'pass'
+clk "clock: null repo_commit" 1 "clock 1: excluded: unavailable-field" 'd["repo_commit"] = None' 'pass' 'pass'
+clk "clock: unavailable wins over a battery" 1 "clock 1: excluded: unavailable-field" 'pass' 'd["power_source"] = "battery"; d["unavailable"] = ["utc"]' 'pass'
+
+# probe の時間帯（回の前の probe <= 開始 かつ 終了 <= 後の probe）
+clk "clock: starts before the before probe" 1 "clock 1: excluded: outside-probe-window" 'd["started_utc"] = "2000-01-01T00:02:00Z"' 'd["utc"] = "2000-01-01T00:02:01Z"' 'pass'
+clk "clock: ends after the after probe" 1 "clock 1: excluded: outside-probe-window" 'd["ended_utc"] = "2000-01-01T00:02:30Z"' 'pass' 'd["utc"] = "2000-01-01T00:02:29Z"'
+clk "clock: probes in reverse order" 1 "clock 1: excluded: outside-probe-window" 'pass' 'd["utc"] = "2000-01-01T00:02:40Z"' 'pass'
+clk "clock: window wins over a battery" 1 "clock 1: excluded: outside-probe-window" 'd["started_utc"] = "2000-01-01T00:02:00Z"' 'd["utc"] = "2000-01-01T00:02:01Z"; d["power_source"] = "battery"' 'pass'
+
+# 電源・低電力・熱
+clk "clock: battery before" 1 "clock 1: excluded: power-not-ac" 'pass' 'd["power_source"] = "battery"' 'pass'
+clk "clock: ups after" 1 "clock 1: excluded: power-not-ac" 'pass' 'pass' 'd["power_source"] = "ups"'
+clk "clock: low power before" 1 "clock 1: excluded: low-power-mode" 'pass' 'd["low_power_mode"] = True' 'pass'
+clk "clock: low power after" 1 "clock 1: excluded: low-power-mode" 'pass' 'pass' 'd["low_power_mode"] = True'
+clk "clock: thermal warning before" 1 "clock 1: excluded: thermal-warning" 'pass' 'd["thermal_warning"] = True' 'pass'
+clk "clock: thermal warning after" 1 "clock 1: excluded: thermal-warning" 'pass' 'pass' 'd["thermal_warning"] = True'
+clk "clock: power wins over low power" 1 "clock 1: excluded: power-not-ac" 'pass' 'd["power_source"] = "battery"; d["low_power_mode"] = True' 'pass'
+clk "clock: low power wins over thermal" 1 "clock 1: excluded: low-power-mode" 'pass' 'd["low_power_mode"] = True; d["thermal_warning"] = True' 'pass'
+
+# 値・経路を出さない
+cs_reset 'd["run_id"] = "secret-marker-id"; d["session_ref"] = "_none"' 'd["power_source"] = "battery"' 'pass'
+run_check --session "${CS}/session.json" --clock "${RC_F}"
+judge "clock: ids and paths are not printed" 1 "session: eligible${NL}clock 1: excluded: no-session" "!secret-marker-id" "!rc.json" "!${CS}"
+
 # ---- 入力を変更しない ----
 
 before="$(cksum <"${RUN_EX}")"

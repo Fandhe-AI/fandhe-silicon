@@ -6,7 +6,7 @@
 #
 # 使い方:
 #   scripts/perf-record-check.sh <run の記録のパス>
-#   scripts/perf-record-check.sh --session <回の記録のパス> [<run の記録のパス> ...]
+#   scripts/perf-record-check.sh --session <回の記録のパス> [--clock <CPU の時計の分解能の 1 行のパス> ...] [<run の記録のパス> ...]
 # 終了コード: 0 合格 / 1 違反または判定に使えない / 2 誤用・前提の不足（パスが無い場合を含む）
 # 判定に使えない記録を成功扱いにしない（fail-closed）。
 #
@@ -23,6 +23,18 @@
 #         あるかだけを見る（中身は読まない。ディレクトリの走査もしない）。無ければ回の側を除外する。
 #   所属: 渡した run の run_id が回の run_ids に載っていること。run_ids が空の回に run を渡すと失敗になる。
 #         渡した run の集合と run_ids の集合の一致は見ない（一部の run だけを渡しても検査できる）。
+# CPU の時計の分解能の 1 行（`--clock`。bin `clock-resolution` の出力。TASK-2950・Issue #8489 のポインタ）:
+#   `--clock` を 1 つ以上渡したときだけ見る（渡さなければ出力は従来と同じで、`logs/` も読まない）。
+#   `--session` なしの `--clock` は誤用（終了コード 2）。各ファイルは回の記録のディレクトリ直下の
+#   `clock/` の通常のファイルでなければならない（実パスで比べる。違えば終了コード 2・出力の前に止める）。
+#   回の前後の環境は `logs/probe-before.json`・`logs/probe-after.json`（`metal-session.sh probe` の出力）から読む。
+#   形の検査（invalid-shape。JSON として読めない場合も同じ）→ 回の側の除外（session-excluded）→
+#   duplicate-run-id（ほかの `--clock` の行または渡した run と同じ run_id）→ no-session → session-mismatch →
+#   in-run-ids（時計の行は回の run_ids に載らない）→ outside-session-window → probe-missing → probe-invalid →
+#   unavailable-field（probe の `unavailable` が空でない・必須の値が null・時計の行の repo_commit が null）→
+#   outside-probe-window（前の probe の utc <= 開始 かつ 終了 <= 後の probe の utc）→ power-not-ac →
+#   low-power-mode → thermal-warning。欠けて比べられない値は先に除外し、通さない（fail-closed）。
+#   結果は run の行の後に `clock N: eligible` / `clock N: excluded: <理由>`（N は `--clock` の並び順）。
 # 入れない検査: 統計値の再計算、run 間の突き合わせ、ホスト情報の置き換えの有無、
 # 渡した run と run_ids の集合の一致、`runs/<ID>.json` の中身の検査、機材と組み合わせの対応。
 #
@@ -494,10 +506,164 @@ def exclusion(run, session):
     return None
 
 
+# ---- CPU の時計の分解能の 1 行（--clock）----
+
+CLOCK_KEYS = [
+    "task_id",
+    "run_id",
+    "session_ref",
+    "started_utc",
+    "ended_utc",
+    "repo_commit",
+    "clock",
+    "readings",
+    "resolution_ns",
+    "differences",
+]
+CLOCK_TASK_ID = "TASK-2950"
+CLOCK_NAME = "cpu-instant"
+CLOCK_READINGS = 1000000
+LOAD_RE = re.compile(r"[0-9]{1,6}(\.[0-9]{1,3})?")
+PROBE_KEYS = ("utc", "power_source", "low_power_mode", "thermal_warning", "loadavg")
+
+
+def check_clock(data):
+    """時計の 1 行の形を検査して違反の文言の一覧を返す。"""
+    if type(data) is not dict:
+        return ["error: top level is not an object"]
+    if list(data.keys()) != CLOCK_KEYS:
+        return ["error: fields differ from the table (set or order)"]
+    viol = []
+
+    def bad(name):
+        viol.append("error: field %s: invalid value" % name)
+
+    if data["task_id"] != CLOCK_TASK_ID:
+        bad("task_id")
+    if not is_id(data["run_id"]):
+        bad("run_id")
+    if type(data["session_ref"]) is not str:
+        bad("session_ref")
+    if not is_time(data["started_utc"]):
+        bad("started_utc")
+    if not is_time(data["ended_utc"]):
+        bad("ended_utc")
+    if is_time(data["started_utc"]) and is_time(data["ended_utc"]) and data["started_utc"] > data["ended_utc"]:
+        viol.append("error: started_utc is after ended_utc")
+    if data["repo_commit"] is not None and not COMMIT(data["repo_commit"]):
+        bad("repo_commit")
+    if data["clock"] != CLOCK_NAME:
+        bad("clock")
+    readings, res, diffs = data["readings"], data["resolution_ns"], data["differences"]
+    if type(readings) is not int or readings != CLOCK_READINGS:
+        bad("readings")
+    if type(res) is not int or res <= 0:
+        bad("resolution_ns")
+    ok = type(diffs) is list
+    prev = -1
+    total = 0
+    least = None
+    if ok:
+        for item in diffs:
+            if (
+                type(item) is not list
+                or len(item) != 2
+                or type(item[0]) is not int
+                or type(item[1]) is not int
+                or item[0] <= prev
+                or item[1] < 1
+            ):
+                ok = False
+                break
+            prev = item[0]
+            total += item[1]
+            if item[0] > 0 and least is None:
+                least = item[0]
+    if ok and type(readings) is int and (total != readings - 1 or least is None or least != res):
+        ok = False
+    if not ok:
+        bad("differences")
+    return viol
+
+
+def read_probe(path):
+    """probe の JSON を読む。("missing"|"invalid"|"ok", 値)。失敗は理由の語だけで、値や経路は出さない。"""
+    try:
+        found = stat.S_ISREG(os.stat(path).st_mode)
+    except OSError:
+        found = False
+    if not found:
+        return "missing", None
+    try:
+        d = load(path, "probe")
+    except Fatal:
+        return "invalid", None
+    if type(d) is not dict or not all(k in d for k in PROBE_KEYS):
+        return "invalid", None
+    un = d.get("unavailable")
+    if type(un) is not list or not all(type(x) is str for x in un):
+        return "invalid", None
+    checks = {
+        "utc": is_time,
+        "power_source": s_in(POWER),
+        "low_power_mode": is_bool,
+        "thermal_warning": is_bool,
+        "loadavg": lambda v: type(v) is list
+        and len(v) == 3
+        and all(
+            (type(x) is Dec and LOAD_RE.fullmatch(x) is not None)
+            or (type(x) is int and 0 <= x <= 999999)
+            for x in v
+        ),
+    }
+    for k in PROBE_KEYS:
+        # null は「読めなかった値」で、形の違反でなく unavailable-field にする。
+        if d[k] is not None and not checks[k](d[k]):
+            return "invalid", None
+    return "ok", d
+
+
+def clock_exclusion(rc, session, probes):
+    """時計の 1 行が判定に使えない最初の理由。使えるなら None。回の側・重複は呼び側が先に見る。"""
+    if rc["session_ref"] == NO_SESSION:
+        return "no-session"
+    if rc["session_ref"] != session["session"]:
+        return "session-mismatch"
+    if rc["run_id"] in session["run_ids"]:
+        return "in-run-ids"
+    if rc["started_utc"] < session["started_utc"] or rc["ended_utc"] > session["ended_utc"]:
+        return "outside-session-window"
+    states = [p[0] for p in probes]
+    if "missing" in states:
+        return "probe-missing"
+    if "invalid" in states:
+        return "probe-invalid"
+    before, after = probes[0][1], probes[1][1]
+    if (
+        before["unavailable"]
+        or after["unavailable"]
+        or any(p[k] is None for p in (before, after) for k in PROBE_KEYS)
+        or rc["repo_commit"] is None
+    ):
+        return "unavailable-field"
+    if rc["started_utc"] < before["utc"] or rc["ended_utc"] > after["utc"]:
+        return "outside-probe-window"
+    if before["power_source"] != "ac" or after["power_source"] != "ac":
+        return "power-not-ac"
+    if before["low_power_mode"] is True or after["low_power_mode"] is True:
+        return "low-power-mode"
+    if before["thermal_warning"] is True or after["thermal_warning"] is True:
+        return "thermal-warning"
+    return None
+
+
 class Parser(argparse.ArgumentParser):
     def error(self, message):
         # argparse の既定は入力の語を含む文言を出すので、固定の文言に置き換える。
-        print("usage: perf-record-check.sh <run.json> | --session <session.json> [<run.json> ...]", file=sys.stderr)
+        print(
+            "usage: perf-record-check.sh <run.json> | --session <session.json> [--clock <clock.json> ...] [<run.json> ...]",
+            file=sys.stderr,
+        )
         sys.exit(2)
 
 
@@ -515,12 +681,16 @@ def main():
     here = sys.argv[1]
     ap = Parser(prog="perf-record-check.sh", add_help=True)
     ap.add_argument("--session")
+    ap.add_argument("--clock", action="append", default=[])
     ap.add_argument("paths", nargs="*")
     try:
         args = ap.parse_args(sys.argv[2:])
     except SystemExit as e:
         sys.exit(0 if e.code in (0, None) else 2)
 
+    clocks = args.clock
+    if clocks and args.session is None:
+        ap.error("")
     if args.session is None:
         if len(args.paths) != 1:
             ap.error("")
@@ -530,6 +700,17 @@ def main():
             sys.exit(1)
         print("ok: run record shape")
         return
+
+    # 時計の行の置き場の検査は出力の前に済ませる（誤用は標準出力を空のまま終了コード 2）。
+    clock_dir = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(args.session)), "clock"))
+    for c in clocks:
+        real = os.path.realpath(c)
+        try:
+            regular = stat.S_ISREG(os.stat(real).st_mode)
+        except OSError:
+            regular = False
+        if not regular or os.path.dirname(real) != clock_dir:
+            raise Fatal(2, "error: --clock must be a regular file directly under clock/ next to the session record")
 
     # 回の記録の形は session-record-check.sh に任せる（同じ検査を二重に書かない）。
     checker = os.path.join(here, "session-record-check.sh")
@@ -590,6 +771,36 @@ def main():
             print("run %d: eligible" % i)
         else:
             print("run %d: excluded: %s" % (i, reason))
+            bad += 1
+
+    probes = None
+    for i, path in enumerate(clocks, 1):
+        try:
+            data = load(path, "clock record")
+            viol = check_clock(data)
+        except Fatal as f:
+            if f.code == 2:
+                raise
+            data, viol = None, [f.msg]
+        if viol:
+            print("clock %d: excluded: invalid-shape" % i)
+            report(viol)
+            bad += 1
+            continue
+        if not session_ok:
+            reason = "session-excluded"
+        elif data["run_id"] in seen:
+            reason = "duplicate-run-id"
+        else:
+            if probes is None:
+                logs = os.path.join(base, "logs")
+                probes = [read_probe(os.path.join(logs, n)) for n in ("probe-before.json", "probe-after.json")]
+            reason = clock_exclusion(data, session, probes)
+        seen.add(data["run_id"])
+        if reason is None:
+            print("clock %d: eligible" % i)
+        else:
+            print("clock %d: excluded: %s" % (i, reason))
             bad += 1
     if bad:
         sys.exit(1)
