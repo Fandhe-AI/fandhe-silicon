@@ -39,7 +39,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 順 | 呼び出し | 失敗の文字列の頭 |
 | -- | -------- | ---------------- |
 | 1 | `Entry::load` | `Entry::load: ` |
-| 2 | `try_enumerate_instance_version` の後に `create_instance`（層なし・拡張なし。API 版は 1.0 のローダ〔`Ok(None)`〕のときだけ 1.0、問合せ自体の失敗は `enumerate_instance_version: ` で `request` を失敗させる） | `enumerate_instance_version: `・`create_instance: ` |
+| 2 | `create_instance`（API 版 1.0・層なし・拡張なし） | `create_instance: ` |
 | 3 | `enumerate_physical_devices` | `enumerate_physical_devices: ` |
 | 4 | 先頭の物理 device を選ぶ（空なら失敗） | `enumerate_physical_devices: no physical device` |
 | 5 | `get_physical_device_properties`（名前が NUL 終端でなければ失敗） | `get_physical_device_properties: ` |
@@ -178,11 +178,11 @@ ok: all 3 configurations match
 
 ## 今の値の補い（base 048a922c）
 
-上の節の値のうち、TASK-174 の 1/3 で変わったもの。上の節は書き換えていない。所在の詳細は [vulkan-capability-query](vulkan-capability-query.md)。
+上の節の値のうち、TASK-174 の 1/3 で変わったもの。上の節の表の行は作成時の記録のまま書き換えず、現行の値はこの節だけに書く。所在の詳細は [vulkan-capability-query](vulkan-capability-query.md)。
 
 | 節と値 | 今の値 | 確かめ方 |
 | ------ | ------ | -------- |
-| 「device の取得と診断（2/5）」の呼び出しの表の 2 の行（API 版 1.0） | `create_instance` の前に `try_enumerate_instance_version` を呼び、instance の版はその値と 1.3 の小さいほう（1.0 のローダ〔`Ok(None)`〕では 1.0。問合せの失敗は `request` が失敗を返す） | `grep -n 'try_enumerate_instance_version\|MAX_INSTANCE_API_VERSION' crates/contract/src/backend_vulkan.rs` |
-| 同じ節の「呼ぶ Vulkan の関数は 1.0 core のものだけ」 | 版が 1.1 以上のときに `get_physical_device_properties2` も呼ぶ | `grep -n 'get_physical_device_properties2' crates/contract/src/backend_vulkan.rs` |
+| 「device の取得と診断（2/5）」の呼び出しの表の 2 の行（API 版 1.0）と 5 の行の後の取得手順 | 現行の手順は次のとおり。(a) `create_instance` の前に `try_enumerate_instance_version` を呼び、instance の版はその値と 1.3 の小さいほう（1.0 のローダ〔`Ok(None)`〕では 1.0。問合せの失敗は `enumerate_instance_version: ` で `request` を失敗させる）。(b) `get_physical_device_properties` の後、instance の版と物理 device の `apiVersion` の小さいほうが 1.1 以上のときだけ `get_physical_device_properties2` で subgroup の性質を読む（1.0 では読まない）。(c) その値は device を作るときに 1 回だけ捕捉し、`query`・`query_ex` は読み直さない | `grep -n 'try_enumerate_instance_version\|MAX_INSTANCE_API_VERSION\|get_physical_device_properties2' crates/contract/src/backend_vulkan.rs` |
+| 同じ節の「呼ぶ Vulkan の関数は 1.0 core のものだけ」 | 上の行の (b) のとおり、版が 1.1 以上のときに `get_physical_device_properties2` も呼ぶ | `grep -n 'get_physical_device_properties2' crates/contract/src/backend_vulkan.rs` |
 | 同じ節の device の値の表の `query` / `query_ex` の行（全部 `Unsupported` / `UNLISTED_FEATURE_QUERY`） | `FEATURE_SUBGROUP`・`FEATURE_SUBGROUP_BARRIER`・`FEATURE_MAPPABLE_PRIMARY_BUFFERS` の 3 行は能力の表の規則の値。ほかの鍵は今も `UNLISTED_FEATURE_QUERY` | `grep -n 'static VULKAN_FEATURE_TABLE' crates/contract/src/backend_vulkan.rs` |
 | 「完了の条件の確かめ（5/5）」の表の 2 の行（11 passed） | `--features backend-vulkan` で 18 passed（足した 7 本は [vulkan-capability-query](vulkan-capability-query.md) の 1/3 の節） | `cargo test -p fandhe-silicon-contract --features backend-vulkan --lib backend_vulkan` |

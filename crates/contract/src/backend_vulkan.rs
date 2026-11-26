@@ -950,6 +950,24 @@ mod tests {
         }
     }
 
+    /// 仕様上の 7 つの subgroup の操作（BASIC・VOTE・ARITHMETIC・BALLOT・SHUFFLE・SHUFFLE_RELATIVE・QUAD）。
+    /// 実装の定数に頼らず、Vulkan の仕様の値（CLUSTERED の 0x40 を除く）を直に書く。
+    fn spec_operations() -> vk::SubgroupFeatureFlags {
+        vk::SubgroupFeatureFlags::from_raw(0x01 | 0x02 | 0x04 | 0x08 | 0x10 | 0x20 | 0x80)
+    }
+
+    /// 実装の `runtime_decided` を使わずに書いた期待値（段階・理由・根拠）。
+    const SUPPORTED_S1: CapabilityQuery = CapabilityQuery {
+        level: CapabilityLevel::S1,
+        unsupported_reason: None,
+        evidence: Some(CapabilityEvidence::RuntimeApi),
+    };
+    const NOT_SUPPORTED: CapabilityQuery = CapabilityQuery {
+        level: CapabilityLevel::Unsupported,
+        unsupported_reason: Some(UnsupportedReason::NotSupported),
+        evidence: Some(CapabilityEvidence::RuntimeApi),
+    };
+
     fn subgroup(
         operations: vk::SubgroupFeatureFlags,
         stages: vk::ShaderStageFlags,
@@ -996,26 +1014,26 @@ mod tests {
     /// subgroup の 2 行は、版が 1.1 以上で 7 つの操作をすべて含み、`COMPUTE` を含むときだけ `S1` になる（DEV-84）。
     #[test]
     fn subgroup_rows_follow_the_version_operations_and_stages() {
-        let full = subgroup(REQUIRED_SUBGROUP_OPERATIONS, vk::ShaderStageFlags::COMPUTE);
+        let full = subgroup(spec_operations(), vk::ShaderStageFlags::COMPUTE);
         for f in [FEATURE_SUBGROUP, FEATURE_SUBGROUP_BARRIER] {
             assert_eq!(
                 vulkan_capability_of(Some(&snapshot(vk::API_VERSION_1_1, Some(full))), f),
-                runtime_decided(true)
+                SUPPORTED_S1
             );
             assert_eq!(
                 vulkan_capability_of(Some(&snapshot(vk::API_VERSION_1_3, Some(full))), f),
-                runtime_decided(true)
+                SUPPORTED_S1
             );
             assert_eq!(
                 vulkan_capability_of(Some(&snapshot(vk::API_VERSION_1_0, Some(full))), f),
-                runtime_decided(false)
+                NOT_SUPPORTED
             );
             assert_eq!(
                 vulkan_capability_of(Some(&snapshot(vk::API_VERSION_1_3, None)), f),
-                runtime_decided(false)
+                NOT_SUPPORTED
             );
             let without_compute = subgroup(
-                REQUIRED_SUBGROUP_OPERATIONS,
+                spec_operations(),
                 vk::ShaderStageFlags::FRAGMENT | vk::ShaderStageFlags::VERTEX,
             );
             assert_eq!(
@@ -1023,7 +1041,7 @@ mod tests {
                     Some(&snapshot(vk::API_VERSION_1_3, Some(without_compute))),
                     f
                 ),
-                runtime_decided(false)
+                NOT_SUPPORTED
             );
             for missing in [
                 vk::SubgroupFeatureFlags::BASIC,
@@ -1034,13 +1052,10 @@ mod tests {
                 vk::SubgroupFeatureFlags::SHUFFLE_RELATIVE,
                 vk::SubgroupFeatureFlags::QUAD,
             ] {
-                let partial = subgroup(
-                    REQUIRED_SUBGROUP_OPERATIONS & !missing,
-                    vk::ShaderStageFlags::COMPUTE,
-                );
+                let partial = subgroup(spec_operations() & !missing, vk::ShaderStageFlags::COMPUTE);
                 assert_eq!(
                     vulkan_capability_of(Some(&snapshot(vk::API_VERSION_1_3, Some(partial))), f),
-                    runtime_decided(false),
+                    NOT_SUPPORTED,
                     "{:#x}",
                     missing.as_raw()
                 );
@@ -1098,10 +1113,7 @@ mod tests {
         ] {
             for sg in [
                 None,
-                Some(subgroup(
-                    REQUIRED_SUBGROUP_OPERATIONS,
-                    vk::ShaderStageFlags::COMPUTE,
-                )),
+                Some(subgroup(spec_operations(), vk::ShaderStageFlags::COMPUTE)),
                 Some(subgroup(
                     vk::SubgroupFeatureFlags::BASIC,
                     vk::ShaderStageFlags::COMPUTE,

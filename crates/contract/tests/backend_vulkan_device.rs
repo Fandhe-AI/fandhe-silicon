@@ -10,7 +10,7 @@ use fandhe_silicon_core::device::{
     Device, DeviceOwnership, DeviceProvider, DeviceRequest, Profile,
 };
 use fandhe_silicon_core::error::ContractError;
-use fandhe_silicon_core::feature_key::FEATURE_SHADER_F16;
+use fandhe_silicon_core::feature_key::{FEATURE_MAPPABLE_PRIMARY_BUFFERS, FEATURE_SHADER_F16};
 use fandhe_silicon_core::memory::BufferUsage;
 
 fn request_with(profile: Profile) -> DeviceRequest {
@@ -64,6 +64,22 @@ fn query_ex_has_no_rows() {
     assert_eq!(
         device.query(FEATURE_SHADER_F16),
         CapabilityLevel::Unsupported
+    );
+}
+
+/// `request` が捕捉した値が `query`・`query_ex` に届く経路の確かめ。
+/// バッファの対応付けの行は捕捉が成り立てば機種によらず `S1`（根拠なし）になる。
+#[test]
+#[ignore = "requires a Vulkan device"]
+fn captured_capability_reaches_query_and_query_ex() {
+    let device = new_device(Profile::ComputeOnly);
+    let q = device.query_ex(FEATURE_MAPPABLE_PRIMARY_BUFFERS);
+    assert_eq!(q.level, CapabilityLevel::S1);
+    assert_eq!(q.unsupported_reason, None);
+    assert_eq!(q.evidence, None);
+    assert_eq!(
+        device.query(FEATURE_MAPPABLE_PRIMARY_BUFFERS),
+        CapabilityLevel::S1
     );
 }
 
