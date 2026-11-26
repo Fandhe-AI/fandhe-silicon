@@ -628,6 +628,11 @@ chmod 700 "${work}/no-cwd"
 judge "session: runs entries are checked regardless of the working directory" 0 "session: eligible"
 rmdir "${work}/no-cwd"
 rm -r "${work}/real-python"
+# 名前が無いこと以外の理由で確かめられないもの（ここでは長すぎる名前）は、欠けや置き場の誤用にせず 2 で止める。
+cs_reset 'pass' 'pass' 'pass'
+long_name="$(python3 -I -c 'print("c" * 300)').json"
+run_check --session "${CS}/session.json" --clock "${CS}/clock/${long_name}"
+judge "clock: a clock name that cannot be checked stops with 2 (not misplaced)" 2 "" "could not be checked" "!must be a regular file"
 # run_ids が空の回は runs/ を見ない（他人が書ける runs/ が残っていても、run を渡さなければ合格）。
 cs_reset 'pass' 'pass' 'pass'
 mut "${SESSION_EX}" "${CS}/session.json" 'd["run_ids"] = []'

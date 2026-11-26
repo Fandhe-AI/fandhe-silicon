@@ -225,6 +225,28 @@ class NoAccess(Fatal):
         Fatal.__init__(self, 2, "error: a directory holding a record cannot be searched")
 
 
+class CheckFailed(Fatal):
+    """記録の置き場やファイルの有無を、欠け・権限の不足以外の理由（I/O の障害など）で確かめられない（欠けと区別して
+    終了コード 2 で止める）。"""
+
+    def __init__(self):
+        Fatal.__init__(self, 2, "error: a record or its directory could not be checked")
+
+
+# 名前が無いことを表す errno（これだけを欠けにする。権限の不足は [`NoAccess`]、ほかは [`CheckFailed`]）。
+ABSENT_ERRNOS = (errno.ENOENT, errno.ENOTDIR, errno.ELOOP)
+
+
+def lookup_failed(e):
+    """名前を引く段の OSError `e` を振り分ける。欠けなら戻り、記述子の枯渇・権限の不足・それ以外はそれぞれの Fatal。"""
+    if e.errno in (errno.EMFILE, errno.ENFILE):
+        raise OutOfFds()
+    if e.errno in (errno.EACCES, errno.EPERM):
+        raise NoAccess()
+    if e.errno not in ABSENT_ERRNOS:
+        raise CheckFailed()
+
+
 class UnsafeFile(UnsafeDir):
     """採否に使う記録のファイル自体を自分と root 以外が書き換えられる（[`UnsafeDir`] と同じく終了コード 2 で止める）。"""
 
@@ -951,10 +973,7 @@ def open_dir(name, dir_fd=None, follow=False):
                 raise
             fd = os.open(name, SEARCH_FLAGS | extra, dir_fd=dir_fd)
     except OSError as e:
-        if e.errno in (errno.EMFILE, errno.ENFILE):
-            raise OutOfFds()
-        if e.errno in (errno.EACCES, errno.EPERM):
-            raise NoAccess()
+        lookup_failed(e)
         return None
     try:
         if stat.S_ISDIR(os.fstat(fd).st_mode):
@@ -972,8 +991,7 @@ def placed_identity(dir_fd, name):
     try:
         st = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
     except OSError as e:
-        if e.errno in (errno.EACCES, errno.EPERM):
-            raise NoAccess()
+        lookup_failed(e)
         return None
     if not stat.S_ISREG(st.st_mode):
         return None
@@ -1322,16 +1340,14 @@ def main():
     for n, rid in enumerate(session["run_ids"], 1):
         if not is_id(rid):
             raise Fatal(1, "error: session record has an invalid run id")
-        try:
-            if runs_fd is None:
-                raise OSError()
-            st = os.stat(rid + ".json", dir_fd=runs_fd, follow_symlinks=False)
-            found = stat.S_ISREG(st.st_mode)
-        except OSError as e:
-            # 権限が足りず確かめられないものは欠けにしない（2 で止める）。
-            if e.errno in (errno.EACCES, errno.EPERM):
-                raise NoAccess()
-            found = False
+        found = False
+        if runs_fd is not None:
+            try:
+                st = os.stat(rid + ".json", dir_fd=runs_fd, follow_symlinks=False)
+                found = stat.S_ISREG(st.st_mode)
+            except OSError as e:
+                # 名前が無いときだけ欠けにする（権限の不足と I/O の障害などは 2 で止める）。
+                lookup_failed(e)
         # 実在で回の採否を決める run の記録も、他人が書き換えられるなら 2（持ち主・書き込みのビット・macOS の ACL）。
         if found:
             require_private_entry(runs_fd, rid + ".json", st)
@@ -1362,7 +1378,7 @@ def main():
         try:
             data = load(path, "run record")
         except Fatal as f:
-            if not placed or isinstance(f, (OutOfFds, UnsafeDir, NoAccess)):
+            if not placed or isinstance(f, (OutOfFds, UnsafeDir, NoAccess, CheckFailed)):
                 raise
             # `--clock` と混ぜたときは、読めない・JSON として解けない run をその run の除外にして、時計の行の判定まで続ける。
             data, viol = None, [f.msg]
