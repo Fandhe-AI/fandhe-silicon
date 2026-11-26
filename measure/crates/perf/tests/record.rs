@@ -451,12 +451,13 @@ const T13B_CHILD_PATH: &str = "MEASURE_PERF_T13B_CHILD_PATH";
 #[cfg(unix)]
 #[test]
 fn t13b_write_new_mode_holds_under_umask_000() {
-    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-    // 作業のディレクトリは一時の領域の直下に mode 0o700 で排他的に作る（既にある名前は使わず、通し番号を変えて
-    // やり直す。消すのも自分で作ったこのディレクトリだけ）。
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+    // 作業のディレクトリは、リンクを解いた一時の領域の直下に mode 0o700 で排他的に作る（既にある名前は使わず、通し
+    // 番号を変えてやり直す。消すのも自分で作ったこのディレクトリだけ）。
+    let base = std::fs::canonicalize(std::env::temp_dir()).unwrap();
     let work = (0..1000)
         .find_map(|n| {
-            let d = std::env::temp_dir().join(format!(
+            let d = base.join(format!(
                 "measure-perf-record-t13b-{}-{n}",
                 std::process::id()
             ));
@@ -467,6 +468,21 @@ fn t13b_write_new_mode_holds_under_umask_000() {
             }
         })
         .expect("no free work dir name");
+    // 作ってから消すまでの間に、ほかの人が経路を差し替えられないことを確かめる。一時の領域とその祖先は、持ち主が
+    // 自分か root で、group・other が書けないか、sticky（ほかの人が自分の項目の名前を変えられない）であること。
+    // 満たさなければ、経路を引き直す後始末をせずに落とす。
+    let me = std::fs::metadata(&work).unwrap().uid();
+    for a in base.ancestors() {
+        let m = std::fs::symlink_metadata(a).unwrap();
+        let mode = m.permissions().mode();
+        assert!(
+            m.is_dir()
+                && (m.uid() == me || m.uid() == 0)
+                && (mode & 0o022 == 0 || mode & 0o1000 != 0),
+            "the temp dir path can be changed by others: {}",
+            a.display()
+        );
+    }
     #[cfg(target_os = "linux")]
     {
         // 既定の ACL は持ち主なら外せる（無ければ何もしない）。std に xattr の口が無いので python3 で外す。
