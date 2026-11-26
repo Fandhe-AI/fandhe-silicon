@@ -65,8 +65,10 @@ device の要る試験（`#[ignore]`）:
 
 | 試験 | 確かめること |
 | ---- | ------------ |
-| `subgroup_rows_of_a_real_device_follow_an_independent_query` | device が持つ instance の同じ物理 device から独立に取得した版と subgroup の性質を、device が保持した捕捉値と直に照合し、subgroup の 2 行の `query`・`query_ex` も一致する |
+| `subgroup_rows_of_a_real_device_follow_an_independent_query` | `open_device` が選んで保持した物理 device のハンドルから独立に取得した版と subgroup の性質を、device が保持した捕捉値と直に照合し、subgroup の 2 行の `query`・`query_ex` も一致する |
 
-確かめ方: `cargo test -p fandhe-silicon-contract --features backend-vulkan --lib backend_vulkan`（`test-support` を足すと `table_passes_the_common_checks` も走る）
+| `crates/contract/tests/backend_vulkan_device.rs` の各試験（`captured_capability_reaches_query_and_query_ex` など） | request で作った device の `query`・`query_ex` が捕捉した値に従う |
+
+確かめ方: `cargo test -p fandhe-silicon-contract --features backend-vulkan --lib backend_vulkan`（`test-support` を足すと `table_passes_the_common_checks` も走る）。device の要る試験は Vulkan の device のある機材で `cargo test -p fandhe-silicon-contract --features backend-vulkan --lib backend_vulkan -- --ignored` と `cargo test -p fandhe-silicon-contract --features backend-vulkan --test backend_vulkan_device -- --ignored` を流す（`--lib` は統合試験を対象にしない）
 
 unsafe の block の数は、期待値を管理する試験 `crates/contract/tests/backend_vulkan_unsafe_count.rs` が確かめる（`cargo test -p fandhe-silicon-contract --test backend_vulkan_unsafe_count`）。

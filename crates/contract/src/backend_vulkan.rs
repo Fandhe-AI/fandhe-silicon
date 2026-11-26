@@ -491,6 +491,9 @@ struct VulkanDevice {
     /// 能力の判定の材料。`open_device` が返す device は常に `Some`（版が 1.1 未満でも作られ、
     /// 版の問合せの失敗は `request` が失敗を返す）。`None` は補助関数へ直に渡したときだけ現れ、表の 3 行が `S0` になる。
     capabilities: Option<CapabilitySnapshot>,
+    /// `open_device` が選んだ物理 device。実機の試験が、再列挙せずに同じ物理 device から性質を取り直すために持つ。
+    #[cfg(test)]
+    physical: vk::PhysicalDevice,
     native: Native,
 }
 
@@ -539,7 +542,7 @@ fn open_device(req: &DeviceRequest) -> Result<VulkanDevice, ContractError> {
         .map_err(|e| vk_failure("enumerate_physical_devices", e))?;
     let physical = first_physical_device(&physical_devices)?;
 
-    // SAFETY: `physical` は上の列挙で得た、この instance の物理 device。
+    // SAFETY: `physical` は `open_device` が選んだ、この instance の物理 device。
     let properties = unsafe { native.instance.get_physical_device_properties(physical) };
     let name = properties.device_name_as_c_str().map_err(|_| {
         ContractError::DeviceUnavailable(
@@ -622,6 +625,8 @@ fn open_device(req: &DeviceRequest) -> Result<VulkanDevice, ContractError> {
         adapter_name,
         limits,
         capabilities,
+        #[cfg(test)]
+        physical,
         native,
     })
 }
@@ -993,8 +998,8 @@ mod tests {
 
     /// 実機の物理 device から独立に取得した subgroup の性質で、`open_device` が保持した捕捉値と、device の
     /// `query`・`query_ex` の subgroup の 2 行を照合する。`open_device` が `pNext` の取得結果を保存し忘れる
-    /// 回帰を、非対応の実機でも検出する。独立の取得は device が持つ同じ instance の列挙の先頭から行うので、
-    /// `open_device` が選んだ物理 device と同一で、試験用の instance を別に作らない（漏れる経路が無い）。
+    /// 回帰を、非対応の実機でも検出する。独立の取得は `open_device` が選んで device が保持した物理 device のハンドルから行うので、
+    /// 複数の GPU があっても選んだ device と同一で、試験用の instance を別に作らない（漏れる経路が無い）。
     #[test]
     #[ignore = "requires a Vulkan device"]
     fn subgroup_rows_of_a_real_device_follow_an_independent_query() {
@@ -1008,11 +1013,8 @@ mod tests {
         // SAFETY: `_entry` は `device` が持つ生きているローダ。出力は ash が用意する 1 つだけ。
         let enumerated = unsafe { device.native._entry.try_enumerate_instance_version() };
         let instance_version = instance_api_version(enumerated).expect("instance version");
-        // SAFETY: `instance` は `device` が持つ生きている instance で、`open_device` が列挙したものと同じ。
-        let physical_devices =
-            unsafe { instance.enumerate_physical_devices() }.expect("enumerate_physical_devices");
-        let physical = first_physical_device(&physical_devices).expect("physical device");
-        // SAFETY: `physical` は上の列挙で得た、この instance の物理 device。
+        let physical = device.physical;
+        // SAFETY: `physical` は `open_device` が選んだ、この instance の物理 device。
         let properties = unsafe { instance.get_physical_device_properties(physical) };
         let api_version = instance_version.min(properties.api_version);
         let mut subgroup = vk::PhysicalDeviceSubgroupProperties::default();
