@@ -22,8 +22,56 @@ missing_docs = "warn"
 undocumented_unsafe_blocks = "deny"
 missing_safety_doc = "deny"
 
+# GEMM の比較の腕（門のセルを投入する経路。`coopmat`・`external`・`launch` と `run_g5`・`run_g6`・`run_g7`）。
+# 核の試験専用の feature `test-support`（門の入力と枠）を要るので、この feature の裏に置く。既定で有効にし、
+# 単要素の加算とソースの検査だけを使う crate（`measure-clock-resolution`）は `default-features = false` で外す
+# （その crate の通常のビルドに `test-support` を持ち込まない）。
+[features]
+default = ["gemm-gate"]
+gemm-gate = ["fandhe-silicon-core/test-support"]
+
 [dependencies]
-fandhe-silicon-core = { path = "../../../crates/core", features = ["test-support"] }
+fandhe-silicon-core = { path = "../../../crates/core" }
+
+[[test]]
+name = "coopmat"
+required-features = ["gemm-gate"]
+
+[[test]]
+name = "coopmat_macos"
+required-features = ["gemm-gate"]
+
+[[test]]
+name = "device"
+required-features = ["gemm-gate"]
+
+[[test]]
+name = "external"
+required-features = ["gemm-gate"]
+
+[[test]]
+name = "external_macos"
+required-features = ["gemm-gate"]
+
+[[test]]
+name = "external_validation_macos"
+required-features = ["gemm-gate"]
+
+[[test]]
+name = "gate"
+required-features = ["gemm-gate"]
+
+[[test]]
+name = "gate_g5"
+required-features = ["gemm-gate"]
+
+[[test]]
+name = "gate_g7"
+required-features = ["gemm-gate"]
+
+[[test]]
+name = "launch"
+required-features = ["gemm-gate"]
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = { version = "=0.6.5" }

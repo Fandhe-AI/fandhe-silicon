@@ -1,27 +1,33 @@
 //! Metal 直接の GEMM の腕の crate（TASK-1008 のポインタ）。
 //!
 //! 測定 → 製品の一方向だけに依存する。ここには、外部のカーネルのソースを固定の rev・パス・sha256 で
-//! 照らす [`source`] module と、門の 1 セルの起動の表と詰め物・切り出しを持つ [`launch`] module を置く。
+//! 照らす [`source`] module と、門の 1 セルの起動の表と詰め物・切り出しを持つ `launch` module を置く。
 //! bin `fetch-kernel-source` が取得し、腕が [`source::load_source`] で読む。bin は rev・パス・sha256 を実行時に受ける形も持つ（TASK-1009 のポインタ）。
 //!
-//! cooperative matrix の GEMM の MSL と起動の形・offline compiler のコマンドの引数は [`coopmat`] module に置く（TASK-1009 のポインタ）。
+//! cooperative matrix の GEMM の MSL と起動の形・offline compiler のコマンドの引数は `coopmat` module に置く（TASK-1009 のポインタ）。
 //!
-//! 実行時に環境変数で受けて照らすソースと、それで投入する 1 セルの起動の形は [`external`] module に置く（TASK-1009 のポインタ）。
+//! 実行時に環境変数で受けて照らすソースと、それで投入する 1 セルの起動の形は `external` module に置く（TASK-1009 のポインタ）。
 //!
 //! macOS 向けにだけ、橋の module `metal` が Metal を直接呼んで 1 セルを 1 回投入する `run_g5` と `run_g6` と `run_g7` を出す。
 //! `run_g5` は実行時に照らしたソースを library にコンパイルして 1 セルを 1 回投入する（TASK-1009 のポインタ）。
 //! `run_g7` は MSL を offline compiler で metallib にして読み、cooperative matrix の 1 セルを 1 回投入する（TASK-1009 のポインタ）。
 //! `unsafe` を書くのは `src/metal.rs` だけで、個数は `tests/unsafe_count.rs` の表が固定する。
+//! GEMM の比較の腕（`coopmat`・`external`・`launch`・`metallib` の module と `run_g5`・`run_g6`・`run_g7`）は、核の試験専用の
+//! feature `test-support` を要るので、この crate の feature `gemm-gate`（既定で有効）の裏に置く。単要素の加算と `source` は
+//! feature 無しで使える（`measure-clock-resolution` は既定の feature を外して依存する）。
 //! `run_single_element_add_gpu_times` は固定のソース（[`source::ELEMENTWISE_SOURCE_SHA256`]）の f32 の加算を要素数 1 で投入し、
-//! 投入ごとの CPU の時間と GPU の時間を [`single_add`] の型で返す（TASK-2950 のポインタ）。`unsafe fn` ではない。
+//! 投入ごとの CPU の時間と GPU の時間に、device の名前と最後の出力の値を添えて [`single_add`] の型で返す（TASK-2950 のポインタ）。`unsafe fn` ではない。
 //! 門の 1 セルを device で流す試験は `tests/gate.rs`（`run_g6`）・`tests/gate_g7.rs`（`run_g7`）・`tests/gate_g5.rs`（`run_g5`）にあり、いずれも `#[ignore]` 付き。
 //! 要素数 1 の加算の試験は `tests/single_element_add_gpu_times.rs` にある。入力の拒否の 1 本は macOS で通常実行され、
 //! 固定のソースの受理と device での投入の 2 本が `#[ignore]` 付き。
 
 use std::fmt;
 
+#[cfg(feature = "gemm-gate")]
 pub mod coopmat;
+#[cfg(feature = "gemm-gate")]
 pub mod external;
+#[cfg(feature = "gemm-gate")]
 pub mod launch;
 pub mod single_add;
 pub mod source;
@@ -29,13 +35,16 @@ pub mod source;
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code)]
 mod metal;
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", feature = "gemm-gate"))]
 mod metallib;
 
 #[cfg(target_os = "macos")]
-pub use metal::{run_g5, run_g6, run_g7, run_single_element_add_gpu_times};
+pub use metal::run_single_element_add_gpu_times;
+#[cfg(all(target_os = "macos", feature = "gemm-gate"))]
+pub use metal::{run_g5, run_g6, run_g7};
 
 /// 投入した metallib の pipeline について読み出した事実。
+#[cfg(feature = "gemm-gate")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MetallibFacts {
     /// pipeline が受け付ける threadgroup あたりのスレッド数の上限。
@@ -45,6 +54,7 @@ pub struct MetallibFacts {
 }
 
 /// 実行時に照らしたソースの pipeline について読み出した事実。
+#[cfg(feature = "gemm-gate")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SourceFacts {
     /// pipeline が受け付ける threadgroup あたりのスレッド数の上限。
@@ -54,6 +64,7 @@ pub struct SourceFacts {
 }
 
 /// 投入した pipeline について読み出した事実。
+#[cfg(feature = "gemm-gate")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PipelineFacts {
     /// pipeline が受け付ける threadgroup あたりのスレッド数の上限。

@@ -56,6 +56,12 @@ pub const CONSTANT_SLOT: u32 = 3;
 /// 1 回の呼び出しで投入できる回数の上限。出力の f32 が投入の回数を正確に数えられる最大の整数（2 の 24 乗）。
 pub const MAX_LAUNCHES: usize = 1 << 24;
 
+/// 加算の最初の入力（読み取りの `current` の初期値）。
+pub const INITIAL_VALUE: f32 = 0.0;
+
+/// 加算の加数（定数のバッファの値）。投入のたびに出力へ足される。
+pub const ADDEND_VALUE: f32 = 1.0;
+
 /// 1 回の投入の時刻。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LaunchTime {
@@ -66,7 +72,7 @@ pub struct LaunchTime {
 }
 
 /// 投入を並べた結果。先頭の `warmup` 回と、続く計測の回の時刻を分けて持つ。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SingleAddGpuTimes {
     /// 計測の前に置いた投入の時刻。
     pub warmup: Vec<LaunchTime>,
@@ -74,6 +80,10 @@ pub struct SingleAddGpuTimes {
     pub measured: Vec<LaunchTime>,
     /// pipeline が受け付ける threadgroup あたりのスレッド数の上限。
     pub max_total_threads_per_threadgroup: usize,
+    /// 投入に使った device が返した名前（変換せずそのまま持つ）。
+    pub device_name: String,
+    /// 最後の投入の出力の値。投入の総数を `f32` にした値と一致したものだけがここに入る。
+    pub final_value: f32,
 }
 
 /// 投入の回数を検査し、合計を返す。
@@ -236,4 +246,54 @@ pub fn launch_time(
     let cpu_ns = u64::try_from(elapsed.as_nanos()).map_err(|_| ArmError::Overflow)?;
     let gpu_ns = gpu_ns_from_seconds(gpu_start, gpu_end)?;
     Ok(LaunchTime { cpu_ns, gpu_ns })
+}
+
+/// device の名前を持つ文字列の上限（バイト）。これを超える名前は拒む。
+pub const MAX_DEVICE_NAME_BYTES: usize = 256;
+
+/// 上限を超えて書こうとした時点で `fmt::Error` を返す、書き込み先。確保は作るときの 1 回だけで、後から伸びない。
+///
+/// 超えようとしたことは `overflowed` にも残す（表示の実装が書き込みの `fmt::Error` を捨てて `Ok(())` を返しても拒める）。
+struct BoundedWriter {
+    text: String,
+    max: usize,
+    overflowed: bool,
+}
+
+impl std::fmt::Write for BoundedWriter {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        let fits = self
+            .text
+            .len()
+            .checked_add(s.len())
+            .is_some_and(|total| total <= self.max);
+        if !fits {
+            self.overflowed = true;
+            return Err(std::fmt::Error);
+        }
+        self.text.push_str(s);
+        Ok(())
+    }
+}
+
+/// `value` の表示を、`max` バイトまでの `String` にする。
+///
+/// 領域は先に `max` バイトだけ確保し、超えて書こうとした時点で `Err(AllocationFailed)` を返す
+/// （確保できないときも同じ）。表示の実装が書き込みの失敗を捨てて `Ok(())` を返しても、超えようとしていれば拒む。
+/// 橋の module が device の名前の読み出しに使う。
+pub fn display_bounded(value: &impl std::fmt::Display, max: usize) -> Result<String, ArmError> {
+    use std::fmt::Write as _;
+    let mut text = String::new();
+    text.try_reserve_exact(max)
+        .map_err(|_| ArmError::AllocationFailed)?;
+    let mut writer = BoundedWriter {
+        text,
+        max,
+        overflowed: false,
+    };
+    let written = write!(writer, "{value}");
+    if written.is_err() || writer.overflowed {
+        return Err(ArmError::AllocationFailed);
+    }
+    Ok(writer.text)
 }

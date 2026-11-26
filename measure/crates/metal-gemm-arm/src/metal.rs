@@ -2,16 +2,19 @@
 //!
 //! この crate で `unsafe` を書くのはこのファイルだけ（`src/lib.rs` の `mod metal;` の宣言にだけ lint の許可を付ける）。
 //! 呼び出し元は腕の試験（門の枠の `run_cell` に渡す腕）で、
-//! 外へ出すのは `unsafe fn` の [`run_g5`]（実行時に受けるカーネルの安全条件を呼び出し側が保証する）と、safe な [`run_g6`]・[`run_g7`]・[`run_single_element_add_gpu_times`] だけ。起動の表（[`crate::launch`]）の値を Metal の呼び出しに写し、
+//! 外へ出すのは `unsafe fn` の `run_g5`（実行時に受けるカーネルの安全条件を呼び出し側が保証する）と、safe な `run_g6`・`run_g7`・[`run_single_element_add_gpu_times`] だけ（`run_g5`・`run_g6`・`run_g7` と起動の表 `crate::launch` は feature `gemm-gate` の裏）。起動の表の値を Metal の呼び出しに写し、
 //! 完了を待ってからだけ出力を読む。`objc2-foundation` は使わず、`NSString` と 2 つの生成の呼び出しは
 //! `msg_send!` で扱う。エラーの中身は読まず、固定の [`ArmError`] にする。
 
 use std::ffi::c_void;
+#[cfg(feature = "gemm-gate")]
 use std::path::Path;
 use std::ptr::{self, NonNull};
 use std::time::Instant;
 
+#[cfg(feature = "gemm-gate")]
 use fandhe_silicon_core::parity::gemm_gate::{GateInputs, GateOutput};
+#[cfg(feature = "gemm-gate")]
 use fandhe_silicon_core::parity::gemm_population::{GemmGateArm, GemmGateCell};
 use objc2::rc::{Allocated, Retained, autoreleasepool};
 use objc2::runtime::{AnyClass, AnyObject, NSObjectProtocol, ProtocolObject};
@@ -22,24 +25,35 @@ use objc2_core_graphics as _;
 use objc2_metal::{
     MTLBuffer, MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandEncoder, MTLCommandQueue,
     MTLCompileOptions, MTLComputeCommandEncoder, MTLComputePipelineState,
-    MTLCreateSystemDefaultDevice, MTLDataType, MTLDevice, MTLFunction, MTLFunctionConstantValues,
-    MTLLibrary, MTLMathFloatingPointFunctions, MTLMathMode, MTLResourceOptions, MTLSize,
+    MTLCreateSystemDefaultDevice, MTLDevice, MTLFunction, MTLLibrary, MTLResourceOptions, MTLSize,
+};
+#[cfg(feature = "gemm-gate")]
+use objc2_metal::{
+    MTLDataType, MTLFunctionConstantValues, MTLMathFloatingPointFunctions, MTLMathMode,
 };
 
+use crate::ArmError;
+#[cfg(feature = "gemm-gate")]
 use crate::coopmat::{COOPMAT_ENTRY, COOPMAT_THREADS, coopmat_launch_for};
+#[cfg(feature = "gemm-gate")]
 use crate::external::{
     EXTERNAL_TILE, ExternalError, ExternalKernel, check_g5_request, external_launch_for,
 };
+#[cfg(feature = "gemm-gate")]
 use crate::launch::{
     BufferLayout, ConstantValue, Launch, OutputKind, crop_matrix, launch_for, pad_matrix, pad8_dim,
 };
 use crate::single_add::{
-    BINDING_COUNT, BINDING_OFFSETS, CONSTANT_INDEX, DISPATCH_GROUPS, DISPATCH_THREADS, ELEMENTS,
-    LaunchTime, SingleAddGpuTimes, check_binding_offsets, check_dispatch_dims, check_final_value,
-    check_launch_counts, check_operands, is_warmup_launch, launch_time,
+    ADDEND_VALUE, BINDING_COUNT, BINDING_OFFSETS, CONSTANT_INDEX, DISPATCH_GROUPS,
+    DISPATCH_THREADS, ELEMENTS, INITIAL_VALUE, LaunchTime, MAX_DEVICE_NAME_BYTES,
+    SingleAddGpuTimes, check_binding_offsets, check_dispatch_dims, check_final_value,
+    check_launch_counts, check_operands, display_bounded, is_warmup_launch, launch_time,
 };
-use crate::source::{ELEMENTWISE_ADD_ENTRY, SourceError, verify_elementwise_source};
-use crate::{ArmError, MetallibFacts, PipelineFacts, SourceFacts};
+#[cfg(feature = "gemm-gate")]
+use crate::source::SourceError;
+use crate::source::{ELEMENTWISE_ADD_ENTRY, verify_elementwise_source};
+#[cfg(feature = "gemm-gate")]
+use crate::{MetallibFacts, PipelineFacts, SourceFacts};
 
 /// UTF-8 を表す `NSStringEncoding` の値。
 const UTF8_ENCODING: usize = 4;
@@ -47,6 +61,7 @@ const UTF8_ENCODING: usize = 4;
 /// `Dims`（buffer 3）。値は、`run_g6` では詰めた後の M・N・K、`run_g5` では元の M・N・K。
 #[repr(C)]
 #[derive(Clone, Copy)]
+#[cfg(feature = "gemm-gate")]
 struct Dims {
     m: u32,
     n: u32,
@@ -56,6 +71,7 @@ struct Dims {
 /// `GemmStrides`（f32 の buffer 4）。
 #[repr(C)]
 #[derive(Clone, Copy)]
+#[cfg(feature = "gemm-gate")]
 struct Strides {
     lda: u32,
     ldb: u32,
@@ -66,6 +82,7 @@ struct Strides {
 /// `TileClassRegion`（f32 の buffer 5）。
 #[repr(C)]
 #[derive(Clone, Copy)]
+#[cfg(feature = "gemm-gate")]
 struct Region {
     row_off: u32,
     col_off: u32,
@@ -76,6 +93,7 @@ struct Region {
 /// `SplitKParams`（f32 の buffer 6）。
 #[repr(C)]
 #[derive(Clone, Copy)]
+#[cfg(feature = "gemm-gate")]
 struct SplitK {
     partitions: u32,
     k_per_partition: u32,
@@ -86,6 +104,7 @@ struct SplitK {
 /// `CoopmatDims`（cooperative matrix の kernel の buffer 3）。並びは m・k・n で、値は実効の M・K・N。
 #[repr(C)]
 #[derive(Clone, Copy)]
+#[cfg(feature = "gemm-gate")]
 struct CoopmatDims {
     m: u32,
     k: u32,
@@ -106,6 +125,7 @@ struct CoopmatDims {
 /// そのソースの入口が、buffer 0〜2 を f32 の行優先の列（A・B は読み取りだけ、C だけ書き込み、
 /// 範囲は M・N・K から決まる）として、buffer 3 を `Dims` として宣言どおりにだけ使い、範囲外のアクセスや
 /// 共有バッファへの競合する書き込み、無限ループを持たない監査済みのカーネルであることを保証しなければならない。
+#[cfg(feature = "gemm-gate")]
 pub unsafe fn run_g5(
     cell: GemmGateCell,
     inputs: &GateInputs,
@@ -191,6 +211,7 @@ pub unsafe fn run_g5(
 /// SAFETY が前提とする入口の型・アクセス範囲を、呼び出し側の約束に頼らず保つため）。腕・dtype・入力の長さが
 /// セルと食い違うとき、設定の関数が無いとき、スレッド数が pipeline の上限を超えるとき、
 /// 完了の状態が完了でないときは、device に出力を読まず `Err` を返す。
+#[cfg(feature = "gemm-gate")]
 pub fn run_g6(
     cell: GemmGateCell,
     inputs: &GateInputs,
@@ -237,6 +258,7 @@ struct Numel {
 /// 2 つの 1 要素のバッファを投入ごとに入れ替えて、定数 1.0 のバッファを足していき、
 /// 最後の値が投入の回数と一致しなければ `Err(ArmError::OutputMismatch)` を返す。
 /// 結果の列は投入の前に確保し、計時の区間の中では確保しない。
+/// 返す値には、device が返した名前（`device_name`）と最後の出力の値（`final_value`）を含む。
 /// GPU の時刻が不正なとき、または `GPUStartTime`・`GPUEndTime` のセレクタが実装されていないときは `Err(ArmError::InvalidGpuTime)`。
 pub fn run_single_element_add_gpu_times(
     source: &str,
@@ -259,6 +281,7 @@ fn add_with_device(
     total: usize,
 ) -> Result<SingleAddGpuTimes, ArmError> {
     let device = MTLCreateSystemDefaultDevice().ok_or(ArmError::NoDevice)?;
+    let device_name = device_name_string(&device)?;
     let source_string = make_nsstring(source)?;
     let library = new_library(&device, &source_string, &MTLCompileOptions::new())?;
     let name_string = make_nsstring(ELEMENTWISE_ADD_ENTRY)?;
@@ -274,9 +297,9 @@ fn add_with_device(
     let first = new_shared_buffer(&device, elems, size_of::<f32>())?;
     let second = new_shared_buffer(&device, elems, size_of::<f32>())?;
     let ones = new_shared_buffer(&device, elems, size_of::<f32>())?;
-    zero_buffer(&first)?;
+    write_buffer(&first, &[INITIAL_VALUE])?;
     zero_buffer(&second)?;
-    write_buffer(&ones, &[1.0_f32])?;
+    write_buffer(&ones, &[ADDEND_VALUE])?;
     let lens: [usize; BINDING_COUNT] = [first.length(), ones.length(), second.length()];
     let mut buffer_lens = [0_u64; BINDING_COUNT];
     for (out, len) in buffer_lens.iter_mut().zip(lens) {
@@ -352,12 +375,20 @@ fn add_with_device(
 
     // 最後の投入の出力は、入れ替えの後の `current` にある。
     let last = read_buffer::<f32>(current, 1)?;
-    check_final_value(last.first().copied(), total)?;
+    let final_value = last.first().copied();
+    check_final_value(final_value, total)?;
     Ok(SingleAddGpuTimes {
         warmup: warmup_times,
         measured: measured_times,
         max_total_threads_per_threadgroup: max_threads,
+        device_name,
+        final_value: final_value.ok_or(ArmError::OutputMismatch)?,
     })
+}
+
+/// device が返した名前を、上限つきで `String` に写す（`unsafe` を使わない）。
+fn device_name_string(device: &ProtocolObject<dyn MTLDevice>) -> Result<String, ArmError> {
+    display_bounded(&device.name(), MAX_DEVICE_NAME_BYTES)
 }
 
 /// 完了した command buffer の `GPUStartTime`・`GPUEndTime`（秒）を読んで返す。
@@ -381,6 +412,7 @@ fn command_buffer_gpu_seconds(
 /// 腕・起動の形・dtype・入力の長さの検査は offline compiler も device も呼ぶ前に済ませ、食い違うときは `Err` を返す。
 /// 成果物（パス・バイト列）は外から受けず、腕の中で作った metallib だけを読む。作業のディレクトリは
 /// 出力を読み終えるまで保持し、どの出口でも消える。
+#[cfg(feature = "gemm-gate")]
 pub fn run_g7(
     cell: GemmGateCell,
     inputs: &GateInputs,
@@ -466,6 +498,7 @@ pub fn run_g7(
 }
 
 /// 詰め物 → コンパイル → pipeline → バッファ → 投入 → 完了待ち → 切り出し、を 1 回だけ行う。
+#[cfg(feature = "gemm-gate")]
 fn dispatch<T: Copy>(
     launch: &Launch,
     source: &str,
@@ -575,6 +608,7 @@ fn dispatch<T: Copy>(
     Ok((out, facts))
 }
 
+#[cfg(feature = "gemm-gate")]
 fn to_u32(x: usize) -> Result<u32, ArmError> {
     u32::try_from(x).map_err(|_| ArmError::Overflow)
 }
@@ -583,6 +617,7 @@ fn to_u32(x: usize) -> Result<u32, ArmError> {
 ///
 /// 設定の関数を持たない環境では、設定を呼ぶ前に `Err` を返し、既定のオプションで黙って作らない。
 /// 言語版は設定しない。
+#[cfg(feature = "gemm-gate")]
 fn compile_options() -> Result<Retained<MTLCompileOptions>, ArmError> {
     let options = MTLCompileOptions::new();
     if !options.respondsToSelector(sel!(setMathMode:))
@@ -629,6 +664,7 @@ fn new_library(
 }
 
 /// library から、function constant を当てた入口の関数を作る。失敗の中身は読まない。
+#[cfg(feature = "gemm-gate")]
 fn new_function(
     library: &ProtocolObject<dyn MTLLibrary>,
     name: &AnyObject,
@@ -647,6 +683,7 @@ fn new_function(
 }
 
 /// ファイルのパスから `NSURL` を作る。
+#[cfg(feature = "gemm-gate")]
 fn file_url(path: &Path) -> Result<Retained<AnyObject>, ArmError> {
     let text = path.to_str().ok_or(ArmError::WorkDirFailed)?;
     let path_string = make_nsstring(text)?;
@@ -661,6 +698,7 @@ fn file_url(path: &Path) -> Result<Retained<AnyObject>, ArmError> {
 }
 
 /// metallib のファイルの URL から library を作る。失敗の中身は読まず固定の `Err` にする。
+#[cfg(feature = "gemm-gate")]
 fn new_library_from_url(
     device: &ProtocolObject<dyn MTLDevice>,
     url: &AnyObject,
@@ -690,6 +728,7 @@ fn new_function_by_name(
 
 /// function constant を 1 つ設定する。`value` の型は `data_type` の大きさと一致させる呼び出しだけがある
 /// （`UInt` は `u32`、`Bool` は `bool`）。
+#[cfg(feature = "gemm-gate")]
 fn set_constant<V>(
     values: &MTLFunctionConstantValues,
     value: &V,
@@ -813,6 +852,7 @@ fn set_bytes<V: Copy>(
 }
 
 /// threadgroup のメモリ長を index 0 に設定する。
+#[cfg(feature = "gemm-gate")]
 fn set_threadgroup_memory(encoder: &ProtocolObject<dyn MTLComputeCommandEncoder>, length: usize) {
     // SAFETY: index 0 は kernel が宣言する threadgroup のメモリの先頭で、`length` は起動の表の値
     // （16 の倍数で、device の上限より小さい固定値）。設定は呼び出しの間にエンコーダの状態へ書かれるだけ。
@@ -839,6 +879,7 @@ mod tests {
 
     /// コンパイルのオプションに設定した 2 つが読み戻せる（device を作らない）。
     #[test]
+    #[cfg(feature = "gemm-gate")]
     fn compile_options_hold_both_settings() {
         let options = compile_options().expect("options");
         assert_eq!(options.mathMode(), MTLMathMode::Safe);
@@ -850,6 +891,7 @@ mod tests {
 
     /// `MTLFunctionConstantValues` に 2 種類の値を設定できる（device を作らない）。
     #[test]
+    #[cfg(feature = "gemm-gate")]
     fn function_constant_values_accept_both_kinds() {
         let values = MTLFunctionConstantValues::new();
         set_constant(&values, &7_u32, MTLDataType::UInt, 0);
@@ -858,6 +900,7 @@ mod tests {
 
     /// 絶対パスから作った `NSURL` がファイルの URL で、パスのバイト長が一致する（device を作らない）。
     #[test]
+    #[cfg(feature = "gemm-gate")]
     fn file_url_round_trips_path() {
         let text = "/tmp/measure-metal-gemm-arm/abc.metallib";
         let url = file_url(Path::new(text)).expect("url");
