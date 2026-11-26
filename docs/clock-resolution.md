@@ -16,7 +16,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 出力を担う関数 | `src/lib.rs` の `write_summary`（渡された `Write` に結果の 1 行を書いて flush する）・`run`・`report_error` | `grep -n '^pub fn' measure/crates/clock-resolution/src/lib.rs` |
 | 既定の bin | `cargo run -p measure-clock-resolution -- <引数>` は `clock-resolution` を起動する（`Cargo.toml` の `default-run`。`gpu-resolution` は `--bin` で選ぶ） |
 | bin | `clock-resolution`（`src/main.rs`。終了コードと失敗の 1 行は `src/lib.rs` の `run_main`・`report_error`・`ResolutionError::exit_code`） | `grep -n 'name = "clock-resolution"' measure/crates/clock-resolution/Cargo.toml` |
-| 試験 | `measure/crates/clock-resolution/tests/resolution.rs`・`src/lib.rs` の単体試験 | 下の「CPU の時計の分解能（1/4）」 |
+| 試験 | `measure/crates/clock-resolution/tests/resolution.rs`・`tests/clock_session.rs`・`src/lib.rs` の単体試験 | 下の「CPU の時計の分解能（1/4）」 |
 | GPU の時計の部品 | bin `gpu-resolution` の中の module（lib の公開面には出さない）。`src/bin/gpu-resolution/gpu.rs`（引数の解析 `parse_gpu_args`・分解能の算出 `resolution_of`・記録の組み立て `build_record`・probe の起動 `run_probe`・本体 `run_with`・`run_main`）と、子の起動・待ち・回収の `src/bin/gpu-resolution/process.rs`。1 回の実行で終わる CLI のプロセスの中だけで使い、同じプロセスにほかの子の回収処理は無い。失敗するとプロセスが終わるので、切り離した読み取りスレッドと FD はそこで解放される | `grep -n "^pub(crate) fn" measure/crates/clock-resolution/src/bin/gpu-resolution/gpu.rs` |
 | GPU の時計の bin | `gpu-resolution`（`src/bin/gpu-resolution/main.rs`。macOS だけで測る） | `grep -n 'name = "gpu-resolution"' measure/crates/clock-resolution/Cargo.toml` |
 | GPU の時計の試験 | bin の中の `#[cfg(test)]` の module `src/bin/gpu-resolution/gpu_tests.rs`・`process_tests.rs` | 下の「GPU の時計の分解能と記録」 |
@@ -141,6 +141,7 @@ bin `gpu-resolution` は、`measure-metal-gemm-arm` の `run_single_element_add_
 | `a_stuck_reader_thread_does_not_keep_the_process_alive`（`process_tests.rs`・unix） | 出力を持ったままグループを抜けた子孫が残る probe は失敗で返り、別プロセスで流すと、切り離した読み取りスレッドを待たずにプロセスが終わる |
 | `real::*`（`process_tests.rs`・unix） | 実物の `ps`・`/bin/kill` で、正常終了が成功のまま返る。リーダーが終わって孫（標準出力を持たない）が残る probe は、孫が止まってから成功になる。`reap_bounded` は回収した状態を返し、終わらない子は期限で止めて切り離し、呼び手を止めない。標準出力を持つ孫が残る probe は、孫が止まって標準出力が閉じるので時間切れにならず成功になる。上限を超えて書く probe は失敗で返る。Linux では `SIGCHLD` を無視して起動したとき、確認の子が回収できず probe が起動されない（macOS は実行中に設定したときだけ自動回収になるため、この試験は Linux だけ。`SIGCHLD` を無視した内側の実行だけは、子を回収できることを確かめない版の錠を取る）。入口の確認は、成功で回収でき、回収を見た時刻が確認の期限を過ぎていないときだけ通る（`reaped_in_time`。期限の後の回収・失敗の終了・回収できない・時間切れは通らない）。回収の結果は回収を見た時刻を期限と照らし、期限の後なら成功の終了でも回収の失敗になる（`status_in_time`） |
 | `the_written_record_is_eligible_in_a_synthetic_session` | 合成の回の記録と書いた記録を `scripts/perf-record-check.sh --session` に渡すと、終了コード 0 で `session: eligible` と `run 1: eligible` |
+| `the_written_line_is_eligible_in_a_synthetic_session`・`the_written_line_is_excluded_when_the_after_probe_ends_before_the_run`（`tests/clock_session.rs`） | `write_summary_json` で 100 万回分の 1 行を作り、合成の回（`session.json`・`runs/`・`clock/`・`logs/probe-before.json`・`logs/probe-after.json`）に置いて `scripts/perf-record-check.sh --session --clock` に渡すと、終了コード 0 で `session: eligible` と `clock 1: eligible`。後の probe の時刻が 1 行の終了より前なら `clock 1: excluded: outside-probe-window`（1） |
 | `the_machine_name_must_equal_the_expected_name_exactly`・`an_unreadable_machine_output_is_refused` | 合成の出力で、完全一致だけが通り、前後の空白・大文字小文字の違い・空・欠け・型の誤りは `Machine`。文言は固定 |
 | `the_profile_is_recorded_only_for_the_two_standard_builds`・`the_profile_directory_is_taken_from_the_end_of_the_out_dir`・`environment_values_are_embedded_only_when_they_fit_the_allowed_characters`・`target_features_are_sorted_deduplicated_and_validated`・`the_embedded_build_settings_are_recordable`・`the_current_build_info_carries_the_embedded_settings` | 標準の組だけを受ける・並び・重複・形に合わない名前の拒否・手元のビルドが埋めた値がそのまま記録の値になる（プロファイルは、試験自体のビルドが標準の組で上書きが無いときだけ受け、そうでなければ拒むことを確かめる。標準でない設定で試験を流しても失敗にしない） |
 | `a_fifo_given_as_the_kernel_source_is_rejected_without_blocking`（`gpu_tests.rs`・unix） | カーネルのソースの読み込み（`measure_metal_gemm_arm::source` の `load_source`・`load_source_against`）に、試験の一時ディレクトリの中の実物の FIFO のパスを渡すと、開く前の検査で 10 秒の期限内に `Unreadable` を返す |
@@ -150,6 +151,14 @@ bin `gpu-resolution` は、`measure-metal-gemm-arm` の `run_single_element_add_
 | `run_main_exits_2_for_usage_errors_with_an_empty_stdout`・`run_main_rejects_a_non_utf8_argument_with_exit_code_2` | 引数の誤りは 2、標準出力は空 |
 | `run_main_fails_with_exit_code_1_outside_macos`（macOS 以外） | 引数が正しくても終了コード 1 で、記録を作らない |
 | `the_device_run_writes_one_record`（macOS・`#[ignore]`） | 環境変数 `GPU_RESOLUTION_BIN` が指す、印を付けてビルドした `gpu-resolution` を子として起動し、device・固定のソース（`FANDHE_SILICON_ELEMENTWISE_SOURCE`）・probe のスクリプトで 1 回流して記録を書く。`git` と bin の子の起動は、子を起動する試験の錠の中で行う。`--repo-commit` はこのリポジトリの `HEAD`。ハーネスの中では測らず、変数が無ければ理由を出して失敗する。通常の試験では流さない |
+
+## 1 行の判定（`--clock`）
+
+CPU の時計の 1 行は、`scripts/perf-record-check.sh --session <回の記録> --clock <1 行のパス>` で回に突き合わせて判定する。1 行のファイルは回のディレクトリの `clock/` の直下に置き、回の前後の probe は `logs/probe-before.json`・`logs/probe-after.json` から読む。
+
+- 形: 欄は 10 個で順も固定（`task_id`・`run_id`・`session_ref`・`started_utc`・`ended_utc`・`repo_commit`・`clock`・`readings`・`resolution_ns`・`differences`）。`readings` は 1000000、`differences` は `[差, 回数]` の組が差の昇順で、回数の合計が `readings - 1`、0 でない差を持ち、`resolution_ns` はその最小の差と一致する。形に合わない 1 行は `invalid-shape`
+- 判定の順と理由の語は [metal-run-procedure](./metal-run-procedure.md) の突き合わせの節に置く（回の側・重複・回への参照・回の時間帯・probe の有無と形・取得不能・probe の時間帯・電源・低電力・熱）
+- 試験は `scripts/test-perf-record-check.sh` の `clock:` のケースと、上の表の `tests/clock_session.rs`
 
 ## 確かめ方
 

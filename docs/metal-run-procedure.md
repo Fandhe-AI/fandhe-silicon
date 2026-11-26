@@ -12,6 +12,7 @@ spec の本文と決定の内容は転記しない（[spec-confidentiality](../.
 | ---- | ---- |
 | タスクの中身と決定の記録 | private spec 側（`docs/spec/05-tasks.md` の TASK-19・TASK-28）。本リポには決定の内容・理由・経緯を置かない |
 | 手順を助けるスクリプト | `scripts/metal-session.sh`（`probe` / `run` / `redact` / `scan`）。回帰テストは `scripts/test-metal-session.sh`（`make test-metal-session`） |
+| 時計の 1 行の突き合わせ（形・置き場・probe の有無と形・取得不能・時間帯・電源・低電力・熱） | `scripts/test-perf-record-check.sh` の `clock:` で始まるケース。実物の 1 行は `measure/crates/clock-resolution/tests/clock_session.rs` |
 | 回ごとの記録の形の検査 | `scripts/session-record-check.sh`。回帰テストは `scripts/test-session-record-check.sh`（`make test-session-record-check`）。記入例は [session-record.example.json](./session-record.example.json) |
 | 回と run の記録の突き合わせの検査 | `scripts/perf-record-check.sh --session`（make ターゲットは無い）。回帰テストは `scripts/test-perf-record-check.sh`（`make test-perf-record-check`）。記録の並び（`<dir>/session.json` と `<dir>/runs/<ID>.json`）は [measurement-tool](./measurement-tool.md) の該当の表を指す |
 | 実機の試験の CI での扱い | [ci-job-split](./ci-job-split.md) |
@@ -22,16 +23,16 @@ spec の本文と決定の内容は転記しない（[spec-confidentiality](../.
 
 ## コマンドの並び
 
-1 回の回で、スクリプトを使う部分は次の順になる。`probe` は回の前と後の 2 回流す。回の終わりに、回の記録の `run_ids` を埋めてから、2 つの検査（形と突き合わせ）に通す。`<作業ツリーの外のディレクトリ>` は、値を含む記録を置く場所で、本リポの作業ツリーの外を指す。
+1 回の回で、スクリプトを使う部分は次の順になる。`probe` は回の前と後の 2 回流す。回の終わりに、回の記録の `run_ids` を埋めてから、2 つの検査（形と突き合わせ）に通す。`<回のディレクトリ>` は回の記録（`session.json`）を置く場所で、値を含む記録を置くので本リポの作業ツリーの外を指す。`logs/` はあらかじめ作っておく。
 
 ```sh
-scripts/metal-session.sh probe > <作業ツリーの外のディレクトリ>/before.json
+scripts/metal-session.sh probe > <回のディレクトリ>/logs/probe-before.json
 scripts/metal-session.sh run --combination metal-mac-mini \
   --developer-dir <Xcode の Developer ディレクトリ> \
   -- cargo test -p fandhe-silicon-contract --features backend-metal
-scripts/metal-session.sh probe > <作業ツリーの外のディレクトリ>/after.json
+scripts/metal-session.sh probe > <回のディレクトリ>/logs/probe-after.json
 scripts/session-record-check.sh <回の記録のパス>
-scripts/perf-record-check.sh --session <回の記録のパス> [<run の記録のパス> ...]
+scripts/perf-record-check.sh --session <回の記録のパス> [--clock <CPU の時計の 1 行のパス> ...] [<run の記録のパス> ...]
 scripts/metal-session.sh redact <語の一覧> <ログ> <置き換え後のログ>
 scripts/metal-session.sh scan <語の一覧> <置き換え後のログ>
 ```
@@ -97,6 +98,9 @@ scripts/perf-record-check.sh --session <回の記録のパス> [<run の記録�
 - `run_ids` の ID のうち、回の記録の隣の `runs/<ID>.json` が通常のファイルとして無いものがあれば `session: excluded: run-record-missing` を出して 1 で終わる。標準エラーには `run_ids[N]` の番号だけを出し、ID の値は出さない。ファイルの中身は読まない
 - 渡した run の `run_id` が `run_ids` に無ければ、その run は `excluded: not-in-run-ids`（1）。`run_ids` が空の回に run を渡したときも同じ。`runs/` にあるのに `run_ids` へ書き忘れた run は、渡したときにここで落ちる
 - `run_ids` が空で run を渡さなければ合格
+- `--clock` に CPU の時計の分解能の 1 行（bin `clock-resolution` の出力。TASK-2950）を渡すと、run の行の後に `clock N: eligible` または `clock N: excluded: <理由>` を出す（N は `--clock` の並び順）。渡さなければ出力は従来のままで、`logs/` は読まない。`--session` なしの `--clock` は誤用（2）
+- 回のディレクトリの並びは `<dir>/session.json`・`<dir>/runs/<ID>.json`・`<dir>/clock/<名前>.json`・`<dir>/logs/probe-before.json`・`<dir>/logs/probe-after.json`。`--clock` のファイルは `<dir>/clock/` の直下の通常のファイルでなければならず（実パスで比べる。シンボリックリンクで外を指すものは不可）、違えば出力の前に 2 で止まる
+- 時計の 1 行の除外の理由は次の順に見る: `invalid-shape`（形・JSON として読めない場合を含む）・`session-excluded`・`duplicate-run-id`（別の `--clock` の行または渡した run と同じ run_id）・`no-session`・`session-mismatch`・`in-run-ids`（時計の行の run_id は回の `run_ids` に載らない）・`outside-session-window`・`probe-missing`（前後どちらかの probe が通常のファイルとして無い）・`probe-invalid`（JSON として読めない・欄の欠けや型の違い）・`unavailable-field`（probe の `unavailable` が空でない・必須の値が null・時計の行の `repo_commit` が null）・`outside-probe-window`（前の probe の `utc` <= 開始 かつ 終了 <= 後の probe の `utc`）・`power-not-ac`・`low-power-mode`・`thermal-warning`。比べる値が欠ける除外を先に置き、欠けた値を通さない
 - 一部の run だけを渡しても検査できる。渡した run の集合と `run_ids` の集合の一致は見ない
 - ディレクトリは走査しない。`runs/` にある、`run_ids` に載っていないファイルは無視する。パスは回の記録の場所から決まり、cwd に依らない
 - 低電力・中断による回の除外は、`run-record-missing` より先に出る
