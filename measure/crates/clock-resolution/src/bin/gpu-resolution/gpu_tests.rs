@@ -100,8 +100,9 @@ fn config_in(out_dir: &Path) -> GpuConfig {
 fn build_info() -> BuildInfo {
     BuildInfo {
         os_name: OsName::Macos,
-        // このテストのビルドが埋めた設定を使う（記録の形が実際の feature の名前で通ることを回の判定まで確かめる）。
-        build_profile: embedded_build_profile().unwrap(),
+        // 合成の試験は固定の設定を使う（profile の上書きがある試験のビルドでも、対象の処理まで届く）。
+        // 埋めた設定そのものは `the_current_build_info_carries_the_embedded_settings` などの専用の試験が確かめる。
+        build_profile: BuildProfile::Dev,
         target_features: target_features_from(env!("CLOCK_RESOLUTION_TARGET_FEATURES")).unwrap(),
         validation_layers: ValidationLayers::Disabled,
         cargo_lock_sha256: cargo_lock_sha256().unwrap(),
