@@ -488,7 +488,8 @@ struct VulkanDevice {
     ownership: DeviceOwnership,
     adapter_name: String,
     limits: LimitsTable,
-    /// 能力の判定の材料。捕捉が成り立たなかったときは `None`。
+    /// 能力の判定の材料。`open_device` が返す device は常に `Some`（版が 1.1 未満でも作られ、
+    /// 版の問合せの失敗は `request` が失敗を返す）。`None` は補助関数へ直に渡したときだけ現れ、表の 3 行が `S0` になる。
     capabilities: Option<CapabilitySnapshot>,
     native: Native,
 }

@@ -41,7 +41,7 @@ device を作る時点（`request`）で、判定の材料を 1 回だけ捕捉�
 
 | 入力 | level | 理由 | 根拠 |
 | ---- | ----- | ---- | ---- |
-| 捕捉が無い（表の 3 行） | `S0` | なし | なし |
+| 捕捉が無い（表の 3 行。現行の公開 API では到達しない。`request` が返す device は常に捕捉を持ち、版が 1.1 未満でも捕捉は作られ、版の問合せの失敗は `request` の失敗になる。補助関数へ `None` を直に渡したときだけ） | `S0` | なし | なし |
 | subgroup の 2 行で、規則を満たす | `S1`（実行できる経路が無いので `S2` にしない） | なし | `RuntimeApi` |
 | subgroup の 2 行で、規則を満たさない | `Unsupported` | `NotSupported` | `RuntimeApi` |
 | 表に行の無い鍵（捕捉の成否によらない） | `Unsupported` | `UnknownFeature` | なし（core の `UNLISTED_FEATURE_QUERY`） |
