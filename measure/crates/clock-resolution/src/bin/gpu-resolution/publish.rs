@@ -9,7 +9,8 @@
 //!
 //! 手順は、`base` の中に一時のファイルを `create_new`（`mode(0o600)`）で直に作り、書いて `sync_all` し、最終の名前へ
 //! `hard_link` で公開（既にあれば失敗するので上書きしない）して、最終の名前の `symlink_metadata` の dev・ino が書いた
-//! 記述子の身元と一致しリンクでないことを確かめる。一致しなければ最終の名前は消さずに失敗にする。書いた記述子は公開の確かめが
+//! 記述子の身元と一致しリンクでないことを確かめ、最後に `base` を開いて同期する（最終の名前の項目を書き切る。できなければ
+//! 最終の名前を残したまま失敗）。一致しなければ最終の名前は消さずに失敗にする。書いた記述子は公開の確かめが
 //! 済むまで開いたまま持つ（inode の番号が再利用されない）。公開したファイルの mode は、開いた記述子に `set_permissions` で
 //! 当てた `0o600`（umask に依らない。当てられなければ公開しない）。
 //!
@@ -87,10 +88,14 @@ pub(crate) enum PublishError {
     Publish(io::Error),
     /// 公開した最終の名前の身元が、書いたファイルと一致しない（リンクに差し替わった等）。最終の名前は消さずに残す。
     Mismatch,
+    /// 公開と身元の確かめの後に、ディレクトリ（最終の名前を足したもの）を同期できなかった。最終の名前は残るが、
+    /// 障害の後に残る保証が無いので、有効な記録として扱わない。
+    Sync(io::Error),
 }
 
 /// `bytes` を `base` の下の最終の名前 `name`（1 部品）へ新しいファイルとして公開する。
 /// 最終の名前が既にあれば `Publish(AlreadyExists)` で、中身は変えない。一時のファイルは、どの結果でも消さずに残す。
+/// 公開して身元を確かめた後に、ディレクトリを同期してから成功を返す（同期の失敗は `Sync` で、最終の名前は残る）。
 pub(crate) fn publish_new(base: &Path, name: &OsStr, bytes: &[u8]) -> Result<(), PublishError> {
     let (temp, mut file) = create_temp(base).map_err(PublishError::Work)?;
     // 作った直後に、開いた記述子から身元を取る（パスを引き直さない）。
@@ -100,7 +105,14 @@ pub(crate) fn publish_new(base: &Path, name: &OsStr, bytes: &[u8]) -> Result<(),
         .and_then(|()| file.sync_all())
         .map_err(PublishError::Work)?;
     // 記述子は公開の確かめが済むまで開いたまま持つ（`file` はこの関数の終わりで閉じる）。
-    link_and_verify(&base.join(&temp), &base.join(name), id)
+    link_and_verify(&base.join(&temp), &base.join(name), id)?;
+    // 最終の名前を足したディレクトリの項目を同期してから成功を返す（ファイルの中身は公開の前に同期済み）。
+    sync_dir(base).map_err(PublishError::Sync)
+}
+
+/// ディレクトリ `dir` を開いて同期する（項目の追加を記憶装置へ書き切る）。
+fn sync_dir(dir: &Path) -> io::Result<()> {
+    std::fs::File::open(dir)?.sync_all()
 }
 
 /// 開いた記述子に `0o600` を当てる（umask に依らない）。
@@ -163,6 +175,7 @@ mod tests {
             PublishError::Work(e) => ("work", Some(e.kind())),
             PublishError::Publish(e) => ("publish", Some(e.kind())),
             PublishError::Mismatch => ("mismatch", None),
+            PublishError::Sync(e) => ("sync", Some(e.kind())),
         }
     }
 
@@ -317,6 +330,19 @@ mod tests {
         );
         assert_eq!(std::fs::read(&victim).unwrap(), b"precious");
         drop(file);
+    }
+
+    /// 公開の最後に使う、ディレクトリの同期は、実在のディレクトリで通り、無いディレクトリでは失敗を返す。
+    #[test]
+    fn a_directory_is_synced_after_the_publish_and_a_missing_one_fails() {
+        let dir = TempDir::new("pub-sync");
+        assert!(sync_dir(&dir.0).is_ok());
+        assert_eq!(
+            sync_dir(&dir.0.join("missing")).map_err(|e| e.kind()),
+            Err(io::ErrorKind::NotFound)
+        );
+        put(&dir, "rec.json", b"rec").unwrap();
+        assert_eq!(std::fs::read(dir.0.join("rec.json")).unwrap(), b"rec");
     }
 
     #[test]
