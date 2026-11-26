@@ -2,7 +2,7 @@
 //!
 //! この crate で `unsafe` を書くのはこのファイルだけ（`src/lib.rs` の `mod metal;` の宣言にだけ lint の許可を付ける）。
 //! 呼び出し元は腕の試験（門の枠の `run_cell` に渡す腕）で、
-//! 外へ出すのは `unsafe fn` の [`run_g5`]（実行時に受けるカーネルの安全条件を呼び出し側が保証する）と、safe な [`run_g6`]・[`run_g7`]・[`run_single_element_add_gpu_times`] だけ。起動の表（[`crate::launch`]）の値を Metal の呼び出しに写し、
+//! 外へ出すのは `unsafe fn` の `run_g5`（実行時に受けるカーネルの安全条件を呼び出し側が保証する）と、safe な `run_g6`・`run_g7`・[`run_single_element_add_gpu_times`] だけ（`run_g5`・`run_g6`・`run_g7` と起動の表 `crate::launch` は feature `gemm-gate` の裏）。起動の表の値を Metal の呼び出しに写し、
 //! 完了を待ってからだけ出力を読む。`objc2-foundation` は使わず、`NSString` と 2 つの生成の呼び出しは
 //! `msg_send!` で扱う。エラーの中身は読まず、固定の [`ArmError`] にする。
 

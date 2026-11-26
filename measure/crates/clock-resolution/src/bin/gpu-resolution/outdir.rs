@@ -180,7 +180,7 @@ fn id_of(meta: &std::fs::Metadata) -> (u64, u64) {
     (meta.dev(), meta.ino())
 }
 
-/// 出力先を [`secure_out_dir`] で確かめ、最後のディレクトリを開いて保持する。
+/// 出力先を [`secure_out_dir_checked`] で確かめ、最後のディレクトリを開いて保持する。
 ///
 /// 開いた記述子の種別・持ち主・mode を出力先の規則（sticky でも拒む）で判定し直し、開いた記述子の dev・ino が
 /// 経路の確認の最後の判定で見たもの（[`secure_out_dir_checked`] が返す）と一致することを確かめる（確かめてから開くまでの
@@ -325,7 +325,7 @@ pub(crate) fn secure_out_dir(path: &Path) -> Result<PathBuf, Option<DirFault>> {
     secure_out_dir_checked(path).map(|(real, _)| real)
 }
 
-/// [`secure_out_dir`] の、最後に着いたディレクトリの判定で見た dev・ino も返す版（[`hold_out_dir`] が開いた記述子と照らす）。
+/// `secure_out_dir`（試験だけの版）の、最後に着いたディレクトリの判定で見た dev・ino も返す版（[`hold_out_dir`] が開いた記述子と照らす）。
 pub(crate) fn secure_out_dir_checked(
     path: &Path,
 ) -> Result<(PathBuf, (u64, u64)), Option<DirFault>> {
@@ -342,7 +342,7 @@ pub(crate) fn secure_out_dir_checked(
     secure_out_dir_checked_in(base.as_deref(), path)
 }
 
-/// [`secure_out_dir`] の、相対のパスの起点を引数に取る版（試験が今のディレクトリを変えずに使う）。
+/// `secure_out_dir` の、相対のパスの起点を引数に取る版（試験が今のディレクトリを変えずに使う）。
 #[cfg(test)]
 pub(crate) fn secure_out_dir_in(
     base: Option<&Path>,
