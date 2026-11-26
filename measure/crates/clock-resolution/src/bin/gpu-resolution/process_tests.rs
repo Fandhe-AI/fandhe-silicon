@@ -113,7 +113,22 @@ impl Ops for Fake {
 ///
 /// 同じスレッドが既に持っているときは取り直さず、何もしない印を返す（錠を持つ試験の中から、錠を取る部品
 /// 〔試験の一時ディレクトリの確認〕を呼んでも止まらない）。
+///
+/// 錠を取ったら、本番の入口（`run_bounded`）と同じく、子を回収できること（`SIGCHLD` が無視されていない）を確かめ、
+/// できなければ試験を落とす。試験が直接起動した子の pid・グループの ID へシグナルを送る試験も、この錠を取るので、
+/// 自動で回収されて再利用された ID へシグナルを送らない。
 pub(crate) fn real_process_guard() -> ProcessGuard {
+    take_real_process_guard(true)
+}
+
+/// [`real_process_guard`] の、子を回収できることを確かめない版。`SIGCHLD` を無視した環境で本番の入口が子を
+/// 起動しないことを確かめる内側の実行だけが使う（その実行は、直接起動した子の ID へシグナルを送らない）。
+#[cfg(target_os = "linux")]
+fn real_process_guard_without_reap_check() -> ProcessGuard {
+    take_real_process_guard(false)
+}
+
+fn take_real_process_guard(check_reapable: bool) -> ProcessGuard {
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     if HELD.with(std::cell::Cell::get) {
         return ProcessGuard(None);
@@ -122,6 +137,17 @@ pub(crate) fn real_process_guard() -> ProcessGuard {
     let guard = LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    #[cfg(unix)]
+    assert!(
+        !check_reapable
+            || crate::process::children_are_reapable(
+                std::time::Instant::now() + std::time::Duration::from_secs(10)
+            ),
+        "children must be reapable (SIGCHLD must not be ignored) before a test starts real processes"
+    );
+    // Unix 以外は子を起動する試験が流れないので、確かめない。
+    #[cfg(not(unix))]
+    let _ = check_reapable;
     HELD.with(|held| held.set(true));
     ProcessGuard(Some(guard))
 }
@@ -1278,10 +1304,11 @@ pub(crate) mod real {
     #[cfg(target_os = "linux")]
     #[test]
     fn with_sigchld_ignored_no_probe_is_started() {
-        let _serial = super::real_process_guard();
         const MARKER: &str = "FANDHE_PROCESS_DRIVE_SIGCHLD_INNER";
         const SIGCHLD_IGNORED: &str = "with_sigchld_ignored_no_probe_is_started";
         if let Some(dir) = std::env::var_os(MARKER) {
+            // 内側は意図して `SIGCHLD` を無視しているので、錠の回収の確認をしない版を取る。
+            let _serial = super::real_process_guard_without_reap_check();
             let started_file = Path::new(&dir).join("started");
             let started = Instant::now();
             assert!(
@@ -1297,6 +1324,7 @@ pub(crate) mod real {
             println!("\n{}", inner_done(MARKER, SIGCHLD_IGNORED));
             return;
         }
+        let _serial = super::real_process_guard();
         let dir = TempDir::new("sigchld");
         let exe = std::env::current_exe().unwrap();
         let output = Command::new("bash")

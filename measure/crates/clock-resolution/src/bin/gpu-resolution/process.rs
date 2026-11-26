@@ -449,7 +449,7 @@ mod unix {
     /// 回収が `ECHILD` で失敗する（`SIGCHLD` が無視されて子が自動で回収される）か時間切れなら、子を起動してはいけない。
     /// 未回収の子の pid（とグループの ID）が再利用されない、という以降の全経路の前提がここで確かめられる。
     /// 前提は、実行中にこのプロセスの `SIGCHLD` の扱いを変えないこと。
-    fn children_are_reapable(deadline: Instant) -> bool {
+    pub(crate) fn children_are_reapable(deadline: Instant) -> bool {
         let now = Instant::now();
         if now >= deadline {
             return false;
@@ -709,7 +709,7 @@ exit $?"#;
 
 #[cfg(unix)]
 #[cfg(test)]
-pub(crate) use unix::{Reap, reap_bounded, reaped_in_time, status_in_time};
+pub(crate) use unix::{Reap, children_are_reapable, reap_bounded, reaped_in_time, status_in_time};
 
 /// `program args...` を独立したプロセスグループで起動し、標準出力を返す。
 ///
