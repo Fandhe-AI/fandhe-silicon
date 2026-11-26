@@ -325,10 +325,58 @@ const MAX_INSTANCE_API_VERSION: u32 = vk::API_VERSION_1_3;
 /// 問合せの失敗は握りつぶさず、そのまま返す（呼び出し元が `vk_failure` で写して `request` を失敗させる）。
 fn instance_api_version<E>(enumerated: Result<Option<u32>, E>) -> Result<u32, E> {
     match enumerated {
-        Ok(Some(v)) => Ok(v.min(MAX_INSTANCE_API_VERSION)),
+        Ok(Some(v)) => Ok(clamp_api_version(v)),
         Ok(None) => Ok(vk::API_VERSION_1_0),
         Err(e) => Err(e),
     }
+}
+
+/// 版を (variant, major, minor, patch) に分ける。大小の比較はこの組で行い、生の `u32` では行わない。
+fn version_parts(v: u32) -> (u32, u32, u32, u32) {
+    (
+        vk::api_version_variant(v),
+        vk::api_version_major(v),
+        vk::api_version_minor(v),
+        vk::api_version_patch(v),
+    )
+}
+
+/// Vulkan の版として扱える（variant が 0）か。variant が 0 以外の版は、1.0 として扱う。
+fn usable_api_version(v: u32) -> u32 {
+    if vk::api_version_variant(v) == 0 {
+        v
+    } else {
+        vk::API_VERSION_1_0
+    }
+}
+
+/// 版を上限 1.3 で丸める。major・minor が上限以上なら上限（patch は 0）、それ未満なら patch も含めてそのまま。
+fn clamp_api_version(v: u32) -> u32 {
+    let v = usable_api_version(v);
+    let (_, major, minor, _) = version_parts(v);
+    let (_, max_major, max_minor, _) = version_parts(MAX_INSTANCE_API_VERSION);
+    if (major, minor) >= (max_major, max_minor) {
+        MAX_INSTANCE_API_VERSION
+    } else {
+        v
+    }
+}
+
+/// 実効の版。instance に指定した版と物理 device の `apiVersion` の小さいほう（variant が 0 以外は 1.0 として比べる）。
+fn effective_api_version(instance_version: u32, physical_version: u32) -> u32 {
+    let a = usable_api_version(instance_version);
+    let b = usable_api_version(physical_version);
+    if version_parts(a) <= version_parts(b) {
+        a
+    } else {
+        b
+    }
+}
+
+/// 版が 1.1 以上か（`vkGetPhysicalDeviceProperties2` を core の関数として呼べる門）。variant が 0 以外は偽。
+fn api_version_at_least_1_1(v: u32) -> bool {
+    let (variant, major, minor, _) = version_parts(v);
+    variant == 0 && (major, minor) >= (1, 1)
 }
 
 /// subgroup の性質のうち、判定に使う 2 つ。`ash` の flag の型は `Debug` を持たないので、`Debug` を導出しない。
@@ -362,7 +410,7 @@ const REQUIRED_SUBGROUP_OPERATIONS: vk::SubgroupFeatureFlags = vk::SubgroupFeatu
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum VulkanRule {
     /// 版が 1.1 以上で、`REQUIRED_SUBGROUP_OPERATIONS` をすべて含み、`supportedStages` が `COMPUTE` を含むとき `S1`
-    /// （device の性質は満たすが、この背後実装で実行できる経路が無いので `S2` 以上にしない）。満たさなければ `Unsupported`。
+    /// （device の性質は条件に合うが、この背後実装で実行できる経路が無いので `S2` 以上にしない）。成り立たなければ `Unsupported`。
     Subgroup,
     /// 対応付けられるメモリ型・バッファとの適合を確かめておらず、`MemoryOps::allocate` も未対応のため、常に `S1`（根拠なし）。
     NotYetUsable,
@@ -415,7 +463,7 @@ fn evaluate(rule: &VulkanRule, snapshot: Option<&CapabilitySnapshot>) -> Capabil
     };
     match *rule {
         VulkanRule::Subgroup => runtime_decided(
-            snapshot.api_version >= vk::API_VERSION_1_1
+            api_version_at_least_1_1(snapshot.api_version)
                 && snapshot.subgroup.is_some_and(|s| {
                     s.supported_operations
                         .contains(REQUIRED_SUBGROUP_OPERATIONS)
@@ -491,6 +539,9 @@ struct VulkanDevice {
     /// 能力の判定の材料。`open_device` が返す device は常に `Some`（版が 1.1 未満でも作られ、
     /// 版の問合せの失敗は `request` が失敗を返す）。`None` は補助関数へ直に渡したときだけ現れ、表の 3 行が `S0` になる。
     capabilities: Option<CapabilitySnapshot>,
+    /// instance の作成で `ApplicationInfo::api_version` に渡した値。試験が、渡した版を独立の期待値と照らすために持つ。
+    #[cfg(test)]
+    app_api_version: u32,
     /// `open_device` が選んだ物理 device。実機の試験が、再列挙せずに同じ物理 device から性質を取り直すために持つ。
     #[cfg(test)]
     physical: vk::PhysicalDevice,
@@ -518,9 +569,10 @@ fn open_device(req: &DeviceRequest) -> Result<VulkanDevice, ContractError> {
     let exhausted = || ContractError::DeviceUnavailable("device counter space is exhausted".into());
     let entry = load_entry()?;
 
-    // SAFETY: `entry` は `load_entry` が読み込んだ生きているローダ。`vkEnumerateInstanceVersion` は
-    // instance を要らない大域の関数で、引数は ash が用意する出力の 1 つだけ。1.0 のローダで関数が無いときは
-    // ash が `Ok(None)` を返す。
+    // SAFETY: `entry` は `load_entry` が読み込んだローダで、この関数の終わりまで（`Native::_entry` に
+    // 移した後も device が落ちるまで）生きている。`vkEnumerateInstanceVersion` は instance を要らない
+    // 大域の関数で、引数は ash が用意する出力の 1 つだけ（呼び出しの間だけ生きる局所の値）。1.0 のローダで
+    // 関数が無いときは ash が呼ばずに `Ok(None)` を返すので、存在しない関数を呼ぶことは無い。
     let enumerated = unsafe { entry.try_enumerate_instance_version() };
     let instance_version = instance_api_version(enumerated)
         .map_err(|e| vk_failure("enumerate_instance_version", e))?;
@@ -560,15 +612,17 @@ fn open_device(req: &DeviceRequest) -> Result<VulkanDevice, ContractError> {
         max_texture_size: 0,
     };
 
-    let api_version = instance_version.min(properties.api_version);
-    let subgroup = (api_version >= vk::API_VERSION_1_1).then(|| {
+    let api_version = effective_api_version(instance_version, properties.api_version);
+    let subgroup = api_version_at_least_1_1(api_version).then(|| {
         let mut subgroup = vk::PhysicalDeviceSubgroupProperties::default();
         {
             let mut properties2 = vk::PhysicalDeviceProperties2::default().push_next(&mut subgroup);
-            // SAFETY: `physical` はこの instance の物理 device。instance に指定した版と物理 device の版が
-            // ともに 1.1 以上のときだけ呼ぶので、`vkGetPhysicalDeviceProperties2` は core の関数として使える。
-            // `properties2` と、その `pNext` がつなぐ `subgroup` は呼び出しの間だけ生きる局所の値で、
-            // つないだ構造体は `VkPhysicalDeviceProperties2` を拡張できる型だけ（ash の `push_next` が型で縛る）。
+            // SAFETY: `native.instance` は生きている instance、`physical` はその instance が列挙した物理 device
+            // で、どちらも `native` が持つ間は有効。実効の版（instance に指定した版と物理 device の版の小さいほう）が
+            // 1.1 以上の門を通った後だけ呼ぶので、`vkGetPhysicalDeviceProperties2` は core の関数として使える。
+            // `properties2` と、その `pNext` がつなぐ `subgroup` は、この呼び出しの間だけ生きる局所の値で、
+            // 鎖は `properties2` から `subgroup` の 1 本だけ。つないだ構造体は `VkPhysicalDeviceProperties2` を
+            // 拡張できる型だけ（ash の `push_next` が型で縛る）。呼び出しが書く先はこの 2 つだけ。
             unsafe {
                 native
                     .instance
@@ -625,6 +679,8 @@ fn open_device(req: &DeviceRequest) -> Result<VulkanDevice, ContractError> {
         adapter_name,
         limits,
         capabilities,
+        #[cfg(test)]
+        app_api_version: instance_version,
         #[cfg(test)]
         physical,
         native,
@@ -1012,13 +1068,32 @@ mod tests {
         let instance = &device.native.instance;
         // SAFETY: `_entry` は `device` が持つ生きているローダ。出力は ash が用意する 1 つだけ。
         let enumerated = unsafe { device.native._entry.try_enumerate_instance_version() };
-        let instance_version = instance_api_version(enumerated).expect("instance version");
+        // ローダの版から、上限 1.3 の規則を直にリテラルで当てた期待値。製品側の関数は使わない。
+        let loader_version = enumerated
+            .expect("instance version")
+            .unwrap_or(vk::API_VERSION_1_0);
+        let expected_app_version = if (
+            vk::api_version_major(loader_version),
+            vk::api_version_minor(loader_version),
+        ) >= (1, 3)
+        {
+            vk::make_api_version(0, 1, 3, 0)
+        } else {
+            loader_version
+        };
+        // device が instance の作成で渡した値が、独立の期待値と一致する（1.0 を渡す回帰を検出する）。
+        assert_eq!(device.app_api_version, expected_app_version);
+        let instance_version = device.app_api_version;
         let physical = device.physical;
         // SAFETY: `physical` は `open_device` が選んだ、この instance の物理 device。
         let properties = unsafe { instance.get_physical_device_properties(physical) };
         let api_version = instance_version.min(properties.api_version);
         let mut subgroup = vk::PhysicalDeviceSubgroupProperties::default();
-        if api_version >= vk::API_VERSION_1_1 {
+        if (
+            vk::api_version_major(api_version),
+            vk::api_version_minor(api_version),
+        ) >= (1, 1)
+        {
             let mut properties2 = vk::PhysicalDeviceProperties2::default().push_next(&mut subgroup);
             // SAFETY: `physical` はこの instance の物理 device で、instance と物理 device の版がともに
             // 1.1 以上なので core の関数として呼べる。`properties2` とつないだ `subgroup` は呼び出しの間だけ
@@ -1030,12 +1105,19 @@ mod tests {
         let held_subgroup = held
             .subgroup
             .map(|s| (s.supported_operations.as_raw(), s.supported_stages.as_raw()));
-        let expected_subgroup = (api_version >= vk::API_VERSION_1_1).then_some((
-            subgroup.supported_operations.as_raw(),
-            subgroup.supported_stages.as_raw(),
-        ));
+        let expected_subgroup = ((
+            vk::api_version_major(api_version),
+            vk::api_version_minor(api_version),
+        ) >= (1, 1))
+            .then_some((
+                subgroup.supported_operations.as_raw(),
+                subgroup.supported_stages.as_raw(),
+            ));
         assert_eq!(held_subgroup, expected_subgroup);
-        let expected = if api_version >= vk::API_VERSION_1_1
+        let expected = if (
+            vk::api_version_major(api_version),
+            vk::api_version_minor(api_version),
+        ) >= (1, 1)
             && subgroup.supported_operations.contains(spec_operations())
             && subgroup
                 .supported_stages
@@ -1069,6 +1151,60 @@ mod tests {
             instance_api_version(Err(vk::Result::ERROR_OUT_OF_HOST_MEMORY)),
             Err(vk::Result::ERROR_OUT_OF_HOST_MEMORY)
         );
+    }
+
+    /// 実効の版は両側の小さいほうで、variant が 0 以外の版は 1.0 として扱う。期待値はリテラルで書く。
+    #[test]
+    fn effective_version_is_the_smaller_side_and_ignores_foreign_variants() {
+        const V1_0: u32 = 1 << 22;
+        const V1_1: u32 = (1 << 22) | (1 << 12);
+        const V1_3: u32 = (1 << 22) | (3 << 12);
+        const V1_3_250: u32 = V1_3 | 250;
+        const V1_1_5: u32 = V1_1 | 5;
+        // variant 1（ビット 29）の 1.3.0。
+        const FOREIGN_1_3: u32 = (1 << 29) | V1_3;
+        assert_eq!(effective_api_version(V1_0, V1_3), V1_0);
+        assert_eq!(effective_api_version(V1_3, V1_0), V1_0);
+        assert_eq!(effective_api_version(V1_1, V1_3), V1_1);
+        assert_eq!(effective_api_version(V1_3, V1_1), V1_1);
+        assert_eq!(effective_api_version(V1_3, V1_3), V1_3);
+        assert_eq!(effective_api_version(V1_1_5, V1_1), V1_1);
+        assert_eq!(effective_api_version(V1_3_250, V1_3), V1_3);
+        assert_eq!(effective_api_version(V1_3, V1_3_250), V1_3);
+        assert_eq!(effective_api_version(FOREIGN_1_3, V1_3), V1_0);
+        assert_eq!(effective_api_version(V1_3, FOREIGN_1_3), V1_0);
+    }
+
+    /// 1.1 以上の門は major・minor で決まり、patch は影響せず、variant が 0 以外は閉じる。
+    #[test]
+    fn subgroup_gate_opens_from_1_1_and_closes_for_foreign_variants() {
+        const V1_0: u32 = 1 << 22;
+        const V1_0_9: u32 = V1_0 | 9;
+        const V1_1: u32 = (1 << 22) | (1 << 12);
+        const V1_3_250: u32 = (1 << 22) | (3 << 12) | 250;
+        const V2_0: u32 = 2 << 22;
+        const FOREIGN_1_3: u32 = (1 << 29) | (1 << 22) | (3 << 12);
+        assert!(!api_version_at_least_1_1(V1_0));
+        assert!(!api_version_at_least_1_1(V1_0_9));
+        assert!(api_version_at_least_1_1(V1_1));
+        assert!(api_version_at_least_1_1(V1_3_250));
+        assert!(api_version_at_least_1_1(V2_0));
+        assert!(!api_version_at_least_1_1(FOREIGN_1_3));
+        assert!(!api_version_at_least_1_1(0));
+    }
+
+    /// 上限 1.3 の丸めは minor で決まる。1.3.250 は 1.3.0 になり、1.2.198 と 1.3 未満の patch は残る。
+    #[test]
+    fn clamp_uses_major_minor_and_ignores_foreign_variants() {
+        const V1_2_198: u32 = (1 << 22) | (2 << 12) | 198;
+        const V1_3: u32 = (1 << 22) | (3 << 12);
+        const V1_3_250: u32 = V1_3 | 250;
+        const V2_0: u32 = 2 << 22;
+        const FOREIGN_1_4: u32 = (1 << 29) | (1 << 22) | (4 << 12);
+        assert_eq!(clamp_api_version(V1_2_198), V1_2_198);
+        assert_eq!(clamp_api_version(V1_3_250), V1_3);
+        assert_eq!(clamp_api_version(V2_0), V1_3);
+        assert_eq!(clamp_api_version(FOREIGN_1_4), 1 << 22);
     }
 
     /// subgroup の 2 行は、版が 1.1 以上で 7 つの操作をすべて含み、`COMPUTE` を含むときだけ `S1` になる（DEV-84）。
