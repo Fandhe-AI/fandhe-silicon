@@ -1,0 +1,106 @@
+//! CPU の時計の分解能の 1 行を、合成の回の中で `scripts/perf-record-check.sh --session ... --clock` に通す試験
+//! （TASK-2950・Issue #8489 のポインタ）。device に触れない。
+//!
+//! 1 行は bin と同じ書き出しの関数 `write_summary_json` で作り（読みは 100 万回分）、回の記録・probe の記録は
+//! 明らかなダミーの値で一時ディレクトリに置く。bash と python3 が無い環境では失敗にする（飛ばさない）。
+
+use measure_clock_resolution::{
+    CLOCK_CPU, CPU_READINGS, Config, cpu_resolution, write_summary_json,
+};
+use measure_perf::record::{CommitSha, Id, SessionRef, UtcTime};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+const SESSION: &str = "example-session";
+const PROBE_BEFORE: &str = "{\"utc\":\"2000-01-01T00:02:00Z\",\"power_source\":\"ac\",\"low_power_mode\":false,\"thermal_warning\":false,\"loadavg\":[1.5,0.25,12.0],\"reference\":{},\"unavailable\":[],\"not_probed\":[\"resident_process_stopped\",\"gui_login_state\"]}\n";
+const PROBE_AFTER: &str = "{\"utc\":\"2000-01-01T00:02:30Z\",\"power_source\":\"ac\",\"low_power_mode\":false,\"thermal_warning\":false,\"loadavg\":[1.5,0.25,12.0],\"reference\":{},\"unavailable\":[],\"not_probed\":[\"resident_process_stopped\",\"gui_login_state\"]}\n";
+
+fn repo_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..")
+}
+
+/// 試験ごとの空の作業ディレクトリ（プロセス ID を名前に含め、既存なら作り直す）。
+fn work_dir(tag: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!(
+        "measure-clock-session-{tag}-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+/// 100 万回の読みから、書き出しの関数が出す 1 行のバイト列を作る（差は 0 が大半で 41 が 9 回）。
+fn summary_line() -> Vec<u8> {
+    let readings: Vec<u64> = (0..CPU_READINGS as u64)
+        .map(|i| (i / 100_000) * 41)
+        .collect();
+    let resolution = cpu_resolution(&readings).unwrap();
+    let config = Config {
+        run_id: Id::parse("example-clock-a").unwrap(),
+        session_ref: SessionRef::Session(Id::parse(SESSION).unwrap()),
+        repo_commit: Some(CommitSha::parse("0000000000000000000000000000000000000000").unwrap()),
+    };
+    let started = UtcTime::parse("2000-01-01T00:02:10Z").unwrap();
+    let ended = UtcTime::parse("2000-01-01T00:02:20Z").unwrap();
+    let mut out = Vec::new();
+    write_summary_json(&mut out, &config, &started, &ended, CLOCK_CPU, &resolution).unwrap();
+    out.push(b'\n');
+    out
+}
+
+/// 合成の回（`session.json`・`runs/`・`clock/`・`logs/`）を作り、`--clock` つきで検査を流して終了コードと標準出力を返す。
+fn verdict(tag: &str, probe_after: &str) -> (Option<i32>, String) {
+    let dir = work_dir(tag);
+    for sub in ["runs", "clock", "logs"] {
+        std::fs::create_dir(dir.join(sub)).unwrap();
+    }
+    std::fs::write(
+        dir.join("session.json"),
+        format!(
+            "{{\"schema_version\":\"1\",\"session\":\"{SESSION}\",\"machine\":\"mac-mini\",\
+\"asked_utc\":\"2000-01-01T00:00:00Z\",\"answered_utc\":\"2000-01-01T00:01:00Z\",\
+\"started_utc\":\"2000-01-01T00:02:00Z\",\"ended_utc\":\"2000-01-01T00:03:00Z\",\"owner_answer\":1,\
+\"run_ids\":[\"example-run-a\"],\"interrupted\":false,\"low_power_mode\":false,\
+\"resident_process_stopped\":\"not-stopped\",\"gui_login_state\":\"logged-out\"}}\n"
+        ),
+    )
+    .unwrap();
+    // run_ids の実在の検査は中身を読まない。
+    std::fs::write(dir.join("runs/example-run-a.json"), "{}\n").unwrap();
+    let line = dir.join("clock/clock-resolution.json");
+    std::fs::write(&line, summary_line()).unwrap();
+    std::fs::write(dir.join("logs/probe-before.json"), PROBE_BEFORE).unwrap();
+    std::fs::write(dir.join("logs/probe-after.json"), probe_after).unwrap();
+    let output = Command::new("bash")
+        .arg(repo_root().join("scripts/perf-record-check.sh"))
+        .arg("--session")
+        .arg(dir.join("session.json"))
+        .arg("--clock")
+        .arg(&line)
+        .output()
+        .expect("bash and python3 are required");
+    let _ = std::fs::remove_dir_all(&dir);
+    (
+        output.status.code(),
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+    )
+}
+
+#[test]
+fn the_written_line_is_eligible_in_a_synthetic_session() {
+    let (code, stdout) = verdict("eligible", PROBE_AFTER);
+    assert_eq!(code, Some(0), "stdout: {stdout}");
+    assert_eq!(stdout, "session: eligible\nclock 1: eligible\n");
+}
+
+#[test]
+fn the_written_line_is_excluded_when_the_after_probe_ends_before_the_run() {
+    let early = PROBE_AFTER.replace("00:02:30Z", "00:02:15Z");
+    let (code, stdout) = verdict("early-probe", &early);
+    assert_eq!(code, Some(1), "stdout: {stdout}");
+    assert_eq!(
+        stdout,
+        "session: eligible\nclock 1: excluded: outside-probe-window\n"
+    );
+}
