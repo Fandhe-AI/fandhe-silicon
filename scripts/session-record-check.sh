@@ -156,17 +156,18 @@ class Parser(argparse.ArgumentParser):
 def main():
     ap = Parser(prog="session-record-check.sh")
     ap.add_argument("path", nargs="?")
-    ap.add_argument("--input-fd")
+    ap.add_argument("--input-fd", action="append")
     try:
         args = ap.parse_args(sys.argv[1:])
     except SystemExit as e:
         sys.exit(0 if e.code in (0, None) else 2)
-    if (args.path is None) == (args.input_fd is None):
+    # `--input-fd` は 1 回だけ（重ねると最後の値だけが残り、先の入力を見ないため）。
+    if (args.path is None) == (args.input_fd is None) or (args.input_fd is not None and len(args.input_fd) != 1):
         print("error: give exactly one of <path> or --input-fd <n>", file=sys.stderr)
         sys.exit(2)
     if args.input_fd is not None:
         # 記述子の番号は 3 以上の 10 進（0 は Python 本体を渡すヒアドキュメント、1・2 は出力）。値は出力に出さない。
-        fd = args.input_fd
+        fd = args.input_fd[0]
         # 先頭のゼロは除いて桁数を見る（`0000000003` も 3）。9 桁までなら記述子の型に収まる。
         digits = fd.lstrip("0") if fd.isascii() and fd.isdigit() else None
         if digits is None or len(digits) > 9 or int(digits or "0") < 3:

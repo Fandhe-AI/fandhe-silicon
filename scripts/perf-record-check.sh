@@ -30,7 +30,9 @@
 #   出力の前に止める）。中身は 1 行（末尾の改行は 1 つまで。CR を含まない）で、複数行は invalid-shape。大きさの上限は
 #   run の記録（8 MiB）でなく、書き出しの形から出した時計の 1 行の上限（定数 `CLOCK_MAX_BYTES`。約 30 MB）。
 #   JSON として展開する前に、同じく書き出しの形から出した構造の上限（オブジェクト・入れ子・配列・カンマ・文字列の数と
-#   数値の桁数。定数 `CLOCK_MAX_*`）を字句で数え、超えれば invalid-shape。回のディレクトリ（それ自体のリンクはたどる）・`clock/`・`logs/` は記述子で開いて持ち、
+#   数値の桁数。定数 `CLOCK_MAX_*`）を字句で数え、超えれば invalid-shape。書き出しは逃がしを出さないので、バックスラッシュ・
+#   閉じていない文字列も invalid-shape（数え上げは入力の長さに線形）。`--clock` と run を混ぜたときは、読めない・JSON として
+#   解けない run もその run の invalid-shape にして、時計の行の判定を続ける。回のディレクトリ（それ自体のリンクはたどる）・`clock/`・`logs/` は記述子で開いて持ち、
 #   回の記録（直下のリンクでない通常のファイルに限り、1 回だけ読んだバイト列をパイプで形の検査〔`--input-fd`〕に
 #   渡し、判定にも同じバイト列を使う）・`runs/`（`runs/` も `<ID>.json` もリンクをたどらない）・
 #   時計の行・probe はその記述子から参照する。
@@ -549,25 +551,28 @@ CLOCK_MAX_BYTES = (CLOCK_READINGS - 1) * len("[18446744073709551615,999999],") +
 # JSON として展開する前に、書き出しの形から出した構造の上限で字句を数える（上限の内の大きさでも、短い配列や文字列を
 # 大量に並べた 1 行を展開してメモリを使い切らせない）。正規の 1 行は、オブジェクトが 1 つ・入れ子は 3 段
 # （`{` `[` `[`）・配列は高々 1 + 999,999 個・区切りのカンマは高々 9 + 999,998 + 999,999 個・文字列は鍵 10 と値 7 の
-# 17 個・数値は 20 桁まで。
+# 17 個・数値は 20 桁まで。書き出す値は ID・時刻・16 進・固定の語だけなので、逃がし（バックスラッシュ）は出ない。
 CLOCK_MAX_OBJECTS = 1
 CLOCK_MAX_DEPTH = 3
 CLOCK_MAX_ARRAYS = CLOCK_READINGS
 CLOCK_MAX_COMMAS = 2 * (CLOCK_READINGS - 1) + 16
 CLOCK_MAX_STRINGS = 32
 CLOCK_MAX_DIGITS = 20
-STRING_TOKEN_RE = re.compile(rb'"(?:[^"\\]|\\.)*"')
 LONG_DIGITS_RE = re.compile(rb"[0-9]{%d,}" % (CLOCK_MAX_DIGITS + 1))
 BRACKET_RE = re.compile(rb"[\[\]{}]")
 
 
 def clock_prescan(raw):
     """時計の 1 行のバイト列を展開する前に、構造の上限（上の定数）を超えていないかを字句で数える。超えれば Fatal。
-    文字列は中身を見ずに空の文字列へ置き換えてから数える（文字列の中の括弧やカンマを数えない）。"""
-    s = STRING_TOKEN_RE.sub(b'""', raw)
-    over = (
-        s.count(b'"') > 2 * CLOCK_MAX_STRINGS
-        or s.count(b",") > CLOCK_MAX_COMMAS
+
+    どの段も入力の長さに線形（バイト列の数え上げと分割と、括弧の数の上限の内での走査）。逃がしを含む・引用符が
+    上限より多い・閉じていない文字列は、文字列を探す前に拒む。文字列の中身は数えない（括弧やカンマを数えない）。"""
+    quotes = raw.count(b'"')
+    over = b"\\" in raw or quotes > 2 * CLOCK_MAX_STRINGS or quotes % 2 != 0
+    # 逃がしが無いので、引用符で分けた偶数番目の部分が文字列の外。
+    s = b"".join(raw.split(b'"')[0::2]) if not over else b""
+    over = over or (
+        s.count(b",") > CLOCK_MAX_COMMAS
         or s.count(b"{") > CLOCK_MAX_OBJECTS
         or s.count(b"[") > CLOCK_MAX_ARRAYS
         or LONG_DIGITS_RE.search(s) is not None
@@ -982,8 +987,15 @@ def main():
 
     seen = set()
     for i, path in enumerate(args.paths, 1):
-        data = load(path, "run record")
-        viol = check_run(data)
+        try:
+            data = load(path, "run record")
+        except Fatal as f:
+            if not placed:
+                raise
+            # `--clock` と混ぜたときは、読めない・JSON として解けない run をその run の除外にして、時計の行の判定まで続ける。
+            data, viol = None, [f.msg]
+        else:
+            viol = check_run(data)
         if viol:
             print("run %d: excluded: invalid-shape" % i)
             report(viol)

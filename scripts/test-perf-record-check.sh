@@ -475,6 +475,18 @@ judge "clock: run lines come first" 0 "session: eligible${NL}run 1: eligible${NL
 mut "${RC_BASE}" "${RC2_F}" 'd["run_id"] = "example-run-a"'
 run_check --session "${CS}/session.json" --clock "${RC2_F}" "${IN_F}"
 judge "clock: duplicate run id with a passed run" 1 "session: eligible${NL}run 1: eligible${NL}clock 1: excluded: duplicate-run-id"
+# `--clock` と混ぜたときは、壊れた・無い run をその run の除外にして、時計の行の判定を続ける。
+printf '%s' '{"run_id":' >"${work}/broken-run.json"
+run_check --session "${CS}/session.json" --clock "${RC_F}" "${work}/broken-run.json" "${IN_F}"
+judge "clock: a run that is not JSON is excluded and the clock line is judged" 1 "session: eligible${NL}run 1: excluded: invalid-shape${NL}run 2: eligible${NL}clock 1: eligible" "FAILED:"
+run_check --session "${CS}/session.json" --clock "${RC_F}" "${work}/no-such-run.json"
+judge "clock: a missing run is excluded and the clock line is judged" 1 "session: eligible${NL}run 1: excluded: invalid-shape${NL}clock 1: eligible" "FAILED:"
+rm "${work}/broken-run.json"
+# `--clock` なしは従来どおり、壊れた run で止まる（終了コード 1、run の行を出さない）。
+printf '%s' '{"run_id":' >"${work}/broken-run.json"
+run_check --session "${CS}/session.json" "${work}/broken-run.json"
+judge "session: a run that is not JSON still stops without --clock" 1 "session: eligible"
+rm "${work}/broken-run.json"
 
 # --clock なしは従来のまま。logs/ は読まない（壊れた probe があっても出力は変わらない）。
 printf '%s' 'not json' >"${CS}/logs/probe-before.json"
@@ -634,7 +646,20 @@ for pair in \
   clk "clock: written-form limit: ${pair%%|*}" 1 "clock 1: excluded: invalid-shape" "${pair#*|}" 'pass' 'pass' "exceeds the limits of the written form" "FAILED:"
 done
 # 文字列の中の括弧・カンマ・引用符（エスケープしたもの）は数えない（値の形の違反として見る）。
-clk "clock: written-form limit: brackets inside a string are not counted" 1 "clock 1: excluded: invalid-shape" 'd["clock"] = "a\\\"[[[[{{,,"' 'pass' 'pass' "field clock: invalid value" "!exceeds the limits"
+clk "clock: written-form limit: brackets inside a string are not counted" 1 "clock 1: excluded: invalid-shape" 'd["clock"] = "a[[[[{{,,"' 'pass' 'pass' "field clock: invalid value" "!exceeds the limits"
+# 書き出しは逃がしを出さない。逃がしを含む行と閉じていない文字列は、文字列を探す前に拒む（数え上げは線形）。
+clk "clock: written-form limit: backslash" 1 "clock 1: excluded: invalid-shape" 'd["clock"] = "a\\\"b"' 'pass' 'pass' "exceeds the limits of the written form"
+for pair in \
+  'unclosed string with many escaped quotes|t.rstrip("\n") + "\"" + "\\\"" * 1000000' \
+  'unclosed string|t.rstrip("\n")[:-1] + ",\"x}"'; do
+  cs_reset 'pass' 'pass' 'pass'
+  python3 -I -c '
+import sys
+t = open(sys.argv[1]).read()
+open(sys.argv[1], "w").write(eval(sys.argv[2]))' "${RC_F}" "${pair#*|}"
+  run_check --session "${CS}/session.json" --clock "${RC_F}"
+  judge "clock: written-form limit: ${pair%%|*}" 1 "session: eligible${NL}clock 1: excluded: invalid-shape" "exceeds the limits of the written form" "FAILED:"
+done
 # `--clock` なしでは回の記録のパスを子へ `--` の後に渡す。オプションに似た名前でも子が同じファイルを検査する。
 cs_reset 'pass' 'pass' 'pass'
 mut "${SESSION_EX}" "${CS}/--input-fd" 'd["run_ids"] = []'

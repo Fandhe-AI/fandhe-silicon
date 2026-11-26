@@ -299,6 +299,13 @@ judge "input-fd: many leading zeros" 0 "ok: session record shape"
 # 引数の解析の誤りは、入力の語を含まない固定の文言で 2 にする。
 run_check --input-fd 3 --SECRET-OPTION-VALUE
 judge "misuse: unknown option is not echoed" 2 "" "usage: session-record-check.sh" "!SECRET-OPTION-VALUE"
+# `--input-fd` を重ねると最後の値だけが残るので、2 回以上は誤用。
+cp "${EXAMPLE}" "${IN_F}"
+mut 'd["zzz"] = 1'
+cp "${IN_F}" "${work}/bad.json"
+cp "${EXAMPLE}" "${IN_F}"
+run_check --input-fd 3 --input-fd 4 3<"${work}/bad.json" 4<"${IN_F}"
+judge "misuse: input-fd given twice" 2 "" "give exactly one of"
 run_check --input-fd 3 --input-fd 4 SECRET-EXTRA-VALUE
 judge "misuse: extra argument is not echoed" 2 "" "!SECRET-EXTRA-VALUE"
 # `-` で始まるパスは `--` の後に置けば、オプションでなく記録のパスとして読む。
