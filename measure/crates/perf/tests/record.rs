@@ -445,19 +445,28 @@ const T13B_CHILD_PATH: &str = "MEASURE_PERF_T13B_CHILD_PATH";
 /// unix では `write_new` は作るときに mode `0o644` を指定するので、umask によらず group・other の書き込みのビットは
 /// 付かない。umask 022 の下では指定が無くても同じ結果になるので、umask 000 にした子のプロセス（同じ試験の実行ファイルの
 /// [`t13b_child_writes_with_umask_000`]）に、`write_new` の出力と、mode を指定しない対照のファイルを書かせる（この
-/// プロセスの umask は変えず、並ぶ試験に波及させない）。子が書く先は新しく作った作業のディレクトリで、Linux では
+/// プロセスの umask は変えず、並ぶ試験に波及させない）。子が書く先は排他的に新しく作った作業のディレクトリで、Linux では
 /// 継承される ACL（既定の ACL）を外してから使う（umask 000 の対照に書き込みのビットが付き、指定の有無の差が出る場所に
 /// する）。
 #[cfg(unix)]
 #[test]
 fn t13b_write_new_mode_holds_under_umask_000() {
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-    let dir = temp_dir("t13b");
-    let work = dir.join("umask-000");
-    std::fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&work)
-        .unwrap();
+    // 作業のディレクトリは一時の領域の直下に mode 0o700 で排他的に作る（既にある名前は使わず、通し番号を変えて
+    // やり直す。消すのも自分で作ったこのディレクトリだけ）。
+    let work = (0..1000)
+        .find_map(|n| {
+            let d = std::env::temp_dir().join(format!(
+                "measure-perf-record-t13b-{}-{n}",
+                std::process::id()
+            ));
+            match std::fs::DirBuilder::new().mode(0o700).create(&d) {
+                Ok(()) => Some(d),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => None,
+                Err(e) => panic!("cannot create the work dir: {e}"),
+            }
+        })
+        .expect("no free work dir name");
     #[cfg(target_os = "linux")]
     {
         // 既定の ACL は持ち主なら外せる（無ければ何もしない）。std に xattr の口が無いので python3 で外す。
@@ -490,7 +499,7 @@ except OSError as e:\n    sys.exit(0 if e.errno in (errno.ENODATA, errno.ENOTSUP
     assert_eq!(control, 0o666, "control mode {control:o}");
     let mode = mode_of(&child_path);
     assert_eq!(mode, 0o644, "mode {mode:o}");
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&work);
 }
 
 /// [`t13b_write_new_mode_holds_under_umask_000`] が umask 000 で起こす子の入口（単独では何もしない）。渡されたパスへ

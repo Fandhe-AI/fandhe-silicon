@@ -192,7 +192,7 @@ run ごとの記録を読む側の形の検査 `scripts/perf-record-check.sh` �
 | A5 | `make measure-verify` の 2 回の実行 | `make measure-verify` を 2 回実行 | 2 回とも終了コード 0・`cargo test` の通過 74 件（`repeat.rs` 6 件・`across_runs_cmd.rs` 14 件） |
 | A6 | main の CI の `deny` ジョブ | main の CI（`9511d96` の push run）の `make deny (cargo-deny)` ジョブの step | `make deny`・`make measure-verify`・`make test-perf-record-check` とも conclusion は success |
 | B1 | 記録を読む側の検査の回帰テスト | `make test-perf-record-check` | 終了コード 0 |
-| B2 | 記録の書き出しの部品のテスト | `measure/crates/perf/tests/` の `record.rs`（25 件。ほかに t13b の子の入口 1 件は ignore）・`sample.rs`（5 件）・`stats.rs`（7 件）・`across.rs`（5 件）・`ratio.rs`（6 件）・`repeat.rs`（6 件）・`across_runs_cmd.rs`（14 件） | 全件通過 |
+| B2 | 記録の書き出しの部品のテスト | `measure/crates/perf/tests/` の `record.rs`（24 件）・`sample.rs`（5 件）・`stats.rs`（7 件）・`across.rs`（5 件）・`ratio.rs`（6 件）・`repeat.rs`（6 件）・`across_runs_cmd.rs`（14 件） | 全件通過 |
 | C1 | 製品の workspace が変わっていない | `cargo metadata --format-version 1 --no-deps` の `workspace_members`、ルート `Cargo.toml` の `exclude` | 4 crate・`exclude` に `measure` |
 | C2 | 外部依存がない | `deps-approved.toml`・`measure/deps-approved.toml` の `[[` の数、`measure/Cargo.lock` の `[[package]]` の数、`make deps-check` | 0 件・0 件・1 件（`measure-perf` 自身）・終了コード 0 |
 | C3 | `unsafe` を持たない | `measure/` 配下を `unsafe` で検索 | `measure/Cargo.toml` の lint 設定の行のみ（`forbid`・`deny`） |
