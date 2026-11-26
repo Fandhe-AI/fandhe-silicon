@@ -24,7 +24,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 ## テクスチャの作成と作成の鍵（1/3）
 
 - feature `graphics` のビルドでは、`textures()` は要求のプロファイルによらず `Some` を返す。feature `graphics` の無いビルドでは既定の本体のまま `None` を返す。
-- 能力の問合せは、feature `graphics` のビルドで、鍵 `API_DEVICE_CREATE_TEXTURE` に捕捉の値によらず `S2`・理由なし・根拠なしを返す。feature `graphics` の無いビルドでは表に行の無い鍵の値を返す。鍵 `API_DEVICE_CREATE_SAMPLER` はどちらのビルドでも表に行の無い鍵の値を返す。
+- 能力の問合せは、feature `graphics` のビルドで、鍵 `API_DEVICE_CREATE_TEXTURE` に、Apple の GPU family を捕捉した device では `S2`・理由なし・根拠なしを返し、捕捉していない device と捕捉に失敗した device では `Unsupported` を返す（詳細は「Apple の family の無い device の作成の鍵（4/4）」）。feature `graphics` の無いビルドでは表に行の無い鍵の値を返す。鍵 `API_DEVICE_CREATE_SAMPLER` はどちらのビルドでも表に行の無い鍵の値を返す。
 - `create_texture(desc)` は、次の順に照らしてから Metal を呼ぶ:
     1. ロストの後は `DeviceLost`。
     2. `validate_texture_descriptor` を、1 次元・2 次元の上限 `limits().max_texture_size`、3 次元の 1 辺の上限 2048、層数の上限 2048 で呼び、エラーはその値のまま返す。
