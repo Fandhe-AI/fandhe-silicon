@@ -11,6 +11,13 @@ source "${DIR}/lib.sh"
 main() {
   reject_args "$(basename "$0")" "$@"
   require_cmd cargo
+  # measure-clock-resolution の子を起動する試験（unix）は、新しいセッションの孫の作成と、シグナルの扱いを既定に戻した
+  # 起動し直しに perl（POSIX 付き）を使う。無い環境では試験の途中ではなく入口で止める。
+  require_cmd perl
+  if ! perl -MPOSIX -e 1 >/dev/null 2>&1; then
+    echo "error: perl with the POSIX module is required by the measure-clock-resolution process tests" >&2
+    exit 1
+  fi
 
   # ルートの rust-toolchain.toml を効かせるため、ルートから実行する。
   cd "${ROOT_DIR}"

@@ -157,6 +157,8 @@ cargo test --manifest-path measure/Cargo.toml -p measure-clock-resolution
 make measure-verify
 ```
 
+unix の子を起動する試験（`process_tests.rs`）は perl（`POSIX` の module 付き）を使う。`make measure-verify` は入口で、perl が無いか `POSIX` を読めなければ失敗する。
+
 ## 段
 
 | 段 | 内容 | Issue |
