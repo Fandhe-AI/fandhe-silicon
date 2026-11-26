@@ -433,8 +433,10 @@ def is_median(v):
     if type(v) is int:
         return 0 <= v <= MAX_EXACT_NS
     if type(v) is Dec and MEDIAN_RE.fullmatch(v) is not None:
-        # 整数部で比べる（浮動小数にしない）。N.5 は N < 上限のときだけ上限以下。
-        return int(v.split(".")[0]) < MAX_EXACT_NS
+        # 整数部で比べる（浮動小数にしない）。N.5 は N < 上限のときだけ上限以下。桁数を先に絞ってから整数に変える
+        # （極端に長い整数部を変換しない。整数の桁数に制限のある Python でも例外にせず形の違反にする）。
+        whole = v.split(".")[0]
+        return len(whole) <= len(str(MAX_EXACT_NS)) and int(whole) < MAX_EXACT_NS
     return False
 
 

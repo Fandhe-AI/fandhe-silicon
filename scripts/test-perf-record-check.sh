@@ -518,6 +518,18 @@ judge "input: integer over 20 digits is rejected before conversion" 1 "" "intege
 run_check --session "${CS}/session.json" --clock "${RC_F}" "${work}/long-int-run.json"
 judge "clock: a run with a long integer is excluded and the clock line is judged" 1 "session: eligible${NL}run 1: excluded: invalid-shape${NL}clock 1: eligible" "integer longer than 20 digits"
 rm "${work}/long-int-run.json"
+# 小数の中央値は整数部の桁数を先に絞る（極端に長い整数部でも例外にせず形の違反。混ぜたときは時計の行の判定まで続ける）。
+mut "${RUN_EX}" "${work}/long-median-run.json" 'd["body"]["stats"]["cpu_ns"]["median"] = "__M__"'
+python3 -I -c '
+import sys
+p = sys.argv[1]
+t = open(p).read()
+open(p, "w").write(t.replace("\"__M__\"", "1" * 5000 + ".5"))' "${work}/long-median-run.json"
+run_check "${work}/long-median-run.json"
+judge "input: a median with a very long integer part is a violation" 1 "" "field body.stats.cpu_ns.median: invalid value" "!Traceback"
+run_check --session "${CS}/session.json" --clock "${RC_F}" "${work}/long-median-run.json"
+judge "clock: a run with a very long median is excluded and the clock line is judged" 1 "session: eligible${NL}run 1: excluded: invalid-shape${NL}clock 1: eligible" "!Traceback"
+rm "${work}/long-median-run.json"
 # `--clock` なしは従来どおり、壊れた run で止まる（終了コード 1、run の行を出さない）。
 printf '%s' '{"run_id":' >"${work}/broken-run.json"
 run_check --session "${CS}/session.json" "${work}/broken-run.json"
