@@ -256,7 +256,10 @@ def read_path(path):
     except OSError:
         unreadable()
     try:
-        st = os.fstat(parent_fd)
+        try:
+            st = os.fstat(parent_fd)
+        except OSError:
+            unreadable()
         if not only_mine(st, parent_fd, unsafe_dir):
             unsafe_dir()
         name = os.path.basename(real)

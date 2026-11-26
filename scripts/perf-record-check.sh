@@ -357,9 +357,12 @@ def require_private_entry(dir_fd, name, st):
         if e.errno in (errno.EACCES, errno.EPERM):
             open_denied(dir_fd, name)
             return
-        raise UnsafeFile()
+        raise CheckFailed()
     try:
-        fst = os.fstat(fd)
+        try:
+            fst = os.fstat(fd)
+        except OSError:
+            raise CheckFailed()
         if (fst.st_dev, fst.st_ino) != (st.st_dev, st.st_ino) or fd_has_acl(fd) is not False:
             raise UnsafeFile()
     finally:
@@ -427,9 +430,9 @@ def load_raw(path, what):
     try:
         st0 = os.stat(path)
     except OSError as e:
-        # 置き場を検索できないものは欠けと区別する（[`NoAccess`]。`--clock` と混ぜたときもその run の除外にしない）。
-        if e.errno in (errno.EACCES, errno.EPERM):
-            raise NoAccess()
+        # 名前が無いときだけ欠け。置き場を検索できない・確かめられないものは区別する（[`lookup_failed`]。`--clock` と
+        # 混ぜたときもその run の除外にしない）。
+        lookup_failed(e)
         raise Fatal(2, "error: %s not found or unreadable" % what)
     if not stat.S_ISREG(st0.st_mode):
         raise Fatal(1, "error: %s is not a regular file" % what)
@@ -442,7 +445,8 @@ def load_raw(path, what):
         name = os.path.basename(real)
         try:
             st = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
-        except OSError:
+        except OSError as e:
+            lookup_failed(e)
             raise Fatal(2, "error: %s not found or unreadable" % what)
         if not stat.S_ISREG(st.st_mode) or (st.st_dev, st.st_ino) != (st0.st_dev, st0.st_ino):
             raise Fatal(2, "error: %s not found or unreadable" % what)
@@ -976,10 +980,13 @@ def open_dir(name, dir_fd=None, follow=False):
         lookup_failed(e)
         return None
     try:
-        if stat.S_ISDIR(os.fstat(fd).st_mode):
-            return fd
+        is_dir = stat.S_ISDIR(os.fstat(fd).st_mode)
     except OSError:
-        pass
+        # 開いた記述子のメタデータを取れないものは欠けにしない。
+        os.close(fd)
+        raise CheckFailed()
+    if is_dir:
+        return fd
     os.close(fd)
     return None
 
@@ -1020,11 +1027,15 @@ def open_placed(dir_fd, name):
             raise OutOfFds()
         if e.errno in (errno.EACCES, errno.EPERM):
             open_denied(dir_fd, name)
-        return ("missing" if e.errno in (errno.ENOENT, errno.ELOOP, errno.ENOTDIR) else "unreadable"), None
+            return "unreadable", None
+        if e.errno in ABSENT_ERRNOS:
+            return "missing", None
+        raise CheckFailed()
     try:
         regular = stat.S_ISREG(os.fstat(fd).st_mode)
     except OSError:
-        regular = False
+        os.close(fd)
+        raise CheckFailed()
     if not regular:
         os.close(fd)
         return "missing", None
@@ -1044,7 +1055,7 @@ def same_dir(fd_a, path):
     try:
         a, b = os.fstat(fd_a), os.fstat(fd_b)
     except OSError:
-        return False
+        raise CheckFailed()
     finally:
         os.close(fd_b)
     return (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino)
