@@ -450,6 +450,7 @@ for pair in \
   'unavailable missing|del d["unavailable"]'; do
   clk "clock: probe shape: ${pair%%|*}" 1 "clock 1: excluded: probe-invalid" 'pass' 'pass' "${pair#*|}"
 done
+clk "clock: probe reference key order does not matter" 0 "clock 1: eligible" 'pass' 'd["reference"] = dict(reversed(list(d["reference"].items())))' 'pass'
 clk "clock: probe reference null is unavailable" 1 "clock 1: excluded: unavailable-field" 'pass' 'd["reference"]["sleep_minutes"] = None; d["unavailable"] = ["reference.sleep_minutes"]' 'pass'
 
 # 時計の行 2 つ・run との組み合わせ
@@ -490,6 +491,18 @@ misuse "clock: missing file in clock dir" --session "${CS}/session.json" --clock
 misuse "clock: directory in clock dir" --session "${CS}/session.json" --clock "${CS}/clock/nested"
 misuse "clock: --clock without value" --session "${CS}/session.json" --clock
 rm -rf "${CS}/clock/nested" "${CS}/clock/link.json" "${CS}/rc-outside.json"
+# 途中のリンクと `..` を含むパスは、OS の解決の順で親を開いて照らす（文字列で `..` を畳んだ先の同名のファイルを判定しない）。
+mkdir -p "${work}/cs-elsewhere/inner"
+cp "${RC_F}" "${work}/cs-elsewhere/rc.json"
+ln -s "${work}/cs-elsewhere/inner" "${CS}/clock/lnk"
+misuse "clock: path with a symlink and dot-dot resolving outside" --session "${CS}/session.json" --clock "${CS}/clock/lnk/../rc.json"
+rm "${CS}/clock/lnk"
+rm -rf "${work}/cs-elsewhere"
+# 回のディレクトリそのものがリンクでも、その先の回の clock/ の行は判定できる。
+ln -s "${CS}" "${work}/cs-link"
+run_check --session "${work}/cs-link/session.json" --clock "${work}/cs-link/clock/rc.json"
+judge "clock: session directory reached through a symlink" 0 "session: eligible${NL}clock 1: eligible"
+rm "${work}/cs-link"
 # clock/ 自体が回の外を指すリンクなら、その先のファイルは置き場の検査を通らない。
 mkdir "${work}/cs-outside-clock"
 cp "${RC_F}" "${work}/cs-outside-clock/rc.json"

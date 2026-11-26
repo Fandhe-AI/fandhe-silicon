@@ -27,8 +27,10 @@
 #   `--clock` を 1 つ以上渡したときだけ見る（渡さなければ出力は従来と同じで、`logs/` も読まない）。
 #   `--session` なしの `--clock` は誤用（終了コード 2）。各ファイルは回の記録のディレクトリ直下の
 #   `clock/`（リンクでない実体のディレクトリ）の通常のファイルでなければならない（実パスで比べる。違えば終了コード 2・
-#   出力の前に止める）。回のディレクトリ・`clock/`・`logs/` は記述子で開いて持ち、ファイルはその記述子を基準に
-#   リンクをたどらず・待たずに開いて、開いた記述子が通常のファイルであることを確かめてから同じ記述子で読む。
+#   出力の前に止める）。回のディレクトリ（それ自体のリンクはたどる）・`clock/`・`logs/` は記述子で開いて持ち、
+#   回の記録（形の検査には同じ記述子を `/dev/fd/<番号>` で渡す）・`runs/`・時計の行・probe はその記述子から参照する。
+#   時計の行と probe は、置き場の検査で取った身元（dev と inode）を、リンクをたどらず・待たずに開いた記述子の fstat と
+#   照らし、同じ通常のファイルであることを確かめてから同じ記述子で読む。渡したパスの親は OS の解決の順で開いて照らす。
 #   読めないときはその行を invalid-shape にして次の行へ進む。
 #   回の前後の環境は `logs/probe-before.json`・`logs/probe-after.json`（`metal-session.sh probe` の出力）から読む
 #   （`logs/` も同じくリンクでない実体のディレクトリに限り、その直下のリンクでない通常のファイルでない probe は
@@ -599,14 +601,16 @@ def check_clock(data):
 
 # 置き場を確かめたものと読むものを一致させるため、回のディレクトリ・`clock/`・`logs/` は記述子で開いて持ち、
 # ファイルはその記述子を基準に 1 部品の名前で開く。リンクはたどらず（O_NOFOLLOW）、FIFO などで待たない（O_NONBLOCK）。
-DIR_FLAGS = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
-FILE_FLAGS = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+DIR_FLAGS = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+FILE_FLAGS = os.O_RDONLY | NOFOLLOW | getattr(os, "O_NONBLOCK", 0)
 
 
-def open_dir(name, dir_fd=None):
-    """ディレクトリを開いて記述子を返す（`dir_fd` があればその直下の 1 部品。リンクはたどらない）。開けなければ None。"""
+def open_dir(name, dir_fd=None, follow=False):
+    """ディレクトリを開いて記述子を返す（`dir_fd` があればその直下の 1 部品）。`follow` が偽なら末尾のリンクはたどらない。
+    開けなければ None。"""
     try:
-        fd = os.open(name, DIR_FLAGS, dir_fd=dir_fd)
+        fd = os.open(name, DIR_FLAGS | (0 if follow else NOFOLLOW), dir_fd=dir_fd)
     except OSError:
         return None
     try:
@@ -618,28 +622,43 @@ def open_dir(name, dir_fd=None):
     return None
 
 
-def is_placed(dir_fd, name):
-    """`dir_fd` の直下の `name` が、リンクでない通常のファイルとして今あるか（読む前の置き場の確かめ）。"""
+def placed_identity(dir_fd, name):
+    """`dir_fd` の直下の `name` が、リンクでない通常のファイルとして今あれば、その身元（dev と inode）。無ければ None。"""
     try:
-        return stat.S_ISREG(os.stat(name, dir_fd=dir_fd, follow_symlinks=False).st_mode)
+        st = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+    except OSError:
+        return None
+    return (st.st_dev, st.st_ino) if stat.S_ISREG(st.st_mode) else None
+
+
+def same_dir(fd_a, path):
+    """`path` を OS の解決の順でディレクトリとして開き、記述子 `fd_a` と同じディレクトリか（dev と inode）。"""
+    fd_b = open_dir(path, follow=True)
+    if fd_a is None or fd_b is None:
+        if fd_b is not None:
+            os.close(fd_b)
+        return False
+    try:
+        a, b = os.fstat(fd_a), os.fstat(fd_b)
     except OSError:
         return False
+    finally:
+        os.close(fd_b)
+    return (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino)
 
 
-def read_at(dir_fd, name, what):
-    """`dir_fd` の直下の `name` を開き、開いた記述子が通常のファイルであることを fstat で確かめて、同じ記述子から読む。
-
-    開けない・通常のファイルでない・大きすぎる・JSON でないときは Fatal（値は出さない）。"""
-    try:
-        fd = os.open(name, FILE_FLAGS, dir_fd=dir_fd)
-    except OSError:
-        raise Fatal(2, "error: %s not found or unreadable" % what)
+def read_fd(fd, what, ident=None):
+    """開いた記述子 `fd` が通常のファイルで（`ident` があればその身元と同じで）あることを fstat で確かめ、先頭から読んで
+    厳格に JSON として解く。違う・大きすぎる・読めない・JSON でないときは Fatal（値は出さない）。"""
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise Fatal(1, "error: %s is not a regular file" % what)
+        if ident is not None and (st.st_dev, st.st_ino) != ident:
+            raise Fatal(1, "error: %s changed after the placement check" % what)
         if st.st_size > MAX_BYTES:
             raise Fatal(1, "error: %s too large" % what)
+        os.lseek(fd, 0, os.SEEK_SET)
         chunks, total = [], 0
         while total <= MAX_BYTES:
             chunk = os.read(fd, MAX_BYTES + 1 - total)
@@ -649,9 +668,20 @@ def read_at(dir_fd, name, what):
             total += len(chunk)
     except OSError:
         raise Fatal(2, "error: %s not found or unreadable" % what)
+    return parse_bytes(b"".join(chunks), what)
+
+
+def read_at(dir_fd, name, what, ident):
+    """`dir_fd` の直下の `name` をリンクをたどらず・待たずに開き、置き場の検査で取った身元 `ident` と同じ通常のファイルで
+    あることを fstat で確かめてから、同じ記述子から読む（[`read_fd`]）。開けないときも Fatal。"""
+    try:
+        fd = os.open(name, FILE_FLAGS, dir_fd=dir_fd)
+    except OSError:
+        raise Fatal(2, "error: %s not found or unreadable" % what)
+    try:
+        return read_fd(fd, what, ident)
     finally:
         os.close(fd)
-    return parse_bytes(b"".join(chunks), what)
 
 
 REFERENCE_KEYS = ["sleep_minutes", "display_sleep_minutes", "disk_sleep_minutes"]
@@ -662,10 +692,11 @@ def read_probe(logs_fd, name):
 
     `logs/` が回のディレクトリの直下のリンクでない実体のディレクトリで、`name` がその直下のリンクでない通常のファイルの
     ときだけ読む（回の外を指すリンクは無いものとして扱う）。読むのは確かめた記述子からの 1 部品の名前。"""
-    if logs_fd is None or not is_placed(logs_fd, name):
+    ident = placed_identity(logs_fd, name) if logs_fd is not None else None
+    if ident is None:
         return "missing", None
     try:
-        d = read_at(logs_fd, name, "probe")
+        d = read_at(logs_fd, name, "probe", ident)
     except Fatal:
         return "invalid", None
     if type(d) is not dict or not all(k in d for k in PROBE_KEYS + ("reference", "unavailable", "not_probed")):
@@ -674,7 +705,7 @@ def read_probe(logs_fd, name):
     if type(un) is not list or not all(type(x) is str for x in un):
         return "invalid", None
     ref = d["reference"]
-    if type(ref) is not dict or list(ref.keys()) != REFERENCE_KEYS or not all(is_opt_uint(v) for v in ref.values()):
+    if type(ref) is not dict or sorted(ref.keys()) != sorted(REFERENCE_KEYS) or not all(is_opt_uint(v) for v in ref.values()):
         return "invalid", None
     np = d["not_probed"]
     if type(np) is not list or not all(type(x) is str for x in np):
@@ -780,37 +811,62 @@ def main():
 
     # 時計の行の置き場の検査は出力の前に済ませる（誤用は標準出力を空のまま終了コード 2）。`clock/` は回のディレクトリの
     # 直下の実体のディレクトリに限り（回の外を指すリンクは拒む）、後で読むのは置き場を確かめた実パス。
-    base_fd = open_dir(os.path.dirname(os.path.abspath(args.session))) if clocks else None
+    # `--clock` があるときは、回のディレクトリを OS の解決の順で 1 回だけ開いて持ち（回のディレクトリ自体のリンクは
+    # たどる）、回の記録・`runs/`・`clock/`・`logs/` をすべてこの記述子から参照する（途中で入れ替わった別の回と混ぜない）。
+    base_fd = None
+    session_fd = None
+    if clocks:
+        base_fd = open_dir(os.path.dirname(args.session) or ".", follow=True)
+        name = os.path.basename(args.session)
+        try:
+            if base_fd is None or name in ("", ".", ".."):
+                raise OSError()
+            session_fd = os.open(name, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0), dir_fd=base_fd)
+        except OSError:
+            raise Fatal(2, "error: session record not found or unreadable")
     clock_fd = open_dir("clock", dir_fd=base_fd) if base_fd is not None else None
     placed = []
     for c in clocks:
-        # 渡したパスの親が、開いた `clock/` と同じディレクトリで、名前がその直下のリンクでない通常のファイルであること。
+        # 渡したパスの親を OS の解決の順で開いて、持っている `clock/` と同じディレクトリであることと、名前がその直下の
+        # リンクでない通常のファイルであることを確かめ、身元（dev と inode）を取っておく（読むときに照らす）。
         name = os.path.basename(c)
-        try:
-            parent = os.stat(os.path.dirname(os.path.abspath(c)))
-            held = os.fstat(clock_fd) if clock_fd is not None else None
-        except OSError:
-            parent = held = None
-        same = held is not None and (parent.st_dev, parent.st_ino) == (held.st_dev, held.st_ino)
-        if not same or name in ("", ".", "..") or not is_placed(clock_fd, name):
+        ident = placed_identity(clock_fd, name) if clock_fd is not None and name not in ("", ".", "..") else None
+        if ident is None or not same_dir(clock_fd, os.path.dirname(c) or "."):
             raise Fatal(2, "error: --clock must be a regular file directly under clock/ next to the session record")
-        placed.append(name)
+        placed.append((name, ident))
 
-    # 回の記録の形は session-record-check.sh に任せる（同じ検査を二重に書かない）。
+    # 回の記録の形は session-record-check.sh に任せる（同じ検査を二重に書かない）。`--clock` があるときは、開いた記述子を
+    # `/dev/fd/<番号>` で渡し、形の検査と判定に同じファイルのバイト列を使う。
     checker = os.path.join(here, "session-record-check.sh")
-    r = subprocess.run(["bash", checker, args.session], stdout=subprocess.DEVNULL)
+    if session_fd is not None:
+        os.lseek(session_fd, 0, os.SEEK_SET)
+        r = subprocess.run(
+            ["bash", checker, "/dev/fd/%d" % session_fd], stdout=subprocess.DEVNULL, pass_fds=(session_fd,)
+        )
+    else:
+        r = subprocess.run(["bash", checker, args.session], stdout=subprocess.DEVNULL)
     if r.returncode != 0:
         sys.exit(r.returncode)
-    session = load(args.session, "session record")
+    if session_fd is not None:
+        session = read_fd(session_fd, "session record")
+    else:
+        session = load(args.session, "session record")
 
-    # 実在の検査。パスは回の記録の場所から決め（cwd に依存しない）、ID も番号でしか出力しない。
+    # 実在の検査。パスは回の記録の場所から決め（cwd に依存しない）、ID も番号でしか出力しない。`--clock` があるときは
+    # 持っている回のディレクトリの記述子から `runs/` を開いて見る。
     base = os.path.dirname(os.path.abspath(args.session))
+    runs_fd = open_dir("runs", dir_fd=base_fd, follow=True) if base_fd is not None else None
     missing = []
     for n, rid in enumerate(session["run_ids"], 1):
         if not is_id(rid):
             raise Fatal(1, "error: session record has an invalid run id")
         try:
-            found = stat.S_ISREG(os.stat(os.path.join(base, "runs", rid + ".json")).st_mode)
+            if base_fd is not None:
+                if runs_fd is None:
+                    raise OSError()
+                found = stat.S_ISREG(os.stat(rid + ".json", dir_fd=runs_fd).st_mode)
+            else:
+                found = stat.S_ISREG(os.stat(os.path.join(base, "runs", rid + ".json")).st_mode)
         except OSError:
             found = False
         if not found:
@@ -858,9 +914,9 @@ def main():
             bad += 1
 
     probes = None
-    for i, name in enumerate(placed, 1):
+    for i, (name, ident) in enumerate(placed, 1):
         try:
-            data = read_at(clock_fd, name, "clock record")
+            data = read_at(clock_fd, name, "clock record", ident)
             viol = check_clock(data)
         except Fatal as f:
             # 置き場は確かめ済みなので、読めない（権限・形）ことはその行の除外にして、次の行の判定を続ける。
