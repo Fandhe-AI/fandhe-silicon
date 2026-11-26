@@ -424,10 +424,17 @@ const T13_CHILD_PATH: &str = "MEASURE_PERF_T13_CHILD_PATH";
 
 #[test]
 fn t13_write_new_does_not_overwrite() {
-    // 下の umask 000 の子として呼ばれたときは、渡されたパスへ書くだけで終える。
+    // 下の umask 000 の子として呼ばれたときは、渡されたパスへ `write_new` で書き、同じ場所に mode を指定しない対照の
+    // ファイルも作って終える。
     #[cfg(unix)]
     if let Some(p) = std::env::var_os(T13_CHILD_PATH) {
-        write_new(std::path::Path::new(&p), &record(Label::Ok, false)).unwrap();
+        let p = std::path::PathBuf::from(p);
+        write_new(&p, &record(Label::Ok, false)).unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(p.with_extension("control"))
+            .unwrap();
         return;
     }
     let dir = temp_dir("t13");
@@ -438,7 +445,7 @@ fn t13_write_new_does_not_overwrite() {
     assert_eq!(written, format!("{}\n", r.to_json().unwrap()));
     // unix では作るときに mode `0o644` を指定するので、umask によらず group・other の書き込みのビットは付かない。
     // umask 022 の下では指定が無くても同じ結果になるので、umask 000 にした子のプロセス（同じ試験の実行ファイル）で
-    // 書かせて、指定の mode そのものになることを確かめる（このプロセスの umask は変えず、並ぶ試験に波及させない）。
+    // 書かせる（このプロセスの umask は変えず、並ぶ試験に波及させない）。
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -454,8 +461,19 @@ fn t13_write_new_does_not_overwrite() {
             .status()
             .unwrap();
         assert!(status.success());
-        // 親に継承される ACL（Linux の既定の ACL）があると権限はさらに絞られうるので、完全一致でなく、group・other の
-        // 書き込みのビットが無いことを見る（mode の指定が抜けると umask 000 では 0o666 になり、ここで落ちる）。
+        // 同じ場所で mode を指定せずに作った対照のファイルに group・other の書き込みのビットが付くこと（指定が抜けると
+        // 違いが出る場所であること）を確かめてから、`write_new` の出力にそのビットが無いことを見る。親に継承される ACL
+        // （Linux の既定の ACL）が書き込みを落とす場所では対照にも違いが出ず、この確かめは何も示さないので、試験を落とす。
+        let control = std::fs::metadata(child_path.with_extension("control"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_ne!(
+            control & 0o022,
+            0,
+            "control mode {control:o}: the temp dir drops write bits, so the check cannot tell"
+        );
         let mode = std::fs::metadata(&child_path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode & 0o022, 0, "mode {mode:o}");
     }
