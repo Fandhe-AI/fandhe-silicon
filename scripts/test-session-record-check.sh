@@ -267,6 +267,9 @@ run_check --input-fd 3 3<"${EXAMPLE}"
 judge "input-fd: regular file" 0 "ok: session record shape"
 run_check --input-fd 3 3< <(cat "${EXAMPLE}")
 judge "input-fd: pipe" 0 "ok: session record shape"
+cp "${EXAMPLE}" "${IN_F}"
+run_check --input-fd 0000000003 3<"${IN_F}"
+judge "input-fd: leading zeros" 0 "ok: session record shape"
 mut 'd["zzz"] = 1'
 run_check --input-fd 3 3< <(cat "${IN_F}")
 judge "input-fd: violation through a pipe" 1 "" "FAILED: 1 violation(s)"

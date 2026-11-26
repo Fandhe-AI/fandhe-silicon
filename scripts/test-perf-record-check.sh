@@ -604,6 +604,25 @@ open(sys.argv[1], "w", newline="").write(out)' "${RC_F}" "${pair#*|}"
   run_check --session "${CS}/session.json" --clock "${RC_F}"
   judge "clock: not a single line: ${pair%%|*}" 1 "session: eligible${NL}clock 1: excluded: invalid-shape" "not a single line" "FAILED:"
 done
+# 時計の 1 行の大きさの上限は run の記録（8 MiB）でなく、書き出しの形から出した上限（約 30 MB）。
+# 末尾の空白で 9 MiB にした 1 行は採り、上限を超えた 1 行は形の違反にする。
+for pair in '9 MiB|0|clock 1: eligible|' '31 MB|1|clock 1: excluded: invalid-shape|too large'; do
+  size="${pair%%|*}"; rest="${pair#*|}"
+  want="${rest%%|*}"; rest="${rest#*|}"
+  line="${rest%%|*}"; part="${rest#*|}"
+  cs_reset 'pass' 'pass' 'pass'
+  python3 -I -c '
+import sys
+n = 9 * 1024 * 1024 if sys.argv[2] == "9 MiB" else 31000000
+t = open(sys.argv[1]).read().rstrip("\n")
+open(sys.argv[1], "w").write(t + " " * (n - len(t)) + "\n")' "${RC_F}" "${size}"
+  run_check --session "${CS}/session.json" --clock "${RC_F}"
+  if [ -n "${part}" ]; then
+    judge "clock: size limit: ${size}" "${want}" "session: eligible${NL}${line}" "${part}"
+  else
+    judge "clock: size limit: ${size}" "${want}" "session: eligible${NL}${line}"
+  fi
+done
 # `--clock` なしでは回の記録のパスを子へ `--` の後に渡す。オプションに似た名前でも子が同じファイルを検査する。
 cs_reset 'pass' 'pass' 'pass'
 mut "${SESSION_EX}" "${CS}/--input-fd" 'd["run_ids"] = []'

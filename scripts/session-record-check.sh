@@ -160,7 +160,8 @@ def main():
     if args.input_fd is not None:
         # 記述子の番号は 3 以上の 10 進（0 は Python 本体を渡すヒアドキュメント、1・2 は出力）。値は出力に出さない。
         fd = args.input_fd
-        if not (fd.isascii() and fd.isdigit() and len(fd) <= 9 and int(fd) >= 3):
+        # 先頭のゼロは除いて桁数を見る（`0000000003` も 3）。9 桁までなら記述子の型に収まる。
+        if not (fd.isascii() and fd.isdigit() and len(fd.lstrip("0")) <= 9 and int(fd) >= 3):
             print("error: --input-fd needs a descriptor number of 3 or more", file=sys.stderr)
             sys.exit(2)
         fd = int(fd)

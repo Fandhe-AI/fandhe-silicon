@@ -27,7 +27,8 @@
 #   `--clock` を 1 つ以上渡したときだけ見る（渡さなければ出力は従来と同じで、`logs/` も読まない）。
 #   `--session` なしの `--clock` は誤用（終了コード 2）。各ファイルは回の記録のディレクトリ直下の
 #   `clock/`（リンクでない実体のディレクトリ）の通常のファイルでなければならない（実パスで比べる。違えば終了コード 2・
-#   出力の前に止める）。中身は 1 行（末尾の改行は 1 つまで。CR を含まない）で、複数行は invalid-shape。回のディレクトリ（それ自体のリンクはたどる）・`clock/`・`logs/` は記述子で開いて持ち、
+#   出力の前に止める）。中身は 1 行（末尾の改行は 1 つまで。CR を含まない）で、複数行は invalid-shape。大きさの上限は
+#   run の記録（8 MiB）でなく、書き出しの形から出した時計の 1 行の上限（定数 `CLOCK_MAX_BYTES`。約 30 MB）。回のディレクトリ（それ自体のリンクはたどる）・`clock/`・`logs/` は記述子で開いて持ち、
 #   回の記録（直下のリンクでない通常のファイルに限り、1 回だけ読んだバイト列をパイプで形の検査〔`--input-fd`〕に
 #   渡し、判定にも同じバイト列を使う）・`runs/`（`runs/` も `<ID>.json` もリンクをたどらない）・
 #   時計の行・probe はその記述子から参照する。
@@ -188,9 +189,9 @@ def load(path, what):
     return parse_bytes(raw, what)
 
 
-def parse_bytes(raw, what):
-    """読んだバイト列を厳格に JSON として解く。失敗は Fatal（値は出さない）。"""
-    if len(raw) > MAX_BYTES:
+def parse_bytes(raw, what, limit=MAX_BYTES):
+    """読んだバイト列（`limit` バイトまで）を厳格に JSON として解く。失敗は Fatal（値は出さない）。"""
+    if len(raw) > limit:
         raise Fatal(1, "error: %s too large" % what)
     try:
         text = raw.decode("ascii")
@@ -539,6 +540,10 @@ CLOCK_KEYS = [
 CLOCK_TASK_ID = "TASK-2950"
 CLOCK_NAME = "cpu-instant"
 CLOCK_READINGS = 1000000
+# 時計の 1 行の大きさの上限。書き出し（`write_summary_json`）の形から出す: 差の組は値の昇順で重複せず、回数の和が
+# 読みの数 - 1 なので組は高々 999,999 個。1 組は区切りを含めて高々 `[<u64 の最大 20 桁>,<回数の最大 6 桁>],` の 30 バイト。
+# 組の外の欄（鍵と、長さの決まった値・64 文字までの ID）は 1 KiB に収まるので、余裕を見て 4 KiB を足す。
+CLOCK_MAX_BYTES = (CLOCK_READINGS - 1) * len("[18446744073709551615,999999],") + 4096
 LOAD_RE = re.compile(r"[0-9]{1,6}(\.[0-9]{1,3})?")
 PROBE_KEYS = ("utc", "power_source", "low_power_mode", "thermal_warning", "loadavg")
 
@@ -650,7 +655,7 @@ def same_dir(fd_a, path):
     return (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino)
 
 
-def read_raw(fd, what, ident=None):
+def read_raw(fd, what, ident=None, limit=MAX_BYTES):
     """開いた記述子 `fd` が通常のファイルで（`ident` があればその身元と同じで）あることを fstat で確かめてから、先頭から
     上限つきで 1 回だけ読んでバイト列を返す。違う・大きすぎる・読めないときは Fatal（値は出さない）。"""
     try:
@@ -659,12 +664,12 @@ def read_raw(fd, what, ident=None):
             raise Fatal(1, "error: %s is not a regular file" % what)
         if ident is not None and (st.st_dev, st.st_ino) != ident:
             raise Fatal(1, "error: %s changed after the placement check" % what)
-        if st.st_size > MAX_BYTES:
+        if st.st_size > limit:
             raise Fatal(1, "error: %s too large" % what)
         os.lseek(fd, 0, os.SEEK_SET)
         chunks, total = [], 0
-        while total <= MAX_BYTES:
-            chunk = os.read(fd, MAX_BYTES + 1 - total)
+        while total <= limit:
+            chunk = os.read(fd, limit + 1 - total)
             if not chunk:
                 break
             chunks.append(chunk)
@@ -672,12 +677,12 @@ def read_raw(fd, what, ident=None):
     except OSError:
         raise Fatal(2, "error: %s not found or unreadable" % what)
     raw = b"".join(chunks)
-    if len(raw) > MAX_BYTES:
+    if len(raw) > limit:
         raise Fatal(1, "error: %s too large" % what)
     return raw
 
 
-def read_at_raw(dir_fd, name, what, ident):
+def read_at_raw(dir_fd, name, what, ident, limit=MAX_BYTES):
     """`dir_fd` の直下の `name` をリンクをたどらず・待たずに開き、置き場の検査で取った身元 `ident` と同じ通常のファイルで
     あることを fstat で確かめてから、同じ記述子から上限つきで読んだバイト列を返す（[`read_raw`]）。開けないときも Fatal。"""
     try:
@@ -685,7 +690,7 @@ def read_at_raw(dir_fd, name, what, ident):
     except OSError:
         raise Fatal(2, "error: %s not found or unreadable" % what)
     try:
-        return read_raw(fd, what, ident)
+        return read_raw(fd, what, ident, limit)
     finally:
         os.close(fd)
 
@@ -961,12 +966,12 @@ def main():
     probes = None
     for i, (name, ident) in enumerate(placed, 1):
         try:
-            raw = read_at_raw(clock_fd, name, "clock record", ident)
+            raw = read_at_raw(clock_fd, name, "clock record", ident, CLOCK_MAX_BYTES)
             # bin が書くのは 1 行（末尾の改行は 1 つまで）。整形し直した複数行は形の違反にする。
             body = raw[:-1] if raw.endswith(b"\n") else raw
             if b"\n" in body or b"\r" in body:
                 raise Fatal(1, "error: clock record is not a single line")
-            data = parse_bytes(raw, "clock record")
+            data = parse_bytes(raw, "clock record", CLOCK_MAX_BYTES)
             viol = check_clock(data)
         except Fatal as f:
             # 置き場は確かめ済みなので、読めない（権限・形）ことはその行の除外にして、次の行の判定を続ける。

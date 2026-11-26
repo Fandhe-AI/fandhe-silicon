@@ -114,12 +114,21 @@ fn work_dir(tag: &str) -> PathBuf {
     panic!("no free work directory name");
 }
 
-/// 100 万回の読みから、書き出しの関数が出す 1 行のバイト列を作る（差は 0 が大半で 41 が 9 回）。
-fn summary_line() -> Vec<u8> {
-    let readings: Vec<u64> = (0..CPU_READINGS as u64)
+/// 差が 0 の大半と 41 の 9 回になる 100 万回の読み。
+fn few_differences() -> Vec<u64> {
+    (0..CPU_READINGS as u64)
         .map(|i| (i / 100_000) * 41)
-        .collect();
-    let resolution = cpu_resolution(&readings).unwrap();
+        .collect()
+}
+
+/// 差が 1 から 999,999 まで 1 回ずつで、すべて異なる 100 万回の読み（書き出しの 1 行が最も長くなる形の 1 つ）。
+fn distinct_differences() -> Vec<u64> {
+    (0..CPU_READINGS as u64).map(|i| i * (i + 1) / 2).collect()
+}
+
+/// 100 万回の読みから、書き出しの関数が出す 1 行のバイト列を作る。
+fn summary_line(readings: &[u64]) -> Vec<u8> {
+    let resolution = cpu_resolution(readings).unwrap();
     let config = Config {
         run_id: Id::parse("example-clock-a").unwrap(),
         session_ref: SessionRef::Session(Id::parse(SESSION).unwrap()),
@@ -134,7 +143,7 @@ fn summary_line() -> Vec<u8> {
 }
 
 /// 合成の回（`session.json`・`runs/`・`clock/`・`logs/`）を作り、`--clock` つきで検査を流して終了コードと標準出力を返す。
-fn verdict(tag: &str, probe_after: &str) -> (Option<i32>, String) {
+fn verdict(tag: &str, readings: &[u64], probe_after: &str) -> (Option<i32>, String) {
     let dir = work_dir(tag);
     for sub in ["runs", "clock", "logs"] {
         std::fs::create_dir(dir.join(sub)).unwrap();
@@ -153,7 +162,7 @@ fn verdict(tag: &str, probe_after: &str) -> (Option<i32>, String) {
     // run_ids の実在の検査は中身を読まない。
     std::fs::write(dir.join("runs/example-run-a.json"), "{}\n").unwrap();
     let line = dir.join("clock/clock-resolution.json");
-    std::fs::write(&line, summary_line()).unwrap();
+    std::fs::write(&line, summary_line(readings)).unwrap();
     std::fs::write(dir.join("logs/probe-before.json"), PROBE_BEFORE).unwrap();
     std::fs::write(dir.join("logs/probe-after.json"), probe_after).unwrap();
     let output = Command::new("bash")
@@ -172,7 +181,7 @@ fn verdict(tag: &str, probe_after: &str) -> (Option<i32>, String) {
 
 #[test]
 fn the_written_line_is_eligible_in_a_synthetic_session() {
-    let (code, stdout) = verdict("eligible", PROBE_AFTER);
+    let (code, stdout) = verdict("eligible", &few_differences(), PROBE_AFTER);
     assert_eq!(code, Some(0), "stdout: {stdout}");
     assert_eq!(stdout, "session: eligible\nclock 1: eligible\n");
 }
@@ -180,10 +189,20 @@ fn the_written_line_is_eligible_in_a_synthetic_session() {
 #[test]
 fn the_written_line_is_excluded_when_the_after_probe_ends_before_the_run() {
     let early = PROBE_AFTER.replace("00:02:30Z", "00:02:15Z");
-    let (code, stdout) = verdict("early-probe", &early);
+    let (code, stdout) = verdict("early-probe", &few_differences(), &early);
     assert_eq!(code, Some(1), "stdout: {stdout}");
     assert_eq!(
         stdout,
         "session: eligible\nclock 1: excluded: outside-probe-window\n"
     );
+}
+
+#[test]
+fn the_written_line_with_every_difference_distinct_is_eligible() {
+    // run の記録の上限（8 MiB）を超える長さの 1 行でも、書き出しの形に合えば検査は形を見て採る。
+    let readings = distinct_differences();
+    assert!(summary_line(&readings).len() > 8 * 1024 * 1024);
+    let (code, stdout) = verdict("distinct", &readings, PROBE_AFTER);
+    assert_eq!(code, Some(0), "stdout: {stdout}");
+    assert_eq!(stdout, "session: eligible\nclock 1: eligible\n");
 }
