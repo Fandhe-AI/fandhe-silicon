@@ -36,7 +36,8 @@ main() {
   log "test-support not in the normal dependencies of measure-clock-resolution"
   local tree
   tree="$(cargo tree --manifest-path measure/Cargo.toml -p measure-clock-resolution -e normal,features --target all --locked)"
-  if grep -q 'feature "test-support"' <<<"${tree}"; then
+  # 外部のコマンドを使わず、bash の文字列の照合で見る（照合の実行の失敗が「無い」に流れない）。
+  if [[ "${tree}" == *'feature "test-support"'* ]]; then
     echo "error: measure-clock-resolution enables the test-only feature test-support through its normal dependencies" >&2
     exit 1
   fi
