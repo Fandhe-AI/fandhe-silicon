@@ -7,10 +7,11 @@
 //! 出力先の祖先と同じ規則（`outdir::judge_dir`。持ち主が自分か root、group・other の書き込みのビットが無いか sticky）で
 //! 確かめ、満たさなければ panic する。これで、作ったディレクトリを他人が改名して同じ名前に別のものを置くことはできない。
 //! macOS では、拡張の ACL が付いていないことも出力先の確認と同じ部品（`outdir::dir_has_acl`）で確かめる。
-//! 片づけは `Drop` で、そのパスがまだ作ったときのディレクトリ（同じ dev・inode）のときだけ再帰で消す。
+//! 作ったディレクトリは消さずに残す。std だけでは、名前の照合から削除までに同じ uid の別のプロセスが置き換えたものを
+//! 消さない形（開いた記述子から相対に消す形）を作れないため、再帰の削除をしない（片づけは一時ディレクトリの掃除に任せる）。
 
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -20,8 +21,8 @@ static SEQUENCE: AtomicU64 = AtomicU64::new(0);
 /// 名前を試す回数の上限（衝突だけで増える）。
 const ATTEMPTS: u32 = 1000;
 
-/// 自分で作った一時ディレクトリ。`Drop` で、自分が作ったこのディレクトリだけを消す。
-pub(crate) struct TempDir(pub(crate) PathBuf, (u64, u64));
+/// 自分で作った一時ディレクトリ。消さずに残す（モジュールの文書を参照）。
+pub(crate) struct TempDir(pub(crate) PathBuf);
 
 /// 一時ディレクトリの実パスを返す。そのパスと祖先が、自分と root 以外に名前を差し替えられない場所でなければ panic する。
 ///
@@ -56,14 +57,6 @@ fn safe_parent() -> PathBuf {
         .clone()
 }
 
-/// ディレクトリの身元（dev・inode）。
-fn id_of(path: &Path) -> Option<(u64, u64)> {
-    std::fs::symlink_metadata(path)
-        .ok()
-        .filter(std::fs::Metadata::is_dir)
-        .map(|m| (m.dev(), m.ino()))
-}
-
 impl TempDir {
     /// 新しいディレクトリを作る。名前が既にあれば別の通し番号で試し、尽きたら panic する。
     pub(crate) fn new(tag: &str) -> Self {
@@ -72,24 +65,12 @@ impl TempDir {
             let n = SEQUENCE.fetch_add(1, Ordering::Relaxed);
             let dir = parent.join(format!("fsil-{tag}-{}-{n}", std::process::id()));
             match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
-                Ok(()) => {
-                    let id = id_of(&dir).expect("cannot inspect the created directory");
-                    return Self(dir, id);
-                }
+                Ok(()) => return Self(dir),
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
                 Err(e) => panic!("cannot create a temporary directory: {e}"),
             }
         }
         panic!("no unused temporary directory name");
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        // 作ったときと同じディレクトリのときだけ消す。消せなくても試験の結果は変えない。
-        if id_of(&self.0) == Some(self.1) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
     }
 }
 
@@ -102,24 +83,4 @@ fn a_temporary_directory_is_private_from_creation() {
     // uid を読む子の起動も、子を起動する試験の錠の中で行う。
     let _serial = crate::process_tests::real_process_guard();
     assert_eq!(Some(meta.uid()), crate::outdir::own_uid());
-}
-
-#[test]
-fn a_directory_put_in_place_of_the_created_one_is_not_removed() {
-    // 元の名前も移動先も、この試験が新しく作った親の中に置く（前からあるエントリに触れない）。
-    let outer = TempDir::new("swap");
-    let path = outer.0.join("made");
-    std::fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&path)
-        .unwrap();
-    let dir = TempDir(path.clone(), id_of(&path).unwrap());
-    let moved = outer.0.join("moved");
-    std::fs::rename(&path, &moved).unwrap();
-    std::fs::create_dir(&path).unwrap();
-    std::fs::write(path.join("keep"), b"keep").unwrap();
-    drop(dir);
-    // 置かれた別のディレクトリは消さない（作ったディレクトリとは身元が違う）。
-    assert_eq!(std::fs::read(path.join("keep")).unwrap(), b"keep");
-    assert!(moved.is_dir());
 }
