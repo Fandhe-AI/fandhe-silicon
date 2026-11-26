@@ -281,7 +281,7 @@ ln -s "${work}/open-dir/session.json" "${work}/session-link.json"
 run_check "${work}/session-link.json"
 judge "input: a link to a record in a private dir is accepted" 0 "ok: session record shape"
 # 記録のファイル自体を自分と root 以外が書き換えられるときも 2（リンクの先の実体で見る）。
-for m in 664 646 666; do
+for m in 664 646 666 222; do
   chmod "${m}" "${work}/open-dir/session.json"
   run_check "${work}/open-dir/session.json"
   judge "input: record with mode ${m} is refused" 2 "" "can be changed by others"

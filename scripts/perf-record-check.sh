@@ -261,6 +261,12 @@ def fd_has_acl(fd):
     return None
 
 
+def mode_only_mine(st):
+    """stat の結果 `st` の持ち主が自分か root で、group・other の書き込みのビットが無いか（ACL は見ない）。開く前に
+    メタデータで見て、読み取りの権限が無いために開けないファイルでも、他人が書き換えられるものを見落とさない。"""
+    return st.st_uid in (os.geteuid(), 0) and not st.st_mode & 0o022
+
+
 def only_mine(fd):
     """開いて持った記述子 `fd` の実体が、持ち主が自分か root で、group・other の書き込みのビットが無く、macOS では
     拡張の ACL が付いていないか（確かめられなければ偽）。"""
@@ -335,6 +341,9 @@ def load_raw(path, what):
             raise Fatal(2, "error: %s not found or unreadable" % what)
         if not stat.S_ISREG(st.st_mode) or (st.st_dev, st.st_ino) != (st0.st_dev, st0.st_ino):
             raise Fatal(2, "error: %s not found or unreadable" % what)
+        # 開く前にメタデータで持ち主と書き込みのビットを見る（読み取りの権限が無く開けないものも見落とさない）。
+        if not mode_only_mine(st):
+            raise UnsafeFile()
         try:
             fd = os.open(name, FILE_FLAGS, dir_fd=parent_fd)
         except OSError as e:
@@ -871,14 +880,19 @@ def open_dir(name, dir_fd=None, follow=False):
 
 def placed_identity(dir_fd, name):
     """`dir_fd` の直下の `name` が、リンクでない通常のファイルとして今あれば、その身元（dev と inode）。無ければ None。
-    権限が足りず確かめられなければ [`NoAccess`]（欠けと区別する）。"""
+    権限が足りず確かめられなければ [`NoAccess`]（欠けと区別する）。ファイルを他人が書き換えられることがメタデータで
+    分かれば、開く前に [`UnsafeFile`]（読み取りの権限が無く開けないものも、記録の違反にせず 2）。"""
     try:
         st = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
     except OSError as e:
         if e.errno in (errno.EACCES, errno.EPERM):
             raise NoAccess()
         return None
-    return (st.st_dev, st.st_ino) if stat.S_ISREG(st.st_mode) else None
+    if not stat.S_ISREG(st.st_mode):
+        return None
+    if not mode_only_mine(st):
+        raise UnsafeFile()
+    return (st.st_dev, st.st_ino)
 
 
 def open_placed(dir_fd, name):

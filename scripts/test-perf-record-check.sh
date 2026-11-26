@@ -607,14 +607,25 @@ chmod 700 "${CS}/runs"
 # 低電力モードの内容へ差し替える偽の形の検査を置き、判定が差し替えの前の内容のままであることを確かめる。
 mkdir "${work}/swap"
 cp "${CHECK}" "${DIR}/lib.sh" "${work}/swap/"
+# 偽の形の検査は `--input-fd` で渡った記述子を読み、差し替えの前のバイト列と一致したときだけ成功する（形の検査にも
+# 同じ内容が届くことを確かめる）。
 cat >"${work}/swap/session-record-check.sh" <<'EOF'
 #!/usr/bin/env bash
+[ "$#" -eq 2 ] && [ "$1" = "--input-fd" ] || exit 3
 python3 -I -c '
-import json, sys
+import json, os, sys
+got = b""
+while True:
+    chunk = os.read(int(sys.argv[3]), 65536)
+    if not chunk:
+        break
+    got += chunk
+if got != open(sys.argv[2], "rb").read():
+    sys.exit(3)
 p = sys.argv[1]
 d = json.load(open(p))
 d["low_power_mode"] = True
-open(p, "w").write(json.dumps(d))' "${SWAP_SESSION}"
+open(p, "w").write(json.dumps(d))' "${SWAP_SESSION}" "${SWAP_EXPECT}" "$2"
 EOF
 for mode in session clock; do
   cs_reset 'pass' 'pass' 'pass'
@@ -624,11 +635,12 @@ for mode in session clock; do
     set -- "$@" --clock "${RC_F}"
     want="session: eligible${NL}clock 1: eligible"
   fi
+  cp "${CS}/session.json" "${work}/swap-expect.json"
   rc=0
-  SWAP_SESSION="${CS}/session.json" "${BASH}" "${work}/swap/perf-record-check.sh" "$@" >"${OUT_F}" 2>"${ERR_F}" </dev/null || rc=$?
+  SWAP_SESSION="${CS}/session.json" SWAP_EXPECT="${work}/swap-expect.json" "${BASH}" "${work}/swap/perf-record-check.sh" "$@" >"${OUT_F}" 2>"${ERR_F}" </dev/null || rc=$?
   judge "${mode}: the session record is read once for the shape check and the verdict" 0 "${want}" "!low-power-mode"
 done
-rm -r "${work}/swap"
+rm -r "${work}/swap" "${work}/swap-expect.json"
 cs_reset 'pass' 'pass' 'pass'
 # 回の記録は読む段で形の検査と同じ上限を当てる（上限を超えれば形の検査を起動せずに 1）。上限の値は両スクリプトで同じ。
 cs_reset 'pass' 'pass' 'pass'
@@ -705,7 +717,8 @@ fi
 chmod 700 "${work}/search-dir"
 rm -r "${work}/search-dir"
 # 採否に使うファイル自体を自分と root 以外が書き換えられるときも 2（ディレクトリに書けない他人でも中身を変えられる）。
-for m in 664 646; do
+# 読み取りの権限が無く開けないもの（222）も、開く前のメタデータで見て 2（記録の違反の 1 にしない）。
+for m in 664 646 222; do
   cs_reset 'pass' 'pass' 'pass'
   mut "${RUN_EX}" "${IN_F}" 'pass'
   chmod "${m}" "${CS}/session.json"
@@ -987,7 +1000,8 @@ open(sys.argv[1], "w").write(eval(sys.argv[2]))' "${RC_F}" "${pair#*|}"
   run_check --session "${CS}/session.json" --clock "${RC_F}"
   judge "clock: written-form limit: ${pair%%|*}" 1 "session: eligible${NL}clock 1: excluded: invalid-shape" "exceeds the limits of the written form" "FAILED:"
 done
-# `--clock` なしでは回の記録のパスを子へ `--` の後に渡す。オプションに似た名前でも子が同じファイルを検査する。
+# オプションに似た名前の回の記録でも、親が開いて 1 回だけ読んだバイト列が子の形の検査に `--input-fd` で渡る（名前を
+# 子のオプションとして読ませない）。
 cs_reset 'pass' 'pass' 'pass'
 mut "${SESSION_EX}" "${CS}/--input-fd" 'd["run_ids"] = []'
 rc=0

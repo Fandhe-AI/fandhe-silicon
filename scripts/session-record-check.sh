@@ -265,6 +265,9 @@ def read_path(path):
             unreadable()
         if not stat.S_ISREG(st.st_mode) or (st.st_dev, st.st_ino) != (st0.st_dev, st0.st_ino):
             unreadable()
+        # 開く前にメタデータで持ち主と書き込みのビットを見る（読み取りの権限が無く開けないものも見落とさない）。
+        if st.st_uid not in (os.geteuid(), 0) or st.st_mode & 0o022:
+            unsafe_file()
         flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
         try:
             fd = os.open(name, flags, dir_fd=parent_fd)
