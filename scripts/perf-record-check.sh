@@ -36,9 +36,11 @@
 #   回の記録（直下のリンクでない通常のファイルに限り、1 回だけ読んだバイト列をパイプで形の検査〔`--input-fd`〕に
 #   渡し、判定にも同じバイト列を使う）・`runs/`（`runs/` も `<ID>.json` もリンクをたどらない）・
 #   時計の行・probe はその記述子から参照する。
-#   時計の行と probe は、置き場の検査で取った身元（dev と inode）を、リンクをたどらず・待たずに開いた記述子の fstat と
-#   照らし、同じ通常のファイルであることを確かめてから同じ記述子で読む。渡したパスの親は OS の解決の順で開いて照らす。
-#   読めないときはその行を invalid-shape にして次の行へ進む。
+#   時計の行は置き場の検査のときにリンクをたどらず・待たずに開き、記述子の fstat が置き場の検査で取った身元（dev と
+#   inode）と同じ通常のファイルであることを確かめて（違えば終了コード 2）、読むまでその記述子を持つ。probe は置き場の検査で
+#   取った身元を、リンクをたどらず・待たずに開いた記述子の fstat と照らしてから同じ記述子で読む。渡したパスの親は OS の
+#   解決の順で開いて照らす。開けない・読めないときはその行を invalid-shape にして次の行へ進む。run の記録も待たずに開き、
+#   同じ記述子で通常のファイルと確かめてから読む。
 #   回の前後の環境は `logs/probe-before.json`・`logs/probe-after.json`（`metal-session.sh probe` の出力）から読む
 #   （`logs/` も同じくリンクでない実体のディレクトリに限り、その直下のリンクでない通常のファイルでない probe は
 #   probe-missing。`reference`〔3 つの整数または null〕・`unavailable`・`not_probed`〔`resident_process_stopped`・`gui_login_state` の
@@ -176,20 +178,16 @@ def bad_const(_):
 
 
 def load(path, what):
-    """ファイルを厳格に読んで JSON の値を返す。失敗は Fatal（値は出さない）。"""
+    """ファイルを待たずに開き（FIFO などに差し替えられても止まらない）、同じ記述子を fstat で通常のファイルと確かめてから
+    上限つきで読み（[`read_raw`]）、厳格に JSON の値を返す。失敗は Fatal（値は出さない）。"""
     try:
-        st = os.stat(path)
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
     except OSError:
         raise Fatal(2, "error: %s not found or unreadable" % what)
-    if not stat.S_ISREG(st.st_mode):
-        raise Fatal(1, "error: %s is not a regular file" % what)
-    if st.st_size > MAX_BYTES:
-        raise Fatal(1, "error: %s too large" % what)
     try:
-        with open(path, "rb") as f:
-            raw = f.read(MAX_BYTES + 1)
-    except OSError:
-        raise Fatal(2, "error: %s not found or unreadable" % what)
+        raw = read_raw(fd, what)
+    finally:
+        os.close(fd)
     return parse_bytes(raw, what)
 
 
@@ -925,12 +923,27 @@ def main():
     placed = []
     for c in clocks:
         # 渡したパスの親を OS の解決の順で開いて、持っている `clock/` と同じディレクトリであることと、名前がその直下の
-        # リンクでない通常のファイルであることを確かめ、身元（dev と inode）を取っておく（読むときに照らす）。
+        # リンクでない通常のファイルであることを確かめ、身元（dev と inode）を取る。続けてリンクをたどらず・待たずに開き、
+        # 開いた記述子が同じ身元の通常のファイルであることを確かめて、読むまでその記述子を持つ（名前を開き直さないので、
+        # 消して同じ inode の番号を使い回した別のファイルに差し替えられても、それを読まない）。
+        misplaced = "error: --clock must be a regular file directly under clock/ next to the session record"
         name = os.path.basename(c)
         ident = placed_identity(clock_fd, name) if clock_fd is not None and name not in ("", ".", "..") else None
         if ident is None or not same_dir(clock_fd, os.path.dirname(c) or "."):
-            raise Fatal(2, "error: --clock must be a regular file directly under clock/ next to the session record")
-        placed.append((name, ident))
+            raise Fatal(2, misplaced)
+        try:
+            fd = os.open(name, FILE_FLAGS, dir_fd=clock_fd)
+        except OSError:
+            fd = None  # 開けない（権限など）。その行の判定で invalid-shape にする。
+        if fd is not None:
+            try:
+                st = os.fstat(fd)
+            except OSError:
+                st = None
+            if st is None or not stat.S_ISREG(st.st_mode) or (st.st_dev, st.st_ino) != ident:
+                os.close(fd)
+                raise Fatal(2, misplaced)
+        placed.append((ident, fd))
 
     # 回の記録の形は session-record-check.sh に任せる（同じ検査を二重に書かない）。`--clock` があるときは、1 回だけ読んだ
     # バイト列をパイプで `--input-fd <番号>` に渡し（ファイルを作らない）、形の検査と判定に同じバイト列を使う。
@@ -1016,9 +1029,14 @@ def main():
             bad += 1
 
     probes = None
-    for i, (name, ident) in enumerate(placed, 1):
+    for i, (ident, fd) in enumerate(placed, 1):
         try:
-            raw = read_at_raw(clock_fd, name, "clock record", ident, CLOCK_MAX_BYTES)
+            if fd is None:
+                raise Fatal(2, "error: clock record not found or unreadable")
+            try:
+                raw = read_raw(fd, "clock record", ident, CLOCK_MAX_BYTES)
+            finally:
+                os.close(fd)
             # bin が書くのは 1 行（末尾の改行は 1 つまで）。整形し直した複数行は形の違反にする。
             body = raw[:-1] if raw.endswith(b"\n") else raw
             if b"\n" in body or b"\r" in body:

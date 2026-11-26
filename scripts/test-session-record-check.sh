@@ -278,7 +278,7 @@ import sys
 sys.stdout.write(" " * (8 * 1024 * 1024 + 1))' >"${IN_F}"
 run_check --input-fd 3 3< <(cat "${IN_F}")
 judge "input-fd: too large through a pipe" 1 "" "input too large"
-misuse "misuse: input-fd not open" --input-fd 9
+misuse "misuse: input-fd not open" --input-fd 9 9<&-
 cp "${EXAMPLE}" "${IN_F}"
 misuse "misuse: input-fd with a path" --input-fd 3 "${EXAMPLE}" 3<"${IN_F}"
 misuse "misuse: input-fd negative" --input-fd -1

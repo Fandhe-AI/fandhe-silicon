@@ -482,6 +482,13 @@ judge "clock: a run that is not JSON is excluded and the clock line is judged" 1
 run_check --session "${CS}/session.json" --clock "${RC_F}" "${work}/no-such-run.json"
 judge "clock: a missing run is excluded and the clock line is judged" 1 "session: eligible${NL}run 1: excluded: invalid-shape${NL}clock 1: eligible" "FAILED:"
 rm "${work}/broken-run.json"
+# run の記録は待たずに開く。FIFO を渡しても書き手を待って止まらず、混ぜたときはその run の除外にする。
+mkfifo "${work}/fifo-run.json"
+run_check --session "${CS}/session.json" --clock "${RC_F}" "${work}/fifo-run.json"
+judge "clock: a fifo run is excluded without waiting and the clock line is judged" 1 "session: eligible${NL}run 1: excluded: invalid-shape${NL}clock 1: eligible" "not a regular file"
+run_check "${work}/fifo-run.json"
+judge "input: a fifo run is rejected without waiting" 1 "" "not a regular file"
+rm "${work}/fifo-run.json"
 # `--clock` なしは従来どおり、壊れた run で止まる（終了コード 1、run の行を出さない）。
 printf '%s' '{"run_id":' >"${work}/broken-run.json"
 run_check --session "${CS}/session.json" "${work}/broken-run.json"
