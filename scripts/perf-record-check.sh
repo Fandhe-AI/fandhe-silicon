@@ -49,6 +49,7 @@
 #   差し替えさせず、`runs/`・`logs/` に名前を足させない）。採否に使うファイル（回の記録・run の記録・時計の行・probe）も、
 #   開いた記述子で同じ条件を確かめ、満たさなければ 2（ディレクトリに書けない他人にファイルの中身を書き換えさせない）。
 #   `runs/` は `--clock` の有無によらず、回の記録のパスの親を OS の解決の順で開いた記述子から開く（字句で畳まない）。
+#   読み取りの権限が無く検索の権限だけがあるディレクトリは検索だけの記述子で開き、検索できなければ欠けにせず 2。
 #   回の記録は開いて記述子を持ったまま時計の行の置き場を確かめ、その後に読む（置き場の誤用の 2 を先に出す）。probe の欄の
 #   集合は `metal-session.sh probe` の出力（8 つ）と完全に一致させる。
 #   probe は 16 KiB まで（定数 `PROBE_MAX_BYTES`。超えれば probe-invalid）で、回との突き合わせを通った行でだけ読む。
@@ -209,6 +210,13 @@ class UnsafeDir(Fatal):
 
     def __init__(self):
         Fatal.__init__(self, 2, "error: a directory holding a record can be changed by others")
+
+
+class NoAccess(Fatal):
+    """記録を置くディレクトリを検索できない（権限の不足。欠けと区別して終了コード 2 で止める）。"""
+
+    def __init__(self):
+        Fatal.__init__(self, 2, "error: a directory holding a record cannot be searched")
 
 
 class UnsafeFile(UnsafeDir):
@@ -808,16 +816,36 @@ def check_clock(data):
 DIR_FLAGS = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
 NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 FILE_FLAGS = os.O_RDONLY | NOFOLLOW | getattr(os, "O_NONBLOCK", 0)
+# 読み取りの権限が無く検索の権限だけがあるディレクトリを開く旗（Linux は O_PATH、macOS は O_SEARCH〔O_EXEC と
+# O_DIRECTORY の組。定数の無い版の Python では値を直に使う〕）。どちらも無い OS では None。
+if hasattr(os, "O_PATH"):
+    SEARCH_FLAGS = os.O_PATH | getattr(os, "O_DIRECTORY", 0)
+elif hasattr(os, "O_SEARCH"):
+    SEARCH_FLAGS = os.O_SEARCH | getattr(os, "O_DIRECTORY", 0)
+elif sys.platform == "darwin":
+    SEARCH_FLAGS = 0x40000000 | getattr(os, "O_DIRECTORY", 0)
+else:
+    SEARCH_FLAGS = None
 
 
 def open_dir(name, dir_fd=None, follow=False):
     """ディレクトリを開いて記述子を返す（`dir_fd` があればその直下の 1 部品）。`follow` が偽なら末尾のリンクはたどらない。
-    開けなければ None。記述子が尽きたときは、入力の欠けと区別して Fatal（終了コード 2）。"""
+    読み取りの権限が無ければ検索だけの記述子で開き直す（[`SEARCH_FLAGS`]。名前の一覧は読まないので検索の権限で足りる）。
+    無ければ None。権限が足りず開けないときは [`NoAccess`]、記述子が尽きたときは [`OutOfFds`]（どちらも入力の欠けと
+    区別して終了コード 2）。"""
+    extra = 0 if follow else NOFOLLOW
     try:
-        fd = os.open(name, DIR_FLAGS | (0 if follow else NOFOLLOW), dir_fd=dir_fd)
+        try:
+            fd = os.open(name, DIR_FLAGS | extra, dir_fd=dir_fd)
+        except PermissionError:
+            if SEARCH_FLAGS is None:
+                raise
+            fd = os.open(name, SEARCH_FLAGS | extra, dir_fd=dir_fd)
     except OSError as e:
         if e.errno in (errno.EMFILE, errno.ENFILE):
             raise OutOfFds()
+        if e.errno in (errno.EACCES, errno.EPERM):
+            raise NoAccess()
         return None
     try:
         if stat.S_ISDIR(os.fstat(fd).st_mode):
@@ -829,10 +857,13 @@ def open_dir(name, dir_fd=None, follow=False):
 
 
 def placed_identity(dir_fd, name):
-    """`dir_fd` の直下の `name` が、リンクでない通常のファイルとして今あれば、その身元（dev と inode）。無ければ None。"""
+    """`dir_fd` の直下の `name` が、リンクでない通常のファイルとして今あれば、その身元（dev と inode）。無ければ None。
+    権限が足りず確かめられなければ [`NoAccess`]（欠けと区別する）。"""
     try:
         st = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
-    except OSError:
+    except OSError as e:
+        if e.errno in (errno.EACCES, errno.EPERM):
+            raise NoAccess()
         return None
     return (st.st_dev, st.st_ino) if stat.S_ISREG(st.st_mode) else None
 
@@ -1193,7 +1224,10 @@ def main():
             if runs_fd is None:
                 raise OSError()
             found = stat.S_ISREG(os.stat(rid + ".json", dir_fd=runs_fd, follow_symlinks=False).st_mode)
-        except OSError:
+        except OSError as e:
+            # 権限が足りず確かめられないものは欠けにしない（2 で止める）。
+            if e.errno in (errno.EACCES, errno.EPERM):
+                raise NoAccess()
             found = False
         if not found:
             missing.append(n)

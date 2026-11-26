@@ -291,6 +291,11 @@ done
 chmod 644 "${work}/open-dir/session.json"
 run_check "${work}/open-dir/session.json"
 judge "input: record with mode 644 is accepted" 0 "ok: session record shape"
+# 読み取りの権限が無く検索の権限だけがある置き場でも読める。
+chmod 300 "${work}/open-dir"
+run_check "${work}/open-dir/session.json"
+judge "input: record in a search-only dir is accepted" 0 "ok: session record shape"
+chmod 700 "${work}/open-dir"
 rm -r "${work}/open-dir" "${work}/session-link.json"
 # macOS では、置き場のディレクトリに拡張の ACL があれば（拒む項目だけでも）2。
 if [ "$(uname -s)" = "Darwin" ]; then

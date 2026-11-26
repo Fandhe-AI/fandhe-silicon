@@ -23,6 +23,7 @@
 #
 # パスで受けた記録は、置き場のディレクトリ（リンクを解いた実体の親）の持ち主が自分か root で group・other の書き込みの
 # ビットが無く、macOS では拡張の ACL が無いときだけ読む（満たさなければ 2）。開いたファイル自体も同じ条件で確かめる。
+# 置き場が読み取りの権限を持たず検索の権限だけを持つときは、検索だけの記述子で開く。
 # 入力の値と表に無い欄の名前は出力に出さない。ファイルを作らず、ネットワークを使わない。
 # 実行環境: 実機（macOS）でも流すので bash 3.2 互換・Python 3.8 以上の標準ライブラリだけ。
 set -euo pipefail
@@ -171,6 +172,17 @@ def unreadable():
     sys.exit(2)
 
 
+# 読み取りの権限が無く検索の権限だけがあるディレクトリを開く旗（Linux は O_PATH、macOS は O_SEARCH〔O_EXEC と
+# O_DIRECTORY の組。定数の無い版の Python では値を直に使う〕）。どちらも無い OS では None。
+if hasattr(os, "O_PATH"):
+    SEARCH_FLAGS = os.O_PATH | getattr(os, "O_DIRECTORY", 0)
+elif hasattr(os, "O_SEARCH"):
+    SEARCH_FLAGS = os.O_SEARCH | getattr(os, "O_DIRECTORY", 0)
+elif sys.platform == "darwin":
+    SEARCH_FLAGS = 0x40000000 | getattr(os, "O_DIRECTORY", 0)
+else:
+    SEARCH_FLAGS = None
+
 # macOS の拡張 ACL の種類（`sys/acl.h` の `ACL_TYPE_EXTENDED`）。
 ACL_TYPE_EXTENDED = 0x00000100
 
@@ -231,8 +243,15 @@ def read_path(path):
     if not stat.S_ISREG(st0.st_mode):
         fail(["error: input is not a regular file"])
     real = os.path.realpath(path)
+    parent = os.path.dirname(real) or "."
     try:
-        parent_fd = os.open(os.path.dirname(real) or ".", os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+        try:
+            parent_fd = os.open(parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+        except PermissionError:
+            # 読み取りの権限が無く検索の権限だけがある置き場は、検索だけの記述子で開く（名前の一覧は読まない）。
+            if SEARCH_FLAGS is None:
+                raise
+            parent_fd = os.open(parent, SEARCH_FLAGS)
     except OSError:
         unreadable()
     try:

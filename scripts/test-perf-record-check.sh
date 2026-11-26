@@ -591,6 +591,33 @@ judge "clock: runs dir writable by others is refused" 2 "" "can be changed by ot
 run_check --session "${CS}/session.json"
 judge "session: runs dir writable by others is refused" 2 "" "can be changed by others"
 chmod 700 "${CS}/runs"
+# 読み取りの権限が無く検索の権限だけがある置き場でも、名前は引ける（欠けにしない）。検索できなければ欠けにせず 2。
+cs_reset 'pass' 'pass' 'pass'
+chmod 300 "${CS}/runs"
+run_check --session "${CS}/session.json" --clock "${RC_F}"
+judge "clock: a search-only runs dir is used" 0 "session: eligible${NL}clock 1: eligible"
+run_check --session "${CS}/session.json"
+judge "session: a search-only runs dir is used" 0 "session: eligible"
+chmod 600 "${CS}/runs"
+run_check --session "${CS}/session.json" --clock "${RC_F}"
+judge "clock: an unsearchable runs dir stops with 2 (not run-record-missing)" 2 "" "cannot be searched" "!run-record-missing"
+run_check --session "${CS}/session.json"
+judge "session: an unsearchable runs dir stops with 2 (not run-record-missing)" 2 "" "cannot be searched" "!run-record-missing"
+chmod 700 "${CS}/runs"
+chmod 300 "${CS}/logs"
+run_check --session "${CS}/session.json" --clock "${RC_F}"
+judge "clock: a search-only logs dir is used" 0 "session: eligible${NL}clock 1: eligible"
+chmod 600 "${CS}/logs"
+run_check --session "${CS}/session.json" --clock "${RC_F}"
+judge "clock: an unsearchable logs dir stops with 2 (not probe-missing)" 2 "session: eligible" "cannot be searched" "!probe-missing"
+chmod 700 "${CS}/logs"
+mkdir "${work}/search-dir"
+mut "${RUN_EX}" "${work}/search-dir/run.json" 'pass'
+chmod 300 "${work}/search-dir"
+run_check "${work}/search-dir/run.json"
+judge "input: run record in a search-only dir is accepted" 0 "ok: run record shape"
+chmod 700 "${work}/search-dir"
+rm -r "${work}/search-dir"
 # 採否に使うファイル自体を自分と root 以外が書き換えられるときも 2（ディレクトリに書けない他人でも中身を変えられる）。
 for m in 664 646; do
   cs_reset 'pass' 'pass' 'pass'
