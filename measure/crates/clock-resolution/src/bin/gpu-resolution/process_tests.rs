@@ -980,11 +980,15 @@ pub(crate) mod real {
         drop(write_end);
         let closed = Instant::now();
         // `TERM` は無視され、`KILL` は 1 秒後。0.5 秒の時点ではまだ居る。
+        // 観測を終えた時刻が 0.9 秒より前のときだけ判定する（試験の側の遅れで 1 秒を過ぎた観測を、早い `KILL` と取り違えない）。
         std::thread::sleep(Duration::from_millis(500));
-        assert!(
-            live_in_group(&group) >= 1,
-            "the group must survive TERM until the KILL after one second"
-        );
+        let alive = live_in_group(&group);
+        if closed.elapsed() < Duration::from_millis(900) {
+            assert!(
+                alive >= 1,
+                "the group must survive TERM until the KILL after one second"
+            );
+        }
         while live_in_group(&group) != 0 {
             assert!(
                 closed.elapsed() < Duration::from_secs(8),
