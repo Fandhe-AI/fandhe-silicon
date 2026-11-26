@@ -204,15 +204,19 @@ fn new_private_dir(d: &Path) -> std::io::Result<()> {
     std::fs::DirBuilder::new().create(d)
 }
 
-/// `p` へ `contents` を書き、unix では mode を `0o600` にする（検査は採否に使う記録のファイルを自分と root 以外が
-/// 書き換えられると 2 で止めるので、umask によらず group・other の書き込みのビットを外す）。
+/// `p` を新しく作って `contents` を書く（既にあれば失敗。リンクの先も含めて既存のものに触れない）。unix では作るときから
+/// mode `0o600`（検査は採否に使う記録のファイルを自分と root 以外が書き換えられると 2 で止めるので、umask によらず
+/// group・other の書き込みのビットを付けない。作った後に権限を変えない）。
 fn write_private(p: &Path, contents: impl AsRef<[u8]>) {
-    std::fs::write(p, contents).unwrap();
+    use std::io::Write;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o600)).unwrap();
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
     }
+    opts.open(p).unwrap().write_all(contents.as_ref()).unwrap();
 }
 
 fn repo_path(rel: &str) -> PathBuf {

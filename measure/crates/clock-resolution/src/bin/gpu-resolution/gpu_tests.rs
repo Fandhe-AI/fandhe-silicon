@@ -602,21 +602,26 @@ fn session_verdict(tag: &str, build: &BuildInfo) -> (Option<i32>, String) {
     let (result, _, _) = run_default_with(&config, &mut out, true, build);
     assert_eq!(result, Ok(()));
     let session = dir.0.join("session.json");
-    std::fs::write(
-        &session,
-        format!(
+    // 検査は採否に使う記録のファイルも自分と root 以外が書き換えられると止めるので、新しく作るときから `0o600`
+    // （umask によらず、作った後に権限を変えない）。
+    {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let body = format!(
             "{{\"schema_version\":\"1\",\"session\":\"{SESSION_ID}\",\"machine\":\"{MACHINE}\",\
 \"asked_utc\":\"2000-01-01T00:00:00Z\",\"answered_utc\":\"2000-01-01T00:01:00Z\",\
 \"started_utc\":\"2000-01-01T00:01:30Z\",\"ended_utc\":\"2000-01-01T00:04:00Z\",\"owner_answer\":1,\
 \"run_ids\":[\"{RUN_ID}\"],\"interrupted\":false,\"low_power_mode\":false,\
 \"resident_process_stopped\":\"not-stopped\",\"gui_login_state\":\"logged-out\"}}\n"
-        ),
-    )
-    .unwrap();
-    // 検査は採否に使う記録のファイルも自分と root 以外が書き換えられると止めるので、umask によらず `0o600` にする。
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&session, std::fs::Permissions::from_mode(0o600)).unwrap();
+        );
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&session)
+            .unwrap()
+            .write_all(body.as_bytes())
+            .unwrap();
     }
     let record = runs_dir.join(format!("{RUN_ID}.json"));
     let output = Command::new("bash")

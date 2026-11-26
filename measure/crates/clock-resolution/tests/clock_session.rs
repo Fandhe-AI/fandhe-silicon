@@ -148,11 +148,18 @@ fn verdict(tag: &str, readings: &[u64], probe_after: &str) -> (Option<i32>, Stri
     use std::os::unix::fs::DirBuilderExt;
     let dir = work_dir(tag);
     // 検査は記録を置くディレクトリを自分と root 以外が書き換えられると止めるので、umask によらず作るときから `0o700`。
-    // 記録のファイルも自分と root 以外が書き換えられると止めるので、書いた後に `0o600` にする。
+    // 記録のファイルも自分と root 以外が書き換えられると止めるので、新しく作るときから `0o600`（作った後に権限を変えない）。
     let write = |p: PathBuf, contents: &[u8]| {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::write(&p, contents).unwrap();
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&p)
+            .unwrap()
+            .write_all(contents)
+            .unwrap();
     };
     for sub in ["runs", "clock", "logs"] {
         std::fs::DirBuilder::new()
