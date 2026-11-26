@@ -12,6 +12,9 @@
 //! `run_g5` は実行時に照らしたソースを library にコンパイルして 1 セルを 1 回投入する（TASK-1009 のポインタ）。
 //! `run_g7` は MSL を offline compiler で metallib にして読み、cooperative matrix の 1 セルを 1 回投入する（TASK-1009 のポインタ）。
 //! `unsafe` を書くのは `src/metal.rs` だけで、個数は `tests/unsafe_count.rs` の表が固定する。
+//! GEMM の比較の腕（`coopmat`・`external`・`launch`・`metallib` の module と `run_g5`・`run_g6`・`run_g7`）は、核の試験専用の
+//! feature `test-support` を要るので、この crate の feature `gemm-gate`（既定で有効）の裏に置く。単要素の加算と `source` は
+//! feature 無しで使える（`measure-clock-resolution` は既定の feature を外して依存する）。
 //! `run_single_element_add_gpu_times` は固定のソース（[`source::ELEMENTWISE_SOURCE_SHA256`]）の f32 の加算を要素数 1 で投入し、
 //! 投入ごとの CPU の時間と GPU の時間に、device の名前と最後の出力の値を添えて [`single_add`] の型で返す（TASK-2950 のポインタ）。`unsafe fn` ではない。
 //! 門の 1 セルを device で流す試験は `tests/gate.rs`（`run_g6`）・`tests/gate_g7.rs`（`run_g7`）・`tests/gate_g5.rs`（`run_g5`）にあり、いずれも `#[ignore]` 付き。
@@ -20,8 +23,11 @@
 
 use std::fmt;
 
+#[cfg(feature = "gemm-gate")]
 pub mod coopmat;
+#[cfg(feature = "gemm-gate")]
 pub mod external;
+#[cfg(feature = "gemm-gate")]
 pub mod launch;
 pub mod single_add;
 pub mod source;
@@ -29,13 +35,16 @@ pub mod source;
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code)]
 mod metal;
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", feature = "gemm-gate"))]
 mod metallib;
 
 #[cfg(target_os = "macos")]
-pub use metal::{run_g5, run_g6, run_g7, run_single_element_add_gpu_times};
+pub use metal::run_single_element_add_gpu_times;
+#[cfg(all(target_os = "macos", feature = "gemm-gate"))]
+pub use metal::{run_g5, run_g6, run_g7};
 
 /// 投入した metallib の pipeline について読み出した事実。
+#[cfg(feature = "gemm-gate")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MetallibFacts {
     /// pipeline が受け付ける threadgroup あたりのスレッド数の上限。
@@ -45,6 +54,7 @@ pub struct MetallibFacts {
 }
 
 /// 実行時に照らしたソースの pipeline について読み出した事実。
+#[cfg(feature = "gemm-gate")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SourceFacts {
     /// pipeline が受け付ける threadgroup あたりのスレッド数の上限。
@@ -54,6 +64,7 @@ pub struct SourceFacts {
 }
 
 /// 投入した pipeline について読み出した事実。
+#[cfg(feature = "gemm-gate")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PipelineFacts {
     /// pipeline が受け付ける threadgroup あたりのスレッド数の上限。

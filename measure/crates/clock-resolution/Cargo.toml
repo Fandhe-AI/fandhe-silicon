@@ -23,7 +23,7 @@ path = "src/bin/gpu-resolution/main.rs"
 [dependencies]
 # sha256 を使う（条件なしの `hash`）。試験専用の feature は通常の依存で要求しない。
 fandhe-silicon-core = { path = "../../../crates/core" }
-measure-metal-gemm-arm = { path = "../metal-gemm-arm" }
+measure-metal-gemm-arm = { path = "../metal-gemm-arm", default-features = false }
 measure-perf = { path = "../perf" }
 
 [dev-dependencies]
