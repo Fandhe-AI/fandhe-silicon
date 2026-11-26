@@ -482,8 +482,14 @@ fn r4_checker_rejects_added_and_removed_fields() {
 #[test]
 fn r5_session_mode_uses_the_documented_examples() {
     let dir = work_dir("r5");
-    let docs_session = repo_path("docs/session-record.example.json");
-    let example = repo_path("docs/run-record.example.json");
+    // 記入例は作業ディレクトリの下へ写して渡す（検査は記録を置くディレクトリを自分と root 以外が書き換えられると 2 で
+    // 止め、リポジトリの docs/ は umask で group に書ける形でありうる）。
+    let examples = dir.join("examples");
+    new_private_dir(&examples).unwrap();
+    let docs_session = examples.join("session-record.example.json");
+    let example = examples.join("run-record.example.json");
+    std::fs::copy(repo_path("docs/session-record.example.json"), &docs_session).unwrap();
+    std::fs::copy(repo_path("docs/run-record.example.json"), &example).unwrap();
     assert_eq!(run_check(&[&example]), 0);
     // 実在の検査は回の記録と同じディレクトリの runs/<ID>.json を見るので、記入例を並びの形に写す。
     let session = dir.join("session.json");
