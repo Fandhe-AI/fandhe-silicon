@@ -322,12 +322,12 @@ const MAX_INSTANCE_API_VERSION: u32 = vk::API_VERSION_1_3;
 /// ローダの instance の版の問合せの結果から、instance に指定する版と、能力の捕捉が成り立つかを決める。
 ///
 /// `Ok(Some(v))` は `v` と `MAX_INSTANCE_API_VERSION` の小さいほう、`Ok(None)`（1.0 のローダ）は 1.0。
-/// 問合せの失敗は 1.0 で instance を作り、捕捉の失敗（`false`）として返す。`request` は失敗させない。
-fn instance_api_version<E>(enumerated: Result<Option<u32>, E>) -> (u32, bool) {
+/// 問合せの失敗は握りつぶさず、そのまま返す（呼び出し元が `vk_failure` で写して `request` を失敗させる）。
+fn instance_api_version<E>(enumerated: Result<Option<u32>, E>) -> Result<u32, E> {
     match enumerated {
-        Ok(Some(v)) => (v.min(MAX_INSTANCE_API_VERSION), true),
-        Ok(None) => (vk::API_VERSION_1_0, true),
-        Err(_) => (vk::API_VERSION_1_0, false),
+        Ok(Some(v)) => Ok(v.min(MAX_INSTANCE_API_VERSION)),
+        Ok(None) => Ok(vk::API_VERSION_1_0),
+        Err(e) => Err(e),
     }
 }
 
@@ -361,10 +361,11 @@ const REQUIRED_SUBGROUP_OPERATIONS: vk::SubgroupFeatureFlags = vk::SubgroupFeatu
 /// 能力の表の行の規則。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum VulkanRule {
-    /// 版が 1.1 以上で、`REQUIRED_SUBGROUP_OPERATIONS` をすべて含み、`supportedStages` が `COMPUTE` を含むとき `S2`。
+    /// 版が 1.1 以上で、`REQUIRED_SUBGROUP_OPERATIONS` をすべて含み、`supportedStages` が `COMPUTE` を含むとき `S1`
+    /// （device の性質は満たすが、この背後実装で実行できる経路が無いので `S2` 以上にしない）。満たさなければ `Unsupported`。
     Subgroup,
-    /// 捕捉が成り立てば常に `S2`。
-    Always,
+    /// 対応付けられるメモリ型・バッファとの適合を確かめておらず、`MemoryOps::allocate` も未対応のため、常に `S1`（根拠なし）。
+    NotYetUsable,
 }
 
 /// Vulkan の能力の表。行の無い鍵は `UNLISTED_FEATURE_QUERY` になる。
@@ -381,16 +382,16 @@ static VULKAN_FEATURE_TABLE: [FeatureRow<VulkanRule>; 3] = [
     },
     FeatureRow {
         feature: FEATURE_MAPPABLE_PRIMARY_BUFFERS,
-        rule: VulkanRule::Always,
+        rule: VulkanRule::NotYetUsable,
         source: "Vulkan: vkMapMemory (HOST_VISIBLE | HOST_COHERENT memory type)",
     },
 ];
 
-/// 根拠が実行時の問合せで、`S2` か `Unsupported`（`NotSupported`）の値。
+/// 根拠が実行時の問合せで、`S1`（性質は満たすが実行できる経路は未対応）か `Unsupported`（`NotSupported`）の値。
 fn runtime_decided(supported: bool) -> CapabilityQuery {
     if supported {
         CapabilityQuery {
-            level: CapabilityLevel::S2,
+            level: CapabilityLevel::S1,
             unsupported_reason: None,
             evidence: Some(CapabilityEvidence::RuntimeApi),
         }
@@ -421,7 +422,11 @@ fn evaluate(rule: &VulkanRule, snapshot: Option<&CapabilitySnapshot>) -> Capabil
                         && s.supported_stages.contains(vk::ShaderStageFlags::COMPUTE)
                 }),
         ),
-        VulkanRule::Always => runtime_decided(true),
+        VulkanRule::NotYetUsable => CapabilityQuery {
+            level: CapabilityLevel::S1,
+            unsupported_reason: None,
+            evidence: None,
+        },
     }
 }
 
@@ -504,7 +509,7 @@ impl fmt::Debug for VulkanDevice {
 ///
 /// 呼び出しの順は、ローダ → instance の版の問合せ → instance → 物理 device の列挙 → 性質・subgroup の性質・
 /// queue family・機能の読み取り → device → command pool。どこで失敗しても、作り終えた分は `Native` の
-/// `Drop` が解放する。instance の版の問合せの失敗だけは `request` を失敗させず、能力の捕捉の失敗にする。
+/// `Drop` が解放する。instance の版の問合せの失敗（関数の無い 1.0 のローダを除く）は `vk_failure` で写して返す。
 fn open_device(req: &DeviceRequest) -> Result<VulkanDevice, ContractError> {
     let exhausted = || ContractError::DeviceUnavailable("device counter space is exhausted".into());
     let entry = load_entry()?;
@@ -513,7 +518,8 @@ fn open_device(req: &DeviceRequest) -> Result<VulkanDevice, ContractError> {
     // instance を要らない大域の関数で、引数は ash が用意する出力の 1 つだけ。1.0 のローダで関数が無いときは
     // ash が `Ok(None)` を返す。
     let enumerated = unsafe { entry.try_enumerate_instance_version() };
-    let (instance_version, captured) = instance_api_version(enumerated);
+    let instance_version = instance_api_version(enumerated)
+        .map_err(|e| vk_failure("enumerate_instance_version", e))?;
     let app_info = vk::ApplicationInfo::default().api_version(instance_version);
     let instance_info = vk::InstanceCreateInfo::default().application_info(&app_info);
     // SAFETY: `instance_info` と、それが指す `app_info` は呼び出しの間だけ生きる局所の値で、
@@ -570,7 +576,7 @@ fn open_device(req: &DeviceRequest) -> Result<VulkanDevice, ContractError> {
             supported_stages: subgroup.supported_stages,
         }
     });
-    let capabilities = captured.then_some(CapabilitySnapshot {
+    let capabilities = Some(CapabilitySnapshot {
         api_version,
         subgroup,
     });
@@ -966,27 +972,27 @@ mod tests {
         FEATURE_MAPPABLE_PRIMARY_BUFFERS,
     ];
 
-    /// instance に指定する版は 1.3 で頭打ちになり、1.0 のローダは 1.0、問合せの失敗は 1.0 で捕捉の失敗になる。
+    /// instance に指定する版は 1.3 で頭打ちになり、1.0 のローダは 1.0、問合せの失敗はそのまま返る。
     #[test]
-    fn instance_api_version_caps_and_marks_failures() {
+    fn instance_api_version_caps_and_propagates_failures() {
         let v1_4 = vk::make_api_version(0, 1, 4, 329);
         let v1_2 = vk::make_api_version(0, 1, 2, 198);
         assert_eq!(
             instance_api_version::<()>(Ok(Some(v1_4))),
-            (vk::API_VERSION_1_3, true)
+            Ok(vk::API_VERSION_1_3)
         );
-        assert_eq!(instance_api_version::<()>(Ok(Some(v1_2))), (v1_2, true));
+        assert_eq!(instance_api_version::<()>(Ok(Some(v1_2))), Ok(v1_2));
         assert_eq!(
             instance_api_version::<()>(Ok(None)),
-            (vk::API_VERSION_1_0, true)
+            Ok(vk::API_VERSION_1_0)
         );
         assert_eq!(
             instance_api_version(Err(vk::Result::ERROR_OUT_OF_HOST_MEMORY)),
-            (vk::API_VERSION_1_0, false)
+            Err(vk::Result::ERROR_OUT_OF_HOST_MEMORY)
         );
     }
 
-    /// subgroup の 2 行は、版が 1.1 以上で 7 つの操作をすべて含み、`COMPUTE` を含むときだけ `S2` になる（DEV-84）。
+    /// subgroup の 2 行は、版が 1.1 以上で 7 つの操作をすべて含み、`COMPUTE` を含むときだけ `S1` になる（DEV-84）。
     #[test]
     fn subgroup_rows_follow_the_version_operations_and_stages() {
         let full = subgroup(REQUIRED_SUBGROUP_OPERATIONS, vk::ShaderStageFlags::COMPUTE);
@@ -1041,9 +1047,9 @@ mod tests {
         }
     }
 
-    /// バッファの対応付けの行は、捕捉が成り立てば版と subgroup の性質によらず `S2` になる（DEV-84）。
+    /// バッファの対応付けの行は、捕捉が成り立てば版と subgroup の性質によらず `S1`（根拠なし）で、`S2` 以上にならない。
     #[test]
-    fn mappable_is_s2_whenever_the_capture_holds() {
+    fn mappable_is_s1_whenever_the_capture_holds() {
         for s in [
             snapshot(vk::API_VERSION_1_0, None),
             snapshot(
@@ -1054,19 +1060,17 @@ mod tests {
                 )),
             ),
         ] {
-            assert_eq!(
-                vulkan_capability_of(Some(&s), FEATURE_MAPPABLE_PRIMARY_BUFFERS),
-                runtime_decided(true)
-            );
+            let q = vulkan_capability_of(Some(&s), FEATURE_MAPPABLE_PRIMARY_BUFFERS);
+            assert_eq!(q.level, CapabilityLevel::S1);
+            assert_eq!(q.unsupported_reason, None);
+            assert_eq!(q.evidence, None);
         }
     }
 
-    /// 捕捉の失敗では表の 3 行が `S0`（理由・根拠なし）になり、行の無い鍵は `UNLISTED_FEATURE_QUERY` のまま（DEV-84）。
+    /// 捕捉が無い（`None`）とき表の 3 行が `S0`（理由・根拠なし）になり、行の無い鍵は `UNLISTED_FEATURE_QUERY` のまま（DEV-84）。
     #[test]
-    fn capture_failure_gives_s0_on_the_rows() {
-        let (_, captured) = instance_api_version(Err(vk::Result::ERROR_OUT_OF_HOST_MEMORY));
-        let failed = captured.then_some(snapshot(vk::API_VERSION_1_3, None));
-        assert!(failed.is_none());
+    fn missing_capture_gives_s0_on_the_rows() {
+        let failed: Option<CapabilitySnapshot> = None;
         for f in ROWS {
             let q = vulkan_capability_of(failed.as_ref(), f);
             assert_eq!(q.level, CapabilityLevel::S0, "{f:?}");
@@ -1108,7 +1112,7 @@ mod tests {
         all
     }
 
-    /// どの鍵・捕捉の値の組でも、`S0`・`S2`・`Unsupported` だけが返り、`S3` 以上は返らない（DEV-89）。
+    /// どの鍵・捕捉の値の組でも、`S0`・`S1`・`Unsupported` だけが返り、`S3` 以上は返らない（DEV-89）。
     #[test]
     fn no_key_returns_s3_or_above() {
         for &key in fandhe_silicon_core::feature_key::FEATURE_QUERY_KEYS {
@@ -1117,7 +1121,7 @@ mod tests {
                 assert!(
                     matches!(
                         q.level,
-                        CapabilityLevel::S0 | CapabilityLevel::S2 | CapabilityLevel::Unsupported
+                        CapabilityLevel::S0 | CapabilityLevel::S1 | CapabilityLevel::Unsupported
                     ),
                     "{key:?} {q:?}"
                 );

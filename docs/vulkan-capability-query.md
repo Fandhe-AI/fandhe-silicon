@@ -25,7 +25,7 @@ device を作る時点（`request`）で、判定の材料を 1 回だけ捕捉�
 
 | 順 | 呼び出し | 捕捉する値 |
 | -- | -------- | ---------- |
-| 1 | `try_enumerate_instance_version` | instance に指定する版。`Ok(Some(v))` は `v` と 1.3 の小さいほう、`Ok(None)` は 1.0。失敗は 1.0 で instance を作り、捕捉の失敗にする（`request` は失敗させない） |
+| 1 | `try_enumerate_instance_version` | instance に指定する版。`Ok(Some(v))` は `v` と 1.3 の小さいほう、`Ok(None)` は 1.0。失敗は `VkResult` を写して `request` を失敗させる（1.0 のローダで関数が無い `Ok(None)` だけが 1.0） |
 | 2 | `get_physical_device_properties` | 物理 device の `apiVersion`。版は instance に指定した版と物理 device の `apiVersion` の小さいほう |
 | 3 | `get_physical_device_properties2`（`pNext` に `VkPhysicalDeviceSubgroupProperties`） | `supportedOperations`・`supportedStages`。版が 1.1 以上のときだけ呼ぶ |
 
@@ -35,32 +35,32 @@ device を作る時点（`request`）で、判定の材料を 1 回だけ捕捉�
 | -- | ---- | -------- |
 | `FEATURE_SUBGROUP` | 版が 1.1 以上で、`supportedOperations` が `BASIC`・`VOTE`・`ARITHMETIC`・`BALLOT`・`SHUFFLE`・`SHUFFLE_RELATIVE`・`QUAD` をすべて含み、`supportedStages` が `COMPUTE` を含む | Vulkan: VkPhysicalDeviceSubgroupProperties |
 | `FEATURE_SUBGROUP_BARRIER` | `FEATURE_SUBGROUP` と同じ | Vulkan: VkPhysicalDeviceSubgroupProperties |
-| `FEATURE_MAPPABLE_PRIMARY_BUFFERS` | 常に満たす | Vulkan: vkMapMemory (HOST_VISIBLE \| HOST_COHERENT memory type) |
+| `FEATURE_MAPPABLE_PRIMARY_BUFFERS` | メモリ型の適合を確かめておらず `allocate` も未対応のため、常に `S1`（根拠なし） | Vulkan: vkMapMemory (HOST_VISIBLE \| HOST_COHERENT memory type) |
 
 返す値:
 
 | 入力 | level | 理由 | 根拠 |
 | ---- | ----- | ---- | ---- |
-| 捕捉の失敗（表の 3 行） | `S0` | なし | なし |
-| 表の行で、規則を満たす | `S2` | なし | `RuntimeApi` |
-| 表の行で、規則を満たさない | `Unsupported` | `NotSupported` | `RuntimeApi` |
+| 捕捉が無い（表の 3 行） | `S0` | なし | なし |
+| subgroup の 2 行で、規則を満たす | `S1`（実行できる経路が無いので `S2` にしない） | なし | `RuntimeApi` |
+| subgroup の 2 行で、規則を満たさない | `Unsupported` | `NotSupported` | `RuntimeApi` |
 | 表に行の無い鍵（捕捉の成否によらない） | `Unsupported` | `UnknownFeature` | なし（core の `UNLISTED_FEATURE_QUERY`） |
 
-`S3` 以上を返す分岐は無い。
+`S2` 以上を返す分岐は無い。
 
 試験（device に触らない）:
 
 | 試験 | 確かめること |
 | ---- | ------------ |
-| `instance_api_version_caps_and_marks_failures` | 1.4.329 が 1.3 に、1.2.198 がそのまま、`Ok(None)` が 1.0、失敗が 1.0 と捕捉の失敗になる |
-| `subgroup_rows_follow_the_version_operations_and_stages` | subgroup の 2 行が版 1.1・1.3 と 7 つの操作と `COMPUTE` で `S2`、版 1.0・性質なし・`COMPUTE` なし・操作のどれか 1 つの欠けで `Unsupported` |
-| `mappable_is_s2_whenever_the_capture_holds` | `FEATURE_MAPPABLE_PRIMARY_BUFFERS` が版 1.0 で性質なしでも、版 1.3 で操作が `BASIC` だけでも `S2` |
-| `capture_failure_gives_s0_on_the_rows` | 版の問合せの失敗で捕捉が無く、表の 3 行が `S0`・理由なし・根拠なし、行の無い鍵が `UNLISTED_FEATURE_QUERY` |
-| `no_key_returns_s3_or_above` | 鍵の一覧のすべての鍵 × 捕捉の失敗と版 1.0・1.1・1.3 × 性質 3 通りで、level が `S0`・`S2`・`Unsupported` のどれか |
+| `instance_api_version_caps_and_propagates_failures` | 1.4.329 が 1.3 に、1.2.198 がそのまま、`Ok(None)` が 1.0、失敗がそのまま `Err` で返る |
+| `subgroup_rows_follow_the_version_operations_and_stages` | subgroup の 2 行が版 1.1・1.3 と 7 つの操作と `COMPUTE` で `S1`、版 1.0・性質なし・`COMPUTE` なし・操作のどれか 1 つの欠けで `Unsupported` |
+| `mappable_is_s1_whenever_the_capture_holds` | `FEATURE_MAPPABLE_PRIMARY_BUFFERS` が版 1.0 で性質なしでも、版 1.3 で操作が `BASIC` だけでも `S1`・理由なし・根拠なし |
+| `missing_capture_gives_s0_on_the_rows` | 捕捉が無いとき、表の 3 行が `S0`・理由なし・根拠なし、行の無い鍵が `UNLISTED_FEATURE_QUERY` |
+| `no_key_returns_s3_or_above` | 鍵の一覧のすべての鍵 × 捕捉が無い場合と版 1.0・1.1・1.3 × 性質 3 通りで、level が `S0`・`S1`・`Unsupported` のどれか |
 | `keys_without_a_row_are_unlisted` | 表に行の無い鍵が、どの捕捉の値でも `UNLISTED_FEATURE_QUERY` と等しく、その数が鍵の一覧の数から 3 を引いた数 |
 | `ids_outside_the_key_list_are_unlisted` | 鍵の一覧の外の 5 つの ID が、どの捕捉の値でも `UNLISTED_FEATURE_QUERY` と等しい |
 | `table_passes_the_common_checks` | 表の鍵が一覧にあり重ならない（`check_table_keys`）。一覧のすべての鍵の値が共通の規則を通る（`check_table_queries`）。feature `test-support` を付けたときだけある |
 
 確かめ方: `cargo test -p fandhe-silicon-contract --features backend-vulkan --lib backend_vulkan`（`test-support` を足すと `table_passes_the_common_checks` も走る）
 
-unsafe の個数: `src/backend_vulkan.rs` の block は 11 から 13 になる（`try_enumerate_instance_version` と `get_physical_device_properties2` の 2 つ）。確かめ方: `cargo test -p fandhe-silicon-contract --test backend_vulkan_unsafe_count`
+unsafe の block の数は、期待値を管理する試験 `crates/contract/tests/backend_vulkan_unsafe_count.rs` が確かめる（`cargo test -p fandhe-silicon-contract --test backend_vulkan_unsafe_count`）。
