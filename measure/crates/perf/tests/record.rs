@@ -454,8 +454,10 @@ fn t13_write_new_does_not_overwrite() {
             .status()
             .unwrap();
         assert!(status.success());
+        // 親に継承される ACL（Linux の既定の ACL）があると権限はさらに絞られうるので、完全一致でなく、group・other の
+        // 書き込みのビットが無いことを見る（mode の指定が抜けると umask 000 では 0o666 になり、ここで落ちる）。
         let mode = std::fs::metadata(&child_path).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o644, "mode {mode:o}");
+        assert_eq!(mode & 0o022, 0, "mode {mode:o}");
     }
     let err = write_new(&path, &record(Label::Ng, false)).unwrap_err();
     assert_eq!(err, RecordError::Io(std::io::ErrorKind::AlreadyExists));
