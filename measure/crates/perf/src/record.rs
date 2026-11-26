@@ -721,11 +721,16 @@ fn write_new_with(
     path: &Path,
     body: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
 ) -> Result<(), RecordError> {
-    let mut f = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-        .map_err(|e| RecordError::Io(e.kind()))?;
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    // unix では作るときから mode `0o644`（umask は外すだけなので、umask によらず group・other の書き込みのビットは
+    // 付かない。記録の検査は採否に使うファイルを自分と root 以外が書き換えられると止める）。
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o644);
+    }
+    let mut f = opts.open(path).map_err(|e| RecordError::Io(e.kind()))?;
     body(&mut f).map_err(|e| {
         drop(f);
         // 部分ファイルを残すと再試行が AlreadyExists になるため、自分が作ったものを消す。

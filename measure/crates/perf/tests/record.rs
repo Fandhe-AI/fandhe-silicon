@@ -426,6 +426,13 @@ fn t13_write_new_does_not_overwrite() {
     write_new(&path, &r).unwrap();
     let written = std::fs::read_to_string(&path).unwrap();
     assert_eq!(written, format!("{}\n", r.to_json().unwrap()));
+    // unix では作るときから mode `0o644` なので、umask によらず group・other の書き込みのビットは付かない。
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o022, 0, "mode {mode:o}");
+    }
     let err = write_new(&path, &record(Label::Ng, false)).unwrap_err();
     assert_eq!(err, RecordError::Io(std::io::ErrorKind::AlreadyExists));
     assert_eq!(std::fs::read_to_string(&path).unwrap(), written);

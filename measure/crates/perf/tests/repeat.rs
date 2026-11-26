@@ -204,6 +204,17 @@ fn new_private_dir(d: &Path) -> std::io::Result<()> {
     std::fs::DirBuilder::new().create(d)
 }
 
+/// `p` へ `contents` を書き、unix では mode を `0o600` にする（検査は採否に使う記録のファイルを自分と root 以外が
+/// 書き換えられると 2 で止めるので、umask によらず group・other の書き込みのビットを外す）。
+fn write_private(p: &Path, contents: impl AsRef<[u8]>) {
+    std::fs::write(p, contents).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+}
+
 fn repo_path(rel: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../..")
@@ -223,7 +234,7 @@ fn run_check(args: &[&Path]) -> i32 {
 
 fn check_json(dir: &Path, file: &str, json: &str) -> i32 {
     let p = dir.join(file);
-    std::fs::write(&p, format!("{json}\n")).unwrap();
+    write_private(&p, format!("{json}\n"));
     run_check(&[&p])
 }
 
@@ -482,26 +493,31 @@ fn r4_checker_rejects_added_and_removed_fields() {
 #[test]
 fn r5_session_mode_uses_the_documented_examples() {
     let dir = work_dir("r5");
-    // 記入例は作業ディレクトリの下へ写して渡す（検査は記録を置くディレクトリを自分と root 以外が書き換えられると 2 で
-    // 止め、リポジトリの docs/ は umask で group に書ける形でありうる）。
+    // 記入例は作業ディレクトリの下へ写して渡す（検査は記録とそれを置くディレクトリを自分と root 以外が書き換えられると 2 で
+    // 止め、リポジトリの docs/ とその中のファイルは umask で group に書ける形でありうる）。
     let examples = dir.join("examples");
     new_private_dir(&examples).unwrap();
     let docs_session = examples.join("session-record.example.json");
     let example = examples.join("run-record.example.json");
-    std::fs::copy(repo_path("docs/session-record.example.json"), &docs_session).unwrap();
-    std::fs::copy(repo_path("docs/run-record.example.json"), &example).unwrap();
+    write_private(
+        &docs_session,
+        std::fs::read(repo_path("docs/session-record.example.json")).unwrap(),
+    );
+    write_private(
+        &example,
+        std::fs::read(repo_path("docs/run-record.example.json")).unwrap(),
+    );
     assert_eq!(run_check(&[&example]), 0);
     // 実在の検査は回の記録と同じディレクトリの runs/<ID>.json を見るので、記入例を並びの形に写す。
     let session = dir.join("session.json");
-    std::fs::copy(&docs_session, &session).unwrap();
+    write_private(&session, std::fs::read(&docs_session).unwrap());
     new_private_dir(&dir.join("runs")).unwrap();
     let example_text = std::fs::read_to_string(&example).unwrap();
-    std::fs::write(dir.join("runs/example-run-a.json"), &example_text).unwrap();
-    std::fs::write(
-        dir.join("runs/example-run-b.json"),
+    write_private(&dir.join("runs/example-run-a.json"), &example_text);
+    write_private(
+        &dir.join("runs/example-run-b.json"),
         example_text.replacen("example-run-a", "example-run-b", 1),
-    )
-    .unwrap();
+    );
     assert_eq!(run_check(&[Path::new("--session"), &session]), 0);
     assert_eq!(run_check(&[Path::new("--session"), &session, &example]), 0);
     // 並びの無い記入例を直接渡すと、runs/ が無いので判定に使えない。

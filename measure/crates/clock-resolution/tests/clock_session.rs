@@ -148,13 +148,19 @@ fn verdict(tag: &str, readings: &[u64], probe_after: &str) -> (Option<i32>, Stri
     use std::os::unix::fs::DirBuilderExt;
     let dir = work_dir(tag);
     // 検査は記録を置くディレクトリを自分と root 以外が書き換えられると止めるので、umask によらず作るときから `0o700`。
+    // 記録のファイルも自分と root 以外が書き換えられると止めるので、書いた後に `0o600` にする。
+    let write = |p: PathBuf, contents: &[u8]| {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(&p, contents).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
+    };
     for sub in ["runs", "clock", "logs"] {
         std::fs::DirBuilder::new()
             .mode(0o700)
             .create(dir.join(sub))
             .unwrap();
     }
-    std::fs::write(
+    write(
         dir.join("session.json"),
         format!(
             "{{\"schema_version\":\"1\",\"session\":\"{SESSION}\",\"machine\":\"mac-mini\",\
@@ -162,15 +168,15 @@ fn verdict(tag: &str, readings: &[u64], probe_after: &str) -> (Option<i32>, Stri
 \"started_utc\":\"2000-01-01T00:02:00Z\",\"ended_utc\":\"2000-01-01T00:03:00Z\",\"owner_answer\":1,\
 \"run_ids\":[\"example-run-a\"],\"interrupted\":false,\"low_power_mode\":false,\
 \"resident_process_stopped\":\"not-stopped\",\"gui_login_state\":\"logged-out\"}}\n"
-        ),
-    )
-    .unwrap();
+        )
+        .as_bytes(),
+    );
     // run_ids の実在の検査は中身を読まない。
-    std::fs::write(dir.join("runs/example-run-a.json"), "{}\n").unwrap();
+    write(dir.join("runs/example-run-a.json"), b"{}\n");
     let line = dir.join("clock/clock-resolution.json");
-    std::fs::write(&line, summary_line(readings)).unwrap();
-    std::fs::write(dir.join("logs/probe-before.json"), PROBE_BEFORE).unwrap();
-    std::fs::write(dir.join("logs/probe-after.json"), probe_after).unwrap();
+    write(line.clone(), &summary_line(readings));
+    write(dir.join("logs/probe-before.json"), PROBE_BEFORE.as_bytes());
+    write(dir.join("logs/probe-after.json"), probe_after.as_bytes());
     let output = Command::new("bash")
         .arg(repo_root().join("scripts/perf-record-check.sh"))
         .arg("--session")

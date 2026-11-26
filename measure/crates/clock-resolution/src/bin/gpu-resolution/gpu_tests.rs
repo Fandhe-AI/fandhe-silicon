@@ -613,6 +613,11 @@ fn session_verdict(tag: &str, build: &BuildInfo) -> (Option<i32>, String) {
         ),
     )
     .unwrap();
+    // 検査は採否に使う記録のファイルも自分と root 以外が書き換えられると止めるので、umask によらず `0o600` にする。
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&session, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
     let record = runs_dir.join(format!("{RUN_ID}.json"));
     let output = Command::new("bash")
         .arg(repo_root().join("scripts/perf-record-check.sh"))
