@@ -22,7 +22,7 @@
 # 入れない検査: 欄どうしの前後関係、run ごとの記録との突き合わせ、低電力モードの値による採否。
 #
 # パスで受けた記録は、置き場のディレクトリ（リンクを解いた実体の親）の持ち主が自分か root で group・other の書き込みの
-# ビットが無いときだけ読む（満たさなければ 2。拡張の ACL は見ない）。
+# ビットが無く、macOS では拡張の ACL が無いときだけ読む（満たさなければ 2）。
 # 入力の値と表に無い欄の名前は出力に出さない。ファイルを作らず、ネットワークを使わない。
 # 実行環境: 実機（macOS）でも流すので bash 3.2 互換・Python 3.8 以上の標準ライブラリだけ。
 set -euo pipefail
@@ -35,6 +35,7 @@ require_cmd python3 || exit 2
 exec python3 -I - "$@" <<'PY'
 import argparse
 import datetime
+import errno
 import json
 import os
 import re
@@ -170,11 +171,52 @@ def unreadable():
     sys.exit(2)
 
 
+# macOS の拡張 ACL の種類（`sys/acl.h` の `ACL_TYPE_EXTENDED`）。
+ACL_TYPE_EXTENDED = 0x00000100
+
+
+def unsafe_dir():
+    print("error: the directory holding the input can be changed by others", file=sys.stderr)
+    sys.exit(2)
+
+
+def fd_has_acl(fd):
+    """macOS で、記述子 `fd` のディレクトリに拡張の ACL が付いているか（`acl_get_fd_np`。付いていなければ ENOENT）。
+    確かめられなければ終了コード 2。macOS 以外は常に偽。"""
+    if sys.platform != "darwin":
+        return False
+    import ctypes
+
+    try:
+        libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
+        get = libc.acl_get_fd_np
+        get.restype = ctypes.c_void_p
+        get.argtypes = [ctypes.c_int, ctypes.c_int]
+        libc.acl_free.argtypes = [ctypes.c_void_p]
+    except (OSError, AttributeError):
+        unsafe_dir()
+    ctypes.set_errno(0)
+    acl = get(fd, ACL_TYPE_EXTENDED)
+    if acl:
+        libc.acl_free(acl)
+        return True
+    if ctypes.get_errno() == errno.ENOENT:
+        return False
+    unsafe_dir()
+
+
 def read_path(path):
-    """パスの記録を上限つきで読む。リンクを解いた実体の親ディレクトリを開いて持ち、持ち主が自分か root で group・other の
-    書き込みのビットが無いことを確かめ（満たさなければ終了コード 2）、その記述子の直下の名前を lstat で通常のファイルと
-    確かめてから、リンクをたどらず・待たずに開いて、開いた記述子を fstat でもう一度確かめて読む（型を確かめてから開くまでの
-    間に、名前を装置などへ差し替えられない）。"""
+    """パスの記録を上限つきで読む。渡したパスを OS の規則で stat して（解決できなければ終了コード 2・通常のファイルで
+    なければ 1）実体の身元を控え、リンクを解いた実体の親ディレクトリを開いて持ち、持ち主が自分か root で group・other の
+    書き込みのビットが無く、macOS では拡張の ACL が無いことを確かめ（満たさなければ終了コード 2）、その記述子の直下の
+    名前を lstat で通常のファイルと確かめてから、リンクをたどらず・待たずに開いて、開いた記述子の fstat で型と身元を
+    もう一度確かめて読む（型を確かめてから開くまでの間に、名前を装置などへ差し替えられない）。"""
+    try:
+        st0 = os.stat(path)
+    except OSError:
+        unreadable()
+    if not stat.S_ISREG(st0.st_mode):
+        fail(["error: input is not a regular file"])
     real = os.path.realpath(path)
     try:
         parent_fd = os.open(os.path.dirname(real) or ".", os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
@@ -182,16 +224,15 @@ def read_path(path):
         unreadable()
     try:
         st = os.fstat(parent_fd)
-        if st.st_uid not in (os.geteuid(), 0) or st.st_mode & 0o022:
-            print("error: the directory holding the input can be changed by others", file=sys.stderr)
-            sys.exit(2)
+        if st.st_uid not in (os.geteuid(), 0) or st.st_mode & 0o022 or fd_has_acl(parent_fd):
+            unsafe_dir()
         name = os.path.basename(real)
         try:
             st = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
         except OSError:
             unreadable()
-        if not stat.S_ISREG(st.st_mode):
-            fail(["error: input is not a regular file"])
+        if not stat.S_ISREG(st.st_mode) or (st.st_dev, st.st_ino) != (st0.st_dev, st0.st_ino):
+            unreadable()
         if st.st_size > MAX_BYTES:
             fail(["error: input too large"])
         flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
@@ -202,8 +243,9 @@ def read_path(path):
     finally:
         os.close(parent_fd)
     try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            fail(["error: input is not a regular file"])
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or (st.st_dev, st.st_ino) != (st0.st_dev, st0.st_ino):
+            unreadable()
         chunks, total = [], 0
         while total <= MAX_BYTES:
             chunk = os.read(fd, MAX_BYTES + 1 - total)

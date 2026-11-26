@@ -19,7 +19,7 @@
 # 判定に使えるかの検査（--session）: 回の記録の形（session-record-check.sh）を先に通し、
 # 回の側の除外条件と run ごとの除外条件（回への参照・回の run_ids への所属・時間帯・電源・熱・
 # 検証レイヤー・取得不能）を見る（spec TASK-2947 のポインタ）。
-#   実在: run_ids の各 ID について、回の記録と同じディレクトリの `runs/<ID>.json` が通常のファイルとして
+#   実在: run_ids の各 ID について、回の記録と同じディレクトリの `runs/<ID>.json` がリンクでない通常のファイルとして
 #         あるかだけを見る（中身は読まない。ディレクトリの走査もしない）。無ければ回の側を除外する。
 #   所属: 渡した run の run_id が回の run_ids に載っていること。run_ids が空の回に run を渡すと失敗になる。
 #         渡した run の集合と run_ids の集合の一致は見ない（一部の run だけを渡しても検査できる）。
@@ -40,11 +40,13 @@
 #   開き、型の判定は開いた記述子の fstat を正にして、その記述子の中身だけを読む（名前を開き直さない）。時計の行は置き場の
 #   検査のときに開いて読むまで記述子を持つので、`--clock` は 1 回に 64 まで（超えれば終了コード 2。記述子が尽きたときも
 #   入力の違反と区別して 2。判定の行は貯めて最後にまとめて書き、記述子が尽きて止まるときは途中までの行も標準出力に出さない）。渡したパスの親は OS の解決の順で開いて照らす。開けない・読めないときはその行を
-#   invalid-shape にして次の行へ進む。run の記録は、リンクを解いた実体の親ディレクトリを開いて持ち、その直下の名前を lstat で
-#   型を見て、リンクをたどらず・待たずに開いた記述子で確かめてから読む。
-#   記録を読むディレクトリ（回のディレクトリ・`clock/`・`logs/`・run の記録とパスで渡した回の記録の実体の親）は、持った記述子の
-#   fstat で、持ち主が自分か root で group・other の書き込みのビットが無いこと（sticky でも同じ）を確かめ、満たさなければ
-#   終了コード 2（混ぜて渡した run でも 2。型を確かめてから開くまでの間に名前を装置などへ差し替えさせない。拡張の ACL は見ない）。
+#   invalid-shape にして次の行へ進む。run の記録は、渡したパスを OS の規則で解決して実体の身元を控え、リンクを解いた
+#   実体の親ディレクトリを開いて持ち、その直下の名前を lstat で型を見て、リンクをたどらず・待たずに開いた記述子で型と
+#   身元を確かめてから読む。
+#   記録を読むディレクトリ（回のディレクトリ・`runs/`・`clock/`・`logs/`・run の記録とパスで渡した回の記録の実体の親）は、
+#   持った記述子で、持ち主が自分か root で group・other の書き込みのビットが無く（sticky でも同じ）、macOS では拡張の ACL が
+#   無いことを確かめ、満たさなければ終了コード 2（混ぜて渡した run でも 2。型を確かめてから開くまでの間に名前を装置などへ
+#   差し替えさせず、`runs/`・`logs/` に名前を足させない）。
 #   回の記録は開いて記述子を持ったまま時計の行の置き場を確かめ、その後に読む（置き場の誤用の 2 を先に出す）。probe の欄の
 #   集合は `metal-session.sh probe` の出力（8 つ）と完全に一致させる。
 #   probe は 16 KiB まで（定数 `PROBE_MAX_BYTES`。超えれば probe-invalid）で、回との突き合わせを通った行でだけ読む。
@@ -207,15 +209,44 @@ class UnsafeDir(Fatal):
         Fatal.__init__(self, 2, "error: a directory holding a record can be changed by others")
 
 
+# macOS の拡張 ACL の種類（`sys/acl.h` の `ACL_TYPE_EXTENDED`）。
+ACL_TYPE_EXTENDED = 0x00000100
+
+
+def fd_has_acl(fd):
+    """macOS で、記述子 `fd` のディレクトリに拡張の ACL が付いているか（`acl_get_fd_np`。付いていなければ ENOENT）。
+    確かめられなければ [`UnsafeDir`]。macOS 以外は常に偽（mode のビットだけで判定する）。"""
+    if sys.platform != "darwin":
+        return False
+    import ctypes
+
+    try:
+        libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
+        get = libc.acl_get_fd_np
+        get.restype = ctypes.c_void_p
+        get.argtypes = [ctypes.c_int, ctypes.c_int]
+        libc.acl_free.argtypes = [ctypes.c_void_p]
+    except (OSError, AttributeError):
+        raise UnsafeDir()
+    ctypes.set_errno(0)
+    acl = get(fd, ACL_TYPE_EXTENDED)
+    if acl:
+        libc.acl_free(acl)
+        return True
+    if ctypes.get_errno() == errno.ENOENT:
+        return False
+    raise UnsafeDir()
+
+
 def require_private_dir(fd):
-    """開いて持ったディレクトリの記述子 `fd` が、持ち主が自分か root で、group・other の書き込みのビットが無いことを
-    fstat で確かめる（満たさなければ [`UnsafeDir`]）。名前を引くディレクトリを他人が書き換えられなければ、型を確かめて
-    から開くまでの間に名前を装置などへ差し替えられない。拡張の ACL は見ない。"""
+    """開いて持ったディレクトリの記述子 `fd` が、持ち主が自分か root で、group・other の書き込みのビットが無く、macOS では
+    拡張の ACL が付いていないことを確かめる（満たさなければ [`UnsafeDir`]）。名前を引くディレクトリを他人が書き換え
+    られなければ、型を確かめてから開くまでの間に名前を装置などへ差し替えられず、名前を足して置くこともできない。"""
     try:
         st = os.fstat(fd)
     except OSError:
         raise UnsafeDir()
-    if st.st_uid not in (os.geteuid(), 0) or st.st_mode & 0o022:
+    if st.st_uid not in (os.geteuid(), 0) or st.st_mode & 0o022 or fd_has_acl(fd):
         raise UnsafeDir()
 
 
@@ -235,10 +266,17 @@ def bad_const(_):
 def load(path, what):
     """ファイルを厳格に読んで JSON の値を返す。失敗は Fatal（値は出さない）。
 
-    パスのリンクを解いた実体の親ディレクトリを開いて持ち、自分と root 以外が書き換えられないことを確かめてから
+    渡したパスを OS の規則で stat して（解決できなければ終了コード 2・通常のファイルでなければ 1）、その実体の身元を
+    控える。リンクを解いた実体の親ディレクトリを開いて持ち、自分と root 以外が書き換えられないことを確かめてから
     （[`require_private_dir`]。満たさなければ終了コード 2）、その記述子の直下の名前を lstat で通常のファイルと確かめ
-    （装置などを開く副作用を起こさない）、リンクをたどらず・待たずに開いた記述子を fstat でもう一度確かめてから
-    上限つきで読む（[`read_raw`]）。"""
+    （装置などを開く副作用を起こさない）、リンクをたどらず・待たずに開いた記述子を fstat でもう一度確かめ、身元が
+    最初の stat と同じときだけ上限つきで読む（[`read_raw`]）。"""
+    try:
+        st0 = os.stat(path)
+    except OSError:
+        raise Fatal(2, "error: %s not found or unreadable" % what)
+    if not stat.S_ISREG(st0.st_mode):
+        raise Fatal(1, "error: %s is not a regular file" % what)
     real = os.path.realpath(path)
     parent_fd = open_dir(os.path.dirname(real) or ".", follow=True)
     if parent_fd is None:
@@ -250,8 +288,8 @@ def load(path, what):
             st = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
         except OSError:
             raise Fatal(2, "error: %s not found or unreadable" % what)
-        if not stat.S_ISREG(st.st_mode):
-            raise Fatal(1, "error: %s is not a regular file" % what)
+        if not stat.S_ISREG(st.st_mode) or (st.st_dev, st.st_ino) != (st0.st_dev, st0.st_ino):
+            raise Fatal(2, "error: %s not found or unreadable" % what)
         try:
             fd = os.open(name, FILE_FLAGS, dir_fd=parent_fd)
         except OSError as e:
@@ -261,6 +299,9 @@ def load(path, what):
     finally:
         os.close(parent_fd)
     try:
+        st = os.fstat(fd)
+        if (st.st_dev, st.st_ino) != (st0.st_dev, st0.st_ino):
+            raise Fatal(2, "error: %s not found or unreadable" % what)
         raw = read_raw(fd, what)
     finally:
         os.close(fd)
@@ -1106,18 +1147,22 @@ def main():
     # 実在の検査。パスは回の記録の場所から決め（cwd に依存しない）、ID も番号でしか出力しない。`--clock` があるときは
     # 持っている回のディレクトリの記述子から `runs/` を開いて見る。
     base = os.path.dirname(os.path.abspath(args.session))
-    runs_fd = open_dir("runs", dir_fd=base_fd) if base_fd is not None else None
+    # `runs/` の中の名前の有無で回の採否を決めるので、`runs/` も他人が名前を足せない場所に限る（満たさなければ 2）。
+    # どちらの経路でも `<ID>.json` のリンクはたどらない。
+    if base_fd is not None:
+        runs_fd = open_dir("runs", dir_fd=base_fd)
+    else:
+        runs_fd = open_dir(os.path.join(base, "runs"), follow=True)
+    if runs_fd is not None:
+        require_private_dir(runs_fd)
     missing = []
     for n, rid in enumerate(session["run_ids"], 1):
         if not is_id(rid):
             raise Fatal(1, "error: session record has an invalid run id")
         try:
-            if base_fd is not None:
-                if runs_fd is None:
-                    raise OSError()
-                found = stat.S_ISREG(os.stat(rid + ".json", dir_fd=runs_fd, follow_symlinks=False).st_mode)
-            else:
-                found = stat.S_ISREG(os.stat(os.path.join(base, "runs", rid + ".json")).st_mode)
+            if runs_fd is None:
+                raise OSError()
+            found = stat.S_ISREG(os.stat(rid + ".json", dir_fd=runs_fd, follow_symlinks=False).st_mode)
         except OSError:
             found = False
         if not found:

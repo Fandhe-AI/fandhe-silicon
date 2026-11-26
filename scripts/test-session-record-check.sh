@@ -26,6 +26,10 @@ RUST_SRC="${ROOT_DIR}/crates/core/src/test_frame/combination.rs"
 umask 077
 work="$(mktemp -d "${TMPDIR:-/tmp}/test-session-record-check.XXXXXX")"
 trap 'rm -rf "${work:?}"' EXIT
+# 記入例は作業ディレクトリへ写して渡す（リポジトリの docs/ は呼び出し側の umask で group に書ける形でありうる）。
+mkdir "${work}/examples"
+cp "${EXAMPLE}" "${work}/examples/session-record.example.json"
+EXAMPLE="${work}/examples/session-record.example.json"
 IN_F="${work}/rec.json"
 OUT_F="${work}/stdout.txt"
 ERR_F="${work}/stderr.txt"
@@ -277,6 +281,23 @@ ln -s "${work}/open-dir/session.json" "${work}/session-link.json"
 run_check "${work}/session-link.json"
 judge "input: a link to a record in a private dir is accepted" 0 "ok: session record shape"
 rm -r "${work}/open-dir" "${work}/session-link.json"
+# macOS では、置き場のディレクトリに拡張の ACL があれば（拒む項目だけでも）2。
+if [ "$(uname -s)" = "Darwin" ]; then
+  mkdir "${work}/acl-dir"
+  cp "${EXAMPLE}" "${work}/acl-dir/session.json"
+  chmod +a "group:everyone deny delete" "${work}/acl-dir"
+  run_check "${work}/acl-dir/session.json"
+  judge "input: dir with an extended ACL is refused on macOS" 2 "" "can be changed by others"
+  chmod -N "${work}/acl-dir"
+  run_check "${work}/acl-dir/session.json"
+  judge "input: dir without an ACL is accepted on macOS" 0 "ok: session record shape"
+  rm -r "${work}/acl-dir"
+fi
+# パスは OS の規則で解決する（無い途中の要素の後の `..` を畳まない。通常のファイルの後の `/` は解決できない）。
+cp "${EXAMPLE}" "${work}/plain.json"
+misuse "input: missing component before dot-dot" "${work}/no-such-dir/../plain.json"
+misuse "input: trailing slash after a regular file" "${work}/plain.json/"
+rm "${work}/plain.json"
 misuse "misuse: unknown option" --no-such-option
 
 # JSON の整数は数に変える前に 20 桁までに限る（極端に長い整数でも時間をかけずに拒む）。

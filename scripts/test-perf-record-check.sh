@@ -26,6 +26,12 @@ SESSION_EX="${ROOT_DIR}/docs/session-record.example.json"
 umask 077
 work="$(mktemp -d "${TMPDIR:-/tmp}/test-perf-record-check.XXXXXX")"
 trap 'rm -rf "${work:?}"' EXIT
+# 記入例は作業ディレクトリへ写して渡す（リポジトリの docs/ は呼び出し側の umask で group に書ける形でありうる）。
+mkdir "${work}/examples"
+cp "${RUN_EX}" "${work}/examples/run-record.example.json"
+cp "${SESSION_EX}" "${work}/examples/session-record.example.json"
+RUN_EX="${work}/examples/run-record.example.json"
+SESSION_EX="${work}/examples/session-record.example.json"
 IN_F="${work}/run.json"
 IN2_F="${work}/run2.json"
 SES_F="${work}/session.json"
@@ -561,7 +567,30 @@ judge "clock: a run in a dir writable by others stops with 2 (not invalid-shape)
 chmod 700 "${work}/open-dir"
 run_check "${work}/open-dir/run.json"
 judge "input: run record in a private dir is accepted" 0 "ok: run record shape"
+# パスは OS の規則で解決する（無い途中の要素の後の `..` を畳まない。通常のファイルの後の `/` は解決できない）。
+misuse "input: missing component before dot-dot" "${work}/no-such-dir/../open-dir/run.json"
+misuse "input: trailing slash after a regular file" "${work}/open-dir/run.json/"
+# macOS では、置き場のディレクトリに拡張の ACL があれば（拒む項目だけでも）2。
+if [ "$(uname -s)" = "Darwin" ]; then
+  chmod +a "group:everyone deny delete" "${work}/open-dir"
+  run_check "${work}/open-dir/run.json"
+  judge "input: run record in a dir with an extended ACL is refused on macOS" 2 "" "can be changed by others"
+  chmod -N "${work}/open-dir"
+  cs_reset 'pass' 'pass' 'pass'
+  chmod +a "group:everyone deny delete" "${CS}/logs"
+  run_check --session "${CS}/session.json" --clock "${RC_F}"
+  judge "clock: logs dir with an extended ACL is refused on macOS" 2 "session: eligible" "can be changed by others"
+  chmod -N "${CS}/logs"
+fi
 rm -r "${work}/open-dir"
+# 回の採否を決める runs/ も、他人が名前を足せる場所なら 2（--clock の有無によらない）。
+cs_reset 'pass' 'pass' 'pass'
+chmod 777 "${CS}/runs"
+run_check --session "${CS}/session.json" --clock "${RC_F}"
+judge "clock: runs dir writable by others is refused" 2 "" "can be changed by others"
+run_check --session "${CS}/session.json"
+judge "session: runs dir writable by others is refused" 2 "" "can be changed by others"
+chmod 700 "${CS}/runs"
 # 記述子が尽きたときは、どの段（置き場・回の記録・run の記録・probe）でも入力の違反にせず 2 で止める。
 # 記述子の上限を下げ、時計の行の数を変えて尽きる段をずらす（尽きたと出たら終了コード 2 で、標準出力に行を出さない）。
 cs_reset 'pass' 'pass' 'pass'
@@ -658,6 +687,9 @@ mv "${CS}/runs/example-run-a.json" "${work}/cs-run-a.json"
 ln -s "${work}/cs-run-a.json" "${CS}/runs/example-run-a.json"
 run_check --session "${CS}/session.json" --clock "${RC_F}"
 judge "clock: run record reached through a symlink is missing" 1 "session: excluded: run-record-missing${NL}clock 1: excluded: session-excluded"
+# --clock が無くても、runs/<ID>.json のリンクはたどらない。
+run_check --session "${CS}/session.json"
+judge "session: run record reached through a symlink is missing" 1 "session: excluded: run-record-missing"
 rm "${CS}/runs/example-run-a.json"
 mv "${work}/cs-run-a.json" "${CS}/runs/example-run-a.json"
 # clock/ 自体が回の外を指すリンクなら、その先のファイルは置き場の検査を通らない。

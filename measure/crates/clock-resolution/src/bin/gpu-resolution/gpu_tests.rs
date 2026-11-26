@@ -588,7 +588,14 @@ fn session_verdict(tag: &str, build: &BuildInfo) -> (Option<i32>, String) {
     let _serial = crate::process_tests::real_process_guard();
     let dir = TempDir::new(tag);
     let runs_dir = dir.0.join("runs");
-    std::fs::create_dir_all(&runs_dir).unwrap();
+    // 検査は記録を置くディレクトリを自分と root 以外が書き換えられると止めるので、umask によらず作るときから `0o700`。
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&runs_dir)
+            .unwrap();
+    }
     let config = config_in(&runs_dir);
     let mut out = Vec::new();
     // probe の時刻は回の窓の中に置く。

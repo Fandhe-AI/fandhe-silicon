@@ -172,23 +172,36 @@ fn dummy_measure(counts: SampleCounts) -> PhaseSamples {
     .unwrap()
 }
 
-/// 試験ごとの作業ディレクトリ。検査（`perf-record-check.sh`）は記録を置くディレクトリを自分と root 以外が書き換え
-/// られると終了コード 2 で止めるので、umask によらず mode `0o700` にする。
+/// 試験ごとの新しい作業ディレクトリ（一時ディレクトリの下）。名前が既にあれば通し番号を変えてやり直し、既存のものは
+/// 使わず・消さず・mode も変えない。検査（`perf-record-check.sh`）は記録を置くディレクトリを自分と root 以外が書き換え
+/// られると終了コード 2 で止めるので、umask によらず作るときから mode `0o700`（unix）。
 fn work_dir(tag: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("measure-perf-repeat-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&d);
-    private_dir(&d);
-    d
+    let parent = std::env::temp_dir();
+    for n in 0..1000u32 {
+        let d = parent.join(format!(
+            "measure-perf-repeat-{tag}-{}-{n}",
+            std::process::id()
+        ));
+        match new_private_dir(&d) {
+            Ok(()) => return d,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => panic!("cannot create a work directory: {e}"),
+        }
+    }
+    panic!("no free work directory name");
 }
 
-/// `d` を作り、unix では mode を `0o700` にする。
-fn private_dir(d: &Path) {
-    std::fs::create_dir_all(d).unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o700)).unwrap();
-    }
+/// `d` を新しく作る（既にあれば `AlreadyExists`。リンクの先も含めて既存のものに触れない）。unix では作るときから mode `0o700`。
+#[cfg(unix)]
+fn new_private_dir(d: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new().mode(0o700).create(d)
+}
+
+/// unix 以外では mode を付けずに新しく作る（既にあれば `AlreadyExists`）。
+#[cfg(not(unix))]
+fn new_private_dir(d: &Path) -> std::io::Result<()> {
+    std::fs::DirBuilder::new().create(d)
 }
 
 fn repo_path(rel: &str) -> PathBuf {
@@ -475,7 +488,7 @@ fn r5_session_mode_uses_the_documented_examples() {
     // 実在の検査は回の記録と同じディレクトリの runs/<ID>.json を見るので、記入例を並びの形に写す。
     let session = dir.join("session.json");
     std::fs::copy(&docs_session, &session).unwrap();
-    private_dir(&dir.join("runs"));
+    new_private_dir(&dir.join("runs")).unwrap();
     let example_text = std::fs::read_to_string(&example).unwrap();
     std::fs::write(dir.join("runs/example-run-a.json"), &example_text).unwrap();
     std::fs::write(

@@ -145,9 +145,14 @@ fn summary_line(readings: &[u64]) -> Vec<u8> {
 
 /// 合成の回（`session.json`・`runs/`・`clock/`・`logs/`）を作り、`--clock` つきで検査を流して終了コードと標準出力を返す。
 fn verdict(tag: &str, readings: &[u64], probe_after: &str) -> (Option<i32>, String) {
+    use std::os::unix::fs::DirBuilderExt;
     let dir = work_dir(tag);
+    // 検査は記録を置くディレクトリを自分と root 以外が書き換えられると止めるので、umask によらず作るときから `0o700`。
     for sub in ["runs", "clock", "logs"] {
-        std::fs::create_dir(dir.join(sub)).unwrap();
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(dir.join(sub))
+            .unwrap();
     }
     std::fs::write(
         dir.join("session.json"),
