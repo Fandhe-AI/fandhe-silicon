@@ -305,14 +305,17 @@ def load_raw(path, what):
     """ファイルを上限つきで 1 回だけ読んでバイト列を返す。失敗は Fatal（値は出さない）。
 
     渡したパスを OS の規則で stat して（解決できなければ終了コード 2・通常のファイルでなければ 1）、その実体の身元を
-    控える。リンクを解いた実体の親ディレクトリを開いて持ち、自分と root 以外が書き換えられないことを確かめてから
+    控える（置き場を検索できなければ [`NoAccess`]）。リンクを解いた実体の親ディレクトリを開いて持ち、自分と root 以外が書き換えられないことを確かめてから
     （[`require_private_dir`]。満たさなければ終了コード 2）、その記述子の直下の名前を lstat で通常のファイルと確かめ
     （装置などを開く副作用を起こさない）、リンクをたどらず・待たずに開いた記述子を fstat でもう一度確かめ、身元が
     最初の stat と同じで、ファイル自体も自分と root 以外が書き換えられないとき（[`require_private_file`]。満たさなければ
     終了コード 2）だけ上限つきで読む（[`read_raw`]）。"""
     try:
         st0 = os.stat(path)
-    except OSError:
+    except OSError as e:
+        # 置き場を検索できないものは欠けと区別する（[`NoAccess`]。`--clock` と混ぜたときもその run の除外にしない）。
+        if e.errno in (errno.EACCES, errno.EPERM):
+            raise NoAccess()
         raise Fatal(2, "error: %s not found or unreadable" % what)
     if not stat.S_ISREG(st0.st_mode):
         raise Fatal(1, "error: %s is not a regular file" % what)
@@ -453,11 +456,12 @@ def opt_map(item):
 
 
 def ref_list(v):
-    return type(v) is list and all(s_re(REF_RE)(x) and len(x) <= 64 for x in v)
+    return type(v) is list and all(type(x) is str and len(x) <= 64 and s_re(REF_RE)(x) for x in v)
 
 
 def is_id(v):
-    return s_re(ID_RE)(v) and len(v) <= 64
+    # 型と長さを先に見てから正規表現を当てる（長大な文字列で正規表現の照合に時間とメモリをかけない）。
+    return type(v) is str and len(v) <= 64 and s_re(ID_RE)(v)
 
 
 def is_loadavg(v):
@@ -1204,7 +1208,8 @@ def main():
     # 回のディレクトリの記述子から開く（開き直さない。字句で `..` を畳んだパスも使わない）。`runs/` の中の名前の有無で
     # 回の採否を決めるので、`runs/` も他人が名前を足せない場所に限る（満たさなければ 2。回のディレクトリは回の記録を
     # 開くときに確かめた）。`<ID>.json` のリンクはたどらない。
-    runs_fd = open_dir("runs", dir_fd=base_fd)
+    # `run_ids` が空なら `runs/` を見ない（開かず、権限も確かめない）。
+    runs_fd = open_dir("runs", dir_fd=base_fd) if session["run_ids"] else None
     if runs_fd is not None:
         require_private_dir(runs_fd)
     missing = []
@@ -1247,7 +1252,7 @@ def main():
         try:
             data = load(path, "run record")
         except Fatal as f:
-            if not placed or isinstance(f, (OutOfFds, UnsafeDir)):
+            if not placed or isinstance(f, (OutOfFds, UnsafeDir, NoAccess)):
                 raise
             # `--clock` と混ぜたときは、読めない・JSON として解けない run をその run の除外にして、時計の行の判定まで続ける。
             data, viol = None, [f.msg]

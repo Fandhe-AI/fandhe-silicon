@@ -449,6 +449,9 @@ clk "clock: eligible" 0 "clock 1: eligible" 'pass' 'pass' 'pass'
 clk "clock: eligible with equal probe and run times" 0 "clock 1: eligible" 'd["started_utc"] = "2000-01-01T00:02:00Z"; d["ended_utc"] = "2000-01-01T00:02:30Z"' 'pass' 'pass'
 clk "clock: loadavg with long fraction rejected as invalid probe" 1 "clock 1: excluded: probe-invalid" 'pass' 'd["loadavg"] = [1.2345, 0.25, 12.0]' 'pass'
 clk "clock: loadavg integers accepted" 0 "clock 1: eligible" 'pass' 'd["loadavg"] = [1, 2, 3]' 'pass'
+# ID は型と長さを先に見る（区切りの多い長大な ID でも正規表現の照合に入らず invalid-shape）。
+clk "clock: a very long run_id is invalid-shape" 1 "clock 1: excluded: invalid-shape" 'd["run_id"] = "a-" * 5000000 + "a"' 'pass' 'pass' "field run_id"
+clk "clock: a very long session_ref is invalid-shape" 1 "clock 1: excluded: invalid-shape" 'd["session_ref"] = "a-" * 5000000 + "a"' 'pass' 'pass' "field session_ref"
 for pair in \
   'reference missing|del d["reference"]' \
   'reference not an object|d["reference"] = []' \
@@ -583,6 +586,15 @@ if [ "$(uname -s)" = "Darwin" ]; then
   chmod -N "${CS}/logs"
 fi
 rm -r "${work}/open-dir"
+# run_ids が空の回は runs/ を見ない（他人が書ける runs/ が残っていても、run を渡さなければ合格）。
+cs_reset 'pass' 'pass' 'pass'
+mut "${SESSION_EX}" "${CS}/session.json" 'd["run_ids"] = []'
+chmod 777 "${CS}/runs"
+run_check --session "${CS}/session.json"
+judge "session: runs dir is not used when run_ids is empty" 0 "session: eligible"
+run_check --session "${CS}/session.json" --clock "${RC_F}"
+judge "clock: runs dir is not used when run_ids is empty" 0 "session: eligible${NL}clock 1: eligible"
+chmod 700 "${CS}/runs"
 # 回の採否を決める runs/ も、他人が名前を足せる場所なら 2（--clock の有無によらない）。
 cs_reset 'pass' 'pass' 'pass'
 chmod 777 "${CS}/runs"
@@ -666,6 +678,14 @@ mut "${RUN_EX}" "${work}/search-dir/run.json" 'pass'
 chmod 300 "${work}/search-dir"
 run_check "${work}/search-dir/run.json"
 judge "input: run record in a search-only dir is accepted" 0 "ok: run record shape"
+# run の記録の置き場を検索できなければ、`--clock` と混ぜたときもその run の除外にせず 2。
+chmod 600 "${work}/search-dir"
+if [ ! -e "${work}/search-dir/run.json" ]; then
+  run_check "${work}/search-dir/run.json"
+  judge "input: run record in an unsearchable dir stops with 2" 2 "" "cannot be searched"
+  run_check --session "${CS}/session.json" --clock "${RC_F}" "${work}/search-dir/run.json"
+  judge "clock: a run in an unsearchable dir stops with 2 (not invalid-shape)" 2 "session: eligible" "cannot be searched" "!FAILED:"
+fi
 chmod 700 "${work}/search-dir"
 rm -r "${work}/search-dir"
 # 採否に使うファイル自体を自分と root 以外が書き換えられるときも 2（ディレクトリに書けない他人でも中身を変えられる）。
