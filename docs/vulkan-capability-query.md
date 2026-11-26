@@ -65,7 +65,7 @@ device の要る試験（`#[ignore]`）:
 
 | 試験 | 確かめること |
 | ---- | ------------ |
-| `subgroup_rows_of_a_real_device_follow_an_independent_query` | 実機の物理 device から独立に取得した版と subgroup の性質で期待値を決め、`request` が返す device の subgroup の 2 行の `query`・`query_ex` が一致する |
+| `subgroup_rows_of_a_real_device_follow_an_independent_query` | device が持つ instance の同じ物理 device から独立に取得した版と subgroup の性質を、device が保持した捕捉値と直に照合し、subgroup の 2 行の `query`・`query_ex` も一致する |
 
 確かめ方: `cargo test -p fandhe-silicon-contract --features backend-vulkan --lib backend_vulkan`（`test-support` を足すと `table_passes_the_common_checks` も走る）
 
