@@ -32,6 +32,30 @@ fn a_name_of_exactly_the_limit_is_accepted_and_one_more_byte_is_refused() {
     );
 }
 
+/// 書き込みの失敗を捨てて `Ok(())` を返す表示（上限を超えた後の書き込みを黙って飛ばす）。
+struct Swallowing(usize);
+
+impl std::fmt::Display for Swallowing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        for _ in 0..self.0 {
+            let _ = f.write_str("abcd");
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn a_display_that_swallows_the_write_error_is_still_refused_over_the_limit() {
+    assert_eq!(
+        display_bounded(&Swallowing(64), 256).map(|s| s.len()),
+        Ok(256)
+    );
+    assert_eq!(
+        display_bounded(&Swallowing(65), 256),
+        Err(ArmError::AllocationFailed)
+    );
+}
+
 #[test]
 fn a_name_written_in_pieces_is_refused_when_the_total_exceeds_the_limit() {
     assert_eq!(display_bounded(&Parts(64), 256).map(|s| s.len()), Ok(256));

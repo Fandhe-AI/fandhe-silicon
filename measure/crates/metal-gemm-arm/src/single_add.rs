@@ -252,19 +252,23 @@ pub fn launch_time(
 pub const MAX_DEVICE_NAME_BYTES: usize = 256;
 
 /// 上限を超えて書こうとした時点で `fmt::Error` を返す、書き込み先。確保は作るときの 1 回だけで、後から伸びない。
+///
+/// 超えようとしたことは `overflowed` にも残す（表示の実装が書き込みの `fmt::Error` を捨てて `Ok(())` を返しても拒める）。
 struct BoundedWriter {
     text: String,
     max: usize,
+    overflowed: bool,
 }
 
 impl std::fmt::Write for BoundedWriter {
     fn write_str(&mut self, s: &str) -> std::fmt::Result {
-        let total = self
+        let fits = self
             .text
             .len()
             .checked_add(s.len())
-            .ok_or(std::fmt::Error)?;
-        if total > self.max {
+            .is_some_and(|total| total <= self.max);
+        if !fits {
+            self.overflowed = true;
             return Err(std::fmt::Error);
         }
         self.text.push_str(s);
@@ -275,13 +279,21 @@ impl std::fmt::Write for BoundedWriter {
 /// `value` の表示を、`max` バイトまでの `String` にする。
 ///
 /// 領域は先に `max` バイトだけ確保し、超えて書こうとした時点で `Err(AllocationFailed)` を返す
-/// （確保できないときも同じ）。橋の module が device の名前の読み出しに使う。
+/// （確保できないときも同じ）。表示の実装が書き込みの失敗を捨てて `Ok(())` を返しても、超えようとしていれば拒む。
+/// 橋の module が device の名前の読み出しに使う。
 pub fn display_bounded(value: &impl std::fmt::Display, max: usize) -> Result<String, ArmError> {
     use std::fmt::Write as _;
     let mut text = String::new();
     text.try_reserve_exact(max)
         .map_err(|_| ArmError::AllocationFailed)?;
-    let mut writer = BoundedWriter { text, max };
-    write!(writer, "{value}").map_err(|_| ArmError::AllocationFailed)?;
+    let mut writer = BoundedWriter {
+        text,
+        max,
+        overflowed: false,
+    };
+    let written = write!(writer, "{value}");
+    if written.is_err() || writer.overflowed {
+        return Err(ArmError::AllocationFailed);
+    }
     Ok(writer.text)
 }
