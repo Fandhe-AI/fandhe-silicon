@@ -123,7 +123,7 @@ spec の本文・決定の内容は転記しない（[spec-confidentiality](../.
 | `Machine`・`MachineCombination`・`Label`・`NotRunReason`・`IndeterminateReason` | 綴りは `crates/core` の `test_frame` のソースと突き合わせる。理由は理由を持つラベルのときだけ `label_reason` として出る（t5・t6） |
 | `PerfSamplesBody`・`Body` | GPU 時間の取得不能は要素ごとに `null`、計測の区間に 1 つでもあれば GPU の統計は `null`。数の食い違い・空・上限超えは `Err`（t7・t8・t8b・t12） |
 | `RunRecord::to_json`・`json` | 欄の順序は固定で同じ入力から同じバイト列。出力は ASCII だけ。中央値は整数か `.5` の 10 進（t9・t10・t11） |
-| `write_new` | 既存のファイルは上書きせず `Err`。ディレクトリは作らない。unix では作るときに mode `0o644` を指定する。親のディレクトリに継承される ACL（Linux の既定の ACL）が無ければ、実際の権限はそこから umask のビットを外したもの（umask 022 なら `0o644`、077 なら `0o600`）。既定の ACL があれば umask は使われず、権限はその ACL を指定の mode で絞ったものになるので、group・other に読み取りが付くことがある（記録を置くディレクトリでは継承される ACL も確かめる）。どちらでも group・other の書き込みのビットは付かない（t13）。node の機材も同じ形（t14） |
+| `write_new` | 既存のファイルは上書きせず `Err`。ディレクトリは作らない。unix では作るときに mode `0o644` を指定する。親のディレクトリに継承される ACL（Linux の既定の ACL）が無ければ、実際の権限はそこから umask のビットを外したもの（umask 022 なら `0o644`、077 なら `0o600`）。既定の ACL があれば umask は使われず、権限はその ACL を指定の mode で絞ったものになるので、group・other に読み取りが付くことがある（記録を置くディレクトリでは継承される ACL も確かめる）。どちらでも group・other の書き込みのビットは付かない（t13・t13b。t13b は umask 000 の子のプロセスで、既定の ACL を外した作業のディレクトリに書かせる）。node の機材も同じ形（t14） |
 
 確かめ方は `make measure-verify`（3/8 と同じ）。
 
@@ -192,7 +192,7 @@ run ごとの記録を読む側の形の検査 `scripts/perf-record-check.sh` �
 | A5 | `make measure-verify` の 2 回の実行 | `make measure-verify` を 2 回実行 | 2 回とも終了コード 0・`cargo test` の通過 74 件（`repeat.rs` 6 件・`across_runs_cmd.rs` 14 件） |
 | A6 | main の CI の `deny` ジョブ | main の CI（`9511d96` の push run）の `make deny (cargo-deny)` ジョブの step | `make deny`・`make measure-verify`・`make test-perf-record-check` とも conclusion は success |
 | B1 | 記録を読む側の検査の回帰テスト | `make test-perf-record-check` | 終了コード 0 |
-| B2 | 記録の書き出しの部品のテスト | `measure/crates/perf/tests/` の `record.rs`（24 件）・`sample.rs`（5 件）・`stats.rs`（7 件）・`across.rs`（5 件）・`ratio.rs`（6 件）・`repeat.rs`（6 件）・`across_runs_cmd.rs`（14 件） | 全件通過 |
+| B2 | 記録の書き出しの部品のテスト | `measure/crates/perf/tests/` の `record.rs`（25 件。ほかに t13b の子の入口 1 件は ignore）・`sample.rs`（5 件）・`stats.rs`（7 件）・`across.rs`（5 件）・`ratio.rs`（6 件）・`repeat.rs`（6 件）・`across_runs_cmd.rs`（14 件） | 全件通過 |
 | C1 | 製品の workspace が変わっていない | `cargo metadata --format-version 1 --no-deps` の `workspace_members`、ルート `Cargo.toml` の `exclude` | 4 crate・`exclude` に `measure` |
 | C2 | 外部依存がない | `deps-approved.toml`・`measure/deps-approved.toml` の `[[` の数、`measure/Cargo.lock` の `[[package]]` の数、`make deps-check` | 0 件・0 件・1 件（`measure-perf` 自身）・終了コード 0 |
 | C3 | `unsafe` を持たない | `measure/` 配下を `unsafe` で検索 | `measure/Cargo.toml` の lint 設定の行のみ（`forbid`・`deny`） |

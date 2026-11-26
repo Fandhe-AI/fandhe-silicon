@@ -418,69 +418,97 @@ fn temp_dir(tag: &str) -> PathBuf {
     d
 }
 
-/// t13 が umask 000 の子のプロセスへ、書く先のパスを渡す環境変数の名前。
-#[cfg(unix)]
-const T13_CHILD_PATH: &str = "MEASURE_PERF_T13_CHILD_PATH";
-
 #[test]
 fn t13_write_new_does_not_overwrite() {
-    // 下の umask 000 の子として呼ばれたときは、渡されたパスへ `write_new` で書き、同じ場所に mode を指定しない対照の
-    // ファイルも作って終える。
-    #[cfg(unix)]
-    if let Some(p) = std::env::var_os(T13_CHILD_PATH) {
-        let p = std::path::PathBuf::from(p);
-        write_new(&p, &record(Label::Ok, false)).unwrap();
-        std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(p.with_extension("control"))
-            .unwrap();
-        return;
-    }
     let dir = temp_dir("t13");
     let path = dir.join("run.json");
     let r = record(Label::Ok, false);
     write_new(&path, &r).unwrap();
     let written = std::fs::read_to_string(&path).unwrap();
     assert_eq!(written, format!("{}\n", r.to_json().unwrap()));
-    // unix では作るときに mode `0o644` を指定するので、umask によらず group・other の書き込みのビットは付かない。
-    // umask 022 の下では指定が無くても同じ結果になるので、umask 000 にした子のプロセス（同じ試験の実行ファイル）で
-    // 書かせる（このプロセスの umask は変えず、並ぶ試験に波及させない）。
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         let mode = std::fs::metadata(&path).unwrap().permissions().mode();
-        assert_eq!(mode & 0o022, 0, "mode {mode:o}");
-        let child_path = dir.join("umask-000.json");
-        let status = std::process::Command::new("sh")
-            .arg("-c")
-            .arg("umask 000 && exec \"$0\" --exact t13_write_new_does_not_overwrite --test-threads=1")
-            .arg(std::env::current_exe().unwrap())
-            .env(T13_CHILD_PATH, &child_path)
-            .stdout(std::process::Stdio::null())
-            .status()
-            .unwrap();
-        assert!(status.success());
-        // 同じ場所で mode を指定せずに作った対照のファイルに group・other の書き込みのビットが付くこと（指定が抜けると
-        // 違いが出る場所であること）を確かめてから、`write_new` の出力にそのビットが無いことを見る。親に継承される ACL
-        // （Linux の既定の ACL）が書き込みを落とす場所では対照にも違いが出ず、この確かめは何も示さないので、試験を落とす。
-        let control = std::fs::metadata(child_path.with_extension("control"))
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o777;
-        assert_ne!(
-            control & 0o022,
-            0,
-            "control mode {control:o}: the temp dir drops write bits, so the check cannot tell"
-        );
-        let mode = std::fs::metadata(&child_path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode & 0o022, 0, "mode {mode:o}");
     }
     let err = write_new(&path, &record(Label::Ng, false)).unwrap_err();
     assert_eq!(err, RecordError::Io(std::io::ErrorKind::AlreadyExists));
     assert_eq!(std::fs::read_to_string(&path).unwrap(), written);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// t13b が umask 000 の子のプロセスへ、書く先のパスを渡す環境変数の名前。
+#[cfg(unix)]
+const T13B_CHILD_PATH: &str = "MEASURE_PERF_T13B_CHILD_PATH";
+
+/// unix では `write_new` は作るときに mode `0o644` を指定するので、umask によらず group・other の書き込みのビットは
+/// 付かない。umask 022 の下では指定が無くても同じ結果になるので、umask 000 にした子のプロセス（同じ試験の実行ファイルの
+/// [`t13b_child_writes_with_umask_000`]）に、`write_new` の出力と、mode を指定しない対照のファイルを書かせる（この
+/// プロセスの umask は変えず、並ぶ試験に波及させない）。子が書く先は新しく作った作業のディレクトリで、Linux では
+/// 継承される ACL（既定の ACL）を外してから使う（umask 000 の対照に書き込みのビットが付き、指定の有無の差が出る場所に
+/// する）。
+#[cfg(unix)]
+#[test]
+fn t13b_write_new_mode_holds_under_umask_000() {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    let dir = temp_dir("t13b");
+    let work = dir.join("umask-000");
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&work)
+        .unwrap();
+    #[cfg(target_os = "linux")]
+    {
+        // 既定の ACL は持ち主なら外せる（無ければ何もしない）。std に xattr の口が無いので python3 で外す。
+        let status = std::process::Command::new("python3")
+            .arg("-I")
+            .arg("-c")
+            .arg(
+                "import errno, os, sys\n\
+try:\n    os.removexattr(sys.argv[1], 'system.posix_acl_default')\n\
+except OSError as e:\n    sys.exit(0 if e.errno in (errno.ENODATA, errno.ENOTSUP) else 1)",
+            )
+            .arg(&work)
+            .status()
+            .expect("python3 is required");
+        assert!(status.success());
+    }
+    let child_path = work.join("run.json");
+    let status = std::process::Command::new("sh")
+        .arg("-c")
+        .arg("umask 000 && exec \"$0\" --exact t13b_child_writes_with_umask_000 --ignored --test-threads=1")
+        .arg(std::env::current_exe().unwrap())
+        .env(T13B_CHILD_PATH, &child_path)
+        .stdout(std::process::Stdio::null())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let mode_of = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    // 対照は umask 000 で mode を指定しないので 0o666。指定の有無の差が出る場所であることを先に確かめる。
+    let control = mode_of(&child_path.with_extension("control"));
+    assert_eq!(control, 0o666, "control mode {control:o}");
+    let mode = mode_of(&child_path);
+    assert_eq!(mode, 0o644, "mode {mode:o}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// [`t13b_write_new_mode_holds_under_umask_000`] が umask 000 で起こす子の入口（単独では何もしない）。渡されたパスへ
+/// `write_new` で書き、同じ場所に mode を指定しない対照のファイルを作る。
+#[cfg(unix)]
+#[test]
+#[ignore = "t13b が umask 000 の子として起こす入口"]
+fn t13b_child_writes_with_umask_000() {
+    let Some(p) = std::env::var_os(T13B_CHILD_PATH) else {
+        return;
+    };
+    let p = std::path::PathBuf::from(p);
+    write_new(&p, &record(Label::Ok, false)).unwrap();
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(p.with_extension("control"))
+        .unwrap();
 }
 
 #[test]
