@@ -5,6 +5,8 @@
 # 回帰テスト `scripts/test-session-record-check.sh`。
 #
 # 使い方: scripts/session-record-check.sh <記録のパス>
+#         scripts/session-record-check.sh --input-fd <番号>（呼び出し側が開いて渡した記述子から終わりまで読む。
+#         パイプでもよく、通常のファイルかどうかは見ない。perf-record-check.sh が 1 回だけ読んだバイト列を渡す）
 # 終了コード: 0 合格 / 1 違反 / 2 誤用・前提の不足（パスが無い場合を含む。成功扱いにしない）
 #
 # make ターゲットを持たない理由: 引数（検査する記録）が要る。既定の入力を持たせると
@@ -144,27 +146,46 @@ def fail(messages):
 
 def main():
     ap = argparse.ArgumentParser(prog="session-record-check.sh")
-    ap.add_argument("path")
+    ap.add_argument("path", nargs="?")
+    ap.add_argument("--input-fd", type=int)
     try:
         args = ap.parse_args(sys.argv[1:])
     except SystemExit as e:
         sys.exit(0 if e.code in (0, None) else 2)
-    path = args.path
-    try:
-        st = os.stat(path)
-    except OSError:
-        print("error: input not found or unreadable", file=sys.stderr)
+    if (args.path is None) == (args.input_fd is None) or (args.input_fd is not None and args.input_fd < 0):
+        print("error: give exactly one of <path> or --input-fd <n>", file=sys.stderr)
         sys.exit(2)
-    if not stat.S_ISREG(st.st_mode):
-        fail(["error: input is not a regular file"])
-    if st.st_size > MAX_BYTES:
-        fail(["error: input too large"])
-    try:
-        with open(path, "rb") as f:
-            raw = f.read(MAX_BYTES + 1)
-    except OSError:
-        print("error: input not found or unreadable", file=sys.stderr)
-        sys.exit(2)
+    if args.input_fd is not None:
+        # 呼び出し側が開いて渡した記述子（パイプでもよい）から終わりまで読む。通常のファイルかどうかは見ない。
+        try:
+            chunks, total = [], 0
+            while total <= MAX_BYTES:
+                chunk = os.read(args.input_fd, MAX_BYTES + 1 - total)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                total += len(chunk)
+        except OSError:
+            print("error: input not found or unreadable", file=sys.stderr)
+            sys.exit(2)
+        raw = b"".join(chunks)
+    else:
+        path = args.path
+        try:
+            st = os.stat(path)
+        except OSError:
+            print("error: input not found or unreadable", file=sys.stderr)
+            sys.exit(2)
+        if not stat.S_ISREG(st.st_mode):
+            fail(["error: input is not a regular file"])
+        if st.st_size > MAX_BYTES:
+            fail(["error: input too large"])
+        try:
+            with open(path, "rb") as f:
+                raw = f.read(MAX_BYTES + 1)
+        except OSError:
+            print("error: input not found or unreadable", file=sys.stderr)
+            sys.exit(2)
     if len(raw) > MAX_BYTES:
         fail(["error: input too large"])
     try:

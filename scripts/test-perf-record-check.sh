@@ -447,10 +447,15 @@ for pair in \
   'not_probed missing|del d["not_probed"]' \
   'not_probed not a list|d["not_probed"] = "x"' \
   'not_probed number item|d["not_probed"] = [1]' \
+  'not_probed empty|d["not_probed"] = []' \
+  'not_probed lists a judged field|d["not_probed"] = ["resident_process_stopped", "gui_login_state", "power_source"]' \
+  'not_probed unknown name|d["not_probed"] = ["resident_process_stopped", "power_source"]' \
+  'not_probed duplicate|d["not_probed"] = ["resident_process_stopped", "resident_process_stopped"]' \
   'unavailable missing|del d["unavailable"]'; do
   clk "clock: probe shape: ${pair%%|*}" 1 "clock 1: excluded: probe-invalid" 'pass' 'pass' "${pair#*|}"
 done
 clk "clock: probe reference key order does not matter" 0 "clock 1: eligible" 'pass' 'd["reference"] = dict(reversed(list(d["reference"].items())))' 'pass'
+clk "clock: probe not_probed order does not matter" 0 "clock 1: eligible" 'pass' 'pass' 'd["not_probed"] = ["gui_login_state", "resident_process_stopped"]'
 clk "clock: probe reference null is unavailable" 1 "clock 1: excluded: unavailable-field" 'pass' 'd["reference"]["sleep_minutes"] = None; d["unavailable"] = ["reference.sleep_minutes"]' 'pass'
 
 # 時計の行 2 つ・run との組み合わせ
@@ -578,6 +583,42 @@ judge "clock: not json is invalid shape" 1 "session: eligible${NL}clock 1: exclu
 printf '%s' '{"run_id":"a","run_id":"b"}' >"${RC_F}"
 run_check --session "${CS}/session.json" --clock "${RC_F}"
 judge "clock: duplicate field is invalid shape" 1 "session: eligible${NL}clock 1: excluded: invalid-shape" "duplicate field"
+
+# 時計の行は物理的に 1 行（末尾の改行は 1 つまで）。整形し直した複数行・CR・空行の追加は形の違反。
+cs_reset 'pass' 'pass' 'pass'
+printf '\n' >>"${RC_F}"
+run_check --session "${CS}/session.json" --clock "${RC_F}"
+judge "clock: one trailing newline is accepted" 0 "session: eligible${NL}clock 1: eligible"
+for pair in \
+  'pretty-printed|json.dumps(json.loads(t), indent=2)' \
+  'two trailing newlines|t + "\n\n"' \
+  'leading newline|"\n" + t' \
+  'crlf ending|t + "\r\n"' \
+  'cr inside|t.replace(",", ",\r", 1)'; do
+  cs_reset 'pass' 'pass' 'pass'
+  python3 -I -c '
+import json, sys
+t = open(sys.argv[1]).read()
+out = eval(sys.argv[2])
+open(sys.argv[1], "w", newline="").write(out)' "${RC_F}" "${pair#*|}"
+  run_check --session "${CS}/session.json" --clock "${RC_F}"
+  judge "clock: not a single line: ${pair%%|*}" 1 "session: eligible${NL}clock 1: excluded: invalid-shape" "not a single line" "FAILED:"
+done
+# 回の記録はパイプで形の検査へ渡す。パイプの容量を超える大きさ（末尾の空白で 256 KiB）でも同じバイト列で判定する。
+cs_reset 'pass' 'pass' 'pass'
+python3 -I -c '
+import sys
+open(sys.argv[1], "a").write(" " * (256 * 1024))' "${CS}/session.json"
+run_check --session "${CS}/session.json" --clock "${RC_F}"
+judge "clock: large session record passes through the pipe" 0 "session: eligible${NL}clock 1: eligible"
+python3 -I -c '
+import sys
+open(sys.argv[1], "a").write(" " * (1024 * 1024))' "${CS}/session.json"
+run_check --session "${CS}/session.json" --clock "${RC_F}"
+judge "clock: session record over the shape check limit through the pipe" 1 "" "input too large" "FAILED:"
+mut "${SESSION_EX}" "${CS}/session.json" 'd["zzz"] = 1'
+run_check --session "${CS}/session.json" --clock "${RC_F}"
+judge "clock: session shape violation through the pipe" 1 "" "FAILED:"
 
 # 置き場を確かめた後に読めない行は、その行の除外にして次の行の判定を続ける（標準出力を途中で打ち切らない）。
 cs_reset 'pass' 'pass' 'pass'

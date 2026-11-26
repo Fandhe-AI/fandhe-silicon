@@ -261,6 +261,25 @@ misuse "misuse: two arguments" "${EXAMPLE}" "${EXAMPLE}"
 misuse "misuse: missing path" "${work}/no-such-file"
 misuse "misuse: unknown option" --no-such-option
 
+# --input-fd: 呼び出し側が開いた記述子から読む（通常のファイルでもパイプでもよい）。記述子 3 は呼び出しに付けた
+# リダイレクトで開き、run_check の中の検査へそのまま渡る。
+run_check --input-fd 3 3<"${EXAMPLE}"
+judge "input-fd: regular file" 0 "ok: session record shape"
+run_check --input-fd 3 3< <(cat "${EXAMPLE}")
+judge "input-fd: pipe" 0 "ok: session record shape"
+mut 'd["zzz"] = 1'
+run_check --input-fd 3 3< <(cat "${IN_F}")
+judge "input-fd: violation through a pipe" 1 "" "FAILED: 1 violation(s)"
+python3 -I -c '
+import sys
+sys.stdout.write(" " * (8 * 1024 * 1024 + 1))' >"${IN_F}"
+run_check --input-fd 3 3< <(cat "${IN_F}")
+judge "input-fd: too large through a pipe" 1 "" "input too large"
+misuse "misuse: input-fd not open" --input-fd 9
+misuse "misuse: input-fd with a path" --input-fd 0 "${EXAMPLE}"
+misuse "misuse: input-fd negative" --input-fd -1
+misuse "misuse: input-fd not a number" --input-fd x
+
 # ---- 秘匿 ----
 
 mut "d['session'] = 'SECRETMARK1'; d['zzsecretkey'] = 'SECRETMARK2'; d['resident_process_stopped'] = 'SECRETMARK3'"

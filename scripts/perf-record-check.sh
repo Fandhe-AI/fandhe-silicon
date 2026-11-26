@@ -27,16 +27,17 @@
 #   `--clock` を 1 つ以上渡したときだけ見る（渡さなければ出力は従来と同じで、`logs/` も読まない）。
 #   `--session` なしの `--clock` は誤用（終了コード 2）。各ファイルは回の記録のディレクトリ直下の
 #   `clock/`（リンクでない実体のディレクトリ）の通常のファイルでなければならない（実パスで比べる。違えば終了コード 2・
-#   出力の前に止める）。回のディレクトリ（それ自体のリンクはたどる）・`clock/`・`logs/` は記述子で開いて持ち、
-#   回の記録（直下のリンクでない通常のファイルに限り、1 回だけ読んだバイト列を名前の無い一時のファイルに写して形の検査に
-#   `/dev/fd/<番号>` で渡し、判定にも同じバイト列を使う）・`runs/`（`runs/` も `<ID>.json` もリンクをたどらない）・
+#   出力の前に止める）。中身は 1 行（末尾の改行は 1 つまで。CR を含まない）で、複数行は invalid-shape。回のディレクトリ（それ自体のリンクはたどる）・`clock/`・`logs/` は記述子で開いて持ち、
+#   回の記録（直下のリンクでない通常のファイルに限り、1 回だけ読んだバイト列をパイプで形の検査〔`--input-fd`〕に
+#   渡し、判定にも同じバイト列を使う）・`runs/`（`runs/` も `<ID>.json` もリンクをたどらない）・
 #   時計の行・probe はその記述子から参照する。
 #   時計の行と probe は、置き場の検査で取った身元（dev と inode）を、リンクをたどらず・待たずに開いた記述子の fstat と
 #   照らし、同じ通常のファイルであることを確かめてから同じ記述子で読む。渡したパスの親は OS の解決の順で開いて照らす。
 #   読めないときはその行を invalid-shape にして次の行へ進む。
 #   回の前後の環境は `logs/probe-before.json`・`logs/probe-after.json`（`metal-session.sh probe` の出力）から読む
 #   （`logs/` も同じくリンクでない実体のディレクトリに限り、その直下のリンクでない通常のファイルでない probe は
-#   probe-missing。`reference`〔3 つの整数または null〕・`unavailable`・`not_probed` の欄と型も見る）。
+#   probe-missing。`reference`〔3 つの整数または null〕・`unavailable`・`not_probed`〔`resident_process_stopped`・`gui_login_state` の
+#   2 つ。順は問わない〕の欄と型も見る）。
 #   `resolution_ns`・差・回数は u64 の範囲、`session_ref` は `_none` か ID の形。
 #   形の検査（invalid-shape。JSON として読めない場合も同じ）→ 回の側の除外（session-excluded）→
 #   duplicate-run-id（ほかの `--clock` の行または渡した run と同じ run_id）→ no-session → session-mismatch →
@@ -66,7 +67,6 @@ import re
 import stat
 import subprocess
 import sys
-import tempfile
 
 # 標本の配列が入るため回の記録より大きく取る。標本数の上限を道具が持たないので、
 # 読み込む量の上限をここで決める（資源の枯渇を防ぐ）。
@@ -690,12 +690,48 @@ def read_at_raw(dir_fd, name, what, ident):
         os.close(fd)
 
 
+def pass_by_pipe(checker, raw):
+    """`checker` を `--input-fd <番号>` で起動し、`raw` をパイプで渡して終わるのを待つ（ファイルを作らない）。
+    相手が読み終える前に終わったとき（書き込みが EPIPE）は、相手の終了コードに任せる。起動できないときは Fatal。"""
+    try:
+        rfd, wfd = os.pipe()
+    except OSError:
+        raise Fatal(2, "error: session record could not be passed to the shape check")
+    try:
+        try:
+            proc = subprocess.Popen(
+                ["bash", checker, "--input-fd", str(rfd)],
+                stdout=subprocess.DEVNULL,
+                pass_fds=(rfd,),
+            )
+        except OSError:
+            raise Fatal(2, "error: session record could not be passed to the shape check")
+        finally:
+            os.close(rfd)
+        try:
+            view = memoryview(raw)
+            while view:
+                view = view[os.write(wfd, view):]
+        except BrokenPipeError:
+            pass
+        except OSError:
+            proc.kill()
+            proc.wait()
+            raise Fatal(2, "error: session record could not be passed to the shape check")
+    finally:
+        os.close(wfd)
+    proc.wait()
+    return proc
+
+
 def read_at(dir_fd, name, what, ident):
     """[`read_at_raw`] で読んだバイト列を、厳格に JSON として解く。"""
     return parse_bytes(read_at_raw(dir_fd, name, what, ident), what)
 
 
 REFERENCE_KEYS = ["sleep_minutes", "display_sleep_minutes", "disk_sleep_minutes"]
+# `metal-session.sh probe` が取らない欄の名前（その出力の `not_probed`）。判定に使う欄が載る probe は矛盾として退ける。
+NOT_PROBED = ["resident_process_stopped", "gui_login_state"]
 
 
 def read_probe(logs_fd, name):
@@ -719,7 +755,7 @@ def read_probe(logs_fd, name):
     if type(ref) is not dict or sorted(ref.keys()) != sorted(REFERENCE_KEYS) or not all(is_opt_uint(v) for v in ref.values()):
         return "invalid", None
     np = d["not_probed"]
-    if type(np) is not list or not all(type(x) is str for x in np):
+    if type(np) is not list or not all(type(x) is str for x in np) or sorted(np) != sorted(NOT_PROBED):
         return "invalid", None
     checks = {
         "utc": is_time,
@@ -847,21 +883,10 @@ def main():
         placed.append((name, ident))
 
     # 回の記録の形は session-record-check.sh に任せる（同じ検査を二重に書かない）。`--clock` があるときは、1 回だけ読んだ
-    # バイト列を名前の無い一時のファイルに写して `/dev/fd/<番号>` で渡し、形の検査と判定に同じバイト列を使う。
+    # バイト列をパイプで `--input-fd <番号>` に渡し（ファイルを作らない）、形の検査と判定に同じバイト列を使う。
     checker = os.path.join(here, "session-record-check.sh")
     if session_raw is not None:
-        try:
-            with tempfile.TemporaryFile() as copy:
-                copy.write(session_raw)
-                copy.flush()
-                copy.seek(0)
-                r = subprocess.run(
-                    ["bash", checker, "/dev/fd/%d" % copy.fileno()],
-                    stdout=subprocess.DEVNULL,
-                    pass_fds=(copy.fileno(),),
-                )
-        except OSError:
-            raise Fatal(2, "error: session record could not be passed to the shape check")
+        r = pass_by_pipe(checker, session_raw)
     else:
         r = subprocess.run(["bash", checker, args.session], stdout=subprocess.DEVNULL)
     if r.returncode != 0:
@@ -935,7 +960,12 @@ def main():
     probes = None
     for i, (name, ident) in enumerate(placed, 1):
         try:
-            data = read_at(clock_fd, name, "clock record", ident)
+            raw = read_at_raw(clock_fd, name, "clock record", ident)
+            # bin が書くのは 1 行（末尾の改行は 1 つまで）。整形し直した複数行は形の違反にする。
+            body = raw[:-1] if raw.endswith(b"\n") else raw
+            if b"\n" in body or b"\r" in body:
+                raise Fatal(1, "error: clock record is not a single line")
+            data = parse_bytes(raw, "clock record")
             viol = check_clock(data)
         except Fatal as f:
             # 置き場は確かめ済みなので、読めない（権限・形）ことはその行の除外にして、次の行の判定を続ける。
