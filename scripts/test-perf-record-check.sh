@@ -613,7 +613,21 @@ if [ "$(uname -s)" = "Darwin" ]; then
   run_check --session "${CS}/session.json"
   judge "session: runs entry with an extended ACL is refused on macOS" 2 "" "can be changed by others"
   chmod -N "${CS}/runs/example-run-a.json"
+  chmod +a "user:$(id -un) deny read" "${CS}/runs/example-run-a.json"
+  run_check --session "${CS}/session.json"
+  judge "session: runs entry with a read-denying ACL is refused on macOS" 2 "" "can be changed by others"
+  chmod -N "${CS}/runs/example-run-a.json"
 fi
+# runs/ の中のファイルの確かめは作業のディレクトリに依らない（読み書きも検索もできない cwd から流しても採る）。
+# 版を切り替える shim（cwd を読む）を通さないように、実体の python3 だけを置いた PATH の先頭を作る。
+mkdir "${work}/no-cwd" "${work}/real-python"
+ln -s "$(python3 -I -c 'import sys; print(sys.executable)')" "${work}/real-python/python3"
+rc=0
+(cd "${work}/no-cwd" && chmod 000 . && PATH="${work}/real-python:${PATH}" "${BASH}" "${CHECK}" --session "${CS}/session.json" >"${OUT_F}" 2>"${ERR_F}" </dev/null) || rc=$?
+chmod 700 "${work}/no-cwd"
+judge "session: runs entries are checked regardless of the working directory" 0 "session: eligible"
+rmdir "${work}/no-cwd"
+rm -r "${work}/real-python"
 # run_ids が空の回は runs/ を見ない（他人が書ける runs/ が残っていても、run を渡さなければ合格）。
 cs_reset 'pass' 'pass' 'pass'
 mut "${SESSION_EX}" "${CS}/session.json" 'd["run_ids"] = []'

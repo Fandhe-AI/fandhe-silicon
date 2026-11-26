@@ -283,7 +283,11 @@ def name_has_acl(dir_fd, name):
             cwd = os.open(".", DIR_FLAGS)
         except PermissionError:
             cwd = os.open(".", SEARCH_FLAGS)
-    except (OSError, TypeError):
+    except OSError as e:
+        if e.errno in (errno.EMFILE, errno.ENFILE):
+            raise OutOfFds()
+        return None
+    except TypeError:
         return None
     try:
         try:
@@ -312,6 +316,32 @@ def open_denied(dir_fd, name):
     macOS で ACL が付いている・確かめられないなら、記録の違反にせず [`UnsafeFile`]（終了コード 2）。"""
     if name_has_acl(dir_fd, name) is not False:
         raise UnsafeFile()
+
+
+def require_private_entry(dir_fd, name, st):
+    """`dir_fd` の直下の通常のファイル `name`（lstat の結果 `st`）を、他人が書き換えられないことを確かめる（満たさなければ
+    [`UnsafeFile`]）。持ち主と書き込みのビットはメタデータで、macOS の ACL は開いた記述子で見る（作業のディレクトリに
+    依らない）。読み取りを拒まれて開けないときだけ、名前から ACL を見る（[`open_denied`]）。記述子が尽きたときは
+    [`OutOfFds`]。"""
+    if not mode_only_mine(st):
+        raise UnsafeFile()
+    if sys.platform != "darwin":
+        return
+    try:
+        fd = os.open(name, FILE_FLAGS, dir_fd=dir_fd)
+    except OSError as e:
+        if e.errno in (errno.EMFILE, errno.ENFILE):
+            raise OutOfFds()
+        if e.errno in (errno.EACCES, errno.EPERM):
+            open_denied(dir_fd, name)
+            return
+        raise UnsafeFile()
+    try:
+        fst = os.fstat(fd)
+        if (fst.st_dev, fst.st_ino) != (st.st_dev, st.st_ino) or fd_has_acl(fd) is not False:
+            raise UnsafeFile()
+    finally:
+        os.close(fd)
 
 
 def mode_only_mine(st):
@@ -1303,8 +1333,8 @@ def main():
                 raise NoAccess()
             found = False
         # 実在で回の採否を決める run の記録も、他人が書き換えられるなら 2（持ち主・書き込みのビット・macOS の ACL）。
-        if found and (not mode_only_mine(st) or name_has_acl(runs_fd, rid + ".json") is not False):
-            raise UnsafeFile()
+        if found:
+            require_private_entry(runs_fd, rid + ".json", st)
         if not found:
             missing.append(n)
             print(
