@@ -888,7 +888,8 @@ def main():
     if session_raw is not None:
         r = pass_by_pipe(checker, session_raw)
     else:
-        r = subprocess.run(["bash", checker, args.session], stdout=subprocess.DEVNULL)
+        # `--` の後に置き、`-` で始まるパスも子のオプションとして読ませない。
+        r = subprocess.run(["bash", checker, "--", args.session], stdout=subprocess.DEVNULL)
     if r.returncode != 0:
         sys.exit(r.returncode)
     if session_raw is not None:

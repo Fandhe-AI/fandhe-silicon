@@ -3,10 +3,11 @@
 //!
 //! 1 行は bin と同じ書き出しの関数 `write_summary_json` で作り（読みは 100 万回分）、回の記録・probe の記録は
 //! 明らかなダミーの値で作業ディレクトリに置く。bash と python3 が無い環境では失敗にする（飛ばさない）。
-//! 作業ディレクトリは、共有の一時ディレクトリでなく、Cargo が統合テストに渡すビルドの出力先の中のディレクトリ
-//! （`CARGO_TARGET_TMPDIR`。祖先は作業ツリーとビルドの出力先で、第三者が名前を差し替える共有の場所ではない）の下に、
-//! 既存の名前を避けて自分で新しく作り、消さずに残す（名前で消すと、確かめてから消すまでの間に置き換えられたものを
-//! 消しうるため。片づけはビルドの出力先の掃除に任せる）。
+//! 作業ディレクトリは一時ディレクトリの実パスの下に、既存の名前を避けて自分で新しく作り、消さずに残す（名前で消すと、
+//! 確かめてから消すまでの間に置き換えられたものを消しうるため。片づけは一時ディレクトリの掃除に任せる）。作る前に、
+//! 親とその祖先がすべて自分と root 以外に名前を差し替えられない場所であること（持ち主が自分か root、group・other の
+//! 書き込みのビットが無いか sticky、macOS では拡張の ACL が無い）を、bin の試験の一時ディレクトリ（`test_dir`）と同じ
+//! 規則で確かめ、満たさなければ失敗にする。これで、作ったディレクトリやその祖先を他人が改名して別のものを置くことはできない。
 #![cfg(unix)]
 
 use measure_clock_resolution::{
@@ -15,6 +16,7 @@ use measure_clock_resolution::{
 use measure_perf::record::{CommitSha, Id, SessionRef, UtcTime};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::OnceLock;
 
 const SESSION: &str = "example-session";
 const PROBE_BEFORE: &str = "{\"utc\":\"2000-01-01T00:02:00Z\",\"power_source\":\"ac\",\"low_power_mode\":false,\"thermal_warning\":false,\"loadavg\":[1.5,0.25,12.0],\"reference\":{\"sleep_minutes\":1,\"display_sleep_minutes\":2,\"disk_sleep_minutes\":3},\"unavailable\":[],\"not_probed\":[\"resident_process_stopped\",\"gui_login_state\"]}\n";
@@ -24,11 +26,80 @@ fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..")
 }
 
-/// 試験ごとの空の作業ディレクトリ（`CARGO_TARGET_TMPDIR` の下）。名前が既にあれば通し番号を変えてやり直し、
+/// 固定のパスのコマンドを流し、成功したときの標準出力を返す。
+fn run_fixed(program: &str, args: &[&std::ffi::OsStr]) -> String {
+    let out = Command::new(program)
+        .args(args)
+        .output()
+        .unwrap_or_else(|e| panic!("cannot run {program}: {e}"));
+    assert!(out.status.success(), "{program} failed");
+    String::from_utf8(out.stdout).expect("output is not UTF-8")
+}
+
+/// `ls -ldeq` の出力に拡張の ACL が表れているか（1 行目の最初の項目が `+` で終わる、または ACL の項目の行がある）。
+#[cfg(target_os = "macos")]
+fn ls_output_has_acl(output: &str) -> bool {
+    let mut lines = output.lines();
+    let first_has_plus = lines
+        .next()
+        .and_then(|l| l.split_whitespace().next())
+        .is_some_and(|t| t.ends_with('+'));
+    first_has_plus
+        || lines.any(|l| {
+            let t = l.trim_start();
+            let digits = t.chars().take_while(char::is_ascii_digit).count();
+            digits > 0 && t[digits..].starts_with(':')
+        })
+}
+
+/// 作業ディレクトリの親（一時ディレクトリの実パス）。その祖先のすべてが、持ち主が自分か root で、group・other の
+/// 書き込みのビットが無いか sticky で、macOS では拡張の ACL が無いことを確かめる（満たさなければ panic）。
+/// 確かめるのはプロセスで 1 回だけ。
+fn safe_parent() -> PathBuf {
+    use std::os::unix::fs::MetadataExt;
+    static PARENT: OnceLock<PathBuf> = OnceLock::new();
+    PARENT
+        .get_or_init(|| {
+            let parent = std::fs::canonicalize(std::env::temp_dir())
+                .expect("cannot resolve the temporary directory");
+            let uid: u32 = run_fixed("/usr/bin/id", &["-u".as_ref()])
+                .trim()
+                .parse()
+                .expect("cannot read the own uid");
+            for dir in parent.ancestors() {
+                let meta =
+                    std::fs::symlink_metadata(dir).expect("cannot inspect the temporary directory");
+                assert!(
+                    meta.is_dir(),
+                    "an ancestor of the temporary directory is not a directory"
+                );
+                assert!(
+                    meta.uid() == uid || meta.uid() == 0,
+                    "an ancestor of the temporary directory has another owner"
+                );
+                assert!(
+                    meta.mode() & 0o022 == 0 || meta.mode() & 0o1000 != 0,
+                    "an ancestor of the temporary directory is writable by others"
+                );
+                #[cfg(target_os = "macos")]
+                assert!(
+                    !ls_output_has_acl(&run_fixed(
+                        "/bin/ls",
+                        &["-ldeq".as_ref(), "--".as_ref(), dir.as_os_str()]
+                    )),
+                    "an ancestor of the temporary directory has an extended ACL"
+                );
+            }
+            parent
+        })
+        .clone()
+}
+
+/// 試験ごとの空の作業ディレクトリ（[`safe_parent`] の下）。名前が既にあれば通し番号を変えてやり直し、
 /// 既存のものは使わず・消さない。作るときから mode `0o700`。
 fn work_dir(tag: &str) -> PathBuf {
     use std::os::unix::fs::DirBuilderExt;
-    let parent = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    let parent = safe_parent();
     for n in 0..1000u32 {
         let d = parent.join(format!(
             "measure-clock-session-{tag}-{}-{n}",

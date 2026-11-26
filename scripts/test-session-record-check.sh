@@ -276,9 +276,25 @@ sys.stdout.write(" " * (8 * 1024 * 1024 + 1))' >"${IN_F}"
 run_check --input-fd 3 3< <(cat "${IN_F}")
 judge "input-fd: too large through a pipe" 1 "" "input too large"
 misuse "misuse: input-fd not open" --input-fd 9
-misuse "misuse: input-fd with a path" --input-fd 0 "${EXAMPLE}"
+cp "${EXAMPLE}" "${IN_F}"
+misuse "misuse: input-fd with a path" --input-fd 3 "${EXAMPLE}" 3<"${IN_F}"
 misuse "misuse: input-fd negative" --input-fd -1
 misuse "misuse: input-fd not a number" --input-fd x
+# 0 は検査の本体を渡すヒアドキュメントに置き換わるので読めない。1・2 は出力。どれも誤用にし、値を出さない。
+for fd in 0 1 2; do
+  run_check --input-fd "${fd}" <"${EXAMPLE}"
+  judge "misuse: input-fd ${fd} is rejected" 2 "" "descriptor number of 3 or more"
+done
+run_check --input-fd 99999999999999999999
+judge "misuse: input-fd too large for a descriptor" 2 "" "descriptor number of 3 or more" "!Traceback" "!99999999999999999999"
+run_check --input-fd SECRET-FD-VALUE
+judge "misuse: input-fd value not echoed" 2 "" "descriptor number of 3 or more" "!SECRET-FD-VALUE"
+# `-` で始まるパスは `--` の後に置けば、オプションでなく記録のパスとして読む。
+cp "${EXAMPLE}" "${work}/--input-fd"
+rc=0
+(cd "${work}" && "${BASH}" "${CHECK}" -- --input-fd >"${OUT_F}" 2>"${ERR_F}" </dev/null) || rc=$?
+judge "path: a name like an option after --" 0 "ok: session record shape"
+rm "${work}/--input-fd"
 
 # ---- 秘匿 ----
 

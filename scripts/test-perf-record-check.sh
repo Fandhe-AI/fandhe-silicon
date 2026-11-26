@@ -604,6 +604,17 @@ open(sys.argv[1], "w", newline="").write(out)' "${RC_F}" "${pair#*|}"
   run_check --session "${CS}/session.json" --clock "${RC_F}"
   judge "clock: not a single line: ${pair%%|*}" 1 "session: eligible${NL}clock 1: excluded: invalid-shape" "not a single line" "FAILED:"
 done
+# `--clock` なしでは回の記録のパスを子へ `--` の後に渡す。オプションに似た名前でも子が同じファイルを検査する。
+cs_reset 'pass' 'pass' 'pass'
+mut "${SESSION_EX}" "${CS}/--input-fd" 'd["run_ids"] = []'
+rc=0
+(cd "${CS}" && "${BASH}" "${CHECK}" --session=--input-fd >"${OUT_F}" 2>"${ERR_F}" </dev/null) || rc=$?
+judge "session: a path like a child option is checked as a path" 0 "session: eligible"
+mut "${SESSION_EX}" "${CS}/--input-fd" 'd["run_ids"] = []; d["zzz"] = 1'
+rc=0
+(cd "${CS}" && "${BASH}" "${CHECK}" --session=--input-fd >"${OUT_F}" 2>"${ERR_F}" </dev/null) || rc=$?
+judge "session: a path like a child option is shape-checked" 1 "" "FAILED:"
+rm "${CS}/--input-fd"
 # 回の記録はパイプで形の検査へ渡す。パイプの容量を超える大きさ（末尾の空白で 256 KiB）でも同じバイト列で判定する。
 cs_reset 'pass' 'pass' 'pass'
 python3 -I -c '
