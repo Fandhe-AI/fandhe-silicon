@@ -39,7 +39,7 @@
 #   回の記録・時計の行・probe は、開く前に lstat で型を見て（リンク・装置・FIFO などは開かない）、リンクをたどらず・待たずに
 #   開き、型の判定は開いた記述子の fstat を正にして、その記述子の中身だけを読む（名前を開き直さない）。時計の行は置き場の
 #   検査のときに開いて読むまで記述子を持つので、`--clock` は 1 回に 64 まで（超えれば終了コード 2。記述子が尽きたときも
-#   入力の違反と区別して 2）。渡したパスの親は OS の解決の順で開いて照らす。開けない・読めないときはその行を
+#   入力の違反と区別して 2。判定の行は貯めて最後にまとめて書き、記述子が尽きて止まるときは途中までの行も標準出力に出さない）。渡したパスの親は OS の解決の順で開いて照らす。開けない・読めないときはその行を
 #   invalid-shape にして次の行へ進む。run の記録も開く前に stat で型を見て、待たずに開いた記述子で確かめてから読む。
 #   回の記録は開いて記述子を持ったまま時計の行の置き場を確かめ、その後に読む（置き場の誤用の 2 を先に出す）。probe の欄の
 #   集合は `metal-session.sh probe` の出力（8 つ）と完全に一致させる。
@@ -1083,18 +1083,19 @@ def main():
                 file=sys.stderr,
             )
 
+    out = OUT
     bad = 0
     if session["low_power_mode"] is True:
-        print("session: excluded: low-power-mode")
+        out.append("session: excluded: low-power-mode")
         bad += 1
     elif session["interrupted"] is True:
-        print("session: excluded: interrupted")
+        out.append("session: excluded: interrupted")
         bad += 1
     elif missing:
-        print("session: excluded: run-record-missing")
+        out.append("session: excluded: run-record-missing")
         bad += 1
     else:
-        print("session: eligible")
+        out.append("session: eligible")
     session_ok = bad == 0
 
     seen = set()
@@ -1109,7 +1110,7 @@ def main():
         else:
             viol = check_run(data)
         if viol:
-            print("run %d: excluded: invalid-shape" % i)
+            out.append("run %d: excluded: invalid-shape" % i)
             report(viol)
             bad += 1
             continue
@@ -1122,9 +1123,9 @@ def main():
             reason = exclusion(data, session)
         seen.add(data["run_id"])
         if reason is None:
-            print("run %d: eligible" % i)
+            out.append("run %d: eligible" % i)
         else:
-            print("run %d: excluded: %s" % (i, reason))
+            out.append("run %d: excluded: %s" % (i, reason))
             bad += 1
 
     probes = []
@@ -1139,23 +1140,40 @@ def main():
     for i, fd in enumerate(placed, 1):
         viol, reason, rid = clock_verdict(fd, session_ok, seen, session, get_probes)
         if viol:
-            print("clock %d: excluded: invalid-shape" % i)
+            out.append("clock %d: excluded: invalid-shape" % i)
             report(viol)
             bad += 1
             continue
         seen.add(rid)
         if reason is None:
-            print("clock %d: eligible" % i)
+            out.append("clock %d: eligible" % i)
         else:
-            print("clock %d: excluded: %s" % (i, reason))
+            out.append("clock %d: excluded: %s" % (i, reason))
             bad += 1
     if bad:
         sys.exit(1)
 
 
+# 判定の行は貯めておき、終わるときにまとめて標準出力へ書く。記述子が尽きて 2 で止まるときだけ書かない（途中までの
+# 判定を残さない）。ほかの理由で止まるときは、それまでの行を書いてから止める（従来どおり）。
+OUT = []
+
+
+def flush_out():
+    sys.stdout.write("".join(line + "\n" for line in OUT))
+
+
 try:
     main()
-except Fatal as f:
+except OutOfFds as f:
     print(f.msg, file=sys.stderr)
     sys.exit(f.code)
+except Fatal as f:
+    flush_out()
+    print(f.msg, file=sys.stderr)
+    sys.exit(f.code)
+except SystemExit:
+    flush_out()
+    raise
+flush_out()
 PY

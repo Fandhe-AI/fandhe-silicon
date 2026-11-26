@@ -536,14 +536,23 @@ fd_normal=0
 for n in $(seq 1 40); do
   set -- --session "${CS}/session.json"
   for _ in $(seq 1 "${n}"); do set -- "$@" --clock "${RC_F}"; done
+  # 尽きずに判定まで進んだときの全行と終了コード（同じ時計の行を重ねるので、2 本目からは run_id の重複で除外され 1）。
+  fd_want='session: eligible|run 1: eligible|clock 1: eligible|'
+  fd_rc=0
+  # `seq 2 1` は逆向きに数える実装があるので、while で数える。
+  k=2
+  while [ "${k}" -le "${n}" ]; do
+    fd_want="${fd_want}clock ${k}: excluded: duplicate-run-id|"
+    fd_rc=1
+    k=$((k + 1))
+  done
   rc=0
   (ulimit -n 32 && "${BASH}" "${CHECK}" "$@" "${IN_F}" >"${OUT_F}" 2>"${ERR_F}" </dev/null) || rc=$?
-  # 結果は「尽きて 2 で止まる（標準出力は空）」か「全部の行を正しく判定する」のどちらかに限る（尽きた記録を
-  # invalid-shape や欠けとして出す形は、どちらにも当たらず失敗になる）。
+  # 結果は「尽きて 2 で止まる（標準出力は空）」か「全部の行と終了コードが期待どおり」のどちらかに限る（尽きた記録を
+  # invalid-shape や欠けとして出す形や、途中までの判定を残して止まる形は、どちらにも当たらず失敗になる）。
   if grep -q "too many open files" "${ERR_F}" && [ "${rc}" -eq 2 ] && [ ! -s "${OUT_F}" ]; then
     fd_hit=1
-  elif [ "$(head -3 "${OUT_F}" | tr '\n' '|')" = 'session: eligible|run 1: eligible|clock 1: eligible|' ] \
-    && [ "$(wc -l <"${OUT_F}" | tr -d ' ')" -eq $((n + 2)) ]; then
+  elif [ "$(tr '\n' '|' <"${OUT_F}")" = "${fd_want}" ] && [ "${rc}" -eq "${fd_rc}" ]; then
     fd_normal=1
   else
     fd_ok=0
