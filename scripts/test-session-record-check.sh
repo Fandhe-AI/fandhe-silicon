@@ -263,6 +263,9 @@ misuse "misuse: unknown option" --no-such-option
 
 # JSON の整数は数に変える前に 20 桁までに限る（極端に長い整数でも時間をかけずに拒む）。
 bad "json: integer over 20 digits" 'd["owner_answer"] = 10 ** 25' 1 "integer longer than 20 digits"
+mut 'd["owner_answer"] = 10 ** 20 - 1'
+run_check "${IN_F}"
+judge "json: a 20-digit owner_answer is accepted" 0 "ok: session record shape"
 python3 -I -c '
 import sys
 open(sys.argv[1], "w").write("{\"owner_answer\":" + "1" * 900000 + "}")' "${IN_F}"

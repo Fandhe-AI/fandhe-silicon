@@ -451,6 +451,8 @@ for pair in \
   'not_probed lists a judged field|d["not_probed"] = ["resident_process_stopped", "gui_login_state", "power_source"]' \
   'not_probed unknown name|d["not_probed"] = ["resident_process_stopped", "power_source"]' \
   'not_probed duplicate|d["not_probed"] = ["resident_process_stopped", "resident_process_stopped"]' \
+  'a field named in not_probed is present|d["gui_login_state"] = "logged-in"' \
+  'a field not in the table|d["zzz"] = 1' \
   'unavailable missing|del d["unavailable"]'; do
   clk "clock: probe shape: ${pair%%|*}" 1 "clock 1: excluded: probe-invalid" 'pass' 'pass' "${pair#*|}"
 done
@@ -516,6 +518,47 @@ judge "clock: without --clock output is unchanged and logs are not read" 0 "sess
 # 誤用: 出力の前に終了コード 2 で止まる。
 cs_reset 'pass' 'pass' 'pass'
 misuse "clock: --clock without --session" --clock "${RC_F}"
+# 時計の行の置き場の誤用（2）は、回の記録の大きさの違反より先に出す。
+cs_reset 'pass' 'pass' 'pass'
+python3 -I -c '
+import sys
+open(sys.argv[1], "a").write(" " * (9 * 1024 * 1024))' "${CS}/session.json"
+cp "${RC_F}" "${CS}/rc-outside.json"
+misuse "clock: misplaced clock is reported before a too large session record" --session "${CS}/session.json" --clock "${CS}/rc-outside.json"
+rm "${CS}/rc-outside.json"
+# 記述子が尽きたときは、どの段（置き場・回の記録・run の記録・probe）でも入力の違反にせず 2 で止める。
+# 記述子の上限を下げ、時計の行の数を変えて尽きる段をずらす（尽きたと出たら終了コード 2 で、標準出力に行を出さない）。
+cs_reset 'pass' 'pass' 'pass'
+mut "${RUN_EX}" "${IN_F}" 'pass'
+fd_ok=1
+fd_hit=0
+fd_normal=0
+for n in $(seq 1 40); do
+  set -- --session "${CS}/session.json"
+  for _ in $(seq 1 "${n}"); do set -- "$@" --clock "${RC_F}"; done
+  rc=0
+  (ulimit -n 32 && "${BASH}" "${CHECK}" "$@" "${IN_F}" >"${OUT_F}" 2>"${ERR_F}" </dev/null) || rc=$?
+  # 結果は「尽きて 2 で止まる（標準出力は空）」か「全部の行を正しく判定する」のどちらかに限る（尽きた記録を
+  # invalid-shape や欠けとして出す形は、どちらにも当たらず失敗になる）。
+  if grep -q "too many open files" "${ERR_F}" && [ "${rc}" -eq 2 ] && [ ! -s "${OUT_F}" ]; then
+    fd_hit=1
+  elif [ "$(head -3 "${OUT_F}" | tr '\n' '|')" = 'session: eligible|run 1: eligible|clock 1: eligible|' ] \
+    && [ "$(wc -l <"${OUT_F}" | tr -d ' ')" -eq $((n + 2)) ]; then
+    fd_normal=1
+  else
+    fd_ok=0
+  fi
+  if grep -q "Traceback" "${ERR_F}"; then
+    fd_ok=0
+  fi
+done
+set --
+# 試験が素通りしないよう、尽きた回と尽きずに判定まで進んだ回の両方があることも確かめる。
+if [ "${fd_ok}" -eq 1 ] && [ "${fd_hit}" -eq 1 ] && [ "${fd_normal}" -eq 1 ]; then
+  report_ok "clock: running out of descriptors stops with 2 at every stage"
+else
+  report_fail "clock: running out of descriptors stops with 2 at every stage" "ok=${fd_ok} hit=${fd_hit} normal=${fd_normal}"
+fi
 # `--clock` は 1 回に 64 まで（記述子を読むまで持つため）。64 は通り、65 は誤用。
 cs_reset 'pass' 'pass' 'pass'
 set -- --session "${CS}/session.json"

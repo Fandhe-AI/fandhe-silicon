@@ -41,6 +41,8 @@
 #   検査のときに開いて読むまで記述子を持つので、`--clock` は 1 回に 64 まで（超えれば終了コード 2。記述子が尽きたときも
 #   入力の違反と区別して 2）。渡したパスの親は OS の解決の順で開いて照らす。開けない・読めないときはその行を
 #   invalid-shape にして次の行へ進む。run の記録も開く前に stat で型を見て、待たずに開いた記述子で確かめてから読む。
+#   回の記録は開いて記述子を持ったまま時計の行の置き場を確かめ、その後に読む（置き場の誤用の 2 を先に出す）。probe の欄の
+#   集合は `metal-session.sh probe` の出力（8 つ）と完全に一致させる。
 #   probe は 16 KiB まで（定数 `PROBE_MAX_BYTES`。超えれば probe-invalid）で、回との突き合わせを通った行でだけ読む。
 #   どの記録も、JSON の整数は数に変える前に 20 桁まで（u64 の最大）に限る（超えれば形の違反）。
 #   守るのは、置き場の確かめと読みの間に名前を別のものへ差し替えられても、置き場の直下で開いた通常のファイルの中身しか
@@ -186,6 +188,13 @@ class Fatal(Exception):
         self.msg = msg
 
 
+class OutOfFds(Fatal):
+    """記述子が尽きた（前提の不足。入力の欠けや形の違反と区別して、どの経路でも終了コード 2 で止める）。"""
+
+    def __init__(self):
+        Fatal.__init__(self, 2, "error: too many open files")
+
+
 def pairs_hook(pairs):
     seen = set()
     for k, _ in pairs:
@@ -212,7 +221,9 @@ def load(path, what):
         raise Fatal(1, "error: %s is not a regular file" % what)
     try:
         fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
-    except OSError:
+    except OSError as e:
+        if e.errno in (errno.EMFILE, errno.ENFILE):
+            raise OutOfFds()
         raise Fatal(2, "error: %s not found or unreadable" % what)
     try:
         raw = read_raw(fd, what)
@@ -699,7 +710,7 @@ def open_dir(name, dir_fd=None, follow=False):
         fd = os.open(name, DIR_FLAGS | (0 if follow else NOFOLLOW), dir_fd=dir_fd)
     except OSError as e:
         if e.errno in (errno.EMFILE, errno.ENFILE):
-            raise Fatal(2, "error: too many open files")
+            raise OutOfFds()
         return None
     try:
         if stat.S_ISDIR(os.fstat(fd).st_mode):
@@ -732,7 +743,7 @@ def open_placed(dir_fd, name):
         fd = os.open(name, FILE_FLAGS, dir_fd=dir_fd)
     except OSError as e:
         if e.errno in (errno.EMFILE, errno.ENFILE):
-            raise Fatal(2, "error: too many open files")
+            raise OutOfFds()
         return ("missing" if e.errno in (errno.ENOENT, errno.ELOOP, errno.ENOTDIR) else "unreadable"), None
     try:
         regular = stat.S_ISREG(os.fstat(fd).st_mode)
@@ -787,10 +798,13 @@ def read_raw(fd, what, limit=MAX_BYTES):
 
 def pass_by_pipe(checker, raw):
     """`checker` を `--input-fd <番号>` で起動し、`raw` をパイプで渡して終わるのを待つ（ファイルを作らない）。
-    相手が読み終える前に終わったとき（書き込みが EPIPE）は、相手の終了コードに任せる。起動できないときは Fatal。"""
+    相手が読み終える前に終わったとき（書き込みが EPIPE）は、相手の終了コードに任せる。起動できないときは Fatal
+    （記述子が尽きたときは [`OutOfFds`]）。"""
     try:
         rfd, wfd = os.pipe()
-    except OSError:
+    except OSError as e:
+        if e.errno in (errno.EMFILE, errno.ENFILE):
+            raise OutOfFds()
         raise Fatal(2, "error: session record could not be passed to the shape check")
     try:
         try:
@@ -799,7 +813,9 @@ def pass_by_pipe(checker, raw):
                 stdout=subprocess.DEVNULL,
                 pass_fds=(rfd,),
             )
-        except OSError:
+        except OSError as e:
+            if e.errno in (errno.EMFILE, errno.ENFILE):
+                raise OutOfFds()
             raise Fatal(2, "error: session record could not be passed to the shape check")
         finally:
             os.close(rfd)
@@ -843,7 +859,8 @@ def read_probe(logs_fd, name):
         return "invalid", None
     finally:
         os.close(fd)
-    if type(d) is not dict or not all(k in d for k in PROBE_KEYS + ("reference", "unavailable", "not_probed")):
+    # 欄の集合は `metal-session.sh probe` の出力と完全に一致させる（順は問わない。表に無い欄があれば矛盾として退ける）。
+    if type(d) is not dict or sorted(d.keys()) != sorted(PROBE_KEYS + ("reference", "unavailable", "not_probed")):
         return "invalid", None
     un = d["unavailable"]
     if type(un) is not list or not all(type(x) is str for x in un):
@@ -1000,18 +1017,14 @@ def main():
     base_fd = None
     session_raw = None
     if clocks:
-        # 回の記録は、回のディレクトリの直下のリンクでない通常のファイルに限り、上限つきで 1 回だけ読む（FIFO などは
-        # 開いた記述子の fstat で拒み、読まない）。
+        # 回の記録は、回のディレクトリの直下のリンクでない通常のファイルに限って開いて記述子を持ち、時計の行の置き場の
+        # 検査（誤用は 2）を済ませてから上限つきで 1 回だけ読む（大きさなどの違反で置き場の誤用を隠さない）。
         base_fd = open_dir(os.path.dirname(args.session) or ".", follow=True)
-        state, fd = open_placed(base_fd, os.path.basename(args.session))
+        state, session_fd = open_placed(base_fd, os.path.basename(args.session))
         if state == "missing":
             raise Fatal(2, "error: session record must be a regular file (not a link) in the session directory")
         if state != "ok":
             raise Fatal(2, "error: session record not found or unreadable")
-        try:
-            session_raw = read_raw(fd, "session record")
-        finally:
-            os.close(fd)
     clock_fd = open_dir("clock", dir_fd=base_fd) if base_fd is not None else None
     placed = []
     for c in clocks:
@@ -1025,6 +1038,11 @@ def main():
         if state == "missing":
             raise Fatal(2, "error: --clock must be a regular file directly under clock/ next to the session record")
         placed.append(fd if state == "ok" else None)
+    if clocks:
+        try:
+            session_raw = read_raw(session_fd, "session record")
+        finally:
+            os.close(session_fd)
 
     # 回の記録の形は session-record-check.sh に任せる（同じ検査を二重に書かない）。`--clock` があるときは、1 回だけ読んだ
     # バイト列をパイプで `--input-fd <番号>` に渡し（ファイルを作らない）、形の検査と判定に同じバイト列を使う。
@@ -1084,7 +1102,7 @@ def main():
         try:
             data = load(path, "run record")
         except Fatal as f:
-            if not placed:
+            if not placed or isinstance(f, OutOfFds):
                 raise
             # `--clock` と混ぜたときは、読めない・JSON として解けない run をその run の除外にして、時計の行の判定まで続ける。
             data, viol = None, [f.msg]
