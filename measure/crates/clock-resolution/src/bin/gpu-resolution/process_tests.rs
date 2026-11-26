@@ -566,14 +566,15 @@ fn live_processes_of_a_group_are_counted_from_the_ps_listing() {
     let listing = b"  100 Ss\n  200 S\n  200 Z\n  200 R+\n  300 Z\n  200 S+\n";
     assert_eq!(count_live_in_group(listing, 200), Some(3));
     assert_eq!(count_live_in_group(listing, 300), Some(0));
-    // 対象のグループに `Z` の行（未回収のリーダー）が無い出力は、グループを見られていないので数えない。
+    // 対象のグループの行が無い出力は、グループを見られていないので数えない。
     assert_eq!(count_live_in_group(listing, 999), None);
     assert_eq!(count_live_in_group(b"", 200), None);
     assert_eq!(count_live_in_group(b"  100 Ss\n  300 Z\n", 200), None);
     // 遷移の途中（`?` で始まる）の行は `Z` 以外として数える（止まっていない扱い）。
     assert_eq!(count_live_in_group(b"  200 ?NE\n  200 Z\n", 200), Some(1));
-    // 生きた行だけの出力も、リーダーが見えないので数えない（確認は失敗の側に倒れる）。
-    assert_eq!(count_live_in_group(b"  200 S\n  200 R+\n", 200), None);
+    // 生きた行だけの出力（`KILL` の直後でリーダーがまだ `Z` でない）はグループが見えているので、その数を返す
+    // （0 にはならず、止める段の確認は待って数え直す）。
+    assert_eq!(count_live_in_group(b"  200 S\n  200 R+\n", 200), Some(2));
     for unreadable in [&b"200\n"[..], b"x S\n", b"200 S\nbad\n", &[0xff, 0xfe]] {
         assert_eq!(count_live_in_group(unreadable, 200), None);
     }
@@ -973,6 +974,36 @@ pub(crate) mod real {
         }
     }
 
+    /// 回収していないグループのリーダー。試験が途中で落ちても、落とす前に（リーダーを未回収のまま保ってグループの ID を
+    /// 再利用させずに）グループへ `KILL` を送ってから回収する。回収は [`UnreapedLeader::reap`] だけが行う。
+    struct UnreapedLeader(Option<std::process::Child>);
+
+    impl UnreapedLeader {
+        fn id(&self) -> u32 {
+            self.0.as_ref().map(std::process::Child::id).unwrap()
+        }
+
+        fn stdin(&mut self) -> std::process::ChildStdin {
+            self.0.as_mut().and_then(|c| c.stdin.take()).unwrap()
+        }
+
+        /// 最後のシグナルを送り終えた後に回収する（回収の後はグループへシグナルを送らない）。
+        fn reap(mut self) -> std::process::ExitStatus {
+            self.0.take().unwrap().wait().unwrap()
+        }
+    }
+
+    impl Drop for UnreapedLeader {
+        fn drop(&mut self) {
+            if let Some(mut leader) = self.0.take() {
+                let _ = Command::new("/bin/kill")
+                    .args(["-s", "KILL", "--", &format!("-{}", leader.id())])
+                    .status();
+                let _ = leader.wait();
+            }
+        }
+    }
+
     /// 親の終了でグループが孤立すると、止まったメンバーの居るグループには OS が `HUP`（と `CONT`）を送る。見張りは
     /// `HUP` を無視するので、`HUP` を受けた後でも書き込み端の EOF でグループを止める（`HUP` を無視する子孫も残らない）。
     ///
@@ -984,14 +1015,15 @@ pub(crate) mod real {
         command
             .args(["-c", crate::process::WATCHER_WRAPPER, "sh", "/bin/sh", "-c"])
             // 直下のコマンドは、`HUP` と `TERM` を無視して回り続ける背景の子孫を残して 0 で終わる。
-            .arg("trap '' HUP TERM; while :; do /bin/sleep 0.1; done >/dev/null 2>&1 &")
+            .arg("trap '' HUP TERM; i=0; while [ \"$i\" -lt 300 ]; do /bin/sleep 0.1; i=$((i+1)); done >/dev/null 2>&1 &")
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
         std::os::unix::process::CommandExt::process_group(&mut command, 0);
-        let mut wrapper = command.spawn().unwrap();
+        // 試験が途中で落ちても、子孫は残さない（`UnreapedLeader` の後片づけ）。
+        let mut wrapper = UnreapedLeader(Some(command.spawn().unwrap()));
         let group = wrapper.id().to_string();
-        let write_end = wrapper.stdin.take().unwrap();
+        let write_end = wrapper.stdin();
         // リーダーは最後のシグナルを送り終えるまで回収しない（zombie のまま残し、グループの ID を再利用させない）。
         // 終わったことは回収せずに `ps` の状態（`Z`）で見る。
         let ended = Instant::now();
@@ -1020,17 +1052,13 @@ pub(crate) mod real {
         drop(write_end);
         let closed = Instant::now();
         while live_in_group(&group) != 0 {
-            if closed.elapsed() >= Duration::from_secs(8) {
-                // 後片づけ（残った子孫を止める）をしてから失敗にする。
-                let _ = Command::new("/bin/kill")
-                    .args(["-s", "KILL", "--", &format!("-{group}")])
-                    .status();
-                let _ = wrapper.wait();
-                panic!("the group {group} is still alive after a hangup and the closed pipe");
-            }
+            assert!(
+                closed.elapsed() < Duration::from_secs(8),
+                "the group {group} is still alive after a hangup and the closed pipe"
+            );
             std::thread::sleep(Duration::from_millis(50));
         }
-        assert!(wrapper.wait().unwrap().success());
+        assert!(wrapper.reap().success());
     }
 
     /// 見張りの `sleep` は固定のパス（`/bin/sleep`）で呼ばれ、`PATH` に偽の `sleep` があっても `TERM` の 1 秒後に `KILL` が届く。
@@ -1052,7 +1080,7 @@ pub(crate) mod real {
         command
             .args(["-c", crate::process::WATCHER_WRAPPER, "sh", "/bin/sh", "-c"])
             // 直下のコマンドは、`TERM` を無視して回り続ける背景の子孫を残して 0 で終わる（待ちは固定のパスの `sleep`）。
-            .arg("trap '' TERM; while :; do /bin/sleep 0.1; done >/dev/null 2>&1 &")
+            .arg("trap '' TERM; i=0; while [ \"$i\" -lt 300 ]; do /bin/sleep 0.1; i=$((i+1)); done >/dev/null 2>&1 &")
             .env(
                 "PATH",
                 format!("{}:/usr/bin:/bin:/usr/sbin:/sbin", bin.display()),

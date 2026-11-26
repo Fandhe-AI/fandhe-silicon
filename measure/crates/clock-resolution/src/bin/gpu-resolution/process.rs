@@ -141,8 +141,10 @@ pub(crate) fn parse_ps_stat(output: &[u8]) -> ChildState {
 /// `ps -A -o pgid=,stat=` の標準出力から、グループ `pgid` の `Z` 以外の process の数を数える。
 ///
 /// 各行は空白で区切った「グループの ID・状態」。読めない行が 1 つでもあれば `None`（数えない）。
-/// 呼ぶのは、リーダーが未回収の `Z` で残っているときだけなので、対象のグループに `Z` の行が 1 行も無い出力
-/// （空・対象の行が無い・生きた行だけ）は、グループを見られていないとして `None`（確かめたことにしない）。
+/// 呼ぶのはリーダーが未回収のとき（`Z`、または止める段で `KILL` を送った直後の、まだ `Z` になっていない状態）だけで、
+/// 対象のグループの行が 1 行も無い出力（空・対象の行が無い）は、グループを見られていないとして `None`
+/// （確かめたことにしない）。生きた行だけの出力はグループが見えているので、その数を返す（0 にはならない）。
+/// 0 を返すのは `Z` の行（未回収のリーダー）が見えて、ほかに生きた行が無いときだけ。
 pub(crate) fn count_live_in_group(output: &[u8], pgid: u32) -> Option<usize> {
     let text = std::str::from_utf8(output).ok()?;
     let mut live = 0;
@@ -159,7 +161,7 @@ pub(crate) fn count_live_in_group(output: &[u8], pgid: u32) -> Option<usize> {
             }
         }
     }
-    (zombies > 0).then_some(live)
+    (zombies > 0 || live > 0).then_some(live)
 }
 
 /// 回収のない観測の結果。
