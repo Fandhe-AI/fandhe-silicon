@@ -722,10 +722,21 @@ mod probe_process {
         panic!("the probe script never started");
     }
 
+    /// 試験の一時ディレクトリの中のファイルの名前（スクリプトにはこの相対名だけを書く）。
+    fn file_name(path: &Path) -> &str {
+        path.file_name()
+            .and_then(|n| n.to_str())
+            .expect("fixed ASCII name")
+    }
+
     /// 短い上限で `body` の偽のスクリプトを流し、時間切れの失敗と、子が残らないことを確かめる。
     fn assert_times_out_and_leaves_no_child(tag: &str, body: &str) {
         let pids = run_until_started(tag, &["pid"], |files| {
-            format!("echo $$ > '{}'\n{body}", files[0].display())
+            // パスはスクリプトに埋め込まず、スクリプトのディレクトリからの相対名で書く。
+            format!(
+                "d=$(dirname \"$0\")\necho $$ > \"$d/{}\"\n{body}",
+                file_name(&files[0])
+            )
         });
         assert!(stopped(&pids[0]), "the probe child is still running");
     }
@@ -744,18 +755,13 @@ mod probe_process {
 
     /// `pid` の process が動いていない（無い、または回収待ちの `Z`）ことを、短い期限の中で繰り返し確かめる。
     ///
-    /// `ps -o stat=` の結果が空（無い）または `Z` で始まる（回収待ち）なら止まっている。動いている間は繰り返す。
+    /// `ps -o stat=` で無い、または `Z` で始まる（回収待ち）なら止まっている。動いている間は繰り返す。`ps` が観測に
+    /// 失敗したときは、無いことと取り違えずに試験を落とす（`process_tests::real::ps_stat`）。
     fn stopped(pid: &str) -> bool {
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         loop {
-            let out = Command::new("ps")
-                .args(["-o", "stat=", "-p", pid.trim()])
-                .stderr(std::process::Stdio::null())
-                .output()
-                .unwrap();
-            let stat = String::from_utf8_lossy(&out.stdout);
-            let stat = stat.trim();
-            if stat.is_empty() || stat.starts_with('Z') {
+            // 観測の失敗は `ps_stat` が試験を落とす（無いことと取り違えない）。
+            if crate::process_tests::real::ps_stat(pid).is_none_or(|stat| stat.starts_with('Z')) {
                 return true;
             }
             if std::time::Instant::now() >= deadline {
@@ -770,9 +776,9 @@ mod probe_process {
         // 孫の pid、続けて自分の pid の順に書く（自分の pid が出ていれば孫の pid も出ている）。
         let pids = run_until_started(tag, &["grand", "pid"], |files| {
             format!(
-                "{prelude}\nsleep 30 &\necho $! > '{}'\necho $$ > '{}'\nwhile :; do sleep 1; done",
-                files[0].display(),
-                files[1].display()
+                "d=$(dirname \"$0\")\n{prelude}\nsleep 30 &\necho $! > \"$d/{}\"\necho $$ > \"$d/{}\"\nwhile :; do sleep 1; done",
+                file_name(&files[0]),
+                file_name(&files[1])
             )
         });
         for pid in &pids {

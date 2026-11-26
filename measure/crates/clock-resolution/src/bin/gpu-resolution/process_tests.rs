@@ -508,7 +508,7 @@ fn live_processes_of_a_group_are_counted_from_the_ps_listing() {
 }
 
 #[cfg(unix)]
-mod real {
+pub(crate) mod real {
     use super::*;
     use crate::process::{
         Reap, RunFailure, reap_bounded, reaped_in_time, run_bounded, status_in_time,
@@ -518,26 +518,57 @@ mod real {
     use std::process::{Command, Stdio};
 
     fn sh(script: &str, timeout: Duration) -> Result<Vec<u8>, crate::process::RunFailure> {
+        sh_with(script, &[], timeout)
+    }
+
+    /// `sh` の、スクリプトに位置引数（`$1`・`$2`…）を渡す版。パスはスクリプトの文字列に埋め込まず、引数で渡して
+    /// シェルの側で二重引用符付きで展開する（パスに引用符が含まれても壊れない）。
+    fn sh_with(
+        script: &str,
+        args: &[&Path],
+        timeout: Duration,
+    ) -> Result<Vec<u8>, crate::process::RunFailure> {
+        let mut argv: Vec<&str> = vec!["-c", script, "sh"];
+        argv.extend(
+            args.iter()
+                .map(|p| p.to_str().expect("test paths are UTF-8")),
+        );
         run_bounded(
             Path::new("/bin/sh"),
-            &["-c", script],
+            &argv,
             timeout,
             Duration::from_millis(100),
             1024,
         )
     }
 
+    /// `ps -o stat= -p <pid>` の結果。動いている（または `Z`）なら状態、無ければ `None`。
+    ///
+    /// 終了コード 0 は状態の行、終了コード 1 で標準出力も標準エラーも空なら、その pid の process は無い。
+    /// それ以外（起動できない・別の終了コード・エラーの出力）は観測の失敗として試験を落とす（無いことと取り違えない）。
+    pub(crate) fn ps_stat(pid: &str) -> Option<String> {
+        let out = Command::new("ps")
+            .args(["-o", "stat=", "-p", pid.trim()])
+            .output()
+            .expect("cannot run ps");
+        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+        match out.status.code() {
+            Some(0) => Some(stdout),
+            Some(1) if stdout.is_empty() && out.stderr.is_empty() => None,
+            _ => panic!(
+                "ps could not observe {pid}: {:?} {}",
+                out.status,
+                String::from_utf8_lossy(&out.stderr)
+            ),
+        }
+    }
+
     /// `pid` の process が動いていない（無い、または `Z`）ことを、短い期限の中で繰り返し確かめる。
     fn stopped(pid: &str) -> bool {
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
-            let out = Command::new("ps")
-                .args(["-o", "stat=", "-p", pid.trim()])
-                .stderr(Stdio::null())
-                .output()
-                .unwrap();
-            let stat = String::from_utf8_lossy(&out.stdout);
-            if stat.trim().is_empty() || stat.trim().starts_with('Z') {
+            // 観測の失敗は `ps_stat` が試験を落とす（無いことと取り違えない）。
+            if ps_stat(pid).is_none_or(|stat| stat.starts_with('Z')) {
                 return true;
             }
             if Instant::now() >= deadline {
@@ -561,11 +592,11 @@ mod real {
         let _serial = super::real_process_guard();
         let dir = TempDir::new("orphan");
         let pid_file = dir.0.join("grand");
-        let script = format!(
-            "sleep 30 >/dev/null 2>&1 &\necho $! > '{}'\nprintf ok",
-            pid_file.display()
+        let script = "sleep 30 >/dev/null 2>&1 &\necho $! > \"$1\"\nprintf ok";
+        assert_eq!(
+            sh_with(script, &[&pid_file], Duration::from_secs(10)),
+            Ok(b"ok".to_vec())
         );
-        assert_eq!(sh(&script, Duration::from_secs(10)), Ok(b"ok".to_vec()));
         let pid = std::fs::read_to_string(&pid_file).unwrap();
         assert!(stopped(&pid), "the grandchild is still running");
     }
@@ -577,9 +608,12 @@ mod real {
         let _serial = super::real_process_guard();
         let dir = TempDir::new("holder");
         let pid_file = dir.0.join("grand");
-        let script = format!("sleep 30 &\necho $! > '{}'\nprintf ok", pid_file.display());
+        let script = "sleep 30 &\necho $! > \"$1\"\nprintf ok";
         let started = Instant::now();
-        assert_eq!(sh(&script, Duration::from_secs(20)), Ok(b"ok".to_vec()));
+        assert_eq!(
+            sh_with(script, &[&pid_file], Duration::from_secs(20)),
+            Ok(b"ok".to_vec())
+        );
         assert!(started.elapsed() < Duration::from_secs(10));
         let pid = std::fs::read_to_string(&pid_file).unwrap();
         assert!(stopped(&pid), "the grandchild is still running");
@@ -608,14 +642,11 @@ mod real {
         if let Some(dir) = std::env::var_os(MARKER) {
             // 孫が新しいセッションに移ってから、リーダーが終わる（移る前だとグループへの `KILL` で止まってしまう）。
             let ready = Path::new(&dir).join("ready");
-            let ready_path = ready.display();
-            let start = format!(
-                "perl -e 'use POSIX; POSIX::setsid(); open(F, \">\", $ARGV[0]); print F $$; close(F); exec q(sleep), q(8)' '{ready_path}' &"
-            );
-            let wait = format!("while [ ! -e '{ready_path}' ]; do sleep 0.05; done");
+            let start = "perl -e 'use POSIX; POSIX::setsid(); open(F, \">\", $ARGV[0]); print F $$; close(F); exec q(sleep), q(8)' \"$1\" &";
+            let wait = "while [ ! -e \"$1\" ]; do sleep 0.05; done";
             let script = format!("{start}\n{wait}\nprintf ok");
             let started = Instant::now();
-            let result = sh(&script, Duration::from_secs(10));
+            let result = sh_with(&script, &[&ready], Duration::from_secs(10));
             let elapsed = started.elapsed();
             assert_eq!(result, Err(RunFailure(FailureStage::OutputTimeout, None)));
             // 読み取り待ちの失敗の経路を通った（出力の受け取りの上限の 2 秒を待った）ときだけ成功にする。
@@ -676,9 +707,12 @@ mod real {
         const MARKER: &str = "FANDHE_PROCESS_PARENT_DEATH_INNER";
         if let Some(dir) = std::env::var_os(MARKER) {
             let pid_file = Path::new(&dir).join("probe-pid");
-            let script = format!("echo $$ > '{}'\nsleep 60", pid_file.display());
             // 外側に終わらされるまで戻らない。戻ったとき（60 秒の後）の結果は見ない。
-            let _ = sh(&script, Duration::from_secs(60));
+            let _ = sh_with(
+                "echo $$ > \"$1\"\nsleep 60",
+                &[&pid_file],
+                Duration::from_secs(60),
+            );
             return;
         }
         let dir = TempDir::new(test_name);
@@ -761,7 +795,13 @@ mod real {
         let listing = Command::new("ps")
             .args(["-A", "-o", "pgid=,stat="])
             .output()
-            .unwrap();
+            .expect("cannot run ps");
+        // 一覧を取れないときは観測の失敗として試験を落とす（居ないことと取り違えない）。
+        assert!(
+            listing.status.success(),
+            "ps could not list the processes: {:?}",
+            listing.status
+        );
         String::from_utf8_lossy(&listing.stdout)
             .lines()
             .filter(|line| {
@@ -960,8 +1000,14 @@ mod real {
         // 成功のあとに見張りが残らない（正常終了では包みが見張りを止める）。
         let dir = TempDir::new("wrapper-clean");
         let pid_file = dir.0.join("pgid");
-        let script = format!("ps -o pgid= -p $$ > '{}'\nprintf ok", pid_file.display());
-        assert_eq!(sh(&script, Duration::from_secs(10)), Ok(b"ok".to_vec()));
+        assert_eq!(
+            sh_with(
+                "ps -o pgid= -p $$ > \"$1\"\nprintf ok",
+                &[&pid_file],
+                Duration::from_secs(10)
+            ),
+            Ok(b"ok".to_vec())
+        );
         let group = std::fs::read_to_string(&pid_file).unwrap();
         let group = group.trim();
         assert!(!group.is_empty());
@@ -1056,9 +1102,15 @@ mod real {
         const MARKER: &str = "FANDHE_PROCESS_DRIVE_SIGCHLD_INNER";
         if let Some(dir) = std::env::var_os(MARKER) {
             let started_file = Path::new(&dir).join("started");
-            let script = format!("echo started > '{}'\nprintf ok", started_file.display());
             let started = Instant::now();
-            assert!(sh(&script, Duration::from_secs(10)).is_err());
+            assert!(
+                sh_with(
+                    "echo started > \"$1\"\nprintf ok",
+                    &[&started_file],
+                    Duration::from_secs(10)
+                )
+                .is_err()
+            );
             assert!(started.elapsed() < Duration::from_secs(5));
             assert!(!started_file.exists(), "the probe must not be started");
             return;
