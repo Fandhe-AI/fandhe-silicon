@@ -504,6 +504,20 @@ judge "clock: without --clock output is unchanged and logs are not read" 0 "sess
 # 誤用: 出力の前に終了コード 2 で止まる。
 cs_reset 'pass' 'pass' 'pass'
 misuse "clock: --clock without --session" --clock "${RC_F}"
+# `--clock` は 1 回に 64 まで（記述子を読むまで持つため）。64 は通り、65 は誤用。
+cs_reset 'pass' 'pass' 'pass'
+set -- --session "${CS}/session.json"
+for _ in $(seq 1 64); do set -- "$@" --clock "${RC_F}"; done
+run_check "$@"
+if [ "${rc}" -eq 1 ] && head -2 "${OUT_F}" | tr '\n' '|' | grep -qx 'session: eligible|clock 1: eligible|' && grep -q '^clock 64: excluded: duplicate-run-id$' "${OUT_F}"; then
+  report_ok "clock: 64 clock records are judged"
+else
+  report_fail "clock: 64 clock records are judged" "rc=${rc}"
+fi
+set -- "$@" --clock "${RC_F}"
+run_check "$@"
+judge "clock: 65 clock records are a misuse" 2 "" "at most 64 --clock records"
+set --
 cp "${RC_F}" "${CS}/rc-outside.json"
 misuse "clock: file outside clock dir" --session "${CS}/session.json" --clock "${CS}/rc-outside.json"
 mkdir "${CS}/clock/nested"
