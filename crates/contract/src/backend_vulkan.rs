@@ -991,6 +991,67 @@ mod tests {
         FEATURE_MAPPABLE_PRIMARY_BUFFERS,
     ];
 
+    /// 実機の物理 device から独立に取得した subgroup の性質で、`request` が返す device の `query`・`query_ex` の
+    /// subgroup の 2 行の期待値を決める。`open_device` が `pNext` の取得結果を保存し忘れる回帰を検出する。
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn subgroup_rows_of_a_real_device_follow_an_independent_query() {
+        let entry = load_entry().expect("Vulkan loader");
+        // SAFETY: `entry` は `load_entry` が読み込んだ生きているローダ。出力は ash が用意する 1 つだけ。
+        let enumerated = unsafe { entry.try_enumerate_instance_version() };
+        let instance_version = instance_api_version(enumerated).expect("instance version");
+        let app_info = vk::ApplicationInfo::default().api_version(instance_version);
+        let info = vk::InstanceCreateInfo::default().application_info(&app_info);
+        // SAFETY: `info` と `app_info` は呼び出しの間だけ生きる局所の値で、層・拡張は無い。作った instance は
+        // 下の同じ unsafe ブロックの最後で 1 回だけ破棄する。`physical` はその instance の物理 device で、
+        // `properties2` とつないだ `subgroup` は呼び出しの間だけ生きる局所の値。
+        let (api_version, operations, stages) = unsafe {
+            let instance = entry.create_instance(&info, None).expect("create_instance");
+            let physical = first_physical_device(
+                &instance
+                    .enumerate_physical_devices()
+                    .expect("enumerate_physical_devices"),
+            )
+            .expect("physical device");
+            let api_version = instance_version.min(
+                instance
+                    .get_physical_device_properties(physical)
+                    .api_version,
+            );
+            let mut subgroup = vk::PhysicalDeviceSubgroupProperties::default();
+            if api_version >= vk::API_VERSION_1_1 {
+                let mut properties2 =
+                    vk::PhysicalDeviceProperties2::default().push_next(&mut subgroup);
+                instance.get_physical_device_properties2(physical, &mut properties2);
+            }
+            let result = (
+                api_version,
+                subgroup.supported_operations,
+                subgroup.supported_stages,
+            );
+            instance.destroy_instance(None);
+            result
+        };
+        let expected = if api_version >= vk::API_VERSION_1_1
+            && operations.contains(spec_operations())
+            && stages.contains(vk::ShaderStageFlags::COMPUTE)
+        {
+            SUPPORTED_S1
+        } else {
+            NOT_SUPPORTED
+        };
+        let req = DeviceRequest {
+            backend: BackendKind::Vulkan,
+            profile: Profile::ComputeOnly,
+            ownership: DeviceOwnership::ProductIndependent,
+        };
+        let device = VulkanDeviceProvider::request(req).expect("request");
+        for key in [FEATURE_SUBGROUP, FEATURE_SUBGROUP_BARRIER] {
+            assert_eq!(device.query_ex(key), expected);
+            assert_eq!(device.query(key), expected.level);
+        }
+    }
+
     /// instance に指定する版は 1.3 で頭打ちになり、1.0 のローダは 1.0、問合せの失敗はそのまま返る。
     #[test]
     fn instance_api_version_caps_and_propagates_failures() {

@@ -35,7 +35,7 @@ device を作る時点（`request`）で、判定の材料を 1 回だけ捕捉�
 | -- | ---- | -------- |
 | `FEATURE_SUBGROUP` | 版が 1.1 以上で、`supportedOperations` が `BASIC`・`VOTE`・`ARITHMETIC`・`BALLOT`・`SHUFFLE`・`SHUFFLE_RELATIVE`・`QUAD` をすべて含み、`supportedStages` が `COMPUTE` を含む | Vulkan: VkPhysicalDeviceSubgroupProperties |
 | `FEATURE_SUBGROUP_BARRIER` | `FEATURE_SUBGROUP` と同じ | Vulkan: VkPhysicalDeviceSubgroupProperties |
-| `FEATURE_MAPPABLE_PRIMARY_BUFFERS` | メモリ型の適合を確かめておらず `allocate` も未対応のため、常に `S1`（根拠なし） | Vulkan: vkMapMemory (HOST_VISIBLE \| HOST_COHERENT memory type) |
+| `FEATURE_MAPPABLE_PRIMARY_BUFFERS` | メモリ型の適合を確かめておらず `allocate` も未対応のため、捕捉がある場合は API バージョンと subgroup の性質によらず `S1`（根拠なし）。捕捉が無い場合は下の表のとおり `S0` | Vulkan: vkMapMemory (HOST_VISIBLE \| HOST_COHERENT memory type) |
 
 返す値:
 
@@ -60,6 +60,12 @@ device を作る時点（`request`）で、判定の材料を 1 回だけ捕捉�
 | `keys_without_a_row_are_unlisted` | 表に行の無い鍵が、どの捕捉の値でも `UNLISTED_FEATURE_QUERY` と等しく、その数が鍵の一覧の数から 3 を引いた数 |
 | `ids_outside_the_key_list_are_unlisted` | 鍵の一覧の外の 5 つの ID が、どの捕捉の値でも `UNLISTED_FEATURE_QUERY` と等しい |
 | `table_passes_the_common_checks` | 表の鍵が一覧にあり重ならない（`check_table_keys`）。一覧のすべての鍵の値が共通の規則を通る（`check_table_queries`）。feature `test-support` を付けたときだけある |
+
+device の要る試験（`#[ignore]`）:
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `subgroup_rows_of_a_real_device_follow_an_independent_query` | 実機の物理 device から独立に取得した版と subgroup の性質で期待値を決め、`request` が返す device の subgroup の 2 行の `query`・`query_ex` が一致する |
 
 確かめ方: `cargo test -p fandhe-silicon-contract --features backend-vulkan --lib backend_vulkan`（`test-support` を足すと `table_passes_the_common_checks` も走る）
 
