@@ -21,6 +21,9 @@ CHECK="${DIR}/session-record-check.sh"
 EXAMPLE="${ROOT_DIR}/docs/session-record.example.json"
 RUST_SRC="${ROOT_DIR}/crates/core/src/test_frame/combination.rs"
 
+# 検査は、記録を置くディレクトリを自分と root 以外が書き換えられると 2 で止める。作る fixture のディレクトリは、
+# 呼び出し側の umask（group に書ける 002 など）によらず自分だけのものにする。
+umask 077
 work="$(mktemp -d "${TMPDIR:-/tmp}/test-session-record-check.XXXXXX")"
 trap 'rm -rf "${work:?}"' EXIT
 IN_F="${work}/rec.json"
@@ -259,6 +262,21 @@ judge "input: directory" 1 "" "not a regular file" "FAILED: 1 violation(s)"
 misuse "misuse: no argument"
 misuse "misuse: two arguments" "${EXAMPLE}" "${EXAMPLE}"
 misuse "misuse: missing path" "${work}/no-such-file"
+# 置き場のディレクトリを自分と root 以外が書き換えられるときは 2（sticky でも同じ）。
+mkdir "${work}/open-dir"
+cp "${EXAMPLE}" "${work}/open-dir/session.json"
+for m in 777 1777 770; do
+  chmod "${m}" "${work}/open-dir"
+  run_check "${work}/open-dir/session.json"
+  judge "input: dir with mode ${m} is refused" 2 "" "can be changed by others"
+done
+chmod 700 "${work}/open-dir"
+run_check "${work}/open-dir/session.json"
+judge "input: private dir is accepted" 0 "ok: session record shape"
+ln -s "${work}/open-dir/session.json" "${work}/session-link.json"
+run_check "${work}/session-link.json"
+judge "input: a link to a record in a private dir is accepted" 0 "ok: session record shape"
+rm -r "${work}/open-dir" "${work}/session-link.json"
 misuse "misuse: unknown option" --no-such-option
 
 # JSON の整数は数に変える前に 20 桁までに限る（極端に長い整数でも時間をかけずに拒む）。

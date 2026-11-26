@@ -40,7 +40,11 @@
 #   開き、型の判定は開いた記述子の fstat を正にして、その記述子の中身だけを読む（名前を開き直さない）。時計の行は置き場の
 #   検査のときに開いて読むまで記述子を持つので、`--clock` は 1 回に 64 まで（超えれば終了コード 2。記述子が尽きたときも
 #   入力の違反と区別して 2。判定の行は貯めて最後にまとめて書き、記述子が尽きて止まるときは途中までの行も標準出力に出さない）。渡したパスの親は OS の解決の順で開いて照らす。開けない・読めないときはその行を
-#   invalid-shape にして次の行へ進む。run の記録も開く前に stat で型を見て、待たずに開いた記述子で確かめてから読む。
+#   invalid-shape にして次の行へ進む。run の記録は、リンクを解いた実体の親ディレクトリを開いて持ち、その直下の名前を lstat で
+#   型を見て、リンクをたどらず・待たずに開いた記述子で確かめてから読む。
+#   記録を読むディレクトリ（回のディレクトリ・`clock/`・`logs/`・run の記録とパスで渡した回の記録の実体の親）は、持った記述子の
+#   fstat で、持ち主が自分か root で group・other の書き込みのビットが無いこと（sticky でも同じ）を確かめ、満たさなければ
+#   終了コード 2（混ぜて渡した run でも 2。型を確かめてから開くまでの間に名前を装置などへ差し替えさせない。拡張の ACL は見ない）。
 #   回の記録は開いて記述子を持ったまま時計の行の置き場を確かめ、その後に読む（置き場の誤用の 2 を先に出す）。probe の欄の
 #   集合は `metal-session.sh probe` の出力（8 つ）と完全に一致させる。
 #   probe は 16 KiB まで（定数 `PROBE_MAX_BYTES`。超えれば probe-invalid）で、回との突き合わせを通った行でだけ読む。
@@ -52,7 +56,8 @@
 #   （`logs/` も同じくリンクでない実体のディレクトリに限り、その直下のリンクでない通常のファイルでない probe は
 #   probe-missing。`reference`〔3 つの整数または null〕・`unavailable`・`not_probed`〔`resident_process_stopped`・`gui_login_state` の
 #   2 つ。順は問わない〕の欄と型も見る）。
-#   `resolution_ns`・差・回数は u64 の範囲、`session_ref` は `_none` か ID の形。
+#   `resolution_ns`・差・回数は u64 の範囲で、差と回数の積の累計（最後と最初の読みの差）も u64 の最大まで、
+#   `session_ref` は `_none` か ID の形。
 #   形の検査（invalid-shape。JSON として読めない場合も同じ）→ 回の側の除外（session-excluded）→
 #   duplicate-run-id（ほかの `--clock` の行または渡した run と同じ run_id）→ no-session → session-mismatch →
 #   in-run-ids（時計の行は回の run_ids に載らない）→ outside-session-window → probe-missing → probe-invalid →
@@ -195,6 +200,25 @@ class OutOfFds(Fatal):
         Fatal.__init__(self, 2, "error: too many open files")
 
 
+class UnsafeDir(Fatal):
+    """記録を置くディレクトリを自分と root 以外が書き換えられる（前提の不足。入力の違反と区別して終了コード 2 で止める）。"""
+
+    def __init__(self):
+        Fatal.__init__(self, 2, "error: a directory holding a record can be changed by others")
+
+
+def require_private_dir(fd):
+    """開いて持ったディレクトリの記述子 `fd` が、持ち主が自分か root で、group・other の書き込みのビットが無いことを
+    fstat で確かめる（満たさなければ [`UnsafeDir`]）。名前を引くディレクトリを他人が書き換えられなければ、型を確かめて
+    から開くまでの間に名前を装置などへ差し替えられない。拡張の ACL は見ない。"""
+    try:
+        st = os.fstat(fd)
+    except OSError:
+        raise UnsafeDir()
+    if st.st_uid not in (os.geteuid(), 0) or st.st_mode & 0o022:
+        raise UnsafeDir()
+
+
 def pairs_hook(pairs):
     seen = set()
     for k, _ in pairs:
@@ -211,20 +235,31 @@ def bad_const(_):
 def load(path, what):
     """ファイルを厳格に読んで JSON の値を返す。失敗は Fatal（値は出さない）。
 
-    開く前に stat で通常のファイルと確かめ（装置などを開く副作用を起こさない）、待たずに開いた記述子を fstat で
-    もう一度確かめてから上限つきで読む（[`read_raw`]。その間に FIFO などへ差し替えられても止まらず、読まない）。"""
-    try:
-        st = os.stat(path)
-    except OSError:
+    パスのリンクを解いた実体の親ディレクトリを開いて持ち、自分と root 以外が書き換えられないことを確かめてから
+    （[`require_private_dir`]。満たさなければ終了コード 2）、その記述子の直下の名前を lstat で通常のファイルと確かめ
+    （装置などを開く副作用を起こさない）、リンクをたどらず・待たずに開いた記述子を fstat でもう一度確かめてから
+    上限つきで読む（[`read_raw`]）。"""
+    real = os.path.realpath(path)
+    parent_fd = open_dir(os.path.dirname(real) or ".", follow=True)
+    if parent_fd is None:
         raise Fatal(2, "error: %s not found or unreadable" % what)
-    if not stat.S_ISREG(st.st_mode):
-        raise Fatal(1, "error: %s is not a regular file" % what)
     try:
-        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
-    except OSError as e:
-        if e.errno in (errno.EMFILE, errno.ENFILE):
-            raise OutOfFds()
-        raise Fatal(2, "error: %s not found or unreadable" % what)
+        require_private_dir(parent_fd)
+        name = os.path.basename(real)
+        try:
+            st = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+        except OSError:
+            raise Fatal(2, "error: %s not found or unreadable" % what)
+        if not stat.S_ISREG(st.st_mode):
+            raise Fatal(1, "error: %s is not a regular file" % what)
+        try:
+            fd = os.open(name, FILE_FLAGS, dir_fd=parent_fd)
+        except OSError as e:
+            if e.errno in (errno.EMFILE, errno.ENFILE):
+                raise OutOfFds()
+            raise Fatal(2, "error: %s not found or unreadable" % what)
+    finally:
+        os.close(parent_fd)
     try:
         raw = read_raw(fd, what)
     finally:
@@ -672,6 +707,7 @@ def check_clock(data):
     ok = type(diffs) is list
     prev = -1
     total = 0
+    span = 0
     least = None
     if ok:
         for item in diffs:
@@ -687,6 +723,11 @@ def check_clock(data):
                 break
             prev = item[0]
             total += item[1]
+            # 差は単調非減少の読みの隣どうしなので、差と回数の積の累計（最後と最初の読みの差）は u64 に収まる。
+            span += item[0] * item[1]
+            if span > U64_MAX:
+                ok = False
+                break
             if item[0] > 0 and least is None:
                 least = item[0]
     if ok and type(readings) is int and (total != readings - 1 or least is None or least != res):
@@ -737,7 +778,10 @@ def open_placed(dir_fd, name):
     待たずにで、型と身元の判定は開いた記述子の fstat を正にする（開く前の確かめと開くまでの間に差し替えられたものは、
     開いた記述子が通常のファイルでなければ拒み、通常のファイルならその記述子の中身だけを読む）。記述子が尽きたときは、
     入力の欠けや形の違反と区別して Fatal（終了コード 2）。"""
-    if dir_fd is None or name in ("", ".", "..") or placed_identity(dir_fd, name) is None:
+    if dir_fd is None or name in ("", ".", ".."):
+        return "missing", None
+    require_private_dir(dir_fd)
+    if placed_identity(dir_fd, name) is None:
         return "missing", None
     try:
         fd = os.open(name, FILE_FLAGS, dir_fd=dir_fd)
@@ -1103,7 +1147,7 @@ def main():
         try:
             data = load(path, "run record")
         except Fatal as f:
-            if not placed or isinstance(f, OutOfFds):
+            if not placed or isinstance(f, (OutOfFds, UnsafeDir)):
                 raise
             # `--clock` と混ぜたときは、読めない・JSON として解けない run をその run の除外にして、時計の行の判定まで続ける。
             data, viol = None, [f.msg]

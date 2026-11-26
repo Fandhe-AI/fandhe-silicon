@@ -21,6 +21,8 @@
 # JSON の整数は数に変える前に 20 桁（u64 の最大）までに限り、超えれば違反（`owner_answer` の正の整数も 20 桁まで）。
 # 入れない検査: 欄どうしの前後関係、run ごとの記録との突き合わせ、低電力モードの値による採否。
 #
+# パスで受けた記録は、置き場のディレクトリ（リンクを解いた実体の親）の持ち主が自分か root で group・other の書き込みの
+# ビットが無いときだけ読む（満たさなければ 2。拡張の ACL は見ない）。
 # 入力の値と表に無い欄の名前は出力に出さない。ファイルを作らず、ネットワークを使わない。
 # 実行環境: 実機（macOS）でも流すので bash 3.2 互換・Python 3.8 以上の標準ライブラリだけ。
 set -euo pipefail
@@ -163,6 +165,59 @@ def fail(messages):
     sys.exit(1)
 
 
+def unreadable():
+    print("error: input not found or unreadable", file=sys.stderr)
+    sys.exit(2)
+
+
+def read_path(path):
+    """パスの記録を上限つきで読む。リンクを解いた実体の親ディレクトリを開いて持ち、持ち主が自分か root で group・other の
+    書き込みのビットが無いことを確かめ（満たさなければ終了コード 2）、その記述子の直下の名前を lstat で通常のファイルと
+    確かめてから、リンクをたどらず・待たずに開いて、開いた記述子を fstat でもう一度確かめて読む（型を確かめてから開くまでの
+    間に、名前を装置などへ差し替えられない）。"""
+    real = os.path.realpath(path)
+    try:
+        parent_fd = os.open(os.path.dirname(real) or ".", os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    except OSError:
+        unreadable()
+    try:
+        st = os.fstat(parent_fd)
+        if st.st_uid not in (os.geteuid(), 0) or st.st_mode & 0o022:
+            print("error: the directory holding the input can be changed by others", file=sys.stderr)
+            sys.exit(2)
+        name = os.path.basename(real)
+        try:
+            st = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+        except OSError:
+            unreadable()
+        if not stat.S_ISREG(st.st_mode):
+            fail(["error: input is not a regular file"])
+        if st.st_size > MAX_BYTES:
+            fail(["error: input too large"])
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        try:
+            fd = os.open(name, flags, dir_fd=parent_fd)
+        except OSError:
+            unreadable()
+    finally:
+        os.close(parent_fd)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            fail(["error: input is not a regular file"])
+        chunks, total = [], 0
+        while total <= MAX_BYTES:
+            chunk = os.read(fd, MAX_BYTES + 1 - total)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+    except OSError:
+        unreadable()
+    finally:
+        os.close(fd)
+    return b"".join(chunks)
+
+
 class Parser(argparse.ArgumentParser):
     def error(self, message):
         # argparse の既定は入力の語を含む文言を出すので、固定の文言に置き換える。
@@ -205,22 +260,7 @@ def main():
             sys.exit(2)
         raw = b"".join(chunks)
     else:
-        path = args.path
-        try:
-            st = os.stat(path)
-        except OSError:
-            print("error: input not found or unreadable", file=sys.stderr)
-            sys.exit(2)
-        if not stat.S_ISREG(st.st_mode):
-            fail(["error: input is not a regular file"])
-        if st.st_size > MAX_BYTES:
-            fail(["error: input too large"])
-        try:
-            with open(path, "rb") as f:
-                raw = f.read(MAX_BYTES + 1)
-        except OSError:
-            print("error: input not found or unreadable", file=sys.stderr)
-            sys.exit(2)
+        raw = read_path(args.path)
     if len(raw) > MAX_BYTES:
         fail(["error: input too large"])
     try:

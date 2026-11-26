@@ -156,7 +156,7 @@ bin `gpu-resolution` は、`measure-metal-gemm-arm` の `run_single_element_add_
 
 CPU の時計の 1 行は、`scripts/perf-record-check.sh --session <回の記録> --clock <1 行のパス>` で回に突き合わせて判定する。1 行のファイルは回のディレクトリの `clock/` の直下に置き、回の前後の probe は `logs/probe-before.json`・`logs/probe-after.json` から読む。
 
-- 形: 欄は 10 個で順も固定（`task_id`・`run_id`・`session_ref`・`started_utc`・`ended_utc`・`repo_commit`・`clock`・`readings`・`resolution_ns`・`differences`）。`readings` は 1000000、`differences` は `[差, 回数]` の組が差の昇順で、回数の合計が `readings - 1`、0 でない差を持ち、`resolution_ns` はその最小の差と一致する。`resolution_ns`・差・回数は u64 の範囲、`session_ref` は `_none` か ID の形。形に合わない 1 行と、置き場を確かめた後に読めない 1 行は `invalid-shape`（次の 1 行の判定は続ける）
+- 形: 欄は 10 個で順も固定（`task_id`・`run_id`・`session_ref`・`started_utc`・`ended_utc`・`repo_commit`・`clock`・`readings`・`resolution_ns`・`differences`）。`readings` は 1000000、`differences` は `[差, 回数]` の組が差の昇順で、回数の合計が `readings - 1`、0 でない差を持ち、`resolution_ns` はその最小の差と一致する。`resolution_ns`・差・回数は u64 の範囲で、差と回数の積の累計（最後と最初の読みの差に当たる）も u64 の最大まで、`session_ref` は `_none` か ID の形。形に合わない 1 行と、置き場を確かめた後に読めない 1 行は `invalid-shape`（次の 1 行の判定は続ける）
 - 判定の順と理由の語は [metal-run-procedure](./metal-run-procedure.md) の突き合わせの節に置く（回の側・重複・回への参照・回の時間帯・probe の有無と形・取得不能・probe の時間帯・電源・低電力・熱）
 - 試験は `scripts/test-perf-record-check.sh` の `clock:` のケースと、上の表の `tests/clock_session.rs`
 

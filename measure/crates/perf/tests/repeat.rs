@@ -172,11 +172,23 @@ fn dummy_measure(counts: SampleCounts) -> PhaseSamples {
     .unwrap()
 }
 
+/// 試験ごとの作業ディレクトリ。検査（`perf-record-check.sh`）は記録を置くディレクトリを自分と root 以外が書き換え
+/// られると終了コード 2 で止めるので、umask によらず mode `0o700` にする。
 fn work_dir(tag: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!("measure-perf-repeat-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
+    private_dir(&d);
     d
+}
+
+/// `d` を作り、unix では mode を `0o700` にする。
+fn private_dir(d: &Path) {
+    std::fs::create_dir_all(d).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
 }
 
 fn repo_path(rel: &str) -> PathBuf {
@@ -463,7 +475,7 @@ fn r5_session_mode_uses_the_documented_examples() {
     // 実在の検査は回の記録と同じディレクトリの runs/<ID>.json を見るので、記入例を並びの形に写す。
     let session = dir.join("session.json");
     std::fs::copy(&docs_session, &session).unwrap();
-    std::fs::create_dir_all(dir.join("runs")).unwrap();
+    private_dir(&dir.join("runs"));
     let example_text = std::fs::read_to_string(&example).unwrap();
     std::fs::write(dir.join("runs/example-run-a.json"), &example_text).unwrap();
     std::fs::write(

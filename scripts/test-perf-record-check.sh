@@ -21,6 +21,9 @@ CHECK="${DIR}/perf-record-check.sh"
 RUN_EX="${ROOT_DIR}/docs/run-record.example.json"
 SESSION_EX="${ROOT_DIR}/docs/session-record.example.json"
 
+# 検査は、記録を置くディレクトリを自分と root 以外が書き換えられると 2 で止める。作る fixture のディレクトリは、
+# 呼び出し側の umask（group に書ける 002 など）によらず自分だけのものにする。
+umask 077
 work="$(mktemp -d "${TMPDIR:-/tmp}/test-perf-record-check.XXXXXX")"
 trap 'rm -rf "${work:?}"' EXIT
 IN_F="${work}/run.json"
@@ -308,8 +311,11 @@ misuse "misuse: unknown option" --bogus "${RUN_EX}"
 misuse "misuse: two run paths without --session" "${RUN_EX}" "${RUN_EX}"
 misuse "misuse: --session without value" --session
 misuse "misuse: missing path" "${work}/missing.json"
-run_check "${work}"
+# 置き場は自分だけのディレクトリ（work の親は /tmp のような sticky の共有の場所でありうるので、work の中に作る）。
+mkdir "${work}/a-dir"
+run_check "${work}/a-dir"
 judge "input: directory" 1 "" "not a regular file"
+rmdir "${work}/a-dir"
 misuse "misuse: session path missing" --session "${work}/missing.json" "${RUN_EX}"
 mut "${SESSION_EX}" "${SES_F}" 'pass'
 run_check --session "${SES_F}" "${work}/missing.json"
@@ -526,6 +532,36 @@ open(sys.argv[1], "a").write(" " * (9 * 1024 * 1024))' "${CS}/session.json"
 cp "${RC_F}" "${CS}/rc-outside.json"
 misuse "clock: misplaced clock is reported before a too large session record" --session "${CS}/session.json" --clock "${CS}/rc-outside.json"
 rm "${CS}/rc-outside.json"
+# 記録を置くディレクトリを自分と root 以外が書き換えられるときは、入力の違反と区別して 2 で止める（sticky でも同じ）。
+for m in 777 1777 770; do
+  cs_reset 'pass' 'pass' 'pass'
+  chmod "${m}" "${CS}"
+  run_check --session "${CS}/session.json" --clock "${RC_F}"
+  judge "clock: session dir with mode ${m} is refused" 2 "" "can be changed by others"
+  chmod 700 "${CS}"
+done
+cs_reset 'pass' 'pass' 'pass'
+chmod 777 "${CS}/clock"
+run_check --session "${CS}/session.json" --clock "${RC_F}"
+judge "clock: clock dir writable by others is refused" 2 "" "can be changed by others"
+chmod 700 "${CS}/clock"
+cs_reset 'pass' 'pass' 'pass'
+chmod 777 "${CS}/logs"
+run_check --session "${CS}/session.json" --clock "${RC_F}"
+judge "clock: logs dir writable by others is refused" 2 "session: eligible" "can be changed by others"
+chmod 700 "${CS}/logs"
+cs_reset 'pass' 'pass' 'pass'
+mkdir "${work}/open-dir"
+mut "${RUN_EX}" "${work}/open-dir/run.json" 'pass'
+chmod 777 "${work}/open-dir"
+run_check "${work}/open-dir/run.json"
+judge "input: run record in a dir writable by others is refused" 2 "" "can be changed by others"
+run_check --session "${CS}/session.json" --clock "${RC_F}" "${work}/open-dir/run.json"
+judge "clock: a run in a dir writable by others stops with 2 (not invalid-shape)" 2 "session: eligible" "can be changed by others" "!FAILED:"
+chmod 700 "${work}/open-dir"
+run_check "${work}/open-dir/run.json"
+judge "input: run record in a private dir is accepted" 0 "ok: run record shape"
+rm -r "${work}/open-dir"
 # 記述子が尽きたときは、どの段（置き場・回の記録・run の記録・probe）でも入力の違反にせず 2 で止める。
 # 記述子の上限を下げ、時計の行の数を変えて尽きる段をずらす（尽きたと出たら終了コード 2 で、標準出力に行を出さない）。
 cs_reset 'pass' 'pass' 'pass'
@@ -672,6 +708,9 @@ for pair in \
   clk "clock: invalid shape: ${pair%%|*}" 1 "clock 1: excluded: invalid-shape" "${pair#*|}" 'pass' 'pass' "FAILED:"
 done
 clk "clock: shape accepts no diff-0 pair" 0 "clock 1: eligible" 'd["differences"] = [[41, 999999]]' 'pass' 'pass'
+# 差と回数の積の累計（最後と最初の読みの差）は u64 の最大まで。ちょうど最大は採り、1 多ければ形の違反。
+clk "clock: span of exactly u64 max is accepted" 0 "clock 1: eligible" 'd["differences"] = [[0, 999990], [41, 8], [2**64 - 1 - 328, 1]]' 'pass' 'pass'
+clk "clock: span over u64 max is invalid shape" 1 "clock 1: excluded: invalid-shape" 'd["differences"] = [[0, 999990], [41, 8], [2**64 - 328, 1]]' 'pass' 'pass' "FAILED:"
 clk "clock: secret value not echoed" 1 "clock 1: excluded: invalid-shape" 'd["clock"] = "SECRET-MARKER-VALUE"' 'pass' 'pass' "!SECRET-MARKER-VALUE" "!${CS}"
 cs_reset 'pass' 'pass' 'pass'
 printf '%s' '{"task_id":' >"${RC_F}"
