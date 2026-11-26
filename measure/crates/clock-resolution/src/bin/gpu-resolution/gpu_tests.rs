@@ -1629,6 +1629,8 @@ fn the_failed_stage_line_reaches_err_before_the_error_line() {
         (CleanupFault::GroupKill, "GroupKill"),
         (CleanupFault::Reap, "Reap"),
         (CleanupFault::GroupKillAndReap, "GroupKillAndReap"),
+        (CleanupFault::GroupStop, "GroupStop"),
+        (CleanupFault::GroupStopAndReap, "GroupStopAndReap"),
     ] {
         let mut err = Vec::new();
         let error = GpuError::Probe(RunFailure(FailureStage::Expired, Some(cleanup)));

@@ -157,14 +157,34 @@ fn run(mut fake: Fake) -> (Outcome, Vec<Event>) {
     (outcome, fake.events)
 }
 
-/// 止める段の列（`TERM`・猶予・`KILL`・回収）。
-fn stop_events() -> [Event; 4] {
-    [
+/// `events` 全体が止める段の列（`TERM`・猶予・`KILL`・1 回以上のグループの停止の確認〔間の待ちを含む〕・回収）か。
+///
+/// 確認の期限の値は、確認の試験（`a_stop_checks_the_group_with_the_absolute_end_before_reaping`）が確かめる。
+fn is_stop(events: &[Event]) -> bool {
+    let head = [
         Event::Signal(Signal::Term, HELPER_TIMEOUT),
         Event::Sleep(GRACE),
         Event::Signal(Signal::Kill, HELPER_TIMEOUT),
-        Event::Reap(HELPER_TIMEOUT),
-    ]
+    ];
+    let Some(rest) = events.strip_prefix(&head[..]) else {
+        return false;
+    };
+    let Some((last, check)) = rest.split_last() else {
+        return false;
+    };
+    *last == Event::Reap(HELPER_TIMEOUT)
+        && check.iter().any(|e| matches!(e, Event::GroupLive(_)))
+        && check
+            .iter()
+            .all(|e| matches!(e, Event::GroupLive(_) | Event::Sleep(_)))
+}
+
+/// `events` が止める段の列で終わるか（最後の `TERM` から後が止める段の列）。
+fn ends_with_stop(events: &[Event]) -> bool {
+    events
+        .iter()
+        .rposition(|e| *e == Event::Signal(Signal::Term, HELPER_TIMEOUT))
+        .is_some_and(|at| is_stop(&events[at..]))
 }
 
 #[test]
@@ -244,7 +264,7 @@ fn a_stopped_result_received_after_the_check_deadline_is_not_accepted() {
     fake.group_live = [Some(0)].into();
     let (outcome, events) = run(fake);
     assert_eq!(outcome, Outcome::Failed(FailureStage::GroupStop, None));
-    assert!(events.ends_with(&stop_events()), "{events:?}");
+    assert!(ends_with_stop(&events), "{events:?}");
     assert!(signals_precede_reaping(&events));
 }
 
@@ -263,13 +283,17 @@ fn a_helper_is_given_the_absolute_end_of_the_check() {
 
 #[test]
 fn a_group_that_never_stops_fails_through_the_stop_stage() {
-    // 時計は呼び出しごとに 700 ms 進む。グループは止まらず、2 秒の上限で失敗する。
+    // 時計は呼び出しごとに 700 ms 進む。グループは止まらず、2 秒の上限で失敗する。止める段の `KILL` の後も止まらないので、
+    // 後始末でもグループの停止を確かめられなかったことを添える。
     let mut fake = Fake::new(&[Observation::Zombie], &[]);
     fake.step = Duration::from_millis(700);
     fake.group_live = std::iter::repeat_n(Some(1), 10).collect();
     let (outcome, events) = run(fake);
-    assert_eq!(outcome, Outcome::Failed(FailureStage::GroupStop, None));
-    assert!(events.ends_with(&stop_events()), "{events:?}");
+    assert_eq!(
+        outcome,
+        Outcome::Failed(FailureStage::GroupStop, Some(CleanupFault::GroupStop))
+    );
+    assert!(ends_with_stop(&events), "{events:?}");
     assert!(signals_precede_reaping(&events));
 }
 
@@ -279,7 +303,7 @@ fn a_ps_that_cannot_count_the_group_fails_through_the_stop_stage() {
     fake.group_live = [None].into();
     let (outcome, events) = run(fake);
     assert_eq!(outcome, Outcome::Failed(FailureStage::GroupStop, None));
-    assert!(events.ends_with(&stop_events()), "{events:?}");
+    assert!(ends_with_stop(&events), "{events:?}");
     assert!(signals_precede_reaping(&events));
 }
 
@@ -292,7 +316,7 @@ fn the_group_check_gives_up_without_sleeping_when_the_clock_passed_its_end_durin
     assert_eq!(outcome, Outcome::Failed(FailureStage::GroupStop, None));
     // 取り直した時刻が確認の期限を過ぎているので、待たずに止める段へ進む（`Sleep(POLL_STEP)` が無い）。
     assert!(!events.contains(&Event::Sleep(POLL_STEP)), "{events:?}");
-    assert!(events.ends_with(&stop_events()), "{events:?}");
+    assert!(ends_with_stop(&events), "{events:?}");
     assert!(signals_precede_reaping(&events));
 }
 
@@ -311,7 +335,7 @@ fn an_expired_deadline_stops_with_term_grace_kill_then_reaps_without_ps() {
     let (outcome, events) = run(fake);
     assert_eq!(outcome, Outcome::Failed(FailureStage::Expired, None));
     assert_eq!(events[0], Event::Observe(HELPER_TIMEOUT));
-    assert_eq!(events[1..], stop_events());
+    assert!(is_stop(&events[1..]), "{events:?}");
     assert!(signals_precede_reaping(&events));
 }
 
@@ -322,7 +346,7 @@ fn a_zombie_seen_after_the_deadline_is_stopped_unreaped_and_fails() {
     let (outcome, events) = run(fake);
     assert_eq!(outcome, Outcome::Failed(FailureStage::Expired, None));
     assert_eq!(events[0], Event::Observe(HELPER_TIMEOUT));
-    assert_eq!(events[1..], stop_events());
+    assert!(is_stop(&events[1..]), "{events:?}");
     assert!(signals_precede_reaping(&events));
 }
 
@@ -332,7 +356,7 @@ fn an_unobservable_child_is_stopped_like_a_timeout() {
     let (outcome, events) = run(fake);
     assert_eq!(outcome, Outcome::Failed(FailureStage::Unobservable, None));
     assert_eq!(events[0], Event::Observe(HELPER_TIMEOUT));
-    assert_eq!(events[1..], stop_events());
+    assert!(is_stop(&events[1..]), "{events:?}");
     assert!(signals_precede_reaping(&events));
 }
 
@@ -364,7 +388,7 @@ fn a_transient_state_that_never_settles_is_stopped_by_the_deadline() {
     let (outcome, events) = run(fake);
     assert_eq!(outcome, Outcome::Failed(FailureStage::Expired, None));
     assert_eq!(events[0], Event::Observe(HELPER_TIMEOUT));
-    assert_eq!(events[1..], stop_events());
+    assert!(is_stop(&events[1..]), "{events:?}");
     assert!(signals_precede_reaping(&events));
 }
 
@@ -402,7 +426,7 @@ fn a_stop_that_cannot_reap_keeps_the_original_stage_and_reports_the_cleanup() {
         outcome,
         Outcome::Failed(FailureStage::Expired, Some(CleanupFault::Reap))
     );
-    assert_eq!(events[1..], stop_events());
+    assert!(is_stop(&events[1..]), "{events:?}");
     // グループへの `KILL` も送れず、回収もできない。
     let mut fake = Fake::new(&[Observation::Unobservable], &[0]);
     fake.kill_ok = false;
@@ -417,6 +441,54 @@ fn a_stop_that_cannot_reap_keeps_the_original_stage_and_reports_the_cleanup() {
     );
     assert!(events.contains(&Event::KillLeader), "{events:?}");
     assert!(signals_precede_reaping(&events));
+}
+
+#[test]
+fn a_stop_checks_the_group_with_the_absolute_end_before_reaping() {
+    // 時刻は 0 のまま。`KILL` の後、回収の前に、確認の終わり（今 + 2 秒）を補助に渡してグループの停止を確かめる。
+    let fake = Fake::new(&[Observation::Unobservable], &[0]);
+    let (outcome, events) = run(fake);
+    assert_eq!(outcome, Outcome::Failed(FailureStage::Unobservable, None));
+    assert_eq!(
+        events,
+        [
+            Event::Observe(HELPER_TIMEOUT),
+            Event::Signal(Signal::Term, HELPER_TIMEOUT),
+            Event::Sleep(GRACE),
+            Event::Signal(Signal::Kill, HELPER_TIMEOUT),
+            Event::GroupLive(HELPER_TIMEOUT),
+            Event::Reap(HELPER_TIMEOUT),
+        ]
+    );
+}
+
+#[test]
+fn a_group_not_confirmed_stopped_after_the_kill_is_a_cleanup_fault() {
+    // `KILL` は送れたが、確認の上限の内にグループに `Z` 以外が居なくならない。落ちた段は元のまま、後始末の失敗を添える。
+    for (reap, cleanup) in [
+        (Some(true), CleanupFault::GroupStop),
+        (None, CleanupFault::GroupStopAndReap),
+    ] {
+        let mut fake = Fake::new(&[Observation::Unobservable], &[]);
+        fake.step = Duration::from_millis(700);
+        fake.group_live = std::iter::repeat_n(Some(1), 20).collect();
+        fake.reap = reap;
+        let (outcome, events) = run(fake);
+        assert_eq!(
+            outcome,
+            Outcome::Failed(FailureStage::Unobservable, Some(cleanup))
+        );
+        assert!(is_stop(&events[1..]), "{events:?}");
+        assert!(signals_precede_reaping(&events));
+    }
+    // 数えられないときも、停止を確かめられなかったことにする。
+    let mut fake = Fake::new(&[Observation::Unobservable], &[0]);
+    fake.group_live = [None].into();
+    let (outcome, _) = run(fake);
+    assert_eq!(
+        outcome,
+        Outcome::Failed(FailureStage::Unobservable, Some(CleanupFault::GroupStop))
+    );
 }
 
 #[test]
@@ -455,7 +527,7 @@ fn an_unobservable_result_received_after_the_deadline_is_an_expiry_not_unobserva
     let (outcome, events) = run(fake);
     assert_eq!(outcome, Outcome::Failed(FailureStage::Expired, None));
     assert_eq!(events[0], Event::Observe(HELPER_TIMEOUT));
-    assert_eq!(events[1..], stop_events());
+    assert!(is_stop(&events[1..]), "{events:?}");
 }
 
 #[test]
@@ -472,7 +544,7 @@ fn no_helper_runs_when_no_time_is_left() {
     let fake = Fake::new(&[Observation::Zombie], &[10_000]);
     let (outcome, events) = run(fake);
     assert_eq!(outcome, Outcome::Failed(FailureStage::Expired, None));
-    assert_eq!(events, stop_events());
+    assert!(is_stop(&events), "{events:?}");
 }
 
 #[test]

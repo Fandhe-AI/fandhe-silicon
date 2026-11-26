@@ -84,8 +84,8 @@ pub(crate) enum FailureStage {
 /// 止める段（[`stop`]）の後始末で確かめられなかったこと。固定の種類だけで、出力の中身・パスは含まない。
 ///
 /// 落ちた段（[`FailureStage`]）は元のまま保ち、これは診断のために添えるだけ。成否の判定には使わない。
-/// 表すのはグループへのシグナルの送信と子の回収の失敗で、送信と回収が成り立った後にグループの全員が終わったことは
-/// 確かめない（割り込めない待ちの中の子孫が残っても `None` になる）。
+/// グループへの `KILL` を送れたときは、直下の子を回収する前に（グループの ID を保ったまま）、グループに `Z` 以外が
+/// 居なくなったことを [`HELPER_TIMEOUT`] を上限に確かめ、確かめられなければそれも添える。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CleanupFault {
     /// グループへの `KILL` を送れず、直下の子だけを止めた（グループの子孫が残りうる）。直下の子は回収できた。
@@ -94,6 +94,10 @@ pub(crate) enum CleanupFault {
     Reap,
     /// グループへの `KILL` を送れず、直下の子も上限内に回収できなかった。
     GroupKillAndReap,
+    /// グループへの `KILL` は送れたが、上限内にグループの停止を確かめられなかった。直下の子は回収できた。
+    GroupStop,
+    /// グループへの `KILL` は送れたが、上限内にグループの停止を確かめられず、直下の子も回収できなかった。
+    GroupStopAndReap,
 }
 
 /// 起動・待ち・読み取りの失敗（値を含まない）。落ちた段と、止める段の後始末で確かめられなかったこと（あれば）を持つ。
@@ -211,32 +215,39 @@ pub(crate) trait Ops {
     fn sleep(&mut self, duration: Duration);
 }
 
-/// 止める段。未回収のままグループへ `TERM`、猶予、`KILL`（送れなければ直下の子を直に止める）、回収する。
+/// 止める段。未回収のままグループへ `TERM`、猶予、`KILL`（送れなければ直下の子を直に止める）、グループの停止の確認、回収する。
 ///
 /// 全部の失敗の経路がここを通る。シグナルは必ず回収の前で、最後のシグナルの後の回収は `ps` に依存しない。
-/// 落ちた段は `stage` のまま返し、グループへの `KILL` を送れなかった・直下の子を回収できなかったことは
+/// 落ちた段は `stage` のまま返し、グループへの `KILL` を送れなかった・グループの停止を確かめられなかった・直下の子を回収できなかったことは
 /// [`CleanupFault`] として添える（[`stop_cleanup`]）。
 pub(crate) fn stop<O: Ops>(ops: &mut O, grace: Duration, stage: FailureStage) -> Outcome {
     Outcome::Failed(stage, stop_cleanup(ops, grace))
 }
 
-/// 止める段の本体。`TERM`、猶予、`KILL`（送れなければ直下の子を直に止める）、回収の順に行い、確かめられなかったことを返す。
+/// 止める段の本体。`TERM`、猶予、`KILL`（送れなければ直下の子を直に止める）、グループの停止の確認（`KILL` を送れたとき
+/// だけ）、回収の順に行い、確かめられなかったことを返す。
 ///
+/// グループの停止は、直下の子を回収する前（未回収の直下の子がグループの ID を保つ間）に [`group_stopped`] で確かめる。
 /// 回収の結果は、終了コードによらず回収できたか（`Some`）だけを見る（止めた子の終了コードは失敗の分類に使わない）。
 fn stop_cleanup<O: Ops>(ops: &mut O, grace: Duration) -> Option<CleanupFault> {
     if ops.signal(Signal::Term, HELPER_TIMEOUT) {
         ops.sleep(grace);
     }
     let group_killed = ops.signal(Signal::Kill, HELPER_TIMEOUT);
-    if !group_killed {
+    let group_stopped = if group_killed {
+        group_stopped(ops)
+    } else {
         ops.kill_leader();
-    }
+        false
+    };
     let reaped = ops.reap(HELPER_TIMEOUT).is_some();
-    match (group_killed, reaped) {
-        (true, true) => None,
-        (false, true) => Some(CleanupFault::GroupKill),
-        (true, false) => Some(CleanupFault::Reap),
-        (false, false) => Some(CleanupFault::GroupKillAndReap),
+    match (group_killed, group_stopped, reaped) {
+        (true, true, true) => None,
+        (true, true, false) => Some(CleanupFault::Reap),
+        (true, false, true) => Some(CleanupFault::GroupStop),
+        (true, false, false) => Some(CleanupFault::GroupStopAndReap),
+        (false, _, true) => Some(CleanupFault::GroupKill),
+        (false, _, false) => Some(CleanupFault::GroupKillAndReap),
     }
 }
 
@@ -547,7 +558,9 @@ mod unix {
     /// - 標準入力は fd 3 に写し、見張り（バックグラウンドの subshell）だけが読む。本来のコマンドは標準入力を `/dev/null`、
     ///   fd 3 を閉じて起動する。非対話のシェルのバックグラウンドは標準入力が `/dev/null` になるので、fd 3 への写しが要る。
     /// - 見張りは EOF が来たら、自分のグループへ `TERM`、1 秒の後（`/bin/sleep`。`PATH` から探さない。`/bin/kill` と同じ
-    ///   固定のパス）に `KILL` を送る。`TERM` は自分も受けるので無視にして
+    ///   固定のパス）に `KILL` を送る。無視は、見張りを起動する前に包みで `trap ''` にしておき、見張り（subshell）は
+    ///   無視を継いで起動する（見張りの初期化を待たずに本来のコマンドを起動しても、無視の前の隙間が無い）。包みは見張りを
+    ///   起動した後に既定へ戻してから本来のコマンドを動かす。`TERM` は自分も受けるので無視にして
     ///   おく（`KILL` まで残るため）。`HUP` も無視にする（親が終わってグループが孤立すると、止まったメンバーの居る
     ///   グループには OS が `HUP` と `CONT` を送る。見張りが `HUP` で先に終わると、`HUP` を無視する子孫が残る）。標準出力は `/dev/null` にして、本来の出力のパイプの書き込み端を持たない。
     /// - 本来のコマンドは包みのフォアグラウンドで動かす（非対話のシェルの `&` は `SIGINT`・`SIGQUIT` の無視を継がせるので、
@@ -558,11 +571,12 @@ mod unix {
     ///   居ないことを確かめてから回収する）か、期限切れの `stop` の `KILL` で止まる。
     pub(crate) const WATCHER_WRAPPER: &str = r#"pg=$$
 exec 3<&0
-( trap '' TERM HUP
-    while read -r _ <&3; do :; done
+trap '' TERM HUP
+( while read -r _ <&3; do :; done
     /bin/kill -s TERM -- "-$pg"
     /bin/sleep 1
     /bin/kill -s KILL -- "-$pg" ) >/dev/null 2>&1 &
+trap - TERM HUP
 "$@" </dev/null 3<&-
 exit $?"#;
 
