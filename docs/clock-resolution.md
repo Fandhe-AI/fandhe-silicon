@@ -158,7 +158,7 @@ cargo test --manifest-path measure/Cargo.toml -p measure-clock-resolution
 make measure-verify
 ```
 
-unix の子を起動する試験（`process_tests.rs`）は perl（`POSIX` の module 付き）を使う。`make measure-verify` は入口で、perl が無いか `POSIX` を読めなければ失敗する。試験は作った一時ディレクトリを消さずに残すので、`make measure-verify` は試験の `TMPDIR` を実行ごとに新しく作った親（`mktemp -d`。mode 0700）にして、終わりに親ごと消す（`cargo test` を直に流したときは、システムの一時ディレクトリの掃除に任せる）。
+unix の子を起動する試験（`process_tests.rs`）は perl（`POSIX` の module 付き）を使う。`make measure-verify` は入口で、perl が無いか `POSIX` を読めなければ失敗する。
 
 ## 段
 
