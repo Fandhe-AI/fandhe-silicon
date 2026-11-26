@@ -13,8 +13,10 @@ MEASURE_TEST_TMP=""
 
 cleanup_test_tmp() {
   if [[ -n "${MEASURE_TEST_TMP}" ]]; then
-    # 権限を落とした試験のディレクトリも消せるように、自分の権限を戻してから消す。
-    chmod -R u+rwx "${MEASURE_TEST_TMP}" 2>/dev/null || true
+    # 権限を落とした試験のディレクトリも消せるように、ツリーの中のディレクトリにだけ自分の権限を戻してから消す
+    # （`find` はリンクをたどらない。ファイルには触れないので、ハードリンクでツリーの外と共有する inode の権限も変えない）。
+    # 1 つずつ（`\;`）にして、降りる前にそのディレクトリへ権限を戻す（まとめると、権限の無いディレクトリに降りられない）。
+    find "${MEASURE_TEST_TMP}" -type d -exec chmod u+rwx {} \; 2>/dev/null || true
     rm -rf "${MEASURE_TEST_TMP}"
   fi
 }
@@ -41,8 +43,12 @@ main() {
 
   # `measure-clock-resolution` の試験は作った一時ディレクトリを消さずに残す（`test_dir` の module の説明）。試験の
   # `TMPDIR` を、この実行だけのディレクトリ（`mktemp -d`。mode 0700）にして、終わりに丸ごと消す（実行のたびに溜まらない）。
-  MEASURE_TEST_TMP="$(mktemp -d "${TMPDIR:-/tmp}/measure-verify.XXXXXX")"
+  local made
+  made="$(mktemp -d "${TMPDIR:-/tmp}/measure-verify.XXXXXX")"
+  # 後始末の対象を先に決めてから、絶対パスに直す（`TMPDIR` が相対でも、試験〔package のルートで動く〕と後始末が同じ場所を指す）。
+  MEASURE_TEST_TMP="${made}"
   trap cleanup_test_tmp EXIT
+  MEASURE_TEST_TMP="$(cd "${made}" && pwd -P)"
 
   log "cargo test (measure/)"
   TMPDIR="${MEASURE_TEST_TMP}" cargo test --manifest-path measure/Cargo.toml --workspace --all-features --locked
