@@ -896,7 +896,16 @@ pub(crate) mod real {
         let mut wrapper = command.spawn().unwrap();
         let group = wrapper.id().to_string();
         let write_end = wrapper.stdin.take().unwrap();
-        assert!(wrapper.wait().unwrap().success());
+        // リーダーは最後のシグナルを送り終えるまで回収しない（zombie のまま残し、グループの ID を再利用させない）。
+        // 終わったことは回収せずに `ps` の状態（`Z`）で見る。
+        let ended = Instant::now();
+        while !crate::process_tests::real::ps_stat(&group).is_some_and(|s| s.starts_with('Z')) {
+            assert!(
+                ended.elapsed() < Duration::from_secs(5),
+                "the direct command must end"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
         let waiting = Instant::now();
         while live_in_group(&group) < 2 {
             assert!(
@@ -920,10 +929,12 @@ pub(crate) mod real {
                 let _ = Command::new("/bin/kill")
                     .args(["-s", "KILL", "--", &format!("-{group}")])
                     .status();
+                let _ = wrapper.wait();
                 panic!("the group {group} is still alive after a hangup and the closed pipe");
             }
             std::thread::sleep(Duration::from_millis(50));
         }
+        assert!(wrapper.wait().unwrap().success());
     }
 
     /// 見張りの `sleep` は固定のパス（`/bin/sleep`）で呼ばれ、`PATH` に偽の `sleep` があっても `TERM` の 1 秒後に `KILL` が届く。
