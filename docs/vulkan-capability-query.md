@@ -88,3 +88,48 @@ unsafe の block の数は、期待値を管理する試験 `crates/contract/tes
 | `every_key_passes_the_common_rules_without_s0` | 鍵の一覧のすべての鍵が共通の規則（`check_query_ex`）を通り、`query` が `query_ex` の level と等しく、level が `S0` でない。鍵ごとに `query: feature=<鍵> level=<値> reason=<値> evidence=<値>` の 1 行を標準出力に出す |
 
 確かめ方: `cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --test backend_vulkan_capability` の `test result:` の行は `0 passed; 0 failed; 2 ignored`。
+
+## 完了の条件の確かめ（3/3）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-174。ポインタのみ）。
+
+時点のコミット: `814d74b5`
+
+| # | 確かめ | コマンド | 結果 |
+| - | ------ | -------- | ---- |
+| 1 | `backend-vulkan` の lib の試験 | `cargo test -p fandhe-silicon-contract --features backend-vulkan --lib backend_vulkan` | `22 passed; 0 failed; 1 ignored` |
+| 2 | `backend-vulkan,test-support` の lib の試験 | `cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --lib backend_vulkan` | `42 passed; 0 failed; 1 ignored` |
+| 3 | 能力の問合せの device の要る試験 | `cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --test backend_vulkan_capability` | `0 passed; 0 failed; 2 ignored` |
+| 4 | device の取得の device の要る試験 | `cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics --test backend_vulkan_device` | `0 passed; 0 failed; 7 ignored`（`graphics` が無いと 6） |
+| 5 | unsafe の個数の試験 | `cargo test -p fandhe-silicon-contract --test backend_vulkan_unsafe_count` | `1 passed; 0 failed` |
+| 6 | 依存の検査と承認の記録の件数 | `make deps-check`・`make deny`・`grep -c '^\[\[approval\]\]' deps-approved.toml` | どちらも終了コード 0・件数 6 |
+| 7 | 公開 API の SDK の型の検査 | `make public-api-sdk-check` | `sdk_type_refs_total=0` |
+| 8 | wasm32 の背後実装の検査 | `make wasm-backend-check` | `ok: all 3 configurations match` |
+| 9 | CI（1/3 の PR・2/3 の PR） | `gh pr checks 8500`・`gh pr checks 8507` | 抜き出した 3 行がどちらも `pass` |
+
+device の要る試験は、lib の 1 本・`backend_vulkan_device.rs` の 7 本・`backend_vulkan_capability.rs` の 2 本が `ignored` と数えられる。
+
+```text
+$ cargo test -p fandhe-silicon-contract --features backend-vulkan --lib backend_vulkan 2>&1 | grep -oE '^test [a-z0-9_:]+ \.\.\. ignored' | wc -l
+1
+$ cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics --test backend_vulkan_device 2>&1 | grep -oE '^test [a-z0-9_:]+ \.\.\. ignored' | wc -l
+7
+$ cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --test backend_vulkan_capability 2>&1 | grep -oE '^test [a-z0-9_:]+ \.\.\. ignored' | wc -l
+2
+$ gh pr checks 8500 | grep -F -e 'make verify (fmt + clippy + test)' -e 'make verify + build-profiles (macos-latest)' -e 'make deny (cargo-deny)' | cut -f1,2
+make deny (cargo-deny)	pass
+make verify (fmt + clippy + test)	pass
+make verify + build-profiles (macos-latest)	pass
+$ gh pr checks 8507 | grep -F -e 'make verify (fmt + clippy + test)' -e 'make verify + build-profiles (macos-latest)' -e 'make deny (cargo-deny)' | cut -f1,2
+make deny (cargo-deny)	pass
+make verify (fmt + clippy + test)	pass
+make verify + build-profiles (macos-latest)	pass
+```
+
+## 段
+
+| 段 | 内容 | Issue |
+| -- | ---- | ----- |
+| 1/3 | 能力の判定の材料を request で捕捉し、能力の問合せの表を実装する | #3754 |
+| 2/3 | 能力の問合せの device の要る試験を ignore 付きで足す | #3755 |
+| 3/3 | 完了の条件の確かめ | #3756 |
