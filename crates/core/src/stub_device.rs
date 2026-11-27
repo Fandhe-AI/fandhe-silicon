@@ -12,6 +12,10 @@
 //! feature `graphics` のビルドでは `Device::graphics()` も要求のプロファイルで答えが変わる。`CpuOnly`・`ComputeOnly` は `None`、
 //! `Graphics` は `Some` を返す（所有形態によらない。TASK-837 のポインタ）。描画の口は描画先の handle とパイプラインの
 //! device の識別子を `render_target::check_render_target_device` などで照らす（TASK-375・TEX-12 のポインタ）。
+//!
+//! パイプラインを作る操作の能力の要求を受ける版（`create_pipeline_with_requirements` ほか）は、宣言を照らし、
+//! device の能力の問合せの値（`StubCaps`）に当ててから印を払い出し、印に要求の列を持たせる。
+//! 記録の操作（`dispatch_ex`・`draw`・`draw_ex`）は、印が持つ要求の列を同じ値に当て直す（TASK-2961 のポインタ）。
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -21,6 +25,7 @@ use crate::capability::{
     BackendKind, Capabilities, CapabilityLevel, CapabilityQuery, FeatureId, LimitsTable,
     WEBGPU_DEVICE_PORT, WEBGPU_HANDLE_PORT, WEBGPU_PORT_UNSUPPORTED,
 };
+use crate::capability_requirement::{Requirement, check_requirements, merge_requirements};
 use crate::capability_table::{FeatureRow, query_from_table};
 use crate::device::{
     Device, DeviceDiagnostics, DeviceOwnership, DeviceProvider, DeviceRequest, Profile,
@@ -488,16 +493,19 @@ impl CommandQueue for StubQueue {
         Ok(())
     }
 
+    /// パイプラインの印が持つ能力の要求の列を `StubCaps` に当て、満たさなければその
+    /// `CapabilityInsufficient` を返す。通れば `Unsupported` を返す。
     fn dispatch_ex(
         &self,
         _encoder: &mut CommandEncoder,
-        _pipeline: &PipelineHandle,
+        pipeline: &PipelineHandle,
         _bindings: &[Binding<'_>],
         _consts: &[ConstantBinding<'_>],
         _dispatch_dims: [u32; 3],
         _threads_per_threadgroup: [u32; 3],
         _threadgroup_memory: &[ThreadgroupMemory],
     ) -> Result<(), ContractError> {
+        check_requirements(&StubCaps, pipeline.__backend_requirements())?;
         Err(ContractError::Unsupported {
             op: "dispatch_ex",
             backend: self.backend,
@@ -530,12 +538,9 @@ impl StubCompute {
     }
 }
 
-impl ComputeOps for StubCompute {
-    fn create_pipeline(
-        &self,
-        _input: PipelineInput<'_>,
-        _layout: &BindingLayout,
-    ) -> Result<PipelineHandle, ContractError> {
+impl StubCompute {
+    /// 通し番号を 1 つ払い出す。尽きたら `BackendFailure { op: "create_pipeline", .. }`。
+    fn next_serial(&self) -> Result<u64, ContractError> {
         let mut current = self.next_pipeline.load(Ordering::Relaxed);
         loop {
             let Some(next) = current.checked_add(1) else {
@@ -551,11 +556,44 @@ impl ComputeOps for StubCompute {
                 Ordering::Relaxed,
                 Ordering::Relaxed,
             ) {
-                Ok(_) => return Ok(PipelineHandle::__backend_new(current, self.id)),
+                Ok(_) => return Ok(current),
                 Err(actual) => current = actual,
             }
         }
     }
+}
+
+impl ComputeOps for StubCompute {
+    fn create_pipeline(
+        &self,
+        _input: PipelineInput<'_>,
+        _layout: &BindingLayout,
+    ) -> Result<PipelineHandle, ContractError> {
+        Ok(PipelineHandle::__backend_new(self.next_serial()?, self.id))
+    }
+
+    /// 宣言を照らし（`InvalidArgument`）、`StubCaps` に当て（`CapabilityInsufficient`）、通れば通し番号を払い出して
+    /// 要求の列を持つ印を返す。拒否では通し番号は進まない。成果物と slot の並びは読まない。
+    fn create_pipeline_with_requirements(
+        &self,
+        _input: PipelineInput<'_>,
+        _layout: &BindingLayout,
+        requirements: &[Requirement],
+    ) -> Result<PipelineHandle, ContractError> {
+        let merged = checked_requirements(requirements)?;
+        Ok(PipelineHandle::__backend_new_with_requirements(
+            self.next_serial()?,
+            self.id,
+            merged,
+        ))
+    }
+}
+
+/// 宣言をまとめ（表で引く要求は無い）、`StubCaps` に当てた列を返す。
+fn checked_requirements(requirements: &[Requirement]) -> Result<Vec<Requirement>, ContractError> {
+    let merged = merge_requirements(&[], requirements)?;
+    check_requirements(&StubCaps, &merged)?;
+    Ok(merged)
 }
 
 /// テクスチャの handle を払い出す `TextureOps`。`StubDevice` が持つ。
@@ -1167,14 +1205,16 @@ const CREATE_OPERATION_QUERY: CapabilityQuery = CapabilityQuery {
     evidence: None,
 };
 
-impl Capabilities for StubDevice {
+/// 試験用の device の能力の問合せの値。どの device・プロファイルでも同じ値を返す。
+///
+/// `StubDevice` の `Capabilities` と、パイプラインを作る操作・記録の操作の要求の照らしが共に使う。
+struct StubCaps;
+
+impl Capabilities for StubCaps {
     fn query(&self, feature: FeatureId) -> CapabilityLevel {
         self.query_ex(feature).level
     }
 
-    /// WebGPU の口の 2 つの鍵には背後実装と同じ値（`WEBGPU_PORT_UNSUPPORTED`）を返し、
-    /// 共通の検査 `check_webgpu_ports` を通す。形式の問合せの鍵（`TEXTURE_FORMAT_QUERY_KEYS`）には
-    /// `Unsupported`・理由 `NotSupported`・根拠なしを返す。それ以外の鍵には `UNLISTED_FEATURE_QUERY` を返す。テクスチャとサンプラーを作る操作の行の 2 つの鍵にはプロファイルによらず段階 `S2`・理由なし・根拠なしを返す。
     fn query_ex(&self, feature: FeatureId) -> CapabilityQuery {
         if feature == WEBGPU_DEVICE_PORT || feature == WEBGPU_HANDLE_PORT {
             return WEBGPU_PORT_UNSUPPORTED;
@@ -1189,6 +1229,23 @@ impl Capabilities for StubDevice {
 
     fn limits(&self) -> &LimitsTable {
         &LIMITS
+    }
+}
+
+impl Capabilities for StubDevice {
+    fn query(&self, feature: FeatureId) -> CapabilityLevel {
+        StubCaps.query(feature)
+    }
+
+    /// WebGPU の口の 2 つの鍵には背後実装と同じ値（`WEBGPU_PORT_UNSUPPORTED`）を返し、
+    /// 共通の検査 `check_webgpu_ports` を通す。形式の問合せの鍵（`TEXTURE_FORMAT_QUERY_KEYS`）には
+    /// `Unsupported`・理由 `NotSupported`・根拠なしを返す。それ以外の鍵には `UNLISTED_FEATURE_QUERY` を返す。テクスチャとサンプラーを作る操作の行の 2 つの鍵にはプロファイルによらず段階 `S2`・理由なし・根拠なしを返す。
+    fn query_ex(&self, feature: FeatureId) -> CapabilityQuery {
+        StubCaps.query_ex(feature)
+    }
+
+    fn limits(&self) -> &LimitsTable {
+        StubCaps.limits()
     }
 }
 

@@ -108,3 +108,61 @@ cargo test -p fandhe-silicon-core --features test-support,fault-injection --test
 cargo test -p fandhe-silicon-core --doc capability_requirement
 grep -n 'pub mod capability_requirement' crates/core/src/lib.rs
 ```
+
+## パイプラインが持つ要求と compute の口（2/4）
+
+### パイプラインの印（`PipelineHandle`）
+
+| 口 | 振る舞い |
+| -- | -------- |
+| 非公開の欄 `requirements` | 作成の時点で照らした要求の列。外の crate は構造体式で作れない（`compile_fail,E0451`） |
+| `__backend_new(id, device_id)` | 要求の列は空（`#[doc(hidden)]`。署名は変えていない） |
+| `__backend_new_with_requirements(id, device_id, requirements)` | 渡した列をそのまま持つ。検査はしない（`#[doc(hidden)]`） |
+| `__backend_requirements()` | 持つ列を返す（`#[doc(hidden)]`） |
+
+### `ComputeOps` の既定の本体（`crates/core/src/execution/compute.rs`）
+
+| 操作 | 既定の本体 |
+| ---- | ---------- |
+| `create_pipeline_with_requirements(input, layout, requirements)` | 1. `merge_requirements(&[], requirements)` の `InvalidArgument` を返す。2. 宣言が空なら `create_pipeline` を 1 回呼び、結果をそのまま返す。3. 空でなければ `create_pipeline` を呼ばず `UnsupportedExtensionDefault { op: "create_pipeline_with_requirements" }` |
+| `create_pipeline_checked_with_requirements(input, layout, declared, requirements)` | `validate_declared_operands(declared, layout)` の `Err` を返す。通れば `create_pipeline_with_requirements` を 1 回呼ぶ |
+
+必須のメソッドは `create_pipeline` のまま。`crates/contract` の `ComputeOps` の実装は 2 つの操作を上書きせず、既定の本体を継ぐ。
+
+### 試験用の device（`crates/core/src/stub_device.rs`）
+
+| 口 | 振る舞い |
+| -- | -------- |
+| `create_pipeline_with_requirements` | 宣言をまとめて（`InvalidArgument`）、device の能力の問合せの値に当て（`CapabilityInsufficient`）、通れば通し番号を払い出して、まとめた列を持つ印を返す。拒否では通し番号は進まない |
+| `create_pipeline_checked_with_requirements` | 既定の本体（引数の宣言の照らしの後に上の行） |
+| queue の `dispatch_ex` | 印の要求の列を同じ値に当て、満たさなければその `CapabilityInsufficient`。通れば今までどおり `Unsupported { op: "dispatch_ex", backend }` |
+| queue の `dispatch`・`dispatch_checked` | 既定の本体が `dispatch_ex` を呼ぶので同じ結果。`dispatch_checked` は C8・C7・C4・C5・C6 の検査の後に当てる |
+
+device の能力の問合せの値は `StubDevice` の `Capabilities` と同じ（非公開の `StubCaps` を共に使う）。
+
+### 対応するテスト
+
+`crates/core/tests/compute_pipeline_requirements.rs`（10 本。`required-features` は `test-support`）
+
+| 名前 | 確かめること |
+| ---- | ------------ |
+| `default_body_with_no_requirements_calls_create_pipeline_once` | 既定の本体の空の宣言 |
+| `default_body_rejects_requirements_without_creating` | 既定の本体の空でない宣言で `UnsupportedExtensionDefault`、`create_pipeline` 0 回 |
+| `default_body_rejects_s0_or_unsupported_declarations_first` | 既定の本体の宣言の誤り |
+| `checked_default_body_checks_operands_before_requirements` | 引数の宣言の `C1` が要求の宣言の誤りより先 |
+| `stub_creates_a_pipeline_holding_the_merged_requirements` | 3 つの `BackendKind` で、印がまとめた列を持つ |
+| `stub_rejections_do_not_advance_the_serial` | 拒否 3 通りで通し番号が進まない |
+| `stub_reports_only_the_first_shortage` | 不足が 2 件のとき前の 1 件 |
+| `stub_checked_version_checks_operands_then_requirements` | 引数の宣言、要求の順 |
+| `stub_queue_rechecks_the_pipeline_requirements` | `dispatch_ex`・`dispatch`・`dispatch_checked` の当て直し |
+| `stub_queue_checks_operands_before_the_pipeline_requirements` | `dispatch_checked` の `C8` が当て直しより先 |
+
+doctest: `PipelineHandle`（要求の列の読み出しと `compile_fail,E0451`）・`ComputeOps::create_pipeline_with_requirements`。
+
+### 確かめ方
+
+```sh
+cargo test -p fandhe-silicon-core --features test-support --test compute_pipeline_requirements
+cargo test -p fandhe-silicon-core --doc execution::compute
+grep -n '^    fn ' crates/core/src/execution/compute.rs
+```

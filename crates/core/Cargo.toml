@@ -425,3 +425,7 @@ required-features = ["test-support"]
 [[test]]
 name = "capability_requirement"
 required-features = ["test-support", "fault-injection"]
+
+[[test]]
+name = "compute_pipeline_requirements"
+required-features = ["test-support"]

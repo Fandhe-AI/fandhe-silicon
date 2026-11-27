@@ -5,9 +5,11 @@
 //! 値は純粋なデータで、背後実装の物を持たない。作成時の検査・下位の API へ渡す口は無い。
 //! 背後実装だけが使う `__backend_new` は検査をせず、渡された値をそのまま写す。
 //! パイプラインの slot の並びを持つ `BindingLayout` と、パイプライン生成の口 `ComputeOps` も置く。
-//! `ComputeOps` は trait の宣言だけで、実装は持たない。
+//! `ComputeOps` は trait の宣言と既定の本体だけで、背後実装の物は持たない。
+//! パイプラインの印は、作成の時点で照らした能力の要求の列を非公開の状態として持つ（TASK-2961 のポインタ）。
 //! 対応づけ: TASK-769、TASK-415、COMP-25、COMP-26・COMP-27・COMP-30・COMP-34、BIND-1・BIND-2・BIND-3（ポインタのみ）。
 
+use crate::capability_requirement::{Requirement, merge_requirements};
 use crate::error::ContractError;
 use crate::execution::{CacheKey, OperandSpec, PipelineInput, validate_declared_operands};
 use crate::memory::BufferHandle;
@@ -15,32 +17,59 @@ use crate::memory::BufferHandle;
 /// 生成済みの compute パイプラインを指す印。
 ///
 /// 背後実装が `__backend_new` で作り、`__backend_id`・`__backend_device_id` で読む。
+/// 能力の要求の列は非公開の状態で、`__backend_new_with_requirements` で持たせ、`__backend_requirements` で読む。
+/// `__backend_new` で作った印の要求の列は空。
 /// `Clone`・`Copy` を持たない。外の crate は構造体式で作れない。
 ///
 /// ```
+/// use fandhe_silicon_core::capability::{CapabilityLevel, FeatureId};
+/// use fandhe_silicon_core::capability_requirement::Requirement;
 /// use fandhe_silicon_core::execution::PipelineHandle;
 /// let p = PipelineHandle::__backend_new(3, 1);
 /// assert_eq!(p.__backend_id(), 3);
 /// assert_eq!(p.__backend_device_id(), 1);
+/// assert!(p.__backend_requirements().is_empty());
+/// let r = Requirement { feature: FeatureId("feature:example"), required: CapabilityLevel::S1 };
+/// let q = PipelineHandle::__backend_new_with_requirements(4, 1, vec![r]);
+/// assert_eq!(q.__backend_requirements(), &[r]);
 /// ```
 ///
 /// 構造体式は拒まれる。
 ///
 /// ```compile_fail,E0451
 /// use fandhe_silicon_core::execution::PipelineHandle;
-/// let _ = PipelineHandle { id: 3, device_id: 1 };
+/// let _ = PipelineHandle { id: 3, device_id: 1, requirements: Vec::new() };
 /// ```
 #[derive(Debug)]
 pub struct PipelineHandle {
     id: u64,
     device_id: u64,
+    requirements: Vec<Requirement>,
 }
 
 impl PipelineHandle {
     /// 背後実装向けの組み立ての口。検査はしない。
     #[doc(hidden)]
     pub fn __backend_new(id: u64, device_id: u64) -> Self {
-        Self { id, device_id }
+        Self {
+            id,
+            device_id,
+            requirements: Vec::new(),
+        }
+    }
+
+    /// 背後実装向けの組み立ての口。作成の時点で照らした要求の列を持たせる。検査はしない。
+    #[doc(hidden)]
+    pub fn __backend_new_with_requirements(
+        id: u64,
+        device_id: u64,
+        requirements: Vec<Requirement>,
+    ) -> Self {
+        Self {
+            id,
+            device_id,
+            requirements,
+        }
     }
 
     /// 背後実装向けの読み出しの口（パイプラインの識別子）。
@@ -53,6 +82,12 @@ impl PipelineHandle {
     #[doc(hidden)]
     pub fn __backend_device_id(&self) -> u64 {
         self.device_id
+    }
+
+    /// 背後実装向けの読み出しの口（作成の時点で照らした能力の要求の列）。
+    #[doc(hidden)]
+    pub fn __backend_requirements(&self) -> &[Requirement] {
+        &self.requirements
     }
 }
 
@@ -197,7 +232,8 @@ impl BindingLayout {
 ///
 /// 上（`fandhe-silicon-upper`）・下-2（`fandhe-silicon-exec`）が成果物と `BindingLayout` を渡して呼び、
 /// 下-1 の背後実装が実装する。`create_pipeline` は必ず実装する。既定の本体を持つメソッドは
-/// `create_pipeline_checked`（TASK-457）と `pipeline_cache_key`（既定は `None`。TASK-501）。
+/// `create_pipeline_checked`（TASK-457）と `pipeline_cache_key`（既定は `None`。TASK-501）、
+/// 能力の要求を受ける `create_pipeline_with_requirements`・`create_pipeline_checked_with_requirements`（TASK-2961）。
 ///
 /// `create_pipeline` を持たない実装は拒まれる。
 ///
@@ -267,6 +303,67 @@ pub trait ComputeOps {
     ) -> Result<PipelineHandle, ContractError> {
         validate_declared_operands(declared, layout)?;
         self.create_pipeline(input, layout)
+    }
+
+    /// 能力の要求の宣言を受けて、パイプラインを作る。
+    ///
+    /// 既定の本体は、先に `merge_requirements(&[], requirements)` で宣言を照らし、`S0`・`Unsupported` の宣言は
+    /// その `InvalidArgument` を返す。宣言が空なら `create_pipeline(input, layout)` を 1 回呼び、結果を値のまま返す。
+    /// 空でない宣言では、`create_pipeline` を呼ばずに
+    /// `UnsupportedExtensionDefault { op: "create_pipeline_with_requirements" }` を返す。
+    ///
+    /// ```
+    /// use fandhe_silicon_core::capability::{CapabilityLevel, FeatureId};
+    /// use fandhe_silicon_core::capability_requirement::Requirement;
+    /// use fandhe_silicon_core::error::ContractError;
+    /// use fandhe_silicon_core::execution::{BindingLayout, ComputeOps, PipelineHandle, PipelineInput};
+    /// struct C;
+    /// impl ComputeOps for C {
+    ///     fn create_pipeline(
+    ///         &self,
+    ///         _input: PipelineInput<'_>,
+    ///         _layout: &BindingLayout,
+    ///     ) -> Result<PipelineHandle, ContractError> {
+    ///         Ok(PipelineHandle::__backend_new(1, 1))
+    ///     }
+    /// }
+    /// let input = || PipelineInput::Msl { source: "", entry_point: "main" };
+    /// let layout = BindingLayout::new(vec![]);
+    /// assert!(C.create_pipeline_with_requirements(input(), &layout, &[]).is_ok());
+    /// let r = Requirement { feature: FeatureId("feature:example"), required: CapabilityLevel::S1 };
+    /// assert_eq!(
+    ///     C.create_pipeline_with_requirements(input(), &layout, &[r]).unwrap_err(),
+    ///     ContractError::UnsupportedExtensionDefault { op: "create_pipeline_with_requirements" }
+    /// );
+    /// ```
+    fn create_pipeline_with_requirements(
+        &self,
+        input: PipelineInput<'_>,
+        layout: &BindingLayout,
+        requirements: &[Requirement],
+    ) -> Result<PipelineHandle, ContractError> {
+        merge_requirements(&[], requirements)?;
+        if requirements.is_empty() {
+            return self.create_pipeline(input, layout);
+        }
+        Err(ContractError::UnsupportedExtensionDefault {
+            op: "create_pipeline_with_requirements",
+        })
+    }
+
+    /// 引数の宣言を `layout` と照らしてから、能力の要求の宣言を受けてパイプラインを作る。
+    ///
+    /// 既定の本体は `validate_declared_operands(declared, layout)` を呼び、`Err` ならその値を返す。
+    /// 通れば `create_pipeline_with_requirements(input, layout, requirements)` を 1 回呼び、結果を値のまま返す。
+    fn create_pipeline_checked_with_requirements(
+        &self,
+        input: PipelineInput<'_>,
+        layout: &BindingLayout,
+        declared: &[OperandSpec<'_>],
+        requirements: &[Requirement],
+    ) -> Result<PipelineHandle, ContractError> {
+        validate_declared_operands(declared, layout)?;
+        self.create_pipeline_with_requirements(input, layout, requirements)
     }
 
     /// 成果物のキャッシュキーを返す。
