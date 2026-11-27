@@ -19,6 +19,7 @@
 //! 形式ごとの能力の値の型と組み立ての口（`texture_format_features` モジュール）も feature の条件なしで公開される。
 //! 機能の問合せの鍵の定数と一覧（`feature_key` モジュール）も feature の条件なしで公開される。
 //! 能力の表の行の型と、鍵で行を引く関数と行の無い鍵に返す値（`capability_table` モジュール）も feature の条件なしで公開される。
+//! 能力の要求の型と、要求を引く表の行・宣言とまとめる関数・段階の比較・能力の問合せに当てる関数（`capability_requirement` モジュール）も feature の条件なしで公開される。
 //! 上限と downlevel の問合せの鍵の定数と一覧（`limit_key`・`downlevel_key` モジュール）も feature の条件なしで公開される。
 //! 値を指す鍵の型と、上限の値の鍵の定数と一覧（`value_key` モジュール）も feature の条件なしで公開される。
 //! テクスチャの次元・大きさ・用途・記述子の型と、テクスチャを指す handle とその問い合わせ（`texture` モジュール）も feature の条件なしで公開される。テクスチャの作成の記述子を照らす純粋関数、操作の時点の用途と view の形式を照らす純粋関数、storage texture の束縛のアクセスの値の型、その束縛の用途とシェーダーの宣言との照合の純粋関数も同じモジュールにある。テクスチャを作る操作の集まりの trait（`TextureOps`）も同じモジュールにある。テクスチャをコピーの転送元・転送先として指す指定の値の型も同じモジュールにある。テクスチャの view の型と、view の元のテクスチャを返す問い合わせも同じモジュールにある。テクスチャと view を破棄する操作も `TextureOps` にある。サンプラーを作る操作も `TextureOps` にある。
@@ -41,6 +42,7 @@
 pub mod artifact_cache;
 pub mod binding;
 pub mod capability;
+pub mod capability_requirement;
 pub mod capability_table;
 pub mod decision;
 pub mod device;
