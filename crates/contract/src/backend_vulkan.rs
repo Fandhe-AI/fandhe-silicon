@@ -539,6 +539,36 @@ struct BufferLimits {
     max_memory_allocation_size: u64,
 }
 
+/// マップした領域を `&mut [u8]` で借りる（`from_raw_parts_mut`）ときの長さの上限。`isize::MAX`。
+/// 確保の上限 `max_buffer_bytes` はこの値以下に抑える。
+const MAX_MAPPED_BYTES: u64 = isize::MAX as u64;
+
+/// 同時に生きる `VkDeviceMemory` の数（使用中と再利用の一覧）に対する、確保の前の判定。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AllocationCountPlan {
+    /// そのまま確保できる。
+    Proceed,
+    /// 再利用の一覧を全部解放すれば確保できる。
+    ReleasePool,
+    /// 一覧を解放しても `maxMemoryAllocationCount` に届く。確保を拒む。
+    Exhausted,
+}
+
+/// `maxMemoryAllocationCount` に照らし、新しく `vkAllocateMemory` を呼んでよいかを決める純粋関数。
+///
+/// `in_use` は表にあるバッファの数、`pooled` は再利用の一覧の数で、どちらも 1 件に 1 つの `VkDeviceMemory` を持つ。
+/// `allocate` が新規に確保する前に呼ぶ。
+fn plan_allocation_count(in_use: usize, pooled: usize, max_count: u32) -> AllocationCountPlan {
+    let max = usize::try_from(max_count).unwrap_or(usize::MAX);
+    if in_use.saturating_add(pooled) < max {
+        AllocationCountPlan::Proceed
+    } else if pooled > 0 && in_use < max {
+        AllocationCountPlan::ReleasePool
+    } else {
+        AllocationCountPlan::Exhausted
+    }
+}
+
 /// 確保の上限を決める純粋な部分。`api_version` は実効の版、`max_storage_buffer_range` は 1.0 の限界値。
 ///
 /// 実効の版が 1.3 以上のときだけ `read` を 1 回呼び、`max_buffer_bytes` を
@@ -559,7 +589,8 @@ fn capture_buffer_limits(
     BufferLimits {
         max_buffer_bytes: u64::from(max_storage_buffer_range)
             .min(p.max_buffer_size)
-            .min(p.max_memory_allocation_size),
+            .min(p.max_memory_allocation_size)
+            .min(MAX_MAPPED_BYTES),
         max_memory_allocation_size: p.max_memory_allocation_size,
     }
 }
@@ -740,7 +771,12 @@ impl<B> ReusePool<B> {
         Some((slot, buffer))
     }
 
-    /// 全部を取り出す。device の破棄の前に呼ぶ。
+    /// 一覧にあるバッファの数。
+    fn len(&self) -> usize {
+        self.entries
+    }
+
+    /// 全部を取り出す。device の破棄の前、または確保の数の上限に届いたときに呼ぶ。
     fn drain(&mut self) -> Vec<B> {
         self.entries = 0;
         self.bytes = 0;
@@ -885,6 +921,8 @@ struct VulkanDevice {
     physical: vk::PhysicalDevice,
     /// 1 回の `vkAllocateMemory` の上限。`open_device` が `limits` と一緒に捕捉する。
     max_memory_allocation_size: u64,
+    /// 同時に生きる `VkDeviceMemory` の数の上限（`maxMemoryAllocationCount`）。`open_device` が捕捉する。
+    max_memory_allocation_count: u32,
     /// 物理 device のメモリ型。`open_device` が 1 回だけ読み、`allocate` がメモリ型を選ぶ。
     memory_types: Vec<vk::MemoryType>,
     /// バッファの表と再利用の一覧。`Drop` が `native` より先に全部を解放する。
@@ -1088,6 +1126,7 @@ fn open_device(req: &DeviceRequest) -> Result<VulkanDevice, ContractError> {
         #[cfg(test)]
         physical,
         max_memory_allocation_size: buffer_limits.max_memory_allocation_size,
+        max_memory_allocation_count: properties.limits.max_memory_allocation_count,
         memory_types,
         buffers: Mutex::new(Buffers::default()),
         native,
@@ -1182,7 +1221,22 @@ impl MemoryOps for VulkanDevice {
         let (slot, raw) = match buffers.pool.take((byte_len, usage.bits())) {
             Some(reused) => reused,
             None => {
-                let slot = buffers.next_slot.checked_add(1).ok_or(exhausted)?;
+                let slot = buffers.next_slot.checked_add(1).ok_or(exhausted.clone())?;
+                match plan_allocation_count(
+                    buffers.map.len(),
+                    buffers.pool.len(),
+                    self.max_memory_allocation_count,
+                ) {
+                    AllocationCountPlan::Proceed => {}
+                    AllocationCountPlan::ReleasePool => {
+                        if let Some(device) = &self.native.device {
+                            for raw in buffers.pool.drain() {
+                                destroy_raw_buffer(device, raw.buffer, Some(raw.memory));
+                            }
+                        }
+                    }
+                    AllocationCountPlan::Exhausted => return Err(exhausted),
+                }
                 let raw = self.create_raw_buffer(byte_len, usage)?;
                 buffers.next_slot = slot;
                 (slot, raw)
@@ -2129,6 +2183,45 @@ mod tests {
                 assert_eq!(limits.max_memory_allocation_size, alloc);
             }
         }
+    }
+
+    /// 確保の上限は `isize::MAX` を超えない（マップした領域を `&mut [u8]` で借りる前提）。
+    #[test]
+    fn buffer_limits_never_exceed_isize_max() {
+        let v1_3 = vk::make_api_version(0, 1, 3, 0);
+        let limits =
+            capture_buffer_limits(v1_3, u32::MAX, || allocation_properties(u64::MAX, u64::MAX));
+        assert!(limits.max_buffer_bytes <= isize::MAX as u64);
+        assert_eq!(MAX_MAPPED_BYTES, isize::MAX as u64);
+    }
+
+    /// `maxMemoryAllocationCount` に届く前は確保でき、届いたら一覧の解放で空きができるときだけ解放し、
+    /// 使用中だけで届くなら拒む。
+    #[test]
+    fn allocation_count_plan_follows_max_memory_allocation_count() {
+        use AllocationCountPlan::{Exhausted, Proceed, ReleasePool};
+        assert_eq!(plan_allocation_count(0, 0, 1), Proceed);
+        assert_eq!(plan_allocation_count(2, 1, 4), Proceed);
+        assert_eq!(plan_allocation_count(2, 2, 4), ReleasePool);
+        assert_eq!(plan_allocation_count(0, 1, 1), ReleasePool);
+        assert_eq!(plan_allocation_count(4, 0, 4), Exhausted);
+        assert_eq!(plan_allocation_count(4, 3, 4), Exhausted);
+        assert_eq!(plan_allocation_count(5, 0, 4), Exhausted);
+        assert_eq!(plan_allocation_count(0, 0, 0), Exhausted);
+    }
+
+    /// 一覧の `len` は入れた数と取り出した数に従う。
+    #[test]
+    fn reuse_pool_len_tracks_entries() {
+        let mut pool = ReusePool::<u8>::default();
+        assert_eq!(pool.len(), 0);
+        assert!(pool.put((8, 1), 1, 0).is_none());
+        assert!(pool.put((8, 1), 2, 0).is_none());
+        assert_eq!(pool.len(), 2);
+        pool.take((8, 1));
+        assert_eq!(pool.len(), 1);
+        pool.drain();
+        assert_eq!(pool.len(), 0);
     }
 
     /// 実効の版が 1.3 未満（variant が 0 以外を含む）なら性質を読まず、どちらの値も 0 にする。

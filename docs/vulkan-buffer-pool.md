@@ -92,3 +92,8 @@ unsafe の block の数は、期待値を管理する試験 `crates/contract/tes
 | 段 | 内容 | Issue |
 | -- | ---- | ----- |
 | 1/3 | 確保の上限を捕捉し、確保・転送・解放と再利用の一覧とゼロ化を実装する | #4369 |
+
+## 確保の数と長さの上限の補い
+
+- 新しく `vkAllocateMemory` を呼ぶ前に、使用中のバッファと再利用の一覧の数の合計を `maxMemoryAllocationCount` に照らす。届いたときは、一覧を全部解放して空きができるなら解放して確保し、使用中だけで届くなら `AllocationFailed` を返して下位を呼ばない（`plan_allocation_count` の単体試験）。
+- 公開する `max_buffer_bytes` は `isize::MAX` 以下に抑える（マップした領域を `&mut [u8]` で借りる前提。`buffer_limits_never_exceed_isize_max`）。
