@@ -74,8 +74,26 @@ device の要る試験（`#[ignore]`）:
 
 unsafe の block の数は、期待値を管理する試験 `crates/contract/tests/backend_vulkan_unsafe_count.rs` が確かめる（`cargo test -p fandhe-silicon-contract --test backend_vulkan_unsafe_count`）。
 
+## device の要る試験（2/3）
+
+同じファイルの `memory_device_tests` module に置く。読み戻しに `download_blocking` を使うので、feature `native-blocking-wait` の下だけにある。
+どの試験も `#[ignore = "requires a Vulkan device"]` 付きで、既定では流れない。1 つの試験で開く device は 1 つで、確保するバッファは 1 本あたり 64 KiB 以下。
+再利用の回数と番号の一致の回数は、試験のビルドだけにある読み口（`test_pool_reuse_count`・`test_pool_slot_match_count`・`test_pool_len`・`test_slot_of`）で読む。
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `a_fresh_allocation_reads_back_all_zero` | 再利用の一覧が空の device で、長さ 1・4・4097・65536 の新しいバッファの全バイトが 0 で読め、再利用の回数が 0 |
+| `allocate_upload_and_download_blocking_round_trip` | 長さ 4097 のバッファへの `upload` の内容が `download_blocking` で同じに読め、offset 4000 からの 97 バイトも同じに読める |
+| `reused_buffers_never_expose_previous_contents_over_1000_rounds` | `upload` → `free` → `allocate` を 1,000 回くり返し、再利用したバッファの 0 以外のバイトが 0 件、再利用の回数と番号の一致の回数がどちらも 1 以上。`vulkan pool rounds=1000 reuse_count=<回数> slot_match_count=<回数> nonzero_bytes=<件数>` の 1 行を標準出力に出す |
+| `a_different_usage_is_not_reused` | 同じ長さでも用途の違うバッファは再利用せず、用途の同じ確保が元の番号のバッファを取り出す |
+| `a_freed_handle_does_not_alias_the_reused_buffer` | 解放したハンドルと同じ値の偽のハンドルへの `upload` が `InvalidArgument` で、その `free` は何もせず、再利用したバッファは 0 のまま |
+| `the_pool_is_bounded_and_matches_only_the_same_length` | 17 本を解放しても一覧は 16 件までで、長さの違う確保は再利用せず、同じ長さの確保だけが 1 件取り出す |
+
+確かめ方: `cargo test -p fandhe-silicon-contract --features backend-vulkan,native-blocking-wait --lib backend_vulkan` の `test result:` の行の `ignored` は 8（`native-blocking-wait` が無いと 2）。
+
 ## 段
 
 | 段 | 内容 | Issue |
 | -- | ---- | ----- |
 | 1/3 | 確保の上限を捕捉し、確保・転送・解放と再利用の一覧とゼロ化を実装する | #4369 |
+| 2/3 | 確保・ゼロ化・再利用の device の要る試験を ignore 付きで足す | #4370 |
