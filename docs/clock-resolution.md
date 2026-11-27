@@ -169,9 +169,31 @@ make measure-verify
 
 unix の子を起動する試験（`process_tests.rs`）は perl（`POSIX` の module 付き）を使う。`make measure-verify` は入口で、perl が無いか `POSIX` を読めなければ失敗する。
 
+## 完了の条件の確かめ（4/4）
+
+TASK-2950 の 4/4（#8401）として、ここまでの成果物を、device に触れずに本リポで観測できる事実だけで確かめた記録。(1)〜(7) は macOS での手元の実行、(8) は #8497 のマージの後の main の push の run（run id `45923690786`）の conclusion。
+
+| # | 確かめ | コマンド | 結果 |
+| - | ------ | -------- | ---- |
+| 1 | crate が `measure/` の member で、製品の workspace の外にある | `grep -n '^members' measure/Cargo.toml`、`grep -n '^exclude' Cargo.toml` | `members` に `"crates/clock-resolution"` がある。`exclude = ["baseline-wgpu", "measure", "wasm"]` |
+| 2 | CPU の時計の分解能の試験が通る | `cargo test --manifest-path measure/Cargo.toml --locked -p measure-clock-resolution` の lib の単体試験・`tests/resolution.rs`・`tests/clock_session.rs` | `ok. 6 passed; 0 failed; 0 ignored`・`ok. 24 passed; 0 failed; 0 ignored`・`ok. 3 passed; 0 failed; 0 ignored` |
+| 3 | GPU の時計の bin の試験が通る | 同じコマンドの bin `gpu-resolution` の単体試験、`-- --list --ignored` | `ok. 139 passed; 0 failed; 1 ignored`。ignore は device の要る `gpu_tests::the_device_run_writes_one_record` の 1 本 |
+| 4 | 要素数 1 の加算の投入の時刻の試験が通る | `cargo test --manifest-path measure/Cargo.toml --locked -p measure-metal-gemm-arm --test single_element_add_gpu_times` | `ok. 1 passed; 0 failed; 2 ignored`（ignore はソースを読む試験と device で投入する試験） |
+| 5 | unsafe の個数 | 同 `--test unsafe_count` | `ok. 5 passed; 0 failed; 0 ignored` |
+| 6 | probe の JSON からの環境の断面と run の記録の試験が通る | `cargo test --manifest-path measure/Cargo.toml --locked -p measure-perf` の `tests/probe.rs`・`tests/record.rs`・`tests/repeat.rs` | `ok. 13 passed; 0 failed; 0 ignored`・`ok. 26 passed; 0 failed; 1 ignored`（ignore は umask 000 の子として起こす入口）・`ok. 6 passed; 0 failed; 0 ignored` |
+| 7 | 回の記録の形と、回・run・時計の 1 行の突き合わせの回帰テストが通る | `make test-session-record-check`、`make test-perf-record-check` | `passed: 149, failed: 0`、`passed: 446, failed: 0` |
+| 8 | CI | `gh run view 45923690786 --json headSha,conclusion,jobs` | headSha は `77a12c1348763799ec521df0165a0fd0f8371489`、conclusion は `success`。`make verify (fmt + clippy + test)`・`make verify + build-profiles (macos-latest)`・`make deny (cargo-deny)`・`ci-complete` の conclusion はいずれも `success` |
+
+本節は device に触れない。`#[ignore]` の device の試験と、実機での CPU の時計と GPU の時計の分解能の測定は流していない。測定の値と回の記録は本リポに置かない（[metal-run-procedure](./metal-run-procedure.md)）。
+
+完了の条件の正は private spec 側の記録に従う（ポインタのみ。`docs/spec/05-tasks.md` の TASK-2950）。
+
+確かめた base は `77a12c13`、`docs/spec` の gitlink は `5841582626a6e7768558b03e50e5389ec90e0c54`。
+
 ## 段
 
 | 段 | 内容 | Issue |
 | -- | ---- | ----- |
 | 1/4 | CPU の時計の分解能を測る bin と純粋な関数を足す | #7348 |
 | GPU | GPU の時計の分解能を測って run ごとの記録を書く bin を足す | #8400 |
+| 4/4 | 完了の条件の確かめ | #8401 |
