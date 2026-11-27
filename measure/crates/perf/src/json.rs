@@ -9,7 +9,7 @@ use std::fmt::Write;
 /// JSON の文字列リテラル（引用符つき）を断片ごとに `sink` へ渡す。エスケープの規則の唯一の置き場。
 ///
 /// [`push_string`]（`String` への追記）と、`measure-clock-resolution` の `Write` への直接の書き出しが
-/// 共有する。確保しない（`\uXXXX` は 6 バイトの配列で組む）。`sink` が失敗したらそこで止めて返す。
+/// 共有する。確保しない（`\uXXXX` は `\u` と 16 進の 1 桁ずつを渡す）。`sink` が失敗したらそこで止めて返す。
 ///
 /// `"`・`\`・`\n`・`\r`・`\t` は短い形、ASCII の非制御文字はそのまま、それ以外（制御文字・DEL・非 ASCII）は
 /// UTF-16 の単位ごとに `\u` + 小文字 16 進 4 桁で出す（BMP の外の文字はサロゲート対）。
@@ -17,7 +17,7 @@ pub fn escape_string_with<E>(
     s: &str,
     mut sink: impl FnMut(&str) -> Result<(), E>,
 ) -> Result<(), E> {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
+    const HEX: &str = "0123456789abcdef";
     sink("\"")?;
     let mut utf8 = [0u8; 4];
     for c in s.chars() {
@@ -31,12 +31,11 @@ pub fn escape_string_with<E>(
             c => {
                 let mut units = [0u16; 2];
                 for &unit in c.encode_utf16(&mut units).iter() {
-                    let mut buf = *b"\\u0000";
-                    for (i, slot) in buf[2..].iter_mut().enumerate() {
-                        *slot = HEX[usize::from((unit >> (12 - 4 * i)) & 0xf)];
+                    sink("\\u")?;
+                    for shift in [12u16, 8, 4, 0] {
+                        let digit = usize::from((unit >> shift) & 0xf);
+                        sink(&HEX[digit..=digit])?;
                     }
-                    // buf は ASCII だけなので UTF-8 として常に正しい。
-                    sink(core::str::from_utf8(&buf).unwrap_or(""))?;
                 }
             }
         }
