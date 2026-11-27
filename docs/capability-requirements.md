@@ -186,6 +186,7 @@ feature `graphics` の裏。
 | -- | -------- |
 | 2 つの作る操作 | 宣言をまとめて（`InvalidArgument`）、device の能力の問合せの値に当て（`CapabilityInsufficient`）、通れば通し番号を取り、まとめた列を持つ印を返す。拒否では通し番号は進まない |
 | `draw`・`draw_ex` | 記録先の拒否の値・パイプラインの device の識別子・記録先の device の識別子と世代・描画先の生存を照らした後に、印の要求の列を当て、満たさなければその `CapabilityInsufficient`。通れば今までどおり `Unsupported` |
+| `set_pipeline` | 同じ照らしを通ると、印の要求の列を当てずに `Unsupported` |
 
 ### 既存の試験の直し
 
@@ -193,7 +194,7 @@ feature `graphics` の裏。
 
 ### 対応するテスト
 
-`crates/core/tests/graphics_pipeline_requirements.rs`（4 本。`required-features` は `test-support`・`graphics`）
+`crates/core/tests/graphics_pipeline_requirements.rs`（5 本。`required-features` は `test-support`・`graphics`）
 
 | 名前 | 確かめること |
 | ---- | ------------ |
@@ -201,6 +202,7 @@ feature `graphics` の裏。
 | `stub_render_pipeline_rejections_do_not_advance_the_serial` | 能力の不足 2 通りと宣言の誤り 2 通りで通し番号が進まない |
 | `stub_draw_rechecks_the_pipeline_requirements` | `draw`・`draw_ex` の当て直しと、満たす印での `Unsupported` |
 | `stub_draw_checks_the_device_before_the_pipeline_requirements` | 別の device の識別子の印は `DeviceMismatch` が先 |
+| `stub_set_pipeline_does_not_recheck_the_pipeline_requirements` | 満たさない要求の列を持つ印でも、`set_pipeline` は当て直さず `Unsupported` |
 
 `crates/core/tests/graphics_types.rs` に 3 本（局所の実装 `FixedGraphics` で既定の本体を通す）
 
@@ -228,6 +230,7 @@ cargo test -p fandhe-silicon-core --features graphics --test graphics_types --te
 | 問合せが `S0` なら `actual: S0` の `CapabilityInsufficient` | `--lib capability_requirement` の `s0_query_gives_actual_s0`、`--test capability_requirement` の `a_query_failure_gives_actual_s0_for_every_feature` |
 | 不足が複数なら最初の 1 件 | `--lib capability_requirement` の `first_shortage_is_returned_and_later_ones_are_not_queried`、`--test capability_requirement` の `only_the_first_of_several_shortages_is_returned`、`--test compute_pipeline_requirements` の `stub_reports_only_the_first_shortage` |
 | 作ったパイプラインが要求の列を持ち、記録の操作が当て直す | `--test compute_pipeline_requirements` の `stub_creates_a_pipeline_holding_the_merged_requirements`・`stub_queue_rechecks_the_pipeline_requirements`、`--test graphics_pipeline_requirements` の `stub_render_pipelines_hold_the_merged_requirements`・`stub_draw_rechecks_the_pipeline_requirements` |
+| 描画パスの状態を設定する操作は当て直さない | `--test graphics_pipeline_requirements` の `stub_set_pipeline_does_not_recheck_the_pipeline_requirements` |
 
 対応づけ: DEV-109（ポインタのみ）。
 

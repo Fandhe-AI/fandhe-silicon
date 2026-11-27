@@ -15,7 +15,8 @@
 //!
 //! パイプラインを作る操作の能力の要求を受ける版（`create_pipeline_with_requirements` ほか）は、宣言を照らし、
 //! device の能力の問合せの値（`StubCaps`）に当ててから印を払い出し、印に要求の列を持たせる。
-//! compute の記録の操作（`dispatch_ex`）は、印が持つ要求の列を同じ値に当て直す（TASK-2961 のポインタ）。描画の記録の操作（`draw`・`draw_ex`）は当て直さない。
+//! compute の記録の操作（`dispatch_ex`）と描画の記録の操作（`draw`・`draw_ex`）は、印が持つ要求の列を同じ値に当て直す（TASK-2961 のポインタ）。
+//! 描画パスの状態を設定する操作（`set_pipeline` ほか）は当て直さない。
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
