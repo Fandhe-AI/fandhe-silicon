@@ -113,6 +113,16 @@ judge() {
   report_ok "${name}"
 }
 
+# judge_stop <名前> <標準エラーに含む語>: 終了コード 2 で止まり、標準出力が 0 バイト（改行だけも許さない）で、
+# 標準エラーに語を含み、Traceback を含まないこと。
+judge_stop() {
+  if [ -s "${OUT_F}" ]; then
+    report_fail "$1" "stdout must be empty"
+    return 0
+  fi
+  judge "$1" 2 "" "$2" "!Traceback"
+}
+
 # mut <src> <dst> <python 文>
 mut() {
   python3 -I "${MUT_PY}" "$1" "$2" "$3"
@@ -925,11 +935,11 @@ judge "clock: the descriptor fault wrapper leaves other opens alone" 0 "session:
 for stage in "$(basename "${IN_F}")" probe-before.json probe-after.json; do
   rc=0
   FAIL_OPEN_NAME="${stage}" PATH="${work}/emfile:${PATH}" "${BASH}" "${CHECK}" --session "${CS}/session.json" --clock "${RC_F}" "${IN_F}" >"${OUT_F}" 2>"${ERR_F}" </dev/null || rc=$?
-  judge "clock: running out of descriptors when opening ${stage} stops with 2" 2 "" "too many open files"
+  judge_stop "clock: running out of descriptors when opening ${stage} stops with 2" "too many open files"
 done
 rc=0
 FAIL_OPEN_NAME="$(basename "${IN_F}")" PATH="${work}/emfile:${PATH}" "${BASH}" "${CHECK}" --session "${CS}/session.json" "${IN_F}" >"${OUT_F}" 2>"${ERR_F}" </dev/null || rc=$?
-judge "session: running out of descriptors when opening the run record stops with 2" 2 "" "too many open files"
+judge_stop "session: running out of descriptors when opening the run record stops with 2" "too many open files"
 rm -r "${work}/emfile"
 unset EMFILE_REAL_PY
 # `--clock` は 1 回に 64 まで（記述子を読むまで持つため）。64 は通り、65 は誤用。

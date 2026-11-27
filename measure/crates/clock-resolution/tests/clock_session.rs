@@ -7,10 +7,9 @@
 //! 自分と root 以外に名前を差し替えられない場所であること（持ち主が自分か root、group・other の書き込みのビットが無いか
 //! sticky、macOS では拡張の ACL が無い）を、bin の試験の一時ディレクトリ（`test_dir`）と同じ規則でルートから順に確かめ、
 //! 満たさなければ失敗にする。これで、作ったディレクトリやその祖先を他人が改名して別のものを置くことはできない。作業
-//! ディレクトリは、中に作った名前と `dev`・`ino` を控えておき、検査を流した後にその名前だけを作った順の逆に 1 つずつ消す
-//! （再帰に消さない。python3 で作業ディレクトリの記述子に相対に開いて照らしてから消すので、途中のディレクトリが差し替えられても
-//! 外は消さない。既に無いものは消えたものとし、消せないものがあっても残りを続ける。片づけの失敗は試験の失敗にする。試験が途中で
-//! 失敗したときも、落ちるときに同じ片づけを試みる）。
+//! ディレクトリは名前で消さない。検査を流した後に、書いたファイルを、書いたときに開いた記述子で長さ 0 に切り詰める（名前を
+//! たどらないので、名前が差し替えられてもほかのファイルには触れない。空の名前は一時ディレクトリの掃除に任せる。切り詰めの失敗は
+//! 試験の失敗にする。試験が途中で失敗したときも、落ちるときに同じ片づけを試みる）。
 #![cfg(unix)]
 
 use measure_clock_resolution::{
@@ -101,102 +100,35 @@ fn safe_parent() -> PathBuf {
         .clone()
 }
 
-/// 片づけの本体（`python3 -I -c` で流す）。引数は親のパス・作業ディレクトリの名前・その `dev`・`ino`。標準入力の各行は
-/// 作った順の逆の `種類（d か f）\tdev\tino\t相対のパス`。
+/// 試験ごとの作業ディレクトリ（[`safe_parent`] の下）と、その中に書いたファイルの開いたままの記述子。
 ///
-/// 親を開き、作業ディレクトリと途中のディレクトリを `O_NOFOLLOW|O_DIRECTORY` で記述子に相対に開いて、作ったときに控えた
-/// `dev`・`ino` と照らす。最後の要素も `lstat` で照らしてから、その記述子に相対に `unlink`・`rmdir` で消す。途中の要素が
-/// リンクや別のディレクトリに差し替えられても、パスをたどり直さないので作業ディレクトリの外は消さない。既に無いものは
-/// 消えたものとして扱い、照らしの食い違いや失敗は残りを続けたうえで最初の 1 つを標準エラーに出して終了コード 1 にする。
-const CLEANUP_PY: &str = r#"
-import os, sys
-D = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
-parent, name = sys.argv[1], sys.argv[2]
-root = (int(sys.argv[3]), int(sys.argv[4]))
-entries = [l.split("\t", 3) for l in sys.stdin.read().splitlines()]
-ids = {rel: (int(dev), int(ino)) for _, dev, ino, rel in entries}
-first = []
-def note(msg):
-    if not first:
-        first.append(msg)
-def ident(st):
-    return (st.st_dev, st.st_ino)
-pfd = os.open(parent, D)
-try:
-    wfd = os.open(name, D, dir_fd=pfd)
-except FileNotFoundError:
-    sys.exit(0)
-if ident(os.fstat(wfd)) != root:
-    sys.exit("the work directory was replaced")
-for kind, _, _, rel in entries:
-    parts = rel.split("/")
-    dfd, opened = wfd, []
-    try:
-        for i, comp in enumerate(parts[:-1]):
-            dfd = os.open(comp, D, dir_fd=dfd)
-            opened.append(dfd)
-            if ident(os.fstat(dfd)) != ids.get("/".join(parts[: i + 1])):
-                raise OSError("a directory on the way was replaced: " + rel)
-        st = os.stat(parts[-1], dir_fd=dfd, follow_symlinks=False)
-        if ident(st) != ids[rel]:
-            raise OSError("an entry was replaced: " + rel)
-        if kind == "d":
-            os.rmdir(parts[-1], dir_fd=dfd)
-        else:
-            os.unlink(parts[-1], dir_fd=dfd)
-    except FileNotFoundError:
-        pass
-    except OSError as e:
-        note(str(e))
-    finally:
-        for fd in opened:
-            os.close(fd)
-if not first:
-    try:
-        os.rmdir(name, dir_fd=pfd)
-    except FileNotFoundError:
-        pass
-    except OSError as e:
-        note(str(e))
-if first:
-    sys.exit(first[0])
-"#;
-
-/// 試験ごとの空の作業ディレクトリ（[`safe_parent`] の下）と、その中に作った名前の控え。
-///
-/// 片づけは再帰に消さず、控えた名前だけを作った順の逆に [`CLEANUP_PY`] で消す（作業ディレクトリの記述子に相対に、作ったときの
-/// `dev`・`ino` と照らしてから消す）。消す間に同じ uid の別のプロセスが途中のディレクトリを差し替えても、作業ディレクトリの
-/// 外は消さず、知らない中身を再帰に消すこともない。
+/// 片づけは名前で消さない。名前を照らしてから消すまでの間に、同じ uid の別のプロセスが名前を差し替えると、照らした実体と
+/// 違うものを消しうるためである（`unlinkat` も名前で消す）。代わりに、書いたときに開いたファイルの記述子で長さを 0 に
+/// 切り詰める。記述子は作った実体だけを指すので、名前が差し替えられても、ほかのファイルには触れない。大きくなりうる時計の
+/// 1 行の中身はこれで残らず、空のファイルとディレクトリの名前は一時ディレクトリの掃除に任せる（bin の試験の一時
+/// ディレクトリと同じ扱い）。
 struct WorkDir {
     path: PathBuf,
-    /// 作業ディレクトリの `(dev, ino)`。
-    id: (u64, u64),
-    /// 作った順の (作業ディレクトリからの相対のパス, ディレクトリか, `(dev, ino)`)。
-    made: Vec<(String, bool, (u64, u64))>,
+    /// 書いたファイルの (作業ディレクトリからの相対のパス, 開いたままの記述子)。
+    files: Vec<(String, std::fs::File)>,
     cleaned: bool,
 }
 
-/// パスの `(dev, ino)`（リンクをたどらない）。
-fn ident(p: &Path) -> (u64, u64) {
-    use std::os::unix::fs::MetadataExt;
-    let meta = std::fs::symlink_metadata(p).unwrap();
-    (meta.dev(), meta.ino())
-}
-
 impl WorkDir {
-    /// 作業ディレクトリの直下などに、mode `0o700` のディレクトリを新しく作って控える。
+    /// 作業ディレクトリの直下などに、mode `0o700` のディレクトリを新しく作る。
     fn mkdir(&mut self, rel: &str) {
         use std::os::unix::fs::DirBuilderExt;
-        let p = self.path.join(rel);
-        std::fs::DirBuilder::new().mode(0o700).create(&p).unwrap();
-        self.made.push((rel.to_owned(), true, ident(&p)));
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(self.path.join(rel))
+            .unwrap();
     }
 
-    /// mode `0o600` のファイルを新しく作って（既にある名前は使わない）中身を書き、控える。検査は記録のファイルを自分と
-    /// root 以外が書き換えられると止めるので、作った後に権限を変えない。
+    /// mode `0o600` のファイルを新しく作って（既にある名前は使わない）中身を書き、記述子を持っておく。検査は記録のファイルを
+    /// 自分と root 以外が書き換えられると止めるので、作った後に権限を変えない。
     fn write(&mut self, rel: &str, contents: &[u8]) -> PathBuf {
         use std::io::Write;
-        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+        use std::os::unix::fs::OpenOptionsExt;
         let p = self.path.join(rel);
         let mut f = std::fs::OpenOptions::new()
             .write(true)
@@ -204,53 +136,21 @@ impl WorkDir {
             .mode(0o600)
             .open(&p)
             .unwrap();
-        let meta = f.metadata().unwrap();
-        self.made
-            .push((rel.to_owned(), false, (meta.dev(), meta.ino())));
         f.write_all(contents).unwrap();
+        self.files.push((rel.to_owned(), f));
         p
     }
 
-    /// 控えた名前を作った順の逆に消し、最後に作業ディレクトリを消す（[`CLEANUP_PY`]）。消せないものがあっても残りを
-    /// 続け、最初の失敗を返す。
+    /// 書いたファイルを、持っておいた記述子で長さ 0 に切り詰める。切り詰められないものがあっても残りを続け、最初の失敗を返す。
     fn cleanup(&mut self) -> Result<(), String> {
-        use std::io::Write;
-        let parent = self.path.parent().expect("the work directory has a parent");
-        let name = self
-            .path
-            .file_name()
-            .expect("the work directory has a name");
-        let mut input = String::new();
-        for (rel, is_dir, (dev, ino)) in self.made.iter().rev() {
-            let kind = if *is_dir { 'd' } else { 'f' };
-            input.push_str(&format!("{kind}\t{dev}\t{ino}\t{rel}\n"));
+        let mut first = None;
+        for (rel, f) in &self.files {
+            if let Err(e) = f.set_len(0) {
+                first.get_or_insert_with(|| format!("cannot truncate {rel}: {e}"));
+            }
         }
-        let mut child = Command::new("python3")
-            .args(["-I", "-c", CLEANUP_PY])
-            .arg(parent)
-            .arg(name)
-            .arg(self.id.0.to_string())
-            .arg(self.id.1.to_string())
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("cannot run python3: {e}"))?;
-        let written = child
-            .stdin
-            .take()
-            .expect("stdin is piped")
-            .write_all(input.as_bytes());
-        let out = child
-            .wait_with_output()
-            .map_err(|e| format!("cannot wait for python3: {e}"))?;
-        written.map_err(|e| format!("cannot pass the entries: {e}"))?;
-        if !out.status.success() {
-            return Err(String::from_utf8_lossy(&out.stderr).trim().to_owned());
-        }
-        self.made.clear();
         self.cleaned = true;
-        Ok(())
+        first.map_or(Ok(()), Err)
     }
 }
 
@@ -277,11 +177,9 @@ fn work_dir(tag: &str) -> WorkDir {
         ));
         match std::fs::DirBuilder::new().mode(0o700).create(&d) {
             Ok(()) => {
-                let id = ident(&d);
                 return WorkDir {
                     path: d,
-                    id,
-                    made: Vec::new(),
+                    files: Vec::new(),
                     cleaned: false,
                 };
             }
@@ -352,7 +250,7 @@ fn verdict(tag: &str, readings: &[u64], probe_after: &str) -> (Option<i32>, Stri
         .arg(&line)
         .output()
         .expect("bash and python3 are required");
-    // 大きくなりうる時計の 1 行を残さないよう、片づけの失敗は試験の失敗にする。
+    // 大きくなりうる時計の 1 行の中身を残さないよう、切り詰めの失敗は試験の失敗にする。
     if let Err(e) = work.cleanup() {
         panic!("cannot clean up the work directory: {e}");
     }
@@ -388,4 +286,20 @@ fn the_written_line_with_every_difference_distinct_is_eligible() {
     let (code, stdout) = verdict("distinct", &readings, PROBE_AFTER);
     assert_eq!(code, Some(0), "stdout: {stdout}");
     assert_eq!(stdout, "session: eligible\nclock 1: eligible\n");
+}
+
+#[test]
+fn cleanup_truncates_the_written_file_even_after_its_name_is_replaced() {
+    // 書いたファイルの名前を別のファイルに差し替えても、片づけは書いたときの実体だけを切り詰め、差し替えた先には触れない。
+    let mut work = work_dir("swap");
+    work.mkdir("logs");
+    let written = work.write("logs/a.json", b"written\n");
+    let moved = work.path.join("moved.json");
+    std::fs::rename(&written, &moved).unwrap();
+    std::fs::write(&written, b"replacement\n").unwrap();
+    if let Err(e) = work.cleanup() {
+        panic!("cannot clean up the work directory: {e}");
+    }
+    assert_eq!(std::fs::metadata(&moved).unwrap().len(), 0);
+    assert_eq!(std::fs::read(&written).unwrap(), b"replacement\n");
 }
