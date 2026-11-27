@@ -765,18 +765,24 @@ fn strip_group_other_write(f: &std::fs::File) -> std::io::Result<()> {
     Ok(())
 }
 
+// 結合試験と同じ作業のディレクトリ（経路を差し替えられない一時の領域の直下に排他的に作り、作った実体だけを消す）を、
+// 単体試験からも使う。
+#[cfg(all(test, unix))]
+#[path = "../tests/common/mod.rs"]
+mod test_common;
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     /// `fchmod` は umask の影響を受けないので、umask によらず group・other の書き込みのビットを外し、
-    /// 既に絞られた mode は緩めない。作業のディレクトリは既存の単体試験と同じ `temp_dir()` 直下。
+    /// 既に絞られた mode は緩めない。
     #[cfg(unix)]
     #[test]
     fn strip_group_other_write_clears_bits_without_loosening() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("perf-strip-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let work_dir = test_common::WorkDir::new("record-strip");
+        let dir = work_dir.path();
         let mode_of = |f: &std::fs::File| f.metadata().unwrap().permissions().mode() & 0o777;
         let f = std::fs::File::create(dir.join("a")).unwrap();
         f.set_permissions(std::fs::Permissions::from_mode(0o666))
@@ -788,7 +794,6 @@ mod tests {
             .unwrap();
         strip_group_other_write(&g).unwrap();
         assert_eq!(mode_of(&g), 0o600);
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
