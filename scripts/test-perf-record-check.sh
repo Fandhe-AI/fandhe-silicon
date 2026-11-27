@@ -640,6 +640,62 @@ chmod 700 "${work}/no-cwd"
 judge "session: runs entries are checked regardless of the working directory" 0 "session: eligible"
 rmdir "${work}/no-cwd"
 rm -r "${work}/real-python"
+# 開いた記述子の fstat が I/O の障害で失敗しても、他人が書けるという判定（`can be changed by others`）にせず、確かめられない
+# 失敗として 2 で止める。本番の経路に口を足さず、偽の python3 が標準入力のスクリプトの前に `only_mine` からの `os.fstat` だけを
+# 失敗させる差し込みを足して流す。
+mkdir "${work}/fstat-shim"
+real_python="$(python3 -I -c 'import sys; print(sys.executable)')"
+cat >"${work}/fstat-shim/python3" <<SHIM
+#!/usr/bin/env bash
+shift 2
+exec "${real_python}" -I -c '
+import errno, os, sys
+real = os.fstat
+def fstat(fd):
+    if sys._getframe(1).f_code.co_name == "only_mine":
+        raise OSError(errno.EIO, "injected")
+    return real(fd)
+os.fstat = fstat
+src = sys.stdin.read()
+exec(compile(src, "perf-record-check", "exec"), {"__name__": "__main__"})
+' "\$@"
+SHIM
+chmod 700 "${work}/fstat-shim/python3"
+mkdir "${work}/fstat-dir"
+cp "${RUN_EX}" "${work}/fstat-dir/run.json"
+rc=0
+PATH="${work}/fstat-shim:${PATH}" "${BASH}" "${CHECK}" "${work}/fstat-dir/run.json" >"${OUT_F}" 2>"${ERR_F}" </dev/null || rc=$?
+judge "input: an fstat failure on the record dir stops with 2 as could-not-be-checked" 2 "" "could not be checked" "!can be changed by others" "!Traceback"
+rm -r "${work}/fstat-shim" "${work}/fstat-dir"
+# macOS で、読み取りを拒まれて開けない private なファイルを名前から ACL で確かめる経路は、作業のディレクトリに依らない
+# （消えた作業のディレクトリ・検索権の無い作業のディレクトリから流しても `can be changed by others` にしない）。
+if [ "$(uname -s)" = "Darwin" ]; then
+  cs_reset 'pass' 'pass' 'pass'
+  chmod 000 "${CS}/runs/example-run-a.json"
+  run_check --session "${CS}/session.json"
+  base_rc="${rc}"
+  base_out="$(cat "${OUT_F}")"
+  mkdir "${work}/gone-cwd" "${work}/real-python"
+  ln -s "${real_python}" "${work}/real-python/python3"
+  for how in removed unsearchable; do
+    rc=0
+    if [ "${how}" = "removed" ]; then
+      (cd "${work}/gone-cwd" && rmdir "${work}/gone-cwd" && PATH="${work}/real-python:${PATH}" "${BASH}" "${CHECK}" --session "${CS}/session.json" >"${OUT_F}" 2>"${ERR_F}" </dev/null) || rc=$?
+      mkdir "${work}/gone-cwd"
+    else
+      (cd "${work}/gone-cwd" && chmod 000 . && PATH="${work}/real-python:${PATH}" "${BASH}" "${CHECK}" --session "${CS}/session.json" >"${OUT_F}" 2>"${ERR_F}" </dev/null) || rc=$?
+      chmod 700 "${work}/gone-cwd"
+    fi
+    if [ "${rc}" = "${base_rc}" ] && [ "${base_out}" = "$(cat "${OUT_F}")" ] && ! grep -q "can be changed by others" "${ERR_F}"; then
+      report_ok "session: a private unreadable runs entry is judged the same from a ${how} working directory (macOS)"
+    else
+      report_fail "session: a private unreadable runs entry is judged the same from a ${how} working directory (macOS)" "rc=${rc} base_rc=${base_rc}: $(cat "${ERR_F}")"
+    fi
+  done
+  rmdir "${work}/gone-cwd"
+  rm -r "${work}/real-python"
+  chmod 600 "${CS}/runs/example-run-a.json"
+fi
 # 名前が無いこと以外の理由で確かめられないもの（ここでは長すぎる名前）は、欠けや置き場の誤用にせず 2 で止める。
 cs_reset 'pass' 'pass' 'pass'
 long_name="$(python3 -I -c 'print("c" * 300)').json"
