@@ -612,11 +612,9 @@ pub(crate) fn resolution_of(times: &SingleAddGpuTimes) -> Result<GpuResolution, 
     Ok(gpu_resolution(&measured_gpu_ns(&times.measured)?)?)
 }
 
-/// JSON の文字列リテラル（引用符つき）を `out` に書く。
+/// JSON の文字列リテラル（引用符つき）を `out` に直に書く。中間の `String` を確保しない。
 fn write_json_string(out: &mut impl Write, s: &str) -> io::Result<()> {
-    let mut text = String::new();
-    measure_perf::json::push_string(&mut text, s);
-    out.write_all(text.as_bytes())
+    measure_perf::json::escape_string_with(s, |piece| out.write_all(piece.as_bytes()))
 }
 
 /// 結果の 1 行の JSON（欄の順は固定・末尾の改行なし）を `out` に書く。
@@ -1207,6 +1205,29 @@ fn report_failed_stage(err: &mut impl Write, error: &GpuError) {
         let _ = writeln!(err, "process stage: {stage:?}").and_then(|()| err.flush());
         if let Some(cleanup) = cleanup {
             let _ = writeln!(err, "process cleanup: {cleanup:?}").and_then(|()| err.flush());
+        }
+    }
+}
+
+#[cfg(test)]
+mod json_string_tests {
+    use super::write_json_string;
+
+    /// 固定の期待のバイト列で、集約したエスケープの規則と同じ出力になることを確かめる。
+    #[test]
+    fn json_strings_are_written_with_the_expected_bytes() {
+        for (s, want) in [
+            ("", "\"\""),
+            ("gpu-clock", "\"gpu-clock\""),
+            (
+                "q\"b\\s\n\r\t\u{1}\u{7f}",
+                "\"q\\\"b\\\\s\\n\\r\\t\\u0001\\u007f\"",
+            ),
+            ("\u{e9}\u{1f600}", "\"\\u00e9\\ud83d\\ude00\""),
+        ] {
+            let mut got = Vec::new();
+            write_json_string(&mut got, s).unwrap();
+            assert_eq!(got, want.as_bytes(), "input {s:?}");
         }
     }
 }

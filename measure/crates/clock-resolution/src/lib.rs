@@ -429,31 +429,11 @@ pub fn write_summary_json(
     out.write_all(b"]}")
 }
 
-/// JSON の文字列リテラル（引用符つき）を `out` に直に書く。`measure_perf::json::push_string` と同じバイトを出す。
+/// JSON の文字列リテラル（引用符つき）を `out` に直に書く。中間の `String` を確保しない。
 ///
-/// `"`・`\`・制御文字・非 ASCII をエスケープし、BMP の外の文字はサロゲート対で出す。
+/// 規則は `measure_perf::json::escape_string_with` に集約していて、`push_string` と同じバイトを出す。
 fn write_json_string(out: &mut impl Write, s: &str) -> io::Result<()> {
-    out.write_all(b"\"")?;
-    for c in s.chars() {
-        match c {
-            '"' => out.write_all(b"\\\"")?,
-            '\\' => out.write_all(b"\\\\")?,
-            '\n' => out.write_all(b"\\n")?,
-            '\r' => out.write_all(b"\\r")?,
-            '\t' => out.write_all(b"\\t")?,
-            c if c.is_ascii() && !c.is_ascii_control() => {
-                let mut buf = [0u8; 4];
-                out.write_all(c.encode_utf8(&mut buf).as_bytes())?;
-            }
-            c => {
-                let mut buf = [0u16; 2];
-                for unit in c.encode_utf16(&mut buf) {
-                    write!(out, "\\u{unit:04x}")?;
-                }
-            }
-        }
-    }
-    out.write_all(b"\"")
+    measure_perf::json::escape_string_with(s, |piece| out.write_all(piece.as_bytes()))
 }
 
 /// 壁時計の今の時刻（UNIX 時刻からの経過。秒未満を含む）。
@@ -638,16 +618,21 @@ mod tests {
     }
 
     #[test]
-    fn json_strings_are_written_with_the_same_bytes_as_push_string() {
-        for s in [
-            "cpu-instant",
-            "",
-            "q\"b\\s\n\r\t\u{1}\u{7f}",
-            "\u{e9}\u{1f600}",
+    fn json_strings_are_written_with_the_expected_bytes() {
+        for (s, want) in [
+            ("cpu-instant", "\"cpu-instant\""),
+            ("", "\"\""),
+            (
+                "q\"b\\s\n\r\t\u{1}\u{7f}",
+                "\"q\\\"b\\\\s\\n\\r\\t\\u0001\\u007f\"",
+            ),
+            ("\u{e9}\u{1f600}", "\"\\u00e9\\ud83d\\ude00\""),
         ] {
-            assert_same_bytes(s);
+            let mut got = Vec::new();
+            write_json_string(&mut got, s).unwrap();
+            assert_eq!(got, want.as_bytes(), "input {s:?}");
         }
-        // 全 Unicode スカラー値を 1 文字ずつ。
+        // 全 Unicode スカラー値を 1 文字ずつ、`push_string` と同じバイトになる。
         let mut buf = [0u8; 4];
         for c in char::MIN..=char::MAX {
             assert_same_bytes(c.encode_utf8(&mut buf));
