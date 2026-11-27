@@ -12,7 +12,6 @@ use fandhe_silicon_core::capability_table::UNLISTED_FEATURE_QUERY;
 use fandhe_silicon_core::device::{
     Device, DeviceOwnership, DeviceProvider, DeviceRequest, Profile,
 };
-use fandhe_silicon_core::error::UnsupportedReason;
 use fandhe_silicon_core::feature_key::{
     FEATURE_EXPERIMENTAL_COOPERATIVE_MATRIX, FEATURE_EXPERIMENTAL_MESH_SHADER,
     FEATURE_MULTI_DRAW_INDIRECT_COUNT, FEATURE_QUERY_KEYS, FEATURE_SHADER_F16,
@@ -35,21 +34,14 @@ fn new_device() -> Box<dyn Device> {
 #[ignore = "requires a Vulkan device"]
 fn selected_features_return_the_expected_values() {
     let device = new_device();
-    // subgroup の 2 行は選ばれた物理 device の版・操作・stage で S1 か Unsupported に分かれる。
-    // 条件を満たさない device でも正しい応答なので、どちらか一方の値だけを受理し、2 つの鍵は一致させる。
     let s1 = CapabilityQuery {
         level: CapabilityLevel::S1,
         unsupported_reason: None,
         evidence: Some(CapabilityEvidence::RuntimeApi),
     };
-    let not_supported = CapabilityQuery {
-        level: CapabilityLevel::Unsupported,
-        unsupported_reason: Some(UnsupportedReason::NotSupported),
-        evidence: Some(CapabilityEvidence::RuntimeApi),
-    };
-    let subgroup = device.query_ex(FEATURE_SUBGROUP);
-    assert!(subgroup == s1 || subgroup == not_supported, "{subgroup:?}");
-    assert_eq!(device.query_ex(FEATURE_SUBGROUP_BARRIER), subgroup);
+    for key in [FEATURE_SUBGROUP, FEATURE_SUBGROUP_BARRIER] {
+        assert_eq!(device.query_ex(key), s1, "{key:?}");
+    }
     for key in [
         FEATURE_EXPERIMENTAL_COOPERATIVE_MATRIX,
         FEATURE_SHADER_F16,
