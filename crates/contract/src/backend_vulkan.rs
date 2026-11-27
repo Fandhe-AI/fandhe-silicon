@@ -1445,6 +1445,29 @@ impl VulkanDevice {
     }
 }
 
+/// device の要る試験が再利用の証拠を読む口。試験のビルドだけにある。
+#[cfg(all(test, feature = "native-blocking-wait"))]
+impl VulkanDevice {
+    fn test_pool_reuse_count(&self) -> u64 {
+        self.lock().pool.reuse_count
+    }
+
+    fn test_pool_slot_match_count(&self) -> u64 {
+        self.lock().pool.slot_match_count
+    }
+
+    fn test_pool_len(&self) -> usize {
+        self.lock().pool.entries
+    }
+
+    fn test_slot_of(&self, handle: &BufferHandle) -> Option<u64> {
+        self.lock()
+            .map
+            .get(&handle.__backend_id())
+            .map(|entry| entry.slot)
+    }
+}
+
 impl CommandQueue for VulkanDevice {
     /// 記録先の識別子を払い出す。投入を受け付けないので、開いている記録先の集合は持たない。
     fn create_encoder(&self) -> CommandEncoder {
@@ -2449,5 +2472,172 @@ mod tests {
         assert_eq!(remove_issued(&mut map, 1, 10, |g| *g), Some(10));
         assert_eq!(remove_issued(&mut map, 1, 10, |g| *g), None);
         assert_eq!(map.len(), 1);
+    }
+}
+
+/// バッファの確保・ゼロ化・再利用の device の要る試験（TASK-327 のポインタ）。
+///
+/// 読み戻しに `download_blocking` を使うので、feature `native-blocking-wait` の下だけにある。どれも小さいバッファで、
+/// 1 つの試験の中で開く device は 1 つだけ。
+#[cfg(all(test, feature = "native-blocking-wait"))]
+mod memory_device_tests {
+    use super::*;
+
+    /// 読み書きの両方を申告した用途。
+    fn rw() -> BufferUsage {
+        BufferUsage::STORAGE | BufferUsage::UPLOAD | BufferUsage::DOWNLOAD
+    }
+
+    fn open() -> VulkanDevice {
+        open_device(&DeviceRequest {
+            backend: BackendKind::Vulkan,
+            profile: Profile::ComputeOnly,
+            ownership: DeviceOwnership::ProductIndependent,
+        })
+        .expect("open_device")
+    }
+
+    fn read_all(device: &VulkanDevice, handle: &BufferHandle) -> Vec<u8> {
+        device
+            .download_blocking(handle, 0, handle.size())
+            .expect("download_blocking")
+    }
+
+    fn nonzero(bytes: &[u8]) -> usize {
+        bytes.iter().filter(|&&b| b != 0).count()
+    }
+
+    /// 再利用の一覧が空の device で新しく確保したバッファは、全バイトが 0 で読める（MEM-2）。
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn a_fresh_allocation_reads_back_all_zero() {
+        let device = open();
+        for len in [1_u64, 4, 4097, 65_536] {
+            let handle = device.memory().allocate(len, rw()).expect("allocate");
+            assert_eq!(device.test_pool_reuse_count(), 0);
+            let bytes = read_all(&device, &handle);
+            assert_eq!(bytes.len() as u64, len);
+            assert_eq!(nonzero(&bytes), 0, "len {len}");
+        }
+    }
+
+    /// 確保したバッファへの `upload` の内容が `download_blocking` で同じに読める（MEM-1）。
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn allocate_upload_and_download_blocking_round_trip() {
+        let device = open();
+        let len = 4097_u64;
+        let handle = device.memory().allocate(len, rw()).expect("allocate");
+        assert_eq!(handle.size(), len);
+        let pattern: Vec<u8> = (0..len).map(|i| (i % 251) as u8 + 1).collect();
+        device.upload(&handle, 0, &pattern).expect("upload");
+        assert_eq!(read_all(&device, &handle), pattern);
+        device
+            .upload(&handle, 4000, &[0xEE; 97])
+            .expect("upload at an offset");
+        let tail = device
+            .download_blocking(&handle, 4000, 97)
+            .expect("download_blocking at an offset");
+        assert_eq!(tail, vec![0xEE; 97]);
+        device.free(handle);
+    }
+
+    /// `upload` → `free` → `allocate` を 1,000 回くり返し、再利用されたバッファの全バイトを読む。以前の内容は 1 バイトも
+    /// 読めず、再利用が 1 回以上と、取り出したバッファが直前に入れたものと同じ番号だった回が 1 回以上ある（MEM-17）。
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn reused_buffers_never_expose_previous_contents_over_1000_rounds() {
+        let device = open();
+        let len = 4097_u64;
+        let mut handle = device.memory().allocate(len, rw()).expect("allocate");
+        let mut leaked = 0_usize;
+        for round in 0..1000_u32 {
+            let fill = vec![(round % 255) as u8 + 1; len as usize];
+            device.upload(&handle, 0, &fill).expect("upload");
+            device.free(handle);
+            handle = device.memory().allocate(len, rw()).expect("allocate");
+            leaked += nonzero(&read_all(&device, &handle));
+        }
+        let reuse = device.test_pool_reuse_count();
+        let slot_match = device.test_pool_slot_match_count();
+        println!(
+            "vulkan pool rounds=1000 reuse_count={reuse} slot_match_count={slot_match} nonzero_bytes={leaked}"
+        );
+        assert_eq!(leaked, 0);
+        assert!(reuse >= 1, "the pool was never reused");
+        assert!(
+            slot_match >= 1,
+            "no reused buffer matched the last freed slot"
+        );
+        device.free(handle);
+    }
+
+    /// 同じ長さでも用途が違えば再利用しない（再利用の鍵は長さと用途）。
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn a_different_usage_is_not_reused() {
+        let device = open();
+        let a = device.memory().allocate(256, rw()).expect("allocate");
+        let slot = device.test_slot_of(&a).expect("slot");
+        device.free(a);
+        let b = device
+            .memory()
+            .allocate(256, rw() | BufferUsage::UNIFORM)
+            .expect("allocate");
+        assert_eq!(device.test_pool_reuse_count(), 0);
+        assert_ne!(device.test_slot_of(&b), Some(slot));
+        assert_eq!(device.test_pool_len(), 1);
+        let c = device.memory().allocate(256, rw()).expect("allocate");
+        assert_eq!(device.test_pool_reuse_count(), 1);
+        assert_eq!(device.test_slot_of(&c), Some(slot));
+        device.free(b);
+        device.free(c);
+    }
+
+    /// 解放したハンドルの識別子は再利用したバッファに当たらない。古いハンドルへの `upload` は拒まれ、新しいバッファは 0 のまま。
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn a_freed_handle_does_not_alias_the_reused_buffer() {
+        let device = open();
+        let a = device.memory().allocate(64, rw()).expect("allocate");
+        let forged = BufferHandle::__backend_new(
+            a.__backend_generation(),
+            a.__backend_id(),
+            a.__backend_device_id(),
+            64,
+            rw(),
+        );
+        device.free(a);
+        let b = device.memory().allocate(64, rw()).expect("allocate");
+        assert_eq!(device.test_pool_reuse_count(), 1);
+        assert_ne!(b.__backend_id(), forged.__backend_id());
+        assert!(matches!(
+            device.upload(&forged, 0, &[0xFF; 64]),
+            Err(ContractError::InvalidArgument(_))
+        ));
+        device.free(forged);
+        assert_eq!(nonzero(&read_all(&device, &b)), 0);
+        device.free(b);
+    }
+
+    /// 一覧は件数の上限までしか持たず、長さの一致するバッファだけを取り出す。
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn the_pool_is_bounded_and_matches_only_the_same_length() {
+        let device = open();
+        let handles: Vec<_> = (0..=POOL_MAX_ENTRIES)
+            .map(|_| device.memory().allocate(128, rw()).expect("allocate"))
+            .collect();
+        for handle in handles {
+            device.free(handle);
+        }
+        assert_eq!(device.test_pool_len(), POOL_MAX_ENTRIES);
+        let other = device.memory().allocate(129, rw()).expect("allocate");
+        assert_eq!(device.test_pool_reuse_count(), 0);
+        let same = device.memory().allocate(128, rw()).expect("allocate");
+        assert_eq!(device.test_pool_reuse_count(), 1);
+        assert_eq!(device.test_pool_len(), POOL_MAX_ENTRIES - 1);
+        device.free(other);
+        device.free(same);
     }
 }
