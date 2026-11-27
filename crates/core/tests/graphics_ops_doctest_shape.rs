@@ -3,6 +3,7 @@
 //! rustdoc の `compile_fail,E0046` は「E0046 が出ること」しか見ない。例の局所の実装から別の操作が
 //! 抜けても通ってしまうので、各例が「trait の全操作から狙った 1 操作だけを除いた集合」であることをここで押さえる。
 //! 同じ集合に除いた 1 操作を足した実装がコンパイルに通ることは、rustdoc 側の通常の例が確かめる。
+//! 既定の本体を持つ操作は実装に要らないので、「全操作」は既定の本体を持たない必須の操作だけを数える。
 
 use std::collections::BTreeSet;
 
@@ -14,23 +15,37 @@ fn fn_name(line: &str) -> Option<&str> {
     Some(rest.split('(').next()?.trim())
 }
 
-/// `pub trait GraphicsOps` の本体にある操作名の集合。
-fn trait_ops() -> BTreeSet<String> {
+/// `pub trait GraphicsOps` の本体にある操作名を、必須の操作と既定の本体を持つ操作に分けた組。
+///
+/// 署名の終わりは、`fn` の行から数えて最初に `;`（必須）か `{`（既定の本体）で終わる行とする。
+fn trait_ops() -> (BTreeSet<String>, BTreeSet<String>) {
     let body = SOURCE
         .split("pub trait GraphicsOps {")
         .nth(1)
         .expect("trait GraphicsOps");
-    let mut ops = BTreeSet::new();
+    let mut required = BTreeSet::new();
+    let mut defaulted = BTreeSet::new();
+    let mut pending: Option<String> = None;
     for line in body.lines() {
         if line.starts_with('}') {
             break;
         }
         // trait 直下の宣言だけ（4 スペースの字下げ・doc コメントでない行）を拾う。
         if line.starts_with("    fn ") {
-            ops.insert(fn_name(line).expect("fn name").to_string());
+            assert!(pending.is_none(), "previous signature has no end");
+            pending = Some(fn_name(line).expect("fn name").to_string());
+        }
+        if pending.is_some() {
+            let end = line.trim_end();
+            if end.ends_with(';') {
+                required.insert(pending.take().expect("pending"));
+            } else if end.ends_with('{') {
+                defaulted.insert(pending.take().expect("pending"));
+            }
         }
     }
-    ops
+    assert!(pending.is_none(), "last signature has no end");
+    (required, defaulted)
 }
 
 /// `compile_fail,E0046` の例ごとの、局所の実装が持つ操作名の集合。
@@ -55,9 +70,17 @@ fn compile_fail_impls() -> Vec<BTreeSet<String>> {
 
 #[test]
 fn each_e0046_example_lacks_exactly_one_operation() {
-    let all = trait_ops();
+    let (all, defaulted) = trait_ops();
     let blocks = compile_fail_impls();
-    assert_eq!(all.len(), 23, "trait operations");
+    assert_eq!(all.len(), 23, "required trait operations");
+    assert_eq!(
+        defaulted,
+        BTreeSet::from([
+            "create_render_pipeline_with_depth_and_requirements".to_string(),
+            "create_render_pipeline_with_requirements".to_string(),
+        ]),
+        "trait operations with a default body"
+    );
     assert_eq!(blocks.len(), 12, "E0046 examples with a local impl");
 
     let mut missing_all = BTreeSet::new();

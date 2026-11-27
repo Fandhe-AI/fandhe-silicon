@@ -6,6 +6,7 @@
 //! 描画パスの状態を設定する操作も trait にある。
 //! mesh shader の描画の操作も trait にある。
 
+use crate::capability_requirement::{Requirement, merge_requirements};
 use crate::error::ContractError;
 use crate::execution::{
     BindingLayout, CommandEncoder, ConstantBinding, ImportedSemaphoreHandle, PipelineHandle,
@@ -822,6 +823,50 @@ pub trait GraphicsOps {
         layout: &BindingLayout,
         depth_format: DepthFormat,
     ) -> Result<PipelineHandle, ContractError>;
+
+    /// 能力の要求の宣言を受けて、描画パイプラインを作る（TASK-2961 のポインタ）。
+    ///
+    /// 既定の本体は、先に `merge_requirements(&[], requirements)` で宣言を照らし、`S0`・`Unsupported` の宣言は
+    /// その `InvalidArgument` を返す。宣言が空なら `create_render_pipeline(vs, fs, layout)` を 1 回呼び、結果を値のまま返す。
+    /// 空でない宣言では、`create_render_pipeline` を呼ばずに
+    /// `UnsupportedExtensionDefault { op: "create_render_pipeline_with_requirements" }` を返す。
+    fn create_render_pipeline_with_requirements(
+        &self,
+        vs: PipelineInput<'_>,
+        fs: PipelineInput<'_>,
+        layout: &BindingLayout,
+        requirements: &[Requirement],
+    ) -> Result<PipelineHandle, ContractError> {
+        merge_requirements(&[], requirements)?;
+        if requirements.is_empty() {
+            return self.create_render_pipeline(vs, fs, layout);
+        }
+        Err(ContractError::UnsupportedExtensionDefault {
+            op: "create_render_pipeline_with_requirements",
+        })
+    }
+
+    /// 深度の形式を指定し、能力の要求の宣言を受けて、描画パイプラインを作る（TASK-2961 のポインタ）。
+    ///
+    /// 既定の本体は `create_render_pipeline_with_requirements` と同じ順で照らし、宣言が空なら
+    /// `create_render_pipeline_with_depth(vs, fs, layout, depth_format)` を 1 回呼ぶ。空でない宣言は
+    /// `UnsupportedExtensionDefault { op: "create_render_pipeline_with_depth_and_requirements" }` を返す。
+    fn create_render_pipeline_with_depth_and_requirements(
+        &self,
+        vs: PipelineInput<'_>,
+        fs: PipelineInput<'_>,
+        layout: &BindingLayout,
+        depth_format: DepthFormat,
+        requirements: &[Requirement],
+    ) -> Result<PipelineHandle, ContractError> {
+        merge_requirements(&[], requirements)?;
+        if requirements.is_empty() {
+            return self.create_render_pipeline_with_depth(vs, fs, layout, depth_format);
+        }
+        Err(ContractError::UnsupportedExtensionDefault {
+            op: "create_render_pipeline_with_depth_and_requirements",
+        })
+    }
 
     /// オフスクリーンの描画先を作る。
     fn create_offscreen_target(
