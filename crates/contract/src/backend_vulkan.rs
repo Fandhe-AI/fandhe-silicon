@@ -10,6 +10,9 @@
 //! 組み合わせを照らし、通った要求には instance・物理 device・queue family・logical device・
 //! command pool を作って非公開の device を返す（TASK-159 のポインタ。説明は `docs/vulkan-device-request.md`）。
 //!
+//! 能力の問合せ（`query`・`query_ex`）は、`request` の中で 1 回だけ捕捉した判定の材料と静的な表だけを読み、
+//! 下位の API を呼ばない（TASK-174 のポインタ。説明は `docs/vulkan-capability-query.md`）。
+//!
 //! spec との対応: TASK-5（ポインタ表記）。
 
 #[cfg(feature = "test-support")]
@@ -20,17 +23,21 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use ash::vk;
 use fandhe_silicon_core::capability::{
-    BackendKind, Capabilities, CapabilityLevel, CapabilityQuery, FeatureId, LimitsTable,
+    BackendKind, Capabilities, CapabilityEvidence, CapabilityLevel, CapabilityQuery, FeatureId,
+    LimitsTable,
 };
-use fandhe_silicon_core::capability_table::UNLISTED_FEATURE_QUERY;
+use fandhe_silicon_core::capability_table::{FeatureRow, query_from_table};
 use fandhe_silicon_core::device::{
     __backend_next_device_id, Device, DeviceDiagnostics, DeviceOwnership, DeviceProvider,
     DeviceRequest, Profile,
 };
-use fandhe_silicon_core::error::{CompletionState, ContractError};
+use fandhe_silicon_core::error::{CompletionState, ContractError, UnsupportedReason};
 use fandhe_silicon_core::execution::{
     __backend_next_encoder_id, Binding, CommandEncoder, CommandQueue, ConstantBinding,
     ImportedSemaphoreHandle, PipelineHandle, SubmitToken, ThreadgroupMemory,
+};
+use fandhe_silicon_core::feature_key::{
+    FEATURE_MAPPABLE_PRIMARY_BUFFERS, FEATURE_SUBGROUP, FEATURE_SUBGROUP_BARRIER,
 };
 use fandhe_silicon_core::memory::{BufferHandle, BufferUsage, MemoryOps};
 
@@ -309,6 +316,196 @@ fn release_in_order<P, D, I>(
     destroy_instance(instance);
 }
 
+/// instance に指定する API の版の上限。
+const MAX_INSTANCE_API_VERSION: u32 = vk::API_VERSION_1_3;
+
+/// ローダの instance の版の問合せの結果から、instance に指定する版を決める。
+///
+/// `Ok(Some(v))` は `v` と `MAX_INSTANCE_API_VERSION` の小さいほう（variant が 0 以外の `v` は 1.0 として扱ってから丸める）、
+/// `Ok(None)`（1.0 のローダ）は 1.0。問合せの失敗は握りつぶさず、そのまま返す（呼び出し元が `vk_failure` で写して
+/// `request` を失敗させる）。
+fn instance_api_version<E>(enumerated: Result<Option<u32>, E>) -> Result<u32, E> {
+    match enumerated {
+        Ok(Some(v)) => Ok(clamp_api_version(v)),
+        Ok(None) => Ok(vk::API_VERSION_1_0),
+        Err(e) => Err(e),
+    }
+}
+
+/// 版を (variant, major, minor, patch) に分ける。大小の比較はこの組で行い、生の `u32` では行わない。
+fn version_parts(v: u32) -> (u32, u32, u32, u32) {
+    (
+        vk::api_version_variant(v),
+        vk::api_version_major(v),
+        vk::api_version_minor(v),
+        vk::api_version_patch(v),
+    )
+}
+
+/// Vulkan の版として扱える（variant が 0）か。variant が 0 以外の版は、1.0 として扱う。
+fn usable_api_version(v: u32) -> u32 {
+    if vk::api_version_variant(v) == 0 {
+        v
+    } else {
+        vk::API_VERSION_1_0
+    }
+}
+
+/// 版を上限 1.3 で丸める。major・minor が上限以上なら上限（patch は 0）、それ未満なら patch も含めてそのまま。
+fn clamp_api_version(v: u32) -> u32 {
+    let v = usable_api_version(v);
+    let (_, major, minor, _) = version_parts(v);
+    let (_, max_major, max_minor, _) = version_parts(MAX_INSTANCE_API_VERSION);
+    if (major, minor) >= (max_major, max_minor) {
+        MAX_INSTANCE_API_VERSION
+    } else {
+        v
+    }
+}
+
+/// 実効の版。instance に指定した版と物理 device の `apiVersion` の小さいほう。variant が 0 以外の版は 1.0 として扱ってから比べる
+/// ので、その場合は 1.1 の門が閉じ、subgroup の性質を取得しない。
+fn effective_api_version(instance_version: u32, physical_version: u32) -> u32 {
+    let a = usable_api_version(instance_version);
+    let b = usable_api_version(physical_version);
+    if version_parts(a) <= version_parts(b) {
+        a
+    } else {
+        b
+    }
+}
+
+/// 版が 1.1 以上か（`vkGetPhysicalDeviceProperties2` を core の関数として呼べる門）。variant が 0 以外は偽。
+fn api_version_at_least_1_1(v: u32) -> bool {
+    let (variant, major, minor, _) = version_parts(v);
+    variant == 0 && (major, minor) >= (1, 1)
+}
+
+/// subgroup の性質のうち、判定に使う 2 つ。`ash` の flag の型は `Debug` を持たないので、`Debug` を導出しない。
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct SubgroupSnapshot {
+    supported_operations: vk::SubgroupFeatureFlags,
+    supported_stages: vk::ShaderStageFlags,
+}
+
+/// 能力の判定の材料。`open_device` が device を作るときに 1 回だけ捕捉し、`query` は読み直さない。
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct CapabilitySnapshot {
+    /// instance に指定した版と物理 device の `apiVersion` の小さいほう。
+    api_version: u32,
+    /// subgroup の性質。版が 1.1 未満で読まなかったときは `None`。
+    subgroup: Option<SubgroupSnapshot>,
+}
+
+/// 能力の捕捉を作る純粋な部分。`instance_version` は `instance_api_version` の結果。
+/// 実効の版が 1.1 以上のときだけ `read_subgroup` を 1 回呼び、1.1 未満（variant が 0 以外を含む）では呼ばない。
+/// `open_device` から呼ばれ、subgroup の性質を読む下位の呼び出しは `read_subgroup` が担う。
+fn capture_capabilities(
+    instance_version: u32,
+    physical_version: u32,
+    read_subgroup: impl FnOnce() -> SubgroupSnapshot,
+) -> CapabilitySnapshot {
+    let api_version = effective_api_version(instance_version, physical_version);
+    CapabilitySnapshot {
+        api_version,
+        subgroup: api_version_at_least_1_1(api_version).then(read_subgroup),
+    }
+}
+
+/// `SUBGROUP`・`SUBGROUP_BARRIER` の行が要る subgroup の操作。
+const REQUIRED_SUBGROUP_OPERATIONS: vk::SubgroupFeatureFlags = vk::SubgroupFeatureFlags::from_raw(
+    vk::SubgroupFeatureFlags::BASIC.as_raw()
+        | vk::SubgroupFeatureFlags::VOTE.as_raw()
+        | vk::SubgroupFeatureFlags::ARITHMETIC.as_raw()
+        | vk::SubgroupFeatureFlags::BALLOT.as_raw()
+        | vk::SubgroupFeatureFlags::SHUFFLE.as_raw()
+        | vk::SubgroupFeatureFlags::SHUFFLE_RELATIVE.as_raw()
+        | vk::SubgroupFeatureFlags::QUAD.as_raw(),
+);
+
+/// 能力の表の行の規則。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum VulkanRule {
+    /// 版が 1.1 以上で、`REQUIRED_SUBGROUP_OPERATIONS` をすべて含み、`supportedStages` が `COMPUTE` を含むとき `S1`
+    /// （この背後実装の `dispatch_ex`・`submit` は `Unsupported` を返すので `S2` 以上にしない）。成り立たなければ `Unsupported`。
+    Subgroup,
+    /// 対応付けられるメモリ型・バッファとの適合を確かめておらず、`MemoryOps::allocate` は `Unsupported` を返すので、常に `S1`（根拠なし）。
+    NotYetUsable,
+}
+
+/// Vulkan の能力の表。行の無い鍵は `UNLISTED_FEATURE_QUERY` になる。
+static VULKAN_FEATURE_TABLE: [FeatureRow<VulkanRule>; 3] = [
+    FeatureRow {
+        feature: FEATURE_SUBGROUP,
+        rule: VulkanRule::Subgroup,
+        source: "Vulkan: VkPhysicalDeviceSubgroupProperties",
+    },
+    FeatureRow {
+        feature: FEATURE_SUBGROUP_BARRIER,
+        rule: VulkanRule::Subgroup,
+        source: "Vulkan: VkPhysicalDeviceSubgroupProperties",
+    },
+    FeatureRow {
+        feature: FEATURE_MAPPABLE_PRIMARY_BUFFERS,
+        rule: VulkanRule::NotYetUsable,
+        source: "Vulkan: vkMapMemory (HOST_VISIBLE | HOST_COHERENT memory type)",
+    },
+];
+
+/// 根拠が実行時の問合せで、`S1`（`dispatch_ex`・`submit` は `Unsupported` を返す）か `Unsupported`（`NotSupported`）の値。
+fn runtime_decided(supported: bool) -> CapabilityQuery {
+    if supported {
+        CapabilityQuery {
+            level: CapabilityLevel::S1,
+            unsupported_reason: None,
+            evidence: Some(CapabilityEvidence::RuntimeApi),
+        }
+    } else {
+        CapabilityQuery {
+            level: CapabilityLevel::Unsupported,
+            unsupported_reason: Some(UnsupportedReason::NotSupported),
+            evidence: Some(CapabilityEvidence::RuntimeApi),
+        }
+    }
+}
+
+/// 1 つの行の規則を捕捉した値に当てる。捕捉が成り立たなければ、規則によらず `S0`（理由・根拠なし）。
+fn evaluate(rule: &VulkanRule, snapshot: Option<&CapabilitySnapshot>) -> CapabilityQuery {
+    let Some(snapshot) = snapshot else {
+        return CapabilityQuery {
+            level: CapabilityLevel::S0,
+            unsupported_reason: None,
+            evidence: None,
+        };
+    };
+    match *rule {
+        VulkanRule::Subgroup => runtime_decided(
+            api_version_at_least_1_1(snapshot.api_version)
+                && snapshot.subgroup.is_some_and(|s| {
+                    s.supported_operations
+                        .contains(REQUIRED_SUBGROUP_OPERATIONS)
+                        && s.supported_stages.contains(vk::ShaderStageFlags::COMPUTE)
+                }),
+        ),
+        VulkanRule::NotYetUsable => CapabilityQuery {
+            level: CapabilityLevel::S1,
+            unsupported_reason: None,
+            evidence: None,
+        },
+    }
+}
+
+/// 捕捉した値と表から 1 つの機能の値を決める純粋な関数。下位の API を呼ばない。
+/// `VulkanDevice` の `query`・`query_ex` から呼ばれる。
+fn vulkan_capability_of(
+    snapshot: Option<&CapabilitySnapshot>,
+    feature: FeatureId,
+) -> CapabilityQuery {
+    query_from_table(&VULKAN_FEATURE_TABLE, feature, |rule| {
+        evaluate(rule, snapshot)
+    })
+}
+
 /// native のハンドルの持ち主。`Drop` が子から順に解放する。
 ///
 /// instance を作った時点で作り、device・command pool は作れた順に埋める。`request` の途中で失敗しても
@@ -356,6 +553,15 @@ struct VulkanDevice {
     ownership: DeviceOwnership,
     adapter_name: String,
     limits: LimitsTable,
+    /// 能力の判定の材料。`open_device` が返す device は、版が 1.1 未満でも常に `Some`（版の問合せの失敗は
+    /// `request` が失敗を返す）。`None` は表の関数へ直に渡したときだけ現れ、表の 3 行が `S0` になる。
+    capabilities: Option<CapabilitySnapshot>,
+    /// instance の作成で `ApplicationInfo::api_version` に渡した値。試験が、渡した版を独立の期待値と照らすために持つ。
+    #[cfg(test)]
+    app_api_version: u32,
+    /// `open_device` が選んだ物理 device。device の要る試験が、再列挙せずに同じ物理 device から性質を取り直すために持つ。
+    #[cfg(test)]
+    physical: vk::PhysicalDevice,
     native: Native,
 }
 
@@ -373,13 +579,22 @@ impl fmt::Debug for VulkanDevice {
 
 /// 要求どおりの device を作る。`VulkanDeviceProvider::request` から検査の後に呼ばれる。
 ///
-/// 呼び出しの順は、ローダ → instance → 物理 device の列挙 → 性質・queue family・機能の読み取り →
-/// device → command pool。どこで失敗しても、作り終えた分は `Native` の `Drop` が解放する。
+/// 呼び出しの順は、ローダ → instance の版の問合せ → instance → 物理 device の列挙 → 性質・subgroup の性質・
+/// queue family・機能の読み取り → device → command pool。どこで失敗しても、作り終えた分は `Native` の
+/// `Drop` が解放する。instance の版の問合せの失敗（関数の無い 1.0 のローダを除く）は `vk_failure` で写して返す。
 fn open_device(req: &DeviceRequest) -> Result<VulkanDevice, ContractError> {
     let exhausted = || ContractError::DeviceUnavailable("device counter space is exhausted".into());
     let entry = load_entry()?;
 
-    let app_info = vk::ApplicationInfo::default().api_version(vk::API_VERSION_1_0);
+    // SAFETY: `entry` は `load_entry` が読み込んだローダで、この関数の終わりまで（`Native::_entry` に
+    // 移した後も device が落ちるまで）生きている。`vkEnumerateInstanceVersion` は instance を要らない
+    // 大域の関数で、引数は ash が用意する出力の 1 つだけ（呼び出しの間だけ生きる局所の値）。1.0 のローダで
+    // 関数が無いときは ash が呼ばずに `Ok(None)`（1.0）を返すので、存在しない関数を呼ぶことは無い。呼び出しの失敗は
+    // `request` の失敗として返す。
+    let enumerated = unsafe { entry.try_enumerate_instance_version() };
+    let instance_version = instance_api_version(enumerated)
+        .map_err(|e| vk_failure("enumerate_instance_version", e))?;
+    let app_info = vk::ApplicationInfo::default().api_version(instance_version);
     let instance_info = vk::InstanceCreateInfo::default().application_info(&app_info);
     // SAFETY: `instance_info` と、それが指す `app_info` は呼び出しの間だけ生きる局所の値で、
     // 層・拡張の配列は空（null と 0 件）。`entry` は生きている。
@@ -414,6 +629,34 @@ fn open_device(req: &DeviceRequest) -> Result<VulkanDevice, ContractError> {
         max_dispatch_dims: properties.limits.max_compute_work_group_count,
         max_texture_size: 0,
     };
+
+    let capabilities = Some(capture_capabilities(
+        instance_version,
+        properties.api_version,
+        || {
+            let mut subgroup = vk::PhysicalDeviceSubgroupProperties::default();
+            {
+                let mut properties2 =
+                    vk::PhysicalDeviceProperties2::default().push_next(&mut subgroup);
+                // SAFETY: `native.instance` は生きている instance、`physical` はその instance が列挙した物理 device
+                // で、どちらも `native` が持つ間は有効。`capture_capabilities` は実効の版（instance に指定した版と
+                // 物理 device の版の小さいほう）が 1.1 以上の門を通った後だけこの closure を呼ぶので、
+                // `vkGetPhysicalDeviceProperties2` は core の関数として使える。`properties2` と、その `pNext` がつなぐ
+                // `subgroup` は、この呼び出しの間だけ生きる局所の値で、鎖は `properties2` から `subgroup` の 1 本だけ。
+                // つないだ構造体は `VkPhysicalDeviceProperties2` を拡張できる型だけ（ash の `push_next` が型で縛る）。
+                // 呼び出しが書く先はこの 2 つだけ。
+                unsafe {
+                    native
+                        .instance
+                        .get_physical_device_properties2(physical, &mut properties2)
+                };
+            }
+            SubgroupSnapshot {
+                supported_operations: subgroup.supported_operations,
+                supported_stages: subgroup.supported_stages,
+            }
+        },
+    ));
 
     // SAFETY: `physical` はこの instance の物理 device。
     let families = unsafe {
@@ -454,21 +697,26 @@ fn open_device(req: &DeviceRequest) -> Result<VulkanDevice, ContractError> {
         ownership: DeviceOwnership::ProductIndependent,
         adapter_name,
         limits,
+        capabilities,
+        #[cfg(test)]
+        app_api_version: app_info.api_version,
+        #[cfg(test)]
+        physical,
         native,
     })
 }
 
 impl Capabilities for VulkanDevice {
-    fn query(&self, _feature: FeatureId) -> CapabilityLevel {
-        CapabilityLevel::Unsupported
+    fn query(&self, feature: FeatureId) -> CapabilityLevel {
+        vulkan_capability_of(self.capabilities.as_ref(), feature).level
     }
 
     fn limits(&self) -> &LimitsTable {
         &self.limits
     }
 
-    fn query_ex(&self, _feature: FeatureId) -> CapabilityQuery {
-        UNLISTED_FEATURE_QUERY
+    fn query_ex(&self, feature: FeatureId) -> CapabilityQuery {
+        vulkan_capability_of(self.capabilities.as_ref(), feature)
     }
 }
 
@@ -779,6 +1027,441 @@ mod tests {
                 let r = VulkanDeviceProvider::request(req);
                 assert!(matches!(r, Err(ContractError::DeviceUnavailable(_))));
             }
+        }
+    }
+
+    /// 仕様上の 7 つの subgroup の操作（BASIC・VOTE・ARITHMETIC・BALLOT・SHUFFLE・SHUFFLE_RELATIVE・QUAD）。
+    /// 実装の定数に頼らず、Vulkan の仕様の値（CLUSTERED の 0x40 を除く）を直に書く。
+    fn spec_operations() -> vk::SubgroupFeatureFlags {
+        vk::SubgroupFeatureFlags::from_raw(0x01 | 0x02 | 0x04 | 0x08 | 0x10 | 0x20 | 0x80)
+    }
+
+    /// 実装の `runtime_decided` を使わずに書いた期待値（段階・理由・根拠）。
+    const SUPPORTED_S1: CapabilityQuery = CapabilityQuery {
+        level: CapabilityLevel::S1,
+        unsupported_reason: None,
+        evidence: Some(CapabilityEvidence::RuntimeApi),
+    };
+    const NOT_SUPPORTED: CapabilityQuery = CapabilityQuery {
+        level: CapabilityLevel::Unsupported,
+        unsupported_reason: Some(UnsupportedReason::NotSupported),
+        evidence: Some(CapabilityEvidence::RuntimeApi),
+    };
+
+    fn subgroup(
+        operations: vk::SubgroupFeatureFlags,
+        stages: vk::ShaderStageFlags,
+    ) -> SubgroupSnapshot {
+        SubgroupSnapshot {
+            supported_operations: operations,
+            supported_stages: stages,
+        }
+    }
+
+    fn snapshot(api_version: u32, subgroup: Option<SubgroupSnapshot>) -> CapabilitySnapshot {
+        CapabilitySnapshot {
+            api_version,
+            subgroup,
+        }
+    }
+
+    const ROWS: [FeatureId; 3] = [
+        FEATURE_SUBGROUP,
+        FEATURE_SUBGROUP_BARRIER,
+        FEATURE_MAPPABLE_PRIMARY_BUFFERS,
+    ];
+
+    /// device が保持する物理 device から独立に取得した subgroup の性質で、`open_device` が保持した捕捉値と、device の
+    /// `query`・`query_ex` の subgroup の 2 行と突き合わせる。`open_device` が `pNext` の取得結果を保存し忘れる
+    /// 回帰を、非対応の device でも検出する。独立の取得は `open_device` が選んで device が保持した物理 device のハンドルから行うので、
+    /// 複数の GPU があっても選んだ device と同一で、試験用の instance を別に作らない（漏れる経路が無い）。
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn subgroup_rows_of_an_opened_device_follow_an_independent_query() {
+        let req = DeviceRequest {
+            backend: BackendKind::Vulkan,
+            profile: Profile::ComputeOnly,
+            ownership: DeviceOwnership::ProductIndependent,
+        };
+        let device = open_device(&req).expect("open_device");
+        let instance = &device.native.instance;
+        // SAFETY: `_entry` は `device` が持つ生きているローダ。出力は ash が用意する 1 つだけ。
+        let enumerated = unsafe { device.native._entry.try_enumerate_instance_version() };
+        // ローダの版から、上限 1.3 の規則を直にリテラルで当てた期待値。製品側の関数は使わない。
+        // variant（ビット 29 以上）が 0 以外の版は 1.0 として扱う規則を、試験の中でリテラルで書く。
+        let foreign = |v: u32| (v >> 29) != 0;
+        let loader_version = match enumerated.expect("instance version") {
+            Some(v) if !foreign(v) => v,
+            _ => 1 << 22,
+        };
+        let expected_app_version = if loader_version >= (1 << 22) | (3 << 12) {
+            (1 << 22) | (3 << 12)
+        } else {
+            loader_version
+        };
+        // device が instance の作成で渡した値が、独立の期待値と一致する（1.0 を渡す回帰を検出する）。
+        assert_eq!(device.app_api_version, expected_app_version);
+        let instance_version = device.app_api_version;
+        let physical = device.physical;
+        // SAFETY: `physical` は `open_device` が選んだ、この instance の物理 device。
+        let properties = unsafe { instance.get_physical_device_properties(physical) };
+        let physical_version = if foreign(properties.api_version) {
+            1 << 22
+        } else {
+            properties.api_version
+        };
+        let api_version = instance_version.min(physical_version);
+        let mut subgroup = vk::PhysicalDeviceSubgroupProperties::default();
+        if (
+            vk::api_version_major(api_version),
+            vk::api_version_minor(api_version),
+        ) >= (1, 1)
+        {
+            let mut properties2 = vk::PhysicalDeviceProperties2::default().push_next(&mut subgroup);
+            // SAFETY: `physical` はこの instance の物理 device で、instance と物理 device の版がともに
+            // 1.1 以上なので core の関数として呼べる。`properties2` とつないだ `subgroup` は呼び出しの間だけ
+            // 生きる局所の値で、つなぐ型は `VkPhysicalDeviceProperties2` を拡張できるものだけ。
+            unsafe { instance.get_physical_device_properties2(physical, &mut properties2) };
+        }
+        let held = device.capabilities.expect("capture");
+        assert_eq!(held.api_version, api_version);
+        let held_subgroup = held
+            .subgroup
+            .map(|s| (s.supported_operations.as_raw(), s.supported_stages.as_raw()));
+        let expected_subgroup = ((
+            vk::api_version_major(api_version),
+            vk::api_version_minor(api_version),
+        ) >= (1, 1))
+            .then_some((
+                subgroup.supported_operations.as_raw(),
+                subgroup.supported_stages.as_raw(),
+            ));
+        assert_eq!(held_subgroup, expected_subgroup);
+        let expected = if (
+            vk::api_version_major(api_version),
+            vk::api_version_minor(api_version),
+        ) >= (1, 1)
+            && subgroup.supported_operations.contains(spec_operations())
+            && subgroup
+                .supported_stages
+                .contains(vk::ShaderStageFlags::COMPUTE)
+        {
+            SUPPORTED_S1
+        } else {
+            NOT_SUPPORTED
+        };
+        for key in [FEATURE_SUBGROUP, FEATURE_SUBGROUP_BARRIER] {
+            assert_eq!(device.query_ex(key), expected);
+            assert_eq!(device.query(key), expected.level);
+        }
+    }
+
+    /// instance に指定する版は 1.3 で頭打ちになり、1.0 のローダは 1.0、問合せの失敗はそのまま `Err` で返る。
+    #[test]
+    fn instance_api_version_caps_and_propagates_failures() {
+        let v1_4 = vk::make_api_version(0, 1, 4, 329);
+        let v1_2 = vk::make_api_version(0, 1, 2, 198);
+        assert_eq!(
+            instance_api_version::<()>(Ok(Some(v1_4))),
+            Ok(vk::API_VERSION_1_3)
+        );
+        assert_eq!(instance_api_version::<()>(Ok(Some(v1_2))), Ok(v1_2));
+        // variant が 0 以外のローダの版は 1.0 として扱う（variant 1 の 1.3.0 と 1.4.0）。
+        assert_eq!(
+            instance_api_version::<()>(Ok(Some((1 << 29) | (1 << 22) | (3 << 12)))),
+            Ok(1 << 22)
+        );
+        assert_eq!(
+            instance_api_version::<()>(Ok(Some((1 << 29) | (1 << 22) | (4 << 12)))),
+            Ok(1 << 22)
+        );
+        assert_eq!(
+            instance_api_version::<()>(Ok(None)),
+            Ok(vk::API_VERSION_1_0)
+        );
+        assert_eq!(
+            instance_api_version(Err(vk::Result::ERROR_OUT_OF_HOST_MEMORY)),
+            Err(vk::Result::ERROR_OUT_OF_HOST_MEMORY)
+        );
+    }
+
+    /// subgroup の性質は、実効の版が 1.1 以上のときだけ読まれる。1.0 の側・variant が 0 以外の版では読まれない。
+    #[test]
+    fn capture_reads_subgroup_only_from_1_1() {
+        const V1_0: u32 = 1 << 22;
+        const V1_1: u32 = (1 << 22) | (1 << 12);
+        const V1_3: u32 = (1 << 22) | (3 << 12);
+        let read = || subgroup(spec_operations(), vk::ShaderStageFlags::COMPUTE);
+        let c = capture_capabilities(V1_0, V1_3, || panic!("must not read"));
+        assert_eq!((c.api_version, c.subgroup.is_none()), (V1_0, true));
+        let c = capture_capabilities(V1_3, V1_0, || panic!("must not read"));
+        assert_eq!((c.api_version, c.subgroup.is_none()), (V1_0, true));
+        let c = capture_capabilities(V1_3, V1_1, read);
+        assert_eq!(c.api_version, V1_1);
+        assert!(c.subgroup == Some(read()));
+        let c = capture_capabilities(V1_3, V1_3, read);
+        assert_eq!(c.api_version, V1_3);
+        assert!(c.subgroup == Some(read()));
+        let foreign = (1 << 29) | V1_3;
+        let c = capture_capabilities(V1_3, foreign, || panic!("must not read"));
+        assert_eq!((c.api_version, c.subgroup.is_none()), (V1_0, true));
+        let c = capture_capabilities(foreign, V1_3, || panic!("must not read"));
+        assert_eq!((c.api_version, c.subgroup.is_none()), (V1_0, true));
+    }
+
+    /// 実効の版は両側の小さいほうで、variant が 0 以外の版は 1.0 として扱う。期待値はリテラルで書く。
+    #[test]
+    fn effective_version_is_the_smaller_side_and_ignores_foreign_variants() {
+        const V1_0: u32 = 1 << 22;
+        const V1_1: u32 = (1 << 22) | (1 << 12);
+        const V1_3: u32 = (1 << 22) | (3 << 12);
+        const V1_3_250: u32 = V1_3 | 250;
+        const V1_1_5: u32 = V1_1 | 5;
+        // variant 1（ビット 29）の 1.3.0。
+        const FOREIGN_1_3: u32 = (1 << 29) | V1_3;
+        assert_eq!(effective_api_version(V1_0, V1_3), V1_0);
+        assert_eq!(effective_api_version(V1_3, V1_0), V1_0);
+        assert_eq!(effective_api_version(V1_1, V1_3), V1_1);
+        assert_eq!(effective_api_version(V1_3, V1_1), V1_1);
+        assert_eq!(effective_api_version(V1_3, V1_3), V1_3);
+        assert_eq!(effective_api_version(V1_1_5, V1_1), V1_1);
+        assert_eq!(effective_api_version(V1_3_250, V1_3), V1_3);
+        assert_eq!(effective_api_version(V1_3, V1_3_250), V1_3);
+        assert_eq!(effective_api_version(FOREIGN_1_3, V1_3), V1_0);
+        assert_eq!(effective_api_version(V1_3, FOREIGN_1_3), V1_0);
+    }
+
+    /// 1.1 以上の門は major・minor で決まり、patch は影響せず、variant が 0 以外は閉じる。
+    #[test]
+    fn subgroup_gate_opens_from_1_1_and_closes_for_foreign_variants() {
+        const V1_0: u32 = 1 << 22;
+        const V1_0_9: u32 = V1_0 | 9;
+        const V1_1: u32 = (1 << 22) | (1 << 12);
+        const V1_3_250: u32 = (1 << 22) | (3 << 12) | 250;
+        const V2_0: u32 = 2 << 22;
+        const FOREIGN_1_3: u32 = (1 << 29) | (1 << 22) | (3 << 12);
+        assert!(!api_version_at_least_1_1(V1_0));
+        assert!(!api_version_at_least_1_1(V1_0_9));
+        assert!(api_version_at_least_1_1(V1_1));
+        assert!(api_version_at_least_1_1(V1_3_250));
+        assert!(api_version_at_least_1_1(V2_0));
+        assert!(!api_version_at_least_1_1(FOREIGN_1_3));
+        assert!(!api_version_at_least_1_1(0));
+    }
+
+    /// 上限 1.3 の丸めは minor で決まる。1.3.250 は 1.3.0 になり、1.2.198 と 1.3 未満の patch は残る。
+    #[test]
+    fn clamp_uses_major_minor_and_ignores_foreign_variants() {
+        const V1_1: u32 = (1 << 22) | (1 << 12);
+        const V1_2_198: u32 = (1 << 22) | (2 << 12) | 198;
+        const V1_3: u32 = (1 << 22) | (3 << 12);
+        const V1_3_250: u32 = V1_3 | 250;
+        const V2_0: u32 = 2 << 22;
+        const FOREIGN_1_4: u32 = (1 << 29) | (1 << 22) | (4 << 12);
+        assert_eq!(clamp_api_version(V1_3), V1_3);
+        assert_eq!(clamp_api_version(V1_1), V1_1);
+        assert_eq!(clamp_api_version(V1_2_198), V1_2_198);
+        assert_eq!(clamp_api_version(V1_3_250), V1_3);
+        assert_eq!(clamp_api_version(V2_0), V1_3);
+        assert_eq!(clamp_api_version(FOREIGN_1_4), 1 << 22);
+    }
+
+    /// subgroup の 2 行は、版が 1.1 以上で 7 つの操作をすべて含み、`COMPUTE` を含むときだけ `S1` になる（DEV-84）。
+    #[test]
+    fn subgroup_rows_follow_the_version_operations_and_stages() {
+        let full = subgroup(spec_operations(), vk::ShaderStageFlags::COMPUTE);
+        for f in [FEATURE_SUBGROUP, FEATURE_SUBGROUP_BARRIER] {
+            assert_eq!(
+                vulkan_capability_of(Some(&snapshot(vk::API_VERSION_1_1, Some(full))), f),
+                SUPPORTED_S1
+            );
+            assert_eq!(
+                vulkan_capability_of(Some(&snapshot(vk::API_VERSION_1_3, Some(full))), f),
+                SUPPORTED_S1
+            );
+            assert_eq!(
+                vulkan_capability_of(Some(&snapshot(vk::API_VERSION_1_0, Some(full))), f),
+                NOT_SUPPORTED
+            );
+            assert_eq!(
+                vulkan_capability_of(Some(&snapshot(vk::API_VERSION_1_3, None)), f),
+                NOT_SUPPORTED
+            );
+            let without_compute = subgroup(
+                spec_operations(),
+                vk::ShaderStageFlags::FRAGMENT | vk::ShaderStageFlags::VERTEX,
+            );
+            assert_eq!(
+                vulkan_capability_of(
+                    Some(&snapshot(vk::API_VERSION_1_3, Some(without_compute))),
+                    f
+                ),
+                NOT_SUPPORTED
+            );
+            for missing in [
+                vk::SubgroupFeatureFlags::BASIC,
+                vk::SubgroupFeatureFlags::VOTE,
+                vk::SubgroupFeatureFlags::ARITHMETIC,
+                vk::SubgroupFeatureFlags::BALLOT,
+                vk::SubgroupFeatureFlags::SHUFFLE,
+                vk::SubgroupFeatureFlags::SHUFFLE_RELATIVE,
+                vk::SubgroupFeatureFlags::QUAD,
+            ] {
+                let partial = subgroup(spec_operations() & !missing, vk::ShaderStageFlags::COMPUTE);
+                assert_eq!(
+                    vulkan_capability_of(Some(&snapshot(vk::API_VERSION_1_3, Some(partial))), f),
+                    NOT_SUPPORTED,
+                    "{:#x}",
+                    missing.as_raw()
+                );
+            }
+        }
+    }
+
+    /// バッファの対応付けの行は、捕捉が成り立てば版と subgroup の性質によらず `S1`（根拠なし）で、`S2` 以上にならない（DEV-84）。
+    #[test]
+    fn mappable_is_s1_whenever_the_capture_holds() {
+        for s in [
+            snapshot(vk::API_VERSION_1_0, None),
+            snapshot(
+                vk::API_VERSION_1_3,
+                Some(subgroup(
+                    vk::SubgroupFeatureFlags::BASIC,
+                    vk::ShaderStageFlags::FRAGMENT,
+                )),
+            ),
+        ] {
+            let q = vulkan_capability_of(Some(&s), FEATURE_MAPPABLE_PRIMARY_BUFFERS);
+            assert_eq!(q.level, CapabilityLevel::S1);
+            assert_eq!(q.unsupported_reason, None);
+            assert_eq!(q.evidence, None);
+        }
+    }
+
+    /// 捕捉が無い（`None`）とき表の 3 行が `S0`（理由・根拠なし）になり、行の無い鍵は `UNLISTED_FEATURE_QUERY` のまま（DEV-84）。公開 API からは届かず、表の関数に `None` を渡したときの値。
+    #[test]
+    fn missing_capture_gives_s0_on_the_rows() {
+        let failed: Option<CapabilitySnapshot> = None;
+        for f in ROWS {
+            let q = vulkan_capability_of(failed.as_ref(), f);
+            assert_eq!(q.level, CapabilityLevel::S0, "{f:?}");
+            assert_eq!(q.unsupported_reason, None, "{f:?}");
+            assert_eq!(q.evidence, None, "{f:?}");
+        }
+        for &key in fandhe_silicon_core::feature_key::FEATURE_QUERY_KEYS {
+            if !ROWS.contains(&key) {
+                assert_eq!(
+                    vulkan_capability_of(None, key),
+                    fandhe_silicon_core::capability_table::UNLISTED_FEATURE_QUERY,
+                    "{key:?}"
+                );
+            }
+        }
+    }
+
+    fn snapshots() -> Vec<Option<CapabilitySnapshot>> {
+        let mut all = vec![None];
+        for v in [
+            vk::API_VERSION_1_0,
+            vk::API_VERSION_1_1,
+            vk::API_VERSION_1_3,
+        ] {
+            for sg in [
+                None,
+                Some(subgroup(spec_operations(), vk::ShaderStageFlags::COMPUTE)),
+                Some(subgroup(
+                    vk::SubgroupFeatureFlags::BASIC,
+                    vk::ShaderStageFlags::COMPUTE,
+                )),
+            ] {
+                all.push(Some(snapshot(v, sg)));
+            }
+        }
+        all
+    }
+
+    /// どの鍵・捕捉の値の組でも、`S0`・`S1`・`Unsupported` だけが返り、`S3` 以上は返らない（DEV-89）。
+    #[test]
+    fn no_key_returns_s3_or_above() {
+        for &key in fandhe_silicon_core::feature_key::FEATURE_QUERY_KEYS {
+            for s in snapshots() {
+                let q = vulkan_capability_of(s.as_ref(), key);
+                assert!(
+                    matches!(
+                        q.level,
+                        CapabilityLevel::S0 | CapabilityLevel::S1 | CapabilityLevel::Unsupported
+                    ),
+                    "{key:?} {q:?}"
+                );
+            }
+        }
+    }
+
+    /// 表に行の無い鍵は、どの捕捉の値でも core の `UNLISTED_FEATURE_QUERY` と等しい値を返す。
+    #[test]
+    fn keys_without_a_row_are_unlisted() {
+        let mut unlisted = 0;
+        for &key in fandhe_silicon_core::feature_key::FEATURE_QUERY_KEYS {
+            if fandhe_silicon_core::capability_table::find_row(&VULKAN_FEATURE_TABLE, key).is_none()
+            {
+                unlisted += 1;
+                for s in snapshots() {
+                    assert_eq!(
+                        vulkan_capability_of(s.as_ref(), key),
+                        fandhe_silicon_core::capability_table::UNLISTED_FEATURE_QUERY,
+                        "{key:?}"
+                    );
+                }
+            }
+        }
+        assert_eq!(
+            unlisted,
+            fandhe_silicon_core::feature_key::FEATURE_QUERY_KEYS.len() - ROWS.len()
+        );
+    }
+
+    /// 鍵の一覧の外の ID は、どの捕捉の値でも core の `UNLISTED_FEATURE_QUERY` と等しい値を返す。
+    #[test]
+    fn ids_outside_the_key_list_are_unlisted() {
+        for id in [
+            FeatureId("feature:subgroup"),
+            FeatureId("feature:SUBGROUP "),
+            FeatureId("feature:SUBGRUOP"),
+            FeatureId("feature:not-a-feature"),
+            FeatureId(""),
+        ] {
+            assert!(
+                !fandhe_silicon_core::feature_key::FEATURE_QUERY_KEYS.contains(&id),
+                "{id:?}"
+            );
+            for s in snapshots() {
+                assert_eq!(
+                    vulkan_capability_of(s.as_ref(), id),
+                    fandhe_silicon_core::capability_table::UNLISTED_FEATURE_QUERY,
+                    "{id:?}"
+                );
+            }
+        }
+    }
+
+    /// 表は core の共通の規則の検査（鍵の一覧との突き合わせと、問合せの値）を通る（DEV-87）。
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn table_passes_the_common_checks() {
+        use fandhe_silicon_core::capability_table_check::{check_table_keys, check_table_queries};
+        use fandhe_silicon_core::feature_key::FEATURE_QUERY_KEYS;
+
+        assert_eq!(
+            check_table_keys(&VULKAN_FEATURE_TABLE, FEATURE_QUERY_KEYS),
+            Ok(())
+        );
+        for s in snapshots() {
+            assert_eq!(
+                check_table_queries(&VULKAN_FEATURE_TABLE, FEATURE_QUERY_KEYS, |rule| {
+                    evaluate(rule, s.as_ref())
+                }),
+                Ok(())
+            );
         }
     }
 }
