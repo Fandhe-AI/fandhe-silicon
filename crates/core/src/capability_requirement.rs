@@ -6,7 +6,7 @@
 //! `ContractError::CapabilityInsufficient` で返す。段階の比較は `satisfies` が行う。
 //! 宣言の誤り（`InvalidArgument`）と能力の不足（`CapabilityInsufficient`）は別の関数が返すので、
 //! 呼び出し側はその間にほかの検査を挟める。
-//! 試験用の device（`stub_device`）の作る操作と記録の操作がこの関数を呼ぶ。feature の条件は無い。
+//! この関数群は feature の条件なしで公開される。
 
 use crate::capability::{Capabilities, CapabilityLevel, FeatureId};
 use crate::error::ContractError;
