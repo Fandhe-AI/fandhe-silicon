@@ -52,7 +52,7 @@ bin `clock-resolution` は `Instant::now()` を 1,000,000 回続けて読み、�
 | `distinct_differences_return_a_failure_to_allocate_the_copy`（`src/lib.rs`） | 値の写しの領域を確保できないと、差を作らずに `Allocation`。確保を求めた長さは `[5]` |
 | `distinct_differences_return_a_failure_to_allocate_the_differences`（`src/lib.rs`） | 差の列の領域を確保できないと `Allocation`。確保を求めた長さは `[5, 3]` |
 | `adjacent_differences_return_a_failure_to_allocate_the_differences`（`src/lib.rs`） | 差の列の領域を確保できないと `Allocation`。確保を求めた長さは `[2]` |
-| `json_strings_are_written_with_the_same_bytes_as_push_string`（`src/lib.rs`） | 出力へ直に書く文字列は、代表の入力（引用符・逆斜線・制御文字・非 ASCII）と、全 Unicode スカラー値の 1 文字ずつで、`measure_perf::json::push_string` と同じバイト |
+| `json_strings_are_written_with_the_expected_bytes`（`src/lib.rs`） | 出力へ直に書く文字列は、代表の入力（引用符・逆斜線・制御文字・非 ASCII）の固定の期待のバイトと一致し、全 Unicode スカラー値の 1 文字ずつで `measure_perf::json::push_string` と同じバイト（規則は `measure_perf::json::escape_string_with` の 1 か所） |
 | `the_summary_line_of_fixed_readings_is_the_fixed_text` | 1 万個の固定の読みの 1 行を、全文の字句と末尾の改行で照らす |
 | `an_argument_list_longer_than_its_declared_length_is_returned_whole` | 実際の要素数（3）より短い長さ（1）を名乗る引数の列でも、全要素が順に返る |
 | `an_unallocatable_argument_count_is_an_allocation_error` | 長さ `usize::MAX` を名乗る引数の列は、panic せずに `Allocation` |

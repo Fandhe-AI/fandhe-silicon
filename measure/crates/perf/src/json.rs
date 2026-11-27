@@ -6,29 +6,52 @@
 use crate::stats::MAX_EXACT_NS;
 use std::fmt::Write;
 
-/// JSON の文字列リテラル（引用符つき）を `out` に足す。
+/// JSON の文字列リテラル（引用符つき）を断片ごとに `sink` へ渡す。エスケープの規則の唯一の置き場。
 ///
-/// `"`・`\`・制御文字・非 ASCII をエスケープする。BMP の外の文字はサロゲート対で出す。
-pub fn push_string(out: &mut String, s: &str) {
-    out.push('"');
+/// [`push_string`]（`String` への追記）と、`measure-clock-resolution` の `Write` への直接の書き出しが
+/// 共有する。確保しない（`\uXXXX` は 6 バイトの配列で組む）。`sink` が失敗したらそこで止めて返す。
+///
+/// `"`・`\`・`\n`・`\r`・`\t` は短い形、ASCII の非制御文字はそのまま、それ以外（制御文字・DEL・非 ASCII）は
+/// UTF-16 の単位ごとに `\u` + 小文字 16 進 4 桁で出す（BMP の外の文字はサロゲート対）。
+pub fn escape_string_with<E>(
+    s: &str,
+    mut sink: impl FnMut(&str) -> Result<(), E>,
+) -> Result<(), E> {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    sink("\"")?;
+    let mut utf8 = [0u8; 4];
     for c in s.chars() {
         match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if c.is_ascii() && !c.is_ascii_control() => out.push(c),
+            '"' => sink("\\\"")?,
+            '\\' => sink("\\\\")?,
+            '\n' => sink("\\n")?,
+            '\r' => sink("\\r")?,
+            '\t' => sink("\\t")?,
+            c if c.is_ascii() && !c.is_ascii_control() => sink(c.encode_utf8(&mut utf8))?,
             c => {
-                let mut buf = [0u16; 2];
-                for unit in c.encode_utf16(&mut buf) {
-                    // String への書き込みは失敗しない。
-                    let _ = write!(out, "\\u{unit:04x}");
+                let mut units = [0u16; 2];
+                for &unit in c.encode_utf16(&mut units).iter() {
+                    let mut buf = *b"\\u0000";
+                    for (i, slot) in buf[2..].iter_mut().enumerate() {
+                        *slot = HEX[usize::from((unit >> (12 - 4 * i)) & 0xf)];
+                    }
+                    // buf は ASCII だけなので UTF-8 として常に正しい。
+                    sink(core::str::from_utf8(&buf).unwrap_or(""))?;
                 }
             }
         }
     }
-    out.push('"');
+    sink("\"")
+}
+
+/// JSON の文字列リテラル（引用符つき）を `out` に足す。
+///
+/// 規則は [`escape_string_with`]。出力は ASCII だけになる。
+pub fn push_string(out: &mut String, s: &str) {
+    let _ = escape_string_with(s, |piece| {
+        out.push_str(piece);
+        Ok::<(), core::convert::Infallible>(())
+    });
 }
 
 /// 整数または `null`（取得不能）を `out` に足す。
