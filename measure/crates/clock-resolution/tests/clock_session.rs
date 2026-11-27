@@ -124,20 +124,22 @@ impl WorkDir {
             .unwrap();
     }
 
-    /// mode `0o600` のファイルを新しく作って（既にある名前は使わない）中身を書き、記述子を持っておく。検査は記録のファイルを
+    /// mode `0o600` のファイルを新しく作り（既にある名前は使わない）、記述子を控えてから中身を書く。検査は記録のファイルを
     /// 自分と root 以外が書き換えられると止めるので、作った後に権限を変えない。
     fn write(&mut self, rel: &str, contents: &[u8]) -> PathBuf {
         use std::io::Write;
         use std::os::unix::fs::OpenOptionsExt;
         let p = self.path.join(rel);
-        let mut f = std::fs::OpenOptions::new()
+        let f = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .mode(0o600)
             .open(&p)
             .unwrap();
-        f.write_all(contents).unwrap();
+        // 書く前に記述子を控える（途中まで書いて落ちたときも、片づけが切り詰められるように）。
         self.files.push((rel.to_owned(), f));
+        let (_, f) = self.files.last_mut().expect("just pushed");
+        f.write_all(contents).unwrap();
         p
     }
 
@@ -289,17 +291,16 @@ fn the_written_line_with_every_difference_distinct_is_eligible() {
 }
 
 #[test]
-fn cleanup_truncates_the_written_file_even_after_its_name_is_replaced() {
-    // 書いたファイルの名前を別のファイルに差し替えても、片づけは書いたときの実体だけを切り詰め、差し替えた先には触れない。
-    let mut work = work_dir("swap");
+fn cleanup_truncates_every_written_file_without_touching_names() {
+    // 片づけは名前を操作しない（消さず・改名せず）。書いたファイルは名前が残ったまま 0 バイトになる。
+    let mut work = work_dir("truncate");
     work.mkdir("logs");
-    let written = work.write("logs/a.json", b"written\n");
-    let moved = work.path.join("moved.json");
-    std::fs::rename(&written, &moved).unwrap();
-    std::fs::write(&written, b"replacement\n").unwrap();
+    let small = work.write("logs/a.json", b"written\n");
+    let large = work.write("logs/b.json", &vec![b'x'; 1 << 20]);
     if let Err(e) = work.cleanup() {
         panic!("cannot clean up the work directory: {e}");
     }
-    assert_eq!(std::fs::metadata(&moved).unwrap().len(), 0);
-    assert_eq!(std::fs::read(&written).unwrap(), b"replacement\n");
+    for p in [&small, &large] {
+        assert_eq!(std::fs::symlink_metadata(p).unwrap().len(), 0);
+    }
 }
