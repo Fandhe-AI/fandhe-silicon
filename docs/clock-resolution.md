@@ -180,7 +180,7 @@ TASK-2950 の 4/4（#8401）として、ここまでの成果物を、device に
 | 3 | GPU の時計の bin の試験が通る | 同じコマンドの bin `gpu-resolution` の単体試験、`-- --list --ignored` | `ok. 139 passed; 0 failed; 1 ignored`。ignore は device の要る `gpu_tests::the_device_run_writes_one_record` の 1 本 |
 | 4 | 要素数 1 の加算の投入の時刻の試験が通る | `cargo test --manifest-path measure/Cargo.toml --locked -p measure-metal-gemm-arm --test single_element_add_gpu_times` | `ok. 1 passed; 0 failed; 2 ignored`（ignore はソースを読む試験と device で投入する試験） |
 | 5 | unsafe の個数 | 同 `--test unsafe_count` | `ok. 5 passed; 0 failed; 0 ignored` |
-| 6 | probe からの環境の断面と run の記録の試験が通る | `cargo test --manifest-path measure/Cargo.toml --locked -p measure-perf` の lib の単体試験・`tests/record.rs`・`tests/repeat.rs` | `ok. 41 passed; 0 failed; 0 ignored`・`ok. 26 passed; 0 failed; 1 ignored`（ignore は umask 000 の子として起こす入口）・`ok. 6 passed; 0 failed; 0 ignored` |
+| 6 | probe の JSON からの環境の断面と run の記録の試験が通る | `cargo test --manifest-path measure/Cargo.toml --locked -p measure-perf` の `tests/probe.rs`・`tests/record.rs`・`tests/repeat.rs` | `ok. 13 passed; 0 failed; 0 ignored`・`ok. 26 passed; 0 failed; 1 ignored`（ignore は umask 000 の子として起こす入口）・`ok. 6 passed; 0 failed; 0 ignored` |
 | 7 | 回の記録の形と、回・run・時計の 1 行の突き合わせの回帰テストが通る | `make test-session-record-check`、`make test-perf-record-check` | `passed: 149, failed: 0`、`passed: 446, failed: 0` |
 | 8 | CI | `gh run view 45923690786 --json headSha,conclusion,jobs` | headSha は `77a12c1348763799ec521df0165a0fd0f8371489`、conclusion は `success`。`make verify (fmt + clippy + test)`・`make verify + build-profiles (macos-latest)`・`make deny (cargo-deny)`・`ci-complete` の conclusion はいずれも `success` |
 
