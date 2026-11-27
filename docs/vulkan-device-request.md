@@ -186,3 +186,13 @@ ok: all 3 configurations match
 | 同じ節の「呼ぶ Vulkan の関数は 1.0 core のものだけ」 | 上の行の (b) のとおり、版が 1.1 以上のときに `get_physical_device_properties2` も呼ぶ | `grep -n 'get_physical_device_properties2' crates/contract/src/backend_vulkan.rs` |
 | 同じ節の device の値の表の `query` / `query_ex` の行（全部 `Unsupported` / `UNLISTED_FEATURE_QUERY`） | `FEATURE_SUBGROUP`・`FEATURE_SUBGROUP_BARRIER`・`FEATURE_MAPPABLE_PRIMARY_BUFFERS` の 3 行は能力の表の規則の値。ほかの鍵は今も `UNLISTED_FEATURE_QUERY` | `grep -n 'static VULKAN_FEATURE_TABLE' crates/contract/src/backend_vulkan.rs` |
 | 「完了の条件の確かめ（5/5）」の表の 2 の行（11 passed） | 同じコマンドの今の値は、`--features backend-vulkan` で 22 passed・1 ignored、`--features backend-vulkan,test-support` で 42 passed・1 ignored。名前の絞り `backend_vulkan` は `backend_vulkan::tests` のほか、feature `test-support` の裏の子モジュール `backend_vulkan::spirv_operands` の試験も拾う（その分が 2 つ目の値の差）。`backend_vulkan::tests` の `#[test]` は作成時の 11 本から、足した分を含めて 23 本（`test-support` の裏の 1 本を除く。うち `#[ignore]` の device の要る試験 1 本）。足した本数の内訳は、通常の試験 11 本・`#[ignore]` 1 本・`test-support` の裏の 1 本（`table_passes_the_common_checks`）の計 13 本で、足した試験の一覧は [vulkan-capability-query](vulkan-capability-query.md) の 1/3 の節 | `cargo test -p fandhe-silicon-contract --features backend-vulkan --lib backend_vulkan` |
+
+## 今の値の補い（base 6c0ebb63）
+
+上の節の値のうち、TASK-327 の 1/3 で変わったもの。上の節の表の行と「今の値の補い（base 048a922c）」の節は作成時の記録のまま書き換えず、現行の値はこの節だけに書く。所在の詳細は [vulkan-buffer-pool](vulkan-buffer-pool.md)。
+
+| 節と値 | 今の値 | 確かめ方 |
+| ------ | ------ | -------- |
+| 「device の取得と診断（2/5）」の device の値の表の `limits()` の行（`max_buffer_bytes` は 0） | 実効の版が 1.3 以上なら `maxStorageBufferRange`・`maxBufferSize`・`maxMemoryAllocationSize` の最小、1.3 未満なら 0。`get_physical_device_properties2`（`pNext` に maintenance3・maintenance4 の性質）は版が 1.3 以上のときだけ呼ぶ。物理 device のメモリ型も `get_physical_device_memory_properties` で 1 回だけ読む | `grep -n 'fn capture_buffer_limits\|get_physical_device_memory_properties' crates/contract/src/backend_vulkan.rs` |
+| 同じ表の `memory()` の行（`allocate`・`upload`・`download_blocking` は `Unsupported`、`free` は何もしない） | `allocate`・`upload`・`download_blocking`・`free` は [vulkan-buffer-pool](vulkan-buffer-pool.md) の 1/3 の節のとおり。`download_async` は callback を `Unsupported` で 1 回呼ぶ（変わらない） | `grep -n 'fn allocate\|fn upload\|fn download_blocking\|fn download_async\|fn free' crates/contract/src/backend_vulkan.rs` |
+| 「device の要る試験（4/5）」の表の `memory_and_queue_operations_are_unsupported` の行 | 試験の名前は `allocate_follows_the_limit_and_queue_operations_are_unsupported`。上限が 4 以上なら 4 バイトの `allocate` が通って `free` し、0 なら `InvalidArgument`。`queue().submit` が `Unsupported`、`queue().max_buffer_bytes()` が `limits().max_buffer_bytes` と等しいことは変わらない | `grep -n 'fn allocate_follows_the_limit' crates/contract/tests/backend_vulkan_device.rs` |
