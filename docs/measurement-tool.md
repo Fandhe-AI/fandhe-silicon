@@ -288,7 +288,7 @@ run ごとの記録を読んで run 間の集計を標準出力に出すコマ�
 - crate `measure/crates/cpu-ops-arm`（package `measure-cpu-ops-arm`、bin `cpu-ops-arm`）。測定専用の別 workspace `measure/` の member
 - 依存は path のみ: `fandhe-silicon-contract`（`default-features = false`、feature は `cpu-ops` だけ。`test-support`・`fault-injection` は有効にしない）、`fandhe-silicon-core`（`test-support`。入力の生成器 `parity::gemm_inputs` を使う）、`measure-perf`。`measure-perf` の Cargo.toml は変えていない。外部 crate の依存は無い
 - 向きは測定 → 製品の一方向のまま。`crates/` は変えていない
-- 本文は `src/lib.rs`（引数の解析 `parse_args`・測定と書き出し `run`・照合 `check_known_output`）、入口は `src/main.rs`、公開テストは `tests/arms.rs`
+- 本文は `src/lib.rs`（引数の解析 `parse_args`・測定と書き出し `run`・照合 `check_known_output`）、probe の起動は `src/probe.rs`（TASK-2962）、入口は `src/main.rs`、公開テストは `tests/arms.rs`・`tests/probe.rs`（共有の部品は `tests/common/mod.rs`）
 
 ### 腕
 
@@ -305,7 +305,16 @@ run ごとの記録を読んで run 間の集計を標準出力に出すコマ�
 
 ### 引数
 
-`--run-id <id>`（必須。腕ごとの run の ID は `<id>-<腕の名前>`）、`--out-dir <dir>`（必須。呼び手が作る）、`--session-ref <id>`（省略時は回に属さない予約語）、`--repo-commit <40 桁>`、`--cpu <名前>`、`--os-version <版>`、`--rustc-version <版>`。`--cold`・`--warmup`・`--measured` は回数を変える試験用の口。不正な引数・未知の引数・重複は標準エラーに英語 1 行を出して非ゼロで終える。測る前に出力先の存在と 10 ファイルの不在を確かめ、既存のファイルは上書きしない。
+`--run-id <id>`（必須。腕ごとの run の ID は `<id>-<腕の名前>`）、`--out-dir <dir>`（必須。呼び手が作る）、`--probe-script <パス>`（必須。`scripts/metal-session.sh` のパス。空は拒否）、`--session-ref <id>`（省略時は回に属さない予約語）、`--repo-commit <40 桁>`、`--cpu <名前>`、`--os-version <版>`、`--rustc-version <版>`。`--cold`・`--warmup`・`--measured` は回数を変える試験用の口。不正な引数・未知の引数・重複は標準エラーに英語 1 行を出して非ゼロで終える。測る前に出力先の存在と 10 ファイルの不在を確かめ、既存のファイルは上書きしない。
+
+### 環境の断面（TASK-2962）
+
+腕ごとに、測定の直前と直後に `<--probe-script> probe` を起動し、標準出力を `measure_perf::probe::env_snapshot_from_probe` に渡して、記録の `environment.before`・`after` を作る（欄は時刻・電源・低電力モード・熱の警告・負荷平均）。`clock-resolution` の `gpu-resolution` と同じ形である。
+
+- 起動は固定の `/bin/sh` の包み（`exec "$0" "$@"`）で、パスと引数は位置パラメータで渡す（文字列に連結しない）。相対パスは絶対パスにしてから起動する。標準入力・標準エラーは捨て、標準出力は 64 KiB（`PROBE_MAX_BYTES`）まで、待つ時間は 60 秒（`PROBE_TIMEOUT`）まで。`gpu-resolution` のプロセスグループの見張りは持たず、時間切れ・上限超えでは子（包みが `exec` したスクリプト）だけを止める
+- 終了コードが 0 でない・出力が上限を超える・時間切れ・起動できない・断面を作れない（JSON の不正・欄の欠け・`unavailable` が空でない）・前の probe の時刻が測定の開始より後、または後の probe の時刻が測定の終了より前、のいずれでも、記録を 1 つも書かずに非ゼロで終える。10 腕の測定と 20 回の probe がすべて成功した後にだけ、10 ファイルを書く
+- 失敗の文言は固定の英語で、環境の値・probe の中身・パスを含まない
+- 測る腕・入力・出力の sha256 の照合・記録のほかの欄は変えていない
 
 ### 出力の読み方
 
@@ -316,9 +325,9 @@ run ごとの記録を読んで run 間の集計を標準出力に出すコマ�
 
 ### 確かめ方
 
-- `make measure-verify`: `tests/arms.rs` が、10 ファイルが読めて `label`・`machine_combination`・`task_ids` が決めた値であること、既定の回数、腕の名前が 10 個で重複しないこと、入力の sha256、照合の関数が有効なときだけ値の違いで失敗すること（陽性対照）、不正な引数・存在しない出力先・既存のファイルで失敗することを確かめる。aarch64 を要求しない
-- 実走: `cargo run --release --manifest-path measure/Cargo.toml -p measure-cpu-ops-arm -- --run-id <id> --out-dir <dir>` で出た 10 ファイルを `scripts/perf-record-check.sh <ファイル>` に通す
-- 回の検査: 腕の記録は `adapter_backend` などが取得不能の形で、`environment.before`・`after` は時刻だけなので、`scripts/perf-record-check.sh --session <回> <run>` に run として渡すと除外される（`power-not-ac`・`unavailable-field`）。`--session` には回の記録だけを渡し、`run_ids` の各 ID の `runs/<ID>.json` の実在を見る
+- `make measure-verify`: `tests/arms.rs` が、10 ファイルが読めて（偽の probe を差して流す） `label`・`machine_combination`・`task_ids` が決めた値であること、既定の回数、腕の名前が 10 個で重複しないこと、入力の sha256、照合の関数が有効なときだけ値の違いで失敗すること（陽性対照）、不正な引数（`--probe-script` の欠け・空を含む）・存在しない出力先・既存のファイルで失敗することを確かめる。`tests/probe.rs` が、偽の probe で成功のとき断面の欄が probe の値になり（前 ≤ 開始 ≤ 終了 ≤ 後）、終了コード非 0・直後だけの失敗・出力の上限超え・壊れた JSON・`unavailable`・時刻が測定を挟まない・スクリプトが無い、のとき記録を書かないこと、時間切れの probe を止めて失敗にすることを確かめる。aarch64 を要求しない
+- 実走: `cargo run --release --manifest-path measure/Cargo.toml -p measure-cpu-ops-arm -- --run-id <id> --out-dir <dir> --probe-script scripts/metal-session.sh` で出た 10 ファイルを `scripts/perf-record-check.sh <ファイル>` に通す
+- 回の検査: 腕の記録は `adapter_backend` などが取得不能の形で、`environment.before`・`after` は probe の値で入る（TASK-2962。電源などの欄が null になることによる `unavailable-field` はこの段で無くなる）。ほかの欄の取得不能の形で除外されるかは、`scripts/perf-record-check.sh --session <回> <run>` の判定の行で確かめる。`--session` には回の記録だけを渡し、`run_ids` の各 ID の `runs/<ID>.json` の実在を見る
 - run 間の集計: `across-runs` は渡したファイルだけを集計し、腕の違いを見ない。同じ腕の run の記録だけを渡す
 
 ## 本リポでの反映の方針

@@ -8,8 +8,10 @@
 //! aarch64 で `neon` が有効なビルドでは、simd の腕の出力の sha256 を既知の値と照合し、
 //! 一致しなければその腕の記録を書かずに失敗する（[`check_known_output`]）。
 //! GPU 時間は無く、記録の `gpu_ns` は取得不能の形で出る。
+//! 環境の断面（開始・終了）は、腕ごとの測定の直前・直後に `scripts/metal-session.sh probe` を起動して作る（[`probe::run_probe`]）。
+//! probe が失敗する・出力が上限を超える・断面を作れない・前後の probe の時刻が測定を挟まないときは、記録を 1 つも書かずに失敗する。
 //!
-//! spec との対応: `docs/spec/05-tasks.md` の TASK-2960（ポインタのみ）。
+//! spec との対応: `docs/spec/05-tasks.md` の TASK-2960・TASK-2962（ポインタのみ）。
 
 use fandhe_silicon_contract::cpu_ops::{CpuOps, DefaultCpuOps, UnaryElementwiseOp};
 use fandhe_silicon_core::hash::sha256_bytes;
@@ -17,6 +19,7 @@ use fandhe_silicon_core::parity::gemm_inputs::{
     GEMM_INPUT_SEED, GemmGateRow, SplitMix64, generate_f32,
 };
 use measure_perf::PerfError;
+use measure_perf::probe::{ProbeError, env_snapshot_from_probe};
 use measure_perf::record::{
     AdapterBackend, BackendEnv, Body, BuildProfile, CommitSha, DeviceName, EnvSnapshot, Envelope,
     Environment, Evidence, HashTable, Id, Label, Machine, MachineCombination, Name, OptionToken,
@@ -31,6 +34,8 @@ use std::hint::black_box;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+pub mod probe;
 
 /// 記録の `task_ids` に載せるタスクの ID。
 pub const TASK_ID: &str = "TASK-2960";
@@ -186,6 +191,12 @@ pub enum ArmError {
     OutputMismatch,
     /// 既知の出力の表に無いケース。
     UnknownCase,
+    /// probe を起動できない・終了コードが 0 でない・出力が上限を超える・時間切れ。
+    Probe,
+    /// probe の出力から環境の断面を作れない。
+    Snapshot(ProbeError),
+    /// 前後の probe の時刻が測定の区間を挟まない。
+    ProbeTime,
 }
 
 impl fmt::Display for ArmError {
@@ -204,6 +215,9 @@ impl fmt::Display for ArmError {
             Self::OutputFailed => f.write_str("failed to write to standard output"),
             Self::OutputMismatch => f.write_str("output sha256 differs from the known value"),
             Self::UnknownCase => f.write_str("no known output for the case"),
+            Self::Probe => f.write_str("probe did not succeed"),
+            Self::Snapshot(e) => write!(f, "cannot build the environment snapshot: {e}"),
+            Self::ProbeTime => f.write_str("probe time does not bracket the measurement"),
         }
     }
 }
@@ -225,6 +239,8 @@ pub struct Config {
     pub session_ref: SessionRef,
     /// 記録を書くディレクトリ（呼び手が作る）。
     pub out_dir: PathBuf,
+    /// 測定の直前・直後に起動する probe のスクリプト（`scripts/metal-session.sh`）のパス。
+    pub probe_script: PathBuf,
     /// 本リポの commit。
     pub repo_commit: Option<CommitSha>,
     /// CPU の名前。
@@ -239,13 +255,14 @@ pub struct Config {
 
 /// 引数（プログラム名を除く）を解析する。未知の引数・重複・値の欠け・不正な値は `Err`。
 ///
-/// 必須は `--run-id` と `--out-dir`。`--cold`・`--warmup`・`--measured` は試験用に回数を変える口で、
+/// 必須は `--run-id`・`--out-dir`・`--probe-script`。`--cold`・`--warmup`・`--measured` は試験用に回数を変える口で、
 /// 既定は [`DEFAULT_COUNTS`]。
 pub fn parse_args(args: &[String]) -> Result<Config, ArmError> {
-    const KEYS: [&str; 10] = [
+    const KEYS: [&str; 11] = [
         "--run-id",
         "--session-ref",
         "--out-dir",
+        "--probe-script",
         "--repo-commit",
         "--cpu",
         "--os-version",
@@ -293,6 +310,12 @@ pub fn parse_args(args: &[String]) -> Result<Config, ArmError> {
     let out_dir = values
         .get("--out-dir")
         .ok_or(ArmError::Usage("--out-dir is required"))?;
+    // 空のパスは現在のディレクトリや起動の失敗に化けるので受けない。
+    let probe_script = match values.get("--probe-script") {
+        None => return Err(ArmError::Usage("--probe-script is required")),
+        Some(&"") => return Err(ArmError::Usage("--probe-script must not be empty")),
+        Some(p) => PathBuf::from(p),
+    };
     let session_ref = match values.get("--session-ref") {
         Some(v) => SessionRef::Session(Id::parse(v).map_err(bad)?),
         None => SessionRef::NoSession,
@@ -301,6 +324,7 @@ pub fn parse_args(args: &[String]) -> Result<Config, ArmError> {
         run_id: (*run_id).to_owned(),
         session_ref,
         out_dir: PathBuf::from(out_dir),
+        probe_script,
         repo_commit: values
             .get("--repo-commit")
             .map(|v| CommitSha::parse(v))
@@ -508,11 +532,31 @@ fn sha(s: &str) -> Result<Sha256, ArmError> {
     Sha256::parse(s).map_err(ArmError::from)
 }
 
-fn environment(config: &Config, start: &UtcTime, end: &UtcTime) -> Result<Environment, ArmError> {
-    let snapshot = |t: &UtcTime| EnvSnapshot {
-        utc: Some(t.clone()),
-        ..EnvSnapshot::default()
-    };
+/// probe を 1 回起動し、標準出力から環境の断面を作る。
+fn probe_snapshot(config: &Config) -> Result<EnvSnapshot, ArmError> {
+    let output = probe::run_probe(&config.probe_script)?;
+    env_snapshot_from_probe(&output).map_err(ArmError::Snapshot)
+}
+
+/// 前の probe の時刻 ≤ 測定の開始 ≤ 測定の終了 ≤ 後の probe の時刻 を、記録と同じ秒の精度で確かめる（等しいのは通る）。
+/// 時刻が無い断面（挟むかを確かめられない）も失敗にする。
+fn check_probes_bracket(
+    before: &EnvSnapshot,
+    started: &UtcTime,
+    ended: &UtcTime,
+    after: &EnvSnapshot,
+) -> Result<(), ArmError> {
+    match (before.utc.as_ref(), after.utc.as_ref()) {
+        (Some(b), Some(a)) if b <= started && ended <= a => Ok(()),
+        _ => Err(ArmError::ProbeTime),
+    }
+}
+
+fn environment(
+    config: &Config,
+    before: EnvSnapshot,
+    after: EnvSnapshot,
+) -> Result<Environment, ArmError> {
     let os_name = if cfg!(target_os = "macos") {
         Some(OsName::Macos)
     } else if cfg!(target_os = "linux") {
@@ -549,8 +593,8 @@ fn environment(config: &Config, start: &UtcTime, end: &UtcTime) -> Result<Enviro
             xcode_version: None,
             metal_toolchain: None,
         },
-        before: snapshot(start),
-        after: snapshot(end),
+        before,
+        after,
     })
 }
 
@@ -591,15 +635,20 @@ pub fn run(config: &Config, out: &mut impl Write) -> Result<(), ArmError> {
             .saturating_add(config.counts.measured),
     )
     .map_err(|_| ArmError::CollectFailed)?;
+    let mut pending = Vec::with_capacity(ARMS.len());
     for arm in &ARMS {
         let case = build_case(arm.case)?;
         let input_hashes: HashTable = input_sha256_hex(arm.case)?
             .into_iter()
             .map(|(k, v)| Ok((name(k)?, sha(&v)?)))
             .collect::<Result<_, ArmError>>()?;
+        // 測定の直前・直後に probe を流す。どれかが失敗したら記録を 1 つも書かずに失敗にする。
+        let before = probe_snapshot(config)?;
         let started = now_utc()?;
         let measured = measure(arm, &case, config.counts)?;
         let ended = now_utc()?;
+        let after = probe_snapshot(config)?;
+        check_probes_bracket(&before, &started, &ended, &after)?;
         let output_hex = f32_sha256_hex(&measured.output);
         check_known_output(arm.case, &output_hex, NEON && arm.simd)?;
         let stats = run_stats(&measured.samples.measured_cpu_ns()).map_err(ArmError::Stats)?;
@@ -622,24 +671,26 @@ pub fn run(config: &Config, out: &mut impl Write) -> Result<(), ArmError> {
                 input_sha256: Some(input_hashes),
                 output_sha256: OutputHash::Sha256(sha(&output_hex)?),
             },
-            environment: environment(config, &started, &ended)?,
+            environment: environment(config, before, after)?,
             wgpu_baseline: None,
         };
         let record = RunRecord::new(envelope, Body::PerfSamples(body))?;
-        write_new(&record_path(config, arm)?, &record).map_err(|e| match e {
+        let line = format!(
+            "arm={} neon={} median_ns={} output_sha256={}",
+            arm.name,
+            NEON && arm.simd,
+            stats.median,
+            output_hex
+        );
+        pending.push((record_path(config, arm)?, record, line));
+    }
+    // 10 腕の測定と 20 回の probe がすべて成功した後にだけ書く。
+    for (path, record, line) in &pending {
+        write_new(path, record).map_err(|e| match e {
             RecordError::Io(std::io::ErrorKind::AlreadyExists) => ArmError::FileExists,
             other => ArmError::Record(other),
         })?;
-        say(
-            out,
-            format!(
-                "arm={} neon={} median_ns={} output_sha256={}",
-                arm.name,
-                NEON && arm.simd,
-                stats.median,
-                output_hex
-            ),
-        )?;
+        say(out, line.clone())?;
     }
     Ok(())
 }
