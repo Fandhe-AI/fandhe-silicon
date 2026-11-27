@@ -293,12 +293,33 @@ fn the_written_line_with_every_difference_distinct_is_eligible() {
 #[test]
 fn cleanup_truncates_every_written_file_without_touching_names() {
     // 片づけは名前を操作しない（消さず・改名せず）。書いたファイルは名前が残ったまま 0 バイトになる。
+    // 控えた記述子で切り詰めることを確かめるため、書いた後に記述子から mode を 0 にする。
+    // パスで開き直す片づけはここで書き込みの許可が無く失敗する（名前の改名・上書き・削除はしない）。
+    use std::os::unix::fs::PermissionsExt;
     let mut work = work_dir("truncate");
     work.mkdir("logs");
     let small = work.write("logs/a.json", b"written\n");
     let large = work.write("logs/b.json", &vec![b'x'; 1 << 20]);
+    for (_, f) in &work.files {
+        f.set_permissions(std::fs::Permissions::from_mode(0o000))
+            .unwrap();
+    }
+    for p in [&small, &large] {
+        let reopened = std::fs::OpenOptions::new().write(true).open(p);
+        assert_eq!(
+            reopened.map(|_| ()).map_err(|e| e.kind()),
+            Err(std::io::ErrorKind::PermissionDenied),
+            "the check needs a user that cannot open a mode 0 file: {}",
+            p.display()
+        );
+    }
     if let Err(e) = work.cleanup() {
         panic!("cannot clean up the work directory: {e}");
+    }
+    for (_, f) in &work.files {
+        assert_eq!(f.metadata().unwrap().len(), 0);
+        f.set_permissions(std::fs::Permissions::from_mode(0o600))
+            .unwrap();
     }
     for p in [&small, &large] {
         assert_eq!(std::fs::symlink_metadata(p).unwrap().len(), 0);
