@@ -39,7 +39,7 @@ device を作る時点（`request`）で 1 回だけ捕捉し、`limits().max_bu
 | `memory_type_for` | 要る大きさが 1 回の確保の上限を超えると `AllocationFailed { requested_bytes: byte_len }`、上限ちょうどは通る。合うメモリ型が無いと `BackendFailure { op: "allocate", .. }` |
 | `allocation_failure` | `ERROR_OUT_OF_HOST_MEMORY`・`ERROR_OUT_OF_DEVICE_MEMORY` は `AllocationFailed { requested_bytes: byte_len }`、ほかの `VkResult` は `BackendFailure { op: "allocate", detail: "<呼び出し>: <VkResult>", .. }` |
 | `plan_allocation_count` | 使用中の数と再利用の一覧の数の合計が `maxMemoryAllocationCount` より小さければ確保へ進む。届いていて、一覧が空でなく使用中だけでは届かないなら一覧を解放する。それ以外は尽きた扱い |
-| `access_range` | 表に記録した用途（`upload` は `UPLOAD`、`download_blocking` は `DOWNLOAD`）を範囲（`validate_buffer_range`）より先に照らす |
+| `access_range` | 表に記録した用途を範囲（`validate_buffer_range`）より先に照らす |
 
 ### 再利用の一覧
 
