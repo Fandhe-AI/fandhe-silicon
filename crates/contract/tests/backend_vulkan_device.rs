@@ -84,17 +84,20 @@ fn captured_capability_reaches_query_and_query_ex() {
     );
 }
 
+/// `allocate` は上限 `max_buffer_bytes` に従い（上限が 4 以上なら確保でき、0 の device は `InvalidArgument`）、
+/// 投入は `Unsupported` のまま（TASK-327 のポインタ）。
 #[test]
 #[ignore = "requires a Vulkan device"]
-fn memory_and_queue_operations_are_unsupported() {
+fn allocate_follows_the_limit_and_queue_operations_are_unsupported() {
     let device = new_device(Profile::ComputeOnly);
-    assert!(matches!(
-        device.memory().allocate(4, BufferUsage::STORAGE),
-        Err(ContractError::Unsupported {
-            backend: BackendKind::Vulkan,
-            ..
-        })
-    ));
+    let allocated = device.memory().allocate(4, BufferUsage::STORAGE);
+    if device.limits().max_buffer_bytes >= 4 {
+        let handle = allocated.expect("allocate within the limit");
+        assert_eq!(handle.size(), 4);
+        device.memory().free(handle);
+    } else {
+        assert!(matches!(allocated, Err(ContractError::InvalidArgument(_))));
+    }
     let queue = device.queue();
     let encoder = queue.create_encoder();
     assert!(matches!(

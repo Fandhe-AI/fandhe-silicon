@@ -13,13 +13,20 @@
 //! 能力の問合せ（`query`・`query_ex`）は、`request` の中で 1 回だけ捕捉した判定の材料と静的な表だけを読み、
 //! 下位の API を呼ばない（TASK-174 のポインタ。説明は `docs/vulkan-capability-query.md`）。
 //!
+//! バッファの確保・`upload`・`download_blocking`・`free` は、`HOST_VISIBLE | HOST_COHERENT` のメモリ型に
+//! 確保して永続にマップした領域を読み書きし、解放したバッファは同期的にゼロ化してから再利用の一覧へ回す。
+//! 確保の上限 `max_buffer_bytes` は `request` の中で 1 回だけ捕捉する（TASK-327 のポインタ。説明は `docs/vulkan-buffer-pool.md`）。
+//!
 //! spec との対応: TASK-5（ポインタ表記）。
 
 #[cfg(feature = "test-support")]
 pub mod spirv_operands;
 
+use std::collections::BTreeMap;
 use std::fmt;
+use std::ptr::NonNull;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use ash::vk;
 use fandhe_silicon_core::capability::{
@@ -39,7 +46,10 @@ use fandhe_silicon_core::execution::{
 use fandhe_silicon_core::feature_key::{
     FEATURE_MAPPABLE_PRIMARY_BUFFERS, FEATURE_SUBGROUP, FEATURE_SUBGROUP_BARRIER,
 };
-use fandhe_silicon_core::memory::{BufferHandle, BufferUsage, MemoryOps};
+use fandhe_silicon_core::memory::{
+    BufferHandle, BufferUsage, MemoryOps, UsageRole, validate_allocation_size,
+    validate_buffer_range, validate_usage_for_role,
+};
 
 /// この provider が受け持つ背後実装。
 const BACKEND: BackendKind = BackendKind::Vulkan;
@@ -506,6 +516,353 @@ fn vulkan_capability_of(
     })
 }
 
+/// 版が 1.3 以上か（`maxBufferSize` を core の性質として読める門）。variant が 0 以外は偽。
+fn api_version_at_least_1_3(v: u32) -> bool {
+    let (variant, major, minor, _) = version_parts(v);
+    variant == 0 && (major, minor) >= (1, 3)
+}
+
+/// `vkGetPhysicalDeviceProperties2` で読む、確保の上限の 2 つの値（1.1 core の `maxMemoryAllocationSize` と
+/// 1.3 core の `maxBufferSize`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct AllocationProperties {
+    max_memory_allocation_size: u64,
+    max_buffer_size: u64,
+}
+
+/// 確保の上限の捕捉。`open_device` が device を作るときに 1 回だけ作り、`allocate` は読み直さない。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct BufferLimits {
+    /// `limits()` と `CommandQueue::max_buffer_bytes` が返す値。
+    max_buffer_bytes: u64,
+    /// 1 回の `vkAllocateMemory` の上限。読まなかったときは 0。
+    max_memory_allocation_size: u64,
+}
+
+/// マップした領域を `&mut [u8]` で借りる（`from_raw_parts_mut`）ときの長さの上限。`isize::MAX`。
+/// 確保の上限 `max_buffer_bytes` はこの値以下に抑える。
+const MAX_MAPPED_BYTES: u64 = isize::MAX as u64;
+
+/// 同時に生きる `VkDeviceMemory` の数（使用中と再利用の一覧）に対する、確保の前の判定。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AllocationCountPlan {
+    /// そのまま確保できる。
+    Proceed,
+    /// 再利用の一覧を全部解放すれば確保できる。
+    ReleasePool,
+    /// 一覧を解放しても `maxMemoryAllocationCount` に届く。確保を拒む。
+    Exhausted,
+}
+
+/// `maxMemoryAllocationCount` に照らし、新しく `vkAllocateMemory` を呼んでよいかを決める純粋関数。
+///
+/// `in_use` は表にあるバッファの数、`pooled` は再利用の一覧の数で、どちらも 1 件に 1 つの `VkDeviceMemory` を持つ。
+/// `allocate` が新規に確保する前に呼ぶ。
+fn plan_allocation_count(in_use: usize, pooled: usize, max_count: u32) -> AllocationCountPlan {
+    let max = usize::try_from(max_count).unwrap_or(usize::MAX);
+    if in_use.saturating_add(pooled) < max {
+        AllocationCountPlan::Proceed
+    } else if pooled > 0 && in_use < max {
+        AllocationCountPlan::ReleasePool
+    } else {
+        AllocationCountPlan::Exhausted
+    }
+}
+
+/// 確保の上限を決める純粋な部分。`api_version` は実効の版、`max_storage_buffer_range` は 1.0 の限界値。
+///
+/// 実効の版が 1.3 以上のときだけ `read` を 1 回呼び、`max_buffer_bytes` を
+/// `maxStorageBufferRange`・`maxBufferSize`・`maxMemoryAllocationSize` の最小にする。1.3 未満（variant が 0 以外を含む）では
+/// `read` を呼ばず、どちらの値も 0 にする（`allocate` は上限の検査で拒む）。`open_device` から呼ばれる。
+fn capture_buffer_limits(
+    api_version: u32,
+    max_storage_buffer_range: u32,
+    read: impl FnOnce() -> AllocationProperties,
+) -> BufferLimits {
+    if !api_version_at_least_1_3(api_version) {
+        return BufferLimits {
+            max_buffer_bytes: 0,
+            max_memory_allocation_size: 0,
+        };
+    }
+    let p = read();
+    BufferLimits {
+        max_buffer_bytes: u64::from(max_storage_buffer_range)
+            .min(p.max_buffer_size)
+            .min(p.max_memory_allocation_size)
+            .min(MAX_MAPPED_BYTES),
+        max_memory_allocation_size: p.max_memory_allocation_size,
+    }
+}
+
+/// 確保に使うメモリ型が持つべき性質。
+const HOST_MEMORY_PROPERTIES: vk::MemoryPropertyFlags = vk::MemoryPropertyFlags::from_raw(
+    vk::MemoryPropertyFlags::HOST_VISIBLE.as_raw()
+        | vk::MemoryPropertyFlags::HOST_COHERENT.as_raw(),
+);
+
+/// `type_bits` が許すメモリ型のうち、`HOST_VISIBLE | HOST_COHERENT` を持つ最初のものの添字を返す。無ければ `None`。
+fn select_memory_type(types: &[vk::MemoryType], type_bits: u32) -> Option<u32> {
+    types
+        .iter()
+        .enumerate()
+        .take(32)
+        .find(|(i, t)| {
+            type_bits & (1_u32 << i) != 0 && t.property_flags.contains(HOST_MEMORY_PROPERTIES)
+        })
+        .and_then(|(i, _)| u32::try_from(i).ok())
+}
+
+/// バッファの要る大きさとメモリ型のビットから、確保に使うメモリ型の添字を決める純粋関数。
+///
+/// 要る大きさが 1 回の確保の上限 `max_memory_allocation_size` を超えるときは `AllocationFailed`（`vkAllocateMemory` を呼ばずに拒む）、
+/// 合うメモリ型（`select_memory_type`）が無いときは `BackendFailure`。`create_raw_buffer` から呼ばれる。
+fn memory_type_for(
+    required_size: u64,
+    memory_type_bits: u32,
+    max_memory_allocation_size: u64,
+    types: &[vk::MemoryType],
+    requested_bytes: u64,
+) -> Result<u32, ContractError> {
+    if required_size > max_memory_allocation_size {
+        return Err(ContractError::AllocationFailed { requested_bytes });
+    }
+    select_memory_type(types, memory_type_bits).ok_or_else(|| ContractError::BackendFailure {
+        op: "allocate",
+        backend: BACKEND,
+        detail: "no HOST_VISIBLE | HOST_COHERENT memory type for the buffer".into(),
+    })
+}
+
+/// 申告の用途から `vkCreateBuffer` に渡す旗を作る。1.0 core の旗だけを使う。
+///
+/// `TRANSFER_SRC`・`TRANSFER_DST` は常に付ける。`STORAGE`・`UNIFORM`・`VERTEX`・`INDEX`・`INDIRECT` はそれぞれの
+/// バッファの旗に写し、ほかの用途（`UPLOAD`・`DOWNLOAD`・`MAP_*`・`QUERY_RESOLVE`・`EXPORTABLE`・`BLAS_INPUT`・`TLAS_INPUT`）は旗を足さない。
+fn buffer_usage_flags(usage: BufferUsage) -> vk::BufferUsageFlags {
+    const MAPPING: [(BufferUsage, vk::BufferUsageFlags); 5] = [
+        (BufferUsage::STORAGE, vk::BufferUsageFlags::STORAGE_BUFFER),
+        (BufferUsage::UNIFORM, vk::BufferUsageFlags::UNIFORM_BUFFER),
+        (BufferUsage::VERTEX, vk::BufferUsageFlags::VERTEX_BUFFER),
+        (BufferUsage::INDEX, vk::BufferUsageFlags::INDEX_BUFFER),
+        (BufferUsage::INDIRECT, vk::BufferUsageFlags::INDIRECT_BUFFER),
+    ];
+    MAPPING.iter().fold(
+        vk::BufferUsageFlags::TRANSFER_SRC | vk::BufferUsageFlags::TRANSFER_DST,
+        |flags, (declared, flag)| {
+            if usage.contains(*declared) {
+                flags | *flag
+            } else {
+                flags
+            }
+        },
+    )
+}
+
+/// `allocate` の下位の呼び出しの失敗を写す。メモリ不足は `AllocationFailed`、ほかは `BackendFailure`。
+fn allocation_failure(call: &str, requested_bytes: u64, result: vk::Result) -> ContractError {
+    match result {
+        vk::Result::ERROR_OUT_OF_HOST_MEMORY | vk::Result::ERROR_OUT_OF_DEVICE_MEMORY => {
+            ContractError::AllocationFailed { requested_bytes }
+        }
+        other => ContractError::BackendFailure {
+            op: "allocate",
+            backend: BACKEND,
+            detail: format!("{call}: {other:?}"),
+        },
+    }
+}
+
+/// 記録した用途が操作の役割を満たすかを範囲より先に照らし、通れば `[start, end)` を返す純粋関数。
+///
+/// 用途の拒否は `op` を前置した `InvalidArgument`。範囲は `validate_buffer_range` と `usize` への変換で照らす。
+fn access_range(
+    op: &'static str,
+    role: UsageRole,
+    recorded: BufferUsage,
+    entry_len: u64,
+    offset: u64,
+    len: u64,
+) -> Result<(usize, usize), ContractError> {
+    match validate_usage_for_role(recorded, role) {
+        Ok(()) => {}
+        Err(ContractError::InvalidArgument(msg)) => {
+            return Err(ContractError::InvalidArgument(format!("{op}: {msg}")));
+        }
+        Err(other) => return Err(other),
+    }
+    validate_buffer_range(offset, len, entry_len)?;
+    let start = usize::try_from(offset)
+        .map_err(|_| ContractError::InvalidArgument("offset exceeds usize".into()))?;
+    let len = usize::try_from(len)
+        .map_err(|_| ContractError::InvalidArgument("length exceeds usize".into()))?;
+    let end = start
+        .checked_add(len)
+        .ok_or_else(|| ContractError::InvalidArgument("range exceeds usize".into()))?;
+    Ok((start, end))
+}
+
+/// 再利用の一覧に置ける件数の上限。
+const POOL_MAX_ENTRIES: usize = 16;
+
+/// 再利用の一覧に置けるバイト数の合計の上限。
+const POOL_MAX_BYTES: u64 = 64 * 1024 * 1024;
+
+/// 再利用の一覧の鍵。(確保の長さ, 申告の用途のビット)。用途から旗とメモリ型が決まるので、同じ鍵のバッファは
+/// 同じ旗と同じ性質のメモリで作られている。
+type PoolKey = (u64, u32);
+
+/// 再利用の一覧。`free` がゼロ化を終えたバッファを入れ、`allocate` が `take` で取り出す。
+///
+/// `B` はバッファ。本物では `RawBuffer`、試験では素の値。再利用の回数と、取り出したバッファが直前に入れたものと
+/// 同じ番号だった回数を数える（試験が再利用の証拠として読む）。
+struct ReusePool<B> {
+    ready: BTreeMap<PoolKey, Vec<(u64, B)>>,
+    entries: usize,
+    bytes: u64,
+    last_put_slot: Option<u64>,
+    reuse_count: u64,
+    slot_match_count: u64,
+}
+
+impl<B> Default for ReusePool<B> {
+    fn default() -> Self {
+        Self {
+            ready: BTreeMap::new(),
+            entries: 0,
+            bytes: 0,
+            last_put_slot: None,
+            reuse_count: 0,
+            slot_match_count: 0,
+        }
+    }
+}
+
+impl<B> ReusePool<B> {
+    /// 入れる。件数か合計が上限を超えるなら入れずに引数のバッファを返す（呼び出し側が解放する）。
+    fn put(&mut self, key: PoolKey, slot: u64, buffer: B) -> Option<B> {
+        let totals = self
+            .entries
+            .checked_add(1)
+            .zip(self.bytes.checked_add(key.0))
+            .filter(|&(entries, bytes)| entries <= POOL_MAX_ENTRIES && bytes <= POOL_MAX_BYTES);
+        let Some((entries, bytes)) = totals else {
+            return Some(buffer);
+        };
+        self.entries = entries;
+        self.bytes = bytes;
+        self.last_put_slot = Some(slot);
+        self.ready.entry(key).or_default().push((slot, buffer));
+        None
+    }
+
+    /// 鍵の一致するバッファを後に入れたものから 1 件取り出す。
+    fn take(&mut self, key: PoolKey) -> Option<(u64, B)> {
+        let list = self.ready.get_mut(&key)?;
+        let (slot, buffer) = list.pop()?;
+        if list.is_empty() {
+            self.ready.remove(&key);
+        }
+        self.entries = self.entries.saturating_sub(1);
+        self.bytes = self.bytes.saturating_sub(key.0);
+        self.reuse_count = self.reuse_count.saturating_add(1);
+        if self.last_put_slot == Some(slot) {
+            self.slot_match_count = self.slot_match_count.saturating_add(1);
+        }
+        Some((slot, buffer))
+    }
+
+    /// 一覧にあるバッファの数。
+    fn len(&self) -> usize {
+        self.entries
+    }
+
+    /// 全部を取り出す。device の破棄の前、または確保の数の上限に届いたときに呼ぶ。
+    fn drain(&mut self) -> Vec<B> {
+        self.entries = 0;
+        self.bytes = 0;
+        std::mem::take(&mut self.ready)
+            .into_values()
+            .flatten()
+            .map(|(_, buffer)| buffer)
+            .collect()
+    }
+}
+
+/// 表から、識別子が `id` で払い出しの世代が `generation` の項目だけを外して返す。
+///
+/// 世代が違う・表に無い識別子は何も外さず `None`。
+fn remove_issued<T>(
+    map: &mut BTreeMap<u64, T>,
+    id: u64,
+    generation: u64,
+    issued_generation: impl Fn(&T) -> u64,
+) -> Option<T> {
+    match map.get(&id) {
+        Some(entry) if issued_generation(entry) == generation => map.remove(&id),
+        _ => None,
+    }
+}
+
+/// 1 つのバッファの native の資源。`buffer` に `memory` を結び付け、`memory` の先頭から `len` バイトを `mapped` に
+/// 永続にマップしている。解放は `destroy_raw_buffer` だけが行う。
+struct RawBuffer {
+    buffer: vk::Buffer,
+    memory: vk::DeviceMemory,
+    /// マップした領域の先頭。`memory` を解放するまで有効。
+    mapped: NonNull<u8>,
+    /// マップした領域のうち、この背後実装が読み書きするバイト数（確保の長さ）。
+    len: usize,
+}
+
+impl RawBuffer {
+    /// マップした領域 `[0, len)` を書き込み用に借りる。
+    ///
+    /// この背後実装は投入を受け付けない（`submit` は常に `Unsupported`）ので、GPU がこの領域を読み書きすることは無い。
+    fn bytes_mut(&mut self) -> &mut [u8] {
+        // SAFETY: `mapped` は `allocate` が `map_memory`（offset 0・`WHOLE_SIZE`）で得た、`memory` の先頭を指す
+        // null でないポインタで、`memory` の大きさは `get_buffer_memory_requirements` の size 以上、その size は
+        // 確保の長さ `len` 以上（Vulkan はバッファの大きさ以上の size を返す）。`memory` は `destroy_raw_buffer` が
+        // この値を消費して解放するまで生きていて、マップも解かない。メモリ型は `HOST_COHERENT` なので flush・
+        // invalidate は要らない。借用は `&mut self` に縛られるので、同じ領域への別の参照は同時に存在しない
+        // （値はバッファの表の錠の中にだけ置く）。GPU からの読み書きは、投入の経路が無いので起きない。
+        unsafe { std::slice::from_raw_parts_mut(self.mapped.as_ptr(), self.len) }
+    }
+}
+
+/// バッファの native の資源を解放する。マップは `free_memory` が解く。
+///
+/// `allocate` の途中の失敗（`memory` が `None`）、再利用の一覧に入らなかったバッファ、device の破棄の前に呼ばれる。
+fn destroy_raw_buffer(device: &ash::Device, buffer: vk::Buffer, memory: Option<vk::DeviceMemory>) {
+    // SAFETY: `buffer` と `memory` はこの device から作ったもので、呼び出し側が持ち主の値を消費して 1 回だけ渡す。
+    // 投入の経路が無いので、GPU の処理が使っていることは無い。バッファを先に破棄してから、結び付けたメモリを解放する。
+    unsafe {
+        device.destroy_buffer(buffer, None);
+        if let Some(memory) = memory {
+            device.free_memory(memory, None);
+        }
+    }
+}
+
+/// バッファの表の 1 件。
+struct BufferEntry {
+    raw: RawBuffer,
+    /// device の中で新しく確保するごとに払い出す番号。再利用で取り出したバッファは元の番号を持つ。
+    slot: u64,
+    byte_len: u64,
+    usage: BufferUsage,
+    /// 払い出したときの device の世代。
+    generation: u64,
+}
+
+/// device が持つバッファの表と再利用の一覧。ハンドルの id から `BufferEntry` を引く。
+#[derive(Default)]
+struct Buffers {
+    next_id: u64,
+    next_slot: u64,
+    map: BTreeMap<u64, BufferEntry>,
+    pool: ReusePool<RawBuffer>,
+}
+
 /// native のハンドルの持ち主。`Drop` が子から順に解放する。
 ///
 /// instance を作った時点で作り、device・command pool は作れた順に埋める。`request` の途中で失敗しても
@@ -562,7 +919,35 @@ struct VulkanDevice {
     /// `open_device` が選んだ物理 device。device の要る試験が、再列挙せずに同じ物理 device から性質を取り直すために持つ。
     #[cfg(test)]
     physical: vk::PhysicalDevice,
+    /// 1 回の `vkAllocateMemory` の上限。`open_device` が `limits` と一緒に捕捉する。
+    max_memory_allocation_size: u64,
+    /// 同時に生きる `VkDeviceMemory` の数の上限（`maxMemoryAllocationCount`）。`open_device` が捕捉する。
+    max_memory_allocation_count: u32,
+    /// 物理 device のメモリ型。`open_device` が 1 回だけ読み、`allocate` がメモリ型を選ぶ。
+    memory_types: Vec<vk::MemoryType>,
+    /// バッファの表と再利用の一覧。`Drop` が `native` より先に全部を解放する。
+    buffers: Mutex<Buffers>,
     native: Native,
+}
+
+impl Drop for VulkanDevice {
+    /// 表に残るバッファ（`free` されなかったもの）と再利用の一覧のバッファを、`Native` が device を破棄する前に解放する。
+    fn drop(&mut self) {
+        let buffers = self
+            .buffers
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner);
+        let mut raws: Vec<RawBuffer> = std::mem::take(&mut buffers.map)
+            .into_values()
+            .map(|entry| entry.raw)
+            .collect();
+        raws.extend(buffers.pool.drain());
+        if let Some(device) = &self.native.device {
+            for raw in raws {
+                destroy_raw_buffer(device, raw.buffer, Some(raw.memory));
+            }
+        }
+    }
 }
 
 impl fmt::Debug for VulkanDevice {
@@ -624,11 +1009,6 @@ fn open_device(req: &DeviceRequest) -> Result<VulkanDevice, ContractError> {
         properties.api_version,
         properties.driver_version,
     );
-    let limits = LimitsTable {
-        max_buffer_bytes: 0,
-        max_dispatch_dims: properties.limits.max_compute_work_group_count,
-        max_texture_size: 0,
-    };
 
     let capabilities = Some(capture_capabilities(
         instance_version,
@@ -657,6 +1037,49 @@ fn open_device(req: &DeviceRequest) -> Result<VulkanDevice, ContractError> {
             }
         },
     ));
+
+    let buffer_limits = capture_buffer_limits(
+        effective_api_version(instance_version, properties.api_version),
+        properties.limits.max_storage_buffer_range,
+        || {
+            let mut maintenance3 = vk::PhysicalDeviceMaintenance3Properties::default();
+            let mut maintenance4 = vk::PhysicalDeviceMaintenance4Properties::default();
+            {
+                let mut properties2 = vk::PhysicalDeviceProperties2::default()
+                    .push_next(&mut maintenance3)
+                    .push_next(&mut maintenance4);
+                // SAFETY: `native.instance` は生きている instance、`physical` はその instance が列挙した物理 device
+                // で、どちらも `native` が持つ間は有効。`capture_buffer_limits` は実効の版が 1.3 以上の門を通った後だけ
+                // この closure を呼ぶので、`vkGetPhysicalDeviceProperties2` と、つないだ 2 つの構造体
+                // （`VkPhysicalDeviceMaintenance3Properties` は 1.1 core、`VkPhysicalDeviceMaintenance4Properties` は 1.3 core）は
+                // 拡張を有効にせずに使える。`properties2` と、その `pNext` がつなぐ 2 つは、この呼び出しの間だけ生きる
+                // 局所の値で、鎖はこの 3 つだけ。つないだ構造体は `VkPhysicalDeviceProperties2` を拡張できる型だけ（ash の
+                // `push_next` が型で縛る）。呼び出しが書く先はこの 3 つだけ。
+                unsafe {
+                    native
+                        .instance
+                        .get_physical_device_properties2(physical, &mut properties2)
+                };
+            }
+            AllocationProperties {
+                max_memory_allocation_size: maintenance3.max_memory_allocation_size,
+                max_buffer_size: maintenance4.max_buffer_size,
+            }
+        },
+    );
+    let limits = LimitsTable {
+        max_buffer_bytes: buffer_limits.max_buffer_bytes,
+        max_dispatch_dims: properties.limits.max_compute_work_group_count,
+        max_texture_size: 0,
+    };
+
+    // SAFETY: `physical` はこの instance の物理 device。戻り値は値で受け、ポインタを持ち越さない。
+    let memory_properties = unsafe {
+        native
+            .instance
+            .get_physical_device_memory_properties(physical)
+    };
+    let memory_types = memory_properties.memory_types_as_slice().to_vec();
 
     // SAFETY: `physical` はこの instance の物理 device。
     let families = unsafe {
@@ -702,6 +1125,10 @@ fn open_device(req: &DeviceRequest) -> Result<VulkanDevice, ContractError> {
         app_api_version: app_info.api_version,
         #[cfg(test)]
         physical,
+        max_memory_allocation_size: buffer_limits.max_memory_allocation_size,
+        max_memory_allocation_count: properties.limits.max_memory_allocation_count,
+        memory_types,
+        buffers: Mutex::new(Buffers::default()),
         native,
     })
 }
@@ -775,27 +1202,109 @@ impl MemoryOps for VulkanDevice {
         Err(unsupported("clear_buffer"))
     }
 
-    fn allocate(&self, _byte_len: u64, _usage: BufferUsage) -> Result<BufferHandle, ContractError> {
-        Err(unsupported("allocate"))
+    /// 照らす順は、長さ 0（`InvalidArgument`）、上限 `max_buffer_bytes` の超過（`InvalidArgument`）。通れば識別子を払い出してから、
+    /// 同じ長さ・同じ用途のバッファが再利用の一覧にあればそれを（ゼロ化済み）、無ければ新しく確保してゼロ化したものを表に入れる。
+    fn allocate(&self, byte_len: u64, usage: BufferUsage) -> Result<BufferHandle, ContractError> {
+        if byte_len == 0 {
+            return Err(ContractError::InvalidArgument(
+                "allocation length must not be zero".into(),
+            ));
+        }
+        validate_allocation_size(byte_len, self.limits.max_buffer_bytes)?;
+        let exhausted = ContractError::AllocationFailed {
+            requested_bytes: byte_len,
+        };
+        let mut buffers = self.lock();
+        // 識別子は確保の前に払い出す。尽きたときに device のメモリを確保せず、一覧のバッファも減らさない。
+        let id = buffers.next_id.checked_add(1).ok_or(exhausted.clone())?;
+        buffers.next_id = id;
+        let (slot, raw) = match buffers.pool.take((byte_len, usage.bits())) {
+            Some(reused) => reused,
+            None => {
+                let slot = buffers.next_slot.checked_add(1).ok_or(exhausted.clone())?;
+                match plan_allocation_count(
+                    buffers.map.len(),
+                    buffers.pool.len(),
+                    self.max_memory_allocation_count,
+                ) {
+                    AllocationCountPlan::Proceed => {}
+                    AllocationCountPlan::ReleasePool => {
+                        if let Some(device) = &self.native.device {
+                            for raw in buffers.pool.drain() {
+                                destroy_raw_buffer(device, raw.buffer, Some(raw.memory));
+                            }
+                        }
+                    }
+                    AllocationCountPlan::Exhausted => return Err(exhausted),
+                }
+                let raw = self.create_raw_buffer(byte_len, usage)?;
+                buffers.next_slot = slot;
+                (slot, raw)
+            }
+        };
+        buffers.map.insert(
+            id,
+            BufferEntry {
+                raw,
+                slot,
+                byte_len,
+                usage,
+                generation: self.generation,
+            },
+        );
+        Ok(BufferHandle::__backend_new(
+            self.generation,
+            id,
+            self.id,
+            byte_len,
+            usage,
+        ))
     }
 
+    /// 照らす順は、ハンドル（別 device は `DeviceMismatch`、世代違い・表に無い識別子は `InvalidArgument`）、記録した用途の
+    /// `UPLOAD`、範囲（いずれも `InvalidArgument`）。通れば永続にマップした領域へ写す。拒むときは内容を変えない。
     fn upload(
         &self,
-        _dst: &BufferHandle,
-        _dst_offset: u64,
-        _bytes: &[u8],
+        dst: &BufferHandle,
+        dst_offset: u64,
+        bytes: &[u8],
     ) -> Result<(), ContractError> {
-        Err(unsupported("upload"))
+        let len = u64::try_from(bytes.len())
+            .map_err(|_| ContractError::InvalidArgument("length exceeds u64".into()))?;
+        let mut buffers = self.lock();
+        let entry = self.entry_mut(&mut buffers.map, dst)?;
+        let (start, end) = access_range(
+            "upload",
+            UsageRole::UploadDestination,
+            entry.usage,
+            entry.byte_len,
+            dst_offset,
+            len,
+        )?;
+        entry.raw.bytes_mut()[start..end].copy_from_slice(bytes);
+        Ok(())
     }
 
+    /// 照らす順は `upload` と同じで、用途は `DOWNLOAD`。通れば永続にマップした領域から `byte_len` バイトを写して返す。
+    /// この背後実装は投入を受け付けないので、待つ投入は無い。
     #[cfg(feature = "native-blocking-wait")]
     fn download_blocking(
         &self,
-        _src: &BufferHandle,
-        _src_offset: u64,
-        _byte_len: u64,
+        src: &BufferHandle,
+        src_offset: u64,
+        byte_len: u64,
     ) -> Result<Vec<u8>, ContractError> {
-        Err(unsupported("download_blocking"))
+        let mut buffers = self.lock();
+        let entry = self.entry_mut(&mut buffers.map, src)?;
+        let (start, end) = access_range(
+            "download_blocking",
+            UsageRole::ReadbackSource,
+            entry.usage,
+            entry.byte_len,
+            src_offset,
+            byte_len,
+        )?;
+        Ok(entry.raw.bytes_mut()[start..end].to_vec())
     }
 
     fn download_async(
@@ -808,7 +1317,132 @@ impl MemoryOps for VulkanDevice {
         callback(Err(unsupported("download_async")));
     }
 
-    fn free(&self, _buffer: BufferHandle) {}
+    /// 別 device のハンドル、表に無い識別子、世代の違うハンドルは何もしない。自 device のバッファは表から外し、
+    /// 確保の長さの全バイトを 0 にしてから再利用の一覧へ回す。一覧の上限を超えるなら native の資源を解放する。
+    fn free(&self, buffer: BufferHandle) {
+        if buffer.__backend_device_id() != self.id {
+            return;
+        }
+        let mut buffers = self.lock();
+        let Some(mut entry) = remove_issued(
+            &mut buffers.map,
+            buffer.__backend_id(),
+            buffer.__backend_generation(),
+            |entry| entry.generation,
+        ) else {
+            return;
+        };
+        entry.raw.bytes_mut().fill(0);
+        let key = (entry.byte_len, entry.usage.bits());
+        if let Some(raw) = buffers.pool.put(key, entry.slot, entry.raw)
+            && let Some(device) = &self.native.device
+        {
+            destroy_raw_buffer(device, raw.buffer, Some(raw.memory));
+        }
+    }
+}
+
+impl VulkanDevice {
+    /// バッファの表の錠を取る。錠を持ったまま panic した後も、表をそのまま使う。
+    fn lock(&self) -> MutexGuard<'_, Buffers> {
+        self.buffers.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// ハンドルの持ち主を照らし、表の項目を返す。別 device は `DeviceMismatch`、世代違いと表に無い識別子は `InvalidArgument`。
+    fn entry_mut<'a>(
+        &self,
+        map: &'a mut BTreeMap<u64, BufferEntry>,
+        handle: &BufferHandle,
+    ) -> Result<&'a mut BufferEntry, ContractError> {
+        if handle.__backend_device_id() != self.id {
+            return Err(ContractError::DeviceMismatch);
+        }
+        if handle.__backend_generation() != self.generation {
+            return Err(ContractError::InvalidArgument(
+                "buffer handle generation does not match the device".into(),
+            ));
+        }
+        map.get_mut(&handle.__backend_id())
+            .ok_or_else(|| ContractError::InvalidArgument("unknown buffer handle".into()))
+    }
+
+    /// 新しいバッファを作り、`HOST_VISIBLE | HOST_COHERENT` のメモリを結び付けて永続にマップし、全バイトを 0 にする。
+    ///
+    /// 途中で失敗したら、作り終えた分を解放してから返す。メモリ不足は `AllocationFailed`、要る大きさが 1 回の確保の上限を
+    /// 超えるときも `AllocationFailed`（`vkAllocateMemory` を呼ばない）、合うメモリ型が無いときとほかの失敗は `BackendFailure`。
+    fn create_raw_buffer(
+        &self,
+        byte_len: u64,
+        usage: BufferUsage,
+    ) -> Result<RawBuffer, ContractError> {
+        let device = self.native.device.as_ref().ok_or_else(|| {
+            ContractError::DeviceUnavailable("allocate: device is not open".into())
+        })?;
+        let len = usize::try_from(byte_len)
+            .map_err(|_| ContractError::InvalidArgument("length exceeds usize".into()))?;
+        let info = vk::BufferCreateInfo::default()
+            .size(byte_len)
+            .usage(buffer_usage_flags(usage))
+            .sharing_mode(vk::SharingMode::EXCLUSIVE);
+        // SAFETY: `device` は `native` が持つ生きている device。`info` は呼び出しの間だけ生きる局所の値で、`pNext` は無く、
+        // 大きさは 1 以上で `max_buffer_bytes`（`maxBufferSize` 以下）以下、旗は 1.0 core のものだけ、共有は `EXCLUSIVE`。
+        let buffer = unsafe { device.create_buffer(&info, None) }
+            .map_err(|e| allocation_failure("create_buffer", byte_len, e))?;
+        let discard_buffer = |e: ContractError| {
+            destroy_raw_buffer(device, buffer, None);
+            e
+        };
+        // SAFETY: `buffer` は直前にこの device から作った、破棄していないバッファ。
+        let requirements = unsafe { device.get_buffer_memory_requirements(buffer) };
+        let memory_type_index = memory_type_for(
+            requirements.size,
+            requirements.memory_type_bits,
+            self.max_memory_allocation_size,
+            &self.memory_types,
+            byte_len,
+        )
+        .map_err(discard_buffer)?;
+        // 1 バッファに 1 回の確保なので、専用確保の要件の有無によらず常に対象のバッファを指定した専用確保にする
+        // （専用確保が必須のバッファでも要件を満たす。専用確保は 1.1 core で、このバックエンドの実効の版は 1.3 以上）。
+        let mut dedicated = vk::MemoryDedicatedAllocateInfo::default().buffer(buffer);
+        let allocate_info = vk::MemoryAllocateInfo::default()
+            .allocation_size(requirements.size)
+            .memory_type_index(memory_type_index)
+            .push_next(&mut dedicated);
+        // SAFETY: `device` は生きている device。`allocate_info` と `dedicated` は呼び出しの間だけ生きる局所の値で、`pNext` は
+        // `VkMemoryDedicatedAllocateInfo` の 1 つだけ。その `buffer` はこの device から作った、メモリを結び付けていない
+        // バッファ。大きさは 1 回の確保の上限以下、メモリ型の添字は `select_memory_type` がこの物理 device のメモリ型の中から選んだもの。
+        let memory = unsafe { device.allocate_memory(&allocate_info, None) }
+            .map_err(|e| discard_buffer(allocation_failure("allocate_memory", byte_len, e)))?;
+        let discard_both = |e: ContractError| {
+            destroy_raw_buffer(device, buffer, Some(memory));
+            e
+        };
+        // SAFETY: `buffer` はメモリを結び付けていないバッファ、`memory` は `buffer` の要る大きさで、要るメモリ型の
+        // ビットに含まれる型から確保したメモリ。offset 0 は整列の要求を満たす。
+        unsafe { device.bind_buffer_memory(buffer, memory, 0) }
+            .map_err(|e| discard_both(allocation_failure("bind_buffer_memory", byte_len, e)))?;
+        // SAFETY: `memory` は `HOST_VISIBLE` のメモリ型から確保した、マップしていないメモリで、offset 0 から
+        // `WHOLE_SIZE` をマップする。旗は無い。
+        let pointer =
+            unsafe { device.map_memory(memory, 0, vk::WHOLE_SIZE, vk::MemoryMapFlags::empty()) }
+                .map_err(|e| discard_both(allocation_failure("map_memory", byte_len, e)))?;
+        let mapped = NonNull::new(pointer.cast::<u8>()).ok_or_else(|| {
+            discard_both(ContractError::BackendFailure {
+                op: "allocate",
+                backend: BACKEND,
+                detail: "map_memory: returned a null pointer".into(),
+            })
+        })?;
+        let mut raw = RawBuffer {
+            buffer,
+            memory,
+            mapped,
+            len,
+        };
+        raw.bytes_mut().fill(0);
+        Ok(raw)
+    }
 }
 
 impl CommandQueue for VulkanDevice {
@@ -1156,6 +1790,60 @@ mod tests {
         }
     }
 
+    /// device が保持する物理 device から独立に取得した 3 つの値で、`open_device` が捕捉した `max_buffer_bytes` と
+    /// 1 回の確保の上限を突き合わせる。実効の版が 1.3 未満なら、どちらも 0 であることを確かめる。
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn max_buffer_bytes_of_an_opened_device_follows_an_independent_query() {
+        let req = DeviceRequest {
+            backend: BackendKind::Vulkan,
+            profile: Profile::ComputeOnly,
+            ownership: DeviceOwnership::ProductIndependent,
+        };
+        let device = open_device(&req).expect("open_device");
+        let api_version = device.capabilities.expect("capture").api_version;
+        let at_least_1_3 = (
+            vk::api_version_variant(api_version),
+            vk::api_version_major(api_version),
+            vk::api_version_minor(api_version),
+        ) >= (0, 1, 3)
+            && vk::api_version_variant(api_version) == 0;
+        let (expected, expected_allocation) = if at_least_1_3 {
+            let mut maintenance3 = vk::PhysicalDeviceMaintenance3Properties::default();
+            let mut maintenance4 = vk::PhysicalDeviceMaintenance4Properties::default();
+            let range = {
+                let mut properties2 = vk::PhysicalDeviceProperties2::default()
+                    .push_next(&mut maintenance3)
+                    .push_next(&mut maintenance4);
+                // SAFETY: `physical` は `open_device` が選んだ、この instance の物理 device。実効の版が 1.3 以上なので
+                // core の関数として呼べ、つないだ 2 つの構造体も core の型。`properties2` とつないだ 2 つは呼び出しの間だけ
+                // 生きる局所の値で、つなぐ型は `VkPhysicalDeviceProperties2` を拡張できるものだけ。
+                unsafe {
+                    device
+                        .native
+                        .instance
+                        .get_physical_device_properties2(device.physical, &mut properties2)
+                };
+                properties2.properties.limits.max_storage_buffer_range
+            };
+            let allocation = maintenance3.max_memory_allocation_size;
+            let expected = [u64::from(range), maintenance4.max_buffer_size, allocation]
+                .into_iter()
+                .min()
+                .expect("three values")
+                .min(MAX_MAPPED_BYTES);
+            (expected, allocation)
+        } else {
+            (0, 0)
+        };
+        assert_eq!(device.limits().max_buffer_bytes, expected);
+        assert_eq!(device.max_buffer_bytes(), expected);
+        assert_eq!(device.max_memory_allocation_size, expected_allocation);
+        println!(
+            "vulkan max_buffer_bytes={expected} max_memory_allocation_size={expected_allocation}"
+        );
+    }
+
     /// instance に指定する版は 1.3 で頭打ちになり、1.0 のローダは 1.0、問合せの失敗はそのまま `Err` で返る。
     #[test]
     fn instance_api_version_caps_and_propagates_failures() {
@@ -1463,5 +2151,303 @@ mod tests {
                 Ok(())
             );
         }
+    }
+
+    // --- TASK-327: 確保の上限・メモリ型・旗・再利用の一覧（device の要らない試験） ---
+
+    fn allocation_properties(
+        max_memory_allocation_size: u64,
+        max_buffer_size: u64,
+    ) -> AllocationProperties {
+        AllocationProperties {
+            max_memory_allocation_size,
+            max_buffer_size,
+        }
+    }
+
+    /// 実効の版が 1.3 以上なら 3 つの値の最小を上限にし、1 回の確保の上限も持つ。どの値が最小でもその値になる。
+    #[test]
+    fn buffer_limits_take_the_minimum_of_the_three_values_from_1_3() {
+        let v1_3 = vk::make_api_version(0, 1, 3, 0);
+        let v1_4 = vk::make_api_version(0, 1, 4, 0);
+        let cases = [
+            // (maxStorageBufferRange, maxMemoryAllocationSize, maxBufferSize, 期待)
+            (
+                u32::MAX,
+                1 << 40,
+                1 << 41,
+                MAX_MAPPED_BYTES.min(u64::from(u32::MAX)),
+            ),
+            (u32::MAX, 1 << 20, 1 << 41, 1 << 20),
+            (u32::MAX, 1 << 41, 1 << 30, 1 << 30),
+            (4096, 4096, 4096, 4096),
+        ];
+        for version in [v1_3, v1_4] {
+            for (range, alloc, buffer, expected) in cases {
+                let mut calls = 0;
+                let limits = capture_buffer_limits(version, range, || {
+                    calls += 1;
+                    allocation_properties(alloc, buffer)
+                });
+                assert_eq!(calls, 1);
+                assert_eq!(limits.max_buffer_bytes, expected);
+                assert_eq!(limits.max_memory_allocation_size, alloc);
+            }
+        }
+    }
+
+    /// 確保の上限は `isize::MAX` を超えない（マップした領域を `&mut [u8]` で借りる前提）。
+    #[test]
+    fn buffer_limits_never_exceed_isize_max() {
+        let v1_3 = vk::make_api_version(0, 1, 3, 0);
+        let limits =
+            capture_buffer_limits(v1_3, u32::MAX, || allocation_properties(u64::MAX, u64::MAX));
+        assert!(limits.max_buffer_bytes <= isize::MAX as u64);
+        assert_eq!(MAX_MAPPED_BYTES, isize::MAX as u64);
+    }
+
+    /// `maxMemoryAllocationCount` に届く前は確保でき、届いたら一覧の解放で空きができるときだけ解放し、
+    /// 使用中だけで届くなら拒む。
+    #[test]
+    fn allocation_count_plan_follows_max_memory_allocation_count() {
+        use AllocationCountPlan::{Exhausted, Proceed, ReleasePool};
+        assert_eq!(plan_allocation_count(0, 0, 1), Proceed);
+        assert_eq!(plan_allocation_count(2, 1, 4), Proceed);
+        assert_eq!(plan_allocation_count(2, 2, 4), ReleasePool);
+        assert_eq!(plan_allocation_count(0, 1, 1), ReleasePool);
+        assert_eq!(plan_allocation_count(4, 0, 4), Exhausted);
+        assert_eq!(plan_allocation_count(4, 3, 4), Exhausted);
+        assert_eq!(plan_allocation_count(5, 0, 4), Exhausted);
+        assert_eq!(plan_allocation_count(0, 0, 0), Exhausted);
+    }
+
+    /// 一覧の `len` は入れた数と取り出した数に従う。
+    #[test]
+    fn reuse_pool_len_tracks_entries() {
+        let mut pool = ReusePool::<u8>::default();
+        assert_eq!(pool.len(), 0);
+        assert!(pool.put((8, 1), 1, 0).is_none());
+        assert!(pool.put((8, 1), 2, 0).is_none());
+        assert_eq!(pool.len(), 2);
+        pool.take((8, 1));
+        assert_eq!(pool.len(), 1);
+        pool.drain();
+        assert_eq!(pool.len(), 0);
+    }
+
+    /// 実効の版が 1.3 未満（variant が 0 以外を含む）なら性質を読まず、どちらの値も 0 にする。
+    #[test]
+    fn buffer_limits_stay_zero_below_1_3_without_reading() {
+        for version in [
+            vk::API_VERSION_1_0,
+            vk::API_VERSION_1_1,
+            vk::make_api_version(0, 1, 2, 999),
+            vk::make_api_version(1, 1, 3, 0),
+        ] {
+            let limits = capture_buffer_limits(version, u32::MAX, || {
+                panic!("must not read the properties below 1.3")
+            });
+            assert_eq!(
+                limits,
+                BufferLimits {
+                    max_buffer_bytes: 0,
+                    max_memory_allocation_size: 0,
+                }
+            );
+        }
+    }
+
+    fn memory_type(flags: vk::MemoryPropertyFlags) -> vk::MemoryType {
+        vk::MemoryType {
+            property_flags: flags,
+            heap_index: 0,
+        }
+    }
+
+    /// メモリ型は `type_bits` が許すものの中から、`HOST_VISIBLE | HOST_COHERENT` を両方持つ最初のものを選ぶ。
+    #[test]
+    fn select_memory_type_requires_host_visible_and_coherent_within_the_type_bits() {
+        let local = memory_type(vk::MemoryPropertyFlags::DEVICE_LOCAL);
+        let visible = memory_type(vk::MemoryPropertyFlags::HOST_VISIBLE);
+        let coherent = memory_type(vk::MemoryPropertyFlags::HOST_COHERENT);
+        let both = memory_type(HOST_MEMORY_PROPERTIES);
+        let both_local =
+            memory_type(HOST_MEMORY_PROPERTIES | vk::MemoryPropertyFlags::DEVICE_LOCAL);
+        let types = [local, visible, coherent, both, both_local];
+        assert_eq!(select_memory_type(&types, 0b11111), Some(3));
+        assert_eq!(select_memory_type(&types, 0b10000), Some(4));
+        assert_eq!(select_memory_type(&types, 0b00111), None);
+        assert_eq!(select_memory_type(&types, 0), None);
+        assert_eq!(select_memory_type(&[], u32::MAX), None);
+    }
+
+    /// 要る大きさが 1 回の確保の上限を超えれば `AllocationFailed`、上限ちょうどは通り、合う型が無ければ `BackendFailure`。
+    #[test]
+    fn memory_type_for_rejects_an_oversized_requirement_before_choosing_a_type() {
+        let types = [memory_type(HOST_MEMORY_PROPERTIES)];
+        assert_eq!(memory_type_for(4096, 1, 4096, &types, 4000), Ok(0));
+        assert_eq!(
+            memory_type_for(4097, 1, 4096, &types, 4000),
+            Err(ContractError::AllocationFailed {
+                requested_bytes: 4000
+            })
+        );
+        assert_eq!(
+            memory_type_for(1, 1, 0, &types, 1),
+            Err(ContractError::AllocationFailed { requested_bytes: 1 })
+        );
+        assert!(matches!(
+            memory_type_for(4096, 0b10, 4096, &types, 4000),
+            Err(ContractError::BackendFailure {
+                op: "allocate",
+                backend: BackendKind::Vulkan,
+                ..
+            })
+        ));
+    }
+
+    /// 1.0 core の `VkBufferUsageFlagBits`（ビット 0〜8）。
+    const CORE_1_0_BUFFER_USAGE: u32 = 0x1FF;
+
+    /// 用途の旗は 1.0 core の値だけで、`TRANSFER_SRC`・`TRANSFER_DST` を常に含み、各用途は決めた旗だけを足す。
+    #[test]
+    fn buffer_usage_flags_use_only_1_0_core_flags() {
+        let base = vk::BufferUsageFlags::TRANSFER_SRC | vk::BufferUsageFlags::TRANSFER_DST;
+        let singles = [
+            (BufferUsage::STORAGE, vk::BufferUsageFlags::STORAGE_BUFFER),
+            (BufferUsage::UPLOAD, vk::BufferUsageFlags::empty()),
+            (BufferUsage::DOWNLOAD, vk::BufferUsageFlags::empty()),
+            (BufferUsage::VERTEX, vk::BufferUsageFlags::VERTEX_BUFFER),
+            (BufferUsage::INDEX, vk::BufferUsageFlags::INDEX_BUFFER),
+            (BufferUsage::UNIFORM, vk::BufferUsageFlags::UNIFORM_BUFFER),
+            (BufferUsage::EXPORTABLE, vk::BufferUsageFlags::empty()),
+            (BufferUsage::MAP_READ, vk::BufferUsageFlags::empty()),
+            (BufferUsage::MAP_WRITE, vk::BufferUsageFlags::empty()),
+            (BufferUsage::INDIRECT, vk::BufferUsageFlags::INDIRECT_BUFFER),
+            (BufferUsage::QUERY_RESOLVE, vk::BufferUsageFlags::empty()),
+            (BufferUsage::BLAS_INPUT, vk::BufferUsageFlags::empty()),
+            (BufferUsage::TLAS_INPUT, vk::BufferUsageFlags::empty()),
+        ];
+        assert_eq!(
+            buffer_usage_flags(BufferUsage::empty()).as_raw(),
+            base.as_raw()
+        );
+        for (usage, flag) in singles {
+            assert_eq!(
+                buffer_usage_flags(usage).as_raw(),
+                (base | flag).as_raw(),
+                "{usage:?}"
+            );
+        }
+        for bits in 0..(1_u32 << 13) {
+            let usage = singles
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| bits & (1 << i) != 0)
+                .fold(BufferUsage::empty(), |u, (_, (s, _))| u | *s);
+            let flags = buffer_usage_flags(usage).as_raw();
+            assert_eq!(flags & !CORE_1_0_BUFFER_USAGE, 0, "{usage:?}");
+            assert!(vk::BufferUsageFlags::from_raw(flags).contains(base));
+        }
+    }
+
+    /// メモリ不足の 2 つは `AllocationFailed`、ほかは呼び出しの名前を前置した `BackendFailure`。
+    #[test]
+    fn allocation_failure_maps_out_of_memory_to_allocation_failed() {
+        for result in [
+            vk::Result::ERROR_OUT_OF_HOST_MEMORY,
+            vk::Result::ERROR_OUT_OF_DEVICE_MEMORY,
+        ] {
+            assert_eq!(
+                allocation_failure("allocate_memory", 7, result),
+                ContractError::AllocationFailed { requested_bytes: 7 }
+            );
+        }
+        let e = allocation_failure("map_memory", 7, vk::Result::ERROR_MEMORY_MAP_FAILED);
+        assert!(matches!(
+            &e,
+            ContractError::BackendFailure { op: "allocate", backend: BackendKind::Vulkan, detail }
+                if detail.starts_with("map_memory: ")
+        ));
+    }
+
+    /// 用途は範囲より先に照らし、記録した用途で決める。範囲は確保長ちょうどまで通る。
+    #[test]
+    fn access_range_checks_the_usage_before_the_range() {
+        let up = BufferUsage::UPLOAD;
+        assert_eq!(
+            access_range("upload", UsageRole::UploadDestination, up, 8, 0, 8),
+            Ok((0, 8))
+        );
+        assert_eq!(
+            access_range("upload", UsageRole::UploadDestination, up, 8, 8, 0),
+            Ok((8, 8))
+        );
+        assert!(matches!(
+            access_range("upload", UsageRole::UploadDestination, up, 8, 4, 5),
+            Err(ContractError::InvalidArgument(_))
+        ));
+        assert!(matches!(
+            access_range("upload", UsageRole::UploadDestination, up, 8, u64::MAX, 1),
+            Err(ContractError::InvalidArgument(_))
+        ));
+        let usage_first = access_range("download_blocking", UsageRole::ReadbackSource, up, 8, 4, 5);
+        assert!(matches!(
+            &usage_first,
+            Err(ContractError::InvalidArgument(m)) if m.starts_with("download_blocking: ")
+        ));
+    }
+
+    /// 同じ鍵のバッファだけを、後に入れたものから取り出し、再利用の回数と番号の一致の回数を数える。
+    #[test]
+    fn reuse_pool_takes_the_same_key_last_in_first_and_counts() {
+        let mut pool = ReusePool::<&str>::default();
+        assert_eq!(pool.put((8, 1), 1, "a"), None);
+        assert_eq!(pool.put((8, 1), 2, "b"), None);
+        assert_eq!(pool.put((8, 2), 3, "c"), None);
+        assert_eq!(pool.take((16, 1)), None);
+        assert_eq!(pool.take((8, 1)), Some((2, "b")));
+        assert_eq!(pool.take((8, 1)), Some((1, "a")));
+        assert_eq!(pool.take((8, 1)), None);
+        assert_eq!(pool.reuse_count, 2);
+        // 直前に入れたのは番号 3 なので、2 回とも一致しない。
+        assert_eq!(pool.slot_match_count, 0);
+        assert_eq!(pool.put((8, 1), 4, "d"), None);
+        assert_eq!(pool.take((8, 1)), Some((4, "d")));
+        assert_eq!(pool.slot_match_count, 1);
+        assert_eq!(pool.entries, 1);
+        assert_eq!(pool.bytes, 8);
+    }
+
+    /// 件数の上限と合計の上限を超える `put` は、入れずにバッファを返す。`drain` は全部を返して空にする。
+    #[test]
+    fn reuse_pool_is_bounded_and_drains() {
+        let mut pool = ReusePool::<u64>::default();
+        for i in 0..POOL_MAX_ENTRIES as u64 {
+            assert_eq!(pool.put((1, 0), i, i), None);
+        }
+        assert_eq!(pool.put((1, 0), 99, 99), Some(99));
+        assert_eq!(pool.entries, POOL_MAX_ENTRIES);
+        let mut drained = pool.drain();
+        drained.sort_unstable();
+        assert_eq!(drained, (0..POOL_MAX_ENTRIES as u64).collect::<Vec<_>>());
+        assert_eq!((pool.entries, pool.bytes), (0, 0));
+
+        assert_eq!(pool.put((POOL_MAX_BYTES, 0), 1, 1), None);
+        assert_eq!(pool.put((1, 0), 2, 2), Some(2));
+        assert_eq!(pool.put((POOL_MAX_BYTES + 1, 0), 3, 3), Some(3));
+        assert_eq!(pool.take((POOL_MAX_BYTES, 0)), Some((1, 1)));
+        assert_eq!(pool.put((u64::MAX, 0), 4, 4), Some(4));
+    }
+
+    /// 識別子と払い出しの世代がともに合う項目だけを外す。
+    #[test]
+    fn remove_issued_matches_the_id_and_the_generation() {
+        let mut map = BTreeMap::from([(1_u64, 10_u64), (2, 20)]);
+        assert_eq!(remove_issued(&mut map, 1, 11, |g| *g), None);
+        assert_eq!(remove_issued(&mut map, 3, 10, |g| *g), None);
+        assert_eq!(remove_issued(&mut map, 1, 10, |g| *g), Some(10));
+        assert_eq!(remove_issued(&mut map, 1, 10, |g| *g), None);
+        assert_eq!(map.len(), 1);
     }
 }
