@@ -434,6 +434,25 @@ fn t13_write_new_does_not_overwrite() {
     assert_eq!(std::fs::read_to_string(&path).unwrap(), written);
 }
 
+/// 作業のディレクトリの祖先の確かめ（[`common::WorkDir`]）が、`ls -ldeq` の出力から拡張の ACL を読むこと。拡張属性が
+/// 付くと mode の欄の末尾は `@` になり、ACL は項目の行にだけ出る。
+#[cfg(unix)]
+#[test]
+fn t13c_work_dir_reads_acl_from_ls_output() {
+    assert!(common::ls_output_has_acl(
+        "drwx------+ 5 me staff 160 Nov 1 00:00 /d\n"
+    ));
+    assert!(common::ls_output_has_acl(
+        "drwxr-x---@ 128 me staff 4096 Nov 1 00:00 /d\n 0: group:everyone deny delete\n"
+    ));
+    assert!(!common::ls_output_has_acl(
+        "drwx------@ 19 me staff 632 Nov 1 00:00 /d/\n"
+    ));
+    assert!(!common::ls_output_has_acl(
+        "drwx------ 5 me staff 160 Nov 1 00:00 /d\n"
+    ));
+}
+
 /// t13b が umask 000 の子のプロセスへ、書く先のパスを渡す環境変数の名前。
 #[cfg(unix)]
 const T13B_CHILD_PATH: &str = "MEASURE_PERF_T13B_CHILD_PATH";
@@ -462,7 +481,7 @@ fn t13b_write_new_mode_holds_under_umask_000() {
 try:\n    os.removexattr(sys.argv[1], 'system.posix_acl_default')\n\
 except OSError as e:\n    sys.exit(0 if e.errno in (errno.ENODATA, errno.ENOTSUP) else 1)",
             )
-            .arg(&work)
+            .arg(work)
             .status()
             .expect("python3 is required");
         assert!(status.success());

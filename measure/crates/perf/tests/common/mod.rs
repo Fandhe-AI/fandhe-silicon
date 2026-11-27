@@ -117,15 +117,15 @@ fn path_only_mine_or_sticky(a: &Path, me: u32) -> bool {
         && !has_extended_acl(a)
 }
 
-/// macOS で `a` に拡張の ACL が付いているか（`ls -lde` の mode の欄の末尾の `+`。確かめられなければ付いているものと
-/// して扱う）。macOS 以外は偽。
+/// macOS で `a` に拡張の ACL が付いているか（`/bin/ls -ldeq -- a`。確かめられなければ付いているものとして扱う）。
+/// macOS 以外は偽。`-q` で名前の中の改行などの制御文字を `?` にして、名前の一部を ACL の項目の行と取り違えない。
 #[cfg(unix)]
 fn has_extended_acl(a: &Path) -> bool {
     if !cfg!(target_os = "macos") {
         return false;
     }
     let Ok(out) = std::process::Command::new("/bin/ls")
-        .arg("-lde")
+        .arg("-ldeq")
         .arg("--")
         .arg(a)
         .output()
@@ -135,9 +135,28 @@ fn has_extended_acl(a: &Path) -> bool {
     if !out.status.success() {
         return true;
     }
-    let text = String::from_utf8_lossy(&out.stdout);
-    let Some(mode) = text.split_whitespace().next() else {
+    let Ok(text) = String::from_utf8(out.stdout) else {
         return true;
     };
-    mode.as_bytes().get(10) == Some(&b'+')
+    if text.is_empty() {
+        return true;
+    }
+    ls_output_has_acl(&text)
+}
+
+/// `ls -ldeq` の出力から、拡張の ACL が付いているかを読む。1 行目の最初の項目が `+` で終わる、または 2 行目以降に ACL の
+/// 項目の行（`<番号>: ...`）がある。拡張属性が付くと `ls` は `+` の代わりに `@` を出すので、`-e` が出す項目の行も見る。
+#[cfg(unix)]
+pub fn ls_output_has_acl(output: &str) -> bool {
+    let mut lines = output.lines();
+    let first_has_plus = lines
+        .next()
+        .and_then(|l| l.split_whitespace().next())
+        .is_some_and(|t| t.ends_with('+'));
+    first_has_plus
+        || lines.any(|l| {
+            let t = l.trim_start();
+            let digits = t.chars().take_while(char::is_ascii_digit).count();
+            digits > 0 && t[digits..].starts_with(':')
+        })
 }
