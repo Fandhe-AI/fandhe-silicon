@@ -731,6 +731,12 @@ fn write_new_with(
         opts.mode(0o644);
     }
     let mut f = opts.open(path).map_err(|e| RecordError::Io(e.kind()))?;
+    // `mode(0o644)` は作るときの指定にすぎないので、作った記述子で group・other の書き込みのビットを外し直す。
+    if let Err(e) = strip_group_other_write(&f) {
+        drop(f);
+        let _ = std::fs::remove_file(path);
+        return Err(RecordError::Io(e.kind()));
+    }
     body(&mut f).map_err(|e| {
         drop(f);
         // 部分ファイルを残すと再試行が AlreadyExists になるため、自分が作ったものを消す。
@@ -739,9 +745,51 @@ fn write_new_with(
     })
 }
 
+/// 作った直後の記述子の mode から group・other の書き込みのビット（`0o022`）だけを外す。
+///
+/// `0o644` を設定し直さない（umask 077 の下で作った `0o600` を緩めないため。外すだけ）。`write_new_with` が
+/// 作った直後に呼ぶ。unix 以外では何もしない。
+fn strip_group_other_write(f: &std::fs::File) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perm = f.metadata()?.permissions();
+        let mode = perm.mode();
+        if mode & 0o022 != 0 {
+            perm.set_mode(mode & !0o022);
+            f.set_permissions(perm)?;
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = f;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `fchmod` は umask の影響を受けないので、umask によらず group・other の書き込みのビットを外し、
+    /// 既に絞られた mode は緩めない。作業のディレクトリは既存の単体試験と同じ `temp_dir()` 直下。
+    #[cfg(unix)]
+    #[test]
+    fn strip_group_other_write_clears_bits_without_loosening() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("perf-strip-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mode_of = |f: &std::fs::File| f.metadata().unwrap().permissions().mode() & 0o777;
+        let f = std::fs::File::create(dir.join("a")).unwrap();
+        f.set_permissions(std::fs::Permissions::from_mode(0o666))
+            .unwrap();
+        strip_group_other_write(&f).unwrap();
+        assert_eq!(mode_of(&f), 0o644);
+        let g = std::fs::File::create(dir.join("b")).unwrap();
+        g.set_permissions(std::fs::Permissions::from_mode(0o600))
+            .unwrap();
+        strip_group_other_write(&g).unwrap();
+        assert_eq!(mode_of(&g), 0o600);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn failed_write_leaves_no_partial_file_and_allows_retry() {

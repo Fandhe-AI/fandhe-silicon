@@ -123,7 +123,7 @@ spec の本文・決定の内容は転記しない（[spec-confidentiality](../.
 | `Machine`・`MachineCombination`・`Label`・`NotRunReason`・`IndeterminateReason` | 綴りは `crates/core` の `test_frame` のソースと突き合わせる。理由は理由を持つラベルのときだけ `label_reason` として出る（t5・t6） |
 | `PerfSamplesBody`・`Body` | GPU 時間の取得不能は要素ごとに `null`、計測の区間に 1 つでもあれば GPU の統計は `null`。数の食い違い・空・上限超えは `Err`（t7・t8・t8b・t12） |
 | `RunRecord::to_json`・`json` | 欄の順序は固定で同じ入力から同じバイト列。出力は ASCII だけ。中央値は整数か `.5` の 10 進（t9・t10・t11） |
-| `write_new` | 既存のファイルは上書きせず `Err`。ディレクトリは作らない。unix では作るときに mode `0o644` を指定する。親のディレクトリに継承される ACL（Linux の既定の ACL）が無ければ、実際の権限はそこから umask のビットを外したもの（umask 022 なら `0o644`、077 なら `0o600`）。既定の ACL があれば umask は使われず、権限はその ACL を指定の mode で絞ったものになるので、group・other に読み取りが付くことがある（記録を置くディレクトリでは継承される ACL も確かめる）。どちらでも group・other の書き込みのビットは付かない（t13・t13b。t13b は umask 000 の子のプロセスで、既定の ACL を外した作業のディレクトリに書かせる）。node の機材も同じ形（t14） |
+| `write_new` | 既存のファイルは上書きせず `Err`。ディレクトリは作らない。unix では作るときに mode `0o644` を指定する。親のディレクトリに継承される ACL（Linux の既定の ACL）が無ければ、実際の権限はそこから umask のビットを外したもの（umask 022 なら `0o644`、077 なら `0o600`）。既定の ACL があれば umask は使われず、権限はその ACL を指定の mode で絞ったものになるので、group・other に読み取りが付くことがある（記録を置くディレクトリでは継承される ACL も確かめる）。どちらでも group・other の書き込みのビットは付かない（作った直後の記述子で 0o022 だけを外す `strip_group_other_write` による。`src/record.rs` の単体試験が 0o666 を 0o644 にし、0o600 は緩めないことを確かめ、t13 が書き出しの実物の mode を見る）。node の機材も同じ形（t14） |
 
 確かめ方は `make measure-verify`（3/8 と同じ）。
 
@@ -382,6 +382,14 @@ run ごとの記録を読んで run 間の集計を標準出力に出すコマ�
 | 表の行 | 前の値 → 今の値 | 測ったコマンド |
 | ------ | --------------- | -------------- |
 | 「今の値の補い（base 55fd9c1）」の `measure/Cargo.lock` の `[[package]]` の件数 | 13 件 → 15 件。13 件に `dispatch2` と `measure-kernel-accept` が加わった（`objc2` 系は 6 件のまま） | `grep -c '^\[\[package\]\]' measure/Cargo.lock`（15 が返る）、`grep '^name = ' measure/Cargo.lock`、`grep -c '^name = "objc2' measure/Cargo.lock`（6 が返る） |
+
+## 今の値の補い（base 592f8f19）
+
+記録時点の表と既存の節は書き換えない。以下は今の形。
+
+| 表の行 | 前の値 → 今の値 | 確かめ |
+| ------ | --------------- | ------ |
+| B2 の `record.rs`（24 件） | t13b と子の入口の 2 件を外した（今の `record.rs` は 25 件が通過・ignore 0 件）。`write_new` の mode は作った直後の記述子で 0o022 を外す `strip_group_other_write` に移り、単体試験 `strip_group_other_write_clears_bits_without_loosening`（`src/record.rs`）が確かめる | `cargo test --manifest-path measure/Cargo.toml -p measure-perf` |
 
 ## probe の JSON から環境の断面を作る部品（TASK-2950・Issue #8488）
 
