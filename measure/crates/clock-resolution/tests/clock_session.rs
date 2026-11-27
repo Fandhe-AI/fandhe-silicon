@@ -7,8 +7,8 @@
 //! 自分と root 以外に名前を差し替えられない場所であること（持ち主が自分か root、group・other の書き込みのビットが無いか
 //! sticky、macOS では拡張の ACL が無い）を、bin の試験の一時ディレクトリ（`test_dir`）と同じ規則でルートから順に確かめ、
 //! 満たさなければ失敗にする。これで、作ったディレクトリやその祖先を他人が改名して別のものを置くことはできない。作業
-//! ディレクトリは試験の値（[`WorkDir`]）が落ちるときに、作った実体（dev と inode）と同じであることを確かめてから中身ごと
-//! 消す（試験が途中で失敗したときも同じ。大きくなりうる時計の 1 行も残さない）。
+//! ディレクトリは、中に作った名前を控えておき、検査を流した後にその名前だけを作った順の逆に 1 つずつ消す（再帰に消さない。
+//! 片づけの失敗は試験の失敗にする。試験が途中で失敗したときも、落ちるときに同じ片づけを試みる）。
 #![cfg(unix)]
 
 use measure_clock_resolution::{
@@ -99,28 +99,75 @@ fn safe_parent() -> PathBuf {
         .clone()
 }
 
-/// 試験ごとの空の作業ディレクトリ（[`safe_parent`] の下）。落ちるときに、作った実体だけを中身ごと消す。
+/// 試験ごとの空の作業ディレクトリ（[`safe_parent`] の下）と、その中に作った名前の控え。
+///
+/// 片づけは再帰に消さず、控えた名前だけを作った順の逆に、ファイルは `remove_file`（最後の部品がリンクでもその先は消さない）、
+/// ディレクトリは `remove_dir`（空のときだけ消える）で消す。消す間に同じ uid の別のプロセスがディレクトリを差し替えても、
+/// 消えうるのは控えた名前の 1 つずつで、知らない中身を再帰に消すことはない。
 struct WorkDir {
     path: PathBuf,
-    id: (u64, u64),
+    /// 作った順の (作業ディレクトリからの相対のパス, ディレクトリか)。
+    made: Vec<(PathBuf, bool)>,
+    cleaned: bool,
+}
+
+impl WorkDir {
+    /// 作業ディレクトリの直下などに、mode `0o700` のディレクトリを新しく作って控える。
+    fn mkdir(&mut self, rel: &str) {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(self.path.join(rel))
+            .unwrap();
+        self.made.push((PathBuf::from(rel), true));
+    }
+
+    /// mode `0o600` のファイルを新しく作って（既にある名前は使わない）中身を書き、控える。検査は記録のファイルを自分と
+    /// root 以外が書き換えられると止めるので、作った後に権限を変えない。
+    fn write(&mut self, rel: &str, contents: &[u8]) -> PathBuf {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let p = self.path.join(rel);
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&p)
+            .unwrap();
+        self.made.push((PathBuf::from(rel), false));
+        f.write_all(contents).unwrap();
+        p
+    }
+
+    /// 控えた名前を作った順の逆に消し、最後に作業ディレクトリを消す。最初の失敗を返す（続きは消さない）。
+    fn cleanup(&mut self) -> std::io::Result<()> {
+        while let Some((rel, is_dir)) = self.made.pop() {
+            let p = self.path.join(&rel);
+            if is_dir {
+                std::fs::remove_dir(&p)?;
+            } else {
+                std::fs::remove_file(&p)?;
+            }
+        }
+        std::fs::remove_dir(&self.path)?;
+        self.cleaned = true;
+        Ok(())
+    }
 }
 
 impl Drop for WorkDir {
+    /// 試験が途中で失敗したときだけ、片づけを試みる（ここでは panic しない。正常の経路は呼び出し側が [`WorkDir::cleanup`]
+    /// の結果を確かめる）。
     fn drop(&mut self) {
-        use std::os::unix::fs::MetadataExt;
-        // 作った実体と同じディレクトリのときだけ消す（祖先は差し替えられないと確かめてあるが、念のため照らす）。
-        match std::fs::symlink_metadata(&self.path) {
-            Ok(m) if m.is_dir() && (m.dev(), m.ino()) == self.id => {
-                let _ = std::fs::remove_dir_all(&self.path);
-            }
-            _ => {}
+        if !self.cleaned {
+            let _ = self.cleanup();
         }
     }
 }
 
 /// [`WorkDir`] を作る。名前が既にあれば通し番号を変えてやり直し、既存のものは使わず・消さない。作るときから mode `0o700`。
 fn work_dir(tag: &str) -> WorkDir {
-    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    use std::os::unix::fs::DirBuilderExt;
     let parent = safe_parent();
     for n in 0..1000u32 {
         let d = parent.join(format!(
@@ -129,11 +176,10 @@ fn work_dir(tag: &str) -> WorkDir {
         ));
         match std::fs::DirBuilder::new().mode(0o700).create(&d) {
             Ok(()) => {
-                let m = std::fs::symlink_metadata(&d).expect("cannot inspect the work directory");
-                assert!(m.is_dir(), "the work directory is not a directory");
                 return WorkDir {
                     path: d,
-                    id: (m.dev(), m.ino()),
+                    made: Vec::new(),
+                    cleaned: false,
                 };
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
@@ -173,31 +219,14 @@ fn summary_line(readings: &[u64]) -> Vec<u8> {
 
 /// 合成の回（`session.json`・`runs/`・`clock/`・`logs/`）を作り、`--clock` つきで検査を流して終了コードと標準出力を返す。
 fn verdict(tag: &str, readings: &[u64], probe_after: &str) -> (Option<i32>, String) {
-    use std::os::unix::fs::DirBuilderExt;
-    let work = work_dir(tag);
-    let dir = work.path.clone();
-    // 検査は記録を置くディレクトリを自分と root 以外が書き換えられると止めるので、umask によらず作るときから `0o700`。
-    // 記録のファイルも自分と root 以外が書き換えられると止めるので、新しく作るときから `0o600`（作った後に権限を変えない）。
-    let write = |p: PathBuf, contents: &[u8]| {
-        use std::io::Write;
-        use std::os::unix::fs::OpenOptionsExt;
-        std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&p)
-            .unwrap()
-            .write_all(contents)
-            .unwrap();
-    };
+    // 検査は記録を置くディレクトリと記録のファイルを自分と root 以外が書き換えられると止めるので、umask によらず
+    // ディレクトリは作るときから `0o700`、ファイルは `0o600`（[`WorkDir::mkdir`]・[`WorkDir::write`]）。
+    let mut work = work_dir(tag);
     for sub in ["runs", "clock", "logs"] {
-        std::fs::DirBuilder::new()
-            .mode(0o700)
-            .create(dir.join(sub))
-            .unwrap();
+        work.mkdir(sub);
     }
-    write(
-        dir.join("session.json"),
+    let session = work.write(
+        "session.json",
         format!(
             "{{\"schema_version\":\"1\",\"session\":\"{SESSION}\",\"machine\":\"mac-mini\",\
 \"asked_utc\":\"2000-01-01T00:00:00Z\",\"answered_utc\":\"2000-01-01T00:01:00Z\",\
@@ -208,21 +237,20 @@ fn verdict(tag: &str, readings: &[u64], probe_after: &str) -> (Option<i32>, Stri
         .as_bytes(),
     );
     // run_ids の実在の検査は中身を読まない。
-    write(dir.join("runs/example-run-a.json"), b"{}\n");
-    let line = dir.join("clock/clock-resolution.json");
-    write(line.clone(), &summary_line(readings));
-    write(dir.join("logs/probe-before.json"), PROBE_BEFORE.as_bytes());
-    write(dir.join("logs/probe-after.json"), probe_after.as_bytes());
+    work.write("runs/example-run-a.json", b"{}\n");
+    let line = work.write("clock/clock-resolution.json", &summary_line(readings));
+    work.write("logs/probe-before.json", PROBE_BEFORE.as_bytes());
+    work.write("logs/probe-after.json", probe_after.as_bytes());
     let output = Command::new("bash")
         .arg(repo_root().join("scripts/perf-record-check.sh"))
         .arg("--session")
-        .arg(dir.join("session.json"))
+        .arg(&session)
         .arg("--clock")
         .arg(&line)
         .output()
         .expect("bash and python3 are required");
-    // 作業ディレクトリ（大きくなりうる時計の 1 行を含む）は、`work` が落ちるときに消える（モジュールの文書）。
-    drop(work);
+    // 大きくなりうる時計の 1 行を残さないよう、片づけの失敗は試験の失敗にする。
+    work.cleanup().expect("cannot clean up the work directory");
     (
         output.status.code(),
         String::from_utf8_lossy(&output.stdout).into_owned(),

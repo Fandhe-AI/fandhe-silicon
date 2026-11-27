@@ -894,13 +894,15 @@ fi
 # 上限を下げる形だけでは、記述子を多く使う前の段で尽きやすく、後の段（run の記録・probe を開く段）で尽きる場合を
 # 確かめきれない。名前を指定して開くときだけ EMFILE を返す偽の python3 を PATH の先頭に置き、段ごとに尽きさせる
 # （検査の本体はそのまま流す。偽の python3 は `-I -` で受けた本体の前に os.open の差し替えを足すだけ）。
-REAL_PY="$(command -v python3)"
+# 本物の python3 のパスは、生成するシェルのソースに埋め込まず、環境変数 EMFILE_REAL_PY の値として渡す。
+EMFILE_REAL_PY="$(command -v python3)"
+export EMFILE_REAL_PY
 mkdir "${work}/emfile"
-cat >"${work}/emfile/python3" <<WRAP
+cat >"${work}/emfile/python3" <<'WRAP'
 #!/bin/sh
-[ "\$1" = "-I" ] && [ "\$2" = "-" ] || exec "${REAL_PY}" "\$@"
+[ "$1" = "-I" ] && [ "$2" = "-" ] || exec "${EMFILE_REAL_PY}" "$@"
 shift 2
-exec "${REAL_PY}" -I -c '
+exec "${EMFILE_REAL_PY}" -I -c '
 import errno, os, sys
 _real_open = os.open
 _name = os.environ.get("FAIL_OPEN_NAME", "")
@@ -911,7 +913,7 @@ def _open(path, *a, **k):
 os.open = _open
 src = sys.stdin.read()
 sys.argv = ["-"] + sys.argv[1:]
-exec(compile(src, "-", "exec"), {"__name__": "__main__"})' "\$@"
+exec(compile(src, "-", "exec"), {"__name__": "__main__"})' "$@"
 WRAP
 chmod 700 "${work}/emfile/python3"
 cs_reset 'pass' 'pass' 'pass'
@@ -929,6 +931,7 @@ rc=0
 FAIL_OPEN_NAME="$(basename "${IN_F}")" PATH="${work}/emfile:${PATH}" "${BASH}" "${CHECK}" --session "${CS}/session.json" "${IN_F}" >"${OUT_F}" 2>"${ERR_F}" </dev/null || rc=$?
 judge "session: running out of descriptors when opening the run record stops with 2" 2 "" "too many open files"
 rm -r "${work}/emfile"
+unset EMFILE_REAL_PY
 # `--clock` は 1 回に 64 まで（記述子を読むまで持つため）。64 は通り、65 は誤用。
 cs_reset 'pass' 'pass' 'pass'
 set -- --session "${CS}/session.json"
