@@ -216,3 +216,51 @@ feature `graphics` の裏。
 cargo test -p fandhe-silicon-core --features test-support,graphics --test graphics_pipeline_requirements
 cargo test -p fandhe-silicon-core --features graphics --test graphics_types --test graphics_ops_doctest_shape
 ```
+
+## 完了の条件の確かめ（4/4）
+
+### 規則と試験の対応
+
+| 規則 | 受ける試験 |
+| ---- | ---------- |
+| 宣言の `S0`・`Unsupported` は `InvalidArgument` | `--lib capability_requirement` の `declared_s0_or_unsupported_is_invalid_argument`・`first_invalid_declaration_is_named`、`--test capability_requirement` の `declared_s0_or_unsupported_is_invalid_argument_before_any_query`、`--test compute_pipeline_requirements` の `default_body_rejects_s0_or_unsupported_declarations_first`・`stub_rejections_do_not_advance_the_serial`、`--test graphics_pipeline_requirements` の `stub_render_pipeline_rejections_do_not_advance_the_serial` |
+| 段階は `S1` から `S6` への順で比べ、`S0`・`Unsupported` は満たさない | `--lib capability_requirement` の `satisfies_follows_the_order_for_every_pair`・`s0_and_unsupported_satisfy_nothing_and_are_satisfied_by_nothing`、`--test capability_requirement` の `an_overridden_level_is_compared_in_order` |
+| 問合せが `S0` なら `actual: S0` の `CapabilityInsufficient` | `--lib capability_requirement` の `s0_query_gives_actual_s0`、`--test capability_requirement` の `a_query_failure_gives_actual_s0_for_every_feature` |
+| 不足が複数なら最初の 1 件 | `--lib capability_requirement` の `first_shortage_is_returned_and_later_ones_are_not_queried`、`--test capability_requirement` の `only_the_first_of_several_shortages_is_returned`、`--test compute_pipeline_requirements` の `stub_reports_only_the_first_shortage` |
+| 作ったパイプラインが要求の列を持ち、記録の操作が当て直す | `--test compute_pipeline_requirements` の `stub_creates_a_pipeline_holding_the_merged_requirements`・`stub_queue_rechecks_the_pipeline_requirements`、`--test graphics_pipeline_requirements` の `stub_render_pipelines_hold_the_merged_requirements`・`stub_draw_rechecks_the_pipeline_requirements` |
+
+対応づけ: DEV-109（ポインタのみ）。
+
+### 公開 API の検査と品質ゲート
+
+base `f217fe9` で流した。どれも終了コード 0。
+
+| 入口 | 締めの行（抜き出し） |
+| ---- | -------------------- |
+| `make public-api-check` | `wgpu_type_refs_total=0 wgpu_other_refs_total=0` |
+| `make public-api-sdk-check` | `sdk_type_refs_total=0 sdk_other_refs_total=0 common_declared_deps=0 common_chip_deps=0` |
+| `make public-name-check` | `name_hits_total=0` |
+| `make public-api-webgpu-check` | `pipeline_create_functions_total=4 pipeline_input_checked=1 pipeline_input_violations_total=0` |
+| `make doctest-error-code-check` | `doctest error codes ok` |
+| `make check`・`make verify`・`make deny`・`make deps-check`・`make build-profiles`・`make profile-test-count-check`・`make wasm-verify`・`make measure-verify`・`make baseline-verify` | 終了コード 0 |
+
+`crates/core` に足した行に `unsafe` の語は無く、`Cargo.lock`・`deps-approved.toml`・各 `Cargo.toml` の依存の節は変えていない（`crates/core/Cargo.toml` の差は `[[test]]` の 12 行だけ）。
+
+### 確かめ方
+
+```sh
+cargo test -p fandhe-silicon-core --lib capability_requirement
+cargo test -p fandhe-silicon-core --features test-support,fault-injection --test capability_requirement
+cargo test -p fandhe-silicon-core --features test-support --test compute_pipeline_requirements
+cargo test -p fandhe-silicon-core --features test-support,graphics --test graphics_pipeline_requirements
+make public-api-check public-api-sdk-check public-name-check public-api-webgpu-check
+```
+
+## 段の表
+
+| 段 | Issue | 内容 |
+| -- | ----- | ---- |
+| 1/4 | #8515 | 要求の型と共通の関数 |
+| 2/4 | #8516 | パイプラインが持つ要求と compute の口 |
+| 3/4 | #8517 | 描画のパイプラインの要求と描画の口 |
+| 4/4 | #8518 | 完了の条件の確かめ |
