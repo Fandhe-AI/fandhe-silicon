@@ -25,41 +25,25 @@ device を作る時点（`request`）で 1 回だけ捕捉し、`limits().max_bu
 | 実効の版（instance に指定した版と物理 device の `apiVersion` の小さいほう） | 呼び出し | `max_buffer_bytes` |
 | ---- | -------- | ------------------ |
 | 1.3 以上 | `get_physical_device_properties2`（`pNext` に `VkPhysicalDeviceMaintenance3Properties` と `VkPhysicalDeviceMaintenance4Properties`） | `maxStorageBufferRange`・`maxBufferSize`・`maxMemoryAllocationSize` の最小 |
-| 1.3 未満（variant が 0 以外の版を含む） | 呼ばない | 0（`allocate` は上限の検査で拒む） |
+| 1.3 未満（variant が 0 以外の版を含む） | 呼ばない | 0 |
 
-`maxMemoryAllocationSize` は 1 回の確保の上限としても持ち、バッファの要る大きさがそれを超えるときは `vkAllocateMemory` を呼ばずに拒む。
+- `maxMemoryAllocationSize` は 1 回の確保の上限としても持つ
+- `max_buffer_bytes` は `isize::MAX` を超えない
 
-### `allocate`
+### 確保の部品
 
-| 順 | 照らし・処理 | 結果 |
-| -- | ------------ | ---- |
-| 1 | `byte_len` が 0 | `InvalidArgument("allocation length must not be zero")` |
-| 2 | `byte_len` が `max_buffer_bytes` を超える（`validate_allocation_size`） | `InvalidArgument` |
-| 3 | 識別子を払い出す（尽きたら確保しない） | `AllocationFailed` |
-| 4 | 同じ長さ・同じ用途のバッファが再利用の一覧にあれば取り出す（全バイト 0 済み） | 表に入れて `Ok` |
-| 5 | 無ければ新しく作る: `create_buffer` → `get_buffer_memory_requirements` → メモリ型の選択 → `allocate_memory` → `bind_buffer_memory` → `map_memory`（offset 0・`WHOLE_SIZE`。解かずに持つ）→ 全バイトを 0 にする | 表に入れて `Ok` |
+| 部品 | 振る舞い |
+| ---- | -------- |
+| `buffer_usage_flags` | バッファの旗は 1.0 core の値だけ。`TRANSFER_SRC`・`TRANSFER_DST` は常に付け、`STORAGE`・`UNIFORM`・`VERTEX`・`INDEX`・`INDIRECT` をそれぞれ `STORAGE_BUFFER`・`UNIFORM_BUFFER`・`VERTEX_BUFFER`・`INDEX_BUFFER`・`INDIRECT_BUFFER` に写す。ほかの用途は旗を足さない |
+| `select_memory_type` | 要るメモリ型のビットが許す型のうち `HOST_VISIBLE` と `HOST_COHERENT` を両方持つ最初のもの。無ければ `None` |
+| `memory_type_for` | 要る大きさが 1 回の確保の上限を超えると `AllocationFailed { requested_bytes: byte_len }`、上限ちょうどは通る。合うメモリ型が無いと `BackendFailure { op: "allocate", .. }` |
+| `allocation_failure` | `ERROR_OUT_OF_HOST_MEMORY`・`ERROR_OUT_OF_DEVICE_MEMORY` は `AllocationFailed { requested_bytes: byte_len }`、ほかの `VkResult` は `BackendFailure { op: "allocate", detail: "<呼び出し>: <VkResult>", .. }` |
+| `plan_allocation_count` | 使用中の数と再利用の一覧の数の合計が `maxMemoryAllocationCount` より小さければ確保へ進む。届いていて、一覧が空でなく使用中だけでは届かないなら一覧を解放する。それ以外は尽きた扱い |
+| `access_range` | 表に記録した用途（`upload` は `UPLOAD`、`download_blocking` は `DOWNLOAD`）を範囲（`validate_buffer_range`）より先に照らす |
 
-- バッファの旗は 1.0 core の値だけ。`TRANSFER_SRC`・`TRANSFER_DST` は常に付け、`STORAGE`・`UNIFORM`・`VERTEX`・`INDEX`・`INDIRECT` をそれぞれ `STORAGE_BUFFER`・`UNIFORM_BUFFER`・`VERTEX_BUFFER`・`INDEX_BUFFER`・`INDIRECT_BUFFER` に写す。ほかの用途は旗を足さない
-- メモリ型は、要るメモリ型のビットが許す型のうち `HOST_VISIBLE | HOST_COHERENT` を両方持つ最初のもの
+### 再利用の一覧
 
-| 失敗 | 返す値 |
-| ---- | ------ |
-| `ERROR_OUT_OF_HOST_MEMORY`・`ERROR_OUT_OF_DEVICE_MEMORY` | `AllocationFailed { requested_bytes: byte_len }` |
-| 要る大きさが 1 回の確保の上限を超える | `AllocationFailed { requested_bytes: byte_len }` |
-| 合うメモリ型が無い | `BackendFailure { op: "allocate", .. }` |
-| ほかの `VkResult` | `BackendFailure { op: "allocate", detail: "<呼び出し>: <VkResult>", .. }` |
-
-### `upload`・`download_blocking`
-
-ハンドルで表の項目を引いた後、表に記録した用途（`upload` は `UPLOAD`、`download_blocking` は `DOWNLOAD`。足りなければ操作の名前を前置した `InvalidArgument`）を範囲（`validate_buffer_range`。`InvalidArgument`）より先に `access_range` で照らす。
-通れば永続にマップした領域へ直に写す・領域から写して返す。
-この背後実装は投入を受け付けない（`submit` は `Unsupported`）ので、`download_blocking` が待つ投入は無い。
-`download_async`・`copy_buffer_to_buffer`・`clear_buffer` は `Unsupported` のまま。
-
-### `free` と再利用の一覧
-
-- 自 device の表にあるバッファは表から外し、確保の長さの全バイトを 0 にしてから再利用の一覧へ回す（呼び出しの中で同期的に行う）
-- 一覧の鍵は (確保の長さ, 申告の用途のビット)。一覧は 16 件・合計 64 MiB まで持ち、超える分は native の資源を解放する
+`ReusePool` の鍵は (確保の長さ, 申告の用途のビット)。同じ鍵の中は後に入れたものから取り出す。件数の上限 `POOL_MAX_ENTRIES`（16）と合計の上限 `POOL_MAX_BYTES`（64 MiB）を超える `put` はバッファを返す。
 
 試験（device に触らない）:
 
@@ -67,13 +51,16 @@ device を作る時点（`request`）で 1 回だけ捕捉し、`limits().max_bu
 | ---- | ------------ |
 | `buffer_limits_take_the_minimum_of_the_three_values_from_1_3` | 版 1.3・1.4 で性質を 1 回だけ読み、3 つの値のどれが最小でもその値になり、1 回の確保の上限を持つ |
 | `buffer_limits_stay_zero_below_1_3_without_reading` | 版 1.0・1.1・1.2・variant が 0 以外の 1.3 で性質を読まず、どちらの値も 0 |
+| `buffer_limits_never_exceed_isize_max` | 3 つの値が `u32::MAX` と `u64::MAX` でも `max_buffer_bytes` が `isize::MAX` 以下 |
 | `select_memory_type_requires_host_visible_and_coherent_within_the_type_bits` | `type_bits` が許す型の中から 2 つの性質を両方持つ最初の型を選び、無ければ `None` |
 | `memory_type_for_rejects_an_oversized_requirement_before_choosing_a_type` | 要る大きさが 1 回の確保の上限を超えると `AllocationFailed`、上限ちょうどは通り、合う型が無いと `BackendFailure` |
 | `buffer_usage_flags_use_only_1_0_core_flags` | 用途の 13 の値ごとの旗と、2^13 通りの組のすべてで旗が 1.0 core の範囲に収まり `TRANSFER_SRC`・`TRANSFER_DST` を含む |
 | `allocation_failure_maps_out_of_memory_to_allocation_failed` | メモリ不足の 2 つが `AllocationFailed`、ほかが呼び出しの名前を前置した `BackendFailure` |
+| `allocation_count_plan_follows_max_memory_allocation_count` | 合計が上限より小さければ確保へ進み、届いていて一覧に空きを作れるなら一覧の解放、使用中だけで届くときと上限 0 は尽きた扱い |
 | `access_range_checks_the_usage_before_the_range` | 用途を範囲より先に照らし、確保長ちょうどまで通し、範囲の超過と `u64` のあふれを拒む |
 | `reuse_pool_takes_the_same_key_last_in_first_and_counts` | 同じ鍵のバッファだけを後に入れたものから取り出し、再利用の回数と、直前に入れたものと同じ番号だった回数を数える |
 | `reuse_pool_is_bounded_and_drains` | 件数の上限と合計の上限を超える `put` がバッファを返し、`drain` が全部を返して空にする |
+| `reuse_pool_len_tracks_entries` | 一覧の件数が `put`・`take`・`drain` に合わせて 0・2・1・0 と動く |
 | `remove_issued_matches_the_id_and_the_generation` | 識別子と払い出しの世代がともに合う項目だけを外す |
 
 device の要る試験（`#[ignore]`）:
@@ -92,8 +79,3 @@ unsafe の block の数は、期待値を管理する試験 `crates/contract/tes
 | 段 | 内容 | Issue |
 | -- | ---- | ----- |
 | 1/3 | 確保の上限を捕捉し、確保・転送・解放と再利用の一覧とゼロ化を実装する | #4369 |
-
-## 確保の数と長さの上限の補い
-
-- 新しく `vkAllocateMemory` を呼ぶ前に、使用中のバッファと再利用の一覧の数の合計を `maxMemoryAllocationCount` に照らす。届いたときは、一覧を全部解放して空きができるなら解放して確保し、使用中だけで届くなら `AllocationFailed` を返して下位を呼ばない（`plan_allocation_count` の単体試験）。
-- 公開する `max_buffer_bytes` は `isize::MAX` 以下に抑える（マップした領域を `&mut [u8]` で借りる前提。`buffer_limits_never_exceed_isize_max`）。

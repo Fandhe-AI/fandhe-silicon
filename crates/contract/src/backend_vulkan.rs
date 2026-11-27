@@ -714,7 +714,7 @@ type PoolKey = (u64, u32);
 /// 再利用の一覧。`free` がゼロ化を終えたバッファを入れ、`allocate` が `take` で取り出す。
 ///
 /// `B` はバッファ。本物では `RawBuffer`、試験では素の値。再利用の回数と、取り出したバッファが直前に入れたものと
-/// 同じ番号だった回数を数える（device の要る試験が再利用の証拠として読む）。
+/// 同じ番号だった回数を数える（試験が再利用の証拠として読む）。
 struct ReusePool<B> {
     ready: BTreeMap<PoolKey, Vec<(u64, B)>>,
     entries: usize,
