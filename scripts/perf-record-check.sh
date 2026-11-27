@@ -1347,8 +1347,13 @@ def main():
     # 通っていない別の内容で判定しない）。
     checker = os.path.join(here, "session-record-check.sh")
     r = pass_by_pipe(checker, session_raw)
+    if r.returncode == 1:
+        sys.exit(1)
     if r.returncode != 0:
-        sys.exit(r.returncode)
+        # 形の検査の 2（誤用・読めない入力）と、シグナルや想定外の終了値は、どれも契約の 2 にそろえる。
+        if r.returncode != 2:
+            print("error: the session record check ended abnormally", file=sys.stderr)
+        sys.exit(2)
     session = parse_bytes(session_raw, "session record", SESSION_MAX_BYTES)
 
     # 実在の検査。パスは回の記録の場所から決め（cwd に依存しない）、ID も番号でしか出力しない。`runs/` は回の記録を開いた

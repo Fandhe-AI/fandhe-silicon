@@ -689,6 +689,20 @@ for mode in session clock; do
   SWAP_SESSION="${CS}/session.json" SWAP_EXPECT="${work}/swap-expect.json" "${BASH}" "${work}/swap/perf-record-check.sh" "$@" >"${OUT_F}" 2>"${ERR_F}" </dev/null || rc=$?
   judge "${mode}: the session record is read once for the shape check and the verdict" 0 "${want}" "!low-power-mode"
 done
+# 形の検査がシグナルや契約の外の終了値で終わったときは、その値を返さず 2 にそろえる（--clock の有無によらない）。
+for how in 'kill -TERM $$' 'exit 5'; do
+  printf '#!/usr/bin/env bash\n%s\n' "${how}" >"${work}/swap/session-record-check.sh"
+  for mode in session clock; do
+    cs_reset 'pass' 'pass' 'pass'
+    set -- --session "${CS}/session.json"
+    if [ "${mode}" = "clock" ]; then
+      set -- "$@" --clock "${RC_F}"
+    fi
+    rc=0
+    "${BASH}" "${work}/swap/perf-record-check.sh" "$@" >"${OUT_F}" 2>"${ERR_F}" </dev/null || rc=$?
+    judge "${mode}: an abnormal end of the shape check (${how}) is 2" 2 "" "session record check ended abnormally"
+  done
+done
 rm -r "${work}/swap" "${work}/swap-expect.json"
 cs_reset 'pass' 'pass' 'pass'
 # 回の記録は読む段で形の検査と同じ上限を当てる（上限を超えれば形の検査を起動せずに 1）。上限の値は両スクリプトで同じ。

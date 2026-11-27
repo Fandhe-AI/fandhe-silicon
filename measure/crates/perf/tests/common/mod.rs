@@ -28,7 +28,10 @@ impl WorkDir {
             use std::os::unix::fs::{DirBuilderExt, MetadataExt};
             let me = euid();
             let base = std::fs::canonicalize(std::env::temp_dir()).unwrap();
-            for a in base.ancestors() {
+            // ルートから順に確かめる。確かめ終えた祖先はほかの人が差し替えられないので、次の要素の lstat も同じ実体を見る。
+            let mut chain: Vec<&Path> = base.ancestors().collect();
+            chain.reverse();
+            for a in chain {
                 assert!(
                     path_only_mine_or_sticky(a, me),
                     "the temp dir path can be changed by others: {}",

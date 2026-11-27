@@ -49,7 +49,7 @@ log() {
 # そのパスを標準出力へ出す（mode 0700）。共有の一時の領域でも、作ってから消すまでの間にほかの人が経路を差し替えて
 # 別の場所の権限を変えさせたり消させたりできないことを、作る前に確かめる。
 # - 一時の領域（`TMPDIR`、無ければ `/tmp`）はリンクを解いてから使う
-# - 一時の領域とその祖先は、どれも持ち主が実行者か root で、group・other が書けないか sticky
+# - 一時の領域とその祖先は、どれも持ち主が実行者か root で、group・other が書けないか sticky（ルートから順に確かめる）
 # - macOS では拡張の ACL も付いていない（`/bin/ls -ldeq` の mode の欄の末尾の `+` と、拡張属性と併存するときの ACL の
 #   項目の行。確かめられなければ付いているものとして扱う）
 # 満たさなければ何も作らずに失敗する。Linux では作ったディレクトリから継承される ACL（既定の ACL）を外し、中に作る
@@ -75,8 +75,11 @@ def has_acl(path):
     return lines[0].split()[0].endswith("+") or any(re.match(r"\s*[0-9]+:", l) for l in lines[1:])
 
 
-p = base
-while True:
+# ルートから順に確かめる。確かめ終えた祖先はほかの人が差し替えられないので、次の要素の lstat も同じ実体を見る。
+chain = [base]
+while os.path.dirname(chain[-1]) != chain[-1]:
+    chain.append(os.path.dirname(chain[-1]))
+for p in reversed(chain):
     try:
         st = os.lstat(p)
     except OSError as e:
@@ -85,16 +88,13 @@ while True:
     if not (stat.S_ISDIR(mode) and st.st_uid in (me, 0)
             and (mode & 0o022 == 0 or mode & stat.S_ISVTX) and not has_acl(p)):
         sys.exit(f"error: the temp dir path can be changed by others: {p}")
-    parent = os.path.dirname(p)
-    if parent == p:
-        break
-    p = parent
 work = tempfile.mkdtemp(prefix=prefix + ".", dir=base)
 if sys.platform.startswith("linux"):
     try:
         os.removexattr(work, "system.posix_acl_default")
     except OSError as e:
         if e.errno not in (errno.ENODATA, errno.ENOTSUP, errno.EOPNOTSUPP):
+            os.rmdir(work)  # 呼び出し側はパスを受け取る前なので、作ったばかりの空のディレクトリをここで片づける
             sys.exit(f"error: cannot remove the default ACL: {work}: {e.strerror}")
 print(work)
 PY

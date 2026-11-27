@@ -67,7 +67,10 @@ fn safe_parent() -> PathBuf {
                 .trim()
                 .parse()
                 .expect("cannot read the own uid");
-            for dir in parent.ancestors() {
+            // ルートから順に確かめる。確かめ終えた祖先はほかの人が差し替えられないので、次の要素の lstat も同じ実体を見る。
+            let mut chain: Vec<&std::path::Path> = parent.ancestors().collect();
+            chain.reverse();
+            for dir in chain {
                 let meta =
                     std::fs::symlink_metadata(dir).expect("cannot inspect the temporary directory");
                 assert!(
