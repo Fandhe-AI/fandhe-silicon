@@ -35,7 +35,7 @@ device を作る時点（`request`）で、判定の材料を 1 回だけ捕捉�
 | -- | ---- | -------- |
 | `FEATURE_SUBGROUP` | 版が 1.1 以上で、`supportedOperations` が `BASIC`・`VOTE`・`ARITHMETIC`・`BALLOT`・`SHUFFLE`・`SHUFFLE_RELATIVE`・`QUAD` をすべて含み、`supportedStages` が `COMPUTE` を含む | Vulkan: VkPhysicalDeviceSubgroupProperties |
 | `FEATURE_SUBGROUP_BARRIER` | `FEATURE_SUBGROUP` と同じ | Vulkan: VkPhysicalDeviceSubgroupProperties |
-| `FEATURE_MAPPABLE_PRIMARY_BUFFERS` | メモリ型の適合を確かめておらず `allocate` は `Unsupported` を返すので、捕捉がある場合は API バージョンと subgroup の性質によらず `S1`（根拠なし）。捕捉が無い場合は下の表のとおり `S0` | Vulkan: vkMapMemory (HOST_VISIBLE \| HOST_COHERENT memory type) |
+| `FEATURE_MAPPABLE_PRIMARY_BUFFERS` | 捕捉がある場合は API バージョンと subgroup の性質によらず `S1`（根拠なし）。捕捉が無い場合は下の表のとおり `S0` | Vulkan: vkMapMemory (HOST_VISIBLE \| HOST_COHERENT memory type) |
 
 返す値:
 
@@ -43,7 +43,7 @@ device を作る時点（`request`）で、判定の材料を 1 回だけ捕捉�
 | ---- | ----- | ---- | ---- |
 | 捕捉が無い（表の 3 行。公開 API からは届かず、表の関数に `None` を渡したときの値。`request` が返す device は、版が 1.1 未満でも捕捉を持つ） | `S0` | なし | なし |
 | `FEATURE_MAPPABLE_PRIMARY_BUFFERS` で、捕捉がある | `S1` | なし | なし |
-| subgroup の 2 行で、版が 1.1 以上で、7 つの操作と `COMPUTE` を含む | `S1`（`dispatch_ex`・`submit` は `Unsupported` を返すので `S2` にしない） | なし | `RuntimeApi` |
+| subgroup の 2 行で、版が 1.1 以上で、7 つの操作と `COMPUTE` を含む | `S1` | なし | `RuntimeApi` |
 | subgroup の 2 行で、上の条件のどれかが成り立たない | `Unsupported` | `NotSupported` | `RuntimeApi` |
 | 表に行の無い鍵（捕捉の成否によらない） | `Unsupported` | `UnknownFeature` | なし（core の `UNLISTED_FEATURE_QUERY`） |
 

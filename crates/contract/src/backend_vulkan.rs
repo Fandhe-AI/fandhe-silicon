@@ -426,10 +426,10 @@ const REQUIRED_SUBGROUP_OPERATIONS: vk::SubgroupFeatureFlags = vk::SubgroupFeatu
 /// 能力の表の行の規則。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum VulkanRule {
-    /// 版が 1.1 以上で、`REQUIRED_SUBGROUP_OPERATIONS` をすべて含み、`supportedStages` が `COMPUTE` を含むとき `S1`
-    /// （この背後実装の `dispatch_ex`・`submit` は `Unsupported` を返すので `S2` 以上にしない）。成り立たなければ `Unsupported`。
+    /// 版が 1.1 以上で、`REQUIRED_SUBGROUP_OPERATIONS` をすべて含み、`supportedStages` が `COMPUTE` を含むとき `S1`。
+    /// 成り立たなければ `Unsupported`。
     Subgroup,
-    /// 対応付けられるメモリ型・バッファとの適合を確かめておらず、`MemoryOps::allocate` は `Unsupported` を返すので、常に `S1`（根拠なし）。
+    /// 版と subgroup の性質によらず、常に `S1`（根拠なし）。
     NotYetUsable,
 }
 
