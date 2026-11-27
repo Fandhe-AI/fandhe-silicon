@@ -12,6 +12,7 @@ spec の本文と決定の内容は転記しない（[spec-confidentiality](../.
 | ---- | ---- |
 | タスクの中身と決定の記録 | private spec 側（`docs/spec/05-tasks.md` の TASK-19・TASK-28）。本リポには決定の内容・理由・経緯を置かない |
 | 手順を助けるスクリプト | `scripts/metal-session.sh`（`probe` / `run` / `redact` / `scan`）。回帰テストは `scripts/test-metal-session.sh`（`make test-metal-session`） |
+| 時計の 1 行の突き合わせ（形・置き場・probe の有無と形・取得不能・時間帯・電源・低電力・熱） | `scripts/test-perf-record-check.sh` の `clock:` で始まるケース。実物の 1 行は `measure/crates/clock-resolution/tests/clock_session.rs` |
 | 回ごとの記録の形の検査 | `scripts/session-record-check.sh`。回帰テストは `scripts/test-session-record-check.sh`（`make test-session-record-check`）。記入例は [session-record.example.json](./session-record.example.json) |
 | 回と run の記録の突き合わせの検査 | `scripts/perf-record-check.sh --session`（make ターゲットは無い）。回帰テストは `scripts/test-perf-record-check.sh`（`make test-perf-record-check`）。記録の並び（`<dir>/session.json` と `<dir>/runs/<ID>.json`）は [measurement-tool](./measurement-tool.md) の該当の表を指す |
 | 実機の試験の CI での扱い | [ci-job-split](./ci-job-split.md) |
@@ -22,16 +23,19 @@ spec の本文と決定の内容は転記しない（[spec-confidentiality](../.
 
 ## コマンドの並び
 
-1 回の回で、スクリプトを使う部分は次の順になる。`probe` は回の前と後の 2 回流す。回の終わりに、回の記録の `run_ids` を埋めてから、2 つの検査（形と突き合わせ）に通す。`<作業ツリーの外のディレクトリ>` は、値を含む記録を置く場所で、本リポの作業ツリーの外を指す。
+1 回の回で、スクリプトを使う部分は次の順になる。`probe` は回の前と後の 2 回流す。回の終わりに、回の記録の `run_ids` を埋めてから、2 つの検査（形と突き合わせ）に通す。`<回のディレクトリ>` は回の記録（`session.json`）を置く場所で、値を含む記録を置くので本リポの作業ツリーの外を指す。回のディレクトリを作る親とその祖先は、実行者と root 以外が経路を差し替えられない場所に限る（どれも持ち主が実行者か root で、group・other が書けないか、`/tmp` のように sticky で、ほかの人が自分の項目の名前を変えられないこと。macOS の `$TMPDIR` や、実行者だけが書けるホームの下のディレクトリは満たす。`umask` は新しく作るものにしか効かず、既にある祖先は守らない）。macOS では、親に継承される拡張の ACL があると新しく作るディレクトリとファイルにも ACL が付き、検査は 2 で止める（拒む項目だけでも同じ）。作る前に `ls -lde <親のディレクトリ>` で親と祖先に ACL が無いことを確かめ、作った後も `ls -lde <回のディレクトリ>` で同じく確かめる（ACL があると mode の欄の末尾が `+` になり、`0: ...` のような番号付きの項目の行が続く。拡張属性も付いていると末尾は `@` になり、ACL は項目の行にだけ出るので、末尾の文字だけで判断せず項目の行が無いことも見る）。回のディレクトリは回ごとに新しく作り（前の回の出力先を使い直さない）、その中に `logs/`・`runs/`・`clock/` を作る。`mkdir` は名前が既にあれば失敗するので、これらの作成がすべて成功したときだけ先へ進む（例の `|| exit 1`）。新しく作ったディレクトリは自分だけが書けて名前が 1 つも無いので、probe のリダイレクトは必ず新しいファイルを作り、既にあるリンクや FIFO へは書かない。`set -o noclobber` は、同じ名前へ 2 回書く手違いを止めるための念のための設定。突き合わせの検査は、記録を置くディレクトリと記録を自分と root 以外が書き換えられると 2 で止めるので、回のディレクトリとその中のディレクトリ・記録は、group・other の書き込みのビットが付かない umask で作る。記録は環境の値を含むので、例では他人に読ませない `077` にする（`022` でも検査の条件は満たす。今の umask がもっと厳しければそのままでよい）。リダイレクトで作る probe もこの umask に従う。
 
 ```sh
-scripts/metal-session.sh probe > <作業ツリーの外のディレクトリ>/before.json
+umask 077
+mkdir <回のディレクトリ> && mkdir <回のディレクトリ>/logs <回のディレクトリ>/runs <回のディレクトリ>/clock || exit 1
+set -o noclobber
+scripts/metal-session.sh probe > <回のディレクトリ>/logs/probe-before.json
 scripts/metal-session.sh run --combination metal-mac-mini \
   --developer-dir <Xcode の Developer ディレクトリ> \
   -- cargo test -p fandhe-silicon-contract --features backend-metal
-scripts/metal-session.sh probe > <作業ツリーの外のディレクトリ>/after.json
+scripts/metal-session.sh probe > <回のディレクトリ>/logs/probe-after.json
 scripts/session-record-check.sh <回の記録のパス>
-scripts/perf-record-check.sh --session <回の記録のパス> [<run の記録のパス> ...]
+scripts/perf-record-check.sh --session <回の記録のパス> [--clock <CPU の時計の 1 行のパス> ...] [<run の記録のパス> ...]
 scripts/metal-session.sh redact <語の一覧> <ログ> <置き換え後のログ>
 scripts/metal-session.sh scan <語の一覧> <置き換え後のログ>
 ```
@@ -81,8 +85,10 @@ scripts/session-record-check.sh <記録のパス>
 ```
 
 - 終了コード 0 が合格、1 が違反、2 が誤用・前提の不足
-- 欄の集合・型・値の形を見る。`resident_process_stopped` と `gui_login_state` は、値の一覧に在る語だけを受ける（一覧に無い語は違反。値の一覧は private spec 側の記録に従う。`docs/spec/05-tasks.md` の TASK-19。ポインタのみ）。専有が成り立ったか、採るかどうかは見ない
+- 欄の集合・型・値の形を見る。JSON を解く段で、整数は数に変える前に 20 桁までに限り、超えれば違反（`owner_answer` を含むすべての整数に当たる桁数の制限で、極端に長い整数の変換に時間をかけない）。値の範囲はこれと別に欄ごとに見る（`owner_answer` は正の整数であることだけを見るので、20 桁までなら u64 の最大を超える値も通る）。`resident_process_stopped` と `gui_login_state` は、値の一覧に在る語だけを受ける（一覧に無い語は違反。値の一覧は private spec 側の記録に従う。`docs/spec/05-tasks.md` の TASK-19。ポインタのみ）。専有が成り立ったか、採るかどうかは見ない
 - 入力の値と、表に無い欄の名前は出力に出さない
+- `<記録のパス>` で渡した記録は、パスを OS の規則で解決して（解決できなければ 2）実体の身元を控え、リンクを解いた実体の親ディレクトリを開いて持ち、その持ち主が自分か root で group・other の書き込みのビットが無く（sticky でも同じ）、macOS では拡張の ACL が無いときだけ読む（満たさなければ 2）。その直下の名前を lstat で通常のファイルと確かめ、リンクをたどらず・待たずに開いた記述子を fstat で型と身元をもう一度確かめ、そのファイル自体も同じ条件（持ち主・書き込みのビット・ACL。持ち主と書き込みのビットは開く前のメタデータでも見る）を満たすときだけ読む（満たさなければ 2。大きさの違反の 1 より先に出す）。置き場のディレクトリは読み取りの権限が無く検索の権限だけがあっても、検索だけの記述子で開いて読む
+- `<記録のパス>` の代わりに `--input-fd <番号>` を渡すと、呼び出し側が開いて渡した記述子（パイプでもよい）から終わりまで読む（通常のファイルかどうかは見ない）。番号は 3 以上の 10 進（先頭のゼロは付けてよい。0 は検査の本体を渡すのに使うので読めず、1・2 は出力。ほかの値・数でない値・開いていない記述子は 2 で、値は出さない。引数の解析の誤りも、入力の値を含まない固定の文言で 2）。`perf-record-check.sh --session` が 1 回だけ読んだバイト列を渡すための口で、パスと同時にも、2 回以上も渡せない（2）。`-` で始まるパスは `--` の後に置く（`scripts/session-record-check.sh -- <記録のパス>`）
 
 ### 4. `run_ids` を埋めて突き合わせる
 
@@ -94,11 +100,18 @@ scripts/perf-record-check.sh --session <回の記録のパス> [<run の記録�
 ```
 
 - 終了コード 0 が合格（`session: eligible`）、1 が除外、2 が誤用・前提の不足
-- `run_ids` の ID のうち、回の記録の隣の `runs/<ID>.json` が通常のファイルとして無いものがあれば `session: excluded: run-record-missing` を出して 1 で終わる。標準エラーには `run_ids[N]` の番号だけを出し、ID の値は出さない。ファイルの中身は読まない
+- 回の記録は `--clock` の有無によらず上限（形の検査と同じ 1 MiB。超えれば形の検査を起動せず 1）つきで 1 回だけ読み、そのバイト列をパイプで形の検査（`session-record-check.sh --input-fd <番号>`）に渡して、判定にも同じバイト列を使う（パスを開き直さないので、形の検査の後に記録を差し替えられても、検査を通っていない内容で判定しない）。`--clock` の有無によらず、回のディレクトリ（それ自体のリンクはたどる）を記述子で 1 回だけ開いて持ち、回の記録と `runs/` をその記述子から参照する。回の記録はその直下のリンクでない通常のファイルに限り（リンク・FIFO などは 2）、置き場とファイル自体の権限を確かめてから（権限の 2 は大きさの違反より先に出す）読む
+- `run_ids` の ID のうち、回の記録の隣の `runs/<ID>.json` が通常のファイル（リンクでない）として無いものがあれば `session: excluded: run-record-missing` を出して 1 で終わる。標準エラーには `run_ids[N]` の番号だけを出し、ID の値は出さない。ファイルの中身は読まない
 - 渡した run の `run_id` が `run_ids` に無ければ、その run は `excluded: not-in-run-ids`（1）。`run_ids` が空の回に run を渡したときも同じ。`runs/` にあるのに `run_ids` へ書き忘れた run は、渡したときにここで落ちる
 - `run_ids` が空で run を渡さなければ合格
+- `--clock` に CPU の時計の分解能の 1 行（bin `clock-resolution` の出力。TASK-2950）を渡すと、run の行の後に `clock N: eligible` または `clock N: excluded: <理由>` を出す（N は `--clock` の並び順）。渡さなければ `logs/` は読まず、`clock N:` の行も出さない。回の記録と `runs/` の置き方と権限の条件は `--clock` の有無によらず同じで、`--clock` を渡さない呼び出しにも当たる（回の記録がリンクや FIFO なら 2、`runs/<ID>.json` がリンクなら欠け、置き場やファイルを他人が書き換えられる・検索できないなら 2）。このため、これらの条件が入る前の版で通った置き方でも、結果が変わりうる。`--session` なしの `--clock` は誤用（2）
+- 回のディレクトリの並びは `<dir>/session.json`・`<dir>/runs/<ID>.json`・`<dir>/clock/<名前>.json`・`<dir>/logs/probe-before.json`・`<dir>/logs/probe-after.json`。`--clock` のファイルは `<dir>/clock/` の直下の通常のファイルでなければならず（`clock/` はリンクでない実体のディレクトリに限る。ファイル自体もリンクでない通常のファイルに限り、同じ `clock/` の中の通常のファイルを指すリンクでも不可。親のディレクトリは、リンクを解いた実体が `clock/` と同じかで照らす）、違えば出力の前に 2 で止まる
+- 時計の 1 行の中身は 1 行（末尾の改行は 1 つまで。CR を含まない）でなければならず、整形し直した複数行は `invalid-shape`。大きさの上限は run の記録の 8 MiB でなく、書き出しの形から出した時計の 1 行の上限（約 30 MB。差の組が高々 999,999 個で 1 組 30 バイトまで）で、超えるものは `invalid-shape`。JSON として展開する前に、同じく書き出しの形から出した構造の上限（オブジェクトは 1 つ・入れ子は 3 段・配列は 1,000,000 個まで・カンマは 1,999,998 + 16 個まで・文字列は 32 個まで・数値は 20 桁まで）を字句で数え、超えるものも `invalid-shape`（展開でメモリを使い切らせない）。書き出しは逃がしを出さないので、バックスラッシュを含む・閉じていない文字列も `invalid-shape`（数え上げは入力の長さに線形）
+- `--clock` と run を混ぜて渡したときは、読めない・JSON として解けない run もその run の `invalid-shape` にして、時計の行の判定を続ける（記述子が尽きたときと、置き場のディレクトリを他人が書き換えられるときは 2 で止める）。run の記録は、渡したパスを OS の規則で解決して（無い途中の要素の後の `..` を畳まない。通常のファイルの後の `/` は解決できず 2）実体の身元を控え、リンクを解いた実体の親ディレクトリを開いて持ち、その直下の名前を lstat で通常のファイルと確かめてから、リンクをたどらず・待たずに開き、同じ記述子で通常のファイルと身元を確かめてから読む（FIFO などに差し替えられても止まらない）
+- `--clock` があるとき、上の回のディレクトリの記述子から `clock/`・`logs/` も参照する（回の記録・`runs/`・`clock/`・`logs/` をすべて同じ記述子から引く）。回の記録はその直下のリンクでない通常のファイルに限り（違えば 2）、開いて記述子を持ったまま時計の行の置き場を確かめてから（置き場の誤用の 2 を、回の記録の大きさなどの違反より先に出す）、上限つきで 1 回だけ読んだバイト列をパイプで形の検査（`session-record-check.sh --input-fd <番号>`）に渡し、判定にも同じバイト列を使う（ファイルを作らない）。`runs/` も `<ID>.json` もリンクをたどらない（リンクの先の run の記録は無いものとして回を除外する）。`--clock` のパスの親は OS の解決の順で開き、持っている `clock/` と同じディレクトリであることを照らす。回の記録・時計の行・probe は、開く前に lstat で型を見て（リンク・装置・FIFO などは開かない）、リンクをたどらず・待たずに開き、型の判定は開いた記述子の fstat を正にして、その記述子の中身だけを読む（名前を開き直さない。開く前の確かめと開くまでの間に別の種類のものへ差し替えられたら、時計の行と回の記録は 2、probe は `probe-missing`。開けない時計の行はその行の除外）。時計の行は置き場の検査のときに開いて読むまで記述子を持つので、`--clock` は 1 回に 64 まで（超えれば 2。ファイルやディレクトリを開くときに記述子が尽きたときも、run の記録を混ぜて渡したときを含めて、入力の欠けや違反と区別して 2。判定の行は貯めて最後にまとめて書き、記述子が尽きて止まるときは途中までの行も標準出力に出さない）。probe は 16 KiB まで（超えれば `probe-invalid`）で、回との突き合わせ（`no-session` から `outside-session-window` まで）を通った行でだけ読む。どの記録も、JSON を解く段で整数は数に変える前に 20 桁までに限り、超えれば形の違反にする（極端に長い整数の変換に時間をかけない桁数の制限。値の範囲はこれと別に欄ごとの検査で見る）。記録を読むディレクトリ（回のディレクトリ・`runs/`・`clock/`・`logs/`、パスで渡した run の記録と回の記録のリンクを解いた実体の親）と、採否に使うファイル（回の記録・run の記録・時計の行・probe。開く前のメタデータと開いた記述子の両方で見るので、読み取りの権限が無く開けないものも見落とさない。macOS で読み取りを拒む ACL のために開けないものは、中身を読まずに名前から ACL を見て 2）は、持ち主が自分か root で group・other の書き込みのビットが無く（sticky でも同じ）、macOS では拡張の ACL が無い（拒む項目だけの ACL でも同じ）ことを確かめ、満たさなければ入力の違反と区別して 2 で止める（型を確かめてから開くまでの間に、他人に名前を装置などへ差し替えさせず、`runs/` や `logs/` に名前を足させず、ディレクトリに書けない他人にファイルの中身を書き換えさせない。macOS の既定の umask 022 で作ったファイルとディレクトリは満たす）。名前の一覧は読まないので、読み取りの権限が無く検索の権限だけがあるディレクトリも検索だけの記述子（Linux は `O_PATH`、macOS は `O_SEARCH`）で開いて使い、`run_ids` の実在の確かめに使う `runs/<ID>.json` も、位置引数で渡さなくても同じ権限の条件で見る（満たさなければ 2）。検索できず名前を確かめられないときは欠け（`run-record-missing`・`probe-missing`）や、`--clock` と混ぜた run の除外にせず 2 で止める。守るのは、置き場の確かめと読みの間に名前を別のものへ差し替えられても、置き場の直下で開いた通常のファイルの中身しか読まないことまでで、回のディレクトリに書ける者がファイルの中身を書き換えることは防がない（回のディレクトリは測る人のものを前提にする）。`logs/` も同じくリンクでない実体のディレクトリに限り、その直下のリンクでない通常のファイルでない probe は `probe-missing`
+- 時計の 1 行の除外の理由は次の順に見る: `invalid-shape`（形・JSON として読めない・置き場を確かめた後に開けない場合を含む。その行だけを除外し、次の行の判定は続ける）・`session-excluded`・`duplicate-run-id`（別の `--clock` の行または渡した run と同じ run_id）・`no-session`・`session-mismatch`・`in-run-ids`（時計の行の run_id は回の `run_ids` に載らない）・`outside-session-window`・`probe-missing`（前後どちらかの probe が `logs/` の直下の通常のファイルとして無い）・`probe-invalid`（JSON として読めない・欄の欠けや型の違い・表に無い欄がある〔欄の集合は `utc`・`power_source`・`low_power_mode`・`thermal_warning`・`loadavg`・`reference`・`unavailable`・`not_probed` の 8 つと完全に一致〕。`reference`〔`sleep_minutes`・`display_sleep_minutes`・`disk_sleep_minutes` の 3 つのキー（順は問わない）で、値は 0 以上 u64 の上限以下の整数または null。負の数や上限を超える数は `probe-invalid`〕・`unavailable`・`not_probed`〔`resident_process_stopped`・`gui_login_state` の 2 つ（順は問わない）。ほかの名前・欠け・重複は矛盾として退ける〕の欄と型も見る）・`unavailable-field`（probe の `unavailable` が空でない・必須の値や `reference` の値が null・時計の行の `repo_commit` が null）・`outside-probe-window`（前の probe の `utc` <= 開始 かつ 終了 <= 後の probe の `utc`）・`power-not-ac`・`low-power-mode`・`thermal-warning`。比べる値が欠ける除外を先に置き、欠けた値を通さない
 - 一部の run だけを渡しても検査できる。渡した run の集合と `run_ids` の集合の一致は見ない
-- ディレクトリは走査しない。`runs/` にある、`run_ids` に載っていないファイルは無視する。パスは回の記録の場所から決まり、cwd に依らない
+- ディレクトリは走査しない。`runs/` にある、`run_ids` に載っていないファイルは無視する。パスは回の記録の場所から決まり、cwd に依らない。`--clock` の有無によらず、`runs/` は回の記録のパスの親を OS の解決の順で開いた記述子から開く（途中のリンクの後の `..` を字句で畳んだ先の `runs/` は見ない）。`run_ids` が空の回は `runs/` を開かず、権限も確かめない
 - 低電力・中断による回の除外は、`run-record-missing` より先に出る
 - 記入例（[session-record.example.json](./session-record.example.json)）は隣に `runs/` を持たないので、直接渡すと `run-record-missing` になる。並びの作り方は [measurement-tool](./measurement-tool.md) を指す
 - 記録を持ち帰る前の確認として、値を含む記録は本リポに置かない（所在の節のとおり）

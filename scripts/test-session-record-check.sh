@@ -21,8 +21,17 @@ CHECK="${DIR}/session-record-check.sh"
 EXAMPLE="${ROOT_DIR}/docs/session-record.example.json"
 RUST_SRC="${ROOT_DIR}/crates/core/src/test_frame/combination.rs"
 
-work="$(mktemp -d "${TMPDIR:-/tmp}/test-session-record-check.XXXXXX")"
+# 検査は、記録を置くディレクトリを自分と root 以外が書き換えられると 2 で止める。作る fixture のディレクトリは、
+# 呼び出し側の umask（group に書ける 002 など）によらず自分だけのものにする。
+umask 077
+# 作業のディレクトリは、経路を差し替えられない一時の領域の直下に排他的に作る（lib.sh の private_test_dir。Linux の
+# 既定の ACL も外す）。テストはこの中の名前の権限を変えるので、ほかの人に経路を差し替えさせない。
+work="$(private_test_dir test-session-record-check)"
 trap 'rm -rf "${work:?}"' EXIT
+# 記入例は作業ディレクトリへ写して渡す（リポジトリの docs/ は呼び出し側の umask で group に書ける形でありうる）。
+mkdir "${work}/examples"
+cp "${EXAMPLE}" "${work}/examples/session-record.example.json"
+EXAMPLE="${work}/examples/session-record.example.json"
 IN_F="${work}/rec.json"
 OUT_F="${work}/stdout.txt"
 ERR_F="${work}/stderr.txt"
@@ -259,7 +268,134 @@ judge "input: directory" 1 "" "not a regular file" "FAILED: 1 violation(s)"
 misuse "misuse: no argument"
 misuse "misuse: two arguments" "${EXAMPLE}" "${EXAMPLE}"
 misuse "misuse: missing path" "${work}/no-such-file"
+# 置き場のディレクトリを自分と root 以外が書き換えられるときは 2（sticky でも同じ）。
+mkdir "${work}/open-dir"
+cp "${EXAMPLE}" "${work}/open-dir/session.json"
+for m in 777 1777 770; do
+  chmod "${m}" "${work}/open-dir"
+  run_check "${work}/open-dir/session.json"
+  judge "input: dir with mode ${m} is refused" 2 "" "can be changed by others"
+done
+chmod 700 "${work}/open-dir"
+run_check "${work}/open-dir/session.json"
+judge "input: private dir is accepted" 0 "ok: session record shape"
+ln -s "${work}/open-dir/session.json" "${work}/session-link.json"
+run_check "${work}/session-link.json"
+judge "input: a link to a record in a private dir is accepted" 0 "ok: session record shape"
+# 記録のファイル自体を自分と root 以外が書き換えられるときも 2（リンクの先の実体で見る）。
+for m in 664 646 666 222; do
+  chmod "${m}" "${work}/open-dir/session.json"
+  run_check "${work}/open-dir/session.json"
+  judge "input: record with mode ${m} is refused" 2 "" "can be changed by others"
+  run_check "${work}/session-link.json"
+  judge "input: a link to a record with mode ${m} is refused" 2 "" "can be changed by others"
+done
+chmod 644 "${work}/open-dir/session.json"
+run_check "${work}/open-dir/session.json"
+judge "input: record with mode 644 is accepted" 0 "ok: session record shape"
+# 権限の 2 は、大きすぎる記録の違反の 1 より先に出す。
+python3 -I -c '
+import sys
+open(sys.argv[1], "w").write(" " * (2 * 1024 * 1024))' "${work}/open-dir/big.json"
+chmod 664 "${work}/open-dir/big.json"
+run_check "${work}/open-dir/big.json"
+judge "input: a too large record writable by others stops with 2" 2 "" "can be changed by others" "!too large"
+chmod 600 "${work}/open-dir/big.json"
+run_check "${work}/open-dir/big.json"
+judge "input: a too large private record is a violation" 1 "" "too large"
+rm "${work}/open-dir/big.json"
+# 読み取りの権限が無く検索の権限だけがある置き場でも読める。
+chmod 300 "${work}/open-dir"
+run_check "${work}/open-dir/session.json"
+judge "input: record in a search-only dir is accepted" 0 "ok: session record shape"
+chmod 700 "${work}/open-dir"
+rm -r "${work}/open-dir" "${work}/session-link.json"
+# macOS では、置き場のディレクトリに拡張の ACL があれば（拒む項目だけでも）2。
+if [ "$(uname -s)" = "Darwin" ]; then
+  mkdir "${work}/acl-dir"
+  cp "${EXAMPLE}" "${work}/acl-dir/session.json"
+  chmod +a "group:everyone deny delete" "${work}/acl-dir"
+  run_check "${work}/acl-dir/session.json"
+  judge "input: dir with an extended ACL is refused on macOS" 2 "" "can be changed by others"
+  chmod -N "${work}/acl-dir"
+  run_check "${work}/acl-dir/session.json"
+  judge "input: dir without an ACL is accepted on macOS" 0 "ok: session record shape"
+  chmod +a "group:everyone deny delete" "${work}/acl-dir/session.json"
+  run_check "${work}/acl-dir/session.json"
+  judge "input: record with an extended ACL is refused on macOS" 2 "" "can be changed by others"
+  chmod -N "${work}/acl-dir/session.json"
+  rm -r "${work}/acl-dir"
+fi
+# パスは OS の規則で解決する（無い途中の要素の後の `..` を畳まない。通常のファイルの後の `/` は解決できない）。
+cp "${EXAMPLE}" "${work}/plain.json"
+misuse "input: missing component before dot-dot" "${work}/no-such-dir/../plain.json"
+misuse "input: trailing slash after a regular file" "${work}/plain.json/"
+rm "${work}/plain.json"
 misuse "misuse: unknown option" --no-such-option
+
+# JSON の整数は数に変える前に 20 桁までに限る（極端に長い整数でも時間をかけずに拒む）。
+bad "json: integer over 20 digits" 'd["owner_answer"] = 10 ** 25' 1 "integer longer than 20 digits"
+mut 'd["owner_answer"] = 10 ** 20 - 1'
+run_check "${IN_F}"
+judge "json: a 20-digit owner_answer is accepted" 0 "ok: session record shape"
+python3 -I -c '
+import sys
+open(sys.argv[1], "w").write("{\"owner_answer\":" + "1" * 900000 + "}")' "${IN_F}"
+bad_raw "json: very long integer is rejected before conversion" 1 "integer longer than 20 digits"
+
+# --input-fd: 呼び出し側が開いた記述子から読む（通常のファイルでもパイプでもよい）。記述子 3 は呼び出しに付けた
+# リダイレクトで開き、run_check の中の検査へそのまま渡る。
+run_check --input-fd 3 3<"${EXAMPLE}"
+judge "input-fd: regular file" 0 "ok: session record shape"
+run_check --input-fd 3 3< <(cat "${EXAMPLE}")
+judge "input-fd: pipe" 0 "ok: session record shape"
+cp "${EXAMPLE}" "${IN_F}"
+run_check --input-fd 0000000003 3<"${IN_F}"
+judge "input-fd: leading zeros" 0 "ok: session record shape"
+mut 'd["zzz"] = 1'
+run_check --input-fd 3 3< <(cat "${IN_F}")
+judge "input-fd: violation through a pipe" 1 "" "FAILED: 1 violation(s)"
+python3 -I -c '
+import sys
+sys.stdout.write(" " * (8 * 1024 * 1024 + 1))' >"${IN_F}"
+run_check --input-fd 3 3< <(cat "${IN_F}")
+judge "input-fd: too large through a pipe" 1 "" "input too large"
+misuse "misuse: input-fd not open" --input-fd 9 9<&-
+cp "${EXAMPLE}" "${IN_F}"
+misuse "misuse: input-fd with a path" --input-fd 3 "${EXAMPLE}" 3<"${IN_F}"
+misuse "misuse: input-fd negative" --input-fd -1
+misuse "misuse: input-fd not a number" --input-fd x
+# 0 は検査の本体を渡すヒアドキュメントに置き換わるので読めない。1・2 は出力。どれも誤用にし、値を出さない。
+for fd in 0 1 2; do
+  run_check --input-fd "${fd}" <"${EXAMPLE}"
+  judge "misuse: input-fd ${fd} is rejected" 2 "" "descriptor number of 3 or more"
+done
+run_check --input-fd 99999999999999999999
+judge "misuse: input-fd too large for a descriptor" 2 "" "descriptor number of 3 or more" "!Traceback" "!99999999999999999999"
+run_check --input-fd SECRET-FD-VALUE
+judge "misuse: input-fd value not echoed" 2 "" "descriptor number of 3 or more" "!SECRET-FD-VALUE"
+# 先頭のゼロがいくつあっても、ゼロを除いた値で記述子を読む（整数の桁数の制限に当たらない）。
+cp "${EXAMPLE}" "${IN_F}"
+run_check --input-fd "$(python3 -I -c 'print("0" * 5000 + "3")')" 3<"${IN_F}"
+judge "input-fd: many leading zeros" 0 "ok: session record shape"
+# 引数の解析の誤りは、入力の語を含まない固定の文言で 2 にする。
+run_check --input-fd 3 --SECRET-OPTION-VALUE
+judge "misuse: unknown option is not echoed" 2 "" "usage: session-record-check.sh" "!SECRET-OPTION-VALUE"
+# `--input-fd` を重ねると最後の値だけが残るので、2 回以上は誤用。
+cp "${EXAMPLE}" "${IN_F}"
+mut 'd["zzz"] = 1'
+cp "${IN_F}" "${work}/bad.json"
+cp "${EXAMPLE}" "${IN_F}"
+run_check --input-fd 3 --input-fd 4 3<"${work}/bad.json" 4<"${IN_F}"
+judge "misuse: input-fd given twice" 2 "" "give exactly one of"
+run_check --input-fd 3 --input-fd 4 SECRET-EXTRA-VALUE
+judge "misuse: extra argument is not echoed" 2 "" "!SECRET-EXTRA-VALUE"
+# `-` で始まるパスは `--` の後に置けば、オプションでなく記録のパスとして読む。
+cp "${EXAMPLE}" "${work}/--input-fd"
+rc=0
+(cd "${work}" && "${BASH}" "${CHECK}" -- --input-fd >"${OUT_F}" 2>"${ERR_F}" </dev/null) || rc=$?
+judge "path: a name like an option after --" 0 "ok: session record shape"
+rm "${work}/--input-fd"
 
 # ---- 秘匿 ----
 

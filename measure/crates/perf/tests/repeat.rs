@@ -7,6 +7,8 @@
 //! 書き込みは一時ディレクトリだけで、終わりに消す。作業ツリーと環境変数は変えない。
 //! `bash` と `python3` が無ければテストを失敗させる（skip しない）。
 
+mod common;
+
 use measure_perf::across::across_runs;
 use measure_perf::record::*;
 use measure_perf::sample::{self, PhaseSamples, SampleCounts, SubmissionSample};
@@ -172,11 +174,39 @@ fn dummy_measure(counts: SampleCounts) -> PhaseSamples {
     .unwrap()
 }
 
-fn work_dir(tag: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("measure-perf-repeat-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    d
+/// 試験ごとの新しい作業のディレクトリ（[`common::WorkDir`]。経路を差し替えられない一時の領域の直下に mode `0o700` で
+/// 排他的に作り、落とすときに作った実体だけを消す）。検査（`perf-record-check.sh`）は記録を置くディレクトリを自分と root
+/// 以外が書き換えられると終了コード 2 で止めるので、umask によらず作るときから `0o700`（unix）。
+fn work_dir(tag: &str) -> common::WorkDir {
+    common::WorkDir::new(&format!("repeat-{tag}"))
+}
+
+/// `d` を新しく作る（既にあれば `AlreadyExists`。リンクの先も含めて既存のものに触れない）。unix では作るときから mode `0o700`。
+#[cfg(unix)]
+fn new_private_dir(d: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new().mode(0o700).create(d)
+}
+
+/// unix 以外では mode を付けずに新しく作る（既にあれば `AlreadyExists`）。
+#[cfg(not(unix))]
+fn new_private_dir(d: &Path) -> std::io::Result<()> {
+    std::fs::DirBuilder::new().create(d)
+}
+
+/// `p` を新しく作って `contents` を書く（既にあれば失敗。リンクの先も含めて既存のものに触れない）。unix では作るときから
+/// mode `0o600`（検査は採否に使う記録のファイルを自分と root 以外が書き換えられると 2 で止めるので、umask によらず
+/// group・other の書き込みのビットを付けない。作った後に権限を変えない）。
+fn write_private(p: &Path, contents: impl AsRef<[u8]>) {
+    use std::io::Write;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    opts.open(p).unwrap().write_all(contents.as_ref()).unwrap();
 }
 
 fn repo_path(rel: &str) -> PathBuf {
@@ -198,7 +228,7 @@ fn run_check(args: &[&Path]) -> i32 {
 
 fn check_json(dir: &Path, file: &str, json: &str) -> i32 {
     let p = dir.join(file);
-    std::fs::write(&p, format!("{json}\n")).unwrap();
+    write_private(&p, format!("{json}\n"));
     run_check(&[&p])
 }
 
@@ -211,7 +241,8 @@ fn r1_synthetic_samples_repeat_to_identical_bytes() {
 
 #[test]
 fn r2_cpu_only_dummy_measurement_repeats_with_same_shape() {
-    let dir = work_dir("r2");
+    let work = work_dir("r2");
+    let dir = work.path().to_path_buf();
     let counts = SampleCounts {
         cold: 2,
         warmup: 1,
@@ -268,12 +299,12 @@ fn r2_cpu_only_dummy_measurement_repeats_with_same_shape() {
         assert!(t.trim_end().ends_with("\"gpu_ns\":null}}}"));
     }
     assert!(across_runs(&medians).is_ok());
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn r3_checker_accepts_every_branch_of_real_output() {
-    let dir = work_dir("r3");
+    let work = work_dir("r3");
+    let dir = work.path().to_path_buf();
     let mut cases: Vec<(String, RunRecord)> = Vec::new();
     for (i, (combo, m)) in [
         (MachineCombination::MetalMacMini, Machine::MacMini),
@@ -408,12 +439,12 @@ fn r3_checker_accepts_every_branch_of_real_output() {
         let json = rec.to_json().unwrap();
         assert_eq!(check_json(&dir, &format!("{tag}.json"), &json), 0, "{tag}");
     }
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn r4_checker_rejects_added_and_removed_fields() {
-    let dir = work_dir("r4");
+    let work = work_dir("r4");
+    let dir = work.path().to_path_buf();
     let json = make_record(
         test_envelope(
             "mutate-run",
@@ -451,26 +482,37 @@ fn r4_checker_rejects_added_and_removed_fields() {
         let m = json.replacen(from, to, 1);
         assert_eq!(check_json(&dir, &format!("{tag}.json"), &m), 1, "{tag}");
     }
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn r5_session_mode_uses_the_documented_examples() {
-    let dir = work_dir("r5");
-    let docs_session = repo_path("docs/session-record.example.json");
-    let example = repo_path("docs/run-record.example.json");
+    let work = work_dir("r5");
+    let dir = work.path().to_path_buf();
+    // 記入例は作業ディレクトリの下へ写して渡す（検査は記録とそれを置くディレクトリを自分と root 以外が書き換えられると 2 で
+    // 止め、リポジトリの docs/ とその中のファイルは umask で group に書ける形でありうる）。
+    let examples = dir.join("examples");
+    new_private_dir(&examples).unwrap();
+    let docs_session = examples.join("session-record.example.json");
+    let example = examples.join("run-record.example.json");
+    write_private(
+        &docs_session,
+        std::fs::read(repo_path("docs/session-record.example.json")).unwrap(),
+    );
+    write_private(
+        &example,
+        std::fs::read(repo_path("docs/run-record.example.json")).unwrap(),
+    );
     assert_eq!(run_check(&[&example]), 0);
     // 実在の検査は回の記録と同じディレクトリの runs/<ID>.json を見るので、記入例を並びの形に写す。
     let session = dir.join("session.json");
-    std::fs::copy(&docs_session, &session).unwrap();
-    std::fs::create_dir_all(dir.join("runs")).unwrap();
+    write_private(&session, std::fs::read(&docs_session).unwrap());
+    new_private_dir(&dir.join("runs")).unwrap();
     let example_text = std::fs::read_to_string(&example).unwrap();
-    std::fs::write(dir.join("runs/example-run-a.json"), &example_text).unwrap();
-    std::fs::write(
-        dir.join("runs/example-run-b.json"),
+    write_private(&dir.join("runs/example-run-a.json"), &example_text);
+    write_private(
+        &dir.join("runs/example-run-b.json"),
         example_text.replacen("example-run-a", "example-run-b", 1),
-    )
-    .unwrap();
+    );
     assert_eq!(run_check(&[Path::new("--session"), &session]), 0);
     assert_eq!(run_check(&[Path::new("--session"), &session, &example]), 0);
     // 並びの無い記入例を直接渡すと、runs/ が無いので判定に使えない。
@@ -496,7 +538,6 @@ fn r5_session_mode_uses_the_documented_examples() {
     // 誤用は 2。
     assert_eq!(run_check(&[]), 2);
     assert_eq!(run_check(&[&dir.join("missing.json")]), 2);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

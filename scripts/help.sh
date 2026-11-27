@@ -31,8 +31,8 @@ cat <<'EOF'
   test-texture-format-key-check scripts/test-texture-format-key-check.sh  texture-format-key-check 自体の回帰テスト（合成の入力。bash + python3。cargo があれば example の出力の形も確かめる）。検査本体は make ターゲットなし: scripts/texture-format-key-check.sh --enumerate-json <path> --enumerate-list <key> --enumerate-item <key>
   feature-key-check scripts/feature-key-check.sh  機能の問合せの鍵の一覧を機能一覧の CSV に突き合わせて検査（要 docs/spec の取得。--keys 省略時は cargo で example を実行。CI では実行しない）
   test-feature-key-check scripts/test-feature-key-check.sh  feature-key-check 自体の回帰テスト（合成の入力。bash + python3。cargo があれば example の出力の形も確かめる。docs/spec の取得は不要）
-  test-session-record-check scripts/test-session-record-check.sh  session-record-check 自体の回帰テスト（合成 fixture。bash + python3）。検査本体は make ターゲットなし: scripts/session-record-check.sh <path>
-  test-perf-record-check scripts/test-perf-record-check.sh  perf-record-check 自体の回帰テスト（合成 fixture。bash + python3。cargo 不要）。検査本体は make ターゲットなし: scripts/perf-record-check.sh <path> または --session <回の記録> [<path>...]
+  test-session-record-check scripts/test-session-record-check.sh  session-record-check 自体の回帰テスト（合成 fixture。bash + python3）。検査本体は make ターゲットなし: scripts/session-record-check.sh <path>（--input-fd <番号> は perf-record-check から 1 回だけ読んだバイト列を受ける連携用の口）
+  test-perf-record-check scripts/test-perf-record-check.sh  perf-record-check 自体の回帰テスト（合成 fixture。bash + python3。cargo 不要）。検査本体は make ターゲットなし: scripts/perf-record-check.sh <path> または --session <回の記録> [--clock <時計の 1 行>...] [<path>...]
   test-record-summary scripts/test-record-summary.sh  record-summary と verify.sh の記録の扱いの回帰テスト（合成の部品と偽の cargo。bash + python3）。集計の本体は make ターゲットなし: scripts/record-summary.sh <部品のディレクトリ>
   ci-frame-check  scripts/ci-frame-check.sh      ci.yml が CI の枠の事実（集約・実行場所・失敗の扱い）を保っているかの検査（bash + python3。--workflow <path> で入力を差し替え可）
   test-ci-frame-check scripts/test-ci-frame-check.sh  ci-frame-check 自体の回帰テスト（合成 fixture。bash + python3）
