@@ -3,12 +3,12 @@
 //!
 //! 1 行は bin と同じ書き出しの関数 `write_summary_json` で作り（読みは 100 万回分）、回の記録・probe の記録は
 //! 明らかなダミーの値で作業ディレクトリに置く。bash と python3 が無い環境では失敗にする（飛ばさない）。
-//! 作業ディレクトリは一時ディレクトリの実パスの下に、既存の名前を避けて自分で新しく作り、消さずに残す（名前で再帰に消すと、
-//! 確かめてから消すまでの間に置き換えられたものを消しうるため。片づけは一時ディレクトリの掃除に任せる）。大きくなりうる
-//! 時計の 1 行のファイルだけは、検査を流した後に 1 つのファイルとして消す（再帰に消さず、リンクの先も消さない）。作る前に、
-//! 親とその祖先がすべて自分と root 以外に名前を差し替えられない場所であること（持ち主が自分か root、group・other の
-//! 書き込みのビットが無いか sticky、macOS では拡張の ACL が無い）を、bin の試験の一時ディレクトリ（`test_dir`）と同じ
-//! 規則で確かめ、満たさなければ失敗にする。これで、作ったディレクトリやその祖先を他人が改名して別のものを置くことはできない。
+//! 作業ディレクトリは一時ディレクトリの実パスの下に、既存の名前を避けて自分で新しく作る。作る前に、親とその祖先がすべて
+//! 自分と root 以外に名前を差し替えられない場所であること（持ち主が自分か root、group・other の書き込みのビットが無いか
+//! sticky、macOS では拡張の ACL が無い）を、bin の試験の一時ディレクトリ（`test_dir`）と同じ規則でルートから順に確かめ、
+//! 満たさなければ失敗にする。これで、作ったディレクトリやその祖先を他人が改名して別のものを置くことはできない。作業
+//! ディレクトリは試験の値（[`WorkDir`]）が落ちるときに、作った実体（dev と inode）と同じであることを確かめてから中身ごと
+//! 消す（試験が途中で失敗したときも同じ。大きくなりうる時計の 1 行も残さない）。
 #![cfg(unix)]
 
 use measure_clock_resolution::{
@@ -99,10 +99,28 @@ fn safe_parent() -> PathBuf {
         .clone()
 }
 
-/// 試験ごとの空の作業ディレクトリ（[`safe_parent`] の下）。名前が既にあれば通し番号を変えてやり直し、
-/// 既存のものは使わず・消さない。作るときから mode `0o700`。
-fn work_dir(tag: &str) -> PathBuf {
-    use std::os::unix::fs::DirBuilderExt;
+/// 試験ごとの空の作業ディレクトリ（[`safe_parent`] の下）。落ちるときに、作った実体だけを中身ごと消す。
+struct WorkDir {
+    path: PathBuf,
+    id: (u64, u64),
+}
+
+impl Drop for WorkDir {
+    fn drop(&mut self) {
+        use std::os::unix::fs::MetadataExt;
+        // 作った実体と同じディレクトリのときだけ消す（祖先は差し替えられないと確かめてあるが、念のため照らす）。
+        match std::fs::symlink_metadata(&self.path) {
+            Ok(m) if m.is_dir() && (m.dev(), m.ino()) == self.id => {
+                let _ = std::fs::remove_dir_all(&self.path);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// [`WorkDir`] を作る。名前が既にあれば通し番号を変えてやり直し、既存のものは使わず・消さない。作るときから mode `0o700`。
+fn work_dir(tag: &str) -> WorkDir {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
     let parent = safe_parent();
     for n in 0..1000u32 {
         let d = parent.join(format!(
@@ -110,7 +128,14 @@ fn work_dir(tag: &str) -> PathBuf {
             std::process::id()
         ));
         match std::fs::DirBuilder::new().mode(0o700).create(&d) {
-            Ok(()) => return d,
+            Ok(()) => {
+                let m = std::fs::symlink_metadata(&d).expect("cannot inspect the work directory");
+                assert!(m.is_dir(), "the work directory is not a directory");
+                return WorkDir {
+                    path: d,
+                    id: (m.dev(), m.ino()),
+                };
+            }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(e) => panic!("cannot create a work directory: {e}"),
         }
@@ -149,7 +174,8 @@ fn summary_line(readings: &[u64]) -> Vec<u8> {
 /// 合成の回（`session.json`・`runs/`・`clock/`・`logs/`）を作り、`--clock` つきで検査を流して終了コードと標準出力を返す。
 fn verdict(tag: &str, readings: &[u64], probe_after: &str) -> (Option<i32>, String) {
     use std::os::unix::fs::DirBuilderExt;
-    let dir = work_dir(tag);
+    let work = work_dir(tag);
+    let dir = work.path.clone();
     // 検査は記録を置くディレクトリを自分と root 以外が書き換えられると止めるので、umask によらず作るときから `0o700`。
     // 記録のファイルも自分と root 以外が書き換えられると止めるので、新しく作るときから `0o600`（作った後に権限を変えない）。
     let write = |p: PathBuf, contents: &[u8]| {
@@ -195,10 +221,8 @@ fn verdict(tag: &str, readings: &[u64], probe_after: &str) -> (Option<i32>, Stri
         .arg(&line)
         .output()
         .expect("bash and python3 are required");
-    // 1 行は大きくなりうる（差がすべて異なる行は 8 MiB を超える）ので、検査を流した後にこのファイルだけを消す。消すのは
-    // 祖先を確かめた親の下に自分で作った mode `0o700` のディレクトリの中の名前で、最後の部品がリンクでもその先は消さない。
-    // ディレクトリは消さずに残す（モジュールの文書）。
-    std::fs::remove_file(&line).expect("cannot remove the written line");
+    // 作業ディレクトリ（大きくなりうる時計の 1 行を含む）は、`work` が落ちるときに消える（モジュールの文書）。
+    drop(work);
     (
         output.status.code(),
         String::from_utf8_lossy(&output.stdout).into_owned(),
