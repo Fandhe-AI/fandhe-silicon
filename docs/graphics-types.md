@@ -357,3 +357,13 @@ cargo test -p fandhe-silicon-core --features graphics --test graphics_types
 | 「スクリプトの行」の表の `:124`（core の `graphics` だけの組） | `:96`〜`:97` → `:99`〜`:100` | `grep -n 'features graphics' scripts/build-profiles.sh` |
 | 同じ表の `:125`（`test-support,graphics` の組） | `:98`〜`:99` → `:101`〜`:102` | `grep -n 'features test-support,graphics' scripts/build-profiles.sh` |
 | 同じ表の `:126`（契約の crate の組） | 組の一覧は `:33`〜`:37` → 一覧は `:34`〜`:53`（`graphics` を含む組は `:36`・`:37`）、ビルドの呼び出しは `:81`〜`:85` → `:80`〜`:85` | `sed -n 34,53p scripts/build-profiles.sh`、`grep -n 'cargo build -p "${PKG}"' scripts/build-profiles.sh` |
+
+## 今の値の補い（base 78c172a）
+
+記録時点の表と既存の節は書き換えない。以下は base `78c172a` に TASK-2961 の 3/4 を当てた後の値（実行環境は GPU なしの Linux）。所在は [capability-requirements](capability-requirements.md)。
+
+| 表の行 | 前の値 → 今の値 | 測ったコマンド |
+| ------ | --------------- | -------------- |
+| 「今の値の補い（base 2f36d3d）」の `graphics_ops_doctest_shape` の行（操作が 23 個） | 23 個 → 必須の操作が 23 個、既定の本体を持つ操作が 2 個（`create_render_pipeline_with_requirements`・`create_render_pipeline_with_depth_and_requirements`）。`compile_fail,E0046` の例は 12 本のまま | `cargo test -p fandhe-silicon-core --features graphics --test graphics_ops_doctest_shape` |
+| 「device の口と試験用の device（2/4）」の `draw`・`draw_ex` の行（何もせず `Unsupported`） | 要求の列が空の印では同じ。要求の列を持つ印では、照らしの後に列を当て、満たさなければ `CapabilityInsufficient` | `cargo test -p fandhe-silicon-core --features test-support,graphics --test graphics_pipeline_requirements` |
+| 「今の値の補い（base 2f36d3d）」の `graphics_types` の本数（4 本） | 4 本 → 7 本 | `cargo test -p fandhe-silicon-core --features graphics --test graphics_types` |

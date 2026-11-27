@@ -166,3 +166,53 @@ cargo test -p fandhe-silicon-core --features test-support --test compute_pipelin
 cargo test -p fandhe-silicon-core --doc execution::compute
 grep -n '^    fn ' crates/core/src/execution/compute.rs
 ```
+
+## 描画のパイプラインの要求と描画の口（3/4）
+
+feature `graphics` の裏。
+
+### `GraphicsOps` の既定の本体（`crates/core/src/graphics.rs`）
+
+| 操作 | 既定の本体 |
+| ---- | ---------- |
+| `create_render_pipeline_with_requirements(vs, fs, layout, requirements)` | 1. 宣言の `InvalidArgument`。2. 宣言が空なら `create_render_pipeline` を 1 回呼ぶ。3. 空でなければ `UnsupportedExtensionDefault { op: "create_render_pipeline_with_requirements" }` |
+| `create_render_pipeline_with_depth_and_requirements(vs, fs, layout, depth_format, requirements)` | 同じ順。空なら `create_render_pipeline_with_depth` を 1 回呼ぶ。空でなければ `UnsupportedExtensionDefault { op: "create_render_pipeline_with_depth_and_requirements" }` |
+
+必須の操作は 23 個のまま。`crates/contract` の `GraphicsOps` の実装は 2 つの操作を上書きせず、既定の本体を継ぐ。
+
+### 試験用の device
+
+| 口 | 振る舞い |
+| -- | -------- |
+| 2 つの作る操作 | 宣言をまとめて（`InvalidArgument`）、device の能力の問合せの値に当て（`CapabilityInsufficient`）、通れば通し番号を取り、まとめた列を持つ印を返す。拒否では通し番号は進まない |
+| `draw`・`draw_ex` | 記録先の拒否の値・パイプラインの device の識別子・記録先の device の識別子と世代・描画先の生存を照らした後に、印の要求の列を当て、満たさなければその `CapabilityInsufficient`。通れば今までどおり `Unsupported` |
+
+### 既存の試験の直し
+
+`crates/core/tests/graphics_ops_doctest_shape.rs` は、署名の終わりの行が `;` の操作を必須、`{` の操作を既定の本体として分け、必須の操作が 23 個で、既定の本体を持つ操作が上の 2 つであることを確かめる。`compile_fail,E0046` の例は 12 本で、各例が必須の操作から異なる 1 操作だけを除いた集合であることは変えていない。
+
+### 対応するテスト
+
+`crates/core/tests/graphics_pipeline_requirements.rs`（4 本。`required-features` は `test-support`・`graphics`）
+
+| 名前 | 確かめること |
+| ---- | ------------ |
+| `stub_render_pipelines_hold_the_merged_requirements` | 3 つの `BackendKind` で、2 つの作る操作の印がまとめた列を持つ。空の宣言では空 |
+| `stub_render_pipeline_rejections_do_not_advance_the_serial` | 能力の不足 2 通りと宣言の誤り 2 通りで通し番号が進まない |
+| `stub_draw_rechecks_the_pipeline_requirements` | `draw`・`draw_ex` の当て直しと、満たす印での `Unsupported` |
+| `stub_draw_checks_the_device_before_the_pipeline_requirements` | 別の device の識別子の印は `DeviceMismatch` が先 |
+
+`crates/core/tests/graphics_types.rs` に 3 本（局所の実装 `FixedGraphics` で既定の本体を通す）
+
+| 名前 | 確かめること |
+| ---- | ------------ |
+| `requirement_defaults_pass_an_empty_declaration_to_the_plain_operations` | 空の宣言で元の 2 つの作る操作の値が返る |
+| `requirement_defaults_reject_a_non_empty_declaration` | 空でない宣言で `UnsupportedExtensionDefault` |
+| `requirement_defaults_reject_s0_or_unsupported_declarations` | 宣言の誤りで `InvalidArgument` |
+
+### 確かめ方
+
+```sh
+cargo test -p fandhe-silicon-core --features test-support,graphics --test graphics_pipeline_requirements
+cargo test -p fandhe-silicon-core --features graphics --test graphics_types --test graphics_ops_doctest_shape
+```

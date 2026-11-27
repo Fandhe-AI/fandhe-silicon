@@ -696,6 +696,8 @@ impl TextureOps for StubTextures {
 /// `check_render_target_device` などで device の識別子を照らし、違えば `DeviceMismatch` を返す。
 /// `create_render_encoder*` は通し番号を取らず、`DeviceMismatch` を持つ識別子 `0` の記録先を返し、
 /// `draw`・`draw_ex`・`submit_render` がその値を返す。照合を通ったときの `draw`・`draw_ex`・`copy_target_to_buffer` は何もせず `Unsupported` を返す。
+/// 能力の要求を受ける 2 つの作る操作は、宣言を照らして能力の問合せの値に当ててから通し番号を取り、印に要求の列を持たせる。
+/// `draw`・`draw_ex` は上の照らしの後に印の要求の列を当て直し、満たさなければその `CapabilityInsufficient` を返す（TASK-2961 のポインタ）。
 /// 描画パスの状態を設定する 8 操作（`set_pipeline` ほか）は、記録先の照合（`set_pipeline` はパイプラインの device の識別子も）を通ると何もせず `Unsupported` を返す。引数の値は照らさない。
 /// mesh shader の描画の 4 操作（`draw_mesh_tasks` ほか）は、引数を照らさず何もせず `Unsupported` を返す。
 /// `submit_render` の印は `CommandQueue::poll` で `Complete` になる。
@@ -776,6 +778,20 @@ impl StubGraphics {
         Ok(PipelineHandle::__backend_new(serial, self.id))
     }
 
+    /// 宣言をまとめて `StubCaps` に当て、通れば通し番号を払い出して要求の列を持つ印を返す。
+    /// 拒否では通し番号は進まない。
+    fn pipeline_requiring(
+        &self,
+        op: &'static str,
+        requirements: &[Requirement],
+    ) -> Result<PipelineHandle, ContractError> {
+        let merged = checked_requirements(requirements)?;
+        let serial = self.next().ok_or_else(|| self.exhausted(op))?;
+        Ok(PipelineHandle::__backend_new_with_requirements(
+            serial, self.id, merged,
+        ))
+    }
+
     fn target(&self, op: &'static str) -> Result<RenderTargetHandle, ContractError> {
         let serial = self.next().ok_or_else(|| self.exhausted(op))?;
         Ok(RenderTargetHandle::__backend_new(self.id, serial, self.id))
@@ -803,7 +819,8 @@ impl StubGraphics {
         encoder
     }
 
-    /// 記録先が持つ拒否の値、無ければパイプラインの device の識別子の不一致を返す。
+    /// 記録先が持つ拒否の値、パイプラインの device の識別子の不一致、記録先の device の識別子と世代、
+    /// 描画先の生存、パイプラインの印が持つ能力の要求の列（`StubCaps` に当てる）の順に照らす。
     fn check_draw(
         &self,
         encoder: &RenderEncoder,
@@ -818,7 +835,8 @@ impl StubGraphics {
         if encoder.__backend_device_id() != self.id || encoder.__backend_generation() != self.id {
             return Err(ContractError::DeviceMismatch);
         }
-        self.check_recorded_live(encoder)
+        self.check_recorded_live(encoder)?;
+        check_requirements(&StubCaps, pipeline.__backend_requirements())
     }
 
     /// 記録先が使う描画先がすべて生きていることを照らす（破棄済みは `InvalidArgument`）。
@@ -870,6 +888,30 @@ impl GraphicsOps for StubGraphics {
         _depth_format: DepthFormat,
     ) -> Result<PipelineHandle, ContractError> {
         self.pipeline("create_render_pipeline_with_depth")
+    }
+
+    fn create_render_pipeline_with_requirements(
+        &self,
+        _vs: PipelineInput<'_>,
+        _fs: PipelineInput<'_>,
+        _layout: &BindingLayout,
+        requirements: &[Requirement],
+    ) -> Result<PipelineHandle, ContractError> {
+        self.pipeline_requiring("create_render_pipeline_with_requirements", requirements)
+    }
+
+    fn create_render_pipeline_with_depth_and_requirements(
+        &self,
+        _vs: PipelineInput<'_>,
+        _fs: PipelineInput<'_>,
+        _layout: &BindingLayout,
+        _depth_format: DepthFormat,
+        requirements: &[Requirement],
+    ) -> Result<PipelineHandle, ContractError> {
+        self.pipeline_requiring(
+            "create_render_pipeline_with_depth_and_requirements",
+            requirements,
+        )
     }
 
     fn create_offscreen_target(

@@ -2,7 +2,10 @@
 //! （TASK-837 の 4/4 のポインタ）。
 //!
 //! 局所の型に 23 操作を実装し、`dyn GraphicsOps` 越しに呼ぶ。本体は固定の値を返すだけ。
+//! 局所の型は能力の要求を受ける 2 つの作る操作を上書きせず、既定の本体を通す（TASK-2961 のポインタ）。
 
+use fandhe_silicon_core::capability::{CapabilityLevel, FeatureId};
+use fandhe_silicon_core::capability_requirement::Requirement;
 use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::execution::{
     BindingLayout, CommandEncoder, ConstantBinding, ImportedSemaphoreHandle, PipelineHandle,
@@ -360,4 +363,88 @@ fn depth_config_is_built_from_outside() {
 fn render_encoder_is_static() {
     fn assert_static<T: 'static>() {}
     assert_static::<RenderEncoder>();
+}
+
+fn requirement(required: CapabilityLevel) -> Requirement {
+    Requirement {
+        feature: FeatureId("feature:test-graphics-requirement"),
+        required,
+    }
+}
+
+fn source() -> PipelineInput<'static> {
+    PipelineInput::Msl {
+        source: "",
+        entry_point: "main",
+    }
+}
+
+#[test]
+fn requirement_defaults_pass_an_empty_declaration_to_the_plain_operations() {
+    let g: &dyn GraphicsOps = &FixedGraphics;
+    let layout = BindingLayout::new(vec![]);
+    let p = g
+        .create_render_pipeline_with_requirements(source(), source(), &layout, &[])
+        .expect("pipeline");
+    assert_eq!(p.__backend_id(), 1);
+    let p = g
+        .create_render_pipeline_with_depth_and_requirements(
+            source(),
+            source(),
+            &layout,
+            DepthFormat::Depth32Float,
+            &[],
+        )
+        .expect("pipeline");
+    assert_eq!(p.__backend_id(), 2);
+}
+
+#[test]
+fn requirement_defaults_reject_a_non_empty_declaration() {
+    let g: &dyn GraphicsOps = &FixedGraphics;
+    let layout = BindingLayout::new(vec![]);
+    let list = [requirement(CapabilityLevel::S1)];
+    assert_eq!(
+        g.create_render_pipeline_with_requirements(source(), source(), &layout, &list)
+            .unwrap_err(),
+        ContractError::UnsupportedExtensionDefault {
+            op: "create_render_pipeline_with_requirements"
+        }
+    );
+    assert_eq!(
+        g.create_render_pipeline_with_depth_and_requirements(
+            source(),
+            source(),
+            &layout,
+            DepthFormat::Depth32Float,
+            &list,
+        )
+        .unwrap_err(),
+        ContractError::UnsupportedExtensionDefault {
+            op: "create_render_pipeline_with_depth_and_requirements"
+        }
+    );
+}
+
+#[test]
+fn requirement_defaults_reject_s0_or_unsupported_declarations() {
+    let g: &dyn GraphicsOps = &FixedGraphics;
+    let layout = BindingLayout::new(vec![]);
+    for bad in [CapabilityLevel::S0, CapabilityLevel::Unsupported] {
+        let list = [requirement(bad)];
+        assert!(matches!(
+            g.create_render_pipeline_with_requirements(source(), source(), &layout, &list),
+            Err(ContractError::InvalidArgument(_))
+        ));
+        assert!(matches!(
+            g.create_render_pipeline_with_depth_and_requirements(
+                source(),
+                source(),
+                &layout,
+                DepthFormat::Depth32Float,
+                &list,
+            ),
+            Err(ContractError::InvalidArgument(_))
+        ));
+    }
 }
