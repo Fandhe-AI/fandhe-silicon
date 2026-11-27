@@ -1402,11 +1402,16 @@ impl VulkanDevice {
             byte_len,
         )
         .map_err(discard_buffer)?;
+        // 1 バッファに 1 回の確保なので、専用確保の要件の有無によらず常に対象のバッファを指定した専用確保にする
+        // （専用確保が必須のバッファでも要件を満たす。専用確保は 1.1 core で、このバックエンドの実効の版は 1.3 以上）。
+        let mut dedicated = vk::MemoryDedicatedAllocateInfo::default().buffer(buffer);
         let allocate_info = vk::MemoryAllocateInfo::default()
             .allocation_size(requirements.size)
-            .memory_type_index(memory_type_index);
-        // SAFETY: `device` は生きている device。`allocate_info` は呼び出しの間だけ生きる局所の値で `pNext` は無く、大きさは
-        // 1 回の確保の上限以下、メモリ型の添字は `select_memory_type` がこの物理 device のメモリ型の中から選んだもの。
+            .memory_type_index(memory_type_index)
+            .push_next(&mut dedicated);
+        // SAFETY: `device` は生きている device。`allocate_info` と `dedicated` は呼び出しの間だけ生きる局所の値で、`pNext` は
+        // `VkMemoryDedicatedAllocateInfo` の 1 つだけ。その `buffer` はこの device から作った、メモリを結び付けていない
+        // バッファ。大きさは 1 回の確保の上限以下、メモリ型の添字は `select_memory_type` がこの物理 device のメモリ型の中から選んだもの。
         let memory = unsafe { device.allocate_memory(&allocate_info, None) }
             .map_err(|e| discard_buffer(allocation_failure("allocate_memory", byte_len, e)))?;
         let discard_both = |e: ContractError| {
@@ -1825,7 +1830,8 @@ mod tests {
             let expected = [u64::from(range), maintenance4.max_buffer_size, allocation]
                 .into_iter()
                 .min()
-                .expect("three values");
+                .expect("three values")
+                .min(MAX_MAPPED_BYTES);
             (expected, allocation)
         } else {
             (0, 0)
@@ -2166,7 +2172,12 @@ mod tests {
         let v1_4 = vk::make_api_version(0, 1, 4, 0);
         let cases = [
             // (maxStorageBufferRange, maxMemoryAllocationSize, maxBufferSize, 期待)
-            (u32::MAX, 1 << 40, 1 << 41, u64::from(u32::MAX)),
+            (
+                u32::MAX,
+                1 << 40,
+                1 << 41,
+                MAX_MAPPED_BYTES.min(u64::from(u32::MAX)),
+            ),
             (u32::MAX, 1 << 20, 1 << 41, 1 << 20),
             (u32::MAX, 1 << 41, 1 << 30, 1 << 30),
             (4096, 4096, 4096, 4096),
