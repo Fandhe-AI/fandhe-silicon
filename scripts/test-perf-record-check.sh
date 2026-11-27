@@ -24,7 +24,9 @@ SESSION_EX="${ROOT_DIR}/docs/session-record.example.json"
 # 検査は、記録を置くディレクトリを自分と root 以外が書き換えられると 2 で止める。作る fixture のディレクトリは、
 # 呼び出し側の umask（group に書ける 002 など）によらず自分だけのものにする。
 umask 077
-work="$(mktemp -d "${TMPDIR:-/tmp}/test-perf-record-check.XXXXXX")"
+# 作業のディレクトリは、経路を差し替えられない一時の領域の直下に排他的に作る（lib.sh の private_test_dir。Linux の
+# 既定の ACL も外す）。テストはこの中の名前の権限を変えるので、ほかの人に経路を差し替えさせない。
+work="$(private_test_dir test-perf-record-check)"
 trap 'rm -rf "${work:?}"' EXIT
 # 記入例は作業ディレクトリへ写して渡す（リポジトリの docs/ は呼び出し側の umask で group に書ける形でありうる）。
 mkdir "${work}/examples"
