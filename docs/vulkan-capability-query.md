@@ -25,9 +25,9 @@ device を作る時点（`request`）で、判定の材料を 1 回だけ捕捉�
 
 | 順 | 呼び出し | 捕捉する値 |
 | -- | -------- | ---------- |
-| 1 | `try_enumerate_instance_version` | instance に指定する版。`Ok(Some(v))` は `v` と 1.3 の小さいほう、`Ok(None)` は 1.0。失敗は `VkResult` を写して `request` を失敗させる（1.0 のローダで関数が無い `Ok(None)` だけが 1.0） |
-| 2 | `get_physical_device_properties` | 物理 device の `apiVersion`。版は instance に指定した版と物理 device の `apiVersion` の小さいほう |
-| 3 | `get_physical_device_properties2`（`pNext` に `VkPhysicalDeviceSubgroupProperties`） | `supportedOperations`・`supportedStages`。版が 1.1 以上のときだけ呼ぶ |
+| 1 | `try_enumerate_instance_version` | instance に指定する版。`Ok(Some(v))` は `v` と 1.3 の小さいほう、`Ok(None)` は 1.0。variant が 0 以外の版は 1.0 として扱ってから丸める。問合せの失敗は `request` を失敗させず、1.0 で instance を作り、能力の捕捉を作らない（表の 3 行は `S0`） |
+| 2 | `get_physical_device_properties` | 物理 device の `apiVersion`。版は instance に指定した版と物理 device の `apiVersion` の小さいほう（variant が 0 以外の版は 1.0 として扱ってから小さいほうを取る） |
+| 3 | `get_physical_device_properties2`（`pNext` に `VkPhysicalDeviceSubgroupProperties`） | `supportedOperations`・`supportedStages`。版が 1.1 以上のときだけ呼ぶ（variant が 0 以外の版は 1.0 になるので呼ばない） |
 
 表は次の 3 行:
 
@@ -41,7 +41,7 @@ device を作る時点（`request`）で、判定の材料を 1 回だけ捕捉�
 
 | 入力 | level | 理由 | 根拠 |
 | ---- | ----- | ---- | ---- |
-| 捕捉が無い（表の 3 行。現行の公開 API では到達しない。`request` が返す device は常に捕捉を持ち、版が 1.1 未満でも捕捉は作られ、版の問合せの失敗は `request` の失敗になる。補助関数へ `None` を直に渡したときだけ） | `S0` | なし | なし |
+| 捕捉が無い（表の 3 行。instance の版の問合せが失敗したとき。device は作られ、版が 1.1 未満の device は捕捉を持つ） | `S0` | なし | なし |
 | subgroup の 2 行で、版が 1.1 以上で、7 つの操作と `COMPUTE` を含む | `S1`（実行できる経路が無いので `S2` にしない） | なし | `RuntimeApi` |
 | subgroup の 2 行で、上の条件のどれかが成り立たない | `Unsupported` | `NotSupported` | `RuntimeApi` |
 | 表に行の無い鍵（捕捉の成否によらない） | `Unsupported` | `UnknownFeature` | なし（core の `UNLISTED_FEATURE_QUERY`） |
@@ -52,13 +52,14 @@ device を作る時点（`request`）で、判定の材料を 1 回だけ捕捉�
 
 | 試験 | 確かめること |
 | ---- | ------------ |
-| `instance_api_version_caps_and_propagates_failures` | 1.4.329 が 1.3 に、1.2.198 がそのまま、`Ok(None)` が 1.0、失敗がそのまま `Err` で返る |
+| `instance_api_version_caps_and_marks_failures` | 1.4.329 が 1.3 に、1.2.198 がそのまま、`Ok(None)` が 1.0、variant が 0 以外の版が 1.0、失敗が失敗の印（`None`）で返る |
+| `capture_is_none_on_failure_and_reads_subgroup_only_from_1_1` | 版の問合せの失敗では捕捉が無しで subgroup の取得が呼ばれない。1.0 の側・variant が 0 以外の版でも取得が呼ばれず、1.1 以上のときだけ取得して捕捉に入り、失敗のときの捕捉の無しは表の行を `S0` にする |
 | `effective_version_is_the_smaller_side_and_ignores_foreign_variants` | 実効の版が 1.0・1.1・1.3 の両側の組み合わせで小さいほう、patch 違いでも小さいほう、variant のビットが立った版は 1.0 になる |
 | `subgroup_gate_opens_from_1_1_and_closes_for_foreign_variants` | 1.1 以上の門が、1.0（patch 違いを含む）で閉じ、1.1・1.3.250・2.0 で開き、variant のビットが立った版と 0 で閉じる |
 | `clamp_uses_major_minor_and_ignores_foreign_variants` | 上限 1.3 の丸めが、1.3.250 と 2.0 を 1.3.0 に、1.2.198 をそのまま、variant のビットが立った版を 1.0 にする |
 | `subgroup_rows_follow_the_version_operations_and_stages` | subgroup の 2 行が版 1.1・1.3 と 7 つの操作と `COMPUTE` で `S1`、版 1.0・性質なし・`COMPUTE` なし・操作のどれか 1 つの欠けで `Unsupported` |
 | `mappable_is_s1_whenever_the_capture_holds` | `FEATURE_MAPPABLE_PRIMARY_BUFFERS` が版 1.0 で性質なしでも、版 1.3 で操作が `BASIC` だけでも `S1`・理由なし・根拠なし |
-| `missing_capture_gives_s0_on_the_rows` | 捕捉が無いとき、表の 3 行が `S0`・理由なし・根拠なし、行の無い鍵が `UNLISTED_FEATURE_QUERY` |
+| `capture_failure_gives_s0_on_the_rows` | 捕捉が無いとき、表の 3 行が `S0`・理由なし・根拠なし、行の無い鍵が `UNLISTED_FEATURE_QUERY` |
 | `no_key_returns_s3_or_above` | 鍵の一覧のすべての鍵 × 捕捉が無い場合と版 1.0・1.1・1.3 × 性質 3 通りで、level が `S0`・`S1`・`Unsupported` のどれか |
 | `keys_without_a_row_are_unlisted` | 表に行の無い鍵が、どの捕捉の値でも `UNLISTED_FEATURE_QUERY` と等しく、その数が鍵の一覧の数から 3 を引いた数 |
 | `ids_outside_the_key_list_are_unlisted` | 鍵の一覧の外の 5 つの ID が、どの捕捉の値でも `UNLISTED_FEATURE_QUERY` と等しい |
@@ -71,6 +72,6 @@ device の要る試験（`#[ignore]`）:
 | `subgroup_rows_of_a_real_device_follow_an_independent_query` | `open_device` が選んで保持した物理 device のハンドルから独立に取得した版と subgroup の性質を、device が保持した捕捉値と直に照合する。instance の作成で渡した版も device が記録し、ローダの版と上限 1.3 から試験の中で直に出した期待値と照合する。さらにその値を使い、subgroup の 2 行の `query`・`query_ex` も一致する |
 | `crates/contract/tests/backend_vulkan_device.rs` の各試験（`captured_capability_reaches_query_and_query_ex` など） | request で作った device の `query`・`query_ex` が捕捉した値に従う |
 
-確かめ方: `cargo test -p fandhe-silicon-contract --features backend-vulkan --lib backend_vulkan`（`test-support` を足すと `table_passes_the_common_checks` も走る）。device の要る試験は Vulkan の device のある機材で `cargo test -p fandhe-silicon-contract --features backend-vulkan --lib backend_vulkan -- --ignored` と `cargo test -p fandhe-silicon-contract --features backend-vulkan --test backend_vulkan_device -- --ignored` を流す（`--lib` は統合試験を対象にしない）
+確かめ方: `cargo test -p fandhe-silicon-contract --features backend-vulkan --lib backend_vulkan`（`test-support` を足すと `table_passes_the_common_checks` も走る）。device の要る試験は `#[ignore = "requires a Vulkan device"]` 付きで、CI では流れない。
 
 unsafe の block の数は、期待値を管理する試験 `crates/contract/tests/backend_vulkan_unsafe_count.rs` が確かめる（`cargo test -p fandhe-silicon-contract --test backend_vulkan_unsafe_count`）。
