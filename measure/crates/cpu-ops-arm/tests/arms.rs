@@ -1,28 +1,18 @@
 //! `measure-cpu-ops-arm` の公開テスト（TASK-2960 のポインタ）。
 //!
 //! aarch64 を要求しない。neon の照合は関数に分けてあり、neon でないビルドでも直接試験する。
-//! 書き込みはクレートの一時領域（`CARGO_TARGET_TMPDIR`）の下だけで、終わりに消す。
+//! 書き込みはクレートの一時領域（`CARGO_TARGET_TMPDIR`）の下だけ（作業ディレクトリは `common` の部品）。
+//! 測定の直前・直後の probe は偽のスクリプトに差し替える（probe の失敗の試験は `tests/probe.rs`）。
 
+mod common;
+
+use common::{args, good_probe, work_dir};
 use measure_cpu_ops_arm::*;
 use measure_perf::jsonread;
 use measure_perf::sample::SampleCounts;
 use std::collections::BTreeSet;
 use std::fs;
-use std::path::PathBuf;
 use std::process::Command;
-
-/// 試験ごとに別の空ディレクトリを作る。
-fn temp_dir(tag: &str) -> PathBuf {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("cpu-ops-arm-{}-{tag}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).unwrap();
-    dir
-}
-
-fn args(list: &[&str]) -> Vec<String> {
-    list.iter().map(|s| (*s).to_owned()).collect()
-}
 
 const SMALL: [&str; 6] = ["--cold", "0", "--warmup", "0", "--measured", "1"];
 
@@ -36,7 +26,16 @@ fn default_counts_are_cold_1_warmup_20_measured_200() {
             measured: 200
         }
     );
-    let cfg = parse_args(&args(&["--run-id", "r", "--out-dir", "d"])).unwrap();
+    let cfg = parse_args(&args(&[
+        "--run-id",
+        "r",
+        "--out-dir",
+        "d",
+        "--probe-script",
+        "p",
+    ]))
+    .unwrap();
+    assert_eq!(cfg.probe_script, std::path::PathBuf::from("p"));
     assert_eq!(cfg.counts, DEFAULT_COUNTS);
 }
 
@@ -55,15 +54,20 @@ fn arm_names_are_ten_and_unique() {
 
 #[test]
 fn run_writes_ten_readable_pending_records() {
-    let dir = temp_dir("run");
+    let dir = work_dir("run");
+    let probe = good_probe(&dir).to_str().unwrap().to_owned();
+    let out = dir.join("out");
+    fs::create_dir(&out).unwrap();
     let mut a = vec![
         "--run-id",
         "arm-test",
         "--session-ref",
         "sess-1",
+        "--probe-script",
+        &probe,
         "--out-dir",
     ];
-    let d = dir.to_str().unwrap().to_owned();
+    let d = out.to_str().unwrap().to_owned();
     a.push(&d);
     a.extend(SMALL);
     let cfg = parse_args(&args(&a)).unwrap();
@@ -74,7 +78,7 @@ fn run_writes_ten_readable_pending_records() {
     assert_eq!(lines.next(), Some(format!("neon={NEON}").as_str()));
     assert_eq!(lines.count(), 10);
 
-    let mut files: Vec<_> = fs::read_dir(&dir)
+    let mut files: Vec<_> = fs::read_dir(&out)
         .unwrap()
         .map(|e| e.unwrap().path())
         .collect();
@@ -105,7 +109,6 @@ fn run_writes_ten_readable_pending_records() {
         let s = String::from_utf8(bytes).unwrap();
         assert!(!s.contains(dir.to_str().unwrap()));
     }
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// `wasm-parity-host gen` の manifest の `a_sha256`・`b_sha256`・`input_sha256` と同じ値。
@@ -197,47 +200,122 @@ fn known_output_sha256_values_are_well_formed() {
 
 #[test]
 fn invalid_arguments_are_rejected() {
-    let bad: [&[&str]; 9] = [
+    let bad: [&[&str]; 12] = [
         &[],
-        &["--out-dir", "d"],
-        &["--run-id", "r"],
-        &["--run-id", "r", "--out-dir", "d", "--unknown", "x"],
-        &["--run-id", "r", "--out-dir", "d", "--run-id", "s"],
-        &["--run-id", "r", "--out-dir"],
-        &["--run-id", "Bad_ID", "--out-dir", "d"],
-        &["--run-id", "r", "--out-dir", "d", "--measured", "0"],
-        &["--run-id", "r", "--out-dir", "d", "--repo-commit", "abc"],
+        &["--out-dir", "d", "--probe-script", "p"],
+        &["--run-id", "r", "--probe-script", "p"],
+        // --probe-script が無い・空・重複。
+        &["--run-id", "r", "--out-dir", "d"],
+        &["--run-id", "r", "--out-dir", "d", "--probe-script", ""],
+        &[
+            "--run-id",
+            "r",
+            "--out-dir",
+            "d",
+            "--probe-script",
+            "p",
+            "--probe-script",
+            "q",
+        ],
+        &[
+            "--run-id",
+            "r",
+            "--out-dir",
+            "d",
+            "--probe-script",
+            "p",
+            "--unknown",
+            "x",
+        ],
+        &[
+            "--run-id",
+            "r",
+            "--out-dir",
+            "d",
+            "--probe-script",
+            "p",
+            "--run-id",
+            "s",
+        ],
+        &["--run-id", "r", "--out-dir", "--probe-script", "p"],
+        &[
+            "--run-id",
+            "Bad_ID",
+            "--out-dir",
+            "d",
+            "--probe-script",
+            "p",
+        ],
+        &[
+            "--run-id",
+            "r",
+            "--out-dir",
+            "d",
+            "--probe-script",
+            "p",
+            "--measured",
+            "0",
+        ],
+        &[
+            "--run-id",
+            "r",
+            "--out-dir",
+            "d",
+            "--probe-script",
+            "p",
+            "--repo-commit",
+            "abc",
+        ],
     ];
     for a in bad {
         assert!(parse_args(&args(a)).is_err(), "{a:?}");
     }
     // 腕の名前を足すと 64 文字を超える ID は拒否する。
     let long = "a".repeat(60);
-    assert!(parse_args(&args(&["--run-id", &long, "--out-dir", "d"])).is_err());
+    assert!(
+        parse_args(&args(&[
+            "--run-id",
+            &long,
+            "--out-dir",
+            "d",
+            "--probe-script",
+            "p"
+        ]))
+        .is_err()
+    );
 }
 
 #[test]
 fn missing_directory_and_existing_files_fail_without_overwriting() {
-    let dir = temp_dir("exists");
-    let d = dir.to_str().unwrap().to_owned();
+    let dir = work_dir("exists");
+    let probe = good_probe(&dir).to_str().unwrap().to_owned();
+    let out = dir.join("out");
+    fs::create_dir(&out).unwrap();
+    let d = out.to_str().unwrap().to_owned();
     let missing = dir.join("nope").to_str().unwrap().to_owned();
     let mut stdout = Vec::new();
 
-    let mut a = vec!["--run-id", "x1", "--out-dir", &missing];
+    let mut a = vec![
+        "--run-id",
+        "x1",
+        "--probe-script",
+        &probe,
+        "--out-dir",
+        &missing,
+    ];
     a.extend(SMALL);
     let cfg = parse_args(&args(&a)).unwrap();
     assert_eq!(run(&cfg, &mut stdout), Err(ArmError::MissingDirectory));
 
-    let mut a = vec!["--run-id", "x2", "--out-dir", &d];
+    let mut a = vec!["--run-id", "x2", "--probe-script", &probe, "--out-dir", &d];
     a.extend(SMALL);
     let cfg = parse_args(&args(&a)).unwrap();
-    let existing = dir.join(format!("x2-{}.json", ARMS[9].name));
+    let existing = out.join(format!("x2-{}.json", ARMS[9].name));
     fs::write(&existing, b"keep").unwrap();
     assert_eq!(run(&cfg, &mut stdout), Err(ArmError::FileExists));
     assert_eq!(fs::read(&existing).unwrap(), b"keep");
     // 測る前の確認で止まるので、ほかのファイルは作られない。
-    assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
-    let _ = fs::remove_dir_all(&dir);
+    assert_eq!(fs::read_dir(&out).unwrap().count(), 1);
 }
 
 #[test]
@@ -251,6 +329,8 @@ fn binary_exits_nonzero_on_bad_arguments() {
         .args([
             "--run-id",
             "r",
+            "--probe-script",
+            "/no/such/probe",
             "--out-dir",
             "/no/such/dir/for/arm",
             "--measured",
