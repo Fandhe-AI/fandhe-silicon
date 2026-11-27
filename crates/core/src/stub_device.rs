@@ -820,7 +820,7 @@ impl StubGraphics {
     }
 
     /// 記録先が持つ拒否の値、パイプラインの device の識別子の不一致、記録先の device の識別子と世代、
-    /// 描画先の生存、パイプラインの印が持つ能力の要求の列（`StubCaps` に当てる）の順に照らす。
+    /// 描画先の生存の順に照らす。能力の要求の再検証は含まない（`draw`・`draw_ex` が `check_draw_requirements` で行う）。
     fn check_draw(
         &self,
         encoder: &RenderEncoder,
@@ -835,7 +835,16 @@ impl StubGraphics {
         if encoder.__backend_device_id() != self.id || encoder.__backend_generation() != self.id {
             return Err(ContractError::DeviceMismatch);
         }
-        self.check_recorded_live(encoder)?;
+        self.check_recorded_live(encoder)
+    }
+
+    /// `draw`・`draw_ex` だけが行う、パイプラインの印が持つ能力の要求の列（`StubCaps` に当てる）の再検証。
+    fn check_draw_requirements(
+        &self,
+        encoder: &RenderEncoder,
+        pipeline: &PipelineHandle,
+    ) -> Result<(), ContractError> {
+        self.check_draw(encoder, pipeline)?;
         check_requirements(&StubCaps, pipeline.__backend_requirements())
     }
 
@@ -965,7 +974,7 @@ impl GraphicsOps for StubGraphics {
         _vertex_buffer: &BufferHandle,
         _vertex_count: u32,
     ) -> Result<(), ContractError> {
-        self.check_draw(encoder, pipeline)?;
+        self.check_draw_requirements(encoder, pipeline)?;
         Err(ContractError::Unsupported {
             op: "draw",
             backend: self.backend,
@@ -980,7 +989,7 @@ impl GraphicsOps for StubGraphics {
         _vertex_count: u32,
         _vertex_constants: &[ConstantBinding<'_>],
     ) -> Result<(), ContractError> {
-        self.check_draw(encoder, pipeline)?;
+        self.check_draw_requirements(encoder, pipeline)?;
         Err(ContractError::Unsupported {
             op: "draw_ex",
             backend: self.backend,

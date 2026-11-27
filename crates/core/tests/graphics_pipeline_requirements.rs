@@ -188,3 +188,31 @@ fn stub_draw_checks_the_device_before_the_pipeline_requirements() {
         assert_eq!(r.unwrap_err(), ContractError::DeviceMismatch);
     }
 }
+
+#[test]
+fn stub_set_pipeline_does_not_recheck_the_pipeline_requirements() {
+    for backend in BACKENDS {
+        let d = device_for(backend);
+        let g = d.graphics().expect("graphics");
+        let forged = PipelineHandle::__backend_new_with_requirements(
+            1,
+            d.generation(),
+            vec![req(API_DEVICE_CREATE_TEXTURE, S3), req(OTHER, S1)],
+        );
+        let target = g
+            .create_offscreen_target(16, 16, PixelFormat::Rgba8Unorm)
+            .expect("target");
+        let mut render = g.create_render_encoder(&target);
+        let r = g.set_pipeline(&mut render, &forged);
+        assert!(
+            matches!(
+                r,
+                Err(ContractError::Unsupported {
+                    op: "set_pipeline",
+                    ..
+                })
+            ),
+            "{backend:?}: {r:?}"
+        );
+    }
+}
