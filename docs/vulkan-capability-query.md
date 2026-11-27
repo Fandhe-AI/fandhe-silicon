@@ -76,3 +76,15 @@ device の要る試験（`#[ignore]`）:
 確かめ方: `cargo test -p fandhe-silicon-contract --features backend-vulkan --lib backend_vulkan`（`test-support` を足すと `table_passes_the_common_checks` も走る）。device の要る試験は `#[ignore = "requires a Vulkan device"]` 付きで、CI では流れない。
 
 unsafe の block の数は、期待値を管理する試験 `crates/contract/tests/backend_vulkan_unsafe_count.rs` が確かめる（`cargo test -p fandhe-silicon-contract --test backend_vulkan_unsafe_count`）。
+
+## device の要る試験（2/3）
+
+`crates/contract/tests/backend_vulkan_capability.rs` に置く。`required-features` は `backend-vulkan` と `test-support`。
+どの試験も `#[ignore = "requires a Vulkan device"]` 付きで、既定では流れない。
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `selected_features_return_the_expected_values` | `ComputeOnly` の device で、`FEATURE_SUBGROUP`・`FEATURE_SUBGROUP_BARRIER` が `S1`・理由なし・`RuntimeApi`。`FEATURE_EXPERIMENTAL_COOPERATIVE_MATRIX`・`FEATURE_SHADER_F16`・`FEATURE_SHADER_FLOAT32_ATOMIC`・`FEATURE_TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES`・`FEATURE_VULKAN_EXTERNAL_MEMORY_FD`・`FEATURE_EXPERIMENTAL_MESH_SHADER`・`FEATURE_MULTI_DRAW_INDIRECT_COUNT`・`FEATURE_TEXTURE_COMPRESSION_ASTC_HDR` が `UNLISTED_FEATURE_QUERY`。`FEATURE_MAPPABLE_PRIMARY_BUFFERS` の値は、`crates/contract/tests/backend_vulkan_device.rs` の `captured_capability_reaches_query_and_query_ex` が確かめる |
+| `every_key_passes_the_common_rules_without_s0` | 鍵の一覧のすべての鍵が共通の規則（`check_query_ex`）を通り、`query` が `query_ex` の level と等しく、level が `S0` でない。鍵ごとに `query: feature=<鍵> level=<値> reason=<値> evidence=<値>` の 1 行を標準出力に出す |
+
+確かめ方: `cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --test backend_vulkan_capability` の `test result:` の行は `0 passed; 0 failed; 2 ignored`。
