@@ -319,16 +319,16 @@ fn release_in_order<P, D, I>(
 /// instance に指定する API の版の上限。
 const MAX_INSTANCE_API_VERSION: u32 = vk::API_VERSION_1_3;
 
-/// ローダの instance の版の問合せの結果から、instance に指定する版を決める。`None` は問合せの失敗の印。
+/// ローダの instance の版の問合せの結果から、instance に指定する版を決める。
 ///
 /// `Ok(Some(v))` は `v` と `MAX_INSTANCE_API_VERSION` の小さいほう（variant が 0 以外の `v` は 1.0 として扱ってから丸める）、
-/// `Ok(None)`（1.0 のローダ）は 1.0。失敗は `None` にして返し、呼び出し元は 1.0 で instance を作り、
-/// 能力の捕捉を作らない（`capture_capabilities` が `None` を返し、表の 3 行は `S0`）。
-fn instance_api_version<E>(enumerated: Result<Option<u32>, E>) -> Option<u32> {
+/// `Ok(None)`（1.0 のローダ）は 1.0。問合せの失敗は握りつぶさず、そのまま返す（呼び出し元が `vk_failure` で写して
+/// `request` を失敗させる）。
+fn instance_api_version<E>(enumerated: Result<Option<u32>, E>) -> Result<u32, E> {
     match enumerated {
-        Ok(Some(v)) => Some(clamp_api_version(v)),
-        Ok(None) => Some(vk::API_VERSION_1_0),
-        Err(_) => None,
+        Ok(Some(v)) => Ok(clamp_api_version(v)),
+        Ok(None) => Ok(vk::API_VERSION_1_0),
+        Err(e) => Err(e),
     }
 }
 
@@ -397,19 +397,19 @@ struct CapabilitySnapshot {
     subgroup: Option<SubgroupSnapshot>,
 }
 
-/// 能力の捕捉を作る純粋な部分。`instance_version` は `instance_api_version` の結果で、`None`（版の問合せの失敗）では
-/// 捕捉を作らず `None` を返し、`read_subgroup` も呼ばない。実効の版が 1.1 以上のときだけ `read_subgroup` を 1 回呼ぶ。
+/// 能力の捕捉を作る純粋な部分。`instance_version` は `instance_api_version` の結果。
+/// 実効の版が 1.1 以上のときだけ `read_subgroup` を 1 回呼び、1.1 未満（variant が 0 以外を含む）では呼ばない。
 /// `open_device` から呼ばれ、subgroup の性質を読む下位の呼び出しは `read_subgroup` が担う。
 fn capture_capabilities(
-    instance_version: Option<u32>,
+    instance_version: u32,
     physical_version: u32,
     read_subgroup: impl FnOnce() -> SubgroupSnapshot,
-) -> Option<CapabilitySnapshot> {
-    let api_version = effective_api_version(instance_version?, physical_version);
-    Some(CapabilitySnapshot {
+) -> CapabilitySnapshot {
+    let api_version = effective_api_version(instance_version, physical_version);
+    CapabilitySnapshot {
         api_version,
         subgroup: api_version_at_least_1_1(api_version).then(read_subgroup),
-    })
+    }
 }
 
 /// `SUBGROUP`・`SUBGROUP_BARRIER` の行が要る subgroup の操作。
@@ -553,8 +553,8 @@ struct VulkanDevice {
     ownership: DeviceOwnership,
     adapter_name: String,
     limits: LimitsTable,
-    /// 能力の判定の材料。`open_device` が返す device は、版が 1.1 未満でも `Some`。`None` は instance の版の問合せが
-    /// 失敗したときで、device は作られ、表の 3 行が `S0` になる。
+    /// 能力の判定の材料。`open_device` が返す device は、版が 1.1 未満でも常に `Some`（版の問合せの失敗は
+    /// `request` が失敗を返す）。`None` は表の関数へ直に渡したときだけ現れ、表の 3 行が `S0` になる。
     capabilities: Option<CapabilitySnapshot>,
     /// instance の作成で `ApplicationInfo::api_version` に渡した値。試験が、渡した版を独立の期待値と照らすために持つ。
     #[cfg(test)]
@@ -581,7 +581,7 @@ impl fmt::Debug for VulkanDevice {
 ///
 /// 呼び出しの順は、ローダ → instance の版の問合せ → instance → 物理 device の列挙 → 性質・subgroup の性質・
 /// queue family・機能の読み取り → device → command pool。どこで失敗しても、作り終えた分は `Native` の
-/// `Drop` が解放する。instance の版の問合せの失敗は `request` を失敗させず、1.0 で instance を作り、能力の捕捉を作らない。
+/// `Drop` が解放する。instance の版の問合せの失敗（関数の無い 1.0 のローダを除く）は `vk_failure` で写して返す。
 fn open_device(req: &DeviceRequest) -> Result<VulkanDevice, ContractError> {
     let exhausted = || ContractError::DeviceUnavailable("device counter space is exhausted".into());
     let entry = load_entry()?;
@@ -589,11 +589,11 @@ fn open_device(req: &DeviceRequest) -> Result<VulkanDevice, ContractError> {
     // SAFETY: `entry` は `load_entry` が読み込んだローダで、この関数の終わりまで（`Native::_entry` に
     // 移した後も device が落ちるまで）生きている。`vkEnumerateInstanceVersion` は instance を要らない
     // 大域の関数で、引数は ash が用意する出力の 1 つだけ（呼び出しの間だけ生きる局所の値）。1.0 のローダで
-    // 関数が無いときは ash が呼ばずに `Ok(None)` を返すので、存在しない関数を呼ぶことは無い。呼び出しの失敗は
-    // `None`（失敗の印）にして、1.0 で instance を作る。
+    // 関数が無いときは ash が呼ばずに `Ok(None)`（1.0）を返すので、存在しない関数を呼ぶことは無い。呼び出しの失敗は
+    // `request` の失敗として返す。
     let enumerated = unsafe { entry.try_enumerate_instance_version() };
-    let enumerated_version = instance_api_version(enumerated);
-    let instance_version = enumerated_version.unwrap_or(vk::API_VERSION_1_0);
+    let instance_version = instance_api_version(enumerated)
+        .map_err(|e| vk_failure("enumerate_instance_version", e))?;
     let app_info = vk::ApplicationInfo::default().api_version(instance_version);
     let instance_info = vk::InstanceCreateInfo::default().application_info(&app_info);
     // SAFETY: `instance_info` と、それが指す `app_info` は呼び出しの間だけ生きる局所の値で、
@@ -630,28 +630,33 @@ fn open_device(req: &DeviceRequest) -> Result<VulkanDevice, ContractError> {
         max_texture_size: 0,
     };
 
-    let capabilities = capture_capabilities(enumerated_version, properties.api_version, || {
-        let mut subgroup = vk::PhysicalDeviceSubgroupProperties::default();
-        {
-            let mut properties2 = vk::PhysicalDeviceProperties2::default().push_next(&mut subgroup);
-            // SAFETY: `native.instance` は生きている instance、`physical` はその instance が列挙した物理 device
-            // で、どちらも `native` が持つ間は有効。`capture_capabilities` は実効の版（instance に指定した版と
-            // 物理 device の版の小さいほう）が 1.1 以上の門を通った後だけこの closure を呼ぶので、
-            // `vkGetPhysicalDeviceProperties2` は core の関数として使える。`properties2` と、その `pNext` がつなぐ
-            // `subgroup` は、この呼び出しの間だけ生きる局所の値で、鎖は `properties2` から `subgroup` の 1 本だけ。
-            // つないだ構造体は `VkPhysicalDeviceProperties2` を拡張できる型だけ（ash の `push_next` が型で縛る）。
-            // 呼び出しが書く先はこの 2 つだけ。
-            unsafe {
-                native
-                    .instance
-                    .get_physical_device_properties2(physical, &mut properties2)
-            };
-        }
-        SubgroupSnapshot {
-            supported_operations: subgroup.supported_operations,
-            supported_stages: subgroup.supported_stages,
-        }
-    });
+    let capabilities = Some(capture_capabilities(
+        instance_version,
+        properties.api_version,
+        || {
+            let mut subgroup = vk::PhysicalDeviceSubgroupProperties::default();
+            {
+                let mut properties2 =
+                    vk::PhysicalDeviceProperties2::default().push_next(&mut subgroup);
+                // SAFETY: `native.instance` は生きている instance、`physical` はその instance が列挙した物理 device
+                // で、どちらも `native` が持つ間は有効。`capture_capabilities` は実効の版（instance に指定した版と
+                // 物理 device の版の小さいほう）が 1.1 以上の門を通った後だけこの closure を呼ぶので、
+                // `vkGetPhysicalDeviceProperties2` は core の関数として使える。`properties2` と、その `pNext` がつなぐ
+                // `subgroup` は、この呼び出しの間だけ生きる局所の値で、鎖は `properties2` から `subgroup` の 1 本だけ。
+                // つないだ構造体は `VkPhysicalDeviceProperties2` を拡張できる型だけ（ash の `push_next` が型で縛る）。
+                // 呼び出しが書く先はこの 2 つだけ。
+                unsafe {
+                    native
+                        .instance
+                        .get_physical_device_properties2(physical, &mut properties2)
+                };
+            }
+            SubgroupSnapshot {
+                supported_operations: subgroup.supported_operations,
+                supported_stages: subgroup.supported_stages,
+            }
+        },
+    ));
 
     // SAFETY: `physical` はこの instance の物理 device。
     let families = unsafe {
@@ -1151,67 +1156,57 @@ mod tests {
         }
     }
 
-    /// instance に指定する版は 1.3 で頭打ちになり、1.0 のローダは 1.0、問合せの失敗は失敗の印（`None`）になる。
+    /// instance に指定する版は 1.3 で頭打ちになり、1.0 のローダは 1.0、問合せの失敗はそのまま `Err` で返る。
     #[test]
-    fn instance_api_version_caps_and_marks_failures() {
+    fn instance_api_version_caps_and_propagates_failures() {
         let v1_4 = vk::make_api_version(0, 1, 4, 329);
         let v1_2 = vk::make_api_version(0, 1, 2, 198);
         assert_eq!(
             instance_api_version::<()>(Ok(Some(v1_4))),
-            Some(vk::API_VERSION_1_3)
+            Ok(vk::API_VERSION_1_3)
         );
-        assert_eq!(instance_api_version::<()>(Ok(Some(v1_2))), Some(v1_2));
+        assert_eq!(instance_api_version::<()>(Ok(Some(v1_2))), Ok(v1_2));
         // variant が 0 以外のローダの版は 1.0 として扱う（variant 1 の 1.3.0 と 1.4.0）。
         assert_eq!(
             instance_api_version::<()>(Ok(Some((1 << 29) | (1 << 22) | (3 << 12)))),
-            Some(1 << 22)
+            Ok(1 << 22)
         );
         assert_eq!(
             instance_api_version::<()>(Ok(Some((1 << 29) | (1 << 22) | (4 << 12)))),
-            Some(1 << 22)
+            Ok(1 << 22)
         );
         assert_eq!(
             instance_api_version::<()>(Ok(None)),
-            Some(vk::API_VERSION_1_0)
+            Ok(vk::API_VERSION_1_0)
         );
         assert_eq!(
             instance_api_version(Err(vk::Result::ERROR_OUT_OF_HOST_MEMORY)),
-            None
+            Err(vk::Result::ERROR_OUT_OF_HOST_MEMORY)
         );
     }
 
-    /// 版の問合せの失敗は捕捉の無しになり、subgroup の取得も呼ばれない。成功した版では、実効の版が 1.1 以上のときだけ取得する。
+    /// subgroup の性質は、実効の版が 1.1 以上のときだけ読まれる。1.0 の側・variant が 0 以外の版では読まれない。
     #[test]
-    fn capture_is_none_on_failure_and_reads_subgroup_only_from_1_1() {
+    fn capture_reads_subgroup_only_from_1_1() {
         const V1_0: u32 = 1 << 22;
         const V1_1: u32 = (1 << 22) | (1 << 12);
         const V1_3: u32 = (1 << 22) | (3 << 12);
         let read = || subgroup(spec_operations(), vk::ShaderStageFlags::COMPUTE);
-        let failed = instance_api_version(Err(vk::Result::ERROR_OUT_OF_HOST_MEMORY));
-        assert!(capture_capabilities(failed, V1_3, || panic!("must not read")).is_none());
-        let loader_1_0 = instance_api_version::<()>(Ok(None));
-        let c =
-            capture_capabilities(loader_1_0, V1_3, || panic!("must not read")).expect("capture");
+        let c = capture_capabilities(V1_0, V1_3, || panic!("must not read"));
         assert_eq!((c.api_version, c.subgroup.is_none()), (V1_0, true));
-        let c =
-            capture_capabilities(Some(V1_3), V1_0, || panic!("must not read")).expect("capture");
+        let c = capture_capabilities(V1_3, V1_0, || panic!("must not read"));
         assert_eq!((c.api_version, c.subgroup.is_none()), (V1_0, true));
-        let c = capture_capabilities(Some(V1_3), V1_1, read).expect("capture");
+        let c = capture_capabilities(V1_3, V1_1, read);
         assert_eq!(c.api_version, V1_1);
         assert!(c.subgroup == Some(read()));
+        let c = capture_capabilities(V1_3, V1_3, read);
+        assert_eq!(c.api_version, V1_3);
+        assert!(c.subgroup == Some(read()));
         let foreign = (1 << 29) | V1_3;
-        let c =
-            capture_capabilities(Some(V1_3), foreign, || panic!("must not read")).expect("capture");
+        let c = capture_capabilities(V1_3, foreign, || panic!("must not read"));
         assert_eq!((c.api_version, c.subgroup.is_none()), (V1_0, true));
-        // 失敗の印の捕捉の無しは、表の 3 行を `S0` にする。
-        assert_eq!(
-            vulkan_capability_of(
-                capture_capabilities(failed, V1_3, read).as_ref(),
-                FEATURE_SUBGROUP
-            )
-            .level,
-            CapabilityLevel::S0
-        );
+        let c = capture_capabilities(foreign, V1_3, || panic!("must not read"));
+        assert_eq!((c.api_version, c.subgroup.is_none()), (V1_0, true));
     }
 
     /// 実効の版は両側の小さいほうで、variant が 0 以外の版は 1.0 として扱う。期待値はリテラルで書く。
@@ -1343,9 +1338,9 @@ mod tests {
         }
     }
 
-    /// 捕捉が無い（`None`）とき表の 3 行が `S0`（理由・根拠なし）になり、行の無い鍵は `UNLISTED_FEATURE_QUERY` のまま（DEV-84）。
+    /// 捕捉が無い（`None`）とき表の 3 行が `S0`（理由・根拠なし）になり、行の無い鍵は `UNLISTED_FEATURE_QUERY` のまま（DEV-84）。公開 API からは届かず、表の関数に `None` を渡したときの値。
     #[test]
-    fn capture_failure_gives_s0_on_the_rows() {
+    fn missing_capture_gives_s0_on_the_rows() {
         let failed: Option<CapabilitySnapshot> = None;
         for f in ROWS {
             let q = vulkan_capability_of(failed.as_ref(), f);
