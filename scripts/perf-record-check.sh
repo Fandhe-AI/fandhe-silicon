@@ -284,10 +284,47 @@ def fd_has_acl(fd):
     return None
 
 
+# `name_has_acl` の子の終了コード（子から親へ結果を返す印。ACL の有無・確かめられない・記述子の枯渇・作業のディレクトリの
+# 移動の失敗）。
+ACL_CHILD_HAS = 10
+ACL_CHILD_NONE = 11
+ACL_CHILD_UNKNOWN = 12
+ACL_CHILD_OUT_OF_FDS = 13
+ACL_CHILD_NO_CHDIR = 14
+
+
+def acl_child(libc, get, dir_fd, name):
+    """`name_has_acl` が fork した子の本体。子の作業のディレクトリだけを `dir_fd` にして名前の ACL を引き、結果を終了
+    コードで返す（戻らない。親の作業のディレクトリには何も及ばない）。"""
+    code = ACL_CHILD_UNKNOWN
+    try:
+        import ctypes
+
+        try:
+            os.fchdir(dir_fd)
+        except OSError:
+            code = ACL_CHILD_NO_CHDIR
+        else:
+            ctypes.set_errno(0)
+            acl = get(os.fsencode(name), ACL_TYPE_EXTENDED)
+            err = ctypes.get_errno()
+            if acl:
+                libc.acl_free(acl)
+                code = ACL_CHILD_HAS
+            elif err == errno.ENOENT:
+                code = ACL_CHILD_NONE
+            elif err in (errno.EMFILE, errno.ENFILE):
+                code = ACL_CHILD_OUT_OF_FDS
+    finally:
+        os._exit(code)
+
+
 def name_has_acl(dir_fd, name):
     """macOS で、記述子 `dir_fd` の直下の `name` に拡張の ACL が付いているかを、中身を読む権限に依らずに見る
-    （`acl_get_link_np`。読み取りを拒む ACL で開けないファイルも見落とさない）。名前を引くのは `dir_fd` を作業の
-    ディレクトリにした間だけで、終われば元に戻す。確かめられなければ None。macOS 以外は常に偽。"""
+    （`acl_get_link_np`。読み取りを拒む ACL で開けないファイルも見落とさない）。名前で引く API なので、fork した子の
+    作業のディレクトリだけを `dir_fd` にして引き、結果を終了コードで受ける（親の作業のディレクトリに依らず、保存も復元も
+    要らない。パスを引き直さないので差し替えの窓も増えない）。確かめられなければ None。macOS 以外は常に偽。fork の失敗・
+    子の異常終了・作業のディレクトリの移動の失敗は [`CheckFailed`]、記述子の枯渇は [`OutOfFds`]。"""
     if sys.platform != "darwin":
         return False
     import ctypes
@@ -301,36 +338,31 @@ def name_has_acl(dir_fd, name):
     except (OSError, AttributeError):
         return None
     try:
-        try:
-            cwd = os.open(".", DIR_FLAGS)
-        except PermissionError:
-            cwd = os.open(".", SEARCH_FLAGS)
+        sys.stdout.flush()
+        sys.stderr.flush()
+        pid = os.fork()
     except OSError as e:
         if e.errno in (errno.EMFILE, errno.ENFILE):
             raise OutOfFds()
-        return None
-    except TypeError:
-        return None
+        raise CheckFailed()
+    if pid == 0:
+        acl_child(libc, get, dir_fd, name)
     try:
-        try:
-            os.fchdir(dir_fd)
-        except OSError:
-            return None
-        ctypes.set_errno(0)
-        acl = get(os.fsencode(name), ACL_TYPE_EXTENDED)
-        err = ctypes.get_errno()
-        if acl:
-            libc.acl_free(acl)
-            return True
-        return False if err == errno.ENOENT else None
-    finally:
-        try:
-            os.fchdir(cwd)
-        except OSError:
-            # 元の作業のディレクトリへ戻れなければ、相対のパスを取り違えないように止める。
-            raise UnsafeFile()
-        finally:
-            os.close(cwd)
+        _, status = os.waitpid(pid, 0)
+    except OSError:
+        raise CheckFailed()
+    if not os.WIFEXITED(status):
+        raise CheckFailed()
+    code = os.WEXITSTATUS(status)
+    if code == ACL_CHILD_HAS:
+        return True
+    if code == ACL_CHILD_NONE:
+        return False
+    if code == ACL_CHILD_UNKNOWN:
+        return None
+    if code == ACL_CHILD_OUT_OF_FDS:
+        raise OutOfFds()
+    raise CheckFailed()
 
 
 def open_denied(dir_fd, name):
@@ -377,11 +409,12 @@ def mode_only_mine(st):
 
 def only_mine(fd):
     """開いて持った記述子 `fd` の実体が、持ち主が自分か root で、group・other の書き込みのビットが無く、macOS では
-    拡張の ACL が付いていないか（確かめられなければ偽）。"""
+    拡張の ACL が付いていないか（ACL を確かめられなければ偽。fstat できなければ [`CheckFailed`]）。"""
     try:
         st = os.fstat(fd)
     except OSError:
-        return False
+        # I/O の障害は権限の判定ではないので、他人が書けるものと同じに扱わず確かめられなかった扱いにする。
+        raise CheckFailed()
     return st.st_uid in (os.geteuid(), 0) and not st.st_mode & 0o022 and fd_has_acl(fd) is False
 
 
