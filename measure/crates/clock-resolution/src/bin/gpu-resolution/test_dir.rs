@@ -5,7 +5,7 @@
 //!
 //! 作る前に、親（一時ディレクトリの実パス）とその祖先がすべて、自分と root 以外に名前を差し替えられない場所であることを
 //! 出力先の祖先と同じ規則（`outdir::judge_dir`。持ち主が自分か root、group・other の書き込みのビットが無いか sticky）で
-//! 確かめ、満たさなければ panic する。これで、作ったディレクトリを他人が改名して同じ名前に別のものを置くことはできない。
+//! ルートから順に確かめ、満たさなければ panic する。これで、作ったディレクトリを他人が改名して同じ名前に別のものを置くことはできない。
 //! macOS では、拡張の ACL が付いていないことも出力先の確認と同じ部品（`outdir::dir_has_acl`）で確かめる。
 //! 作ったディレクトリは消さずに残す。std だけでは、名前の照合から削除までに同じ uid の別のプロセスが置き換えたものを
 //! 消さない形（開いた記述子から相対に消す形）を作れないため、再帰の削除をしない（片づけは一時ディレクトリの掃除に任せる）。
@@ -40,7 +40,10 @@ fn safe_parent() -> PathBuf {
             let parent = std::fs::canonicalize(std::env::temp_dir())
                 .expect("cannot resolve the temporary directory");
             let uid = crate::outdir::own_uid().expect("cannot read the own uid");
-            for dir in parent.ancestors() {
+            // ルートから順に確かめる。確かめ終えた祖先はほかの人が差し替えられないので、次の要素の lstat も同じ実体を見る。
+            let mut chain: Vec<&std::path::Path> = parent.ancestors().collect();
+            chain.reverse();
+            for dir in chain {
                 let meta =
                     std::fs::symlink_metadata(dir).expect("cannot inspect the temporary directory");
                 crate::outdir::judge_dir(uid, meta.uid(), meta.mode(), meta.is_dir(), true)

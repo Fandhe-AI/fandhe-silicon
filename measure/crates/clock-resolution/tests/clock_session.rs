@@ -3,12 +3,13 @@
 //!
 //! 1 行は bin と同じ書き出しの関数 `write_summary_json` で作り（読みは 100 万回分）、回の記録・probe の記録は
 //! 明らかなダミーの値で作業ディレクトリに置く。bash と python3 が無い環境では失敗にする（飛ばさない）。
-//! 作業ディレクトリは一時ディレクトリの実パスの下に、既存の名前を避けて自分で新しく作り、消さずに残す（名前で再帰に消すと、
-//! 確かめてから消すまでの間に置き換えられたものを消しうるため。片づけは一時ディレクトリの掃除に任せる）。大きくなりうる
-//! 時計の 1 行のファイルだけは、検査を流した後に 1 つのファイルとして消す（再帰に消さず、リンクの先も消さない）。作る前に、
-//! 親とその祖先がすべて自分と root 以外に名前を差し替えられない場所であること（持ち主が自分か root、group・other の
-//! 書き込みのビットが無いか sticky、macOS では拡張の ACL が無い）を、bin の試験の一時ディレクトリ（`test_dir`）と同じ
-//! 規則で確かめ、満たさなければ失敗にする。これで、作ったディレクトリやその祖先を他人が改名して別のものを置くことはできない。
+//! 作業ディレクトリは一時ディレクトリの実パスの下に、既存の名前を避けて自分で新しく作る。作る前に、親とその祖先がすべて
+//! 自分と root 以外に名前を差し替えられない場所であること（持ち主が自分か root、group・other の書き込みのビットが無いか
+//! sticky、macOS では拡張の ACL が無い）を、bin の試験の一時ディレクトリ（`test_dir`）と同じ規則でルートから順に確かめ、
+//! 満たさなければ失敗にする。これで、作ったディレクトリやその祖先を他人が改名して別のものを置くことはできない。作業
+//! ディレクトリは名前で消さない。検査を流した後に、書いたファイルを、書いたときに開いた記述子で長さ 0 に切り詰める（名前を
+//! たどらないので、名前が差し替えられてもほかのファイルには触れない。空の名前は一時ディレクトリの掃除に任せる。切り詰めの失敗は
+//! 試験の失敗にする。試験が途中で失敗したときも、落ちるときに同じ片づけを試みる）。
 #![cfg(unix)]
 
 use measure_clock_resolution::{
@@ -99,9 +100,76 @@ fn safe_parent() -> PathBuf {
         .clone()
 }
 
-/// 試験ごとの空の作業ディレクトリ（[`safe_parent`] の下）。名前が既にあれば通し番号を変えてやり直し、
-/// 既存のものは使わず・消さない。作るときから mode `0o700`。
-fn work_dir(tag: &str) -> PathBuf {
+/// 試験ごとの作業ディレクトリ（[`safe_parent`] の下）と、その中に書いたファイルの開いたままの記述子。
+///
+/// 片づけは名前で消さない。名前を照らしてから消すまでの間に、同じ uid の別のプロセスが名前を差し替えると、照らした実体と
+/// 違うものを消しうるためである（`unlinkat` も名前で消す）。代わりに、書いたときに開いたファイルの記述子で長さを 0 に
+/// 切り詰める。記述子は作った実体だけを指すので、名前が差し替えられても、ほかのファイルには触れない。大きくなりうる時計の
+/// 1 行の中身はこれで残らず、空のファイルとディレクトリの名前は一時ディレクトリの掃除に任せる（bin の試験の一時
+/// ディレクトリと同じ扱い）。
+struct WorkDir {
+    path: PathBuf,
+    /// 書いたファイルの (作業ディレクトリからの相対のパス, 開いたままの記述子)。
+    files: Vec<(String, std::fs::File)>,
+    cleaned: bool,
+}
+
+impl WorkDir {
+    /// 作業ディレクトリの直下などに、mode `0o700` のディレクトリを新しく作る。
+    fn mkdir(&mut self, rel: &str) {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(self.path.join(rel))
+            .unwrap();
+    }
+
+    /// mode `0o600` のファイルを新しく作り（既にある名前は使わない）、記述子を控えてから中身を書く。検査は記録のファイルを
+    /// 自分と root 以外が書き換えられると止めるので、作った後に権限を変えない。
+    fn write(&mut self, rel: &str, contents: &[u8]) -> PathBuf {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let p = self.path.join(rel);
+        let f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&p)
+            .unwrap();
+        // 書く前に記述子を控える（途中まで書いて落ちたときも、片づけが切り詰められるように）。
+        self.files.push((rel.to_owned(), f));
+        let (_, f) = self.files.last_mut().expect("just pushed");
+        f.write_all(contents).unwrap();
+        p
+    }
+
+    /// 書いたファイルを、持っておいた記述子で長さ 0 に切り詰める。切り詰められないものがあっても残りを続け、最初の失敗を返す。
+    fn cleanup(&mut self) -> Result<(), String> {
+        let mut first = None;
+        for (rel, f) in &self.files {
+            if let Err(e) = f.set_len(0) {
+                first.get_or_insert_with(|| format!("cannot truncate {rel}: {e}"));
+            }
+        }
+        self.cleaned = true;
+        first.map_or(Ok(()), Err)
+    }
+}
+
+impl Drop for WorkDir {
+    /// 試験が途中で失敗したときだけ、片づけを試みる（ここでは panic しない。失敗は標準エラーに出す。正常の経路は呼び出し側が
+    /// [`WorkDir::cleanup`] の結果を確かめる）。
+    fn drop(&mut self) {
+        if !self.cleaned
+            && let Err(e) = self.cleanup()
+        {
+            eprintln!("cannot clean up {}: {e}", self.path.display());
+        }
+    }
+}
+
+/// [`WorkDir`] を作る。名前が既にあれば通し番号を変えてやり直し、既存のものは使わず・消さない。作るときから mode `0o700`。
+fn work_dir(tag: &str) -> WorkDir {
     use std::os::unix::fs::DirBuilderExt;
     let parent = safe_parent();
     for n in 0..1000u32 {
@@ -110,7 +178,13 @@ fn work_dir(tag: &str) -> PathBuf {
             std::process::id()
         ));
         match std::fs::DirBuilder::new().mode(0o700).create(&d) {
-            Ok(()) => return d,
+            Ok(()) => {
+                return WorkDir {
+                    path: d,
+                    files: Vec::new(),
+                    cleaned: false,
+                };
+            }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(e) => panic!("cannot create a work directory: {e}"),
         }
@@ -148,30 +222,14 @@ fn summary_line(readings: &[u64]) -> Vec<u8> {
 
 /// 合成の回（`session.json`・`runs/`・`clock/`・`logs/`）を作り、`--clock` つきで検査を流して終了コードと標準出力を返す。
 fn verdict(tag: &str, readings: &[u64], probe_after: &str) -> (Option<i32>, String) {
-    use std::os::unix::fs::DirBuilderExt;
-    let dir = work_dir(tag);
-    // 検査は記録を置くディレクトリを自分と root 以外が書き換えられると止めるので、umask によらず作るときから `0o700`。
-    // 記録のファイルも自分と root 以外が書き換えられると止めるので、新しく作るときから `0o600`（作った後に権限を変えない）。
-    let write = |p: PathBuf, contents: &[u8]| {
-        use std::io::Write;
-        use std::os::unix::fs::OpenOptionsExt;
-        std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&p)
-            .unwrap()
-            .write_all(contents)
-            .unwrap();
-    };
+    // 検査は記録を置くディレクトリと記録のファイルを自分と root 以外が書き換えられると止めるので、umask によらず
+    // ディレクトリは作るときから `0o700`、ファイルは `0o600`（[`WorkDir::mkdir`]・[`WorkDir::write`]）。
+    let mut work = work_dir(tag);
     for sub in ["runs", "clock", "logs"] {
-        std::fs::DirBuilder::new()
-            .mode(0o700)
-            .create(dir.join(sub))
-            .unwrap();
+        work.mkdir(sub);
     }
-    write(
-        dir.join("session.json"),
+    let session = work.write(
+        "session.json",
         format!(
             "{{\"schema_version\":\"1\",\"session\":\"{SESSION}\",\"machine\":\"mac-mini\",\
 \"asked_utc\":\"2000-01-01T00:00:00Z\",\"answered_utc\":\"2000-01-01T00:01:00Z\",\
@@ -182,23 +240,22 @@ fn verdict(tag: &str, readings: &[u64], probe_after: &str) -> (Option<i32>, Stri
         .as_bytes(),
     );
     // run_ids の実在の検査は中身を読まない。
-    write(dir.join("runs/example-run-a.json"), b"{}\n");
-    let line = dir.join("clock/clock-resolution.json");
-    write(line.clone(), &summary_line(readings));
-    write(dir.join("logs/probe-before.json"), PROBE_BEFORE.as_bytes());
-    write(dir.join("logs/probe-after.json"), probe_after.as_bytes());
+    work.write("runs/example-run-a.json", b"{}\n");
+    let line = work.write("clock/clock-resolution.json", &summary_line(readings));
+    work.write("logs/probe-before.json", PROBE_BEFORE.as_bytes());
+    work.write("logs/probe-after.json", probe_after.as_bytes());
     let output = Command::new("bash")
         .arg(repo_root().join("scripts/perf-record-check.sh"))
         .arg("--session")
-        .arg(dir.join("session.json"))
+        .arg(&session)
         .arg("--clock")
         .arg(&line)
         .output()
         .expect("bash and python3 are required");
-    // 1 行は大きくなりうる（差がすべて異なる行は 8 MiB を超える）ので、検査を流した後にこのファイルだけを消す。消すのは
-    // 祖先を確かめた親の下に自分で作った mode `0o700` のディレクトリの中の名前で、最後の部品がリンクでもその先は消さない。
-    // ディレクトリは消さずに残す（モジュールの文書）。
-    std::fs::remove_file(&line).expect("cannot remove the written line");
+    // 大きくなりうる時計の 1 行の中身を残さないよう、切り詰めの失敗は試験の失敗にする。
+    if let Err(e) = work.cleanup() {
+        panic!("cannot clean up the work directory: {e}");
+    }
     (
         output.status.code(),
         String::from_utf8_lossy(&output.stdout).into_owned(),
@@ -231,4 +288,40 @@ fn the_written_line_with_every_difference_distinct_is_eligible() {
     let (code, stdout) = verdict("distinct", &readings, PROBE_AFTER);
     assert_eq!(code, Some(0), "stdout: {stdout}");
     assert_eq!(stdout, "session: eligible\nclock 1: eligible\n");
+}
+
+#[test]
+fn cleanup_truncates_every_written_file_without_touching_names() {
+    // 片づけは名前を操作しない（消さず・改名せず）。書いたファイルは名前が残ったまま 0 バイトになる。
+    // 控えた記述子で切り詰めることを確かめるため、書いた後に記述子から mode を 0 にする。
+    // パスで開き直す片づけはここで書き込みの許可が無く失敗する（名前の改名・上書き・削除はしない）。
+    use std::os::unix::fs::PermissionsExt;
+    let mut work = work_dir("truncate");
+    work.mkdir("logs");
+    let small = work.write("logs/a.json", b"written\n");
+    let large = work.write("logs/b.json", &vec![b'x'; 1 << 20]);
+    for (_, f) in &work.files {
+        f.set_permissions(std::fs::Permissions::from_mode(0o000))
+            .unwrap();
+    }
+    for p in [&small, &large] {
+        let reopened = std::fs::OpenOptions::new().write(true).open(p);
+        assert_eq!(
+            reopened.map(|_| ()).map_err(|e| e.kind()),
+            Err(std::io::ErrorKind::PermissionDenied),
+            "the check needs a user that cannot open a mode 0 file: {}",
+            p.display()
+        );
+    }
+    if let Err(e) = work.cleanup() {
+        panic!("cannot clean up the work directory: {e}");
+    }
+    for (_, f) in &work.files {
+        assert_eq!(f.metadata().unwrap().len(), 0);
+        f.set_permissions(std::fs::Permissions::from_mode(0o600))
+            .unwrap();
+    }
+    for p in [&small, &large] {
+        assert_eq!(std::fs::symlink_metadata(p).unwrap().len(), 0);
+    }
 }
