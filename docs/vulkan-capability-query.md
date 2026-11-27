@@ -35,14 +35,14 @@ device を作る時点（`request`）で、判定の材料を 1 回だけ捕捉�
 | -- | ---- | -------- |
 | `FEATURE_SUBGROUP` | 版が 1.1 以上で、`supportedOperations` が `BASIC`・`VOTE`・`ARITHMETIC`・`BALLOT`・`SHUFFLE`・`SHUFFLE_RELATIVE`・`QUAD` をすべて含み、`supportedStages` が `COMPUTE` を含む | Vulkan: VkPhysicalDeviceSubgroupProperties |
 | `FEATURE_SUBGROUP_BARRIER` | `FEATURE_SUBGROUP` と同じ | Vulkan: VkPhysicalDeviceSubgroupProperties |
-| `FEATURE_MAPPABLE_PRIMARY_BUFFERS` | メモリ型の適合を確かめておらず `allocate` も未対応のため、捕捉がある場合は API バージョンと subgroup の性質によらず `S1`（根拠なし）。捕捉が無い場合は下の表のとおり `S0` | Vulkan: vkMapMemory (HOST_VISIBLE \| HOST_COHERENT memory type) |
+| `FEATURE_MAPPABLE_PRIMARY_BUFFERS` | メモリ型の適合を確かめておらず `allocate` は `Unsupported` を返すので、捕捉がある場合は API バージョンと subgroup の性質によらず `S1`（根拠なし）。捕捉が無い場合は下の表のとおり `S0` | Vulkan: vkMapMemory (HOST_VISIBLE \| HOST_COHERENT memory type) |
 
 返す値:
 
 | 入力 | level | 理由 | 根拠 |
 | ---- | ----- | ---- | ---- |
 | 捕捉が無い（表の 3 行。instance の版の問合せが失敗したとき。device は作られ、版が 1.1 未満の device は捕捉を持つ） | `S0` | なし | なし |
-| subgroup の 2 行で、版が 1.1 以上で、7 つの操作と `COMPUTE` を含む | `S1`（実行できる経路が無いので `S2` にしない） | なし | `RuntimeApi` |
+| subgroup の 2 行で、版が 1.1 以上で、7 つの操作と `COMPUTE` を含む | `S1`（`dispatch_ex`・`submit` は `Unsupported` を返すので `S2` にしない） | なし | `RuntimeApi` |
 | subgroup の 2 行で、上の条件のどれかが成り立たない | `Unsupported` | `NotSupported` | `RuntimeApi` |
 | 表に行の無い鍵（捕捉の成否によらない） | `Unsupported` | `UnknownFeature` | なし（core の `UNLISTED_FEATURE_QUERY`） |
 
@@ -69,7 +69,7 @@ device の要る試験（`#[ignore]`）:
 
 | 試験 | 確かめること |
 | ---- | ------------ |
-| `subgroup_rows_of_a_real_device_follow_an_independent_query` | `open_device` が選んで保持した物理 device のハンドルから独立に取得した版と subgroup の性質を、device が保持した捕捉値と直に照合する。instance の作成で渡した版も device が記録し、ローダの版と上限 1.3 から試験の中で直に出した期待値と照合する。さらにその値を使い、subgroup の 2 行の `query`・`query_ex` も一致する |
+| `subgroup_rows_of_an_opened_device_follow_an_independent_query` | `open_device` が選んで保持した物理 device のハンドルから独立に取得した版と subgroup の性質を、device が保持した捕捉値と直に比べる。instance の作成で渡した版も device が記録し、ローダの版と上限 1.3 から試験の中で直に出した期待値と突き合わせる。さらにその値を使い、subgroup の 2 行の `query`・`query_ex` も一致する |
 | `crates/contract/tests/backend_vulkan_device.rs` の各試験（`captured_capability_reaches_query_and_query_ex` など） | request で作った device の `query`・`query_ex` が捕捉した値に従う |
 
 確かめ方: `cargo test -p fandhe-silicon-contract --features backend-vulkan --lib backend_vulkan`（`test-support` を足すと `table_passes_the_common_checks` も走る）。device の要る試験は `#[ignore = "requires a Vulkan device"]` 付きで、CI では流れない。

@@ -427,9 +427,9 @@ const REQUIRED_SUBGROUP_OPERATIONS: vk::SubgroupFeatureFlags = vk::SubgroupFeatu
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum VulkanRule {
     /// 版が 1.1 以上で、`REQUIRED_SUBGROUP_OPERATIONS` をすべて含み、`supportedStages` が `COMPUTE` を含むとき `S1`
-    /// （device の性質は条件に合うが、この背後実装で実行できる経路が無いので `S2` 以上にしない）。成り立たなければ `Unsupported`。
+    /// （この背後実装の `dispatch_ex`・`submit` は `Unsupported` を返すので `S2` 以上にしない）。成り立たなければ `Unsupported`。
     Subgroup,
-    /// 対応付けられるメモリ型・バッファとの適合を確かめておらず、`MemoryOps::allocate` も未対応のため、常に `S1`（根拠なし）。
+    /// 対応付けられるメモリ型・バッファとの適合を確かめておらず、`MemoryOps::allocate` は `Unsupported` を返すので、常に `S1`（根拠なし）。
     NotYetUsable,
 }
 
@@ -452,7 +452,7 @@ static VULKAN_FEATURE_TABLE: [FeatureRow<VulkanRule>; 3] = [
     },
 ];
 
-/// 根拠が実行時の問合せで、`S1`（性質は満たすが実行できる経路は未対応）か `Unsupported`（`NotSupported`）の値。
+/// 根拠が実行時の問合せで、`S1`（`dispatch_ex`・`submit` は `Unsupported` を返す）か `Unsupported`（`NotSupported`）の値。
 fn runtime_decided(supported: bool) -> CapabilityQuery {
     if supported {
         CapabilityQuery {
@@ -1066,13 +1066,13 @@ mod tests {
         FEATURE_MAPPABLE_PRIMARY_BUFFERS,
     ];
 
-    /// device の物理 device から独立に取得した subgroup の性質で、`open_device` が保持した捕捉値と、device の
-    /// `query`・`query_ex` の subgroup の 2 行を照合する。`open_device` が `pNext` の取得結果を保存し忘れる
+    /// device が保持する物理 device から独立に取得した subgroup の性質で、`open_device` が保持した捕捉値と、device の
+    /// `query`・`query_ex` の subgroup の 2 行と突き合わせる。`open_device` が `pNext` の取得結果を保存し忘れる
     /// 回帰を、非対応の device でも検出する。独立の取得は `open_device` が選んで device が保持した物理 device のハンドルから行うので、
     /// 複数の GPU があっても選んだ device と同一で、試験用の instance を別に作らない（漏れる経路が無い）。
     #[test]
     #[ignore = "requires a Vulkan device"]
-    fn subgroup_rows_of_a_real_device_follow_an_independent_query() {
+    fn subgroup_rows_of_an_opened_device_follow_an_independent_query() {
         let req = DeviceRequest {
             backend: BackendKind::Vulkan,
             profile: Profile::ComputeOnly,

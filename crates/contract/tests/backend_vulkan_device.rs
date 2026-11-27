@@ -69,6 +69,7 @@ fn query_ex_has_no_rows() {
 
 /// `request` が捕捉した値が `query`・`query_ex` に届く経路の確かめ。
 /// バッファの対応付けの行は捕捉が成り立てば機種によらず `S1`（根拠なし）になる。
+/// 版の問合せが成功して捕捉がある device が前提で、捕捉が無ければ表の 3 行が `S0` になりこの試験は落ちる。
 #[test]
 #[ignore = "requires a Vulkan device"]
 fn captured_capability_reaches_query_and_query_ex() {
