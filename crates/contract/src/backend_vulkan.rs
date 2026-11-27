@@ -452,7 +452,7 @@ static VULKAN_FEATURE_TABLE: [FeatureRow<VulkanRule>; 3] = [
     },
 ];
 
-/// 根拠が実行時の問合せで、`S1`（`dispatch_ex`・`submit` は `Unsupported` を返す）か `Unsupported`（`NotSupported`）の値。
+/// 根拠が実行時の問合せで、`S1` か `Unsupported`（`NotSupported`）の値。
 fn runtime_decided(supported: bool) -> CapabilityQuery {
     if supported {
         CapabilityQuery {
