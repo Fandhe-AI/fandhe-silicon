@@ -1060,7 +1060,7 @@ fn reject_wait(op: &'static str, wait: &[ImportedSemaphoreHandle]) -> Result<(),
 fn release_submitted(device: &ash::Device, pool: vk::CommandPool, submitted: Submitted) {
     // SAFETY: `fence` と `command_buffers` はこの device と `pool` から作ったもので、呼び出し側が持ち主の値を
     // 消費して 1 回だけ渡す。呼び出し側は、投入の失敗でキューに入らなかったこと、fence が signaled（または
-    // 状態の取得の失敗で、これ以上の仕事が無いと扱える）こと、または `device_wait_idle` で queue の仕事を
+    // 状態の取得が `ERROR_DEVICE_LOST` で、これ以上の仕事が無いと扱える）こと、または `device_wait_idle` で queue の仕事を
     // 待ち終えたことのどれかを確かめてから渡すので、GPU の処理は使っていない。`pool` を使う錠（投入済みの表の錠）か
     // `&mut self` を握って呼ぶので、command pool への外部同期は保たれる。null の fence は破棄せず、空の
     // command buffer の列は `free_command_buffers` に渡さない（個数は 1 以上が要る）。
@@ -1116,10 +1116,21 @@ impl Drop for VulkanDevice {
         if !state.submissions.pending.is_empty()
             && let Some(device) = &self.native.device
         {
-            // SAFETY: `device` は生きている device で、`&mut self` により他の操作はこの device に入らない。
-            // queue の仕事の全部を待つので、この後に解放する fence・command buffer を GPU の処理が使うことは無い。
-            // 戻り値の失敗でも解放へ進む（失敗は device の喪失で、仕事が残らないと扱える）。
-            let _ = unsafe { device.device_wait_idle() };
+            let mut settled = false;
+            for _ in 0..3 {
+                // SAFETY: `device` は生きている device で、`&mut self` により他の操作はこの device に入らない。
+                // queue の仕事の全部を待つので、成功のとき、この後に解放する fence・command buffer を GPU の処理が使うことは無い。
+                // `ERROR_DEVICE_LOST` は仕事が残らないと扱える。それ以外の失敗は数回待ち直し、なお失敗なら
+                // 仕事が残る可能性があるので解放せずに手放す（漏らす）。
+                let waited = unsafe { device.device_wait_idle() };
+                if matches!(waited, Ok(()) | Err(vk::Result::ERROR_DEVICE_LOST)) {
+                    settled = true;
+                    break;
+                }
+            }
+            if !settled {
+                std::mem::forget(std::mem::take(&mut state.submissions.pending));
+            }
         }
         let pending = std::mem::take(&mut state.submissions.pending);
         if let (Some(device), Some(pool)) = (&self.native.device, self.native.command_pool) {
@@ -1648,14 +1659,15 @@ impl VulkanDevice {
     }
 }
 
-/// device の要る試験が再利用の証拠を読む口。試験のビルドだけにある。
+/// 投入の部品（錠の取得・fence の分類・回収・空の投入）。
 impl VulkanDevice {
     /// 投入済みの表の錠を取る。poison されていても中身を使う。
     fn lock_submit(&self) -> MutexGuard<'_, QueueState> {
         self.submit.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// fence の状態を分類する。`SUCCESS` は完了、`NOT_READY` は未完了、ほかは失敗。
+    /// fence の状態を分類する。`SUCCESS` は完了、`NOT_READY` は未完了、`ERROR_DEVICE_LOST` だけが失敗。
+    /// それ以外の失敗（メモリ不足など）は仕事が GPU に残っている可能性があるので、未完了として表に残す。
     fn classify(&self, submitted: &Submitted) -> GroupState {
         let Some(device) = &self.native.device else {
             return GroupState::Failed;
@@ -1665,7 +1677,8 @@ impl VulkanDevice {
         match unsafe { device.get_fence_status(submitted.fence) } {
             Ok(true) => GroupState::Completed,
             Ok(false) => GroupState::Pending,
-            Err(_) => GroupState::Failed,
+            Err(vk::Result::ERROR_DEVICE_LOST) => GroupState::Failed,
+            Err(_) => GroupState::Pending,
         }
     }
 
