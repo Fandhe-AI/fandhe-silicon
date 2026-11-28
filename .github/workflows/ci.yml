@@ -6,6 +6,9 @@
 # 実物の `make wasm-verify` / `make wasm-size` / `make wasm-node-check` は macOS arm64 の `wasm-macos` ジョブでも流す（TASK-22 のポインタ）。
 # macOS でだけ有効になる Metal の背後実装（feature `backend-metal`）のビルド・lint・device の要らない試験は `verify-macos` ジョブで流す（同じジョブで測定専用の別 workspace の `make measure-verify` と、比較基準の別 workspace の `make baseline-verify` も流す。TASK-158・TASK-18 の記録のポインタ）。
 # ジョブを追加したら必ず ci-complete の needs にも追加すること。
+# main 向けの PR の変更が検査の読まないパス（env の CHANGED_PATHS_SKIP_GLOBS）だけなら、test-hooks・verify・deny・wasm-macos・verify-macos の
+# 重い step を changed-paths の判定で省く（ジョブは success で終わり check 名は変わらない。main への push は常に全体実行。
+# 省かない step の区分は .claude/rules/github-actions.md の「発火条件」）。
 #
 # runner: public リポジトリのため GitHub ホステッド（ubuntu-latest。test-hooks・wasm-macos・verify-macos のみ macos-latest も）を使う。
 name: CI
@@ -43,6 +46,27 @@ env:
   NODE_SHA256: "d595961e563fcae057d4a0fb992f175a54d97fcc4a14dc2d474d92ddeea3b9f8"
   WASM_BINDGEN_CLI_VERSION: "0.2.128"
   WASM_BINDGEN_CLI_SHA256: "67ba17f260977725c0b541b516dbb5153538140f079a900329fb6077661b47ab"
+  # 変更のパスによる skip（Fandhe-AI/actions の changed-paths）の glob の正（単一宣言点）。PR の変更がすべて
+  # CHANGED_PATHS_SKIP_GLOBS に一致したときだけ、各ジョブの重い step を省く（push・判定できないときは必ず全体実行）。
+  # 省くのは main 向けの PR だけ。重い step の if は `github.base_ref != 'main' || steps.paths.outputs.run != 'false'`
+  # にする（skip の check-run は head の commit に付くため、別のブランチ向けの PR の skip の結果が main の必須チェックを
+  # 満たさないように。出力が欠けたとき・base が main 以外のときは実行する）。
+  # 入れてよいのは、どのジョブの検査も読まないパスだけ（`git grep` で確かめた）。`docs/*.example.json` は measure の試験と
+  # `test-perf-record-check`・`test-session-record-check` が、`README.md` は `test-metal-session` が、`crates/**` は
+  # `test-hooks` の回帰テストが読むので入れない。`docs/spec` は `update = none` の submodule で、CI は取得しない。
+  # `.github/**` と `.gitmodules` は changed-paths の組み込みで常に全体実行になる。
+  CHANGED_PATHS_SKIP_GLOBS: |
+    .agents/**
+    .claude/**
+    skills-lock.json
+    CLAUDE.md
+    AGENTS.md
+    docs/**/*.md
+    docs/spec
+    docs/spec/**
+  CHANGED_PATHS_ALWAYS_RUN_GLOBS: |
+    .claude/hooks/**
+    .claude/settings*.json
 
 jobs:
   check:
@@ -123,33 +147,48 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # changed-paths はテストマージの commit の 2 つの親を読む
+          fetch-depth: 2
           persist-credentials: false
+
+      # PR の変更が検査の読まないパス（env の CHANGED_PATHS_SKIP_GLOBS）だけなら、以降の試験の step を省く。
+      # checkout の直後に置く（前の step が作業ツリーにファイルを作ると判定が全体実行に倒れる）。
+      # 出力は `!= 'false'` で判定する（出力が欠けたときに省かないため）
+      - name: Detect changed paths
+        id: paths
+        uses: Fandhe-AI/actions/changed-paths@latest
+        with:
+          skip-globs: ${{ env.CHANGED_PATHS_SKIP_GLOBS }}
+          always-run-globs: ${{ env.CHANGED_PATHS_ALWAYS_RUN_GLOBS }}
 
       # 実行した bash のバージョンはテスト出力の先頭行に表示される
       - name: make test-hooks
+        if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
         run: make test-hooks
 
       - name: test-hooks with macOS system bash 3.2
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && (github.base_ref != 'main' || steps.paths.outputs.run != 'false')
         run: /bin/bash scripts/hooks/test-hooks.sh
 
       - name: make test-session-record-check
+        if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
         run: make test-session-record-check
 
       - name: make test-metal-session
+        if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
         run: make test-metal-session
 
       # 上の 2 つの make は PATH 上の bash（runner に新しい bash があればそちら）で流れるので、
       # macOS では標準の bash 3.2 を明示して直接実行する（テストは自分を動かしている bash で本体を起動する）
       - name: session script tests with macOS system bash 3.2
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && (github.base_ref != 'main' || steps.paths.outputs.run != 'false')
         run: |
           set -euo pipefail
           /bin/bash scripts/test-session-record-check.sh
           /bin/bash scripts/test-metal-session.sh
 
       - name: record summary tests with macOS system bash 3.2
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && (github.base_ref != 'main' || steps.paths.outputs.run != 'false')
         run: /bin/bash scripts/test-record-summary.sh
 
   # Rust の品質ゲート。ローカルの `make verify`（scripts/verify.sh: fmt --check / clippy
@@ -165,7 +204,16 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 2
           persist-credentials: false
+
+      # test-hooks ジョブと同じ判定（以降の make の step を省くかどうか）
+      - name: Detect changed paths
+        id: paths
+        uses: Fandhe-AI/actions/changed-paths@latest
+        with:
+          skip-globs: ${{ env.CHANGED_PATHS_SKIP_GLOBS }}
+          always-run-globs: ${{ env.CHANGED_PATHS_ALWAYS_RUN_GLOBS }}
 
       - name: Install Rust toolchain (rust-toolchain.toml)
         # 引数なしの `rustup toolchain install` は rust-toolchain.toml の toolchain を導入する
@@ -175,18 +223,22 @@ jobs:
           rustup show active-toolchain
 
       - name: make verify
+        if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
         run: make verify
 
       # verify ジョブ名（必須チェック名）は維持したまま、feature の組ごとの検査をここで追加実行する
       - name: make build-profiles (feature 組ごとの build / clippy / test + wasm32 check + wasm-abi の 2 版の release ビルド)
+        if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
         run: make build-profiles
 
       # プロファイルの 3 組（`scripts/build-profiles.sh` の注記の行）に `test-support` を足して契約の crate の試験 `stub_device_profiles` を流し、
       # 通った本数と `graphics_` の試験の本数を期待と照らす（`record:` の行がジョブのログに残る。TASK-227 のポインタ）。回帰テストは本体と同じジョブで流す
       - name: make profile-test-count-check
+        if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
         run: make profile-test-count-check
 
       - name: make test-profile-test-count-check
+        if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
         run: make test-profile-test-count-check
 
   # 依存の監査。ローカルの `make deny`（scripts/deny.sh）をそのまま実行する。
@@ -227,7 +279,18 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 2
           persist-credentials: false
+
+      # test-hooks ジョブと同じ判定。依存の監査（`make deny`・`make deps-check`）・依存の向きと公開面の検査の本体・
+      # CI の枠の検査と、依存の監査・依存グラフの検査と CI の枠の検査の回帰テスト（test-deps-check・test-dep-graph-wgpu-check・
+      # test-core-deps-check・test-exec-deps-check・test-ci-frame-check）は省かない。省くのは別 workspace のビルド・試験と、それ以外の回帰テストだけ
+      - name: Detect changed paths
+        id: paths
+        uses: Fandhe-AI/actions/changed-paths@latest
+        with:
+          skip-globs: ${{ env.CHANGED_PATHS_SKIP_GLOBS }}
+          always-run-globs: ${{ env.CHANGED_PATHS_ALWAYS_RUN_GLOBS }}
 
       - name: Install Rust toolchain (rust-toolchain.toml)
         run: |
@@ -267,6 +330,7 @@ jobs:
         run: make baseline-positive-control
 
       - name: make baseline-verify
+        if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
         # 比較基準の別 workspace（baseline-wgpu/）の fmt / clippy / test。ジョブを増やさず deny ジョブで流す
         run: make baseline-verify
 
@@ -279,14 +343,18 @@ jobs:
         run: make upper-source-check
 
       - name: make measure-verify
+        if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
         # 測定専用の別 workspace（measure/）の fmt / clippy / test / 依存の検査。ジョブを増やさず deny ジョブで流す
+        # （依存の検査は `make deny` の中でも流れる）
         run: make measure-verify
 
       - name: make wasm-verify
+        if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
         # wasm32 向けの別 workspace（wasm/）の fmt / clippy / test / wasm32 の build / `crates/core` と `crates/contract` の試験の wasm32 型検査 / wasm32 のコンパイル試験の検査 / 依存の検査。ジョブを増やさず deny ジョブで流す
         run: make wasm-verify
 
       - name: make wasm-build-check
+        if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
         # wasm32 の cdylib の 2 版の判別・公開の型の存在（依存の crate の rustdoc JSON を含む）・simd128 の cfg の全行
         run: make wasm-build-check
 
@@ -304,18 +372,23 @@ jobs:
         run: make test-deps-check
 
       - name: make test-inventory-trace-check
+        if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
         run: make test-inventory-trace-check
 
       - name: make test-texture-format-key-check
+        if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
         run: make test-texture-format-key-check
 
       - name: make test-feature-key-check
+        if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
         run: make test-feature-key-check
 
       - name: make test-perf-record-check
+        if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
         run: make test-perf-record-check
 
       - name: make test-record-summary
+        if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
         run: make test-record-summary
 
       - name: make ci-frame-check
@@ -325,9 +398,11 @@ jobs:
         run: make test-ci-frame-check
 
       - name: make test-wasm-node-check
+        if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
         # Node での照合の土台（scripts/wasm-node-check.sh）の回帰テスト。偽の node・wasm-bindgen で差し替える。ジョブを増やさず deny ジョブで流す
         run: make test-wasm-node-check
       - name: make test-wasm-web-load-check
+        if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
         # web の出力の読み込みの検査（scripts/wasm-web-load-check.sh）の回帰テスト。偽の node・wasm-bindgen で差し替える。ジョブを増やさず deny ジョブで流す
         run: make test-wasm-web-load-check
 
@@ -335,30 +410,36 @@ jobs:
         run: make public-api-check
 
       - name: make test-public-api-check
+        if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
         run: make test-public-api-check
 
       - name: make test-dep-graph-wgpu-check
         run: make test-dep-graph-wgpu-check
 
       - name: make test-baseline-positive-control
+        if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
         run: make test-baseline-positive-control
 
       - name: make test-upper-layer-check
+        if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
         run: make test-upper-layer-check
 
       - name: make test-upper-source-check
+        if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
         run: make test-upper-source-check
 
       - name: make public-name-check
         run: make public-name-check
 
       - name: make test-public-name-check
+        if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
         run: make test-public-name-check
 
       - name: make public-api-sdk-check
         run: make public-api-sdk-check
 
       - name: make test-public-api-sdk-check
+        if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
         run: make test-public-api-sdk-check
 
       - name: make core-deps-check
@@ -377,31 +458,39 @@ jobs:
         run: make exec-surface-check
 
       - name: make test-exec-surface-check
+        if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
         run: make test-exec-surface-check
 
       - name: make doctest-error-code-check
+        if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
         run: make doctest-error-code-check
 
       - name: make test-doctest-error-code-check
+        if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
         run: make test-doctest-error-code-check
 
       - name: make public-api-webgpu-check
         run: make public-api-webgpu-check
 
       - name: make test-public-api-webgpu-check
+        if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
         run: make test-public-api-webgpu-check
 
       - name: make test-public-api-diff
+        if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
         run: make test-public-api-diff
 
       - name: make test-rerun-compare
+        if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
         run: make test-rerun-compare
 
       - name: make test-wasm-size
+        if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
         # glue 込みの量の測定の道具の回帰テスト（合成の入力と偽のコマンドだけ。wasm-bindgen の CLI は要らない）
         run: make test-wasm-size
 
       - name: make test-wasm-build-check
+        if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
         # wasm32 の cdylib の 2 版の検査（scripts/wasm-build-check.sh）の回帰テスト。合成の入力・偽の cargo と一時 workspace のダミーの crate（ネットワーク不要）。ジョブを増やさず deny ジョブで流す
         run: make test-wasm-build-check
 
@@ -410,10 +499,12 @@ jobs:
         run: make wasm-backend-check
 
       - name: make test-wasm-backend-check
+        if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
         # wasm32 の背後実装の検査（scripts/wasm-backend-check.sh）の回帰テスト。合成の入力・偽の cargo と一時 workspace の実物の検査（ネットワーク不要）
         run: make test-wasm-backend-check
 
       - name: make test-wasm-compile-probe-check
+        if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
         # wasm32 のコンパイル試験の検査（scripts/wasm-compile-probe-check.sh）の回帰テスト。合成の build-profiles.sh と偽の cargo（実物の cargo とネットワークは使わない）。本体は make wasm-verify の中で流れる
         run: make test-wasm-compile-probe-check
 
@@ -431,7 +522,16 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 2
           persist-credentials: false
+
+      # test-hooks ジョブと同じ判定。道具の導入と版の確かめは省かず、以降の make の step だけを省く
+      - name: Detect changed paths
+        id: paths
+        uses: Fandhe-AI/actions/changed-paths@latest
+        with:
+          skip-globs: ${{ env.CHANGED_PATHS_SKIP_GLOBS }}
+          always-run-globs: ${{ env.CHANGED_PATHS_ALWAYS_RUN_GLOBS }}
 
       - name: Install Rust toolchain (rust-toolchain.toml)
         # rust-toolchain.toml の targets に wasm32 があるので target もここで入る
@@ -481,12 +581,15 @@ jobs:
           [ "${actual_wb}" = "wasm-bindgen ${WASM_BINDGEN_CLI_VERSION}" ] || { echo "::error::${actual_wb} != wasm-bindgen ${WASM_BINDGEN_CLI_VERSION}"; exit 1; }
 
       - name: make wasm-verify
+        if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
         run: make wasm-verify
 
       - name: make wasm-size
+        if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
         run: make wasm-size
 
       - name: make wasm-node-check
+        if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
         run: make wasm-node-check
 
   # macOS でだけ有効になる Metal の背後実装（`backend-metal`）を、ビルド・lint・device の要らない試験で確かめる（TASK-158・TASK-18 の記録のポインタ）。
@@ -506,7 +609,16 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 2
           persist-credentials: false
+
+      # test-hooks ジョブと同じ判定。toolchain の導入と python3 の版の表示は省かず、以降の make の step だけを省く
+      - name: Detect changed paths
+        id: paths
+        uses: Fandhe-AI/actions/changed-paths@latest
+        with:
+          skip-globs: ${{ env.CHANGED_PATHS_SKIP_GLOBS }}
+          always-run-globs: ${{ env.CHANGED_PATHS_ALWAYS_RUN_GLOBS }}
 
       - name: Install Rust toolchain (rust-toolchain.toml)
         # rust-toolchain.toml の targets に wasm32 があるので target もここで入る（`make build-profiles` は target が無いと失敗する）
@@ -520,19 +632,24 @@ jobs:
         run: python3 --version
 
       - name: make verify
+        if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
         run: make verify
 
       - name: make build-profiles
+        if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
         run: make build-profiles
 
       - name: make profile-test-count-check
+        if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
         run: make profile-test-count-check
 
       - name: make measure-verify
+        if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
         # 測定専用の別 workspace（measure/）の fmt / clippy / test / 依存の検査を macOS でも流す（TASK-1008 のポインタ）
         run: make measure-verify
 
       - name: make baseline-verify
+        if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
         # 比較基準の別 workspace（baseline-wgpu/）の fmt / clippy / test を macOS でも流す。
         # macOS 向けの module（crates/mps の mps.rs、crates/gemm-arm の cfg(target_os = "macos")）をコンパイル・lint するため。device の要る試験は #[ignore] で流れない
         run: make baseline-verify

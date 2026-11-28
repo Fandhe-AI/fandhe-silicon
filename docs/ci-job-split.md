@@ -81,3 +81,4 @@ spec の本文・決定の内容は転記しない（[spec-confidentiality](../.
 | 表の行 | 前の値 → 今の値 | 確かめ方 |
 | ------ | --------------- | -------- |
 | 本リポの CI の現状の `deny` ジョブの「呼んでいるもの」 | 列に `make test-session-record-check`・`make test-metal-session` がある → `deny` ジョブからは外れ、同じ `ubuntu-latest` で同じ make ターゲットを流す `test-hooks` ジョブ（`ubuntu-latest`・`macos-latest`）だけが呼ぶ。check 名・`ci-complete` の `needs` は変えていない | `grep -n -E 'run: make test-(session-record-check\|metal-session)' .github/workflows/ci.yml`（`test-hooks` ジョブの 2 件だけが返る） |
+| 本リポの CI の現状の「`ci.yml` のジョブ（`pull_request` と `main` への `push` で発火）」 | 発火条件は変えていない。`test-hooks`・`verify`・`deny`・`wasm-macos`・`verify-macos` は、`main` 向けの PR の変更が検査の読まないパスだけなら重い step を changed-paths の判定で省く（ジョブ・check 名・runner は変えていない。main への `push` は常に全体実行） | `grep -n 'id: paths' .github/workflows/ci.yml`（5 件） |
