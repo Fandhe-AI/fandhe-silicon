@@ -39,8 +39,19 @@ description: >
 ## 発火条件
 
 - `push` は `main` のみ、`pull_request` は全ブランチ（二重実行を作らない）
-- `concurrency` は PR 単位で古い実行を中断する。main への push は中断しない:
+- `concurrency` は PR 単位で古い実行を中断する。main への push は中断しない（例外は下の 1 つだけ）。既定の形:
   `cancel-in-progress: ${{ github.event_name == 'pull_request' }}`
+  - 例外: 検証の workflow `ci.yml`（`CI`）の main への push は、新しい push で古い実行を中断してよい
+    （オーナー判断 2026-11-28、組織の CI 方針 Fandhe-AI/actions#227）。許す形は、group を PR は PR 番号ごと・main への push は ref ごと・
+    それ以外のイベントは run ごとにし、`cancel-in-progress` を PR と main への push の両方で true にするもの:
+    `group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.event_name == 'push' && github.ref || format('run-{0}', github.run_id) }}`・
+    `cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}`。
+    PR の扱い（PR ごとに古い実行を中断する）は変えない
+  - 置き換えられた main の commit の検査は、main の先端の run（それまでの commit を含む全体実行）と `main-red-notify.yml` が担う。
+    `main-red-notify.yml` は最新の run だけで判定するので、置き換えられた run の cancelled は原則として通知しない
+    （cancel の完了時に新しい run がまだ一覧に現れていないと「検証されないまま終わった」として起票されることがあり、新しい run が成功すると close される）
+  - この例外の外のもの（`ci.yml` 以外の workflow の main への push、deploy・release・publish・タグの更新、`schedule`・`workflow_dispatch` の run。
+    `update-external.yml` を含む）は中断しない。外れるものは従来どおり指摘する
 - 必須チェックを含む workflow に workflow 単位の `paths` / `paths-ignore` を付けない（スキップされると required が pending のままになる）。
   絞り込むなら、ジョブ内で変更検知し、`ci-complete` で skipped を許容する
 - `ci.yml` の `test-hooks`・`verify`・`deny`・`wasm-macos`・`verify-macos` は、checkout（`fetch-depth: 2`）の直後の
@@ -60,7 +71,7 @@ description: >
     それ以外の回帰テストと、別 workspace のビルド・試験（`verify-macos` の `make measure-verify` を含む）は省く。上の 5 ジョブに step を足すときは、
     この区分で `if` を付けるかを決める（迷ったら付けない）
   - ruleset の strict は無効なので、skip した PR の後で base に入った変更との組み合わせは PR では検査されない。
-    main への push の全体実行で拾う前提
+    main への push の全体実行（新しい push で置き換えられたときは main の先端の run）で拾う前提
 - draft PR をスキップする場合は `ready_for_review` を `types` に含める
 - `schedule` は日次（`update-external.yml`）。頻度を上げる場合は理由を記載する
 - `workflow_run` は `main-red-notify.yml` だけ（`CI` の完了で起動し、main への push の run に限る `if` を持つ。
