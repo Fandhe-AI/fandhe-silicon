@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# wasm-bindgen の `--target web` の出力を Node の ESM で読み込み、7 名の export の有無と detect_isa_bits の戻り値を
+# wasm-bindgen の `--target web` の出力を Node の ESM で読み込み、7 名の export を固定の入力で 1 回ずつ呼んだ戻りを
 # 4 組 × 11 項目の行で出す検査の本体（spec TASK-248 のポインタ。項目 BUILD-43）。
 # 呼び出し元: `make wasm-web-load-check`（手元の実行。直接実行も可。CI からは呼ばない）。回帰テストは
 # `make test-wasm-web-load-check`＝scripts/test-wasm-web-load-check.sh（CI の `deny` ジョブが呼ぶ）。
@@ -24,7 +24,8 @@
 #
 # 役割の分担: wasm/node/load-web.mjs は読み込んで観測するだけで判定を持たない。判定は本スクリプトの python3
 # （標準ライブラリだけ・-I）にあり、入力の値をシェルに展開しない。node の出力は捨てる（パスを含みうるため）。
-# `ok` は呼んで確かめた項目（detect-isa-bits）にだけ付く。計算の 10 項目は呼び方の規則を持たないので not-run。
+# `ok` は呼んだ戻りが期待どおりの項目に付く（detect-isa-bits は組の命令に合う値、計算の 10 項目は戻りの 0）。
+# 計算の 10 項目の出力の値は読まない・比べない。
 # ホストの絶対パス・環境変数の値は出力に出さない。ネットワークは使わない・npm パッケージは足さない。
 # 生成物は mktemp -d の一時ディレクトリにだけ出し、終了時に消す。
 # bash 3.2 互換（mapfile・連想配列・空配列の "${arr[@]}" を使わない）。
@@ -184,13 +185,27 @@ def load_result(path):
     if len(set(exports)) != len(exports) or any(e not in EXPORTS for e in exports):
         die("node result exports has a duplicate or an unknown name")
     has_isa = "detect_isa_bits" in exports
-    if set(data) != ({"init", "exports", "detect_isa_bits"} if has_isa else {"init", "exports"}):
+    calc_names = [n for n, e in ITEMS if e != "detect_isa_bits" and e in exports]
+    expected_keys = {"init", "exports"}
+    if has_isa:
+        expected_keys.add("detect_isa_bits")
+    if calc_names:
+        expected_keys.add("calls")
+    if set(data) != expected_keys:
         die("node result has unexpected fields")
     if has_isa:
         v = data["detect_isa_bits"]
         if v != "call-failed":
             if isinstance(v, bool) or not isinstance(v, int) or not 0 <= v <= U32_MAX:
                 die("node result detect_isa_bits is invalid")
+    if calc_names:
+        calls = data["calls"]
+        if not isinstance(calls, dict) or set(calls) != set(calc_names):
+            die("node result calls has unexpected keys")
+        for v in calls.values():
+            if v != "call-failed":
+                if isinstance(v, bool) or not isinstance(v, int) or not 0 <= v <= U32_MAX:
+                    die("node result calls has an invalid value")
     return data
 
 
@@ -259,7 +274,13 @@ def judge(root, work, node_script, overrides):
                 else:
                     item(combo, name, exp, "ng", None, v)
             else:
-                item(combo, name, exp, "not-run", "no-call-rule")
+                v = res["calls"][name]
+                if v == "call-failed":
+                    item(combo, name, exp, "ng", "call-failed")
+                elif v == 0:
+                    item(combo, name, exp, "ok", None, v)
+                else:
+                    item(combo, name, exp, "ng", None, v)
 
     # init 行は組ごとに先頭へ、項目行がその後ろに続く並びで出ている。
     for ln in lines:
