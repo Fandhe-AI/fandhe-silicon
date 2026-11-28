@@ -5798,7 +5798,7 @@ mod tests {
         }
     }
 
-    /// 宣言の誤りは入力の分類と `slots` の重複より先、入力の分類と `slots` の重複は能力より先に返り、問合せは能力の段でだけ呼ぶ。
+    /// 受け付けは、宣言の誤り、入力の分類、`slots` の重複、能力の順に照らし、問合せは能力の段でだけ呼ぶ。
     #[test]
     fn pipeline_request_checks_declarations_input_slots_then_capability() {
         let short = req(FEATURE_EXPERIMENTAL_MESH_SHADER, CapabilityLevel::S1);
@@ -5818,6 +5818,10 @@ mod tests {
 
         assert!(matches!(
             accept_pipeline_request(&caps, &msl(), &uniq, &[short]),
+            Err(ContractError::ArtifactRejected { .. })
+        ));
+        assert!(matches!(
+            accept_pipeline_request(&caps, &msl(), &dup, &[short]),
             Err(ContractError::ArtifactRejected { .. })
         ));
         assert_eq!(

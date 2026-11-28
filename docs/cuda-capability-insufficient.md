@@ -367,7 +367,6 @@ $ gh run view 46095998890 --job 140827343034 --log | grep -oE 'test (backend_cud
 
 | 表の行 | 今の値 |
 | ------ | ------ |
-| `pipeline_request_checks_declarations_input_slots_then_capability` の「順 2〜5 の外れ方」 | 入力の分類（順 3）と `slots` の重複（順 4）のどちらが先に返るかは、この試験が照らさない。照らす組は、宣言の誤りが先に返る組、`Msl` と一意の `slots` の `ArtifactRejected`、`CudaC` と重複の `InvalidArgument`、能力の不足の組 |
 | `pipeline_request_names_the_cuda_table_values` の最初の 1 件で止まる照らし | `feature`・`required`・`actual` の全部を `assert_eq!` で照らす（`feature` が `FEATURE_EXPERIMENTAL_MESH_SHADER`、`required` が `S1`、`actual` が `Unsupported`） |
 
 測ったコマンド: `cargo test -p fandhe-silicon-contract --features backend-cuda,fault-injection --lib pipeline_request_`（2 本 ok）
