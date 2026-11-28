@@ -1,5 +1,5 @@
 //! Metal の背後実装で、模擬のロスト（feature `fault-injection` の差し込み）の後の操作の拒否と、
-//! 新しい `request` の device での往復の確認（TASK-186 のポインタ）。
+//! 新しい `request` の device での往復の確認と、ロストの後の `on_complete` の通知（TASK-186・TASK-595 のポインタ）。
 //!
 //! device に触るので `#[ignore]` を付け、`--ignored` を付けたときだけ走る。macOS 以外ではこのファイルは 0 件になる。
 
@@ -15,6 +15,7 @@ use fandhe_silicon_core::error::{
 };
 use fandhe_silicon_core::execution::{
     Binding, BindingLayout, CommandEncoder, DType, OperandSpec, PipelineHandle, PipelineInput,
+    SubmitToken,
 };
 use fandhe_silicon_core::fault::{HookFault, inject};
 use fandhe_silicon_core::memory::BufferUsage;
@@ -213,4 +214,111 @@ fn a_new_request_after_the_loss_round_trips_through_an_empty_submit() {
             generation: lost_device.generation()
         })
     );
+}
+
+/// `on_complete` の callback が受けた状態を溜める入れ物。
+type States = Arc<Mutex<Vec<CompletionState>>>;
+
+/// 受け皿と、受けた状態をそこへ積む callback を作る。
+fn recorder() -> (States, Box<dyn FnOnce(CompletionState) + Send>) {
+    let got: States = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&got);
+    (got, Box::new(move |s| sink.lock().unwrap().push(s)))
+}
+
+/// 印が `Complete` に届くまで `poll` を上限 30 秒で回す。
+fn poll_until_complete(device: &dyn Device, token: SubmitToken) {
+    let queue = device.queue();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut state = queue.poll(token);
+    while state != CompletionState::Complete && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(1));
+        state = queue.poll(token);
+    }
+    assert_eq!(state, CompletionState::Complete);
+}
+
+/// CMD-34 のポインタ。ロストの後の登録は、完了済みの印にも門で止まった印にも、その場で `Lost` を 1 回受け、
+/// 門を開けて `poll` し直しても増えない。
+#[test]
+#[ignore = "touches the Metal device; run only in a dedicated device session"]
+fn on_complete_after_the_loss_calls_lost_once_at_once() {
+    let device = new_device();
+    let queue = device.queue();
+    let done = queue.submit(queue.create_encoder(), &[]).expect("submit a");
+    poll_until_complete(device.as_ref(), done);
+    inject(device.fault_hooks(), HookFault::ArmGate).expect("arm gate");
+    let gated = queue.submit(queue.create_encoder(), &[]).expect("submit b");
+
+    lose(device.as_ref());
+
+    let (got_a, callback_a) = recorder();
+    queue.on_complete(done, callback_a);
+    let (got_b, callback_b) = recorder();
+    queue.on_complete(gated, callback_b);
+    assert_eq!(*got_a.lock().unwrap(), [CompletionState::Lost]);
+    assert_eq!(*got_b.lock().unwrap(), [CompletionState::Lost]);
+
+    assert_eq!(queue.poll(done), CompletionState::Lost);
+    assert_eq!(queue.poll(gated), CompletionState::Lost);
+    inject(device.fault_hooks(), HookFault::OpenGate).expect("open gate");
+    assert_eq!(queue.poll(done), CompletionState::Lost);
+    assert_eq!(queue.poll(gated), CompletionState::Lost);
+    assert_eq!(*got_a.lock().unwrap(), [CompletionState::Lost]);
+    assert_eq!(*got_b.lock().unwrap(), [CompletionState::Lost]);
+}
+
+/// CMD-34 のポインタ。ロストの前に `Complete` を受けた callback は、ロストの後に呼び直されない。
+/// 印の `poll` は `Lost`、ロストの後の `submit` は `DeviceLost` になる。
+#[test]
+#[ignore = "touches the Metal device; run only in a dedicated device session"]
+fn a_callback_that_got_complete_before_the_loss_is_not_called_again() {
+    let device = new_device();
+    let queue = device.queue();
+    let token = queue.submit(queue.create_encoder(), &[]).expect("submit");
+    poll_until_complete(device.as_ref(), token);
+    let (got, callback) = recorder();
+    queue.on_complete(token, callback);
+    assert_eq!(*got.lock().unwrap(), [CompletionState::Complete]);
+
+    lose(device.as_ref());
+
+    assert_eq!(*got.lock().unwrap(), [CompletionState::Complete]);
+    assert_eq!(queue.poll(token), CompletionState::Lost);
+    assert_eq!(
+        queue.submit(queue.create_encoder(), &[]).map(|_| ()),
+        Err(ContractError::DeviceLost {
+            generation: device.generation()
+        })
+    );
+    assert_eq!(*got.lock().unwrap(), [CompletionState::Complete]);
+}
+
+/// CMD-34 のポインタ。門で止まった未完了の印に登録した callback は、ロストの後に `Lost` をちょうど 1 回受ける。
+/// 門を差し込んでからロストの戻りまでは 400 ms 未満で、その後の `poll` は `Lost`。
+#[test]
+#[ignore = "touches the Metal device; run only in a dedicated device session"]
+fn a_gated_pending_callback_gets_lost_once_through_the_public_device() {
+    let device = new_device();
+    let queue = device.queue();
+    let armed = Instant::now();
+    inject(device.fault_hooks(), HookFault::ArmGate).expect("arm gate");
+    let token = queue.submit(queue.create_encoder(), &[]).expect("submit");
+    let (got, callback) = recorder();
+    queue.on_complete(token, callback);
+
+    lose(device.as_ref());
+    let elapsed = armed.elapsed();
+    println!(
+        "metal-lost-on-complete: armed_to_loss_ms={}",
+        elapsed.as_millis()
+    );
+    assert!(
+        elapsed < Duration::from_millis(400),
+        "the gate may have opened before the loss: {elapsed:?}"
+    );
+
+    inject(device.fault_hooks(), HookFault::OpenGate).expect("open gate");
+    assert_eq!(queue.poll(token), CompletionState::Lost);
+    assert_eq!(*got.lock().unwrap(), [CompletionState::Lost]);
 }

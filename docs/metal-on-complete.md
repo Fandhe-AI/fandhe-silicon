@@ -38,3 +38,29 @@ device の要る試験の `#[ignore]` は `touches the Metal device; run only in
 cargo test -p fandhe-silicon-contract --features backend-metal --lib validation_intake_tests
 cargo test -p fandhe-silicon-contract --features backend-metal --lib the_validation_callback_is_not_called_by_normal_operations -- --ignored
 ```
+
+## ロストの後の on_complete の device の要る試験（2/3）
+
+公開の `Device`（`Box<dyn Device>`）と差し込みの口だけで、模擬のロストの前後の `on_complete` の通知を照らす。
+
+| 項目 | 事実 |
+| ---- | ---- |
+| ファイル | `crates/contract/tests/backend_metal_device_lost.rs` |
+| 有効になる条件 | `#![cfg(target_os = "macos")]`。`[[test]]` の `required-features` は `backend-metal`・`native-blocking-wait`・`fault-injection` |
+| `#[ignore]` | `touches the Metal device; run only in a dedicated device session` |
+| 件数 | 既存の 2 本と足した 3 本で 5 本 |
+
+| 試験 | 照らす値 |
+| ---- | -------- |
+| `on_complete_after_the_loss_calls_lost_once_at_once` | ロストの後に、完了済みの印と門で止まった印のそれぞれへ登録した callback が、`on_complete` から戻った時点でどちらも `[Lost]`。その後の `poll` はどちらも `Lost`。門を開けて `poll` し直しても、どちらの列も `[Lost]` のまま |
+| `a_callback_that_got_complete_before_the_loss_is_not_called_again` | 登録の時点で列は `[Complete]`。ロストの後も `[Complete]` のまま。`poll` は `Lost`。ロストの後の `submit` は `DeviceLost`。その後も列は `[Complete]` のまま |
+| `a_gated_pending_callback_gets_lost_once_through_the_public_device` | 門を差し込んでからロストの戻りまでが 400 ms 未満（超えると失敗）。門を開けた後の `poll` は `Lost`。その後の列はちょうど `[Lost]` |
+
+3 本目は `metal-lost-on-complete: armed_to_loss_ms=<n>` の 1 行を標準出力に出す。
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-metal,native-blocking-wait,fault-injection --test backend_metal_device_lost -- --ignored --nocapture
+cargo test -p fandhe-silicon-contract --features backend-metal,native-blocking-wait,fault-injection --test backend_metal_device_lost
+```
+
+1 つ目のコマンドは `--nocapture` で `metal-lost-on-complete:` の行が出る。2 つ目の `--ignored` を付けない流しでは、5 件が `ignored` と数えられる。
