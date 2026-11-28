@@ -931,6 +931,17 @@ enum GroupState {
     Failed,
 }
 
+/// `get_fence_status` の結果を表の 1 件の状態に分類する。device に触らない純関数。
+/// `Ok(true)` は完了、`Ok(false)` は未完了、`ERROR_DEVICE_LOST` だけが失敗で、ほかの失敗は未完了として残す。
+fn group_state_of(status: Result<bool, vk::Result>) -> GroupState {
+    match status {
+        Ok(true) => GroupState::Completed,
+        Ok(false) => GroupState::Pending,
+        Err(vk::Result::ERROR_DEVICE_LOST) => GroupState::Failed,
+        Err(_) => GroupState::Pending,
+    }
+}
+
 /// 1 回の投入の資源。fence と、その投入に積んだ command buffer。
 ///
 /// `vk` のハンドルは `Copy` で `Drop` を持たないので、解放は必ず `release_submitted` を通す。
@@ -1073,8 +1084,10 @@ fn reject_wait(op: &'static str, wait: &[ImportedSemaphoreHandle]) -> Result<(),
 fn release_submitted(device: &ash::Device, pool: vk::CommandPool, submitted: Submitted) {
     // SAFETY: `fence` と `command_buffers` はこの device と `pool` から作ったもので、呼び出し側が持ち主の値を
     // 消費して 1 回だけ渡す。呼び出し側は、投入の失敗でキューに入らなかったこと、fence が signaled（または
-    // 状態の取得が `ERROR_DEVICE_LOST` で、これ以上の仕事が無いと扱える）こと、または `device_wait_idle` で queue の仕事を
-    // 待ち終えたことのどれかを確かめてから渡すので、GPU の処理は使っていない。`pool` を使う錠（投入済みの表の錠）か
+    // 状態の取得が `ERROR_DEVICE_LOST`）こと、または `device_wait_idle` で queue の仕事を待ち終えたことのどれかを
+    // 確かめてから渡すので、GPU の処理は使っていない。`ERROR_DEVICE_LOST` については、device を失った後は
+    // その device の仕事が pending のまま残っていても fence の破棄と command buffer の解放は許される、という前提に立つ。
+    // 投入する command buffer は何も記録しないので、GPU はどの資源も読み書きしない。`pool` を使う錠（投入済みの表の錠）か
     // `&mut self` を握って呼ぶので、command pool への外部同期は保たれる。null の fence は破棄せず、空の
     // command buffer の列は `free_command_buffers` に渡さない（個数は 1 以上が要る）。
     unsafe {
@@ -1130,10 +1143,13 @@ impl Drop for VulkanDevice {
             && let Some(device) = &self.native.device
         {
             let mut settled = false;
+            // 一時的なメモリ不足の失敗は数回だけ待ち直し、それでも成り立たなければ漏らす側に倒す。
             for _ in 0..3 {
                 // SAFETY: `device` は生きている device で、`&mut self` により他の操作はこの device に入らない。
                 // queue の仕事の全部を待つので、成功のとき、この後に解放する fence・command buffer を GPU の処理が使うことは無い。
-                // `ERROR_DEVICE_LOST` は仕事が残らないと扱える。それ以外の失敗は数回待ち直し、なお失敗なら
+                // `ERROR_DEVICE_LOST` は、device を失った後は pending の仕事が残っていても解放が許される前提で、
+                // 待ち終えたものと扱う（投入する command buffer は何も記録しないので、GPU は資源を読み書きしない）。
+                // それ以外の失敗は数回待ち直し、なお失敗なら
                 // 仕事が残る可能性があるので解放せずに手放す（漏らす）。
                 let waited = unsafe { device.device_wait_idle() };
                 if matches!(waited, Ok(()) | Err(vk::Result::ERROR_DEVICE_LOST)) {
@@ -1683,18 +1699,16 @@ impl VulkanDevice {
 
     /// fence の状態を分類する。`SUCCESS` は完了、`NOT_READY` は未完了、`ERROR_DEVICE_LOST` だけが失敗。
     /// それ以外の失敗（メモリ不足など）は仕事が GPU に残っている可能性があるので、未完了として表に残す。
+    /// `ERROR_DEVICE_LOST` は、device を失った後は pending の仕事が残っていても fence の破棄と command buffer の解放が
+    /// 許される前提で、解放してよい失敗として扱う（投入する command buffer は何も記録しない）。
     fn classify(&self, submitted: &Submitted) -> GroupState {
         let Some(device) = &self.native.device else {
             return GroupState::Failed;
         };
         // SAFETY: `fence` はこの device から作った、まだ破棄していない fence（表が持つ間は破棄しない）。
         // 状態の取得は fence を変えず、queue には触らない。
-        match unsafe { device.get_fence_status(submitted.fence) } {
-            Ok(true) => GroupState::Completed,
-            Ok(false) => GroupState::Pending,
-            Err(vk::Result::ERROR_DEVICE_LOST) => GroupState::Failed,
-            Err(_) => GroupState::Pending,
-        }
+        let status = unsafe { device.get_fence_status(submitted.fence) };
+        group_state_of(status)
     }
 
     /// 完了・失敗した先頭の投入を表から外して解放する。呼ぶのは投入済みの表の錠を握っている間。
@@ -1786,6 +1800,7 @@ impl VulkanDevice {
     }
 }
 
+/// device の要る試験が再利用の証拠を読む口。試験のビルドだけにある。
 #[cfg(all(test, feature = "native-blocking-wait"))]
 impl VulkanDevice {
     fn test_pool_reuse_count(&self) -> u64 {
@@ -1897,6 +1912,24 @@ impl CommandQueue for VulkanDevice {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn group_state_of_classifies_fence_status() {
+        assert_eq!(group_state_of(Ok(true)), GroupState::Completed);
+        assert_eq!(group_state_of(Ok(false)), GroupState::Pending);
+        assert_eq!(
+            group_state_of(Err(vk::Result::ERROR_DEVICE_LOST)),
+            GroupState::Failed
+        );
+        assert_eq!(
+            group_state_of(Err(vk::Result::ERROR_OUT_OF_HOST_MEMORY)),
+            GroupState::Pending
+        );
+        assert_eq!(
+            group_state_of(Err(vk::Result::ERROR_OUT_OF_DEVICE_MEMORY)),
+            GroupState::Pending
+        );
+    }
 
     fn family(flags: vk::QueueFlags, count: u32) -> vk::QueueFamilyProperties {
         vk::QueueFamilyProperties::default()
