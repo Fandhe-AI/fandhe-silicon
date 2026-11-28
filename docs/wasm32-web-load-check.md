@@ -378,3 +378,84 @@ scripts/wasm-web-load-check.sh
 598:      - name: make wasm-web-load-check
 600:        run: make wasm-web-load-check
 ```
+
+## 完了の条件の確かめ（7/7）
+
+5/7〜6/7 の計算の 10 項目の呼び出しと `wasm-macos` ジョブでの本体の実行を、`main` の push の CI の出力と手元の実行で確かめた。結果の欄は出力をそのまま写している。
+
+手元の実行は `origin/main` の `8e50f6f` の上の作業ツリー（`docs/spec` の gitlink は `c5d9a205aa7efcae51f49c325a41a5dbe0c6d3de`）。CI は run `46129155584`（headSha `ead3f2210ad0e7acae4c0c17f54c00eb6c07ae90`、conclusion `success`）。ジョブ `wasm32 build + size + node (macos-latest)` は job `140930395814`（conclusion `success`）、ジョブ `make deny (cargo-deny)` は job `140930395736`（conclusion `success`）。head は 6/7 のマージの commit `8e50f6f` を含む。
+
+| 確かめ | コマンド | 結果 |
+| ------ | -------- | ---- |
+| (1) run と job | `gh run view 46129155584 --json status,conclusion,headSha,jobs` と `git merge-base --is-ancestor 8e50f6f ead3f22` | 下の (1) のブロック |
+| (2) 本体の `summary:` の行 | `gh run view --job 140930395814 --log` を `summary: combos=` で絞る | 下の (2) のブロック |
+| (3) 行の件数 | 同じログを `init: combo=.*result=ok`・`label=ok`・`label=ng`・`label=not-run` で絞って数える | 下の (3) のブロック |
+| (4) 回帰テスト | `gh run view --job 140930395736 --log` を `test-wasm-web-load-check: ` で絞る | 下の (4) のブロック |
+| (5) 本体の step の所在 | `grep -n` で `Makefile`・`scripts/help.sh`・`.github/workflows/ci.yml` を引く（`Makefile`・`scripts/help.sh` は `-o` で行頭の名前だけを出す） | 下の (5) のブロック |
+| (6) 5/7〜6/7 の各コミットでの `crates`・`wasm/crates`・依存の変更 | コミットごとに `git diff --stat <c>^..<c> -- crates wasm/crates wasm/Cargo.toml wasm/Cargo.lock wasm/deps-approved.toml Cargo.lock deps-approved.toml`（`3c5c6d1`・`8e50f6f`） | 下の (6) のブロック |
+
+(1)
+
+```text
+run 46129155584	completed	success	ead3f2210ad0e7acae4c0c17f54c00eb6c07ae90
+140930395814	wasm32 build + size + node (macos-latest)	completed	success
+140930395736	make deny (cargo-deny)	completed	success
+$ git merge-base --is-ancestor 8e50f6f0c70255fc2b352d6ea7435abde1cc1360 ead3f2210ad0e7acae4c0c17f54c00eb6c07ae90 && echo ancestor
+ancestor
+```
+
+(2)
+
+```text
+wasm32 build + size + node (macos-latest)	make wasm-web-load-check	2026-11-28T09:46:09.3686440Z summary: combos=4 items=44 ok=44 ng=0 not-run=0
+```
+
+(3)
+
+```text
+# job 140930395814 のログを job.log に保存して数えた
+$ grep -c 'init: combo=.*result=ok' job.log
+4
+$ grep 'item: combo=' job.log | grep -c 'label=ok'
+44
+$ grep 'item: combo=' job.log | grep -c 'label=ng'
+0
+$ grep 'item: combo=' job.log | grep -c 'label=not-run'
+0
+```
+
+(4)
+
+```text
+make deny (cargo-deny)	make test-wasm-web-load-check	2026-11-28T09:17:20.7623048Z test-wasm-web-load-check: 154 passed, 0 failed
+```
+
+(5)
+
+```text
+$ grep -n -o '^wasm-web-load-check:' Makefile
+89:wasm-web-load-check:
+$ grep -n -o '^  wasm-web-load-check scripts/wasm-web-load-check.sh' scripts/help.sh
+80:  wasm-web-load-check scripts/wasm-web-load-check.sh
+$ grep -n 'run: make wasm-web-load-check' .github/workflows/ci.yml
+604:        run: make wasm-web-load-check
+```
+
+(6)
+
+```text
+== 3c5c6d1
+== 8e50f6f
+```
+
+完了の条件の正は private spec 側の記録に従う（ポインタのみ。`docs/spec/05-tasks.md` の TASK-248）。
+
+## 段（5/7〜7/7）
+
+| 段 | 内容 | Issue |
+| -- | ---- | ----- |
+| 5/7 | 計算の 10 項目の呼び出しと戻りの判定 | #8552 |
+| 6/7 | 本体の wasm-macos ジョブへの組み込み | #8553 |
+| 7/7 | 完了の条件の確かめ | #8554 |
+
+親 Issue は #468。
