@@ -5921,13 +5921,14 @@ mod tests {
         let first = req(FEATURE_SHADER_F16, CapabilityLevel::S2);
         let second = req(FEATURE_EXPERIMENTAL_MESH_SHADER, CapabilityLevel::S1);
         let third = req(FEATURE_SUBGROUP, CapabilityLevel::S2);
-        assert!(matches!(
-            accept_pipeline_request(&caps, &cuda_c(), &uniq, &[first, second, third]),
-            Err(ContractError::CapabilityInsufficient {
+        assert_eq!(
+            accept_pipeline_request(&caps, &cuda_c(), &uniq, &[first, second, third]).err(),
+            Some(ContractError::CapabilityInsufficient {
                 feature: FEATURE_EXPERIMENTAL_MESH_SHADER,
-                ..
+                required: CapabilityLevel::S1,
+                actual: CapabilityLevel::Unsupported,
             })
-        ));
+        );
         assert_eq!(caps.queries.get(), 2);
 
         let caps = CountingCaps::new((9, 0), Some(true));
