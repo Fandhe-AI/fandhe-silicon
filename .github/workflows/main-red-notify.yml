@@ -1,0 +1,56 @@
+# main の CI（ci.yml の `CI`）が赤（success 以外）になったら Issue で知らせ、緑に戻ったら close する
+# （Fandhe-AI/actions の main-red-issue。仕様は上流の main-red-issue/README.md）。
+# 判定は起動元の run ではなく、CI の main への push の最新の run で行う。新しい push に置き換えられた
+# run の結果は通知しない。success 以外は failure・cancelled・timed_out・skipped なども起票する
+# （入力で抑止できない）。CI の push の run は集約ジョブ `ci-complete` が `always()` で必ず動くため、
+# run 全体が skipped になることはない。
+#
+# ci.yml のジョブにせず workflow_run の別 workflow にしている理由:
+# - ci.yml のジョブは ci-frame-check の規則（ci-complete の needs が全ジョブと一致・always() は
+#   ci-complete の 1 か所だけ）により、ci-complete の結果を見るジョブを置けない
+# - workflow_run は既定ブランチの workflow 定義だけが起動し、check-run も既定ブランチの commit に
+#   付くため、PR の HEAD に check-run を出さない。品質ゲートではないので ruleset の必須チェックにも
+#   ci-complete の needs にも入れない（.claude/rules/github-actions.md「必須チェックと集約ジョブ」）
+#
+# 監視する workflow は ID（377162100 = ci.yml の `CI`）で固定する。`if` と `workflow-id` の両方に
+# 同じ値を書く（起動元の ID を渡すと同じ名前の別 workflow も通るため）。ci.yml を作り直して ID が
+# 変わったら両方を書き換え、ci.yml の `name:` を変えたら `workflows:` と `workflow-name` も同時に直す
+# （名前で購読しているため、直さないと黙って起動しなくなる）。ci.yml の `on.push` は `branches: [main]`
+# だけで、タグの push では動かない（上流の前提条件）。
+
+name: main-red-notify
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+
+permissions: {}
+
+# concurrency は付けない（待機枠の置き換えで新しい run の完了通知が取り消され、取りこぼすため）
+
+jobs:
+  notify:
+    # main への push で起動した CI に限る（PR・同名 head ブランチの fork PR・他の workflow では動かさない）
+    if: >-
+      github.event.workflow_run.workflow_id == 377162100 &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    # 監視する ci.yml の push と同じ GitHub ホステッド（public のため self-hosted は使わない）
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # Issue の起票・更新・close に必要な最小権限。actions: read は CI の run の取得、contents: read は
+    # 監視するブランチの ref の読み取り（同名タグが無いことの確認）、issues: write は Issue とラベルの操作。
+    # checkout はせず、secrets も使わない（github.token だけ）。PR のコードはこの権限で動かない。
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    steps:
+      # 自組織の action は可変タグ latest（上流 main へ自動追従）で参照する（AGENTS.md「Fandhe-AI/actions の参照方式」）
+      - uses: Fandhe-AI/actions/main-red-issue@latest
+        with:
+          workflow-id: '377162100'
+          workflow-name: CI

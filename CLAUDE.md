@@ -44,7 +44,7 @@ fandhe-silicon/
 │   ├── exec/                 # fandhe-silicon-exec: 下-2（共通操作・代わりの実行。公開の型〔`OptIn`・`Route`・`OpId`・`UnavailableReason`・`RouteReport`・`Outcome`・`F32DenormalReport`・`F32DenormalBehavior`・`F32DenormalBasis`・`F16FmaOperands`・`SubgroupSumU32Operands`・`SubgroupSumF32Operands`・`AtomicAddOperands`〕、下-2 の値 `Exec`〔`new`・`deny_by_default`・`default_opt_in`〕と入口を呼ぶ前に経路の報告を返す `query_route` と 7 つの入口〔`f16_fma`・`subgroup_sum_u32`・`subgroup_sum_f32`・`atomic_add`・`external_interop_shared_memory`・`hardware_ray_tracing`・`unified_memory_sharing`〕。試験用の feature `fault-injection`〔core の同名 feature へ転送・既定では無効〕の下に `Exec::force_unsupported` と `UnavailableReason::ForcedUnsupported`、`Exec::inject_denormal`・`DenormalInjection`・`F32DenormalBasis::Injected`。4 つの入口は最初に要素数と出力の数を検査〔`length`〕。`f16_fma` は経路 `Route::Cpu` で host の形なら host で計算〔`cpu`〕。f32 の非正規化数を判定して (操作, 経路) ごとに保持〔`denormal`〕）
 │   ├── upper/                # fandhe-silicon-upper: 上（wgpu 風の層。forbid(unsafe_code)。公開の型: device・queue・記録先・投入前の値・投入の印・compute のパス・バッファ）
 │   └── wasm-abi/             # fandhe-silicon-wasm-abi: wasm32 向けの cdylib（依存は contract だけ。forbid(unsafe_code)。`docs/wasm32-build.md`）
-├── .github/workflows/        # ci.yml / ai-review.yml / update-external.yml
+├── .github/workflows/        # ci.yml / ai-review.yml / update-external.yml / main-red-notify.yml
 ├── docs/contract/            # 契約の明文のまとめと、形を決める作業の手順書（書式・更新の順は README）
 ├── docs/workspace-boundary.md  # 製品 workspace の境界の案内（決定の記録の正は private spec）・今の値の補い（base 5ea11ff）
 ├── docs/wgpu-baseline-record.md  # 比較基準の wgpu の版の記録の書式（理由・経緯は private spec）

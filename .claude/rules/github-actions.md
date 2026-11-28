@@ -33,6 +33,8 @@ description: >
   登録漏れは自動マージの停止、登録した check が生成されないと pending のままマージ不能になる）
 - `ci.yml` の集約ジョブ `ci-complete` が各ジョブの結果を検証する。**ジョブを追加したら必ず `needs` にも追加する**
 - matrix を変えると check 名（`hook script tests (<os>)` 等）が変わる。push だけで生成される check は ruleset に登録しない
+- `main-red-notify.yml`（main の CI の赤を Issue で知らせる通知）は品質ゲートではないため、ruleset にも `ci-complete` の `needs` にも入れない。
+  `workflow_run` で起動し、check-run は既定ブランチの commit に付くので PR の HEAD に check を出さない
 
 ## 発火条件
 
@@ -43,10 +45,14 @@ description: >
   絞り込むなら、ジョブ内で変更検知し、`ci-complete` で skipped を許容する
 - draft PR をスキップする場合は `ready_for_review` を `types` に含める
 - `schedule` は日次（`update-external.yml`）。頻度を上げる場合は理由を記載する
+- `workflow_run` は `main-red-notify.yml` だけ（`CI` の完了で起動し、main への push の run に限る `if` を持つ。
+  checkout・secrets・`concurrency` は使わない。permissions は最上位 `{}`、ジョブに `actions: read`・`contents: read`・`issues: write`）。
+  監視する workflow の ID（`if` と `workflow-id` の 2 か所）と名前（`workflows:` と `workflow-name`）で購読しているため、
+  `ci.yml` の作り直し・`name:` の変更・`on.push` にタグを足す変更をするときは同じ PR で `main-red-notify.yml` も直す
 
 ## ジョブ・ワークフローを追加するとき
 
-1. 新規ワークフローより既存ワークフローへのジョブ追加を優先する（ワークフロー数を増やさない）
+1. 新規ワークフローより既存ワークフローへのジョブ追加を優先する（ワークフロー数を増やさない）。例外は `ci.yml` の結果を受けて動く通知（`main-red-notify.yml`）で、`ci-complete` の結果を見るジョブは `ci-frame-check` の規則（`needs` の網羅・`always()` の場所）上 `ci.yml` に置けず、PR の HEAD に check を出さないために `workflow_run` の別ワークフローにする
 2. `ci-complete` の `needs` へ追加する
 3. チェック内容は `scripts/` と `make` の共通コマンドを呼ぶ。CI 独自にロジックを書かない（[makefile.md](./makefile.md)）
 4. `lefthook` と重複させない（[git-hooks.md](./git-hooks.md)。重い検査は CI 側）
