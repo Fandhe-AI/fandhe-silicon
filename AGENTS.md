@@ -53,6 +53,30 @@ P0 と P1 はいずれも codex ジョブを失敗させる（マージ前に解
 - **CI の権限・トリガー（P0/P1）**: `pull_request_target` 等の fork PR へ secrets を露出する
   トリガー追加は P0。`permissions` の過剰付与、第三者 action の SHA 固定除去、
   CI で導入するツールのバージョン固定・SHA256 検証の省略は P1
+- **PR での重い step の省略の例外（上の「CI の権限・トリガー」の対象外）**: 2026-11-28・オーナー判断・組織の CI 方針
+  Fandhe-AI/actions#227。`ci.yml` の `test-hooks`・`verify`・`deny`・`wasm-macos`・`verify-macos` は、`main` 向けの PR の変更が
+  すべて env の `CHANGED_PATHS_SKIP_GLOBS`（`.agents/**`・`.claude/**`・`skills-lock.json`・`CLAUDE.md`・`AGENTS.md`・
+  `docs/**/*.md`・`docs/spec`・`docs/spec/**`）に一致するときに限り、`Fandhe-AI/actions/changed-paths@latest` の
+  `run=false` で重い step を省く（step の `if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'`）。
+  ジョブは success で終わり、check 名と `ci-complete` の判定は変わらない。`CHANGED_PATHS_ALWAYS_RUN_GLOBS`
+  （`.claude/hooks/**`・`.claude/settings*.json`）は常に全体を検査する。skip-globs を広げる・常に全体を検査するパスを狭める・
+  `if` を `== 'true'` 等の出力の欠落で省く側の条件にする・次の条件を外す変更は、この例外に当たらず **P1**。
+  - 省くのは `main` 向けの PR だけ。base が `main` 以外の PR と、`main` への push（`github.base_ref` が空）は全体を実行する。
+    `main` の失敗は revert を含めて直ちに是正する（`main-red-notify.yml` が Issue で知らせる）
+  - 差分を判定できないとき（差分の取得失敗・作業ツリーの汚れ・symlink の変更・不正な glob 等）は `changed-paths` が
+    全体実行に倒す。出力が欠けたときも省かない
+  - `.github/**`（CI 定義・検証スクリプト）と `.gitmodules` は `changed-paths` の組み込みで常に全体を実行する。
+    `scripts/`・`Makefile`・`Cargo.toml`・`Cargo.lock`・`rust-toolchain.toml`・`deny.toml`・`deps-approved.toml` は
+    skip-globs に含まれない。`docs/*.example.json`（試験が読む）・`README.md`・`crates/**` も含まれない
+  - `skills-lock.json` は Agent Skill の lock であり、ビルド・テストの依存の lock ではない。省く step は
+    `.agents/`・`.claude/`・`skills-lock.json`・`CLAUDE.md`・`AGENTS.md`・`docs/**/*.md` を読まない（2026-11-28 に
+    `git grep` で確認。`make check` の editorconfig-checker・shellcheck は常に実行する）。読むようにするときは、同じ PR で
+    skip-globs から外す
+  - ツールの導入と版の確かめ（SHA256 検証を含む）、依存の監査（`make deny`・`make deps-check`・`make measure-verify`）、
+    依存の向き・公開面の検査と `make doctest-error-code-check` の本体、CI の枠の検査（`make ci-frame-check`）と、依存の監査・
+    依存グラフ・CI の枠の検査の回帰テストは PR でも省かない。`check`・`pr-title`・`ci-complete`、チェックサム検証・署名・
+    権限の判定、シンボル検査、SHA 固定検査、シークレット・fork 経路に関する検査も省かず、弱めない
+  - 検査を別のジョブへ置き換えるときは、置き換え前の job 名と検査項目の一覧を PR に示す
 
 ## 2. アーキテクチャ・設計整合の観点
 
