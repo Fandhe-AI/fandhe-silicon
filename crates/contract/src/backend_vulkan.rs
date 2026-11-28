@@ -17,16 +17,21 @@
 //! 確保して永続にマップした領域を読み書きし、解放したバッファは同期的にゼロ化してから再利用の一覧へ回す。
 //! 確保の上限 `max_buffer_bytes` は `request` の中で 1 回だけ捕捉する（TASK-327 のポインタ。説明は `docs/vulkan-buffer-pool.md`）。
 //!
+//! 記録先は device ごとの開いている集合で持つ。`submit` は、投入済みの表を回収し、空でない `wait` と
+//! 開いていない記録先を拒んでから、何も記録しない command buffer を fence 付きで `vkQueueSubmit` し、完了を待たずに印を返す。
+//! 記録の操作は `Unsupported` なので、投入する command buffer は何も記録しない。device の破棄は queue の仕事を
+//! 待ってから投入済みの fence と command buffer を解放する（TASK-598 のポインタ。説明は `docs/vulkan-command-submit.md`）。
+//!
 //! spec との対応: TASK-5（ポインタ表記）。
 
 #[cfg(feature = "test-support")]
 pub mod spirv_operands;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use ash::vk;
 use fandhe_silicon_core::capability::{
@@ -40,8 +45,8 @@ use fandhe_silicon_core::device::{
 };
 use fandhe_silicon_core::error::{CompletionState, ContractError, UnsupportedReason};
 use fandhe_silicon_core::execution::{
-    __backend_next_encoder_id, Binding, CommandEncoder, CommandQueue, ConstantBinding,
-    ImportedSemaphoreHandle, PipelineHandle, SubmitToken, ThreadgroupMemory,
+    __BackendSharedEncoderCloser, __backend_next_encoder_id, Binding, CommandEncoder, CommandQueue,
+    ConstantBinding, ImportedSemaphoreHandle, PipelineHandle, SubmitToken, ThreadgroupMemory,
 };
 use fandhe_silicon_core::feature_key::{
     FEATURE_MAPPABLE_PRIMARY_BUFFERS, FEATURE_SUBGROUP, FEATURE_SUBGROUP_BARRIER,
@@ -817,14 +822,15 @@ struct RawBuffer {
 impl RawBuffer {
     /// マップした領域 `[0, len)` を書き込み用に借りる。
     ///
-    /// この背後実装は投入を受け付けない（`submit` は常に `Unsupported`）ので、GPU がこの領域を読み書きすることは無い。
+    /// 記録の操作（`dispatch_ex`・`copy_buffer_to_buffer`・`clear_buffer`）は `Unsupported` で、投入する command buffer は
+    /// 何も記録しないので、GPU がこの領域を読み書きすることは無い。
     fn bytes_mut(&mut self) -> &mut [u8] {
         // SAFETY: `mapped` は `allocate` が `map_memory`（offset 0・`WHOLE_SIZE`）で得た、`memory` の先頭を指す
         // null でないポインタで、`memory` の大きさは `get_buffer_memory_requirements` の size 以上、その size は
         // 確保の長さ `len` 以上（Vulkan はバッファの大きさ以上の size を返す）。`memory` は `destroy_raw_buffer` が
         // この値を消費して解放するまで生きていて、マップも解かない。メモリ型は `HOST_COHERENT` なので flush・
         // invalidate は要らない。借用は `&mut self` に縛られるので、同じ領域への別の参照は同時に存在しない
-        // （値はバッファの表の錠の中にだけ置く）。GPU からの読み書きは、投入の経路が無いので起きない。
+        // （値はバッファの表の錠の中にだけ置く）。GPU からの読み書きは、投入する command buffer が何も記録しないので起きない。
         unsafe { std::slice::from_raw_parts_mut(self.mapped.as_ptr(), self.len) }
     }
 }
@@ -885,7 +891,8 @@ impl Drop for Native {
                 if let Some(device) = &pool_owner {
                     // SAFETY: `pool` はこの型が `device` から作った command pool で、`take` で外した
                     // 1 回だけ破棄する。`device` は次の段で破棄するので、この時点で生きている。
-                    // 投入を受け付けないので、pool から確保した command buffer は無い。
+                    // pool から確保した command buffer は、`VulkanDevice` の `Drop` が queue の仕事を待ってから
+                    // 全部解放した後なので、残っていない。
                     unsafe { device.destroy_command_pool(pool, None) };
                 }
             },
@@ -900,6 +907,170 @@ impl Drop for Native {
                 unsafe { instance.destroy_instance(None) };
             },
         );
+    }
+}
+
+/// 投入済みの表の 1 件の状態。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GroupState {
+    Pending,
+    Completed,
+    Failed,
+}
+
+/// 1 回の投入の資源。fence と、その投入に積んだ command buffer。
+///
+/// `vk` のハンドルは `Copy` で `Drop` を持たないので、解放は必ず `release_submitted` を通す。
+struct Submitted {
+    fence: vk::Fence,
+    command_buffers: Vec<vk::CommandBuffer>,
+}
+
+/// 投入済みの表。通し番号は device ごとに 1 から払い出す。
+///
+/// `G` は 1 回の投入の資源を表す値で、本物では `Submitted`、試験では偽の値。回収されるまで保持する。
+struct Submissions<G> {
+    /// 次に払い出す通し番号。
+    next_sequence: u64,
+    /// 通し番号から投入の資源への表。
+    pending: BTreeMap<u64, G>,
+}
+
+impl<G> Submissions<G> {
+    /// 何も投入していない表。
+    fn new() -> Self {
+        Self {
+            next_sequence: 1,
+            pending: BTreeMap::new(),
+        }
+    }
+
+    /// `make` が成功したときだけ通し番号を払い出して表に入れる。
+    ///
+    /// 番号が尽きていれば `make` を呼ばずに `BackendFailure`。`make` の失敗は番号を消費しない。
+    fn issue(
+        &mut self,
+        make: impl FnOnce() -> Result<G, ContractError>,
+    ) -> Result<u64, ContractError> {
+        let sequence = self.next_sequence;
+        let next = sequence
+            .checked_add(1)
+            .ok_or_else(|| ContractError::BackendFailure {
+                op: "submit",
+                backend: BACKEND,
+                detail: "submission sequence space is exhausted".into(),
+            })?;
+        let group = make()?;
+        self.pending.insert(sequence, group);
+        self.next_sequence = next;
+        Ok(sequence)
+    }
+
+    /// 通し番号の昇順に見て、先頭が未完了なら止め、完了・失敗なら表から外して `release` に渡す。
+    fn reclaim(&mut self, classify: impl Fn(&G) -> GroupState, mut release: impl FnMut(G)) {
+        while let Some(entry) = self.pending.first_entry() {
+            if classify(entry.get()) == GroupState::Pending {
+                break;
+            }
+            release(entry.remove());
+        }
+    }
+}
+
+/// queue と投入済みの表。1 つの錠の中に置き、錠を握っている間だけ queue と command pool に触る。
+struct QueueState {
+    queue: vk::Queue,
+    submissions: Submissions<Submitted>,
+}
+
+/// 開いている記録先の識別子の集合。`CommandEncoder` の破棄の hook を兼ねる。
+///
+/// `create_encoder` が入れ、`submit` の `claim` と、投入されずに破棄されたときの `close` が外す。
+#[derive(Default)]
+struct OpenEncoders {
+    ids: Mutex<BTreeSet<u64>>,
+}
+
+impl OpenEncoders {
+    /// 集合の錠を取る。poison されていても中身を使う。
+    fn lock(&self) -> MutexGuard<'_, BTreeSet<u64>> {
+        self.ids.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// 識別子を集合に入れる。0 は入れない。
+    fn open(&self, id: u64) {
+        if id != 0 {
+            self.lock().insert(id);
+        }
+    }
+
+    /// 渡された識別子が全部開いていれば集合から外す。
+    ///
+    /// 1 つでも無い（0 を含む）・重複していれば `InvalidArgument` で、集合は変えない。
+    fn claim(&self, ids: &[u64]) -> Result<(), ContractError> {
+        let mut open = self.lock();
+        let mut seen = BTreeSet::new();
+        for id in ids {
+            if !open.contains(id) || !seen.insert(*id) {
+                return Err(ContractError::InvalidArgument(
+                    "encoder is not open on this device".into(),
+                ));
+            }
+        }
+        for id in ids {
+            open.remove(id);
+        }
+        Ok(())
+    }
+}
+
+impl __BackendSharedEncoderCloser for OpenEncoders {
+    /// 投入されずに破棄された記録先を集合から外す。無ければ何もしない。
+    fn close(&self, id: u64) {
+        self.lock().remove(&id);
+    }
+}
+
+/// 投入の部品の失敗の値。`VK_ERROR_DEVICE_LOST` は `DeviceLost { generation }`、ほかは失敗した呼び出しの名前つきの
+/// `BackendFailure`。`request` の経路の `vk_failure` とは別。
+fn submit_failure(call: &'static str, result: vk::Result, generation: u64) -> ContractError {
+    if result == vk::Result::ERROR_DEVICE_LOST {
+        ContractError::DeviceLost { generation }
+    } else {
+        ContractError::BackendFailure {
+            op: call,
+            backend: BACKEND,
+            detail: format!("{result:?}"),
+        }
+    }
+}
+
+/// 空でない `wait` を、何も投入せずに `Unsupported` で拒む。
+fn reject_wait(op: &'static str, wait: &[ImportedSemaphoreHandle]) -> Result<(), ContractError> {
+    if wait.is_empty() {
+        Ok(())
+    } else {
+        Err(unsupported(op))
+    }
+}
+
+/// 投入の資源を解放する。fence を破棄し、command buffer を pool へ返す。
+///
+/// 投入の部品の途中の失敗・回収・device の破棄の 3 か所が、この関数だけを通す。
+fn release_submitted(device: &ash::Device, pool: vk::CommandPool, submitted: Submitted) {
+    // SAFETY: `fence` と `command_buffers` はこの device と `pool` から作ったもので、呼び出し側が持ち主の値を
+    // 消費して 1 回だけ渡す。呼び出し側は、投入の失敗でキューに入らなかったこと、fence が signaled（または
+    // 状態の取得の失敗で、これ以上の仕事が無いと扱える）こと、または `device_wait_idle` で queue の仕事を
+    // 待ち終えたことのどれかを確かめてから渡すので、GPU の処理は使っていない。`pool` を使う錠（投入済みの表の錠）か
+    // `&mut self` を握って呼ぶので、command pool への外部同期は保たれる。null の fence は破棄せず、空の
+    // command buffer の列は `free_command_buffers` に渡さない（個数は 1 以上が要る）。
+    unsafe {
+        if submitted.fence != vk::Fence::null() {
+            device.destroy_fence(submitted.fence, None);
+        }
+        if !submitted.command_buffers.is_empty() {
+            device.free_command_buffers(pool, &submitted.command_buffers);
+        }
     }
 }
 
@@ -927,12 +1098,35 @@ struct VulkanDevice {
     memory_types: Vec<vk::MemoryType>,
     /// バッファの表と再利用の一覧。`Drop` が `native` より先に全部を解放する。
     buffers: Mutex<Buffers>,
+    /// queue と投入済みの表。queue と command pool に触るのはこの錠を握っている間だけ。
+    submit: Mutex<QueueState>,
+    /// 開いている記録先の集合。記録先の破棄の hook として記録先からも参照される。
+    open: Arc<OpenEncoders>,
     native: Native,
 }
 
 impl Drop for VulkanDevice {
-    /// 表に残るバッファ（`free` されなかったもの）と再利用の一覧のバッファを、`Native` が device を破棄する前に解放する。
+    /// 投入済みの fence と command buffer を queue の仕事を待ってから解放し、続けて表に残るバッファ（`free` されなかったもの）と
+    /// 再利用の一覧のバッファを、`Native` が device を破棄する前に解放する。
     fn drop(&mut self) {
+        let state = self
+            .submit
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner);
+        if !state.submissions.pending.is_empty()
+            && let Some(device) = &self.native.device
+        {
+            // SAFETY: `device` は生きている device で、`&mut self` により他の操作はこの device に入らない。
+            // queue の仕事の全部を待つので、この後に解放する fence・command buffer を GPU の処理が使うことは無い。
+            // 戻り値の失敗でも解放へ進む（失敗は device の喪失で、仕事が残らないと扱える）。
+            let _ = unsafe { device.device_wait_idle() };
+        }
+        let pending = std::mem::take(&mut state.submissions.pending);
+        if let (Some(device), Some(pool)) = (&self.native.device, self.native.command_pool) {
+            for submitted in pending.into_values() {
+                release_submitted(device, pool, submitted);
+            }
+        }
         let buffers = self
             .buffers
             .get_mut()
@@ -1112,6 +1306,10 @@ fn open_device(req: &DeviceRequest) -> Result<VulkanDevice, ContractError> {
         .map_err(|e| vk_failure("create_command_pool", e))?;
     native.command_pool = Some(pool);
 
+    // SAFETY: `device` は上で作った生きている device で、`family` はその device の作成に使った家族。queue は
+    // 作成時に 1 本（添字 0）だけ要求していて、取り出しは 1 回だけ。取り出した queue は device が持つので解放は要らない。
+    let queue = unsafe { device.get_device_queue(family, 0) };
+
     let id = __backend_next_device_id().ok_or_else(exhausted)?;
     let generation = take_next(&NEXT_GENERATION).ok_or_else(exhausted)?;
     Ok(VulkanDevice {
@@ -1129,6 +1327,11 @@ fn open_device(req: &DeviceRequest) -> Result<VulkanDevice, ContractError> {
         max_memory_allocation_count: properties.limits.max_memory_allocation_count,
         memory_types,
         buffers: Mutex::new(Buffers::default()),
+        submit: Mutex::new(QueueState {
+            queue,
+            submissions: Submissions::new(),
+        }),
+        open: Arc::new(OpenEncoders::default()),
         native,
     })
 }
@@ -1286,7 +1489,7 @@ impl MemoryOps for VulkanDevice {
     }
 
     /// 照らす順は `upload` と同じで、用途は `DOWNLOAD`。通れば永続にマップした領域から `byte_len` バイトを写して返す。
-    /// この背後実装は投入を受け付けないので、待つ投入は無い。
+    /// 投入する command buffer は何も記録しないので、この領域を書く投入は無く、待たない。
     #[cfg(feature = "native-blocking-wait")]
     fn download_blocking(
         &self,
@@ -1446,6 +1649,114 @@ impl VulkanDevice {
 }
 
 /// device の要る試験が再利用の証拠を読む口。試験のビルドだけにある。
+impl VulkanDevice {
+    /// 投入済みの表の錠を取る。poison されていても中身を使う。
+    fn lock_submit(&self) -> MutexGuard<'_, QueueState> {
+        self.submit.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// fence の状態を分類する。`SUCCESS` は完了、`NOT_READY` は未完了、ほかは失敗。
+    fn classify(&self, submitted: &Submitted) -> GroupState {
+        let Some(device) = &self.native.device else {
+            return GroupState::Failed;
+        };
+        // SAFETY: `fence` はこの device から作った、まだ破棄していない fence（表が持つ間は破棄しない）。
+        // 状態の取得は fence を変えず、queue には触らない。
+        match unsafe { device.get_fence_status(submitted.fence) } {
+            Ok(true) => GroupState::Completed,
+            Ok(false) => GroupState::Pending,
+            Err(_) => GroupState::Failed,
+        }
+    }
+
+    /// 完了・失敗した先頭の投入を表から外して解放する。呼ぶのは投入済みの表の錠を握っている間。
+    fn reclaim_submitted(&self, state: &mut QueueState) {
+        let (Some(device), Some(pool)) = (&self.native.device, self.native.command_pool) else {
+            return;
+        };
+        state.submissions.reclaim(
+            |submitted| self.classify(submitted),
+            |submitted| release_submitted(device, pool, submitted),
+        );
+    }
+
+    /// 何も記録しない command buffer を `count` 個確保し、1 回の `vkQueueSubmit` に fence 付きで積む。
+    ///
+    /// どの段で失敗しても、作り終えた fence と command buffer をその場で解放してから `call` の名前の失敗を返す。
+    /// 呼ぶのは投入済みの表の錠を握っている間（queue と command pool の外部同期）。
+    fn submit_empty(
+        &self,
+        queue: vk::Queue,
+        count: usize,
+        call: &'static str,
+    ) -> Result<Submitted, ContractError> {
+        let (Some(device), Some(pool)) = (&self.native.device, self.native.command_pool) else {
+            return Err(ContractError::BackendFailure {
+                op: call,
+                backend: BACKEND,
+                detail: "device is not available".into(),
+            });
+        };
+        let fail = |result: vk::Result| submit_failure(call, result, self.generation);
+        let count = u32::try_from(count).map_err(|_| ContractError::BackendFailure {
+            op: call,
+            backend: BACKEND,
+            detail: "too many command buffers".into(),
+        })?;
+        let alloc_info = vk::CommandBufferAllocateInfo::default()
+            .command_pool(pool)
+            .level(vk::CommandBufferLevel::PRIMARY)
+            .command_buffer_count(count);
+        // SAFETY: `pool` はこの device から作った command pool で、錠を握っているので外部同期は保たれる。
+        // `alloc_info` は呼び出しの間だけ生きる局所の値で、個数は呼び出し側が渡した 1 以上の値。
+        let command_buffers =
+            unsafe { device.allocate_command_buffers(&alloc_info) }.map_err(fail)?;
+        let mut submitted = Submitted {
+            fence: vk::Fence::null(),
+            command_buffers,
+        };
+        let begin_info = vk::CommandBufferBeginInfo::default()
+            .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
+        for index in 0..submitted.command_buffers.len() {
+            let command_buffer = submitted.command_buffers[index];
+            // SAFETY: `command_buffer` は上で `pool` から確保した初期状態の primary command buffer で、
+            // まだ投入していない。錠を握っているので pool への外部同期は保たれる。`begin_info` は呼び出しの間だけ生きる。
+            let begun = unsafe { device.begin_command_buffer(command_buffer, &begin_info) };
+            if let Err(e) = begun {
+                release_submitted(device, pool, submitted);
+                return Err(fail(e));
+            }
+            // SAFETY: `command_buffer` は直前に `begin` した recording 状態の command buffer。間に何も記録しない
+            // （記録の操作は `Unsupported`）ので、空のまま終える。
+            let ended = unsafe { device.end_command_buffer(command_buffer) };
+            if let Err(e) = ended {
+                release_submitted(device, pool, submitted);
+                return Err(fail(e));
+            }
+        }
+        let fence_info = vk::FenceCreateInfo::default();
+        // SAFETY: `fence_info` は呼び出しの間だけ生きる局所の値（signaled のフラグは立てない）。`device` は生きている。
+        match unsafe { device.create_fence(&fence_info, None) } {
+            Ok(fence) => submitted.fence = fence,
+            Err(e) => {
+                release_submitted(device, pool, submitted);
+                return Err(fail(e));
+            }
+        }
+        let submit_info = vk::SubmitInfo::default().command_buffers(&submitted.command_buffers);
+        // SAFETY: `queue` はこの device の queue で、錠を握っているので外部同期は保たれる。`submit_info` は
+        // 呼び出しの間だけ生きる局所の値で、command buffer は終了済みの空の列、待ちのセマフォ・signal は無い。
+        // `fence` は未 signaled で、ほかの投入が使っていない。失敗したときは、仕様上 command buffer は
+        // pending にならず fence も使われないので、その場で解放してよい（device の喪失も同じ扱い）。
+        let queued = unsafe { device.queue_submit(queue, &[submit_info], submitted.fence) };
+        if let Err(e) = queued {
+            release_submitted(device, pool, submitted);
+            return Err(fail(e));
+        }
+        Ok(submitted)
+    }
+}
+
 #[cfg(all(test, feature = "native-blocking-wait"))]
 impl VulkanDevice {
     fn test_pool_reuse_count(&self) -> u64 {
@@ -1469,19 +1780,43 @@ impl VulkanDevice {
 }
 
 impl CommandQueue for VulkanDevice {
-    /// 記録先の識別子を払い出す。投入を受け付けないので、開いている記録先の集合は持たない。
+    /// 記録先の識別子を払い出し、この device の開いている集合に入れる。下位の API は呼ばない。
     fn create_encoder(&self) -> CommandEncoder {
-        // 識別子が尽きたときの 0 は CUDA・Metal の背後実装と同じ扱い。この device はどの識別子も
-        // 投入で受け付けない（`submit` は常に `Unsupported`）ので、0 を返しても誤って通る経路は無い。
-        CommandEncoder::__backend_new(__backend_next_encoder_id().unwrap_or(0), None)
+        let closer: Arc<dyn __BackendSharedEncoderCloser> = self.open.clone();
+        match __backend_next_encoder_id() {
+            Some(id) => {
+                self.open.open(id);
+                CommandEncoder::__backend_new_shared(id, closer)
+            }
+            // 識別子が尽きたときの 0 は集合に入れない。投入は `InvalidArgument` で拒まれる。
+            None => CommandEncoder::__backend_new_shared(0, closer),
+        }
     }
 
+    /// 記録先を投入し、完了を待たずに印を返す。
+    ///
+    /// 最初に投入済みの表を回収する。空でない `wait` は `Unsupported`、記録先がこの device の開いている集合に
+    /// 無ければ `InvalidArgument` で、どちらも何も投入しない。通れば、何も記録しない command buffer を fence 付きで
+    /// 投入して表に積む。失敗したときは番号を消費せず、表を変えない。
     fn submit(
         &self,
-        _commands: CommandEncoder,
-        _wait: &[ImportedSemaphoreHandle],
+        mut commands: CommandEncoder,
+        wait: &[ImportedSemaphoreHandle],
     ) -> Result<SubmitToken, ContractError> {
-        Err(unsupported("submit"))
+        let mut state = self.lock_submit();
+        self.reclaim_submitted(&mut state);
+        reject_wait("submit(wait)", wait)?;
+        self.open.claim(&[commands.__backend_id()])?;
+        let queue = state.queue;
+        let sequence = state
+            .submissions
+            .issue(|| self.submit_empty(queue, 1, "submit"))?;
+        commands.__backend_disarm_closer();
+        Ok(SubmitToken::__backend_new(
+            self.generation,
+            sequence,
+            self.id,
+        ))
     }
 
     fn submit_many(
@@ -2472,6 +2807,138 @@ mod tests {
         assert_eq!(remove_issued(&mut map, 1, 10, |g| *g), Some(10));
         assert_eq!(remove_issued(&mut map, 1, 10, |g| *g), None);
         assert_eq!(map.len(), 1);
+    }
+
+    /// 投入済みの表の試験用の偽の資源。`Submissions` の型引数に入れ、device に触らない。
+    #[derive(Debug, PartialEq, Eq)]
+    struct FakeGroup(u32, GroupState);
+
+    fn fake_state(group: &FakeGroup) -> GroupState {
+        group.1
+    }
+
+    fn fake_failure() -> ContractError {
+        ContractError::BackendFailure {
+            op: "submit",
+            backend: BACKEND,
+            detail: "fake".into(),
+        }
+    }
+
+    #[test]
+    fn submissions_issue_numbers_from_one_and_a_failed_make_consumes_none() {
+        let mut table = Submissions::<FakeGroup>::new();
+        assert_eq!(
+            table.issue(|| Ok(FakeGroup(10, GroupState::Pending))),
+            Ok(1)
+        );
+        assert_eq!(table.issue(|| Err(fake_failure())), Err(fake_failure()));
+        assert_eq!(
+            table.issue(|| Ok(FakeGroup(11, GroupState::Pending))),
+            Ok(2)
+        );
+        assert_eq!(table.pending.len(), 2);
+    }
+
+    #[test]
+    fn submissions_issue_fails_without_calling_make_when_numbers_run_out() {
+        let mut table = Submissions::<FakeGroup>::new();
+        table.next_sequence = u64::MAX;
+        let mut called = false;
+        let result = table.issue(|| {
+            called = true;
+            Ok(FakeGroup(0, GroupState::Pending))
+        });
+        assert!(!called);
+        assert!(matches!(
+            result,
+            Err(ContractError::BackendFailure {
+                op: "submit",
+                backend: BackendKind::Vulkan,
+                ..
+            })
+        ));
+        assert_eq!(table.next_sequence, u64::MAX);
+        assert_eq!(table.pending.len(), 0);
+    }
+
+    #[test]
+    fn reclaim_stops_at_a_pending_head_even_when_later_entries_are_completed() {
+        let mut table = Submissions::<FakeGroup>::new();
+        let _ = table.issue(|| Ok(FakeGroup(1, GroupState::Pending)));
+        let _ = table.issue(|| Ok(FakeGroup(2, GroupState::Completed)));
+        let mut released = Vec::new();
+        table.reclaim(fake_state, |group| released.push(group.0));
+        assert_eq!(released, Vec::<u32>::new());
+        assert_eq!(table.pending.len(), 2);
+    }
+
+    #[test]
+    fn reclaim_releases_completed_and_failed_heads_in_order() {
+        let mut table = Submissions::<FakeGroup>::new();
+        let _ = table.issue(|| Ok(FakeGroup(1, GroupState::Completed)));
+        let _ = table.issue(|| Ok(FakeGroup(2, GroupState::Failed)));
+        let _ = table.issue(|| Ok(FakeGroup(3, GroupState::Pending)));
+        let mut released = Vec::new();
+        table.reclaim(fake_state, |group| released.push(group.0));
+        assert_eq!(released, vec![1, 2]);
+        assert_eq!(table.pending.keys().copied().collect::<Vec<_>>(), vec![3]);
+    }
+
+    #[test]
+    fn claim_removes_every_open_id_and_rejects_the_rest_without_changing_the_set() {
+        let open = OpenEncoders::default();
+        open.open(1);
+        open.open(2);
+        let rejected =
+            || ContractError::InvalidArgument("encoder is not open on this device".into());
+        assert_eq!(open.claim(&[1, 3]), Err(rejected()));
+        assert_eq!(open.claim(&[0]), Err(rejected()));
+        assert_eq!(open.claim(&[2, 2]), Err(rejected()));
+        assert_eq!(open.lock().iter().copied().collect::<Vec<_>>(), vec![1, 2]);
+        assert_eq!(open.claim(&[2, 1]), Ok(()));
+        assert_eq!(open.lock().len(), 0);
+    }
+
+    #[test]
+    fn close_removes_an_id_and_ignores_an_unknown_one_and_zero_is_never_opened() {
+        let open = OpenEncoders::default();
+        open.open(0);
+        assert_eq!(open.lock().len(), 0);
+        open.open(5);
+        open.close(9);
+        assert_eq!(open.lock().iter().copied().collect::<Vec<_>>(), vec![5]);
+        open.close(5);
+        assert_eq!(open.lock().len(), 0);
+    }
+
+    #[test]
+    fn submit_failure_maps_device_lost_with_the_generation_and_others_to_backend_failure() {
+        assert_eq!(
+            submit_failure("queue_submit", vk::Result::ERROR_DEVICE_LOST, 7),
+            ContractError::DeviceLost { generation: 7 }
+        );
+        assert_eq!(
+            submit_failure("queue_submit", vk::Result::ERROR_OUT_OF_DEVICE_MEMORY, 7),
+            ContractError::BackendFailure {
+                op: "queue_submit",
+                backend: BackendKind::Vulkan,
+                detail: "ERROR_OUT_OF_DEVICE_MEMORY".into(),
+            }
+        );
+    }
+
+    #[test]
+    fn reject_wait_passes_an_empty_list_and_rejects_the_rest_as_unsupported() {
+        assert_eq!(reject_wait("submit(wait)", &[]), Ok(()));
+        let semaphore = ImportedSemaphoreHandle::__backend_new(1);
+        assert_eq!(
+            reject_wait("submit(wait)", &[semaphore]),
+            Err(ContractError::Unsupported {
+                op: "submit(wait)",
+                backend: BackendKind::Vulkan,
+            })
+        );
     }
 }
 

@@ -197,3 +197,12 @@ ok: all 3 configurations match
 | 同じ表の `memory()` の行（`allocate`・`upload`・`download_blocking` は `Unsupported`、`free` は何もしない） | `allocate`・`upload`・`download_blocking`・`free` は [vulkan-buffer-pool](vulkan-buffer-pool.md) の 1/3 の節のとおり。`download_async` は callback を `Unsupported` で 1 回呼ぶ（変わらない） | `grep -n 'fn allocate\|fn upload\|fn download_blocking\|fn download_async\|fn free' crates/contract/src/backend_vulkan.rs` |
 | 「device の要る試験（4/5）」の表の `memory_and_queue_operations_are_unsupported` の行 | 試験の名前は `allocate_follows_the_limit_and_queue_operations_are_unsupported`。上限が 4 以上なら 4 バイトの `allocate` が通って `free` し、0 なら `InvalidArgument`。`queue().submit` が `Unsupported`、`queue().max_buffer_bytes()` が `limits().max_buffer_bytes` と等しいことは変わらない | `grep -n 'fn allocate_follows_the_limit' crates/contract/tests/backend_vulkan_device.rs` |
 | 「完了の条件の確かめ（5/5）」の表の 2 の行と「今の値の補い（base 048a922c）」の同じ行の試験の本数 | `backend_vulkan::tests` の試験は TASK-327 で増えた。足した試験の一覧は [vulkan-buffer-pool](vulkan-buffer-pool.md) の各節 | `cargo test -p fandhe-silicon-contract --features backend-vulkan --lib backend_vulkan` |
+
+## 今の値の補い（base b57d039）
+
+上の節の値のうち、TASK-598 の 1/5 で変わったもの。上の節の表の行と前の「今の値の補い」の節は作成時の記録のまま書き換えず、現行の値はこの節だけに書く。所在の詳細は [vulkan-command-submit](vulkan-command-submit.md)。
+
+| 節と値 | 今の値 | 確かめ方 |
+| ------ | ------ | -------- |
+| 「device の取得と診断（2/5）」の device の値の表の `queue()` の行 | `create_encoder` は識別子を払い出して device の開いている集合に入れる。`submit` は何も記録しない command buffer を投入して印を返す。`submit_many`・`wait_blocking`・`dispatch_ex` は `Unsupported`、`poll` は `Lost`、`on_complete` は callback を `Lost` で 1 回呼ぶ、`max_buffer_bytes` は `limits()` と同じ値 | `grep -n 'fn submit\|fn create_encoder' crates/contract/src/backend_vulkan.rs` |
+| 「device の要る試験（4/5）」の表の `memory_and_queue_operations_are_unsupported` の行と「今の値の補い（base 6c0ebb63）」の同じ行の `queue().submit` | `Unsupported` の照らしは `queue().dispatch_ex` に置き換わった。`queue().max_buffer_bytes()` が `limits().max_buffer_bytes` と等しいことは変わらない | `grep -n 'dispatch_ex' crates/contract/tests/backend_vulkan_device.rs` |
