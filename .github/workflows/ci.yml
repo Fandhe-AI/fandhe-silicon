@@ -22,10 +22,14 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
-  # PR の古い実行のみ中断する。main への push はコミット SHA 単位のグループにし、待機中の実行も
-  # 置換されないようにする（連続マージ時も各コミットの結果を残す）
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # PR は PR 番号ごと、main への push はブランチの ref ごとのグループにし、どちらも新しい実行で古い実行を中断する
+  # （main は最新の commit の全体実行の結果だけを残し、macOS の runner の枠を空ける）。それ以外のイベントは run ごとの
+  # グループで中断しない（今の on には無いが、足したときに push の実行を巻き込まないため）。
+  # 置き換えられた main の実行は cancelled で終わる。main の赤の通知（main-red-notify.yml）は最新の実行だけで判定するので、
+  # 置き換えられた実行の cancelled は原則として通知しない（cancel の完了時に新しい実行がまだ一覧に現れていないと
+  # 「検証されないまま終わった」として起票されることがあり、新しい実行が成功すると close される）
+  group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.event_name == 'push' && github.ref || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
 
 # 検査ツールの pin の正（単一宣言点）。SHA256 は GitHub リリース資産を実際にダウンロードして
 # 実測し、リリース API の digest と一致することを確認した値（2026-10-07）。
