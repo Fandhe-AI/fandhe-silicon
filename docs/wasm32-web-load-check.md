@@ -299,3 +299,50 @@ make deny (cargo-deny)	make test-wasm-web-load-check	2026-11-02T23:54:15.9395478
 | -- | ----------------- | -------------- |
 | 「glue の export」の節（93 行付近）と完了の条件の確かめの (4) | `wasm_bindgen` の付いた関数は 1 件（`roundtrip_f32`）、`18:` の 1 行 → 8 件（`roundtrip_f32` と 7 名の export。属性の行は 25・34・47・58・79・95・137・147）。7 名の export は TASK-2957 の範囲 | `grep -n wasm_bindgen wasm/crates/glue/src/lib.rs` |
 | 回帰テスト | 偽の node・cargo・wasm-bindgen と本物の node で偽の glue を読む試験は、合成の出力を読むので glue の実物の export の数に依らない。`125 passed, 0 failed`、終了コード 0 | `make test-wasm-web-load-check` |
+
+## 計算の 10 項目の呼び出しと戻りの判定（5/7）
+
+`wasm/node/load-web.mjs` は、在る export のうち計算の 6 名を固定の入力で呼び、戻りの値を結果のキー `"calls"` に書く。本体 `scripts/wasm-web-load-check.sh` は戻りが 0 なら `ok` にする。上の節の「11 項目」「`load-web.mjs` の結果」「行の形」の表と食い違う今の値は、この節の表が示す。
+
+### 10 項目の呼び出しと固定の入力
+
+呼ぶのは、その export が在るときだけ。各項目を別の `try` で 1 回ずつ呼ぶ（1 つの例外で残りを止めない）。scalar と simd は同じ入力で、呼ぶたびに入力と `out` を新しく作る。
+
+| 項目 | 呼び出し | 固定の入力 |
+| ---- | -------- | ---------- |
+| `gemm-scalar-1`・`gemm-simd-1` | `gemm_scalar`・`gemm_simd(a, b, m, k, n, out)` | `m=2`・`k=3`・`n=2`。`a` は `Float32Array` `[1, 2, 3, 4, 5, 6]`、`b` は `Float32Array` `[1, 0, -1, 2, 0, 1]`、`out` は長さ 4 の `Float32Array` |
+| `gemm-scalar-2`・`gemm-simd-2` | 同上 | `m=5`・`k=6`・`n=7`。`a` は長さ 30 の `Float32Array`（`a[i] = (i % 7) - 3`）、`b` は長さ 42 の `Float32Array`（`b[j] = (j % 5) - 2`）、`out` は長さ 35 の `Float32Array` |
+| `topk-scalar`・`topk-simd` | `topk_scalar`・`topk_simd(scores, k, out)` | `scores` は `Float32Array` `[3, -1, 4, 1, -5, 9, 2, 6, -3, 7]`、`k=4`、`out` は長さ 32 の `Uint8Array` |
+| `elementwise-scalar-relu`・`elementwise-simd-relu` | `elementwise_scalar`・`elementwise_simd(op_code, c, a, out)` | `op_code=0`・`c=0`、`a` は `Float32Array` `[-3, -1.5, 0, 1, 2.5, 4]`、`out` は長さ 6 の `Float32Array` |
+| `elementwise-scalar-add`・`elementwise-simd-add` | 同上 | `op_code=1`・`c=2`、`a`・`out` は上と同じ形 |
+
+戻りが 0 以上 4294967295 以下の整数ならその値を書き、整数でない・範囲の外・例外は `"call-failed"` を書く。`out` の中身は読まない・書き出さない。
+
+### `load-web.mjs` の結果の形
+
+計算の export が 1 つでも在るときだけ `"calls"` を置く。
+
+| 場合 | 結果 |
+| ---- | ---- |
+| 初期化の失敗 | `{"init":"failed"}` |
+| 計算の export も `detect_isa_bits` も無い | `{"init":"ok","exports":[...]}` |
+| 計算の export が在り `detect_isa_bits` が無い | `{"init":"ok","exports":[...],"calls":{"<項目>":<u32 または "call-failed">,...}}` |
+| `detect_isa_bits` だけが在る | `{"init":"ok","exports":[...,"detect_isa_bits"],"detect_isa_bits":<u32 または "call-failed">}` |
+| 計算の export と `detect_isa_bits` が在る | 上の 2 つのキーを両方持つ |
+
+`"calls"` のキーの集合は、在る計算の export に対応する項目の名前とぴったり同じでなければならない。外れ（欠け・余り・知らない名前・object でない・負・`true`・小数・4294967296・文字列・`null`）は終了コード 2 になる。
+
+### 判定
+
+| 場合 | ラベル | 行の末尾 |
+| ---- | ------ | -------- |
+| export が無い | `not-run` | `reason=missing-export` |
+| 戻りが 0 | `ok` | `value=0` |
+| 戻りが 0 でない整数 | `ng` | `value=<戻り>` |
+| `"call-failed"` | `ng` | `reason=call-failed` |
+
+`no-call-rule` の理由は出なくなった。出力の値は読まない・比べない。7 名がそろい戻りがすべて 0 で `detect_isa_bits` が組に合うと、4 組とも `summary: combos=4 items=44 ok=44 ng=0 not-run=0` で終了コード 0 になる。
+
+### 確かめ方
+
+`make test-wasm-web-load-check` の最終行は `test-wasm-web-load-check: 154 passed, 0 failed`（記録時点のコミット a268473）。本体の実物（`make wasm-web-load-check`）は CI から呼ばないので、この節では流していない。

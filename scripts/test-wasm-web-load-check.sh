@@ -191,13 +191,72 @@ setres_isa '"call-failed"' '"call-failed"'
 w --from-dir "${fx}"
 expect "4 call-failed" 1 "label=ng reason=call-failed" "ng=4"
 
-# 5. 7 名とも在り値も合う: 計算の 40 項目は not-run
-setres '{"init":"ok","exports":['"${ALL7}"'],"detect_isa_bits":0}' release-scalar wasm-size-scalar
-printf '{"init":"ok","exports":[%s],"detect_isa_bits":1}\n' "${ALL7}" >"${res}/release-simd128.json"
+# 5. 7 名とも在り、計算の 10 項目の戻りがどれも 0 で detect_isa_bits も合う
+ITEMS10="gemm-scalar-1 gemm-scalar-2 gemm-simd-1 gemm-simd-2 topk-scalar topk-simd elementwise-scalar-relu elementwise-scalar-add elementwise-simd-relu elementwise-simd-add"
+# mkcalls <項目の名前=値>...: 10 項目すべてが 0 の calls の本文を作り、指定の項目だけ値を替える（値は JSON のまま）。
+mkcalls() {
+  local it ov v out=""
+  for it in ${ITEMS10}; do
+    v=0
+    for ov in "$@"; do
+      if [ "${ov%%=*}" = "${it}" ]; then v="${ov#*=}"; fi
+    done
+    out="${out}${out:+,}\"${it}\":${v}"
+  done
+  printf '%s' "${out}"
+}
+# setres_all <scalar の calls の本文> <simd128 の calls の本文>: 7 名がそろう結果を 4 組に書く。
+setres_all() {
+  rm -f "${res}"/*.json
+  printf '{"init":"ok","exports":[%s],"detect_isa_bits":0,"calls":{%s}}\n' "${ALL7}" "$1" >"${res}/release-scalar.json"
+  printf '{"init":"ok","exports":[%s],"detect_isa_bits":0,"calls":{%s}}\n' "${ALL7}" "$1" >"${res}/wasm-size-scalar.json"
+  printf '{"init":"ok","exports":[%s],"detect_isa_bits":1,"calls":{%s}}\n' "${ALL7}" "$2" >"${res}/release-simd128.json"
+  printf '{"init":"ok","exports":[%s],"detect_isa_bits":1,"calls":{%s}}\n' "${ALL7}" "$2" >"${res}/wasm-size-simd128.json"
+}
+ZERO10="$(mkcalls)"
+setres_all "${ZERO10}" "${ZERO10}"
+w --from-dir "${fx}"
+expect "5 all exports present" 0 "summary: combos=4 items=44 ok=44 ng=0 not-run=0" "item: combo=release-scalar item=gemm-scalar-1 export=gemm_scalar label=ok value=0" "!no-call-rule" "!FAILED:"
+check "5 forty-four ok rows" "$([ "$(grep -c 'label=ok' "${OUT_F}")" = 44 ] && echo 0 || echo 1)"
+
+# 5b. 1 つの組の 1 項目が 1
+setres_all "$(mkcalls gemm-scalar-1=1)" "${ZERO10}"
+w --from-dir "${fx}"
+expect "5b one item returns 1" 1 "item: combo=release-scalar item=gemm-scalar-1 export=gemm_scalar label=ng value=1" "item: combo=wasm-size-scalar item=gemm-scalar-1 export=gemm_scalar label=ng value=1" "ok=42 ng=2 not-run=0" "FAILED:"
+
+# 5c. 1 項目が call-failed
+setres_all "${ZERO10}" "$(mkcalls 'topk-simd="call-failed"')"
+w --from-dir "${fx}"
+expect "5c one item call-failed" 1 "item: combo=release-simd128 item=topk-simd export=topk_simd label=ng reason=call-failed" "ok=42 ng=2 not-run=0"
+
+# 5d. 一部の export だけ在る
+setres '{"init":"ok","exports":["gemm_scalar","detect_isa_bits"],"detect_isa_bits":0,"calls":{"gemm-scalar-1":0,"gemm-scalar-2":0}}' release-scalar wasm-size-scalar
+printf '{"init":"ok","exports":["gemm_scalar","detect_isa_bits"],"detect_isa_bits":1,"calls":{"gemm-scalar-1":0,"gemm-scalar-2":0}}\n' >"${res}/release-simd128.json"
 cp "${res}/release-simd128.json" "${res}/wasm-size-simd128.json"
 w --from-dir "${fx}"
-expect "5 all exports present" 1 "summary: combos=4 items=44 ok=4 ng=0 not-run=40" "reason=no-call-rule" "FAILED:"
-check "5 forty no-call-rule rows" "$([ "$(grep -c 'reason=no-call-rule' "${OUT_F}")" = 40 ] && echo 0 || echo 1)"
+expect "5d partial exports" 1 "summary: combos=4 items=44 ok=12 ng=0 not-run=32" "item: combo=release-scalar item=gemm-scalar-2 export=gemm_scalar label=ok value=0" "item: combo=release-scalar item=gemm-simd-1 export=gemm_simd label=not-run reason=missing-export"
+
+# 5e. 壊れた calls
+for case_json in \
+  '{"init":"ok","exports":["gemm_scalar"]}' \
+  '{"init":"ok","exports":[],"calls":{}}' \
+  '{"init":"ok","exports":["detect_isa_bits"],"detect_isa_bits":0,"calls":{"gemm-scalar-1":0}}' \
+  '{"init":"ok","exports":["gemm_scalar"],"calls":{"gemm-scalar-1":0}}' \
+  '{"init":"ok","exports":["gemm_scalar"],"calls":{"gemm-scalar-1":0,"gemm-scalar-2":0,"gemm-simd-1":0}}' \
+  '{"init":"ok","exports":["gemm_scalar"],"calls":{"gemm-scalar-1":0,"bogus":0}}' \
+  '{"init":"ok","exports":["gemm_scalar"],"calls":{"gemm-scalar-1":0,"gemm-scalar-2":0,"detect-isa-bits":0}}' \
+  '{"init":"ok","exports":["gemm_scalar"],"calls":[]}' \
+  '{"init":"ok","exports":["gemm_scalar"],"calls":"x"}' \
+  '{"init":"ok","exports":["gemm_scalar"],"calls":{"gemm-scalar-1":-1,"gemm-scalar-2":0}}' \
+  '{"init":"ok","exports":["gemm_scalar"],"calls":{"gemm-scalar-1":true,"gemm-scalar-2":0}}' \
+  '{"init":"ok","exports":["gemm_scalar"],"calls":{"gemm-scalar-1":0.5,"gemm-scalar-2":0}}' \
+  '{"init":"ok","exports":["gemm_scalar"],"calls":{"gemm-scalar-1":4294967296,"gemm-scalar-2":0}}' \
+  '{"init":"ok","exports":["gemm_scalar"],"calls":{"gemm-scalar-1":"0","gemm-scalar-2":0}}' \
+  '{"init":"ok","exports":["gemm_scalar"],"calls":{"gemm-scalar-1":null,"gemm-scalar-2":0}}'; do
+  setres "${case_json}"
+  w --from-dir "${fx}"
+  expect "5e broken calls ${case_json}" 2 "error:" "!summary:"
+done
 
 # 6. 初期化の失敗
 setres '{"init":"failed"}'
@@ -487,11 +546,13 @@ expect "b13 from-dir needs no cargo" 1 "summary: combos=4 items=44 ok=0 ng=0 not
 check "b13 no cargo call" "$([ ! -s "${FAKE_BLOG}" ] && echo 0 || echo 1)"
 
 # ---- 本物の node で load-web.mjs を直接流す ----
-# 偽の glue は ESM（package.json の type で明示）。計算の 6 名は呼ばれたら 97 で終わり、マーカーを書く。
+# 偽の glue は ESM（package.json の type で明示）。計算の 6 名は受けた引数の型と長さを照らして 0 か 1 を返し、
+# 呼ばれた名前と引数を記録のファイルに書く。
 
 real_dir="${work}/real"
 mkdir -p "${real_dir}"
-marker="${real_dir}/called"
+calllog="${real_dir}/calls.log"
+export FAKE_CALL_LOG="${calllog}"
 
 # mkglue <名前> <glue の本文>: 組のディレクトリを新しく作りパスを gd に入れる。
 gd=""
@@ -504,15 +565,45 @@ mkglue() {
 }
 
 INIT_OK='export function initSync(arg) { if (typeof arg !== "object" || !(arg.module instanceof Uint8Array) || arg.module.length !== 3) throw new Error("bad init"); }'
-COMPUTE="$(for f in gemm_scalar gemm_simd topk_scalar topk_simd elementwise_scalar elementwise_simd; do
-  printf 'export function %s() { import("node:fs").then((m) => m.writeFileSync("%s", "x")); process.exit(97); }\n' "${f}" "${marker}"
-done)"
+FAKE_HELPERS='import fs from "node:fs";
+const d = (x) => (ArrayBuffer.isView(x) ? x.constructor.name + "[" + Array.from(x).join(",") + "]" : String(x));
+const rec = (name, args) => fs.appendFileSync(process.env.FAKE_CALL_LOG, name + " " + args.map(d).join(" ") + "\n");
+const isF = (x, n) => x instanceof Float32Array && x.length === n;
+const gemmOk = (a) => a.length === 6 && ((a[2] === 2 && a[3] === 3 && a[4] === 2) || (a[2] === 5 && a[3] === 6 && a[4] === 7)) && isF(a[0], a[2] * a[3]) && isF(a[1], a[3] * a[4]) && isF(a[5], a[2] * a[4]);
+const topkOk = (a) => a.length === 3 && isF(a[0], 10) && a[1] === 4 && a[2] instanceof Uint8Array && a[2].length === 32;
+const elemOk = (a) => a.length === 4 && (a[0] === 0 || a[0] === 1) && isF(a[2], 6) && isF(a[3], 6);
+const code = (ok) => (ok ? 0 : 1);'
+
+# mkfake <名前> <spec...>: 偽の glue を作る。spec は `関数名`（引数を照らして 0/1 を返す）・`関数名=throw`・`関数名=ret:<式>`。
+mkfake() {
+  local name="$1" sp fn chk="" body="" nm
+  shift
+  for sp in "$@"; do
+    nm="${sp%%=*}"
+    case "${nm}" in
+      gemm_*) chk=gemmOk ;;
+      topk_*) chk=topkOk ;;
+      elementwise_*) chk=elemOk ;;
+    esac
+    case "${sp}" in
+      detect_isa_bits) fn="export function detect_isa_bits() { return 1; }" ;;
+      *=throw) fn="export function ${nm}(...a) { rec(\"${nm}\", a); throw new Error(\"boom\"); }" ;;
+      *=ret:*) fn="export function ${nm}(...a) { rec(\"${nm}\", a); return ${sp#*=ret:}; }" ;;
+      *) fn="export function ${nm}(...a) { rec(\"${nm}\", a); return code(${chk}(a)); }" ;;
+    esac
+    body="${body}
+${fn}"
+  done
+  mkglue "${name}" "${INIT_OK}
+${FAKE_HELPERS}${body}"
+}
+ALL7_SPEC="gemm_scalar gemm_simd topk_scalar topk_simd elementwise_scalar elementwise_simd detect_isa_bits"
 
 # runreal <glue のディレクトリ>: load-web.mjs を流し、結果を rjson に入れる。
 rjson=""
 runreal() {
   rc=0
-  rm -f "${real_dir}/out.json"
+  rm -f "${real_dir}/out.json" "${calllog}"
   "${REAL_NODE}" "${NODE_SCRIPT}" "$1" "${real_dir}/out.json" >"${OUT_F}" 2>"${ERR_F}" </dev/null || rc=$?
   rjson="$(cat "${real_dir}/out.json" 2>/dev/null || true)"
 }
@@ -530,13 +621,46 @@ print(0 if a==b else 1)' "${rjson:-null}" "$2" 2>/dev/null || echo 1)"
   fi
 }
 
-rm -f "${marker}"
-mkglue all7 "${INIT_OK}
-${COMPUTE}
-export function detect_isa_bits() { return 1; }"
+# shellcheck disable=SC2086
+mkfake all7 ${ALL7_SPEC}
 runreal "${gd}"
-realeq "r1 all seven exports" '{"init":"ok","exports":["gemm_scalar","gemm_simd","topk_scalar","topk_simd","elementwise_scalar","elementwise_simd","detect_isa_bits"],"detect_isa_bits":1}'
-check "r1 compute exports not called" "$([ ! -e "${marker}" ] && echo 0 || echo 1)"
+realeq "r1 all seven exports" '{"init":"ok","exports":["gemm_scalar","gemm_simd","topk_scalar","topk_simd","elementwise_scalar","elementwise_simd","detect_isa_bits"],"detect_isa_bits":1,"calls":{"gemm-scalar-1":0,"gemm-scalar-2":0,"gemm-simd-1":0,"gemm-simd-2":0,"topk-scalar":0,"topk-simd":0,"elementwise-scalar-relu":0,"elementwise-scalar-add":0,"elementwise-simd-relu":0,"elementwise-simd-add":0}}'
+cat >"${real_dir}/expected.log" <<'EOF_LOG'
+gemm_scalar Float32Array[1,2,3,4,5,6] Float32Array[1,0,-1,2,0,1] 2 3 2 Float32Array[0,0,0,0]
+gemm_scalar Float32Array[-3,-2,-1,0,1,2,3,-3,-2,-1,0,1,2,3,-3,-2,-1,0,1,2,3,-3,-2,-1,0,1,2,3,-3,-2] Float32Array[-2,-1,0,1,2,-2,-1,0,1,2,-2,-1,0,1,2,-2,-1,0,1,2,-2,-1,0,1,2,-2,-1,0,1,2,-2,-1,0,1,2,-2,-1,0,1,2,-2,-1] 5 6 7 Float32Array[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]
+gemm_simd Float32Array[1,2,3,4,5,6] Float32Array[1,0,-1,2,0,1] 2 3 2 Float32Array[0,0,0,0]
+gemm_simd Float32Array[-3,-2,-1,0,1,2,3,-3,-2,-1,0,1,2,3,-3,-2,-1,0,1,2,3,-3,-2,-1,0,1,2,3,-3,-2] Float32Array[-2,-1,0,1,2,-2,-1,0,1,2,-2,-1,0,1,2,-2,-1,0,1,2,-2,-1,0,1,2,-2,-1,0,1,2,-2,-1,0,1,2,-2,-1,0,1,2,-2,-1] 5 6 7 Float32Array[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]
+topk_scalar Float32Array[3,-1,4,1,-5,9,2,6,-3,7] 4 Uint8Array[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]
+topk_simd Float32Array[3,-1,4,1,-5,9,2,6,-3,7] 4 Uint8Array[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]
+elementwise_scalar 0 0 Float32Array[-3,-1.5,0,1,2.5,4] Float32Array[0,0,0,0,0,0]
+elementwise_scalar 1 2 Float32Array[-3,-1.5,0,1,2.5,4] Float32Array[0,0,0,0,0,0]
+elementwise_simd 0 0 Float32Array[-3,-1.5,0,1,2.5,4] Float32Array[0,0,0,0,0,0]
+elementwise_simd 1 2 Float32Array[-3,-1.5,0,1,2.5,4] Float32Array[0,0,0,0,0,0]
+EOF_LOG
+check "r1 ten calls with fixed inputs" "$([ "$(sort "${calllog}")" = "$(sort "${real_dir}/expected.log")" ] && echo 0 || echo 1)"
+check "r1 ten call lines" "$([ "$(wc -l <"${calllog}" | tr -d ' ')" = 10 ] && echo 0 || echo 1)"
+
+# r1b 1 名が例外を投げても残りは呼ばれる
+mkfake throwtopk gemm_scalar gemm_simd topk_scalar topk_simd=throw elementwise_scalar elementwise_simd detect_isa_bits
+runreal "${gd}"
+realeq "r1b one throwing export" '{"init":"ok","exports":["gemm_scalar","gemm_simd","topk_scalar","topk_simd","elementwise_scalar","elementwise_simd","detect_isa_bits"],"detect_isa_bits":1,"calls":{"gemm-scalar-1":0,"gemm-scalar-2":0,"gemm-simd-1":0,"gemm-simd-2":0,"topk-scalar":0,"topk-simd":"call-failed","elementwise-scalar-relu":0,"elementwise-scalar-add":0,"elementwise-simd-relu":0,"elementwise-simd-add":0}}'
+check "r1b rest still called" "$([ "$(wc -l <"${calllog}" | tr -d ' ')" = 10 ] && echo 0 || echo 1)"
+
+# r1c 戻りの値の照らし（1 はそのまま、ほかは call-failed）
+for case in "one:1:1" "neg:-1:call" "nan:NaN:call" "frac:0.5:call" "big:4294967296:call" "str:'0':call" "undef:undefined:call"; do
+  rv="${case#*:}"
+  rv="${rv%:*}"
+  want="${case##*:}"
+  if [ "${want}" = call ]; then want='"call-failed"'; fi
+  mkfake "ret_${case%%:*}" "gemm_scalar=ret:${rv}"
+  runreal "${gd}"
+  realeq "r1c return ${case%%:*}" '{"init":"ok","exports":["gemm_scalar"],"calls":{"gemm-scalar-1":'"${want}"',"gemm-scalar-2":'"${want}"'}}'
+done
+
+# r1d 一部の export だけ
+mkfake some gemm_simd elementwise_scalar
+runreal "${gd}"
+realeq "r1d some exports" '{"init":"ok","exports":["gemm_simd","elementwise_scalar"],"calls":{"gemm-simd-1":0,"gemm-simd-2":0,"elementwise-scalar-relu":0,"elementwise-scalar-add":0}}'
 
 for case in "neg:-1" "nan:NaN" "frac:0.5" "big:4294967296" "inf:Infinity" "str:'1'"; do
   mkglue "bad_${case%%:*}" "${INIT_OK}
@@ -562,9 +686,9 @@ realeq "r4 detect_isa_bits returns undefined" '{"init":"ok","exports":["detect_i
 
 mkglue partial "${INIT_OK}
 export function roundtrip_f32() { return 0; }
-export function gemm_scalar() { process.exit(97); }"
+export function gemm_scalar() { return 0; }"
 runreal "${gd}"
-realeq "r5 partial exports" '{"init":"ok","exports":["gemm_scalar"]}'
+realeq "r5 partial exports" '{"init":"ok","exports":["gemm_scalar"],"calls":{"gemm-scalar-1":0,"gemm-scalar-2":0}}'
 
 mkglue initthrows 'export function initSync() { throw new Error("secret-detail"); }'
 runreal "${gd}"
