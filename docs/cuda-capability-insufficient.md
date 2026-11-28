@@ -360,3 +360,14 @@ $ gh run view 46095998890 --job 140827343034 --log | grep -oE 'test (backend_cud
 | 3/5 | パイプラインの生成で能力の要求を照らしてから作る | #8529 |
 | 4/5 | dispatch の記録でパイプラインの要求を当て直す | #8530 |
 | 5/5 | 完了の条件の確かめ | #8531 |
+
+## 今の値の補い（base 7cb3d6eb）
+
+3/5 の節の試験の表と既存の節は書き換えない。以下は base `7cb3d6eb` のコードと試験の事実（TASK-178）。
+
+| 表の行 | 今の値 |
+| ------ | ------ |
+| `pipeline_request_checks_declarations_input_slots_then_capability` の「順 2〜5 の外れ方」 | 入力の分類（順 3）と `slots` の重複（順 4）のどちらが先に返るかは、この試験が照らさない。照らす組は、宣言の誤りが先に返る組、`Msl` と一意の `slots` の `ArtifactRejected`、`CudaC` と重複の `InvalidArgument`、能力の不足の組 |
+| `pipeline_request_names_the_cuda_table_values` の最初の 1 件で止まる照らし | `feature`・`required`・`actual` の全部を `assert_eq!` で照らす（`feature` が `FEATURE_EXPERIMENTAL_MESH_SHADER`、`required` が `S1`、`actual` が `Unsupported`） |
+
+測ったコマンド: `cargo test -p fandhe-silicon-contract --features backend-cuda,fault-injection --lib pipeline_request_`（2 本 ok）
