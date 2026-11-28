@@ -3874,6 +3874,9 @@ mod imp {
     use fandhe_silicon_core::memory::{
         BufferHandle, BufferUsage, MemoryOps, UsageRole, validate_allocation_size,
     };
+    use fandhe_silicon_core::validation::{
+        ValidationCallback, ValidationIntake, ValidationReporter,
+    };
     use objc2::rc::Retained;
     use objc2::runtime::{NSObjectProtocol, ProtocolObject};
     use objc2::sel;
@@ -4226,6 +4229,8 @@ mod imp {
         /// 模擬のロストの状態（理由とコールバック）。
         #[cfg(feature = "fault-injection")]
         lost: super::LostState,
+        /// 検証の報告の受け口。登録を保持するだけで、報告は出さない。
+        validation: ValidationReporter,
         /// 作るときに指定された所有形態。
         ownership: DeviceOwnership,
         /// `MTLDevice::name` の文字列。
@@ -4840,6 +4845,7 @@ mod imp {
                 generation: AtomicU64::new(generation),
                 #[cfg(feature = "fault-injection")]
                 lost: super::LostState::default(),
+                validation: ValidationReporter::new(),
                 ownership: DeviceOwnership::ProductIndependent,
                 adapter_name,
                 limits,
@@ -5339,6 +5345,14 @@ mod imp {
     impl DeviceLostNotify for MetalDevice {
         fn set_lost_callback(&self, callback: LostCallback) {
             self.lost.set_callback(callback);
+        }
+    }
+
+    /// 検証の報告の受け口の登録を受け付けて保持し、登録済みなら置き換える。
+    /// この背後実装は報告を出さないので、登録した関数は呼ばれない（TASK-595）。
+    impl ValidationIntake for MetalDevice {
+        fn set_validation_callback(&self, callback: ValidationCallback) {
+            self.validation.set_callback(callback);
         }
     }
 
@@ -7132,6 +7146,18 @@ mod imp {
         }
     }
 
+    /// 検証の報告の受け口の型の照らし。device には触らない（TASK-595）。
+    #[cfg(test)]
+    mod validation_intake_tests {
+        use super::*;
+
+        #[test]
+        fn the_metal_device_takes_a_validation_callback() {
+            fn takes<T: ValidationIntake>() {}
+            takes::<MetalDevice>();
+        }
+    }
+
     #[cfg(test)]
     mod tests {
         use super::*;
@@ -7730,6 +7756,43 @@ mod imp {
 
         fn submit_empty(device: &MetalDevice) -> SubmitToken {
             device.submit(device.create_encoder(), &[]).expect("submit")
+        }
+
+        // CMD-85
+        /// 通常の操作では、登録した検証の報告の関数は呼ばれない。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn the_validation_callback_is_not_called_by_normal_operations() {
+            let device = new_device();
+            let mut counts: Vec<Arc<AtomicU64>> = Vec::new();
+            for _ in 0..2 {
+                let count = Arc::new(AtomicU64::new(0));
+                counts.push(Arc::clone(&count));
+                let c = Arc::clone(&count);
+                let callback: ValidationCallback = Box::new(move |_| {
+                    c.fetch_add(1, Ordering::SeqCst);
+                });
+                ValidationIntake::set_validation_callback(&device, callback);
+                let usage = BufferUsage::STORAGE | BufferUsage::UPLOAD | BufferUsage::DOWNLOAD;
+                let h = device.allocate(16, usage).expect("allocate");
+                device.upload(&h, 0, &[0u8; 16]).expect("upload");
+                let token = submit_empty(&device);
+                let started = std::time::Instant::now();
+                while device.poll(token) != CompletionState::Complete {
+                    assert!(
+                        started.elapsed() < std::time::Duration::from_secs(30),
+                        "submission did not complete"
+                    );
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                device.on_complete(token, Box::new(move |_state| {}));
+                device.free(h);
+                for c in &counts {
+                    assert_eq!(c.load(Ordering::SeqCst), 0);
+                }
+                assert_eq!(device.validation.delivered_count(), 0);
+                assert_eq!(device.validation.undelivered_count(), 0);
+            }
         }
 
         /// TASK-595。`submit` の中で駆動される経路を決定的に通す。
