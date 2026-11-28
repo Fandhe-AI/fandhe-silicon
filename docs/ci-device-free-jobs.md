@@ -277,3 +277,11 @@ python3 が無い場合の終了コード 2 を確かめるケースは無い。
 | 節 | 記録の値 → 今の値 | 測ったコマンド |
 | -- | ----------------- | -------------- |
 | 上の `make build-profiles` の行 | `NATIVE_SETS` の組に `backend-metal,fault-injection` が加わる | `grep -n '"backend-metal,fault-injection"' scripts/build-profiles.sh` |
+
+## 今の値の補い（base ed14c49）
+
+記録時点の表と既存の節は書き換えない。以下は base `ed14c49` に本 PR の変更を当てた今の値（実行環境は GPU なしの Linux）。
+
+| 節 | 記録の値 → 今の値 | 測ったコマンド |
+| -- | ----------------- | -------------- |
+| `ci.yml` が呼ぶ検査と make ターゲットの対応の `deny` の `make test-session-record-check`・`make test-metal-session` の 2 行 | `deny` も呼ぶ（「上記 `test-hooks` と同じ回帰テスト」）→ `deny` からは外れ、`test-hooks`（`ubuntu-latest`・`macos-latest`）だけが呼ぶ。どちらも合成 fixture・偽のコマンドの試験でツールチェーンに依らず、同じ `ubuntu-latest` の 2 つのジョブで同じ件数（passed 146・298）だった。check 名・`ci-complete` の `needs` は変えていない | `grep -n -E 'run: make test-(session-record-check\|metal-session)' .github/workflows/ci.yml` |

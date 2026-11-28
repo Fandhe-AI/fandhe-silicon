@@ -2,7 +2,7 @@
 # session-record-check.sh の回帰テスト（spec TASK-19 のポインタ）。
 # 一時ディレクトリの fixture（合成のダミー値）で、終了コード・標準出力・標準エラーの文言・
 # 違反の件数・入力の値の秘匿・入力を変更しないことを確かめる。
-# 呼び出し元: `make test-session-record-check`（直接実行も可。CI の `deny` ジョブも呼ぶ）。
+# 呼び出し元: `make test-session-record-check`（直接実行も可。CI の `test-hooks` ジョブ〔ubuntu・macOS〕も呼ぶ）。
 #
 # 判定は「終了コード + 標準出力 + 標準エラーの部分一致 + FAILED の件数」で行う。終了コードだけでは
 # 別の理由で落ちても気付けず、検査が素通りする退行（fail-open）を見逃すため。

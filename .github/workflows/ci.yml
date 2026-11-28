@@ -195,8 +195,8 @@ jobs:
   # 一覧と項目の対応の検査の回帰テスト（`make test-inventory-trace-check`。合成 fixture だけで submodule 不要）も同様に追加実行する。
   # 形式の問合せの鍵の表の突き合わせの検査の回帰テスト（`make test-texture-format-key-check`。合成の入力だけで submodule 不要。cargo で example の出力の形も確かめる）も同様に追加実行する。検査本体（`scripts/texture-format-key-check.sh`）は引数が要り入力が private 側にあるため流さない。
   # 機能の問合せの鍵の一覧の突き合わせの検査の回帰テスト（`make test-feature-key-check`。合成の入力だけで submodule 不要。cargo で example の出力の形も確かめる）も同様に追加実行する。検査本体（`make feature-key-check`）は入力が private 側にあるため流さない。
-  # 回ごとの記録の形の検査の回帰テスト（`make test-session-record-check`。合成 fixture だけ）も同様に追加実行する。
-  # Metal の実機の回の手順のスクリプトの回帰テスト（`make test-metal-session`。macOS のコマンドは偽のコマンドで差し替える）も同様に追加実行する。
+  # 回ごとの記録の形の検査の回帰テスト（`make test-session-record-check`）と Metal の実機の回の手順のスクリプトの回帰テスト（`make test-metal-session`）は、
+  # 同じ ubuntu-latest で同じ make ターゲットを流す `test-hooks` ジョブが受け持つので、ここでは流さない（ツールチェーンに依らない合成 fixture・偽のコマンドの試験）。
   # 試験の枠の記録から集計を出す道具と `make verify` の記録の扱いの回帰テスト（`make test-record-summary`。合成の部品と偽の cargo）も同様に追加実行する。
   # CI の枠の検査（`make ci-frame-check`。本ファイルを入力にする）とその回帰テスト（`make test-ci-frame-check`。合成 fixture だけ）も同様に追加実行する。
   # 公開 API の wgpu 系の参照の検査（`make public-api-check`。走査した公開アイテムの数が `scanned:` / `record:` の行としてジョブのログに残る）とその回帰テスト（`make test-public-api-check`。一時 workspace の実物の rustdoc の JSON）も同様に追加実行する。
@@ -312,9 +312,6 @@ jobs:
       - name: make test-feature-key-check
         run: make test-feature-key-check
 
-      - name: make test-session-record-check
-        run: make test-session-record-check
-
       - name: make test-perf-record-check
         run: make test-perf-record-check
 
@@ -326,9 +323,6 @@ jobs:
 
       - name: make test-ci-frame-check
         run: make test-ci-frame-check
-
-      - name: make test-metal-session
-        run: make test-metal-session
 
       - name: make test-wasm-node-check
         # Node での照合の土台（scripts/wasm-node-check.sh）の回帰テスト。偽の node・wasm-bindgen で差し替える。ジョブを増やさず deny ジョブで流す
