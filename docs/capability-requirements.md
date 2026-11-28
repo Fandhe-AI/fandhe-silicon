@@ -267,3 +267,13 @@ make public-api-check public-api-sdk-check public-name-check public-api-webgpu-c
 | 2/4 | #8516 | パイプラインが持つ要求と compute の口 |
 | 3/4 | #8517 | 描画のパイプラインの要求と描画の口 |
 | 4/4 | #8518 | 完了の条件の確かめ |
+
+## 今の値の補い（base afd723c）
+
+記録時点の表と既存の節は書き換えない。以下は base `afd723c` に対するこの変更の後の今の値。所在は [cuda-capability-insufficient](cuda-capability-insufficient.md) の 3/5 の節（TASK-178）。
+
+| 表の行 | 前の値 → 今の値 | 照らす試験 |
+| ------ | --------------- | ---------- |
+| CUDA の `ComputeOps` の `create_pipeline_with_requirements` | 既定の本体を継ぐ → 上書きする。ロスト、宣言の誤り、入力の分類、`slots` の重複、能力の順に照らしてから作り、不足は最初の 1 件の `CapabilityInsufficient` で返す | `pipeline_request_checks_declarations_input_slots_then_capability` |
+| CUDA の `create_pipeline` の照らす順 | 変わらない（空の宣言では能力を問い合わせない） | `pipeline_request_checks_declarations_input_slots_then_capability` |
+| CUDA で作るパイプラインの印が持つ要求の列 | 空 → 宣言をまとめた列 | `create_pipeline_with_requirements_creates_a_pipeline_holding_the_merged_requirements`（device の要る試験） |

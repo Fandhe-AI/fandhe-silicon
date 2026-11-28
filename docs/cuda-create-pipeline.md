@@ -223,3 +223,12 @@ make deny (cargo-deny): success
 | 表の行 | 前の値 → 今の値 | 照らす試験 |
 | ------ | --------------- | ---------- |
 | 「NVRTC のコンパイルとパイプラインの表（2/4）」の失敗の表の、ドライバのそのほかの失敗（不正なアドレスを含む） | `BackendFailure { op: "cuModuleLoadData" / "cuModuleGetFunction" }` → sticky error の 11 の値は、成果物の分類より先に、移した後の世代の `DeviceLost { generation }` で device をロストへ移す。ほかは前の値のまま | `a_sticky_error_on_each_call_path_returns_device_lost_and_notifies_once`（device の要る試験） |
+
+## 今の値の補い（base afd723c）
+
+記録時点の表と既存の節は書き換えない。以下は base `afd723c` に対するこの変更の後の今の値。所在は [cuda-capability-insufficient](cuda-capability-insufficient.md) の 3/5 の節（TASK-178）。
+
+| 表の行 | 前の値 → 今の値 | 照らす試験 |
+| ------ | --------------- | ---------- |
+| 「入力の分類と配置の検査（1/4）」の `create_pipeline` が照らす順 | 変わらない。`create_pipeline_with_requirements` は、入力の分類と `slots` の重複の後、NUL のバイトの前に能力を照らす | `pipeline_request_checks_declarations_input_slots_then_capability` |
+| 作るパイプラインの印 | 要求の列が空 → `create_pipeline_with_requirements` で作ると宣言をまとめた列を持つ | `create_pipeline_with_requirements_creates_a_pipeline_holding_the_merged_requirements`（device の要る試験） |

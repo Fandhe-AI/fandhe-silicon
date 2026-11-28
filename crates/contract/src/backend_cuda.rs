@@ -102,6 +102,9 @@ use fandhe_silicon_core::capability::{
     BackendKind, Capabilities, CapabilityEvidence, CapabilityLevel, CapabilityQuery, FeatureId,
     LimitsTable,
 };
+use fandhe_silicon_core::capability_requirement::{
+    Requirement, check_requirements, merge_requirements,
+};
 use fandhe_silicon_core::capability_table::{FeatureRow, query_from_table};
 use fandhe_silicon_core::device::{
     __backend_next_device_id, Device, DeviceDiagnostics, DeviceOwnership, DeviceProvider,
@@ -1022,6 +1025,22 @@ fn check_unique_slots(slots: &[u32]) -> Result<(), ContractError> {
         }
     }
     Ok(())
+}
+
+/// 能力の要求つきの生成の受け付け。宣言の誤り、入力の分類、`slots` の重複、能力の順に照らす。
+/// 下位の API は呼ばない。`CudaDevice::create_pipeline_requiring` が NVRTC と下位の呼び出しの前に呼ぶ。
+/// 通れば受け付けた入力と、宣言をまとめた要求の列を返す（TASK-178）。
+fn accept_pipeline_request<'a, C: Capabilities + ?Sized>(
+    caps: &C,
+    input: &PipelineInput<'a>,
+    layout: &BindingLayout,
+    requirements: &[Requirement],
+) -> Result<(AcceptedInput<'a>, Vec<Requirement>), ContractError> {
+    let merged = merge_requirements(&[], requirements)?;
+    let accepted = classify_pipeline_input(input)?;
+    check_unique_slots(&layout.slots)?;
+    check_requirements(caps, &merged)?;
+    Ok((accepted, merged))
 }
 
 /// ソースと入口名に NUL のバイトが無いことを照らす。下位の API へ文字列を渡す前の検査で、
@@ -3902,10 +3921,34 @@ impl ComputeOps for CudaDevice {
         input: PipelineInput<'_>,
         layout: &BindingLayout,
     ) -> Result<PipelineHandle, ContractError> {
+        self.create_pipeline_requiring(input, layout, &[])
+    }
+
+    /// 照らす順は、ロスト、宣言の誤り、入力の分類、`slots` の重複、能力、NUL のバイトと NVRTC。
+    /// 通れば、宣言をまとめた要求の列を印に持たせる。不足は最初の 1 件の `CapabilityInsufficient` で、
+    /// 下位の API を呼ばずに返す（TASK-178）。
+    fn create_pipeline_with_requirements(
+        &self,
+        input: PipelineInput<'_>,
+        layout: &BindingLayout,
+        requirements: &[Requirement],
+    ) -> Result<PipelineHandle, ContractError> {
+        self.create_pipeline_requiring(input, layout, requirements)
+    }
+}
+
+impl CudaDevice {
+    /// `create_pipeline` と `create_pipeline_with_requirements` の共通の本体。
+    /// `requirements` が空なら能力を問い合わせない。
+    fn create_pipeline_requiring(
+        &self,
+        input: PipelineInput<'_>,
+        layout: &BindingLayout,
+        requirements: &[Requirement],
+    ) -> Result<PipelineHandle, ContractError> {
         let _deliver = self.lost_delivery();
         self.check_not_lost()?;
-        let accepted = classify_pipeline_input(&input)?;
-        check_unique_slots(&layout.slots)?;
+        let (accepted, merged) = accept_pipeline_request(self, &input, layout, requirements)?;
         let (ptx, entry_point) = module_input(accepted, |source| self.compile_with_nvrtc(source))?;
         let ctx = self.stream.context();
         let (module, function) = guard_pipeline_panic(|| {
@@ -3958,7 +4001,9 @@ impl ComputeOps for CudaDevice {
                 _module: module,
             },
         );
-        Ok(PipelineHandle::__backend_new(id, self.id))
+        Ok(PipelineHandle::__backend_new_with_requirements(
+            id, self.id, merged,
+        ))
     }
 }
 
@@ -4230,6 +4275,7 @@ impl CommandQueue for CudaDevice {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fandhe_silicon_core::feature_key::FEATURE_EXPERIMENTAL_MESH_SHADER;
 
     #[test]
     fn access_range_checks_the_usage_before_the_range() {
@@ -5694,6 +5740,199 @@ mod tests {
             read_physical_gpu_id(|| Err::<[std::ffi::c_char; 16], _>("injected")),
             Err(ContractError::DeviceUnavailable(_))
         ));
+    }
+
+    /// 試験の中だけの能力の問合せ。`query` の回数を数え、値は CUDA の表から引く。
+    struct CountingCaps {
+        snap: CapabilitySnapshot,
+        queries: std::cell::Cell<usize>,
+    }
+
+    impl CountingCaps {
+        fn new(cc: (i32, i32), map: Option<bool>) -> Self {
+            Self {
+                snap: snapshot(cc, map),
+                queries: std::cell::Cell::new(0),
+            }
+        }
+    }
+
+    impl Capabilities for CountingCaps {
+        fn query(&self, feature: FeatureId) -> CapabilityLevel {
+            self.queries.set(self.queries.get() + 1);
+            cuda_capability_of(&self.snap, feature).level
+        }
+
+        fn limits(&self) -> &LimitsTable {
+            static LIMITS: LimitsTable = LimitsTable {
+                max_buffer_bytes: 1,
+                max_dispatch_dims: [1, 1, 1],
+                max_texture_size: 0,
+            };
+            &LIMITS
+        }
+
+        fn query_ex(&self, feature: FeatureId) -> CapabilityQuery {
+            cuda_capability_of(&self.snap, feature)
+        }
+    }
+
+    fn req(feature: FeatureId, required: CapabilityLevel) -> Requirement {
+        Requirement { feature, required }
+    }
+
+    fn cuda_c() -> PipelineInput<'static> {
+        PipelineInput::CudaC {
+            source: "",
+            entry_point: "k",
+        }
+    }
+
+    fn msl() -> PipelineInput<'static> {
+        PipelineInput::Msl {
+            source: "",
+            entry_point: "k",
+        }
+    }
+
+    /// 受け付けは、宣言の誤り、入力の分類、`slots` の重複、能力の順に照らし、問合せは能力の段でだけ呼ぶ。
+    #[test]
+    fn pipeline_request_checks_declarations_input_slots_then_capability() {
+        let short = req(FEATURE_EXPERIMENTAL_MESH_SHADER, CapabilityLevel::S1);
+        let dup = BindingLayout::new(vec![3, 3]);
+        let uniq = BindingLayout::new(vec![0, 1]);
+
+        let caps = CountingCaps::new((9, 0), Some(true));
+        let bad = req(FEATURE_SHADER_F16, CapabilityLevel::S0);
+        assert_eq!(
+            accept_pipeline_request(&caps, &msl(), &dup, &[bad, short]).err(),
+            Some(ContractError::InvalidArgument(format!(
+                "declared requirement level must be S1 to S6: feature={}",
+                FEATURE_SHADER_F16.0
+            )))
+        );
+        assert_eq!(caps.queries.get(), 0);
+
+        assert!(matches!(
+            accept_pipeline_request(&caps, &msl(), &uniq, &[short]),
+            Err(ContractError::ArtifactRejected { .. })
+        ));
+        assert!(matches!(
+            accept_pipeline_request(&caps, &msl(), &dup, &[short]),
+            Err(ContractError::ArtifactRejected { .. })
+        ));
+        assert_eq!(
+            accept_pipeline_request(&caps, &cuda_c(), &dup, &[short]).err(),
+            Some(ContractError::InvalidArgument(
+                "duplicate slot in binding layout: 3".to_string()
+            ))
+        );
+        assert_eq!(caps.queries.get(), 0);
+        assert_eq!(
+            accept_pipeline_request(&caps, &cuda_c(), &uniq, &[short]).err(),
+            Some(ContractError::CapabilityInsufficient {
+                feature: FEATURE_EXPERIMENTAL_MESH_SHADER,
+                required: CapabilityLevel::S1,
+                actual: CapabilityLevel::Unsupported,
+            })
+        );
+        assert_eq!(caps.queries.get(), 1);
+
+        let before = caps.queries.get();
+        let (_, merged) = accept_pipeline_request(&caps, &cuda_c(), &uniq, &[]).expect("empty");
+        assert!(merged.is_empty());
+        assert_eq!(caps.queries.get(), before);
+    }
+
+    /// 不足は CUDA の表の値で名指しされ、最初の 1 件だけで止まり、通ればまとめた列を返す。
+    #[test]
+    fn pipeline_request_names_the_cuda_table_values() {
+        let uniq = BindingLayout::new(vec![0]);
+        let shortage = |cc: (i32, i32), map: Option<bool>, r: Requirement| {
+            let caps = CountingCaps::new(cc, map);
+            let e = accept_pipeline_request(&caps, &cuda_c(), &uniq, &[r]).err();
+            (e, caps.queries.get())
+        };
+        let insufficient = |feature, required, actual| {
+            Some(ContractError::CapabilityInsufficient {
+                feature,
+                required,
+                actual,
+            })
+        };
+
+        assert_eq!(
+            shortage(
+                (7, 4),
+                Some(true),
+                req(FEATURE_SHADER_FLOAT32_ATOMIC, CapabilityLevel::S2)
+            )
+            .0,
+            insufficient(
+                FEATURE_SHADER_FLOAT32_ATOMIC,
+                CapabilityLevel::S2,
+                CapabilityLevel::Unsupported
+            )
+        );
+        assert_eq!(
+            shortage(
+                (12, 1),
+                Some(true),
+                req(FEATURE_SHADER_FLOAT32_ATOMIC, CapabilityLevel::S3)
+            )
+            .0,
+            insufficient(
+                FEATURE_SHADER_FLOAT32_ATOMIC,
+                CapabilityLevel::S3,
+                CapabilityLevel::S2
+            )
+        );
+        assert_eq!(
+            shortage(
+                (9, 0),
+                None,
+                req(FEATURE_MAPPABLE_PRIMARY_BUFFERS, CapabilityLevel::S2)
+            )
+            .0,
+            insufficient(
+                FEATURE_MAPPABLE_PRIMARY_BUFFERS,
+                CapabilityLevel::S2,
+                CapabilityLevel::S0
+            )
+        );
+        assert_eq!(
+            shortage(
+                (9, 0),
+                Some(true),
+                req(FEATURE_EXPERIMENTAL_MESH_SHADER, CapabilityLevel::S1)
+            )
+            .0,
+            insufficient(
+                FEATURE_EXPERIMENTAL_MESH_SHADER,
+                CapabilityLevel::S1,
+                CapabilityLevel::Unsupported
+            )
+        );
+
+        let caps = CountingCaps::new((9, 0), Some(true));
+        let first = req(FEATURE_SHADER_F16, CapabilityLevel::S2);
+        let second = req(FEATURE_EXPERIMENTAL_MESH_SHADER, CapabilityLevel::S1);
+        let third = req(FEATURE_SUBGROUP, CapabilityLevel::S2);
+        assert!(matches!(
+            accept_pipeline_request(&caps, &cuda_c(), &uniq, &[first, second, third]),
+            Err(ContractError::CapabilityInsufficient {
+                feature: FEATURE_EXPERIMENTAL_MESH_SHADER,
+                ..
+            })
+        ));
+        assert_eq!(caps.queries.get(), 2);
+
+        let caps = CountingCaps::new((9, 0), Some(true));
+        let low = req(FEATURE_SHADER_F16, CapabilityLevel::S1);
+        let high = req(FEATURE_SHADER_F16, CapabilityLevel::S2);
+        let (_, merged) =
+            accept_pipeline_request(&caps, &cuda_c(), &uniq, &[low, high]).expect("accepted");
+        assert_eq!(merged, vec![high]);
     }
 }
 /// CUDA の device に触る試験。device の無い環境では流さない。
@@ -11792,6 +12031,257 @@ mod lost_pipeline_device_tests {
                     })
                 );
             }
+        });
+    }
+}
+
+/// CUDA の device に触る、能力の要求つきのパイプラインの生成の試験（TASK-178）。device の無い環境では流さない。
+#[cfg(all(test, feature = "fault-injection"))]
+mod requirement_pipeline_device_tests {
+    use super::*;
+    use fandhe_silicon_core::execution::{DType, OperandSpec};
+    use fandhe_silicon_core::fault::{HookFault, inject};
+    use fandhe_silicon_core::feature_key::FEATURE_EXPERIMENTAL_MESH_SHADER;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    /// 各試験の上限。
+    const LIMIT: Duration = Duration::from_secs(30);
+
+    /// 各スレッドが `out[0]` に 1 を足す。`out` の先頭の 1 語だけを使う。
+    const COUNT: &str =
+        "extern \"C\" __global__ void count(unsigned int* out) { atomicAdd(out, 1u); }";
+
+    /// `body` を別のスレッドで流し、`LIMIT` を過ぎたら失敗とする。`body` の panic はそのまま送り直す。
+    fn within(body: impl FnOnce() + Send + 'static) {
+        let (sender, receiver) = mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            body();
+            let _ = sender.send(());
+        });
+        match receiver.recv_timeout(LIMIT) {
+            Ok(()) => {
+                let _ = handle.join();
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                if let Err(payload) = handle.join() {
+                    std::panic::resume_unwind(payload);
+                }
+                panic!("the test body ended without reporting");
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                panic!("the test body did not end within {LIMIT:?}")
+            }
+        }
+    }
+
+    fn device() -> CudaDevice {
+        open_device(DeviceRequest {
+            backend: BACKEND,
+            profile: Profile::ComputeOnly,
+            ownership: DeviceOwnership::ProductIndependent,
+        })
+        .expect("CUDA device")
+    }
+
+    fn lose(d: &dyn Device, reason: DeviceLostReason) {
+        inject(d.fault_hooks(), HookFault::DeviceLost(reason)).expect("loss");
+    }
+
+    /// `COUNT` の入力。
+    fn count() -> PipelineInput<'static> {
+        PipelineInput::CudaC {
+            source: COUNT,
+            entry_point: "count",
+        }
+    }
+
+    /// パイプラインの表の件数と次の識別子。
+    fn pipelines_of(d: &CudaDevice) -> (usize, u64) {
+        let pipelines = d
+            .pipelines
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        (pipelines.map.len(), pipelines.next_id)
+    }
+
+    /// NVRTC の呼び出し口に入った回数と、パイプラインの生成が下位の呼び出しの前に数えた回数。
+    fn calls_of(d: &CudaDevice) -> (u64, u64) {
+        (
+            d.nvrtc_calls.load(Ordering::SeqCst),
+            d.pipeline_driver_calls.load(Ordering::SeqCst),
+        )
+    }
+
+    fn req(feature: FeatureId, required: CapabilityLevel) -> Requirement {
+        Requirement { feature, required }
+    }
+
+    // DEV-109
+    /// 不足する要求は、下位の API に入らず、表を変えずに最初の 1 件の `CapabilityInsufficient` で返る。
+    /// 2 回繰り返しても、`Device::compute` から呼んでも、引数の宣言が合う `create_pipeline_checked_with_requirements` から呼んでも同じ。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn create_pipeline_with_requirements_returns_a_shortage_without_compiling() {
+        within(|| {
+            let d = device();
+            assert_eq!(d.query(FEATURE_SHADER_FLOAT32_ATOMIC), CapabilityLevel::S2);
+            let layout = BindingLayout::new(vec![0]);
+            let mesh = req(FEATURE_EXPERIMENTAL_MESH_SHADER, CapabilityLevel::S1);
+            let atomic3 = req(FEATURE_SHADER_FLOAT32_ATOMIC, CapabilityLevel::S3);
+            let mesh_error = Err(ContractError::CapabilityInsufficient {
+                feature: FEATURE_EXPERIMENTAL_MESH_SHADER,
+                required: CapabilityLevel::S1,
+                actual: CapabilityLevel::Unsupported,
+            });
+            let atomic_error = Err(ContractError::CapabilityInsufficient {
+                feature: FEATURE_SHADER_FLOAT32_ATOMIC,
+                required: CapabilityLevel::S3,
+                actual: CapabilityLevel::S2,
+            });
+            let pipelines_before = pipelines_of(&d);
+            let calls_before = calls_of(&d);
+            let shape = [1_u64];
+            let stride = [1_i64];
+            let declared = [OperandSpec {
+                slot: 0,
+                dtype: DType::U32,
+                shape: &shape,
+                stride: &stride,
+                alignment: 4,
+            }];
+            for _ in 0..2 {
+                assert_eq!(
+                    d.create_pipeline_with_requirements(count(), &layout, &[mesh])
+                        .map(|_| ()),
+                    mesh_error
+                );
+                assert_eq!(
+                    d.create_pipeline_with_requirements(count(), &layout, &[atomic3])
+                        .map(|_| ()),
+                    atomic_error
+                );
+                assert_eq!(
+                    d.create_pipeline_with_requirements(count(), &layout, &[mesh, atomic3])
+                        .map(|_| ()),
+                    mesh_error
+                );
+                let compute = (&d as &dyn Device).compute().expect("compute");
+                assert_eq!(
+                    compute
+                        .create_pipeline_with_requirements(count(), &layout, &[mesh])
+                        .map(|_| ()),
+                    mesh_error
+                );
+                assert_eq!(
+                    d.create_pipeline_checked_with_requirements(
+                        count(),
+                        &layout,
+                        &declared,
+                        &[mesh]
+                    )
+                    .map(|_| ()),
+                    mesh_error
+                );
+            }
+            assert_eq!(pipelines_of(&d), pipelines_before);
+            assert_eq!(calls_of(&d), calls_before);
+        });
+    }
+
+    // DEV-109
+    /// 満たす要求の生成は通って表に 1 件ずつ増え、印はまとめた要求の列を持つ。空の宣言の印の列は空。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn create_pipeline_with_requirements_creates_a_pipeline_holding_the_merged_requirements() {
+        within(|| {
+            let d = device();
+            let layout = BindingLayout::new(vec![0]);
+            let s1 = req(FEATURE_SHADER_FLOAT32_ATOMIC, CapabilityLevel::S1);
+            let s2 = req(FEATURE_SHADER_FLOAT32_ATOMIC, CapabilityLevel::S2);
+            let (n0, _) = pipelines_of(&d);
+
+            let one = d
+                .create_pipeline_with_requirements(count(), &layout, &[s2])
+                .expect("one requirement");
+            assert_eq!(one.__backend_requirements(), &[s2]);
+            assert_eq!(pipelines_of(&d).0, n0 + 1);
+
+            let two = d
+                .create_pipeline_with_requirements(count(), &layout, &[s1, s2])
+                .expect("two declarations");
+            assert_eq!(two.__backend_requirements(), &[s2]);
+            assert_eq!(pipelines_of(&d).0, n0 + 2);
+
+            let none = d
+                .create_pipeline_with_requirements(count(), &layout, &[])
+                .expect("empty");
+            assert!(none.__backend_requirements().is_empty());
+            assert_eq!(pipelines_of(&d).0, n0 + 3);
+        });
+    }
+
+    // DEV-109
+    /// ロストの後は、宣言・入力・`slots`・能力のどの誤りよりも先に、呼んだ時点の世代の `DeviceLost` を返し、回数と表を変えない。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn create_pipeline_with_requirements_after_the_loss_returns_device_lost_first() {
+        within(|| {
+            let d = device();
+            let layout = BindingLayout::new(vec![0]);
+            lose(&d, DeviceLostReason::Unknown);
+            let generation = d.generation();
+            let lost = || Err(ContractError::DeviceLost { generation });
+            let pipelines_before = pipelines_of(&d);
+            let calls_before = calls_of(&d);
+            let ok = req(FEATURE_SHADER_FLOAT32_ATOMIC, CapabilityLevel::S2);
+            let bad = req(FEATURE_SHADER_FLOAT32_ATOMIC, CapabilityLevel::S0);
+            let short = req(FEATURE_EXPERIMENTAL_MESH_SHADER, CapabilityLevel::S1);
+            let msl = PipelineInput::Msl {
+                source: "",
+                entry_point: "count",
+            };
+
+            assert_eq!(
+                d.create_pipeline_with_requirements(count(), &layout, &[bad])
+                    .map(|_| ()),
+                lost()
+            );
+            assert_eq!(
+                d.create_pipeline_with_requirements(msl, &layout, &[ok])
+                    .map(|_| ()),
+                lost()
+            );
+            assert_eq!(
+                d.create_pipeline_with_requirements(
+                    count(),
+                    &BindingLayout::new(vec![0, 0]),
+                    &[ok]
+                )
+                .map(|_| ()),
+                lost()
+            );
+            assert_eq!(
+                d.create_pipeline_with_requirements(count(), &layout, &[short])
+                    .map(|_| ()),
+                lost()
+            );
+            let shape = [1_u64];
+            let stride = [1_i64];
+            let declared = [OperandSpec {
+                slot: 0,
+                dtype: DType::U32,
+                shape: &shape,
+                stride: &stride,
+                alignment: 4,
+            }];
+            assert_eq!(
+                d.create_pipeline_checked_with_requirements(count(), &layout, &declared, &[ok])
+                    .map(|_| ()),
+                lost()
+            );
+            assert_eq!(pipelines_of(&d), pipelines_before);
+            assert_eq!(calls_of(&d), calls_before);
         });
     }
 }
