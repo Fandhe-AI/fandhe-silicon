@@ -3,7 +3,7 @@
 # macOS のコマンド（uname・date・pmset・sysctl・caffeinate・xcode-select・cargo）は、一時ディレクトリに置く
 # 偽のコマンドを PATH の先頭に入れて差し替えるので、Linux の CI で全部流れる。
 # 偽のデータは example と分かる形（ホスト名・ユーザー名・プロセス名に見える文字列は、出力に現れないことの確認用）。
-# 呼び出し元: `make test-metal-session`（直接実行も可。CI の `deny` ジョブと `test-hooks` ジョブ〔macOS を含む〕も呼ぶ。
+# 呼び出し元: `make test-metal-session`（直接実行も可。CI の `test-hooks` ジョブ〔ubuntu・macOS〕も呼ぶ。
 # macOS では /bin/bash で直接実行する step もある。本体はこのテストを動かしている bash で起動する）。
 #
 # 判定は「終了コード + 標準出力・標準エラーの部分一致（先頭が ! の語は含まれないこと）」で行う。

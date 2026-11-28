@@ -212,7 +212,7 @@ scripts/session-record-check.sh docs/session-record.example.json
 ```
 
 `scripts/metal-session.sh` を変更したら `make test-metal-session` を通す。`make test-perf-record-check` は CI の `deny` ジョブが呼ぶ。回帰テストは、自分を動かしている bash でスクリプト本体を起動する。
-CI は `deny` ジョブと `test-hooks` ジョブが呼ぶ。`test-hooks` ジョブの macOS では、`/bin/bash`（標準の 3.2）で `scripts/test-session-record-check.sh` と `scripts/test-metal-session.sh` を直接実行する step もある（check 名は増えない。[ci-job-split](./ci-job-split.md)）。
+CI は `test-hooks` ジョブ（ubuntu・macOS）が呼ぶ。`test-hooks` ジョブの macOS では、`/bin/bash`（標準の 3.2）で `scripts/test-session-record-check.sh` と `scripts/test-metal-session.sh` を直接実行する step もある（check 名は増えない。[ci-job-split](./ci-job-split.md)）。
 
 ## 関連
 
