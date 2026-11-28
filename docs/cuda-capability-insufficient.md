@@ -181,3 +181,39 @@ cargo test -p fandhe-silicon-contract --features backend-cuda,fault-injection --
 ```
 
 期待は 2 passed、3 ignored、3 ignored。
+
+## dispatch の記録の当て直し（4/5）
+
+記録時点の表と既存の節は書き換えない。CUDA の `CommandQueue::dispatch_ex` は、記録の前の照らしを全部終えた後で、渡されたパイプラインの印が持つ要求の列をこの device の能力の問合せに当て直し、通ったときだけ記録先に積む（TASK-178）。
+
+### 照らす順
+
+| 順 | 照らすもの | 外れたときの値 |
+| -- | ---------- | -------------- |
+| 1 | ロスト | 呼んだ時点の世代の `DeviceLost { generation }` |
+| 2 | 記録先 | `InvalidArgument`（開いていない記録先） |
+| 3 | パイプラインの device と表 | `DeviceMismatch`、表に無ければ `InvalidArgument` |
+| 4 | 束縛のバッファ | 既存の値 |
+| 5 | `dispatch_dims` | `InvalidArgument`（0 の次元など） |
+| 6 | slot・定数・共有メモリ | 既存の値 |
+| 7 | パイプラインの印の要求の当て直し | 最初の不足 1 件の `CapabilityInsufficient { feature, required, actual }` |
+
+- 拒否は記録先を変えず、記録の件数も増えない。
+- `dispatch` と `dispatch_checked` は既定の本体から `dispatch_ex` に届くので、どちらも同じ当て直しを通る。`dispatch_checked` は先頭の引数の宣言の検査の後に届く。
+- 要求の列が空の印は、能力を問い合わせない。
+
+### 試験
+
+| 試験 | 照らす値 |
+| ---- | -------- |
+| `dispatch_ex_rechecks_the_pipeline_requirements_before_recording`（device の要る試験） | 満たす印は 3 つの口で 1・2・3 件と記録され、不足する印は 3 つの口とも 2 回繰り返して `CapabilityInsufficient { FEATURE_EXPERIMENTAL_MESH_SHADER, S1, Unsupported }` で、件数は 3 のまま |
+| `dispatch_checks_the_record_operands_before_the_pipeline_requirements`（device の要る試験） | 不足する印でも、開いていない記録先・0 の次元・空の定数・宣言の無い束縛の slot の値が先に返ること。ロストの後は世代つきの `DeviceLost` が先に返ること。どの場合も件数は前と同じ |
+
+### 確かめ方
+
+```text
+cargo test -p fandhe-silicon-contract --features backend-cuda,fault-injection --lib backend_cuda::requirement_dispatch_device_tests
+cargo test -p fandhe-silicon-contract --features backend-cuda,fault-injection --test backend_cuda_unsafe_count
+```
+
+期待は 2 ignored、1 passed。
