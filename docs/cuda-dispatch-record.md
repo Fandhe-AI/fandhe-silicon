@@ -276,3 +276,11 @@ $ gh run view 44852903938 --job 136688199610 --log | grep -oE 'test backend_cuda
 | 2/4 | dispatch のカーネルの起動と仮引数の照らしを実装する | #5728 |
 | 3/4 | dispatch の記録と投入の device の要る試験を ignore 付きで足す | #5729 |
 | 4/4 | 完了の条件の確かめ | #5730 |
+
+## 今の値の補い（base e57d795）
+
+記録時点の表と既存の節は書き換えない。以下は base `e57d795` に対するこの変更の後の今の値。所在は [cuda-capability-insufficient](cuda-capability-insufficient.md) の 4/5 の節（TASK-178）。
+
+| 表の行 | 前の値 → 今の値 | 照らす試験 |
+| ------ | --------------- | ---------- |
+| `dispatch_ex` の照らす順の最後（`check_dispatch_record` の後、記録の前） | 無し → パイプラインの印が持つ要求の列をこの device の能力の問合せに当て直し、不足は最初の 1 件の `CapabilityInsufficient` で返し、記録先を変えない | `dispatch_ex_rechecks_the_pipeline_requirements_before_recording`・`dispatch_checks_the_record_operands_before_the_pipeline_requirements`（どちらも device の要る試験） |

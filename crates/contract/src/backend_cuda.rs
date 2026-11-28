@@ -3153,6 +3153,7 @@ impl CudaDevice {
         // device を作るときに作った stream 1 本だけに積むので、前後のコピー・クリア・読み戻しとの順は stream の順で決まる。カーネルが範囲の外に触れるかは
         // `offset` を照らさないので保証しない。その経路は `DISPATCH_EXECUTION_ENABLED` の門が単体の試験のビルドの外では閉じる。
         // ポインタの解決で cudarc が記録した event は起動より前の点を指すが、命令は stream 1 本だけに積むので順は崩れない。
+        // 積む件は、記録の時点に `dispatch_ex` がパイプラインの印の要求の列をこの device の能力の問合せに当て直して通したものだけである。
         let launched = unsafe {
             cudarc::driver::result::launch_kernel(
                 launch.function.cu_function(),
@@ -4200,7 +4201,8 @@ impl CommandQueue for CudaDevice {
     /// 照らす順は、記録先（開いていなければ `InvalidArgument`）、パイプライン（別の device は `DeviceMismatch`、
     /// 表に無ければ `InvalidArgument`）、束縛の各バッファ（`copy_buffer_to_buffer` と同じ device・世代・表・大きさ）、
     /// `dispatch_dims`（`check_dispatch_dims`。0 と `limits().max_dispatch_dims` の超過）、
-    /// slot・定数・共有メモリ（`check_dispatch_record`）。拒否は記録先を変えない。定数の bytes は記録の時点に写す。
+    /// slot・定数・共有メモリ（`check_dispatch_record`）、最後にパイプラインの印が持つ能力の要求の当て直し
+    /// （この device の能力の問合せに当て、最初の不足 1 件を `CapabilityInsufficient` で返す）。拒否は記録先を変えない。定数の bytes は記録の時点に写す。
     fn dispatch_ex(
         &self,
         encoder: &mut CommandEncoder,
@@ -4264,6 +4266,7 @@ impl CommandQueue for CudaDevice {
             threads_per_threadgroup,
             &memory,
         )?;
+        check_requirements(self, pipeline.__backend_requirements())?;
         self.record_transfer(encoder, Ok(Some(TransferRecord::Dispatch(record))))
     }
     /// `limits()` の `max_buffer_bytes` と同じ値を返す。
@@ -12282,6 +12285,270 @@ mod requirement_pipeline_device_tests {
             );
             assert_eq!(pipelines_of(&d), pipelines_before);
             assert_eq!(calls_of(&d), calls_before);
+        });
+    }
+}
+
+/// CUDA の device に触る、パイプラインの要求の当て直しの dispatch の記録の試験（TASK-178）。device の無い環境では流さない。
+#[cfg(all(test, feature = "fault-injection"))]
+mod requirement_dispatch_device_tests {
+    use super::*;
+    use fandhe_silicon_core::execution::{DType, OperandSpec};
+    use fandhe_silicon_core::fault::{HookFault, inject};
+    use fandhe_silicon_core::feature_key::FEATURE_EXPERIMENTAL_MESH_SHADER;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    /// 各試験の上限。
+    const LIMIT: Duration = Duration::from_secs(30);
+
+    /// 各スレッドが `out[0]` に 1 を足す。`out` の先頭の 1 語だけを使う。
+    const COUNT: &str =
+        "extern \"C\" __global__ void count(unsigned int* out) { atomicAdd(out, 1u); }";
+
+    /// `body` を別のスレッドで流し、`LIMIT` を過ぎたら失敗とする。`body` の panic はそのまま送り直す。
+    fn within(body: impl FnOnce() + Send + 'static) {
+        let (sender, receiver) = mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            body();
+            let _ = sender.send(());
+        });
+        match receiver.recv_timeout(LIMIT) {
+            Ok(()) => {
+                let _ = handle.join();
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                if let Err(payload) = handle.join() {
+                    std::panic::resume_unwind(payload);
+                }
+                panic!("the test body ended without reporting");
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                panic!("the test body did not end within {LIMIT:?}")
+            }
+        }
+    }
+
+    fn device() -> CudaDevice {
+        open_device(DeviceRequest {
+            backend: BACKEND,
+            profile: Profile::ComputeOnly,
+            ownership: DeviceOwnership::ProductIndependent,
+        })
+        .expect("CUDA device")
+    }
+
+    fn lose(d: &dyn Device, reason: DeviceLostReason) {
+        inject(d.fault_hooks(), HookFault::DeviceLost(reason)).expect("loss");
+    }
+
+    fn req(feature: FeatureId, required: CapabilityLevel) -> Requirement {
+        Requirement { feature, required }
+    }
+
+    /// 記録先に積まれた記録の件数。
+    fn records_of(d: &CudaDevice, encoder: &CommandEncoder) -> usize {
+        d.open
+            .lock()
+            .get(&encoder.__backend_id())
+            .map_or(0, Vec::len)
+    }
+
+    /// 満たす印 `ok` と、満たさない要求を持つ印 `short`、出力のバッファ、開いた記録先。
+    fn setup(d: &CudaDevice) -> (PipelineHandle, PipelineHandle, BufferHandle, CommandEncoder) {
+        let s2 = req(FEATURE_SHADER_FLOAT32_ATOMIC, CapabilityLevel::S2);
+        let ok = d
+            .create_pipeline_with_requirements(
+                PipelineInput::CudaC {
+                    source: COUNT,
+                    entry_point: "count",
+                },
+                &BindingLayout::new(vec![0]),
+                &[s2],
+            )
+            .expect("pipeline");
+        assert_eq!(ok.__backend_requirements(), &[s2]);
+        let short = PipelineHandle::__backend_new_with_requirements(
+            ok.__backend_id(),
+            d.id,
+            vec![req(FEATURE_EXPERIMENTAL_MESH_SHADER, CapabilityLevel::S1)],
+        );
+        let out = d
+            .allocate(
+                4,
+                BufferUsage::STORAGE | BufferUsage::UPLOAD | BufferUsage::DOWNLOAD,
+            )
+            .expect("out");
+        (ok, short, out, d.create_encoder())
+    }
+
+    /// 束縛 slot 0 の 1 件、定数なし、共有メモリなしの `dispatch_ex`。
+    fn ex(
+        d: &CudaDevice,
+        e: &mut CommandEncoder,
+        p: &PipelineHandle,
+        out: &BufferHandle,
+        dims: [u32; 3],
+    ) -> Result<(), ContractError> {
+        d.dispatch_ex(e, p, &[Binding::new(0, out, 0)], &[], dims, [1, 1, 1], &[])
+    }
+
+    /// 宣言が合う（slot 0・`U32`・`[1]`）`dispatch_checked`。`declared` が false なら宣言は空。
+    fn checked(
+        d: &CudaDevice,
+        e: &mut CommandEncoder,
+        p: &PipelineHandle,
+        out: &BufferHandle,
+        dims: [u32; 3],
+        declared: bool,
+    ) -> Result<(), ContractError> {
+        let shape = [1_u64];
+        let stride = [1_i64];
+        let spec = [OperandSpec {
+            slot: 0,
+            dtype: DType::U32,
+            shape: &shape,
+            stride: &stride,
+            alignment: 4,
+        }];
+        let operands: &[OperandSpec<'_>] = if declared { &spec } else { &[] };
+        d.dispatch_checked(
+            e,
+            p,
+            &[Binding::new(0, out, 0)],
+            &[],
+            operands,
+            dims,
+            [1, 1, 1],
+            &[],
+        )
+    }
+
+    /// 空の定数だけを渡す `dispatch_ex`（束縛なし）。
+    fn empty_constant(
+        d: &CudaDevice,
+        e: &mut CommandEncoder,
+        p: &PipelineHandle,
+    ) -> Result<(), ContractError> {
+        d.dispatch_ex(
+            e,
+            p,
+            &[],
+            &[ConstantBinding::new(0, &[])],
+            [4, 1, 1],
+            [1, 1, 1],
+            &[],
+        )
+    }
+
+    // DEV-109
+    /// 満たす印は 3 つの口で記録され、不足する印は 3 つの口のどれでも最初の不足 1 件で拒まれ、記録先を変えない。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn dispatch_ex_rechecks_the_pipeline_requirements_before_recording() {
+        within(|| {
+            let d = device();
+            assert_eq!(d.query(FEATURE_SHADER_FLOAT32_ATOMIC), CapabilityLevel::S2);
+            let (p, short, out, mut e) = setup(&d);
+            let shortage = || {
+                Err(ContractError::CapabilityInsufficient {
+                    feature: FEATURE_EXPERIMENTAL_MESH_SHADER,
+                    required: CapabilityLevel::S1,
+                    actual: CapabilityLevel::Unsupported,
+                })
+            };
+
+            assert_eq!(ex(&d, &mut e, &p, &out, [4, 1, 1]), Ok(()));
+            assert_eq!(records_of(&d, &e), 1);
+            assert_eq!(
+                d.dispatch(&mut e, &p, &[Binding::new(0, &out, 0)], [4, 1, 1]),
+                Ok(())
+            );
+            assert_eq!(records_of(&d, &e), 2);
+            assert_eq!(checked(&d, &mut e, &p, &out, [4, 1, 1], true), Ok(()));
+            assert_eq!(records_of(&d, &e), 3);
+
+            for _ in 0..2 {
+                assert_eq!(ex(&d, &mut e, &short, &out, [4, 1, 1]), shortage());
+                assert_eq!(
+                    d.dispatch(&mut e, &short, &[Binding::new(0, &out, 0)], [4, 1, 1]),
+                    shortage()
+                );
+                assert_eq!(
+                    checked(&d, &mut e, &short, &out, [4, 1, 1], true),
+                    shortage()
+                );
+                assert_eq!(records_of(&d, &e), 3);
+            }
+        });
+    }
+
+    // DEV-109
+    /// 不足する印でも、記録の前の照らしの誤りが先に返り、ロストの後は世代つきの `DeviceLost` が先に返る。どの場合も記録先を変えない。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn dispatch_checks_the_record_operands_before_the_pipeline_requirements() {
+        within(|| {
+            let d = device();
+            let (p, short, out, mut e) = setup(&d);
+            assert_eq!(ex(&d, &mut e, &p, &out, [4, 1, 1]), Ok(()));
+            let before = records_of(&d, &e);
+            let not_open = || CommandEncoder::__backend_new(u64::MAX, None);
+            let invalid = |msg: &str| Err(ContractError::InvalidArgument(msg.into()));
+
+            let closed = "encoder is not open on this device";
+            assert_eq!(
+                ex(&d, &mut not_open(), &short, &out, [4, 1, 1]),
+                invalid(closed)
+            );
+            assert_eq!(
+                d.dispatch(
+                    &mut not_open(),
+                    &short,
+                    &[Binding::new(0, &out, 0)],
+                    [4, 1, 1]
+                ),
+                invalid(closed)
+            );
+            assert_eq!(
+                checked(&d, &mut not_open(), &short, &out, [4, 1, 1], true),
+                invalid(closed)
+            );
+
+            let zero = "dispatch_dims contains zero";
+            assert_eq!(ex(&d, &mut e, &short, &out, [0, 1, 1]), invalid(zero));
+            assert_eq!(
+                d.dispatch(&mut e, &short, &[Binding::new(0, &out, 0)], [0, 1, 1]),
+                invalid(zero)
+            );
+            assert_eq!(
+                checked(&d, &mut e, &short, &out, [0, 1, 1], true),
+                invalid(zero)
+            );
+
+            assert_eq!(
+                empty_constant(&d, &mut e, &short),
+                invalid("dispatch_ex: constant slot 0 is empty")
+            );
+            assert_eq!(
+                checked(&d, &mut e, &short, &out, [4, 1, 1], false),
+                invalid("C7: slot 0: binding slot is not declared")
+            );
+            assert_eq!(records_of(&d, &e), before);
+
+            lose(&d, DeviceLostReason::Unknown);
+            let generation = d.generation();
+            let lost = || Err(ContractError::DeviceLost { generation });
+            assert_eq!(ex(&d, &mut e, &short, &out, [4, 1, 1]), lost());
+            assert_eq!(
+                d.dispatch(&mut e, &short, &[Binding::new(0, &out, 0)], [4, 1, 1]),
+                lost()
+            );
+            assert_eq!(checked(&d, &mut e, &short, &out, [4, 1, 1], true), lost());
+            assert_eq!(ex(&d, &mut not_open(), &short, &out, [4, 1, 1]), lost());
+            assert_eq!(ex(&d, &mut e, &short, &out, [0, 1, 1]), lost());
+            assert_eq!(empty_constant(&d, &mut e, &short), lost());
+            assert_eq!(records_of(&d, &e), before);
         });
     }
 }
