@@ -64,3 +64,59 @@ cargo test -p fandhe-silicon-contract --features backend-metal,native-blocking-w
 ```
 
 1 つ目のコマンドは `--nocapture` で `metal-lost-on-complete:` の行が出る。2 つ目の `--ignored` を付けない流しでは、5 件が `ignored` と数えられる。
+
+## 完了の条件の確かめ（3/3）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-595。ポインタのみ）。
+
+対応づけ: CMD-31・CMD-34・CMD-85（ポインタのみ）。
+
+時点のコミット: `480ddfb2`。`docs/spec` の gitlink は `c5d9a205aa7efcae51f49c325a41a5dbe0c6d3de`。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| 1 | 試験の宣言の数 | `crates/contract/tests/backend_metal_device_lost.rs` の `#[test]` と `#[ignore = "touches the Metal device; run only in a dedicated device session"]` の行の数（`grep -c`）。`crates/contract/src/backend_metal.rs` の 2 本の `fn` の数 | `#[test]` が 5、`#[ignore = …]` が 5。`the_metal_device_takes_a_validation_callback` と `the_validation_callback_is_not_called_by_normal_operations` は各 1 |
+| 2 | 試験の名前 | 名前ごとの `git grep -n "fn <名前>" -- crates` | 下の出力 |
+| 3 | 受け口の所在 | `git grep -n "impl ValidationIntake for MetalDevice" -- crates` | 下の出力 |
+| 4 | 依存と crates の差 | `git diff --stat a268473d..HEAD -- Cargo.lock deps-approved.toml Cargo.toml crates/contract/Cargo.toml crates/core`、`make deps-check` | diff は出力なし、`make deps-check` は終了コード 0 |
+| 5 | CI | `gh run view 46113120271 --json conclusion,headSha,jobs`（`9a8cd87b` の main の push の run）、`verify-macos` のジョブのログの試験の行 | conclusion `success`、headSha `9a8cd87b6651e07d949bca33f0de080d66b2e9df`。`make verify (fmt + clippy + test)`・`make verify + build-profiles (macos-latest)`・`make deny (cargo-deny)` が `success`。ログの行は下の出力 |
+
+(4) の `a268473d` は、1/3 の 1 つ前のコミット。
+
+(2)・(3) の出力。
+
+```text
+$ git grep -n "fn the_metal_device_takes_a_validation_callback" -- crates
+crates/contract/src/backend_metal.rs:7155:        fn the_metal_device_takes_a_validation_callback() {
+$ git grep -n "fn the_validation_callback_is_not_called_by_normal_operations" -- crates
+crates/contract/src/backend_cuda.rs:7555:    fn the_validation_callback_is_not_called_by_normal_operations() {
+crates/contract/src/backend_metal.rs:7765:        fn the_validation_callback_is_not_called_by_normal_operations() {
+$ git grep -n "fn a_pending_completion_callback_gets_lost_once_after_the_loss" -- crates
+crates/contract/src/backend_metal.rs:10503:            fn a_pending_completion_callback_gets_lost_once_after_the_loss() {
+$ git grep -n "fn on_complete_after_the_loss_calls_lost_once_at_once" -- crates
+crates/contract/tests/backend_metal_device_lost.rs:245:fn on_complete_after_the_loss_calls_lost_once_at_once() {
+$ git grep -n "fn a_callback_that_got_complete_before_the_loss_is_not_called_again" -- crates
+crates/contract/tests/backend_metal_device_lost.rs:275:fn a_callback_that_got_complete_before_the_loss_is_not_called_again() {
+$ git grep -n "fn a_gated_pending_callback_gets_lost_once_through_the_public_device" -- crates
+crates/contract/tests/backend_metal_device_lost.rs:301:fn a_gated_pending_callback_gets_lost_once_through_the_public_device() {
+$ git grep -n "impl ValidationIntake for MetalDevice" -- crates
+crates/contract/src/backend_metal.rs:5353:    impl ValidationIntake for MetalDevice {
+```
+
+(5) の出力（`gh run view 46113120271 --job 140880863349 --log | grep -E 'backend_metal::imp::(validation_intake_tests|device_tests::the_validation_callback)|test (on_complete_after_the_loss|a_callback_that_got_complete|a_gated_pending)' | sed 's/^.*Z //' | sort | uniq -c`）。
+
+```text
+      2 test a_callback_that_got_complete_before_the_loss_is_not_called_again ... ignored, touches the Metal device; run only in a dedicated device session
+      2 test a_gated_pending_callback_gets_lost_once_through_the_public_device ... ignored, touches the Metal device; run only in a dedicated device session
+      8 test backend_metal::imp::device_tests::the_validation_callback_is_not_called_by_normal_operations ... ignored, touches the Metal device; run only in a dedicated device session
+      8 test backend_metal::imp::validation_intake_tests::the_metal_device_takes_a_validation_callback ... ok
+      2 test on_complete_after_the_loss_calls_lost_once_at_once ... ignored, touches the Metal device; run only in a dedicated device session
+```
+
+## 段
+
+| 段 | 内容 | Issue |
+| -- | ---- | ----- |
+| 1/3 | 検証の報告の受け口の登録を Metal の device で受け付ける | #8548 |
+| 2/3 | ロストの後の `on_complete` の device の要る試験を `#[ignore]` 付きで足す | #8549 |
+| 3/3 | 完了の条件の確かめ | #8550 |
