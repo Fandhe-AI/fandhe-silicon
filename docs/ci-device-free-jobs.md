@@ -278,11 +278,11 @@ python3 が無い場合の終了コード 2 を確かめるケースは無い。
 | -- | ----------------- | -------------- |
 | 上の `make build-profiles` の行 | `NATIVE_SETS` の組に `backend-metal,fault-injection` が加わる | `grep -n '"backend-metal,fault-injection"' scripts/build-profiles.sh` |
 
-## 今の値の補い（base ed14c49）
+## 今の値の補い（base 7cb3d6e）
 
-記録時点の表と既存の節は書き換えない。以下は base `ed14c49` に本 PR の変更を当てた今の値（実行環境は GPU なしの Linux）。
+記録時点の表と既存の節は書き換えない。以下は base `7cb3d6e` に本 PR の変更を当てた今の値（実行環境は GPU なしの Linux）。
 
 | 節 | 記録の値 → 今の値 | 測ったコマンド |
 | -- | ----------------- | -------------- |
-| `ci.yml` が呼ぶ検査と make ターゲットの対応の `deny` の `make test-session-record-check`・`make test-metal-session` の 2 行 | `deny` も呼ぶ（「上記 `test-hooks` と同じ回帰テスト」）→ `deny` からは外れ、`test-hooks`（`ubuntu-latest`・`macos-latest`）だけが呼ぶ。どちらも合成 fixture・偽のコマンドの試験でツールチェーンに依らず、同じ `ubuntu-latest` の 2 つのジョブで同じ件数（passed 146・298）だった。check 名・`ci-complete` の `needs` は変えていない | `grep -n -E 'run: make test-(session-record-check\|metal-session)' .github/workflows/ci.yml` |
-| 失敗したときの扱いの「ステップ」の行（条件で黙って飛ばさない） | 例外として、`test-hooks`・`verify`・`deny`・`wasm-macos`・`verify-macos` の重い step に `if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'` が付く。`main` 向けの PR の変更が検査の読まないパス（`ci.yml` の env `CHANGED_PATHS_SKIP_GLOBS`）だけのときだけ省き、判定の `run` と `reason` は `Detect changed paths` の step のログに残る。ツールの導入と版の確かめ・依存の監査・依存の向きと公開面の検査の本体・`make ci-frame-check` と、依存の監査・依存グラフの検査と CI の枠の検査の回帰テスト（`make test-deps-check`・`make test-dep-graph-wgpu-check`・`make test-core-deps-check`・`make test-exec-deps-check`・`make test-ci-frame-check`）には付けない。区分と skip-globs の条件は [github-actions](../.claude/rules/github-actions.md)（「発火条件」） | `grep -n "steps.paths.outputs.run != 'false'" .github/workflows/ci.yml`（45 件） |
+| `ci.yml` が呼ぶ検査と make ターゲットの対応の `deny` の `make test-session-record-check`・`make test-metal-session` の 2 行 | `deny` も呼ぶ（「上記 `test-hooks` と同じ回帰テスト」）→ `deny` からは外れ、`test-hooks`（`ubuntu-latest`・`macos-latest`）だけが呼ぶ。どちらも合成 fixture・偽のコマンドの試験でツールチェーンに依らず、同じ `ubuntu-latest` の 2 つのジョブで同じ件数（passed 146・298）だった（件数は OS で変わる。手元の macOS では `make test-session-record-check` が passed 149）。check 名・`ci-complete` の `needs` は変えていない | `grep -n -E 'run: make test-(session-record-check\|metal-session)' .github/workflows/ci.yml` |
+| 失敗したときの扱いの「ステップ」の行（条件で黙って飛ばさない） | 例外として、`test-hooks`・`verify`・`deny`・`wasm-macos`・`verify-macos` の重い step に `if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'` が付く。`main` 向けの PR の変更が検査の読まないパス（`ci.yml` の env `CHANGED_PATHS_SKIP_GLOBS`）だけのときだけ省き、判定の `run` と `reason` は `Detect changed paths` の step のログに残る。ツールの導入と版の確かめ・依存の監査（`deny` ジョブの `make measure-verify` を含む）・依存の向きと公開面の検査と `make doctest-error-code-check` の本体・`make ci-frame-check` と、依存の監査・依存グラフの検査と CI の枠の検査の回帰テスト（`make test-deps-check`・`make test-dep-graph-wgpu-check`・`make test-core-deps-check`・`make test-exec-deps-check`・`make test-ci-frame-check`）には付けない。区分と skip-globs の条件は [github-actions](../.claude/rules/github-actions.md)（「発火条件」） | `grep -c "^ *if: .*steps.paths.outputs.run != 'false'" .github/workflows/ci.yml`（43） |

@@ -46,7 +46,9 @@ env:
   NODE_SHA256: "d595961e563fcae057d4a0fb992f175a54d97fcc4a14dc2d474d92ddeea3b9f8"
   WASM_BINDGEN_CLI_VERSION: "0.2.128"
   WASM_BINDGEN_CLI_SHA256: "67ba17f260977725c0b541b516dbb5153538140f079a900329fb6077661b47ab"
-  # 変更のパスによる skip（Fandhe-AI/actions の changed-paths）の glob の正（単一宣言点）。PR の変更がすべて
+  # 変更のパスによる skip（Fandhe-AI/actions の changed-paths）の glob の正（単一宣言点）。workflow 単位の paths は使わず、
+  # 各ジョブの中で変更を検知して step だけを省く方式で、ジョブは success で終わるため ci-complete の needs と判定は変えない。
+  # 省くのは、変更がすべてどの検査も読まないパスのときだけ。PR の変更がすべて
   # CHANGED_PATHS_SKIP_GLOBS に一致したときだけ、各ジョブの重い step を省く（push・判定できないときは必ず全体実行）。
   # 省くのは main 向けの PR だけ。重い step の if は `github.base_ref != 'main' || steps.paths.outputs.run != 'false'`
   # にする（skip の check-run は head の commit に付くため、別のブランチ向けの PR の skip の結果が main の必須チェックを
@@ -282,9 +284,10 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
 
-      # test-hooks ジョブと同じ判定。依存の監査（`make deny`・`make deps-check`）・依存の向きと公開面の検査の本体・
-      # CI の枠の検査と、依存の監査・依存グラフの検査と CI の枠の検査の回帰テスト（test-deps-check・test-dep-graph-wgpu-check・
-      # test-core-deps-check・test-exec-deps-check・test-ci-frame-check）は省かない。省くのは別 workspace のビルド・試験と、それ以外の回帰テストだけ
+      # test-hooks ジョブと同じ判定。依存の監査（`make deny`・`make deps-check`・measure/ の依存の検査を含む `make measure-verify`）・
+      # 依存の向きと公開面の検査と `make doctest-error-code-check` の本体・CI の枠の検査と、依存の監査・依存グラフの検査と
+      # CI の枠の検査の回帰テスト（test-deps-check・test-dep-graph-wgpu-check・test-core-deps-check・test-exec-deps-check・
+      # test-ci-frame-check）は省かない。省くのは measure/ 以外の別 workspace のビルド・試験と、それ以外の回帰テストだけ
       - name: Detect changed paths
         id: paths
         uses: Fandhe-AI/actions/changed-paths@latest
@@ -343,9 +346,9 @@ jobs:
         run: make upper-source-check
 
       - name: make measure-verify
-        if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
-        # 測定専用の別 workspace（measure/）の fmt / clippy / test / 依存の検査。ジョブを増やさず deny ジョブで流す
-        # （依存の検査は `make deny` の中でも流れる）
+        # 測定専用の別 workspace（measure/）の fmt / clippy / test / 依存の検査。ジョブを増やさず deny ジョブで流す。
+        # measure/ の deps-check と、test-support が通常の依存に入らないことの検査はこの中だけで流れる（`make deny` は
+        # measure/ の deps-check を流さない。scripts/deny.sh の冒頭）ため、変更のパスによる skip でも省かない
         run: make measure-verify
 
       - name: make wasm-verify
@@ -462,7 +465,7 @@ jobs:
         run: make test-exec-surface-check
 
       - name: make doctest-error-code-check
-        if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
+        # 検査の本体なので、変更のパスによる skip でも省かない（回帰テストの test-doctest-error-code-check は省く）
         run: make doctest-error-code-check
 
       - name: make test-doctest-error-code-check
@@ -645,7 +648,8 @@ jobs:
 
       - name: make measure-verify
         if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
-        # 測定専用の別 workspace（measure/）の fmt / clippy / test / 依存の検査を macOS でも流す（TASK-1008 のポインタ）
+        # 測定専用の別 workspace（measure/）の fmt / clippy / test / 依存の検査を macOS でも流す（TASK-1008 のポインタ）。
+        # 変更のパスによる skip では省く（measure/ の依存の検査は deny ジョブの同じステップが省かずに流す）
         run: make measure-verify
 
       - name: make baseline-verify

@@ -74,9 +74,9 @@ spec の本文・決定の内容は転記しない（[spec-confidentiality](../.
 | ------ | --------------- | -------- |
 | `verify-macos` の「呼ぶ make」 | 列は `make verify`・`make build-profiles`・`make profile-test-count-check` → 続けて `make measure-verify` の次のステップに `make baseline-verify`（比較基準の別 workspace の fmt / clippy / test）がある。`deny` ジョブの同じステップも残っている | `grep -n 'run: make baseline-verify' .github/workflows/ci.yml`（`deny` ジョブと `verify-macos` ジョブの 2 件が返る） |
 
-## 今の値の補い（base ed14c49）
+## 今の値の補い（base 7cb3d6e）
 
-記録時点の表と既存の節は書き換えない。以下は base `ed14c49` に本 PR の変更を当てた今の値。
+記録時点の表と既存の節は書き換えない。以下は base `7cb3d6e` に本 PR の変更を当てた今の値。
 
 | 表の行 | 前の値 → 今の値 | 確かめ方 |
 | ------ | --------------- | -------- |
