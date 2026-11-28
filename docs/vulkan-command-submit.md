@@ -50,6 +50,11 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | `VK_ERROR_DEVICE_LOST` | `DeviceLost { generation }`（device の世代） |
 | ほか | `BackendFailure { op: <失敗した呼び出しの名前>, backend: Vulkan, detail: <結果コードの Debug> }` |
 
+### poll と on_complete
+
+- `poll` は常に `Lost` を返す。`submit` が返した印も同じ扱い
+- `on_complete` は callback を `CompletionState::Lost` で 1 回、その場で呼ぶ。登録して後で呼ぶことはしない
+
 ### Drop
 
 - 投入済みの表が空でなければ、`vkDeviceWaitIdle` で queue の仕事を待つ。待ちの失敗が `DEVICE_LOST` 以外で続くときは、fence と command buffer を解放せず、command pool・device・instance も破棄せずに手放す

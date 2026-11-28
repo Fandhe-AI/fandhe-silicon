@@ -21,7 +21,6 @@
 //! 開いていない記録先を拒んでから、何も記録しない command buffer を fence 付きで `vkQueueSubmit` し、完了を待たずに印を返す。
 //! 記録の操作は `Unsupported` なので、投入する command buffer は何も記録しない。device の破棄は queue の仕事を
 //! 待ってから投入済みの fence と command buffer を解放する（TASK-598 のポインタ。説明は `docs/vulkan-command-submit.md`）。
-//! `poll`・`on_complete` は fence の状態から `Pending`・`Complete`・`Lost` を返し、回収された成功の投入は `Complete` のまま保つ。
 //!
 //! spec との対応: TASK-5（ポインタ表記）。
 
@@ -841,7 +840,8 @@ impl RawBuffer {
 /// `allocate` の途中の失敗（`memory` が `None`）、再利用の一覧に入らなかったバッファ、device の破棄の前に呼ばれる。
 fn destroy_raw_buffer(device: &ash::Device, buffer: vk::Buffer, memory: Option<vk::DeviceMemory>) {
     // SAFETY: `buffer` と `memory` はこの device から作ったもので、呼び出し側が持ち主の値を消費して 1 回だけ渡す。
-    // 投入の経路が無いので、GPU の処理が使っていることは無い。バッファを先に破棄してから、結び付けたメモリを解放する。
+    // 記録の操作（`dispatch_ex`・`copy_buffer_to_buffer`・`clear_buffer`）は `Unsupported` で、投入する command buffer は
+    // 何も記録しないので、GPU はどのバッファも読み書きしない。バッファを先に破棄してから、結び付けたメモリを解放する。
     unsafe {
         device.destroy_buffer(buffer, None);
         if let Some(memory) = memory {
@@ -947,14 +947,7 @@ struct Submissions<G> {
     next_sequence: u64,
     /// 通し番号から投入の資源への表。
     pending: BTreeMap<u64, G>,
-    /// 回収の時点で失敗（device の喪失）と分かった通し番号。回収済みでここに無い番号は完了として扱う。
-    failed: BTreeSet<u64>,
-    /// 未完了の間に `on_complete` が受けた callback。通し番号とともに保持し、終端で 1 回だけ呼ぶ。
-    callbacks: Vec<(u64, CompletionCallback)>,
 }
-
-/// 完了の通知の callback。
-type CompletionCallback = Box<dyn FnOnce(CompletionState) + Send>;
 
 impl<G> Submissions<G> {
     /// 何も投入していない表。
@@ -962,8 +955,6 @@ impl<G> Submissions<G> {
         Self {
             next_sequence: 1,
             pending: BTreeMap::new(),
-            failed: BTreeSet::new(),
-            callbacks: Vec::new(),
         }
     }
 
@@ -991,46 +982,11 @@ impl<G> Submissions<G> {
     /// 通し番号の昇順に見て、先頭が未完了なら止め、完了・失敗なら表から外して `release` に渡す。
     fn reclaim(&mut self, classify: impl Fn(&G) -> GroupState, mut release: impl FnMut(G)) {
         while let Some(entry) = self.pending.first_entry() {
-            let state = classify(entry.get());
-            if state == GroupState::Pending {
+            if classify(entry.get()) == GroupState::Pending {
                 break;
-            }
-            if state == GroupState::Failed {
-                self.failed.insert(*entry.key());
             }
             release(entry.remove());
         }
-    }
-
-    /// 通し番号の完了状態。払い出していない番号と失敗は `Lost`、回収済みの成功は `Complete`、表に残るものは `classify` の結果。
-    fn state_of(&self, sequence: u64, classify: impl Fn(&G) -> GroupState) -> CompletionState {
-        if sequence == 0 || sequence >= self.next_sequence {
-            return CompletionState::Lost;
-        }
-        match self.pending.get(&sequence) {
-            Some(group) => match classify(group) {
-                GroupState::Pending => CompletionState::Pending,
-                GroupState::Completed => CompletionState::Complete,
-                GroupState::Failed => CompletionState::Lost,
-            },
-            None if self.failed.contains(&sequence) => CompletionState::Lost,
-            None => CompletionState::Complete,
-        }
-    }
-
-    /// 終端になった callback を表から外して、渡す状態とともに返す。呼ぶのは錠を放してから。
-    fn take_ready(
-        &mut self,
-        classify: impl Fn(&G) -> GroupState,
-    ) -> Vec<(CompletionCallback, CompletionState)> {
-        let mut ready = Vec::new();
-        for (sequence, callback) in std::mem::take(&mut self.callbacks) {
-            match self.state_of(sequence, &classify) {
-                CompletionState::Pending => self.callbacks.push((sequence, callback)),
-                state => ready.push((callback, state)),
-            }
-        }
-        ready
     }
 }
 
@@ -1099,13 +1055,6 @@ fn submit_failure(call: &'static str, result: vk::Result, generation: u64) -> Co
             backend: BACKEND,
             detail: format!("{result:?}"),
         }
-    }
-}
-
-/// 終端になった callback を、錠を放した後で 1 回ずつ呼ぶ。
-fn run_callbacks(ready: Vec<(CompletionCallback, CompletionState)>) {
-    for (callback, state) in ready {
-        callback(state);
     }
 }
 
@@ -1197,16 +1146,11 @@ impl Drop for VulkanDevice {
                 self.native.leak = true;
             }
         }
-        // 終端にならないまま device が破棄される登録済みの callback には、`Lost` を 1 回だけ渡す。
-        let abandoned = std::mem::take(&mut state.submissions.callbacks);
         let pending = std::mem::take(&mut state.submissions.pending);
         if let (Some(device), Some(pool)) = (&self.native.device, self.native.command_pool) {
             for submitted in pending.into_values() {
                 release_submitted(device, pool, submitted);
             }
-        }
-        for (_, callback) in abandoned {
-            callback(CompletionState::Lost);
         }
         let buffers = self
             .buffers
@@ -1732,11 +1676,6 @@ impl VulkanDevice {
 
 /// 投入の部品（錠の取得・fence の分類・回収・空の投入）。
 impl VulkanDevice {
-    /// 印がこの device・この世代のものでないとき true。
-    fn token_is_foreign(&self, token: &SubmitToken) -> bool {
-        token.__backend_device_id() != self.id || token.generation != self.generation
-    }
-
     /// 投入済みの表の錠を取る。poison されていても中身を使う。
     fn lock_submit(&self) -> MutexGuard<'_, QueueState> {
         self.submit.lock().unwrap_or_else(PoisonError::into_inner)
@@ -1767,27 +1706,6 @@ impl VulkanDevice {
             |submitted| self.classify(submitted),
             |submitted| release_submitted(device, pool, submitted),
         );
-    }
-
-    /// `submit` の本体。錠を握ったまま、検査・投入・印の組み立てを行う。
-    fn submit_locked(
-        &self,
-        state: &mut QueueState,
-        commands: &mut CommandEncoder,
-        wait: &[ImportedSemaphoreHandle],
-    ) -> Result<SubmitToken, ContractError> {
-        reject_wait("submit(wait)", wait)?;
-        self.open.claim(&[commands.__backend_id()])?;
-        let queue = state.queue;
-        let sequence = state
-            .submissions
-            .issue(|| self.submit_empty(queue, 1, "submit"))?;
-        commands.__backend_disarm_closer();
-        Ok(SubmitToken::__backend_new(
-            self.generation,
-            sequence,
-            self.id,
-        ))
     }
 
     /// 何も記録しない command buffer を `count` 個確保し、1 回の `vkQueueSubmit` に fence 付きで積む。
@@ -1916,11 +1834,18 @@ impl CommandQueue for VulkanDevice {
     ) -> Result<SubmitToken, ContractError> {
         let mut state = self.lock_submit();
         self.reclaim_submitted(&mut state);
-        let ready = state.submissions.take_ready(|s| self.classify(s));
-        let result = self.submit_locked(&mut state, &mut commands, wait);
-        drop(state);
-        run_callbacks(ready);
-        result
+        reject_wait("submit(wait)", wait)?;
+        self.open.claim(&[commands.__backend_id()])?;
+        let queue = state.queue;
+        let sequence = state
+            .submissions
+            .issue(|| self.submit_empty(queue, 1, "submit"))?;
+        commands.__backend_disarm_closer();
+        Ok(SubmitToken::__backend_new(
+            self.generation,
+            sequence,
+            self.id,
+        ))
     }
 
     fn submit_many(
@@ -1932,51 +1857,13 @@ impl CommandQueue for VulkanDevice {
         Err(unsupported("submit_many"))
     }
 
-    /// 印の完了状態を返す。fence が signaled なら `Complete`、未 signaled なら `Pending`。
-    ///
-    /// 別 device・世代違いの印、払い出していない番号、device の喪失で失敗した投入は `Lost`。回収された成功の投入は
-    /// 回収の後も `Complete` を返し続ける。回収のあとで、終端になった登録済みの callback を錠の外で呼ぶ。
-    fn poll(&self, token: SubmitToken) -> CompletionState {
-        if self.token_is_foreign(&token) {
-            return CompletionState::Lost;
-        }
-        let (state, ready) = {
-            let mut guard = self.lock_submit();
-            self.reclaim_submitted(&mut guard);
-            let state = guard
-                .submissions
-                .state_of(token.sequence, |s| self.classify(s));
-            (state, guard.submissions.take_ready(|s| self.classify(s)))
-        };
-        run_callbacks(ready);
-        state
+    /// この device は印を払い出さないので、どの印も `Lost`。
+    fn poll(&self, _token: SubmitToken) -> CompletionState {
+        CompletionState::Lost
     }
 
-    /// 終端の状態で `callback` をちょうど 1 回呼ぶ。待たない。
-    ///
-    /// 終端ならこの呼び出しの中で呼ぶ。未完了なら登録して戻り、後の `submit`・`poll`・`on_complete` の中で
-    /// 終端と分かった時に、その呼び出しを行ったスレッドで呼ぶ。device の破棄までに終端にならなければ `Lost` で呼ぶ。
-    fn on_complete(&self, token: SubmitToken, callback: Box<dyn FnOnce(CompletionState) + Send>) {
-        if self.token_is_foreign(&token) {
-            callback(CompletionState::Lost);
-            return;
-        }
-        let (own, ready) = {
-            let mut guard = self.lock_submit();
-            self.reclaim_submitted(&mut guard);
-            let own = match guard
-                .submissions
-                .state_of(token.sequence, |s| self.classify(s))
-            {
-                CompletionState::Pending => {
-                    guard.submissions.callbacks.push((token.sequence, callback));
-                    None
-                }
-                state => Some((callback, state)),
-            };
-            (own, guard.submissions.take_ready(|s| self.classify(s)))
-        };
-        run_callbacks(own.into_iter().chain(ready).collect());
+    fn on_complete(&self, _token: SubmitToken, callback: Box<dyn FnOnce(CompletionState) + Send>) {
+        callback(CompletionState::Lost);
     }
 
     #[cfg(feature = "native-blocking-wait")]
@@ -3009,45 +2896,6 @@ mod tests {
         ));
         assert_eq!(table.next_sequence, u64::MAX);
         assert_eq!(table.pending.len(), 0);
-    }
-
-    #[test]
-    fn state_of_keeps_complete_after_reclaim_and_reports_failed_and_unissued_as_lost() {
-        let mut table = Submissions::<FakeGroup>::new();
-        table
-            .issue(|| Ok(FakeGroup(1, GroupState::Completed)))
-            .unwrap();
-        table
-            .issue(|| Ok(FakeGroup(2, GroupState::Failed)))
-            .unwrap();
-        table
-            .issue(|| Ok(FakeGroup(3, GroupState::Pending)))
-            .unwrap();
-        assert_eq!(table.state_of(1, fake_state), CompletionState::Complete);
-        assert_eq!(table.state_of(3, fake_state), CompletionState::Pending);
-        table.reclaim(fake_state, |_| {});
-        assert_eq!(table.state_of(1, fake_state), CompletionState::Complete);
-        assert_eq!(table.state_of(2, fake_state), CompletionState::Lost);
-        assert_eq!(table.state_of(3, fake_state), CompletionState::Pending);
-        assert_eq!(table.state_of(0, fake_state), CompletionState::Lost);
-        assert_eq!(table.state_of(4, fake_state), CompletionState::Lost);
-    }
-
-    #[test]
-    fn take_ready_returns_only_terminal_callbacks() {
-        let mut table = Submissions::<FakeGroup>::new();
-        table
-            .issue(|| Ok(FakeGroup(1, GroupState::Completed)))
-            .unwrap();
-        table
-            .issue(|| Ok(FakeGroup(2, GroupState::Pending)))
-            .unwrap();
-        table.callbacks.push((1, Box::new(|_| {})));
-        table.callbacks.push((2, Box::new(|_| {})));
-        let ready = table.take_ready(fake_state);
-        assert_eq!(ready.len(), 1);
-        assert_eq!(ready[0].1, CompletionState::Complete);
-        assert_eq!(table.callbacks.len(), 1);
     }
 
     #[test]

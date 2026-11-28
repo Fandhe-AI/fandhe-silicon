@@ -68,7 +68,7 @@ device の要る試験（`#[ignore]`）:
 | 試験 | 確かめること |
 | ---- | ------------ |
 | `max_buffer_bytes_of_an_opened_device_follows_an_independent_query` | `open_device` が保持した物理 device から独立に取得した 3 つの値の最小が `limits().max_buffer_bytes` と `max_buffer_bytes()` に等しく、1 回の確保の上限も等しい（実効の版が 1.3 未満ならどちらも 0）。値を 1 行で標準出力に出す |
-| `crates/contract/tests/backend_vulkan_device.rs` の `allocate_follows_the_limit_and_queue_operations_are_unsupported` | 上限が 4 以上なら 4 バイトの確保が通り、0 なら `InvalidArgument`。投入は `Unsupported` |
+| `crates/contract/tests/backend_vulkan_device.rs` の `allocate_follows_the_limit_and_queue_operations_are_unsupported` | 上限が 4 以上なら 4 バイトの確保が通り、0 なら `InvalidArgument`。記録の操作 `dispatch_ex` は `Unsupported` |
 
 確かめ方: `cargo test -p fandhe-silicon-contract --features backend-vulkan --lib backend_vulkan`。
 

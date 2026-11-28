@@ -86,7 +86,7 @@ fn captured_capability_reaches_query_and_query_ex() {
 }
 
 /// `allocate` は上限 `max_buffer_bytes` に従い（上限が 4 以上なら確保でき、0 の device は `InvalidArgument`）、
-/// 投入は `Unsupported` のまま（TASK-327 のポインタ）。
+/// 記録の操作 `dispatch_ex` は `Unsupported` のまま（TASK-327 のポインタ）。
 #[test]
 #[ignore = "requires a Vulkan device"]
 fn allocate_follows_the_limit_and_queue_operations_are_unsupported() {
