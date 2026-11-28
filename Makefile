@@ -86,7 +86,7 @@ wasm-node-check: ## wasm32 の .wasm を wasm-bindgen の glue 越しに Node �
 test-wasm-node-check: ## scripts/wasm-node-check.sh 自体の回帰テスト（偽の node・wasm-bindgen・cargo と合成の結果。run-glue.cjs は本物の node で偽の glue を読ませる。bash + python3 + node。ネットワーク不要）。直接: scripts/test-wasm-node-check.sh
 	@scripts/test-wasm-node-check.sh
 
-wasm-web-load-check: ## wasm-bindgen の --target web の出力を Node で読み込み、4 組 × 11 項目の行を出す検査（bash + python3 + node v24.13.0 + cargo + wasm-bindgen の CLI。終了コード 0・1・2。CI からは呼ばない）。直接: scripts/wasm-web-load-check.sh [--from-dir <dir>]
+wasm-web-load-check: ## wasm-bindgen の --target web の出力を Node で読み込み、4 組 × 11 項目の行を出す検査（bash + python3 + node v24.13.0 + cargo + wasm-bindgen の CLI。終了コード 0・1・2。CI の wasm-macos ジョブが呼ぶ）。直接: scripts/wasm-web-load-check.sh [--from-dir <dir>]
 	@scripts/wasm-web-load-check.sh
 
 test-wasm-web-load-check: ## scripts/wasm-web-load-check.sh 自体の回帰テスト（偽の node・cargo・wasm-bindgen と、本物の node で偽の glue を読む。bash + python3 + node・ネットワーク不要・リポジトリのファイルは変更しない。CI の deny ジョブも実行する）。直接: scripts/test-wasm-web-load-check.sh

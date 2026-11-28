@@ -413,3 +413,11 @@ glue の 7 つの export は TASK-2957 の範囲（量の測定の再測定は T
 
 時点のコミットは base `3317209`、`docs/spec` の gitlink は `050073a`。
 完了の条件の正は private spec 側の記録に従う（ポインタのみ。`docs/spec/05-tasks.md` の TASK-247）。
+
+## 今の値の補い（base 3c5c6d1）
+
+記録時点の表と既存の節は書き換えない。以下は base `3c5c6d1` に本 PR の変更を当てた今の値。
+
+| 表の行 | 前の値 → 今の値 | 確かめ方 |
+| ------ | --------------- | -------- |
+| `wasm-macos` ジョブが流す make | `make wasm-verify`・`make wasm-size`・`make wasm-node-check` の 3 つ → 続けて `make wasm-web-load-check` の step があり 4 つ | `grep -n 'run: make wasm-' .github/workflows/ci.yml`（`wasm-macos` ジョブの 4 件の最後が `make wasm-web-load-check`） |
