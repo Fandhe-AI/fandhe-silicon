@@ -53,7 +53,7 @@ description: >
 ## ジョブ・ワークフローを追加するとき
 
 1. 新規ワークフローより既存ワークフローへのジョブ追加を優先する（ワークフロー数を増やさない）。例外は `ci.yml` の結果を受けて動く通知（`main-red-notify.yml`）で、`ci-complete` の結果を見るジョブは `ci-frame-check` の規則（`needs` の網羅・`always()` の場所）上 `ci.yml` に置けず、PR の HEAD に check を出さないために `workflow_run` の別ワークフローにする
-2. `ci-complete` の `needs` へ追加する
+2. `ci-complete` の `needs` へ追加する（`ci.yml` のジョブに限る。`main-red-notify.yml` のジョブは別のワークフローのため `needs` に入れられず、「必須チェックと集約ジョブ」の節のとおり対象外）
 3. チェック内容は `scripts/` と `make` の共通コマンドを呼ぶ。CI 独自にロジックを書かない（[makefile.md](./makefile.md)）
 4. `lefthook` と重複させない（[git-hooks.md](./git-hooks.md)。重い検査は CI 側）
 5. 独立したジョブに不要な `needs` を作らない。セットアップが支配的な小ジョブは統合する
