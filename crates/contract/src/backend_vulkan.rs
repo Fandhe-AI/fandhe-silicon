@@ -878,10 +878,19 @@ struct Native {
     device: Option<ash::Device>,
     instance: ash::Instance,
     _entry: ash::Entry,
+    /// true なら `Drop` は何も破棄せず、command pool・device・instance を漏らす。
+    ///
+    /// queue の仕事の完了を確かめられなかったとき、`VulkanDevice` の `Drop` が立てる。
+    leak: bool,
 }
 
 impl Drop for Native {
     fn drop(&mut self) {
+        if self.leak {
+            // 完了を確認できていない投入が残る可能性があり、pool の破棄は command buffer を解放し、
+            // device の破棄は queue の仕事の完了を前提にするので、親も含めて破棄しない（漏らす）。
+            return;
+        }
         let pool_owner = self.device.clone();
         release_in_order(
             self.command_pool.take(),
@@ -1130,6 +1139,7 @@ impl Drop for VulkanDevice {
             }
             if !settled {
                 std::mem::forget(std::mem::take(&mut state.submissions.pending));
+                self.native.leak = true;
             }
         }
         let pending = std::mem::take(&mut state.submissions.pending);
@@ -1195,6 +1205,7 @@ fn open_device(req: &DeviceRequest) -> Result<VulkanDevice, ContractError> {
         device: None,
         instance,
         _entry: entry,
+        leak: false,
     };
 
     // SAFETY: `native.instance` はこの関数が作った生きている instance。
@@ -1710,7 +1721,8 @@ impl VulkanDevice {
                 detail: "device is not available".into(),
             });
         };
-        let fail = |result: vk::Result| submit_failure(call, result, self.generation);
+        let fail =
+            |api: &'static str, result: vk::Result| submit_failure(api, result, self.generation);
         let count = u32::try_from(count).map_err(|_| ContractError::BackendFailure {
             op: call,
             backend: BACKEND,
@@ -1722,8 +1734,8 @@ impl VulkanDevice {
             .command_buffer_count(count);
         // SAFETY: `pool` はこの device から作った command pool で、錠を握っているので外部同期は保たれる。
         // `alloc_info` は呼び出しの間だけ生きる局所の値で、個数は呼び出し側が渡した 1 以上の値。
-        let command_buffers =
-            unsafe { device.allocate_command_buffers(&alloc_info) }.map_err(fail)?;
+        let command_buffers = unsafe { device.allocate_command_buffers(&alloc_info) }
+            .map_err(|e| fail("allocate_command_buffers", e))?;
         let mut submitted = Submitted {
             fence: vk::Fence::null(),
             command_buffers,
@@ -1737,14 +1749,14 @@ impl VulkanDevice {
             let begun = unsafe { device.begin_command_buffer(command_buffer, &begin_info) };
             if let Err(e) = begun {
                 release_submitted(device, pool, submitted);
-                return Err(fail(e));
+                return Err(fail("begin_command_buffer", e));
             }
             // SAFETY: `command_buffer` は直前に `begin` した recording 状態の command buffer。間に何も記録しない
             // （記録の操作は `Unsupported`）ので、空のまま終える。
             let ended = unsafe { device.end_command_buffer(command_buffer) };
             if let Err(e) = ended {
                 release_submitted(device, pool, submitted);
-                return Err(fail(e));
+                return Err(fail("end_command_buffer", e));
             }
         }
         let fence_info = vk::FenceCreateInfo::default();
@@ -1753,7 +1765,7 @@ impl VulkanDevice {
             Ok(fence) => submitted.fence = fence,
             Err(e) => {
                 release_submitted(device, pool, submitted);
-                return Err(fail(e));
+                return Err(fail("create_fence", e));
             }
         }
         let submit_info = vk::SubmitInfo::default().command_buffers(&submitted.command_buffers);
@@ -1764,7 +1776,7 @@ impl VulkanDevice {
         let queued = unsafe { device.queue_submit(queue, &[submit_info], submitted.fence) };
         if let Err(e) = queued {
             release_submitted(device, pool, submitted);
-            return Err(fail(e));
+            return Err(fail("queue_submit", e));
         }
         Ok(submitted)
     }
@@ -1841,7 +1853,7 @@ impl CommandQueue for VulkanDevice {
         Err(unsupported("submit_many"))
     }
 
-    /// この device は印を払い出さないので、どの印も `Lost`。
+    /// 完了の問い合わせはこの段では実装せず、どの印も `Lost` を返す（完了の問い合わせは後続の段）。
     fn poll(&self, _token: SubmitToken) -> CompletionState {
         CompletionState::Lost
     }

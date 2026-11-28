@@ -52,7 +52,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 ### Drop
 
-- 投入済みの表が空でなければ、`vkDeviceWaitIdle` で queue の仕事を待つ。待ちの失敗が `DEVICE_LOST` 以外で続くときは、fence と command buffer を解放せずに手放す
+- 投入済みの表が空でなければ、`vkDeviceWaitIdle` で queue の仕事を待つ。待ちの失敗が `DEVICE_LOST` 以外で続くときは、fence と command buffer を解放せず、command pool・device・instance も破棄せずに手放す
 - 待ちが通ったとき（または `DEVICE_LOST` のとき）、表の fence を破棄し、command buffer を解放してから、バッファの解放へ進む
 
 ### 試験
