@@ -8,6 +8,7 @@ use fandhe_silicon_contract::backend_cuda::{CudaDeviceProvider, CudaDriverMissin
 use fandhe_silicon_core::capability::{
     BackendKind, Capabilities, CapabilityLevel, CapabilityQuery, FeatureId, LimitsTable,
 };
+use fandhe_silicon_core::capability_requirement::Requirement;
 use fandhe_silicon_core::device::{
     Device, DeviceOwnership, DeviceProvider, DeviceRequest, Profile,
 };
@@ -259,6 +260,90 @@ fn the_simulated_shortage_is_distinct_from_the_other_failures_over_the_cuda_devi
                 FailureClass::CompletionUnknown,
             ]
         );
+        for (i, a) in classes.iter().enumerate() {
+            for b in &classes[i + 1..] {
+                assert_ne!(a, b);
+            }
+        }
+    });
+}
+// DEV-109
+// DEV-215
+/// 公開の `compute()` の `create_pipeline_with_requirements` は、実際の不足を機能・要る段階・実際の段階つきの
+/// `CapabilityInsufficient` で返す。空の宣言の生成は通る。ロストの後の値と初期化の失敗の値とは、値も種類も互いに異なる。
+#[test]
+#[ignore = "requires a CUDA device"]
+fn a_real_shortage_names_the_feature_and_both_levels_through_the_compute_port() {
+    within(|| {
+        let device = new_device();
+        let device = device.as_ref();
+        let compute = device
+            .compute()
+            .expect("a CUDA device must expose compute()");
+        let input = || PipelineInput::CudaC {
+            source: COUNT,
+            entry_point: "count",
+        };
+        let layout = BindingLayout::new(vec![0]);
+
+        assert!(
+            compute
+                .create_pipeline_with_requirements(input(), &layout, &[])
+                .is_ok()
+        );
+        let shortage = compute
+            .create_pipeline_with_requirements(
+                input(),
+                &layout,
+                &[Requirement {
+                    feature: FEATURE_EXPERIMENTAL_MESH_SHADER,
+                    required: CapabilityLevel::S1,
+                }],
+            )
+            .map(|_| ())
+            .expect_err("the mesh shader feature is not supported");
+        assert_eq!(
+            shortage,
+            ContractError::CapabilityInsufficient {
+                feature: FEATURE_EXPERIMENTAL_MESH_SHADER,
+                required: CapabilityLevel::S1,
+                actual: CapabilityLevel::Unsupported,
+            }
+        );
+        assert_eq!(shortage.failure_class(), FailureClass::Capability);
+
+        assert_eq!(
+            inject(
+                device.fault_hooks(),
+                HookFault::DeviceLost(DeviceLostReason::Unknown)
+            ),
+            Ok(())
+        );
+        let lost = device
+            .memory()
+            .allocate(16, BufferUsage::STORAGE)
+            .map(|_| ())
+            .expect_err("the device is lost");
+        assert_eq!(
+            lost,
+            ContractError::DeviceLost {
+                generation: device.generation()
+            }
+        );
+        let initialization = match CudaDriverMissingProvider::request(compute_only()) {
+            Ok(_) => panic!("the injected request must fail"),
+            Err(e) => e,
+        };
+        assert_eq!(initialization.failure_class(), FailureClass::Initialization);
+
+        assert_ne!(shortage, lost);
+        assert_ne!(shortage, initialization);
+        assert_ne!(lost, initialization);
+        let classes = [
+            shortage.failure_class(),
+            lost.failure_class(),
+            initialization.failure_class(),
+        ];
         for (i, a) in classes.iter().enumerate() {
             for b in &classes[i + 1..] {
                 assert_ne!(a, b);

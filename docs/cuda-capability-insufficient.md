@@ -141,3 +141,43 @@ $ gh run view 44919390754 --job 136891919110 --log | grep -oE 'test (a_simulated
 | -- | ---- | ----- |
 | 1/2 | 能力不足の模擬の device の要る試験を ignore 付きで足す | #3782 |
 | 2/2 | 完了の条件の確かめ | #3783 |
+
+## パイプラインの生成の能力の要求の照らし（3/5）
+
+記録時点の表と既存の節は書き換えない。CUDA の `ComputeOps` は `create_pipeline_with_requirements` を上書きし、宣言をまとめた要求を CUDA の能力の表に照らしてからパイプラインを作る（TASK-178）。
+
+### 照らす順
+
+| 順 | 照らすもの | 外れたときの値 |
+| -- | ---------- | -------------- |
+| 1 | ロスト | 呼んだ時点の世代の `DeviceLost { generation }` |
+| 2 | 宣言の段階（`S1`〜`S6` の外） | `InvalidArgument` |
+| 3 | 入力の分類 | `ArtifactRejected` など |
+| 4 | `layout.slots` の重複 | `InvalidArgument` |
+| 5 | 能力 | 最初の不足 1 件の `CapabilityInsufficient { feature, required, actual }` |
+| 6 | NUL のバイトと NVRTC | 既存の値 |
+
+- 通れば、同じ機能の宣言は高い段階の 1 件にまとめられ、作ったパイプラインの印がその列を持つ。空の宣言の印の列は空で、能力を問い合わせない。
+- 能力の不足は下位の API（NVRTC・モジュールの読み込み）を呼ばずに返り、パイプラインの表を変えない。
+- `create_pipeline` の照らす順は変わらない。
+
+### 試験
+
+| 試験 | 照らす値 |
+| ---- | -------- |
+| `pipeline_request_checks_declarations_input_slots_then_capability` | 順 2〜5 の外れ方と、問合せが能力の段でだけ呼ばれること |
+| `pipeline_request_names_the_cuda_table_values` | 表の値（`Unsupported`・`S2`・`S0`）での不足の名指し、最初の 1 件で止まること、同じ機能の宣言のまとめ |
+| `create_pipeline_with_requirements_returns_a_shortage_without_compiling`（device の要る試験） | 不足が下位の API に入らず表を変えないこと。`compute()` と `create_pipeline_checked_with_requirements` からも同じ |
+| `create_pipeline_with_requirements_creates_a_pipeline_holding_the_merged_requirements`（device の要る試験） | 満たす宣言の生成と、印が持つまとめた列 |
+| `create_pipeline_with_requirements_after_the_loss_returns_device_lost_first`（device の要る試験） | ロストの後はどの誤りよりも先に `DeviceLost` |
+| `a_real_shortage_names_the_feature_and_both_levels_through_the_compute_port`（device の要る試験） | 公開の口での不足の名指しと、ロスト・初期化の失敗との区別 |
+
+### 確かめ方
+
+```text
+cargo test -p fandhe-silicon-contract --features backend-cuda,fault-injection --lib backend_cuda::tests::pipeline_request
+cargo test -p fandhe-silicon-contract --features backend-cuda,fault-injection --lib backend_cuda::requirement_pipeline_device_tests
+cargo test -p fandhe-silicon-contract --features backend-cuda,fault-injection --test backend_cuda_capability_insufficient
+```
+
+期待は 2 passed、3 ignored、3 ignored。
