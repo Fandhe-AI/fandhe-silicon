@@ -346,3 +346,35 @@ make deny (cargo-deny)	make test-wasm-web-load-check	2026-11-02T23:54:15.9395478
 ### 確かめ方
 
 `make test-wasm-web-load-check` の最終行は `test-wasm-web-load-check: 154 passed, 0 failed`（記録時点のコミット a268473）。本体の実物（`make wasm-web-load-check`）は CI から呼ばないので、この節では流していない。
+
+## `wasm-macos` ジョブでの本体の実行（6/7）
+
+`.github/workflows/ci.yml` の `wasm-macos` ジョブ（check 名 `wasm32 build + size + node (macos-latest)`。macOS arm64、版固定・SHA256 検証済みの Node v24.13.0 と wasm-bindgen の CLI）に、`make wasm-node-check` の次の step として `make wasm-web-load-check` を足した。3/4 の節の表の「呼ばない（手元の実行）」は記録時点の値で、今の値は `wasm-macos` ジョブが呼ぶ。
+
+| 項目 | 値 |
+| ---- | -- |
+| step の名前 | `make wasm-web-load-check` |
+| step の `if` | `github.base_ref != 'main' \|\| steps.paths.outputs.run != 'false'` |
+| step の `run` | `make wasm-web-load-check` |
+| 流れる順 | `make wasm-verify` → `make wasm-size` → `make wasm-node-check` → `make wasm-web-load-check` |
+| 終了コード | 0 以外はジョブの失敗（`continue-on-error`・`\|\| true` は付けない） |
+
+| make ターゲット | 呼ぶジョブ |
+| --------------- | ---------- |
+| `make wasm-web-load-check` | `wasm-macos` |
+| `make test-wasm-web-load-check` | `deny` |
+
+`make -n wasm-web-load-check` の出力:
+
+```text
+scripts/wasm-web-load-check.sh
+```
+
+`grep -n 'make wasm-web-load-check' .github/workflows/ci.yml` の出力:
+
+```text
+6:# 実物の `make wasm-verify` / `make wasm-size` / `make wasm-node-check` / `make wasm-web-load-check` は macOS arm64 の `wasm-macos` ジョブでも流す（TASK-22 のポインタ）。
+271:  # web の出力の Node での読み込みの検査（`scripts/wasm-web-load-check.sh`）の回帰テスト（`make test-wasm-web-load-check`。偽の node・cargo・wasm-bindgen と、本物の node で偽の glue を読む）も同様に追加実行する。本体の `make wasm-web-load-check` は `wasm-macos` ジョブが流す。
+598:      - name: make wasm-web-load-check
+600:        run: make wasm-web-load-check
+```

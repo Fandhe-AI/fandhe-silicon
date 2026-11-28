@@ -82,3 +82,11 @@ spec の本文・決定の内容は転記しない（[spec-confidentiality](../.
 | ------ | --------------- | -------- |
 | 本リポの CI の現状の `deny` ジョブの「呼んでいるもの」 | 列に `make test-session-record-check`・`make test-metal-session` がある → `deny` ジョブからは外れ、同じ `ubuntu-latest` で同じ make ターゲットを流す `test-hooks` ジョブ（`ubuntu-latest`・`macos-latest`）だけが呼ぶ。check 名・`ci-complete` の `needs` は変えていない | `grep -n -E 'run: make test-(session-record-check\|metal-session)' .github/workflows/ci.yml`（`test-hooks` ジョブの 2 件だけが返る） |
 | 本リポの CI の現状の「`ci.yml` のジョブ（`pull_request` と `main` への `push` で発火）」 | 発火条件は変えていない。`test-hooks`・`verify`・`deny`・`wasm-macos`・`verify-macos` は、`main` 向けの PR の変更が検査の読まないパスだけなら重い step を changed-paths の判定で省く（ジョブ・check 名・runner は変えていない。main への `push` は常に全体実行） | `grep -n 'id: paths' .github/workflows/ci.yml`（5 件） |
+
+## 今の値の補い（base 3c5c6d1）
+
+記録時点の表と既存の節は書き換えない。以下は base `3c5c6d1` に本 PR の変更を当てた今の値。
+
+| 表の行 | 前の値 → 今の値 | 確かめ方 |
+| ------ | --------------- | -------- |
+| `wasm-macos` ジョブが流す make | `make wasm-verify`・`make wasm-size`・`make wasm-node-check` の 3 つ → 続けて `make wasm-web-load-check` の step があり 4 つ | `grep -n 'run: make wasm-' .github/workflows/ci.yml`（`wasm-macos` ジョブの 4 件の最後が `make wasm-web-load-check`） |

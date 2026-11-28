@@ -68,6 +68,7 @@ CI で動かす、機材（実機・GPU）の要らない検査の枠につい�
 | `wasm-macos` | `make wasm-verify` | `scripts/wasm-verify.sh` | wasm32 向けの別 workspace の fmt / clippy / test / build / `crates/core` と `crates/contract` の試験の wasm32 型検査 / wasm32 のコンパイル試験の検査（[wasm32-compile-probe-check](./wasm32-compile-probe-check.md)）/ 依存の検査（依存の取得もここ。後の 2 つは `--offline`） |
 | `wasm-macos` | `make wasm-size` | `scripts/wasm-size.sh` | glue 込みの量（gzip 後）を 8 組で測って閾値と比べる実物の測定 |
 | `wasm-macos` | `make wasm-node-check` | `scripts/wasm-node-check.sh` | wasm32 の `.wasm` を glue 越しに Node で呼び参照と照合する実物の実行 |
+| `wasm-macos` | `make wasm-web-load-check` | `scripts/wasm-web-load-check.sh` | web の出力を Node で読み込み 4 組 × 11 項目を判定する実物の実行（[wasm32-web-load-check](./wasm32-web-load-check.md)） |
 | `deny` | `make wasm-backend-check` | `scripts/wasm-backend-check.sh` | 背後実装の feature を付けた wasm32 の cargo check・モジュールの有無・wasm32 の依存グラフのチップの SDK の件数（[wasm32-backend-check.md](./wasm32-backend-check.md)） |
 | `deny` | `make test-wasm-compile-probe-check` | `scripts/test-wasm-compile-probe-check.sh` | wasm32 のコンパイル試験の検査 `scripts/wasm-compile-probe-check.sh` の回帰テスト（合成の `build-profiles.sh` と偽の cargo。実物の cargo は流さない。ネットワーク不要。[wasm32-compile-probe-check](./wasm32-compile-probe-check.md)） |
 | `deny` | `make test-wasm-backend-check` | `scripts/test-wasm-backend-check.sh` | `scripts/wasm-backend-check.sh` の回帰テスト（合成の入力・偽の cargo と一時 workspace の実物の検査。ネットワーク不要） |
