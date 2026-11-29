@@ -399,3 +399,101 @@ $ git grep -n unsafe 9cd7da5 -- wasm/crates/parity-host/src/lib.rs crates/contra
 | -- | ----------------- | -------------- |
 | 「今の値の補い（base 0f8b01c）」の `summary:`（`:390`） | `rows=123` → `summary: rows=141 match=141 mismatch=0 not-run=0` | CI のログの `summary:` の行 |
 | 「今の値の補い（base 0f8b01c）」の `recount-summary:`（`:391`） | `rows=118` → `recount-summary: rows=130 zero=130 nonzero=0 uncompared=0`（`cases.json` の 141 行から `detect_isa_bits` 2 行・`roundtrip_f32` 3 行・`native-neon` の 6 行を除く） | CI のログの `recount-summary:` の行 |
+
+## 今の値の補い（base ac6d09a）
+
+記録時点の表と既存の節は書き換えない。以下は base `ac6d09a` で観測した今の値で、2/4〜4/4 の表と記録の後に足された部分 Top-k の 2 ケース（`topk-e-4-k-13`・`topk-pad-after-one-finite`）を補う。値の出どころは、`ac6d09a9` の main への push で流れた CI の run `46257091006`（event `push`・conclusion `success`）のジョブ `wasm32 build + size + node (macos-latest)`（`141328066103`）の `make wasm-node-check` の段と、ジョブ `make deny (cargo-deny)`（`141328066120`）の `make test-wasm-node-check` の段。
+
+### 2/4 の表に当たる行
+
+| ケース | n | k | 入力の出どころ |
+| ------ | - | - | -------------- |
+| `topk-e-4-k-13` | 16 | 13 | `CaseId::E4` の入力に k=13（`wasm/crates/parity-host/src/lib.rs` の表 `SIGNED_ZERO_CASES` の `SignedZeroSource::CaseE4WithK(13)`） |
+| `topk-pad-after-one-finite` | 2 | 3 | core の `PAD_POSITION_INPUTS` の `pad_after_one_finite`（同じファイルの表 `TOPK_SENTINEL_CASES`。`SIGNED_ZERO_CASES` の行ではない） |
+
+n と k は `grep -n '"name": "topk-e-4-k-13"\|"name": "topk-pad-after-one-finite"' wasm/node/cases.json` の `dims` の行（`:1067`・`:1089`）。
+
+### 3/4 の表に当たる行
+
+| id | ビルド | export | ケース | 参照の出どころ |
+| -- | ------ | ------ | ------ | -------------- |
+| `topk-e-4-k-13-scalar-topk-scalar` | `scalar` | `topk_scalar` | `topk-e-4-k-13` | `native-scalar` |
+| `topk-e-4-k-13-scalar-topk-simd` | `scalar` | `topk_simd` | `topk-e-4-k-13` | `native-scalar` |
+| `topk-e-4-k-13-simd128-topk-scalar` | `simd128` | `topk_scalar` | `topk-e-4-k-13` | `native-scalar` |
+| `topk-e-4-k-13-simd128-topk-simd` | `simd128` | `topk_simd` | `topk-e-4-k-13` | `native-scalar` |
+| `topk-pad-after-one-finite-scalar-topk-scalar` | `scalar` | `topk_scalar` | `topk-pad-after-one-finite` | `native-scalar` |
+| `topk-pad-after-one-finite-scalar-topk-simd` | `scalar` | `topk_simd` | `topk-pad-after-one-finite` | `native-scalar` |
+| `topk-pad-after-one-finite-simd128-topk-scalar` | `simd128` | `topk_scalar` | `topk-pad-after-one-finite` | `native-scalar` |
+| `topk-pad-after-one-finite-simd128-topk-simd` | `simd128` | `topk_simd` | `topk-pad-after-one-finite` | `native-scalar` |
+
+行は `jq -r '.rows[] | select(.case == "topk-e-4-k-13" or .case == "topk-pad-after-one-finite") | .id' wasm/node/cases.json` で 8 行。
+
+### 4/4 の値に当たる行
+
+(4) の `row:`・`count:` の行。
+
+```console
+$ gh run view 46257091006 --job 141328066103 --log | awk -F'\t' '$2=="make wasm-node-check"' | sed -E 's/^[^\t]*\t[^\t]*\t[^ ]+ //' | grep -E '^row: topk-(e-4-k-13|pad-after-one-finite)'
+row: topk-e-4-k-13-scalar-topk-scalar match
+row: topk-e-4-k-13-scalar-topk-simd match
+row: topk-e-4-k-13-simd128-topk-scalar match
+row: topk-e-4-k-13-simd128-topk-simd match
+row: topk-pad-after-one-finite-scalar-topk-scalar match
+row: topk-pad-after-one-finite-scalar-topk-simd match
+row: topk-pad-after-one-finite-simd128-topk-scalar match
+row: topk-pad-after-one-finite-simd128-topk-simd match
+$ gh run view 46257091006 --job 141328066103 --log | awk -F'\t' '$2=="make wasm-node-check"' | sed -E 's/^[^\t]*\t[^\t]*\t[^ ]+ //' | grep -E '^count: topk-(e-4-k-13|pad-after-one-finite)'
+count: topk-e-4-k-13-scalar-topk-scalar mismatches=0 n=13
+count: topk-e-4-k-13-scalar-topk-simd mismatches=0 n=13
+count: topk-e-4-k-13-simd128-topk-scalar mismatches=0 n=13
+count: topk-e-4-k-13-simd128-topk-simd mismatches=0 n=13
+count: topk-pad-after-one-finite-scalar-topk-scalar mismatches=0 n=3
+count: topk-pad-after-one-finite-scalar-topk-simd mismatches=0 n=3
+count: topk-pad-after-one-finite-simd128-topk-scalar mismatches=0 n=3
+count: topk-pad-after-one-finite-simd128-topk-simd mismatches=0 n=3
+```
+
+(5) の出力（同じ前段に `grep -E '^nonfinite: topk-(e-4-k-13|pad-after-one-finite)'` をつなぐ）。
+
+```console
+nonfinite: topk-e-4-k-13 input=3 output=0
+nonfinite: topk-pad-after-one-finite input=1 output=2
+```
+
+(6) の出力（同じ前段に `grep -E '^recount: topk-(e-4-k-13|pad-after-one-finite)'` をつなぐ）。
+
+```console
+recount: topk-e-4-k-13-scalar-topk-scalar mismatches=0 n=13
+recount: topk-e-4-k-13-scalar-topk-simd mismatches=0 n=13
+recount: topk-e-4-k-13-simd128-topk-scalar mismatches=0 n=13
+recount: topk-e-4-k-13-simd128-topk-simd mismatches=0 n=13
+recount: topk-pad-after-one-finite-scalar-topk-scalar mismatches=0 n=3
+recount: topk-pad-after-one-finite-scalar-topk-simd mismatches=0 n=3
+recount: topk-pad-after-one-finite-simd128-topk-scalar mismatches=0 n=3
+recount: topk-pad-after-one-finite-simd128-topk-simd mismatches=0 n=3
+```
+
+(7) の出力（同じ前段に `grep -E '^sha256: topk-(e-4-k-13|pad-after-one-finite)'` をつなぐ。出力 8 行・ケースのファイル 4 行）。
+
+```console
+sha256: topk-e-4-k-13-scalar-topk-scalar 3b7014a741176ccfdb578e32572691a687a077da3311fde97d36d4f19f12b16e
+sha256: topk-e-4-k-13-scalar-topk-simd 3b7014a741176ccfdb578e32572691a687a077da3311fde97d36d4f19f12b16e
+sha256: topk-e-4-k-13-simd128-topk-scalar 3b7014a741176ccfdb578e32572691a687a077da3311fde97d36d4f19f12b16e
+sha256: topk-e-4-k-13-simd128-topk-simd 3b7014a741176ccfdb578e32572691a687a077da3311fde97d36d4f19f12b16e
+sha256: topk-pad-after-one-finite-scalar-topk-scalar 298f87fdf6dbac30085034e5d3ba869021d03bf184340c7468821b651ac3dd63
+sha256: topk-pad-after-one-finite-scalar-topk-simd 298f87fdf6dbac30085034e5d3ba869021d03bf184340c7468821b651ac3dd63
+sha256: topk-pad-after-one-finite-simd128-topk-scalar 298f87fdf6dbac30085034e5d3ba869021d03bf184340c7468821b651ac3dd63
+sha256: topk-pad-after-one-finite-simd128-topk-simd 298f87fdf6dbac30085034e5d3ba869021d03bf184340c7468821b651ac3dd63
+sha256: topk-e-4-k-13.scores 38b632eafbbd18de1ba0f25cf69ab8dfcc0badea38d57876373b9b14a6a27cc2
+sha256: topk-e-4-k-13.native-scalar 3b7014a741176ccfdb578e32572691a687a077da3311fde97d36d4f19f12b16e
+sha256: topk-pad-after-one-finite.scores c5a9838fc5dcd30b553f91b142049c4fd057c83c043c7534ef12c4bc9439041d
+sha256: topk-pad-after-one-finite.native-scalar 298f87fdf6dbac30085034e5d3ba869021d03bf184340c7468821b651ac3dd63
+```
+
+同じ run の、前の補いが追っている値。
+
+| 節 | 記録の値 → 今の値 | 測ったコマンド |
+| -- | ----------------- | -------------- |
+| 「今の値の補い（base 2f35b9e）」の `summary:`（`:400`） | `summary: rows=141 match=141 mismatch=0 not-run=0` → `summary: rows=150 match=150 mismatch=0 not-run=0` | 上の (4) の前段に `grep -E '^summary: '` |
+| 「今の値の補い（base 2f35b9e）」の `recount-summary:`（`:401`） | `recount-summary: rows=130 zero=130 nonzero=0 uncompared=0` → `recount-summary: rows=139 zero=139 nonzero=0 uncompared=0` | 上の (4) の前段に `grep -E '^recount-summary: '` |
+| 「今の値の補い（base 0f8b01c）」の項目 22（`:392`） | `the thirty-four (case, export, build) pairs` → `ok: 22 bundled topk rows are exactly the forty-two (case, export, build) pairs`。同じ段の最終行は `passed: 720, failed: 0` | `gh run view 46257091006 --job 141328066120 --log \| awk -F'\t' '$2=="make test-wasm-node-check"' \| sed -E 's/^[^\t]*\t[^\t]*\t[^ ]+ //' \| grep -E '^ok: 22 bundled topk'`（最終行は `tail -n 1`） |
