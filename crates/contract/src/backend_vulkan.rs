@@ -160,6 +160,15 @@ impl LostState {
         Ok(true)
     }
 
+    /// 模擬のロストを受けた後なら true。
+    fn is_lost(&self) -> bool {
+        self.inner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .reason
+            .is_some()
+    }
+
     /// 記録した理由。試験だけが読む。
     #[cfg(test)]
     fn reason(&self) -> Option<DeviceLostReason> {
@@ -1632,9 +1641,10 @@ impl MemoryOps for VulkanDevice {
         Err(unsupported("clear_buffer"))
     }
 
-    /// 照らす順は、長さ 0（`InvalidArgument`）、上限 `max_buffer_bytes` の超過（`InvalidArgument`）。通れば識別子を払い出してから、
+    /// 最初に模擬のロストの後なら `DeviceLost`。照らす順は、長さ 0（`InvalidArgument`）、上限 `max_buffer_bytes` の超過（`InvalidArgument`）。通れば識別子を払い出してから、
     /// 同じ長さ・同じ用途のバッファが再利用の一覧にあればそれを（ゼロ化済み）、無ければ新しく確保してゼロ化したものを表に入れる。
     fn allocate(&self, byte_len: u64, usage: BufferUsage) -> Result<BufferHandle, ContractError> {
+        self.check_not_lost()?;
         if byte_len == 0 {
             return Err(ContractError::InvalidArgument(
                 "allocation length must not be zero".into(),
@@ -1773,6 +1783,18 @@ impl VulkanDevice {
     /// device の世代を読む唯一の口。各操作は先頭で 1 回だけ呼び、その値で照らして払い出す。
     fn current_generation(&self) -> u64 {
         self.generation.load(Ordering::Acquire)
+    }
+
+    /// 模擬のロストを受けた後なら、取り直した後の世代の `DeviceLost`。feature `fault-injection` が無いビルドでは常に `Ok`。
+    /// `allocate`・`submit`・`submit_many` の先頭の照らしになる。
+    fn check_not_lost(&self) -> Result<(), ContractError> {
+        #[cfg(feature = "fault-injection")]
+        if self.lost.is_lost() {
+            return Err(ContractError::DeviceLost {
+                generation: self.current_generation(),
+            });
+        }
+        Ok(())
     }
 
     /// バッファの表の錠を取る。錠を持ったまま panic した後も、表をそのまま使う。
@@ -2034,6 +2056,7 @@ impl CommandQueue for VulkanDevice {
         mut commands: CommandEncoder,
         wait: &[ImportedSemaphoreHandle],
     ) -> Result<SubmitToken, ContractError> {
+        self.check_not_lost()?;
         let mut state = self.lock_submit();
         let generation = self.current_generation();
         self.reclaim_submitted(&mut state);
@@ -2058,6 +2081,7 @@ impl CommandQueue for VulkanDevice {
         after: &[SubmitToken],
         wait: &[ImportedSemaphoreHandle],
     ) -> Result<SubmitToken, ContractError> {
+        self.check_not_lost()?;
         let mut state = self.lock_submit();
         let generation = self.current_generation();
         self.reclaim_submitted(&mut state);
@@ -3875,6 +3899,78 @@ mod lost_state_tests {
         assert_eq!(
             seen.lock().unwrap().clone(),
             vec![Some(DeviceLostReason::ValidationError("simulated".into()))]
+        );
+    }
+
+    #[test]
+    fn is_lost_turns_true_after_the_first_loss_only() {
+        let state = LostState::default();
+        let generation = AtomicU64::new(1);
+        let source = AtomicU64::new(2);
+        assert!(!state.is_lost());
+        // 源が尽きて失敗したときは、ロストを受けていない。
+        let empty = AtomicU64::new(u64::MAX);
+        assert!(
+            state
+                .lose(DeviceLostReason::Unknown, &generation, &empty)
+                .is_err()
+        );
+        assert!(!state.is_lost());
+        assert_eq!(
+            state.lose(DeviceLostReason::Unknown, &generation, &source),
+            Ok(true)
+        );
+        assert!(state.is_lost());
+    }
+}
+
+/// 模擬のロストの後の操作の拒否の、device の要る試験（TASK-2933 のポインタ）。
+#[cfg(all(test, feature = "fault-injection", feature = "native-blocking-wait"))]
+mod lost_device_tests {
+    use super::*;
+
+    fn open() -> VulkanDevice {
+        open_device(&DeviceRequest {
+            backend: BackendKind::Vulkan,
+            profile: Profile::ComputeOnly,
+            ownership: DeviceOwnership::ProductIndependent,
+        })
+        .expect("open_device")
+    }
+
+    /// ロストの前は通り、後は `allocate`・`submit`・`submit_many` が取り直した世代の `DeviceLost` を返す。
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn operations_are_rejected_with_device_lost_after_a_simulated_loss() {
+        let device = open();
+        device
+            .memory()
+            .allocate(16, BufferUsage::UPLOAD)
+            .expect("allocate before the loss");
+        let before = device.generation();
+        device
+            .simulate_device_lost(DeviceLostReason::Unknown)
+            .expect("simulate_device_lost");
+        let after = device.generation();
+        assert_ne!(before, after);
+        let lost = ContractError::DeviceLost { generation: after };
+        assert_eq!(
+            device.memory().allocate(16, BufferUsage::UPLOAD).err(),
+            Some(lost.clone())
+        );
+        assert_eq!(
+            device
+                .queue()
+                .submit(device.queue().create_encoder(), &[])
+                .err(),
+            Some(lost.clone())
+        );
+        assert_eq!(
+            device
+                .queue()
+                .submit_many(vec![device.queue().create_encoder()], &[], &[])
+                .err(),
+            Some(lost)
         );
     }
 }
