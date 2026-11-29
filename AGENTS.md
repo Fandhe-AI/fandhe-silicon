@@ -54,13 +54,21 @@ P0 と P1 はいずれも codex ジョブを失敗させる（マージ前に解
   トリガー追加は P0。`permissions` の過剰付与、第三者 action の SHA 固定除去、
   CI で導入するツールのバージョン固定・SHA256 検証の省略は P1
 - **PR での重い step の省略の例外（上の「CI の権限・トリガー」の対象外）**: 2026-11-28・オーナー判断・組織の CI 方針
-  Fandhe-AI/actions#227。`ci.yml` の `test-hooks`・`verify`・`deny`・`wasm-macos`・`verify-macos` は、`main` 向けの PR の変更が
+  Fandhe-AI/actions#227。`ci.yml` の `test-hooks`・`verify`・`deny`・`wasm-arm64` は、`main` 向けの PR の変更が
   すべて env の `CHANGED_PATHS_SKIP_GLOBS`（`.agents/**`・`.claude/**`・`skills-lock.json`・`CLAUDE.md`・`AGENTS.md`・
   `docs/**/*.md`・`docs/spec`・`docs/spec/**`）に一致するときに限り、`Fandhe-AI/actions/changed-paths@latest` の
   `run=false` で重い step を省く（step の `if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'`）。
   ジョブは success で終わり、check 名と `ci-complete` の判定は変わらない。`CHANGED_PATHS_ALWAYS_RUN_GLOBS`
   （`.claude/hooks/**`・`.claude/settings*.json`）は常に全体を検査する。skip-globs を広げる・常に全体を検査するパスを狭める・
   `if` を `== 'true'` 等の出力の欠落で省く側の条件にする・次の条件を外す変更は、この例外に当たらず **P1**。
+  - macOS の 2 ジョブ（`test-hooks-macos`・`verify-macos`）は同じ判定でジョブごと起動を省く（2026-11-30。macOS の runner の待ちを減らすため）。
+    判定は `check` ジョブの `Detect changed paths` の出力 `run` で、job の `if` は
+    `${{ !cancelled() && (github.base_ref != 'main' || needs.check.outputs.run != 'false') }}` の形に限る（`check` の失敗・出力の欠落で起動する）。
+    `ci-complete` が skipped を許容するのは `pull_request` かつ `github.base_ref == 'main'` かつ `needs.check.outputs.run == 'false'` のときだけ。
+    この形から外れる `if`・許容の条件を広げる変更は **P1**
+  - `wasm-macos` は `ubuntu-24.04-arm` の `wasm-arm64` に置き換える（2026-11-30。NEON の参照との照合に arm64 が要る）。
+    `scripts/ci-frame-check.sh` の `ALLOWED_LABELS` に足してよいのは、このジョブのための `ubuntu-24.04-arm` だけ（ほかのラベルの追加は **P1**）。
+    `ci.yml` の切り替えはこの規約の後の PR で行い、それまでの `ci.yml` が旧形（matrix の `test-hooks`・`wasm-macos`）であることは指摘の対象にしない
   - 省くのは `main` 向けの PR だけ。base が `main` 以外の PR と、`main` への push（`github.base_ref` が空）は全体を実行する。
     `main` の失敗は revert を含めて直ちに是正する（`main-red-notify.yml` が Issue で知らせる）
   - 差分を判定できないとき（差分の取得失敗・作業ツリーの汚れ・symlink の変更・不正な glob 等）は `changed-paths` が
