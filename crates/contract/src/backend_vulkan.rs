@@ -958,6 +958,10 @@ struct Submissions<G> {
     next_sequence: u64,
     /// 通し番号から投入の資源への表。
     pending: BTreeMap<u64, G>,
+    /// この番号以下は回収済み。初期値は 0。
+    watermark: u64,
+    /// 失敗として回収した通し番号。
+    failed: BTreeSet<u64>,
 }
 
 impl<G> Submissions<G> {
@@ -966,6 +970,8 @@ impl<G> Submissions<G> {
         Self {
             next_sequence: 1,
             pending: BTreeMap::new(),
+            watermark: 0,
+            failed: BTreeSet::new(),
         }
     }
 
@@ -991,12 +997,42 @@ impl<G> Submissions<G> {
     }
 
     /// 通し番号の昇順に見て、先頭が未完了なら止め、完了・失敗なら表から外して `release` に渡す。
+    ///
+    /// 外した番号まで `watermark` を進め、失敗は番号を `failed` に移す。
     fn reclaim(&mut self, classify: impl Fn(&G) -> GroupState, mut release: impl FnMut(G)) {
         while let Some(entry) = self.pending.first_entry() {
-            if classify(entry.get()) == GroupState::Pending {
+            let sequence = *entry.key();
+            let state = classify(entry.get());
+            if state == GroupState::Pending {
                 break;
             }
+            if state == GroupState::Failed {
+                self.failed.insert(sequence);
+            }
+            self.watermark = sequence;
             release(entry.remove());
+        }
+    }
+
+    /// 通し番号の完了の状態を答える。呼ぶ前に `reclaim` しておく。
+    ///
+    /// 表にある番号は `classify` の値、`watermark` 以下で失敗でないものは `Complete`。
+    /// 失敗として回収した番号・0・払い出していない番号・どれにも当たらない番号は `Lost`。
+    fn state_of(&self, sequence: u64, classify: impl Fn(&G) -> GroupState) -> CompletionState {
+        if let Some(group) = self.pending.get(&sequence) {
+            return match classify(group) {
+                GroupState::Pending => CompletionState::Pending,
+                GroupState::Completed => CompletionState::Complete,
+                GroupState::Failed => CompletionState::Lost,
+            };
+        }
+        if sequence == 0 || sequence >= self.next_sequence || self.failed.contains(&sequence) {
+            return CompletionState::Lost;
+        }
+        if sequence <= self.watermark {
+            CompletionState::Complete
+        } else {
+            CompletionState::Lost
         }
     }
 }
@@ -1076,6 +1112,23 @@ fn reject_wait(op: &'static str, wait: &[ImportedSemaphoreHandle]) -> Result<(),
     } else {
         Err(unsupported(op))
     }
+}
+
+/// 印の持ち主を照らす。別 device の印は `DeviceMismatch`、世代違いの印は印の世代の `DeviceLost`。
+fn check_token_owner(
+    token: &SubmitToken,
+    device_id: u64,
+    generation: u64,
+) -> Result<(), ContractError> {
+    if token.__backend_device_id() != device_id {
+        return Err(ContractError::DeviceMismatch);
+    }
+    if token.generation != generation {
+        return Err(ContractError::DeviceLost {
+            generation: token.generation,
+        });
+    }
+    Ok(())
 }
 
 /// 投入の資源を解放する。fence を破棄し、command buffer を pool へ返す。
@@ -1872,9 +1925,18 @@ impl CommandQueue for VulkanDevice {
         Err(unsupported("submit_many"))
     }
 
-    /// この device は印を払い出さないので、どの印も `Lost`。
-    fn poll(&self, _token: SubmitToken) -> CompletionState {
-        CompletionState::Lost
+    /// 待たずに印の完了の状態を答える。
+    ///
+    /// 印の持ち主を照らして通らなければ `Lost`。通れば投入済みの表を回収してから、`Pending`・`Complete`・`Lost` を返す。
+    fn poll(&self, token: SubmitToken) -> CompletionState {
+        if check_token_owner(&token, self.id, self.generation).is_err() {
+            return CompletionState::Lost;
+        }
+        let mut state = self.lock_submit();
+        self.reclaim_submitted(&mut state);
+        state
+            .submissions
+            .state_of(token.sequence, |submitted| self.classify(submitted))
     }
 
     fn on_complete(&self, _token: SubmitToken, callback: Box<dyn FnOnce(CompletionState) + Send>) {
@@ -2952,6 +3014,54 @@ mod tests {
         table.reclaim(fake_state, |group| released.push(group.0));
         assert_eq!(released, vec![1, 2]);
         assert_eq!(table.pending.keys().copied().collect::<Vec<_>>(), vec![3]);
+    }
+
+    #[test]
+    fn reclaim_moves_failed_heads_aside_and_advances_the_watermark() {
+        let mut table = Submissions::<FakeGroup>::new();
+        let _ = table.issue(|| Ok(FakeGroup(1, GroupState::Completed)));
+        let _ = table.issue(|| Ok(FakeGroup(2, GroupState::Failed)));
+        let _ = table.issue(|| Ok(FakeGroup(3, GroupState::Pending)));
+        let _ = table.issue(|| Ok(FakeGroup(4, GroupState::Completed)));
+        table.reclaim(fake_state, |_| {});
+        assert_eq!(table.watermark, 2);
+        assert_eq!(table.failed.iter().copied().collect::<Vec<_>>(), vec![2]);
+        assert_eq!(
+            table.pending.keys().copied().collect::<Vec<_>>(),
+            vec![3, 4]
+        );
+    }
+
+    #[test]
+    fn states_cover_pending_complete_failed_reclaimed_and_unissued() {
+        let mut table = Submissions::<FakeGroup>::new();
+        let _ = table.issue(|| Ok(FakeGroup(1, GroupState::Completed)));
+        let _ = table.issue(|| Ok(FakeGroup(2, GroupState::Failed)));
+        let _ = table.issue(|| Ok(FakeGroup(3, GroupState::Pending)));
+        let _ = table.issue(|| Ok(FakeGroup(4, GroupState::Completed)));
+        table.reclaim(fake_state, |_| {});
+        assert_eq!(table.state_of(3, fake_state), CompletionState::Pending);
+        assert_eq!(table.state_of(4, fake_state), CompletionState::Complete);
+        assert_eq!(table.state_of(2, fake_state), CompletionState::Lost);
+        assert_eq!(table.state_of(1, fake_state), CompletionState::Complete);
+        assert_eq!(table.state_of(0, fake_state), CompletionState::Lost);
+        assert_eq!(table.state_of(5, fake_state), CompletionState::Lost);
+    }
+
+    #[test]
+    fn the_owner_check_accepts_the_own_token_and_rejects_foreign_and_stale_ones() {
+        let own = SubmitToken::__backend_new(1, 1, 7);
+        assert_eq!(check_token_owner(&own, 7, 1), Ok(()));
+        let foreign = SubmitToken::__backend_new(1, 1, 8);
+        assert_eq!(
+            check_token_owner(&foreign, 7, 1),
+            Err(ContractError::DeviceMismatch)
+        );
+        let stale = SubmitToken::__backend_new(2, 1, 7);
+        assert_eq!(
+            check_token_owner(&stale, 7, 1),
+            Err(ContractError::DeviceLost { generation: 2 })
+        );
     }
 
     #[test]
