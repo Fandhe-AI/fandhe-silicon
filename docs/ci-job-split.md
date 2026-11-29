@@ -15,10 +15,11 @@ spec の本文・決定の内容は転記しない（[spec-confidentiality](../.
 | ジョブ ID | 表示名（check 名） | runner | 呼んでいるもの |
 | --------- | ------------------ | ------ | -------------- |
 | `check` | `make check (editorconfig-checker + shellcheck)` | `ubuntu-latest` | `make check` |
-| `test-hooks` | `hook script tests (<os>)`（`ubuntu-latest`・`macos-latest` の 2 件） | matrix の `ubuntu-latest`・`macos-latest` | `make test-hooks`、macOS の標準 bash 3.2 での `scripts/hooks/test-hooks.sh`・`scripts/test-session-record-check.sh`・`scripts/test-metal-session.sh`、`make test-session-record-check`、`make test-metal-session`、macOS の標準 bash 3.2 での `scripts/test-record-summary.sh` |
+| `test-hooks` | `hook script tests (ubuntu-latest)` | `ubuntu-latest` | `make test-hooks`、`make test-session-record-check`、`make test-metal-session` |
+| `test-hooks-macos` | `hook script tests (macos-latest)` | `macos-latest` | `make test-hooks`、macOS の標準 bash 3.2 での `scripts/hooks/test-hooks.sh`・`scripts/test-session-record-check.sh`・`scripts/test-metal-session.sh`、`make test-session-record-check`、`make test-metal-session`、macOS の標準 bash 3.2 での `scripts/test-record-summary.sh` |
 | `verify` | `make verify (fmt + clippy + test)` | `ubuntu-latest` | `make verify`、`make build-profiles`、`make profile-test-count-check`、`make test-profile-test-count-check` |
 | `deny` | `make deny (cargo-deny)` | `ubuntu-latest` | `make deny`、`make baseline-positive-control`、`make upper-layer-check`、`make upper-source-check`、`make measure-verify`、`make wasm-verify`、`make deps-check`、`make test-deps-check`、`make test-inventory-trace-check`、`make test-texture-format-key-check`、`make test-feature-key-check`、`make test-session-record-check`、`make test-perf-record-check`、`make test-record-summary`、`make ci-frame-check`、`make test-ci-frame-check`、`make test-metal-session`、`make test-wasm-node-check`、`make test-wasm-web-load-check`、`make public-api-check`、`make test-public-api-check`、`make test-dep-graph-wgpu-check`、`make test-baseline-positive-control`、`make test-upper-layer-check`、`make test-upper-source-check`、`make public-name-check`、`make test-public-name-check`、`make public-api-sdk-check`、`make test-public-api-sdk-check`、`make core-deps-check`、`make test-core-deps-check`、`make exec-deps-check`、`make test-exec-deps-check`、`make exec-surface-check`、`make test-exec-surface-check`、`make doctest-error-code-check`、`make test-doctest-error-code-check`、`make public-api-webgpu-check`、`make test-public-api-webgpu-check`、`make test-public-api-diff`、`make test-rerun-compare`、`make test-wasm-size`、`make test-wasm-build-check`、`make wasm-backend-check`、`make test-wasm-backend-check`、`make test-wasm-compile-probe-check` |
-| `wasm-macos` | `wasm32 build + size + node (macos-latest)` | `macos-latest`（arm64） | `make wasm-verify`、`make wasm-size`、`make wasm-node-check`（版固定・SHA256 検証済みの Node と wasm-bindgen の CLI を導入。キャッシュなし） |
+| `wasm-arm64` | `wasm32 build + size + node (ubuntu-24.04-arm)` | `ubuntu-24.04-arm`（Linux arm64） | `make wasm-verify`、`make wasm-size`、`make wasm-node-check`、`make wasm-web-load-check`（版固定・SHA256 検証済みの Node と wasm-bindgen の CLI を導入。キャッシュなし） |
 | `verify-macos` | `make verify + build-profiles (macos-latest)` | `macos-latest`（arm64） | `make verify`、`make build-profiles`、`make profile-test-count-check`（`backend-metal` を有効にしたビルド・lint・device の要らない試験。device の要る試験と `xcrun metal` は流さない。キャッシュなし。ポインタ: TASK-18 の記録、TASK-158） |
 | `pr-title` | `PR title (Conventional Commits)`（`pull_request` のみ） | `ubuntu-latest` | `scripts/hooks/commit-msg-check.sh` |
 | `ci-complete` | `ci-complete` | `ubuntu-latest` | 上の 7 ジョブの結果の検証（`needs` に 7 件） |
@@ -27,7 +28,7 @@ spec の本文・決定の内容は転記しない（[spec-confidentiality](../.
 
 | 事実 | 確かめ方 |
 | ---- | -------- |
-| `ci.yml` の `runs-on` は GitHub ホステッドの `ubuntu-latest` と、`test-hooks` の matrix と `wasm-macos`・`verify-macos` の `macos-latest` だけ。self-hosted の指定は無い | `grep -n -E "runs-on|self-hosted" .github/workflows/ci.yml` |
+| `ci.yml` の `runs-on` は GitHub ホステッドの `ubuntu-latest` と、`wasm-arm64` の `ubuntu-24.04-arm`、`test-hooks-macos`・`verify-macos` の `macos-latest` だけ。self-hosted の指定は無い | `grep -n -E "runs-on|self-hosted" .github/workflows/ci.yml` |
 | `verify-macos` は ruleset の必須チェックに登録している（`ci-complete` の `needs` にも入っている） | `sed -n '/^  ci-complete:/,$p' .github/workflows/ci.yml` |
 | GPU・実機を要るジョブは `ci.yml` に無い | `grep -n -i gpu .github/workflows/ci.yml`（0 件） |
 | `ci-complete` は集約ジョブで、`needs` の結果が success でなければ失敗にする（`pr-title` は `pull_request` 以外でだけ skipped を許す） | `sed -n '/^  ci-complete:/,$p' .github/workflows/ci.yml` |
@@ -51,6 +52,8 @@ spec の本文・決定の内容は転記しない（[spec-confidentiality](../.
 - [implementation-scope](implementation-scope.md)
 
 ## 今の値の補い（base d082bc1）
+
+（注: 2026-11-30 に `wasm-macos`〔macos-latest〕は `wasm-arm64`〔ubuntu-24.04-arm〕に置き換え、`test-hooks` の matrix は `test-hooks`・`test-hooks-macos` の 2 ジョブに分け、`test-hooks-macos`・`verify-macos` は step 単位の skip からジョブ単位の skip に変えた。以下の記録の `wasm-macos`・matrix・step 単位の skip は当時の形）
 
 記録時点の表と既存の節は書き換えない。以下は base `d082bc1` で確かめた今の値。
 

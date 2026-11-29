@@ -39,8 +39,9 @@ if sys.version_info < (3, 8):
     print("error: python 3.8 or later is required", file=sys.stderr)
     sys.exit(2)
 
-# 実行場所として許す runs-on のラベル（GitHub ホステッド）。
-ALLOWED_LABELS = ("ubuntu-latest", "macos-latest")
+# 実行場所として許す runs-on のラベル（GitHub ホステッド）。ubuntu-24.04-arm は wasm-arm64 ジョブのためだけに足した
+# （ネイティブの NEON の参照との照合に arm64 が要る。ほかのラベルは足さない）。
+ALLOWED_LABELS = ("ubuntu-latest", "macos-latest", "ubuntu-24.04-arm")
 AGGREGATE = "ci-complete"
 
 root = sys.argv[1]

@@ -67,6 +67,8 @@ make wasm-verify                                                                
 
 ## 今の値の補い（base 25d8dc2）
 
+（注: 2026-11-30 に `wasm-macos`〔macos-latest〕は `wasm-arm64`〔ubuntu-24.04-arm〕に置き換えた。以下の記録の `wasm-macos`・check 名 `wasm32 build + size + node (macos-latest)` は当時のジョブ名）
+
 上の表と文は記録時点の値で、書き換えていない。今の値は次のとおり（実行環境は GPU なしの Linux）。
 
 | 節 | 記録の値 → 今の値 | 測ったコマンド |

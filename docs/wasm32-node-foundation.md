@@ -32,9 +32,9 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 別 workspace の依存の検査 | `scripts/deny.sh` が `measure/`・`baseline-wgpu/`・`wasm/` に cargo-deny をかけ、`baseline-wgpu/`・`wasm/` の deps-check も呼ぶ。`measure/` と `wasm/` の deps-check は、それぞれ `scripts/measure-verify.sh`・`scripts/wasm-verify.sh` も呼ぶ | `grep -n -e 'cargo deny' -e deps-check scripts/deny.sh scripts/measure-verify.sh scripts/wasm-verify.sh` |
 | deps-check の対象 | `scripts/deps-check.sh` は manifest のパスを引数で受け、その workspace ルート直下の `deps-approved.toml` と突き合わせる。`--allow-path-root <dir>` を付けたときだけ、`<dir>` 配下への path 依存を免除する（`wasm/` の検査だけが `crates/` を渡す） | `sed -n 1,20p scripts/deps-check.sh` |
 | deps-approved.toml の件数 | ルート 4 件（`crates/contract` の macOS 向け。`wasm/` の crate を `used_by` に持つ記録は無い）・`measure/` 0 件・`baseline-wgpu/` 1 件・`wasm/` 1 件 | `grep -c '^\[\[approval\]\]' deps-approved.toml measure/deps-approved.toml baseline-wgpu/deps-approved.toml wasm/deps-approved.toml` |
-| CI のジョブ | `check`・`test-hooks`・`verify`・`deny`・`wasm-macos`・`verify-macos`・`pr-title`・`ci-complete` | `grep -n -E '^  [a-z-]+:$' .github/workflows/ci.yml` |
-| CI の runner | `runs-on` は `ubuntu-latest` と `test-hooks` の matrix（`ubuntu-latest`・`macos-latest`）、`wasm-macos`（`macos-latest`。arm64）、`verify-macos`（`macos-latest`）。`ci-frame-check.sh` の許可ラベルは `ubuntu-latest`・`macos-latest` | `grep -n runs-on .github/workflows/ci.yml`、`grep -n ALLOWED_LABELS scripts/ci-frame-check.sh` |
-| CI の Node | `wasm-macos` ジョブが版固定・SHA256 検証済みの Node と wasm-bindgen の CLI を入れ、`make wasm-verify`・`make wasm-size`・`make wasm-node-check` を実物で流す。`deny` ジョブの `make test-wasm-size`・`make test-wasm-node-check` は偽のコマンドで流れる。`make build-profiles` は wasm32 の check（`verify` ジョブ） | `grep -n -i -e node -e wasm .github/workflows/ci.yml` |
+| CI のジョブ | `check`・`test-hooks`・`test-hooks-macos`・`verify`・`deny`・`wasm-arm64`・`verify-macos`・`pr-title`・`ci-complete` | `grep -n -E '^  [a-z-]+:$' .github/workflows/ci.yml` |
+| CI の runner | `runs-on` は `ubuntu-latest` と `wasm-arm64`（`ubuntu-24.04-arm`。Linux arm64）、`test-hooks-macos`・`verify-macos`（`macos-latest`）。`ci-frame-check.sh` の許可ラベルは `ubuntu-latest`・`macos-latest`・`ubuntu-24.04-arm` | `grep -n runs-on .github/workflows/ci.yml`、`grep -n ALLOWED_LABELS scripts/ci-frame-check.sh` |
+| CI の Node | `wasm-arm64` ジョブが版固定・SHA256 検証済みの Node と wasm-bindgen の CLI を入れ、`make wasm-verify`・`make wasm-size`・`make wasm-node-check` を実物で流す。`deny` ジョブの `make test-wasm-size`・`make test-wasm-node-check` は偽のコマンドで流れる。`make build-profiles` は wasm32 の check（`verify` ジョブ） | `grep -n -i -e node -e wasm .github/workflows/ci.yml` |
 
 補い: glue（`wasm/crates/glue`）は `cpu_ops` を呼ばず、契約の crate をリンクに入れるだけ。
 
@@ -91,7 +91,7 @@ TASK-22 の 3/6。測り方・閾値の根拠は private spec 側（ポインタ
 | 成果物の素性の出力（TASK-247 の 2/4） | `file:` の行の末尾に `sha256=`（数えたバイト列そのもののハッシュ）を足す。ビルドする経路だけ、締めの前に `tools: wasm_bindgen_version=… rustc_version=… cargo_lock_sha256=…` を 1 行出す（`--from-dir` の経路では出さない）。`rustc -V` が読めなければ cargo を呼ぶ前に終了コード 2。判定・閾値・終了コードは変わらない。ホストのパス・ホスト名・環境変数の値は出さない | `grep -n -e sha256 -e 'tools:' scripts/wasm-size.sh` |
 | export の確かめ（`--require-exports`。直接実行のみ・make ターゲットは無い） | 期待する関数の export の名前は `REQUIRED_EXPORTS` の 1 か所で宣言する（引数・環境変数で変える口は無い）。各組の `wasm_glue_bg.wasm` の export セクションを境界付きで読み、全部あれば `exports=7/7`。足りない組は `not-run`（`missing-export`）、数える名前・`*.d.ts`・`package.json` 以外の項目が組にある組は `not-run`（`unexpected-output`）。読めない wasm は終了コード 2。指定しない既定の経路（`make wasm-size`）の判定と終了コードは変わらない | `grep -n -e REQUIRED_EXPORTS -e require_exports scripts/wasm-size.sh` |
 | glue の export の現状 | `wasm/crates/glue/src/lib.rs` の export は `roundtrip_f32` だけ。`--require-exports` を付けると 8 組とも `not-run`（`missing-export`）になる。期待の export の実装は別タスク（TASK-1350・1351・1352・237 のポインタ） | `grep -n wasm_bindgen wasm/crates/glue/src/lib.rs`・テストのケース `exports-only-roundtrip` |
-| CI | `deny` ジョブは `make test-wasm-size`（偽のコマンド）を呼ぶ。実物の `make wasm-size` は CLI を入れた `wasm-macos` ジョブが呼ぶ | `grep -n wasm-size .github/workflows/ci.yml` |
+| CI | `deny` ジョブは `make test-wasm-size`（偽のコマンド）を呼ぶ。実物の `make wasm-size` は CLI を入れた `wasm-arm64` ジョブが呼ぶ | `grep -n wasm-size .github/workflows/ci.yml` |
 
 補い: web の出力を Node で読み込んで export の有無を行ごとに出す検査は [wasm32-web-load-check.md](wasm32-web-load-check.md)。
 
@@ -127,6 +127,8 @@ TASK-22 の 3/6。測り方・閾値の根拠は private spec 側（ポインタ
 
 ## 量の測定の記録（TASK-247 の 3/4）
 
+（注: 2026-11-30 に `wasm-macos`〔macos-latest〕は `wasm-arm64`〔ubuntu-24.04-arm〕に置き換えた。以下の記録の `wasm-macos`・check 名 `wasm32 build + size + node (macos-latest)` は当時のジョブ名）
+
 3/4（#3968）で記録した。本リポで観測できる事実だけを書く（ポインタ: `docs/spec/05-tasks.md` の TASK-247。関連: TASK-28）。
 量の測定の記録の実物（組ごと・ファイルごとの値）は本リポに置かない。記録の正は private spec 側の記録に従う（ポインタのみ）。
 
@@ -149,7 +151,7 @@ TASK-22 の 3/6。測り方・閾値の根拠は private spec 側（ポインタ
 
 - `wasm/`・`scripts/wasm-size.sh`・`scripts/test-wasm-size.sh` を変えたとき
 - glue に export を足したとき（TASK-1350・1351・1352・237 のポインタ）
-- CI の `wasm-macos` ジョブの手順・道具の版を変えたとき
+- CI の `wasm-arm64` ジョブの手順・道具の版を変えたとき
 - `docs/spec` の gitlink を進めたとき
 
 ## 完了の条件の確かめ（TASK-247 の 4/4）
@@ -183,7 +185,7 @@ TASK-22 の 3/6。測り方・閾値の根拠は private spec 側（ポインタ
 
 - `scripts/wasm-size.sh`・`scripts/test-wasm-size.sh`・`wasm/` を変えたとき
 - glue に export を足したとき（TASK-1350・1351・1352・237 のポインタ）
-- CI の `wasm-macos` ジョブ・`deny` ジョブの手順、道具の版を変えたとき
+- CI の `wasm-arm64` ジョブ・`deny` ジョブの手順、道具の版を変えたとき
 - `docs/spec` の gitlink を進めたとき
 
 確かめた base は `b5b5a54`、`docs/spec` の gitlink は `8664148`。
@@ -194,11 +196,11 @@ glue を Node で読み込み、最小の export を呼んで結果をネイテ�
 
 | 項目 | 事実 | 確かめ方 |
 | ---- | ---- | -------- |
-| 入口 | `make wasm-node-check`（`scripts/wasm-node-check.sh [--wasm <path>] [--cases <path>] [--record-dir <dir> --record-combination <name>]`）。前提の確認、`.wasm` のビルド（`--wasm` なら cargo を呼ばない）、`wasm-bindgen --target nodejs` で glue を一時ディレクトリへ生成、Node の実行、判定の順。実物の実行で、CI は `wasm-macos` ジョブが呼ぶ | `sed -n 1,20p scripts/wasm-node-check.sh` |
+| 入口 | `make wasm-node-check`（`scripts/wasm-node-check.sh [--wasm <path>] [--cases <path>] [--record-dir <dir> --record-combination <name>]`）。前提の確認、`.wasm` のビルド（`--wasm` なら cargo を呼ばない）、`wasm-bindgen --target nodejs` で glue を一時ディレクトリへ生成、Node の実行、判定の順。実物の実行で、CI は `wasm-arm64` ジョブが呼ぶ | `sed -n 1,20p scripts/wasm-node-check.sh` |
 | 記録の書き出し | `--record-dir` と `--record-combination` を組で渡したときだけ、行の結果を試験の枠の記録の部品（`<行の id>.<組み合わせ>.json`）として `<dir>` へ書く。既定は無く、片方だけは誤用（終了コード 2）。書き出し先は既存のディレクトリ（絶対パス・`..` 無し・シンボリックリンクでない）で、`.wasm` のビルドより前に検査する。新しいファイルだけを作り（上書きしない・同名のリンクを辿らない）、失敗したらこの実行で作ったものを消して終了コード 2。選ばなければ標準出力と終了コードは変わらない。形と比較の説明は [rerun-frame](rerun-frame.md) | `bash scripts/test-wasm-node-check.sh`（項目 28〜36） |
 | Node のスクリプト | `wasm/node/run-glue.cjs`。glue を呼んで f32 のビット列（8 桁の 16 進）を書き出すだけで、判定は持たない。`require` は `node:` の組み込みと引数の glue だけ。呼べる export は許可表の `roundtrip_f32` だけ。`package.json`・npm パッケージは無い | `grep -n require wasm/node/run-glue.cjs` |
 | 入力 | `wasm/node/cases.json`。`roundtrip_f32` の 3 行（空・有限値と `-0.0`・非有限値）。参照は `wasm/crates/glue/src/lib.rs` の単体テストが固定する振る舞いと同じ値。各行は参照の出どころの欄 `reference_source` が必須で、値は `fixed`・`native-neon` の 2 つだけ（欠け・未知の値は入力の不正）。同梱の 3 行はどれも `fixed`。`reference` が無い・`null` の行は照合の相手が無い行 | `cat wasm/node/cases.json` |
-| 前提の版 | Node は `scripts/wasm-node-check.sh` 先頭の定数 `v24.13.0` と完全一致。wasm-bindgen の CLI は `wasm/crates/glue/Cargo.toml` の版と `wasm-bindgen --version` の完全一致（宣言点を増やさない）。無い・版違いは終了コード 2。版の宣言は `ci.yml` の `env`（導入用）とスクリプト側（`NODE_EXPECTED` など）の二つ。一致は `wasm-macos` ジョブの中で二重に確かめる（導入した物と `env` を比べ、各 make が自分の定数と比べる）ので、ずれれば終了コード 2 で失敗する | `grep -n NODE_EXPECTED scripts/wasm-node-check.sh` |
+| 前提の版 | Node は `scripts/wasm-node-check.sh` 先頭の定数 `v24.13.0` と完全一致。wasm-bindgen の CLI は `wasm/crates/glue/Cargo.toml` の版と `wasm-bindgen --version` の完全一致（宣言点を増やさない）。無い・版違いは終了コード 2。版の宣言は `ci.yml` の `env`（導入用）とスクリプト側（`NODE_EXPECTED` など）の二つ。一致は `wasm-arm64` ジョブの中で二重に確かめる（導入した物と `env` を比べ、各 make が自分の定数と比べる）ので、ずれれば終了コード 2 で失敗する | `grep -n NODE_EXPECTED scripts/wasm-node-check.sh` |
 | 判定 | 参照があり長さも全要素のビット列も一致なら `match`、違えば（Node 側の呼び出しの失敗を含む）`mismatch`、出どころがこの環境で参照を作れないもの（今は `native-neon` の全行。参照の値があっても比べない）は `not-run (reference-unavailable)`、作れる出どころで参照が無ければ `not-run (reference-missing)`（どちらも一致扱いにしない。出どころを先に見る）。標準出力は `row: <id> <状態>`（`not-run` は括弧で理由）と `summary: rows=N match=N mismatch=N not-run=N` | `bash scripts/test-wasm-node-check.sh`（項目 5〜11） |
 | 終了コード | 0 は 1 行以上あり全行 `match` のときだけ。1 は `mismatch`・`not-run`・行が 0 件。2 は誤用・前提の不足・版違い・入力や結果の不正（未知の id・重複・欠け・形の不正）・Node の実行の失敗 | 同上 |
 | 入力の扱い | 入力の値はシェルに展開しない（`python3 -I` の固定のコードにパスだけを引数で渡す）。`id` は `[a-z0-9-]` の文字種、ビット列は 8 桁の小文字 16 進、`export` は許可表のみ。生成物は一時ディレクトリだけに出して終了時に消す | `bash scripts/test-wasm-node-check.sh`（項目 14・17） |
@@ -231,16 +233,16 @@ glue を Node で読み込み、最小の export を呼んで結果をネイテ�
 | npm パッケージが無く、`require` が組み込みと glue だけ | 21 |
 | `run-glue.cjs` がビット列（NaN・`-0.0`・±Inf）を保ち、許可表外の export を拒否する | 23 |
 
-## macOS arm64 のジョブ（TASK-22 の 5/6）
+## arm64 のジョブ（TASK-22 の 5/6）
 
-`ci.yml` の `wasm-macos`（check 名 `wasm32 build + size + node (macos-latest)`）。中身は make ターゲットを呼ぶだけで、CI 独自の判定は持たない。
+`ci.yml` の `wasm-arm64`（check 名 `wasm32 build + size + node (ubuntu-24.04-arm)`。GitHub ホステッドの `ubuntu-24.04-arm`）。中身は make ターゲットを呼ぶだけで、CI 独自の判定は持たない。
 
 | 項目 | 現状 | 確かめ方 |
 | ---- | ---- | -------- |
-| 流れる物 | `make wasm-verify`、`make wasm-size`、`make wasm-node-check` の順（先頭が依存を取得し、後の 2 つは `--offline` で動く） | `grep -n -A60 '^  wasm-macos:' .github/workflows/ci.yml` |
-| 道具の入れ方 | Node と wasm-bindgen の CLI を、版固定のうえ SHA256 を確かめてから入れる。版と SHA256 は `ci.yml` 先頭の `env`。入れたあとに版が宣言と一致しなければ失敗する。arm64 でなければ失敗する | `grep -n -E 'NODE_|WASM_BINDGEN_CLI_' .github/workflows/ci.yml` |
+| 流れる物 | `make wasm-verify`、`make wasm-size`、`make wasm-node-check` の順（先頭が依存を取得し、後の 2 つは `--offline` で動く） | `grep -n -A60 '^  wasm-arm64:' .github/workflows/ci.yml` |
+| 道具の入れ方 | Node と wasm-bindgen の CLI を、版固定のうえ SHA256 を確かめてから入れる。版と SHA256 は `ci.yml` 先頭の `env`。入れたあとに版が宣言と一致しなければ失敗する。aarch64 でなければ失敗する | `grep -n -E 'NODE_|WASM_BINDGEN_CLI_' .github/workflows/ci.yml` |
 | 作りの制約 | キャッシュを使わない。`continue-on-error` も `\|\| true` も無い。`permissions` は `contents: read`、checkout は `persist-credentials: false` | `grep -n -E 'continue-on-error|cache' .github/workflows/ci.yml`（0 件） |
-| 集約 | `ci-complete` の `needs` に入っている。ruleset の required status checks にも登録している（check 名 `wasm32 build + size + node (macos-latest)`） | `sed -n '/^  ci-complete:/,$p' .github/workflows/ci.yml` |
+| 集約 | `ci-complete` の `needs` に入っている。ruleset の required status checks にも登録している（check 名 `wasm32 build + size + node (ubuntu-24.04-arm)`） | `sed -n '/^  ci-complete:/,$p' .github/workflows/ci.yml` |
 | 枠の検査 | `make ci-frame-check`・`make test-ci-frame-check` が通る | `make ci-frame-check` |
 
 ## 完了の条件の確かめ（6/6）
@@ -265,7 +267,7 @@ glue を Node で読み込み、最小の export を呼んで結果をネイテ�
 ### 再実行の契機
 
 - `wasm/`・`scripts/wasm-verify.sh`・`scripts/wasm-size.sh`・`scripts/test-wasm-size.sh`・`scripts/wasm-node-check.sh`・`scripts/test-wasm-node-check.sh`・`wasm/node/` を変えたとき
-- CI の `deny` ジョブ・`wasm-macos` ジョブの手順を変えたとき
+- CI の `deny` ジョブ・`wasm-arm64` ジョブの手順を変えたとき
 - `docs/spec` の gitlink を進めたとき
 
 確かめた base は `c801677`、`docs/spec` の gitlink は `3c83ea3`。

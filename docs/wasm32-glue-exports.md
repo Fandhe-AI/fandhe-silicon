@@ -177,6 +177,8 @@ $ grep -n wasm_bindgen wasm/crates/glue/src/lib.rs
 
 ### 完了の条件の確かめ（4/4）
 
+（注: 2026-11-30 に `wasm-macos`〔macos-latest〕は `wasm-arm64`〔ubuntu-24.04-arm〕に置き換えた。以下の記録の `wasm-macos`・check 名 `wasm32 build + size + node (macos-latest)` は当時のジョブ名）
+
 glue の 7 つの export について、本リポで観測できる事実を、コマンドと出力だけで記録する（TASK-2957）。
 
 時点のコミット: `25a2535`（この変更の土台）。

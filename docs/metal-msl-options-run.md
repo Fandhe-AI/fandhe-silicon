@@ -160,6 +160,8 @@ $ cargo test -p fandhe-silicon-contract --features backend-metal,test-support --
 
 ## 完了の条件の確かめ（5/5）
 
+（注: 2026-11-30 に `wasm-macos`〔macos-latest〕は `wasm-arm64`〔ubuntu-24.04-arm〕に置き換えた。以下の記録の check 名 `wasm32 build + size + node (macos-latest)` は当時のジョブ名）
+
 記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-486。ポインタのみ）。
 
 時点のコミット: `e761f6a5`。`docs/spec` の gitlink は `8b7ee91d68bbe1e1e16c7028bc83d0bcba671fc8`。

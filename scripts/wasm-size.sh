@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # wasm-bindgen の glue を含めた成果物の量（gzip 後の合計）を、組ごとに測って閾値と比べる
 # （spec TASK-22・BUILD-42・T-12 のポインタ。親 Issue #368 の 3/6。TASK-247・親 Issue #467 の 1/4 で内訳の出力と --require-exports を、2/4 で成果物の素性の出力を足し、5/6 で `make wasm-size` が `--require-exports` を付けて呼ぶ形にした）。
-# 呼び出し元: `make wasm-size`（`--require-exports` 付き。手元と、CI の `wasm-macos` ジョブ。CI の `deny` ジョブは wasm-bindgen の CLI が無いので呼ばない）。
+# 呼び出し元: `make wasm-size`（`--require-exports` 付き。手元と、CI の `wasm-arm64` ジョブ。CI の `deny` ジョブは wasm-bindgen の CLI が無いので呼ばない）。
 # 回帰テストは `make test-wasm-size`（`scripts/test-wasm-size.sh`。合成の入力だけで流れ、CLI も Node もネットワークも要らない。CI の `deny` ジョブが呼ぶ）。
 #
 # 使い方:
