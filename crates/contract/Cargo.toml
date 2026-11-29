@@ -246,6 +246,10 @@ name = "backend_vulkan_device"
 required-features = ["backend-vulkan"]
 
 [[test]]
+name = "backend_vulkan_submit"
+required-features = ["backend-vulkan"]
+
+[[test]]
 name = "backend_vulkan_capability"
 required-features = ["backend-vulkan", "test-support"]
 
