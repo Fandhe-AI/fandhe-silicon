@@ -12,9 +12,10 @@ description: >
 ## runner 方針
 
 - 本リポは **public**。runner は GitHub ホステッド（`ubuntu-latest`）を使う
-- 例外: `ci.yml` の `test-hooks` は macOS の BSD 系挙動と標準 bash 3.2 を検証するため `macos-latest` も matrix に含める
-- 例外: `ci.yml` の `wasm-macos` は、wasm32 のビルド・glue 込みの量・Node での照合を、版固定の Node と wasm-bindgen の CLI を入れた arm64 の `macos-latest` で流す（後続の段でネイティブの参照とも比べるため）。キャッシュは使わない
-- 例外: `ci.yml` の `verify-macos`（check 名 `make verify + build-profiles (macos-latest)`）は、macOS でだけ有効になる Metal の背後実装をビルド・lint・device の要らない試験で確かめる。device の要る試験は流さない。`make profile-test-count-check`・`make measure-verify` も流す。標準の `macos-latest` だけを使い（larger runner のラベルは書かない）、キャッシュは使わない。`ci-complete` の `needs` に入れており、ruleset の必須チェックにも登録している
+- 移行中（2026-11-30）: 本節・「必須チェックと集約ジョブ」・「発火条件」の `test-hooks` / `test-hooks-macos` の分割、`wasm-arm64`、macOS の 2 ジョブの job 単位の `if` と `check` の `outputs` は、この規約の後に続く `ci.yml` の変更の PR で入る。その PR のマージまでの `ci.yml` は、matrix の `test-hooks`・`wasm-macos`（`macos-latest`）・step 単位の skip のままで、ruleset も旧名 `wasm32 build + size + node (macos-latest)` を登録している。その PR は `ci.yml` を本規約に合わせる変更で、本規約から外れる差分だけを指摘の対象にする
+- 例外: `ci.yml` の `test-hooks-macos`（check 名 `hook script tests (macos-latest)`）は macOS の BSD 系挙動と標準 bash 3.2 を検証するため `macos-latest` の単独ジョブにする。ubuntu 側の `test-hooks` も matrix から外し、`runs-on: ubuntu-latest` と `name: "hook script tests (ubuntu-latest)"` のリテラルの単独ジョブにする（check 名は 2 件とも不変。job 単位の `if` で skip するジョブは matrix にしない。「発火条件」）
+- 例外: `ci.yml` の `wasm-arm64`（check 名 `wasm32 build + size + node (ubuntu-24.04-arm)`）は、wasm32 のビルド・glue 込みの量・Node での照合を、版固定の Node と wasm-bindgen の CLI を入れた arm64 の `ubuntu-24.04-arm`（public リポの標準の GitHub ホステッド runner）で流す。`wasm/node/cases.json` に wasm の出力をネイティブの NEON の参照と比べる行があり、その参照は aarch64 のビルドでだけ作られるため（Apple 固有の検証ではない）。キャッシュは使わない。macOS の runner の待ちを減らすため macOS から移した（2026-11-30。旧ジョブ `wasm-macos`・check 名 `wasm32 build + size + node (macos-latest)`）。`ubuntu-24.04-arm` は `scripts/ci-frame-check.sh` の `ALLOWED_LABELS`（runner のラベルの単一宣言点）と `scripts/test-ci-frame-check.sh` の fixture に足す（足すのはこの 1 件だけで、このジョブのため）。版固定の Node と wasm-bindgen の CLI の SHA256 は linux-arm64（`aarch64-unknown-linux-gnu`）の資産で取り直す（版と SHA256 の検証は省かない）
+- 例外: `ci.yml` の `verify-macos`（check 名 `make verify + build-profiles (macos-latest)`）は、macOS でだけ有効になる Metal の背後実装をビルド・lint・device の要らない試験で確かめる。main 向けの PR の変更が検査の読まないパスだけのときは job 単位の `if` で起動しない（「発火条件」）。device の要る試験は流さない。`make profile-test-count-check`・`make measure-verify` も流す。標準の `macos-latest` だけを使い（larger runner のラベルは書かない）、キャッシュは使わない。`ci-complete` の `needs` に入れており、ruleset の必須チェックにも登録している
 - 例外: `ai-review.yml` の `codex / review` は組織の reusable workflow（`Fandhe-AI/actions`）が codex 専用 self-hosted runner で動かす。
   fork PR では reusable workflow 側が fail-closed で実行を拒否する。public で self-hosted を使うと fork PR 経由で任意コードが実行されるため、
   新たに self-hosted を追加しない（`preflight` / `post_feedback` は ubuntu-latest）
@@ -23,16 +24,17 @@ description: >
 
 - ruleset `main-protection` の required status checks（13 件）:
   - `ci.yml`: `ci-complete`・`make check (editorconfig-checker + shellcheck)`・`make verify (fmt + clippy + test)`〔`make verify` は試験の枠の記録から集計の表をジョブのログに出す。artifact・PR の Summary には出さない〕・
-    `make deny (cargo-deny)`（`make deps-check` / `make test-deps-check` / `make test-inventory-trace-check` / `make test-texture-format-key-check` / `make test-feature-key-check` / `make test-perf-record-check` / `make test-record-summary` / `make ci-frame-check` / `make test-ci-frame-check` / `make public-api-check` / `make test-public-api-check` / `make public-name-check` / `make test-public-name-check` / `make public-api-sdk-check` / `make test-public-api-sdk-check` / `make core-deps-check` / `make test-core-deps-check` / `make exec-deps-check` / `make test-exec-deps-check` / `make exec-surface-check` / `make test-exec-surface-check` / `make doctest-error-code-check` / `make test-doctest-error-code-check` / `make public-api-webgpu-check` / `make test-public-api-webgpu-check` / `make test-dep-graph-wgpu-check` / `make baseline-positive-control` / `make test-baseline-positive-control` / `make baseline-verify` / `make upper-layer-check` / `make test-upper-layer-check` / `make upper-source-check` / `make test-upper-source-check` / `make test-public-api-diff` / `make test-rerun-compare` / `make measure-verify` / `make wasm-verify` / `make wasm-build-check` / `make test-wasm-size` / `make test-wasm-build-check` / `make wasm-backend-check` / `make test-wasm-backend-check` / `make test-wasm-compile-probe-check` / `make test-wasm-node-check` / `make test-wasm-web-load-check` も含む。check 名は不変）・`PR title (Conventional Commits)`・`wasm32 build + size + node (macos-latest)`〔ジョブ `wasm-macos`〕・`make verify + build-profiles (macos-latest)`〔ジョブ `verify-macos`〕・`hook script tests (ubuntu-latest)`・`hook script tests (macos-latest)`（`make test-hooks` に加えて `make test-session-record-check` / `make test-metal-session` も流し、macOS では `/bin/bash`〔標準の 3.2〕で直接実行する step もある。macOS では `scripts/test-record-summary.sh` も `/bin/bash` で直接実行する。check 名は不変）
+    `make deny (cargo-deny)`（`make deps-check` / `make test-deps-check` / `make test-inventory-trace-check` / `make test-texture-format-key-check` / `make test-feature-key-check` / `make test-perf-record-check` / `make test-record-summary` / `make ci-frame-check` / `make test-ci-frame-check` / `make public-api-check` / `make test-public-api-check` / `make public-name-check` / `make test-public-name-check` / `make public-api-sdk-check` / `make test-public-api-sdk-check` / `make core-deps-check` / `make test-core-deps-check` / `make exec-deps-check` / `make test-exec-deps-check` / `make exec-surface-check` / `make test-exec-surface-check` / `make doctest-error-code-check` / `make test-doctest-error-code-check` / `make public-api-webgpu-check` / `make test-public-api-webgpu-check` / `make test-dep-graph-wgpu-check` / `make baseline-positive-control` / `make test-baseline-positive-control` / `make baseline-verify` / `make upper-layer-check` / `make test-upper-layer-check` / `make upper-source-check` / `make test-upper-source-check` / `make test-public-api-diff` / `make test-rerun-compare` / `make measure-verify` / `make wasm-verify` / `make wasm-build-check` / `make test-wasm-size` / `make test-wasm-build-check` / `make wasm-backend-check` / `make test-wasm-backend-check` / `make test-wasm-compile-probe-check` / `make test-wasm-node-check` / `make test-wasm-web-load-check` も含む。check 名は不変）・`PR title (Conventional Commits)`・`wasm32 build + size + node (ubuntu-24.04-arm)`〔ジョブ `wasm-arm64`〕・`make verify + build-profiles (macos-latest)`〔ジョブ `verify-macos`〕・`hook script tests (ubuntu-latest)`〔ジョブ `test-hooks`〕・`hook script tests (macos-latest)`〔ジョブ `test-hooks-macos`〕（`make test-hooks` に加えて `make test-session-record-check` / `make test-metal-session` も流し、macOS では `/bin/bash`〔標準の 3.2〕で直接実行する step もある。macOS では `scripts/test-record-summary.sh` も `/bin/bash` で直接実行する。check 名は不変）
   - `ai-review.yml`: `codex / preflight`・`codex / review`・`codex / post_feedback`
   - 外部 App: `Cursor Bugbot`（cursor App に束縛。それ以外は GitHub Actions の integration に束縛）
-- `wasm-macos`（check 名 `wasm32 build + size + node (macos-latest)`）は `ci-complete` の `needs` に入っており、ruleset にも登録している
-- `verify-macos`（check 名 `make verify + build-profiles (macos-latest)`）は `ci-complete` の `needs` に入っており、ruleset にも登録している
+- `wasm-arm64`（check 名 `wasm32 build + size + node (ubuntu-24.04-arm)`）は `ci-complete` の `needs` に入っており、ruleset にも登録している。旧名 `wasm32 build + size + node (macos-latest)` は、旧ジョブを消す PR のマージの前に ruleset から外し、新しい名前はその PR のマージの直後に足す（2026-11-30 ユーザー承認）
+- `verify-macos`（check 名 `make verify + build-profiles (macos-latest)`）と `test-hooks-macos`（check 名 `hook script tests (macos-latest)`）は `ci-complete` の `needs` に入っており、ruleset にも登録している。PR で job 単位の `if` により skipped になることがある（skipped の check-run は必須チェックを満たす。`ci-complete` が許容する条件は「発火条件」）
 - 個別ジョブまで登録するのは、implement-issue-tree の自動マージ前ゲート（G0）が PR 上の全 check を必須チェックに含めることを要求するため。
   PR で生成される check を増やす・減らす・改名するときは、ruleset 側も同時に更新する（ユーザー判断事項。
   登録漏れは自動マージの停止、登録した check が生成されないと pending のままマージ不能になる）
 - `ci.yml` の集約ジョブ `ci-complete` が各ジョブの結果を検証する。**ジョブを追加したら必ず `needs` にも追加する**
 - matrix を変えると check 名（`hook script tests (<os>)` 等）が変わる。push だけで生成される check は ruleset に登録しない
+- job 単位の `if` で skip するジョブは matrix にしない（skip された matrix のジョブは check 名の式が展開されず、必須チェックの名前と合わないため）
 - `main-red-notify.yml`（main の CI の赤を Issue で知らせる通知）は品質ゲートではないため、ruleset にも `ci-complete` の `needs` にも入れない。
   `workflow_run` で起動し、check-run は既定ブランチの commit に付くので PR の HEAD に check を出さない
 
@@ -54,7 +56,7 @@ description: >
     `update-external.yml` を含む）は中断しない。外れるものは従来どおり指摘する
 - 必須チェックを含む workflow に workflow 単位の `paths` / `paths-ignore` を付けない（スキップされると required が pending のままになる）。
   絞り込むなら、ジョブ内で変更検知し、`ci-complete` で skipped を許容する
-- `ci.yml` の `test-hooks`・`verify`・`deny`・`wasm-macos`・`verify-macos` は、checkout（`fetch-depth: 2`）の直後の
+- `ci.yml` の `test-hooks`・`verify`・`deny`・`wasm-arm64` は、checkout（`fetch-depth: 2`）の直後の
   `Detect changed paths`（`Fandhe-AI/actions/changed-paths@latest`）で、main 向けの PR の変更がすべて検査の読まないパス
   （`ci.yml` の env `CHANGED_PATHS_SKIP_GLOBS` が単一宣言点）だけかを判定し、重い step に
   `if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'` を付けて省く（`== 'true'` にしない。出力が欠けたときに省かないため）。
@@ -62,13 +64,21 @@ description: >
   main の必須チェックを満たさないように）。
   ジョブは success で終わるので check 名・`ci-complete` の判定は変わらない。push（main）・判定できないとき・
   `.github/**`・`.gitmodules`・`CHANGED_PATHS_ALWAYS_RUN_GLOBS` の変更は常に全体実行
+  - macOS の 2 ジョブ（`test-hooks-macos`・`verify-macos`）は、同じ判定で **ジョブごと** 起動を省く（macOS の runner の待ちに並ばないため。
+    step 単位の skip では runner を取る。2026-11-30 ユーザー指示「macOS は効くときだけ」）。判定は全イベントで走る `check` ジョブの checkout 直後の
+    `Detect changed paths` の出力 `run` を job の `outputs` で渡し、macOS の 2 ジョブは `needs: check` と
+    `if: ${{ !cancelled() && (github.base_ref != 'main' || needs.check.outputs.run != 'false') }}` を持つ。`!cancelled()` により、
+    `check` が失敗して出力が欠けても起動する（省く側に倒さない）。`always()` は `ci-complete` の 1 か所だけ（`ci-frame-check` の F6）なので使わない。
+    push（main）と base が main 以外の PR は常に起動する。この 2 ジョブには step 単位の `Detect changed paths` を置かない
+  - `ci-complete` は、この 2 ジョブの skipped を「`pull_request` かつ base が `main`（`github.base_ref == 'main'`）かつ `needs.check.outputs.run` が `false`」のときだけ許容する（イベント名と base を env で渡して jq で判定する）
+    （それ以外の skipped は失敗。`pr-title` の非 PR の skipped の許容は変えない）
   - skip-globs に足してよいのは、どのジョブの検査も読まないパスだけ。足す前に `git grep` で読み手が無いことを確かめる
     （`docs/*.example.json`・`README.md`・`crates/**` は読み手があるので入れない）
   - 省かない step: ツールの導入と版の確かめ、依存の監査（`make deny`・`make deps-check`、`deny` ジョブの `make measure-verify`〔`measure/` の
     deps-check と、`test-support` が通常の依存に入らないことの検査はこの中だけで流れる〕）、依存の向き・公開面の検査と
     `make doctest-error-code-check` の本体、CI の枠の検査（`make ci-frame-check`）、依存の監査・依存グラフの検査と CI の枠の検査の回帰テスト
     （`make test-deps-check`・`make test-dep-graph-wgpu-check`・`make test-core-deps-check`・`make test-exec-deps-check`・`make test-ci-frame-check`）。
-    それ以外の回帰テストと、別 workspace のビルド・試験（`verify-macos` の `make measure-verify` を含む）は省く。上の 5 ジョブに step を足すときは、
+    それ以外の回帰テストと、別 workspace のビルド・試験は省く。上の 4 ジョブに step を足すときは、
     この区分で `if` を付けるかを決める（迷ったら付けない）
   - ruleset の strict は無効なので、skip した PR の後で base に入った変更との組み合わせは PR では検査されない。
     main への push の全体実行（新しい push で置き換えられたときは main の先端の run）で拾う前提
@@ -96,7 +106,7 @@ description: >
 - GitHub ホステッドの runner で完結する検査は、原則として新しいジョブを作らず、要る道具を用意済みの既存ジョブへステップとして足す（check 名と `ci-complete` の `needs` を変えない。先例: `verify` の `make build-profiles`、`deny` の `make deps-check` ほか）
 - どのジョブに足すかの表と手順は [ci-device-free-jobs](../../docs/ci-device-free-jobs.md) に従う（表は複製しない）
 - 足すステップに `continue-on-error`・`|| true`・`if: always()` を付けない。ツール未導入・入力なしを成功扱いにしない。ジョブごと飛ばす条件を足すなら `ci-complete` で明示的に許容する。
-  例外は「発火条件」の変更のパスによる skip の `if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'` だけ（判定の `run` と `reason` は `Detect changed paths` の step のログと出力に残る）
+  例外は「発火条件」の変更のパスによる skip の `if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'` と、macOS の 2 ジョブの job 単位の `if`（同じ判定を `check` の出力で受け、`ci-complete` で許容する条件も同節）だけ（判定の `run` と `reason` は `Detect changed paths` の step のログと出力に残る）
 - 検査スクリプトには合成 fixture の回帰テストを付け、同じジョブで流す
 - 新しいジョブ・runner のラベル・matrix が要るときは、「ジョブ・ワークフローを追加するとき」の節（ジョブ追加チェックリスト）に従い、理由を PR 本文に書く。ruleset の更新はユーザー判断（「必須チェックと集約ジョブ」）
 
