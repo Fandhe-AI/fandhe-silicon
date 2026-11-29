@@ -1131,6 +1131,27 @@ fn check_token_owner(
     Ok(())
 }
 
+/// `submit_many` の記録先と device に触る前の検査。
+///
+/// 順は、`after` の各印の持ち主（`check_token_owner`）、空の列（`InvalidArgument`）、空でない `wait`（`Unsupported`）。
+fn precheck_submit_many(
+    command_count: usize,
+    after: &[SubmitToken],
+    wait: &[ImportedSemaphoreHandle],
+    device_id: u64,
+    generation: u64,
+) -> Result<(), ContractError> {
+    for token in after {
+        check_token_owner(token, device_id, generation)?;
+    }
+    if command_count == 0 {
+        return Err(ContractError::InvalidArgument(
+            "submit_many requires at least one encoder".into(),
+        ));
+    }
+    reject_wait("submit_many(wait)", wait)
+}
+
 /// 投入の資源を解放する。fence を破棄し、command buffer を pool へ返す。
 ///
 /// 投入の部品の途中の失敗・回収・device の破棄の 3 か所が、この関数だけを通す。
@@ -1916,13 +1937,35 @@ impl CommandQueue for VulkanDevice {
         ))
     }
 
+    /// 複数の記録先を 1 回の投入に積み、印を 1 つ返す。
+    ///
+    /// 最初に投入済みの表を回収する。続けて `after` の持ち主・空の列・空でない `wait` の順に照らし、
+    /// 全記録先がこの device の開いている集合に無ければ `InvalidArgument`。どれも何も投入せず、番号を消費しない。
+    /// 通れば、何も記録しない command buffer を記録先ごとに渡した順で 1 回の fence 付きの投入に積み、印を 1 つ返す。
     fn submit_many(
         &self,
-        _commands: Vec<CommandEncoder>,
-        _after: &[SubmitToken],
-        _wait: &[ImportedSemaphoreHandle],
+        mut commands: Vec<CommandEncoder>,
+        after: &[SubmitToken],
+        wait: &[ImportedSemaphoreHandle],
     ) -> Result<SubmitToken, ContractError> {
-        Err(unsupported("submit_many"))
+        let mut state = self.lock_submit();
+        self.reclaim_submitted(&mut state);
+        precheck_submit_many(commands.len(), after, wait, self.id, self.generation)?;
+        let ids: Vec<u64> = commands.iter().map(CommandEncoder::__backend_id).collect();
+        self.open.claim(&ids)?;
+        let queue = state.queue;
+        let count = commands.len();
+        let sequence = state
+            .submissions
+            .issue(|| self.submit_empty(queue, count, "submit_many"))?;
+        for command in &mut commands {
+            command.__backend_disarm_closer();
+        }
+        Ok(SubmitToken::__backend_new(
+            self.generation,
+            sequence,
+            self.id,
+        ))
     }
 
     /// 待たずに印の完了の状態を答える。
@@ -3105,6 +3148,56 @@ mod tests {
                 detail: "ERROR_OUT_OF_DEVICE_MEMORY".into(),
             }
         );
+    }
+
+    #[test]
+    fn submit_many_prechecks_after_then_an_empty_list_then_wait() {
+        let semaphore = || ImportedSemaphoreHandle::__backend_new(1);
+        let foreign = SubmitToken::__backend_new(1, 1, 8);
+        assert_eq!(
+            precheck_submit_many(0, &[foreign], &[semaphore()], 7, 1),
+            Err(ContractError::DeviceMismatch)
+        );
+        let stale = SubmitToken::__backend_new(2, 1, 7);
+        assert_eq!(
+            precheck_submit_many(0, &[stale], &[semaphore()], 7, 1),
+            Err(ContractError::DeviceLost { generation: 2 })
+        );
+        assert!(matches!(
+            precheck_submit_many(0, &[], &[semaphore()], 7, 1),
+            Err(ContractError::InvalidArgument(_))
+        ));
+        assert_eq!(
+            precheck_submit_many(1, &[], &[semaphore()], 7, 1),
+            Err(ContractError::Unsupported {
+                op: "submit_many(wait)",
+                backend: BackendKind::Vulkan,
+            })
+        );
+        let own = SubmitToken::__backend_new(1, 1, 7);
+        assert_eq!(precheck_submit_many(1, &[own], &[], 7, 1), Ok(()));
+    }
+
+    #[test]
+    fn claim_of_a_list_takes_every_encoder_or_none() {
+        let open = OpenEncoders::default();
+        open.open(1);
+        open.open(2);
+        open.open(3);
+        assert!(matches!(
+            open.claim(&[1, 2, 4]),
+            Err(ContractError::InvalidArgument(_))
+        ));
+        assert!(matches!(
+            open.claim(&[1, 0]),
+            Err(ContractError::InvalidArgument(_))
+        ));
+        assert_eq!(
+            open.lock().iter().copied().collect::<Vec<_>>(),
+            vec![1, 2, 3]
+        );
+        assert_eq!(open.claim(&[3, 1, 2]), Ok(()));
+        assert_eq!(open.lock().len(), 0);
     }
 
     #[test]

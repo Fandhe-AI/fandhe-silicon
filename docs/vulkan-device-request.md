@@ -214,3 +214,11 @@ ok: all 3 configurations match
 | 節と値 | 今の値 | 確かめ方 |
 | ------ | ------ | -------- |
 | 「device の取得と診断（2/5）」の device の値の表の `queue()` の行と「今の値の補い（base b57d039）」の同じ行の `poll` | 待たずに印の持ち主を照らし、投入済みの表を回収してから `Pending`・`Complete`・`Lost` のどれかを返す。値の表は [vulkan-command-submit](vulkan-command-submit.md) の「投入の完了の問い合わせ（2/5）」。`on_complete` は callback を `Lost` で 1 回呼ぶまま | `grep -n 'fn poll\|fn state_of\|fn check_token_owner' crates/contract/src/backend_vulkan.rs` |
+
+## 今の値の補い（base 652158d）
+
+上の節の値のうち、TASK-598 の 3/5 で変わったもの。上の節の表の行と前の「今の値の補い」の節は作成時の記録のまま書き換えず、現行の値はこの節だけに書く。所在の詳細は [vulkan-command-submit](vulkan-command-submit.md) の「複数の記録先の一括投入（3/5）」。
+
+| 節と値 | 今の値 | 確かめ方 |
+| ------ | ------ | -------- |
+| 「device の取得と診断（2/5）」の device の値の表の `queue()` の行と「今の値の補い（base b57d039）」の同じ行の `submit_many` | 複数の記録先を 1 回の投入に積み、印を 1 つ返す。照らす順は [vulkan-command-submit](vulkan-command-submit.md) の「複数の記録先の一括投入（3/5）」。`wait_blocking`・`dispatch_ex` は `Unsupported`、`on_complete` は callback を `Lost` で 1 回呼ぶまま | `grep -n 'fn submit_many\|fn precheck_submit_many' crates/contract/src/backend_vulkan.rs` |
