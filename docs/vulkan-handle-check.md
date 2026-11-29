@@ -44,3 +44,80 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan,native-blocking-
 ```
 
 4 件が `ignored` と数えられる形で通る。device の要る試験を流すときは、同じコマンドの末尾に `-- --ignored` を付ける。
+
+## 完了の条件の確かめ（2/2）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-330。ポインタのみ）。時点のコミットは `c4b25b68`（1/2 のマージの commit）。
+
+| # | 確かめ | コマンド | 結果 |
+| - | ------ | -------- | ---- |
+| (1) | device の要る試験の宣言 | `cargo test -p fandhe-silicon-contract --features backend-vulkan,native-blocking-wait --test backend_vulkan_handle_check` | `0 passed; 0 failed; 4 ignored`、終了コード 0 |
+| (2) | 試験の名前 | `git grep -n "fn <名前>" -- crates/contract/tests/backend_vulkan_handle_check.rs`（4 本を 1 つずつ） | 4 本とも 1 行ずつ出る |
+| (3) | 本体に差が無いこと | `git diff --stat c7eb1e17 c4b25b68 -- crates/contract/src` | 出力が空 |
+| (4) | 個数テスト | `cargo test -p fandhe-silicon-contract --features backend-vulkan --test backend_vulkan_unsafe_count` | `1 passed`、終了コード 0 |
+| (5) | 依存の検査 | `make deps-check` と `grep -c '^\[\[approval\]\]' deps-approved.toml` | 終了コード 0、6 |
+| (6) | CI | `gh run view 46280542147 --json conclusion,headSha,jobs` | 下の出力 (6) |
+
+出力 (1):
+
+```text
+$ cargo test -p fandhe-silicon-contract --features backend-vulkan,native-blocking-wait --test backend_vulkan_handle_check
+running 4 tests
+test result: ok. 0 passed; 0 failed; 4 ignored; 0 measured; 0 filtered out; finished in 0.00s
+終了コード 0
+```
+
+出力 (2):
+
+```text
+$ git grep -n "fn unknown_or_forged_handles_are_rejected_by_upload_and_download_blocking" -- crates/contract/tests/backend_vulkan_handle_check.rs
+crates/contract/tests/backend_vulkan_handle_check.rs:132:fn unknown_or_forged_handles_are_rejected_by_upload_and_download_blocking() {
+$ git grep -n "fn two_devices_do_not_accept_each_others_buffers" -- crates/contract/tests/backend_vulkan_handle_check.rs
+crates/contract/tests/backend_vulkan_handle_check.rs:173:fn two_devices_do_not_accept_each_others_buffers() {
+$ git grep -n "fn freeing_unknown_or_forged_handles_is_ignored_and_keeps_own_buffers" -- crates/contract/tests/backend_vulkan_handle_check.rs
+crates/contract/tests/backend_vulkan_handle_check.rs:205:fn freeing_unknown_or_forged_handles_is_ignored_and_keeps_own_buffers() {
+$ git grep -n "fn freeing_another_devices_handle_keeps_the_buffer_with_the_same_id" -- crates/contract/tests/backend_vulkan_handle_check.rs
+crates/contract/tests/backend_vulkan_handle_check.rs:233:fn freeing_another_devices_handle_keeps_the_buffer_with_the_same_id() {
+```
+
+出力 (3):
+
+```text
+$ git diff --stat c7eb1e17 c4b25b68 -- crates/contract/src
+```
+
+出力 (4):
+
+```text
+$ cargo test -p fandhe-silicon-contract --features backend-vulkan --test backend_vulkan_unsafe_count
+running 1 test
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+終了コード 0
+```
+
+出力 (5):
+
+```text
+$ make deps-check
+[deps-check.sh] ok: all dependency requirements are pinned to =x.y.z and match deps-approved.toml
+終了コード 0
+$ grep -c '^\[\[approval\]\]' deps-approved.toml
+6
+```
+
+出力 (6):
+
+```text
+$ gh run view 46280542147 --json conclusion,headSha,jobs --jq '"\(.conclusion) \(.headSha)", (.jobs[]|select(.name=="make verify (fmt + clippy + test)" or .name=="make verify + build-profiles (macos-latest)" or .name=="make deny (cargo-deny)")|"\(.name) \(.conclusion)")'
+success c4b25b68489bb71fc32251fc64516397d12a58ee
+make verify (fmt + clippy + test) success
+make verify + build-profiles (macos-latest) success
+make deny (cargo-deny) success
+```
+
+## 段
+
+| 段 | 内容 | Issue |
+| -- | ---- | ----- |
+| 1/2 | ハンドルの検証と free の無視の device の要る試験を ignore 付きで足す | #4391 |
+| 2/2 | 完了の条件の確かめ | #4392 |
