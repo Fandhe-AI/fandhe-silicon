@@ -111,3 +111,39 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 ### 確かめ方
 
 - `cargo test -p fandhe-silicon-contract --features backend-vulkan --lib backend_vulkan::tests`
+
+## 複数の記録先の一括投入（3/5）
+
+`submit_many(commands, after, wait)` の動きと、device に触らない試験。
+
+### 照らす順と返す値
+
+| 順 | 条件 | 返す値 |
+| -- | ---- | ------ |
+| 1 | 投入済みの表の回収 | 返す値なし |
+| 2 | `after` の印が別 device / 世代違い | `DeviceMismatch` / 印の世代の `DeviceLost` |
+| 3 | 空の列 | `InvalidArgument` |
+| 4 | 空でない `wait` | `Unsupported { op: "submit_many(wait)" }` |
+| 5 | この device で開いていない記録先を含む | `InvalidArgument` |
+| 6 | 通し番号が尽きた | `BackendFailure { op: "submit" }` |
+| 7 | 下位の API の失敗 | 「記録先の集合と submit（1/5）」の失敗の値の表と同じ |
+| - | どれにも当たらない | 印 1 つ |
+
+### 投入の形
+
+- 記録先ごとに何も記録しない command buffer を、渡した順の配列で 1 回の fence 付きの `vkQueueSubmit` に積む
+- 返す印は 1 つで、通し番号は 1 つだけ進む
+- 順 2 から 7 で拒んだ・失敗した呼び出しは、何も投入せず番号を消費しない
+- 順 5 は列の全部が開いていなければ、どの記録先も集合から外さない
+- `after` は持ち主の照合だけで、追加の待ちは入れない
+
+### 試験
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `submit_many_prechecks_after_then_an_empty_list_then_wait` | `after` の別 device・世代違いが空の列より先、空の列が `wait` より先。自分の印は通る |
+| `claim_of_a_list_takes_every_encoder_or_none` | 列の中に開いていない識別子・0 があれば何も外さず、全部が開いていれば全部を外す |
+
+### 確かめ方
+
+- `cargo test -p fandhe-silicon-contract --features backend-vulkan --lib backend_vulkan::tests`
