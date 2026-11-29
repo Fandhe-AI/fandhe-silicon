@@ -3925,7 +3925,7 @@ mod lost_state_tests {
 }
 
 /// 模擬のロストの後の操作の拒否の、device の要る試験（TASK-2933 のポインタ）。
-#[cfg(all(test, feature = "fault-injection", feature = "native-blocking-wait"))]
+#[cfg(all(test, feature = "fault-injection"))]
 mod lost_device_tests {
     use super::*;
 
