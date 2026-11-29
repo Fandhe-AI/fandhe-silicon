@@ -1177,7 +1177,7 @@ fn release_submitted(device: &ash::Device, pool: vk::CommandPool, submitted: Sub
 /// Vulkan の device。非公開で、`DeviceProvider::request` が `Box<dyn Device>` にして返す。
 struct VulkanDevice {
     id: u64,
-    generation: u64,
+    generation: AtomicU64,
     ownership: DeviceOwnership,
     adapter_name: String,
     limits: LimitsTable,
@@ -1264,7 +1264,7 @@ impl fmt::Debug for VulkanDevice {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("VulkanDevice")
             .field("id", &self.id)
-            .field("generation", &self.generation)
+            .field("generation", &self.current_generation())
             .field("adapter_name", &self.adapter_name)
             .field("has_command_pool", &self.native.command_pool.is_some())
             .finish_non_exhaustive()
@@ -1430,7 +1430,7 @@ fn open_device(req: &DeviceRequest) -> Result<VulkanDevice, ContractError> {
     let generation = take_next(&NEXT_GENERATION).ok_or_else(exhausted)?;
     Ok(VulkanDevice {
         id,
-        generation,
+        generation: AtomicU64::new(generation),
         ownership: DeviceOwnership::ProductIndependent,
         adapter_name,
         limits,
@@ -1474,7 +1474,7 @@ impl Device for VulkanDevice {
         &self.ownership
     }
     fn generation(&self) -> u64 {
-        self.generation
+        self.current_generation()
     }
     fn memory(&self) -> &dyn MemoryOps {
         self
@@ -1534,6 +1534,7 @@ impl MemoryOps for VulkanDevice {
             requested_bytes: byte_len,
         };
         let mut buffers = self.lock();
+        let generation = self.current_generation();
         // 識別子は確保の前に払い出す。尽きたときに device のメモリを確保せず、一覧のバッファも減らさない。
         let id = buffers.next_id.checked_add(1).ok_or(exhausted.clone())?;
         buffers.next_id = id;
@@ -1568,15 +1569,11 @@ impl MemoryOps for VulkanDevice {
                 slot,
                 byte_len,
                 usage,
-                generation: self.generation,
+                generation,
             },
         );
         Ok(BufferHandle::__backend_new(
-            self.generation,
-            id,
-            self.id,
-            byte_len,
-            usage,
+            generation, id, self.id, byte_len, usage,
         ))
     }
 
@@ -1662,6 +1659,11 @@ impl MemoryOps for VulkanDevice {
 }
 
 impl VulkanDevice {
+    /// device の世代を読む唯一の口。各操作は先頭で 1 回だけ呼び、その値で照らして払い出す。
+    fn current_generation(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
+    }
+
     /// バッファの表の錠を取る。錠を持ったまま panic した後も、表をそのまま使う。
     fn lock(&self) -> MutexGuard<'_, Buffers> {
         self.buffers.lock().unwrap_or_else(PoisonError::into_inner)
@@ -1676,7 +1678,7 @@ impl VulkanDevice {
         if handle.__backend_device_id() != self.id {
             return Err(ContractError::DeviceMismatch);
         }
-        if handle.__backend_generation() != self.generation {
+        if handle.__backend_generation() != self.current_generation() {
             return Err(ContractError::InvalidArgument(
                 "buffer handle generation does not match the device".into(),
             ));
@@ -1804,6 +1806,7 @@ impl VulkanDevice {
         &self,
         queue: vk::Queue,
         count: usize,
+        generation: u64,
         call: &'static str,
     ) -> Result<Submitted, ContractError> {
         let (Some(device), Some(pool)) = (&self.native.device, self.native.command_pool) else {
@@ -1813,8 +1816,7 @@ impl VulkanDevice {
                 detail: "device is not available".into(),
             });
         };
-        let fail =
-            |api: &'static str, result: vk::Result| submit_failure(api, result, self.generation);
+        let fail = |api: &'static str, result: vk::Result| submit_failure(api, result, generation);
         let count = u32::try_from(count).map_err(|_| ContractError::BackendFailure {
             op: call,
             backend: BACKEND,
@@ -1922,19 +1924,16 @@ impl CommandQueue for VulkanDevice {
         wait: &[ImportedSemaphoreHandle],
     ) -> Result<SubmitToken, ContractError> {
         let mut state = self.lock_submit();
+        let generation = self.current_generation();
         self.reclaim_submitted(&mut state);
         reject_wait("submit(wait)", wait)?;
         self.open.claim(&[commands.__backend_id()])?;
         let queue = state.queue;
         let sequence = state
             .submissions
-            .issue(|| self.submit_empty(queue, 1, "submit"))?;
+            .issue(|| self.submit_empty(queue, 1, generation, "submit"))?;
         commands.__backend_disarm_closer();
-        Ok(SubmitToken::__backend_new(
-            self.generation,
-            sequence,
-            self.id,
-        ))
+        Ok(SubmitToken::__backend_new(generation, sequence, self.id))
     }
 
     /// 複数の記録先を 1 回の投入に積み、印を 1 つ返す。
@@ -1949,30 +1948,27 @@ impl CommandQueue for VulkanDevice {
         wait: &[ImportedSemaphoreHandle],
     ) -> Result<SubmitToken, ContractError> {
         let mut state = self.lock_submit();
+        let generation = self.current_generation();
         self.reclaim_submitted(&mut state);
-        precheck_submit_many(commands.len(), after, wait, self.id, self.generation)?;
+        precheck_submit_many(commands.len(), after, wait, self.id, generation)?;
         let ids: Vec<u64> = commands.iter().map(CommandEncoder::__backend_id).collect();
         self.open.claim(&ids)?;
         let queue = state.queue;
         let count = commands.len();
         let sequence = state
             .submissions
-            .issue(|| self.submit_empty(queue, count, "submit_many"))?;
+            .issue(|| self.submit_empty(queue, count, generation, "submit_many"))?;
         for command in &mut commands {
             command.__backend_disarm_closer();
         }
-        Ok(SubmitToken::__backend_new(
-            self.generation,
-            sequence,
-            self.id,
-        ))
+        Ok(SubmitToken::__backend_new(generation, sequence, self.id))
     }
 
     /// 待たずに印の完了の状態を答える。
     ///
     /// 印の持ち主を照らして通らなければ `Lost`。通れば投入済みの表を回収してから、`Pending`・`Complete`・`Lost` を返す。
     fn poll(&self, token: SubmitToken) -> CompletionState {
-        if check_token_owner(&token, self.id, self.generation).is_err() {
+        if check_token_owner(&token, self.id, self.current_generation()).is_err() {
             return CompletionState::Lost;
         }
         let mut state = self.lock_submit();
