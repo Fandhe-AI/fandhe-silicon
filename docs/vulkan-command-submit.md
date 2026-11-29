@@ -251,8 +251,6 @@ make verify + build-profiles (macos-latest): success
 make deny (cargo-deny): success
 ```
 
-対応づけ: CMD-1・CMD-11・CMD-12・CMD-67・CMD-87（ポインタのみ）。
-
 ## 段
 
 | 段 | 内容 | Issue |
