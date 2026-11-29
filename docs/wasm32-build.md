@@ -166,7 +166,7 @@ scripts/wasm-build-check.sh [--require-type <path>]... [--source-root <dir>]
 | ジョブ | runner | 呼ぶステップ | 呼ぶ場所 |
 | ------ | ------ | ------------ | -------- |
 | `deny` | `ubuntu-latest` | `make wasm-verify` の中 | `scripts/wasm-verify.sh` が `wasm-compile-probe-check.sh` の後で `wasm-build-check.sh --cfg-only` を呼ぶ |
-| `wasm-macos` | `macos-latest` | `make wasm-verify` の中 | 同上 |
+| `wasm-arm64` | `ubuntu-24.04-arm` | `make wasm-verify` の中 | 同上 |
 
 `ci.yml` のステップは増えていない。
 
@@ -203,6 +203,8 @@ ok: all rows match
 ```
 
 ### 完了の条件の確かめ（2/2）
+
+（注: 2026-11-30 に `wasm-macos`〔macos-latest〕は `wasm-arm64`〔ubuntu-24.04-arm〕に置き換えた。以下の記録の `wasm-macos`・check 名 `wasm32 build + size + node (macos-latest)` は当時のジョブ名）
 
 1/2 の入口と回帰テストを、手元の実行と main の push の CI の出力で確かめた。結果の欄は出力をそのまま写している。
 

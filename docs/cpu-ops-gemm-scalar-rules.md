@@ -38,6 +38,8 @@ cargo test -p fandhe-silicon-contract --features test-support --test cpu_ops_gem
 
 ## 完了の条件の確かめ（2/2）
 
+（注: 2026-11-30 に `wasm-macos`〔macos-latest〕は `wasm-arm64`〔ubuntu-24.04-arm〕に置き換えた。以下の記録の `wasm-macos`・check 名 `wasm32 build + size + node (macos-latest)` は当時のジョブ名）
+
 private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks.md` の TASK-2445。親 Issue は #1066、この節（2/2）は #6933。
 
 本リポで観測できる事実を、コマンドと出力だけで記録する（TASK-2445）。

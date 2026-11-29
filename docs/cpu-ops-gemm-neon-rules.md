@@ -36,6 +36,8 @@ x86_64 のビルドで観測した結果は `3 passed; 0 failed; 0 ignored`（`c
 
 ## 完了の条件の確かめ（2/2）
 
+（注: 2026-11-30 に `wasm-macos`〔macos-latest〕は `wasm-arm64`〔ubuntu-24.04-arm〕に置き換えた。以下の記録の `wasm-macos`・check 名 `wasm32 build + size + node (macos-latest)` は当時のジョブ名）
+
 private spec 側の記録に従う（ポインタのみ）。`docs/spec` の TASK-2446。この節（2/2）は #6937。
 
 時点のコミットは `a05f0dc119b8538969477cef5e2c9764e01568a6`（1/2 の squash のコミット）。`docs/spec` の gitlink は次のとおり。

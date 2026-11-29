@@ -184,11 +184,11 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 公開 API の名前 | `make public-name-check` | `deny` | 終了コード 0。core は production で `named_items=949`・all-features で `named_items=2198`、`record:` は `public_items_total=9205`・`name_hits_total=0` |
 | core の外部依存と feature の転送 | `make core-deps-check` | `deny` | 終了コード 0。`record:` は `unexpected=0`・`missing=0`・`forward_violations=0` |
 | 依存グラフの wgpu 系 crate | `make deny` の中の `dep-graph-wgpu-check` | `deny` | 終了コード 0。`record:` は `crates_total=13`・`narrow_total=0`・`wide_total=0` |
-| core の試験を含む wasm32 の型検査 | `make wasm-verify`（`scripts/wasm-verify.sh` の 36 行目・39 行目の `cargo check -p fandhe-silicon-core --tests`。既定と `--all-features`） | `deny`・`wasm-macos` | 終了コード 0 |
+| core の試験を含む wasm32 の型検査 | `make wasm-verify`（`scripts/wasm-verify.sh` の 36 行目・39 行目の `cargo check -p fandhe-silicon-core --tests`。既定と `--all-features`） | `deny`・`wasm-arm64` | 終了コード 0 |
 | fmt・clippy・test | `make verify`（`--all-features`） | `verify`・`verify-macos` | 終了コード 0。`texture_types` は `test result: ok. 7 passed`、`texture.rs` の doctest は `test result: ok. 4 passed` |
 | feature の組ごとの build・clippy・test | `make build-profiles`（`scripts/build-profiles.sh` の 85 行目・86 行目の core の feature なしの `cargo clippy`・`cargo test`。`texture_types` は `[[test]]` の項目が無く feature なしでも流れる） | `verify`・`verify-macos` | 終了コード 0 |
 
-ジョブは `ci.yml` のジョブ id で書く（`deny` は make deny (cargo-deny) と各検査、`wasm-macos` は wasm32 build + size + node (macos-latest)、`verify` は make verify + build-profiles、`verify-macos` は macOS 版）。
+ジョブは `ci.yml` のジョブ id で書く（`deny` は make deny (cargo-deny) と各検査、`wasm-arm64` は wasm32 build + size + node (ubuntu-24.04-arm)、`verify` は make verify + build-profiles、`verify-macos` は macOS 版）。
 件数は記録時点（origin/main の fe83bbf）の値で、後の段で型や公開アイテムが増えても本節は書き換えない。
 
 ### 確かめ方

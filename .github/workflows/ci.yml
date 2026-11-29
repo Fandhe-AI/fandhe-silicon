@@ -3,14 +3,15 @@
 # ローカル（`make check`）・Git hooks（lefthook.yml）・CI が同じコマンド契約を共有する。
 # CI 側で独自のチェックを定義せず、scripts/ の実体を呼ぶ（make スキルの「入口は複数でも
 # 実処理の定義は一つ」）。Rust の品質ゲートも `make verify` / `make build-profiles` / `make profile-test-count-check` / `make test-profile-test-count-check` / `make deny` / `make deps-check` / `make test-deps-check` / `make test-inventory-trace-check` / `make test-texture-format-key-check` / `make test-feature-key-check` / `make test-session-record-check` / `make test-perf-record-check` / `make test-metal-session` / `make test-record-summary` / `make ci-frame-check` / `make test-ci-frame-check` / `make public-api-check` / `make test-public-api-check` / `make public-name-check` / `make test-public-name-check` / `make public-api-sdk-check` / `make test-public-api-sdk-check` / `make core-deps-check` / `make test-core-deps-check` / `make exec-deps-check` / `make test-exec-deps-check` / `make exec-surface-check` / `make test-exec-surface-check` / `make doctest-error-code-check` / `make test-doctest-error-code-check` / `make public-api-webgpu-check` / `make test-public-api-webgpu-check` / `make test-dep-graph-wgpu-check` / `make baseline-positive-control` / `make test-baseline-positive-control` / `make baseline-verify` / `make upper-layer-check` / `make test-upper-layer-check` / `make upper-source-check` / `make test-upper-source-check` / `make test-rerun-compare` / `make test-public-api-diff` / `make measure-verify` / `make wasm-verify` / `make wasm-build-check` / `make test-wasm-size` / `make test-wasm-build-check` / `make wasm-backend-check` / `make test-wasm-backend-check` / `make test-wasm-compile-probe-check` / `make test-wasm-node-check` / `make test-wasm-web-load-check` / `make test-hooks` を呼ぶ。
-# 実物の `make wasm-verify` / `make wasm-size` / `make wasm-node-check` / `make wasm-web-load-check` は macOS arm64 の `wasm-macos` ジョブでも流す（TASK-22 のポインタ）。
+# 実物の `make wasm-verify` / `make wasm-size` / `make wasm-node-check` / `make wasm-web-load-check` は Linux arm64 の `wasm-arm64` ジョブでも流す（TASK-22 のポインタ）。
 # macOS でだけ有効になる Metal の背後実装（feature `backend-metal`）のビルド・lint・device の要らない試験は `verify-macos` ジョブで流す（同じジョブで測定専用の別 workspace の `make measure-verify` と、比較基準の別 workspace の `make baseline-verify` も流す。TASK-158・TASK-18 の記録のポインタ）。
 # ジョブを追加したら必ず ci-complete の needs にも追加すること。
-# main 向けの PR の変更が検査の読まないパス（env の CHANGED_PATHS_SKIP_GLOBS）だけなら、test-hooks・verify・deny・wasm-macos・verify-macos の
+# main 向けの PR の変更が検査の読まないパス（env の CHANGED_PATHS_SKIP_GLOBS）だけなら、test-hooks・verify・deny・wasm-arm64 の
 # 重い step を changed-paths の判定で省く（ジョブは success で終わり check 名は変わらない。main への push は常に全体実行。
-# 省かない step の区分は .claude/rules/github-actions.md の「発火条件」）。
+# 省かない step の区分は .claude/rules/github-actions.md の「発火条件」）。macOS の 2 ジョブ（test-hooks-macos・verify-macos）は、
+# 同じ判定を check ジョブの出力で受けてジョブごと起動を省く（macOS の runner を取らないため。skipped は ci-complete が条件付きで許容する）。
 #
-# runner: public リポジトリのため GitHub ホステッド（ubuntu-latest。test-hooks・wasm-macos・verify-macos のみ macos-latest も）を使う。
+# runner: public リポジトリのため GitHub ホステッド（ubuntu-latest。wasm-arm64 は ubuntu-24.04-arm、test-hooks-macos・verify-macos は macos-latest）を使う。
 name: CI
 
 on:
@@ -42,14 +43,14 @@ env:
   # cargo-deny（x86_64-unknown-linux-musl のリリース資産。実測とリリース API の digest の一致を確認: 2026-10-09）
   CARGO_DENY_VERSION: "0.20.2"
   CARGO_DENY_SHA256: "9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f"
-  # wasm-macos ジョブの Node（darwin-arm64 の公式アーカイブ）と wasm-bindgen の CLI（aarch64-apple-darwin のリリース資産）。
-  # SHA256 は実際にダウンロードして実測し、Node は SHASUMS256.txt、CLI はリリース API の digest と一致することを確認した値（2026-10-15）。
+  # wasm-arm64 ジョブの Node（linux-arm64 の公式アーカイブ）と wasm-bindgen の CLI（aarch64-unknown-linux-gnu のリリース資産）。
+  # SHA256 は実際にダウンロードして実測し、Node は SHASUMS256.txt、CLI はリリース API の digest と一致することを確認した値（2026-11-30）。
   # バンプ時は VERSION と SHA256 を同時に更新する。スクリプト側の宣言（scripts/wasm-node-check.sh の NODE_EXPECTED、scripts/wasm-web-load-check.sh の NODE_EXPECTED、
   # wasm/crates/glue/Cargo.toml の版、scripts/wasm-size.sh の BINDGEN_VERSION）とずれると該当の make が終了コード 2 で失敗する。
   NODE_VERSION: "24.13.0"
-  NODE_SHA256: "d595961e563fcae057d4a0fb992f175a54d97fcc4a14dc2d474d92ddeea3b9f8"
+  NODE_SHA256: "0f6d40b94c6a2eb6b4c240ffc8b9fd3ada7ab044c177dd413c06e1ef9a63f081"
   WASM_BINDGEN_CLI_VERSION: "0.2.128"
-  WASM_BINDGEN_CLI_SHA256: "67ba17f260977725c0b541b516dbb5153538140f079a900329fb6077661b47ab"
+  WASM_BINDGEN_CLI_SHA256: "2f61267bbef279c2d6357b199649468b073223febde4ae108d30ac3d6b5540af"
   # 変更のパスによる skip（Fandhe-AI/actions の changed-paths）の glob の正（単一宣言点）。workflow 単位の paths は使わず、
   # 各ジョブの中で変更を検知して step だけを省く方式で、ジョブは success で終わるため ci-complete の needs と判定は変えない。
   # 省くのは、変更がすべてどの検査も読まないパスのときだけ。PR の変更がすべて
@@ -75,16 +76,32 @@ env:
     .claude/settings*.json
 
 jobs:
+  # 全イベントで走るこのジョブが、macOS の 2 ジョブ（test-hooks-macos・verify-macos）のジョブ単位の skip の判定も担う
+  # （判定の step の出力 run を job の outputs で渡す。このジョブ自身の step は省かない）。
   check:
     name: "make check (editorconfig-checker + shellcheck)"
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    outputs:
+      run: ${{ steps.paths.outputs.run }}
     steps:
       - name: Checkout
         # actions/checkout v7.0.1（fandhe-frontend の ci.yml と同一 SHA に固定）
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # changed-paths はテストマージの commit の 2 つの親を読む
+          fetch-depth: 2
           persist-credentials: false
+
+      # PR の変更が検査の読まないパス（env の CHANGED_PATHS_SKIP_GLOBS）だけかの判定。checkout の直後に置く
+      # （前の step が作業ツリーにファイルを作ると判定が全体実行に倒れる）。出力 run は macOS の 2 ジョブの if が
+      # `!= 'false'` で読む（出力が欠けたとき・このジョブが失敗したときは起動する側に倒れる）
+      - name: Detect changed paths
+        id: paths
+        uses: Fandhe-AI/actions/changed-paths@latest
+        with:
+          skip-globs: ${{ env.CHANGED_PATHS_SKIP_GLOBS }}
+          always-run-globs: ${{ env.CHANGED_PATHS_ALWAYS_RUN_GLOBS }}
 
       - name: Install pinned lint tools
         # バージョン固定 + SHA256 検証済みのプリビルトバイナリを導入する。
@@ -135,19 +152,12 @@ jobs:
 
   # フックスクリプト（scripts/hooks/*.sh）自体の回帰テスト（.claude/rules/git-hooks.md）。
   # テストはフックに置かず CI で実行する。フックのテストの外部依存は bash + git のみで、ツールの導入は不要。
-  # 開発者の多くは macOS でフックを実行するため、BSD 系の挙動と macOS 標準の bash 3.2
-  # （lefthook は PATH 上の bash で起動する）でも検証する。
   # 実機（macOS）の上で直接実行する手順のスクリプト（回ごとの記録の形の検査・Metal の実機の回の手順）の回帰テストも、
-  # 同じ理由でここで流す（check 名は増えない）。macOS では標準の bash 3.2 を明示した step でも流す。
-  # 開発者が macOS で流す `make verify`（scripts/verify.sh）の記録の扱いと集計の道具の回帰テストも、macOS の標準の bash 3.2 で流す。
+  # 同じ理由でここで流す（check 名は増えない）。macOS の BSD 系の挙動と標準の bash 3.2 は test-hooks-macos ジョブで確かめる。
   # python3 と git は runner 同梱のものを使う（導入しない）。
   test-hooks:
-    name: "hook script tests (${{ matrix.os }})"
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+    name: "hook script tests (ubuntu-latest)"
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - name: Checkout
@@ -172,10 +182,6 @@ jobs:
         if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
         run: make test-hooks
 
-      - name: test-hooks with macOS system bash 3.2
-        if: runner.os == 'macOS' && (github.base_ref != 'main' || steps.paths.outputs.run != 'false')
-        run: /bin/bash scripts/hooks/test-hooks.sh
-
       - name: make test-session-record-check
         if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
         run: make test-session-record-check
@@ -184,17 +190,46 @@ jobs:
         if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
         run: make test-metal-session
 
+  # test-hooks と同じ回帰テストを macOS で流す。開発者の多くは macOS でフックを実行するため、BSD 系の挙動と
+  # macOS 標準の bash 3.2（lefthook は PATH 上の bash で起動する）でも検証する。
+  # 開発者が macOS で流す `make verify`（scripts/verify.sh）の記録の扱いと集計の道具の回帰テストも、macOS の標準の bash 3.2 で流す。
+  # main 向けの PR の変更が検査の読まないパスだけのときは、check ジョブの判定で**ジョブごと**起動しない
+  # （skipped は ci-complete が pull_request・base が main・run が false のときだけ許容する）。job 単位の if で skip するので matrix にしない
+  # （skipped の matrix のジョブは check 名の式が展開されず、必須チェックの名前と合わない）。step 単位の判定は置かない。
+  test-hooks-macos:
+    name: "hook script tests (macos-latest)"
+    needs: check
+    if: ${{ !cancelled() && (github.base_ref != 'main' || needs.check.outputs.run != 'false') }}
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # 実行した bash のバージョンはテスト出力の先頭行に表示される
+      - name: make test-hooks
+        run: make test-hooks
+
+      - name: test-hooks with macOS system bash 3.2
+        run: /bin/bash scripts/hooks/test-hooks.sh
+
+      - name: make test-session-record-check
+        run: make test-session-record-check
+
+      - name: make test-metal-session
+        run: make test-metal-session
+
       # 上の 2 つの make は PATH 上の bash（runner に新しい bash があればそちら）で流れるので、
       # macOS では標準の bash 3.2 を明示して直接実行する（テストは自分を動かしている bash で本体を起動する）
       - name: session script tests with macOS system bash 3.2
-        if: runner.os == 'macOS' && (github.base_ref != 'main' || steps.paths.outputs.run != 'false')
         run: |
           set -euo pipefail
           /bin/bash scripts/test-session-record-check.sh
           /bin/bash scripts/test-metal-session.sh
 
       - name: record summary tests with macOS system bash 3.2
-        if: runner.os == 'macOS' && (github.base_ref != 'main' || steps.paths.outputs.run != 'false')
         run: /bin/bash scripts/test-record-summary.sh
 
   # Rust の品質ゲート。ローカルの `make verify`（scripts/verify.sh: fmt --check / clippy
@@ -272,7 +307,7 @@ jobs:
   # wasm32 の cdylib の 2 版の検査（`scripts/wasm-build-check.sh`）の回帰テスト（`make test-wasm-build-check`。偽の cargo と一時 workspace のダミーの crate。ネットワーク不要）も同様に追加実行する。本体の `make wasm-build-check` は `make wasm-verify` の後のステップで流す。
   # 背後実装の feature を付けた wasm32 の検査（`make wasm-backend-check`。件数が `record:` の行としてジョブのログに残る）とその回帰テスト（`make test-wasm-backend-check`。合成の入力・偽の cargo と一時 workspace の実物の検査）も同様に追加実行する。
   # wasm32 のコンパイル試験の検査（`scripts/wasm-compile-probe-check.sh`。本体は `make wasm-verify` の中で流れる）の回帰テスト（`make test-wasm-compile-probe-check`。合成の `build-profiles.sh` と偽の cargo）も同様に追加実行する。
-  # web の出力の Node での読み込みの検査（`scripts/wasm-web-load-check.sh`）の回帰テスト（`make test-wasm-web-load-check`。偽の node・cargo・wasm-bindgen と、本物の node で偽の glue を読む）も同様に追加実行する。本体の `make wasm-web-load-check` は `wasm-macos` ジョブが流す。
+  # web の出力の Node での読み込みの検査（`scripts/wasm-web-load-check.sh`）の回帰テスト（`make test-wasm-web-load-check`。偽の node・cargo・wasm-bindgen と、本物の node で偽の glue を読む）も同様に追加実行する。本体の `make wasm-web-load-check` は `wasm-arm64` ジョブが流す。
   # RUSTC_BOOTSTRAP はスクリプト内の rustdoc 呼び出しだけに限られ、ジョブの env には足さない。
   # 実物の入力の検査（`make inventory-trace-check`）はここでは走らせない（入力が private 側にあるため、本リポの CI には組み込まない）。
   # jq・python3 は runner 同梱のものを使う（導入しない。Python 3.11 未満・欠落は deps-check.sh が失敗にする）。
@@ -516,12 +551,13 @@ jobs:
         run: make test-wasm-compile-probe-check
 
   # wasm32 のビルド・glue 込みの量の測定・Node での照合を、実物の道具（版固定の Node と wasm-bindgen の CLI）で流す。
-  # 後続の段でネイティブの参照（NEON を含む）とも比べられるよう arm64 の macos-latest を使う。
+  # wasm/node/cases.json にネイティブの NEON の参照（aarch64 のビルドでだけ作られる）と比べる行があるので arm64 の runner を使う。
+  # Apple 固有の検証ではないため、macOS ではなく GitHub ホステッドの ubuntu-24.04-arm で流す（旧ジョブ wasm-macos）。
   # `make wasm-verify` が依存を取得するので、`--offline` で動く `make wasm-size` / `make wasm-node-check` はその後に流す。
   # キャッシュは使わない。jq・python3（3.11 以上）は runner 同梱のものを使う（欠落・古い版は deps-check.sh が失敗にする）。
-  wasm-macos:
-    name: "wasm32 build + size + node (macos-latest)"
-    runs-on: macos-latest
+  wasm-arm64:
+    name: "wasm32 build + size + node (ubuntu-24.04-arm)"
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
     permissions:
       contents: read
@@ -548,27 +584,27 @@ jobs:
           rustup show active-toolchain
 
       - name: Install pinned Node and wasm-bindgen CLI
-        # バージョン固定 + SHA256 検証済みのプリビルトバイナリを導入する。macOS には GNU の sha256sum が無いので shasum を使う。
+        # バージョン固定 + SHA256 検証済みのプリビルトバイナリを導入する。
         # runner 同梱の node より pin 版を優先させるため、導入先を GITHUB_PATH へ追加する。
         run: |
           set -euo pipefail
-          [ "$(uname -m)" = "arm64" ] || { echo "::error::runner is not arm64: $(uname -m)"; exit 1; }
+          [ "$(uname -m)" = "aarch64" ] || { echo "::error::runner is not aarch64: $(uname -m)"; exit 1; }
           bin_dir="${RUNNER_TEMP}/wasm-tools/bin"
           work_dir="${RUNNER_TEMP}/wasm-tools/work"
           mkdir -p "${bin_dir}" "${work_dir}"
           cd "${work_dir}"
 
-          node_name="node-v${NODE_VERSION}-darwin-arm64"
+          node_name="node-v${NODE_VERSION}-linux-arm64"
           curl -fsSL --retry 6 --retry-delay 20 --retry-all-errors -o "${node_name}.tar.gz" \
             "https://nodejs.org/dist/v${NODE_VERSION}/${node_name}.tar.gz"
-          echo "${NODE_SHA256}  ${node_name}.tar.gz" | shasum -a 256 -c -
+          echo "${NODE_SHA256}  ${node_name}.tar.gz" | sha256sum -c -
           tar -xzf "${node_name}.tar.gz" "${node_name}/bin/node"
           install -m 0755 "${node_name}/bin/node" "${bin_dir}/node"
 
-          wb_name="wasm-bindgen-${WASM_BINDGEN_CLI_VERSION}-aarch64-apple-darwin"
+          wb_name="wasm-bindgen-${WASM_BINDGEN_CLI_VERSION}-aarch64-unknown-linux-gnu"
           curl -fsSL --retry 6 --retry-delay 20 --retry-all-errors -o "${wb_name}.tar.gz" \
             "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/${WASM_BINDGEN_CLI_VERSION}/${wb_name}.tar.gz"
-          echo "${WASM_BINDGEN_CLI_SHA256}  ${wb_name}.tar.gz" | shasum -a 256 -c -
+          echo "${WASM_BINDGEN_CLI_SHA256}  ${wb_name}.tar.gz" | sha256sum -c -
           tar -xzf "${wb_name}.tar.gz" "${wb_name}/wasm-bindgen"
           install -m 0755 "${wb_name}/wasm-bindgen" "${bin_dir}/wasm-bindgen"
 
@@ -610,8 +646,11 @@ jobs:
   # `--ignored`・`--include-ignored` は付けず、device の要る試験（`#[ignore]`）とシェーダーのコンパイラ（`xcrun metal`）は流さない。
   # larger runner のラベルは使わない。キャッシュは使わない。python3 は runner 同梱のものを使う（`make verify` の集計が 3.8 以上を要る）。
   # ruleset の必須チェックに登録している（`ci-complete` の `needs` にも入れている）。
+  # main 向けの PR の変更が検査の読まないパスだけのときは、check ジョブの判定で**ジョブごと**起動しない（test-hooks-macos と同じ条件と許容）。
   verify-macos:
     name: "make verify + build-profiles (macos-latest)"
+    needs: check
+    if: ${{ !cancelled() && (github.base_ref != 'main' || needs.check.outputs.run != 'false') }}
     runs-on: macos-latest
     timeout-minutes: 30
     permissions:
@@ -620,16 +659,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 2
           persist-credentials: false
-
-      # test-hooks ジョブと同じ判定。toolchain の導入と python3 の版の表示は省かず、以降の make の step だけを省く
-      - name: Detect changed paths
-        id: paths
-        uses: Fandhe-AI/actions/changed-paths@latest
-        with:
-          skip-globs: ${{ env.CHANGED_PATHS_SKIP_GLOBS }}
-          always-run-globs: ${{ env.CHANGED_PATHS_ALWAYS_RUN_GLOBS }}
 
       - name: Install Rust toolchain (rust-toolchain.toml)
         # rust-toolchain.toml の targets に wasm32 があるので target もここで入る（`make build-profiles` は target が無いと失敗する）
@@ -643,25 +673,20 @@ jobs:
         run: python3 --version
 
       - name: make verify
-        if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
         run: make verify
 
       - name: make build-profiles
-        if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
         run: make build-profiles
 
       - name: make profile-test-count-check
-        if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
         run: make profile-test-count-check
 
       - name: make measure-verify
-        if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
         # 測定専用の別 workspace（measure/）の fmt / clippy / test / 依存の検査を macOS でも流す（TASK-1008 のポインタ）。
-        # 変更のパスによる skip では省く（measure/ の依存の検査は deny ジョブの同じステップが省かずに流す）
+        # 変更のパスによる skip ではジョブごと省く（measure/ の依存の検査は deny ジョブの同じステップが省かずに流す）
         run: make measure-verify
 
       - name: make baseline-verify
-        if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
         # 比較基準の別 workspace（baseline-wgpu/）の fmt / clippy / test を macOS でも流す。
         # macOS 向けの module（crates/mps の mps.rs、crates/gemm-arm の cfg(target_os = "macos")）をコンパイル・lint するため。device の要る試験は #[ignore] で流れない
         run: make baseline-verify
@@ -694,8 +719,10 @@ jobs:
   # check 名も登録している（implement-issue-tree の自動マージ前ゲートの要件。.claude/rules/github-actions.md）。
   # ジョブの追加・改名・matrix 変更で check 名が変わる場合は ruleset 側も同時に更新する。
   # ジョブを追加したら必ず needs へも追加すること（漏れると未検査のままマージ可能になる）。
-  # fail-closed: success 以外は失敗とし、skipped は条件付きジョブ（pr-title）が
-  # 本来 skip されるべき状況（pull_request 以外のイベント）でのみ明示的に許容する。
+  # fail-closed: success 以外は失敗とし、skipped は次の 2 つだけ明示的に許容する。
+  # - 条件付きジョブ pr-title が本来 skip されるべき状況（pull_request 以外のイベント）
+  # - macOS の 2 ジョブ（test-hooks-macos・verify-macos）が、main 向けの pull_request で check の判定 run が false のとき
+  #   （check が失敗・出力が欠けたときは 2 ジョブが起動するので、ここでも run == "false" のときに限る）
   ci-complete:
     name: ci-complete
     if: always()
@@ -707,7 +734,8 @@ jobs:
       - verify
       - deny
       - test-hooks
-      - wasm-macos
+      - test-hooks-macos
+      - wasm-arm64
       - verify-macos
       - pr-title
     steps:
@@ -715,5 +743,15 @@ jobs:
         env:
           RESULTS: ${{ toJSON(needs) }}
           EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
         run: |
-          echo "${RESULTS}" | jq -e --arg ev "${EVENT_NAME}" 'to_entries | map(select((.value.result == "success" or (.key == "pr-title" and .value.result == "skipped" and $ev != "pull_request")) | not)) | length == 0' > /dev/null
+          echo "${RESULTS}" | jq -e --arg ev "${EVENT_NAME}" --arg base "${BASE_REF}" '
+            (.check.outputs.run // "") as $run
+            | to_entries
+            | map(select((
+                .value.result == "success"
+                or (.key == "pr-title" and .value.result == "skipped" and $ev != "pull_request")
+                or ((.key == "test-hooks-macos" or .key == "verify-macos") and .value.result == "skipped"
+                    and $ev == "pull_request" and $base == "main" and $run == "false")
+              ) | not))
+            | length == 0' > /dev/null

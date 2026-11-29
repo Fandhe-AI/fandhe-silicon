@@ -135,10 +135,10 @@ cargo test -p fandhe-silicon-core --all-features
 | 公開 API の名前 | `make public-name-check` | `deny` | 終了コード 0。core は production で `named_items=822`・all-features で `named_items=2011`、いずれも `name_hits=0` |
 | core の外部依存と feature の転送 | `make core-deps-check` | `deny` | 終了コード 0。`record:` は `unexpected=0`・`missing=0`・`forward_violations=0` |
 | 依存グラフの wgpu 系 crate | `make deny` の中の `dep-graph-wgpu-check` | `deny` | 終了コード 0。`record:` は `crates_total=13`・`narrow_total=0`・`wide_total=0` |
-| core の試験を含む wasm32 の型検査 | `make wasm-verify` | `deny`・`wasm-macos` | 終了コード 0 |
+| core の試験を含む wasm32 の型検査 | `make wasm-verify` | `deny`・`wasm-arm64` | 終了コード 0 |
 | core の wasm32 の型検査 | `cargo check -p fandhe-silicon-core --target wasm32-unknown-unknown` | CI では `make wasm-verify` の `--tests` の check と、`verify`・`verify-macos` の `make build-profiles` の wasm32 の組が core をコンパイルする | 終了コード 0 |
 
-ジョブは `ci.yml` のジョブ id で書く（`deny` は make deny (cargo-deny)、`wasm-macos` は wasm32 build + size + node (macos-latest)、`verify` は make verify + build-profiles、`verify-macos` は macOS 版）。
+ジョブは `ci.yml` のジョブ id で書く（`deny` は make deny (cargo-deny)、`wasm-arm64` は wasm32 build + size + node (ubuntu-24.04-arm)、`verify` は make verify + build-profiles、`verify-macos` は macOS 版）。
 件数は記録時点（origin/main の 1df20ff）の値で、後の段で型や公開アイテムが増えても本節は書き換えない。
 
 ### 確かめ方
@@ -297,6 +297,8 @@ cargo test -p fandhe-silicon-core --features graphics --test graphics_format_con
 8/8（#7627）で、本リポで観測できる事実だけを記録した（ポインタ: `docs/spec/05-tasks.md` の TASK-1312）。GPU の実機なしで実行し、件数は実測。コードと試験は変えていない。
 
 ### 確かめ
+
+（注: 2026-11-30 に `wasm-macos`〔macos-latest〕は `wasm-arm64`〔ubuntu-24.04-arm〕に置き換えた。以下の記録の `wasm-macos`・check 名 `wasm32 build + size + node (macos-latest)` は当時のジョブ名）
 
 | # | 確かめる項目 | 方法 | 結果 |
 | - | ------------ | ---- | ---- |

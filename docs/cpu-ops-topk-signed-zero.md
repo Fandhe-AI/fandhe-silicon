@@ -132,6 +132,8 @@ make test-wasm-node-check 2>&1 | tail -n 1
 
 ## 完了の条件の確かめ（4/4）
 
+（注: 2026-11-30 に `wasm-macos`〔macos-latest〕は `wasm-arm64`〔ubuntu-24.04-arm〕に置き換えた。以下の記録の `wasm-macos`・check 名 `wasm32 build + size + node (macos-latest)` は当時のジョブ名）
+
 private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks.md` の TASK-2451。親 Issue は #1070、この節（4/4）は #6951。
 
 本リポで観測できる事実を、コマンドと出力だけで記録する（TASK-2451）。

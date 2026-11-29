@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # wasm32 向けの別 workspace（wasm/）の品質ゲート（非破壊）: fmt --check・clippy（ホストと wasm32、-D warnings）・
 # test（ホスト）・wasm32 の build（.wasm の存在確認）・依存の検査（ポインタ: TASK-22）。
-# 呼び出し元: `make wasm-verify`。CI の deny・wasm-macos ジョブも同じ make ターゲットを呼ぶ。
+# 呼び出し元: `make wasm-verify`。CI の deny・wasm-arm64 ジョブも同じ make ターゲットを呼ぶ。
 # ソースは変更しない。外部依存（wasm-bindgen）があるので、初回は取得にネットワークが要る
 # （--locked で Cargo.lock の不一致を失敗させる）。wasm32 の target が無いときは skip せず失敗させる。
 # 製品の `crates/core` と `crates/contract` の試験の wasm32 の型検査（cargo check）、契約の crate の試験の wasm32 の simd128 の構成と simd128 なしの構成の clippy と、wasm32 のコンパイル試験の検査
