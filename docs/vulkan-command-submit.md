@@ -147,3 +147,27 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 ### 確かめ方
 
 - `cargo test -p fandhe-silicon-contract --features backend-vulkan --lib backend_vulkan::tests`
+
+## 投入の device の要る試験（4/5）
+
+device に触る試験を足す。どれも ignore 属性を付け、`--ignored` を付けたときだけ走る。lib の 2 本は非公開の欄（払い出した番号・投入済みの表・開いている集合）を読む。
+
+### 試験
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `dropping_an_encoder_closes_it_and_submits_nothing`（lib） | 作ると開いている件数が 1、捨てると 0 に戻り、払い出した番号は 0 のまま |
+| `rejected_submissions_do_not_change_the_submitted_count`（lib） | 別 device の記録先・空でない `wait`・空の列・別 device の印・別 device の記録先を混ぜた列の拒否のたびに、払い出した番号と表の件数が 0 のまま。最後に開いている件数が 0 |
+| `submit_returns_a_token_of_the_device_generation_without_waiting` | 印の世代が device の世代で、直後の `poll` が `Pending` か `Complete`、待てば `Complete` |
+| `creating_and_dropping_encoders_submits_nothing` | 記録先を作って捨てても番号を払い出さず、次の印が 1 つ先 |
+| `submit_ex_with_an_empty_wait_returns_a_token_that_completes` | 空の `wait` の `submit_ex` が世代の合う印を返し、`Complete` に届く |
+| `foreign_encoders_and_a_nonempty_wait_are_rejected_without_consuming_a_sequence` | 別 device の記録先は `InvalidArgument`、空でない `wait` は `Unsupported`。拒否の後の印は 1 つ先 |
+| `submit_many_returns_one_token_for_the_whole_list` | 3 つの記録先の列が印を 1 つ返し、番号が 1 つ進む。`after` に自分の印を渡した列も通る |
+| `submit_many_rejects_bad_lists_without_consuming_a_sequence` | 空の列・別 device の印・別 device の記録先を混ぜた列の拒否の後、番号が 1 つ先 |
+| `poll_of_a_foreign_or_unissued_token_is_lost` | 別 device の印・払い出していない番号・番号 0 の `poll` が `Lost` |
+
+### 確かめ方
+
+- `cargo test -p fandhe-silicon-contract --features backend-vulkan --test backend_vulkan_submit -- --ignored --nocapture`（`vulkan-submit-first-sequence:` の行が出る）
+- `cargo test -p fandhe-silicon-contract --features backend-vulkan --lib backend_vulkan::submit_device_tests -- --ignored`
+- device の無い環境では、それぞれ `7 ignored`・`2 ignored` と数えられる

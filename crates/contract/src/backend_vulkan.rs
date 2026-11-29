@@ -3380,3 +3380,114 @@ mod memory_device_tests {
         device.free(same);
     }
 }
+
+/// device に触る投入の試験（TASK-598 のポインタ）。`--ignored` を付けたときだけ走る。
+///
+/// 非公開の欄（払い出した番号・表・開いている集合）を読むので lib の中に置く。
+#[cfg(test)]
+mod submit_device_tests {
+    use super::*;
+
+    fn open() -> VulkanDevice {
+        open_device(&DeviceRequest {
+            backend: BackendKind::Vulkan,
+            profile: Profile::ComputeOnly,
+            ownership: DeviceOwnership::ProductIndependent,
+        })
+        .expect("open_device")
+    }
+
+    /// これまでに払い出した通し番号の数。
+    fn issued_count(device: &VulkanDevice) -> u64 {
+        device.lock_submit().submissions.next_sequence - 1
+    }
+
+    /// 投入済みの表の件数。
+    fn pending_len(device: &VulkanDevice) -> usize {
+        device.lock_submit().submissions.pending.len()
+    }
+
+    /// 開いている記録先の件数。
+    fn open_len(device: &VulkanDevice) -> usize {
+        device.open.lock().len()
+    }
+
+    // CMD-1
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn dropping_an_encoder_closes_it_and_submits_nothing() {
+        let device = open();
+        assert_eq!(open_len(&device), 0);
+        let encoder = device.create_encoder();
+        assert_eq!(open_len(&device), 1);
+        drop(encoder);
+        assert_eq!(open_len(&device), 0);
+        assert_eq!(issued_count(&device), 0);
+    }
+
+    // CMD-12
+    // CMD-67
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn rejected_submissions_do_not_change_the_submitted_count() {
+        let device = open();
+        let other = open();
+        let check = |device: &VulkanDevice| {
+            assert_eq!(issued_count(device), 0);
+            assert_eq!(pending_len(device), 0);
+        };
+
+        assert!(matches!(
+            device.submit(other.create_encoder(), &[]),
+            Err(ContractError::InvalidArgument(_))
+        ));
+        check(&device);
+        assert!(matches!(
+            device.submit(
+                device.create_encoder(),
+                &[ImportedSemaphoreHandle::__backend_new(1)]
+            ),
+            Err(ContractError::Unsupported {
+                backend: BackendKind::Vulkan,
+                ..
+            })
+        ));
+        check(&device);
+        assert!(matches!(
+            device.submit_many(Vec::new(), &[], &[]),
+            Err(ContractError::InvalidArgument(_))
+        ));
+        check(&device);
+        let foreign_token = other
+            .submit(other.create_encoder(), &[])
+            .expect("submit on the other device");
+        assert_eq!(
+            device.submit_many(vec![device.create_encoder()], &[foreign_token], &[]),
+            Err(ContractError::DeviceMismatch)
+        );
+        check(&device);
+        assert!(matches!(
+            device.submit_many(
+                vec![device.create_encoder()],
+                &[],
+                &[ImportedSemaphoreHandle::__backend_new(1)]
+            ),
+            Err(ContractError::Unsupported {
+                backend: BackendKind::Vulkan,
+                ..
+            })
+        ));
+        check(&device);
+        assert!(matches!(
+            device.submit_many(
+                vec![device.create_encoder(), other.create_encoder()],
+                &[],
+                &[]
+            ),
+            Err(ContractError::InvalidArgument(_))
+        ));
+        check(&device);
+        assert_eq!(open_len(&device), 0);
+        assert_eq!(open_len(&other), 0);
+    }
+}
