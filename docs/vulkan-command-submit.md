@@ -171,3 +171,94 @@ device に触る試験を足す。どれも ignore 属性を付け、`--ignored`
 - `cargo test -p fandhe-silicon-contract --features backend-vulkan --test backend_vulkan_submit -- --ignored --nocapture`（`vulkan-submit-first-sequence:` の行が出る）
 - `cargo test -p fandhe-silicon-contract --features backend-vulkan --lib backend_vulkan::submit_device_tests -- --ignored`
 - device の無い環境では、それぞれ `7 ignored`・`2 ignored` と数えられる
+
+## 完了の条件の確かめ（5/5）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-598。ポインタのみ）。
+
+時点のコミット: `8fd798d`
+
+`docs/spec` の gitlink: `9f2da6443c54f3237ab18a379dedbc4167918de0`
+
+| # | 確かめ | コマンド | 結果 |
+| - | ------ | -------- | ---- |
+| 1 | 試験の宣言の数 | `grep -c` で `crates/contract/src/backend_vulkan.rs` の行頭の `#[test]`・`#[ignore`、`crates/contract/tests/backend_vulkan_submit.rs` の `^#[test]`・`^#[ignore = "requires a Vulkan device"]` を数える | 60・10・7・7 |
+| 2 | 試験の名前 | `git grep -n -E 'fn (<9 本の名前>)\(' -- crates/contract/src/backend_vulkan.rs crates/contract/tests/backend_vulkan_submit.rs` | lib 2 本・統合 7 本の 9 行 |
+| 3 | `submit`・`submit_many`・`poll` の所在 | `git grep -n -E 'fn (submit\|submit_many)\(\|fn poll\(&self' -- crates/contract/src/backend_vulkan.rs` | 1919・1945・1974 行目 |
+| 4 | 単体試験 | `cargo test -p fandhe-silicon-contract --features backend-vulkan --lib backend_vulkan::tests` | 49 passed; 0 failed; 2 ignored、終了コード 0 |
+| 5 | 統合試験の宣言 | `cargo test -p fandhe-silicon-contract --features backend-vulkan --test backend_vulkan_submit` | 0 passed; 0 failed; 7 ignored、終了コード 0 |
+| 6 | lib の device の要る試験の宣言 | `cargo test -p fandhe-silicon-contract --features backend-vulkan --lib backend_vulkan::submit_device_tests` | 0 passed; 0 failed; 2 ignored、終了コード 0 |
+| 7 | 個数テスト | `cargo test -p fandhe-silicon-contract --features backend-vulkan --test backend_vulkan_unsafe_count` | 1 passed、終了コード 0 |
+| 8 | 依存と crates の差 | `git diff --stat 9f0e9582^ 8fd798d5 -- Cargo.lock deps-approved.toml crates/core \| wc -l` | 0 |
+| 9 | CI | `gh run view 46252562771 --json conclusion,headSha,jobs` | conclusion は `success`、headSha は `8fd798d5b0eda7d43eb0552afd49d4713af1d649`。`make verify (fmt + clippy + test)`・`make verify + build-profiles (macos-latest)`・`make deny (cargo-deny)` は `success` |
+
+### 出力
+
+```text
+$ grep -c '^[[:space:]]*#\[test\]' crates/contract/src/backend_vulkan.rs
+60
+$ grep -c '^[[:space:]]*#\[ignore' crates/contract/src/backend_vulkan.rs
+10
+$ grep -c '^#\[test\]' crates/contract/tests/backend_vulkan_submit.rs
+7
+$ grep -c '^#\[ignore = "requires a Vulkan device"\]' crates/contract/tests/backend_vulkan_submit.rs
+7
+```
+
+```text
+$ git grep -n -E 'fn (dropping_an_encoder_closes_it_and_submits_nothing|rejected_submissions_do_not_change_the_submitted_count|submit_returns_a_token_of_the_device_generation_without_waiting|creating_and_dropping_encoders_submits_nothing|submit_ex_with_an_empty_wait_returns_a_token_that_completes|foreign_encoders_and_a_nonempty_wait_are_rejected_without_consuming_a_sequence|submit_many_returns_one_token_for_the_whole_list|submit_many_rejects_bad_lists_without_consuming_a_sequence|poll_of_a_foreign_or_unissued_token_is_lost)\(' -- crates/contract/src/backend_vulkan.rs crates/contract/tests/backend_vulkan_submit.rs
+crates/contract/src/backend_vulkan.rs:3418:    fn dropping_an_encoder_closes_it_and_submits_nothing() {
+crates/contract/src/backend_vulkan.rs:3432:    fn rejected_submissions_do_not_change_the_submitted_count() {
+crates/contract/tests/backend_vulkan_submit.rs:55:fn submit_returns_a_token_of_the_device_generation_without_waiting() {
+crates/contract/tests/backend_vulkan_submit.rs:74:fn creating_and_dropping_encoders_submits_nothing() {
+crates/contract/tests/backend_vulkan_submit.rs:90:fn submit_ex_with_an_empty_wait_returns_a_token_that_completes() {
+crates/contract/tests/backend_vulkan_submit.rs:104:fn foreign_encoders_and_a_nonempty_wait_are_rejected_without_consuming_a_sequence() {
+crates/contract/tests/backend_vulkan_submit.rs:133:fn submit_many_returns_one_token_for_the_whole_list() {
+crates/contract/tests/backend_vulkan_submit.rs:160:fn submit_many_rejects_bad_lists_without_consuming_a_sequence() {
+crates/contract/tests/backend_vulkan_submit.rs:188:fn poll_of_a_foreign_or_unissued_token_is_lost() {
+```
+
+```text
+$ git grep -n -E 'fn (submit|submit_many)\(|fn poll\(&self' -- crates/contract/src/backend_vulkan.rs
+crates/contract/src/backend_vulkan.rs:1919:    fn submit(
+crates/contract/src/backend_vulkan.rs:1945:    fn submit_many(
+crates/contract/src/backend_vulkan.rs:1974:    fn poll(&self, token: SubmitToken) -> CompletionState {
+```
+
+```text
+$ cargo test -p fandhe-silicon-contract --features backend-vulkan --lib backend_vulkan::tests
+running 51 tests
+test result: ok. 49 passed; 0 failed; 2 ignored; 0 measured; 15 filtered out; finished in 0.00s
+$ cargo test -p fandhe-silicon-contract --features backend-vulkan --test backend_vulkan_submit
+running 7 tests
+test result: ok. 0 passed; 0 failed; 7 ignored; 0 measured; 0 filtered out; finished in 0.00s
+$ cargo test -p fandhe-silicon-contract --features backend-vulkan --lib backend_vulkan::submit_device_tests
+running 2 tests
+test result: ok. 0 passed; 0 failed; 2 ignored; 0 measured; 64 filtered out; finished in 0.00s
+$ cargo test -p fandhe-silicon-contract --features backend-vulkan --test backend_vulkan_unsafe_count
+running 1 test
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+```
+
+```text
+$ git diff --stat 9f0e9582^ 8fd798d5 -- Cargo.lock deps-approved.toml crates/core | wc -l
+0
+$ gh run view 46252562771 --json conclusion,headSha,jobs
+conclusion: success
+headSha: 8fd798d5b0eda7d43eb0552afd49d4713af1d649
+make verify (fmt + clippy + test): success
+make verify + build-profiles (macos-latest): success
+make deny (cargo-deny): success
+```
+
+対応づけ: CMD-1・CMD-11・CMD-12・CMD-67・CMD-87（ポインタのみ）。
+
+## 段
+
+| 段 | 内容 | Issue |
+| -- | ---- | ----- |
+| 1/5 | 記録先の集合と submit | #8543 |
+| 2/5 | 投入の完了の問い合わせ | #8544 |
+| 3/5 | 複数の記録先の一括投入 | #8545 |
+| 4/5 | 投入の device の要る試験 | #8546 |
+| 5/5 | 完了の条件の確かめ | #8547 |
