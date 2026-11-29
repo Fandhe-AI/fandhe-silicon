@@ -77,3 +77,70 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan,native-blocking-
 ```text
 cargo test -p fandhe-silicon-contract --features backend-vulkan,native-blocking-wait --test backend_vulkan_transfer -- --ignored
 ```
+
+## 完了の条件の確かめ（3/3）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-329。ポインタのみ）。
+
+時点のコミット: `482bd02`
+
+| # | 確かめ | コマンド | 結果 |
+| - | ------ | -------- | ---- |
+| 1 | 境界の入力の試験 | `cargo test -p fandhe-silicon-contract --features backend-vulkan --lib backend_vulkan::tests::access_range` | 5 passed; 0 failed; 0 ignored、終了コード 0 |
+| 2 | device の要る試験の宣言 | `cargo test -p fandhe-silicon-contract --features backend-vulkan,native-blocking-wait --test backend_vulkan_transfer` | 0 passed; 0 failed; 7 ignored、終了コード 0 |
+| 3 | 試験の名前 | `git grep -n` で 11 本の名前を `backend_vulkan.rs` と `backend_vulkan_transfer.rs` から 1 つずつ引く | 11 行（`backend_vulkan.rs` 4 行・`backend_vulkan_transfer.rs` 7 行） |
+| 4 | 個数テスト | `cargo test -p fandhe-silicon-contract --features backend-vulkan --test backend_vulkan_unsafe_count` | 1 passed、終了コード 0 |
+| 5 | 依存の検査 | `make deps-check`、`grep -c '^\[\[approval\]\]' deps-approved.toml` | 終了コード 0、件数 6 |
+| 6 | CI | `gh run view 46274652556 --json conclusion,headSha,jobs`（main の push の run） | conclusion success、headSha `482bd023fa99f8e82b1ed3ec188549f75eea8731`、`make verify (fmt + clippy + test)` success、`make verify + build-profiles (macos-latest)` success、`make deny (cargo-deny)` success |
+
+(1) の出力。
+
+```text
+running 5 tests
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 65 filtered out; finished in 0.00s
+```
+
+(2) の出力。
+
+```text
+running 7 tests
+test result: ok. 0 passed; 0 failed; 7 ignored; 0 measured; 0 filtered out; finished in 0.00s
+```
+
+(3) の出力。
+
+```text
+crates/contract/src/backend_vulkan.rs:2989:    fn access_range_accepts_the_required_bit_and_rejects_every_other_single_bit() {
+crates/contract/src/backend_vulkan.rs:3011:    fn access_range_range_boundaries_with_a_sufficient_usage() {
+crates/contract/src/backend_vulkan.rs:3043:    fn access_range_reports_the_usage_rejection_before_the_range() {
+crates/contract/src/backend_vulkan.rs:3061:    fn access_range_decides_by_the_recorded_usage_only() {
+crates/contract/tests/backend_vulkan_transfer.rs:98:fn upload_at_offsets_reads_back_through_download_blocking() {
+crates/contract/tests/backend_vulkan_transfer.rs:133:fn download_blocking_returns_byte_len_bytes_of_the_written_contents() {
+crates/contract/tests/backend_vulkan_transfer.rs:157:fn upload_past_the_end_or_overflowing_is_rejected_and_leaves_the_contents_unchanged() {
+crates/contract/tests/backend_vulkan_transfer.rs:190:fn download_blocking_past_the_end_is_rejected_and_in_range_windows_match() {
+crates/contract/tests/backend_vulkan_transfer.rs:222:fn overflowing_offset_plus_len_is_rejected_by_upload_and_download_blocking() {
+crates/contract/tests/backend_vulkan_transfer.rs:252:fn missing_usage_is_rejected_and_leaves_the_contents_unchanged() {
+crates/contract/tests/backend_vulkan_transfer.rs:287:fn the_recorded_usage_decides_even_if_the_handle_claims_more() {
+```
+
+(4) の出力。
+
+```text
+running 1 test
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+```
+
+(5) の出力。
+
+```text
+[deps-check.sh] ok: all dependency requirements are pinned to =x.y.z and match deps-approved.toml
+6
+```
+
+## 段
+
+| 段 | 内容 | Issue |
+| -- | ---- | ----- |
+| 1/3 | 境界の入力の試験 | #4383 |
+| 2/3 | device の要る試験 | #4384 |
+| 3/3 | 完了の条件の確かめ | #4385 |
