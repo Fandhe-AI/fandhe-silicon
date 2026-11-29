@@ -10,6 +10,7 @@ use fandhe_silicon_core::device::{
     Device, DeviceOwnership, DeviceProvider, DeviceRequest, Profile,
 };
 use fandhe_silicon_core::error::ContractError;
+use fandhe_silicon_core::execution::PipelineHandle;
 use fandhe_silicon_core::feature_key::{FEATURE_MAPPABLE_PRIMARY_BUFFERS, FEATURE_SHADER_F16};
 use fandhe_silicon_core::memory::BufferUsage;
 
@@ -85,23 +86,33 @@ fn captured_capability_reaches_query_and_query_ex() {
 }
 
 /// `allocate` は上限 `max_buffer_bytes` に従い（上限が 4 以上なら確保でき、0 の device は `InvalidArgument`）、
-/// 投入は `Unsupported` のまま（TASK-327 のポインタ）。
+/// 記録の操作 `dispatch_ex` は `Unsupported` のまま（TASK-327 のポインタ）。
 #[test]
 #[ignore = "requires a Vulkan device"]
 fn allocate_follows_the_limit_and_queue_operations_are_unsupported() {
     let device = new_device(Profile::ComputeOnly);
     let allocated = device.memory().allocate(4, BufferUsage::STORAGE);
+    let mut device_id = 0;
     if device.limits().max_buffer_bytes >= 4 {
         let handle = allocated.expect("allocate within the limit");
         assert_eq!(handle.size(), 4);
+        device_id = handle.__backend_device_id();
         device.memory().free(handle);
     } else {
         assert!(matches!(allocated, Err(ContractError::InvalidArgument(_))));
     }
     let queue = device.queue();
-    let encoder = queue.create_encoder();
+    let mut encoder = queue.create_encoder();
     assert!(matches!(
-        queue.submit(encoder, &[]),
+        queue.dispatch_ex(
+            &mut encoder,
+            &PipelineHandle::__backend_new(1, device_id),
+            &[],
+            &[],
+            [1, 1, 1],
+            [1, 1, 1],
+            &[],
+        ),
         Err(ContractError::Unsupported {
             backend: BackendKind::Vulkan,
             ..

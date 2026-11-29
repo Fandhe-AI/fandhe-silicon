@@ -1,0 +1,79 @@
+# Vulkan の背後実装の投入
+
+TASK-598 の作業のうち、Vulkan の背後実装の `CommandQueue` の所在と、本リポで観測できる事実を置く。
+spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）。
+
+## 記録の所在
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-598。ポインタのみ）。内容・理由・経緯は本書に置かない。
+
+## 所在
+
+| 項目 | 事実 | 確かめ方 |
+| ---- | ---- | -------- |
+| 実装 | `crates/contract/src/backend_vulkan.rs` の 1 ファイル | `crates/contract/src/backend_vulkan.rs` |
+| 口 | `VulkanDevice` の `CommandQueue` の `create_encoder`・`submit` | `grep -n 'fn submit\|fn create_encoder' crates/contract/src/backend_vulkan.rs` |
+| cfg | feature `backend-vulkan` かつ `not(target_arch = "wasm32")` | `crates/contract/src/lib.rs` |
+| 非公開の型と関数 | `Submissions`・`Submitted`・`QueueState`・`OpenEncoders`・`GroupState`・`submit_failure`・`reject_wait`・`release_submitted` | `grep -n 'struct Submissions\|struct OpenEncoders\|fn submit_failure\|fn reject_wait' crates/contract/src/backend_vulkan.rs` |
+| 試験 | 同じファイルの `tests` module。device に触らない | `cargo test -p fandhe-silicon-contract --features backend-vulkan --lib backend_vulkan::tests` |
+
+## 記録先の集合と submit（1/5）
+
+### create_encoder
+
+- 記録先の識別子を払い出し、device の開いている集合に入れる。下位の API は呼ばない
+- 投入せずに破棄した記録先は、集合から外れる
+- 識別子が尽きたときは id 0 の記録先を返し、集合には入れない
+
+### submit
+
+検査の順と返す値:
+
+| 順 | 条件 | 返す値 |
+| -- | ---- | ------ |
+| 1 | 投入済みの表の回収 | 返す値なし |
+| 2 | 空でない `wait` | `Unsupported { op: "submit(wait)", backend: Vulkan }` |
+| 3 | この device で開いていない記録先（別 device の記録先・投入済みの記録先・id 0） | `InvalidArgument` |
+| 4 | 通し番号が尽きた | `BackendFailure { op: "submit" }` |
+| 5 | 下位の API の失敗 | 下の表 |
+| - | 上のどれにも当たらない | 印 |
+
+- 投入するのは何も記録しない command buffer 1 つで、fence 付きの `vkQueueSubmit` 1 回。待ちのセマフォは無い
+- 拒んだ・失敗した呼び出しは通し番号を消費せず、投入済みの表を変えない。失敗の途中で作った fence と command buffer はその場で解放する
+- 通し番号は device ごとに 1 から払い出す。印の世代は device の世代
+- `submit` は完了を待たずに返す
+
+下位の API の失敗の値:
+
+| 結果コード | 返す値 |
+| ---------- | ------ |
+| `VK_ERROR_DEVICE_LOST` | `DeviceLost { generation }`（device の世代） |
+| ほか | `BackendFailure { op: <失敗した呼び出しの名前>, backend: Vulkan, detail: <結果コードの Debug> }` |
+
+### poll と on_complete
+
+- `poll` は常に `Lost` を返す。`submit` が返した印も同じ扱い
+- `on_complete` は callback を `CompletionState::Lost` で 1 回、その場で呼ぶ。登録して後で呼ぶことはしない
+
+### Drop
+
+- 投入済みの表が空でなければ、`vkDeviceWaitIdle` で queue の仕事を待つ。待ちの失敗が `DEVICE_LOST` 以外で続くときは、fence と command buffer を解放せず、command pool・device・instance も破棄せずに手放す
+- 待ちが通ったとき（または `DEVICE_LOST` のとき）、表の fence を破棄し、command buffer を解放してから、バッファの解放へ進む
+
+### 試験
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `submissions_issue_numbers_from_one_and_a_failed_make_consumes_none` | 最初の番号は 1。失敗した払い出しは番号を消費しない |
+| `submissions_issue_fails_without_calling_make_when_numbers_run_out` | 番号が尽きると記録を呼ばずに `BackendFailure` |
+| `reclaim_stops_at_a_pending_head_even_when_later_entries_are_completed` | 未完了の先頭で回収が止まり、後ろが完了でも外さない |
+| `reclaim_releases_completed_and_failed_heads_in_order` | 完了・失敗の先頭は番号の順に外れて解放へ渡る |
+| `claim_removes_every_open_id_and_rejects_the_rest_without_changing_the_set` | 開いていない・0・重複は `InvalidArgument` で集合を変えない。全部開いていれば全部外れる |
+| `close_removes_an_id_and_ignores_an_unknown_one_and_zero_is_never_opened` | 破棄で集合から外れ、無い id は何もしない。0 は集合に入らない |
+| `submit_failure_maps_device_lost_with_the_generation_and_others_to_backend_failure` | `VK_ERROR_DEVICE_LOST` は `DeviceLost { generation }`、ほかは `BackendFailure` |
+| `reject_wait_passes_an_empty_list_and_rejects_the_rest_as_unsupported` | 空の `wait` は通り、空でなければ `Unsupported` |
+
+## 確かめ方
+
+- `cargo test -p fandhe-silicon-contract --features backend-vulkan --lib backend_vulkan::tests`
+- `cargo test -p fandhe-silicon-contract --features backend-vulkan --test backend_vulkan_unsafe_count`
