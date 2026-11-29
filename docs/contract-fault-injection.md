@@ -337,3 +337,7 @@ feature `fault-injection` の下で、3 つの背後実装の module（`backend_
 | ------ | --------------- | -------------- |
 | 「Metal の `fault_hooks`（TASK-2932）」の節の `FaultHooks` の項 | `simulate_device_lost` だけを上書きし、ほかの 4 操作は既定の本体のまま → `simulate_device_lost`・`arm_gate`・`open_gate` を上書きし、`simulate_runtime_error`・`simulate_validation_report` は既定の本体のまま（所在は [metal-fault-gate](metal-fault-gate.md)） | `grep -n 'fn arm_gate\|fn open_gate\|fn simulate_device_lost' crates/contract/src/backend_metal.rs` |
 | 同じ節の device に触る試験の項（`device_tests::lost` と `fault_hooks_are_present_and_the_loss_moves_the_generation_once`） | `arm_gate`・`open_gate` が既定の本体を返すこと → `arm_gate`・`open_gate` が `Ok(())`、`simulate_runtime_error`・`simulate_validation_report` が既定の本体を返すこと | `grep -n 'HookFault::' crates/contract/tests/backend_metal_fault.rs`、`grep -n 'fn the_hooks_are_present_and_only_the_loss_is_overridden' -A12 crates/contract/src/backend_metal.rs` |
+
+## Vulkan の `fault_hooks`（TASK-2933）
+
+`backend-vulkan` と `fault-injection` の両方を付けたビルドにある。所在と動きは [vulkan-simulated-device-lost](vulkan-simulated-device-lost.md)。
