@@ -160,13 +160,17 @@ impl LostState {
         Ok(true)
     }
 
-    /// 模擬のロストを受けた後なら true。
-    fn is_lost(&self) -> bool {
-        self.inner
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .reason
-            .is_some()
+    /// 錠を持ったまま、ロストを受けていなければ `Ok(世代)`、受けた後なら `Err(取り直した後の世代)` を返す。
+    ///
+    /// 判定と世代の読みを `lose` と同じ錠の中で 1 回で行うので、並行する `lose` の完了の前後で食い違わない。
+    fn live_generation(&self, generation: &AtomicU64) -> Result<u64, u64> {
+        let inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let current = generation.load(Ordering::Acquire);
+        if inner.reason.is_some() {
+            Err(current)
+        } else {
+            Ok(current)
+        }
     }
 
     /// 記録した理由。試験だけが読む。
@@ -1644,7 +1648,7 @@ impl MemoryOps for VulkanDevice {
     /// 最初に模擬のロストの後なら `DeviceLost`。照らす順は、長さ 0（`InvalidArgument`）、上限 `max_buffer_bytes` の超過（`InvalidArgument`）。通れば識別子を払い出してから、
     /// 同じ長さ・同じ用途のバッファが再利用の一覧にあればそれを（ゼロ化済み）、無ければ新しく確保してゼロ化したものを表に入れる。
     fn allocate(&self, byte_len: u64, usage: BufferUsage) -> Result<BufferHandle, ContractError> {
-        self.check_not_lost()?;
+        let generation = self.check_not_lost()?;
         if byte_len == 0 {
             return Err(ContractError::InvalidArgument(
                 "allocation length must not be zero".into(),
@@ -1655,7 +1659,6 @@ impl MemoryOps for VulkanDevice {
             requested_bytes: byte_len,
         };
         let mut buffers = self.lock();
-        let generation = self.current_generation();
         // 識別子は確保の前に払い出す。尽きたときに device のメモリを確保せず、一覧のバッファも減らさない。
         let id = buffers.next_id.checked_add(1).ok_or(exhausted.clone())?;
         buffers.next_id = id;
@@ -1785,16 +1788,17 @@ impl VulkanDevice {
         self.generation.load(Ordering::Acquire)
     }
 
-    /// 模擬のロストを受けた後なら、取り直した後の世代の `DeviceLost`。feature `fault-injection` が無いビルドでは常に `Ok`。
-    /// `allocate`・`submit`・`submit_many` の先頭の照らしになる。
-    fn check_not_lost(&self) -> Result<(), ContractError> {
+    /// 模擬のロストを受けた後なら、取り直した後の世代の `DeviceLost`。受けていなければ、判定と同じ錠の中で読んだ世代を返す。
+    /// feature `fault-injection` が無いビルドでは常に現在の世代の `Ok`。
+    /// `allocate`・`submit`・`submit_many` の先頭の照らしになり、各操作はこの戻り値の世代だけを使う。
+    fn check_not_lost(&self) -> Result<u64, ContractError> {
         #[cfg(feature = "fault-injection")]
-        if self.lost.is_lost() {
-            return Err(ContractError::DeviceLost {
-                generation: self.current_generation(),
-            });
-        }
-        Ok(())
+        return self
+            .lost
+            .live_generation(&self.generation)
+            .map_err(|generation| ContractError::DeviceLost { generation });
+        #[cfg(not(feature = "fault-injection"))]
+        Ok(self.current_generation())
     }
 
     /// バッファの表の錠を取る。錠を持ったまま panic した後も、表をそのまま使う。
@@ -2056,9 +2060,8 @@ impl CommandQueue for VulkanDevice {
         mut commands: CommandEncoder,
         wait: &[ImportedSemaphoreHandle],
     ) -> Result<SubmitToken, ContractError> {
-        self.check_not_lost()?;
+        let generation = self.check_not_lost()?;
         let mut state = self.lock_submit();
-        let generation = self.current_generation();
         self.reclaim_submitted(&mut state);
         reject_wait("submit(wait)", wait)?;
         self.open.claim(&[commands.__backend_id()])?;
@@ -2081,9 +2084,8 @@ impl CommandQueue for VulkanDevice {
         after: &[SubmitToken],
         wait: &[ImportedSemaphoreHandle],
     ) -> Result<SubmitToken, ContractError> {
-        self.check_not_lost()?;
+        let generation = self.check_not_lost()?;
         let mut state = self.lock_submit();
-        let generation = self.current_generation();
         self.reclaim_submitted(&mut state);
         precheck_submit_many(commands.len(), after, wait, self.id, generation)?;
         let ids: Vec<u64> = commands.iter().map(CommandEncoder::__backend_id).collect();
@@ -3903,11 +3905,11 @@ mod lost_state_tests {
     }
 
     #[test]
-    fn is_lost_turns_true_after_the_first_loss_only() {
+    fn live_generation_reports_the_generation_and_turns_err_after_the_first_loss() {
         let state = LostState::default();
         let generation = AtomicU64::new(1);
         let source = AtomicU64::new(2);
-        assert!(!state.is_lost());
+        assert_eq!(state.live_generation(&generation), Ok(1));
         // 源が尽きて失敗したときは、ロストを受けていない。
         let empty = AtomicU64::new(u64::MAX);
         assert!(
@@ -3915,12 +3917,48 @@ mod lost_state_tests {
                 .lose(DeviceLostReason::Unknown, &generation, &empty)
                 .is_err()
         );
-        assert!(!state.is_lost());
+        assert_eq!(state.live_generation(&generation), Ok(1));
         assert_eq!(
             state.lose(DeviceLostReason::Unknown, &generation, &source),
             Ok(true)
         );
-        assert!(state.is_lost());
+        assert_eq!(state.live_generation(&generation), Err(2));
+    }
+
+    /// 並行する `lose` があっても、`Ok` で返る世代はロストの前の世代だけで、ロストの後の世代は `Err` で返る。
+    #[test]
+    fn live_generation_never_returns_ok_with_the_post_loss_generation() {
+        for _ in 0..200 {
+            let state = Arc::new(LostState::default());
+            let generation = Arc::new(AtomicU64::new(1));
+            let source = Arc::new(AtomicU64::new(2));
+            let readers: Vec<_> = (0..4)
+                .map(|_| {
+                    let (state, generation) = (Arc::clone(&state), Arc::clone(&generation));
+                    std::thread::spawn(move || {
+                        (0..50)
+                            .map(|_| state.live_generation(&generation))
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            let loser = {
+                let (state, generation, source) = (
+                    Arc::clone(&state),
+                    Arc::clone(&generation),
+                    Arc::clone(&source),
+                );
+                std::thread::spawn(move || {
+                    state.lose(DeviceLostReason::Unknown, &generation, &source)
+                })
+            };
+            assert_eq!(loser.join().unwrap(), Ok(true));
+            for reader in readers {
+                for seen in reader.join().unwrap() {
+                    assert!(matches!(seen, Ok(1) | Err(2)), "unexpected {seen:?}");
+                }
+            }
+        }
     }
 }
 
