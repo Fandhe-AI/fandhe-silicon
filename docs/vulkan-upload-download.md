@@ -44,3 +44,36 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan --lib backend_vu
 ```
 
 `test result: ok. 5 passed` の形で通る。
+
+## device の要る試験（2/3）
+
+`upload`・`download_blocking` を公開の口だけで呼ぶ統合試験。どれも `#[ignore = "requires a Vulkan device"]` 付き。
+
+| 項目 | 事実 |
+| ---- | ---- |
+| ファイル | `crates/contract/tests/backend_vulkan_transfer.rs` |
+| `required-features` | `backend-vulkan`・`native-blocking-wait` |
+| `#[ignore]` の字句 | `requires a Vulkan device` |
+| 流し方 | 本体は別のスレッドで流し、30 秒で打ち切る。device は試験ごとに 1 つ作る |
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `upload_at_offsets_reads_back_through_download_blocking` | 長さ・位置・書く長さの 6 組 `(1, 0, 1)`・`(4097, 0, 300)`・`(4097, 5, 300)`・`(4097, 3797, 300)`・`(1 MiB, 0, 4096)`・`(1 MiB, 4099, 4096)` で、全体の読み戻しの書いた範囲が書いた値で、ほかは 0 |
+| `download_blocking_returns_byte_len_bytes_of_the_written_contents` | 長さ 4097 に全体を書き、`(0, 0)`・`(0, 1)`・`(5, 7)`・`(0, 4097)` の読み戻しの長さが `byte_len` に等しく、中身が書いた列の同じ範囲と一致 |
+| `upload_past_the_end_or_overflowing_is_rejected_and_leaves_the_contents_unchanged` | 長さ 16 で、終端ちょうど（位置 8・8 バイト）の `upload` は通る。`(8, 9 バイト)`・`(17, 0 バイト)`・`(u64::MAX, 1 バイト)`・`(u64::MAX - 7, 16 バイト)` は `InvalidArgument` で、全体の読み戻しは通った書き込みの後の内容のまま |
+| `download_blocking_past_the_end_is_rejected_and_in_range_windows_match` | 長さ 4097 で、`(4090, 8)`・`(0, 4098)`・`(4098, 0)` は `InvalidArgument`。`(0, 4097)`・`(1, 4096)`・`(4096, 1)`・`(2048, 0)` は書いた列の同じ範囲と一致 |
+| `overflowing_offset_plus_len_is_rejected_by_upload_and_download_blocking` | 長さ 16 で、`upload` の `(u64::MAX, 1 バイト)`・`(u64::MAX - 7, 16 バイト)` と、`download_blocking` の `(u64::MAX, 1)`・`(1, u64::MAX)`・`(u64::MAX - 7, 16)` が `InvalidArgument`。内容は変わらない |
+| `missing_usage_is_rejected_and_leaves_the_contents_unchanged` | `STORAGE \| DOWNLOAD` の確保への `upload`（長さ 1 と 0）、`STORAGE \| UPLOAD` の確保に書いた後の `download_blocking`（長さ 1 と 0）、空の用途の確保への `upload`・`download_blocking` が `InvalidArgument`。全バイトは 0 のまま |
+| `the_recorded_usage_decides_even_if_the_handle_claims_more` | `STORAGE` だけで確保したハンドルについて、用途だけ `STORAGE \| UPLOAD \| DOWNLOAD` に替えた写しでも、元のハンドルでも、`upload`・`download_blocking` が `InvalidArgument` |
+
+device を使わずに数えるとき。
+
+```text
+cargo test -p fandhe-silicon-contract --features backend-vulkan,native-blocking-wait --test backend_vulkan_transfer
+```
+
+`test result: ok. 0 passed; 0 failed; 7 ignored` の形で通る。device の要る試験を流すとき。
+
+```text
+cargo test -p fandhe-silicon-contract --features backend-vulkan,native-blocking-wait --test backend_vulkan_transfer -- --ignored
+```

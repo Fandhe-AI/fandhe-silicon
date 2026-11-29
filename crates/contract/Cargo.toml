@@ -246,6 +246,10 @@ name = "backend_vulkan_device"
 required-features = ["backend-vulkan"]
 
 [[test]]
+name = "backend_vulkan_transfer"
+required-features = ["backend-vulkan", "native-blocking-wait"]
+
+[[test]]
 name = "backend_vulkan_submit"
 required-features = ["backend-vulkan"]
 
