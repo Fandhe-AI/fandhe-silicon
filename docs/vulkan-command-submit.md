@@ -77,3 +77,37 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 - `cargo test -p fandhe-silicon-contract --features backend-vulkan --lib backend_vulkan::tests`
 - `cargo test -p fandhe-silicon-contract --features backend-vulkan --test backend_vulkan_unsafe_count`
+
+## 投入の完了の問い合わせ（2/5）
+
+前の節の「`poll` は常に `Lost`」は、この節の表に替わる。
+
+### poll
+
+- `poll` は待たない
+- 最初に印の持ち主を照らし、通らなければ `Lost`。次に投入済みの表を回収してから答える
+- `check_token_owner` は別 device の印なら `DeviceMismatch`、世代違いの印なら印の世代の `DeviceLost` を返す
+- `poll_ex` は上書きせず、共通の crate の既定の本体が `poll` の 3 値を写す
+- `on_complete` の本体は前の節のまま
+
+| 印の状態 | `poll` の値 |
+| -------- | ----------- |
+| 自分の印で未完了 | `Pending` |
+| 自分の印で完了 | `Complete` |
+| 回収済み | `Complete` |
+| fence の状態の取得が `VK_ERROR_DEVICE_LOST` で失敗した投入 | `Lost` |
+| ほかの状態の取得の失敗 | `Pending` |
+| 別 device・世代違いの印 | `Lost` |
+| 払い出していない番号（0 を含む） | `Lost` |
+
+### 試験
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `reclaim_moves_failed_heads_aside_and_advances_the_watermark` | 回収で `watermark` が進み、失敗の番号は `failed` へ移る。未完了の先頭より後ろは表に残る |
+| `states_cover_pending_complete_failed_reclaimed_and_unissued` | 未完了・完了・失敗・回収済み・0・払い出していない番号の答え |
+| `the_owner_check_accepts_the_own_token_and_rejects_foreign_and_stale_ones` | 自分の印は通り、別 device は `DeviceMismatch`、世代違いは印の世代の `DeviceLost` |
+
+### 確かめ方
+
+- `cargo test -p fandhe-silicon-contract --features backend-vulkan --lib backend_vulkan::tests`
