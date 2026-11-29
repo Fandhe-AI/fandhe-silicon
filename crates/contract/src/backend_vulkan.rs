@@ -43,11 +43,17 @@ use fandhe_silicon_core::device::{
     __backend_next_device_id, Device, DeviceDiagnostics, DeviceOwnership, DeviceProvider,
     DeviceRequest, Profile,
 };
+#[cfg(feature = "fault-injection")]
+use fandhe_silicon_core::device_lost::{DeviceLostNotify, LostCallback};
+#[cfg(feature = "fault-injection")]
+use fandhe_silicon_core::error::DeviceLostReason;
 use fandhe_silicon_core::error::{CompletionState, ContractError, UnsupportedReason};
 use fandhe_silicon_core::execution::{
     __BackendSharedEncoderCloser, __backend_next_encoder_id, Binding, CommandEncoder, CommandQueue,
     ConstantBinding, ImportedSemaphoreHandle, PipelineHandle, SubmitToken, ThreadgroupMemory,
 };
+#[cfg(feature = "fault-injection")]
+use fandhe_silicon_core::fault::FaultHooks;
 use fandhe_silicon_core::feature_key::{
     FEATURE_MAPPABLE_PRIMARY_BUFFERS, FEATURE_SUBGROUP, FEATURE_SUBGROUP_BARRIER,
 };
@@ -92,6 +98,76 @@ fn take_next(counter: &AtomicU64) -> Option<u64> {
             Ok(_) => return Some(current),
             Err(seen) => current = seen,
         }
+    }
+}
+
+/// 世代の源が尽きて取り直せなかったことを表す値。`LostState::lose` が返し、`simulate_device_lost` が `BackendFailure` に写す。
+#[cfg(feature = "fault-injection")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct GenerationExhausted;
+
+/// 模擬のロストの状態（feature `fault-injection` のビルドだけ）。device に触らず、記録した理由とロストの通知先だけを持つ。
+///
+/// `VulkanDevice` の `FaultHooks`・`DeviceLostNotify` の実装から呼ばれる（TASK-2933 のポインタ。説明は
+/// `docs/vulkan-simulated-device-lost.md`）。
+#[cfg(feature = "fault-injection")]
+#[derive(Default)]
+struct LostState {
+    inner: Mutex<LostInner>,
+}
+
+/// `LostState` の錠の中身。
+#[cfg(feature = "fault-injection")]
+#[derive(Default)]
+struct LostInner {
+    reason: Option<DeviceLostReason>,
+    callback: Option<LostCallback>,
+}
+
+#[cfg(feature = "fault-injection")]
+impl LostState {
+    /// 通知先を登録する。登録してあれば置き換える。ロストの後でも保持するだけで呼ばない。
+    fn set_callback(&self, callback: LostCallback) {
+        let old = {
+            let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+            inner.callback.replace(callback)
+        };
+        drop(old);
+    }
+
+    /// 1 回目だけ、世代を `source` から取り直して `generation` へ書き、理由を記録して、登録してある通知先を錠の外で 1 回呼ぶ。
+    ///
+    /// 戻り値は 1 回目なら `Ok(true)`、2 回目以降は何も変えず `Ok(false)`、源が尽きていれば何も変えず `Err`。
+    fn lose(
+        &self,
+        reason: DeviceLostReason,
+        generation: &AtomicU64,
+        source: &AtomicU64,
+    ) -> Result<bool, GenerationExhausted> {
+        let notice = {
+            let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+            if inner.reason.is_some() {
+                return Ok(false);
+            }
+            let next = take_next(source).ok_or(GenerationExhausted)?;
+            generation.store(next, Ordering::Release);
+            inner.reason = Some(reason.clone());
+            inner.callback.take()
+        };
+        if let Some(callback) = notice {
+            callback(reason);
+        }
+        Ok(true)
+    }
+
+    /// 記録した理由。試験だけが読む。
+    #[cfg(test)]
+    fn reason(&self) -> Option<DeviceLostReason> {
+        self.inner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .reason
+            .clone()
     }
 }
 
@@ -1202,6 +1278,9 @@ struct VulkanDevice {
     submit: Mutex<QueueState>,
     /// 開いている記録先の集合。記録先の破棄の hook として記録先からも参照される。
     open: Arc<OpenEncoders>,
+    /// 模擬のロストの状態（feature `fault-injection` のビルドだけ）。
+    #[cfg(feature = "fault-injection")]
+    lost: LostState,
     native: Native,
 }
 
@@ -1448,6 +1527,8 @@ fn open_device(req: &DeviceRequest) -> Result<VulkanDevice, ContractError> {
             submissions: Submissions::new(),
         }),
         open: Arc::new(OpenEncoders::default()),
+        #[cfg(feature = "fault-injection")]
+        lost: LostState::default(),
         native,
     })
 }
@@ -1487,6 +1568,36 @@ impl Device for VulkanDevice {
             adapter_name: self.adapter_name.clone(),
             backend_name: BACKEND_NAME,
         }
+    }
+    /// feature `fault-injection` のビルドで、故障の差し込みの口として自分自身を返す。
+    #[cfg(feature = "fault-injection")]
+    fn fault_hooks(&self) -> Option<&dyn FaultHooks> {
+        Some(self)
+    }
+}
+
+/// 模擬のロストの口。
+#[cfg(feature = "fault-injection")]
+impl FaultHooks for VulkanDevice {
+    /// 1 回目は理由を記録して世代を取り直し、登録してある通知先を錠の外で 1 回呼ぶ。
+    /// 2 回目以降は何もせず `Ok`。世代の源が尽きたときは状態を変えず `BackendFailure`。
+    fn simulate_device_lost(&self, reason: DeviceLostReason) -> Result<(), ContractError> {
+        match self.lost.lose(reason, &self.generation, &NEXT_GENERATION) {
+            Ok(_) => Ok(()),
+            Err(GenerationExhausted) => Err(ContractError::BackendFailure {
+                op: "simulate_device_lost",
+                backend: BACKEND,
+                detail: "device generation space is exhausted".into(),
+            }),
+        }
+    }
+}
+
+/// ロストの通知先の登録。登録してあれば置き換え、ロストの後の登録は保持するだけで呼ばない。
+#[cfg(feature = "fault-injection")]
+impl DeviceLostNotify for VulkanDevice {
+    fn set_lost_callback(&self, callback: LostCallback) {
+        self.lost.set_callback(callback);
     }
 }
 
@@ -3650,5 +3761,120 @@ mod submit_device_tests {
         check(&device);
         assert_eq!(open_len(&device), 0);
         assert_eq!(open_len(&other), 0);
+    }
+}
+
+/// 模擬のロストの状態 `LostState` の、device に触らない単体試験（TASK-2933 のポインタ）。
+#[cfg(all(test, feature = "fault-injection"))]
+mod lost_state_tests {
+    use super::*;
+
+    type Seen = Arc<Mutex<Vec<DeviceLostReason>>>;
+
+    fn recorder(seen: &Seen) -> LostCallback {
+        let seen = Arc::clone(seen);
+        Box::new(move |r| seen.lock().unwrap().push(r))
+    }
+
+    fn seen_of(seen: &Seen) -> Vec<DeviceLostReason> {
+        seen.lock().unwrap().clone()
+    }
+
+    #[test]
+    fn the_first_loss_takes_the_generation_and_calls_once() {
+        let state = LostState::default();
+        let generation = AtomicU64::new(1);
+        let source = AtomicU64::new(5);
+        let seen: Seen = Arc::default();
+        state.set_callback(recorder(&seen));
+        assert_eq!(
+            state.lose(DeviceLostReason::Unknown, &generation, &source),
+            Ok(true)
+        );
+        assert_eq!(generation.load(Ordering::Acquire), 5);
+        assert_eq!(source.load(Ordering::Relaxed), 6);
+        assert_eq!(state.reason(), Some(DeviceLostReason::Unknown));
+        assert_eq!(seen_of(&seen), vec![DeviceLostReason::Unknown]);
+        assert_eq!(
+            state.lose(DeviceLostReason::Destroyed, &generation, &source),
+            Ok(false)
+        );
+        assert_eq!(generation.load(Ordering::Acquire), 5);
+        assert_eq!(source.load(Ordering::Relaxed), 6);
+        assert_eq!(state.reason(), Some(DeviceLostReason::Unknown));
+        assert_eq!(seen_of(&seen), vec![DeviceLostReason::Unknown]);
+    }
+
+    #[test]
+    fn an_exhausted_source_leaves_the_state_unchanged() {
+        let state = LostState::default();
+        let generation = AtomicU64::new(1);
+        let source = AtomicU64::new(u64::MAX);
+        let seen: Seen = Arc::default();
+        state.set_callback(recorder(&seen));
+        assert_eq!(
+            state.lose(DeviceLostReason::Unknown, &generation, &source),
+            Err(GenerationExhausted)
+        );
+        assert_eq!(generation.load(Ordering::Acquire), 1);
+        assert_eq!(source.load(Ordering::Relaxed), u64::MAX);
+        assert_eq!(state.reason(), None);
+        assert_eq!(seen_of(&seen), Vec::<DeviceLostReason>::new());
+    }
+
+    #[test]
+    fn a_later_registration_replaces_the_earlier_one() {
+        let state = LostState::default();
+        let generation = AtomicU64::new(1);
+        let source = AtomicU64::new(2);
+        let a: Seen = Arc::default();
+        let b: Seen = Arc::default();
+        state.set_callback(recorder(&a));
+        state.set_callback(recorder(&b));
+        assert_eq!(
+            state.lose(DeviceLostReason::Destroyed, &generation, &source),
+            Ok(true)
+        );
+        assert_eq!(seen_of(&a), Vec::<DeviceLostReason>::new());
+        assert_eq!(seen_of(&b), vec![DeviceLostReason::Destroyed]);
+    }
+
+    #[test]
+    fn a_callback_registered_after_the_loss_is_not_called() {
+        let state = LostState::default();
+        let generation = AtomicU64::new(1);
+        let source = AtomicU64::new(2);
+        assert_eq!(
+            state.lose(DeviceLostReason::Unknown, &generation, &source),
+            Ok(true)
+        );
+        let c: Seen = Arc::default();
+        state.set_callback(recorder(&c));
+        assert_eq!(
+            state.lose(DeviceLostReason::Destroyed, &generation, &source),
+            Ok(false)
+        );
+        assert_eq!(seen_of(&c), Vec::<DeviceLostReason>::new());
+    }
+
+    #[test]
+    fn the_callback_runs_after_the_lock_is_released() {
+        let state = Arc::new(LostState::default());
+        let generation = AtomicU64::new(1);
+        let source = AtomicU64::new(2);
+        let seen: Arc<Mutex<Vec<Option<DeviceLostReason>>>> = Arc::default();
+        {
+            let state = Arc::clone(&state);
+            let seen = Arc::clone(&seen);
+            state.clone().set_callback(Box::new(move |_| {
+                seen.lock().unwrap().push(state.reason());
+            }));
+        }
+        let reason = DeviceLostReason::ValidationError("simulated".into());
+        assert_eq!(state.lose(reason, &generation, &source), Ok(true));
+        assert_eq!(
+            seen.lock().unwrap().clone(),
+            vec![Some(DeviceLostReason::ValidationError("simulated".into()))]
+        );
     }
 }
