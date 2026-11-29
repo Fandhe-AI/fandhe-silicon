@@ -497,3 +497,83 @@ sha256: topk-pad-after-one-finite.native-scalar 298f87fdf6dbac30085034e5d3ba8690
 | 「今の値の補い（base 2f35b9e）」の `summary:`（`:400`） | `summary: rows=141 match=141 mismatch=0 not-run=0` → `summary: rows=150 match=150 mismatch=0 not-run=0` | 上の (4) の前段に `grep -E '^summary: '` |
 | 「今の値の補い（base 2f35b9e）」の `recount-summary:`（`:401`） | `recount-summary: rows=130 zero=130 nonzero=0 uncompared=0` → `recount-summary: rows=139 zero=139 nonzero=0 uncompared=0` | 上の (4) の前段に `grep -E '^recount-summary: '` |
 | 「今の値の補い（base 0f8b01c）」の項目 22（`:392`） | `the thirty-four (case, export, build) pairs` → `ok: 22 bundled topk rows are exactly the forty-two (case, export, build) pairs`。同じ段の最終行は `passed: 720, failed: 0` | `gh run view 46257091006 --job 141328066120 --log \| awk -F'\t' '$2=="make test-wasm-node-check"' \| sed -E 's/^[^\t]*\t[^\t]*\t[^ ]+ //' \| grep -E '^ok: 22 bundled topk'`（最終行は `tail -n 1`） |
+
+### 4/4 の (3) に当たる値
+
+(3) の試験の名前と件数の今の値。値の出どころは、同じ run `46257091006` の 2 つのジョブ（`wasm32 build + size + node (macos-latest)` の `141328066103` と `make deny (cargo-deny)` の `141328066120`）の `make wasm-verify` の段のうち、`[wasm-verify.sh] cargo test (wasm/, host)` の見出しから次の見出しまで（(3) と同じ `cargo test --manifest-path wasm/Cargo.toml --workspace --locked` を流す段）。
+
+| 節 | 記録の値 → 今の値 | 測ったコマンド |
+| -- | ----------------- | -------------- |
+| 4/4 の表の (3)（`:145`） | 試験の名前 8 行 → 9 行（`signed_zero_wide_k_output_holds_both_zeros` が足された） | 下の 1 つ目のコードブロック |
+| (3) の出力の `running 36 tests`（`:203`） | 36 → macOS arm64 のジョブで 73、ubuntu のジョブで 72（9 本はどちらも `tests/gen.rs` のバイナリ） | 下の 1 つ目と 2 つ目のコードブロック |
+
+9 本の名前を含むバイナリの `running` の行から `test result:` までの塊（(1) と同じ形の式）。
+
+```console
+$ gh run view 46257091006 --job 141328066103 --log | awk -F'\t' '$2=="make wasm-verify"' | sed -E 's/^[^\t]*\t[^\t]*\t[^ ]+ //' | awk '/^running [0-9]+ tests?$/{r=$0;b="";k=0} /^test (signed_zero_cases_match_core_inputs|signed_zero_inputs_hold_negative_zero_before_positive_zero|signed_zero_native_matches_core|signed_zero_native_differs_from_ieee_order|signed_zero_native_has_no_non_finite_slots|signed_zero_manifest_entries_match_files|gen_refuses_existing_signed_zero_file|signed_zero_case_rejects_unknown_input_name|signed_zero_wide_k_output_holds_both_zeros) \.\.\. /{b=b $0 "\n";k=1} /^test result:/{if(k){printf "%s\n%s%s\n",r,b,$0;exit}}'
+running 73 tests
+test gen_refuses_existing_signed_zero_file ... ok
+test signed_zero_case_rejects_unknown_input_name ... ok
+test signed_zero_cases_match_core_inputs ... ok
+test signed_zero_inputs_hold_negative_zero_before_positive_zero ... ok
+test signed_zero_manifest_entries_match_files ... ok
+test signed_zero_native_differs_from_ieee_order ... ok
+test signed_zero_native_has_no_non_finite_slots ... ok
+test signed_zero_native_matches_core ... ok
+test signed_zero_wide_k_output_holds_both_zeros ... ok
+test result: ok. 73 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 59.83s
+```
+
+同じ式を `--job 141328066120` のログに当てる。
+
+```console
+running 72 tests
+test gen_refuses_existing_signed_zero_file ... ok
+test signed_zero_case_rejects_unknown_input_name ... ok
+test signed_zero_cases_match_core_inputs ... ok
+test signed_zero_inputs_hold_negative_zero_before_positive_zero ... ok
+test signed_zero_manifest_entries_match_files ... ok
+test signed_zero_native_differs_from_ieee_order ... ok
+test signed_zero_native_has_no_non_finite_slots ... ok
+test signed_zero_wide_k_output_holds_both_zeros ... ok
+test signed_zero_native_matches_core ... ok
+test result: ok. 72 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 55.31s
+```
+
+段の中の `running` の行と `test result:` の行（`--job 141328066103`。`--job 141328066120` では 5 番目の組が `running 72 tests` と `72 passed` で、ほかの組は件数が同じ）。
+
+```console
+$ gh run view 46257091006 --job 141328066103 --log | awk -F'\t' '$2=="make wasm-verify"' | sed -E 's/^[^\t]*\t[^\t]*\t[^ ]+ //' | awk '/^\[wasm-verify.sh\] cargo test \(wasm\/, host\)/{f=1;next} /^\[wasm-verify.sh\]/{f=0} f' | grep -E '^running [0-9]+ tests?$|^test result:' | sed -E 's/; finished in .*$//'
+running 15 tests
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+running 0 tests
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+running 0 tests
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+running 11 tests
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+running 73 tests
+test result: ok. 73 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+running 5 tests
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+running 3 tests
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+running 3 tests
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+running 0 tests
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+```
+
+73 と 72 の差は `wasm/crates/parity-host/tests/gen.rs` の `cfg` による。`#[test]` は 74 個で、`#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]` の付いた試験が 2 本（`native_neon_reference_is_written`・`native_neon_elementwise_reference_is_written`）、`#[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]` の付いた試験が 1 本（`native_neon_reference_is_absent`）ある。
+
+```console
+$ grep -c '^#\[test\]' wasm/crates/parity-host/tests/gen.rs
+74
+$ grep -A2 '^#\[cfg(' wasm/crates/parity-host/tests/gen.rs | grep -E '^#\[cfg|^fn '
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+fn native_neon_reference_is_written() {
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+fn native_neon_elementwise_reference_is_written() {
+#[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
+fn native_neon_reference_is_absent() {
+```
