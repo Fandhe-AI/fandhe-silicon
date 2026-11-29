@@ -67,8 +67,7 @@ P0 と P1 はいずれも codex ジョブを失敗させる（マージ前に解
     `ci-complete` が skipped を許容するのは `pull_request` かつ `github.base_ref == 'main'` かつ `needs.check.outputs.run == 'false'` のときだけ。
     この形から外れる `if`・許容の条件を広げる変更は **P1**
   - `wasm-macos` は `ubuntu-24.04-arm` の `wasm-arm64` に置き換える（2026-11-30。NEON の参照との照合に arm64 が要る）。
-    `scripts/ci-frame-check.sh` の `ALLOWED_LABELS` に足してよいのは、このジョブのための `ubuntu-24.04-arm` だけ（ほかのラベルの追加は **P1**）。
-    `ci.yml` の切り替えはこの規約の後の PR で行い、それまでの `ci.yml` が旧形（matrix の `test-hooks`・`wasm-macos`）であることは指摘の対象にしない
+    `scripts/ci-frame-check.sh` の `ALLOWED_LABELS` に足してよいのは、このジョブのための `ubuntu-24.04-arm` だけ（ほかのラベルの追加は **P1**）
   - 省くのは `main` 向けの PR だけ。base が `main` 以外の PR と、`main` への push（`github.base_ref` が空）は全体を実行する。
     `main` の失敗は revert を含めて直ちに是正する（`main-red-notify.yml` が Issue で知らせる）
   - 差分を判定できないとき（差分の取得失敗・作業ツリーの汚れ・symlink の変更・不正な glob 等）は `changed-paths` が

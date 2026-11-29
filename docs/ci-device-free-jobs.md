@@ -7,7 +7,7 @@ CI で動かす、機材（実機・GPU）の要らない検査の枠につい�
 ## 枠の対象
 
 - GitHub ホステッドの runner の上で完結する検査。入力は本リポの追跡ファイルと合成 fixture で、ソースを変更しない
-- `ci.yml` の `runs-on` は `ubuntu-latest` と、`test-hooks` の matrix（`ubuntu-latest`・`macos-latest`）、`wasm-macos`・`verify-macos`（`macos-latest`）だけ。self-hosted の指定は無い
+- `ci.yml` の `runs-on` は `ubuntu-latest` と、`wasm-arm64`（GitHub ホステッドの `ubuntu-24.04-arm`）、`test-hooks-macos`・`verify-macos`（`macos-latest`）だけ。self-hosted の指定は無い
 
 ## 分類（どのジョブに足すか）
 
@@ -18,8 +18,8 @@ CI で動かす、機材（実機・GPU）の要らない検査の枠につい�
 | `check` | 版固定の editorconfig-checker・shellcheck（Rust の toolchain は入れていない） | 書式・シェルの静的検査 |
 | `verify` | `rust-toolchain.toml` の toolchain | workspace のビルド・lint・試験、feature の組・target ごとの確かめ、足した検査の回帰テスト（本体と同じジョブ） |
 | `deny` | toolchain、版固定の cargo-deny、runner 同梱の jq・python3 | 依存グラフ・manifest・`ci.yml` を読む検査、検査スクリプト自体の回帰テスト |
-| `test-hooks` | bash + git、runner 同梱の python3（ubuntu・macOS） | `scripts/hooks/` と、macOS の上で直接実行する手順のスクリプトの回帰テスト |
-| `wasm-macos` | toolchain、版固定・SHA256 検証済みの Node と wasm-bindgen の CLI（arm64）、runner 同梱の jq・python3 | wasm32 のビルド・glue 込みの量・Node での照合（実物の道具が要るもの） |
+| `test-hooks`・`test-hooks-macos` | bash + git、runner 同梱の python3（ubuntu・macOS） | `scripts/hooks/` と、macOS の上で直接実行する手順のスクリプトの回帰テスト |
+| `wasm-arm64` | toolchain、版固定・SHA256 検証済みの Node と wasm-bindgen の CLI（linux-arm64）、runner 同梱の jq・python3 | wasm32 のビルド・glue 込みの量・Node での照合（実物の道具が要るもの） |
 | `verify-macos` | `rust-toolchain.toml` の toolchain（macOS arm64 の標準の runner）、runner 同梱の python3 | macOS でだけ有効になる Metal の背後実装（`backend-metal`）の workspace のビルド・lint・device の要らない試験、feature の組ごとの確かめ。device の要る試験（`#[ignore]`）とシェーダーのコンパイラ（`xcrun metal`）は流さない |
 | `pr-title` | `pull_request` のときだけ動く | PR の題の検査だけ |
 
@@ -29,7 +29,7 @@ CI で動かす、機材（実機・GPU）の要らない検査の枠につい�
 ## 実行場所
 
 - `runs-on` は既存のラベルのまま（[github-actions](../.claude/rules/github-actions.md) の「runner 方針」）
-- 許可ラベルは `ubuntu-latest`・`macos-latest`。`ci-frame-check` の F3 が確かめる
+- 許可ラベルは `ubuntu-latest`・`macos-latest` と、`wasm-arm64` のためだけの `ubuntu-24.04-arm`。`ci-frame-check` の F3 が確かめる
 
 ## 失敗したときの扱い
 
@@ -37,9 +37,9 @@ CI で動かす、機材（実機・GPU）の要らない検査の枠につい�
 | -- | -------- | ---- |
 | スクリプト | 違反で非 0 終了。ツール未導入・入力なし・誤用を成功にしない | `scripts/lib.sh`、[makefile](../.claude/rules/makefile.md) の契約の表 |
 | make | 1 行の呼び出しで終了コードをそのまま返す。中身の無いターゲットを置かない | [makefile](../.claude/rules/makefile.md) |
-| ステップ | `continue-on-error`・`\|\| true`・`if: always()` を付けない。条件で黙って飛ばさない。ジョブごと飛ばす条件を足すなら、`ci-complete` で明示的に許容する（`pr-title` の先例） | `ci.yml` の現状。F4〜F6 が確かめる |
+| ステップ | `continue-on-error`・`\|\| true`・`if: always()` を付けない。条件で黙って飛ばさない。ジョブごと飛ばす条件を足すなら、`ci-complete` で明示的に許容する（`pr-title`、`test-hooks-macos`・`verify-macos` の先例） | `ci.yml` の現状。F4〜F6 が確かめる |
 | ジョブ | `ci-complete` の `needs` にあるジョブへ足す | `ci.yml`。F2 が確かめる |
-| 集約 | `ci-complete` は success 以外を失敗にする。skipped を許すのは `pr-title` が `pull_request` 以外のイベントで skip された場合だけ | `ci.yml` の `ci-complete` |
+| 集約 | `ci-complete` は success 以外を失敗にする。skipped を許すのは、`pr-title` が `pull_request` 以外のイベントで skip された場合と、`test-hooks-macos`・`verify-macos` が main 向けの `pull_request` で変更のパスの判定が false の場合だけ | `ci.yml` の `ci-complete` |
 | 失敗することの確かめ | 検査ごとに合成 fixture の回帰テストを置き、違反の入力で非 0 終了と文言を確かめる。実物の違反をコミットしない。期待値を緩めない | `scripts/test-*-check.sh` の先例、[unsafe-policy](./unsafe-policy.md) の同じ考え方 |
 | 必須チェック | 登録は本リポの PR では変えない | [github-actions](../.claude/rules/github-actions.md)（「必須チェックと集約ジョブ」） |
 
@@ -65,10 +65,10 @@ CI で動かす、機材（実機・GPU）の要らない検査の枠につい�
 | `deny` | `make measure-verify` | `scripts/measure-verify.sh` | 測定専用の別 workspace（`measure/`）の fmt / clippy / test / 依存の検査（回帰テストは持たない） |
 | `deny` | `make wasm-verify` | `scripts/wasm-verify.sh` | wasm32 向けの別 workspace（`wasm/`）の fmt / clippy（ホストと wasm32）/ test / wasm32 の build / `crates/core` と `crates/contract` の試験の wasm32 型検査 / wasm32 のコンパイル試験の検査（[wasm32-compile-probe-check](./wasm32-compile-probe-check.md)）/ 依存の検査（回帰テストは持たない） |
 | `deny` | `make wasm-build-check` | `scripts/wasm-build-check.sh` | wasm32 の cdylib（`crates/wasm-abi`）の 2 版の成果物の判別・公開の型の存在・simd128 がビルド時の cfg で決まることを行ごとに `match` / `mismatch` / `not-run` で出す（`make wasm-verify` の後のステップ。`mismatch` か `not-run` の行があれば失敗。[wasm32-build](./wasm32-build.md)） |
-| `wasm-macos` | `make wasm-verify` | `scripts/wasm-verify.sh` | wasm32 向けの別 workspace の fmt / clippy / test / build / `crates/core` と `crates/contract` の試験の wasm32 型検査 / wasm32 のコンパイル試験の検査（[wasm32-compile-probe-check](./wasm32-compile-probe-check.md)）/ 依存の検査（依存の取得もここ。後の 2 つは `--offline`） |
-| `wasm-macos` | `make wasm-size` | `scripts/wasm-size.sh` | glue 込みの量（gzip 後）を 8 組で測って閾値と比べる実物の測定 |
-| `wasm-macos` | `make wasm-node-check` | `scripts/wasm-node-check.sh` | wasm32 の `.wasm` を glue 越しに Node で呼び参照と照合する実物の実行 |
-| `wasm-macos` | `make wasm-web-load-check` | `scripts/wasm-web-load-check.sh` | web の出力を Node で読み込み 4 組 × 11 項目を判定する実物の実行（[wasm32-web-load-check](./wasm32-web-load-check.md)） |
+| `wasm-arm64` | `make wasm-verify` | `scripts/wasm-verify.sh` | wasm32 向けの別 workspace の fmt / clippy / test / build / `crates/core` と `crates/contract` の試験の wasm32 型検査 / wasm32 のコンパイル試験の検査（[wasm32-compile-probe-check](./wasm32-compile-probe-check.md)）/ 依存の検査（依存の取得もここ。後の 2 つは `--offline`） |
+| `wasm-arm64` | `make wasm-size` | `scripts/wasm-size.sh` | glue 込みの量（gzip 後）を 8 組で測って閾値と比べる実物の測定 |
+| `wasm-arm64` | `make wasm-node-check` | `scripts/wasm-node-check.sh` | wasm32 の `.wasm` を glue 越しに Node で呼び参照と照合する実物の実行 |
+| `wasm-arm64` | `make wasm-web-load-check` | `scripts/wasm-web-load-check.sh` | web の出力を Node で読み込み 4 組 × 11 項目を判定する実物の実行（[wasm32-web-load-check](./wasm32-web-load-check.md)） |
 | `deny` | `make wasm-backend-check` | `scripts/wasm-backend-check.sh` | 背後実装の feature を付けた wasm32 の cargo check・モジュールの有無・wasm32 の依存グラフのチップの SDK の件数（[wasm32-backend-check.md](./wasm32-backend-check.md)） |
 | `deny` | `make test-wasm-compile-probe-check` | `scripts/test-wasm-compile-probe-check.sh` | wasm32 のコンパイル試験の検査 `scripts/wasm-compile-probe-check.sh` の回帰テスト（合成の `build-profiles.sh` と偽の cargo。実物の cargo は流さない。ネットワーク不要。[wasm32-compile-probe-check](./wasm32-compile-probe-check.md)） |
 | `deny` | `make test-wasm-backend-check` | `scripts/test-wasm-backend-check.sh` | `scripts/wasm-backend-check.sh` の回帰テスト（合成の入力・偽の cargo と一時 workspace の実物の検査。ネットワーク不要） |
@@ -114,8 +114,8 @@ CI で動かす、機材（実機・GPU）の要らない検査の枠につい�
 | `deny` | `make test-rerun-compare` | `scripts/test-rerun-compare.sh` | 前の記録と比べる道具 `scripts/rerun-compare.sh` の回帰テスト（合成の記録の部品だけ） |
 | `deny` | `make test-record-summary` | `scripts/test-record-summary.sh` | 試験の枠の記録から集計を出す道具と、`make verify` の記録の扱いの回帰テスト（合成の部品と偽の cargo） |
 
-- `test-hooks` の macOS だけで、`/bin/bash` による直接実行のステップ（`scripts/hooks/test-hooks.sh` と、`scripts/test-session-record-check.sh`・`scripts/test-metal-session.sh`・`scripts/test-record-summary.sh`）がある
-- `wasm-macos` ジョブには、make ターゲットのほかに Node と wasm-bindgen の CLI の導入（版固定・SHA256 検証）と版の確認のステップがある
+- `test-hooks-macos` だけで、`/bin/bash` による直接実行のステップ（`scripts/hooks/test-hooks.sh` と、`scripts/test-session-record-check.sh`・`scripts/test-metal-session.sh`・`scripts/test-record-summary.sh`）がある
+- `wasm-arm64` ジョブには、make ターゲットのほかに Node と wasm-bindgen の CLI の導入（版固定・SHA256 検証）と版の確認のステップがある
 - `verify-macos` ジョブには、make ターゲットのほかに toolchain の導入と python3 の版の表示のステップがある（版の判定はせず、3.8 未満・欠落は `make verify` の集計の道具が終了コード 2 で失敗させる）。ruleset の必須チェックに登録している
 - `deny` ジョブには、上の make ターゲットのほかに cargo-deny の導入・版の確認・jq / python3 の版の表示のステップがある（枠の検査ではないため表から外した）
 
@@ -132,9 +132,9 @@ CI で動かす、機材（実機・GPU）の要らない検査の枠につい�
 | `inventory-trace-check` | 入力が private 側にあり、本リポの CI には組み込まない（`ci.yml` の `deny` ジョブのコメント） |
 | `feature-key-check` | 入力が private 側にあり、本リポの CI には組み込まない（`scripts/feature-key-check.sh` の先頭コメント）。回帰テストの `test-feature-key-check` は `deny` ジョブが呼ぶ |
 
-`make wasm-verify`（上の表の `deny`・`wasm-macos` の行）は `scripts/wasm-build-check.sh --cfg-only` を呼び、`cfg:` の行だけを出す（TASK-2954 のポインタ。[wasm32-build](./wasm32-build.md) を参照）。`make wasm-build-check`（全行）は CI から呼ばない。
+`make wasm-verify`（上の表の `deny`・`wasm-arm64` の行）は `scripts/wasm-build-check.sh --cfg-only` を呼び、`cfg:` の行だけを出す（TASK-2954 のポインタ。[wasm32-build](./wasm32-build.md) を参照）。`make wasm-build-check`（全行）は CI から呼ばない。
 
-現状の `crates/` では `scripts/wasm-build-check.sh --cfg-only` の `cfg:` の行が `sites=5 label=match`（`record:` は `mode=cfg-only cfg_sites=5 not_run=0`、終了コード 0）になる。型の名前を渡す全行の経路で not-run になるのは `type:` の行だけで、上の表の `wasm-build-check` の行はこの点で記録時点の書き方のままになっている。上の表の `deny`・`wasm-macos` の `make wasm-verify` の行が挙げる段のほかに、`make wasm-verify` は `crates/contract` の試験の wasm32 の simd128 の構成の clippy（`-D warnings`）と、`scripts/wasm-build-check.sh --cfg-only` の段（`crates/` の simd128 の cfg の検査）も流す（`scripts/wasm-verify.sh`。TASK-2954 のポインタ）。
+現状の `crates/` では `scripts/wasm-build-check.sh --cfg-only` の `cfg:` の行が `sites=5 label=match`（`record:` は `mode=cfg-only cfg_sites=5 not_run=0`、終了コード 0）になる。型の名前を渡す全行の経路で not-run になるのは `type:` の行だけで、上の表の `wasm-build-check` の行はこの点で記録時点の書き方のままになっている。上の表の `deny`・`wasm-arm64` の `make wasm-verify` の行が挙げる段のほかに、`make wasm-verify` は `crates/contract` の試験の wasm32 の simd128 の構成の clippy（`-D warnings`）と、`scripts/wasm-build-check.sh --cfg-only` の段（`crates/` の simd128 の cfg の検査）も流す（`scripts/wasm-verify.sh`。TASK-2954 のポインタ）。
 
 今の値の補い（base 8c52335）: `make wasm-verify` は上の simd128 の構成の clippy の隣で、同じ feature の組（`--no-default-features --features contract-core,cpu-isa,cpu-ops,test-support`）の契約の crate の試験を simd128 なしの wasm32 でも clippy（`-D warnings`）にかける（`scripts/wasm-verify.sh`。`--target-dir` は `<target_directory>/wasm32-scalar`）。
 
@@ -170,7 +170,7 @@ CI で動かす、機材（実機・GPU）の要らない検査の枠につい�
 | ---- | ---- |
 | F1 | 集約ジョブ `ci-complete` があり、ジョブ単位の `if` が `always()` である |
 | F2 | `ci-complete` の `needs` が、それ以外の全ジョブ ID と過不足なく一致する |
-| F3 | 各ジョブの `runs-on` が許可ラベル（`ubuntu-latest`・`macos-latest`）か、リテラルの並びの matrix 参照である（matrix に `include` / `exclude` があれば読み切れないとして違反） |
+| F3 | 各ジョブの `runs-on` が許可ラベル（`ubuntu-latest`・`macos-latest`・`ubuntu-24.04-arm`）か、リテラルの並びの matrix 参照である（matrix に `include` / `exclude` があれば読み切れないとして違反） |
 | F4 | `continue-on-error` のキーがどこにも無い（値・引用符・フロー形式の中でも問わない） |
 | F5 | コメント行以外に `\|\| true`・`\|\| :` の綴りが無い |
 | F6 | `always()` が F1 の 1 か所以外に現れない |
@@ -223,6 +223,8 @@ python3 が無い場合の終了コード 2 を確かめるケースは無い。
 `ci.yml`・`scripts/ci-frame-check.sh` を変えたら、`make ci-frame-check` と `make test-ci-frame-check` を通す。
 
 ## 今の値の補い（base ed82c18）
+
+（注: 2026-11-30 に `wasm-macos`〔macos-latest〕は `wasm-arm64`〔ubuntu-24.04-arm〕に置き換え、`test-hooks` の matrix は `test-hooks`・`test-hooks-macos` の 2 ジョブに分け、`test-hooks-macos`・`verify-macos` は step 単位の skip からジョブ単位の skip に変えた。以下の記録の `wasm-macos`・matrix・step 単位の skip は当時の形）
 
 記録時点の表と既存の節は書き換えない。以下は base `ed82c18` で観測した今の値（実行環境は GPU なしの Linux x86_64）。
 

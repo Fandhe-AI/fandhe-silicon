@@ -121,7 +121,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | ---- | ---- | ----------- | ---------------- |
 | 突き合わせの検査の回帰テスト | `make test-texture-format-key-check` | `deny`（step 名は `make test-texture-format-key-check`） | 終了コード 0・35 件合格・0 件失敗 |
 | core の試験・doctest・example のビルド | `make verify`（`cargo clippy --all-targets`・`cargo test --workspace --all-features`） | `verify`・`verify-macos` | 終了コード 0 |
-| 1/4 の試験の wasm32 の型検査 | `make wasm-verify`（core の `--tests` の check） | `deny`・`wasm-macos` | 終了コード 0 |
+| 1/4 の試験の wasm32 の型検査 | `make wasm-verify`（core の `--tests` の check） | `deny`・`wasm-arm64` | 終了コード 0 |
 | CI の枠 | `make ci-frame-check`・`make test-ci-frame-check` | `deny` | 終了コード 0（48 件合格） |
 | 公開 API の検査 | `make public-api-check`・`make public-api-sdk-check`・`make public-api-webgpu-check`・`make public-name-check`・`make core-deps-check` | `deny` | いずれも終了コード 0。`record:` の `wgpu_type_refs_total=0`・`sdk_type_refs_total=0`・`name_hits_total=0`・`unexpected=0` |
 | 検査本体 | `scripts/texture-format-key-check.sh`（make ターゲットなし） | CI では流さない | 入力が private の submodule の中にある |

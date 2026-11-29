@@ -34,7 +34,7 @@ description: >
 - 依存クレートの取得・ツールチェーンの導入などネットワークアクセスを伴う処理
 - `ci.yml` のジョブと同じコマンドを同じ範囲で実行するもの
 - フックスクリプト（`scripts/hooks/*.sh`）自体のテスト — これも CI のジョブとして実行する
-  （`ci.yml` の `test-hooks` ジョブ。実体は `scripts/hooks/test-hooks.sh`、ローカルでは `make test-hooks`）
+  （`ci.yml` の `test-hooks`・`test-hooks-macos` ジョブ。実体は `scripts/hooks/test-hooks.sh`、ローカルでは `make test-hooks`）
 
 ## フックに置いてよいもの
 
@@ -126,7 +126,7 @@ make test-hooks  # CI の test-hooks ジョブ（scripts/hooks/ 自体の回帰�
 3. CI へ置く場合は `scripts/` に実体を置いて `Makefile` から呼び、`ci.yml` にジョブを追加して集約ジョブ `ci-complete` の `needs` にも必ず追加する
     - ツールの導入・バージョン固定は既存の `check` / `deny` ジョブの方式（バージョン + SHA256 検証）に合わせる
 4. `scripts/hooks/` を変更した場合は `scripts/hooks/test-hooks.sh` に検出・許可（OK / NG）ケースを追加し、
-    `make test-hooks` を通す（Linux・macOS の検証は CI の `test-hooks` ジョブが行う）
+    `make test-hooks` を通す（Linux の検証は CI の `test-hooks` ジョブ、macOS の検証は `test-hooks-macos` ジョブが行う）
 5. 編集後に以下を実行し、summary の合計時間をユーザーへ報告する（1 秒以上なら構成を見直す）
 
 ```bash

@@ -415,6 +415,8 @@ TASK-156 は次の 5 つの Issue に分けて進める。
 
 ## 今の値の補い（base 70ab958）
 
+（注: 2026-11-30 に `wasm-macos`〔macos-latest〕は `wasm-arm64`〔ubuntu-24.04-arm〕に置き換えた。以下の記録の `wasm-macos`・check 名 `wasm32 build + size + node (macos-latest)` は当時のジョブ名）
+
 記録時点の表と既存の節は書き換えない。以下は base `70ab958` で観測した今の値（実行環境は GPU なしの Linux）。
 
 訂正: 「試験」の表の `query_is_unsupported_for_any_feature` の行の「どの `FeatureId` でも `query` は `Unsupported`」は、試験が回す `feature_ids()`（空の ID・`any-feature`・`feature:TEXTURE_COMPRESSION_BC`・WebGPU の口の 2 鍵の 5 件）についての記述である。`API_DEVICE_CREATE_TEXTURE`・`API_DEVICE_CREATE_SAMPLER` の 2 鍵には、`query` は `CapabilityLevel::S2`、`query_ex` は `CapabilityQuery { level: CapabilityLevel::S2, unsupported_reason: None, evidence: None }` を、バックエンドとプロファイルによらず返す（[device-textures.md](device-textures.md)）。

@@ -213,7 +213,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 公開 API の名前 | `make public-name-check` | `deny` | 終了コード 0。`name_hits_total=0 source_hits_total=0 field_hits_total=0` |
 | core の外部依存と feature の転送 | `make core-deps-check` | `deny` | 終了コード 0。`unexpected=0 missing=0 forward_violations=0` |
 | 依存の監査と依存グラフの wgpu 系 crate | `make deny` | `deny` | 終了コード 0。依存グラフの `record:` は `crates_total=13 workspace_members=5 narrow_total=0 wide_total=0` |
-| core の試験を含む wasm32 の型検査 | `make wasm-verify` | `deny`・`wasm-macos` | 終了コード 0 |
+| core の試験を含む wasm32 の型検査 | `make wasm-verify` | `deny`・`wasm-arm64` | 終了コード 0 |
 
 件数は記録時点の値である。流した base の commit は `35a851be02f62e3be0c2deddd20c2557ee886fee`。
 

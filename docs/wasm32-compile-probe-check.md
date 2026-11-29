@@ -69,13 +69,15 @@ native の側では `crates/contract/src/cfg_gate_doctest.rs` の `DownloadBlock
 
 ## wasm-verify からの呼び出し（2/4）
 
+（注: 2026-11-30 に `wasm-macos`〔macos-latest〕は `wasm-arm64`〔ubuntu-24.04-arm〕に置き換えた。以下の記録の `wasm-macos`・check 名 `wasm32 build + size + node (macos-latest)` は当時のジョブ名）
+
 `scripts/wasm-verify.sh` が `scripts/wasm-compile-probe-check.sh` を引数なしで呼ぶ。呼ぶ位置は、contract の試験の wasm32 の型検査の後・`wasm/` の `cargo test` の前。
 `wasm-verify.sh` は `set -euo pipefail` なので、本体が失敗すると `make wasm-verify` も失敗する。`ci.yml` の step は増やしていない。
 
 | ジョブ（check 名） | runner | step | 本体が流れる位置 |
 | ------------------ | ------ | ---- | ---------------- |
 | `deny`（`make deny (cargo-deny)`） | `ubuntu-latest` | `make wasm-verify` | `wasm-verify.sh` の中 |
-| `wasm-macos`（`wasm32 build + size + node (macos-latest)`） | `macos-latest`（arm64） | `make wasm-verify` | `wasm-verify.sh` の中 |
+| `wasm-arm64`（`wasm32 build + size + node (ubuntu-24.04-arm)`） | `ubuntu-24.04-arm`（Linux arm64） | `make wasm-verify` | `wasm-verify.sh` の中 |
 
 確かめ方: `grep -n 'wasm-compile-probe-check' scripts/wasm-verify.sh`
 

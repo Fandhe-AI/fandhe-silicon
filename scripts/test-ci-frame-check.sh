@@ -150,7 +150,7 @@ misuse() {
 # ---- 合格 ----
 
 run_check
-judge "pass: real ci.yml (no arguments)" 0 "ok: ci workflow frame (8 jobs, rules F1-F6)"
+judge "pass: real ci.yml (no arguments)" 0 "ok: ci workflow frame (9 jobs, rules F1-F6)"
 
 pass "pass: synthetic base" "${BASE}"
 
@@ -216,6 +216,13 @@ bad "F3: runs-on as array" 1 "F3" "job a"
 
 sub "${BASE}" "${IN_F}" '/^  a:$/,/^  m:$/s/runs-on: ubuntu-latest/runs-on: ubuntu-22.04/'
 bad "F3: label outside the allowed set" 1 "F3" "job a"
+
+# ubuntu-24.04-arm は wasm-arm64 のためだけに許すラベル。ほかの arm のラベルは許さない
+sub "${BASE}" "${IN_F}" '/^  a:$/,/^  m:$/s/runs-on: ubuntu-latest/runs-on: ubuntu-24.04-arm/'
+pass "pass: ubuntu-24.04-arm"
+
+sub "${BASE}" "${IN_F}" '/^  a:$/,/^  m:$/s/runs-on: ubuntu-latest/runs-on: ubuntu-22.04-arm/'
+bad "F3: other arm label outside the allowed set" 1 "F3" "job a" "runs-on is not an allowed label"
 
 sub "${BASE}" "${IN_F}" 's/\[ubuntu-latest, macos-latest\]/[ubuntu-latest, self-hosted]/'
 bad "F3: matrix element outside the allowed set" 1 "F3" "job m" "disallowed or empty label"

@@ -7,6 +7,8 @@
 記録の正は private spec 側（`docs/spec/05-tasks.md` の TASK-994。ポインタのみ）。本文は転記しない
 （[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）。
 
+（注: 2026-11-30 に `wasm-macos`〔macos-latest〕は `wasm-arm64`〔ubuntu-24.04-arm〕に置き換えた。以下の記録の `wasm-macos`・check 名 `wasm32 build + size + node (macos-latest)` は当時のジョブ名）
+
 ## GEMM の scalar のビルドの比べ（TASK-994）
 
 ### 入力とネイティブの参照を書き出す道具（1/5）

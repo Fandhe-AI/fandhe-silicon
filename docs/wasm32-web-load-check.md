@@ -349,6 +349,8 @@ make deny (cargo-deny)	make test-wasm-web-load-check	2026-11-02T23:54:15.9395478
 
 ## `wasm-macos` ジョブでの本体の実行（6/7）
 
+（注: 2026-11-30 に `wasm-macos`〔macos-latest〕は `wasm-arm64`〔ubuntu-24.04-arm〕に置き換えた。以下の記録の `wasm-macos`・check 名 `wasm32 build + size + node (macos-latest)` は当時のジョブ名）
+
 `.github/workflows/ci.yml` の `wasm-macos` ジョブ（check 名 `wasm32 build + size + node (macos-latest)`。macOS arm64、版固定・SHA256 検証済みの Node v24.13.0 と wasm-bindgen の CLI）に、`make wasm-node-check` の次の step として `make wasm-web-load-check` を足した。3/4 の節の表の「呼ばない（手元の実行）」は記録時点の値で、今の値は `wasm-macos` ジョブが呼ぶ。
 
 | 項目 | 値 |
