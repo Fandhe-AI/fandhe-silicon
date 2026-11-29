@@ -1940,7 +1940,7 @@ impl CommandQueue for VulkanDevice {
     /// 複数の記録先を 1 回の投入に積み、印を 1 つ返す。
     ///
     /// 最初に投入済みの表を回収する。続けて `after` の持ち主・空の列・空でない `wait` の順に照らし、
-    /// 全記録先がこの device の開いている集合に無ければ `InvalidArgument`。どれも何も投入せず、番号を消費しない。
+    /// 開いていない記録先（重複を含む）が 1 つでもあれば `InvalidArgument`。どれも何も投入せず、番号を消費しない。
     /// 通れば、何も記録しない command buffer を記録先ごとに渡した順で 1 回の fence 付きの投入に積み、印を 1 つ返す。
     fn submit_many(
         &self,
