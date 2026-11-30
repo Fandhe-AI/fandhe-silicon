@@ -110,3 +110,60 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection 
 ```
 
 device の無い環境で `--ignored` を付けずに流すと、`0 passed; 0 failed; 5 ignored` と数えられる。
+
+## 完了の条件の確かめ（3/3）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-332。ポインタのみ）。
+
+時点のコミット: `30e5bce4`
+
+`docs/spec` の gitlink: `63d91e189356fd75dee8b20811f8ba563bee4ce1`
+
+| # | 確かめ | コマンド | 結果 |
+| - | ------ | -------- | ---- |
+| 1 | 試験の宣言の数 | `backend_vulkan.rs` の行頭の `#[test]`・`#[ignore` を `grep -c` で数える | 90・18 |
+| 2 | 門の試験の名前 | `git grep -n -E 'fn (<18 本の名前>)\(' -- crates/contract/src/backend_vulkan.rs` | 18 行（`gate_value_tests` 13 本・`gate_device_tests` 5 本） |
+| 3 | 4 つの関数の所在 | `git grep -n -E 'fn (arm_gate\|open_gate\|signal_gate\|spawn_gate_expiry)\(' -- crates/contract/src/backend_vulkan.rs` | `signal_gate` 1066・`spawn_gate_expiry` 1100・`arm_gate` 1847・`open_gate` 1883（`impl FaultHooks for VulkanDevice` の中）。4553 行目の `open_gate` は `gate_device_tests` の試験の補助 |
+| 4 | 単体試験 | `cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection --lib backend_vulkan` | `71 passed; 0 failed; 12 ignored`、終了コード 0 |
+| 5 | `gate_device_tests` の宣言 | `cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection --lib backend_vulkan::gate_device_tests` | `0 passed; 0 failed; 5 ignored`、終了コード 0 |
+| 6 | 個数テスト | `cargo test -p fandhe-silicon-contract --features backend-vulkan --test backend_vulkan_unsafe_count` | `1 passed`、終了コード 0。`block` は 39 |
+| 7 | 依存と crates の差 | `git diff --stat 2a00fec1^ 30e5bce4 -- Cargo.lock deps-approved.toml crates/core \| wc -l` | 0 |
+| 8 | CI | `gh run view 46391224684 --json conclusion,headSha,jobs` | `conclusion` は `success`、`headSha` は時点のコミットの完全な SHA。`make verify (fmt + clippy + test)`・`make verify + build-profiles (macos-latest)`・`make deny (cargo-deny)` は `success` |
+
+### 出力
+
+```text
+$ grep -c '^ *#\[test\]' crates/contract/src/backend_vulkan.rs
+90
+$ grep -c '^ *#\[ignore' crates/contract/src/backend_vulkan.rs
+18
+$ (行 4) test result: ok. 71 passed; 0 failed; 12 ignored; 0 measured; 13 filtered out
+$ (行 5) test result: ok. 0 passed; 0 failed; 5 ignored; 0 measured; 91 filtered out
+$ (行 6) test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+$ (行 7) 0
+```
+
+行 2 の 18 行は次の関数。
+
+```text
+4395 retry_gate_signal_stops_at_the_first_success
+4414 retry_gate_signal_returns_the_last_failure_after_the_limit
+4429 gate_expiry_failure_is_reported_as_a_backend_failure
+4440 gate_values_without_an_arm_wait_for_nothing
+4446 gate_values_arm_twice_make_one_gate_and_issue_clears_the_arm
+4458 gate_values_skip_keeps_the_arm_and_consumes_the_value
+4467 gate_values_open_all_without_issued_gates_is_none_and_clears_the_arm
+4475 gate_values_open_all_returns_the_highest_issued_value_once
+4489 gate_values_expire_opens_only_a_closed_gate
+4498 gate_values_opened_never_lowers
+4506 gate_values_next_wait_fails_when_the_values_run_out
+4514 gate_available_requires_variant_zero_version_1_2_and_the_feature
+4527 gate_expiry_is_500_ms
+4584 an_armed_gate_holds_a_submission_pending_until_open_gate
+4602 a_gate_opened_before_the_submission_lets_it_complete
+4615 an_unopened_gate_completes_no_sooner_than_the_gate_expiry
+4627 a_rejected_submission_leaves_the_gate_armed_for_the_next_one
+4654 dropping_the_device_opens_the_gate_without_waiting_for_the_expiry
+```
+
+device の要る試験は流していない。`ignored` と数えられる値だけを記録する。
