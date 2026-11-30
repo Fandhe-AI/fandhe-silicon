@@ -4577,7 +4577,8 @@ mod gate_device_tests {
         }
     }
 
-    /// 仕込んだ後の投入は、門を開けるまで `GATE_EXPIRY / 2` の間ずっと `Pending` のまま。
+    /// 仕込んだ後の投入は、門を開けるまで `GATE_EXPIRY / 4` の間ずっと `Pending` のまま。
+    /// 開けた後の完了は自動失効（`GATE_EXPIRY`）より前で、明示の開放で通ったことを確かめる。
     #[test]
     #[ignore = "requires a Vulkan device"]
     fn an_armed_gate_holds_a_submission_pending_until_open_gate() {
@@ -4585,24 +4586,27 @@ mod gate_device_tests {
         arm(&device);
         let start = Instant::now();
         let token = submit_empty_encoder(&device);
-        while start.elapsed() < GATE_EXPIRY / 2 {
+        while start.elapsed() < GATE_EXPIRY / 4 {
             assert_eq!(device.poll(token), CompletionState::Pending);
             std::thread::sleep(Duration::from_millis(1));
         }
         open_gate(&device);
         poll_until_complete(&device, token);
+        assert!(start.elapsed() < GATE_EXPIRY / 2);
         open_gate(&device);
     }
 
-    /// 門を開けてから投入した印は `Complete` に届く。
+    /// 門を開けてから投入した印は、自動失効より前（`GATE_EXPIRY / 2` 未満）に `Complete` に届く。
     #[test]
     #[ignore = "requires a Vulkan device"]
     fn a_gate_opened_before_the_submission_lets_it_complete() {
         let device = open();
         arm(&device);
         open_gate(&device);
+        let start = Instant::now();
         let token = submit_empty_encoder(&device);
         poll_until_complete(&device, token);
+        assert!(start.elapsed() < GATE_EXPIRY / 2);
     }
 
     /// 門を開けずに待つと、`Complete` に届くまでの時間は `GATE_EXPIRY` 以上。
@@ -4633,10 +4637,12 @@ mod gate_device_tests {
                 ..
             })
         ));
+        let start = Instant::now();
         let token = submit_empty_encoder(&device);
         assert_eq!(device.poll(token), CompletionState::Pending);
         open_gate(&device);
         poll_until_complete(&device, token);
+        assert!(start.elapsed() < GATE_EXPIRY / 2);
     }
 
     /// 印が `Pending` のまま device を `drop` すると、`GATE_EXPIRY / 2` より短い時間で返る。
