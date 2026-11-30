@@ -257,7 +257,7 @@ fandhe-silicon/
 ├── docs/vulkan-upload-download.md  # Vulkan の背後実装の upload・download_blocking の範囲とあふれの検査（TASK-329）の所在と、本リポの現状の事実・境界の入力の試験（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）
 ├── docs/vulkan-handle-check.md  # Vulkan の背後実装のハンドルの検証と free の無視（TASK-330）の所在と、本リポの現状の事実・device の要る試験（1/2）・完了の条件の確かめ（2/2）
 ├── docs/vulkan-simulated-device-lost.md  # Vulkan の背後実装の模擬のロスト（TASK-2933）の所在と、本リポの現状の事実・世代の読み方（1/4）・模擬のロスト（2/4）・device の要る試験（3/4）・完了の条件の確かめ（4/4）
-├── docs/vulkan-fault-gate.md  # Vulkan の背後実装の試験用の門（TASK-332）の所在と、本リポの現状の事実・門の仕込みと開け（1/3）
+├── docs/vulkan-fault-gate.md  # Vulkan の背後実装の試験用の門（TASK-332）の所在と、本リポの現状の事実・門の仕込みと開け（1/3）・device の要る試験（2/3）
 ├── docs/metal-run-procedure.md  # Metal の実機での試験の実行手順と、手順のスクリプト（metal-session.sh）の振る舞い・回帰テストとの対応（TASK-19）
 ├── docs/session-record.example.json  # 回ごとの記録のダミーの記入例（session-record-check の回帰テストが合格を確かめる）
 ├── docs/run-record.example.json  # run ごとの記録のダミーの記入例（書き出しの実物とバイト一致。perf-record-check の回帰テストが合格を確かめる）

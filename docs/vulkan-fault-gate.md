@@ -90,3 +90,23 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan --test backend_v
 
 - 1 行目は `failed` が 0。device の要る試験は `ignored` と数えられる
 - 2 行目は 1 passed。個数テストの `block` は 39
+
+## device の要る試験（2/3）
+
+module `gate_device_tests` は feature `fault-injection` を付けたときだけコンパイルされる。どれも device が要る試験として無視の印を付けてあり、`ComputeOnly`・`ProductIndependent` の device を開く。口は `fandhe_silicon_core::fault::inject(device.fault_hooks(), HookFault::ArmGate)`・`HookFault::OpenGate` から呼ぶ。完了は `poll` を上限 30 秒で回して確かめ、投入する記録先は空のまま。
+
+| 試験 | 照らす値 |
+| ---- | -------- |
+| `an_armed_gate_holds_a_submission_pending_until_open_gate` | 仕込んでから `submit` した印の `poll` は、`GATE_EXPIRY / 2` の間ずっと `Pending`。`open_gate` の後に `Complete` に届く。続けてもう 1 回の `open_gate` も `Ok(())` |
+| `a_gate_opened_before_the_submission_lets_it_complete` | 仕込んで `open_gate` してから `submit` した印は `Complete` に届く |
+| `an_unopened_gate_completes_no_sooner_than_the_gate_expiry` | 仕込んでから `submit` し、開けずに待つと、`submit` の前から測った `Complete` に届くまでの時間は `GATE_EXPIRY` 以上 |
+| `a_rejected_submission_leaves_the_gate_armed_for_the_next_one` | 仕込んだ後の空でない `wait` の `submit` は `Unsupported { backend: Vulkan, .. }`。次の `submit` の印は直後の `poll` が `Pending`。`open_gate` の後に `Complete` に届く |
+| `dropping_the_device_opens_the_gate_without_waiting_for_the_expiry` | 仕込んで `submit` し、印が `Pending` のまま device を `drop` すると、`GATE_EXPIRY / 2` より短い時間で返る |
+
+### 確かめ方
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection --lib backend_vulkan::gate_device_tests -- --ignored --test-threads=1
+```
+
+device の無い環境で `--ignored` を付けずに流すと、`0 passed; 0 failed; 5 ignored` と数えられる。

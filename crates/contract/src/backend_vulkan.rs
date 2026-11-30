@@ -4528,3 +4528,127 @@ mod gate_value_tests {
         assert_eq!(GATE_EXPIRY, Duration::from_millis(500));
     }
 }
+/// 試験用の門で止めた投入を device で通す試験（TASK-332 のポインタ）。`--ignored` を付けたときだけ走る。
+///
+/// 門の口は `FaultHooks` 越しに `inject` から呼ぶ。投入の完了は `poll` で確かめる。
+#[cfg(all(test, feature = "fault-injection"))]
+mod gate_device_tests {
+    use super::*;
+    use fandhe_silicon_core::fault::{HookFault, inject};
+    use std::time::{Duration, Instant};
+
+    fn open() -> VulkanDevice {
+        open_device(&DeviceRequest {
+            backend: BackendKind::Vulkan,
+            profile: Profile::ComputeOnly,
+            ownership: DeviceOwnership::ProductIndependent,
+        })
+        .expect("open_device")
+    }
+
+    fn arm(device: &VulkanDevice) {
+        assert_eq!(inject(device.fault_hooks(), HookFault::ArmGate), Ok(()));
+    }
+
+    fn open_gate(device: &VulkanDevice) {
+        assert_eq!(inject(device.fault_hooks(), HookFault::OpenGate), Ok(()));
+    }
+
+    /// 空の記録先を 1 つ投入して印を返す。
+    fn submit_empty_encoder(device: &VulkanDevice) -> SubmitToken {
+        device.submit(device.create_encoder(), &[]).expect("submit")
+    }
+
+    /// `Complete` になるまで `poll` を回す（上限 30 秒）。`wait_blocking` は使わない。
+    fn poll_until_complete(device: &VulkanDevice, token: SubmitToken) {
+        let start = Instant::now();
+        loop {
+            match device.poll(token) {
+                CompletionState::Complete => return,
+                CompletionState::Pending => {
+                    assert!(
+                        start.elapsed() < Duration::from_secs(30),
+                        "the submission did not complete in time"
+                    );
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                other => panic!("unexpected completion state: {other:?}"),
+            }
+        }
+    }
+
+    /// 仕込んだ後の投入は、門を開けるまで `GATE_EXPIRY / 2` の間ずっと `Pending` のまま。
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn an_armed_gate_holds_a_submission_pending_until_open_gate() {
+        let device = open();
+        arm(&device);
+        let start = Instant::now();
+        let token = submit_empty_encoder(&device);
+        while start.elapsed() < GATE_EXPIRY / 2 {
+            assert_eq!(device.poll(token), CompletionState::Pending);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        open_gate(&device);
+        poll_until_complete(&device, token);
+        open_gate(&device);
+    }
+
+    /// 門を開けてから投入した印は `Complete` に届く。
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn a_gate_opened_before_the_submission_lets_it_complete() {
+        let device = open();
+        arm(&device);
+        open_gate(&device);
+        let token = submit_empty_encoder(&device);
+        poll_until_complete(&device, token);
+    }
+
+    /// 門を開けずに待つと、`Complete` に届くまでの時間は `GATE_EXPIRY` 以上。
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn an_unopened_gate_completes_no_sooner_than_the_gate_expiry() {
+        let device = open();
+        arm(&device);
+        let start = Instant::now();
+        let token = submit_empty_encoder(&device);
+        poll_until_complete(&device, token);
+        assert!(start.elapsed() >= GATE_EXPIRY);
+    }
+
+    /// 拒まれた投入は仕込みを消費せず、次の投入が門で止まる。
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn a_rejected_submission_leaves_the_gate_armed_for_the_next_one() {
+        let device = open();
+        arm(&device);
+        assert!(matches!(
+            device.submit(
+                device.create_encoder(),
+                &[ImportedSemaphoreHandle::__backend_new(1)]
+            ),
+            Err(ContractError::Unsupported {
+                backend: BackendKind::Vulkan,
+                ..
+            })
+        ));
+        let token = submit_empty_encoder(&device);
+        assert_eq!(device.poll(token), CompletionState::Pending);
+        open_gate(&device);
+        poll_until_complete(&device, token);
+    }
+
+    /// 印が `Pending` のまま device を `drop` すると、`GATE_EXPIRY / 2` より短い時間で返る。
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn dropping_the_device_opens_the_gate_without_waiting_for_the_expiry() {
+        let device = open();
+        arm(&device);
+        let token = submit_empty_encoder(&device);
+        assert_eq!(device.poll(token), CompletionState::Pending);
+        let start = Instant::now();
+        drop(device);
+        assert!(start.elapsed() < GATE_EXPIRY / 2);
+    }
+}
