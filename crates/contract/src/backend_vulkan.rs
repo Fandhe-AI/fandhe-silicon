@@ -4639,7 +4639,10 @@ mod gate_device_tests {
         ));
         let start = Instant::now();
         let token = submit_empty_encoder(&device);
-        assert_eq!(device.poll(token), CompletionState::Pending);
+        while start.elapsed() < GATE_EXPIRY / 4 {
+            assert_eq!(device.poll(token), CompletionState::Pending);
+            std::thread::sleep(Duration::from_millis(1));
+        }
         open_gate(&device);
         poll_until_complete(&device, token);
         assert!(start.elapsed() < GATE_EXPIRY / 2);
