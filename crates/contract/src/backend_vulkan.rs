@@ -5026,7 +5026,6 @@ mod tests {
     }
 }
 
-/// `wait_blocking` の待つ前の段・待ちの結果の写し・小分けの待ち・待ちの失敗の印の試験。device に触らない。
 /// コピー・クリアの記録の照らし・投入の組み立て・解放の保留の判定を、device に触らずに照らす試験（TASK-618 のポインタ）。
 #[cfg(test)]
 mod copy_clear_tests {
@@ -5546,6 +5545,7 @@ mod copy_clear_tests {
     }
 }
 
+/// `wait_blocking` の待つ前の段・待ちの結果の写し・小分けの待ち・待ちの失敗の印の試験。device に触らない。
 #[cfg(test)]
 mod wait_value_tests {
     use super::*;
