@@ -3878,6 +3878,7 @@ mod lost_state_tests {
         );
     }
 }
+
 /// 模擬のロストを device で通す試験（TASK-2933 のポインタ）。`--ignored` を付けたときだけ走る。
 ///
 /// 通知先の登録 `set_lost_callback` は `Device` の口から届かないので、具象の型を扱える lib の中に置く。
