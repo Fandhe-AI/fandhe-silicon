@@ -239,3 +239,11 @@ ok: all 3 configurations match
 | 節と値 | 今の値 | 確かめ方 |
 | ------ | ------ | -------- |
 | 「device の取得と診断（2/5）」の `limits()` の行と「今の値の補い（base 6c0ebb63）」の同じ行 | `max_texture_size` は物理 device の `maxImageDimension2D`、`max_dispatch_dims` は `maxComputeWorkGroupCount`、`max_buffer_bytes` は変わらない | `grep -n 'fn limits_table' crates/contract/src/backend_vulkan.rs` |
+
+## 今の値の補い（base 370c0e4）
+
+上の節の値のうち、TASK-600 の 1/3 で変わったもの。上の節の表の行と前の「今の値の補い」の節は作成時の記録のまま書き換えず、現行の値はこの節だけに書く。所在の詳細は [vulkan-wait-blocking](vulkan-wait-blocking.md)。
+
+| 節と値 | 今の値 | 確かめ方 |
+| ------ | ------ | -------- |
+| 「device の取得と診断（2/5）」の device の値の表の `queue()` の行と「今の値の補い（base b57d039）」「今の値の補い（base 652158d）」の同じ行の `wait_blocking` | feature `native-blocking-wait` のビルドで、印の投入の fence を `vkWaitForFences` で待つ。照らす順と返す値は [vulkan-wait-blocking](vulkan-wait-blocking.md) の「待つ前の照らしと待ちの部品（1/3）」 | `grep -n 'fn wait_blocking' crates/contract/src/backend_vulkan.rs` |

@@ -269,3 +269,13 @@ make deny (cargo-deny): success
 | ------ | ------ | -------- |
 | 「記録先の集合と submit（1/5）」の `submit` の節の「待ちのセマフォは無い」の行 | feature `fault-injection` のビルドで門を仕込んだときは、門の timeline semaphore を 1 つ待つ。仕込まないときは待ちのセマフォは無いまま | `grep -n 'fn submit_empty\|fn spawn_gate_expiry' crates/contract/src/backend_vulkan.rs` |
 | 「Drop」の節 | feature `fault-injection` のビルドでは、最初に門を全部開ける。開けられなければ待たずに手放す。今の待ちと解放の後、手放していなければ門の semaphore を破棄する | `grep -n 'impl Drop for VulkanDevice' crates/contract/src/backend_vulkan.rs` |
+
+## 今の値の補い（base 370c0e4）
+
+上の節の値のうち、TASK-600 の 1/3 で変わったもの。上の節の表の行と前の「今の値の補い」の節は作成時の記録のまま書き換えず、現行の値はこの節だけに書く。所在の詳細は [vulkan-wait-blocking](vulkan-wait-blocking.md)。
+
+| 節と値 | 今の値 | 確かめ方 |
+| ------ | ------ | -------- |
+| 「投入の完了の問い合わせ（2/5）」の `poll` の表 | 行が 1 つ足される: `wait_blocking` の待ちが失敗した番号は `Lost` | `grep -n 'fn state_of' crates/contract/src/backend_vulkan.rs` |
+| 同じ節と「記録先の集合と submit（1/5）」の投入済みの表の回収 | `wait_blocking` の待ちの失敗の印を付けた番号の fence と command buffer だけを投入済みの表から `held` に移し、`Drop` まで手放さない。回収は印の付いた番号で止まらず、後ろの番号へ進む | `grep -n 'fn mark_wait_failure\|fn reclaim' crates/contract/src/backend_vulkan.rs` |
+| 「Drop」の節 | 最初に `held` の資源を投入済みの表に戻し、表の資源と同じく queue の仕事を待ってから解放する（待てなければ漏らす） | `grep -n 'fn restore_held' crates/contract/src/backend_vulkan.rs` |

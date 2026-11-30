@@ -1,0 +1,81 @@
+# Vulkan の背後実装の `wait_blocking`（TASK-600）の所在と本リポの現状
+
+TASK-600 の作業のうち、Vulkan の背後実装の `CommandQueue::wait_blocking` の所在と、本リポで観測できる事実を置く。
+spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）。
+
+## 記録の所在
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-600。ポインタのみ）。内容・理由・経緯は本書に置かない。
+
+## 所在
+
+| 項目 | 事実 | 確かめ方 |
+| ---- | ---- | -------- |
+| `wait_blocking` | `crates/contract/src/backend_vulkan.rs` の `impl CommandQueue for VulkanDevice` の `wait_blocking`（feature `native-blocking-wait`） | `git grep -n "fn wait_blocking" -- crates/contract/src/backend_vulkan.rs` |
+| 待つ前の段と印 | 同じファイルの `Submissions::wait_step`・`Submissions::mark_wait_failure`・`Submissions::restore_held`・`enum WaitStep`・`enum WaitFailure` | `git grep -n "fn wait_step\|fn mark_wait_failure\|fn restore_held\|enum WaitStep\|enum WaitFailure" -- crates/contract/src/backend_vulkan.rs` |
+| 待ちの部品 | 同じファイルの `check_wait_token`・`unissued_wait_error`・`wait_timeout_nanos`・`wait_fence_result`・`wait_slice_nanos`・`wait_in_slices`・`WAIT_SLICE` | `git grep -n "fn wait_in_slices\|const WAIT_SLICE" -- crates/contract/src/backend_vulkan.rs` |
+| 投入済みの表と回収 | [vulkan-command-submit](vulkan-command-submit.md) | 同左 |
+| 門 | [vulkan-fault-gate](vulkan-fault-gate.md) | 同左 |
+| 模擬のロスト | [vulkan-simulated-device-lost](vulkan-simulated-device-lost.md) | 同左 |
+| 単体試験 | 同じファイルの `mod wait_value_tests` | 下の「待つ前の照らしと待ちの部品（1/3）」 |
+
+## 待つ前の照らしと待ちの部品（1/3）
+
+`wait_blocking` は投入済みの表の錠を握ったまま、次の順に照らす。どれにも当たらなければ待つ。
+
+| 順 | 照らすこと | 返す値 |
+| -- | ---------- | ------ |
+| 1 | 投入済みの表の回収 | 返す値なし |
+| 2 | 模擬のロストの後（feature `fault-injection` のビルド） | 呼んだ時点の `generation()` の `DeviceLost` |
+| 3 | 別 device の印 | `DeviceMismatch`（表に触らない） |
+| 4 | 世代違いの印 | 印の世代の `DeviceLost` |
+| 5 | 払い出していない番号（0 を含む） | 待たずに `InvalidArgument("wait_blocking: sequence <n> was not returned by submit on this device (last returned: <最後の番号>)")` |
+| 6 | 待ちが失敗した番号 | その失敗の値（最初の値のまま） |
+| 7 | fence の状態の取得が `VK_ERROR_DEVICE_LOST` で回収された番号 | 呼んだ時点の `generation()` の `DeviceLost` |
+| 8 | 回収済みの番号 | `Ok(())` |
+
+待ちは `vkWaitForFences`（fence 1 つ・`waitAll` 真）。
+
+| ビルド | 待ち方 |
+| ------ | ------ |
+| `fault-injection` なし | 1 回。`None` は `u64::MAX` ナノ秒。`Some(d)` で `d` が `u64` のナノ秒に収まらないときも `u64::MAX` ナノ秒の 1 回の待ちになる |
+| `fault-injection` あり | 1 回 `WAIT_SLICE`（50 ms）以下の小分けを繰り返す。締め切りは呼んだ時点に `timeout` を足した時点。`None` と、`Instant` に足せない期限は締め切りなし。小分けの前ごとに門の錠を取って門の見張りが残した失敗を見て、残っていれば `BackendFailure { op: "wait_blocking", .. }` を待たずに返す。門の見張りが signal の再試行の間に門の錠を握っていると、その照らしは錠を待つので、`Timeout` は締め切りより遅れて返ることがある（遅れは見張りの再試行の間の有限の時間） |
+
+| 待ちの結果 | 返す値 | その番号の後の扱い |
+| ---------- | ------ | ------------------ |
+| 完了 | `Ok(())` | 投入済みの表を回収する |
+| `VK_TIMEOUT`（締め切りまで待った） | `Timeout` | 変わらない（待ち直せる） |
+| `VK_ERROR_DEVICE_LOST` | 呼んだ時点の `generation()` の `DeviceLost` | 変わらない。device はロストの状態に移らない |
+| ほかの失敗 | `BackendFailure { op: "wait_for_fences", backend: Vulkan, detail: <VkResult の Debug> }` | 印を付ける（`WaitFailure::Marked`）。後の `wait_blocking` は同じ値、`poll` は `Lost` |
+| 門の見張りが残した失敗（`fault-injection`） | `BackendFailure { op: "wait_blocking", .. }` | 変わらない |
+
+印を付けると、その番号の fence と command buffer を投入済みの表から外して `Submissions::held` に移し、`Drop` まで手放さない。`Drop` は `held` を表に戻してから、表の資源と同じく queue の仕事を待って解放する（待てなければ漏らす）。回収は印の付いた番号を越えて続き、`watermark` も進む。印の付いた番号は `watermark` 以下でも、`poll` は `Lost`、`wait_blocking` は最初の値を返す（印は `watermark` より先に照らす）。
+
+### 試験
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `wait_step_rejects_zero_and_unissued_numbers_with_the_last_issued_number` | 0・最後の番号 + 1・`u64::MAX` は `Unissued`、`last` は最後に払い出した番号（無ければ 0） |
+| `wait_step_covers_pending_reclaimed_failed_and_marked_numbers` | 回収済みは `Done`、失敗の集合は渡した世代の `DeviceLost`、未完了は `Wait`、印の番号は印の値 |
+| `a_marked_number_keeps_the_first_value_and_reads_as_lost` | 2 回印を付けても最初の値のまま。`state_of` は `Lost` |
+| `a_marked_number_is_held_aside_and_later_numbers_are_reclaimed` | 完了した 3 つのうち 2 つ目に印があると、回収は 1 つ目と 3 つ目を手放し `watermark` は 3、2 つ目は `held` に残る。2 つ目は `Lost` と印の値、3 つ目は `Complete` と `Done` |
+| `held_resources_return_to_the_table_for_drop` | 印の付いた番号の資源は表から外れ、`restore_held` で表に戻る |
+| `the_pre_wait_check_puts_lost_before_the_owner_check` | ロスト済みなら別 device の印でも呼んだ時点の世代の `DeviceLost`。ほかは `DeviceMismatch`・印の世代の `DeviceLost`・`Ok` |
+| `the_unissued_error_names_the_requested_and_last_numbers` | `InvalidArgument` の字句 |
+| `the_timeout_becomes_nanoseconds_and_saturates` | `None` と `Duration::MAX` は `u64::MAX`、100 ms は 100,000,000、0 は 0 |
+| `the_fence_wait_result_maps_to_contract_values` | 完了・`TIMEOUT`・`ERROR_DEVICE_LOST` は印なし（`Unmarked`）、`ERROR_OUT_OF_HOST_MEMORY`・`ERROR_OUT_OF_DEVICE_MEMORY`・`ERROR_UNKNOWN` は印あり（`Marked`）の `BackendFailure` |
+| `each_slice_is_capped_by_the_slice_and_the_remaining_time` | `WAIT_SLICE` は 50 ms。小分けは残りと 50 ms の小さい方 |
+| `sliced_waits_time_out_when_a_slice_reaches_the_deadline` | 120 ms の期限は 50・50・20 ms の 3 回で `Timeout`。0 の期限は 0 の 1 回で `Timeout` |
+| `sliced_waits_without_a_limit_continue_until_the_fence_signals` | 締め切りなしは完了まで 50 ms の小分けを続ける |
+| `a_gate_failure_between_slices_ends_the_wait_with_its_value` | 3 回目の見張りの照らしで失敗が見えると、2 回待った後にその値を印なしで返す |
+| `a_gate_failure_before_the_first_slice_returns_without_waiting` | 最初の照らしで失敗が見えると待たずに返す |
+| `sliced_waits_map_lost_and_other_failures_like_a_single_wait` | 小分けの中の `ERROR_DEVICE_LOST`・ほかの失敗の写しは 1 回の待ちと同じ |
+| `a_deadline_that_cannot_be_represented_waits_without_a_limit` | 足せない期限は締め切りなしと同じ |
+
+## 確かめ方
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-vulkan --lib backend_vulkan::wait_value_tests
+```
+
+16 件が通る。

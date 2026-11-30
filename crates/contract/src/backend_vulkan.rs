@@ -166,6 +166,16 @@ impl LostState {
         Ok(true)
     }
 
+    /// ロストを記録したか。`wait_blocking` が待つ前に読む。
+    #[cfg(feature = "native-blocking-wait")]
+    fn is_lost(&self) -> bool {
+        self.inner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .reason
+            .is_some()
+    }
+
     /// 記録した理由。試験だけが読む。
     #[cfg(test)]
     fn reason(&self) -> Option<DeviceLostReason> {
@@ -1254,6 +1264,10 @@ struct Submissions<G> {
     watermark: u64,
     /// 失敗として回収した通し番号。
     failed: BTreeSet<u64>,
+    /// `wait_blocking` の待ちが失敗した通し番号と、その呼び出しが返した値。
+    wait_failures: BTreeMap<u64, ContractError>,
+    /// 印の付いた番号の資源。`pending` から移し、回収では手放さず、`Drop` が `pending` に戻してから解放する。
+    held: BTreeMap<u64, G>,
 }
 
 impl<G> Submissions<G> {
@@ -1264,6 +1278,8 @@ impl<G> Submissions<G> {
             pending: BTreeMap::new(),
             watermark: 0,
             failed: BTreeSet::new(),
+            wait_failures: BTreeMap::new(),
+            held: BTreeMap::new(),
         }
     }
 
@@ -1290,7 +1306,8 @@ impl<G> Submissions<G> {
 
     /// 通し番号の昇順に見て、先頭が未完了なら止め、完了・失敗なら表から外して `release` に渡す。
     ///
-    /// 外した番号まで `watermark` を進め、失敗は番号を `failed` に移す。
+    /// 外した番号まで `watermark` を進め、失敗は番号を `failed` に移す。印の付いた番号は `held` にあって表に無いので、
+    /// `watermark` はその番号を越えて進む。
     fn reclaim(&mut self, classify: impl Fn(&G) -> GroupState, mut release: impl FnMut(G)) {
         while let Some(entry) = self.pending.first_entry() {
             let sequence = *entry.key();
@@ -1308,9 +1325,13 @@ impl<G> Submissions<G> {
 
     /// 通し番号の完了の状態を答える。呼ぶ前に `reclaim` しておく。
     ///
-    /// 表にある番号は `classify` の値、`watermark` 以下で失敗でないものは `Complete`。
-    /// 失敗として回収した番号・0・払い出していない番号・どれにも当たらない番号は `Lost`。
+    /// `wait_blocking` の待ちが失敗した番号は、`watermark` 以下でも `Lost`（`watermark` より先に照らす）。表にある番号は
+    /// `classify` の値、`watermark` 以下で失敗でないものは `Complete`。失敗として回収した番号・0・払い出していない番号・
+    /// どれにも当たらない番号は `Lost`。
     fn state_of(&self, sequence: u64, classify: impl Fn(&G) -> GroupState) -> CompletionState {
+        if self.wait_failures.contains_key(&sequence) {
+            return CompletionState::Lost;
+        }
         if let Some(group) = self.pending.get(&sequence) {
             return match classify(group) {
                 GroupState::Pending => CompletionState::Pending,
@@ -1325,6 +1346,177 @@ impl<G> Submissions<G> {
             CompletionState::Complete
         } else {
             CompletionState::Lost
+        }
+    }
+
+    /// 印の付いた番号の資源を表に戻す。`Drop` が、表の資源と同じ待ちと解放に載せるために最初に呼ぶ。
+    fn restore_held(&mut self) {
+        let held = std::mem::take(&mut self.held);
+        self.pending.extend(held);
+    }
+}
+
+/// `wait_blocking` の待つ前の段と待ちの失敗の印。
+impl<G> Submissions<G> {
+    /// `wait_blocking` が待つ前に、通し番号から次の一歩を決める。呼ぶ前に `reclaim` しておく。表を変えない。
+    ///
+    /// 払い出していない番号（0 を含む）は `Unissued`、待ちが失敗した番号はその値（`watermark` 以下でも、`Done` より先に
+    /// 照らす）、失敗の集合にある番号は `generation` の `DeviceLost`、表にあれば `Wait`、回収済みの他は `Done`。
+    #[cfg(any(test, feature = "native-blocking-wait"))]
+    fn wait_step(&self, sequence: u64, generation: u64) -> WaitStep {
+        if sequence == 0 || sequence >= self.next_sequence {
+            return WaitStep::Unissued {
+                last: self.next_sequence.saturating_sub(1),
+            };
+        }
+        if let Some(error) = self.wait_failures.get(&sequence) {
+            return WaitStep::Failed(error.clone());
+        }
+        if self.failed.contains(&sequence) {
+            return WaitStep::Failed(ContractError::DeviceLost { generation });
+        }
+        if self.pending.contains_key(&sequence) {
+            WaitStep::Wait
+        } else {
+            WaitStep::Done
+        }
+    }
+
+    /// `wait_blocking` の待ちが失敗した番号に印を付ける。印を付けた番号には、最初に付けた値を持ち続ける。
+    ///
+    /// その番号の資源は表から `held` に移し、`Drop` まで手放さない。後ろの番号の回収は続く。
+    #[cfg(any(test, feature = "native-blocking-wait"))]
+    fn mark_wait_failure(&mut self, sequence: u64, error: ContractError) {
+        if let Some(group) = self.pending.remove(&sequence) {
+            self.held.insert(sequence, group);
+        }
+        self.wait_failures.entry(sequence).or_insert(error);
+    }
+}
+
+/// `wait_blocking` が待つ前に投入済みの表から決める次の一歩。
+#[cfg(any(test, feature = "native-blocking-wait"))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum WaitStep {
+    /// 投入の記録の無い番号。`last` は最後に払い出した番号（無ければ 0）。
+    Unissued { last: u64 },
+    /// 失敗した投入。値はそのまま返す。
+    Failed(ContractError),
+    /// 投入して回収済み。
+    Done,
+    /// 投入済みの表にあり、待つ。
+    Wait,
+}
+
+/// `wait_blocking` の待ちの失敗。番号に印を付けるかを型で分ける。
+#[cfg(any(test, feature = "native-blocking-wait"))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum WaitFailure {
+    /// 印を付けずに返す値（`Timeout`・`DeviceLost`・門の見張りが残した失敗）。
+    Unmarked(ContractError),
+    /// `vkWaitForFences` のほかの失敗。番号に印を付けてから返す。
+    Marked(ContractError),
+}
+
+/// 投入の記録の無い番号に `wait_blocking` が返す値。
+#[cfg(any(test, feature = "native-blocking-wait"))]
+fn unissued_wait_error(requested: u64, last: u64) -> ContractError {
+    ContractError::InvalidArgument(format!(
+        "wait_blocking: sequence {requested} was not returned by submit on this device (last returned: {last})"
+    ))
+}
+
+/// `wait_blocking` の待つ前の照らし。順は、ロスト済み（`generation` の `DeviceLost`）、別 device の印（`DeviceMismatch`）、
+/// 世代違いの印（印の世代の `DeviceLost`）。
+#[cfg(any(test, feature = "native-blocking-wait"))]
+fn check_wait_token(
+    lost: bool,
+    token: &SubmitToken,
+    device_id: u64,
+    generation: u64,
+) -> Result<(), ContractError> {
+    if lost {
+        return Err(ContractError::DeviceLost { generation });
+    }
+    check_token_owner(token, device_id, generation)
+}
+
+/// `wait_blocking` の期限を `vkWaitForFences` の待ちの時間（ナノ秒）にする。`None` と、`u64` に収まらない期限は `u64::MAX`。
+#[cfg(any(test, feature = "native-blocking-wait"))]
+fn wait_timeout_nanos(timeout: Option<std::time::Duration>) -> u64 {
+    timeout.map_or(u64::MAX, |limit| {
+        u64::try_from(limit.as_nanos()).unwrap_or(u64::MAX)
+    })
+}
+
+/// `vkWaitForFences` の結果を `wait_blocking` の値にする。device に触らない純関数。
+///
+/// `TIMEOUT` は印なしの `Timeout`、`ERROR_DEVICE_LOST` は印なしの `generation` の `DeviceLost`、ほかの失敗は印を付ける
+/// `wait_for_fences` の名前の `BackendFailure`。
+#[cfg(any(test, feature = "native-blocking-wait"))]
+fn wait_fence_result(result: Result<(), vk::Result>, generation: u64) -> Result<(), WaitFailure> {
+    match result {
+        Ok(()) => Ok(()),
+        Err(vk::Result::TIMEOUT) => Err(WaitFailure::Unmarked(ContractError::Timeout)),
+        Err(vk::Result::ERROR_DEVICE_LOST) => {
+            Err(WaitFailure::Unmarked(ContractError::DeviceLost {
+                generation,
+            }))
+        }
+        Err(e) => Err(WaitFailure::Marked(ContractError::BackendFailure {
+            op: "wait_for_fences",
+            backend: BACKEND,
+            detail: format!("{e:?}"),
+        })),
+    }
+}
+
+/// feature `fault-injection` のビルドの `wait_blocking` が、1 回の `vkWaitForFences` に渡す待ちの上限。
+///
+/// 小分けの前ごとの照らしは門の錠を取るので、門の見張りが signal の再試行の間に錠を握って眠っていると、その分だけ
+/// 待たされ、`Timeout` が締め切りより遅れて返ることがある（遅れは見張りの再試行の間の有限の時間）。
+#[cfg(any(
+    test,
+    all(feature = "native-blocking-wait", feature = "fault-injection")
+))]
+const WAIT_SLICE: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// 締め切りまでの残り（`None` は締め切りなし）から、次の 1 回の待ちの時間（ナノ秒）を決める。`slice` を超えない。
+#[cfg(any(
+    test,
+    all(feature = "native-blocking-wait", feature = "fault-injection")
+))]
+fn wait_slice_nanos(remaining: Option<std::time::Duration>, slice: std::time::Duration) -> u64 {
+    wait_timeout_nanos(Some(remaining.map_or(slice, |left| left.min(slice))))
+}
+
+/// 待ちを `slice` 以下の小分けで繰り返す。feature `fault-injection` のビルドの `wait_blocking` が使う。
+///
+/// 締め切りは最初の `now` に `timeout` を足した時点（`None` と足せない期限は締め切りなし）。小分けの前ごとに
+/// `gate_failure` を呼び、`Err` ならその値を印なしで待たずに返す。`wait_once` の `TIMEOUT` は、その小分けが締め切りまで
+/// 待ったときだけ印なしの `Timeout` にし、ほかは次の小分けへ進む。ほかの結果は `wait_fence_result` で写す。
+#[cfg(any(
+    test,
+    all(feature = "native-blocking-wait", feature = "fault-injection")
+))]
+fn wait_in_slices(
+    timeout: Option<std::time::Duration>,
+    slice: std::time::Duration,
+    generation: u64,
+    mut gate_failure: impl FnMut() -> Result<(), ContractError>,
+    mut wait_once: impl FnMut(u64) -> Result<(), vk::Result>,
+    mut now: impl FnMut() -> std::time::Instant,
+) -> Result<(), WaitFailure> {
+    let deadline = timeout.and_then(|limit| now().checked_add(limit));
+    loop {
+        gate_failure().map_err(WaitFailure::Unmarked)?;
+        let remaining = deadline.map(|end| end.saturating_duration_since(now()));
+        match wait_once(wait_slice_nanos(remaining, slice)) {
+            Err(vk::Result::TIMEOUT) if remaining.is_some_and(|left| left <= slice) => {
+                return Err(WaitFailure::Unmarked(ContractError::Timeout));
+            }
+            Err(vk::Result::TIMEOUT) => {}
+            other => return wait_fence_result(other, generation),
         }
     }
 }
@@ -1525,6 +1717,8 @@ impl Drop for VulkanDevice {
             .submit
             .get_mut()
             .unwrap_or_else(PoisonError::into_inner);
+        // 印の付いた番号の資源も、表の資源と同じ待ちと解放（待てなければ漏らす）に載せる。
+        state.submissions.restore_held();
         #[cfg(feature = "fault-injection")]
         if gate_failed {
             std::mem::forget(std::mem::take(&mut state.submissions.pending));
@@ -2496,13 +2690,77 @@ impl CommandQueue for VulkanDevice {
         callback(CompletionState::Lost);
     }
 
+    /// 印の投入の完了を、投入済みの表の錠を握ったまま `vkWaitForFences` で待つ。
+    ///
+    /// 錠の中で、回収 → ロスト済み（呼んだ時点の世代の `DeviceLost`）→ 別 device（`DeviceMismatch`）→ 世代違い（印の世代の
+    /// `DeviceLost`）→ 払い出していない番号（待たずに `InvalidArgument`）→ 待ちの失敗の印（記録した値）→ 失敗の集合
+    /// （`DeviceLost`）→ 回収済み（`Ok`）の順に照らし、どれにも当たらなければ待つ。`None` は締め切りなし。
+    /// feature `fault-injection` のビルドは `WAIT_SLICE` 以下の小分けで待ち、小分けの前ごとに門の見張りが残した失敗を見て、
+    /// 残っていれば `wait_blocking` の名前の `BackendFailure` を返す（印は付けない）。ほかのビルドは 1 回で待つ。
+    /// 待った後は、完了なら回収して `Ok`、`TIMEOUT` は `Timeout`、`ERROR_DEVICE_LOST` は `DeviceLost`、ほかの失敗は
+    /// `BackendFailure` を返して番号に印を付ける（印を付けるかは `WaitFailure` の型で決める）。印の付いた番号の資源は
+    /// 表から外して `Drop` まで持ち、後ろの番号の回収は続ける。
     #[cfg(feature = "native-blocking-wait")]
     fn wait_blocking(
         &self,
-        _token: SubmitToken,
-        _timeout: Option<std::time::Duration>,
+        token: SubmitToken,
+        timeout: Option<std::time::Duration>,
     ) -> Result<(), ContractError> {
-        Err(unsupported("wait_blocking"))
+        let mut state = self.lock_submit();
+        let generation = self.current_generation();
+        self.reclaim_submitted(&mut state);
+        #[cfg(feature = "fault-injection")]
+        let lost = self.lost.is_lost();
+        #[cfg(not(feature = "fault-injection"))]
+        let lost = false;
+        check_wait_token(lost, &token, self.id, generation)?;
+        let sequence = token.sequence;
+        match state.submissions.wait_step(sequence, generation) {
+            WaitStep::Unissued { last } => return Err(unissued_wait_error(sequence, last)),
+            WaitStep::Failed(error) => return Err(error),
+            WaitStep::Done => return Ok(()),
+            WaitStep::Wait => {}
+        }
+        let (Some(device), Some(fence)) = (
+            &self.native.device,
+            state.submissions.pending.get(&sequence).map(|s| s.fence),
+        ) else {
+            return Err(ContractError::BackendFailure {
+                op: "wait_blocking",
+                backend: BACKEND,
+                detail: "device is not available".into(),
+            });
+        };
+        // SAFETY: `fence` はこの device から作り、投入済みの表が持つ fence。表から外して破棄するのは、同じ錠の中の回収と
+        // `&mut self` の `Drop` だけで、この呼び出しは錠（`state`）を握ったまま待つので、待つ間に破棄されない。device の中の
+        // スレッドは門の見張りだけで、門の錠しか取らない（錠の順は投入の表、次に門）。fence の配列は呼び出しの間だけ
+        // 生きる局所の値で、要素は 1 つ。待ちは fence を変えず、queue と command pool には触らない。
+        let wait_once = |nanos: u64| unsafe { device.wait_for_fences(&[fence], true, nanos) };
+        #[cfg(not(feature = "fault-injection"))]
+        let result = wait_fence_result(wait_once(wait_timeout_nanos(timeout)), generation);
+        #[cfg(feature = "fault-injection")]
+        let result = wait_in_slices(
+            timeout,
+            WAIT_SLICE,
+            generation,
+            || {
+                let gate = self.gate.lock().unwrap_or_else(PoisonError::into_inner);
+                gate_expiry_failure(&gate, "wait_blocking")
+            },
+            wait_once,
+            std::time::Instant::now,
+        );
+        match result {
+            Ok(()) => {
+                self.reclaim_submitted(&mut state);
+                Ok(())
+            }
+            Err(WaitFailure::Marked(error)) => {
+                state.submissions.mark_wait_failure(sequence, error.clone());
+                Err(error)
+            }
+            Err(WaitFailure::Unmarked(error)) => Err(error),
+        }
     }
 
     fn dispatch_ex(
@@ -3992,6 +4250,327 @@ mod tests {
                 op: "submit(wait)",
                 backend: BackendKind::Vulkan,
             })
+        );
+    }
+}
+
+/// `wait_blocking` の待つ前の段・待ちの結果の写し・小分けの待ち・待ちの失敗の印の試験。device に触らない。
+#[cfg(test)]
+mod wait_value_tests {
+    use super::*;
+    use std::cell::{Cell, RefCell};
+    use std::time::{Duration, Instant};
+
+    /// 投入済みの表の試験用の偽の資源。2 つ目の値が `classify` の答え。
+    #[derive(Debug, PartialEq, Eq)]
+    struct FakeGroup(u32, GroupState);
+
+    fn fake_state(group: &FakeGroup) -> GroupState {
+        group.1
+    }
+
+    fn other_failure() -> ContractError {
+        ContractError::BackendFailure {
+            op: "wait_for_fences",
+            backend: BACKEND,
+            detail: "ERROR_OUT_OF_HOST_MEMORY".into(),
+        }
+    }
+
+    fn gate_failure() -> ContractError {
+        ContractError::BackendFailure {
+            op: "wait_blocking",
+            backend: BACKEND,
+            detail: "gate expiry signal_semaphore: ERROR_DEVICE_LOST".into(),
+        }
+    }
+
+    /// `wait_in_slices` を偽の時計で流す。`answers` を順に返し、尽きたら `TIMEOUT`。待った時間だけ時計を進める。
+    /// 返す値と、`wait_once` に渡した待ちの時間（ナノ秒）の列と、`gate_failure` を呼んだ回数。
+    fn run_slices(
+        timeout: Option<Duration>,
+        answers: Vec<Result<(), vk::Result>>,
+        gate_fails_at: Option<usize>,
+    ) -> (Result<(), WaitFailure>, Vec<u64>, usize) {
+        let start = Instant::now();
+        let elapsed = Cell::new(Duration::ZERO);
+        let waits = RefCell::new(Vec::new());
+        let gates = Cell::new(0_usize);
+        let mut answers = answers.into_iter();
+        let result = wait_in_slices(
+            timeout,
+            Duration::from_millis(50),
+            4,
+            || {
+                gates.set(gates.get() + 1);
+                if gate_fails_at == Some(gates.get()) {
+                    Err(gate_failure())
+                } else {
+                    Ok(())
+                }
+            },
+            |nanos| {
+                waits.borrow_mut().push(nanos);
+                elapsed.set(elapsed.get() + Duration::from_nanos(nanos));
+                answers.next().unwrap_or(Err(vk::Result::TIMEOUT))
+            },
+            || start + elapsed.get(),
+        );
+        (result, waits.into_inner(), gates.get())
+    }
+
+    #[test]
+    fn wait_step_rejects_zero_and_unissued_numbers_with_the_last_issued_number() {
+        let mut table = Submissions::<FakeGroup>::new();
+        assert_eq!(table.wait_step(0, 1), WaitStep::Unissued { last: 0 });
+        assert_eq!(table.wait_step(1, 1), WaitStep::Unissued { last: 0 });
+        let _ = table.issue(|| Ok(FakeGroup(1, GroupState::Pending)));
+        assert_eq!(table.wait_step(0, 1), WaitStep::Unissued { last: 1 });
+        assert_eq!(table.wait_step(2, 1), WaitStep::Unissued { last: 1 });
+        assert_eq!(table.wait_step(u64::MAX, 1), WaitStep::Unissued { last: 1 });
+    }
+
+    #[test]
+    fn wait_step_covers_pending_reclaimed_failed_and_marked_numbers() {
+        let mut table = Submissions::<FakeGroup>::new();
+        let _ = table.issue(|| Ok(FakeGroup(1, GroupState::Completed)));
+        let _ = table.issue(|| Ok(FakeGroup(2, GroupState::Failed)));
+        let _ = table.issue(|| Ok(FakeGroup(3, GroupState::Pending)));
+        let _ = table.issue(|| Ok(FakeGroup(4, GroupState::Pending)));
+        table.reclaim(fake_state, |_| {});
+        assert_eq!(table.wait_step(1, 5), WaitStep::Done);
+        assert_eq!(
+            table.wait_step(2, 5),
+            WaitStep::Failed(ContractError::DeviceLost { generation: 5 })
+        );
+        assert_eq!(table.wait_step(3, 5), WaitStep::Wait);
+        table.mark_wait_failure(4, other_failure());
+        assert_eq!(table.wait_step(4, 5), WaitStep::Failed(other_failure()));
+    }
+
+    #[test]
+    fn a_marked_number_keeps_the_first_value_and_reads_as_lost() {
+        let mut table = Submissions::<FakeGroup>::new();
+        let _ = table.issue(|| Ok(FakeGroup(1, GroupState::Pending)));
+        table.mark_wait_failure(1, other_failure());
+        table.mark_wait_failure(1, ContractError::Timeout);
+        assert_eq!(table.wait_step(1, 1), WaitStep::Failed(other_failure()));
+        assert_eq!(table.state_of(1, fake_state), CompletionState::Lost);
+    }
+
+    #[test]
+    fn a_marked_number_is_held_aside_and_later_numbers_are_reclaimed() {
+        let mut table = Submissions::<FakeGroup>::new();
+        let _ = table.issue(|| Ok(FakeGroup(1, GroupState::Completed)));
+        let _ = table.issue(|| Ok(FakeGroup(2, GroupState::Completed)));
+        let _ = table.issue(|| Ok(FakeGroup(3, GroupState::Completed)));
+        table.mark_wait_failure(2, other_failure());
+        let mut released = Vec::new();
+        table.reclaim(fake_state, |group| released.push(group.0));
+        assert_eq!(released, vec![1, 3]);
+        assert_eq!(table.watermark, 3);
+        assert_eq!(table.pending.len(), 0);
+        assert_eq!(table.held.keys().copied().collect::<Vec<_>>(), vec![2]);
+        assert_eq!(table.state_of(2, fake_state), CompletionState::Lost);
+        assert_eq!(table.wait_step(2, 1), WaitStep::Failed(other_failure()));
+        assert_eq!(table.state_of(3, fake_state), CompletionState::Complete);
+        assert_eq!(table.wait_step(3, 1), WaitStep::Done);
+    }
+
+    #[test]
+    fn held_resources_return_to_the_table_for_drop() {
+        let mut table = Submissions::<FakeGroup>::new();
+        let _ = table.issue(|| Ok(FakeGroup(1, GroupState::Pending)));
+        let _ = table.issue(|| Ok(FakeGroup(2, GroupState::Pending)));
+        table.mark_wait_failure(1, other_failure());
+        assert_eq!(table.pending.keys().copied().collect::<Vec<_>>(), vec![2]);
+        table.restore_held();
+        assert_eq!(
+            table.pending.keys().copied().collect::<Vec<_>>(),
+            vec![1, 2]
+        );
+        assert!(table.held.is_empty());
+    }
+
+    #[test]
+    fn the_pre_wait_check_puts_lost_before_the_owner_check() {
+        let foreign_stale = SubmitToken::__backend_new(1, 1, 8);
+        assert_eq!(
+            check_wait_token(true, &foreign_stale, 7, 2),
+            Err(ContractError::DeviceLost { generation: 2 })
+        );
+        assert_eq!(
+            check_wait_token(false, &foreign_stale, 7, 2),
+            Err(ContractError::DeviceMismatch)
+        );
+        let stale = SubmitToken::__backend_new(1, 1, 7);
+        assert_eq!(
+            check_wait_token(false, &stale, 7, 2),
+            Err(ContractError::DeviceLost { generation: 1 })
+        );
+        let own = SubmitToken::__backend_new(2, 1, 7);
+        assert_eq!(check_wait_token(false, &own, 7, 2), Ok(()));
+    }
+
+    #[test]
+    fn the_unissued_error_names_the_requested_and_last_numbers() {
+        assert_eq!(
+            unissued_wait_error(9, 3),
+            ContractError::InvalidArgument(
+                "wait_blocking: sequence 9 was not returned by submit on this device (last returned: 3)"
+                    .into()
+            )
+        );
+    }
+
+    #[test]
+    fn the_timeout_becomes_nanoseconds_and_saturates() {
+        assert_eq!(wait_timeout_nanos(None), u64::MAX);
+        assert_eq!(
+            wait_timeout_nanos(Some(Duration::from_millis(100))),
+            100_000_000
+        );
+        assert_eq!(wait_timeout_nanos(Some(Duration::ZERO)), 0);
+        assert_eq!(wait_timeout_nanos(Some(Duration::MAX)), u64::MAX);
+    }
+
+    #[test]
+    fn the_fence_wait_result_maps_to_contract_values() {
+        assert_eq!(wait_fence_result(Ok(()), 3), Ok(()));
+        assert_eq!(
+            wait_fence_result(Err(vk::Result::TIMEOUT), 3),
+            Err(WaitFailure::Unmarked(ContractError::Timeout))
+        );
+        assert_eq!(
+            wait_fence_result(Err(vk::Result::ERROR_DEVICE_LOST), 3),
+            Err(WaitFailure::Unmarked(ContractError::DeviceLost {
+                generation: 3
+            }))
+        );
+        assert_eq!(
+            wait_fence_result(Err(vk::Result::ERROR_OUT_OF_HOST_MEMORY), 3),
+            Err(WaitFailure::Marked(other_failure()))
+        );
+        for other in [
+            vk::Result::ERROR_OUT_OF_DEVICE_MEMORY,
+            vk::Result::ERROR_UNKNOWN,
+        ] {
+            assert_eq!(
+                wait_fence_result(Err(other), 3),
+                Err(WaitFailure::Marked(ContractError::BackendFailure {
+                    op: "wait_for_fences",
+                    backend: BACKEND,
+                    detail: format!("{other:?}"),
+                }))
+            );
+        }
+    }
+
+    #[test]
+    fn each_slice_is_capped_by_the_slice_and_the_remaining_time() {
+        let slice = Duration::from_millis(50);
+        assert_eq!(WAIT_SLICE, slice);
+        assert_eq!(wait_slice_nanos(None, slice), 50_000_000);
+        assert_eq!(
+            wait_slice_nanos(Some(Duration::from_millis(80)), slice),
+            50_000_000
+        );
+        assert_eq!(
+            wait_slice_nanos(Some(Duration::from_millis(10)), slice),
+            10_000_000
+        );
+        assert_eq!(wait_slice_nanos(Some(Duration::ZERO), slice), 0);
+    }
+
+    #[test]
+    fn sliced_waits_time_out_when_a_slice_reaches_the_deadline() {
+        assert_eq!(
+            run_slices(Some(Duration::from_millis(120)), vec![], None),
+            (
+                Err(WaitFailure::Unmarked(ContractError::Timeout)),
+                vec![50_000_000, 50_000_000, 20_000_000],
+                3
+            )
+        );
+        assert_eq!(
+            run_slices(Some(Duration::ZERO), vec![], None),
+            (
+                Err(WaitFailure::Unmarked(ContractError::Timeout)),
+                vec![0],
+                1
+            )
+        );
+    }
+
+    #[test]
+    fn sliced_waits_without_a_limit_continue_until_the_fence_signals() {
+        let answers = vec![
+            Err(vk::Result::TIMEOUT),
+            Err(vk::Result::TIMEOUT),
+            Err(vk::Result::TIMEOUT),
+            Ok(()),
+        ];
+        assert_eq!(
+            run_slices(None, answers, None),
+            (Ok(()), vec![50_000_000; 4], 4)
+        );
+    }
+
+    #[test]
+    fn a_gate_failure_between_slices_ends_the_wait_with_its_value() {
+        assert_eq!(
+            run_slices(None, vec![], Some(3)),
+            (
+                Err(WaitFailure::Unmarked(gate_failure())),
+                vec![50_000_000; 2],
+                3
+            )
+        );
+    }
+
+    #[test]
+    fn a_gate_failure_before_the_first_slice_returns_without_waiting() {
+        assert_eq!(
+            run_slices(Some(Duration::from_secs(5)), vec![], Some(1)),
+            (Err(WaitFailure::Unmarked(gate_failure())), vec![], 1)
+        );
+    }
+
+    #[test]
+    fn sliced_waits_map_lost_and_other_failures_like_a_single_wait() {
+        assert_eq!(
+            run_slices(None, vec![Err(vk::Result::ERROR_DEVICE_LOST)], None),
+            (
+                Err(WaitFailure::Unmarked(ContractError::DeviceLost {
+                    generation: 4
+                })),
+                vec![50_000_000],
+                1
+            )
+        );
+        assert_eq!(
+            run_slices(
+                Some(Duration::from_secs(1)),
+                vec![
+                    Err(vk::Result::TIMEOUT),
+                    Err(vk::Result::ERROR_OUT_OF_HOST_MEMORY)
+                ],
+                None
+            ),
+            (
+                Err(WaitFailure::Marked(other_failure())),
+                vec![50_000_000; 2],
+                2
+            )
+        );
+    }
+
+    #[test]
+    fn a_deadline_that_cannot_be_represented_waits_without_a_limit() {
+        let answers = vec![Err(vk::Result::TIMEOUT), Ok(())];
+        assert_eq!(
+            run_slices(Some(Duration::MAX), answers, None),
+            (Ok(()), vec![50_000_000; 2], 2)
         );
     }
 }
