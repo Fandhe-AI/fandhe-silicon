@@ -22,6 +22,10 @@
 //! 記録の操作は `Unsupported` なので、投入する command buffer は何も記録しない。device の破棄は queue の仕事を
 //! 待ってから投入済みの fence と command buffer を解放する（TASK-598 のポインタ。説明は `docs/vulkan-command-submit.md`）。
 //!
+//! 表示先の鍵 `FEATURE_SURFACE` は 3 行の表と別の 1 行の表で答え、`limits()` の 3 項目（確保の上限・dispatch の
+//! 次元の上限・テクスチャの大きさの上限）は `request` の中で読んだ物理 device の上限から組み立てる
+//! （TASK-180 のポインタ。説明は `docs/vulkan-capability-list.md`）。
+//!
 //! spec との対応: TASK-5（ポインタ表記）。
 
 #[cfg(feature = "test-support")]
@@ -40,7 +44,7 @@ use fandhe_silicon_core::capability::{
     BackendKind, Capabilities, CapabilityEvidence, CapabilityLevel, CapabilityQuery, FeatureId,
     LimitsTable,
 };
-use fandhe_silicon_core::capability_table::{FeatureRow, query_from_table};
+use fandhe_silicon_core::capability_table::{FeatureRow, find_row, query_from_table};
 use fandhe_silicon_core::device::{
     __backend_next_device_id, Device, DeviceDiagnostics, DeviceOwnership, DeviceProvider,
     DeviceRequest, Profile,
@@ -57,7 +61,7 @@ use fandhe_silicon_core::execution::{
 #[cfg(feature = "fault-injection")]
 use fandhe_silicon_core::fault::FaultHooks;
 use fandhe_silicon_core::feature_key::{
-    FEATURE_MAPPABLE_PRIMARY_BUFFERS, FEATURE_SUBGROUP, FEATURE_SUBGROUP_BARRIER,
+    FEATURE_MAPPABLE_PRIMARY_BUFFERS, FEATURE_SUBGROUP, FEATURE_SUBGROUP_BARRIER, FEATURE_SURFACE,
 };
 use fandhe_silicon_core::memory::{
     BufferHandle, BufferUsage, MemoryOps, UsageRole, validate_allocation_size,
@@ -524,9 +528,14 @@ enum VulkanRule {
     Subgroup,
     /// 版と subgroup の性質によらず、常に `S1`（根拠なし）。
     NotYetUsable,
+    /// 版と subgroup の性質によらず、常に `Unsupported`・`NotSupported`（根拠は `evidence`）。
+    NotSupported {
+        evidence: Option<CapabilityEvidence>,
+    },
 }
 
-/// Vulkan の能力の表。行の無い鍵は `UNLISTED_FEATURE_QUERY` になる。
+/// Vulkan の能力の表。この表と `VULKAN_SURFACE_TABLE` のどちらにも行の無い鍵は、`vulkan_capability_of` が
+/// `UNLISTED_FEATURE_QUERY` を返す。
 static VULKAN_FEATURE_TABLE: [FeatureRow<VulkanRule>; 3] = [
     FeatureRow {
         feature: FEATURE_SUBGROUP,
@@ -544,6 +553,13 @@ static VULKAN_FEATURE_TABLE: [FeatureRow<VulkanRule>; 3] = [
         source: "Vulkan: vkMapMemory (HOST_VISIBLE | HOST_COHERENT memory type)",
     },
 ];
+
+/// 表示先の鍵だけの表。`vulkan_capability_of` が、3 行の表に行の無い鍵のときに引く。
+static VULKAN_SURFACE_TABLE: [FeatureRow<VulkanRule>; 1] = [FeatureRow {
+    feature: FEATURE_SURFACE,
+    rule: VulkanRule::NotSupported { evidence: None },
+    source: "Vulkan: VK_KHR_surface, VK_KHR_swapchain",
+}];
 
 /// 根拠が実行時の問合せで、`S1` か `Unsupported`（`NotSupported`）の値。
 fn runtime_decided(supported: bool) -> CapabilityQuery {
@@ -585,6 +601,11 @@ fn evaluate(rule: &VulkanRule, snapshot: Option<&CapabilitySnapshot>) -> Capabil
             unsupported_reason: None,
             evidence: None,
         },
+        VulkanRule::NotSupported { evidence } => CapabilityQuery {
+            level: CapabilityLevel::Unsupported,
+            unsupported_reason: Some(UnsupportedReason::NotSupported),
+            evidence,
+        },
     }
 }
 
@@ -594,9 +615,23 @@ fn vulkan_capability_of(
     snapshot: Option<&CapabilitySnapshot>,
     feature: FeatureId,
 ) -> CapabilityQuery {
-    query_from_table(&VULKAN_FEATURE_TABLE, feature, |rule| {
-        evaluate(rule, snapshot)
-    })
+    let table: &[FeatureRow<VulkanRule>] = if find_row(&VULKAN_FEATURE_TABLE, feature).is_some() {
+        &VULKAN_FEATURE_TABLE
+    } else {
+        &VULKAN_SURFACE_TABLE
+    };
+    query_from_table(table, feature, |rule| evaluate(rule, snapshot))
+}
+
+/// `request` の中で読んだ値から `limits()` の 3 項目を組み立てる純粋な関数。下位の API を呼ばない。
+/// `open_device` から呼ばれ、確保の上限は引数のまま、dispatch の次元の上限とテクスチャの大きさの上限は
+/// 物理 device の `maxComputeWorkGroupCount`・`maxImageDimension2D` を読む。
+fn limits_table(max_buffer_bytes: u64, limits: &vk::PhysicalDeviceLimits) -> LimitsTable {
+    LimitsTable {
+        max_buffer_bytes,
+        max_dispatch_dims: limits.max_compute_work_group_count,
+        max_texture_size: limits.max_image_dimension2_d,
+    }
 }
 
 /// 版が 1.3 以上か（`maxBufferSize` を core の性質として読める門）。variant が 0 以外は偽。
@@ -1439,7 +1474,7 @@ struct VulkanDevice {
     adapter_name: String,
     limits: LimitsTable,
     /// 能力の判定の材料。`open_device` が返す device は、版が 1.1 未満でも常に `Some`（版の問合せの失敗は
-    /// `request` が失敗を返す）。`None` は表の関数へ直に渡したときだけ現れ、表の 3 行が `S0` になる。
+    /// `request` が失敗を返す）。`None` は表の関数へ直に渡したときだけ現れ、表の 3 行と表示先の鍵が `S0` になる。
     capabilities: Option<CapabilitySnapshot>,
     /// instance の作成で `ApplicationInfo::api_version` に渡した値。試験が、渡した版を独立の期待値と照らすために持つ。
     #[cfg(test)]
@@ -1668,11 +1703,7 @@ fn open_device(req: &DeviceRequest) -> Result<VulkanDevice, ContractError> {
             }
         },
     );
-    let limits = LimitsTable {
-        max_buffer_bytes: buffer_limits.max_buffer_bytes,
-        max_dispatch_dims: properties.limits.max_compute_work_group_count,
-        max_texture_size: 0,
-    };
+    let limits = limits_table(buffer_limits.max_buffer_bytes, &properties.limits);
 
     // SAFETY: `physical` はこの instance の物理 device。戻り値は値で受け、ポインタを持ち越さない。
     let memory_properties = unsafe {
@@ -3162,6 +3193,74 @@ mod tests {
                 Ok(())
             );
         }
+    }
+
+    // --- TASK-180: 表示先の鍵と `limits()` の 3 項目（device の要らない試験） ---
+
+    /// 表示先の鍵は 3 行の表に行が無い。
+    #[test]
+    fn surface_key_has_no_row_in_the_feature_table() {
+        assert!(find_row(&VULKAN_FEATURE_TABLE, FEATURE_SURFACE).is_none());
+        assert!(find_row(&VULKAN_SURFACE_TABLE, FEATURE_SURFACE).is_some());
+    }
+
+    /// 捕捉のあるどの値でも、表示先の鍵は `Unsupported`・`NotSupported`・根拠なし。
+    #[test]
+    fn surface_key_is_not_supported_for_every_capture() {
+        for s in snapshots().into_iter().flatten() {
+            assert_eq!(
+                vulkan_capability_of(Some(&s), FEATURE_SURFACE),
+                CapabilityQuery {
+                    level: CapabilityLevel::Unsupported,
+                    unsupported_reason: Some(UnsupportedReason::NotSupported),
+                    evidence: None,
+                }
+            );
+        }
+    }
+
+    /// 捕捉が無いとき、表示先の鍵は `S0`・理由なし・根拠なし。
+    #[test]
+    fn surface_key_is_s0_without_a_capture() {
+        assert_eq!(
+            vulkan_capability_of(None, FEATURE_SURFACE),
+            CapabilityQuery {
+                level: CapabilityLevel::S0,
+                unsupported_reason: None,
+                evidence: None,
+            }
+        );
+    }
+
+    /// 表示先の鍵の値は、捕捉が無い場合を含めて共通の規則の検査を通る。
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn surface_key_passes_the_common_checks() {
+        use fandhe_silicon_core::capability_rule::check_query;
+        for s in snapshots() {
+            check_query(
+                FEATURE_SURFACE,
+                vulkan_capability_of(s.as_ref(), FEATURE_SURFACE),
+            )
+            .unwrap_or_else(|e| panic!("{e:?}"));
+        }
+    }
+
+    /// `limits()` の 3 項目は、渡した確保の上限と物理 device の 2 つの上限だけから決まる。
+    #[test]
+    fn limit_values_come_from_the_physical_device_limits() {
+        let physical = vk::PhysicalDeviceLimits {
+            max_image_dimension2_d: 16384,
+            max_compute_work_group_count: [65535, 32768, 1024],
+            max_image_dimension1_d: 111,
+            max_image_dimension3_d: 222,
+            max_storage_buffer_range: 333,
+            ..Default::default()
+        };
+        let table = limits_table(4096, &physical);
+        assert_eq!(table.max_buffer_bytes, 4096);
+        assert_eq!(table.max_dispatch_dims, [65535, 32768, 1024]);
+        assert_eq!(table.max_texture_size, 16384);
     }
 
     // --- TASK-327: 確保の上限・メモリ型・旗・再利用の一覧（device の要らない試験） ---
