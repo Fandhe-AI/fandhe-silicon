@@ -686,7 +686,7 @@ enum AllocationCountPlan {
 
 /// `maxMemoryAllocationCount` に照らし、新しく `vkAllocateMemory` を呼んでよいかを決める純粋関数。
 ///
-/// `in_use` は表にあるバッファの数、`pooled` は再利用の一覧の数で、どちらも 1 件に 1 つの `VkDeviceMemory` を持つ。
+/// `in_use` は表にあるバッファの数と解放を保留中のバッファの数の和（保留中も `VkDeviceMemory` を持つ）、`pooled` は再利用の一覧の数で、どちらも 1 件に 1 つの `VkDeviceMemory` を持つ。
 /// `allocate` が新規に確保する前に呼ぶ。
 fn plan_allocation_count(in_use: usize, pooled: usize, max_count: u32) -> AllocationCountPlan {
     let max = usize::try_from(max_count).unwrap_or(usize::MAX);
@@ -1035,6 +1035,11 @@ impl<B> PendingReleases<B> {
         finished
     }
 
+    /// 積んである項目の数。
+    fn len(&self) -> usize {
+        self.items.len()
+    }
+
     /// 積んである項目が無いか。
     fn is_empty(&self) -> bool {
         self.items.is_empty()
@@ -1166,8 +1171,8 @@ fn check_transfer_alignment(op: &str, offsets: &[u64], size: u64) -> Result<(), 
 
 /// `copy_buffer_to_buffer` の記録の時点の照らし。device に触らない。
 ///
-/// 照らす順は、device（元 → 先）・世代と表と大きさ（元 → 先）・用途（元 → 先）・範囲（元 → 先）・整列・
-/// 同じバッファの拒否・長さ 0。各行は両方のバッファに当ててから次の行へ進む。通って長さが 0 なら `Ok(None)`
+/// 照らす順は、device（元と先の両方）・元の世代と表と大きさ・先の世代と表と大きさ・用途（元 → 先）・範囲（元 → 先）・整列・
+/// 同じバッファの拒否・長さ 0。device の行だけが両方に先に当たり、元の世代・表・大きさの全部が先より前。通って長さが 0 なら `Ok(None)`
 /// （記録の列に足さない）。
 fn check_copy_record(
     src: TransferOperand,
@@ -2785,7 +2790,7 @@ impl MemoryOps for VulkanDevice {
             None => {
                 let slot = buffers.next_slot.checked_add(1).ok_or(exhausted.clone())?;
                 match plan_allocation_count(
-                    buffers.map.len(),
+                    buffers.map.len().saturating_add(buffers.pending.len()),
                     buffers.pool.len(),
                     self.max_memory_allocation_count,
                 ) {
@@ -3126,8 +3131,16 @@ impl VulkanDevice {
             return GroupState::Failed;
         };
         // SAFETY: `fence` はこの device から作った、まだ破棄していない fence（表が持つ間は破棄しない）。
-        // 状態の取得は fence を変えず、queue には触らない。
-        let status = unsafe { device.get_fence_status(submitted.fence) };
+        // 状態の取得と待ち時間 0 の待ちは fence を変えず、queue には触らない。完了を見たら待ちを 1 回通し、
+        // host が GPU の書き込みを読む前に fence の待ちとして取得する。
+        let status = unsafe {
+            match device.get_fence_status(submitted.fence) {
+                Ok(true) => device
+                    .wait_for_fences(&[submitted.fence], true, 0)
+                    .map(|()| true),
+                other => other,
+            }
+        };
         group_state_of(status)
     }
 
@@ -4395,6 +4408,11 @@ mod tests {
         assert_eq!(plan_allocation_count(4, 3, 4), Exhausted);
         assert_eq!(plan_allocation_count(5, 0, 4), Exhausted);
         assert_eq!(plan_allocation_count(0, 0, 0), Exhausted);
+        // 表の 2 件と解放を保留中の 2 件（メモリを持ったまま）を足して上限に達する。
+        assert_eq!(
+            plan_allocation_count(2usize.saturating_add(2), 0, 4),
+            Exhausted
+        );
     }
 
     /// 一覧の `len` は入れた数と取り出した数に従う。
