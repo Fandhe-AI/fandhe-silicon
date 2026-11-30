@@ -57,7 +57,8 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 ### 見張りのスレッド
 
 - 名前は `vulkan-gate-expiry`。`GATE_EXPIRY`（500 ms）だけ眠り、門の錠だけを取る
-- 値の門が閉じたままなら、その値まで CPU から signal する。signal の失敗は捨てる
+- 値の門が閉じたままなら、その値まで CPU から signal する。失敗したときは 20 ms 空けて最大 3 回まで試す
+- 3 回とも失敗したときは最後の失敗を門の錠の中の `expiry_failure` に残す。残っている間は、後続の `arm_gate`・`open_gate`・投入が `BackendFailure` を返す
 
 ### Drop
 
