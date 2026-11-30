@@ -70,6 +70,9 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 | 試験 | 確かめること |
 | ---- | ------------ |
+| `retry_gate_signal_stops_at_the_first_success` | 2 回目で成功する signal は、2 回呼んで `Ok(())` |
+| `retry_gate_signal_returns_the_last_failure_after_the_limit` | 3 回とも失敗する signal は、3 回呼んで最後の失敗を返す |
+| `gate_expiry_failure_is_reported_as_a_backend_failure` | `expiry_failure` が無ければ `Ok`。残っていれば `BackendFailure { op: "arm_gate", .. }` |
 | `gate_values_without_an_arm_wait_for_nothing` | 仕込まなければ `next_wait` は `Ok(None)` |
 | `gate_values_arm_twice_make_one_gate_and_issue_clears_the_arm` | 2 回の `arm` は `Ok(Some(1))`。`issue(1)` で `Ok(None)`、次の `arm` で `Ok(Some(2))` |
 | `gate_values_skip_keeps_the_arm_and_consumes_the_value` | `skip(1)` の後の `next_wait` は `Ok(Some(2))` |
