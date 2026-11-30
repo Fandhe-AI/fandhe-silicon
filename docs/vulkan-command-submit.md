@@ -260,3 +260,12 @@ make deny (cargo-deny): success
 | 3/5 | 複数の記録先の一括投入 | #8545 |
 | 4/5 | 投入の device の要る試験 | #8546 |
 | 5/5 | 完了の条件の確かめ | #8547 |
+
+## 今の値の補い（base 3fa3b4d）
+
+上の節の値のうち、TASK-332 の 1/3 で変わったもの。上の節の表の行は作成時の記録のまま書き換えず、現行の値はこの節だけに書く。所在の詳細は [vulkan-fault-gate](vulkan-fault-gate.md)。
+
+| 節と値 | 今の値 | 確かめ方 |
+| ------ | ------ | -------- |
+| 「記録先の集合と submit（1/5）」の `submit` の節の「待ちのセマフォは無い」の行 | feature `fault-injection` のビルドで門を仕込んだときは、門の timeline semaphore を 1 つ待つ。仕込まないときは待ちのセマフォは無いまま | `grep -n 'fn submit_empty\|fn spawn_gate_expiry' crates/contract/src/backend_vulkan.rs` |
+| 「Drop」の節 | feature `fault-injection` のビルドでは、最初に門を全部開ける。開けられなければ待たずに手放す。今の待ちと解放の後、手放していなければ門の semaphore を破棄する | `grep -n 'impl Drop for VulkanDevice' crates/contract/src/backend_vulkan.rs` |

@@ -32,6 +32,8 @@ use std::fmt;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+#[cfg(feature = "fault-injection")]
+use std::time::Duration;
 
 use ash::vk;
 use fandhe_silicon_core::capability::{
@@ -946,6 +948,185 @@ struct Buffers {
     pool: ReusePool<RawBuffer>,
 }
 
+/// 門の積んでから開けるまでの上限。投入が門を待つと、この時間が経った時点で見張りのスレッドが開ける。
+#[cfg(feature = "fault-injection")]
+const GATE_EXPIRY: Duration = Duration::from_millis(500);
+
+/// 門を張れる device か。variant が 0、実効の版が 1.2 以上、timeline semaphore の機能がある、のすべてで `true`。
+#[cfg(feature = "fault-injection")]
+fn gate_available(effective_version: u32, timeline_semaphore: bool) -> bool {
+    let (variant, major, minor, _) = version_parts(effective_version);
+    variant == 0 && (major, minor) >= (1, 2) && timeline_semaphore
+}
+
+/// 門の値の状態。device に触らず、timeline semaphore へ渡す値の進み方だけを持つ。
+///
+/// 値は 1 から始まり、積んだ投入ごとに 1 ずつ進む。門を持つ `GateInner` の錠の中でだけ変える。
+#[cfg(feature = "fault-injection")]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct GateValues {
+    /// 次に成功する投入が門を待つか。
+    armed: bool,
+    /// 投入に割り当てた最大の値。
+    issued: u64,
+    /// semaphore を signal した最大の値。下げない。
+    opened: u64,
+}
+
+#[cfg(feature = "fault-injection")]
+impl GateValues {
+    /// 門を仕込む。仕込んでいても何もしない。
+    fn arm(&mut self) {
+        self.armed = true;
+    }
+
+    /// 次の投入が待つ値。仕込みがなければ `Ok(None)`、値が尽きたら `Err(())`。仕込みは外さない。
+    fn next_wait(&self) -> Result<Option<u64>, ()> {
+        if !self.armed {
+            return Ok(None);
+        }
+        self.issued.checked_add(1).map(Some).ok_or(())
+    }
+
+    /// 値で投入が積めたとして、仕込みを外す。
+    fn issue(&mut self, value: u64) {
+        self.armed = false;
+        self.issued = value;
+    }
+
+    /// 値で投入が積めなかったとして、仕込みを残したまま値だけ使い切る。
+    fn skip(&mut self, value: u64) {
+        self.issued = value;
+    }
+
+    /// 仕込みを外し、開けていない値があれば、積んだ最大の値を返す。
+    fn open_all(&mut self) -> Option<u64> {
+        self.armed = false;
+        (self.issued > self.opened).then_some(self.issued)
+    }
+
+    /// 値の門が閉じたままなら、その値を返す。
+    fn expire(&self, value: u64) -> Option<u64> {
+        (value > self.opened).then_some(value)
+    }
+
+    /// 値まで signal したことを記録する。下げない。
+    fn opened(&mut self, value: u64) {
+        self.opened = self.opened.max(value);
+    }
+}
+
+/// 門の錠の中身。値の状態と、門の timeline semaphore とそれを作った device。
+///
+/// semaphore と device は最初の `arm_gate` で入り、`VulkanDevice` の `Drop` が錠の中で外す。
+/// 見張りのスレッドも `VulkanDevice` も、錠を握っている間だけ触る。
+#[cfg(feature = "fault-injection")]
+#[derive(Default)]
+struct GateInner {
+    values: GateValues,
+    semaphore: Option<vk::Semaphore>,
+    device: Option<ash::Device>,
+    /// 見張りのスレッドが再試行しても開けられなかったときの最後の失敗。残っている間は門の操作が `BackendFailure` を返す。
+    expiry_failure: Option<vk::Result>,
+}
+
+/// 門を自動で開ける見張りの試行の上限。
+#[cfg(feature = "fault-injection")]
+const GATE_EXPIRY_ATTEMPTS: u32 = 3;
+
+/// 見張りの再試行の間隔。
+#[cfg(feature = "fault-injection")]
+const GATE_EXPIRY_RETRY_INTERVAL: Duration = Duration::from_millis(20);
+
+/// `attempt` を成功するまで `attempts` 回まで呼び、最後の結果を返す。間に `pause` を挟む。
+#[cfg(feature = "fault-injection")]
+fn retry_gate_signal(
+    attempts: u32,
+    mut attempt: impl FnMut() -> Result<(), vk::Result>,
+    mut pause: impl FnMut(),
+) -> Result<(), vk::Result> {
+    let mut result = Ok(());
+    for n in 0..attempts {
+        if n > 0 {
+            pause();
+        }
+        result = attempt();
+        if result.is_ok() {
+            break;
+        }
+    }
+    result
+}
+
+/// 値まで門の semaphore を CPU から signal し、できたら開けた値を記録する。
+///
+/// semaphore と device がそろっていなければ何もせず `Ok`。`vkSignalSemaphore` を呼ぶのはここだけで、
+/// 呼び出し側は門の錠を握っている。
+#[cfg(feature = "fault-injection")]
+fn signal_gate(inner: &mut GateInner, value: u64) -> Result<(), vk::Result> {
+    let (Some(semaphore), Some(device)) = (inner.semaphore, inner.device.as_ref()) else {
+        return Ok(());
+    };
+    let info = vk::SemaphoreSignalInfo::default()
+        .semaphore(semaphore)
+        .value(value);
+    // SAFETY: `semaphore` は同じ device から timeline の型で作ったもので、`Drop` が門の錠の中で外すまで破棄しない。
+    // `device` も同じ錠の中で外すまで生きている。呼び出し側は `values.expire`・`values.open_all` が返した値、つまり
+    // signal した最大の値より大きい値だけを渡し、この semaphore に GPU の signal の操作は積まないので、
+    // 今の値より大きい条件を満たす。呼び出しは門の錠を握っている間だけで、`info` は呼び出しの間だけ生きる局所の値。
+    unsafe { device.signal_semaphore(&info) }?;
+    inner.values.opened(value);
+    Ok(())
+}
+
+/// 見張りが残した失敗があれば `op` の名前の `BackendFailure` にする。
+#[cfg(feature = "fault-injection")]
+fn gate_expiry_failure(inner: &GateInner, op: &'static str) -> Result<(), ContractError> {
+    match inner.expiry_failure {
+        Some(e) => Err(ContractError::BackendFailure {
+            op,
+            backend: BACKEND,
+            detail: format!("gate expiry signal_semaphore: {e:?}"),
+        }),
+        None => Ok(()),
+    }
+}
+
+/// 積んでから `GATE_EXPIRY` 経つと値の門を開けるスレッドを起こす。
+///
+/// スレッドは眠った後、門の錠だけを取る。開ける失敗は有限回再試行し、それでも失敗なら門の錠の中に残して
+/// 以降の門の操作（`arm_gate`・`open_gate`・投入）が `BackendFailure` で知らせる。起こせなければ `call` の名前の `BackendFailure`。
+#[cfg(feature = "fault-injection")]
+fn spawn_gate_expiry(
+    gate: &Arc<Mutex<GateInner>>,
+    value: u64,
+    call: &'static str,
+) -> Result<(), ContractError> {
+    let gate = Arc::clone(gate);
+    std::thread::Builder::new()
+        .name("vulkan-gate-expiry".into())
+        .spawn(move || {
+            std::thread::sleep(GATE_EXPIRY);
+            let mut inner = gate.lock().unwrap_or_else(PoisonError::into_inner);
+            if inner.values.expire(value).is_some() {
+                let result = retry_gate_signal(
+                    GATE_EXPIRY_ATTEMPTS,
+                    || signal_gate(&mut inner, value),
+                    || std::thread::sleep(GATE_EXPIRY_RETRY_INTERVAL),
+                );
+                if let Err(e) = result {
+                    inner.expiry_failure = Some(e);
+                }
+            }
+        })
+        .map(|_| ())
+        .map_err(|e| ContractError::BackendFailure {
+            op: call,
+            backend: BACKEND,
+            detail: format!("gate expiry thread could not start: {e}"),
+        })
+}
+
 /// native のハンドルの持ち主。`Drop` が子から順に解放する。
 ///
 /// instance を作った時点で作り、device・command pool は作れた順に埋める。`request` の途中で失敗しても
@@ -1281,6 +1462,12 @@ struct VulkanDevice {
     /// 模擬のロストの状態（feature `fault-injection` のビルドだけ）。
     #[cfg(feature = "fault-injection")]
     lost: LostState,
+    /// 試験用の門（feature `fault-injection` のビルドだけ）。錠の順は投入の表、次にこの錠。
+    #[cfg(feature = "fault-injection")]
+    gate: Arc<Mutex<GateInner>>,
+    /// 門を張れる device か。`open_device` が定める。
+    #[cfg(feature = "fault-injection")]
+    gate_available: bool,
     native: Native,
 }
 
@@ -1288,10 +1475,26 @@ impl Drop for VulkanDevice {
     /// 投入済みの fence と command buffer を queue の仕事を待ってから解放し、続けて表に残るバッファ（`free` されなかったもの）と
     /// 再利用の一覧のバッファを、`Native` が device を破棄する前に解放する。
     fn drop(&mut self) {
+        // 待つ前に門を全部開け、門の semaphore と device を錠から外す。開けられなければ待たずに手放す。
+        #[cfg(feature = "fault-injection")]
+        let (gate_semaphore, gate_failed) = {
+            let mut gate = self.gate.lock().unwrap_or_else(PoisonError::into_inner);
+            let failed = match gate.values.open_all() {
+                Some(value) => signal_gate(&mut gate, value).is_err(),
+                None => false,
+            };
+            gate.device = None;
+            (gate.semaphore.take(), failed)
+        };
         let state = self
             .submit
             .get_mut()
             .unwrap_or_else(PoisonError::into_inner);
+        #[cfg(feature = "fault-injection")]
+        if gate_failed {
+            std::mem::forget(std::mem::take(&mut state.submissions.pending));
+            self.native.leak = true;
+        }
         if !state.submissions.pending.is_empty()
             && let Some(device) = &self.native.device
         {
@@ -1334,6 +1537,15 @@ impl Drop for VulkanDevice {
             for raw in raws {
                 destroy_raw_buffer(device, raw.buffer, Some(raw.memory));
             }
+        }
+        #[cfg(feature = "fault-injection")]
+        if !self.native.leak
+            && let (Some(device), Some(semaphore)) = (&self.native.device, gate_semaphore)
+        {
+            // SAFETY: `semaphore` は門の錠から外した 1 つで、ほかから signal されない。待ちに使う投入は、queue の仕事を
+            // 待ち終えてから解放したか、投入の表が空。漏らす側（`leak`）では破棄せず、1 回だけ破棄する。
+            // `device` は同じ semaphore を作った device で、`Native` が破棄する前なので生きている。
+            unsafe { device.destroy_semaphore(semaphore, None) };
         }
     }
 }
@@ -1486,11 +1698,45 @@ fn open_device(req: &DeviceRequest) -> Result<VulkanDevice, ContractError> {
     let queue_infos = [vk::DeviceQueueCreateInfo::default()
         .queue_family_index(family)
         .queue_priorities(&priorities)];
+    // 門を張れる device だけ、timeline semaphore の機能を有効にする（feature `fault-injection` のビルドだけ）。
+    #[cfg(feature = "fault-injection")]
+    let gate_usable = {
+        let version = effective_api_version(instance_version, properties.api_version);
+        if gate_available(version, true) {
+            let mut timeline = vk::PhysicalDeviceTimelineSemaphoreFeatures::default();
+            {
+                let mut features2 = vk::PhysicalDeviceFeatures2::default().push_next(&mut timeline);
+                // SAFETY: `native.instance` は生きている instance、`physical` はその instance が列挙した物理 device。
+                // 実効の版が 1.2 以上のときだけ呼ぶので、1.1 core の関数と 1.2 core の
+                // `VkPhysicalDeviceTimelineSemaphoreFeatures` を拡張なしで使える。`features2` と `pNext` の鎖は
+                // 呼び出しの間だけ生きる局所の値で、鎖は `features2` から `timeline` の 1 本だけ（ash の `push_next` が型で縛る）。
+                unsafe {
+                    native
+                        .instance
+                        .get_physical_device_features2(physical, &mut features2)
+                };
+            }
+            gate_available(version, timeline.timeline_semaphore == vk::TRUE)
+        } else {
+            false
+        }
+    };
+    #[cfg(feature = "fault-injection")]
+    let mut timeline_features =
+        vk::PhysicalDeviceTimelineSemaphoreFeatures::default().timeline_semaphore(true);
     let device_info = vk::DeviceCreateInfo::default()
         .queue_create_infos(&queue_infos)
         .enabled_features(&features);
+    #[cfg(feature = "fault-injection")]
+    let device_info = if gate_usable {
+        device_info.push_next(&mut timeline_features)
+    } else {
+        device_info
+    };
     // SAFETY: `device_info` と、それが指す `queue_infos`・`priorities`・`features` は呼び出しの間だけ
     // 生きる局所の値。`family` は上の読み取りで得た添字で、その家族の queue 数は 1 以上。層・拡張は無い。
+    // feature `fault-injection` のビルドで門を張れる device（実効の版が 1.2 以上で機能がある）では、`pNext` に
+    // `VkPhysicalDeviceTimelineSemaphoreFeatures`（1.2 core）が入り、これも呼び出しの間だけ生きる局所の値。
     let device = unsafe { native.instance.create_device(physical, &device_info, None) }
         .map_err(|e| vk_failure("create_device", e))?;
     let device = native.device.insert(device);
@@ -1529,6 +1775,10 @@ fn open_device(req: &DeviceRequest) -> Result<VulkanDevice, ContractError> {
         open: Arc::new(OpenEncoders::default()),
         #[cfg(feature = "fault-injection")]
         lost: LostState::default(),
+        #[cfg(feature = "fault-injection")]
+        gate: Arc::new(Mutex::new(GateInner::default())),
+        #[cfg(feature = "fault-injection")]
+        gate_available: gate_usable,
         native,
     })
 }
@@ -1590,6 +1840,60 @@ impl FaultHooks for VulkanDevice {
                 detail: "device generation space is exhausted".into(),
             }),
         }
+    }
+
+    /// 門を張れない device は `Unsupported`。張れるなら、最初の呼び出しで timeline semaphore を作り、門を仕込む。
+    /// 作れなければ状態を変えずに `BackendFailure`。何度呼んでもよい。
+    fn arm_gate(&self) -> Result<(), ContractError> {
+        if !self.gate_available {
+            return Err(unsupported("arm_gate"));
+        }
+        let mut gate = self.gate.lock().unwrap_or_else(PoisonError::into_inner);
+        gate_expiry_failure(&gate, "arm_gate")?;
+        if gate.semaphore.is_none() {
+            let Some(device) = &self.native.device else {
+                return Err(ContractError::BackendFailure {
+                    op: "arm_gate",
+                    backend: BACKEND,
+                    detail: "device is not available".into(),
+                });
+            };
+            let mut type_info = vk::SemaphoreTypeCreateInfo::default()
+                .semaphore_type(vk::SemaphoreType::TIMELINE)
+                .initial_value(0);
+            let info = vk::SemaphoreCreateInfo::default().push_next(&mut type_info);
+            // SAFETY: `device` は生きている device で、timeline semaphore の機能を作成のときに有効にした device
+            // （`gate_available` が真の device）だけがここへ来る。`info` と `pNext` の `VkSemaphoreTypeCreateInfo` は
+            // 呼び出しの間だけ生きる局所の値。
+            let created = unsafe { device.create_semaphore(&info, None) };
+            let semaphore = created.map_err(|e| ContractError::BackendFailure {
+                op: "arm_gate",
+                backend: BACKEND,
+                detail: format!("create_semaphore: {e:?}"),
+            })?;
+            gate.semaphore = Some(semaphore);
+            gate.device = Some(device.clone());
+        }
+        gate.values.arm();
+        Ok(())
+    }
+
+    /// 仕込みを外し、積んだ最大の値まで signal して開ける。何度呼んでもよく、門を張れない device でも `Ok`。
+    /// signal の失敗は `BackendFailure`。
+    fn open_gate(&self) -> Result<(), ContractError> {
+        let mut gate = self.gate.lock().unwrap_or_else(PoisonError::into_inner);
+        let opened = match gate.values.open_all() {
+            Some(value) => {
+                signal_gate(&mut gate, value).map_err(|e| ContractError::BackendFailure {
+                    op: "open_gate",
+                    backend: BACKEND,
+                    detail: format!("signal_semaphore: {e:?}"),
+                })
+            }
+            None => Ok(()),
+        };
+        opened?;
+        gate_expiry_failure(&gate, "open_gate")
     }
 }
 
@@ -1973,12 +2277,80 @@ impl VulkanDevice {
                 return Err(fail("create_fence", e));
             }
         }
+        // 仕込みがあれば、見張りを起こしてから門の semaphore を待つ投入にする（feature `fault-injection` のビルドだけ）。
+        // 錠の順は投入の表、次に門。門の錠は投入の後まで握る。
+        #[cfg(feature = "fault-injection")]
+        let mut gate = self.gate.lock().unwrap_or_else(PoisonError::into_inner);
+        #[cfg(feature = "fault-injection")]
+        if let Err(e) = gate_expiry_failure(&gate, call) {
+            release_submitted(device, pool, submitted);
+            return Err(e);
+        }
+        #[cfg(feature = "fault-injection")]
+        let gate_wait = match gate.values.next_wait() {
+            Ok(None) => None,
+            Ok(Some(value)) => match gate.semaphore {
+                Some(semaphore) => Some((value, semaphore)),
+                None => {
+                    release_submitted(device, pool, submitted);
+                    return Err(ContractError::BackendFailure {
+                        op: call,
+                        backend: BACKEND,
+                        detail: "gate is not available".into(),
+                    });
+                }
+            },
+            Err(()) => {
+                release_submitted(device, pool, submitted);
+                return Err(ContractError::BackendFailure {
+                    op: call,
+                    backend: BACKEND,
+                    detail: "gate is not available".into(),
+                });
+            }
+        };
+        #[cfg(feature = "fault-injection")]
+        if let Some((value, _)) = gate_wait
+            && let Err(e) = spawn_gate_expiry(&self.gate, value, call)
+        {
+            release_submitted(device, pool, submitted);
+            return Err(e);
+        }
+        #[cfg(feature = "fault-injection")]
+        let wait_values = [gate_wait.map_or(0, |(value, _)| value)];
+        #[cfg(feature = "fault-injection")]
+        let wait_semaphores = [gate_wait.map_or(vk::Semaphore::null(), |(_, semaphore)| semaphore)];
+        #[cfg(feature = "fault-injection")]
+        let wait_stages = [vk::PipelineStageFlags::ALL_COMMANDS];
+        #[cfg(feature = "fault-injection")]
+        let mut timeline_submit =
+            vk::TimelineSemaphoreSubmitInfo::default().wait_semaphore_values(&wait_values);
         let submit_info = vk::SubmitInfo::default().command_buffers(&submitted.command_buffers);
+        #[cfg(feature = "fault-injection")]
+        let submit_info = if gate_wait.is_some() {
+            submit_info
+                .wait_semaphores(&wait_semaphores)
+                .wait_dst_stage_mask(&wait_stages)
+                .push_next(&mut timeline_submit)
+        } else {
+            submit_info
+        };
         // SAFETY: `queue` はこの device の queue で、錠を握っているので外部同期は保たれる。`submit_info` は
-        // 呼び出しの間だけ生きる局所の値で、command buffer は終了済みの空の列、待ちのセマフォ・signal は無い。
+        // 呼び出しの間だけ生きる局所の値で、command buffer は終わらせた空の列、signal は無い。
+        // feature `fault-injection` のビルドで門を仕込んだときだけ、待ちのセマフォが 1 つ（門の timeline semaphore を
+        // 値 1 以上で、`pNext` の `VkTimelineSemaphoreSubmitInfo` が値を持ち、段の mask は 1 つ）入り、
+        // それらの配列も呼び出しの間だけ生きる局所の値。
         // `fence` は未 signaled で、ほかの投入が使っていない。失敗したときは、仕様上 command buffer は
         // pending にならず fence も使われないので、その場で解放してよい（device の喪失も同じ扱い）。
         let queued = unsafe { device.queue_submit(queue, &[submit_info], submitted.fence) };
+        #[cfg(feature = "fault-injection")]
+        if let Some((value, _)) = gate_wait {
+            if queued.is_ok() {
+                gate.values.issue(value);
+            } else {
+                gate.values.skip(value);
+            }
+        }
         if let Err(e) = queued {
             release_submitted(device, pool, submitted);
             return Err(fail("queue_submit", e));
@@ -4011,5 +4383,148 @@ mod lost_device_tests {
             Ok(())
         );
         assert_eq!(device.poll(token), CompletionState::Lost);
+    }
+}
+
+/// 門の値の状態と、門を張れるかの判定の試験。device に触らず、Vulkan の API を呼ばない。
+#[cfg(all(test, feature = "fault-injection"))]
+mod gate_value_tests {
+    use super::*;
+
+    #[test]
+    fn retry_gate_signal_stops_at_the_first_success() {
+        let mut calls = 0;
+        let r = retry_gate_signal(
+            3,
+            || {
+                calls += 1;
+                if calls < 2 {
+                    Err(vk::Result::ERROR_OUT_OF_HOST_MEMORY)
+                } else {
+                    Ok(())
+                }
+            },
+            || {},
+        );
+        assert_eq!(r, Ok(()));
+        assert_eq!(calls, 2);
+    }
+
+    #[test]
+    fn retry_gate_signal_returns_the_last_failure_after_the_limit() {
+        let mut calls = 0;
+        let r = retry_gate_signal(
+            3,
+            || {
+                calls += 1;
+                Err(vk::Result::ERROR_OUT_OF_HOST_MEMORY)
+            },
+            || {},
+        );
+        assert_eq!(r, Err(vk::Result::ERROR_OUT_OF_HOST_MEMORY));
+        assert_eq!(calls, 3);
+    }
+
+    #[test]
+    fn gate_expiry_failure_is_reported_as_a_backend_failure() {
+        let mut inner = GateInner::default();
+        assert!(gate_expiry_failure(&inner, "arm_gate").is_ok());
+        inner.expiry_failure = Some(vk::Result::ERROR_OUT_OF_HOST_MEMORY);
+        assert!(matches!(
+            gate_expiry_failure(&inner, "arm_gate"),
+            Err(ContractError::BackendFailure { op: "arm_gate", .. })
+        ));
+    }
+
+    #[test]
+    fn gate_values_without_an_arm_wait_for_nothing() {
+        let values = GateValues::default();
+        assert_eq!(values.next_wait(), Ok(None));
+    }
+
+    #[test]
+    fn gate_values_arm_twice_make_one_gate_and_issue_clears_the_arm() {
+        let mut values = GateValues::default();
+        values.arm();
+        values.arm();
+        assert_eq!(values.next_wait(), Ok(Some(1)));
+        values.issue(1);
+        assert_eq!(values.next_wait(), Ok(None));
+        values.arm();
+        assert_eq!(values.next_wait(), Ok(Some(2)));
+    }
+
+    #[test]
+    fn gate_values_skip_keeps_the_arm_and_consumes_the_value() {
+        let mut values = GateValues::default();
+        values.arm();
+        assert_eq!(values.next_wait(), Ok(Some(1)));
+        values.skip(1);
+        assert_eq!(values.next_wait(), Ok(Some(2)));
+    }
+
+    #[test]
+    fn gate_values_open_all_without_issued_gates_is_none_and_clears_the_arm() {
+        let mut values = GateValues::default();
+        values.arm();
+        assert_eq!(values.open_all(), None);
+        assert_eq!(values.next_wait(), Ok(None));
+    }
+
+    #[test]
+    fn gate_values_open_all_returns_the_highest_issued_value_once() {
+        let mut values = GateValues::default();
+        values.arm();
+        values.issue(1);
+        values.arm();
+        values.issue(2);
+        values.arm();
+        assert_eq!(values.open_all(), Some(2));
+        assert_eq!(values.next_wait(), Ok(None));
+        values.opened(2);
+        assert_eq!(values.open_all(), None);
+    }
+
+    #[test]
+    fn gate_values_expire_opens_only_a_closed_gate() {
+        let mut values = GateValues::default();
+        assert_eq!(values.expire(1), Some(1));
+        values.opened(1);
+        assert_eq!(values.expire(1), None);
+        assert_eq!(values.expire(2), Some(2));
+    }
+
+    #[test]
+    fn gate_values_opened_never_lowers() {
+        let mut values = GateValues::default();
+        values.opened(3);
+        values.opened(1);
+        assert_eq!(values.opened, 3);
+    }
+
+    #[test]
+    fn gate_values_next_wait_fails_when_the_values_run_out() {
+        let mut values = GateValues::default();
+        values.arm();
+        values.skip(u64::MAX);
+        assert_eq!(values.next_wait(), Err(()));
+    }
+
+    #[test]
+    fn gate_available_requires_variant_zero_version_1_2_and_the_feature() {
+        let v1_1 = vk::make_api_version(0, 1, 1, 0);
+        let v1_2 = vk::make_api_version(0, 1, 2, 0);
+        let v1_3 = vk::make_api_version(0, 1, 3, 0);
+        let other_variant = vk::make_api_version(1, 1, 3, 0);
+        assert!(gate_available(v1_2, true));
+        assert!(gate_available(v1_3, true));
+        assert!(!gate_available(v1_2, false));
+        assert!(!gate_available(v1_1, true));
+        assert!(!gate_available(other_variant, true));
+    }
+
+    #[test]
+    fn gate_expiry_is_500_ms() {
+        assert_eq!(GATE_EXPIRY, Duration::from_millis(500));
     }
 }
