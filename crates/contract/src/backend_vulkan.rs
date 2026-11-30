@@ -1026,6 +1026,36 @@ struct GateInner {
     values: GateValues,
     semaphore: Option<vk::Semaphore>,
     device: Option<ash::Device>,
+    /// 見張りのスレッドが再試行しても開けられなかったときの最後の失敗。残っている間は門の操作が `BackendFailure` を返す。
+    expiry_failure: Option<vk::Result>,
+}
+
+/// 門を自動で開ける見張りの試行の上限。
+#[cfg(feature = "fault-injection")]
+const GATE_EXPIRY_ATTEMPTS: u32 = 3;
+
+/// 見張りの再試行の間隔。
+#[cfg(feature = "fault-injection")]
+const GATE_EXPIRY_RETRY_INTERVAL: Duration = Duration::from_millis(20);
+
+/// `attempt` を成功するまで `attempts` 回まで呼び、最後の結果を返す。間に `pause` を挟む。
+#[cfg(feature = "fault-injection")]
+fn retry_gate_signal(
+    attempts: u32,
+    mut attempt: impl FnMut() -> Result<(), vk::Result>,
+    mut pause: impl FnMut(),
+) -> Result<(), vk::Result> {
+    let mut result = Ok(());
+    for n in 0..attempts {
+        if n > 0 {
+            pause();
+        }
+        result = attempt();
+        if result.is_ok() {
+            break;
+        }
+    }
+    result
 }
 
 /// 値まで門の semaphore を CPU から signal し、できたら開けた値を記録する。
@@ -1049,9 +1079,23 @@ fn signal_gate(inner: &mut GateInner, value: u64) -> Result<(), vk::Result> {
     Ok(())
 }
 
+/// 見張りが残した失敗があれば `op` の名前の `BackendFailure` にする。
+#[cfg(feature = "fault-injection")]
+fn gate_expiry_failure(inner: &GateInner, op: &'static str) -> Result<(), ContractError> {
+    match inner.expiry_failure {
+        Some(e) => Err(ContractError::BackendFailure {
+            op,
+            backend: BACKEND,
+            detail: format!("gate expiry signal_semaphore: {e:?}"),
+        }),
+        None => Ok(()),
+    }
+}
+
 /// 積んでから `GATE_EXPIRY` 経つと値の門を開けるスレッドを起こす。
 ///
-/// スレッドは眠った後、門の錠だけを取る。開ける失敗は捨てる。起こせなければ `call` の名前の `BackendFailure`。
+/// スレッドは眠った後、門の錠だけを取る。開ける失敗は有限回再試行し、それでも失敗なら門の錠の中に残して
+/// 以降の門の操作（`arm_gate`・`open_gate`・投入）が `BackendFailure` で知らせる。起こせなければ `call` の名前の `BackendFailure`。
 #[cfg(feature = "fault-injection")]
 fn spawn_gate_expiry(
     gate: &Arc<Mutex<GateInner>>,
@@ -1065,7 +1109,14 @@ fn spawn_gate_expiry(
             std::thread::sleep(GATE_EXPIRY);
             let mut inner = gate.lock().unwrap_or_else(PoisonError::into_inner);
             if inner.values.expire(value).is_some() {
-                let _ = signal_gate(&mut inner, value);
+                let result = retry_gate_signal(
+                    GATE_EXPIRY_ATTEMPTS,
+                    || signal_gate(&mut inner, value),
+                    || std::thread::sleep(GATE_EXPIRY_RETRY_INTERVAL),
+                );
+                if let Err(e) = result {
+                    inner.expiry_failure = Some(e);
+                }
             }
         })
         .map(|_| ())
@@ -1798,6 +1849,7 @@ impl FaultHooks for VulkanDevice {
             return Err(unsupported("arm_gate"));
         }
         let mut gate = self.gate.lock().unwrap_or_else(PoisonError::into_inner);
+        gate_expiry_failure(&gate, "arm_gate")?;
         if gate.semaphore.is_none() {
             let Some(device) = &self.native.device else {
                 return Err(ContractError::BackendFailure {
@@ -1830,7 +1882,7 @@ impl FaultHooks for VulkanDevice {
     /// signal の失敗は `BackendFailure`。
     fn open_gate(&self) -> Result<(), ContractError> {
         let mut gate = self.gate.lock().unwrap_or_else(PoisonError::into_inner);
-        match gate.values.open_all() {
+        let opened = match gate.values.open_all() {
             Some(value) => {
                 signal_gate(&mut gate, value).map_err(|e| ContractError::BackendFailure {
                     op: "open_gate",
@@ -1839,7 +1891,9 @@ impl FaultHooks for VulkanDevice {
                 })
             }
             None => Ok(()),
-        }
+        };
+        opened?;
+        gate_expiry_failure(&gate, "open_gate")
     }
 }
 
@@ -2227,6 +2281,11 @@ impl VulkanDevice {
         // 錠の順は投入の表、次に門。門の錠は投入の後まで握る。
         #[cfg(feature = "fault-injection")]
         let mut gate = self.gate.lock().unwrap_or_else(PoisonError::into_inner);
+        #[cfg(feature = "fault-injection")]
+        if let Err(e) = gate_expiry_failure(&gate, call) {
+            release_submitted(device, pool, submitted);
+            return Err(e);
+        }
         #[cfg(feature = "fault-injection")]
         let gate_wait = match gate.values.next_wait() {
             Ok(None) => None,
@@ -4331,6 +4390,51 @@ mod lost_device_tests {
 #[cfg(all(test, feature = "fault-injection"))]
 mod gate_value_tests {
     use super::*;
+
+    #[test]
+    fn retry_gate_signal_stops_at_the_first_success() {
+        let mut calls = 0;
+        let r = retry_gate_signal(
+            3,
+            || {
+                calls += 1;
+                if calls < 2 {
+                    Err(vk::Result::ERROR_OUT_OF_HOST_MEMORY)
+                } else {
+                    Ok(())
+                }
+            },
+            || {},
+        );
+        assert_eq!(r, Ok(()));
+        assert_eq!(calls, 2);
+    }
+
+    #[test]
+    fn retry_gate_signal_returns_the_last_failure_after_the_limit() {
+        let mut calls = 0;
+        let r = retry_gate_signal(
+            3,
+            || {
+                calls += 1;
+                Err(vk::Result::ERROR_OUT_OF_HOST_MEMORY)
+            },
+            || {},
+        );
+        assert_eq!(r, Err(vk::Result::ERROR_OUT_OF_HOST_MEMORY));
+        assert_eq!(calls, 3);
+    }
+
+    #[test]
+    fn gate_expiry_failure_is_reported_as_a_backend_failure() {
+        let mut inner = GateInner::default();
+        assert!(gate_expiry_failure(&inner, "arm_gate").is_ok());
+        inner.expiry_failure = Some(vk::Result::ERROR_OUT_OF_HOST_MEMORY);
+        assert!(matches!(
+            gate_expiry_failure(&inner, "arm_gate"),
+            Err(ContractError::BackendFailure { op: "arm_gate", .. })
+        ));
+    }
 
     #[test]
     fn gate_values_without_an_arm_wait_for_nothing() {
