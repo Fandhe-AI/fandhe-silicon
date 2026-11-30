@@ -97,3 +97,67 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection 
 ```
 
 device の無い環境で `--ignored` を付けずに流すと、`0 passed; 0 failed; 3 ignored` と数えられる。
+
+## 完了の条件の確かめ（4/4）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-2933。ポインタのみ）。
+
+時点のコミット: `822c359c`
+
+`docs/spec` の gitlink: `63d91e189356fd75dee8b20811f8ba563bee4ce1`
+
+| # | 確かめ | コマンド | 結果 |
+| - | ------ | -------- | ---- |
+| 1 | 試験の宣言の数 | `grep -c` で `crates/contract/src/backend_vulkan.rs` の行頭の `#[test]`・`#[ignore` を数える | 72・13 |
+| 2 | 試験の名前 | `git grep -n -E 'fn (<8 本の名前>)\(' -- crates/contract/src/backend_vulkan.rs` | `lost_state_tests` 5 本・`lost_device_tests` 3 本の 8 行 |
+| 3 | `impl FaultHooks for VulkanDevice`・`impl DeviceLostNotify for VulkanDevice`・`fn fault_hooks` の所在 | `git grep -n -E 'impl FaultHooks for VulkanDevice\|impl DeviceLostNotify for VulkanDevice\|fn fault_hooks' -- crates/contract/src/backend_vulkan.rs` | 1581・1598・1574 行目 |
+| 4 | 単体試験 | `cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection --lib backend_vulkan` | 58 passed; 0 failed; 7 ignored、終了コード 0 |
+| 5 | `lost_device_tests` の宣言 | `cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection --lib backend_vulkan::lost_device_tests` | 0 passed; 0 failed; 3 ignored、終了コード 0 |
+| 6 | 個数テスト | `cargo test -p fandhe-silicon-contract --features backend-vulkan --test backend_vulkan_unsafe_count` | 1 passed、終了コード 0 |
+| 7 | 依存と crates の差 | `git diff --stat bd590ff2^ 822c359c -- Cargo.lock deps-approved.toml crates/core \| wc -l` | 0 |
+| 8 | CI | `gh run view 46353526396 --json conclusion,headSha,jobs` | conclusion は `success`、headSha は `822c359cf32e5ade1e189ded9ea6f7a8c3e6c649`。`make verify (fmt + clippy + test)`・`make verify + build-profiles (macos-latest)`・`make deny (cargo-deny)` は `success` |
+
+### 出力
+
+```text
+$ grep -c '^[[:space:]]*#\[test\]' crates/contract/src/backend_vulkan.rs
+72
+$ grep -c '^[[:space:]]*#\[ignore' crates/contract/src/backend_vulkan.rs
+13
+```
+
+```text
+$ git grep -n -E 'fn (the_first_loss_takes_the_generation_and_calls_once|an_exhausted_source_leaves_the_state_unchanged|a_later_registration_replaces_the_earlier_one|a_callback_registered_after_the_loss_is_not_called|the_callback_runs_after_the_lock_is_released|a_simulated_loss_advances_the_generation_and_notifies_once_per_reason|free_after_a_simulated_loss_releases_a_buffer_allocated_before_it_once|poll_reports_lost_for_a_token_submitted_before_a_simulated_loss)\(' -- crates/contract/src/backend_vulkan.rs
+crates/contract/src/backend_vulkan.rs:3784:    fn the_first_loss_takes_the_generation_and_calls_once() {
+crates/contract/src/backend_vulkan.rs:3809:    fn an_exhausted_source_leaves_the_state_unchanged() {
+crates/contract/src/backend_vulkan.rs:3826:    fn a_later_registration_replaces_the_earlier_one() {
+crates/contract/src/backend_vulkan.rs:3843:    fn a_callback_registered_after_the_loss_is_not_called() {
+crates/contract/src/backend_vulkan.rs:3861:    fn the_callback_runs_after_the_lock_is_released() {
+crates/contract/src/backend_vulkan.rs:3942:    fn a_simulated_loss_advances_the_generation_and_notifies_once_per_reason() {
+crates/contract/src/backend_vulkan.rs:3975:    fn free_after_a_simulated_loss_releases_a_buffer_allocated_before_it_once() {
+crates/contract/src/backend_vulkan.rs:4002:    fn poll_reports_lost_for_a_token_submitted_before_a_simulated_loss() {
+```
+
+```text
+$ git grep -n -E 'impl FaultHooks for VulkanDevice|impl DeviceLostNotify for VulkanDevice|fn fault_hooks' -- crates/contract/src/backend_vulkan.rs
+crates/contract/src/backend_vulkan.rs:1574:    fn fault_hooks(&self) -> Option<&dyn FaultHooks> {
+crates/contract/src/backend_vulkan.rs:1581:impl FaultHooks for VulkanDevice {
+crates/contract/src/backend_vulkan.rs:1598:impl DeviceLostNotify for VulkanDevice {
+```
+
+```text
+$ cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection --lib backend_vulkan
+running 65 tests
+test result: ok. 58 passed; 0 failed; 7 ignored; 0 measured; 13 filtered out
+$ cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection --lib backend_vulkan::lost_device_tests
+running 3 tests
+test result: ok. 0 passed; 0 failed; 3 ignored; 0 measured; 75 filtered out
+$ cargo test -p fandhe-silicon-contract --features backend-vulkan --test backend_vulkan_unsafe_count
+running 1 test
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+```
+
+```text
+$ git diff --stat bd590ff2^ 822c359c -- Cargo.lock deps-approved.toml crates/core | wc -l
+0
+```
