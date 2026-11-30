@@ -58,10 +58,6 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan --lib backend_vu
 | 2 回目以降 | 何も変えない。`Ok(())` |
 | 世代の源が尽きているとき | 理由・世代・通知先を変えない。`BackendFailure`（op は `simulate_device_lost`） |
 
-### ロストの後の操作
-
-ロストを受けた後の `allocate`・`submit`・`submit_many` は、先頭の照らし（`check_not_lost`）で取り直した世代の `DeviceLost` を返し、何も確保・投入しない。device の要る試験は `operations_are_rejected_with_device_lost_after_a_simulated_loss`（`#[ignore]` 付き）。
-
 ### 通知先の登録の動き
 
 - 後の登録が前の登録を置き換える
