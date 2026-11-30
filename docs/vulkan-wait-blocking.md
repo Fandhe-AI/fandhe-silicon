@@ -104,3 +104,95 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection,
 ```
 
 6 件が `ignored` と数えられる。
+
+## 完了の条件の確かめ（3/3）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-600。ポインタのみ）。
+
+時点のコミット: `560fceec`。`docs/spec` の gitlink は `63d91e189356fd75dee8b20811f8ba563bee4ce1`。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| (1) | 試験の宣言 | `crates/contract/tests/backend_vulkan_wait_blocking.rs` の行頭の `#[test]`・`#[ignore` を `grep -c` で数える | `#[test] 6`・`#[ignore 6` |
+| (2) | 本体と部品の所在 | `git grep -n` で `fn wait_blocking`・`fn wait_step(`・`fn wait_in_slices`・`const WAIT_SLICE`・`mod wait_value_tests` を `crates/contract/src/backend_vulkan.rs` に当てる | 下の出力 (2) |
+| (3) | device に触らない試験 | `--lib backend_vulkan::wait_value_tests`（`backend-vulkan`）・`--test backend_vulkan_wait_blocking`（`backend-vulkan,fault-injection,native-blocking-wait`）・`--test backend_vulkan_unsafe_count`（`backend-vulkan`）を流す | 下の出力 (3) |
+| (4) | 依存 0 と `[[test]]` の 1 節 | `370c0e4c` から HEAD までの `Cargo.lock`・`deps-approved.toml`・`Cargo.toml` の差分、`crates/contract/Cargo.toml` の差分の行、`make deps-check` | 下の出力 (4) |
+| (5) | unsafe の数 | `370c0e4c` と HEAD の `backend_vulkan.rs` の `unsafe` の行数と `backend_vulkan_unsafe_count.rs` の `block` | 下の出力 (5) |
+| (6) | CI | 時点のコミットの main の push の run のジョブの conclusion と headSha、`verify` のログの 6 本の `ignored` の行 | 下の出力 (6) |
+
+(4)・(5) の `370c0e4c` は、1/3 の 1 つ前のコミット。
+
+出力 (2):
+
+```text
+$ git grep -n "fn wait_blocking" -- crates/contract/src/backend_vulkan.rs
+crates/contract/src/backend_vulkan.rs:2704:    fn wait_blocking(
+$ git grep -n "fn wait_step(" -- crates/contract/src/backend_vulkan.rs
+crates/contract/src/backend_vulkan.rs:1366:    fn wait_step(&self, sequence: u64, generation: u64) -> WaitStep {
+$ git grep -n "fn wait_in_slices" -- crates/contract/src/backend_vulkan.rs
+crates/contract/src/backend_vulkan.rs:1502:fn wait_in_slices(
+$ git grep -n "const WAIT_SLICE" -- crates/contract/src/backend_vulkan.rs
+crates/contract/src/backend_vulkan.rs:1482:const WAIT_SLICE: std::time::Duration = std::time::Duration::from_millis(50);
+$ git grep -n "mod wait_value_tests" -- crates/contract/src/backend_vulkan.rs
+crates/contract/src/backend_vulkan.rs:4259:mod wait_value_tests {
+```
+
+出力 (3):
+
+```text
+$ cargo test -p fandhe-silicon-contract --features backend-vulkan --lib backend_vulkan::wait_value_tests
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 75 filtered out; finished
+$ cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection,native-blocking-wait --test backend_vulkan_wait_blocking
+test result: ok. 0 passed; 0 failed; 6 ignored; 0 measured; 0 filtered out; finished
+$ cargo test -p fandhe-silicon-contract --features backend-vulkan --test backend_vulkan_unsafe_count
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished
+```
+
+出力 (4):
+
+```text
+$ git diff --stat 370c0e4c..HEAD -- Cargo.lock deps-approved.toml Cargo.toml
+$ git diff -U0 370c0e4c..HEAD -- crates/contract/Cargo.toml | grep '^[-+]' | grep -v -e '^+++ ' -e '^--- '
++[[test]]
++name = "backend_vulkan_wait_blocking"
++required-features = ["backend-vulkan", "fault-injection", "native-blocking-wait"]
++
+$ make deps-check
+終了コード 0
+```
+
+出力 (5):
+
+```text
+$ git show 370c0e4c:crates/contract/src/backend_vulkan.rs | grep -c unsafe
+41
+$ git show HEAD:crates/contract/src/backend_vulkan.rs | grep -c unsafe
+42
+$ git show HEAD:crates/contract/tests/backend_vulkan_unsafe_count.rs | grep 'block:'
+            block: 41,
+```
+
+出力 (6):
+
+```text
+$ gh run view 46452740753 --json conclusion,headSha,jobs --jq '"\(.conclusion) \(.headSha)", (.jobs[]|select(.name=="make verify (fmt + clippy + test)" or .name=="make verify + build-profiles (macos-latest)" or .name=="make deny (cargo-deny)")|"\(.name) \(.conclusion)")'
+success 560fceecd7eb70943aa067d61f7d66de5eb5f13c
+make deny (cargo-deny) success
+make verify (fmt + clippy + test) success
+make verify + build-profiles (macos-latest) success
+$ gh run view 46452740753 --job 141967352575 --log | grep -oE 'test (a_gated_submission_times_out_and_completes_after_the_gate_opens|a_waited_submission_waits_ok_again_and_polls_complete|a_wait_without_a_limit_ends_when_the_gate_expires|unissued_sequences_are_rejected_without_waiting|a_token_of_another_device_is_a_mismatch|tokens_after_a_simulated_loss_wait_device_lost) \.\.\. ignored, requires a Vulkan device' | sort | uniq -c
+      2 test a_gated_submission_times_out_and_completes_after_the_gate_opens ... ignored, requires a Vulkan device
+      2 test a_token_of_another_device_is_a_mismatch ... ignored, requires a Vulkan device
+      2 test a_wait_without_a_limit_ends_when_the_gate_expires ... ignored, requires a Vulkan device
+      2 test a_waited_submission_waits_ok_again_and_polls_complete ... ignored, requires a Vulkan device
+      2 test tokens_after_a_simulated_loss_wait_device_lost ... ignored, requires a Vulkan device
+      2 test unissued_sequences_are_rejected_without_waiting ... ignored, requires a Vulkan device
+```
+
+## 段
+
+| 段 | 内容 | Issue |
+| -- | ---- | ----- |
+| 1/3 | wait_blocking を fence の待ちで実装する | #10593 |
+| 2/3 | wait_blocking の device の要る試験を ignore 付きで足す | #10594 |
+| 3/3 | 完了の条件の確かめ | #10595 |
