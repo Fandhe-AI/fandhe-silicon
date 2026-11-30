@@ -97,7 +97,7 @@ module `gate_device_tests` は feature `fault-injection` を付けたときだ�
 
 | 試験 | 照らす値 |
 | ---- | -------- |
-| `an_armed_gate_holds_a_submission_pending_until_open_gate` | 仕込んでから `submit` した印の `poll` は、`GATE_EXPIRY / 2` の間ずっと `Pending`。`open_gate` の後に `Complete` に届く。続けてもう 1 回の `open_gate` も `Ok(())` |
+| `an_armed_gate_holds_a_submission_pending_until_open_gate` | 仕込んでから `submit` した印の `poll` は、`GATE_EXPIRY / 4` の間ずっと `Pending`。`open_gate` の後、`GATE_EXPIRY / 2` 未満で `Complete` に届く。続けてもう 1 回の `open_gate` も `Ok(())` |
 | `a_gate_opened_before_the_submission_lets_it_complete` | 仕込んで `open_gate` してから `submit` した印は `Complete` に届く |
 | `an_unopened_gate_completes_no_sooner_than_the_gate_expiry` | 仕込んでから `submit` し、開けずに待つと、`submit` の前から測った `Complete` に届くまでの時間は `GATE_EXPIRY` 以上 |
 | `a_rejected_submission_leaves_the_gate_armed_for_the_next_one` | 仕込んだ後の空でない `wait` の `submit` は `Unsupported { backend: Vulkan, .. }`。次の `submit` の印は直後の `poll` が `Pending`。`open_gate` の後に `Complete` に届く |
