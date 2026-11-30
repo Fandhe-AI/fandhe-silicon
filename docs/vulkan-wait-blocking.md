@@ -79,3 +79,28 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan --lib backend_vu
 ```
 
 16 件が通る。
+
+## device の要る試験（2/3）
+
+公開の口（`Device::queue`・`Device::fault_hooks`・`Device::generation`）だけを呼ぶ統合の試験。どの試験も本体を別のスレッドで流し、30 秒で打ち切る。
+
+| 試験 | 呼ぶ口 | 照らす値 |
+| ---- | ------ | -------- |
+| `a_gated_submission_times_out_and_completes_after_the_gate_opens` | 門を仕込んで空の投入をし、`wait_blocking(Some(100 ms))`・`poll` を呼び、門を開けて `wait_blocking(None)`・`poll` を呼ぶ | 門を開ける前は `Timeout`・`Pending`、開けた後は `Ok(())`・`Complete` |
+| `a_waited_submission_waits_ok_again_and_polls_complete` | 空の投入に `wait_blocking(None)`、続けて `wait_blocking(Some(0))`・`poll` を呼ぶ | `Ok(())`・`Ok(())`・`Complete` |
+| `a_wait_without_a_limit_ends_when_the_gate_expires` | 門を仕込んで空の投入をし、門を開けずに `wait_blocking(None)`・`poll` を呼ぶ | `Ok(())`・`Complete` |
+| `unissued_sequences_are_rejected_without_waiting` | 完了した印の番号を 0・最後の番号 + 1・`u64::MAX` に替えた印に、`None`・`Some(0)`・`Some(5 s)` で `wait_blocking` を呼ぶ | 9 通りとも `InvalidArgument("wait_blocking: sequence <n> was not returned by submit on this device (last returned: <最後の番号>)")` で、どれも 1 秒より早く戻る |
+| `a_token_of_another_device_is_a_mismatch` | 1 つ目の device の印を 2 つ目の device の `wait_blocking(None)` に渡し、続けて 1 つ目の device に渡す | `DeviceMismatch`、続けて `Ok(())` |
+| `tokens_after_a_simulated_loss_wait_device_lost` | 完了した印・門で止めた印・別の device の印を用意し、`simulate_device_lost(DeviceLostReason::Unknown)` の後に `Some(0)`・`None` で `wait_blocking` を呼び、門を開けて門で止めた印にもう一度呼ぶ | どれも `DeviceLost { generation: <ロストの後の generation()> }` |
+
+| 項目 | 値 |
+| ---- | -- |
+| ファイル | `crates/contract/tests/backend_vulkan_wait_blocking.rs` |
+| `required-features` | `backend-vulkan`・`fault-injection`・`native-blocking-wait`（`crates/contract/Cargo.toml` の `[[test]]`） |
+| `#[ignore]` | `requires a Vulkan device` |
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection,native-blocking-wait --test backend_vulkan_wait_blocking
+```
+
+6 件が `ignored` と数えられる。
