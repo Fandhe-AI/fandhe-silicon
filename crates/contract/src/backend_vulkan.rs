@@ -3878,3 +3878,137 @@ mod lost_state_tests {
         );
     }
 }
+/// 模擬のロストを device で通す試験（TASK-2933 のポインタ）。`--ignored` を付けたときだけ走る。
+///
+/// 通知先の登録 `set_lost_callback` は `Device` の口から届かないので、具象の型を扱える lib の中に置く。
+#[cfg(all(test, feature = "fault-injection"))]
+mod lost_device_tests {
+    use super::*;
+    use fandhe_silicon_core::fault::{HookFault, inject};
+    use std::time::{Duration, Instant};
+
+    type Seen = Arc<Mutex<Vec<DeviceLostReason>>>;
+
+    fn open() -> VulkanDevice {
+        open_device(&DeviceRequest {
+            backend: BackendKind::Vulkan,
+            profile: Profile::ComputeOnly,
+            ownership: DeviceOwnership::ProductIndependent,
+        })
+        .expect("open_device")
+    }
+
+    /// 受けた理由を列へ積む通知先。
+    fn recorder(seen: &Seen) -> LostCallback {
+        let seen = Arc::clone(seen);
+        Box::new(move |reason| seen.lock().unwrap().push(reason))
+    }
+
+    fn seen_of(seen: &Seen) -> Vec<DeviceLostReason> {
+        seen.lock().unwrap().clone()
+    }
+
+    /// バッファの表の件数。錠はこの中で放す。
+    fn buffer_count(device: &VulkanDevice) -> usize {
+        device.lock().map.len()
+    }
+
+    fn usage() -> BufferUsage {
+        BufferUsage::UPLOAD
+    }
+
+    /// `Complete` になるまで `poll` を回す（上限 30 秒）。`wait_blocking` は使わない。
+    fn poll_until_complete(device: &VulkanDevice, token: SubmitToken) {
+        let start = Instant::now();
+        loop {
+            match device.poll(token) {
+                CompletionState::Complete => return,
+                CompletionState::Pending => {
+                    assert!(
+                        start.elapsed() < Duration::from_secs(30),
+                        "the submission did not complete in time"
+                    );
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                other => panic!("unexpected completion state: {other:?}"),
+            }
+        }
+    }
+
+    /// 理由ごとに 1 回目だけが世代を取り直して通知先を 1 回呼び、2 回目は何も変えない。
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn a_simulated_loss_advances_the_generation_and_notifies_once_per_reason() {
+        let cases = [
+            (DeviceLostReason::Destroyed, DeviceLostReason::Unknown),
+            (DeviceLostReason::Unknown, DeviceLostReason::Destroyed),
+            (
+                DeviceLostReason::ValidationError("simulated".into()),
+                DeviceLostReason::Destroyed,
+            ),
+        ];
+        for (reason, other) in cases {
+            let device = open();
+            let seen: Seen = Arc::default();
+            device.set_lost_callback(recorder(&seen));
+            let before = device.generation();
+            assert_eq!(
+                inject(device.fault_hooks(), HookFault::DeviceLost(reason.clone())),
+                Ok(())
+            );
+            let after = device.generation();
+            assert!(after > before);
+            assert_eq!(seen_of(&seen), vec![reason.clone()]);
+            assert_eq!(
+                inject(device.fault_hooks(), HookFault::DeviceLost(other)),
+                Ok(())
+            );
+            assert_eq!(device.generation(), after);
+            assert_eq!(seen_of(&seen), vec![reason]);
+        }
+    }
+
+    /// ロストの前に確保したバッファは、ロストの後の `free` が 1 回だけ解放する。
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn free_after_a_simulated_loss_releases_a_buffer_allocated_before_it_once() {
+        let device = open();
+        let handle = device.memory().allocate(64, usage()).expect("allocate");
+        let again = BufferHandle::__backend_new(
+            handle.__backend_generation(),
+            handle.__backend_id(),
+            handle.__backend_device_id(),
+            64,
+            usage(),
+        );
+        assert_eq!(buffer_count(&device), 1);
+        assert_eq!(
+            inject(
+                device.fault_hooks(),
+                HookFault::DeviceLost(DeviceLostReason::Unknown)
+            ),
+            Ok(())
+        );
+        device.free(handle);
+        assert_eq!(buffer_count(&device), 0);
+        device.free(again);
+        assert_eq!(buffer_count(&device), 0);
+    }
+
+    /// ロストの前に投入して完了まで待った印は、ロストの後の `poll` が `Lost` を返す。
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn poll_reports_lost_for_a_token_submitted_before_a_simulated_loss() {
+        let device = open();
+        let token = device.submit(device.create_encoder(), &[]).expect("submit");
+        poll_until_complete(&device, token);
+        assert_eq!(
+            inject(
+                device.fault_hooks(),
+                HookFault::DeviceLost(DeviceLostReason::Unknown)
+            ),
+            Ok(())
+        );
+        assert_eq!(device.poll(token), CompletionState::Lost);
+    }
+}

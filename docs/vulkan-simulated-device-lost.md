@@ -79,3 +79,21 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan --lib backend_vu
 ```bash
 cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection --lib backend_vulkan
 ```
+
+## device の要る試験（3/4）
+
+module `lost_device_tests` は feature `fault-injection` を付けたときだけコンパイルされる。どれも device が要る試験として無視の印を付けてあり、`ComputeOnly`・`ProductIndependent` の device を開く。口は `fandhe_silicon_core::fault::inject(device.fault_hooks(), HookFault::DeviceLost(..))` から呼ぶ。
+
+| 試験 | 照らす値 |
+| ---- | -------- |
+| `a_simulated_loss_advances_the_generation_and_notifies_once_per_reason` | 理由 `Destroyed`・`Unknown`・`ValidationError("simulated")` ごとに新しい device を開き、通知先を登録する。1 回目は `Ok(())` で、`generation()` が前より大きく、受けた列がその理由 1 つだけ。別の理由の 2 回目も `Ok(())` で、`generation()` は 1 回目の後の値のまま、受けた列も変わらない |
+| `free_after_a_simulated_loss_releases_a_buffer_allocated_before_it_once` | ロストの前に確保したバッファの表の件数は 1。ロストの後の `free` で 0。同じ値で作り直したハンドルの `free` の後も 0 |
+| `poll_reports_lost_for_a_token_submitted_before_a_simulated_loss` | 投入した印を `poll` で `Complete` まで待つ（上限 30 秒）。ロストの後の同じ印の `poll` は `Lost` |
+
+### 確かめ方
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection --lib backend_vulkan::lost_device_tests -- --ignored
+```
+
+device の無い環境で `--ignored` を付けずに流すと、`0 passed; 0 failed; 3 ignored` と数えられる。
