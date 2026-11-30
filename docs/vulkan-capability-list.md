@@ -76,3 +76,72 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan --lib backend_vu
 ```
 
 `limits:` の行は `limits()` の 3 項目と、取得した `maxStorageBufferRange`・`maxComputeWorkGroupCount`・`maxImageDimension2D` を 1 行に並べる。`max_buffer_bytes` は行に並べるだけで、`maxStorageBufferRange` とは照らさない。
+
+## 完了の条件の確かめ（3/3）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-180。ポインタのみ）。
+
+時点のコミット: `5a2929dd`
+
+対応づけ: DEV-101・DEV-103・DEV-104・DEV-112（ポインタのみ）。
+
+| # | 確かめ | コマンド | 結果 |
+| - | ------ | -------- | ---- |
+| 1 | 単体の試験（`backend-vulkan` だけ） | `cargo test -p fandhe-silicon-contract --features backend-vulkan --lib backend_vulkan::tests` | 下の (1) の行、終了コード 0 |
+| 2 | 単体の試験（`backend-vulkan,test-support`） | `cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --lib backend_vulkan::tests` | 下の (2) の行、終了コード 0 |
+| 3 | device の要る試験のファイル | `cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --test backend_vulkan_capability_list` | 下の (3) の行、終了コード 0 |
+| 4 | lib の device の要る試験の所在 | `git grep -n 'fn limits_of_an_opened_device_follow_an_independent_query'` | 下の (4) の行 |
+| 5 | 型検査と lint | `cargo clippy -p fandhe-silicon-contract --all-targets --features <組> -- -D warnings`。組は `backend-vulkan`、`backend-vulkan,test-support`、`backend-vulkan,fault-injection`、`backend-vulkan,native-blocking-wait`、`backend-vulkan,test-support,graphics` | 5 つとも終了コード 0 |
+| 6 | device の要る試験の本数 | `grep -cE '^\s*#\[ignore' crates/contract/src/backend_vulkan.rs`、`grep -cE '^\s*#\[ignore' crates/contract/tests/backend_vulkan_capability_list.rs` | 下の表 |
+| 7 | 依存 | `make deps-check`、`git diff --stat a39582f7 HEAD -- Cargo.lock deps-approved.toml` | `make deps-check` は終了コード 0。差分は 0 行 |
+| 8 | unsafe の個数の試験 | `cargo test -p fandhe-silicon-contract --features backend-vulkan --test backend_vulkan_unsafe_count` | 下の (8) の行、終了コード 0 |
+| 9 | 公開 API の検査 | `make public-api-check`、`make public-name-check`、`make public-api-webgpu-check`、`make public-api-sdk-check` | 4 つとも終了コード 0 |
+
+(1)
+
+```text
+running 60 tests
+test result: ok. 57 passed; 0 failed; 3 ignored; 0 measured; 15 filtered out; finished in 0.00s
+```
+
+(2)
+
+```text
+running 62 tests
+test result: ok. 59 passed; 0 failed; 3 ignored; 0 measured; 34 filtered out; finished in 0.00s
+```
+
+(3)
+
+```text
+running 3 tests
+test result: ok. 0 passed; 0 failed; 3 ignored; 0 measured; 0 filtered out; finished in 0.00s
+```
+
+(4)
+
+```text
+crates/contract/src/backend_vulkan.rs:2894:    fn limits_of_an_opened_device_follow_an_independent_query() {
+```
+
+(6) の行頭の `#[ignore` の数:
+
+| ファイル | 数 |
+| -------- | -- |
+| `crates/contract/src/backend_vulkan.rs` | 19 |
+| `crates/contract/tests/backend_vulkan_capability_list.rs` | 3 |
+
+(8)
+
+```text
+running 1 test
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+```
+
+## 段
+
+| 段 | 内容 | Issue |
+| -- | ---- | ----- |
+| 1/3 | 表示先の鍵の行とテクスチャの大きさの上限を足す | #9616 |
+| 2/3 | 一覧・形式単位・表示先の鍵・上限の device の要る試験を ignore 付きで足す | #9617 |
+| 3/3 | 完了の条件の確かめ | #9618 |
