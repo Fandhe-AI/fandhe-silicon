@@ -231,3 +231,11 @@ ok: all 3 configurations match
 | ------ | ------ | -------- |
 | 「device の取得と診断（2/5）」の呼び出しの表の 7 の行（`get_physical_device_features`） | feature `fault-injection` のビルドで実効の版が 1.2 以上なら、続けて `get_physical_device_features2`（`pNext` に `VkPhysicalDeviceTimelineSemaphoreFeatures`）を呼ぶ | `grep -n 'get_physical_device_features2' crates/contract/src/backend_vulkan.rs` |
 | 同じ表の 8 の行（`create_device`） | feature `fault-injection` のビルドで機能がある device は、`pNext` に同じ型で `timeline_semaphore` を有効にして作る。拡張は無いまま | `grep -n 'fn open_device' crates/contract/src/backend_vulkan.rs` |
+
+## 今の値の補い（base a39582f）
+
+上の節の値のうち、TASK-180 の 1/3 で変わったもの。上の節の表の行と前の「今の値の補い」の節は作成時の記録のまま書き換えず、現行の値はこの節だけに書く。所在の詳細は [vulkan-capability-list](vulkan-capability-list.md) の「表示先の鍵の行とテクスチャの大きさの上限（1/3）」。
+
+| 節と値 | 今の値 | 確かめ方 |
+| ------ | ------ | -------- |
+| 「device の取得と診断（2/5）」の `limits()` の行と「今の値の補い（base 6c0ebb63）」の同じ行 | `max_texture_size` は物理 device の `maxImageDimension2D`、`max_dispatch_dims` は `maxComputeWorkGroupCount`、`max_buffer_bytes` は変わらない | `grep -n 'fn limits_table' crates/contract/src/backend_vulkan.rs` |

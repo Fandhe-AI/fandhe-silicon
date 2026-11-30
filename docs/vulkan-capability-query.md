@@ -133,3 +133,12 @@ make verify + build-profiles (macos-latest)	pass
 | 1/3 | 能力の判定の材料を request で捕捉し、能力の問合せの表を実装する | #3754 |
 | 2/3 | 能力の問合せの device の要る試験を ignore 付きで足す | #3755 |
 | 3/3 | 完了の条件の確かめ | #3756 |
+
+## 今の値の補い（base a39582f）
+
+上の節の値のうち、TASK-180 の 1/3 で変わったもの。上の節は作成時の記録のまま書き換えず、現行の値はこの節だけに書く。所在の詳細は [vulkan-capability-list](vulkan-capability-list.md) の「表示先の鍵の行とテクスチャの大きさの上限（1/3）」。
+
+| 節と値 | 今の値 | 確かめ方 |
+| ------ | ------ | -------- |
+| 能力の表 | 表示先の鍵は 3 行の表と別の 1 行の表にある。3 行の表の行と値は変わらない | `grep -n 'static VULKAN_SURFACE_TABLE' crates/contract/src/backend_vulkan.rs` |
+| `query_ex(FEATURE_SURFACE)` | 捕捉のある device で `Unsupported`・`NotSupported`・根拠なし。捕捉が無いときは `S0` | `cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --lib backend_vulkan::tests::surface_key` |
