@@ -49,3 +49,30 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 ```sh
 cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --lib backend_vulkan::tests
 ```
+
+## device の要る試験（2/3）
+
+どの試験も device を取得するので `#[ignore = "requires a Vulkan device"]` を付け、`--ignored` を付けたときだけ走る。
+
+| 試験 | 場所 | 照らすこと |
+| ---- | ---- | ---------- |
+| `query_list_matches_query_ex_for_every_list` | `crates/contract/tests/backend_vulkan_capability_list.rs` | `Features`・`Downlevel`・`Limits`・`TextureFormats` の 4 一覧で、`query_list` の長さと鍵の並びが `keys()` と同じで、各要素の値が `query_ex` と等しく、共通の規則の検査を通り、`S0` が 0 件 |
+| `texture_format_unit_matches_the_format_key` | 同上 | 全形式で `texture_format_features(format).format_query()` が、同じ位置の形式の鍵の `query_ex` と等しい |
+| `surface_key_is_not_supported_on_a_requested_device` | 同上 | `request` で得た device（`ComputeOnly`。feature `graphics` があれば `Graphics` も）で、表示先の鍵の `query_ex` が `Unsupported`・`Some(NotSupported)`・根拠なし、`query` が `Unsupported` |
+| `limits_of_an_opened_device_follow_an_independent_query` | `crates/contract/src/backend_vulkan.rs` の `mod tests` | device が保持する物理 device から独立に取得した値と、`max_dispatch_dims`（`maxComputeWorkGroupCount`）・`max_texture_size`（`maxImageDimension2D`）が等しい |
+
+device を使わない確かめ方（統合の 3 本が `3 ignored` と数えられ、lib の 1 本が一覧に出る）:
+
+```sh
+cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --test backend_vulkan_capability_list
+cargo test -p fandhe-silicon-contract --features backend-vulkan --lib backend_vulkan::tests -- --list --ignored
+```
+
+device の要る確かめ方（`list:`・`surface:`・`limits:` の行を出す）:
+
+```sh
+cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --test backend_vulkan_capability_list -- --ignored --nocapture
+cargo test -p fandhe-silicon-contract --features backend-vulkan --lib backend_vulkan::tests::limits_of_an_opened_device_follow_an_independent_query -- --ignored --nocapture
+```
+
+`limits:` の行は `limits()` の 3 項目と、取得した `maxStorageBufferRange`・`maxComputeWorkGroupCount`・`maxImageDimension2D` を 1 行に並べる。`max_buffer_bytes` は行に並べるだけで、`maxStorageBufferRange` とは照らさない。

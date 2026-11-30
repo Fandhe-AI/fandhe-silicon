@@ -2886,6 +2886,45 @@ mod tests {
         );
     }
 
+    /// device が保持する物理 device から独立に取得した限界値で、`limits()` の `max_dispatch_dims` と
+    /// `max_texture_size` を突き合わせる。照らす前に 3 項目と取得した値を 1 行に出す。
+    // DEV-112
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn limits_of_an_opened_device_follow_an_independent_query() {
+        let req = DeviceRequest {
+            backend: BackendKind::Vulkan,
+            profile: Profile::ComputeOnly,
+            ownership: DeviceOwnership::ProductIndependent,
+        };
+        let device = open_device(&req).expect("open_device");
+        // SAFETY: `physical` は `open_device` が選んだ、この instance の物理 device。出力は値で返り、device の生存中に呼ぶ。
+        let properties = unsafe {
+            device
+                .native
+                .instance
+                .get_physical_device_properties(device.physical)
+        };
+        let limits = *device.limits();
+        println!(
+            "limits: max_buffer_bytes={} max_dispatch_dims={:?} max_texture_size={} native_max_storage_buffer_range={} native_max_compute_work_group_count={:?} native_max_image_dimension2_d={}",
+            limits.max_buffer_bytes,
+            limits.max_dispatch_dims,
+            limits.max_texture_size,
+            properties.limits.max_storage_buffer_range,
+            properties.limits.max_compute_work_group_count,
+            properties.limits.max_image_dimension2_d
+        );
+        assert_eq!(
+            limits.max_dispatch_dims,
+            properties.limits.max_compute_work_group_count
+        );
+        assert_eq!(
+            limits.max_texture_size,
+            properties.limits.max_image_dimension2_d
+        );
+    }
+
     /// instance に指定する版は 1.3 で頭打ちになり、1.0 のローダは 1.0、問合せの失敗はそのまま `Err` で返る。
     #[test]
     fn instance_api_version_caps_and_propagates_failures() {
