@@ -258,6 +258,10 @@ name = "backend_vulkan_submit"
 required-features = ["backend-vulkan"]
 
 [[test]]
+name = "backend_vulkan_poll"
+required-features = ["backend-vulkan", "fault-injection"]
+
+[[test]]
 name = "backend_vulkan_capability"
 required-features = ["backend-vulkan", "test-support"]
 
