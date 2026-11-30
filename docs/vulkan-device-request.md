@@ -222,3 +222,12 @@ ok: all 3 configurations match
 | 節と値 | 今の値 | 確かめ方 |
 | ------ | ------ | -------- |
 | 「device の取得と診断（2/5）」の device の値の表の `queue()` の行と「今の値の補い（base b57d039）」の同じ行の `submit_many` | 複数の記録先を 1 回の投入に積み、印を 1 つ返す。照らす順は [vulkan-command-submit](vulkan-command-submit.md) の「複数の記録先の一括投入（3/5）」。`wait_blocking`・`dispatch_ex` は `Unsupported`、`on_complete` は callback を `Lost` で 1 回呼ぶまま | `grep -n 'fn submit_many\|fn precheck_submit_many' crates/contract/src/backend_vulkan.rs` |
+
+## 今の値の補い（base 3fa3b4d）
+
+上の節の値のうち、TASK-332 の 1/3 で変わったもの。上の節の表の行と前の「今の値の補い」の節は作成時の記録のまま書き換えず、現行の値はこの節だけに書く。所在の詳細は [vulkan-fault-gate](vulkan-fault-gate.md)。
+
+| 節と値 | 今の値 | 確かめ方 |
+| ------ | ------ | -------- |
+| 「device の取得と診断（2/5）」の呼び出しの表の 7 の行（`get_physical_device_features`） | feature `fault-injection` のビルドで実効の版が 1.2 以上なら、続けて `get_physical_device_features2`（`pNext` に `VkPhysicalDeviceTimelineSemaphoreFeatures`）を呼ぶ | `grep -n 'get_physical_device_features2' crates/contract/src/backend_vulkan.rs` |
+| 同じ表の 8 の行（`create_device`） | feature `fault-injection` のビルドで機能がある device は、`pNext` に同じ型で `timeline_semaphore` を有効にして作る。拡張は無いまま | `grep -n 'fn open_device' crates/contract/src/backend_vulkan.rs` |
