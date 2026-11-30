@@ -247,3 +247,12 @@ ok: all 3 configurations match
 | 節と値 | 今の値 | 確かめ方 |
 | ------ | ------ | -------- |
 | 「device の取得と診断（2/5）」の device の値の表の `queue()` の行と「今の値の補い（base b57d039）」「今の値の補い（base 652158d）」の同じ行の `wait_blocking` | feature `native-blocking-wait` のビルドで、印の投入の fence を `vkWaitForFences` で待つ。照らす順と返す値は [vulkan-wait-blocking](vulkan-wait-blocking.md) の「待つ前の照らしと待ちの部品（1/3）」 | `grep -n 'fn wait_blocking' crates/contract/src/backend_vulkan.rs` |
+
+## 今の値の補い（base fc164b7）
+
+上の節の値のうち、TASK-618 の 1/3 で変わったもの。上の節の表の行と前の「今の値の補い」の節は作成時の記録のまま書き換えず、現行の値はこの節だけに書く。所在の詳細は [vulkan-copy-clear](vulkan-copy-clear.md)。
+
+| 節と値 | 今の値 | 確かめ方 |
+| ------ | ------ | -------- |
+| 「device の取得と診断（2/5）」の device の値の表の `memory()` の行と「今の値の補い」の同じ行 | `copy_buffer_to_buffer`・`clear_buffer` は記録の時点に照らして記録先に積む（`Unsupported` を返さない）。照らす順と返す値は [vulkan-copy-clear](vulkan-copy-clear.md) の「記録と投入と解放の保留（1/3）」 | `grep -n 'fn copy_buffer_to_buffer\|fn clear_buffer' crates/contract/src/backend_vulkan.rs` |
+| 同じ表の `queue()` の行と「今の値の補い」の同じ行の `submit`・`submit_many` | 記録先ごとの command buffer に、積んだコピー・クリアを記録して投入する | `grep -n 'fn issue_recorded' crates/contract/src/backend_vulkan.rs` |
