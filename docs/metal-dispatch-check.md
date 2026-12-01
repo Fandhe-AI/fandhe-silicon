@@ -73,9 +73,150 @@ macOS では 5 件が `ignored` と数えられる。macOS 以外では 0 件。
 cargo clippy -p fandhe-silicon-contract --target aarch64-apple-darwin --all-targets --features backend-metal -- -D warnings
 ```
 
+## 完了の条件の確かめ（3/3）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-776。ポインタのみ）。
+
+時点のコミット: `97a15c73`。`docs/spec` の gitlink は `65e105d83a3d045f75ef0249555130d4ac13f27d`。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| (1) | 試験の宣言 | `97a15c73` の `backend_metal.rs` の `dispatch_check_tests` と `dispatch_check_device_tests` に `grep -c` を当てる | 出力 (1) |
+| (2) | 受け手の試験の名前 | `git grep -n` で 9 個の関数名を 1 つずつ引く | 出力 (2) |
+| (3) | 照らしの所在 | `git grep -n -F` で 4 つの字句を引く | 出力 (3) |
+| (4) | device に触らない試験 | `cargo test -p fandhe-silicon-contract` の 2 つの実行 | 出力 (4) |
+| (5) | macOS の型検査 | `--target aarch64-apple-darwin` の clippy の 5 組の終了コード | 出力 (5) |
+| (6) | 依存 | 1/3 と 2/3 の squash の、それぞれの親との依存のファイルの差と `make deps-check` の終了コード | 出力 (6) |
+| (7) | unsafe | `569cdbf8^` と `97a15c73` の `backend_metal.rs` の `grep -c unsafe` と個数の試験 | 出力 (7) |
+| (8) | CI | 2/3 のマージの後の main の push の run の `verify`・`verify-macos`・`deny` の conclusion と、`verify-macos` のログの `dispatch_check_tests` の `ok` の行と `dispatch_check_device_tests` の `ignored` の行 | 出力 (8) |
+
+`569cdbf8^` は 1/3 の squash `569cdbf8` の親。2/3 の squash は `97a15c73`。(4) の 2 つの `cargo test` と (5) の `cargo clippy` と (6) の `make deps-check` と (7) の個数の試験の `cargo test` は作業木で流した。(4) は出力の行を `sort` で並べる。
+
+出力 (1):
+
+```text
+$ git show 97a15c73:crates/contract/src/backend_metal.rs | awk '/^mod dispatch_check_tests \{$/{f=1} f{print} f&&/^}$/{exit}' | grep -c '^[[:space:]]*#\[test\]'
+4
+$ git show 97a15c73:crates/contract/src/backend_metal.rs | awk '/^mod dispatch_check_tests \{$/{f=1} f{print} f&&/^}$/{exit}' | grep -c '^[[:space:]]*#\[ignore'
+0
+$ git show 97a15c73:crates/contract/src/backend_metal.rs | awk '/^    mod dispatch_check_device_tests \{$/{f=1} f{print} f&&/^    }$/{exit}' | grep -c '^[[:space:]]*#\[test\]'
+5
+$ git show 97a15c73:crates/contract/src/backend_metal.rs | awk '/^    mod dispatch_check_device_tests \{$/{f=1} f{print} f&&/^    }$/{exit}' | grep -c '^[[:space:]]*#\[ignore'
+5
+```
+
+出力 (2):
+
+```text
+$ git grep -n "fn dispatch_dims_pass_up_to_the_limit_on_each_axis(" 97a15c73 -- crates/contract/src/backend_metal.rs
+97a15c73:crates/contract/src/backend_metal.rs:18200:    fn dispatch_dims_pass_up_to_the_limit_on_each_axis() {
+$ git grep -n "fn dispatch_dims_reject_a_zero_on_any_axis_before_the_limit(" 97a15c73 -- crates/contract/src/backend_metal.rs
+97a15c73:crates/contract/src/backend_metal.rs:18210:    fn dispatch_dims_reject_a_zero_on_any_axis_before_the_limit() {
+$ git grep -n "fn dispatch_dims_reject_one_more_than_the_limit_on_each_axis(" 97a15c73 -- crates/contract/src/backend_metal.rs
+97a15c73:crates/contract/src/backend_metal.rs:18230:    fn dispatch_dims_reject_one_more_than_the_limit_on_each_axis() {
+$ git grep -n "fn dispatch_dims_are_checked_before_the_threads_and_the_slots(" 97a15c73 -- crates/contract/src/backend_metal.rs
+97a15c73:crates/contract/src/backend_metal.rs:18239:    fn dispatch_dims_are_checked_before_the_threads_and_the_slots() {
+$ git grep -n "fn dispatch_entries_reject_a_forged_pipeline_before_recording(" 97a15c73 -- crates/contract/src/backend_metal.rs
+97a15c73:crates/contract/src/backend_metal.rs:13403:        fn dispatch_entries_reject_a_forged_pipeline_before_recording() {
+$ git grep -n "fn dispatch_entries_reject_a_pipeline_of_another_device_with_the_same_id(" 97a15c73 -- crates/contract/src/backend_metal.rs
+97a15c73:crates/contract/src/backend_metal.rs:13429:        fn dispatch_entries_reject_a_pipeline_of_another_device_with_the_same_id() {
+$ git grep -n "fn dispatch_entries_reject_an_encoder_that_is_not_open(" 97a15c73 -- crates/contract/src/backend_metal.rs
+97a15c73:crates/contract/src/backend_metal.rs:13462:        fn dispatch_entries_reject_an_encoder_that_is_not_open() {
+$ git grep -n "fn dispatch_entries_reject_dispatch_dims_with_a_zero_before_recording(" 97a15c73 -- crates/contract/src/backend_metal.rs
+97a15c73:crates/contract/src/backend_metal.rs:13494:        fn dispatch_entries_reject_dispatch_dims_with_a_zero_before_recording() {
+$ git grep -n "fn dispatch_entries_record_the_limit_and_reject_one_more(" 97a15c73 -- crates/contract/src/backend_metal.rs
+97a15c73:crates/contract/src/backend_metal.rs:13532:        fn dispatch_entries_record_the_limit_and_reject_one_more() {
+```
+
+出力 (3):
+
+```text
+$ git grep -n -F -e "fn check_dispatch_args(" -e "max_dispatch_dims: self.limits.max_dispatch_dims," -e "fn dispatch_ex(" -e "fn dispatch_checked(" 97a15c73 -- crates/contract/src/backend_metal.rs
+97a15c73:crates/contract/src/backend_metal.rs:468:fn check_dispatch_args(args: &DispatchArgs<'_>) -> Result<(), ContractError> {
+97a15c73:crates/contract/src/backend_metal.rs:5880:        fn dispatch_ex(
+97a15c73:crates/contract/src/backend_metal.rs:5955:                max_dispatch_dims: self.limits.max_dispatch_dims,
+97a15c73:crates/contract/src/backend_metal.rs:5999:        fn dispatch_checked(
+```
+
+出力 (4):
+
+```text
+$ cargo test -p fandhe-silicon-contract --features backend-metal --lib backend_metal::dispatch_check_tests 2>&1 | grep -E '^(running|test result:)|backend_metal::dispatch_check_tests::(dispatch_dims_pass_up_to_the_limit_on_each_axis|dispatch_dims_reject_a_zero_on_any_axis_before_the_limit|dispatch_dims_reject_one_more_than_the_limit_on_each_axis|dispatch_dims_are_checked_before_the_threads_and_the_slots) \.\.\. ok$' | sort
+running 4 tests
+test backend_metal::dispatch_check_tests::dispatch_dims_are_checked_before_the_threads_and_the_slots ... ok
+test backend_metal::dispatch_check_tests::dispatch_dims_pass_up_to_the_limit_on_each_axis ... ok
+test backend_metal::dispatch_check_tests::dispatch_dims_reject_a_zero_on_any_axis_before_the_limit ... ok
+test backend_metal::dispatch_check_tests::dispatch_dims_reject_one_more_than_the_limit_on_each_axis ... ok
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 212 filtered out; finished in 0.00s
+$ cargo test -p fandhe-silicon-contract --features backend-metal --lib backend_metal::precheck_tests 2>&1 | grep -E '^(running|test result:)'
+running 115 tests
+test result: ok. 115 passed; 0 failed; 0 ignored; 0 measured; 101 filtered out; finished in 0.01s
+```
+
+出力 (5):
+
+```text
+$ cargo clippy -p fandhe-silicon-contract --target aarch64-apple-darwin --all-targets --features backend-metal -- -D warnings > /dev/null 2>&1; echo "exit=$?"
+exit=0
+$ cargo clippy -p fandhe-silicon-contract --target aarch64-apple-darwin --all-targets --features backend-metal,native-blocking-wait -- -D warnings > /dev/null 2>&1; echo "exit=$?"
+exit=0
+$ cargo clippy -p fandhe-silicon-contract --target aarch64-apple-darwin --all-targets --features backend-metal,fault-injection -- -D warnings > /dev/null 2>&1; echo "exit=$?"
+exit=0
+$ cargo clippy -p fandhe-silicon-contract --target aarch64-apple-darwin --all-targets --features backend-metal,fault-injection,native-blocking-wait -- -D warnings > /dev/null 2>&1; echo "exit=$?"
+exit=0
+$ cargo clippy -p fandhe-silicon-contract --target aarch64-apple-darwin --all-targets --features backend-metal,test-support,graphics -- -D warnings > /dev/null 2>&1; echo "exit=$?"
+exit=0
+```
+
+出力 (6):
+
+```text
+$ git diff --stat 569cdbf8^ 569cdbf8 -- Cargo.lock deps-approved.toml Cargo.toml crates/contract/Cargo.toml crates/contract/tests/backend_metal_unsafe_count.rs
+$ git diff --stat 97a15c73^ 97a15c73 -- Cargo.lock deps-approved.toml Cargo.toml crates/contract/Cargo.toml crates/contract/tests/backend_metal_unsafe_count.rs
+$ make deps-check > /dev/null 2>&1; echo "exit=$?"
+exit=0
+```
+
+出力 (7):
+
+```text
+$ git show 569cdbf8^:crates/contract/src/backend_metal.rs | grep -c unsafe
+16
+$ git show 97a15c73:crates/contract/src/backend_metal.rs | grep -c unsafe
+16
+$ cargo test -p fandhe-silicon-contract --features backend-metal --test backend_metal_unsafe_count 2>&1 | grep -E '^(running|test result:)'
+running 1 test
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+```
+
+出力 (8):
+
+```text
+$ gh run list --branch main --event push --commit 97a15c73b274ffa2e78ff0a3eadce2c7fb66d703 --workflow ci.yml --json databaseId --jq '.[].databaseId'
+46707591060
+$ gh run view 46707591060 --json conclusion,headSha --jq '.conclusion, .headSha'
+success
+97a15c73b274ffa2e78ff0a3eadce2c7fb66d703
+$ gh run view 46707591060 --json jobs --jq '.jobs[] | select(.name=="make verify (fmt + clippy + test)" or .name=="make deny (cargo-deny)" or .name=="make verify + build-profiles (macos-latest)") | [.name, .conclusion] | @tsv'
+make deny (cargo-deny)	success
+make verify (fmt + clippy + test)	success
+make verify + build-profiles (macos-latest)	success
+$ gh run view 46707591060 --job 142858145606 --log | grep -oE 'backend_metal::(dispatch_check_tests|imp::dispatch_check_device_tests)::[a-z_]+ \.\.\. (ok|ignored, touches the Metal device; run only in a dedicated device session)' | sort | uniq -c
+      8 backend_metal::dispatch_check_tests::dispatch_dims_are_checked_before_the_threads_and_the_slots ... ok
+      8 backend_metal::dispatch_check_tests::dispatch_dims_pass_up_to_the_limit_on_each_axis ... ok
+      8 backend_metal::dispatch_check_tests::dispatch_dims_reject_a_zero_on_any_axis_before_the_limit ... ok
+      8 backend_metal::dispatch_check_tests::dispatch_dims_reject_one_more_than_the_limit_on_each_axis ... ok
+      8 backend_metal::imp::dispatch_check_device_tests::dispatch_entries_record_the_limit_and_reject_one_more ... ignored, touches the Metal device; run only in a dedicated device session
+      8 backend_metal::imp::dispatch_check_device_tests::dispatch_entries_reject_a_forged_pipeline_before_recording ... ignored, touches the Metal device; run only in a dedicated device session
+      8 backend_metal::imp::dispatch_check_device_tests::dispatch_entries_reject_a_pipeline_of_another_device_with_the_same_id ... ignored, touches the Metal device; run only in a dedicated device session
+      8 backend_metal::imp::dispatch_check_device_tests::dispatch_entries_reject_an_encoder_that_is_not_open ... ignored, touches the Metal device; run only in a dedicated device session
+      8 backend_metal::imp::dispatch_check_device_tests::dispatch_entries_reject_dispatch_dims_with_a_zero_before_recording ... ignored, touches the Metal device; run only in a dedicated device session
+```
+
 ## 段
 
 | 段 | 内容 | Issue |
 | -- | ---- | ----- |
 | 1/3 | dispatch_dims の 0 と上限の照らしを device に触らずに試す | #14517 |
 | 2/3 | dispatch の記録時の拒否の device の要る試験を足す | #14518 |
+| 3/3 | 完了の条件の確かめ | #14520 |
