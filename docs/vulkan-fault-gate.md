@@ -187,3 +187,24 @@ device に触らない試験 1 本が、解放を保留するバッファの一�
 ```bash
 cargo test -p fandhe-silicon-contract --features backend-vulkan --lib pending_release_count_tests
 ```
+
+## 解放の保留の数の device の要る試験（5/6）
+
+公開の口（`Device::memory`・`Device::queue`・`Device::fault_hooks`）だけを呼ぶ統合の試験。どの試験も本体を別のスレッドで流し、30 秒で打ち切る。バッファは 64 バイト。
+
+| 試験 | 呼ぶ口 | 照らす値 |
+| ---- | ------ | -------- |
+| `a_freed_copy_source_is_counted_until_the_gated_copy_completes` | 門を仕込んでコピーを投入し、コピーに使っていないバッファと元を `free` し、門を開けて `Complete` まで `poll` し、空の投入をしてから、先に `download_blocking` を呼び、先を `free` する | 数は始めに `Some(0)`、使っていないバッファの `free` の後も `Some(0)`、元の `free` の後に `Some(1)`。門を開ける前の `poll` は `Pending` で数は `Some(1)` のまま。`Complete` の後の空の投入の後に `Some(0)`。`download_blocking` の内容は元に書いた内容と同じ。先の `free` の後も `Some(0)` |
+| `reading_the_count_does_not_release_held_buffers` | 門で止めたコピーの元を `free` し、門を開け、先の `download_blocking` を通るまで繰り返してから `pending_release_count` を 2 回呼び、`poll` を呼ぶ | 先の `download_blocking` は、通るまで `InvalidArgument("buffer is in use by an unfinished submission")` で、通ると元に書いた内容。その後の数は 2 回とも `Some(1)`。`poll` は `Complete` で、その後の数は `Some(0)` |
+
+| 項目 | 値 |
+| ---- | -- |
+| ファイル | `crates/contract/tests/backend_vulkan_pending_release.rs` |
+| `required-features` | `backend-vulkan`・`fault-injection`・`native-blocking-wait`（`crates/contract/Cargo.toml` の `[[test]]`） |
+| `#[ignore]` | `requires a Vulkan device` |
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection,native-blocking-wait --test backend_vulkan_pending_release
+```
+
+2 件が `ignored` と数えられる。
