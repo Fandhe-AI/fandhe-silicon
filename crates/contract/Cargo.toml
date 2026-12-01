@@ -274,6 +274,10 @@ name = "backend_vulkan_copy_clear"
 required-features = ["backend-vulkan", "fault-injection", "native-blocking-wait"]
 
 [[test]]
+name = "backend_vulkan_device_lost"
+required-features = ["backend-vulkan", "fault-injection", "native-blocking-wait"]
+
+[[test]]
 name = "backend_vulkan_pending_release"
 required-features = ["backend-vulkan", "fault-injection", "native-blocking-wait"]
 

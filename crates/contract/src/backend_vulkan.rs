@@ -6490,6 +6490,144 @@ mod lost_device_tests {
     }
 }
 
+/// 模擬のロストの後の操作の拒否を device で通す試験（TASK-187 のポインタ）。`--ignored` を付けたときだけ走る。
+///
+/// 非公開の表（バッファ・払い出した番号・開いている記録先）が変わらないことを読むので lib の中に置く。
+#[cfg(all(test, feature = "fault-injection"))]
+mod lost_invalidation_device_tests {
+    use super::*;
+    use fandhe_silicon_core::error::CompletionStateEx;
+    use fandhe_silicon_core::fault::{HookFault, inject};
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    fn open() -> VulkanDevice {
+        open_device(&DeviceRequest {
+            backend: BackendKind::Vulkan,
+            profile: Profile::ComputeOnly,
+            ownership: DeviceOwnership::ProductIndependent,
+        })
+        .expect("open_device")
+    }
+
+    fn usage() -> BufferUsage {
+        BufferUsage::UPLOAD | BufferUsage::DOWNLOAD
+    }
+
+    /// バッファの表の件数。錠はこの中で放す。
+    fn buffer_count(device: &VulkanDevice) -> usize {
+        device.lock().map.len()
+    }
+
+    /// これまでに払い出した通し番号の数。
+    fn issued_count(device: &VulkanDevice) -> u64 {
+        device.lock_submit().submissions.next_sequence - 1
+    }
+
+    /// 開いている記録先の件数。
+    fn open_len(device: &VulkanDevice) -> usize {
+        device.open.lock().len()
+    }
+
+    fn lose(device: &VulkanDevice) {
+        assert_eq!(
+            inject(
+                device.fault_hooks(),
+                HookFault::DeviceLost(DeviceLostReason::Unknown)
+            ),
+            Ok(())
+        );
+    }
+
+    /// `Complete` になるまで `poll` を回す（上限 30 秒）。
+    fn poll_until_complete(device: &VulkanDevice, token: SubmitToken) {
+        let start = Instant::now();
+        loop {
+            match device.poll(token) {
+                CompletionState::Complete => return,
+                CompletionState::Pending => {
+                    assert!(
+                        start.elapsed() < Duration::from_secs(30),
+                        "the submission did not complete in time"
+                    );
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                other => panic!("unexpected completion state: {other:?}"),
+            }
+        }
+    }
+
+    /// ロストの後は、確保・転送・記録・投入・dispatch が呼んだ時点の世代の `DeviceLost` を返し、表を変えない。
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn operations_after_a_simulated_loss_return_device_lost_and_change_no_table() {
+        let device = open();
+        let src = device.allocate(64, usage()).expect("allocate");
+        let dst = device.allocate(64, usage()).expect("allocate");
+        assert_eq!(device.upload(&src, 0, &[0x5A; 64]), Ok(()));
+        let mut encoder = device.create_encoder();
+        let buffers = buffer_count(&device);
+        let issued = issued_count(&device);
+        let opened = open_len(&device);
+        lose(&device);
+        let lost = Err(ContractError::DeviceLost {
+            generation: device.generation(),
+        });
+        assert_eq!(device.allocate(64, usage()).map(|_| ()), lost);
+        assert_eq!(device.upload(&src, 0, &[0; 64]), lost);
+        #[cfg(feature = "native-blocking-wait")]
+        assert_eq!(device.download_blocking(&src, 0, 64).map(|_| ()), lost);
+        let (sender, receiver) = mpsc::channel();
+        device.download_async(
+            &src,
+            0,
+            64,
+            Box::new(move |result| {
+                let _ = sender.send(result.map(|_| ()));
+            }),
+        );
+        assert_eq!(receiver.recv().expect("callback"), lost);
+        assert_eq!(
+            device.copy_buffer_to_buffer(&mut encoder, &src, 0, &dst, 0, 64),
+            lost
+        );
+        assert_eq!(device.clear_buffer(&mut encoder, &dst, 0, 64), lost);
+        let pipeline = PipelineHandle::__backend_new(1, device.id);
+        assert_eq!(
+            device.dispatch_ex(&mut encoder, &pipeline, &[], &[], [1, 1, 1], [1, 1, 1], &[]),
+            lost
+        );
+        assert_eq!(
+            device.submit(device.create_encoder(), &[]).map(|_| ()),
+            lost
+        );
+        assert_eq!(
+            device
+                .submit_many(vec![device.create_encoder()], &[], &[])
+                .map(|_| ()),
+            lost
+        );
+        assert_eq!(buffer_count(&device), buffers);
+        assert_eq!(issued_count(&device), issued);
+        assert_eq!(open_len(&device), opened);
+        drop(encoder);
+    }
+
+    /// ロストの後の `poll`・`poll_ex` は、今の世代を載せた印にも `Lost` を返す。
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn poll_reports_lost_for_a_token_of_the_current_generation_after_a_simulated_loss() {
+        let device = open();
+        let token = device.submit(device.create_encoder(), &[]).expect("submit");
+        poll_until_complete(&device, token);
+        lose(&device);
+        let current = SubmitToken::__backend_new(device.generation(), 1, device.id);
+        assert_eq!(device.poll(token), CompletionState::Lost);
+        assert_eq!(device.poll(current), CompletionState::Lost);
+        assert_eq!(device.poll_ex(current), CompletionStateEx::Lost);
+    }
+}
+
 /// 門の値の状態と、門を張れるかの判定の試験。device に触らず、Vulkan の API を呼ばない。
 #[cfg(all(test, feature = "fault-injection"))]
 mod gate_value_tests {
