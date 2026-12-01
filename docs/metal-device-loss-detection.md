@@ -74,3 +74,61 @@ cargo clippy -p fandhe-silicon-contract --target aarch64-apple-darwin --all-targ
 | `destroying_or_dropping_after_a_detected_loss_does_not_notify_again` | 値 11 | 検出の後の `Device::destroy` と `Drop` のどちらでも、通知の列は 1 件のまま |
 
 - 確かめ方: `cargo test -p fandhe-silicon-contract --features backend-metal,native-blocking-wait,fault-injection --lib loss_detection_device_tests`（macOS 以外では 0 件。macOS では `ignored` と数えられる）
+
+## 完了の条件の確かめ（3/3）
+
+時点のコミットは `98008ee8`（`docs/spec` の gitlink は `65e105d83a3d045f75ef0249555130d4ac13f27d`）。device の要る試験は `ignored` と数えられた。
+
+| 項目 | コマンド | 出力 |
+| ---- | -------- | ---- |
+| (1) 試験の宣言 | 下の「(1) の数え方」の awk | `loss_detection_device_tests test=5 ignore=5; loss_detection_tests test=4; loss_code_constant_tests test=2` |
+| (3) device に触らない試験 | `cargo test -p fandhe-silicon-contract --features backend-metal --lib loss_detection_tests` | `test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 208 filtered out; finished` |
+| (3) device に触らない試験 | `cargo test -p fandhe-silicon-contract --features backend-metal --test backend_metal_no_recording --test backend_metal_unsafe_count` | `test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished` と `test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished` |
+| (4) macOS の型検査 | `cargo clippy -p fandhe-silicon-contract --target aarch64-apple-darwin --all-targets --features <組> -- -D warnings` | 5 組（`backend-metal`・`backend-metal,native-blocking-wait`・`backend-metal,fault-injection`・`backend-metal,fault-injection,native-blocking-wait`・`backend-metal,test-support,graphics`）とも終了コード 0 |
+| (5) 依存と unsafe の個数の試験の期待 | `git diff --stat 5120b8ee 98008ee8 -- Cargo.lock deps-approved.toml crates/contract/tests/backend_metal_unsafe_count.rs`、`make deps-check` | 差は空、`make deps-check` は終了コード 0 |
+| (6) CI | `gh run view 46655078874 --json conclusion,headSha,jobs` ほか | conclusion は `success`、headSha は `98008ee8b4546121132a6469750065ce0d0325dc`。3 つのジョブ（`make verify (fmt + clippy + test)`・`make verify + build-profiles (macos-latest)`・`make deny (cargo-deny)`）とも `success`。macOS の job のログの grep は 7 行（device の要る 5 本の `ignored` と定数の 2 本の `ok`） |
+
+- (1) の数え方:
+
+    ```text
+    $ awk '/^ *mod loss_[a-z_]*tests \{/{m=$2; d=0} m!=""{d+=gsub(/\{/,"{")-gsub(/\}/,"}"); if($0 ~ /^[[:space:]]*#\[test\]/) t[m]++; if($0 ~ /^[[:space:]]*#\[ignore/) i[m]++; if(d==0) m=""} END{printf "loss_detection_device_tests test=%d ignore=%d; loss_detection_tests test=%d; loss_code_constant_tests test=%d\n", t["loss_detection_device_tests"], i["loss_detection_device_tests"], t["loss_detection_tests"], t["loss_code_constant_tests"]}' crates/contract/src/backend_metal.rs
+    loss_detection_device_tests test=5 ignore=5; loss_detection_tests test=4; loss_code_constant_tests test=2
+    ```
+
+- (2) 名前の位置:
+
+    ```text
+    $ grep -n -e 'fn is_device_loss_code' -e 'fn observe_buffer' -e 'fn observe_group' -e 'fn enter_observed_loss' -e 'mod loss_detection_tests' -e 'mod loss_code_constant_tests' -e 'mod loss_detection_device_tests' crates/contract/src/backend_metal.rs
+    1287:fn is_device_loss_code(code: isize) -> bool {
+    1297:fn observe_buffer(
+    4750:        fn observe_group(&self, group: &[CommandBuffer]) -> GroupState {
+    4782:        fn enter_observed_loss(&self) -> Result<(), ContractError> {
+    12692:    mod loss_code_constant_tests {
+    13010:    mod loss_detection_device_tests {
+    17781:mod loss_detection_tests {
+    ```
+
+- (6) の CI の詳細:
+
+    ```text
+    $ gh run list --branch main --event push --commit 98008ee8b4546121132a6469750065ce0d0325dc --workflow ci.yml --json databaseId --jq '.[].databaseId'
+    46655078874
+    $ gh run view 46655078874 --json conclusion,headSha --jq '.conclusion + " " + .headSha'
+    success 98008ee8b4546121132a6469750065ce0d0325dc
+    $ gh run view --job 142669558025 --log | grep -oE '(loss_detection_device_tests|loss_code_constant_tests)::[a-z_]+ \.\.\. (ok|ignored, touches the Metal device; run only in a dedicated device session)' | sort | uniq -c
+          8 loss_code_constant_tests::the_loss_codes_are_the_metal_constants ... ok
+          8 loss_code_constant_tests::the_other_metal_constants_are_not_loss_codes ... ok
+          2 loss_detection_device_tests::a_code_that_is_not_a_loss_keeps_the_device_usable ... ignored, touches the Metal device; run only in a dedicated device session
+          2 loss_detection_device_tests::destroying_or_dropping_after_a_detected_loss_does_not_notify_again ... ignored, touches the Metal device; run only in a dedicated device session
+          2 loss_detection_device_tests::each_entry_point_that_observes_the_loss_moves_the_device ... ignored, touches the Metal device; run only in a dedicated device session
+          2 loss_detection_device_tests::each_loss_code_notifies_once_and_later_operations_are_lost ... ignored, touches the Metal device; run only in a dedicated device session
+          2 loss_detection_device_tests::the_notice_comes_before_the_pending_completion_callback ... ignored, touches the Metal device; run only in a dedicated device session
+    ```
+
+## 段
+
+| 段 | 内容 | Issue |
+| -- | ---- | ----- |
+| 1/3 | 実際のデバイスロストを検出してロストへ移す | #13375 |
+| 2/3 | ロストの検出の device の要る試験を ignore 付きで足す | #13376 |
+| 3/3 | 完了の条件の確かめ | #13377 |
