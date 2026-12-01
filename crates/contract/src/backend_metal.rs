@@ -13247,6 +13247,320 @@ mod imp {
             assert_eq!(entries(&log), vec!["lost Unknown".to_string()]);
         }
     }
+
+    /// dispatch の記録の時点の拒否の、Metal の device に触る試験（TASK-776 の 2/3）。拒んだ呼び出しが記録先の記録を
+    /// 変えないことを照らし、通った記録は投入して数え先の値を読む。`dispatch`・`dispatch_ex`・`dispatch_checked` の
+    /// 3 つの口に同じ入力を渡す。
+    #[cfg(test)]
+    mod dispatch_check_device_tests {
+        use super::*;
+        use fandhe_silicon_core::execution::{Binding, DType};
+
+        /// 各スレッドが `out[0]` に 1 を足す。`out` の先頭の 1 語だけを使う。
+        const COUNT: &str = "#include <metal_stdlib>\n\
+            using namespace metal;\n\
+            kernel void count(device atomic_uint* out [[buffer(0)]]) {\n\
+                atomic_fetch_add_explicit(out, 1u, memory_order_relaxed);\n\
+            }\n";
+
+        /// 偽造したパイプラインの内部 id。
+        const FORGED_ID: u64 = 999_999;
+
+        /// dispatch の次元の上限を引数の値にした device。ほかの上限は `device_tests` の device と同じ。
+        fn device_with_dims(max_dispatch_dims: [u32; 3]) -> MetalDevice {
+            let device = MTLCreateSystemDefaultDevice().expect("default device");
+            let queue = device.newCommandQueue().expect("queue");
+            MetalDevice::new(
+                __backend_next_device_id().expect("id"),
+                take_next(&NEXT_GENERATION).expect("generation"),
+                String::new(),
+                LimitsTable {
+                    max_buffer_bytes: 1 << 20,
+                    max_dispatch_dims,
+                    max_texture_size: MAX_TEXTURE_SIZE,
+                },
+                device,
+                queue,
+            )
+        }
+
+        fn device() -> MetalDevice {
+            device_with_dims([u32::MAX; 3])
+        }
+
+        fn usage() -> BufferUsage {
+            BufferUsage::STORAGE | BufferUsage::UPLOAD | BufferUsage::DOWNLOAD
+        }
+
+        /// `COUNT` のパイプライン。配置は slot 0 だけ。
+        fn count_pipeline(d: &MetalDevice) -> PipelineHandle {
+            d.create_pipeline(
+                PipelineInput::Msl {
+                    source: COUNT,
+                    entry_point: "count",
+                },
+                &BindingLayout::new(vec![0]),
+            )
+            .expect("create_pipeline")
+        }
+
+        /// 0 で始まる 4 バイトの数え先。
+        fn counter(d: &MetalDevice) -> BufferHandle {
+            let h = d.allocate(4, usage()).expect("allocate");
+            d.upload(&h, 0, &[0; 4]).expect("upload");
+            h
+        }
+
+        fn read_count(d: &MetalDevice, h: &BufferHandle) -> u32 {
+            let bytes = d
+                .read_range("download_blocking", h, 0, 4)
+                .expect("read_range");
+            let (words, rest) = bytes.as_chunks::<4>();
+            assert!(rest.is_empty());
+            assert_eq!(words.len(), 1);
+            u32::from_le_bytes(words[0])
+        }
+
+        fn records_of(d: &MetalDevice, encoder: &CommandEncoder) -> usize {
+            d.open
+                .lock()
+                .get(&encoder.__backend_id())
+                .map_or(0, Vec::len)
+        }
+
+        /// 投入して、10 秒まで `poll` を繰り返し、`Complete` になることを確かめる。
+        fn submit_and_wait(d: &MetalDevice, encoder: CommandEncoder) {
+            let token = d.submit(encoder, &[]).expect("submit");
+            let started = std::time::Instant::now();
+            loop {
+                match d.poll(token) {
+                    CompletionState::Pending => {}
+                    state => {
+                        assert_eq!(state, CompletionState::Complete);
+                        return;
+                    }
+                }
+                assert!(
+                    started.elapsed() < std::time::Duration::from_secs(10),
+                    "submission did not complete"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        }
+
+        /// `dispatch_checked` に数え先 1 語の宣言を渡して呼ぶ。`threads_per_threadgroup` は `[1, 1, 1]`。
+        fn checked(
+            d: &MetalDevice,
+            e: &mut CommandEncoder,
+            p: &PipelineHandle,
+            out: &BufferHandle,
+            dims: [u32; 3],
+        ) -> Result<(), ContractError> {
+            let shape = [1_u64];
+            let declared = [OperandSpec {
+                slot: 0,
+                dtype: DType::U32,
+                shape: &shape,
+                stride: &[],
+                alignment: 0,
+            }];
+            d.dispatch_checked(
+                e,
+                p,
+                &[Binding::new(0, out, 0)],
+                &[],
+                &declared,
+                dims,
+                [1, 1, 1],
+                &[],
+            )
+        }
+
+        /// `dispatch_ex` に数え先の束縛を渡して呼ぶ。`threads_per_threadgroup` は `[1, 1, 1]`。
+        fn ex(
+            d: &MetalDevice,
+            e: &mut CommandEncoder,
+            p: &PipelineHandle,
+            out: &BufferHandle,
+            dims: [u32; 3],
+        ) -> Result<(), ContractError> {
+            d.dispatch_ex(e, p, &[Binding::new(0, out, 0)], &[], dims, [1, 1, 1], &[])
+        }
+
+        /// `InvalidArgument` で、理由の文が `expected` と全文で同じことを照らす。
+        fn assert_invalid(result: Result<(), ContractError>, expected: &str) {
+            match result {
+                Err(ContractError::InvalidArgument(msg)) => assert_eq!(msg, expected),
+                other => panic!("expected InvalidArgument {expected:?}, got {other:?}"),
+            }
+        }
+
+        // COMP-77
+        /// 内部 id 999,999 の偽造したパイプラインを渡す 3 つの口は `pipeline handle is not in this device's table` で、
+        /// 記録先の前の記録を変えない。偽造したパイプラインは、0 を含む `dispatch_dims` より先に当たる。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn dispatch_entries_reject_a_forged_pipeline_before_recording() {
+            let d = device();
+            let p = count_pipeline(&d);
+            assert_ne!(p.__backend_id(), FORGED_ID);
+            let forged = PipelineHandle::__backend_new(FORGED_ID, d.id);
+            let out = counter(&d);
+            let mut e = d.create_encoder();
+            d.dispatch(&mut e, &p, &[Binding::new(0, &out, 0)], [4, 1, 1])
+                .expect("dispatch");
+            let unknown = "pipeline handle is not in this device's table";
+            assert_invalid(
+                d.dispatch(&mut e, &forged, &[Binding::new(0, &out, 0)], [4, 1, 1]),
+                unknown,
+            );
+            assert_invalid(ex(&d, &mut e, &forged, &out, [0, 1, 1]), unknown);
+            assert_invalid(checked(&d, &mut e, &forged, &out, [4, 1, 1]), unknown);
+            assert_eq!(records_of(&d, &e), 1);
+            submit_and_wait(&d, e);
+            assert_eq!(read_count(&d, &out), 4);
+        }
+
+        // COMP-78
+        /// 別の device で作った、自 device のパイプラインと同じ内部 id のパイプラインを渡す 3 つの口は
+        /// `DeviceMismatch` で、記録先の前の記録を変えない。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn dispatch_entries_reject_a_pipeline_of_another_device_with_the_same_id() {
+            let d = device();
+            let other = device();
+            let p = count_pipeline(&d);
+            let q = count_pipeline(&other);
+            assert_eq!(q.__backend_id(), p.__backend_id());
+            assert_ne!(q.__backend_device_id(), p.__backend_device_id());
+            let out = counter(&d);
+            let mut e = d.create_encoder();
+            d.dispatch(&mut e, &p, &[Binding::new(0, &out, 0)], [4, 1, 1])
+                .expect("dispatch");
+            assert_eq!(
+                d.dispatch(&mut e, &q, &[Binding::new(0, &out, 0)], [4, 1, 1]),
+                Err(ContractError::DeviceMismatch)
+            );
+            assert_eq!(
+                ex(&d, &mut e, &q, &out, [4, 1, 1]),
+                Err(ContractError::DeviceMismatch)
+            );
+            assert_eq!(
+                checked(&d, &mut e, &q, &out, [4, 1, 1]),
+                Err(ContractError::DeviceMismatch)
+            );
+            assert_eq!(records_of(&d, &e), 1);
+            submit_and_wait(&d, e);
+            assert_eq!(read_count(&d, &out), 4);
+        }
+
+        // COMP-89
+        /// 作っていない id の記録先・投入した記録先と同じ id の値・別の device の記録先を渡す 3 つの口は
+        /// `encoder is not open on this device` を返し、別の device の記録先の記録は 0 件のまま。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn dispatch_entries_reject_an_encoder_that_is_not_open() {
+            let d = device();
+            let other = device();
+            let p = count_pipeline(&d);
+            let out = counter(&d);
+            let mut done = d.create_encoder();
+            let done_id = done.__backend_id();
+            d.dispatch(&mut done, &p, &[Binding::new(0, &out, 0)], [4, 1, 1])
+                .expect("dispatch");
+            submit_and_wait(&d, done);
+            let mut forged = CommandEncoder::__backend_new(u64::MAX, None);
+            // closer が無いので、この値を破棄しても `Drop` は何もしない。
+            let mut stale = CommandEncoder::__backend_new(done_id, None);
+            let mut foreign = other.create_encoder();
+            let not_open = "encoder is not open on this device";
+            for e in [&mut forged, &mut stale, &mut foreign] {
+                assert_invalid(
+                    d.dispatch(e, &p, &[Binding::new(0, &out, 0)], [4, 1, 1]),
+                    not_open,
+                );
+                assert_invalid(ex(&d, e, &p, &out, [4, 1, 1]), not_open);
+                assert_invalid(checked(&d, e, &p, &out, [4, 1, 1]), not_open);
+            }
+            assert_eq!(records_of(&other, &foreign), 0);
+            assert_eq!(read_count(&d, &out), 4);
+        }
+
+        // COMP-81
+        /// どれかの軸が 0 の `dispatch_dims` を渡す 3 つの口は `dispatch_dims contains zero` で、記録先の前の記録を
+        /// 変えない。表に無いバッファは 0 より先に、0 は配置にあって渡されない slot より先に当たる。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn dispatch_entries_reject_dispatch_dims_with_a_zero_before_recording() {
+            let d = device();
+            let p = count_pipeline(&d);
+            let out = counter(&d);
+            let unknown =
+                BufferHandle::__backend_new(d.current_generation(), u64::MAX, d.id, 4, usage());
+            let mut e = d.create_encoder();
+            d.dispatch(&mut e, &p, &[Binding::new(0, &out, 0)], [4, 1, 1])
+                .expect("dispatch");
+            let zero = "dispatch_dims contains zero";
+            for dims in [[0, 1, 1], [1, 0, 1], [1, 1, 0]] {
+                assert_invalid(
+                    d.dispatch(&mut e, &p, &[Binding::new(0, &out, 0)], dims),
+                    zero,
+                );
+                assert_invalid(ex(&d, &mut e, &p, &out, dims), zero);
+                assert_invalid(checked(&d, &mut e, &p, &out, dims), zero);
+            }
+            assert_invalid(
+                ex(&d, &mut e, &p, &unknown, [0, 1, 1]),
+                "buffer handle is not in this device's table",
+            );
+            assert_invalid(
+                d.dispatch_ex(&mut e, &p, &[], &[], [0, 1, 1], [1, 1, 1], &[]),
+                zero,
+            );
+            assert_eq!(records_of(&d, &e), 1);
+            submit_and_wait(&d, e);
+            assert_eq!(read_count(&d, &out), 4);
+        }
+
+        // COMP-84
+        /// `max_dispatch_dims` を `[4, 4, 4]` にした device で、`[4, 4, 4]` を渡す 3 つの口は記録して投入した後の
+        /// 数え先が 64 になり、どれかの軸が 5 の値は `dispatch_dims exceeds the limit` で記録しない。上限の超過は、
+        /// 配置にあって渡されない slot より先に当たる。上限が `[u32::MAX; 3]` の device では、`u32` の値は上限を
+        /// 超えられない（`dispatch_check_tests` が `[u32::MAX; 3]` の通りを照らす）。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn dispatch_entries_record_the_limit_and_reject_one_more() {
+            let d = device_with_dims([4, 4, 4]);
+            assert_eq!(d.limits().max_dispatch_dims, [4, 4, 4]);
+            let p = count_pipeline(&d);
+            let a = counter(&d);
+            let b = counter(&d);
+            let c = counter(&d);
+            let mut e = d.create_encoder();
+            d.dispatch(&mut e, &p, &[Binding::new(0, &a, 0)], [4, 4, 4])
+                .expect("dispatch");
+            ex(&d, &mut e, &p, &b, [4, 4, 4]).expect("dispatch_ex");
+            checked(&d, &mut e, &p, &c, [4, 4, 4]).expect("dispatch_checked");
+            let over = "dispatch_dims exceeds the limit";
+            for dims in [[5, 1, 1], [1, 5, 1], [1, 1, 5]] {
+                assert_invalid(
+                    d.dispatch(&mut e, &p, &[Binding::new(0, &a, 0)], dims),
+                    over,
+                );
+                assert_invalid(ex(&d, &mut e, &p, &b, dims), over);
+                assert_invalid(checked(&d, &mut e, &p, &c, dims), over);
+            }
+            assert_invalid(
+                d.dispatch_ex(&mut e, &p, &[], &[], [5, 1, 1], [1, 1, 1], &[]),
+                over,
+            );
+            assert_eq!(records_of(&d, &e), 3);
+            submit_and_wait(&d, e);
+            assert_eq!(read_count(&d, &a), 64);
+            assert_eq!(read_count(&d, &b), 64);
+            assert_eq!(read_count(&d, &c), 64);
+        }
+    }
 }
 
 #[cfg(target_os = "macos")]
