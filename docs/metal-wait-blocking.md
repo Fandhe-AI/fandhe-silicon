@@ -40,3 +40,18 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 - `cargo test -p fandhe-silicon-contract --features backend-metal,native-blocking-wait --lib backend_metal::precheck_tests`
 - `grep -n 'fn unissued_last\|fn unissued_wait_error\|fn wait_blocking(' crates/contract/src/backend_metal.rs`
+
+## device の要る試験（2/3）
+
+`crates/contract/src/backend_metal.rs` の `wait_device_tests`（feature `native-blocking-wait` と `fault-injection` の単体試験のビルド）。device に触る試験で、どれも `#[ignore]` を付けてあり、既定では流れない（実行の結果の `ignored` の件数に数えられる）。門は `fault_hooks` の口から仕込み、投入は 64 バイトのバッファ間のコピー 1 つ。期限を渡す待ちの期限は 100 ms・0・5 秒・`Duration::MAX`。
+
+| 試験 | 入力 | 照らすこと |
+| ---- | ---- | ---------- |
+| `a_gated_copy_times_out_and_completes_after_the_gate_opens` | 門で止めたコピーに `Some(100 ms)` で待ち、門を開ける | `Err(Timeout)`、`poll` は `Pending`、ここまでの経過は門の上限の半分未満。門を開けると `poll` が 5 秒以内に `Complete` になり、書き先が書き元と一致する。待ちの経過は標準出力に出すだけで照らさない |
+| `a_wait_without_a_limit_returns_after_the_gate_expires` | 門で止めたコピーに `None` で待つ | `Ok(())`、`poll` は `Complete`、書き先が書き元と一致する |
+| `a_limit_too_large_to_add_waits_until_completion` | 門で止めたコピーに `Some(Duration::MAX)` で待つ | `Ok(())`、`poll` は `Complete` |
+| `a_completed_copy_waits_ok_with_and_without_a_limit` | 門の無いコピーに `None`、続けて `Some(0)` で待つ | どちらも `Ok(())`、`poll` は `Complete` |
+| `unissued_sequences_are_rejected_without_waiting` | 門で止めたコピーの後に、0・最後の番号 + 1・`u64::MAX` の印を `None`・`Some(0)`・`Some(5 秒)` で待つ | どれも `Err(InvalidArgument(..))`（要求した番号と最後の番号を載せた値）で 1 秒未満で戻る。表の次の番号と投入済みの件数は変わらず、門で止めたコピーは `Pending` のまま |
+| `the_pre_wait_checks_come_before_the_unissued_check` | 2 つの device。1 つ目の完了した印と返していない番号の印を 2 つ目で待ち、1 つ目を模擬のロストにしてから返していない番号の印を待つ | 2 つ目ではどちらも `Err(DeviceMismatch)`。ロストの後は `None`・`Some(0)` とも呼んだ時点の世代の `Err(DeviceLost { generation })` |
+
+- 確かめ方: `cargo test -p fandhe-silicon-contract --features backend-metal,native-blocking-wait,fault-injection --lib backend_metal::imp::wait_device_tests`（macOS 以外では 0 件。macOS では `ignored` と数えられる）
