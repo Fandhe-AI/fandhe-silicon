@@ -47,7 +47,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | `specialization_hash` | `entry=<入口名>` の `sha256_u64` | 同左 |
 | `driver_version` | `cuDriverGetVersion` の値の 10 進の文字列の `sha256_u64` の `Some` | 同左 |
 
-`None` を返すのは、`CudaC`・`Ptx` のほかの入力と、NVRTC の版を保持していない device の `CudaC` と、compute capability が負の値で NVRTC のオプションが作れないときの `CudaC`。`Ptx` のキーは、NVRTC の版の結果にも compute capability にも依らない。`CudaC` のキーで compute capability によって変わる欄は `options_hash` だけ。
+`None` を返すのは、`CudaC`・`Ptx` のほかの入力と、NVRTC の版を保持していない device の `CudaC` と、compute capability が負の値で NVRTC のオプションが作れないときの `CudaC`。
 
 ### NVRTC の版を保持していない device の `CudaC` の生成
 
@@ -68,7 +68,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | `tests::cuda_c_key_is_built_from_the_held_materials` | `CudaC` のキーの 8 つの欄が上の表の値 |
 | `tests::ptx_key_depends_only_on_the_driver_version` | `Ptx` のキーの 8 つの欄が上の表の値。NVRTC の版の結果を替えても同じキー |
 | `tests::changing_one_material_changes_only_its_field` | ソース・入口名・compute capability・NVRTC の版・driver の版・`bounds_checked` を 1 つずつ替えると、対応する欄だけが変わる |
-| `tests::ptx_changing_one_material_changes_only_its_field` | `Ptx` のソース・入口名・`bounds_checked` を 1 つずつ替えると対応する欄だけが変わり、driver の版を替えると `compiler_version`・`driver_version` の 2 つの欄だけが変わる。compute capability を替えてもキーは同じ |
+| `tests::ptx_changing_one_material_changes_only_its_field` | `Ptx` のソース・入口名・`bounds_checked` を 1 つずつ替えると対応する欄だけが変わり、driver の版を替えると `compiler_version`・`driver_version` の 2 つの欄だけが変わる |
 | `tests::keys_are_none_without_the_materials_or_for_other_inputs` | NVRTC の版を保持していない 3 つの結果と負の compute capability の `CudaC`、`Msl`・`SpirV`・`Dxil`・`Wgsl` が `None` |
 | `tests::nvrtc_version_gate_maps_the_held_result` | 保持した結果ごとの、上の生成の表の値 |
 | `tests::read_nvrtc_version_keeps_failures_without_failing` | ライブラリが無いときは問合せの閉包を呼ばない。失敗と panic を保持する結果に写す |

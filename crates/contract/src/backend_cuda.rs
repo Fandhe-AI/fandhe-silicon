@@ -5877,7 +5877,7 @@ mod tests {
 
     // ART-40
     /// `Ptx` の材料を 1 つずつ変える。ソース・入口名・`bounds_checked` は対応するフィールドだけが変わり、driver の版は
-    /// `compiler_version` と `driver_version` の 2 つの欄が共に変わる。compute capability を変えてもキーは変わらない。
+    /// `compiler_version` と `driver_version` の 2 つの欄が共に変わる。
     #[test]
     fn ptx_changing_one_material_changes_only_its_field() {
         let ptx = |source, entry_point, capability, driver, bounds_checked| {
