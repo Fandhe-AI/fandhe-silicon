@@ -55,3 +55,52 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | `the_pre_wait_checks_come_before_the_unissued_check` | 2 つの device。1 つ目の完了した印と返していない番号の印を 2 つ目で待ち、1 つ目を模擬のロストにしてから返していない番号の印を待つ | 2 つ目ではどちらも `Err(DeviceMismatch)`。ロストの後は `None`・`Some(0)` とも呼んだ時点の世代の `Err(DeviceLost { generation })` |
 
 - 確かめ方: `cargo test -p fandhe-silicon-contract --features backend-metal,native-blocking-wait,fault-injection --lib backend_metal::imp::wait_device_tests`（macOS 以外では 0 件。macOS では `ignored` と数えられる）
+
+## 完了の条件の確かめ（3/3）
+
+時点のコミットは `522cb6de`（`docs/spec` の gitlink は `65e105d83a3d045f75ef0249555130d4ac13f27d`）。device の要る試験は `ignored` と数えられた。
+
+| 項目 | コマンド | 出力 |
+| ---- | -------- | ---- |
+| (1) 単体試験 | `cargo test -p fandhe-silicon-contract --features backend-metal,native-blocking-wait --lib backend_metal::precheck_tests` | `test result: ok. 112 passed; 0 failed; 0 ignored; 0 measured; 93 filtered out; finished in 0.01s` |
+| (3) unsafe の個数の試験の期待 | `git diff --stat 1f31a933 522cb6de -- crates/contract/tests/backend_metal_unsafe_count.rs` | 空 |
+| (4) CI | `gh run view 46590820407 --json conclusion,headSha,jobs` ほか | run 全体と 3 つのジョブが `success`、headSha は `522cb6de401e50c1c0a1c50ccb89d4276d93ae46`。macOS の job の `wait_device_tests::` の 6 試験が `ignored` |
+
+- (2) 名前の位置:
+
+    ```text
+    $ grep -n -e 'fn unissued_last' -e 'fn unissued_wait_error' -e 'fn wait_blocking(' -e 'mod wait_device_tests' crates/contract/src/backend_metal.rs
+    1363:    fn unissued_last(&self, sequence: u64) -> Option<u64> {
+    1964:fn unissued_wait_error(requested: u64, last: u64) -> ContractError {
+    5638:        fn wait_blocking(
+    12046:    mod wait_device_tests {
+    ```
+
+- (4) の CI の詳細:
+
+    ```text
+    $ gh run list --branch main --event push --commit 522cb6de401e50c1c0a1c50ccb89d4276d93ae46 --workflow ci.yml --json databaseId --jq '.[].databaseId'
+    46590820407
+    $ gh run view 46590820407 --json conclusion,headSha,jobs --jq '{conclusion,headSha,jobs:[.jobs[]|select(.name|test("make verify|make deny"))|{name,conclusion}]}'
+    {"conclusion":"success","headSha":"522cb6de401e50c1c0a1c50ccb89d4276d93ae46","jobs":[{"conclusion":"success","name":"make deny (cargo-deny)"},{"conclusion":"success","name":"make verify (fmt + clippy + test)"},{"conclusion":"success","name":"make verify + build-profiles (macos-latest)"}]}
+    ```
+
+    macOS の job のログ（job 142448255700）:
+
+    ```text
+    $ grep -oE 'wait_device_tests::[a-z_]+ \.\.\. (ok|ignored, touches the Metal device; run only in a dedicated device session)' | sort | uniq -c
+          2 wait_device_tests::a_completed_copy_waits_ok_with_and_without_a_limit ... ignored, touches the Metal device; run only in a dedicated device session
+          2 wait_device_tests::a_gated_copy_times_out_and_completes_after_the_gate_opens ... ignored, touches the Metal device; run only in a dedicated device session
+          2 wait_device_tests::a_limit_too_large_to_add_waits_until_completion ... ignored, touches the Metal device; run only in a dedicated device session
+          2 wait_device_tests::a_wait_without_a_limit_returns_after_the_gate_expires ... ignored, touches the Metal device; run only in a dedicated device session
+          2 wait_device_tests::the_pre_wait_checks_come_before_the_unissued_check ... ignored, touches the Metal device; run only in a dedicated device session
+          2 wait_device_tests::unissued_sequences_are_rejected_without_waiting ... ignored, touches the Metal device; run only in a dedicated device session
+    ```
+
+## 段
+
+| 段 | Issue | PR |
+| -- | ----- | -- |
+| 1/3 | #13261 | #13304 |
+| 2/3 | #13262 | #13371 |
+| 3/3 | #13263 | |
