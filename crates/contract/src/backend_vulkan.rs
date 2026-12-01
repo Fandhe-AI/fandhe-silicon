@@ -30,6 +30,11 @@
 //! 次元の上限・テクスチャの大きさの上限）は `request` の中で読んだ物理 device の上限から組み立てる
 //! （TASK-180 のポインタ。説明は `docs/vulkan-capability-list.md`）。
 //!
+//! feature `fault-injection` のビルドで模擬のロストを起こした後は、`allocate`・`upload`・`download_blocking`・
+//! `copy_buffer_to_buffer`・`clear_buffer`・`submit`・`submit_many`・`dispatch_ex` が呼んだ時点の世代を載せた `DeviceLost` を
+//! 返し、`download_async` は callback にその `DeviceLost` を渡し、`poll` はロストの前の印にも今の世代の印にも `Lost` を返す
+//! （TASK-187 のポインタ。説明は `docs/vulkan-device-lost.md`）。
+//!
 //! spec との対応: TASK-5（ポインタ表記）。
 
 #[cfg(feature = "test-support")]
@@ -170,8 +175,7 @@ impl LostState {
         Ok(true)
     }
 
-    /// ロストを記録したか。`wait_blocking` が待つ前に読む。
-    #[cfg(feature = "native-blocking-wait")]
+    /// ロストを記録したか。`VulkanDevice::is_lost` から読む。
     fn is_lost(&self) -> bool {
         self.inner
             .lock()
@@ -189,6 +193,16 @@ impl LostState {
             .reason
             .clone()
     }
+}
+
+/// ロスト済みなら、渡した世代を載せた `DeviceLost` を返す。device に触らない。
+///
+/// `VulkanDevice::check_not_lost` が device の状態と呼んだ時点の世代を渡して呼ぶ。
+fn lost_result(lost: bool, generation: u64) -> Result<(), ContractError> {
+    if lost {
+        return Err(ContractError::DeviceLost { generation });
+    }
+    Ok(())
 }
 
 /// device を作る前に要求を照らす。背後実装 → プロファイル → 所有形態の順で、最初に当たったものを返す。
@@ -2727,6 +2741,7 @@ impl MemoryOps for VulkanDevice {
     ///
     /// 開いていない記録先・世代・表・大きさ・用途・範囲・整列・同じバッファは `InvalidArgument`（別の device は
     /// `DeviceMismatch`）で、記録先を変えない。長さ 0 は何も記録せず `Ok(())`。command buffer に積むのは投入の時（TASK-618）。
+    /// ロスト済みなら、呼んだ時点の世代を載せた `DeviceLost` を返す（`check_not_lost`）。
     fn copy_buffer_to_buffer(
         &self,
         encoder: &mut CommandEncoder,
@@ -2736,6 +2751,7 @@ impl MemoryOps for VulkanDevice {
         dst_offset: u64,
         size: u64,
     ) -> Result<(), ContractError> {
+        self.check_not_lost()?;
         self.ensure_encoder_open(encoder)?;
         let (src_operand, dst_operand) = {
             let buffers = self.lock();
@@ -2753,6 +2769,7 @@ impl MemoryOps for VulkanDevice {
     /// バッファの範囲を 0 で埋める命令を、記録の時点に照らしてから記録先に積む。
     ///
     /// 照らしと拒否の扱いは `copy_buffer_to_buffer` と同じで、用途は `UPLOAD` を要る。command buffer に積むのは投入の時（TASK-618）。
+    /// ロスト済みなら、呼んだ時点の世代を載せた `DeviceLost` を返す（`check_not_lost`）。
     fn clear_buffer(
         &self,
         encoder: &mut CommandEncoder,
@@ -2760,6 +2777,7 @@ impl MemoryOps for VulkanDevice {
         offset: u64,
         size: u64,
     ) -> Result<(), ContractError> {
+        self.check_not_lost()?;
         self.ensure_encoder_open(encoder)?;
         let operand = {
             let buffers = self.lock();
@@ -2771,7 +2789,9 @@ impl MemoryOps for VulkanDevice {
     /// 最初に、解放を保留したバッファのうち最後に使った投入が終わったものを再利用の一覧へ回す。
     /// 照らす順は、長さ 0（`InvalidArgument`）、上限 `max_buffer_bytes` の超過（`InvalidArgument`）。通れば識別子を払い出してから、
     /// 同じ長さ・同じ用途のバッファが再利用の一覧にあればそれを（ゼロ化済み）、無ければ新しく確保してゼロ化したものを表に入れる。
+    /// ロスト済みなら、呼んだ時点の世代を載せた `DeviceLost` を返す（`check_not_lost`）。
     fn allocate(&self, byte_len: u64, usage: BufferUsage) -> Result<BufferHandle, ContractError> {
+        self.check_not_lost()?;
         self.release_finished();
         if byte_len == 0 {
             return Err(ContractError::InvalidArgument(
@@ -2830,12 +2850,14 @@ impl MemoryOps for VulkanDevice {
     /// 照らす順は、ハンドル（別 device は `DeviceMismatch`、世代違い・表に無い識別子は `InvalidArgument`）、記録した用途の
     /// `UPLOAD`、コピー・クリアで最後に使った投入が終わっていないこと、範囲（いずれも `InvalidArgument`）。通れば永続にマップした
     /// 領域へ写す。拒むときは内容を変えない。
+    /// ロスト済みなら、呼んだ時点の世代を載せた `DeviceLost` を返す（`check_not_lost`）。
     fn upload(
         &self,
         dst: &BufferHandle,
         dst_offset: u64,
         bytes: &[u8],
     ) -> Result<(), ContractError> {
+        self.check_not_lost()?;
         let len = u64::try_from(bytes.len())
             .map_err(|_| ContractError::InvalidArgument("length exceeds u64".into()))?;
         let mut buffers = self.lock();
@@ -2857,6 +2879,7 @@ impl MemoryOps for VulkanDevice {
     /// 照らす順は `upload` と同じで、用途は `DOWNLOAD`。通れば永続にマップした領域から `byte_len` バイトを写して返す。
     /// コピー・クリアで最後に使った投入が終わっていなければ待たずに `InvalidArgument` で、終わっていれば投入の終わりの
     /// host へのバリアにより、GPU の書き込みが見える。
+    /// ロスト済みなら、呼んだ時点の世代を載せた `DeviceLost` を返す（`check_not_lost`）。
     #[cfg(feature = "native-blocking-wait")]
     fn download_blocking(
         &self,
@@ -2864,6 +2887,7 @@ impl MemoryOps for VulkanDevice {
         src_offset: u64,
         byte_len: u64,
     ) -> Result<Vec<u8>, ContractError> {
+        self.check_not_lost()?;
         let mut buffers = self.lock();
         let entry = self.entry_mut(&mut buffers.map, src)?;
         let last = entry.last_submission;
@@ -2886,7 +2910,10 @@ impl MemoryOps for VulkanDevice {
         _byte_len: u64,
         callback: Box<dyn FnOnce(Result<Vec<u8>, ContractError>) + Send>,
     ) {
-        callback(Err(unsupported("download_async")));
+        let result = self
+            .check_not_lost()
+            .and(Err(unsupported("download_async")));
+        callback(result);
     }
 
     /// 別 device のハンドル、表に無い識別子、世代の違うハンドルは何もしない。自 device のバッファは表から外す。
@@ -2924,9 +2951,27 @@ impl MemoryOps for VulkanDevice {
 }
 
 impl VulkanDevice {
-    /// device の世代を読む唯一の口。各操作は先頭で 1 回だけ呼び、その値で照らして払い出す。
+    /// device の世代を読む唯一の口。各操作は読んだ値で照らして払い出す。
+    /// `check_not_lost` も読むが、その値はロスト済みのときに返す `DeviceLost` にだけ使う。
     fn current_generation(&self) -> u64 {
         self.generation.load(Ordering::Acquire)
+    }
+
+    /// ロスト済みか。feature `fault-injection` のビルドで模擬のロストを起こした後は真。
+    #[cfg(feature = "fault-injection")]
+    fn is_lost(&self) -> bool {
+        self.lost.is_lost()
+    }
+
+    /// ロスト済みか。feature `fault-injection` の無いビルドでは常に偽。
+    #[cfg(not(feature = "fault-injection"))]
+    fn is_lost(&self) -> bool {
+        false
+    }
+
+    /// ロスト済みなら、呼んだ時点の世代を載せた `DeviceLost` を返す。
+    fn check_not_lost(&self) -> Result<(), ContractError> {
+        lost_result(self.is_lost(), self.current_generation())
     }
 
     /// バッファの表の錠を取る。錠を持ったまま panic した後も、表をそのまま使う。
@@ -3392,11 +3437,13 @@ impl CommandQueue for VulkanDevice {
     /// `Unsupported`、記録先がこの device の開いている表に無ければ `InvalidArgument` で、どちらも何も投入しない。
     /// 記録の列のバッファが 1 本でも解放済みなら、何も積まずに `InvalidArgument`。通れば、記録の列を command buffer に
     /// 積んで fence 付きで投入して表に積む。失敗したときは番号を消費せず、投入済みの表を変えない。
+    /// ロスト済みなら、呼んだ時点の世代を載せた `DeviceLost` を返す（`check_not_lost`）。
     fn submit(
         &self,
         mut commands: CommandEncoder,
         wait: &[ImportedSemaphoreHandle],
     ) -> Result<SubmitToken, ContractError> {
+        self.check_not_lost()?;
         let mut buffers = self.lock();
         let mut state = self.lock_submit();
         let generation = self.current_generation();
@@ -3416,12 +3463,14 @@ impl CommandQueue for VulkanDevice {
     /// 開いていない記録先（重複を含む）が 1 つでもあれば `InvalidArgument`。全部の記録先の記録の列のバッファを照らし直し、
     /// 1 本でも解放済みなら `InvalidArgument`。どれも何も投入せず、番号を消費しない。通れば、記録先ごとの command buffer を
     /// 渡した順で 1 回の fence 付きの投入に積み、印を 1 つ返す。
+    /// ロスト済みなら、呼んだ時点の世代を載せた `DeviceLost` を返す（`check_not_lost`）。
     fn submit_many(
         &self,
         mut commands: Vec<CommandEncoder>,
         after: &[SubmitToken],
         wait: &[ImportedSemaphoreHandle],
     ) -> Result<SubmitToken, ContractError> {
+        self.check_not_lost()?;
         let mut buffers = self.lock();
         let mut state = self.lock_submit();
         let generation = self.current_generation();
@@ -3442,7 +3491,11 @@ impl CommandQueue for VulkanDevice {
     ///
     /// 印の持ち主を照らして通らなければ `Lost`。通れば解放の保留と投入済みの表を回収してから、`Pending`・`Complete`・
     /// `Lost` を返す。
+    /// ロスト済みなら、ロストの前の印にも今の世代の印にも `Lost` を返す。
     fn poll(&self, token: SubmitToken) -> CompletionState {
+        if self.is_lost() {
+            return CompletionState::Lost;
+        }
         if check_token_owner(&token, self.id, self.current_generation()).is_err() {
             return CompletionState::Lost;
         }
@@ -3489,6 +3542,7 @@ impl CommandQueue for VulkanDevice {
         _threads_per_threadgroup: [u32; 3],
         _threadgroup_memory: &[ThreadgroupMemory],
     ) -> Result<(), ContractError> {
+        self.check_not_lost()?;
         Err(unsupported("dispatch_ex"))
     }
 
@@ -6275,6 +6329,29 @@ mod lost_state_tests {
             seen.lock().unwrap().clone(),
             vec![Some(DeviceLostReason::ValidationError("simulated".into()))]
         );
+    }
+}
+
+/// ロストの後の操作の照らし `lost_result` の、device に触らない試験（TASK-187 のポインタ）。
+#[cfg(test)]
+mod lost_check_tests {
+    use super::*;
+
+    #[test]
+    fn lost_result_passes_when_not_lost() {
+        for g in [1_u64, 7, u64::MAX] {
+            assert_eq!(lost_result(false, g), Ok(()));
+        }
+    }
+
+    #[test]
+    fn lost_result_carries_the_given_generation_when_lost() {
+        for g in [1_u64, 7, u64::MAX] {
+            assert_eq!(
+                lost_result(true, g),
+                Err(ContractError::DeviceLost { generation: g })
+            );
+        }
     }
 }
 
