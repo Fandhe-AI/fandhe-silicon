@@ -15,12 +15,14 @@
 //!
 //! バッファの確保・`upload`・`download_blocking`・`free` は、`HOST_VISIBLE | HOST_COHERENT` のメモリ型に
 //! 確保して永続にマップした領域を読み書きし、解放したバッファは同期的にゼロ化してから再利用の一覧へ回す。
+//! コピー・クリアで最後に使った投入が終わっていないバッファは、`upload`・`download_blocking` を拒み、解放（ゼロ化と再利用の
+//! 一覧への回し）をその投入が終わるまで保留する（TASK-618 のポインタ。説明は `docs/vulkan-copy-clear.md`）。
 //! 確保の上限 `max_buffer_bytes` は `request` の中で 1 回だけ捕捉する（TASK-327 のポインタ。説明は `docs/vulkan-buffer-pool.md`）。
 //!
-//! 記録先は device ごとの開いている集合で持つ。`submit` は、投入済みの表を回収し、空でない `wait` と
-//! 開いていない記録先を拒んでから、何も記録しない command buffer を fence 付きで `vkQueueSubmit` し、完了を待たずに印を返す。
-//! 記録の操作は `Unsupported` なので、投入する command buffer は何も記録しない。device の破棄は queue の仕事を
-//! 待ってから投入済みの fence と command buffer を解放する（TASK-598 のポインタ。説明は `docs/vulkan-command-submit.md`）。
+//! 記録先は device ごとの開いている表で持ち、記録先ごとにバッファのコピー・クリアの記録の列を持つ。`submit` は、投入済みの表を
+//! 回収し、空でない `wait` と開いていない記録先を拒み、記録の列のバッファを表に照らし直してから、記録先ごとの command buffer に
+//! バリアとコピー・塗りつぶしを記録して fence 付きで `vkQueueSubmit` し、完了を待たずに印を返す。device の破棄は queue の仕事を
+//! 待ってから投入済みの fence と command buffer を解放する（TASK-598・TASK-618 のポインタ。説明は `docs/vulkan-command-submit.md`）。
 //!
 //! 表示先の鍵 `FEATURE_SURFACE` は 3 行の表と別の 1 行の表で答え、`limits()` の 3 項目（確保の上限・dispatch の
 //! 次元の上限・テクスチャの大きさの上限）は `request` の中で読んだ物理 device の上限から組み立てる
@@ -684,7 +686,7 @@ enum AllocationCountPlan {
 
 /// `maxMemoryAllocationCount` に照らし、新しく `vkAllocateMemory` を呼んでよいかを決める純粋関数。
 ///
-/// `in_use` は表にあるバッファの数、`pooled` は再利用の一覧の数で、どちらも 1 件に 1 つの `VkDeviceMemory` を持つ。
+/// `in_use` は表にあるバッファの数と解放を保留中のバッファの数の和（保留中も `VkDeviceMemory` を持つ）、`pooled` は再利用の一覧の数で、どちらも 1 件に 1 つの `VkDeviceMemory` を持つ。
 /// `allocate` が新規に確保する前に呼ぶ。
 fn plan_allocation_count(in_use: usize, pooled: usize, max_count: u32) -> AllocationCountPlan {
     let max = usize::try_from(max_count).unwrap_or(usize::MAX);
@@ -945,15 +947,16 @@ struct RawBuffer {
 impl RawBuffer {
     /// マップした領域 `[0, len)` を書き込み用に借りる。
     ///
-    /// 記録の操作（`dispatch_ex`・`copy_buffer_to_buffer`・`clear_buffer`）は `Unsupported` で、投入する command buffer は
-    /// 何も記録しないので、GPU がこの領域を読み書きすることは無い。
+    /// 呼ぶのは、コピー・クリアで最後に使った投入が終わったか、使っていないバッファだけ（`upload`・`download_blocking` は
+    /// 使用中なら拒み、`free` は保留し、`allocate` は作ったばかりか再利用の一覧のバッファに呼ぶ）。
     fn bytes_mut(&mut self) -> &mut [u8] {
         // SAFETY: `mapped` は `allocate` が `map_memory`（offset 0・`WHOLE_SIZE`）で得た、`memory` の先頭を指す
         // null でないポインタで、`memory` の大きさは `get_buffer_memory_requirements` の size 以上、その size は
         // 確保の長さ `len` 以上（Vulkan はバッファの大きさ以上の size を返す）。`memory` は `destroy_raw_buffer` が
         // この値を消費して解放するまで生きていて、マップも解かない。メモリ型は `HOST_COHERENT` なので flush・
         // invalidate は要らない。借用は `&mut self` に縛られるので、同じ領域への別の参照は同時に存在しない
-        // （値はバッファの表の錠の中にだけ置く）。GPU からの読み書きは、投入する command buffer が何も記録しないので起きない。
+        // （値はバッファの表の錠の中にだけ置く）。GPU からの読み書きと重ならない: 呼ぶのは、コピー・クリアで最後に使った
+        // 投入が投入済みの表から外れたか（失敗として外れた投入を含む）、どの投入も使っていないバッファだけ。
         unsafe { std::slice::from_raw_parts_mut(self.mapped.as_ptr(), self.len) }
     }
 }
@@ -963,8 +966,9 @@ impl RawBuffer {
 /// `allocate` の途中の失敗（`memory` が `None`）、再利用の一覧に入らなかったバッファ、device の破棄の前に呼ばれる。
 fn destroy_raw_buffer(device: &ash::Device, buffer: vk::Buffer, memory: Option<vk::DeviceMemory>) {
     // SAFETY: `buffer` と `memory` はこの device から作ったもので、呼び出し側が持ち主の値を消費して 1 回だけ渡す。
-    // 記録の操作（`dispatch_ex`・`copy_buffer_to_buffer`・`clear_buffer`）は `Unsupported` で、投入する command buffer は
-    // 何も記録しないので、GPU はどのバッファも読み書きしない。バッファを先に破棄してから、結び付けたメモリを解放する。
+    // 呼び出し側は、コピー・クリアで最後に使った投入が投入済みの表から外れたバッファ（`free` の保留と回収）、どの投入も
+    // 使っていないバッファ、または `device_wait_idle` で queue の仕事を待ち終えた後のバッファだけを渡すので、GPU の処理は
+    // この資源を使っていない。バッファを先に破棄してから、結び付けたメモリを解放する。
     unsafe {
         device.destroy_buffer(buffer, None);
         if let Some(memory) = memory {
@@ -982,15 +986,556 @@ struct BufferEntry {
     usage: BufferUsage,
     /// 払い出したときの device の世代。
     generation: u64,
+    /// コピー・クリアで最後に使った投入の通し番号。使っていなければ `None`。
+    last_submission: Option<u64>,
 }
 
-/// device が持つバッファの表と再利用の一覧。ハンドルの id から `BufferEntry` を引く。
+/// device が持つバッファの表と再利用の一覧と解放の保留。ハンドルの id から `BufferEntry` を引く。
 #[derive(Default)]
 struct Buffers {
     next_id: u64,
     next_slot: u64,
     map: BTreeMap<u64, BufferEntry>,
     pool: ReusePool<RawBuffer>,
+    /// 表から外したが、最後に使った投入が終わっていないバッファ。
+    pending: PendingReleases<BufferEntry>,
+}
+
+/// 表から外したが、最後に使った投入が終わっていないバッファの列。バッファの表の錠の中に置く。
+///
+/// 項目は通し番号と一緒に積んだ順に持つ。ゼロ化と再利用の一覧への回しはこの部品は行わず、終わった項目を外して返す。
+struct PendingReleases<B> {
+    items: Vec<(u64, B)>,
+}
+
+impl<B> Default for PendingReleases<B> {
+    fn default() -> Self {
+        Self { items: Vec::new() }
+    }
+}
+
+impl<B> PendingReleases<B> {
+    /// 通し番号つきで末尾へ積む。
+    fn push(&mut self, sequence: u64, item: B) {
+        self.items.push((sequence, item));
+    }
+
+    /// `unfinished` が偽の通し番号の項目を積んだ順に外して返す。真の項目は相対の順を保って残す。
+    fn take_finished(&mut self, unfinished: impl Fn(u64) -> bool) -> Vec<B> {
+        let mut finished = Vec::new();
+        let mut kept = Vec::new();
+        for (sequence, item) in self.items.drain(..) {
+            if unfinished(sequence) {
+                kept.push((sequence, item));
+            } else {
+                finished.push(item);
+            }
+        }
+        self.items = kept;
+        finished
+    }
+
+    /// 積んである項目の数。
+    fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    /// 積んである項目が無いか。
+    fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    /// 全部を取り出す。device の破棄で呼ぶ。
+    fn drain(&mut self) -> Vec<B> {
+        self.items.drain(..).map(|(_, item)| item).collect()
+    }
+}
+
+/// コピー・クリアの offset と長さが守る倍数。
+const BUFFER_TRANSFER_ALIGN: u64 = 4;
+
+/// 記録したバッファ 1 本。識別子と払い出しの世代で指し、native のハンドルを持たない。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct RecordedBuffer {
+    buffer_id: u64,
+    generation: u64,
+}
+
+/// 記録先に積んだバッファのコピー・クリア 1 件。`copy_buffer_to_buffer`・`clear_buffer` が照らしの後に積む。
+///
+/// 長さ 0 は積まないので、`size` は 1 以上。
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum TransferRecord {
+    Copy {
+        src: RecordedBuffer,
+        src_offset: u64,
+        dst: RecordedBuffer,
+        dst_offset: u64,
+        size: u64,
+    },
+    Clear {
+        buffer: RecordedBuffer,
+        offset: u64,
+        size: u64,
+    },
+}
+
+impl TransferRecord {
+    /// この記録が触るバッファを並びの順に返す。
+    fn buffers(&self) -> Vec<RecordedBuffer> {
+        match self {
+            TransferRecord::Copy { src, dst, .. } => vec![*src, *dst],
+            TransferRecord::Clear { buffer, .. } => vec![*buffer],
+        }
+    }
+}
+
+/// コピー・クリアの記録の時点で、表から引いたバッファ 1 本の事実。
+#[derive(Debug, Clone, Copy)]
+struct TransferEntry {
+    buffer_id: u64,
+    /// ハンドルの世代。
+    generation: u64,
+    /// 表の項目を払い出したときの世代が、ハンドルの世代と同じか。
+    issued_matches: bool,
+    /// ハンドルの `size()` が表のバッファの長さと同じか。
+    size_matches: bool,
+    /// 確保のときに記録した用途。
+    usage: BufferUsage,
+    /// 表のバッファの長さ。
+    allocation_len: u64,
+}
+
+/// コピー・クリアの記録の時点で、ハンドル 1 本について引いた事実。
+#[derive(Debug, Clone, Copy)]
+struct TransferOperand {
+    /// ハンドルの払い出し元がこの device か。
+    same_device: bool,
+    /// ハンドルの世代が今の世代と同じか。
+    generation_current: bool,
+    /// 表に項目があれば、その事実。
+    entry: Option<TransferEntry>,
+}
+
+/// ハンドル 1 本の device・世代・表・大きさを、この順に照らして表の事実を返す。device に触らない。
+fn check_transfer_operand(operand: TransferOperand) -> Result<TransferEntry, ContractError> {
+    if !operand.same_device {
+        return Err(ContractError::DeviceMismatch);
+    }
+    if !operand.generation_current {
+        return Err(ContractError::InvalidArgument(
+            "buffer handle generation does not match the device".into(),
+        ));
+    }
+    let Some(entry) = operand.entry.filter(|entry| entry.issued_matches) else {
+        return Err(ContractError::InvalidArgument(
+            "unknown buffer handle".into(),
+        ));
+    };
+    if !entry.size_matches {
+        return Err(ContractError::InvalidArgument(
+            "buffer handle size does not match the buffer length".into(),
+        ));
+    }
+    Ok(entry)
+}
+
+/// 記録した用途が役割を満たすかを照らす。拒否は `op` を前置した `InvalidArgument`。
+fn check_transfer_usage(
+    op: &str,
+    usage: BufferUsage,
+    role: UsageRole,
+) -> Result<(), ContractError> {
+    match validate_usage_for_role(usage, role) {
+        Ok(()) => Ok(()),
+        Err(ContractError::InvalidArgument(msg)) => {
+            Err(ContractError::InvalidArgument(format!("{op}: {msg}")))
+        }
+        Err(other) => Err(other),
+    }
+}
+
+/// コピーの元・先とクリアの対象の offset と長さの整列を照らす。
+fn check_transfer_alignment(op: &str, offsets: &[u64], size: u64) -> Result<(), ContractError> {
+    if offsets
+        .iter()
+        .chain(std::iter::once(&size))
+        .any(|value| value % BUFFER_TRANSFER_ALIGN != 0)
+    {
+        return Err(ContractError::InvalidArgument(format!(
+            "{op}: offset and size must be multiples of {BUFFER_TRANSFER_ALIGN}"
+        )));
+    }
+    Ok(())
+}
+
+/// `copy_buffer_to_buffer` の記録の時点の照らし。device に触らない。
+///
+/// 照らす順は、device（元と先の両方）・元の世代と表と大きさ・先の世代と表と大きさ・用途（元 → 先）・範囲（元 → 先）・整列・
+/// 同じバッファの拒否・長さ 0。device の行だけが両方に先に当たり、元の世代・表・大きさの全部が先より前。通って長さが 0 なら `Ok(None)`
+/// （記録の列に足さない）。
+fn check_copy_record(
+    src: TransferOperand,
+    src_offset: u64,
+    dst: TransferOperand,
+    dst_offset: u64,
+    size: u64,
+) -> Result<Option<TransferRecord>, ContractError> {
+    if !src.same_device || !dst.same_device {
+        return Err(ContractError::DeviceMismatch);
+    }
+    let src_entry = check_transfer_operand(src)?;
+    let dst_entry = check_transfer_operand(dst)?;
+    check_transfer_usage(
+        "copy_buffer_to_buffer",
+        src_entry.usage,
+        UsageRole::CopyBufferSource,
+    )?;
+    check_transfer_usage(
+        "copy_buffer_to_buffer",
+        dst_entry.usage,
+        UsageRole::CopyBufferDestination,
+    )?;
+    validate_buffer_range(src_offset, size, src_entry.allocation_len)?;
+    validate_buffer_range(dst_offset, size, dst_entry.allocation_len)?;
+    check_transfer_alignment("copy_buffer_to_buffer", &[src_offset, dst_offset], size)?;
+    if src_entry.buffer_id == dst_entry.buffer_id {
+        return Err(ContractError::InvalidArgument(
+            "copy_buffer_to_buffer: source and destination must be different buffers".into(),
+        ));
+    }
+    if size == 0 {
+        return Ok(None);
+    }
+    Ok(Some(TransferRecord::Copy {
+        src: RecordedBuffer {
+            buffer_id: src_entry.buffer_id,
+            generation: src_entry.generation,
+        },
+        src_offset,
+        dst: RecordedBuffer {
+            buffer_id: dst_entry.buffer_id,
+            generation: dst_entry.generation,
+        },
+        dst_offset,
+        size,
+    }))
+}
+
+/// `clear_buffer` の記録の時点の照らし。device に触らない。
+///
+/// 照らす順は、device・世代と表と大きさ・用途（`UPLOAD`）・範囲・整列・長さ 0。通って長さが 0 なら `Ok(None)`。
+fn check_clear_record(
+    buffer: TransferOperand,
+    offset: u64,
+    size: u64,
+) -> Result<Option<TransferRecord>, ContractError> {
+    let entry = check_transfer_operand(buffer)?;
+    if !entry.usage.contains(BufferUsage::UPLOAD) {
+        return Err(ContractError::InvalidArgument(
+            "clear_buffer: buffer usage lacks UPLOAD".into(),
+        ));
+    }
+    validate_buffer_range(offset, size, entry.allocation_len)?;
+    check_transfer_alignment("clear_buffer", &[offset], size)?;
+    if size == 0 {
+        return Ok(None);
+    }
+    Ok(Some(TransferRecord::Clear {
+        buffer: RecordedBuffer {
+            buffer_id: entry.buffer_id,
+            generation: entry.generation,
+        },
+        offset,
+        size,
+    }))
+}
+
+/// 投入の時に command buffer へ積む 1 件。バッファは識別子で指し、範囲は表の長さで照らし直した値。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TransferJob {
+    Copy {
+        src: u64,
+        src_offset: u64,
+        dst: u64,
+        dst_offset: u64,
+        size: u64,
+    },
+    Clear {
+        buffer: u64,
+        offset: u64,
+        size: u64,
+    },
+}
+
+impl TransferJob {
+    /// この件が触るバッファの識別子を並びの順に返す。
+    fn buffer_ids(&self) -> Vec<u64> {
+        match self {
+            TransferJob::Copy { src, dst, .. } => vec![*src, *dst],
+            TransferJob::Clear { buffer, .. } => vec![*buffer],
+        }
+    }
+}
+
+/// `[offset, offset + size)` がバッファの長さ `len` に収まるかを、あふれなく照らす。
+fn check_recorded_range(offset: u64, size: u64, len: u64) -> Result<(), ContractError> {
+    offset
+        .checked_add(size)
+        .filter(|end| *end <= len)
+        .map(|_| ())
+        .ok_or_else(|| {
+            ContractError::InvalidArgument("recorded transfer range exceeds the buffer".into())
+        })
+}
+
+/// 投入の時に、記録先ごとの記録の列を command buffer へ積む件の列へ組み立てる。device に触らない。
+///
+/// `lookup` は識別子から（払い出しの世代, 長さ）を引く。先に全記録先の全記録の全バッファを並びの順に見て、表に無い・
+/// 表の世代が記録の世代と違う・記録の世代が今の世代と違うものがあれば、範囲を見ずに `InvalidArgument`。通れば各記録の
+/// 範囲を表の長さで照らし直す。記録先の分け方と並びはそのまま保つ。
+fn plan_transfers(
+    groups: &[Vec<TransferRecord>],
+    lookup: impl Fn(u64) -> Option<(u64, u64)>,
+    current_generation: u64,
+) -> Result<Vec<Vec<TransferJob>>, ContractError> {
+    let alive = |buffer: &RecordedBuffer| {
+        buffer.generation == current_generation
+            && lookup(buffer.buffer_id).map(|(generation, _)| generation) == Some(buffer.generation)
+    };
+    if !groups
+        .iter()
+        .flatten()
+        .all(|record| record.buffers().iter().all(alive))
+    {
+        return Err(ContractError::InvalidArgument(
+            "a copied or cleared buffer was freed before submit".into(),
+        ));
+    }
+    let length_of = |id: u64| {
+        lookup(id)
+            .map(|(_, len)| len)
+            .ok_or_else(|| ContractError::InvalidArgument("unknown buffer handle".into()))
+    };
+    groups
+        .iter()
+        .map(|records| {
+            records
+                .iter()
+                .map(|record| match *record {
+                    TransferRecord::Copy {
+                        src,
+                        src_offset,
+                        dst,
+                        dst_offset,
+                        size,
+                    } => {
+                        check_recorded_range(src_offset, size, length_of(src.buffer_id)?)?;
+                        check_recorded_range(dst_offset, size, length_of(dst.buffer_id)?)?;
+                        Ok(TransferJob::Copy {
+                            src: src.buffer_id,
+                            src_offset,
+                            dst: dst.buffer_id,
+                            dst_offset,
+                            size,
+                        })
+                    }
+                    TransferRecord::Clear {
+                        buffer,
+                        offset,
+                        size,
+                    } => {
+                        check_recorded_range(offset, size, length_of(buffer.buffer_id)?)?;
+                        Ok(TransferJob::Clear {
+                            buffer: buffer.buffer_id,
+                            offset,
+                            size,
+                        })
+                    }
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// command buffer に記録する命令 1 つ。`B` は native のバッファで、試験では素の値。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TransferCommand<B> {
+    /// 前の転送の書き込みを、後の転送の読み書きに見せる全体のメモリバリア。
+    TransferBarrier,
+    /// 転送の書き込みを host の読み書きに見せる全体のメモリバリア。
+    HostBarrier,
+    /// `vkCmdCopyBuffer` の 1 領域。
+    Copy {
+        src: B,
+        src_offset: u64,
+        dst: B,
+        dst_offset: u64,
+        size: u64,
+    },
+    /// `vkCmdFillBuffer` で 0 を書く範囲。
+    Fill { buffer: B, offset: u64, size: u64 },
+}
+
+/// 記録先 1 つの件の列を、command buffer に記録する命令の列へ直す。device に触らない。
+///
+/// 各件の前に転送どうしのバリアを 1 つ置き、列の最後に host へのバリアを 1 つ置く。件が無ければ何も置かない。
+/// `buffer_of` は識別子から native のバッファを引き、引けなければ `InvalidArgument`。
+fn command_plan<B: Copy>(
+    jobs: &[TransferJob],
+    buffer_of: impl Fn(u64) -> Option<B>,
+) -> Result<Vec<TransferCommand<B>>, ContractError> {
+    let resolve = |id: u64| {
+        buffer_of(id).ok_or_else(|| ContractError::InvalidArgument("unknown buffer handle".into()))
+    };
+    let mut commands = Vec::new();
+    for job in jobs {
+        commands.push(TransferCommand::TransferBarrier);
+        commands.push(match *job {
+            TransferJob::Copy {
+                src,
+                src_offset,
+                dst,
+                dst_offset,
+                size,
+            } => TransferCommand::Copy {
+                src: resolve(src)?,
+                src_offset,
+                dst: resolve(dst)?,
+                dst_offset,
+                size,
+            },
+            TransferJob::Clear {
+                buffer,
+                offset,
+                size,
+            } => TransferCommand::Fill {
+                buffer: resolve(buffer)?,
+                offset,
+                size,
+            },
+        });
+    }
+    if !commands.is_empty() {
+        commands.push(TransferCommand::HostBarrier);
+    }
+    Ok(commands)
+}
+
+/// バリアの段と access の組（元の段, 先の段, 元の access, 先の access）。`host` が真なら host の読み書きへのバリア。
+fn barrier_masks(
+    host: bool,
+) -> (
+    vk::PipelineStageFlags,
+    vk::PipelineStageFlags,
+    vk::AccessFlags,
+    vk::AccessFlags,
+) {
+    if host {
+        (
+            vk::PipelineStageFlags::TRANSFER,
+            vk::PipelineStageFlags::HOST,
+            vk::AccessFlags::TRANSFER_WRITE,
+            vk::AccessFlags::HOST_READ | vk::AccessFlags::HOST_WRITE,
+        )
+    } else {
+        (
+            vk::PipelineStageFlags::TRANSFER,
+            vk::PipelineStageFlags::TRANSFER,
+            vk::AccessFlags::TRANSFER_WRITE,
+            vk::AccessFlags::TRANSFER_READ | vk::AccessFlags::TRANSFER_WRITE,
+        )
+    }
+}
+
+/// 命令 1 つを、`begin` した recording 状態の command buffer に記録する。
+///
+/// 呼ぶのは、バッファの表と投入済みの表の両方の錠を握った `submit_recorded` の中だけ。呼び出しの前提（command pool と
+/// command buffer の外部同期、命令が指すバッファの生存）は、呼ぶ側が握る錠が守る。
+fn record_transfer_command(
+    device: &ash::Device,
+    command_buffer: vk::CommandBuffer,
+    command: TransferCommand<vk::Buffer>,
+) {
+    match command {
+        TransferCommand::TransferBarrier | TransferCommand::HostBarrier => {
+            let (src_stage, dst_stage, src_access, dst_access) =
+                barrier_masks(matches!(command, TransferCommand::HostBarrier));
+            let barriers = [vk::MemoryBarrier::default()
+                .src_access_mask(src_access)
+                .dst_access_mask(dst_access)];
+            // SAFETY: 呼ぶのはバッファの表と投入済みの表の両方の錠を握った `submit_recorded` の中だけで、command pool と
+            // `command_buffer` の外部同期はその錠が担う。`command_buffer` はその錠の中で `begin` した recording 状態の
+            // command buffer で、render pass の外。全体のメモリバリアを 1 つだけ渡し、配列は呼び出しの間だけ生きる局所の値。段と access の組は
+            // `barrier_masks` の 2 通りで、access はそれぞれの段で起きる種類だけ（TRANSFER の段に TRANSFER の読み書き、
+            // HOST の段に HOST の読み書き）。
+            unsafe {
+                device.cmd_pipeline_barrier(
+                    command_buffer,
+                    src_stage,
+                    dst_stage,
+                    vk::DependencyFlags::empty(),
+                    &barriers,
+                    &[],
+                    &[],
+                );
+            }
+        }
+        TransferCommand::Copy {
+            src,
+            src_offset,
+            dst,
+            dst_offset,
+            size,
+        } => {
+            let regions = [vk::BufferCopy::default()
+                .src_offset(src_offset)
+                .dst_offset(dst_offset)
+                .size(size)];
+            // SAFETY: 呼ぶのはバッファの表と投入済みの表の両方の錠を握った `submit_recorded` の中だけで、command pool と
+            // `command_buffer` の外部同期はその錠が担う。`command_buffer` はその錠の中で `begin` した recording 状態の
+            // command buffer。`src` と `dst` はこの device のバッファの表の生きている別々のバッファで（記録の時点で同じ
+            // バッファを拒み、投入の時点で表に照らし直した）、どちらも `TRANSFER_SRC | TRANSFER_DST` で作りメモリを結び付けた。
+            // バッファごとに別の `VkDeviceMemory` を確保して offset 0 で結び付けるので、元と先の領域は重ならない。領域は 1 つで、長さは 1 以上、範囲は
+            // 投入の時点に表の長さで照らし直した。投入が終わるまで、`free` は解放もゼロ化も保留し、`upload`・`download_blocking`
+            // は拒むので、GPU の読み書きの間に host が同じ領域に触らず、資源も破棄されない。配列は呼び出しの間だけ生きる局所の値。
+            unsafe { device.cmd_copy_buffer(command_buffer, src, dst, &regions) };
+        }
+        TransferCommand::Fill {
+            buffer,
+            offset,
+            size,
+        } => {
+            // SAFETY: 呼ぶのはバッファの表と投入済みの表の両方の錠を握った `submit_recorded` の中だけで、command pool と
+            // `command_buffer` の外部同期はその錠が担う。`command_buffer` はその錠の中で `begin` した recording 状態の
+            // command buffer。`buffer` は
+            // この device のバッファの表の生きているバッファで、`TRANSFER_DST` で作りメモリを結び付けた。offset と長さは
+            // 4 の倍数で（記録の時点の整列の照らし）、長さは 1 以上、範囲は投入の時点に表の長さで照らし直した。投入が
+            // 終わるまでの host の読み書きと資源の破棄は、`cmd_copy_buffer` と同じく保留と拒否で起きない。
+            unsafe { device.cmd_fill_buffer(command_buffer, buffer, offset, size, 0) };
+        }
+    }
+}
+
+/// `upload` の宛先と `download_blocking` の元を、記録した用途・使用中・範囲の順に照らす。device に触らない。
+///
+/// 使用中の判定 `in_use` は、用途を通ったときにだけ 1 度呼ぶ。使用中は `InvalidArgument` で、範囲は `access_range` で照らす。
+fn host_access_range(
+    op: &'static str,
+    role: UsageRole,
+    recorded: BufferUsage,
+    in_use: impl FnOnce() -> bool,
+    entry_len: u64,
+    offset: u64,
+    len: u64,
+) -> Result<(usize, usize), ContractError> {
+    check_transfer_usage(op, recorded, role)?;
+    if in_use() {
+        return Err(ContractError::InvalidArgument(
+            "buffer is in use by an unfinished submission".into(),
+        ));
+    }
+    access_range(op, role, recorded, entry_len, offset, len)
 }
 
 /// 門の積んでから開けるまでの上限。投入が門を待つと、この時間が経った時点で見張りのスレッドが開ける。
@@ -1349,6 +1894,16 @@ impl<G> Submissions<G> {
         }
     }
 
+    /// 通し番号の投入が終わっていないか。呼ぶ前に `reclaim` しておく。
+    ///
+    /// 表に残る番号（回収が先頭で止まった後ろの完了したものを含む）と、`wait_blocking` の待ちが失敗した番号は真。
+    /// 回収済み・失敗として回収した番号は偽。
+    fn is_unfinished(&self, sequence: u64) -> bool {
+        self.pending.contains_key(&sequence)
+            || self.held.contains_key(&sequence)
+            || self.wait_failures.contains_key(&sequence)
+    }
+
     /// 印の付いた番号の資源を表に戻す。`Drop` が、表の資源と同じ待ちと解放に載せるために最初に呼ぶ。
     fn restore_held(&mut self) {
         let held = std::mem::take(&mut self.held);
@@ -1527,44 +2082,62 @@ struct QueueState {
     submissions: Submissions<Submitted>,
 }
 
-/// 開いている記録先の識別子の集合。`CommandEncoder` の破棄の hook を兼ねる。
+/// 開いている記録先の識別子と、その記録先に積んだコピー・クリアの列。`CommandEncoder` の破棄の hook を兼ねる。
 ///
 /// `create_encoder` が入れ、`submit` の `claim` と、投入されずに破棄されたときの `close` が外す。
 #[derive(Default)]
 struct OpenEncoders {
-    ids: Mutex<BTreeSet<u64>>,
+    ids: Mutex<BTreeMap<u64, Vec<TransferRecord>>>,
 }
 
 impl OpenEncoders {
-    /// 集合の錠を取る。poison されていても中身を使う。
-    fn lock(&self) -> MutexGuard<'_, BTreeSet<u64>> {
+    /// 表の錠を取る。poison されていても中身を使う。
+    fn lock(&self) -> MutexGuard<'_, BTreeMap<u64, Vec<TransferRecord>>> {
         self.ids.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// 識別子を集合に入れる。0 は入れない。
+    /// 識別子を空の列で表に入れる。0 は入れない。
     fn open(&self, id: u64) {
         if id != 0 {
-            self.lock().insert(id);
+            self.lock().entry(id).or_default();
         }
     }
 
-    /// 渡された識別子が全部開いていれば集合から外す。
+    /// 識別子が開いているか。
+    fn is_open(&self, id: u64) -> bool {
+        self.lock().contains_key(&id)
+    }
+
+    /// 開いている記録先の列の末尾に記録を足す。開いていなければ `InvalidArgument` で何も足さない。
+    fn record(&self, id: u64, record: TransferRecord) -> Result<(), ContractError> {
+        match self.lock().get_mut(&id) {
+            Some(records) => {
+                records.push(record);
+                Ok(())
+            }
+            None => Err(ContractError::InvalidArgument(
+                "encoder is not open on this device".into(),
+            )),
+        }
+    }
+
+    /// 渡された識別子が全部開いていれば表から外し、各記録先の列を渡された順に返す。
     ///
-    /// 1 つでも無い（0 を含む）・重複していれば `InvalidArgument` で、集合は変えない。
-    fn claim(&self, ids: &[u64]) -> Result<(), ContractError> {
+    /// 1 つでも無い（0 を含む）・重複していれば `InvalidArgument` で、表は変えない。
+    fn claim(&self, ids: &[u64]) -> Result<Vec<Vec<TransferRecord>>, ContractError> {
         let mut open = self.lock();
         let mut seen = BTreeSet::new();
         for id in ids {
-            if !open.contains(id) || !seen.insert(*id) {
+            if !open.contains_key(id) || !seen.insert(*id) {
                 return Err(ContractError::InvalidArgument(
                     "encoder is not open on this device".into(),
                 ));
             }
         }
-        for id in ids {
-            open.remove(id);
-        }
-        Ok(())
+        Ok(ids
+            .iter()
+            .map(|id| open.remove(id).unwrap_or_default())
+            .collect())
     }
 }
 
@@ -1645,7 +2218,7 @@ fn release_submitted(device: &ash::Device, pool: vk::CommandPool, submitted: Sub
     // 状態の取得が `ERROR_DEVICE_LOST`）こと、または `device_wait_idle` で queue の仕事を待ち終えたことのどれかを
     // 確かめてから渡すので、GPU の処理は使っていない。`ERROR_DEVICE_LOST` については、device を失った後は
     // その device の仕事が pending のまま残っていても fence の破棄と command buffer の解放は許される、という前提に立つ。
-    // 投入する command buffer は何も記録しないので、GPU はどの資源も読み書きしない。`pool` を使う錠（投入済みの表の錠）か
+    // command buffer が読み書きするバッファはここでは解放しない（`free` の保留が持ち、回収の点で扱う）。`pool` を使う錠（投入済みの表の錠）か
     // `&mut self` を握って呼ぶので、command pool への外部同期は保たれる。null の fence は破棄せず、空の
     // command buffer の列は `free_command_buffers` に渡さない（個数は 1 以上が要る）。
     unsafe {
@@ -1733,7 +2306,7 @@ impl Drop for VulkanDevice {
                 // SAFETY: `device` は生きている device で、`&mut self` により他の操作はこの device に入らない。
                 // queue の仕事の全部を待つので、成功のとき、この後に解放する fence・command buffer を GPU の処理が使うことは無い。
                 // `ERROR_DEVICE_LOST` は、device を失った後は pending の仕事が残っていても解放が許される前提で、
-                // 待ち終えたものと扱う（投入する command buffer は何も記録しないので、GPU は資源を読み書きしない）。
+                // 待ち終えたものと扱う（投入が参照するバッファも、同じ前提でこの後に解放する）。
                 // それ以外の失敗は数回待ち直し、なお失敗なら
                 // 仕事が残る可能性があるので解放せずに手放す（漏らす）。
                 let waited = unsafe { device.device_wait_idle() };
@@ -1753,17 +2326,26 @@ impl Drop for VulkanDevice {
                 release_submitted(device, pool, submitted);
             }
         }
+        let leak = self.native.leak;
         let buffers = self
             .buffers
             .get_mut()
             .unwrap_or_else(PoisonError::into_inner);
-        let mut raws: Vec<RawBuffer> = std::mem::take(&mut buffers.map)
+        let mut referenced: Vec<RawBuffer> = std::mem::take(&mut buffers.map)
             .into_values()
             .map(|entry| entry.raw)
             .collect();
-        raws.extend(buffers.pool.drain());
+        referenced.extend(buffers.pending.drain().into_iter().map(|entry| entry.raw));
+        let pooled = buffers.pool.drain();
         if let Some(device) = &self.native.device {
-            for raw in raws {
+            // 投入の資源を漏らすときは、投入が参照しうる表と保留の列のバッファも破棄しない（漏らす）。
+            // 再利用の一覧のバッファは、最後に使った投入が終わってから入れたものなので破棄する。
+            if !leak {
+                for raw in referenced {
+                    destroy_raw_buffer(device, raw.buffer, Some(raw.memory));
+                }
+            }
+            for raw in pooled {
                 destroy_raw_buffer(device, raw.buffer, Some(raw.memory));
             }
         }
@@ -2139,31 +2721,56 @@ fn unsupported(op: &'static str) -> ContractError {
 }
 
 impl MemoryOps for VulkanDevice {
+    /// バッファの範囲を別のバッファへコピーする命令を、記録の時点に照らしてから記録先に積む。
+    ///
+    /// 開いていない記録先・世代・表・大きさ・用途・範囲・整列・同じバッファは `InvalidArgument`（別の device は
+    /// `DeviceMismatch`）で、記録先を変えない。長さ 0 は何も記録せず `Ok(())`。command buffer に積むのは投入の時（TASK-618）。
     fn copy_buffer_to_buffer(
         &self,
-        _encoder: &mut CommandEncoder,
-        _src: &BufferHandle,
-        _src_offset: u64,
-        _dst: &BufferHandle,
-        _dst_offset: u64,
-        _size: u64,
+        encoder: &mut CommandEncoder,
+        src: &BufferHandle,
+        src_offset: u64,
+        dst: &BufferHandle,
+        dst_offset: u64,
+        size: u64,
     ) -> Result<(), ContractError> {
-        Err(unsupported("copy_buffer_to_buffer"))
+        self.ensure_encoder_open(encoder)?;
+        let (src_operand, dst_operand) = {
+            let buffers = self.lock();
+            (
+                self.transfer_operand(&buffers, src),
+                self.transfer_operand(&buffers, dst),
+            )
+        };
+        self.record_transfer(
+            encoder,
+            check_copy_record(src_operand, src_offset, dst_operand, dst_offset, size),
+        )
     }
 
+    /// バッファの範囲を 0 で埋める命令を、記録の時点に照らしてから記録先に積む。
+    ///
+    /// 照らしと拒否の扱いは `copy_buffer_to_buffer` と同じで、用途は `UPLOAD` を要る。command buffer に積むのは投入の時（TASK-618）。
     fn clear_buffer(
         &self,
-        _encoder: &mut CommandEncoder,
-        _buffer: &BufferHandle,
-        _offset: u64,
-        _size: u64,
+        encoder: &mut CommandEncoder,
+        buffer: &BufferHandle,
+        offset: u64,
+        size: u64,
     ) -> Result<(), ContractError> {
-        Err(unsupported("clear_buffer"))
+        self.ensure_encoder_open(encoder)?;
+        let operand = {
+            let buffers = self.lock();
+            self.transfer_operand(&buffers, buffer)
+        };
+        self.record_transfer(encoder, check_clear_record(operand, offset, size))
     }
 
+    /// 最初に、解放を保留したバッファのうち最後に使った投入が終わったものを再利用の一覧へ回す。
     /// 照らす順は、長さ 0（`InvalidArgument`）、上限 `max_buffer_bytes` の超過（`InvalidArgument`）。通れば識別子を払い出してから、
     /// 同じ長さ・同じ用途のバッファが再利用の一覧にあればそれを（ゼロ化済み）、無ければ新しく確保してゼロ化したものを表に入れる。
     fn allocate(&self, byte_len: u64, usage: BufferUsage) -> Result<BufferHandle, ContractError> {
+        self.release_finished();
         if byte_len == 0 {
             return Err(ContractError::InvalidArgument(
                 "allocation length must not be zero".into(),
@@ -2183,7 +2790,7 @@ impl MemoryOps for VulkanDevice {
             None => {
                 let slot = buffers.next_slot.checked_add(1).ok_or(exhausted.clone())?;
                 match plan_allocation_count(
-                    buffers.map.len(),
+                    buffers.map.len().saturating_add(buffers.pending.len()),
                     buffers.pool.len(),
                     self.max_memory_allocation_count,
                 ) {
@@ -2210,6 +2817,7 @@ impl MemoryOps for VulkanDevice {
                 byte_len,
                 usage,
                 generation,
+                last_submission: None,
             },
         );
         Ok(BufferHandle::__backend_new(
@@ -2218,7 +2826,8 @@ impl MemoryOps for VulkanDevice {
     }
 
     /// 照らす順は、ハンドル（別 device は `DeviceMismatch`、世代違い・表に無い識別子は `InvalidArgument`）、記録した用途の
-    /// `UPLOAD`、範囲（いずれも `InvalidArgument`）。通れば永続にマップした領域へ写す。拒むときは内容を変えない。
+    /// `UPLOAD`、コピー・クリアで最後に使った投入が終わっていないこと、範囲（いずれも `InvalidArgument`）。通れば永続にマップした
+    /// 領域へ写す。拒むときは内容を変えない。
     fn upload(
         &self,
         dst: &BufferHandle,
@@ -2229,10 +2838,12 @@ impl MemoryOps for VulkanDevice {
             .map_err(|_| ContractError::InvalidArgument("length exceeds u64".into()))?;
         let mut buffers = self.lock();
         let entry = self.entry_mut(&mut buffers.map, dst)?;
-        let (start, end) = access_range(
+        let last = entry.last_submission;
+        let (start, end) = host_access_range(
             "upload",
             UsageRole::UploadDestination,
             entry.usage,
+            || last.is_some_and(|sequence| self.submission_unfinished(sequence)),
             entry.byte_len,
             dst_offset,
             len,
@@ -2242,7 +2853,8 @@ impl MemoryOps for VulkanDevice {
     }
 
     /// 照らす順は `upload` と同じで、用途は `DOWNLOAD`。通れば永続にマップした領域から `byte_len` バイトを写して返す。
-    /// 投入する command buffer は何も記録しないので、この領域を書く投入は無く、待たない。
+    /// コピー・クリアで最後に使った投入が終わっていなければ待たずに `InvalidArgument` で、終わっていれば投入の終わりの
+    /// host へのバリアにより、GPU の書き込みが見える。
     #[cfg(feature = "native-blocking-wait")]
     fn download_blocking(
         &self,
@@ -2252,10 +2864,12 @@ impl MemoryOps for VulkanDevice {
     ) -> Result<Vec<u8>, ContractError> {
         let mut buffers = self.lock();
         let entry = self.entry_mut(&mut buffers.map, src)?;
-        let (start, end) = access_range(
+        let last = entry.last_submission;
+        let (start, end) = host_access_range(
             "download_blocking",
             UsageRole::ReadbackSource,
             entry.usage,
+            || last.is_some_and(|sequence| self.submission_unfinished(sequence)),
             entry.byte_len,
             src_offset,
             byte_len,
@@ -2273,14 +2887,17 @@ impl MemoryOps for VulkanDevice {
         callback(Err(unsupported("download_async")));
     }
 
-    /// 別 device のハンドル、表に無い識別子、世代の違うハンドルは何もしない。自 device のバッファは表から外し、
-    /// 確保の長さの全バイトを 0 にしてから再利用の一覧へ回す。一覧の上限を超えるなら native の資源を解放する。
+    /// 別 device のハンドル、表に無い識別子、世代の違うハンドルは何もしない。自 device のバッファは表から外す。
+    /// コピー・クリアで最後に使った投入が終わっていなければ、ゼロ化も再利用の一覧への回しもせずに保留し、
+    /// `submit`・`submit_many`・`poll`・`wait_blocking`（feature `native-blocking-wait` の下）・`allocate` の中で、その投入が
+    /// 終わった後に回す。終わっていれば、確保の長さの全バイトを 0 にしてから再利用の一覧へ回す。一覧の上限を超えるなら
+    /// native の資源を解放する。
     fn free(&self, buffer: BufferHandle) {
         if buffer.__backend_device_id() != self.id {
             return;
         }
         let mut buffers = self.lock();
-        let Some(mut entry) = remove_issued(
+        let Some(entry) = remove_issued(
             &mut buffers.map,
             buffer.__backend_id(),
             buffer.__backend_generation(),
@@ -2288,12 +2905,11 @@ impl MemoryOps for VulkanDevice {
         ) else {
             return;
         };
-        entry.raw.bytes_mut().fill(0);
-        let key = (entry.byte_len, entry.usage.bits());
-        if let Some(raw) = buffers.pool.put(key, entry.slot, entry.raw)
-            && let Some(device) = &self.native.device
-        {
-            destroy_raw_buffer(device, raw.buffer, Some(raw.memory));
+        match entry.last_submission {
+            Some(sequence) if self.submission_unfinished(sequence) => {
+                buffers.pending.push(sequence, entry);
+            }
+            _ => self.retire(&mut buffers, entry),
         }
     }
 }
@@ -2325,6 +2941,99 @@ impl VulkanDevice {
         }
         map.get_mut(&handle.__backend_id())
             .ok_or_else(|| ContractError::InvalidArgument("unknown buffer handle".into()))
+    }
+
+    /// 記録先がこの device の開いている表に無ければ `InvalidArgument`。
+    fn ensure_encoder_open(&self, encoder: &CommandEncoder) -> Result<(), ContractError> {
+        if self.open.is_open(encoder.__backend_id()) {
+            Ok(())
+        } else {
+            Err(ContractError::InvalidArgument(
+                "encoder is not open on this device".into(),
+            ))
+        }
+    }
+
+    /// ハンドル 1 本について、記録の時点の照らしに渡す事実を表から引く。下位の API を呼ばない。
+    fn transfer_operand(&self, buffers: &Buffers, handle: &BufferHandle) -> TransferOperand {
+        let generation = handle.__backend_generation();
+        let entry = buffers
+            .map
+            .get(&handle.__backend_id())
+            .map(|entry| TransferEntry {
+                buffer_id: handle.__backend_id(),
+                generation,
+                issued_matches: entry.generation == generation,
+                size_matches: handle.size() == entry.byte_len,
+                usage: entry.usage,
+                allocation_len: entry.byte_len,
+            });
+        TransferOperand {
+            same_device: handle.__backend_device_id() == self.id,
+            generation_current: generation == self.current_generation(),
+            entry,
+        }
+    }
+
+    /// 照らしを通った記録を、開いている記録先の列の末尾に足して記録の件数を 1 つ増やす。`Ok(None)` は何もしない。
+    fn record_transfer(
+        &self,
+        encoder: &mut CommandEncoder,
+        checked: Result<Option<TransferRecord>, ContractError>,
+    ) -> Result<(), ContractError> {
+        if let Some(record) = checked? {
+            self.open.record(encoder.__backend_id(), record)?;
+            encoder.__backend_record();
+        }
+        Ok(())
+    }
+
+    /// 通し番号の投入が終わっていないか。投入済みの表を回収してから答える。
+    ///
+    /// バッファの表の錠を握って呼ぶ（錠の順はバッファの表、次に投入済みの表）。`wait_blocking` が投入済みの表の錠を
+    /// 握って待つ間は、ここで錠を待つので、呼び出し側（`upload`・`download_blocking`・`free`）もバッファの表の錠を
+    /// 握ったまま待つ。
+    fn submission_unfinished(&self, sequence: u64) -> bool {
+        let mut state = self.lock_submit();
+        self.reclaim_submitted(&mut state);
+        state.submissions.is_unfinished(sequence)
+    }
+
+    /// 表から外したバッファの全バイトを 0 にして再利用の一覧へ回す。一覧の上限を超えるなら native の資源を解放する。
+    ///
+    /// バッファの表の錠の中で、最後に使った投入が終わったか、使っていないバッファにだけ呼ぶ。
+    fn retire(&self, buffers: &mut Buffers, mut entry: BufferEntry) {
+        entry.raw.bytes_mut().fill(0);
+        let key = (entry.byte_len, entry.usage.bits());
+        if let Some(raw) = buffers.pool.put(key, entry.slot, entry.raw)
+            && let Some(device) = &self.native.device
+        {
+            destroy_raw_buffer(device, raw.buffer, Some(raw.memory));
+        }
+    }
+
+    /// 解放を保留したバッファのうち、最後に使った投入が終わったものを再利用の一覧へ回す。両方の錠を握って呼ぶ。
+    fn retire_finished(&self, buffers: &mut Buffers, state: &QueueState) {
+        if buffers.pending.is_empty() {
+            return;
+        }
+        let finished = buffers
+            .pending
+            .take_finished(|sequence| state.submissions.is_unfinished(sequence));
+        for entry in finished {
+            self.retire(buffers, entry);
+        }
+    }
+
+    /// 回収の点の入口。保留が無ければ投入済みの表の錠を取らずに戻る。錠はバッファの表、次に投入済みの表の順に取る。
+    fn release_finished(&self) {
+        let mut buffers = self.lock();
+        if buffers.pending.is_empty() {
+            return;
+        }
+        let mut state = self.lock_submit();
+        self.reclaim_submitted(&mut state);
+        self.retire_finished(&mut buffers, &state);
     }
 
     /// 新しいバッファを作り、`HOST_VISIBLE | HOST_COHERENT` のメモリを結び付けて永続にマップし、全バイトを 0 にする。
@@ -2416,7 +3125,7 @@ impl VulkanDevice {
     /// fence の状態を分類する。`SUCCESS` は完了、`NOT_READY` は未完了、`ERROR_DEVICE_LOST` だけが失敗。
     /// それ以外の失敗（メモリ不足など）は仕事が GPU に残っている可能性があるので、未完了として表に残す。
     /// `ERROR_DEVICE_LOST` は、device を失った後は pending の仕事が残っていても fence の破棄と command buffer の解放が
-    /// 許される前提で、解放してよい失敗として扱う（投入する command buffer は何も記録しない）。
+    /// 許される前提で、解放してよい失敗として扱う（失敗として外した投入が参照するバッファも、同じ前提で保留から回収する）。
     fn classify(&self, submitted: &Submitted) -> GroupState {
         let Some(device) = &self.native.device else {
             return GroupState::Failed;
@@ -2438,17 +3147,19 @@ impl VulkanDevice {
         );
     }
 
-    /// 何も記録しない command buffer を `count` 個確保し、1 回の `vkQueueSubmit` に fence 付きで積む。
+    /// 記録先ごとの命令の列を 1 つずつ command buffer に記録し、1 回の `vkQueueSubmit` に fence 付きで積む。
     ///
-    /// どの段で失敗しても、作り終えた fence と command buffer をその場で解放してから `call` の名前の失敗を返す。
-    /// 呼ぶのは投入済みの表の錠を握っている間（queue と command pool の外部同期）。
-    fn submit_empty(
+    /// 命令の無い記録先の command buffer は空のまま終える。どの段で失敗しても、作り終えた fence と command buffer を
+    /// その場で解放してから `call` の名前の失敗を返す。呼ぶのはバッファの表と投入済みの表の錠を握っている間
+    /// （queue と command pool の外部同期、命令が指すバッファの生存）。
+    fn submit_recorded(
         &self,
         queue: vk::Queue,
-        count: usize,
+        commands: &[Vec<TransferCommand<vk::Buffer>>],
         generation: u64,
         call: &'static str,
     ) -> Result<Submitted, ContractError> {
+        let count = commands.len();
         let (Some(device), Some(pool)) = (&self.native.device, self.native.command_pool) else {
             return Err(ContractError::BackendFailure {
                 op: call,
@@ -2485,8 +3196,11 @@ impl VulkanDevice {
                 release_submitted(device, pool, submitted);
                 return Err(fail("begin_command_buffer", e));
             }
-            // SAFETY: `command_buffer` は直前に `begin` した recording 状態の command buffer。間に何も記録しない
-            // （記録の操作は `Unsupported`）ので、空のまま終える。
+            for command in &commands[index] {
+                record_transfer_command(device, command_buffer, *command);
+            }
+            // SAFETY: `command_buffer` は直前に `begin` した recording 状態の command buffer で、間に記録したのは
+            // `record_transfer_command` の render pass の外のバリア・コピー・塗りつぶしだけ（命令の無い記録先は空のまま）。
             let ended = unsafe { device.end_command_buffer(command_buffer) };
             if let Err(e) = ended {
                 release_submitted(device, pool, submitted);
@@ -2561,7 +3275,7 @@ impl VulkanDevice {
             submit_info
         };
         // SAFETY: `queue` はこの device の queue で、錠を握っているので外部同期は保たれる。`submit_info` は
-        // 呼び出しの間だけ生きる局所の値で、command buffer は終わらせた空の列、signal は無い。
+        // 呼び出しの間だけ生きる局所の値で、command buffer は終わらせた列、signal は無い。
         // feature `fault-injection` のビルドで門を仕込んだときだけ、待ちのセマフォが 1 つ（門の timeline semaphore を
         // 値 1 以上で、`pNext` の `VkTimelineSemaphoreSubmitInfo` が値を持ち、段の mask は 1 つ）入り、
         // それらの配列も呼び出しの間だけ生きる局所の値。
@@ -2581,6 +3295,48 @@ impl VulkanDevice {
             return Err(fail("queue_submit", e));
         }
         Ok(submitted)
+    }
+
+    /// 記録先ごとの記録の列をバッファの表に照らし直し、command buffer に積んで投入し、通し番号を返す。
+    ///
+    /// 照らし直しで外れれば何も積まずに `InvalidArgument` で、番号を消費しない。投入が通れば、記録が触ったバッファの
+    /// 最後に使った投入をこの番号にする。バッファの表と投入済みの表の錠を握って呼ぶ（確かめと登録は同じ錠の中）。
+    fn issue_recorded(
+        &self,
+        buffers: &mut Buffers,
+        state: &mut QueueState,
+        groups: &[Vec<TransferRecord>],
+        generation: u64,
+        call: &'static str,
+    ) -> Result<u64, ContractError> {
+        let jobs = plan_transfers(
+            groups,
+            |id| {
+                buffers
+                    .map
+                    .get(&id)
+                    .map(|entry| (entry.generation, entry.byte_len))
+            },
+            generation,
+        )?;
+        let commands = jobs
+            .iter()
+            .map(|group| {
+                command_plan(group, |id| {
+                    buffers.map.get(&id).map(|entry| entry.raw.buffer)
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let queue = state.queue;
+        let sequence = state
+            .submissions
+            .issue(|| self.submit_recorded(queue, &commands, generation, call))?;
+        for id in jobs.iter().flatten().flat_map(TransferJob::buffer_ids) {
+            if let Some(entry) = buffers.map.get_mut(&id) {
+                entry.last_submission = Some(sequence);
+            }
+        }
+        Ok(sequence)
     }
 }
 
@@ -2623,49 +3379,50 @@ impl CommandQueue for VulkanDevice {
 
     /// 記録先を投入し、完了を待たずに印を返す。
     ///
-    /// 最初に投入済みの表を回収する。空でない `wait` は `Unsupported`、記録先がこの device の開いている集合に
-    /// 無ければ `InvalidArgument` で、どちらも何も投入しない。通れば、何も記録しない command buffer を fence 付きで
-    /// 投入して表に積む。失敗したときは番号を消費せず、表を変えない。
+    /// 錠はバッファの表、次に投入済みの表の順に取る。最初に投入済みの表と解放の保留を回収する。空でない `wait` は
+    /// `Unsupported`、記録先がこの device の開いている表に無ければ `InvalidArgument` で、どちらも何も投入しない。
+    /// 記録の列のバッファが 1 本でも解放済みなら、何も積まずに `InvalidArgument`。通れば、記録の列を command buffer に
+    /// 積んで fence 付きで投入して表に積む。失敗したときは番号を消費せず、投入済みの表を変えない。
     fn submit(
         &self,
         mut commands: CommandEncoder,
         wait: &[ImportedSemaphoreHandle],
     ) -> Result<SubmitToken, ContractError> {
+        let mut buffers = self.lock();
         let mut state = self.lock_submit();
         let generation = self.current_generation();
         self.reclaim_submitted(&mut state);
+        self.retire_finished(&mut buffers, &state);
         reject_wait("submit(wait)", wait)?;
-        self.open.claim(&[commands.__backend_id()])?;
-        let queue = state.queue;
-        let sequence = state
-            .submissions
-            .issue(|| self.submit_empty(queue, 1, generation, "submit"))?;
+        let groups = self.open.claim(&[commands.__backend_id()])?;
+        let sequence =
+            self.issue_recorded(&mut buffers, &mut state, &groups, generation, "submit")?;
         commands.__backend_disarm_closer();
         Ok(SubmitToken::__backend_new(generation, sequence, self.id))
     }
 
     /// 複数の記録先を 1 回の投入に積み、印を 1 つ返す。
     ///
-    /// 最初に投入済みの表を回収する。続けて `after` の持ち主・空の列・空でない `wait` の順に照らし、
-    /// 開いていない記録先（重複を含む）が 1 つでもあれば `InvalidArgument`。どれも何も投入せず、番号を消費しない。
-    /// 通れば、何も記録しない command buffer を記録先ごとに渡した順で 1 回の fence 付きの投入に積み、印を 1 つ返す。
+    /// 錠の順と回収は `submit` と同じ。続けて `after` の持ち主・空の列・空でない `wait` の順に照らし、
+    /// 開いていない記録先（重複を含む）が 1 つでもあれば `InvalidArgument`。全部の記録先の記録の列のバッファを照らし直し、
+    /// 1 本でも解放済みなら `InvalidArgument`。どれも何も投入せず、番号を消費しない。通れば、記録先ごとの command buffer を
+    /// 渡した順で 1 回の fence 付きの投入に積み、印を 1 つ返す。
     fn submit_many(
         &self,
         mut commands: Vec<CommandEncoder>,
         after: &[SubmitToken],
         wait: &[ImportedSemaphoreHandle],
     ) -> Result<SubmitToken, ContractError> {
+        let mut buffers = self.lock();
         let mut state = self.lock_submit();
         let generation = self.current_generation();
         self.reclaim_submitted(&mut state);
+        self.retire_finished(&mut buffers, &state);
         precheck_submit_many(commands.len(), after, wait, self.id, generation)?;
         let ids: Vec<u64> = commands.iter().map(CommandEncoder::__backend_id).collect();
-        self.open.claim(&ids)?;
-        let queue = state.queue;
-        let count = commands.len();
-        let sequence = state
-            .submissions
-            .issue(|| self.submit_empty(queue, count, generation, "submit_many"))?;
+        let groups = self.open.claim(&ids)?;
+        let sequence =
+            self.issue_recorded(&mut buffers, &mut state, &groups, generation, "submit_many")?;
         for command in &mut commands {
             command.__backend_disarm_closer();
         }
@@ -2674,11 +3431,13 @@ impl CommandQueue for VulkanDevice {
 
     /// 待たずに印の完了の状態を答える。
     ///
-    /// 印の持ち主を照らして通らなければ `Lost`。通れば投入済みの表を回収してから、`Pending`・`Complete`・`Lost` を返す。
+    /// 印の持ち主を照らして通らなければ `Lost`。通れば解放の保留と投入済みの表を回収してから、`Pending`・`Complete`・
+    /// `Lost` を返す。
     fn poll(&self, token: SubmitToken) -> CompletionState {
         if check_token_owner(&token, self.id, self.current_generation()).is_err() {
             return CompletionState::Lost;
         }
+        self.release_finished();
         let mut state = self.lock_submit();
         self.reclaim_submitted(&mut state);
         state
@@ -2699,9 +3458,42 @@ impl CommandQueue for VulkanDevice {
     /// 残っていれば `wait_blocking` の名前の `BackendFailure` を返す（印は付けない）。ほかのビルドは 1 回で待つ。
     /// 待った後は、完了なら回収して `Ok`、`TIMEOUT` は `Timeout`、`ERROR_DEVICE_LOST` は `DeviceLost`、ほかの失敗は
     /// `BackendFailure` を返して番号に印を付ける（印を付けるかは `WaitFailure` の型で決める）。印の付いた番号の資源は
-    /// 表から外して `Drop` まで持ち、後ろの番号の回収は続ける。
+    /// 表から外して `Drop` まで持ち、後ろの番号の回収は続ける。どの結果でも、投入済みの表の錠を放してから解放の保留を回収する。
     #[cfg(feature = "native-blocking-wait")]
     fn wait_blocking(
+        &self,
+        token: SubmitToken,
+        timeout: Option<std::time::Duration>,
+    ) -> Result<(), ContractError> {
+        let result = self.wait_on_token(token, timeout);
+        self.release_finished();
+        result
+    }
+
+    fn dispatch_ex(
+        &self,
+        _encoder: &mut CommandEncoder,
+        _pipeline: &PipelineHandle,
+        _bindings: &[Binding<'_>],
+        _consts: &[ConstantBinding<'_>],
+        _dispatch_dims: [u32; 3],
+        _threads_per_threadgroup: [u32; 3],
+        _threadgroup_memory: &[ThreadgroupMemory],
+    ) -> Result<(), ContractError> {
+        Err(unsupported("dispatch_ex"))
+    }
+
+    /// `limits()` の `max_buffer_bytes` と同じ値を返す。
+    fn max_buffer_bytes(&self) -> u64 {
+        self.limits.max_buffer_bytes
+    }
+}
+
+/// `wait_blocking` の本体。
+impl VulkanDevice {
+    /// 投入済みの表の錠を握ったまま印の投入の完了を待つ。照らす順と結果は `wait_blocking` の説明のとおり。
+    #[cfg(feature = "native-blocking-wait")]
+    fn wait_on_token(
         &self,
         token: SubmitToken,
         timeout: Option<std::time::Duration>,
@@ -2761,24 +3553,6 @@ impl CommandQueue for VulkanDevice {
             }
             Err(WaitFailure::Unmarked(error)) => Err(error),
         }
-    }
-
-    fn dispatch_ex(
-        &self,
-        _encoder: &mut CommandEncoder,
-        _pipeline: &PipelineHandle,
-        _bindings: &[Binding<'_>],
-        _consts: &[ConstantBinding<'_>],
-        _dispatch_dims: [u32; 3],
-        _threads_per_threadgroup: [u32; 3],
-        _threadgroup_memory: &[ThreadgroupMemory],
-    ) -> Result<(), ContractError> {
-        Err(unsupported("dispatch_ex"))
-    }
-
-    /// `limits()` の `max_buffer_bytes` と同じ値を返す。
-    fn max_buffer_bytes(&self) -> u64 {
-        self.limits.max_buffer_bytes
     }
 }
 
@@ -3626,6 +4400,11 @@ mod tests {
         assert_eq!(plan_allocation_count(4, 3, 4), Exhausted);
         assert_eq!(plan_allocation_count(5, 0, 4), Exhausted);
         assert_eq!(plan_allocation_count(0, 0, 0), Exhausted);
+        // 表の 2 件と解放を保留中の 2 件（メモリを持ったまま）を足して上限に達する。
+        assert_eq!(
+            plan_allocation_count(2usize.saturating_add(2), 0, 4),
+            Exhausted
+        );
     }
 
     /// 一覧の `len` は入れた数と取り出した数に従う。
@@ -4157,8 +4936,8 @@ mod tests {
         assert_eq!(open.claim(&[1, 3]), Err(rejected()));
         assert_eq!(open.claim(&[0]), Err(rejected()));
         assert_eq!(open.claim(&[2, 2]), Err(rejected()));
-        assert_eq!(open.lock().iter().copied().collect::<Vec<_>>(), vec![1, 2]);
-        assert_eq!(open.claim(&[2, 1]), Ok(()));
+        assert_eq!(open.lock().keys().copied().collect::<Vec<_>>(), vec![1, 2]);
+        assert_eq!(open.claim(&[2, 1]), Ok(vec![Vec::new(), Vec::new()]));
         assert_eq!(open.lock().len(), 0);
     }
 
@@ -4169,7 +4948,7 @@ mod tests {
         assert_eq!(open.lock().len(), 0);
         open.open(5);
         open.close(9);
-        assert_eq!(open.lock().iter().copied().collect::<Vec<_>>(), vec![5]);
+        assert_eq!(open.lock().keys().copied().collect::<Vec<_>>(), vec![5]);
         open.close(5);
         assert_eq!(open.lock().len(), 0);
     }
@@ -4233,10 +5012,13 @@ mod tests {
             Err(ContractError::InvalidArgument(_))
         ));
         assert_eq!(
-            open.lock().iter().copied().collect::<Vec<_>>(),
+            open.lock().keys().copied().collect::<Vec<_>>(),
             vec![1, 2, 3]
         );
-        assert_eq!(open.claim(&[3, 1, 2]), Ok(()));
+        assert_eq!(
+            open.claim(&[3, 1, 2]),
+            Ok(vec![Vec::new(), Vec::new(), Vec::new()])
+        );
         assert_eq!(open.lock().len(), 0);
     }
 
@@ -4250,6 +5032,525 @@ mod tests {
                 op: "submit(wait)",
                 backend: BackendKind::Vulkan,
             })
+        );
+    }
+}
+
+/// コピー・クリアの記録の照らし・投入の組み立て・解放の保留の判定を、device に触らずに照らす試験（TASK-618 のポインタ）。
+#[cfg(test)]
+mod copy_clear_tests {
+    use super::*;
+
+    fn both() -> BufferUsage {
+        BufferUsage::UPLOAD | BufferUsage::DOWNLOAD
+    }
+
+    fn invalid(msg: &str) -> ContractError {
+        ContractError::InvalidArgument(msg.into())
+    }
+
+    /// 表に 16 バイトで載った、世代 1 のバッファ `id` の事実。
+    fn operand(id: u64, usage: BufferUsage) -> TransferOperand {
+        TransferOperand {
+            same_device: true,
+            generation_current: true,
+            entry: Some(TransferEntry {
+                buffer_id: id,
+                generation: 1,
+                issued_matches: true,
+                size_matches: true,
+                usage,
+                allocation_len: 16,
+            }),
+        }
+    }
+
+    fn recorded(id: u64) -> RecordedBuffer {
+        RecordedBuffer {
+            buffer_id: id,
+            generation: 1,
+        }
+    }
+
+    #[test]
+    fn copy_record_checks_each_row_in_order() {
+        let ok = operand(1, both());
+        let other = operand(2, both());
+        let foreign = TransferOperand {
+            same_device: false,
+            ..ok
+        };
+        let stale = TransferOperand {
+            generation_current: false,
+            ..other
+        };
+        let unknown = TransferOperand {
+            entry: None,
+            ..other
+        };
+        let mut reissued = other;
+        if let Some(entry) = reissued.entry.as_mut() {
+            entry.issued_matches = false;
+        }
+        let mut resized = other;
+        if let Some(entry) = resized.entry.as_mut() {
+            entry.size_matches = false;
+        }
+        assert_eq!(
+            check_copy_record(stale, 0, foreign, 0, 4),
+            Err(ContractError::DeviceMismatch)
+        );
+        assert_eq!(
+            check_copy_record(ok, 0, stale, 0, 4),
+            Err(invalid(
+                "buffer handle generation does not match the device"
+            ))
+        );
+        assert_eq!(
+            check_copy_record(ok, 0, unknown, 0, 4),
+            Err(invalid("unknown buffer handle"))
+        );
+        assert_eq!(
+            check_copy_record(ok, 0, reissued, 0, 4),
+            Err(invalid("unknown buffer handle"))
+        );
+        assert_eq!(
+            check_copy_record(ok, 0, resized, 0, 4),
+            Err(invalid(
+                "buffer handle size does not match the buffer length"
+            ))
+        );
+        assert_eq!(
+            check_copy_record(operand(1, BufferUsage::UPLOAD), 0, other, 0, 4),
+            Err(invalid(
+                "copy_buffer_to_buffer: buffer usage lacks DOWNLOAD required for copy-buffer-source"
+            ))
+        );
+        assert_eq!(
+            check_copy_record(ok, 0, operand(2, BufferUsage::DOWNLOAD), 0, 4),
+            Err(invalid(
+                "copy_buffer_to_buffer: buffer usage lacks UPLOAD required for copy-buffer-destination"
+            ))
+        );
+        assert_eq!(
+            check_copy_record(operand(1, BufferUsage::UPLOAD), 20, other, 0, 4),
+            Err(invalid(
+                "copy_buffer_to_buffer: buffer usage lacks DOWNLOAD required for copy-buffer-source"
+            ))
+        );
+        assert_eq!(
+            check_copy_record(ok, 16, other, 0, 4),
+            Err(invalid(
+                "buffer range end (20) exceeds allocation length (16)"
+            ))
+        );
+        assert_eq!(
+            check_copy_record(ok, 0, other, u64::MAX, 4),
+            Err(invalid(
+                "buffer range end overflows u64 (offset 18446744073709551615, len 4)"
+            ))
+        );
+        assert_eq!(
+            check_copy_record(ok, 2, other, 0, 4),
+            Err(invalid(
+                "copy_buffer_to_buffer: offset and size must be multiples of 4"
+            ))
+        );
+        assert_eq!(
+            check_copy_record(ok, 0, other, 0, 6),
+            Err(invalid(
+                "copy_buffer_to_buffer: offset and size must be multiples of 4"
+            ))
+        );
+        assert_eq!(
+            check_copy_record(ok, 0, ok, 8, 4),
+            Err(invalid(
+                "copy_buffer_to_buffer: source and destination must be different buffers"
+            ))
+        );
+        assert_eq!(check_copy_record(ok, 16, other, 16, 0), Ok(None));
+        assert_eq!(
+            check_copy_record(ok, 0, ok, 0, 0),
+            Err(invalid(
+                "copy_buffer_to_buffer: source and destination must be different buffers"
+            ))
+        );
+        assert_eq!(
+            check_copy_record(ok, 4, other, 8, 8),
+            Ok(Some(TransferRecord::Copy {
+                src: recorded(1),
+                src_offset: 4,
+                dst: recorded(2),
+                dst_offset: 8,
+                size: 8,
+            }))
+        );
+    }
+
+    #[test]
+    fn clear_record_checks_each_row_in_order() {
+        let ok = operand(3, BufferUsage::UPLOAD);
+        assert_eq!(
+            check_clear_record(
+                TransferOperand {
+                    same_device: false,
+                    generation_current: false,
+                    ..ok
+                },
+                0,
+                4
+            ),
+            Err(ContractError::DeviceMismatch)
+        );
+        assert_eq!(
+            check_clear_record(
+                TransferOperand {
+                    generation_current: false,
+                    ..ok
+                },
+                0,
+                4
+            ),
+            Err(invalid(
+                "buffer handle generation does not match the device"
+            ))
+        );
+        assert_eq!(
+            check_clear_record(operand(3, BufferUsage::DOWNLOAD), 20, 3),
+            Err(invalid("clear_buffer: buffer usage lacks UPLOAD"))
+        );
+        assert_eq!(
+            check_clear_record(ok, 12, 8),
+            Err(invalid(
+                "buffer range end (20) exceeds allocation length (16)"
+            ))
+        );
+        assert_eq!(
+            check_clear_record(ok, 4, 3),
+            Err(invalid(
+                "clear_buffer: offset and size must be multiples of 4"
+            ))
+        );
+        assert_eq!(check_clear_record(ok, 16, 0), Ok(None));
+        assert_eq!(
+            check_clear_record(ok, 4, 12),
+            Ok(Some(TransferRecord::Clear {
+                buffer: recorded(3),
+                offset: 4,
+                size: 12,
+            }))
+        );
+    }
+
+    fn copy(src: u64, dst: u64, size: u64) -> TransferRecord {
+        TransferRecord::Copy {
+            src: recorded(src),
+            src_offset: 0,
+            dst: recorded(dst),
+            dst_offset: 0,
+            size,
+        }
+    }
+
+    fn clear(buffer: u64, offset: u64, size: u64) -> TransferRecord {
+        TransferRecord::Clear {
+            buffer: recorded(buffer),
+            offset,
+            size,
+        }
+    }
+
+    /// 識別子 1・2・3 が世代 1 で表にあり、長さは 16。
+    fn table(id: u64) -> Option<(u64, u64)> {
+        (1..=3).contains(&id).then_some((1, 16))
+    }
+
+    #[test]
+    fn plan_keeps_the_groups_and_the_recorded_order() {
+        let groups = vec![
+            vec![copy(1, 2, 8), clear(2, 4, 4)],
+            Vec::new(),
+            vec![copy(2, 3, 16)],
+        ];
+        assert_eq!(
+            plan_transfers(&groups, table, 1),
+            Ok(vec![
+                vec![
+                    TransferJob::Copy {
+                        src: 1,
+                        src_offset: 0,
+                        dst: 2,
+                        dst_offset: 0,
+                        size: 8,
+                    },
+                    TransferJob::Clear {
+                        buffer: 2,
+                        offset: 4,
+                        size: 4,
+                    },
+                ],
+                Vec::new(),
+                vec![TransferJob::Copy {
+                    src: 2,
+                    src_offset: 0,
+                    dst: 3,
+                    dst_offset: 0,
+                    size: 16,
+                }],
+            ])
+        );
+    }
+
+    #[test]
+    fn plan_rejects_a_freed_buffer_in_any_group_before_the_ranges() {
+        let freed = invalid("a copied or cleared buffer was freed before submit");
+        // 前の記録先の範囲外の記録より、後の記録先の解放済みのバッファが先に当たる。
+        let groups = vec![vec![clear(1, 8, 16)], vec![copy(2, 4, 4)]];
+        assert_eq!(plan_transfers(&groups, table, 1), Err(freed.clone()));
+        let reissued = |id: u64| table(id).map(|(_, len)| (if id == 2 { 2 } else { 1 }, len));
+        assert_eq!(
+            plan_transfers(&[vec![copy(1, 2, 4)]], reissued, 1),
+            Err(freed.clone())
+        );
+        assert_eq!(plan_transfers(&[vec![copy(1, 2, 4)]], table, 2), Err(freed));
+        assert_eq!(
+            plan_transfers(&[vec![clear(1, 8, 16)]], table, 1),
+            Err(invalid("recorded transfer range exceeds the buffer"))
+        );
+        assert_eq!(
+            plan_transfers(&[vec![clear(1, u64::MAX, 4)]], table, 1),
+            Err(invalid("recorded transfer range exceeds the buffer"))
+        );
+        assert_eq!(
+            plan_transfers(&[Vec::new()], table, 1),
+            Ok(vec![Vec::new()])
+        );
+    }
+
+    #[test]
+    fn command_plan_puts_a_transfer_barrier_before_each_job_and_a_host_barrier_last() {
+        let jobs = [
+            TransferJob::Copy {
+                src: 1,
+                src_offset: 4,
+                dst: 2,
+                dst_offset: 8,
+                size: 4,
+            },
+            TransferJob::Clear {
+                buffer: 2,
+                offset: 0,
+                size: 8,
+            },
+        ];
+        let native = |id: u64| (id <= 2).then_some(id * 10);
+        assert_eq!(
+            command_plan(&jobs, native),
+            Ok(vec![
+                TransferCommand::TransferBarrier,
+                TransferCommand::Copy {
+                    src: 10,
+                    src_offset: 4,
+                    dst: 20,
+                    dst_offset: 8,
+                    size: 4,
+                },
+                TransferCommand::TransferBarrier,
+                TransferCommand::Fill {
+                    buffer: 20,
+                    offset: 0,
+                    size: 8,
+                },
+                TransferCommand::HostBarrier,
+            ])
+        );
+        assert_eq!(command_plan(&[], native), Ok(Vec::new()));
+        assert_eq!(
+            command_plan(
+                &[TransferJob::Clear {
+                    buffer: 3,
+                    offset: 0,
+                    size: 4,
+                }],
+                native
+            ),
+            Err(invalid("unknown buffer handle"))
+        );
+    }
+
+    #[test]
+    fn barrier_masks_order_transfer_writes_before_transfers_and_host_reads() {
+        // ash の旗は `Debug` を持たないので、生の値で比べる。
+        let raw = |host: bool| {
+            let (src_stage, dst_stage, src_access, dst_access) = barrier_masks(host);
+            (
+                src_stage.as_raw(),
+                dst_stage.as_raw(),
+                src_access.as_raw(),
+                dst_access.as_raw(),
+            )
+        };
+        assert_eq!(
+            raw(false),
+            (
+                vk::PipelineStageFlags::TRANSFER.as_raw(),
+                vk::PipelineStageFlags::TRANSFER.as_raw(),
+                vk::AccessFlags::TRANSFER_WRITE.as_raw(),
+                (vk::AccessFlags::TRANSFER_READ | vk::AccessFlags::TRANSFER_WRITE).as_raw(),
+            )
+        );
+        assert_eq!(
+            raw(true),
+            (
+                vk::PipelineStageFlags::TRANSFER.as_raw(),
+                vk::PipelineStageFlags::HOST.as_raw(),
+                vk::AccessFlags::TRANSFER_WRITE.as_raw(),
+                (vk::AccessFlags::HOST_READ | vk::AccessFlags::HOST_WRITE).as_raw(),
+            )
+        );
+    }
+
+    #[test]
+    fn pending_releases_take_only_finished_items_in_order() {
+        let mut pending = PendingReleases::default();
+        assert!(pending.is_empty());
+        pending.push(3, "a");
+        pending.push(1, "b");
+        pending.push(3, "c");
+        pending.push(2, "d");
+        assert_eq!(
+            pending.take_finished(|sequence| sequence == 3),
+            vec!["b", "d"]
+        );
+        assert!(!pending.is_empty());
+        assert_eq!(pending.take_finished(|_| true), Vec::<&str>::new());
+        assert_eq!(pending.drain(), vec!["a", "c"]);
+        assert!(pending.is_empty());
+    }
+
+    #[derive(Debug)]
+    struct FakeGroup(GroupState);
+
+    fn fake_state(group: &FakeGroup) -> GroupState {
+        group.0
+    }
+
+    #[test]
+    fn unfinished_covers_the_table_and_the_marked_numbers_only() {
+        let mut table = Submissions::<FakeGroup>::new();
+        let _ = table.issue(|| Ok(FakeGroup(GroupState::Completed)));
+        let _ = table.issue(|| Ok(FakeGroup(GroupState::Failed)));
+        let _ = table.issue(|| Ok(FakeGroup(GroupState::Pending)));
+        let _ = table.issue(|| Ok(FakeGroup(GroupState::Completed)));
+        let _ = table.issue(|| Ok(FakeGroup(GroupState::Pending)));
+        table.reclaim(fake_state, |_| {});
+        table.mark_wait_failure(5, ContractError::Timeout);
+        assert!(!table.is_unfinished(1));
+        assert!(!table.is_unfinished(2));
+        assert!(table.is_unfinished(3));
+        // 回収が先頭で止まった後ろの番号は、完了していても終わっていないと扱う。
+        assert!(table.is_unfinished(4));
+        assert!(table.is_unfinished(5));
+        assert!(!table.is_unfinished(6));
+    }
+
+    #[test]
+    fn host_access_checks_the_usage_then_in_use_then_the_range() {
+        let calls = std::cell::Cell::new(0);
+        let in_use = |answer: bool| {
+            calls.set(calls.get() + 1);
+            answer
+        };
+        let usage_first = host_access_range(
+            "upload",
+            UsageRole::UploadDestination,
+            BufferUsage::DOWNLOAD,
+            || in_use(true),
+            8,
+            4,
+            8,
+        );
+        assert_eq!(
+            usage_first,
+            Err(invalid(
+                "upload: buffer usage lacks UPLOAD required for upload-destination"
+            ))
+        );
+        assert_eq!(calls.get(), 0);
+        assert_eq!(
+            host_access_range(
+                "upload",
+                UsageRole::UploadDestination,
+                BufferUsage::UPLOAD,
+                || in_use(true),
+                8,
+                4,
+                8
+            ),
+            Err(invalid("buffer is in use by an unfinished submission"))
+        );
+        assert_eq!(calls.get(), 1);
+        assert_eq!(
+            host_access_range(
+                "download_blocking",
+                UsageRole::ReadbackSource,
+                BufferUsage::DOWNLOAD,
+                || in_use(false),
+                8,
+                4,
+                8
+            ),
+            Err(invalid(
+                "buffer range end (12) exceeds allocation length (8)"
+            ))
+        );
+        assert_eq!(
+            host_access_range(
+                "download_blocking",
+                UsageRole::ReadbackSource,
+                BufferUsage::DOWNLOAD,
+                || in_use(false),
+                8,
+                4,
+                4
+            ),
+            Ok((4, 8))
+        );
+        assert_eq!(calls.get(), 3);
+    }
+
+    #[test]
+    fn records_go_to_an_open_encoder_and_come_back_with_the_claim() {
+        let open = OpenEncoders::default();
+        open.open(1);
+        open.open(2);
+        assert!(open.is_open(1));
+        assert!(!open.is_open(3));
+        assert_eq!(
+            open.record(3, clear(1, 0, 4)),
+            Err(invalid("encoder is not open on this device"))
+        );
+        assert_eq!(open.record(1, clear(1, 0, 4)), Ok(()));
+        assert_eq!(open.record(1, copy(1, 2, 4)), Ok(()));
+        assert_eq!(open.record(2, clear(2, 4, 4)), Ok(()));
+        assert_eq!(
+            open.claim(&[2, 3]),
+            Err(invalid("encoder is not open on this device"))
+        );
+        assert_eq!(
+            open.claim(&[2, 1]),
+            Ok(vec![
+                vec![clear(2, 4, 4)],
+                vec![clear(1, 0, 4), copy(1, 2, 4)],
+            ])
+        );
+        assert!(!open.is_open(1));
+        open.open(4);
+        assert_eq!(open.record(4, clear(1, 0, 4)), Ok(()));
+        open.close(4);
+        assert_eq!(
+            open.record(4, clear(1, 0, 4)),
+            Err(invalid("encoder is not open on this device"))
         );
     }
 }

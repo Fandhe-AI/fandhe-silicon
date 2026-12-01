@@ -1,0 +1,106 @@
+# Vulkan の背後実装のバッファのコピーとクリアの記録（TASK-618）の所在と本リポの現状
+
+TASK-618 の作業のうち、Vulkan の背後実装の `MemoryOps::copy_buffer_to_buffer`・`clear_buffer` の記録と、その投入・解放の保留の所在と、本リポで観測できる事実を置く。
+spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）。
+
+## 記録の所在
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-618。ポインタのみ）。内容・理由・経緯は本書に置かない。
+
+## 所在
+
+| 項目 | 事実 | 確かめ方 |
+| ---- | ---- | -------- |
+| 記録の操作 | `crates/contract/src/backend_vulkan.rs` の `impl MemoryOps for VulkanDevice` の `copy_buffer_to_buffer`・`clear_buffer` | `git grep -n "fn copy_buffer_to_buffer\|fn clear_buffer" -- crates/contract/src/backend_vulkan.rs` |
+| 記録の時点の照らし | 同じファイルの `check_copy_record`・`check_clear_record`・`check_transfer_operand`・`check_transfer_usage`・`check_transfer_alignment`・`BUFFER_TRANSFER_ALIGN` | `git grep -n "fn check_copy_record\|fn check_clear_record\|const BUFFER_TRANSFER_ALIGN" -- crates/contract/src/backend_vulkan.rs` |
+| 記録の列 | 同じファイルの `OpenEncoders`（記録先の識別子から記録の列への表）・`enum TransferRecord` | `git grep -n "struct OpenEncoders\|enum TransferRecord" -- crates/contract/src/backend_vulkan.rs` |
+| 投入の組み立て | 同じファイルの `plan_transfers`・`command_plan`・`barrier_masks`・`record_transfer_command`・`VulkanDevice::issue_recorded`・`VulkanDevice::submit_recorded` | `git grep -n "fn plan_transfers\|fn command_plan\|fn issue_recorded\|fn submit_recorded" -- crates/contract/src/backend_vulkan.rs` |
+| 解放の保留 | 同じファイルの `PendingReleases`・`Submissions::is_unfinished`・`VulkanDevice::submission_unfinished`・`retire`・`retire_finished`・`release_finished` | `git grep -n "struct PendingReleases\|fn is_unfinished\|fn release_finished" -- crates/contract/src/backend_vulkan.rs` |
+| 使用中の照らし | 同じファイルの `host_access_range` | `git grep -n "fn host_access_range" -- crates/contract/src/backend_vulkan.rs` |
+| 投入と回収 | [vulkan-command-submit](vulkan-command-submit.md) | 同左 |
+| 確保・ゼロ化・再利用の一覧 | [vulkan-buffer-pool](vulkan-buffer-pool.md) | 同左 |
+| 単体試験 | 同じファイルの `mod copy_clear_tests` | 下の「記録と投入と解放の保留（1/3）」 |
+
+## 記録と投入と解放の保留（1/3）
+
+### 記録の時点の照らし
+
+`copy_buffer_to_buffer` は次の順に照らす。2 は元・先の両方を先に当て、3〜5 は元の全部を当ててから先へ進み、6・7 は行ごとに元・先の順に当てる。どれも GPU に何も積まず、記録先の記録の列を変えない。
+
+| 順 | 照らすこと | 返す値 |
+| -- | ---------- | ------ |
+| 1 | 記録先がこの device の開いている表に無い（別の device の記録先を含む） | `InvalidArgument("encoder is not open on this device")` |
+| 2 | 別の device のバッファ | `DeviceMismatch` |
+| 3 | ハンドルの世代が device の今の世代と違う | `InvalidArgument("buffer handle generation does not match the device")` |
+| 4 | 表に無い識別子・表の項目の世代がハンドルの世代と違う | `InvalidArgument("unknown buffer handle")` |
+| 5 | ハンドルの `size()` が表の長さと違う | `InvalidArgument("buffer handle size does not match the buffer length")` |
+| 6 | 元の用途に `DOWNLOAD` が無い・先の用途に `UPLOAD` が無い | `InvalidArgument("copy_buffer_to_buffer: buffer usage lacks DOWNLOAD required for copy-buffer-source")`・`InvalidArgument("copy_buffer_to_buffer: buffer usage lacks UPLOAD required for copy-buffer-destination")` |
+| 7 | 範囲の終端のあふれ・確保長の超え | `InvalidArgument("buffer range end overflows u64 (offset <offset>, len <長さ>)")`・`InvalidArgument("buffer range end (<終端>) exceeds allocation length (<確保長>)")` |
+| 8 | offset・長さが 4 の倍数でない | `InvalidArgument("copy_buffer_to_buffer: offset and size must be multiples of 4")` |
+| 9 | 元と先が同じバッファ（範囲の重なりによらない） | `InvalidArgument("copy_buffer_to_buffer: source and destination must be different buffers")` |
+| 10 | 長さ 0 | 何も記録せず `Ok(())` |
+| - | どれにも当たらない | 記録先の記録の列の末尾に 1 件足し、`Ok(())` |
+
+`clear_buffer` は 1〜5 を対象のバッファに当て、続けて用途に `UPLOAD` が無ければ `InvalidArgument("clear_buffer: buffer usage lacks UPLOAD")`、範囲（コピーの 7 と同じ値）、整列（`InvalidArgument("clear_buffer: offset and size must be multiples of 4")`）、長さ 0 の順に照らす。積む命令は範囲を 0 で埋める。
+
+記録の呼び出しは GPU に何も積まない。投入まで、バッファの内容は変わらない。
+
+### 投入
+
+`submit`・`submit_many` は、バッファの表の錠、次に投入済みの表の錠を取ってから、次の順に進む。
+
+| 順 | すること | 外れたときの返す値 |
+| -- | -------- | ------------------ |
+| 1 | 投入済みの表と解放の保留の回収 | 返す値なし |
+| 2 | 既存の照らし（`submit` は空でない `wait`、`submit_many` は `after`・空の列・空でない `wait`）と開いていない記録先 | [vulkan-command-submit](vulkan-command-submit.md) の値 |
+| 3 | 全部の記録先の全部の記録のバッファが、表にあり、表の項目の世代が記録の世代と同じで、記録の世代が今の世代と同じか | `InvalidArgument("a copied or cleared buffer was freed before submit")` |
+| 4 | 各記録の範囲を表の長さで照らし直す | `InvalidArgument("recorded transfer range exceeds the buffer")` |
+| 5 | 記録先ごとに command buffer を 1 つ確保して命令を記録し、1 回の fence 付きの `vkQueueSubmit` に渡した順で積む | [vulkan-command-submit](vulkan-command-submit.md) の失敗の値 |
+| 6 | 記録が触ったバッファの「最後に使った投入」をこの通し番号にする | - |
+
+順 2〜5 で外れた呼び出しは、GPU に何も積まず、通し番号を消費しない。記録の無い記録先の command buffer は空のまま終える。
+
+command buffer の中の命令の並び（`command_plan`）:
+
+| 位置 | 命令 | 段と access |
+| ---- | ---- | ----------- |
+| 各記録の前 | 全体のメモリバリア | `TRANSFER` の `TRANSFER_WRITE` → `TRANSFER` の `TRANSFER_READ`・`TRANSFER_WRITE` |
+| 各記録 | コピーは `vkCmdCopyBuffer`（領域 1 つ）、クリアは `vkCmdFillBuffer`（値 0） | - |
+| 列の最後 | 全体のメモリバリア | `TRANSFER` の `TRANSFER_WRITE` → `HOST` の `HOST_READ`・`HOST_WRITE` |
+
+### 解放の保留と使用中の拒否
+
+「最後に使った投入」が終わっていないバッファは、投入済みの表に残る通し番号（回収が先頭で止まった後ろの番号を含む）か、`wait_blocking` の待ちの失敗の印の付いた番号を最後に使ったバッファ。失敗として回収した番号と回収済みの番号は終わった扱い。
+
+| 操作 | 終わっていない投入を最後に使ったバッファ | ほかのバッファ |
+| ---- | ---------------------------------------- | -------------- |
+| `free` | 表から外し、ゼロ化も再利用の一覧への回しもせずに保留の列に積む | 今までどおり全バイトを 0 にして再利用の一覧へ回す |
+| `upload` | 用途の後・範囲の前に `InvalidArgument("buffer is in use by an unfinished submission")`。内容を変えない | 今までどおり |
+| `download_blocking` | 同じ値で、待たない | 今までどおり |
+
+保留の列は、`submit`・`submit_many`・`poll`・`wait_blocking`（feature `native-blocking-wait`。投入済みの表の錠を放した後）・`allocate` の中で回収し、最後に使った投入が終わったものを全バイト 0 にして再利用の一覧へ回す（一覧の上限を超えるなら解放する）。保留の列が空なら、回収は投入済みの表の錠を取らない。
+
+`Drop` は queue の仕事を待ってから、表と保留の列のバッファを解放する。queue の仕事の完了を確かめられずに投入の資源を手放す経路では、表と保留の列のバッファも破棄せずに手放し、再利用の一覧のバッファだけを破棄する。
+
+### 試験
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `copy_record_checks_each_row_in_order` | コピーの照らしの各行の値と順。別の device を世代より先に、世代を表より先に、用途を範囲より先に、整列を同じバッファより先に、同じバッファを長さ 0 より先に照らす。長さ 0 は `Ok(None)`、通れば `TransferRecord::Copy` |
+| `clear_record_checks_each_row_in_order` | クリアの照らしの各行の値と順。用途の拒否は範囲・整列より先。長さ 0 は `Ok(None)`、通れば `TransferRecord::Clear` |
+| `plan_keeps_the_groups_and_the_recorded_order` | 記録先の分け方（空の記録先を含む）と記録の順を保って件にする |
+| `plan_rejects_a_freed_buffer_in_any_group_before_the_ranges` | 後の記録先の解放済みのバッファは、前の記録先の範囲外の記録より先に当たる。表の世代違い・今の世代違いも同じ値。範囲の超えと `u64` のあふれは範囲の値 |
+| `command_plan_puts_a_transfer_barrier_before_each_job_and_a_host_barrier_last` | コピー・クリアの 2 件は「バリア・コピー・バリア・塗りつぶし・host へのバリア」。件が無ければ何も無い。表に無いバッファは `InvalidArgument("unknown buffer handle")` |
+| `barrier_masks_order_transfer_writes_before_transfers_and_host_reads` | 2 つのバリアの段と access の値 |
+| `pending_releases_take_only_finished_items_in_order` | 終わった項目だけを積んだ順に外し、残りの順を保つ |
+| `unfinished_covers_the_table_and_the_marked_numbers_only` | 回収済み・失敗として回収した番号は偽、表に残る番号（完了していても回収が止まった後ろの番号）と印の付いた番号は真、払い出していない番号は偽 |
+| `host_access_checks_the_usage_then_in_use_then_the_range` | 用途で拒むときは使用中の判定を呼ばない。使用中は範囲より先 |
+| `records_go_to_an_open_encoder_and_come_back_with_the_claim` | 開いていない記録先への記録は拒む。`claim` は渡した識別子の順に記録の列を返し、拒むときは表を変えない。破棄で閉じた記録先には記録できない |
+
+## 確かめ方
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-vulkan --lib backend_vulkan::copy_clear_tests
+```
+
+10 件が通る。

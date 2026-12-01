@@ -144,3 +144,11 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 | 1/3 | 境界の入力の試験 | #4383 |
 | 2/3 | device の要る試験 | #4384 |
 | 3/3 | 完了の条件の確かめ | #4385 |
+
+## 今の値の補い（base fc164b7）
+
+上の節の値のうち、TASK-618 の 1/3 で変わったもの。上の節の表の行は作成時の記録のまま書き換えず、現行の値はこの節だけに書く。所在の詳細は [vulkan-copy-clear](vulkan-copy-clear.md)。
+
+| 節と値 | 今の値 | 確かめ方 |
+| ------ | ------ | -------- |
+| 「境界の入力の試験（1/3）」の照らす順（用途、次に範囲） | `upload`・`download_blocking` は `host_access_range` で、用途、コピー・クリアで最後に使った投入が終わっていないこと（`InvalidArgument("buffer is in use by an unfinished submission")`。待たない）、範囲の順に照らす。範囲は今も `access_range` が照らす | `grep -n 'fn host_access_range' crates/contract/src/backend_vulkan.rs` |
