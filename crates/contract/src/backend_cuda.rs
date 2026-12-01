@@ -14523,3 +14523,159 @@ mod kernel_param_tests {
         assert_eq!(collected.map(|params| params.len()), Ok(32764));
     }
 }
+
+/// CUDA の device に触る、仮引数の情報の取り出しの試験（TASK-532）。device の無い環境では流さない。
+#[cfg(test)]
+mod kernel_param_device_tests {
+    use super::*;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    /// 各試験の上限。
+    const LIMIT: Duration = Duration::from_secs(30);
+
+    /// `body` を別のスレッドで流し、`LIMIT` を過ぎたら失敗とする。`body` の panic はそのまま送り直す。
+    fn within(body: impl FnOnce() + Send + 'static) {
+        let (sender, receiver) = mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            body();
+            let _ = sender.send(());
+        });
+        match receiver.recv_timeout(LIMIT) {
+            Ok(()) => {
+                let _ = handle.join();
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                if let Err(payload) = handle.join() {
+                    std::panic::resume_unwind(payload);
+                }
+                panic!("the test body ended without reporting");
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                panic!("the test body did not end within {LIMIT:?}")
+            }
+        }
+    }
+
+    fn device() -> CudaDevice {
+        open_device(DeviceRequest {
+            backend: BACKEND,
+            profile: Profile::ComputeOnly,
+            ownership: DeviceOwnership::ProductIndependent,
+        })
+        .expect("CUDA device")
+    }
+
+    /// 引数の順は slot 0〜5（3 つのバッファと 3 つの `unsigned int`）。
+    const GEMM_SOURCE: &str = "extern \"C\" __global__ void gemm_main(const float* a, const float* b, float* c, unsigned int m, unsigned int k, unsigned int n) { unsigned int col = blockIdx.x * blockDim.x + threadIdx.x; unsigned int row = blockIdx.y * blockDim.y + threadIdx.y; if (row < m && col < n) { float acc = 0.0f; for (unsigned int p = 0; p < k; ++p) { acc = fmaf(a[row * k + p], b[p * n + col], acc); } c[row * n + col] = acc; } }";
+
+    /// 引数の順は slot 0〜2（2 つのバッファと 1 つの `unsigned int`）。
+    const RELU_SOURCE: &str = "extern \"C\" __global__ void elementwise_relu_main(const float* input, float* output, unsigned int length) { unsigned int i = blockIdx.x * blockDim.x + threadIdx.x; if (i < length) { float x = input[i]; output[i] = x > 0.0f ? x : 0.0f; } }";
+
+    /// 引数の順は slot 0〜4（3 つのバッファと 2 つの `unsigned int`）。
+    const TOPK_SOURCE: &str = "__device__ unsigned int order_key(float x) { unsigned int u = __float_as_uint(x); return (u & 0x80000000u) ? ~u : (u | 0x80000000u); } __device__ bool finite_bits(float x) { return (__float_as_uint(x) & 0x7f800000u) != 0x7f800000u; } extern \"C\" __global__ void topk_partial_main(const float* scores, unsigned int* out_indices, float* out_scores, unsigned int n, unsigned int k) { if (blockIdx.x != 0 || threadIdx.x != 0) { return; } bool have_prev = false; unsigned int prev_key = 0; unsigned int prev_slot = 0; for (unsigned int r = 0; r < k; ++r) { bool found = false; unsigned int best_key = 0; unsigned int best_slot = 0; for (unsigned int i = 0; i < n; ++i) { float x = scores[i]; if (!finite_bits(x)) { continue; } unsigned int key = order_key(x); bool after = !have_prev || key < prev_key || (key == prev_key && i > prev_slot); if (!after) { continue; } if (!found || key > best_key || (key == best_key && i < best_slot)) { found = true; best_key = key; best_slot = i; } } if (found) { out_indices[r] = best_slot; out_scores[r] = scores[best_slot]; have_prev = true; prev_key = best_key; prev_slot = best_slot; } else { out_indices[r] = 0xffffffffu; out_scores[r] = 0.0f; } } }";
+
+    fn param(offset: usize, size: usize) -> KernelParam {
+        KernelParam { offset, size }
+    }
+
+    /// `source` の `entry` を `CudaC` の入力で slot 0〜`slots - 1` のパイプラインにし、表に置いた関数を返す。
+    fn function_of(d: &CudaDevice, source: &str, entry: &str, slots: u32) -> CudaFunction {
+        let layout = BindingLayout::new((0..slots).collect());
+        let handle = d
+            .create_pipeline(
+                PipelineInput::CudaC {
+                    source,
+                    entry_point: entry,
+                },
+                &layout,
+            )
+            .expect("CudaC pipeline");
+        d.pipelines
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .map
+            .get(&handle.__backend_id())
+            .map(|entry| entry._function.clone())
+            .expect("pipeline entry")
+    }
+
+    /// `function_of` の関数の仮引数の並びを返す。
+    fn params_of(d: &CudaDevice, source: &str, entry: &str, slots: u32) -> Vec<KernelParam> {
+        d.kernel_params(&function_of(d, source, entry, slots))
+            .expect("kernel params")
+    }
+
+    // ART-60
+    /// `gemm_main` の仮引数は 6 つで、位置と大きさは 3 つのバッファが 8 バイト、3 つの `unsigned int` が 4 バイトの並び。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn gemm_params_are_three_buffers_and_three_u32() {
+        within(|| {
+            let d = device();
+            assert_eq!(
+                params_of(&d, GEMM_SOURCE, "gemm_main", 6),
+                vec![
+                    param(0, 8),
+                    param(8, 8),
+                    param(16, 8),
+                    param(24, 4),
+                    param(28, 4),
+                    param(32, 4),
+                ]
+            );
+        });
+    }
+
+    // ART-60
+    /// `elementwise_relu_main` の仮引数は 3 つで、2 つのバッファが 8 バイト、1 つの `unsigned int` が 4 バイトの並び。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn relu_params_are_two_buffers_and_one_u32() {
+        within(|| {
+            let d = device();
+            assert_eq!(
+                params_of(&d, RELU_SOURCE, "elementwise_relu_main", 3),
+                vec![param(0, 8), param(8, 8), param(16, 4)]
+            );
+        });
+    }
+
+    // ART-60
+    /// `topk_partial_main` の仮引数は 5 つで、3 つのバッファが 8 バイト、2 つの `unsigned int` が 4 バイトの並び。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn topk_params_are_three_buffers_and_two_u32() {
+        within(|| {
+            let d = device();
+            assert_eq!(
+                params_of(&d, TOPK_SOURCE, "topk_partial_main", 5),
+                vec![
+                    param(0, 8),
+                    param(8, 8),
+                    param(16, 8),
+                    param(24, 4),
+                    param(28, 4),
+                ]
+            );
+        });
+    }
+
+    /// 開いた device の保持した driver の版を 12039 にすると、`kernel_params` は `op` が `kernel_params` の `Unsupported`。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn an_old_driver_version_is_unsupported() {
+        within(|| {
+            let mut d = device();
+            let function = function_of(&d, RELU_SOURCE, "elementwise_relu_main", 3);
+            d.driver_version = 12039;
+            assert_eq!(
+                d.kernel_params(&function),
+                Err(ContractError::Unsupported {
+                    op: "kernel_params",
+                    backend: BACKEND,
+                })
+            );
+        });
+    }
+}
