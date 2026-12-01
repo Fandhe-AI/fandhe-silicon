@@ -133,3 +133,103 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection,
 ```
 
 10 件が `ignored` と数えられる。
+
+## 完了の条件の確かめ（3/3）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-618。ポインタのみ）。
+
+時点のコミット: `0d3054e04bd0f7182df6492166a18dba9e97844d`。`docs/spec` の gitlink は `65e105d83a3d045f75ef0249555130d4ac13f27d`。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| (1) | 試験の宣言 | `crates/contract/tests/backend_vulkan_copy_clear.rs` の行頭の `#[test]`・`#[ignore` を `grep -c` で数える | `#[test] 10`・`#[ignore 10` |
+| (2) | 本体と部品の所在 | `git grep -n` で `fn copy_buffer_to_buffer`・`fn clear_buffer`・`fn check_copy_record`・`fn plan_transfers`・`fn command_plan<`・`fn release_finished`・`mod copy_clear_tests` を `crates/contract/src/backend_vulkan.rs` に当てる | 下の出力 (2) |
+| (3) | device に触らない試験 | `--lib backend_vulkan::copy_clear_tests`（`backend-vulkan`）・`--test backend_vulkan_copy_clear`（`backend-vulkan,fault-injection,native-blocking-wait`）・`--test backend_vulkan_unsafe_count`（`backend-vulkan`）を流す | 下の出力 (3) |
+| (4) | 依存 0 と `[[test]]` の 1 節 | `a16b8406` から HEAD までの `Cargo.lock`・`deps-approved.toml`・`Cargo.toml` の差分、`crates/contract/Cargo.toml` の差分の行、`make deps-check` | 下の出力 (4) |
+| (5) | unsafe の数 | `a16b8406` と HEAD の `backend_vulkan.rs` の `unsafe` の行数と `backend_vulkan_unsafe_count.rs` の `block` | 下の出力 (5) |
+| (6) | CI | 時点のコミットの main の push の run のジョブの conclusion と headSha、`verify` のログの 10 本の `ignored` の行 | 下の出力 (6) |
+
+(4)・(5) の `a16b8406` は、1/3 の 1 つ前のコミット。
+
+出力 (2):
+
+```text
+$ git grep -n "fn copy_buffer_to_buffer" -- crates/contract/src/backend_vulkan.rs
+crates/contract/src/backend_vulkan.rs:2728:    fn copy_buffer_to_buffer(
+$ git grep -n "fn clear_buffer" -- crates/contract/src/backend_vulkan.rs
+crates/contract/src/backend_vulkan.rs:2754:    fn clear_buffer(
+$ git grep -n "fn check_copy_record" -- crates/contract/src/backend_vulkan.rs
+crates/contract/src/backend_vulkan.rs:1177:fn check_copy_record(
+$ git grep -n "fn plan_transfers" -- crates/contract/src/backend_vulkan.rs
+crates/contract/src/backend_vulkan.rs:1297:fn plan_transfers(
+$ git grep -n "fn command_plan<" -- crates/contract/src/backend_vulkan.rs
+crates/contract/src/backend_vulkan.rs:1384:fn command_plan<B: Copy>(
+$ git grep -n "fn release_finished" -- crates/contract/src/backend_vulkan.rs
+crates/contract/src/backend_vulkan.rs:3029:    fn release_finished(&self) {
+$ git grep -n "mod copy_clear_tests" -- crates/contract/src/backend_vulkan.rs
+crates/contract/src/backend_vulkan.rs:5041:mod copy_clear_tests {
+```
+
+出力 (3):
+
+```text
+$ cargo test -p fandhe-silicon-contract --features backend-vulkan --lib backend_vulkan::copy_clear_tests
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 91 filtered out; finished
+$ cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection,native-blocking-wait --test backend_vulkan_copy_clear
+test result: ok. 0 passed; 0 failed; 10 ignored; 0 measured; 0 filtered out; finished
+$ cargo test -p fandhe-silicon-contract --features backend-vulkan --test backend_vulkan_unsafe_count
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished
+```
+
+出力 (4):
+
+```text
+$ git diff --stat a16b8406..HEAD -- Cargo.lock deps-approved.toml Cargo.toml
+$ git diff -U0 a16b8406..HEAD -- crates/contract/Cargo.toml | grep '^[-+]' | grep -v -e '^+++ ' -e '^--- '
++[[test]]
++name = "backend_vulkan_copy_clear"
++required-features = ["backend-vulkan", "fault-injection", "native-blocking-wait"]
++
+$ make deps-check
+終了コード 0
+```
+
+出力 (5):
+
+```text
+$ git show a16b8406:crates/contract/src/backend_vulkan.rs | grep -c unsafe
+42
+$ git show HEAD:crates/contract/src/backend_vulkan.rs | grep -c unsafe
+45
+$ git show HEAD:crates/contract/tests/backend_vulkan_unsafe_count.rs | grep 'block:'
+            block: 44,
+```
+
+出力 (6):
+
+```text
+$ gh run view 46556522790 --json conclusion,headSha,jobs --jq '"\(.conclusion) \(.headSha)", (.jobs[]|select(.name=="make verify (fmt + clippy + test)" or .name=="make verify + build-profiles (macos-latest)" or .name=="make deny (cargo-deny)")|"\(.name) \(.conclusion)")'
+success 0d3054e04bd0f7182df6492166a18dba9e97844d
+make deny (cargo-deny) success
+make verify (fmt + clippy + test) success
+make verify + build-profiles (macos-latest) success
+$ gh run view 46556522790 --job 142332871502 --log | grep -oE 'test (a_recorded_copy_takes_effect_only_after_submit|a_recorded_clear_zeroes_only_the_range|records_take_effect_in_recorded_order|submit_many_takes_effect_in_encoder_order|record_time_rejections_keep_the_encoder_usable|zero_length_records_nothing|freeing_a_recorded_buffer_before_submit_rejects_the_submission|freeing_the_source_while_gated_keeps_the_result|in_use_buffers_reject_upload_and_download_until_completion|a_freed_in_flight_buffer_is_not_reused_before_completion) \.\.\. ignored, requires a Vulkan device' | sort | uniq -c
+      2 test a_freed_in_flight_buffer_is_not_reused_before_completion ... ignored, requires a Vulkan device
+      2 test a_recorded_clear_zeroes_only_the_range ... ignored, requires a Vulkan device
+      2 test a_recorded_copy_takes_effect_only_after_submit ... ignored, requires a Vulkan device
+      2 test freeing_a_recorded_buffer_before_submit_rejects_the_submission ... ignored, requires a Vulkan device
+      2 test freeing_the_source_while_gated_keeps_the_result ... ignored, requires a Vulkan device
+      2 test in_use_buffers_reject_upload_and_download_until_completion ... ignored, requires a Vulkan device
+      2 test record_time_rejections_keep_the_encoder_usable ... ignored, requires a Vulkan device
+      2 test records_take_effect_in_recorded_order ... ignored, requires a Vulkan device
+      2 test submit_many_takes_effect_in_encoder_order ... ignored, requires a Vulkan device
+      2 test zero_length_records_nothing ... ignored, requires a Vulkan device
+```
+
+## 段
+
+| 段 | 内容 | Issue |
+| -- | ---- | ----- |
+| 1/3 | バッファのコピーとクリアの記録と投入と解放の保留を実装する | #11819 |
+| 2/3 | バッファのコピーとクリアの device の要る試験を ignore 付きで足す | #11821 |
+| 3/3 | 完了の条件の確かめ | #11822 |
