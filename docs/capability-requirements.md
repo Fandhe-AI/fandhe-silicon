@@ -277,3 +277,11 @@ make public-api-check public-api-sdk-check public-name-check public-api-webgpu-c
 | CUDA の `ComputeOps` の `create_pipeline_with_requirements` | 既定の本体を継ぐ → 上書きする。ロスト、宣言の誤り、入力の分類、`slots` の重複、能力の順に照らしてから作り、不足は最初の 1 件の `CapabilityInsufficient` で返す | `pipeline_request_checks_declarations_input_slots_then_capability` |
 | CUDA の `create_pipeline` の照らす順 | 変わらない（空の宣言では能力を問い合わせない） | `pipeline_request_checks_declarations_input_slots_then_capability` |
 | CUDA で作るパイプラインの印が持つ要求の列 | 空 → 宣言をまとめた列 | `create_pipeline_with_requirements_creates_a_pipeline_holding_the_merged_requirements`（device の要る試験） |
+
+## 今の値の補い（base 8da468ea）
+
+記録時点の表と既存の節は書き換えない。以下は base `8da468ea` に対するこの変更の後の今の値。所在は [cuda-declared-param-check](cuda-declared-param-check.md) の 1/3 の節（TASK-458）。
+
+| 表の行 | 前の値 → 今の値 | 確かめ方 |
+| ------ | --------------- | -------- |
+| 「`ComputeOps` の既定の本体」の節の「`crates/contract` の `ComputeOps` の実装は 2 つの操作を上書きせず」（CUDA） | 既定の本体を継ぐ → CUDA の `ComputeOps` は `create_pipeline_checked_with_requirements` も上書きする。照らす順は [cuda-declared-param-check](cuda-declared-param-check.md) の「照らす順」 | `grep -n 'fn create_pipeline_checked_with_requirements' crates/contract/src/backend_cuda.rs` |

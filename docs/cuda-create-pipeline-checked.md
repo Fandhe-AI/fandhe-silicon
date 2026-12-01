@@ -251,3 +251,12 @@ $ gh run view --job 136080128689 --log | grep -E 'checked_pipeline_device_tests:
 | 表の行 | 前の値 → 今の値 | 照らす試験 |
 | ------ | --------------- | ---------- |
 | `rejection_comes_before_the_input_is_classified` の入力の欄 | `Ptx` の入力・`slots` 2 件・宣言 1 件 → `Wgsl` の入力・`slots` 2 件・宣言 1 件（`Ptx` は分類を通るようになった。確かめることは同じで、先頭が `C1` の `InvalidArgument`） | `rejection_comes_before_the_input_is_classified`（device の要る試験） |
+
+## 今の値の補い（base 8da468ea）
+
+記録時点の表と既存の節は書き換えない。以下は base `8da468ea` に対するこの変更の後の今の値。所在は [cuda-declared-param-check](cuda-declared-param-check.md) の 1/3 の節（TASK-458）。
+
+| 表の行 | 前の値 → 今の値 | 確かめ方 |
+| ------ | --------------- | -------- |
+| 「所在」の表の「口」の行 | 既定の本体。`CudaDevice` は上書きしない → `CudaDevice` が上書きする。照らす順は [cuda-declared-param-check](cuda-declared-param-check.md) の「照らす順」 | `grep -n 'fn create_pipeline_checked' crates/contract/src/backend_cuda.rs` |
+| 「宣言を照らしてから作る口（1/4）」の「照らしを通る」の行（`CudaDevice`） | `create_pipeline` を 1 回呼ぶ → 共通の本体 `create_pipeline_requiring` が、関数の取得の後に仮引数の数と大きさを `check_declared_params` で照らしてから表に登録する | `grep -n 'check_declared_params(declared' crates/contract/src/backend_cuda.rs` |

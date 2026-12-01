@@ -91,6 +91,12 @@
 //! 失敗を共通のエラー型へ写す 1 か所（`CudaDevice::enter_lost_if_sticky`）で device をロストへ移し、その呼び出しは
 //! 移した後の世代を載せた `DeviceLost`（`poll` は `Lost`）を返す。ロストの通知と世代の古い完了の callback は、
 //! 操作が device の錠を放してから呼ぶ（`LostDelivery`・`drive_callbacks`。TASK-194）。
+//!
+//! `create_pipeline_checked`・`create_pipeline_checked_with_requirements` は、引数の宣言を `validate_declared_operands`
+//! （C1・C3）で照らし、NVRTC を呼ぶ前に、保持した driver の版を仮引数の情報の問合せの下限（12040）と照らす。下回れば `Unsupported`（`op` は入口の名に `(C2)` を付けた値）。関数を取得した後・
+//! パイプラインの表に登録する前に、カーネルの仮引数の数と大きさを、宣言を `slot` の昇順に並べた位置と照らし（C2。
+//! `check_declared_params`）、食い違えば先頭が `C2:` の `InvalidArgument` を返して表に何も足さない。仮引数の位置と型は
+//! 照らさない（TASK-458）。
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::c_void;
@@ -126,7 +132,8 @@ use fandhe_silicon_core::error::{CompletionState, ContractError, UnsupportedReas
 use fandhe_silicon_core::execution::{
     __BackendSharedEncoderCloser, __backend_next_encoder_id, Binding, BindingLayout, CacheKey,
     CommandEncoder, CommandQueue, ComputeOps, ConstantBinding, ImportedSemaphoreHandle,
-    PipelineHandle, PipelineInput, SubmitToken, ThreadgroupMemory,
+    OperandSpec, PipelineHandle, PipelineInput, SubmitToken, ThreadgroupMemory, required_bytes,
+    validate_declared_operands,
 };
 #[cfg(feature = "fault-injection")]
 use fandhe_silicon_core::fault::FaultHooks;
@@ -2190,7 +2197,6 @@ fn check_kernel_params(
 }
 
 /// カーネルの仮引数 1 つの、仮引数の領域の中の位置（`offset`）と大きさ（`size`）。どちらもバイト数で、仮引数の型は持たない。
-#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct KernelParam {
     offset: usize,
@@ -2244,7 +2250,6 @@ const KERNEL_PARAM_INFO_MIN_DRIVER: i32 = 12040;
 const KERNEL_PARAM_QUERY_LIMIT: usize = 32764;
 
 /// 保持した driver の版を、仮引数の情報の問合せの下限と照らす。下限より前の版は `Unsupported`（`op` は `kernel_params`）。
-#[cfg_attr(not(test), allow(dead_code))]
 fn kernel_param_info_gate(driver_version: i32) -> Result<(), ContractError> {
     if driver_version < KERNEL_PARAM_INFO_MIN_DRIVER {
         return Err(ContractError::Unsupported {
@@ -2260,7 +2265,6 @@ fn kernel_param_info_gate(driver_version: i32) -> Result<(), ContractError> {
 /// `query(i)` は i 番目の仮引数の値を返し、仮引数が無ければ `None`。`query` の失敗は、その番号で止めてそのまま返す。
 /// 番号 0 から `KERNEL_PARAM_QUERY_LIMIT` まで（上限の番号を含めて `KERNEL_PARAM_QUERY_LIMIT + 1` 回）を問うても
 /// `None` が返らなければ `BackendFailure`（`op` は `cuFuncGetParamInfo`）。
-#[cfg_attr(not(test), allow(dead_code))]
 fn collect_kernel_params(
     mut query: impl FnMut(usize) -> Result<Option<KernelParam>, ContractError>,
 ) -> Result<Vec<KernelParam>, ContractError> {
@@ -2276,6 +2280,61 @@ fn collect_kernel_params(
         backend: BACKEND,
         detail: format!("the kernel reports more than {KERNEL_PARAM_QUERY_LIMIT} parameters"),
     })
+}
+
+/// バッファの束縛が占めるカーネルの仮引数の大きさ（デバイスのポインタのバイト数）。`check_declared_params` が照らす。
+const BUFFER_PARAM_BYTES: usize = std::mem::size_of::<cudarc::driver::sys::CUdeviceptr>();
+
+/// `create_pipeline_checked` の C2 の照らしで、driver の版が下限より前のときの `Unsupported` に載せる `op`。
+const C2_OP_CHECKED: &str = "create_pipeline_checked(C2)";
+
+/// `create_pipeline_checked_with_requirements` の C2 の照らしで、driver の版が下限より前のときの `Unsupported` に載せる `op`。
+const C2_OP_CHECKED_WITH_REQUIREMENTS: &str = "create_pipeline_checked_with_requirements(C2)";
+
+/// C2 の照らしの前に、保持した driver の版を `kernel_param_info_gate` と同じ下限に照らす。
+/// 下限より前の版は `Unsupported`（`op` は呼んだ入口の `op`）。
+fn c2_gate(op: &'static str, driver_version: i32) -> Result<(), ContractError> {
+    kernel_param_info_gate(driver_version).map_err(|_| ContractError::Unsupported {
+        op,
+        backend: BACKEND,
+    })
+}
+
+/// 引数の宣言を `slot` の昇順に並べた位置を仮引数の番号として、カーネルの仮引数の数と大きさを照らす（C2）。device に触らない。
+///
+/// 数が違えば、先頭が `C2:` の `InvalidArgument`。各仮引数の大きさは、`BUFFER_PARAM_BYTES` と宣言から求めたバイト数
+/// （`required_bytes`）のどちらかと等しければ通し、どちらとも違えば先頭が `C2:` の `InvalidArgument`。宣言の種類
+/// （バッファか定数か）は照らさず、どの宣言にも 2 つの値を当てる。`slot` が同じ宣言は、渡された順を保って並べる。仮引数の位置（`offset`）と型は照らさない。
+fn check_declared_params(
+    declared: &[OperandSpec<'_>],
+    params: &[KernelParam],
+) -> Result<(), ContractError> {
+    if declared.len() != params.len() {
+        return Err(ContractError::InvalidArgument(format!(
+            "C2: the kernel takes {} parameters but the declaration has {}",
+            params.len(),
+            declared.len()
+        )));
+    }
+    let mut ordered: Vec<&OperandSpec<'_>> = declared.iter().collect();
+    ordered.sort_by_key(|spec| spec.slot);
+    for (index, (spec, param)) in ordered.into_iter().zip(params).enumerate() {
+        let bytes = required_bytes(spec);
+        if param.size == BUFFER_PARAM_BYTES
+            || bytes.is_some_and(|n| u64::try_from(param.size) == Ok(n))
+        {
+            continue;
+        }
+        let declared_size = bytes.map_or_else(
+            || "size (overflows u64)".to_string(),
+            |n| format!("{n} bytes"),
+        );
+        return Err(ContractError::InvalidArgument(format!(
+            "C2: slot {}: kernel parameter {index} takes {} bytes, which is neither the declared {declared_size} nor the {BUFFER_PARAM_BYTES} bytes of a buffer",
+            spec.slot, param.size
+        )));
+    }
+    Ok(())
 }
 
 /// 起動 1 件の引数 1 つ。`kernelParams` の各要素はこの値を指す。
@@ -4232,7 +4291,7 @@ impl ComputeOps for CudaDevice {
         input: PipelineInput<'_>,
         layout: &BindingLayout,
     ) -> Result<PipelineHandle, ContractError> {
-        self.create_pipeline_requiring(input, layout, &[])
+        self.create_pipeline_requiring(input, layout, &[], None)
     }
 
     /// 照らす順は、ロスト、宣言の誤り、入力の分類、`slots` の重複、能力、NUL のバイトと NVRTC。
@@ -4244,7 +4303,40 @@ impl ComputeOps for CudaDevice {
         layout: &BindingLayout,
         requirements: &[Requirement],
     ) -> Result<PipelineHandle, ContractError> {
-        self.create_pipeline_requiring(input, layout, requirements)
+        self.create_pipeline_requiring(input, layout, requirements, None)
+    }
+
+    /// 宣言を `validate_declared_operands`（C1・C3）で照らし、通れば `create_pipeline` と同じ照らしを行う。
+    /// NVRTC を呼ぶ前に、保持した driver の版が仮引数の情報の問合せの下限より前なら `Unsupported`
+    /// （`op` は `create_pipeline_checked(C2)`）。関数の取得の後に、仮引数の数と大きさを宣言と照らし（C2。
+    /// `check_declared_params`）、食い違えば先頭が `C2:` の `InvalidArgument` を返して表に何も足さない。
+    fn create_pipeline_checked(
+        &self,
+        input: PipelineInput<'_>,
+        layout: &BindingLayout,
+        declared: &[OperandSpec<'_>],
+    ) -> Result<PipelineHandle, ContractError> {
+        validate_declared_operands(declared, layout)?;
+        self.create_pipeline_requiring(input, layout, &[], Some((C2_OP_CHECKED, declared)))
+    }
+
+    /// 宣言を `validate_declared_operands`（C1・C3）で照らし、通れば `create_pipeline_with_requirements` と同じ照らしを行う。
+    /// driver の版と C2 の照らしは `create_pipeline_checked` と同じで、版の `Unsupported` の `op` は
+    /// `create_pipeline_checked_with_requirements(C2)`。
+    fn create_pipeline_checked_with_requirements(
+        &self,
+        input: PipelineInput<'_>,
+        layout: &BindingLayout,
+        declared: &[OperandSpec<'_>],
+        requirements: &[Requirement],
+    ) -> Result<PipelineHandle, ContractError> {
+        validate_declared_operands(declared, layout)?;
+        self.create_pipeline_requiring(
+            input,
+            layout,
+            requirements,
+            Some((C2_OP_CHECKED_WITH_REQUIREMENTS, declared)),
+        )
     }
 
     /// `CudaC`・`Ptx` でキーを返し、ほかの入力は `None`。device の作成で保持した compute capability と版の値を
@@ -4266,17 +4358,23 @@ impl ComputeOps for CudaDevice {
 }
 
 impl CudaDevice {
-    /// `create_pipeline` と `create_pipeline_with_requirements` の共通の本体。
-    /// `requirements` が空なら能力を問い合わせない。
+    /// `create_pipeline`・`create_pipeline_with_requirements`・`create_pipeline_checked`・
+    /// `create_pipeline_checked_with_requirements` の共通の本体。`requirements` が空なら能力を問い合わせない。
+    /// `c2` が `Some((op, declared))` なら、能力の後・NVRTC の前に `c2_gate`、関数の取得の後・表への登録の前に
+    /// `check_declared_params` を照らす。
     fn create_pipeline_requiring(
         &self,
         input: PipelineInput<'_>,
         layout: &BindingLayout,
         requirements: &[Requirement],
+        c2: Option<(&'static str, &[OperandSpec<'_>])>,
     ) -> Result<PipelineHandle, ContractError> {
         let _deliver = self.lost_delivery();
         self.check_not_lost()?;
         let (accepted, merged) = accept_pipeline_request(self, &input, layout, requirements)?;
+        if let Some((op, _)) = c2 {
+            c2_gate(op, self.driver_version)?;
+        }
         let (ptx, entry_point) = module_input(accepted, |source| self.compile_with_nvrtc(source))?;
         let ctx = self.stream.context();
         let (module, function) = guard_pipeline_panic(|| {
@@ -4308,6 +4406,9 @@ impl CudaDevice {
             })?;
             Ok((module, function))
         })?;
+        if let Some((_, declared)) = c2 {
+            check_declared_params(declared, &self.kernel_params(&function)?)?;
+        }
         let mut pipelines = self
             .pipelines
             .lock()
@@ -4336,9 +4437,9 @@ impl CudaDevice {
 
     /// `function` の仮引数の位置と大きさを、番号の順に並べて返す。
     ///
-    /// 保持した driver の版を `kernel_param_info_gate` に照らし、仮引数の並びを `collect_kernel_params` と
-    /// `kernel_param_info` で組み立てて返す。
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// 保持した driver の版を `kernel_param_info_gate` に照らし、device の context を `bind_to_thread` で今のスレッドに
+    /// 結んだ後に、仮引数の並びを `collect_kernel_params` と `kernel_param_info` で組み立てて返す。
+    /// `create_pipeline_checked` の C2 の照らしから呼ばれる。
     fn kernel_params(&self, function: &CudaFunction) -> Result<Vec<KernelParam>, ContractError> {
         kernel_param_info_gate(self.driver_version)?;
         guard_memory_panic("bind_to_thread", || {
@@ -14885,5 +14986,299 @@ mod vulkan_only_feature_device_tests {
     #[ignore = "requires a CUDA device"]
     fn external_memory_dma_buf_is_no_api_over_the_device() {
         assert_no_api_over_the_device(FEATURE_VULKAN_EXTERNAL_MEMORY_DMA_BUF);
+    }
+}
+
+/// 宣言と仮引数の数・大きさの照らし（C2）の、device に触らない試験（TASK-458）。
+#[cfg(test)]
+mod declared_param_tests {
+    use super::*;
+    use fandhe_silicon_core::execution::DType;
+
+    fn param(offset: usize, size: usize) -> KernelParam {
+        KernelParam { offset, size }
+    }
+
+    /// `shape` を行優先で詰めた stride。次元数が `shape` と同じなので、`validate_declared_operands` の C3 を通る。
+    /// この module と `declared_param_device_tests` の宣言が使う形（0・1 次元と、列が 4・2 の 2 次元）だけを持つ。
+    fn packed_stride(shape: &[u64]) -> &'static [i64] {
+        match shape {
+            [] => &[],
+            [_] => &[1],
+            [_, 4] => &[4, 1],
+            [_, 2] => &[2, 1],
+            _ => panic!("no packed stride for shape {shape:?}"),
+        }
+    }
+
+    /// 試験の宣言 1 件。stride は `packed_stride`。`declared_param_device_tests` も使う。
+    pub(super) fn spec(slot: u32, dtype: DType, shape: &[u64]) -> OperandSpec<'_> {
+        OperandSpec {
+            slot,
+            dtype,
+            shape,
+            stride: packed_stride(shape),
+            alignment: 4,
+        }
+    }
+
+    /// `gemm_main` に合う 6 件（3 つのバッファを `F32` の 4×4、3 つの定数を `U32` の 1 要素）。
+    pub(super) fn gemm_declared() -> [OperandSpec<'static>; 6] {
+        [
+            spec(0, DType::F32, &[4, 4]),
+            spec(1, DType::F32, &[4, 4]),
+            spec(2, DType::F32, &[4, 4]),
+            spec(3, DType::U32, &[1]),
+            spec(4, DType::U32, &[1]),
+            spec(5, DType::U32, &[1]),
+        ]
+    }
+
+    /// `elementwise_relu_main` に合う 3 件。
+    pub(super) fn relu_declared() -> [OperandSpec<'static>; 3] {
+        [
+            spec(0, DType::F32, &[16]),
+            spec(1, DType::F32, &[16]),
+            spec(2, DType::U32, &[1]),
+        ]
+    }
+
+    /// `topk_partial_main` に合う 5 件。
+    pub(super) fn topk_declared() -> [OperandSpec<'static>; 5] {
+        [
+            spec(0, DType::F32, &[16]),
+            spec(1, DType::U32, &[4]),
+            spec(2, DType::F32, &[4]),
+            spec(3, DType::U32, &[1]),
+            spec(4, DType::U32, &[1]),
+        ]
+    }
+
+    /// `gemm_main` の slot 3（`m`）を `U32` の 2 要素（8 バイト）で宣言した 6 件。
+    pub(super) fn gemm_with_eight_byte_m() -> [OperandSpec<'static>; 6] {
+        [
+            spec(0, DType::F32, &[4, 4]),
+            spec(1, DType::F32, &[4, 4]),
+            spec(2, DType::F32, &[4, 4]),
+            spec(3, DType::U32, &[2]),
+            spec(4, DType::U32, &[1]),
+            spec(5, DType::U32, &[1]),
+        ]
+    }
+
+    /// `elementwise_relu_main` の 3 つの仮引数より 1 件少ない 2 件。
+    pub(super) fn relu_short() -> [OperandSpec<'static>; 2] {
+        [spec(0, DType::F32, &[16]), spec(1, DType::F32, &[16])]
+    }
+
+    fn c2(message: &str) -> Result<(), ContractError> {
+        Err(ContractError::InvalidArgument(message.to_string()))
+    }
+
+    /// `gemm_main`（3 つのバッファと 3 つの `unsigned int`）の仮引数の並び。
+    fn gemm_params() -> Vec<KernelParam> {
+        vec![
+            param(0, 8),
+            param(8, 8),
+            param(16, 8),
+            param(24, 4),
+            param(28, 4),
+            param(32, 4),
+        ]
+    }
+
+    /// `elementwise_relu_main`（2 つのバッファと 1 つの `unsigned int`）の仮引数の並び。
+    fn relu_params() -> Vec<KernelParam> {
+        vec![param(0, 8), param(8, 8), param(16, 4)]
+    }
+
+    /// `topk_partial_main`（3 つのバッファと 2 つの `unsigned int`）の仮引数の並び。
+    fn topk_params() -> Vec<KernelParam> {
+        vec![
+            param(0, 8),
+            param(8, 8),
+            param(16, 8),
+            param(24, 4),
+            param(28, 4),
+        ]
+    }
+
+    /// バッファの束縛の仮引数は 8 バイト。
+    #[test]
+    fn a_buffer_param_is_eight_bytes() {
+        assert_eq!(BUFFER_PARAM_BYTES, 8);
+    }
+
+    /// 3 つのカーネルの仮引数の並びは、バッファを `F32`・`U32` の配列、定数を `U32` の 1 要素とした宣言と合う。
+    #[test]
+    fn the_three_kernels_match_their_declarations() {
+        assert_eq!(
+            check_declared_params(&gemm_declared(), &gemm_params()),
+            Ok(())
+        );
+        assert_eq!(
+            check_declared_params(&relu_declared(), &relu_params()),
+            Ok(())
+        );
+        assert_eq!(
+            check_declared_params(&topk_declared(), &topk_params()),
+            Ok(())
+        );
+    }
+
+    /// 入口を通す試験の宣言（3 つのカーネルに合う宣言・`m` を 8 バイトにした宣言・1 件少ない宣言）は、slot を 0 から
+    /// 件数だけ並べた配置で `validate_declared_operands`（C1・C3）を通る。入口の照らしが C2 まで届く前提を device なしで確かめる。
+    #[test]
+    fn the_entry_test_declarations_pass_c1_and_c3() {
+        let gemm = gemm_declared();
+        let relu = relu_declared();
+        let topk = topk_declared();
+        let eight_byte_m = gemm_with_eight_byte_m();
+        let short = relu_short();
+        let sets: [&[OperandSpec<'_>]; 5] = [&gemm, &relu, &topk, &eight_byte_m, &short];
+        for declared in sets {
+            let slots = u32::try_from(declared.len()).expect("slot count");
+            assert_eq!(
+                validate_declared_operands(declared, &BindingLayout::new((0..slots).collect())),
+                Ok(())
+            );
+        }
+    }
+
+    /// 仮引数の位置は照らさない。位置だけが違う並びでも通す。
+    #[test]
+    fn param_offsets_are_not_compared() {
+        let moved = [param(0, 8), param(0, 8), param(64, 4)];
+        assert_eq!(check_declared_params(&relu_declared(), &moved), Ok(()));
+    }
+
+    /// `gemm_main` の `m`（slot 3）を 8 バイトで宣言すると、先頭が `C2:` の `InvalidArgument`。
+    #[test]
+    fn an_eight_byte_m_is_rejected() {
+        assert_eq!(
+            check_declared_params(&gemm_with_eight_byte_m(), &gemm_params()),
+            c2(
+                "C2: slot 3: kernel parameter 3 takes 4 bytes, which is neither the declared 8 bytes nor the 8 bytes of a buffer"
+            )
+        );
+    }
+
+    /// 宣言の件数と仮引数の数が違えば、先頭が `C2:` の `InvalidArgument`。どちらも 0 なら通す。
+    #[test]
+    fn a_count_mismatch_is_rejected() {
+        let two = relu_short();
+        assert_eq!(
+            check_declared_params(&two, &relu_params()),
+            c2("C2: the kernel takes 3 parameters but the declaration has 2")
+        );
+        let four = [
+            spec(0, DType::F32, &[16]),
+            spec(1, DType::F32, &[16]),
+            spec(2, DType::U32, &[1]),
+            spec(3, DType::U32, &[1]),
+        ];
+        assert_eq!(
+            check_declared_params(&four, &relu_params()),
+            c2("C2: the kernel takes 3 parameters but the declaration has 4")
+        );
+        assert_eq!(
+            check_declared_params(&two[..1], &[]),
+            c2("C2: the kernel takes 0 parameters but the declaration has 1")
+        );
+        assert_eq!(check_declared_params(&[], &[]), Ok(()));
+    }
+
+    /// 宣言は `slot` の昇順に並べた位置で仮引数と対応する。渡した順ではない。
+    #[test]
+    fn declarations_are_ordered_by_slot() {
+        let shuffled = [
+            spec(7, DType::U32, &[1]),
+            spec(3, DType::F32, &[16]),
+            spec(5, DType::F32, &[16]),
+        ];
+        assert_eq!(check_declared_params(&shuffled, &relu_params()), Ok(()));
+        let constant_first = [
+            spec(0, DType::U32, &[1]),
+            spec(1, DType::F32, &[16]),
+            spec(2, DType::F32, &[16]),
+        ];
+        assert_eq!(
+            check_declared_params(&constant_first, &relu_params()),
+            c2(
+                "C2: slot 2: kernel parameter 2 takes 4 bytes, which is neither the declared 64 bytes nor the 8 bytes of a buffer"
+            )
+        );
+    }
+
+    /// 同じ `slot` の宣言は拒まず、渡された順を保って並べる。
+    #[test]
+    fn duplicate_slots_keep_the_given_order() {
+        let params = [param(0, 8), param(8, 4)];
+        let small_first = [spec(1, DType::U32, &[1]), spec(1, DType::F32, &[4])];
+        assert_eq!(
+            check_declared_params(&small_first, &params),
+            c2(
+                "C2: slot 1: kernel parameter 1 takes 4 bytes, which is neither the declared 16 bytes nor the 8 bytes of a buffer"
+            )
+        );
+        let large_first = [spec(1, DType::F32, &[4]), spec(1, DType::U32, &[1])];
+        assert_eq!(check_declared_params(&large_first, &params), Ok(()));
+    }
+
+    /// 8 バイトでない仮引数は、宣言から求めたバイト数と等しいときだけ通す。
+    #[test]
+    fn a_constant_matches_its_declared_bytes() {
+        assert_eq!(
+            check_declared_params(&[spec(0, DType::F16, &[1])], &[param(0, 2)]),
+            Ok(())
+        );
+        assert_eq!(
+            check_declared_params(&[spec(0, DType::Bool, &[])], &[param(0, 1)]),
+            Ok(())
+        );
+        assert_eq!(
+            check_declared_params(&[spec(0, DType::U32, &[3])], &[param(0, 12)]),
+            Ok(())
+        );
+        assert_eq!(
+            check_declared_params(&[spec(0, DType::F32, &[2])], &[param(0, 16)]),
+            c2(
+                "C2: slot 0: kernel parameter 0 takes 16 bytes, which is neither the declared 8 bytes nor the 8 bytes of a buffer"
+            )
+        );
+    }
+
+    /// バイト数が `u64` をあふれる宣言は、8 バイトの仮引数とだけ合う。
+    #[test]
+    fn an_overflowing_declaration_matches_only_a_buffer() {
+        let overflowing = [spec(0, DType::F32, &[u64::MAX, 2])];
+        assert_eq!(check_declared_params(&overflowing, &[param(0, 8)]), Ok(()));
+        assert_eq!(
+            check_declared_params(&overflowing, &[param(0, 4)]),
+            c2(
+                "C2: slot 0: kernel parameter 0 takes 4 bytes, which is neither the declared size (overflows u64) nor the 8 bytes of a buffer"
+            )
+        );
+    }
+
+    /// 保持した版が 12040 より前なら、呼んだ入口の `op` の `Unsupported`。12040 以上なら通す。
+    #[test]
+    fn the_c2_gate_names_the_entry() {
+        for op in [C2_OP_CHECKED, C2_OP_CHECKED_WITH_REQUIREMENTS] {
+            let unsupported = Err(ContractError::Unsupported {
+                op,
+                backend: BACKEND,
+            });
+            assert_eq!(c2_gate(op, 12039), unsupported);
+            assert_eq!(c2_gate(op, 0), unsupported);
+            assert_eq!(c2_gate(op, -1), unsupported);
+            assert_eq!(c2_gate(op, 12040), Ok(()));
+            assert_eq!(c2_gate(op, 13000), Ok(()));
+        }
+        assert_eq!(C2_OP_CHECKED, "create_pipeline_checked(C2)");
+        assert_eq!(
+            C2_OP_CHECKED_WITH_REQUIREMENTS,
+            "create_pipeline_checked_with_requirements(C2)"
+        );
     }
 }
