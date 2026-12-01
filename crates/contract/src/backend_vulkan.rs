@@ -2875,6 +2875,8 @@ impl MemoryOps for VulkanDevice {
     fn allocate(&self, byte_len: u64, usage: BufferUsage) -> Result<BufferHandle, ContractError> {
         self.check_not_lost()?;
         self.release_finished();
+        // 回収の中でロストの印が立っていれば、確保も再利用もせずに、錠の外でロストへ移して `DeviceLost` を返す。
+        self.settle_observed_loss()?;
         if byte_len == 0 {
             return Err(ContractError::InvalidArgument(
                 "allocation length must not be zero".into(),
@@ -2942,22 +2944,10 @@ impl MemoryOps for VulkanDevice {
         bytes: &[u8],
     ) -> Result<(), ContractError> {
         self.check_not_lost()?;
-        let len = u64::try_from(bytes.len())
-            .map_err(|_| ContractError::InvalidArgument("length exceeds u64".into()))?;
-        let mut buffers = self.lock();
-        let entry = self.entry_mut(&mut buffers.map, dst)?;
-        let last = entry.last_submission;
-        let (start, end) = host_access_range(
-            "upload",
-            UsageRole::UploadDestination,
-            entry.usage,
-            || last.is_some_and(|sequence| self.submission_unfinished(sequence)),
-            entry.byte_len,
-            dst_offset,
-            len,
-        )?;
-        entry.raw.bytes_mut()[start..end].copy_from_slice(bytes);
-        Ok(())
+        let result = self.upload_locked(dst, dst_offset, bytes);
+        // 回収の中でロストの印が立っていれば、錠を放した後にロストへ移し、`result` より先に `DeviceLost` を返す。
+        self.settle_observed_loss()?;
+        result
     }
 
     /// 照らす順は `upload` と同じで、用途は `DOWNLOAD`。通れば永続にマップした領域から `byte_len` バイトを写して返す。
@@ -2972,19 +2962,10 @@ impl MemoryOps for VulkanDevice {
         byte_len: u64,
     ) -> Result<Vec<u8>, ContractError> {
         self.check_not_lost()?;
-        let mut buffers = self.lock();
-        let entry = self.entry_mut(&mut buffers.map, src)?;
-        let last = entry.last_submission;
-        let (start, end) = host_access_range(
-            "download_blocking",
-            UsageRole::ReadbackSource,
-            entry.usage,
-            || last.is_some_and(|sequence| self.submission_unfinished(sequence)),
-            entry.byte_len,
-            src_offset,
-            byte_len,
-        )?;
-        Ok(entry.raw.bytes_mut()[start..end].to_vec())
+        let result = self.download_locked(src, src_offset, byte_len);
+        // `upload` と同じに、錠を放した後でロストの印を処理する。
+        self.settle_observed_loss()?;
+        result
     }
 
     fn download_async(
@@ -3009,6 +2990,76 @@ impl MemoryOps for VulkanDevice {
         if buffer.__backend_device_id() != self.id {
             return;
         }
+        self.free_locked(&buffer);
+        // 回収の中でロストの印が立っていれば、錠を放した後にロストへ移す（`free` は値を返さないので結果は使わない）。
+        let _ = self.enter_observed_loss();
+    }
+
+    /// 解放を保留しているバッファの数を返す。
+    ///
+    /// 数えるのは `free` が保留したバッファで、回収の点で保留から外れるまで数える。呼ぶだけでは回収しない（TASK-332）。
+    fn pending_release_count(&self) -> Option<u64> {
+        Some(u64::try_from(self.lock().pending.len()).unwrap_or(u64::MAX))
+    }
+}
+
+impl VulkanDevice {
+    /// 回収の中でロストの印が立っていれば、投入の終わりを「未完了」として扱い、写さずに拒む（呼び出し側が錠の外でロストへ移す）。
+    fn host_access_blocked(&self, last: Option<u64>) -> bool {
+        last.is_some_and(|sequence| self.submission_unfinished(sequence))
+            || self.loss_seen.load(Ordering::Acquire)
+    }
+
+    /// `upload` のバッファの表の錠の中の処理。
+    fn upload_locked(
+        &self,
+        dst: &BufferHandle,
+        dst_offset: u64,
+        bytes: &[u8],
+    ) -> Result<(), ContractError> {
+        let len = u64::try_from(bytes.len())
+            .map_err(|_| ContractError::InvalidArgument("length exceeds u64".into()))?;
+        let mut buffers = self.lock();
+        let entry = self.entry_mut(&mut buffers.map, dst)?;
+        let last = entry.last_submission;
+        let (start, end) = host_access_range(
+            "upload",
+            UsageRole::UploadDestination,
+            entry.usage,
+            || self.host_access_blocked(last),
+            entry.byte_len,
+            dst_offset,
+            len,
+        )?;
+        entry.raw.bytes_mut()[start..end].copy_from_slice(bytes);
+        Ok(())
+    }
+
+    /// `download_blocking` のバッファの表の錠の中の処理。
+    #[cfg(feature = "native-blocking-wait")]
+    fn download_locked(
+        &self,
+        src: &BufferHandle,
+        src_offset: u64,
+        byte_len: u64,
+    ) -> Result<Vec<u8>, ContractError> {
+        let mut buffers = self.lock();
+        let entry = self.entry_mut(&mut buffers.map, src)?;
+        let last = entry.last_submission;
+        let (start, end) = host_access_range(
+            "download_blocking",
+            UsageRole::ReadbackSource,
+            entry.usage,
+            || self.host_access_blocked(last),
+            entry.byte_len,
+            src_offset,
+            byte_len,
+        )?;
+        Ok(entry.raw.bytes_mut()[start..end].to_vec())
+    }
+
+    /// `free` のバッファの表の錠の中の処理。回収でロストの印が立つことがあり、移すのは呼び出し側が錠を放した後に行う。
+    fn free_locked(&self, buffer: &BufferHandle) {
         let mut buffers = self.lock();
         let Some(entry) = remove_issued(
             &mut buffers.map,
@@ -3026,15 +3077,6 @@ impl MemoryOps for VulkanDevice {
         }
     }
 
-    /// 解放を保留しているバッファの数を返す。
-    ///
-    /// 数えるのは `free` が保留したバッファで、回収の点で保留から外れるまで数える。呼ぶだけでは回収しない（TASK-332）。
-    fn pending_release_count(&self) -> Option<u64> {
-        Some(u64::try_from(self.lock().pending.len()).unwrap_or(u64::MAX))
-    }
-}
-
-impl VulkanDevice {
     /// device の世代を読む唯一の口。各操作は読んだ値で照らして払い出す。
     /// `check_not_lost` も読むが、その値はロスト済みのときに返す `DeviceLost` にだけ使う。
     fn current_generation(&self) -> u64 {
@@ -3698,8 +3740,10 @@ impl CommandQueue for VulkanDevice {
         let result = self
             .check_not_lost()
             .and_then(|()| self.wait_on_token(token, timeout));
+        // 待ちで立った印は、解放の保留の回収（並行の `allocate` が見えうる状態）より先にロストへ移す。
+        let settled = self.settle_observed_loss();
         self.release_finished();
-        self.settle_observed_loss()?;
+        settled.and_then(|()| self.settle_observed_loss())?;
         result
     }
 
@@ -7432,5 +7476,114 @@ mod loss_detection_tests {
         assert!(poisoned.is_poisoned());
         assert!(observe_if_free(&poisoned, |value| observed.push(*value)));
         assert_eq!(observed, vec![7, 9]);
+    }
+}
+
+/// 回収の中で立ったロストの印を、バッファ操作が錠の外でロストへ移すことの device の要る試験（TASK-193 のポインタ）。
+/// `--ignored` を付けたときだけ走る。
+#[cfg(test)]
+mod buffer_loss_settle_tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    fn open() -> VulkanDevice {
+        open_device(&DeviceRequest {
+            backend: BackendKind::Vulkan,
+            profile: Profile::ComputeOnly,
+            ownership: DeviceOwnership::ProductIndependent,
+        })
+        .expect("open_device")
+    }
+
+    fn usage() -> BufferUsage {
+        BufferUsage::UPLOAD | BufferUsage::DOWNLOAD
+    }
+
+    /// 全バイトをクリアする投入を積み、fence の状態の取得が `ERROR_DEVICE_LOST` を返すようにして、回収で印が立つまで回す。
+    /// 返すのは、最後に使った投入を持つバッファ。回収は入口の `check_not_lost` を通さず `submission_unfinished` で行う。
+    fn buffer_with_lost_submission(device: &VulkanDevice) -> BufferHandle {
+        let buffer = device.allocate(64, usage()).expect("allocate");
+        let mut encoder = device.create_encoder();
+        device
+            .clear_buffer(&mut encoder, &buffer, 0, 64)
+            .expect("clear");
+        device.submit(encoder, &[]).expect("submit");
+        let sequence = device
+            .lock()
+            .map
+            .values()
+            .next()
+            .expect("entry")
+            .last_submission;
+        device
+            .injected_results
+            .lock()
+            .unwrap()
+            .insert("get_fence_status", vk::Result::ERROR_DEVICE_LOST);
+        let sequence = sequence.expect("last submission");
+        let start = Instant::now();
+        while !device.loss_seen.load(Ordering::Acquire) {
+            let _ = device.submission_unfinished(sequence);
+            assert!(start.elapsed() < Duration::from_secs(30));
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        buffer
+    }
+
+    /// 回収で印が立った後の `upload` の錠の中の処理は写さずに拒み、続く照らしが `DeviceLost` を返す。
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn upload_after_a_loss_seen_in_reclaim_does_not_write_and_reports_lost() {
+        let device = open();
+        let buffer = buffer_with_lost_submission(&device);
+        assert!(device.upload_locked(&buffer, 0, &[0xAA; 64]).is_err());
+        assert!(
+            device
+                .lock()
+                .map
+                .values_mut()
+                .all(|e| e.raw.bytes_mut()[..64].iter().all(|b| *b != 0xAA))
+        );
+        assert!(matches!(
+            device.settle_observed_loss(),
+            Err(ContractError::DeviceLost { .. })
+        ));
+    }
+
+    /// 同じ状態の `download_blocking` の錠の中の処理は読まずに拒み、続く照らしが `DeviceLost` を返す。
+    #[cfg(feature = "native-blocking-wait")]
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn download_after_a_loss_seen_in_reclaim_does_not_read_and_reports_lost() {
+        let device = open();
+        let buffer = buffer_with_lost_submission(&device);
+        assert!(device.download_locked(&buffer, 0, 64).is_err());
+        assert!(matches!(
+            device.settle_observed_loss(),
+            Err(ContractError::DeviceLost { .. })
+        ));
+    }
+
+    /// 同じ状態の `free` は、錠を放した後にロストへ移す。
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn free_after_a_loss_seen_in_reclaim_moves_the_device_to_lost() {
+        let device = open();
+        let buffer = buffer_with_lost_submission(&device);
+        device.free(buffer);
+        assert!(device.lost.is_lost());
+    }
+
+    /// 同じ状態の `allocate` は成功を返さない（入口の照らしの後の回収で印が立つ場合も、錠を取る前に `DeviceLost`）。
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn allocate_after_a_loss_seen_in_reclaim_returns_device_lost() {
+        let device = open();
+        let buffer = buffer_with_lost_submission(&device);
+        device.free(buffer);
+        assert!(matches!(
+            device.allocate(64, usage()),
+            Err(ContractError::DeviceLost { .. })
+        ));
     }
 }
