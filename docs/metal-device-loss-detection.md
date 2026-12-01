@@ -60,3 +60,17 @@ cargo clippy -p fandhe-silicon-contract --target aarch64-apple-darwin --all-targ
 ```
 
 `loss_code_constant_tests` は macOS 以外では 0 件になる。
+
+## device の要る試験（2/3）
+
+`crates/contract/src/backend_metal.rs` の `imp` の中の `loss_detection_device_tests`（feature `native-blocking-wait` と `fault-injection` の単体試験のビルド）。どれも Metal の device に触るので `#[ignore]` を付け、通常の確認では走らず `ignored` になる。どの試験も、記録の無い投入（門の試験だけはコピー）を流し、試験のビルドだけの差し込みでその投入のコマンドバッファにエラーの値を持たせる。通知先は具体型の device の `set_lost_callback` で登録する。
+
+| 試験 | 入力 | 照らすこと |
+| ---- | ---- | ---------- |
+| `each_loss_code_notifies_once_and_later_operations_are_lost` | 4 つの値（2・4・7・11）ごとに新しい device | `poll_ex` が `Lost`、世代が進む。その後の `allocate`・`upload`・`download_blocking`・`submit`・`wait_blocking` が進んだ世代の `DeviceLost`、`poll`・`poll_ex` が `Lost` で、2 回繰り返しても世代は変わらず、通知の列は `lost Unknown` の 1 件 |
+| `each_entry_point_that_observes_the_loss_moves_the_device` | 値 2。入口（`poll`・`poll_ex`・`wait_blocking(None)`・`wait_blocking(Some(5 秒))`・`allocate`・`upload`・`submit`）ごとに新しい device | その入口の最初の呼び出しが、`poll`・`poll_ex` は `Lost`、ほかは呼んだ後の世代の `DeviceLost` を返す。世代が進み、通知の列は 1 件 |
+| `a_code_that_is_not_a_loss_keeps_the_device_usable` | 0・1・3・8・9・10・12・99 | `poll_ex` が `RuntimeError`、続く `poll` が `Lost`、`wait_blocking(None)` が `BackendFailure`。世代は変わらず通知は 0 件で、続く確保と記録の無い投入の `wait_blocking(None)` が通る |
+| `the_notice_comes_before_the_pending_completion_callback` | 門で止めたコピーに `on_complete` を登録し、続く記録の無い投入に値 4 | その投入の `poll` が `Lost`。列は `lost Unknown`、`complete Lost` の順の 2 件。門を開けた後の `poll` も `Lost` で、列は 2 件のまま |
+| `destroying_or_dropping_after_a_detected_loss_does_not_notify_again` | 値 11 | 検出の後の `Device::destroy` と `Drop` のどちらでも、通知の列は 1 件のまま |
+
+- 確かめ方: `cargo test -p fandhe-silicon-contract --features backend-metal,native-blocking-wait,fault-injection --lib loss_detection_device_tests`（macOS 以外では 0 件。macOS では `ignored` と数えられる）
