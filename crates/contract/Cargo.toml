@@ -266,6 +266,10 @@ name = "backend_vulkan_wait_blocking"
 required-features = ["backend-vulkan", "fault-injection", "native-blocking-wait"]
 
 [[test]]
+name = "backend_vulkan_copy_clear"
+required-features = ["backend-vulkan", "fault-injection", "native-blocking-wait"]
+
+[[test]]
 name = "backend_vulkan_capability"
 required-features = ["backend-vulkan", "test-support"]
 

@@ -104,3 +104,32 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan --lib backend_vu
 ```
 
 10 件が通る。
+
+## device の要る試験（2/3）
+
+公開の口（`Device::memory`・`Device::queue`・`Device::fault_hooks`）だけを呼ぶ統合の試験。どの試験も本体を別のスレッドで流し、30 秒で打ち切る。バッファは 64 バイトで、読み戻しは host で作った期待とバイトで比べる。
+
+| 試験 | 呼ぶ口 | 照らす値 |
+| ---- | ------ | -------- |
+| `a_recorded_copy_takes_effect_only_after_submit` | 0, 1, 2, ... の元の `[8, 40)` を 0xEE の先の `[16, 48)` へコピーを記録し、投入の前に読み戻し、`submit`・`wait_blocking(None)` の後に読み戻す | 投入の前は先が 0xEE のまま。待った後は先の `[16, 48)` だけが元の `[8, 40)` と一致し、元は変わらない |
+| `a_recorded_clear_zeroes_only_the_range` | 0xEE のバッファの `[12, 32)` のクリアを記録して投入する | 投入の前は 0xEE のまま。待った後は `[12, 32)` だけが 0 |
+| `records_take_effect_in_recorded_order` | 同じ記録先に A → B のコピー、B の `[0, 16)` のクリア、B → C のコピーを記録して投入する | B と C がどちらも「A の `[0, 16)` を 0 にした列」 |
+| `submit_many_takes_effect_in_encoder_order` | 1 つ目の記録先に A → B のコピー、2 つ目に B の `[0, 8)` のクリアと B → C のコピーを記録し、`submit_many` で 1 回に積む | C が「A の `[0, 8)` を 0 にした列」 |
+| `record_time_rejections_keep_the_encoder_usable` | 別の device の記録先、別の device のバッファ、用途の足りない元・先、範囲の超え・あふれ、整列、同じバッファ、`DOWNLOAD` だけのバッファのクリア、整列の外れたクリアを記録し、続けて正しいコピーを記録して投入する | 各行の値。拒否の後の正しいコピーは効き、別の device のバッファは変わらない |
+| `zero_length_records_nothing` | 長さ 0 のコピーと、確保長の位置の長さ 0 のクリアを記録して投入する | どちらも `Ok(())`。先は変わらない |
+| `freeing_a_recorded_buffer_before_submit_rejects_the_submission` | コピーを記録した後に元を `free` して投入し、続けて空の投入をする | `InvalidArgument("a copied or cleared buffer was freed before submit")`。次の空の投入の通し番号は拒否の前の投入の次で、先は変わらない |
+| `freeing_the_source_while_gated_keeps_the_result` | 門を仕込んでコピーを投入し、元を `free` してから門を開けて待つ | 先が元の内容と一致する |
+| `in_use_buffers_reject_upload_and_download_until_completion` | 門を仕込んでコピーを投入し、元・先に `upload`・`download_blocking` を呼び、門を開けて待ってからもう一度呼ぶ | 門を開ける前は 4 つとも `InvalidArgument("buffer is in use by an unfinished submission")`。待った後は先が元と一致し、元への `upload` と読み戻しが通る |
+| `a_freed_in_flight_buffer_is_not_reused_before_completion` | 門を仕込んでコピーを投入し、元を `free` してから同じ長さ・用途のバッファを確保して 0x5A を書き、門を開けて待つ | 先が元の内容（0, 1, 2, ...）と一致し、新しいバッファは 0x5A のまま |
+
+| 項目 | 値 |
+| ---- | -- |
+| ファイル | `crates/contract/tests/backend_vulkan_copy_clear.rs` |
+| `required-features` | `backend-vulkan`・`fault-injection`・`native-blocking-wait`（`crates/contract/Cargo.toml` の `[[test]]`） |
+| `#[ignore]` | `requires a Vulkan device` |
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection,native-blocking-wait --test backend_vulkan_copy_clear
+```
+
+10 件が `ignored` と数えられる。
