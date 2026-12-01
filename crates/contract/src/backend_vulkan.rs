@@ -2263,6 +2263,9 @@ struct VulkanDevice {
     /// `open_device` が選んだ物理 device。device の要る試験が、再列挙せずに同じ物理 device から性質を取り直すために持つ。
     #[cfg(test)]
     physical: vk::PhysicalDevice,
+    /// 試験のビルドだけにある確保の回数の計数（`test_native_allocation_calls` が読む）。製品のビルドには存在しない。
+    #[cfg(test)]
+    native_allocation_calls: AtomicU64,
     /// 1 回の `vkAllocateMemory` の上限。`open_device` が `limits` と一緒に捕捉する。
     max_memory_allocation_size: u64,
     /// 同時に生きる `VkDeviceMemory` の数の上限（`maxMemoryAllocationCount`）。`open_device` が捕捉する。
@@ -2587,6 +2590,8 @@ fn open_device(req: &DeviceRequest) -> Result<VulkanDevice, ContractError> {
         app_api_version: app_info.api_version,
         #[cfg(test)]
         physical,
+        #[cfg(test)]
+        native_allocation_calls: AtomicU64::new(0),
         max_memory_allocation_size: buffer_limits.max_memory_allocation_size,
         max_memory_allocation_count: properties.limits.max_memory_allocation_count,
         memory_types,
@@ -2826,6 +2831,8 @@ impl MemoryOps for VulkanDevice {
                     }
                     AllocationCountPlan::Exhausted => return Err(exhausted),
                 }
+                #[cfg(test)]
+                self.native_allocation_calls.fetch_add(1, Ordering::SeqCst);
                 let raw = self.create_raw_buffer(byte_len, usage)?;
                 buffers.next_slot = slot;
                 (slot, raw)
@@ -3391,6 +3398,15 @@ impl VulkanDevice {
             }
         }
         Ok(sequence)
+    }
+}
+
+/// device の要る試験が確保の回数を読む口。試験のビルドだけにある。
+#[cfg(test)]
+impl VulkanDevice {
+    /// 試験のビルドだけにある確保の回数の計数を読む。
+    fn test_native_allocation_calls(&self) -> u64 {
+        self.native_allocation_calls.load(Ordering::SeqCst)
     }
 }
 
@@ -6103,6 +6119,81 @@ mod memory_device_tests {
         assert_eq!(device.test_pool_len(), POOL_MAX_ENTRIES - 1);
         device.free(other);
         device.free(same);
+    }
+}
+
+/// `allocate` の上限の device の要る試験（TASK-328 の 1/3）。上限を 1 MiB に下げた具体型の device で、上限を
+/// 1 バイト超える確保が `InvalidArgument` で拒まれて確保の回数が 0 のままであることと、拒んだ device で上限ちょうどの
+/// 確保が通って確保の回数が 1 になることを照らす。
+#[cfg(test)]
+mod allocate_limit_device_tests {
+    use super::*;
+
+    /// 下げた上限（1 MiB）。
+    const SMALL_LIMIT: u64 = 1 << 20;
+
+    fn rw() -> BufferUsage {
+        BufferUsage::STORAGE | BufferUsage::UPLOAD | BufferUsage::DOWNLOAD
+    }
+
+    /// `open_device` の device の `max_buffer_bytes` を `SMALL_LIMIT` に下げる。捕捉した上限が `SMALL_LIMIT` より
+    /// 小さい device では上げずに失敗する。
+    fn device_with_small_limit() -> VulkanDevice {
+        let mut device = open_device(&DeviceRequest {
+            backend: BackendKind::Vulkan,
+            profile: Profile::ComputeOnly,
+            ownership: DeviceOwnership::ProductIndependent,
+        })
+        .expect("open_device");
+        assert!(
+            device.limits.max_buffer_bytes >= SMALL_LIMIT,
+            "the captured max_buffer_bytes ({}) is below the lowered limit",
+            device.limits.max_buffer_bytes
+        );
+        device.limits.max_buffer_bytes = SMALL_LIMIT;
+        device
+    }
+
+    /// 上限を超える確保の拒否の値（共通の `validate_allocation_size` の文言）。
+    fn over_the_limit(byte_len: u64) -> Option<ContractError> {
+        Some(ContractError::InvalidArgument(format!(
+            "allocation size ({byte_len}) exceeds max_buffer_bytes ({SMALL_LIMIT})"
+        )))
+    }
+
+    /// (バッファの表の件数, 再利用の一覧の件数, 解放の保留の件数)。
+    fn tables(device: &VulkanDevice) -> (usize, usize, usize) {
+        let buffers = device.lock();
+        (buffers.map.len(), buffers.pool.len(), buffers.pending.len())
+    }
+
+    /// 上限を 1 バイト超える確保は `InvalidArgument` で、確保の回数は 0。表と 2 つの一覧は 0 件のまま。
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn one_byte_over_the_limit_is_rejected_without_the_native_call() {
+        let device = device_with_small_limit();
+        assert_eq!(device.max_buffer_bytes(), SMALL_LIMIT);
+        let over = SMALL_LIMIT + 1;
+        assert_eq!(device.allocate(over, rw()).err(), over_the_limit(over));
+        assert_eq!(device.test_native_allocation_calls(), 0);
+        assert_eq!(tables(&device), (0, 0, 0));
+    }
+
+    /// 上限を 1 バイト超える確保を 2 回拒んだ device でも、上限ちょうどの確保は通り、確保の回数は 1 になる。
+    /// ハンドルの大きさは上限と同じ。
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn a_rejected_allocation_leaves_the_next_one_at_the_limit_working() {
+        let device = device_with_small_limit();
+        let over = SMALL_LIMIT + 1;
+        assert_eq!(device.allocate(over, rw()).err(), over_the_limit(over));
+        assert_eq!(device.allocate(over, rw()).err(), over_the_limit(over));
+        assert_eq!(device.test_native_allocation_calls(), 0);
+        let handle = device.allocate(SMALL_LIMIT, rw()).expect("allocate");
+        assert_eq!(handle.size(), SMALL_LIMIT);
+        assert_eq!(device.test_native_allocation_calls(), 1);
+        assert_eq!(tables(&device), (1, 0, 0));
+        device.free(handle);
     }
 }
 
