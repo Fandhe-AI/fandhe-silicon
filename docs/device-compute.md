@@ -157,3 +157,11 @@ TASK-2956 の 3/3（#7589）として、本リポで観測できる事実だけ�
 | 表の行 | 前の値 → 今の値 | 測ったコマンド |
 | ------ | --------------- | -------------- |
 | 「今の値の補い（base dd1a116）」の行頭の `#[ignore` の件数（`crates/contract/tests/backend_metal_device.rs`） | 53 → 59 | `grep -cE '^\s*#\[ignore' crates/contract/tests/backend_metal_device.rs` |
+
+## 今の値の補い（base 36d319c8）
+
+記録時点の表と既存の節は書き換えない。以下は base `36d319c8` で観測した今の値（実行環境は GPU なしの Linux）。
+
+| 表の行 | 前の値 → 今の値 | 測ったコマンド |
+| ------ | --------------- | -------------- |
+| 「今の値の補い（base 2847d3c）」の行頭の `#[ignore` の件数（`crates/contract/tests/backend_metal_device.rs`） | 59 → 60 | `grep -cE '^\s*#\[ignore' crates/contract/tests/backend_metal_device.rs` |
