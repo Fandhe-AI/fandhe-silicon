@@ -55,3 +55,110 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection,
 ```
 
 どちらも 2 件が `ignored` と数えられる。
+
+## 完了の条件の確かめ（3/3）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-187。ポインタのみ）。
+
+時点のコミット: `761bf72e`。`docs/spec` の gitlink は `65e105d83a3d045f75ef0249555130d4ac13f27d`。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| (1) | 試験の宣言 | `lost_check_tests`・`lost_invalidation_device_tests` と `crates/contract/tests/backend_vulkan_device_lost.rs` の行頭の `#[test]`・`#[ignore` を `grep -c` で数える | 下の出力 (1) |
+| (2) | 口の所在 | `git grep -n -F` で `fn lost_result(`・`fn check_not_lost(`・`if self.is_lost() {` を引き、`check_not_lost()` の行を数える | 下の出力 (2) |
+| (3) | 試験の実行（device に触らない試験と、device の要る試験の `ignored` の数） | `--lib backend_vulkan::lost_check_tests`・`--lib backend_vulkan::lost_invalidation_device_tests`・`--test backend_vulkan_device_lost`・`--test backend_vulkan_unsafe_count` を流す | 下の出力 (3) |
+| (4) | 依存 0 と `[[test]]` の 1 節 | `3ae802a0` から HEAD までの `Cargo.lock`・`deps-approved.toml`・`Cargo.toml` の差分、`crates/contract/Cargo.toml` の差分の行、`make deps-check` | 下の出力 (4) |
+| (5) | unsafe の数 | `3ae802a0` と HEAD の `backend_vulkan.rs` の `unsafe` の行数と `backend_vulkan_unsafe_count.rs` の `block` | 下の出力 (5) |
+| (6) | CI | 時点のコミットの main の push の run のジョブの conclusion と headSha、`verify` のログの 4 本の `ignored` の行 | 下の出力 (6) |
+
+(4)・(5) の `3ae802a0` は、1/3 の 1 つ前のコミット。
+
+出力 (1):
+
+```text
+$ git show HEAD:crates/contract/src/backend_vulkan.rs | awk '/^mod lost_check_tests \{$/{f=1} f{print} f&&/^}$/{exit}' | grep -c '^[[:space:]]*#\[test\]'
+2
+$ git show HEAD:crates/contract/src/backend_vulkan.rs | awk '/^mod lost_check_tests \{$/{f=1} f{print} f&&/^}$/{exit}' | grep -c '^[[:space:]]*#\[ignore'
+0
+$ git show HEAD:crates/contract/src/backend_vulkan.rs | awk '/^mod lost_invalidation_device_tests \{$/{f=1} f{print} f&&/^}$/{exit}' | grep -c '^[[:space:]]*#\[test\]'
+2
+$ git show HEAD:crates/contract/src/backend_vulkan.rs | awk '/^mod lost_invalidation_device_tests \{$/{f=1} f{print} f&&/^}$/{exit}' | grep -c '^[[:space:]]*#\[ignore'
+2
+$ grep -c '^[[:space:]]*#\[test\]' crates/contract/tests/backend_vulkan_device_lost.rs
+2
+$ grep -c '^[[:space:]]*#\[ignore' crates/contract/tests/backend_vulkan_device_lost.rs
+2
+```
+
+出力 (2):
+
+```text
+$ git grep -n -F "fn lost_result(" -- crates/contract/src/backend_vulkan.rs
+crates/contract/src/backend_vulkan.rs:201:fn lost_result(lost: bool, generation: u64) -> Result<(), ContractError> {
+$ git grep -n -F "fn check_not_lost(" -- crates/contract/src/backend_vulkan.rs
+crates/contract/src/backend_vulkan.rs:2973:    fn check_not_lost(&self) -> Result<(), ContractError> {
+$ git grep -n -F "if self.is_lost() {" -- crates/contract/src/backend_vulkan.rs
+crates/contract/src/backend_vulkan.rs:3496:        if self.is_lost() {
+$ grep -c 'check_not_lost()' crates/contract/src/backend_vulkan.rs
+9
+```
+
+出力 (3):
+
+```text
+$ cargo test -p fandhe-silicon-contract --features backend-vulkan --lib backend_vulkan::lost_check_tests
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 102 filtered out; finished
+$ cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection,native-blocking-wait --lib backend_vulkan::lost_invalidation_device_tests
+test result: ok. 0 passed; 0 failed; 2 ignored; 0 measured; 136 filtered out; finished
+$ cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection,native-blocking-wait --test backend_vulkan_device_lost
+test result: ok. 0 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished
+$ cargo test -p fandhe-silicon-contract --features backend-vulkan --test backend_vulkan_unsafe_count
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished
+```
+
+出力 (4):
+
+```text
+$ git diff --stat 3ae802a0..HEAD -- Cargo.lock deps-approved.toml Cargo.toml
+$ git diff -U0 3ae802a0..HEAD -- crates/contract/Cargo.toml | grep '^[-+]' | grep -v -e '^+++ ' -e '^--- '
++[[test]]
++name = "backend_vulkan_device_lost"
++required-features = ["backend-vulkan", "fault-injection", "native-blocking-wait"]
++
+$ make deps-check
+終了コード 0
+```
+
+出力 (5):
+
+```text
+$ git show 3ae802a0:crates/contract/src/backend_vulkan.rs | grep -c unsafe
+45
+$ git show HEAD:crates/contract/src/backend_vulkan.rs | grep -c unsafe
+45
+$ git show HEAD:crates/contract/tests/backend_vulkan_unsafe_count.rs | grep 'block:'
+            block: 44,
+```
+
+出力 (6):
+
+```text
+$ gh run view 46650881529 --json conclusion,headSha,jobs --jq '"\(.conclusion) \(.headSha)", (.jobs[]|select(.name=="make verify (fmt + clippy + test)" or .name=="make verify + build-profiles (macos-latest)" or .name=="make deny (cargo-deny)")|"\(.name) \(.conclusion)")'
+success 761bf72e53505ae25de5ff07fe2f660efb40ebbc
+make deny (cargo-deny) success
+make verify (fmt + clippy + test) success
+make verify + build-profiles (macos-latest) success
+$ gh run view 46650881529 --job 142654757333 --log | grep -oE '(lost_invalidation_device_tests::[a-z_]+|public_operations_after_a_simulated_loss_return_device_lost|a_device_requested_again_after_a_simulated_loss_round_trips_a_copy) \.\.\. ignored, requires a Vulkan device' | sort | uniq -c
+      2 a_device_requested_again_after_a_simulated_loss_round_trips_a_copy ... ignored, requires a Vulkan device
+      2 lost_invalidation_device_tests::operations_after_a_simulated_loss_return_device_lost_and_change_no_table ... ignored, requires a Vulkan device
+      2 lost_invalidation_device_tests::poll_reports_lost_for_a_token_of_the_current_generation_after_a_simulated_loss ... ignored, requires a Vulkan device
+      2 public_operations_after_a_simulated_loss_return_device_lost ... ignored, requires a Vulkan device
+```
+
+## 段
+
+| 段 | 内容 | Issue |
+| -- | ---- | ----- |
+| 1/3 | 模擬のロストの後の操作を DeviceLost で拒む | #13454 |
+| 2/3 | ロストの後の拒否と作り直しの device の要る試験を ignore 付きで足す | #13455 |
+| 3/3 | 完了の条件の確かめ | #13456 |
