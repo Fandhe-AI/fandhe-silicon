@@ -1853,7 +1853,7 @@ fn drive_table<G, C>(
     );
 }
 
-/// `drive_table` に、分類のあと錠を放してから callback を呼ぶ前に 1 回呼ぶ `after_classify` を足したもの。
+/// `drive_table` に、`after_classify` を足したもの。登録がある表では、分類のあと callback を呼ぶ前に 1 回呼ぶ。
 ///
 /// 分類で検出したロストを、callback を呼ぶ前にロストへ移して世代へ反映させるために使う（反映後は、取り出した
 /// callback が `run_callbacks` の世代の比べで `Lost` になる）。`after_classify` が panic しても、取り出した
@@ -4931,7 +4931,7 @@ mod imp {
 
             let mut subs = self.lock_submissions();
             subs.reclaim(|group| self.observe_group(group));
-            // 回収でロストを見たら、新しい列を確保も確定もせずにロストへ移して失敗させる。
+            // 回収で見つけたロストも照らす。
             if self.loss_seen.load(Ordering::Acquire) {
                 drop(subs);
                 drop(buffers);
@@ -5105,9 +5105,11 @@ mod imp {
         ///
         /// `generation` は呼び出した操作が読んだ今の世代。世代がこれと違う登録は、列の状態に関わらず `Lost` で呼ぶ。
         ///
-        /// `submit`・`submit_many`・`poll`・`poll_ex`・`wait_blocking`・`allocate` の中で呼ぶ駆動点。本体は `drive_table`。
+        /// `submit`・`submit_many`・`poll`・`poll_ex`・`wait_blocking`・`allocate` の中で呼ぶ駆動点。本体は `drive_table_with`。
         ///
-        /// 回収はロストの印を立てる分類（`observe_group`）で行う。ロストへの移しはしない（`check_not_lost` が行う）。
+        /// 回収はロストの印を立てる分類（`observe_group`）で行う。分類のあと、取り出した callback を呼ぶ前に
+        /// `enter_observed_loss` を呼び、印があればロストへ移す。戻り値が無いので、`enter_observed_loss` の `Err` は
+        /// ここでは捨てる。
         fn drive_callbacks(&self, generation: u64) {
             drive_table_with(
                 &self.submissions,
@@ -5722,7 +5724,7 @@ mod imp {
             }
             self.release_finished();
             self.drive_callbacks(generation);
-            // 駆動の中の分類でロストを検出して移したなら、同じ呼び出しの戻り値も `Lost` にする。
+            // 駆動の分類で見つけたロストも照らす。
             if self.check_not_lost().is_err() {
                 return CompletionState::Lost;
             }
@@ -5755,7 +5757,7 @@ mod imp {
             }
             self.release_finished();
             self.drive_callbacks(generation);
-            // 駆動の中の分類でロストを検出して移したなら、同じ呼び出しの戻り値も `Lost` にする。
+            // 駆動の分類で見つけたロストも照らす。
             if self.check_not_lost().is_err() {
                 return CompletionStateEx::Lost;
             }

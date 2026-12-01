@@ -24,7 +24,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 ほかの値と値の無い失敗は、ロストへ移さない。その投入は今までどおり失敗として扱う（`poll` は `Lost`、`poll_ex` は `RuntimeError`、`wait_blocking` は `BackendFailure`）。
 
-`check_not_lost` は、各操作の先頭で、投入済みの表の未回収の列を全部 `observe_pending` で分類し、ロストの値のコマンドバッファがあれば印を立て、`enter_observed_loss` でロストへ移してから、ロスト済みなら呼んだ時点の世代の `DeviceLost` を返す（`poll`・`poll_ex` は `Lost`）。回収する分類も `observe_group` で印を立てる（試験は先頭の照らしで確かめる）。錠の中では印だけを立て、移しは錠の外で行う。
+`check_not_lost` は、各操作の先頭で、投入した表の未回収の列を全部 `observe_pending` で分類し、ロストの値のコマンドバッファがあれば印を立て、`enter_observed_loss` でロストへ移してから、ロストへ移っていれば呼んだ時点の世代の `DeviceLost` を返す（`poll`・`poll_ex` は `Lost`）。錠の中では印だけを立て、移しは錠の外で行う。
 
 先頭の照らしでロストを見つけたときの値は次のとおり。
 
