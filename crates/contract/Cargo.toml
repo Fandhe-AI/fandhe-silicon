@@ -82,6 +82,10 @@ name = "backend_cuda_ext_interop"
 required-features = ["backend-cuda", "ext-interop"]
 
 [[test]]
+name = "backend_cuda_cache_key"
+required-features = ["backend-cuda", "fault-injection"]
+
+[[test]]
 name = "backend_cuda_fault"
 required-features = ["backend-cuda", "fault-injection"]
 

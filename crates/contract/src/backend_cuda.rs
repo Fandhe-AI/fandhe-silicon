@@ -56,6 +56,11 @@
 //! `None` は投入の event を同期し、`Some` は期限まで event の完了を確かめ直す。戻る前に `submit` と同じく、解放を保留した
 //! バッファを回し、終端になった登録済みの callback を呼ぶ（TASK-606）。
 //!
+//! `pipeline_cache_key` は `CudaC`・`Ptx` でキーを返す。device の作成で `cuDriverGetVersion` を問い合わせ（失敗は
+//! `DeviceUnavailable`）、NVRTC のライブラリが読めるときだけ `nvrtcVersion` を問い合わせて結果を保持する（device の作成は
+//! 失敗させない）。NVRTC の版を保持していない device では `CudaC` のキーが
+//! `None` で、`CudaC` の `create_pipeline` はライブラリが無ければ `Unsupported`、問合せの失敗は `BackendFailure` を返す（TASK-538）。
+//!
 //! `create_pipeline` は `Ptx` の入力を NVRTC に渡さず、テキストをそのままモジュールとして読み込む。`CudaC` の入力だけを
 //! device の NVRTC の呼び出し口 `compile_with_nvrtc` に渡し、試験のビルドの device はその呼び出し口に入った回数を持つ（TASK-804）。
 //!
@@ -116,7 +121,7 @@ use fandhe_silicon_core::device_lost::LostCallback;
 use fandhe_silicon_core::error::DeviceLostReason;
 use fandhe_silicon_core::error::{CompletionState, ContractError, UnsupportedReason};
 use fandhe_silicon_core::execution::{
-    __BackendSharedEncoderCloser, __backend_next_encoder_id, Binding, BindingLayout,
+    __BackendSharedEncoderCloser, __backend_next_encoder_id, Binding, BindingLayout, CacheKey,
     CommandEncoder, CommandQueue, ComputeOps, ConstantBinding, ImportedSemaphoreHandle,
     PipelineHandle, PipelineInput, SubmitToken, ThreadgroupMemory,
 };
@@ -126,6 +131,7 @@ use fandhe_silicon_core::feature_key::{
     FEATURE_EXPERIMENTAL_COOPERATIVE_MATRIX, FEATURE_MAPPABLE_PRIMARY_BUFFERS, FEATURE_SHADER_F16,
     FEATURE_SHADER_FLOAT32_ATOMIC, FEATURE_SUBGROUP, FEATURE_SUBGROUP_BARRIER,
 };
+use fandhe_silicon_core::hash::sha256_u64;
 #[cfg(feature = "ext-interop")]
 use fandhe_silicon_core::interop::{
     ExternalInterop, ExternalMemoryHandle, ExternalSemaphoreHandle, PhysicalGpuId,
@@ -604,6 +610,30 @@ fn read_grid_dims<E: std::fmt::Debug>(
     Ok(dims)
 }
 
+/// driver の版の問合せの閉包を呼び、失敗を `DeviceUnavailable`（呼んだ関数の名前と結果コード）に写す。
+/// 閉包の panic（cudarc が driver の関数を見つけられないときなど）も `guard_driver_panic` で
+/// `DeviceUnavailable` に写す。閉包で受けるので、単体試験からは device に触らず呼べる。
+/// `open_device` が属性の読み出しの後に呼ぶ。
+fn read_driver_version<E: std::fmt::Debug>(
+    query: impl FnOnce() -> Result<i32, E>,
+) -> Result<i32, ContractError> {
+    guard_driver_panic("cuDriverGetVersion", || {
+        query().map_err(|e| ContractError::DeviceUnavailable(format!("cuDriverGetVersion: {e:?}")))
+    })
+}
+
+/// `cuDriverGetVersion` を呼び、driver が対応する CUDA の版の値を返す。
+/// `open_device` が、driver のライブラリが読めることを確かめて context を作った後にだけ呼ぶ。
+fn query_driver_version() -> Result<i32, DriverError> {
+    let mut version: std::ffi::c_int = 0;
+    // SAFETY: `cuDriverGetVersion` は `int` の書き込み先のポインタを 1 つ受け、成功のときだけそこへ値を書く。
+    // 渡すのはこの関数の局所変数 `version` への排他の参照から作ったポインタで、呼び出しの間だけ有効で、
+    // ほかから読み書きされない。driver のライブラリか関数が見つからないとき、cudarc の読み込みは関数を呼ばずに
+    // panic する（未定義動作にはならない）。
+    let code = unsafe { cudarc::driver::sys::cuDriverGetVersion(&mut version) };
+    code.result().map(|()| version)
+}
+
 /// 16 個の `c_char` をビットを変えずに 16 バイトに写す（`c_char` の符号の有無に依らない）。
 #[cfg(feature = "ext-interop")]
 fn uuid_bytes(raw: [std::ffi::c_char; 16]) -> [u8; 16] {
@@ -654,6 +684,17 @@ fn request_device(req: DeviceRequest) -> Result<Box<dyn Device>, ContractError> 
 
 /// `request_device` の本体。具体の型 `CudaDevice` を返し、device の要る試験がこれを呼ぶ。
 fn open_device(req: DeviceRequest) -> Result<CudaDevice, ContractError> {
+    open_device_with(req, || {
+        read_nvrtc_version(nvrtc_library_present(), query_nvrtc_version)
+    })
+}
+
+/// `open_device` の本体。NVRTC の版の問合せの結果は `nvrtc` が返す値を保持する。
+/// 差し込みの provider（feature `fault-injection`）は、`nvrtc` に差し込みの結果を返す閉包を渡す。
+fn open_device_with(
+    req: DeviceRequest,
+    nvrtc: impl FnOnce() -> NvrtcVersion,
+) -> Result<CudaDevice, ContractError> {
     check_request(&req)?;
     if !driver_library_present() {
         return Err(ContractError::DeviceUnavailable(
@@ -676,6 +717,8 @@ fn open_device(req: DeviceRequest) -> Result<CudaDevice, ContractError> {
                 _ => Attr::CU_DEVICE_ATTRIBUTE_MAX_GRID_DIM_Z,
             })
         })?;
+        let driver_version = read_driver_version(query_driver_version)?;
+        let nvrtc_version = nvrtc();
         // 読み取りの失敗は device の作成を失敗させず、その機能の値だけを `S0` にする。
         let can_map_host_memory =
             can_map_host_memory_of(|| ctx.attribute(Attr::CU_DEVICE_ATTRIBUTE_CAN_MAP_HOST_MEMORY));
@@ -706,6 +749,8 @@ fn open_device(req: DeviceRequest) -> Result<CudaDevice, ContractError> {
             #[cfg(feature = "ext-interop")]
             physical_gpu_id,
             compute_capability: attributes.compute_capability,
+            driver_version,
+            nvrtc_version,
             capabilities: CapabilitySnapshot {
                 compute_capability: attributes.compute_capability,
                 can_map_host_memory,
@@ -873,6 +918,15 @@ fn injected_attribute_failure(
     }
 }
 
+/// driver の版の問合せの失敗を、`read_driver_version` の写し方を通した値で返す。
+#[cfg(feature = "fault-injection")]
+fn injected_driver_version_failure() -> ContractError {
+    match read_driver_version(|| Err::<i32, _>(INJECTED)) {
+        Err(e) => e,
+        Ok(_) => ContractError::DeviceUnavailable(INJECTED.into()),
+    }
+}
+
 // 初期化の失敗を差し込む provider を作る。各 `request` は検査の後に差し込みの失敗を返し、
 // 実の `request` の経路（`CudaDeviceProvider`）には触れない。
 macro_rules! injected_provider {
@@ -908,6 +962,37 @@ injected_provider! {
     CudaComputeCapabilityFailsProvider => injected_attribute_failure(true, false, true);
     /// メモリの大きさの読み取りの失敗を差し込む入口。実際の故障ではなく、feature `fault-injection` の裏にある。
     CudaTotalMemFailsProvider => injected_attribute_failure(true, true, false);
+    /// driver の版の問合せの失敗を差し込む入口。実際の故障ではなく、feature `fault-injection` の裏にある。
+    CudaDriverVersionFailsProvider => injected_driver_version_failure();
+}
+
+// NVRTC の版の問合せの結果を差し込んで device を作る provider を作る。各 `request` は検査の後に実の device を作り、
+// NVRTC の版の問合せの結果だけを差し込みの値にする。実の `request` の経路（`CudaDeviceProvider`）には触れない。
+macro_rules! injected_nvrtc_provider {
+    ($($(#[$doc:meta])* $name:ident => $version:expr;)*) => {$(
+        $(#[$doc])*
+        #[cfg(feature = "fault-injection")]
+        #[derive(Debug, Clone, Copy, Default)]
+        pub struct $name;
+
+        #[cfg(feature = "fault-injection")]
+        impl DeviceProvider for $name {
+            fn request(req: DeviceRequest) -> Result<Box<dyn Device>, ContractError> {
+                note_request_call();
+                open_device_with(req, || $version).map(|d| Box::new(d) as Box<dyn Device>)
+            }
+        }
+    )*};
+}
+
+injected_nvrtc_provider! {
+    /// NVRTC のライブラリが読めない状態を差し込んで device を作る入口。実際の故障ではなく、feature `fault-injection` の裏にある。
+    CudaNvrtcMissingProvider => NvrtcVersion::LibraryMissing;
+    /// NVRTC の版の問合せの失敗（`NVRTC_ERROR_INTERNAL_ERROR`）を差し込んで device を作る入口。実際の故障ではなく、
+    /// feature `fault-injection` の裏にある。
+    CudaNvrtcVersionFailsProvider => NvrtcVersion::QueryFailed(
+        cudarc::nvrtc::sys::nvrtcResult::NVRTC_ERROR_INTERNAL_ERROR,
+    );
 }
 
 /// `allocate` の中のドライバ呼び出しの失敗を写す。メモリ不足は `AllocationFailed`、それ以外は `BackendFailure`。
@@ -1103,6 +1188,133 @@ fn nvrtc_library_present() -> bool {
     // 読み込みが走らせる初期化子は、以後のコンパイルが読み込むものと同じライブラリのものだけ。
     // 読み込み先は OS の検索規則で決まるので、検索パスの内容をプロセスの環境が信頼している前提に立つ。
     unsafe { cudarc::nvrtc::sys::is_culib_present() }
+}
+
+/// device の作成で読んだ NVRTC の版の問合せの結果。`pipeline_cache_key` の `CudaC` のキーと、
+/// `compile_with_nvrtc` の照らしが読む。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NvrtcVersion {
+    /// 問合せが返した版。
+    Known { major: i32, minor: i32 },
+    /// NVRTC の共有ライブラリが読み込めなかった（問い合わせていない）。
+    LibraryMissing,
+    /// 問合せが失敗した。値は `nvrtcVersion` の結果コード。
+    QueryFailed(cudarc::nvrtc::sys::nvrtcResult),
+    /// 問合せの呼び出しが panic した。
+    QueryPanicked,
+}
+
+/// `nvrtcVersion` を呼び、NVRTC の版（major・minor）を返す。
+/// `read_nvrtc_version` が、NVRTC のライブラリが読めることを確かめた後にだけ呼ぶ。
+fn query_nvrtc_version() -> Result<(i32, i32), cudarc::nvrtc::sys::nvrtcResult> {
+    let mut major: std::ffi::c_int = 0;
+    let mut minor: std::ffi::c_int = 0;
+    // SAFETY: `nvrtcVersion` は `int` の書き込み先のポインタを 2 つ受け、成功のときだけそこへ版を書く。
+    // 渡すのはこの関数の 2 つの局所変数への排他の参照から作った別々のポインタで、呼び出しの間だけ有効で、
+    // ほかから読み書きされない。NVRTC のライブラリか関数が見つからないとき、cudarc の読み込みは関数を呼ばずに
+    // panic する（未定義動作にはならない。`read_nvrtc_version` が受ける）。
+    let code = unsafe { cudarc::nvrtc::sys::nvrtcVersion(&mut major, &mut minor) };
+    match code {
+        cudarc::nvrtc::sys::nvrtcResult::NVRTC_SUCCESS => Ok((major, minor)),
+        failed => Err(failed),
+    }
+}
+
+/// NVRTC の版の問合せの結果を作る。ライブラリが読めなければ問い合わせずに `LibraryMissing`、
+/// 問合せの失敗は結果コード、問合せの panic は `QueryPanicked` にして、どれも device の作成を失敗させない。
+/// 閉包で受けるので、単体試験からは NVRTC に触らず呼べる。`open_device` が呼ぶ。
+fn read_nvrtc_version(
+    present: bool,
+    query: impl FnOnce() -> Result<(i32, i32), cudarc::nvrtc::sys::nvrtcResult>,
+) -> NvrtcVersion {
+    if !present {
+        return NvrtcVersion::LibraryMissing;
+    }
+    match catch_unwind(AssertUnwindSafe(query)) {
+        Ok(Ok((major, minor))) => NvrtcVersion::Known { major, minor },
+        Ok(Err(code)) => NvrtcVersion::QueryFailed(code),
+        Err(_) => NvrtcVersion::QueryPanicked,
+    }
+}
+
+/// 保持した NVRTC の版の問合せの結果を、`CudaC` のコンパイルの前に照らす。`compile_with_nvrtc` から呼ばれる。
+/// ライブラリが無いときは `Unsupported`、問合せの失敗は `op` が `nvrtcVersion` の `BackendFailure`。
+fn nvrtc_version_gate(version: NvrtcVersion) -> Result<(i32, i32), ContractError> {
+    match version {
+        NvrtcVersion::Known { major, minor } => Ok((major, minor)),
+        NvrtcVersion::LibraryMissing => Err(ContractError::Unsupported {
+            op: "create_pipeline",
+            backend: BACKEND,
+        }),
+        NvrtcVersion::QueryFailed(code) => Err(ContractError::BackendFailure {
+            op: "nvrtcVersion",
+            backend: BACKEND,
+            detail: format!("{code:?}"),
+        }),
+        NvrtcVersion::QueryPanicked => Err(ContractError::BackendFailure {
+            op: "nvrtcVersion",
+            backend: BACKEND,
+            detail: "call panicked".into(),
+        }),
+    }
+}
+
+/// `pipeline_cache_key` のキーを組み立てる。device にも CUDA の API にも触らない。
+///
+/// `CudaC`・`Ptx` で `Some` を返し、ほかの入力は `None`。`CudaC` は `nvrtc` が `Known` でないとき、または
+/// `compile_options` が失敗するときも `None`。`source_hash` はソースのバイト列の `sha256_u64`、`target` は `"cuda-ptx"`、
+/// `specialization_hash` は `entry=<入口名>` の `sha256_u64`、`bounds_checked` は引数の値、`driver_version` は
+/// `driver_version` の 10 進の文字列の `sha256_u64` の `Some`。`CudaC` は `compiler_id` が `"nvrtc"`、`compiler_version` が
+/// `nvrtc <major>.<minor>` の `sha256_u64`、`options_hash` が `compile_options` の列を改行でつないだ文字列の `sha256_u64`。
+/// `Ptx` は `compiler_id` が `"cuda-driver-jit"`、`compiler_version` が `driver_version` の欄と同じ値、`options_hash` が
+/// 空の文字列の `sha256_u64`。
+fn cuda_cache_key(
+    input: &PipelineInput<'_>,
+    bounds_checked: bool,
+    capability: (i32, i32),
+    driver_version: i32,
+    nvrtc: NvrtcVersion,
+) -> Option<CacheKey> {
+    let driver = sha256_u64(driver_version.to_string().as_bytes());
+    let (source, entry_point, compiler_id, compiler_version, options) = match input {
+        PipelineInput::CudaC {
+            source,
+            entry_point,
+        } => {
+            let NvrtcVersion::Known { major, minor } = nvrtc else {
+                return None;
+            };
+            let options = compile_options(capability).ok()?.options.join("\n");
+            (
+                *source,
+                *entry_point,
+                "nvrtc",
+                sha256_u64(format!("nvrtc {major}.{minor}").as_bytes()),
+                options,
+            )
+        }
+        PipelineInput::Ptx {
+            source,
+            entry_point,
+        } => (
+            *source,
+            *entry_point,
+            "cuda-driver-jit",
+            driver,
+            String::new(),
+        ),
+        _ => return None,
+    };
+    Some(CacheKey {
+        source_hash: sha256_u64(source.as_bytes()),
+        compiler_id,
+        compiler_version,
+        target: "cuda-ptx",
+        options_hash: sha256_u64(options.as_bytes()),
+        bounds_checked,
+        specialization_hash: sha256_u64(format!("entry={entry_point}").as_bytes()),
+        driver_version: Some(driver),
+    })
 }
 
 /// 成果物の読み込み系の失敗を写す。入力の成果物に原因があるときだけ `ArtifactRejected`、
@@ -2505,6 +2717,10 @@ struct CudaDevice {
     #[cfg(feature = "ext-interop")]
     physical_gpu_id: PhysicalGpuId,
     compute_capability: (i32, i32),
+    /// device の作成で読んだ driver の版の値（`cuDriverGetVersion`）。`pipeline_cache_key` が読む。
+    driver_version: i32,
+    /// device の作成で読んだ NVRTC の版の問合せの結果。`pipeline_cache_key` と `compile_with_nvrtc` が読む。
+    nvrtc_version: NvrtcVersion,
     /// `query`・`query_ex` が読む能力の判定の材料。`open_device` で 1 回だけ捕捉する。
     capabilities: CapabilitySnapshot,
     stream: Arc<CudaStream>,
@@ -2709,11 +2925,13 @@ impl CudaDevice {
         self.generation.load(Ordering::Acquire)
     }
 
-    /// この device の NVRTC の呼び出し口。試験のビルドでは入った回数を 1 足してから `compile_cuda_c` を呼ぶ。
+    /// この device の NVRTC の呼び出し口。試験のビルドでは入った回数を 1 足し、保持した NVRTC の版の問合せの結果を
+    /// `nvrtc_version_gate` で照らしてから `compile_cuda_c` を呼ぶ。
     /// `create_pipeline` が `CudaC` の入力のときだけ `module_input` を通して呼ぶ。
     fn compile_with_nvrtc(&self, source: &str) -> Result<Ptx, ContractError> {
         #[cfg(test)]
         self.nvrtc_calls.fetch_add(1, Ordering::SeqCst);
+        nvrtc_version_gate(self.nvrtc_version)?;
         compile_cuda_c(source, self.compute_capability)
     }
 
@@ -3935,6 +4153,23 @@ impl ComputeOps for CudaDevice {
         requirements: &[Requirement],
     ) -> Result<PipelineHandle, ContractError> {
         self.create_pipeline_requiring(input, layout, requirements)
+    }
+
+    /// `CudaC`・`Ptx` でキーを返し、ほかの入力は `None`。device の作成で保持した compute capability と版の値を
+    /// `cuda_cache_key` に渡す。パイプラインは作らない。
+    /// NVRTC の版を保持していない device の `CudaC` は `None` で、同じ device の `CudaC` の `create_pipeline` も失敗を返す。
+    fn pipeline_cache_key(
+        &self,
+        input: &PipelineInput<'_>,
+        bounds_checked: bool,
+    ) -> Option<CacheKey> {
+        cuda_cache_key(
+            input,
+            bounds_checked,
+            self.compute_capability,
+            self.driver_version,
+            self.nvrtc_version,
+        )
     }
 }
 
@@ -5466,6 +5701,357 @@ mod tests {
         .ok()
         .unwrap();
         assert_eq!(a.compute_capability, (12, 1));
+    }
+
+    /// 試験の既定の材料で `CudaC` の入力のキーを組み立てる。
+    fn cuda_c_key(
+        source: &str,
+        entry_point: &str,
+        capability: (i32, i32),
+        driver: i32,
+        nvrtc: NvrtcVersion,
+        bounds_checked: bool,
+    ) -> Option<CacheKey> {
+        cuda_cache_key(
+            &PipelineInput::CudaC {
+                source,
+                entry_point,
+            },
+            bounds_checked,
+            capability,
+            driver,
+            nvrtc,
+        )
+    }
+
+    const NVRTC_13_0: NvrtcVersion = NvrtcVersion::Known {
+        major: 13,
+        minor: 0,
+    };
+
+    // 書式に依る欄の期待の値。材料の文字列の sha256 の先頭 8 バイトを big endian で読んだ値（`sha256_u64(b"abc")` が
+    // `0xba7816bf8f01cfea` になるのと同じ読み方）。
+    /// `nvrtc 13.0` の `sha256_u64`。
+    const H_NVRTC_13_0: u64 = 0x8aa4_85cf_552d_1fb3;
+    /// `nvrtc 12.9` の `sha256_u64`。
+    const H_NVRTC_12_9: u64 = 0x93a6_e2c7_45fa_e0a0;
+    /// `--gpu-architecture=compute_121` の `sha256_u64`。
+    const H_ARCH_121: u64 = 0x12c5_c9a2_e350_3360;
+    /// `--gpu-architecture=compute_86` の `sha256_u64`。
+    const H_ARCH_86: u64 = 0x52c4_6bef_c1cd_c865;
+    /// `entry=main` の `sha256_u64`。
+    const H_ENTRY_MAIN: u64 = 0x5bb3_1b14_4fdf_8012;
+    /// `13000` の `sha256_u64`。
+    const H_DRIVER_13000: u64 = 0xd45f_504d_eb6b_2fe7;
+    /// `12090` の `sha256_u64`。
+    const H_DRIVER_12090: u64 = 0x9847_4cc2_74cf_7e4c;
+    /// 空の文字列の `sha256_u64`。
+    const H_EMPTY: u64 = 0xe3b0_c442_98fc_1c14;
+    /// `src` の `sha256_u64`。
+    const H_SRC: u64 = 0x25a6_6342_63c1_b1f6;
+    /// `ptx` の `sha256_u64`。
+    const H_PTX: u64 = 0xd965_7e50_116f_295e;
+
+    // ART-40
+    /// `CudaC` のキーの各フィールドが、保持した材料の `sha256_u64` の値（16 進の定数）になる。
+    #[test]
+    fn cuda_c_key_is_built_from_the_held_materials() {
+        let k = cuda_c_key("src", "main", (12, 1), 13000, NVRTC_13_0, true).unwrap();
+        assert_eq!(
+            k,
+            CacheKey {
+                source_hash: H_SRC,
+                compiler_id: "nvrtc",
+                compiler_version: H_NVRTC_13_0,
+                target: "cuda-ptx",
+                options_hash: H_ARCH_121,
+                bounds_checked: true,
+                specialization_hash: H_ENTRY_MAIN,
+                driver_version: Some(H_DRIVER_13000),
+            }
+        );
+    }
+
+    // ART-40
+    /// `Ptx` のキーは NVRTC の版に依らず、`compiler_version` が `driver_version` の欄と同じ値で、`options_hash` が空の列の値。
+    #[test]
+    fn ptx_key_depends_only_on_the_driver_version() {
+        let ptx = PipelineInput::Ptx {
+            source: "ptx",
+            entry_point: "main",
+        };
+        let k = cuda_cache_key(&ptx, false, (12, 1), 13000, NVRTC_13_0).unwrap();
+        assert_eq!(
+            k,
+            CacheKey {
+                source_hash: H_PTX,
+                compiler_id: "cuda-driver-jit",
+                compiler_version: H_DRIVER_13000,
+                target: "cuda-ptx",
+                options_hash: H_EMPTY,
+                bounds_checked: false,
+                specialization_hash: H_ENTRY_MAIN,
+                driver_version: Some(H_DRIVER_13000),
+            }
+        );
+        for nvrtc in [
+            NvrtcVersion::LibraryMissing,
+            NvrtcVersion::QueryFailed(cudarc::nvrtc::sys::nvrtcResult::NVRTC_ERROR_INTERNAL_ERROR),
+            NvrtcVersion::QueryPanicked,
+        ] {
+            assert_eq!(cuda_cache_key(&ptx, false, (12, 1), 13000, nvrtc), Some(k));
+        }
+    }
+
+    // ART-40
+    // ART-41
+    /// 材料を 1 つずつ変えると、対応するフィールドだけが変わる。NVRTC のオプションが変わると `options_hash` が変わる。
+    #[test]
+    fn changing_one_material_changes_only_its_field() {
+        let base = cuda_c_key("src", "main", (12, 1), 13000, NVRTC_13_0, false).unwrap();
+        let source = cuda_c_key("src2", "main", (12, 1), 13000, NVRTC_13_0, false).unwrap();
+        assert_eq!(
+            CacheKey {
+                source_hash: base.source_hash,
+                ..source
+            },
+            base
+        );
+        assert_ne!(source.source_hash, base.source_hash);
+        let entry = cuda_c_key("src", "other", (12, 1), 13000, NVRTC_13_0, false).unwrap();
+        assert_eq!(
+            CacheKey {
+                specialization_hash: base.specialization_hash,
+                ..entry
+            },
+            base
+        );
+        assert_ne!(entry.specialization_hash, base.specialization_hash);
+        let arch = cuda_c_key("src", "main", (8, 6), 13000, NVRTC_13_0, false).unwrap();
+        assert_eq!(
+            CacheKey {
+                options_hash: base.options_hash,
+                ..arch
+            },
+            base
+        );
+        assert_eq!(arch.options_hash, H_ARCH_86);
+        let nvrtc = cuda_c_key(
+            "src",
+            "main",
+            (12, 1),
+            13000,
+            NvrtcVersion::Known {
+                major: 12,
+                minor: 9,
+            },
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            CacheKey {
+                compiler_version: base.compiler_version,
+                ..nvrtc
+            },
+            base
+        );
+        assert_eq!(nvrtc.compiler_version, H_NVRTC_12_9);
+        let driver = cuda_c_key("src", "main", (12, 1), 12090, NVRTC_13_0, false).unwrap();
+        assert_eq!(
+            CacheKey {
+                driver_version: base.driver_version,
+                ..driver
+            },
+            base
+        );
+        assert_eq!(driver.driver_version, Some(H_DRIVER_12090));
+        let checked = cuda_c_key("src", "main", (12, 1), 13000, NVRTC_13_0, true).unwrap();
+        assert_eq!(
+            CacheKey {
+                bounds_checked: false,
+                ..checked
+            },
+            base
+        );
+    }
+
+    // ART-40
+    /// `Ptx` の材料を 1 つずつ変える。ソース・入口名・`bounds_checked` は対応するフィールドだけが変わり、driver の版は
+    /// `compiler_version` と `driver_version` の 2 つの欄が共に変わる。
+    #[test]
+    fn ptx_changing_one_material_changes_only_its_field() {
+        let ptx = |source, entry_point, capability, driver, bounds_checked| {
+            cuda_cache_key(
+                &PipelineInput::Ptx {
+                    source,
+                    entry_point,
+                },
+                bounds_checked,
+                capability,
+                driver,
+                NVRTC_13_0,
+            )
+            .unwrap()
+        };
+        let base = ptx("ptx", "main", (12, 1), 13000, false);
+        let source = ptx("ptx2", "main", (12, 1), 13000, false);
+        assert_eq!(
+            CacheKey {
+                source_hash: base.source_hash,
+                ..source
+            },
+            base
+        );
+        assert_ne!(source.source_hash, base.source_hash);
+        let entry = ptx("ptx", "other", (12, 1), 13000, false);
+        assert_eq!(
+            CacheKey {
+                specialization_hash: base.specialization_hash,
+                ..entry
+            },
+            base
+        );
+        assert_ne!(entry.specialization_hash, base.specialization_hash);
+        let driver = ptx("ptx", "main", (12, 1), 12090, false);
+        assert_eq!(
+            CacheKey {
+                compiler_version: base.compiler_version,
+                driver_version: base.driver_version,
+                ..driver
+            },
+            base
+        );
+        assert_eq!(driver.compiler_version, H_DRIVER_12090);
+        assert_eq!(driver.driver_version, Some(H_DRIVER_12090));
+        let checked = ptx("ptx", "main", (12, 1), 13000, true);
+        assert_eq!(
+            CacheKey {
+                bounds_checked: false,
+                ..checked
+            },
+            base
+        );
+        assert_eq!(ptx("ptx", "main", (8, 6), 13000, false), base);
+        assert_eq!(ptx("ptx", "main", (-1, 0), 13000, false), base);
+    }
+
+    // ART-40
+    /// NVRTC の版を保持していないとき・オプションが作れないときの `CudaC` と、`CudaC`・`Ptx` の外の入力は `None`。
+    #[test]
+    fn keys_are_none_without_the_materials_or_for_other_inputs() {
+        for nvrtc in [
+            NvrtcVersion::LibraryMissing,
+            NvrtcVersion::QueryFailed(cudarc::nvrtc::sys::nvrtcResult::NVRTC_ERROR_INTERNAL_ERROR),
+            NvrtcVersion::QueryPanicked,
+        ] {
+            assert_eq!(
+                cuda_c_key("src", "main", (12, 1), 13000, nvrtc, false),
+                None
+            );
+        }
+        assert_eq!(
+            cuda_c_key("src", "main", (-1, 0), 13000, NVRTC_13_0, false),
+            None
+        );
+        let words = [0x0723_0203_u32];
+        let bytes = [0_u8];
+        for input in [
+            PipelineInput::Msl {
+                source: "s",
+                entry_point: "main",
+            },
+            PipelineInput::SpirV {
+                words: &words,
+                entry_point: "main",
+            },
+            PipelineInput::Dxil {
+                bytes: &bytes,
+                entry_point: "main",
+            },
+            PipelineInput::Wgsl {
+                source: "s",
+                entry_point: "main",
+            },
+        ] {
+            assert_eq!(
+                cuda_cache_key(&input, false, (12, 1), 13000, NVRTC_13_0),
+                None
+            );
+        }
+    }
+
+    /// 保持した NVRTC の版の問合せの結果の照らし: ライブラリが無ければ `Unsupported`、失敗は `op` が `nvrtcVersion` の `BackendFailure`。
+    #[test]
+    fn nvrtc_version_gate_maps_the_held_result() {
+        assert_eq!(nvrtc_version_gate(NVRTC_13_0), Ok((13, 0)));
+        assert_eq!(
+            nvrtc_version_gate(NvrtcVersion::LibraryMissing),
+            Err(ContractError::Unsupported {
+                op: "create_pipeline",
+                backend: BACKEND,
+            })
+        );
+        assert_eq!(
+            nvrtc_version_gate(NvrtcVersion::QueryFailed(
+                cudarc::nvrtc::sys::nvrtcResult::NVRTC_ERROR_INTERNAL_ERROR
+            )),
+            Err(ContractError::BackendFailure {
+                op: "nvrtcVersion",
+                backend: BACKEND,
+                detail: "NVRTC_ERROR_INTERNAL_ERROR".into(),
+            })
+        );
+        assert!(matches!(
+            nvrtc_version_gate(NvrtcVersion::QueryPanicked),
+            Err(ContractError::BackendFailure {
+                op: "nvrtcVersion",
+                ..
+            })
+        ));
+    }
+
+    /// NVRTC の版の読み取り: ライブラリが無ければ問い合わせず、失敗と panic は保持する値に写す。
+    #[test]
+    fn read_nvrtc_version_keeps_failures_without_failing() {
+        let called = std::cell::Cell::new(false);
+        assert_eq!(
+            read_nvrtc_version(false, || {
+                called.set(true);
+                Ok((13, 0))
+            }),
+            NvrtcVersion::LibraryMissing
+        );
+        assert!(!called.get());
+        assert_eq!(read_nvrtc_version(true, || Ok((13, 0))), NVRTC_13_0);
+        assert_eq!(
+            read_nvrtc_version(true, || Err(
+                cudarc::nvrtc::sys::nvrtcResult::NVRTC_ERROR_INTERNAL_ERROR
+            )),
+            NvrtcVersion::QueryFailed(cudarc::nvrtc::sys::nvrtcResult::NVRTC_ERROR_INTERNAL_ERROR)
+        );
+        assert_eq!(
+            read_nvrtc_version(true, || panic!("injected")),
+            NvrtcVersion::QueryPanicked
+        );
+    }
+
+    /// driver の版の問合せの失敗と panic は、関数の名前を載せた `DeviceUnavailable`。
+    #[test]
+    fn driver_version_failure_is_device_unavailable() {
+        assert_eq!(read_driver_version(|| Ok::<_, &str>(13000)), Ok(13000));
+        match read_driver_version(|| Err::<i32, _>("CUDA_ERROR_UNKNOWN")) {
+            Err(ContractError::DeviceUnavailable(msg)) => {
+                assert!(msg.starts_with("cuDriverGetVersion: "), "{msg}");
+                assert!(msg.contains("CUDA_ERROR_UNKNOWN"), "{msg}");
+            }
+            other => panic!("unexpected: {other:?}"),
+        }
+        assert_eq!(
+            read_driver_version(|| -> Result<i32, &str> { panic!("injected") }),
+            Err(ContractError::DeviceUnavailable(
+                "cuDriverGetVersion: driver call panicked".into()
+            ))
+        );
     }
 
     /// NVRTC に渡すオプションは `--gpu-architecture` の 1 つだけ（COMP-22）。
