@@ -161,3 +161,11 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
 $ git diff --stat bd590ff2^ 822c359c -- Cargo.lock deps-approved.toml crates/core | wc -l
 0
 ```
+
+## 今の値の補い（base 3ae802a）
+
+記録時点の表と既存の節は書き換えない。
+
+- 「世代の読み方（1/4）」の表の `allocate`・`upload`・`download_*`・`submit`・`submit_many`・`poll` は、ロストの照らしを通る（`poll` は `is_lost`、ほかは `check_not_lost`）。`check_not_lost` は `current_generation` を読み、その値はロスト済みのときに返す `DeviceLost` にだけ使う。所在と試験は [vulkan-device-lost](vulkan-device-lost.md)
+- 「device の要る試験（3/4）」の `free` はロストの照らしを持たない。ロストの前の印の `poll` は `Lost` を返す
+- 確かめ方: `grep -n 'check_not_lost()' crates/contract/src/backend_vulkan.rs`（9 行）、`grep -n 'fn check_not_lost' crates/contract/src/backend_vulkan.rs`（1 行）
