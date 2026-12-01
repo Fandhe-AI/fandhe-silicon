@@ -20,13 +20,16 @@
 //! plain な値として積む。投入（`submit`・`submit_many`）は、記録したバッファが投入の時にまだ有効なことを全件確かめ、
 //! コマンドバッファを 1 つ作り、記録の順に、続く dispatch は compute encoder、続くコピー・クリアは blit encoder に
 //! 1 つずつ開いて積み、確定する。dispatch の束縛、コピーの元と先、クリアの対象の各バッファの最後に使った投入は、
-//! 払い出した通し番号になる（確かめと登録は同じ錠の中）。待ちセマフォ・実際のロストの検出は持たない。
+//! 払い出した通し番号になる（確かめと登録は同じ錠の中）。待ちセマフォは持たない。
 //! 読み書きの `unsafe` ブロックの同期の根拠は、最後に使った投入が完了していることを確かめてからコピーすることに置く。
-//! ロストは、feature `fault-injection` の模擬（`FaultHooks::simulate_device_lost`）と、device の型の内側の
-//! コールバックの登録（`DeviceLostNotify`）だけがある。
+//! ロストは、feature `fault-injection` の模擬（`FaultHooks::simulate_device_lost`）と、どのビルドにもある実際のロストの
+//! 検出（TASK-192 のポインタ）の 2 つの経路で起きる。検出は、`Error` で終わったコマンドバッファのエラーの値が
+//! `DEVICE_LOSS_CODES` の 4 つのどれかのときに、理由 `DeviceLostReason::Unknown` でロストへ移す。
+//! ほかの値と値の無い失敗は、ロストへ移さない（今までどおりの失敗）。
+//! 通知先の登録（`DeviceLostNotify`）は feature `fault-injection` の下だけにある。
 //! 模擬のロスト済みの device では、`allocate`・`upload`・`download_*`・`dispatch_ex`・`dispatch_checked`・コピー・クリア・
 //! `submit`・`submit_many`・`wait_blocking` は、ほかの照らしより前に、呼んだ時点の `generation()` を載せた `DeviceLost` を返し、
-//! `poll`・`poll_ex` は `Lost` を返す（TASK-186）。
+//! `poll`・`poll_ex` は `Lost` を返す（TASK-186）。検出でロストへ移った device も同じ値を返す。
 //!
 //! feature `fault-injection` のビルドでは、`FaultHooks::arm_gate` が、次に確定する投入の先頭に門の待ち（共有の event の
 //! 値の待ち）を積む門を仕込み、`open_gate`・device の `Drop`・`Device::destroy` が積んだ門を全部開ける（TASK-319 のポインタ）。
@@ -67,9 +70,7 @@ use fandhe_silicon_core::capability::{
 use fandhe_silicon_core::capability_table::{
     FeatureRow, UNLISTED_FEATURE_QUERY, find_row, query_from_table,
 };
-#[cfg(feature = "fault-injection")]
 use fandhe_silicon_core::device_lost::LostCallback;
-#[cfg(feature = "fault-injection")]
 use fandhe_silicon_core::error::DeviceLostReason;
 use fandhe_silicon_core::error::UnsupportedReason;
 use fandhe_silicon_core::error::{CompletionState, CompletionStateEx, ContractError};
@@ -1056,24 +1057,22 @@ fn missing_required_reason(missing: &[usize]) -> String {
 }
 
 /// 世代の源が尽きて、ロストの世代を取り直せなかったことを表す。状態は変わっていない。
-#[cfg(feature = "fault-injection")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 struct GenerationExhausted;
 
-/// 模擬のロストの状態。最初のロストの理由と、登録されたコールバック 1 つを錠の中に持つ。
+/// ロストの状態。最初のロストの理由と、登録されたコールバック 1 つを錠の中に持つ。
 ///
 /// device に触らない純粋な型で、Metal の device の型 `MetalDevice` が 1 つ持つ（TASK-2932、DEV-80、TASK-271）。
+/// 模擬のロストと実際のロストの検出（TASK-192）が同じ状態を使うので、どのビルドにもある。
 /// 世代の格納先と取り直しの源は呼び出し側が渡すので、device が無い環境でも単体で確かめられる。
 /// `Drop` ではコールバックを呼ばない。
-#[cfg(feature = "fault-injection")]
 #[derive(Default)]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 struct LostState {
     inner: Mutex<LostInner>,
 }
 
-#[cfg(feature = "fault-injection")]
 #[derive(Default)]
 struct LostInner {
     /// 最初のロストの理由。`Some` になったら 2 回目以降のロストは無視する。
@@ -1082,7 +1081,6 @@ struct LostInner {
     callback: Option<LostCallback>,
 }
 
-#[cfg(feature = "fault-injection")]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 impl LostState {
     /// 毒化していても中身を取り出す。panic しない。
@@ -1091,13 +1089,16 @@ impl LostState {
     }
 
     /// コールバックを登録する。登録済みなら上書きし、ロスト済みなら保持するだけで呼ばない。
+    ///
+    /// 呼ぶのは feature `fault-injection` の下の `DeviceLostNotify` だけ。
+    #[cfg(feature = "fault-injection")]
     fn set_callback(&self, callback: LostCallback) {
         // 上書きされた古いコールバックの `Drop` が再入しても詰まらないよう、錠を放してから捨てる。
         let old = self.lock().callback.replace(callback);
         drop(old);
     }
 
-    /// 模擬のロストが起きたか。device の操作の照らしと単体の試験が読む。
+    /// ロストが起きたか（模擬か検出かを問わない）。device の操作の照らしと単体の試験が読む。
     fn is_lost(&self) -> bool {
         self.lock().reason.is_some()
     }
@@ -1273,6 +1274,40 @@ fn group_state_of(states: impl IntoIterator<Item = BufState>) -> GroupState {
         GroupState::Completed
     } else {
         GroupState::Pending
+    }
+}
+
+/// 実際のデバイスロストとして扱うエラーの値（TASK-192 のポインタ）。
+///
+/// `imp` の外に置くので数で持つ。Metal の定数との対応は macOS の単体試験 `loss_code_constant_tests` が照らす。
+const DEVICE_LOSS_CODES: [isize; 4] = [2, 4, 7, 11];
+
+/// エラーの値が実際のデバイスロストを示す値か。値だけで判定する。device に触らない。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn is_device_loss_code(code: isize) -> bool {
+    DEVICE_LOSS_CODES.contains(&code)
+}
+
+/// コマンドバッファ 1 つの状態と、ロストの印を立てるかを決める。device に触らない。
+///
+/// `failed` は `Error` で終わったこと、`completed` は完了したこと。`error_code` は `failed` のときだけ 1 回呼び、
+/// その値が `is_device_loss_code` に当たれば印を立てる（`Some` でも当たらない値と `None` は立てない）。
+/// 列の状態は今までどおり `Failed`・`Done`・`Running` で、印は別に返す（`GroupState` は増やさない）。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn observe_buffer(
+    failed: bool,
+    completed: bool,
+    error_code: impl FnOnce() -> Option<isize>,
+) -> (BufState, bool) {
+    if failed {
+        (
+            BufState::Failed,
+            error_code().is_some_and(is_device_loss_code),
+        )
+    } else if completed {
+        (BufState::Done, false)
+    } else {
+        (BufState::Running, false)
     }
 }
 
@@ -1493,7 +1528,6 @@ impl<G, C> Submissions<G, C> {
     /// 世代が今より小さい登録を全部外し、`Lost` を付けて返す。同じ世代と新しい世代の登録は残す。呼ぶのは錠を放してから。
     ///
     /// ロストの後に、まだ呼ばれていない完了の callback を `poll` と同じ値で呼ぶために使う。
-    #[cfg(any(test, feature = "fault-injection"))]
     fn take_stale(&mut self, current_generation: u64) -> Vec<(C, u64, CompletionState)> {
         let mut stale = Vec::new();
         let mut kept = Vec::new();
@@ -1825,7 +1859,6 @@ fn drive_table<G, C>(
 ///
 /// `drive_table` と同じく、callback が panic しても残りを呼び切り、最後に最初の panic を伝える。
 /// 外した登録は表に残らないので、`drive_table` や `Drop` と二重に呼ばれない。
-#[cfg(any(test, feature = "fault-injection"))]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn sweep_stale_table<G, C>(
     table: &Mutex<Submissions<G, C>>,
@@ -3815,12 +3848,11 @@ mod imp {
     use std::collections::HashMap;
     use std::ffi::c_void;
     use std::ptr::NonNull;
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::sync::{Arc, Mutex, MutexGuard};
 
     #[cfg(feature = "native-blocking-wait")]
     use super::span_of;
-    #[cfg(feature = "fault-injection")]
     use super::sweep_stale_table;
     #[cfg(feature = "native-blocking-wait")]
     use super::unissued_wait_error;
@@ -3835,8 +3867,9 @@ mod imp {
         check_dispatch_args, check_handle_record, check_recorded_buffers, check_recorded_transfers,
         check_token_owner, check_unique_slots, classify_pipeline_input, classify_reflected_buffer,
         compile_plan, drive_table, driven_generation, encode_plan, finish_all, group_state_of,
-        missing_required_constants, missing_required_reason, precheck_submit, precheck_submit_many,
-        prepare_constants, register_table, remove_issued, retire, split_record_segments, take_next,
+        missing_required_constants, missing_required_reason, observe_buffer, precheck_submit,
+        precheck_submit_many, prepare_constants, register_table, remove_issued, retire,
+        split_record_segments, take_next,
     };
     use super::{
         DISPATCH_EXECUTION_ENABLED, MAX_FUNCTION_CONSTANT_INDEX, cache_key_version, host_range,
@@ -3877,7 +3910,6 @@ mod imp {
     };
     #[cfg(feature = "fault-injection")]
     use fandhe_silicon_core::device_lost::{DeviceLostNotify, LostCallback};
-    #[cfg(feature = "fault-injection")]
     use fandhe_silicon_core::error::DeviceLostReason;
     use fandhe_silicon_core::error::{CompletionState, CompletionStateEx, ContractError};
     use fandhe_silicon_core::execution::{
@@ -4244,9 +4276,11 @@ mod imp {
         id: u64,
         /// 世代。device を作るときに取り、模擬のロストの 1 回目で取り直す。読むのは `current_generation`。
         generation: AtomicU64,
-        /// 模擬のロストの状態（理由とコールバック）。
-        #[cfg(feature = "fault-injection")]
+        /// ロストの状態（理由とコールバック）。模擬のロストと実際のロストの検出が共有する。
         lost: super::LostState,
+        /// 実際のロストの印（TASK-192）。`observe_group` が、ロストを示すエラーで終わったコマンドバッファを見たら立てる
+        /// （錠の中でも立ててよい）。ロストへの移しと通知は、錠を持たない所で `enter_observed_loss` が行う。下ろす所は無い。
+        loss_seen: AtomicBool,
         /// 検証の報告の受け口。登録を保持するだけで、報告は出さない。
         validation: ValidationReporter,
         /// 作るときに指定された所有形態。
@@ -4290,6 +4324,12 @@ mod imp {
         /// 試験用の門の値と共有の event（TASK-319）。門の上限の見張りのスレッドと共有する。
         #[cfg(feature = "fault-injection")]
         gate: Arc<Mutex<GateInner>>,
+        /// 試験専用。差し込んだエラーの値と、それを持たせるコマンドバッファ（TASK-192 の差し込みの試験が積む）。
+        /// 見るのは分類（`observe_group`）だけで、`group_state` は見ない。`observe_group` はここにあるコマンドバッファを
+        /// `Error` で終わったものとし、この値を同じ判定（`observe_buffer`）に通す。
+        /// 参照を持つので、同じ番地の別のコマンドバッファに当たらない。製品のビルドには存在しない。
+        #[cfg(test)]
+        injected_errors: Mutex<Vec<(CommandBuffer, isize)>>,
     }
 
     /// 試験用の門の錠の中身。値の状態と、最初の `arm_gate` で作る共有の event。
@@ -4375,7 +4415,9 @@ mod imp {
     /// 投入した 1 つのコマンドバッファ。
     type CommandBuffer = Retained<ProtocolObject<dyn MTLCommandBuffer>>;
 
-    /// 列の各コマンドバッファの `status()` を写して、列の状態を求める。
+    /// 列の各コマンドバッファの `status()` を写して、列の状態を求める。ロストの印は立てない。
+    ///
+    /// 回収する分類は、印を立てる `MetalDevice::observe_group` を使う。
     fn group_state(group: &Vec<CommandBuffer>) -> GroupState {
         group_state_of(group.iter().map(|buffer| {
             let status = buffer.status();
@@ -4659,15 +4701,98 @@ mod imp {
             self.generation.load(Ordering::Acquire)
         }
 
-        /// 模擬のロスト済みなら、呼んだ時点の `generation()` を載せた `DeviceLost` を返す。
+        /// ロスト済みなら、呼んだ時点の `generation()` を載せた `DeviceLost` を返す。
         ///
-        /// 操作の先頭（ほかの照らしより前）で呼ぶ。`fault-injection` の無いビルドでは常に通る。
+        /// 先に投入済みの表の未回収の列を分類してロストの印を確かめ、印があればロストへ移す（`enter_observed_loss`）。
+        /// 錠を持った所からは呼ばない（移しは利用者のコールバックを呼ぶ）。
+        /// 移し（`enter_observed_loss`）が `Err` を返したときはそれを返す。
         fn check_not_lost(&self) -> Result<(), ContractError> {
-            #[cfg(feature = "fault-injection")]
-            let lost = self.lost.is_lost();
-            #[cfg(not(feature = "fault-injection"))]
-            let lost = false;
-            super::lost_result(lost, self.current_generation())
+            self.observe_pending();
+            self.enter_observed_loss()?;
+            super::lost_result(self.lost.is_lost(), self.current_generation())
+        }
+
+        /// 列の状態を求め、ロストを示すエラーで終わったコマンドバッファがあればロストの印を立てる（TASK-192）。
+        ///
+        /// 列の状態は `group_state` と同じ。列の全部のコマンドバッファを読む（失敗の 1 つ目で止めない）。
+        /// 投入済みの表の錠の中から呼ばれる。立てるのは原子の印だけで、ロストへの移しと通知はしない。
+        fn observe_group(&self, group: &[CommandBuffer]) -> GroupState {
+            let states: Vec<BufState> = group
+                .iter()
+                .map(|buffer| {
+                    let status = buffer.status();
+                    #[cfg(test)]
+                    let injected = self.injected_error_code(buffer);
+                    #[cfg(not(test))]
+                    let injected: Option<isize> = None;
+                    let (state, loss) = observe_buffer(
+                        injected.is_some() || status == MTLCommandBufferStatus::Error,
+                        status == MTLCommandBufferStatus::Completed,
+                        || injected.or_else(|| buffer.error().map(|error| error.code())),
+                    );
+                    if loss {
+                        self.loss_seen.store(true, Ordering::Release);
+                    }
+                    state
+                })
+                .collect();
+            group_state_of(states)
+        }
+
+        /// 投入済みの表の未回収の列を全部 `observe_group` で分類する。回収はしない。`check_not_lost` が呼ぶ。
+        fn observe_pending(&self) {
+            let subs = self.lock_submissions();
+            for group in subs.pending.values() {
+                self.observe_group(group);
+            }
+        }
+
+        /// ロストの印が立っていれば、理由 `Unknown` でロストへ移す（重ねて呼んでも 2 回目以降は何もしない）。錠を持たない所で呼ぶ。
+        fn enter_observed_loss(&self) -> Result<(), ContractError> {
+            if !self.loss_seen.load(Ordering::Acquire) {
+                return Ok(());
+            }
+            self.enter_lost(DeviceLostReason::Unknown, "device_loss_detection")
+        }
+
+        /// ロストへ移す本体。模擬のロスト（`simulate_device_lost`）と実際のロストの検出が共有する。
+        ///
+        /// 理由を記録し、世代を取り直し、登録された通知先を錠の外で呼んでから、世代の古い完了の callback を `Lost` で
+        /// 呼ぶ（通知が先）。重ねて呼んだときは何もせず `Ok`。`LostState::lose` が `Err` を返したときは、
+        /// それを `BackendFailure` にして返す。
+        fn enter_lost(
+            &self,
+            reason: DeviceLostReason,
+            op: &'static str,
+        ) -> Result<(), ContractError> {
+            let first = self
+                .lost
+                .lose(reason, &self.generation, &NEXT_GENERATION)
+                .map_err(|_| ContractError::BackendFailure {
+                    op,
+                    backend: BACKEND,
+                    detail: "device generation space is exhausted".into(),
+                })?;
+            if first {
+                // 錠はどちらも放してある。掃き出しに渡す世代はここで読む。
+                sweep_stale_table(
+                    &self.submissions,
+                    self.current_generation(),
+                    |callback: Callback, state| callback(state),
+                );
+            }
+            Ok(())
+        }
+
+        /// 試験専用。差し込んだエラーの値。無ければ `None`。差し込みの表の錠だけを取る。
+        #[cfg(test)]
+        fn injected_error_code(&self, buffer: &CommandBuffer) -> Option<isize> {
+            self.injected_errors
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .find(|(held, _)| Retained::as_ptr(held) == Retained::as_ptr(buffer))
+                .map(|(_, code)| *code)
         }
 
         /// 表の錠を取る。他のスレッドが panic して錠が汚れていても、表は壊れない更新だけなので中身を使う。
@@ -4774,7 +4899,7 @@ mod imp {
             }
 
             let mut subs = self.lock_submissions();
-            subs.reclaim(group_state);
+            subs.reclaim(|group| self.observe_group(group));
             let sequence = subs.next_sequence;
             let next = sequence
                 .checked_add(1)
@@ -4861,8 +4986,8 @@ mod imp {
             Self {
                 id,
                 generation: AtomicU64::new(generation),
-                #[cfg(feature = "fault-injection")]
                 lost: super::LostState::default(),
+                loss_seen: AtomicBool::new(false),
                 validation: ValidationReporter::new(),
                 ownership: DeviceOwnership::ProductIndependent,
                 adapter_name,
@@ -4895,6 +5020,8 @@ mod imp {
                 native_allocation_calls: AtomicU64::new(0),
                 #[cfg(feature = "fault-injection")]
                 gate: Arc::new(Mutex::new(GateInner::default())),
+                #[cfg(test)]
+                injected_errors: Mutex::new(Vec::new()),
             }
         }
 
@@ -4937,12 +5064,14 @@ mod imp {
         /// `generation` は呼び出した操作が読んだ今の世代。世代がこれと違う登録は、列の状態に関わらず `Lost` で呼ぶ。
         ///
         /// `submit`・`submit_many`・`poll`・`poll_ex`・`wait_blocking`・`allocate` の中で呼ぶ駆動点。本体は `drive_table`。
+        ///
+        /// 回収はロストの印を立てる分類（`observe_group`）で行う。ロストへの移しはしない（`check_not_lost` が行う）。
         fn drive_callbacks(&self, generation: u64) {
             drive_table(
                 &self.submissions,
                 generation,
                 || self.current_generation(),
-                group_state,
+                |group: &Vec<CommandBuffer>| self.observe_group(group),
                 |callback: Callback, state| callback(state),
             );
         }
@@ -4964,7 +5093,7 @@ mod imp {
             let group = {
                 let mut subs = self.lock_submissions();
                 let group = subs.pending.get(&token.sequence).cloned();
-                subs.reclaim(group_state);
+                subs.reclaim(|group| self.observe_group(group));
                 group
             };
             if let Some(group) = &group {
@@ -5310,24 +5439,8 @@ mod imp {
         /// 1 回目は理由を記録し、世代を取り直し、登録されたコールバックを錠の外で 1 回呼ぶ。2 回目以降は何もせず `Ok`。
         /// 世代の源が尽きていたら、状態を変えずに `BackendFailure` を返す。
         fn simulate_device_lost(&self, reason: DeviceLostReason) -> Result<(), ContractError> {
-            let first = self
-                .lost
-                .lose(reason, &self.generation, &NEXT_GENERATION)
-                .map_err(|_| ContractError::BackendFailure {
-                    op: "simulate_device_lost",
-                    backend: BACKEND,
-                    detail: "device generation space is exhausted".into(),
-                })?;
-            if first {
-                // device のロストのコールバックの後に、世代の古い完了の callback を `Lost` で 1 回ずつ呼ぶ。
-                // 錠はどちらも放してある。世代はここで 1 回だけ読む。
-                sweep_stale_table(
-                    &self.submissions,
-                    self.current_generation(),
-                    |callback: Callback, state| callback(state),
-                );
-            }
-            Ok(())
+            // device のロストのコールバックの後に、世代の古い完了の callback を `Lost` で 1 回ずつ呼ぶ（本体は `enter_lost`）。
+            self.enter_lost(reason, "simulate_device_lost")
         }
 
         /// 次に確定する投入の先頭に積む門を仕込む。仕込み済みなら何もしない。
@@ -5555,8 +5668,12 @@ mod imp {
             }
             let state = {
                 let mut subs = self.lock_submissions();
-                subs.reclaim_and_state_of(token.sequence, group_state)
+                subs.reclaim_and_state_of(token.sequence, |group| self.observe_group(group))
             };
+            // ロストの照らし（`check_not_lost`）。
+            if self.check_not_lost().is_err() {
+                return CompletionState::Lost;
+            }
             self.release_finished();
             self.drive_callbacks(generation);
             state
@@ -5580,8 +5697,12 @@ mod imp {
             }
             let state = {
                 let mut subs = self.lock_submissions();
-                subs.reclaim_and_state_ex_of(token.sequence, group_state)
+                subs.reclaim_and_state_ex_of(token.sequence, |group| self.observe_group(group))
             };
+            // ロストの照らし（`check_not_lost`）。
+            if self.check_not_lost().is_err() {
+                return CompletionStateEx::Lost;
+            }
             self.release_finished();
             self.drive_callbacks(generation);
             state
@@ -5647,13 +5768,21 @@ mod imp {
                 return Err(unissued_wait_error(token.sequence, last));
             }
             match timeout {
-                None => wait_result(self.wait_for_completion(token, true)),
+                None => {
+                    let done = self.wait_for_completion(token, true);
+                    // ロストの照らし（`check_not_lost`）。
+                    self.check_not_lost()?;
+                    wait_result(done)
+                }
                 Some(limit) => {
                     let started = std::time::Instant::now();
                     loop {
                         match self.poll(token) {
                             CompletionState::Pending => {}
-                            done => return wait_result(done),
+                            done => {
+                                self.check_not_lost()?;
+                                return wait_result(done);
+                            }
                         }
                         let elapsed = started.elapsed();
                         if elapsed >= limit {
@@ -12502,6 +12631,45 @@ mod imp {
         }
     }
 
+    /// 実際のロストとして扱う値の表が Metal の定数と同じ値であることの固定（TASK-192。device に触らない）。
+    #[cfg(test)]
+    mod loss_code_constant_tests {
+        use super::super::{DEVICE_LOSS_CODES, is_device_loss_code};
+        use objc2_metal::MTLCommandBufferError;
+
+        fn code(error: MTLCommandBufferError) -> isize {
+            isize::try_from(error.0).expect("fits isize")
+        }
+
+        #[test]
+        fn the_loss_codes_are_the_metal_constants() {
+            assert_eq!(
+                DEVICE_LOSS_CODES,
+                [
+                    code(MTLCommandBufferError::Timeout),
+                    code(MTLCommandBufferError::AccessRevoked),
+                    code(MTLCommandBufferError::NotPermitted),
+                    code(MTLCommandBufferError::DeviceRemoved),
+                ]
+            );
+        }
+
+        #[test]
+        fn the_other_metal_constants_are_not_loss_codes() {
+            for error in [
+                MTLCommandBufferError::None,
+                MTLCommandBufferError::Internal,
+                MTLCommandBufferError::PageFault,
+                MTLCommandBufferError::OutOfMemory,
+                MTLCommandBufferError::InvalidResource,
+                MTLCommandBufferError::Memoryless,
+                MTLCommandBufferError::StackOverflow,
+            ] {
+                assert!(!is_device_loss_code(code(error)), "{}", error.0);
+            }
+        }
+    }
+
     /// ロストの後の操作の拒否と、作り直した device の動きの device の要る試験（TASK-186 の 2/3）。
     /// ロストの通知・世代の進み方・13 の操作の拒否・自動で作り直さないこと・新しい `request` の device での
     /// 確保から読み戻しまでを、具体型の device と公開の `request` の戻りで照らす。
@@ -17167,5 +17335,63 @@ mod lost_check_tests {
             Ok(false)
         );
         assert!(state.is_lost());
+    }
+}
+
+#[cfg(test)]
+mod loss_detection_tests {
+    //! 実際のロストの検出の判定の固定（device に触らない。どの OS でも流れる。TASK-192）。
+    use super::{BufState, DEVICE_LOSS_CODES, is_device_loss_code, observe_buffer};
+    use std::cell::Cell;
+
+    #[test]
+    fn only_the_four_listed_codes_are_device_loss() {
+        let mut found = Vec::new();
+        for code in (-2..=40).chain([isize::MIN, isize::MAX]) {
+            if is_device_loss_code(code) {
+                found.push(code);
+            }
+        }
+        assert_eq!(found, vec![2, 4, 7, 11]);
+        assert_eq!(DEVICE_LOSS_CODES, [2, 4, 7, 11]);
+    }
+
+    #[test]
+    fn a_failed_buffer_with_a_loss_code_raises_the_mark() {
+        for code in DEVICE_LOSS_CODES {
+            let calls = Cell::new(0);
+            let observed = observe_buffer(true, false, || {
+                calls.set(calls.get() + 1);
+                Some(code)
+            });
+            assert_eq!(observed, (BufState::Failed, true), "{code}");
+            assert_eq!(calls.get(), 1);
+        }
+    }
+
+    #[test]
+    fn a_failed_buffer_without_a_loss_code_keeps_the_mark_down() {
+        for code in [Some(0), Some(1), Some(3), Some(8), Some(12), Some(-1), None] {
+            let calls = Cell::new(0);
+            let observed = observe_buffer(true, false, || {
+                calls.set(calls.get() + 1);
+                code
+            });
+            assert_eq!(observed, (BufState::Failed, false), "{code:?}");
+            assert_eq!(calls.get(), 1);
+        }
+    }
+
+    #[test]
+    fn the_code_is_not_read_unless_the_buffer_failed() {
+        for (completed, state) in [(true, BufState::Done), (false, BufState::Running)] {
+            let calls = Cell::new(0);
+            let observed = observe_buffer(false, completed, || {
+                calls.set(calls.get() + 1);
+                Some(2)
+            });
+            assert_eq!(observed, (state, false));
+            assert_eq!(calls.get(), 0);
+        }
     }
 }
