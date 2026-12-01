@@ -1843,6 +1843,30 @@ fn drive_table<G, C>(
     classify: impl Fn(&G) -> GroupState + Copy,
     call: impl Fn(C, CompletionState),
 ) {
+    drive_table_with(
+        table,
+        current_generation,
+        read_generation,
+        classify,
+        || {},
+        call,
+    );
+}
+
+/// `drive_table` に、分類のあと錠を放してから callback を呼ぶ前に 1 回呼ぶ `after_classify` を足したもの。
+///
+/// 分類で検出したロストを、callback を呼ぶ前にロストへ移して世代へ反映させるために使う（反映後は、取り出した
+/// callback が `run_callbacks` の世代の比べで `Lost` になる）。`after_classify` が panic しても、取り出した
+/// callback は呼び切ってから、その panic を最初に伝える。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn drive_table_with<G, C>(
+    table: &Mutex<Submissions<G, C>>,
+    current_generation: u64,
+    read_generation: impl Fn() -> u64,
+    classify: impl Fn(&G) -> GroupState + Copy,
+    after_classify: impl Fn(),
+    call: impl Fn(C, CompletionState),
+) {
     let ready = {
         let mut subs = lock_table(table);
         if subs.callbacks.is_empty() {
@@ -1850,8 +1874,15 @@ fn drive_table<G, C>(
         }
         subs.take_terminal(current_generation, classify)
     };
-    if let Some(payload) = run_callbacks(ready, read_generation, call) {
-        std::panic::resume_unwind(payload);
+    let hook = std::panic::catch_unwind(std::panic::AssertUnwindSafe(after_classify));
+    let callbacks = run_callbacks(ready, read_generation, call);
+    match (hook, callbacks) {
+        (Err(payload), Some(other)) => {
+            discard_panic(other);
+            std::panic::resume_unwind(payload);
+        }
+        (Err(payload), None) | (Ok(()), Some(payload)) => std::panic::resume_unwind(payload),
+        (Ok(()), None) => {}
     }
 }
 
@@ -3851,6 +3882,8 @@ mod imp {
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::sync::{Arc, Mutex, MutexGuard};
 
+    #[cfg(test)]
+    use super::drive_table;
     #[cfg(feature = "native-blocking-wait")]
     use super::span_of;
     use super::sweep_stale_table;
@@ -3866,7 +3899,7 @@ mod imp {
         TransferRecord, check_clear_record, check_copy_record, check_declared_operands,
         check_dispatch_args, check_handle_record, check_recorded_buffers, check_recorded_transfers,
         check_token_owner, check_unique_slots, classify_pipeline_input, classify_reflected_buffer,
-        compile_plan, drive_table, driven_generation, encode_plan, finish_all, group_state_of,
+        compile_plan, drive_table_with, driven_generation, encode_plan, finish_all, group_state_of,
         missing_required_constants, missing_required_reason, observe_buffer, precheck_submit,
         precheck_submit_many, prepare_constants, register_table, remove_issued, retire,
         split_record_segments, take_next,
@@ -4900,6 +4933,17 @@ mod imp {
 
             let mut subs = self.lock_submissions();
             subs.reclaim(|group| self.observe_group(group));
+            // 回収でロストを見たら、新しい列を確保も確定もせずにロストへ移して失敗させる。
+            if self.loss_seen.load(Ordering::Acquire) {
+                drop(subs);
+                drop(buffers);
+                self.check_not_lost()?;
+                return Err(ContractError::BackendFailure {
+                    op: "submit",
+                    backend: BACKEND,
+                    detail: "device loss observed while reclaiming".into(),
+                });
+            }
             let sequence = subs.next_sequence;
             let next = sequence
                 .checked_add(1)
@@ -5067,11 +5111,15 @@ mod imp {
         ///
         /// 回収はロストの印を立てる分類（`observe_group`）で行う。ロストへの移しはしない（`check_not_lost` が行う）。
         fn drive_callbacks(&self, generation: u64) {
-            drive_table(
+            drive_table_with(
                 &self.submissions,
                 generation,
                 || self.current_generation(),
                 |group: &Vec<CommandBuffer>| self.observe_group(group),
+                // 分類で見つけたロストを、callback を呼ぶ前に世代へ反映する（錠は放してある）。
+                || {
+                    let _ = self.enter_observed_loss();
+                },
                 |callback: Callback, state| callback(state),
             );
         }
