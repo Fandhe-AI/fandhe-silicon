@@ -29,6 +29,9 @@
 //! `query`・`query_ex` は、`request` の時点で捕捉した compute capability とホストメモリのマップの可否の属性と、
 //! 能力の表から答える（TASK-175）。
 //!
+//! 能力の表の外部メモリの 3 機能（`FEATURE_VULKAN_EXTERNAL_MEMORY_FD`・`FEATURE_VULKAN_EXTERNAL_MEMORY_WIN32`・
+//! `FEATURE_VULKAN_EXTERNAL_MEMORY_DMA_BUF`）の行は、捕捉した値を読まずに `Unsupported`・`NoApi`・根拠なしを返す（TASK-1227）。
+//!
 //! `ext-interop` のビルドでは device の作成で UUID を 1 回読み、`physical_gpu_id` が返す（TASK-197）。
 //!
 //! `CudaDevice` は検証の報告の受け口の登録を受け付けて保持し、報告は出さない（TASK-607）。
@@ -130,6 +133,8 @@ use fandhe_silicon_core::fault::FaultHooks;
 use fandhe_silicon_core::feature_key::{
     FEATURE_EXPERIMENTAL_COOPERATIVE_MATRIX, FEATURE_MAPPABLE_PRIMARY_BUFFERS, FEATURE_SHADER_F16,
     FEATURE_SHADER_FLOAT32_ATOMIC, FEATURE_SUBGROUP, FEATURE_SUBGROUP_BARRIER,
+    FEATURE_VULKAN_EXTERNAL_MEMORY_DMA_BUF, FEATURE_VULKAN_EXTERNAL_MEMORY_FD,
+    FEATURE_VULKAN_EXTERNAL_MEMORY_WIN32,
 };
 use fandhe_silicon_core::hash::sha256_u64;
 #[cfg(feature = "ext-interop")]
@@ -786,13 +791,22 @@ enum CudaRule {
     MinComputeCapability { major: i32, minor: i32 },
     /// ホストメモリのマップの可否の属性で決める。読み取りに失敗していれば `S0`。
     CanMapHostMemory,
+    /// `Unsupported`・`NoApi`・根拠なし（`NO_API_QUERY`）。捕捉した値を読まない。
+    NoApi,
 }
 
-/// compute capability がこれより低い device では、表のどの行も `Unsupported`（`NotSupported`）を返す。
+/// compute capability がこれより低い device では、`NoApi` のほかの表の行は `Unsupported`（`NotSupported`）を返す。
 const MIN_COMPUTE_CAPABILITY: (i32, i32) = (7, 5);
 
+/// `NoApi` の行が返す値。段階は `Unsupported`、理由は `NoApi`、根拠は無し。
+const NO_API_QUERY: CapabilityQuery = CapabilityQuery {
+    level: CapabilityLevel::Unsupported,
+    unsupported_reason: Some(UnsupportedReason::NoApi),
+    evidence: None,
+};
+
 /// CUDA の能力の表。行の無い鍵は `UNLISTED_FEATURE_QUERY` になる。
-static CUDA_FEATURE_TABLE: [FeatureRow<CudaRule>; 6] = [
+static CUDA_FEATURE_TABLE: [FeatureRow<CudaRule>; 9] = [
     FeatureRow {
         feature: FEATURE_EXPERIMENTAL_COOPERATIVE_MATRIX,
         rule: CudaRule::MinComputeCapability { major: 7, minor: 0 },
@@ -823,6 +837,21 @@ static CUDA_FEATURE_TABLE: [FeatureRow<CudaRule>; 6] = [
         rule: CudaRule::CanMapHostMemory,
         source: "CUDA Driver API: CU_DEVICE_ATTRIBUTE_CAN_MAP_HOST_MEMORY",
     },
+    FeatureRow {
+        feature: FEATURE_VULKAN_EXTERNAL_MEMORY_FD,
+        rule: CudaRule::NoApi,
+        source: "CUDA Driver API reference",
+    },
+    FeatureRow {
+        feature: FEATURE_VULKAN_EXTERNAL_MEMORY_WIN32,
+        rule: CudaRule::NoApi,
+        source: "CUDA Driver API reference",
+    },
+    FeatureRow {
+        feature: FEATURE_VULKAN_EXTERNAL_MEMORY_DMA_BUF,
+        rule: CudaRule::NoApi,
+        source: "CUDA Driver API reference",
+    },
 ];
 
 /// ホストメモリのマップの可否の属性の値を写す。1 は `true`、0 は `false`、読み取りの失敗とほかの値は `None`。
@@ -851,13 +880,17 @@ fn runtime_decided(supported: bool) -> CapabilityQuery {
     }
 }
 
-/// 1 つの行の規則を捕捉した値に当てる。compute capability が `MIN_COMPUTE_CAPABILITY` より低ければ、
-/// 規則によらず `Unsupported`（`NotSupported`）を返す。
+/// 1 つの行の規則を捕捉した値に当てる。`NoApi` の行は捕捉した値を読まずに `NO_API_QUERY` を返す。
+/// ほかの行は、compute capability が `MIN_COMPUTE_CAPABILITY` より低ければ、規則によらず `Unsupported`（`NotSupported`）を返す。
 fn evaluate(rule: &CudaRule, snapshot: &CapabilitySnapshot) -> CapabilityQuery {
+    if *rule == CudaRule::NoApi {
+        return NO_API_QUERY;
+    }
     if snapshot.compute_capability < MIN_COMPUTE_CAPABILITY {
         return runtime_decided(false);
     }
     match *rule {
+        CudaRule::NoApi => NO_API_QUERY,
         CudaRule::MinComputeCapability { major, minor } => {
             runtime_decided(snapshot.compute_capability >= (major, minor))
         }
@@ -14677,5 +14710,121 @@ mod kernel_param_device_tests {
                 })
             );
         });
+    }
+}
+
+/// 能力の表の外部メモリの 3 機能の行の、device に触らない試験（TASK-1227）。
+#[cfg(test)]
+mod vulkan_only_feature_tests {
+    use super::*;
+
+    const EXTERNAL_MEMORY_KEYS: [FeatureId; 3] = [
+        FEATURE_VULKAN_EXTERNAL_MEMORY_FD,
+        FEATURE_VULKAN_EXTERNAL_MEMORY_WIN32,
+        FEATURE_VULKAN_EXTERNAL_MEMORY_DMA_BUF,
+    ];
+
+    /// 3 つの鍵は、表に `NoApi` の規則の行を 1 つずつ持つ。
+    #[test]
+    fn the_three_keys_have_no_api_rows() {
+        for key in EXTERNAL_MEMORY_KEYS {
+            let rows: Vec<CudaRule> = CUDA_FEATURE_TABLE
+                .iter()
+                .filter(|row| row.feature == key)
+                .map(|row| row.rule)
+                .collect();
+            assert_eq!(rows, vec![CudaRule::NoApi], "{key:?}");
+        }
+    }
+
+    /// 3 つの鍵は、どの compute capability・属性の捕捉でも `Unsupported`・`NoApi`・根拠なしを返す。
+    #[test]
+    fn the_three_keys_are_no_api_for_every_snapshot() {
+        let expected = CapabilityQuery {
+            level: CapabilityLevel::Unsupported,
+            unsupported_reason: Some(UnsupportedReason::NoApi),
+            evidence: None,
+        };
+        for key in EXTERNAL_MEMORY_KEYS {
+            for cc in [(1, 0), (5, 3), (7, 4), (7, 5), (9, 0), (99, 9)] {
+                for map in [None, Some(false), Some(true)] {
+                    let snapshot = CapabilitySnapshot {
+                        compute_capability: cc,
+                        can_map_host_memory: map,
+                    };
+                    assert_eq!(
+                        cuda_capability_of(&snapshot, key),
+                        expected,
+                        "{key:?} {cc:?} {map:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// `NoApi` のほかの表の 6 行は、鍵と規則が変わらない。
+    #[test]
+    fn the_other_six_rows_keep_their_keys_and_rules() {
+        let rows: Vec<(FeatureId, CudaRule)> = CUDA_FEATURE_TABLE
+            .iter()
+            .filter(|row| row.rule != CudaRule::NoApi)
+            .map(|row| (row.feature, row.rule))
+            .collect();
+        assert_eq!(
+            rows,
+            vec![
+                (
+                    FEATURE_EXPERIMENTAL_COOPERATIVE_MATRIX,
+                    CudaRule::MinComputeCapability { major: 7, minor: 0 }
+                ),
+                (
+                    FEATURE_SHADER_F16,
+                    CudaRule::MinComputeCapability { major: 5, minor: 3 }
+                ),
+                (
+                    FEATURE_SUBGROUP,
+                    CudaRule::MinComputeCapability { major: 5, minor: 0 }
+                ),
+                (
+                    FEATURE_SUBGROUP_BARRIER,
+                    CudaRule::MinComputeCapability { major: 7, minor: 0 }
+                ),
+                (
+                    FEATURE_SHADER_FLOAT32_ATOMIC,
+                    CudaRule::MinComputeCapability { major: 2, minor: 0 }
+                ),
+                (FEATURE_MAPPABLE_PRIMARY_BUFFERS, CudaRule::CanMapHostMemory),
+            ]
+        );
+    }
+
+    /// `NoApi` のほかの表の 6 行は、compute capability が 7.5 より低ければ、属性によらず
+    /// `Unsupported`・`NotSupported`・`RuntimeApi` を返す。
+    #[test]
+    fn the_other_rows_are_not_supported_below_7_5() {
+        let expected = CapabilityQuery {
+            level: CapabilityLevel::Unsupported,
+            unsupported_reason: Some(UnsupportedReason::NotSupported),
+            evidence: Some(CapabilityEvidence::RuntimeApi),
+        };
+        for row in CUDA_FEATURE_TABLE
+            .iter()
+            .filter(|row| row.rule != CudaRule::NoApi)
+        {
+            for cc in [(1, 0), (5, 3), (7, 0), (7, 4)] {
+                for map in [None, Some(false), Some(true)] {
+                    let snapshot = CapabilitySnapshot {
+                        compute_capability: cc,
+                        can_map_host_memory: map,
+                    };
+                    assert_eq!(
+                        cuda_capability_of(&snapshot, row.feature),
+                        expected,
+                        "{:?} {cc:?} {map:?}",
+                        row.feature
+                    );
+                }
+            }
+        }
     }
 }

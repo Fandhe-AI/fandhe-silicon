@@ -172,3 +172,12 @@ record: commit=49185a2513f3ac9e2299c3ad9eaa3463b84ba558 documents=10 public_item
 | ------ | --------------- | -------------- |
 | 「完了の条件の確かめ（4/4）」の (1)〜(3) の出力（`--features backend-cuda --lib backend_cuda`） | `running 61 tests`・`50 passed; 0 failed; 11 ignored` → `running 76 tests`・`57 passed; 0 failed; 19 ignored; 0 measured; 13 filtered out` | `cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda` |
 | (4) の行と出力（`--features backend-cuda,test-support --lib backend_cuda`） | `running 62 tests`・`51 passed; 0 failed; 11 ignored` → `running 77 tests`・`58 passed; 0 failed; 19 ignored; 0 measured; 13 filtered out` | `cargo test -p fandhe-silicon-contract --features backend-cuda,test-support --lib backend_cuda` |
+
+## 今の値の補い（base 2de25555）
+
+記録時点の表と既存の節は書き換えない。以下は base `2de25555` に能力の表の `NoApi` の規則の 3 行を足した後の今の値（TASK-1227。[cuda-vulkan-external-memory-query](cuda-vulkan-external-memory-query.md)）。
+
+| 表の行 | 前の値 → 今の値 | 測ったコマンド |
+| ------ | --------------- | -------------- |
+| 「能力の表と問合せ（1/4）」の「表は次の 6 行」 | 6 行 → 9 行（`FEATURE_VULKAN_EXTERNAL_MEMORY_FD`・`FEATURE_VULKAN_EXTERNAL_MEMORY_WIN32`・`FEATURE_VULKAN_EXTERNAL_MEMORY_DMA_BUF` の 3 行を足した。規則は `CudaRule::NoApi`、`source` は `CUDA Driver API reference`） | `grep -n 'static CUDA_FEATURE_TABLE' crates/contract/src/backend_cuda.rs` |
+| 同じ節の「返す値」の表の 1 行目（`MIN_COMPUTE_CAPABILITY` より低い。どの行も） | どの行も → `NoApi` の規則の行を除く行。`NoApi` の規則の行は、compute capability と属性の捕捉によらず `Unsupported`・`NoApi`・根拠なし | `grep -n 'CudaRule::NoApi =>' crates/contract/src/backend_cuda.rs` |
