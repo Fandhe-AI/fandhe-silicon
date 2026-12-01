@@ -1835,7 +1835,7 @@ fn lock_table<G, C>(table: &Mutex<Submissions<G, C>>) -> MutexGuard<'_, Submissi
 ///
 /// 登録が空なら回収もしない。callback が panic しても残りを呼び切り、最後に最初の panic を
 /// `resume_unwind` で伝える（利用者の callback の panic を伝えるもので、この関数自身は panic しない）。
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg(test)]
 fn drive_table<G, C>(
     table: &Mutex<Submissions<G, C>>,
     current_generation: u64,
@@ -3882,8 +3882,6 @@ mod imp {
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::sync::{Arc, Mutex, MutexGuard};
 
-    #[cfg(test)]
-    use super::drive_table;
     #[cfg(feature = "native-blocking-wait")]
     use super::span_of;
     use super::sweep_stale_table;
@@ -5724,6 +5722,10 @@ mod imp {
             }
             self.release_finished();
             self.drive_callbacks(generation);
+            // 駆動の中の分類でロストを検出して移したなら、同じ呼び出しの戻り値も `Lost` にする。
+            if self.check_not_lost().is_err() {
+                return CompletionState::Lost;
+            }
             state
         }
 
@@ -5753,6 +5755,10 @@ mod imp {
             }
             self.release_finished();
             self.drive_callbacks(generation);
+            // 駆動の中の分類でロストを検出して移したなら、同じ呼び出しの戻り値も `Lost` にする。
+            if self.check_not_lost().is_err() {
+                return CompletionStateEx::Lost;
+            }
             state
         }
 
