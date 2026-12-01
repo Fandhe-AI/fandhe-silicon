@@ -35,3 +35,23 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan --lib backend_vu
 ```
 
 2 件が通る。
+
+## device の要る試験（2/3）
+
+どれも `#[ignore = "requires a Vulkan device"]` を付ける。
+
+| 試験 | 置き場 | 内容 |
+| ---- | ------ | ---- |
+| `operations_after_a_simulated_loss_return_device_lost_and_change_no_table` | `crates/contract/src/backend_vulkan.rs` の `lost_invalidation_device_tests` | ロストの後の `allocate`・`upload`・`download_blocking`（feature `native-blocking-wait` のビルド）・`download_async`・`copy_buffer_to_buffer`・`clear_buffer`・`dispatch_ex`・`submit`・`submit_many` が、呼んだ時点の `generation()` を載せた `DeviceLost` を返し、バッファの表・払い出した通し番号・開いている記録先の数が変わらない |
+| `poll_reports_lost_for_a_token_of_the_current_generation_after_a_simulated_loss` | 同上 | ロストの後の `poll`・`poll_ex` が、ロストの前の印と、今の世代を載せた印の両方に `Lost` を返す |
+| `public_operations_after_a_simulated_loss_return_device_lost` | `crates/contract/tests/backend_vulkan_device_lost.rs` | `Device` の口から、ロストの後の確保・転送・コピー・クリア・`dispatch`・`submit`・`submit_many`・`wait_blocking` が `DeviceLost` を返し、`poll`・`poll_ex` が `Lost` を返す |
+| `a_device_requested_again_after_a_simulated_loss_round_trips_a_copy` | 同上 | ロストの後に request し直した device の世代は前の device の世代より大きく、確保・upload・コピーの投入・読み戻しが通る。前の device は `DeviceLost` を返したままでいる |
+
+確かめ方:
+
+```sh
+cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection,native-blocking-wait --lib backend_vulkan::lost_invalidation_device_tests
+cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection,native-blocking-wait --test backend_vulkan_device_lost
+```
+
+どちらも 2 件が `ignored` と数えられる。
