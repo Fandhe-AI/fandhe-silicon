@@ -14241,3 +14241,103 @@ mod sticky_error_device_tests {
         });
     }
 }
+
+/// CUDA の device に触る、`pipeline_cache_key` の試験（TASK-538）。device の無い環境では流さない。
+#[cfg(test)]
+mod cache_key_device_tests {
+    use super::*;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    /// 各試験の上限。
+    const LIMIT: Duration = Duration::from_secs(30);
+
+    /// `body` を別のスレッドで流し、`LIMIT` を過ぎたら失敗とする。`body` の panic はそのまま送り直す。
+    fn within(body: impl FnOnce() + Send + 'static) {
+        let (sender, receiver) = mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            body();
+            let _ = sender.send(());
+        });
+        match receiver.recv_timeout(LIMIT) {
+            Ok(()) => {
+                let _ = handle.join();
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                if let Err(payload) = handle.join() {
+                    std::panic::resume_unwind(payload);
+                }
+                panic!("the test body ended without reporting");
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                panic!("the test body did not end within {LIMIT:?}")
+            }
+        }
+    }
+
+    fn device() -> CudaDevice {
+        open_device(DeviceRequest {
+            backend: BACKEND,
+            profile: Profile::ComputeOnly,
+            ownership: DeviceOwnership::ProductIndependent,
+        })
+        .expect("CUDA device")
+    }
+
+    const NOOP_C: &str = "extern \"C\" __global__ void noop() {}";
+
+    // ART-40
+    /// device が保持した版の値は、独立に問い合わせ直した値と同じで、`CudaC`・`Ptx` のキーは保持した値から組み立てた値になる。
+    /// `CudaC` のキーの `driver_version`・`compiler_version` は、問い合わせ直した値の `sha256_u64` と直に照らす。
+    /// 2 回呼んでも同じキーを返し、`CudaC` のパイプラインも作れる。キーの欄の値を 1 行ずつ出す。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn keys_follow_the_held_versions_and_are_stable() {
+        within(|| {
+            let d = device();
+            let driver = query_driver_version().map_err(|e| e.0);
+            assert_eq!(Ok(d.driver_version), driver);
+            let driver = driver.expect("cuDriverGetVersion");
+            let nvrtc = read_nvrtc_version(nvrtc_library_present(), query_nvrtc_version);
+            assert_eq!(d.nvrtc_version, nvrtc);
+            let NvrtcVersion::Known { major, minor } = nvrtc else {
+                panic!("NVRTC version: {nvrtc:?}");
+            };
+            let cuda_c = PipelineInput::CudaC {
+                source: NOOP_C,
+                entry_point: "noop",
+            };
+            let key = d.pipeline_cache_key(&cuda_c, false).expect("CudaC key");
+            assert_eq!(
+                Some(key),
+                cuda_cache_key(
+                    &cuda_c,
+                    false,
+                    d.compute_capability,
+                    d.driver_version,
+                    d.nvrtc_version
+                )
+            );
+            assert_eq!(d.pipeline_cache_key(&cuda_c, false), Some(key));
+            assert_eq!(
+                key.driver_version,
+                Some(sha256_u64(driver.to_string().as_bytes()))
+            );
+            assert_eq!(
+                key.compiler_version,
+                sha256_u64(format!("nvrtc {major}.{minor}").as_bytes())
+            );
+            let layout = BindingLayout::new(vec![]);
+            d.create_pipeline(cuda_c, &layout).expect("CudaC pipeline");
+            let ptx = PipelineInput::Ptx {
+                source: ".version 7.0\n.target sm_52\n.address_size 64\n.visible .entry noop()\n{\n\tret;\n}\n",
+                entry_point: "noop",
+            };
+            let ptx_key = d.pipeline_cache_key(&ptx, true).expect("Ptx key");
+            assert_eq!(Some(ptx_key.compiler_version), ptx_key.driver_version);
+            assert_eq!(ptx_key.driver_version, key.driver_version);
+            println!("cuda-c key: {key:?}");
+            println!("ptx key: {ptx_key:?}");
+        });
+    }
+}
