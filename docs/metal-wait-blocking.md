@@ -1,0 +1,42 @@
+# Metal の背後実装の `wait_blocking`（TASK-594）の所在と本リポの現状
+
+TASK-594 の作業のうち、所在と本リポで観測できる事実を置く。
+spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）。
+
+## 記録の所在
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-594。ポインタのみ）。内容・理由・経緯は本書に置かない。
+
+## 所在
+
+| 項目 | 事実 | 確かめ方 |
+| ---- | ---- | -------- |
+| 本体 | `crates/contract/src/backend_metal.rs` の `impl CommandQueue for MetalDevice` の `wait_blocking`（feature `native-blocking-wait`） | `grep -n 'fn wait_blocking(' crates/contract/src/backend_metal.rs` |
+| 返していない番号の判定 | 同じファイルの `Submissions::unissued_last`。0 と、次に払い出す番号以上に、最後に返した番号を返す。表は変えない | `grep -n 'fn unissued_last' crates/contract/src/backend_metal.rs` |
+| 返していない番号の値 | 同じファイルの `unissued_wait_error`。`InvalidArgument` で、文字列は要求した番号と最後に返した番号を載せる | `grep -n 'fn unissued_wait_error' crates/contract/src/backend_metal.rs` |
+| 待った後の値 | 同じファイルの `wait_result`。`Complete` は `Ok(())`、`Lost` と `Pending` は `BackendFailure`（`op` は `wait_blocking`） | `grep -n 'fn wait_result' crates/contract/src/backend_metal.rs` |
+
+## 待つ前の照らしと返す値（1/3）
+
+`wait_blocking(token, timeout)` は上の行から順に照らし、最初に当たった行の値を返す。
+
+| 入力 | 返す値 |
+| ---- | ------ |
+| ロスト済みの device | `Err(DeviceLost { generation })`（呼んだ時点の世代） |
+| 別の device の印 | `Err(DeviceMismatch)` |
+| 同じ device で世代の違う印 | `Err(DeviceLost { generation })`（印の世代） |
+| この device の `submit` が返していない番号（0 を含む） | `Err(InvalidArgument(..))`。`timeout` によらず待たずに返し、投入済みの表を変えない |
+| `timeout` が `None` | コマンドバッファの完了を待ち、その後の `poll` の値を `wait_result` で写す |
+| `timeout` が `Some(d)` | 1 ms 以下の間隔で `poll` を確かめ、`Pending` でなくなればその値を `wait_result` で写す。`Pending` のまま経過が `d` に達すれば `Err(Timeout)` |
+
+単体試験（device に触らない。どの OS でも流れる）は `crates/contract/src/backend_metal.rs` の `precheck_tests` にある。
+
+| 試験 | 照らすこと |
+| ---- | ---------- |
+| `unissued_numbers_are_zero_and_numbers_from_the_next_sequence` | 何も返していない表では 0・1・`u64::MAX` が最後の番号 0 を返す。次に払い出す番号が 4 の表では 0・4・5・`u64::MAX` が 3 を返し、1・2・3 は `None`。表の次の番号と投入済みの一覧は変わらない |
+| `the_unissued_wait_error_names_the_requested_and_last_numbers` | 要求した番号 9・最後の番号 3 の値が、2 つの番号を載せた英語の文字列の `InvalidArgument` と一致する |
+
+## 確かめ方
+
+- `cargo test -p fandhe-silicon-contract --features backend-metal,native-blocking-wait --lib backend_metal::precheck_tests`
+- `grep -n 'fn unissued_last\|fn unissued_wait_error\|fn wait_blocking(' crates/contract/src/backend_metal.rs`

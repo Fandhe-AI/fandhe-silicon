@@ -234,3 +234,7 @@ test result: ok. 159 passed; 0 failed; 0 ignored; 0 measured; 13 filtered out; f
 | `backend_metal_dispatch_execution_gate_stays_closed_outside_unit_tests` | `const DISPATCH_EXECUTION_ENABLED: bool = cfg!(test);` と、記録のある投入を拒む `commit_records` の条件の行がソースにあること |
 
 - 確かめ方: `grep -n '^fn \|^const ' crates/contract/tests/backend_metal_no_recording.rs`
+
+## 今の値の補い（base 1f31a93）
+
+記録時点の表と既存の節は書き換えない。「振る舞い」の節の `wait_blocking` の行に加えて、今のコードの `wait_blocking` は、ロスト・印の持ち主・世代の照らしの後に、この device の `submit` が返していない番号（0 を含む）を `timeout` によらず待たずに `Err(InvalidArgument(..))` で返し、投入済みの表を変えない。所在と試験は `docs/metal-wait-blocking.md`。
