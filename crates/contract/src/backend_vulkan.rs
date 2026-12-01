@@ -6197,6 +6197,102 @@ mod allocate_limit_device_tests {
     }
 }
 
+/// 模擬の OOM の後の継続の device の要る試験（TASK-328 の 2/3）。故障の差し込みのデコレータを具体型の device に
+/// 2 つかぶせ、筋書き `AllocationFails` のデコレータ越しの 3 回目の `allocate` を失敗させる（このデコレータは内側の
+/// device を呼ばずに `AllocationFailed` を返す）。失敗した呼び出しで再利用の件数と確保の回数が変わらないことと、
+/// 同じ device で `allocate`・`submit` が通ることを照らす。`wait_blocking` は 5 秒の上限つきで呼ぶ。
+#[cfg(all(test, feature = "native-blocking-wait", feature = "fault-injection"))]
+mod oom_device_tests {
+    use super::*;
+    use fandhe_silicon_core::fault::decorator::{FaultInjecting, FaultScript};
+
+    const LEN: u64 = 16;
+    const WAIT_LIMIT: Duration = Duration::from_secs(5);
+
+    fn open() -> VulkanDevice {
+        open_device(&DeviceRequest {
+            backend: BackendKind::Vulkan,
+            profile: Profile::ComputeOnly,
+            ownership: DeviceOwnership::ProductIndependent,
+        })
+        .expect("open_device")
+    }
+
+    fn rw() -> BufferUsage {
+        BufferUsage::STORAGE | BufferUsage::UPLOAD | BufferUsage::DOWNLOAD
+    }
+
+    /// 0, 1, 2, ... の `LEN` バイト。
+    fn ramp() -> Vec<u8> {
+        (0..LEN as u8).collect()
+    }
+
+    /// デコレータ越しに `LEN` バイトを確保する。
+    fn allocate_through(
+        decorator: &FaultInjecting<&VulkanDevice>,
+    ) -> Result<BufferHandle, ContractError> {
+        decorator.allocate_with(LEN, |device, byte_len| device.allocate(byte_len, rw()))
+    }
+
+    /// (解放の保留の件数, 再利用の一覧から取り出した回数, 再利用の一覧の件数, 確保の回数)。
+    ///
+    /// 錠は解放の保留の件数を読む文の中だけで持つ（`test_pool_reuse_count`・`test_pool_len` も同じ錠を取る）。
+    fn counts(device: &VulkanDevice) -> (usize, u64, usize, u64) {
+        let pending = device.lock().pending.len();
+        (
+            pending,
+            device.test_pool_reuse_count(),
+            device.test_pool_len(),
+            device.test_native_allocation_calls(),
+        )
+    }
+
+    /// 3 回目の `allocate` を差し込みで失敗させると `AllocationFailed { requested_bytes: 16 }` で、再利用の件数と
+    /// 確保の回数は変わらない。同じ device で `allocate`・`submit` は通り、写した先が元の並びと一致する。
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn the_third_allocation_fails_and_the_device_keeps_working() {
+        let device = open();
+        let pass = FaultInjecting::new(&device, FaultScript::PassThrough);
+        let oom = FaultInjecting::new(&device, FaultScript::AllocationFails);
+        let first = allocate_through(&pass).expect("first allocate");
+        assert_eq!(counts(&device), (0, 0, 0, 1));
+        device.free(first);
+        assert_eq!(counts(&device), (0, 0, 1, 1));
+        let src = allocate_through(&pass).expect("second allocate");
+        let snapshot = counts(&device);
+        assert_eq!(snapshot, (0, 1, 0, 1));
+        assert_eq!(
+            allocate_through(&oom).err(),
+            Some(ContractError::AllocationFailed {
+                requested_bytes: LEN
+            })
+        );
+        assert_eq!(counts(&device), snapshot);
+        let dst = allocate_through(&pass).expect("allocate after the failure");
+        assert_eq!(dst.size(), LEN);
+        assert_eq!(counts(&device), (0, 1, 0, 2));
+        device.upload(&src, 0, &ramp()).expect("upload");
+        let token = pass
+            .submit_with(|device| {
+                let mut encoder = device.create_encoder();
+                device.copy_buffer_to_buffer(&mut encoder, &src, 0, &dst, 0, LEN)?;
+                device.submit(encoder, &[])
+            })
+            .expect("submit");
+        assert_eq!(device.wait_blocking(token, Some(WAIT_LIMIT)), Ok(()));
+        assert_eq!(device.poll(token), CompletionState::Complete);
+        assert_eq!(
+            device.download_blocking(&dst, 0, LEN).expect("download"),
+            ramp()
+        );
+        assert_eq!(pass.submit_call_count(), 1);
+        assert_eq!(oom.submit_call_count(), 0);
+        device.free(src);
+        device.free(dst);
+    }
+}
+
 /// device に触る投入の試験（TASK-598 のポインタ）。`--ignored` を付けたときだけ走る。
 ///
 /// 非公開の欄（払い出した番号・表・開いている集合）を読むので lib の中に置く。

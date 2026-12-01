@@ -37,3 +37,31 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan --lib backend_vu
 ```
 
 2 件が `ignored` と数えられる。
+
+## 模擬の OOM の後の継続の device の要る試験（2/3）
+
+デコレータの層で失敗を差し込む試験で、device の確保の失敗の経路は通らない（`AllocationFails` のデコレータは内側の device を呼ばずに `AllocationFailed` を返す）。
+
+device に触る試験で、`#[ignore = "requires a Vulkan device"]` を付ける。device は `open_device` で作った具体型で、故障の差し込みのデコレータ `FaultInjecting` を 2 つかぶせる（筋書きが `PassThrough` のものと `AllocationFails` のもの）。確保はどれも 16 バイトで、デコレータの `allocate_with` 越しに呼ぶ。投入は `PassThrough` の `submit_with` 越しに呼ぶ。`wait_blocking` は 5 秒の上限つきで呼ぶ。
+
+`oom_device_tests` の `the_third_allocation_fails_and_the_device_keeps_working`。表の「4 つの数」は (解放の保留の件数, 再利用の一覧から取り出した回数, 再利用の一覧の件数, 確保の回数)。
+
+| 順 | 呼ぶ口 | 照らす値 |
+| -- | ------ | -------- |
+| 1 | `PassThrough` 越しに 1 回目の確保をする | 4 つの数は (0, 0, 0, 1) |
+| 2 | 1 回目のバッファを `free` する | 4 つの数は (0, 0, 1, 1) |
+| 3 | `PassThrough` 越しに 2 回目の確保をする | 4 つの数は (0, 1, 0, 1) |
+| 4 | `AllocationFails` 越しに 3 回目の確保をする | `AllocationFailed { requested_bytes: 16 }`（デコレータが内側の device を呼ばずに返す）。4 つの数は 3 と同じ |
+| 5 | `PassThrough` 越しに 4 回目の確保をする | `Ok` で、`size()` は 16。4 つの数は (0, 1, 0, 2) |
+| 6 | 2 回目のバッファに 0 から 15 の並びを `upload` し、2 回目から 4 回目へのコピーを 1 つ持つ投入をして、`wait_blocking`・`poll`・`download_blocking` を呼ぶ | `wait_blocking` は `Ok(())`、`poll` は `Complete`、4 回目のバッファの読み戻しは 0 から 15 の並びと一致する。`PassThrough` の `submit_call_count()` は 1、`AllocationFails` の `submit_call_count()` は 0 |
+
+| 項目 | 値 |
+| ---- | -- |
+| module | `oom_device_tests`（`crates/contract/src/backend_vulkan.rs`） |
+| `cfg` | `#[cfg(all(test, feature = "native-blocking-wait", feature = "fault-injection"))]` |
+
+```sh
+cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection,native-blocking-wait --lib backend_vulkan::oom_device_tests
+```
+
+1 件が `ignored` と数えられる。
