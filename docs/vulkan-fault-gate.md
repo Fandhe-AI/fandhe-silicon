@@ -208,3 +208,41 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection,
 ```
 
 2 件が `ignored` と数えられる。
+
+## 完了の条件の確かめ（6/6）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-332。ポインタのみ）。
+
+時点のコミット: `551d0aa4`
+
+`docs/spec` の gitlink: `65e105d83a3d045f75ef0249555130d4ac13f27d`
+
+| # | 確かめ | コマンド | 結果 |
+| - | ------ | -------- | ---- |
+| 1 | 試験の宣言の数 | `backend_vulkan.rs` の行頭の `#[test]`・`#[ignore`、`tests/backend_vulkan_pending_release.rs` の `#[test]`・`#[ignore` を `grep -c` で数える | 123・19・2・2 |
+| 2 | 試験の名前 | `git grep -n -E 'fn (each_held_buffer_counts_once_even_for_the_same_submission\|a_freed_copy_source_is_counted_until_the_gated_copy_completes\|reading_the_count_does_not_release_held_buffers)\(' -- crates/contract/src/backend_vulkan.rs crates/contract/tests/backend_vulkan_pending_release.rs` | 3 行（`backend_vulkan.rs` 6699・`backend_vulkan_pending_release.rs` 131・166） |
+| 3 | 口の所在 | `git grep -n 'fn pending_release_count' -- crates/contract/src/backend_vulkan.rs` | 1 行（2921。`impl MemoryOps for VulkanDevice` の中） |
+| 4 | 単体試験 | `cargo test -p fandhe-silicon-contract --features backend-vulkan --lib pending_release_count_tests` | `1 passed; 0 failed; 0 ignored`、終了コード 0 |
+| 5 | 統合の試験の宣言 | `cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection,native-blocking-wait --test backend_vulkan_pending_release` | `0 passed; 0 failed; 2 ignored`、終了コード 0 |
+| 6 | 個数テスト | `cargo test -p fandhe-silicon-contract --features backend-vulkan --test backend_vulkan_unsafe_count` | `1 passed`、終了コード 0。`block` は 44 |
+| 7 | 依存と crates の差 | `git diff --stat 8f87f662^ 551d0aa4 -- Cargo.lock deps-approved.toml crates/core \| wc -l` | 0 |
+| 8 | CI | `gh run view 46571894734 --json conclusion,headSha,jobs` | `conclusion` は `success`、`headSha` は時点のコミットの完全な SHA。`make verify (fmt + clippy + test)`・`make verify + build-profiles (macos-latest)`・`make deny (cargo-deny)` は `success` |
+
+### 出力
+
+```text
+$ grep -c '^ *#\[test\]' crates/contract/src/backend_vulkan.rs
+123
+$ grep -c '^ *#\[ignore' crates/contract/src/backend_vulkan.rs
+19
+$ grep -c '^#\[test\]' crates/contract/tests/backend_vulkan_pending_release.rs
+2
+$ grep -c '^#\[ignore' crates/contract/tests/backend_vulkan_pending_release.rs
+2
+$ (行 4) test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 101 filtered out
+$ (行 5) test result: ok. 0 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out
+$ (行 6) test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+$ (行 7) 0
+```
+
+device の要る試験は流していない。`ignored` と数えられる値だけを記録する。
