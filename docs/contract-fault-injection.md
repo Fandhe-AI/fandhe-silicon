@@ -341,3 +341,10 @@ feature `fault-injection` の下で、3 つの背後実装の module（`backend_
 ## Vulkan の `fault_hooks`（TASK-2933）
 
 `backend-vulkan` と `fault-injection` の両方を付けたビルドにある。所在と動きは [vulkan-simulated-device-lost](vulkan-simulated-device-lost.md)。
+
+## 今の値の補い（base 3ae802a0）
+
+記録時点の表と既存の節は書き換えない。
+
+- 「Metal の `fault_hooks`」で始まる節の状態の部品（理由・コールバック・世代の取り直し）は、feature `fault-injection` の無いビルドにもあり、実際のロストの検出と共有する。`simulate_device_lost` の振る舞いは変わらない。通知先の登録（`DeviceLostNotify`）は `fault-injection` の下のまま。所在は [metal-device-loss-detection](metal-device-loss-detection.md)
+- 「今の値の補い（base 1c25605）」の節の確かめ方の `grep -n 'self.check_not_lost()' crates/contract/src/backend_metal.rs` の行数は 20

@@ -2156,15 +2156,23 @@ fn check_kernel_params(
     Ok(())
 }
 
-/// `function` の `index` 番目の仮引数の大きさを driver に問う。仮引数が無ければ（`CUDA_ERROR_INVALID_VALUE`）`None`。
+/// カーネルの仮引数 1 つの、仮引数の領域の中の位置（`offset`）と大きさ（`size`）。どちらもバイト数で、仮引数の型は持たない。
+#[cfg_attr(not(test), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct KernelParam {
+    offset: usize,
+    size: usize,
+}
+
+/// `function` の `index` 番目の仮引数の位置と大きさを driver に問う。仮引数が無ければ（`CUDA_ERROR_INVALID_VALUE`）`None`。
 ///
 /// ほかの driver の失敗は `failure` が写した値（device の操作からは `CudaDevice::enter_lost_if_sticky` を先に通す）、
 /// driver に関数が無いときの panic は `BackendFailure`（`op` は `cuFuncGetParamInfo`）。
-fn kernel_param_size(
+fn kernel_param_info(
     function: &CudaFunction,
     index: usize,
     failure: impl FnOnce(cudarc::driver::sys::CUresult) -> ContractError,
-) -> Result<Option<usize>, ContractError> {
+) -> Result<Option<KernelParam>, ContractError> {
     guard_memory_panic("cuFuncGetParamInfo", || {
         let mut offset = 0_usize;
         let mut size = 0_usize;
@@ -2179,10 +2187,61 @@ fn kernel_param_size(
             )
         };
         match result {
-            cudarc::driver::sys::CUresult::CUDA_SUCCESS => Ok(Some(size)),
+            cudarc::driver::sys::CUresult::CUDA_SUCCESS => Ok(Some(KernelParam { offset, size })),
             cudarc::driver::sys::CUresult::CUDA_ERROR_INVALID_VALUE => Ok(None),
             other => Err(failure(other)),
         }
+    })
+}
+
+/// `function` の `index` 番目の仮引数の大きさを driver に問う。`kernel_param_info` の値から大きさだけを返す。
+fn kernel_param_size(
+    function: &CudaFunction,
+    index: usize,
+    failure: impl FnOnce(cudarc::driver::sys::CUresult) -> ContractError,
+) -> Result<Option<usize>, ContractError> {
+    Ok(kernel_param_info(function, index, failure)?.map(|param| param.size))
+}
+
+/// `kernel_param_info_gate` が照らす driver の版の下限（`cuDriverGetVersion` の値）。
+const KERNEL_PARAM_INFO_MIN_DRIVER: i32 = 12040;
+
+/// `collect_kernel_params` が問う番号の上限。番号 0 から、この番号を含めて問う。
+/// CUDA Programming Guide が示すカーネルの仮引数の合計の大きさの上限は 32764 バイトで、仮引数は 1 つ 1 バイト以上なので数はこれを超えない。
+const KERNEL_PARAM_QUERY_LIMIT: usize = 32764;
+
+/// 保持した driver の版を、仮引数の情報の問合せの下限と照らす。下限より前の版は `Unsupported`（`op` は `kernel_params`）。
+#[cfg_attr(not(test), allow(dead_code))]
+fn kernel_param_info_gate(driver_version: i32) -> Result<(), ContractError> {
+    if driver_version < KERNEL_PARAM_INFO_MIN_DRIVER {
+        return Err(ContractError::Unsupported {
+            op: "kernel_params",
+            backend: BACKEND,
+        });
+    }
+    Ok(())
+}
+
+/// 仮引数の位置と大きさを番号 0 から順に問い、最初に `None` が返った番号より前の値の並びを返す。device に触らない。
+///
+/// `query(i)` は i 番目の仮引数の値を返し、仮引数が無ければ `None`。`query` の失敗は、その番号で止めてそのまま返す。
+/// 番号 0 から `KERNEL_PARAM_QUERY_LIMIT` まで（上限の番号を含めて `KERNEL_PARAM_QUERY_LIMIT + 1` 回）を問うても
+/// `None` が返らなければ `BackendFailure`（`op` は `cuFuncGetParamInfo`）。
+#[cfg_attr(not(test), allow(dead_code))]
+fn collect_kernel_params(
+    mut query: impl FnMut(usize) -> Result<Option<KernelParam>, ContractError>,
+) -> Result<Vec<KernelParam>, ContractError> {
+    let mut params = Vec::new();
+    for index in 0..=KERNEL_PARAM_QUERY_LIMIT {
+        let Some(param) = query(index)? else {
+            return Ok(params);
+        };
+        params.push(param);
+    }
+    Err(ContractError::BackendFailure {
+        op: "cuFuncGetParamInfo",
+        backend: BACKEND,
+        detail: format!("the kernel reports more than {KERNEL_PARAM_QUERY_LIMIT} parameters"),
     })
 }
 
@@ -4240,6 +4299,27 @@ impl CudaDevice {
         Ok(PipelineHandle::__backend_new_with_requirements(
             id, self.id, merged,
         ))
+    }
+
+    /// `function` の仮引数の位置と大きさを、番号の順に並べて返す。
+    ///
+    /// 保持した driver の版を `kernel_param_info_gate` に照らし、仮引数の並びを `collect_kernel_params` と
+    /// `kernel_param_info` で組み立てて返す。
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn kernel_params(&self, function: &CudaFunction) -> Result<Vec<KernelParam>, ContractError> {
+        kernel_param_info_gate(self.driver_version)?;
+        guard_memory_panic("bind_to_thread", || {
+            self.driver_result(
+                "bind_to_thread",
+                self.stream.context().bind_to_thread(),
+                |e| backend_failure("bind_to_thread", e),
+            )
+        })?;
+        let failure = |code| {
+            self.enter_lost_if_sticky("cuFuncGetParamInfo", code)
+                .unwrap_or_else(|| backend_failure("cuFuncGetParamInfo", code))
+        };
+        collect_kernel_params(|index| kernel_param_info(function, index, failure))
     }
 }
 
@@ -14339,5 +14419,107 @@ mod cache_key_device_tests {
             println!("cuda-c key: {key:?}");
             println!("ptx key: {ptx_key:?}");
         });
+    }
+}
+
+/// 仮引数の情報の取り出しの、device に触らない試験（TASK-532）。
+#[cfg(test)]
+mod kernel_param_tests {
+    use super::*;
+
+    fn param(offset: usize, size: usize) -> KernelParam {
+        KernelParam { offset, size }
+    }
+
+    /// device の口 `kernel_params` の受ける値と返す値の型。
+    #[test]
+    fn the_device_entry_takes_a_function_and_returns_the_params() {
+        let _: fn(&CudaDevice, &CudaFunction) -> Result<Vec<KernelParam>, ContractError> =
+            CudaDevice::kernel_params;
+    }
+
+    /// 保持した版が 12040 より前なら `op` が `kernel_params` の `Unsupported`、12040 以上なら通す。
+    #[test]
+    fn the_gate_passes_from_driver_12040() {
+        let unsupported = Err(ContractError::Unsupported {
+            op: "kernel_params",
+            backend: BACKEND,
+        });
+        assert_eq!(kernel_param_info_gate(12039), unsupported);
+        assert_eq!(kernel_param_info_gate(0), unsupported);
+        assert_eq!(kernel_param_info_gate(-1), unsupported);
+        assert_eq!(kernel_param_info_gate(12040), Ok(()));
+        assert_eq!(kernel_param_info_gate(13000), Ok(()));
+    }
+
+    /// 番号 0 から順に問い、最初に `None` が返った番号で止める。問う回数は仮引数の数 + 1。
+    #[test]
+    fn params_are_collected_up_to_the_first_missing_index() {
+        let table = [
+            param(0, 8),
+            param(8, 8),
+            param(16, 8),
+            param(24, 4),
+            param(28, 4),
+            param(32, 4),
+        ];
+        let mut asked = Vec::new();
+        let collected = collect_kernel_params(|index| {
+            asked.push(index);
+            Ok(table.get(index).copied())
+        });
+        assert_eq!(collected, Ok(table.to_vec()));
+        assert_eq!(asked, vec![0, 1, 2, 3, 4, 5, 6]);
+
+        let mut asked = Vec::new();
+        let collected = collect_kernel_params(|index| {
+            asked.push(index);
+            Ok(None)
+        });
+        assert_eq!(collected, Ok(Vec::new()));
+        assert_eq!(asked, vec![0]);
+    }
+
+    /// 問合せの失敗は、その番号で止めてそのまま返す。
+    #[test]
+    fn a_query_failure_stops_and_is_returned_as_is() {
+        let failure = ContractError::BackendFailure {
+            op: "cuFuncGetParamInfo",
+            backend: BACKEND,
+            detail: "CUDA_ERROR_UNKNOWN".into(),
+        };
+        let mut asked = Vec::new();
+        let collected = collect_kernel_params(|index| {
+            asked.push(index);
+            if index == 1 {
+                Err(failure.clone())
+            } else {
+                Ok(Some(param(0, 8)))
+            }
+        });
+        assert_eq!(collected, Err(failure));
+        assert_eq!(asked, vec![0, 1]);
+    }
+
+    /// 番号 0 から 32764 までの 32765 回を問うても `None` が返らなければ `BackendFailure`。32764 番で `None` なら 32764 個を返す。
+    #[test]
+    fn a_kernel_past_the_query_limit_is_a_backend_failure() {
+        let mut calls = 0_usize;
+        let collected = collect_kernel_params(|_| {
+            calls += 1;
+            Ok(Some(param(0, 1)))
+        });
+        assert_eq!(
+            collected,
+            Err(ContractError::BackendFailure {
+                op: "cuFuncGetParamInfo",
+                backend: BACKEND,
+                detail: "the kernel reports more than 32764 parameters".into(),
+            })
+        );
+        assert_eq!(calls, 32765);
+
+        let collected = collect_kernel_params(|index| Ok((index < 32764).then(|| param(index, 1))));
+        assert_eq!(collected.map(|params| params.len()), Ok(32764));
     }
 }

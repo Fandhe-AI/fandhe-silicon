@@ -104,3 +104,10 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 1/3 | #13261 | #13304 |
 | 2/3 | #13262 | #13371 |
 | 3/3 | #13263 | #13374 |
+
+## 今の値の補い（base 3ae802a0）
+
+記録時点の表と既存の節は書き換えない。
+
+- 「所在」の表の `wait_result` の行の「`Lost` と `Pending` は `BackendFailure`」は、`wait_result` の値としては今も同じ。今の `wait_blocking` は、先頭の `check_not_lost` で実際のロストを見つけたとき、待たずに、移した後の世代の `Err(DeviceLost { generation })` を返す。値の表と試験は [metal-device-loss-detection](metal-device-loss-detection.md)
+- 確かめ方: `grep -n 'fn wait_blocking(' crates/contract/src/backend_metal.rs`
