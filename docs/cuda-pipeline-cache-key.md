@@ -102,9 +102,152 @@ cargo test -p fandhe-silicon-contract --features backend-cuda,fault-injection --
 
 1 本目は `0 passed; 0 failed; 1 ignored`、2 本目は `2 passed; 0 failed; 2 ignored` になる。
 
+## 完了の条件の確かめ（3/3）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-538。ポインタのみ）。
+
+時点のコミット: `522cb6de`。`docs/spec` の gitlink は `65e105d83a3d045f75ef0249555130d4ac13f27d`。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| (1) | 試験の宣言 | `522cb6de` の `backend_cuda_cache_key.rs` と `backend_cuda.rs` の `cache_key_device_tests` に `grep -c` を当てる | 出力 (1) |
+| (2) | 受け手の試験の名前 | `git grep -n` で 13 個の関数名を 1 つずつ引く | 出力 (2) |
+| (3) | 上書きの所在 | `git grep -n` で 2 つの関数名を引く | 出力 (3) |
+| (4) | device に触らない試験 | `cargo test -p fandhe-silicon-contract` の 3 つの実行 | 出力 (4) |
+| (5) | 依存と `[[test]]` の節 | `332a2778^ 522cb6de` の差と `make deps-check` の終了コード | 出力 (5) |
+| (6) | unsafe | `332a2778^` と `522cb6de` の `backend_cuda.rs` の `grep -c unsafe` と個数の試験 | 出力 (6) |
+| (7) | CI | 2/3 のマージの後の main の push の run | 出力 (7) |
+
+`332a2778^` は 1/3 の squash `332a2778` の親。(4) と (5) の `make deps-check` と (6) の個数の試験の `cargo test` は作業木で流した。
+
+出力 (1):
+
+```text
+$ git show 522cb6de:crates/contract/tests/backend_cuda_cache_key.rs | grep -c '^#\[test\]'
+4
+$ git show 522cb6de:crates/contract/tests/backend_cuda_cache_key.rs | grep -c '^#\[ignore'
+2
+$ git show 522cb6de:crates/contract/src/backend_cuda.rs | awk '/^mod cache_key_device_tests \{$/{f=1} f{print} f&&/^}$/{exit}' | grep -c '^[[:space:]]*#\[test\]'
+1
+$ git show 522cb6de:crates/contract/src/backend_cuda.rs | awk '/^mod cache_key_device_tests \{$/{f=1} f{print} f&&/^}$/{exit}' | grep -c '^[[:space:]]*#\[ignore'
+1
+```
+
+出力 (2):
+
+```text
+$ git grep -n "fn cuda_c_key_is_built_from_the_held_materials(" 522cb6de -- crates
+522cb6de:crates/contract/src/backend_cuda.rs:5758:    fn cuda_c_key_is_built_from_the_held_materials() {
+$ git grep -n "fn ptx_key_depends_only_on_the_driver_version(" 522cb6de -- crates
+522cb6de:crates/contract/src/backend_cuda.rs:5778:    fn ptx_key_depends_only_on_the_driver_version() {
+$ git grep -n "fn changing_one_material_changes_only_its_field(" 522cb6de -- crates
+522cb6de:crates/contract/src/backend_cuda.rs:5810:    fn changing_one_material_changes_only_its_field() {
+$ git grep -n "fn ptx_changing_one_material_changes_only_its_field(" 522cb6de -- crates
+522cb6de:crates/contract/src/backend_cuda.rs:5882:    fn ptx_changing_one_material_changes_only_its_field() {
+$ git grep -n "fn keys_are_none_without_the_materials_or_for_other_inputs(" 522cb6de -- crates
+522cb6de:crates/contract/src/backend_cuda.rs:5941:    fn keys_are_none_without_the_materials_or_for_other_inputs() {
+$ git grep -n "fn nvrtc_version_gate_maps_the_held_result(" 522cb6de -- crates
+522cb6de:crates/contract/src/backend_cuda.rs:5985:    fn nvrtc_version_gate_maps_the_held_result() {
+$ git grep -n "fn read_nvrtc_version_keeps_failures_without_failing(" 522cb6de -- crates
+522cb6de:crates/contract/src/backend_cuda.rs:6015:    fn read_nvrtc_version_keeps_failures_without_failing() {
+$ git grep -n "fn driver_version_failure_is_device_unavailable(" 522cb6de -- crates
+522cb6de:crates/contract/src/backend_cuda.rs:6040:    fn driver_version_failure_is_device_unavailable() {
+$ git grep -n "fn driver_version_failure_is_an_initialization_failure(" 522cb6de -- crates
+522cb6de:crates/contract/tests/backend_cuda_cache_key.rs:77:fn driver_version_failure_is_an_initialization_failure() {
+$ git grep -n "fn version_providers_check_the_request_first(" 522cb6de -- crates
+522cb6de:crates/contract/tests/backend_cuda_cache_key.rs:92:fn version_providers_check_the_request_first() {
+$ git grep -n "fn keys_follow_the_held_versions_and_are_stable(" 522cb6de -- crates
+522cb6de:crates/contract/src/backend_cuda.rs:14295:    fn keys_follow_the_held_versions_and_are_stable() {
+$ git grep -n "fn nvrtc_missing_gives_no_cuda_c_key_and_unsupported(" 522cb6de -- crates
+522cb6de:crates/contract/tests/backend_cuda_cache_key.rs:127:fn nvrtc_missing_gives_no_cuda_c_key_and_unsupported() {
+$ git grep -n "fn nvrtc_version_failure_gives_no_cuda_c_key_and_backend_failure(" 522cb6de -- crates
+522cb6de:crates/contract/tests/backend_cuda_cache_key.rs:150:fn nvrtc_version_failure_gives_no_cuda_c_key_and_backend_failure() {
+```
+
+出力 (3):
+
+```text
+$ git grep -n "fn pipeline_cache_key" 522cb6de -- crates/contract/src/backend_cuda.rs
+522cb6de:crates/contract/src/backend_cuda.rs:4161:    fn pipeline_cache_key(
+$ git grep -n "fn cuda_cache_key" 522cb6de -- crates/contract/src/backend_cuda.rs
+522cb6de:crates/contract/src/backend_cuda.rs:1271:fn cuda_cache_key(
+```
+
+出力 (4):
+
+```text
+$ cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda::tests 2>&1 | grep -E '^(running|test result:)|(cuda_c_key_is_built_from_the_held_materials|ptx_key_depends_only_on_the_driver_version|changing_one_material_changes_only_its_field|ptx_changing_one_material_changes_only_its_field|keys_are_none_without_the_materials_or_for_other_inputs|nvrtc_version_gate_maps_the_held_result|read_nvrtc_version_keeps_failures_without_failing|driver_version_failure_is_device_unavailable) \.\.\. ok$'
+running 65 tests
+test backend_cuda::tests::driver_version_failure_is_device_unavailable ... ok
+test backend_cuda::tests::cuda_c_key_is_built_from_the_held_materials ... ok
+test backend_cuda::tests::changing_one_material_changes_only_its_field ... ok
+test backend_cuda::tests::nvrtc_version_gate_maps_the_held_result ... ok
+test backend_cuda::tests::ptx_changing_one_material_changes_only_its_field ... ok
+test backend_cuda::tests::read_nvrtc_version_keeps_failures_without_failing ... ok
+test backend_cuda::tests::keys_are_none_without_the_materials_or_for_other_inputs ... ok
+test backend_cuda::tests::ptx_key_depends_only_on_the_driver_version ... ok
+test result: ok. 65 passed; 0 failed; 0 ignored; 0 measured; 103 filtered out; finished in 0.00s
+$ cargo test -p fandhe-silicon-contract --features backend-cuda,fault-injection --test backend_cuda_cache_key 2>&1 | grep -E '^(running|test result:)|\.\.\. (ok|ignored, requires a CUDA device)$'
+running 4 tests
+test nvrtc_missing_gives_no_cuda_c_key_and_unsupported ... ignored, requires a CUDA device
+test nvrtc_version_failure_gives_no_cuda_c_key_and_backend_failure ... ignored, requires a CUDA device
+test driver_version_failure_is_an_initialization_failure ... ok
+test version_providers_check_the_request_first ... ok
+test result: ok. 2 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 0.00s
+$ cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda::cache_key_device_tests 2>&1 | grep -E '^(running|test result:)|\.\.\. ignored, requires a CUDA device$'
+running 1 test
+test backend_cuda::cache_key_device_tests::keys_follow_the_held_versions_and_are_stable ... ignored, requires a CUDA device
+test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 167 filtered out; finished in 0.00s
+```
+
+出力 (5):
+
+```text
+$ git diff --stat 332a2778^ 522cb6de -- Cargo.lock deps-approved.toml Cargo.toml
+$ git diff -U0 332a2778^ 522cb6de -- crates/contract/Cargo.toml | grep '^[-+]' | grep -v -e '^+++ ' -e '^--- '
++[[test]]
++name = "backend_cuda_cache_key"
++required-features = ["backend-cuda", "fault-injection"]
++
+$ make deps-check > /dev/null 2>&1; echo "exit=$?"
+exit=0
+```
+
+出力 (6):
+
+```text
+$ git show 332a2778^:crates/contract/src/backend_cuda.rs | grep -c unsafe
+8
+$ git show 522cb6de:crates/contract/src/backend_cuda.rs | grep -c unsafe
+10
+$ cargo test -p fandhe-silicon-contract --features backend-cuda --test backend_cuda_unsafe_count 2>&1 | grep -E '^(running|test result:)'
+running 1 test
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+```
+
+出力 (7):
+
+```text
+$ gh run list --branch main --event push --commit 522cb6de401e50c1c0a1c50ccb89d4276d93ae46 --workflow ci.yml --json databaseId --jq '.[].databaseId'
+46590820407
+$ gh run view 46590820407 --json conclusion,headSha,jobs --jq '.conclusion, .headSha, (.jobs[]|select(.name|test("^make (verify|deny)"))|"\(.name): \(.conclusion)")'
+success
+522cb6de401e50c1c0a1c50ccb89d4276d93ae46
+make deny (cargo-deny): success
+make verify (fmt + clippy + test): success
+make verify + build-profiles (macos-latest): success
+$ gh run view 46590820407 --json jobs --jq '.jobs[]|select(.name=="make verify (fmt + clippy + test)")|.databaseId'
+142448117018
+$ gh run view 46590820407 --job 142448117018 --log | grep -oE 'test [a-z_:]*(keys_follow_the_held_versions_and_are_stable|nvrtc_missing_gives_no_cuda_c_key_and_unsupported|nvrtc_version_failure_gives_no_cuda_c_key_and_backend_failure) \.\.\. (ok|ignored, requires a CUDA device)' | sort | uniq -c
+      6 test backend_cuda::cache_key_device_tests::keys_follow_the_held_versions_and_are_stable ... ignored, requires a CUDA device
+      2 test nvrtc_missing_gives_no_cuda_c_key_and_unsupported ... ignored, requires a CUDA device
+      2 test nvrtc_version_failure_gives_no_cuda_c_key_and_backend_failure ... ignored, requires a CUDA device
+```
+
 ## 段
 
 | 段 | 内容 | Issue |
 | -- | ---- | ----- |
 | 1/3 | 版の問合せの保持と pipeline_cache_key の上書きを実装する | #13318 |
 | 2/3 | キャッシュキーの device の要る試験を ignore 付きで足す | #13320 |
+| 3/3 | 完了の条件の確かめ | #13321 |
