@@ -17,6 +17,8 @@
 //! 確保して永続にマップした領域を読み書きし、解放したバッファは同期的にゼロ化してから再利用の一覧へ回す。
 //! コピー・クリアで最後に使った投入が終わっていないバッファは、`upload`・`download_blocking` を拒み、解放（ゼロ化と再利用の
 //! 一覧への回し）をその投入が終わるまで保留する（TASK-618 のポインタ。説明は `docs/vulkan-copy-clear.md`）。
+//! `pending_release_count` は解放を保留しているバッファの数を返し、呼ぶだけでは回収しない（TASK-332 のポインタ。説明は
+//! `docs/vulkan-fault-gate.md`）。
 //! 確保の上限 `max_buffer_bytes` は `request` の中で 1 回だけ捕捉する（TASK-327 のポインタ。説明は `docs/vulkan-buffer-pool.md`）。
 //!
 //! 記録先は device ごとの開いている表で持ち、記録先ごとにバッファのコピー・クリアの記録の列を持つ。`submit` は、投入済みの表を
@@ -2911,6 +2913,13 @@ impl MemoryOps for VulkanDevice {
             }
             _ => self.retire(&mut buffers, entry),
         }
+    }
+
+    /// 解放を保留しているバッファの数を返す。
+    ///
+    /// 数えるのは `free` が保留したバッファで、回収の点で保留から外れるまで数える。呼ぶだけでは回収しない（TASK-332）。
+    fn pending_release_count(&self) -> Option<u64> {
+        Some(u64::try_from(self.lock().pending.len()).unwrap_or(u64::MAX))
     }
 }
 
@@ -6677,5 +6686,26 @@ mod gate_device_tests {
         let start = Instant::now();
         drop(device);
         assert!(start.elapsed() < GATE_EXPIRY / 2);
+    }
+}
+
+/// 解放の保留の数の数え方の、device に触らない試験（TASK-332 のポインタ）。
+#[cfg(test)]
+mod pending_release_count_tests {
+    use super::*;
+
+    /// 同じ投入に使ったバッファも 1 つずつ数え、終わった投入の分だけ減る。
+    #[test]
+    fn each_held_buffer_counts_once_even_for_the_same_submission() {
+        let mut pending = PendingReleases::<char>::default();
+        pending.push(7, 'a');
+        pending.push(7, 'b');
+        pending.push(8, 'c');
+        assert_eq!(pending.len(), 3);
+        assert_eq!(
+            pending.take_finished(|sequence| sequence == 8),
+            vec!['a', 'b']
+        );
+        assert_eq!(pending.len(), 1);
     }
 }
