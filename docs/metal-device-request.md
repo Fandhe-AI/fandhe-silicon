@@ -238,3 +238,10 @@ test result: ok. 159 passed; 0 failed; 0 ignored; 0 measured; 13 filtered out; f
 ## 今の値の補い（base 1f31a93）
 
 記録時点の表と既存の節は書き換えない。「振る舞い」の節の `wait_blocking` の行に加えて、今のコードの `wait_blocking` は、ロスト・印の持ち主・世代の照らしの後に、この device の `submit` が返していない番号（0 を含む）を `timeout` によらず待たずに `Err(InvalidArgument(..))` で返し、投入済みの表を変えない。所在と試験は `docs/metal-wait-blocking.md`。
+
+## 今の値の補い（base 3ae802a0）
+
+記録時点の表と既存の節は書き換えない。
+
+- `poll_ex` の「`Error` で終わった列（失敗の集合にある番号を含む）は `RuntimeError`」は、エラーの値がロストとして扱う 4 つ（2・4・7・11）のどれでもない投入の値。その 4 つの値で終わった投入を先頭の照らしで見つけた `poll_ex` は、device をロストへ移して `Lost` を返す。`poll` は今までどおり `Lost`。値の表と試験は [metal-device-loss-detection](metal-device-loss-detection.md)
+- 確かめ方: `grep -n 'const DEVICE_LOSS_CODES' crates/contract/src/backend_metal.rs`
