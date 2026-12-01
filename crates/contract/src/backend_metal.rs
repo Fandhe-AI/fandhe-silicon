@@ -13003,6 +13003,250 @@ mod imp {
             );
         }
     }
+    /// 実際のロストの検出の差し込みの device の要る試験（TASK-192 の 2/3）。
+    /// 投入のコマンドバッファに試験のビルドだけの差し込みでエラーの値を持たせ、検出の経路が値を受けたときの通知の回数・
+    /// 世代・その後の操作の値・通知と完了の callback の順・ロストでない値の扱いを、具体型の device で照らす。
+    #[cfg(all(test, feature = "native-blocking-wait", feature = "fault-injection"))]
+    mod loss_detection_device_tests {
+        use super::super::DEVICE_LOSS_CODES;
+        use super::*;
+        use fandhe_silicon_core::fault::{HookFault, inject};
+        use objc2_metal::MTLCommandBufferError;
+        use std::time::Duration;
+
+        const LEN: u64 = 64;
+
+        type Log = Arc<Mutex<Vec<String>>>;
+
+        fn new_device() -> MetalDevice {
+            let device = MTLCreateSystemDefaultDevice().expect("default device");
+            let queue = device.newCommandQueue().expect("queue");
+            MetalDevice::new(
+                __backend_next_device_id().expect("id"),
+                take_next(&NEXT_GENERATION).expect("generation"),
+                String::new(),
+                LimitsTable {
+                    max_buffer_bytes: 1 << 20,
+                    max_dispatch_dims: [u32::MAX; 3],
+                    max_texture_size: MAX_TEXTURE_SIZE,
+                },
+                device,
+                queue,
+            )
+        }
+
+        fn rw() -> BufferUsage {
+            BufferUsage::STORAGE | BufferUsage::UPLOAD | BufferUsage::DOWNLOAD
+        }
+
+        /// ロストの通知と完了の callback が受けた値を、呼ばれた順に 1 つの列へ溜める。
+        fn log_losses(device: &MetalDevice) -> Log {
+            let log: Log = Arc::default();
+            let sink = Arc::clone(&log);
+            DeviceLostNotify::set_lost_callback(
+                device,
+                Box::new(move |reason| sink.lock().unwrap().push(format!("lost {reason:?}"))),
+            );
+            log
+        }
+
+        fn entries(log: &Log) -> Vec<String> {
+            log.lock().unwrap().clone()
+        }
+
+        /// 記録の無い投入を 1 つ流す。
+        fn submit_empty(device: &MetalDevice) -> SubmitToken {
+            device.submit(device.create_encoder(), &[]).expect("submit")
+        }
+
+        /// `token` の投入の未回収の列の全部のコマンドバッファに、エラーの値 `code` を持たせる。
+        fn inject_code(device: &MetalDevice, token: SubmitToken, code: isize) {
+            let subs = device.lock_submissions();
+            let group = subs
+                .pending
+                .get(&token.sequence)
+                .expect("the submission is still in the table");
+            let mut injected = device.injected_errors.lock().unwrap();
+            for buffer in group {
+                injected.push((buffer.clone(), code));
+            }
+        }
+
+        /// 新しい device に、通知の列・確保したバッファ・差し込んだ投入の印・差し込む前の世代を用意する。
+        fn prepared(code: isize) -> (MetalDevice, Log, BufferHandle, SubmitToken, u64) {
+            let device = new_device();
+            let log = log_losses(&device);
+            let buffer = device.allocate(LEN, rw()).expect("allocate");
+            let token = submit_empty(&device);
+            inject_code(&device, token, code);
+            let before = device.generation();
+            (device, log, buffer, token, before)
+        }
+
+        fn lost_at(generation: u64) -> Option<ContractError> {
+            Some(ContractError::DeviceLost { generation })
+        }
+
+        // DEV-144
+        /// ロストの 4 つの値のどれでも、`poll_ex` が `Lost` を返し、通知が `Unknown` で 1 回呼ばれ、世代が 1 回進む。
+        /// その後の操作は進んだ世代の `DeviceLost`（`poll`・`poll_ex` は `Lost`）で、繰り返しても通知と世代は変わらない。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn each_loss_code_notifies_once_and_later_operations_are_lost() {
+            for code in DEVICE_LOSS_CODES {
+                let (device, log, buffer, token, before) = prepared(code);
+                assert_eq!(device.poll_ex(token), CompletionStateEx::Lost, "{code}");
+                let after = device.generation();
+                assert!(after > before, "{code}");
+                for _ in 0..2 {
+                    assert_eq!(device.allocate(LEN, rw()).err(), lost_at(after), "{code}");
+                    assert_eq!(device.upload(&buffer, 0, &[1; 4]).err(), lost_at(after));
+                    assert_eq!(
+                        device.download_blocking(&buffer, 0, 4).err(),
+                        lost_at(after)
+                    );
+                    assert_eq!(
+                        device.submit(device.create_encoder(), &[]).err(),
+                        lost_at(after)
+                    );
+                    assert_eq!(device.wait_blocking(token, None).err(), lost_at(after));
+                    assert_eq!(device.poll(token), CompletionState::Lost);
+                    assert_eq!(device.poll_ex(token), CompletionStateEx::Lost);
+                }
+                assert_eq!(device.generation(), after, "{code}");
+                assert_eq!(entries(&log), vec!["lost Unknown".to_string()], "{code}");
+                device.free(buffer);
+            }
+        }
+
+        /// 検出する入口ごとに、その呼び出し自身がロストへ移し、進んだ世代の値（`poll`・`poll_ex` は `Lost`、
+        /// ほかは `DeviceLost`）を返し、通知が 1 回呼ばれる。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn each_entry_point_that_observes_the_loss_moves_the_device() {
+            let entry_points = [
+                "poll",
+                "poll_ex",
+                "wait_blocking(None)",
+                "wait_blocking(Some)",
+                "allocate",
+                "upload",
+                "submit",
+            ];
+            for entry in entry_points {
+                let (device, log, buffer, token, before) =
+                    prepared(isize::try_from(MTLCommandBufferError::Timeout.0).unwrap());
+                let returned_lost = match entry {
+                    "poll" => device.poll(token) == CompletionState::Lost,
+                    "poll_ex" => device.poll_ex(token) == CompletionStateEx::Lost,
+                    "wait_blocking(None)" => {
+                        device.wait_blocking(token, None).err() == lost_at(device.generation())
+                    }
+                    "wait_blocking(Some)" => {
+                        device
+                            .wait_blocking(token, Some(Duration::from_secs(5)))
+                            .err()
+                            == lost_at(device.generation())
+                    }
+                    "allocate" => device.allocate(LEN, rw()).err() == lost_at(device.generation()),
+                    "upload" => {
+                        device.upload(&buffer, 0, &[1; 4]).err() == lost_at(device.generation())
+                    }
+                    _ => {
+                        device.submit(device.create_encoder(), &[]).err()
+                            == lost_at(device.generation())
+                    }
+                };
+                assert!(returned_lost, "{entry}");
+                assert!(device.generation() > before, "{entry}");
+                assert_eq!(entries(&log), vec!["lost Unknown".to_string()], "{entry}");
+            }
+        }
+
+        /// ロストでない値と値の無い失敗は、ロストへ移さない。`poll_ex` は `RuntimeError`、`poll` は `Lost`、
+        /// `wait_blocking` は `BackendFailure` で、世代は変わらず通知は呼ばれず、その後の確保と投入の待ちは通る。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn a_code_that_is_not_a_loss_keeps_the_device_usable() {
+            for code in [0, 1, 3, 8, 9, 10, 12, 99] {
+                let (device, log, buffer, token, before) = prepared(code);
+                assert_eq!(
+                    device.poll_ex(token),
+                    CompletionStateEx::RuntimeError,
+                    "{code}"
+                );
+                assert_eq!(device.poll(token), CompletionState::Lost, "{code}");
+                assert!(
+                    matches!(
+                        device.wait_blocking(token, None),
+                        Err(ContractError::BackendFailure { .. })
+                    ),
+                    "{code}"
+                );
+                assert_eq!(device.generation(), before, "{code}");
+                assert!(entries(&log).is_empty(), "{code}");
+                let other = device.allocate(LEN, rw()).expect("allocate");
+                let next = submit_empty(&device);
+                assert_eq!(device.wait_blocking(next, None), Ok(()), "{code}");
+                device.free(other);
+                device.free(buffer);
+            }
+        }
+
+        /// 検出でロストへ移すと、ロストの通知が先に呼ばれ、その後に、呼ばれていない完了の callback が `Lost` で
+        /// 1 回呼ばれる。門を開けて完了させても、callback は重ねて呼ばれない。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn the_notice_comes_before_the_pending_completion_callback() {
+            let device = new_device();
+            let log = log_losses(&device);
+            let src = device.allocate(LEN, rw()).expect("allocate");
+            let dst = device.allocate(LEN, rw()).expect("allocate");
+            assert_eq!(inject(device.fault_hooks(), HookFault::ArmGate), Ok(()));
+            let mut enc = device.create_encoder();
+            device
+                .copy_buffer_to_buffer(&mut enc, &src, 0, &dst, 0, LEN)
+                .expect("copy");
+            let gated = device.submit(enc, &[]).expect("submit");
+            let sink = Arc::clone(&log);
+            device.on_complete(
+                gated,
+                Box::new(move |state| sink.lock().unwrap().push(format!("complete {state:?}"))),
+            );
+            let failing = submit_empty(&device);
+            inject_code(
+                &device,
+                failing,
+                isize::try_from(MTLCommandBufferError::AccessRevoked.0).unwrap(),
+            );
+            assert_eq!(device.poll(failing), CompletionState::Lost);
+            assert_eq!(
+                entries(&log),
+                vec!["lost Unknown".to_string(), "complete Lost".to_string()]
+            );
+            assert_eq!(inject(device.fault_hooks(), HookFault::OpenGate), Ok(()));
+            assert_eq!(device.poll(gated), CompletionState::Lost);
+            assert_eq!(entries(&log).len(), 2);
+        }
+
+        /// 検出でロストへ移した device を `Device::destroy` で壊しても、`Drop` で落としても、通知は重ねて呼ばれない。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn destroying_or_dropping_after_a_detected_loss_does_not_notify_again() {
+            let code = isize::try_from(MTLCommandBufferError::DeviceRemoved.0).unwrap();
+            let (device, log, buffer, token, _) = prepared(code);
+            assert_eq!(device.poll(token), CompletionState::Lost);
+            device.free(buffer);
+            Device::destroy(Box::new(device));
+            assert_eq!(entries(&log), vec!["lost Unknown".to_string()]);
+
+            let (device, log, buffer, token, _) = prepared(code);
+            assert_eq!(device.poll(token), CompletionState::Lost);
+            device.free(buffer);
+            drop(device);
+            assert_eq!(entries(&log), vec!["lost Unknown".to_string()]);
+        }
+    }
 }
 
 #[cfg(target_os = "macos")]
