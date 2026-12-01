@@ -4303,12 +4303,10 @@ impl CudaDevice {
 
     /// `function` の仮引数の位置と大きさを、番号の順に並べて返す。
     ///
-    /// 最初に模擬のロストを照らし、保持した driver の版を `kernel_param_info_gate` に照らし、仮引数の並びを `collect_kernel_params` と
+    /// 保持した driver の版を `kernel_param_info_gate` に照らし、仮引数の並びを `collect_kernel_params` と
     /// `kernel_param_info` で組み立てて返す。
     #[cfg_attr(not(test), allow(dead_code))]
     fn kernel_params(&self, function: &CudaFunction) -> Result<Vec<KernelParam>, ContractError> {
-        let _deliver = self.lost_delivery();
-        self.check_not_lost()?;
         kernel_param_info_gate(self.driver_version)?;
         guard_memory_panic("bind_to_thread", || {
             self.driver_result(
