@@ -84,8 +84,27 @@ cargo test -p fandhe-silicon-contract --features backend-cuda,fault-injection --
 cargo test -p fandhe-silicon-contract --features backend-cuda --test backend_cuda_unsafe_count
 ```
 
+## device の要る試験（2/3）
+
+どれも `#[ignore = "requires a CUDA device"]` が付き、本体を別のスレッドで流して 30 秒で打ち切る。
+版の値の期待は、device を作った後に `cuDriverGetVersion` と `nvrtcVersion` を問い合わせ直した値から作る。
+
+| 試験 | 入口 | 照らす値 |
+| ---- | ---- | -------- |
+| `backend_cuda.rs` の `cache_key_device_tests::keys_follow_the_held_versions_and_are_stable` | `open_device` で作った device | 保持した driver の版が `cuDriverGetVersion` を呼び直した値と等しく、保持した NVRTC の結果が問い合わせ直した結果と等しく、版を持つ。`CudaC` のキーの `driver_version` が呼び直した値の 10 進の文字列の `sha256_u64` の `Some`、`compiler_version` が `nvrtc <major>.<minor>` の `sha256_u64`。`CudaC` のキーが保持した値から `cuda_cache_key` で組み立てた値と等しく、2 回呼んでも同じ。`CudaC` のパイプラインが作れる。`Ptx` のキーの `compiler_version` が `driver_version` の欄と同じ値で、`driver_version` の欄が `CudaC` のキーと同じ。2 つのキーを 1 行ずつ出す |
+| `backend_cuda_cache_key.rs` の `nvrtc_missing_gives_no_cuda_c_key_and_unsupported` | `CudaNvrtcMissingProvider::request` | `CudaC` のキーが `None`、`Ptx` のキーが `Some`、`CudaC` の `create_pipeline` が `op` が `create_pipeline` の `Unsupported` |
+| `backend_cuda_cache_key.rs` の `nvrtc_version_failure_gives_no_cuda_c_key_and_backend_failure` | `CudaNvrtcVersionFailsProvider::request` | `CudaC` のキーが `None`、`Ptx` のキーが `Some`、`CudaC` の `create_pipeline` が `op` が `nvrtcVersion`・`detail` が `NVRTC_ERROR_INTERNAL_ERROR` の `BackendFailure` |
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda::cache_key_device_tests
+cargo test -p fandhe-silicon-contract --features backend-cuda,fault-injection --test backend_cuda_cache_key
+```
+
+1 本目は `0 passed; 0 failed; 1 ignored`、2 本目は `2 passed; 0 failed; 2 ignored` になる。
+
 ## 段
 
 | 段 | 内容 | Issue |
 | -- | ---- | ----- |
 | 1/3 | 版の問合せの保持と pipeline_cache_key の上書きを実装する | #13318 |
+| 2/3 | キャッシュキーの device の要る試験を ignore 付きで足す | #13320 |
