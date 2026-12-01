@@ -65,3 +65,119 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection,
 ```
 
 1 件が `ignored` と数えられる。
+
+## 完了の条件の確かめ（3/3）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-328。ポインタのみ）。
+
+時点のコミット: `a0115d38`。`docs/spec` の gitlink は `65e105d83a3d045f75ef0249555130d4ac13f27d`。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| (1) | 試験の宣言 | `allocate_limit_device_tests`・`oom_device_tests` の module の中の行頭の `#[test]`・`#[ignore` を `grep -c` で数える | 下の出力 (1) |
+| (2) | 試験の名前 | `git grep -n` で 3 つの試験の関数を 1 つずつ引く | 下の出力 (2) |
+| (3) | 確保の回数と上限の検査の所在 | `git grep -n -F` で `self.native_allocation_calls.fetch_add(1, Ordering::SeqCst);`・`fn test_native_allocation_calls(&self) -> u64 {`・`validate_allocation_size(byte_len, self.limits.max_buffer_bytes)?;` を 1 つずつ引く | 下の出力 (3) |
+| (4) | 試験の実行（device の要る試験の `ignored` の数） | `--lib backend_vulkan::allocate_limit_device_tests`・`--lib backend_vulkan::oom_device_tests`・`--test backend_vulkan_unsafe_count` を流す | 下の出力 (4) |
+| (5) | 依存 0 | 1/3・2/3 の squash ごとに、その親との `Cargo.lock`・`deps-approved.toml`・`Cargo.toml`・`crates/contract/Cargo.toml`・`crates/core` の差分、`make deps-check` | 下の出力 (5) |
+| (6) | unsafe の数 | 1/3・2/3 の squash ごとに、その親と squash の `backend_vulkan.rs` の `unsafe` の行数、HEAD の `backend_vulkan_unsafe_count.rs` の `block` | 下の出力 (6) |
+| (7) | CI | 時点のコミットの main の push の run のジョブの conclusion と headSha、`verify` のログの 3 本の `ignored` の行 | 下の出力 (7) |
+
+(5)・(6) の 1/3・2/3 の squash は、`git log --grep` で件名から引いたコミット。
+
+出力 (1):
+
+```text
+$ git show HEAD:crates/contract/src/backend_vulkan.rs | awk '/^mod allocate_limit_device_tests \{$/{f=1} f{print} f&&/^}$/{exit}' | grep -c '^[[:space:]]*#\[test\]'
+2
+$ git show HEAD:crates/contract/src/backend_vulkan.rs | awk '/^mod allocate_limit_device_tests \{$/{f=1} f{print} f&&/^}$/{exit}' | grep -c '^[[:space:]]*#\[ignore'
+2
+$ git show HEAD:crates/contract/src/backend_vulkan.rs | awk '/^mod oom_device_tests \{$/{f=1} f{print} f&&/^}$/{exit}' | grep -c '^[[:space:]]*#\[test\]'
+1
+$ git show HEAD:crates/contract/src/backend_vulkan.rs | awk '/^mod oom_device_tests \{$/{f=1} f{print} f&&/^}$/{exit}' | grep -c '^[[:space:]]*#\[ignore'
+1
+```
+
+出力 (2):
+
+```text
+$ git grep -n "fn one_byte_over_the_limit_is_rejected_without_the_native_call(" -- crates/contract/src/backend_vulkan.rs
+crates/contract/src/backend_vulkan.rs:6173:    fn one_byte_over_the_limit_is_rejected_without_the_native_call() {
+$ git grep -n "fn a_rejected_allocation_leaves_the_next_one_at_the_limit_working(" -- crates/contract/src/backend_vulkan.rs
+crates/contract/src/backend_vulkan.rs:6186:    fn a_rejected_allocation_leaves_the_next_one_at_the_limit_working() {
+$ git grep -n "fn the_third_allocation_fails_and_the_device_keeps_working(" -- crates/contract/src/backend_vulkan.rs
+crates/contract/src/backend_vulkan.rs:6254:    fn the_third_allocation_fails_and_the_device_keeps_working() {
+```
+
+出力 (3):
+
+```text
+$ git grep -n -F "self.native_allocation_calls.fetch_add(1, Ordering::SeqCst);" -- crates/contract/src/backend_vulkan.rs
+crates/contract/src/backend_vulkan.rs:2835:                self.native_allocation_calls.fetch_add(1, Ordering::SeqCst);
+$ git grep -n -F "fn test_native_allocation_calls(&self) -> u64 {" -- crates/contract/src/backend_vulkan.rs
+crates/contract/src/backend_vulkan.rs:3408:    fn test_native_allocation_calls(&self) -> u64 {
+$ git grep -n -F "validate_allocation_size(byte_len, self.limits.max_buffer_bytes)?;" -- crates/contract/src/backend_vulkan.rs
+crates/contract/src/backend_vulkan.rs:2806:        validate_allocation_size(byte_len, self.limits.max_buffer_bytes)?;
+```
+
+出力 (4):
+
+```text
+$ cargo test -p fandhe-silicon-contract --features backend-vulkan --lib backend_vulkan::allocate_limit_device_tests
+test result: ok. 0 passed; 0 failed; 2 ignored; 0 measured; 104 filtered out; finished
+$ cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection,native-blocking-wait --lib backend_vulkan::oom_device_tests
+test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 140 filtered out; finished
+$ cargo test -p fandhe-silicon-contract --features backend-vulkan --test backend_vulkan_unsafe_count
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished
+```
+
+出力 (5):
+
+```text
+$ P1=$(git log --format=%H --grep='TASK-328 の 1/3' HEAD)
+$ P2=$(git log --format=%H --grep='TASK-328 の 2/3' HEAD)
+$ git log --format=%H --grep='TASK-328 の 1/3' HEAD | wc -l
+1
+$ git log --format=%H --grep='TASK-328 の 2/3' HEAD | wc -l
+1
+$ git diff --stat "$P1^" "$P1" -- Cargo.lock deps-approved.toml Cargo.toml crates/contract/Cargo.toml crates/core
+$ git diff --stat "$P2^" "$P2" -- Cargo.lock deps-approved.toml Cargo.toml crates/contract/Cargo.toml crates/core
+$ make deps-check
+終了コード 0
+```
+
+出力 (6):
+
+```text
+$ git show "$P1^":crates/contract/src/backend_vulkan.rs | grep -c unsafe
+45
+$ git show "$P1":crates/contract/src/backend_vulkan.rs | grep -c unsafe
+45
+$ git show "$P2^":crates/contract/src/backend_vulkan.rs | grep -c unsafe
+45
+$ git show "$P2":crates/contract/src/backend_vulkan.rs | grep -c unsafe
+45
+$ git show HEAD:crates/contract/tests/backend_vulkan_unsafe_count.rs | grep 'block:'
+            block: 44,
+```
+
+出力 (7):
+
+```text
+$ gh run view 46689158719 --json conclusion,headSha,jobs --jq '"\(.conclusion) \(.headSha)", (.jobs[]|select(.name=="make verify (fmt + clippy + test)" or .name=="make verify + build-profiles (macos-latest)" or .name=="make deny (cargo-deny)")|"\(.name) \(.conclusion)")'
+success a0115d38e66b6543ec2a421471b659310a15a6df
+make deny (cargo-deny) success
+make verify (fmt + clippy + test) success
+make verify + build-profiles (macos-latest) success
+$ gh run view 46689158719 --job 142791422590 --log | grep -oE '(allocate_limit_device_tests|oom_device_tests)::[a-z_]+ \.\.\. ignored, requires a Vulkan device' | sort | uniq -c
+      7 allocate_limit_device_tests::a_rejected_allocation_leaves_the_next_one_at_the_limit_working ... ignored, requires a Vulkan device
+      7 allocate_limit_device_tests::one_byte_over_the_limit_is_rejected_without_the_native_call ... ignored, requires a Vulkan device
+      2 oom_device_tests::the_third_allocation_fails_and_the_device_keeps_working ... ignored, requires a Vulkan device
+```
+
+## 段
+
+| 段 | 内容 | Issue |
+| -- | ---- | ----- |
+| 1/3 | 上限の確保の device の要る試験を ignore 付きで足す | #14465 |
+| 2/3 | 模擬の OOM の後の継続の device の要る試験を ignore 付きで足す | #14466 |
+| 3/3 | 完了の条件の確かめ | #14467 |
