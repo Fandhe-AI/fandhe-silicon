@@ -4155,8 +4155,8 @@ impl ComputeOps for CudaDevice {
         self.create_pipeline_requiring(input, layout, requirements)
     }
 
-    /// `CudaC`・`Ptx` でキーを返し、ほかの入力は `None`。device の作成で保持した compute capability と版の値から
-    /// `cuda_cache_key` で組み立て、CUDA の API を呼ばない。パイプラインは作らない。
+    /// `CudaC`・`Ptx` でキーを返し、ほかの入力は `None`。device の作成で保持した compute capability と版の値を
+    /// `cuda_cache_key` に渡す。パイプラインは作らない。
     /// NVRTC の版を保持していない device の `CudaC` は `None` で、同じ device の `CudaC` の `create_pipeline` も失敗を返す。
     fn pipeline_cache_key(
         &self,
@@ -5729,8 +5729,8 @@ mod tests {
         minor: 0,
     };
 
-    // 書式に依る欄の期待の値。実装の式を使わず、材料の文字列の sha256 の先頭 8 バイトを big endian で読んだ値を
-    // 別に計算して書いた（`sha256_u64(b"abc")` が `0xba7816bf8f01cfea` になるのと同じ読み方）。
+    // 書式に依る欄の期待の値。材料の文字列の sha256 の先頭 8 バイトを big endian で読んだ値（`sha256_u64(b"abc")` が
+    // `0xba7816bf8f01cfea` になるのと同じ読み方）。
     /// `nvrtc 13.0` の `sha256_u64`。
     const H_NVRTC_13_0: u64 = 0x8aa4_85cf_552d_1fb3;
     /// `nvrtc 12.9` の `sha256_u64`。
