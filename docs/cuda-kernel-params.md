@@ -17,6 +17,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 並びの組み立て | 非公開の関数 `collect_kernel_params`。device にも CUDA の API にも触らない | 同左 |
 | device の口 | `CudaDevice` の非公開のメソッド `kernel_params`。関数を受け、保持した driver の版を `kernel_param_info_gate` に照らし、仮引数の並びを返す | 同左 |
 | device に触らない試験 | `backend_cuda.rs` の `kernel_param_tests` module の 5 本 | 下の「確かめ方」 |
+| device の要る試験 | `backend_cuda.rs` の `kernel_param_device_tests` module の 4 本 | 下の「device の要る試験（2/3）」 |
 
 ## 仮引数の位置と大きさの取り出し（1/3）
 
@@ -55,8 +56,28 @@ cargo test -p fandhe-silicon-contract --features backend-cuda --test backend_cud
 
 1 本目は `5 passed; 0 failed; 0 ignored` になる。
 
+## device の要る試験（2/3）
+
+どれも `#[ignore = "requires a CUDA device"]` が付き、本体を別のスレッドで流して 30 秒で打ち切る。
+`CudaC` の入力で、slot を 0 から仮引数の数だけ並べた配置のパイプラインを `create_pipeline` で作り、パイプラインの表に置いた関数を `kernel_params` に渡す。
+
+| 試験 | 入口名 | 照らす並び（`offset`・`size`） |
+| ---- | ------ | ------------------------------ |
+| `kernel_param_device_tests::gemm_params_are_three_buffers_and_three_u32` | `gemm_main` | (0, 8)・(8, 8)・(16, 8)・(24, 4)・(28, 4)・(32, 4) |
+| `kernel_param_device_tests::relu_params_are_two_buffers_and_one_u32` | `elementwise_relu_main` | (0, 8)・(8, 8)・(16, 4) |
+| `kernel_param_device_tests::topk_params_are_three_buffers_and_two_u32` | `topk_partial_main` | (0, 8)・(8, 8)・(16, 8)・(24, 4)・(28, 4) |
+
+`kernel_param_device_tests::an_old_driver_version_is_unsupported` は、`elementwise_relu_main` の関数を作った後に、開いた device の保持した driver の版を 12039 にし、`kernel_params` が `Unsupported`（`op` は `kernel_params`）を返すことを照らす。
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda::kernel_param_device_tests
+```
+
+`0 passed; 0 failed; 4 ignored` になる。
+
 ## 段
 
 | 段 | 内容 | Issue |
 | -- | ---- | ----- |
 | 1/3 | カーネルの仮引数の位置と大きさの取り出しを実装する | #13472 |
+| 2/3 | 仮引数の位置と大きさの device の要る試験を足す | #13473 |
