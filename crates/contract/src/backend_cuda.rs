@@ -15282,3 +15282,210 @@ mod declared_param_tests {
         );
     }
 }
+
+/// CUDA の device に触る、宣言とカーネルの仮引数の照らしの試験（TASK-458）。device の無い環境では流さない。
+#[cfg(test)]
+mod declared_param_device_tests {
+    use super::declared_param_tests::{
+        gemm_declared, gemm_with_eight_byte_m, relu_declared, relu_short, topk_declared,
+    };
+    use super::*;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    /// 各試験の上限。
+    const LIMIT: Duration = Duration::from_secs(30);
+
+    /// `body` を別のスレッドで流し、`LIMIT` を過ぎたら失敗とする。`body` の panic はそのまま送り直す。
+    fn within(body: impl FnOnce() + Send + 'static) {
+        let (sender, receiver) = mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            body();
+            let _ = sender.send(());
+        });
+        match receiver.recv_timeout(LIMIT) {
+            Ok(()) => {
+                let _ = handle.join();
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                if let Err(payload) = handle.join() {
+                    std::panic::resume_unwind(payload);
+                }
+                panic!("the test body ended without reporting");
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                panic!("the test body did not end within {LIMIT:?}")
+            }
+        }
+    }
+
+    fn device() -> CudaDevice {
+        open_device(DeviceRequest {
+            backend: BACKEND,
+            profile: Profile::ComputeOnly,
+            ownership: DeviceOwnership::ProductIndependent,
+        })
+        .expect("CUDA device")
+    }
+
+    /// 引数の順は slot 0〜5（3 つのバッファと 3 つの `unsigned int`）。
+    const GEMM_SOURCE: &str = "extern \"C\" __global__ void gemm_main(const float* a, const float* b, float* c, unsigned int m, unsigned int k, unsigned int n) { unsigned int col = blockIdx.x * blockDim.x + threadIdx.x; unsigned int row = blockIdx.y * blockDim.y + threadIdx.y; if (row < m && col < n) { float acc = 0.0f; for (unsigned int p = 0; p < k; ++p) { acc = fmaf(a[row * k + p], b[p * n + col], acc); } c[row * n + col] = acc; } }";
+
+    /// 引数の順は slot 0〜2（2 つのバッファと 1 つの `unsigned int`）。
+    const RELU_SOURCE: &str = "extern \"C\" __global__ void elementwise_relu_main(const float* input, float* output, unsigned int length) { unsigned int i = blockIdx.x * blockDim.x + threadIdx.x; if (i < length) { float x = input[i]; output[i] = x > 0.0f ? x : 0.0f; } }";
+
+    /// 引数の順は slot 0〜4（3 つのバッファと 2 つの `unsigned int`）。
+    const TOPK_SOURCE: &str = "__device__ unsigned int order_key(float x) { unsigned int u = __float_as_uint(x); return (u & 0x80000000u) ? ~u : (u | 0x80000000u); } __device__ bool finite_bits(float x) { return (__float_as_uint(x) & 0x7f800000u) != 0x7f800000u; } extern \"C\" __global__ void topk_partial_main(const float* scores, unsigned int* out_indices, float* out_scores, unsigned int n, unsigned int k) { if (blockIdx.x != 0 || threadIdx.x != 0) { return; } bool have_prev = false; unsigned int prev_key = 0; unsigned int prev_slot = 0; for (unsigned int r = 0; r < k; ++r) { bool found = false; unsigned int best_key = 0; unsigned int best_slot = 0; for (unsigned int i = 0; i < n; ++i) { float x = scores[i]; if (!finite_bits(x)) { continue; } unsigned int key = order_key(x); bool after = !have_prev || key < prev_key || (key == prev_key && i > prev_slot); if (!after) { continue; } if (!found || key > best_key || (key == best_key && i < best_slot)) { found = true; best_key = key; best_slot = i; } } if (found) { out_indices[r] = best_slot; out_scores[r] = scores[best_slot]; have_prev = true; prev_key = best_key; prev_slot = best_slot; } else { out_indices[r] = 0xffffffffu; out_scores[r] = 0.0f; } } }";
+
+    fn cuda_c<'a>(source: &'a str, entry_point: &'a str) -> PipelineInput<'a> {
+        PipelineInput::CudaC {
+            source,
+            entry_point,
+        }
+    }
+
+    fn layout(slots: u32) -> BindingLayout {
+        BindingLayout::new((0..slots).collect())
+    }
+
+    fn table_len(d: &CudaDevice) -> usize {
+        d.pipelines
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .map
+            .len()
+    }
+
+    fn calls_of(d: &CudaDevice) -> (u64, u64) {
+        (
+            d.nvrtc_calls.load(Ordering::SeqCst),
+            d.pipeline_driver_calls.load(Ordering::SeqCst),
+        )
+    }
+
+    /// `gemm_with_eight_byte_m`（`declared_param_tests` の宣言）に返る文言。
+    const EIGHT_BYTE_M: &str = "C2: slot 3: kernel parameter 3 takes 4 bytes, which is neither the declared 8 bytes nor the 8 bytes of a buffer";
+
+    // BIND-49
+    /// 3 つのカーネルは、仮引数の数と大きさが合う宣言で `create_pipeline_checked` を通り、この device のパイプラインを
+    /// 1 つずつ表に足す。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn the_three_kernels_pass_the_checked_entry() {
+        within(|| {
+            let d = device();
+            let gemm = gemm_declared();
+            let relu = relu_declared();
+            let topk = topk_declared();
+            let cases: [(&str, &str, &[OperandSpec<'_>]); 3] = [
+                (GEMM_SOURCE, "gemm_main", &gemm),
+                (RELU_SOURCE, "elementwise_relu_main", &relu),
+                (TOPK_SOURCE, "topk_partial_main", &topk),
+            ];
+            for (source, entry, declared) in cases {
+                let before = table_len(&d);
+                let slots = u32::try_from(declared.len()).expect("slot count");
+                let h = d
+                    .create_pipeline_checked(cuda_c(source, entry), &layout(slots), declared)
+                    .expect(entry);
+                assert_eq!(h.__backend_device_id(), d.id, "{entry}");
+                assert_eq!(table_len(&d), before + 1, "{entry}");
+            }
+        });
+    }
+
+    // BIND-49
+    /// `gemm_main` の `m` を 8 バイトで宣言すると、`create_pipeline_checked` は先頭が `C2:` の `InvalidArgument` を返し、
+    /// パイプラインの表に何も足さない。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn an_eight_byte_m_is_rejected_and_adds_no_pipeline() {
+        within(|| {
+            let d = device();
+            let before = table_len(&d);
+            let declared = gemm_with_eight_byte_m();
+            assert_eq!(
+                d.create_pipeline_checked(cuda_c(GEMM_SOURCE, "gemm_main"), &layout(6), &declared)
+                    .map(|_| ()),
+                Err(ContractError::InvalidArgument(EIGHT_BYTE_M.to_string()))
+            );
+            assert_eq!(table_len(&d), before);
+        });
+    }
+
+    /// `create_pipeline_checked_with_requirements` も、`m` を 8 バイトで宣言すると同じ `InvalidArgument` を返し、表に何も足さない。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn the_entry_with_requirements_also_rejects_an_eight_byte_m() {
+        within(|| {
+            let d = device();
+            let before = table_len(&d);
+            let declared = gemm_with_eight_byte_m();
+            assert_eq!(
+                d.create_pipeline_checked_with_requirements(
+                    cuda_c(GEMM_SOURCE, "gemm_main"),
+                    &layout(6),
+                    &declared,
+                    &[],
+                )
+                .map(|_| ()),
+                Err(ContractError::InvalidArgument(EIGHT_BYTE_M.to_string()))
+            );
+            assert_eq!(table_len(&d), before);
+        });
+    }
+
+    /// 配置と宣言が 2 件で、カーネルの仮引数が 3 つなら、件数の `C2:` の `InvalidArgument` を返し、表に何も足さない。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn a_declaration_shorter_than_the_kernel_is_rejected() {
+        within(|| {
+            let d = device();
+            let before = table_len(&d);
+            let declared = relu_short();
+            assert_eq!(
+                d.create_pipeline_checked(
+                    cuda_c(RELU_SOURCE, "elementwise_relu_main"),
+                    &layout(2),
+                    &declared,
+                )
+                .map(|_| ()),
+                Err(ContractError::InvalidArgument(
+                    "C2: the kernel takes 3 parameters but the declaration has 2".to_string()
+                ))
+            );
+            assert_eq!(table_len(&d), before);
+        });
+    }
+
+    /// 保持した driver の版を 12039 にすると、2 つの入口は入口ごとの `op` の `Unsupported` を返す。NVRTC の呼び出し口にも
+    /// モジュールの読み込みにも入らず、表に何も足さない。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn an_old_driver_is_unsupported_before_compiling() {
+        within(|| {
+            let mut d = device();
+            d.driver_version = 12039;
+            let before = (table_len(&d), calls_of(&d));
+            let declared = relu_declared();
+            let input = || cuda_c(RELU_SOURCE, "elementwise_relu_main");
+            assert_eq!(
+                d.create_pipeline_checked(input(), &layout(3), &declared)
+                    .map(|_| ()),
+                Err(ContractError::Unsupported {
+                    op: "create_pipeline_checked(C2)",
+                    backend: BACKEND,
+                })
+            );
+            assert_eq!(
+                d.create_pipeline_checked_with_requirements(input(), &layout(3), &declared, &[])
+                    .map(|_| ()),
+                Err(ContractError::Unsupported {
+                    op: "create_pipeline_checked_with_requirements(C2)",
+                    backend: BACKEND,
+                })
+            );
+            assert_eq!((table_len(&d), calls_of(&d)), before);
+        });
+    }
+}

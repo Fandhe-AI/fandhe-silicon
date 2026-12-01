@@ -17,6 +17,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 数と大きさの照らし | 非公開の関数 `check_declared_params`。device にも CUDA の API にも触らない | 同左 |
 | 仮引数の並び | `CudaDevice` の非公開のメソッド `kernel_params`（[cuda-kernel-params](cuda-kernel-params.md)） | 同左 |
 | device に触らない試験 | `backend_cuda.rs` の `declared_param_tests` module の 11 本 | 下の「確かめ方」 |
+| device の要る試験 | `backend_cuda.rs` の `declared_param_device_tests` module の 5 本 | 下の「device の要る試験（2/3）」 |
 
 ## 宣言と仮引数の数・大きさの照らし（1/3）
 
@@ -69,8 +70,29 @@ cargo test -p fandhe-silicon-contract --features backend-cuda --test backend_cud
 
 1 本目は `11 passed; 0 failed; 0 ignored` になる。
 
+## device の要る試験（2/3）
+
+どれも `#[ignore = "requires a CUDA device"]` が付き、本体を別のスレッドで流して 30 秒で打ち切る。`CudaC` の入力で、slot を 0 から宣言の件数だけ並べた配置を渡す。宣言は「device に触らない試験」と同じ組み立ての関数で作り、その宣言が `validate_declared_operands` を通ることは `the_entry_test_declarations_pass_c1_and_c3` が確かめる。
+
+「照らす順」の 2 つの位置のうち、driver の版を NVRTC を呼ぶ前に照らすことは `an_old_driver_is_unsupported_before_compiling`（NVRTC の呼び出し口に入った回数が変わらない）が、仮引数の数と大きさを表に登録する前に照らすことは C2 で拒む 3 本（表の数が変わらない）が確かめる。
+
+| 試験 | 照らす値 |
+| ---- | -------- |
+| `declared_param_device_tests::the_three_kernels_pass_the_checked_entry` | `gemm_main`・`elementwise_relu_main`・`topk_partial_main` を、「device に触らない試験」の `the_three_kernels_match_their_declarations` と同じ宣言で `create_pipeline_checked` に渡すと、ハンドルの device の識別子がその device で、パイプラインの表が 1 つずつ増える |
+| `declared_param_device_tests::an_eight_byte_m_is_rejected_and_adds_no_pipeline` | `gemm_main` の slot 3 を `U32` の 2 要素で宣言すると、`create_pipeline_checked` が `C2: slot 3: kernel parameter 3 takes 4 bytes, which is neither the declared 8 bytes nor the 8 bytes of a buffer` の `InvalidArgument` を返し、表の数が変わらない |
+| `declared_param_device_tests::the_entry_with_requirements_also_rejects_an_eight_byte_m` | 同じ宣言と空の要求で、`create_pipeline_checked_with_requirements` が同じ `InvalidArgument` を返し、表の数が変わらない |
+| `declared_param_device_tests::a_declaration_shorter_than_the_kernel_is_rejected` | `elementwise_relu_main` に slot 2 つの配置と宣言 2 件を渡すと、`C2: the kernel takes 3 parameters but the declaration has 2` の `InvalidArgument` を返し、表の数が変わらない |
+| `declared_param_device_tests::an_old_driver_is_unsupported_before_compiling` | 開いた device の保持した driver の版を 12039 にすると、2 つの入口が `Unsupported`（`op` は `create_pipeline_checked(C2)`・`create_pipeline_checked_with_requirements(C2)`）を返し、表の数と、NVRTC の呼び出し口に入った回数・下位の呼び出しの前に数えた回数が変わらない |
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda::declared_param_device_tests
+```
+
+`0 passed; 0 failed; 5 ignored` になる。
+
 ## 段
 
 | 段 | 内容 | Issue |
 | -- | ---- | ----- |
 | 1/3 | 宣言と仮引数の数・大きさを照らす C2 を create_pipeline_checked に足す | #15332 |
+| 2/3 | C2 の device の要る試験を足す | #15333 |
