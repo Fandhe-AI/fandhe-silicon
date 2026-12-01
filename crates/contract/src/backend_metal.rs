@@ -12039,6 +12039,236 @@ mod imp {
         }
     }
 
+    /// `wait_blocking` の device の要る試験（TASK-594 の 2/3）。具体型の device の `fault_hooks` の口から門を仕込み、
+    /// 門で止めた投入の期限付きの待ち・期限なしの待ち・返していない番号・待つ前の照らしの順を照らす。
+    /// 期限を持たない待ちは、門の見張りが開けるまでに戻る。
+    #[cfg(all(test, feature = "native-blocking-wait", feature = "fault-injection"))]
+    mod wait_device_tests {
+        use super::super::{GATE_EXPIRY, unissued_wait_error};
+        use super::*;
+        use fandhe_silicon_core::fault::{HookFault, inject};
+        use std::time::{Duration, Instant};
+
+        const LEN: u64 = 64;
+        const WAIT_LIMIT: Duration = Duration::from_secs(5);
+
+        fn new_device() -> MetalDevice {
+            let device = MTLCreateSystemDefaultDevice().expect("default device");
+            let queue = device.newCommandQueue().expect("queue");
+            MetalDevice::new(
+                __backend_next_device_id().expect("id"),
+                take_next(&NEXT_GENERATION).expect("generation"),
+                String::new(),
+                LimitsTable {
+                    max_buffer_bytes: 1 << 20,
+                    max_dispatch_dims: [u32::MAX; 3],
+                    max_texture_size: MAX_TEXTURE_SIZE,
+                },
+                device,
+                queue,
+            )
+        }
+
+        fn rw() -> BufferUsage {
+            BufferUsage::STORAGE | BufferUsage::UPLOAD | BufferUsage::DOWNLOAD
+        }
+
+        fn buffer_with(device: &MetalDevice, bytes: &[u8]) -> BufferHandle {
+            let handle = device.allocate(bytes.len() as u64, rw()).expect("allocate");
+            device.upload(&handle, 0, bytes).expect("upload");
+            handle
+        }
+
+        fn ramp() -> Vec<u8> {
+            (0..LEN as u8).collect()
+        }
+
+        /// `src` の全体を `dst` へ写す記録を 1 つ持つ投入を流す。
+        fn submit_copy(
+            device: &MetalDevice,
+            src: &BufferHandle,
+            dst: &BufferHandle,
+        ) -> SubmitToken {
+            let mut enc = device.create_encoder();
+            device
+                .copy_buffer_to_buffer(&mut enc, src, 0, dst, 0, LEN)
+                .expect("copy");
+            device.submit(enc, &[]).expect("submit")
+        }
+
+        fn arm(device: &MetalDevice) {
+            assert_eq!(inject(device.fault_hooks(), HookFault::ArmGate), Ok(()));
+        }
+
+        fn open(device: &MetalDevice) {
+            assert_eq!(inject(device.fault_hooks(), HookFault::OpenGate), Ok(()));
+        }
+
+        /// `poll` が `Complete` を返すまで 1 ms ごとに確かめる。`WAIT_LIMIT` を過ぎたら落とす。
+        fn poll_until_complete(device: &MetalDevice, token: SubmitToken) {
+            let started = Instant::now();
+            while device.poll(token) != CompletionState::Complete {
+                assert!(
+                    started.elapsed() < WAIT_LIMIT,
+                    "poll did not reach Complete"
+                );
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+
+        /// 投入の表の (次に払い出す番号, 投入済みの件数)。
+        fn table_of(device: &MetalDevice) -> (u64, usize) {
+            let subs = device.lock_submissions();
+            (subs.next_sequence, subs.pending.len())
+        }
+
+        // CMD-41
+        /// 門で止めたコピーに 100 ms の期限で待つと `Timeout` で、`poll` は `Pending`。門を開けると `poll` が
+        /// `Complete` になり、書き先が書き元と一致する。かかった時間は出力するだけで照らさない。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn a_gated_copy_times_out_and_completes_after_the_gate_opens() {
+            let device = new_device();
+            let src = buffer_with(&device, &ramp());
+            let dst = buffer_with(&device, &[0xEE; LEN as usize]);
+            arm(&device);
+            let started = Instant::now();
+            let token = submit_copy(&device, &src, &dst);
+            let waited = Instant::now();
+            assert_eq!(
+                device.wait_blocking(token, Some(Duration::from_millis(100))),
+                Err(ContractError::Timeout)
+            );
+            println!(
+                "wait_blocking returned Timeout after {:?}",
+                waited.elapsed()
+            );
+            assert_eq!(device.poll(token), CompletionState::Pending);
+            assert!(started.elapsed() < GATE_EXPIRY / 2);
+            open(&device);
+            poll_until_complete(&device, token);
+            assert_eq!(
+                device.download_blocking(&dst, 0, LEN).expect("download"),
+                ramp()
+            );
+        }
+
+        /// 門で止めたコピーを期限なしで待つと、門の見張りが開けた後に `Ok(())` で戻り、`poll` は `Complete`。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn a_wait_without_a_limit_returns_after_the_gate_expires() {
+            let device = new_device();
+            let src = buffer_with(&device, &ramp());
+            let dst = buffer_with(&device, &[0xEE; LEN as usize]);
+            arm(&device);
+            let token = submit_copy(&device, &src, &dst);
+            assert_eq!(device.wait_blocking(token, None), Ok(()));
+            assert_eq!(device.poll(token), CompletionState::Complete);
+            assert_eq!(
+                device.download_blocking(&dst, 0, LEN).expect("download"),
+                ramp()
+            );
+        }
+
+        /// 時刻に足せない大きさの期限でも、門で止めたコピーは門の見張りが開けた後に `Ok(())` で戻る。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn a_limit_too_large_to_add_waits_until_completion() {
+            let device = new_device();
+            let src = buffer_with(&device, &ramp());
+            let dst = buffer_with(&device, &[0xEE; LEN as usize]);
+            arm(&device);
+            let token = submit_copy(&device, &src, &dst);
+            assert_eq!(device.wait_blocking(token, Some(Duration::MAX)), Ok(()));
+            assert_eq!(device.poll(token), CompletionState::Complete);
+        }
+
+        /// 完了したコピーは、期限なしでも期限 0 でも `Ok(())` で、`poll` は `Complete`。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn a_completed_copy_waits_ok_with_and_without_a_limit() {
+            let device = new_device();
+            let src = buffer_with(&device, &ramp());
+            let dst = buffer_with(&device, &[0xEE; LEN as usize]);
+            let token = submit_copy(&device, &src, &dst);
+            assert_eq!(device.wait_blocking(token, None), Ok(()));
+            assert_eq!(device.wait_blocking(token, Some(Duration::ZERO)), Ok(()));
+            assert_eq!(device.poll(token), CompletionState::Complete);
+        }
+
+        // CMD-82
+        /// 返していない番号（0・最後の番号 + 1・`u64::MAX`）は、どの期限でも待たずに `InvalidArgument` を返し、
+        /// 投入の表を変えない。門で止めた投入があっても同じ。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn unissued_sequences_are_rejected_without_waiting() {
+            let device = new_device();
+            let src = buffer_with(&device, &ramp());
+            let dst = buffer_with(&device, &[0xEE; LEN as usize]);
+            arm(&device);
+            let started = Instant::now();
+            let issued = submit_copy(&device, &src, &dst);
+            let before = table_of(&device);
+            for sequence in [0, issued.sequence + 1, u64::MAX] {
+                let forged = SubmitToken::__backend_new(
+                    issued.generation,
+                    sequence,
+                    issued.__backend_device_id(),
+                );
+                for timeout in [None, Some(Duration::ZERO), Some(WAIT_LIMIT)] {
+                    let waited = Instant::now();
+                    assert_eq!(
+                        device.wait_blocking(forged, timeout),
+                        Err(unissued_wait_error(sequence, issued.sequence)),
+                        "{sequence} {timeout:?}"
+                    );
+                    assert!(waited.elapsed() < Duration::from_secs(1));
+                }
+            }
+            assert_eq!(table_of(&device), before);
+            assert_eq!(device.poll(issued), CompletionState::Pending);
+            assert!(started.elapsed() < GATE_EXPIRY / 2);
+            open(&device);
+            assert_eq!(device.wait_blocking(issued, Some(WAIT_LIMIT)), Ok(()));
+        }
+
+        /// 待つ前の照らしは、ロスト、印の持ち主、返していない番号の順。別 device の印は番号によらず
+        /// `DeviceMismatch`、ロストの後は返していない番号でも呼んだ時点の世代の `DeviceLost`。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn the_pre_wait_checks_come_before_the_unissued_check() {
+            let first = new_device();
+            let second = new_device();
+            let src = buffer_with(&first, &ramp());
+            let dst = buffer_with(&first, &[0xEE; LEN as usize]);
+            let issued = submit_copy(&first, &src, &dst);
+            assert_eq!(first.wait_blocking(issued, None), Ok(()));
+            let unissued = SubmitToken::__backend_new(
+                issued.generation,
+                issued.sequence + 1,
+                issued.__backend_device_id(),
+            );
+            for token in [issued, unissued] {
+                assert_eq!(
+                    second.wait_blocking(token, Some(Duration::ZERO)),
+                    Err(ContractError::DeviceMismatch)
+                );
+            }
+            inject(
+                first.fault_hooks(),
+                HookFault::DeviceLost(DeviceLostReason::Unknown),
+            )
+            .expect("loss");
+            let generation = first.generation();
+            for timeout in [None, Some(Duration::ZERO)] {
+                assert_eq!(
+                    first.wait_blocking(unissued, timeout),
+                    Err(ContractError::DeviceLost { generation })
+                );
+            }
+        }
+    }
+
     /// `allocate` の上限の device の要る試験（TASK-315 の 1/3）。上限を 1 バイト超える確保が Metal の確保 API を
     /// 呼ぶ前に `InvalidArgument` で拒まれ、上限ちょうどの確保が確保 API を 1 回呼んで通ることを、
     /// 具体型の device の確保 API の呼び出しの回数で照らす。
