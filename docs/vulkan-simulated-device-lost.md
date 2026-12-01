@@ -169,3 +169,10 @@ $ git diff --stat bd590ff2^ 822c359c -- Cargo.lock deps-approved.toml crates/cor
 - 「世代の読み方（1/4）」の表の `allocate`・`upload`・`download_*`・`submit`・`submit_many`・`poll` は、ロストの照らしを通る（`poll` は `is_lost`、ほかは `check_not_lost`）。`check_not_lost` は `current_generation` を読み、その値はロスト済みのときに返す `DeviceLost` にだけ使う。所在と試験は [vulkan-device-lost](vulkan-device-lost.md)
 - 「device の要る試験（3/4）」の `free` はロストの照らしを持たない。ロストの前の印の `poll` は `Lost` を返す
 - 確かめ方: `grep -n 'check_not_lost()' crates/contract/src/backend_vulkan.rs`（9 行）、`grep -n 'fn check_not_lost' crates/contract/src/backend_vulkan.rs`（1 行）
+
+## 今の値の補い（base 8da468ea）
+
+記録時点の表と既存の節は書き換えない。
+
+- 「模擬のロスト（2/4）」の状態の型 `LostState` と `GenerationExhausted` は、feature `fault-injection` の無いビルドにもあり、実際のロストの検出（[vulkan-device-loss-detection](vulkan-device-loss-detection.md)）と共有する。`simulate_device_lost` の振る舞いは変わらない。`fault_hooks` と `DeviceLostNotify` は `fault-injection` の下のまま
+- 「今の値の補い（base 3ae802a）」の節の `poll` は、`is_lost` でなく `check_not_lost` を通る。同じ節の確かめ方の `grep -n 'check_not_lost()' crates/contract/src/backend_vulkan.rs` の行数は 11
