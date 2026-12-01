@@ -56,9 +56,9 @@
 //! `None` は投入の event を同期し、`Some` は期限まで event の完了を確かめ直す。戻る前に `submit` と同じく、解放を保留した
 //! バッファを回し、終端になった登録済みの callback を呼ぶ（TASK-606）。
 //!
-//! `pipeline_cache_key` は `CudaC`・`Ptx` でキーを返す。device の作成で `cuDriverGetVersion` を 1 回問い合わせ（失敗は
-//! `DeviceUnavailable`）、NVRTC のライブラリが読めるときだけ `nvrtcVersion` を 1 回問い合わせて結果を保持する（device の作成は
-//! 失敗させない）。キーとパイプラインの生成は保持した同じ値を読み、NVRTC の版を保持していない device では `CudaC` のキーが
+//! `pipeline_cache_key` は `CudaC`・`Ptx` でキーを返す。device の作成で `cuDriverGetVersion` を問い合わせ（失敗は
+//! `DeviceUnavailable`）、NVRTC のライブラリが読めるときだけ `nvrtcVersion` を問い合わせて結果を保持する（device の作成は
+//! 失敗させない）。NVRTC の版を保持していない device では `CudaC` のキーが
 //! `None` で、`CudaC` の `create_pipeline` はライブラリが無ければ `Unsupported`、問合せの失敗は `BackendFailure` を返す（TASK-538）。
 //!
 //! `create_pipeline` は `Ptx` の入力を NVRTC に渡さず、テキストをそのままモジュールとして読み込む。`CudaC` の入力だけを
@@ -613,7 +613,7 @@ fn read_grid_dims<E: std::fmt::Debug>(
 /// driver の版の問合せの閉包を呼び、失敗を `DeviceUnavailable`（呼んだ関数の名前と結果コード）に写す。
 /// 閉包の panic（cudarc が driver の関数を見つけられないときなど）も `guard_driver_panic` で
 /// `DeviceUnavailable` に写す。閉包で受けるので、単体試験からは device に触らず呼べる。
-/// `open_device` が属性の読み出しの後に 1 回呼ぶ。
+/// `open_device` が属性の読み出しの後に呼ぶ。
 fn read_driver_version<E: std::fmt::Debug>(
     query: impl FnOnce() -> Result<i32, E>,
 ) -> Result<i32, ContractError> {
@@ -622,7 +622,7 @@ fn read_driver_version<E: std::fmt::Debug>(
     })
 }
 
-/// `cuDriverGetVersion` を 1 回呼び、driver が対応する CUDA の版の値を返す。
+/// `cuDriverGetVersion` を呼び、driver が対応する CUDA の版の値を返す。
 /// `open_device` が、driver のライブラリが読めることを確かめて context を作った後にだけ呼ぶ。
 fn query_driver_version() -> Result<i32, DriverError> {
     let mut version: std::ffi::c_int = 0;
@@ -1190,8 +1190,8 @@ fn nvrtc_library_present() -> bool {
     unsafe { cudarc::nvrtc::sys::is_culib_present() }
 }
 
-/// device の作成で 1 回だけ読んだ NVRTC の版の問合せの結果。`pipeline_cache_key` の `CudaC` のキーと、
-/// `compile_with_nvrtc` の照らしが同じ値を読む。
+/// device の作成で読んだ NVRTC の版の問合せの結果。`pipeline_cache_key` の `CudaC` のキーと、
+/// `compile_with_nvrtc` の照らしが読む。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NvrtcVersion {
     /// 問合せが返した版。
@@ -1204,7 +1204,7 @@ enum NvrtcVersion {
     QueryPanicked,
 }
 
-/// `nvrtcVersion` を 1 回呼び、NVRTC の版（major・minor）を返す。
+/// `nvrtcVersion` を呼び、NVRTC の版（major・minor）を返す。
 /// `read_nvrtc_version` が、NVRTC のライブラリが読めることを確かめた後にだけ呼ぶ。
 fn query_nvrtc_version() -> Result<(i32, i32), cudarc::nvrtc::sys::nvrtcResult> {
     let mut major: std::ffi::c_int = 0;
@@ -1222,7 +1222,7 @@ fn query_nvrtc_version() -> Result<(i32, i32), cudarc::nvrtc::sys::nvrtcResult> 
 
 /// NVRTC の版の問合せの結果を作る。ライブラリが読めなければ問い合わせずに `LibraryMissing`、
 /// 問合せの失敗は結果コード、問合せの panic は `QueryPanicked` にして、どれも device の作成を失敗させない。
-/// 閉包で受けるので、単体試験からは NVRTC に触らず呼べる。`open_device` が 1 回呼ぶ。
+/// 閉包で受けるので、単体試験からは NVRTC に触らず呼べる。`open_device` が呼ぶ。
 fn read_nvrtc_version(
     present: bool,
     query: impl FnOnce() -> Result<(i32, i32), cudarc::nvrtc::sys::nvrtcResult>,
@@ -2717,9 +2717,9 @@ struct CudaDevice {
     #[cfg(feature = "ext-interop")]
     physical_gpu_id: PhysicalGpuId,
     compute_capability: (i32, i32),
-    /// device の作成で 1 回読んだ driver の版の値（`cuDriverGetVersion`）。`pipeline_cache_key` が読む。
+    /// device の作成で読んだ driver の版の値（`cuDriverGetVersion`）。`pipeline_cache_key` が読む。
     driver_version: i32,
-    /// device の作成で 1 回読んだ NVRTC の版の問合せの結果。`pipeline_cache_key` と `compile_with_nvrtc` が読む。
+    /// device の作成で読んだ NVRTC の版の問合せの結果。`pipeline_cache_key` と `compile_with_nvrtc` が読む。
     nvrtc_version: NvrtcVersion,
     /// `query`・`query_ex` が読む能力の判定の材料。`open_device` で 1 回だけ捕捉する。
     capabilities: CapabilitySnapshot,
