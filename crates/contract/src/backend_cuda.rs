@@ -14828,3 +14828,62 @@ mod vulkan_only_feature_tests {
         }
     }
 }
+
+/// 能力の表の外部メモリの 3 機能の行の、device の要る試験（TASK-1227）。device の無い環境では流さない。
+#[cfg(test)]
+mod vulkan_only_feature_device_tests {
+    use super::*;
+
+    fn device() -> Box<dyn Device> {
+        CudaDeviceProvider::request(DeviceRequest {
+            backend: BackendKind::Cuda,
+            profile: Profile::ComputeOnly,
+            ownership: DeviceOwnership::ProductIndependent,
+        })
+        .expect("request")
+    }
+
+    /// 開いた device の `query_ex` が `Unsupported`・`NoApi`・根拠なしで、`query` が `Unsupported`。値を 1 行で標準出力に出す。
+    fn assert_no_api_over_the_device(key: FeatureId) {
+        let d = device();
+        let q = d.query_ex(key);
+        assert_eq!(
+            q,
+            CapabilityQuery {
+                level: CapabilityLevel::Unsupported,
+                unsupported_reason: Some(UnsupportedReason::NoApi),
+                evidence: None,
+            },
+            "{key:?}"
+        );
+        assert_eq!(d.query(key), CapabilityLevel::Unsupported, "{key:?}");
+        println!(
+            "query: feature={} level={:?} reason={:?} evidence={:?}",
+            key.0, q.level, q.unsupported_reason, q.evidence
+        );
+    }
+
+    // COVF-136
+    /// `FEATURE_VULKAN_EXTERNAL_MEMORY_FD` は、開いた device で `Unsupported`・`NoApi`・根拠なし。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn external_memory_fd_is_no_api_over_the_device() {
+        assert_no_api_over_the_device(FEATURE_VULKAN_EXTERNAL_MEMORY_FD);
+    }
+
+    // COVF-140
+    /// `FEATURE_VULKAN_EXTERNAL_MEMORY_WIN32` は、開いた device で `Unsupported`・`NoApi`・根拠なし。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn external_memory_win32_is_no_api_over_the_device() {
+        assert_no_api_over_the_device(FEATURE_VULKAN_EXTERNAL_MEMORY_WIN32);
+    }
+
+    // COVF-178
+    /// `FEATURE_VULKAN_EXTERNAL_MEMORY_DMA_BUF` は、開いた device で `Unsupported`・`NoApi`・根拠なし。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn external_memory_dma_buf_is_no_api_over_the_device() {
+        assert_no_api_over_the_device(FEATURE_VULKAN_EXTERNAL_MEMORY_DMA_BUF);
+    }
+}
