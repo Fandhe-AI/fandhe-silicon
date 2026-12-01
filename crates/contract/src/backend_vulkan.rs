@@ -3131,16 +3131,8 @@ impl VulkanDevice {
             return GroupState::Failed;
         };
         // SAFETY: `fence` はこの device から作った、まだ破棄していない fence（表が持つ間は破棄しない）。
-        // 状態の取得と待ち時間 0 の待ちは fence を変えず、queue には触らない。完了を見たら待ちを 1 回通し、
-        // host が GPU の書き込みを読む前に fence の待ちとして取得する。
-        let status = unsafe {
-            match device.get_fence_status(submitted.fence) {
-                Ok(true) => device
-                    .wait_for_fences(&[submitted.fence], true, 0)
-                    .map(|()| true),
-                other => other,
-            }
-        };
+        // 状態の取得は fence を変えず、queue には触らない。
+        let status = unsafe { device.get_fence_status(submitted.fence) };
         group_state_of(status)
     }
 
