@@ -13611,6 +13611,145 @@ mod precheck_tests {
         assert!(lock_table(&table).callbacks.is_empty());
     }
 
+    /// 3 つの終端の登録を積んだ表。callback の本体は `make` が作る（番号は 1 から）。
+    fn table_with_three(make: impl Fn(u64) -> Callback) -> Mutex<Submissions<Fake>> {
+        let (mut subs, _groups) = fake_table(&[1, 1, 1]);
+        for sequence in 1..=3 {
+            subs.callbacks.push((sequence, GEN, make(sequence)));
+        }
+        Mutex::new(subs)
+    }
+
+    #[test]
+    fn drive_table_with_calls_the_hook_once_after_classifying_and_before_the_callbacks() {
+        let seen: Seen = Arc::default();
+        let table = table_with_three(|sequence| recorder(&seen, sequence));
+        // 順の記録: 100 = 分類、0 = hook、1〜3 = callback。
+        let classifying = &seen;
+        let classify = |group: &Fake| {
+            classifying
+                .lock()
+                .expect("lock")
+                .push((100, CompletionState::Pending));
+            fake_state(group)
+        };
+        let hooked = &seen;
+        drive_table_with(
+            &table,
+            GEN,
+            || GEN,
+            classify,
+            || {
+                hooked
+                    .lock()
+                    .expect("lock")
+                    .push((0, CompletionState::Pending))
+            },
+            |callback: Callback, state| callback(state),
+        );
+        let order: Vec<u64> = seen
+            .lock()
+            .expect("lock")
+            .iter()
+            .map(|(tag, _)| *tag)
+            .collect();
+        let hook_at = order.iter().position(|tag| *tag == 0).expect("hook ran");
+        assert_eq!(order.iter().filter(|tag| **tag == 0).count(), 1);
+        assert!(order[..hook_at].iter().all(|tag| *tag == 100));
+        assert!(!order[..hook_at].is_empty());
+        assert_eq!(order[hook_at + 1..].to_vec(), vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn drive_table_with_runs_every_callback_when_the_hook_panics_and_propagates_the_hook_panic() {
+        let call = |callback: Callback, state| callback(state);
+        let seen: Seen = Arc::default();
+        let table = table_with_three(|sequence| recorder(&seen, sequence));
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            drive_table_with(
+                &table,
+                GEN,
+                || GEN,
+                fake_state,
+                || panic!("hook failed"),
+                call,
+            );
+        }));
+        let payload = outcome.expect_err("the hook panic is propagated");
+        assert_eq!(payload.downcast_ref::<&str>(), Some(&"hook failed"));
+        assert_eq!(seen.lock().expect("lock").len(), 3);
+        assert!(lock_table(&table).callbacks.is_empty());
+
+        // callback も panic したときは、hook の中身が伝わり、残りの callback は呼ばれる。
+        let seen: Seen = Arc::default();
+        let table = table_with_three(|sequence| {
+            if sequence == 2 {
+                Box::new(|_| panic!("callback failed"))
+            } else {
+                recorder(&seen, sequence)
+            }
+        });
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            drive_table_with(
+                &table,
+                GEN,
+                || GEN,
+                fake_state,
+                || panic!("hook failed"),
+                call,
+            );
+        }));
+        let payload = outcome.expect_err("the hook panic is propagated");
+        assert_eq!(payload.downcast_ref::<&str>(), Some(&"hook failed"));
+        assert_eq!(seen.lock().expect("lock").len(), 2);
+    }
+
+    #[test]
+    fn drive_table_with_gives_lost_to_taken_callbacks_when_the_hook_advances_the_generation() {
+        let call = |callback: Callback, state| callback(state);
+        // 世代が進まなければ、決めた状態のまま。
+        let seen: Seen = Arc::default();
+        let table = table_with_three(|sequence| recorder(&seen, sequence));
+        let generation = AtomicU64::new(GEN);
+        drive_table_with(
+            &table,
+            GEN,
+            || generation.load(Ordering::SeqCst),
+            fake_state,
+            || {},
+            call,
+        );
+        assert_eq!(
+            *seen.lock().expect("lock"),
+            vec![
+                (1, CompletionState::Complete),
+                (2, CompletionState::Complete),
+                (3, CompletionState::Complete)
+            ]
+        );
+
+        // hook が世代を進めると、取り出した callback は `Lost` を受ける。
+        let seen: Seen = Arc::default();
+        let table = table_with_three(|sequence| recorder(&seen, sequence));
+        let generation = AtomicU64::new(GEN);
+        drive_table_with(
+            &table,
+            GEN,
+            || generation.load(Ordering::SeqCst),
+            fake_state,
+            || generation.store(GEN + 1, Ordering::SeqCst),
+            call,
+        );
+        assert_eq!(
+            *seen.lock().expect("lock"),
+            vec![
+                (1, CompletionState::Lost),
+                (2, CompletionState::Lost),
+                (3, CompletionState::Lost)
+            ]
+        );
+    }
+
     #[test]
     fn register_table_propagates_the_panic_of_an_at_once_callback_and_keeps_the_lock_usable() {
         let seen: Seen = Arc::default();
