@@ -1357,6 +1357,13 @@ impl<G, C> Submissions<G, C> {
         }
     }
 
+    /// `sequence` がこの表の `submit` の返していない番号（0 と、次に払い出す番号以上）なら、最後に返した番号を返す。
+    /// 返した番号なら `None`。表は変えない。
+    #[cfg(any(test, feature = "native-blocking-wait"))]
+    fn unissued_last(&self, sequence: u64) -> Option<u64> {
+        (sequence == 0 || sequence >= self.next_sequence).then(|| self.next_sequence - 1)
+    }
+
     /// 完了を待ち終えた時の時刻の扱い。`record` が真で `span` が `Some` の時だけ表へ書き、書いたかを返す。
     ///
     /// `wait_blocking(None)` だけが `record = true` で呼ぶ。期限付きの待ちと `on_complete` は呼ばない。
@@ -1949,6 +1956,15 @@ fn wait_result(state: CompletionState) -> Result<(), ContractError> {
             detail: "submission is still pending after the wait".into(),
         }),
     }
+}
+
+/// 投入の記録の無い番号に `wait_blocking` が返す値。device に触らない。
+#[cfg(any(test, feature = "native-blocking-wait"))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn unissued_wait_error(requested: u64, last: u64) -> ContractError {
+    ContractError::InvalidArgument(format!(
+        "wait_blocking: sequence {requested} was not returned by submit on this device (last returned: {last})"
+    ))
 }
 
 /// 空でない `wait` を、何も投入せずに `Unsupported` で拒む。device に触らない。
@@ -3807,6 +3823,8 @@ mod imp {
     #[cfg(feature = "fault-injection")]
     use super::sweep_stale_table;
     #[cfg(feature = "native-blocking-wait")]
+    use super::unissued_wait_error;
+    #[cfg(feature = "native-blocking-wait")]
     use super::wait_result;
     use super::{BindingArg, ConstantArg, DispatchArgs, ThreadgroupArg};
     use super::{
@@ -5614,6 +5632,8 @@ mod imp {
         /// 完了まで待つ。`None` はコマンドバッファの完了を待ち、`Some` は 1 ms 間隔で `poll` を確かめる。
         ///
         /// 待つ間は表の錠を持たない。失敗した投入は `BackendFailure`。別 device の印は `DeviceMismatch`、世代違いは `DeviceLost`。
+        /// この device の `submit` が返していない番号（0 を含む）は、`timeout` によらず待たずに `InvalidArgument` を返し、
+        /// 投入済みの表を変えない。照らす順は、ロスト、印の持ち主と世代、返していない番号の順。
         #[cfg(feature = "native-blocking-wait")]
         fn wait_blocking(
             &self,
@@ -5622,6 +5642,10 @@ mod imp {
         ) -> Result<(), ContractError> {
             self.check_not_lost()?;
             check_token_owner(&token, self.id, self.current_generation())?;
+            let unissued = self.lock_submissions().unissued_last(token.sequence);
+            if let Some(last) = unissued {
+                return Err(unissued_wait_error(token.sequence, last));
+            }
             match timeout {
                 None => wait_result(self.wait_for_completion(token, true)),
                 Some(limit) => {
@@ -13285,6 +13309,35 @@ mod precheck_tests {
         assert!(
             matches!(pending, Err(ContractError::BackendFailure { .. })),
             "{pending:?}"
+        );
+    }
+
+    #[test]
+    fn unissued_numbers_are_zero_and_numbers_from_the_next_sequence() {
+        let fresh: Submissions<Vec<BufState>> = Submissions::new();
+        for sequence in [0, 1, u64::MAX] {
+            assert_eq!(fresh.unissued_last(sequence), Some(0), "{sequence}");
+        }
+        let mut subs: Submissions<Vec<BufState>> = Submissions::new();
+        subs.next_sequence = 4;
+        for sequence in [0, 4, 5, u64::MAX] {
+            assert_eq!(subs.unissued_last(sequence), Some(3), "{sequence}");
+        }
+        for sequence in [1, 2, 3] {
+            assert_eq!(subs.unissued_last(sequence), None, "{sequence}");
+        }
+        assert_eq!(subs.next_sequence, 4);
+        assert!(subs.pending.is_empty());
+    }
+
+    #[test]
+    fn the_unissued_wait_error_names_the_requested_and_last_numbers() {
+        assert_eq!(
+            unissued_wait_error(9, 3),
+            ContractError::InvalidArgument(
+                "wait_blocking: sequence 9 was not returned by submit on this device (last returned: 3)"
+                    .into()
+            )
         );
     }
 
