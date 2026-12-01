@@ -17834,3 +17834,110 @@ mod loss_detection_tests {
         }
     }
 }
+
+/// `check_dispatch_args` の `dispatch_dims` の照らしの、device に触らない試験（TASK-776 のポインタ）。
+///
+/// 理由の文は全文で照らす。どの OS でも流れる。
+#[cfg(test)]
+mod dispatch_check_tests {
+    use super::*;
+
+    /// 試験の上限。
+    const SMALL: [u32; 3] = [4, 4, 4];
+
+    /// `dispatch_dims` と上限のほかは通る値にした入力で `check_dispatch_args` を呼ぶ。
+    fn check(dims: [u32; 3], max: [u32; 3]) -> Result<(), ContractError> {
+        check_with(dims, max, [1, 1, 1], &[])
+    }
+
+    /// `threads_per_threadgroup` と配置の slot も渡せる形。束縛と定数は渡さない。
+    fn check_with(
+        dims: [u32; 3],
+        max: [u32; 3],
+        threads: [u32; 3],
+        layout_slots: &[u32],
+    ) -> Result<(), ContractError> {
+        check_dispatch_args(&DispatchArgs {
+            dispatch_dims: dims,
+            threads_per_threadgroup: threads,
+            bindings: &[],
+            constants: &[],
+            threadgroup_memory: &[],
+            layout_slots,
+            pipeline_max_total_threads: 1024,
+            pipeline_static_threadgroup_memory: 0,
+            device_max_threadgroup_memory: 32768,
+            device_max_threads_per_threadgroup: [1024, 1024, 64],
+            max_dispatch_dims: max,
+        })
+    }
+
+    /// `InvalidArgument` で、理由の文が `expected` と全文で同じことを照らす。
+    fn assert_invalid(result: Result<(), ContractError>, expected: &str) {
+        match result {
+            Err(ContractError::InvalidArgument(msg)) => assert_eq!(msg, expected),
+            other => panic!("expected InvalidArgument {expected:?}, got {other:?}"),
+        }
+    }
+
+    // COMP-84
+    /// 各軸が上限ちょうどまでの `dispatch_dims` は通る。上限が `[u32::MAX; 3]` のときは、`u32` のどの値も上限を超えない。
+    #[test]
+    fn dispatch_dims_pass_up_to_the_limit_on_each_axis() {
+        for dims in [[1, 1, 1], [4, 1, 1], [1, 4, 1], [1, 1, 4], [4, 4, 4]] {
+            assert_eq!(check(dims, SMALL), Ok(()), "{dims:?}");
+        }
+        assert_eq!(check([u32::MAX; 3], [u32::MAX; 3]), Ok(()));
+    }
+
+    // COMP-81
+    /// どれかの軸が 0 なら、上限を超える軸があっても 0 の文を返す。
+    #[test]
+    fn dispatch_dims_reject_a_zero_on_any_axis_before_the_limit() {
+        for dims in [
+            [0, 1, 1],
+            [1, 0, 1],
+            [1, 1, 0],
+            [0, 0, 0],
+            [0, 5, 1],
+            [5, 1, 0],
+        ] {
+            assert_invalid(check(dims, SMALL), "dispatch_dims contains zero");
+        }
+        assert_invalid(
+            check([0, 1, 1], [u32::MAX; 3]),
+            "dispatch_dims contains zero",
+        );
+    }
+
+    // COMP-84
+    /// どれかの軸が上限を 1 でも超えれば、上限の文を返す。
+    #[test]
+    fn dispatch_dims_reject_one_more_than_the_limit_on_each_axis() {
+        for dims in [[5, 1, 1], [1, 5, 1], [1, 1, 5], [5, 5, 5], [u32::MAX; 3]] {
+            assert_invalid(check(dims, SMALL), "dispatch_dims exceeds the limit");
+        }
+    }
+
+    // COMP-81・COMP-84
+    /// `dispatch_dims` の 0 と上限の超過は、`threads_per_threadgroup` の 0 と、配置にあって渡されない slot より先に当たる。
+    #[test]
+    fn dispatch_dims_are_checked_before_the_threads_and_the_slots() {
+        assert_invalid(
+            check_with([0, 1, 1], SMALL, [0, 1, 1], &[0]),
+            "dispatch_dims contains zero",
+        );
+        assert_invalid(
+            check_with([5, 1, 1], SMALL, [0, 1, 1], &[0]),
+            "dispatch_dims exceeds the limit",
+        );
+        assert_invalid(
+            check_with([4, 1, 1], SMALL, [0, 1, 1], &[0]),
+            "threads_per_threadgroup contains zero",
+        );
+        assert_invalid(
+            check_with([4, 1, 1], SMALL, [1, 1, 1], &[0]),
+            "slot 0 of the binding layout is not provided",
+        );
+    }
+}
