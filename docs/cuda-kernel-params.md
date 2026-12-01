@@ -75,9 +75,138 @@ cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda
 
 `0 passed; 0 failed; 4 ignored` になる。
 
+## 完了の条件の確かめ（3/3）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-532。ポインタのみ）。
+
+時点のコミット: `761bf72e`。`docs/spec` の gitlink は `65e105d83a3d045f75ef0249555130d4ac13f27d`。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| (1) | 試験の宣言 | `761bf72e` の `backend_cuda.rs` の `kernel_param_tests` と `kernel_param_device_tests` に `grep -c` を当てる | 出力 (1) |
+| (2) | 受け手の試験の名前 | `git grep -n` で 9 個の関数名を 1 つずつ引く | 出力 (2) |
+| (3) | 取り出しの所在 | `git grep -n` で 4 つの関数名を引く | 出力 (3) |
+| (4) | device に触らない試験 | `cargo test -p fandhe-silicon-contract` の 3 つの実行 | 出力 (4) |
+| (5) | 依存 | 1/3 と 2/3 の squash の、それぞれの親との差と `make deps-check` の終了コード | 出力 (5) |
+| (6) | unsafe | `5120b8ee^` と `761bf72e` の `backend_cuda.rs` の `grep -c unsafe` と個数の試験 | 出力 (6) |
+| (7) | CI | 2/3 のマージの後の main の push の run | 出力 (7) |
+
+`5120b8ee^` は 1/3 の squash `5120b8ee` の親。(4) の 3 つの `cargo test` と (5) の `make deps-check` と (6) の個数の試験の `cargo test` は作業木で流した。(4) は出力の行を `sort` で並べる。
+
+出力 (1):
+
+```text
+$ git show 761bf72e:crates/contract/src/backend_cuda.rs | awk '/^mod kernel_param_tests \{$/{f=1} f{print} f&&/^}$/{exit}' | grep -c '^[[:space:]]*#\[test\]'
+5
+$ git show 761bf72e:crates/contract/src/backend_cuda.rs | awk '/^mod kernel_param_tests \{$/{f=1} f{print} f&&/^}$/{exit}' | grep -c '^[[:space:]]*#\[ignore'
+0
+$ git show 761bf72e:crates/contract/src/backend_cuda.rs | awk '/^mod kernel_param_device_tests \{$/{f=1} f{print} f&&/^}$/{exit}' | grep -c '^[[:space:]]*#\[test\]'
+4
+$ git show 761bf72e:crates/contract/src/backend_cuda.rs | awk '/^mod kernel_param_device_tests \{$/{f=1} f{print} f&&/^}$/{exit}' | grep -c '^[[:space:]]*#\[ignore'
+4
+```
+
+出力 (2):
+
+```text
+$ git grep -n "fn the_device_entry_takes_a_function_and_returns_the_params(" 761bf72e -- crates
+761bf72e:crates/contract/src/backend_cuda.rs:14436:    fn the_device_entry_takes_a_function_and_returns_the_params() {
+$ git grep -n "fn the_gate_passes_from_driver_12040(" 761bf72e -- crates
+761bf72e:crates/contract/src/backend_cuda.rs:14443:    fn the_gate_passes_from_driver_12040() {
+$ git grep -n "fn params_are_collected_up_to_the_first_missing_index(" 761bf72e -- crates
+761bf72e:crates/contract/src/backend_cuda.rs:14457:    fn params_are_collected_up_to_the_first_missing_index() {
+$ git grep -n "fn a_query_failure_stops_and_is_returned_as_is(" 761bf72e -- crates
+761bf72e:crates/contract/src/backend_cuda.rs:14485:    fn a_query_failure_stops_and_is_returned_as_is() {
+$ git grep -n "fn a_kernel_past_the_query_limit_is_a_backend_failure(" 761bf72e -- crates
+761bf72e:crates/contract/src/backend_cuda.rs:14506:    fn a_kernel_past_the_query_limit_is_a_backend_failure() {
+$ git grep -n "fn gemm_params_are_three_buffers_and_three_u32(" 761bf72e -- crates
+761bf72e:crates/contract/src/backend_cuda.rs:14613:    fn gemm_params_are_three_buffers_and_three_u32() {
+$ git grep -n "fn relu_params_are_two_buffers_and_one_u32(" 761bf72e -- crates
+761bf72e:crates/contract/src/backend_cuda.rs:14634:    fn relu_params_are_two_buffers_and_one_u32() {
+$ git grep -n "fn topk_params_are_three_buffers_and_two_u32(" 761bf72e -- crates
+761bf72e:crates/contract/src/backend_cuda.rs:14648:    fn topk_params_are_three_buffers_and_two_u32() {
+$ git grep -n "fn an_old_driver_version_is_unsupported(" 761bf72e -- crates
+761bf72e:crates/contract/src/backend_cuda.rs:14667:    fn an_old_driver_version_is_unsupported() {
+```
+
+出力 (3):
+
+```text
+$ git grep -n "fn kernel_param_info\b\|fn kernel_param_info_gate\|fn collect_kernel_params\|fn kernel_params(" 761bf72e -- crates/contract/src/backend_cuda.rs
+761bf72e:crates/contract/src/backend_cuda.rs:2171:fn kernel_param_info(
+761bf72e:crates/contract/src/backend_cuda.rs:2215:fn kernel_param_info_gate(driver_version: i32) -> Result<(), ContractError> {
+761bf72e:crates/contract/src/backend_cuda.rs:2231:fn collect_kernel_params(
+761bf72e:crates/contract/src/backend_cuda.rs:4309:    fn kernel_params(&self, function: &CudaFunction) -> Result<Vec<KernelParam>, ContractError> {
+```
+
+出力 (4):
+
+```text
+$ cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda::kernel_param_tests 2>&1 | grep -E '^(running|test result:)|(the_device_entry_takes_a_function_and_returns_the_params|the_gate_passes_from_driver_12040|params_are_collected_up_to_the_first_missing_index|a_query_failure_stops_and_is_returned_as_is|a_kernel_past_the_query_limit_is_a_backend_failure) \.\.\. ok$' | sort
+running 5 tests
+test backend_cuda::kernel_param_tests::a_kernel_past_the_query_limit_is_a_backend_failure ... ok
+test backend_cuda::kernel_param_tests::a_query_failure_stops_and_is_returned_as_is ... ok
+test backend_cuda::kernel_param_tests::params_are_collected_up_to_the_first_missing_index ... ok
+test backend_cuda::kernel_param_tests::the_device_entry_takes_a_function_and_returns_the_params ... ok
+test backend_cuda::kernel_param_tests::the_gate_passes_from_driver_12040 ... ok
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 172 filtered out; finished in 0.00s
+$ cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda::kernel_param_device_tests 2>&1 | grep -E '^(running|test result:)|\.\.\. ignored, requires a CUDA device$' | sort
+running 4 tests
+test backend_cuda::kernel_param_device_tests::an_old_driver_version_is_unsupported ... ignored, requires a CUDA device
+test backend_cuda::kernel_param_device_tests::gemm_params_are_three_buffers_and_three_u32 ... ignored, requires a CUDA device
+test backend_cuda::kernel_param_device_tests::relu_params_are_two_buffers_and_one_u32 ... ignored, requires a CUDA device
+test backend_cuda::kernel_param_device_tests::topk_params_are_three_buffers_and_two_u32 ... ignored, requires a CUDA device
+test result: ok. 0 passed; 0 failed; 4 ignored; 0 measured; 173 filtered out; finished in 0.00s
+$ cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda::dispatch_record_tests 2>&1 | grep -E '^(running|test result:)'
+running 9 tests
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 168 filtered out; finished in 0.00s
+```
+
+出力 (5):
+
+```text
+$ git diff --stat 5120b8ee^ 5120b8ee -- Cargo.lock deps-approved.toml Cargo.toml crates/contract/Cargo.toml
+$ git diff --stat 761bf72e^ 761bf72e -- Cargo.lock deps-approved.toml Cargo.toml crates/contract/Cargo.toml
+$ make deps-check > /dev/null 2>&1; echo "exit=$?"
+exit=0
+```
+
+出力 (6):
+
+```text
+$ git show 5120b8ee^:crates/contract/src/backend_cuda.rs | grep -c unsafe
+10
+$ git show 761bf72e:crates/contract/src/backend_cuda.rs | grep -c unsafe
+10
+$ cargo test -p fandhe-silicon-contract --features backend-cuda --test backend_cuda_unsafe_count 2>&1 | grep -E '^(running|test result:)'
+running 1 test
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+```
+
+出力 (7):
+
+```text
+$ gh run list --branch main --event push --commit 761bf72e53505ae25de5ff07fe2f660efb40ebbc --workflow ci.yml --json databaseId --jq '.[].databaseId'
+46650881529
+$ gh run view 46650881529 --json conclusion,headSha,jobs --jq '.conclusion, .headSha, (.jobs[]|select(.name|test("^make (verify|deny)"))|"\(.name): \(.conclusion)")'
+success
+761bf72e53505ae25de5ff07fe2f660efb40ebbc
+make verify (fmt + clippy + test): success
+make deny (cargo-deny): success
+make verify + build-profiles (macos-latest): success
+$ gh run view 46650881529 --json jobs --jq '.jobs[]|select(.name=="make verify (fmt + clippy + test)")|.databaseId'
+142654757333
+$ gh run view 46650881529 --job 142654757333 --log | grep -oE 'test [a-z_:]*(an_old_driver_version_is_unsupported|gemm_params_are_three_buffers_and_three_u32|relu_params_are_two_buffers_and_one_u32|topk_params_are_three_buffers_and_two_u32) \.\.\. (ok|ignored, requires a CUDA device)' | sort | uniq -c
+      6 test backend_cuda::kernel_param_device_tests::an_old_driver_version_is_unsupported ... ignored, requires a CUDA device
+      6 test backend_cuda::kernel_param_device_tests::gemm_params_are_three_buffers_and_three_u32 ... ignored, requires a CUDA device
+      6 test backend_cuda::kernel_param_device_tests::relu_params_are_two_buffers_and_one_u32 ... ignored, requires a CUDA device
+      6 test backend_cuda::kernel_param_device_tests::topk_params_are_three_buffers_and_two_u32 ... ignored, requires a CUDA device
+```
+
 ## 段
 
 | 段 | 内容 | Issue |
 | -- | ---- | ----- |
 | 1/3 | カーネルの仮引数の位置と大きさの取り出しを実装する | #13472 |
 | 2/3 | 仮引数の位置と大きさの device の要る試験を足す | #13473 |
+| 3/3 | 完了の条件の確かめ | #13474 |
