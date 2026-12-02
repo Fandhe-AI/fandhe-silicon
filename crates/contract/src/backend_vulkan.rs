@@ -7726,3 +7726,160 @@ mod loss_detection_device_tests {
         }
     }
 }
+
+/// 解放の保留の数と投入済みの表の件数を、くり返しの投入で照らす Vulkan の device に触る試験。どの試験も `#[ignore]` 付き（TASK-333 のポインタ）。
+#[cfg(test)]
+mod release_backlog_device_tests {
+    use super::*;
+    use std::collections::VecDeque;
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    const LEN: u64 = 64;
+
+    /// 同時に未完了にしておく投入の数。
+    const WINDOW: usize = 8;
+
+    /// 各回の後の 2 つの数の上限。
+    const BOUND: u64 = WINDOW as u64 + 1;
+
+    /// くり返しの回数。
+    const ROUNDS: usize = 10_000;
+
+    /// くり返しの試験の上限。本体が各回の初めにこの上限を照らす。
+    const ROUNDS_LIMIT: Duration = Duration::from_secs(120);
+
+    /// `within` の打ち切り。本体の照らしより先に打ち切らないよう、`ROUNDS_LIMIT` より長くする。
+    const WITHIN_LIMIT: Duration = Duration::from_secs(130);
+
+    /// `body` を別のスレッドで流し、`limit` を過ぎたら失敗とする。`body` の panic はそのまま送り直す。
+    fn within(limit: Duration, body: impl FnOnce() + Send + 'static) {
+        let (sender, receiver) = mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            body();
+            let _ = sender.send(());
+        });
+        match receiver.recv_timeout(limit) {
+            Ok(()) => {
+                let _ = handle.join();
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                if let Err(payload) = handle.join() {
+                    std::panic::resume_unwind(payload);
+                }
+                panic!("the test body ended without reporting");
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                panic!("the test body did not end within {limit:?}")
+            }
+        }
+    }
+
+    fn open() -> VulkanDevice {
+        open_device(&DeviceRequest {
+            backend: BackendKind::Vulkan,
+            profile: Profile::ComputeOnly,
+            ownership: DeviceOwnership::ProductIndependent,
+        })
+        .expect("open_device")
+    }
+
+    /// 印の写しを返す。
+    fn copy_of(t: &SubmitToken) -> SubmitToken {
+        SubmitToken::__backend_new(t.generation, t.sequence, t.__backend_device_id())
+    }
+
+    fn usage() -> BufferUsage {
+        BufferUsage::UPLOAD | BufferUsage::DOWNLOAD
+    }
+
+    /// `pending_release_count` の値。`None` なら失敗とする。
+    fn held(d: &VulkanDevice) -> u64 {
+        match d.pending_release_count() {
+            Some(n) => n,
+            None => panic!("pending_release_count returned None"),
+        }
+    }
+
+    /// 投入済みの表の件数。
+    fn submitted(d: &VulkanDevice) -> u64 {
+        u64::try_from(d.lock_submit().submissions.pending.len()).unwrap_or(u64::MAX)
+    }
+
+    /// `poll` を 1 ms 間隔で繰り返し、`Complete` になるまで待つ。10 秒で失敗とする。
+    fn poll_until_complete(d: &VulkanDevice, t: &SubmitToken) {
+        let start = Instant::now();
+        loop {
+            match d.poll(copy_of(t)) {
+                CompletionState::Complete => return,
+                CompletionState::Pending => {}
+                other => panic!("unexpected state: {other:?}"),
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "the token did not complete in time"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// `buffer` 全体の 0 埋めを記録して投入する。
+    fn submit_clear(d: &VulkanDevice, buffer: &BufferHandle) -> SubmitToken {
+        let mut enc = d.create_encoder();
+        assert_eq!(d.clear_buffer(&mut enc, buffer, 0, LEN), Ok(()));
+        d.submit(enc, &[]).expect("submit")
+    }
+
+    // MEM-11
+    /// 待っていない印を 8 つまでに保ち、確保・0 埋めの投入・`free` を 10,000 回くり返すと、各回の後の解放の保留の数と
+    /// 投入済みの表の件数はどちらも 9 以下。全部の印を `poll` で `Complete` まで待ち、もう 1 回 `poll` を呼ぶと、どちらも 0。
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn the_backlog_stays_within_nine_over_ten_thousand_rounds_and_ends_at_zero() {
+        within(WITHIN_LIMIT, || {
+            let start = Instant::now();
+            let d = open();
+            let mut window = VecDeque::with_capacity(WINDOW + 1);
+            let mut max_held = 0;
+            let mut max_submitted = 0;
+            for round in 0..ROUNDS {
+                assert!(
+                    start.elapsed() < ROUNDS_LIMIT,
+                    "round {round} started after {ROUNDS_LIMIT:?}"
+                );
+                if window.len() == WINDOW
+                    && let Some(oldest) = window.pop_front()
+                {
+                    poll_until_complete(&d, &oldest);
+                }
+                let buffer = d.allocate(LEN, usage()).expect("allocate");
+                let token = submit_clear(&d, &buffer);
+                d.free(buffer);
+                window.push_back(token);
+                let now_held = held(&d);
+                let now_submitted = submitted(&d);
+                assert!(
+                    now_held <= BOUND,
+                    "round {round}: pending_release_count={now_held}"
+                );
+                assert!(
+                    now_submitted <= BOUND,
+                    "round {round}: submissions={now_submitted}"
+                );
+                max_held = max_held.max(now_held);
+                max_submitted = max_submitted.max(now_submitted);
+            }
+            println!("max_pending_release_count={max_held} max_submissions={max_submitted}");
+            let last = match window.back() {
+                Some(t) => copy_of(t),
+                None => panic!("no token is left in the window"),
+            };
+            for token in window.drain(..) {
+                poll_until_complete(&d, &token);
+            }
+            assert_eq!(d.poll(last), CompletionState::Complete);
+            assert_eq!(d.pending_release_count(), Some(0));
+            assert_eq!(submitted(&d), 0);
+        });
+    }
+}
