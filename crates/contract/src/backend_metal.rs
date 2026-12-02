@@ -54,6 +54,9 @@
 //! pool に入ったバッファは、device の Drop まで保持される（合計の上限は 64 MiB）。
 //! 保留の一覧のバッファは、device の Drop ではゼロ化せずに落とす。
 //!
+//! `MemoryOps::pending_release_count` は、解放の保留の一覧にあるバッファの数を `Some` で返す。1 つの投入が参照する
+//! バッファも 1 つずつ数え、回収の点で一覧から外れるまで数え、数を読むだけでは一覧から外さない（TASK-320）。
+//!
 //! `MetalDevice` は Objective-C のオブジェクトを持つので `Send`・`Sync` ではない（`unsafe impl` は足さない）。
 //! `create_pipeline`（TASK-773 のポインタ。`Device::compute()` から届く）は MSL のソースから compute パイプライン状態を作り、パイプラインの表に
 //! `layout` の写しと一緒に置く。コンパイルのオプション付きの 2 つの入力も受け付ける（TASK-774 のポインタ）。function constant の設定の `unsafe` ブロックは 1 つで、記録とは関係しない。
@@ -2237,8 +2240,7 @@ impl<B> PendingReleases<B> {
         finished
     }
 
-    /// 試験専用。積んである件数。
-    #[cfg(test)]
+    /// 積んである件数。項目ごとに 1 つ数える（同じ通し番号の項目も 1 つずつ）。
     fn len(&self) -> usize {
         self.items.len()
     }
@@ -7278,6 +7280,14 @@ mod imp {
                 entry
             };
             self.retire_entry(entry);
+        }
+
+        /// 解放の保留の一覧にあるバッファの数を `Some` で返す。
+        ///
+        /// 1 つの投入が参照するバッファも 1 つずつ数え、回収の点で一覧から外れるまで数える。
+        /// 数を読むだけでは一覧から外さない（TASK-320）。
+        fn pending_release_count(&self) -> Option<u64> {
+            Some(u64::try_from(self.lock_buffers().pending.len()).unwrap_or(u64::MAX))
         }
     }
 
@@ -13918,6 +13928,112 @@ mod imp {
             assert_eq!(pipelines_of(&d), before);
         }
     }
+
+    /// `pending_release_count` の device の要る試験（TASK-320 の 1/3）。門で止めた投入が参照するバッファを `free` した後の数を、
+    /// 公開の口で読む。コマンドバッファの状態を見る周回は 5 秒（`WAIT_LIMIT`）の期限を持つ。門を仕込んでからの照らしは、
+    /// `GATE_EXPIRY` の半分より短い間に終える。
+    #[cfg(all(test, feature = "fault-injection"))]
+    mod pending_release_count_device_tests {
+        use super::super::GATE_EXPIRY;
+        use super::*;
+        use fandhe_silicon_core::fault::{HookFault, inject};
+        use std::time::{Duration, Instant};
+
+        const LEN: u64 = 64;
+        const WAIT_LIMIT: Duration = Duration::from_secs(5);
+
+        fn new_device() -> MetalDevice {
+            let device = MTLCreateSystemDefaultDevice().expect("default device");
+            let queue = device.newCommandQueue().expect("queue");
+            MetalDevice::new(
+                __backend_next_device_id().expect("id"),
+                take_next(&NEXT_GENERATION).expect("generation"),
+                String::new(),
+                LimitsTable {
+                    max_buffer_bytes: 1 << 20,
+                    max_dispatch_dims: [u32::MAX; 3],
+                    max_texture_size: MAX_TEXTURE_SIZE,
+                },
+                device,
+                queue,
+            )
+        }
+
+        fn usage() -> BufferUsage {
+            BufferUsage::UPLOAD | BufferUsage::DOWNLOAD
+        }
+
+        /// 公開の口 `MemoryOps::pending_release_count` の値。
+        fn count(device: &MetalDevice) -> Option<u64> {
+            MemoryOps::pending_release_count(device)
+        }
+
+        /// 門を仕込み、`buffers` の全体を順に 0 で埋める記録を 1 つの投入で流す。
+        fn gated_clear(device: &MetalDevice, buffers: &[&BufferHandle]) -> SubmitToken {
+            assert_eq!(inject(device.fault_hooks(), HookFault::ArmGate), Ok(()));
+            let mut enc = device.create_encoder();
+            for buffer in buffers {
+                device
+                    .clear_buffer(&mut enc, buffer, 0, LEN)
+                    .expect("clear");
+            }
+            device.submit(enc, &[]).expect("submit")
+        }
+
+        /// 投入済みの表の全部のコマンドバッファの状態が `Completed` になるまで見る。回収の点を呼ばない。
+        fn wait_until_command_buffers_complete(device: &MetalDevice) {
+            let groups: Vec<Vec<CommandBuffer>> = device
+                .lock_submissions()
+                .pending
+                .values()
+                .cloned()
+                .collect();
+            let deadline = Instant::now() + WAIT_LIMIT;
+            while !groups
+                .iter()
+                .flatten()
+                .all(|buffer| buffer.status() == MTLCommandBufferStatus::Completed)
+            {
+                assert!(
+                    Instant::now() < deadline,
+                    "command buffers did not complete"
+                );
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+
+        // MEM-12
+        /// 門で止めた 1 つの投入が参照する 2 つのバッファを `free` すると、数は `Some(1)`・`Some(2)` と 1 つずつ増える。
+        /// 投入が参照しないバッファの `free` は数を変えない。門を開けてコマンドバッファが完了しても、数を 2 回読んでどちらも
+        /// `Some(2)` のままで、`poll` が `Complete` を返した後は `Some(0)`。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn each_freed_buffer_of_a_gated_submission_is_counted_until_reclaim() {
+            let device = new_device();
+            assert_eq!(count(&device), Some(0));
+            let first = device.allocate(LEN, usage()).expect("allocate");
+            let second = device.allocate(LEN, usage()).expect("allocate");
+            let unused = device.allocate(LEN, usage()).expect("allocate");
+            let started = Instant::now();
+            let token = gated_clear(&device, &[&first, &second]);
+            device.free(unused);
+            assert_eq!(count(&device), Some(0));
+            device.free(first);
+            assert_eq!(count(&device), Some(1));
+            device.free(second);
+            assert_eq!(count(&device), Some(2));
+            assert_eq!(device.poll(token), CompletionState::Pending);
+            assert_eq!(count(&device), Some(2));
+            let elapsed = started.elapsed();
+            assert!(elapsed < GATE_EXPIRY / 2, "elapsed {elapsed:?}");
+            assert_eq!(inject(device.fault_hooks(), HookFault::OpenGate), Ok(()));
+            wait_until_command_buffers_complete(&device);
+            assert_eq!(count(&device), Some(2));
+            assert_eq!(count(&device), Some(2));
+            assert_eq!(device.poll(token), CompletionState::Complete);
+            assert_eq!(count(&device), Some(0));
+        }
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -14007,6 +14123,25 @@ mod pending_release_tests {
         assert!(subs.is_finished(3, classify));
         assert_eq!(subs.watermark, 2);
         assert!(subs.pending.is_empty());
+    }
+}
+
+/// 解放の保留の一覧の数え方の、device に触らない試験（TASK-320）。
+#[cfg(test)]
+mod pending_release_count_tests {
+    use super::PendingReleases;
+
+    #[test]
+    fn each_held_buffer_counts_once_even_for_the_same_submission() {
+        let mut list = PendingReleases::new();
+        list.push(7, "a");
+        list.push(7, "b");
+        list.push(8, "c");
+        assert_eq!(list.len(), 3);
+        assert_eq!(list.take_finished(|sequence| sequence == 7), vec!["a", "b"]);
+        assert_eq!(list.len(), 1);
+        assert_eq!(list.take_finished(|_| true), vec!["c"]);
+        assert_eq!(list.len(), 0);
     }
 }
 
