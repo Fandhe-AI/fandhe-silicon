@@ -45,8 +45,146 @@ macOS 以外では、型検査だけを次の 1 行で流す（`aarch64-apple-da
 cargo clippy -p fandhe-silicon-contract --target aarch64-apple-darwin --all-targets --features backend-metal,fault-injection,artifact-inspection -- -D warnings
 ```
 
+## 完了の条件の確かめ（2/2）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-557。ポインタのみ）。
+
+時点のコミット: `8c2c05dd`。`docs/spec` の gitlink は `ef7ea9443e48c08d5aa63cd8ea72496d9ecee902`。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| (1) | 試験の宣言 | `8c2c05dd` の `backend_metal.rs` の `lost_pipeline_device_tests` に `grep -c` を当てる | 出力 (1) |
+| (2) | 受け手の試験の名前 | `git grep -n` で 8 個の関数名を 1 つずつ引く | 出力 (2) |
+| (3) | 照らしの所在 | `create_pipeline` の頭の行と、`git grep -n -F` で 5 つの字句を引く | 出力 (3) |
+| (4) | device に触らない試験 | `cargo test -p fandhe-silicon-contract` の 3 つの実行 | 出力 (4) |
+| (5) | macOS の型検査 | `--target aarch64-apple-darwin` の clippy の 6 組の終了コード | 出力 (5) |
+| (6) | 依存 | 1/2 の squash の、親との依存のファイルの差と `make deps-check` の終了コード | 出力 (6) |
+| (7) | unsafe | `136b8354^` と `8c2c05dd` の `backend_metal.rs` の `grep -c unsafe` と個数の試験 | 出力 (7) |
+| (8) | CI | 1/2 のマージの後の main の push の run の `verify`・`verify-macos`・`deny` の conclusion と、`verify-macos` のログの `lost_pipeline_device_tests` の `ignored` の行 | 出力 (8) |
+
+`136b8354^` は 1/2 の squash `136b8354` の親。(4) の 3 つの `cargo test` と (5) の `cargo clippy` と (6) の `make deps-check` と (7) の個数の試験の `cargo test` は作業木で流した。
+
+出力 (1):
+
+```text
+$ git show 8c2c05dd:crates/contract/src/backend_metal.rs | awk '/^    mod lost_pipeline_device_tests \{$/{f=1} f{print} f&&/^    }$/{exit}' | grep -c '^[[:space:]]*#\[test\]'
+3
+$ git show 8c2c05dd:crates/contract/src/backend_metal.rs | awk '/^    mod lost_pipeline_device_tests \{$/{f=1} f{print} f&&/^    }$/{exit}' | grep -c '^[[:space:]]*#\[ignore'
+3
+```
+
+出力 (2):
+
+```text
+$ git grep -n "fn create_pipeline_after_a_simulated_loss_returns_device_lost_before_the_input_checks(" 8c2c05dd -- crates
+8c2c05dd:crates/contract/src/backend_metal.rs:13688:        fn create_pipeline_after_a_simulated_loss_returns_device_lost_before_the_input_checks() {
+$ git grep -n "fn only_a_simulated_loss_given_the_reason_notifies_validation_error(" 8c2c05dd -- crates
+8c2c05dd:crates/contract/src/backend_metal.rs:13786:        fn only_a_simulated_loss_given_the_reason_notifies_validation_error() {
+$ git grep -n "fn artifact_entries_after_a_simulated_loss_return_device_lost(" 8c2c05dd -- crates
+8c2c05dd:crates/contract/src/backend_metal.rs:13855:        fn artifact_entries_after_a_simulated_loss_return_device_lost() {
+$ git grep -n "fn a_pending_completion_callback_gets_lost_once_after_the_loss(" 8c2c05dd -- crates
+8c2c05dd:crates/contract/src/backend_metal.rs:10728:            fn a_pending_completion_callback_gets_lost_once_after_the_loss() {
+$ git grep -n "fn the_notice_comes_before_the_pending_completion_callback(" 8c2c05dd -- crates
+8c2c05dd:crates/contract/src/backend_metal.rs:13216:        fn the_notice_comes_before_the_pending_completion_callback() {
+$ git grep -n "fn on_complete_after_the_loss_calls_lost_once_at_once(" 8c2c05dd -- crates
+8c2c05dd:crates/contract/tests/backend_metal_device_lost.rs:245:fn on_complete_after_the_loss_calls_lost_once_at_once() {
+$ git grep -n "fn a_callback_that_got_complete_before_the_loss_is_not_called_again(" 8c2c05dd -- crates
+8c2c05dd:crates/contract/tests/backend_metal_device_lost.rs:275:fn a_callback_that_got_complete_before_the_loss_is_not_called_again() {
+$ git grep -n "fn a_gated_pending_callback_gets_lost_once_through_the_public_device(" 8c2c05dd -- crates
+8c2c05dd:crates/contract/tests/backend_metal_device_lost.rs:301:fn a_gated_pending_callback_gets_lost_once_through_the_public_device() {
+```
+
+出力 (3):
+
+```text
+$ git show 8c2c05dd:crates/contract/src/backend_metal.rs | awk '/^        fn create_pipeline\($/{f=1} f{print; n++} n==7{exit}'
+        fn create_pipeline(
+            &self,
+            input: PipelineInput<'_>,
+            layout: &BindingLayout,
+        ) -> Result<PipelineHandle, ContractError> {
+            self.check_not_lost()?;
+            let function = self.compile_function(&input, layout)?;
+$ git grep -n -F -e "fn create_pipeline_from_archive_path(" -e "fn create_pipeline_checked_from_metallib(" -e "fn compile_and_write_binary_archive(" -e "fn create_pipeline_checked(" -e "fn simulate_validation_report(" 8c2c05dd -- crates/contract/src/backend_metal.rs crates/core/src/execution/compute.rs crates/core/src/fault.rs
+8c2c05dd:crates/contract/src/backend_metal.rs:6413:        fn compile_and_write_binary_archive(
+8c2c05dd:crates/contract/src/backend_metal.rs:6455:        fn create_pipeline_from_archive_path(
+8c2c05dd:crates/contract/src/backend_metal.rs:6508:        fn create_pipeline_checked_from_metallib(
+8c2c05dd:crates/core/src/execution/compute.rs:298:    fn create_pipeline_checked(
+8c2c05dd:crates/core/src/fault.rs:46:    fn simulate_validation_report(&self, detail: String) -> Result<(), ContractError> {
+```
+
+出力 (4):
+
+```text
+$ cargo test -p fandhe-silicon-contract --features backend-metal --lib backend_metal::lost_check_tests 2>&1 | grep -E '^(running|test result:)'
+running 2 tests
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 214 filtered out; finished in 0.00s
+$ cargo test -p fandhe-silicon-contract --features backend-metal,fault-injection --lib backend_metal::lost_state_tests 2>&1 | grep -E '^(running|test result:)'
+running 11 tests
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 226 filtered out; finished in 0.00s
+$ cargo test -p fandhe-silicon-contract --features backend-metal --test backend_metal_unsafe_count 2>&1 | grep -E '^(running|test result:)'
+running 1 test
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+```
+
+出力 (5):
+
+```text
+$ cargo clippy -p fandhe-silicon-contract --target aarch64-apple-darwin --all-targets --features backend-metal -- -D warnings; echo "exit=$?"
+exit=0
+$ cargo clippy -p fandhe-silicon-contract --target aarch64-apple-darwin --all-targets --features backend-metal,native-blocking-wait -- -D warnings; echo "exit=$?"
+exit=0
+$ cargo clippy -p fandhe-silicon-contract --target aarch64-apple-darwin --all-targets --features backend-metal,fault-injection -- -D warnings; echo "exit=$?"
+exit=0
+$ cargo clippy -p fandhe-silicon-contract --target aarch64-apple-darwin --all-targets --features backend-metal,fault-injection,native-blocking-wait -- -D warnings; echo "exit=$?"
+exit=0
+$ cargo clippy -p fandhe-silicon-contract --target aarch64-apple-darwin --all-targets --features backend-metal,test-support,graphics -- -D warnings; echo "exit=$?"
+exit=0
+$ cargo clippy -p fandhe-silicon-contract --target aarch64-apple-darwin --all-targets --features backend-metal,fault-injection,artifact-inspection -- -D warnings; echo "exit=$?"
+exit=0
+```
+
+出力 (6):
+
+```text
+$ git diff --stat 136b8354^ 136b8354 -- Cargo.lock deps-approved.toml Cargo.toml crates/contract/Cargo.toml crates/contract/tests/backend_metal_unsafe_count.rs
+$ make deps-check; echo "exit=$?"
+[deps-check.sh] ok: all dependency requirements are pinned to =x.y.z and match deps-approved.toml
+exit=0
+```
+
+出力 (7):
+
+```text
+$ git show 136b8354^:crates/contract/src/backend_metal.rs | grep -c unsafe
+16
+$ git show 8c2c05dd:crates/contract/src/backend_metal.rs | grep -c unsafe
+16
+$ cargo test -p fandhe-silicon-contract --features backend-metal --test backend_metal_unsafe_count 2>&1 | grep -E '^(running|test result:)'
+running 1 test
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+```
+
+出力 (8):
+
+```text
+$ gh run list --branch main --event push --commit 136b8354eb65a2a1f7a247ce2988f9ee6b92fff8 --workflow ci.yml --json databaseId --jq '.[].databaseId'
+46776892937
+$ gh run view 46776892937 --json conclusion,headSha,jobs --jq '.conclusion, .headSha, (.jobs[]|select(.name|test("^make (verify|deny)"))|"\(.name): \(.conclusion)")'
+success
+136b8354eb65a2a1f7a247ce2988f9ee6b92fff8
+make verify (fmt + clippy + test): success
+make deny (cargo-deny): success
+make verify + build-profiles (macos-latest): success
+$ gh run view 46776892937 --job 143105061445 --log | grep -oE 'backend_metal::imp::lost_pipeline_device_tests::[a-z_]+ \.\.\. (ok|ignored, touches the Metal device; run only in a dedicated device session)' | sort | uniq -c
+      2 backend_metal::imp::lost_pipeline_device_tests::artifact_entries_after_a_simulated_loss_return_device_lost ... ignored, touches the Metal device; run only in a dedicated device session
+      3 backend_metal::imp::lost_pipeline_device_tests::create_pipeline_after_a_simulated_loss_returns_device_lost_before_the_input_checks ... ignored, touches the Metal device; run only in a dedicated device session
+      3 backend_metal::imp::lost_pipeline_device_tests::only_a_simulated_loss_given_the_reason_notifies_validation_error ... ignored, touches the Metal device; run only in a dedicated device session
+```
+
 ## 段
 
 | 段 | 内容 | Issue |
 | -- | ---- | ----- |
 | 1/2 | ロストの後のパイプラインの生成を拒み、device の要る試験を足す | #15337 |
+| 2/2 | 完了の条件の確かめ | #15338 |
