@@ -18,6 +18,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 仮引数の並び | `CudaDevice` の非公開のメソッド `kernel_params`（[cuda-kernel-params](cuda-kernel-params.md)） | 同左 |
 | device に触らない試験 | `backend_cuda.rs` の `declared_param_tests` module の 11 本 | 下の「確かめ方」 |
 | device の要る試験 | `backend_cuda.rs` の `declared_param_device_tests` module の 5 本 | 下の「device の要る試験（2/3）」 |
+| `Ptx` の入力の device の要る試験 | `backend_cuda.rs` の `declared_param_device_tests` module の 2 本 | 下の「`Ptx` の入力の C1・C3 の拒否の device の要る試験（4/4）」 |
 
 ## 宣言と仮引数の数・大きさの照らし（1/3）
 
@@ -251,6 +252,21 @@ $ gh run view 46776892937 --job 143104805151 --log | grep -oE 'test [a-z_:]*(the
       6 test backend_cuda::declared_param_device_tests::the_three_kernels_pass_the_checked_entry ... ignored, requires a CUDA device
 ```
 
+## `Ptx` の入力の C1・C3 の拒否の device の要る試験（4/4）
+
+どちらも `declared_param_device_tests` module にあり、`#[ignore = "requires a CUDA device"]` が付き、本体を別のスレッドで流して 30 秒で打ち切る。`elementwise_relu_main` の CUDA C を `compile_cuda_c` で PTX のテキストにし（device の NVRTC の呼び出し口を通らない）、`Ptx` の入力で `create_pipeline_checked` に渡す。宣言は「device に触らない試験」の `elementwise_relu_main` に合う宣言の組み立ての関数で作る。
+
+| 試験 | 照らす値 |
+| ---- | -------- |
+| `declared_param_device_tests::a_ptx_input_with_a_count_mismatch_is_rejected_before_loading` | slot 2 つの配置と宣言 3 件を渡すと、`C1: declared count (3) differs from BindingLayout.slots count (2)` の `InvalidArgument` を返し、表の数と、NVRTC の呼び出し口に入った回数・下位の呼び出しの前に数えた回数が変わらない |
+| `declared_param_device_tests::a_ptx_input_with_a_dimension_mismatch_is_rejected_before_loading` | slot 3 つの配置と、宣言 3 件のうち slot 0 の stride だけを 2 次元にした宣言を渡すと、`C3: slot 0: shape has 1 dimensions but stride has 2` の `InvalidArgument` を返し、表の数と 2 つの回数が変わらない |
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda::declared_param_device_tests
+```
+
+`0 passed; 0 failed; 7 ignored` になる（「device の要る試験（2/3）」の 5 本と、この 2 本）。
+
 ## 段
 
 | 段 | 内容 | Issue |
@@ -258,3 +274,4 @@ $ gh run view 46776892937 --job 143104805151 --log | grep -oE 'test [a-z_:]*(the
 | 1/3 | 宣言と仮引数の数・大きさを照らす C2 を create_pipeline_checked に足す | #15332 |
 | 2/3 | C2 の device の要る試験を足す | #15333 |
 | 3/3 | 完了の条件の確かめ | #15334 |
+| 4/4 | `Ptx` の入力の C1・C3 の拒否の device の要る試験を足す | #18834 |

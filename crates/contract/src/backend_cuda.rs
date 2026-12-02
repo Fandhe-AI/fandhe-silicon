@@ -15488,6 +15488,67 @@ mod declared_param_device_tests {
             assert_eq!((table_len(&d), calls_of(&d)), before);
         });
     }
+
+    /// `source` を `compile_cuda_c` で PTX のテキストにする。device の NVRTC の呼び出し口を通らない。
+    fn ptx_of(d: &CudaDevice, source: &str) -> String {
+        compile_cuda_c(source, d.compute_capability)
+            .expect("NVRTC")
+            .to_src()
+    }
+
+    /// `elementwise_relu_main` の PTX のテキストを `Ptx` の入力で渡す。
+    fn relu_ptx(text: &str) -> PipelineInput<'_> {
+        PipelineInput::Ptx {
+            source: text,
+            entry_point: "elementwise_relu_main",
+        }
+    }
+
+    /// `Ptx` の入力に slot 2 つの配置と合う宣言 3 件を渡すと、`create_pipeline_checked` は件数の `C1:` の
+    /// `InvalidArgument` を返す。NVRTC の呼び出し口にもモジュールの読み込みにも入らず、表に何も足さない。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn a_ptx_input_with_a_count_mismatch_is_rejected_before_loading() {
+        within(|| {
+            let d = device();
+            let text = ptx_of(&d, RELU_SOURCE);
+            assert!(text.contains(".entry elementwise_relu_main"));
+            let before = (table_len(&d), calls_of(&d));
+            let declared = relu_declared();
+            assert_eq!(
+                d.create_pipeline_checked(relu_ptx(&text), &layout(2), &declared)
+                    .map(|_| ()),
+                Err(ContractError::InvalidArgument(
+                    "C1: declared count (3) differs from BindingLayout.slots count (2)".to_string()
+                ))
+            );
+            assert_eq!((table_len(&d), calls_of(&d)), before);
+        });
+    }
+
+    /// `Ptx` の入力に slot 3 つの配置と、合う宣言 3 件のうち slot 0 の stride だけを 2 次元にした宣言を渡すと、
+    /// `create_pipeline_checked` は次元数の `C3:` の `InvalidArgument` を返す。NVRTC の呼び出し口にもモジュールの
+    /// 読み込みにも入らず、表に何も足さない。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn a_ptx_input_with_a_dimension_mismatch_is_rejected_before_loading() {
+        within(|| {
+            let d = device();
+            let text = ptx_of(&d, RELU_SOURCE);
+            assert!(text.contains(".entry elementwise_relu_main"));
+            let before = (table_len(&d), calls_of(&d));
+            let mut declared = relu_declared();
+            declared[0].stride = &[16, 1];
+            assert_eq!(
+                d.create_pipeline_checked(relu_ptx(&text), &layout(3), &declared)
+                    .map(|_| ()),
+                Err(ContractError::InvalidArgument(
+                    "C3: slot 0: shape has 1 dimensions but stride has 2".to_string()
+                ))
+            );
+            assert_eq!((table_len(&d), calls_of(&d)), before);
+        });
+    }
 }
 
 /// 能力の一覧・形式単位・表示先の鍵の、device に触らない試験（TASK-181）。
