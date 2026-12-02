@@ -7886,4 +7886,86 @@ mod release_backlog_device_tests {
             assert_eq!(submitted(&d), 0);
         });
     }
+
+    /// 窓の始まりどうしの間の下限。
+    #[cfg(feature = "fault-injection")]
+    const WINDOW_GAP: Duration = Duration::from_millis(25);
+
+    /// 門を開け、窓の全部の印を `poll` で `Complete` まで待ち、最後の印にもう 1 回 `poll` を呼ぶ。
+    /// その後の `pending_release_count` が `Some(0)`、投入済みの表の件数が 0 であることを照らす。
+    #[cfg(feature = "fault-injection")]
+    fn open_and_drain(d: &VulkanDevice, window: &mut VecDeque<SubmitToken>) {
+        assert_eq!(d.open_gate(), Ok(()));
+        let last = match window.back() {
+            Some(t) => copy_of(t),
+            None => panic!("no token is left in the window"),
+        };
+        for token in window.drain(..) {
+            poll_until_complete(d, &token);
+        }
+        assert_eq!(d.poll(last), CompletionState::Complete);
+        assert_eq!(d.pending_release_count(), Some(0));
+        assert_eq!(submitted(d), 0);
+    }
+
+    // MEM-11
+    /// 確保・門の仕込み・0 埋めの投入・`free` を行う回を 10,000 回くり返す。印が 8 つたまるごとに門を開けて全部を
+    /// 待ち、最後の印にもう 1 回 `poll` を呼ぶ。各回の後の解放の保留の数と投入済みの表の件数はどちらも 9 以下で、
+    /// 印が 8 つたまった回の後はどちらも 8、待った後はどちらも 0。
+    #[cfg(feature = "fault-injection")]
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn the_backlog_reaches_eight_under_the_gate_over_ten_thousand_rounds_and_ends_at_zero() {
+        within(WITHIN_LIMIT, || {
+            let start = Instant::now();
+            let d = open();
+            let full = WINDOW as u64;
+            let mut window = VecDeque::with_capacity(WINDOW);
+            let mut window_start = Instant::now();
+            let mut max_held = 0;
+            let mut max_submitted = 0;
+            for round in 0..ROUNDS {
+                assert!(
+                    start.elapsed() < ROUNDS_LIMIT,
+                    "round {round} started after {ROUNDS_LIMIT:?}"
+                );
+                if window.is_empty() {
+                    let since = window_start.elapsed();
+                    if round > 0 && since < WINDOW_GAP {
+                        std::thread::sleep(WINDOW_GAP - since);
+                    }
+                    window_start = Instant::now();
+                }
+                let buffer = d.allocate(LEN, usage()).expect("allocate");
+                assert_eq!(d.arm_gate(), Ok(()));
+                let token = submit_clear(&d, &buffer);
+                d.free(buffer);
+                window.push_back(token);
+                let now_held = held(&d);
+                let now_submitted = submitted(&d);
+                assert!(
+                    now_held <= BOUND,
+                    "round {round}: pending_release_count={now_held}"
+                );
+                assert!(
+                    now_submitted <= BOUND,
+                    "round {round}: submissions={now_submitted}"
+                );
+                max_held = max_held.max(now_held);
+                max_submitted = max_submitted.max(now_submitted);
+                if window.len() == WINDOW {
+                    let filled = window_start.elapsed();
+                    assert!(
+                        filled < GATE_EXPIRY / 2,
+                        "round {round}: the window filled after {filled:?}"
+                    );
+                    assert_eq!((now_held, now_submitted), (full, full), "round {round}");
+                    open_and_drain(&d, &mut window);
+                }
+            }
+            println!("max_pending_release_count={max_held} max_submissions={max_submitted}");
+            assert_eq!((max_held, max_submitted), (full, full));
+            assert!(window.is_empty(), "tokens are left in the window");
+        });
+    }
 }
