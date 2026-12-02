@@ -14034,6 +14034,249 @@ mod imp {
             assert_eq!(count(&device), Some(0));
         }
     }
+
+    /// 解放の保留の数の上限・上限を超える負荷・回収の点の device の要る試験（TASK-320 の 2/3）。
+    /// `poll` をくり返す待ちと、コマンドバッファの状態を見る周回と、`wait_blocking` に渡す期限は、どれも 5 秒（`WAIT_LIMIT`）。
+    #[cfg(all(test, feature = "native-blocking-wait", feature = "fault-injection"))]
+    mod release_backlog_device_tests {
+        use super::super::GATE_EXPIRY;
+        use super::*;
+        use fandhe_silicon_core::fault::{HookFault, inject};
+        use std::collections::VecDeque;
+        use std::time::{Duration, Instant};
+
+        const LEN: u64 = 64;
+        const WAIT_LIMIT: Duration = Duration::from_secs(5);
+        const WINDOW: usize = 8;
+        const ROUNDS: usize = 10_000;
+        const ROUNDS_LIMIT: Duration = Duration::from_secs(120);
+        const HELD: usize = 32;
+
+        fn new_device() -> MetalDevice {
+            let device = MTLCreateSystemDefaultDevice().expect("default device");
+            let queue = device.newCommandQueue().expect("queue");
+            MetalDevice::new(
+                __backend_next_device_id().expect("id"),
+                take_next(&NEXT_GENERATION).expect("generation"),
+                String::new(),
+                LimitsTable {
+                    max_buffer_bytes: 1 << 20,
+                    max_dispatch_dims: [u32::MAX; 3],
+                    max_texture_size: MAX_TEXTURE_SIZE,
+                },
+                device,
+                queue,
+            )
+        }
+
+        fn usage() -> BufferUsage {
+            BufferUsage::UPLOAD | BufferUsage::DOWNLOAD
+        }
+
+        /// 公開の口 `MemoryOps::pending_release_count` の値。
+        fn count(device: &MetalDevice) -> Option<u64> {
+            MemoryOps::pending_release_count(device)
+        }
+
+        /// 投入済みの表の件数。
+        fn submissions(device: &MetalDevice) -> usize {
+            device.lock_submissions().pending.len()
+        }
+
+        /// `buffer` の全体を 0 で埋める記録を 1 つの投入で流す。
+        fn clear(device: &MetalDevice, buffer: &BufferHandle) -> SubmitToken {
+            let mut enc = device.create_encoder();
+            device
+                .clear_buffer(&mut enc, buffer, 0, LEN)
+                .expect("clear");
+            device.submit(enc, &[]).expect("submit")
+        }
+
+        /// 門を仕込んでから `clear` を流す。
+        fn gated_clear(device: &MetalDevice, buffer: &BufferHandle) -> SubmitToken {
+            assert_eq!(inject(device.fault_hooks(), HookFault::ArmGate), Ok(()));
+            clear(device, buffer)
+        }
+
+        fn open(device: &MetalDevice) {
+            assert_eq!(inject(device.fault_hooks(), HookFault::OpenGate), Ok(()));
+        }
+
+        /// `poll` を 1 ms 間隔でくり返し、`Complete` になるまで待つ。
+        fn poll_until_complete(device: &MetalDevice, token: SubmitToken) {
+            let deadline = Instant::now() + WAIT_LIMIT;
+            loop {
+                match device.poll(token) {
+                    CompletionState::Complete => return,
+                    CompletionState::Pending => {}
+                    other => panic!("unexpected completion state: {other:?}"),
+                }
+                assert!(Instant::now() < deadline, "submission did not complete");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+
+        /// 投入済みの表の全部のコマンドバッファの状態が `Completed` になるまで見る。回収の点を呼ばない。
+        fn wait_until_command_buffers_complete(device: &MetalDevice) {
+            let groups: Vec<Vec<CommandBuffer>> = device
+                .lock_submissions()
+                .pending
+                .values()
+                .cloned()
+                .collect();
+            let deadline = Instant::now() + WAIT_LIMIT;
+            while !groups
+                .iter()
+                .flatten()
+                .all(|buffer| buffer.status() == MTLCommandBufferStatus::Completed)
+            {
+                assert!(
+                    Instant::now() < deadline,
+                    "command buffers did not complete"
+                );
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+
+        // MEM-11
+        /// 同時に未完了の投入を 8 件までに保って、確保・0 埋めの投入・`free` を 10,000 回くり返す。
+        /// 各回の後に、`pending_release_count` は解放の保留の一覧の長さと同じ `Some` の値で 9 以下、投入済みの表の件数も 9 以下。
+        /// くり返しの間の投入済みの表の件数の最大は 1 以上。
+        /// 残りの印を待ち、最後の印に `poll` を 1 回呼んだ後は `Some(0)` で、投入済みの表は 0。2 つの最大を 1 行で標準出力に出す。
+        /// 各回の初めに、始めからの経過が 120 秒より短いことを照らす。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn the_backlog_stays_within_nine_over_ten_thousand_rounds_and_ends_at_zero() {
+            let device = new_device();
+            let started = Instant::now();
+            let mut window: VecDeque<SubmitToken> = VecDeque::new();
+            let mut max_pending = 0u64;
+            let mut max_submissions = 0usize;
+            for _ in 0..ROUNDS {
+                assert!(started.elapsed() < ROUNDS_LIMIT, "rounds took too long");
+                if window.len() == WINDOW {
+                    let oldest = window.pop_front().expect("oldest");
+                    poll_until_complete(&device, oldest);
+                }
+                let buffer = device.allocate(LEN, usage()).expect("allocate");
+                window.push_back(clear(&device, &buffer));
+                device.free(buffer);
+                let pending = count(&device).expect("count");
+                assert_eq!(
+                    pending,
+                    u64::try_from(device.test_pending_release_count()).expect("len")
+                );
+                assert!(pending <= 9, "pending release count {pending}");
+                let held = submissions(&device);
+                assert!(held <= 9, "submissions {held}");
+                max_pending = max_pending.max(pending);
+                max_submissions = max_submissions.max(held);
+            }
+            assert!(max_submissions >= 1, "max submissions {max_submissions}");
+            let last = *window.back().expect("last");
+            while let Some(token) = window.pop_front() {
+                poll_until_complete(&device, token);
+            }
+            assert_eq!(device.poll(last), CompletionState::Complete);
+            assert_eq!(count(&device), Some(0));
+            assert_eq!(submissions(&device), 0);
+            println!("max_pending_release_count={max_pending} max_submissions={max_submissions}");
+        }
+
+        // MEM-14
+        /// 32 個を確保してから、バッファごとに門を仕込んで 0 埋めを投入し、`free` する。32 回の投入と `free` は
+        /// 門を仕込み始めてから `GATE_EXPIRY` の半分より短い間に終わり、どの投入も成功し、`pending_release_count` は `Some(32)`、
+        /// どの印の `poll` も `Pending`、もう 1 回読んでも `Some(32)` で、ここまでも同じ間に終わる。
+        /// 門を開けて全部の印を `Complete` まで待ち、最後の印に `poll` を 1 回呼んだ後は `Some(0)`。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn more_than_nine_unfinished_submissions_are_held_without_waiting() {
+            let device = new_device();
+            let buffers: Vec<BufferHandle> = (0..HELD)
+                .map(|_| device.allocate(LEN, usage()).expect("allocate"))
+                .collect();
+            assert_eq!(count(&device), Some(0));
+            let started = Instant::now();
+            let mut tokens = Vec::with_capacity(HELD);
+            for buffer in buffers {
+                tokens.push(gated_clear(&device, &buffer));
+                device.free(buffer);
+            }
+            let elapsed = started.elapsed();
+            assert!(elapsed < GATE_EXPIRY / 2, "elapsed {elapsed:?}");
+            assert_eq!(count(&device), Some(HELD as u64));
+            for token in &tokens {
+                assert_eq!(device.poll(*token), CompletionState::Pending);
+            }
+            assert_eq!(count(&device), Some(HELD as u64));
+            let elapsed = started.elapsed();
+            assert!(elapsed < GATE_EXPIRY / 2, "elapsed {elapsed:?}");
+            open(&device);
+            for token in &tokens {
+                poll_until_complete(&device, *token);
+            }
+            let last = *tokens.last().expect("last");
+            assert_eq!(device.poll(last), CompletionState::Complete);
+            assert_eq!(count(&device), Some(0));
+        }
+
+        /// 回収の点として呼ぶ 1 つの呼び出し。
+        #[derive(Debug, Clone, Copy)]
+        enum Point {
+            Submit,
+            Poll,
+            PollEx,
+            WaitBlocking,
+            Allocate,
+        }
+
+        // MEM-15
+        /// `submit`・`poll`・`poll_ex`・`wait_blocking`・`allocate` の 5 通りに、新しい device で、門で止めた 0 埋めの投入の
+        /// バッファを `free` すると `Some(1)`。門を開け、投入のコマンドバッファの状態が完了になるまで見て、50 ms 眠った後も
+        /// `Some(1)`。その 1 つを呼ぶと、`submit` と `allocate` は成功、`poll` と `poll_ex` は `Complete`、
+        /// `wait_blocking` は `Ok(())` を返し、呼んだ後は 5 通りとも `Some(0)`。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn held_buffers_are_released_by_each_of_the_five_calls() {
+            for point in [
+                Point::Submit,
+                Point::Poll,
+                Point::PollEx,
+                Point::WaitBlocking,
+                Point::Allocate,
+            ] {
+                let device = new_device();
+                let buffer = device.allocate(LEN, usage()).expect("allocate");
+                let armed = Instant::now();
+                let token = gated_clear(&device, &buffer);
+                device.free(buffer);
+                assert_eq!(count(&device), Some(1), "{point:?} {:?}", armed.elapsed());
+                open(&device);
+                wait_until_command_buffers_complete(&device);
+                std::thread::sleep(Duration::from_millis(50));
+                let encoder = device.create_encoder();
+                assert_eq!(count(&device), Some(1), "{point:?} {:?}", armed.elapsed());
+                match point {
+                    Point::Submit => {
+                        device.submit(encoder, &[]).expect("submit");
+                    }
+                    Point::Poll => {
+                        assert_eq!(device.poll(token), CompletionState::Complete);
+                    }
+                    Point::PollEx => {
+                        assert_eq!(device.poll_ex(token), CompletionStateEx::Complete);
+                    }
+                    Point::WaitBlocking => {
+                        assert_eq!(device.wait_blocking(token, Some(WAIT_LIMIT)), Ok(()));
+                    }
+                    Point::Allocate => {
+                        device.allocate(LEN, usage()).expect("allocate");
+                    }
+                }
+                assert_eq!(count(&device), Some(0), "{point:?} {:?}", armed.elapsed());
+            }
+        }
+    }
 }
 
 #[cfg(target_os = "macos")]
