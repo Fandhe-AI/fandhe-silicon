@@ -7434,3 +7434,295 @@ mod loss_detection_tests {
         assert_eq!(observed, vec![7, 9]);
     }
 }
+
+/// 実際のロストの検出を device で通す試験（TASK-193 のポインタ）。`#[ignore]` を付け、通常の確認では走らない。
+///
+/// 試験のビルドだけの差し込みの表（`injected_results`）で下位の呼び出しに結果コードを持たせ、実際の故障は起こさない。
+/// `injected_results` を使う試験は lib の中に置く。
+#[cfg(all(test, feature = "native-blocking-wait", feature = "fault-injection"))]
+mod loss_detection_device_tests {
+    use super::*;
+    use fandhe_silicon_core::error::CompletionStateEx;
+    use fandhe_silicon_core::fault::{HookFault, inject};
+    use std::time::{Duration, Instant};
+
+    type Log = Arc<Mutex<Vec<DeviceLostReason>>>;
+
+    fn open() -> VulkanDevice {
+        open_device(&DeviceRequest {
+            backend: BackendKind::Vulkan,
+            profile: Profile::ComputeOnly,
+            ownership: DeviceOwnership::ProductIndependent,
+        })
+        .expect("open_device")
+    }
+
+    fn usage() -> BufferUsage {
+        BufferUsage::UPLOAD | BufferUsage::DOWNLOAD
+    }
+
+    /// 通知を受けた理由を順に積む通知先を登録し、その列を返す。
+    fn log_losses(device: &VulkanDevice) -> Log {
+        let log: Log = Arc::default();
+        let sink = Arc::clone(&log);
+        device.set_lost_callback(Box::new(move |reason| sink.lock().unwrap().push(reason)));
+        log
+    }
+
+    fn entries(log: &Log) -> Vec<DeviceLostReason> {
+        log.lock().unwrap().clone()
+    }
+
+    /// 下位の呼び出し `call` に結果コードを差し込む。外すまで残る。
+    fn inject_result(device: &VulkanDevice, call: &'static str, code: vk::Result) {
+        device.injected_results.lock().unwrap().insert(call, code);
+    }
+
+    fn clear_injected(device: &VulkanDevice) {
+        device.injected_results.lock().unwrap().clear();
+    }
+
+    /// これまでに払い出した通し番号の数。
+    fn issued_count(device: &VulkanDevice) -> u64 {
+        device.lock_submit().submissions.next_sequence - 1
+    }
+
+    /// 空の記録先を 1 つ投入し、その fence が signaled になるまで回収せずに待ってから印を返す（上限 30 秒）。
+    fn prepared(device: &VulkanDevice) -> SubmitToken {
+        let token = device.submit(device.create_encoder(), &[]).expect("submit");
+        let start = Instant::now();
+        loop {
+            let signaled = {
+                let state = device.lock_submit();
+                let submitted = state
+                    .submissions
+                    .pending
+                    .get(&token.sequence)
+                    .expect("the submission is still in the table");
+                device.classify(submitted) == GroupState::Completed
+            };
+            if signaled {
+                return token;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(30),
+                "the submission did not complete in time"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    fn lost_at(device: &VulkanDevice) -> Result<(), ContractError> {
+        Err(ContractError::DeviceLost {
+            generation: device.generation(),
+        })
+    }
+
+    // DEV-145
+    /// `vkGetFenceStatus` の `VK_ERROR_DEVICE_LOST` で、通知が `Unknown` で 1 回、世代が進み、その後の操作が `DeviceLost`。
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn a_lost_fence_status_notifies_once_and_later_operations_are_lost() {
+        let device = open();
+        let log = log_losses(&device);
+        let buffer = device.allocate(64, usage()).expect("allocate");
+        let token = prepared(&device);
+        let before = device.generation();
+        inject_result(&device, "get_fence_status", vk::Result::ERROR_DEVICE_LOST);
+        assert_eq!(device.poll_ex(token), CompletionStateEx::Lost);
+        let after = device.generation();
+        assert_ne!(after, before);
+        let lost = Err(ContractError::DeviceLost { generation: after });
+        for _ in 0..2 {
+            assert_eq!(device.allocate(64, usage()).map(|_| ()), lost);
+            assert_eq!(device.upload(&buffer, 0, &[1; 64]), lost);
+            assert_eq!(device.download_blocking(&buffer, 0, 64).map(|_| ()), lost);
+            assert_eq!(
+                device.submit(device.create_encoder(), &[]).map(|_| ()),
+                lost
+            );
+            assert_eq!(
+                device
+                    .submit_many(vec![device.create_encoder()], &[], &[])
+                    .map(|_| ()),
+                lost
+            );
+            assert_eq!(device.wait_blocking(token, None), lost);
+            assert_eq!(device.poll(token), CompletionState::Lost);
+            assert_eq!(device.poll_ex(token), CompletionStateEx::Lost);
+        }
+        assert_eq!(device.generation(), after);
+        assert_eq!(entries(&log), vec![DeviceLostReason::Unknown]);
+    }
+
+    /// 入口ごとに新しい device で、その入口の最初の呼び出しが `vkGetFenceStatus` の `VK_ERROR_DEVICE_LOST` を見つけ、
+    /// `Lost`（`poll`・`poll_ex`）か、呼んだ後の世代の `DeviceLost` を返す。世代が進み、通知は 1 回。
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn each_entry_point_that_observes_a_lost_fence_moves_the_device() {
+        let entry_points = [
+            "poll",
+            "poll_ex",
+            "wait_blocking(None)",
+            "wait_blocking(Some)",
+            "allocate",
+            "upload",
+            "download_blocking",
+            "submit",
+            "submit_many",
+        ];
+        for entry_point in entry_points {
+            let device = open();
+            let log = log_losses(&device);
+            let buffer = device.allocate(64, usage()).expect("allocate");
+            let token = prepared(&device);
+            let before = device.generation();
+            inject_result(&device, "get_fence_status", vk::Result::ERROR_DEVICE_LOST);
+            let result = match entry_point {
+                "poll" => {
+                    assert_eq!(device.poll(token), CompletionState::Lost);
+                    lost_at(&device)
+                }
+                "poll_ex" => {
+                    assert_eq!(device.poll_ex(token), CompletionStateEx::Lost);
+                    lost_at(&device)
+                }
+                "wait_blocking(None)" => device.wait_blocking(token, None),
+                "wait_blocking(Some)" => device.wait_blocking(token, Some(Duration::from_secs(5))),
+                "allocate" => device.allocate(64, usage()).map(|_| ()),
+                "upload" => device.upload(&buffer, 0, &[1; 64]),
+                "download_blocking" => device.download_blocking(&buffer, 0, 64).map(|_| ()),
+                "submit" => device.submit(device.create_encoder(), &[]).map(|_| ()),
+                _ => device
+                    .submit_many(vec![device.create_encoder()], &[], &[])
+                    .map(|_| ()),
+            };
+            assert_ne!(device.generation(), before, "{entry_point}");
+            assert_eq!(result, lost_at(&device), "{entry_point}");
+            assert_eq!(
+                entries(&log),
+                vec![DeviceLostReason::Unknown],
+                "{entry_point}"
+            );
+        }
+    }
+
+    /// `vkQueueSubmit` の `VK_ERROR_DEVICE_LOST` で、`submit`・`submit_many` が移した後の世代の `DeviceLost` を返し、
+    /// 番号を消費しない。通知は 1 回。
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn a_lost_queue_submit_moves_the_device() {
+        for many in [false, true] {
+            let device = open();
+            let log = log_losses(&device);
+            let before = device.generation();
+            inject_result(&device, "queue_submit", vk::Result::ERROR_DEVICE_LOST);
+            let result = if many {
+                device
+                    .submit_many(vec![device.create_encoder()], &[], &[])
+                    .map(|_| ())
+            } else {
+                device.submit(device.create_encoder(), &[]).map(|_| ())
+            };
+            assert_ne!(device.generation(), before);
+            assert_eq!(result, lost_at(&device));
+            assert_eq!(issued_count(&device), 0);
+            assert_eq!(entries(&log), vec![DeviceLostReason::Unknown]);
+        }
+    }
+
+    /// 門で止めた投入の `vkWaitForFences` の `VK_ERROR_DEVICE_LOST` で、`wait_blocking` が移した後の世代の `DeviceLost`
+    /// を返す。通知は 1 回。
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn a_lost_fence_wait_moves_the_device() {
+        let device = open();
+        let log = log_losses(&device);
+        assert_eq!(inject(device.fault_hooks(), HookFault::ArmGate), Ok(()));
+        let token = device.submit(device.create_encoder(), &[]).expect("submit");
+        let before = device.generation();
+        inject_result(&device, "wait_for_fences", vk::Result::ERROR_DEVICE_LOST);
+        let result = device.wait_blocking(token, Some(Duration::from_secs(5)));
+        assert_ne!(device.generation(), before);
+        assert_eq!(result, lost_at(&device));
+        assert_eq!(device.poll(token), CompletionState::Lost);
+        assert_eq!(entries(&log), vec![DeviceLostReason::Unknown]);
+        assert_eq!(inject(device.fault_hooks(), HookFault::OpenGate), Ok(()));
+    }
+
+    /// ロストでない結果コードでは、device はロストへ移らず、世代は変わらず、通知は 0 回。差し込みを外すと続けて使える。
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn results_that_are_not_a_loss_keep_the_device_usable() {
+        let codes = [
+            vk::Result::ERROR_OUT_OF_HOST_MEMORY,
+            vk::Result::ERROR_OUT_OF_DEVICE_MEMORY,
+            vk::Result::ERROR_UNKNOWN,
+        ];
+        for code in codes {
+            let device = open();
+            let log = log_losses(&device);
+            let before = device.generation();
+
+            inject_result(&device, "queue_submit", code);
+            assert_eq!(
+                device.submit(device.create_encoder(), &[]).map(|_| ()),
+                Err(ContractError::BackendFailure {
+                    op: "queue_submit",
+                    backend: BackendKind::Vulkan,
+                    detail: format!("{code:?}"),
+                })
+            );
+            assert_eq!(issued_count(&device), 0);
+            clear_injected(&device);
+
+            let token = prepared(&device);
+            inject_result(&device, "get_fence_status", code);
+            assert_eq!(device.poll(token), CompletionState::Pending);
+            clear_injected(&device);
+            assert_eq!(device.wait_blocking(token, None), Ok(()));
+
+            assert_eq!(inject(device.fault_hooks(), HookFault::ArmGate), Ok(()));
+            let held = device.submit(device.create_encoder(), &[]).expect("submit");
+            inject_result(&device, "wait_for_fences", code);
+            assert_eq!(
+                device.wait_blocking(held, Some(Duration::from_secs(5))),
+                Err(ContractError::BackendFailure {
+                    op: "wait_for_fences",
+                    backend: BackendKind::Vulkan,
+                    detail: format!("{code:?}"),
+                })
+            );
+            assert_eq!(device.poll(held), CompletionState::Lost);
+            clear_injected(&device);
+            assert_eq!(inject(device.fault_hooks(), HookFault::OpenGate), Ok(()));
+
+            assert_eq!(device.generation(), before);
+            assert!(entries(&log).is_empty());
+            let buffer = device.allocate(64, usage()).expect("allocate");
+            assert_eq!(device.upload(&buffer, 0, &[1; 64]), Ok(()));
+            let token = device.submit(device.create_encoder(), &[]).expect("submit");
+            assert_eq!(device.wait_blocking(token, None), Ok(()));
+        }
+    }
+
+    /// 検出の後の `Device::destroy` と `Drop` は、通知を重ねて呼ばない。
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn destroying_or_dropping_after_a_detected_loss_does_not_notify_again() {
+        for destroy in [true, false] {
+            let device = open();
+            let log = log_losses(&device);
+            let token = prepared(&device);
+            inject_result(&device, "get_fence_status", vk::Result::ERROR_DEVICE_LOST);
+            assert_eq!(device.poll(token), CompletionState::Lost);
+            assert_eq!(entries(&log), vec![DeviceLostReason::Unknown]);
+            if destroy {
+                Device::destroy(Box::new(device));
+            } else {
+                drop(device);
+            }
+            assert_eq!(entries(&log), vec![DeviceLostReason::Unknown]);
+        }
+    }
+}
