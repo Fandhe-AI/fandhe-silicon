@@ -286,6 +286,10 @@ name = "backend_vulkan_pending_release"
 required-features = ["backend-vulkan", "fault-injection", "native-blocking-wait"]
 
 [[test]]
+name = "backend_vulkan_release_backlog"
+required-features = ["backend-vulkan", "fault-injection", "native-blocking-wait"]
+
+[[test]]
 name = "backend_vulkan_capability"
 required-features = ["backend-vulkan", "test-support"]
 
