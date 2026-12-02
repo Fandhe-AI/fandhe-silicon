@@ -15619,3 +15619,46 @@ mod capability_list_tests {
         }
     }
 }
+
+/// 上限の 3 項目を、開いた device から読み直した値と照らす device の要る試験（TASK-181）。device の無い環境では流さない。
+#[cfg(test)]
+mod capability_list_device_tests {
+    use super::*;
+    use cudarc::driver::sys::CUdevice_attribute as Attr;
+
+    /// `max_dispatch_dims` が grid の各軸の上限の属性、`max_buffer_bytes` が総メモリ量、`max_texture_size` が 0。
+    /// `limits:` の行を標準出力に出す。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn limits_of_an_opened_device_follow_an_independent_query() {
+        let d = open_device(DeviceRequest {
+            backend: BackendKind::Cuda,
+            profile: Profile::ComputeOnly,
+            ownership: DeviceOwnership::ProductIndependent,
+        })
+        .expect("open_device");
+        let ctx = d.stream.context();
+        let grid = [
+            Attr::CU_DEVICE_ATTRIBUTE_MAX_GRID_DIM_X,
+            Attr::CU_DEVICE_ATTRIBUTE_MAX_GRID_DIM_Y,
+            Attr::CU_DEVICE_ATTRIBUTE_MAX_GRID_DIM_Z,
+        ]
+        .map(|attr| ctx.attribute(attr).expect("attribute"));
+        let total = ctx.total_mem().expect("total_mem");
+        let mem_info = ctx.mem_get_info().ok();
+        let limits = *d.limits();
+        println!(
+            "limits: max_buffer_bytes={} max_dispatch_dims={:?} max_texture_size={} native_total_mem={total} native_max_grid_dim={grid:?} native_mem_get_info={mem_info:?}",
+            limits.max_buffer_bytes, limits.max_dispatch_dims, limits.max_texture_size
+        );
+        assert_eq!(
+            limits.max_dispatch_dims,
+            grid.map(|v| u32::try_from(v).expect("grid dim"))
+        );
+        assert_eq!(
+            limits.max_buffer_bytes,
+            u64::try_from(total).expect("total_mem")
+        );
+        assert_eq!(limits.max_texture_size, 0);
+    }
+}

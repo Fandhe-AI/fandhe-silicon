@@ -15,6 +15,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | `cuda_capability_of` | `query`・`query_ex` が呼ぶ。能力の表に行の無い鍵は `UNLISTED_FEATURE_QUERY` | `grep -n -A6 'fn cuda_capability_of' crates/contract/src/backend_cuda.rs` |
 | `open_device` | `limits()` の 3 項目を組み立てる | `grep -n -A2 'max_buffer_bytes: attributes.total_mem' crates/contract/src/backend_cuda.rs` |
 | 試験 | 同じファイルの `capability_list_tests` module。device に触らない | `cargo test -p fandhe-silicon-contract --features backend-cuda,test-support --lib backend_cuda::capability_list_tests` |
+| device の要る試験 | `crates/contract/tests/backend_cuda_capability_list.rs` の 3 本と、`backend_cuda.rs` の `capability_list_device_tests` module の 1 本 | 下の「device の要る試験（2/3）」 |
 
 `limits()` の 3 項目の出どころ:
 
@@ -47,8 +48,28 @@ cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda
 
 1 本目は `4 passed; 0 failed; 0 ignored`、2 本目は `3 passed; 0 failed; 0 ignored` になる（`every_listed_key_passes_the_common_rules` は feature `test-support` のビルドだけにある）。
 
+## device の要る試験（2/3）
+
+どれも `#[ignore = "requires a CUDA device"]` が付く。統合の試験の 3 本は `request` で得た device（`ComputeOnly`・`ProductIndependent`）、lib の 1 本は `open_device` で開いた device を使う。
+`CudaDevice` を通した `query_list`・`texture_format_features` の値は、この device の要る試験（2/3）の `query_list_matches_query_ex_for_every_list`・`texture_format_unit_matches_the_format_key` が見る。
+
+| 試験 | 場所 | 照らす値 |
+| ---- | ---- | -------- |
+| `query_list_matches_query_ex_for_every_list` | `crates/contract/tests/backend_cuda_capability_list.rs` | 4 つの一覧で、`query_list` の長さと鍵の並びが `keys()` と同じで、各要素の値が `query_ex` と等しく、`query` の段階が各要素の段階と等しく、共通の規則の検査（`check_query_ex`）を通り、段階が `S0` の鍵が 0 件（`FEATURE_MAPPABLE_PRIMARY_BUFFERS` は数えない）。一覧ごとに `list:` の行（鍵の数・`S0` の数・`Unsupported` の数）を標準出力に出す |
+| `texture_format_unit_matches_the_format_key` | 同上 | 全形式で `texture_format_features(format).format_query()` が、同じ位置の形式の鍵の `query_ex` と等しい |
+| `surface_key_is_unsupported_on_a_requested_device` | 同上 | 表示先の鍵の `query_ex` の段階と `query` が `Unsupported`。`surface:` の行を標準出力に出す |
+| `capability_list_device_tests::limits_of_an_opened_device_follow_an_independent_query` | `crates/contract/src/backend_cuda.rs` | device が保持する context から読み直した値と照らす。`max_dispatch_dims` が `CU_DEVICE_ATTRIBUTE_MAX_GRID_DIM_X`・`_Y`・`_Z` の値、`max_buffer_bytes` が `CudaContext::total_mem` の値、`max_texture_size` が 0。`limits:` の行に、3 項目と読み直した値と `CudaContext::mem_get_info` の結果（取れなかったときは `None`）を並べる。`mem_get_info` の値は照らさない |
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-cuda,test-support --test backend_cuda_capability_list
+cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda::capability_list_device_tests
+```
+
+1 本目は `0 passed; 0 failed; 3 ignored`、2 本目は `0 passed; 0 failed; 1 ignored` になる。
+
 ## 段
 
 | 段 | 内容 | Issue |
 | -- | ---- | ----- |
 | 1/3 | 能力の一覧・形式単位・表示先の鍵の device に触らない試験を足す | #17206 |
+| 2/3 | 能力の一覧と上限の device の要る試験を足す | #17208 |
