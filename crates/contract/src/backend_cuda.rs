@@ -15489,3 +15489,133 @@ mod declared_param_device_tests {
         });
     }
 }
+
+/// 能力の一覧・形式単位・表示先の鍵の、device に触らない試験（TASK-181）。
+#[cfg(test)]
+mod capability_list_tests {
+    use super::*;
+    use fandhe_silicon_core::capability::KeyList;
+    use fandhe_silicon_core::feature_key::FEATURE_SURFACE;
+    use fandhe_silicon_core::texture_format::TextureFormat;
+    use fandhe_silicon_core::texture_format_key::TEXTURE_FORMAT_QUERY_KEYS;
+
+    const LISTS: [KeyList; 4] = [
+        KeyList::Features,
+        KeyList::Downlevel,
+        KeyList::Limits,
+        KeyList::TextureFormats,
+    ];
+
+    /// 試験の中だけの能力の問合せ。`query`・`query_ex` は CUDA の表から引き、一覧と形式単位は既定の実装のまま。
+    struct TableCaps(CapabilitySnapshot);
+
+    impl Capabilities for TableCaps {
+        fn query(&self, feature: FeatureId) -> CapabilityLevel {
+            cuda_capability_of(&self.0, feature).level
+        }
+
+        fn limits(&self) -> &LimitsTable {
+            static LIMITS: LimitsTable = LimitsTable {
+                max_buffer_bytes: 1,
+                max_dispatch_dims: [1, 1, 1],
+                max_texture_size: 0,
+            };
+            &LIMITS
+        }
+
+        fn query_ex(&self, feature: FeatureId) -> CapabilityQuery {
+            cuda_capability_of(&self.0, feature)
+        }
+    }
+
+    /// compute capability 6 値と、ホストメモリのマップの可否の属性 3 値（不明・偽・真）の組。
+    fn snapshots() -> Vec<CapabilitySnapshot> {
+        let mut out = Vec::new();
+        for cc in [(1, 0), (5, 3), (7, 4), (7, 5), (9, 0), (99, 9)] {
+            for map in [None, Some(false), Some(true)] {
+                out.push(CapabilitySnapshot {
+                    compute_capability: cc,
+                    can_map_host_memory: map,
+                });
+            }
+        }
+        out
+    }
+
+    /// 4 つの一覧のどれでも、`query_list` の長さと鍵の並びが `keys()` と同じで、各要素の値が同じ鍵の `query_ex` と等しい。
+    #[test]
+    fn query_list_matches_query_ex_for_every_snapshot() {
+        for snapshot in snapshots() {
+            let caps = TableCaps(snapshot);
+            for list in LISTS {
+                let keys = list.keys();
+                let rows = caps.query_list(list);
+                assert_eq!(rows.len(), keys.len(), "{list:?} {snapshot:?}");
+                for (&key, (row_key, row)) in keys.iter().zip(rows.iter()) {
+                    assert_eq!(*row_key, key, "{list:?} {snapshot:?}");
+                    assert_eq!(*row, caps.query_ex(key), "{list:?} {key:?} {snapshot:?}");
+                }
+            }
+        }
+    }
+
+    /// 全形式で、`texture_format_features(format).format_query()` が同じ位置の形式の鍵の `query_ex` と等しい。
+    #[test]
+    fn texture_format_unit_matches_the_format_key_for_every_snapshot() {
+        let formats = TextureFormat::all();
+        assert_eq!(formats.len(), TEXTURE_FORMAT_QUERY_KEYS.len());
+        for snapshot in snapshots() {
+            let caps = TableCaps(snapshot);
+            for (&format, &key) in formats.iter().zip(TEXTURE_FORMAT_QUERY_KEYS.iter()) {
+                assert_eq!(
+                    caps.texture_format_features(format).format_query(),
+                    caps.query_ex(key),
+                    "{format:?} {snapshot:?}"
+                );
+            }
+        }
+    }
+
+    /// 表示先の鍵の段階は、どの捕捉でも `Unsupported`。
+    #[test]
+    fn surface_key_is_unsupported_for_every_snapshot() {
+        for snapshot in snapshots() {
+            let caps = TableCaps(snapshot);
+            assert_eq!(
+                caps.query_ex(FEATURE_SURFACE).level,
+                CapabilityLevel::Unsupported,
+                "{snapshot:?}"
+            );
+            assert_eq!(
+                caps.query(FEATURE_SURFACE),
+                CapabilityLevel::Unsupported,
+                "{snapshot:?}"
+            );
+        }
+    }
+
+    /// 4 つの一覧の全部の鍵と表示先の鍵が、どの捕捉でも共通の規則の検査を通る。
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn every_listed_key_passes_the_common_rules() {
+        use fandhe_silicon_core::capability_rule::check_query_ex;
+
+        for snapshot in snapshots() {
+            let caps = TableCaps(snapshot);
+            for list in LISTS {
+                for &key in list.keys() {
+                    assert_eq!(
+                        check_query_ex(&caps, key),
+                        Ok(caps.query_ex(key)),
+                        "{list:?} {key:?} {snapshot:?}"
+                    );
+                }
+            }
+            assert_eq!(
+                check_query_ex(&caps, FEATURE_SURFACE),
+                Ok(caps.query_ex(FEATURE_SURFACE)),
+                "{snapshot:?}"
+            );
+        }
+    }
+}
