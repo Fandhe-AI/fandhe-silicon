@@ -288,7 +288,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/cuda-submission-state.md` | CUDA の背後実装の投入状態と資源の寿命（TASK-347）の所在と、本リポの現状の事実・投入状態と資源の寿命の device の要る試験（1/2）・完了の条件の確かめ（2/2） |
 | `docs/cuda-cudac-flow.md` | CUDA の背後実装の `CudaC` の入力のフローの投入（TASK-525）の所在と、本リポの現状の事実・`CudaC` の入力のフローの device の要る試験（1/2）・完了の条件の確かめ（2/2） |
 | `docs/cuda-lost-reason.md` | CUDA の背後実装の明示の破棄と模擬のロストの通知の理由（TASK-293）の所在と、本リポの現状の事実・通知の理由の device の要る試験（1/2）・完了の条件の確かめ（2/2） |
-| `docs/cuda-pipeline-cache-key.md` | CUDA の背後実装のパイプラインのキャッシュキー（TASK-538）の所在と、本リポの現状の事実・版の問合せの保持とキーの組み立て（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3） |
+| `docs/cuda-pipeline-cache-key.md` | CUDA の背後実装のパイプラインのキャッシュキー（TASK-538）の所在と、本リポの現状の事実・版の問合せの保持とキーの組み立て（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）・`Ptx` の `options_hash`（4/4） |
 | `docs/cuda-kernel-params.md` | CUDA の背後実装のカーネルの仮引数の位置と大きさの取り出し（TASK-532）の所在と、本リポの現状の事実・仮引数の位置と大きさの取り出し（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3） |
 | `docs/cuda-vulkan-external-memory-query.md` | CUDA の背後実装の Vulkan 専用の外部メモリの機能の問合せの値（TASK-1227）の所在と、本リポの現状の事実・外部メモリの 3 機能の行（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3） |
 | `docs/vulkan-device-request.md` | Vulkan の背後実装の device の取得・診断（TASK-159）の所在と、本リポの現状の事実・request の検査（1/5）・device の取得と診断（2/5）・初期化の失敗の差し込み（3/5）・device の要る試験（4/5）・完了の条件の確かめ（5/5）・今の値の補い（base 048a922c）・今の値の補い（base 6c0ebb63）・今の値の補い（base b57d039）・今の値の補い（base 9f0e958）・今の値の補い（base 652158d）・今の値の補い（base 3fa3b4d）・今の値の補い（base a39582f）・今の値の補い（base 370c0e4）・今の値の補い（base fc164b7） |
