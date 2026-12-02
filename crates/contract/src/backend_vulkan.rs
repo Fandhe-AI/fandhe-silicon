@@ -7870,6 +7870,10 @@ mod release_backlog_device_tests {
                 max_submitted = max_submitted.max(now_submitted);
             }
             println!("max_pending_release_count={max_held} max_submissions={max_submitted}");
+            assert!(
+                max_submitted >= 1,
+                "the submitted table was empty after every round"
+            );
             let last = match window.back() {
                 Some(t) => copy_of(t),
                 None => panic!("no token is left in the window"),
