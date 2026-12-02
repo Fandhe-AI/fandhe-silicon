@@ -57,3 +57,124 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection,
 ```
 
 2 件が `ignored` と数えられる。
+
+## 完了の条件の確かめ（3/3）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-333。ポインタのみ）。
+
+時点のコミット: `01576cb5`。`docs/spec` の gitlink は `ef7ea9443e48c08d5aa63cd8ea72496d9ecee902`。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| (1) | 試験の宣言 | `release_backlog_device_tests` の module の中と `crates/contract/tests/backend_vulkan_release_backlog.rs` の行頭の `#[test]`・`#[ignore` を `grep -c` で数える | 下の出力 (1) |
+| (2) | 試験の名前 | `git grep -n` で 3 本の試験の関数を 1 つずつ引く | 下の出力 (2) |
+| (3) | 数の口と回収を呼ぶ所 | `git grep -n -F` で `fn pending_release_count(`・`self.release_finished();`・`self.retire_finished(&mut buffers, &state);` を 1 つずつ引く | 下の出力 (3) |
+| (4) | 試験の実行（device の要る試験の `ignored` の数） | `--lib backend_vulkan::release_backlog_device_tests`・`--test backend_vulkan_release_backlog`・`--test backend_vulkan_unsafe_count` を流す | 下の出力 (4) |
+| (5) | 依存 0 と `[[test]]` の 1 節 | 1/3・2/3 の squash ごとに、その親との `Cargo.lock`・`deps-approved.toml`・`Cargo.toml`・`crates/core` の差分、2/3 の `crates/contract/Cargo.toml` の足した行、`make deps-check` | 下の出力 (5) |
+| (6) | unsafe の数と本体の差 | 1/3・2/3 の squash ごとに、その親と squash の `backend_vulkan.rs` の `unsafe` の行数、1/3 の `backend_vulkan.rs` の差の hunk の見出し、HEAD の `backend_vulkan_unsafe_count.rs` の `block` | 下の出力 (6) |
+| (7) | CI | 時点のコミットの main の push の run のジョブの conclusion と headSha、`verify` のログの 3 本の `ignored` の行 | 下の出力 (7) |
+
+(5)・(6) の 1/3・2/3 の squash は、`git log --grep` で件名から引いたコミット。
+
+出力 (1):
+
+```text
+$ git show HEAD:crates/contract/src/backend_vulkan.rs | awk '/^mod release_backlog_device_tests \{$/{f=1} f{print} f&&/^}$/{exit}' | grep -c '^[[:space:]]*#\[test\]'
+1
+$ git show HEAD:crates/contract/src/backend_vulkan.rs | awk '/^mod release_backlog_device_tests \{$/{f=1} f{print} f&&/^}$/{exit}' | grep -c '^[[:space:]]*#\[ignore'
+1
+$ git show HEAD:crates/contract/tests/backend_vulkan_release_backlog.rs | grep -c '^#\[test\]'
+2
+$ git show HEAD:crates/contract/tests/backend_vulkan_release_backlog.rs | grep -c '^#\[ignore'
+2
+```
+
+出力 (2):
+
+```text
+$ git grep -n "fn the_backlog_stays_within_nine_over_ten_thousand_rounds_and_ends_at_zero(" -- crates/contract/src/backend_vulkan.rs crates/contract/tests/backend_vulkan_release_backlog.rs
+crates/contract/src/backend_vulkan.rs:7838:    fn the_backlog_stays_within_nine_over_ten_thousand_rounds_and_ends_at_zero() {
+$ git grep -n "fn more_than_nine_unfinished_submissions_are_held_without_waiting(" -- crates/contract/src/backend_vulkan.rs crates/contract/tests/backend_vulkan_release_backlog.rs
+crates/contract/tests/backend_vulkan_release_backlog.rs:167:fn more_than_nine_unfinished_submissions_are_held_without_waiting() {
+$ git grep -n "fn held_buffers_are_released_by_each_of_the_five_calls(" -- crates/contract/src/backend_vulkan.rs crates/contract/tests/backend_vulkan_release_backlog.rs
+crates/contract/tests/backend_vulkan_release_backlog.rs:213:fn held_buffers_are_released_by_each_of_the_five_calls() {
+```
+
+出力 (3):
+
+```text
+$ git grep -n -F 'fn pending_release_count(' -- crates/contract/src/backend_vulkan.rs
+crates/contract/src/backend_vulkan.rs:3032:    fn pending_release_count(&self) -> Option<u64> {
+$ git grep -n -F 'self.release_finished();' -- crates/contract/src/backend_vulkan.rs
+crates/contract/src/backend_vulkan.rs:2877:        self.release_finished();
+crates/contract/src/backend_vulkan.rs:3661:        self.release_finished();
+crates/contract/src/backend_vulkan.rs:3701:        self.release_finished();
+$ git grep -n -F 'self.retire_finished(&mut buffers, &state);' -- crates/contract/src/backend_vulkan.rs
+crates/contract/src/backend_vulkan.rs:3208:        self.retire_finished(&mut buffers, &state);
+crates/contract/src/backend_vulkan.rs:3543:        self.retire_finished(&mut buffers, &state);
+```
+
+出力 (4):
+
+```text
+$ cargo test -p fandhe-silicon-contract --features backend-vulkan --lib backend_vulkan::release_backlog_device_tests 2>&1 | grep '^test result:' | sed 's/finished in .*/finished/'
+test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 113 filtered out; finished
+$ cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection,native-blocking-wait --test backend_vulkan_release_backlog 2>&1 | grep '^test result:' | sed 's/finished in .*/finished/'
+test result: ok. 0 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished
+$ cargo test -p fandhe-silicon-contract --features backend-vulkan --test backend_vulkan_unsafe_count 2>&1 | grep '^test result:' | sed 's/finished in .*/finished/'
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished
+```
+
+出力 (5):
+
+```text
+$ git diff --stat 4f7ce5ec^ 4f7ce5ec -- Cargo.lock deps-approved.toml Cargo.toml crates/contract/Cargo.toml crates/core
+$ git diff --stat 13b6c777^ 13b6c777 -- Cargo.lock deps-approved.toml Cargo.toml crates/core
+$ git diff -U0 13b6c777^ 13b6c777 -- crates/contract/Cargo.toml | grep '^+' | grep -v '^+++ '
++[[test]]
++name = "backend_vulkan_release_backlog"
++required-features = ["backend-vulkan", "fault-injection", "native-blocking-wait"]
++
+$ make deps-check >/dev/null 2>&1; echo $?
+0
+```
+
+出力 (6):
+
+```text
+$ git show 4f7ce5ec^:crates/contract/src/backend_vulkan.rs | grep -c unsafe
+45
+$ git show 4f7ce5ec:crates/contract/src/backend_vulkan.rs | grep -c unsafe
+45
+$ git show 13b6c777^:crates/contract/src/backend_vulkan.rs | grep -c unsafe
+45
+$ git show 13b6c777:crates/contract/src/backend_vulkan.rs | grep -c unsafe
+45
+$ git diff -U0 4f7ce5ec^ 4f7ce5ec -- crates/contract/src/backend_vulkan.rs | grep '^@@'
+@@ -7728,0 +7729,157 @@ mod loss_detection_device_tests {
+$ git show HEAD:crates/contract/tests/backend_vulkan_unsafe_count.rs | grep 'block:'
+            block: 44,
+```
+
+出力 (7):
+
+```text
+$ gh run view 46833218560 --json conclusion,headSha,jobs --jq '"\(.conclusion) \(.headSha)", (.jobs[]|select(.name=="make verify (fmt + clippy + test)" or .name=="make verify + build-profiles (macos-latest)" or .name=="make deny (cargo-deny)")|"\(.name) \(.conclusion)")'
+success 01576cb5e461f183faa6b36011abb18ec4701ca6
+make deny (cargo-deny) success
+make verify (fmt + clippy + test) success
+make verify + build-profiles (macos-latest) success
+$ gh run view 46833218560 --job 143295388811 --log | grep -oE 'backend_vulkan::release_backlog_device_tests::[a-z_]+ \.\.\. ignored, requires a Vulkan device' | sort | uniq -c
+      7 backend_vulkan::release_backlog_device_tests::the_backlog_stays_within_nine_over_ten_thousand_rounds_and_ends_at_zero ... ignored, requires a Vulkan device
+$ gh run view 46833218560 --job 143295388811 --log | awk '/Running tests\/backend_vulkan_release_backlog\.rs/{f=1;next} /Running /{f=0} f' | grep -oE 'test [a-z_]+ \.\.\. ignored, requires a Vulkan device' | sort | uniq -c
+      2 test held_buffers_are_released_by_each_of_the_five_calls ... ignored, requires a Vulkan device
+      2 test more_than_nine_unfinished_submissions_are_held_without_waiting ... ignored, requires a Vulkan device
+```
+
+## 段
+
+| 段 | 内容 | Issue |
+| -- | ---- | ----- |
+| 1/3 | 解放の保留の数と投入済みの表の件数の device の要る試験を ignore 付きで足す | #17154 |
+| 2/3 | 上限を超える負荷と回収の点の device の要る試験を ignore 付きで足す | #17156 |
+| 3/3 | 完了の条件の確かめ | #17157 |
