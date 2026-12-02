@@ -69,3 +69,147 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan --lib loss_detec
 | `destroying_or_dropping_after_a_detected_loss_does_not_notify_again` | `vkGetFenceStatus` に `VK_ERROR_DEVICE_LOST` | `poll` が `Lost` を返して通知の列が 1 件になった後、`Device::destroy` と `Drop` のどちらでも、通知の列は 1 件のまま |
 
 - 確かめ方: `cargo test -p fandhe-silicon-contract --features backend-vulkan,native-blocking-wait,fault-injection --lib loss_detection_device_tests`（`ignored` と数えられる）
+
+## 完了の条件の確かめ（3/3）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-193。ポインタのみ）。
+
+時点のコミット: `8c2c05dd`。`docs/spec` の gitlink は `ef7ea9443e48c08d5aa63cd8ea72496d9ecee902`。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| (1) | 試験の宣言 | `loss_detection_tests`・`loss_detection_device_tests` の module の中の行頭の `#[test]`・`#[ignore` を `grep -c` で数える | 下の出力 (1) |
+| (2) | 試験の名前 | `git grep -n` で 13 の試験の関数を 1 つずつ引く | 下の出力 (2) |
+| (3) | 検出の所在 | `git grep -n -F` で `fn is_device_loss(`・`fn note_loss(`・`fn observe_pending(`・`fn enter_observed_loss(`・`fn settle_observed_loss(` を 1 つずつ引く | 下の出力 (3) |
+| (4) | 試験の実行（device の要る試験の `ignored` の数） | `--lib backend_vulkan::loss_detection_tests`・`--lib backend_vulkan::loss_detection_device_tests`・`--test backend_vulkan_unsafe_count` を流す | 下の出力 (4) |
+| (5) | 依存 0 | 1/3・2/3 の squash ごとに、その親との `Cargo.lock`・`deps-approved.toml`・`Cargo.toml`・`crates/contract/Cargo.toml`・`crates/core` の差分、`make deps-check` | 下の出力 (5) |
+| (6) | unsafe の数 | 1/3・2/3 の squash ごとに、その親と squash の `backend_vulkan.rs` の `unsafe` の行数、HEAD の `backend_vulkan_unsafe_count.rs` の `block` | 下の出力 (6) |
+| (7) | CI | 時点のコミットの main の push の run のジョブの conclusion と headSha、`verify` のログの 7 本の `ok` と 6 本の `ignored` の行 | 下の出力 (7) |
+
+(5)・(6) の 1/3・2/3 の squash は、`git log --grep` で件名から引いたコミット。
+
+出力 (1):
+
+```text
+$ git show HEAD:crates/contract/src/backend_vulkan.rs | awk '/^mod loss_detection_tests \{$/{f=1} f{print} f&&/^}$/{exit}' | grep -c '^[[:space:]]*#\[test\]'
+7
+$ git show HEAD:crates/contract/src/backend_vulkan.rs | awk '/^mod loss_detection_tests \{$/{f=1} f{print} f&&/^}$/{exit}' | grep -c '^[[:space:]]*#\[ignore'
+0
+$ git show HEAD:crates/contract/src/backend_vulkan.rs | awk '/^mod loss_detection_device_tests \{$/{f=1} f{print} f&&/^}$/{exit}' | grep -c '^[[:space:]]*#\[test\]'
+6
+$ git show HEAD:crates/contract/src/backend_vulkan.rs | awk '/^mod loss_detection_device_tests \{$/{f=1} f{print} f&&/^}$/{exit}' | grep -c '^[[:space:]]*#\[ignore'
+6
+```
+
+出力 (2):
+
+```text
+$ git grep -n "fn only_device_lost_is_a_loss_code(" -- crates/contract/src/backend_vulkan.rs
+crates/contract/src/backend_vulkan.rs:7296:    fn only_device_lost_is_a_loss_code() {
+$ git grep -n "fn a_fence_status_is_substituted_only_when_signaled(" -- crates/contract/src/backend_vulkan.rs
+crates/contract/src/backend_vulkan.rs:7312:    fn a_fence_status_is_substituted_only_when_signaled() {
+$ git grep -n "fn a_raised_mark_moves_the_state_once_with_unknown(" -- crates/contract/src/backend_vulkan.rs
+crates/contract/src/backend_vulkan.rs:7333:    fn a_raised_mark_moves_the_state_once_with_unknown() {
+$ git grep -n "fn no_mark_leaves_the_state_unchanged(" -- crates/contract/src/backend_vulkan.rs
+crates/contract/src/backend_vulkan.rs:7357:    fn no_mark_leaves_the_state_unchanged() {
+$ git grep -n "fn a_mark_after_a_simulated_loss_does_not_notify_again(" -- crates/contract/src/backend_vulkan.rs
+crates/contract/src/backend_vulkan.rs:7375:    fn a_mark_after_a_simulated_loss_does_not_notify_again() {
+$ git grep -n "fn an_exhausted_generation_source_keeps_the_state(" -- crates/contract/src/backend_vulkan.rs
+crates/contract/src/backend_vulkan.rs:7396:    fn an_exhausted_generation_source_keeps_the_state() {
+$ git grep -n "fn a_held_lock_is_skipped_and_a_free_or_poisoned_lock_is_observed(" -- crates/contract/src/backend_vulkan.rs
+crates/contract/src/backend_vulkan.rs:7417:    fn a_held_lock_is_skipped_and_a_free_or_poisoned_lock_is_observed() {
+$ git grep -n "fn a_lost_fence_status_notifies_once_and_later_operations_are_lost(" -- crates/contract/src/backend_vulkan.rs
+crates/contract/src/backend_vulkan.rs:7525:    fn a_lost_fence_status_notifies_once_and_later_operations_are_lost() {
+$ git grep -n "fn each_entry_point_that_observes_a_lost_fence_moves_the_device(" -- crates/contract/src/backend_vulkan.rs
+crates/contract/src/backend_vulkan.rs:7562:    fn each_entry_point_that_observes_a_lost_fence_moves_the_device() {
+$ git grep -n "fn a_lost_queue_submit_moves_the_device(" -- crates/contract/src/backend_vulkan.rs
+crates/contract/src/backend_vulkan.rs:7614:    fn a_lost_queue_submit_moves_the_device() {
+$ git grep -n "fn a_lost_fence_wait_moves_the_device(" -- crates/contract/src/backend_vulkan.rs
+crates/contract/src/backend_vulkan.rs:7638:    fn a_lost_fence_wait_moves_the_device() {
+$ git grep -n "fn results_that_are_not_a_loss_keep_the_device_usable(" -- crates/contract/src/backend_vulkan.rs
+crates/contract/src/backend_vulkan.rs:7656:    fn results_that_are_not_a_loss_keep_the_device_usable() {
+$ git grep -n "fn destroying_or_dropping_after_a_detected_loss_does_not_notify_again(" -- crates/contract/src/backend_vulkan.rs
+crates/contract/src/backend_vulkan.rs:7712:    fn destroying_or_dropping_after_a_detected_loss_does_not_notify_again() {
+```
+
+出力 (3):
+
+```text
+$ git grep -n -F 'fn is_device_loss(' -- crates/contract/src/backend_vulkan.rs
+crates/contract/src/backend_vulkan.rs:211:fn is_device_loss(code: vk::Result) -> bool {
+$ git grep -n -F 'fn note_loss(' -- crates/contract/src/backend_vulkan.rs
+crates/contract/src/backend_vulkan.rs:3069:    fn note_loss(&self, code: vk::Result) {
+$ git grep -n -F 'fn observe_pending(' -- crates/contract/src/backend_vulkan.rs
+crates/contract/src/backend_vulkan.rs:3077:    fn observe_pending(&self) {
+$ git grep -n -F 'fn enter_observed_loss(' -- crates/contract/src/backend_vulkan.rs
+crates/contract/src/backend_vulkan.rs:3059:    fn enter_observed_loss(&self) -> Result<(), ContractError> {
+$ git grep -n -F 'fn settle_observed_loss(' -- crates/contract/src/backend_vulkan.rs
+crates/contract/src/backend_vulkan.rs:3053:    fn settle_observed_loss(&self) -> Result<(), ContractError> {
+```
+
+出力 (4):
+
+```text
+$ cargo test -p fandhe-silicon-contract --features backend-vulkan --lib backend_vulkan::loss_detection_tests
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 106 filtered out; finished
+$ cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection,native-blocking-wait --lib backend_vulkan::loss_detection_device_tests
+test result: ok. 0 passed; 0 failed; 6 ignored; 0 measured; 148 filtered out; finished
+$ cargo test -p fandhe-silicon-contract --features backend-vulkan --test backend_vulkan_unsafe_count
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished
+```
+
+出力 (5):
+
+```text
+$ git diff --stat 664d7fca^ 664d7fca -- Cargo.lock deps-approved.toml Cargo.toml crates/contract/Cargo.toml crates/core
+$ git diff --stat 8c2c05dd^ 8c2c05dd -- Cargo.lock deps-approved.toml Cargo.toml crates/contract/Cargo.toml crates/core
+$ make deps-check >/dev/null 2>&1; echo $?
+0
+```
+
+出力 (6):
+
+```text
+$ git show 664d7fca^:crates/contract/src/backend_vulkan.rs | grep -c unsafe
+45
+$ git show 664d7fca:crates/contract/src/backend_vulkan.rs | grep -c unsafe
+45
+$ git show 8c2c05dd^:crates/contract/src/backend_vulkan.rs | grep -c unsafe
+45
+$ git show 8c2c05dd:crates/contract/src/backend_vulkan.rs | grep -c unsafe
+45
+$ git show HEAD:crates/contract/tests/backend_vulkan_unsafe_count.rs | grep 'block:'
+            block: 44,
+```
+
+出力 (7):
+
+```text
+$ gh run view 46788281128 --json conclusion,headSha,jobs --jq '"\(.conclusion) \(.headSha)", (.jobs[]|select(.name=="make verify (fmt + clippy + test)" or .name=="make verify + build-profiles (macos-latest)" or .name=="make deny (cargo-deny)")|"\(.name) \(.conclusion)")'
+success 8c2c05dd1563bea11e8c8ce9a94a924cb61856f0
+make deny (cargo-deny) success
+make verify (fmt + clippy + test) success
+make verify + build-profiles (macos-latest) success
+$ gh run view 46788281128 --job 143144015833 --log | grep -oE 'backend_vulkan::(loss_detection_tests|loss_detection_device_tests)::[a-z_]+ \.\.\. (ok|ignored, requires a Vulkan device)' | sort | uniq -c
+      2 backend_vulkan::loss_detection_device_tests::a_lost_fence_status_notifies_once_and_later_operations_are_lost ... ignored, requires a Vulkan device
+      2 backend_vulkan::loss_detection_device_tests::a_lost_fence_wait_moves_the_device ... ignored, requires a Vulkan device
+      2 backend_vulkan::loss_detection_device_tests::a_lost_queue_submit_moves_the_device ... ignored, requires a Vulkan device
+      2 backend_vulkan::loss_detection_device_tests::destroying_or_dropping_after_a_detected_loss_does_not_notify_again ... ignored, requires a Vulkan device
+      2 backend_vulkan::loss_detection_device_tests::each_entry_point_that_observes_a_lost_fence_moves_the_device ... ignored, requires a Vulkan device
+      2 backend_vulkan::loss_detection_device_tests::results_that_are_not_a_loss_keep_the_device_usable ... ignored, requires a Vulkan device
+      7 backend_vulkan::loss_detection_tests::a_fence_status_is_substituted_only_when_signaled ... ok
+      7 backend_vulkan::loss_detection_tests::a_held_lock_is_skipped_and_a_free_or_poisoned_lock_is_observed ... ok
+      7 backend_vulkan::loss_detection_tests::a_mark_after_a_simulated_loss_does_not_notify_again ... ok
+      7 backend_vulkan::loss_detection_tests::a_raised_mark_moves_the_state_once_with_unknown ... ok
+      7 backend_vulkan::loss_detection_tests::an_exhausted_generation_source_keeps_the_state ... ok
+      7 backend_vulkan::loss_detection_tests::no_mark_leaves_the_state_unchanged ... ok
+      7 backend_vulkan::loss_detection_tests::only_device_lost_is_a_loss_code ... ok
+```
+
+## 段
+
+| 段 | 内容 | Issue |
+| -- | ---- | ----- |
+| 1/3 | 実際のデバイスロストを検出してロストへ移す | #15327 |
+| 2/3 | ロストの検出の device の要る試験を ignore 付きで足す | #15328 |
+| 3/3 | 完了の条件の確かめ | #15330 |
