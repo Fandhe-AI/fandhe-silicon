@@ -196,3 +196,12 @@ $ gh run view 46452740753 --job 141967352575 --log | grep -oE 'test (a_gated_sub
 | 1/3 | wait_blocking を fence の待ちで実装する | #10593 |
 | 2/3 | wait_blocking の device の要る試験を ignore 付きで足す | #10594 |
 | 3/3 | 完了の条件の確かめ | #10595 |
+
+## 今の値の補い（base 8da468ea）
+
+記録時点の表と既存の節は書き換えない。
+
+- 「待つ前の照らしと待ちの部品（1/3）」の表の照らしの前に、`wait_blocking` は `check_not_lost` を通す（投入済みの表の錠は、空いていればその中で取って放す）。ロスト済みなら、呼んだ時点の世代の `DeviceLost` を返す
+- 同じ表の順 2 は、ビルドによらず、模擬のロストの後と実際のロストの検出（[vulkan-device-loss-detection](vulkan-device-loss-detection.md)）の後に当たる
+- 同じ節の待ちの結果の表の `VK_ERROR_DEVICE_LOST` の行は、今のコードと違う。device はロストへ移り（理由 `Unknown` の通知 1 回）、`wait_blocking` は移した後の世代の `DeviceLost` を返す
+- 確かめ方: `grep -n 'fn wait_blocking' -A12 crates/contract/src/backend_vulkan.rs`、`grep -n 'fn observe_wait' crates/contract/src/backend_vulkan.rs`

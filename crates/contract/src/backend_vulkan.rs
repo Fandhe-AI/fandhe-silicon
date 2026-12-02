@@ -35,6 +35,11 @@
 //! 返し、`download_async` は callback にその `DeviceLost` を渡し、`poll` はロストの前の印にも今の世代の印にも `Lost` を返す
 //! （TASK-187 のポインタ。説明は `docs/vulkan-device-lost.md`）。
 //!
+//! 投入の部品（`vkQueueSubmit` ほか）・`vkGetFenceStatus`・`vkWaitForFences` が `VK_ERROR_DEVICE_LOST` を返したら、錠の中ではロストの印だけを
+//! 立て、錠の外で device をロストへ移す（世代の取り直しと、通知先があれば理由 `Unknown` の通知 1 回）。以後の操作は模擬の
+//! ロストの後と同じ値を返す。ロストの状態は feature `fault-injection` の外にあり、通知先の登録と模擬のロストは feature の下
+//! （TASK-193 のポインタ。説明は `docs/vulkan-device-loss-detection.md`）。
+//!
 //! spec との対応: TASK-5（ポインタ表記）。
 
 #[cfg(feature = "test-support")]
@@ -43,8 +48,8 @@ pub mod spirv_operands;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::ptr::NonNull;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 #[cfg(feature = "fault-injection")]
 use std::time::Duration;
 
@@ -59,8 +64,8 @@ use fandhe_silicon_core::device::{
     DeviceRequest, Profile,
 };
 #[cfg(feature = "fault-injection")]
-use fandhe_silicon_core::device_lost::{DeviceLostNotify, LostCallback};
-#[cfg(feature = "fault-injection")]
+use fandhe_silicon_core::device_lost::DeviceLostNotify;
+use fandhe_silicon_core::device_lost::LostCallback;
 use fandhe_silicon_core::error::DeviceLostReason;
 use fandhe_silicon_core::error::{CompletionState, ContractError, UnsupportedReason};
 use fandhe_silicon_core::execution::{
@@ -116,32 +121,29 @@ fn take_next(counter: &AtomicU64) -> Option<u64> {
     }
 }
 
-/// 世代の源が尽きて取り直せなかったことを表す値。`LostState::lose` が返し、`simulate_device_lost` が `BackendFailure` に写す。
-#[cfg(feature = "fault-injection")]
+/// 世代の源が尽きて取り直せなかったことを表す値。`LostState::lose` が返し、`lost_transition` が `BackendFailure` に写す。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct GenerationExhausted;
 
-/// 模擬のロストの状態（feature `fault-injection` のビルドだけ）。device に触らず、記録した理由とロストの通知先だけを持つ。
+/// ロストの状態。device に触らず、記録した理由とロストの通知先だけを持つ。
 ///
-/// `VulkanDevice` の `FaultHooks`・`DeviceLostNotify` の実装から呼ばれる（TASK-2933 のポインタ。説明は
-/// `docs/vulkan-simulated-device-lost.md`）。
-#[cfg(feature = "fault-injection")]
+/// 模擬のロスト（`FaultHooks`・`DeviceLostNotify` の実装。TASK-2933 のポインタ。説明は `docs/vulkan-simulated-device-lost.md`）と、
+/// 実際のロストの検出（`enter_marked_loss`。TASK-193 のポインタ）から呼ばれる。
 #[derive(Default)]
 struct LostState {
     inner: Mutex<LostInner>,
 }
 
 /// `LostState` の錠の中身。
-#[cfg(feature = "fault-injection")]
 #[derive(Default)]
 struct LostInner {
     reason: Option<DeviceLostReason>,
     callback: Option<LostCallback>,
 }
 
-#[cfg(feature = "fault-injection")]
 impl LostState {
     /// 通知先を登録する。登録してあれば置き換える。ロストの後でも保持するだけで呼ばない。
+    #[cfg(any(test, feature = "fault-injection"))]
     fn set_callback(&self, callback: LostCallback) {
         let old = {
             let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
@@ -203,6 +205,78 @@ fn lost_result(lost: bool, generation: u64) -> Result<(), ContractError> {
         return Err(ContractError::DeviceLost { generation });
     }
     Ok(())
+}
+
+/// 下位の呼び出しの結果コードがデバイスロストか。`VK_ERROR_DEVICE_LOST` だけが真。device に触らない。
+fn is_device_loss(code: vk::Result) -> bool {
+    code == vk::Result::ERROR_DEVICE_LOST
+}
+
+/// `LostState::lose` の結果を操作の値にする。世代の源が尽きたときは `op` の名前の `BackendFailure`。
+fn lost_transition(
+    result: Result<bool, GenerationExhausted>,
+    op: &'static str,
+) -> Result<(), ContractError> {
+    match result {
+        Ok(_) => Ok(()),
+        Err(GenerationExhausted) => Err(ContractError::BackendFailure {
+            op,
+            backend: BACKEND,
+            detail: "device generation space is exhausted".into(),
+        }),
+    }
+}
+
+/// ロストの印が立っていれば、`state` を理由 `Unknown` でロストへ移す。device に触らない。
+///
+/// 移すのは 1 回目だけで、2 回目以降と印の無いときは何もしない（`LostState::lose`）。世代の源が尽きたときは状態を変えず
+/// `BackendFailure`。`VulkanDevice::enter_observed_loss` が、錠を持たない位置で呼ぶ。
+fn enter_marked_loss(
+    seen: &AtomicBool,
+    state: &LostState,
+    generation: &AtomicU64,
+    source: &AtomicU64,
+) -> Result<(), ContractError> {
+    if !seen.load(Ordering::Acquire) {
+        return Ok(());
+    }
+    lost_transition(
+        state.lose(DeviceLostReason::Unknown, generation, source),
+        "device_loss_detection",
+    )
+}
+
+/// `lock` が空いていれば（poison されていても）中身を `observe` に渡して真を返す。ほかの呼び出しに取られていれば、
+/// `observe` を呼ばずに偽を返す。`VulkanDevice::observe_pending` が投入済みの表の錠に使う。
+fn observe_if_free<T>(lock: &Mutex<T>, observe: impl FnOnce(&T)) -> bool {
+    let guard = match lock.try_lock() {
+        Ok(guard) => guard,
+        Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+        Err(TryLockError::WouldBlock) => return false,
+    };
+    observe(&guard);
+    true
+}
+
+/// 試験のビルドで、`vkGetFenceStatus` の結果に差し込みの値を当てる。差し込みがあり、本物の結果が signaled のときだけ差し替える。
+#[cfg(test)]
+fn substitute_fence_status(
+    real: Result<bool, vk::Result>,
+    injected: Option<vk::Result>,
+) -> Result<bool, vk::Result> {
+    match (real, injected) {
+        (Ok(true), Some(code)) => Err(code),
+        (real, _) => real,
+    }
+}
+
+/// 試験のビルドで、`vkWaitForFences` の結果に差し込みの値を当てる。差し込みがあれば本物の結果によらず差し替える。
+#[cfg(test)]
+fn substitute_wait(
+    real: Result<(), vk::Result>,
+    injected: Option<vk::Result>,
+) -> Result<(), vk::Result> {
+    injected.map_or(real, Err)
 }
 
 /// device を作る前に要求を照らす。背後実装 → プロファイル → 所有形態の順で、最初に当たったものを返す。
@@ -2164,8 +2238,8 @@ impl __BackendSharedEncoderCloser for OpenEncoders {
     }
 }
 
-/// 投入の部品の失敗の値。`VK_ERROR_DEVICE_LOST` は `DeviceLost { generation }`、ほかは失敗した呼び出しの名前つきの
-/// `BackendFailure`。`request` の経路の `vk_failure` とは別。
+/// 投入の部品の失敗の値。`VK_ERROR_DEVICE_LOST` は `DeviceLost { generation }`（device はロストへ移り、世代を取り直す）、
+/// ほかは失敗した呼び出しの名前つきの `BackendFailure`。`request` の経路の `vk_failure` とは別。
 fn submit_failure(call: &'static str, result: vk::Result, generation: u64) -> ContractError {
     if result == vk::Result::ERROR_DEVICE_LOST {
         ContractError::DeviceLost { generation }
@@ -2278,9 +2352,14 @@ struct VulkanDevice {
     submit: Mutex<QueueState>,
     /// 開いている記録先の集合。記録先の破棄の hook として記録先からも参照される。
     open: Arc<OpenEncoders>,
-    /// 模擬のロストの状態（feature `fault-injection` のビルドだけ）。
-    #[cfg(feature = "fault-injection")]
+    /// ロストの状態。模擬のロストと実際のロストの検出が共に使う。
     lost: LostState,
+    /// ロストの印。下位の呼び出しが `VK_ERROR_DEVICE_LOST` を返したときに錠の中で立て、錠の外の `enter_observed_loss` が
+    /// ロストへ移す。下ろさない。
+    loss_seen: AtomicBool,
+    /// 試験のビルドだけにある、下位の呼び出しの名前から差し込む結果コードへの表。
+    #[cfg(test)]
+    injected_results: Mutex<BTreeMap<&'static str, vk::Result>>,
     /// 試験用の門（feature `fault-injection` のビルドだけ）。錠の順は投入の表、次にこの錠。
     #[cfg(feature = "fault-injection")]
     gate: Arc<Mutex<GateInner>>,
@@ -2601,8 +2680,10 @@ fn open_device(req: &DeviceRequest) -> Result<VulkanDevice, ContractError> {
             submissions: Submissions::new(),
         }),
         open: Arc::new(OpenEncoders::default()),
-        #[cfg(feature = "fault-injection")]
         lost: LostState::default(),
+        loss_seen: AtomicBool::new(false),
+        #[cfg(test)]
+        injected_results: Mutex::new(BTreeMap::new()),
         #[cfg(feature = "fault-injection")]
         gate: Arc::new(Mutex::new(GateInner::default())),
         #[cfg(feature = "fault-injection")]
@@ -2660,14 +2741,10 @@ impl FaultHooks for VulkanDevice {
     /// 1 回目は理由を記録して世代を取り直し、登録してある通知先を錠の外で 1 回呼ぶ。
     /// 2 回目以降は何もせず `Ok`。世代の源が尽きたときは状態を変えず `BackendFailure`。
     fn simulate_device_lost(&self, reason: DeviceLostReason) -> Result<(), ContractError> {
-        match self.lost.lose(reason, &self.generation, &NEXT_GENERATION) {
-            Ok(_) => Ok(()),
-            Err(GenerationExhausted) => Err(ContractError::BackendFailure {
-                op: "simulate_device_lost",
-                backend: BACKEND,
-                detail: "device generation space is exhausted".into(),
-            }),
-        }
+        lost_transition(
+            self.lost.lose(reason, &self.generation, &NEXT_GENERATION),
+            "simulate_device_lost",
+        )
     }
 
     /// 門を張れない device は `Unsupported`。張れるなら、最初の呼び出しで timeline semaphore を作り、門を仕込む。
@@ -2964,21 +3041,55 @@ impl VulkanDevice {
         self.generation.load(Ordering::Acquire)
     }
 
-    /// ロスト済みか。feature `fault-injection` のビルドで模擬のロストを起こした後は真。
-    #[cfg(feature = "fault-injection")]
-    fn is_lost(&self) -> bool {
-        self.lost.is_lost()
-    }
-
-    /// ロスト済みか。feature `fault-injection` の無いビルドでは常に偽。
-    #[cfg(not(feature = "fault-injection"))]
-    fn is_lost(&self) -> bool {
-        false
-    }
-
-    /// ロスト済みなら、呼んだ時点の世代を載せた `DeviceLost` を返す。
+    /// ロストの照らし。投入済みの表の未回収の投入の fence の状態を取得して印を立て（`observe_pending`）、印があればロストへ移し、
+    /// ロスト済みなら呼んだ時点の世代を載せた `DeviceLost` を返す。錠を持たずに呼ぶ。
     fn check_not_lost(&self) -> Result<(), ContractError> {
-        lost_result(self.is_lost(), self.current_generation())
+        self.observe_pending();
+        self.settle_observed_loss()
+    }
+
+    /// 印があればロストへ移し（`enter_observed_loss` の `Err` はそのまま返す）、ロスト済みなら呼んだ時点の世代を載せた
+    /// `DeviceLost` を返す。錠を持たずに呼ぶ。
+    fn settle_observed_loss(&self) -> Result<(), ContractError> {
+        self.enter_observed_loss()?;
+        lost_result(self.lost.is_lost(), self.current_generation())
+    }
+
+    /// 印があれば、device を理由 `Unknown` でロストへ移す（`enter_marked_loss`）。錠を持たずに呼ぶ（通知先は利用者のコード）。
+    fn enter_observed_loss(&self) -> Result<(), ContractError> {
+        enter_marked_loss(
+            &self.loss_seen,
+            &self.lost,
+            &self.generation,
+            &NEXT_GENERATION,
+        )
+    }
+
+    /// 結果コードが `VK_ERROR_DEVICE_LOST` なら、ロストの印を立てる。印を立てるだけで、錠の中から呼んでよい。
+    fn note_loss(&self, code: vk::Result) {
+        if is_device_loss(code) {
+            self.loss_seen.store(true, Ordering::Release);
+        }
+    }
+
+    /// 投入済みの表の錠が空いていれば、未回収の投入の fence の状態を全部取得し、印を立てる（`classify`）。表は変えない
+    /// （回収しない）。錠がほかの呼び出しに取られていれば何もしない（錠を持つ待ち・`poll` は、自分の結果を印にする）。
+    fn observe_pending(&self) {
+        observe_if_free(&self.submit, |state| {
+            for submitted in state.submissions.pending.values() {
+                self.classify(submitted);
+            }
+        });
+    }
+
+    /// 試験のビルドで、下位の呼び出し `call` に差し込んだ結果コードを返す。差し込みは消費しない。
+    #[cfg(test)]
+    fn injected_result(&self, call: &'static str) -> Option<vk::Result> {
+        self.injected_results
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(call)
+            .copied()
     }
 
     /// バッファの表の錠を取る。錠を持ったまま panic した後も、表をそのまま使う。
@@ -3194,6 +3305,11 @@ impl VulkanDevice {
         // SAFETY: `fence` はこの device から作った、まだ破棄していない fence（表が持つ間は破棄しない）。
         // 状態の取得は fence を変えず、queue には触らない。
         let status = unsafe { device.get_fence_status(submitted.fence) };
+        #[cfg(test)]
+        let status = substitute_fence_status(status, self.injected_result("get_fence_status"));
+        if let Err(code) = status {
+            self.note_loss(code);
+        }
         group_state_of(status)
     }
 
@@ -3228,7 +3344,10 @@ impl VulkanDevice {
                 detail: "device is not available".into(),
             });
         };
-        let fail = |api: &'static str, result: vk::Result| submit_failure(api, result, generation);
+        let fail = |api: &'static str, result: vk::Result| {
+            self.note_loss(result);
+            submit_failure(api, result, generation)
+        };
         let count = u32::try_from(count).map_err(|_| ContractError::BackendFailure {
             op: call,
             backend: BACKEND,
@@ -3276,6 +3395,12 @@ impl VulkanDevice {
                 release_submitted(device, pool, submitted);
                 return Err(fail("create_fence", e));
             }
+        }
+        // 試験のビルドで `queue_submit` に差し込みがあれば、投入せずにその結果コードの失敗として返す。
+        #[cfg(test)]
+        if let Some(code) = self.injected_result("queue_submit") {
+            release_submitted(device, pool, submitted);
+            return Err(fail("queue_submit", code));
         }
         // 仕込みがあれば、見張りを起こしてから門の semaphore を待つ投入にする（feature `fault-injection` のビルドだけ）。
         // 錠の順は投入の表、次に門。門の錠は投入の後まで握る。
@@ -3399,6 +3524,31 @@ impl VulkanDevice {
         }
         Ok(sequence)
     }
+
+    /// `submit`・`submit_many` の錠の中の段。錠はバッファの表、次に投入済みの表の順に取り、関数を出るときに放す。
+    ///
+    /// 世代を取得し、投入済みの表と解放の保留を回収する。回収でロストの印が立っていれば、何も投入せずに取得した世代の
+    /// `DeviceLost`（呼び出し側が錠の外でロストへ移してから値を決める）。立っていなければ `check` を通し、記録先を受け取って
+    /// 投入し、取得した世代と通し番号を返す。ロストの後は投入せず、token を返さない。
+    fn issue_locked(
+        &self,
+        ids: &[u64],
+        call: &'static str,
+        check: impl FnOnce(u64) -> Result<(), ContractError>,
+    ) -> Result<(u64, u64), ContractError> {
+        let mut buffers = self.lock();
+        let mut state = self.lock_submit();
+        let generation = self.current_generation();
+        self.reclaim_submitted(&mut state);
+        self.retire_finished(&mut buffers, &state);
+        if self.loss_seen.load(Ordering::Acquire) {
+            return Err(ContractError::DeviceLost { generation });
+        }
+        check(generation)?;
+        let groups = self.open.claim(ids)?;
+        let sequence = self.issue_recorded(&mut buffers, &mut state, &groups, generation, call)?;
+        Ok((generation, sequence))
+    }
 }
 
 /// device の要る試験が確保の回数を読む口。試験のビルドだけにある。
@@ -3460,15 +3610,11 @@ impl CommandQueue for VulkanDevice {
         wait: &[ImportedSemaphoreHandle],
     ) -> Result<SubmitToken, ContractError> {
         self.check_not_lost()?;
-        let mut buffers = self.lock();
-        let mut state = self.lock_submit();
-        let generation = self.current_generation();
-        self.reclaim_submitted(&mut state);
-        self.retire_finished(&mut buffers, &state);
-        reject_wait("submit(wait)", wait)?;
-        let groups = self.open.claim(&[commands.__backend_id()])?;
-        let sequence =
-            self.issue_recorded(&mut buffers, &mut state, &groups, generation, "submit")?;
+        let issued = self.issue_locked(&[commands.__backend_id()], "submit", |_| {
+            reject_wait("submit(wait)", wait)
+        });
+        self.settle_observed_loss()?;
+        let (generation, sequence) = issued?;
         commands.__backend_disarm_closer();
         Ok(SubmitToken::__backend_new(generation, sequence, self.id))
     }
@@ -3487,16 +3633,12 @@ impl CommandQueue for VulkanDevice {
         wait: &[ImportedSemaphoreHandle],
     ) -> Result<SubmitToken, ContractError> {
         self.check_not_lost()?;
-        let mut buffers = self.lock();
-        let mut state = self.lock_submit();
-        let generation = self.current_generation();
-        self.reclaim_submitted(&mut state);
-        self.retire_finished(&mut buffers, &state);
-        precheck_submit_many(commands.len(), after, wait, self.id, generation)?;
         let ids: Vec<u64> = commands.iter().map(CommandEncoder::__backend_id).collect();
-        let groups = self.open.claim(&ids)?;
-        let sequence =
-            self.issue_recorded(&mut buffers, &mut state, &groups, generation, "submit_many")?;
+        let issued = self.issue_locked(&ids, "submit_many", |generation| {
+            precheck_submit_many(ids.len(), after, wait, self.id, generation)
+        });
+        self.settle_observed_loss()?;
+        let (generation, sequence) = issued?;
         for command in &mut commands {
             command.__backend_disarm_closer();
         }
@@ -3509,18 +3651,26 @@ impl CommandQueue for VulkanDevice {
     /// `Lost` を返す。
     /// ロスト済みなら、ロストの前の印にも今の世代の印にも `Lost` を返す。
     fn poll(&self, token: SubmitToken) -> CompletionState {
-        if self.is_lost() {
+        // ロストの照らし（`check_not_lost`）。
+        if self.check_not_lost().is_err() {
             return CompletionState::Lost;
         }
         if check_token_owner(&token, self.id, self.current_generation()).is_err() {
             return CompletionState::Lost;
         }
         self.release_finished();
-        let mut state = self.lock_submit();
-        self.reclaim_submitted(&mut state);
-        state
-            .submissions
-            .state_of(token.sequence, |submitted| self.classify(submitted))
+        let answer = {
+            let mut state = self.lock_submit();
+            self.reclaim_submitted(&mut state);
+            state
+                .submissions
+                .state_of(token.sequence, |submitted| self.classify(submitted))
+        };
+        // ロストの照らし（`settle_observed_loss`）。
+        if self.settle_observed_loss().is_err() {
+            return CompletionState::Lost;
+        }
+        answer
     }
 
     fn on_complete(&self, _token: SubmitToken, callback: Box<dyn FnOnce(CompletionState) + Send>) {
@@ -3534,7 +3684,8 @@ impl CommandQueue for VulkanDevice {
     /// （`DeviceLost`）→ 回収済み（`Ok`）の順に照らし、どれにも当たらなければ待つ。`None` は締め切りなし。
     /// feature `fault-injection` のビルドは `WAIT_SLICE` 以下の小分けで待ち、小分けの前ごとに門の見張りが残した失敗を見て、
     /// 残っていれば `wait_blocking` の名前の `BackendFailure` を返す（印は付けない）。ほかのビルドは 1 回で待つ。
-    /// 待った後は、完了なら回収して `Ok`、`TIMEOUT` は `Timeout`、`ERROR_DEVICE_LOST` は `DeviceLost`、ほかの失敗は
+    /// 待った後は、完了なら回収して `Ok`、`TIMEOUT` は `Timeout`、`ERROR_DEVICE_LOST` は `DeviceLost`（device はロストへ移り、
+    /// 世代を取り直す）、ほかの失敗は
     /// `BackendFailure` を返して番号に印を付ける（印を付けるかは `WaitFailure` の型で決める）。印の付いた番号の資源は
     /// 表から外して `Drop` まで持ち、後ろの番号の回収は続ける。どの結果でも、投入済みの表の錠を放してから解放の保留を回収する。
     #[cfg(feature = "native-blocking-wait")]
@@ -3543,8 +3694,12 @@ impl CommandQueue for VulkanDevice {
         token: SubmitToken,
         timeout: Option<std::time::Duration>,
     ) -> Result<(), ContractError> {
-        let result = self.wait_on_token(token, timeout);
+        // ロストの照らし（`check_not_lost`・`settle_observed_loss`）。
+        let result = self
+            .check_not_lost()
+            .and_then(|()| self.wait_on_token(token, timeout));
         self.release_finished();
+        self.settle_observed_loss()?;
         result
     }
 
@@ -3570,6 +3725,18 @@ impl CommandQueue for VulkanDevice {
 
 /// `wait_blocking` の本体。
 impl VulkanDevice {
+    /// `vkWaitForFences` の結果を見て、`VK_ERROR_DEVICE_LOST` ならロストの印を立てる。結果はそのまま返す
+    /// （試験のビルドは差し込みの値を先に当てる）。
+    #[cfg(feature = "native-blocking-wait")]
+    fn observe_wait(&self, result: Result<(), vk::Result>) -> Result<(), vk::Result> {
+        #[cfg(test)]
+        let result = substitute_wait(result, self.injected_result("wait_for_fences"));
+        if let Err(code) = result {
+            self.note_loss(code);
+        }
+        result
+    }
+
     /// 投入済みの表の錠を握ったまま印の投入の完了を待つ。照らす順と結果は `wait_blocking` の説明のとおり。
     #[cfg(feature = "native-blocking-wait")]
     fn wait_on_token(
@@ -3580,11 +3747,7 @@ impl VulkanDevice {
         let mut state = self.lock_submit();
         let generation = self.current_generation();
         self.reclaim_submitted(&mut state);
-        #[cfg(feature = "fault-injection")]
-        let lost = self.lost.is_lost();
-        #[cfg(not(feature = "fault-injection"))]
-        let lost = false;
-        check_wait_token(lost, &token, self.id, generation)?;
+        check_wait_token(self.lost.is_lost(), &token, self.id, generation)?;
         let sequence = token.sequence;
         match state.submissions.wait_step(sequence, generation) {
             WaitStep::Unissued { last } => return Err(unissued_wait_error(sequence, last)),
@@ -3607,6 +3770,7 @@ impl VulkanDevice {
         // スレッドは門の見張りだけで、門の錠しか取らない（錠の順は投入の表、次に門）。fence の配列は呼び出しの間だけ
         // 生きる局所の値で、要素は 1 つ。待ちは fence を変えず、queue と command pool には触らない。
         let wait_once = |nanos: u64| unsafe { device.wait_for_fences(&[fence], true, nanos) };
+        let wait_once = |nanos: u64| self.observe_wait(wait_once(nanos));
         #[cfg(not(feature = "fault-injection"))]
         let result = wait_fence_result(wait_once(wait_timeout_nanos(timeout)), generation);
         #[cfg(feature = "fault-injection")]
@@ -7109,5 +7273,164 @@ mod pending_release_count_tests {
             vec!['a', 'b']
         );
         assert_eq!(pending.len(), 1);
+    }
+}
+
+/// 実際のロストの検出の device に触らない試験（TASK-193 のポインタ）。
+#[cfg(test)]
+mod loss_detection_tests {
+    use super::*;
+
+    type Seen = Arc<Mutex<Vec<DeviceLostReason>>>;
+
+    fn recorder(seen: &Seen) -> LostCallback {
+        let seen = Arc::clone(seen);
+        Box::new(move |r| seen.lock().unwrap().push(r))
+    }
+
+    fn seen_of(seen: &Seen) -> Vec<DeviceLostReason> {
+        seen.lock().unwrap().clone()
+    }
+
+    #[test]
+    fn only_device_lost_is_a_loss_code() {
+        assert!(is_device_loss(vk::Result::ERROR_DEVICE_LOST));
+        for code in [
+            vk::Result::SUCCESS,
+            vk::Result::NOT_READY,
+            vk::Result::TIMEOUT,
+            vk::Result::ERROR_OUT_OF_HOST_MEMORY,
+            vk::Result::ERROR_OUT_OF_DEVICE_MEMORY,
+            vk::Result::ERROR_INITIALIZATION_FAILED,
+            vk::Result::ERROR_UNKNOWN,
+        ] {
+            assert!(!is_device_loss(code), "{code:?}");
+        }
+    }
+
+    #[test]
+    fn a_fence_status_is_substituted_only_when_signaled() {
+        let lost = vk::Result::ERROR_DEVICE_LOST;
+        assert_eq!(substitute_fence_status(Ok(true), Some(lost)), Err(lost));
+        assert_eq!(substitute_fence_status(Ok(false), Some(lost)), Ok(false));
+        assert_eq!(
+            substitute_fence_status(Err(vk::Result::ERROR_OUT_OF_HOST_MEMORY), Some(lost)),
+            Err(vk::Result::ERROR_OUT_OF_HOST_MEMORY)
+        );
+        assert_eq!(substitute_fence_status(Ok(true), None), Ok(true));
+        assert_eq!(substitute_wait(Ok(()), Some(lost)), Err(lost));
+        assert_eq!(
+            substitute_wait(Err(vk::Result::TIMEOUT), Some(lost)),
+            Err(lost)
+        );
+        assert_eq!(
+            substitute_wait(Err(vk::Result::TIMEOUT), None),
+            Err(vk::Result::TIMEOUT)
+        );
+    }
+
+    #[test]
+    fn a_raised_mark_moves_the_state_once_with_unknown() {
+        let seen_mark = AtomicBool::new(true);
+        let state = LostState::default();
+        let generation = AtomicU64::new(1);
+        let source = AtomicU64::new(5);
+        let seen: Seen = Arc::default();
+        state.set_callback(recorder(&seen));
+        for _ in 0..3 {
+            assert_eq!(
+                enter_marked_loss(&seen_mark, &state, &generation, &source),
+                Ok(())
+            );
+        }
+        assert_eq!(generation.load(Ordering::Acquire), 5);
+        assert_eq!(source.load(Ordering::Relaxed), 6);
+        assert_eq!(state.reason(), Some(DeviceLostReason::Unknown));
+        assert_eq!(seen_of(&seen), vec![DeviceLostReason::Unknown]);
+        assert_eq!(
+            lost_result(state.is_lost(), 5),
+            Err(ContractError::DeviceLost { generation: 5 })
+        );
+    }
+
+    #[test]
+    fn no_mark_leaves_the_state_unchanged() {
+        let seen_mark = AtomicBool::new(false);
+        let state = LostState::default();
+        let generation = AtomicU64::new(1);
+        let source = AtomicU64::new(5);
+        let seen: Seen = Arc::default();
+        state.set_callback(recorder(&seen));
+        assert_eq!(
+            enter_marked_loss(&seen_mark, &state, &generation, &source),
+            Ok(())
+        );
+        assert!(!state.is_lost());
+        assert_eq!(generation.load(Ordering::Acquire), 1);
+        assert_eq!(source.load(Ordering::Relaxed), 5);
+        assert!(seen_of(&seen).is_empty());
+    }
+
+    #[test]
+    fn a_mark_after_a_simulated_loss_does_not_notify_again() {
+        let seen_mark = AtomicBool::new(true);
+        let state = LostState::default();
+        let generation = AtomicU64::new(1);
+        let source = AtomicU64::new(5);
+        let seen: Seen = Arc::default();
+        state.set_callback(recorder(&seen));
+        assert_eq!(
+            state.lose(DeviceLostReason::Destroyed, &generation, &source),
+            Ok(true)
+        );
+        assert_eq!(
+            enter_marked_loss(&seen_mark, &state, &generation, &source),
+            Ok(())
+        );
+        assert_eq!(generation.load(Ordering::Acquire), 5);
+        assert_eq!(state.reason(), Some(DeviceLostReason::Destroyed));
+        assert_eq!(seen_of(&seen), vec![DeviceLostReason::Destroyed]);
+    }
+
+    #[test]
+    fn an_exhausted_generation_source_keeps_the_state() {
+        let seen_mark = AtomicBool::new(true);
+        let state = LostState::default();
+        let generation = AtomicU64::new(1);
+        let source = AtomicU64::new(u64::MAX);
+        let seen: Seen = Arc::default();
+        state.set_callback(recorder(&seen));
+        assert_eq!(
+            enter_marked_loss(&seen_mark, &state, &generation, &source),
+            Err(ContractError::BackendFailure {
+                op: "device_loss_detection",
+                backend: BackendKind::Vulkan,
+                detail: "device generation space is exhausted".into(),
+            })
+        );
+        assert!(!state.is_lost());
+        assert_eq!(generation.load(Ordering::Acquire), 1);
+        assert!(seen_of(&seen).is_empty());
+    }
+
+    #[test]
+    fn a_held_lock_is_skipped_and_a_free_or_poisoned_lock_is_observed() {
+        let lock = Mutex::new(7_u32);
+        let mut observed = Vec::new();
+        {
+            let _held = lock.lock().unwrap();
+            assert!(!observe_if_free(&lock, |value| observed.push(*value)));
+        }
+        assert_eq!(observed, Vec::<u32>::new());
+        assert!(observe_if_free(&lock, |value| observed.push(*value)));
+        assert_eq!(observed, vec![7]);
+        let poisoned = Mutex::new(9_u32);
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = poisoned.lock().unwrap();
+            panic!("poison the lock");
+        }));
+        assert!(poisoned.is_poisoned());
+        assert!(observe_if_free(&poisoned, |value| observed.push(*value)));
+        assert_eq!(observed, vec![7, 9]);
     }
 }

@@ -162,3 +162,11 @@ $ gh run view 46650881529 --job 142654757333 --log | grep -oE '(lost_invalidatio
 | 1/3 | 模擬のロストの後の操作を DeviceLost で拒む | #13454 |
 | 2/3 | ロストの後の拒否と作り直しの device の要る試験を ignore 付きで足す | #13455 |
 | 3/3 | 完了の条件の確かめ | #13456 |
+
+## 今の値の補い（base 8da468ea）
+
+記録時点の表と既存の節は書き換えない。
+
+- 「所在」の表の `check_not_lost` と `is_lost` の行は、今のコードと違う。`VulkanDevice` の `is_lost` のメソッドは無い。`check_not_lost` は、投入済みの表の錠が空いていれば未回収の投入の fence の状態を取得してロストの印を立て（`observe_pending`）、印があればロストへ移してから、ロストの状態（`LostState`）と呼んだ時点の世代を `lost_result` に渡す。ロストの状態は feature `fault-injection` の無いビルドにもあり、実際のロストの検出（[vulkan-device-loss-detection](vulkan-device-loss-detection.md)）の後にも真になる
+- 同じ表の「照らしを呼ぶ所」の行の `poll` は、`is_lost` でなく `check_not_lost` を呼び、`Err` なら `Lost` を返す。`wait_blocking` も最初に `check_not_lost` を呼ぶ
+- 確かめ方: `grep -c 'check_not_lost()' crates/contract/src/backend_vulkan.rs`（11）、`grep -c 'fn is_lost(' crates/contract/src/backend_vulkan.rs`（1。`LostState` のメソッド）
