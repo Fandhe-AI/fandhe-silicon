@@ -31,6 +31,14 @@
 //! `submit`・`submit_many`・`wait_blocking` は、ほかの照らしより前に、呼んだ時点の `generation()` を載せた `DeviceLost` を返し、
 //! `poll`・`poll_ex` は `Lost` を返す（TASK-186）。検出でロストへ移った device も同じ値を返す。
 //!
+//! 模擬のロストの後は、`create_pipeline` も、入力を照らす前に、呼んだ時点の `generation()` を載せた `DeviceLost` を返し、
+//! パイプラインの表を変えない。`Device::compute` から呼んでも、引数の宣言が合う `create_pipeline_checked`・要求の宣言が空の
+//! `create_pipeline_with_requirements` から呼んでも同じ。検出でロストへ移った後の `create_pipeline` も、入力を照らす前に同じ値を返す。
+//! feature `artifact-inspection` のビルドの `compile_and_write_binary_archive`・`create_pipeline_from_archive_path`・
+//! `create_pipeline_checked_from_metallib` も、模擬のロストの後は、パスを照らす前に同じ値を返し、パイプラインの表を変えない。
+//! 模擬のロストは、理由に `Unknown`・`ValidationError` のどちらを指定してもその理由で通知し、検出のロストは `Unknown` で
+//! 通知し、どちらも検証の報告の受け口に登録した関数を呼ばない（TASK-557）。
+//!
 //! feature `fault-injection` のビルドでは、`FaultHooks::arm_gate` が、次に確定する投入の先頭に門の待ち（共有の event の
 //! 値の待ち）を積む門を仕込み、`open_gate`・device の `Drop`・`Device::destroy` が積んだ門を全部開ける（TASK-319 のポインタ）。
 //! 積んだ門は、積んでから 500 ms が過ぎると門の上限の見張りのスレッドが開ける。このスレッドは門の錠と event だけに触り、
@@ -6355,11 +6363,13 @@ mod imp {
         /// `MslSpecialized` は function constant が空でも特殊化の API（`newFunctionWithName_constantValues_error`）で
         /// 関数を作る。Metal 側の失敗は握りつぶさず `ArtifactRejected` に写す。
         /// `layout` は検査したうえで写しを表に持つだけで、カーネルの引数とは突き合わせない。
+        /// 模擬のロストの後と、検出でロストへ移った後は、入力を照らす前に、呼んだ時点の世代を載せた `DeviceLost` を返す（TASK-557）。
         fn create_pipeline(
             &self,
             input: PipelineInput<'_>,
             layout: &BindingLayout,
         ) -> Result<PipelineHandle, ContractError> {
+            self.check_not_lost()?;
             let function = self.compile_function(&input, layout)?;
             let state = self
                 .device
@@ -6399,6 +6409,7 @@ mod imp {
         ///
         /// `path` は絶対パス。Metal の失敗は `ArtifactRejected { kind: "binary-archive" }`。
         /// パイプライン状態は作らず、表にも置かない。
+        /// 模擬のロストの後は、パスを照らす前に、呼んだ時点の世代を載せた `DeviceLost` を返す（TASK-557）。
         fn compile_and_write_binary_archive(
             &self,
             source: &str,
@@ -6406,6 +6417,7 @@ mod imp {
             math_mode: MslMathMode,
             path: &std::path::Path,
         ) -> Result<Vec<u8>, ContractError> {
+            self.check_not_lost()?;
             let path_str = artifact_path_str(path)?;
             let input = PipelineInput::MslWithOptions {
                 source,
@@ -6439,6 +6451,7 @@ mod imp {
         /// `path` は絶対パス。`fail_on_archive_miss` が `true` のときは archive に無いと作成が失敗する。
         /// archive の読み込みの失敗は `ArtifactRejected { kind: "binary-archive" }`、
         /// パイプライン状態の作成の失敗は `ArtifactRejected { kind: "compute-pipeline" }`。
+        /// 模擬のロストの後は、パスを照らす前に、呼んだ時点の世代を載せた `DeviceLost` を返す（TASK-557）。
         fn create_pipeline_from_archive_path(
             &self,
             source: &str,
@@ -6447,6 +6460,7 @@ mod imp {
             path: &std::path::Path,
             fail_on_archive_miss: bool,
         ) -> Result<PipelineHandle, ContractError> {
+            self.check_not_lost()?;
             let path_str = artifact_path_str(path)?;
             let input = PipelineInput::MslWithOptions {
                 source,
@@ -6490,12 +6504,14 @@ mod imp {
         ///
         /// slot の重複と宣言の次元数の検査、`metallib_path`（絶対パス）の検査は device とファイルに触る前に行う。
         /// MSL のソースからはコンパイルしない。読み込みの失敗と入口の名前が無いときは `ArtifactRejected { kind: "metallib" }`。
+        /// 模擬のロストの後は、slot と宣言とパスを照らす前に、呼んだ時点の世代を載せた `DeviceLost` を返す（TASK-557）。
         fn create_pipeline_checked_from_metallib(
             &self,
             metallib_path: &std::path::Path,
             entry_point: &str,
             declared: &[OperandSpec<'_>],
         ) -> Result<PipelineHandle, ContractError> {
+            self.check_not_lost()?;
             let layout = BindingLayout::new(declared.iter().map(|d| d.slot).collect());
             check_unique_slots(&layout.slots)?;
             validate_declared_operands(declared, &layout)?;
@@ -13559,6 +13575,347 @@ mod imp {
             assert_eq!(read_count(&d, &a), 64);
             assert_eq!(read_count(&d, &b), 64);
             assert_eq!(read_count(&d, &c), 64);
+        }
+    }
+
+    /// ロストの後のパイプラインの生成と、ロストの理由の Metal の device に触る試験（TASK-557）。模擬のロストと、試験のビルドだけの
+    /// 差し込みでエラーの値を持たせた検出のロストの後に、パイプラインを作る口が返す値と、通知の理由と、検証の報告の受け口を照らす。
+    #[cfg(all(test, feature = "fault-injection"))]
+    mod lost_pipeline_device_tests {
+        use super::super::DEVICE_LOSS_CODES;
+        use super::*;
+        use fandhe_silicon_core::execution::{DType, MslMathMode};
+        use fandhe_silicon_core::fault::{HookFault, inject};
+        #[cfg(feature = "artifact-inspection")]
+        use std::path::Path;
+
+        /// 各スレッドが `out[0]` に 1 を足す。`out` の先頭の 1 語だけを使う。
+        const COUNT: &str = "#include <metal_stdlib>\n\
+            using namespace metal;\n\
+            kernel void count(device atomic_uint* out [[buffer(0)]]) {\n\
+                atomic_fetch_add_explicit(out, 1u, memory_order_relaxed);\n\
+            }\n";
+
+        type Seen<T> = Arc<Mutex<Vec<T>>>;
+
+        fn new_device() -> MetalDevice {
+            let device = MTLCreateSystemDefaultDevice().expect("default device");
+            let queue = device.newCommandQueue().expect("queue");
+            MetalDevice::new(
+                __backend_next_device_id().expect("id"),
+                take_next(&NEXT_GENERATION).expect("generation"),
+                String::new(),
+                LimitsTable {
+                    max_buffer_bytes: 1 << 20,
+                    max_dispatch_dims: [u32::MAX; 3],
+                    max_texture_size: MAX_TEXTURE_SIZE,
+                },
+                device,
+                queue,
+            )
+        }
+
+        /// `COUNT` の入力。
+        fn count() -> PipelineInput<'static> {
+            PipelineInput::Msl {
+                source: COUNT,
+                entry_point: "count",
+            }
+        }
+
+        fn lose(device: &MetalDevice, reason: DeviceLostReason) {
+            inject(device.fault_hooks(), HookFault::DeviceLost(reason)).expect("loss");
+        }
+
+        fn lost(generation: u64) -> Result<(), ContractError> {
+            Err(ContractError::DeviceLost { generation })
+        }
+
+        /// パイプラインの表の件数と次の識別子。
+        fn pipelines_of(device: &MetalDevice) -> (usize, u64) {
+            let pipelines = device.lock_pipelines();
+            (
+                pipelines.map.len(),
+                pipelines.next_id.load(Ordering::SeqCst),
+            )
+        }
+
+        /// ロストの通知が受けた理由と、検証の報告の受け口が受けた値を、それぞれ呼ばれた順に溜める。
+        fn watch(device: &MetalDevice) -> (Seen<DeviceLostReason>, Seen<ContractError>) {
+            let notified: Seen<DeviceLostReason> = Arc::default();
+            let sink = Arc::clone(&notified);
+            DeviceLostNotify::set_lost_callback(
+                device,
+                Box::new(move |reason| sink.lock().unwrap().push(reason)),
+            );
+            let reports: Seen<ContractError> = Arc::default();
+            let sink = Arc::clone(&reports);
+            ValidationIntake::set_validation_callback(
+                device,
+                Box::new(move |error| sink.lock().unwrap().push(error)),
+            );
+            (notified, reports)
+        }
+
+        /// 検証の報告の受け口に登録した関数が呼ばれておらず、届けた数と届けなかった数が 0。
+        fn assert_no_report(device: &MetalDevice, reports: &Seen<ContractError>) {
+            assert!(reports.lock().unwrap().is_empty());
+            assert_eq!(device.validation.delivered_count(), 0);
+            assert_eq!(device.validation.undelivered_count(), 0);
+        }
+
+        /// `token` の投入の未回収の列の全部のコマンドバッファに、エラーの値 `code` を持たせる。
+        fn inject_code(device: &MetalDevice, token: SubmitToken, code: isize) {
+            let subs = device.lock_submissions();
+            let group = subs
+                .pending
+                .get(&token.sequence)
+                .expect("the submission is still in the table");
+            let mut injected = device.injected_errors.lock().unwrap();
+            for buffer in group {
+                injected.push((buffer.clone(), code));
+            }
+        }
+
+        // ERR-55
+        /// 模擬のロストの後は、`create_pipeline` が、`COUNT` の `Msl`・MSL でないソースの `Msl`・`MslSpecialized`・
+        /// `MslWithOptions`・`CudaC`・`Wgsl` と、重複した slot のどれにも、呼んだ時点の世代の `DeviceLost` を返し、パイプラインの
+        /// 表を変えない。引数の宣言が合う `create_pipeline_checked`、要求の宣言が空の `create_pipeline_with_requirements`、
+        /// `Device::compute` から得た `create_pipeline` も同じ。2 回繰り返しても同じで、世代は変わらない。ロストの前は、
+        /// `CudaC` は `ArtifactRejected`、重複した slot は `InvalidArgument` で拒まれる。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn create_pipeline_after_a_simulated_loss_returns_device_lost_before_the_input_checks() {
+            let d = new_device();
+            let layout = BindingLayout::new(vec![0]);
+            let duplicated = BindingLayout::new(vec![0, 0]);
+            let cuda = || PipelineInput::CudaC {
+                source: "",
+                entry_point: "count",
+            };
+            assert!(matches!(
+                d.create_pipeline(cuda(), &layout),
+                Err(ContractError::ArtifactRejected {
+                    kind: "unsupported-input",
+                    ..
+                })
+            ));
+            assert_eq!(
+                d.create_pipeline(count(), &duplicated).map(|_| ()),
+                Err(ContractError::InvalidArgument(
+                    "duplicate slot in binding layout: 0".into()
+                ))
+            );
+            d.create_pipeline(count(), &layout)
+                .expect("pipeline before the loss");
+            let before = pipelines_of(&d);
+
+            lose(&d, DeviceLostReason::Unknown);
+            let generation = d.generation();
+            let shape = [1_u64];
+            let stride = [1_i64];
+            let declared = [OperandSpec {
+                slot: 0,
+                dtype: DType::U32,
+                shape: &shape,
+                stride: &stride,
+                alignment: 4,
+            }];
+
+            for _ in 0..2 {
+                for input in [
+                    count(),
+                    PipelineInput::Msl {
+                        source: "not msl",
+                        entry_point: "count",
+                    },
+                    PipelineInput::MslSpecialized {
+                        source: COUNT,
+                        entry_point: "count",
+                        function_constants: &[],
+                    },
+                    PipelineInput::MslWithOptions {
+                        source: COUNT,
+                        entry_point: "count",
+                        math_mode: MslMathMode::Safe,
+                    },
+                    cuda(),
+                    PipelineInput::Wgsl {
+                        source: "",
+                        entry_point: "count",
+                    },
+                ] {
+                    assert_eq!(
+                        d.create_pipeline(input, &layout).map(|_| ()),
+                        lost(generation)
+                    );
+                }
+                assert_eq!(
+                    d.create_pipeline(count(), &duplicated).map(|_| ()),
+                    lost(generation)
+                );
+                assert_eq!(
+                    d.create_pipeline_checked(count(), &layout, &declared)
+                        .map(|_| ()),
+                    lost(generation)
+                );
+                assert_eq!(
+                    d.create_pipeline_with_requirements(count(), &layout, &[])
+                        .map(|_| ()),
+                    lost(generation)
+                );
+                let compute = (&d as &dyn Device).compute().expect("compute");
+                assert_eq!(
+                    compute.create_pipeline(count(), &layout).map(|_| ()),
+                    lost(generation)
+                );
+                assert_eq!(d.generation(), generation);
+            }
+            assert_eq!(pipelines_of(&d), before);
+        }
+
+        // ERR-34
+        /// 検証の報告を模す差し込みは `UnsupportedExtensionDefault` を返し、ロストせず、世代も変わらず、その後の
+        /// `create_pipeline` が通る。理由に `Unknown`・`ValidationError` を指定した模擬のロストは、その理由で通知が 1 回呼ばれ、
+        /// 世代が進む。差し込みでエラーの値を持たせた検出のロストは、`DEVICE_LOSS_CODES` のどの値でも `Unknown` で通知が
+        /// 1 回呼ばれ、世代が進む。どちらのロストでも、検証の報告の受け口に登録した関数は呼ばれず、届けた数と届けなかった数は 0 で、
+        /// その後の `create_pipeline` は、重複した slot にも、呼んだ時点の世代の `DeviceLost` を返し、その呼び出しの後も
+        /// 受け口の関数は呼ばれず、2 つの数は 0 のまま。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn only_a_simulated_loss_given_the_reason_notifies_validation_error() {
+            let layouts = [BindingLayout::new(vec![0]), BindingLayout::new(vec![0, 0])];
+            let layout = &layouts[0];
+            for reason in [
+                DeviceLostReason::Unknown,
+                DeviceLostReason::ValidationError("injected".into()),
+            ] {
+                let d = new_device();
+                let (notified, reports) = watch(&d);
+                let before = d.generation();
+                assert_eq!(
+                    inject(
+                        d.fault_hooks(),
+                        HookFault::ValidationReport("injected".into())
+                    ),
+                    Err(ContractError::UnsupportedExtensionDefault {
+                        op: "simulate_validation_report"
+                    })
+                );
+                assert_eq!(d.generation(), before);
+                assert!(notified.lock().unwrap().is_empty());
+                d.create_pipeline(count(), layout)
+                    .expect("pipeline after the report");
+
+                lose(&d, reason.clone());
+                assert_eq!(*notified.lock().unwrap(), vec![reason]);
+                assert!(d.generation() > before);
+                assert_no_report(&d, &reports);
+                for layout in &layouts {
+                    assert_eq!(
+                        d.create_pipeline(count(), layout).map(|_| ()),
+                        lost(d.generation())
+                    );
+                }
+                assert_no_report(&d, &reports);
+            }
+            for code in DEVICE_LOSS_CODES {
+                let d = new_device();
+                let (notified, reports) = watch(&d);
+                let before = d.generation();
+                let token = d.submit(d.create_encoder(), &[]).expect("submit");
+                inject_code(&d, token, code);
+                assert_eq!(d.poll(token), CompletionState::Lost, "{code}");
+                assert_eq!(
+                    *notified.lock().unwrap(),
+                    vec![DeviceLostReason::Unknown],
+                    "{code}"
+                );
+                assert!(d.generation() > before, "{code}");
+                assert_no_report(&d, &reports);
+                for layout in &layouts {
+                    assert_eq!(
+                        d.create_pipeline(count(), layout).map(|_| ()),
+                        lost(d.generation()),
+                        "{code}"
+                    );
+                }
+                assert_no_report(&d, &reports);
+            }
+        }
+
+        // ERR-55
+        /// 模擬のロストの後は、`compile_and_write_binary_archive`・`create_pipeline_from_archive_path`・
+        /// `create_pipeline_checked_from_metallib` が、相対パスと重複した slot の入力にも、呼んだ時点の世代の `DeviceLost` を返し、
+        /// パイプラインの表を変えない。2 回繰り返しても同じで、世代は変わらない。ロストの前は、同じ入力が `InvalidArgument` で
+        /// 拒まれる。
+        #[cfg(feature = "artifact-inspection")]
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn artifact_entries_after_a_simulated_loss_return_device_lost() {
+            let d = new_device();
+            let hooks = d.artifact_hooks().expect("artifact hooks");
+            let relative = Path::new("relative.metallib");
+            let shape = [1_u64];
+            let stride = [1_i64];
+            let spec = OperandSpec {
+                slot: 0,
+                dtype: DType::U32,
+                shape: &shape,
+                stride: &stride,
+                alignment: 4,
+            };
+            let duplicated = [spec, spec];
+            let write = || {
+                hooks
+                    .compile_and_write_binary_archive(COUNT, "count", MslMathMode::Safe, relative)
+                    .map(|_| ())
+            };
+            let archive = || {
+                hooks
+                    .create_pipeline_from_archive_path(
+                        COUNT,
+                        "count",
+                        MslMathMode::Safe,
+                        relative,
+                        true,
+                    )
+                    .map(|_| ())
+            };
+            let metallib = || {
+                hooks
+                    .create_pipeline_checked_from_metallib(relative, "count", &duplicated)
+                    .map(|_| ())
+            };
+            assert_eq!(
+                write(),
+                Err(ContractError::InvalidArgument(
+                    "artifact path must be absolute".into()
+                ))
+            );
+            assert_eq!(
+                archive(),
+                Err(ContractError::InvalidArgument(
+                    "artifact path must be absolute".into()
+                ))
+            );
+            assert_eq!(
+                metallib(),
+                Err(ContractError::InvalidArgument(
+                    "duplicate slot in binding layout: 0".into()
+                ))
+            );
+            let before = pipelines_of(&d);
+
+            lose(&d, DeviceLostReason::Unknown);
+            let generation = d.generation();
+            for _ in 0..2 {
+                assert_eq!(write(), lost(generation));
+                assert_eq!(archive(), lost(generation));
+                assert_eq!(metallib(), lost(generation));
+                assert_eq!(d.generation(), generation);
+            }
+            assert_eq!(pipelines_of(&d), before);
         }
     }
 }
