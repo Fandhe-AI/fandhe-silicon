@@ -1307,7 +1307,7 @@ fn nvrtc_version_gate(version: NvrtcVersion) -> Result<(i32, i32), ContractError
 /// `driver_version` の 10 進の文字列の `sha256_u64` の `Some`。`CudaC` は `compiler_id` が `"nvrtc"`、`compiler_version` が
 /// `nvrtc <major>.<minor>` の `sha256_u64`、`options_hash` が `compile_options` の列を改行でつないだ文字列の `sha256_u64`。
 /// `Ptx` は `compiler_id` が `"cuda-driver-jit"`、`compiler_version` が `driver_version` の欄と同じ値、`options_hash` が
-/// 空の文字列の `sha256_u64`。
+/// compute capability の `sm=<major>.<minor>` の `sha256_u64`。
 fn cuda_cache_key(
     input: &PipelineInput<'_>,
     bounds_checked: bool,
@@ -1336,13 +1336,16 @@ fn cuda_cache_key(
         PipelineInput::Ptx {
             source,
             entry_point,
-        } => (
-            *source,
-            *entry_point,
-            "cuda-driver-jit",
-            driver,
-            String::new(),
-        ),
+        } => {
+            let (major, minor) = capability;
+            (
+                *source,
+                *entry_point,
+                "cuda-driver-jit",
+                driver,
+                format!("sm={major}.{minor}"),
+            )
+        }
         _ => return None,
     };
     Some(CacheKey {
@@ -5959,8 +5962,10 @@ mod tests {
     const H_DRIVER_13000: u64 = 0xd45f_504d_eb6b_2fe7;
     /// `12090` の `sha256_u64`。
     const H_DRIVER_12090: u64 = 0x9847_4cc2_74cf_7e4c;
-    /// 空の文字列の `sha256_u64`。
-    const H_EMPTY: u64 = 0xe3b0_c442_98fc_1c14;
+    /// `sm=12.1` の `sha256_u64`。
+    const H_SM_12_1: u64 = 0xfaea_47be_4eaf_bd79;
+    /// `sm=8.6` の `sha256_u64`。
+    const H_SM_8_6: u64 = 0x7413_99f0_3797_d035;
     /// `src` の `sha256_u64`。
     const H_SRC: u64 = 0x25a6_6342_63c1_b1f6;
     /// `ptx` の `sha256_u64`。
@@ -5987,9 +5992,10 @@ mod tests {
     }
 
     // ART-40
-    /// `Ptx` のキーは NVRTC の版に依らず、`compiler_version` が `driver_version` の欄と同じ値で、`options_hash` が空の列の値。
+    /// `Ptx` のキーは NVRTC の版に依らず、`compiler_version` が `driver_version` の欄と同じ値で、`options_hash` が
+    /// `sm=<major>.<minor>` の値。
     #[test]
-    fn ptx_key_depends_only_on_the_driver_version() {
+    fn ptx_key_is_built_from_the_held_materials() {
         let ptx = PipelineInput::Ptx {
             source: "ptx",
             entry_point: "main",
@@ -6002,7 +6008,7 @@ mod tests {
                 compiler_id: "cuda-driver-jit",
                 compiler_version: H_DRIVER_13000,
                 target: "cuda-ptx",
-                options_hash: H_EMPTY,
+                options_hash: H_SM_12_1,
                 bounds_checked: false,
                 specialization_hash: H_ENTRY_MAIN,
                 driver_version: Some(H_DRIVER_13000),
@@ -6090,8 +6096,8 @@ mod tests {
     }
 
     // ART-40
-    /// `Ptx` の材料を 1 つずつ変える。ソース・入口名・`bounds_checked` は対応するフィールドだけが変わり、driver の版は
-    /// `compiler_version` と `driver_version` の 2 つの欄が共に変わる。
+    /// `Ptx` の材料を 1 つずつ変える。ソース・入口名・compute capability・`bounds_checked` は対応するフィールドだけが変わり、
+    /// driver の版は `compiler_version` と `driver_version` の 2 つの欄が共に変わる。
     #[test]
     fn ptx_changing_one_material_changes_only_its_field() {
         let ptx = |source, entry_point, capability, driver, bounds_checked| {
@@ -6145,8 +6151,24 @@ mod tests {
             },
             base
         );
-        assert_eq!(ptx("ptx", "main", (8, 6), 13000, false), base);
-        assert_eq!(ptx("ptx", "main", (-1, 0), 13000, false), base);
+        let capability = ptx("ptx", "main", (8, 6), 13000, false);
+        assert_eq!(
+            CacheKey {
+                options_hash: base.options_hash,
+                ..capability
+            },
+            base
+        );
+        assert_eq!(capability.options_hash, H_SM_8_6);
+        let negative = ptx("ptx", "main", (-1, 0), 13000, false);
+        assert_eq!(
+            CacheKey {
+                options_hash: base.options_hash,
+                ..negative
+            },
+            base
+        );
+        assert_ne!(negative.options_hash, base.options_hash);
     }
 
     // ART-40
@@ -14503,7 +14525,8 @@ mod cache_key_device_tests {
     // ART-40
     /// device が保持した版の値は、独立に問い合わせ直した値と同じで、`CudaC`・`Ptx` のキーは保持した値から組み立てた値になる。
     /// `CudaC` のキーの `driver_version`・`compiler_version` は、問い合わせ直した値の `sha256_u64` と直に照らす。
-    /// 2 回呼んでも同じキーを返し、`CudaC` のパイプラインも作れる。キーの欄の値を 1 行ずつ出す。
+    /// 2 回呼んでも同じキーを返し、`CudaC` のパイプラインも作れる。`Ptx` のキーの `options_hash` は、context から問い合わせ直した
+    /// compute capability の `sm=<major>.<minor>` の `sha256_u64` と直に照らす。キーの欄の値を 1 行ずつ出す。
     #[test]
     #[ignore = "requires a CUDA device"]
     fn keys_follow_the_held_versions_and_are_stable() {
@@ -14550,6 +14573,16 @@ mod cache_key_device_tests {
             let ptx_key = d.pipeline_cache_key(&ptx, true).expect("Ptx key");
             assert_eq!(Some(ptx_key.compiler_version), ptx_key.driver_version);
             assert_eq!(ptx_key.driver_version, key.driver_version);
+            let capability = d
+                .stream
+                .context()
+                .compute_capability()
+                .expect("compute capability");
+            assert_eq!(d.compute_capability, capability);
+            assert_eq!(
+                ptx_key.options_hash,
+                sha256_u64(format!("sm={}.{}", capability.0, capability.1).as_bytes())
+            );
             println!("cuda-c key: {key:?}");
             println!("ptx key: {ptx_key:?}");
         });

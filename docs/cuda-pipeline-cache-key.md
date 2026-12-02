@@ -244,6 +244,29 @@ $ gh run view 46590820407 --job 142448117018 --log | grep -oE 'test [a-z_:]*(key
       2 test nvrtc_version_failure_gives_no_cuda_c_key_and_backend_failure ... ignored, requires a CUDA device
 ```
 
+## `Ptx` の `options_hash`（4/4）
+
+1/3 の節の「キーの欄」の表の `Ptx` の `options_hash` の行と、試験の表の `tests::ptx_key_depends_only_on_the_driver_version`・`tests::ptx_changing_one_material_changes_only_its_field` の行、2/3 の節の `keys_follow_the_held_versions_and_are_stable` の行は記録時点の値で、書き換えない。今の値は次のとおり。
+
+| 欄 | `Ptx` |
+| -- | ----- |
+| `options_hash` | compute capability を `sm=<major>.<minor>`（10 進の整数を `.` でつなぐ）にした文字列の `sha256_u64` |
+
+`CudaC` の欄と、`Ptx` のほかの欄は 1/3 の節の表のまま。
+
+| 試験 | 照らす値 |
+| ---- | -------- |
+| `tests::ptx_key_is_built_from_the_held_materials` | `Ptx` のキーの 8 つの欄が 1/3 の節の表とこの節の表の値（compute capability `(12, 1)` の `options_hash` は `sm=12.1` の `sha256_u64`）。NVRTC の版の結果を替えても同じキー |
+| `tests::ptx_changing_one_material_changes_only_its_field` | `Ptx` のソース・入口名・compute capability・`bounds_checked` を 1 つずつ替えると対応する欄だけが変わり（compute capability `(8, 6)` の `options_hash` は `sm=8.6` の `sha256_u64`）、driver の版を替えると `compiler_version`・`driver_version` の 2 つの欄だけが変わる |
+| `cache_key_device_tests::keys_follow_the_held_versions_and_are_stable` | 2/3 の節の表の値に加えて、保持した compute capability が context から問い合わせ直した値と等しく、`Ptx` のキーの `options_hash` が問い合わせ直した値の `sm=<major>.<minor>` の `sha256_u64` |
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda::tests
+cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda::cache_key_device_tests
+```
+
+2 本目は `0 passed; 0 failed; 1 ignored` になる。
+
 ## 段
 
 | 段 | 内容 | Issue |
@@ -251,3 +274,4 @@ $ gh run view 46590820407 --job 142448117018 --log | grep -oE 'test [a-z_:]*(key
 | 1/3 | 版の問合せの保持と pipeline_cache_key の上書きを実装する | #13318 |
 | 2/3 | キャッシュキーの device の要る試験を ignore 付きで足す | #13320 |
 | 3/3 | 完了の条件の確かめ | #13321 |
+| 4/4 | Ptx の入力のキャッシュキーの options_hash に compute capability を入れる | #19858 |
