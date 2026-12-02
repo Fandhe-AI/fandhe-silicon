@@ -15,6 +15,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 解放の保留と門 | [vulkan-fault-gate](vulkan-fault-gate.md) | 同左 |
 | コピーとクリアの記録 | [vulkan-copy-clear](vulkan-copy-clear.md) | 同左 |
 | 試験 | `crates/contract/src/backend_vulkan.rs` の `release_backlog_device_tests` | 下の「device の要る試験（1/3）」 |
+| 門で止めた投入の試験 | `crates/contract/src/backend_vulkan.rs` の `release_backlog_device_tests` の feature `fault-injection` のビルドだけにある 1 本 | 下の「門で止めた投入の device の要る試験（4/4）」 |
 
 ## device の要る試験（1/3）
 
@@ -171,6 +172,26 @@ $ gh run view 46833218560 --job 143295388811 --log | awk '/Running tests\/backen
       2 test more_than_nine_unfinished_submissions_are_held_without_waiting ... ignored, requires a Vulkan device
 ```
 
+## 門で止めた投入の device の要る試験（4/4）
+
+`crates/contract/src/backend_vulkan.rs` の module `release_backlog_device_tests` に、feature `fault-injection` のビルドだけにある試験を 1 本置く。門は `FaultHooks` の `arm_gate`・`open_gate`（[vulkan-fault-gate](vulkan-fault-gate.md)）。crate の中の投入済みの表の件数も読む。本体は別のスレッドで流し、130 秒で打ち切る。
+
+| 試験 | 呼ぶ口 | 照らす値 |
+| ---- | ------ | -------- |
+| `the_backlog_reaches_eight_under_the_gate_over_ten_thousand_rounds_and_ends_at_zero` | 確保・門の仕込み・0 埋めの記録と投入・`free` を 10,000 回くり返す。印が 8 つたまるごとに門を開け、全部の印を `poll` で `Complete` まで待ち、最後の印にもう 1 回 `poll` を呼ぶ。8 つの印の窓の始まりどうしの間は 25 ms 以上あける | どの門の仕込みも `Ok(())`。各回の後の `pending_release_count` は `Some` で 9 以下、投入済みの表の件数は 9 以下。印が 8 つたまった回の後はどちらも 8 で、その窓の始まりからそこまでは 250 ms より早い。門を開けるのは `Ok(())`、最後の `poll` は `Complete` で、その後の `pending_release_count` は `Some(0)`、投入済みの表の件数は 0。2 つの数の最大を `max_pending_release_count=`・`max_submissions=` の 1 行で標準出力に出し、どちらも 8。各回の初めの経過は 120 秒未満 |
+
+| 項目 | 値 |
+| ---- | -- |
+| module | `release_backlog_device_tests` |
+| feature | `backend-vulkan`・`fault-injection` |
+| `#[ignore]` | `requires a Vulkan device` |
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection --lib backend_vulkan::release_backlog_device_tests
+```
+
+2 件（1/3 の 1 本とこの 1 本）が `ignored` と数えられる。`--features backend-vulkan` だけのビルドには、この 1 本は無い。
+
 ## 段
 
 | 段 | 内容 | Issue |
@@ -178,3 +199,4 @@ $ gh run view 46833218560 --job 143295388811 --log | awk '/Running tests\/backen
 | 1/3 | 解放の保留の数と投入済みの表の件数の device の要る試験を ignore 付きで足す | #17154 |
 | 2/3 | 上限を超える負荷と回収の点の device の要る試験を ignore 付きで足す | #17156 |
 | 3/3 | 完了の条件の確かめ | #17157 |
+| 4/4 | 門で止めた投入の解放の保留の数と投入済みの表の件数の device の要る試験を ignore 付きで足す | #19174 |
