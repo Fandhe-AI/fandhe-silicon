@@ -4,7 +4,7 @@ TASK-157 の作業の記録の所在と、本リポのコードと公開テス�
 
 ## 所在
 
-記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-157。関連: DEV-110・DEV-114・DEV-115。ポインタのみ）。内容・理由・経緯は本書に置かない。
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-157。ポインタのみ）。内容・理由・経緯は本書に置かない。
 `docs/spec` は submodule（`update = none`）で、指している版は `git ls-tree origin/main docs/spec` で確かめる。
 
 | 物 | 置き場 |

@@ -1,7 +1,7 @@
 # device から compute の口へ届く読み出し（TASK-2956）の所在と本リポの現状
 
 TASK-2956 の作業の所在と、本リポの現状の事実を置く。spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）。
-対応づけは DEV-59・DEV-60・DEV-164 のポインタだけにする。事実はリポジトリのルートで流したコマンドの出力から書く。
+対応づけは TASK-2956 のポインタだけにする。事実はリポジトリのルートで流したコマンドの出力から書く。
 
 ## 記録の所在
 
@@ -95,13 +95,13 @@ device の試験は専用の実機の回だけで流す（手順は [metal-run-p
 
 ## 完了の条件の確かめ（3/3）
 
-TASK-2956 の 3/3（#7589）として、本リポで観測できる事実だけを記録する。GPU の実機のない Linux の隔離した作業ツリー（base `85a1ceea1422c0bee77a641d7b785300d021c91b`）で流した出力による。コード・試験・CI は変えていない。ID は対応づけのポインタ（DEV-59・DEV-60・DEV-164）。
+TASK-2956 の 3/3（#7589）として、本リポで観測できる事実だけを記録する。GPU の実機のない Linux の隔離した作業ツリー（base `85a1ceea1422c0bee77a641d7b785300d021c91b`）で流した出力による。コード・試験・CI は変えていない。
 
 | # | 確かめる項目 | 方法 | 結果 |
 | - | ------------ | ---- | ---- |
 | 1 | 既定の本体が `None` | `cargo test -p fandhe-silicon-core --test device_trait_shape` | 終了コード 0。`default_compute_is_none_through_dyn_device ... ok`、`6 passed; 0 failed` |
-| 2 | 試験用の device の 3 × 3（DEV-59・DEV-60） | `cargo test -p fandhe-silicon-core --features test-support --test stub_device_compute`、`--lib stub_device`、feature なしの `cargo test -p fandhe-silicon-core` | 終了コード 0。`10 passed; 0 failed`（`cpu_only_*_compute_is_none` 3・`compute_only_*_compute_creates_pipeline` 3・`graphics_*_compute_creates_pipeline` 3・`two_pipelines_from_one_device_have_distinct_ids`）。lib は `create_pipeline_reports_exhausted_id_space` を含め `5 passed`。feature なしの実行に `Running tests/stub_device_compute` は 0 件 |
-| 3 | Metal の上書きと device の試験（DEV-164） | `grep -n 'fn compute' crates/contract/src/backend_metal.rs`、`grep -n -B1 'fn compute_reaches_create_pipeline_through_the_public_device' crates/contract/tests/backend_metal_device.rs`、`grep -cE '^\s*#\[ignore' crates/contract/tests/backend_metal_device.rs`、macOS の CI のログ | `1912:        fn compute(&self) -> Option<&dyn ComputeOps> {`。試験の直前の行は `#[ignore = "touches the Metal device; run only in a dedicated device session"]`。行頭の `#[ignore` は 51。PR #7591 の CI の run 41281958182・job 124775505110（`make verify + build-profiles (macos-latest)`）の `make verify` の段のログに `compute_reaches_create_pipeline_through_the_public_device ... ignored, touches the Metal device; run only in a dedicated device session` と `test result: ok. 0 passed; 0 failed; 51 ignored`（`Running tests/backend_metal_device.rs` の後） |
+| 2 | 試験用の device の 3 × 3 | `cargo test -p fandhe-silicon-core --features test-support --test stub_device_compute`、`--lib stub_device`、feature なしの `cargo test -p fandhe-silicon-core` | 終了コード 0。`10 passed; 0 failed`（`cpu_only_*_compute_is_none` 3・`compute_only_*_compute_creates_pipeline` 3・`graphics_*_compute_creates_pipeline` 3・`two_pipelines_from_one_device_have_distinct_ids`）。lib は `create_pipeline_reports_exhausted_id_space` を含め `5 passed`。feature なしの実行に `Running tests/stub_device_compute` は 0 件 |
+| 3 | Metal の上書きと device の試験 | `grep -n 'fn compute' crates/contract/src/backend_metal.rs`、`grep -n -B1 'fn compute_reaches_create_pipeline_through_the_public_device' crates/contract/tests/backend_metal_device.rs`、`grep -cE '^\s*#\[ignore' crates/contract/tests/backend_metal_device.rs`、macOS の CI のログ | `1912:        fn compute(&self) -> Option<&dyn ComputeOps> {`。試験の直前の行は `#[ignore = "touches the Metal device; run only in a dedicated device session"]`。行頭の `#[ignore` は 51。PR #7591 の CI の run 41281958182・job 124775505110（`make verify + build-profiles (macos-latest)`）の `make verify` の段のログに `compute_reaches_create_pipeline_through_the_public_device ... ignored, touches the Metal device; run only in a dedicated device session` と `test result: ok. 0 passed; 0 failed; 51 ignored`（`Running tests/backend_metal_device.rs` の後） |
 | 4 | CI で流れる場所 | `grep -nE 'run: make (verify\|build-profiles)' .github/workflows/ci.yml`、`grep -n 'CORE_PKG' scripts/build-profiles.sh`、`gh run list --branch main --commit <sha> --workflow ci.yml` | `make verify` は `:177`・`:465`、`make build-profiles` は `:181`・`:468`。`build-profiles.sh` は core の feature なし（`:85`・`:86`）と `test-support` だけ（`:89`・`:90`）の clippy と test を流す。main の push の run は、1/3 の `0a848d7` が 41281414499（completed / success）、2/3 の `85a1cee` が 41282534972（completed / success） |
 | 5 | wasm32 の型検査 | `make wasm-verify` | 終了コード 0 |
 | 6 | 公開 API の検査 5 つ | `make public-api-check`・`make public-name-check`・`make public-api-webgpu-check`・`make public-api-sdk-check`・`make core-deps-check` | すべて終了コード 0。`documents=10 public_items_total=10163 wgpu_type_refs_total=0 wgpu_other_refs_total=0`／`name_hits_total=0 source_hits_total=0 field_hits_total=0`／`documents=2 blocking_wait_names_total=0 webgpu_names_total=0`／`sdk_type_refs_total=0 common_declared_deps=0`／`unexpected=0 missing=0 forward_violations=0` |

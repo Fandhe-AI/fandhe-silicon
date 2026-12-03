@@ -198,7 +198,7 @@ TASK-273 の作業を進めるにあたり、記録の所在と本リポの現�
 
 - 本書には現状の事実だけを置く。具体の形（検査関数・スタブ・試験用の crate の名前と置き場）は、受け持つ段の PR のコードと公開テストが示し、その PR で本書に節を足す
 - 置き場と形は TASK-273 の決定の記録に従う（ポインタのみ）。`core` に足す場合は、外部依存 0・`forbid(unsafe_code)`・wasm32 でも通る形を保ち、テスト専用の feature の裏に置く。`default` と本番の組には入れない。新しい member を足す場合も `crates/` 配下に置く
-- 2/6 は部品と各部品の試験まで。ERR-50・ERR-62 の契約テストの組み合わせは 3/6 で足した
+- 2/6 は部品と各部品の試験まで。契約テストの組み合わせは 3/6 で足した
 - (3)・(4) の検査関数と部品の試験は 4/6 で足した。組み合わせは 5/6 で足した
 - [docs/contract/](contract/README.md) の項目ファイルは、対応するコードと公開テストを入れる段で作る
 - 守る規約: [poc-carry-over](../.claude/rules/poc-carry-over.md)・[dependency-policy](../.claude/rules/dependency-policy.md)・[coding-rust](../.claude/rules/coding-rust.md)・[spec-confidentiality](../.claude/rules/spec-confidentiality.md)・[code-comment-style](../.claude/rules/code-comment-style.md)

@@ -4,7 +4,7 @@ TASK-269 の作業を進めるにあたり、記録の所在と本リポの現�
 
 ## 記録の所在
 
-記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-269。対象の項目は `docs/spec/04-behavior/error-format.md` の ERR-8・ERR-18・ERR-53・ERR-54。ポインタのみ）。内容・理由・経緯は本書に置かない。
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-269。ポインタのみ）。内容・理由・経緯は本書に置かない。
 `docs/spec` は submodule（`update = none`）で、指している版は `git ls-tree origin/main docs/spec` で確かめる。
 
 前提のタスクと、それに当たる本リポの物は次のとおり。
@@ -80,7 +80,7 @@ TASK-269 の作業を進めるにあたり、記録の所在と本リポの現�
 ## 現状の形（4/8）
 
 - 確かめの対象は `error.rs` の `#[non_exhaustive]` な 6 型（`ContractError` 15 値・`DeviceLostReason` 4 値・`CompletionStateEx` 5 値・`RetryPolicy` 2 値・`IdentityMismatchReason` 2 値・`UnsupportedReason` 3 値）。型の形は 2/8 のまま変えていない
-- 仕組み: 別の crate（統合テスト）で `#![deny(unreachable_patterns)]` のもと、全値を並べた後に `_` の腕を置く。属性が外れると `_` が到達不能になりコンパイルが落ちる（ERR-18。ポインタのみ）
+- 仕組み: 別の crate（統合テスト）で `#![deny(unreachable_patterns)]` のもと、全値を並べた後に `_` の腕を置く。属性が外れると `_` が到達不能になりコンパイルが落ちる
 - 対象外: `CompletionState`（3/8 の試験）、`capability.rs` の 3 型（TASK-136。ポインタ）
 - 対応するテスト: `crates/core/tests/error_non_exhaustive.rs`（型ごとに 1 本、計 6 本）
 - 確かめ方: `cargo test -p fandhe-silicon-core --test error_non_exhaustive`
@@ -98,7 +98,7 @@ TASK-269 の作業を進めるにあたり、記録の所在と本リポの現�
 ## 現状の形（6/8）
 
 - 確かめの対象は `ContractError` の 15 値の `{:?}` と、`ValidationFailed(String)` の定義。型の形は 2/8 のまま変えていない
-- 仕組み: 別の crate（統合テスト）で、`{:?}` の出力に境界つきの値の名前の前置と `名前: 値の {:?}` の部分文字列があることを見る（派生の `Debug` の出力全体は照合しない。ERR-54。ポインタのみ）。`ValidationFailed` は `fn(String) -> ContractError` への強制と、同じ文字列のほかの値と等しくならないことで固定する（ERR-8。ポインタのみ）
+- 仕組み: 別の crate（統合テスト）で、`{:?}` の出力に境界つきの値の名前の前置と `名前: 値の {:?}` の部分文字列があることを見る（派生の `Debug` の出力全体は照合しない）。`ValidationFailed` は `fn(String) -> ContractError` への強制と、同じ文字列のほかの値と等しくならないことで固定する
 - 対象外: `Display`/`Error` と wasm32（7/8）、`capability.rs` の 3 型（TASK-136。ポインタ）
 - 対応するテスト: `crates/core/tests/error_debug_format.rs`
 - 確かめ方: `cargo test -p fandhe-silicon-core --test error_debug_format`
@@ -107,7 +107,7 @@ TASK-269 の作業を進めるにあたり、記録の所在と本リポの現�
 ## 現状の形（7/8）
 
 - 確かめの対象は `ContractError` の `Display` と `std::error::Error`（この段で実装した。2/8 の節の「持たないもの」はその段の記録）。値とフィールドの形は 2/8 のまま変えていない。ほかの型には `Display` を実装していない
-- 仕組み: 値ごとに英語の決まった句で始まり、フィールドが続く（ERR-54。ポインタのみ）。文字列のフィールドは載せられたまま出すので、改行や非 ASCII を含みうる（エスケープしない）。`FeatureId` は名前の文字列だけを出す。`source()` は `None`。試験は前置とフィールドの部分文字列を見て、文言の全体は固定しない。`core` は診断のためにホスト情報を集めない（`detail`・`reason` に何を載せるかは背後実装の責任）
+- 仕組み: 値ごとに英語の決まった句で始まり、フィールドが続く。文字列のフィールドは載せられたまま出すので、改行や非 ASCII を含みうる（エスケープしない）。`FeatureId` は名前の文字列だけを出す。`source()` は `None`。試験は前置とフィールドの部分文字列を見て、文言の全体は固定しない。`core` は診断のためにホスト情報を集めない（`detail`・`reason` に何を載せるかは背後実装の責任）
 - 対象外: 失敗の種類の入口（TASK-554。ポインタ）、`CompletionStateEx`・`DeviceLostReason` の `Display`、`capability.rs` の 3 型（TASK-136。ポインタ）、完了の条件の確かめ（8/8）
 - 対応するテスト: `crates/core/tests/error_display.rs`
 - 確かめ方: `cargo test -p fandhe-silicon-core --test error_display`、`cargo check -p fandhe-silicon-core --target wasm32-unknown-unknown`（`--tests` を付けた形も）、`make build-profiles`

@@ -1,7 +1,7 @@
 # 描画先の handle の型と照合の関数（TASK-375）の所在と本リポの現状
 
 TASK-375 の作業の所在と、本リポの現状の事実を置く。spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）。
-対応づけは TEX-12 のポインタだけにする。事実はリポジトリのルートで流したコマンドの出力から書く。
+対応づけは TASK-375 のポインタだけにする。事実はリポジトリのルートで流したコマンドの出力から書く。
 
 ## 記録の所在
 
@@ -102,12 +102,12 @@ cargo test -p fandhe-silicon-core --features test-support,fault-injection --test
 
 ## 完了の条件の確かめ（4/4）
 
-TASK-375 の 4/4（#4580）として、本リポで観測できる事実だけを記録する。GPU の実機のない Linux の隔離した作業ツリー（base `e599bceef2ca1fa9ad1959f7f1b59343b618d7da`）で流した出力による。コード・試験・CI は変えていない。ID は対応づけのポインタ（TEX-12）。
+TASK-375 の 4/4（#4580）として、本リポで観測できる事実だけを記録する。GPU の実機のない Linux の隔離した作業ツリー（base `e599bceef2ca1fa9ad1959f7f1b59343b618d7da`）で流した出力による。コード・試験・CI は変えていない。
 
 | # | 確かめる項目 | 方法 | 結果 |
 | - | ------------ | ---- | ---- |
 | 1 | 型の形（欄が非公開・`Clone`/`Copy` なし） | `grep -n 'derive' crates/core/src/render_target.rs`、`grep -n 'pub struct' crates/core/src/render_target.rs`、`cargo test -p fandhe-silicon-core --doc render_target` | 終了コード 0。`33:#[derive(Debug)]`、`34:pub struct RenderTargetHandle {`。`RenderTargetHandle` の doctest は 3 本（line 11 の往復、line 21 の `compile_fail,E0451`、line 28 の `compile_fail,E0599`）で、どれも `ok` |
-| 2 | 照合の関数の順（TEX-12） | 同じ `cargo test -p fandhe-silicon-core --doc render_target` | `render_target::check_render_target_device (line 81) ... ok`。`render_target` の doctest は合計 4 本で、実行の結果は通常の 2 本が `2 passed; 0 failed`、compile fail の 2 本が `2 passed; 0 failed` |
+| 2 | 照合の関数の順 | 同じ `cargo test -p fandhe-silicon-core --doc render_target` | `render_target::check_render_target_device (line 81) ... ok`。`render_target` の doctest は合計 4 本で、実行の結果は通常の 2 本が `2 passed; 0 failed`、compile fail の 2 本が `2 passed; 0 failed` |
 | 3 | 試験用の device 2 つの拒否と、`BufferHandle` の拒否と同じ値 | `cargo test -p fandhe-silicon-core --features test-support --test render_target_device_check` | 終了コード 0。`4 passed; 0 failed`（`handle_from_other_stub_device_is_device_mismatch`・`rejection_matches_buffer_handle_rejection`・`handle_from_recreated_device_is_device_mismatch`・`forged_handle_is_judged_by_device_id_only`） |
 | 4 | ロスト | `cargo test -p fandhe-silicon-core --features test-support,fault-injection --test render_target_lost_check` | 終了コード 0。`2 passed; 0 failed`（`lost_stub_returns_device_lost_with_given_generation`・`lost_is_checked_before_device_id`） |
 | 5 | CI で流れる場所 | `grep -n 'run: make' .github/workflows/ci.yml`、`grep -n 'CORE_PKG' scripts/build-profiles.sh`、`grep -n 'cargo check -p fandhe-silicon-core' scripts/wasm-verify.sh`、`make wasm-verify`、main の push の ci.yml の run の一覧 | `make verify` は `:177`・`:465`、`make build-profiles` は `:181`・`:468`、`make wasm-verify` は `:262`・`:427`。`build-profiles.sh` は core の feature なし（`:85`・`:86`。doctest が流れる）と `test-support` だけ（`:89`・`:90`。`render_target_device_check` が流れる）の clippy と test を流す。`wasm-verify.sh` は core の試験の wasm32 の型検査を既定（`:36`）と `--all-features`（`:39`）で流す。`make wasm-verify` は終了コード 0。main の push の run は、1/4 の `36338ba` が 41297383208、2/4 の `039285d` が 41298723471、3/4 の `e599bce` が 41299804348（3 件とも completed / success） |
@@ -119,7 +119,7 @@ TASK-375 の 4/4（#4580）として、本リポで観測できる事実だけ�
 
 ## 描画の操作越しの確かめ（5/5）
 
-試験用の device の描画の口（[graphics-types](graphics-types.md)。TASK-837 のポインタ）は、`check_render_target_device` などで device の識別子を照らす（TASK-375 の 5/5・#7613。ID は対応づけのポインタ TEX-12）。試験用の device はロストの状態を持たないので、ロストの引数は常に偽で渡す。
+試験用の device の描画の口（[graphics-types](graphics-types.md)。TASK-837 のポインタ）は、`check_render_target_device` などで device の識別子を照らす（TASK-375 の 5/5・#7613）。試験用の device はロストの状態を持たないので、ロストの引数は常に偽で渡す。
 
 ### 照らす操作と返す値
 

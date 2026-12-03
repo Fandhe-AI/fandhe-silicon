@@ -83,7 +83,7 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan --lib backend_vu
 
 時点のコミット: `5a2929dd`
 
-対応づけ: DEV-101・DEV-103・DEV-104・DEV-112（ポインタのみ）。
+対応づけ: TASK-180（ポインタのみ）。
 
 | # | 確かめ | コマンド | 結果 |
 | - | ------ | -------- | ---- |

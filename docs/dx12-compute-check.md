@@ -5,7 +5,7 @@ spec の本文・点検の結果は転記しない（[spec-confidentiality](../.
 
 ## 記録の所在
 
-- 点検の記録の正は private spec 側にある（ポインタ: `docs/spec/05-tasks.md` の TASK-236。関連: `docs/spec/04-behavior/build-profiles.md` の BUILD-18・BUILD-64）
+- 点検の記録の正は private spec 側にある（ポインタ: `docs/spec/05-tasks.md` の TASK-236）
 - 本リポには点検の記録・結果を置かない（[契約の文書の分担](contract/README.md)）
 
 ## 本リポの現状

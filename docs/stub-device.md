@@ -5,7 +5,7 @@ TASK-156 の作業を進めるにあたり、記録の所在と本リポの現�
 
 ## 記録の所在
 
-記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-156・`04-behavior/` の DEV-34。ポインタのみ）。内容・理由・経緯は本書に置かない。
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-156。ポインタのみ）。内容・理由・経緯は本書に置かない。
 
 前提のタスクと、それに当たる本リポの物は次のとおり。
 
@@ -163,7 +163,7 @@ device の trait を実装する、公開の試験用の device の型は、こ�
 | `diagnostics_are_fixed_strings` | `diagnostics()` は全 backend で `adapter_name`・`backend_name` とも `"stub"` |
 | `query_is_unsupported_for_any_feature` | どの `FeatureId` でも `query` は `Unsupported` |
 | `query_ex_returns_unlisted_value_for_keys_without_rows` | WebGPU の口の 2 つの鍵を除く行の無い鍵（`feature_ids()` の 3 件）で `query_ex` は `UNLISTED_FEATURE_QUERY`（`Unsupported`・理由 `UnknownFeature`・根拠なし） |
-| `query_ex_returns_webgpu_port_value_and_passes_shared_check` | 4 つの backend で、2 つの鍵の `query` は `Unsupported`、`query_ex` は `WEBGPU_PORT_UNSUPPORTED`。`check_webgpu_ports` が `Ok`（TASK-156・TASK-155。DEV-35・DEV-36 のポインタ） |
+| `query_ex_returns_webgpu_port_value_and_passes_shared_check` | 4 つの backend で、2 つの鍵の `query` は `Unsupported`、`query_ex` は `WEBGPU_PORT_UNSUPPORTED`。`check_webgpu_ports` が `Ok`（TASK-156・TASK-155） |
 | `limits_table_is_fixed` | `max_buffer_bytes` が `1 << 28`、dispatch の各次元とテクスチャの大きさが 0 |
 | `provider_returns_boxed_device_and_stub_is_send_sync` | `request` の戻りの型が `Result<Box<dyn Device>, ContractError>` で、`StubDevice` が `Send + Sync` |
 
@@ -278,7 +278,7 @@ core の `all-features` の 1 件は、数え方が空振りでないことの�
 
 ## 完了の条件の確かめ（5/5）
 
-TASK-156（DEV-34）の 5/5（#7566）として、本リポで観測できる事実だけを記録する。GPU の実機のない Linux で流し、件数と出力は実測の値。本体のコードと試験は変えていない。
+TASK-156 の 5/5（#7566）として、本リポで観測できる事実だけを記録する。GPU の実機のない Linux で流し、件数と出力は実測の値。本体のコードと試験は変えていない。
 
 ### 成果物と置き場の対応
 

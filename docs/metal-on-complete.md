@@ -69,7 +69,7 @@ cargo test -p fandhe-silicon-contract --features backend-metal,native-blocking-w
 
 記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-595。ポインタのみ）。
 
-対応づけ: CMD-31・CMD-34・CMD-85（ポインタのみ）。
+対応づけ: TASK-595（ポインタのみ）。
 
 時点のコミット: `480ddfb2`。`docs/spec` の gitlink は `c5d9a205aa7efcae51f49c325a41a5dbe0c6d3de`。
 

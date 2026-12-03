@@ -6,7 +6,6 @@ TASK-310 の作業を進めるにあたり、記録の所在と本リポの現�
 
 記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-310。ポインタのみ）。内容・理由・経緯は本書に置かない。
 `docs/spec` は submodule（`update = none`）で、指している版は `git ls-tree origin/main docs/spec` で確かめる。
-対象の項目は `04-behavior/` の MEM-3・MEM-44・MEM-45 のポインタだけを書く。
 
 前提のタスクと、それに当たる本リポの物は次のとおり。
 
@@ -49,7 +48,7 @@ TASK-310 の作業を進めるにあたり、記録の所在と本リポの現�
 - 本書には現状の事実だけを置く。具体の形（置き場・名前・返す値・ハンドルの中身）は、受け持つ段の PR のコードと公開テストが示し、その PR で本書に節を足す
 - 形は TASK-310 の決定の記録に従う（関係: TASK-297・TASK-308。ポインタのみ）。`core` に足す場合は、外部依存 0・`forbid(unsafe_code)`・wasm32 でも通る形を保つ
 - 公開する名前は `make public-name-check` を通す
-- 範囲の外は private spec 側の記録に従う（ポインタのみ。MEM-109、TASK-1779・TASK-1796・TASK-314）
+- 範囲の外は private spec 側の記録に従う（ポインタのみ。TASK-1779・TASK-1796・TASK-314）
 - `docs/contract/` の項目ファイルは、対応するコードと公開テストを入れる段で作る（[docs/contract/README.md](contract/README.md)）
 - 守る規約: [poc-carry-over](../.claude/rules/poc-carry-over.md)・[dependency-policy](../.claude/rules/dependency-policy.md)・[coding-rust](../.claude/rules/coding-rust.md)・[spec-confidentiality](../.claude/rules/spec-confidentiality.md)・[code-comment-style](../.claude/rules/code-comment-style.md)
 

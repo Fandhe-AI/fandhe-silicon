@@ -1,6 +1,6 @@
 # バッファの引数検査
 
-TASK-309 の 1/4〜4/4（MEM-70・MEM-74〜MEM-76 のポインタ）。private spec の本文は写さない。
+TASK-309 の 1/4〜4/4。private spec の本文は写さない。
 
 ## 所在
 
@@ -52,7 +52,7 @@ make verify
 
 ## 完了の条件の確かめ（4/4）（TASK-309）
 
-4/4（#4292）で記録した。本リポで観測できる事実だけを書く（ポインタ: `docs/spec/05-tasks.md` の TASK-309。関連: MEM-70・MEM-74〜MEM-76）。GPU の実機なしで、末尾の base で実行した値。件数は実測。コードは変えていない。
+4/4（#4292）で記録した。本リポで観測できる事実だけを書く（ポインタ: `docs/spec/05-tasks.md` の TASK-309）。GPU の実機なしで、末尾の base で実行した値。件数は実測。コードは変えていない。
 
 | # | 確かめる項目 | 方法 | 結果 |
 | - | ------------ | ---- | ---- |
@@ -70,10 +70,10 @@ make verify
 
 関数名だけを挙げる。試験は境界の格子であり、全入力の網羅ではない。
 
-| ID | 試験 |
-| -- | ---- |
-| MEM-70 | `upload_reject_keeps_contents_partial_overlap`・`upload_reject_keeps_contents_end_one_past`・`upload_reject_keeps_contents_offset_past_end_zero_len`・`upload_reject_keeps_contents_zero_length_buffer`・`upload_reject_keeps_contents_grid_matches_u128_reference`・`upload_reject_keeps_contents_after_accepted_upload`・`upload_accept_writes_only_range`・`buffer_range_boundary_end_one_over_allocation_is_rejected`・`buffer_range_boundary_grid_matches_u128_reference`・`buffer_check_range_one_byte_over_is_rejected` |
-| MEM-74〜MEM-76 | `buffer_check_range_end_overflow_is_rejected`・`buffer_range_boundary_offset_max`・`buffer_range_boundary_overflow_is_judged_before_exceed`・`upload_reject_keeps_contents_offset_max` |
+| 区分 | 試験 |
+| ---- | ---- |
+| 範囲外の拒否と内容の不変 | `upload_reject_keeps_contents_partial_overlap`・`upload_reject_keeps_contents_end_one_past`・`upload_reject_keeps_contents_offset_past_end_zero_len`・`upload_reject_keeps_contents_zero_length_buffer`・`upload_reject_keeps_contents_grid_matches_u128_reference`・`upload_reject_keeps_contents_after_accepted_upload`・`upload_accept_writes_only_range`・`buffer_range_boundary_end_one_over_allocation_is_rejected`・`buffer_range_boundary_grid_matches_u128_reference`・`buffer_check_range_one_byte_over_is_rejected` |
+| 和のあふれの拒否 | `buffer_check_range_end_overflow_is_rejected`・`buffer_range_boundary_offset_max`・`buffer_range_boundary_overflow_is_judged_before_exceed`・`upload_reject_keeps_contents_offset_max` |
 | 範囲内が通ること | `buffer_check_range_within_allocation_passes`・`buffer_range_boundary_end_equals_allocation_passes`・`buffer_range_boundary_len_zero`・`upload_accept_writes_only_range` |
 | 確保の上限 | `buffer_check_allocation_size_boundary`・`allocation_size_boundary_grid`・`allocation_size_boundary_named_cases` |
 

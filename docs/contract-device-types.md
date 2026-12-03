@@ -63,13 +63,13 @@ TASK-136 の作業を進めるにあたり、記録の所在と本リポの現�
 
 型の形は 2/6 のまま変えていない。別の crate（統合テスト）から、次を固定する。
 
-| 確かめるもの | 仕組み | 対応する項目（ポインタ） |
-| ------------ | ------ | ------------------------ |
-| `DeviceRequest` のフィールドが `backend`・`profile`・`ownership` の 3 つで、型が `BackendKind`・`Profile`・`DeviceOwnership` | `..` なしの分解と型注釈（フィールドが増えるとコンパイルが落ちる） | DEV-4 |
-| `BackendKind`・`Profile`・`DeviceOwnership`・`CapabilityLevel`・`CapabilityEvidence` の 5 型が `#[non_exhaustive]` | `#![deny(unreachable_patterns)]` のもとで全値を並べた後に `_` の腕（属性が外れると落ちる） | DEV-65 |
-| `CapabilityLevel` が 8 値（`S0`〜`S6`・`Unsupported`）で互いに別の値 | 全組の比較。`S0` と `Unsupported` も別 | DEV-81 |
-| 機能 ID を鍵にして `query` が段階を返す | 機能 ID ごとに別の段階を返すスタブ | DEV-82 |
-| `query_ex` を上書きしない実装がコンパイルでき、`level` は `query` の値、`unsupported_reason`・`evidence` は `None` | `query` だけを実装するスタブ。`dyn` 越しでも同じ | DEV-86 |
+| 確かめるもの | 仕組み |
+| ------------ | ------ |
+| `DeviceRequest` のフィールドが `backend`・`profile`・`ownership` の 3 つで、型が `BackendKind`・`Profile`・`DeviceOwnership` | `..` なしの分解と型注釈（フィールドが増えるとコンパイルが落ちる） |
+| `BackendKind`・`Profile`・`DeviceOwnership`・`CapabilityLevel`・`CapabilityEvidence` の 5 型が `#[non_exhaustive]` | `#![deny(unreachable_patterns)]` のもとで全値を並べた後に `_` の腕（属性が外れると落ちる） |
+| `CapabilityLevel` が 8 値（`S0`〜`S6`・`Unsupported`）で互いに別の値 | 全組の比較。`S0` と `Unsupported` も別 |
+| 機能 ID を鍵にして `query` が段階を返す | 機能 ID ごとに別の段階を返すスタブ |
+| `query_ex` を上書きしない実装がコンパイルでき、`level` は `query` の値、`unsupported_reason`・`evidence` は `None` | `query` だけを実装するスタブ。`dyn` 越しでも同じ |
 
 - 対象外: `NativeDeviceHandle` を含めた公開 API・依存グラフの検査は 4/6。エラー側の 3 型は [contract-error-types](contract-error-types.md) の持ち分で、照合は 5/6
 - 対応するテスト: `crates/core/tests/device_request_fields.rs`（`device_request_has_exactly_three_fields`・`device_request_fields_read_back`）、`device_capability_non_exhaustive.rs`（`*_stays_non_exhaustive` の 5 本・`capability_level_has_eight_distinct_values`）、`capability_query_default.rs`（`query_returns_level_keyed_by_feature_id`・`query_ex_default_passes_query_level_through`・`query_ex_default_works_through_dyn`）
@@ -93,7 +93,7 @@ TASK-136 の作業を進めるにあたり、記録の所在と本リポの現�
 
 ## 確かめ（5/6）
 
-5/6（#3657）で記録した。GPU の実機なしで実行した値で、件数は実測。型の定義と TASK-269 の試験（`error.rs`・`error_*.rs`）は変えていない（ポインタ: DEV-65・DEV-142）。
+5/6（#3657）で記録した。GPU の実機なしで実行した値で、件数は実測。型の定義と TASK-269 の試験（`error.rs`・`error_*.rs`）は変えていない（ポインタ: TASK-269）。
 
 | # | 確かめる項目 | 方法 | 結果 |
 | - | ------------ | ---- | ---- |
@@ -105,7 +105,7 @@ TASK-136 の作業を進めるにあたり、記録の所在と本リポの現�
 | D6 | wasm32 でのビルド | `cargo check -p fandhe-silicon-core --target wasm32-unknown-unknown --tests` | 通る |
 
 - `DeviceLostReason` には上の 3 値のほかに `Unrecoverable(String)` がある。定義と試験は TASK-269 の持ち分（ポインタ）。新しい試験は `_` の腕を持ち、値の個数は見ない
-- 対象外: ERR-64〜ERR-66 の扱い（`error-format.md` のタスクの持ち分。ポインタ）、spec 側の記録（6/6）
+- 対象外: spec 側の記録（6/6）
 - 確かめ方: `cargo test -p fandhe-silicon-core --test device_lost_reason_values --test error_non_exhaustive --test error_fields`
 - 確かめた base: `d1b1563`、`docs/spec` の gitlink は `f603cba40283866ca89338a66a85a9bde085a0d9`
 - 残る段: 6/6
@@ -137,7 +137,7 @@ TASK-136 の作業を進めるにあたり、記録の所在と本リポの現�
 | C2 | 置き場と制約 | `lib.rs` の `pub mod device;`・`pub mod capability;`、`cargo tree -p fandhe-silicon-core -e normal --depth 1`、`deps-approved.toml` の記録の数 | 2 つの `mod` に feature の条件なし。`#![forbid(unsafe_code)]`。外部依存 0。承認の記録 0 件 |
 | C3 | 他の経路からの参照 | `crates/exec`・`crates/contract`・`crates/upper`・`wasm`・`measure`・`baseline-wgpu` を `DeviceRequest`・`NativeDeviceHandle`・`CapabilityEvidence`・`CapabilityQuery` で検索 | 0 件 |
 | C4 | wasm32 | `cargo check -p fandhe-silicon-core --target wasm32-unknown-unknown`（`--tests` 付きも）・`make build-profiles` | いずれも終了コード 0 |
-| C5 | 公開 API・依存グラフの検査 | `make public-api-check`・`make test-public-api-check`・`make dep-graph-wgpu-check`・`make public-name-check`・`make public-api-sdk-check` | すべて終了コード 0。`scanned: crate=fandhe_silicon_core` は production が `public_items=1097`・all-features が `public_items=4243`、いずれも `wgpu_type_refs=0`・`wgpu_other_refs=0`（DEV-21） |
+| C5 | 公開 API・依存グラフの検査 | `make public-api-check`・`make test-public-api-check`・`make dep-graph-wgpu-check`・`make public-name-check`・`make public-api-sdk-check` | すべて終了コード 0。`scanned: crate=fandhe_silicon_core` は production が `public_items=1097`・all-features が `public_items=4243`、いずれも `wgpu_type_refs=0`・`wgpu_other_refs=0` |
 | E1 | base の CI | `gh run list --branch main --workflow ci.yml` | 確かめた base のコミットの run `39491463730` が completed / success |
 | D | 品質ゲート | `make check`・`make verify`・`make deny`・`make deps-check` | いずれも終了コード 0 |
 

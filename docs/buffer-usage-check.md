@@ -1,6 +1,6 @@
 # 用途の対応表と用途と操作の対応の検査
 
-TASK-1796（MEM-96・MEM-109 のポインタ）。private spec の本文は写さない。
+TASK-1796。private spec の本文は写さない。
 
 ## 所在
 

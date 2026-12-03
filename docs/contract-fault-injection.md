@@ -52,7 +52,7 @@ TASK-271 の作業を進めるにあたり、記録の所在と本リポの現�
 - 口 `fault::FaultHooks`: 背後実装が実装するトレイト。メソッドは `simulate_device_lost(DeviceLostReason)`・`arm_gate`・`open_gate`・`simulate_runtime_error(String)`・`simulate_validation_report(String)` の 5 つで、戻り値は `Result<(), ContractError>`。`dyn` で使え、すべて既定の実装を持つ。既定の実装は黙って成功せず、`UnsupportedExtensionDefault` を自分のメソッド名の `op` で返す
 - 種類 `fault::HookFault`（`non_exhaustive`）: `DeviceLost`・`ArmGate`・`OpenGate`・`RuntimeError`・`ValidationReport`
 - 差し込みの部品 `fault::inject(Option<&dyn FaultHooks>, HookFault)`: 種類に対応する口を 1 回だけ呼び、戻り値をそのまま返す。`None` のときは何も呼ばず `UnsupportedExtensionDefault { op: "fault_hooks" }` を返す
-- `Device::fault_hooks()`: `Device` の既定の実装を持つメソッドで、`fault-injection` のビルドにだけある。既定は `None` で、上書きした背後実装が `&dyn FaultHooks` を返す。`None` を `inject` に渡すと `UnsupportedExtensionDefault { op: "fault_hooks" }` が返る。`Device` の既存の実装は変更なしでコンパイルできる。試験は `crates/core/tests/device_fault_hooks.rs`（既定が `None`・`inject` の `None` の経路・`FaultStub` を返す上書きでロストが届くこと）と、`crates/contract/src/cfg_gate_doctest.rs` の `DeviceFaultHooksGate`（feature なしでメソッドが解決できない compile_fail の対）。対応する項目のポインタ: DEV-80
+- `Device::fault_hooks()`: `Device` の既定の実装を持つメソッドで、`fault-injection` のビルドにだけある。既定は `None` で、上書きした背後実装が `&dyn FaultHooks` を返す。`None` を `inject` に渡すと `UnsupportedExtensionDefault { op: "fault_hooks" }` が返る。`Device` の既存の実装は変更なしでコンパイルできる。試験は `crates/core/tests/device_fault_hooks.rs`（既定が `None`・`inject` の `None` の経路・`FaultStub` を返す上書きでロストが届くこと）と、`crates/contract/src/cfg_gate_doctest.rs` の `DeviceFaultHooksGate`（feature なしでメソッドが解決できない compile_fail の対）。対応するタスクのポインタ: TASK-271
 - 試験: `crates/core/tests/fault_hooks_types.rs`・`fault_hooks_inject.rs`、`crates/contract/tests/fault_injection_forwarding.rs`、`crates/contract/src/cfg_gate_doctest.rs` の対（無効の構成では `core` の `fault` が解決できず compile_fail、有効の構成では通る）
 - 組: `scripts/build-profiles.sh` の `NATIVE_SETS` に `fault-injection` 単独の組がある
 - 確かめ方: `cargo test -p fandhe-silicon-core --features fault-injection`、`cargo test -p fandhe-silicon-contract --features fault-injection`、`make build-profiles`
@@ -220,7 +220,7 @@ TASK-271 の作業を進めるにあたり、記録の所在と本リポの現�
 
 ## Metal の `fault_hooks`（TASK-2932）
 
-`backend-metal` と `fault-injection` の両方を付けた macOS のビルドにだけある。対応する項目のポインタ: DEV-80、TASK-271。
+`backend-metal` と `fault-injection` の両方を付けた macOS のビルドにだけある。対応するタスクのポインタ: TASK-271。
 
 - Metal の device は `Device::fault_hooks()` を上書きし、自身を `Some` で返す。`FaultHooks` は `simulate_device_lost` だけを上書きし、`arm_gate`・`open_gate`・`simulate_runtime_error`・`simulate_validation_report` は既定の本体（`UnsupportedExtensionDefault`）のまま
 - `simulate_device_lost(reason)`: 1 回目は、指定の理由を記録し、`Device::generation()` の値をプロセスの世代の源から取り直し、登録済みのコールバックを錠の外で 1 回、指定の理由で呼ぶ。理由は `Unrecoverable` を含めてそのまま渡す。2 回目以降は何もせず `Ok`（世代もコールバックの数も変わらない）。世代の源が尽きていれば、状態を変えずに `BackendFailure` を返す。`Drop` ではコールバックを呼ばない
@@ -236,18 +236,18 @@ TASK-271 の作業を進めるにあたり、記録の所在と本リポの現�
 
 ## 完了不明の投入を再試行しないことの試験（TASK-274）
 
-対応する項目のポインタ: ERR-43・ERR-44・ERR-45。コードと公開テストが示す事実だけを置く。
+対応するタスクのポインタ: TASK-274。コードと公開テストが示す事実だけを置く。
 
 - 完了不明の表し方: 筋書き `FaultScript::CompletionUnknown`。`submit_with` は内側を呼んで数え、`poll_ex_with` は `CompletionStateEx::Unknown`、`wait_blocking_with` は `Err(Timeout)` を返す。確かめは `submit_call_count()` が 1 のまま（0 回でも 2 回以上でもない）であること
 - `FaultInjecting` は `CommandQueue` を実装しない。試験側の queue が `submit` から `submit_with` を呼び、`submit_ex` は既定の本体のまま上書きしない
 
 | 入力 | 流す場所 | 試験 |
 | ---- | -------- | ---- |
-| 宣言なしの `submit`（ERR-44） | Metal の実機に被せた差し込み | `crates/contract/tests/backend_metal_fault.rs` の `plain_submit_over_unknown_completion_is_not_retried`（`#[ignore]`。実機の回でだけ流す） |
-| 宣言なしの `submit`（ERR-44） | スタブ（Metal の代わりではない） | `crates/core/tests/fault_no_auto_retry.rs` の `plain_submit_is_not_retried_after_completion_is_unknown` |
-| `submit_ex` に `NotIdempotent`（ERR-44） | スタブ | 同 `submit_ex_not_idempotent_is_not_retried_after_completion_is_unknown` |
-| `submit_ex` に `IdempotentSafe`（ERR-45。宣言があっても 1 回） | スタブ | 同 `submit_ex_idempotent_safe_is_not_retried_after_completion_is_unknown` |
-| 3 つの入力で回数と印が同じ（ERR-43） | スタブ | 同 `submit_count_and_token_are_the_same_for_all_three_inputs` |
+| 宣言なしの `submit` | Metal の実機に被せた差し込み | `crates/contract/tests/backend_metal_fault.rs` の `plain_submit_over_unknown_completion_is_not_retried`（`#[ignore]`。実機の回でだけ流す） |
+| 宣言なしの `submit` | スタブ（Metal の代わりではない） | `crates/core/tests/fault_no_auto_retry.rs` の `plain_submit_is_not_retried_after_completion_is_unknown` |
+| `submit_ex` に `NotIdempotent` | スタブ | 同 `submit_ex_not_idempotent_is_not_retried_after_completion_is_unknown` |
+| `submit_ex` に `IdempotentSafe`（宣言があっても 1 回） | スタブ | 同 `submit_ex_idempotent_safe_is_not_retried_after_completion_is_unknown` |
+| 3 つの入力で回数と印が同じ | スタブ | 同 `submit_count_and_token_are_the_same_for_all_three_inputs` |
 
 - `submit_ex` の既定の本体が `submit` を 1 回呼ぶことは `submit_default_impls.rs`（TASK-589）が持つ。Vulkan・CUDA は別の TASK
 - 確かめ方: `cargo test -p fandhe-silicon-core --features fault-injection --test fault_no_auto_retry`。Metal 側は `cargo clippy --target aarch64-apple-darwin -p fandhe-silicon-contract --all-targets --features backend-metal,fault-injection -- -D warnings` でコンパイルを確かめる

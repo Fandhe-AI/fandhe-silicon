@@ -4,7 +4,7 @@ TASK-138 の作業の所在と、本リポの現状の事実を置く。spec の
 
 ## 記録の所在
 
-記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-138。対象は DEV-136。ポインタのみ）。内容・理由・経緯は本書に置かない。
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-138。ポインタのみ）。内容・理由・経緯は本書に置かない。
 
 ## 現状の形
 

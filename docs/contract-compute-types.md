@@ -1,7 +1,7 @@
 # compute の dispatch に渡す公開の型と簡易版 dispatch の既定の本体（TASK-769）の所在と本リポの現状
 
 TASK-769 の作業の所在と、本リポの現状の事実を置く。spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）。
-対応づけは TASK-415、COMP-25、COMP-26・COMP-27・COMP-30・COMP-34、BIND-1・BIND-2・BIND-3 のポインタだけにする。
+対応づけは TASK-415 のポインタだけにする。
 
 ## 記録の所在
 

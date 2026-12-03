@@ -1,7 +1,7 @@
 # compute の公開の型に当てた公開 API の検査（TASK-770）の所在と現状の事実
 
 本リポのスクリプト・設定・実行出力から説明できる事実を記録する。
-記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-770。関連: COMP-44。ポインタのみ）。本文は転記しない（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）。
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-770。ポインタのみ）。本文は転記しない（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）。
 
 ## 記録の所在
 

@@ -1,7 +1,7 @@
 # `ext-interop` と片方の背後実装の組のビルドの確かめ（TASK-231）の所在と現状の事実
 
 本リポのコードと公開テストから観測できる事実だけを記録する。
-記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-231。関連: `docs/spec/04-behavior/build-profiles.md` の BUILD-14。ポインタのみ）。本文は転記しない（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）。
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-231。ポインタのみ）。本文は転記しない（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）。
 
 ## 現状と前提の確認（1/4）（TASK-231）
 
@@ -25,7 +25,7 @@
 | 背後実装の中の `ext-interop` | `crates/contract/src/backend_*.rs`（`backend_metal.rs`・`backend_vulkan.rs`・`backend_cuda.rs`）に `ext-interop` の条件付きコンパイルは 0 件。Vulkan・CUDA のモジュールに相互運用の実装は無い | `grep -n 'ext-interop\|ext_interop' crates/contract/src/backend_*.rs`（出力なし） |
 | `crates/` で `ext-interop` の `cfg` を持つ物 | 契約の crate は門の doctest（`crates/contract/src/cfg_gate_doctest.rs`）と有効側の試験（`crates/contract/tests/feature_gate_enabled.rs`）だけ（[feature-gate-compile-check](feature-gate-compile-check.md)）。相互運用の型と trait（`crates/core/src/lib.rs` の `interop` モジュール）、device の相互運用のアクセサ（`crates/core/src/device.rs`）、セマフォの export の宣言つきの投入 `submit_exportable`（`crates/core/src/execution/submit.rs`）、それらの core の試験は `crates/core` にある | `grep -rln 'feature = "ext-interop"' crates/` |
 | 組ごとの build / clippy / test | `scripts/build-profiles.sh` の `NATIVE_SETS` で `ext-interop` を含むのは、`backend-vulkan` と `backend-cuda` の両方を含む本番の組の行と、`ext-interop` 単独の行の 2 つだけ。`backend-vulkan` 単独・`backend-cuda` 単独の行はあるが、そのどちらか片方に `ext-interop` を足した組の行は無い。`WASM_SETS` に `ext-interop` を含む組は無い | `grep -n 'ext-interop' scripts/build-profiles.sh` |
-| 既存の試験が持つ組の写し | `crates/contract/tests/feature_default_scope.rs` の `PRODUCTION_SETS` は、`NATIVE_SETS` のうち BUILD-1〜BUILD-4 の注記がある 4 行の写し。試験は各組から含意をたどって到達できる feature を調べ、`build-profiles.sh` の注記行と写しが一致することも読んで照合する | `grep -n 'PRODUCTION_SETS' crates/contract/tests/feature_default_scope.rs` |
+| 既存の試験が持つ組の写し | `crates/contract/tests/feature_default_scope.rs` の `PRODUCTION_SETS` は、`NATIVE_SETS` のうち本番の注記がある 4 行の写し。試験は各組から含意をたどって到達できる feature を調べ、`build-profiles.sh` の注記行と写しが一致することも読んで照合する | `grep -n 'PRODUCTION_SETS' crates/contract/tests/feature_default_scope.rs` |
 | CI | `verify` ジョブが `make verify` と `make build-profiles` を呼ぶ。この件のための新しいジョブは無い | `grep -n 'make verify\|make build-profiles' .github/workflows/ci.yml` |
 | 依存 | 契約の crate の依存は `fandhe-silicon-core` と、macOS 向けにだけ宣言する Metal の依存（`backend-metal` の `dep:` でだけ有効になる。`[target.'cfg(target_os = "macos")'.dependencies]`）。`ext-interop` は依存を足さない。本段で依存の記録は変えていない | `sed -n '/\[dependencies\]/,/^$/p;/target.*dependencies/,/^$/p' crates/contract/Cargo.toml` |
 
@@ -46,17 +46,17 @@
 
 上の「組ごとの build / clippy / test」の行は `32a9cb4` 時点の記録で、本節がその後の状態を示す。
 
-`scripts/build-profiles.sh` の `NATIVE_SETS` に、片方の背後実装だけに `ext-interop` を足した 2 組を加えた。既存の両方の組（BUILD-4 の行）と合わせて、`ext-interop` を含む背後実装つきの構成は 3 つになる。
+`scripts/build-profiles.sh` の `NATIVE_SETS` に、片方の背後実装だけに `ext-interop` を足した 2 組を加えた。既存の両方の組と合わせて、`ext-interop` を含む背後実装つきの構成は 3 つになる。
 
 | 構成 | `NATIVE_SETS` の行 | 各組で流れるコマンド |
 | ---- | ------------------ | -------------------- |
-| 両方 | `contract-core,cpu-isa,cpu-ops,backend-vulkan,backend-cuda,graphics,ext-interop`（既存の BUILD-4 の行） | `cargo build`・`cargo clippy --all-targets -- -D warnings`・`cargo test`（いずれも `-p fandhe-silicon-contract --no-default-features --features <組>`） |
+| 両方 | `contract-core,cpu-isa,cpu-ops,backend-vulkan,backend-cuda,graphics,ext-interop`（既存の行） | `cargo build`・`cargo clippy --all-targets -- -D warnings`・`cargo test`（いずれも `-p fandhe-silicon-contract --no-default-features --features <組>`） |
 | Vulkan のみ | `backend-vulkan,ext-interop`（追加） | 同上 |
 | CUDA のみ | `backend-cuda,ext-interop`（追加） | 同上 |
 
 - 流れる場所は CI の `verify` ジョブの `make build-profiles` で、新しいジョブは無い
 - 追加した 2 組は `backend-vulkan`・`backend-cuda` の含意で `contract-core` が入り、`cpu-isa`・`cpu-ops` は入らない（`backend-vulkan` 単独・`backend-cuda` 単独の行と同じ扱い）
-- 背後実装の中の `ext-interop` の条件付きコンパイルは 0 件のまま（相互運用の実装が無いため）。門で囲むのは相互運用の実装を持つ PR で、その PR で本書に節を足す（BUILD-14 のポインタのみ）
+- 背後実装の中の `ext-interop` の条件付きコンパイルは 0 件のまま（相互運用の実装が無いため）。門で囲むのは相互運用の実装を持つ PR で、その PR で本書に節を足す（TASK-231 のポインタのみ）
 - 手元の結果: 追加した 2 組の `cargo test` はいずれも終了コード 0（`feature_gate_enabled` の `ext_interop_gate_is_visible` と各 doctest を含む）
 - `backend-metal,ext-interop` の組も `NATIVE_SETS` にある（注記は同じ `# spec TASK-231`）。`backend-metal` も含意で `contract-core` が入り、`cpu-isa`・`cpu-ops` は入らない。手元の結果: この組を含む `make build-profiles` は終了コード 0。`ext_interop_build_sets.rs` の期待の表も 3 行になっている
 - 行の存在を固定する試験は 3/4、3 構成の結果の記録と完了の条件の照合は 4/4 で扱う
@@ -81,7 +81,7 @@
 | 読み取り | 空行とコメント行を飛ばし、注記を取り出す。開き・閉じの欠落と引用符の無い行は失敗にする |
 
 - 陽性対照は、実物の本文を 1 か所だけ変えた入力が落ちること: 行の削除・複製・コメント化、組から `ext-interop` を外す、注記からタグを外す、`WASM_SETS` へ移す（各 Vulkan・CUDA の両方。変更が実際に起きたことも確かめる）
-- 両方の背後実装を含む本番の組（BUILD-4）の行は `feature_default_scope.rs` が受け持つ。本試験はそれを作り直さない
+- 両方の背後実装を含む本番の組の行は `feature_default_scope.rs` が受け持つ。本試験はそれを作り直さない
 - 条件のない試験で、`make verify` の `cargo test` と `make build-profiles` の各組で流れる。新しいジョブは無い
 - 手元の結果: 既定・`backend-vulkan,ext-interop`・`backend-cuda,ext-interop` のいずれも 9 件成功（終了コード 0）。`feature_default_scope` も成功
 - 3 構成の結果の記録と完了の条件の照合は 4/4 で扱う
@@ -96,7 +96,7 @@
 
 ## 完了の条件の確かめと 3 構成の結果の記録（4/4）（TASK-231）
 
-4/4（#7367）で記録した。本リポで観測できる事実だけを書く（ポインタ: `docs/spec/05-tasks.md` の TASK-231。BUILD-14）。結果は GPU の実機なしで、末尾の base で実行した値。コード・設定・依存は変えていない。
+4/4（#7367）で記録した。本リポで観測できる事実だけを書く（ポインタ: `docs/spec/05-tasks.md` の TASK-231）。結果は GPU の実機なしで、末尾の base で実行した値。コード・設定・依存は変えていない。
 
 | 成果物 | 本書の置き場 |
 | ------ | ------------ |
@@ -109,14 +109,14 @@
 
 | # | 確かめる項目 | 方法 | 結果 |
 | - | ------------ | ---- | ---- |
-| A1 | 両方の組（BUILD-4 の行） | `cargo build`・`cargo clippy --all-targets -- -D warnings`・`cargo test`（いずれも `-p fandhe-silicon-contract --no-default-features --features contract-core,cpu-isa,cpu-ops,backend-vulkan,backend-cuda,graphics,ext-interop`） | 3 コマンドとも終了コード 0。clippy の警告 0。test は 13 行・56 件成功・0 件失敗・0 件 ignored |
+| A1 | 両方の組 | `cargo build`・`cargo clippy --all-targets -- -D warnings`・`cargo test`（いずれも `-p fandhe-silicon-contract --no-default-features --features contract-core,cpu-isa,cpu-ops,backend-vulkan,backend-cuda,graphics,ext-interop`） | 3 コマンドとも終了コード 0。clippy の警告 0。test は 13 行・56 件成功・0 件失敗・0 件 ignored |
 | A2 | Vulkan のみ | 同じ 3 コマンドを `--features backend-vulkan,ext-interop` で | 3 コマンドとも終了コード 0。test は 13 行・55 件成功・0 件失敗・0 件 ignored |
 | A3 | CUDA のみ | 同じ 3 コマンドを `--features backend-cuda,ext-interop` で | 3 コマンドとも終了コード 0。test は 13 行・55 件成功・0 件失敗・0 件 ignored |
 | A4 | 組の行を固定する試験・本番の組の照合 | `cargo test -p fandhe-silicon-contract --test ext_interop_build_sets`、`--test feature_default_scope`。A1〜A3 の `cargo test` の出力に `feature_gate_enabled` の `ext_interop_gate_is_visible` が `ok` で出ること | 前者 9 件・後者 15 件成功。`ext_interop_gate_is_visible` は A1〜A3 のいずれも `ok` で 1 件 |
-| B1 | 3 構成の行が流れる場所にある | `grep -n 'ext-interop' scripts/build-profiles.sh` | `NATIVE_SETS` に BUILD-4 の行（33 行目）、単独の行（43 行目）、Vulkan のみ（44 行目）、CUDA のみ（45 行目）の 4 行が出る。`WASM_SETS` には出ない |
+| B1 | 3 構成の行が流れる場所にある | `grep -n 'ext-interop' scripts/build-profiles.sh` | `NATIVE_SETS` に両方の組の行（33 行目）、単独の行（43 行目）、Vulkan のみ（44 行目）、CUDA のみ（45 行目）の 4 行が出る。`WASM_SETS` には出ない |
 | B2 | 背後実装の中の `ext-interop` の条件付きコンパイル | `grep -rn 'ext-interop\|ext_interop' crates/contract/src/backend_vulkan.rs crates/contract/src/backend_vulkan crates/contract/src/backend_cuda.rs` | 0 件。相互運用の実装が無いので条件付きコンパイルの箇所は無い。門で囲むのは相互運用の実装を持つ PR で、その PR で本書に節を足す。本項は「無いこと」の記録で、囲んだ結果の確かめではない |
 | C1 | 依存 | `sed -n '/\[dependencies\]/,/^$/p' crates/contract/Cargo.toml`、`grep -c '^\[\[approval' deps-approved.toml` | 契約の crate の依存は `fandhe-silicon-core`（path）だけ。`[[approval]]` は 0 件のまま |
-| E1 | main の CI | main の push の `ci.yml` の run `39448637386`（対象 `1b70c789274badbe031219170aa0e96fc0ca3e43`）の `verify` ジョブ `118717187826` の `make build-profiles` の step のログ | run・`verify` ジョブとも success。ログに BUILD-4 の組・`backend-vulkan,ext-interop`・`backend-cuda,ext-interop`（と単独の `ext-interop`）それぞれの build / clippy / test の行が計 12 行ある |
+| E1 | main の CI | main の push の `ci.yml` の run `39448637386`（対象 `1b70c789274badbe031219170aa0e96fc0ca3e43`）の `verify` ジョブ `118717187826` の `make build-profiles` の step のログ | run・`verify` ジョブとも success。ログに両方の組・`backend-vulkan,ext-interop`・`backend-cuda,ext-interop`（と単独の `ext-interop`）それぞれの build / clippy / test の行が計 12 行ある |
 | D | 品質ゲート | `make check`・`make verify`・`make deny` | 下の「品質ゲート」に記録 |
 
 ### 品質ゲート

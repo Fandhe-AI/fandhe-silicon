@@ -28,7 +28,7 @@ TASK-975 の確かめを進めるにあたり、記録の所在と本リポの�
 
 ## (1) 要素ごとの規則の確かめ（TASK-975 の 2/6）
 
-対応する項目は PARITY-1（ポインタのみ）。テストは `crates/core/tests/parity_element_rules.rs`。閾値の数値は本書に持たず、テストは `T1` の getter から導く。
+対応するタスクは TASK-975（ポインタのみ）。テストは `crates/core/tests/parity_element_rules.rs`。閾値の数値は本書に持たず、テストは `T1` の getter から導く。
 
 | 振る舞い | テスト |
 | -------- | ------ |
@@ -43,7 +43,7 @@ TASK-975 の確かめを進めるにあたり、記録の所在と本リポの�
 
 ## (2)(3) 有限でない値の規則の確かめ（TASK-975 の 3/6）
 
-対応する項目は PARITY-2・PARITY-3（ポインタのみ）。テストは `crates/core/tests/parity_element_rules.rs`。
+対応するタスクは TASK-975（ポインタのみ）。テストは `crates/core/tests/parity_element_rules.rs`。
 
 | 振る舞い | テスト |
 | -------- | ------ |
@@ -59,7 +59,7 @@ TASK-975 の確かめを進めるにあたり、記録の所在と本リポの�
 
 ## (4) 参照が零の要素の規則の確かめ（TASK-975 の 4/6）
 
-対応する項目は PARITY-5（ポインタのみ）。テストは `crates/core/tests/parity_element_rules.rs`。閾値の数値は本書に持たず、テストは `T1` の getter から導く。
+対応するタスクは TASK-975（ポインタのみ）。テストは `crates/core/tests/parity_element_rules.rs`。閾値の数値は本書に持たず、テストは `T1` の getter から導く。
 
 | 振る舞い | テスト |
 | -------- | ------ |
@@ -74,7 +74,7 @@ TASK-975 の確かめを進めるにあたり、記録の所在と本リポの�
 
 ## (5) 追加の入力（TASK-975 の 5/6）
 
-対応する項目は PARITY-1・PARITY-2・PARITY-3・PARITY-5（ポインタのみ）。テストは `crates/core/tests/parity_element_inputs.rs`。入力はテストの中で組む（PoC の入力は写さない）。閾値の数値は本書に持たず、テストは `T1` の getter から導く。規則そのものは (1)〜(4) の節のテストで確かめ、ここでは名前の付いた入力の組を `compare_f32` と `compare_f32_with_special_values` の両方に通し、要素ごとの判定と列の集計が合うことを確かめる。
+対応するタスクは TASK-975（ポインタのみ）。テストは `crates/core/tests/parity_element_inputs.rs`。入力はテストの中で組む（PoC の入力は写さない）。閾値の数値は本書に持たず、テストは `T1` の getter から導く。規則そのものは (1)〜(4) の節のテストで確かめ、ここでは名前の付いた入力の組を `compare_f32` と `compare_f32_with_special_values` の両方に通し、要素ごとの判定と列の集計が合うことを確かめる。
 
 | 振る舞い | テスト |
 | -------- | ------ |
