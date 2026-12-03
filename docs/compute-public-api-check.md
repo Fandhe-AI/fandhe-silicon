@@ -186,3 +186,13 @@ make public-api-webgpu-check
 - [public-api-webgpu-check](public-api-webgpu-check.md)
 - [public-api-contract-check](public-api-contract-check.md)
 - [contract-compute-types](contract-compute-types.md)
+
+## 今の値の補い（base 1fbb0c81）
+
+上の節の表と文は記録時点の値で、書き換えていない。今の値は次のとおり（実行環境は GPU なしの Linux）。
+
+| 節 | 記録の値 → 今の値 | 測ったコマンド |
+| -- | ----------------- | -------------- |
+| 観測の記録の (2) の表の `stride`（欄）の行 | production・all-features とも 1 → どちらも 2。ほかの 13 の名前（`dtype` の all-features の 2 を含む）は記録のまま。増えた 1 件は欄ではなく、`crates/core/src/execution/query_check.rs` の公開メソッド `stride()`（TASK-1877 のポインタ。[query-check](query-check.md)）。欄の `stride`（`OperandSpec`）は 1 件のまま | `scripts/public-api-check.sh --emit-json <dir>` の後、(2) の節の `python3 -I -c` の数え方 |
+
+(2) の名前の数えは JSON の名前だけを見るので、欄とメソッドは区別されない。`stride` の 2 件のうち 1 件が欄、1 件がメソッドである。
