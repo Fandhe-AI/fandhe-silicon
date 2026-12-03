@@ -12049,6 +12049,7 @@ mod dispatch_device_tests {
         });
     }
 
+    // BIND-29
     // COMP-29
     /// 空の定数は記録の時点で slot を含む `InvalidArgument` で、記録先に何も足さない。
     #[test]
@@ -12751,6 +12752,330 @@ mod dispatch_check_device_tests {
             d.submit(e, &[]).expect("submit");
             assert_eq!(read_count(&d, &y), 65_535);
             assert_eq!(read_count(&d, &z), 65_535);
+        });
+    }
+}
+
+/// dispatch の slot・`offset`・定数の合計の上限の、CUDA の device に触る試験。拒んだ呼び出しが記録先の記録を変えないことを照らし、
+/// 通った記録は投入して結果を読む。device の無い環境では流さない（TASK-454）。
+#[cfg(all(test, feature = "native-blocking-wait"))]
+mod dispatch_extent_device_tests {
+    use super::*;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    /// 各試験の上限。
+    const LIMIT: Duration = Duration::from_secs(30);
+
+    /// `out[i] = inp[i] * k + bias` を n 要素で書く。引数の順は slot 0〜4。
+    const SCALE: &str = "extern \"C\" __global__ void scale(float* out, const float* inp, float k, float bias, unsigned int n) { unsigned int i = blockIdx.x * blockDim.x + threadIdx.x; if (i < n) { out[i] = inp[i] * k + bias; } }";
+
+    /// 2 つのポインタのアドレスを整数にしてから差を書く。ポインタの先は読まない。
+    const DIFF: &str = "extern \"C\" __global__ void diff(unsigned long long* out, const char* a, const char* b) { out[0] = (unsigned long long)b - (unsigned long long)a; }";
+
+    /// `body` を別のスレッドで流し、`LIMIT` を過ぎたら失敗とする。`body` の panic はそのまま送り直す。
+    fn within(body: impl FnOnce() + Send + 'static) {
+        let (sender, receiver) = mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            body();
+            let _ = sender.send(());
+        });
+        match receiver.recv_timeout(LIMIT) {
+            Ok(()) => {
+                let _ = handle.join();
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                if let Err(payload) = handle.join() {
+                    std::panic::resume_unwind(payload);
+                }
+                panic!("the test body ended without reporting");
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                panic!("the test body did not end within {LIMIT:?}")
+            }
+        }
+    }
+
+    fn device() -> CudaDevice {
+        open_device(DeviceRequest {
+            backend: BACKEND,
+            profile: Profile::ComputeOnly,
+            ownership: DeviceOwnership::ProductIndependent,
+        })
+        .expect("CUDA device")
+    }
+
+    fn usage() -> BufferUsage {
+        BufferUsage::STORAGE | BufferUsage::UPLOAD | BufferUsage::DOWNLOAD
+    }
+
+    fn pipeline(d: &CudaDevice, source: &str, entry: &str, slots: Vec<u32>) -> PipelineHandle {
+        d.create_pipeline(
+            PipelineInput::CudaC {
+                source,
+                entry_point: entry,
+            },
+            &BindingLayout::new(slots),
+        )
+        .expect("pipeline")
+    }
+
+    fn records_of(d: &CudaDevice, encoder: &CommandEncoder) -> usize {
+        d.open
+            .lock()
+            .get(&encoder.__backend_id())
+            .map_or(0, Vec::len)
+    }
+
+    /// `InvalidArgument` で、理由の文が `expected` と全文で同じことを照らす。
+    fn assert_invalid(result: Result<(), ContractError>, expected: &str) {
+        match result {
+            Err(ContractError::InvalidArgument(msg)) => assert_eq!(msg, expected),
+            other => panic!("expected InvalidArgument {expected:?}, got {other:?}"),
+        }
+    }
+
+    /// 長さ `len` の、0 で埋めた確保。
+    fn zeroed(d: &CudaDevice, len: u64) -> BufferHandle {
+        let h = d.allocate(len, usage()).expect("allocate");
+        d.upload(&h, 0, &vec![0_u8; len as usize]).expect("upload");
+        h
+    }
+
+    fn floats(d: &CudaDevice, values: &[f32]) -> BufferHandle {
+        let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_ne_bytes()).collect();
+        let h = d.allocate(bytes.len() as u64, usage()).expect("allocate");
+        d.upload(&h, 0, &bytes).expect("upload");
+        h
+    }
+
+    fn read_words(d: &CudaDevice, h: &BufferHandle) -> Vec<u32> {
+        let bytes = d.download_blocking(h, 0, h.size()).expect("download");
+        let (words, rest) = bytes.as_chunks::<4>();
+        assert!(rest.is_empty());
+        words.iter().map(|w| u32::from_ne_bytes(*w)).collect()
+    }
+
+    /// 定数 1 件の構造体を値で受けるカーネルのソースの先頭。`words` 語の構造体 `Blob`。
+    fn blob(words: u64) -> String {
+        format!("struct Blob {{ unsigned int w[{words}]; }};")
+    }
+
+    // BIND-3
+    /// 配置の `slots` の並びと渡す順に関わらず、実引数は slot の昇順に並ぶ。配置に無い slot と同じ slot の 2 回の束縛は
+    /// slot を含む `InvalidArgument` で、記録先の記録を変えない。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn slots_select_the_arguments_and_unknown_or_repeated_slots_are_rejected() {
+        within(|| {
+            let d = device();
+            let p = pipeline(&d, SCALE, "scale", vec![4, 1, 3, 0, 2]);
+            let host_in = [1.0_f32, 2.0, 3.0, 4.0];
+            let inp = floats(&d, &host_in);
+            let out = floats(&d, &[0.0; 4]);
+            let k = 3.0_f32.to_ne_bytes();
+            let bias = 1.0_f32.to_ne_bytes();
+            let n = 4_u32.to_ne_bytes();
+            let mut e = d.create_encoder();
+            d.dispatch_ex(
+                &mut e,
+                &p,
+                &[Binding::new(1, &inp, 0), Binding::new(0, &out, 0)],
+                &[
+                    ConstantBinding::new(4, &n),
+                    ConstantBinding::new(2, &k),
+                    ConstantBinding::new(3, &bias),
+                ],
+                [1, 1, 1],
+                [4, 1, 1],
+                &[],
+            )
+            .expect("dispatch_ex");
+            assert_eq!(records_of(&d, &e), 1);
+            let consts = [
+                ConstantBinding::new(2, &k),
+                ConstantBinding::new(3, &bias),
+                ConstantBinding::new(4, &n),
+            ];
+            assert_invalid(
+                d.dispatch_ex(
+                    &mut e,
+                    &p,
+                    &[
+                        Binding::new(0, &out, 0),
+                        Binding::new(1, &inp, 0),
+                        Binding::new(9, &inp, 0),
+                    ],
+                    &consts,
+                    [1, 1, 1],
+                    [4, 1, 1],
+                    &[],
+                ),
+                "dispatch_ex: slot 9 is not in the binding layout",
+            );
+            assert_invalid(
+                d.dispatch_ex(
+                    &mut e,
+                    &p,
+                    &[
+                        Binding::new(0, &out, 0),
+                        Binding::new(0, &out, 0),
+                        Binding::new(1, &inp, 0),
+                    ],
+                    &consts,
+                    [1, 1, 1],
+                    [4, 1, 1],
+                    &[],
+                ),
+                "dispatch_ex: duplicate slot in dispatch: 0",
+            );
+            assert_eq!(records_of(&d, &e), 1);
+            let token = d.submit(e, &[]).expect("submit");
+            d.wait_blocking(token, None).expect("wait_blocking");
+            let got: Vec<u32> = read_words(&d, &out);
+            let want: Vec<u32> = host_in.iter().map(|v| (v * 3.0 + 1.0).to_bits()).collect();
+            assert_eq!(got, want);
+        });
+    }
+
+    // BIND-28
+    /// 確保の長さを超える `offset` は記録の時点で slot を含む `InvalidArgument` で、記録先に何も足さない。
+    /// 長さちょうどの `offset` は記録して投入できる。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn an_offset_past_the_buffer_is_rejected_before_recording() {
+        within(|| {
+            let d = device();
+            let p = pipeline(&d, DIFF, "diff", vec![0, 1, 2]);
+            let out = zeroed(&d, 8);
+            let target = zeroed(&d, 64);
+            let mut e = d.create_encoder();
+            for offset in [65_u64, u64::MAX] {
+                assert_invalid(
+                    d.dispatch_ex(
+                        &mut e,
+                        &p,
+                        &[
+                            Binding::new(0, &out, 0),
+                            Binding::new(1, &target, 0),
+                            Binding::new(2, &target, offset),
+                        ],
+                        &[],
+                        [1, 1, 1],
+                        [1, 1, 1],
+                        &[],
+                    ),
+                    "dispatch_ex: binding slot 2 offset exceeds the buffer length",
+                );
+                assert_eq!(records_of(&d, &e), 0);
+            }
+            d.dispatch_ex(
+                &mut e,
+                &p,
+                &[
+                    Binding::new(0, &out, 0),
+                    Binding::new(1, &target, 0),
+                    Binding::new(2, &target, 64),
+                ],
+                &[],
+                [1, 1, 1],
+                [1, 1, 1],
+                &[],
+            )
+            .expect("dispatch_ex");
+            assert_eq!(records_of(&d, &e), 1);
+            let token = d.submit(e, &[]).expect("submit");
+            d.wait_blocking(token, None).expect("wait_blocking");
+            let got = d.download_blocking(&out, 0, 8).expect("download");
+            assert_eq!(u64::from_ne_bytes(got.try_into().expect("8 bytes")), 64);
+        });
+    }
+
+    // BIND-150
+    /// 上限ちょうどの定数は記録・投入・待ちが通り、1 バイト多い定数は合計と上限を含む `InvalidArgument` で、
+    /// 記録先に何も足さない。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn constants_of_exactly_the_limit_launch_and_one_more_byte_is_rejected() {
+        within(|| {
+            let d = device();
+            let limit = max_immediate_size(d.compute_capability, d.driver_version);
+            println!("constant limit={limit}");
+            let source = format!(
+                "{} extern \"C\" __global__ void take_constants(Blob blob) {{}}",
+                blob(limit / 4)
+            );
+            let p = pipeline(&d, &source, "take_constants", vec![0]);
+            let exact = vec![0xA5_u8; limit as usize];
+            let over = vec![0xA5_u8; limit as usize + 1];
+            let mut e = d.create_encoder();
+            d.dispatch_ex(
+                &mut e,
+                &p,
+                &[],
+                &[ConstantBinding::new(0, &exact)],
+                [1, 1, 1],
+                [1, 1, 1],
+                &[],
+            )
+            .expect("dispatch_ex");
+            assert_eq!(records_of(&d, &e), 1);
+            assert_invalid(
+                d.dispatch_ex(
+                    &mut e,
+                    &p,
+                    &[],
+                    &[ConstantBinding::new(0, &over)],
+                    [1, 1, 1],
+                    [1, 1, 1],
+                    &[],
+                ),
+                &format!(
+                    "dispatch_ex: constants total {} bytes exceeds the limit of {limit} bytes",
+                    limit + 1
+                ),
+            );
+            assert_eq!(records_of(&d, &e), 1);
+            let token = d.submit(e, &[]).expect("submit");
+            d.wait_blocking(token, None).expect("wait_blocking");
+        });
+    }
+
+    // BIND-150
+    /// ポインタの引数と並べて上限の残りを埋める定数は、先頭と末尾の語まで欠けずに届く。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn constants_filling_the_rest_of_the_limit_next_to_a_pointer_arrive_whole() {
+        within(|| {
+            let d = device();
+            let limit = max_immediate_size(d.compute_capability, d.driver_version);
+            let words = (limit - 8) / 4;
+            let source = format!(
+                "{} extern \"C\" __global__ void copy_ends(unsigned int* out, Blob blob) {{ out[0] = blob.w[0]; out[1] = blob.w[{} - 1]; }}",
+                blob(words),
+                words
+            );
+            let p = pipeline(&d, &source, "copy_ends", vec![0, 1]);
+            let out = zeroed(&d, 8);
+            let mut host: Vec<u32> = vec![0x3333_3333; words as usize];
+            host[0] = 0x1111_1111;
+            host[words as usize - 1] = 0x2222_2222;
+            let bytes: Vec<u8> = host.iter().flat_map(|w| w.to_ne_bytes()).collect();
+            assert_eq!(bytes.len() as u64, limit - 8);
+            let mut e = d.create_encoder();
+            d.dispatch_ex(
+                &mut e,
+                &p,
+                &[Binding::new(0, &out, 0)],
+                &[ConstantBinding::new(1, &bytes)],
+                [1, 1, 1],
+                [1, 1, 1],
+                &[],
+            )
+            .expect("dispatch_ex");
+            let token = d.submit(e, &[]).expect("submit");
+            d.wait_blocking(token, None).expect("wait_blocking");
+            assert_eq!(read_words(&d, &out), vec![0x1111_1111, 0x2222_2222]);
         });
     }
 }

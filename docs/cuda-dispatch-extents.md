@@ -49,8 +49,36 @@ cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda
 
 4 件が通る。
 
+## device の要る試験（2/3）
+
+device に触る試験は `crates/contract/src/backend_cuda.rs` の `dispatch_extent_device_tests` module にあり、どれも `#[ignore = "requires a CUDA device"]` を付けている。どの試験も本体を別のスレッドで流し、30 秒以内に終わらなければ失敗とする。カーネルは試験が CUDA C で渡し、`create_pipeline` が NVRTC で PTX にする。拒んだ呼び出しの後は同じ記録先の記録の件数を照らし、通った記録は投入して結果を読む。
+
+定数の試験の上限 `L` は、試験が device から `max_immediate_size` に compute capability と driver の版を渡して作る（32764 か 4096）。定数を受ける構造体 `Blob` の語数は `L` から作り、ソースは `format!` で組み立てる。
+
+| 試験 | 呼ぶ口と入力 | 照らす値 |
+| ---- | ------------ | -------- |
+| `slots_select_the_arguments_and_unknown_or_repeated_slots_are_rejected` | `scale`（引数は出力・入力・定数 3 件）。配置の `slots` は `[4, 1, 3, 0, 2]`。束縛と定数を slot の昇順でない順で渡して記録し、続けて同じ記録先に、配置に無い slot 9 の束縛を足した `dispatch_ex` と、slot 0 の束縛を 2 回渡した `dispatch_ex` | 2 つ目は `dispatch_ex: slot 9 is not in the binding layout`、3 つ目は `dispatch_ex: duplicate slot in dispatch: 0` の `InvalidArgument`。記録は 1 件のまま。投入した 1 つ目の出力が host の計算とビットで一致 |
+| `an_offset_past_the_buffer_is_rejected_before_recording` | `diff`。64 バイトのバッファに `offset` 65 と `u64::MAX`、続けて同じ記録先に `offset` 64 | 65 と `u64::MAX` は `dispatch_ex: binding slot 2 offset exceeds the buffer length` の `InvalidArgument` で、記録は 0 件のまま。64 は記録され、投入の後の差が 64 |
+| `constants_of_exactly_the_limit_launch_and_one_more_byte_is_rejected` | `take_constants`（`L` バイトの構造体を値で受ける）。`L` バイトの定数 1 件と、続けて同じ記録先に `L + 1` バイトの定数 1 件 | `L` は記録・投入・`wait_blocking` が `Ok`。`L + 1` は `dispatch_ex: constants total <L + 1> bytes exceeds the limit of <L> bytes` の `InvalidArgument` で、記録は 1 件のまま。`constant limit=<L>` の 1 行を出力する |
+| `constants_filling_the_rest_of_the_limit_next_to_a_pointer_arrive_whole` | `copy_ends`（ポインタの出力と `L - 8` バイトの構造体）。8 バイトの出力と、先頭と末尾の語が互いに違う `L - 8` バイトの定数 1 件 | 書き出した 2 語が、渡した定数の先頭・末尾の語と同じ |
+
+| 項目 | 値 |
+| ---- | -- |
+| module | `crates/contract/src/backend_cuda.rs` の `dispatch_extent_device_tests` |
+| feature | `backend-cuda`・`native-blocking-wait` |
+| `#[ignore]` | `requires a CUDA device` |
+
+確かめ:
+
+```sh
+cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait --lib backend_cuda::dispatch_extent_device_tests
+```
+
+4 件が `ignored` と数えられる。
+
 ## 段
 
 | 段 | 内容 | Issue |
 | -- | ---- | ----- |
 | 1/3 | dispatch の offset と定数の合計の上限の照らしを実装する | #4837 |
+| 2/3 | slot と offset と定数の device の要る試験を ignore 付きで足す | #4838 |
