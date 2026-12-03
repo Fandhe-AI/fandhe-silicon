@@ -284,3 +284,14 @@ $ gh run view 44852903938 --job 136688199610 --log | grep -oE 'test backend_cuda
 | 表の行 | 前の値 → 今の値 | 照らす試験 |
 | ------ | --------------- | ---------- |
 | `dispatch_ex` の照らす順の最後（`check_dispatch_record` の後、記録の前） | 無し → パイプラインの印が持つ要求の列をこの device の能力の問合せに当て直し、不足は最初の 1 件の `CapabilityInsufficient` で返し、記録先を変えない | `dispatch_ex_rechecks_the_pipeline_requirements_before_recording`・`dispatch_checks_the_record_operands_before_the_pipeline_requirements`（どちらも device の要る試験） |
+
+## 今の値の補い（base d3dd5a8）
+
+記録時点の表と既存の節は書き換えない。以下は base `d3dd5a8` に対するこの変更の後の今の値。所在は [cuda-dispatch-extents](cuda-dispatch-extents.md)（TASK-454）。
+
+| 表の行 | 前の値 → 今の値 | 照らす試験 |
+| ------ | --------------- | ---------- |
+| 1/4 の `offset` が `u64::MAX` の行 | `check_dispatch_record` の返す値は同じ。`dispatch_ex` は、その前の `check_dispatch_extents` で確保の長さを超える `offset` を拒む | `record_keeps_the_offset_without_an_upper_check`・`an_offset_up_to_the_buffer_length_passes_and_one_more_is_rejected_with_its_slot` |
+| `dispatch_ex` の照らす順 | `dispatch_dims` の後・`check_dispatch_record` の前に、`offset` と定数の合計が入る | `the_offset_is_checked_before_the_constant_total` |
+| 2/4 の 3 の文 | 和が確保の長さを超えないことは、記録の時点に照らしてある | `an_offset_up_to_the_buffer_length_passes_and_one_more_is_rejected_with_its_slot` |
+| 3/4 の `dispatch_ex_adds_the_offset_to_the_pointer_without_an_upper_check` の行 | 名前は `dispatch_ex_adds_the_offset_to_the_pointer`。長さ 4096 のバッファに 16 と 4096 | `dispatch_ex_adds_the_offset_to_the_pointer`（device の要る試験） |

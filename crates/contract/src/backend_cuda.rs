@@ -74,6 +74,7 @@
 //! 記録の順に起動する（TASK-805）。
 //! `dispatch_ex` は束縛のバッファの後・slot の前に、`dispatch_dims` の 0 と `limits().max_dispatch_dims` を超える要素も
 //! 記録の時点に照らす（TASK-806）。
+//! 続けて `offset` が確保の長さを超えることと、定数の長さの合計が上限を超えることも記録の時点に照らす（TASK-454）。
 //!
 //! feature `fault-injection` のビルドで模擬のロストの後は、`allocate`・`upload`・`download_blocking`・`download_async`・
 //! `copy_buffer_to_buffer`・`clear_buffer`・`dispatch_ex`・`submit`・`submit_many`・`wait_blocking` が、呼んだ時点の世代を
@@ -1854,6 +1855,8 @@ struct DispatchBufferArg {
     slot: u32,
     buffer: RecordedBuffer,
     offset: u64,
+    /// 確保の長さ。`check_dispatch_extents` が `offset` と比べる。
+    buffer_len: u64,
 }
 
 /// `dispatch_ex` の記録の時点の、slot・定数・共有メモリの照らし。device に触らない。
@@ -1861,7 +1864,7 @@ struct DispatchBufferArg {
 /// 照らす順は、slot（束縛・定数の順に slot ごとに重なり・配置に無い、その後で配置にあって渡されない）、定数の空、共有メモリの合計の
 /// あふれ。最初に当たったものを
 /// `dispatch_ex: ` を前置した `InvalidArgument` で返す。通れば、束縛と定数を slot の昇順に並べた記録を返す。
-/// `offset` はバッファの長さと比べない。
+/// `offset` の範囲と定数の合計は `check_dispatch_extents` が照らす。
 fn check_dispatch_record(
     pipeline: u64,
     layout_slots: &[u32],
@@ -1945,6 +1948,55 @@ fn check_dispatch_dims(
     {
         return Err(ContractError::InvalidArgument(
             "dispatch_dims exceeds the limit".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// `max_immediate_size` が 32764 を返す compute capability の下限。
+const LARGE_CONSTANTS_MIN_CAPABILITY: (i32, i32) = (7, 0);
+/// `max_immediate_size` が 32764 を返す driver の版（`cuDriverGetVersion` の値）の下限。
+const LARGE_CONSTANTS_MIN_DRIVER: i32 = 12010;
+
+/// `dispatch_ex` の 1 回の呼び出しが渡す定数の `bytes` の長さの合計の上限。device に触らない（TASK-454）。
+fn max_immediate_size(capability: (i32, i32), driver_version: i32) -> u64 {
+    if capability >= LARGE_CONSTANTS_MIN_CAPABILITY && driver_version >= LARGE_CONSTANTS_MIN_DRIVER
+    {
+        32_764
+    } else {
+        4_096
+    }
+}
+
+/// `dispatch_ex` の記録の時点の、束縛の `offset` と定数の合計の照らし。device に触らない（TASK-454）。
+///
+/// 照らす順は、`offset` が確保の長さを超える最初の束縛、定数の長さの合計のあふれ、合計の上限の超過。
+/// 長さちょうどの `offset` と、上限ちょうどの合計は通る。
+fn check_dispatch_extents(
+    bindings: &[DispatchBufferArg],
+    const_lens: &[u64],
+    max_constant_bytes: u64,
+) -> Result<(), ContractError> {
+    let invalid = |msg: String| {
+        Err(ContractError::InvalidArgument(format!(
+            "dispatch_ex: {msg}"
+        )))
+    };
+    if let Some(b) = bindings.iter().find(|b| b.offset > b.buffer_len) {
+        return invalid(format!(
+            "binding slot {} offset exceeds the buffer length",
+            b.slot
+        ));
+    }
+    let Some(total) = const_lens
+        .iter()
+        .try_fold(0_u64, |total, len| total.checked_add(*len))
+    else {
+        return invalid("constants total overflows".into());
+    };
+    if total > max_constant_bytes {
+        return invalid(format!(
+            "constants total {total} bytes exceeds the limit of {max_constant_bytes} bytes"
         ));
     }
     Ok(())
@@ -3495,8 +3547,7 @@ impl CudaDevice {
     ///
     /// コピー・クリア・カーネルを stream に積む前に呼ぶ。1 件でも引けない・食い違う・解決できなければ、コピー・クリア・カーネルを
     /// 何も積まずに `InvalidArgument` を返す（all-or-nothing）。先に全件の関数と仮引数を照らし（ポインタは 8 バイトの引数として数える）、
-    /// その後で全件のポインタを解決する。ポインタと `offset` の和があふれる場合も `InvalidArgument`。和がバッファの長さを超えるかは
-    /// 照らさない。ポインタの解決は cudarc の event の待ち・記録を stream に積むことがあり、その失敗は解決の後に `BackendFailure`
+    /// その後で全件のポインタを解決する。ポインタと `offset` の和があふれる場合も `InvalidArgument`。`offset` は記録の時点に確保の長さ以下と照らしてある。ポインタの解決は cudarc の event の待ち・記録を stream に積むことがあり、その失敗は解決の後に `BackendFailure`
     /// （`op` は `device_ptr`。sticky error は `DeviceLost`）で返す。錠は呼ぶ側が持つ「バッファの表 → 投入済みの表」の後に、パイプラインの表を取る。
     fn prepare_launches<'a>(
         &self,
@@ -3626,8 +3677,8 @@ impl CudaDevice {
         // 最後に使った投入をこの投入にするので、この投入が終わるまで `free` は解放を保留する。後の件を積むのに失敗して
         // この投入が番号を持たずに終わるときは保留しないが、`free` の後のゼロ化と解放（`free_async` か stream の同期の後の解放）も
         // 同じ stream に積むか stream を待つので、積んだカーネルより先には走らない。この device のバッファに触る命令は
-        // device を作るときに作った stream 1 本だけに積むので、前後のコピー・クリア・読み戻しとの順は stream の順で決まる。カーネルが範囲の外に触れるかは
-        // `offset` を照らさないので保証しない。その経路は `DISPATCH_EXECUTION_ENABLED` の門が単体の試験のビルドの外では閉じる。
+        // device を作るときに作った stream 1 本だけに積むので、前後のコピー・クリア・読み戻しとの順は stream の順で決まる。`offset` は記録の時点に確保の長さ以下と照らした。
+        // カーネルが束縛の先のどこに触れるかは照らさないので保証しない。その経路は `DISPATCH_EXECUTION_ENABLED` の門が単体の試験のビルドの外では閉じる。
         // ポインタの解決で cudarc が記録した event は起動より前の点を指すが、命令は stream 1 本だけに積むので順は崩れない。
         // 積む件は、記録の時点に `dispatch_ex` がパイプラインの印の要求の列をこの device の能力の問合せに当て直して通したものだけである。
         let launched = unsafe {
@@ -4792,7 +4843,7 @@ impl CommandQueue for CudaDevice {
     /// 照らす順は、記録先（開いていなければ `InvalidArgument`）、パイプライン（別の device は `DeviceMismatch`、
     /// 表に無ければ `InvalidArgument`）、束縛の各バッファ（`copy_buffer_to_buffer` と同じ device・世代・表・大きさ）、
     /// `dispatch_dims`（`check_dispatch_dims`。0 と `limits().max_dispatch_dims` の超過）、
-    /// slot・定数・共有メモリ（`check_dispatch_record`）、最後にパイプラインの印が持つ能力の要求の当て直し
+    /// `offset` と定数の合計（`check_dispatch_extents`）、slot・定数・共有メモリ（`check_dispatch_record`）、最後にパイプラインの印が持つ能力の要求の当て直し
     /// （この device の能力の問合せに当て、最初の不足 1 件を `CapabilityInsufficient` で返す）。拒否は記録先を変えない。定数の bytes は記録の時点に写す。
     fn dispatch_ex(
         &self,
@@ -4835,6 +4886,7 @@ impl CommandQueue for CudaDevice {
                                 generation: entry.generation,
                             },
                             offset: binding.offset,
+                            buffer_len: entry.allocation_len,
                         })
                         .map_err(|e| match e {
                             ContractError::InvalidArgument(msg) => {
@@ -4846,6 +4898,12 @@ impl CommandQueue for CudaDevice {
                 .collect::<Result<Vec<_>, _>>()?
         };
         check_dispatch_dims(dispatch_dims, self.limits.max_dispatch_dims)?;
+        let const_lens: Vec<u64> = consts.iter().map(|c| c.bytes.len() as u64).collect();
+        check_dispatch_extents(
+            &buffer_args,
+            &const_lens,
+            max_immediate_size(self.compute_capability, self.driver_version),
+        )?;
         let const_args: Vec<(u32, &[u8])> = consts.iter().map(|c| (c.slot, c.bytes)).collect();
         let memory: Vec<u32> = threadgroup_memory.iter().map(|m| m.bytes).collect();
         let record = check_dispatch_record(
@@ -11375,6 +11433,7 @@ mod dispatch_record_tests {
             slot,
             buffer: recorded(id),
             offset,
+            buffer_len: u64::MAX,
         }
     }
 
@@ -11958,15 +12017,15 @@ mod dispatch_device_tests {
     }
 
     // COMP-88
-    /// 束縛のポインタには `offset` を足し、`offset` はバッファの長さと比べない（ポインタの先は読まない）。
+    /// 束縛のポインタには `offset` を足す。長さちょうどの `offset` も通る（ポインタの先は読まない）。
     #[test]
     #[ignore = "requires a CUDA device"]
-    fn dispatch_ex_adds_the_offset_to_the_pointer_without_an_upper_check() {
+    fn dispatch_ex_adds_the_offset_to_the_pointer() {
         within(|| {
             let d = device();
             let p = pipeline(&d, DIFF, "diff", vec![0, 1, 2]);
             let out = d.allocate(8, usage()).expect("allocate");
-            let target = d.allocate(64, usage()).expect("allocate");
+            let target = d.allocate(4096, usage()).expect("allocate");
             for offset in [16_u64, 4096] {
                 let mut e = d.create_encoder();
                 d.dispatch_ex(
@@ -12260,6 +12319,115 @@ mod dispatch_check_tests {
                 "dispatch_dims exceeds the limit",
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod dispatch_extent_tests {
+    use super::*;
+
+    fn bound(slot: u32, offset: u64, buffer_len: u64) -> DispatchBufferArg {
+        DispatchBufferArg {
+            slot,
+            buffer: RecordedBuffer {
+                buffer_id: 1,
+                generation: 1,
+            },
+            offset,
+            buffer_len,
+        }
+    }
+
+    /// `InvalidArgument` で、理由の文が `expected` と全文で同じことを照らす。
+    fn assert_invalid(result: Result<(), ContractError>, expected: &str) {
+        match result {
+            Err(ContractError::InvalidArgument(msg)) => assert_eq!(msg, expected),
+            other => panic!("expected InvalidArgument {expected:?}, got {other:?}"),
+        }
+    }
+
+    // BIND-150
+    /// 上限は compute capability と driver の版の両方が下限以上のときだけ大きい値になる。
+    #[test]
+    fn the_constant_limit_follows_the_capability_and_the_driver() {
+        for (capability, driver) in [((7, 0), 12010), ((7, 0), 13000), ((12, 1), 13000)] {
+            assert_eq!(max_immediate_size(capability, driver), 32_764);
+        }
+        for (capability, driver) in [
+            ((7, 0), 12009),
+            ((6, 9), 13000),
+            ((12, 1), 12000),
+            ((-1, 0), 13000),
+            ((7, 0), 0),
+        ] {
+            assert_eq!(max_immediate_size(capability, driver), 4_096);
+        }
+    }
+
+    // BIND-28
+    /// 長さちょうどまでの `offset` は通り、1 でも超えれば最初に超えた束縛の slot を含む文で拒む。
+    #[test]
+    fn an_offset_up_to_the_buffer_length_passes_and_one_more_is_rejected_with_its_slot() {
+        for offset in [0, 63, 64] {
+            assert_eq!(
+                check_dispatch_extents(&[bound(3, offset, 64)], &[], 4_096),
+                Ok(())
+            );
+        }
+        for offset in [65, u64::MAX] {
+            assert_invalid(
+                check_dispatch_extents(&[bound(3, offset, 64)], &[], 4_096),
+                "dispatch_ex: binding slot 3 offset exceeds the buffer length",
+            );
+        }
+        assert_invalid(
+            check_dispatch_extents(&[bound(1, 64, 64), bound(5, 65, 64)], &[], 4_096),
+            "dispatch_ex: binding slot 5 offset exceeds the buffer length",
+        );
+        assert_eq!(
+            check_dispatch_extents(&[bound(0, u64::MAX, u64::MAX)], &[], 4_096),
+            Ok(())
+        );
+    }
+
+    // BIND-150
+    /// 合計が上限ちょうどまでは通り、1 バイトでも超えれば合計と上限を含む文で拒む。
+    #[test]
+    fn constants_pass_up_to_the_limit_in_total_and_one_more_byte_is_rejected() {
+        for limit in [32_764_u64, 4_096] {
+            for lens in [
+                vec![],
+                vec![limit],
+                vec![limit - 1, 1],
+                vec![limit / 2, limit - limit / 2],
+            ] {
+                assert_eq!(
+                    check_dispatch_extents(&[], &lens, limit),
+                    Ok(()),
+                    "{lens:?}"
+                );
+            }
+            let expected = format!(
+                "dispatch_ex: constants total {} bytes exceeds the limit of {limit} bytes",
+                limit + 1
+            );
+            for lens in [vec![limit + 1], vec![limit, 1], vec![limit - 1, 2]] {
+                assert_invalid(check_dispatch_extents(&[], &lens, limit), &expected);
+            }
+        }
+        assert_invalid(
+            check_dispatch_extents(&[], &[u64::MAX, 1], 32_764),
+            "dispatch_ex: constants total overflows",
+        );
+    }
+
+    /// `offset` の超過と合計の超過が重なるときは、`offset` の文を返す。
+    #[test]
+    fn the_offset_is_checked_before_the_constant_total() {
+        assert_invalid(
+            check_dispatch_extents(&[bound(2, 65, 64)], &[4_097], 4_096),
+            "dispatch_ex: binding slot 2 offset exceeds the buffer length",
+        );
     }
 }
 
