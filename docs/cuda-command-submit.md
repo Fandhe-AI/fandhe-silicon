@@ -192,6 +192,26 @@ record: commit=371a82d97296979a98969bbc84e0838b81bd7b9c documents=10 public_item
 5
 ```
 
+## request で得た device の dispatch を含む投入の device の要る試験（6/7）
+
+門の口（`arm_gate`・`open_gate`）の所在は [cuda-fault-gate](cuda-fault-gate.md) を引く。
+
+| 試験 | 呼ぶ口 | 照らす値 |
+| ---- | ------ | -------- |
+| `a_freed_input_of_a_gated_dispatch_is_held_and_the_output_matches_the_cpu_reference` | `CudaDeviceProvider::request` で得た device の `compute`・`memory`・`queue`・`fault_hooks` | 64 語の入力を束縛した dispatch を記録して `submit` し、入力を `free` した直後は `pending_release_count` が `Some(1)`、`poll` が `Pending`。`open_gate` の後の `wait_blocking`（期限なし）が `Ok`、その後 `pending_release_count` が `Some(0)`。出力 256 バイトが CPU の参照（各値の `wrapping_mul(3).wrapping_add(7)`）とバイトで一致 |
+
+| 項目 | 値 |
+| ---- | -- |
+| module | `requested_dispatch_device_tests`（`crates/contract/src/backend_cuda.rs`） |
+| `cfg` | `#[cfg(all(test, feature = "native-blocking-wait", feature = "fault-injection"))]` |
+| `#[ignore]` | `requires a CUDA device` |
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-cuda,fault-injection,native-blocking-wait,test-support --lib backend_cuda::requested_dispatch_device_tests
+```
+
+1 件が `ignored` と数えられる。
+
 ## 段
 
 | 段 | 内容 | Issue |
@@ -201,6 +221,7 @@ record: commit=371a82d97296979a98969bbc84e0838b81bd7b9c documents=10 public_item
 | 3/5 | 複数の記録先の一括投入 | #5186 |
 | 4/5 | 投入の device の要る試験 | #5187 |
 | 5/5 | 完了の条件の確かめ | #5188 |
+| 6/7 | request で得た device の dispatch を含む投入の device の要る試験 | #20797 |
 
 ## 今の値の補い（base 788d89a）
 
