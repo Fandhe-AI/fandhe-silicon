@@ -172,7 +172,7 @@ record: commit=d9266d9035a4e79b41917667ad4d23d34e39b283 documents=10 public_item
 | `readback_marks_count_nested_readers_and_clear_on_drop` | 同じ識別子に印を 2 つ作ると数 2、1 つ破棄で 1、もう 1 つで項目が無くなり、印の無い識別子を外しても何も起きないこと。device に触らない |
 | `readback_marks_report_only_marked_ids` | `first_marked` が印のある識別子だけを返し、無ければ `None` になること。device に触らない |
 | `uploads_and_submits_using_a_buffer_under_download_blocking_are_rejected_and_change_nothing` | 門で止めた dispatch の出力を `download_blocking` で読んでいる間、`upload`・クリアとコピーの先を記録した記録先の `submit`・`submit_many` が `InvalidArgument` で、拒否は読み戻しの終わりを待たず、投入の回数が変わらないこと。読み戻しが終わると印は 0、内容は dispatch の値、`upload` は通ること。`#[ignore]` |
-| `other_read_backs_of_a_buffer_under_download_blocking_are_not_rejected` | 同じ待ちの間の別の `download_blocking` と `download_async` が拒まれず、3 つとも同じ値を返し、印が 0 になること。`#[ignore]` |
+| `other_read_backs_of_a_buffer_under_download_blocking_are_not_rejected` | 同じ待ちの間の別の `download_blocking` と `download_async` が拒まれず、門を開けるまで戻らないこと。門を開けると 3 つとも同じ値を返し、印が 0 になること。`#[ignore]` |
 
 device の要る 2 本は `test`・`native-blocking-wait`・`fault-injection` の module `readback_wait_device_tests` にある。
 

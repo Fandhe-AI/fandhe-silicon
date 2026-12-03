@@ -3317,7 +3317,7 @@ impl CudaDevice {
             .first_marked(buffer_ids)
     }
 
-    /// 開いている記録先の記録を取り出さずに読み、記録が触るバッファのうち読み戻しの窓の中にあるものを返す。
+    /// 開いている記録先の記録を取り出さずに読んで、記録が触るバッファのうち読み戻しの窓の中にあるものを返す。
     ///
     /// 開いている記録先の表の錠を放してから印の錠を取る。入れ子にしない。
     fn readback_conflict(&self, encoder_ids: &[u64]) -> Option<u64> {
@@ -7826,7 +7826,7 @@ mod readback_wait_device_tests {
     }
 
     // MEM-123
-    /// `download_blocking` の待ちの間に、同じバッファへの別の `download_blocking` と `download_async` は拒まれず、
+    /// `download_blocking` の待ちの間に、同じバッファへの別の `download_blocking` と `download_async` は拒まれず、門を開けるまで戻らない。
     /// 門を開けると 3 つとも同じ値を返し、印は 0 になる。
     #[test]
     #[ignore = "requires a CUDA device"]
@@ -7853,9 +7853,15 @@ mod readback_wait_device_tests {
                     "the window was reached too late"
                 );
                 let (dr, xr) = (&d, &x);
-                let second = s.spawn(move || dr.download_blocking(xr, 0, 16));
+                let (called, calls) = mpsc::channel();
+                let second_called = called.clone();
+                let second = s.spawn(move || {
+                    let _ = second_called.send(());
+                    dr.download_blocking(xr, 0, 16)
+                });
                 let sink = sender.clone();
                 let third = s.spawn(move || {
+                    let _ = called.send(());
                     dr.download_async(
                         xr,
                         0,
@@ -7865,6 +7871,20 @@ mod readback_wait_device_tests {
                         }),
                     );
                 });
+                for _ in 0..2 {
+                    calls
+                        .recv_timeout(LIMIT)
+                        .expect("the added read was called");
+                }
+                // 拒む実装なら、この間に呼び出しが戻る。
+                std::thread::sleep(Duration::from_millis(20));
+                assert!(!reader.is_finished());
+                assert!(!second.is_finished(), "the second read returned early");
+                assert!(!third.is_finished(), "the third read returned early");
+                assert!(
+                    started.elapsed() < GATE_EXPIRY / 2,
+                    "the added reads were called too late"
+                );
                 assert_eq!(d.open_gate(), Ok(()));
                 let expected = Ok(bytes_of(&[5, 6, 7, 8]));
                 assert_eq!(reader.join().expect("reader"), expected);
