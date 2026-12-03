@@ -370,3 +370,28 @@ $ gh run view 46095998890 --job 140827343034 --log | grep -oE 'test (backend_cud
 | `pipeline_request_names_the_cuda_table_values` の最初の 1 件で止まる照らし | `feature`・`required`・`actual` の全部を `assert_eq!` で照らす（`feature` が `FEATURE_EXPERIMENTAL_MESH_SHADER`、`required` が `S1`、`actual` が `Unsupported`） |
 
 測ったコマンド: `cargo test -p fandhe-silicon-contract --features backend-cuda,fault-injection --lib pipeline_request_`（2 本 ok）
+
+## device が持たない機能を使う入力の生成（6/7）
+
+`crates/contract/src/backend_cuda.rs` の `#[cfg(test)] mod foreign_feature_device_tests`（feature `backend-cuda`）。2 本とも `#[ignore = "requires a CUDA device"]` が付き、本体を別のスレッドで流して 30 秒で打ち切る。空の配置の `create_pipeline` を呼ぶところまでで、返ったパイプラインは使わない。device の `compute_capability` の major が、PTX の試験では 9 以下、CUDA C の試験では 9 のときに、前提の `assert` の文字列で失敗する。
+
+| 試験 | 入力の target と命令 | 照らす値 |
+| ---- | -------------------- | -------- |
+| `ptx_that_uses_a_feature_of_another_generation_is_not_created` | `Ptx`。`.version 8.0`・`.target sm_90a` の `wgmma.fence.sync.aligned;`（`ptx-other-target`）と、device 自身の NVRTC の PTX から写した `.version`・`.target` の行の `wgmma.fence.sync.aligned;`（`ptx-own-target`）。対の入力は `.target sm_90`（`.version 8.0`）と device 自身の行の `membar.cta;` | 2 つとも `Err`（種類・コード・文は照らさない）。表の件数と次の識別子、`is_lost()` が呼ぶ前と同じ。対の入力は呼ぶ前も後も `Ok` |
+| `cuda_c_that_uses_a_feature_of_another_generation_is_not_created` | `CudaC`。`asm volatile("wgmma.fence.sync.aligned;")` を持つ空のカーネル `probe`（`cuda-c`）。対の入力は `membar.cta;` | `Err`。表の件数と次の識別子、`is_lost()` が呼ぶ前と同じ。対の入力は呼ぶ前も後も `Ok` |
+
+`attempt` は 1 回ごとに次の形の 1 行を標準出力へ出す。
+
+```text
+foreign-feature: input=<name> result=<created か rejected> nvrtc-calls=<差> driver-calls=<差> error=<{:?} の字句。created なら none>
+```
+
+`nvrtc-calls` は device の NVRTC の呼び出し口に入った回数の差、`driver-calls` は `pipeline_driver_calls` の差。
+
+確かめ方: `cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda::foreign_feature_device_tests` が `0 passed; 0 failed; 2 ignored` になる。
+
+## 段（6/7）
+
+| 段 | 内容 | Issue |
+| -- | ---- | ----- |
+| 6/7 | device が持たない機能を使う入力の生成の試験を ignore 付きで足す | #21546 |
