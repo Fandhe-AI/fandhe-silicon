@@ -13507,6 +13507,113 @@ mod lost_reason_device_tests {
     }
 }
 
+/// CUDA の device に触る、`request` で得た device の、dispatch を記録した記録先の投入の試験（TASK-604）。
+/// device の無い環境では流さない。
+#[cfg(all(test, feature = "native-blocking-wait", feature = "fault-injection"))]
+mod requested_dispatch_device_tests {
+    use super::*;
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    /// 各試験の上限。
+    const LIMIT: Duration = Duration::from_secs(30);
+
+    /// 各 block が `out[blockIdx.x] = inp[blockIdx.x] * 3 + 7` を u32 で書く。
+    const SCALE_ADD: &str = "extern \"C\" __global__ void scale_add_words(unsigned int* out, const unsigned int* inp) { unsigned int i = blockIdx.x; out[i] = inp[i] * 3u + 7u; }";
+
+    /// `body` を別のスレッドで流し、`LIMIT` を過ぎたら失敗とする。`body` の panic はそのまま送り直す。
+    fn within(body: impl FnOnce() + Send + 'static) {
+        let (sender, receiver) = mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            body();
+            let _ = sender.send(());
+        });
+        match receiver.recv_timeout(LIMIT) {
+            Ok(()) => {
+                let _ = handle.join();
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                if let Err(payload) = handle.join() {
+                    std::panic::resume_unwind(payload);
+                }
+                panic!("the test body ended without reporting");
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                panic!("the test body did not end within {LIMIT:?}")
+            }
+        }
+    }
+
+    // CMD-11
+    /// 門で止めた dispatch に束縛した入力を `free` した直後、`pending_release_count` は 1 で `poll` は Pending を返す。
+    /// 門を開けて待ち終えると `pending_release_count` は 0 になり、出力が CPU の参照とバイトで一致する。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    #[allow(clippy::assertions_on_constants)]
+    fn a_freed_input_of_a_gated_dispatch_is_held_and_the_output_matches_the_cpu_reference() {
+        assert!(DISPATCH_EXECUTION_ENABLED, "the dispatch gate is closed");
+        within(|| {
+            let d = CudaDeviceProvider::request(DeviceRequest {
+                backend: BackendKind::Cuda,
+                profile: Profile::ComputeOnly,
+                ownership: DeviceOwnership::ProductIndependent,
+            })
+            .expect("CUDA device");
+            let p = d
+                .compute()
+                .expect("compute")
+                .create_pipeline(
+                    PipelineInput::CudaC {
+                        source: SCALE_ADD,
+                        entry_point: "scale_add_words",
+                    },
+                    &BindingLayout::new(vec![0, 1]),
+                )
+                .expect("pipeline");
+            let usage = BufferUsage::STORAGE | BufferUsage::UPLOAD | BufferUsage::DOWNLOAD;
+            let input: Vec<u32> = (0..64u32).map(|i| i.wrapping_mul(0x9E37_79B9)).collect();
+            let input_bytes: Vec<u8> = input.iter().flat_map(|v| v.to_ne_bytes()).collect();
+            let expected: Vec<u8> = input
+                .iter()
+                .flat_map(|v| v.wrapping_mul(3).wrapping_add(7).to_ne_bytes())
+                .collect();
+            let inp = d.memory().allocate(256, usage).expect("allocate");
+            let out = d.memory().allocate(256, usage).expect("allocate");
+            d.memory().upload(&inp, 0, &input_bytes).expect("upload");
+            d.memory().upload(&out, 0, &[0; 256]).expect("upload");
+            let mut e = d.queue().create_encoder();
+            d.queue()
+                .dispatch(
+                    &mut e,
+                    &p,
+                    &[Binding::new(0, &out, 0), Binding::new(1, &inp, 0)],
+                    [64, 1, 1],
+                )
+                .expect("dispatch");
+            let started = Instant::now();
+            assert_eq!(d.fault_hooks().expect("fault hooks").arm_gate(), Ok(()));
+            let token = d.queue().submit(e, &[]).expect("submit");
+            d.memory().free(inp);
+            assert_eq!(d.memory().pending_release_count(), Some(1));
+            assert_eq!(d.queue().poll(token), CompletionState::Pending);
+            assert!(
+                started.elapsed() < GATE_EXPIRY / 2,
+                "the gate was reached too late"
+            );
+            assert_eq!(d.fault_hooks().expect("fault hooks").open_gate(), Ok(()));
+            assert_eq!(d.queue().wait_blocking(token, None), Ok(()));
+            assert_eq!(d.memory().pending_release_count(), Some(0));
+            assert_eq!(
+                d.memory()
+                    .download_blocking(&out, 0, 256)
+                    .expect("download"),
+                expected
+            );
+            d.memory().free(out);
+        });
+    }
+}
+
 /// CUDA の device に触る、dispatch を記録した記録先の破棄と、門で止めた dispatch に束縛したバッファの解放の保留の試験（TASK-347）。
 /// device の無い環境では流さない。
 #[cfg(all(test, feature = "native-blocking-wait", feature = "fault-injection"))]
