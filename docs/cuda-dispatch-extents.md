@@ -76,9 +76,150 @@ cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wa
 
 4 件が `ignored` と数えられる。
 
+## 完了の条件の確かめ（3/3）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-454。ポインタのみ）。
+
+時点のコミット: `fbda67aa`。`docs/spec` の gitlink は `cde78db49d1c337fa259a155e2732faee18f492b`。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| (1) | 試験の宣言 | `fbda67aa` の `crates/contract/src/backend_cuda.rs` の `dispatch_extent_tests`・`dispatch_extent_device_tests` に `grep -c` を当てる | 出力 (1) |
+| (2) | 試験の名前 | `git grep -n` で 16 本の名前を 1 つずつ引く | 出力 (2) |
+| (3) | コードの所在 | `git grep -n -F` で宣言と呼び出しの行を引く | 出力 (3) |
+| (4) | device に触らない試験と unsafe の個数テスト | `cargo test -p fandhe-silicon-contract` の 3 つの実行 | 出力 (4) |
+| (5) | 依存と unsafe の差 | `d942c989^ fbda67aa` の差、`d942c989`・`6fe98fcf` の差の unsafe の行の数、`make deps-check` | 出力 (5) |
+| (6) | CI | 2/3 のマージの後の main の push の run | 出力 (6) |
+
+`d942c989` は 1/3 の squash。(4) の `cargo test` と (5) の `make deps-check` は作業木で流した。
+
+出力 (1):
+
+```text
+$ git show fbda67aa:crates/contract/src/backend_cuda.rs | awk '/^mod dispatch_extent_tests \{$/{f=1} f{print} f&&/^}$/{f=0}' | grep -c '^[[:space:]]*#\[test\]'
+4
+$ git show fbda67aa:crates/contract/src/backend_cuda.rs | awk '/^mod dispatch_extent_tests \{$/{f=1} f{print} f&&/^}$/{f=0}' | grep -c '^[[:space:]]*#\[ignore' || true
+0
+$ git show fbda67aa:crates/contract/src/backend_cuda.rs | awk '/^mod dispatch_extent_device_tests \{$/{f=1} f{print} f&&/^}$/{f=0}' | grep -c '^[[:space:]]*#\[test\]'
+4
+$ git show fbda67aa:crates/contract/src/backend_cuda.rs | awk '/^mod dispatch_extent_device_tests \{$/{f=1} f{print} f&&/^}$/{f=0}' | grep -c '^[[:space:]]*#\[ignore'
+4
+```
+
+出力 (2):
+
+```text
+$ git grep -n "fn the_constant_limit_follows_the_capability_and_the_driver(" fbda67aa -- crates/contract/src/backend_cuda.rs
+fbda67aa:crates/contract/src/backend_cuda.rs:12558:    fn the_constant_limit_follows_the_capability_and_the_driver() {
+$ git grep -n "fn an_offset_up_to_the_buffer_length_passes_and_one_more_is_rejected_with_its_slot(" fbda67aa -- crates/contract/src/backend_cuda.rs
+fbda67aa:crates/contract/src/backend_cuda.rs:12576:    fn an_offset_up_to_the_buffer_length_passes_and_one_more_is_rejected_with_its_slot() {
+$ git grep -n "fn constants_pass_up_to_the_limit_in_total_and_one_more_byte_is_rejected(" fbda67aa -- crates/contract/src/backend_cuda.rs
+fbda67aa:crates/contract/src/backend_cuda.rs:12602:    fn constants_pass_up_to_the_limit_in_total_and_one_more_byte_is_rejected() {
+$ git grep -n "fn the_offset_is_checked_before_the_constant_total(" fbda67aa -- crates/contract/src/backend_cuda.rs
+fbda67aa:crates/contract/src/backend_cuda.rs:12632:    fn the_offset_is_checked_before_the_constant_total() {
+$ git grep -n "fn slots_select_the_arguments_and_unknown_or_repeated_slots_are_rejected(" fbda67aa -- crates/contract/src/backend_cuda.rs
+fbda67aa:crates/contract/src/backend_cuda.rs:13074:    fn slots_select_the_arguments_and_unknown_or_repeated_slots_are_rejected() {
+$ git grep -n "fn an_offset_past_the_buffer_is_rejected_before_recording(" fbda67aa -- crates/contract/src/backend_cuda.rs
+fbda67aa:crates/contract/src/backend_cuda.rs:13151:    fn an_offset_past_the_buffer_is_rejected_before_recording() {
+$ git grep -n "fn constants_of_exactly_the_limit_launch_and_one_more_byte_is_rejected(" fbda67aa -- crates/contract/src/backend_cuda.rs
+fbda67aa:crates/contract/src/backend_cuda.rs:13204:    fn constants_of_exactly_the_limit_launch_and_one_more_byte_is_rejected() {
+$ git grep -n "fn constants_filling_the_rest_of_the_limit_next_to_a_pointer_arrive_whole(" fbda67aa -- crates/contract/src/backend_cuda.rs
+fbda67aa:crates/contract/src/backend_cuda.rs:13253:    fn constants_filling_the_rest_of_the_limit_next_to_a_pointer_arrive_whole() {
+$ git grep -n "fn dispatch_ex_adds_the_offset_to_the_pointer(" fbda67aa -- crates/contract/src/backend_cuda.rs
+fbda67aa:crates/contract/src/backend_cuda.rs:12228:    fn dispatch_ex_adds_the_offset_to_the_pointer() {
+$ git grep -n "fn slots_that_differ_from_the_kernel_arguments_still_create_a_pipeline(" fbda67aa -- crates/contract/src/backend_cuda.rs
+fbda67aa:crates/contract/src/backend_cuda.rs:7078:    fn slots_that_differ_from_the_kernel_arguments_still_create_a_pipeline() {
+$ git grep -n "fn the_pipeline_table_keeps_a_copy_of_the_layout(" fbda67aa -- crates/contract/src/backend_cuda.rs
+fbda67aa:crates/contract/src/backend_cuda.rs:7093:    fn the_pipeline_table_keeps_a_copy_of_the_layout() {
+$ git grep -n "fn duplicate_slots_are_invalid_argument_and_add_no_pipeline(" fbda67aa -- crates/contract/src/backend_cuda.rs
+fbda67aa:crates/contract/src/backend_cuda.rs:7109:    fn duplicate_slots_are_invalid_argument_and_add_no_pipeline() {
+$ git grep -n "fn dispatch_ex_rejects_an_omitted_slot_before_recording(" fbda67aa -- crates/contract/src/backend_cuda.rs
+fbda67aa:crates/contract/src/backend_cuda.rs:12296:    fn dispatch_ex_rejects_an_omitted_slot_before_recording() {
+$ git grep -n "fn record_rejects_duplicate_unknown_and_missing_slots_in_this_order(" fbda67aa -- crates/contract/src/backend_cuda.rs
+fbda67aa:crates/contract/src/backend_cuda.rs:11761:    fn record_rejects_duplicate_unknown_and_missing_slots_in_this_order() {
+$ git grep -n "fn record_rejects_an_empty_constant_with_its_slot(" fbda67aa -- crates/contract/src/backend_cuda.rs
+fbda67aa:crates/contract/src/backend_cuda.rs:11729:    fn record_rejects_an_empty_constant_with_its_slot() {
+$ git grep -n "fn dispatch_ex_rejects_an_empty_constant_before_recording(" fbda67aa -- crates/contract/src/backend_cuda.rs
+fbda67aa:crates/contract/src/backend_cuda.rs:12262:    fn dispatch_ex_rejects_an_empty_constant_before_recording() {
+```
+
+出力 (3):
+
+```text
+$ git grep -n -F 'fn max_immediate_size(' fbda67aa -- crates/contract/src/backend_cuda.rs
+fbda67aa:crates/contract/src/backend_cuda.rs:1965:fn max_immediate_size(capability: (i32, i32), driver_version: i32) -> u64 {
+$ git grep -n -F 'fn check_dispatch_extents(' fbda67aa -- crates/contract/src/backend_cuda.rs
+fbda67aa:crates/contract/src/backend_cuda.rs:1978:fn check_dispatch_extents(
+$ git grep -n -F 'check_dispatch_extents(' fbda67aa -- crates/contract/src/backend_cuda.rs
+fbda67aa:crates/contract/src/backend_cuda.rs:1978:fn check_dispatch_extents(
+fbda67aa:crates/contract/src/backend_cuda.rs:4905:        check_dispatch_extents(
+fbda67aa:crates/contract/src/backend_cuda.rs:12579:                check_dispatch_extents(&[bound(3, offset, 64)], &[], 4_096),
+fbda67aa:crates/contract/src/backend_cuda.rs:12585:                check_dispatch_extents(&[bound(3, offset, 64)], &[], 4_096),
+fbda67aa:crates/contract/src/backend_cuda.rs:12590:            check_dispatch_extents(&[bound(1, 64, 64), bound(5, 65, 64)], &[], 4_096),
+fbda67aa:crates/contract/src/backend_cuda.rs:12594:            check_dispatch_extents(&[bound(0, u64::MAX, u64::MAX)], &[], 4_096),
+fbda67aa:crates/contract/src/backend_cuda.rs:12611:                    check_dispatch_extents(&[], &lens, limit),
+fbda67aa:crates/contract/src/backend_cuda.rs:12621:                assert_invalid(check_dispatch_extents(&[], &lens, limit), &expected);
+fbda67aa:crates/contract/src/backend_cuda.rs:12625:            check_dispatch_extents(&[], &[u64::MAX, 1], 32_764),
+fbda67aa:crates/contract/src/backend_cuda.rs:12634:            check_dispatch_extents(&[bound(2, 65, 64)], &[4_097], 4_096),
+$ git grep -n -F 'buffer_len: entry.allocation_len' fbda67aa -- crates/contract/src/backend_cuda.rs
+fbda67aa:crates/contract/src/backend_cuda.rs:4892:                            buffer_len: entry.allocation_len,
+```
+
+出力 (4):
+
+```text
+$ cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda::dispatch_extent_tests 2>&1 | grep -E '^test result:|\.\.\. ignored, requires a CUDA device$'
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 212 filtered out; finished in 0.00s
+$ cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait --lib backend_cuda::dispatch_extent_device_tests 2>&1 | grep -E '^test result:|\.\.\. ignored, requires a CUDA device$'
+test backend_cuda::dispatch_extent_device_tests::an_offset_past_the_buffer_is_rejected_before_recording ... ignored, requires a CUDA device
+test backend_cuda::dispatch_extent_device_tests::constants_filling_the_rest_of_the_limit_next_to_a_pointer_arrive_whole ... ignored, requires a CUDA device
+test backend_cuda::dispatch_extent_device_tests::constants_of_exactly_the_limit_launch_and_one_more_byte_is_rejected ... ignored, requires a CUDA device
+test backend_cuda::dispatch_extent_device_tests::slots_select_the_arguments_and_unknown_or_repeated_slots_are_rejected ... ignored, requires a CUDA device
+test result: ok. 0 passed; 0 failed; 4 ignored; 0 measured; 253 filtered out; finished in 0.00s
+$ cargo test -p fandhe-silicon-contract --features backend-cuda --test backend_cuda_unsafe_count 2>&1 | grep -E '^test result:|\.\.\. ignored, requires a CUDA device$'
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+```
+
+出力 (5):
+
+```text
+$ git diff --stat d942c989^ fbda67aa -- Cargo.lock deps-approved.toml Cargo.toml crates/core crates/contract/Cargo.toml
+$ git diff -U0 d942c989^ d942c989 -- crates | grep '^[-+]' | grep -v -e '^--- ' -e '^+++ ' | grep -c 'unsafe' || true
+0
+$ git diff -U0 6fe98fcf^ 6fe98fcf -- crates | grep '^[-+]' | grep -v -e '^--- ' -e '^+++ ' | grep -c 'unsafe' || true
+0
+$ make deps-check 2>&1 | tail -1
+[deps-check.sh] ok: all dependency requirements are pinned to =x.y.z and match deps-approved.toml
+```
+
+出力 (6):
+
+```text
+$ gh run list --branch main --event push --commit fbda67aa471d61b86d199abd67d3f946c80664c0 --workflow ci.yml --json databaseId --jq '.[].databaseId'
+47207510909
+$ gh run view 47207510909 --json conclusion,headSha,jobs --jq '.conclusion, .headSha, (.jobs[]|select(.name|test("^make (verify|deny)"))|"\(.name): \(.conclusion)")'
+success
+fbda67aa471d61b86d199abd67d3f946c80664c0
+make deny (cargo-deny): success
+make verify (fmt + clippy + test): success
+make verify + build-profiles (macos-latest): success
+$ gh run view 47207510909 --json jobs --jq '.jobs[]|select(.name=="make verify (fmt + clippy + test)")|.databaseId'
+144615906120
+$ gh run view 47207510909 --job 144615906120 --log | grep -oE 'test backend_cuda::dispatch_extent_(device_)?tests::[a-z0-9_]+ \.\.\. (ok|ignored, requires a CUDA device)' | sort | uniq -c
+      2 test backend_cuda::dispatch_extent_device_tests::an_offset_past_the_buffer_is_rejected_before_recording ... ignored, requires a CUDA device
+      2 test backend_cuda::dispatch_extent_device_tests::constants_filling_the_rest_of_the_limit_next_to_a_pointer_arrive_whole ... ignored, requires a CUDA device
+      2 test backend_cuda::dispatch_extent_device_tests::constants_of_exactly_the_limit_launch_and_one_more_byte_is_rejected ... ignored, requires a CUDA device
+      2 test backend_cuda::dispatch_extent_device_tests::slots_select_the_arguments_and_unknown_or_repeated_slots_are_rejected ... ignored, requires a CUDA device
+      6 test backend_cuda::dispatch_extent_tests::an_offset_up_to_the_buffer_length_passes_and_one_more_is_rejected_with_its_slot ... ok
+      6 test backend_cuda::dispatch_extent_tests::constants_pass_up_to_the_limit_in_total_and_one_more_byte_is_rejected ... ok
+      6 test backend_cuda::dispatch_extent_tests::the_constant_limit_follows_the_capability_and_the_driver ... ok
+      6 test backend_cuda::dispatch_extent_tests::the_offset_is_checked_before_the_constant_total ... ok
+```
+
 ## 段
 
 | 段 | 内容 | Issue |
 | -- | ---- | ----- |
 | 1/3 | dispatch の offset と定数の合計の上限の照らしを実装する | #4837 |
 | 2/3 | slot と offset と定数の device の要る試験を ignore 付きで足す | #4838 |
+| 3/3 | 完了の条件の確かめ | #4839 |
