@@ -185,3 +185,30 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 | ------ | --------------- | -------------- |
 | 「相互運用と故障の差し込みの口（2/4）」の拡張の 4 操作の文 | 4 操作とも上書きしておらず、trait の既定の本体のまま → `export_image`・`import_image`・`export_semaphore_timeline` は既定の本体のまま。`import_semaphore_timeline` は unix のビルドで上書きする（所在は [cuda-import-semaphore-timeline](cuda-import-semaphore-timeline.md)） | `git grep -n -F "fn import_semaphore_timeline(" -- crates/contract/src/backend_cuda.rs` |
 | 同じ節の対応する試験の文 | 拡張の timeline 2 操作の既定の本体 → `export_semaphore_timeline` は既定の本体、unix のビルドでは、fd の無い timeline のハンドルの `import_semaphore_timeline` は `InvalidArgument` | `grep -n -e "fn extension_ops_keep_the_trait_defaults" -e "carries an fd" crates/contract/tests/backend_cuda_ext_interop.rs` |
+
+## 成果物の検査の口（5/5）
+
+feature `artifact-inspection` のビルドで、CUDA の device の `artifact_hooks()` は `None` を返す。共通の crate の `Device::artifact_hooks` の既定の本体が `None` を返し、CUDA の背後実装に上書きは無い。
+
+| 項目 | 事実 | 確かめ方 |
+| ---- | ---- | -------- |
+| `artifact_hooks` を持つ実装 | 共通の crate の trait の既定の本体と Metal の背後実装 | `git grep -n 'fn artifact_hooks' -- crates/contract/src crates/core/src` |
+| 試験 | `crates/contract/tests/backend_cuda_ext_interop.rs` の `artifact_hooks_is_none_through_dyn_device`。`#[cfg(feature = "artifact-inspection")]`・`#[ignore = "requires a CUDA device"]` が付き、`Box<dyn Device>` 越しに呼んだ値が `None` であることを照らす | 下の数え上げ |
+
+数え上げ（試験の本数。device は要らない）:
+
+```bash
+cargo test -p fandhe-silicon-contract --no-default-features --features backend-cuda,ext-interop,artifact-inspection --test backend_cuda_ext_interop
+cargo test -p fandhe-silicon-contract --no-default-features --features backend-cuda,ext-interop,fault-injection,artifact-inspection --test backend_cuda_ext_interop
+```
+
+| 組 | 結果 |
+| -- | ---- |
+| `backend-cuda,ext-interop,artifact-inspection` | `0 passed; 0 failed; 9 ignored` |
+| `backend-cuda,ext-interop,fault-injection,artifact-inspection` | `0 passed; 0 failed; 10 ignored` |
+
+## 段（5/5）
+
+| 段 | 内容 | Issue |
+| -- | ---- | ----- |
+| 5/5 | 成果物の検査の口が無いことの試験を ignore 付きで足す | #21547 |

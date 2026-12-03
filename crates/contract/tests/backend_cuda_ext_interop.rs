@@ -2,6 +2,8 @@
 //!
 //! 物理 GPU の識別子を `Box<dyn Device>` から呼ぶ試験もここに置く。
 //!
+//! feature `artifact-inspection` のビルドでは、成果物の検査の口が無いことの試験もここに置く。
+//!
 //! どの試験も device を作るので `#[ignore]` を付け、`--ignored` を付けたときだけ走る。
 #![cfg(not(target_arch = "wasm32"))]
 
@@ -202,4 +204,14 @@ fn two_devices_report_the_same_physical_gpu() {
 fn external_interop_is_some_through_dyn_device() {
     let device = new_device();
     assert!(device.external_interop().is_some());
+}
+
+/// `Box<dyn Device>` 越しに `artifact_hooks()` が `None` を返す。
+// DEV-80
+#[cfg(feature = "artifact-inspection")]
+#[test]
+#[ignore = "requires a CUDA device"]
+fn artifact_hooks_is_none_through_dyn_device() {
+    let device = new_device();
+    assert!(device.artifact_hooks().is_none());
 }
