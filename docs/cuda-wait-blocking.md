@@ -223,6 +223,109 @@ cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda
 cargo test -p fandhe-silicon-contract --features backend-cuda,fault-injection,native-blocking-wait --lib backend_cuda::unconfirmed_release_device_tests
 ```
 
+## 完了の条件の確かめ（5/5）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-606。ポインタのみ）。
+
+時点のコミット: `fbda67aa`。`docs/spec` の gitlink は `cde78db49d1c337fa259a155e2732faee18f492b`。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| (1) | 試験の宣言 | `fbda67aa` の `crates/contract/src/backend_cuda.rs` の `unconfirmed_release_tests`・`unconfirmed_release_device_tests` に `grep -c` を当てる | 出力 (1) |
+| (2) | 試験の名前 | `git grep -n` で 6 本の名前を 1 つずつ引く | 出力 (2) |
+| (3) | コードの所在 | `git grep -n -F` で宣言と呼び出しの行を引く | 出力 (3) |
+| (4) | device に触らない試験と unsafe の個数テスト | `cargo test -p fandhe-silicon-contract` の 3 つの実行 | 出力 (4) |
+| (5) | 依存と unsafe の差 | `fbda67aa^ fbda67aa` の差、`fbda67aa` の差の unsafe の行の数、`make deps-check` | 出力 (5) |
+| (6) | CI | 4/5 のマージの後の main の push の run | 出力 (6) |
+
+`fbda67aa` は 4/5 の squash。(4) の `cargo test` と (5) の `make deps-check` は作業木で流した。
+
+出力 (1):
+
+```text
+$ git show fbda67aa:crates/contract/src/backend_cuda.rs | awk '/^mod unconfirmed_release_tests \{$/{f=1} f{print} f&&/^}$/{f=0}' | grep -c '^[[:space:]]*#\[test\]'
+2
+$ git show fbda67aa:crates/contract/src/backend_cuda.rs | awk '/^mod unconfirmed_release_tests \{$/{f=1} f{print} f&&/^}$/{f=0}' | grep -c '^[[:space:]]*#\[ignore' || true
+0
+$ git show fbda67aa:crates/contract/src/backend_cuda.rs | awk '/^mod unconfirmed_release_device_tests \{$/{f=1} f{print} f&&/^}$/{f=0}' | grep -c '^[[:space:]]*#\[test\]'
+2
+$ git show fbda67aa:crates/contract/src/backend_cuda.rs | awk '/^mod unconfirmed_release_device_tests \{$/{f=1} f{print} f&&/^}$/{f=0}' | grep -c '^[[:space:]]*#\[ignore'
+2
+```
+
+出力 (2):
+
+```text
+$ git grep -n "fn a_sequence_stays_unfinished_until_reclaim_removes_it(" fbda67aa -- crates/contract/src/backend_cuda.rs
+fbda67aa:crates/contract/src/backend_cuda.rs:9835:    fn a_sequence_stays_unfinished_until_reclaim_removes_it() {
+$ git grep -n "fn a_buffer_of_a_failed_submission_is_held_after_later_ones_finish(" fbda67aa -- crates/contract/src/backend_cuda.rs
+fbda67aa:crates/contract/src/backend_cuda.rs:10272:    fn a_buffer_of_a_failed_submission_is_held_after_later_ones_finish() {
+$ git grep -n "fn a_held_buffer_stays_held_when_its_submission_fails(" fbda67aa -- crates/contract/src/backend_cuda.rs
+fbda67aa:crates/contract/src/backend_cuda.rs:10297:    fn a_held_buffer_stays_held_when_its_submission_fails() {
+$ git grep -n "fn a_buffer_freed_after_its_submission_failed_is_not_reused(" fbda67aa -- crates/contract/src/backend_cuda.rs
+fbda67aa:crates/contract/src/backend_cuda.rs:10815:    fn a_buffer_freed_after_its_submission_failed_is_not_reused() {
+$ git grep -n "fn a_buffer_held_before_its_submission_failed_is_not_reused(" fbda67aa -- crates/contract/src/backend_cuda.rs
+fbda67aa:crates/contract/src/backend_cuda.rs:10839:    fn a_buffer_held_before_its_submission_failed_is_not_reused() {
+$ git grep -n "fn a_marked_sequence_keeps_its_first_error_and_stays_unfinished(" fbda67aa -- crates/contract/src/backend_cuda.rs
+fbda67aa:crates/contract/src/backend_cuda.rs:10431:    fn a_marked_sequence_keeps_its_first_error_and_stays_unfinished() {
+```
+
+出力 (3):
+
+```text
+$ git grep -n -F 'fn is_unfinished(' fbda67aa -- crates/contract/src/backend_cuda.rs
+fbda67aa:crates/contract/src/backend_cuda.rs:1646:    fn is_unfinished(&self, sequence: u64) -> bool {
+$ git grep -n -F '|| self.failed.contains(&sequence)' fbda67aa -- crates/contract/src/backend_cuda.rs
+fbda67aa:crates/contract/src/backend_cuda.rs:1648:            || self.failed.contains(&sequence)
+$ git grep -n -F 'is_unfinished(sequence)' fbda67aa -- crates/contract/src/backend_cuda.rs
+fbda67aa:crates/contract/src/backend_cuda.rs:3778:                .take_finished(|sequence| subs.is_unfinished(sequence));
+fbda67aa:crates/contract/src/backend_cuda.rs:4431:                        |sequence| subs.is_unfinished(sequence),
+fbda67aa:crates/contract/src/backend_cuda.rs:9845:        assert!((1..=4).all(|sequence| subs.is_unfinished(sequence)));
+```
+
+出力 (4):
+
+```text
+$ cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda::unconfirmed_release_tests 2>&1 | grep -E '^test result:|\.\.\. ignored, requires a CUDA device$'
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 214 filtered out; finished in 0.00s
+$ cargo test -p fandhe-silicon-contract --features backend-cuda,fault-injection,native-blocking-wait --lib backend_cuda::unconfirmed_release_device_tests 2>&1 | grep -E '^test result:|\.\.\. ignored, requires a CUDA device$'
+test backend_cuda::unconfirmed_release_device_tests::a_buffer_freed_after_its_submission_failed_is_not_reused ... ignored, requires a CUDA device
+test backend_cuda::unconfirmed_release_device_tests::a_buffer_held_before_its_submission_failed_is_not_reused ... ignored, requires a CUDA device
+test result: ok. 0 passed; 0 failed; 2 ignored; 0 measured; 322 filtered out; finished in 0.00s
+$ cargo test -p fandhe-silicon-contract --features backend-cuda --test backend_cuda_unsafe_count 2>&1 | grep -E '^test result:|\.\.\. ignored, requires a CUDA device$'
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+```
+
+出力 (5):
+
+```text
+$ git diff --stat fbda67aa^ fbda67aa -- Cargo.lock deps-approved.toml Cargo.toml crates/core crates/contract/Cargo.toml
+$ git diff -U0 fbda67aa^ fbda67aa -- crates | grep '^[-+]' | grep -v -e '^--- ' -e '^+++ ' | grep -c 'unsafe' || true
+0
+$ make deps-check 2>&1 | tail -1
+[deps-check.sh] ok: all dependency requirements are pinned to =x.y.z and match deps-approved.toml
+```
+
+出力 (6):
+
+```text
+$ gh run list --branch main --event push --commit fbda67aa471d61b86d199abd67d3f946c80664c0 --workflow ci.yml --json databaseId --jq '.[].databaseId'
+47207510909
+$ gh run view 47207510909 --json conclusion,headSha,jobs --jq '.conclusion, .headSha, (.jobs[]|select(.name|test("^make (verify|deny)"))|"\(.name): \(.conclusion)")'
+success
+fbda67aa471d61b86d199abd67d3f946c80664c0
+make deny (cargo-deny): success
+make verify (fmt + clippy + test): success
+make verify + build-profiles (macos-latest): success
+$ gh run view 47207510909 --json jobs --jq '.jobs[]|select(.name=="make verify (fmt + clippy + test)")|.databaseId'
+144615906120
+$ gh run view 47207510909 --job 144615906120 --log | grep -oE 'test backend_cuda::unconfirmed_release_(device_)?tests::[a-z0-9_]+ \.\.\. (ok|ignored, requires a CUDA device)' | sort | uniq -c
+      2 test backend_cuda::unconfirmed_release_device_tests::a_buffer_freed_after_its_submission_failed_is_not_reused ... ignored, requires a CUDA device
+      2 test backend_cuda::unconfirmed_release_device_tests::a_buffer_held_before_its_submission_failed_is_not_reused ... ignored, requires a CUDA device
+      6 test backend_cuda::unconfirmed_release_tests::a_buffer_of_a_failed_submission_is_held_after_later_ones_finish ... ok
+      6 test backend_cuda::unconfirmed_release_tests::a_held_buffer_stays_held_when_its_submission_fails ... ok
+```
+
 ## 段
 
 | 段 | 内容 | Issue |
@@ -231,3 +334,4 @@ cargo test -p fandhe-silicon-contract --features backend-cuda,fault-injection,na
 | 2/3 | wait_blocking の device の要る試験を ignore 付きで足す | #5199 |
 | 3/3 | 完了の条件の確かめ | #5200 |
 | 4/5 | 完了を確かめられなかった投入のバッファを保留する | #21543 |
+| 5/5 | 完了の条件の確かめ | #21544 |
