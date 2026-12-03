@@ -194,6 +194,35 @@ $ gh run view 44524938088 --job 135562881216 --log | grep -E 'test (a_gated_copy
       2 test the_wait_releases_held_buffers_and_calls_registered_callbacks ... ignored, requires a CUDA device
 ```
 
+## 完了を確かめられなかった投入のバッファの保留（4/5）
+
+`Submissions::is_unfinished`（`crates/contract/src/backend_cuda.rs`）が、解放を保留したバッファを一覧へ回すかどうかを決める。呼ぶ前に `reclaim` する。
+
+| 通し番号の場合 | `is_unfinished` |
+| -------------- | --------------- |
+| 投入済みの表に残る（回収が先頭で止まった後ろの番号は、完了していても残る） | 真 |
+| 失敗として回収して表から外した（欄 `failed`） | 真 |
+| `wait_blocking` の待ちが失敗した（欄 `wait_failures`） | 真 |
+| 上の 3 つのどれでもない（回収済みで完了、または払い出していない番号） | 偽 |
+
+真の番号のバッファは、`free` が先でも失敗が先でも保留のまま、再利用の一覧へ回らない。保留したバッファは device の破棄で解放される（stream の同期を確かめた後）。
+同じバッファを後の投入が使い、その完了を確かめたときは、これまでと同じく一覧へ回る。
+
+| 試験 | 場所 | 照らす値 |
+| ---- | ---- | -------- |
+| `a_sequence_stays_unfinished_until_reclaim_removes_it` | `copy_clear_tests` | 失敗として回収した番号は、表から外れても真。完了して回収した番号は偽 |
+| `a_buffer_of_a_failed_submission_is_held_after_later_ones_finish` | `unconfirmed_release_tests` | 失敗した番号のバッファは保留に入り、後の番号のバッファは返る。後の投入が完了しても保留は 1 件のまま |
+| `a_held_buffer_stays_held_when_its_submission_fails` | `unconfirmed_release_tests` | 保留に積んだ後で投入が失敗しても保留のまま。完了した投入のバッファだけが外れる |
+| `a_buffer_freed_after_its_submission_failed_is_not_reused` | `unconfirmed_release_device_tests`（device の要る試験） | 完了の問い合わせの失敗の後に `free` したバッファは保留になり、後の確保は再利用しない |
+| `a_buffer_held_before_its_submission_failed_is_not_reused` | `unconfirmed_release_device_tests`（device の要る試験） | 保留した後で完了の問い合わせが失敗しても保留のまま、後の確保は再利用しない |
+
+device の要る試験の module は feature `fault-injection` と `native-blocking-wait` の下にあり、どちらも `#[ignore = "requires a CUDA device"]` を付けている。
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda::unconfirmed_release_tests
+cargo test -p fandhe-silicon-contract --features backend-cuda,fault-injection,native-blocking-wait --lib backend_cuda::unconfirmed_release_device_tests
+```
+
 ## 段
 
 | 段 | 内容 | Issue |
@@ -201,3 +230,4 @@ $ gh run view 44524938088 --job 135562881216 --log | grep -E 'test (a_gated_copy
 | 1/3 | CUDA の device の wait_blocking を event の同期と期限つきの確かめで実装する | #5198 |
 | 2/3 | wait_blocking の device の要る試験を ignore 付きで足す | #5199 |
 | 3/3 | 完了の条件の確かめ | #5200 |
+| 4/5 | 完了を確かめられなかった投入のバッファを保留する | #21543 |

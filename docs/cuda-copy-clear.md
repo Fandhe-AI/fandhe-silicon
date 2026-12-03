@@ -284,3 +284,12 @@ $ gh run view 44471705850 --job 135382504656 --log | grep -E 'backend_cuda::copy
 | 表の行 | 前の値 → 今の値 | 照らす試験 |
 | ------ | --------------- | ---------- |
 | 「device の要る試験（2/3）」と「振る舞いと照らす試験」の、保留したバッファを解放する呼び出しの列挙（`allocate`・`submit`・`submit_many`・`poll`） | その 4 つ → feature `native-blocking-wait` のビルドでは `wait_blocking` も、待った投入が終わっていれば保留したバッファを解放する | `the_wait_releases_held_buffers_and_calls_registered_callbacks`（device の要る試験） |
+
+## 今の値の補い（base b1acf99）
+
+記録時点の表と既存の節は書き換えない。以下は base `b1acf99` に対するこの変更の後の今の値。所在は [cuda-wait-blocking](cuda-wait-blocking.md) の 4/5 の節（TASK-606）。
+
+| 表の行 | 前の値 → 今の値 | 照らす試験 |
+| ------ | --------------- | ---------- |
+| 「投入の時点と解放の保留の部品」の `hold_or_release` の行（最後に使った投入が終わっていない間だけ保留にする） | 終わっていない間 → 完了を確かめられていない間（失敗として回収した番号・待ちが失敗した番号も保留のまま） | `a_buffer_of_a_failed_submission_is_held_after_later_ones_finish`・`a_held_buffer_stays_held_when_its_submission_fails` |
+| 「投入の時点と解放の保留の部品」の試験の表の `a_sequence_stays_unfinished_until_reclaim_removes_it` の、失敗した番号の期待 | 表から外れると偽 → 表から外れても真 | `a_sequence_stays_unfinished_until_reclaim_removes_it` |

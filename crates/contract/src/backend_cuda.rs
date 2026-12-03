@@ -22,8 +22,9 @@
 //! 一覧の上限は件数と大きさの合計で、入れられないバッファは解放する。新規の確保は全バイトを 0 にし終えてから返す。
 //! `copy_buffer_to_buffer`・`clear_buffer` は記録の時点に照らして記録先に積み、投入（`submit`・`submit_many`）が
 //! 記録の順に stream へ積んでから event を記録する。投入はコピー・クリアの各バッファに最後に使った投入の番号を付け、
-//! その投入が投入済みの表に残っている間の `free` は解放を保留し、`submit`・`submit_many`・`poll`・`allocate`・
-//! `wait_blocking`（feature `native-blocking-wait` の下）の中で投入済みの表から外れたものを再利用の一覧へ回す
+//! その投入の完了を確かめられていない間の `free` は解放を保留し、`submit`・`submit_many`・`poll`・`allocate`・
+//! `wait_blocking`（feature `native-blocking-wait` の下）の中で投入済みの表から外れて完了を確かめられたものを
+//! 再利用の一覧へ回す。確かめられなかった投入（問い合わせの失敗・待ちの失敗）のバッファは device の破棄まで保留する
 //! （TASK-624・TASK-606）。
 //!
 //! `query`・`query_ex` は、`request` の時点で捕捉した compute capability とホストメモリのマップの可否の属性と、
@@ -1637,12 +1638,14 @@ impl<G> Submissions<G> {
         Ok(sequence)
     }
 
-    /// 通し番号が投入済みの表に残っているか。呼ぶ前に `reclaim` しておく。
+    /// 通し番号のバッファを、終わったものとして扱えないか。呼ぶ前に `reclaim` しておく。
     ///
-    /// 回収が先頭で止まった後ろの番号は、完了していても真になる。
-    /// `wait_blocking` の待ちが失敗した番号は、表から外れても真。
+    /// 投入済みの表に残る番号は真。回収が先頭で止まった後ろの番号は、完了していても真になる。
+    /// 失敗として回収した番号と、`wait_blocking` の待ちが失敗した番号は、表から外れても真。
     fn is_unfinished(&self, sequence: u64) -> bool {
-        self.pending.contains_key(&sequence) || self.wait_failures.contains_key(&sequence)
+        self.pending.contains_key(&sequence)
+            || self.failed.contains(&sequence)
+            || self.wait_failures.contains_key(&sequence)
     }
 
     /// `wait_blocking` が待つ前に、通し番号から次の一歩を決める。呼ぶ前に `reclaim` しておく。表を変えない。
@@ -2834,11 +2837,11 @@ struct Buffers {
     next_slot: u64,
     map: BTreeMap<u64, BufferEntry>,
     pool: ReusePool<CudaSlice<u8>, CudaEvent>,
-    /// 表から外したが、最後に使った投入が投入済みの表に残っているバッファ。
+    /// 表から外したが、最後に使った投入の完了を確かめられていないバッファ。
     pending: PendingReleases<BufferEntry>,
 }
 
-/// 表から外したが、最後に使った投入が終わっていないバッファの列。バッファの表の錠の中に置く。
+/// 表から外したが、最後に使った投入の完了を確かめられていないバッファの列。バッファの表の錠の中に置く。
 ///
 /// 項目は通し番号と一緒に積んだ順に持つ。ゼロ化も再利用の一覧への回しもこの部品は行わず、
 /// 終わった項目を外して返す（続きは呼び出し側が錠の外で行う）。
@@ -3708,7 +3711,7 @@ impl CudaDevice {
         Ok(jobs)
     }
 
-    /// 解放を保留したバッファのうち、最後に使った投入が投入済みの表から外れたものを再利用の一覧へ回す。
+    /// 解放を保留したバッファのうち、最後に使った投入の完了を確かめられたものを再利用の一覧へ回す。
     ///
     /// 保留が無ければ錠を取らずに戻る。錠は「バッファの表 → 投入済みの表」の順に取り、解放と一覧への回しは錠を放してから行う。
     fn release_finished(&self) {
@@ -4346,9 +4349,9 @@ impl MemoryOps for CudaDevice {
 
     /// 表から外したバッファを、再利用の一覧へ回すか、解放を保留する。
     ///
-    /// コピー・クリアで最後に使った投入が投入済みの表に残っていれば、stream に何も積まずに保留して戻る。
+    /// コピー・クリアで最後に使った投入の完了を確かめられていなければ、stream に何も積まずに保留して戻る。
     /// 保留したバッファは `submit`・`submit_many`・`poll`・`allocate`・`wait_blocking`（feature `native-blocking-wait` の下）の中で、
-    /// 投入済みの表から外れた後に一覧へ回る（TASK-624・TASK-606）。
+    /// 完了を確かめた後に一覧へ回る。確かめられなかった投入のバッファは device の破棄まで保留のまま（TASK-624・TASK-606）。
     fn free(&self, buffer: BufferHandle) {
         let _deliver = self.lost_delivery();
         if buffer.__backend_device_id() != self.id {
@@ -9784,7 +9787,8 @@ mod copy_clear_tests {
         assert!((1..=4).all(|sequence| subs.is_unfinished(sequence)));
         subs.reclaim(|state| *state);
         assert!(!subs.is_unfinished(1));
-        assert!(!subs.is_unfinished(2));
+        // 失敗として回収した番号は、表から外れても真。
+        assert!(subs.is_unfinished(2));
         assert!(subs.is_unfinished(3));
         // 先頭が未完了で止まっているので、完了していても残る。
         assert!(subs.is_unfinished(4));
@@ -10198,6 +10202,69 @@ mod pending_release_count_tests {
     }
 }
 
+/// 完了を確かめられなかった投入のバッファの保留の、device に触らない試験（TASK-606 のポインタ）。
+#[cfg(test)]
+mod unconfirmed_release_tests {
+    use super::*;
+    use std::cell::Cell;
+
+    // CMD-84
+    /// 失敗として回収した番号のバッファは、後ろの投入が完了しても保留のまま。
+    #[test]
+    fn a_buffer_of_a_failed_submission_is_held_after_later_ones_finish() {
+        let mut subs = Submissions::<GroupState>::new();
+        let mut pending = PendingReleases::<char>::default();
+        for state in [GroupState::Failed, GroupState::Completed] {
+            subs.issue(|| Ok(state)).expect("issue");
+        }
+        subs.reclaim(|state| *state);
+        assert_eq!(
+            hold_or_release('a', Some(1), |s| subs.is_unfinished(s), &mut pending),
+            None
+        );
+        assert_eq!(pending.len(), 1);
+        assert_eq!(
+            hold_or_release('b', Some(2), |s| subs.is_unfinished(s), &mut pending),
+            Some('b')
+        );
+        subs.issue(|| Ok(GroupState::Completed)).expect("issue");
+        subs.reclaim(|state| *state);
+        assert!(pending.take_finished(|s| subs.is_unfinished(s)).is_empty());
+        assert_eq!(pending.len(), 1);
+    }
+
+    // CMD-84
+    /// 保留に積んだ後で投入が失敗しても、そのバッファは保留のまま。完了した投入のバッファだけが外れる。
+    #[test]
+    fn a_held_buffer_stays_held_when_its_submission_fails() {
+        let first = Cell::new(GroupState::Pending);
+        let second = Cell::new(GroupState::Pending);
+        let mut subs = Submissions::<&Cell<GroupState>>::new();
+        let mut pending = PendingReleases::<char>::default();
+        subs.issue(|| Ok(&first)).expect("issue");
+        subs.issue(|| Ok(&second)).expect("issue");
+        subs.reclaim(|cell| cell.get());
+        for (item, sequence) in [('a', 1), ('b', 2)] {
+            assert_eq!(
+                hold_or_release(
+                    item,
+                    Some(sequence),
+                    |s| subs.is_unfinished(s),
+                    &mut pending
+                ),
+                None
+            );
+        }
+        assert_eq!(pending.len(), 2);
+        first.set(GroupState::Failed);
+        second.set(GroupState::Completed);
+        subs.reclaim(|cell| cell.get());
+        assert_eq!(pending.take_finished(|s| subs.is_unfinished(s)), vec!['b']);
+        assert_eq!(pending.len(), 1);
+        assert!(pending.take_finished(|s| subs.is_unfinished(s)).is_empty());
+    }
+}
+
 /// `wait_blocking` の照らしの順と待ちの部品の、device に触らない試験（TASK-606 のポインタ）。
 #[cfg(test)]
 mod wait_blocking_tests {
@@ -10590,6 +10657,141 @@ mod release_backlog_device_tests {
             assert_eq!(d.pending_release_count(), Some(0));
             d.free(again);
             d.free(sync);
+        });
+    }
+}
+
+/// 完了を確かめられなかった投入のバッファの保留の、CUDA の device に触る試験。device の無い環境では流さない（TASK-606 のポインタ）。
+#[cfg(all(test, feature = "fault-injection", feature = "native-blocking-wait"))]
+mod unconfirmed_release_device_tests {
+    use super::*;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    const LEN: u64 = 64;
+
+    /// 各試験の上限。
+    const LIMIT: Duration = Duration::from_secs(30);
+
+    /// `body` を別のスレッドで流し、`LIMIT` を過ぎたら失敗とする。`body` の panic はそのまま送り直す。
+    fn within(body: impl FnOnce() + Send + 'static) {
+        let (sender, receiver) = mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            body();
+            let _ = sender.send(());
+        });
+        match receiver.recv_timeout(LIMIT) {
+            Ok(()) => {
+                let _ = handle.join();
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                if let Err(payload) = handle.join() {
+                    std::panic::resume_unwind(payload);
+                }
+                panic!("the test body ended without reporting");
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                panic!("the test body did not end within {LIMIT:?}")
+            }
+        }
+    }
+
+    fn device() -> CudaDevice {
+        open_device(DeviceRequest {
+            backend: BACKEND,
+            profile: Profile::ComputeOnly,
+            ownership: DeviceOwnership::ProductIndependent,
+        })
+        .expect("CUDA device")
+    }
+
+    /// 印の写しを返す。
+    fn copy_of(t: &SubmitToken) -> SubmitToken {
+        SubmitToken::__backend_new(t.generation, t.sequence, t.__backend_device_id())
+    }
+
+    fn usage() -> BufferUsage {
+        BufferUsage::UPLOAD | BufferUsage::DOWNLOAD
+    }
+
+    /// `pending_release_count` の値。`None` なら失敗とする。
+    fn held(d: &CudaDevice) -> u64 {
+        match d.pending_release_count() {
+            Some(n) => n,
+            None => panic!("pending_release_count returned None"),
+        }
+    }
+
+    /// `buffer` 全体の 0 埋めを記録して投入する。
+    fn submit_clear(d: &CudaDevice, buffer: &BufferHandle) -> SubmitToken {
+        let mut enc = d.create_encoder();
+        assert_eq!(d.clear_buffer(&mut enc, buffer, 0, LEN), Ok(()));
+        d.submit(enc, &[]).expect("submit")
+    }
+
+    /// 失敗を受けた投入のバッファの後で、空の投入が完了しても保留のままで、同じ長さと用途の確保が再利用に回らず、
+    /// device はロストにならない。最後に device を落とす。保留の数は 1 であること。
+    fn stays_held_and_unused(d: CudaDevice, held_slot: u64) {
+        let empty = d.submit(d.create_encoder(), &[]).expect("submit");
+        assert_eq!(d.wait_blocking(copy_of(&empty), None), Ok(()));
+        assert_eq!(d.poll(copy_of(&empty)), CompletionState::Complete);
+        assert_eq!(held(&d), 1);
+        let reused = d.test_pool_reuse_count();
+        let mut again = Vec::new();
+        for _ in 0..3 {
+            let buffer = d.allocate(LEN, usage()).expect("allocate");
+            assert_ne!(d.test_slot_of(&buffer), Some(held_slot));
+            again.push(buffer);
+        }
+        assert_eq!(d.test_pool_reuse_count(), reused);
+        assert_eq!(held(&d), 1);
+        assert!(!d.is_lost());
+        drop(again);
+        drop(d);
+    }
+
+    // CMD-84
+    /// 完了の問い合わせが失敗した投入のバッファを `free` すると、保留になって再利用に回らない。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn a_buffer_freed_after_its_submission_failed_is_not_reused() {
+        within(|| {
+            let d = device();
+            let buffer = d.allocate(LEN, usage()).expect("allocate");
+            let slot = d.test_slot_of(&buffer).expect("slot");
+            let t = submit_clear(&d, &buffer);
+            d.injection.arm(
+                "cuEventQuery",
+                cudarc::driver::sys::CUresult::CUDA_ERROR_INVALID_VALUE,
+            );
+            assert_eq!(d.poll(copy_of(&t)), CompletionState::Lost);
+            d.free(buffer);
+            assert_eq!(held(&d), 1);
+            stays_held_and_unused(d, slot);
+        });
+    }
+
+    // CMD-84
+    /// 保留したバッファの投入の完了の問い合わせが失敗しても、保留のまま再利用に回らない。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn a_buffer_held_before_its_submission_failed_is_not_reused() {
+        within(|| {
+            let d = device();
+            let buffer = d.allocate(LEN, usage()).expect("allocate");
+            let slot = d.test_slot_of(&buffer).expect("slot");
+            assert_eq!(d.arm_gate(), Ok(()));
+            let t = submit_clear(&d, &buffer);
+            d.free(buffer);
+            assert_eq!(held(&d), 1);
+            d.injection.arm(
+                "cuEventQuery",
+                cudarc::driver::sys::CUresult::CUDA_ERROR_INVALID_VALUE,
+            );
+            assert_eq!(d.poll(copy_of(&t)), CompletionState::Lost);
+            assert_eq!(held(&d), 1);
+            assert_eq!(d.open_gate(), Ok(()));
+            stays_held_and_unused(d, slot);
         });
     }
 }
