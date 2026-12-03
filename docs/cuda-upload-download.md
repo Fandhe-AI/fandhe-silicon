@@ -183,6 +183,58 @@ cargo test -p fandhe-silicon-contract --features backend-cuda,fault-injection,na
 cargo test -p fandhe-silicon-contract --features backend-cuda,fault-injection,native-blocking-wait,test-support --lib backend_cuda::readback_wait_device_tests -- --ignored
 ```
 
+## 完了の条件の確かめ（6/6）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-342。ポインタのみ）。
+
+時点のコミット: `e3ec8c93`。`docs/spec` の gitlink は `cde78db49d1c337fa259a155e2732faee18f492b`。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| 1 | 試験の宣言 | `readback_wait_device_tests` の module の中の `#[test]`・`#[ignore` の行の数（awk と `grep -c`） | `#[test]` が 2、`#[ignore` が 2 |
+| 2 | 試験の名前 | 試験の名前ごとの `git grep -n "fn <名前>" -- crates` | 下の出力 |
+| 3 | 試験の実行 | `cargo test -p fandhe-silicon-contract --features backend-cuda,fault-injection,native-blocking-wait,test-support --lib <絞り>`（絞りは `readback_marks_`・`readback_wait_device_tests`）、`cargo test -p fandhe-silicon-contract --test backend_cuda_unsafe_count` | `2 passed; 0 failed; 0 ignored`、`0 passed; 0 failed; 2 ignored`、`1 passed; 0 failed; 0 ignored` |
+| 4 | 依存 0・unsafe 0 | `git diff --stat 1c3d73b0..e3ec8c93 -- Cargo.lock deps-approved.toml Cargo.toml crates/contract/Cargo.toml crates/contract/tests/backend_cuda_unsafe_count.rs`、`make deps-check` | diff は出力なし、`make deps-check` は終了コード 0 |
+| 5 | 消した行 | `git diff --numstat 1c3d73b0..e3ec8c93 -- crates/contract/src/backend_cuda.rs` | 追加 409、削除 0 |
+| 6 | CI | `gh run view 47158838521 --json conclusion,headSha,jobs`（`e3ec8c93` の main の push の run）、`verify` のジョブのログの `readback_wait_device_tests`・`readback_marks` の行 | conclusion `success`、headSha `e3ec8c93914774150f162670592a983cf96bffd8`。`make verify (fmt + clippy + test)`・`make verify + build-profiles (macos-latest)`・`make deny (cargo-deny)` が `success`。ログの行は下の出力 |
+
+(4)・(5) の `1c3d73b0` は、5/6 の 1 つ前のコミット。
+
+(2) の出力。
+
+```text
+$ git grep -n "fn readback_marks_count_nested_readers_and_clear_on_drop" -- crates
+crates/contract/src/backend_cuda.rs:6904:    fn readback_marks_count_nested_readers_and_clear_on_drop() {
+$ git grep -n "fn readback_marks_report_only_marked_ids" -- crates
+crates/contract/src/backend_cuda.rs:6919:    fn readback_marks_report_only_marked_ids() {
+$ git grep -n "fn uploads_and_submits_using_a_buffer_under_download_blocking_are_rejected_and_change_nothing" -- crates
+crates/contract/src/backend_cuda.rs:7759:    fn uploads_and_submits_using_a_buffer_under_download_blocking_are_rejected_and_change_nothing()
+$ git grep -n "fn other_read_backs_of_a_buffer_under_download_blocking_are_not_rejected" -- crates
+crates/contract/src/backend_cuda.rs:7833:    fn other_read_backs_of_a_buffer_under_download_blocking_are_not_rejected() {
+```
+
+(3) の出力。
+
+```text
+running 2 tests
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 335 filtered out; finished in 0.00s
+
+running 2 tests
+test result: ok. 0 passed; 0 failed; 2 ignored; 0 measured; 335 filtered out; finished in 0.00s
+
+running 1 test
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+```
+
+(6) の出力（`gh run view 47158838521 --job 144440295089 --log | grep -E 'readback_(wait_device_tests|marks)' | sed 's/^.*Z //' | sort | uniq -c`）。
+
+```text
+      2 test backend_cuda::readback_wait_device_tests::other_read_backs_of_a_buffer_under_download_blocking_are_not_rejected ... ignored, requires a CUDA device
+      2 test backend_cuda::readback_wait_device_tests::uploads_and_submits_using_a_buffer_under_download_blocking_are_rejected_and_change_nothing ... ignored, requires a CUDA device
+      6 test backend_cuda::tests::readback_marks_count_nested_readers_and_clear_on_drop ... ok
+      6 test backend_cuda::tests::readback_marks_report_only_marked_ids ... ok
+```
+
 ## 段
 
 | 段 | 内容 | Issue |
@@ -192,3 +244,4 @@ cargo test -p fandhe-silicon-contract --features backend-cuda,fault-injection,na
 | 3/4 | device の要る試験 | #4445 |
 | 4/4 | 完了の条件の確かめ | #4446 |
 | 5/6 | 読み戻しの待ちの間の拒否 | #20800 |
+| 6/6 | 完了の条件の確かめ | #20801 |
