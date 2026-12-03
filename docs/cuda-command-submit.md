@@ -212,6 +212,46 @@ cargo test -p fandhe-silicon-contract --features backend-cuda,fault-injection,na
 
 1 件が `ignored` と数えられる。
 
+## 完了の条件の確かめ（7/7）
+
+記録の正は private spec 側にある（`TASK-604`。ポインタのみ）。
+
+時点のコミット: `0d781e51`。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| 1 | 試験の宣言 | `requested_dispatch_device_tests` の module の中の `#[test]`・`#[ignore` の行の数（awk と `grep -c`） | `#[test]` が 1、`#[ignore` が 1 |
+| 2 | 試験の名前 | `git grep -n "fn a_freed_input_of_a_gated_dispatch_is_held_and_the_output_matches_the_cpu_reference" -- crates` | 下の出力 |
+| 3 | device に触らない試験 | `cargo test -p fandhe-silicon-contract --features backend-cuda,fault-injection,native-blocking-wait,test-support --lib backend_cuda::requested_dispatch_device_tests`、`cargo test -p fandhe-silicon-contract --test backend_cuda_unsafe_count` | `0 passed; 0 failed; 1 ignored`、`1 passed; 0 failed; 0 ignored` |
+| 4 | 依存 0・unsafe 0 | `git diff --stat fbe325e2..0d781e51 -- Cargo.lock deps-approved.toml Cargo.toml crates/contract/Cargo.toml crates/contract/tests/backend_cuda_unsafe_count.rs`、`git diff fbe325e2..0d781e51 -- crates/contract/src/backend_cuda.rs` の追加行の `unsafe` の語の数、`make deps-check` | diff は出力なし、0 行、`make deps-check` は終了コード 0 |
+| 5 | 変えない本体 | `git diff --numstat fbe325e2..0d781e51 -- crates/contract/src/backend_cuda.rs` の 1・2 列目 | 追加 107、削除 0 |
+| 6 | CI | `gh run view 47130131165 --json status,conclusion,headSha,jobs`（`0d781e51` の main の push の run）、`verify` のジョブのログの `requested_dispatch_device_tests` の行 | conclusion `success`、headSha `0d781e51eb896e976b9826d970e3cbcd9c7b005e`。`make verify (fmt + clippy + test)`・`make verify + build-profiles (macos-latest)`・`make deny (cargo-deny)` が `success`。ログの行は下の出力 |
+
+(4)・(5) の `fbe325e2` は、6/7 の 1 つ前のコミット。
+
+(2) の出力。
+
+```text
+$ git grep -n "fn a_freed_input_of_a_gated_dispatch_is_held_and_the_output_matches_the_cpu_reference" -- crates
+crates/contract/src/backend_cuda.rs:13553:    fn a_freed_input_of_a_gated_dispatch_is_held_and_the_output_matches_the_cpu_reference() {
+```
+
+(3) の出力。
+
+```text
+running 1 test
+test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 332 filtered out; finished in 0.00s
+
+running 1 test
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+```
+
+(6) の出力（`gh run view 47130131165 --job 144337248643 --log | grep 'requested_dispatch_device_tests' | sed 's/^.*Z //' | sort | uniq -c`）。
+
+```text
+      2 test backend_cuda::requested_dispatch_device_tests::a_freed_input_of_a_gated_dispatch_is_held_and_the_output_matches_the_cpu_reference ... ignored, requires a CUDA device
+```
+
 ## 段
 
 | 段 | 内容 | Issue |
@@ -222,6 +262,7 @@ cargo test -p fandhe-silicon-contract --features backend-cuda,fault-injection,na
 | 4/5 | 投入の device の要る試験 | #5187 |
 | 5/5 | 完了の条件の確かめ | #5188 |
 | 6/7 | request で得た device の dispatch を含む投入の device の要る試験 | #20797 |
+| 7/7 | 完了の条件の確かめ | #20798 |
 
 ## 今の値の補い（base 788d89a）
 
