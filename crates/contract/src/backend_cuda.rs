@@ -13785,6 +13785,213 @@ mod requirement_dispatch_device_tests {
     }
 }
 
+/// CUDA の device に触る、device が持たない機能を使う入力のパイプラインの生成の試験（TASK-178）。
+/// 生成までを見て、作れたパイプラインは使わない。device の無い環境では流さない。
+#[cfg(test)]
+mod foreign_feature_device_tests {
+    use super::*;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    /// 各試験の上限。
+    const LIMIT: Duration = Duration::from_secs(30);
+
+    /// `sm_90a` の世代だけの命令。オペランドを持たない。
+    const FENCE: &str = "wgmma.fence.sync.aligned;";
+    /// 全部の target で使える、オペランドの無い命令。対の入力に使う。
+    const PLAIN: &str = "membar.cta;";
+
+    /// `body` を別のスレッドで流し、`LIMIT` を過ぎたら失敗とする。`body` の panic はそのまま送り直す。
+    fn within(body: impl FnOnce() + Send + 'static) {
+        let (sender, receiver) = mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            body();
+            let _ = sender.send(());
+        });
+        match receiver.recv_timeout(LIMIT) {
+            Ok(()) => {
+                let _ = handle.join();
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                if let Err(payload) = handle.join() {
+                    std::panic::resume_unwind(payload);
+                }
+                panic!("the test body ended without reporting");
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                panic!("the test body did not end within {LIMIT:?}")
+            }
+        }
+    }
+
+    fn device() -> CudaDevice {
+        open_device(DeviceRequest {
+            backend: BACKEND,
+            profile: Profile::ComputeOnly,
+            ownership: DeviceOwnership::ProductIndependent,
+        })
+        .expect("CUDA device")
+    }
+
+    /// パイプラインの表の件数と次の識別子。
+    fn pipelines_of(d: &CudaDevice) -> (usize, u64) {
+        let pipelines = d
+            .pipelines
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        (pipelines.map.len(), pipelines.next_id)
+    }
+
+    /// NVRTC の呼び出し口に入った回数と、パイプラインの生成が下位の呼び出しの前に数えた回数。
+    fn calls_of(d: &CudaDevice) -> (u64, u64) {
+        (
+            d.nvrtc_calls.load(Ordering::SeqCst),
+            d.pipeline_driver_calls.load(Ordering::SeqCst),
+        )
+    }
+
+    /// 空のカーネルを device の NVRTC の PTX にし、`.version ` の行と `.target ` の行を 1 つずつ返す。
+    /// device の NVRTC の呼び出し口を通らない。
+    fn own_header(d: &CudaDevice) -> (String, String) {
+        let mut options = compile_options(d.compute_capability).expect("options");
+        options.options.push("--frandom-seed=0x5eed".to_string());
+        let text = cudarc::nvrtc::compile_ptx_with_opts(
+            "extern \"C\" __global__ void probe() {}",
+            options,
+        )
+        .expect("NVRTC")
+        .to_src();
+        let line_of = |prefix: &str| {
+            text.lines()
+                .find(|line| line.starts_with(prefix))
+                .unwrap_or_else(|| panic!("no line starting with {prefix:?}"))
+                .to_string()
+        };
+        (line_of(".version "), line_of(".target "))
+    }
+
+    /// `instruction` を 1 つだけ持つ空のカーネルの PTX。
+    fn ptx(version_line: &str, target_line: &str, instruction: &str) -> String {
+        format!(
+            "{version_line}\n{target_line}\n.address_size 64\n.visible .entry probe()\n{{\n\t{instruction}\n\tret;\n}}\n"
+        )
+    }
+
+    /// `instruction` を 1 つだけ持つ空のカーネルの CUDA C。
+    fn cuda_c(instruction: &str) -> String {
+        format!("extern \"C\" __global__ void probe() {{ asm volatile(\"{instruction}\"); }}")
+    }
+
+    fn create(d: &CudaDevice, input: PipelineInput<'_>) -> Result<(), ContractError> {
+        d.create_pipeline(input, &BindingLayout::new(vec![]))
+            .map(|_| ())
+    }
+
+    /// `create` の前後の呼び出しの回数の差と結果を 1 行で出し、結果を返す。
+    fn attempt(d: &CudaDevice, name: &str, input: PipelineInput<'_>) -> Result<(), ContractError> {
+        let before = calls_of(d);
+        let result = create(d, input);
+        let after = calls_of(d);
+        println!(
+            "foreign-feature: input={name} result={} nvrtc-calls={} driver-calls={} error={}",
+            if result.is_ok() {
+                "created"
+            } else {
+                "rejected"
+            },
+            after.0 - before.0,
+            after.1 - before.1,
+            match &result {
+                Ok(()) => "none".to_string(),
+                Err(e) => format!("{e:?}"),
+            }
+        );
+        result
+    }
+
+    fn ptx_input(text: &str) -> PipelineInput<'_> {
+        PipelineInput::Ptx {
+            source: text,
+            entry_point: "probe",
+        }
+    }
+
+    fn cuda_c_input(text: &str) -> PipelineInput<'_> {
+        PipelineInput::CudaC {
+            source: text,
+            entry_point: "probe",
+        }
+    }
+
+    // ERR-63
+    /// `.target sm_90a` の PTX と、device 自身の `.target` の PTX の中の `wgmma.fence` は、`create_pipeline` が `Err` を返す。
+    /// 命令を `membar.cta` に替えた PTX は作れ、`Err` の後も表と `is_lost()` は変わらない。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn ptx_that_uses_a_feature_of_another_generation_is_not_created() {
+        within(|| {
+            let d = device();
+            assert_ne!(
+                d.compute_capability.0, 9,
+                "this test needs a device outside compute capability 9.x"
+            );
+            let own = own_header(&d);
+            let plain_other = ptx(".version 8.0", ".target sm_90", PLAIN);
+            let plain_own = ptx(&own.0, &own.1, PLAIN);
+            assert_eq!(create(&d, ptx_input(&plain_other)), Ok(()));
+            assert_eq!(create(&d, ptx_input(&plain_own)), Ok(()));
+            let before = pipelines_of(&d);
+            let fence_other = ptx(".version 8.0", ".target sm_90a", FENCE);
+            let fence_own = ptx(&own.0, &own.1, FENCE);
+            let results = vec![
+                (
+                    "ptx-other-target",
+                    attempt(&d, "ptx-other-target", ptx_input(&fence_other)),
+                ),
+                (
+                    "ptx-own-target",
+                    attempt(&d, "ptx-own-target", ptx_input(&fence_own)),
+                ),
+            ];
+            for (name, result) in &results {
+                assert!(result.is_err(), "{name} was created");
+            }
+            let after = pipelines_of(&d);
+            assert_eq!(after, before);
+            assert!(!d.is_lost());
+            assert_eq!(create(&d, ptx_input(&plain_other)), Ok(()));
+            assert_eq!(create(&d, ptx_input(&plain_own)), Ok(()));
+        });
+    }
+
+    // ERR-63
+    /// `asm volatile` の中の `wgmma.fence` を持つ CUDA C は、`create_pipeline` が `Err` を返す。
+    /// 命令を `membar.cta` に替えた CUDA C は作れ、`Err` の後も表と `is_lost()` は変わらない。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn cuda_c_that_uses_a_feature_of_another_generation_is_not_created() {
+        within(|| {
+            let d = device();
+            assert_ne!(
+                d.compute_capability.0, 9,
+                "this test needs a device outside compute capability 9.x"
+            );
+            let plain = cuda_c(PLAIN);
+            assert_eq!(create(&d, cuda_c_input(&plain)), Ok(()));
+            let before = pipelines_of(&d);
+            let fence = cuda_c(FENCE);
+            let results = vec![("cuda-c", attempt(&d, "cuda-c", cuda_c_input(&fence)))];
+            for (name, result) in &results {
+                assert!(result.is_err(), "{name} was created");
+            }
+            let after = pipelines_of(&d);
+            assert_eq!(after, before);
+            assert!(!d.is_lost());
+            assert_eq!(create(&d, cuda_c_input(&plain)), Ok(()));
+        });
+    }
+}
+
 /// CUDA の device に触る、明示の破棄と理由を指定した模擬のロストで通知に届く理由の試験（TASK-293 のポインタ）。
 /// device の無い環境では流さない。
 #[cfg(all(test, feature = "fault-injection"))]
