@@ -1,7 +1,7 @@
 # 上の層の検査（TASK-15）の所在と現状の事実
 
 上の層の crate（`crates/upper`）と測定の workspace（`measure/`）に、4 つの検査を当てるスクリプトについて、本リポのスクリプトとテストから説明できる振る舞いを記録する。
-記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-15。関連: BUILD-56・BUILD-57・BUILD-58・TASK-6。ポインタのみ）。spec の本文・決定の内容は転記しない（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）。
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-15。関連: TASK-6。ポインタのみ）。spec の本文・決定の内容は転記しない（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）。
 
 ## 所在
 

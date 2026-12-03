@@ -1,7 +1,7 @@
 # ±0 の扱いと Top-k の規則の確かめ（TASK-976）の所在と現状の事実
 
 ±0 と Top-k の比べについて、本リポのコードと公開テストから説明できる現状を記録する。
-記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-976、対象ビヘイビアは `docs/spec/04-behavior/backend-parity.md` の PARITY-4・PARITY-6。ポインタのみ）。spec の本文・値・規則は転記しない（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）。
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-976。ポインタのみ）。spec の本文・値・規則は転記しない（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）。
 
 ## 記録の所在
 
@@ -34,7 +34,7 @@ submodule（`docs/spec`）が指している版は `git ls-tree origin/main docs
 
 ## (1) の確かめ（TASK-976 の 2/6）
 
-対応する項目は PARITY-4（ポインタのみ）。テストは `crates/core/tests/parity_signed_zero_topk.rs`。比べの側に絞り、参照の並び自体は既存の `positive_zero_precedes_negative_zero` が持つ。
+対応するタスクは TASK-976（ポインタのみ）。テストは `crates/core/tests/parity_signed_zero_topk.rs`。比べの側に絞り、参照の並び自体は既存の `positive_zero_precedes_negative_zero` が持つ。
 
 | 振る舞い | テスト |
 | -------- | ------ |
@@ -49,7 +49,7 @@ submodule（`docs/spec`）が指している版は `git ls-tree origin/main docs
 
 ## (2) の確かめ（TASK-976 の 3/6）
 
-対応する項目は PARITY-6（ポインタのみ）。テストは同じ `crates/core/tests/parity_signed_zero_topk.rs`。入力は手書きの小さな列で、各テストは先に参照の並びを手計算の期待と照らしてから比べる。
+対応するタスクは TASK-976（ポインタのみ）。テストは同じ `crates/core/tests/parity_signed_zero_topk.rs`。入力は手書きの小さな列で、各テストは先に参照の並びを手計算の期待と照らしてから比べる。
 
 | 振る舞い | テスト |
 | -------- | ------ |
@@ -63,7 +63,7 @@ submodule（`docs/spec`）が指している版は `git ls-tree origin/main docs
 | 同点・有限でない値・±0 を混ぜた入力で、k が有限の件数より小さい場合と大きい場合の両方が位置ごとに比べられる | `mixed_input_with_ties_non_finite_and_signed_zeros` |
 | テスト内の独立した選び方の結果が、同じスコア列への参照と一致する | `independent_selection_over_same_scores_equals_reference` |
 
-- 比べる相手は同じスコア列から作った `reference_topk_f32` の出力。全量 readback の出力どうしの比べはこの試験の対象外（PARITY-13 のポインタのみ）
+- 比べる相手は同じスコア列から作った `reference_topk_f32` の出力。全量 readback の出力どうしの比べはこの試験の対象外
 - 本リポは埋める値を定めない。テストは候補の値で、どれでも同じビット規則で比べられることを確かめる
 - 参照は k 件にそろえない。長さをそろえるのは呼び出し側（テストでは補助関数 `pad_to_k`）
 
@@ -71,7 +71,7 @@ submodule（`docs/spec`）が指している版は `git ls-tree origin/main docs
 
 ## 追加の入力の確かめ（TASK-976 の 4/6）
 
-対応する項目は PARITY-4・PARITY-6（ポインタのみ）。入力は `crates/core/src/parity/topk_inputs.rs` に名前付きの定数として置き、テストは同じ `crates/core/tests/parity_signed_zero_topk.rs`。期待の並びは規則から手で計算した値で、テストが `reference_topk_f32` と照らす。
+対応するタスクは TASK-976（ポインタのみ）。入力は `crates/core/src/parity/topk_inputs.rs` に名前付きの定数として置き、テストは同じ `crates/core/tests/parity_signed_zero_topk.rs`。期待の並びは規則から手で計算した値で、テストが `reference_topk_f32` と照らす。
 
 | 定数 | 入力が持つ形 | テスト |
 | ---- | ------------ | ------ |
@@ -97,7 +97,7 @@ submodule（`docs/spec`）が指している版は `git ls-tree origin/main docs
 | A2 | 既存の Top-k の試験 | 同 `--test parity_topk` | `15 passed; 0 failed; 0 ignored` |
 | A3 | (1) の期待（2/6） | A1 の出力で 2/6 の節の 6 本が `ok` | 6 本とも `ok` |
 | A4 | (2) の期待（3/6・4/6） | A1 の出力で 3/6 の節の 9 本と 4/6 の節の 6 本が `ok` | 15 本とも `ok` |
-| A5 | 比べる相手の明記 | `grep -n 'PARITY-13' crates/core/tests/parity_signed_zero_topk.rs docs/parity-signed-zero-topk.md` | 試験ファイルの `//!` と (2) の節の両方に在る。同じスコア列への参照と比べる `independent_selection_over_same_scores_equals_reference`・`independent_selection_agrees_on_every_additional_input` は `ok` |
+| A5 | 比べる相手の明記 | `grep -n 'readback' crates/core/tests/parity_signed_zero_topk.rs docs/parity-signed-zero-topk.md` | 試験ファイルの `//!` と (2) の節の両方に在る。同じスコア列への参照と比べる `independent_selection_over_same_scores_equals_reference`・`independent_selection_agrees_on_every_additional_input` は `ok` |
 | A6 | 別 crate からの利用 | `make build-profiles` | 終了コード 0 |
 | A7 | main の CI | 両試験ファイルを含む、base の push run の `make verify (fmt + clippy + test)` ジョブの step | `make verify` の conclusion は success |
 | D | 品質ゲート | `make check`・`make verify`・`make deny`・`make deps-check`・`make build-profiles` | すべて終了コード 0。`make verify` の出力に両試験ファイルの実行が出る |
@@ -106,8 +106,8 @@ submodule（`docs/spec`）が指している版は `git ls-tree origin/main docs
 
 | 成果物 | 本書の節 | テスト |
 | ------ | -------- | ------ |
-| 成果物の 1 つ目（項目ごとの試験）の (1)（PARITY-4 のポインタ） | 「(1) の確かめ（2/6）」 | `parity_signed_zero_topk.rs` の 2/6 の 6 本 |
-| 成果物の 1 つ目の (2)（PARITY-6 のポインタ） | 「(2) の確かめ（3/6）」 | 同ファイルの 3/6 の 9 本 |
+| 成果物の 1 つ目（項目ごとの試験）の (1) | 「(1) の確かめ（2/6）」 | `parity_signed_zero_topk.rs` の 2/6 の 6 本 |
+| 成果物の 1 つ目の (2) | 「(2) の確かめ（3/6）」 | 同ファイルの 3/6 の 9 本 |
 | 成果物の 2 つ目（追加の入力） | 「追加の入力の確かめ（4/6）」 | `crates/core/src/parity/topk_inputs.rs` の定数と、同ファイルの 4/6 の 6 本 |
 
 完了の条件の正は private spec 側の記録に従う（ポインタのみ。`docs/spec/05-tasks.md` の TASK-976）。

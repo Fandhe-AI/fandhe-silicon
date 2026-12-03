@@ -20,8 +20,8 @@ wasm32 向けの feature の組で、呼べない呼び出しがコンパイル�
 
 ### wasm32 の組
 
-`scripts/build-profiles.sh` の `WASM_SETS` のうち、背後実装の feature を含まない行（行末の注記で 1 行に決まる。下の確かめ方の `grep` で出る行）の引用符の中身を組とする。本体は `build-profiles.sh` を読むだけで、
-実行も source もしない。確かめ方: `grep -n '# spec BUILD-19' scripts/build-profiles.sh`。
+`scripts/build-profiles.sh` の `WASM_SETS` のうち、背後実装の feature を含まない行（`WASM_SETS=(` の次の行。下の確かめ方の `grep` で出る 2 行目）の引用符の中身を組とする。本体は `build-profiles.sh` を読むだけで、
+実行も source もしない。確かめ方: `grep -n -A1 '^WASM_SETS=(' scripts/build-profiles.sh | sed 's/ *#.*//'`。
 
 ### 試験の行
 
@@ -122,7 +122,7 @@ PR の CI の run `41414895973`（`fac357a`）の `make deny (cargo-deny)` の `
 | ------ | -------- | ---- |
 | (1) 5 つの試験が記録の行と最終行を出す | `make wasm-compile-probe-check` | 下の (1) のブロック |
 | (2) ゲートを開けた 2 つの試験が通る | 同上 | 下の (2) のブロック |
-| (3) 検査が使う feature の組と、wasm 側に `native-blocking-wait` の記述が無いこと | `grep -n '# spec BUILD-19' scripts/build-profiles.sh` と `git grep -c native-blocking-wait -- crates/wasm-abi wasm; echo "rc=$?"` | 下の (3) のブロック |
+| (3) 検査が使う feature の組と、wasm 側に `native-blocking-wait` の記述が無いこと | `scripts/build-profiles.sh` の `WASM_SETS` の、背後実装の feature を含まない行を `grep -n` で出す（行末の注記で 1 行に決まる。注記は記録に写さない） と `git grep -c native-blocking-wait -- crates/wasm-abi wasm; echo "rc=$?"` | 下の (3) のブロック |
 | (4) 回帰テスト | `make test-wasm-compile-probe-check` | 下の (4) のブロック |
 | (5) main の push の CI | `gh run view --job <job> -R Fandhe-AI/fandhe-silicon --log` を `record: probe=`・`wasm-compile-probe-check: `・`test-wasm-compile-probe-check: ` で絞る | 下の (5) のブロック |
 | (6) ゲートの型の所在 | `grep -n 'DownloadBlockingGate\|WaitBlockingGate\|NonBlockingReadbackGate' crates/contract/src/cfg_gate_doctest.rs` | 下の (6) のブロック（TASK-233 の試験。[feature-gate-compile-check.md](feature-gate-compile-check.md)） |
@@ -155,9 +155,11 @@ record: probe=wait_blocking_gate_open target=wasm32-unknown-unknown features=con
 (3)
 
 ```text
-52:  "contract-core,cpu-isa,cpu-ops"                 # spec BUILD-19
+52:  "contract-core,cpu-isa,cpu-ops"
 rc=1
 ```
+
+記録した時の出力。行末の注記は省いた（行番号は記録した時の base の値）。今の `scripts/build-profiles.sh` では、確かめ方の `grep` は `WASM_SETS=(` の行と、その次の組の行の 2 行を出す。
 
 `git grep -c` の出力は無く、終了コードは 1。
 

@@ -1,6 +1,6 @@
 # 引数の宣言の C4〜C8 の検査
 
-TASK-421 の 1/4〜4/4（BIND-35〜BIND-37、ART-67・ART-68・ART-85 のポインタ）、TASK-423 の 1/4〜4/4（BIND-42〜BIND-44、ART-84・ART-64・ART-65 のポインタ）、TASK-425 の 1/4〜4/4（BIND-58・BIND-59 のポインタ）、TASK-2952 の 1/2・2/2（BIND-38・BIND-39・BIND-41 のポインタ）、TASK-424 の 1/2・2/2（BIND-40・BIND-57 のポインタ）、TASK-476（ART-90・ART-92 のポインタ）、TASK-2951 の 1/2・2/2（COVL-8・ART-64・ART-65・ART-67・ART-68・ART-84・ART-85 のポインタ）。private spec の本文は写さない。
+TASK-421 の 1/4〜4/4、TASK-423 の 1/4〜4/4、TASK-425 の 1/4〜4/4、TASK-2952 の 1/2・2/2、TASK-424 の 1/2・2/2、TASK-476、TASK-2951 の 1/2・2/2。private spec の本文は写さない。
 
 ## 所在
 
@@ -56,7 +56,7 @@ make verify
 
 ## 完了の条件の確かめ（4/4）（TASK-421。以下は当時の base の記録）
 
-4/4（#4744）で記録した。本リポで観測できる事実だけを書く（ポインタ: `docs/spec/05-tasks.md` の TASK-421。関連: BIND-35〜BIND-37）。GPU の実機なしで、末尾の base で実行した値。件数は実測。完了の条件の正は private spec 側の記録に従う（ポインタのみ）。
+4/4（#4744）で記録した。本リポで観測できる事実だけを書く（ポインタ: `docs/spec/05-tasks.md` の TASK-421）。GPU の実機なしで、末尾の base で実行した値。件数は実測。完了の条件の正は private spec 側の記録に従う（ポインタのみ）。
 
 | # | 確かめる項目 | 方法 | 結果 |
 | - | ------------ | ---- | ---- |
@@ -68,13 +68,13 @@ make verify
 | A6 | base の CI | `gh run list`（base の push の run、ID 39149201126） | 成功（success、完了済み） |
 | D | 品質ゲート | `make check`・`make verify`・`make deny`・`make deps-check` | すべて終了コード 0 |
 
-ビヘイビア ID と試験の対応（関数名）:
+検査と試験の対応（関数名）:
 
-| ID | 試験 |
-| -- | ---- |
-| BIND-35 | `c8_zero_length_shape_is_rejected`・`c8_gemm_zero_dimension_is_rejected` |
-| BIND-36 | `c8_u64_overflow_in_byte_calculation_is_rejected` |
-| BIND-37 | `c8_exceeds_max_buffer_bytes_is_rejected_without_allocating`・`c8_within_max_buffer_bytes_is_accepted` |
+| 検査 | 試験 |
+| ---- | ---- |
+| C8 の零の長さ | `c8_zero_length_shape_is_rejected`・`c8_gemm_zero_dimension_is_rejected` |
+| C8 のあふれ | `c8_u64_overflow_in_byte_calculation_is_rejected` |
+| C8 の上限 | `c8_exceeds_max_buffer_bytes_is_rejected_without_allocating`・`c8_within_max_buffer_bytes_is_accepted` |
 
 試験が照合するのは `InvalidArgument` の variant と、文言の先頭 `C8` まで。
 
@@ -89,7 +89,7 @@ make verify
 
 ## 完了の条件の確かめ（4/4）（TASK-423。以下は当時の base の記録）
 
-4/4（#4750）で記録した。本リポで観測できる事実だけを書く（ポインタ: `docs/spec/05-tasks.md` の TASK-423。関連: BIND-42〜BIND-44）。GPU の実機なしで、末尾の base で実行した値。件数は実測。完了の条件の正は private spec 側の記録に従う（ポインタのみ）。
+4/4（#4750）で記録した。本リポで観測できる事実だけを書く（ポインタ: `docs/spec/05-tasks.md` の TASK-423）。GPU の実機なしで、末尾の base で実行した値。件数は実測。完了の条件の正は private spec 側の記録に従う（ポインタのみ）。
 
 | # | 確かめる項目 | 方法 | 結果 |
 | - | ------------ | ---- | ---- |
@@ -101,13 +101,13 @@ make verify
 | B6 | base の CI | `gh run list`（base の push の run、ID 39161164298） | 成功（success、完了済み） |
 | D | 品質ゲート | `make check`・`make verify`・`make deny`・`make deps-check` | すべて終了コード 0 |
 
-ビヘイビア ID と試験の対応（関数名）:
+検査と試験の対応（関数名）:
 
-| ID | 試験 |
-| -- | ---- |
-| BIND-42 | `c4_buffer_capacity_exceeded_is_rejected`・`c4_buffer_capacity_sufficient_is_accepted` |
-| BIND-43 | `c5_alignment_violation_is_rejected`・`c5_alignment_satisfied_is_accepted` |
-| BIND-44 | `c6_constant_size_mismatch_is_rejected`・`c6_constant_size_match_is_accepted` |
+| 検査 | 試験 |
+| ---- | ---- |
+| C4 | `c4_buffer_capacity_exceeded_is_rejected`・`c4_buffer_capacity_sufficient_is_accepted` |
+| C5 | `c5_alignment_violation_is_rejected`・`c5_alignment_satisfied_is_accepted` |
+| C6 | `c6_constant_size_mismatch_is_rejected`・`c6_constant_size_match_is_accepted` |
 
 試験が照合するのは `InvalidArgument` の variant と、文言の先頭 `C4`・`C5`・`C6` まで。
 
@@ -122,7 +122,7 @@ make verify
 
 ## 現状と前提の確認（1/4）（TASK-425）
 
-TASK-425（ポインタ: `docs/spec/05-tasks.md`。関連: BIND-58・BIND-59）の 1/4（#4753）で、本リポのコードと公開テストから観測できる事実だけを記録した。前提・完了の条件の正は private spec 側の記録に従う（ポインタのみ）。コードは変えていない。
+TASK-425（ポインタ: `docs/spec/05-tasks.md`）の 1/4（#4753）で、本リポのコードと公開テストから観測できる事実だけを記録した。前提・完了の条件の正は private spec 側の記録に従う（ポインタのみ）。コードは変えていない。
 
 ### 前提
 
@@ -157,7 +157,7 @@ TASK-425（ポインタ: `docs/spec/05-tasks.md`。関連: BIND-58・BIND-59）�
 
 ## C4 の容量不明・offset の試験（2/4）（TASK-425）
 
-TASK-425（関連: BIND-58）の 2/4（#4754）で、`crates/core/tests/execution_dispatch_check.rs` に C4 の統合テストを足した。実装（`dispatch_check.rs`）は変えていない。試験の宣言は alignment 4 で、流す offset（0・4・16・1,000・2,000）はすべて 4 の倍数なので C5 には当たらない。
+TASK-425 の 2/4（#4754）で、`crates/core/tests/execution_dispatch_check.rs` に C4 の統合テストを足した。実装（`dispatch_check.rs`）は変えていない。試験の宣言は alignment 4 で、流す offset（0・4・16・1,000・2,000）はすべて 4 の倍数なので C5 には当たらない。
 
 | 関数 | 流す入力 | 結果 |
 | ---- | -------- | ---- |
@@ -166,7 +166,7 @@ TASK-425（関連: BIND-58）の 2/4（#4754）で、`crates/core/tests/executio
 | `c4_offset_reduces_remaining_capacity` | 容量 16、offset 0・4・16・1,000・2,000 | 残り 16・12・0・0・0。残りちょうどは通り、1 要素多いと `C4`。残り 0 では F32 `[1]`・Bool `[]` とも `C4` |
 | `c4_large_offset_subtracts_from_known_capacity` | 容量 4,096、offset 1,000・2,000 | 残り 3,096・2,096。残りちょうど（F32 `[774]`・`[524]`）は通り、1 要素多いと `C4` |
 
-実行の結果: `cargo test -p fandhe-silicon-core --test execution_dispatch_check` は 15 件が通る（`c4_` で始まる関数は 2 から 6 になった）。対応: BIND-58（ポインタのみ）。
+実行の結果: `cargo test -p fandhe-silicon-core --test execution_dispatch_check` は 15 件が通る（`c4_` で始まる関数は 2 から 6 になった）。
 
 範囲の外: alignment 0 の入力は 3/4（#4755）、完了の条件の確かめは 4/4（#4756）。
 
@@ -174,18 +174,18 @@ TASK-425（関連: BIND-58）の 2/4（#4754）で、`crates/core/tests/executio
 
 ## alignment 0 の C5 の試験（3/4）（TASK-425）
 
-TASK-425（関連: BIND-59）の 3/4（#4755）で、`crates/core/tests/execution_dispatch_check.rs` に alignment 0 の統合テストを足した。実装（`dispatch_check.rs`）は変えていない。本節は 4/4（#4756）で記録した。
+TASK-425 の 3/4（#4755）で、`crates/core/tests/execution_dispatch_check.rs` に alignment 0 の統合テストを足した。実装（`dispatch_check.rs`）は変えていない。本節は 4/4（#4756）で記録した。
 
 | 関数 | 流す入力 | 結果 |
 | ---- | -------- | ---- |
 | `c5_zero_alignment_with_nonzero_offset_is_accepted` | alignment 0、offset 4・16・1,000・2,000 | すべて通る。対照の alignment 16 は offset 4・1,000 で `C5` |
 | `c5_zero_alignment_still_applies_other_checks` | alignment 0・F32 `[4]`・offset 4 で容量 16 と 20。U32 `[3]` の定数 8 バイトと 12 バイト | 容量 16 は `C4` で拒否、容量 20 は通る。定数は 8 バイトなら `C6` で拒否、12 バイトなら通る |
 
-対応: BIND-59（ポインタのみ）。確かめた base は `9a634f0`。
+確かめた base は `9a634f0`。
 
 ## 完了の条件の確かめ（4/4）（TASK-425。以下は当時の base の記録）
 
-4/4（#4756）で記録した。本リポで観測できる事実だけを書く（ポインタ: `docs/spec/05-tasks.md` の TASK-425。関連: BIND-58・BIND-59）。GPU の実機なしで、末尾の base で実行した値。件数は実測。完了の条件の正は private spec 側の記録に従う（ポインタのみ）。
+4/4（#4756）で記録した。本リポで観測できる事実だけを書く（ポインタ: `docs/spec/05-tasks.md` の TASK-425）。GPU の実機なしで、末尾の base で実行した値。件数は実測。完了の条件の正は private spec 側の記録に従う（ポインタのみ）。
 
 | # | 確かめる項目 | 方法 | 結果 |
 | - | ------------ | ---- | ---- |
@@ -197,12 +197,12 @@ TASK-425（関連: BIND-59）の 3/4（#4755）で、`crates/core/tests/executio
 | E6 | base の CI | `gh run list`（base の push の run、ID 39166382577） | 記録時点は in_progress。直前の 3/4 の commit `9a634f0` の run（ID 39166321519）は success |
 | D | 品質ゲート | `make check`・`make verify`・`make deny`・`make deps-check` | すべて終了コード 0 |
 
-ビヘイビア ID と試験の対応（関数名）:
+検査と試験の対応（関数名）:
 
-| ID | 試験 |
-| -- | ---- |
-| BIND-58 | `c4_unknown_capacity_is_not_checked`・`c4_unknown_capacity_binding_is_skipped_per_binding`・`c4_offset_reduces_remaining_capacity`・`c4_large_offset_subtracts_from_known_capacity` |
-| BIND-59 | `c5_zero_alignment_with_nonzero_offset_is_accepted`・`c5_zero_alignment_still_applies_other_checks` |
+| 検査 | 試験 |
+| ---- | ---- |
+| C4 の容量不明と offset | `c4_unknown_capacity_is_not_checked`・`c4_unknown_capacity_binding_is_skipped_per_binding`・`c4_offset_reduces_remaining_capacity`・`c4_large_offset_subtracts_from_known_capacity` |
+| C5 の alignment 0 | `c5_zero_alignment_with_nonzero_offset_is_accepted`・`c5_zero_alignment_still_applies_other_checks` |
 
 試験が照合するのは `Ok(())` と、`InvalidArgument` の variant・文言の先頭 `C4`・`C5`・`C6` まで。
 
@@ -217,7 +217,7 @@ TASK-425（関連: BIND-59）の 3/4（#4755）で、`crates/core/tests/executio
 
 ## C7 の実装（1/2）（TASK-2952）
 
-TASK-2952（ポインタ: `docs/spec/05-tasks.md`。関連: BIND-38・BIND-39・BIND-41）の 1/2 で、`dispatch_check.rs` に C7 を足した。公開面は増やしていない。
+TASK-2952（ポインタ: `docs/spec/05-tasks.md`）の 1/2 で、`dispatch_check.rs` に C7 を足した。公開面は増やしていない。
 
 | 関数 | 流す入力 | 結果 |
 | ---- | -------- | ---- |
@@ -240,7 +240,7 @@ TASK-2952（ポインタ: `docs/spec/05-tasks.md`。関連: BIND-38・BIND-39・
 
 ## 完了の条件の確かめ（2/2）（TASK-2952。以下は当時の base の記録）
 
-2/2（#7330）で記録した。本リポで観測できる事実だけを書く（ポインタ: `docs/spec/05-tasks.md` の TASK-2952。関連: BIND-38・BIND-39・BIND-41）。GPU の実機なしで、末尾の base で実行した値。件数は実測。完了の条件の正は private spec 側の記録に従う（ポインタのみ）。
+2/2（#7330）で記録した。本リポで観測できる事実だけを書く（ポインタ: `docs/spec/05-tasks.md` の TASK-2952）。GPU の実機なしで、末尾の base で実行した値。件数は実測。完了の条件の正は private spec 側の記録に従う（ポインタのみ）。
 
 | # | 確かめる項目 | 方法 | 結果 |
 | - | ------------ | ---- | ---- |
@@ -252,13 +252,13 @@ TASK-2952（ポインタ: `docs/spec/05-tasks.md`。関連: BIND-38・BIND-39・
 | F6 | base の CI | `gh run list`（base の push の run、ID 39451518781） | 記録時点は in_progress。直前の commit `c68234f` の run（ID 39451182182）は success |
 | D | 品質ゲート | `make check`・`make verify`・`make deny`・`make deps-check` | すべて終了コード 0 |
 
-ビヘイビア ID と試験の対応（関数名）:
+検査と試験の対応（関数名）:
 
-| ID | 試験 |
-| -- | ---- |
-| BIND-38 | `c7_undeclared_slot_in_bindings_is_rejected` |
-| BIND-39 | `c7_duplicate_slot_in_bindings_is_rejected` |
-| BIND-41 | `c7_duplicate_slot_in_consts_is_rejected` |
+| 検査 | 試験 |
+| ---- | ---- |
+| C7 の bindings の未宣言 | `c7_undeclared_slot_in_bindings_is_rejected` |
+| C7 の bindings の重複 | `c7_duplicate_slot_in_bindings_is_rejected` |
+| C7 の consts の重複 | `c7_duplicate_slot_in_consts_is_rejected` |
 
 試験が照合するのは `Ok(())` と、`InvalidArgument` の variant・文言の先頭 `C7` まで。
 
@@ -273,7 +273,7 @@ TASK-2952（ポインタ: `docs/spec/05-tasks.md`。関連: BIND-38・BIND-39・
 
 ## 定数の C7 の試験（1/2）（TASK-424）
 
-TASK-424（ポインタ: `docs/spec/05-tasks.md`。関連: BIND-40・BIND-57）の 1/2（#4751）で、`crates/core/tests/execution_dispatch_check.rs` に定数の C7 の統合テストを足した。実装（`dispatch_check.rs`）は変えていない。宣言は slot 0・1（F32、shape `[1]`、alignment 4）で、容量は不明（C4 を判定しない）、offset は 0、定数は 4 バイトなので、拒否の原因は `slot` だけになる。
+TASK-424（ポインタ: `docs/spec/05-tasks.md`）の 1/2（#4751）で、`crates/core/tests/execution_dispatch_check.rs` に定数の C7 の統合テストを足した。実装（`dispatch_check.rs`）は変えていない。宣言は slot 0・1（F32、shape `[1]`、alignment 4）で、容量は不明（C4 を判定しない）、offset は 0、定数は 4 バイトなので、拒否の原因は `slot` だけになる。
 
 | 関数 | 流す入力 | 結果 |
 | ---- | -------- | ---- |
@@ -295,7 +295,7 @@ TASK-424（ポインタ: `docs/spec/05-tasks.md`。関連: BIND-40・BIND-57）�
 
 ## 完了の条件の確かめ（2/2）（TASK-424。以下は当時の base の記録）
 
-2/2（#4752）で記録した。本リポで観測できる事実だけを書く（ポインタ: `docs/spec/05-tasks.md` の TASK-424。関連: BIND-40・BIND-57）。GPU の実機なしで、末尾の base で実行した値。件数は実測。完了の条件の正は private spec 側の記録に従う（ポインタのみ）。
+2/2（#4752）で記録した。本リポで観測できる事実だけを書く（ポインタ: `docs/spec/05-tasks.md` の TASK-424）。GPU の実機なしで、末尾の base で実行した値。件数は実測。完了の条件の正は private spec 側の記録に従う（ポインタのみ）。
 
 | # | 確かめる項目 | 方法 | 結果 |
 | - | ------------ | ---- | ---- |
@@ -307,12 +307,12 @@ TASK-424（ポインタ: `docs/spec/05-tasks.md`。関連: BIND-40・BIND-57）�
 | G6 | base の CI | `gh run list`（base の push の run、ID 39462928113） | 記録時点は in_progress。直前の commit `0f5507d` の run（ID 39461789062）は success |
 | D | 品質ゲート | `make check`・`make verify`・`make deny`・`make deps-check` | すべて終了コード 0 |
 
-ビヘイビア ID と試験の対応（関数名）:
+検査と試験の対応（関数名）:
 
-| ID | 試験 |
-| -- | ---- |
-| BIND-40 | `c7_undeclared_slot_in_consts_is_rejected` |
-| BIND-57 | `c7_const_slot_overlapping_binding_slot_is_rejected` |
+| 検査 | 試験 |
+| ---- | ---- |
+| C7 の consts の未宣言 | `c7_undeclared_slot_in_consts_is_rejected` |
+| C7 の consts と bindings の重なり | `c7_const_slot_overlapping_binding_slot_is_rejected` |
 
 試験が照合するのは `Ok(())` と、`InvalidArgument` の variant・文言の先頭 `C7` まで。観測した文言の全体は上の「定数の C7 の試験（1/2）」の節にある。
 
@@ -333,7 +333,7 @@ TASK-424（ポインタ: `docs/spec/05-tasks.md`。関連: BIND-40・BIND-57）�
 
 ## 完了の条件の確かめ（2/2）（TASK-2951。以下は当時の base の記録）
 
-2/2（#7324）で記録した。本リポで観測できる事実だけを書く（ポインタ: `docs/spec/05-tasks.md` の TASK-2951。関連: COVL-8・ART-64・ART-65・ART-67・ART-68・ART-84・ART-85）。GPU の実機なしで、末尾の base で実行した値。件数は実測。完了の条件の正は private spec 側の記録に従う（ポインタのみ）。
+2/2（#7324）で記録した。本リポで観測できる事実だけを書く（ポインタ: `docs/spec/05-tasks.md` の TASK-2951）。GPU の実機なしで、末尾の base で実行した値。件数は実測。完了の条件の正は private spec 側の記録に従う（ポインタのみ）。
 
 | # | 確かめる項目 | 方法 | 結果 |
 | - | ------------ | ---- | ---- |
@@ -366,7 +366,7 @@ TASK-424（ポインタ: `docs/spec/05-tasks.md`。関連: BIND-40・BIND-57）�
 
 ## C7 の定数の文言と alignment の値の試験（TASK-476）
 
-ART-90・ART-92 のポインタ。実装（`crates/core/src`）は変えず、統合テストを 2 件足した。照合の結果と完了の条件の正は private spec 側の記録に従う（ポインタのみ）。
+TASK-476 の作業。実装（`crates/core/src`）は変えず、統合テストを 2 件足した。照合の結果と完了の条件の正は private spec 側の記録に従う（ポインタのみ）。
 
 | 試験 | 入力 | 結果 |
 | ---- | ---- | ---- |

@@ -1,7 +1,7 @@
 # 比較基準の wgpu の置き場（TASK-7）の所在と現状の事実
 
 比較基準の wgpu を基盤の外の別 workspace に置く仕組みについて、本リポのファイルと検査から説明できる事実を記録する。
-記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-7。関連: AC-2・BUILD-50・D-18。ポインタのみ）。spec の本文・値は転記しない（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）。
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-7。関連: AC-2・D-18。ポインタのみ）。spec の本文・値は転記しない（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）。
 版の値は、本リポの `baseline-wgpu/` の manifest・`Cargo.lock` から取ったものだけを書く。
 
 ## 製品 workspace を守る仕組み

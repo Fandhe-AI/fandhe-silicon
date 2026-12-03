@@ -1,6 +1,6 @@
 # WebGPU の口に当たる能力の問合せの行の所在と現状の事実（TASK-155）
 
-本リポのコードと公開テストから観測できる事実だけを記録する。記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-155。対象: DEV-35・DEV-36。ポインタのみ）。
+本リポのコードと公開テストから観測できる事実だけを記録する。記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-155。ポインタのみ）。
 
 ## 所在
 
@@ -14,7 +14,7 @@
 
 ## 対応するテスト
 
-`crates/core/tests/capability_webgpu_ports.rs`（`cargo test -p fandhe-silicon-core --features test-support --test capability_webgpu_ports`）。DEV-35 と DEV-36 の名前の付いたテストが、鍵と値、共通の規則（`check_query`）の通過、行の欠落（`S0`）・理由違い・根拠付き・`query` と `query_ex` の食い違い（違反の中身を含む）・`query` だけ `Unsupported` を返す実装の拒否を確かめる。
+`crates/core/tests/capability_webgpu_ports.rs`（`cargo test -p fandhe-silicon-core --features test-support --test capability_webgpu_ports`）。行ごとのテストが、鍵と値、共通の規則（`check_query`）の通過、行の欠落（`S0`）・理由違い・根拠付き・`query` と `query_ex` の食い違い（違反の中身を含む）・`query` だけ `Unsupported` を返す実装の拒否を確かめる。
 
 ## 現状
 

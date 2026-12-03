@@ -6,7 +6,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 ## 記録の所在
 
-記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-1878・`04-behavior/` の CMD-133〜CMD-136。ポインタのみ）。
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-1878。ポインタのみ）。
 内容・理由・経緯は本書に置かない。
 
 前提のタスクと、本リポで対応する物。
@@ -273,9 +273,9 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 | # | 確かめる項目 | 方法 | 結果 |
 | - | ------------ | ---- | ---- |
-| (1) | 配置（CMD-133 のポインタ） | `cargo test -p fandhe-silicon-core --test indirect_args_size`（`draw_indirect_args_size_matches_layout`・`draw_indexed_indirect_args_size_matches_layout`・`dispatch_indirect_args_size_matches_layout`・`bytes_round_trip`）、`--test indirect_args_layout`（`sizes_match_size_constants`・`alignment_is_four`・`draw_bytes_follow_field_order`・`draw_indexed_bytes_follow_field_order`・`dispatch_bytes_follow_field_order`・`base_vertex_is_twos_complement_le`・`round_trip_over_boundary_values`・`bytes_round_trip_from_expected_arrays`・`default_is_all_zero`） | 4 件・9 件とも passed |
-| (2) | 範囲・整列の検査（CMD-134・CMD-135 のポインタ） | `--test indirect_args_rules range_`（`range_rejects_misaligned_offset`・`range_rejects_end_overflow`・`range_rejects_end_beyond_length`・`range_accepts_end_equal_to_length`）、`--test indirect_args_range`（`range_grid_matches_u128_reference`・`every_rejection_is_invalid_argument`・`misalignment_is_reported_before_overflow_and_excess`・`end_exactly_at_length_is_accepted`・`start_beyond_length_is_rejected_even_for_empty_args`・`end_overflow_boundary_near_u64_max`） | 4 件・6 件とも passed |
-| (3) | `first_instance` の判定（CMD-136 のポインタ） | `--test indirect_args_rules first_instance`（`first_instance_decision_cases`）、`--test indirect_args_first_instance`（`boundary_values_match_reference`・`named_claims`・`stride_sweep_over_u32_matches_reference`・`decision_is_closed_two_values`） | 1 件・4 件とも passed |
+| (1) | 配置 | `cargo test -p fandhe-silicon-core --test indirect_args_size`（`draw_indirect_args_size_matches_layout`・`draw_indexed_indirect_args_size_matches_layout`・`dispatch_indirect_args_size_matches_layout`・`bytes_round_trip`）、`--test indirect_args_layout`（`sizes_match_size_constants`・`alignment_is_four`・`draw_bytes_follow_field_order`・`draw_indexed_bytes_follow_field_order`・`dispatch_bytes_follow_field_order`・`base_vertex_is_twos_complement_le`・`round_trip_over_boundary_values`・`bytes_round_trip_from_expected_arrays`・`default_is_all_zero`） | 4 件・9 件とも passed |
+| (2) | 範囲・整列の検査 | `--test indirect_args_rules range_`（`range_rejects_misaligned_offset`・`range_rejects_end_overflow`・`range_rejects_end_beyond_length`・`range_accepts_end_equal_to_length`）、`--test indirect_args_range`（`range_grid_matches_u128_reference`・`every_rejection_is_invalid_argument`・`misalignment_is_reported_before_overflow_and_excess`・`end_exactly_at_length_is_accepted`・`start_beyond_length_is_rejected_even_for_empty_args`・`end_overflow_boundary_near_u64_max`） | 4 件・6 件とも passed |
+| (3) | `first_instance` の判定 | `--test indirect_args_rules first_instance`（`first_instance_decision_cases`）、`--test indirect_args_first_instance`（`boundary_values_match_reference`・`named_claims`・`stride_sweep_over_u32_matches_reference`・`decision_is_closed_two_values`） | 1 件・4 件とも passed |
 | 全 feature | 上の組を `--all-features` 付きで流す | 同じ件数で passed |
 | feature なし | `grep -c indirect crates/core/Cargo.toml` | 0 件（試験に `[[test]]` の宣言が無く、feature なしで走る。5 本とも `#[ignore]` は 0 件） |
 | wasm32 | `cargo check -p fandhe-silicon-core --target wasm32-unknown-unknown --test <5 本>` | 終了コード 0 |

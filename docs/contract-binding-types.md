@@ -1,7 +1,7 @@
 # 束縛の宣言・束縛の組・配置・パイプラインの配置の公開の型（TASK-419）の所在と本リポの現状
 
 TASK-419 の作業の所在と、本リポの現状の事実を置く。spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）。
-対応づけは BIND-5・BIND-11・BIND-12・BIND-13 のポインタだけにする。
+対応づけは TASK-419 のポインタだけにする。
 
 ## 記録の所在
 

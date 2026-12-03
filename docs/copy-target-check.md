@@ -2,7 +2,7 @@
 
 ## 記録の所在
 
-private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks.md` の TASK-591、項目 `CMD-86`。
+private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks.md` の TASK-591。
 
 ## 所在
 
@@ -65,13 +65,13 @@ cargo test -p fandhe-silicon-core --features graphics --test graphics_copy_targe
 
 ## 完了の条件の確かめ（2/2）
 
-2/2（#5109）の時点で本リポで観測できた事実だけを記録する（ポインタ: `docs/spec/05-tasks.md` の TASK-591、項目 `CMD-86`）。GPU の実機なしで実行した。確かめた base は `0c36dd4`（1/2 のマージ commit）。
+2/2（#5109）の時点で本リポで観測できた事実だけを記録する（ポインタ: `docs/spec/05-tasks.md` の TASK-591）。GPU の実機なしで実行した。確かめた base は `0c36dd4`（1/2 のマージ commit）。
 
 | # | 確かめる項目 | 方法 | 結果 |
 | - | ------------ | ---- | ---- |
 | 1 | 検査が共通の crate の純粋関数として公開されている | `grep -n validate_copy_target_to_buffer crates/core/src/graphics.rs crates/core/src/graphics/target_check.rs`、`cargo check -p fandhe-silicon-core --features graphics` | `graphics.rs:329` の再公開と `target_check.rs:141` の `pub fn`。`cargo check` は終了コード 0 |
 | 2 | 範囲とあふれは `validate_buffer_range` を呼ぶ | `grep -n validate_buffer_range crates/core/src/graphics/target_check.rs` | `target_check.rs:8` の `use` と `:150` の呼び出し |
-| 3 | 0・ちょうど・1 バイト足りない・あふれ（和・積）の組（`CMD-86`） | `cargo test -p fandhe-silicon-core --features graphics --test graphics_copy_target_check`。3 形式 | `exact_length_from_zero_offset_is_accepted`・`one_byte_short_is_rejected`・`offset_plus_need_overflow_is_rejected`・`byte_count_overflow_is_rejected` ほか計 9 本が ok（9 passed） |
+| 3 | 0・ちょうど・1 バイト足りない・あふれ（和・積）の組 | `cargo test -p fandhe-silicon-core --features graphics --test graphics_copy_target_check`。3 形式 | `exact_length_from_zero_offset_is_accepted`・`one_byte_short_is_rejected`・`offset_plus_need_overflow_is_rejected`・`byte_count_overflow_is_rejected` ほか計 9 本が ok（9 passed） |
 | 4 | 0 でない `dst_offset` で残りが足りる入力を受け付ける | 同上 | `exact_length_from_nonzero_offset_is_accepted`・`longer_destination_is_accepted` が ok |
 | 5 | 背後実装を呼ばない・`BufferHandle` を受けない | 署名（`grep -n 'pub fn validate_copy_target_to_buffer' -A6 crates/core/src/graphics/target_check.rs`）、`grep -n '^use ' crates/core/src/graphics/target_check.rs`、`git diff --stat 73cbd93 0c36dd4 -- crates/core/src/stub_device.rs crates/contract`、`git diff --stat origin/main -- crates/core/src/stub_device.rs crates/contract` | 引数は `u32`・`u32`・`PixelFormat`・`u64`・`u64`。`use` は `super`・`crate::error`・`crate::memory` の 3 行。2 つの差分とも 0 |
 | 6 | 依存 0・unsafe 0 | `git diff --stat 73cbd93 0c36dd4 -- Cargo.lock deps-approved.toml`、`git diff --stat origin/main -- Cargo.lock deps-approved.toml`、`git diff origin/main -- crates/core/Cargo.toml`、`grep -c unsafe crates/core/src/graphics/target_check.rs`、`grep -n forbid crates/core/src/lib.rs`、`cargo tree -p fandhe-silicon-core -e normal --depth 1` | 2 つの差分とも 0。`Cargo.toml` の差分は `[[test]]` 1 項目。`unsafe` は 0 件。`lib.rs:33` に `#![forbid(unsafe_code)]`。`cargo tree` は `fandhe-silicon-core` 1 行のみ |

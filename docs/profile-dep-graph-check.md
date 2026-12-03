@@ -1,7 +1,7 @@
 # 依存グラフのプロファイルごとの検査（TASK-228・TASK-229）の所在と現状の事実
 
 契約の crate（`fandhe-silicon-contract`）をプロファイルの feature の組にしたときの依存グラフに、判定に使う crate 名が載っていないこと、ComputeOnly（Metal）の組では加えて `objc2-metal` の per-header feature の件数を数え、Graphics（Vulkan）の組では SDK のうち `ash`・`libloading` だけを、Graphics と相互運用の組では `ash`・`cudarc`・`libloading` だけを許し、ComputeOnly（Metal）の組では SDK のうち `objc2-metal` だけを許す検査、および比較基準の単一ビルド（`--all-features`）の SDK の件数と各プロファイルとの差の記録について、本リポのスクリプトから説明できる振る舞いを記録する。
-記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-228・TASK-229。対象は BUILD-1・BUILD-2 と BUILD-3〜BUILD-5。ポインタのみ）。spec の本文・決定の内容は転記しない（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）。
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-228・TASK-229。ポインタのみ）。spec の本文・決定の内容は転記しない（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）。
 
 ## 所在
 
@@ -97,7 +97,7 @@ make deny
 
 ## 完了の条件の確かめ（5/6）
 
-5/6（#3926）で記録した。本リポで観測できる事実だけを書く（ポインタ: `docs/spec/05-tasks.md` の TASK-228。BUILD-1・BUILD-2）。結果は GPU の実機なしで、末尾の base で実行した値。件数は実測。
+5/6（#3926）で記録した。本リポで観測できる事実だけを書く（ポインタ: `docs/spec/05-tasks.md` の TASK-228）。結果は GPU の実機なしで、末尾の base で実行した値。件数は実測。
 
 | # | 確かめる項目 | 方法 | 結果 |
 | - | ------------ | ---- | ---- |
@@ -124,7 +124,7 @@ make deny
 
 ## プロファイルごとの件数の記録（6/6）
 
-6/6（#3927）で記録した。本リポで観測できる事実だけを書く（ポインタ: `docs/spec/05-tasks.md` の TASK-228。BUILD-1・BUILD-2）。結果は GPU の実機なしで、末尾の base で実行した値。件数は実測。
+6/6（#3927）で記録した。本リポで観測できる事実だけを書く（ポインタ: `docs/spec/05-tasks.md` の TASK-228）。結果は GPU の実機なしで、末尾の base で実行した値。件数は実測。
 
 | 成果物 | 本書の置き場 |
 | ------ | ------------ |
@@ -154,7 +154,7 @@ CI のログ: main の push の `ci.yml` の run 39133670015（base と同じコ
 
 ## 現状と前提の確認（1/6）（TASK-229）
 
-TASK-229（ポインタ: `docs/spec/05-tasks.md`。関連: BUILD-3・BUILD-4・BUILD-5）の 1/6（#7358）で、本リポのコードと公開テストから観測できる事実だけを記録した。前提・完了の条件の正は private spec 側の記録に従う（ポインタのみ）。コードは変えていない。
+TASK-229（ポインタ: `docs/spec/05-tasks.md`）の 1/6（#7358）で、本リポのコードと公開テストから観測できる事実だけを記録した。前提・完了の条件の正は private spec 側の記録に従う（ポインタのみ）。コードは変えていない。
 
 ### 前提
 
@@ -171,7 +171,7 @@ TASK-229（ポインタ: `docs/spec/05-tasks.md`。関連: BUILD-3・BUILD-4・B
 | 判定の名前 | `compute-only-metal` の判定の名前は `SURFACE_NAMES` だけで、`SDK_LOADER_NAMES` は入っていない（`cpu-only` は両方） | 同上 |
 | 判定の形 | 0 件かどうかだけ。プロファイル間の差を出す出力は無く、`record:` はプロファイルごとの件数だけ | 本書「検査しないもの」の「件数の増減」の行 |
 | `--extra-judged-crate` | crate 名の一覧の末尾にだけ足す。feature 側の経路は無い | 本書「検査しないもの」 |
-| feature の組のビルド | `scripts/build-profiles.sh` の `NATIVE_SETS` に `backend-vulkan,graphics` の組（BUILD-3）と `backend-vulkan,backend-cuda,graphics,ext-interop` の組（BUILD-4）があり、契約の crate の `--all-features` の build / clippy / test も同スクリプトが回す | `grep -n -E 'BUILD-[34]\|all-features' scripts/build-profiles.sh` |
+| feature の組のビルド | `scripts/build-profiles.sh` の `NATIVE_SETS` に `backend-vulkan,graphics` の組と `backend-vulkan,backend-cuda,graphics,ext-interop` の組があり、契約の crate の `--all-features` の build / clippy / test も同スクリプトが回す | `grep -n -E 'backend-vulkan\|all-features' scripts/build-profiles.sh` |
 | 依存グラフの実測 | 上の 2 組と `--all-features` の `cargo tree` は、どれも `fandhe-silicon-contract` と `fandhe-silicon-core` の 2 crate だけ。`SDK_LOADER_NAMES`・`SURFACE_NAMES` の名前は 0 件 | `cargo tree --locked -p fandhe-silicon-contract --all-features -e normal,build,dev --target all --prefix none`（組は `--no-default-features --features <組>`） |
 | 外部依存 | 契約の crate が依存するのは `fandhe-silicon-core` だけ。`deps-approved.toml` の記録は 0 件（記録時点の値。今は `crates/contract` の macOS 向けの 4 件） | `grep -c '^\[\[' deps-approved.toml`（記録時点は 0。今は 4） |
 | feature の宣言 | `graphics`・`ext-interop`・`backend-vulkan`・`backend-cuda` は `crates/contract/Cargo.toml` に宣言がある。`cfg(feature = ...)` の参照は `ext-interop` が `src/cfg_gate_doctest.rs` と `tests/feature_gate_enabled.rs` にあり、`graphics` には無い | `git grep -n -E 'feature = "(graphics\|ext-interop)"' -- crates` |
@@ -207,14 +207,14 @@ TASK-229（ポインタ: `docs/spec/05-tasks.md`。関連: BUILD-3・BUILD-4・B
 
 ## Graphics（Vulkan）の組の検査（2/6）（TASK-229）
 
-TASK-229（ポインタ: `docs/spec/05-tasks.md`。対象 BUILD-3）の 2/6（#7359）で、`PROFILES` に Graphics（Vulkan）の組を足した。以降の段（BUILD-4・BUILD-5・完了の条件の確かめ・件数の記録）は後の段の PR が足す。
+TASK-229（ポインタ: `docs/spec/05-tasks.md`）の 2/6（#7359）で、`PROFILES` に Graphics（Vulkan）の組を足した。以降の段は後の段の PR が足す。
 
 ### 足したもの
 
 | 項目 | 事実 | 確かめ方 |
 | ---- | ---- | -------- |
 | プロファイル名 | `graphics-vulkan` | `grep -n '"graphics-vulkan"' scripts/profile-dep-graph-check.sh` |
-| feature の引数 | 定義のブロックの `PROFILES` に置く（`scripts/build-profiles.sh` の `NATIVE_SETS` の BUILD-3 の行と同じ組）。値は本書に写さない | `grep -n -A8 '"graphics-vulkan"' scripts/profile-dep-graph-check.sh` |
+| feature の引数 | 定義のブロックの `PROFILES` に置く（`scripts/build-profiles.sh` の `NATIVE_SETS` の `backend-vulkan,graphics` の行と同じ組）。値は本書に写さない | `grep -n -A8 '"graphics-vulkan"' scripts/profile-dep-graph-check.sh` |
 | 判定の名前 | `SDK_LOADER_NAMES` から `GRAPHICS_VULKAN_ALLOWED_SDK` を除いたものに `SURFACE_NAMES` を足したもの。許す名前を判定から外すだけで、固定した一覧の外の SDK は判定に残る | 同上 |
 | per-header feature | 数えない（`header_crate` は `None`。`--features-text` は受け付けない） | `scripts/test-profile-dep-graph-check.sh` の `gv_misuse_with_features_text` |
 | 出力 | プロファイルが 3 件になり、`scanned:`・`record:`・`count:` が 1 組増える。出力の形は変えない | `make profile-dep-graph-check` |
@@ -250,14 +250,14 @@ TASK-229（ポインタ: `docs/spec/05-tasks.md`。対象 BUILD-3）の 2/6（#7
 
 ## Graphics と相互運用の組の検査（3/6）（TASK-229）
 
-TASK-229（ポインタ: `docs/spec/05-tasks.md`。対象 BUILD-4）の 3/6（#7360）で、`PROFILES` に Graphics と相互運用の組を足した。以降の段（BUILD-5・完了の条件の確かめ・件数の記録）は後の段の PR が足す。
+TASK-229（ポインタ: `docs/spec/05-tasks.md`）の 3/6（#7360）で、`PROFILES` に Graphics と相互運用の組を足した。以降の段は後の段の PR が足す。
 
 ### 足したもの
 
 | 項目 | 事実 | 確かめ方 |
 | ---- | ---- | -------- |
 | プロファイル名 | `graphics-interop` | `grep -n '"graphics-interop"' scripts/profile-dep-graph-check.sh` |
-| feature の引数 | 定義のブロックの `PROFILES` に置く（`scripts/build-profiles.sh` の `NATIVE_SETS` の BUILD-4 の行と同じ組）。値は本書に写さない | `grep -n -A12 '"graphics-interop"' scripts/profile-dep-graph-check.sh` |
+| feature の引数 | 定義のブロックの `PROFILES` に置く（`scripts/build-profiles.sh` の `NATIVE_SETS` の `backend-vulkan,backend-cuda,graphics,ext-interop` の行と同じ組）。値は本書に写さない | `grep -n -A12 '"graphics-interop"' scripts/profile-dep-graph-check.sh` |
 | 判定の名前 | `SDK_LOADER_NAMES` から `GRAPHICS_INTEROP_ALLOWED_SDK` を除いたものに `SURFACE_NAMES` を足したもの。許す名前を判定から外すだけで、固定した一覧の外の SDK は判定に残る | 同上 |
 | per-header feature | 数えない（`header_crate` は `None`。`--features-text` は受け付けない） | `scripts/test-profile-dep-graph-check.sh` の `gi_misuse_with_features_text` |
 | 出力 | プロファイルが 4 件になり、`scanned:`・`record:`・`count:` が 1 組増える。出力の形は変えない | `make profile-dep-graph-check` |
@@ -295,7 +295,7 @@ TASK-229（ポインタ: `docs/spec/05-tasks.md`。対象 BUILD-4）の 3/6（#7
 
 ## 選んでいない SDK と比較基準の差（4/6）（TASK-229）
 
-TASK-229（ポインタ: `docs/spec/05-tasks.md`。対象 BUILD-5）の 4/6（#7361）で、ComputeOnly（Metal）の組の判定に選んでいない SDK を足し、比較基準の単一ビルドの記録を足した。試験の広い網羅・完了の条件の確かめ・件数の記録は後の段の PR が足す。
+TASK-229（ポインタ: `docs/spec/05-tasks.md`）の 4/6（#7361）で、ComputeOnly（Metal）の組の判定に選んでいない SDK を足し、比較基準の単一ビルドの記録を足した。試験の広い網羅・完了の条件の確かめ・件数の記録は後の段の PR が足す。
 
 ### 足したもの
 
@@ -339,7 +339,7 @@ TASK-229（ポインタ: `docs/spec/05-tasks.md`。対象 BUILD-5）の 4/6（#7
 
 ## 試験（5/6）（TASK-229）
 
-TASK-229（ポインタ: `docs/spec/05-tasks.md`。対象 BUILD-3〜BUILD-5）の 5/6（#7362）で、回帰テストを足した。完了の条件の確かめと件数の記録は後の段の PR が足す。検査の本体は変えていない。
+TASK-229（ポインタ: `docs/spec/05-tasks.md`）の 5/6（#7362）で、回帰テストを足した。完了の条件の確かめと件数の記録は後の段の PR が足す。検査の本体は変えていない。
 
 ### 足したもの
 
@@ -369,7 +369,7 @@ TASK-229（ポインタ: `docs/spec/05-tasks.md`。対象 BUILD-3〜BUILD-5）�
 
 ## 完了の条件の確かめとプロファイルごとの件数と差の記録（6/6）（TASK-229）
 
-6/6（#7363）で記録した。本リポで観測できる事実だけを書く（ポインタ: `docs/spec/05-tasks.md` の TASK-229。BUILD-3〜BUILD-5）。結果は GPU の実機なしで、末尾の base で実行した値。件数は実測。
+6/6（#7363）で記録した。本リポで観測できる事実だけを書く（ポインタ: `docs/spec/05-tasks.md` の TASK-229）。結果は GPU の実機なしで、末尾の base で実行した値。件数は実測。
 
 | 成果物 | 本書の置き場 |
 | ------ | ------------ |

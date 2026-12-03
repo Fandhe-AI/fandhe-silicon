@@ -232,7 +232,7 @@ cargo test -p fandhe-silicon-core --features graphics --test graphics_types --te
 | 作ったパイプラインが要求の列を持ち、記録の操作が当て直す | `--test compute_pipeline_requirements` の `stub_creates_a_pipeline_holding_the_merged_requirements`・`stub_queue_rechecks_the_pipeline_requirements`、`--test graphics_pipeline_requirements` の `stub_render_pipelines_hold_the_merged_requirements`・`stub_draw_rechecks_the_pipeline_requirements` |
 | 描画パスの状態を設定する操作は当て直さない | `--test graphics_pipeline_requirements` の `stub_set_pipeline_does_not_recheck_the_pipeline_requirements` |
 
-対応づけ: DEV-109（ポインタのみ）。
+対応づけ: TASK-2961（ポインタのみ）。
 
 ### 公開 API の検査と品質ゲート
 

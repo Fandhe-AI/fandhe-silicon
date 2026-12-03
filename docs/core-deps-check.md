@@ -1,7 +1,7 @@
 # 共通の crate の依存の検査（TASK-258）の所在と現状の事実
 
 共通の crate（`crates/core`）が宣言する外部の crate の一覧が決められた一覧と完全に一致することと、その feature が契約の crate（`crates/contract`）の同じ名前の feature から転送されていることを機械で確かめる検査について、本リポのスクリプトとテストから説明できる振る舞いを記録する。
-記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-258。関連: BUILD-54・U-30。ポインタのみ）。spec の本文・決定の内容は転記しない（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）。
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-258。関連: U-30。ポインタのみ）。spec の本文・決定の内容は転記しない（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）。
 隣の検査 [public-api-sdk-check](./public-api-sdk-check.md) は入ってはいけないチップの SDK の crate の名前を数える。本検査は入ってよい名前の一覧との完全一致を見るので、チップの crate の名前の一覧は持たない（チップの crate は期待の一覧に入らないので違反として出る）。
 
 ## 所在

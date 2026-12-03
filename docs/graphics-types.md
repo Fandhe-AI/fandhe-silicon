@@ -1,7 +1,7 @@
 # 描画の公開の型と操作の trait（TASK-837）の所在と本リポの現状
 
 TASK-837 の作業の所在と、本リポの現状の事実を置く。spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）。
-対応づけは DEV-59・DEV-60・DEV-63 のポインタだけにする（4/4 の表の「Device::graphics() と試験用の device」の行が挙げる）。事実はリポジトリのルートで流したコマンドの出力から書く。
+対応づけは TASK-837 のポインタだけにする。事実はリポジトリのルートで流したコマンドの出力から書く。
 
 ## 記録の所在
 
@@ -163,7 +163,7 @@ TASK-837 の 4/4（#5820）として、本リポで観測できる事実だけ�
 | 3 | `submit_render` が `RenderEncoder` を消費する | 同じ `--doc graphics` | `GraphicsOps::submit_render (line 269) - compile fail ... ok` |
 | 4 | 公開 API に wgpu の型が 0 件（TASK-10） | `make public-api-check` | 終了コード 0。`documents=10 public_items_total=10388 wgpu_type_refs_total=0 wgpu_other_refs_total=0` |
 | 5 | ほかの公開 API の検査 | `make public-name-check`・`make public-api-webgpu-check`・`make public-api-sdk-check`・`make core-deps-check` | 終了コードはすべて 0。`name_hits_total=0`・`webgpu_names_total=0`・`sdk_type_refs_total=0`・`core-deps-check` は `core_features=5 forwarded=5 forward_violations=0` |
-| 6 | `Device::graphics()` と試験用の device（DEV-59・DEV-60・DEV-63） | `--features test-support,graphics --test stub_device_graphics`、`--features graphics --test device_trait_shape`、`--features test-support,graphics --lib stub_device` | 13 件・7 件・7 件がすべて `ok`。`stub_device_graphics` の試験名は 2/4 の表と一致、`default_graphics_is_none_through_dyn_device` と `graphics_create_reports_exhausted_id_space` も `ok` |
+| 6 | `Device::graphics()` と試験用の device | `--features test-support,graphics --test stub_device_graphics`、`--features graphics --test device_trait_shape`、`--features test-support,graphics --lib stub_device` | 13 件・7 件・7 件がすべて `ok`。`stub_device_graphics` の試験名は 2/4 の表と一致、`default_graphics_is_none_through_dyn_device` と `graphics_create_reports_exhausted_id_space` も `ok` |
 | 7 | 型の試験 | `cargo test -p fandhe-silicon-core --features graphics --test graphics_types` | `4 passed`（上の表の 4 本） |
 | 8 | CI で流れる場所 | 3/4 の節の表。`grep -n 'run: make' .github/workflows/ci.yml`。`gh run list --branch main --workflow ci.yml` | 3/4 の表の呼び出し（`make verify`・`make build-profiles`・`make deny`・`make wasm-verify`・`make public-api-check` など）が `ci.yml` に並ぶ。run は 1/4 `b990f42`（41308803435）・2/4 `a5f399a`（41310450220）・3/4 `2caa325`（41312795055）がすべて success（completed） |
 | 9 | 依存 0・unsafe の追加 0 | `git diff --stat b3e7d28 HEAD -- Cargo.lock deps-approved.toml`、`git diff --stat b3e7d28 HEAD -- crates/core/Cargo.toml crates/contract/Cargo.toml`、`grep -c '^\[\[approval\]\]' deps-approved.toml`、`grep -n unsafe_code crates/core/src/lib.rs`、`grep -c unsafe crates/core/src/graphics.rs` | `Cargo.lock`・`deps-approved.toml` の差分は空。2 つの `Cargo.toml` の差分は 8 行追加・1 行削除（core の `graphics` と `[[test]]` の項目、契約の crate の転送の行）。承認の記録は 4 件。`lib.rs:31` は `#![forbid(unsafe_code)]`。`graphics.rs` の `unsafe` は 0 |

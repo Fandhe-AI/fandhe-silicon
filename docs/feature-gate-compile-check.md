@@ -5,7 +5,7 @@ spec の本文・内部判断は転記しない（[spec-confidentiality](../.cla
 
 ## 記録の所在
 
-- 正は private spec 側にある（ポインタ: `docs/spec/05-tasks.md` の TASK-233。関連: `docs/spec/04-behavior/build-profiles.md` の BUILD-11・BUILD-12・BUILD-13）
+- 正は private spec 側にある（ポインタ: `docs/spec/05-tasks.md` の TASK-233）
 - 進み具合・前提の扱いは private spec 側の記録に従う（ポインタのみ）
 
 ## 本リポの現状
@@ -49,7 +49,7 @@ spec の本文・内部判断は転記しない（[spec-confidentiality](../.cla
 | A4 | `ext-interop` 単独 | `cargo test -p fandhe-silicon-contract --no-default-features --features ext-interop` | 終了コード 0。`ext_interop_gate_is_visible` と `ExtInteropGate` の doctest が通り、他の 2 つの doctest は `compile fail ... ok` |
 | A5 | 全 feature | `cargo test -p fandhe-silicon-contract --all-features --doc`、`--all-features --test feature_gate_enabled` | 終了コード 0。doctest 3 件と有効側の試験 2 件がすべて通常の成功 |
 | B1 | 流れる場所 | `scripts/build-profiles.sh` の組（`native-blocking-wait` 単独・`ext-interop` 単独の行と、core の `--all-features` の行） | 単独の 2 組は feature ごとに build / clippy / test を流す。`verify` ジョブの `make build-profiles` が呼ぶ |
-| B2 | `ext-interop` を有効にする組 | `grep -n ext-interop scripts/build-profiles.sh` | 現れるのは BUILD-4 の組と単独の組だけ。`default` と含意に無いことは A1 が担保 |
+| B2 | `ext-interop` を有効にする組 | `grep -n ext-interop scripts/build-profiles.sh` | 現れるのは Vulkan と CUDA の両方の組と単独の組だけ。`default` と含意に無いことは A1 が担保 |
 | C1 | 依存 | `grep -c trybuild Cargo.lock`、`[[approval]]` の件数 | 0 件のまま。外部 crate は足していない |
 | E1 | main の CI | main の push の run（`6950c28`。run `39425952330`）の `make verify` ジョブ | `make verify` の step と `make build-profiles` の step がともに success |
 | D | 品質ゲート | `make check`・`make verify`・`make deny` | 本 PR の作成時にいずれも終了コード 0 |
@@ -78,7 +78,7 @@ spec の本文・内部判断は転記しない（[spec-confidentiality](../.cla
 
 ## アイテムへの差し替え（5/7）
 
-`native-blocking-wait` の門の目印の対を外し、core の 2 アイテムを使う対に差し替えた（TASK-233・BUILD-11・BUILD-12 のポインタ）。`ext-interop` は 6/7 の範囲で、目印の対のまま。
+`native-blocking-wait` の門の目印の対を外し、core の 2 アイテムを使う対に差し替えた（TASK-233 のポインタ）。`ext-interop` は 6/7 の範囲で、目印の対のまま。
 
 ### 差し替え前の所在
 
@@ -111,7 +111,7 @@ spec の本文・内部判断は転記しない（[spec-confidentiality](../.cla
 
 ## アイテムへの差し替え（6/7）
 
-`ext-interop` の門の目印の対を外し、core の `ExternalInterop` を使う対に差し替えた（TASK-233・BUILD-13 のポインタ）。
+`ext-interop` の門の目印の対を外し、core の `ExternalInterop` を使う対に差し替えた（TASK-233 のポインタ）。
 
 ### 差し替え前の所在
 
@@ -129,11 +129,11 @@ spec の本文・内部判断は転記しない（[spec-confidentiality](../.cla
 | 組 | `ExternalInteropGate` |
 | -- | -- |
 | 既定の組・`native-blocking-wait` 単独 | `compile fail ... ok` |
-| `ext-interop` 単独・BUILD-4 の組・`backend-vulkan,ext-interop`・`backend-cuda,ext-interop`・`backend-metal,ext-interop`・`--all-features` | `ok` |
+| `ext-interop` 単独・Vulkan と CUDA の両方の組・`backend-vulkan,ext-interop`・`backend-cuda,ext-interop`・`backend-metal,ext-interop`・`--all-features` | `ok` |
 
 ### 本番の組の試験
 
-`crates/contract/tests/feature_gate_scope.rs` が `scripts/build-profiles.sh` の `# spec BUILD-1`〜`BUILD-4` の注記の 4 組を読み、feature の含意をたどって `ext-interop` に届くのが BUILD-4 の組だけであることを確かめる。
+`crates/contract/tests/feature_gate_scope.rs` が `scripts/build-profiles.sh` の本番の注記の 4 組を読み、feature の含意をたどって `ext-interop` に届くのが Vulkan と CUDA の両方の組だけであることを確かめる。
 
 - 実物: `ext_interop_is_reached_only_from_the_interop_production_set`
 - 陽性対照: `ext_interop_check_catches_a_wrong_production_set`（組の書き換え・組の数の不一致）、`ext_interop_check_follows_implications`（含意の経路）
@@ -154,7 +154,7 @@ spec の本文・内部判断は転記しない（[spec-confidentiality](../.cla
 
 | # | 確かめる項目 | 方法 | 結果 |
 | - | ------------ | ---- | ---- |
-| (1) | 無効の構成で 3 アイテムの門が通らない（BUILD-11・BUILD-12・BUILD-13） | `cargo test -p fandhe-silicon-contract --no-default-features --features contract-core,cpu-isa,cpu-ops --doc` | 終了コード 0。doctest 7 件のうち `DownloadBlockingGate`・`WaitBlockingGate`・`ExternalInteropGate` を含む 6 件が `compile fail ... ok`、`NonBlockingReadbackGate` が `ok` |
+| (1) | 無効の構成で 3 アイテムの門が通らない | `cargo test -p fandhe-silicon-contract --no-default-features --features contract-core,cpu-isa,cpu-ops --doc` | 終了コード 0。doctest 7 件のうち `DownloadBlockingGate`・`WaitBlockingGate`・`ExternalInteropGate` を含む 6 件が `compile fail ... ok`、`NonBlockingReadbackGate` が `ok` |
 | (2a) | `native-blocking-wait` 単独 | `cargo test -p fandhe-silicon-contract --no-default-features --features native-blocking-wait` | 終了コード 0。`DownloadBlockingGate`・`WaitBlockingGate` が `ok`、`ExternalInteropGate` が `compile fail ... ok`。`feature_gate_enabled` は `native_blocking_wait_gate_is_visible` の 1 件が通る |
 | (2b) | `ext-interop` 単独 | `cargo test -p fandhe-silicon-contract --no-default-features --features ext-interop` | 終了コード 0。`ExternalInteropGate` が `ok`、`DownloadBlockingGate`・`WaitBlockingGate` が `compile fail ... ok`。`feature_gate_enabled` は `ext_interop_gate_is_visible` の 1 件が通る |
 | (2c) | 全 feature | `cargo test -p fandhe-silicon-contract --all-features --doc` と `--all-features --test feature_gate_enabled` | 終了コード 0。doctest 7 件がすべて `ok`、`feature_gate_enabled` は 2 件が通る |

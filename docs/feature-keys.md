@@ -6,7 +6,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 ## 記録の所在
 
-記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-1114。項目のポインタ COVF-3・COVF-4・COVF-5。ポインタのみ）。
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-1114。ポインタのみ）。
 内容・理由・経緯は本書に置かない。
 
 ## 所在

@@ -39,13 +39,13 @@ TASK-717 の作業の所在と、本リポの現状の事実を置く。spec の
 
 | テスト | 内容 |
 | ------ | ---- |
-| `ExternalMemoryHandle` の rustdoc（`compile_fail,E0382`） | 同じハンドルを `import_memory` に 2 回渡す書き方が拒まれること（INTEROP-44）。同じ前置きで 1 回だけの取り込みが通ること |
-| `ExternalSemaphoreHandle` の rustdoc（`compile_fail,E0599`） | `.clone()` が拒まれること（INTEROP-45） |
+| `ExternalMemoryHandle` の rustdoc（`compile_fail,E0382`） | 同じハンドルを `import_memory` に 2 回渡す書き方が拒まれること。同じ前置きで 1 回だけの取り込みが通ること |
+| `ExternalSemaphoreHandle` の rustdoc（`compile_fail,E0599`） | `.clone()` が拒まれること |
 | `crates/core/tests/interop_types.rs` | `dyn ExternalInterop`、必須の 4 操作だけの実装、拡張の操作の既定の値、`Copy` の有無、識別子の保持、unix の fd の所有 |
 | `crates/core/tests/interop_device_accessors.rs` | `Device` の 2 つの口の既定と上書き |
-| `crates/core/tests/interop_extension_defaults.rs`（ERR-17） | 拡張 4 操作の返し。上書きしない型は操作ごとに `UnsupportedExtensionDefault { op: <操作の名前> }`、上書きした試験用の型は `Unsupported { op, backend }`、一部だけ上書きした型は上書きした操作だけが変わること。実際の背後実装の返しは含まない |
-| `crates/core/tests/interop_extension_defaults.rs`（INTEROP-43） | 必須の 4 操作だけの型が `Box<dyn ExternalInterop>` 越しで、拡張 4 操作に既定の値を返すこと |
-| `crates/contract/tests/interop_extension_defaults.rs` | 上の 2 行（ERR-17・INTEROP-43）と同じ確かめを契約の crate の側から行う。feature `ext-interop` の裏。`cargo test -p fandhe-silicon-contract --features ext-interop --test interop_extension_defaults` |
+| `crates/core/tests/interop_extension_defaults.rs`（上書きの有無ごと） | 拡張 4 操作の返し。上書きしない型は操作ごとに `UnsupportedExtensionDefault { op: <操作の名前> }`、上書きした試験用の型は `Unsupported { op, backend }`、一部だけ上書きした型は上書きした操作だけが変わること。実際の背後実装の返しは含まない |
+| `crates/core/tests/interop_extension_defaults.rs`（`dyn` 越し） | 必須の 4 操作だけの型が `Box<dyn ExternalInterop>` 越しで、拡張 4 操作に既定の値を返すこと |
+| `crates/contract/tests/interop_extension_defaults.rs` | 上の 2 行と同じ確かめを契約の crate の側から行う。feature `ext-interop` の裏。`cargo test -p fandhe-silicon-contract --features ext-interop --test interop_extension_defaults` |
 
 ## 同一 GPU の判定（TASK-145）
 
@@ -67,15 +67,15 @@ feature `ext-interop` の裏。場所は `crates/core/src/interop/same_gpu.rs`�
 
 対応するテスト: `crates/core/tests/interop_same_gpu.rs`（UUID を 1 バイト変えた組、`None` の組、計数つきのスタブで一致 1 回・拒否 0 回、`driver_uuid` の規則、unix での拒否後の fd の閉鎖）。
 
-同じファイルの追加の試験（TASK-719）: `device_uuid` の 16 バイトすべてが違う組が引数の順によらず `Mismatch` になること（INTEROP-7）、第 1 引数だけ・第 2 引数だけ・両方が `None` の 3 通りがそれぞれ `Undeterminable` になること（INTEROP-10）。`driver_uuid` の組（INTEROP-8・INTEROP-9・INTEROP-65）は上の行の試験が受け持つ。
+同じファイルの追加の試験（TASK-719）: `device_uuid` の 16 バイトすべてが違う組が引数の順によらず `Mismatch` になること、第 1 引数だけ・第 2 引数だけ・両方が `None` の 3 通りがそれぞれ `Undeterminable` になること。`driver_uuid` の組は上の行の試験が受け持つ。
 
-同じファイルの追加の試験（ERR-59）: 計数つきのスタブが 4 つの取り込み（`import_memory`・`import_image`・`import_semaphore`・`import_semaphore_timeline`）を数え、`Mismatch`・取り込み先が `None`・export 元が `None` の拒否のそれぞれで、4 つの入口が同じ `DeviceIdentityMismatch { reason }` を返し 4 つとも 0 回であること、一致では 3 つの入口がそれぞれ自分の取り込みを 1 回だけ呼ぶこと、unix で拒否された image・semaphore・timeline semaphore のハンドルの fd が閉じること。
+同じファイルの追加の試験（取り込みの入口の照らし）: 計数つきのスタブが 4 つの取り込み（`import_memory`・`import_image`・`import_semaphore`・`import_semaphore_timeline`）を数え、`Mismatch`・取り込み先が `None`・export 元が `None` の拒否のそれぞれで、4 つの入口が同じ `DeviceIdentityMismatch { reason }` を返し 4 つとも 0 回であること、一致では 3 つの入口がそれぞれ自分の取り込みを 1 回だけ呼ぶこと、unix で拒否された image・semaphore・timeline semaphore のハンドルの fd が閉じること。
 
 ```bash
 cargo test -p fandhe-silicon-core --features ext-interop --test interop_same_gpu
 ```
 
-契約の crate の側の試験（INTEROP-7〜INTEROP-10・INTEROP-65 の組）: `crates/contract/tests/interop_same_gpu.rs`。feature `ext-interop` の裏。
+契約の crate の側の試験: `crates/contract/tests/interop_same_gpu.rs`。feature `ext-interop` の裏。
 
 ```bash
 cargo test -p fandhe-silicon-contract --features ext-interop --test interop_same_gpu

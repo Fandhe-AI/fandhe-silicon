@@ -1,7 +1,7 @@
 # 公開 API のチップの SDK の検査（TASK-13）の所在と現状の事実
 
 公開 API の型・経路と、共通の crate の依存宣言に、チップの SDK の crate（`objc2-metal`・`ash`・`cudarc`）が出ていないことを数える検査について、本リポのスクリプトとテストから説明できる振る舞いを記録する。
-記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-13。関連: BUILD-51・BUILD-54・U-30。ポインタのみ）。spec の本文・決定の内容は転記しない（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）。
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-13。関連: U-30。ポインタのみ）。spec の本文・決定の内容は転記しない（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）。
 
 ## 所在
 

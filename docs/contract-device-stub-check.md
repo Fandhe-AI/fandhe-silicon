@@ -53,7 +53,7 @@ TASK-137 の作業を進めるにあたり、記録の所在と本リポの現�
 
 ### 決定の記録に従う点
 
-形は TASK-137 と `docs/spec/04-behavior/api-device-capability.md` の DEV-15・DEV-59・DEV-60・DEV-63・DEV-66・DEV-80 から辿る決定の記録に従う（ポインタのみ。内容は書かない）。
+形は TASK-137 から辿る決定の記録に従う（ポインタのみ。内容は書かない）。
 関連のポインタ: アクセサの共通の形は TASK-134、試験用の device の置き場は TASK-126、投入の列のトレイトは TASK-588、compute の型は TASK-769、故障の差し込み口は TASK-271、プロファイルごとの本数の照合は TASK-227。
 決定の記録から一意に決まらない点は [contract-shaping-escalation](../.claude/rules/contract-shaping-escalation.md) の経路で扱う。
 
@@ -214,7 +214,7 @@ TASK-137 を前提に引く背後実装側の TASK: TASK-195（#1126）・TASK-1
 
 ## 契約テストの実装（7/8）
 
-7/8（#7576）で記録した。範囲は `docs/spec/05-tasks.md` の TASK-137 の記録に従う（ポインタのみ）。DEV-15・DEV-59・DEV-66 のポインタ。結果は GPU の実機なしで観測した値。
+7/8（#7576）で記録した。範囲は `docs/spec/05-tasks.md` の TASK-137 の記録に従う（ポインタのみ）。結果は GPU の実機なしで観測した値。
 
 ### 置き場
 
@@ -272,10 +272,10 @@ TASK-137 を前提に引く背後実装側の TASK: TASK-195（#1126）・TASK-1
 
 | # | 確かめる項目 | 方法 | 結果 |
 | - | ------------ | ---- | ---- |
-| (1) | 所有形態 3 × プロファイル 3 の組で `ownership()` が要求と一致（DEV-15 のポインタ） | `cargo test -p fandhe-silicon-contract --no-default-features --features test-support --test stub_device_profiles`、同 `--all-features --test stub_device_profiles` | 終了コード 0。前者は `test result: ok. 6 passed`、後者は `ok. 9 passed`。試験の名前は「契約テストの実装（7/8）」の確かめの表 |
-| (2) | `memory()`・`queue()` を `&dyn MemoryOps`・`&dyn CommandQueue` で受け、`CpuOnly` でも確保・投入・`poll` が通る（DEV-59・DEV-66 のポインタ） | `cargo test -p fandhe-silicon-contract --features test-support --test stub_device_profiles cpu_only`、`grep -n 'let m: &dyn MemoryOps\|let q: &dyn CommandQueue' crates/contract/tests/stub_device_profiles.rs` | `cpu_only_imported`・`cpu_only_product_independent`・`cpu_only_shared` の 3 件が `ok`（`3 passed`）。grep は 52・53 行目の 2 行 |
+| (1) | 所有形態 3 × プロファイル 3 の組で `ownership()` が要求と一致 | `cargo test -p fandhe-silicon-contract --no-default-features --features test-support --test stub_device_profiles`、同 `--all-features --test stub_device_profiles` | 終了コード 0。前者は `test result: ok. 6 passed`、後者は `ok. 9 passed`。試験の名前は「契約テストの実装（7/8）」の確かめの表 |
+| (2) | `memory()`・`queue()` を `&dyn MemoryOps`・`&dyn CommandQueue` で受け、`CpuOnly` でも確保・投入・`poll` が通る | `cargo test -p fandhe-silicon-contract --features test-support --test stub_device_profiles cpu_only`、`grep -n 'let m: &dyn MemoryOps\|let q: &dyn CommandQueue' crates/contract/tests/stub_device_profiles.rs` | `cpu_only_imported`・`cpu_only_product_independent`・`cpu_only_shared` の 3 件が `ok`（`3 passed`）。grep は 52・53 行目の 2 行 |
 | (3) | `query`・`limits` を呼べる（3 つの所有形態で） | `grep -n 'device.query\|device.limits' crates/contract/tests/stub_device_profiles.rs`、(1) の実行 | 76・77 行目の 2 行が共通の `check()` にあり、(1) の全試験が通る |
-| (4) | `fault-injection` がない構成で `fault_hooks()` が無い（DEV-80・TASK-271 のポインタ） | `cargo test -p fandhe-silicon-contract --no-default-features --features test-support --doc`、同 `--all-features --doc` | どちらも終了コード 0。前者に `cfg_gate_doctest::DeviceFaultHooksGate (line 87) - compile fail ... ok`、後者に `cfg_gate_doctest::DeviceFaultHooksGate (line 87) ... ok` |
+| (4) | `fault-injection` がない構成で `fault_hooks()` が無い（TASK-271 のポインタ） | `cargo test -p fandhe-silicon-contract --no-default-features --features test-support --doc`、同 `--all-features --doc` | どちらも終了コード 0。前者に `cfg_gate_doctest::DeviceFaultHooksGate (line 87) - compile fail ... ok`、後者に `cfg_gate_doctest::DeviceFaultHooksGate (line 87) ... ok` |
 | (5) | `Device` から `ComputeOps`・描画の操作・`artifact-inspection` の口へ届く読み出しは本リポに無い | 「契約テストの実装（7/8）」の「本リポに無い部品」の確かめ方 | `git grep -n 'feature = "graphics"' -- crates/core` 0 件、`git grep -n 'artifact-inspection' -- crates/core` 0 件、`crates/core/Cargo.toml` に `graphics`・`artifact-inspection` の行 0 件。`Device` の method に `ComputeOps` を返すものは無い |
 | (6) | 組ごとの見え方と流れる場所、main の CI | `grep -n 'run: make' .github/workflows/ci.yml`、`grep -n 'test-support' scripts/build-profiles.sh`、`gh run view 41274870749 --json status,conclusion,headSha,jobs` | `make build-profiles` は `verify` ジョブ（181 行目）と `verify-macos` ジョブ（468 行目）が呼ぶ。`NATIVE_SETS` の `test-support` を含む組は 4 つ（39〜42 行目）。7/8 のマージ（`4d0e20f`）の push の run `41274870749` は取得時点で実行中。`make verify (fmt + clippy + test)`・`make verify + build-profiles (macos-latest)` を含む 6 つのジョブが completed / success、`make deny (cargo-deny)` は in_progress |
 | (7) | 依存 0・unsafe の追加 0 | `git diff --stat 2e08604 4d0e20f -- Cargo.lock deps-approved.toml`、`grep -c unsafe crates/contract/tests/stub_device_profiles.rs`、`grep -c '^\[\[approval\]\]' deps-approved.toml` | 差分なし、0、4 |
@@ -287,7 +287,7 @@ TASK-137 を前提に引く背後実装側の TASK: TASK-195（#1126）・TASK-1
 
 ## compute の口の契約テスト（9/9）
 
-範囲は `docs/spec/05-tasks.md` の TASK-137（ポインタのみ。DEV-59・DEV-60 のポインタ）。`Device::compute()`（[device-compute](device-compute.md)）の確かめを、既存の契約テストの共通の `check()` に足した。新しい `#[test]` は足していない。
+範囲は `docs/spec/05-tasks.md` の TASK-137（ポインタのみ）。`Device::compute()`（[device-compute](device-compute.md)）の確かめを、既存の契約テストの共通の `check()` に足した。新しい `#[test]` は足していない。
 
 ### 足した確かめ
 
@@ -319,7 +319,7 @@ base `e4386fe` の作業ツリーで流した。前者は `test result: ok. 6 pa
 
 ## 描画の口の契約テスト（10/10）
 
-範囲は `docs/spec/05-tasks.md` の TASK-137（ポインタのみ。DEV-59・DEV-60・DEV-63 のポインタ）。`Device::graphics()`（[graphics-types](graphics-types.md)。TASK-837 のポインタ）の確かめを、既存の契約テストの共通の `check()` に足し、feature の門の対を `cfg_gate_doctest.rs` に足した。新しい `#[test]` は足していない。
+範囲は `docs/spec/05-tasks.md` の TASK-137（ポインタのみ）。`Device::graphics()`（[graphics-types](graphics-types.md)。TASK-837 のポインタ）の確かめを、既存の契約テストの共通の `check()` に足し、feature の門の対を `cfg_gate_doctest.rs` に足した。新しい `#[test]` は足していない。
 
 ### 足した確かめ
 
@@ -335,7 +335,7 @@ base `e4386fe` の作業ツリーで流した。前者は `test result: ok. 6 pa
 | 組 | 見え方 |
 | -- | ------ |
 | 既定の組、`graphics` を含まない `NATIVE_SETS` の組 | `compile fail ... ok` |
-| `NATIVE_SETS` の BUILD-3・BUILD-4 の組、`--all-features` | `ok` |
+| `graphics` を含む `NATIVE_SETS` の組、`--all-features` | `ok` |
 
 ### どの組で何本流れるか
 
@@ -362,7 +362,7 @@ base `760233c` の作業ツリーで流した。
 
 ## 成果物の検査の口の契約テスト（11/11）
 
-範囲は `docs/spec/05-tasks.md` の TASK-137（ポインタのみ。DEV-80 のポインタ）。`Device::artifact_hooks()`（[metal-artifact-hooks](metal-artifact-hooks.md)。TASK-492 のポインタ）の確かめを、既存の契約テストの共通の `check()` に足した。新しい `#[test]` と feature の門の対は足していない。
+範囲は `docs/spec/05-tasks.md` の TASK-137（ポインタのみ）。`Device::artifact_hooks()`（[metal-artifact-hooks](metal-artifact-hooks.md)。TASK-492 のポインタ）の確かめを、既存の契約テストの共通の `check()` に足した。新しい `#[test]` と feature の門の対は足していない。
 
 ### 足した確かめ
 
@@ -377,7 +377,7 @@ base `760233c` の作業ツリーで流した。
 | 組 | 見え方 |
 | -- | ------ |
 | 既定の組、`artifact-inspection` を含まない `NATIVE_SETS` の組 | `compile fail ... ok` |
-| `NATIVE_SETS` の `artifact-inspection` の組（`scripts/build-profiles.sh` の `# spec BUILD-65` の行）、`--all-features` | `ok` |
+| `NATIVE_SETS` の `artifact-inspection` の組（`scripts/build-profiles.sh`）、`--all-features` | `ok` |
 
 ### どの組で何本流れるか
 

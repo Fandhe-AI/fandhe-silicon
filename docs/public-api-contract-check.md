@@ -1,7 +1,7 @@
 # 契約の crate の実物に当てた公開 API の検査（TASK-253）の所在と現状の事実
 
 本リポのスクリプトと CI のログから説明できる事実を記録する。
-記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-253。関連: BUILD-15・BUILD-47・BUILD-51。ポインタのみ）。本文は転記しない（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）。
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-253。ポインタのみ）。本文は転記しない（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）。
 
 ## 記録の所在
 

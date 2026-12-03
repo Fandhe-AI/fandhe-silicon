@@ -1,7 +1,7 @@
 # Metal の背後実装の device の取得・診断・確保（TASK-158）の所在と本リポの現状
 
 TASK-158 の作業のうち、Metal の背後実装の `DeviceProvider::request`・診断・確保の所在と、本リポで観測できる事実を置く。
-spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）。ポインタ: DEV-1・DEV-16・DEV-67・DEV-68・DEV-206・DEV-210・DEV-211、TASK-265、MEM-79・MEM-80、TASK-121・TASK-122。
+spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）。ポインタ: TASK-265・TASK-121・TASK-122。
 
 ## 記録の所在
 
@@ -56,7 +56,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
         - 注意: 駆動する呼び出し以外（`upload`・`download_*`・`free` など）では callback を呼ばない。呼ばれるには駆動する呼び出しを続ける必要があり、駆動しなければ `MetalDevice` を落とすまで残る
         - callback の panic は駆動した呼び出し（`submit` 系・`allocate`・`poll`・`wait_blocking`）から伝わる。登録の呼び出しの中でその場で呼んだ callback の panic は `on_complete` から伝わる（錠の外で呼ぶので毒化せず、そのあとも登録・駆動を続けられる）。`submit` 系に渡した `CommandEncoder` は閉じられて戻らず、`wait_blocking` は結果を返さずに巻き戻る。利用者の callback の panic を伝えるもので、背後実装自身は panic しない
         - `Drop` の待ちに上限は無く、確定済みの command buffer が終わるまで戻らない（この前提は投入するコマンドバッファの内容に依るので、記録の操作を足す変更では見直す）。`Drop` で出た callback の panic と、その中身の破棄の panic は捨てる
-    - `gpu_timing`（ポインタ: TASK-596、CMD-44〜CMD-48）は読み取り専用で、回収も `on_complete` の駆動も状態の変更もしない。時刻は device ごとの表（上限 1,024 件。超えたら通し番号の最も小さいものから捨てる）に、feature `native-blocking-wait` の `wait_blocking(token, None)` が完了を検出した時にだけ書く（`poll`・`poll_ex`・`submit` の回収と、`Some` の期限付きの待ち、`on_complete` は書かない）。`wait_blocking(None)` が観測する前に `poll` などで回収済みだった投入は時刻を残さず、`gpu_timing` は `Reclaimed` を返す。時刻は列のコマンドバッファの `GPUStartTime` の最小と `GPUEndTime` の最大（秒）で、有限でない値・0 以下の値（時刻を得られないときの 0 を含む）・終了が開始より前の組は残さない。返し:
+    - `gpu_timing`（ポインタ: TASK-596）は読み取り専用で、回収も `on_complete` の駆動も状態の変更もしない。時刻は device ごとの表（上限 1,024 件。超えたら通し番号の最も小さいものから捨てる）に、feature `native-blocking-wait` の `wait_blocking(token, None)` が完了を検出した時にだけ書く（`poll`・`poll_ex`・`submit` の回収と、`Some` の期限付きの待ち、`on_complete` は書かない）。`wait_blocking(None)` が観測する前に `poll` などで回収済みだった投入は時刻を残さず、`gpu_timing` は `Reclaimed` を返す。時刻は列のコマンドバッファの `GPUStartTime` の最小と `GPUEndTime` の最大（秒）で、有限でない値・0 以下の値（時刻を得られないときの 0 を含む）・終了が開始より前の組は残さない。返し:
         - 表に時刻がある: `Available { start_seconds, end_seconds }`（終了は開始以上。差分は呼び出し側）
         - 投入済みで未完了: `Pending`
         - 完了して回収された、時刻を残さずに完了した（完了済みで未回収を含む）、表から捨てられた: `Reclaimed`

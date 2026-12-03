@@ -15,8 +15,8 @@ TASK-310 の作業を進めるにあたり、記録の所在と本リポの現�
 | ---- | ---- |
 | `BufferHandle` のフィールド | 非公開の 5 つ（世代・識別子・device の識別子・確保した大きさ・用途） |
 | `__backend_new` | `(generation, id, device_id, byte_len, usage)` の 5 引数。`byte_len`・`usage` は `allocate` に渡された値を渡す |
-| `size(&self) -> u64` | `__backend_new` に渡した大きさをそのまま返す（MEM-44 のポインタ） |
-| `usage(&self) -> BufferUsage` | `__backend_new` に渡した用途をそのまま返す（MEM-45 のポインタ） |
+| `size(&self) -> u64` | `__backend_new` に渡した大きさをそのまま返す |
+| `usage(&self) -> BufferUsage` | `__backend_new` に渡した用途をそのまま返す |
 
 - どちらも `Result` を返さず、背後実装を呼ばず、panic の経路も無い。`size()` は範囲の検査の正にしない
 - 対応するテスト: `crates/core/tests/memory_buffer_query.rs`（大きさの往復・用途の往復・ほかのフィールドが変わらないこと・共有参照越しの呼び出し）。既存の `memory_types.rs`・`memory_usage_values.rs`・`memory_pending_release.rs` は 5 引数に追従
@@ -70,18 +70,18 @@ TASK-310 の作業を進めるにあたり、記録の所在と本リポの現�
 方針:
 
 - この TASK が `core` で受け持つのは、`size`・`usage` の 2 つの関数、`allocate` の rustdoc の契約、試験用の実装による試験だけ
-- 用途と操作の対応の検査は、この TASK の段では足さない。扱いは private spec 側の記録に従う（ポインタのみ。MEM-109、TASK-1779・TASK-1796）
+- 用途と操作の対応の検査は、この TASK の段では足さない。扱いは private spec 側の記録に従う（ポインタのみ。TASK-1779・TASK-1796）
 - 背後実装の `allocate` が `byte_len`・`usage` をハンドルへ渡すことの確かめは、この TASK の試験の範囲の外。扱いは private spec 側の記録に従う（ポインタのみ。TASK-314・TASK-327・TASK-340）。この TASK の試験は、試験用の実装で契約を確かめるところまで
 - `docs/contract/` の項目ファイルは、この TASK の段では作らない。背後実装ごとの提供・非提供を裏づける公開テストが本リポに無く、[docs/contract/README.md](contract/README.md) の「テストの無い約束は書かない」に当たる。作る時期は private spec 側の記録に従う（ポインタのみ）
 - 公開する名前の `size`・`usage` は `make public-name-check` の対象に入っていて、通っている
 
-6/6 で完了の条件（MEM-3・MEM-44・MEM-45。ポインタのみ）を確かめるときに流すもの。合否の判定は 6/6 で行い、この段では書かない。
+6/6 で完了の条件（ポインタのみ）を確かめるときに流すもの。合否の判定は 6/6 で行い、この段では書かない。
 
 | 試験ファイル | 指す項目 |
 | ------------ | -------- |
-| `crates/core/tests/memory_buffer_query.rs` | MEM-44・MEM-45 |
-| `crates/core/tests/memory_buffer_query_dyn.rs` | MEM-44・MEM-45 |
-| `crates/core/tests/memory_buffer_usage_combinations.rs` | MEM-44・MEM-45 |
+| `crates/core/tests/memory_buffer_query.rs` | TASK-310 |
+| `crates/core/tests/memory_buffer_query_dyn.rs` | TASK-310 |
+| `crates/core/tests/memory_buffer_usage_combinations.rs` | TASK-310 |
 
 - コマンド: `cargo test -p fandhe-silicon-core --test memory_buffer_query --test memory_buffer_query_dyn --test memory_buffer_usage_combinations --all-features` と `make verify`
 - 確かめた base は `8ac9997`、`docs/spec` の gitlink は `0a802d7` を指す。

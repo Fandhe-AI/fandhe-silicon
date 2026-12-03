@@ -109,7 +109,7 @@ worktree のルートで実行する。
 | -------- | ---------- | ------------ |
 | `tests/unsafe_count.rs` | 既定 | `src/` の `unsafe` の個数が表どおり。数え方の見本（コメント・文字列・識別子・種別） |
 | `tests/gate_bin.rs` | 既定 | bin がセルの選択なし・不正な値・g3 以外のセル・引数ありを終了コード 2 と空の標準出力で拒否する |
-| `tests/device_gate.rs` | `#[ignore]` | g3 の 2 行 x {f32, f16acc} の 4 本を device で流し、比べが一致しビット差が 0（PARITY-36 のポインタ） |
+| `tests/device_gate.rs` | `#[ignore]` | g3 の 2 行 x {f32, f16acc} の 4 本を device で流し、比べが一致しビット差が 0 |
 
 ### 確かめ方
 

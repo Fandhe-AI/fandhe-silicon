@@ -1,7 +1,7 @@
 # `default` feature とテスト・診断専用 feature の検査（TASK-226）の所在と現状の事実
 
 本リポのコードと公開テストから観測できる事実だけを記録する。
-記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-226。関連: BUILD-8・BUILD-65。本番の組は BUILD-1〜BUILD-4。ポインタのみ）。本文は転記しない（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）。
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-226。ポインタのみ）。本文は転記しない（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）。
 
 ## 現状と前提の確認（1/3）（TASK-226）
 
@@ -61,7 +61,7 @@ feature の一覧は `[features]` を正とし、本書に全部を列挙し直�
 | ---- | ---- |
 | `default` | `contract-core`・`cpu-isa`・`cpu-ops` の 3 つと集合・件数が一致する |
 | 既定で無効 | `backend-metal`・`backend-vulkan`・`backend-cuda`・`graphics`・`ext-interop`・`native-blocking-wait` が宣言されていて、`default` の含意の閉包に入らない |
-| テスト・診断専用 | `test-support`・`fault-injection`・`artifact-inspection` が宣言されていて、`default` と本番の 4 組（BUILD-1〜BUILD-4）の含意の閉包に入らない。`artifact-inspection` は `backend-metal` を要する |
+| テスト・診断専用 | `test-support`・`fault-injection`・`artifact-inspection` が宣言されていて、`default` と本番の 4 組の含意の閉包に入らない。`artifact-inspection` は `backend-metal` を要する |
 | 本番の組の写し | 試験の中の 4 組は `scripts/build-profiles.sh` の `NATIVE_SETS` の注記つき 4 行と一致することを別の試験が確かめる |
 
 他の crate への転送（`/` を含む項目）と `dep:` は辿らない。`backend-dx12-compute` は判定の対象に入れていない。

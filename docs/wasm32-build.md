@@ -16,7 +16,7 @@ wasm32 向けの cdylib（製品の workspace の `crates/wasm-abi`）の所在�
 | 契約の crate の CPU 向けの feature | `cpu-ops` が `cpu_ops` を公開している（[cpu-ops](cpu-ops.md)） | `grep -n -B1 'pub mod cpu_ops' crates/contract/src/lib.rs` |
 | 別 workspace `wasm/` の glue | 別の物。本 crate は `wasm/` を参照しない | [workspace-boundary](workspace-boundary.md) |
 
-## scalar 版のビルド（BUILD-19 のポインタ）
+## scalar 版のビルド
 
 `RUSTFLAGS` を付けずに、ルートで次を流す。
 
@@ -33,7 +33,7 @@ env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS cargo build -p fandhe-silicon-wasm-a
 | rustflags | リポジトリに `.cargo/config.toml` は無く、scalar 版は追加の rustflags を使わない | `ls .cargo`（無いこと） |
 | rustflags（simd128 版） | `RUSTFLAGS` に `-C target-feature=+simd128` を付ける（下の節） | 下の節 |
 
-## simd128 版のビルド（BUILD-20 のポインタ）
+## simd128 版のビルド
 
 同じ feature の組で、`RUSTFLAGS` に `-C target-feature=+simd128` を付け、`--target-dir` を分けて、ルートで次を流す。
 
@@ -54,7 +54,7 @@ env -u CARGO_ENCODED_RUSTFLAGS RUSTFLAGS="-C target-feature=+simd128" \
 | `--target-dir` を分ける理由 | 2 版の成果物は target-dir から下が同じ相対パスで、分けないと後から作った方が前の方を上書きする | 2 つのパスが別であること |
 | 置き場 | `target/` の下なので `.gitignore` の `/target/` に入る | `git check-ignore -v target/wasm32-simd128/x` |
 
-## 2 版の判別・型の存在・cfg の確かめ（BUILD-21・BUILD-25 のポインタ。3/4）
+## 2 版の判別・型の存在・cfg の確かめ（3/4）
 
 検査は `scripts/wasm-build-check.sh`（`make wasm-build-check`）、回帰テストは `scripts/test-wasm-build-check.sh`（`make test-wasm-build-check`）。
 検査の本体は手元で流す道具で CI からは呼ばない。回帰テストは CI の `deny` ジョブが呼ぶ（[CI への組み込み](#ci-への組み込み44)）。bash + python3（3.8 以上・標準ライブラリのみ）+ cargo + `wasm32-unknown-unknown` の target が要り、無ければ終了コード 2（skip しない）。
@@ -122,7 +122,7 @@ scripts/wasm-build-check.sh [--require-type <path>]... [--source-root <dir>]
 
 | ジョブ | ステップ | 流すもの |
 | ------ | -------- | -------- |
-| `verify` | `make build-profiles` | `scripts/build-profiles.sh` の末尾で `crates/wasm-abi` の scalar 版・simd128 版を release でビルドし、成果物の在りかと wasm の先頭 4 バイトを確かめる（BUILD-19・BUILD-20 のポインタ）。利用者の rustflags 系の環境変数は外し、simd128 版にだけ `+simd128` を渡す。target が無ければ失敗する |
+| `verify` | `make build-profiles` | `scripts/build-profiles.sh` の末尾で `crates/wasm-abi` の scalar 版・simd128 版を release でビルドし、成果物の在りかと wasm の先頭 4 バイトを確かめる。利用者の rustflags 系の環境変数は外し、simd128 版にだけ `+simd128` を渡す。target が無ければ失敗する |
 | `deny` | `make test-wasm-build-check` | `scripts/wasm-build-check.sh` の回帰テスト（偽の cargo と一時 workspace のダミーの crate。ネットワーク不要） |
 
 `make wasm-build-check` の本体は CI から呼ばない。本リポの現状では `type:` に渡せる公開の型の名前が `crates/` に無く、`cfg:` の対象の `simd128` の出現も 0 件で、どちらも not-run になり終了コード 1 だから。

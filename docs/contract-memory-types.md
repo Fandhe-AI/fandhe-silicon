@@ -190,7 +190,7 @@ TASK-308 の作業を進めるにあたり、記録の所在と本リポの現�
 
 ## コールバックの `Send` 要求の型検査（TASK-240）
 
-`MemoryOps::download_async`（BUILD-27）と `CommandQueue::on_complete`（BUILD-28）の callback は、native では `+ Send`、wasm32 では `Send` なしの型を持つ（`cfg(target_arch = "wasm32")` で出し分け）。
+`MemoryOps::download_async` と `CommandQueue::on_complete` の callback は、native では `+ Send`、wasm32 では `Send` なしの型を持つ（`cfg(target_arch = "wasm32")` で出し分け）。
 
 | 確かめること | 試験 | 走らせ方 |
 | ------------ | ---- | -------- |

@@ -224,7 +224,7 @@ cargo test -p fandhe-silicon-contract --features backend-cuda,fault-injection --
 
 時点のコミット: `ed14c497`。`docs/spec` の gitlink は `c5d9a205aa7efcae51f49c325a41a5dbe0c6d3de`。
 
-対応づけ: DEV-109・DEV-215（ポインタのみ）。
+対応づけ: TASK-178（ポインタのみ）。
 
 | # | 確かめる項目 | 方法 | 結果 |
 | - | ------------ | ---- | ---- |
