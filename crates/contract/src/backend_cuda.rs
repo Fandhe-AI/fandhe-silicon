@@ -769,6 +769,7 @@ fn open_device_with(
             },
             stream,
             buffers: Mutex::new(Buffers::default()),
+            readback: Mutex::new(ReadbackMarks::default()),
             held: std::sync::atomic::AtomicUsize::new(0),
             pipelines: Mutex::new(Pipelines::default()),
             #[cfg(test)]
@@ -2521,6 +2522,66 @@ impl __BackendSharedEncoderCloser for OpenEncoders {
     }
 }
 
+/// `download_blocking`・`download_async` が読み戻している間のバッファの印。バッファの識別子ごとに、窓の中の読み戻しの数を持つ。
+///
+/// device に触らない。`CudaDevice::read` が `ReadbackMark` で足し、`upload`・`submit`・`submit_many` が拒否の前に読む。
+#[derive(Default)]
+struct ReadbackMarks {
+    counts: BTreeMap<u64, usize>,
+}
+
+impl ReadbackMarks {
+    /// 識別子の読み戻しの数を 1 足す。
+    fn enter(&mut self, id: u64) {
+        *self.counts.entry(id).or_insert(0) += 1;
+    }
+
+    /// 識別子の読み戻しの数を 1 減らし、0 になったら項目を消す。印が無ければ何もしない。
+    fn leave(&mut self, id: u64) {
+        if let Some(count) = self.counts.get_mut(&id) {
+            if *count <= 1 {
+                self.counts.remove(&id);
+            } else {
+                *count -= 1;
+            }
+        }
+    }
+
+    /// 渡された識別子のうち、印のある最初のもの。無ければ `None`。
+    fn first_marked(&self, ids: &[u64]) -> Option<u64> {
+        ids.iter().copied().find(|id| self.counts.contains_key(id))
+    }
+}
+
+/// 窓の間だけ `ReadbackMarks` に印を残す guard。作るときに足し、`Drop` で外す。
+///
+/// `CudaDevice::read` が表の錠を取った後に作るので、戻るときは表の錠より先に外れる。
+struct ReadbackMark<'a> {
+    marks: &'a Mutex<ReadbackMarks>,
+    id: u64,
+}
+
+impl<'a> ReadbackMark<'a> {
+    /// 印の錠を短く取って `id` に印を足す。poison されていても中身を使う。
+    fn new(marks: &'a Mutex<ReadbackMarks>, id: u64) -> Self {
+        marks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .enter(id);
+        Self { marks, id }
+    }
+}
+
+impl Drop for ReadbackMark<'_> {
+    /// 印の錠を短く取って印を外す。
+    fn drop(&mut self) {
+        self.marks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .leave(self.id);
+    }
+}
+
 /// 印の持ち主の照合。別 device の印は `DeviceMismatch`、世代違いの印は `DeviceLost`（印の世代）を返す。
 fn check_token_owner(
     token: &SubmitToken,
@@ -2879,6 +2940,8 @@ struct CudaDevice {
     capabilities: CapabilitySnapshot,
     stream: Arc<CudaStream>,
     buffers: Mutex<Buffers>,
+    /// 読み戻しの窓の間の印。表の錠を持つ `read` が足し、錠を取る前の `upload`・`submit`・`submit_many` が読む。
+    readback: Mutex<ReadbackMarks>,
     /// 解放を保留しているバッファの数。バッファの表の錠の中で書き、回収の点は錠を取らずに 0 かを読む。
     held: std::sync::atomic::AtomicUsize,
     pipelines: Mutex<Pipelines>,
@@ -3244,6 +3307,47 @@ impl CudaDevice {
                 detail: "submission is still pending after the wait".into(),
             }),
         }
+    }
+
+    /// 識別子のバッファのうち、読み戻しの窓の中にあるものがあればその識別子を返す。印の錠だけを短く取る。
+    fn readback_marked(&self, buffer_ids: &[u64]) -> Option<u64> {
+        self.readback
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .first_marked(buffer_ids)
+    }
+
+    /// 開いている記録先の記録を取り出さずに読み、記録が触るバッファのうち読み戻しの窓の中にあるものを返す。
+    ///
+    /// 開いている記録先の表の錠を放してから印の錠を取る。入れ子にしない。
+    fn readback_conflict(&self, encoder_ids: &[u64]) -> Option<u64> {
+        let buffer_ids: Vec<u64> = {
+            let open = self.open.lock();
+            encoder_ids
+                .iter()
+                .filter_map(|id| open.get(id))
+                .flatten()
+                .flat_map(TransferRecord::buffers)
+                .map(|buffer| buffer.buffer_id)
+                .collect()
+        };
+        self.readback_marked(&buffer_ids)
+    }
+
+    /// 試験専用。バッファの読み戻しの窓の中の数。印の錠だけを取る。
+    #[cfg_attr(
+        not(all(feature = "native-blocking-wait", feature = "fault-injection")),
+        allow(dead_code)
+    )]
+    #[cfg(test)]
+    fn test_readback_marks(&self, handle: &BufferHandle) -> usize {
+        self.readback
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .counts
+            .get(&handle.__backend_id())
+            .copied()
+            .unwrap_or(0)
     }
 
     /// 試験専用。投入に成功した回数の通算。
@@ -3792,6 +3896,8 @@ impl CudaDevice {
             offset,
             len,
         )?;
+        // 表の錠より後に宣言するので、戻るときは表の錠より先に印が外れる。
+        let _mark = ReadbackMark::new(&self.readback, src.__backend_id());
         // 確保できなければ abort せず `AllocationFailed` で返す。
         let mut out: Vec<u8> = Vec::new();
         out.try_reserve_exact(end - start)
@@ -4176,6 +4282,14 @@ impl MemoryOps for CudaDevice {
     ) -> Result<(), ContractError> {
         let _deliver = self.lost_delivery();
         self.check_not_lost()?;
+        if dst.__backend_device_id() == self.id
+            && dst.__backend_generation() == self.current_generation()
+            && self.readback_marked(&[dst.__backend_id()]).is_some()
+        {
+            return Err(ContractError::InvalidArgument(
+                "upload: buffer is being read back".into(),
+            ));
+        }
         let mut buffers = self.lock();
         let (start, end) = self.range(
             "upload",
@@ -4485,6 +4599,14 @@ impl CommandQueue for CudaDevice {
         wait: &[ImportedSemaphoreHandle],
     ) -> Result<SubmitToken, ContractError> {
         let _deliver = self.lost_delivery();
+        if !self.is_lost()
+            && reject_wait("submit(wait)", wait).is_ok()
+            && self.readback_conflict(&[commands.__backend_id()]).is_some()
+        {
+            return Err(ContractError::InvalidArgument(
+                "submit: buffer is being read back".into(),
+            ));
+        }
         let result = {
             let mut buffers = self.lock();
             let mut subs = self.lock_submissions();
@@ -4517,6 +4639,23 @@ impl CommandQueue for CudaDevice {
         wait: &[ImportedSemaphoreHandle],
     ) -> Result<SubmitToken, ContractError> {
         let _deliver = self.lost_delivery();
+        if !self.is_lost()
+            && precheck_submit_many(
+                commands.len(),
+                after,
+                wait,
+                self.id,
+                self.current_generation(),
+            )
+            .is_ok()
+        {
+            let ids: Vec<u64> = commands.iter().map(CommandEncoder::__backend_id).collect();
+            if self.readback_conflict(&ids).is_some() {
+                return Err(ContractError::InvalidArgument(
+                    "submit_many: buffer is being read back".into(),
+                ));
+            }
+        }
         let result = {
             let mut buffers = self.lock();
             let mut subs = self.lock_submissions();
@@ -6760,6 +6899,31 @@ mod tests {
             accept_pipeline_request(&caps, &cuda_c(), &uniq, &[low, high]).expect("accepted");
         assert_eq!(merged, vec![high]);
     }
+
+    #[test]
+    fn readback_marks_count_nested_readers_and_clear_on_drop() {
+        let marks = Mutex::new(ReadbackMarks::default());
+        let first = ReadbackMark::new(&marks, 7);
+        let second = ReadbackMark::new(&marks, 7);
+        assert_eq!(marks.lock().unwrap().counts.get(&7), Some(&2));
+        drop(first);
+        assert_eq!(marks.lock().unwrap().counts.get(&7), Some(&1));
+        drop(second);
+        assert!(marks.lock().unwrap().counts.is_empty());
+        // 印の無い識別子を外しても何も起きない。
+        marks.lock().unwrap().leave(7);
+        assert!(marks.lock().unwrap().counts.is_empty());
+    }
+
+    #[test]
+    fn readback_marks_report_only_marked_ids() {
+        let marks = Mutex::new(ReadbackMarks::default());
+        assert_eq!(marks.lock().unwrap().first_marked(&[1, 2, 3]), None);
+        let _mark = ReadbackMark::new(&marks, 2);
+        assert_eq!(marks.lock().unwrap().first_marked(&[1, 2, 3]), Some(2));
+        assert_eq!(marks.lock().unwrap().first_marked(&[1, 3]), None);
+        assert_eq!(marks.lock().unwrap().first_marked(&[]), None);
+    }
 }
 /// CUDA の device に触る試験。device の無い環境では流さない。
 #[cfg(test)]
@@ -7491,6 +7655,231 @@ mod transfer_device_tests {
         );
         assert_eq!(*seen.lock().unwrap(), vec![true]);
         d.free(h);
+    }
+}
+
+/// CUDA の device に触る、`download_blocking` の待ちの間の `upload`・投入の拒否の試験（TASK-342）。
+/// device の無い環境では流さない。
+#[cfg(all(test, feature = "native-blocking-wait", feature = "fault-injection"))]
+mod readback_wait_device_tests {
+    use super::*;
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    /// 各試験の上限。
+    const LIMIT: Duration = Duration::from_secs(30);
+
+    /// 各スレッドが `inp[threadIdx.x]` を `out[threadIdx.x]` に写す。
+    const COPY: &str = "extern \"C\" __global__ void copy_words(unsigned int* out, const unsigned int* inp) { out[threadIdx.x] = inp[threadIdx.x]; }";
+
+    /// `body` を別のスレッドで流し、`LIMIT` を過ぎたら失敗とする。`body` の panic はそのまま送り直す。
+    fn within(body: impl FnOnce() + Send + 'static) {
+        let (sender, receiver) = mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            body();
+            let _ = sender.send(());
+        });
+        match receiver.recv_timeout(LIMIT) {
+            Ok(()) => {
+                let _ = handle.join();
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                if let Err(payload) = handle.join() {
+                    std::panic::resume_unwind(payload);
+                }
+                panic!("the test body ended without reporting");
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                panic!("the test body did not end within {LIMIT:?}")
+            }
+        }
+    }
+
+    fn device() -> CudaDevice {
+        open_device(DeviceRequest {
+            backend: BACKEND,
+            profile: Profile::ComputeOnly,
+            ownership: DeviceOwnership::ProductIndependent,
+        })
+        .expect("CUDA device")
+    }
+
+    fn usage() -> BufferUsage {
+        BufferUsage::STORAGE | BufferUsage::UPLOAD | BufferUsage::DOWNLOAD
+    }
+
+    fn pipeline(d: &CudaDevice) -> PipelineHandle {
+        d.create_pipeline(
+            PipelineInput::CudaC {
+                source: COPY,
+                entry_point: "copy_words",
+            },
+            &BindingLayout::new(vec![0, 1]),
+        )
+        .expect("pipeline")
+    }
+
+    fn words(d: &CudaDevice, values: &[u32]) -> BufferHandle {
+        let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_ne_bytes()).collect();
+        let h = d.allocate(bytes.len() as u64, usage()).expect("allocate");
+        d.upload(&h, 0, &bytes).expect("upload");
+        h
+    }
+
+    fn bytes_of(values: &[u32]) -> Vec<u8> {
+        values.iter().flat_map(|v| v.to_ne_bytes()).collect()
+    }
+
+    /// `out` に `inp` を写す dispatch を `encoder` に記録する。
+    fn record_copy(
+        d: &CudaDevice,
+        encoder: &mut CommandEncoder,
+        p: &PipelineHandle,
+        out: &BufferHandle,
+        inp: &BufferHandle,
+    ) {
+        d.dispatch_ex(
+            encoder,
+            p,
+            &[Binding::new(0, out, 0), Binding::new(1, inp, 0)],
+            &[],
+            [1, 1, 1],
+            [4, 1, 1],
+            &[],
+        )
+        .expect("dispatch_ex");
+    }
+
+    // MEM-123
+    /// `download_blocking` の待ちの間、そのバッファへの `upload` と、そのバッファを記録した記録先の `submit`・`submit_many` は
+    /// `InvalidArgument` で拒まれ、投入の回数は変わらず、拒否は読み戻しの待ちを待たずに返る。読み戻しが終わると印は 0 で、
+    /// 内容は dispatch の値のまま、`upload` は通る。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn uploads_and_submits_using_a_buffer_under_download_blocking_are_rejected_and_change_nothing()
+    {
+        within(|| {
+            let d = device();
+            let p = pipeline(&d);
+            let x = words(&d, &[0; 4]);
+            let z = words(&d, &[5, 6, 7, 8]);
+            let y = words(&d, &[9; 4]);
+            let mut clear_submit = d.create_encoder();
+            d.clear_buffer(&mut clear_submit, &x, 0, 16).expect("clear");
+            let mut clear_many = d.create_encoder();
+            d.clear_buffer(&mut clear_many, &x, 0, 16).expect("clear");
+            let mut copy_into = d.create_encoder();
+            d.copy_buffer_to_buffer(&mut copy_into, &y, 0, &x, 0, 16)
+                .expect("copy");
+            let mut fill = d.create_encoder();
+            record_copy(&d, &mut fill, &p, &x, &z);
+            let started = Instant::now();
+            assert_eq!(d.arm_gate(), Ok(()));
+            let token = d.submit(fill, &[]).expect("submit");
+            d.free(z);
+            assert_eq!(d.pending_release_count(), Some(1));
+            let submitted = d.test_submitted_count();
+            std::thread::scope(|s| {
+                let reader = s.spawn(|| d.download_blocking(&x, 0, 16));
+                while d.test_readback_marks(&x) != 1 {
+                    assert!(!reader.is_finished(), "the read ended before the window");
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                assert!(
+                    started.elapsed() < GATE_EXPIRY / 2,
+                    "the window was reached too late"
+                );
+                assert!(matches!(
+                    d.upload(&x, 0, &[0; 16]),
+                    Err(ContractError::InvalidArgument(_))
+                ));
+                assert!(matches!(
+                    d.submit(clear_submit, &[]),
+                    Err(ContractError::InvalidArgument(_))
+                ));
+                assert!(matches!(
+                    d.submit(copy_into, &[]),
+                    Err(ContractError::InvalidArgument(_))
+                ));
+                assert!(matches!(
+                    d.submit_many(vec![clear_many], &[], &[]),
+                    Err(ContractError::InvalidArgument(_))
+                ));
+                assert!(!reader.is_finished());
+                assert_eq!(d.test_readback_marks(&x), 1);
+                assert!(
+                    started.elapsed() < GATE_EXPIRY / 2,
+                    "the rejections returned too late"
+                );
+                assert_eq!(d.test_submitted_count(), submitted);
+                assert_eq!(d.open_gate(), Ok(()));
+                assert_eq!(reader.join().expect("reader"), Ok(bytes_of(&[5, 6, 7, 8])));
+            });
+            assert_eq!(d.test_readback_marks(&x), 0);
+            assert_eq!(d.download_blocking(&x, 0, 16), Ok(bytes_of(&[5, 6, 7, 8])));
+            assert_eq!(d.upload(&x, 0, &[0; 16]), Ok(()));
+            assert_eq!(d.wait_blocking(token, None), Ok(()));
+            assert_eq!(d.pending_release_count(), Some(0));
+            d.free(x);
+            d.free(y);
+        });
+    }
+
+    // MEM-123
+    /// `download_blocking` の待ちの間に、同じバッファへの別の `download_blocking` と `download_async` は拒まれず、
+    /// 門を開けると 3 つとも同じ値を返し、印は 0 になる。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn other_read_backs_of_a_buffer_under_download_blocking_are_not_rejected() {
+        within(|| {
+            let d = device();
+            let p = pipeline(&d);
+            let x = words(&d, &[0; 4]);
+            let z = words(&d, &[5, 6, 7, 8]);
+            let mut fill = d.create_encoder();
+            record_copy(&d, &mut fill, &p, &x, &z);
+            let started = Instant::now();
+            assert_eq!(d.arm_gate(), Ok(()));
+            let token = d.submit(fill, &[]).expect("submit");
+            let (sender, receiver) = mpsc::channel();
+            std::thread::scope(|s| {
+                let reader = s.spawn(|| d.download_blocking(&x, 0, 16));
+                while d.test_readback_marks(&x) != 1 {
+                    assert!(!reader.is_finished(), "the read ended before the window");
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                assert!(
+                    started.elapsed() < GATE_EXPIRY / 2,
+                    "the window was reached too late"
+                );
+                let (dr, xr) = (&d, &x);
+                let second = s.spawn(move || dr.download_blocking(xr, 0, 16));
+                let sink = sender.clone();
+                let third = s.spawn(move || {
+                    dr.download_async(
+                        xr,
+                        0,
+                        16,
+                        Box::new(move |r| {
+                            let _ = sink.send(r);
+                        }),
+                    );
+                });
+                assert_eq!(d.open_gate(), Ok(()));
+                let expected = Ok(bytes_of(&[5, 6, 7, 8]));
+                assert_eq!(reader.join().expect("reader"), expected);
+                assert_eq!(second.join().expect("second"), expected);
+                third.join().expect("third");
+            });
+            assert_eq!(
+                receiver.recv_timeout(LIMIT).expect("async result"),
+                Ok(bytes_of(&[5, 6, 7, 8]))
+            );
+            assert_eq!(d.test_readback_marks(&x), 0);
+            assert_eq!(d.wait_blocking(token, None), Ok(()));
+            d.free(x);
+            d.free(z);
+        });
     }
 }
 
