@@ -373,7 +373,7 @@ $ gh run view 46095998890 --job 140827343034 --log | grep -oE 'test (backend_cud
 
 ## device が持たない機能を使う入力の生成（6/7）
 
-`crates/contract/src/backend_cuda.rs` の `#[cfg(test)] mod foreign_feature_device_tests`（feature `backend-cuda`）。2 本とも `#[ignore = "requires a CUDA device"]` が付き、本体を別のスレッドで流して 30 秒で打ち切る。空の配置の `create_pipeline` を呼ぶところまでで、返ったパイプラインは使わない。device の `compute_capability` の major が 9 のときは、`assert_ne!` の文字列で失敗する。
+`crates/contract/src/backend_cuda.rs` の `#[cfg(test)] mod foreign_feature_device_tests`（feature `backend-cuda`）。2 本とも `#[ignore = "requires a CUDA device"]` が付き、本体を別のスレッドで流して 30 秒で打ち切る。空の配置の `create_pipeline` を呼ぶところまでで、返ったパイプラインは使わない。device の `compute_capability` の major が、PTX の試験では 9 以下、CUDA C の試験では 9 のときに、前提の `assert` の文字列で失敗する。
 
 | 試験 | 入力の target と命令 | 照らす値 |
 | ---- | -------------------- | -------- |

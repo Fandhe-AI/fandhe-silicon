@@ -13931,9 +13931,10 @@ mod foreign_feature_device_tests {
     fn ptx_that_uses_a_feature_of_another_generation_is_not_created() {
         within(|| {
             let d = device();
-            assert_ne!(
-                d.compute_capability.0, 9,
-                "this test needs a device outside compute capability 9.x"
+            // 対の入力の `.target sm_90` を読めて、`sm_90a` の機能を持たない device が要る。
+            assert!(
+                d.compute_capability.0 > 9,
+                "this test needs a device above compute capability 9.x"
             );
             let own = own_header(&d);
             let plain_other = ptx(".version 8.0", ".target sm_90", PLAIN);
