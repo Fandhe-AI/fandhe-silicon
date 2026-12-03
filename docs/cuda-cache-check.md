@@ -63,8 +63,117 @@ cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wa
 
 4 件が通り、3 件が `ignored` と数えられる。
 
+## 完了の条件の確かめ（2/2）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-539。ポインタのみ）。
+
+時点のコミット: `b1acf990`。`docs/spec` の gitlink は `cde78db49d1c337fa259a155e2732faee18f492b`。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| (1) | 試験の宣言 | `b1acf990` の `crates/contract/src/cuda_cache_check_device_tests.rs` に `grep -c` を当て、`crates/contract/src/lib.rs` に `git grep -n -F` を当てる | 出力 (1) |
+| (2) | 試験の名前 | `git grep -n` で 7 つの関数名を 1 つずつ引く | 出力 (2) |
+| (3) | 使った core の口の所在 | `git grep -n` で宣言の行を引く | 出力 (3) |
+| (4) | device に触らない試験 | `cargo test -p fandhe-silicon-contract` の実行 | 出力 (4) |
+| (5) | 依存と crates の差 | `b1acf990^ b1acf990` の差と `make deps-check` | 出力 (5) |
+| (6) | CI | 1/2 のマージの後の main の push の run | 出力 (6) |
+
+`b1acf990^` は 1/2 の squash `b1acf990` の親。(4) の `cargo test` と (5) の `make deps-check` は作業木で流した。
+
+出力 (1):
+
+```text
+$ git show b1acf990:crates/contract/src/cuda_cache_check_device_tests.rs | grep -c '^[[:space:]]*#\[test\]'
+7
+$ git show b1acf990:crates/contract/src/cuda_cache_check_device_tests.rs | grep -c '^[[:space:]]*#\[ignore = "requires a CUDA device"\]'
+3
+$ git grep -n -F 'mod cuda_cache_check_device_tests;' b1acf990 -- crates/contract/src/lib.rs
+b1acf990:crates/contract/src/lib.rs:96:mod cuda_cache_check_device_tests;
+```
+
+出力 (2):
+
+```text
+$ git grep -n "fn breaking_keeps_the_length_and_ascii_and_changes_the_bytes(" b1acf990 -- crates/contract/src/cuda_cache_check_device_tests.rs
+b1acf990:crates/contract/src/cuda_cache_check_device_tests.rs:187:    fn breaking_keeps_the_length_and_ascii_and_changes_the_bytes() {
+$ git grep -n "fn rewriting_one_field_changes_only_that_field_of_the_key(" b1acf990 -- crates/contract/src/cuda_cache_check_device_tests.rs
+b1acf990:crates/contract/src/cuda_cache_check_device_tests.rs:199:    fn rewriting_one_field_changes_only_that_field_of_the_key() {
+$ git grep -n "fn the_head_element_separates_the_fused_and_the_rounded_products(" b1acf990 -- crates/contract/src/cuda_cache_check_device_tests.rs
+b1acf990:crates/contract/src/cuda_cache_check_device_tests.rs:236:    fn the_head_element_separates_the_fused_and_the_rounded_products() {
+$ git grep -n "fn the_kernel_source_has_no_explicit_fused_operation(" b1acf990 -- crates/contract/src/cuda_cache_check_device_tests.rs
+b1acf990:crates/contract/src/cuda_cache_check_device_tests.rs:246:    fn the_kernel_source_has_no_explicit_fused_operation() {
+$ git grep -n "fn a_broken_ptx_entry_is_rejected_and_the_rebuilt_one_runs_the_same(" b1acf990 -- crates/contract/src/cuda_cache_check_device_tests.rs
+b1acf990:crates/contract/src/cuda_cache_check_device_tests.rs:547:    fn a_broken_ptx_entry_is_rejected_and_the_rebuilt_one_runs_the_same() {
+$ git grep -n "fn a_rewritten_key_field_is_rejected_and_the_rebuilt_one_runs_the_same(" b1acf990 -- crates/contract/src/cuda_cache_check_device_tests.rs
+b1acf990:crates/contract/src/cuda_cache_check_device_tests.rs:591:    fn a_rewritten_key_field_is_rejected_and_the_rebuilt_one_runs_the_same() {
+$ git grep -n "fn an_added_option_changes_only_the_options_hash_and_selects_its_own_ptx(" b1acf990 -- crates/contract/src/cuda_cache_check_device_tests.rs
+b1acf990:crates/contract/src/cuda_cache_check_device_tests.rs:643:    fn an_added_option_changes_only_the_options_hash_and_selects_its_own_ptx() {
+```
+
+出力 (3):
+
+```text
+$ git grep -n -E 'pub fn (insert|load|from_parts|record|len|contains)\(' b1acf990 -- crates/core/src/artifact_cache.rs
+b1acf990:crates/core/src/artifact_cache.rs:40:    pub fn from_parts(key: CacheKey, bytes: Vec<u8>, sha256: [u8; 32]) -> Self {
+b1acf990:crates/core/src/artifact_cache.rs:133:    pub fn insert(&mut self, entry: CacheEntry) -> Option<CacheEntry> {
+b1acf990:crates/core/src/artifact_cache.rs:147:    pub fn load(&self, requested: &CacheKey) -> LoadOutcome<'_> {
+b1acf990:crates/core/src/artifact_cache.rs:179:    pub fn record(&mut self, bytes: &[u8]) -> [u8; 32] {
+b1acf990:crates/core/src/artifact_cache.rs:187:    pub fn len(&self) -> usize {
+b1acf990:crates/core/src/artifact_cache.rs:205:    pub fn contains(&self, sha256: &[u8; 32]) -> bool {
+$ git grep -n -F 'pub fn search(' b1acf990 -- crates/core/src/ptx_search.rs
+b1acf990:crates/core/src/ptx_search.rs:294:pub fn search(ptx: &str, patterns: &[InstructionPattern]) -> Result<SearchReport, PtxSearchError> {
+```
+
+出力 (4):
+
+```text
+$ cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait,test-support --lib cuda_cache_check_device_tests 2>&1 | grep -E '^(running|test result:)|\.\.\. ignored, requires a CUDA device$'
+running 7 tests
+test cuda_cache_check_device_tests::device::a_broken_ptx_entry_is_rejected_and_the_rebuilt_one_runs_the_same ... ignored, requires a CUDA device
+test cuda_cache_check_device_tests::device::a_rewritten_key_field_is_rejected_and_the_rebuilt_one_runs_the_same ... ignored, requires a CUDA device
+test cuda_cache_check_device_tests::device::an_added_option_changes_only_the_options_hash_and_selects_its_own_ptx ... ignored, requires a CUDA device
+test result: ok. 4 passed; 0 failed; 3 ignored; 0 measured; 272 filtered out; finished in 0.00s
+```
+
+出力 (5):
+
+```text
+$ git diff --stat b1acf990^ b1acf990 -- Cargo.lock deps-approved.toml Cargo.toml crates/core crates/contract/Cargo.toml crates/contract/src/backend_cuda.rs crates/contract/tests
+$ git diff --name-only b1acf990^ b1acf990 -- crates
+crates/contract/src/cuda_cache_check_device_tests.rs
+crates/contract/src/lib.rs
+$ git diff -U0 b1acf990^ b1acf990 -- crates | grep '^[-+]' | grep -v -e '^--- ' -e '^+++ ' | grep -c unsafe || true
+0
+$ make deps-check 2>&1 | tail -1
+[deps-check.sh] ok: all dependency requirements are pinned to =x.y.z and match deps-approved.toml
+```
+
+出力 (6):
+
+```text
+$ gh run list --branch main --event push --commit b1acf990e8eb142e94dba88f8bcdd02868d5a0f6 --workflow ci.yml --json databaseId --jq '.[].databaseId'
+47191293928
+$ gh run view 47191293928 --json conclusion,headSha,jobs --jq '.conclusion, .headSha, (.jobs[]|select(.name|test("^make (verify|deny)"))|"\(.name): \(.conclusion)")'
+success
+b1acf990e8eb142e94dba88f8bcdd02868d5a0f6
+make deny (cargo-deny): success
+make verify (fmt + clippy + test): success
+make verify + build-profiles (macos-latest): success
+$ gh run view 47191293928 --json jobs --jq '.jobs[]|select(.name=="make verify (fmt + clippy + test)")|.databaseId'
+144557205241
+$ gh run view 47191293928 --job 144557205241 --log | grep -oE 'test cuda_cache_check_device_tests::(device|pure_tests)::[a-z0-9_]+ \.\.\. (ok|ignored, requires a CUDA device)' | sort | uniq -c
+      2 test cuda_cache_check_device_tests::device::a_broken_ptx_entry_is_rejected_and_the_rebuilt_one_runs_the_same ... ignored, requires a CUDA device
+      2 test cuda_cache_check_device_tests::device::a_rewritten_key_field_is_rejected_and_the_rebuilt_one_runs_the_same ... ignored, requires a CUDA device
+      2 test cuda_cache_check_device_tests::device::an_added_option_changes_only_the_options_hash_and_selects_its_own_ptx ... ignored, requires a CUDA device
+      2 test cuda_cache_check_device_tests::pure_tests::breaking_keeps_the_length_and_ascii_and_changes_the_bytes ... ok
+      2 test cuda_cache_check_device_tests::pure_tests::rewriting_one_field_changes_only_that_field_of_the_key ... ok
+      2 test cuda_cache_check_device_tests::pure_tests::the_head_element_separates_the_fused_and_the_rounded_products ... ok
+      2 test cuda_cache_check_device_tests::pure_tests::the_kernel_source_has_no_explicit_fused_operation ... ok
+```
+
 ## 段
 
 | 段 | 内容 | Issue |
 | -- | ---- | ----- |
 | 1/2 | 成果物キャッシュの照合の device の要る試験を ignore 付きで足す | #5033 |
+| 2/2 | 完了の条件の確かめ | #5034 |
