@@ -10759,12 +10759,15 @@ mod unconfirmed_release_device_tests {
             let d = device();
             let buffer = d.allocate(LEN, usage()).expect("allocate");
             let slot = d.test_slot_of(&buffer).expect("slot");
+            // 仕込む前の回収で投入が片づかないよう、門で止める。
+            assert_eq!(d.arm_gate(), Ok(()));
             let t = submit_clear(&d, &buffer);
             d.injection.arm(
                 "cuEventQuery",
                 cudarc::driver::sys::CUresult::CUDA_ERROR_INVALID_VALUE,
             );
             assert_eq!(d.poll(copy_of(&t)), CompletionState::Lost);
+            assert_eq!(d.open_gate(), Ok(()));
             d.free(buffer);
             assert_eq!(held(&d), 1);
             stays_held_and_unused(d, slot);
