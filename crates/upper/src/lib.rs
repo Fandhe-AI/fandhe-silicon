@@ -5,15 +5,21 @@
 //! Cargo.toml にあるが、このソースは exec の項目を使っていない）。`unsafe` は使わない（spec BUILD-56）。
 //!
 //! 公開の型: `UpperDevice`・`Queue`（device と投入の窓口）、`CommandEncoder`・`CommandBuffer`（記録先と投入前の値）、
-//! `SubmitId`（投入の印）、`ComputePass`（compute のパス）、`Buffer`（バッファの包み）。
+//! `SubmitId`（投入の印）、`ComputePass`・`ComputePassWithPipeline`・`ComputePassReady`（compute のパスの 3 つの段）、
+//! `ComputePipeline`（compute のパイプライン）、`BindGroup`・`BindGroupEntry`・`BindGroupConst`（束縛の組と、作るときに渡す束縛）、
+//! `Buffer`（バッファの包み）。
 #![forbid(unsafe_code)]
 
+mod bind_group;
 mod buffer;
 mod device;
 mod encoder;
 mod pass;
+mod pipeline;
 
+pub use bind_group::{BindGroup, BindGroupConst, BindGroupEntry};
 pub use buffer::Buffer;
 pub use device::{Queue, UpperDevice};
 pub use encoder::{CommandBuffer, CommandEncoder, SubmitId};
-pub use pass::ComputePass;
+pub use pass::{ComputePass, ComputePassReady, ComputePassWithPipeline};
+pub use pipeline::ComputePipeline;

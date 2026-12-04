@@ -325,7 +325,7 @@ fn compressed_block_multiple() {
     assert_rejected(&desc(D2, ext(8, 8, 1), astc, u));
 }
 
-/// TEX-50〜TEX-54・TEX-58: 役割ごとの要る用途と、atomic の 2 回呼び。
+/// 役割ごとの要る用途と、atomic の 2 回呼び。
 #[test]
 fn usage_roles() {
     assert_eq!(TextureUsageRole::ALL.len(), 6);

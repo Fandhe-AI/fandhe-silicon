@@ -1,4 +1,4 @@
-//! 契約の crate 側で、同一 GPU の判定 `check_same_physical_gpu` の組ごとの結果を確かめる（INTEROP-7〜INTEROP-10・INTEROP-65。TASK-719 のポインタ）。
+//! 契約の crate 側で、同一 GPU の判定 `check_same_physical_gpu` の組ごとの結果を確かめる（TASK-719 のポインタ）。
 //!
 //! `fandhe-silicon-core` の `tests/interop_same_gpu.rs` の同じ組の試験を、契約の crate の側から行う。
 //! 判定の関数と型は core のもので、この crate は再公開しないため core から直接取り込む。機材には触れない。

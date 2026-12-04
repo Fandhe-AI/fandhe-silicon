@@ -118,7 +118,7 @@ grep -n 'pub trait CommandQueue' crates/core/src/execution/submit.rs
 
 見つかった行から対応する `}` までの、一段目の `fn` が名前になる。
 
-呼び出しは `.` または `::` の直後（空白・改行は任意）に名前、続けて `(`（空白は任意）の形を数える。`Device` の操作と上の層の補助（`from_contract` など）は trait の名前ではないので数えない。
+呼び出しは `.` または `::` の直後（空白・改行は任意）に名前、続けて `(`（空白は任意）の形を数える。`Device` の操作と上の層の補助（`into_contract` など）は trait の名前ではないので数えない。
 
 ### 本体の取り方とマスク
 
@@ -282,6 +282,26 @@ make test-upper-source-check
 grep -n "run: make upper-source-check\|run: make test-upper-source-check" .github/workflows/ci.yml
 gh run view 41642253222 --json conclusion,headSha
 ```
+
+## `dispatch_workgroups` の行
+
+関数の表に 1 行を足した。数え方と字句は変えていない。
+
+| 関数 | 期待する契約の呼び出し |
+| ---- | ---------------------- |
+| `dispatch_workgroups` | `dispatch_checked` を 1 |
+
+`set_pipeline`・`set_bind_group`・`end` は名前が `src/` に 2 件以上あり、表には入れていない。契約の操作を呼ばないことは `crates/upper/tests/upper_compute_dispatch.rs` が確かめる（[upper-compute-path](./upper-compute-path.md)）。
+
+回帰テストに足した場面:
+
+| 場面 | 期待の終了コード | 見る出力 |
+| ---- | ---------------- | -------- |
+| `dispatch_checked` の呼び出しを 1 つ足す | 1 | `fn=dispatch_workgroups op=dispatch_checked expected=1 found=2` |
+| `dispatch_checked` の呼び出しを `dispatch_ex` に差し替える | 1 | `op=dispatch_checked expected=1 found=0`・`op=dispatch_ex expected=0 found=1`・`dispatch_ex=1` |
+| `Err(` を足す | 1 | `check=failure-construct fn=dispatch_workgroups` |
+
+実物の `crates/upper` の `record:` は `rs_files=7`・`table_fns=5`・`contract_calls=3` で、違反は 0 件。上の節の `rs_files=5`・`table_fns=4`・`contract_calls=2` は、それぞれの時点の値。
 
 ## 段の表
 

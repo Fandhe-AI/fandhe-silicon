@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # feature `native-blocking-wait` を外した構成で、契約のコア（`crates/core` と `crates/contract`）の公開面に
 # ブロッキング待ちの名前の公開アイテムが 0 件であることを、rustdoc の JSON から数えて確かめる
-# （spec TASK-241・BUILD-29・BUILD-11・BUILD-12 のポインタ。親 Issue #465 の 2/6。内容の (1)）。
+# （spec TASK-241 のポインタ。親 Issue #465 の 2/6。内容の (1)）。
 # あわせて、パイプライン生成の入力の形（spec BUILD-31 のポインタ。親 Issue #465 の 4/6。内容の (2)）も同じ JSON から確かめる。
 # さらに、拡張の trait の閉じ込めと submit 系の `wait` 引数の形（spec BUILD-32 のポインタ。親 Issue #465 の 5/6。内容の (3)）を確かめる。
 # 呼び出し元: `make public-api-webgpu-check`（直接実行も可。CI の `deny` ジョブも実行する）。回帰テストは `make test-public-api-webgpu-check`

@@ -84,6 +84,7 @@ FUNCTION_TABLE = {
     "submit": {"submit": 1},
     "begin_compute_pass": {},
     "finish": {},
+    "dispatch_workgroups": {"dispatch_checked": 1},
 }
 # 呼び出しの形: `.` または `::` の直後（空白・改行は任意）に名前、続けて `(`（空白は任意）。
 CALL_PREFIX = r"(?:\.|::)\s*"

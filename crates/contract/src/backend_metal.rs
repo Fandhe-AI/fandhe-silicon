@@ -3,7 +3,7 @@
 //! この背後実装の `unsafe` / FFI はこのモジュールに閉じ込め、外へは safe な API だけを出す。
 //! macOS のときだけ、既定の device の取得（`DeviceProvider::request`）・診断・バッファの確保と読み書き・
 //! 投入の窓口（`Device::queue`）・compute の口（`Device::compute()`。`ComputeOps` の `create_pipeline` へ届く）を持つ
-//! （TASK-158、DEV-1・DEV-16・DEV-67・DEV-68・DEV-206・DEV-210・DEV-211・TASK-265、TASK-592 のポインタ）。
+//! （TASK-158・TASK-265・TASK-592 のポインタ）。
 //! macOS 以外（Linux・wasm32）では、feature を付けても実装は空のままで、公開の項目を持たない
 //! （device に触らない純粋な検査の関数だけが、この段の試験のために置かれている）。
 //! Objective-C のバインディングは `objc2` 系の 4 crate（macOS 向けにだけ宣言。承認の記録は `deps-approved.toml`）。
@@ -7351,6 +7351,78 @@ mod imp {
         }
     }
 
+    /// `set_constant` が unsafe の呼び出しの前に行う検査の確認（TASK-773 のポインタ）。
+    ///
+    /// `create_pipeline` からは `prepare_constants` が先に範囲外の番号を拒み、長さの合うバイト列だけを渡すので、
+    /// `set_constant` の拒否の枝には届かない。ここでは関数を直に呼ぶ。`MTLFunctionConstantValues` は device なしで
+    /// 作れる値の入れ物で、device には触らない。値が特殊化に届くことは `device_tests::dispatch` が確かめる。
+    #[cfg(test)]
+    mod set_constant_tests {
+        use super::{ConstantKind, ContractError, MTLFunctionConstantValues, set_constant};
+        use fandhe_silicon_core::capability::BackendKind;
+
+        /// 種別と、その種別の長さに合う値のバイト列。
+        fn valid_values() -> [(ConstantKind, Vec<u8>); 3] {
+            [
+                (ConstantKind::UInt, u32::MAX.to_ne_bytes().to_vec()),
+                (ConstantKind::Bool, vec![0]),
+                (ConstantKind::Bool, vec![1]),
+            ]
+        }
+
+        #[test]
+        fn an_index_past_65535_is_invalid_argument() {
+            let values = MTLFunctionConstantValues::new();
+            for (kind, bytes) in valid_values() {
+                for index in [65536, u32::MAX] {
+                    match set_constant(&values, index, kind, &bytes) {
+                        Err(ContractError::InvalidArgument(message)) => assert_eq!(
+                            message,
+                            format!("function constant index out of range: {index} (max 65535)")
+                        ),
+                        other => panic!("{kind:?} index {index}: {other:?}"),
+                    }
+                }
+            }
+        }
+
+        #[test]
+        fn both_ends_of_the_index_range_are_accepted() {
+            let values = MTLFunctionConstantValues::new();
+            for (kind, bytes) in valid_values() {
+                for index in [0, 65535] {
+                    let r = set_constant(&values, index, kind, &bytes);
+                    assert!(r.is_ok(), "{kind:?} index {index}: {r:?}");
+                }
+            }
+        }
+
+        #[test]
+        fn a_byte_length_that_differs_from_the_kind_is_a_backend_failure() {
+            let values = MTLFunctionConstantValues::new();
+            let cases = [
+                (ConstantKind::UInt, [0_usize, 1, 3, 5, 8]),
+                (ConstantKind::Bool, [0, 2, 3, 4, 8]),
+            ];
+            for (kind, lengths) in cases {
+                for len in lengths {
+                    match set_constant(&values, 0, kind, &vec![1; len]) {
+                        Err(ContractError::BackendFailure {
+                            op,
+                            backend,
+                            detail,
+                        }) => {
+                            assert_eq!(op, "create_pipeline");
+                            assert_eq!(backend, BackendKind::Metal);
+                            assert_eq!(detail, "function constant size does not match its type");
+                        }
+                        other => panic!("{kind:?} length {len}: {other:?}"),
+                    }
+                }
+            }
+        }
+    }
+
     /// `metal_data_type` の写しの確認。device には触らない。
     #[cfg(test)]
     mod reflection_type_tests {
@@ -8811,6 +8883,154 @@ mod imp {
                 submit_and_wait(&device, enc);
                 let expected: Vec<u32> = input.iter().map(|v| v + k).collect();
                 assert_eq!(read_u32s(&device, &dst, 8), expected);
+            }
+
+            /// `SPECIALIZED_KERNEL` の出力の 2 語を埋めておく値。カーネルが書かない語はこの値のまま残る。
+            const UNWRITTEN: u32 = 0xA5A5_A5A5;
+
+            /// `p` を 1 スレッドで 1 回流し、slot 0 の出力の 2 語を返す。
+            fn run_two_words(device: &MetalDevice, p: &PipelineHandle) -> Vec<u32> {
+                let dst = buffer_of(device, &[UNWRITTEN; 2]);
+                let mut enc = device.create_encoder();
+                device
+                    .dispatch(&mut enc, p, &[Binding::new(0, &dst, 0)], [1, 1, 1])
+                    .expect("dispatch");
+                submit_and_wait(device, enc);
+                read_u32s(device, &dst, 2)
+            }
+
+            /// `MslSpecialized` で `SPECIALIZED_KERNEL` のパイプラインを作る。
+            fn specialized(device: &MetalDevice, constants: &[FunctionConstant]) -> PipelineHandle {
+                device
+                    .create_pipeline(
+                        PipelineInput::MslSpecialized {
+                            source: SPECIALIZED_KERNEL,
+                            entry_point: "k",
+                            function_constants: constants,
+                        },
+                        &BindingLayout::new(vec![0]),
+                    )
+                    .expect("create_pipeline")
+            }
+
+            fn u32_constant(index: u32, value: u32) -> FunctionConstant {
+                FunctionConstant {
+                    index,
+                    value: FunctionConstantValue::U32(value),
+                }
+            }
+
+            fn bool_constant(index: u32, value: bool) -> FunctionConstant {
+                FunctionConstant {
+                    index,
+                    value: FunctionConstantValue::Bool(value),
+                }
+            }
+
+            /// TASK-773 のポインタ。同じソースを `MslSpecialized` の定数の値だけ変えて作ると、出力がその値どおりに変わる。
+            ///
+            /// 先に全部のパイプラインを作ってから流すので、後の特殊化が前のパイプラインの値を変えないことも見える。
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn msl_specialized_constant_values_decide_the_dispatched_output() {
+                let device = new_device();
+                let cases = [
+                    ((7, true), [7, 1]),
+                    ((9, true), [9, 1]),
+                    ((9, false), [9, UNWRITTEN]),
+                    ((u32::MAX, true), [u32::MAX, 1]),
+                ];
+                let pipelines: Vec<PipelineHandle> = cases
+                    .iter()
+                    .map(|((n, b), _)| {
+                        specialized(&device, &[u32_constant(0, *n), bool_constant(1, *b)])
+                    })
+                    .collect();
+                for (p, ((n, b), expected)) in pipelines.iter().zip(cases) {
+                    let out = run_two_words(&device, p);
+                    println!("msl_specialized n={n} b={b} out={out:?}");
+                    assert_eq!(out, expected, "n={n} b={b}");
+                }
+            }
+
+            /// TASK-773 のポインタ。関数に宣言の無い番号の定数は、範囲の端の番号でも出力を変えない。
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn msl_specialized_ignores_constants_the_function_does_not_declare() {
+                let device = new_device();
+                let p = specialized(
+                    &device,
+                    &[
+                        u32_constant(0, 7),
+                        bool_constant(1, true),
+                        u32_constant(2, 99),
+                        u32_constant(65535, 99),
+                    ],
+                );
+                assert_eq!(run_two_words(&device, &p), [7, 1]);
+            }
+
+            /// TASK-773 のポインタ。`set_constant` が拒んだ番号と長さは、同じ入れ物に設定済みの値を変えない。
+            ///
+            /// 範囲の両端（0 と 65535）を宣言したカーネルを、`set_constant` を直に呼んだ値で特殊化して流す。
+            /// `create_pipeline` は範囲外の番号をコンパイルの前に拒むので、この再検査には直の呼び出しでだけ届く。
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn set_constant_rejections_keep_the_values_used_for_specialization() {
+                const EDGES: &str = "#include <metal_stdlib>\n\
+                            using namespace metal;\n\
+                            constant uint first [[function_constant(0)]];\n\
+                            constant uint last [[function_constant(65535)]];\n\
+                            kernel void edges(device uint* out [[buffer(0)]]) {\n\
+                                out[0] = first;\n\
+                                out[1] = last;\n\
+                            }\n";
+                let device = new_device();
+                let layout = BindingLayout::new(vec![0]);
+
+                // 文法の誤ったソースでも、範囲外の番号はコンパイルの失敗より先に返る。
+                let r = device.create_pipeline(
+                    PipelineInput::MslSpecialized {
+                        source: "kernel void edges( {",
+                        entry_point: "edges",
+                        function_constants: &[u32_constant(65536, 1)],
+                    },
+                    &layout,
+                );
+                assert!(matches!(r, Err(ContractError::InvalidArgument(_))), "{r:?}");
+
+                let values = MTLFunctionConstantValues::new();
+                let uint = |index: u32, value: u32| {
+                    set_constant(&values, index, ConstantKind::UInt, &value.to_ne_bytes())
+                };
+                uint(0, 11).expect("index 0");
+                uint(65535, 22).expect("index 65535");
+                for index in [65536, u32::MAX] {
+                    let r = uint(index, 33);
+                    assert!(matches!(r, Err(ContractError::InvalidArgument(_))), "{r:?}");
+                }
+                for index in [0, 65535] {
+                    for bytes in [&[33_u8; 1][..], &[33; 8]] {
+                        let r = set_constant(&values, index, ConstantKind::UInt, bytes);
+                        assert!(
+                            matches!(r, Err(ContractError::BackendFailure { .. })),
+                            "{r:?}"
+                        );
+                    }
+                }
+
+                let function = device
+                    .device
+                    .newLibraryWithSource_options_error(&NSString::from_str(EDGES), None)
+                    .expect("library")
+                    .newFunctionWithName_constantValues_error(&NSString::from_str("edges"), &values)
+                    .expect("specialized function");
+                let state = device
+                    .device
+                    .newComputePipelineStateWithFunction_error(&function)
+                    .expect("pipeline state");
+                let p = device.register_pipeline(state, &layout).expect("register");
+                assert_eq!(run_two_words(&device, &p), [11, 22]);
             }
 
             /// COMP-6・COMP-30 のポインタ。スレッドグループの数と大きさ、共有メモリの `index` と `bytes` で動く。
