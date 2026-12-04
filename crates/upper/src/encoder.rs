@@ -56,6 +56,29 @@ impl fmt::Debug for Recording<'_> {
 ///     let _ = q.submit(enc);
 /// }
 /// ```
+///
+/// device の借用を持つので `Send`・`Sync` を実装しない（`begin_compute_pass` で始めたパスの型も同じ）。
+/// 別のスレッドへ渡すのは `finish` の後の `CommandBuffer` にする。
+///
+/// ```compile_fail,E0277
+/// use fandhe_silicon_upper::CommandEncoder;
+///
+/// fn is_send<T: Send>(_: T) {}
+///
+/// fn probe(encoder: CommandEncoder<'_>) {
+///     is_send(encoder);
+/// }
+/// ```
+///
+/// ```no_run
+/// use fandhe_silicon_upper::CommandBuffer;
+///
+/// fn is_send_and_sync<T: Send + Sync>(_: T) {}
+///
+/// fn probe(buffer: CommandBuffer<'_>) {
+///     is_send_and_sync(buffer);
+/// }
+/// ```
 #[must_use]
 #[derive(Debug)]
 pub struct CommandEncoder<'d> {

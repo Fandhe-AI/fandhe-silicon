@@ -218,12 +218,13 @@ make public-api-sdk-check  ok: 10 public API document(s) checked, common crate d
 `dispatch_workgroups` の `Err` の後もパスは使え、次の呼び出しもそのまま契約へ渡る。宣言と束縛が合うかは契約の `dispatch_checked` が照らし、上の層は照らさない。
 
 記録先と 3 つのパスの型は、契約の `CommandEncoder` のほかに device の借用を持つ。`dispatch_workgroups` がそこから契約の queue を得る。`CommandBuffer` が持つのは契約の `CommandEncoder` だけのまま。
+このため記録先と 3 つのパスの型は `Send`・`Sync` を実装しない。別のスレッドへ渡せるのは `finish` の後の `CommandBuffer`。
 
 `BindGroup` は `fandhe_silicon_core::binding::BindGroup`（配置から作る束縛の組）とは別の型。
 
 ### コンパイルで拒否されるコード
 
-doctest で確かめる。`ComputePass` と `ComputePassWithPipeline` での `dispatch_workgroups`（E0599）、束縛の組が生きている間の `Buffer::into_handle`（E0505）。通る例は、束縛の組を差し替えながら 2 回 dispatch して `end` するものと、束縛の組を落とした後に `into_handle` するもの。
+doctest で確かめる。`ComputePass` と `ComputePassWithPipeline` での `dispatch_workgroups`（E0599）、束縛の組が生きている間の `Buffer::into_handle`（E0505）。`CommandEncoder` が `Send` を実装しないこと（E0277。`CommandBuffer` が `Send`・`Sync` を実装することは通る例で確かめる）。通る例は、束縛の組を差し替えながら 2 回 dispatch して `end` するものと、束縛の組を落とした後に `into_handle` するもの。
 
 ### 試験
 
