@@ -38,6 +38,9 @@ pub(super) struct TargetContext {
     pub(super) physical: vk::PhysicalDevice,
     /// `maxFramebufferWidth`・`maxFramebufferHeight`。
     pub(super) max_framebuffer: (u32, u32),
+    /// 試験のビルドだけにある、下位の呼び出しの控え。
+    #[cfg(test)]
+    pub(super) probe: probe::TargetProbe,
 }
 
 /// 1 つの描画先の native の資源。解放は `destroy_raw_target` だけが行う。
@@ -458,6 +461,50 @@ fn take_target(
     .map(|entry| entry.raw)
 }
 
+/// 描画先の image の種類。上限の問合せと `image_create_info` の両方が使う。
+const IMAGE_TYPE: vk::ImageType = vk::ImageType::TYPE_2D;
+/// 描画先の image の並べ方。上限の問合せと `image_create_info` の両方が使う。
+const IMAGE_TILING: vk::ImageTiling = vk::ImageTiling::OPTIMAL;
+/// 描画先の image の作成の旗（無し）。上限の問合せと `image_create_info` の両方が使う。
+const IMAGE_FLAGS: vk::ImageCreateFlags = vk::ImageCreateFlags::empty();
+
+/// 描画先の image を作る値。2 次元・1 mip・1 層・1 サンプル・`OPTIMAL`・`EXCLUSIVE` で、初めの配置は `UNDEFINED`。`pNext` は無い。
+///
+/// 種類・並べ方・旗は上の定数、形式・用途は `spec` から取り、`VulkanTargetCalls::format_properties` の問合せと同じ。
+fn image_create_info(spec: &TargetSpec) -> vk::ImageCreateInfo<'static> {
+    vk::ImageCreateInfo::default()
+        .flags(IMAGE_FLAGS)
+        .image_type(IMAGE_TYPE)
+        .format(spec.format)
+        .extent(vk::Extent3D {
+            width: spec.width,
+            height: spec.height,
+            depth: 1,
+        })
+        .mip_levels(1)
+        .array_layers(1)
+        .samples(vk::SampleCountFlags::TYPE_1)
+        .tiling(IMAGE_TILING)
+        .usage(spec.usage)
+        .sharing_mode(vk::SharingMode::EXCLUSIVE)
+        .initial_layout(vk::ImageLayout::UNDEFINED)
+}
+
+/// `image_create_info` で作った image の全体を指す view を作る値。`pNext` は無い。
+fn view_create_info(image: vk::Image, spec: &TargetSpec) -> vk::ImageViewCreateInfo<'static> {
+    vk::ImageViewCreateInfo::default()
+        .image(image)
+        .view_type(vk::ImageViewType::TYPE_2D)
+        .format(spec.format)
+        .subresource_range(vk::ImageSubresourceRange {
+            aspect_mask: spec.aspect,
+            base_mip_level: 0,
+            level_count: 1,
+            base_array_layer: 0,
+            layer_count: 1,
+        })
+}
+
 /// `TargetCalls` の実物。`VulkanDevice` が持つ instance・物理 device・device を借りる。
 struct VulkanTargetCalls<'a> {
     instance: &'a ash::Instance,
@@ -476,34 +523,21 @@ impl TargetCalls for VulkanTargetCalls<'_> {
             self.instance.get_physical_device_image_format_properties(
                 self.physical,
                 spec.format,
-                vk::ImageType::TYPE_2D,
-                vk::ImageTiling::OPTIMAL,
+                IMAGE_TYPE,
+                IMAGE_TILING,
                 spec.usage,
-                vk::ImageCreateFlags::empty(),
+                IMAGE_FLAGS,
             )
         }
     }
 
     fn create_image(&self, spec: &TargetSpec) -> Result<vk::Image, vk::Result> {
-        let info = vk::ImageCreateInfo::default()
-            .image_type(vk::ImageType::TYPE_2D)
-            .format(spec.format)
-            .extent(vk::Extent3D {
-                width: spec.width,
-                height: spec.height,
-                depth: 1,
-            })
-            .mip_levels(1)
-            .array_layers(1)
-            .samples(vk::SampleCountFlags::TYPE_1)
-            .tiling(vk::ImageTiling::OPTIMAL)
-            .usage(spec.usage)
-            .sharing_mode(vk::SharingMode::EXCLUSIVE)
-            .initial_layout(vk::ImageLayout::UNDEFINED);
-        // SAFETY: `device` は生きている device。`info` は呼び出しの間だけ生きる局所の値で、`pNext` は無い。幅・高さは 1 以上で
-        // （`plan_targets`）、同じ形式・種類・並べ方・用途・旗で問い合わせた `maxExtent` と、framebuffer の幅・高さの上限の
-        // 両方以下。1 mip・1 層・1 サンプル・奥行き 1 も同じ問合せの答えの中にある（`check_target_limits`。`create_raw_targets` は、
-        // それを全部通した `CheckedTargets` だけを受ける）。共有は `EXCLUSIVE`、初めの配置は `UNDEFINED`。
+        let info = image_create_info(spec);
+        // SAFETY: `device` は生きている device。`info` は呼び出しの間だけ生きる局所の値で、`pNext` は無い。`info` の種類・並べ方・
+        // 旗は `IMAGE_TYPE`・`IMAGE_TILING`・`IMAGE_FLAGS`、形式・用途は `spec` のもので、`format_properties` が同じ定数と同じ `spec`
+        // から問い合わせた組と同じ（`image_create_info`）。幅・高さは 1 以上で（`plan_targets`）、その問合せの `maxExtent` と、
+        // framebuffer の幅・高さの上限の両方以下。1 mip・1 層・1 サンプル・奥行き 1 も同じ問合せの答えの中にある
+        // （`check_target_limits`。`create_raw_targets` は、それを全部通した `CheckedTargets` だけを受ける）。共有は `EXCLUSIVE`、初めの配置は `UNDEFINED`。
         unsafe { self.device.create_image(&info, None) }
     }
 
@@ -543,17 +577,7 @@ impl TargetCalls for VulkanTargetCalls<'_> {
         image: vk::Image,
         spec: &TargetSpec,
     ) -> Result<vk::ImageView, vk::Result> {
-        let info = vk::ImageViewCreateInfo::default()
-            .image(image)
-            .view_type(vk::ImageViewType::TYPE_2D)
-            .format(spec.format)
-            .subresource_range(vk::ImageSubresourceRange {
-                aspect_mask: spec.aspect,
-                base_mip_level: 0,
-                level_count: 1,
-                base_array_layer: 0,
-                layer_count: 1,
-            });
+        let info = view_create_info(image, spec);
         // SAFETY: `image` は直前にこの device から作ってメモリを結び付けた、1 mip・1 層の 2 次元の image。`info` は呼び出しの
         // 間だけ生きる局所の値で、`pNext` は無い。形式は image と同じ、範囲は唯一の mip と層、面は形式の持つもの
         // （色は `COLOR`、深度は `DEPTH`）。用途は image から継ぎ、色か深度の描画先を含む。
@@ -579,6 +603,25 @@ impl TargetCalls for VulkanTargetCalls<'_> {
     }
 }
 
+/// 開いている device の下位の呼び出しの口を作る。試験のビルドでは、実物の呼び出しを `context` の控えに写す包みに入れる。
+fn device_calls<'a>(
+    instance: &'a ash::Instance,
+    context: &'a TargetContext,
+    device: &'a ash::Device,
+) -> impl TargetCalls + 'a {
+    let calls = VulkanTargetCalls {
+        instance,
+        physical: context.physical,
+        device,
+    };
+    #[cfg(test)]
+    let calls = probe::Probed {
+        calls,
+        probe: &context.probe,
+    };
+    calls
+}
+
 /// device の破棄で、表に残る描画先を全部解放する。`Native` が device を破棄する前に呼ぶ。
 pub(super) fn destroy_all(
     instance: &ash::Instance,
@@ -586,11 +629,7 @@ pub(super) fn destroy_all(
     device: &ash::Device,
     targets: &mut TargetTable,
 ) {
-    let calls = VulkanTargetCalls {
-        instance,
-        physical: context.physical,
-        device,
-    };
+    let calls = device_calls(instance, context, device);
     for entry in std::mem::take(&mut targets.map).into_values() {
         destroy_raw_target(&calls, entry.raw);
     }
@@ -598,12 +637,11 @@ pub(super) fn destroy_all(
 
 impl VulkanDevice {
     /// 開いている device の下位の呼び出しの口を返す。
-    fn target_calls(&self) -> Option<VulkanTargetCalls<'_>> {
-        self.native.device.as_ref().map(|device| VulkanTargetCalls {
-            instance: &self.native.instance,
-            physical: self.graphics.physical,
-            device,
-        })
+    fn target_calls(&self) -> Option<impl TargetCalls + '_> {
+        self.native
+            .device
+            .as_ref()
+            .map(|device| device_calls(&self.native.instance, &self.graphics, device))
     }
 
     /// 色の描画先と、`depth` があれば同じ大きさの深度の描画先を作り、表に入れて、色・深度の順に handle を返す。
@@ -909,6 +947,176 @@ fn missing_target(op: &'static str) -> ContractError {
     }
 }
 
+/// 描画先の下位の呼び出しを控え、指定した 1 つを失敗させる包み。試験のビルドだけにある。
+///
+/// `device_calls` が device ごとの控えを渡すので、device の要る試験は、公開の口と device の破棄が Vulkan を呼んだ順と、
+/// Vulkan に渡した内容を読める。
+#[cfg(test)]
+mod probe {
+    use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+    use ash::vk;
+
+    use super::{TargetCalls, TargetSpec};
+
+    /// 作った image 1 つについて、Vulkan に渡した値と返った値。
+    #[derive(Clone)]
+    pub(super) struct Made {
+        pub(super) spec: TargetSpec,
+        pub(super) image: vk::Image,
+        pub(super) requirements: vk::MemoryRequirements,
+        /// 確保に渡した大きさとメモリ型の添字。
+        pub(super) allocation: Option<(u64, u32)>,
+        pub(super) memory: Option<vk::DeviceMemory>,
+        pub(super) view: Option<vk::ImageView>,
+    }
+
+    #[derive(Default)]
+    struct Log {
+        calls: Vec<String>,
+        made: Vec<Made>,
+        /// 失敗させる呼び出しの記録と、返す結果コード。
+        fail: Option<(String, vk::Result)>,
+    }
+
+    /// 控えの持ち主。複製は同じ控えを指すので、device を破棄した後も読める。
+    #[derive(Clone, Default)]
+    pub(in crate::backend_vulkan) struct TargetProbe(Arc<Mutex<Log>>);
+
+    impl TargetProbe {
+        fn log(&self) -> MutexGuard<'_, Log> {
+            self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        }
+
+        /// 控えを空にし、次から失敗させる呼び出しを決める。image の番号も 1 に戻る。
+        pub(super) fn restart(&self, fail: Option<(String, vk::Result)>) {
+            *self.log() = Log {
+                fail,
+                ..Log::default()
+            };
+        }
+
+        /// 前に読んでからの呼び出しを、呼んだ順に取り出す。作った image の控えは残す。
+        pub(super) fn take_calls(&self) -> Vec<String> {
+            std::mem::take(&mut self.log().calls)
+        }
+
+        /// 作った image の控えを、作った順に返す。
+        pub(super) fn made(&self) -> Vec<Made> {
+            self.log().made.clone()
+        }
+
+        /// 呼び出しを控え、失敗させる呼び出しなら結果コードを返す。
+        fn note(&self, call: String) -> Result<(), vk::Result> {
+            let mut log = self.log();
+            let failed = match &log.fail {
+                Some((name, code)) if *name == call => Err(*code),
+                _ => Ok(()),
+            };
+            log.calls.push(call);
+            failed
+        }
+
+        /// `image` の番号（作った順に 1 から）。控えに無ければ 0。
+        fn number(&self, found: impl Fn(&Made) -> bool) -> usize {
+            self.log().made.iter().rposition(found).map_or(0, |i| i + 1)
+        }
+
+        fn update(&self, image: vk::Image, change: impl FnOnce(&mut Made)) {
+            if let Some(made) = self.log().made.iter_mut().rfind(|m| m.image == image) {
+                change(made);
+            }
+        }
+    }
+
+    /// `calls` を呼ぶ前に控える包み。失敗させる呼び出しは `calls` を呼ばない。
+    pub(super) struct Probed<'a, C> {
+        pub(super) calls: C,
+        pub(super) probe: &'a TargetProbe,
+    }
+
+    impl<C: TargetCalls> TargetCalls for Probed<'_, C> {
+        fn format_properties(
+            &self,
+            spec: &TargetSpec,
+        ) -> Result<vk::ImageFormatProperties, vk::Result> {
+            let depth = spec.aspect == vk::ImageAspectFlags::DEPTH;
+            self.probe
+                .note(if depth { "query depth" } else { "query color" }.to_owned())?;
+            self.calls.format_properties(spec)
+        }
+        fn create_image(&self, spec: &TargetSpec) -> Result<vk::Image, vk::Result> {
+            let number = self.probe.log().made.len() + 1;
+            self.probe.note(format!("image {number}"))?;
+            let image = self.calls.create_image(spec)?;
+            self.probe.log().made.push(Made {
+                spec: *spec,
+                image,
+                requirements: vk::MemoryRequirements::default(),
+                allocation: None,
+                memory: None,
+                view: None,
+            });
+            Ok(image)
+        }
+        fn memory_requirements(&self, image: vk::Image) -> vk::MemoryRequirements {
+            let requirements = self.calls.memory_requirements(image);
+            self.probe.update(image, |m| m.requirements = requirements);
+            requirements
+        }
+        fn allocate_memory(
+            &self,
+            image: vk::Image,
+            size: u64,
+            memory_type_index: u32,
+        ) -> Result<vk::DeviceMemory, vk::Result> {
+            let number = self.probe.number(|m| m.image == image);
+            self.probe.note(format!("allocate {number}"))?;
+            let memory = self.calls.allocate_memory(image, size, memory_type_index)?;
+            self.probe.update(image, |m| {
+                m.allocation = Some((size, memory_type_index));
+                m.memory = Some(memory);
+            });
+            Ok(memory)
+        }
+        fn bind_memory(
+            &self,
+            image: vk::Image,
+            memory: vk::DeviceMemory,
+        ) -> Result<(), vk::Result> {
+            let number = self.probe.number(|m| m.image == image);
+            self.probe.note(format!("bind {number}"))?;
+            self.calls.bind_memory(image, memory)
+        }
+        fn create_view(
+            &self,
+            image: vk::Image,
+            spec: &TargetSpec,
+        ) -> Result<vk::ImageView, vk::Result> {
+            let number = self.probe.number(|m| m.image == image);
+            self.probe.note(format!("view {number}"))?;
+            let view = self.calls.create_view(image, spec)?;
+            self.probe.update(image, |m| m.view = Some(view));
+            Ok(view)
+        }
+        fn destroy_view(&self, view: vk::ImageView) {
+            let number = self.probe.number(|m| m.view == Some(view));
+            let _ = self.probe.note(format!("-view {number}"));
+            self.calls.destroy_view(view);
+        }
+        fn destroy_image(&self, image: vk::Image) {
+            let number = self.probe.number(|m| m.image == image);
+            let _ = self.probe.note(format!("-image {number}"));
+            self.calls.destroy_image(image);
+        }
+        fn free_memory(&self, memory: vk::DeviceMemory) {
+            let number = self.probe.number(|m| m.memory == Some(memory));
+            let _ = self.probe.note(format!("-memory {number}"));
+            self.calls.free_memory(memory);
+        }
+    }
+}
+
 /// 描画先の入力の照らし・メモリ型の選び・作成の順と後始末・表の単体試験。device に触らない。
 #[cfg(test)]
 mod tests {
@@ -1100,6 +1308,7 @@ mod tests {
             version_supported,
             physical: vk::PhysicalDevice::null(),
             max_framebuffer: (MAX, MAX),
+            probe: probe::TargetProbe::default(),
         }
     }
 
@@ -1557,5 +1766,478 @@ mod tests {
             );
         }
         assert_eq!(buffers.in_use_allocations(), 2);
+    }
+
+    #[test]
+    fn the_create_infos_describe_a_single_2d_image_and_its_whole_view() {
+        for spec in specs(true) {
+            let info = image_create_info(&spec);
+            assert!(info.p_next.is_null());
+            assert!(info.flags.is_empty());
+            assert!(info.image_type == vk::ImageType::TYPE_2D);
+            assert!(info.format == spec.format);
+            assert_eq!(
+                (info.extent.width, info.extent.height, info.extent.depth),
+                (1280, 720, 1)
+            );
+            assert_eq!((info.mip_levels, info.array_layers), (1, 1));
+            assert!(info.samples == vk::SampleCountFlags::TYPE_1);
+            assert!(info.tiling == vk::ImageTiling::OPTIMAL);
+            assert!(info.usage == spec.usage);
+            assert!(info.sharing_mode == vk::SharingMode::EXCLUSIVE);
+            assert!(info.initial_layout == vk::ImageLayout::UNDEFINED);
+
+            let image = vk::Image::from_raw(7);
+            let view = view_create_info(image, &spec);
+            assert!(view.p_next.is_null());
+            assert!(view.flags.is_empty());
+            assert_eq!(view.image, image);
+            assert!(view.view_type == vk::ImageViewType::TYPE_2D);
+            assert!(view.format == spec.format);
+            let range = view.subresource_range;
+            assert!(range.aspect_mask == spec.aspect);
+            assert_eq!((range.base_mip_level, range.level_count), (0, 1));
+            assert_eq!((range.base_array_layer, range.layer_count), (0, 1));
+        }
+    }
+
+    /// device の要る試験が使う包みは、呼び出しを順に控えて中へ渡し、失敗させる呼び出しだけを中へ渡さない。
+    #[test]
+    fn the_probe_notes_each_call_and_withholds_only_the_failed_one() {
+        let probe = probe::TargetProbe::default();
+        for fail in [None, Some("view 2")] {
+            probe.restart(fail.map(|call| (call.to_owned(), vk::Result::ERROR_UNKNOWN)));
+            let probed = probe::Probed {
+                calls: recorder(),
+                probe: &probe,
+            };
+            let checked = CheckedTargets::new(&probed, (MAX, MAX), specs(true)).unwrap();
+            let created = create_raw_targets(&probed, MEMORY, &checked, |_| true);
+            assert_eq!(created.is_ok(), fail.is_none());
+            for raw in created.unwrap_or_default() {
+                destroy_raw_target(&probed, raw);
+            }
+            let inner = probed.calls.log();
+            let mut noted = probe.take_calls();
+            assert!(probe.take_calls().is_empty());
+            noted.retain(|call| Some(call.as_str()) != fail);
+            assert_eq!(noted, inner);
+            let made = probe.made();
+            assert_eq!(made.len(), 2);
+            assert_eq!(made[1].requirements.size, 64);
+            assert_eq!(made[1].allocation, Some((64, 1)));
+            assert_eq!(made[0].memory, Some(vk::DeviceMemory::from_raw(1)));
+            assert_eq!(made[1].view.is_some(), fail.is_none());
+        }
+    }
+
+    /// 破棄した後に同じ値の handle が返っても、控えは後から作った側の番号と内容に付ける。
+    #[test]
+    fn the_probe_numbers_a_reused_handle_as_the_later_target() {
+        let probe = probe::TargetProbe::default();
+        let probed = probe::Probed {
+            calls: recorder(),
+            probe: &probe,
+        };
+        let checked = CheckedTargets::new(&probed, (MAX, MAX), specs(false)).unwrap();
+        probe.take_calls();
+        for number in [1, 2] {
+            // 中の記録を空にすると、`Recorder` は同じ番号の handle をもう一度返す。
+            probed.calls.log.borrow_mut().clear();
+            let raw = create_raw_targets(&probed, MEMORY, &checked, |_| true)
+                .unwrap()
+                .pop()
+                .unwrap();
+            assert_eq!(raw.image, vk::Image::from_raw(1));
+            assert_eq!(raw.memory, vk::DeviceMemory::from_raw(1));
+            assert_eq!(raw.view, vk::ImageView::from_raw(1));
+            destroy_raw_target(&probed, raw);
+            let expected = [
+                "image", "allocate", "bind", "view", "-view", "-image", "-memory",
+            ]
+            .map(|call| format!("{call} {number}"));
+            assert_eq!(probe.take_calls(), expected);
+            let made = probe.made();
+            assert_eq!(made.len(), number);
+            for target in &made {
+                assert_eq!(target.requirements.size, 64);
+                assert_eq!(target.allocation, Some((64, 1)));
+                assert_eq!(target.memory, Some(vk::DeviceMemory::from_raw(1)));
+                assert_eq!(target.view, Some(vk::ImageView::from_raw(1)));
+            }
+        }
+    }
+}
+
+/// 描画先の作成・後始末・破棄を公開の口から device で通す試験（TASK-393 のポインタ）。`--ignored` を付けたときだけ走る。
+///
+/// 下位の呼び出しの控え（`probe`）と非公開の表を読むので lib の中に置く。実効の版が 1.3 以上の device が要る。
+#[cfg(test)]
+mod device_tests {
+    use fandhe_silicon_core::capability::BackendKind;
+    use fandhe_silicon_core::device::{DeviceOwnership, DeviceRequest, Profile};
+    use fandhe_silicon_core::graphics::CompareFunction;
+    use fandhe_silicon_core::memory::{BufferUsage, MemoryOps};
+
+    use super::super::{EXCLUDED_MEMORY_PROPERTIES, open_device};
+    use super::*;
+
+    const PAIR_OP: &str = "create_offscreen_target_with_depth";
+    /// 1280 × 720 の 1 画素 4 バイト。
+    const BYTES: u64 = 3_686_400;
+    /// 描画先 1 つを作る呼び出し。番号を付けて使う。
+    const CREATE: [&str; 4] = ["image", "allocate", "bind", "view"];
+    /// 描画先 1 つを解放する呼び出し。番号を付けて使う。
+    const RELEASE: [&str; 3] = ["-view", "-image", "-memory"];
+
+    fn open() -> VulkanDevice {
+        open_device(&DeviceRequest {
+            backend: BackendKind::Vulkan,
+            profile: Profile::Graphics,
+            ownership: DeviceOwnership::ProductIndependent,
+        })
+        .expect("open_device")
+    }
+
+    fn color(device: &VulkanDevice) -> Result<RenderTargetHandle, ContractError> {
+        device.create_offscreen_target(1280, 720, PixelFormat::Rgba8Unorm)
+    }
+
+    fn pair(
+        device: &VulkanDevice,
+    ) -> Result<(RenderTargetHandle, RenderTargetHandle), ContractError> {
+        device.create_offscreen_target_with_depth(
+            1280,
+            720,
+            PixelFormat::Rgba8Unorm,
+            DepthConfig {
+                format: DepthFormat::Depth32Float,
+                clear_value: 1.0,
+                compare: CompareFunction::Less,
+                write_enabled: true,
+            },
+        )
+    }
+
+    /// 同じ値の handle をもう 1 つ作る。
+    fn again(target: &RenderTargetHandle) -> RenderTargetHandle {
+        RenderTargetHandle::__backend_new(
+            target.__backend_generation(),
+            target.__backend_id(),
+            target.__backend_device_id(),
+        )
+    }
+
+    fn target_count(device: &VulkanDevice) -> usize {
+        device.lock().targets.len()
+    }
+
+    /// `kinds` の呼び出しに番号 `number` を付けた並び。
+    fn numbered(kinds: &[&str], number: usize) -> Vec<String> {
+        kinds.iter().map(|k| format!("{k} {number}")).collect()
+    }
+
+    /// 問合せの後に、`count` 個の描画先を順に作る並び。
+    fn creation(queries: &[&str], count: usize) -> Vec<String> {
+        let mut calls: Vec<String> = queries.iter().map(|q| (*q).to_owned()).collect();
+        calls.extend((1..=count).flat_map(|n| numbered(&CREATE, n)));
+        calls
+    }
+
+    /// `number` 番目に作った image に渡した値と、Vulkan が返した要るメモリ・選んだメモリ型を照らし、1 行出す。
+    /// `target` は、その image を持つはずの handle。
+    fn check_made(
+        device: &VulkanDevice,
+        number: usize,
+        target: &RenderTargetHandle,
+        format: vk::Format,
+        usage: vk::ImageUsageFlags,
+        aspect: vk::ImageAspectFlags,
+    ) {
+        let made = device.graphics.probe.made().swap_remove(number - 1);
+        assert!(made.spec.format == format);
+        assert_eq!((made.spec.width, made.spec.height), (1280, 720));
+        assert!(made.spec.usage == usage);
+        assert!(made.spec.aspect == aspect);
+        let required = made.requirements;
+        assert!(required.size >= BYTES, "required size {}", required.size);
+        let (size, index) = made.allocation.expect("allocation");
+        assert_eq!(size, required.size);
+        assert_ne!(required.memory_type_bits & (1 << index), 0);
+        let index = usize::try_from(index).expect("index");
+        let memory_type = device.memory_types[index];
+        let flags = memory_type.property_flags;
+        assert!(flags.contains(vk::MemoryPropertyFlags::DEVICE_LOCAL));
+        assert!(!flags.intersects(EXCLUDED_MEMORY_PROPERTIES));
+        let heap = usize::try_from(memory_type.heap_index).expect("heap");
+        assert!(size <= device.heap_sizes[heap]);
+        println!(
+            "target {number}: vk_format={} extent={}x{} required_size={size} memory_type={index} memory_flags={:#x}",
+            made.spec.format.as_raw(),
+            made.spec.width,
+            made.spec.height,
+            flags.as_raw()
+        );
+
+        let buffers = device.lock();
+        let entry = &buffers.targets.map[&target.__backend_id()];
+        assert_eq!(entry.generation, target.__backend_generation());
+        assert_eq!(entry.raw.image, made.image);
+        assert_eq!(Some(entry.raw.memory), made.memory);
+        assert_eq!(Some(entry.raw.view), made.view);
+    }
+
+    /// 色だけの作成は、問合せ・image・確保・結び付け・view を 1 回ずつ呼び、`R8G8B8A8_UNORM` の 1280 × 720 の image を作る。
+    /// 破棄は view・image・メモリの順に 1 回ずつ解放する。
+    // TEX-2
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn a_color_target_is_an_rgba8_image_in_device_local_memory() {
+        let device = open();
+        let target = color(&device).expect("create color target");
+        let probe = &device.graphics.probe;
+        assert_eq!(probe.take_calls(), creation(&["query color"], 1));
+        check_made(
+            &device,
+            1,
+            &target,
+            vk::Format::R8G8B8A8_UNORM,
+            vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::TRANSFER_SRC,
+            vk::ImageAspectFlags::COLOR,
+        );
+        assert_eq!(device.lock().in_use_allocations(), 1);
+        device.destroy_offscreen_target(target);
+        assert_eq!(probe.take_calls(), numbered(&RELEASE, 1));
+        assert_eq!(target_count(&device), 0);
+    }
+
+    /// 深度つきの作成は、両方を問い合わせてから色・深度の順に作る。深度は `D32_SFLOAT` で、幅と高さは色と同じ。
+    // TEX-4
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn a_depth_target_is_a_d32_sfloat_image_of_the_color_size() {
+        let device = open();
+        let (color, depth) = pair(&device).expect("create color and depth targets");
+        let probe = &device.graphics.probe;
+        assert_eq!(
+            probe.take_calls(),
+            creation(&["query color", "query depth"], 2)
+        );
+        check_made(
+            &device,
+            1,
+            &color,
+            vk::Format::R8G8B8A8_UNORM,
+            vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::TRANSFER_SRC,
+            vk::ImageAspectFlags::COLOR,
+        );
+        check_made(
+            &device,
+            2,
+            &depth,
+            vk::Format::D32_SFLOAT,
+            vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT,
+            vk::ImageAspectFlags::DEPTH,
+        );
+        assert_eq!(device.lock().in_use_allocations(), 2);
+        // 片方ずつ、どちらの順でも破棄できる。
+        device.destroy_offscreen_target(color);
+        assert_eq!(probe.take_calls(), numbered(&RELEASE, 1));
+        assert_eq!(target_count(&device), 1);
+        device.destroy_offscreen_target(depth);
+        assert_eq!(probe.take_calls(), numbered(&RELEASE, 2));
+        assert_eq!(target_count(&device), 0);
+    }
+
+    /// 深度つきの作成の途中の 1 つを失敗させると、実物の資源のうち作り終えた分だけを 1 回ずつ解放し、表に何も残さない。
+    /// 同じ device で次の作成が通り、失敗した作成の識別子は使わない。
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn a_failure_partway_releases_the_created_resources_and_the_device_keeps_creating() {
+        let device = open();
+        let probe = &device.graphics.probe;
+        let mut issued = 0;
+        for (call, released) in [
+            ("image", &RELEASE[..0]),
+            ("allocate", &RELEASE[1..2]),
+            ("bind", &RELEASE[1..]),
+            ("view", &RELEASE[1..]),
+        ] {
+            for failed in [1, 2] {
+                for code in [
+                    vk::Result::ERROR_OUT_OF_DEVICE_MEMORY,
+                    vk::Result::ERROR_UNKNOWN,
+                ] {
+                    let name = format!("{call} {failed}");
+                    probe.restart(Some((name.clone(), code)));
+                    let error = pair(&device).map(|_| ()).expect_err("injected failure");
+                    if code == vk::Result::ERROR_UNKNOWN {
+                        assert!(
+                            matches!(error, ContractError::BackendFailure { op: PAIR_OP, .. }),
+                            "{name}: {error:?}"
+                        );
+                    } else {
+                        assert_eq!(
+                            error,
+                            ContractError::AllocationFailed {
+                                requested_bytes: BYTES
+                            },
+                            "{name}"
+                        );
+                    }
+                    let calls = probe.take_calls();
+                    let at = calls.iter().position(|c| *c == name).expect("failed call");
+                    let mut expected = numbered(released, failed);
+                    if failed == 2 {
+                        expected.extend(numbered(&RELEASE, 1));
+                    }
+                    assert_eq!(calls[at + 1..], expected, "{name}");
+                    assert_eq!(target_count(&device), 0, "{name}");
+                    issued += 2;
+                }
+            }
+        }
+        probe.restart(None);
+        let (color, depth) = pair(&device).expect("create after the failures");
+        assert_eq!(
+            (color.__backend_id(), depth.__backend_id()),
+            (issued + 1, issued + 2)
+        );
+        device.destroy_offscreen_target(color);
+        device.destroy_offscreen_target(depth);
+        assert_eq!(target_count(&device), 0);
+    }
+
+    /// 確保の数の上限を 2 に下げた device で、バッファと描画先が同じ上限を分け合う。
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn buffers_and_targets_share_the_allocation_count_limit() {
+        let mut device = open();
+        device.max_memory_allocation_count = 2;
+        let probe = &device.graphics.probe;
+        let refused = Some(ContractError::AllocationFailed {
+            requested_bytes: BYTES,
+        });
+        let buffer = device.allocate(16, BufferUsage::STORAGE).expect("allocate");
+        let target = color(&device).expect("create within the limit");
+        probe.restart(None);
+
+        // 上限に届いているので、描画先もバッファも確保しない。
+        assert_eq!(color(&device).err(), refused);
+        assert_eq!(probe.take_calls(), ["query color"]);
+        let buffer_calls = device.test_native_allocation_calls();
+        assert_eq!(
+            device.allocate(32, BufferUsage::STORAGE).err(),
+            Some(ContractError::AllocationFailed {
+                requested_bytes: 32
+            })
+        );
+        assert_eq!(device.test_native_allocation_calls(), buffer_calls);
+
+        // 1 つ空けると、組の色までは作れて、深度で拒まれ、色を解放する。
+        device.destroy_offscreen_target(target);
+        probe.restart(None);
+        assert_eq!(pair(&device).err(), refused);
+        let mut expected = creation(&["query color", "query depth"], 1);
+        expected.extend(numbered(&RELEASE, 1));
+        assert_eq!(probe.take_calls(), expected);
+        assert_eq!(target_count(&device), 0);
+
+        // 再利用の一覧のバッファは、足りないときに解放されて場所を空ける。
+        device.free(buffer);
+        assert_eq!(device.lock().pool.len(), 1);
+        let (color, depth) = pair(&device).expect("create after releasing the pool");
+        assert_eq!(device.lock().pool.len(), 0);
+        assert_eq!(target_count(&device), 2);
+        device.destroy_offscreen_target(color);
+        device.destroy_offscreen_target(depth);
+    }
+
+    /// 別の device・世代違い・識別子違い・破棄した後の handle は、下位の API を呼ばず、表も変えない。
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn destroying_a_foreign_stale_or_released_handle_does_nothing() {
+        let device = open();
+        let other = open();
+        let target = color(&device).expect("create on the device");
+        let foreign = color(&other).expect("create on the other device");
+        let (generation, id) = (target.__backend_generation(), target.__backend_id());
+        let released = again(&target);
+        let probe = &device.graphics.probe;
+        probe.take_calls();
+        // 別の device の handle は、世代と識別子を合わせても device の識別子で分かれる。
+        for handle in [
+            again(&foreign),
+            RenderTargetHandle::__backend_new(generation, id, foreign.__backend_device_id()),
+            RenderTargetHandle::__backend_new(generation + 1, id, device.id),
+            RenderTargetHandle::__backend_new(generation, id + 1, device.id),
+        ] {
+            device.destroy_offscreen_target(handle);
+            assert!(probe.take_calls().is_empty());
+            assert_eq!(target_count(&device), 1);
+        }
+        device.destroy_offscreen_target(target);
+        assert_eq!(probe.take_calls(), numbered(&RELEASE, 1));
+        device.destroy_offscreen_target(released);
+        assert!(probe.take_calls().is_empty());
+        assert_eq!(target_count(&other), 1);
+        other.destroy_offscreen_target(foreign);
+        assert_eq!(target_count(&other), 0);
+    }
+
+    /// 破棄しなかった描画先は、device の破棄の中で、作った順に view・image・メモリの順で 1 回ずつ解放する。
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn dropping_the_device_releases_the_remaining_targets() {
+        let device = open();
+        let probe = device.graphics.probe.clone();
+        let first = color(&device).expect("create the first target");
+        pair(&device).expect("create color and depth targets");
+        device.destroy_offscreen_target(first);
+        probe.take_calls();
+        drop(device);
+        let mut expected = numbered(&RELEASE, 2);
+        expected.extend(numbered(&RELEASE, 3));
+        assert_eq!(probe.take_calls(), expected);
+    }
+
+    /// 模擬のロストの後の作成は、下位の API を呼ばずに今の世代の `DeviceLost` を返す。ロストの前に作った描画先は、破棄と
+    /// device の破棄のどちらでも 1 回ずつ解放される。
+    #[cfg(feature = "fault-injection")]
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn after_a_simulated_loss_creation_is_rejected_and_earlier_targets_are_released() {
+        use fandhe_silicon_core::device::Device;
+        use fandhe_silicon_core::error::DeviceLostReason;
+        use fandhe_silicon_core::fault::{HookFault, inject};
+
+        let device = open();
+        let probe = device.graphics.probe.clone();
+        let (color_target, _depth) = pair(&device).expect("create before the loss");
+        let released = again(&color_target);
+        assert_eq!(
+            inject(
+                device.fault_hooks(),
+                HookFault::DeviceLost(DeviceLostReason::Unknown)
+            ),
+            Ok(())
+        );
+        let lost = Some(ContractError::DeviceLost {
+            generation: device.generation(),
+        });
+        assert!(color_target.__backend_generation() < device.generation());
+        probe.take_calls();
+        assert_eq!(color(&device).err(), lost);
+        assert_eq!(pair(&device).err(), lost);
+        assert!(probe.take_calls().is_empty());
+        assert_eq!(target_count(&device), 2);
+
+        device.destroy_offscreen_target(color_target);
+        assert_eq!(probe.take_calls(), numbered(&RELEASE, 1));
+        device.destroy_offscreen_target(released);
+        assert!(probe.take_calls().is_empty());
+        assert_eq!(target_count(&device), 1);
+        drop(device);
+        assert_eq!(probe.take_calls(), numbered(&RELEASE, 2));
     }
 }
