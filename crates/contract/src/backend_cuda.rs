@@ -775,6 +775,8 @@ fn open_device_with(
             buffers: Mutex::new(Buffers::default()),
             readback: Mutex::new(ReadbackMarks::default()),
             held: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(test)]
+            native_allocation_calls: AtomicU64::new(0),
             pipelines: Mutex::new(Pipelines::default()),
             #[cfg(test)]
             nvrtc_calls: AtomicU64::new(0),
@@ -3003,6 +3005,9 @@ struct CudaDevice {
     readback: Mutex<ReadbackMarks>,
     /// 解放を保留しているバッファの数。バッファの表の錠の中で書き、回収の点は錠を取らずに 0 かを読む。
     held: std::sync::atomic::AtomicUsize,
+    /// `allocate` が再利用の一覧から取り出せず、新しいバッファの確保へ進んだ回数。試験のビルドだけで数える。
+    #[cfg(test)]
+    native_allocation_calls: AtomicU64,
     pipelines: Mutex<Pipelines>,
     /// `compile_with_nvrtc` に入った回数。試験のビルドだけで数える。
     #[cfg(test)]
@@ -3430,6 +3435,12 @@ impl CudaDevice {
     #[cfg(test)]
     fn test_open_encoder_count(&self) -> usize {
         self.open.lock().len()
+    }
+
+    /// 試験専用。`allocate` が新しいバッファの確保へ進んだ回数の通算。
+    #[cfg(test)]
+    fn test_native_allocation_calls(&self) -> u64 {
+        self.native_allocation_calls.load(Ordering::SeqCst)
     }
 
     /// 試験専用。再利用の一覧から取り出された回数の通算。
@@ -4308,6 +4319,8 @@ impl MemoryOps for CudaDevice {
             match reused {
                 Some((slot, slice)) => (slice, slot),
                 None => {
+                    #[cfg(test)]
+                    self.native_allocation_calls.fetch_add(1, Ordering::SeqCst);
                     let slice = guard_memory_panic("alloc_zeros", || {
                         let slice = self.driver_result(
                             "alloc_zeros",
@@ -7478,6 +7491,185 @@ mod pool_device_tests {
         assert_eq!(d.test_pool_reuse_count(), 0);
         assert_eq!(d.test_pool_len(), POOL_MAX_ENTRIES);
         d.free(other);
+    }
+}
+
+/// CUDA の device に触る、`allocate` の上限の試験（TASK-341）。device の無い環境では流さない。
+///
+/// 上限を 1 MiB に下げた具体型の device で、上限を 1 バイト超える確保が `InvalidArgument` で拒まれて新しい確保へ進まないことと、
+/// 拒んだ device で上限ちょうどの確保が通ることを照らす。
+#[cfg(test)]
+mod allocate_limit_device_tests {
+    use super::*;
+
+    /// 下げた上限（1 MiB）。
+    const SMALL_LIMIT: u64 = 1 << 20;
+
+    fn rw() -> BufferUsage {
+        BufferUsage::STORAGE | BufferUsage::UPLOAD | BufferUsage::DOWNLOAD
+    }
+
+    /// `open_device` の device の `max_buffer_bytes` を `SMALL_LIMIT` に下げる。捕捉した上限が `SMALL_LIMIT` より
+    /// 小さい device では上げずに失敗する。
+    fn device_with_small_limit() -> CudaDevice {
+        let mut d = open_device(DeviceRequest {
+            backend: BACKEND,
+            profile: Profile::ComputeOnly,
+            ownership: DeviceOwnership::ProductIndependent,
+        })
+        .expect("CUDA device");
+        assert!(
+            d.limits.max_buffer_bytes >= SMALL_LIMIT,
+            "the captured max_buffer_bytes ({}) is below the lowered limit",
+            d.limits.max_buffer_bytes
+        );
+        d.limits.max_buffer_bytes = SMALL_LIMIT;
+        d
+    }
+
+    /// 上限を超える確保の拒否の値（共通の `validate_allocation_size` の文言）。
+    fn over_the_limit(byte_len: u64) -> Option<ContractError> {
+        Some(ContractError::InvalidArgument(format!(
+            "allocation size ({byte_len}) exceeds max_buffer_bytes ({SMALL_LIMIT})"
+        )))
+    }
+
+    /// (バッファの表の件数, 再利用の一覧の件数, 解放の保留の件数)。
+    fn tables(d: &CudaDevice) -> (usize, usize, usize) {
+        let buffers = d.lock();
+        (
+            buffers.map.len(),
+            buffers.pool.entries,
+            buffers.pending.len(),
+        )
+    }
+
+    /// 上限を 1 バイト超える確保は `InvalidArgument` で、新しい確保へ進んだ回数は 0。表と 2 つの一覧は 0 件のまま。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn one_byte_over_the_limit_is_rejected_without_the_native_call() {
+        let d = device_with_small_limit();
+        assert_eq!(d.limits().max_buffer_bytes, SMALL_LIMIT);
+        assert_eq!(d.max_buffer_bytes(), SMALL_LIMIT);
+        let over = SMALL_LIMIT + 1;
+        assert_eq!(d.allocate(over, rw()).err(), over_the_limit(over));
+        assert_eq!(d.test_native_allocation_calls(), 0);
+        assert_eq!(tables(&d), (0, 0, 0));
+    }
+
+    /// 上限を 1 バイト超える確保を 2 回拒んだ device でも、上限ちょうどの確保は通り、新しい確保へ進んだ回数は 1 になる。
+    /// ハンドルの大きさは上限と同じ。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn a_rejected_allocation_leaves_the_next_one_at_the_limit_working() {
+        let d = device_with_small_limit();
+        let over = SMALL_LIMIT + 1;
+        assert_eq!(d.allocate(over, rw()).err(), over_the_limit(over));
+        assert_eq!(d.allocate(over, rw()).err(), over_the_limit(over));
+        assert_eq!(d.test_native_allocation_calls(), 0);
+        let h = d.allocate(SMALL_LIMIT, rw()).expect("allocate");
+        assert_eq!(h.size(), SMALL_LIMIT);
+        assert_eq!(d.test_native_allocation_calls(), 1);
+        assert_eq!(tables(&d), (1, 0, 0));
+        d.free(h);
+    }
+}
+
+/// CUDA の device に触る、模擬の OOM の後の継続の試験（TASK-341）。device の無い環境では流さない。
+///
+/// 故障の差し込みのデコレータを具体型の device に 2 つかぶせ、筋書き `AllocationFails` のデコレータ越しの 3 回目の
+/// `allocate` を失敗させる（このデコレータは内側の device を呼ばずに `AllocationFailed` を返す）。失敗した呼び出しで
+/// 再利用の件数と新しい確保へ進んだ回数が変わらないことと、同じ device で `allocate`・`submit` が通ることを照らす。
+#[cfg(all(test, feature = "native-blocking-wait", feature = "fault-injection"))]
+mod oom_device_tests {
+    use super::*;
+    use fandhe_silicon_core::fault::decorator::{FaultInjecting, FaultScript};
+    use std::time::Duration;
+
+    const LEN: u64 = 16;
+    /// `wait_blocking` の上限。
+    const WAIT_LIMIT: Duration = Duration::from_secs(5);
+
+    fn device() -> CudaDevice {
+        open_device(DeviceRequest {
+            backend: BACKEND,
+            profile: Profile::ComputeOnly,
+            ownership: DeviceOwnership::ProductIndependent,
+        })
+        .expect("CUDA device")
+    }
+
+    fn rw() -> BufferUsage {
+        BufferUsage::STORAGE | BufferUsage::UPLOAD | BufferUsage::DOWNLOAD
+    }
+
+    /// 0, 1, 2, ... の `LEN` バイト。
+    fn ramp() -> Vec<u8> {
+        (0..LEN as u8).collect()
+    }
+
+    /// デコレータ越しに `LEN` バイトを確保する。
+    fn allocate_through(
+        decorator: &FaultInjecting<&CudaDevice>,
+    ) -> Result<BufferHandle, ContractError> {
+        decorator.allocate_with(LEN, |d, byte_len| d.allocate(byte_len, rw()))
+    }
+
+    /// (解放の保留の件数, 再利用の一覧から取り出した回数, 再利用の一覧の件数, 新しい確保へ進んだ回数)。
+    ///
+    /// 錠は解放の保留の件数を読む文の中だけで持つ（`test_pool_reuse_count`・`test_pool_len` も同じ錠を取る）。
+    fn counts(d: &CudaDevice) -> (usize, u64, usize, u64) {
+        let pending = d.lock().pending.len();
+        (
+            pending,
+            d.test_pool_reuse_count(),
+            d.test_pool_len(),
+            d.test_native_allocation_calls(),
+        )
+    }
+
+    /// 3 回目の `allocate` を差し込みで失敗させると `AllocationFailed { requested_bytes: 16 }` で、再利用の件数と
+    /// 新しい確保へ進んだ回数は変わらない。同じ device で `allocate`・`submit` は通り、写した先が元の並びと一致する。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn the_third_allocation_fails_and_the_device_keeps_working() {
+        let d = device();
+        let pass = FaultInjecting::new(&d, FaultScript::PassThrough);
+        let oom = FaultInjecting::new(&d, FaultScript::AllocationFails);
+        let first = allocate_through(&pass).expect("first allocate");
+        assert_eq!(counts(&d), (0, 0, 0, 1));
+        d.free(first);
+        // 一覧の待つ側のゼロ化を終わらせ、次の確保が必ず一覧から取り出すようにする。
+        d.stream.synchronize().expect("synchronize");
+        assert_eq!(counts(&d), (0, 0, 1, 1));
+        let src = allocate_through(&pass).expect("second allocate");
+        let before = counts(&d);
+        assert_eq!(before, (0, 1, 0, 1));
+        assert_eq!(
+            allocate_through(&oom).err(),
+            Some(ContractError::AllocationFailed {
+                requested_bytes: LEN
+            })
+        );
+        assert_eq!(counts(&d), before);
+        let dst = allocate_through(&pass).expect("allocate after the failure");
+        assert_eq!(dst.size(), LEN);
+        assert_eq!(counts(&d), (0, 1, 0, 2));
+        d.upload(&src, 0, &ramp()).expect("upload");
+        let token = pass
+            .submit_with(|d| {
+                let mut encoder = d.create_encoder();
+                d.copy_buffer_to_buffer(&mut encoder, &src, 0, &dst, 0, LEN)?;
+                d.submit(encoder, &[])
+            })
+            .expect("submit");
+        assert_eq!(d.wait_blocking(token, Some(WAIT_LIMIT)), Ok(()));
+        assert_eq!(d.poll(token), CompletionState::Complete);
+        assert_eq!(d.download_blocking(&dst, 0, LEN).expect("download"), ramp());
+        assert_eq!(pass.submit_call_count(), 1);
+        assert_eq!(oom.submit_call_count(), 0);
+        d.free(src);
+        d.free(dst);
     }
 }
 
