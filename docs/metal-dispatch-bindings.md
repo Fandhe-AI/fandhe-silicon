@@ -1,0 +1,118 @@
+# Metal の `dispatch_ex` の束縛と定数の渡し方の試験（TASK-433）の所在と本リポの現状
+
+TASK-433 の作業のうち、GEMM→加算→Relu とバッチの積和→部分 Top-k を Metal の `dispatch_ex` で流したときに、渡した束縛・定数と確保の呼び出しを控えて期待と照らす試験の所在と、本リポで観測できる事実を置く。
+spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）。
+
+## 記録の所在
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-433。ポインタのみ）。内容・理由・経緯は本書に置かない。
+
+## 所在
+
+| 項目 | 事実 | 確かめ方 |
+| ---- | ---- | -------- |
+| 呼び出しの控えと照らし | `crates/contract/src/dispatch_call_probe.rs` の `CallProbe` と `check_calls`（単体試験のビルドの中だけ） | `git grep -n -F -e "struct CallProbe" -e "fn check_calls(" -- crates/contract/src` |
+| GEMM→加算→Relu の試験 | `crates/contract/src/metal_flow_device_tests.rs` の `device::bindings` | 下の「device の要る試験」 |
+| バッチの積和→部分 Top-k の試験 | `crates/contract/src/metal_batch_topk_device_tests.rs` の `device::bindings` | 同上 |
+| カーネルの受け付けと、2 つのフローの出力の試験 | [metal-kernel-accept](metal-kernel-accept.md) | 同左 |
+| dispatch の記録 | [metal-dispatch-record](metal-dispatch-record.md) | 同左 |
+
+## 束縛・定数の渡し方の試験
+
+`CallProbe` は受けた `Device` を包む。フローは `&dyn Device` を受けるので、包んだ device をそのまま渡して流す。
+
+| 口 | 包みの動き |
+| -- | ---------- |
+| `Device::memory()`・`Device::queue()` | 包み自身を返す |
+| `allocate` | 内側の device へ渡し、通った確保を識別子と一緒に控える |
+| `dispatch_ex`・`dispatch`・`dispatch_checked` | 内側の同じ口へ渡し、束縛・定数と内側が受けたかを 1 件控える |
+| `submit`・`submit_many`・`submit_ex`・`submit_exportable` | 内側の同じ口へ渡し、通った投入を 1 件控える |
+| `copy_buffer_to_buffer`・`clear_buffer` | 1 件控えて、内側へ渡す |
+| 残りの口（既定の本体のあるものを含む） | 控えずに内側の同じ口へ渡す |
+
+数えるのは `MemoryOps::allocate` のバッファだけ。`compute()`・`textures()`・`graphics()`・`external_interop()` が返す口で作る資源と、それらの口での記録・投入は控えない。
+
+`CallProbe::open` は包むときに先頭の 1 件を、`CallProbe::finish` はフローの後に末尾の 1 件を確保して解放する。`finish` は出力の判定を受け、一致でなければ呼び出しを照らさずにその判定を返す。一致なら `check_calls` が控えを次の順で照らし、最初に見つけた違いを標準出力に出して不一致を返す。
+
+| 順 | 照らすもの | 期待 |
+| -- | ---------- | ---- |
+| 1 | 先頭と末尾 | `open` の確保で始まり、`finish` の確保で終わる |
+| 2 | コピーとクリア | 1 件も無い |
+| 3 | dispatch の数 | フローの段の数 |
+| 4 | dispatch ごとの結果 | 内側の device が受けた |
+| 5 | dispatch ごとの束縛 | slot は 0 からの連番、`offset` はどれも 0、個数は段の入力と出力のバッファの数 |
+| 6 | dispatch ごとの定数 | slot とバイト列の並びが期待と同じ |
+| 7 | dispatch ごとの記録と投入の間 | 確保が無く、投入がある |
+| 8 | 確保の数 | 段の束縛の数の和から、前の段の出力をそのまま束縛して使い回すバッファの数を引いた値（先頭と末尾の 1 件ずつを含まない） |
+| 9 | 確保の識別子 | 先頭の 1 件から末尾の 1 件まで、ハンドルの識別子が 1 ずつ進む |
+
+4〜7 は dispatch ごとに続けて照らし、終わってから次の dispatch へ進む。Metal の背後実装の `allocate` は通るたびに識別子を 1 つ進めるので、背後実装の中から包みを通らずに `allocate` が呼ばれると、先頭の 1 件と末尾の 1 件の間のどこでも、識別子が飛んで食い違いになる。
+
+段ごとの期待（`flow_dispatches`・`batch_dispatches`）:
+
+| フロー | 段 | 束縛の数 | 定数の slot |
+| ------ | -- | -------- | ----------- |
+| GEMM→加算→Relu（512³・2048³） | GEMM | 3 | 3・4・5・6 |
+| GEMM→加算→Relu（37×41×53） | GEMM | 3 | 3 |
+| GEMM→加算→Relu | 加算 | 3 | 3 |
+| GEMM→加算→Relu | Relu | 2 | 2 |
+| バッチの積和→部分 Top-k | 得点・部分 Top-k | 3 ずつ | 3 ずつ |
+
+device に触らない試験:
+
+| module | 試験 | 照らす値 |
+| ------ | ---- | -------- |
+| `dispatch_call_probe::pure_tests` | `matching_calls_pass_with_one_or_two_submits` | 段ごとに投入する控えと、1 つの記録先に続けて記録して 1 回で投入する控えの両方が通る |
+| 同上 | `bindings_and_constants_are_compared_per_dispatch` | `offset`・束縛の slot・束縛の個数・定数の slot・定数の値・定数の個数・定数の順・dispatch の数の違いが、それぞれの食い違いになる |
+| 同上 | `allocations_transfers_and_missing_submits_are_detected` | 記録と投入の間の確保、確保の数の違い、先頭の前・途中・末尾の前の識別子の飛び、先頭または末尾の欠け、投入の欠け、コピーとクリアが、それぞれの食い違いになる |
+| 同上 | `every_recording_and_submitting_entry_is_recorded_once` | 試験用の device を包み、dispatch を記録する 3 つの口・投入する口・コピーとクリアを 1 回ずつ呼んだ控えの並び。内側の device が拒んだ dispatch は食い違いになる |
+| 同上 | `an_allocation_inside_the_wrapped_device_shows_as_a_gap` | 最初の確保の前・確保の間・最後の確保の後のどこに包みを通らない確保を 1 件挟んでも、識別子の飛びの食い違いになる |
+| 同上 | `finish_checks_the_calls_only_when_the_output_matched` | 出力の判定が一致でなければ控えに触れずにその判定を返し、一致なら控えを照らす |
+| 同上 | `the_probe_forwards_every_method_of_the_traits` | 共通の crate の `Capabilities`・`Device`・`MemoryOps`・`CommandQueue` のソースにあるどの関数も、包みが内側の同じ名前の関数へ渡す（`memory()`・`queue()` は包み自身を返す） |
+| 同上 | `enclosing_functions_see_every_kind_of_declaration` | 次の試験の走査が、`pub`・`pub(crate)`・`unsafe`・`const`・`async`・`extern` の付いた宣言も関数の始まりとして扱う |
+| 同上 | `the_backend_sets_constants_by_value_and_creates_buffers_only_in_allocate` | `crates/contract/src/backend_metal.rs` のコードの行で、`setBytes` を含むのは `set_constants` の 1 行、`newBuffer` を含むのは `allocate` の 1 行だけ |
+| `metal_flow_device_tests::pure_tests` | `flow_dispatches_pass_four_or_one_constant_to_gemm_and_one_to_elementwise` | 上の表の GEMM→加算→Relu の行と、定数の 1 個のバイト数が 4〜16 であること |
+| 同上 | `reversing_the_constants_keeps_the_slot_of_each_value` | 定数の並びを逆にした起動の形で、slot ごとの値と残りの欄が変わらない |
+| `metal_batch_topk_device_tests::pure_tests` | `batch_dispatches_pass_three_buffers_and_one_constant_per_stage` | 上の表のバッチの積和→部分 Top-k の行と、定数のバイト列 |
+
+## device の要る試験
+
+どれも `#[ignore = "touches the Metal device; run only in a dedicated device session"]` 付き。出力の比べ方は [metal-kernel-accept](metal-kernel-accept.md) の試験と同じ関数で、出力と呼び出しの両方が期待と合うときだけ通る。標準出力には、出力の行に加えて、出力が一致したときだけ `calls allocations=<数> dispatches=<数> submits=<数> constant_slots=<段ごとの slot>` の行を出す。`allocations` は先頭と末尾の 1 件ずつを含まない。定数の値とハンドルの識別子は出さない。
+
+| module | 試験 | 照らす値 |
+| ------ | ---- | -------- |
+| `metal_flow_device_tests::device::bindings` | `flow_sq512_passes_constants_by_slot_without_allocating`・`flow_sq2048_passes_constants_by_slot_without_allocating`・`flow_odd_passes_constants_by_slot_without_allocating` | 3 段の出力が CPU の参照と一致し、3 件の dispatch が上の表のとおりで、フローの確保がバッファ 8 つだけ |
+| 同上 | `gemm_sq512_accepts_four_constants_in_reverse_slot_order` | 定数 4 個を slot の降順に渡した GEMM の出力が CPU の参照と一致し、フローの確保がバッファ 3 つだけ |
+| `metal_batch_topk_device_tests::device::bindings` | `batch_small_passes_one_constant_per_stage_without_allocating`・`batch_large_passes_one_constant_per_stage_without_allocating` | 得点と部分 Top-k が CPU の参照と一致し、2 件の dispatch が上の表のとおりで、フローの確保がバッファ 5 つだけ |
+
+受ける環境変数は [metal-kernel-accept](metal-kernel-accept.md) の同じファイルの試験と同じ。流し方:
+
+```bash
+cargo test --release -p fandhe-silicon-contract \
+  --features backend-metal,native-blocking-wait,test-support \
+  --lib device::bindings -- --ignored --test-threads=1 --nocapture
+```
+
+macOS で 6 件が流れる。
+
+## 確かめ方
+
+device に触らない試験:
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-metal,native-blocking-wait,test-support \
+  --lib -- dispatch_call_probe metal_flow_device_tests::pure_tests metal_batch_topk_device_tests::pure_tests
+```
+
+device の要る試験の型検査（macOS でなくてもよい）:
+
+```bash
+cargo clippy -p fandhe-silicon-contract --target aarch64-apple-darwin \
+  --features backend-metal,native-blocking-wait,test-support --lib --tests -- -D warnings
+```
+
+## 段の表
+
+| 段 | 内容 | 所在 |
+| -- | ---- | ---- |
+| 束縛・定数の渡し方の試験 | 呼び出しの控えと照らし、期待の表、device の要る試験 | 上の「束縛・定数の渡し方の試験」「device の要る試験」 |

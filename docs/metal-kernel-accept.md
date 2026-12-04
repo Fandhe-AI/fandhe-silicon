@@ -109,7 +109,7 @@ GEMM と GEMM→加算→Relu の device の要る試験と、その純粋な部
 | ファイル | `crates/contract/src/metal_flow_device_tests.rs` |
 | 宣言 | `crates/contract/src/lib.rs` の `#[cfg(all(test, feature = "backend-metal", feature = "test-support"))] mod metal_flow_device_tests;`（`pub` にしない） |
 | 純粋な部分 | 宣言の cfg のまま、どの OS でも流れる。一覧の 1 行の引き当て・入口の受け取り・ソースの照合・起動の形・入力と CPU の参照を持つ。module は `pure_tests` |
-| device の部分 | module `device`。さらに `#[cfg(all(target_os = "macos", feature = "native-blocking-wait"))]`。その下に `gemm`（2 本）と `flow`（3 本） |
+| device の部分 | module `device`。さらに `#[cfg(all(target_os = "macos", feature = "native-blocking-wait"))]`。その下に `gemm`（2 本）と `flow`（3 本）と `bindings`（4 本。[metal-dispatch-bindings](metal-dispatch-bindings.md)） |
 | feature の組 | `backend-metal,native-blocking-wait,test-support` |
 
 純粋な部分は、一覧のテキストを LF で行に分け、各行を半角の空白 1 つで 5 欄に分ける（欄の数が 5 でない行は `Err`）。使う欄は `path` の最後の要素・`sha256`（64 桁の小文字の 16 進）・`mode`・入口名。ソースは `<ディレクトリ>/<ファイル名>` を大きさの上限（一覧 64 KiB、ソース 1 MiB）を読む前に照らして読み、`sha256_bytes` の値と一覧の値を比べ、UTF-8 として受ける。どれも device を作る前に済ませる。環境変数の読み出しは `&dyn Fn(&str) -> Option<OsString>` の差し替え口で受け、device の試験は `std::env::var_os` を渡す。エラーは固定の英語の文言で、値・パス・入口名・ソースを含まない。
@@ -135,7 +135,7 @@ cargo test --release -p fandhe-silicon-contract \
   --lib metal_flow_device_tests -- --ignored
 ```
 
-絞るときは `metal_flow_device_tests::device::gemm` や `metal_flow_device_tests::device::flow` を指定する。device の無い OS では `device` module はコンパイルされず、純粋な部分の試験だけが流れる。
+この形は `device::bindings` の 4 本も含む 9 本を流す。絞るときは `metal_flow_device_tests::device::gemm` や `metal_flow_device_tests::device::flow` を指定する。device の無い OS では `device` module はコンパイルされず、純粋な部分の試験だけが流れる。
 
 ## 3/6 の口の移しの補い
 
@@ -186,6 +186,8 @@ cargo test --release -p fandhe-silicon-contract \
   --features backend-metal,native-blocking-wait,test-support \
   --lib metal_batch_topk_device_tests -- --ignored
 ```
+
+この形は `device::bindings` の 2 本（[metal-dispatch-bindings](metal-dispatch-bindings.md)）も含む 4 本を流す。上の表の 2 本だけを流すときは `metal_batch_topk_device_tests::device::scores_and_topk` を指定する。
 
 device の無い OS では `device` module はコンパイルされず、純粋な部分の試験だけが流れる。
 
@@ -240,3 +242,14 @@ TASK-485 の 6/6 として、ここまでの成果物の所在と、device の�
 | 6 | measure の crate に `run`・`flow` の module が無い | `git grep -nE 'mod (run\|flow)\b\|(run\|flow)::' -- measure/crates/kernel-accept` が 0 件 |
 
 確かめた base は `fbda0eb`。
+
+## 今の値の補い（TASK-433 の試験）
+
+6/6 の節の `#[ignore` の件数の表は base `fbda0eb` の値。TASK-433 の試験（[metal-dispatch-bindings](metal-dispatch-bindings.md)）を足した後の値:
+
+| ファイル | 件数 | うち `device::bindings` |
+| -------- | ---- | ----------------------- |
+| `crates/contract/src/metal_flow_device_tests.rs` | 9 | 4 |
+| `crates/contract/src/metal_batch_topk_device_tests.rs` | 4 | 2 |
+
+`device::gemm`（2 本）と `device::flow`（3 本）の絞りの件数は変わらない。

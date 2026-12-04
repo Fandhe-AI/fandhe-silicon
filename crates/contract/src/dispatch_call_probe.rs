@@ -1,0 +1,1029 @@
+//! フローの試験が device に届けた呼び出し（確保・dispatch の記録・投入）を控える試験用の device と、
+//! 控えを期待と照らす純粋な関数（TASK-433 のポインタ）。
+//!
+//! 契約の crate の単体試験のビルドの中にだけ置く。`metal_flow_device_tests`・`metal_batch_topk_device_tests` の
+//! device の試験が、フローを `&dyn Device` 越しに流した後で `CallProbe::finish` を呼ぶ。
+//! 出力の行は、定数の値とハンドルの識別子を含まない。
+//!
+//! `CallProbe` は受けた `Device` を包む。`memory()`・`queue()` は包み自身を返し、それ以外の口は既定の本体のあるものも含めて
+//! 内側の device へ渡すので、内側の上書きがそのまま働く。dispatch を記録する口（`dispatch_ex`・`dispatch`・`dispatch_checked`）と
+//! 投入する口（`submit`・`submit_many`・`submit_ex`・`submit_exportable`）は、渡すと同時に 1 件ずつ控える。
+//! 記録先へのコピーとクリアも控え、`check_calls` は 1 件でもあれば落とす。
+//!
+//! 背後実装の中から呼ばれた `allocate` は包みを通らない。`open` と `finish` が前後に 1 件ずつ確保を挟み、
+//! 確保のたびに 1 つ進むハンドルの識別子が、その間で連番になることを照らして見分ける。
+//! 数えるのは `MemoryOps::allocate` のバッファだけで、`compute()`・`textures()`・`graphics()`・`external_interop()` が返す口で
+//! 作る資源と、それらの口での記録・投入は、控えの外にある。
+
+use std::cell::RefCell;
+
+use fandhe_silicon_core::capability::{
+    BackendKind, Capabilities, CapabilityLevel, CapabilityQuery, FeatureId, KeyList, LimitsTable,
+};
+use fandhe_silicon_core::device::{Device, DeviceDiagnostics, DeviceOwnership};
+use fandhe_silicon_core::error::{CompletionState, CompletionStateEx, ContractError, RetryPolicy};
+use fandhe_silicon_core::execution::{
+    Binding, CommandEncoder, CommandQueue, ComputeOps, ConstantBinding, GpuTiming,
+    ImportedSemaphoreHandle, OperandSpec, PipelineHandle, SubmitToken, ThreadgroupMemory,
+};
+use fandhe_silicon_core::memory::{BufferHandle, BufferUsage, MemoryOps};
+use fandhe_silicon_core::test_frame::Verdict;
+use fandhe_silicon_core::texture::TextureOps;
+use fandhe_silicon_core::texture_format::TextureFormat;
+use fandhe_silicon_core::texture_format_features::TextureFormatFeatures;
+
+/// 控えた呼び出し 1 件。並びは呼ばれた順。
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Call {
+    /// `open` の確保。`id` はハンドルの識別子（`Allocate`・`Close` も同じ）。
+    Open { id: u64 },
+    /// 通った確保。
+    Allocate { id: u64 },
+    /// 記録先へのコピーまたはクリア。
+    Transfer,
+    /// dispatch の記録。`accepted` は内側が `Ok` を返したか。
+    Dispatch {
+        /// 束縛の（slot, offset）の並び。
+        bindings: Vec<(u32, u64)>,
+        /// 定数の（slot, bytes）の並び。
+        constants: Vec<(u32, Vec<u8>)>,
+        accepted: bool,
+    },
+    /// 通った投入。
+    Submit,
+    /// `finish` の確保。
+    Close { id: u64 },
+}
+
+/// 1 件の dispatch に期待する引数。束縛は slot 0 から `bindings` 個で、offset はどれも 0。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ExpectedDispatch {
+    pub(crate) bindings: u32,
+    /// 定数の（slot, bytes）の並び。渡した順まで照らす。
+    pub(crate) constants: Vec<(u32, Vec<u8>)>,
+}
+
+/// 控えが期待と違う点。番号は dispatch の 0 からの番号。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CallMismatch {
+    /// dispatch の数。
+    DispatchCount,
+    /// 拒まれた dispatch。
+    Rejected(usize),
+    /// 束縛の slot・offset・個数。
+    Bindings(usize),
+    /// 定数の slot・bytes・個数・順。
+    Constants(usize),
+    /// 記録の後、その投入の前の確保。
+    AllocationBeforeSubmit(usize),
+    /// 投入されていない記録。
+    NotSubmitted(usize),
+    /// 先頭が `open` の確保でないか、末尾が `finish` の確保でない。
+    NotBracketed,
+    /// 記録先へのコピーまたはクリアがあった。
+    Transfer,
+    /// 包みを通った確保の数。
+    AllocationCount,
+    /// 包みを通らない確保があった（識別子が連番でない）。
+    HiddenAllocation,
+}
+
+/// 控えを期待と照らし、最初に見つけた違いを返す。`shared` は、前の段の出力をそのまま束縛して使い回すバッファの数。
+///
+/// 照らす順: 先頭と末尾の確保、コピーとクリアが無いこと、dispatch の数、dispatch ごとの結果・束縛・定数・
+/// 記録から投入までの間に確保が無いこと、確保の数が段の束縛の数の和から `shared` を引いた値であること、
+/// 確保の識別子が先頭から末尾まで連番であること。
+fn check_calls(
+    calls: &[Call],
+    shared: u32,
+    expected: &[ExpectedDispatch],
+) -> Result<(), CallMismatch> {
+    if !matches!(calls, [Call::Open { .. }, .., Call::Close { .. }]) {
+        return Err(CallMismatch::NotBracketed);
+    }
+    if calls.contains(&Call::Transfer) {
+        return Err(CallMismatch::Transfer);
+    }
+    let dispatches: Vec<usize> = (0..calls.len())
+        .filter(|&at| matches!(calls[at], Call::Dispatch { .. }))
+        .collect();
+    if dispatches.len() != expected.len() {
+        return Err(CallMismatch::DispatchCount);
+    }
+    for (n, (&at, want)) in dispatches.iter().zip(expected).enumerate() {
+        let Call::Dispatch {
+            bindings,
+            constants,
+            accepted,
+        } = &calls[at]
+        else {
+            return Err(CallMismatch::DispatchCount);
+        };
+        if !accepted {
+            return Err(CallMismatch::Rejected(n));
+        }
+        if !bindings
+            .iter()
+            .copied()
+            .eq((0..want.bindings).map(|slot| (slot, 0)))
+        {
+            return Err(CallMismatch::Bindings(n));
+        }
+        if *constants != want.constants {
+            return Err(CallMismatch::Constants(n));
+        }
+        match calls[at + 1..]
+            .iter()
+            .find(|call| !matches!(call, Call::Dispatch { .. }))
+        {
+            Some(Call::Submit) => {}
+            None | Some(Call::Close { .. }) => return Err(CallMismatch::NotSubmitted(n)),
+            Some(_) => return Err(CallMismatch::AllocationBeforeSubmit(n)),
+        }
+    }
+    let allocations = calls
+        .iter()
+        .filter(|call| matches!(call, Call::Allocate { .. }))
+        .count();
+    let buffers = expected
+        .iter()
+        .try_fold(0u32, |sum, want| sum.checked_add(want.bindings))
+        .and_then(|sum| sum.checked_sub(shared))
+        .and_then(|sum| usize::try_from(sum).ok());
+    if buffers != Some(allocations) {
+        return Err(CallMismatch::AllocationCount);
+    }
+    let ids: Vec<u64> = calls
+        .iter()
+        .filter_map(|call| match call {
+            Call::Open { id } | Call::Allocate { id } | Call::Close { id } => Some(*id),
+            _ => None,
+        })
+        .collect();
+    if ids
+        .windows(2)
+        .any(|pair| pair[0].checked_add(1) != Some(pair[1]))
+    {
+        return Err(CallMismatch::HiddenAllocation);
+    }
+    Ok(())
+}
+
+/// 控えの要約の 1 行。定数は dispatch ごとの slot を `+` で、dispatch の間を `/` でつなぐ。
+fn calls_line(calls: &[Call]) -> String {
+    let allocations = calls
+        .iter()
+        .filter(|call| matches!(call, Call::Allocate { .. }))
+        .count();
+    let submits = calls.iter().filter(|call| **call == Call::Submit).count();
+    let slots: Vec<String> = calls
+        .iter()
+        .filter_map(|call| match call {
+            Call::Dispatch { constants, .. } => {
+                let slots: Vec<String> =
+                    constants.iter().map(|(slot, _)| slot.to_string()).collect();
+                Some(slots.join("+"))
+            }
+            _ => None,
+        })
+        .collect();
+    format!(
+        "calls allocations={allocations} dispatches={} submits={submits} constant_slots={}",
+        slots.len(),
+        slots.join("/")
+    )
+}
+
+/// 受けた device を包み、呼び出しを控えて内側へ渡す。控える口と控えの外の口は module の説明のとおり。
+pub(crate) struct CallProbe {
+    inner: Box<dyn Device>,
+    calls: RefCell<Vec<Call>>,
+}
+
+impl CallProbe {
+    /// device を包み、先頭の 1 件を確保して解放する。この後の包みを通らない確保は、識別子の飛びになる。
+    pub(crate) fn open(inner: Box<dyn Device>) -> Result<Self, ContractError> {
+        let id = marker_id(&*inner)?;
+        Ok(Self {
+            inner,
+            calls: RefCell::new(vec![Call::Open { id }]),
+        })
+    }
+
+    /// 末尾の 1 件を確保して解放し、控えを `check_calls` で照らす。控えの要約の行と、違えばその点を標準出力に出す。
+    ///
+    /// フローの投入の完了まで待った後に呼ぶ。`output` が `Match` でなければ、照らさず何も出さずに `output` を返す。
+    pub(crate) fn finish(
+        &self,
+        output: Verdict,
+        shared: u32,
+        expected: &[ExpectedDispatch],
+    ) -> Verdict {
+        if output != Verdict::Match {
+            return output;
+        }
+        match marker_id(&*self.inner) {
+            Ok(id) => self.push(Call::Close { id }),
+            Err(_) => {
+                println!("call check failed: the closing allocation failed");
+                return Verdict::Mismatch;
+            }
+        }
+        let calls = self.calls.borrow();
+        println!("{}", calls_line(&calls));
+        match check_calls(&calls, shared, expected) {
+            Ok(()) => Verdict::Match,
+            Err(e) => {
+                println!("call check failed: {e:?}");
+                Verdict::Mismatch
+            }
+        }
+    }
+
+    /// 内側が受けたかに関わらず、dispatch の記録を 1 件控える。
+    fn recorded(
+        &self,
+        bindings: &[Binding<'_>],
+        consts: &[ConstantBinding<'_>],
+        result: Result<(), ContractError>,
+    ) -> Result<(), ContractError> {
+        self.push(Call::Dispatch {
+            bindings: bindings.iter().map(|b| (b.slot, b.offset)).collect(),
+            constants: consts.iter().map(|c| (c.slot, c.bytes.to_vec())).collect(),
+            accepted: result.is_ok(),
+        });
+        result
+    }
+
+    /// 通った投入を 1 件控える。
+    fn submitted(
+        &self,
+        result: Result<SubmitToken, ContractError>,
+    ) -> Result<SubmitToken, ContractError> {
+        if result.is_ok() {
+            self.push(Call::Submit);
+        }
+        result
+    }
+
+    fn push(&self, call: Call) {
+        self.calls.borrow_mut().push(call);
+    }
+}
+
+/// 4 バイトのバッファを 1 件確保して解放し、その識別子を返す。
+fn marker_id(device: &dyn Device) -> Result<u64, ContractError> {
+    let buffer = device.memory().allocate(4, BufferUsage::STORAGE)?;
+    let id = buffer.__backend_id();
+    device.memory().free(buffer);
+    Ok(id)
+}
+
+impl Capabilities for CallProbe {
+    fn query(&self, feature: FeatureId) -> CapabilityLevel {
+        self.inner.query(feature)
+    }
+
+    fn query_ex(&self, feature: FeatureId) -> CapabilityQuery {
+        self.inner.query_ex(feature)
+    }
+
+    fn limits(&self) -> &LimitsTable {
+        self.inner.limits()
+    }
+
+    fn query_list(&self, list: KeyList) -> Vec<(FeatureId, CapabilityQuery)> {
+        self.inner.query_list(list)
+    }
+
+    fn texture_format_features(&self, format: TextureFormat) -> TextureFormatFeatures {
+        self.inner.texture_format_features(format)
+    }
+}
+
+impl Device for CallProbe {
+    fn backend(&self) -> BackendKind {
+        self.inner.backend()
+    }
+
+    fn ownership(&self) -> &DeviceOwnership {
+        self.inner.ownership()
+    }
+
+    fn generation(&self) -> u64 {
+        self.inner.generation()
+    }
+
+    fn memory(&self) -> &dyn MemoryOps {
+        self
+    }
+
+    fn queue(&self) -> &dyn CommandQueue {
+        self
+    }
+
+    fn compute(&self) -> Option<&dyn ComputeOps> {
+        self.inner.compute()
+    }
+
+    fn diagnostics(&self) -> DeviceDiagnostics {
+        self.inner.diagnostics()
+    }
+
+    #[cfg(feature = "graphics")]
+    fn graphics(&self) -> Option<&dyn fandhe_silicon_core::graphics::GraphicsOps> {
+        self.inner.graphics()
+    }
+
+    #[cfg(feature = "ext-interop")]
+    fn external_interop(&self) -> Option<&dyn fandhe_silicon_core::interop::ExternalInterop> {
+        self.inner.external_interop()
+    }
+
+    #[cfg(feature = "ext-interop")]
+    fn physical_gpu_id(&self) -> Option<fandhe_silicon_core::interop::PhysicalGpuId> {
+        self.inner.physical_gpu_id()
+    }
+
+    #[cfg(feature = "fault-injection")]
+    fn fault_hooks(&self) -> Option<&dyn fandhe_silicon_core::fault::FaultHooks> {
+        self.inner.fault_hooks()
+    }
+
+    fn textures(&self) -> Option<&dyn TextureOps> {
+        self.inner.textures()
+    }
+
+    #[cfg(feature = "artifact-inspection")]
+    fn artifact_hooks(&self) -> Option<&dyn fandhe_silicon_core::artifact::ArtifactHooks> {
+        self.inner.artifact_hooks()
+    }
+
+    fn destroy(self: Box<Self>) {
+        self.inner.destroy();
+    }
+}
+
+impl MemoryOps for CallProbe {
+    fn allocate(&self, byte_len: u64, usage: BufferUsage) -> Result<BufferHandle, ContractError> {
+        let buffer = self.inner.memory().allocate(byte_len, usage)?;
+        self.push(Call::Allocate {
+            id: buffer.__backend_id(),
+        });
+        Ok(buffer)
+    }
+
+    fn upload(
+        &self,
+        dst: &BufferHandle,
+        dst_offset: u64,
+        bytes: &[u8],
+    ) -> Result<(), ContractError> {
+        self.inner.memory().upload(dst, dst_offset, bytes)
+    }
+
+    #[cfg(feature = "native-blocking-wait")]
+    fn download_blocking(
+        &self,
+        src: &BufferHandle,
+        src_offset: u64,
+        byte_len: u64,
+    ) -> Result<Vec<u8>, ContractError> {
+        self.inner
+            .memory()
+            .download_blocking(src, src_offset, byte_len)
+    }
+
+    fn download_async(
+        &self,
+        src: &BufferHandle,
+        src_offset: u64,
+        byte_len: u64,
+        callback: Box<dyn FnOnce(Result<Vec<u8>, ContractError>) + Send>,
+    ) {
+        self.inner
+            .memory()
+            .download_async(src, src_offset, byte_len, callback);
+    }
+
+    fn free(&self, buffer: BufferHandle) {
+        self.inner.memory().free(buffer);
+    }
+
+    fn copy_buffer_to_buffer(
+        &self,
+        encoder: &mut CommandEncoder,
+        src: &BufferHandle,
+        src_offset: u64,
+        dst: &BufferHandle,
+        dst_offset: u64,
+        size: u64,
+    ) -> Result<(), ContractError> {
+        self.push(Call::Transfer);
+        self.inner
+            .memory()
+            .copy_buffer_to_buffer(encoder, src, src_offset, dst, dst_offset, size)
+    }
+
+    fn clear_buffer(
+        &self,
+        encoder: &mut CommandEncoder,
+        buffer: &BufferHandle,
+        offset: u64,
+        size: u64,
+    ) -> Result<(), ContractError> {
+        self.push(Call::Transfer);
+        self.inner
+            .memory()
+            .clear_buffer(encoder, buffer, offset, size)
+    }
+
+    fn pending_release_count(&self) -> Option<u64> {
+        self.inner.memory().pending_release_count()
+    }
+}
+
+impl CommandQueue for CallProbe {
+    fn create_encoder(&self) -> CommandEncoder {
+        self.inner.queue().create_encoder()
+    }
+
+    fn submit(
+        &self,
+        commands: CommandEncoder,
+        wait: &[ImportedSemaphoreHandle],
+    ) -> Result<SubmitToken, ContractError> {
+        self.submitted(self.inner.queue().submit(commands, wait))
+    }
+
+    fn submit_many(
+        &self,
+        commands: Vec<CommandEncoder>,
+        after: &[SubmitToken],
+        wait: &[ImportedSemaphoreHandle],
+    ) -> Result<SubmitToken, ContractError> {
+        self.submitted(self.inner.queue().submit_many(commands, after, wait))
+    }
+
+    fn submit_ex(
+        &self,
+        commands: CommandEncoder,
+        wait: &[ImportedSemaphoreHandle],
+        retry: RetryPolicy,
+    ) -> Result<SubmitToken, ContractError> {
+        self.submitted(self.inner.queue().submit_ex(commands, wait, retry))
+    }
+
+    #[cfg(feature = "ext-interop")]
+    fn submit_exportable(
+        &self,
+        commands: CommandEncoder,
+        wait: &[ImportedSemaphoreHandle],
+        exportable: bool,
+    ) -> Result<SubmitToken, ContractError> {
+        self.submitted(
+            self.inner
+                .queue()
+                .submit_exportable(commands, wait, exportable),
+        )
+    }
+
+    fn poll(&self, token: SubmitToken) -> CompletionState {
+        self.inner.queue().poll(token)
+    }
+
+    fn poll_ex(&self, token: SubmitToken) -> CompletionStateEx {
+        self.inner.queue().poll_ex(token)
+    }
+
+    fn gpu_timing(&self, token: SubmitToken) -> GpuTiming {
+        self.inner.queue().gpu_timing(token)
+    }
+
+    fn on_complete(&self, token: SubmitToken, callback: Box<dyn FnOnce(CompletionState) + Send>) {
+        self.inner.queue().on_complete(token, callback);
+    }
+
+    #[cfg(feature = "native-blocking-wait")]
+    fn wait_blocking(
+        &self,
+        token: SubmitToken,
+        timeout: Option<std::time::Duration>,
+    ) -> Result<(), ContractError> {
+        self.inner.queue().wait_blocking(token, timeout)
+    }
+
+    fn dispatch_ex(
+        &self,
+        encoder: &mut CommandEncoder,
+        pipeline: &PipelineHandle,
+        bindings: &[Binding<'_>],
+        consts: &[ConstantBinding<'_>],
+        dispatch_dims: [u32; 3],
+        threads_per_threadgroup: [u32; 3],
+        threadgroup_memory: &[ThreadgroupMemory],
+    ) -> Result<(), ContractError> {
+        let result = self.inner.queue().dispatch_ex(
+            encoder,
+            pipeline,
+            bindings,
+            consts,
+            dispatch_dims,
+            threads_per_threadgroup,
+            threadgroup_memory,
+        );
+        self.recorded(bindings, consts, result)
+    }
+
+    fn dispatch(
+        &self,
+        encoder: &mut CommandEncoder,
+        pipeline: &PipelineHandle,
+        bindings: &[Binding<'_>],
+        dispatch_dims: [u32; 3],
+    ) -> Result<(), ContractError> {
+        let result = self
+            .inner
+            .queue()
+            .dispatch(encoder, pipeline, bindings, dispatch_dims);
+        self.recorded(bindings, &[], result)
+    }
+
+    fn dispatch_checked(
+        &self,
+        encoder: &mut CommandEncoder,
+        pipeline: &PipelineHandle,
+        bindings: &[Binding<'_>],
+        consts: &[ConstantBinding<'_>],
+        declared: &[OperandSpec<'_>],
+        dispatch_dims: [u32; 3],
+        threads_per_threadgroup: [u32; 3],
+        threadgroup_memory: &[ThreadgroupMemory],
+    ) -> Result<(), ContractError> {
+        let result = self.inner.queue().dispatch_checked(
+            encoder,
+            pipeline,
+            bindings,
+            consts,
+            declared,
+            dispatch_dims,
+            threads_per_threadgroup,
+            threadgroup_memory,
+        );
+        self.recorded(bindings, consts, result)
+    }
+
+    fn max_buffer_bytes(&self) -> u64 {
+        self.inner.queue().max_buffer_bytes()
+    }
+}
+
+#[cfg(test)]
+mod pure_tests {
+    use fandhe_silicon_core::capability::BackendKind;
+    use fandhe_silicon_core::device::{Device, DeviceOwnership, DeviceRequest, Profile};
+    use fandhe_silicon_core::error::{CompletionState, ContractError, RetryPolicy};
+    use fandhe_silicon_core::execution::{
+        Binding, BindingLayout, ConstantBinding, DType, OperandSpec, PipelineInput,
+        ThreadgroupMemory,
+    };
+    use fandhe_silicon_core::memory::BufferUsage;
+    use fandhe_silicon_core::stub_device::StubDevice;
+    use fandhe_silicon_core::test_frame::Verdict;
+
+    use super::{Call, CallMismatch, CallProbe, ExpectedDispatch, calls_line, check_calls};
+
+    fn probe() -> CallProbe {
+        CallProbe::open(Box::new(StubDevice::new(DeviceRequest {
+            backend: BackendKind::Metal,
+            profile: Profile::ComputeOnly,
+            ownership: DeviceOwnership::ProductIndependent,
+        })))
+        .expect("open")
+    }
+
+    /// 1 件を確保して解放する。
+    fn touch(device: &dyn Device) {
+        let buffer = device
+            .memory()
+            .allocate(4, BufferUsage::STORAGE)
+            .expect("allocate");
+        device.memory().free(buffer);
+    }
+
+    fn dispatch(bindings: &[(u32, u64)], constants: &[(u32, &[u8])]) -> Call {
+        Call::Dispatch {
+            bindings: bindings.to_vec(),
+            constants: constants.iter().map(|(s, b)| (*s, b.to_vec())).collect(),
+            accepted: true,
+        }
+    }
+
+    fn expected(bindings: u32, constants: &[(u32, &[u8])]) -> ExpectedDispatch {
+        ExpectedDispatch {
+            bindings,
+            constants: constants.iter().map(|(s, b)| (*s, b.to_vec())).collect(),
+        }
+    }
+
+    /// 3 つのバッファと、段ごとの投入 2 回の控え。
+    fn good() -> (Vec<Call>, Vec<ExpectedDispatch>) {
+        (
+            vec![
+                Call::Open { id: 4 },
+                Call::Allocate { id: 5 },
+                Call::Allocate { id: 6 },
+                dispatch(&[(0, 0), (1, 0)], &[(2, &[1, 2]), (3, &[3])]),
+                Call::Submit,
+                Call::Allocate { id: 7 },
+                dispatch(&[(0, 0)], &[(1, &[4])]),
+                Call::Submit,
+                Call::Close { id: 8 },
+            ],
+            vec![
+                expected(2, &[(2, &[1, 2]), (3, &[3])]),
+                expected(1, &[(1, &[4])]),
+            ],
+        )
+    }
+
+    #[test]
+    fn matching_calls_pass_with_one_or_two_submits() {
+        let (calls, want) = good();
+        assert_eq!(check_calls(&calls, 0, &want), Ok(()));
+        assert_eq!(
+            calls_line(&calls),
+            "calls allocations=3 dispatches=2 submits=2 constant_slots=2+3/1"
+        );
+        // 1 つの記録先に 2 件を続けて記録し、1 回で投入する形。
+        let mut one = calls;
+        let allocation = one.remove(5);
+        one.remove(4);
+        one.insert(3, allocation);
+        assert_eq!(check_calls(&one, 0, &want), Ok(()));
+        assert_eq!(
+            calls_line(&one),
+            "calls allocations=3 dispatches=2 submits=1 constant_slots=2+3/1"
+        );
+    }
+
+    #[test]
+    fn bindings_and_constants_are_compared_per_dispatch() {
+        let (calls, want) = good();
+        let constants: &[(u32, &[u8])] = &[(2, &[1, 2]), (3, &[3])];
+        for (at, replacement, mismatch) in [
+            (
+                3,
+                dispatch(&[(0, 0), (1, 4)], constants),
+                CallMismatch::Bindings(0),
+            ),
+            (
+                3,
+                dispatch(&[(0, 0), (2, 0)], constants),
+                CallMismatch::Bindings(0),
+            ),
+            (3, dispatch(&[(0, 0)], constants), CallMismatch::Bindings(0)),
+            // 定数をバッファで渡す形（束縛が 1 つ増え、定数が減る）。
+            (
+                3,
+                dispatch(&[(0, 0), (1, 0), (2, 0)], &constants[1..]),
+                CallMismatch::Bindings(0),
+            ),
+            (
+                3,
+                dispatch(&[(0, 0), (1, 0)], &[constants[1], constants[0]]),
+                CallMismatch::Constants(0),
+            ),
+            (6, dispatch(&[(0, 0)], &[]), CallMismatch::Constants(1)),
+            (
+                6,
+                dispatch(&[(0, 0)], &[(0, &[4])]),
+                CallMismatch::Constants(1),
+            ),
+            (
+                6,
+                dispatch(&[(0, 0)], &[(1, &[5])]),
+                CallMismatch::Constants(1),
+            ),
+        ] {
+            let mut changed = calls.clone();
+            changed[at] = replacement;
+            assert_eq!(check_calls(&changed, 0, &want), Err(mismatch));
+        }
+        assert_eq!(
+            check_calls(&calls, 0, &want[..1]),
+            Err(CallMismatch::DispatchCount)
+        );
+    }
+
+    #[test]
+    fn allocations_transfers_and_missing_submits_are_detected() {
+        let (calls, want) = good();
+        // 記録と投入の間の確保。
+        let mut between = calls.clone();
+        between.insert(4, Call::Allocate { id: 7 });
+        assert_eq!(
+            check_calls(&between, 0, &want),
+            Err(CallMismatch::AllocationBeforeSubmit(0))
+        );
+        // 使い回すバッファがあるはずなら 1 件余分。束縛の数の和より多い使い回しも通らない。
+        for shared in [1, 4] {
+            assert_eq!(
+                check_calls(&calls, shared, &want),
+                Err(CallMismatch::AllocationCount)
+            );
+        }
+        // 包みを通らない確保は、先頭の前・途中・末尾の前のどこでも識別子の飛びで落ちる。
+        for at in [1, 5, 8] {
+            let mut hidden = calls.clone();
+            for call in &mut hidden[at..] {
+                if let Call::Allocate { id } | Call::Close { id } = call {
+                    *id += 1;
+                }
+            }
+            assert_eq!(
+                check_calls(&hidden, 0, &want),
+                Err(CallMismatch::HiddenAllocation)
+            );
+        }
+        for part in [&calls[1..], &calls[..8], &calls[..1], &[]] {
+            assert_eq!(check_calls(part, 0, &want), Err(CallMismatch::NotBracketed));
+        }
+        let mut unsubmitted = calls.clone();
+        unsubmitted.remove(7);
+        assert_eq!(
+            check_calls(&unsubmitted, 0, &want),
+            Err(CallMismatch::NotSubmitted(1))
+        );
+        let mut transfer = calls;
+        transfer.insert(1, Call::Transfer);
+        assert_eq!(
+            check_calls(&transfer, 0, &want),
+            Err(CallMismatch::Transfer)
+        );
+    }
+
+    #[test]
+    fn every_recording_and_submitting_entry_is_recorded_once() {
+        let probe = probe();
+        let (memory, queue) = (probe.memory(), probe.queue());
+        let pipeline = probe
+            .compute()
+            .expect("compute")
+            .create_pipeline(
+                PipelineInput::Msl {
+                    source: "",
+                    entry_point: "k",
+                },
+                &BindingLayout::new(vec![0, 1]),
+            )
+            .expect("pipeline");
+        let buffer = memory.allocate(8, BufferUsage::STORAGE).expect("allocate");
+        let mut encoder = queue.create_encoder();
+        let bindings = [Binding::new(0, &buffer, 4)];
+        let consts = [ConstantBinding::new(1, &[7, 8, 9, 10])];
+        let declared = [0, 1].map(|slot| OperandSpec {
+            slot,
+            dtype: DType::F32,
+            shape: &[1],
+            stride: &[1],
+            alignment: 4,
+        });
+        let tg = [ThreadgroupMemory::new(0, 16)];
+        let one = [1, 1, 1];
+        // 内側（試験用の device）は dispatch を受けない。包みはその結果をそのまま返す。
+        for result in [
+            queue.dispatch_ex(&mut encoder, &pipeline, &bindings, &consts, one, one, &tg),
+            queue.dispatch(&mut encoder, &pipeline, &bindings, one),
+            queue.dispatch_checked(
+                &mut encoder,
+                &pipeline,
+                &bindings,
+                &consts,
+                &declared,
+                one,
+                one,
+                &tg,
+            ),
+        ] {
+            assert!(
+                matches!(
+                    result,
+                    Err(ContractError::Unsupported {
+                        op: "dispatch_ex",
+                        ..
+                    })
+                ),
+                "{result:?}"
+            );
+        }
+        let token = queue.submit(encoder, &[]).expect("submit");
+        assert_eq!(queue.poll(token), CompletionState::Complete);
+        queue
+            .submit_many(vec![queue.create_encoder()], &[], &[])
+            .expect("submit_many");
+        queue
+            .submit_ex(queue.create_encoder(), &[], RetryPolicy::NotIdempotent)
+            .expect("submit_ex");
+        #[cfg(feature = "ext-interop")]
+        queue
+            .submit_exportable(queue.create_encoder(), &[], false)
+            .expect("submit_exportable");
+        let mut encoder = queue.create_encoder();
+        let _ = memory.clear_buffer(&mut encoder, &buffer, 0, 4);
+        let _ = memory.copy_buffer_to_buffer(&mut encoder, &buffer, 0, &buffer, 4, 4);
+
+        let rejected = |constants: Vec<(u32, Vec<u8>)>| Call::Dispatch {
+            bindings: vec![(0, 4)],
+            constants,
+            accepted: false,
+        };
+        let mut want = vec![
+            rejected(vec![(1, vec![7, 8, 9, 10])]),
+            rejected(vec![]),
+            rejected(vec![(1, vec![7, 8, 9, 10])]),
+        ];
+        want.extend(vec![
+            Call::Submit;
+            if cfg!(feature = "ext-interop") { 4 } else { 3 }
+        ]);
+        want.extend([Call::Transfer, Call::Transfer]);
+        let calls = probe.calls.borrow();
+        assert!(matches!(
+            calls[..2],
+            [Call::Open { id }, Call::Allocate { id: next }] if next == id + 1
+        ));
+        assert_eq!(calls[2..], want);
+        // 拒まれた dispatch だけの控えは落ちる。
+        let bracketed = [
+            Call::Open { id: 1 },
+            calls[2].clone(),
+            Call::Submit,
+            Call::Close { id: 2 },
+        ];
+        assert_eq!(
+            check_calls(&bracketed, 1, &[expected(1, &[(1, &[7, 8, 9, 10])])]),
+            Err(CallMismatch::Rejected(0))
+        );
+    }
+
+    #[test]
+    fn an_allocation_inside_the_wrapped_device_shows_as_a_gap() {
+        // 0 は先頭の確保の前、2 は末尾の確保の後に、包みを通らない確保を挟む。
+        for hidden_at in 0..3 {
+            let probe = probe();
+            for step in 0..3 {
+                if step == hidden_at {
+                    touch(&*probe.inner);
+                }
+                if step < 2 {
+                    touch(&probe);
+                }
+            }
+            let want = [expected(2, &[])];
+            probe.push(dispatch(&[(0, 0), (1, 0)], &[]));
+            probe.push(Call::Submit);
+            assert_eq!(probe.finish(Verdict::Match, 0, &want), Verdict::Mismatch);
+            assert_eq!(
+                check_calls(&probe.calls.borrow(), 0, &want),
+                Err(CallMismatch::HiddenAllocation)
+            );
+        }
+    }
+
+    #[test]
+    fn finish_checks_the_calls_only_when_the_output_matched() {
+        let probe = probe();
+        touch(&probe);
+        touch(&probe);
+        probe.push(dispatch(&[(0, 0), (1, 0)], &[]));
+        probe.push(Call::Submit);
+        let want = [expected(2, &[])];
+        // 出力が合わなかった run は、控えに触れずに出力の判定を返す。
+        let before = probe.calls.borrow().clone();
+        assert_eq!(probe.finish(Verdict::Mismatch, 0, &[]), Verdict::Mismatch);
+        assert_eq!(*probe.calls.borrow(), before);
+        assert_eq!(probe.finish(Verdict::Match, 0, &want), Verdict::Match);
+    }
+
+    /// `head` で始まる行から行頭の `}` までの、コメントを除く行。
+    fn block<'a>(source: &'a str, head: &str) -> Vec<&'a str> {
+        let lines: Vec<&str> = source
+            .lines()
+            .skip_while(|line| !line.starts_with(head))
+            .take_while(|line| *line != "}")
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .collect();
+        assert!(!lines.is_empty(), "{head}");
+        lines
+    }
+
+    /// 関数の宣言の行の名前。
+    fn fn_name(line: &str) -> Option<&str> {
+        line.trim_start().strip_prefix("fn ")?.split('(').next()
+    }
+
+    /// 共通の crate の trait に口が足されたら、既定の本体があっても包みに転送を足す。
+    #[test]
+    fn the_probe_forwards_every_method_of_the_traits() {
+        let probe = include_str!("dispatch_call_probe.rs");
+        for (name, source) in [
+            ("Capabilities", include_str!("../../core/src/capability.rs")),
+            ("Device", include_str!("../../core/src/device.rs")),
+            ("MemoryOps", include_str!("../../core/src/memory/ops.rs")),
+            (
+                "CommandQueue",
+                include_str!("../../core/src/execution/submit.rs"),
+            ),
+        ] {
+            let declared = block(source, &format!("pub trait {name}"));
+            let forwarded = block(probe, &format!("impl {name} for CallProbe"));
+            let starts: Vec<usize> = (0..forwarded.len())
+                .filter(|&at| fn_name(forwarded[at]).is_some())
+                .collect();
+            for method in declared.iter().filter_map(|line| fn_name(line)) {
+                let Some(n) = starts
+                    .iter()
+                    .position(|&at| fn_name(forwarded[at]) == Some(method))
+                else {
+                    panic!("{name}::{method} is not forwarded");
+                };
+                let end = starts.get(n + 1).copied().unwrap_or(forwarded.len());
+                let body = forwarded[starts[n]..end].concat().replace(' ', "");
+                // `memory()`・`queue()` だけは包み自身を返す。
+                let want = match (name, method) {
+                    ("Device", "memory" | "queue") => "{self}".to_owned(),
+                    ("MemoryOps", _) => format!("self.inner.memory().{method}("),
+                    ("CommandQueue", _) => format!("self.inner.queue().{method}("),
+                    _ => format!("self.inner.{method}("),
+                };
+                assert!(body.contains(&want), "{name}::{method}");
+            }
+        }
+    }
+
+    /// 行が関数の宣言で始まれば、名前からの部分を返す。可視性と `unsafe`・`const`・`async`・`extern` の修飾を読み飛ばす。
+    fn fn_declaration(line: &str) -> Option<&str> {
+        let mut rest = line.trim_start();
+        while !rest.starts_with("fn ") {
+            let (word, tail) = rest.split_once(' ')?;
+            let modifier = matches!(word, "pub" | "unsafe" | "const" | "async" | "extern")
+                || word.starts_with("pub(")
+                || (word.starts_with('"') && word.ends_with('"'));
+            if !modifier {
+                return None;
+            }
+            rest = tail.trim_start();
+        }
+        rest.strip_prefix("fn ")
+    }
+
+    /// `word` を含むコードの行（コメントの行を除く）ごとに、直前の関数の宣言を返す。
+    fn enclosing_functions<'a>(source: &'a str, word: &str) -> Vec<&'a str> {
+        let mut current = "";
+        let mut found = Vec::new();
+        for line in source.lines().map(str::trim_start) {
+            if line.starts_with("//") {
+                continue;
+            }
+            if let Some(declaration) = fn_declaration(line) {
+                current = declaration;
+            }
+            if line.contains(word) {
+                found.push(current);
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn enclosing_functions_see_every_kind_of_declaration() {
+        for head in [
+            "fn",
+            "pub fn",
+            "pub(crate) fn",
+            "pub(super) unsafe fn",
+            "const fn",
+            "async fn",
+            "pub const unsafe extern \"C\" fn",
+        ] {
+            let source =
+                format!("fn a() {{\n}}\n    {head} b(\n) {{\n    // hit\n    hit();\n}}\n");
+            assert_eq!(enclosing_functions(&source, "hit"), vec!["b("], "{head}");
+        }
+        assert_eq!(
+            enclosing_functions("fn a(\nconst X: fn () = hit;\npub struct S;\nhit", "hit"),
+            vec!["a("; 2]
+        );
+    }
+
+    #[test]
+    fn the_backend_sets_constants_by_value_and_creates_buffers_only_in_allocate() {
+        let source = include_str!("backend_metal.rs");
+        assert_eq!(
+            enclosing_functions(source, "setBytes"),
+            vec!["set_constants("]
+        );
+        assert_eq!(enclosing_functions(source, "newBuffer"), vec!["allocate("]);
+    }
+}

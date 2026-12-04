@@ -17,6 +17,9 @@ use fandhe_silicon_core::hash::sha256_bytes;
 use fandhe_silicon_core::parity::cpu_reference::{ReferenceError, reference_gemm_f32};
 use fandhe_silicon_core::parity::gemm_inputs::{GemmGateRow, GemmInputsF32, SplitMix64};
 
+#[cfg(not(target_arch = "wasm32"))]
+use crate::dispatch_call_probe::ExpectedDispatch;
+
 /// 一覧のファイルの絶対パスを受ける環境変数の名前。
 const MANIFEST_ENV: &str = "FANDHE_SILICON_KERNEL_MANIFEST";
 /// 取得したソースを置いたディレクトリを受ける環境変数の名前。
@@ -601,6 +604,35 @@ fn relu_shape(len: usize) -> Result<DispatchShape, FlowError> {
     })
 }
 
+/// 形状の GEMM → 加算 → Relu の 3 段が `dispatch_ex` に渡す束縛の数と定数。束縛の数は段の入力と出力の数。
+#[cfg(not(target_arch = "wasm32"))]
+fn flow_dispatches(row: GemmGateRow) -> Result<Vec<ExpectedDispatch>, FlowError> {
+    let len = row
+        .m()
+        .checked_mul(row.n())
+        .ok_or(FlowError::SizeOverflow)?;
+    Ok(vec![
+        ExpectedDispatch {
+            bindings: 3,
+            constants: gemm_shape(row)?.constants,
+        },
+        ExpectedDispatch {
+            bindings: 3,
+            constants: add_shape(len)?.constants,
+        },
+        ExpectedDispatch {
+            bindings: 2,
+            constants: relu_shape(len)?.constants,
+        },
+    ])
+}
+
+/// 定数の並びだけを逆にした起動の形。slot と bytes の組は変えない。
+fn with_reversed_constants(mut shape: DispatchShape) -> DispatchShape {
+    shape.constants.reverse();
+    shape
+}
+
 /// 加算の第 2 項（M×N）。固定の seed の擬似乱数で作る。
 fn addend(row: GemmGateRow) -> Result<Vec<f32>, FlowError> {
     let len = row
@@ -725,11 +757,12 @@ mod device {
     };
 
     use super::{
-        DispatchShape, FlowError, FlowKernel, FlowKernels, Role, add_shape, addend,
+        DispatchShape, FlowError, FlowKernel, FlowKernels, FlowReference, Role, add_shape, addend,
         check_gemm_input_lengths, check_gemm_role, check_role, f32_from_ne_bytes, f32_ne_bytes,
-        gemm_shape, max_abs_diff, reference, relu_shape,
+        flow_dispatches, gemm_shape, max_abs_diff, reference, relu_shape, with_reversed_constants,
     };
     use crate::backend_metal::MetalDeviceProvider;
+    use crate::dispatch_call_probe::{CallProbe, ExpectedDispatch};
 
     /// 失敗した段。
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -984,18 +1017,29 @@ mod device {
         kernel: &FlowKernel,
         inputs: &GemmInputsF32,
     ) -> Result<Vec<f32>, RunError> {
+        let shape = gemm_shape(row).map_err(|e| RunError::from_flow(Stage::Gemm, e))?;
+        run_gemm_with(device, row, kernel, inputs, &shape)
+    }
+
+    /// 受けた起動の形で、GEMM の段だけを 1 回の投入で流し、出力を返す。
+    fn run_gemm_with(
+        device: &dyn Device,
+        row: GemmGateRow,
+        kernel: &FlowKernel,
+        inputs: &GemmInputsF32,
+        shape: &DispatchShape,
+    ) -> Result<Vec<f32>, RunError> {
         check_gemm_role(row, kernel).map_err(|e| RunError::from_flow(Stage::Gemm, e))?;
         check_gemm_input_lengths(row, inputs).map_err(|e| RunError::from_flow(Stage::Gemm, e))?;
         let out_len = row
             .m()
             .checked_mul(row.n())
             .ok_or_else(|| err(Stage::Gemm, StepKind::Convert, "size-overflow"))?;
-        let shape = gemm_shape(row).map_err(|e| RunError::from_flow(Stage::Gemm, e))?;
         run_stage(
             device,
             Stage::Gemm,
             kernel,
-            &shape,
+            shape,
             &[inputs.a(), inputs.b()],
             out_len,
         )
@@ -1105,29 +1149,106 @@ mod device {
                     return Verdict::Mismatch;
                 }
             };
-            let out = match run_flow(&*device, row, &kernels, &inputs, &second) {
+            flow_verdict(&*device, row, &kernels, &inputs, &second, &expected)
+        });
+    }
+
+    /// 3 段を流し、どの段も CPU の参照と一致したときだけ `Match`。
+    fn flow_verdict(
+        device: &dyn Device,
+        row: GemmGateRow,
+        kernels: &FlowKernels,
+        inputs: &GemmInputsF32,
+        second: &[f32],
+        expected: &FlowReference,
+    ) -> Verdict {
+        let out = match run_flow(device, row, kernels, inputs, second) {
+            Ok(o) => o,
+            Err(e) => {
+                println!("{e}");
+                return Verdict::Mismatch;
+            }
+        };
+        let mut all = Verdict::Match;
+        for (name, want, got) in [
+            ("gemm", &expected.gemm, &out.gemm),
+            ("add", &expected.add, &out.add),
+            ("relu", &expected.relu, &out.relu),
+        ] {
+            let v = match compare_f32(want, got, T1) {
+                Ok(cmp) => Verdict::from(&cmp),
+                Err(_) => Verdict::Mismatch,
+            };
+            print_line(row, name, want, got, v);
+            if v != Verdict::Match {
+                all = Verdict::Mismatch;
+            }
+        }
+        all
+    }
+
+    /// 控えを付けた Metal の device。失敗は固定の文言で標準出力に出す。
+    fn open_probe() -> Option<CallProbe> {
+        let device = match open_device() {
+            Ok(d) => d,
+            Err(e) => {
+                println!("{e}");
+                return None;
+            }
+        };
+        match CallProbe::open(device) {
+            Ok(probe) => Some(probe),
+            Err(e) => {
+                println!("opening allocation failed: kind={}", error_kind(&e));
+                None
+            }
+        }
+    }
+
+    /// 3 段の出力に加えて、段ごとの束縛・定数と、確保が段ごとの入力と出力のバッファだけであることを照らす。
+    fn flow_calls_case(test_id: &str, behavior: &str, row: GemmGateRow) {
+        let kernels = kernels_for(row);
+        let inputs = generate_f32(row).expect("inputs");
+        let second = addend(row).expect("addend");
+        let expected = reference(row, &inputs, &second).expect("reference");
+        let want = flow_dispatches(row).expect("dispatches");
+        judge(&subject(test_id, behavior), || {
+            let Some(probe) = open_probe() else {
+                return Verdict::Mismatch;
+            };
+            let v = flow_verdict(&probe, row, &kernels, &inputs, &second, &expected);
+            probe.finish(v, 0, &want)
+        });
+    }
+
+    /// 定数 4 個を slot の降順に渡した GEMM の出力と、渡した束縛・定数を照らす。
+    fn reversed_constants_case(test_id: &str, behavior: &str, row: GemmGateRow) {
+        let kernels = kernels_for(row);
+        let inputs = generate_f32(row).expect("inputs");
+        let second = addend(row).expect("addend");
+        let expected = reference(row, &inputs, &second).expect("reference");
+        let shape = with_reversed_constants(gemm_shape(row).expect("shape"));
+        let want = [ExpectedDispatch {
+            bindings: 3,
+            constants: shape.constants.clone(),
+        }];
+        judge(&subject(test_id, behavior), || {
+            let Some(probe) = open_probe() else {
+                return Verdict::Mismatch;
+            };
+            let out = match run_gemm_with(&probe, row, &kernels.gemm, &inputs, &shape) {
                 Ok(o) => o,
                 Err(e) => {
                     println!("{e}");
                     return Verdict::Mismatch;
                 }
             };
-            let mut all = Verdict::Match;
-            for (name, want, got) in [
-                ("gemm", &expected.gemm, &out.gemm),
-                ("add", &expected.add, &out.add),
-                ("relu", &expected.relu, &out.relu),
-            ] {
-                let v = match compare_f32(want, got, T1) {
-                    Ok(cmp) => Verdict::from(&cmp),
-                    Err(_) => Verdict::Mismatch,
-                };
-                print_line(row, name, want, got, v);
-                if v != Verdict::Match {
-                    all = Verdict::Mismatch;
-                }
-            }
-            all
+            let v = match compare_f32(&expected.gemm, &out, T1) {
+                Ok(cmp) => Verdict::from(&cmp),
+                Err(_) => Verdict::Mismatch,
+            };
+            print_line(row, "gemm", &expected.gemm, &out, v);
+            probe.finish(v, 0, &want)
         });
     }
 
@@ -1171,6 +1292,38 @@ mod device {
         fn gemm_add_relu_odd_matches_reference() {
             // 項目 ID のポインタ: ART-79
             flow_case("gemm_add_relu_odd", "ART-79", GemmGateRow::Odd37x41x53);
+        }
+    }
+
+    mod bindings {
+        use super::*;
+
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn flow_sq512_passes_constants_by_slot_without_allocating() {
+            // 項目 ID のポインタ: BIND-6
+            flow_calls_case("flow_calls_sq512", "BIND-6", GemmGateRow::Sq512);
+        }
+
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn flow_sq2048_passes_constants_by_slot_without_allocating() {
+            // 項目 ID のポインタ: BIND-6
+            flow_calls_case("flow_calls_sq2048", "BIND-6", GemmGateRow::Sq2048);
+        }
+
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn flow_odd_passes_constants_by_slot_without_allocating() {
+            // 項目 ID のポインタ: BIND-6
+            flow_calls_case("flow_calls_odd", "BIND-6", GemmGateRow::Odd37x41x53);
+        }
+
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn gemm_sq512_accepts_four_constants_in_reverse_slot_order() {
+            // 項目 ID のポインタ: BIND-6
+            reversed_constants_case("gemm_reversed_constants", "BIND-6", GemmGateRow::Sq512);
         }
     }
 }
@@ -1350,6 +1503,57 @@ mod pure_tests {
         if usize::BITS > 32 {
             assert_eq!(add_shape(usize::MAX).unwrap_err(), FlowError::SizeOverflow);
         }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn flow_dispatches_pass_four_or_one_constant_to_gemm_and_one_to_elementwise() {
+        for (row, gemm_slots) in [
+            (GemmGateRow::Sq512, &[3u32, 4, 5, 6][..]),
+            (GemmGateRow::Sq2048, &[3, 4, 5, 6]),
+            (GemmGateRow::Odd37x41x53, &[3]),
+        ] {
+            let d = flow_dispatches(row).expect("dispatches");
+            let slots: Vec<Vec<u32>> = d
+                .iter()
+                .map(|d| d.constants.iter().map(|(s, _)| *s).collect())
+                .collect();
+            assert_eq!(slots, vec![gemm_slots.to_vec(), vec![3], vec![2]]);
+            assert_eq!(
+                d.iter().map(|d| d.bindings).collect::<Vec<_>>(),
+                vec![3, 3, 2]
+            );
+            for d in &d {
+                // 束縛の slot の直後から定数の slot が続く。
+                assert_eq!(d.constants[0].0, d.bindings);
+                assert!(d.constants.iter().all(|(_, b)| (4..=16).contains(&b.len())));
+            }
+        }
+        assert_eq!(
+            flow_dispatches(GemmGateRow::Sq4096).unwrap_err(),
+            FlowError::UnsupportedRow
+        );
+    }
+
+    #[test]
+    fn reversing_the_constants_keeps_the_slot_of_each_value() {
+        let shape = specialized_gemm_shape(GemmGateRow::Sq512).expect("shape");
+        let reversed = with_reversed_constants(shape.clone());
+        assert_eq!(
+            reversed
+                .constants
+                .iter()
+                .map(|(s, _)| *s)
+                .collect::<Vec<_>>(),
+            vec![6, 5, 4, 3]
+        );
+        for slot in 3..=6 {
+            assert_eq!(const_at(&reversed, slot), const_at(&shape, slot));
+        }
+        assert_eq!(
+            (reversed.groups, reversed.threads, &reversed.layout),
+            (shape.groups, shape.threads, &shape.layout)
+        );
     }
 
     #[test]
