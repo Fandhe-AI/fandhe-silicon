@@ -10717,6 +10717,93 @@ mod release_backlog_device_tests {
             d.free(sync);
         });
     }
+
+    /// `within` の打ち切り。本体の照らしより先に打ち切らないよう、`ROUNDS_LIMIT` より長くする。
+    const WITHIN_LIMIT: Duration = Duration::from_secs(130);
+
+    /// 門を開け、窓の全部の印を `poll` で `Complete` まで待ち、最後の印にもう 1 回 `poll` を呼ぶ。
+    /// その後の `pending_release_count` が `Some(0)`、投入済みの表の件数が 0 であることを照らす。
+    ///
+    /// 門は stream に積んだ host の関数で、`open_gate` が仕込み済みと積んだ門を全部開ける。stream は順に流れるので、
+    /// 窓の先頭の門が開くまで後ろの投入は終わらない。
+    fn open_and_drain(d: &CudaDevice, window: &mut VecDeque<SubmitToken>) {
+        assert_eq!(d.open_gate(), Ok(()));
+        let last = match window.back() {
+            Some(t) => copy_of(t),
+            None => panic!("no token is left in the window"),
+        };
+        for token in window.drain(..) {
+            poll_until_complete(d, &token);
+        }
+        assert_eq!(d.poll(last), CompletionState::Complete);
+        assert_eq!(d.pending_release_count(), Some(0));
+        assert_eq!(submitted(d), 0);
+    }
+
+    // MEM-11
+    /// 門の仕込み・0 埋めの投入・`free` を行う回を 10,000 回くり返す。バッファは回ごとに別で、8 回分を窓の初めに
+    /// 確保する（新しいバッファの `allocate` は stream の完了を待つので、門を閉じた後に呼ぶと門が開くまで戻らない）。
+    /// 印が 8 つたまるごとに門を開けて全部を待ち、最後の印にもう 1 回 `poll` を呼ぶ。各回の後の解放の保留の数と
+    /// 投入済みの表の件数はどちらも 9 以下で、印が 8 つたまった回の後はどちらも 8、待った後はどちらも 0。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn the_backlog_reaches_eight_under_the_gate_over_ten_thousand_rounds_and_ends_at_zero() {
+        within(WITHIN_LIMIT, || {
+            let start = Instant::now();
+            let d = device();
+            let full = WINDOW as u64;
+            let mut buffers = VecDeque::with_capacity(WINDOW);
+            let mut window = VecDeque::with_capacity(WINDOW);
+            let mut window_start = Instant::now();
+            let mut max_held = 0;
+            let mut max_submitted = 0;
+            for round in 0..ROUNDS {
+                assert!(
+                    start.elapsed() < ROUNDS_LIMIT,
+                    "round {round} started after {ROUNDS_LIMIT:?}"
+                );
+                if window.is_empty() {
+                    for _ in 0..WINDOW {
+                        buffers.push_back(d.allocate(LEN, usage()).expect("allocate"));
+                    }
+                    window_start = Instant::now();
+                }
+                let buffer = match buffers.pop_front() {
+                    Some(buffer) => buffer,
+                    None => panic!("round {round}: no buffer is left for the window"),
+                };
+                assert_eq!(d.arm_gate(), Ok(()));
+                let token = submit_clear(&d, &buffer);
+                d.free(buffer);
+                window.push_back(token);
+                let now_held = held(&d);
+                let now_submitted = submitted(&d);
+                assert!(
+                    now_held <= BOUND,
+                    "round {round}: pending_release_count={now_held}"
+                );
+                assert!(
+                    now_submitted <= BOUND,
+                    "round {round}: submissions={now_submitted}"
+                );
+                max_held = max_held.max(now_held);
+                max_submitted = max_submitted.max(now_submitted);
+                if window.len() == WINDOW {
+                    let filled = window_start.elapsed();
+                    assert!(
+                        filled < GATE_EXPIRY / 2,
+                        "round {round}: the window filled after {filled:?}"
+                    );
+                    assert_eq!((now_held, now_submitted), (full, full), "round {round}");
+                    open_and_drain(&d, &mut window);
+                }
+            }
+            println!("max_pending_release_count={max_held} max_submissions={max_submitted}");
+            assert_eq!((max_held, max_submitted), (full, full));
+            assert!(window.is_empty(), "tokens are left in the window");
+            assert!(buffers.is_empty(), "buffers are left for the window");
+        });
+    }
 }
 
 /// 完了を確かめられなかった投入のバッファの保留の、CUDA の device に触る試験。device の無い環境では流さない（TASK-606 のポインタ）。
