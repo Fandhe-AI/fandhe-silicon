@@ -93,6 +93,8 @@
 //! 失敗を共通のエラー型へ写す 1 か所（`CudaDevice::enter_lost_if_sticky`）で device をロストへ移し、その呼び出しは
 //! 移した後の世代を載せた `DeviceLost`（`poll` は `Lost`）を返す。ロストの通知と世代の古い完了の callback は、
 //! 操作が device の錠を放してから呼ぶ（`LostDelivery`・`drive_callbacks`。TASK-194）。
+//! sticky error を受けた後は、ロストの前に投入して門で止めていた印への `wait_blocking` を含め、`allocate`・`upload`・`download_blocking`・
+//! `create_pipeline`・`submit` が `DeviceLost` を、`poll` が `Lost` を返し、登録済みの完了の callback は `Lost` を受ける（TASK-292）。
 //!
 //! `create_pipeline_checked`・`create_pipeline_checked_with_requirements` は、引数の宣言を `validate_declared_operands`
 //! （C1・C3）で照らし、NVRTC を呼ぶ前に、保持した driver の版を仮引数の情報の問合せの下限（12040）と照らす。下回れば `Unsupported`（`op` は入口の名に `(C2)` を付けた値）。関数を取得した後・
