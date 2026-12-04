@@ -20,6 +20,7 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 | 3/5 | `crates/upper/src/buffer.rs` | `Buffer` |
 | 4/5 | `crates/upper/tests/upper_compute_path.rs`・`crates/upper/tests/upper_wait_blocking.rs`・`crates/upper/tests/common/mod.rs` | なし |
 | 5/5 | なし（確かめの記録） | なし |
+| 6/7 | `crates/upper/src/pipeline.rs`・`crates/upper/src/bind_group.rs`、`crates/upper/src/pass.rs` の残りの 2 つの型、`crates/upper/tests/upper_compute_dispatch.rs` | `ComputePipeline`・`BindGroup`・`BindGroupEntry`・`BindGroupConst`・`ComputePassWithPipeline`・`ComputePassReady` |
 
 ## device・queue・記録先・投入の印の型（1/5）
 
@@ -78,6 +79,8 @@ RUSTC_BOOTSTRAP=1 cargo test -p fandhe-silicon-upper --doc
 | `ComputePass<'d>` | `end` | なし（値を移すだけ・失敗しない） | `CommandEncoder<'d>` |
 
 `ComputePass` が持つのは契約の `CommandEncoder` だけ。
+
+補い: 上の文と、1/5 の表の `CommandEncoder<'d>` の「持つもの」は、その段の時点の値で、書き換えていない。今は device の借用も持つ（「パイプライン・束縛の組・dispatch（6/7）」）。
 
 コンパイルで拒否されるコードは doctest で確かめる。パスを始めた後の元の記録先の `finish`（E0382）。
 通る例は `begin_compute_pass().end().finish()` の後の `submit`。
@@ -183,6 +186,67 @@ make public-api-sdk-check  ok: 10 public API document(s) checked, common crate d
 
 完了の条件の正は private spec 側の記録に従う（ポインタのみ。`docs/spec/05-tasks.md` の TASK-2386）。
 
+## パイプライン・束縛の組・dispatch（6/7）
+
+| 項目 | 内容 |
+| ---- | ---- |
+| 実装 | `crates/upper/src/pipeline.rs`・`crates/upper/src/bind_group.rs`・`crates/upper/src/pass.rs`・`crates/upper/src/encoder.rs` |
+| 公開のパス | `fandhe_silicon_upper::{ComputePipeline, BindGroup, BindGroupEntry, BindGroupConst, ComputePassWithPipeline, ComputePassReady}` |
+| 試験 | `crates/upper/tests/upper_compute_dispatch.rs`（feature の条件なし）。試験用の device（`crates/upper/tests/common/mod.rs`）に、`dispatch_checked` の引数の記録と戻り値の差し替え、`compute` の転送を足した |
+
+### パスの 3 つの型
+
+操作は値を受け取り、次の型を返す。`dispatch_workgroups` は `ComputePassReady` にだけある。
+
+| 型 | `set_pipeline` | `set_bind_group` | `dispatch_workgroups` | `end` |
+| -- | -------------- | ---------------- | --------------------- | ----- |
+| `ComputePass<'d>` | `ComputePassWithPipeline` へ | なし | なし | `CommandEncoder` へ |
+| `ComputePassWithPipeline<'d, 'p>` | パイプラインを差し替える | `ComputePassReady` へ | なし | `CommandEncoder` へ |
+| `ComputePassReady<'d, 'p, 'b>` | 差し替える（束縛の組は保つ） | 差し替える（パイプラインは保つ） | あり | `CommandEncoder` へ |
+
+`set_pipeline`・`set_bind_group`・`end` は契約の操作を呼ばず、失敗しない。
+
+### 型ごとの動き
+
+| 型 | 持つもの | 操作 | 呼ぶ契約の操作と回数 | 返す値 |
+| -- | -------- | ---- | -------------------- | ------ |
+| `ComputePipeline<'a>` | 契約の `PipelineHandle`、引数の宣言の借用、スレッドグループの大きさ、共有メモリの列 | `create_checked` | `create_pipeline_checked(input, layout, declared)` を 1 回 | `Result<ComputePipeline, ContractError>`（`Err` は値のまま） |
+| `BindGroup<'a>` | 契約の `Binding`・`ConstantBinding` の列 | `new` | なし（検査もしない） | `BindGroup`（失敗しない） |
+| `BindGroupEntry<'a>`・`BindGroupConst<'a>` | 公開の欄（スロット番号と、バッファの借用・オフセットまたは bytes の借用） | なし（構造体式で作る） | なし | なし |
+| `ComputePassReady<'d, 'p, 'b>` | 記録先、パイプラインと束縛の組の借用 | `dispatch_workgroups` | その場で `dispatch_checked` を 1 回 | `Result<(), ContractError>`（値のまま） |
+
+`dispatch_workgroups` の `Err` の後もパスは使え、次の呼び出しもそのまま契約へ渡る。宣言と束縛が合うかは契約の `dispatch_checked` が照らし、上の層は照らさない。
+
+記録先と 3 つのパスの型は、契約の `CommandEncoder` のほかに device の借用を持つ。`dispatch_workgroups` がそこから契約の queue を得る。`CommandBuffer` が持つのは契約の `CommandEncoder` だけのまま。
+
+`BindGroup` は `fandhe_silicon_core::binding::BindGroup`（配置から作る束縛の組）とは別の型。
+
+### コンパイルで拒否されるコード
+
+doctest で確かめる。`ComputePass` と `ComputePassWithPipeline` での `dispatch_workgroups`（E0599）、束縛の組が生きている間の `Buffer::into_handle`（E0505）。通る例は、束縛の組を差し替えながら 2 回 dispatch して `end` するものと、束縛の組を落とした後に `into_handle` するもの。
+
+### 試験
+
+| 試験 | 入力 | 期待 |
+| ---- | ---- | ---- |
+| `create_checked_calls_the_checked_creation_once_and_returns_errors_as_is` | 配置と件数の合わない宣言、0 のスレッドグループの大きさ、契約の `Err` | `create_pipeline_checked` が引数を値のまま 1 回ずつ受ける。`create_pipeline` は直に呼ばれない。`Err` は同じ値 |
+| `bind_group_creation_checks_nothing_and_calls_nothing` | 空の組、同じスロット番号の重複、大きすぎるオフセット、空の定数 | 作れる。契約の queue の呼び出しは 0 件 |
+| `each_dispatch_is_one_immediate_checked_call_with_the_held_values` | 2 回の dispatch、`end` の後の別のパスでの 1 回 | 呼ぶたびに `dispatch_checked` が 1 件増え、渡した並びと値が同じ。記録先は 3 回とも同じ。`end`・`finish` では増えない |
+| `dispatch_errors_are_returned_as_is_and_the_pass_stays_usable` | 契約の `dispatch_checked` を `Err`・`Err`・`Ok` にする | 同じ値が順に返り、3 回とも契約へ届く。その後の投入も通る |
+| `setting_one_value_keeps_the_other_and_calls_nothing` | 3 つの型での差し替えと `end` | 差し替えた値と保った値の組で `dispatch_checked` が受ける。差し替えと `end` では契約の呼び出しが増えない |
+| `results_equal_the_contract_for_the_shared_dispatch_inputs` | core の `DISPATCH_INPUTS` の全行 | 上の層を通した結果が、契約を直に呼んだ結果と等しい |
+
+### 確かめ方
+
+```text
+cargo clippy -p fandhe-silicon-upper --all-targets -- -D warnings
+cargo test -p fandhe-silicon-upper --test upper_compute_dispatch
+RUSTC_BOOTSTRAP=1 cargo test -p fandhe-silicon-upper --doc
+cargo check -p fandhe-silicon-upper --target wasm32-unknown-unknown --tests
+make doctest-error-code-check
+make upper-source-check
+```
+
 ## 段の表
 
 | 段 | Issue | 題 |
@@ -192,6 +256,7 @@ make public-api-sdk-check  ok: 10 public API document(s) checked, common crate d
 | 3/5 | #7808 | feat(upper): TASK-2386 の 3/5 バッファの包み |
 | 4/5 | #7811 | test(upper): TASK-2386 の 4/5 試験用の device での投入・待ち・時刻の写しと状態を持たないことの試験 |
 | 5/5 | #7814 | docs: TASK-2386 の 5/5 完了の条件の確かめ |
+| 6/7 | 親 #1058 | feat(upper): TASK-2386 の 6/7 パイプライン・束縛の組・dispatch |
 
 ## 関連
 

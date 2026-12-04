@@ -4,6 +4,7 @@
 //! 一部の戻り値は `Overrides` で差し替えられる。公開 API ではなく、試験の中だけで使う。
 
 use std::cell::RefCell;
+use std::collections::VecDeque;
 #[cfg(feature = "native-blocking-wait")]
 use std::time::Duration;
 
@@ -15,8 +16,8 @@ use fandhe_silicon_core::device::{
 };
 use fandhe_silicon_core::error::{CompletionState, ContractError};
 use fandhe_silicon_core::execution::{
-    Binding, CommandEncoder, CommandQueue, ConstantBinding, GpuTiming, ImportedSemaphoreHandle,
-    PipelineHandle, SubmitToken, ThreadgroupMemory,
+    Binding, CommandEncoder, CommandQueue, ComputeOps, ConstantBinding, GpuTiming,
+    ImportedSemaphoreHandle, OperandSpec, PipelineHandle, SubmitToken, ThreadgroupMemory,
 };
 use fandhe_silicon_core::memory::MemoryOps;
 use fandhe_silicon_core::stub_device::StubDevice;
@@ -45,10 +46,28 @@ pub enum Call {
     },
     /// `dispatch_ex`。
     DispatchEx,
+    /// `dispatch_checked`。受けた記録先と、記録先を除く引数の並びの `Debug` の表記（`dispatch_args`）。
+    DispatchChecked { encoder: String, args: String },
     /// `gpu_timing`。受けた印。
     GpuTiming { token: SubmitToken },
     /// `query_ex`。受けた鍵。
     QueryEx { feature: FeatureId },
+}
+
+/// `dispatch_checked` の、記録先を除く引数を 1 つの文字列にする。記録と期待の両方がこの関数で作って比べる。
+// 引数は契約の宣言の並びそのまま。
+pub fn dispatch_args(
+    pipeline: &PipelineHandle,
+    bindings: &[Binding<'_>],
+    consts: &[ConstantBinding<'_>],
+    declared: &[OperandSpec<'_>],
+    dispatch_dims: [u32; 3],
+    threads_per_threadgroup: [u32; 3],
+    threadgroup_memory: &[ThreadgroupMemory],
+) -> String {
+    format!(
+        "{pipeline:?} {bindings:?} {consts:?} {declared:?} {dispatch_dims:?} {threads_per_threadgroup:?} {threadgroup_memory:?}"
+    )
 }
 
 /// 戻り値の差し替え。何も入れなければ `StubDevice` の値がそのまま返る。
@@ -58,6 +77,8 @@ pub struct Overrides {
     pub submit: Option<ContractError>,
     /// `gpu_timing` の値。
     pub gpu_timing: Option<GpuTiming>,
+    /// `dispatch_checked` が先頭から 1 つずつ返す値。空なら `StubDevice` の queue へ渡した結果を返す。
+    pub dispatch_checked: RefCell<VecDeque<Result<(), ContractError>>>,
     /// `wait_blocking` を `Err` にする。
     #[cfg(feature = "native-blocking-wait")]
     pub wait_blocking: Option<ContractError>,
@@ -132,6 +153,10 @@ impl Device for Recorder {
 
     fn diagnostics(&self) -> DeviceDiagnostics {
         self.inner.diagnostics()
+    }
+
+    fn compute(&self) -> Option<&dyn ComputeOps> {
+        self.inner.compute()
     }
 }
 
@@ -226,6 +251,45 @@ impl CommandQueue for Recorder {
             pipeline,
             bindings,
             consts,
+            dispatch_dims,
+            threads_per_threadgroup,
+            threadgroup_memory,
+        )
+    }
+
+    // 引数は契約の宣言の並びそのまま。
+    fn dispatch_checked(
+        &self,
+        encoder: &mut CommandEncoder,
+        pipeline: &PipelineHandle,
+        bindings: &[Binding<'_>],
+        consts: &[ConstantBinding<'_>],
+        declared: &[OperandSpec<'_>],
+        dispatch_dims: [u32; 3],
+        threads_per_threadgroup: [u32; 3],
+        threadgroup_memory: &[ThreadgroupMemory],
+    ) -> Result<(), ContractError> {
+        self.record(Call::DispatchChecked {
+            encoder: format!("{encoder:?}"),
+            args: dispatch_args(
+                pipeline,
+                bindings,
+                consts,
+                declared,
+                dispatch_dims,
+                threads_per_threadgroup,
+                threadgroup_memory,
+            ),
+        });
+        if let Some(scripted) = self.overrides.dispatch_checked.borrow_mut().pop_front() {
+            return scripted;
+        }
+        self.inner.queue().dispatch_checked(
+            encoder,
+            pipeline,
+            bindings,
+            consts,
+            declared,
             dispatch_dims,
             threads_per_threadgroup,
             threadgroup_memory,

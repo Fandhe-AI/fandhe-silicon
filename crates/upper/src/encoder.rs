@@ -3,11 +3,30 @@
 //! 契約の `CommandEncoder`・`SubmitToken`（`fandhe-silicon-core`）を所有で包む薄い型。
 //! `device.rs` の `Queue` が作成・投入・時刻の読み取りで受け渡す。
 
+use core::fmt;
 use core::marker::PhantomData;
 
+use fandhe_silicon_core::device::Device;
 use fandhe_silicon_core::execution::{CommandEncoder as ContractEncoder, SubmitToken};
 
 use crate::pass::ComputePass;
+
+/// 契約の記録先と、それを作った device の借用の組。`CommandEncoder` と `pass.rs` のパスの型の間で値のまま移す。
+///
+/// device は `ComputePassReady::dispatch_workgroups` が契約の queue を得るために持つ。
+pub(crate) struct Recording<'d> {
+    pub(crate) device: &'d dyn Device,
+    pub(crate) inner: ContractEncoder,
+}
+
+impl fmt::Debug for Recording<'_> {
+    /// `dyn Device` は `Debug` を持たないので、契約の記録先だけを出す。
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Recording")
+            .field("inner", &self.inner)
+            .finish_non_exhaustive()
+    }
+}
 
 /// 契約の記録先を値で持ち回す記録先。`Queue::create_command_encoder` が作る。
 ///
@@ -40,28 +59,24 @@ use crate::pass::ComputePass;
 #[must_use]
 #[derive(Debug)]
 pub struct CommandEncoder<'d> {
-    inner: ContractEncoder,
-    _device: PhantomData<&'d ()>,
+    recording: Recording<'d>,
 }
 
 impl<'d> CommandEncoder<'d> {
-    /// 契約の記録先を包む。`Queue::create_command_encoder` から呼ぶ。
-    pub(crate) fn from_contract(inner: ContractEncoder) -> Self {
-        Self {
-            inner,
-            _device: PhantomData,
-        }
+    /// 記録先を包む。`Queue::create_command_encoder` とパスの `end` から呼ぶ。
+    pub(crate) fn from_recording(recording: Recording<'d>) -> Self {
+        Self { recording }
     }
 
     /// compute のパスを始める。中の契約の記録先をパスへ移すだけで、契約の操作は呼ばず、失敗しない。
     pub fn begin_compute_pass(self) -> ComputePass<'d> {
-        ComputePass::from_contract(self.inner)
+        ComputePass::from_recording(self.recording)
     }
 
     /// 記録を終え、投入前の値を返す。中の値を移すだけで、契約の操作は呼ばず、失敗しない。
     pub fn finish(self) -> CommandBuffer<'d> {
         CommandBuffer {
-            inner: self.inner,
+            inner: self.recording.inner,
             _device: PhantomData,
         }
     }

@@ -7,7 +7,7 @@ use fandhe_silicon_core::device::Device;
 use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::execution::GpuTiming;
 
-use crate::encoder::{CommandBuffer, CommandEncoder, SubmitId};
+use crate::encoder::{CommandBuffer, CommandEncoder, Recording, SubmitId};
 
 /// 契約の `Device` を借用で包む上の層の入口。持つのは `&dyn Device` だけ。
 ///
@@ -60,7 +60,10 @@ pub struct Queue<'d> {
 impl<'d> Queue<'d> {
     /// 契約の `create_encoder` を 1 回呼び、返った値を包んで返す。
     pub fn create_command_encoder(&self) -> CommandEncoder<'d> {
-        CommandEncoder::from_contract(self.device.queue().create_encoder())
+        CommandEncoder::from_recording(Recording {
+            device: self.device,
+            inner: self.device.queue().create_encoder(),
+        })
     }
 
     /// 契約の `submit(encoder, &[])` を 1 回呼ぶ。`Ok` の印は `SubmitId` に包み、`Err` は値のまま返す。
