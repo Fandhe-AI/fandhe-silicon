@@ -40,7 +40,7 @@ const S2: CapabilityQuery = CapabilityQuery {
 const NO_API: CapabilityQuery = CapabilityQuery {
     level: CapabilityLevel::Unsupported,
     unsupported_reason: Some(UnsupportedReason::NoApi),
-    evidence: Some(CapabilityEvidence::RuntimeApi),
+    evidence: None,
 };
 
 const EXPECTED: [(FeatureId, CapabilityQuery); 11] = [

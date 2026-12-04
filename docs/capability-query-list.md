@@ -156,3 +156,7 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 | 2/4 | Metal の表示先の鍵の行 | #3789 |
 | 3/4 | device の要る試験 | #3790 |
 | 4/4 | 完了の条件の確かめ | #3791 |
+
+## 今の値の補い（base ebafd36d）
+
+「Metal の表示先の鍵の行（2/4）」の「8 行の表」`METAL_FEATURE_TABLE` は 11 行になった（Vulkan 専用の機能の 3 行を足した。TASK-1226。[metal-vulkan-only-feature-query](metal-vulkan-only-feature-query.md)）。`FEATURE_QUERY_KEYS` の鍵のうち値が変わったのはその頁の 4 つの鍵だけ（`FEATURE_VULKAN_EXTERNAL_MEMORY_FD` は根拠だけ、足した 3 行の鍵は理由が `UnknownFeature` から `NoApi`）で、`feature:SURFACE` の値と、表を引く順は変わらない。
