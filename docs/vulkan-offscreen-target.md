@@ -58,7 +58,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | image | 2 次元・1 mip・1 層・1 サンプル・`OPTIMAL`・`EXCLUSIVE`・初めの配置は `UNDEFINED` | 同じ（幅と高さも色と同じ） |
 | view | 2 次元・全体・面は `COLOR` | 2 次元・全体・面は `DEPTH` |
 
-- メモリは image ごとに 1 回の専用の確保。型は、image が許す型のうち `DEVICE_LOCAL` を持つ最初のもの。`PROTECTED`・`LAZILY_ALLOCATED`・`DEVICE_COHERENT_AMD`・`DEVICE_UNCACHED_AMD` を持つ型と、要る大きさがヒープの大きさを超える型は選ばない
+- メモリは image ごとに 1 回の専用の確保。型は、image が許す型のうち `DEVICE_LOCAL` を持つ最初のもの。`PROTECTED`・`LAZILY_ALLOCATED`・`DEVICE_COHERENT_AMD`・`DEVICE_UNCACHED_AMD` を持つ型と、要る大きさがヒープの大きさを超える型は選ばない。選びは `MemoryTable::select` で、バッファの確保と共通（試験は `crates/contract/src/backend_vulkan.rs` の `select_memory_type_skips_excluded_types_and_heaps_that_are_too_small`）
 - `depth` は `format` だけを読む
 - image に初めの中身は書かない。この口には、描画先へ描く操作も、描画先の中身を読み出す操作も無い（どれも `Unsupported`）
 - 返す handle は、呼んだ時点の device の世代・1 から増える識別子・device の識別子を持つ。識別子は再利用しない。深度つきは、色・深度の順に続いた 2 つの識別子を払い出す
@@ -90,7 +90,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics --lib backend_vulkan::graphics
 ```
 
-`test result: ok. 21 passed; 0 failed; 0 ignored` の形で通る。device に触らない。
+`test result: ok. 19 passed; 0 failed; 0 ignored` の形で通る。device に触らない。
 
 | 試験 | 確かめること |
 | ---- | ------------ |
@@ -101,8 +101,6 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics --lib b
 | `limits_accept_the_exact_extent_and_reject_one_more` | `maxExtent` と framebuffer の上限のちょうどが通り、幅・高さのどちらが 1 つ超えても `InvalidArgument` |
 | `limits_map_the_query_failure` | 問合せの失敗の 3 通りの写し |
 | `limits_reject_an_answer_without_a_single_sample_2d_image` | mip・層・奥行きが 0、または 1 サンプルを含まない答えが `Unsupported` |
-| `select_takes_the_first_plain_device_local_type` | `DEVICE_LOCAL` で、除く 4 つの性質を持たない最初の型を、許された型の中から選ぶ |
-| `select_respects_the_allocation_limit_and_the_heap_size` | 要る大きさが 1 回の確保の上限かヒープの大きさを超える型を選ばない。ちょうどは選ぶ |
 | `a_pair_is_created_in_order_and_released_view_image_memory` | 色・深度の順に作り、1 件ずつ view・image・メモリの順に解放する |
 | `a_rejected_depth_limit_creates_no_image` | 色と深度を問い合わせ終えてから作る。深度が上限を超えるか使えない形式なら、色の image も作らない |
 | `a_failure_releases_only_what_was_created_and_returns_the_failed_target_bytes` | 4 つの呼び出し × 色・深度 × 2 つの結果コードの失敗で、後に続く呼び出しが作り終えた分の解放だけで、値が失敗した側のもの |

@@ -822,43 +822,97 @@ fn capture_buffer_limits(
     }
 }
 
-/// 確保に使うメモリ型が持つべき性質。
+/// バッファの確保に使うメモリ型が持つべき性質。
 const HOST_MEMORY_PROPERTIES: vk::MemoryPropertyFlags = vk::MemoryPropertyFlags::from_raw(
     vk::MemoryPropertyFlags::HOST_VISIBLE.as_raw()
         | vk::MemoryPropertyFlags::HOST_COHERENT.as_raw(),
 );
 
-/// `type_bits` が許すメモリ型のうち、`HOST_VISIBLE | HOST_COHERENT` を持つ最初のものの添字を返す。無ければ `None`。
-fn select_memory_type(types: &[vk::MemoryType], type_bits: u32) -> Option<u32> {
-    types
-        .iter()
-        .enumerate()
-        .take(32)
-        .find(|(i, t)| {
-            type_bits & (1_u32 << i) != 0 && t.property_flags.contains(HOST_MEMORY_PROPERTIES)
-        })
-        .and_then(|(i, _)| u32::try_from(i).ok())
+/// 確保に使うメモリ型が持ってはいけない性質。`PROTECTED` と `DEVICE_COHERENT_AMD` の型は、この背後実装が有効にしない機能
+/// （`protectedMemory`・`deviceCoherentMemory`）が要る（VUID-VkMemoryAllocateInfo-memoryTypeIndex-01872・
+/// VUID-vkAllocateMemory-deviceCoherentMemory-02790）。`DEVICE_UNCACHED_AMD` と、一時的な描画先だけが使える `LAZILY_ALLOCATED` の型も除く。
+const EXCLUDED_MEMORY_PROPERTIES: vk::MemoryPropertyFlags = vk::MemoryPropertyFlags::from_raw(
+    vk::MemoryPropertyFlags::PROTECTED.as_raw()
+        | vk::MemoryPropertyFlags::LAZILY_ALLOCATED.as_raw()
+        | vk::MemoryPropertyFlags::DEVICE_COHERENT_AMD.as_raw()
+        | vk::MemoryPropertyFlags::DEVICE_UNCACHED_AMD.as_raw(),
+);
+
+/// メモリ型を選ぶ材料。どれも `open_device` が捕捉した値で、`VulkanDevice::memory_table` が作る。
+#[derive(Clone, Copy)]
+struct MemoryTable<'a> {
+    types: &'a [vk::MemoryType],
+    /// ヒープの大きさ。添字は `VkMemoryType::heapIndex`。
+    heap_sizes: &'a [u64],
+    /// 1 回の `vkAllocateMemory` の上限。
+    max_allocation_size: u64,
+}
+
+/// 使えるメモリ型が無い理由。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MemoryTypeMiss {
+    /// 要る大きさが 1 回の確保の上限を超えるか、性質の合う型のどのヒープにも入らない。
+    TooLarge,
+    /// 性質の合う型が無い。
+    NoType,
+}
+
+impl MemoryTable<'_> {
+    /// `type_bits` が許すメモリ型のうち、確保に使える最初のものの添字を返す純粋関数。バッファと描画先の確保が使う。
+    ///
+    /// 使える型は、`required` を全部持ち、`EXCLUDED_MEMORY_PROPERTIES` を 1 つも持たず、ヒープの大きさが `size` 以上のもの
+    /// （VUID-vkAllocateMemory-pAllocateInfo-01713）。性質が合っても大きさが入らない型は飛ばして、次の型を見る。
+    fn select(
+        self,
+        required: vk::MemoryPropertyFlags,
+        size: u64,
+        type_bits: u32,
+    ) -> Result<u32, MemoryTypeMiss> {
+        if size > self.max_allocation_size {
+            return Err(MemoryTypeMiss::TooLarge);
+        }
+        let mut miss = MemoryTypeMiss::NoType;
+        for (index, memory_type) in (0_u32..32).zip(self.types) {
+            if type_bits & (1 << index) == 0
+                || !memory_type.property_flags.contains(required)
+                || memory_type
+                    .property_flags
+                    .intersects(EXCLUDED_MEMORY_PROPERTIES)
+            {
+                continue;
+            }
+            let heap_size = usize::try_from(memory_type.heap_index)
+                .ok()
+                .and_then(|heap| self.heap_sizes.get(heap));
+            if heap_size.is_some_and(|heap_size| size <= *heap_size) {
+                return Ok(index);
+            }
+            miss = MemoryTypeMiss::TooLarge;
+        }
+        Err(miss)
+    }
 }
 
 /// バッファの要る大きさとメモリ型のビットから、確保に使うメモリ型の添字を決める純粋関数。
 ///
-/// 要る大きさが 1 回の確保の上限 `max_memory_allocation_size` を超えるときは `AllocationFailed`（`vkAllocateMemory` を呼ばずに拒む）、
-/// 合うメモリ型（`select_memory_type`）が無いときは `BackendFailure`。`create_raw_buffer` から呼ばれる。
+/// 大きさが入らないとき（`MemoryTypeMiss::TooLarge`）は `AllocationFailed`、性質の合う型が無いときは `BackendFailure`。どちらも
+/// `vkAllocateMemory` を呼ばずに拒む。`create_raw_buffer` から呼ばれる。
 fn memory_type_for(
+    memory: MemoryTable<'_>,
     required_size: u64,
     memory_type_bits: u32,
-    max_memory_allocation_size: u64,
-    types: &[vk::MemoryType],
     requested_bytes: u64,
 ) -> Result<u32, ContractError> {
-    if required_size > max_memory_allocation_size {
-        return Err(ContractError::AllocationFailed { requested_bytes });
-    }
-    select_memory_type(types, memory_type_bits).ok_or_else(|| ContractError::BackendFailure {
-        op: "allocate",
-        backend: BACKEND,
-        detail: "no HOST_VISIBLE | HOST_COHERENT memory type for the buffer".into(),
-    })
+    memory
+        .select(HOST_MEMORY_PROPERTIES, required_size, memory_type_bits)
+        .map_err(|miss| match miss {
+            MemoryTypeMiss::TooLarge => ContractError::AllocationFailed { requested_bytes },
+            MemoryTypeMiss::NoType => ContractError::BackendFailure {
+                op: "allocate",
+                backend: BACKEND,
+                detail: "no HOST_VISIBLE | HOST_COHERENT memory type for the buffer".into(),
+            },
+        })
 }
 
 /// 申告の用途から `vkCreateBuffer` に渡す旗を作る。1.0 core の旗だけを使う。
@@ -2366,6 +2420,8 @@ struct VulkanDevice {
     max_memory_allocation_count: u32,
     /// 物理 device のメモリ型。`open_device` が 1 回だけ読み、`allocate` がメモリ型を選ぶ。
     memory_types: Vec<vk::MemoryType>,
+    /// メモリのヒープの大きさ。添字は `VkMemoryType::heapIndex`。`memory_types` と一緒に読む。
+    heap_sizes: Vec<u64>,
     /// 描画先の作成が読む捕捉。
     #[cfg(feature = "graphics")]
     graphics: graphics::TargetContext,
@@ -2617,6 +2673,11 @@ fn open_device(req: &DeviceRequest) -> Result<VulkanDevice, ContractError> {
             .get_physical_device_memory_properties(physical)
     };
     let memory_types = memory_properties.memory_types_as_slice().to_vec();
+    let heap_sizes = memory_properties
+        .memory_heaps_as_slice()
+        .iter()
+        .map(|heap| heap.size)
+        .collect();
 
     // SAFETY: `physical` はこの instance の物理 device。
     let families = unsafe {
@@ -2705,6 +2766,7 @@ fn open_device(req: &DeviceRequest) -> Result<VulkanDevice, ContractError> {
         max_memory_allocation_size: buffer_limits.max_memory_allocation_size,
         max_memory_allocation_count: properties.limits.max_memory_allocation_count,
         memory_types,
+        heap_sizes,
         #[cfg(feature = "graphics")]
         graphics: graphics::TargetContext {
             enabled: matches!(req.profile, Profile::Graphics),
@@ -2717,11 +2779,6 @@ fn open_device(req: &DeviceRequest) -> Result<VulkanDevice, ContractError> {
                 properties.limits.max_framebuffer_width,
                 properties.limits.max_framebuffer_height,
             ),
-            heap_sizes: memory_properties
-                .memory_heaps_as_slice()
-                .iter()
-                .map(|heap| heap.size)
-                .collect(),
         },
         buffers: Mutex::new(Buffers::default()),
         submit: Mutex::new(QueueState {
@@ -3277,10 +3334,20 @@ impl VulkanDevice {
         }
     }
 
+    /// `open_device` が捕捉した、メモリ型を選ぶ材料を返す。
+    fn memory_table(&self) -> MemoryTable<'_> {
+        MemoryTable {
+            types: &self.memory_types,
+            heap_sizes: &self.heap_sizes,
+            max_allocation_size: self.max_memory_allocation_size,
+        }
+    }
+
     /// 新しいバッファを作り、`HOST_VISIBLE | HOST_COHERENT` のメモリを結び付けて永続にマップし、全バイトを 0 にする。
     ///
-    /// 途中で失敗したら、作り終えた分を解放してから返す。メモリ不足は `AllocationFailed`、要る大きさが 1 回の確保の上限を
-    /// 超えるときも `AllocationFailed`（`vkAllocateMemory` を呼ばない）、合うメモリ型が無いときとほかの失敗は `BackendFailure`。
+    /// 途中で失敗したら、作り終えた分を解放してから返す。メモリ不足は `AllocationFailed`、要る大きさが 1 回の確保の上限か、
+    /// 性質の合うメモリ型のどのヒープの大きさも超えるときも `AllocationFailed`（`vkAllocateMemory` を呼ばない）、性質の合うメモリ型が
+    /// 無いときとほかの失敗は `BackendFailure`。
     fn create_raw_buffer(
         &self,
         byte_len: u64,
@@ -3306,10 +3373,9 @@ impl VulkanDevice {
         // SAFETY: `buffer` は直前にこの device から作った、破棄していないバッファ。
         let requirements = unsafe { device.get_buffer_memory_requirements(buffer) };
         let memory_type_index = memory_type_for(
+            self.memory_table(),
             requirements.size,
             requirements.memory_type_bits,
-            self.max_memory_allocation_size,
-            &self.memory_types,
             byte_len,
         )
         .map_err(discard_buffer)?;
@@ -3322,7 +3388,8 @@ impl VulkanDevice {
             .push_next(&mut dedicated);
         // SAFETY: `device` は生きている device。`allocate_info` と `dedicated` は呼び出しの間だけ生きる局所の値で、`pNext` は
         // `VkMemoryDedicatedAllocateInfo` の 1 つだけ。その `buffer` はこの device から作った、メモリを結び付けていない
-        // バッファ。大きさは 1 回の確保の上限以下、メモリ型の添字は `select_memory_type` がこの物理 device のメモリ型の中から選んだもの。
+        // バッファ。メモリ型の添字は `MemoryTable::select` がこの物理 device のメモリ型の中から選んだもので、大きさは 1 回の確保の
+        // 上限とその型のヒープの大きさの両方以下、型は有効にしていない機能（`protectedMemory`・`deviceCoherentMemory`）の要らないもの。
         let memory = unsafe { device.allocate_memory(&allocate_info, None) }
             .map_err(|e| discard_buffer(allocation_failure("allocate_memory", byte_len, e)))?;
         let discard_both = |e: ContractError| {
@@ -4755,47 +4822,126 @@ mod tests {
         }
     }
 
-    fn memory_type(flags: vk::MemoryPropertyFlags) -> vk::MemoryType {
+    fn memory_type(flags: vk::MemoryPropertyFlags, heap_index: u32) -> vk::MemoryType {
         vk::MemoryType {
             property_flags: flags,
-            heap_index: 0,
+            heap_index,
         }
     }
 
     /// メモリ型は `type_bits` が許すものの中から、`HOST_VISIBLE | HOST_COHERENT` を両方持つ最初のものを選ぶ。
     #[test]
     fn select_memory_type_requires_host_visible_and_coherent_within_the_type_bits() {
-        let local = memory_type(vk::MemoryPropertyFlags::DEVICE_LOCAL);
-        let visible = memory_type(vk::MemoryPropertyFlags::HOST_VISIBLE);
-        let coherent = memory_type(vk::MemoryPropertyFlags::HOST_COHERENT);
-        let both = memory_type(HOST_MEMORY_PROPERTIES);
-        let both_local =
-            memory_type(HOST_MEMORY_PROPERTIES | vk::MemoryPropertyFlags::DEVICE_LOCAL);
-        let types = [local, visible, coherent, both, both_local];
-        assert_eq!(select_memory_type(&types, 0b11111), Some(3));
-        assert_eq!(select_memory_type(&types, 0b10000), Some(4));
-        assert_eq!(select_memory_type(&types, 0b00111), None);
-        assert_eq!(select_memory_type(&types, 0), None);
-        assert_eq!(select_memory_type(&[], u32::MAX), None);
+        let types = [
+            memory_type(vk::MemoryPropertyFlags::DEVICE_LOCAL, 0),
+            memory_type(vk::MemoryPropertyFlags::HOST_VISIBLE, 0),
+            memory_type(vk::MemoryPropertyFlags::HOST_COHERENT, 0),
+            memory_type(HOST_MEMORY_PROPERTIES, 0),
+            memory_type(
+                HOST_MEMORY_PROPERTIES | vk::MemoryPropertyFlags::DEVICE_LOCAL,
+                0,
+            ),
+        ];
+        let memory = MemoryTable {
+            types: &types,
+            heap_sizes: &[1],
+            max_allocation_size: 1,
+        };
+        let select = |type_bits| memory.select(HOST_MEMORY_PROPERTIES, 1, type_bits);
+        assert_eq!(select(0b11111), Ok(3));
+        assert_eq!(select(0b10000), Ok(4));
+        assert_eq!(select(0b00111), Err(MemoryTypeMiss::NoType));
+        assert_eq!(select(0), Err(MemoryTypeMiss::NoType));
+        let empty = MemoryTable {
+            types: &[],
+            ..memory
+        };
+        assert_eq!(
+            empty.select(HOST_MEMORY_PROPERTIES, 1, u32::MAX),
+            Err(MemoryTypeMiss::NoType)
+        );
     }
 
-    /// 要る大きさが 1 回の確保の上限を超えれば `AllocationFailed`、上限ちょうどは通り、合う型が無ければ `BackendFailure`。
+    /// 除く性質を持つ型とヒープに入らない型を飛ばし、条件を満たす後ろの型を選ぶ。無ければ理由を分ける。
+    #[test]
+    fn select_memory_type_skips_excluded_types_and_heaps_that_are_too_small() {
+        const HOST: vk::MemoryPropertyFlags = HOST_MEMORY_PROPERTIES;
+        let local = vk::MemoryPropertyFlags::DEVICE_LOCAL;
+        let excluded = [
+            vk::MemoryPropertyFlags::PROTECTED,
+            vk::MemoryPropertyFlags::LAZILY_ALLOCATED,
+            vk::MemoryPropertyFlags::DEVICE_COHERENT_AMD,
+            vk::MemoryPropertyFlags::DEVICE_UNCACHED_AMD,
+        ];
+        // ヒープ 0 は 10、ヒープ 1 は 20。9 番のヒープは無い。1 回の確保の上限は 30。
+        let select = |types: &[vk::MemoryType], required, size| {
+            MemoryTable {
+                types,
+                heap_sizes: &[10, 20],
+                max_allocation_size: 30,
+            }
+            .select(required, size, u32::MAX)
+        };
+        for required in [HOST, local] {
+            let small = memory_type(required, 0);
+            let large = memory_type(required, 1);
+            let too_large = Err(MemoryTypeMiss::TooLarge);
+            // ヒープの大きさちょうどは入り、1 つ超えると次の型を見る。
+            assert_eq!(select(&[small, large], required, 10), Ok(0));
+            assert_eq!(select(&[small, large], required, 11), Ok(1));
+            assert_eq!(select(&[small, large], required, 20), Ok(1));
+            // どのヒープにも入らない。性質の合わない型の大きいヒープは使わない。
+            assert_eq!(select(&[small, large], required, 21), too_large);
+            let unrelated = memory_type(vk::MemoryPropertyFlags::HOST_CACHED, 1);
+            assert_eq!(select(&[small, unrelated], required, 11), too_large);
+            // 1 回の確保の上限の超過は、型の有無より先に返す。
+            assert_eq!(select(&[small, large], required, 31), too_large);
+            assert_eq!(select(&[], required, 31), too_large);
+            // 表に無いヒープの型は使わない。
+            assert_eq!(select(&[memory_type(required, 9)], required, 1), too_large);
+            for flag in excluded {
+                let bad = memory_type(required | flag, 1);
+                let label = flag.as_raw();
+                assert_eq!(select(&[bad, large], required, 1), Ok(1), "{label:#x}");
+                assert_eq!(
+                    select(&[bad, small, large], required, 11),
+                    Ok(2),
+                    "{label:#x}"
+                );
+                // 除く型しか無ければ、大きさによらず性質の合う型が無い扱い。
+                for size in [1, 21] {
+                    assert_eq!(
+                        select(&[bad], required, size),
+                        Err(MemoryTypeMiss::NoType),
+                        "{label:#x}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// 要る大きさが 1 回の確保の上限かヒープの大きさを超えれば `AllocationFailed`、ちょうどは通り、合う型が無ければ `BackendFailure`。
     #[test]
     fn memory_type_for_rejects_an_oversized_requirement_before_choosing_a_type() {
-        let types = [memory_type(HOST_MEMORY_PROPERTIES)];
-        assert_eq!(memory_type_for(4096, 1, 4096, &types, 4000), Ok(0));
-        assert_eq!(
-            memory_type_for(4097, 1, 4096, &types, 4000),
-            Err(ContractError::AllocationFailed {
-                requested_bytes: 4000
-            })
-        );
-        assert_eq!(
-            memory_type_for(1, 1, 0, &types, 1),
-            Err(ContractError::AllocationFailed { requested_bytes: 1 })
-        );
+        let types = [memory_type(HOST_MEMORY_PROPERTIES, 0)];
+        let find = |heap: u64, limit: u64, size: u64, type_bits: u32| {
+            let memory = MemoryTable {
+                types: &types,
+                heap_sizes: &[heap],
+                max_allocation_size: limit,
+            };
+            memory_type_for(memory, size, type_bits, 4000)
+        };
+        let too_large = Err(ContractError::AllocationFailed {
+            requested_bytes: 4000,
+        });
+        assert_eq!(find(8192, 4096, 4096, 1), Ok(0));
+        assert_eq!(find(8192, 4096, 4097, 1), too_large);
+        assert_eq!(find(8192, 0, 1, 1), too_large);
+        assert_eq!(find(4096, 8192, 4096, 1), Ok(0));
+        assert_eq!(find(4096, 8192, 4097, 1), too_large);
         assert!(matches!(
-            memory_type_for(4096, 0b10, 4096, &types, 4000),
+            find(8192, 4096, 4096, 0b10),
             Err(ContractError::BackendFailure {
                 op: "allocate",
                 backend: BackendKind::Vulkan,

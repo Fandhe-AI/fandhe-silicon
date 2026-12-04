@@ -254,4 +254,4 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 | 「記録と積み（3/5）」の「束縛した各バッファの最後に使った投入は、その投入の番号になる」 | 束縛した各バッファの使っている投入の組に、確定の前にその投入の番号を足す | `grep -n 'fn touched_buffer_ids' crates/contract/src/backend_metal.rs` |
 | `pending_release_tests` の試験の数 | 7 → 13 | `cargo test -p fandhe-silicon-contract --features backend-metal --lib backend_metal::pending_release_tests` |
 | `backend_metal_no_recording.rs` の試験の数 | 11 → 12 | `grep -c '^#\[test\]' crates/contract/tests/backend_metal_no_recording.rs` |
-| 行頭の `#[ignore` の件数（`crates/contract/src/backend_metal.rs`） | 154 → 156 | `grep -cE '^\s*#\[ignore' crates/contract/src/backend_metal.rs` |
+| 行頭の `#[ignore` の件数（`crates/contract/src/backend_metal.rs`） | 154 → 160 | `grep -cE '^\s*#\[ignore' crates/contract/src/backend_metal.rs` |

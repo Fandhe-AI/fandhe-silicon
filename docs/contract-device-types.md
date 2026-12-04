@@ -225,3 +225,12 @@ TASK-136 の作業を進めるにあたり、記録の所在と本リポの現�
 ## `Device::artifact_hooks`（TASK-492）
 
 `Device` は feature `artifact-inspection` のビルドにだけ、既定が `None` のメソッド `artifact_hooks()`（`Option<&dyn ArtifactHooks>`）を持つ。詳細と試験は [metal-artifact-hooks](metal-artifact-hooks.md)。
+
+## 今の値の補い（base 31705608）
+
+記録時点の表と既存の節は書き換えない。以下は base `31705608` で観測した今の値（実行環境は GPU なしの Linux）。
+
+| 表の行 | 前の値 → 今の値 | 測ったコマンド |
+| ------ | --------------- | -------------- |
+| 「背後実装をまたぐ device の識別子の源」の「使う背後実装」の行 | Metal の `request` がこの口から device の識別子を取る → Metal・Vulkan・CUDA の 3 つとも、`request` の中でこの口から device の識別子を取り、口が `None` を返せば `DeviceUnavailable` を返す。世代は背後実装ごとの源のまま。試験用の `StubDevice`（feature `test-support`）は自分の源から取る | `grep -n 'let id = __backend_next_device_id()' crates/contract/src/backend_metal.rs crates/contract/src/backend_vulkan.rs crates/contract/src/backend_cuda.rs`（1 行ずつ、合わせて 3 行が返る） |
+| 「今の値の補い（base 3e32680）」の依存の承認の件数 | 5 件 → 6 件（wasm32 以外向けの `ash` の 1 件が加わった。6 件とも `used_by` は `fandhe-silicon-contract`） | `grep -c '^\[\[approval\]\]' deps-approved.toml`（6 が返る）、`grep -c '^used_by = \["fandhe-silicon-contract"\]' deps-approved.toml`（6 が返る） |
