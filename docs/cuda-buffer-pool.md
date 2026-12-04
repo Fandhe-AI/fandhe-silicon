@@ -188,3 +188,21 @@ record: commit=6ec43df8046efae3e65048d4abeb85f6c3e42058 documents=10 public_item
 | ------ | --------------- | ---------- |
 | 「再利用の一覧とゼロ化（1/4）」の `free` の順 3 の、積めないとき | 一覧に入れずに解放する → 一覧に入れずに解放する。失敗が sticky error なら device をロストへ移し、`free` が戻るまでに通知を呼ぶ | `a_sticky_error_while_freeing_loses_the_device`（device の要る試験） |
 | 「再利用の一覧とゼロ化（1/4）」の `allocate` の順 4 の、新規の確保の失敗 | 今までどおり → `alloc_zeros`・`synchronize` の sticky error は移した後の世代の `DeviceLost { generation }` で device をロストへ移す。ほかは今までどおり | `a_sticky_error_on_each_call_path_returns_device_lost_and_notifies_once`（device の要る試験） |
+
+## 今の値の補い（base 67dfc423）
+
+記録時点の表と既存の節は書き換えない。以下は base `67dfc423` に対するこの変更の後の今の値。
+
+| 表の行 | 前の値 → 今の値 | 照らす試験 |
+| ------ | --------------- | ---------- |
+| 「再利用の一覧とゼロ化（1/4）」の `free` の順 2〜4 の「解放する」 | `CudaSlice` を落とす → `CudaDevice::release_slice` に渡す。memory pool を持つ device では、同期せずに落とす（cudarc が同じ stream に解放を積む）。持たない device では、前の失敗の記録を取り出してから stream を同期し、成功したときだけ落とす（cudarc の `Drop` も続けて同期するので、同期は 2 回になる。2 回目に待つ仕事は、ほかのスレッドがその間に積んだ分だけ）。失敗と panic では落とさずに手放し、そのバッファの GPU のメモリはプロセスが終わるまで使われたままになる | `release_confirmed_drops_the_buffer_only_after_a_successful_wait`・`release_confirmed_drops_without_waiting_when_the_release_is_stream_ordered`（device に触らない）、`a_buffer_of_a_failed_submission_is_returned_despite_an_earlier_record`・`a_buffer_is_kept_when_the_wait_before_its_release_fails`（device の要る試験） |
+| 同じ表の `free` の順 3 のゼロ化の途中の panic | 記述なし → 積めないときと同じで、バッファを落とさずに `release_slice` に渡す | `retire_flow_returns_the_buffer_when_zeroing_panics`（device に触らない） |
+| 同じ表の `allocate` の順 2 の「一覧から外して解放する」と、順 4 の `synchronize` の失敗 | `CudaSlice` を落とす → `release_slice` に渡す | `unconfirmed_zeroing_and_failed_allocations_release_through_the_same_path`（device の要る試験） |
+
+手放したバッファは、解放の保留の数（`pending_release_count`）にも一覧の件数と大きさにも数えない（`a_buffer_is_kept_when_the_wait_before_its_release_fails`）。memory pool を持たない device では、同期の失敗と取り出した記録が sticky error なら device をロストへ移す。sticky error でない記録は取り出して捨てるので、次の操作の失敗として出ない（同じ試験と `a_buffer_of_a_failed_submission_is_returned_despite_an_earlier_record`）。
+
+device の要る試験は `release_sync_device_tests` の 3 本で、`#[ignore = "requires a CUDA device"]`。device が memory pool を持つかを `memory_pools_supported=` の行で標準出力に出す。持つ device でも、試験のビルドだけの印 `release_as_without_pools` で、持たない device の分岐を `free`・`allocate` から通す。
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda::release_sync_device_tests
+```

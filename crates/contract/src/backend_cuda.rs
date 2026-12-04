@@ -21,11 +21,15 @@
 //! 完了を確かめたものだけが、同じ長さ・同じ用途の確保に再利用される（TASK-340 のポインタ）。
 //! 一覧の上限は件数と大きさの合計で、入れられないバッファは解放する。新規の確保は全バイトを 0 にし終えてから返す。
 //! `copy_buffer_to_buffer`・`clear_buffer` は記録の時点に照らして記録先に積み、投入（`submit`・`submit_many`）が
-//! 記録の順に stream へ積んでから event を記録する。投入はコピー・クリアの各バッファに最後に使った投入の番号を付け、
+//! 記録の順に stream へ積んでから event を記録する。投入はコピー・クリア・dispatch の束縛の各バッファに最後に使った投入の番号を付け、
 //! その投入の完了を確かめられていない間の `free` は解放を保留し、`submit`・`submit_many`・`poll`・`allocate`・
 //! `wait_blocking`（feature `native-blocking-wait` の下）の中で投入済みの表から外れて完了を確かめられたものを
 //! 再利用の一覧へ回す。確かめられなかった投入（問い合わせの失敗・待ちの失敗）のバッファは device の破棄まで保留する
 //! （TASK-624・TASK-606）。
+//!
+//! 表と一覧から外したバッファを GPU に返すのは `CudaDevice::release_slice` だけ（device の破棄は別）。memory pool を持つ device では
+//! 同じ stream に解放を積む。持たない device では stream の同期の成功を確かめてから解放し、確かめられなければ解放せずに手放す
+//! （TASK-340・TASK-346）。
 //!
 //! `query`・`query_ex` は、`request` の時点で捕捉した compute capability とホストメモリのマップの可否の属性と、
 //! 能力の表から答える（TASK-175）。
@@ -789,6 +793,12 @@ fn open_device_with(
             nvrtc_ptx_hashes: Mutex::new(Vec::new()),
             #[cfg(test)]
             pipeline_driver_calls: AtomicU64::new(0),
+            #[cfg(test)]
+            returned_buffers: AtomicU64::new(0),
+            #[cfg(test)]
+            leaked_buffers: AtomicU64::new(0),
+            #[cfg(test)]
+            release_as_without_pools: std::sync::atomic::AtomicBool::new(false),
             open: Arc::new(OpenEncoders::default()),
             submissions: Mutex::new(Submissions::new()),
             validation: ValidationReporter::new(),
@@ -2900,6 +2910,7 @@ impl<B, E> ReusePool<B, E> {
 
 /// `free` の流れ。入れられない（`accepts` が偽）ならゼロ化を積まずに、ゼロ化が積めなければ
 /// 一覧に入れずに、バッファを返す（呼び出し側が解放する）。入れたら `None`。
+/// `zero` の panic は積めなかったのと同じに扱い、バッファを巻き戻しで落とさない。
 fn retire_flow<B, E, X>(
     byte_len: u64,
     mut buffer: B,
@@ -2910,10 +2921,17 @@ fn retire_flow<B, E, X>(
     if !accepts(byte_len) {
         return Some(buffer);
     }
-    let Ok(done) = zero(&mut buffer) else {
-        return Some(buffer);
+    let done = match catch_unwind(AssertUnwindSafe(|| zero(&mut buffer))) {
+        Ok(Ok(done)) => done,
+        Ok(Err(_)) => return Some(buffer),
+        Err(payload) => {
+            discard_panic(payload);
+            return Some(buffer);
+        }
     };
-    put(buffer, done).map(|(buffer, _)| buffer)
+    let (buffer, done) = put(buffer, done)?;
+    release_if(true, done);
+    Some(buffer)
 }
 
 /// バッファの表の 1 件。`slot` は device の中で確保ごとに払い出す番号、`usage` は確保のときの用途。
@@ -2923,7 +2941,8 @@ struct BufferEntry {
     usage: BufferUsage,
     /// 払い出したときの device の世代。
     generation: u64,
-    /// コピー・クリアで最後に使った投入の通し番号。使っていなければ `None`。
+    /// コピー・クリア・dispatch の束縛で最後に使った、番号を持つ投入の通し番号。無ければ `None`。
+    /// 一部を積んだ後に失敗した投入は番号を持たず、ここに残らない。
     last_submission: Option<u64>,
 }
 
@@ -3102,6 +3121,15 @@ struct CudaDevice {
     /// 試験のビルドだけで数える。
     #[cfg(test)]
     pipeline_driver_calls: AtomicU64,
+    /// `release_slice` が GPU に返したバッファの数。試験のビルドだけで数える。
+    #[cfg(test)]
+    returned_buffers: AtomicU64,
+    /// `release_slice` が GPU に返さずに手放したバッファの数。試験のビルドだけで数える。
+    #[cfg(test)]
+    leaked_buffers: AtomicU64,
+    /// 真なら `release_slice` が、memory pool を持つ device でも持たない device の分岐を通る。試験のビルドだけにある。
+    #[cfg(test)]
+    release_as_without_pools: std::sync::atomic::AtomicBool,
     open: Arc<OpenEncoders>,
     submissions: Mutex<Submissions<Arc<CudaEvent>>>,
     /// 検証の報告の受け口の登録を置く部品。この背後実装は報告を出さない（TASK-607）。
@@ -3167,6 +3195,25 @@ fn release_if<T>(synced: bool, held: T) {
     } else {
         std::mem::forget(held);
     }
+}
+
+/// バッファを GPU に返すか、返さずに手放すかを決める。返したら `true`。`CudaDevice::release_slice` から呼ばれる。
+///
+/// `stream_ordered`（解放が stream の順に積まれる）なら、何も呼ばずに落とす。そうでなければ `take_record` で前の失敗の記録を
+/// 取り出してから `sync` を 1 回呼び、`Ok` を返したときだけ落とす。失敗と panic では落とさない。
+/// 記録が残っていると cudarc の同期は待たずに失敗を返すので、先に取り出す。panic は外へ出さない。
+fn release_confirmed<B, E>(
+    stream_ordered: bool,
+    buffer: B,
+    take_record: impl FnOnce() -> Result<(), E>,
+    sync: impl FnOnce() -> Result<(), E>,
+) -> bool {
+    let confirmed = stream_ordered || {
+        let _ = sync_confirmed(take_record);
+        sync_confirmed(sync)
+    };
+    release_if(confirmed, buffer);
+    confirmed
 }
 
 /// 破棄で呼ぶ登録済みの callback と値。同期を確かめたら回収して `take_ready` と同じ判定、
@@ -3787,8 +3834,9 @@ impl CudaDevice {
         // driver は呼び出しの中で値を写して書かない（定数の要素は共有の借用から作ったポインタ）。束縛のポインタは同じ
         // `submit` の錠の中で解放済みでないと確かめたバッファの先頭に `offset` を足した値で、そのバッファは `issue_event` が
         // 最後に使った投入をこの投入にするので、この投入が終わるまで `free` は解放を保留する。後の件を積むのに失敗して
-        // この投入が番号を持たずに終わるときは保留しないが、`free` の後のゼロ化と解放（`free_async` か stream の同期の後の解放）も
-        // 同じ stream に積むか stream を待つので、積んだカーネルより先には走らない。この device のバッファに触る命令は
+        // この投入が番号を持たずに終わるときは保留しないが、`free` の後のゼロ化は同じ stream に積み、表から外したバッファの解放は
+        // `release_slice` が、同じ stream に積む（`free_async`）か、stream の同期の成功を確かめてから行い、確かめられなければ
+        // 解放しない。device の `Drop` も同期の成功を確かめたときだけ解放する。だから積んだカーネルが走り終える前に解放は効かない。この device のバッファに触る命令は
         // device を作るときに作った stream 1 本だけに積むので、前後のコピー・クリア・読み戻しとの順は stream の順で決まる。`offset` は記録の時点に確保の長さ以下と照らした。
         // カーネルが束縛の先のどこに触れるかは照らさないので保証しない。その経路は `DISPATCH_EXECUTION_ENABLED` の門が単体の試験のビルドの外では閉じる。
         // ポインタの解決で cudarc が記録した event は起動より前の点を指すが、命令は stream 1 本だけに積むので順は崩れない。
@@ -3896,7 +3944,7 @@ impl CudaDevice {
 
     /// 表から外したバッファを、ゼロ化を積んで再利用の一覧へ回す。一覧に入れられなければ解放する。錠を持たずに呼ぶ。
     ///
-    /// ゼロ化は stream に積むだけで host は待たない。ドライバへの解放は錠の外で呼び、panic も外へ出さない。
+    /// ゼロ化は stream に積むだけで host は待たない。解放は `release_slice` が行い、panic も外へ出さない。
     fn retire_entry(&self, entry: BufferEntry) {
         // 鍵は表の項目から決める。
         let BufferEntry {
@@ -3929,8 +3977,44 @@ impl CudaDevice {
             )
         }));
         if let Ok(Some(slice)) = rejected {
-            let _ = catch_unwind(AssertUnwindSafe(move || drop(slice)));
+            self.release_slice(slice);
         }
+    }
+
+    /// 表と一覧から外したバッファを GPU に返す。錠を持たずに呼ぶ。`retire_entry`・`settle_pool`・`allocate` から呼ばれる。
+    ///
+    /// 一部を積んだ後に失敗した投入や、完了を確かめられないゼロ化が、まだこのバッファに触りうる。memory pool を持つ device では
+    /// cudarc の `CudaSlice` の `Drop` が解放を同じ stream に積むので、同期せずに落とす。持たない device の `Drop` は、同期に
+    /// 失敗しても解放へ進むので、先にここで同期の成功を確かめ、確かめられなければ落とさずに手放す。
+    ///
+    /// 取り出した記録と同期の失敗が sticky error なら device をロストへ移す。未通知のロストは呼ぶ側が配る。
+    fn release_slice(&self, slice: CudaSlice<u8>) {
+        let stream_ordered = self.stream.context().has_async_alloc();
+        #[cfg(test)]
+        let stream_ordered =
+            stream_ordered && !self.release_as_without_pools.load(Ordering::SeqCst);
+        let observe = |e: &DriverError| {
+            let _ = self.enter_lost_if_sticky("release_synchronize", e.0);
+        };
+        let released = release_confirmed(
+            stream_ordered,
+            slice,
+            || self.stream.context().check_err().inspect_err(observe),
+            || {
+                let synced = self.stream.synchronize();
+                #[cfg(test)]
+                let synced = self.injection.apply("release_synchronize", synced);
+                synced.inspect_err(observe)
+            },
+        );
+        #[cfg(test)]
+        if released {
+            self.returned_buffers.fetch_add(1, Ordering::SeqCst);
+        } else {
+            self.leaked_buffers.fetch_add(1, Ordering::SeqCst);
+        }
+        #[cfg(not(test))]
+        let _ = released;
     }
 
     /// 門を待つ host の関数を stream に積む。門の参照を 1 つ `Arc::into_raw` で渡し、取り戻さない。
@@ -3999,7 +4083,7 @@ impl CudaDevice {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// 再利用の一覧の待つ側の完了を確かめ、確かめられないバッファを解放する。`allocate` の入口から呼ばれる。
+    /// 再利用の一覧の待つ側の完了を確かめ、確かめられないバッファを `release_slice` に渡す。`allocate` の入口から呼ばれる。
     fn settle_pool(&self) {
         let dropped = catch_unwind(AssertUnwindSafe(|| {
             self.lock()
@@ -4012,7 +4096,9 @@ impl CudaDevice {
         }))
         .unwrap_or_default();
         // ドライバへの解放はロックの外で呼ぶ。
-        let _ = catch_unwind(AssertUnwindSafe(move || drop(dropped)));
+        for slice in dropped {
+            self.release_slice(slice);
+        }
     }
 
     /// ハンドルの所属・表に記録した用途・範囲を順に検査して `[start, end)` を返す。`cudarc` の境界の panic に届く前に拒む。
@@ -4405,16 +4491,20 @@ impl MemoryOps for CudaDevice {
                     #[cfg(test)]
                     self.native_allocation_calls.fetch_add(1, Ordering::SeqCst);
                     let slice = guard_memory_panic("alloc_zeros", || {
-                        let slice = self.driver_result(
-                            "alloc_zeros",
-                            self.stream.alloc_zeros::<u8>(len),
-                            |e| allocation_failure("alloc_zeros", byte_len, e),
-                        )?;
+                        self.driver_result("alloc_zeros", self.stream.alloc_zeros::<u8>(len), |e| {
+                            allocation_failure("alloc_zeros", byte_len, e)
+                        })
+                    })?;
+                    // 失敗と panic では、積んだ 0 埋めがまだ触りうる。
+                    let synced = guard_memory_panic("alloc_zeros", || {
                         self.driver_result("synchronize", self.stream.synchronize(), |e| {
                             allocation_failure("synchronize", byte_len, e)
-                        })?;
-                        Ok(slice)
-                    })?;
+                        })
+                    });
+                    if let Err(e) = synced {
+                        self.release_slice(slice);
+                        return Err(e);
+                    }
                     let mut buffers = self.lock();
                     buffers.next_slot = buffers.next_slot.checked_add(1).ok_or(
                         ContractError::AllocationFailed {
@@ -4511,9 +4601,10 @@ impl MemoryOps for CudaDevice {
 
     /// 表から外したバッファを、再利用の一覧へ回すか、解放を保留する。
     ///
-    /// コピー・クリアで最後に使った投入の完了を確かめられていなければ、stream に何も積まずに保留して戻る。
+    /// コピー・クリア・dispatch の束縛で最後に使った投入の完了を確かめられていなければ、stream に何も積まずに保留して戻る。
     /// 保留したバッファは `submit`・`submit_many`・`poll`・`allocate`・`wait_blocking`（feature `native-blocking-wait` の下）の中で、
     /// 完了を確かめた後に一覧へ回る。確かめられなかった投入のバッファは device の破棄まで保留のまま（TASK-624・TASK-606）。
+    /// 一部を積んだ後に失敗した投入は番号を持たないので、保留の判定に入らない。一覧に入れられないバッファの解放は `release_slice` が守る。
     fn free(&self, buffer: BufferHandle) {
         let _deliver = self.lost_delivery();
         if buffer.__backend_device_id() != self.id {
@@ -4531,7 +4622,7 @@ impl MemoryOps for CudaDevice {
                 return;
             };
             match entry.last_submission {
-                // コピー・クリアで使っていないバッファは、投入済みの表に触らない。
+                // 番号を持つ投入が使っていないバッファは、投入済みの表に触らない。
                 None => Some(entry),
                 Some(sequence) => {
                     let mut subs = self.lock_submissions();
@@ -5767,6 +5858,22 @@ mod tests {
         assert!(pool.ready.is_empty());
         assert!(pool.take((8, 0)).is_none());
         assert_eq!((pool.reuse_count, pool.entries, pool.bytes), (1, 0, 0));
+    }
+
+    /// ゼロ化の途中の panic は外へ出ず、バッファは落ちずにそのまま返り、一覧に入れる手続きは呼ばれない。
+    #[test]
+    fn retire_flow_returns_the_buffer_when_zeroing_panics() {
+        let buffer = Arc::new(());
+        let watch = Arc::clone(&buffer);
+        let returned = retire_flow(
+            4,
+            buffer,
+            |_| true,
+            |_| -> Result<u8, ()> { panic!("zeroing panics") },
+            |_, _| unreachable!("the buffer must not enter the pool"),
+        );
+        assert_eq!(Arc::strong_count(&watch), 2);
+        assert!(returned.is_some_and(|b| Arc::ptr_eq(&b, &watch)));
     }
 
     /// 流れの関数の呼び分け。受け入れないと `zero`・`put` を呼ばず、`zero` の失敗では `put` を呼ばない。
@@ -8609,6 +8716,105 @@ mod teardown_tests {
         assert_eq!(count.load(Ordering::SeqCst), 1);
     }
 
+    /// `release_confirmed` に渡す stream の代わり。前の失敗の記録が残っていれば、同期は待たずに記録を取り出して失敗を返す。
+    #[derive(Default)]
+    struct FakeStream {
+        record: std::cell::Cell<bool>,
+        waits: std::cell::Cell<usize>,
+    }
+
+    impl FakeStream {
+        fn take_record(&self) -> Result<(), ()> {
+            if self.record.replace(false) {
+                Err(())
+            } else {
+                Ok(())
+            }
+        }
+
+        fn synchronize(&self) -> Result<(), ()> {
+            self.take_record()?;
+            self.waits.set(self.waits.get() + 1);
+            Ok(())
+        }
+    }
+
+    /// 解放が stream の順に積まれない device では、同期の成功を確かめたときだけバッファを落とす。
+    /// 前の失敗の記録が残っていても、記録を取り出してから待つので落とす。同期の失敗と panic では落とさず、panic は外へ出ない。
+    #[test]
+    fn release_confirmed_drops_the_buffer_only_after_a_successful_wait() {
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let count = || dropped.load(Ordering::SeqCst);
+        let buffer = || Counted(Arc::clone(&dropped));
+        for record in [false, true] {
+            let stream = FakeStream::default();
+            stream.record.set(record);
+            let before = count();
+            assert!(release_confirmed(
+                false,
+                buffer(),
+                || stream.take_record(),
+                || {
+                    assert_eq!(count(), before, "dropped before the wait");
+                    stream.synchronize()
+                },
+            ));
+            assert_eq!((stream.waits.get(), count()), (1, before + 1));
+        }
+        let before = count();
+        assert!(!release_confirmed(false, buffer(), || Ok(()), || Err(())));
+        // 取り出しの後に足された記録でも、同期は失敗して落とさない。
+        let stream = FakeStream::default();
+        assert!(!release_confirmed(
+            false,
+            buffer(),
+            || {
+                let taken = stream.take_record();
+                stream.record.set(true);
+                taken
+            },
+            || stream.synchronize(),
+        ));
+        assert_eq!(stream.waits.get(), 0);
+        assert!(!release_confirmed(
+            false,
+            buffer(),
+            || Ok(()),
+            || -> Result<(), ()> { panic!("sync panics") },
+        ));
+        assert_eq!(count(), before);
+        // 記録の取り出しの panic だけでは、同期の成功を確かめられるので落とす。
+        assert!(release_confirmed(
+            false,
+            buffer(),
+            || -> Result<(), ()> { panic!("take_record panics") },
+            || Ok(()),
+        ));
+        assert_eq!(count(), before + 1);
+    }
+
+    /// 解放が stream の順に積まれる device では、記録の取り出しも同期も呼ばずに落とす。
+    #[test]
+    fn release_confirmed_drops_without_waiting_when_the_release_is_stream_ordered() {
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let stream = FakeStream::default();
+        stream.record.set(true);
+        assert!(release_confirmed(
+            true,
+            Counted(Arc::clone(&dropped)),
+            || stream.take_record(),
+            || stream.synchronize(),
+        ));
+        assert_eq!(dropped.load(Ordering::SeqCst), 1);
+        assert_eq!((stream.record.get(), stream.waits.get()), (true, 0));
+        assert!(release_confirmed(
+            true,
+            PanicOnDrop,
+            || stream.take_record(),
+            || stream.synchronize()
+        ));
+    }
+
     /// 落とす途中の panic は外へ出ない。
     #[test]
     fn release_if_does_not_unwind_when_a_drop_panics() {
@@ -11266,6 +11472,158 @@ mod unconfirmed_release_device_tests {
             assert_eq!(d.open_gate(), Ok(()));
             stays_held_and_unused(d, slot);
         });
+    }
+}
+
+/// バッファを GPU に返す直前の同期の確かめの、CUDA の device に触る試験。device の無い環境では流さない（TASK-340・TASK-346 のポインタ）。
+///
+/// どの試験も、device のそのままの分岐と、memory pool を持たない device の分岐（`release_as_without_pools`）の両方を通す。
+#[cfg(test)]
+mod release_sync_device_tests {
+    use super::*;
+    use cudarc::driver::sys::CUresult as R;
+
+    /// 再利用の一覧に入らない大きさ。
+    const OVER_POOL: u64 = POOL_MAX_BYTES + 4;
+
+    /// device を作り、`without_pools` なら memory pool を持たない device の分岐を選ぶ。解放が stream の順に積まれるかと一緒に返す。
+    fn device(without_pools: bool) -> (CudaDevice, bool) {
+        let d = open_device(DeviceRequest {
+            backend: BACKEND,
+            profile: Profile::ComputeOnly,
+            ownership: DeviceOwnership::ProductIndependent,
+        })
+        .expect("CUDA device");
+        d.release_as_without_pools
+            .store(without_pools, Ordering::SeqCst);
+        let pools = d.stream.context().has_async_alloc();
+        println!("memory_pools_supported={pools}");
+        (d, pools && !without_pools)
+    }
+
+    fn rw() -> BufferUsage {
+        BufferUsage::UPLOAD | BufferUsage::DOWNLOAD
+    }
+
+    /// 一覧に入らないバッファを確保し、0 埋めを積んだ後で失敗する投入を 1 回行って返す。投入は番号を持たない。
+    fn touched_by_a_failed_submission(d: &CudaDevice) -> BufferHandle {
+        let buffer = d.allocate(OVER_POOL, rw()).expect("allocate");
+        let mut enc = d.create_encoder();
+        assert_eq!(d.clear_buffer(&mut enc, &buffer, 0, OVER_POOL), Ok(()));
+        d.injection.arm("record_event", R::CUDA_ERROR_INVALID_VALUE);
+        assert!(matches!(
+            d.submit(enc, &[]),
+            Err(ContractError::BackendFailure {
+                op: "record_event",
+                ..
+            })
+        ));
+        assert_eq!(d.test_submitted_count(), 0);
+        buffer
+    }
+
+    /// 返した数、手放した数、保留の数、一覧の件数。
+    fn counts(d: &CudaDevice) -> (u64, u64, Option<u64>, usize) {
+        (
+            d.returned_buffers.load(Ordering::SeqCst),
+            d.leaked_buffers.load(Ordering::SeqCst),
+            d.pending_release_count(),
+            d.lock().pool.entries,
+        )
+    }
+
+    /// 前の失敗の記録を 1 つ残す。
+    fn leave_a_record(d: &CudaDevice, code: R) {
+        d.stream.context().record_err::<()>(Err(DriverError(code)));
+    }
+
+    /// 確保と書き込みが通る。
+    fn still_works(d: &CudaDevice) {
+        let next = d.allocate(64, rw()).expect("allocate");
+        assert_eq!(d.upload(&next, 0, &[7u8; 64]), Ok(()));
+    }
+
+    /// 一部を積んだ後に失敗した投入が触ったバッファは、前の失敗の記録が残っていても、`free` の中で返る（手放さない）。
+    /// memory pool を持たない device の分岐は記録を取り出し、それが sticky error なら device をロストへ移す。持つ device の分岐は記録に触らない。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn a_buffer_of_a_failed_submission_is_returned_despite_an_earlier_record() {
+        for without_pools in [false, true] {
+            let (d, ordered) = device(without_pools);
+            let buffer = touched_by_a_failed_submission(&d);
+            d.free(buffer);
+            assert_eq!(counts(&d), (1, 0, Some(0), 0));
+
+            let buffer = touched_by_a_failed_submission(&d);
+            leave_a_record(&d, R::CUDA_ERROR_INVALID_VALUE);
+            d.free(buffer);
+            assert_eq!(counts(&d), (2, 0, Some(0), 0));
+            assert_eq!(d.stream.context().check_err().is_err(), ordered);
+            assert!(!d.is_lost());
+            still_works(&d);
+
+            let buffer = touched_by_a_failed_submission(&d);
+            leave_a_record(&d, R::CUDA_ERROR_ILLEGAL_ADDRESS);
+            d.free(buffer);
+            assert_eq!(counts(&d), (3, 0, Some(0), 0));
+            assert_eq!(d.stream.context().check_err().is_err(), ordered);
+            assert_eq!(d.is_lost(), !ordered);
+        }
+    }
+
+    /// 返す直前の同期が失敗すると、memory pool を持たない device の分岐では返さずに手放し、持つ device の分岐では同期せずに返す。
+    /// 手放したバッファは保留にも一覧にも数えず、device はその後も使えて、破棄できる。同期の失敗が sticky error ならロストへ移る。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn a_buffer_is_kept_when_the_wait_before_its_release_fails() {
+        for without_pools in [false, true] {
+            let (d, ordered) = device(without_pools);
+            for (round, code) in [R::CUDA_ERROR_INVALID_VALUE, R::CUDA_ERROR_ILLEGAL_ADDRESS]
+                .into_iter()
+                .enumerate()
+            {
+                let buffer = touched_by_a_failed_submission(&d);
+                d.injection.arm("release_synchronize", code);
+                d.free(buffer);
+                let done = round as u64 + 1;
+                let expected = if ordered { (done, 0) } else { (0, done) };
+                assert_eq!(counts(&d), (expected.0, expected.1, Some(0), 0));
+                // 同期しなければ仕込みが残る。
+                assert_eq!(d.injection.take("release_synchronize").is_some(), ordered);
+                let sticky = code == R::CUDA_ERROR_ILLEGAL_ADDRESS;
+                assert_eq!(d.is_lost(), sticky && !ordered);
+                if !sticky {
+                    still_works(&d);
+                }
+            }
+            drop(d);
+        }
+    }
+
+    /// 完了の問い合わせが失敗したゼロ化のバッファと、新しい確保の後の同期が失敗したバッファも、`release_slice` を通って返る。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn unconfirmed_zeroing_and_failed_allocations_release_through_the_same_path() {
+        for without_pools in [false, true] {
+            let (d, _) = device(without_pools);
+            let buffer = d.allocate(64, rw()).expect("allocate");
+            d.free(buffer);
+            assert_eq!(counts(&d), (0, 0, Some(0), 1));
+            d.injection.arm("cuEventQuery", R::CUDA_ERROR_INVALID_VALUE);
+            let next = d.allocate(64, rw()).expect("allocate");
+            assert_eq!(counts(&d), (1, 0, Some(0), 0));
+            d.injection.arm("synchronize", R::CUDA_ERROR_INVALID_VALUE);
+            assert!(matches!(
+                d.allocate(32, rw()),
+                Err(ContractError::BackendFailure {
+                    op: "synchronize",
+                    ..
+                })
+            ));
+            assert_eq!(counts(&d), (2, 0, Some(0), 0));
+            assert!(!d.is_lost());
+            d.free(next);
+        }
     }
 }
 
