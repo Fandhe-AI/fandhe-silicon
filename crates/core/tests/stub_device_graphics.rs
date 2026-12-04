@@ -1,5 +1,5 @@
 //! feature `test-support` と `graphics` の裏の試験用の device の、プロファイル・所有形態ごとの `graphics()` の答えと、
-//! 描画の操作の振る舞いを確かめる統合テスト（TASK-837 の 2/4。DEV-59・DEV-60・DEV-63 のポインタ）。
+//! 描画の操作の振る舞いを確かめる統合テスト（TASK-837 の 2/4 のポインタ）。
 //!
 //! 公開のパス（`fandhe_silicon_core::stub_device` と `device`・`execution`・`graphics`）だけを使う。
 //! `backend` は `BackendKind::Vulkan` に固定し、`Imported` は `NativeDeviceHandle::new(7u32)` を包む。

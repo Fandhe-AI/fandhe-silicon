@@ -7,7 +7,7 @@
 //! パイプラインの slot の並びを持つ `BindingLayout` と、パイプライン生成の口 `ComputeOps` も置く。
 //! `ComputeOps` は trait の宣言と既定の本体だけで、背後実装の物は持たない。
 //! パイプラインの印は、作成の時点で照らした能力の要求の列を非公開の状態として持つ（TASK-2961 のポインタ）。
-//! 対応づけ: TASK-769、TASK-415、COMP-25、COMP-26・COMP-27・COMP-30・COMP-34、BIND-1・BIND-2・BIND-3（ポインタのみ）。
+//! 対応づけ: TASK-769、TASK-415（ポインタのみ）。
 
 use crate::capability_requirement::{Requirement, merge_requirements};
 use crate::error::ContractError;

@@ -1,4 +1,4 @@
-//! `execution` の C8・C7・C4・C5・C6 の検査を外の crate から公開のパスで呼ぶ統合テスト（TASK-421・TASK-423・TASK-424・TASK-425・TASK-2952 のポインタ。BIND-35〜BIND-44・BIND-57・BIND-58）。
+//! `execution` の C8・C7・C4・C5・C6 の検査を外の crate から公開のパスで呼ぶ統合テスト（TASK-421・TASK-423・TASK-424・TASK-425・TASK-2952 のポインタ）。
 //!
 //! 長さ 0 の次元・`u64` のあふれ・上限超過（C8）、バッファの残容量不足（C4）、offset の alignment 違反（C5）、
 //! 定数の長さが宣言の必要バイト数と違う場合（C6）が `InvalidArgument`（文言の先頭が各検査名）で拒否され、
@@ -489,7 +489,7 @@ fn contract_error_return_type_is_pinned() {
     assert_eq!(r, Ok(()));
 }
 
-/// C4〜C8 のどの拒否も `ContractError::InvalidArgument` で、文言の先頭が各検査名になる（COVL-8・ART-64・ART-65・ART-67・ART-68・ART-84・ART-85 のポインタ）。
+/// C4〜C8 のどの拒否も `ContractError::InvalidArgument` で、文言の先頭が各検査名になる（TASK-421・TASK-423 のポインタ）。
 /// 入力は各検査の既存の試験と同じ値。
 #[test]
 fn contract_error_every_check_returns_invalid_argument() {
