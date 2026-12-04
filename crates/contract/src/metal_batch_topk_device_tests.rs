@@ -12,6 +12,9 @@ use std::fmt;
 use fandhe_silicon_core::parity::gemm_inputs::SplitMix64;
 use fandhe_silicon_core::parity::topk::TopKEntry;
 
+#[cfg(not(target_arch = "wasm32"))]
+use crate::dispatch_call_probe::ExpectedDispatch;
+
 /// 得点の段の入口名。
 const SCORES_ENTRY: &str = "scores_f32";
 /// 部分 Top-k の段の入口名。
@@ -271,6 +274,21 @@ fn topk_launch(scale: Scale, k: usize) -> Result<Launch, BatchError> {
     })
 }
 
+/// 得点と部分 Top-k の 2 段が `dispatch_ex` に渡す束縛の数と定数。
+#[cfg(not(target_arch = "wasm32"))]
+fn batch_dispatches(scale: Scale, k: usize) -> Result<Vec<ExpectedDispatch>, BatchError> {
+    Ok(vec![
+        ExpectedDispatch {
+            bindings: 3,
+            constants: scores_launch(scale)?.constants,
+        },
+        ExpectedDispatch {
+            bindings: 3,
+            constants: topk_launch(scale, k)?.constants,
+        },
+    ])
+}
+
 /// `u32` の列をネイティブエンディアンのバイト列にする。
 fn u32_ne_bytes(values: &[u32]) -> Vec<u8> {
     values.iter().flat_map(|v| v.to_ne_bytes()).collect()
@@ -425,10 +443,12 @@ mod device {
 
     use super::{
         BatchError, BatchInputs, INPUT_SEED, LARGE, Launch, MSL_SOURCE, SCORES_ENTRY, SMALL, Scale,
-        TOP_K, TOPK_ENTRY, f32_from_ne_bytes, f32_ne_bytes, generate_inputs, max_abs_diff,
-        merge_candidates, reference_scores, scores_launch, topk_launch, u32_from_ne_bytes,
+        TOP_K, TOPK_ENTRY, batch_dispatches, f32_from_ne_bytes, f32_ne_bytes, generate_inputs,
+        max_abs_diff, merge_candidates, reference_scores, scores_launch, topk_launch,
+        u32_from_ne_bytes,
     };
     use crate::backend_metal::MetalDeviceProvider;
+    use crate::dispatch_call_probe::CallProbe;
 
     /// 失敗した段。
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -737,50 +757,88 @@ mod device {
                     return Verdict::Mismatch;
                 }
             };
-            let out = match run_batch(&*device, scale, k, &inputs) {
-                Ok(o) => o,
+            batch_verdict(&*device, scale, k, &inputs, &expected_scores)
+        });
+    }
+
+    /// 2 段を流し、得点と全クエリの部分 Top-k が CPU の参照と一致したときだけ `Match`。
+    fn batch_verdict(
+        device: &dyn Device,
+        scale: Scale,
+        k: usize,
+        inputs: &BatchInputs,
+        expected_scores: &[f32],
+    ) -> Verdict {
+        let out = match run_batch(device, scale, k, inputs) {
+            Ok(o) => o,
+            Err(e) => {
+                println!("{e}");
+                return Verdict::Mismatch;
+            }
+        };
+        let scores_verdict = match compare_f32(expected_scores, &out.scores, T1) {
+            Ok(cmp) => Verdict::from(&cmp),
+            Err(_) => Verdict::Mismatch,
+        };
+        let merged = match merge_candidates(&out.cand_vals, &out.cand_idx, scale.n_queries, k) {
+            Ok(m) => m,
+            Err(e) => {
+                println!("merge failed: {e}");
+                return Verdict::Mismatch;
+            }
+        };
+        let mut matched = 0usize;
+        for (q, got) in merged.iter().enumerate() {
+            let Some(row) = out.scores.get(q * scale.n_docs..(q + 1) * scale.n_docs) else {
+                continue;
+            };
+            let Ok(want) = reference_topk_f32(row, k) else {
+                continue;
+            };
+            if let Ok(cmp) = compare_topk(&want, got)
+                && cmp.is_match()
+            {
+                matched += 1;
+            }
+        }
+        let topk_ok = matched == scale.n_queries && merged.len() == scale.n_queries;
+        let verdict = if scores_verdict == Verdict::Match && topk_ok {
+            Verdict::Match
+        } else {
+            Verdict::Mismatch
+        };
+        println!(
+            "scale={scale:?} k={k} scores_max_abs_diff={:?} topk_matched={matched}/{} verdict={verdict:?}",
+            max_abs_diff(expected_scores, &out.scores),
+            scale.n_queries
+        );
+        verdict
+    }
+
+    /// 2 段の出力に加えて、段ごとの束縛・定数と、確保が 2 段の入力と出力のバッファだけであることを照らす。
+    fn batch_calls_case(test_id: &str, behavior: &str, scale: Scale) {
+        let k = TOP_K;
+        let inputs = generate_inputs(scale, INPUT_SEED).expect("inputs");
+        let expected_scores = reference_scores(scale, &inputs).expect("reference scores");
+        let want = batch_dispatches(scale, k).expect("dispatches");
+        judge(&subject(test_id, behavior), || {
+            let device = match open_device() {
+                Ok(d) => d,
                 Err(e) => {
                     println!("{e}");
                     return Verdict::Mismatch;
                 }
             };
-            let scores_verdict = match compare_f32(&expected_scores, &out.scores, T1) {
-                Ok(cmp) => Verdict::from(&cmp),
-                Err(_) => Verdict::Mismatch,
-            };
-            let merged = match merge_candidates(&out.cand_vals, &out.cand_idx, scale.n_queries, k) {
-                Ok(m) => m,
+            let probe = match CallProbe::open(device) {
+                Ok(probe) => probe,
                 Err(e) => {
-                    println!("merge failed: {e}");
+                    println!("opening allocation failed: kind={}", error_kind(&e));
                     return Verdict::Mismatch;
                 }
             };
-            let mut matched = 0usize;
-            for (q, got) in merged.iter().enumerate() {
-                let Some(row) = out.scores.get(q * scale.n_docs..(q + 1) * scale.n_docs) else {
-                    continue;
-                };
-                let Ok(want) = reference_topk_f32(row, k) else {
-                    continue;
-                };
-                if let Ok(cmp) = compare_topk(&want, got)
-                    && cmp.is_match()
-                {
-                    matched += 1;
-                }
-            }
-            let topk_ok = matched == scale.n_queries && merged.len() == scale.n_queries;
-            let verdict = if scores_verdict == Verdict::Match && topk_ok {
-                Verdict::Match
-            } else {
-                Verdict::Mismatch
-            };
-            println!(
-                "scale={scale:?} k={k} scores_max_abs_diff={:?} topk_matched={matched}/{} verdict={verdict:?}",
-                max_abs_diff(&expected_scores, &out.scores),
-                scale.n_queries
-            );
-            verdict
+            let output = batch_verdict(&probe, scale, k, &inputs, &expected_scores);
+            // 得点の出力のバッファを、部分 Top-k の束縛 0 に使い回す。
+            probe.finish(output, 1, &want)
         });
     }
 
@@ -796,6 +854,24 @@ mod device {
     fn scores_and_topk_large_match_reference() {
         batch_case("batch_topk_large", "ART-79", LARGE);
     }
+
+    mod bindings {
+        use super::*;
+
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn batch_small_passes_one_constant_per_stage_without_allocating() {
+            // 項目 ID のポインタ: BIND-4
+            batch_calls_case("batch_calls_small", "BIND-4", SMALL);
+        }
+
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn batch_large_passes_one_constant_per_stage_without_allocating() {
+            // 項目 ID のポインタ: BIND-4
+            batch_calls_case("batch_calls_large", "BIND-4", LARGE);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -808,6 +884,26 @@ mod pure_tests {
             dim: 2,
             n_queries: 2,
         }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn batch_dispatches_pass_three_buffers_and_one_constant_per_stage() {
+        let d = batch_dispatches(LARGE, TOP_K).expect("dispatches");
+        assert_eq!(
+            d,
+            vec![
+                ExpectedDispatch {
+                    bindings: 3,
+                    constants: vec![(3, u32_ne_bytes(&[100_000, 128, 64]))],
+                },
+                ExpectedDispatch {
+                    bindings: 3,
+                    constants: vec![(3, u32_ne_bytes(&[100_000, 10]))],
+                },
+            ]
+        );
+        assert_eq!(batch_dispatches(SMALL, 0), Err(BatchError::InvalidK));
     }
 
     #[test]

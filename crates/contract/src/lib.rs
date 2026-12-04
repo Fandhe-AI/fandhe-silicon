@@ -45,6 +45,15 @@ pub mod backend_cuda;
 #[cfg(feature = "cpu-ops")]
 pub mod cpu_ops;
 
+// フローの試験が device に届けた確保・dispatch の記録・投入を控えて期待と照らす試験用の部品（TASK-433 のポインタ）。
+#[cfg(all(
+    test,
+    feature = "backend-metal",
+    feature = "test-support",
+    not(target_arch = "wasm32")
+))]
+mod dispatch_call_probe;
+
 // GEMM と GEMM→加算→Relu の device の要る試験とその純粋な部品（TASK-485 のポインタ）。
 #[cfg(all(test, feature = "backend-metal", feature = "test-support"))]
 mod metal_flow_device_tests;
