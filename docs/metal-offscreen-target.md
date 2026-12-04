@@ -154,3 +154,11 @@ ok: 4 profile(s) checked, no judged crates (judged=0)
 - 「描画先の作成と描画の口（1/3）」の「残りのメソッド」のうち、`create_render_pipeline`・`create_render_pipeline_with_depth` は `Unsupported` を返さず、描画のパイプラインを作る。所在と振る舞いは [metal-render-pipeline](metal-render-pipeline.md)
 - feature `graphics` が有効にする `objc2-metal` の header は、`MTLPixelFormat`・`MTLTexture` に `MTLRenderPipeline` が加わって 3 つ
 - 確かめ方: `grep -n '^graphics = ' crates/contract/Cargo.toml`、`grep -c 'graphics_unsupported("create_render_pipeline' crates/contract/src/backend_metal.rs`（出力は 0）
+
+## 今の値の補い（base 78b65718）
+
+記録時点の表と既存の節は書き換えない。
+
+- 作成の 2 つの口は、幅・高さを照らす前にロストを照らし、ロストの後は呼んだ時点の `generation()` を載せた `DeviceLost` を返す。照らす順と失敗の値の所在は [metal-offscreen-checks](metal-offscreen-checks.md)（TASK-382）
+- 「描画先の作成と描画の口（1/3）」の「色は `create_offscreen_target` を呼んで作る」は、今のコードと違う。2 つの口は、照らし終えた内容を受ける `new_target` を共有して色のテクスチャを作る。色のテクスチャの形と、2 つの handle の世代が同じことは変わらない
+- 確かめ方: `grep -n 'fn offscreen_target_request\|fn new_target' crates/contract/src/backend_metal.rs`

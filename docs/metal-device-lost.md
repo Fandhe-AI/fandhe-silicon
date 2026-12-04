@@ -154,3 +154,10 @@ grep -n 'fn gpu_timing_is_unavailable_after_the_simulated_loss' crates/contract/
 
 - 「所在」の表の `check_not_lost` の行と「ロストの後の操作の拒否（1/3）」の節の「`fault-injection` の無いビルドでは、照らしは常に通る」は、今のコードと違う。今の `check_not_lost` は、投入済みの表の未回収の列を読んで実際のロストの印を確かめ、印があればロストへ移してから、`LostState::is_lost` を `lost_result` に渡す。`LostState` は `fault-injection` の無いビルドにもあり、実際のロストを検出した後は、どのビルドでも照らしが `DeviceLost` を返す。所在と試験は [metal-device-loss-detection](metal-device-loss-detection.md)
 - 確かめ方: `grep -n 'fn check_not_lost' crates/contract/src/backend_metal.rs`、`grep -c 'self.check_not_lost()' crates/contract/src/backend_metal.rs`（20）
+
+## 今の値の補い（base 78b65718）
+
+記録時点の表と既存の節は書き換えない。
+
+- feature `graphics` の描画先の作成の 2 つ（`create_offscreen_target`・`create_offscreen_target_with_depth`）も、ロストの後は、幅・高さを照らす前に `check_not_lost` の `DeviceLost` を返す。所在と試験は [metal-offscreen-checks](metal-offscreen-checks.md)（TASK-382）
+- 確かめ方: `grep -c 'self.check_not_lost()' crates/contract/src/backend_metal.rs`（30）
