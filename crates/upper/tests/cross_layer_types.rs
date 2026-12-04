@@ -49,7 +49,7 @@ fn free_all(d: &dyn Device, bufs: Vec<Buffer>) {
     }
 }
 
-/// 4 つの入口を device の形で順に呼ぶ。
+/// 4 つの入口を device の形で順に呼ぶ。どの入口の入力も、16 バイトの buffer にちょうど収まる要素数。
 fn call_all(
     exec: &Exec<'_>,
     opt_in: Option<OptIn>,
@@ -69,7 +69,7 @@ fn call_all(
     );
     let su32 = exec.subgroup_sum_u32(
         opt_in,
-        8,
+        4,
         SubgroupSumU32Operands::Device {
             x: next(),
             out: next(),
@@ -77,7 +77,7 @@ fn call_all(
     );
     let sf32 = exec.subgroup_sum_f32(
         opt_in,
-        8,
+        4,
         SubgroupSumF32Operands::Device {
             x: next(),
             out: next(),
@@ -85,7 +85,7 @@ fn call_all(
     );
     let add = exec.atomic_add(
         opt_in,
-        8,
+        4,
         1,
         AtomicAddOperands::Device {
             x: next(),
@@ -134,30 +134,31 @@ fn upper_buffers_pass_to_exec_device_operands() {
     free_all(d, bufs);
 }
 
+/// 呼び出しごとの上書き。
+fn over(allow_gpu_emulated: bool, allow_cpu: bool) -> Option<OptIn> {
+    Some(OptIn {
+        allow_gpu_emulated,
+        allow_cpu,
+    })
+}
+
 #[test]
 fn override_call_returns_contract_error_type() {
     let dev = stub();
     let d: &dyn Device = &dev;
     let exec = Exec::deny_by_default(d);
     let mut bufs = alloc_all(d);
-    let opt_in = Some(OptIn {
-        allow_gpu_emulated: false,
-        allow_cpu: true,
-    });
 
-    let results = call_all(&exec, opt_in, &mut bufs);
-    // `f16_fma` は `Route::Cpu` で上の層の buffer に計算し、ほかの 3 つは入口の名前の `Unsupported` を返す。
-    let names = ["subgroup_sum_u32", "subgroup_sum_f32", "atomic_add"];
-    let [f16, rest @ ..] = results;
-    let f16: Result<Outcome, ContractError> = f16;
-    match f16 {
-        Ok(Outcome::Ran { report }) => {
-            assert_eq!(report.route, Some(Route::Cpu));
-            assert_eq!(report, exec.query_route(OpId::F16Fma, opt_in).unwrap());
-        }
-        other => panic!("unexpected: {other:?}"),
-    }
-    for (r, name) in rest.into_iter().zip(names) {
+    // `Route::GpuEmulated` に届く印では、4 つの入口とも入口の名前の `Unsupported` を契約の型で返す。
+    let results = call_all(&exec, over(true, false), &mut bufs);
+    let names = [
+        "f16_fma",
+        "subgroup_sum_u32",
+        "subgroup_sum_f32",
+        "atomic_add",
+    ];
+    for (r, name) in results.into_iter().zip(names) {
+        let r: Result<Outcome, ContractError> = r;
         assert!(
             matches!(r, Err(ContractError::Unsupported { op, .. }) if op == name),
             "{name}"
@@ -166,10 +167,61 @@ fn override_call_returns_contract_error_type() {
     for (i, b) in bufs.iter().enumerate() {
         assert_eq!(b.handle().size(), LEN);
         assert_eq!(b.handle().usage(), BufferUsage::STORAGE);
-        // 書き換わるのは `f16_fma` の出力（4 つ目）だけで、値は加数（3 つ目）と同じになる
-        // （積が加数の最下位の桁の半分より小さい）。
-        let fill = if i == 3 { 3 } else { i as u8 + 1 };
-        assert_eq!(read(d, b), vec![fill; LEN as usize], "buffer {i}");
+        assert_eq!(read(d, b), vec![i as u8 + 1; LEN as usize], "buffer {i}");
+    }
+    free_all(d, bufs);
+}
+
+/// 上の層の buffer の `fill` を 4 個の f32 と読んで、`atomic_add`（m = 1）の host の形で足した値。
+fn host_sum_of_four(exec: &Exec<'_>, fill: u8) -> f32 {
+    let mut out = [0.0f32];
+    let x = [f32::from_le_bytes([fill; 4]); 4];
+    let operands = AtomicAddOperands::Host {
+        x: &x,
+        out: &mut out,
+    };
+    let r = exec.atomic_add(over(false, true), 4, 1, operands);
+    assert!(matches!(r, Ok(Outcome::Ran { .. })), "{r:?}");
+    out[0]
+}
+
+#[test]
+fn cpu_route_writes_results_into_upper_buffers() {
+    // BUILD-60
+    let dev = stub();
+    let d: &dyn Device = &dev;
+    let exec = Exec::deny_by_default(d);
+    let mut bufs = alloc_all(d);
+    let opt_in = over(false, true);
+
+    let results = call_all(&exec, opt_in, &mut bufs);
+    let ops = [
+        OpId::F16Fma,
+        OpId::SubgroupSumU32,
+        OpId::SubgroupSumF32,
+        OpId::AtomicAdd,
+    ];
+    for (r, op) in results.into_iter().zip(ops) {
+        match r {
+            Ok(Outcome::Ran { report }) => {
+                assert_eq!(report.route, Some(Route::Cpu), "{op:?}");
+                assert_eq!(report, exec.query_route(op, opt_in).unwrap());
+            }
+            other => panic!("{op:?}: {other:?}"),
+        }
+    }
+    // 書き換わるのは 4 つの出力だけ。`f16_fma` は全体、ほかの 3 つは先頭の 1 要素（4 バイト）。
+    let mut expected: Vec<Vec<u8>> = (1..=BUFFERS).map(|i| vec![i as u8; LEN as usize]).collect();
+    // 積が加数の最下位の桁の半分より小さいので、加数（3 つ目）と同じになる。
+    expected[3].fill(3);
+    // 0x0505_0505 の 4 個の和は 0x1414_1414。
+    expected[5][..4].fill(0x14);
+    expected[7][..4].copy_from_slice(&host_sum_of_four(&exec, 7).to_le_bytes());
+    expected[9][..4].copy_from_slice(&host_sum_of_four(&exec, 9).to_le_bytes());
+    for (i, (b, want)) in bufs.iter().zip(&expected).enumerate() {
+        assert_eq!(b.handle().size(), LEN);
+        assert_eq!(b.handle().usage(), BufferUsage::STORAGE);
+        assert_eq!(read(d, b), *want, "buffer {i}");
     }
     free_all(d, bufs);
 }

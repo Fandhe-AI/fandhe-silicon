@@ -88,13 +88,13 @@ make profile-test-count-check    profile-test-count-check: all profiles passed
 | 完了の条件の確かめ（2/2）の (7) | `make verify` の `test result:` は 221 行、2234 passed・0 failed・7 ignored → 223 行、2258 passed・0 failed・7 ignored。`cross_layer_types` は 4 passed; 0 failed; 0 ignored のまま | `make verify > <ログ> 2>&1`、`grep -c '^test result:' <ログ>`、`grep '^test result:' <ログ> \| awk '{p+=$4; f+=$6; i+=$8} END{print p,f,i}'` |
 | 完了の条件の確かめ（2/2）の (6) の `record:` | `rs_files=9 direct_deps=3` → `rs_files=10 direct_deps=3` | `make upper-layer-check \| grep '^record:'` |
 
-## 下-2 の `f16_fma` の計算の補い（TASK-260 の 3/4）
+## 下-2 の計算の補い（TASK-260 の 3/4・4/4）
 
-1/2 の表の `override_call_returns_contract_error_type` の行は、その時点の値で、書き換えていない。今は次を照らす。下-2 の動きは [exec-device-cpu-route.md](exec-device-cpu-route.md)。
+1/2 の表の 4 つの入口の `n` と `override_call_returns_contract_error_type` の行、試験の件数は、それぞれの時点の値で、書き換えていない。今は次のとおり。下-2 の動きは [exec-device-cpu-route.md](exec-device-cpu-route.md)。
 
-| 入口 | 期待 |
-| ---- | ---- |
-| `f16_fma` | `Ok(Outcome::Ran { report })` で経路は `Route::Cpu`、`report` は `query_route` の報告と等しい |
-| `subgroup_sum_u32`・`subgroup_sum_f32`・`atomic_add` | 入口の名前の `Err(ContractError::Unsupported { .. })` |
+`n` は、`f16_fma` が 8、ほかの 3 つの入口が 4 で、どれも 16 バイトの buffer にちょうど収まる。試験は 5 本。
 
-呼んだ後に中身が変わる buffer は `f16_fma` の出力だけで、値は加数の buffer と同じになる。ほかの 9 個は埋めた値のまま。
+| 試験 | 今の入力 | 今の期待 |
+| ---- | -------- | -------- |
+| `override_call_returns_contract_error_type` | 上書き `Some(OptIn { allow_gpu_emulated: true, allow_cpu: false })` で 4 つの入口を呼ぶ | 4 つとも入口の名前の `Err(ContractError::Unsupported { .. })`。10 個の buffer は大きさ 16・用途 `STORAGE` で、中身は埋めた値のまま |
+| `cpu_route_writes_results_into_upper_buffers` | 上書き `Some(OptIn { allow_gpu_emulated: false, allow_cpu: true })` で 4 つの入口を呼ぶ | 4 つとも `Ok(Outcome::Ran { report })` で経路は `Route::Cpu`、`report` は `query_route` の報告と等しい。中身が変わるのは 4 つの出力の buffer だけで、`f16_fma` は 16 バイト、ほかの 3 つは先頭の 4 バイト |

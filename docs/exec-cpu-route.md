@@ -1150,7 +1150,7 @@ grep -n forbid crates/exec/src/lib.rs
 
 ### `atomic_add` の host の形の動き
 
-TASK-932 の 1/4 の節の「判定の順」の下の「列の中身は読まず、出力に書かない」は、device の形については今も当たる。host の形で段 1〜3 を通り、経路が `Route::Cpu` に決まった呼び出しは `out` に書き、`Ok(Outcome::Ran { report })` を返す。device の形で経路が `Route::Cpu` に決まった呼び出しは `Err(ContractError::Unsupported { op: "atomic_add", .. })` を返し、出力に書かない。
+TASK-932 の 1/4 の節の「判定の順」の下の「列の中身は読まず、出力に書かない」は、device の形については TASK-932 の 4/4 の時点でも当たる（今の動きは「device の形の 4 つの入口の補い（TASK-260）」の節）。host の形で段 1〜3 を通り、経路が `Route::Cpu` に決まった呼び出しは `out` に書き、`Ok(Outcome::Ran { report })` を返す。device の形で経路が `Route::Cpu` に決まった呼び出しは `Err(ContractError::Unsupported { op: "atomic_add", .. })` を返し、出力に書かない。
 
 ### device の形の `atomic_add`
 
@@ -1177,8 +1177,13 @@ TASK-932 の 1/4 の節の「判定の順」の下の「列の中身は読まず
 
 「段の表（TASK-932）」の 4/4 の行は、Issue が #6062、PR が #7990。
 
-## device の形の `f16_fma` の補い（TASK-260）
+## device の形の 4 つの入口の補い（TASK-260）
 
-上の節の、device の形で経路が `Route::Cpu` に決まる `f16_fma` が `Err(ContractError::Unsupported { .. })` を返すという記述と、`device_operands.rs` の `cpu_route_with_device_operands_is_unsupported_and_leaves_buffers` は、それぞれの時点の値で、書き換えていない。
-今は buffer を読み出して計算し、`out` に書き戻して `Ok(Outcome::Ran { report })` を返す。試験は `cpu_route_f16_fma_with_device_operands_writes_only_the_output` に置き換わった。所在と動きは [exec-device-cpu-route.md](exec-device-cpu-route.md)。
-`subgroup_sum_u32`・`subgroup_sum_f32`・`atomic_add` の device の形は変わらない。
+上の節の、device の形で経路が `Route::Cpu` に決まる 4 つの入口が `Err(ContractError::Unsupported { .. })` を返すという記述と、`device_operands.rs` の試験の名前・期待は、それぞれの時点の値で、書き換えていない。
+今は 4 つの入口とも、buffer を読み出して計算し、`out` に書き戻して `Ok(Outcome::Ran { report })` を返す。所在と動きは [exec-device-cpu-route.md](exec-device-cpu-route.md)。`device_operands.rs` の試験は次のとおり置き換わった。
+
+| 入口 | 今の試験 |
+| ---- | -------- |
+| `f16_fma` | `cpu_route_f16_fma_with_device_operands_writes_only_the_output` |
+| `subgroup_sum_u32`・`subgroup_sum_f32` | `cpu_route_subgroup_sums_with_device_operands_write_only_the_output` |
+| `atomic_add` | `cpu_route_atomic_add_with_device_operands_writes_only_the_output` |

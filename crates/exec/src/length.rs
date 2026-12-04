@@ -75,7 +75,8 @@ pub(crate) fn check_lengths(
 }
 
 /// subgroup の総和の出力の数（`n` を 256 で割って切り上げた数）を返す。
-/// `required_bytes` と、subgroup の 2 つの入口の host の形の `out` の長さの照合が使う。
+/// `required_bytes` と、subgroup の 2 つの入口の host の形の `out` の長さの照合と、
+/// 同じ 2 つの入口の device の形の出力の列（`device_cpu`。feature `native-blocking-wait`）が使う。
 pub(crate) fn subgroup_output_len(n: u64) -> u64 {
     n.div_ceil(SUM_BLOCK_ELEMS)
 }
