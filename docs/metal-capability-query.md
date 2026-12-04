@@ -149,3 +149,13 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
 ## 今の値の補い（base c5c2151）
 
 `feature:SURFACE` は 8 行の表の外の 1 行の表 `METAL_SURFACE_TABLE` で答え、`Unsupported`・`NotSupported`・根拠なしを返す。詳しくは `docs/capability-query-list.md` の「Metal の表示先の鍵の行（2/4）」。
+
+## 今の値の補い（base ebafd36d）
+
+記録時点の表と既存の節は書き換えない。以下は base `ebafd36d` に Vulkan 専用の機能の行を足した後の今の値（TASK-1226。[metal-vulkan-only-feature-query](metal-vulkan-only-feature-query.md)）。
+
+| 表の行 | 前の値 → 今の値 | 測ったコマンド |
+| ------ | --------------- | -------------- |
+| 「所在」の表と「能力の表と問合せ（1/3）」の「表は次の 8 行」 | 8 行 → 11 行（`FEATURE_VULKAN_EXTERNAL_MEMORY_WIN32`・`FEATURE_VULKAN_EXTERNAL_MEMORY_DMA_BUF`・`FEATURE_VULKAN_GOOGLE_DISPLAY_TIMING` の 3 行を足した。規則は `MetalRule::NoApi`） | `grep -n 'static METAL_FEATURE_TABLE' crates/contract/src/backend_metal.rs` |
+| 同じ節の 2 つの表の `NoApi` の行と、`no_api_row_returns_no_api` の行 | 根拠 `RuntimeApi` → 根拠なし | `grep -n -A 4 'MetalRule::NoApi =>' crates/contract/src/backend_metal.rs` |
+| 「device の要る試験（2/3）」の `selected_features_return_the_expected_values` と `capture_failure_gives_s0_and_not_unsupported` | `FEATURE_VULKAN_EXTERNAL_MEMORY_FD` の期待が `Unsupported`・`NoApi`・`RuntimeApi` → `Unsupported`・`NoApi`・根拠なし | `grep -n -A 4 'const NO_API' crates/contract/tests/backend_metal_capability.rs` |

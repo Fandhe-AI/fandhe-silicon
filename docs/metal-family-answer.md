@@ -176,3 +176,7 @@ $ gh run view 45012167343 --job 137176645060 --log | grep -oE 'test backend_meta
 | 1/3 | GPU family の問いの答えの差し込みと能力の表の値の試験を足す | #3812 |
 | 2/3 | GPU family の問いの答えを差し替えた device の要る試験を ignore 付きで足す | #3813 |
 | 3/3 | 完了の条件の確かめ | #3814 |
+
+## 今の値の補い（base ebafd36d）
+
+`FEATURE_VULKAN_EXTERNAL_MEMORY_FD` の値は、どの `c` でも `Unsupported`・`NoApi`・根拠なし（前は根拠 `RuntimeApi`）。`a_no_above_the_ceiling_gives_the_table_value_and_not_s0` と `a_no_above_the_ceiling_gives_the_table_values_over_the_device` の期待も同じ値に直した。family の 7 行の値は変わらない（TASK-1226。[metal-vulkan-only-feature-query](metal-vulkan-only-feature-query.md)）。

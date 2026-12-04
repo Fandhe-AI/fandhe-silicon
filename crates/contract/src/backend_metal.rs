@@ -72,6 +72,9 @@
 //! 駆動は `submit`・`submit_many`・`poll`・`poll_ex`・`wait_blocking`・`allocate` の中で行い、待ちのスレッドは持たない。
 //! device の `Drop` は、開いている記録先の記録を投入せずに捨て、投入済みの列を全部待ってから、残りの完了の callback を呼び、欄を解放する（TASK-189 のポインタ）。
 //! `Device::destroy` を上書きし、完了の callback を `Lost` で呼び切ってから投入済みの列を全部待ち、`fault-injection` のビルドではロストの通知を `Destroyed` で 1 回呼んでから解放する（TASK-189 のポインタ）。
+//! 能力の表の Vulkan 専用の 4 機能（`FEATURE_VULKAN_EXTERNAL_MEMORY_FD`・`FEATURE_VULKAN_EXTERNAL_MEMORY_WIN32`・
+//! `FEATURE_VULKAN_EXTERNAL_MEMORY_DMA_BUF`・`FEATURE_VULKAN_GOOGLE_DISPLAY_TIMING`）の行は、捕捉した値を読まずに
+//! `Unsupported`・`NoApi`・根拠なしを返す（TASK-1226 のポインタ）。
 //! feature `artifact-inspection` のビルドでは `Device::artifact_hooks()` が `ArtifactHooks` の実装（binary archive の書き出しと読み込み、metallib からのパイプラインの生成）を返す（TASK-492 のポインタ）。
 
 use std::cell::RefCell;
@@ -97,7 +100,9 @@ use fandhe_silicon_core::execution::{
 use fandhe_silicon_core::feature_key::{
     FEATURE_EXPERIMENTAL_COOPERATIVE_MATRIX, FEATURE_MAPPABLE_PRIMARY_BUFFERS, FEATURE_SHADER_F16,
     FEATURE_SHADER_FLOAT32_ATOMIC, FEATURE_SUBGROUP, FEATURE_SUBGROUP_BARRIER, FEATURE_SURFACE,
-    FEATURE_TEXTURE_COMPRESSION_ASTC_HDR, FEATURE_VULKAN_EXTERNAL_MEMORY_FD,
+    FEATURE_TEXTURE_COMPRESSION_ASTC_HDR, FEATURE_VULKAN_EXTERNAL_MEMORY_DMA_BUF,
+    FEATURE_VULKAN_EXTERNAL_MEMORY_FD, FEATURE_VULKAN_EXTERNAL_MEMORY_WIN32,
+    FEATURE_VULKAN_GOOGLE_DISPLAY_TIMING,
 };
 use fandhe_silicon_core::hash::sha256_u64;
 use fandhe_silicon_core::memory::{
@@ -4119,10 +4124,8 @@ enum MetalRule {
         below: NotMet,
         without_apple: NotMet,
     },
-    /// `Unsupported`・`NoApi`（根拠は `evidence`）。捕捉した値を読まない。
-    NoApi {
-        evidence: Option<CapabilityEvidence>,
-    },
+    /// `Unsupported`・`NoApi`・根拠なし。捕捉した値を読まない。
+    NoApi,
     /// `Unsupported`・`NotSupported`（根拠は `evidence`）。捕捉した値を読まない。
     NotSupported {
         evidence: Option<CapabilityEvidence>,
@@ -4131,7 +4134,7 @@ enum MetalRule {
 
 /// Metal の能力の表。行の無い鍵は `UNLISTED_FEATURE_QUERY` になる。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-static METAL_FEATURE_TABLE: [FeatureRow<MetalRule>; 8] = [
+static METAL_FEATURE_TABLE: [FeatureRow<MetalRule>; 11] = [
     FeatureRow {
         feature: FEATURE_EXPERIMENTAL_COOPERATIVE_MATRIX,
         rule: MetalRule::AppleFamily {
@@ -4197,9 +4200,22 @@ static METAL_FEATURE_TABLE: [FeatureRow<MetalRule>; 8] = [
     },
     FeatureRow {
         feature: FEATURE_VULKAN_EXTERNAL_MEMORY_FD,
-        rule: MetalRule::NoApi {
-            evidence: Some(CapabilityEvidence::RuntimeApi),
-        },
+        rule: MetalRule::NoApi,
+        source: "Metal API reference",
+    },
+    FeatureRow {
+        feature: FEATURE_VULKAN_EXTERNAL_MEMORY_WIN32,
+        rule: MetalRule::NoApi,
+        source: "Metal API reference",
+    },
+    FeatureRow {
+        feature: FEATURE_VULKAN_EXTERNAL_MEMORY_DMA_BUF,
+        rule: MetalRule::NoApi,
+        source: "Metal API reference",
+    },
+    FeatureRow {
+        feature: FEATURE_VULKAN_GOOGLE_DISPLAY_TIMING,
+        rule: MetalRule::NoApi,
         source: "Metal API reference",
     },
 ];
@@ -4235,10 +4251,10 @@ fn not_met(v: NotMet) -> CapabilityQuery {
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn metal_evaluate(rule: &MetalRule, snapshot: Option<&MetalCapabilitySnapshot>) -> CapabilityQuery {
     match *rule {
-        MetalRule::NoApi { evidence } => CapabilityQuery {
+        MetalRule::NoApi => CapabilityQuery {
             level: CapabilityLevel::Unsupported,
             unsupported_reason: Some(UnsupportedReason::NoApi),
-            evidence,
+            evidence: None,
         },
         MetalRule::NotSupported { evidence } => CapabilityQuery {
             level: CapabilityLevel::Unsupported,
@@ -4381,7 +4397,7 @@ mod capability_tests {
             let q = metal_capability_of(s.as_ref(), FEATURE_VULKAN_EXTERNAL_MEMORY_FD);
             assert_eq!(q.level, CapabilityLevel::Unsupported);
             assert_eq!(q.unsupported_reason, Some(UnsupportedReason::NoApi));
-            assert_eq!(q.evidence, Some(CapabilityEvidence::RuntimeApi));
+            assert_eq!(q.evidence, None);
         }
     }
 
@@ -4566,7 +4582,7 @@ mod family_answer_tests {
                 CapabilityQuery {
                     level: CapabilityLevel::Unsupported,
                     unsupported_reason: Some(UnsupportedReason::NoApi),
-                    evidence: Some(CapabilityEvidence::RuntimeApi),
+                    evidence: None,
                 }
             );
         }
@@ -4582,6 +4598,95 @@ mod family_answer_tests {
             .collect();
         let expected: Vec<FeatureId> = EXPECTED.iter().map(|(feature, _)| *feature).collect();
         assert_eq!(family_rows, expected);
+    }
+}
+
+/// Vulkan 専用の 4 機能の行の試験（TASK-1226。どの OS でも流れる）。
+#[cfg(test)]
+mod vulkan_only_feature_tests {
+    use super::*;
+    use fandhe_silicon_core::capability::KeyList;
+
+    const VULKAN_ONLY_KEYS: [FeatureId; 4] = [
+        FEATURE_VULKAN_EXTERNAL_MEMORY_FD,
+        FEATURE_VULKAN_EXTERNAL_MEMORY_WIN32,
+        FEATURE_VULKAN_EXTERNAL_MEMORY_DMA_BUF,
+        FEATURE_VULKAN_GOOGLE_DISPLAY_TIMING,
+    ];
+
+    /// 4 つの鍵の期待の値。`imp` の device の要る試験も使う。
+    pub(super) const EXPECTED: CapabilityQuery = CapabilityQuery {
+        level: CapabilityLevel::Unsupported,
+        unsupported_reason: Some(UnsupportedReason::NoApi),
+        evidence: None,
+    };
+
+    /// 捕捉の値 11 個: 捕捉の失敗・Apple の family なし・世代 1〜9。
+    fn captures() -> Vec<Option<MetalCapabilitySnapshot>> {
+        let mut all = vec![None, Some(MetalCapabilitySnapshot { apple_family: None })];
+        all.extend((1..=9).map(|g| {
+            Some(MetalCapabilitySnapshot {
+                apple_family: Some(g),
+            })
+        }));
+        all
+    }
+
+    /// `NoApi` の規則の行は、4 つの鍵に 1 つずつで、ほかの鍵に無い。
+    #[test]
+    fn the_no_api_rows_are_the_four_keys() {
+        let rows: Vec<FeatureId> = METAL_FEATURE_TABLE
+            .iter()
+            .filter(|row| row.rule == MetalRule::NoApi)
+            .map(|row| row.feature)
+            .collect();
+        assert_eq!(rows, VULKAN_ONLY_KEYS);
+        for key in VULKAN_ONLY_KEYS {
+            let count = METAL_FEATURE_TABLE
+                .iter()
+                .filter(|row| row.feature == key)
+                .count();
+            assert_eq!(count, 1, "{key:?}");
+        }
+    }
+
+    /// 4 つの鍵は、捕捉の失敗を含むどの捕捉の値でも `Unsupported`・`NoApi`・根拠なしを返す。
+    #[test]
+    fn the_four_keys_are_no_api_without_evidence_for_every_capture() {
+        for key in VULKAN_ONLY_KEYS {
+            for s in captures() {
+                assert_eq!(
+                    metal_capability_of(s.as_ref(), key),
+                    EXPECTED,
+                    "{key:?} {s:?}"
+                );
+            }
+        }
+    }
+
+    /// 4 つの鍵の一覧の中で、`NoApi` を返す鍵は Vulkan 専用の 4 つだけ。
+    #[test]
+    fn only_the_four_keys_are_no_api_for_every_capture() {
+        for s in captures() {
+            let mut no_api = Vec::new();
+            for list in [
+                KeyList::Features,
+                KeyList::Downlevel,
+                KeyList::Limits,
+                KeyList::TextureFormats,
+            ] {
+                for &key in list.keys() {
+                    let q = metal_capability_of(s.as_ref(), key);
+                    if q.unsupported_reason == Some(UnsupportedReason::NoApi) {
+                        no_api.push(key);
+                    }
+                }
+            }
+            assert_eq!(no_api.len(), VULKAN_ONLY_KEYS.len(), "{s:?} {no_api:?}");
+            for key in VULKAN_ONLY_KEYS {
+                assert!(no_api.contains(&key), "{key:?} {s:?}");
+            }
+        }
     }
 }
 
@@ -13213,7 +13318,6 @@ mod imp {
     mod capability_device_tests {
         //! 能力の判定の材料の捕捉と、捕捉の失敗の差し込みの確かめ（TASK-173 のポインタ）。
         use super::*;
-        use fandhe_silicon_core::capability::CapabilityEvidence;
         use fandhe_silicon_core::capability_table::UNLISTED_FEATURE_QUERY;
         use fandhe_silicon_core::error::UnsupportedReason;
         use fandhe_silicon_core::feature_key::{
@@ -13254,7 +13358,7 @@ mod imp {
                 CapabilityQuery {
                     level: CapabilityLevel::Unsupported,
                     unsupported_reason: Some(UnsupportedReason::NoApi),
-                    evidence: Some(CapabilityEvidence::RuntimeApi),
+                    evidence: None,
                 }
             );
             assert_eq!(
@@ -13279,7 +13383,6 @@ mod imp {
         //! `supportsFamily` の答えを `NO` に差し替えた device の能力の問合せの確かめ（TASK-185 のポインタ）。
         use super::super::family_answer_tests::EXPECTED;
         use super::*;
-        use fandhe_silicon_core::capability::CapabilityEvidence;
         use fandhe_silicon_core::error::UnsupportedReason;
         use fandhe_silicon_core::feature_key::FEATURE_VULKAN_EXTERNAL_MEMORY_FD;
 
@@ -13321,7 +13424,7 @@ mod imp {
                     CapabilityQuery {
                         level: CapabilityLevel::Unsupported,
                         unsupported_reason: Some(UnsupportedReason::NoApi),
-                        evidence: Some(CapabilityEvidence::RuntimeApi),
+                        evidence: None,
                     }
                 );
             }
@@ -13333,7 +13436,7 @@ mod imp {
         #[test]
         #[ignore = "touches the Metal device; run only in a dedicated device session"]
         fn an_answered_no_gives_unsupported_for_the_create_texture_key() {
-            use fandhe_silicon_core::capability::API_DEVICE_CREATE_TEXTURE;
+            use fandhe_silicon_core::capability::{API_DEVICE_CREATE_TEXTURE, CapabilityEvidence};
             use fandhe_silicon_core::texture::{TextureDimension, TextureExtent, TextureUsage};
             let device = device_answering_no_above(0);
             let want = CapabilityQuery {
@@ -13405,6 +13508,77 @@ mod imp {
                 assert_eq!(capture_failed.query_ex(feature), failed, "{feature:?}");
                 assert_eq!(both.query_ex(feature), failed, "{feature:?}");
             }
+        }
+    }
+
+    #[cfg(test)]
+    mod vulkan_only_feature_device_tests {
+        //! Vulkan 専用の 4 機能の問合せの値の device の要る確かめ（TASK-1226 のポインタ）。
+        use super::super::vulkan_only_feature_tests::EXPECTED;
+        use super::*;
+        use fandhe_silicon_core::feature_key::{
+            FEATURE_VULKAN_EXTERNAL_MEMORY_DMA_BUF, FEATURE_VULKAN_EXTERNAL_MEMORY_FD,
+            FEATURE_VULKAN_EXTERNAL_MEMORY_WIN32, FEATURE_VULKAN_GOOGLE_DISPLAY_TIMING,
+        };
+
+        /// `ComputeOnly`（feature `graphics` があれば `Graphics` も）で開いた device の `query_ex` が `EXPECTED` で、
+        /// `query` が `Unsupported`。プロファイルごとに値を 1 行で標準出力に出す。
+        fn assert_no_api_over_the_device(key: FeatureId) {
+            let mut profiles = vec![Profile::ComputeOnly];
+            if cfg!(feature = "graphics") {
+                profiles.push(Profile::Graphics);
+            }
+            for profile in profiles {
+                let device = MetalDeviceProvider::request(DeviceRequest {
+                    backend: BackendKind::Metal,
+                    profile,
+                    ownership: DeviceOwnership::ProductIndependent,
+                })
+                .expect("request");
+                let q = device.query_ex(key);
+                println!(
+                    "query: profile={profile:?} feature={} level={:?} reason={:?} evidence={:?}",
+                    key.0, q.level, q.unsupported_reason, q.evidence
+                );
+                assert_eq!(q, EXPECTED, "{profile:?} {key:?}");
+                assert_eq!(
+                    device.query(key),
+                    CapabilityLevel::Unsupported,
+                    "{profile:?} {key:?}"
+                );
+            }
+        }
+
+        // COVF-136
+        /// `FEATURE_VULKAN_EXTERNAL_MEMORY_FD` は、開いた device で `Unsupported`・`NoApi`・根拠なし。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn external_memory_fd_is_no_api_over_the_device() {
+            assert_no_api_over_the_device(FEATURE_VULKAN_EXTERNAL_MEMORY_FD);
+        }
+
+        // COVF-140
+        /// `FEATURE_VULKAN_EXTERNAL_MEMORY_WIN32` は、開いた device で `Unsupported`・`NoApi`・根拠なし。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn external_memory_win32_is_no_api_over_the_device() {
+            assert_no_api_over_the_device(FEATURE_VULKAN_EXTERNAL_MEMORY_WIN32);
+        }
+
+        // COVF-178
+        /// `FEATURE_VULKAN_EXTERNAL_MEMORY_DMA_BUF` は、開いた device で `Unsupported`・`NoApi`・根拠なし。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn external_memory_dma_buf_is_no_api_over_the_device() {
+            assert_no_api_over_the_device(FEATURE_VULKAN_EXTERNAL_MEMORY_DMA_BUF);
+        }
+
+        // COVF-179
+        /// `FEATURE_VULKAN_GOOGLE_DISPLAY_TIMING` は、開いた device で `Unsupported`・`NoApi`・根拠なし。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn google_display_timing_is_no_api_over_the_device() {
+            assert_no_api_over_the_device(FEATURE_VULKAN_GOOGLE_DISPLAY_TIMING);
         }
     }
 
