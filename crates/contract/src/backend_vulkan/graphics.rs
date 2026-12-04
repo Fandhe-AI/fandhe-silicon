@@ -25,7 +25,7 @@ use fandhe_silicon_core::graphics::{
 use fandhe_silicon_core::memory::BufferHandle;
 use fandhe_silicon_core::render_target::RenderTargetHandle;
 
-use super::{BACKEND, Buffers, VulkanDevice, remove_issued, unsupported};
+use super::{BACKEND, Buffers, MemoryTable, VulkanDevice, remove_issued, unsupported};
 use checked::CheckedTargets;
 
 /// 描画先の作成が読む、`open_device` が 1 回だけ捕捉した値。
@@ -38,8 +38,6 @@ pub(super) struct TargetContext {
     pub(super) physical: vk::PhysicalDevice,
     /// `maxFramebufferWidth`・`maxFramebufferHeight`。
     pub(super) max_framebuffer: (u32, u32),
-    /// メモリのヒープの大きさ。添字は `VkMemoryType::heapIndex`。
-    pub(super) heap_sizes: Vec<u64>,
 }
 
 /// 1 つの描画先の native の資源。解放は `destroy_raw_target` だけが行う。
@@ -253,49 +251,6 @@ mod checked {
     }
 }
 
-/// 描画先のメモリ型が持ってはいけない性質。有効にしていない機能の型と、この用途で使えない型を除く。
-const EXCLUDED_MEMORY_PROPERTIES: vk::MemoryPropertyFlags = vk::MemoryPropertyFlags::from_raw(
-    vk::MemoryPropertyFlags::PROTECTED.as_raw()
-        | vk::MemoryPropertyFlags::LAZILY_ALLOCATED.as_raw()
-        | vk::MemoryPropertyFlags::DEVICE_COHERENT_AMD.as_raw()
-        | vk::MemoryPropertyFlags::DEVICE_UNCACHED_AMD.as_raw(),
-);
-
-/// メモリ型を選ぶ材料。どれも `open_device` が捕捉した値。
-#[derive(Clone, Copy)]
-struct TargetMemory<'a> {
-    types: &'a [vk::MemoryType],
-    heap_sizes: &'a [u64],
-    /// 1 回の `vkAllocateMemory` の上限。
-    max_allocation_size: u64,
-}
-
-impl TargetMemory<'_> {
-    /// 要る大きさとメモリ型のビットから、`DEVICE_LOCAL` の最初のメモリ型の添字を返す。無ければ `None`。
-    ///
-    /// 要る大きさが 1 回の確保の上限を超えるとき、またはその型のヒープの大きさを超えるときも選ばない。
-    fn select(self, required_size: u64, type_bits: u32) -> Option<u32> {
-        if required_size > self.max_allocation_size {
-            return None;
-        }
-        self.types
-            .iter()
-            .enumerate()
-            .take(32)
-            .find(|(i, t)| {
-                type_bits & (1_u32 << i) != 0
-                    && t.property_flags
-                        .contains(vk::MemoryPropertyFlags::DEVICE_LOCAL)
-                    && !t.property_flags.intersects(EXCLUDED_MEMORY_PROPERTIES)
-                    && usize::try_from(t.heap_index)
-                        .ok()
-                        .and_then(|heap| self.heap_sizes.get(heap))
-                        .is_some_and(|size| required_size <= *size)
-            })
-            .and_then(|(i, _)| u32::try_from(i).ok())
-    }
-}
-
 /// 描画先の作成と解放が使う下位の呼び出し。実物は `VulkanTargetCalls`、試験は記録するだけの値。
 ///
 /// 作成の 5 つは `create_raw_target` だけが、解放の 3 つは `release_target_parts` だけが呼ぶ。
@@ -354,14 +309,18 @@ fn destroy_raw_target(calls: &impl TargetCalls, raw: RawTarget) {
 /// `vkAllocateMemory` を呼ばずに `AllocationFailed`。
 fn create_raw_target(
     calls: &impl TargetCalls,
-    memory: TargetMemory<'_>,
+    memory: MemoryTable<'_>,
     spec: &TargetSpec,
 ) -> Result<RawTarget, ContractError> {
     let image = calls
         .create_image(spec)
         .map_err(|e| spec.failure("create_image", e))?;
     let requirements = calls.memory_requirements(image);
-    let Some(index) = memory.select(requirements.size, requirements.memory_type_bits) else {
+    let Ok(index) = memory.select(
+        vk::MemoryPropertyFlags::DEVICE_LOCAL,
+        requirements.size,
+        requirements.memory_type_bits,
+    ) else {
         release_target_parts(calls, image, None, None);
         return Err(spec.exhausted());
     };
@@ -399,7 +358,7 @@ fn create_raw_target(
 /// その描画先の `AllocationFailed` になる。
 fn create_raw_targets(
     calls: &impl TargetCalls,
-    memory: TargetMemory<'_>,
+    memory: MemoryTable<'_>,
     targets: &CheckedTargets,
     mut admit: impl FnMut(usize) -> bool,
 ) -> Result<Vec<RawTarget>, ContractError> {
@@ -452,7 +411,7 @@ fn check_target_request<'a, C: TargetCalls>(
 /// もう 1 回メモリを確保してよいかを答える。バッファの表の錠の中で呼ぶ。
 fn create_and_register(
     calls: &impl TargetCalls,
-    memory: TargetMemory<'_>,
+    memory: MemoryTable<'_>,
     targets: &CheckedTargets,
     buffers: &mut Buffers,
     generation: u64,
@@ -566,7 +525,7 @@ impl TargetCalls for VulkanTargetCalls<'_> {
             .push_next(&mut dedicated);
         // SAFETY: `device` は生きている device。`info` と `dedicated` は呼び出しの間だけ生きる局所の値で、`pNext` は
         // `VkMemoryDedicatedAllocateInfo`（1.1 core。実効の版は 1.3 以上）の 1 つだけ。その `image` はこの device から作った、
-        // メモリを結び付けていない image で、`size` はその要るメモリの大きさそのもの。メモリ型の添字は `TargetMemory::select` が
+        // メモリを結び付けていない image で、`size` はその要るメモリの大きさそのもの。メモリ型の添字は `MemoryTable::select` が
         // 選んだもので、1 回の確保の上限とその型のヒープの大きさの両方が `size` 以上あり、有効にしていない機能
         // （`protectedMemory`・`deviceCoherentMemory`）の型ではない。生きている確保の数（`maxMemoryAllocationCount`）は、
         // `create_raw_targets` が描画先ごとに呼び出し側の `admit` に照らしてから呼ぶ。
@@ -667,16 +626,11 @@ impl VulkanDevice {
                 Ok(())
             },
         )?;
-        let memory = TargetMemory {
-            types: &self.memory_types,
-            heap_sizes: &self.graphics.heap_sizes,
-            max_allocation_size: self.max_memory_allocation_size,
-        };
         let mut buffers = self.lock();
         let generation = self.current_generation();
         let ids = create_and_register(
             calls,
-            memory,
+            self.memory_table(),
             &checked,
             &mut buffers,
             generation,
@@ -1010,13 +964,6 @@ mod tests {
         }
     }
 
-    fn memory_type(flags: vk::MemoryPropertyFlags, heap_index: u32) -> vk::MemoryType {
-        vk::MemoryType {
-            property_flags: flags,
-            heap_index,
-        }
-    }
-
     /// 呼び出しを順に記録する `TargetCalls`。作る資源には 1 からの番号を振る。
     #[derive(Default)]
     struct Recorder {
@@ -1131,7 +1078,7 @@ mod tests {
             heap_index: 0,
         },
     ];
-    const MEMORY: TargetMemory<'static> = TargetMemory {
+    const MEMORY: MemoryTable<'static> = MemoryTable {
         types: &TYPES,
         heap_sizes: &[1024],
         max_allocation_size: 1024,
@@ -1153,7 +1100,6 @@ mod tests {
             version_supported,
             physical: vk::PhysicalDevice::null(),
             max_framebuffer: (MAX, MAX),
-            heap_sizes: Vec::new(),
         }
     }
 
@@ -1297,48 +1243,6 @@ mod tests {
                 Err(unsupported(OP))
             );
         }
-    }
-
-    #[test]
-    fn select_takes_the_first_plain_device_local_type() {
-        let local = vk::MemoryPropertyFlags::DEVICE_LOCAL;
-        let types = [
-            memory_type(vk::MemoryPropertyFlags::HOST_VISIBLE, 0),
-            memory_type(local | vk::MemoryPropertyFlags::PROTECTED, 0),
-            memory_type(local | vk::MemoryPropertyFlags::LAZILY_ALLOCATED, 0),
-            memory_type(local | vk::MemoryPropertyFlags::DEVICE_COHERENT_AMD, 0),
-            memory_type(local | vk::MemoryPropertyFlags::DEVICE_UNCACHED_AMD, 0),
-            memory_type(local, 0),
-            memory_type(local | vk::MemoryPropertyFlags::HOST_VISIBLE, 0),
-        ];
-        let memory = TargetMemory {
-            types: &types,
-            heap_sizes: &[100],
-            max_allocation_size: 100,
-        };
-        assert_eq!(memory.select(100, ALL_TYPES), Some(5));
-        assert_eq!(memory.select(100, 1 << 6), Some(6));
-        assert_eq!(memory.select(100, 0b01_1111), None);
-    }
-
-    #[test]
-    fn select_respects_the_allocation_limit_and_the_heap_size() {
-        let local = vk::MemoryPropertyFlags::DEVICE_LOCAL;
-        let types = [
-            memory_type(local, 0),
-            memory_type(local, 1),
-            memory_type(local, 9),
-        ];
-        let memory = TargetMemory {
-            types: &types,
-            heap_sizes: &[10, 20],
-            max_allocation_size: 15,
-        };
-        assert_eq!(memory.select(10, ALL_TYPES), Some(0));
-        assert_eq!(memory.select(11, ALL_TYPES), Some(1));
-        assert_eq!(memory.select(15, ALL_TYPES), Some(1));
-        assert_eq!(memory.select(16, ALL_TYPES), None);
-        assert_eq!(memory.select(11, 0b101), None);
     }
 
     #[test]
