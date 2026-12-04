@@ -74,6 +74,10 @@ name = "backend_cuda_completion_failures"
 required-features = ["backend-cuda", "fault-injection", "native-blocking-wait"]
 
 [[test]]
+name = "backend_cuda_decision_policies"
+required-features = ["backend-cuda"]
+
+[[test]]
 name = "backend_cuda_destroy"
 required-features = ["backend-cuda"]
 
@@ -212,6 +216,10 @@ required-features = ["backend-metal", "graphics"]
 [[test]]
 name = "backend_metal_poll_lost"
 required-features = ["backend-metal", "native-blocking-wait", "fault-injection"]
+
+[[test]]
+name = "backend_metal_render_pipeline"
+required-features = ["backend-metal", "graphics", "fault-injection"]
 
 [[test]]
 name = "backend_metal_request"

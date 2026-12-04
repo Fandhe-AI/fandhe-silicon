@@ -1176,3 +1176,9 @@ TASK-932 の 1/4 の節の「判定の順」の下の「列の中身は読まず
 ### 段の表（TASK-932）の 4/4 の行
 
 「段の表（TASK-932）」の 4/4 の行は、Issue が #6062、PR が #7990。
+
+## device の形の `f16_fma` の補い（TASK-260）
+
+上の節の、device の形で経路が `Route::Cpu` に決まる `f16_fma` が `Err(ContractError::Unsupported { .. })` を返すという記述と、`device_operands.rs` の `cpu_route_with_device_operands_is_unsupported_and_leaves_buffers` は、それぞれの時点の値で、書き換えていない。
+今は buffer を読み出して計算し、`out` に書き戻して `Ok(Outcome::Ran { report })` を返す。試験は `cpu_route_f16_fma_with_device_operands_writes_only_the_output` に置き換わった。所在と動きは [exec-device-cpu-route.md](exec-device-cpu-route.md)。
+`subgroup_sum_u32`・`subgroup_sum_f32`・`atomic_add` の device の形は変わらない。

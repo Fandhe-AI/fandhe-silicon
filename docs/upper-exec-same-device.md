@@ -290,3 +290,12 @@ origin/main のコミット `7dcbd25`、`docs/spec` の gitlink は `c7887a1` �
 | 「今の値の補い（base dbbb5c0）」の `make upper-layer-check` の `record:` | `rs_files=10` → `rs_files=13`（`direct_deps=3 forbid=yes unsafe_total=0 chip_deps=0 chip_paths=0 other_deps=0` のまま） | `make upper-layer-check \| grep '^record:'` |
 | 「今の値の補い（base 55fd9c1）」の `measure_pkgs`・`measure_contract_pkgs` | 4・1 → 6・2（`measure_forbidden=0` のまま） | `make upper-layer-check \| grep '^record:'` |
 | 2/3 のコマンド 12〜14 の行数 | 2・3・1 → 3・5・1 | `cargo tree --locked --offline --target all --manifest-path measure/Cargo.toml --workspace --all-features -e features,normal,build \| grep -cE 'test-support\|fault-injection'` とその `-e features,normal,build,dev` 版、`grep -c 'name = "fandhe-silicon-contract"' measure/Cargo.lock` |
+
+## CPU の経路の試験の補い（TASK-260 の 3/4）
+
+上の節の `exec_failure_does_not_change_upper_submit` の上書きの値と、試験の件数は、それぞれの時点の値で、書き換えていない。今は次のとおり。下-2 の動きは [exec-device-cpu-route.md](exec-device-cpu-route.md)。
+
+| 試験 | 今の入力 | 今の期待 |
+| ---- | -------- | -------- |
+| `exec_failure_does_not_change_upper_submit` | 上書き `Some(OptIn { allow_gpu_emulated: true, allow_cpu: false })`（`Route::GpuEmulated` に決まる） | `Err(ContractError::Unsupported { op: "f16_fma", backend: BackendKind::Metal })`、記録の列 2 は変わらない。buffer の中身は埋めた値のまま |
+| `exec_cpu_route_writes_upper_buffer_between_upper_calls` | 上書き `Some(OptIn { allow_gpu_emulated: false, allow_cpu: true })`（`Route::Cpu` に決まる） | `Ok(Outcome::Ran { report })`、出力の buffer だけが変わる。`submit`・`wait_blocking` は `Ok`、記録は列 2 と同じ |

@@ -11,7 +11,7 @@ use fandhe_silicon_core::device::Device;
 use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::feature_key::FEATURE_SHADER_F16;
 use fandhe_silicon_core::memory::BufferUsage;
-use fandhe_silicon_exec::{Exec, F16FmaOperands, OpId, OptIn, Outcome};
+use fandhe_silicon_exec::{Exec, F16FmaOperands, OpId, OptIn, Outcome, Route};
 use fandhe_silicon_upper::{Buffer, SubmitId, UpperDevice};
 
 const LEN: u64 = 16;
@@ -119,9 +119,10 @@ fn exec_failure_does_not_change_upper_submit() {
 
     let queue = upper.queue();
     let enc = queue.create_command_encoder();
+    // `Route::GpuEmulated` に決まる印。下-2 の本体が無く `Unsupported` が返る。
     let over = Some(OptIn {
-        allow_gpu_emulated: false,
-        allow_cpu: true,
+        allow_gpu_emulated: true,
+        allow_cpu: false,
     });
     let mut it = bufs.iter_mut().map(Buffer::handle_mut);
     let mut next = || it.next().unwrap();
@@ -148,10 +149,77 @@ fn exec_failure_does_not_change_upper_submit() {
             ..
         })
     ));
-    for b in &bufs {
+    for (i, b) in bufs.iter().enumerate() {
         assert_eq!(b.handle().size(), LEN);
         assert_eq!(b.handle().usage(), BufferUsage::STORAGE);
-        assert_eq!(read(d, b).len(), LEN as usize);
+        assert_eq!(read(d, b), vec![i as u8 + 1; LEN as usize]);
+    }
+
+    let calls = rec.calls();
+    let Call::Submit { token: Some(t), .. } = calls[2] else {
+        panic!("unexpected call: {:?}", calls[2]);
+    };
+    assert_eq!(
+        calls,
+        vec![
+            Call::CreateEncoder,
+            Call::QueryEx {
+                feature: FEATURE_SHADER_F16
+            },
+            Call::Submit {
+                wait_len: 0,
+                token: Some(t)
+            },
+            Call::WaitBlocking {
+                token: t,
+                timeout: None
+            },
+            Call::GpuTiming { token: t },
+        ]
+    );
+    assert_no_other_queue_calls(&calls);
+    free_all(d, bufs);
+}
+
+#[test]
+fn exec_cpu_route_writes_upper_buffer_between_upper_calls() {
+    let rec = Recorder::new(Overrides::default());
+    let d: &dyn Device = &rec;
+    let upper = UpperDevice::new(d);
+    let exec = Exec::deny_by_default(d);
+    let mut bufs: Vec<Buffer> = (1..=4).map(|i| alloc(d, i)).collect();
+
+    let queue = upper.queue();
+    let enc = queue.create_command_encoder();
+    // `Route::Cpu` に決まる印。下-2 が上の層の buffer を読み出し、host で計算して書き戻す（TASK-260）。
+    let over = Some(OptIn {
+        allow_gpu_emulated: false,
+        allow_cpu: true,
+    });
+    let mut it = bufs.iter_mut().map(Buffer::handle_mut);
+    let mut next = || it.next().unwrap();
+    let r = exec.f16_fma(
+        over,
+        8,
+        F16FmaOperands::Device {
+            a: next(),
+            b: next(),
+            c: next(),
+            out: next(),
+        },
+    );
+    let buf = enc.begin_compute_pass().end().finish();
+    let id: SubmitId = queue.submit(buf).unwrap();
+    assert_eq!(queue.wait_blocking(id, None), Ok(()));
+    let _ = queue.gpu_timing(id);
+
+    let Ok(Outcome::Ran { report }) = r else {
+        panic!("unexpected outcome: {r:?}");
+    };
+    assert_eq!(report.route, Some(Route::Cpu));
+    // 入力は変わらず、出力は加数と同じ値になる（積が加数の最下位の桁の半分より小さい）。
+    for (b, fill) in bufs.iter().zip([1u8, 2, 3, 3]) {
+        assert_eq!(read(d, b), vec![fill; LEN as usize]);
     }
 
     let calls = rec.calls();

@@ -22,6 +22,27 @@ pub enum F16FmaOperands<'a> {
         out: &'a mut [u16],
     },
     /// device の buffer で渡す形。欄は排他の借用なので同じ buffer を 2 欄に渡せない。
+    ///
+    /// どの欄も buffer の先頭から使う。経路が `Route::Cpu` のときは、`a`・`b`・`c` を読み出し `out` に書き込むので、
+    /// 背後実装が `download_blocking`・`upload` に求める用途が要る。
+    ///
+    /// ```
+    /// use fandhe_silicon_core::memory::BufferHandle;
+    /// use fandhe_silicon_exec::F16FmaOperands;
+    /// fn f(a: &mut BufferHandle, b: &mut BufferHandle, c: &mut BufferHandle, out: &mut BufferHandle) {
+    ///     let _ = F16FmaOperands::Device { a: &mut *a, b: &mut *b, c: &mut *c, out: &mut *out };
+    /// }
+    /// ```
+    ///
+    /// 同じ buffer を入力と出力に渡すとコンパイルが通らない:
+    ///
+    /// ```compile_fail,E0499
+    /// use fandhe_silicon_core::memory::BufferHandle;
+    /// use fandhe_silicon_exec::F16FmaOperands;
+    /// fn f(a: &mut BufferHandle, b: &mut BufferHandle, c: &mut BufferHandle) {
+    ///     let _ = F16FmaOperands::Device { a: &mut *a, b: &mut *b, c: &mut *c, out: &mut *a };
+    /// }
+    /// ```
     #[cfg(feature = "native-blocking-wait")]
     Device {
         /// 乗数の buffer。
