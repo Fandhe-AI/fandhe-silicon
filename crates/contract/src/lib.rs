@@ -94,3 +94,13 @@ mod cuda_cudac_flow_device_tests;
     not(target_arch = "wasm32")
 ))]
 mod cuda_cache_check_device_tests;
+
+// CUDA C のカーネルを NVRTC で直接コンパイルした PTX の再現（直列と 4 プロセス並行）を測る device の要る試験とその純粋な部品（TASK-536 のポインタ）。
+#[cfg(all(
+    test,
+    feature = "backend-cuda",
+    feature = "native-blocking-wait",
+    feature = "test-support",
+    not(target_arch = "wasm32")
+))]
+mod cuda_ptx_reproduce_device_tests;

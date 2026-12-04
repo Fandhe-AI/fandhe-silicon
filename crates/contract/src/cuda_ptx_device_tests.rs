@@ -12,11 +12,11 @@ use fandhe_silicon_core::parity::case_inputs::CaseOutput;
 use fandhe_silicon_core::parity::topk::TopKEntry;
 
 /// GEMM の入口名。
-const GEMM_ENTRY: &str = "gemm_main";
+pub(super) const GEMM_ENTRY: &str = "gemm_main";
 /// 要素ごとの Relu の入口名。
-const RELU_ENTRY: &str = "elementwise_relu_main";
+pub(super) const RELU_ENTRY: &str = "elementwise_relu_main";
 /// 部分 Top-k の入口名。
-const TOPK_ENTRY: &str = "topk_partial_main";
+pub(super) const TOPK_ENTRY: &str = "topk_partial_main";
 
 /// GEMM の block の一辺のスレッド数。
 const GEMM_TILE: u32 = 8;
@@ -26,19 +26,20 @@ const RELU_THREADS: u32 = 64;
 const SENTINEL_SLOT: u32 = u32::MAX;
 
 /// NVRTC に渡すオプション。
-const NVRTC_OPTIONS: [&str; 2] = ["--gpu-architecture=compute_121", "--frandom-seed=0x5eed"];
+pub(super) const NVRTC_OPTIONS: [&str; 2] =
+    ["--gpu-architecture=compute_121", "--frandom-seed=0x5eed"];
 /// PTX の見出しのうち、ツールキットの版を載せる行の頭。
 const RELEASE_PREFIX: &str = "// Cuda compilation tools, release ";
 
 /// `c (m×n) = a (m×k) * b (k×n)`。各要素は 0 から `k` の昇順に `fmaf` で積む。引数の順は slot 0〜5。
-const GEMM_SOURCE: &str = "extern \"C\" __global__ void gemm_main(const float* a, const float* b, float* c, unsigned int m, unsigned int k, unsigned int n) { unsigned int col = blockIdx.x * blockDim.x + threadIdx.x; unsigned int row = blockIdx.y * blockDim.y + threadIdx.y; if (row < m && col < n) { float acc = 0.0f; for (unsigned int p = 0; p < k; ++p) { acc = fmaf(a[row * k + p], b[p * n + col], acc); } c[row * n + col] = acc; } }";
+pub(super) const GEMM_SOURCE: &str = "extern \"C\" __global__ void gemm_main(const float* a, const float* b, float* c, unsigned int m, unsigned int k, unsigned int n) { unsigned int col = blockIdx.x * blockDim.x + threadIdx.x; unsigned int row = blockIdx.y * blockDim.y + threadIdx.y; if (row < m && col < n) { float acc = 0.0f; for (unsigned int p = 0; p < k; ++p) { acc = fmaf(a[row * k + p], b[p * n + col], acc); } c[row * n + col] = acc; } }";
 
 /// `output[i]` は `input[i] > 0` ならその値、それ以外は `+0.0`。引数の順は slot 0〜2。
-const RELU_SOURCE: &str = "extern \"C\" __global__ void elementwise_relu_main(const float* input, float* output, unsigned int length) { unsigned int i = blockIdx.x * blockDim.x + threadIdx.x; if (i < length) { float x = input[i]; output[i] = x > 0.0f ? x : 0.0f; } }";
+pub(super) const RELU_SOURCE: &str = "extern \"C\" __global__ void elementwise_relu_main(const float* input, float* output, unsigned int length) { unsigned int i = blockIdx.x * blockDim.x + threadIdx.x; if (i < length) { float x = input[i]; output[i] = x > 0.0f ? x : 0.0f; } }";
 
 /// 1 スレッドで、有限のスコアを全順序の降順・同点はスロットの昇順に `k` 件選ぶ。足りない枠はスロット `0xffffffff`。
 /// 引数の順は slot 0〜4。
-const TOPK_SOURCE: &str = "__device__ unsigned int order_key(float x) { unsigned int u = __float_as_uint(x); return (u & 0x80000000u) ? ~u : (u | 0x80000000u); } __device__ bool finite_bits(float x) { return (__float_as_uint(x) & 0x7f800000u) != 0x7f800000u; } extern \"C\" __global__ void topk_partial_main(const float* scores, unsigned int* out_indices, float* out_scores, unsigned int n, unsigned int k) { if (blockIdx.x != 0 || threadIdx.x != 0) { return; } bool have_prev = false; unsigned int prev_key = 0; unsigned int prev_slot = 0; for (unsigned int r = 0; r < k; ++r) { bool found = false; unsigned int best_key = 0; unsigned int best_slot = 0; for (unsigned int i = 0; i < n; ++i) { float x = scores[i]; if (!finite_bits(x)) { continue; } unsigned int key = order_key(x); bool after = !have_prev || key < prev_key || (key == prev_key && i > prev_slot); if (!after) { continue; } if (!found || key > best_key || (key == best_key && i < best_slot)) { found = true; best_key = key; best_slot = i; } } if (found) { out_indices[r] = best_slot; out_scores[r] = scores[best_slot]; have_prev = true; prev_key = best_key; prev_slot = best_slot; } else { out_indices[r] = 0xffffffffu; out_scores[r] = 0.0f; } } }";
+pub(super) const TOPK_SOURCE: &str = "__device__ unsigned int order_key(float x) { unsigned int u = __float_as_uint(x); return (u & 0x80000000u) ? ~u : (u | 0x80000000u); } __device__ bool finite_bits(float x) { return (__float_as_uint(x) & 0x7f800000u) != 0x7f800000u; } extern \"C\" __global__ void topk_partial_main(const float* scores, unsigned int* out_indices, float* out_scores, unsigned int n, unsigned int k) { if (blockIdx.x != 0 || threadIdx.x != 0) { return; } bool have_prev = false; unsigned int prev_key = 0; unsigned int prev_slot = 0; for (unsigned int r = 0; r < k; ++r) { bool found = false; unsigned int best_key = 0; unsigned int best_slot = 0; for (unsigned int i = 0; i < n; ++i) { float x = scores[i]; if (!finite_bits(x)) { continue; } unsigned int key = order_key(x); bool after = !have_prev || key < prev_key || (key == prev_key && i > prev_slot); if (!after) { continue; } if (!found || key > best_key || (key == best_key && i < best_slot)) { found = true; best_key = key; best_slot = i; } } if (found) { out_indices[r] = best_slot; out_scores[r] = scores[best_slot]; have_prev = true; prev_key = best_key; prev_slot = best_slot; } else { out_indices[r] = 0xffffffffu; out_scores[r] = 0.0f; } } }";
 
 /// 部品の失敗。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -141,7 +142,7 @@ fn topk_entries(slots: &[u32], scores: &[f32], len: usize) -> Result<Vec<TopKEnt
 }
 
 /// PTX の見出しから、ツールキットの版の行の版（`release ` の後から最初の `,` の前まで）を取り出す。無ければ `None`。
-fn nvrtc_release(ptx: &str) -> Option<&str> {
+pub(super) fn nvrtc_release(ptx: &str) -> Option<&str> {
     ptx.lines()
         .find_map(|line| line.strip_prefix(RELEASE_PREFIX))
         .and_then(|rest| rest.split(',').next())
@@ -164,7 +165,7 @@ fn output_bytes(output: &CaseOutput) -> Vec<u8> {
     }
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(super) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
