@@ -2,7 +2,7 @@
 //!
 //! 契約の crate の単体試験のビルドの中にだけ置く。Metal の背後実装の投入の門は単体試験のビルドで開くので、
 //! 投入を通す試験はこの置き場で流す。純粋な部分（一覧の 1 行の引き当て・入口の受け取り・ソースの照合・
-//! 起動の形・入力と CPU の参照）はどの OS でも流れる。device の部分は macOS で `native-blocking-wait` を
+//! 起動の形）はどの OS でも流れる。加算の第 2 項・CPU の参照・判定は `dispatch_flow_cases` にある。device の部分は macOS で `native-blocking-wait` を
 //! 有効にしたビルドの `device` module にあり、`#[ignore]` 付きで専用の実機の回でだけ流す。
 //! 実行時に受けるソースは device を作る前に一覧の sha256 で照合し、エラーは固定の英語の文言で、
 //! 値・パス・入口名・ソースを含めない。
@@ -14,8 +14,7 @@ use std::path::Path;
 
 use fandhe_silicon_core::execution::{FunctionConstant, FunctionConstantValue};
 use fandhe_silicon_core::hash::sha256_bytes;
-use fandhe_silicon_core::parity::cpu_reference::{ReferenceError, reference_gemm_f32};
-use fandhe_silicon_core::parity::gemm_inputs::{GemmGateRow, GemmInputsF32, SplitMix64};
+use fandhe_silicon_core::parity::gemm_inputs::{GemmGateRow, GemmInputsF32};
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::dispatch_call_probe::ExpectedDispatch;
@@ -32,9 +31,6 @@ const PLAIN_GEMM_ENV: &str = "FANDHE_SILICON_GEMM_PLAIN_ENTRY";
 const ADD_ENV: &str = "FANDHE_SILICON_ADD_ENTRY";
 /// Relu の入口名を受ける環境変数の名前。
 const RELU_ENV: &str = "FANDHE_SILICON_RELU_ENTRY";
-
-/// 加算の第 2 項を作る擬似乱数の seed。
-const ADDEND_SEED: u64 = 0x5EED_0A11_0000_0001;
 
 /// 一覧のファイルの大きさの上限（バイト）。
 const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
@@ -145,8 +141,6 @@ enum FlowError {
     SizeOverflow,
     /// 列の長さが合わない。
     LengthMismatch,
-    /// 領域を確保できない。
-    AllocationFailed,
     /// カーネルの役割が段・行の要る役割と合わない。
     RoleMismatch(Role),
 }
@@ -175,7 +169,6 @@ impl fmt::Display for FlowError {
             FlowError::UnsupportedRow => f.write_str("unsupported shape"),
             FlowError::SizeOverflow => f.write_str("size overflow"),
             FlowError::LengthMismatch => f.write_str("length mismatch"),
-            FlowError::AllocationFailed => f.write_str("allocation failed"),
             FlowError::RoleMismatch(r) => write!(f, "{}: kernel role does not match", r.label()),
         }
     }
@@ -619,61 +612,6 @@ fn with_reversed_constants(mut shape: DispatchShape) -> DispatchShape {
     shape
 }
 
-/// 加算の第 2 項（M×N）。固定の seed の擬似乱数で作る。
-fn addend(row: GemmGateRow) -> Result<Vec<f32>, FlowError> {
-    let len = row
-        .m()
-        .checked_mul(row.n())
-        .ok_or(FlowError::SizeOverflow)?;
-    let mut v = Vec::new();
-    v.try_reserve_exact(len)
-        .map_err(|_| FlowError::AllocationFailed)?;
-    let mut rng = SplitMix64::new(ADDEND_SEED);
-    for _ in 0..len {
-        v.push(rng.next_signed_unit_f32());
-    }
-    Ok(v)
-}
-
-/// 加算の CPU の参照。
-fn reference_add(gemm: &[f32], addend: &[f32]) -> Result<Vec<f32>, FlowError> {
-    if gemm.len() != addend.len() {
-        return Err(FlowError::LengthMismatch);
-    }
-    Ok(gemm.iter().zip(addend).map(|(g, a)| g + a).collect())
-}
-
-/// Relu の CPU の参照。`x > 0` ならそのまま、そうでなければ `+0.0`（`-0.0` と NaN も `+0.0`）。
-fn reference_relu(x: &[f32]) -> Vec<f32> {
-    x.iter().map(|&v| if v > 0.0 { v } else { 0.0 }).collect()
-}
-
-/// 3 段の CPU の参照。
-#[derive(Debug, Clone, PartialEq)]
-struct FlowReference {
-    gemm: Vec<f32>,
-    add: Vec<f32>,
-    relu: Vec<f32>,
-}
-
-/// 3 段の CPU の参照を作る。
-fn reference(
-    row: GemmGateRow,
-    inputs: &GemmInputsF32,
-    addend: &[f32],
-) -> Result<FlowReference, FlowError> {
-    let gemm = reference_gemm_f32(inputs.a(), inputs.b(), row.m(), row.k(), row.n()).map_err(
-        |e| match e {
-            ReferenceError::AllocationFailed => FlowError::AllocationFailed,
-            ReferenceError::SizeOverflow => FlowError::SizeOverflow,
-            _ => FlowError::LengthMismatch,
-        },
-    )?;
-    let add = reference_add(&gemm, addend)?;
-    let relu = reference_relu(&add);
-    Ok(FlowReference { gemm, add, relu })
-}
-
 /// カーネルの役割が、段の要る役割と合うか確かめる（device に触る前の検査）。
 fn check_role(kernel: &FlowKernel, expected: Role) -> Result<(), FlowError> {
     if kernel.role == expected {
@@ -705,22 +643,6 @@ fn check_gemm_input_lengths(row: GemmGateRow, inputs: &GemmInputsF32) -> Result<
     Ok(())
 }
 
-/// 2 つの列の要素ごとの差の絶対値の最大。NaN を含めば無限大。長さが違えば `None`。
-fn max_abs_diff(a: &[f32], b: &[f32]) -> Option<f32> {
-    if a.len() != b.len() {
-        return None;
-    }
-    let mut max = 0.0f32;
-    for (x, y) in a.iter().zip(b) {
-        let d = (x - y).abs();
-        if d.is_nan() {
-            return Some(f32::INFINITY);
-        }
-        max = max.max(d);
-    }
-    Some(max)
-}
-
 /// device に投入して待ち、出力を読む部分と、それを使う `#[ignore]` 付きの試験。
 #[cfg(all(target_os = "macos", feature = "native-blocking-wait"))]
 mod device {
@@ -728,22 +650,24 @@ mod device {
     use fandhe_silicon_core::device::Device;
     use fandhe_silicon_core::execution::PipelineInput;
     use fandhe_silicon_core::parity::gemm_inputs::{GemmGateRow, GemmInputsF32, generate_f32};
-    use fandhe_silicon_core::parity::tolerance::{T1, compare_f32};
     use fandhe_silicon_core::test_frame::{
         Declaration, Label, MachineCombination, RunResult, RunSetting, Subject, Verdict,
         judge_and_export,
     };
 
     use super::{
-        DispatchShape, FlowError, FlowKernel, FlowKernels, FlowReference, Role, add_shape, addend,
+        DispatchShape, FlowError, FlowKernel, FlowKernels, Role, add_shape,
         check_gemm_input_lengths, check_gemm_role, check_role, flow_dispatches, gemm_shape,
-        max_abs_diff, reference, relu_shape, with_reversed_constants,
+        relu_shape, with_reversed_constants,
     };
     use crate::backend_metal::MetalDeviceProvider;
     use crate::dispatch_call_probe::{CallProbe, ExpectedDispatch};
     use crate::dispatch_flow::{
-        self, FLOW_SHARED_BUFFERS, FlowOutputs, RunError, StageKernel, StageLaunch, error_kind,
-        output_line, run_gemm_add_relu,
+        self, FLOW_SHARED_BUFFERS, RunError, StageKernel, StageLaunch, error_kind,
+        run_gemm_add_relu,
+    };
+    use crate::dispatch_flow_cases::{
+        FlowOutputs, addend, flow_reference, flow_verdict, stage_verdict,
     };
 
     /// 確保の前の検査の失敗を、フローの失敗の形に写す。
@@ -751,7 +675,6 @@ mod device {
         let kind = match e {
             FlowError::SizeOverflow => "size-overflow",
             FlowError::LengthMismatch => "length-mismatch",
-            FlowError::AllocationFailed => "allocation-failed",
             FlowError::RoleMismatch(_) => "role-mismatch",
             _ => "invalid-flow",
         };
@@ -854,19 +777,22 @@ mod device {
         assert_eq!(outcome.label(), &Label::Ok);
     }
 
-    fn print_line(row: GemmGateRow, stage: &str, reference: &[f32], actual: &[f32], v: Verdict) {
-        let diff = max_abs_diff(reference, actual);
-        println!(
-            "shape={row:?} stage={stage} len={} max_abs_diff={diff:?} verdict={v:?}",
-            reference.len()
-        );
+    /// 行の入力と第 2 項から、3 段の CPU の参照を作る。
+    fn reference(row: GemmGateRow, inputs: &GemmInputsF32, second: &[f32]) -> FlowOutputs {
+        flow_reference(inputs.a(), inputs.b(), row.m(), row.k(), row.n(), second)
+            .expect("reference")
+    }
+
+    /// GEMM だけの出力が CPU の参照と一致したときだけ `Match`。
+    fn gemm_verdict(row: GemmGateRow, expected: &FlowOutputs, out: &[f32]) -> Verdict {
+        stage_verdict(&format!("shape={row:?} stage=gemm"), &expected.gemm, out)
     }
 
     fn gemm_case(test_id: &str, behavior: &str, row: GemmGateRow) {
         let kernels = kernels_for(row);
         let inputs = generate_f32(row).expect("inputs");
-        let second = addend(row).expect("addend");
-        let expected = reference(row, &inputs, &second).expect("reference");
+        let second = addend(row.m() * row.n()).expect("addend");
+        let expected = reference(row, &inputs, &second);
         let shape = gemm_shape(row).expect("shape");
         judge(&subject(test_id, behavior), || {
             let device = match open_device() {
@@ -883,21 +809,15 @@ mod device {
                     return Verdict::Mismatch;
                 }
             };
-            let Ok(cmp) = compare_f32(&expected.gemm, &out, T1) else {
-                println!("compare failed: length");
-                return Verdict::Mismatch;
-            };
-            let v = Verdict::from(&cmp);
-            print_line(row, "gemm", &expected.gemm, &out, v);
-            v
+            gemm_verdict(row, &expected, &out)
         });
     }
 
     fn flow_case(test_id: &str, behavior: &str, row: GemmGateRow) {
         let kernels = kernels_for(row);
         let inputs = generate_f32(row).expect("inputs");
-        let second = addend(row).expect("addend");
-        let expected = reference(row, &inputs, &second).expect("reference");
+        let second = addend(row.m() * row.n()).expect("addend");
+        let expected = reference(row, &inputs, &second);
         judge(&subject(test_id, behavior), || {
             let device = match open_device() {
                 Ok(d) => d,
@@ -906,44 +826,26 @@ mod device {
                     return Verdict::Mismatch;
                 }
             };
-            flow_verdict(&*device, row, &kernels, &inputs, &second, &expected)
+            run_and_judge(&*device, row, &kernels, &inputs, &second, &expected)
         });
     }
 
     /// 3 段を流し、どの段も CPU の参照と一致したときだけ `Match`。
-    fn flow_verdict(
+    fn run_and_judge(
         device: &dyn Device,
         row: GemmGateRow,
         kernels: &FlowKernels,
         inputs: &GemmInputsF32,
         second: &[f32],
-        expected: &FlowReference,
+        expected: &FlowOutputs,
     ) -> Verdict {
-        let out = match run_flow(device, row, kernels, inputs, second) {
-            Ok(o) => o,
+        match run_flow(device, row, kernels, inputs, second) {
+            Ok(out) => flow_verdict(row.name(), expected, &out),
             Err(e) => {
                 println!("{e}");
-                return Verdict::Mismatch;
-            }
-        };
-        let mut all = Verdict::Match;
-        for (name, want, got) in [
-            ("gemm", &expected.gemm, &out.gemm),
-            ("add", &expected.add, &out.add),
-            ("relu", &expected.relu, &out.relu),
-        ] {
-            let v = match compare_f32(want, got, T1) {
-                Ok(cmp) => Verdict::from(&cmp),
-                Err(_) => Verdict::Mismatch,
-            };
-            print_line(row, name, want, got, v);
-            let tag = format!("flow=a shape={} stage={name}", row.name());
-            println!("{}", output_line(&tag, got.iter().map(|x| x.to_bits())));
-            if v != Verdict::Match {
-                all = Verdict::Mismatch;
+                Verdict::Mismatch
             }
         }
-        all
     }
 
     /// 控えを付けた Metal の device。失敗は固定の文言で標準出力に出す。
@@ -968,14 +870,14 @@ mod device {
     fn flow_calls_case(test_id: &str, behavior: &str, row: GemmGateRow) {
         let kernels = kernels_for(row);
         let inputs = generate_f32(row).expect("inputs");
-        let second = addend(row).expect("addend");
-        let expected = reference(row, &inputs, &second).expect("reference");
+        let second = addend(row.m() * row.n()).expect("addend");
+        let expected = reference(row, &inputs, &second);
         let want = flow_dispatches(row).expect("dispatches");
         judge(&subject(test_id, behavior), || {
             let Some(probe) = open_probe() else {
                 return Verdict::Mismatch;
             };
-            let v = flow_verdict(&probe, row, &kernels, &inputs, &second, &expected);
+            let v = run_and_judge(&probe, row, &kernels, &inputs, &second, &expected);
             probe.finish(v, FLOW_SHARED_BUFFERS, &want)
         });
     }
@@ -984,8 +886,8 @@ mod device {
     fn reversed_constants_case(test_id: &str, behavior: &str, row: GemmGateRow) {
         let kernels = kernels_for(row);
         let inputs = generate_f32(row).expect("inputs");
-        let second = addend(row).expect("addend");
-        let expected = reference(row, &inputs, &second).expect("reference");
+        let second = addend(row.m() * row.n()).expect("addend");
+        let expected = reference(row, &inputs, &second);
         let shape = with_reversed_constants(gemm_shape(row).expect("shape"));
         let want = [ExpectedDispatch {
             bindings: 3,
@@ -1002,11 +904,7 @@ mod device {
                     return Verdict::Mismatch;
                 }
             };
-            let v = match compare_f32(&expected.gemm, &out, T1) {
-                Ok(cmp) => Verdict::from(&cmp),
-                Err(_) => Verdict::Mismatch,
-            };
-            print_line(row, "gemm", &expected.gemm, &out, v);
+            let v = gemm_verdict(row, &expected, &out);
             probe.finish(v, 0, &want)
         });
     }
@@ -1313,54 +1211,6 @@ mod pure_tests {
             (reversed.groups, reversed.threads, &reversed.layout),
             (shape.groups, shape.threads, &shape.layout)
         );
-    }
-
-    #[test]
-    fn addend_is_deterministic_with_the_gemm_output_length() {
-        for row in FLOW_ROWS {
-            let a = addend(row).expect("addend");
-            assert_eq!(a.len(), row.m() * row.n());
-        }
-        let mut rng = SplitMix64::new(ADDEND_SEED);
-        let a = addend(GemmGateRow::Odd37x41x53).expect("addend");
-        assert_eq!(a, addend(GemmGateRow::Odd37x41x53).expect("again"));
-        assert_eq!(a[0].to_bits(), rng.next_signed_unit_f32().to_bits());
-        assert_eq!(a[1].to_bits(), rng.next_signed_unit_f32().to_bits());
-    }
-
-    #[test]
-    fn reference_add_and_relu_follow_the_formulas() {
-        let g = [1.0f32, -2.0, 0.5, 0.0];
-        let b = [0.5f32, 1.0, -0.5, 0.0];
-        assert_eq!(
-            reference_add(&g, &b).expect("add"),
-            vec![1.5, -1.0, 0.0, 0.0]
-        );
-        assert_eq!(
-            reference_add(&g, &b[..3]).unwrap_err(),
-            FlowError::LengthMismatch
-        );
-        let r = reference_relu(&[-1.0, 0.0, -0.0, 2.5, f32::NAN]);
-        assert_eq!(r[0].to_bits(), 0.0f32.to_bits());
-        assert_eq!(r[1].to_bits(), 0.0f32.to_bits());
-        assert_eq!(r[2].to_bits(), 0.0f32.to_bits());
-        assert_eq!(r[3], 2.5);
-        assert_eq!(r[4].to_bits(), 0.0f32.to_bits());
-    }
-
-    #[test]
-    fn flow_reference_chains_the_three_stages() {
-        let row = GemmGateRow::Odd37x41x53;
-        let inputs = generate_f32(row).expect("inputs");
-        let second = addend(row).expect("addend");
-        let r = reference(row, &inputs, &second).expect("reference");
-        assert_eq!(r.gemm.len(), row.m() * row.n());
-        assert_eq!(r.add, reference_add(&r.gemm, &second).expect("add"));
-        assert_eq!(r.relu, reference_relu(&r.add));
-        assert_eq!(max_abs_diff(&r.relu, &r.relu), Some(0.0));
-        assert_eq!(max_abs_diff(&[1.0, 2.0], &[1.5, 0.0]), Some(2.0));
-        assert_eq!(max_abs_diff(&[1.0], &[f32::NAN]), Some(f32::INFINITY));
-        assert_eq!(max_abs_diff(&[1.0], &[1.0, 2.0]), None);
     }
 
     #[test]

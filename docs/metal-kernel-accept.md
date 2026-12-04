@@ -108,7 +108,7 @@ GEMM と GEMM→加算→Relu の device の要る試験と、その純粋な部
 | ---- | ---- |
 | ファイル | `crates/contract/src/metal_flow_device_tests.rs` |
 | 宣言 | `crates/contract/src/lib.rs` の `#[cfg(all(test, feature = "backend-metal", feature = "test-support"))] mod metal_flow_device_tests;`（`pub` にしない） |
-| 純粋な部分 | 宣言の cfg のまま、どの OS でも流れる。一覧の 1 行の引き当て・入口の受け取り・ソースの照合・起動の形・入力と CPU の参照を持つ。module は `pure_tests` |
+| 純粋な部分 | 宣言の cfg のまま、どの OS でも流れる。一覧の 1 行の引き当て・入口の受け取り・ソースの照合・起動の形を持つ。module は `pure_tests`。加算の第 2 項・CPU の参照・判定は `dispatch_flow_cases`（[metal-dispatch-bindings](metal-dispatch-bindings.md)）にある |
 | device の部分 | module `device`。さらに `#[cfg(all(target_os = "macos", feature = "native-blocking-wait"))]`。その下に `gemm`（2 本）と `flow`（3 本）と `bindings`（4 本。[metal-dispatch-bindings](metal-dispatch-bindings.md)） |
 | feature の組 | `backend-metal,native-blocking-wait,test-support` |
 
@@ -157,7 +157,7 @@ GEMM と GEMM→加算→Relu の口と device の要る試験は、上の「dev
 | ---- | ---- |
 | ファイル | `crates/contract/src/metal_batch_topk_device_tests.rs` |
 | `lib.rs` の宣言 | `#[cfg(all(test, feature = "backend-metal", feature = "test-support"))] mod metal_batch_topk_device_tests;` |
-| 純粋な部分 | 入力の生成・得点の参照・候補の併合・起動の形。module `pure_tests` の試験はどの OS でも流れる |
+| 純粋な部分 | `dispatch_ex` に渡す束縛と定数の期待と、カーネルのソースの入口名の照らし。module `pure_tests` の試験はどの OS でも流れる。入力の生成・得点の参照・起動の形・候補の併合・判定は `dispatch_flow_cases`（[metal-dispatch-bindings](metal-dispatch-bindings.md)）にある |
 | device の部分 | module `device`。`#[cfg(all(target_os = "macos", feature = "native-blocking-wait"))]` |
 | feature の組 | `backend-metal,native-blocking-wait,test-support` |
 
@@ -177,7 +177,7 @@ device の要る試験（どちらも `#[ignore = "touches the Metal device; run
 | `device::scores_and_topk_small_match_reference` | (20000, 128, 64) | 得点を CPU の参照と比べ、device が返した得点の各行に当てた上位 10 件と、候補を併合した結果を全クエリで比べる |
 | `device::scores_and_topk_large_match_reference` | (100000, 128, 64) | 同上 |
 
-得点と全クエリの上位 10 件がすべて一致のときだけ一致とする。標準出力には規模ごとに 1 行（規模・k・得点の最大の差・一致したクエリの数・判定）と、得点・候補の番号・候補の値の 3 つの `output flow=b scale=<N:D:Q> kind=<種類> len=… bytes=… sha256=…` の行を出す。受ける環境変数は試験の枠の `FANDHE_SILICON_TEST_MACHINE_COMBINATION` だけ。
+得点と全クエリの上位 10 件がすべて一致のときだけ一致とする。標準出力には規模ごとに 1 行 `flow=b scale=<N:D:Q> k=… scores_max_abs_diff=… topk_matched=… verdict=…` と、得点・候補の番号・候補の値の 3 つの `output flow=b scale=<N:D:Q> kind=<種類> len=… bytes=… sha256=…` の行を出す。受ける環境変数は試験の枠の `FANDHE_SILICON_TEST_MACHINE_COMBINATION` だけ。
 
 流し方（CPU の参照は debug では遅いので `--release`）:
 

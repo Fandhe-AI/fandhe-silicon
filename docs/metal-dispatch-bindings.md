@@ -13,6 +13,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | ---- | ---- | -------- |
 | 呼び出しの控えと照らし | `crates/contract/src/dispatch_call_probe.rs` の `CallProbe` と `check_calls`（単体試験のビルドの中だけ） | `git grep -n -F -e "struct CallProbe" -e "fn check_calls(" -- crates/contract/src` |
 | 2 つのフローの共通の本体 | `crates/contract/src/dispatch_flow.rs`（単体試験のビルドの中だけ） | `git grep -n "fn run_" -- crates/contract/src/dispatch_flow.rs` |
+| 2 つのフローの共通の入力・参照・判定 | `crates/contract/src/dispatch_flow_cases.rs`（単体試験のビルドの中だけ） | `git grep -n "fn .*_verdict(" -- crates/contract/src/dispatch_flow_cases.rs` |
 | GEMM→加算→Relu の試験 | `crates/contract/src/metal_flow_device_tests.rs` の `device::bindings` | 下の「device の要る試験」 |
 | バッチの積和→部分 Top-k の試験 | `crates/contract/src/metal_batch_topk_device_tests.rs` の `device::bindings` | 同上 |
 | カーネルの受け付けと、2 つのフローの出力の試験 | [metal-kernel-accept](metal-kernel-accept.md) | 同左 |
@@ -103,8 +104,6 @@ Metal の試験は、`metal_flow_device_tests`・`metal_batch_topk_device_tests`
 
 待ちの失敗（時間切れを含む）では、投入が終わる前に `free` を呼ぶことがある。本体は投入の終わりを待ち直さず、使っている投入が終わるまで解放を保留する背後実装の `free` の動きに頼る。Metal の背後実装は使っている投入の組（`in_flight`）、CUDA の背後実装は最後に使った投入の通し番号（`last_submission`。dispatch が束縛したバッファにも付く）を照らし、終わっていなければ解放の保留の一覧に置く。
 
-`output_line` は、出力 1 つの行 `output <名前> len=<要素数> bytes=<バイト数> sha256=<64 桁>` を作る。sha256 は要素をリトルエンディアンで並べたバイト列の値。
-
 device に触らない試験（`dispatch_flow::pure_tests`）は、`StubDevice` に host で計算する dispatch を足した試験用の device で流す。
 
 | 試験 | 照らす値 |
@@ -113,8 +112,32 @@ device に触らない試験（`dispatch_flow::pure_tests`）は、`StubDevice` 
 | `the_batch_passes_the_scores_buffer_to_the_second_stage` | 得点・候補の値・候補の番号と、控えの照らしが使い回すバッファの数 1 で通ること。投入は 1 回 |
 | `the_single_stage_returns_its_output` | 1 段だけの出力と控え |
 | `every_failure_names_its_step_and_frees_the_buffers` | compute の口が無いとき、パイプライン・確保・書き込み・記録・投入・待ち・`poll`・読み出しの失敗と、読み出したバイト列が短いときのそれぞれ（15 通り）で、失敗の段・手順・種類と、解放されずに残るバッファが 0 であること |
-| `the_flow_does_not_depend_on_a_backend` | 本体のソースに、crate の中の module・背後実装の種類・条件付きのコンパイルの字句が無い |
+| `the_flow_does_not_depend_on_a_backend` | 本体のソースに、`dispatch_flow_cases` のほかの crate の中の module・背後実装の種類・条件付きのコンパイルの字句が無い |
+
+## 2 つのフローの共通の入力・参照・判定
+
+`dispatch_flow_cases`（`crates/contract/src/dispatch_flow_cases.rs`）は、device に触らない部品を持つ。device の試験は、ここで作った入力を `dispatch_flow` に渡し、戻った出力をここの判定に渡す。
+
+| 部品 | 内容 |
+| ---- | ---- |
+| `addend`・`flow_reference` | 加算の第 2 項と、GEMM・加算・Relu の CPU の参照（`FlowOutputs`） |
+| `Scale`・`SMALL`・`LARGE`・`generate_inputs`・`reference_scores` | バッチの規模、クエリと文書の入力、得点の CPU の参照 |
+| `scores_launch`・`topk_launch` | 得点と部分 Top-k の起動の形（配置・定数・threadgroup の数・スレッド数） |
+| `merge_candidates` | 候補の枠の併合。有限でない値と番兵の番号を外し、値の降順・同じ値は番号の昇順に `k` 件 |
+| `stage_verdict`・`flow_verdict`・`batch_verdict` | 出力を CPU の参照と比べた判定。比べの行と出力の行を標準出力に出す |
+| `output_line` | 出力 1 つの行 `output <名前> len=<要素数> bytes=<バイト数> sha256=<64 桁>`。sha256 は要素をリトルエンディアンで並べたバイト列の値 |
+
+標準出力の比べの行は、GEMM→加算→Relu が段ごとに `flow=a shape=<形状> stage=<段> len=… max_abs_diff=… verdict=…`、バッチが `flow=b scale=<N:D:Q> k=… scores_max_abs_diff=… topk_matched=… verdict=…`。
+
+判定の試験（`dispatch_flow_cases::pure_tests`）:
+
+| 試験 | 照らす値 |
+| ---- | -------- |
+| `flow_verdict_needs_every_stage_to_match` | 3 段とも参照どおりなら一致。どれか 1 段の値が違うか、長さが足りなければ不一致 |
+| `batch_verdict_needs_the_scores_and_every_query_to_match` | 得点と全クエリの上位が合えば一致。得点だけが違う・1 クエリの候補の番号だけが違う・候補や得点が足りない、のどれでも不一致 |
+| `flow_reference_is_ascending_mul_add_then_add_then_relu` | GEMM は `k` の昇順の `mul_add`、加算は和、Relu は正の値をそのまま・それ以外（NaN・`-0.0` を含む）を `+0.0`。長さが合わなければ失敗 |
 | `output_lines_hash_the_little_endian_words` | `output` の行の形と sha256 |
+| `the_cases_do_not_depend_on_a_backend` | この module のソースに、crate の中のほかの module・背後実装の種類・条件付きのコンパイルの字句が無い |
 
 ## device の要る試験
 
@@ -159,3 +182,4 @@ cargo clippy -p fandhe-silicon-contract --target aarch64-apple-darwin \
 | 束縛・定数の渡し方の試験 | 呼び出しの控えと照らし、期待の表、device の要る試験 | 上の「束縛・定数の渡し方の試験」「device の要る試験」 |
 | 2 つのフローの共通の本体 | 背後実装の選択とカーネルの供給を受ける本体と、device に触らない試験 | 上の「2 つのフローの共通の本体」 |
 | Metal の試験の載せ替え | `metal_flow_device_tests`・`metal_batch_topk_device_tests` の device の部分を共通の本体で流す | 同上と「device の要る試験」 |
+| 2 つのフローの共通の入力・参照・判定 | Metal の 2 つのファイルの純粋な部品を 1 つの module に移す | 上の「2 つのフローの共通の入力・参照・判定」 |

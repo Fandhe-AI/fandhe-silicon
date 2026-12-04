@@ -54,6 +54,10 @@ pub mod cpu_ops;
 ))]
 mod dispatch_call_probe;
 
+// 2 つのフローの試験が背後実装をまたいで使う入力・CPU の参照・起動の形・判定（TASK-433 のポインタ）。
+#[cfg(all(test, feature = "backend-metal", feature = "test-support"))]
+mod dispatch_flow_cases;
+
 // 2 つのフローを、背後実装の選択とカーネルの供給だけを受けて流す試験用の本体（TASK-433 のポインタ）。
 #[cfg(all(
     test,
