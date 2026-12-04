@@ -17,6 +17,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 表 | `imp` の中の `Pipelines` の `render`（項目は `RenderPipelineEntry`）。番号の源 `next_id` は compute の表と 1 つ | 同ファイル |
 | 作成の 2 つ | `imp` の中の `impl GraphicsOps for MetalDevice` の `create_render_pipeline`・`create_render_pipeline_with_depth` | 同ファイル |
 | 試験の module | `backend_metal::render_pipeline_input_tests`（`#[cfg(all(test, feature = "graphics"))]`。device に触らない） | 下の「確かめ方」 |
+| device の要る試験 | `backend_metal` の `imp::render_pipeline_device_tests`（`#[cfg(all(test, feature = "graphics"))]`）と `crates/contract/tests/backend_metal_render_pipeline.rs`（`#![cfg(target_os = "macos")]`） | 下の「確かめ方（4/6・5/6）」 |
 | feature | `crates/contract/Cargo.toml` の `graphics`（`objc2-metal` の `MTLRenderPipeline` を `?` 付きで有効にする） | `crates/contract/Cargo.toml` |
 | SAFETY の分類 | `crates/contract/tests/backend_metal_no_recording.rs` の `backend_metal_color_attachment_safety_comment_keeps_its_rationale` | 同ファイル |
 | `unsafe` の個数 | `crates/contract/tests/backend_metal_unsafe_count.rs` の `EXPECTED` | 同ファイル |
@@ -61,7 +62,7 @@ cargo test -p fandhe-silicon-contract --features backend-metal,graphics --lib re
 | `errors_of_the_shared_parts_take_the_operation_and_the_stage` | compute と分け合う部品のエラーの `op` が呼ばれた操作の名前に替わり、文の頭に段の名前が付く。`DeviceLost` は変わらない |
 | `a_function_of_another_kind_is_an_msl_rejection` | 段と種類の合わない関数のエラーの値 |
 
-上の試験が受けるのは、2〜4 の照らしとエラーの写し。Metal の device での作成・表への登録・ロストの後の返し・`dispatch_ex` の拒否を受ける試験は、この段には無い（「段」の 4/6・5/6）。
+上の試験が受けるのは、2〜4 の照らしとエラーの写し。Metal の device での作成・表への登録・ロストの後の返し・`dispatch_ex` の拒否を受ける試験は、下の「device の要る試験（4/6・5/6）」にある。
 
 macOS の型検査と unsafe の守り:
 
@@ -69,6 +70,46 @@ macOS の型検査と unsafe の守り:
 cargo clippy --target aarch64-apple-darwin -p fandhe-silicon-contract --all-targets --features backend-metal,graphics -- -D warnings
 cargo test -p fandhe-silicon-contract --all-features --test backend_metal_unsafe_count --test backend_metal_no_recording
 ```
+
+## device の要る試験（4/6・5/6）
+
+どの試験も Metal の device に触るので `#[ignore]` を付けてあり、専用の実機の回でだけ流す。シェーダーは試験のファイルの中の MSL を使う。
+
+`crates/contract/src/backend_metal.rs` の `imp::render_pipeline_device_tests` の 9 本は、表の項目も読む。
+
+| 試験 | 確かめる動き |
+| ---- | ------------ |
+| `two_vertex_functions_make_two_entries_without_depth` | 頂点関数を変えた 2 回の `create_render_pipeline` が通り、番号が 1・2。表の項目は `Rgba8Unorm`・深度なし・`slots` が `[0, 1]` で、状態の device がこの device |
+| `the_depth_entry_point_records_the_depth_format` | `create_render_pipeline_with_depth` が通り、表の項目に `Depth32Float` が残る |
+| `every_pair_of_msl_inputs_makes_a_pipeline` | 受ける 4 つの入力の 16 組がどれも通り、表が 16 件になる |
+| `rejected_sources_name_the_stage_and_leave_the_tables_unchanged` | 壊れた MSL・無い入口・必須の function constant の不足が、悪い段の名前を載せた `msl` の拒否。壊れた MSL と無い入口は、両方の段に渡すと頂点の段の拒否。表と次の番号は変わらない |
+| `functions_of_another_kind_are_rejected_before_the_pipeline_state` | 頂点の段の compute・フラグメントの関数、フラグメントの段の compute・頂点の関数が、2 つの口とも `msl` の拒否。表と次の番号は変わらない |
+| `vertex_function_with_stage_in_and_no_vertex_descriptor_is_rejected` | `[[stage_in]]` の頂点関数が `render-pipeline` の拒否。表と次の番号は変わらない |
+| `fragment_function_with_an_integer_output_is_handled_without_abort` | 整数を返すフラグメント関数が、作られるか `render-pipeline` の拒否のどちらかで、表がその結果と合う。どちらになったかは標準エラーに 1 行出す |
+| `fragment_function_writing_color_1_is_handled_without_abort` | 形式を設定していない色の添え物 1 にも書くフラグメント関数で、上と同じ |
+| `compute_and_render_pipelines_share_one_id_sequence` | compute と描画を交互に作ると番号が 1〜4 で、それぞれの表にだけ入る |
+
+`crates/contract/tests/backend_metal_render_pipeline.rs` の 5 本は、公開の口（`MetalDeviceProvider::request` が返す `Box<dyn Device>`）だけを呼ぶ。
+
+| 試験 | 確かめる動き |
+| ---- | ------------ |
+| `graphics_device_creates_two_pipelines_from_two_vertex_functions` | 頂点関数を変えた 2 回の作成が番号の違う handle を返し、device の識別子が同じ device のバッファと等しい |
+| `graphics_device_creates_a_pipeline_with_depth` | 深度つきの作成が handle を返す |
+| `empty_requirements_create_pipelines_through_both_entry_points` | 要求の宣言が空の `create_render_pipeline_with_requirements`・`create_render_pipeline_with_depth_and_requirements` も handle を返す |
+| `a_render_pipeline_is_rejected_by_dispatch` | 描画の handle を `dispatch_ex` に渡すと `InvalidArgument` |
+| `creation_after_a_simulated_loss_is_device_lost_before_the_input_checks` | 模擬のロストの後は、2 つの口とも、受ける入力・受けない入力・重複した slot のどれにも、呼んだ時点の世代の `DeviceLost` |
+
+### 確かめ方（4/6・5/6）
+
+macOS で、device を使わずに数だけ確かめる（`--ignored` は付けない）:
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-metal,graphics --lib render_pipeline_device_tests
+cargo test -p fandhe-silicon-contract --features backend-metal,graphics,fault-injection --test backend_metal_render_pipeline
+```
+
+前者は `9 ignored`、後者は `5 ignored` の形で通る。Linux では前者の module はコンパイルされず、後者は `running 0 tests` になる。
+Metal の API の検証の下で流すには、`scripts/metal-session.sh run` の `--validation-layer` を使う（[metal-run-procedure](metal-run-procedure.md)）。
 
 ## 段
 

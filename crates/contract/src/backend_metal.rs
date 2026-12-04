@@ -4691,9 +4691,9 @@ mod imp {
 
     /// 描画のパイプラインの表の項目。形式と `layout` は作成の時点の値で、後から変わらない。
     ///
-    /// 描画を記録する操作は `Unsupported` を返すので、欄を読み出す製品のコードは無い。
+    /// 描画を記録する操作は `Unsupported` を返すので、欄を読み出すのは device の要る試験だけ。
     #[cfg(feature = "graphics")]
-    #[allow(dead_code)]
+    #[cfg_attr(not(test), allow(dead_code))]
     struct RenderPipelineEntry {
         /// 描画のパイプライン状態。
         state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
@@ -11870,6 +11870,391 @@ mod imp {
         #[ignore = "touches the Metal device; run only in a dedicated device session"]
         fn rgba32float_target_is_rgba32float_with_sixteen_bytes_per_pixel() {
             check(PixelFormat::Rgba32Float, MTLPixelFormat::RGBA32Float, 16);
+        }
+    }
+
+    /// 描画のパイプラインの作成の 2 つの口を Metal の device の上で確かめ、表の項目を読む、device に触る試験専用の module
+    /// （TASK-842 のポインタ）。実機の回でだけ流す。Metal の API の検証（`MTL_DEBUG_LAYER=1`）を有効にして流すと、検証が
+    /// 異常終了させる入力では試験のプロセスごと落ちるので、異常終了の有無も見える。
+    #[cfg(all(test, feature = "graphics"))]
+    mod render_pipeline_device_tests {
+        use super::*;
+        use fandhe_silicon_core::execution::{
+            FunctionConstant, FunctionConstantValue, MslFloatFunctions, MslMathMode,
+        };
+
+        /// 段ごとの関数を 1 つずつ集めたソース。`plain_vertex`・`flipped_vertex`・`flat_fragment` は受けられる関数で、
+        /// 残りは受けられない場合と、Metal に答えを任せる場合に使う。
+        const SHADERS: &str = "#include <metal_stdlib>\n\
+            using namespace metal;\n\
+            vertex float4 plain_vertex(uint id [[vertex_id]], const device float4* points [[buffer(0)]],\n\
+                constant float4& scale [[buffer(1)]]) {\n\
+                return points[id] * scale;\n\
+            }\n\
+            vertex float4 flipped_vertex(uint id [[vertex_id]], const device float4* points [[buffer(0)]],\n\
+                constant float4& scale [[buffer(1)]]) {\n\
+                return points[id].yxzw * scale;\n\
+            }\n\
+            struct Attributes { float4 position [[attribute(0)]]; };\n\
+            vertex float4 attribute_vertex(Attributes in [[stage_in]]) { return in.position; }\n\
+            fragment float4 flat_fragment() { return float4(1.0); }\n\
+            fragment uint4 integer_fragment() { return uint4(1); }\n\
+            struct TwoColors { float4 first [[color(0)]]; float4 second [[color(1)]]; };\n\
+            fragment TwoColors two_color_fragment() { return TwoColors{float4(1.0), float4(0.5)}; }\n\
+            kernel void compute_entry(device uint* out [[buffer(0)]]) { out[0] = 1; }\n";
+
+        /// 必須の function constant（番号 3）を、頂点とフラグメントの両方の関数が使うソース。
+        const CONSTANT_SHADERS: &str = "#include <metal_stdlib>\n\
+            using namespace metal;\n\
+            constant uint shade [[function_constant(3)]];\n\
+            vertex float4 constant_vertex(uint id [[vertex_id]]) { return float4(float(id + shade)); }\n\
+            fragment float4 constant_fragment() { return float4(float(shade)); }\n";
+
+        fn new_graphics_device() -> MetalDevice {
+            let device = MTLCreateSystemDefaultDevice().expect("default device");
+            let queue = device.newCommandQueue().expect("queue");
+            let mut created = MetalDevice::new(
+                __backend_next_device_id().expect("id"),
+                take_next(&NEXT_GENERATION).expect("generation"),
+                String::new(),
+                LimitsTable {
+                    max_buffer_bytes: 1 << 20,
+                    max_dispatch_dims: [u32::MAX; 3],
+                    max_texture_size: MAX_TEXTURE_SIZE,
+                },
+                device,
+                queue,
+            );
+            created.graphics_enabled = true;
+            created
+        }
+
+        fn msl<'a>(source: &'a str, entry_point: &'a str) -> PipelineInput<'a> {
+            PipelineInput::Msl {
+                source,
+                entry_point,
+            }
+        }
+
+        fn layout() -> BindingLayout {
+            BindingLayout::new(vec![0, 1])
+        }
+
+        /// `SHADERS` の 2 つの関数から、深度なしのパイプラインを作る。
+        fn create(
+            device: &MetalDevice,
+            vertex: &str,
+            fragment: &str,
+        ) -> Result<PipelineHandle, ContractError> {
+            device.create_render_pipeline(msl(SHADERS, vertex), msl(SHADERS, fragment), &layout())
+        }
+
+        /// 描画の表の件数・compute の表の件数・次に払い出す番号。
+        fn tables(device: &MetalDevice) -> (usize, usize, u64) {
+            let pipelines = device.lock_pipelines();
+            (
+                pipelines.render.len(),
+                pipelines.map.len(),
+                pipelines.next_id.load(Ordering::SeqCst),
+            )
+        }
+
+        /// 表の項目の形式と `layout` の slot が期待の値で、状態がこの device のものであることを照らす。
+        fn assert_entry(
+            device: &MetalDevice,
+            pipeline: &PipelineHandle,
+            depth_format: Option<DepthFormat>,
+        ) {
+            assert_eq!(pipeline.__backend_device_id(), device.id);
+            let pipelines = device.lock_pipelines();
+            let entry = pipelines
+                .render
+                .get(&pipeline.__backend_id())
+                .expect("the entry is in the render table");
+            assert_eq!(entry.color_format, PixelFormat::Rgba8Unorm);
+            assert_eq!(entry.depth_format, depth_format);
+            assert_eq!(entry.layout.slots, [0, 1]);
+            // 値は機材の識別子なので、食い違っても出力に出さない。
+            assert!(
+                entry.state.device().registryID() == device.device.registryID(),
+                "the pipeline state belongs to another device"
+            );
+        }
+
+        /// 作成が `ArtifactRejected` で、`kind` が期待の値、理由が `prefix` で始まることを照らす。
+        fn assert_rejected(
+            result: Result<PipelineHandle, ContractError>,
+            expected_kind: &str,
+            prefix: &str,
+        ) {
+            match result {
+                Err(ContractError::ArtifactRejected { kind, reason }) => {
+                    assert_eq!(kind, expected_kind, "{reason}");
+                    assert!(reason.starts_with(prefix), "{reason}");
+                }
+                Err(other) => panic!("expected {expected_kind}, got {other:?}"),
+                Ok(_) => panic!("expected {expected_kind}, got a pipeline"),
+            }
+        }
+
+        /// 作られるか、状態の作成で拒まれるかのどちらかで、表がその結果と合うことを照らす。
+        /// どちらになったかは標準エラーに 1 行出す（値は決めない）。
+        fn assert_created_or_rejected(case: &str, fragment: &str) {
+            let device = new_graphics_device();
+            match create(&device, "plain_vertex", fragment) {
+                Ok(pipeline) => {
+                    eprintln!("{case}: created");
+                    assert_entry(&device, &pipeline, None);
+                    assert_eq!(tables(&device), (1, 0, 2));
+                }
+                Err(ContractError::ArtifactRejected { kind, reason }) => {
+                    eprintln!("{case}: rejected: {reason}");
+                    assert_eq!(kind, "render-pipeline", "{reason}");
+                    assert!(
+                        reason.starts_with("pipeline state creation failed: "),
+                        "{reason}"
+                    );
+                    assert_eq!(tables(&device), (0, 0, 1));
+                }
+                Err(other) => panic!("{case}: {other:?}"),
+            }
+        }
+
+        // REND-3
+        /// 頂点関数を変えた 2 回の作成が通り、番号が 1・2 で、表に色の形式・深度なし・`layout` の写しが残る。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn two_vertex_functions_make_two_entries_without_depth() {
+            let device = new_graphics_device();
+            for (vertex, id) in [("plain_vertex", 1), ("flipped_vertex", 2)] {
+                let pipeline = create(&device, vertex, "flat_fragment").expect("render pipeline");
+                assert_eq!(pipeline.__backend_id(), id);
+                assert_entry(&device, &pipeline, None);
+            }
+            assert_eq!(tables(&device), (2, 0, 3));
+        }
+
+        // REND-5
+        /// 深度つきの作成が通り、表に深度の形式が残る。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn the_depth_entry_point_records_the_depth_format() {
+            let device = new_graphics_device();
+            let pipeline = device
+                .create_render_pipeline_with_depth(
+                    msl(SHADERS, "plain_vertex"),
+                    msl(SHADERS, "flat_fragment"),
+                    &layout(),
+                    DepthFormat::Depth32Float,
+                )
+                .expect("render pipeline with depth");
+            assert_entry(&device, &pipeline, Some(DepthFormat::Depth32Float));
+            assert_eq!(tables(&device), (1, 0, 2));
+        }
+
+        /// 受ける 4 つの入力の、頂点とフラグメントの 16 組が、どれもパイプラインになる。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn every_pair_of_msl_inputs_makes_a_pipeline() {
+            let constants = [FunctionConstant {
+                index: 3,
+                value: FunctionConstantValue::U32(1),
+            }];
+            let inputs = |plain: &'static str, constant: &'static str| {
+                [
+                    msl(SHADERS, plain),
+                    PipelineInput::MslSpecialized {
+                        source: CONSTANT_SHADERS,
+                        entry_point: constant,
+                        function_constants: &constants,
+                    },
+                    PipelineInput::MslWithOptions {
+                        source: SHADERS,
+                        entry_point: plain,
+                        math_mode: MslMathMode::Safe,
+                    },
+                    PipelineInput::MslSpecializedWithOptions {
+                        source: CONSTANT_SHADERS,
+                        entry_point: constant,
+                        function_constants: &constants,
+                        math_mode: MslMathMode::Safe,
+                        float_functions: MslFloatFunctions::Precise,
+                    },
+                ]
+            };
+            let device = new_graphics_device();
+            for vertex in 0..4 {
+                for fragment in 0..4 {
+                    let [vs, fs] = [
+                        (inputs("plain_vertex", "constant_vertex"), vertex),
+                        (inputs("flat_fragment", "constant_fragment"), fragment),
+                    ]
+                    .map(|(all, at)| all.into_iter().nth(at).expect("one of four"));
+                    let pipeline = device
+                        .create_render_pipeline(vs, fs, &layout())
+                        .unwrap_or_else(|e| panic!("pair ({vertex}, {fragment}): {e:?}"));
+                    assert_entry(&device, &pipeline, None);
+                }
+            }
+            assert_eq!(tables(&device), (16, 0, 17));
+        }
+
+        /// 壊れた MSL・無い入口・必須の function constant の不足は、悪い段の名前を載せた `msl` の拒否で、両方の段が
+        /// 壊れていれば頂点の段の拒否。表と次の番号は変わらない。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn rejected_sources_name_the_stage_and_leave_the_tables_unchanged() {
+            let device = new_graphics_device();
+            let cases = [
+                (
+                    "vertex float4 broken( {",
+                    "broken",
+                    "MSL compilation failed: ",
+                ),
+                (
+                    SHADERS,
+                    "missing_entry",
+                    "entry point `missing_entry` was not found",
+                ),
+            ];
+            for (source, entry, reason) in cases {
+                assert_rejected(
+                    device.create_render_pipeline(
+                        msl(source, entry),
+                        msl(SHADERS, "flat_fragment"),
+                        &layout(),
+                    ),
+                    "msl",
+                    &format!("vertex stage: {reason}"),
+                );
+                assert_rejected(
+                    device.create_render_pipeline(
+                        msl(SHADERS, "plain_vertex"),
+                        msl(source, entry),
+                        &layout(),
+                    ),
+                    "msl",
+                    &format!("fragment stage: {reason}"),
+                );
+                assert_rejected(
+                    device.create_render_pipeline(
+                        msl(source, entry),
+                        msl(source, entry),
+                        &layout(),
+                    ),
+                    "msl",
+                    &format!("vertex stage: {reason}"),
+                );
+            }
+            let reason = "required function constant at index 3 was not provided";
+            assert_rejected(
+                device.create_render_pipeline(
+                    msl(CONSTANT_SHADERS, "constant_vertex"),
+                    msl(SHADERS, "flat_fragment"),
+                    &layout(),
+                ),
+                "msl",
+                &format!("vertex stage: {reason}"),
+            );
+            assert_rejected(
+                device.create_render_pipeline_with_depth(
+                    msl(SHADERS, "plain_vertex"),
+                    msl(CONSTANT_SHADERS, "constant_fragment"),
+                    &layout(),
+                    DepthFormat::Depth32Float,
+                ),
+                "msl",
+                &format!("fragment stage: {reason}"),
+            );
+            assert_eq!(tables(&device), (0, 0, 1));
+        }
+
+        /// 段と種類の合わない関数は、状態の作成に渡す前に拒む。どちらの口でも同じで、表と次の番号は変わらない。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn functions_of_another_kind_are_rejected_before_the_pipeline_state() {
+            let device = new_graphics_device();
+            let vertex_reason = "vertex stage: entry point is not a vertex function";
+            let fragment_reason = "fragment stage: entry point is not a fragment function";
+            for (vertex, fragment, reason) in [
+                ("compute_entry", "flat_fragment", vertex_reason),
+                ("flat_fragment", "flat_fragment", vertex_reason),
+                ("plain_vertex", "compute_entry", fragment_reason),
+                ("plain_vertex", "plain_vertex", fragment_reason),
+            ] {
+                let expected = || ContractError::ArtifactRejected {
+                    kind: "msl",
+                    reason: reason.into(),
+                };
+                assert_eq!(
+                    create(&device, vertex, fragment).map(|_| ()),
+                    Err(expected()),
+                    "{vertex}, {fragment}"
+                );
+                assert_eq!(
+                    device
+                        .create_render_pipeline_with_depth(
+                            msl(SHADERS, vertex),
+                            msl(SHADERS, fragment),
+                            &layout(),
+                            DepthFormat::Depth32Float,
+                        )
+                        .map(|_| ()),
+                    Err(expected()),
+                    "{vertex}, {fragment}, with depth"
+                );
+            }
+            assert_eq!(tables(&device), (0, 0, 1));
+        }
+
+        /// 頂点の記述子なしでは入力を受けられない `[[stage_in]]` の頂点関数は、状態の作成の失敗として拒まれる。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn vertex_function_with_stage_in_and_no_vertex_descriptor_is_rejected() {
+            let device = new_graphics_device();
+            assert_rejected(
+                create(&device, "attribute_vertex", "flat_fragment"),
+                "render-pipeline",
+                "pipeline state creation failed: ",
+            );
+            assert_eq!(tables(&device), (0, 0, 1));
+        }
+
+        /// 色の添え物 0 の形式と合わない整数の出力のフラグメント関数は、作られるか状態の作成で拒まれ、異常終了しない。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn fragment_function_with_an_integer_output_is_handled_without_abort() {
+            assert_created_or_rejected("integer output", "integer_fragment");
+        }
+
+        /// 形式を設定していない色の添え物 1 にも書くフラグメント関数は、作られるか状態の作成で拒まれ、異常終了しない。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn fragment_function_writing_color_1_is_handled_without_abort() {
+            assert_created_or_rejected("color(1) output", "two_color_fragment");
+        }
+
+        /// compute と描画のパイプラインは 1 つの源の番号を分け合い、それぞれの表にだけ入る。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn compute_and_render_pipelines_share_one_id_sequence() {
+            let device = new_graphics_device();
+            let compute = || {
+                device
+                    .create_pipeline(msl(SHADERS, "compute_entry"), &BindingLayout::new(vec![0]))
+                    .expect("compute pipeline")
+                    .__backend_id()
+            };
+            let render = || {
+                create(&device, "plain_vertex", "flat_fragment")
+                    .expect("render pipeline")
+                    .__backend_id()
+            };
+            assert_eq!([compute(), render(), compute(), render()], [1, 2, 3, 4]);
+            assert_eq!(tables(&device), (2, 2, 5));
+            let pipelines = device.lock_pipelines();
+            assert!([1, 3].iter().all(|id| pipelines.map.contains_key(id)));
+            assert!([2, 4].iter().all(|id| pipelines.render.contains_key(id)));
         }
     }
 

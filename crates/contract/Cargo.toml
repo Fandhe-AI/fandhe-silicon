@@ -214,6 +214,10 @@ name = "backend_metal_poll_lost"
 required-features = ["backend-metal", "native-blocking-wait", "fault-injection"]
 
 [[test]]
+name = "backend_metal_render_pipeline"
+required-features = ["backend-metal", "graphics", "fault-injection"]
+
+[[test]]
 name = "backend_metal_request"
 required-features = ["backend-metal"]
 
