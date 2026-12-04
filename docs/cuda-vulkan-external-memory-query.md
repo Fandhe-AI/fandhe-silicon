@@ -199,3 +199,12 @@ $ gh run view 46696568275 --job 142818098115 --log | grep -oE 'test [a-z_:]*(ext
 | 1/3 | 外部メモリの 3 機能に NoApi の行を足す | #14492 |
 | 2/3 | 外部メモリの 3 機能の device の要る試験を足す | #14494 |
 | 3/3 | 完了の条件の確かめ | #14495 |
+
+## 今の値の補い（base 1f797625）
+
+記録時点の表と既存の節は書き換えない。以下は base `1f797625` に資料を根拠にする `FEATURE_IMMEDIATES` の行を足した後の今の値（TASK-146。[cuda-vendor-table-query](cuda-vendor-table-query.md)）。
+
+| 表の行 | 前の値 → 今の値 | 測ったコマンド |
+| ------ | --------------- | -------------- |
+| 「device に触らない試験」の `the_other_six_rows_keep_their_keys_and_rules` | 6 行 → `FEATURE_IMMEDIATES` を足した 7 行を照らし、試験の名前は `the_other_seven_rows_keep_their_keys_and_rules` | `grep -n 'fn the_other_seven_rows_keep_their_keys_and_rules' crates/contract/src/backend_cuda.rs` |
+| 同じ表の `the_other_rows_are_not_supported_below_7_5` と、「外部メモリの 3 機能の行（1/3）」の「`NoApi` のほかの表の 6 行」 | 6 行 → 7 行（7.5 より低い device で `Unsupported`・`NotSupported`・`RuntimeApi` を返すのは同じ） | `cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda::vulkan_only_feature_tests` |

@@ -33,6 +33,9 @@
 //! 能力の表の外部メモリの 3 機能（`FEATURE_VULKAN_EXTERNAL_MEMORY_FD`・`FEATURE_VULKAN_EXTERNAL_MEMORY_WIN32`・
 //! `FEATURE_VULKAN_EXTERNAL_MEMORY_DMA_BUF`）の行は、捕捉した値を読まずに `Unsupported`・`NoApi`・根拠なしを返す（TASK-1227）。
 //!
+//! 能力の表の `FEATURE_IMMEDIATES` の行は、実行時の問合せではなく資料を根拠にし、compute capability が 7.5 以上なら
+//! `S1`・`StaticVendorTable` を返す。資料を根拠にする行は資料の名前・版・節を持ち、どれかが空ならコンパイルできない（TASK-146）。
+//!
 //! `ext-interop` のビルドでは device の作成で UUID を 1 回読み、`physical_gpu_id` が返す（TASK-197）。
 //!
 //! `CudaDevice` は検証の報告の受け口の登録を受け付けて保持し、報告は出さない（TASK-607）。
@@ -142,8 +145,8 @@ use fandhe_silicon_core::execution::{
 #[cfg(feature = "fault-injection")]
 use fandhe_silicon_core::fault::FaultHooks;
 use fandhe_silicon_core::feature_key::{
-    FEATURE_EXPERIMENTAL_COOPERATIVE_MATRIX, FEATURE_MAPPABLE_PRIMARY_BUFFERS, FEATURE_SHADER_F16,
-    FEATURE_SHADER_FLOAT32_ATOMIC, FEATURE_SUBGROUP, FEATURE_SUBGROUP_BARRIER,
+    FEATURE_EXPERIMENTAL_COOPERATIVE_MATRIX, FEATURE_IMMEDIATES, FEATURE_MAPPABLE_PRIMARY_BUFFERS,
+    FEATURE_SHADER_F16, FEATURE_SHADER_FLOAT32_ATOMIC, FEATURE_SUBGROUP, FEATURE_SUBGROUP_BARRIER,
     FEATURE_VULKAN_EXTERNAL_MEMORY_DMA_BUF, FEATURE_VULKAN_EXTERNAL_MEMORY_FD,
     FEATURE_VULKAN_EXTERNAL_MEMORY_WIN32,
 };
@@ -809,6 +812,19 @@ enum CudaRule {
     CanMapHostMemory,
     /// `Unsupported`・`NoApi`・根拠なし（`NO_API_QUERY`）。捕捉した値を読まない。
     NoApi,
+    /// 資料だけを根拠に `S1`（`VENDOR_TABLE_QUERY`）。持つ値は根拠の資料。
+    VendorTable(VendorSource),
+}
+
+/// `VendorTable` の行が根拠にする資料。3 つの欄はどれも空にできない（`vendor_sources_are_filled`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct VendorSource {
+    /// 資料の名前。
+    document: &'static str,
+    /// 資料の版。
+    version: &'static str,
+    /// その版での節の番号と見出し。
+    section: &'static str,
 }
 
 /// compute capability がこれより低い device では、`NoApi` のほかの表の行は `Unsupported`（`NotSupported`）を返す。
@@ -821,8 +837,17 @@ const NO_API_QUERY: CapabilityQuery = CapabilityQuery {
     evidence: None,
 };
 
+/// compute capability が `MIN_COMPUTE_CAPABILITY` 以上の device で、`VendorTable` の行が返す値。
+/// 段階は `S1`、理由は無し、根拠は `StaticVendorTable`。
+const VENDOR_TABLE_QUERY: CapabilityQuery = CapabilityQuery {
+    level: CapabilityLevel::S1,
+    unsupported_reason: None,
+    evidence: Some(CapabilityEvidence::StaticVendorTable),
+};
+
 /// CUDA の能力の表。行の無い鍵は `UNLISTED_FEATURE_QUERY` になる。
-static CUDA_FEATURE_TABLE: [FeatureRow<CudaRule>; 9] = [
+/// `VendorTable` の行の `source` は `<資料の名前> <版>: <節>` の形で書く。
+static CUDA_FEATURE_TABLE: [FeatureRow<CudaRule>; 10] = [
     FeatureRow {
         feature: FEATURE_EXPERIMENTAL_COOPERATIVE_MATRIX,
         rule: CudaRule::MinComputeCapability { major: 7, minor: 0 },
@@ -868,7 +893,41 @@ static CUDA_FEATURE_TABLE: [FeatureRow<CudaRule>; 9] = [
         rule: CudaRule::NoApi,
         source: "CUDA Driver API reference",
     },
+    // この節は、カーネルの仮引数が定数メモリで device に渡ることと、世代ごとの大きさの上限を書く。
+    // 大きさの上限は `max_immediate_size` が持ち、`dispatch_ex` が照らす。
+    FeatureRow {
+        feature: FEATURE_IMMEDIATES,
+        rule: CudaRule::VendorTable(VendorSource {
+            document: "CUDA C++ Programming Guide",
+            version: "12.6",
+            section: "14.5.10.3 Function Parameters",
+        }),
+        source: "CUDA C++ Programming Guide 12.6: 14.5.10.3 Function Parameters",
+    },
 ];
+
+/// `VendorTable` の行がどれも、資料の名前・版・節と行の `source` に空白でない文字を持つか。ほかの規則の行は見ない。
+const fn vendor_sources_are_filled(table: &[FeatureRow<CudaRule>]) -> bool {
+    let mut i = 0;
+    while i < table.len() {
+        if let CudaRule::VendorTable(vendor) = table[i].rule
+            && (vendor.document.trim_ascii().is_empty()
+                || vendor.version.trim_ascii().is_empty()
+                || vendor.section.trim_ascii().is_empty()
+                || table[i].source.trim_ascii().is_empty())
+        {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+// 資料の名前・版・節のどれかが空の行を足すと、ここでコンパイルが止まる。
+const _: () = assert!(
+    vendor_sources_are_filled(&CUDA_FEATURE_TABLE),
+    "a VendorTable row must name its document, version and section"
+);
 
 /// ホストメモリのマップの可否の属性の値を写す。1 は `true`、0 は `false`、読み取りの失敗とほかの値は `None`。
 fn can_map_host_memory_of<E>(attr: impl FnOnce() -> Result<i32, E>) -> Option<bool> {
@@ -918,6 +977,7 @@ fn evaluate(rule: &CudaRule, snapshot: &CapabilitySnapshot) -> CapabilityQuery {
                 evidence: None,
             },
         },
+        CudaRule::VendorTable(_) => VENDOR_TABLE_QUERY,
     }
 }
 
@@ -5265,7 +5325,10 @@ mod tests {
                     let q = cuda_capability_of(&snapshot(cc, map), key);
                     assert!(matches!(
                         q.level,
-                        CapabilityLevel::S0 | CapabilityLevel::S2 | CapabilityLevel::Unsupported
+                        CapabilityLevel::S0
+                            | CapabilityLevel::S1
+                            | CapabilityLevel::S2
+                            | CapabilityLevel::Unsupported
                     ));
                 }
             }
@@ -6895,6 +6958,38 @@ mod tests {
         let (_, merged) = accept_pipeline_request(&caps, &cuda_c(), &uniq, &[]).expect("empty");
         assert!(merged.is_empty());
         assert_eq!(caps.queries.get(), before);
+    }
+
+    /// 資料を根拠にする `FEATURE_IMMEDIATES` の行は、7.5 以上で `S1` の要求を満たし、`S2` の要求には実際の段階 `S1` の不足になる（TASK-146）。
+    #[test]
+    fn pipeline_request_accepts_s1_but_not_s2_from_the_vendor_table() {
+        let uniq = BindingLayout::new(vec![0]);
+        let shortage = |cc: (i32, i32), required: CapabilityLevel| {
+            let caps = CountingCaps::new(cc, Some(true));
+            accept_pipeline_request(
+                &caps,
+                &cuda_c(),
+                &uniq,
+                &[req(FEATURE_IMMEDIATES, required)],
+            )
+            .err()
+        };
+        let insufficient = |required, actual| {
+            Some(ContractError::CapabilityInsufficient {
+                feature: FEATURE_IMMEDIATES,
+                required,
+                actual,
+            })
+        };
+        assert_eq!(shortage((7, 5), CapabilityLevel::S1), None);
+        assert_eq!(
+            shortage((7, 5), CapabilityLevel::S2),
+            insufficient(CapabilityLevel::S2, CapabilityLevel::S1)
+        );
+        assert_eq!(
+            shortage((7, 4), CapabilityLevel::S1),
+            insufficient(CapabilityLevel::S1, CapabilityLevel::Unsupported)
+        );
     }
 
     /// 不足は CUDA の表の値で名指しされ、最初の 1 件だけで止まり、通ればまとめた列を返す。
@@ -16612,9 +16707,9 @@ mod vulkan_only_feature_tests {
         }
     }
 
-    /// `NoApi` のほかの表の 6 行は、鍵と規則が変わらない。
+    /// `NoApi` のほかの表の 7 行の鍵と規則。
     #[test]
-    fn the_other_six_rows_keep_their_keys_and_rules() {
+    fn the_other_seven_rows_keep_their_keys_and_rules() {
         let rows: Vec<(FeatureId, CudaRule)> = CUDA_FEATURE_TABLE
             .iter()
             .filter(|row| row.rule != CudaRule::NoApi)
@@ -16644,11 +16739,19 @@ mod vulkan_only_feature_tests {
                     CudaRule::MinComputeCapability { major: 2, minor: 0 }
                 ),
                 (FEATURE_MAPPABLE_PRIMARY_BUFFERS, CudaRule::CanMapHostMemory),
+                (
+                    FEATURE_IMMEDIATES,
+                    CudaRule::VendorTable(VendorSource {
+                        document: "CUDA C++ Programming Guide",
+                        version: "12.6",
+                        section: "14.5.10.3 Function Parameters",
+                    })
+                ),
             ]
         );
     }
 
-    /// `NoApi` のほかの表の 6 行は、compute capability が 7.5 より低ければ、属性によらず
+    /// `NoApi` のほかの表の 7 行は、compute capability が 7.5 より低ければ、属性によらず
     /// `Unsupported`・`NotSupported`・`RuntimeApi` を返す。
     #[test]
     fn the_other_rows_are_not_supported_below_7_5() {
@@ -16674,6 +16777,153 @@ mod vulkan_only_feature_tests {
                         row.feature
                     );
                 }
+            }
+        }
+    }
+}
+
+/// 能力の表の資料を根拠にする行の、device に触らない試験（TASK-146）。
+#[cfg(test)]
+mod vendor_table_tests {
+    use super::*;
+    use fandhe_silicon_core::feature_key::FEATURE_QUERY_KEYS;
+
+    const MAPS: [Option<bool>; 3] = [None, Some(false), Some(true)];
+
+    fn query(cc: (i32, i32), map: Option<bool>, feature: FeatureId) -> CapabilityQuery {
+        let snapshot = CapabilitySnapshot {
+            compute_capability: cc,
+            can_map_host_memory: map,
+        };
+        cuda_capability_of(&snapshot, feature)
+    }
+
+    fn vendor_row(vendor: VendorSource, source: &'static str) -> FeatureRow<CudaRule> {
+        FeatureRow {
+            feature: FEATURE_IMMEDIATES,
+            rule: CudaRule::VendorTable(vendor),
+            source,
+        }
+    }
+
+    const FILLED: VendorSource = VendorSource {
+        document: "d",
+        version: "1",
+        section: "s",
+    };
+
+    /// 7.5 以上の compute capability では、属性によらず `S1`・理由なし・`StaticVendorTable`（DEV-90）。
+    #[test]
+    fn immediates_are_s1_from_the_vendor_table_at_7_5_and_above() {
+        let expected = CapabilityQuery {
+            level: CapabilityLevel::S1,
+            unsupported_reason: None,
+            evidence: Some(CapabilityEvidence::StaticVendorTable),
+        };
+        for cc in [(7, 5), (8, 0), (9, 0), (99, 9)] {
+            for map in MAPS {
+                assert_eq!(
+                    query(cc, map, FEATURE_IMMEDIATES),
+                    expected,
+                    "{cc:?} {map:?}"
+                );
+            }
+        }
+    }
+
+    /// 7.5 より低い compute capability では、資料の表より床の値が先に決まる。
+    #[test]
+    fn immediates_are_not_supported_below_7_5() {
+        let expected = CapabilityQuery {
+            level: CapabilityLevel::Unsupported,
+            unsupported_reason: Some(UnsupportedReason::NotSupported),
+            evidence: Some(CapabilityEvidence::RuntimeApi),
+        };
+        for cc in [(1, 0), (5, 3), (7, 0), (7, 4)] {
+            for map in MAPS {
+                assert_eq!(
+                    query(cc, map, FEATURE_IMMEDIATES),
+                    expected,
+                    "{cc:?} {map:?}"
+                );
+            }
+        }
+    }
+
+    /// 鍵の一覧の中で、`S1` か `StaticVendorTable` を返す鍵は `FEATURE_IMMEDIATES` だけで、2 つは必ず組になる。
+    #[test]
+    fn only_vendor_rows_return_s1_and_the_static_vendor_table() {
+        for &key in FEATURE_QUERY_KEYS {
+            for cc in [(1, 0), (7, 4), (7, 5), (9, 0)] {
+                for map in MAPS {
+                    let q = query(cc, map, key);
+                    let is_vendor = key == FEATURE_IMMEDIATES && cc >= MIN_COMPUTE_CAPABILITY;
+                    assert_eq!(q.level == CapabilityLevel::S1, is_vendor, "{key:?} {cc:?}");
+                    assert_eq!(
+                        q.evidence == Some(CapabilityEvidence::StaticVendorTable),
+                        is_vendor,
+                        "{key:?} {cc:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// 資料を根拠にする行の `source` は、資料の名前・版・節をつないだ文字列と等しい。
+    #[test]
+    fn the_source_of_a_vendor_row_joins_document_version_and_section() {
+        let mut vendor_rows = 0;
+        for row in &CUDA_FEATURE_TABLE {
+            if let CudaRule::VendorTable(v) = row.rule {
+                vendor_rows += 1;
+                assert_eq!(
+                    row.source,
+                    format!("{} {}: {}", v.document, v.version, v.section),
+                    "{:?}",
+                    row.feature
+                );
+            }
+        }
+        assert_eq!(vendor_rows, 1);
+    }
+
+    /// 資料の名前・版・節・`source` のどれかが空か空白だけの行があると、表の検査が偽になる。
+    #[test]
+    fn a_vendor_row_without_a_document_version_or_section_is_refused() {
+        assert!(vendor_sources_are_filled(&[]));
+        assert!(vendor_sources_are_filled(&[vendor_row(FILLED, "d 1: s")]));
+        for blank in ["", " ", "\t\n"] {
+            let rows = [
+                vendor_row(
+                    VendorSource {
+                        document: blank,
+                        ..FILLED
+                    },
+                    "d 1: s",
+                ),
+                vendor_row(
+                    VendorSource {
+                        version: blank,
+                        ..FILLED
+                    },
+                    "d 1: s",
+                ),
+                vendor_row(
+                    VendorSource {
+                        section: blank,
+                        ..FILLED
+                    },
+                    "d 1: s",
+                ),
+                vendor_row(FILLED, blank),
+            ];
+            for row in rows {
+                assert!(!vendor_sources_are_filled(&[row]), "{row:?}");
+                // 先頭の行が埋まっていても、後ろの行まで見る。
+                assert!(
+                    !vendor_sources_are_filled(&[vendor_row(FILLED, "d 1: s"), row]),
+                    "{row:?}"
+                );
             }
         }
     }
