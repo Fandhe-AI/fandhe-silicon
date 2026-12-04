@@ -278,6 +278,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/cuda-create-pipeline-ptx.md` | CUDA の背後実装の PTX の入力のパイプラインの生成（TASK-804）の所在と、本リポの現状の事実・PTX の入力の受け付けと NVRTC の呼び出し口（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）・今の値の補い（base 3dd568de） |
 | `docs/cuda-lost-release.md` | CUDA の背後実装の模擬のロストの後の解放の保留と回収（TASK-348）の所在と、本リポの現状の事実・device の要る試験（1/2）・完了の条件の確かめ（2/2）・device の要る試験の強め（3/4）・完了の条件の確かめ（4/4）・3/4 の経過の照らしの点の補い |
 | `docs/cuda-error-mapping.md` | CUDA の背後実装のエラーの写し方（TASK-291）の所在と、本リポの現状の事実・受け付けない入力の理由と失敗の写し（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）・今の値の補い（base f3990c4c）・今の値の補い（base 931ba492） |
+| `docs/cuda-error-values.md` | CUDA の背後実装の能力の取得の失敗と確認済みの非対応の区別（TASK-560）の所在と、本リポの現状の事実・device の要る試験（3/4）・段 |
 | `docs/cuda-dispatch-record.md` | CUDA の背後実装の dispatch の記録と投入（TASK-805）の所在と、本リポの現状の事実・記録の時点の照らしと投入の門（1/4）・カーネルの起動と仮引数の照らし（2/4）・device の要る試験（3/4）・完了の条件の確かめ（4/4）・今の値の補い（base e57d795） |
 | `docs/cuda-dispatch-check.md` | CUDA の背後実装の dispatch の記録時の照らし（TASK-806）の所在と、本リポの現状の事実・dispatch_dims の 0 と上限の照らし（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）・今の値の補い（base e57d795） |
 | `docs/cuda-device-lost.md` | CUDA の背後実装の模擬のロストの後の操作の拒否と作り直し（TASK-188）の所在と、本リポの現状の事実・ロストの後の操作の拒否（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）・device の要る試験の強め（4/5）・完了の条件の確かめ（5/5）・今の値の補い（base 931ba492） |
