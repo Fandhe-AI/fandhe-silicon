@@ -12,6 +12,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 項目 | 事実 | 確かめ方 |
 | ---- | ---- | -------- |
 | 呼び出しの控えと照らし | `crates/contract/src/dispatch_call_probe.rs` の `CallProbe` と `check_calls`（単体試験のビルドの中だけ） | `git grep -n -F -e "struct CallProbe" -e "fn check_calls(" -- crates/contract/src` |
+| 2 つのフローの共通の本体 | `crates/contract/src/dispatch_flow.rs`（単体試験のビルドの中だけ） | `git grep -n "fn run_" -- crates/contract/src/dispatch_flow.rs` |
 | GEMM→加算→Relu の試験 | `crates/contract/src/metal_flow_device_tests.rs` の `device::bindings` | 下の「device の要る試験」 |
 | バッチの積和→部分 Top-k の試験 | `crates/contract/src/metal_batch_topk_device_tests.rs` の `device::bindings` | 同上 |
 | カーネルの受け付けと、2 つのフローの出力の試験 | [metal-kernel-accept](metal-kernel-accept.md) | 同左 |
@@ -75,6 +76,44 @@ device に触らない試験:
 | 同上 | `reversing_the_constants_keeps_the_slot_of_each_value` | 定数の並びを逆にした起動の形で、slot ごとの値と残りの欄が変わらない |
 | `metal_batch_topk_device_tests::pure_tests` | `batch_dispatches_pass_three_buffers_and_one_constant_per_stage` | 上の表のバッチの積和→部分 Top-k の行と、定数のバイト列 |
 
+## 2 つのフローの共通の本体
+
+`dispatch_flow` は、背後実装の選択とカーネルの供給と入力の列を受けて、確保から解放までを流す。呼ぶのは共通の crate の trait の口だけで、背後実装の module には触れない。
+
+| 受けるもの | 形 |
+| ---------- | -- |
+| 背後実装の選択 | `open_device::<P>(backend)` の `P`（`DeviceProvider`）と `BackendKind`。作る device は ComputeOnly・ProductIndependent |
+| カーネルの供給 | 段ごとの `StageKernel`。`PipelineInput` と、起動の形 `StageLaunch`（配置の slot・定数の slot と値・threadgroup の数・スレッド数・threadgroup メモリ） |
+
+| 関数 | 段と束縛（slot 0 から順） | バッファの数 | うち次の段に使い回す数 |
+| ---- | ------------------------- | ------------ | ---------------------- |
+| `run_gemm` | GEMM（`a`・`b`・出力） | 3 | 0 |
+| `run_gemm_add_relu` | GEMM（`a`・`b`・出力）、加算（GEMM の出力・第 2 項・出力）、Relu（加算の出力・出力） | 6 | 2（`FLOW_SHARED_BUFFERS`） |
+| `run_scores_topk` | 得点（クエリ・文書・得点）、部分 Top-k（得点・候補の値・候補の番号） | 5 | 1（`BATCH_SHARED_BUFFERS`） |
+
+どの関数も次の順で流す。どこで失敗しても、確保したバッファを解放してから、段・手順・種類の固定の語の失敗を返す。
+
+1. 段のすべてのパイプラインを作る
+2. バッファを確保し、入力を書き込む
+3. 1 つの記録先に、段を続けて `dispatch_ex` で積む（`offset` は 0）
+4. 1 回の `submit` で投入し、`wait_blocking` で、全段の合計 10 秒を上限に待ち、`poll` が `Complete` であることを確かめる
+5. 段の出力をすべて `download_blocking` で読む（段の間では読まない）
+
+待ちの失敗（時間切れを含む）では、投入が終わる前に `free` を呼ぶことがある。本体は投入の終わりを待ち直さず、使っている投入が終わるまで解放を保留する背後実装の `free` の動きに頼る。Metal の背後実装は使っている投入の組（`in_flight`）、CUDA の背後実装は最後に使った投入の通し番号（`last_submission`。dispatch が束縛したバッファにも付く）を照らし、終わっていなければ解放の保留の一覧に置く。
+
+`output_line` は、出力 1 つの行 `output <名前> len=<要素数> bytes=<バイト数> sha256=<64 桁>` を作る。sha256 は要素をリトルエンディアンで並べたバイト列の値。
+
+device に触らない試験（`dispatch_flow::pure_tests`）は、`StubDevice` に host で計算する dispatch を足した試験用の device で流す。
+
+| 試験 | 照らす値 |
+| ---- | -------- |
+| `the_flow_chains_the_stages_through_shared_buffers_in_one_submit` | 3 段の出力が前の段の出力から計算した値で、控えの照らしが束縛・定数・使い回すバッファの数 2 で通る。投入は 1 回 |
+| `the_batch_passes_the_scores_buffer_to_the_second_stage` | 得点・候補の値・候補の番号と、控えの照らしが使い回すバッファの数 1 で通ること。投入は 1 回 |
+| `the_single_stage_returns_its_output` | 1 段だけの出力と控え |
+| `every_failure_names_its_step_and_frees_the_buffers` | compute の口が無いとき、パイプライン・確保・書き込み・記録・投入・待ち・`poll`・読み出しの失敗と、読み出したバイト列が短いときのそれぞれ（15 通り）で、失敗の段・手順・種類と、解放されずに残るバッファが 0 であること |
+| `the_flow_does_not_depend_on_a_backend` | 本体のソースに、crate の中の module・背後実装の種類・条件付きのコンパイルの字句が無い |
+| `output_lines_hash_the_little_endian_words` | `output` の行の形と sha256 |
+
 ## device の要る試験
 
 どれも `#[ignore = "touches the Metal device; run only in a dedicated device session"]` 付き。出力の比べ方は [metal-kernel-accept](metal-kernel-accept.md) の試験と同じ関数で、出力と呼び出しの両方が期待と合うときだけ通る。標準出力には、出力の行に加えて、出力が一致したときだけ `calls allocations=<数> dispatches=<数> submits=<数> constant_slots=<段ごとの slot>` の行を出す。`allocations` は先頭と末尾の 1 件ずつを含まない。定数の値とハンドルの識別子は出さない。
@@ -101,7 +140,7 @@ device に触らない試験:
 
 ```bash
 cargo test -p fandhe-silicon-contract --features backend-metal,native-blocking-wait,test-support \
-  --lib -- dispatch_call_probe metal_flow_device_tests::pure_tests metal_batch_topk_device_tests::pure_tests
+  --lib -- dispatch_call_probe dispatch_flow metal_flow_device_tests::pure_tests metal_batch_topk_device_tests::pure_tests
 ```
 
 device の要る試験の型検査（macOS でなくてもよい）:
@@ -116,3 +155,4 @@ cargo clippy -p fandhe-silicon-contract --target aarch64-apple-darwin \
 | 段 | 内容 | 所在 |
 | -- | ---- | ---- |
 | 束縛・定数の渡し方の試験 | 呼び出しの控えと照らし、期待の表、device の要る試験 | 上の「束縛・定数の渡し方の試験」「device の要る試験」 |
+| 2 つのフローの共通の本体 | 背後実装の選択とカーネルの供給を受ける本体と、device に触らない試験 | 上の「2 つのフローの共通の本体」 |

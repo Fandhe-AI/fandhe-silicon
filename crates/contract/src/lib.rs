@@ -54,6 +54,16 @@ pub mod cpu_ops;
 ))]
 mod dispatch_call_probe;
 
+// 2 つのフローを、背後実装の選択とカーネルの供給だけを受けて流す試験用の本体（TASK-433 のポインタ）。
+#[cfg(all(
+    test,
+    feature = "backend-metal",
+    feature = "native-blocking-wait",
+    feature = "test-support",
+    not(target_arch = "wasm32")
+))]
+mod dispatch_flow;
+
 // GEMM と GEMM→加算→Relu の device の要る試験とその純粋な部品（TASK-485 のポインタ）。
 #[cfg(all(test, feature = "backend-metal", feature = "test-support"))]
 mod metal_flow_device_tests;
