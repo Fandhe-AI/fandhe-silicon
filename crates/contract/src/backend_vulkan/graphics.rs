@@ -25,7 +25,8 @@ use fandhe_silicon_core::graphics::{
 use fandhe_silicon_core::memory::BufferHandle;
 use fandhe_silicon_core::render_target::RenderTargetHandle;
 
-use super::{BACKEND, VulkanDevice, remove_issued, unsupported};
+use super::{BACKEND, Buffers, VulkanDevice, remove_issued, unsupported};
+use checked::CheckedTargets;
 
 /// 描画先の作成が読む、`open_device` が 1 回だけ捕捉した値。
 pub(super) struct TargetContext {
@@ -74,6 +75,17 @@ impl TargetTable {
         self.last_id = self.last_id.checked_add(u64::try_from(count).ok()?)?;
         Some(first)
     }
+}
+
+/// 描画先の作成の入力。
+#[derive(Clone, Copy)]
+struct TargetRequest {
+    /// 失敗の値に載せる操作の名前。
+    op: &'static str,
+    width: u32,
+    height: u32,
+    color: PixelFormat,
+    depth: Option<DepthFormat>,
 }
 
 /// 作る描画先 1 つの内容。`plan_targets` が作る。
@@ -136,13 +148,16 @@ fn depth_format(format: DepthFormat) -> Option<vk::Format> {
 /// 照らす順は、幅・高さの 0 と上限 `max_texture_size` の超過、色と深度のバイト数のあふれ（どちらも `InvalidArgument`）、
 /// 写せない形式（`Unsupported`）。
 fn plan_targets(
-    op: &'static str,
-    width: u32,
-    height: u32,
+    request: &TargetRequest,
     max_texture_size: u32,
-    color: PixelFormat,
-    depth: Option<DepthFormat>,
 ) -> Result<Vec<TargetSpec>, ContractError> {
+    let TargetRequest {
+        op,
+        width,
+        height,
+        color,
+        depth,
+    } = *request;
     validate_offscreen_target_size(width, height, max_texture_size)?;
     let color_bytes = offscreen_target_bytes(width, height, pixel_format_bytes(color))?;
     let depth = match depth {
@@ -208,21 +223,33 @@ fn check_target_limits(
     Ok(())
 }
 
-/// 全部が `check_target_limits` を通った、作る描画先の内容。`create_raw_targets` はこの値だけを受けるので、照らす前に
-/// image を作る経路は無い。
-struct CheckedTargets<'a>(&'a [TargetSpec]);
+/// 照らし終えた内容の型の置き場。欄をこの module に閉じ、`CheckedTargets` の値を `new` だけが作れるようにする。
+mod checked {
+    use fandhe_silicon_core::error::ContractError;
 
-impl<'a> CheckedTargets<'a> {
-    /// 内容ごとに形式と用途の組を問い合わせて照らし、全部が通ったときだけ値を返す。
-    fn new(
-        calls: &impl TargetCalls,
-        max_framebuffer: (u32, u32),
-        specs: &'a [TargetSpec],
-    ) -> Result<Self, ContractError> {
-        for spec in specs {
-            check_target_limits(spec, max_framebuffer, calls.format_properties(spec))?;
+    use super::{TargetCalls, TargetSpec, check_target_limits};
+
+    /// 全部が `check_target_limits` を通った、作る描画先の内容。`create_raw_targets` はこの値だけを受けるので、照らす前に
+    /// image を作る経路は無い。
+    pub(super) struct CheckedTargets(Vec<TargetSpec>);
+
+    impl CheckedTargets {
+        /// 内容ごとに形式と用途の組を問い合わせて照らし、全部が通ったときだけ値を返す。
+        pub(super) fn new(
+            calls: &impl TargetCalls,
+            max_framebuffer: (u32, u32),
+            specs: Vec<TargetSpec>,
+        ) -> Result<Self, ContractError> {
+            for spec in &specs {
+                check_target_limits(spec, max_framebuffer, calls.format_properties(spec))?;
+            }
+            Ok(Self(specs))
         }
-        Ok(Self(specs))
+
+        /// 照らし終えた内容。作る順に並ぶ。
+        pub(super) fn specs(&self) -> &[TargetSpec] {
+            &self.0
+        }
     }
 }
 
@@ -373,11 +400,11 @@ fn create_raw_target(
 fn create_raw_targets(
     calls: &impl TargetCalls,
     memory: TargetMemory<'_>,
-    targets: &CheckedTargets<'_>,
+    targets: &CheckedTargets,
     mut admit: impl FnMut(usize) -> bool,
 ) -> Result<Vec<RawTarget>, ContractError> {
-    let mut created = Vec::with_capacity(targets.0.len());
-    for spec in targets.0 {
+    let mut created = Vec::with_capacity(targets.specs().len());
+    for spec in targets.specs() {
         let made = if admit(created.len()) {
             create_raw_target(calls, memory, spec)
         } else {
@@ -394,6 +421,77 @@ fn create_raw_targets(
         }
     }
     Ok(created)
+}
+
+/// 作成の前の照らしを全部行う。何も作らず、表も錠も触らない。
+///
+/// 順は、`ensure_not_lost`、`plan_targets`、実効の版（1.3 未満は `Unsupported` で、問合せを呼ばない）、作る image の全部の上限。
+fn check_target_request(
+    calls: &impl TargetCalls,
+    context: &TargetContext,
+    max_texture_size: u32,
+    request: &TargetRequest,
+    ensure_not_lost: impl FnOnce() -> Result<(), ContractError>,
+) -> Result<CheckedTargets, ContractError> {
+    ensure_not_lost()?;
+    let specs = plan_targets(request, max_texture_size)?;
+    if !context.version_supported {
+        return Err(unsupported(request.op));
+    }
+    CheckedTargets::new(calls, context.max_framebuffer, specs)
+}
+
+/// 識別子を払い出してから描画先を全部作り、全部を作れたときだけ表に入れて、作った順に識別子を返す。
+///
+/// 識別子が尽きたときは、下位の作成を呼ばずに `AllocationFailed`。`admit` はバッファの表と、この呼び出しで作り終えた数を受け、
+/// もう 1 回メモリを確保してよいかを答える。バッファの表の錠の中で呼ぶ。
+fn create_and_register(
+    calls: &impl TargetCalls,
+    memory: TargetMemory<'_>,
+    targets: &CheckedTargets,
+    buffers: &mut Buffers,
+    generation: u64,
+    mut admit: impl FnMut(&mut Buffers, usize) -> bool,
+) -> Result<Vec<u64>, ContractError> {
+    let specs = targets.specs();
+    let first_id =
+        buffers
+            .targets
+            .issue(specs.len())
+            .ok_or_else(|| ContractError::AllocationFailed {
+                requested_bytes: specs.first().map_or(0, |spec| spec.bytes),
+            })?;
+    let created = create_raw_targets(calls, memory, targets, |made| admit(buffers, made))?;
+    Ok((first_id..)
+        .zip(created)
+        .map(|(id, raw)| {
+            buffers
+                .targets
+                .map
+                .insert(id, TargetEntry { raw, generation });
+            id
+        })
+        .collect())
+}
+
+/// `device_id` の device の表から、handle の描画先を外して返す。解放は呼び出し側が行う。
+///
+/// 別の device の handle と、払い出しの世代と識別子の組が表に無い handle は、表を変えずに `None`。device の今の世代は見ない。
+fn take_target(
+    table: &mut TargetTable,
+    device_id: u64,
+    target: &RenderTargetHandle,
+) -> Option<RawTarget> {
+    if target.__backend_device_id() != device_id {
+        return None;
+    }
+    remove_issued(
+        &mut table.map,
+        target.__backend_id(),
+        target.__backend_generation(),
+        |entry| entry.generation,
+    )
+    .map(|entry| entry.raw)
 }
 
 /// `TargetCalls` の実物。`VulkanDevice` が持つ instance・物理 device・device を借りる。
@@ -465,7 +563,8 @@ impl TargetCalls for VulkanTargetCalls<'_> {
         // `VkMemoryDedicatedAllocateInfo`（1.1 core。実効の版は 1.3 以上）の 1 つだけ。その `image` はこの device から作った、
         // メモリを結び付けていない image で、`size` はその要るメモリの大きさそのもの。メモリ型の添字は `TargetMemory::select` が
         // 選んだもので、1 回の確保の上限とその型のヒープの大きさの両方が `size` 以上あり、有効にしていない機能
-        // （`protectedMemory`・`deviceCoherentMemory`）の型ではない。生きている確保の数は `admit` が上限に照らした後。
+        // （`protectedMemory`・`deviceCoherentMemory`）の型ではない。生きている確保の数（`maxMemoryAllocationCount`）は、
+        // `create_raw_targets` が描画先ごとに呼び出し側の `admit` に照らしてから呼ぶ。
         unsafe { self.device.allocate_memory(&info, None) }
     }
 
@@ -545,61 +644,44 @@ impl VulkanDevice {
 
     /// 色の描画先と、`depth` があれば同じ大きさの深度の描画先を作り、表に入れて、色・深度の順に handle を返す。
     ///
-    /// 照らす順は、ロスト、`plan_targets`、実効の版（1.3 未満は `Unsupported`）、作る image の全部の上限（`CheckedTargets`）。
-    /// そこまでに拒めば、何も作らない。続けて識別子を払い出し、`create_raw_targets` が全部を作れたときだけ表に入れる。
+    /// 錠の外で `check_target_request` を通してから、バッファの表の錠の中で `create_and_register` を呼ぶ。下位の作成の失敗は、
+    /// `allocate` と同じくロストの印を立てない。
     fn create_targets(
         &self,
-        op: &'static str,
-        width: u32,
-        height: u32,
-        color: PixelFormat,
-        depth: Option<DepthFormat>,
+        request: &TargetRequest,
     ) -> Result<Vec<RenderTargetHandle>, ContractError> {
-        self.check_not_lost()?;
-        self.release_finished();
-        let specs = plan_targets(
-            op,
-            width,
-            height,
+        let calls = self.target_calls().ok_or_else(|| {
+            ContractError::DeviceUnavailable(format!("{}: device is not open", request.op))
+        })?;
+        let checked = check_target_request(
+            &calls,
+            &self.graphics,
             self.limits.max_texture_size,
-            color,
-            depth,
+            request,
+            || {
+                self.check_not_lost()?;
+                self.release_finished();
+                Ok(())
+            },
         )?;
-        if !self.graphics.version_supported {
-            return Err(unsupported(op));
-        }
-        let calls = self
-            .target_calls()
-            .ok_or_else(|| ContractError::DeviceUnavailable(format!("{op}: device is not open")))?;
-        let checked = CheckedTargets::new(&calls, self.graphics.max_framebuffer, &specs)?;
         let memory = TargetMemory {
             types: &self.memory_types,
             heap_sizes: &self.graphics.heap_sizes,
             max_allocation_size: self.max_memory_allocation_size,
         };
-
         let mut buffers = self.lock();
         let generation = self.current_generation();
-        // 識別子は下位の作成の前に払い出す。尽きたときに device のメモリを確保しない。
-        let first_id =
-            buffers
-                .targets
-                .issue(specs.len())
-                .ok_or_else(|| ContractError::AllocationFailed {
-                    requested_bytes: specs.first().map_or(0, |spec| spec.bytes),
-                })?;
-        let created = create_raw_targets(&calls, memory, &checked, |made| {
-            self.admit_native_allocation(&mut buffers, made)
-        })?;
-        Ok((first_id..)
-            .zip(created)
-            .map(|(id, raw)| {
-                buffers
-                    .targets
-                    .map
-                    .insert(id, TargetEntry { raw, generation });
-                RenderTargetHandle::__backend_new(generation, id, self.id)
-            })
+        let ids = create_and_register(
+            &calls,
+            memory,
+            &checked,
+            &mut buffers,
+            generation,
+            |buffers, made| self.admit_native_allocation(buffers, made),
+        )?;
+        Ok(ids
+            .into_iter()
+            .map(|id| RenderTargetHandle::__backend_new(generation, id, self.id))
             .collect())
     }
 
@@ -647,9 +729,15 @@ impl GraphicsOps for VulkanDevice {
         format: PixelFormat,
     ) -> Result<RenderTargetHandle, ContractError> {
         let op = "create_offscreen_target";
-        self.create_targets(op, width, height, format, None)?
-            .pop()
-            .ok_or_else(|| missing_target(op))
+        self.create_targets(&TargetRequest {
+            op,
+            width,
+            height,
+            color: format,
+            depth: None,
+        })?
+        .pop()
+        .ok_or_else(|| missing_target(op))
     }
 
     /// 色の描画先と、同じ幅・高さの深度の描画先（用途は `DEPTH_STENCIL_ATTACHMENT`）の組を作る。
@@ -665,7 +753,13 @@ impl GraphicsOps for VulkanDevice {
     ) -> Result<(RenderTargetHandle, RenderTargetHandle), ContractError> {
         let op = "create_offscreen_target_with_depth";
         let mut handles = self
-            .create_targets(op, width, height, color_format, Some(depth.format))?
+            .create_targets(&TargetRequest {
+                op,
+                width,
+                height,
+                color: color_format,
+                depth: Some(depth.format),
+            })?
             .into_iter();
         match (handles.next(), handles.next()) {
             (Some(color), Some(depth)) => Ok((color, depth)),
@@ -678,20 +772,11 @@ impl GraphicsOps for VulkanDevice {
     /// 別の device の handle と、払い出しの世代と識別子の組が表に無い handle は何もしない。ロストの後も、ロストの前に
     /// 作った描画先を解放する。
     fn destroy_offscreen_target(&self, target: RenderTargetHandle) {
-        if target.__backend_device_id() != self.id {
-            return;
-        }
         let mut buffers = self.lock();
-        let Some(entry) = remove_issued(
-            &mut buffers.targets.map,
-            target.__backend_id(),
-            target.__backend_generation(),
-            |entry| entry.generation,
-        ) else {
-            return;
-        };
-        if let Some(calls) = self.target_calls() {
-            destroy_raw_target(&calls, entry.raw);
+        if let Some(raw) = take_target(&mut buffers.targets, self.id, &target)
+            && let Some(calls) = self.target_calls()
+        {
+            destroy_raw_target(&calls, raw);
         }
     }
 
@@ -889,7 +974,22 @@ mod tests {
         height: u32,
         depth: Option<DepthFormat>,
     ) -> Result<Vec<TargetSpec>, ContractError> {
-        plan_targets(OP, width, height, MAX, PixelFormat::Rgba8Unorm, depth)
+        plan_targets(&request(width, height, PixelFormat::Rgba8Unorm, depth), MAX)
+    }
+
+    fn request(
+        width: u32,
+        height: u32,
+        color: PixelFormat,
+        depth: Option<DepthFormat>,
+    ) -> TargetRequest {
+        TargetRequest {
+            op: OP,
+            width,
+            height,
+            color,
+            depth,
+        }
     }
 
     /// `maxExtent` が `width` × `height` で、1 mip・1 層・1 サンプルを作れる答え。
@@ -1017,23 +1117,48 @@ mod tests {
         }
     }
 
-    /// 上限を照らしてから作る。型 0 は host だけ、型 1 は `DEVICE_LOCAL`。どちらのヒープも足りる。
+    /// 型 0 は host だけ、型 1 は `DEVICE_LOCAL`。どちらのヒープも足りる。
+    const TYPES: [vk::MemoryType; 2] = [
+        vk::MemoryType {
+            property_flags: vk::MemoryPropertyFlags::HOST_VISIBLE,
+            heap_index: 0,
+        },
+        vk::MemoryType {
+            property_flags: vk::MemoryPropertyFlags::DEVICE_LOCAL,
+            heap_index: 0,
+        },
+    ];
+    const MEMORY: TargetMemory<'static> = TargetMemory {
+        types: &TYPES,
+        heap_sizes: &[1024],
+        max_allocation_size: 1024,
+    };
+
+    /// 上限を照らしてから作る。
     fn create(
         calls: &Recorder,
         specs: &[TargetSpec],
         admit: impl FnMut(usize) -> bool,
     ) -> Result<Vec<RawTarget>, ContractError> {
-        let types = [
-            memory_type(vk::MemoryPropertyFlags::HOST_VISIBLE, 0),
-            memory_type(vk::MemoryPropertyFlags::DEVICE_LOCAL, 0),
-        ];
-        let memory = TargetMemory {
-            types: &types,
-            heap_sizes: &[1024],
-            max_allocation_size: 1024,
-        };
-        let checked = CheckedTargets::new(calls, (MAX, MAX), specs)?;
-        create_raw_targets(calls, memory, &checked, admit)
+        let checked = CheckedTargets::new(calls, (MAX, MAX), specs.to_vec())?;
+        create_raw_targets(calls, MEMORY, &checked, admit)
+    }
+
+    fn context(version_supported: bool) -> TargetContext {
+        TargetContext {
+            enabled: true,
+            version_supported,
+            physical: vk::PhysicalDevice::null(),
+            max_framebuffer: (MAX, MAX),
+            heap_sizes: Vec::new(),
+        }
+    }
+
+    fn recorder() -> Recorder {
+        Recorder {
+            type_bits: ALL_TYPES,
+            ..Recorder::default()
+        }
     }
 
     #[test]
@@ -1052,12 +1177,8 @@ mod tests {
     #[test]
     fn plan_rejects_a_byte_count_overflow() {
         let overflowing = plan_targets(
-            OP,
+            &request(u32::MAX, u32::MAX, PixelFormat::Rgba32Float, None),
             u32::MAX,
-            u32::MAX,
-            u32::MAX,
-            PixelFormat::Rgba32Float,
-            None,
         );
         assert!(matches!(
             overflowing,
@@ -1100,7 +1221,7 @@ mod tests {
                 96,
             ),
         ] {
-            let specs = plan_targets(OP, 3, 2, MAX, format, None).unwrap();
+            let specs = plan_targets(&request(3, 2, format, None), MAX).unwrap();
             assert_eq!(specs.len(), 1);
             assert!(specs[0].format == expected);
             assert_eq!(specs[0].bytes, bytes);
@@ -1300,12 +1421,13 @@ mod tests {
                     let calls = Recorder::failing(&name, code);
                     // 深度の 1 画素のバイト数と違う色の形式で、失敗した側の値が返ることを見分ける。
                     let specs = plan_targets(
-                        OP,
-                        4,
-                        4,
+                        &request(
+                            4,
+                            4,
+                            PixelFormat::Rgba32Float,
+                            Some(DepthFormat::Depth32Float),
+                        ),
                         MAX,
-                        PixelFormat::Rgba32Float,
-                        Some(DepthFormat::Depth32Float),
                     )
                     .unwrap();
                     let error = create(&calls, &specs, |_| true).err().unwrap();
@@ -1370,6 +1492,127 @@ mod tests {
     }
 
     #[test]
+    fn the_request_is_checked_in_order_before_any_query() {
+        let valid = request(
+            1280,
+            720,
+            PixelFormat::Rgba8Unorm,
+            Some(DepthFormat::Depth32Float),
+        );
+        let invalid = TargetRequest { width: 0, ..valid };
+        let lost = ContractError::DeviceLost { generation: 7 };
+        let check = |supported: bool, request: &TargetRequest, loss: Result<(), ContractError>| {
+            let calls = recorder();
+            let error =
+                check_target_request(&calls, &context(supported), MAX, request, || loss).err();
+            (error, calls.log())
+        };
+
+        // 前の照らしに落ちるものが、後の照らしに落ちるものより先に返る。問合せは最後。
+        assert_eq!(
+            check(false, &invalid, Err(lost.clone())),
+            (Some(lost), vec![])
+        );
+        let (error, log) = check(false, &invalid, Ok(()));
+        assert!(matches!(error, Some(ContractError::InvalidArgument(_))));
+        assert!(log.is_empty());
+        assert_eq!(
+            check(false, &valid, Ok(())),
+            (Some(unsupported(OP)), vec![])
+        );
+        assert_eq!(
+            check(true, &valid, Ok(())),
+            (
+                None,
+                ["query color", "query depth"].map(String::from).to_vec()
+            )
+        );
+    }
+
+    #[test]
+    fn created_targets_enter_the_table_with_consecutive_ids() {
+        let calls = recorder();
+        let checked = CheckedTargets::new(&calls, (MAX, MAX), specs(true)).unwrap();
+        let mut buffers = Buffers::default();
+        buffers.targets.last_id = 4;
+        let ids = create_and_register(&calls, MEMORY, &checked, &mut buffers, 9, |buffers, _| {
+            // 作り終えた分は、全部を作り終えるまで表に入らない。識別子は作成の前に払い出してある。
+            assert_eq!(buffers.targets.len(), 0);
+            assert_eq!(buffers.targets.last_id, 6);
+            true
+        });
+        assert_eq!(ids, Ok(vec![5, 6]));
+        let entries: Vec<_> = buffers
+            .targets
+            .map
+            .iter()
+            .map(|(id, entry)| (*id, entry.raw.image.as_raw(), entry.generation))
+            .collect();
+        assert_eq!(entries, [(5, 1, 9), (6, 2, 9)]);
+    }
+
+    #[test]
+    fn a_failed_creation_leaves_the_table_empty_and_does_not_reissue_its_ids() {
+        let calls = Recorder::failing("view 2", vk::Result::ERROR_OUT_OF_DEVICE_MEMORY);
+        let checked = CheckedTargets::new(&calls, (MAX, MAX), specs(true)).unwrap();
+        let mut buffers = Buffers::default();
+        let failed = create_and_register(&calls, MEMORY, &checked, &mut buffers, 1, |_, _| true);
+        assert!(matches!(
+            failed,
+            Err(ContractError::AllocationFailed { .. })
+        ));
+        assert_eq!(buffers.targets.len(), 0);
+
+        let calls = recorder();
+        let next = create_and_register(&calls, MEMORY, &checked, &mut buffers, 1, |_, _| true);
+        assert_eq!(next, Ok(vec![3, 4]));
+    }
+
+    #[test]
+    fn exhausted_ids_create_nothing() {
+        let calls = recorder();
+        let checked = CheckedTargets::new(&calls, (MAX, MAX), specs(true)).unwrap();
+        calls.log.borrow_mut().clear();
+        let mut buffers = Buffers::default();
+        buffers.targets.last_id = u64::MAX - 1;
+        let failed = create_and_register(&calls, MEMORY, &checked, &mut buffers, 1, |_, _| true);
+        assert_eq!(
+            failed,
+            Err(ContractError::AllocationFailed {
+                requested_bytes: 3_686_400
+            })
+        );
+        assert!(calls.log().is_empty());
+        assert_eq!(buffers.targets.len(), 0);
+    }
+
+    #[test]
+    fn take_ignores_foreign_stale_and_unknown_handles() {
+        const DEVICE: u64 = 3;
+        let handle =
+            |generation, id, device| RenderTargetHandle::__backend_new(generation, id, device);
+        let calls = recorder();
+        let checked = CheckedTargets::new(&calls, (MAX, MAX), specs(false)).unwrap();
+        let mut buffers = Buffers::default();
+        create_and_register(&calls, MEMORY, &checked, &mut buffers, 5, |_, _| true).unwrap();
+        let table = &mut buffers.targets;
+
+        for ignored in [
+            handle(5, 1, DEVICE + 1),
+            handle(4, 1, DEVICE),
+            handle(6, 1, DEVICE),
+            handle(5, 2, DEVICE),
+        ] {
+            assert!(take_target(table, DEVICE, &ignored).is_none());
+            assert_eq!(table.len(), 1);
+        }
+        let taken = take_target(table, DEVICE, &handle(5, 1, DEVICE)).unwrap();
+        assert_eq!(taken.image.as_raw(), 1);
+        assert_eq!(table.len(), 0);
+        assert!(take_target(table, DEVICE, &handle(5, 1, DEVICE)).is_none());
+    }
+
+    #[test]
     fn the_table_issues_ids_from_one_and_never_wraps() {
         let mut table = TargetTable::default();
         assert_eq!(table.issue(1), Some(1));
@@ -1384,7 +1627,7 @@ mod tests {
 
     #[test]
     fn targets_count_as_allocations_in_use() {
-        let mut buffers = super::super::Buffers::default();
+        let mut buffers = Buffers::default();
         assert_eq!(buffers.in_use_allocations(), 0);
         for id in [1, 2] {
             buffers.targets.map.insert(

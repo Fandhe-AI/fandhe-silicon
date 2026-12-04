@@ -13,9 +13,10 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | ---- | ---- | -------- |
 | 描画の口 | `crates/contract/src/backend_vulkan/graphics.rs` の `impl GraphicsOps for VulkanDevice`。子モジュールは非公開 | 同ファイル |
 | cfg | feature `backend-vulkan` と `graphics`、かつ `not(target_arch = "wasm32")` | `crates/contract/src/lib.rs`・`crates/contract/src/backend_vulkan.rs` |
-| 入力の照らし | 同じファイルの `plan_targets`（大きさ・バイト数・形式）と `check_target_limits`（形式ごとの上限と framebuffer の上限）。作る image の全部が後者を通った値が `CheckedTargets` で、作成はこの値だけを受ける | 同ファイル |
-| 作成と後始末 | 同じファイルの `create_raw_targets`・`create_raw_target`・`release_target_parts` | 同ファイル |
+| 作成の前の照らし | 同じファイルの `check_target_request`。中で `plan_targets`（大きさ・バイト数・形式）と `check_target_limits`（形式ごとの上限と framebuffer の上限）を呼ぶ。作る image の全部が後者を通った値が `CheckedTargets` で、非公開の module `checked` の `new` だけが作り、作成はこの値だけを受ける | 同ファイル |
+| 作成と後始末 | 同じファイルの `create_and_register`（識別子の払い出し・作成・表へ入れる）と `create_raw_targets`・`create_raw_target`・`release_target_parts` | 同ファイル |
 | 下位の呼び出し | 同じファイルの `TargetCalls` と、その実物の `VulkanTargetCalls`。`unsafe` はこの実物の中だけにある | 同ファイル |
+| 破棄で外す描画先の選び | 同じファイルの `take_target` | 同ファイル |
 | 描画先の表 | 同じファイルの `TargetTable`。バッファの表 `Buffers` の欄 `targets` に置く | `grep -n 'targets: graphics::TargetTable' crates/contract/src/backend_vulkan.rs` |
 | 確保の数の照らし | `crates/contract/src/backend_vulkan.rs` の `admit_native_allocation`。バッファの `allocate` と描画先の作成が使う | 同ファイル |
 | `graphics()` | 同じファイルの `impl Device for VulkanDevice` | 同ファイル |
@@ -46,7 +47,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 7 | 幅か高さが、問合せの `maxExtent` か `maxFramebufferWidth`・`maxFramebufferHeight` を超える | `InvalidArgument` |
 | 8 | 識別子が尽きた、または生きている確保の数が `maxMemoryAllocationCount` に届いている（再利用の一覧を解放しても足りない） | `AllocationFailed` |
 
-形式と用途の組の問合せは作成のたびに呼ぶ。`Unsupported` の `op` は呼んだ操作の名前、`backend` は `Vulkan`。
+`limits().max_texture_size` の値ちょうどでも、形式ごとの上限か framebuffer の上限がそれより小さければ、順 7 で拒む。形式と用途の組の問合せは作成のたびに呼ぶ。`Unsupported` の `op` は呼んだ操作の名前、`backend` は `Vulkan`。
 
 ### 作る資源
 
@@ -70,7 +71,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 合うメモリ型が無い（要る大きさが 1 回の確保の上限を超えるときを含む） | 同じ `AllocationFailed`。`vkAllocateMemory` は呼ばない |
 | ほかの結果コード | `BackendFailure`。`detail` は `<呼び出し>: <VkResult>` |
 
-失敗を返す前に、作り終えた分を view・image・メモリの順に 1 回ずつ解放する。深度の作成に失敗したときは、色の資源も同じ順で解放し、深度の値を返す。表には、全部を作り終えた描画先だけが入る。
+失敗を返す前に、作り終えた分を view・image・メモリの順に 1 回ずつ解放する。深度の作成に失敗したときは、色の資源も同じ順で解放し、深度の値を返す。表には、全部を作り終えた描画先だけが入る。下位の作成の失敗は、`allocate` と同じく device のロストの印を立てない。
 
 ### 破棄
 
@@ -89,7 +90,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics --lib backend_vulkan::graphics
 ```
 
-`test result: ok. 16 passed; 0 failed; 0 ignored` の形で通る。device に触らない。
+`test result: ok. 21 passed; 0 failed; 0 ignored` の形で通る。device に触らない。
 
 | 試験 | 確かめること |
 | ---- | ------------ |
@@ -107,15 +108,25 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics --lib b
 | `a_failure_releases_only_what_was_created_and_returns_the_failed_target_bytes` | 4 つの呼び出し × 色・深度 × 2 つの結果コードの失敗で、後に続く呼び出しが作り終えた分の解放だけで、値が失敗した側のもの |
 | `without_a_memory_type_the_image_is_destroyed_and_nothing_is_allocated` | 合う型が無いと、image を壊して `AllocationFailed`。確保は呼ばない |
 | `a_refused_allocation_count_calls_nothing_and_releases_the_color` | 数の上限で拒まれた描画先は何も作らない。深度で拒まれたら色を解放する |
+| `the_request_is_checked_in_order_before_any_query` | ロスト・入力・実効の版の順に照らし、どれかに落ちれば問合せを呼ばない。全部を通ると色・深度の順に問い合わせる |
+| `created_targets_enter_the_table_with_consecutive_ids` | 識別子を作成の前に払い出し、全部を作り終えてから、続いた識別子と渡した世代で表に入れる |
+| `a_failed_creation_leaves_the_table_empty_and_does_not_reissue_its_ids` | 失敗した作成は表に何も入れず、その識別子は次の作成で使わない |
+| `exhausted_ids_create_nothing` | 識別子が足りなければ、下位の作成を呼ばずに `AllocationFailed` |
+| `take_ignores_foreign_stale_and_unknown_handles` | 別の device・世代違い・識別子違い・外した後の handle は表を変えない。合う handle だけが 1 件を外す |
 | `the_table_issues_ids_from_one_and_never_wraps` | 識別子が 1 から続き、尽きたら表を変えずに `None` |
 | `targets_count_as_allocations_in_use` | 描画先が、使用中の確保の数に入る |
 
-`crates/contract/tests/backend_vulkan_device.rs` の `graphics_request_returns_a_device_with_feature_graphics`（`#[ignore = "requires a Vulkan device"]`）は、`Profile::Graphics` の device の `graphics()` が `Some` であることを確かめる。
+上の試験は下位の呼び出しを記録するだけの値に差し替えている。次は device に触るので、上の試験では確かめていない。
+
+- `VulkanTargetCalls` が Vulkan に渡す値（image の mip・層・サンプル・並べ方・初めの配置、view の範囲）と、Vulkan が返す結果
+- `create_offscreen_target`・`create_offscreen_target_with_depth`・`destroy_offscreen_target` が上の関数へ渡す値と、錠の取り方
+- ロスト済みの device の作成と破棄
+- device の破棄の中の、残りの描画先の解放と、投入の資源を手放すときの扱い
+
+`crates/contract/tests/backend_vulkan_device.rs` の `graphics_request_returns_a_device_with_feature_graphics`（`#[ignore = "requires a Vulkan device"]`）は、`Profile::Graphics` の device の `graphics()` が `Some` であることを確かめる。device が要るので `--ignored` を付けたときだけ走る。
 
 ## 段
 
 | 段 | 内容 | Issue |
 | -- | ---- | ----- |
 | 1/3 | 描画先の作成と破棄と、device に触らない試験 | #4629・#4630 |
-| 2/3 | 描画先の作成の device の要る試験を ignore 付きで足す | #4631・#4632・#4633 |
-| 3/3 | 完了の条件の確かめ | #4634 |

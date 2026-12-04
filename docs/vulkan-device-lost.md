@@ -171,10 +171,11 @@ $ gh run view 46650881529 --job 142654757333 --log | grep -oE '(lost_invalidatio
 - 同じ表の「照らしを呼ぶ所」の行の `poll` は、`is_lost` でなく `check_not_lost` を呼び、`Err` なら `Lost` を返す。`wait_blocking` も最初に `check_not_lost` を呼ぶ
 - 確かめ方: `grep -c 'check_not_lost()' crates/contract/src/backend_vulkan.rs`（11）、`grep -c 'fn is_lost(' crates/contract/src/backend_vulkan.rs`（1。`LostState` のメソッド）
 
-## 今の値の補い（base 1f797625）
+## 今の値の補い（base 85978018）
 
 上の節の値のうち、TASK-393 の 1/3 で変わったもの。上の節の表の行と前の「今の値の補い」の節は作成時の記録のまま書き換えず、現行の値はこの節だけに書く。所在の詳細は [vulkan-offscreen-target](vulkan-offscreen-target.md)。
 
 | 節と値 | 今の値 | 確かめ方 |
 | ------ | ------ | -------- |
-| 「所在」の「照らしを呼ぶ所」の行 | feature `graphics` のビルドでは、描画先の作成の 2 つ（`create_offscreen_target`・`create_offscreen_target_with_depth`）も、最初に `check_not_lost` を呼ぶ | `grep -n 'check_not_lost()' crates/contract/src/backend_vulkan/graphics.rs` |
+| 「所在」の「照らしを呼ぶ所」の行 | feature `graphics` のビルドでは、描画先の作成の 2 つ（`create_offscreen_target`・`create_offscreen_target_with_depth`）も、`check_not_lost` を呼んでから入力を照らす | `grep -n 'check_not_lost()' crates/contract/src/backend_vulkan/graphics.rs` |
+| 同じ行に無い破棄の操作 | feature `graphics` のビルドの `destroy_offscreen_target` は、`free` と同じく `check_not_lost` を呼ばない。払い出しの世代と識別子が表と合えば、ロストの前に作った描画先を外して解放する | `grep -n 'fn destroy_offscreen_target\|fn take_target' crates/contract/src/backend_vulkan/graphics.rs` |

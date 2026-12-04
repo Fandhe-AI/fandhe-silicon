@@ -110,7 +110,7 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 | 2/3 | ほかの背後実装の provider を呼ばないことの試験 | #4117 |
 | 3/3 | 完了の条件の確かめ | #4118 |
 
-## 今の値の補い（base 1f797625）
+## 今の値の補い（base 85978018）
 
 上の節の値のうち、TASK-393 の 1/3 で変わったもの。上の節の表の行は作成時の記録のまま書き換えず、現行の値はこの節だけに書く。所在の詳細は [vulkan-offscreen-target](vulkan-offscreen-target.md)。
 

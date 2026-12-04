@@ -33,7 +33,9 @@
 //! feature `fault-injection` のビルドで模擬のロストを起こした後は、`allocate`・`upload`・`download_blocking`・
 //! `copy_buffer_to_buffer`・`clear_buffer`・`submit`・`submit_many`・`dispatch_ex` が呼んだ時点の世代を載せた `DeviceLost` を
 //! 返し、`download_async` は callback にその `DeviceLost` を渡し、`poll` はロストの前の印にも今の世代の印にも `Lost` を返す
-//! （TASK-187 のポインタ。説明は `docs/vulkan-device-lost.md`）。
+//! （TASK-187 のポインタ。説明は `docs/vulkan-device-lost.md`）。feature `graphics` のビルドでは、描画先の作成の 2 つ
+//! （`create_offscreen_target`・`create_offscreen_target_with_depth`）も同じ `DeviceLost` を返す。破棄
+//! （`destroy_offscreen_target`）は `free` と同じく拒まず、ロストの前に作った描画先を表から外して解放する。
 //!
 //! 投入の部品（`vkQueueSubmit` ほか）・`vkGetFenceStatus`・`vkWaitForFences` が `VK_ERROR_DEVICE_LOST` を返したら、錠の中ではロストの印だけを
 //! 立て、錠の外で device をロストへ移す（世代の取り直しと、通知先があれば理由 `Unknown` の通知 1 回）。以後の操作は模擬の
@@ -3046,8 +3048,8 @@ impl MemoryOps for VulkanDevice {
 
     /// 別 device のハンドル、表に無い識別子、世代の違うハンドルは何もしない。自 device のバッファは表から外す。
     /// コピー・クリアで最後に使った投入が終わっていなければ、ゼロ化も再利用の一覧への回しもせずに保留し、
-    /// `submit`・`submit_many`・`poll`・`wait_blocking`（feature `native-blocking-wait` の下）・`allocate` の中で、その投入が
-    /// 終わった後に回す。終わっていれば、確保の長さの全バイトを 0 にしてから再利用の一覧へ回す。一覧の上限を超えるなら
+    /// `submit`・`submit_many`・`poll`・`wait_blocking`（feature `native-blocking-wait` の下）・`allocate`・描画先の作成（feature `graphics` の下）
+    /// の中で、その投入が終わった後に回す。終わっていれば、確保の長さの全バイトを 0 にしてから再利用の一覧へ回す。一覧の上限を超えるなら
     /// native の資源を解放する。
     fn free(&self, buffer: BufferHandle) {
         if buffer.__backend_device_id() != self.id {
