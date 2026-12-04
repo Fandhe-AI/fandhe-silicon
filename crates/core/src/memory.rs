@@ -6,7 +6,8 @@
 //! 上の層の用途の 12 値と契約の `BufferUsage` の対応表（`BufferUsageKind`）と、用途と操作の対応の検査の純粋関数
 //! （`validate_usage_for_role`）も置く（TASK-1796 のポインタ）。
 //! ハンドルからは確保した大きさと用途を読める（TASK-310 のポインタ）。
-//! バッファの部分範囲の型（`BufferSlice`）と、ハンドルから範囲を作る口も置く（TASK-311 のポインタ）。
+//! バッファの部分範囲の型（`BufferSlice`）と、ハンドルから範囲を作る口、範囲・全体を
+//! `binding` の束縛の値へ写す口も置く（TASK-311 のポインタ）。
 //! 書き込み用のビューの型（`MappedRangeMut`）も置く（TASK-312 のポインタ）。
 
 mod buffer;
