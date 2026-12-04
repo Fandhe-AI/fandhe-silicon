@@ -20,7 +20,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 ## 束縛・定数の渡し方の試験
 
-`CallProbe` は受けた `Device` を包む。フローは `&dyn Device` を受けるので、包んだ device をそのまま渡して流す。
+`CallProbe` は受けた `Device` を包む。下の「2 つのフローの共通の本体」は `&dyn Device` を受けるので、包んだ device をそのまま渡して流す。
 
 | 口 | 包みの動き |
 | -- | ---------- |
@@ -99,6 +99,8 @@ device に触らない試験:
 4. 1 回の `submit` で投入し、`wait_blocking` で、全段の合計 10 秒を上限に待ち、`poll` が `Complete` であることを確かめる
 5. 段の出力をすべて `download_blocking` で読む（段の間では読まない）
 
+Metal の試験は、`metal_flow_device_tests`・`metal_batch_topk_device_tests` の device の部分が `MetalDeviceProvider` とカーネルの供給を渡して、この本体で流す。
+
 待ちの失敗（時間切れを含む）では、投入が終わる前に `free` を呼ぶことがある。本体は投入の終わりを待ち直さず、使っている投入が終わるまで解放を保留する背後実装の `free` の動きに頼る。Metal の背後実装は使っている投入の組（`in_flight`）、CUDA の背後実装は最後に使った投入の通し番号（`last_submission`。dispatch が束縛したバッファにも付く）を照らし、終わっていなければ解放の保留の一覧に置く。
 
 `output_line` は、出力 1 つの行 `output <名前> len=<要素数> bytes=<バイト数> sha256=<64 桁>` を作る。sha256 は要素をリトルエンディアンで並べたバイト列の値。
@@ -116,11 +118,11 @@ device に触らない試験（`dispatch_flow::pure_tests`）は、`StubDevice` 
 
 ## device の要る試験
 
-どれも `#[ignore = "touches the Metal device; run only in a dedicated device session"]` 付き。出力の比べ方は [metal-kernel-accept](metal-kernel-accept.md) の試験と同じ関数で、出力と呼び出しの両方が期待と合うときだけ通る。標準出力には、出力の行に加えて、出力が一致したときだけ `calls allocations=<数> dispatches=<数> submits=<数> constant_slots=<段ごとの slot>` の行を出す。`allocations` は先頭と末尾の 1 件ずつを含まない。定数の値とハンドルの識別子は出さない。
+どれも `#[ignore = "touches the Metal device; run only in a dedicated device session"]` 付き。出力の比べ方は [metal-kernel-accept](metal-kernel-accept.md) の試験と同じ関数で、出力と呼び出しの両方が期待と合うときだけ通る。標準出力には、出力の比べの行と（段が 1 つの試験を除いて）`output` の行に加えて、出力が一致したときだけ `calls allocations=<数> dispatches=<数> submits=<数> constant_slots=<段ごとの slot>` の行を出す。`allocations` は先頭と末尾の 1 件ずつを含まない。どの試験も `submits=1` になる。定数の値とハンドルの識別子は出さない。
 
 | module | 試験 | 照らす値 |
 | ------ | ---- | -------- |
-| `metal_flow_device_tests::device::bindings` | `flow_sq512_passes_constants_by_slot_without_allocating`・`flow_sq2048_passes_constants_by_slot_without_allocating`・`flow_odd_passes_constants_by_slot_without_allocating` | 3 段の出力が CPU の参照と一致し、3 件の dispatch が上の表のとおりで、フローの確保がバッファ 8 つだけ |
+| `metal_flow_device_tests::device::bindings` | `flow_sq512_passes_constants_by_slot_without_allocating`・`flow_sq2048_passes_constants_by_slot_without_allocating`・`flow_odd_passes_constants_by_slot_without_allocating` | 3 段の出力が CPU の参照と一致し、3 件の dispatch が上の表のとおりで、フローの確保がバッファ 6 つだけ |
 | 同上 | `gemm_sq512_accepts_four_constants_in_reverse_slot_order` | 定数 4 個を slot の降順に渡した GEMM の出力が CPU の参照と一致し、フローの確保がバッファ 3 つだけ |
 | `metal_batch_topk_device_tests::device::bindings` | `batch_small_passes_one_constant_per_stage_without_allocating`・`batch_large_passes_one_constant_per_stage_without_allocating` | 得点と部分 Top-k が CPU の参照と一致し、2 件の dispatch が上の表のとおりで、フローの確保がバッファ 5 つだけ |
 
@@ -156,3 +158,4 @@ cargo clippy -p fandhe-silicon-contract --target aarch64-apple-darwin \
 | -- | ---- | ---- |
 | 束縛・定数の渡し方の試験 | 呼び出しの控えと照らし、期待の表、device の要る試験 | 上の「束縛・定数の渡し方の試験」「device の要る試験」 |
 | 2 つのフローの共通の本体 | 背後実装の選択とカーネルの供給を受ける本体と、device に触らない試験 | 上の「2 つのフローの共通の本体」 |
+| Metal の試験の載せ替え | `metal_flow_device_tests`・`metal_batch_topk_device_tests` の device の部分を共通の本体で流す | 同上と「device の要る試験」 |

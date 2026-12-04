@@ -443,20 +443,6 @@ fn u32_ne_bytes(values: &[u32]) -> Vec<u8> {
     values.iter().flat_map(|v| v.to_ne_bytes()).collect()
 }
 
-/// `f32` の列をネイティブエンディアンのバイト列にする。
-fn f32_ne_bytes(values: &[f32]) -> Vec<u8> {
-    values.iter().flat_map(|v| v.to_ne_bytes()).collect()
-}
-
-/// ネイティブエンディアンのバイト列を `f32` の列に戻す。長さが 4 の倍数でなければ `Err`。
-fn f32_from_ne_bytes(bytes: &[u8]) -> Result<Vec<f32>, FlowError> {
-    if !bytes.len().is_multiple_of(4) {
-        return Err(FlowError::LengthMismatch);
-    }
-    let (chunks, _) = bytes.as_chunks::<4>();
-    Ok(chunks.iter().map(|c| f32::from_ne_bytes(*c)).collect())
-}
-
 fn to_u32(x: usize) -> Result<u32, FlowError> {
     u32::try_from(x).map_err(|_| FlowError::SizeOverflow)
 }
@@ -738,17 +724,9 @@ fn max_abs_diff(a: &[f32], b: &[f32]) -> Option<f32> {
 /// device に投入して待ち、出力を読む部分と、それを使う `#[ignore]` 付きの試験。
 #[cfg(all(target_os = "macos", feature = "native-blocking-wait"))]
 mod device {
-    use std::time::Duration;
-
     use fandhe_silicon_core::capability::BackendKind;
-    use fandhe_silicon_core::device::{
-        Device, DeviceOwnership, DeviceProvider, DeviceRequest, Profile,
-    };
-    use fandhe_silicon_core::error::{CompletionState, ContractError};
-    use fandhe_silicon_core::execution::{
-        Binding, BindingLayout, ConstantBinding, PipelineInput, ThreadgroupMemory,
-    };
-    use fandhe_silicon_core::memory::{BufferHandle, BufferUsage};
+    use fandhe_silicon_core::device::Device;
+    use fandhe_silicon_core::execution::PipelineInput;
     use fandhe_silicon_core::parity::gemm_inputs::{GemmGateRow, GemmInputsF32, generate_f32};
     use fandhe_silicon_core::parity::tolerance::{T1, compare_f32};
     use fandhe_silicon_core::test_frame::{
@@ -758,128 +736,35 @@ mod device {
 
     use super::{
         DispatchShape, FlowError, FlowKernel, FlowKernels, FlowReference, Role, add_shape, addend,
-        check_gemm_input_lengths, check_gemm_role, check_role, f32_from_ne_bytes, f32_ne_bytes,
-        flow_dispatches, gemm_shape, max_abs_diff, reference, relu_shape, with_reversed_constants,
+        check_gemm_input_lengths, check_gemm_role, check_role, flow_dispatches, gemm_shape,
+        max_abs_diff, reference, relu_shape, with_reversed_constants,
     };
     use crate::backend_metal::MetalDeviceProvider;
     use crate::dispatch_call_probe::{CallProbe, ExpectedDispatch};
+    use crate::dispatch_flow::{
+        self, FLOW_SHARED_BUFFERS, FlowOutputs, RunError, StageKernel, StageLaunch, error_kind,
+        output_line, run_gemm_add_relu,
+    };
 
-    /// 失敗した段。
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    enum Stage {
-        Gemm,
-        Add,
-        Relu,
+    /// 確保の前の検査の失敗を、フローの失敗の形に写す。
+    fn checked(stage: &'static str, e: FlowError) -> RunError {
+        let kind = match e {
+            FlowError::SizeOverflow => "size-overflow",
+            FlowError::LengthMismatch => "length-mismatch",
+            FlowError::AllocationFailed => "allocation-failed",
+            FlowError::RoleMismatch(_) => "role-mismatch",
+            _ => "invalid-flow",
+        };
+        RunError::new(stage, "check", kind)
     }
 
-    /// 段の中で失敗した手順。
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    enum StepKind {
-        Request,
-        NoCompute,
-        Pipeline,
-        Allocate,
-        Upload,
-        Dispatch,
-        Submit,
-        Wait,
-        NotComplete,
-        Download,
-        Convert,
-    }
-
-    /// 口の失敗。`kind` は契約のエラーを写した固定の種類の文字列か、手順の固定の語。
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    struct RunError {
-        stage: Option<Stage>,
-        step: StepKind,
-        kind: &'static str,
-    }
-
-    impl std::fmt::Display for RunError {
-        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            write!(
-                f,
-                "run failed: stage={:?} step={:?} kind={}",
-                self.stage, self.step, self.kind
-            )
-        }
-    }
-
-    impl RunError {
-        fn from_flow(stage: Stage, e: FlowError) -> Self {
-            let kind = match e {
-                FlowError::SizeOverflow => "size-overflow",
-                FlowError::LengthMismatch => "length-mismatch",
-                FlowError::AllocationFailed => "allocation-failed",
-                FlowError::RoleMismatch(_) => "role-mismatch",
-                _ => "invalid-flow",
-            };
-            Self {
-                stage: Some(stage),
-                step: StepKind::Convert,
-                kind,
-            }
-        }
-    }
-
-    /// 3 段の出力。
-    struct FlowOutputs {
-        gemm: Vec<f32>,
-        add: Vec<f32>,
-        relu: Vec<f32>,
-    }
-
-    /// 契約のエラーを、値を含まない固定の種類の文字列に写す。
-    fn error_kind(e: &ContractError) -> &'static str {
-        match e {
-            ContractError::InvalidCombination(_) => "invalid-combination",
-            ContractError::DeviceUnavailable(_) => "device-unavailable",
-            ContractError::DeviceLost { .. } => "device-lost",
-            ContractError::DeviceMismatch => "device-mismatch",
-            ContractError::InvalidArgument(_) => "invalid-argument",
-            ContractError::AllocationFailed { .. } => "allocation-failed",
-            ContractError::ArtifactRejected { kind, .. } => match *kind {
-                "msl" => "artifact-rejected-msl",
-                "compute-pipeline" => "artifact-rejected-pipeline",
-                _ => "artifact-rejected",
-            },
-            ContractError::ValidationFailed(_) => "validation-failed",
-            ContractError::Timeout => "timeout",
-            ContractError::Unsupported { .. } => "unsupported",
-            ContractError::CapabilityInsufficient { .. } => "capability-insufficient",
-            ContractError::DeviceIdentityMismatch { .. } => "device-identity-mismatch",
-            ContractError::UnsupportedExtensionDefault { .. } => "unsupported-extension-default",
-            ContractError::BackendFailure { .. } => "backend-failure",
-            ContractError::CapacityExceeded { .. } => "capacity-exceeded",
-            _ => "other",
-        }
-    }
-
-    fn err(stage: Stage, step: StepKind, kind: &'static str) -> RunError {
-        RunError {
-            stage: Some(stage),
-            step,
-            kind,
-        }
-    }
-
-    /// Metal の device を 1 つ作る（ComputeOnly・ProductIndependent）。
     fn open_device() -> Result<Box<dyn Device>, RunError> {
-        MetalDeviceProvider::request(DeviceRequest {
-            backend: BackendKind::Metal,
-            profile: Profile::ComputeOnly,
-            ownership: DeviceOwnership::ProductIndependent,
-        })
-        .map_err(|e| RunError {
-            stage: None,
-            step: StepKind::Request,
-            kind: error_kind(&e),
-        })
+        dispatch_flow::open_device::<MetalDeviceProvider>(BackendKind::Metal)
     }
 
-    fn pipeline_input<'a>(kernel: &'a FlowKernel, shape: &'a DispatchShape) -> PipelineInput<'a> {
-        if kernel.role == Role::SpecializedGemm {
+    /// 1 段のカーネルと起動の形を、共通の本体に渡す形にする。
+    fn stage_kernel<'a>(kernel: &'a FlowKernel, shape: &'a DispatchShape) -> StageKernel<'a> {
+        let input = if kernel.role == Role::SpecializedGemm {
             PipelineInput::MslSpecialized {
                 source: &kernel.source,
                 entry_point: &kernel.entry,
@@ -890,162 +775,38 @@ mod device {
                 source: &kernel.source,
                 entry_point: &kernel.entry,
             }
+        };
+        StageKernel {
+            input,
+            launch: StageLaunch {
+                layout: &shape.layout,
+                constants: &shape.constants,
+                groups: shape.groups,
+                threads: shape.threads,
+                threadgroup_memory: shape.threadgroup_memory,
+            },
         }
     }
 
-    fn alloc_f32(
-        device: &dyn Device,
-        stage: Stage,
-        len: usize,
-        held: &mut Vec<BufferHandle>,
-    ) -> Result<usize, RunError> {
-        let bytes = len
-            .checked_mul(4)
-            .and_then(|b| u64::try_from(b).ok())
-            .ok_or_else(|| err(stage, StepKind::Convert, "size-overflow"))?;
-        let usage = BufferUsage::STORAGE | BufferUsage::UPLOAD | BufferUsage::DOWNLOAD;
-        let buf = device
-            .memory()
-            .allocate(bytes, usage)
-            .map_err(|e| err(stage, StepKind::Allocate, error_kind(&e)))?;
-        held.push(buf);
-        Ok(held.len() - 1)
-    }
-
-    /// 1 段を流す。確保したバッファは成否に関わらず解放する。
-    fn run_stage(
-        device: &dyn Device,
-        stage: Stage,
-        kernel: &FlowKernel,
-        shape: &DispatchShape,
-        inputs: &[&[f32]],
-        out_len: usize,
-    ) -> Result<Vec<f32>, RunError> {
-        let mut held: Vec<BufferHandle> = Vec::new();
-        let result = stage_body(device, stage, kernel, shape, inputs, out_len, &mut held);
-        for buf in held {
-            device.memory().free(buf);
-        }
-        result
-    }
-
-    fn stage_body(
-        device: &dyn Device,
-        stage: Stage,
-        kernel: &FlowKernel,
-        shape: &DispatchShape,
-        inputs: &[&[f32]],
-        out_len: usize,
-        held: &mut Vec<BufferHandle>,
-    ) -> Result<Vec<f32>, RunError> {
-        let compute = device
-            .compute()
-            .ok_or_else(|| err(stage, StepKind::NoCompute, "no-compute"))?;
-        let pipeline = compute
-            .create_pipeline(
-                pipeline_input(kernel, shape),
-                &BindingLayout::new(shape.layout.clone()),
-            )
-            .map_err(|e| err(stage, StepKind::Pipeline, error_kind(&e)))?;
-
-        let mut ids = Vec::new();
-        for data in inputs {
-            let id = alloc_f32(device, stage, data.len(), held)?;
-            device
-                .memory()
-                .upload(&held[id], 0, &f32_ne_bytes(data))
-                .map_err(|e| err(stage, StepKind::Upload, error_kind(&e)))?;
-            ids.push(id);
-        }
-        let out_id = alloc_f32(device, stage, out_len, held)?;
-        ids.push(out_id);
-
-        let bindings: Vec<Binding<'_>> = ids
-            .iter()
-            .enumerate()
-            .map(|(slot, &id)| Binding::new(slot as u32, &held[id], 0))
-            .collect();
-        let consts: Vec<ConstantBinding<'_>> = shape
-            .constants
-            .iter()
-            .map(|(slot, bytes)| ConstantBinding::new(*slot, bytes))
-            .collect();
-        let tg: Vec<ThreadgroupMemory> = shape
-            .threadgroup_memory
-            .iter()
-            .map(|&(index, bytes)| ThreadgroupMemory::new(index, bytes))
-            .collect();
-
-        let queue = device.queue();
-        let mut encoder = queue.create_encoder();
-        queue
-            .dispatch_ex(
-                &mut encoder,
-                &pipeline,
-                &bindings,
-                &consts,
-                shape.groups,
-                shape.threads,
-                &tg,
-            )
-            .map_err(|e| err(stage, StepKind::Dispatch, error_kind(&e)))?;
-        let token = queue
-            .submit(encoder, &[])
-            .map_err(|e| err(stage, StepKind::Submit, error_kind(&e)))?;
-        queue
-            .wait_blocking(token, None::<Duration>)
-            .map_err(|e| err(stage, StepKind::Wait, error_kind(&e)))?;
-        if queue.poll(token) != CompletionState::Complete {
-            return Err(err(stage, StepKind::NotComplete, "not-complete"));
-        }
-
-        let out_bytes = out_len
-            .checked_mul(4)
-            .and_then(|b| u64::try_from(b).ok())
-            .ok_or_else(|| err(stage, StepKind::Convert, "size-overflow"))?;
-        let bytes = device
-            .memory()
-            .download_blocking(&held[out_id], 0, out_bytes)
-            .map_err(|e| err(stage, StepKind::Download, error_kind(&e)))?;
-        f32_from_ne_bytes(&bytes).map_err(|e| RunError::from_flow(stage, e))
-    }
-
-    /// GEMM の段だけを 1 回の投入で流し、出力を返す。
+    /// 受けた起動の形で、GEMM の段だけを 1 回の投入で流し、出力を返す。
     fn run_gemm(
         device: &dyn Device,
         row: GemmGateRow,
         kernel: &FlowKernel,
         inputs: &GemmInputsF32,
-    ) -> Result<Vec<f32>, RunError> {
-        let shape = gemm_shape(row).map_err(|e| RunError::from_flow(Stage::Gemm, e))?;
-        run_gemm_with(device, row, kernel, inputs, &shape)
-    }
-
-    /// 受けた起動の形で、GEMM の段だけを 1 回の投入で流し、出力を返す。
-    fn run_gemm_with(
-        device: &dyn Device,
-        row: GemmGateRow,
-        kernel: &FlowKernel,
-        inputs: &GemmInputsF32,
         shape: &DispatchShape,
     ) -> Result<Vec<f32>, RunError> {
-        check_gemm_role(row, kernel).map_err(|e| RunError::from_flow(Stage::Gemm, e))?;
-        check_gemm_input_lengths(row, inputs).map_err(|e| RunError::from_flow(Stage::Gemm, e))?;
+        check_gemm_role(row, kernel).map_err(|e| checked("gemm", e))?;
+        check_gemm_input_lengths(row, inputs).map_err(|e| checked("gemm", e))?;
         let out_len = row
             .m()
             .checked_mul(row.n())
-            .ok_or_else(|| err(Stage::Gemm, StepKind::Convert, "size-overflow"))?;
-        run_stage(
-            device,
-            Stage::Gemm,
-            kernel,
-            shape,
-            &[inputs.a(), inputs.b()],
-            out_len,
-        )
+            .ok_or_else(|| checked("gemm", FlowError::SizeOverflow))?;
+        let kernel = stage_kernel(kernel, shape);
+        dispatch_flow::run_gemm(device, kernel, inputs.a(), inputs.b(), out_len)
     }
 
-    /// GEMM → 加算 → Relu を 3 回の投入で流す。前の段の出力を次の段の入力にする。
+    /// GEMM → 加算 → Relu の 3 段を 1 回の投入で流す。確保の前に、3 段の役割と長さを確かめる。
     fn run_flow(
         device: &dyn Device,
         row: GemmGateRow,
@@ -1053,27 +814,22 @@ mod device {
         inputs: &GemmInputsF32,
         addend: &[f32],
     ) -> Result<FlowOutputs, RunError> {
-        // 先頭の段を流す前に、後続の段の役割も確かめる（途中で投入済みにしない）。
-        check_gemm_role(row, &kernels.gemm).map_err(|e| RunError::from_flow(Stage::Gemm, e))?;
-        check_role(&kernels.add, Role::Add).map_err(|e| RunError::from_flow(Stage::Add, e))?;
-        check_role(&kernels.relu, Role::Relu).map_err(|e| RunError::from_flow(Stage::Relu, e))?;
-        let gemm = run_gemm(device, row, &kernels.gemm, inputs)?;
-        let len = gemm.len();
-        if addend.len() != len {
-            return Err(RunError::from_flow(Stage::Add, FlowError::LengthMismatch));
+        check_gemm_role(row, &kernels.gemm).map_err(|e| checked("gemm", e))?;
+        check_gemm_input_lengths(row, inputs).map_err(|e| checked("gemm", e))?;
+        check_role(&kernels.add, Role::Add).map_err(|e| checked("add", e))?;
+        check_role(&kernels.relu, Role::Relu).map_err(|e| checked("relu", e))?;
+        if Some(addend.len()) != row.m().checked_mul(row.n()) {
+            return Err(checked("add", FlowError::LengthMismatch));
         }
-        let add_s = add_shape(len).map_err(|e| RunError::from_flow(Stage::Add, e))?;
-        let add = run_stage(
-            device,
-            Stage::Add,
-            &kernels.add,
-            &add_s,
-            &[&gemm, addend],
-            len,
-        )?;
-        let relu_s = relu_shape(len).map_err(|e| RunError::from_flow(Stage::Relu, e))?;
-        let relu = run_stage(device, Stage::Relu, &kernels.relu, &relu_s, &[&add], len)?;
-        Ok(FlowOutputs { gemm, add, relu })
+        let gemm = gemm_shape(row).map_err(|e| checked("gemm", e))?;
+        let add = add_shape(addend.len()).map_err(|e| checked("add", e))?;
+        let relu = relu_shape(addend.len()).map_err(|e| checked("relu", e))?;
+        let supply = [
+            stage_kernel(&kernels.gemm, &gemm),
+            stage_kernel(&kernels.add, &add),
+            stage_kernel(&kernels.relu, &relu),
+        ];
+        run_gemm_add_relu(device, supply, inputs.a(), inputs.b(), addend)
     }
 
     /// 環境変数から、形状に要るカーネルをそろえる。失敗は固定の文言で試験を失敗にする（skip にしない）。
@@ -1111,6 +867,7 @@ mod device {
         let inputs = generate_f32(row).expect("inputs");
         let second = addend(row).expect("addend");
         let expected = reference(row, &inputs, &second).expect("reference");
+        let shape = gemm_shape(row).expect("shape");
         judge(&subject(test_id, behavior), || {
             let device = match open_device() {
                 Ok(d) => d,
@@ -1119,7 +876,7 @@ mod device {
                     return Verdict::Mismatch;
                 }
             };
-            let out = match run_gemm(&*device, row, &kernels.gemm, &inputs) {
+            let out = match run_gemm(&*device, row, &kernels.gemm, &inputs, &shape) {
                 Ok(o) => o,
                 Err(e) => {
                     println!("{e}");
@@ -1180,6 +937,8 @@ mod device {
                 Err(_) => Verdict::Mismatch,
             };
             print_line(row, name, want, got, v);
+            let tag = format!("flow=a shape={} stage={name}", row.name());
+            println!("{}", output_line(&tag, got.iter().map(|x| x.to_bits())));
             if v != Verdict::Match {
                 all = Verdict::Mismatch;
             }
@@ -1205,7 +964,7 @@ mod device {
         }
     }
 
-    /// 3 段の出力に加えて、段ごとの束縛・定数と、確保が段ごとの入力と出力のバッファだけであることを照らす。
+    /// 3 段の出力に加えて、段ごとの束縛・定数と、確保が 3 段の入力と出力のバッファだけであることを照らす。
     fn flow_calls_case(test_id: &str, behavior: &str, row: GemmGateRow) {
         let kernels = kernels_for(row);
         let inputs = generate_f32(row).expect("inputs");
@@ -1217,7 +976,7 @@ mod device {
                 return Verdict::Mismatch;
             };
             let v = flow_verdict(&probe, row, &kernels, &inputs, &second, &expected);
-            probe.finish(v, 0, &want)
+            probe.finish(v, FLOW_SHARED_BUFFERS, &want)
         });
     }
 
@@ -1236,7 +995,7 @@ mod device {
             let Some(probe) = open_probe() else {
                 return Verdict::Mismatch;
             };
-            let out = match run_gemm_with(&probe, row, &kernels.gemm, &inputs, &shape) {
+            let out = match run_gemm(&probe, row, &kernels.gemm, &inputs, &shape) {
                 Ok(o) => o,
                 Err(e) => {
                     println!("{e}");
@@ -1602,23 +1361,6 @@ mod pure_tests {
         assert_eq!(max_abs_diff(&[1.0, 2.0], &[1.5, 0.0]), Some(2.0));
         assert_eq!(max_abs_diff(&[1.0], &[f32::NAN]), Some(f32::INFINITY));
         assert_eq!(max_abs_diff(&[1.0], &[1.0, 2.0]), None);
-    }
-
-    #[test]
-    fn byte_conversions_round_trip_and_reject_odd_lengths() {
-        let v = [1.0f32, -0.0, 3.5];
-        let b = f32_ne_bytes(&v);
-        assert_eq!(b.len(), 12);
-        let back = f32_from_ne_bytes(&b).expect("back");
-        assert_eq!(
-            back.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
-            v.iter().map(|x| x.to_bits()).collect::<Vec<_>>()
-        );
-        assert_eq!(
-            f32_from_ne_bytes(&b[..5]).unwrap_err(),
-            FlowError::LengthMismatch
-        );
-        assert_eq!(u32_ne_bytes(&[1, 2]).len(), 8);
     }
 
     #[test]

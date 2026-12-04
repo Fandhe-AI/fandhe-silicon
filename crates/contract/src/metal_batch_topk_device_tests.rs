@@ -69,8 +69,6 @@ enum BatchError {
     LengthMismatch,
     /// `k` が 0 か上限を超えた。
     InvalidK,
-    /// バイト列の長さが 4 の倍数でない。
-    InvalidBytes,
 }
 
 impl fmt::Display for BatchError {
@@ -80,7 +78,6 @@ impl fmt::Display for BatchError {
             Self::EmptyScale => "scale has a zero dimension",
             Self::LengthMismatch => "sequence length does not match",
             Self::InvalidK => "k is outside the supported range",
-            Self::InvalidBytes => "byte length is not a multiple of four",
         };
         f.write_str(msg)
     }
@@ -142,6 +139,11 @@ impl Scale {
             .checked_mul(k)
             .and_then(|v| v.checked_mul(self.n_queries))
             .ok_or(BatchError::SizeOverflow)
+    }
+
+    /// 出力の行に使う `<文書の数>:<次元>:<クエリの数>`。
+    fn label(&self) -> String {
+        format!("{}:{}:{}", self.n_docs, self.dim, self.n_queries)
     }
 }
 
@@ -294,29 +296,6 @@ fn u32_ne_bytes(values: &[u32]) -> Vec<u8> {
     values.iter().flat_map(|v| v.to_ne_bytes()).collect()
 }
 
-/// `f32` の列をネイティブエンディアンのバイト列にする。
-fn f32_ne_bytes(values: &[f32]) -> Vec<u8> {
-    values.iter().flat_map(|v| v.to_ne_bytes()).collect()
-}
-
-/// ネイティブエンディアンのバイト列を `f32` の列に戻す。長さが 4 の倍数でなければ `Err`。
-fn f32_from_ne_bytes(bytes: &[u8]) -> Result<Vec<f32>, BatchError> {
-    if !bytes.len().is_multiple_of(4) {
-        return Err(BatchError::InvalidBytes);
-    }
-    let (chunks, _) = bytes.as_chunks::<4>();
-    Ok(chunks.iter().map(|c| f32::from_ne_bytes(*c)).collect())
-}
-
-/// ネイティブエンディアンのバイト列を `u32` の列に戻す。長さが 4 の倍数でなければ `Err`。
-fn u32_from_ne_bytes(bytes: &[u8]) -> Result<Vec<u32>, BatchError> {
-    if !bytes.len().is_multiple_of(4) {
-        return Err(BatchError::InvalidBytes);
-    }
-    let (chunks, _) = bytes.as_chunks::<4>();
-    Ok(chunks.iter().map(|c| u32::from_ne_bytes(*c)).collect())
-}
-
 /// 2 つの列の要素ごとの差の絶対値の最大。NaN を含めば無限大。長さが違えば `None`。
 fn max_abs_diff(a: &[f32], b: &[f32]) -> Option<f32> {
     if a.len() != b.len() {
@@ -423,17 +402,9 @@ kernel void topk_partial_f32(
 /// device に投入して待ち、出力を読む部分と、それを使う `#[ignore]` 付きの試験。
 #[cfg(all(target_os = "macos", feature = "native-blocking-wait"))]
 mod device {
-    use std::time::Duration;
-
     use fandhe_silicon_core::capability::BackendKind;
-    use fandhe_silicon_core::device::{
-        Device, DeviceOwnership, DeviceProvider, DeviceRequest, Profile,
-    };
-    use fandhe_silicon_core::error::{CompletionState, ContractError};
-    use fandhe_silicon_core::execution::{
-        Binding, BindingLayout, ConstantBinding, PipelineInput, ThreadgroupMemory,
-    };
-    use fandhe_silicon_core::memory::{BufferHandle, BufferUsage};
+    use fandhe_silicon_core::device::Device;
+    use fandhe_silicon_core::execution::PipelineInput;
     use fandhe_silicon_core::parity::tolerance::{T1, compare_f32};
     use fandhe_silicon_core::parity::topk::{compare_topk, reference_topk_f32};
     use fandhe_silicon_core::test_frame::{
@@ -443,289 +414,70 @@ mod device {
 
     use super::{
         BatchError, BatchInputs, INPUT_SEED, LARGE, Launch, MSL_SOURCE, SCORES_ENTRY, SMALL, Scale,
-        TOP_K, TOPK_ENTRY, batch_dispatches, f32_from_ne_bytes, f32_ne_bytes, generate_inputs,
-        max_abs_diff, merge_candidates, reference_scores, scores_launch, topk_launch,
-        u32_from_ne_bytes,
+        TOP_K, TOPK_ENTRY, batch_dispatches, generate_inputs, max_abs_diff, merge_candidates,
+        reference_scores, scores_launch, topk_launch,
     };
     use crate::backend_metal::MetalDeviceProvider;
     use crate::dispatch_call_probe::CallProbe;
+    use crate::dispatch_flow::{
+        self, BATCH_SHARED_BUFFERS, BatchOutputs, RunError, StageKernel, StageLaunch, error_kind,
+        output_line, run_scores_topk,
+    };
 
-    /// 失敗した段。
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    enum Stage {
-        Setup,
-        Scores,
-        TopK,
-    }
-
-    /// 段の中で失敗した手順。
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    enum StepKind {
-        Request,
-        NoCompute,
-        Pipeline,
-        Allocate,
-        Upload,
-        Dispatch,
-        Submit,
-        Wait,
-        NotComplete,
-        Download,
-        Convert,
-    }
-
-    /// 口の失敗。`kind` は契約のエラーを写した固定の種類の文字列か、手順の固定の語。
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    struct RunError {
-        stage: Stage,
-        step: StepKind,
-        kind: &'static str,
-    }
-
-    impl std::fmt::Display for RunError {
-        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            write!(
-                f,
-                "run failed: stage={:?} step={:?} kind={}",
-                self.stage, self.step, self.kind
-            )
-        }
-    }
-
-    fn err(stage: Stage, step: StepKind, kind: &'static str) -> RunError {
-        RunError { stage, step, kind }
-    }
-
-    fn convert(stage: Stage, e: BatchError) -> RunError {
+    /// 確保の前の検査の失敗を、フローの失敗の形に写す。
+    fn checked(stage: &'static str, e: BatchError) -> RunError {
         let kind = match e {
             BatchError::SizeOverflow => "size-overflow",
             BatchError::LengthMismatch => "length-mismatch",
-            BatchError::InvalidBytes => "invalid-bytes",
             _ => "invalid-batch",
         };
-        err(stage, StepKind::Convert, kind)
+        RunError::new(stage, "check", kind)
     }
 
-    /// 契約のエラーを、値を含まない固定の種類の文字列に写す。
-    fn error_kind(e: &ContractError) -> &'static str {
-        match e {
-            ContractError::InvalidCombination(_) => "invalid-combination",
-            ContractError::DeviceUnavailable(_) => "device-unavailable",
-            ContractError::DeviceLost { .. } => "device-lost",
-            ContractError::DeviceMismatch => "device-mismatch",
-            ContractError::InvalidArgument(_) => "invalid-argument",
-            ContractError::AllocationFailed { .. } => "allocation-failed",
-            ContractError::ArtifactRejected { kind, .. } => match *kind {
-                "msl" => "artifact-rejected-msl",
-                "compute-pipeline" => "artifact-rejected-pipeline",
-                _ => "artifact-rejected",
-            },
-            ContractError::ValidationFailed(_) => "validation-failed",
-            ContractError::Timeout => "timeout",
-            ContractError::Unsupported { .. } => "unsupported",
-            ContractError::CapabilityInsufficient { .. } => "capability-insufficient",
-            ContractError::DeviceIdentityMismatch { .. } => "device-identity-mismatch",
-            ContractError::UnsupportedExtensionDefault { .. } => "unsupported-extension-default",
-            ContractError::BackendFailure { .. } => "backend-failure",
-            ContractError::CapacityExceeded { .. } => "capacity-exceeded",
-            _ => "other",
-        }
-    }
-
-    /// 2 段の出力。
-    struct BatchOutputs {
-        scores: Vec<f32>,
-        cand_vals: Vec<f32>,
-        cand_idx: Vec<u32>,
-    }
-
-    /// Metal の device を 1 つ作る（ComputeOnly・ProductIndependent）。
     fn open_device() -> Result<Box<dyn Device>, RunError> {
-        MetalDeviceProvider::request(DeviceRequest {
-            backend: BackendKind::Metal,
-            profile: Profile::ComputeOnly,
-            ownership: DeviceOwnership::ProductIndependent,
-        })
-        .map_err(|e| err(Stage::Setup, StepKind::Request, error_kind(&e)))
+        dispatch_flow::open_device::<MetalDeviceProvider>(BackendKind::Metal)
     }
 
-    /// 確保する。確保したバッファは `held` に積み、添字を返す。
-    fn alloc(
-        device: &dyn Device,
-        stage: Stage,
-        bytes: usize,
-        held: &mut Vec<BufferHandle>,
-    ) -> Result<usize, RunError> {
-        let bytes =
-            u64::try_from(bytes).map_err(|_| err(stage, StepKind::Convert, "size-overflow"))?;
-        let usage = BufferUsage::STORAGE | BufferUsage::UPLOAD | BufferUsage::DOWNLOAD;
-        let buf = device
-            .memory()
-            .allocate(bytes, usage)
-            .map_err(|e| err(stage, StepKind::Allocate, error_kind(&e)))?;
-        held.push(buf);
-        Ok(held.len() - 1)
-    }
-
-    /// 確保して、`data` を書き込む。
-    fn alloc_with(
-        device: &dyn Device,
-        stage: Stage,
-        data: &[f32],
-        held: &mut Vec<BufferHandle>,
-    ) -> Result<usize, RunError> {
-        let bytes = f32_ne_bytes(data);
-        let id = alloc(device, stage, bytes.len(), held)?;
-        device
-            .memory()
-            .upload(&held[id], 0, &bytes)
-            .map_err(|e| err(stage, StepKind::Upload, error_kind(&e)))?;
-        Ok(id)
-    }
-
-    /// 1 段を投入して完了を待つ。束縛の slot は `buffers` の並びの番号。
-    fn dispatch_once(
-        device: &dyn Device,
-        stage: Stage,
-        entry: &str,
-        launch: &Launch,
-        buffers: &[&BufferHandle],
-    ) -> Result<(), RunError> {
-        let compute = device
-            .compute()
-            .ok_or_else(|| err(stage, StepKind::NoCompute, "no-compute"))?;
-        let pipeline = compute
-            .create_pipeline(
-                PipelineInput::Msl {
-                    source: MSL_SOURCE,
-                    entry_point: entry,
-                },
-                &BindingLayout::new(launch.layout.clone()),
-            )
-            .map_err(|e| err(stage, StepKind::Pipeline, error_kind(&e)))?;
-        let bindings: Vec<Binding<'_>> = buffers
-            .iter()
-            .enumerate()
-            .map(|(slot, buf)| Binding::new(slot as u32, buf, 0))
-            .collect();
-        let consts: Vec<ConstantBinding<'_>> = launch
-            .constants
-            .iter()
-            .map(|(slot, bytes)| ConstantBinding::new(*slot, bytes))
-            .collect();
-        let tg: Vec<ThreadgroupMemory> = Vec::new();
-
-        let queue = device.queue();
-        let mut encoder = queue.create_encoder();
-        queue
-            .dispatch_ex(
-                &mut encoder,
-                &pipeline,
-                &bindings,
-                &consts,
-                launch.groups,
-                launch.threads,
-                &tg,
-            )
-            .map_err(|e| err(stage, StepKind::Dispatch, error_kind(&e)))?;
-        let token = queue
-            .submit(encoder, &[])
-            .map_err(|e| err(stage, StepKind::Submit, error_kind(&e)))?;
-        queue
-            .wait_blocking(token, None::<Duration>)
-            .map_err(|e| err(stage, StepKind::Wait, error_kind(&e)))?;
-        if queue.poll(token) != CompletionState::Complete {
-            return Err(err(stage, StepKind::NotComplete, "not-complete"));
+    /// 1 段の入口名と起動の形を、共通の本体に渡す形にする。
+    fn stage_kernel<'a>(entry: &'a str, launch: &'a Launch) -> StageKernel<'a> {
+        StageKernel {
+            input: PipelineInput::Msl {
+                source: MSL_SOURCE,
+                entry_point: entry,
+            },
+            launch: StageLaunch {
+                layout: &launch.layout,
+                constants: &launch.constants,
+                groups: launch.groups,
+                threads: launch.threads,
+                threadgroup_memory: None,
+            },
         }
-        Ok(())
     }
 
-    /// 完了の確認の後にだけ呼ぶ。バッファの先頭から `len` バイトを読む。
-    fn read_bytes(
-        device: &dyn Device,
-        stage: Stage,
-        buf: &BufferHandle,
-        len: usize,
-    ) -> Result<Vec<u8>, RunError> {
-        let bytes =
-            u64::try_from(len).map_err(|_| err(stage, StepKind::Convert, "size-overflow"))?;
-        device
-            .memory()
-            .download_blocking(buf, 0, bytes)
-            .map_err(|e| err(stage, StepKind::Download, error_kind(&e)))
-    }
-
-    /// 2 段を流す。確保したバッファは成否に関わらず解放する。
+    /// 2 段を 1 回の投入で流す。確保の前に、規模と `k` を確かめる。
     fn run_batch(
         device: &dyn Device,
         scale: Scale,
         k: usize,
         inputs: &BatchInputs,
     ) -> Result<BatchOutputs, RunError> {
-        let mut held: Vec<BufferHandle> = Vec::new();
-        let result = batch_body(device, scale, k, inputs, &mut held);
-        for buf in held {
-            device.memory().free(buf);
-        }
-        result
-    }
-
-    fn batch_body(
-        device: &dyn Device,
-        scale: Scale,
-        k: usize,
-        inputs: &BatchInputs,
-        held: &mut Vec<BufferHandle>,
-    ) -> Result<BatchOutputs, RunError> {
-        let score_bytes = scale
-            .score_len()
-            .and_then(|n| n.checked_mul(4).ok_or(BatchError::SizeOverflow))
-            .map_err(|e| convert(Stage::Scores, e))?;
-        let cand_bytes = scale
-            .candidate_len(k)
-            .and_then(|n| n.checked_mul(4).ok_or(BatchError::SizeOverflow))
-            .map_err(|e| convert(Stage::TopK, e))?;
-        let score_launch = scores_launch(scale).map_err(|e| convert(Stage::Scores, e))?;
-        let topk = topk_launch(scale, k).map_err(|e| convert(Stage::TopK, e))?;
-
-        let q_id = alloc_with(device, Stage::Scores, &inputs.queries, held)?;
-        let d_id = alloc_with(device, Stage::Scores, &inputs.docs, held)?;
-        let s_id = alloc(device, Stage::Scores, score_bytes, held)?;
-        dispatch_once(
+        let scores = scores_launch(scale).map_err(|e| checked("scores", e))?;
+        let topk = topk_launch(scale, k).map_err(|e| checked("topk", e))?;
+        let score_len = scale.score_len().map_err(|e| checked("scores", e))?;
+        let candidate_len = scale.candidate_len(k).map_err(|e| checked("topk", e))?;
+        let supply = [
+            stage_kernel(SCORES_ENTRY, &scores),
+            stage_kernel(TOPK_ENTRY, &topk),
+        ];
+        run_scores_topk(
             device,
-            Stage::Scores,
-            SCORES_ENTRY,
-            &score_launch,
-            &[&held[q_id], &held[d_id], &held[s_id]],
-        )?;
-        let scores = f32_from_ne_bytes(&read_bytes(
-            device,
-            Stage::Scores,
-            &held[s_id],
-            score_bytes,
-        )?)
-        .map_err(|e| convert(Stage::Scores, e))?;
-
-        let v_id = alloc(device, Stage::TopK, cand_bytes, held)?;
-        let i_id = alloc(device, Stage::TopK, cand_bytes, held)?;
-        dispatch_once(
-            device,
-            Stage::TopK,
-            TOPK_ENTRY,
-            &topk,
-            &[&held[s_id], &held[v_id], &held[i_id]],
-        )?;
-        let cand_vals =
-            f32_from_ne_bytes(&read_bytes(device, Stage::TopK, &held[v_id], cand_bytes)?)
-                .map_err(|e| convert(Stage::TopK, e))?;
-        let cand_idx =
-            u32_from_ne_bytes(&read_bytes(device, Stage::TopK, &held[i_id], cand_bytes)?)
-                .map_err(|e| convert(Stage::TopK, e))?;
-        Ok(BatchOutputs {
-            scores,
-            cand_vals,
-            cand_idx,
-        })
+            supply,
+            &inputs.queries,
+            &inputs.docs,
+            score_len,
+            candidate_len,
+        )
     }
 
     fn subject(test_id: &str, behavior: &str) -> Subject {
@@ -776,6 +528,15 @@ mod device {
                 return Verdict::Mismatch;
             }
         };
+        let bits = |values: &[f32]| values.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+        for (kind, words) in [
+            ("scores", bits(&out.scores)),
+            ("candidates_idx", out.cand_idx.clone()),
+            ("candidates_score", bits(&out.cand_vals)),
+        ] {
+            let tag = format!("flow=b scale={} kind={kind}", scale.label());
+            println!("{}", output_line(&tag, words.into_iter()));
+        }
         let scores_verdict = match compare_f32(expected_scores, &out.scores, T1) {
             Ok(cmp) => Verdict::from(&cmp),
             Err(_) => Verdict::Mismatch,
@@ -837,8 +598,7 @@ mod device {
                 }
             };
             let output = batch_verdict(&probe, scale, k, &inputs, &expected_scores);
-            // 得点の出力のバッファを、部分 Top-k の束縛 0 に使い回す。
-            probe.finish(output, 1, &want)
+            probe.finish(output, BATCH_SHARED_BUFFERS, &want)
         });
     }
 
@@ -1051,7 +811,9 @@ mod pure_tests {
     }
 
     fn words(bytes: &[u8]) -> Vec<u32> {
-        u32_from_ne_bytes(bytes).expect("words")
+        let (words, rest) = bytes.as_chunks::<4>();
+        assert!(rest.is_empty());
+        words.iter().map(|w| u32::from_ne_bytes(*w)).collect()
     }
 
     #[test]
@@ -1118,16 +880,6 @@ mod pure_tests {
     }
 
     #[test]
-    fn byte_conversions_round_trip_and_reject_odd_lengths() {
-        let f = [1.5f32, -0.0, f32::MAX];
-        assert_eq!(f32_from_ne_bytes(&f32_ne_bytes(&f)).expect("f"), f.to_vec());
-        let u = [0u32, 7, u32::MAX];
-        assert_eq!(u32_from_ne_bytes(&u32_ne_bytes(&u)).expect("u"), u.to_vec());
-        assert_eq!(f32_from_ne_bytes(&[0; 3]), Err(BatchError::InvalidBytes));
-        assert_eq!(u32_from_ne_bytes(&[0; 5]), Err(BatchError::InvalidBytes));
-    }
-
-    #[test]
     fn max_abs_diff_reports_nan_and_length() {
         assert_eq!(max_abs_diff(&[1.0, 2.0], &[1.5, 2.0]), Some(0.5));
         assert_eq!(max_abs_diff(&[f32::NAN], &[0.0]), Some(f32::INFINITY));
@@ -1139,6 +891,7 @@ mod pure_tests {
         let scale = tiny();
         assert_eq!(scale.score_len(), Ok(6));
         assert_eq!(scale.candidate_len(4), Ok(2 * 256 * 4));
+        assert_eq!(SMALL.label(), "20000:128:64");
     }
 
     #[test]
@@ -1159,7 +912,6 @@ mod pure_tests {
             BatchError::EmptyScale,
             BatchError::LengthMismatch,
             BatchError::InvalidK,
-            BatchError::InvalidBytes,
         ] {
             let s = e.to_string();
             assert!(!s.is_empty());
