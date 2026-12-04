@@ -28,7 +28,7 @@ objc2-core-graphics = { version = "=0.3.2", optional = true, default-features = 
 cudarc = { version = "=0.19.10", optional = true, default-features = false, features = ["driver", "nvrtc", "fallback-dynamic-loading", "cuda-12060"] }
 ash = { version = "=0.38.0", optional = true, default-features = false, features = ["loaded", "std"] }
 
-# feature 名は spec BUILD-47 / BUILD-8 / BUILD-65 に合わせる。
+# feature 名は private spec 側の記録に従う（spec TASK-5 のポインタのみ）。
 # backend-* は src/backend_*.rs のモジュールを有効にする（Vulkan・CUDA は wasm32 で外す。spec TASK-5）。
 # default は CpuOnly プロファイル（contract-core・cpu-isa・cpu-ops）のみ。
 [features]

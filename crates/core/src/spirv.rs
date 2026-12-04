@@ -7,7 +7,7 @@
 //!
 //! `const` の文脈では crate の根のマクロ `spirv_words_const!` が同じ検査で語の列を作る。
 //!
-//! TASK-1682・ART-138・ART-139・ART-140 のポインタ。
+//! TASK-1682 のポインタ。
 
 use crate::error::ContractError;
 use crate::execution::PipelineInput;

@@ -1,5 +1,5 @@
 //! `ext-interop` つきの Metal の device の拡張アクセサ（相互運用・物理 GPU の識別子）の確認
-//! （TASK-195 のポインタ。DEV-79・DEV-216。同一 GPU の判定は DEV-76）。
+//! （TASK-195 のポインタ）。
 //!
 //! Metal の `Device` は `external_interop()`・`physical_gpu_id()` を上書きしないので、どちらも
 //! `Device` の既定の `None` を返す。この値と、`None` が同一 GPU の判定で `Undeterminable` の拒否に

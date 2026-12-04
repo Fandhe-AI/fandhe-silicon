@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# public-api-webgpu-check.sh の回帰テスト（spec TASK-241・BUILD-29・BUILD-31・BUILD-32 のポインタ。親 Issue #465 の 3/6・4/6・5/6。
+# public-api-webgpu-check.sh の回帰テスト（spec TASK-241 のポインタ。親 Issue #465 の 3/6・4/6・5/6。
 # 内容の (1) の検査の試験と、内容の (2)〔パイプライン生成の入力の形〕の試験と、内容の (3)〔拡張の trait の閉じ込めと submit 系の wait の形〕の試験）。
 # 一時ディレクトリに、ダミーの語の一覧と合成 rustdoc JSON を作って検査へ渡し、終了コード・標準出力・標準エラーの文言を確かめる。
 #   前半は --json の経路（合成 JSON。cargo・git を呼ばない）。実物の語の一覧が書式どおり読めることと、

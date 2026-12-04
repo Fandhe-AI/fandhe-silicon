@@ -3,7 +3,7 @@
 //! この背後実装の `unsafe` / FFI はこのモジュールに閉じ込め、外へは safe な API だけを出す。
 //! macOS のときだけ、既定の device の取得（`DeviceProvider::request`）・診断・バッファの確保と読み書き・
 //! 投入の窓口（`Device::queue`）・compute の口（`Device::compute()`。`ComputeOps` の `create_pipeline` へ届く）を持つ
-//! （TASK-158、DEV-1・DEV-16・DEV-67・DEV-68・DEV-206・DEV-210・DEV-211・TASK-265、TASK-592 のポインタ）。
+//! （TASK-158・TASK-265・TASK-592 のポインタ）。
 //! macOS 以外（Linux・wasm32）では、feature を付けても実装は空のままで、公開の項目を持たない
 //! （device に触らない純粋な検査の関数だけが、この段の試験のために置かれている）。
 //! Objective-C のバインディングは `objc2` 系の 4 crate（macOS 向けにだけ宣言。承認の記録は `deps-approved.toml`）。
