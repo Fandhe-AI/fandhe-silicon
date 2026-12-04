@@ -12,6 +12,7 @@
 //! （記録に関わらない `setConstantValue_type_atIndex` の呼び出し）は別に 1 つだけ数える。
 //! テクスチャの記述子を作る呼び出し（`texture2DDescriptorWithPixelFormat_width_height_mipmapped`）の SAFETY も別に 1 つだけ数える。
 //! `create_texture` の記述子へ大きさなどを渡す呼び出し（`texture_plan` の値を渡す）の SAFETY も別に 1 つだけ数える。
+//! 描画のパイプラインの記述子から色の添え物を取る呼び出し（`objectAtIndexedSubscript`）の SAFETY も別に 1 つだけ数える。
 //! 対象はソースの文字列なので feature・target ではゲートせず、Metal の型にも device にも触らない
 //! （どの OS でも流れる）。`unsafe` の個数の試験（`backend_metal_unsafe_count.rs`）と同じ読み方をする。
 
@@ -188,6 +189,12 @@ const TEXTURE_PLAN_SAFETY_RATIONALE: &[&str] = &[
     "この関数の中だけ",
 ];
 
+/// 描画のパイプラインの記述子から色の添え物を取る呼び出しに結びつく `// SAFETY:` を見分ける語句。
+const COLOR_ATTACHMENT_SAFETY_MARKER: &str = "objectAtIndexedSubscript";
+
+/// 色の添え物を取る呼び出しの `// SAFETY:` が含んでいなければならない、根拠の語句。
+const COLOR_ATTACHMENT_SAFETY_RATIONALE: &[&str] = &["定数の 0", "範囲に入る", "この関数の中だけ"];
+
 /// compute encoder へ設定する 3 つの呼び出しの印と、それぞれの `// SAFETY:` が含んでいなければならない語句。
 const ENCODER_SAFETY: &[(&str, &[&str])] = &[
     ("setBuffer_offset_atIndex", &["Retained", "offset", "index"]),
@@ -230,6 +237,7 @@ fn backend_metal_contents_safety_comments_state_the_completed_submission_rationa
             !flat.contains(CONSTANT_SAFETY_MARKER)
                 && !flat.contains(DESCRIPTOR_SAFETY_MARKER)
                 && !flat.contains(TEXTURE_PLAN_SAFETY_MARKER)
+                && !flat.contains(COLOR_ATTACHMENT_SAFETY_MARKER)
                 && !ENCODER_SAFETY
                     .iter()
                     .any(|(marker, _)| flat.contains(marker))
@@ -459,6 +467,41 @@ fn backend_metal_texture_plan_safety_comment_keeps_its_rationale() {
     assert!(
         misses.is_empty(),
         "the texture plan SAFETY comment lost its rationale:\n{}",
+        misses.join("\n")
+    );
+}
+
+#[test]
+fn backend_metal_color_attachment_safety_comment_keeps_its_rationale() {
+    let comments = safety_comments();
+    let color: Vec<_> = comments
+        .iter()
+        .filter(|(_, text)| flatten(text).contains(COLOR_ATTACHMENT_SAFETY_MARKER))
+        .collect();
+    assert_eq!(
+        color.len(),
+        1,
+        "expected exactly one `// SAFETY:` comment for `{COLOR_ATTACHMENT_SAFETY_MARKER}`"
+    );
+    let mut misses = Vec::new();
+    for (no, text) in &color {
+        let flat = flatten(text);
+        if flat.contains("contents()") {
+            misses.push(format!(
+                "src/backend_metal.rs:{no}: the color attachment SAFETY must not mention `contents()`"
+            ));
+        }
+        for phrase in COLOR_ATTACHMENT_SAFETY_RATIONALE {
+            if !flat.contains(phrase) {
+                misses.push(format!(
+                    "src/backend_metal.rs:{no}: missing `{phrase}` in the color attachment SAFETY comment"
+                ));
+            }
+        }
+    }
+    assert!(
+        misses.is_empty(),
+        "the color attachment SAFETY comment lost its rationale:\n{}",
         misses.join("\n")
     );
 }

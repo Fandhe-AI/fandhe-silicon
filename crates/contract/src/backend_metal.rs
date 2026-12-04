@@ -10,6 +10,8 @@
 //!
 //! feature `graphics` の下では、`Profile::Graphics` で作った device の `Device::graphics()` が描画先の作成の 2 つ
 //! （`create_offscreen_target`・`create_offscreen_target_with_depth`）を持つ（TASK-377 のポインタ）。`ComputeOnly` の device では `None`。
+//! 同じ口の `create_render_pipeline`・`create_render_pipeline_with_depth` は、頂点とフラグメントの MSL から描画のパイプライン状態を作り、
+//! 色・深度の形式と `layout` の写しと一緒に、compute と番号を分け合う表に置く（TASK-842 のポインタ）。描画の記録の操作と投入は `Unsupported` を返すので、作ったパイプラインは走らない。
 //!
 //! macOS のとき公開するのは `MetalDeviceProvider` で、feature `fault-injection` の下では加えて、差し込みの provider
 //! （`MetalDefaultDeviceNoneProvider`・`MetalCommandQueueNoneProvider`）と、`request` の呼び出しの数を読む
@@ -2640,6 +2642,94 @@ fn create_pair_or_release<E>(
     }
 }
 
+/// 描画のパイプラインの、入力を渡す段。エラーの文に段の名前を載せるために使う（TASK-842 のポインタ）。
+#[cfg(feature = "graphics")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RenderStage {
+    Vertex,
+    Fragment,
+}
+
+#[cfg(feature = "graphics")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+impl RenderStage {
+    /// エラーの文に載せる段の名前。
+    fn name(self) -> &'static str {
+        match self {
+            RenderStage::Vertex => "vertex",
+            RenderStage::Fragment => "fragment",
+        }
+    }
+
+    /// compute と分け合う部品（入力の分類・定数の検査・`compile_function`）のエラーを、描画の入口のエラーに写す。
+    ///
+    /// 部品は `op` に `create_pipeline` を載せるので、`Unsupported`・`BackendFailure` の `op` を呼ばれた操作の名前に替える。
+    /// `ArtifactRejected` の理由・`BackendFailure` の詳細・`InvalidArgument` の文は、頭に段の名前を付ける（`kind` は変えない）。ほかの値はそのまま返す。
+    fn map_error(self, op: &'static str, error: ContractError) -> ContractError {
+        let stage = self.name();
+        match error {
+            ContractError::Unsupported { backend, .. } => {
+                ContractError::Unsupported { op, backend }
+            }
+            ContractError::BackendFailure {
+                backend, detail, ..
+            } => ContractError::BackendFailure {
+                op,
+                backend,
+                detail: format!("{stage} stage: {detail}"),
+            },
+            ContractError::ArtifactRejected { kind, reason } => ContractError::ArtifactRejected {
+                kind,
+                reason: format!("{stage} stage: {reason}"),
+            },
+            ContractError::InvalidArgument(message) => {
+                ContractError::InvalidArgument(format!("{stage} stage: {message}"))
+            }
+            other => other,
+        }
+    }
+
+    /// 入口の関数の種類が段と合わないときのエラー。
+    fn wrong_function_kind(self) -> ContractError {
+        let stage = self.name();
+        ContractError::ArtifactRejected {
+            kind: "msl",
+            reason: format!("{stage} stage: entry point is not a {stage} function"),
+        }
+    }
+}
+
+/// 描画のパイプラインの作成の入力を、頂点とフラグメントの両方とも、下位の呼び出しの前に照らす。
+///
+/// 頂点の分類とコンパイルのオプション、フラグメントの同じもの、`slots` の重複、頂点の function constant、
+/// フラグメントの function constant の順。2 つの段の入力の variant が違っていても通る。
+/// `create_render_pipeline`・`create_render_pipeline_with_depth` が Metal の呼び出しの前に通す。device に触らない。
+#[cfg(feature = "graphics")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn check_render_inputs(
+    op: &'static str,
+    vs: &PipelineInput<'_>,
+    fs: &PipelineInput<'_>,
+    slots: &[u32],
+) -> Result<(), ContractError> {
+    let constants_of = |stage: RenderStage, input| {
+        classify_pipeline_input(input)
+            .and_then(|(_, _, constants, _)| compile_plan(input).map(|_| constants))
+            .map_err(|e| stage.map_error(op, e))
+    };
+    let vertex = constants_of(RenderStage::Vertex, vs)?;
+    let fragment = constants_of(RenderStage::Fragment, fs)?;
+    check_unique_slots(slots)?;
+    for (stage, constants) in [
+        (RenderStage::Vertex, vertex),
+        (RenderStage::Fragment, fragment),
+    ] {
+        prepare_constants(constants).map_err(|e| stage.map_error(op, e))?;
+    }
+    Ok(())
+}
+
 /// テクスチャの作成で受ける 3 次元の 1 辺の上限。`create_texture` の作成の検査に渡す。
 #[cfg(feature = "graphics")]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -2990,6 +3080,253 @@ mod offscreen_target_tests {
         .unwrap();
         assert_eq!((color.__backend_id(), depth.__backend_id()), (1, 2));
         assert_eq!(released.get(), 0);
+    }
+}
+
+/// 描画のパイプラインの作成の、下位の呼び出しの前の照らしとエラーの写しの単体試験（TASK-842 のポインタ）。device に触らない。
+#[cfg(all(test, feature = "graphics"))]
+mod render_pipeline_input_tests {
+    use super::*;
+
+    const OP: &str = "create_render_pipeline";
+
+    fn msl(source: &str) -> PipelineInput<'_> {
+        PipelineInput::Msl {
+            source,
+            entry_point: "main_fn",
+        }
+    }
+
+    fn specialized(constants: &[FunctionConstant]) -> PipelineInput<'_> {
+        PipelineInput::MslSpecialized {
+            source: "s",
+            entry_point: "main_fn",
+            function_constants: constants,
+        }
+    }
+
+    fn bool_constant(index: u32) -> FunctionConstant {
+        FunctionConstant {
+            index,
+            value: FunctionConstantValue::Bool(true),
+        }
+    }
+
+    /// 受け付ける 4 つの入力は、頂点とフラグメントのどの組でも通る。
+    #[test]
+    fn every_pair_of_msl_inputs_is_accepted() {
+        let constants = [bool_constant(0)];
+        let inputs = || {
+            [
+                msl("s"),
+                specialized(&constants),
+                PipelineInput::MslWithOptions {
+                    source: "s",
+                    entry_point: "main_fn",
+                    math_mode: MslMathMode::Safe,
+                },
+                PipelineInput::MslSpecializedWithOptions {
+                    source: "s",
+                    entry_point: "main_fn",
+                    function_constants: &constants,
+                    math_mode: MslMathMode::Fast,
+                    float_functions: MslFloatFunctions::Precise,
+                },
+            ]
+        };
+        for vs in &inputs() {
+            for fs in &inputs() {
+                assert_eq!(check_render_inputs(OP, vs, fs, &[0, 1]), Ok(()));
+            }
+        }
+    }
+
+    /// ほかの言語の成果物は、段の名前と受け取った variant を載せた `unsupported-input` になる。
+    #[test]
+    fn other_languages_are_rejected_with_the_stage_and_the_variant() {
+        let others = [
+            (
+                PipelineInput::SpirV {
+                    words: &[0],
+                    entry_point: "main_fn",
+                },
+                "SpirV",
+            ),
+            (
+                PipelineInput::CudaC {
+                    source: "s",
+                    entry_point: "main_fn",
+                },
+                "CudaC",
+            ),
+            (
+                PipelineInput::Ptx {
+                    source: "s",
+                    entry_point: "main_fn",
+                },
+                "Ptx",
+            ),
+            (
+                PipelineInput::Dxil {
+                    bytes: &[0],
+                    entry_point: "main_fn",
+                },
+                "Dxil",
+            ),
+        ];
+        let good = msl("s");
+        for (input, variant) in &others {
+            for (vs, fs, stage) in [(input, &good, "vertex"), (&good, input, "fragment")] {
+                let Err(ContractError::ArtifactRejected { kind, reason }) =
+                    check_render_inputs(OP, vs, fs, &[0])
+                else {
+                    panic!("{variant} in the {stage} stage must be rejected");
+                };
+                assert_eq!(kind, "unsupported-input");
+                assert!(
+                    reason.starts_with(&format!("{stage} stage: pipeline input {variant} ")),
+                    "{reason}"
+                );
+                assert!(
+                    reason.contains(
+                        "Msl, MslSpecialized, MslWithOptions and MslSpecializedWithOptions"
+                    ),
+                    "{reason}"
+                );
+            }
+        }
+    }
+
+    /// WGSL は、どちらの段でも、呼ばれた操作の名前を載せた `Unsupported` になる。
+    #[test]
+    fn wgsl_is_unsupported_with_the_called_operation() {
+        let wgsl = PipelineInput::Wgsl {
+            source: "s",
+            entry_point: "main_fn",
+        };
+        let good = msl("s");
+        for op in [OP, "create_render_pipeline_with_depth"] {
+            for (vs, fs) in [(&wgsl, &good), (&good, &wgsl)] {
+                assert_eq!(
+                    check_render_inputs(op, vs, fs, &[0]),
+                    Err(ContractError::Unsupported {
+                        op,
+                        backend: BackendKind::Metal,
+                    })
+                );
+            }
+        }
+    }
+
+    /// `slots` の重複と、function constant の番号の重複・範囲外は `InvalidArgument`。定数の文には段の名前が付く。
+    #[test]
+    fn duplicate_slots_and_bad_constants_are_invalid_arguments() {
+        let good = msl("s");
+        assert_eq!(
+            check_render_inputs(OP, &good, &good, &[0, 1, 0]),
+            Err(ContractError::InvalidArgument(
+                "duplicate slot in binding layout: 0".into()
+            ))
+        );
+        for constants in [
+            vec![bool_constant(3), bool_constant(3)],
+            vec![bool_constant(MAX_FUNCTION_CONSTANT_INDEX + 1)],
+        ] {
+            let bad = specialized(&constants);
+            for (vs, fs, stage) in [(&bad, &good, "vertex"), (&good, &bad, "fragment")] {
+                let Err(ContractError::InvalidArgument(message)) =
+                    check_render_inputs(OP, vs, fs, &[0])
+                else {
+                    panic!("bad constants in the {stage} stage must be rejected");
+                };
+                assert!(
+                    message.starts_with(&format!("{stage} stage: ")),
+                    "{message}"
+                );
+            }
+        }
+    }
+
+    /// 入力の言語の拒否は、`slots` と定数の照らしより前に返る。
+    #[test]
+    fn the_input_language_is_checked_before_slots_and_constants() {
+        let constants = [bool_constant(3), bool_constant(3)];
+        let ptx = PipelineInput::Ptx {
+            source: "s",
+            entry_point: "main_fn",
+        };
+        assert!(matches!(
+            check_render_inputs(OP, &specialized(&constants), &ptx, &[0, 0]),
+            Err(ContractError::ArtifactRejected {
+                kind: "unsupported-input",
+                ..
+            })
+        ));
+        assert_eq!(
+            check_render_inputs(OP, &specialized(&constants), &msl("s"), &[5, 5]),
+            Err(ContractError::InvalidArgument(
+                "duplicate slot in binding layout: 5".into()
+            ))
+        );
+    }
+
+    /// compute と分け合う部品の `create_pipeline` の名前は、呼ばれた操作の名前に替わる。値はほかに変えない。
+    #[test]
+    fn errors_of_the_shared_parts_take_the_operation_and_the_stage() {
+        let op = "create_render_pipeline_with_depth";
+        assert_eq!(
+            RenderStage::Vertex.map_error(
+                op,
+                ContractError::BackendFailure {
+                    op: "create_pipeline",
+                    backend: BackendKind::Metal,
+                    detail: "function constant index".into(),
+                }
+            ),
+            ContractError::BackendFailure {
+                op,
+                backend: BackendKind::Metal,
+                detail: "vertex stage: function constant index".into(),
+            }
+        );
+        assert_eq!(
+            RenderStage::Fragment.map_error(
+                op,
+                ContractError::ArtifactRejected {
+                    kind: "msl",
+                    reason: "MSL compilation failed: x".into(),
+                }
+            ),
+            ContractError::ArtifactRejected {
+                kind: "msl",
+                reason: "fragment stage: MSL compilation failed: x".into(),
+            }
+        );
+        let lost = ContractError::DeviceLost { generation: 7 };
+        assert_eq!(RenderStage::Vertex.map_error(op, lost.clone()), lost);
+    }
+
+    /// 入口の関数の種類が段と合わないときは、段の名前を載せた `msl` の拒否になる。
+    #[test]
+    fn a_function_of_another_kind_is_an_msl_rejection() {
+        for (stage, reason) in [
+            (
+                RenderStage::Vertex,
+                "vertex stage: entry point is not a vertex function",
+            ),
+            (
+                RenderStage::Fragment,
+                "fragment stage: entry point is not a fragment function",
+            ),
+        ] {
+            assert_eq!(
+                stage.wrong_function_kind(),
+                ContractError::ArtifactRejected {
+                    kind: "msl",
+                    reason: reason.into(),
+                }
+            );
+        }
     }
 }
 
@@ -3918,6 +4255,8 @@ mod imp {
     };
     use super::{MetalCapabilitySnapshot, highest_apple_family, metal_capability_of};
     #[cfg(feature = "graphics")]
+    use super::{RenderStage, check_render_inputs};
+    #[cfg(feature = "graphics")]
     use super::{TargetTable, create_pair_or_release, offscreen_target_plan};
     #[cfg(feature = "graphics")]
     use super::{TextureKind, TexturePlan, texture_plan};
@@ -3989,6 +4328,8 @@ mod imp {
     };
     #[cfg(feature = "fault-injection")]
     use objc2_metal::{MTLEvent, MTLSharedEvent};
+    #[cfg(feature = "graphics")]
+    use objc2_metal::{MTLFunctionType, MTLRenderPipelineDescriptor, MTLRenderPipelineState};
     #[cfg(feature = "graphics")]
     use objc2_metal::{
         MTLPixelFormat, MTLStorageMode, MTLTexture, MTLTextureDescriptor, MTLTextureType,
@@ -4293,6 +4634,7 @@ mod imp {
     /// device のパイプラインの表。識別子は device ごとに 1 から払い出す。
     struct Pipelines {
         /// 次に払い出すパイプラインの識別子の源。`take_next` で払い出す。
+        /// compute と描画のパイプラインが 1 つの源を分け合うので、どちらの表でも番号は重ならない。
         next_id: AtomicU64,
         /// 識別子から（パイプライン状態, 作成時に渡された `BindingLayout` の写し）への表。
         /// パイプラインの破棄の口は無く、作った分だけ件数が増え続ける（上限も無い）。
@@ -4303,6 +4645,26 @@ mod imp {
                 BindingLayout,
             ),
         >,
+        /// 識別子から描画のパイプラインへの表（TASK-842 のポインタ）。`map` とは別なので、描画の handle を
+        /// dispatch に渡すと `map` に無い handle として拒まれる。破棄の口も上限も無いのは `map` と同じ。
+        #[cfg(feature = "graphics")]
+        render: HashMap<u64, RenderPipelineEntry>,
+    }
+
+    /// 描画のパイプラインの表の項目。形式と `layout` は作成の時点の値で、後から変わらない。
+    ///
+    /// 描画を記録する操作は `Unsupported` を返すので、欄を読み出す製品のコードは無い。
+    #[cfg(feature = "graphics")]
+    #[allow(dead_code)]
+    struct RenderPipelineEntry {
+        /// 描画のパイプライン状態。
+        state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+        /// 色の添え物 0 の形式。
+        color_format: PixelFormat,
+        /// 深度の形式。深度なしの作成では `None`。
+        depth_format: Option<DepthFormat>,
+        /// 作成時に渡された `BindingLayout` の写し。
+        layout: BindingLayout,
     }
 
     /// ゼロ化に使う 0 の並び。`free` の中で大きな領域を確保しないよう、固定長を繰り返し書く。
@@ -5057,6 +5419,8 @@ mod imp {
                 pipelines: Mutex::new(Pipelines {
                     next_id: AtomicU64::new(1),
                     map: HashMap::new(),
+                    #[cfg(feature = "graphics")]
+                    render: HashMap::new(),
                 }),
                 open: Arc::new(OpenEncoders::new()),
                 submissions: Mutex::new(Submissions::new()),
@@ -6577,8 +6941,97 @@ mod imp {
         })
     }
 
+    /// 描画のパイプラインの色の添え物 0 の形式。2 つの作成の口は形式の引数を持たず、どちらもこの形式で作る。
+    #[cfg(feature = "graphics")]
+    const RENDER_PIPELINE_COLOR_FORMAT: PixelFormat = PixelFormat::Rgba8Unorm;
+
     #[cfg(feature = "graphics")]
     impl MetalDevice {
+        /// 1 つの段の関数を作り、関数の種類が段と合うことを照らす。`new_render_pipeline` が使う。
+        ///
+        /// コンパイル・必須の定数の確かめ・特殊化は `compile_function`（compute と同じ手順）。種類の合わない関数は
+        /// 記述子に渡す前に拒む。
+        fn render_function(
+            &self,
+            op: &'static str,
+            stage: RenderStage,
+            input: &PipelineInput<'_>,
+            layout: &BindingLayout,
+        ) -> Result<Retained<ProtocolObject<dyn MTLFunction>>, ContractError> {
+            let function = self
+                .compile_function(input, layout)
+                .map_err(|e| stage.map_error(op, e))?;
+            let expected = match stage {
+                RenderStage::Vertex => MTLFunctionType::Vertex,
+                RenderStage::Fragment => MTLFunctionType::Fragment,
+            };
+            if function.functionType() != expected {
+                return Err(stage.wrong_function_kind());
+            }
+            Ok(function)
+        }
+
+        /// 描画のパイプラインを 1 つ作り、形式と `layout` の写しと一緒に表に置いて handle を返す。
+        ///
+        /// `create_render_pipeline`・`create_render_pipeline_with_depth` の実体。順は、ロストの照らし、入力の照らし
+        /// （`check_render_inputs`）、形式の写し、頂点の関数、フラグメントの関数、状態の作成、表への登録。
+        /// どの失敗でも表は変わらない。
+        fn new_render_pipeline(
+            &self,
+            op: &'static str,
+            vs: &PipelineInput<'_>,
+            fs: &PipelineInput<'_>,
+            layout: &BindingLayout,
+            depth_format: Option<DepthFormat>,
+        ) -> Result<PipelineHandle, ContractError> {
+            self.check_not_lost()?;
+            check_render_inputs(op, vs, fs, &layout.slots)?;
+            let color_pixel_format = metal_color_format(RENDER_PIPELINE_COLOR_FORMAT, op)?;
+            let depth_pixel_format = depth_format
+                .map(|format| metal_depth_format(format, op))
+                .transpose()?;
+            let vertex = self.render_function(op, RenderStage::Vertex, vs, layout)?;
+            let fragment = self.render_function(op, RenderStage::Fragment, fs, layout)?;
+
+            let descriptor = MTLRenderPipelineDescriptor::new();
+            descriptor.setVertexFunction(Some(&vertex));
+            descriptor.setFragmentFunction(Some(&fragment));
+            let attachments = descriptor.colorAttachments();
+            // SAFETY: `objectAtIndexedSubscript` の前提は、渡す番号が色の添え物の配列の範囲に入ること。渡すのは定数の 0 で、
+            // 色の添え物はどの device でも 1 つ以上あるので範囲に入る。配列は直前にこの関数の中で作った記述子のもので、
+            // 記述子はこの関数の中だけで持ち、ほかのスレッドや投入とは分け合わない。
+            let color = unsafe { attachments.objectAtIndexedSubscript(0) };
+            color.setPixelFormat(color_pixel_format);
+            if let Some(pixel_format) = depth_pixel_format {
+                descriptor.setDepthAttachmentPixelFormat(pixel_format);
+            }
+            let state = self
+                .device
+                .newRenderPipelineStateWithDescriptor_error(&descriptor)
+                .map_err(|e| ContractError::ArtifactRejected {
+                    kind: "render-pipeline",
+                    reason: format!("pipeline state creation failed: {}", describe(&e)),
+                })?;
+
+            let mut pipelines = self.lock_pipelines();
+            let id =
+                take_next(&pipelines.next_id).ok_or_else(|| ContractError::BackendFailure {
+                    op,
+                    backend: BACKEND,
+                    detail: "pipeline id space is exhausted".into(),
+                })?;
+            pipelines.render.insert(
+                id,
+                RenderPipelineEntry {
+                    state,
+                    color_format: RENDER_PIPELINE_COLOR_FORMAT,
+                    depth_format,
+                    layout: layout.clone(),
+                },
+            );
+            Ok(PipelineHandle::__backend_new(id, self.id))
+        }
+
         /// 描画先の表の錠を取る。表は壊れない更新だけなので、汚れていても中身を使う。
         fn lock_targets(
             &self,
@@ -6799,23 +7252,39 @@ mod imp {
 
     #[cfg(feature = "graphics")]
     impl GraphicsOps for MetalDevice {
+        /// 頂点とフラグメントの MSL から、色の添え物 0 が `RGBA8Unorm`・深度なしの描画のパイプラインを作る（TASK-842 のポインタ）。
+        ///
+        /// 受け付ける入力は `create_pipeline` と同じ MSL の 4 つで、2 つの段で variant が違ってもよい。入力の分類・`layout.slots` と
+        /// function constant の重複の検査は、両方の段とも Metal の API を呼ぶ前に行う。MSL の失敗と、段と種類の合わない関数は
+        /// `ArtifactRejected { kind: "msl" }`、状態の作成の失敗は `ArtifactRejected { kind: "render-pipeline" }`。
+        /// `layout` は検査したうえで写しを表に持つだけで、シェーダーの引数とは突き合わせない。
+        /// ロストの後は、入力を照らす前に、呼んだ時点の世代を載せた `DeviceLost` を返す。
         fn create_render_pipeline(
             &self,
-            _vs: PipelineInput<'_>,
-            _fs: PipelineInput<'_>,
-            _layout: &BindingLayout,
+            vs: PipelineInput<'_>,
+            fs: PipelineInput<'_>,
+            layout: &BindingLayout,
         ) -> Result<PipelineHandle, ContractError> {
-            graphics_unsupported("create_render_pipeline")
+            self.new_render_pipeline("create_render_pipeline", &vs, &fs, layout, None)
         }
 
+        /// `create_render_pipeline` と同じ手順で、深度の形式も作成の時点で指定した描画のパイプラインを作る。
+        ///
+        /// 写せない深度の形式は、Metal の API を呼ぶ前に `Unsupported`。
         fn create_render_pipeline_with_depth(
             &self,
-            _vs: PipelineInput<'_>,
-            _fs: PipelineInput<'_>,
-            _layout: &BindingLayout,
-            _depth_format: DepthFormat,
+            vs: PipelineInput<'_>,
+            fs: PipelineInput<'_>,
+            layout: &BindingLayout,
+            depth_format: DepthFormat,
         ) -> Result<PipelineHandle, ContractError> {
-            graphics_unsupported("create_render_pipeline_with_depth")
+            self.new_render_pipeline(
+                "create_render_pipeline_with_depth",
+                &vs,
+                &fs,
+                layout,
+                Some(depth_format),
+            )
         }
 
         /// 色の描画先（2 次元・Private・mip 1・サンプル 1。用途は RenderTarget と ShaderRead）を 1 つ作る。

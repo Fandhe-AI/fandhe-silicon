@@ -146,3 +146,11 @@ ok: 4 profile(s) checked, no judged crates (judged=0)
 | 1/3 | 描画先の作成と描画の口 | #4581 |
 | 2/3 | device の要る試験 | #4582 |
 | 3/3 | 完了の条件の確かめ | #4583 |
+
+## 今の値の補い（base 1f797625）
+
+記録時点の表と既存の節は書き換えない。
+
+- 「描画先の作成と描画の口（1/3）」の「残りのメソッド」のうち、`create_render_pipeline`・`create_render_pipeline_with_depth` は `Unsupported` を返さず、描画のパイプラインを作る。所在と振る舞いは [metal-render-pipeline](metal-render-pipeline.md)
+- feature `graphics` が有効にする `objc2-metal` の header は、`MTLPixelFormat`・`MTLTexture` に `MTLRenderPipeline` が加わって 3 つ
+- 確かめ方: `grep -n '^graphics = ' crates/contract/Cargo.toml`、`grep -c 'graphics_unsupported("create_render_pipeline' crates/contract/src/backend_metal.rs`（出力は 0）
