@@ -109,3 +109,11 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 | 1/3 | 組み合わせの検査の試験 | #4116 |
 | 2/3 | ほかの背後実装の provider を呼ばないことの試験 | #4117 |
 | 3/3 | 完了の条件の確かめ | #4118 |
+
+## 今の値の補い（base 420345fa）
+
+上の節の値のうち、TASK-393 の 1/3 で変わったもの。上の節の表の行は作成時の記録のまま書き換えず、現行の値はこの節だけに書く。所在の詳細は [vulkan-offscreen-target](vulkan-offscreen-target.md)。
+
+| 節と値 | 今の値 | 確かめ方 |
+| ------ | ------ | -------- |
+| 「組み合わせの検査の試験（1/3）」の `the_vulkan_source_names_no_other_backend_provider` の行の対象 | `crates/contract/src/backend_vulkan.rs` に加えて `crates/contract/src/backend_vulkan/graphics.rs` のソースも照らす | `grep -n 'include_str' crates/contract/tests/backend_vulkan_request_combinations.rs` |

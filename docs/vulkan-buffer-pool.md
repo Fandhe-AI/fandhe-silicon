@@ -145,3 +145,12 @@ make verify + build-profiles (macos-latest)	pass
 | 「確保の上限・確保・ゼロ化・再利用の一覧（1/3）」の `free` | コピー・クリアで最後に使った投入が終わっていなければ、表から外してゼロ化も再利用の一覧への回しもせずに保留する。保留したバッファは `submit`・`submit_many`・`poll`・`wait_blocking`・`allocate` の中で、その投入が終わった後に全バイトを 0 にして一覧へ回す | `grep -n 'fn free\|fn release_finished\|fn retire' crates/contract/src/backend_vulkan.rs` |
 | 同じ節の `allocate` | 最初に解放の保留を回収する | `grep -n 'fn allocate' crates/contract/src/backend_vulkan.rs` |
 | 同じ節の device の破棄 | queue の仕事の完了を確かめられずに投入の資源を手放す経路では、表と保留の列のバッファも破棄せずに手放し、再利用の一覧のバッファだけを破棄する | `grep -n 'impl Drop for VulkanDevice' crates/contract/src/backend_vulkan.rs` |
+
+## 今の値の補い（base 420345fa）
+
+上の節の値のうち、TASK-393 の 1/3 で変わったもの。上の節の表の行と前の「今の値の補い」の節は作成時の記録のまま書き換えず、現行の値はこの節だけに書く。所在の詳細は [vulkan-offscreen-target](vulkan-offscreen-target.md)。
+
+| 節と値 | 今の値 | 確かめ方 |
+| ------ | ------ | -------- |
+| 「確保の上限・確保・ゼロ化・再利用の一覧（1/3）」の `plan_allocation_count` の使用中の数 | `Buffers::in_use_allocations` の値。表のバッファ・解放を保留したバッファに加え、feature `graphics` のビルドでは描画先を含む。判定と再利用の一覧の解放は `admit_native_allocation` が行い、`allocate` と描画先の作成が使う | `grep -n 'fn in_use_allocations\|fn admit_native_allocation' crates/contract/src/backend_vulkan.rs` |
+| 前の補い（base fc164b7）の `free` の行の、保留したバッファを回す所 | feature `graphics` のビルドでは、描画先の作成の 2 つの中でも回す | `grep -n 'release_finished()' crates/contract/src/backend_vulkan/graphics.rs` |

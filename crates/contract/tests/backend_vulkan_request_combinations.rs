@@ -108,13 +108,18 @@ fn vulkan_graphics_passes_the_checks_in_a_graphics_build() {
 /// Vulkan の背後実装のソースは、ほかの背後実装の provider と module の名を含まない。
 #[test]
 fn the_vulkan_source_names_no_other_backend_provider() {
-    const SOURCE: &str = include_str!("../src/backend_vulkan.rs");
+    const SOURCES: [&str; 2] = [
+        include_str!("../src/backend_vulkan.rs"),
+        include_str!("../src/backend_vulkan/graphics.rs"),
+    ];
     for word in [
         "MetalDeviceProvider",
         "CudaDeviceProvider",
         "backend_metal",
         "backend_cuda",
     ] {
-        assert!(!SOURCE.contains(word), "{word}");
+        for source in SOURCES {
+            assert!(!source.contains(word), "{word}");
+        }
     }
 }

@@ -68,6 +68,7 @@ cargo test -p fandhe-silicon-contract --features backend-metal,native-blocking-w
 
 | 順 | 照らすもの | 返す値 |
 | -- | ---------- | ------ |
+| 0 | device がロスト済みでない（バッファも記録先も見る前に照らす） | `DeviceLost`（呼んだ時点の `generation()`） |
 | 1 | 記録先がこの device の開いている表にある（`0` は無い） | `InvalidArgument`（`encoder is not open on this device`） |
 | 2 | バッファのハンドルの払い出し元がこの device | `DeviceMismatch` |
 | 3 | 表に有る・ハンドルの世代が今の世代と同じ・ハンドルの `size()` が表のバッファの長さと同じ | `InvalidArgument` |
@@ -211,6 +212,45 @@ test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; fini
 | 表の行 | 前の値 → 今の値 | 測ったコマンド |
 | ------ | --------------- | -------------- |
 | 「記録の操作の口（1/4）」の Vulkan の文と「今の値の補い（base 925c4f7）」「今の値の補い（base 5b71dda）」の「Vulkan は `Unsupported` を返す」 | Vulkan も `Unsupported` を返す → Vulkan の `copy_buffer_to_buffer`・`clear_buffer` は記録の時点に照らして記録先に積む（所在は [vulkan-copy-clear](vulkan-copy-clear.md)）。試験用の device は `Unsupported` を返す | `grep -n 'fn copy_buffer_to_buffer(\|fn clear_buffer(' crates/contract/src/backend_metal.rs crates/contract/src/backend_cuda.rs crates/contract/src/backend_vulkan.rs crates/core/src/stub_device.rs` |
+
+## 今の値の補い（base 420345fa）
+
+「記録の時点の照らす順」の表に順 0 のロストの行を足した。ほかの記録時点の表と既存の節は書き換えない。以下は base `420345fa` に対するこの変更の後の今の値。
+
+### 使用中の判定
+
+| 項目 | 今の値 |
+| ---- | ------ |
+| バッファが覚えるもの | そのバッファを使っている投入の通し番号の組 `InFlightUses`（`BufferEntry` の欄 `in_flight`）。解放の保留の一覧 `PendingReleases` も、項目ごとに同じ組を持つ。前は最後に使った番号 1 つ |
+| 足すとき | `commit_records`（`submit`・`submit_many` が共有する）が、コマンドバッファの確定の前に、`touched_buffer_ids` が返す dispatch の束縛・コピーの `src`・`dst`・クリアの対象の全部へ通し番号を足す。確定の前に失敗して戻るときは、登録も通し番号も進めない |
+| 外すとき | 次に足すときに、終わった番号を外す。走っている投入の件数を超えて増えない |
+| 使用中の答え | `InFlightUses::in_use`。組の番号が 1 つでも終わっていなければ使用中。`upload`・`download_*` の拒否（`check_not_in_use`）、`free` の保留、保留の回収（`release_finished`）が同じ判定を使う |
+| 番号 1 つの答え | `Submissions::is_finished`。完了と失敗が「終わった」。表にも回収済みの範囲にも無い番号は「終わっていない」 |
+
+- 同じバッファを読む 2 つの投入のうち後の 1 つが先に終わっても、先の 1 つが終わるまで、そのバッファの読み書きは `InvalidArgument`、`free` は保留になる。
+- そのバッファを使っていない投入が走っていても、読み書きと解放は待たない。
+- `poll`・`poll_ex`・`wait_blocking`・`gpu_timing` の答えと、投入済みの表の回収は変わらない。
+- 「投入の時点」の「各バッファの最後に使った投入を、払い出した通し番号にする」は、上の表の「足すとき」に替わった。
+- コピーの `// SAFETY:` は、CPU の読み書きと重ならない根拠を、この判定で書く。`backend_metal_no_recording.rs` の `ENCODER_SAFETY` が語句を照らす。
+
+### 試験
+
+| 置き場 | 試験 | 確かめること |
+| ------ | ---- | ------------ |
+| `pending_release_tests` | `a_running_use_keeps_the_buffer_in_use_and_unrelated_submissions_do_not` | 走っている番号も使ったバッファは使用中、使っていないバッファは使用中でない |
+| 同上 | `a_buffer_shared_by_two_submissions_is_in_use_until_both_finish` | 2 つの投入の終わる順の全部の組（完了・失敗）で、両方が終わるまで使用中。回収の前後で答えが同じ |
+| 同上 | `a_group_with_one_running_command_buffer_is_not_finished`・`an_unknown_sequence_counts_as_unfinished` | 番号 1 つの答え |
+| 同上 | `adding_a_use_drops_finished_ones_and_keeps_running_ones`・`the_uses_do_not_grow_with_the_number_of_submissions` | 組の増え方 |
+| 同上 | `held_items_wait_for_their_own_submissions_only` | 保留の項目は自分が使った投入だけを待つ |
+| `copy_clear_check_tests` | `touched_buffers_cover_bindings_copies_and_clears_once_in_order` | 足す相手の一覧 |
+| `tests/backend_metal_no_recording.rs` | `backend_metal_submission_is_registered_before_the_commit` | 登録が確定の前にあること（ソースの文字列） |
+| `imp::copy_clear_device_tests`（`#[ignore]` 付き） | `a_buffer_read_by_an_unfinished_earlier_submission_rejects_reads_and_writes`・`freeing_a_buffer_read_by_an_unfinished_earlier_submission_is_deferred` | 先の投入を確定せずに後の投入だけを終わらせ、共有するバッファの拒否と保留、後の投入だけが使ったバッファの読み出しと解放 |
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-metal --lib pending_release_tests
+cargo test -p fandhe-silicon-contract --features backend-metal --lib copy_clear_check_tests
+cargo test -p fandhe-silicon-contract --test backend_metal_no_recording
+```
 
 ## 段
 

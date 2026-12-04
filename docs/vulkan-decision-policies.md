@@ -25,7 +25,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 | 試験 | `#[ignore]` | 呼ぶ口 | 照らす値 |
 | ---- | ----------- | ------ | -------- |
-| `the_vulkan_source_names_no_product` | 無し（device に触らない） | `crates/contract/src/backend_vulkan.rs` と `crates/contract/src/backend_vulkan/spirv_operands.rs` のソース | `fandhe-ai`・`fandhe_ai`・`fandhe-db`・`fandhe_db`・`vector-db`・`vector_db`・`fandhe-3d`・`fandhe_3d` を含まない（大小文字を区別しない） |
+| `the_vulkan_source_names_no_product` | 無し（device に触らない） | `crates/contract/src/backend_vulkan.rs` と、`crates/contract/src/backend_vulkan/` の `graphics.rs`・`spirv_operands.rs` のソース | `fandhe-ai`・`fandhe_ai`・`fandhe-db`・`fandhe_db`・`vector-db`・`vector_db`・`fandhe-3d`・`fandhe_3d` を含まない（大小文字を区別しない） |
 | `vulkan_query_results_flow_into_both_policies` | `requires a Vulkan device` | `request_or_fail::<VulkanDeviceProvider>`（`Vulkan`・`ComputeOnly`・`ProductIndependent`）で作った device の、下の 11 の機能の `query_ex`。バッファの確保・パイプラインの生成・投入はしない | 機能ごとに `decision_for(<段階>)` を 2 つの模擬に渡し、`Route(候補)` は `Ok(候補)` と `PrimarySlot::Route(候補)`、それ以外は `Err(NoRoute(<その値>))` と `Unavailable`。イベントは候補なしの機能ごとに 1 つで、問い合わせの順。`query_ex` の値、`backend()`（`Vulkan`）、`diagnostics()` は流す前後で同じ。`backend_name` は `vulkan`、`adapter_name` は空でない |
 
 11 の機能の段階の値は、この試験では固定しない（値を照らす試験は [vulkan-capability-query](vulkan-capability-query.md)）。

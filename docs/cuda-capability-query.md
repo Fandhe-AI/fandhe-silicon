@@ -181,3 +181,13 @@ record: commit=49185a2513f3ac9e2299c3ad9eaa3463b84ba558 documents=10 public_item
 | ------ | --------------- | -------------- |
 | 「能力の表と問合せ（1/4）」の「表は次の 6 行」 | 6 行 → 9 行（`FEATURE_VULKAN_EXTERNAL_MEMORY_FD`・`FEATURE_VULKAN_EXTERNAL_MEMORY_WIN32`・`FEATURE_VULKAN_EXTERNAL_MEMORY_DMA_BUF` の 3 行を足した。規則は `CudaRule::NoApi`、`source` は `CUDA Driver API reference`） | `grep -n 'static CUDA_FEATURE_TABLE' crates/contract/src/backend_cuda.rs` |
 | 同じ節の「返す値」の表の 1 行目（`MIN_COMPUTE_CAPABILITY` より低い。どの行も） | どの行も → `NoApi` の規則の行を除く行。`NoApi` の規則の行は、compute capability と属性の捕捉によらず `Unsupported`・`NoApi`・根拠なし | `grep -n 'CudaRule::NoApi =>' crates/contract/src/backend_cuda.rs` |
+
+## 今の値の補い（base 1f797625）
+
+記録時点の表と既存の節は書き換えない。以下は base `1f797625` に資料を根拠にする `FEATURE_IMMEDIATES` の行を足した後の今の値（TASK-146。[cuda-vendor-table-query](cuda-vendor-table-query.md)）。
+
+| 表の行 | 前の値 → 今の値 | 測ったコマンド |
+| ------ | --------------- | -------------- |
+| 「能力の表と問合せ（1/4）」の「表は次の 6 行」 | 9 行 → 10 行（`FEATURE_IMMEDIATES` の 1 行を足した。規則は `CudaRule::VendorTable`、`source` は `CUDA C++ Programming Guide 12.6: 14.5.10.3 Function Parameters`） | `grep -n 'static CUDA_FEATURE_TABLE' crates/contract/src/backend_cuda.rs` |
+| 同じ節の「返す値」の表 | `VendorTable` の規則の行は、compute capability が `MIN_COMPUTE_CAPABILITY`（7.5）以上なら `S1`・理由なし・`StaticVendorTable`。7.5 より低ければ、表の 1 行目の値のまま | `grep -n 'CudaRule::VendorTable(_) =>' crates/contract/src/backend_cuda.rs` |
+| 「能力の表の共通の規則の検査（2/4）」の `no_key_returns_s3_or_above` | level が `S0`・`S2`・`Unsupported` のどれか → `S0`・`S1`・`S2`・`Unsupported` のどれか | `grep -n -A 16 'fn no_key_returns_s3_or_above' crates/contract/src/backend_cuda.rs` |

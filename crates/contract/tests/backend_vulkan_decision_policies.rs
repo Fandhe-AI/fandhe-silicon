@@ -48,10 +48,14 @@ fn vulkan_compute() -> DeviceRequest {
 /// Vulkan の背後実装のソースは、利用コードの側の名前を含まない。
 #[test]
 fn the_vulkan_source_names_no_product() {
-    const SOURCES: [(&str, &str); 2] = [
+    const SOURCES: [(&str, &str); 3] = [
         (
             "backend_vulkan.rs",
             include_str!("../src/backend_vulkan.rs"),
+        ),
+        (
+            "backend_vulkan/graphics.rs",
+            include_str!("../src/backend_vulkan/graphics.rs"),
         ),
         (
             "backend_vulkan/spirv_operands.rs",

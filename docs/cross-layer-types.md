@@ -87,3 +87,14 @@ make profile-test-count-check    profile-test-count-check: all profiles passed
 | 所在の表 | 上の層と下-2 を 1 つの device で通す試験への案内は無い → 同じ `crates/upper/tests/` に `upper_exec_same_device.rs` があり、所在と記録は [upper-exec-same-device.md](upper-exec-same-device.md) | `ls crates/upper/tests` |
 | 完了の条件の確かめ（2/2）の (7) | `make verify` の `test result:` は 221 行、2234 passed・0 failed・7 ignored → 223 行、2258 passed・0 failed・7 ignored。`cross_layer_types` は 4 passed; 0 failed; 0 ignored のまま | `make verify > <ログ> 2>&1`、`grep -c '^test result:' <ログ>`、`grep '^test result:' <ログ> \| awk '{p+=$4; f+=$6; i+=$8} END{print p,f,i}'` |
 | 完了の条件の確かめ（2/2）の (6) の `record:` | `rs_files=9 direct_deps=3` → `rs_files=10 direct_deps=3` | `make upper-layer-check \| grep '^record:'` |
+
+## 下-2 の `f16_fma` の計算の補い（TASK-260 の 3/4）
+
+1/2 の表の `override_call_returns_contract_error_type` の行は、その時点の値で、書き換えていない。今は次を照らす。下-2 の動きは [exec-device-cpu-route.md](exec-device-cpu-route.md)。
+
+| 入口 | 期待 |
+| ---- | ---- |
+| `f16_fma` | `Ok(Outcome::Ran { report })` で経路は `Route::Cpu`、`report` は `query_route` の報告と等しい |
+| `subgroup_sum_u32`・`subgroup_sum_f32`・`atomic_add` | 入口の名前の `Err(ContractError::Unsupported { .. })` |
+
+呼んだ後に中身が変わる buffer は `f16_fma` の出力だけで、値は加数の buffer と同じになる。ほかの 9 個は埋めた値のまま。
