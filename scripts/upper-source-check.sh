@@ -15,7 +15,7 @@
 # 終了コード: 0 期待どおり（違反 0 件）/ 1 違反あり /
 #   2 誤用・前提の不足・読み切れない入力（python3 が無い、未知の引数、crate ディレクトリや src/ が無い、
 #     src/ の .rs が 0 件、UTF-8 でない、シンボリックリンク、src/ 以下のディレクトリやファイルが読めない、`use std::{` の対応する `}` が無い、
-#     閉じていないコメント・文字列・文字のリテラル、関数の表の関数が 0 件・2 件以上・本体が無い・閉じない、
+#     閉じていないコメント・文字列・文字のリテラル、関数の表の関数の定義の数が期待と違う・本体が無い・閉じない、
 #     trait のファイルが読めない・trait が無い・操作の名前が 0 件・関数の表の操作が trait に無い、想定外の例外）
 # 標準出力: 読んだファイルごとに `scanned: file=<crate からの相対パス>`、数え終えたとき（終了コード 0 と 1）だけ
 #   `record: commit=<rev|-> rs_files=<n> build_rs=<yes|no> global_state=<n> env_fs=<n> table_fns=<n> contract_ops=<n>
@@ -23,8 +23,8 @@
 #   rs_files は build.rs を除く src/ 配下の .rs の数。commit は既定の crate を走査したときだけ HEAD
 #   （変更が在れば末尾に `-dirty`）、リビジョンを読めないときと --crate-dir・--queue-trait-file のときは `-`。
 # 標準エラー: 違反ごとに `violation: check=<global-state|env-fs> file=<相対パス> line=<n> word=<字句>`、
-#   `violation: check=contract-call fn=<関数> op=<名前> expected=<n> found=<n>`、
-#   `violation: check=failure-construct fn=<関数> line=<n> word=<字句>`、
+#   `violation: check=contract-call fn=<関数> op=<名前> expected=<n> found=<n> file=<相対パス> line=<本体の始まりの行>`、
+#   `violation: check=failure-construct fn=<関数> file=<相対パス> line=<n> word=<字句>`、
 #   違反があれば `FAILED: <n> violation(s)`、前提の不足は `error:`。
 #
 # 数え方: 対象のファイル、字句、期待は、Python 部の先頭の「数え方の定義」ブロックにだけ置く。
@@ -79,12 +79,20 @@ USE_STD_WORDS = r"(?<![%s])(env|fs)(?![%s])" % (IDENT, IDENT)
 DEFAULT_QUEUE_TRAIT_REL = "crates/core/src/execution/submit.rs"
 QUEUE_TRAIT = "CommandQueue"
 # 関数の表: 関数の名前 -> {操作の名前: 期待する呼び出しの数}。書いていない操作の期待は 0。行を足すだけで関数を足せる。
+# 同じ名前の定義が複数あるときは、どの定義の本体にも同じ期待を当てる。
 FUNCTION_TABLE = {
     "create_command_encoder": {"create_encoder": 1},
     "submit": {"submit": 1},
     "begin_compute_pass": {},
     "finish": {},
     "dispatch_workgroups": {"dispatch_checked": 1},
+    "set_pipeline": {},
+    "set_bind_group": {},
+}
+# 関数の表の関数の、src/ 全体での定義の数。書いていない関数は 1。数が違えば終了コード 2。
+DEFINITION_COUNTS = {
+    "set_pipeline": 3,
+    "set_bind_group": 2,
 }
 # 呼び出しの形: `.` または `::` の直後（空白・改行は任意）に名前、続けて `(`（空白は任意）。
 CALL_PREFIX = r"(?:\.|::)\s*"
@@ -281,33 +289,37 @@ def match_brace(masked, open_idx, what):
     raise Misuse("%s is not closed" % what)
 
 
+def body_start(m, pos, name):
+    """関数の名前の直後 pos から、本体の `{` の位置を返す。`{` が無ければ Misuse。"""
+    depth = 0
+    for k in range(pos, len(m)):
+        ch = m[k]
+        if ch in "([":
+            depth += 1
+        elif ch in ")]":
+            depth -= 1
+        elif ch == ";" and depth <= 0:
+            break
+        elif ch == "{" and depth <= 0:
+            return k
+    raise Misuse("function %s has no body" % name)
+
+
 def find_fn_bodies(masked_files, names):
-    """表の各関数の (ファイル, 写し, 本体の開始位置, 終了位置)。ちょうど 1 件でなければ Misuse。"""
-    found = {}
+    """表の各関数の定義ごとの (関数, ファイル, 写し, 本体の開始位置, 終了位置) の一覧。定義の数が期待と違えば Misuse。"""
+    found = []
     for name in names:
         pat = re.compile(r"(?<![%s])fn\s+%s(?![%s])" % (IDENT, re.escape(name), IDENT))
         hits = []
         for rel, m in masked_files:
             for h in pat.finditer(m):
                 hits.append((rel, m, h.end()))
-        need(len(hits) == 1, "function %s must be found exactly once (found %d)" % (name, len(hits)))
-        rel, m, pos = hits[0]
-        depth = 0
-        start = None
-        for k in range(pos, len(m)):
-            ch = m[k]
-            if ch in "([":
-                depth += 1
-            elif ch in ")]":
-                depth -= 1
-            elif ch == ";" and depth <= 0:
-                raise Misuse("function %s has no body" % name)
-            elif ch == "{" and depth <= 0:
-                start = k
-                break
-        need(start is not None, "function %s has no body" % name)
-        end = match_brace(m, start, "function %s body" % name)
-        found[name] = (rel, m, start, end)
+        want = DEFINITION_COUNTS.get(name, 1)
+        times = "once" if want == 1 else "%d times" % want
+        need(len(hits) == want, "function %s must be found exactly %s (found %d)" % (name, times, len(hits)))
+        for rel, m, pos in hits:
+            start = body_start(m, pos, name)
+            found.append((name, rel, m, start, match_brace(m, start, "function %s body" % name)))
     return found
 
 
@@ -444,7 +456,7 @@ def run(argv):
     mismatch = 0
     dispatch_ex = 0
     failure_total = 0
-    for fn, (rel, m, start, end) in bodies.items():
+    for fn, rel, m, start, end in bodies:
         body = m[start : end + 1]
         dispatch_ex += len(re.findall(CALL_PREFIX + re.escape(DISPATCH_EX) + r"\s*\(", body))
         for op in ops:
@@ -453,12 +465,24 @@ def run(argv):
             want = FUNCTION_TABLE[fn].get(op, 0)
             if found != want:
                 mismatch += 1
-                violations.append(("contract-call", None, None, "fn=%s op=%s expected=%d found=%d" % (fn, op, want, found)))
+                violations.append(
+                    (
+                        "contract-call",
+                        None,
+                        None,
+                        "fn=%s op=%s expected=%d found=%d file=%s line=%d" % (fn, op, want, found, rel, line_of(m, start)),
+                    )
+                )
         for word, pat in FAILURE_PATTERNS:
             for h in re.finditer(pat, body):
                 failure_total += 1
                 violations.append(
-                    ("failure-construct", None, None, "fn=%s line=%d word=%s" % (fn, line_of(m, start + h.start()), word))
+                    (
+                        "failure-construct",
+                        None,
+                        None,
+                        "fn=%s file=%s line=%d word=%s" % (fn, rel, line_of(m, start + h.start()), word),
+                    )
                 )
 
     commit = commit_label() if default_run else "-"
