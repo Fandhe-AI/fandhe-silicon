@@ -21,6 +21,7 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 | 4/5 | `crates/upper/tests/upper_compute_path.rs`・`crates/upper/tests/upper_wait_blocking.rs`・`crates/upper/tests/common/mod.rs` | なし |
 | 5/5 | なし（確かめの記録） | なし |
 | 6/7 | `crates/upper/src/pipeline.rs`・`crates/upper/src/bind_group.rs`、`crates/upper/src/pass.rs` の残りの 2 つの型、`crates/upper/tests/upper_compute_dispatch.rs` | `ComputePipeline`・`BindGroup`・`BindGroupEntry`・`BindGroupConst`・`ComputePassWithPipeline`・`ComputePassReady` |
+| 7/7 | `crates/upper/tests/upper_compute_dispatch.rs` の試験の枠の 1 本（確かめの記録） | なし |
 
 ## device・queue・記録先・投入の印の型（1/5）
 
@@ -248,6 +249,28 @@ make doctest-error-code-check
 make upper-source-check
 ```
 
+## 完了の条件の確かめ（7/7）
+
+dispatch の確かめを試験の枠（`test_frame::judge`）に通す試験 `dispatch_check_composes_with_test_frame_judge` を `crates/upper/tests/upper_compute_dispatch.rs` に足した。契約の `dispatch_checked` が返す `Err` を差し替え、期待が同じ値なら `Ok`、別の値なら `Ng`、設定が無ければ確かめを流さず `NotRun` になる。
+
+この節を足した変更の上で、GPU の実機の無い Linux で流した。「完了の条件の確かめ（5/5）」は、パイプライン・束縛の組・dispatch が無い時点の記録で、書き換えていない。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| (1) | パイプラインと束縛の組を渡す前の dispatch のコンパイルでの拒否 | `RUSTC_BOOTSTRAP=1 cargo test -p fandhe-silicon-upper --doc`、`make doctest-error-code-check` | `ComputePass`（line 31）・`ComputePassWithPipeline`（line 86）の compile fail（E0599）と、通る例の `ComputePassReady`（line 131）が `ok`。`make doctest-error-code-check` は終了コード 0 |
+| (2) | `dispatch_workgroups` が呼び出しのたびにその場で `dispatch_checked` を呼び、検査を持たない | `cargo test -p fandhe-silicon-upper --test upper_compute_dispatch` の `each_dispatch_is_one_immediate_checked_call_with_the_held_values`・`dispatch_errors_are_returned_as_is_and_the_pass_stays_usable`・`results_equal_the_contract_for_the_shared_dispatch_inputs`、`make upper-source-check` の `record:` | 3 本とも `ok`。`contract_calls=3 contract_call_mismatch=0 dispatch_ex=0 failure_constructs=0` |
+| (3) | `end`・`finish` が記録先を持ち回すだけ | 同じ試験ファイルの `setting_one_value_keeps_the_other_and_calls_nothing`・`each_dispatch_is_one_immediate_checked_call_with_the_held_values`、`--test upper_compute_path` の `encoder_pass_and_finish_call_no_queue_operation`、(1) と同じ `--doc` の `CommandEncoder`（line 63・73） | 3 本とも `ok`。`CommandEncoder` の `Send` の compile fail（E0277）と、`CommandBuffer` の `Send`・`Sync` の通る例も `ok` |
+| (4) | `ComputePipeline`・`BindGroup` が持つのは引数の写しだけで、独自の検査と失敗の値を持たない | `crates/upper/src/pipeline.rs`・`crates/upper/src/bind_group.rs` の欄、`create_checked_calls_the_checked_creation_once_and_returns_errors_as_is`・`bind_group_creation_checks_nothing_and_calls_nothing`、`grep -rn 'Err(' crates/upper/src` | 欄は契約の印・宣言の借用・スレッドグループの大きさ・共有メモリと、契約の束縛・定数の列だけ。2 本とも `ok`。grep は 0 件 |
+| (5) | `Buffer` が確保・解放の操作を持たず、二重の取り出しと、束縛中の取り出しをコンパイルが拒む | `grep -n 'pub fn' crates/upper/src/buffer.rs`、(1) と同じ `--doc` の `Buffer`・`BindGroup` の行 | `pub fn` は `from_handle`・`handle`・`handle_mut`・`into_handle` の 4 つ。`Buffer`（line 11・23）と `BindGroup`（line 36）の compile fail（E0599・E0382・E0505）と、通る例（`Buffer` の line 36、`BindGroup` の line 50）が `ok` |
+| (6) | 投入の印と、投入・待ち・時刻の写し | `--test upper_compute_path` の `submit_passes_empty_wait_and_wraps_the_token`・`submit_error_is_returned_as_is`・`gpu_timing_only_reads_and_returns_as_is`、`--features native-blocking-wait --test upper_wait_blocking` | 4 本とも `ok`。`Queue::wait_blocking` は待ちの上限を引数で受け、`None` も `Some` も値のまま契約へ渡す |
+| (7) | device・queue がグローバルな状態を持たない | `--test upper_compute_path` の `device_and_queue_hold_no_state`、`make upper-source-check` の `record:` | `ok`。`global_state=0` |
+
+試験の本数: feature なしで `upper_compute_dispatch` 7・`upper_compute_path` 7、doctest 6（通る）と 11（compile fail）。`--features native-blocking-wait` では、ほかに `cross_layer_types` 4・`upper_exec_same_device` 2・`upper_wait_blocking` 1 が流れ、doctest は 7 と 10。どれも 0 failed・0 ignored。
+
+`make upper-layer-check` の `record:` は `rs_files=13 direct_deps=3 forbid=yes unsafe_total=0 chip_deps=0 chip_paths=0 other_deps=0`。6/7 と 7/7 は `Cargo.toml`・`Cargo.lock`・`deps-approved.toml` を変えていない。
+
+完了の条件の正は private spec 側の記録に従う（ポインタのみ。`docs/spec/05-tasks.md` の TASK-2386）。
+
 ## 段の表
 
 | 段 | Issue | 題 |
@@ -258,6 +281,7 @@ make upper-source-check
 | 4/5 | #7811 | test(upper): TASK-2386 の 4/5 試験用の device での投入・待ち・時刻の写しと状態を持たないことの試験 |
 | 5/5 | #7814 | docs: TASK-2386 の 5/5 完了の条件の確かめ |
 | 6/7 | 親 #1058 | feat(upper): TASK-2386 の 6/7 パイプライン・束縛の組・dispatch |
+| 7/7 | 親 #1058 | test(upper): TASK-2386 の 7/7 試験の枠の 1 本と完了の条件の確かめ |
 
 ## 関連
 

@@ -1,10 +1,11 @@
 //! 上の層のパイプライン・束縛の組・パスの 3 つの段と dispatch を、呼び出しを記録する試験用の device の上で確かめる統合テスト（TASK-2386）。
 //!
-//! 公開のパスだけを使う。未設定の段で dispatch を呼べないことは `src/pass.rs` の doctest が確かめる。
+//! 公開のパスだけを使う。プロセスの環境は読まず、設定は `RunSetting::from_lookup` へ渡す。未設定の段で dispatch を呼べないことは `src/pass.rs` の doctest が確かめる。
 
 mod common;
 
 use std::cell::{Cell, RefCell};
+use std::ffi::OsString;
 
 use common::{Call, Overrides, Recorder, dispatch_args};
 use fandhe_silicon_core::device::Device;
@@ -15,6 +16,10 @@ use fandhe_silicon_core::execution::{
     PipelineInput, ThreadgroupMemory,
 };
 use fandhe_silicon_core::memory::BufferUsage;
+use fandhe_silicon_core::test_frame::{
+    COMBINATION_ENV, Declaration, Label, MachineCombination, NotRunReason, RunResult, RunSetting,
+    Subject, Verdict, judge,
+};
 use fandhe_silicon_upper::{
     BindGroup, BindGroupConst, BindGroupEntry, Buffer, ComputePipeline, UpperDevice,
 };
@@ -377,4 +382,51 @@ fn results_equal_the_contract_for_the_shared_dispatch_inputs() {
             .any(|i| i.expected == ExpectedCheck::Pass)
     );
     assert!(!dev.calls().contains(&Call::DispatchEx));
+}
+
+/// 契約の `dispatch_checked` が `injected` を返すとき、上の層の `dispatch_workgroups` が 1 回の呼び出しで `expected` を返せば `Match`。
+fn dispatch_verdict(injected: &ContractError, expected: &ContractError) -> RunResult {
+    let dev = Recorder::new(Overrides {
+        dispatch_checked: RefCell::new([Err(injected.clone())].into()),
+        ..Overrides::default()
+    });
+    let p = pipeline(&Compute::default(), &DECLARED, 1);
+    let group = BindGroup::new(&[], &[]);
+    let queue = UpperDevice::new(&dev).queue();
+    let pass = queue.create_command_encoder().begin_compute_pass();
+    let mut pass = pass.set_pipeline(&p).set_bind_group(&group);
+    let result = pass.dispatch_workgroups([1; 3]);
+    let same = result.as_ref() == Err(expected) && dispatched(&dev).len() == 1;
+    RunResult::Verdict(if same {
+        Verdict::Match
+    } else {
+        Verdict::Mismatch
+    })
+}
+
+#[test]
+fn dispatch_check_composes_with_test_frame_judge() {
+    let subject = Subject::from_parts("upper_compute_dispatch", &["UPPER-16"], &[]).unwrap();
+    let declared = Declaration::from_parts(&[MachineCombination::MetalMacMini], &[]).unwrap();
+    let injected = ContractError::InvalidArgument("C4: injected".into());
+    let calls = Cell::new(0u32);
+    let label = |configured: bool, expected: &ContractError| {
+        let setting = RunSetting::from_lookup(|n| {
+            (configured && n == COMBINATION_ENV)
+                .then(|| OsString::from(MachineCombination::MetalMacMini.name()))
+        });
+        let outcome = judge(&subject, &declared, &setting, |_| {
+            calls.set(calls.get() + 1);
+            dispatch_verdict(&injected, expected)
+        });
+        outcome.label().clone()
+    };
+
+    assert_eq!(label(true, &injected), Label::Ok);
+    assert_eq!(label(true, &ContractError::DeviceMismatch), Label::Ng);
+    assert_eq!(calls.get(), 2);
+    // 設定が無ければ確かめを流さない。
+    let not_configured = Label::NotRun(NotRunReason::NotConfigured);
+    assert_eq!(label(false, &injected), not_configured);
+    assert_eq!(calls.get(), 2);
 }
