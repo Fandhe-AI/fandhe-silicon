@@ -82,6 +82,10 @@ name = "backend_cuda_device_lost"
 required-features = ["backend-cuda", "native-blocking-wait", "fault-injection"]
 
 [[test]]
+name = "backend_cuda_error_values"
+required-features = ["backend-cuda", "fault-injection", "test-support"]
+
+[[test]]
 name = "backend_cuda_ext_interop"
 required-features = ["backend-cuda", "ext-interop"]
 
