@@ -25,7 +25,7 @@ host の列の CPU の経路は [exec-cpu-route.md](exec-cpu-route.md)、層を�
 | `Route::Native`・`Route::GpuEmulated` | `Err(ContractError::Unsupported { op: "f16_fma", .. })` | 呼ばない |
 
 `report` は `Exec::query_route` の報告と等しい。`queue()` と buffer の確保・解放は、どの経路でも呼ばない。
-`subgroup_sum_u32`・`subgroup_sum_f32`・`atomic_add` の device の形は、経路が `Route::Cpu` でも `Err(ContractError::Unsupported { .. })` を返し、buffer に触れない。
+`subgroup_sum_u32`・`subgroup_sum_f32`・`atomic_add` の device の形は 4/4 の節。
 
 ### 計算の順
 
@@ -60,7 +60,7 @@ host の列の CPU の経路は [exec-cpu-route.md](exec-cpu-route.md)、層を�
 | `other_routes_and_rejected_lengths_do_not_touch_memory` | CPU を許さない印、`GpuEmulated` に決まる印、`n` が 0 と上限を超える値 | 順に `Unavailable`・`Unsupported`・`InvalidArgument` で、下-1 の呼び出しは 0 件 |
 | `device_cpu::tests::host_allocation_failure_is_an_error` | 確保できない長さ | `AllocationFailed` |
 
-上の層の buffer（`Buffer::handle_mut()`）を渡す試験は、`crates/upper/tests/cross_layer_types.rs` の `override_call_returns_contract_error_type` と、`crates/upper/tests/upper_exec_same_device.rs` の `exec_cpu_route_writes_upper_buffer_between_upper_calls`。
+上の層の buffer（`Buffer::handle_mut()`）を渡す試験は、`crates/upper/tests/cross_layer_types.rs` の `cpu_route_writes_results_into_upper_buffers`（4/4 で分けた）と、`crates/upper/tests/upper_exec_same_device.rs` の `exec_cpu_route_writes_upper_buffer_between_upper_calls`。
 
 ### 確かめ方
 
@@ -83,6 +83,98 @@ make exec-deps-check
 | `cargo test -p fandhe-silicon-exec --all-features` | 178 passed |
 | `make exec-surface-check`・`make exec-deps-check` の `rs_files` | 31 |
 
+## device の buffer の `subgroup_sum_u32`・`subgroup_sum_f32`・`atomic_add`（4/4）
+
+3/4 の節の形を、残りの 3 つの入口に当てる。失敗したときの返り値・`out` に触れる回数・バイト順・下-1 に任せる点は 3/4 と同じ。
+
+### 所在
+
+| 項目 | 内容 |
+| ---- | ---- |
+| 本体 | `crates/exec/src/device_cpu.rs` の `subgroup_sum_u32`・`subgroup_sum_f32`・`atomic_add`（`pub(crate)`。feature `native-blocking-wait` のビルドだけ） |
+| 入口 | `crates/exec/src/entry.rs` の同じ名前の 3 つの入口の `Device` の腕 |
+| 計算 | host の形と同じ `crates/exec/src/cpu.rs` の同じ名前の関数 |
+| 試験 | `crates/exec/tests/device_cpu_sums.rs` と `crates/exec/src/denormal_tests.rs` の `device_operands` |
+| 公開の型・関数 | 増減なし |
+
+### 読むバイト数と書くバイト数
+
+| 入口 | `x` から読む | `out` に書く |
+| ---- | ------------ | ------------ |
+| `subgroup_sum_u32`・`subgroup_sum_f32` | 先頭 `n` × 4 バイト | 先頭から、`n` を 256 で割って切り上げた数 × 4 バイト |
+| `atomic_add` | 先頭 `n` × 4 バイト | 先頭 `m` × 4 バイト |
+
+- 下-1 の呼び出しは、`x` の `download_blocking` 1 回と `out` の `upload` 1 回
+- `atomic_add` は `out` の元の値を読まず、+0.0 から足した値で置き換える（host の形と同じ）
+- `out` の容量は先に照らさない。足りないことは `upload` の `Err` で分かり、その前に `x` の読み出しと、`max_buffer_bytes` までの host の列の確保が起きる
+- 3 つの入口とも、経路なし・`Route::Native`・`Route::GpuEmulated` の返り値は変わらず、buffer に触れない
+
+### f32 の非正規化数の判定
+
+`subgroup_sum_f32`・`atomic_add` の経路の選び方は、非正規化数の判定を求める。device の形でも host の形と同じ順で、判定が終わって経路が決まった後に、はじめて buffer を読む。
+
+| 判定 | 返り値 | 下-1 の `memory()` |
+| ---- | ------ | ------------------ |
+| `Route::Cpu` で保つ・0 に流す | `Ok(Outcome::Ran { report })`。`report` は host の形の報告と等しい | 1 回呼ぶ |
+| `Route::Cpu` で判定できない | `Ok(Outcome::Unavailable { report })` | 呼ばない |
+| 判定が `Err` | その `Err` の値のまま | 呼ばない |
+
+### 試験
+
+`device_cpu_sums.rs` は 3 つの入口に同じ照らしを当てる。試験用の device は 3/4 と同じ `MemoryProbe`。
+
+| 試験 | 入力 | 期待 |
+| ---- | ---- | ---- |
+| `output_and_report_match_the_host_form` | core の入力の組（u32 の U、f32 の FX・FG・FS、`atomic_add` の AX・AG・AS）の `FALLBACK_LENGTHS` の長さと、`atomic_add` は `ATOMIC_ADD_OUTPUT_COUNTS` の出力の数。印は `Exec::new` と呼び出しごとの上書き。feature `fault-injection` のビルドでは `force_unsupported` と `inject_denormal` も | 出力のバイト列と報告が host の形と同じ。入力は不変。呼び出しの列は `x` の読み出しと `out` の書き込みの 2 つで、`queue` は 0 回 |
+| `elements_are_little_endian_and_start_at_the_first_byte` | 手で書いたバイト列の 3 要素と、それより大きい buffer | 手で書いた出力のバイト列と同じで、残りのバイトは不変 |
+| `every_failure_is_returned_as_is_and_leaves_the_output` | 2 つの呼び出しのそれぞれに、3/4 と同じ 5 つの値を差し込む | 同じ値が返り、失敗した呼び出しで止まり、2 つの buffer が不変（差し込みは写しの前に返る。写しの途中の失敗は照らさない） |
+| `short_buffer_is_rejected_by_the_lower_layer` | `x` か `out` が 1 バイト足りない | 下-1 を直に呼んだときと同じ `InvalidArgument` で、2 つの buffer が不変 |
+| `missing_usage_is_rejected_by_the_lower_layer` | `x` に `DOWNLOAD` が無い、または `out` に `UPLOAD` が無い | 足りない用途の名前が載った `InvalidArgument` で、2 つの buffer が不変 |
+| `buffer_of_another_device_is_a_device_mismatch` | `x` か `out` が別の device のもの | `DeviceMismatch` で、失敗した呼び出しで止まり、`out` が不変 |
+| `readback_of_another_length_is_an_error` | 読み出しが頼んだ長さと違うバイト列を返す | `BackendFailure` で、最初の読み出しで止まり、2 つの buffer が不変 |
+| `other_routes_and_rejected_lengths_do_not_touch_memory` | CPU を許さない印、`GpuEmulated` に届く印、`n`・`m` が 0 と上限を超える値 | 順に `Unavailable`・入口の名前の `Unsupported`・`InvalidArgument` で、下-1 の呼び出しは 0 件 |
+| `denormal_tests::device_operands::failed_judgment_does_not_touch_buffers` | `Route::Cpu` の判定が `DeviceLost` を返す模擬の試しの実行 | 同じ値が返り、`memory()` は 0 回で、`out` が不変 |
+| `denormal_tests::device_operands::unknown_judgment_does_not_touch_buffers` | `Route::Cpu` を判定できない模擬の試しの実行 | `Unavailable` で、`memory()` は 0 回で、`out` が不変 |
+| `denormal_tests::device_operands::judgment_precedes_the_first_read` | 判定のときに `memory()` の数えを控える模擬の試しの実行 | 判定のときは 0 回、戻った後は 1 回で、出力は和 |
+
+`SubgroupSumU32Operands`・`SubgroupSumF32Operands`・`AtomicAddOperands` の `Device` にも、通る例と、同じ buffer を 2 欄に渡す `compile_fail` の doctest を置く。
+`device_operands.rs` の subgroup の総和と `atomic_add` の 2 本は、`Ran` と、出力の buffer だけが変わることを照らす。
+
+### 確かめ方
+
+```text
+cargo test -p fandhe-silicon-exec --features native-blocking-wait --test device_cpu_sums --test device_operands
+cargo test -p fandhe-silicon-exec --features native-blocking-wait --lib denormal_tests::device_operands
+cargo test -p fandhe-silicon-exec --features native-blocking-wait --doc
+cargo test -p fandhe-silicon-upper --features native-blocking-wait --test cross_layer_types
+make doctest-error-code-check
+```
+
+## 完了の条件の確かめ（4/4）
+
+本リポで観測できる事実だけを記録する。4/4 のコミットで、GPU の無い Linux で流した。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| (1) | 4 つの入口の device の形が、経路 `Route::Cpu` で計算して書き戻す | `cargo test -p fandhe-silicon-exec --features native-blocking-wait --test device_cpu_f16_fma --test device_cpu_sums --test device_operands` | 8 passed・8 passed・4 passed |
+| (2) | f32 の判定が終わるまで buffer に触れない | `cargo test -p fandhe-silicon-exec --features native-blocking-wait --lib denormal_tests::device_operands` | 3 passed |
+| (3) | 同じ buffer を 2 欄に渡すコードがコンパイルできない | `cargo test -p fandhe-silicon-exec --features native-blocking-wait --doc`、`make doctest-error-code-check` | 8 passed（4 つの型の、通る例と `compile_fail,E0499`）。エラーコードの照合は終了コード 0 |
+| (4) | 上の層の buffer を 4 つの入口に渡す | `cargo test -p fandhe-silicon-upper --features native-blocking-wait --test cross_layer_types --test upper_exec_same_device` | 5 passed・3 passed |
+| (5) | 下-2 の依存の向きと公開の面 | `make exec-deps-check`、`make exec-surface-check` | どちらも終了コード 0。`rs_files=32`、`items_default=454 items_all=506`（3/4 と同じ） |
+| (6) | 依存・unsafe・feature の増減 | 4/4 のコミットの `Cargo.lock`・`deps-approved.toml`・`[features]`・`[dependencies]` の差分、`crates/exec/src/lib.rs` の `#![forbid(unsafe_code)]` | 増減なし。`crates/exec/Cargo.toml` の差分は `[[test]]` の 1 項目 |
+
+crate ごとの件数（0 failed・0 ignored）。
+
+| 流し方 | 3/4 | 4/4 |
+| ------ | --- | --- |
+| `cargo test -p fandhe-silicon-exec` | 123 passed | 123 passed |
+| `cargo test -p fandhe-silicon-exec --features native-blocking-wait` | 143 passed | 160 passed |
+| `cargo test -p fandhe-silicon-exec --features fault-injection` | 158 passed | 158 passed |
+| `cargo test -p fandhe-silicon-exec --all-features` | 178 passed | 195 passed |
+
+試験の device は `StubDevice` とそれを包んだもので、背後実装の buffer を渡す試験はここに無い。
+完了の条件の正は private spec 側の記録に従う（ポインタのみ。`docs/spec/05-tasks.md` の TASK-260）。
+
 ## 段の表
 
 1/4・2/4 に当たる段は [cross-layer-types.md](cross-layer-types.md) の段の表の 1/2・2/2。
@@ -90,3 +182,4 @@ make exec-deps-check
 | 段 | Issue | 題 |
 | -- | ----- | -- |
 | 3/4 | 親 #475 | feat(exec): TASK-260 の 3/4 device の buffer の f16_fma を CPU の経路で計算する |
+| 4/4 | 親 #475 | feat(exec): TASK-260 の 4/4 device の buffer の総和と atomic の加算を CPU の経路で計算する |

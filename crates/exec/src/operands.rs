@@ -67,6 +67,27 @@ pub enum SubgroupSumU32Operands<'a> {
         out: &'a mut [u32],
     },
     /// device の buffer で渡す形。欄は排他の借用なので同じ buffer を 2 欄に渡せない。
+    ///
+    /// どの欄も buffer の先頭から使う。経路が `Route::Cpu` のときは、`x` を読み出し `out` に書き込むので、
+    /// 背後実装が `download_blocking`・`upload` に求める用途が要る。
+    ///
+    /// ```
+    /// use fandhe_silicon_core::memory::BufferHandle;
+    /// use fandhe_silicon_exec::SubgroupSumU32Operands;
+    /// fn f(x: &mut BufferHandle, out: &mut BufferHandle) {
+    ///     let _ = SubgroupSumU32Operands::Device { x: &mut *x, out: &mut *out };
+    /// }
+    /// ```
+    ///
+    /// 同じ buffer を入力と出力に渡すとコンパイルが通らない:
+    ///
+    /// ```compile_fail,E0499
+    /// use fandhe_silicon_core::memory::BufferHandle;
+    /// use fandhe_silicon_exec::SubgroupSumU32Operands;
+    /// fn f(x: &mut BufferHandle) {
+    ///     let _ = SubgroupSumU32Operands::Device { x: &mut *x, out: &mut *x };
+    /// }
+    /// ```
     #[cfg(feature = "native-blocking-wait")]
     Device {
         /// 入力の buffer。
@@ -87,6 +108,27 @@ pub enum SubgroupSumF32Operands<'a> {
         out: &'a mut [f32],
     },
     /// device の buffer で渡す形。欄は排他の借用なので同じ buffer を 2 欄に渡せない。
+    ///
+    /// どの欄も buffer の先頭から使う。経路が `Route::Cpu` のときは、`x` を読み出し `out` に書き込むので、
+    /// 背後実装が `download_blocking`・`upload` に求める用途が要る。
+    ///
+    /// ```
+    /// use fandhe_silicon_core::memory::BufferHandle;
+    /// use fandhe_silicon_exec::SubgroupSumF32Operands;
+    /// fn f(x: &mut BufferHandle, out: &mut BufferHandle) {
+    ///     let _ = SubgroupSumF32Operands::Device { x: &mut *x, out: &mut *out };
+    /// }
+    /// ```
+    ///
+    /// 同じ buffer を入力と出力に渡すとコンパイルが通らない:
+    ///
+    /// ```compile_fail,E0499
+    /// use fandhe_silicon_core::memory::BufferHandle;
+    /// use fandhe_silicon_exec::SubgroupSumF32Operands;
+    /// fn f(x: &mut BufferHandle) {
+    ///     let _ = SubgroupSumF32Operands::Device { x: &mut *x, out: &mut *x };
+    /// }
+    /// ```
     #[cfg(feature = "native-blocking-wait")]
     Device {
         /// 入力の buffer。
@@ -107,6 +149,27 @@ pub enum AtomicAddOperands<'a> {
         out: &'a mut [f32],
     },
     /// device の buffer で渡す形。欄は排他の借用なので同じ buffer を 2 欄に渡せない。
+    ///
+    /// どの欄も buffer の先頭から使う。経路が `Route::Cpu` のときは、`x` を読み出し `out` に書き込むので、
+    /// 背後実装が `download_blocking`・`upload` に求める用途が要る。
+    ///
+    /// ```
+    /// use fandhe_silicon_core::memory::BufferHandle;
+    /// use fandhe_silicon_exec::AtomicAddOperands;
+    /// fn f(x: &mut BufferHandle, out: &mut BufferHandle) {
+    ///     let _ = AtomicAddOperands::Device { x: &mut *x, out: &mut *out };
+    /// }
+    /// ```
+    ///
+    /// 同じ buffer を入力と出力に渡すとコンパイルが通らない:
+    ///
+    /// ```compile_fail,E0499
+    /// use fandhe_silicon_core::memory::BufferHandle;
+    /// use fandhe_silicon_exec::AtomicAddOperands;
+    /// fn f(x: &mut BufferHandle) {
+    ///     let _ = AtomicAddOperands::Device { x: &mut *x, out: &mut *x };
+    /// }
+    /// ```
     #[cfg(feature = "native-blocking-wait")]
     Device {
         /// 加える値の buffer。

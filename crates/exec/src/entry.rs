@@ -2,16 +2,16 @@
 //!
 //! 上の層や利用側が device を借りて [`Exec`] を作り、入口を呼ぶ。4 つの入口は
 //! 能力を問い合わせて経路の届き方を決め（`select` の関数）、経路なしなら報告つきの
-//! `Ok(Outcome::Unavailable { .. })` を返す。経路が `Route::Cpu` で host の形なら
-//! 出力の列に書いて `Ok(Outcome::Ran { .. })` を返す。`f16_fma` は device の形（feature `native-blocking-wait`）でも、
-//! `Route::Cpu` なら buffer を読み出して計算し、書き戻して `Ok(Outcome::Ran { .. })` を返す（TASK-260）。
+//! `Ok(Outcome::Unavailable { .. })` を返す。経路が `Route::Cpu` なら host で計算して出力の列に書き、
+//! `Ok(Outcome::Ran { .. })` を返す。device の形（feature `native-blocking-wait`）の列は、
+//! buffer を読み出して計算し、書き戻す（`device_cpu` の関数。TASK-260）。
 //! それ以外で経路が決まった呼び出しは `Err(ContractError::Unsupported { .. })` を返す。
 //! `external_interop_shared_memory`・`hardware_ray_tracing`・`unified_memory_sharing` は能力を問い合わせず `Err(ContractError::Unsupported { .. })` を返す。
 //! 4 つの入口は最初に要素数と出力の数を検査し（`length` の関数。`docs/spec/05-tasks.md` の TASK-924）、
 //! 不正なら能力を問い合わせず `Err(ContractError::InvalidArgument(..))` を返す。
 //! 4 つの入口は host の形の列の長さも照らす。
 //! `Exec::query_route` は 4 つの入口と同じ選び方で、入口を呼ぶ前に経路の報告を返す。
-//! 下-1 の `memory()` を呼ぶのは `f16_fma` の device の形で経路が `Route::Cpu` のときだけで、
+//! 下-1 の `memory()` を呼ぶのは 4 つの入口の device の形で経路が `Route::Cpu` のときだけで、
 //! どの入口も下-1 の投入と buffer の確保・解放を呼ばない。
 
 use crate::denormal::HeldJudgments;
@@ -290,11 +290,20 @@ impl<'d> Exec<'d> {
     /// u32 の subgroup 総和。最初に `n` を検査し、`n` が 0、`n` × 4 が `u64` であふれる、
     /// device の `max_buffer_bytes` を超える、のどれかなら `Err(ContractError::InvalidArgument(..))` を返し
     /// 能力を問い合わせない。host の形で `x` の長さが `n` と、`out` の長さが `n` を 256 で割って切り上げた数と違えば
-    /// `Err(ContractError::InvalidArgument(..))` を返し能力を問い合わせない。device の形は長さを照らさない。
-    /// 経路が `Route::Cpu` で host の形なら、`x` を 256 要素ずつのブロックに分け、ブロックごとに添字の順に足した値
-    /// （u32 は 2^32 を法として）を `out` に書き、`Ok(Outcome::Ran { report })` を返す（`memory()`・`queue()` を呼ばない）。
+    /// `Err(ContractError::InvalidArgument(..))` を返し能力を問い合わせない。device の形は buffer の長さをここでは照らさない。
+    /// 経路が `Route::Cpu` なら、`x` を 256 要素ずつのブロックに分け、ブロックごとに添字の順に足した値
+    /// （u32 は 2^32 を法として）を `out` に書き、`Ok(Outcome::Ran { report })` を返す。host の形では `memory()`・`queue()` を呼ばない。
     /// 経路が無ければ `Ok(Outcome::Unavailable { report })` を返し、列の中身は読まず出力に書かない。
-    /// device の形と、ほかの経路が決まった呼び出しは `Err(ContractError::Unsupported { .. })` を返す。
+    /// ほかの経路が決まった呼び出しは `Err(ContractError::Unsupported { .. })` を返す。
+    ///
+    /// device の形（feature `native-blocking-wait`）で経路が `Route::Cpu` のときは、`x` の先頭 `n` × 4 バイトを
+    /// device の `download_blocking` で読み、host で計算し、`out` の先頭へ、`n` を 256 で割って切り上げた数 × 4 バイトを
+    /// `upload` で 1 回書いてから戻る。
+    /// 要素はリトルエンディアンで、`out` の残りは変えない。`queue()` は呼ばない。
+    /// buffer の持ち主・用途・範囲と、投入が使っている buffer を受けるかは、device の `download_blocking`・`upload` が決め、
+    /// その `Err` をそのまま返す。
+    /// 読み出しか host の列の確保が `Err` なら `out` に書かない。`upload` が `Err` を返したときの `out` の中身は、
+    /// その device の `upload` に従う。
     pub fn subgroup_sum_u32(
         &self,
         opt_in: Option<OptIn>,
@@ -322,6 +331,11 @@ impl<'d> Exec<'d> {
                 crate::cpu::subgroup_sum_u32(x, out);
                 Ok(Outcome::Ran { report })
             }
+            #[cfg(feature = "native-blocking-wait")]
+            (Some(Route::Cpu), SubgroupSumU32Operands::Device { x, out }) => {
+                crate::device_cpu::subgroup_sum_u32(self.device, n, x, out)?;
+                Ok(Outcome::Ran { report })
+            }
             (Some(_), _) => Err(self.unsupported("subgroup_sum_u32")),
         }
     }
@@ -329,14 +343,23 @@ impl<'d> Exec<'d> {
     /// f32 の subgroup 総和。最初に `n` を検査し、`n` が 0、`n` × 4 が `u64` であふれる、
     /// device の `max_buffer_bytes` を超える、のどれかなら `Err(ContractError::InvalidArgument(..))` を返し
     /// 能力を問い合わせない。host の形で `x` の長さが `n` と、`out` の長さが `n` を 256 で割って切り上げた数と違えば
-    /// `Err(ContractError::InvalidArgument(..))` を返し能力を問い合わせない。device の形は長さを照らさない。
-    /// 経路が `Route::Cpu` で host の形なら、`x` を 256 要素ずつのブロックに分け、ブロックごとに添字の順に +0.0 から
-    /// f32 で足した値を `out` に書き、`Ok(Outcome::Ran { report })` を返す（`memory()`・`queue()` を呼ばない）。
+    /// `Err(ContractError::InvalidArgument(..))` を返し能力を問い合わせない。device の形は buffer の長さをここでは照らさない。
+    /// 経路が `Route::Cpu` なら、`x` を 256 要素ずつのブロックに分け、ブロックごとに添字の順に +0.0 から
+    /// f32 で足した値を `out` に書き、`Ok(Outcome::Ran { report })` を返す。host の形では `memory()`・`queue()` を呼ばない。
     /// 経路が無ければ `Ok(Outcome::Unavailable { report })` を返し、列の中身は読まず出力に書かない。
-    /// device の形と、ほかの経路が決まった呼び出しは `Err(ContractError::Unsupported { .. })` を返す。
+    /// ほかの経路が決まった呼び出しは `Err(ContractError::Unsupported { .. })` を返す。
     /// 経路の選び方が f32 の非正規化数の判定を求め、`Route::Native`・`Route::GpuEmulated` で差し込みの無い経路に届く呼び出しは
     /// `Err(ContractError::Unsupported { op: "subgroup_sum_f32", .. })` を返し、出力に書かない。
     /// `Route::Cpu` は判定を CPU で計算して本体に届く。
+    ///
+    /// device の形（feature `native-blocking-wait`）で経路が `Route::Cpu` のときは、`x` の先頭 `n` × 4 バイトを
+    /// device の `download_blocking` で読み、host で計算し、`out` の先頭へ、`n` を 256 で割って切り上げた数 × 4 バイトを
+    /// `upload` で 1 回書いてから戻る。
+    /// 要素はリトルエンディアンで、`out` の残りは変えない。`queue()` は呼ばない。
+    /// buffer の持ち主・用途・範囲と、投入が使っている buffer を受けるかは、device の `download_blocking`・`upload` が決め、
+    /// その `Err` をそのまま返す。
+    /// 読み出しか host の列の確保が `Err` なら `out` に書かない。`upload` が `Err` を返したときの `out` の中身は、
+    /// その device の `upload` に従う。
     pub fn subgroup_sum_f32(
         &self,
         opt_in: Option<OptIn>,
@@ -364,6 +387,11 @@ impl<'d> Exec<'d> {
                 crate::cpu::subgroup_sum_f32(x, out);
                 Ok(Outcome::Ran { report })
             }
+            #[cfg(feature = "native-blocking-wait")]
+            (Some(Route::Cpu), SubgroupSumF32Operands::Device { x, out }) => {
+                crate::device_cpu::subgroup_sum_f32(self.device, n, x, out)?;
+                Ok(Outcome::Ran { report })
+            }
             (Some(_), _) => Err(self.unsupported("subgroup_sum_f32")),
         }
     }
@@ -372,14 +400,22 @@ impl<'d> Exec<'d> {
     /// `u64` であふれる、device の `max_buffer_bytes` を超える、のどれかなら
     /// `Err(ContractError::InvalidArgument(..))` を返し能力を問い合わせない。
     /// host の形で `x` の長さが `n` と、`out` の長さが `m` と違う場合も `Err(ContractError::InvalidArgument(..))` を返し能力を問い合わせない。
-    /// device の形は長さを照らさない。経路が `Route::Cpu` で host の形なら、`out` を +0.0 で埋めてから
-    /// `x` の要素を添字の昇順に `out` の添字 `i mod m` の要素へ f32 で足し、`Ok(Outcome::Ran { report })` を返す
-    /// （`memory()`・`queue()` を呼ばない）。経路が無ければ `Ok(Outcome::Unavailable { report })` を返し、
-    /// 列の中身は読まず出力に書かない。device の形と、ほかの経路が決まった呼び出しは
+    /// device の形は buffer の長さをここでは照らさない。経路が `Route::Cpu` なら、`out` の元の値によらず +0.0 から始めて
+    /// `x` の要素を添字の昇順に `out` の添字 `i mod m` の要素へ f32 で足し、`Ok(Outcome::Ran { report })` を返す。
+    /// host の形では `memory()`・`queue()` を呼ばない。経路が無ければ `Ok(Outcome::Unavailable { report })` を返し、
+    /// 列の中身は読まず出力に書かない。ほかの経路が決まった呼び出しは
     /// `Err(ContractError::Unsupported { .. })` を返す。
     /// 経路の選び方が f32 の非正規化数の判定を求め、`Route::Native`・`Route::GpuEmulated` で差し込みの無い経路に届く呼び出しは
     /// `Err(ContractError::Unsupported { op: "atomic_add", .. })` を返し、出力に書かない。
     /// `Route::Cpu` は判定を CPU で計算して本体に届く。
+    ///
+    /// device の形（feature `native-blocking-wait`）で経路が `Route::Cpu` のときは、`x` の先頭 `n` × 4 バイトを
+    /// device の `download_blocking` で読み、host で計算し、`out` の先頭 `m` × 4 バイトへ `upload` で 1 回書いてから戻る。
+    /// 要素はリトルエンディアンで、`out` の残りは変えない。`queue()` は呼ばない。
+    /// buffer の持ち主・用途・範囲と、投入が使っている buffer を受けるかは、device の `download_blocking`・`upload` が決め、
+    /// その `Err` をそのまま返す。
+    /// 読み出しか host の列の確保が `Err` なら `out` に書かない。`upload` が `Err` を返したときの `out` の中身は、
+    /// その device の `upload` に従う。
     pub fn atomic_add(
         &self,
         opt_in: Option<OptIn>,
@@ -406,6 +442,11 @@ impl<'d> Exec<'d> {
             (None, _) => Ok(Outcome::Unavailable { report }),
             (Some(Route::Cpu), AtomicAddOperands::Host { x, out }) => {
                 crate::cpu::atomic_add(x, out);
+                Ok(Outcome::Ran { report })
+            }
+            #[cfg(feature = "native-blocking-wait")]
+            (Some(Route::Cpu), AtomicAddOperands::Device { x, out }) => {
+                crate::device_cpu::atomic_add(self.device, n, m, x, out)?;
                 Ok(Outcome::Ran { report })
             }
             (Some(_), _) => Err(self.unsupported("atomic_add")),

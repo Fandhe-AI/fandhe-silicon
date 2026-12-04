@@ -21,12 +21,14 @@ use fandhe_silicon_core::device::{
 use fandhe_silicon_core::error::{ContractError, UnsupportedReason};
 use fandhe_silicon_core::memory::MemoryOps;
 use fandhe_silicon_core::stub_device::StubDevice;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 /// どの鍵の問合せにも同じ `CapabilityQuery` を返し、`backend` を選べる試験用の device。
 struct QueryDevice {
     inner: StubDevice,
     query: CapabilityQuery,
+    /// `memory` が呼ばれた回数。
+    memory_calls: Cell<u32>,
 }
 
 impl QueryDevice {
@@ -38,6 +40,7 @@ impl QueryDevice {
                 ownership: DeviceOwnership::Shared,
             }),
             query,
+            memory_calls: Cell::new(0),
         }
     }
 }
@@ -70,6 +73,7 @@ impl Device for QueryDevice {
     }
 
     fn memory(&self) -> &dyn MemoryOps {
+        self.memory_calls.set(self.memory_calls.get() + 1);
         self.inner.memory()
     }
 
@@ -1168,6 +1172,102 @@ mod judged_unknown {
             for route in [Route::Native, Route::GpuEmulated, Route::Cpu] {
                 assert_eq!(calls_of(&log, op, route), 1);
             }
+        }
+    }
+}
+
+/// device の形の列を渡したとき、判定が終わるまで buffer に触れない試験（TASK-260）。
+#[cfg(feature = "native-blocking-wait")]
+mod device_operands {
+    use super::*;
+    use fandhe_silicon_core::memory::{BufferHandle, BufferUsage};
+
+    /// `[1.0, 2.0]` の `x` と、0xA5 で埋めた 1 要素の `out`。
+    fn buffers(dev: &QueryDevice) -> [BufferHandle; 2] {
+        let mem = dev.inner.memory();
+        let make = |bytes: &[u8]| {
+            let h = mem
+                .allocate(bytes.len() as u64, BufferUsage::STORAGE)
+                .expect("buffer");
+            mem.upload(&h, 0, bytes).expect("fill");
+            h
+        };
+        let [a, b] = [1.0f32, 2.0].map(f32::to_le_bytes);
+        [make(&[a, b].concat()), make(&[0xA5; 4])]
+    }
+
+    fn call(
+        exec: &Exec<'_>,
+        op: OpId,
+        bufs: &mut [BufferHandle; 2],
+    ) -> Result<Outcome, ContractError> {
+        let [x, out] = bufs;
+        match op {
+            OpId::SubgroupSumF32 => {
+                exec.subgroup_sum_f32(Some(C_ONLY), 2, SubgroupSumF32Operands::Device { x, out })
+            }
+            _ => exec.atomic_add(Some(C_ONLY), 2, 1, AtomicAddOperands::Device { x, out }),
+        }
+    }
+
+    fn out_bytes(dev: &QueryDevice, bufs: &[BufferHandle; 2]) -> Vec<u8> {
+        let mem = dev.inner.memory();
+        mem.download_blocking(&bufs[1], 0, 4).expect("read")
+    }
+
+    #[test]
+    fn failed_judgment_does_not_touch_buffers() {
+        for op in [OpId::SubgroupSumF32, OpId::AtomicAdd] {
+            let dev = QueryDevice::new(BackendKind::Metal, UNKNOWN_FEATURE);
+            let mut bufs = buffers(&dev);
+            let error = ContractError::DeviceLost { generation: 3 };
+            let runner = |_: OpId, _: Route, _: &ProbeInput| Err(error.clone());
+            let exec = Exec::deny_by_default(&dev).with_probe(&runner);
+            let r = call(&exec, op, &mut bufs);
+            assert!(matches!(&r, Err(e) if *e == error), "{op:?}: {r:?}");
+            assert_eq!(dev.memory_calls.get(), 0, "{op:?}");
+            assert_eq!(out_bytes(&dev, &bufs), [0xA5; 4], "{op:?}");
+        }
+    }
+
+    #[test]
+    fn unknown_judgment_does_not_touch_buffers() {
+        for op in [OpId::SubgroupSumF32, OpId::AtomicAdd] {
+            let dev = QueryDevice::new(BackendKind::Metal, UNKNOWN_FEATURE);
+            let mut bufs = buffers(&dev);
+            let log = CallLog::default();
+            let runner = unknown_runner(&log);
+            let exec = Exec::deny_by_default(&dev).with_probe(&runner);
+            let r = call(&exec, op, &mut bufs);
+            assert!(
+                matches!(&r, Ok(Outcome::Unavailable { report }) if report.route.is_none()),
+                "{op:?}: {r:?}"
+            );
+            assert_eq!(calls_of(&log, op, Route::Cpu), 1, "{op:?}");
+            assert_eq!(dev.memory_calls.get(), 0, "{op:?}");
+            assert_eq!(out_bytes(&dev, &bufs), [0xA5; 4], "{op:?}");
+        }
+    }
+
+    #[test]
+    fn judgment_precedes_the_first_read() {
+        for op in [OpId::SubgroupSumF32, OpId::AtomicAdd] {
+            let dev = QueryDevice::new(BackendKind::Metal, UNKNOWN_FEATURE);
+            let mut bufs = buffers(&dev);
+            let calls_at_judgment = Cell::new(None);
+            let runner = |op: OpId, _: Route, input: &ProbeInput| {
+                calls_at_judgment.set(Some(dev.memory_calls.get()));
+                Ok(preserving(op, input))
+            };
+            let exec = Exec::deny_by_default(&dev).with_probe(&runner);
+            let r = call(&exec, op, &mut bufs);
+            let Ok(Outcome::Ran { report }) = r else {
+                panic!("{op:?}: {r:?}");
+            };
+            assert_eq!(report.route, Some(Route::Cpu), "{op:?}");
+            assert_eq!(calls_at_judgment.get(), Some(0), "{op:?}");
+            assert_eq!(dev.memory_calls.get(), 1, "{op:?}");
+            assert_eq!(out_bytes(&dev, &bufs), 3.0f32.to_le_bytes(), "{op:?}");
         }
     }
 }

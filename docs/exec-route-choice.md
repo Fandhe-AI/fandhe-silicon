@@ -354,11 +354,13 @@ cargo test -p fandhe-silicon-exec --features fault-injection --test fault_inject
 
 内訳の並びは [exec-skeleton-types.md](exec-skeleton-types.md) の「今の値の補い（base 8e4b99b）」の試験の件数の表と同じ。`--lib` は feature なしで 68 passed → 69 passed、`native-blocking-wait` 付きで 69 passed → 70 passed、`fault-injection` 付きで 91 passed → 92 passed、`--all-features` で 92 passed → 93 passed。`route_query` は 6 passed のまま。
 
-## device の形の `f16_fma` の補い（TASK-260）
+## device の形の 4 つの入口の補い（TASK-260）
 
-上の節の入口の返しの表のうち `f16_fma` の「device の形、または `Route::Cpu` 以外の経路」の行は、その時点の値で、書き換えていない。今は次のとおり（[exec-device-cpu-route.md](exec-device-cpu-route.md)）。
+上の節の入口の返しの表のうち device の形の行は、それぞれの時点の値で、書き換えていない。今は次のとおり（[exec-device-cpu-route.md](exec-device-cpu-route.md)）。
 
 | 呼び出し | 入口の返し | `query_route` の返し |
 | -------- | ---------- | -------------------- |
-| `f16_fma`・経路が `Route::Cpu`・device の形 | `Ok(Outcome::Ran { report })`。`out` の buffer に書く。下-1 の読み出し・書き込みの失敗は `Err` の値のまま | `Ok`・`report` と等しい報告 |
-| `f16_fma`・`Route::Cpu` 以外の経路 | `Err(ContractError::Unsupported { op: "f16_fma", .. })` | `Ok`・経路あり |
+| 4 つの入口・経路が `Route::Cpu`・device の形 | `Ok(Outcome::Ran { report })`。`out` の buffer に書く。下-1 の読み出し・書き込みの失敗は `Err` の値のまま | `Ok`・`report` と等しい報告 |
+| `f16_fma`・`subgroup_sum_u32`・`Route::Cpu` 以外の経路 | 入口の名前の `Err(ContractError::Unsupported { .. })` | `Ok`・経路あり |
+
+`subgroup_sum_f32`・`atomic_add` の `Route::Native`・`Route::GpuEmulated` の行は変わらない。
