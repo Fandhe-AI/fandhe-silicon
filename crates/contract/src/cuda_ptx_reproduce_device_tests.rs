@@ -642,9 +642,11 @@ mod pure_tests {
     #[test]
     fn a_child_past_its_limit_is_killed_and_the_round_fails_without_waiting_for_it() {
         let started = std::time::Instant::now();
-        let commands = vec![dummy("print"), dummy("sleep")];
+        // 2 つとも上限より長く寝るので、起動の速さによらず、先に起こした子が先に上限を過ぎる。
+        let commands = vec![dummy("sleep"), dummy("sleep")];
         let result = run_round(commands, std::time::Duration::from_millis(1500));
-        assert_eq!(result, Err(RoundError::TimedOut(1)));
+        assert_eq!(result, Err(RoundError::TimedOut(0)));
+        // 読み取りの終わりまで待って戻るので、早く戻れば 2 つとも止まっている。
         assert!(started.elapsed() < DUMMY_SLEEP / 2);
     }
 

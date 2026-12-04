@@ -54,7 +54,7 @@ device に触らない試験（`pure_tests`。NVRTC も cudarc の呼び出し�
 | `a_round_wider_than_four_starts_no_child` | 5 つを頼むと `TooWide` で、何も起こさない |
 | `a_round_of_four_collects_each_childs_standard_output` | ダミーの子 4 つの標準出力を子ごとに集める |
 | `a_child_that_exits_with_failure_fails_the_round` | 終了コードが成功でない子があるとラウンドは失敗 |
-| `a_child_past_its_limit_is_killed_and_the_round_fails_without_waiting_for_it` | 1.5 秒の上限を過ぎた寝ている子で `TimedOut` を返し、寝る長さの半分より前に戻る |
+| `a_child_past_its_limit_is_killed_and_the_round_fails_without_waiting_for_it` | 寝ている子 2 つが 1.5 秒の上限を過ぎると、先に起こした子の番号で `TimedOut` を返し、2 つとも止めて、寝る長さの半分より前に戻る |
 | `a_panic_while_a_guard_is_alive_still_stops_the_child` | 入れ物を持ったまま panic した後、子の標準出力が閉じて読み取りが終わる（子が止まっている） |
 | `the_child_command_starts_only_the_named_test_and_passes_the_role_by_environment` | 子の引数が `--exact <名前> --ignored --nocapture --test-threads=1` で、環境変数は 1 件だけ |
 | `the_limits_leave_the_childrens_own_deadlines_to_fire_first` | 子の打ち切りのラウンド数分の和が 300 秒以内 |
