@@ -22,8 +22,12 @@ fn invalid(msg: &str) -> ContractError {
     ContractError::InvalidArgument(msg.to_string())
 }
 
-fn mul(a: u64, b: u64) -> Result<u64, ContractError> {
-    a.checked_mul(b)
+/// `count` 要素 × 1 要素 `elem` バイトのバイト数を求める。`u64` であふれるときは `Err`。
+///
+/// 下の `required_bytes` と、device の buffer を読む `device_cpu`（feature `native-blocking-wait`）が使う。
+pub(crate) fn byte_len(count: u64, elem: u64) -> Result<u64, ContractError> {
+    count
+        .checked_mul(elem)
         .ok_or_else(|| invalid("required byte length overflows u64"))
 }
 
@@ -80,12 +84,15 @@ pub(crate) fn subgroup_output_len(n: u64) -> u64 {
 /// `check_lengths` が長さの拒否の判定に使い、`u64` であふれるときは `Err` を返す。
 fn required_bytes(op: OpId, n: u64, m: Option<u64>) -> Result<(u64, u64), ContractError> {
     Ok(match op {
-        OpId::F16Fma => (mul(n, F16_BYTES)?, mul(n, F16_BYTES)?),
+        OpId::F16Fma => (byte_len(n, F16_BYTES)?, byte_len(n, F16_BYTES)?),
         OpId::SubgroupSumU32 | OpId::SubgroupSumF32 => (
-            mul(n, WORD_BYTES)?,
-            mul(subgroup_output_len(n), WORD_BYTES)?,
+            byte_len(n, WORD_BYTES)?,
+            byte_len(subgroup_output_len(n), WORD_BYTES)?,
         ),
-        OpId::AtomicAdd => (mul(n, WORD_BYTES)?, mul(m.unwrap_or(0), WORD_BYTES)?),
+        OpId::AtomicAdd => (
+            byte_len(n, WORD_BYTES)?,
+            byte_len(m.unwrap_or(0), WORD_BYTES)?,
+        ),
     })
 }
 

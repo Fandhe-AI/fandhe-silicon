@@ -1,0 +1,267 @@
+//! 下-2 が device の buffer に触れる呼び出しを記録し、失敗を差し込む試験用の device（TASK-260）。
+//!
+//! core の `StubDevice` を包む。`StubDevice` が照らさない用途（`DOWNLOAD`・`UPLOAD`）も、core の
+//! `validate_usage_for_role` で照らす。feature `native-blocking-wait` のビルドにだけ在る。
+
+use fandhe_silicon_core::capability::{
+    BackendKind, Capabilities, CapabilityLevel, CapabilityQuery, FeatureId, LimitsTable,
+};
+use fandhe_silicon_core::device::{
+    Device, DeviceDiagnostics, DeviceOwnership, DeviceRequest, Profile,
+};
+use fandhe_silicon_core::error::ContractError;
+use fandhe_silicon_core::execution::{CommandEncoder, CommandQueue};
+use fandhe_silicon_core::memory::{
+    BufferHandle, BufferUsage, MemoryOps, UsageRole, validate_usage_for_role,
+};
+use fandhe_silicon_core::stub_device::StubDevice;
+use std::cell::{Cell, RefCell};
+
+/// 記録した `MemoryOps` の呼び出し。buffer は `BufferHandle` の番地ではなく背後実装の識別子で持つ。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MemCall {
+    /// `download_blocking`。
+    Download {
+        buffer: u64,
+        offset: u64,
+        byte_len: u64,
+    },
+    /// `upload`。
+    Upload {
+        buffer: u64,
+        offset: u64,
+        byte_len: u64,
+    },
+    /// ほかの操作（確保・解放・コピー・クリア・`download_async`）。
+    Other(&'static str),
+}
+
+/// 呼び出しを記録し、失敗を差し込む試験用の device。
+pub struct MemoryProbe {
+    inner: StubDevice,
+    recording: Cell<bool>,
+    calls: RefCell<Vec<MemCall>>,
+    queue_calls: Cell<u32>,
+    /// 記録を始めてから何番目の呼び出しを、どの値で失敗させるか。
+    fail_at: RefCell<Option<(usize, ContractError)>>,
+    /// `download_blocking` の返すバイト列の長さを差し替える。
+    readback_len: Cell<Option<usize>>,
+}
+
+impl MemoryProbe {
+    /// 能力の問合せに `StubDevice` の値を返す device を作る。
+    pub fn new() -> Self {
+        Self {
+            inner: StubDevice::new(DeviceRequest {
+                backend: BackendKind::Vulkan,
+                profile: Profile::ComputeOnly,
+                ownership: DeviceOwnership::Shared,
+            }),
+            recording: Cell::new(false),
+            calls: RefCell::new(Vec::new()),
+            queue_calls: Cell::new(0),
+            fail_at: RefCell::new(None),
+            readback_len: Cell::new(None),
+        }
+    }
+
+    /// `bytes` を入れた buffer を作る。用途の照らしを通さずに中身を入れる（記録しない）。
+    pub fn buffer(&self, usage: BufferUsage, bytes: &[u8]) -> BufferHandle {
+        let mem = self.inner.memory();
+        let h = mem.allocate(bytes.len() as u64, usage).unwrap();
+        mem.upload(&h, 0, bytes).unwrap();
+        h
+    }
+
+    /// 用途の照らしを通さずに buffer の全バイトを読む（記録しない）。
+    pub fn contents(&self, h: &BufferHandle) -> Vec<u8> {
+        self.inner
+            .memory()
+            .download_blocking(h, 0, h.size())
+            .unwrap()
+    }
+
+    /// `k` 番目（0 から）の呼び出しを `error` で失敗させる。
+    pub fn fail_at(&self, k: usize, error: ContractError) {
+        *self.fail_at.borrow_mut() = Some((k, error));
+    }
+
+    /// `download_blocking` の返すバイト列を、先頭から `len` バイト（足りなければ 0 で埋める）に変える。
+    pub fn set_readback_len(&self, len: usize) {
+        self.readback_len.set(Some(len));
+    }
+
+    /// `f` を呼ぶ間だけ記録し、戻りの値と呼び出しの列を返す。
+    pub fn record<R>(&self, f: impl FnOnce() -> R) -> (R, Vec<MemCall>) {
+        self.calls.borrow_mut().clear();
+        self.recording.set(true);
+        let r = f();
+        self.recording.set(false);
+        (r, self.calls.borrow().clone())
+    }
+
+    /// `queue` が呼ばれた回数。
+    pub fn queue_calls(&self) -> u32 {
+        self.queue_calls.get()
+    }
+
+    /// 呼び出しを記録し、差し込みの番なら失敗を返す。
+    fn enter(&self, call: MemCall) -> Result<(), ContractError> {
+        if !self.recording.get() {
+            return Ok(());
+        }
+        let mut calls = self.calls.borrow_mut();
+        let k = calls.len();
+        calls.push(call);
+        match &*self.fail_at.borrow() {
+            Some((at, error)) if *at == k => Err(error.clone()),
+            _ => Ok(()),
+        }
+    }
+}
+
+impl MemoryOps for MemoryProbe {
+    fn allocate(&self, byte_len: u64, usage: BufferUsage) -> Result<BufferHandle, ContractError> {
+        self.enter(MemCall::Other("allocate"))?;
+        self.inner.memory().allocate(byte_len, usage)
+    }
+
+    fn upload(
+        &self,
+        dst: &BufferHandle,
+        dst_offset: u64,
+        bytes: &[u8],
+    ) -> Result<(), ContractError> {
+        self.enter(MemCall::Upload {
+            buffer: dst.__backend_id(),
+            offset: dst_offset,
+            byte_len: bytes.len() as u64,
+        })?;
+        validate_usage_for_role(dst.usage(), UsageRole::UploadDestination)?;
+        self.inner.memory().upload(dst, dst_offset, bytes)
+    }
+
+    fn download_blocking(
+        &self,
+        src: &BufferHandle,
+        src_offset: u64,
+        byte_len: u64,
+    ) -> Result<Vec<u8>, ContractError> {
+        self.enter(MemCall::Download {
+            buffer: src.__backend_id(),
+            offset: src_offset,
+            byte_len,
+        })?;
+        validate_usage_for_role(src.usage(), UsageRole::ReadbackSource)?;
+        let mut bytes = self
+            .inner
+            .memory()
+            .download_blocking(src, src_offset, byte_len)?;
+        if let Some(len) = self.readback_len.get() {
+            bytes.resize(len, 0);
+        }
+        Ok(bytes)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn download_async(
+        &self,
+        src: &BufferHandle,
+        src_offset: u64,
+        byte_len: u64,
+        callback: Box<dyn FnOnce(Result<Vec<u8>, ContractError>) + Send>,
+    ) {
+        let _ = self.enter(MemCall::Other("download_async"));
+        self.inner
+            .memory()
+            .download_async(src, src_offset, byte_len, callback);
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn download_async(
+        &self,
+        src: &BufferHandle,
+        src_offset: u64,
+        byte_len: u64,
+        callback: Box<dyn FnOnce(Result<Vec<u8>, ContractError>)>,
+    ) {
+        let _ = self.enter(MemCall::Other("download_async"));
+        self.inner
+            .memory()
+            .download_async(src, src_offset, byte_len, callback);
+    }
+
+    fn free(&self, buffer: BufferHandle) {
+        let _ = self.enter(MemCall::Other("free"));
+        self.inner.memory().free(buffer);
+    }
+
+    fn copy_buffer_to_buffer(
+        &self,
+        encoder: &mut CommandEncoder,
+        src: &BufferHandle,
+        src_offset: u64,
+        dst: &BufferHandle,
+        dst_offset: u64,
+        size: u64,
+    ) -> Result<(), ContractError> {
+        self.enter(MemCall::Other("copy_buffer_to_buffer"))?;
+        self.inner
+            .memory()
+            .copy_buffer_to_buffer(encoder, src, src_offset, dst, dst_offset, size)
+    }
+
+    fn clear_buffer(
+        &self,
+        encoder: &mut CommandEncoder,
+        buffer: &BufferHandle,
+        offset: u64,
+        size: u64,
+    ) -> Result<(), ContractError> {
+        self.enter(MemCall::Other("clear_buffer"))?;
+        self.inner
+            .memory()
+            .clear_buffer(encoder, buffer, offset, size)
+    }
+}
+
+impl Capabilities for MemoryProbe {
+    fn limits(&self) -> &LimitsTable {
+        self.inner.limits()
+    }
+
+    fn query(&self, f: FeatureId) -> CapabilityLevel {
+        self.inner.query(f)
+    }
+
+    fn query_ex(&self, f: FeatureId) -> CapabilityQuery {
+        self.inner.query_ex(f)
+    }
+}
+
+impl Device for MemoryProbe {
+    fn backend(&self) -> BackendKind {
+        self.inner.backend()
+    }
+
+    fn ownership(&self) -> &DeviceOwnership {
+        self.inner.ownership()
+    }
+
+    fn generation(&self) -> u64 {
+        self.inner.generation()
+    }
+
+    fn memory(&self) -> &dyn MemoryOps {
+        self
+    }
+
+    fn queue(&self) -> &dyn CommandQueue {
+        self.queue_calls.set(self.queue_calls.get() + 1);
+        self.inner.queue()
+    }
+
+    fn diagnostics(&self) -> DeviceDiagnostics {
+        self.inner.diagnostics()
+    }
+}

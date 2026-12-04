@@ -557,3 +557,8 @@ cargo test -p fandhe-silicon-exec --features native-blocking-wait
 cargo test -p fandhe-silicon-exec --features fault-injection
 cargo test -p fandhe-silicon-exec --all-features
 ```
+
+## device の形の `f16_fma` の補い（TASK-260）
+
+上の節の「device の形、または `Route::Cpu` 以外の経路が決まった呼び出し」の行のうち `f16_fma` の device の形は、その時点の値で、書き換えていない。
+今は、経路が `Route::Cpu` なら buffer を読み出して計算し、`out` に書き戻して `Ok(Outcome::Ran { report })` を返す。`crates/exec/src` に `device_cpu.rs`、`crates/exec/tests` に `device_cpu_f16_fma.rs` と `common/memory_probe.rs` が加わり、`crates/exec/Cargo.toml` の `[[test]]` は 4 項目（[exec-device-cpu-route.md](exec-device-cpu-route.md)）。

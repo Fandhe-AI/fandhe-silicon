@@ -3,13 +3,16 @@
 //! 上の層や利用側が device を借りて [`Exec`] を作り、入口を呼ぶ。4 つの入口は
 //! 能力を問い合わせて経路の届き方を決め（`select` の関数）、経路なしなら報告つきの
 //! `Ok(Outcome::Unavailable { .. })` を返す。経路が `Route::Cpu` で host の形なら
-//! 出力の列に書いて `Ok(Outcome::Ran { .. })` を返し、それ以外で経路が決まった呼び出しは `Err(ContractError::Unsupported { .. })` を返す。
+//! 出力の列に書いて `Ok(Outcome::Ran { .. })` を返す。`f16_fma` は device の形（feature `native-blocking-wait`）でも、
+//! `Route::Cpu` なら buffer を読み出して計算し、書き戻して `Ok(Outcome::Ran { .. })` を返す（TASK-260）。
+//! それ以外で経路が決まった呼び出しは `Err(ContractError::Unsupported { .. })` を返す。
 //! `external_interop_shared_memory`・`hardware_ray_tracing`・`unified_memory_sharing` は能力を問い合わせず `Err(ContractError::Unsupported { .. })` を返す。
 //! 4 つの入口は最初に要素数と出力の数を検査し（`length` の関数。`docs/spec/05-tasks.md` の TASK-924）、
 //! 不正なら能力を問い合わせず `Err(ContractError::InvalidArgument(..))` を返す。
 //! 4 つの入口は host の形の列の長さも照らす。
 //! `Exec::query_route` は 4 つの入口と同じ選び方で、入口を呼ぶ前に経路の報告を返す。
-//! どの入口も buffer に書かず、下-1 の投入・確保・読み出しを呼ばない。
+//! 下-1 の `memory()` を呼ぶのは `f16_fma` の device の形で経路が `Route::Cpu` のときだけで、
+//! どの入口も下-1 の投入と buffer の確保・解放を呼ばない。
 
 use crate::denormal::HeldJudgments;
 use crate::length::{check_host_len, check_lengths};
@@ -240,11 +243,18 @@ impl<'d> Exec<'d> {
     /// f16 の融合積和。最初に `n` を検査し、`n` が 0、`n` × 2 が `u64` であふれる、
     /// device の `max_buffer_bytes` を超える、のどれかなら `Err(ContractError::InvalidArgument(..))` を返し
     /// 能力を問い合わせない。host の形で `a`・`b`・`c`・`out` の長さのどれかが `n` と違うときも同じ。
-    /// device の形は長さを照らさない。経路が `Route::Cpu` で host の形なら、要素ごとに f16 を f32 に広げて
-    /// 融合積和をとり f16 へ 1 回丸めた値を `out` に書き、`Ok(Outcome::Ran { report })` を返す
-    /// （`memory()`・`queue()` を呼ばない）。経路が無ければ `Ok(Outcome::Unavailable { report })` を返し、
-    /// 列の中身は読まず出力に書かない。device の形と、ほかの経路が決まった呼び出しは
-    /// `Err(ContractError::Unsupported { .. })` を返す。
+    /// 経路が `Route::Cpu` なら、要素ごとに f16 を f32 に広げて融合積和をとり f16 へ 1 回丸めた値を `out` に書き、
+    /// `Ok(Outcome::Ran { report })` を返す。host の形では `memory()`・`queue()` を呼ばない。
+    /// 経路が無ければ `Ok(Outcome::Unavailable { report })` を返し、列の中身は読まず出力に書かない。
+    /// ほかの経路が決まった呼び出しは `Err(ContractError::Unsupported { .. })` を返す。
+    ///
+    /// device の形（feature `native-blocking-wait`）で経路が `Route::Cpu` のときは、`a`・`b`・`c` の先頭 `n` × 2 バイトを
+    /// device の `download_blocking` で読み、host で計算し、`out` の先頭 `n` × 2 バイトへ `upload` で 1 回書いてから戻る。
+    /// 要素はリトルエンディアンで、`out` の残りは変えない。`queue()` は呼ばない。
+    /// buffer の持ち主・用途・範囲と、投入が使っている buffer を受けるかは、device の `download_blocking`・`upload` が決め、
+    /// その `Err` をそのまま返す。
+    /// 読み出しか host の列の確保が `Err` なら `out` に書かない。`upload` が `Err` を返したときの `out` の中身は、
+    /// その device の `upload` に従う。
     pub fn f16_fma(
         &self,
         opt_in: Option<OptIn>,
@@ -266,6 +276,11 @@ impl<'d> Exec<'d> {
             (None, _) => Ok(Outcome::Unavailable { report }),
             (Some(Route::Cpu), F16FmaOperands::Host { a, b, c, out }) => {
                 crate::cpu::f16_fma(a, b, c, out);
+                Ok(Outcome::Ran { report })
+            }
+            #[cfg(feature = "native-blocking-wait")]
+            (Some(Route::Cpu), F16FmaOperands::Device { a, b, c, out }) => {
+                crate::device_cpu::f16_fma(self.device, n, [a, b, c], out)?;
                 Ok(Outcome::Ran { report })
             }
             (Some(_), _) => Err(self.unsupported("f16_fma")),

@@ -5,6 +5,9 @@
 // 各テストバイナリは全項目を使わないので、未使用の警告を抑える。
 #![allow(dead_code)]
 
+#[cfg(feature = "native-blocking-wait")]
+pub mod memory_probe;
+
 use fandhe_silicon_core::capability::{
     BackendKind, Capabilities, CapabilityLevel, CapabilityQuery, FeatureId, LimitsTable,
 };
