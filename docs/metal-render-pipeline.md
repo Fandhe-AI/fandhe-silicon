@@ -28,10 +28,11 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
     2. 頂点の入力、フラグメントの入力の順に種類を照らす。受けるのは `Msl`・`MslSpecialized`・`MslWithOptions`・`MslSpecializedWithOptions` の 4 つで、2 つの段のどの組（16 組）も通る。`SpirV`・`CudaC`・`Ptx`・`Dxil` は `ArtifactRejected { kind: "unsupported-input", .. }` で、理由に段の名前・受け取った variant・受ける variant を載せる。`Wgsl` は `Unsupported { op: <呼ばれた操作の名前>, backend: Metal }`。
     3. `layout.slots` に同じ番号が 2 つ以上あれば `InvalidArgument`。
     4. 頂点、フラグメントの順に、function constant の番号の範囲と重複を照らす。当たれば、文の頭に段の名前を付けた `InvalidArgument`。
-    5. 頂点、フラグメントの順に、`create_pipeline` と同じ手順でライブラリをコンパイルし、必須の function constant がそろっていることを確かめ、要るなら特殊化して関数を作る。失敗は `ArtifactRejected { kind: "msl", .. }` で、理由の頭に段の名前を付ける。
-    6. 頂点の段の関数が頂点関数でないとき、フラグメントの段の関数がフラグメント関数でないときは、`ArtifactRejected { kind: "msl", .. }`。
+    5. 頂点の関数を作る。`create_pipeline` と同じ手順でライブラリをコンパイルし、必須の function constant がそろっていることを確かめ、要るなら特殊化し、できた関数が頂点関数であることを照らす。どの失敗も `ArtifactRejected { kind: "msl", .. }` で、理由の頭に段の名前を付ける。
+    6. 頂点の段が終わってから、フラグメントの関数を 5 と同じ手順で作り、フラグメント関数であることを照らす。
+- 2 と 4 で両方の段が当たるときは、頂点の段のエラーを返す。
 - パイプライン状態は、色の添え物 0 を `RGBA8Unorm`、深度なしで作る。頂点の記述子・混合・サンプル数は設定しない。Metal が作れなければ `ArtifactRejected { kind: "render-pipeline", .. }` で、理由に Metal の説明文を載せる。
-- `create_render_pipeline_with_depth(vs, fs, layout, depth_format)` は同じ手順で、深度の添え物の形式も作成の時点で指定する。形式は `Depth32Float` を受け、ほかの値は 4 の後、Metal の呼び出しの前に `Unsupported` を返す。
+- `create_render_pipeline_with_depth(vs, fs, layout, depth_format)` は同じ手順で、深度の添え物の形式も作成の時点で指定する。渡せる形式は `Depth32Float`（`DepthFormat` の値はこの 1 つ）。
 - コンパイルのオプションは `create_pipeline` と同じで、`Safe` なら数学モードを、`Precise` なら関数の精度を設定し、ほかは設定しない（[metal-compile-options](metal-compile-options.md)）。
 - 返す handle の番号は compute のパイプラインと 1 つの源から払い出し、device の識別子は device の値。作ったパイプラインは compute とは別の表に、色の形式・深度の形式・`layout` の写しと一緒に置く。失敗した作成は表を変えない。破棄の口は無く、device を破棄するまで表に残る。
 - 描画のパイプラインの handle を `dispatch_ex` に渡すと、compute の表に無い handle として `InvalidArgument` を返す。
@@ -47,7 +48,7 @@ device の要らない試験（Linux でも流れる）:
 cargo test -p fandhe-silicon-contract --features backend-metal,graphics --lib render_pipeline_input_tests
 ```
 
-`test result: ok. 7 passed; 0 failed; 0 ignored` の形で通る。
+`test result: ok. 8 passed; 0 failed; 0 ignored` の形で通る。
 
 | 試験 | 確かめる動き |
 | ---- | ------------ |
@@ -56,6 +57,7 @@ cargo test -p fandhe-silicon-contract --features backend-metal,graphics --lib re
 | `wgsl_is_unsupported_with_the_called_operation` | `Wgsl` を頂点・フラグメントに渡すと、呼ばれた操作の名前を載せた `Unsupported` |
 | `duplicate_slots_and_bad_constants_are_invalid_arguments` | `slots` の重複と、function constant の番号の重複・範囲外が `InvalidArgument` |
 | `the_input_language_is_checked_before_slots_and_constants` | 入力の種類、`slots`、定数の順に照らす |
+| `the_vertex_stage_error_is_returned_when_both_stages_are_bad` | 両方の段の入力の種類が悪いとき、両方の段の function constant が悪いときに、頂点の段のエラーを返す |
 | `errors_of_the_shared_parts_take_the_operation_and_the_stage` | compute と分け合う部品のエラーの `op` が呼ばれた操作の名前に替わり、文の頭に段の名前が付く。`DeviceLost` は変わらない |
 | `a_function_of_another_kind_is_an_msl_rejection` | 段と種類の合わない関数のエラーの値 |
 

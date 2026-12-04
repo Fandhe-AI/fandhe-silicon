@@ -193,7 +193,12 @@ const TEXTURE_PLAN_SAFETY_RATIONALE: &[&str] = &[
 const COLOR_ATTACHMENT_SAFETY_MARKER: &str = "objectAtIndexedSubscript";
 
 /// 色の添え物を取る呼び出しの `// SAFETY:` が含んでいなければならない、根拠の語句。
-const COLOR_ATTACHMENT_SAFETY_RATIONALE: &[&str] = &["定数の 0", "範囲に入る", "この関数の中だけ"];
+const COLOR_ATTACHMENT_SAFETY_RATIONALE: &[&str] = &[
+    "定数の 0",
+    "Metal Feature Set Tables",
+    "範囲に入る",
+    "この関数の中だけ",
+];
 
 /// compute encoder へ設定する 3 つの呼び出しの印と、それぞれの `// SAFETY:` が含んでいなければならない語句。
 const ENCODER_SAFETY: &[(&str, &[&str])] = &[

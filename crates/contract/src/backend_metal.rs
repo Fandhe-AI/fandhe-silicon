@@ -3270,6 +3270,44 @@ mod render_pipeline_input_tests {
         );
     }
 
+    /// 両方の段が悪い入力では、頂点の段のエラーが先に返る。入力の種類と定数のどちらの照らしでも同じ。
+    #[test]
+    fn the_vertex_stage_error_is_returned_when_both_stages_are_bad() {
+        let ptx = PipelineInput::Ptx {
+            source: "s",
+            entry_point: "main_fn",
+        };
+        let cuda = PipelineInput::CudaC {
+            source: "s",
+            entry_point: "main_fn",
+        };
+        for (vs, fs, variant) in [(&ptx, &cuda, "Ptx"), (&cuda, &ptx, "CudaC")] {
+            let Err(ContractError::ArtifactRejected { kind, reason }) =
+                check_render_inputs(OP, vs, fs, &[0])
+            else {
+                panic!("{variant} in the vertex stage must be rejected");
+            };
+            assert_eq!(kind, "unsupported-input");
+            assert!(
+                reason.starts_with(&format!("vertex stage: pipeline input {variant} ")),
+                "{reason}"
+            );
+        }
+
+        let duplicate = [bool_constant(3), bool_constant(3)];
+        let out_of_range = [bool_constant(MAX_FUNCTION_CONSTANT_INDEX + 1)];
+        for (vs, fs) in [
+            (&duplicate[..], &out_of_range[..]),
+            (&out_of_range, &duplicate),
+        ] {
+            let expected = prepare_constants(vs).expect_err("bad vertex constants");
+            assert_eq!(
+                check_render_inputs(OP, &specialized(vs), &specialized(fs), &[0]),
+                Err(RenderStage::Vertex.map_error(OP, expected))
+            );
+        }
+    }
+
     /// compute と分け合う部品の `create_pipeline` の名前は、呼ばれた操作の名前に替わる。値はほかに変えない。
     #[test]
     fn errors_of_the_shared_parts_take_the_operation_and_the_stage() {
@@ -6949,8 +6987,8 @@ mod imp {
     impl MetalDevice {
         /// 1 つの段の関数を作り、関数の種類が段と合うことを照らす。`new_render_pipeline` が使う。
         ///
-        /// コンパイル・必須の定数の確かめ・特殊化は `compile_function`（compute と同じ手順）。種類の合わない関数は
-        /// 記述子に渡す前に拒む。
+        /// コンパイル・必須の定数の確かめ・特殊化は `compile_function`（compute と同じ手順）。入力は `check_render_inputs` で
+        /// 照らし済みで、`compile_function` の中の入力の検査は同じ結果をやり直すだけ。種類の合わない関数は記述子に渡す前に拒む。
         fn render_function(
             &self,
             op: &'static str,
@@ -6998,7 +7036,8 @@ mod imp {
             descriptor.setFragmentFunction(Some(&fragment));
             let attachments = descriptor.colorAttachments();
             // SAFETY: `objectAtIndexedSubscript` の前提は、渡す番号が色の添え物の配列の範囲に入ること。渡すのは定数の 0 で、
-            // 色の添え物はどの device でも 1 つ以上あるので範囲に入る。配列は直前にこの関数の中で作った記述子のもので、
+            // 配列の個数は、Apple の Metal Feature Set Tables の color render target の最大数で、どの GPU family も 8 なので
+            // 範囲に入る。配列は直前にこの関数の中で作った記述子のもので、
             // 記述子はこの関数の中だけで持ち、ほかのスレッドや投入とは分け合わない。
             let color = unsafe { attachments.objectAtIndexedSubscript(0) };
             color.setPixelFormat(color_pixel_format);
@@ -7270,7 +7309,7 @@ mod imp {
 
         /// `create_render_pipeline` と同じ手順で、深度の形式も作成の時点で指定した描画のパイプラインを作る。
         ///
-        /// 写せない深度の形式は、Metal の API を呼ぶ前に `Unsupported`。
+        /// 渡せる深度の形式は `Depth32Float`（`DepthFormat` の値はこの 1 つ）。
         fn create_render_pipeline_with_depth(
             &self,
             vs: PipelineInput<'_>,
