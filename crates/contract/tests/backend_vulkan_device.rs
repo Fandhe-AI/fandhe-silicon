@@ -127,7 +127,7 @@ fn allocate_follows_the_limit_and_queue_operations_are_unsupported() {
 fn graphics_request_returns_a_device_with_feature_graphics() {
     let device = new_device(Profile::Graphics);
     assert_eq!(device.backend(), BackendKind::Vulkan);
-    assert!(device.graphics().is_none());
+    assert!(device.graphics().is_some());
 }
 
 #[test]

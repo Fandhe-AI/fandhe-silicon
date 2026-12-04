@@ -40,8 +40,13 @@
 //! ロストの後と同じ値を返す。ロストの状態は feature `fault-injection` の外にあり、通知先の登録と模擬のロストは feature の下
 //! （TASK-193 のポインタ。説明は `docs/vulkan-device-loss-detection.md`）。
 //!
+//! feature `graphics` のビルドで `Profile::Graphics` で作った device は、`graphics()` が描画の口を返す。描画先の作成と破棄だけを行う
+//! （子モジュール `graphics`。TASK-393 のポインタ。説明は `docs/vulkan-offscreen-target.md`）。
+//!
 //! spec との対応: TASK-5（ポインタ表記）。
 
+#[cfg(feature = "graphics")]
+mod graphics;
 #[cfg(feature = "test-support")]
 pub mod spirv_operands;
 
@@ -776,8 +781,8 @@ enum AllocationCountPlan {
 
 /// `maxMemoryAllocationCount` に照らし、新しく `vkAllocateMemory` を呼んでよいかを決める純粋関数。
 ///
-/// `in_use` は表にあるバッファの数と解放を保留中のバッファの数の和（保留中も `VkDeviceMemory` を持つ）、`pooled` は再利用の一覧の数で、どちらも 1 件に 1 つの `VkDeviceMemory` を持つ。
-/// `allocate` が新規に確保する前に呼ぶ。
+/// `in_use` は使用中の数（`Buffers::in_use_allocations`。解放を保留中のバッファと描画先を含む）、`pooled` は再利用の一覧の数で、どちらも 1 件に 1 つの `VkDeviceMemory` を持つ。
+/// `admit_native_allocation` が、新規に確保する前に呼ぶ。
 fn plan_allocation_count(in_use: usize, pooled: usize, max_count: u32) -> AllocationCountPlan {
     let max = usize::try_from(max_count).unwrap_or(usize::MAX);
     if in_use.saturating_add(pooled) < max {
@@ -1089,6 +1094,19 @@ struct Buffers {
     pool: ReusePool<RawBuffer>,
     /// 表から外したが、最後に使った投入が終わっていないバッファ。
     pending: PendingReleases<BufferEntry>,
+    /// 描画先の表。確保の数をバッファと合わせて照らすため、同じ錠の中に置く。
+    #[cfg(feature = "graphics")]
+    targets: graphics::TargetTable,
+}
+
+impl Buffers {
+    /// 使用中の `VkDeviceMemory` の数。表のバッファ・解放を保留したバッファ・描画先が 1 つずつ持つ。再利用の一覧は含まない。
+    fn in_use_allocations(&self) -> usize {
+        let buffers = self.map.len().saturating_add(self.pending.len());
+        #[cfg(feature = "graphics")]
+        let buffers = buffers.saturating_add(self.targets.len());
+        buffers
+    }
 }
 
 /// 表から外したが、最後に使った投入が終わっていないバッファの列。バッファの表の錠の中に置く。
@@ -2346,7 +2364,10 @@ struct VulkanDevice {
     max_memory_allocation_count: u32,
     /// 物理 device のメモリ型。`open_device` が 1 回だけ読み、`allocate` がメモリ型を選ぶ。
     memory_types: Vec<vk::MemoryType>,
-    /// バッファの表と再利用の一覧。`Drop` が `native` より先に全部を解放する。
+    /// 描画先の作成が読む捕捉。
+    #[cfg(feature = "graphics")]
+    graphics: graphics::TargetContext,
+    /// バッファの表と再利用の一覧（feature `graphics` のビルドでは描画先の表も）。`Drop` が `native` より先に全部を解放する。
     buffers: Mutex<Buffers>,
     /// queue と投入済みの表。queue と command pool に触るのはこの錠を握っている間だけ。
     submit: Mutex<QueueState>,
@@ -2370,8 +2391,8 @@ struct VulkanDevice {
 }
 
 impl Drop for VulkanDevice {
-    /// 投入済みの fence と command buffer を queue の仕事を待ってから解放し、続けて表に残るバッファ（`free` されなかったもの）と
-    /// 再利用の一覧のバッファを、`Native` が device を破棄する前に解放する。
+    /// 投入済みの fence と command buffer を queue の仕事を待ってから解放し、続けて表に残るバッファ（`free` されなかったもの）・
+    /// 描画先（feature `graphics` のビルド）・再利用の一覧のバッファを、`Native` が device を破棄する前に解放する。
     fn drop(&mut self) {
         // 待つ前に門を全部開け、門の semaphore と device を錠から外す。開けられなければ待たずに手放す。
         #[cfg(feature = "fault-injection")]
@@ -2442,6 +2463,14 @@ impl Drop for VulkanDevice {
                 for raw in referenced {
                     destroy_raw_buffer(device, raw.buffer, Some(raw.memory));
                 }
+                // 描画先も、投入の資源を漏らすときは破棄しない。
+                #[cfg(feature = "graphics")]
+                graphics::destroy_all(
+                    &self.native.instance,
+                    &self.graphics,
+                    device,
+                    &mut buffers.targets,
+                );
             }
             for raw in pooled {
                 destroy_raw_buffer(device, raw.buffer, Some(raw.memory));
@@ -2674,6 +2703,24 @@ fn open_device(req: &DeviceRequest) -> Result<VulkanDevice, ContractError> {
         max_memory_allocation_size: buffer_limits.max_memory_allocation_size,
         max_memory_allocation_count: properties.limits.max_memory_allocation_count,
         memory_types,
+        #[cfg(feature = "graphics")]
+        graphics: graphics::TargetContext {
+            enabled: matches!(req.profile, Profile::Graphics),
+            version_supported: api_version_at_least_1_3(effective_api_version(
+                instance_version,
+                properties.api_version,
+            )),
+            physical,
+            max_framebuffer: (
+                properties.limits.max_framebuffer_width,
+                properties.limits.max_framebuffer_height,
+            ),
+            heap_sizes: memory_properties
+                .memory_heaps_as_slice()
+                .iter()
+                .map(|heap| heap.size)
+                .collect(),
+        },
         buffers: Mutex::new(Buffers::default()),
         submit: Mutex::new(QueueState {
             queue,
@@ -2726,6 +2773,15 @@ impl Device for VulkanDevice {
         DeviceDiagnostics {
             adapter_name: self.adapter_name.clone(),
             backend_name: BACKEND_NAME,
+        }
+    }
+    /// feature `graphics` のビルドで、`Profile::Graphics` で作った device だけが、描画の口として自分自身を返す。
+    #[cfg(feature = "graphics")]
+    fn graphics(&self) -> Option<&dyn fandhe_silicon_core::graphics::GraphicsOps> {
+        if self.graphics.enabled {
+            Some(self)
+        } else {
+            None
         }
     }
     /// feature `fault-injection` のビルドで、故障の差し込みの口として自分自身を返す。
@@ -2893,20 +2949,8 @@ impl MemoryOps for VulkanDevice {
             Some(reused) => reused,
             None => {
                 let slot = buffers.next_slot.checked_add(1).ok_or(exhausted.clone())?;
-                match plan_allocation_count(
-                    buffers.map.len().saturating_add(buffers.pending.len()),
-                    buffers.pool.len(),
-                    self.max_memory_allocation_count,
-                ) {
-                    AllocationCountPlan::Proceed => {}
-                    AllocationCountPlan::ReleasePool => {
-                        if let Some(device) = &self.native.device {
-                            for raw in buffers.pool.drain() {
-                                destroy_raw_buffer(device, raw.buffer, Some(raw.memory));
-                            }
-                        }
-                    }
-                    AllocationCountPlan::Exhausted => return Err(exhausted),
+                if !self.admit_native_allocation(&mut buffers, 0) {
+                    return Err(exhausted);
                 }
                 #[cfg(test)]
                 self.native_allocation_calls.fetch_add(1, Ordering::SeqCst);
@@ -3206,6 +3250,29 @@ impl VulkanDevice {
         let mut state = self.lock_submit();
         self.reclaim_submitted(&mut state);
         self.retire_finished(&mut buffers, &state);
+    }
+
+    /// もう 1 回 `vkAllocateMemory` を呼んでよいかを、生きている確保の数から答える。バッファの表の錠の中で呼ぶ。
+    ///
+    /// `unlisted` は、この呼び出しで確保したが、まだ表に入れていない数。再利用の一覧を解放すれば足りるときは、
+    /// 一覧を全部解放してから真を返す。`allocate` と描画先の作成が使う。
+    fn admit_native_allocation(&self, buffers: &mut Buffers, unlisted: usize) -> bool {
+        match plan_allocation_count(
+            buffers.in_use_allocations().saturating_add(unlisted),
+            buffers.pool.len(),
+            self.max_memory_allocation_count,
+        ) {
+            AllocationCountPlan::Proceed => true,
+            AllocationCountPlan::ReleasePool => {
+                if let Some(device) = &self.native.device {
+                    for raw in buffers.pool.drain() {
+                        destroy_raw_buffer(device, raw.buffer, Some(raw.memory));
+                    }
+                }
+                true
+            }
+            AllocationCountPlan::Exhausted => false,
+        }
     }
 
     /// 新しいバッファを作り、`HOST_VISIBLE | HOST_COHERENT` のメモリを結び付けて永続にマップし、全バイトを 0 にする。
