@@ -18,6 +18,14 @@ const EXPECTED: &[ExpectedFile] = &[
         },
     },
     ExpectedFile {
+        path: "src/backend_vulkan/graphics.rs",
+        source: include_str!("../src/backend_vulkan/graphics.rs"),
+        expected: UnsafeCounts {
+            block: 9,
+            ..UnsafeCounts::ZERO
+        },
+    },
+    ExpectedFile {
         path: "src/backend_vulkan/spirv_operands.rs",
         source: include_str!("../src/backend_vulkan/spirv_operands.rs"),
         expected: UnsafeCounts::ZERO,
