@@ -19,8 +19,9 @@ use fandhe_silicon_core::error::{CompletionState, ContractError};
 use fandhe_silicon_core::execution::{
     Binding, BindingLayout, ConstantBinding, PipelineInput, ThreadgroupMemory,
 };
-use fandhe_silicon_core::hash::sha256_bytes;
 use fandhe_silicon_core::memory::{BufferHandle, BufferUsage};
+
+use crate::dispatch_flow_cases::{BatchOutputs, CaseError, FlowOutputs};
 
 /// 1 回の投入の完了を待つ上限。過ぎたら `timeout` の失敗にする。
 const WAIT: Duration = Duration::from_secs(10);
@@ -65,6 +66,11 @@ pub(crate) struct RunError {
 impl RunError {
     pub(crate) fn new(stage: &'static str, step: &'static str, kind: &'static str) -> Self {
         Self { stage, step, kind }
+    }
+
+    /// 確保の前の検査の失敗。
+    pub(crate) fn check(stage: &'static str, e: CaseError) -> Self {
+        Self::new(stage, "check", e.kind())
     }
 }
 
@@ -277,13 +283,6 @@ pub(crate) fn run_gemm(
     Ok(to_f32(&out))
 }
 
-/// GEMM→加算→Relu の 3 段の出力。
-pub(crate) struct FlowOutputs {
-    pub(crate) gemm: Vec<f32>,
-    pub(crate) add: Vec<f32>,
-    pub(crate) relu: Vec<f32>,
-}
-
 /// GEMM→加算→Relu の 3 段を流す。`kernels` は段の順で、3 段の出力の要素数はどれも加算の第 2 項 `addend` と同じ。
 ///
 /// 束縛は、GEMM が `a`・`b`・出力、加算が GEMM の出力・`addend`・出力、Relu が加算の出力・出力。バッファは 6 つ。
@@ -331,13 +330,6 @@ pub(crate) fn run_gemm_add_relu(
     })
 }
 
-/// バッチの積和→部分 Top-k の出力（得点と、候補の値・番号）。
-pub(crate) struct BatchOutputs {
-    pub(crate) scores: Vec<f32>,
-    pub(crate) cand_vals: Vec<f32>,
-    pub(crate) cand_idx: Vec<u32>,
-}
-
 /// バッチの積和→部分 Top-k の 2 段を流す。`kernels` は段の順。
 ///
 /// 束縛は、得点が `queries`・`docs`・得点、部分 Top-k が得点・候補の値・候補の番号。バッファは 5 つ。
@@ -377,20 +369,6 @@ pub(crate) fn run_scores_topk(
         cand_vals: to_f32(&vals),
         cand_idx: idx.iter().map(|w| u32::from_ne_bytes(*w)).collect(),
     })
-}
-
-/// 出力 1 つの行。`tag` の後に、要素数・バイト数・要素をリトルエンディアンで並べたバイト列の sha256。
-pub(crate) fn output_line(tag: &str, words: impl Iterator<Item = u32>) -> String {
-    let bytes: Vec<u8> = words.flat_map(u32::to_le_bytes).collect();
-    let digest: String = sha256_bytes(&bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    format!(
-        "output {tag} len={} bytes={} sha256={digest}",
-        bytes.len() / 4,
-        bytes.len()
-    )
 }
 
 #[cfg(test)]
@@ -815,6 +793,10 @@ mod pure_tests {
             RunError::new("add", "dispatch", "timeout").to_string(),
             "run failed: stage=add step=dispatch kind=timeout"
         );
+        assert_eq!(
+            RunError::check("scores", CaseError::InvalidK),
+            RunError::new("scores", "check", "invalid-k")
+        );
     }
 
     /// フローの本体が、背後実装の module・背後実装の種類・条件付きのコンパイルに触れない。
@@ -823,21 +805,10 @@ mod pure_tests {
         let source = include_str!("dispatch_flow.rs");
         let body = source.split("#[cfg(test)]").next().expect("body");
         assert!(body.contains("fn run_held("));
-        for word in ["crate::", "BackendKind::", "cfg(", "cfg!", ".backend()"] {
+        for word in ["BackendKind::", "cfg(", "cfg!", ".backend()"] {
             assert!(!body.contains(word), "{word}");
         }
-    }
-
-    #[test]
-    fn output_lines_hash_the_little_endian_words() {
-        assert_eq!(
-            output_line("flow=a stage=x", [0x0403_0201u32, 5].into_iter()),
-            format!(
-                "output flow=a stage=x len=2 bytes=8 sha256={}",
-                sha256_bytes(&[1, 2, 3, 4, 5, 0, 0, 0])
-                    .map(|b| format!("{b:02x}"))
-                    .concat()
-            )
-        );
+        assert_eq!(body.matches("crate::").count(), 1);
+        assert!(body.contains("use crate::dispatch_flow_cases::"));
     }
 }
