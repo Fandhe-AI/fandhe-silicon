@@ -558,6 +558,14 @@ cargo test -p fandhe-silicon-exec --features fault-injection
 cargo test -p fandhe-silicon-exec --all-features
 ```
 
+## 今の値の補い（base 1dcd7241）
+
+記録時点の表と既存の節は書き換えない。以下は base `1dcd7241` に非対応の理由の値 `ProvidedBySameGpu` を足した後の今の値（TASK-1227。[cuda-vulkan-external-memory-query](cuda-vulkan-external-memory-query.md)）。
+
+| 表の行 | 前の値 → 今の値 | 測ったコマンド |
+| ------ | --------------- | -------------- |
+| 「理由の値の区別と f32 の非正規化数の項の試験（6/7）」の `reasons_are_distinct` | `UnavailableReason` の 8 値（`CapabilityUnsupported` は 4 通り）→ 9 値（`ProvidedBySameGpu` を足した 5 通り） | `cargo test -p fandhe-silicon-exec --test reasons_and_denormal` |
+
 ## device の形の 4 つの入口の補い（TASK-260）
 
 上の節の「device の形、または `Route::Cpu` 以外の経路が決まった呼び出し」の行のうち device の形は、それぞれの時点の値で、書き換えていない。

@@ -354,6 +354,17 @@ cargo test -p fandhe-silicon-exec --features fault-injection --test fault_inject
 
 内訳の並びは [exec-skeleton-types.md](exec-skeleton-types.md) の「今の値の補い（base 8e4b99b）」の試験の件数の表と同じ。`--lib` は feature なしで 68 passed → 69 passed、`native-blocking-wait` 付きで 69 passed → 70 passed、`fault-injection` 付きで 91 passed → 92 passed、`--all-features` で 92 passed → 93 passed。`route_query` は 6 passed のまま。
 
+## 今の値の補い（base 1dcd7241）
+
+記録時点の表と既存の節は書き換えない。以下は base `1dcd7241` に非対応の理由の値 `ProvidedBySameGpu` を足した後の今の値（TASK-1227。[cuda-vulkan-external-memory-query](cuda-vulkan-external-memory-query.md)）。
+
+| 表の行 | 前の値 → 今の値 | 測ったコマンド |
+| ------ | --------------- | -------------- |
+| 「能力の値・印・判定の全組み合わせの試験（3/5）」の能力の値 | 11 → 12（`Unsupported` の理由が、なし・`NoApi`・`NotSupported`・`UnknownFeature`・`ProvidedBySameGpu` の 5 通り） | `cargo test -p fandhe-silicon-exec --lib` |
+| 同じ表の全件と `every_combination_matches_candidate_rule` | 11 × 4 × (2 + 2 × 64) = 5720 → 12 × 4 × (2 + 2 × 64) = 6240 | `grep -n 'assert_eq!(checked, 6240)' crates/exec/src/select.rs` |
+| 「模擬の能力の値での `query_route` と入口の一致の試験（4/5）」の `unreachable_native_follows_opt_in_order` | `Unsupported` × 理由 4 通り → 理由 5 通り | `cargo test -p fandhe-silicon-exec --test route_query` |
+| 経路の選び方のコード | 変えていない。`ProvidedBySameGpu` もほかの理由と同じで、`Native` を候補から外し、`native_reason` に問合せの理由をそのまま入れる。`backend` の値は経路を変えず、印の無い経路は選ばない | `cargo test -p fandhe-silicon-exec --lib` |
+
 ## device の形の 4 つの入口の補い（TASK-260）
 
 上の節の入口の返しの表のうち device の形の行は、それぞれの時点の値で、書き換えていない。今は次のとおり（[exec-device-cpu-route.md](exec-device-cpu-route.md)）。

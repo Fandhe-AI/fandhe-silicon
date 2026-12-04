@@ -168,6 +168,7 @@ pub(crate) fn build_report(input: &SelectionInput, output: &SelectionOutput) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fandhe_silicon_core::capability::BackendKind;
     use fandhe_silicon_core::error::UnsupportedReason;
 
     fn preserve(_: Route) -> Result<DenormalJudgment, ContractError> {
@@ -508,6 +509,9 @@ mod tests {
                 Some(UnsupportedReason::NoApi),
                 Some(UnsupportedReason::NotSupported),
                 Some(UnsupportedReason::UnknownFeature),
+                Some(UnsupportedReason::ProvidedBySameGpu {
+                    backend: BackendKind::Vulkan,
+                }),
             ] {
                 v.push(query(CapabilityLevel::Unsupported, r));
             }
@@ -648,7 +652,7 @@ mod tests {
         #[test]
         fn every_combination_matches_candidate_rule() {
             let all = cases();
-            assert_eq!(all.len(), 11 * 4 * (2 + 2 * 64));
+            assert_eq!(all.len(), 12 * 4 * (2 + 2 * 64));
             let mut checked = 0;
             for c in &all {
                 let (want, want_called) = expected(c);
@@ -657,7 +661,7 @@ mod tests {
                 assert_eq!(got_called, want_called);
                 checked += 1;
             }
-            assert_eq!(checked, 5720);
+            assert_eq!(checked, 6240);
         }
 
         #[test]
@@ -680,7 +684,7 @@ mod tests {
                 }
                 seen += 1;
             }
-            assert_eq!(seen, 4 * 4 * (2 + 2 * 64));
+            assert_eq!(seen, 5 * 4 * (2 + 2 * 64));
         }
 
         #[test]
@@ -732,6 +736,7 @@ mod tests {
 #[cfg(all(test, feature = "fault-injection"))]
 mod forced_tests {
     use super::*;
+    use fandhe_silicon_core::capability::BackendKind;
     use fandhe_silicon_core::error::UnsupportedReason;
 
     const fn opt(g: bool, c: bool) -> OptIn {
@@ -779,6 +784,9 @@ mod forced_tests {
             Some(UnsupportedReason::NoApi),
             Some(UnsupportedReason::NotSupported),
             Some(UnsupportedReason::UnknownFeature),
+            Some(UnsupportedReason::ProvidedBySameGpu {
+                backend: BackendKind::Vulkan,
+            }),
         ] {
             v.push(CapabilityQuery {
                 level: CapabilityLevel::Unsupported,
@@ -885,7 +893,7 @@ mod forced_tests {
                 }
             }
         }
-        // 能力の値 11 通り × 印 4 通り × (判定なし 2 操作 + 判定あり 2 操作 × 答え 64 組)
-        assert_eq!(seen, 11 * 4 * (2 + 2 * 64));
+        // 能力の値 12 通り × 印 4 通り × (判定なし 2 操作 + 判定あり 2 操作 × 答え 64 組)
+        assert_eq!(seen, 12 * 4 * (2 + 2 * 64));
     }
 }

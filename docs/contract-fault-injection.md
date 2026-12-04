@@ -348,3 +348,11 @@ feature `fault-injection` の下で、3 つの背後実装の module（`backend_
 
 - 「Metal の `fault_hooks`」で始まる節の状態の部品（理由・コールバック・世代の取り直し）は、feature `fault-injection` の無いビルドにもあり、実際のロストの検出と共有する。`simulate_device_lost` の振る舞いは変わらない。通知先の登録（`DeviceLostNotify`）は `fault-injection` の下のまま。所在は [metal-device-loss-detection](metal-device-loss-detection.md)
 - 「今の値の補い（base 1c25605）」の節の確かめ方の `grep -n 'self.check_not_lost()' crates/contract/src/backend_metal.rs` の行数は 20
+
+## 今の値の補い（base 1dcd7241）
+
+記録時点の表と既存の節は書き換えない。以下は base `1dcd7241` に非対応の理由の値 `ProvidedBySameGpu` を足した後の今の値（TASK-1227。[cuda-vulkan-external-memory-query](cuda-vulkan-external-memory-query.md)）。
+
+| 表の行 | 前の値 → 今の値 | 測ったコマンド |
+| ------ | --------------- | -------------- |
+| 「能力の問合せの値の差し替え（TASK-921 の 1/6）」の `override_returns_the_given_query_for_the_target_key` | 11 通りの値 → 12 通りの値（`Unsupported` の理由に `ProvidedBySameGpu` を足した） | `cargo test -p fandhe-silicon-core --features fault-injection --test fault_decorator_capability_override` |

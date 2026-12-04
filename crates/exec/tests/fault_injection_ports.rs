@@ -9,7 +9,9 @@
 mod common;
 
 use common::Scripted;
-use fandhe_silicon_core::capability::{CapabilityEvidence, CapabilityLevel, CapabilityQuery};
+use fandhe_silicon_core::capability::{
+    BackendKind, CapabilityEvidence, CapabilityLevel, CapabilityQuery,
+};
 use fandhe_silicon_core::error::{ContractError, UnsupportedReason};
 use fandhe_silicon_core::feature_key::FEATURE_SUBGROUP;
 use fandhe_silicon_exec::{
@@ -323,6 +325,9 @@ fn override_reaches_route_choice() {
         Some(UnsupportedReason::NoApi),
         Some(UnsupportedReason::NotSupported),
         Some(UnsupportedReason::UnknownFeature),
+        Some(UnsupportedReason::ProvidedBySameGpu {
+            backend: BackendKind::Vulkan,
+        }),
     ] {
         values.push(q(CapabilityLevel::Unsupported, reason));
     }

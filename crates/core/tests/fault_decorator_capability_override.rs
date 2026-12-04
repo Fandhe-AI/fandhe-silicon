@@ -4,7 +4,8 @@
 use std::cell::Cell;
 
 use fandhe_silicon_core::capability::{
-    Capabilities, CapabilityEvidence, CapabilityLevel, CapabilityQuery, FeatureId, LimitsTable,
+    BackendKind, Capabilities, CapabilityEvidence, CapabilityLevel, CapabilityQuery, FeatureId,
+    LimitsTable,
 };
 use fandhe_silicon_core::error::{
     CompletionState, CompletionStateEx, ContractError, UnsupportedReason,
@@ -85,8 +86,15 @@ fn override_returns_the_given_query_for_the_target_key() {
         q(Unsupported, Some(UnsupportedReason::NoApi), ev),
         q(Unsupported, Some(UnsupportedReason::NotSupported), None),
         q(Unsupported, Some(UnsupportedReason::UnknownFeature), ev),
+        q(
+            Unsupported,
+            Some(UnsupportedReason::ProvidedBySameGpu {
+                backend: BackendKind::Vulkan,
+            }),
+            None,
+        ),
     ];
-    assert_eq!(values.len(), 11);
+    assert_eq!(values.len(), 12);
     for v in values.drain(..) {
         let d = decorate(v);
         assert_eq!(d.query_ex(A), v);

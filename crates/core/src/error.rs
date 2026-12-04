@@ -276,6 +276,31 @@ pub enum UnsupportedReason {
     NotSupported,
     /// 機能の識別子が未知。
     UnknownFeature,
+    /// 問い合わせた device では使えず、同じ GPU の別の背後実装が受け持つ（TASK-2373・TASK-1227。ポインタのみ）。
+    ///
+    /// `ContractError::Unsupported` の `backend` が対応していない側を指すのに対し、この `backend` は受け持つ側を指す。
+    ///
+    /// ```
+    /// use fandhe_silicon_core::capability::BackendKind;
+    /// use fandhe_silicon_core::error::UnsupportedReason;
+    ///
+    /// fn provider(reason: UnsupportedReason) -> Option<BackendKind> {
+    ///     match reason {
+    ///         UnsupportedReason::ProvidedBySameGpu { backend } => Some(backend),
+    ///         _ => None,
+    ///     }
+    /// }
+    ///
+    /// let reason = UnsupportedReason::ProvidedBySameGpu {
+    ///     backend: BackendKind::Vulkan,
+    /// };
+    /// assert_eq!(provider(reason), Some(BackendKind::Vulkan));
+    /// assert_eq!(provider(UnsupportedReason::NoApi), None);
+    /// ```
+    ProvidedBySameGpu {
+        /// その機能を受け持つ背後実装。
+        backend: BackendKind,
+    },
 }
 
 #[cfg(test)]
@@ -301,6 +326,30 @@ mod tests {
                 CompletionStateEx::RuntimeError => 2,
                 CompletionStateEx::Lost => 3,
                 CompletionStateEx::Unknown => 4,
+            };
+            seen[i] = true;
+        }
+        assert!(seen.iter().all(|b| *b));
+    }
+
+    /// `UnsupportedReason` の 4 値の一覧を固定する。値を足すときはこの試験も直す。
+    #[test]
+    fn unsupported_reason_has_four_values() {
+        let all = [
+            UnsupportedReason::NoApi,
+            UnsupportedReason::NotSupported,
+            UnsupportedReason::UnknownFeature,
+            UnsupportedReason::ProvidedBySameGpu {
+                backend: BackendKind::Vulkan,
+            },
+        ];
+        let mut seen = [false; 4];
+        for v in all {
+            let i = match v {
+                UnsupportedReason::NoApi => 0,
+                UnsupportedReason::NotSupported => 1,
+                UnsupportedReason::UnknownFeature => 2,
+                UnsupportedReason::ProvidedBySameGpu { backend: _ } => 3,
             };
             seen[i] = true;
         }

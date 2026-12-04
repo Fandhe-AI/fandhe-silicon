@@ -32,6 +32,8 @@
 //!
 //! 能力の表の外部メモリの 3 機能（`FEATURE_VULKAN_EXTERNAL_MEMORY_FD`・`FEATURE_VULKAN_EXTERNAL_MEMORY_WIN32`・
 //! `FEATURE_VULKAN_EXTERNAL_MEMORY_DMA_BUF`）の行は、捕捉した値を読まずに `Unsupported`・`NoApi`・根拠なしを返す（TASK-1227）。
+//! 表示の時刻の `FEATURE_VULKAN_GOOGLE_DISPLAY_TIMING` の行も捕捉した値を読まず、理由に、同じ GPU の Vulkan の
+//! 背後実装が受け持つことを表す値（`ProvidedBySameGpu`）を返す（TASK-1227）。
 //!
 //! 能力の表の `FEATURE_IMMEDIATES` の行は、実行時の問合せではなく資料を根拠にし、compute capability が 7.5 以上なら
 //! `S1`・`StaticVendorTable` を返す。資料を根拠にする行は資料の名前・版・節を持ち、どれかが空ならコンパイルできない（TASK-146）。
@@ -148,7 +150,7 @@ use fandhe_silicon_core::feature_key::{
     FEATURE_EXPERIMENTAL_COOPERATIVE_MATRIX, FEATURE_IMMEDIATES, FEATURE_MAPPABLE_PRIMARY_BUFFERS,
     FEATURE_SHADER_F16, FEATURE_SHADER_FLOAT32_ATOMIC, FEATURE_SUBGROUP, FEATURE_SUBGROUP_BARRIER,
     FEATURE_VULKAN_EXTERNAL_MEMORY_DMA_BUF, FEATURE_VULKAN_EXTERNAL_MEMORY_FD,
-    FEATURE_VULKAN_EXTERNAL_MEMORY_WIN32,
+    FEATURE_VULKAN_EXTERNAL_MEMORY_WIN32, FEATURE_VULKAN_GOOGLE_DISPLAY_TIMING,
 };
 use fandhe_silicon_core::hash::sha256_u64;
 #[cfg(feature = "ext-interop")]
@@ -812,6 +814,8 @@ enum CudaRule {
     CanMapHostMemory,
     /// `Unsupported`・`NoApi`・根拠なし（`NO_API_QUERY`）。捕捉した値を読まない。
     NoApi,
+    /// `Unsupported`・`ProvidedBySameGpu`（`Vulkan`）・根拠なし（`PROVIDED_BY_VULKAN_QUERY`）。捕捉した値を読まない。
+    ProvidedByVulkan,
     /// 資料だけを根拠に `S1`（`VENDOR_TABLE_QUERY`）。持つ値は根拠の資料。
     VendorTable(VendorSource),
 }
@@ -827,13 +831,22 @@ struct VendorSource {
     section: &'static str,
 }
 
-/// compute capability がこれより低い device では、`NoApi` のほかの表の行は `Unsupported`（`NotSupported`）を返す。
+/// compute capability がこれより低い device では、`NoApi`・`ProvidedByVulkan` のほかの表の行は `Unsupported`（`NotSupported`）を返す。
 const MIN_COMPUTE_CAPABILITY: (i32, i32) = (7, 5);
 
 /// `NoApi` の行が返す値。段階は `Unsupported`、理由は `NoApi`、根拠は無し。
 const NO_API_QUERY: CapabilityQuery = CapabilityQuery {
     level: CapabilityLevel::Unsupported,
     unsupported_reason: Some(UnsupportedReason::NoApi),
+    evidence: None,
+};
+
+/// `ProvidedByVulkan` の行が返す値。段階は `Unsupported`、理由は同じ GPU の Vulkan の背後実装が受け持つこと、根拠は無し。
+const PROVIDED_BY_VULKAN_QUERY: CapabilityQuery = CapabilityQuery {
+    level: CapabilityLevel::Unsupported,
+    unsupported_reason: Some(UnsupportedReason::ProvidedBySameGpu {
+        backend: BackendKind::Vulkan,
+    }),
     evidence: None,
 };
 
@@ -847,7 +860,7 @@ const VENDOR_TABLE_QUERY: CapabilityQuery = CapabilityQuery {
 
 /// CUDA の能力の表。行の無い鍵は `UNLISTED_FEATURE_QUERY` になる。
 /// `VendorTable` の行の `source` は `<資料の名前> <版>: <節>` の形で書く。
-static CUDA_FEATURE_TABLE: [FeatureRow<CudaRule>; 10] = [
+static CUDA_FEATURE_TABLE: [FeatureRow<CudaRule>; 11] = [
     FeatureRow {
         feature: FEATURE_EXPERIMENTAL_COOPERATIVE_MATRIX,
         rule: CudaRule::MinComputeCapability { major: 7, minor: 0 },
@@ -891,6 +904,11 @@ static CUDA_FEATURE_TABLE: [FeatureRow<CudaRule>; 10] = [
     FeatureRow {
         feature: FEATURE_VULKAN_EXTERNAL_MEMORY_DMA_BUF,
         rule: CudaRule::NoApi,
+        source: "CUDA Driver API reference",
+    },
+    FeatureRow {
+        feature: FEATURE_VULKAN_GOOGLE_DISPLAY_TIMING,
+        rule: CudaRule::ProvidedByVulkan,
         source: "CUDA Driver API reference",
     },
     // この節は、カーネルの仮引数が定数メモリで device に渡ることと、世代ごとの大きさの上限を書く。
@@ -955,17 +973,22 @@ fn runtime_decided(supported: bool) -> CapabilityQuery {
     }
 }
 
-/// 1 つの行の規則を捕捉した値に当てる。`NoApi` の行は捕捉した値を読まずに `NO_API_QUERY` を返す。
+/// 1 つの行の規則を捕捉した値に当てる。`NoApi` の行は `NO_API_QUERY` を、`ProvidedByVulkan` の行は
+/// `PROVIDED_BY_VULKAN_QUERY` を、捕捉した値を読まずに返す。
 /// ほかの行は、compute capability が `MIN_COMPUTE_CAPABILITY` より低ければ、規則によらず `Unsupported`（`NotSupported`）を返す。
 fn evaluate(rule: &CudaRule, snapshot: &CapabilitySnapshot) -> CapabilityQuery {
     if *rule == CudaRule::NoApi {
         return NO_API_QUERY;
+    }
+    if *rule == CudaRule::ProvidedByVulkan {
+        return PROVIDED_BY_VULKAN_QUERY;
     }
     if snapshot.compute_capability < MIN_COMPUTE_CAPABILITY {
         return runtime_decided(false);
     }
     match *rule {
         CudaRule::NoApi => NO_API_QUERY,
+        CudaRule::ProvidedByVulkan => PROVIDED_BY_VULKAN_QUERY,
         CudaRule::MinComputeCapability { major, minor } => {
             runtime_decided(snapshot.compute_capability >= (major, minor))
         }
@@ -16937,16 +16960,22 @@ mod kernel_param_device_tests {
     }
 }
 
-/// 能力の表の外部メモリの 3 機能の行の、device に触らない試験（TASK-1227）。
+/// 能力の表の外部メモリの 3 機能と表示の時刻の行の、device に触らない試験（TASK-1227）。
 #[cfg(test)]
 mod vulkan_only_feature_tests {
     use super::*;
+    use fandhe_silicon_core::capability::KeyList;
 
     const EXTERNAL_MEMORY_KEYS: [FeatureId; 3] = [
         FEATURE_VULKAN_EXTERNAL_MEMORY_FD,
         FEATURE_VULKAN_EXTERNAL_MEMORY_WIN32,
         FEATURE_VULKAN_EXTERNAL_MEMORY_DMA_BUF,
     ];
+
+    /// 捕捉した値を読まない規則（`NoApi`・`ProvidedByVulkan`）か。
+    fn ignores_the_snapshot(rule: CudaRule) -> bool {
+        matches!(rule, CudaRule::NoApi | CudaRule::ProvidedByVulkan)
+    }
 
     /// 3 つの鍵は、表に `NoApi` の規則の行を 1 つずつ持つ。
     #[test]
@@ -16986,12 +17015,73 @@ mod vulkan_only_feature_tests {
         }
     }
 
-    /// `NoApi` のほかの表の 7 行の鍵と規則。
+    /// 表示の時刻の鍵は、表に `ProvidedByVulkan` の規則の行を 1 つ持ち、この規則の行はほかに無い。
+    #[test]
+    fn the_display_timing_key_has_the_only_provided_by_vulkan_row() {
+        let keys: Vec<FeatureId> = CUDA_FEATURE_TABLE
+            .iter()
+            .filter(|row| row.rule == CudaRule::ProvidedByVulkan)
+            .map(|row| row.feature)
+            .collect();
+        assert_eq!(keys, vec![FEATURE_VULKAN_GOOGLE_DISPLAY_TIMING]);
+        assert_eq!(
+            CUDA_FEATURE_TABLE
+                .iter()
+                .filter(|row| row.feature == FEATURE_VULKAN_GOOGLE_DISPLAY_TIMING)
+                .count(),
+            1
+        );
+    }
+
+    /// 4 つの鍵の一覧の中で、`ProvidedBySameGpu` を返す鍵は表示の時刻だけで、どの compute capability・属性の捕捉でも
+    /// `Unsupported`・`backend` が `Vulkan`・根拠なしを返す。
+    #[test]
+    fn only_the_display_timing_key_is_provided_by_vulkan_for_every_snapshot() {
+        let expected = CapabilityQuery {
+            level: CapabilityLevel::Unsupported,
+            unsupported_reason: Some(UnsupportedReason::ProvidedBySameGpu {
+                backend: BackendKind::Vulkan,
+            }),
+            evidence: None,
+        };
+        for cc in [(1, 0), (5, 3), (7, 4), (7, 5), (9, 0), (99, 9)] {
+            for map in [None, Some(false), Some(true)] {
+                let snapshot = CapabilitySnapshot {
+                    compute_capability: cc,
+                    can_map_host_memory: map,
+                };
+                let mut provided = Vec::new();
+                for list in [
+                    KeyList::Features,
+                    KeyList::Downlevel,
+                    KeyList::Limits,
+                    KeyList::TextureFormats,
+                ] {
+                    for &key in list.keys() {
+                        let q = cuda_capability_of(&snapshot, key);
+                        if matches!(
+                            q.unsupported_reason,
+                            Some(UnsupportedReason::ProvidedBySameGpu { .. })
+                        ) {
+                            provided.push((key, q));
+                        }
+                    }
+                }
+                assert_eq!(
+                    provided,
+                    vec![(FEATURE_VULKAN_GOOGLE_DISPLAY_TIMING, expected)],
+                    "{cc:?} {map:?}"
+                );
+            }
+        }
+    }
+
+    /// `NoApi`・`ProvidedByVulkan` のほかの表の 7 行の鍵と規則。
     #[test]
     fn the_other_seven_rows_keep_their_keys_and_rules() {
         let rows: Vec<(FeatureId, CudaRule)> = CUDA_FEATURE_TABLE
             .iter()
-            .filter(|row| row.rule != CudaRule::NoApi)
+            .filter(|row| !ignores_the_snapshot(row.rule))
             .map(|row| (row.feature, row.rule))
             .collect();
         assert_eq!(
@@ -17030,7 +17120,7 @@ mod vulkan_only_feature_tests {
         );
     }
 
-    /// `NoApi` のほかの表の 7 行は、compute capability が 7.5 より低ければ、属性によらず
+    /// `NoApi`・`ProvidedByVulkan` のほかの表の 7 行は、compute capability が 7.5 より低ければ、属性によらず
     /// `Unsupported`・`NotSupported`・`RuntimeApi` を返す。
     #[test]
     fn the_other_rows_are_not_supported_below_7_5() {
@@ -17041,7 +17131,7 @@ mod vulkan_only_feature_tests {
         };
         for row in CUDA_FEATURE_TABLE
             .iter()
-            .filter(|row| row.rule != CudaRule::NoApi)
+            .filter(|row| !ignores_the_snapshot(row.rule))
         {
             for cc in [(1, 0), (5, 3), (7, 0), (7, 4)] {
                 for map in [None, Some(false), Some(true)] {
@@ -17208,7 +17298,7 @@ mod vendor_table_tests {
     }
 }
 
-/// 能力の表の外部メモリの 3 機能の行の、device の要る試験（TASK-1227）。device の無い環境では流さない。
+/// 能力の表の外部メモリの 3 機能と表示の時刻の行の、device の要る試験（TASK-1227）。device の無い環境では流さない。
 #[cfg(test)]
 mod vulkan_only_feature_device_tests {
     use super::*;
@@ -17222,15 +17312,15 @@ mod vulkan_only_feature_device_tests {
         .expect("request")
     }
 
-    /// 開いた device の `query_ex` が `Unsupported`・`NoApi`・根拠なしで、`query` が `Unsupported`。値を 1 行で標準出力に出す。
-    fn assert_no_api_over_the_device(key: FeatureId) {
+    /// 開いた device の `query_ex` が `Unsupported`・渡した理由・根拠なしで、`query` が `Unsupported`。値を 1 行で標準出力に出す。
+    fn assert_unsupported_over_the_device(key: FeatureId, reason: UnsupportedReason) {
         let d = device();
         let q = d.query_ex(key);
         assert_eq!(
             q,
             CapabilityQuery {
                 level: CapabilityLevel::Unsupported,
-                unsupported_reason: Some(UnsupportedReason::NoApi),
+                unsupported_reason: Some(reason),
                 evidence: None,
             },
             "{key:?}"
@@ -17247,7 +17337,10 @@ mod vulkan_only_feature_device_tests {
     #[test]
     #[ignore = "requires a CUDA device"]
     fn external_memory_fd_is_no_api_over_the_device() {
-        assert_no_api_over_the_device(FEATURE_VULKAN_EXTERNAL_MEMORY_FD);
+        assert_unsupported_over_the_device(
+            FEATURE_VULKAN_EXTERNAL_MEMORY_FD,
+            UnsupportedReason::NoApi,
+        );
     }
 
     // COVF-140
@@ -17255,7 +17348,10 @@ mod vulkan_only_feature_device_tests {
     #[test]
     #[ignore = "requires a CUDA device"]
     fn external_memory_win32_is_no_api_over_the_device() {
-        assert_no_api_over_the_device(FEATURE_VULKAN_EXTERNAL_MEMORY_WIN32);
+        assert_unsupported_over_the_device(
+            FEATURE_VULKAN_EXTERNAL_MEMORY_WIN32,
+            UnsupportedReason::NoApi,
+        );
     }
 
     // COVF-178
@@ -17263,7 +17359,23 @@ mod vulkan_only_feature_device_tests {
     #[test]
     #[ignore = "requires a CUDA device"]
     fn external_memory_dma_buf_is_no_api_over_the_device() {
-        assert_no_api_over_the_device(FEATURE_VULKAN_EXTERNAL_MEMORY_DMA_BUF);
+        assert_unsupported_over_the_device(
+            FEATURE_VULKAN_EXTERNAL_MEMORY_DMA_BUF,
+            UnsupportedReason::NoApi,
+        );
+    }
+
+    // COVF-179
+    /// `FEATURE_VULKAN_GOOGLE_DISPLAY_TIMING` は、開いた device で `Unsupported`・`ProvidedBySameGpu`（`Vulkan`）・根拠なし。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn google_display_timing_is_provided_by_vulkan_over_the_device() {
+        assert_unsupported_over_the_device(
+            FEATURE_VULKAN_GOOGLE_DISPLAY_TIMING,
+            UnsupportedReason::ProvidedBySameGpu {
+                backend: BackendKind::Vulkan,
+            },
+        );
     }
 }
 
