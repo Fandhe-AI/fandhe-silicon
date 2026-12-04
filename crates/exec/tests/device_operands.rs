@@ -1,5 +1,6 @@
-//! device の形の列（buffer）を渡した入口が buffer の中身を変えないことの試験（TASK-919）。
-//! `f16_fma`・`atomic_add`・`subgroup_sum_u32`・`subgroup_sum_f32` を扱う。
+//! device の形の列（buffer）を渡した入口が、経路の無い呼び出しと `Unsupported` の呼び出しで buffer の中身を変えないことの試験（TASK-919）。
+//! `f16_fma`・`atomic_add`・`subgroup_sum_u32`・`subgroup_sum_f32` を扱う。`f16_fma` は経路が `Route::Cpu` のとき
+//! 出力の buffer にだけ書くことも照らす（TASK-260。細かい照らしは `device_cpu_f16_fma.rs`）。
 //!
 //! feature `native-blocking-wait` のビルドにだけ在る（`Cargo.toml` の `[[test]]`）。
 
@@ -10,7 +11,7 @@ use fandhe_silicon_core::device::Device;
 use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::memory::{BufferHandle, BufferUsage};
 use fandhe_silicon_exec::{
-    AtomicAddOperands, Exec, F16FmaOperands, OptIn, Outcome, SubgroupSumF32Operands,
+    AtomicAddOperands, Exec, F16FmaOperands, OptIn, Outcome, Route, SubgroupSumF32Operands,
     SubgroupSumU32Operands,
 };
 
@@ -61,7 +62,7 @@ const CPU_ONLY: OptIn = OptIn {
 };
 
 #[test]
-fn cpu_route_with_device_operands_is_unsupported_and_leaves_buffers() {
+fn cpu_route_f16_fma_with_device_operands_writes_only_the_output() {
     // 組 0: `Exec::new` に印を渡す。組 1: `Exec::deny_by_default` に呼び出しごとの上書きで渡す。
     for mode in 0..2 {
         let dev = Scripted::bare();
@@ -80,15 +81,16 @@ fn cpu_route_with_device_operands_is_unsupported_and_leaves_buffers() {
             it.next().unwrap(),
         );
         let r = exec.f16_fma(over, 8, F16FmaOperands::Device { a, b, c, out });
-        assert!(
-            matches!(r, Err(ContractError::Unsupported { op: "f16_fma", .. })),
-            "mode {mode}: {r:?}"
-        );
+        let Ok(Outcome::Ran { report }) = r else {
+            panic!("mode {mode}: {r:?}");
+        };
+        assert_eq!(report.route, Some(Route::Cpu), "mode {mode}");
         assert_eq!(dev.query_ex_calls(), 1, "mode {mode}");
-        assert_eq!(dev.memory_calls(), memory_before, "mode {mode}");
+        assert_eq!(dev.memory_calls(), memory_before + 1, "mode {mode}");
         assert_eq!(dev.queue_calls(), queue_before, "mode {mode}");
-        for (i, h) in bufs.iter().enumerate() {
-            assert_eq!(read(&dev, h), vec![i as u8 + 1; LEN as usize], "buffer {i}");
+        // 要素は 0x0101 × 0x0202 + 0x0303。積は 0x0303 の最下位の桁の半分より小さいので、出力は加数と同じになる。
+        for (h, fill) in bufs.iter().zip([1u8, 2, 3, 3]) {
+            assert_eq!(read(&dev, h), vec![fill; LEN as usize], "mode {mode}");
         }
         for h in bufs {
             dev.memory().free(h);

@@ -11,7 +11,7 @@ use fandhe_silicon_core::feature_key::{
 use fandhe_silicon_core::memory::{BufferHandle, BufferUsage};
 use fandhe_silicon_core::stub_device::StubDevice;
 use fandhe_silicon_exec::{
-    AtomicAddOperands, Exec, F16FmaOperands, OpId, OptIn, Outcome, SubgroupSumF32Operands,
+    AtomicAddOperands, Exec, F16FmaOperands, OpId, OptIn, Outcome, Route, SubgroupSumF32Operands,
     SubgroupSumU32Operands, UnavailableReason,
 };
 use fandhe_silicon_upper::{Buffer, SubmitId, UpperDevice};
@@ -146,14 +146,30 @@ fn override_call_returns_contract_error_type() {
     });
 
     let results = call_all(&exec, opt_in, &mut bufs);
-    for r in results {
-        let r: Result<Outcome, ContractError> = r;
-        assert!(!matches!(r, Ok(Outcome::Unavailable { .. })));
+    // `f16_fma` は `Route::Cpu` で上の層の buffer に計算し、ほかの 3 つは入口の名前の `Unsupported` を返す。
+    let names = ["subgroup_sum_u32", "subgroup_sum_f32", "atomic_add"];
+    let [f16, rest @ ..] = results;
+    let f16: Result<Outcome, ContractError> = f16;
+    match f16 {
+        Ok(Outcome::Ran { report }) => {
+            assert_eq!(report.route, Some(Route::Cpu));
+            assert_eq!(report, exec.query_route(OpId::F16Fma, opt_in).unwrap());
+        }
+        other => panic!("unexpected: {other:?}"),
     }
-    for b in &bufs {
+    for (r, name) in rest.into_iter().zip(names) {
+        assert!(
+            matches!(r, Err(ContractError::Unsupported { op, .. }) if op == name),
+            "{name}"
+        );
+    }
+    for (i, b) in bufs.iter().enumerate() {
         assert_eq!(b.handle().size(), LEN);
         assert_eq!(b.handle().usage(), BufferUsage::STORAGE);
-        assert_eq!(read(d, b).len(), LEN as usize);
+        // 書き換わるのは `f16_fma` の出力（4 つ目）だけで、値は加数（3 つ目）と同じになる
+        // （積が加数の最下位の桁の半分より小さい）。
+        let fill = if i == 3 { 3 } else { i as u8 + 1 };
+        assert_eq!(read(d, b), vec![fill; LEN as usize], "buffer {i}");
     }
     free_all(d, bufs);
 }

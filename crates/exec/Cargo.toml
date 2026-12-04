@@ -27,6 +27,11 @@ fandhe-silicon-core = { path = "../core", features = ["test-support", "fault-inj
 name = "device_operands"
 required-features = ["native-blocking-wait"]
 
+# device の形の列を CPU の経路で計算する試験。feature native-blocking-wait のビルドでだけ流す。
+[[test]]
+name = "device_cpu_f16_fma"
+required-features = ["native-blocking-wait"]
+
 # 試験用の口（能力の差し替え・Native を外す指定・判定の差し込み）を使う試験なので、feature fault-injection のビルドでだけ流す。
 [[test]]
 name = "fault_injection_ports"

@@ -279,3 +279,12 @@ origin/main のコミット `7dcbd25`、`docs/spec` の gitlink は `c7887a1` �
 | ------ | --------------- | -------------- |
 | 2/3 の表の `measure_pkgs`（128 行目付近）と、完了の条件の確かめ（3/3）の (6) の行 | `measure_pkgs` 3 → 4（`measure_contract_pkgs=1`・`measure_forbidden=0` のまま。`measure/Cargo.toml` の `members` に `crates/metal-gemm-arm` が加わった） | `make upper-layer-check \| grep '^record:'`、`grep -n members measure/Cargo.toml` |
 | 2/3 のコマンド 12〜14 の行数 | コマンド 12・13・14 の行数 1・2・1 → 2・3・1（`measure-metal-gemm-arm` が core の `test-support` を通常の依存で有効にする。コマンド 14 の `measure/Cargo.lock` の `fandhe-silicon-contract` の package は 1 のまま） | 2/3 のコマンド 12〜14 と同じ形（`cargo tree --locked --offline --target all --manifest-path measure/Cargo.toml --workspace --all-features -e features,normal,build \| grep -cE 'test-support\|fault-injection'` と `-e features,normal,build,dev` 版）、`grep -c 'name = "fandhe-silicon-contract"' measure/Cargo.lock` |
+
+## CPU の経路の試験の補い（TASK-260 の 3/4）
+
+上の節の `exec_failure_does_not_change_upper_submit` の上書きの値と、試験の件数は、それぞれの時点の値で、書き換えていない。今は次のとおり。下-2 の動きは [exec-device-cpu-route.md](exec-device-cpu-route.md)。
+
+| 試験 | 今の入力 | 今の期待 |
+| ---- | -------- | -------- |
+| `exec_failure_does_not_change_upper_submit` | 上書き `Some(OptIn { allow_gpu_emulated: true, allow_cpu: false })`（`Route::GpuEmulated` に決まる） | `Err(ContractError::Unsupported { op: "f16_fma", backend: BackendKind::Metal })`、記録の列 2 は変わらない。buffer の中身は埋めた値のまま |
+| `exec_cpu_route_writes_upper_buffer_between_upper_calls` | 上書き `Some(OptIn { allow_gpu_emulated: false, allow_cpu: true })`（`Route::Cpu` に決まる） | `Ok(Outcome::Ran { report })`、出力の buffer だけが変わる。`submit`・`wait_blocking` は `Ok`、記録は列 2 と同じ |
