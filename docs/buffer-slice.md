@@ -137,6 +137,7 @@ cargo test -p fandhe-silicon-core --test memory_buffer_slice
 | 3/5 | #4301 | 境界の入力の試験 |
 | 4/5 | #4302 | 入れ子と全体の範囲の試験 |
 | 5/5 | #4303 | 完了の条件の確かめ |
+| 6/6 | #536（親） | 範囲と全体を束縛の値へ写す口とその試験 |
 
 親 Issue は #536。
 
@@ -148,3 +149,55 @@ cargo test -p fandhe-silicon-core --test memory_buffer_slice
 | -- | ----------------- | -------------- |
 | 完了の条件の確かめ（5/5）の (1) | `mod slice;` は 14 行目、`pub use slice::BufferSlice;` は 21 行目 → 16 行目と 24 行目。`cargo check` は終了コード 0 | `grep -n 'mod slice\|pub use slice' crates/core/src/memory.rs`、`cargo check -p fandhe-silicon-core` |
 | 同・(9) | `#![forbid(unsafe_code)]` は 38 行目、`slice.rs` の `unsafe` は 0 件 → 39 行目、0 件 | `grep -n forbid crates/core/src/lib.rs`、`grep -c unsafe crates/core/src/memory/slice.rs` |
+
+## 範囲と全体を束縛の値へ写す口（6/6）
+
+`crates/core/src/memory/slice.rs` に、範囲・全体を `binding` モジュールの `BufferBinding`・`BindingResource`（[contract-binding-types.md](contract-binding-types.md)）へ写す口を足した。型・feature・エラーの種類は足していない。背後実装は呼ばない。
+
+| 口 | 入力 | 返し |
+| -- | ---- | ---- |
+| `BufferSlice::to_buffer_binding()` | 長さ 1 以上の範囲 | `Ok(BufferBinding)`。`buffer` は元のハンドル、`offset` は元のバッファの先頭からのバイト数、`size` は `Some`（範囲の大きさ） |
+| 同上 | 長さ 0 の範囲 | `Err(ContractError::InvalidArgument)` |
+| `BufferHandle::as_entire_buffer_binding()` | 大きさ 1 以上のバッファ | `Ok(BufferBinding)`。`offset` は 0、`size` は `Some`（`size()`） |
+| `BufferHandle::as_entire_binding()` | 同上 | `Ok(BindingResource::Buffer)`。中身は `as_entire_buffer_binding()` の値で、`BindGroupEntry` の資源に渡せる |
+| `as_entire_buffer_binding()`・`as_entire_binding()` | 大きさ 0 のバッファ | `Err(ContractError::InvalidArgument)` |
+
+- `to_buffer_binding` の返す値は元のハンドルを借り、範囲の値より長く持てる
+- 整列と用途は照らさない。`MemoryOps` の署名は変えていない
+
+`crates/core/tests/memory_slice_binding.rs`（feature の条件なし）が、外の crate から公開のパスで確かめる。拒否の文言の字句は比べない。
+
+| 試験 | 入力 | 期待 |
+| ---- | ---- | ---- |
+| `slice_binding_keeps_buffer_offset_and_size` | 大きさ 16 の `(0, 1)`・`(4, 8)`・`(8, 8)`・`(15, 1)`・`(0, 16)` | 元のハンドルと同じ参照・開始位置・`Some`（大きさ） |
+| `slice_binding_accepts_u64_max_length` | 大きさ `u64::MAX` の `(0, u64::MAX)`・`(u64::MAX - 1, 1)` | 同上 |
+| `alignment_and_usage_are_not_checked` | 用途が `UPLOAD` だけのバッファの `(3, 5)` と全体 | どれも `Ok` |
+| `nested_slice_binding_offset_is_from_buffer_start` | 大きさ 32 から 3 段の入れ子 | `offset` は元の先頭からの和、`size` は各段の大きさ |
+| `zero_length_slice_is_rejected` | 大きさ 16 の `(0, 0)`・`(4, 0)`・`(16, 0)` と、入れ子で作った長さ 0 | `InvalidArgument` |
+| `entire_buffer_binding_matches_entire_slice` | 大きさ 1・16・`u64::MAX` の全体 | 2 つの経路とも `offset` 0・`Some`（バッファの大きさ） |
+| `entire_binding_wraps_entire_buffer_binding` | 同上 | `BindingResource::Buffer` の中が同じ値 |
+| `empty_buffer_is_rejected_by_entire_bindings` | 大きさ 0 のバッファ | 3 つの口とも `InvalidArgument` |
+| `binding_outlives_the_slice_value` | 内側のブロックで作った範囲 | ブロックの後も束縛の値を読める |
+| `converting_twice_gives_the_same_result` | 受理と拒否の入力を 2 回ずつ | 同じ結果。範囲の値は変わらない |
+| `bindings_pass_through_bind_group_unchanged` | 範囲と全体の束縛を 2 件の宣言の配置の束縛の組へ渡す | `entries()` から同じ番号と値を読める |
+| `bound_range_agrees_with_existing_checks` | 大きさ 32 の `(8, 16)` の束縛の `offset`・`size` | `validate_buffer_range` は `Ok`。終端を容量として `validate_dispatch_operands` に渡すと、f32 が 4 要素は `Ok`、5 要素と、宣言の `alignment` 16 は `InvalidArgument` |
+
+元のハンドルを `MemoryOps::free` に渡すときの型検査は doctest で確かめる。
+
+| doctest | 期待 |
+| ------- | ---- |
+| `to_buffer_binding` の返しが生きている間の `free` | `compile_fail,E0505` |
+| `as_entire_binding` の返しが生きている間の `free` | `compile_fail,E0505` |
+| 束縛の値を使い終えた後の `free` | 通る |
+
+確かめた結果（base `1f797625`。GPU なしの Linux）:
+
+| 確かめる項目 | 方法 | 結果 |
+| ------------ | ---- | ---- |
+| 写す口の試験 | `cargo test -p fandhe-silicon-core --test memory_slice_binding` | 12 passed |
+| 1/5〜5/5 の試験 | `cargo test -p fandhe-silicon-core --test memory_buffer_slice`、`cargo test -p fandhe-silicon-core --lib memory::slice` | 17 passed、9 passed（変えていない） |
+| rustdoc の例と型検査 | `cargo test -p fandhe-silicon-core --doc memory::slice` | 6 passed（例と通る対照）と 4 passed（compile fail） |
+| doctest のエラーコード | `make doctest-error-code-check` | 終了コード 0 |
+| `slice.rs` の `unsafe` | `grep -c unsafe crates/core/src/memory/slice.rs` | 0 |
+
+「完了の条件の確かめ（5/5）」の (7)・(8) は 5/5 の記録時点の値で、`slice.rs` の `use` は `binding` と `NonZeroU64` の 2 行が増えて 4 行になった。
