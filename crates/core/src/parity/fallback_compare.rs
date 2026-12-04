@@ -5,7 +5,7 @@
 //! 要素ごとの順序（NaN、無限大、零）は `special_values` の判定をそのまま使い、作り直さない。
 //! その順序で決まらない要素だけを数値の条件へ回す。ここにあるのは前段、ビット同一の条件、binary16 の順序の差の条件、f32 の和の相対の条件（と余裕の記録）、f32 の非正規化数を 0 に落とす経路の比べに使う参照の作り方だけ。
 //! 置き場・名前・振る舞いの説明は `docs/parity-fallback-compare.md`。
-//! spec との対応は TASK-928、`04-behavior/fallback-execution.md` の FB-31・FB-32・FB-35・FB-36・FB-37 のポインタのみ。
+//! spec との対応は TASK-928 のポインタのみ。
 
 use super::binary16::binary16_bits_to_f32;
 use super::special_values::{SpecialVerdict, judge_element_with_special_values};

@@ -1,4 +1,4 @@
-//! 完了不明になった投入を、基盤が自動で再試行しないことの確認（TASK-274 のポインタ。ERR-43・ERR-44・ERR-45）。
+//! 完了不明になった投入を、基盤が自動で再試行しないことの確認（TASK-274 のポインタ）。
 //!
 //! 試験側の queue が、`submit` の中で `FaultInjecting::submit_with` を通して内側の投入を数える。
 //! 筋書きは `CompletionUnknown`（完了の確認は `Unknown`、待機は `Timeout`）。投入の後に完了不明を観測しても、

@@ -145,14 +145,14 @@ pub trait Device: Capabilities {
 
     /// compute パイプラインの生成の口。既定は `None`（持たない）。
     ///
-    /// 持つ背後実装だけが上書きする。対応する項目のポインタ: DEV-59・DEV-60・DEV-164、TASK-2956。
+    /// 持つ背後実装だけが上書きする。対応するタスクのポインタ: TASK-2956。
     fn compute(&self) -> Option<&dyn crate::execution::ComputeOps> {
         None
     }
 
     /// 描画の操作の口。既定は `None`（持たない）。
     ///
-    /// 持つ背後実装だけが上書きする。feature `graphics` のビルドにだけある。対応する項目のポインタ: DEV-59・DEV-60・DEV-63、TASK-837。
+    /// 持つ背後実装だけが上書きする。feature `graphics` のビルドにだけある。対応するタスクのポインタ: TASK-837。
     #[cfg(feature = "graphics")]
     fn graphics(&self) -> Option<&dyn crate::graphics::GraphicsOps> {
         None

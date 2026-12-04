@@ -1,4 +1,4 @@
-//! `Device`・`DeviceProvider`・`DeviceDiagnostics` の形を別の crate から固定する公開テスト（TASK-158。DEV-1・DEV-16・DEV-67・DEV-68 のポインタのみ）。
+//! `Device`・`DeviceProvider`・`DeviceDiagnostics` の形を別の crate から固定する公開テスト（TASK-158 のポインタのみ）。
 //!
 //! 試験用のダミーの device と provider はこのファイルの中だけにあり、公開 API ではない。機材には触れない。
 //! 確かめるもの: `Box<dyn Device>` を作れること（オブジェクト安全）、`request` の戻り値の型、

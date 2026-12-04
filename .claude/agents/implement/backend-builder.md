@@ -16,7 +16,7 @@ tools: [Read, Edit, Write, Glob, Grep, Bash]
 - CUDA backend（Driver / Runtime API・ストリーム・イベント・PTX / カーネル）
 - CPU ISA（`cpu-isa`・`cpu-ops` feature）
 - backend 固有エラーの共通エラー型への写像、能力問合せの backend 実装
-- feature 名は `crates/contract/Cargo.toml` の定義（spec BUILD-47 / BUILD-8 / BUILD-65 準拠）に従う
+- feature 名は `crates/contract/Cargo.toml` の定義に従う
 
 ## 遵守事項
 

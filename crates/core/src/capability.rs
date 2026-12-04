@@ -2,7 +2,7 @@
 //!
 //! 背後実装の種類・機能の識別子・能力の段階・判定の根拠・問合せの結果・問合せのトレイトを置く。
 //! `error` モジュールの `ContractError` もこれらを参照する。
-//! 定義の持ち主は TASK-136（ポインタ）。上限の表 `LimitsTable` と `Capabilities::limits()` もここに置く（TASK-157・DEV-110・DEV-114・DEV-115。ポインタ）。
+//! 定義の持ち主は TASK-136（ポインタ）。上限の表 `LimitsTable` と `Capabilities::limits()` もここに置く（TASK-157。ポインタ）。
 //! 形式ごとの能力の値を返す操作 `texture_format_features` も `Capabilities` にある（TASK-2566。ポインタ）。
 //! 鍵の一覧の識別 `KeyList` と一覧の問合せ `query_list` もここに置く（TASK-179。ポインタ）。
 //! 背後実装（下-1）が値を作り、上・下-2 が受け取って比べる。
