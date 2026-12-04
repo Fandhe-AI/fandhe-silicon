@@ -3,7 +3,8 @@
 //!
 //! 持つのは compute の dispatch の記録（compute encoder の生成・バッファ・定数・共有メモリの設定・dispatch）と、
 //! バッファのコピー・クリアの記録（blit encoder の生成・バッファ間のコピー・0 埋め）。
-//! 描画・イベント・完了ハンドラに当たる呼び出しがコード本体に現れたら落とす。
+//! 描画・イベント・完了ハンドラに当たる呼び出しと、blit encoder のほかの操作（テクスチャ・テンソル・間接コマンド・
+//! カウンタ・fence など）がコード本体に現れたら落とす。
 //! ただし feature `fault-injection` の試験用の門の待ちを積む 1 行（`encode_gate_wait` の中）だけは除き、
 //! その行がコード本体にちょうど 1 つで、門の関数の中にあることを別の試験で照らす（TASK-319 のポインタ）。
 //! `contents()` 越しの `copy_nonoverlapping` による読み書きの 2 つの `// SAFETY:` は、そのバッファを使った投入が
@@ -19,7 +20,9 @@
 
 const SOURCE: &str = include_str!("../src/backend_metal.rs");
 
-/// dispatch とバッファのコピー・クリアの記録を超える操作（描画・イベント・完了ハンドラなど）に当たる語。部分一致で見る。
+/// dispatch とバッファのコピー・クリアの記録を超える操作（描画・イベント・完了ハンドラ・使わない blit の操作など）に当たる語。
+/// 大文字と小文字を区別せず、部分一致で見る。blit encoder の、使う 2 つ（`fillBuffer_range_value` とバッファ間のコピー）の
+/// ほかのメソッドは、どれもこの表の語を含む。
 /// 追加するときは、同期の根拠を書き直す変更と同じ PR の中で表も直す。
 const FORBIDDEN_WORDS: &[&str] = &[
     "renderCommandEncoder",
@@ -34,6 +37,20 @@ const FORBIDDEN_WORDS: &[&str] = &[
     "useResource",
     "addScheduledHandler",
     "presentDrawable",
+    "copyFromTexture",
+    "toTexture",
+    "generateMipmaps",
+    "synchronizeResource",
+    "synchronizeTexture",
+    "TextureAccessCounters",
+    "optimizeContentsFor",
+    "copyFromTensor",
+    "IndirectCommandBuffer",
+    "resetCommandsInBuffer",
+    "sampleCounters",
+    "resolveCounters",
+    "updateFence",
+    "waitForFence",
 ];
 
 /// objc2-metal の feature に入っていてはならない、encoder 系の header 名。
