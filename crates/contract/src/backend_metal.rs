@@ -10,6 +10,7 @@
 //!
 //! feature `graphics` の下では、`Profile::Graphics` で作った device の `Device::graphics()` が描画先の作成の 2 つ
 //! （`create_offscreen_target`・`create_offscreen_target_with_depth`）を持つ（TASK-377 のポインタ）。`ComputeOnly` の device では `None`。
+//! 2 つとも、ロストの後は、幅・高さを照らす前に、呼んだ時点の `generation()` を載せた `DeviceLost` を返し、描画先の表を変えない（TASK-382 のポインタ）。
 //! 同じ口の `create_render_pipeline`・`create_render_pipeline_with_depth` は、頂点とフラグメントの MSL から描画のパイプライン状態を作り、
 //! 色・深度の形式と `layout` の写しと一緒に、compute と番号を分け合う表に置く（TASK-842 のポインタ）。描画の記録の操作と投入は `Unsupported` を返すので、作ったパイプラインは走らない。
 //!
@@ -2665,20 +2666,161 @@ fn offscreen_target_plan(
     depth: Option<fandhe_silicon_core::graphics::DepthFormat>,
 ) -> Result<(u64, Option<u64>), ContractError> {
     use fandhe_silicon_core::graphics::{
+        offscreen_target_bytes, pixel_format_bytes, validate_offscreen_target_size,
+    };
+    if let Some(depth) = depth {
+        let (color_bytes, depth_bytes) =
+            offscreen_pair_plan(width, height, max_texture_size, color, depth)?;
+        return Ok((color_bytes, Some(depth_bytes)));
+    }
+    validate_offscreen_target_size(width, height, max_texture_size)?;
+    let color_bytes = offscreen_target_bytes(width, height, pixel_format_bytes(color))?;
+    Ok((color_bytes, None))
+}
+
+/// 色と深度の組の `offscreen_target_plan`。照らす順は同じで、深度のバイト数が必ずある（TASK-382 のポインタ）。
+#[cfg(feature = "graphics")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn offscreen_pair_plan(
+    width: u32,
+    height: u32,
+    max_texture_size: u32,
+    color: fandhe_silicon_core::graphics::PixelFormat,
+    depth: fandhe_silicon_core::graphics::DepthFormat,
+) -> Result<(u64, u64), ContractError> {
+    use fandhe_silicon_core::graphics::{
         depth_format_bytes, offscreen_target_bytes, pixel_format_bytes,
         validate_offscreen_target_size,
     };
     validate_offscreen_target_size(width, height, max_texture_size)?;
     let color_bytes = offscreen_target_bytes(width, height, pixel_format_bytes(color))?;
-    let depth_bytes = match depth {
-        Some(format) => Some(offscreen_target_bytes(
-            width,
-            height,
-            depth_format_bytes(format),
-        )?),
-        None => None,
-    };
+    let depth_bytes = offscreen_target_bytes(width, height, depth_format_bytes(depth))?;
     Ok((color_bytes, depth_bytes))
+}
+
+/// 照らし終えた描画先 1 つの内容の置き場（TASK-382 のポインタ）。
+///
+/// `CheckedTarget` のフィールドはこの module の外から書けない。作る口は、入力の計画を通す `color` と `color_and_depth` だけで、
+/// 照らしていない幅・高さから作る経路は無い。device に触らないので Linux の試験でも確かめる。
+#[cfg(feature = "graphics")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod checked_target {
+    use super::{ContractError, offscreen_pair_plan, offscreen_target_plan};
+    use fandhe_silicon_core::graphics::{DepthFormat, PixelFormat};
+
+    /// 描画先の役割と形式。下位の形式と用途への写しが受ける。
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(super) enum TargetFormat {
+        Color(PixelFormat),
+        Depth(DepthFormat),
+    }
+
+    /// 照らし終えた描画先 1 つの内容。`F` は下位の形式（Metal では画素の形式と用途）。
+    #[derive(Debug, PartialEq, Eq)]
+    pub(super) struct CheckedTarget<F> {
+        format: F,
+        width: u32,
+        height: u32,
+        requested_bytes: u64,
+    }
+
+    impl<F> CheckedTarget<F> {
+        /// 色の描画先 1 つを照らして作る。大きさ、バイト数、形式の写し（`map`）の順に照らし、エラーはそのまま返す。
+        pub(super) fn color(
+            (width, height): (u32, u32),
+            max_texture_size: u32,
+            color: PixelFormat,
+            map: impl Fn(TargetFormat) -> Result<F, ContractError>,
+        ) -> Result<Self, ContractError> {
+            let (requested_bytes, _) =
+                offscreen_target_plan(width, height, max_texture_size, color, None)?;
+            Ok(Self {
+                format: map(TargetFormat::Color(color))?,
+                width,
+                height,
+                requested_bytes,
+            })
+        }
+
+        /// 色と深度の描画先の組を照らして作る。順は `color` と同じで、形式は色、深度の順に写す。
+        pub(super) fn color_and_depth(
+            (width, height): (u32, u32),
+            max_texture_size: u32,
+            color: PixelFormat,
+            depth: DepthFormat,
+            map: impl Fn(TargetFormat) -> Result<F, ContractError>,
+        ) -> Result<(Self, Self), ContractError> {
+            let (color_bytes, depth_bytes) =
+                offscreen_pair_plan(width, height, max_texture_size, color, depth)?;
+            let color = Self {
+                format: map(TargetFormat::Color(color))?,
+                width,
+                height,
+                requested_bytes: color_bytes,
+            };
+            let depth = Self {
+                format: map(TargetFormat::Depth(depth))?,
+                width,
+                height,
+                requested_bytes: depth_bytes,
+            };
+            Ok((color, depth))
+        }
+
+        /// 下位の形式。
+        pub(super) fn format(&self) -> &F {
+            &self.format
+        }
+
+        /// 1 以上・上限以下に照らした幅。
+        pub(super) fn width(&self) -> u32 {
+            self.width
+        }
+
+        /// 1 以上・上限以下に照らした高さ。
+        pub(super) fn height(&self) -> u32 {
+            self.height
+        }
+
+        /// この描画先の形式の 1 画素のバイト数 × 幅 × 高さ。`AllocationFailed` に載せる。
+        pub(super) fn requested_bytes(&self) -> u64 {
+            self.requested_bytes
+        }
+    }
+}
+
+/// 描画先の作成の 2 つの口が、Metal の作成の前に通す照らしの順（TASK-382 のポインタ）。
+///
+/// ロストの照らし、callback の駆動と払い出しの世代の読み取り、もう 1 度のロストの照らし、入力の計画（`plan`）の順に呼ぶ。
+/// 駆動は利用者の callback を呼ぶので、その中のロストを 2 回目の照らしで見る。どれかが失敗したら、その値をそのまま返し、後は呼ばない。
+/// 返すのは駆動の後の世代と計画。device に触らないので Linux の試験でも確かめる。
+#[cfg(feature = "graphics")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn offscreen_target_request<P>(
+    check_not_lost: impl Fn() -> Result<(), ContractError>,
+    drive_and_generation: impl FnOnce() -> u64,
+    plan: impl FnOnce() -> Result<P, ContractError>,
+) -> Result<(u64, P), ContractError> {
+    check_not_lost()?;
+    let generation = drive_and_generation();
+    check_not_lost()?;
+    Ok((generation, plan()?))
+}
+
+/// 描画先の資源を 1 つ作って表に入れ、識別子を返す（TASK-382 のポインタ）。
+///
+/// 作れなかった場合（`create` が `None`。`insert` は呼ばない）と、識別子が尽きた場合（`insert` が `None`）は、
+/// `requested_bytes` をそのまま載せた `AllocationFailed`。色と深度が、それぞれの形式のバイト数を渡して使う。
+#[cfg(feature = "graphics")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn create_target<T>(
+    requested_bytes: u64,
+    create: impl FnOnce() -> Option<T>,
+    insert: impl FnOnce(T) -> Option<u64>,
+) -> Result<u64, ContractError> {
+    create()
+        .and_then(insert)
+        .ok_or(ContractError::AllocationFailed { requested_bytes })
 }
 
 /// 色の描画先を作り、続けて深度の描画先を作る。深度が失敗したら色を片づけてから深度のエラーを返す。
@@ -3140,6 +3282,218 @@ mod offscreen_target_tests {
         .unwrap();
         assert_eq!((color.__backend_id(), depth.__backend_id()), (1, 2));
         assert_eq!(released.get(), 0);
+    }
+}
+
+/// 描画先の作成の照らしの順（`offscreen_target_request`）と失敗の値（`create_target`）の単体試験（TASK-382 のポインタ）。
+/// device に触らない。
+#[cfg(all(test, feature = "graphics"))]
+mod offscreen_request_tests {
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+
+    use super::checked_target::{CheckedTarget, TargetFormat};
+    use super::*;
+    use fandhe_silicon_core::graphics::{DepthFormat, PixelFormat};
+
+    const MAX: u32 = 16384;
+    const DEPTH: DepthFormat = DepthFormat::Depth32Float;
+    const LOST: ContractError = ContractError::DeviceLost { generation: 9 };
+    const FORMATS: [(PixelFormat, u64); 3] = [
+        (PixelFormat::Rgba8Unorm, 4),
+        (PixelFormat::Bgra8Unorm, 4),
+        (PixelFormat::Rgba32Float, 16),
+    ];
+
+    /// 0 と上限超過の幅・高さ。両方が外れる組も含む。
+    const REJECTED: [(u32, u32); 6] = [
+        (0, 720),
+        (1280, 0),
+        (0, 0),
+        (MAX + 1, 1),
+        (1, MAX + 1),
+        (0, MAX + 1),
+    ];
+
+    /// `lost_at` 回目（1 から）以後のロストの照らしが `DeviceLost` を返す device で、照らしを流す。
+    /// 戻りは、結果と、呼んだ順の記録。駆動は世代 7 を返す。
+    fn run<P>(
+        lost_at: Option<u32>,
+        plan: impl FnOnce() -> Result<P, ContractError>,
+    ) -> (Result<(u64, P), ContractError>, Vec<&'static str>) {
+        let calls = RefCell::new(Vec::new());
+        let checks = Cell::new(0);
+        let result = offscreen_target_request(
+            || {
+                calls.borrow_mut().push("check");
+                checks.set(checks.get() + 1);
+                match lost_at {
+                    Some(at) if checks.get() >= at => Err(LOST),
+                    _ => Ok(()),
+                }
+            },
+            || {
+                calls.borrow_mut().push("drive");
+                7
+            },
+            || {
+                calls.borrow_mut().push("plan");
+                plan()
+            },
+        );
+        (result, calls.into_inner())
+    }
+
+    #[test]
+    fn the_request_checks_drives_checks_again_and_then_plans() {
+        let (result, calls) = run(None, || Ok("planned"));
+        assert_eq!(result, Ok((7, "planned")));
+        assert_eq!(calls, ["check", "drive", "check", "plan"]);
+    }
+
+    /// ロスト済みなら、0 と上限超過の入力でも `DeviceLost` で、駆動も計画も呼ばない。
+    #[test]
+    fn a_lost_device_wins_over_rejected_sizes_without_driving() {
+        for (w, h) in REJECTED {
+            let (result, calls) = run(Some(1), || {
+                CheckedTarget::color((w, h), MAX, PixelFormat::Rgba8Unorm, Ok)
+            });
+            assert_eq!(result, Err(LOST));
+            assert_eq!(calls, ["check"]);
+        }
+    }
+
+    /// 駆動の間にロストしたら、入力の計画の前に `DeviceLost` を返す。
+    #[test]
+    fn a_loss_during_the_drive_is_returned_before_the_plan() {
+        let (result, calls) = run(Some(2), || {
+            CheckedTarget::color((0, 0), MAX, PixelFormat::Rgba8Unorm, Ok)
+        });
+        assert_eq!(result, Err(LOST));
+        assert_eq!(calls, ["check", "drive", "check"]);
+    }
+
+    /// 0 と上限超過は、形式と深度の有無によらず `InvalidArgument` で、同じ引数なら同じ値になり、形式の写しは呼ばない。
+    #[test]
+    fn rejected_sizes_are_invalid_argument_for_every_format() {
+        let never = |format: TargetFormat| -> Result<TargetFormat, ContractError> {
+            panic!("{format:?} is mapped for a rejected size")
+        };
+        for (format, _) in FORMATS {
+            for size in REJECTED {
+                let color = || run(None, || CheckedTarget::color(size, MAX, format, never)).0;
+                let pair = || {
+                    let plan = || CheckedTarget::color_and_depth(size, MAX, format, DEPTH, never);
+                    run(None, plan).0
+                };
+                assert!(matches!(color(), Err(ContractError::InvalidArgument(_))));
+                assert_eq!(color(), color());
+                assert!(matches!(pair(), Err(ContractError::InvalidArgument(_))));
+                assert_eq!(pair(), pair());
+            }
+        }
+    }
+
+    /// 色だけの口も組の口も、色には色の形式とバイト数、深度には深度の形式とバイト数を組にし、幅と高さを入れ替えない。
+    #[test]
+    fn each_target_pairs_its_own_format_with_its_own_bytes() {
+        let parts = |t: &CheckedTarget<TargetFormat>| {
+            (*t.format(), t.width(), t.height(), t.requested_bytes())
+        };
+        for (format, bytes_per_pixel) in FORMATS {
+            for (w, h) in [(1, 1), (1280, 720), (MAX, MAX)] {
+                let pixels = u64::from(w) * u64::from(h);
+                let expected = (TargetFormat::Color(format), w, h, pixels * bytes_per_pixel);
+                let color = CheckedTarget::color((w, h), MAX, format, Ok).expect("color");
+                assert_eq!(parts(&color), expected);
+                let (color, depth) =
+                    CheckedTarget::color_and_depth((w, h), MAX, format, DEPTH, Ok).expect("pair");
+                assert_eq!(parts(&color), expected);
+                assert_eq!(
+                    parts(&depth),
+                    (TargetFormat::Depth(DEPTH), w, h, pixels * 4)
+                );
+            }
+        }
+    }
+
+    /// 下位に写せない形式は、写しのエラーをそのまま返す。組の口は、色と深度のどちらが写せなくても何も作らない。
+    #[test]
+    fn a_format_without_a_native_counterpart_is_returned_as_is() {
+        let unsupported = || ContractError::Unsupported {
+            op: "offscreen_request_tests",
+            backend: BackendKind::Metal,
+        };
+        let (size, color) = ((8, 4), PixelFormat::Rgba32Float);
+        let no_color = |format| match format {
+            TargetFormat::Color(_) => Err(unsupported()),
+            TargetFormat::Depth(_) => Ok(format),
+        };
+        let no_depth = |format| match format {
+            TargetFormat::Color(_) => Ok(format),
+            TargetFormat::Depth(_) => Err(unsupported()),
+        };
+        assert_eq!(
+            CheckedTarget::color(size, MAX, color, no_color),
+            Err(unsupported())
+        );
+        assert!(CheckedTarget::color(size, MAX, color, no_depth).is_ok());
+        for pair in [
+            CheckedTarget::color_and_depth(size, MAX, color, DEPTH, no_color),
+            CheckedTarget::color_and_depth(size, MAX, color, DEPTH, no_depth),
+        ] {
+            assert_eq!(pair, Err(unsupported()));
+        }
+    }
+
+    /// 作れなかったときの値は、渡されたその描画先のバイト数で、表には入れない。
+    #[test]
+    fn a_failed_creation_reports_the_bytes_of_its_own_format() {
+        let (color, depth) =
+            CheckedTarget::color_and_depth((1280, 720), MAX, PixelFormat::Rgba32Float, DEPTH, Ok)
+                .expect("pair");
+        for (target, requested_bytes) in [(color, 1280 * 720 * 16), (depth, 1280 * 720 * 4)] {
+            let inserted = Cell::new(0);
+            let result = create_target(
+                target.requested_bytes(),
+                || None::<()>,
+                |()| {
+                    inserted.set(inserted.get() + 1);
+                    Some(1)
+                },
+            );
+            assert_eq!(
+                result,
+                Err(ContractError::AllocationFailed { requested_bytes })
+            );
+            assert_eq!(inserted.get(), 0);
+        }
+    }
+
+    /// 識別子が尽きたときも同じ値で、作った資源は 1 回だけ落ちる。
+    #[test]
+    fn an_exhausted_table_reports_the_same_value_and_drops_the_resource_once() {
+        let resource = Rc::new(());
+        let mut table = TargetTable::new();
+        table.next_id = u64::MAX;
+        let result = create_target(48, || Some(resource.clone()), |r| table.insert(r));
+        assert_eq!(
+            result,
+            Err(ContractError::AllocationFailed {
+                requested_bytes: 48
+            })
+        );
+        assert_eq!(Rc::strong_count(&resource), 1);
+        assert!(table.map.is_empty());
+    }
+
+    /// 作れたときは、表が払い出した識別子を返し、資源は表に残る。
+    #[test]
+    fn a_created_resource_is_registered_under_the_returned_id() {
+        let mut table = TargetTable::new();
+        assert_eq!(create_target(4, || Some('a'), |r| table.insert(r)), Ok(1));
+        assert_eq!(create_target(4, || Some('b'), |r| table.insert(r)), Ok(2));
+        assert_eq!(table.map.get(&2), Some(&'b'));
     }
 }
 
@@ -4356,7 +4710,11 @@ mod imp {
     #[cfg(feature = "graphics")]
     use super::{RenderStage, check_render_inputs};
     #[cfg(feature = "graphics")]
-    use super::{TargetTable, create_pair_or_release, offscreen_target_plan};
+    use super::{
+        TargetTable,
+        checked_target::{CheckedTarget, TargetFormat},
+        create_pair_or_release, create_target, offscreen_target_request,
+    };
     #[cfg(feature = "graphics")]
     use super::{TextureKind, TexturePlan, texture_plan};
     use super::{destroy_in_order, run_callbacks};
@@ -4823,6 +5181,10 @@ mod imp {
         /// 呼ぶ直前に 1 つ増やす。製品のビルドには存在しない。
         #[cfg(test)]
         native_allocation_calls: AtomicU64,
+        /// 試験専用。描画先のテクスチャの作成（`newTextureWithDescriptor`）の回数と差し込み（TASK-382 のポインタ）。
+        /// 製品のビルドには存在しない。
+        #[cfg(all(test, feature = "graphics"))]
+        target_creation: TargetCreationProbe,
         /// 試験用の門の値と共有の event（TASK-319）。門の上限の見張りのスレッドと共有する。
         #[cfg(feature = "fault-injection")]
         gate: Arc<Mutex<GateInner>>,
@@ -4832,6 +5194,31 @@ mod imp {
         /// 参照を持つので、同じ番地の別のコマンドバッファに当たらない。製品のビルドには存在しない。
         #[cfg(test)]
         injected_errors: Mutex<Vec<(CommandBuffer, isize)>>,
+    }
+
+    /// 試験専用。描画先のテクスチャの作成を呼びに来た回数と、何回目を作れなかったことにするか。
+    #[cfg(all(test, feature = "graphics"))]
+    #[derive(Default)]
+    struct TargetCreationProbe {
+        /// 作成を呼びに来た回数の通算（差し込みで作らなかった回も数える）。
+        calls: AtomicU64,
+        /// 作れなかったことにする回。0 は差し込みなし。
+        fail_at: AtomicU64,
+    }
+
+    #[cfg(all(test, feature = "graphics"))]
+    impl TargetCreationProbe {
+        /// 回数を 1 つ増やし、この回を作れなかったことにするなら `true`。
+        fn fails_now(&self) -> bool {
+            let call = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
+            self.fail_at.load(Ordering::SeqCst) == call
+        }
+
+        /// 今から `nth` 回目（1 から）の作成を、作れなかったことにする。
+        fn fail_nth_from_now(&self, nth: u64) {
+            let call = self.calls.load(Ordering::SeqCst) + nth;
+            self.fail_at.store(call, Ordering::SeqCst);
+        }
     }
 
     /// 試験用の門の錠の中身。値の状態と、最初の `arm_gate` で作る共有の event。
@@ -5531,6 +5918,8 @@ mod imp {
                 commit_hold: Mutex::new(None),
                 #[cfg(test)]
                 native_allocation_calls: AtomicU64::new(0),
+                #[cfg(all(test, feature = "graphics"))]
+                target_creation: TargetCreationProbe::default(),
                 #[cfg(feature = "fault-injection")]
                 gate: Arc::new(Mutex::new(GateInner::default())),
                 #[cfg(test)]
@@ -7144,30 +7533,50 @@ mod imp {
             self.lock_targets().insert(texture)
         }
 
-        /// 2 次元・Private・mip 1・サンプル 1 のテクスチャを 1 つ作る。`create_offscreen_target*` が使う。
+        /// 照らし終えた内容の描画先を 1 つ作って表に入れ、`generation` の handle を返す。`create_offscreen_target*` が使う。
         ///
-        /// 幅と高さは呼び出し側が `offscreen_target_plan` で 1 以上・上限以下に照らした値。
+        /// Metal が作れなかった場合と識別子が尽きた場合は、その描画先のバイト数の `AllocationFailed`。
+        fn new_target(
+            &self,
+            generation: u64,
+            target: &MetalTarget,
+        ) -> Result<RenderTargetHandle, ContractError> {
+            let id = create_target(
+                target.requested_bytes(),
+                || self.new_target_texture(target),
+                |texture| self.insert_target(texture),
+            )?;
+            Ok(RenderTargetHandle::__backend_new(generation, id, self.id))
+        }
+
+        /// 2 次元・Private・mip 1・サンプル 1 のテクスチャを 1 つ作る。`new_target` だけが呼ぶ。
+        ///
+        /// 幅と高さは `CheckedTarget` の値（作る口が入力の計画で 1 以上・上限以下に照らした値）。
         /// `usize` に収まらない値と、Metal が作れなかった場合は `None`。
         fn new_target_texture(
             &self,
-            pixel_format: MTLPixelFormat,
-            width: u32,
-            height: u32,
-            usage: MTLTextureUsage,
+            target: &MetalTarget,
         ) -> Option<Retained<ProtocolObject<dyn MTLTexture>>> {
-            let width = usize::try_from(width).ok()?;
-            let height = usize::try_from(height).ok()?;
+            let width = usize::try_from(target.width()).ok()?;
+            let height = usize::try_from(target.height()).ok()?;
+            let &(pixel_format, usage) = target.format();
             let descriptor = MTLTextureDescriptor::new();
             descriptor.setTextureType(MTLTextureType::Type2D);
             descriptor.setPixelFormat(pixel_format);
-            // SAFETY: `setWidth` だけを呼ぶ。渡す幅は `offscreen_target_plan` を通した値で、1 以上・上限以下である。
+            // SAFETY: `setWidth` だけを呼ぶ。渡す幅は `CheckedTarget` の値で、フィールドは module `checked_target` の外から書けず、
+            // 作る口は入力の計画（`offscreen_target_plan`・`offscreen_pair_plan`）の後にだけ値を作るので、1 以上・上限以下である。
             // 記述子はこの関数の中だけで持つ。
             unsafe { descriptor.setWidth(width) };
-            // SAFETY: `setHeight` だけを呼ぶ。渡す高さは `offscreen_target_plan` を通した値で、1 以上・上限以下である。
+            // SAFETY: `setHeight` だけを呼ぶ。渡す高さは `CheckedTarget` の値で、フィールドは module `checked_target` の外から書けず、
+            // 作る口は入力の計画（`offscreen_target_plan`・`offscreen_pair_plan`）の後にだけ値を作るので、1 以上・上限以下である。
             // 記述子はこの関数の中だけで持つ。
             unsafe { descriptor.setHeight(height) };
             descriptor.setStorageMode(MTLStorageMode::Private);
             descriptor.setUsage(usage);
+            #[cfg(test)]
+            if self.target_creation.fails_now() {
+                return None;
+            }
             self.device.newTextureWithDescriptor(&descriptor)
         }
 
@@ -7183,6 +7592,28 @@ mod imp {
                 },
             )
         }
+    }
+
+    /// 照らし終えた描画先 1 つの内容。下位の形式は、Metal の画素の形式と用途。`new_target` はこの値だけを受ける。
+    #[cfg(feature = "graphics")]
+    type MetalTarget = CheckedTarget<(MTLPixelFormat, MTLTextureUsage)>;
+
+    /// 描画先の形式を Metal の画素の形式と用途に写す。写せない形式は `Unsupported`。
+    #[cfg(feature = "graphics")]
+    fn metal_target_format(
+        format: TargetFormat,
+        op: &'static str,
+    ) -> Result<(MTLPixelFormat, MTLTextureUsage), ContractError> {
+        Ok(match format {
+            TargetFormat::Color(color) => (
+                metal_color_format(color, op)?,
+                MTLTextureUsage::RenderTarget | MTLTextureUsage::ShaderRead,
+            ),
+            TargetFormat::Depth(depth) => (
+                metal_depth_format(depth, op)?,
+                MTLTextureUsage::RenderTarget,
+            ),
+        })
     }
 
     #[cfg(feature = "graphics")]
@@ -7389,8 +7820,10 @@ mod imp {
 
         /// 色の描画先（2 次元・Private・mip 1・サンプル 1。用途は RenderTarget と ShaderRead）を 1 つ作る。
         ///
+        /// ロストの後は、幅・高さを照らす前に、呼んだ時点の世代を載せた `DeviceLost`。
         /// 幅・高さが 0 または `limits().max_texture_size` 超えは、Metal を呼ぶ前に `InvalidArgument`。
-        /// 未知の形式は `Unsupported`。Metal が作れなかった場合と識別子が尽きた場合は `AllocationFailed`。
+        /// 未知の形式は `Unsupported`。Metal が作れなかった場合と識別子が尽きた場合は、
+        /// 形式の 1 画素のバイト数 × 幅 × 高さを載せた `AllocationFailed`。失敗したときは描画先の表に項目を残さない。
         fn create_offscreen_target(
             &self,
             width: u32,
@@ -7398,29 +7831,23 @@ mod imp {
             format: PixelFormat,
         ) -> Result<RenderTargetHandle, ContractError> {
             let op = "create_offscreen_target";
-            let generation = self.drive_and_generation();
-            let (color_bytes, _) =
-                offscreen_target_plan(width, height, self.limits.max_texture_size, format, None)?;
-            let pixel_format = metal_color_format(format, op)?;
-            let failed = || ContractError::AllocationFailed {
-                requested_bytes: color_bytes,
-            };
-            let texture = self
-                .new_target_texture(
-                    pixel_format,
-                    width,
-                    height,
-                    MTLTextureUsage::RenderTarget | MTLTextureUsage::ShaderRead,
-                )
-                .ok_or_else(failed)?;
-            let id = self.insert_target(texture).ok_or_else(failed)?;
-            Ok(RenderTargetHandle::__backend_new(generation, id, self.id))
+            let max = self.limits.max_texture_size;
+            let (generation, color) = offscreen_target_request(
+                || self.check_not_lost(),
+                || self.drive_and_generation(),
+                || {
+                    MetalTarget::color((width, height), max, format, |format| {
+                        metal_target_format(format, op)
+                    })
+                },
+            )?;
+            self.new_target(generation, &color)
         }
 
-        /// 色と深度（Private・RenderTarget）の描画先の組を作る。色は `create_offscreen_target` で作る。
+        /// 色と深度（Private・RenderTarget）の描画先の組を作る。色は `create_offscreen_target` と同じ形で、2 つの handle の世代は同じ。
         ///
-        /// 大きさと形式は、どちらの Metal の呼び出しよりも前に照らす。深度の作成に失敗したら、
-        /// 色を表から外してからエラーを返す。
+        /// ロスト・大きさ・形式は、どちらの Metal の呼び出しよりも前に照らす。順と値は `create_offscreen_target` と同じ。
+        /// 深度の作成に失敗したら、色を表から外してから、深度の形式のバイト数の `AllocationFailed` を返す。
         fn create_offscreen_target_with_depth(
             &self,
             width: u32,
@@ -7429,36 +7856,23 @@ mod imp {
             depth: DepthConfig,
         ) -> Result<(RenderTargetHandle, RenderTargetHandle), ContractError> {
             let op = "create_offscreen_target_with_depth";
-            let (_, depth_bytes) = offscreen_target_plan(
-                width,
-                height,
-                self.limits.max_texture_size,
-                color_format,
-                Some(depth.format),
-            )?;
-            metal_color_format(color_format, op)?;
-            let depth_pixel_format = metal_depth_format(depth.format, op)?;
-            let depth_failed = || ContractError::AllocationFailed {
-                requested_bytes: depth_bytes.unwrap_or(0),
-            };
-            create_pair_or_release(
-                || GraphicsOps::create_offscreen_target(self, width, height, color_format),
-                |color| {
-                    let texture = self
-                        .new_target_texture(
-                            depth_pixel_format,
-                            width,
-                            height,
-                            MTLTextureUsage::RenderTarget,
-                        )
-                        .ok_or_else(depth_failed)?;
-                    let id = self.insert_target(texture).ok_or_else(depth_failed)?;
-                    Ok(RenderTargetHandle::__backend_new(
-                        color.__backend_generation(),
-                        id,
-                        self.id,
-                    ))
+            let max = self.limits.max_texture_size;
+            let (generation, (color, depth)) = offscreen_target_request(
+                || self.check_not_lost(),
+                || self.drive_and_generation(),
+                || {
+                    MetalTarget::color_and_depth(
+                        (width, height),
+                        max,
+                        color_format,
+                        depth.format,
+                        |format| metal_target_format(format, op),
+                    )
                 },
+            )?;
+            create_pair_or_release(
+                || self.new_target(generation, &color),
+                |_color| self.new_target(generation, &depth),
                 |color| {
                     let removed = self.lock_targets().remove(color.__backend_id());
                     drop(removed);
@@ -11876,6 +12290,7 @@ mod imp {
     #[cfg(all(test, feature = "graphics"))]
     mod offscreen_format_device_tests {
         use super::*;
+        use crate::backend_metal::offscreen_target_plan;
         use fandhe_silicon_core::graphics::{GraphicsOps, PixelFormat};
 
         fn new_graphics_device() -> MetalDevice {
@@ -11935,6 +12350,206 @@ mod imp {
         #[ignore = "touches the Metal device; run only in a dedicated device session"]
         fn rgba32float_target_is_rgba32float_with_sixteen_bytes_per_pixel() {
             check(PixelFormat::Rgba32Float, MTLPixelFormat::RGBA32Float, 16);
+        }
+    }
+
+    /// 描画先の作成の 2 つの口の、Metal の呼び出しの前の拒否と、作れなかったときの値を、描画先の表と作成の回数と合わせて
+    /// 確かめる、device に触る試験専用の module（TASK-382 のポインタ）。実機の回でだけ流す。
+    #[cfg(all(test, feature = "graphics"))]
+    mod offscreen_check_device_tests {
+        use super::*;
+        use fandhe_silicon_core::graphics::{
+            CompareFunction, DepthConfig, DepthFormat, GraphicsOps, PixelFormat,
+        };
+
+        const FORMATS: [(PixelFormat, u64); 3] = [
+            (PixelFormat::Rgba8Unorm, 4),
+            (PixelFormat::Bgra8Unorm, 4),
+            (PixelFormat::Rgba32Float, 16),
+        ];
+
+        /// `Graphics` の device を、`max_texture_size` を指定して具体型で作る。
+        /// 上限は `MAX_TEXTURE_SIZE` 以下に限る（超える大きさは Metal に渡せない）。
+        fn new_graphics_device(max_texture_size: u32) -> MetalDevice {
+            assert!(max_texture_size <= MAX_TEXTURE_SIZE);
+            let device = MTLCreateSystemDefaultDevice().expect("default device");
+            let queue = device.newCommandQueue().expect("queue");
+            let mut created = MetalDevice::new(
+                __backend_next_device_id().expect("id"),
+                take_next(&NEXT_GENERATION).expect("generation"),
+                String::new(),
+                LimitsTable {
+                    max_buffer_bytes: 1 << 20,
+                    max_dispatch_dims: [u32::MAX; 3],
+                    max_texture_size,
+                },
+                device,
+                queue,
+            );
+            created.graphics_enabled = true;
+            created
+        }
+
+        fn depth_config() -> DepthConfig {
+            DepthConfig {
+                format: DepthFormat::Depth32Float,
+                clear_value: 1.0,
+                compare: CompareFunction::Less,
+                write_enabled: true,
+            }
+        }
+
+        /// 0 と、`max` を超える幅・高さ。両方が外れる組も含む。
+        fn rejected_sizes(max: u32) -> [(u32, u32); 6] {
+            let over = max + 1;
+            [(0, 1), (1, 0), (0, 0), (over, 1), (1, over), (0, over)]
+        }
+
+        /// (表にある描画先の数, 次に払い出す識別子, 作成を呼びに来た回数)。
+        fn state(device: &MetalDevice) -> (usize, u64, u64) {
+            let table = device.lock_targets();
+            (
+                table.map.len(),
+                table.next_id,
+                device.target_creation.calls.load(Ordering::SeqCst),
+            )
+        }
+
+        /// 2 つの口に同じ幅・高さ・形式を渡したときのエラー。`Ok` は試験の失敗。
+        fn errors(device: &MetalDevice, w: u32, h: u32, format: PixelFormat) -> [ContractError; 2] {
+            [
+                device
+                    .create_offscreen_target(w, h, format)
+                    .expect_err("color target"),
+                device
+                    .create_offscreen_target_with_depth(w, h, format, depth_config())
+                    .expect_err("color and depth targets"),
+            ]
+        }
+
+        /// 0 と上限超過は、3 つの形式と 2 つの口のどれでも `InvalidArgument` で、呼び直しても同じ値になり、Metal の作成を呼ばず、
+        /// 描画先の表も次の識別子も変えない。その後の作成は通る。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn zero_and_over_limit_sizes_are_rejected_before_the_metal_call() {
+            let device = new_graphics_device(MAX_TEXTURE_SIZE);
+            for (format, _) in FORMATS {
+                for (w, h) in rejected_sizes(MAX_TEXTURE_SIZE) {
+                    let first = errors(&device, w, h, format);
+                    for error in &first {
+                        assert!(
+                            matches!(error, ContractError::InvalidArgument(_)),
+                            "{w}x{h} {format:?}: {error:?}"
+                        );
+                    }
+                    assert_eq!(errors(&device, w, h, format), first);
+                }
+            }
+            assert_eq!(state(&device), (0, 1, 0));
+            let target = device
+                .create_offscreen_target(1, 1, PixelFormat::Rgba8Unorm)
+                .expect("create after the rejections");
+            assert_eq!(target.__backend_id(), 1);
+            assert_eq!(state(&device), (1, 2, 1));
+        }
+
+        /// 境界は device が持つ `max_texture_size` で決まる。上限を 8 にした device で、8×8 は通り、9 は拒む。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn the_boundary_is_the_limit_held_by_the_device() {
+            let device = new_graphics_device(8);
+            for (w, h) in rejected_sizes(8) {
+                for error in errors(&device, w, h, PixelFormat::Rgba8Unorm) {
+                    assert!(matches!(error, ContractError::InvalidArgument(_)));
+                }
+            }
+            assert_eq!(state(&device), (0, 1, 0));
+            device
+                .create_offscreen_target(8, 8, PixelFormat::Rgba8Unorm)
+                .expect("color target at the limit");
+            device
+                .create_offscreen_target_with_depth(8, 8, PixelFormat::Rgba8Unorm, depth_config())
+                .expect("color and depth targets at the limit");
+            assert_eq!(state(&device), (3, 4, 3));
+        }
+
+        /// 色のテクスチャが作れなかったことにすると、2 つの口とも、色の形式の 1 画素のバイト数 × 幅 × 高さの `AllocationFailed` で、
+        /// 表は変わらず、深度の作成は呼ばない。その後の作成は通る。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn an_injected_color_failure_reports_the_bytes_of_the_color_format() {
+            let (w, h) = (64, 32);
+            for (format, bytes_per_pixel) in FORMATS {
+                let device = new_graphics_device(MAX_TEXTURE_SIZE);
+                let failed = ContractError::AllocationFailed {
+                    requested_bytes: u64::from(w) * u64::from(h) * bytes_per_pixel,
+                };
+                device.target_creation.fail_nth_from_now(1);
+                assert_eq!(
+                    device
+                        .create_offscreen_target(w, h, format)
+                        .expect_err("color target"),
+                    failed
+                );
+                assert_eq!(state(&device), (0, 1, 1));
+                device.target_creation.fail_nth_from_now(1);
+                assert_eq!(
+                    device
+                        .create_offscreen_target_with_depth(w, h, format, depth_config())
+                        .expect_err("color and depth targets"),
+                    failed
+                );
+                assert_eq!(state(&device), (0, 1, 2));
+                device
+                    .create_offscreen_target(w, h, format)
+                    .expect("create after the failures");
+                assert_eq!(state(&device), (1, 2, 3));
+            }
+        }
+
+        /// 深度のテクスチャが作れなかったことにすると、色の形式によらず 4 × 幅 × 高さの `AllocationFailed` で、先に作った色は表に残らない。
+        /// 外した識別子は再び払い出さない。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn an_injected_depth_failure_reports_the_depth_bytes_and_removes_the_color() {
+            let (w, h) = (64, 32);
+            for (format, _) in FORMATS {
+                let device = new_graphics_device(MAX_TEXTURE_SIZE);
+                device.target_creation.fail_nth_from_now(2);
+                assert_eq!(
+                    device
+                        .create_offscreen_target_with_depth(w, h, format, depth_config())
+                        .expect_err("color and depth targets"),
+                    ContractError::AllocationFailed {
+                        requested_bytes: u64::from(w) * u64::from(h) * 4
+                    }
+                );
+                assert_eq!(state(&device), (0, 2, 2));
+                let (color, depth) = device
+                    .create_offscreen_target_with_depth(w, h, format, depth_config())
+                    .expect("create after the failure");
+                assert_eq!((color.__backend_id(), depth.__backend_id()), (2, 3));
+                assert_eq!(state(&device), (2, 4, 4));
+            }
+        }
+
+        /// ロストの後は、0 と上限超過の入力でも `InvalidArgument` ではなく、その時点の世代の `DeviceLost` を返し、表を変えない。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn rejected_sizes_are_device_lost_after_a_loss() {
+            let device = new_graphics_device(MAX_TEXTURE_SIZE);
+            let before = device.current_generation();
+            device
+                .enter_lost(DeviceLostReason::Unknown, "offscreen_check_device_tests")
+                .expect("enter the lost state");
+            let generation = device.current_generation();
+            assert_ne!(generation, before);
+            for (w, h) in rejected_sizes(MAX_TEXTURE_SIZE) {
+                for error in errors(&device, w, h, PixelFormat::Rgba8Unorm) {
+                    assert_eq!(error, ContractError::DeviceLost { generation });
+                }
+            }
+            assert_eq!(state(&device), (0, 1, 0));
         }
     }
 
