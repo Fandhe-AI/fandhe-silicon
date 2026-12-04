@@ -1,6 +1,6 @@
 # CUDA の背後実装の PTX の再現の測定（TASK-536）の所在と本リポの現状
 
-TASK-536 の作業のうち、CUDA C のカーネルを NVRTC で直接コンパイルした PTX が、作るたびに同じになるかを測る試験（1/2）の所在と、本リポで観測できる事実を置く。契約の `CudaC` の経路を通す測定（2/2）は本書の対象外。
+TASK-536 の作業のうち、CUDA C のカーネルを NVRTC で直接コンパイルした PTX が、作るたびに同じになるかを測る試験（1/2）と、契約の `CudaC` の経路（`create_pipeline`）で同じ CUDA C を繰り返し作って PTX の SHA-256 を比べる試験（2/2）の所在と、本リポで観測できる事実を置く。
 spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）。
 
 ## 記録の所在
@@ -11,7 +11,8 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 | 項目 | 事実 | 確かめ方 |
 | ---- | ---- | -------- |
-| 試験 | `crates/contract/src/cuda_ptx_reproduce_device_tests.rs`（契約の crate の単体試験のビルドの中の module） | 下の「試験（1/2）」 |
+| 試験（1/2） | `crates/contract/src/cuda_ptx_reproduce_device_tests.rs`（契約の crate の単体試験のビルドの中の module） | 下の「試験（1/2）」 |
+| 試験（2/2） | `crates/contract/src/backend_cuda.rs` の `cudac_reproduce_device_tests` module | 下の「契約の `CudaC` の経路の試験（2/2）」 |
 | カーネルのソースと NVRTC のオプション | `crates/contract/src/cuda_ptx_device_tests.rs` の GEMM・Relu・部分 Top-k の 3 つの CUDA C と `NVRTC_OPTIONS`。[cuda-ptx-run](cuda-ptx-run.md)。この module は `pub(super)` で共有し、ソースを複製しない | 同左 |
 | 有効になる条件 | 単体試験のビルドだけ。製品のビルドには入らない | `crates/contract/src/lib.rs` の `mod cuda_ptx_reproduce_device_tests` の `cfg` |
 
@@ -75,6 +76,40 @@ device の要る試験（`device`。`#[ignore = "requires a CUDA device"]`。NVR
 | `ptx samples total=<数>` | seed 付きの標本の合計 |
 | `ptx-reference entry=<入口名> seed=off identical=<true\|false>` | 参考の腕の演算ごとの判定 |
 
+## 契約の `CudaC` の経路の試験（2/2）
+
+`create_pipeline` が作った PTX は外から見えない（CUDA に `artifact_hooks` の実装は無い）。そこで `CudaDevice` に `#[cfg(test)]` の欄 `nvrtc_ptx_hashes` を 1 つ足した。`compile_with_nvrtc` が成功したときに、返す PTX のテキストの SHA-256 を返した順に積む（`nvrtc_calls` と同じく試験のビルドだけ）。戻り値と失敗の経路は変えておらず、製品のビルドには入らない。試験は欄が private なので `backend_cuda.rs` の中の module に置き、`native-blocking-wait`・`test-support` の feature の組で有効になる（3 演算のソースと `hex` は `cuda_ptx_device_tests` のものを使う）。
+
+契約の `CudaC` の経路は `--frandom-seed` を渡さず、オプションは `--gpu-architecture` の 1 つだけ。それは `compile_options_are_only_the_gpu_architecture`（device に触らない既存の試験）が照らす。
+
+| 項目 | 値 |
+| ---- | -- |
+| 演算 | 1/2 と同じ 3 つ（`CudaC` の入力で、束縛の slot は `gemm_main` が 6・`elementwise_relu_main` が 3・`topk_partial_main` が 5） |
+| device | 2 つを順に作る（前のものを落としてから次を作る）。同時には作らず、プロセスの並行もしない |
+| 生成の回数 | device ごと・演算ごとに 5 回。演算ごとに 10 個、3 演算で 30 個 |
+| 打ち切り | 本体を別のスレッドで流して 60 秒 |
+
+device の要る試験（`#[ignore = "requires a CUDA device"]`）:
+
+| 試験 | 照らす値 |
+| ---- | -------- |
+| `cuda_c_pipelines_are_created_through_nvrtc_each_time_and_their_ptx_hashes_are_printed` | 30 回の `create_pipeline` がすべて成功する。1 回ごとに積んだ SHA-256 が 1 つ増え、device ごとの最後に `nvrtc_calls` と積んだ数が生成の回数（15）と等しい（成果物を使い回さず毎回 NVRTC を通る）。SHA-256 が演算ごとに揃ったかは出力するだけで合否にしない |
+
+device に触らない試験（同じ module）:
+
+| 試験 | 照らす値 |
+| ---- | -------- |
+| `identical_is_true_only_for_a_non_empty_set_of_equal_hashes` | 揃いの判定は、空でなくすべて等しいときだけ真 |
+| `lines_use_the_contract_head_and_hold_no_path_or_name` | 行の書式と、頭が `ptx-contract` で 1/2 の `ptx entry=` の行と読み違えない |
+| `the_plan_is_two_devices_five_runs_and_ten_samples_per_operation` | 2 × 5 = 演算ごとに 10、合計 30 |
+
+標準出力へ出す行（パス・ホスト名・PID・device の名前や識別子は含めない）:
+
+| 行 | 内容 |
+| -- | ---- |
+| `ptx-contract entry=<入口名> sha256=<64 桁> device=<番号> run=<番号>` | 標本 1 つ |
+| `ptx-contract entry=<入口名> samples=<数> identical=<true\|false>` | 演算ごとの要約 |
+
 ## 流し方
 
 ```bash
@@ -82,6 +117,8 @@ cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wa
 ```
 
 子の役の試験は別に無いので、`--ignored` をまとめて流しても、子の役が単独で流れて素通りすることはない。親の試験を名指しするときは `--exact cuda_ptx_reproduce_device_tests::device::ptx_is_identical_across_serial_and_parallel_runs_with_a_seed` を付ける。環境変数 `FANDHE_PTX_REPRODUCE_ROLE` を外から与えて流すと、その試験は子の役で 3 行を出して終わる（試験の枠の判定ではない）。
+
+2/2 は `cuda_ptx_reproduce_device_tests` の代わりに `backend_cuda::cudac_reproduce_device_tests` を指して同じ形で流す。
 
 device に触らない試験は、feature の組を同じにして `--ignored` なしで流す。
 
@@ -96,3 +133,4 @@ cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wa
 | 段 | 内容 | Issue |
 | -- | ---- | ----- |
 | 1/2 | NVRTC を直接呼ぶ経路の再現の試験 | #5022・#5023 |
+| 2/2 | 契約の `CudaC` の経路の試験 | #5025 |

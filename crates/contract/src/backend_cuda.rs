@@ -66,7 +66,7 @@
 //! `None` で、`CudaC` の `create_pipeline` はライブラリが無ければ `Unsupported`、問合せの失敗は `BackendFailure` を返す（TASK-538）。
 //!
 //! `create_pipeline` は `Ptx` の入力を NVRTC に渡さず、テキストをそのままモジュールとして読み込む。`CudaC` の入力だけを
-//! device の NVRTC の呼び出し口 `compile_with_nvrtc` に渡し、試験のビルドの device はその呼び出し口に入った回数を持つ（TASK-804）。
+//! device の NVRTC の呼び出し口 `compile_with_nvrtc` に渡し、試験のビルドの device はその呼び出し口に入った回数と、成功して返した PTX の SHA-256 を持つ（TASK-804・TASK-536）。
 //!
 //! `dispatch_ex`（簡易版の `dispatch` を含む）は記録の時点に記録先・パイプライン・束縛のバッファ・slot・定数・共有メモリの合計を
 //! 照らして記録先に積み、束縛のポインタは投入の時に解決する。投入は記録したバッファの解放済みの確かめの後に、利用者のカーネルを
@@ -778,6 +778,8 @@ fn open_device_with(
             pipelines: Mutex::new(Pipelines::default()),
             #[cfg(test)]
             nvrtc_calls: AtomicU64::new(0),
+            #[cfg(test)]
+            nvrtc_ptx_hashes: Mutex::new(Vec::new()),
             #[cfg(test)]
             pipeline_driver_calls: AtomicU64::new(0),
             open: Arc::new(OpenEncoders::default()),
@@ -3005,6 +3007,9 @@ struct CudaDevice {
     /// `compile_with_nvrtc` に入った回数。試験のビルドだけで数える。
     #[cfg(test)]
     nvrtc_calls: AtomicU64,
+    /// `compile_with_nvrtc` が成功して返した PTX のテキストの SHA-256 を、返した順に積む。試験のビルドだけで持つ。
+    #[cfg(test)]
+    nvrtc_ptx_hashes: Mutex<Vec<[u8; 32]>>,
     /// `create_pipeline` が `bind_to_thread`・モジュールの読み込み・関数の取り出しを呼ぶ前に 1 ずつ足す回数。
     /// 試験のビルドだけで数える。
     #[cfg(test)]
@@ -3206,7 +3211,15 @@ impl CudaDevice {
         #[cfg(test)]
         self.nvrtc_calls.fetch_add(1, Ordering::SeqCst);
         nvrtc_version_gate(self.nvrtc_version)?;
-        compile_cuda_c(source, self.compute_capability)
+        let ptx = compile_cuda_c(source, self.compute_capability)?;
+        #[cfg(test)]
+        self.nvrtc_ptx_hashes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(fandhe_silicon_core::hash::sha256_bytes(
+                ptx.to_src().as_bytes(),
+            ));
+        Ok(ptx)
     }
 
     /// 投入済みの表の錠を取る。poison されていても中身を使う。
@@ -17265,5 +17278,177 @@ mod capability_list_device_tests {
             u64::try_from(total).expect("total_mem")
         );
         assert_eq!(limits.max_texture_size, 0);
+    }
+}
+
+/// 契約の `CudaC` の経路で同じ CUDA C を繰り返し作り、NVRTC が返した PTX の再現を測る試験（TASK-536）。
+/// 経路は `create_pipeline` で、PTX は外から見えないので、`compile_with_nvrtc` が試験のビルドだけで積む SHA-256 を読む。
+/// device の無い環境では流さない。
+#[cfg(all(test, feature = "native-blocking-wait", feature = "test-support"))]
+mod cudac_reproduce_device_tests {
+    use super::*;
+    use crate::cuda_ptx_device_tests::{
+        GEMM_ENTRY, GEMM_SOURCE, RELU_ENTRY, RELU_SOURCE, TOPK_ENTRY, TOPK_SOURCE, hex,
+    };
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    /// 試験の上限。2 つの device の作成と、30 回の NVRTC の呼び出しを含む。
+    const LIMIT: Duration = Duration::from_secs(60);
+    /// device の数。順に作り、前のものを落としてから次を作る。
+    const DEVICES: usize = 2;
+    /// device ごと・演算ごとの生成の回数。
+    const RUNS: usize = 5;
+    /// 演算ごとの標本の数。
+    const PER_OP: usize = DEVICES * RUNS;
+
+    const OPS: [(&str, &str, u32); 3] = [
+        (GEMM_ENTRY, GEMM_SOURCE, 6),
+        (RELU_ENTRY, RELU_SOURCE, 3),
+        (TOPK_ENTRY, TOPK_SOURCE, 5),
+    ];
+
+    /// `body` を別のスレッドで流し、`LIMIT` を過ぎたら失敗とする。`body` の panic はそのまま送り直す。
+    fn within(body: impl FnOnce() + Send + 'static) {
+        let (sender, receiver) = mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            body();
+            let _ = sender.send(());
+        });
+        match receiver.recv_timeout(LIMIT) {
+            Ok(()) => {
+                let _ = handle.join();
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                if let Err(payload) = handle.join() {
+                    std::panic::resume_unwind(payload);
+                }
+                panic!("the test body ended without reporting");
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                panic!("the test body did not end within {LIMIT:?}")
+            }
+        }
+    }
+
+    /// 標本 1 つの行。頭は `ptx-contract` で、1/2 の `ptx entry=` の行とは読み違えない。
+    fn sample_line(entry: &str, sha256: &[u8; 32], device: usize, run: usize) -> String {
+        format!(
+            "ptx-contract entry={entry} sha256={} device={device} run={run}",
+            hex(sha256)
+        )
+    }
+
+    /// 演算ごとの要約の行。
+    fn summary_line(entry: &str, shas: &[[u8; 32]]) -> String {
+        format!(
+            "ptx-contract entry={entry} samples={} identical={}",
+            shas.len(),
+            identical(shas)
+        )
+    }
+
+    /// 標本が 1 つ以上で、すべて同じか。
+    fn identical(shas: &[[u8; 32]]) -> bool {
+        shas.split_first()
+            .is_some_and(|(first, rest)| rest.iter().all(|s| s == first))
+    }
+
+    #[test]
+    fn identical_is_true_only_for_a_non_empty_set_of_equal_hashes() {
+        let a = [1u8; 32];
+        let b = [2u8; 32];
+        assert!(identical(&[a]));
+        assert!(identical(&[a, a, a]));
+        assert!(!identical(&[a, a, b]));
+        assert!(!identical(&[b, a]));
+        assert!(!identical(&[]));
+    }
+
+    #[test]
+    fn lines_use_the_contract_head_and_hold_no_path_or_name() {
+        let sha = [0xabu8; 32];
+        let l = sample_line("gemm_main", &sha, 1, 4);
+        assert_eq!(
+            l,
+            format!(
+                "ptx-contract entry=gemm_main sha256={} device=1 run=4",
+                "ab".repeat(32)
+            )
+        );
+        assert!(!l.contains("ptx entry="));
+        let s = summary_line("gemm_main", &[sha, sha]);
+        assert_eq!(s, "ptx-contract entry=gemm_main samples=2 identical=true");
+        assert!(summary_line("x", &[sha, [0u8; 32]]).ends_with("identical=false"));
+        assert!(!s.contains("ptx entry="));
+    }
+
+    #[test]
+    fn the_plan_is_two_devices_five_runs_and_ten_samples_per_operation() {
+        assert_eq!((DEVICES, RUNS, PER_OP, OPS.len() * PER_OP), (2, 5, 10, 30));
+    }
+
+    fn device() -> CudaDevice {
+        open_device(DeviceRequest {
+            backend: BACKEND,
+            profile: Profile::ComputeOnly,
+            ownership: DeviceOwnership::ProductIndependent,
+        })
+        .expect("CUDA device")
+    }
+
+    fn hashes(d: &CudaDevice) -> Vec<[u8; 32]> {
+        d.nvrtc_ptx_hashes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    // ART-36
+    /// 2 つの device を順に作り、device ごとに 3 演算を 5 回ずつ `CudaC` で作る（演算ごとに 10 個、計 30 個）。
+    /// 全部の生成が成功し、毎回 NVRTC を通って（呼び出しの回数と積んだ SHA-256 の数が生成の回数と等しく）、
+    /// SHA-256 が演算ごとに揃ったかは出力するだけで合否にしない。NVRTC に渡すオプションは `compile_options` の
+    /// 試験（`compile_options_are_only_the_gpu_architecture`）が `--gpu-architecture` だけと照らしている。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn cuda_c_pipelines_are_created_through_nvrtc_each_time_and_their_ptx_hashes_are_printed() {
+        within(|| {
+            let mut per_op: Vec<Vec<[u8; 32]>> = vec![Vec::new(); OPS.len()];
+            for device_index in 0..DEVICES {
+                let d = device();
+                let mut handles = Vec::new();
+                for run in 0..RUNS {
+                    for (op, (entry, source, slots)) in OPS.iter().enumerate() {
+                        let before = hashes(&d).len();
+                        let layout = BindingLayout::new((0..*slots).collect());
+                        let h = d
+                            .create_pipeline(
+                                PipelineInput::CudaC {
+                                    source,
+                                    entry_point: entry,
+                                },
+                                &layout,
+                            )
+                            .expect("cuda c pipeline");
+                        handles.push(h);
+                        let after = hashes(&d);
+                        assert_eq!(after.len(), before + 1, "{entry}");
+                        let sha = after[before];
+                        println!("{}", sample_line(entry, &sha, device_index, run));
+                        per_op[op].push(sha);
+                    }
+                }
+                let made = (RUNS * OPS.len()) as u64;
+                assert_eq!(d.nvrtc_calls.load(Ordering::SeqCst), made);
+                assert_eq!(hashes(&d).len() as u64, made);
+                // 作ったパイプラインは device と一緒に落とす（既存の試験と同じ）。
+                drop(handles);
+                drop(d);
+            }
+            for (op, (entry, _, _)) in OPS.iter().enumerate() {
+                assert_eq!(per_op[op].len(), PER_OP, "{entry}");
+                println!("{}", summary_line(entry, &per_op[op]));
+            }
+        });
     }
 }
