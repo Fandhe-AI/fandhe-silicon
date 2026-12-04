@@ -390,8 +390,107 @@ foreign-feature: input=<name> result=<created か rejected> nvrtc-calls=<差> dr
 
 確かめ方: `cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda::foreign_feature_device_tests` が `0 passed; 0 failed; 2 ignored` になる。
 
-## 段（6/7）
+## 完了の条件の確かめ（7/7）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-178。ポインタのみ）。
+
+時点のコミット: `c367659e`。`docs/spec` の gitlink は `7290a4bd0a2243adf858529c85b7fd03ab1a46e0`。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| (1) | 試験の宣言 | `c367659e` の `crates/contract/src/backend_cuda.rs` の `foreign_feature_device_tests` に `grep -c` を当てる | 出力 (1) |
+| (2) | 試験の名前 | `git grep -n` で 2 本の名前を 1 つずつ引く | 出力 (2) |
+| (3) | コードの所在 | `git grep -n -F` で宣言と呼び出しの行を引く | 出力 (3) |
+| (4) | device に触らない試験と unsafe の個数テスト | `cargo test -p fandhe-silicon-contract` の 2 つの実行 | 出力 (4) |
+| (5) | 依存と unsafe の差 | `1f961987^ c367659e` の差、`1f961987` の差の unsafe の行の数、`make deps-check` | 出力 (5) |
+| (6) | 製品の部の差 | `1f961987^ 1f961987` の差のファイル・行数・差の塊 | 出力 (6) |
+| (7) | CI | 6/7 のマージの後の main の push の run | 出力 (7) |
+
+`1f961987` は 6/7 の squash。(4) の `cargo test` と (5) の `make deps-check` は作業木で流した。
+
+出力 (1):
+
+```text
+$ git show c367659e:crates/contract/src/backend_cuda.rs | awk '/^mod foreign_feature_device_tests \{$/{f=1} f{print} f&&/^}$/{f=0}' | grep -c '^[[:space:]]*#\[test\]'
+2
+$ git show c367659e:crates/contract/src/backend_cuda.rs | awk '/^mod foreign_feature_device_tests \{$/{f=1} f{print} f&&/^}$/{f=0}' | grep -c '^[[:space:]]*#\[ignore'
+2
+```
+
+出力 (2):
+
+```text
+$ git grep -n "fn ptx_that_uses_a_feature_of_another_generation_is_not_created(" c367659e -- crates/contract/src/backend_cuda.rs
+c367659e:crates/contract/src/backend_cuda.rs:14629:    fn ptx_that_uses_a_feature_of_another_generation_is_not_created() {
+$ git grep -n "fn cuda_c_that_uses_a_feature_of_another_generation_is_not_created(" c367659e -- crates/contract/src/backend_cuda.rs
+c367659e:crates/contract/src/backend_cuda.rs:14671:    fn cuda_c_that_uses_a_feature_of_another_generation_is_not_created() {
+```
+
+出力 (3):
+
+```text
+$ git grep -n -F 'const FENCE: &str =' c367659e -- crates/contract/src/backend_cuda.rs
+c367659e:crates/contract/src/backend_cuda.rs:14498:    const FENCE: &str = "wgmma.fence.sync.aligned;";
+$ git grep -n -F 'const PLAIN: &str =' c367659e -- crates/contract/src/backend_cuda.rs
+c367659e:crates/contract/src/backend_cuda.rs:14500:    const PLAIN: &str = "membar.cta;";
+$ git grep -n -F 'foreign-feature: input={name} result={}' c367659e -- crates/contract/src/backend_cuda.rs
+c367659e:crates/contract/src/backend_cuda.rs:14594:            "foreign-feature: input={name} result={} nvrtc-calls={} driver-calls={} error={}",
+```
+
+出力 (4):
+
+```text
+$ cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda::foreign_feature_device_tests 2>&1 | grep -E '^test result:|\.\.\. ignored, requires a CUDA device$'
+test backend_cuda::foreign_feature_device_tests::cuda_c_that_uses_a_feature_of_another_generation_is_not_created ... ignored, requires a CUDA device
+test backend_cuda::foreign_feature_device_tests::ptx_that_uses_a_feature_of_another_generation_is_not_created ... ignored, requires a CUDA device
+test result: ok. 0 passed; 0 failed; 2 ignored; 0 measured; 214 filtered out; finished in 0.00s
+$ cargo test -p fandhe-silicon-contract --features backend-cuda --test backend_cuda_unsafe_count 2>&1 | grep -E '^test result:|\.\.\. ignored, requires a CUDA device$'
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+```
+
+出力 (5):
+
+```text
+$ git diff --stat 1f961987^ c367659e -- Cargo.lock deps-approved.toml Cargo.toml crates/core crates/contract/Cargo.toml
+$ git diff -U0 1f961987^ 1f961987 -- crates | grep '^[-+]' | grep -v -e '^--- ' -e '^+++ ' | grep -c 'unsafe' || true
+0
+$ make deps-check 2>&1 | tail -1
+[deps-check.sh] ok: all dependency requirements are pinned to =x.y.z and match deps-approved.toml
+```
+
+出力 (6):
+
+```text
+$ git diff --name-only 1f961987^ 1f961987 -- crates
+crates/contract/src/backend_cuda.rs
+$ git diff --numstat 1f961987^ 1f961987 -- crates | tr '\t' ' '
+208 0 crates/contract/src/backend_cuda.rs
+$ git diff -U0 1f961987^ 1f961987 -- crates/contract/src/backend_cuda.rs | grep -E '^(@@|.mod )' | cut -d' ' -f1-4
+@@ -14280,0 +14281,208 @@
++mod foreign_feature_device_tests {
+```
+
+出力 (7):
+
+```text
+$ gh run list --branch main --event push --commit c367659ed6479321fcdca0ff9d8375bc6a756f36 --workflow ci.yml --json databaseId --jq '.[].databaseId'
+47234654128
+$ gh run view 47234654128 --json conclusion,headSha,jobs --jq '.conclusion, .headSha, (.jobs[]|select(.name|test("^make (verify|deny)"))|"\(.name): \(.conclusion)")'
+success
+c367659ed6479321fcdca0ff9d8375bc6a756f36
+make verify (fmt + clippy + test): success
+make deny (cargo-deny): success
+make verify + build-profiles (macos-latest): success
+$ gh run view 47234654128 --json jobs --jq '.jobs[]|select(.name=="make verify (fmt + clippy + test)")|.databaseId'
+144710656434
+$ gh run view 47234654128 --job 144710656434 --log | grep -oE 'test backend_cuda::foreign_feature_device_tests::[a-z0-9_]+ \.\.\. (ok|ignored, requires a CUDA device)' | sort | uniq -c
+      6 test backend_cuda::foreign_feature_device_tests::cuda_c_that_uses_a_feature_of_another_generation_is_not_created ... ignored, requires a CUDA device
+      6 test backend_cuda::foreign_feature_device_tests::ptx_that_uses_a_feature_of_another_generation_is_not_created ... ignored, requires a CUDA device
+```
+
+## 段（6/7・7/7）
 
 | 段 | 内容 | Issue |
 | -- | ---- | ----- |
 | 6/7 | device が持たない機能を使う入力の生成の試験を ignore 付きで足す | #21546 |
+| 7/7 | 完了の条件の確かめ | #21557 |
