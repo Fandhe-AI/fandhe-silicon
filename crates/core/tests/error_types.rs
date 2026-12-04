@@ -1,6 +1,6 @@
 //! エラー・完了状態・理由の型を、別の crate から構築できることだけを確かめる最小の試験（TASK-269 の 2/8）。
 //!
-//! 拡張性（ERR-18）・フィールドの読み戻し（ERR-53）・`Debug` の書式（ERR-54）は後の段で確かめる。
+//! 拡張性・フィールドの読み戻し・`Debug` の書式は後の段で確かめる。
 
 use fandhe_silicon_core::capability::{BackendKind, CapabilityLevel, FeatureId};
 use fandhe_silicon_core::error::{

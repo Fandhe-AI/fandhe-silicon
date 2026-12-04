@@ -65,3 +65,5 @@ make public-api-check && make public-name-check && make public-api-webgpu-check 
 ## 関連
 
 storage texture の束縛のアクセスの値の型 `StorageTextureAccess` と、束縛の用途・シェーダーとの照合の純粋関数は `texture` モジュールにある（[storage-texture-access.md](storage-texture-access.md)、TASK-1944）。今の `BindingType` の変種は `Buffer` だけである。
+
+バッファの範囲・全体から `BufferBinding`・`BindingResource` を作る口は `memory` モジュールにある（[buffer-slice.md](buffer-slice.md)、TASK-311）。

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 上の層の crate（crates/upper）が、特別な裏口を持たないことを機械で確かめる検査
-# （spec TASK-15・BUILD-56・BUILD-57・BUILD-58・D-33 のポインタ。親 Issue #367 の 1/4・2/4）。
+# （spec TASK-15・D-33 のポインタ。親 Issue #367 の 1/4・2/4）。
 # 入れている検査は 4 つ（(1)(2) は 1/4、(3)(4) は 2/4）。
 #   (1) unsafe の不在: crate root の `#![forbid(unsafe_code)]` の宣言と、crate ディレクトリ配下の
 #       すべての .rs（src/・tests/・benches/・examples/・build.rs を含む）での `unsafe` の出現 0 件。

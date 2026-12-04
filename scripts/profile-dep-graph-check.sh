@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 契約の crate（fandhe-silicon-contract）をプロファイルごとの feature の組にしたときの依存グラフに、
-# 判定に使う crate 名が載っていないことを数えて確かめる（spec TASK-228・BUILD-1・BUILD-2、TASK-229・BUILD-3〜BUILD-5 のポインタ）。
+# 判定に使う crate 名が載っていないことを数えて確かめる（spec TASK-228・TASK-229 のポインタ）。
 # ComputeOnly（Metal）の組では objc2-metal だけを許す。
 # Graphics（Vulkan）の組では ash・libloading だけを許す。
 # Graphics と相互運用の組では ash・cudarc・libloading だけを許す。
@@ -58,7 +58,7 @@ if sys.version_info < (3, 8):
     sys.exit(2)
 
 # ==== 数え方の定義（数え方を変えるときはここだけを変える） ====
-# 名前の一覧の決定は private spec 側の記録に従う（TASK-228・BUILD-1・BUILD-2、TASK-229・BUILD-3・BUILD-4 のポインタのみ）。
+# 名前の一覧の決定は private spec 側の記録に従う（TASK-228・TASK-229 のポインタのみ）。
 # コマンドの組み立て・走査・判定はこのブロックの値から作るので、値はこのブロックの外に書かない。
 
 # 検査する crate（cargo の -p に渡す package 名）。

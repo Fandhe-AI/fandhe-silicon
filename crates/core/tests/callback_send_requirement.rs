@@ -1,4 +1,4 @@
-//! コールバックの `Send` 要求を `cfg` ごとに型検査で確かめる（BUILD-26・BUILD-27・BUILD-28。TASK-240 のポインタ）。
+//! コールバックの `Send` 要求を `cfg` ごとに型検査で確かめる（TASK-240 のポインタ）。
 //!
 //! 対象は `MemoryOps::download_async` と `CommandQueue::on_complete` の callback。
 //! - native: `Send` の関数は通る（この試験）。`Send` でない関数（`Rc` を捕まえる）が通らないことは、

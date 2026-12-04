@@ -1,4 +1,4 @@
-//! `graphics` の描画先の大きさの検査とバイト数の関数を、外の crate から境界の入力で確かめる公開テスト（TASK-374。TEX-8・TEX-9・TEX-10 のポインタ）。
+//! `graphics` の描画先の大きさの検査とバイト数の関数を、外の crate から境界の入力で確かめる公開テスト（TASK-374 のポインタ）。
 //! feature `graphics` の裏でだけ走る。
 
 use fandhe_silicon_core::capability::LimitsTable;

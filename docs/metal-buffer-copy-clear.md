@@ -213,9 +213,9 @@ test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; fini
 | ------ | --------------- | -------------- |
 | 「記録の操作の口（1/4）」の Vulkan の文と「今の値の補い（base 925c4f7）」「今の値の補い（base 5b71dda）」の「Vulkan は `Unsupported` を返す」 | Vulkan も `Unsupported` を返す → Vulkan の `copy_buffer_to_buffer`・`clear_buffer` は記録の時点に照らして記録先に積む（所在は [vulkan-copy-clear](vulkan-copy-clear.md)）。試験用の device は `Unsupported` を返す | `grep -n 'fn copy_buffer_to_buffer(\|fn clear_buffer(' crates/contract/src/backend_metal.rs crates/contract/src/backend_cuda.rs crates/contract/src/backend_vulkan.rs crates/core/src/stub_device.rs` |
 
-## 今の値の補い（base 1f797625）
+## 今の値の補い（base cf6b4b11）
 
-「記録の時点の照らす順」の表に順 0 のロストの行を足した。ほかの記録時点の表と既存の節は書き換えない。以下は base `1f797625` に対するこの変更の後の今の値。
+「記録の時点の照らす順」の表に順 0 のロストの行を足した。ほかの記録時点の表と既存の節は書き換えない。以下は base `cf6b4b11` に対するこの変更の後の今の値。
 
 ### 使用中の判定
 

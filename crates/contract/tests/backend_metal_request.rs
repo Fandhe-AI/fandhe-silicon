@@ -1,5 +1,5 @@
 //! Metal の背後実装の `DeviceProvider::request` が、device を作る前の検査で返す値の確認
-//! （TASK-158 のポインタ。DEV-67・DEV-68・DEV-206・DEV-210・DEV-211・TASK-265）。
+//! （TASK-158・TASK-265 のポインタ）。
 //!
 //! ここの試験は Metal の device に触らない。検査は device を作る前に済むため、既定の `cargo test` で流れる。
 //! macOS 以外ではこのファイルは 0 件になる。

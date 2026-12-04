@@ -1,4 +1,4 @@
-//! 試験用の device を `Box<dyn Device>` 越しに使い、プロファイル × 所有形態の組ごとに確かめる統合テスト（TASK-137。DEV-15・DEV-59・DEV-60・DEV-63・DEV-66 のポインタ）。
+//! 試験用の device を `Box<dyn Device>` 越しに使い、プロファイル × 所有形態の組ごとに確かめる統合テスト（TASK-137 のポインタ）。
 //!
 //! 組ごとに `#[test]` を 1 本置く。`Graphics` の 3 本は feature `graphics` の裏にあるので、
 //! `graphics` の有無で流れる本数が変わる。

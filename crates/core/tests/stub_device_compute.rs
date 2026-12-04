@@ -1,4 +1,4 @@
-//! feature `test-support` の裏の試験用の device の、プロファイル・所有形態ごとの `compute()` の答えを確かめる統合テスト（TASK-2956 の 1/3。DEV-59・DEV-60・DEV-164 のポインタ）。
+//! feature `test-support` の裏の試験用の device の、プロファイル・所有形態ごとの `compute()` の答えを確かめる統合テスト（TASK-2956 の 1/3 のポインタ）。
 //!
 //! 公開のパス（`fandhe_silicon_core::stub_device` と `device`・`execution`）だけを使う。
 //! `backend` は `BackendKind::Vulkan` に固定し、`Imported` は `NativeDeviceHandle::new(7u32)` を包む。
