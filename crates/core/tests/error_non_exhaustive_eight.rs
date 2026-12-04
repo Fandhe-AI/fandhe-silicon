@@ -121,11 +121,15 @@ fn eight_types_accept_wildcard_match() {
         UnsupportedReason::NoApi,
         UnsupportedReason::NotSupported,
         UnsupportedReason::UnknownFeature,
+        UnsupportedReason::ProvidedBySameGpu {
+            backend: BackendKind::Vulkan,
+        },
     ] {
         match v {
             UnsupportedReason::NoApi
             | UnsupportedReason::NotSupported
-            | UnsupportedReason::UnknownFeature => matched += 1,
+            | UnsupportedReason::UnknownFeature
+            | UnsupportedReason::ProvidedBySameGpu { .. } => matched += 1,
             _ => unreachable!("a value listed above fell into the wildcard"),
         }
     }
@@ -185,5 +189,5 @@ fn eight_types_accept_wildcard_match() {
     }
 
     // 15 + 4 + 5 + 2 + 3 + 2 + 8 + 6
-    assert_eq!(matched, 45);
+    assert_eq!(matched, 46);
 }

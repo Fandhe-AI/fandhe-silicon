@@ -82,6 +82,7 @@ mod tests {
 #[cfg(all(test, feature = "fault-injection"))]
 mod forced_tests {
     use super::UnavailableReason;
+    use fandhe_silicon_core::capability::BackendKind;
     use fandhe_silicon_core::error::UnsupportedReason;
 
     #[test]
@@ -91,6 +92,9 @@ mod forced_tests {
             UnavailableReason::CapabilityUnsupported(Some(UnsupportedReason::NoApi)),
             UnavailableReason::CapabilityUnsupported(Some(UnsupportedReason::NotSupported)),
             UnavailableReason::CapabilityUnsupported(Some(UnsupportedReason::UnknownFeature)),
+            UnavailableReason::CapabilityUnsupported(Some(UnsupportedReason::ProvidedBySameGpu {
+                backend: BackendKind::Vulkan,
+            })),
             UnavailableReason::CapabilityUnknown,
             UnavailableReason::OptInNotGiven,
             UnavailableReason::SemanticsNotPreservable,

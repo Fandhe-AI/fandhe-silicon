@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use fandhe_silicon_core::capability::{
-    Capabilities, CapabilityEvidence, CapabilityLevel, CapabilityQuery, FeatureId,
+    BackendKind, Capabilities, CapabilityEvidence, CapabilityLevel, CapabilityQuery, FeatureId,
 };
 use fandhe_silicon_core::capability_rule::{
     CapabilityRuleViolation, CapabilityTable, StepLog, check_query, check_query_ex,
@@ -32,10 +32,13 @@ const EVIDENCES: [CapabilityEvidence; 6] = [
     CapabilityEvidence::FieldRecord,
     CapabilityEvidence::PerformanceComparison,
 ];
-const REASONS: [UnsupportedReason; 3] = [
+const REASONS: [UnsupportedReason; 4] = [
     UnsupportedReason::NoApi,
     UnsupportedReason::NotSupported,
     UnsupportedReason::UnknownFeature,
+    UnsupportedReason::ProvidedBySameGpu {
+        backend: BackendKind::Vulkan,
+    },
 ];
 
 fn q(

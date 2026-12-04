@@ -6,7 +6,7 @@
 mod common;
 
 use common::Scripted;
-use fandhe_silicon_core::capability::CapabilityLevel;
+use fandhe_silicon_core::capability::{BackendKind, CapabilityLevel};
 use fandhe_silicon_core::error::{ContractError, UnsupportedReason};
 use fandhe_silicon_core::feature_key::FEATURE_SUBGROUP;
 use fandhe_silicon_exec::{
@@ -71,6 +71,9 @@ fn reasons_are_distinct() {
         UnavailableReason::CapabilityUnsupported(Some(UnsupportedReason::NoApi)),
         UnavailableReason::CapabilityUnsupported(Some(UnsupportedReason::NotSupported)),
         UnavailableReason::CapabilityUnsupported(Some(UnsupportedReason::UnknownFeature)),
+        UnavailableReason::CapabilityUnsupported(Some(UnsupportedReason::ProvidedBySameGpu {
+            backend: BackendKind::Vulkan,
+        })),
         UnavailableReason::CapabilityUnknown,
         UnavailableReason::OptInNotGiven,
         UnavailableReason::SemanticsNotPreservable,

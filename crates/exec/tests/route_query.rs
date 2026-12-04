@@ -6,7 +6,7 @@
 mod common;
 
 use common::Scripted;
-use fandhe_silicon_core::capability::{CapabilityLevel, CapabilityQuery};
+use fandhe_silicon_core::capability::{BackendKind, CapabilityLevel, CapabilityQuery};
 use fandhe_silicon_core::device::Device;
 use fandhe_silicon_core::error::{ContractError, UnsupportedReason};
 use fandhe_silicon_core::feature_key::{
@@ -209,6 +209,12 @@ fn unreachable_native_follows_opt_in_order() {
         q(Unsupported, Some(UnsupportedReason::NoApi)),
         q(Unsupported, Some(UnsupportedReason::NotSupported)),
         q(Unsupported, Some(UnsupportedReason::UnknownFeature)),
+        q(
+            Unsupported,
+            Some(UnsupportedReason::ProvidedBySameGpu {
+                backend: BackendKind::Vulkan,
+            }),
+        ),
         q(S0, None),
         q(S1, None),
     ];

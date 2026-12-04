@@ -184,3 +184,13 @@ TASK-269 の作業を進めるにあたり、記録の所在と本リポの現�
 | ------ | --------------- | -------------- |
 | 冒頭の表の「依存の承認」の行 | 記録は `crates/contract` の macOS 向けの 4 件だけ → 記録は `crates/contract` の 5 件（macOS 向けの `objc2` 系 4 件と、wasm32 以外向けの `cudarc` 1 件）。`fandhe-silicon-core` を `used_by` に持つ記録は 0 件のまま | `grep -c '^\[\[approval\]\]' deps-approved.toml`（5 が返る）、`grep -c '^used_by = .*fandhe-silicon-core' deps-approved.toml`（0 が返る） |
 | 「依存の承認の件数の現状」の節の `grep -c '^\[\[approval\]\]'` の行 | 4 が返る（4 件は `crates/contract` を `used_by` に持つ macOS 向けの `objc2` 系）→ 5 が返る（`objc2` 系 4 件に、wasm32 以外向けの `cudarc` の 1 件が加わった。5 件とも `used_by` は `fandhe-silicon-contract`） | `grep -c '^\[\[approval\]\]' deps-approved.toml`、`grep -c '^name = "objc2' deps-approved.toml`（4 が返る）、`grep -n -A3 '^name = "cudarc"' deps-approved.toml` |
+
+## 今の値の補い（base 1dcd7241）
+
+記録時点の表と既存の節は書き換えない。以下は base `1dcd7241` に非対応の理由の値 `ProvidedBySameGpu` を足した後の今の値（TASK-1227。[cuda-vulkan-external-memory-query](cuda-vulkan-external-memory-query.md)）。
+
+| 表の行 | 前の値 → 今の値 | 測ったコマンド |
+| ------ | --------------- | -------------- |
+| 「現状の形（2/8）」の `UnsupportedReason` の行 | `NoApi`・`NotSupported`・`UnknownFeature` の 3 値 → `ProvidedBySameGpu { backend: BackendKind }` を足した 4 値。`backend` は、その機能を受け持つ背後実装。導出と `#[non_exhaustive]` は同じ | `grep -n -A 40 'pub enum UnsupportedReason' crates/core/src/error.rs` |
+| 「現状の形（4/8）」の `UnsupportedReason` 3 値 | 3 値 → 4 値。`unsupported_reason_stays_non_exhaustive` が 4 値を並べる | `cargo test -p fandhe-silicon-core --test error_non_exhaustive` |
+| 「現状の形（2/8）」の「対応するテスト」 | `error_types.rs` に `unsupported_reasons_are_distinct`（`backend` だけが違う値を含めて、どの 2 つも等しくない）と `provided_by_same_gpu_backend_is_readable_from_a_copied_query`（`CapabilityQuery` を写しても `backend` を読める）を足した。`error.rs` の単体テストに、4 値の一覧を固定する `unsupported_reason_has_four_values` を足した | `cargo test -p fandhe-silicon-core --test error_types`・`cargo test -p fandhe-silicon-core --lib error` |

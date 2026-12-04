@@ -301,3 +301,13 @@ cargo check -p fandhe-silicon-exec --tests --features fault-injection --locked -
 | `--features fault-injection` | lib 92・`cpu_atomic_add` 5・`cpu_f16_fma` 4・`cpu_subgroup_sum` 6・`fault_injection_ports` 8・`length_host` 6・`length_limit` 4・`length_zero` 5・`opt_in_default` 9・`reasons_and_denormal` 4・`route_evidence_calls` 4・`route_query` 6・`unsupported_fields` 5 |
 | `--features native-blocking-wait` | lib 70・`cpu_atomic_add` 4・`cpu_f16_fma` 3・`cpu_subgroup_sum` 5・`device_operands` 4・`length_device` 4・`length_host` 6・`length_limit` 4・`length_zero` 5・`opt_in_default` 9・`reasons_and_denormal` 4・`route_evidence_calls` 3・`route_query` 6・`unsupported_fields` 5 |
 | `--all-features` | lib 93・`cpu_atomic_add` 5・`cpu_f16_fma` 4・`cpu_subgroup_sum` 6・`device_operands` 4・`fault_injection_ports` 8・`length_device` 4・`length_host` 6・`length_limit` 4・`length_zero` 5・`opt_in_default` 9・`reasons_and_denormal` 4・`route_evidence_calls` 4・`route_query` 6・`unsupported_fields` 5 |
+
+## 今の値の補い（base 1dcd7241）
+
+記録時点の表と既存の節は書き換えない。以下は base `1dcd7241` に非対応の理由の値 `ProvidedBySameGpu` を足した後の今の値（TASK-1227。[cuda-vulkan-external-memory-query](cuda-vulkan-external-memory-query.md)）。
+
+| 表の行 | 前の値 → 今の値 | 測ったコマンド |
+| ------ | --------------- | -------------- |
+| 「試験用の feature と `Native` を外す口（2/6）」の `select::forced_tests::forced_never_chooses_native` | 能力の値 11 通り・5720 件 → 12 通り・6240 件 | `cargo test -p fandhe-silicon-exec --features fault-injection --lib` |
+| 同じ節の `forced_reason_is_distinct` | `CapabilityUnsupported` の理由に `ProvidedBySameGpu` を足して照らす | 同上 |
+| 「3 つの口を公開のパスから使う試験と使い方（4/6）」の `override_reaches_route_choice` | `Unsupported`（理由 4 通り）→ 理由 5 通り | `cargo test -p fandhe-silicon-exec --features fault-injection --test fault_injection_ports` |

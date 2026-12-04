@@ -247,3 +247,12 @@ device の取得の口は、今は `crates/core/src/device.rs` の `DeviceProvid
 | ------ | --------------- | -------------- |
 | 冒頭の表の「背後実装の実装」の行の「`crates/contract`・`exec`・`upper`・`wasm/` には 0 件」と、「完了の条件の確かめ」の C3 の行の「`contract`・`exec`・`upper`・`wasm/` は 0 件」 | `contract`・`exec`・`upper`・`wasm/` は 0 件 → `crates/contract/src/backend_cuda.rs`（1534 行目 `impl Capabilities for CudaDevice`）と `crates/contract/src/backend_metal.rs`（2042 行目 `impl Capabilities for MetalDevice`）に 1 件ずつの計 2 件。`crates/exec` は `src/denormal_tests.rs`・`tests/common/mod.rs` の 2 件、`crates/upper` は `tests/common/mod.rs` の 1 件。`wasm/` は 0 件のまま | `git grep -n -E 'impl.* Capabilities for' -- crates wasm`（`crates/core/tests/` 以外の行） |
 | C3 の行の「`core` の `src/` に 2 件」 | 2 件（`CapabilityTable`・`FaultInjecting<D>`）→ `crates/core/src/` の行は 9 行。`capability_rule.rs`・`fault/decorator.rs` のほかに、`stub_device.rs`（1128 行目）、`texture_format_features.rs`（463 行目）、`texture_format_query_check.rs`（295・355・444 行目の 3 件に、86 行目の `///` の例の行）、`capability.rs`（158 行目の `///` の例の行）がある | `git grep -n -E 'impl.* Capabilities for' -- crates/core/src` |
+
+## 今の値の補い（base 1dcd7241）
+
+記録時点の表と既存の節は書き換えない。以下は base `1dcd7241` に非対応の理由の値 `ProvidedBySameGpu` を足した後の今の値（TASK-1227。[cuda-vulkan-external-memory-query](cuda-vulkan-external-memory-query.md)）。
+
+| 表の行 | 前の値 → 今の値 | 測ったコマンド |
+| ------ | --------------- | -------------- |
+| 「本リポの現状」の表の「非対応の理由」の行 | 3 値 → 4 値（`ProvidedBySameGpu { backend }` を足した）。`#[non_exhaustive]` は同じ | `grep -n -A 40 'pub enum UnsupportedReason' crates/core/src/error.rs` |
+| 戻り値の検査（`check_query`・`check_query_ex`） | 検査の関数は変えていない。`capability_rule_check.rs` の理由の一覧が 3 値 → 4 値 | `cargo test -p fandhe-silicon-core --features test-support --test capability_rule_check` |

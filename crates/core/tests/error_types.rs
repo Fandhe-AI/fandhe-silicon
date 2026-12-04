@@ -2,7 +2,7 @@
 //!
 //! 拡張性・フィールドの読み戻し・`Debug` の書式は後の段で確かめる。
 
-use fandhe_silicon_core::capability::{BackendKind, CapabilityLevel, FeatureId};
+use fandhe_silicon_core::capability::{BackendKind, CapabilityLevel, CapabilityQuery, FeatureId};
 use fandhe_silicon_core::error::{
     CompletionState, CompletionStateEx, ContractError, DeviceLostReason, IdentityMismatchReason,
     RetryPolicy, UnsupportedReason,
@@ -93,6 +93,9 @@ fn other_types_construct_and_clone() {
         UnsupportedReason::NoApi,
         UnsupportedReason::NotSupported,
         UnsupportedReason::UnknownFeature,
+        UnsupportedReason::ProvidedBySameGpu {
+            backend: BackendKind::Vulkan,
+        },
     ] {
         assert_eq!(v, v.clone());
     }
@@ -105,4 +108,49 @@ fn other_types_construct_and_clone() {
         assert_eq!(v, v.clone());
     }
     assert_ne!(CapabilityLevel::S0, CapabilityLevel::Unsupported);
+}
+
+/// `backend` だけが違う `ProvidedBySameGpu` を含めて、理由の値はどの 2 つも等しくない（TASK-1227 のポインタ）。
+#[test]
+fn unsupported_reasons_are_distinct() {
+    let provided = |backend| UnsupportedReason::ProvidedBySameGpu { backend };
+    let all = [
+        UnsupportedReason::NoApi,
+        UnsupportedReason::NotSupported,
+        UnsupportedReason::UnknownFeature,
+        provided(BackendKind::Metal),
+        provided(BackendKind::Vulkan),
+        provided(BackendKind::Cuda),
+        provided(BackendKind::Dx12Compute),
+    ];
+    for (i, a) in all.iter().enumerate() {
+        for (j, b) in all.iter().enumerate() {
+            assert_eq!(i == j, a == b, "{a:?} {b:?}");
+        }
+    }
+}
+
+/// 能力の問合せの値に入れて写しても、`ProvidedBySameGpu` の `backend` をそのまま読める（TASK-1227 のポインタ）。
+#[test]
+fn provided_by_same_gpu_backend_is_readable_from_a_copied_query() {
+    for backend in [
+        BackendKind::Metal,
+        BackendKind::Vulkan,
+        BackendKind::Cuda,
+        BackendKind::Dx12Compute,
+    ] {
+        let query = CapabilityQuery {
+            level: CapabilityLevel::Unsupported,
+            unsupported_reason: Some(UnsupportedReason::ProvidedBySameGpu { backend }),
+            evidence: None,
+        };
+        let copied = query;
+        assert_eq!(copied, query);
+        let Some(UnsupportedReason::ProvidedBySameGpu { backend: read }) =
+            copied.unsupported_reason
+        else {
+            panic!("unexpected reason: {copied:?}");
+        };
+        assert_eq!(read, backend);
+    }
 }

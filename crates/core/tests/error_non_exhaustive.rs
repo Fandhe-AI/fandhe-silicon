@@ -192,6 +192,7 @@ fn unsupported_reason_stays_non_exhaustive() {
             UnsupportedReason::NoApi => "NoApi",
             UnsupportedReason::NotSupported => "NotSupported",
             UnsupportedReason::UnknownFeature => "UnknownFeature",
+            UnsupportedReason::ProvidedBySameGpu { .. } => "ProvidedBySameGpu",
             _ => "other",
         }
     }
@@ -199,9 +200,20 @@ fn unsupported_reason_stays_non_exhaustive() {
         UnsupportedReason::NoApi,
         UnsupportedReason::NotSupported,
         UnsupportedReason::UnknownFeature,
+        UnsupportedReason::ProvidedBySameGpu {
+            backend: BackendKind::Vulkan,
+        },
     ]
     .into_iter()
     .map(label)
     .collect();
-    assert_eq!(labels, ["NoApi", "NotSupported", "UnknownFeature"]);
+    assert_eq!(
+        labels,
+        [
+            "NoApi",
+            "NotSupported",
+            "UnknownFeature",
+            "ProvidedBySameGpu"
+        ]
+    );
 }
