@@ -105,7 +105,7 @@ TRAIT_REAL="${ROOT_DIR}/crates/core/src/execution/submit.rs"
 
 # ---- 実物の合格 ----
 run_tool
-judge "real crate passes" 0 "o:ok: upper source scan passed" "o:record:" "o:global_state=0 env_fs=0" "o:table_fns=4" "o:contract_call_mismatch=0" "o:dispatch_ex=0" "o:failure_constructs=0" "o:scanned: file=src/lib.rs" "e:!violation" "!error:" "!${ROOT_DIR}"
+judge "real crate passes" 0 "o:ok: upper source scan passed" "o:record:" "o:global_state=0 env_fs=0" "o:table_fns=5" "o:contract_calls=3" "o:contract_call_mismatch=0" "o:dispatch_ex=0" "o:failure_constructs=0" "o:scanned: file=src/lib.rs" "e:!violation" "!error:" "!${ROOT_DIR}"
 REAL_OPS="$(grep -o 'contract_ops=[0-9]*' "${OUT_F}" | head -n 1 | cut -d= -f2)"
 
 # ---- 変異体（終了コード 1）----
@@ -177,6 +177,7 @@ CALL_MUTANTS=(
   'dispatch_ex in submit|src/device.rs|pub fn submit(|let _ = self.device.queue().dispatch_ex(p, b, g);|check=contract-call fn=submit op=dispatch_ex expected=0 found=1|o:dispatch_ex=1'
   'gpu_timing in finish|src/encoder.rs|pub fn finish(|let _ = q.gpu_timing(t);|check=contract-call fn=finish op=gpu_timing expected=0 found=1|o:contract_call_mismatch=1'
   'path call in create|src/device.rs|pub fn create_command_encoder(|let _ = CommandQueue::poll(q, t);|check=contract-call fn=create_command_encoder op=poll expected=0 found=1|o:contract_call_mismatch=1'
+  'extra dispatch_checked|src/pass.rs|pub fn dispatch_workgroups(|let _ = self.recording.device.queue().dispatch_checked(a);|check=contract-call fn=dispatch_workgroups op=dispatch_checked expected=1 found=2|o:contract_call_mismatch=1'
   'spaced call|src/encoder.rs|pub fn begin_compute_pass(|let _ = q . poll (t);|check=contract-call fn=begin_compute_pass op=poll expected=0 found=1|o:contract_call_mismatch=1'
 )
 FAIL_MUTANTS=(
@@ -189,6 +190,7 @@ FAIL_MUTANTS=(
   'assert_eq in begin|src/encoder.rs|pub fn begin_compute_pass(|assert_eq!(1, 1);|check=failure-construct fn=begin_compute_pass|word=assert_eq!'
   'debug_assert in create|src/device.rs|pub fn create_command_encoder(|debug_assert!(true);|check=failure-construct fn=create_command_encoder|word=debug_assert!'
   'unwrap in submit|src/device.rs|pub fn submit(|x.unwrap();|check=failure-construct fn=submit|word=.unwrap('
+  'Err in dispatch|src/pass.rs|pub fn dispatch_workgroups(|return Err(e);|check=failure-construct fn=dispatch_workgroups|word=Err('
   'expect in finish|src/encoder.rs|pub fn finish(|x.expect("x");|check=failure-construct fn=finish|word=.expect('
 )
 for row in "${CALL_MUTANTS[@]}" "${FAIL_MUTANTS[@]}"; do
@@ -211,6 +213,16 @@ if replace_once "${COPY}/src/device.rs" ".submit(buffer.into_contract()" ".send(
   judge "fn mutant submit renamed" 1 "e:violation: check=contract-call fn=submit op=submit expected=1 found=0" "e:FAILED:" "o:!ok:"
 else
   need_edit "fn mutant submit renamed"
+fi
+rm -rf "${COPY}"
+
+# 検査つきの dispatch を検査なしの dispatch へ差し替える（dispatch_checked が 0、dispatch_ex が 1）。
+fresh_copy "fm"
+if replace_once "${COPY}/src/pass.rs" ".dispatch_checked(" ".dispatch_ex("; then
+  run_tool --crate-dir "${COPY}"
+  judge "fn mutant dispatch_checked replaced" 1 "e:violation: check=contract-call fn=dispatch_workgroups op=dispatch_checked expected=1 found=0" "e:violation: check=contract-call fn=dispatch_workgroups op=dispatch_ex expected=0 found=1" "o:contract_call_mismatch=2" "o:dispatch_ex=1" "e:FAILED:" "o:!ok:"
+else
+  need_edit "fn mutant dispatch_checked replaced"
 fi
 rm -rf "${COPY}"
 
