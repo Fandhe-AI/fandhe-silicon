@@ -208,3 +208,40 @@ $ gh run view 46696568275 --job 142818098115 --log | grep -oE 'test [a-z_:]*(ext
 | ------ | --------------- | -------------- |
 | 「device に触らない試験」の `the_other_six_rows_keep_their_keys_and_rules` | 6 行 → `FEATURE_IMMEDIATES` を足した 7 行を照らし、試験の名前は `the_other_seven_rows_keep_their_keys_and_rules` | `grep -n 'fn the_other_seven_rows_keep_their_keys_and_rules' crates/contract/src/backend_cuda.rs` |
 | 同じ表の `the_other_rows_are_not_supported_below_7_5` と、「外部メモリの 3 機能の行（1/3）」の「`NoApi` のほかの表の 6 行」 | 6 行 → 7 行（7.5 より低い device で `Unsupported`・`NotSupported`・`RuntimeApi` を返すのは同じ） | `cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda::vulkan_only_feature_tests` |
+
+## 表示の時刻の行
+
+`cuda_capability_of` は、次の鍵にも、捕捉した compute capability と属性を読まずに答える。feature `graphics` の有無でも値は変わらない。
+
+| 鍵 | level | 理由 | 根拠 |
+| -- | ----- | ---- | ---- |
+| `FEATURE_VULKAN_GOOGLE_DISPLAY_TIMING` | `Unsupported` | `ProvidedBySameGpu { backend: BackendKind::Vulkan }` | なし |
+
+表の行は `CUDA_FEATURE_TABLE` の 1 行で、規則は `CudaRule::ProvidedByVulkan`、返す値は `PROVIDED_BY_VULKAN_QUERY`。外部メモリの 3 機能は `NoApi` のまま。
+理由の値 `ProvidedBySameGpu` は `crates/core/src/error.rs` の `UnsupportedReason` にある（[contract-error-types](contract-error-types.md)）。
+
+### 表示の時刻の試験
+
+| 試験 | 照らす値 |
+| ---- | -------- |
+| `vulkan_only_feature_tests::the_display_timing_key_has_the_only_provided_by_vulkan_row` | `CudaRule::ProvidedByVulkan` の行が 1 つで、鍵が `FEATURE_VULKAN_GOOGLE_DISPLAY_TIMING`。この鍵の行も 1 つ |
+| `vulkan_only_feature_tests::only_the_display_timing_key_is_provided_by_vulkan_for_every_snapshot` | 4 つの鍵の一覧（機能・downlevel・上限・テクスチャの形式）× compute capability 1.0・5.3・7.4・7.5・9.0・99.9 × 属性（不明・偽・真）で、`ProvidedBySameGpu` を返す鍵がこの 1 つだけで、値が上の表のとおり |
+| `vulkan_only_feature_device_tests::google_display_timing_is_provided_by_vulkan_over_the_device` | device の要る試験（`#[ignore = "requires a CUDA device"]`）。開いた device の `query_ex` が上の表のとおりで、`query` が `Unsupported`。`query:` の 1 行を標準出力に出す |
+
+### 表示の時刻の確かめ方
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda::vulkan_only_feature
+```
+
+`6 passed; 0 failed; 4 ignored` になる。
+
+## 今の値の補い（base 1dcd7241）
+
+記録時点の表と既存の節は書き換えない。以下は base `1dcd7241` に非対応の理由の値 `ProvidedBySameGpu` を足した後の今の値（TASK-1227。[contract-error-types](contract-error-types.md)）。
+
+| 表の行 | 前の値 → 今の値 | 測ったコマンド |
+| ------ | --------------- | -------------- |
+| 「所在」の device に触らない試験と device の要る試験 | 4 本・3 本 → 6 本・4 本 | `cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda::vulkan_only_feature` |
+| 「`NoApi` のほかの表の」で始まる行（`the_other_seven_rows_keep_their_keys_and_rules`・`the_other_rows_are_not_supported_below_7_5`） | `NoApi` のほかの 7 行 → `NoApi`・`ProvidedByVulkan` のほかの 7 行（鍵と規則は同じ） | `cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda::vulkan_only_feature_tests` |
+| device の要る試験の共通の関数 | `assert_no_api_over_the_device` → 理由を引数で受ける `assert_unsupported_over_the_device`。外部メモリの 3 本が照らす値は同じ | `grep -n 'fn assert_unsupported_over_the_device' crates/contract/src/backend_cuda.rs` |
