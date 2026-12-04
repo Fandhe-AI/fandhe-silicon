@@ -5746,8 +5746,7 @@ mod imp {
         /// 空の列（`InvalidArgument`）、`wait`（`Unsupported`）、記録先の所属（`InvalidArgument`）、
         /// 束縛のバッファの確かめ（`InvalidArgument`）。検査に当たると何も投入しない。
         /// コマンドバッファは 1 つで、記録のある記録先ごとに、記録の順に compute encoder と blit encoder を渡した順に積む（記録の無い記録先は開かない）。
-        /// `after` は照合だけで、追加の待ちは入れない。積む先は 1 つの queue で、同じバッファを使う投入どうしの読み書きの順は
-        /// Metal の資源の追跡（既定のまま）が守る。投入が印の順に終わることは前提にせず、使用中の判定はバッファごとに行う。
+        /// `after` は照合だけで、追加の待ちは入れない。投入が印の順に終わることは前提にせず、使用中の判定はバッファごとに行う。
         fn submit_many(
             &self,
             mut commands: Vec<CommandEncoder>,
@@ -12219,6 +12218,9 @@ mod imp {
             assert_eq!(device.test_pending_release_count(), 0);
         }
 
+        /// 使った投入が終わっていないバッファの読み書きを拒む文。
+        const IN_USE: &str = "buffer is in use by an unfinished submission";
+
         /// 試験専用。確定していないコマンドバッファの持ち主。落とすと必ず確定し、device の破棄の完了待ちが戻らなくなるのを避ける。
         struct Uncommitted(Vec<CommandBuffer>);
 
@@ -12278,10 +12280,12 @@ mod imp {
             let second_dst = buffer_with(&device, &[0xEE; LEN as usize]);
             let (uncommitted, first) =
                 finish_only_the_second_reader(&device, &src, &first_dst, &second_dst);
-            let r = device.upload(&src, 0, &[0xFF; LEN as usize]);
-            assert!(is_invalid(&r), "{r:?}");
-            let r = device.download_blocking(&src, 0, LEN);
-            assert!(matches!(r, Err(ContractError::InvalidArgument(_))), "{r:?}");
+            let in_use = ContractError::InvalidArgument(IN_USE.into());
+            assert_eq!(
+                device.upload(&src, 0, &[0xFF; LEN as usize]),
+                Err(in_use.clone())
+            );
+            assert_eq!(device.download_blocking(&src, 0, LEN), Err(in_use));
             assert_eq!(read_all(&device, &second_dst), ramp());
             drop(uncommitted);
             device.wait_blocking(first, None).expect("wait_blocking");
