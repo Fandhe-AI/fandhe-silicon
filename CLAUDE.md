@@ -54,7 +54,7 @@ fandhe-silicon/
 ├── docs/baseline-mps-arm.md  # 比較基準の MPS の腕の所在と、本リポの現状の事実・セルの計画と入力の詰め替え（1/3）・MPS の呼び出しと device の要る試験（2/3）・完了の条件の確かめ（3/3）（TASK-1011）
 ├── docs/upper-layer-check.md  # 上の層の検査の所在・出力の読み方・振る舞いと対応するテスト・確かめ方（TASK-15）
 ├── docs/upper-compute-path.md  # 上の層の device・queue・記録先・投入の印の型の所在・型ごとの動き・feature・確かめ方（TASK-2386）・device・queue・記録先・投入の印の型（1/5）・compute のパスの開始と終了（2/5）・バッファの包み（3/5）・試験用の device での試験（4/5）・完了の条件の確かめ（5/5）・パイプライン・束縛の組・dispatch（6/7）・今の値の補い（base 2f36d3d）・今の値の補い（base c956c96）
-├── docs/upper-source-check.md  # 上の層のソースの走査の所在と、本リポの現状の事実・環境変数・ファイルの読み取りとグローバルな状態の走査（1/4）・関数ごとの契約の呼び出しと失敗の構築の走査（2/4）・CI への組み込み（3/4）・完了の条件の確かめ（4/4）・`dispatch_workgroups` の行・段の表・今の値の補い（base f4b9d8f）（TASK-2387）
+├── docs/upper-source-check.md  # 上の層のソースの走査の所在と、本リポの現状の事実・環境変数・ファイルの読み取りとグローバルな状態の走査（1/4）・関数ごとの契約の呼び出しと失敗の構築の走査（2/4）・CI への組み込み（3/4）・完了の条件の確かめ（4/4）・`dispatch_workgroups` の行・同じ名前の定義が複数ある関数の行（5/5）・段の表・今の値の補い（base f4b9d8f）（TASK-2387）
 ├── docs/upper-layer-crate-check.md  # 上の層の crate の実物に当てた検査の記録の所在と、本リポの現状・unsafe と直接依存の記録（1/3）・単独のビルドと feature の木の記録（2/3）・完了の条件の確かめ（3/3）・今の値の補い（base 6a62700）・今の値の補い（base 2f36d3d）・今の値の補い（base c956c96）・今の値の補い（base f4b9d8f）・今の値の補い（base 1b5ab17）・今の値の補い（base 55fd9c1）（TASK-262）
 ├── docs/cross-layer-types.md  # 層をまたぐ型の受け渡しの試験の所在・層をまたぐ受け渡しの試験（1/2）・完了の条件の確かめ（2/2）・段の表・今の値の補い（base 2f36d3d）・今の値の補い（base c956c96）（TASK-260）
 ├── docs/upper-exec-same-device.md  # 上の層と下-2 を 1 つの device で通す試験の所在・上の層と下-2 を 1 つの device で通す試験（1/3）・上の層の検査を新しい試験を含む構成に当てた記録（2/3）・完了の条件の確かめ（3/3）・段の表・今の値の補い（base c956c96）・今の値の補い（base f4b9d8f）・今の値の補い（base 904126a）・今の値の補い（base dbbb5c0）・今の値の補い（base 515bb19）・今の値の補い（base 8e4b99b）・今の値の補い（base 1b5ab17）・今の値の補い（base 55fd9c1）（TASK-261）
@@ -200,8 +200,9 @@ fandhe-silicon/
 ├── docs/metal-kernel-accept.md  # 実行時に受けるカーネルの受け付けの道具（measure の crate）と、契約の crate の単体試験の GEMM・GEMM→加算→Relu・バッチの積和と部分 Top-k の device の要る試験（TASK-485）の所在と、本リポの現状・一覧のファイルの形（1/6）・一覧の 1 行の受け付け（2/6）・起動の形と CPU の参照（3/6）・契約の crate の単体試験の所在（4/6）・device の要る試験（4/6）・3/6 の口の移しの補い・バッチの積和と部分 Top-k（5/6）・完了の条件の確かめ（6/6）
 ├── docs/metal-msl-options-run.md  # 数学モードと関数の精度を付けた MSL の受け付けと投入（TASK-486）の所在と、本リポの現状・数学モードと関数の精度を付けた入力で一覧の全入口を受け付けるコマンド（1/5）・4 つのカーネルの照らし（2/5）・数学モード Safe の MSL と metallib の 17 ケース（3/5）・定数と精度を付けた作成と投入（4/5）・完了の条件の確かめ（5/5）
 ├── docs/metal-pvrtc-create-check.md  # Metal の device で PVRTC の形式のテクスチャの作成を試みる試験の所在と、本リポの現状の事実・試験の振る舞い・確かめ（2/2）（TASK-1380）
-├── docs/metal-offscreen-target.md  # Metal の背後実装の描画先の作成（TASK-377）の所在と、本リポの現状の事実・描画先の作成と描画の口（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）
+├── docs/metal-offscreen-target.md  # Metal の背後実装の描画先の作成（TASK-377）の所在と、本リポの現状の事実・描画先の作成と描画の口（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）・今の値の補い（base 1f797625）
 ├── docs/metal-offscreen-target-formats.md  # Metal の背後実装の `Bgra8Unorm`・`Rgba32Float` の描画先の作成の試験（TASK-380）の所在と、本リポの現状の事実・`Bgra8Unorm`・`Rgba32Float` の描画先の作成の試験（1/2）・完了の条件の確かめ（2/2）
+├── docs/metal-render-pipeline.md  # Metal の背後実装の描画のパイプラインの作成（TASK-842）の所在と、本リポの現状の事実・描画のパイプラインの作成（1/6〜3/6）・段の表
 ├── docs/metal-capability-query.md  # Metal の背後実装の能力の問合せ（TASK-173）の所在と、本リポの現状の事実・能力の表と問合せ（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）・今の値の補い（base c5c2151）
 ├── docs/metal-family-answer.md  # Metal の背後実装の GPU family の問いの答えと能力の表の値（TASK-185）の所在と、本リポの現状の事実・問いの答えと能力の表の値（1/3）・答えを差し替えた device の試験（2/3）・完了の条件の確かめ（3/3）
 ├── docs/metal-poll-lost.md  # Metal の背後実装の模擬のロストの後の `poll`・`poll_ex` の試験（TASK-593）の所在と、本リポの現状の事実・模擬のロストの後の `poll`・`poll_ex` の device の要る試験（1/2）・完了の条件の確かめ（2/2）
@@ -251,6 +252,7 @@ fandhe-silicon/
 ├── docs/cuda-error-values.md  # CUDA の背後実装の能力の取得の失敗と確認済みの非対応の区別（TASK-560）の所在と、本リポの現状の事実・device の要る試験（3/4）・段
 ├── docs/cuda-dispatch-record.md  # CUDA の背後実装の dispatch の記録と投入（TASK-805）の所在と、本リポの現状の事実・記録の時点の照らしと投入の門（1/4）・カーネルの起動と仮引数の照らし（2/4）・device の要る試験（3/4）・完了の条件の確かめ（4/4）・今の値の補い（base e57d795）
 ├── docs/cuda-dispatch-check.md  # CUDA の背後実装の dispatch の記録時の照らし（TASK-806）の所在と、本リポの現状の事実・dispatch_dims の 0 と上限の照らし（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）・今の値の補い（base e57d795）
+├── docs/cuda-dispatch-handle-check.md  # CUDA の背後実装の dispatch に渡すハンドルの拒否の試験（TASK-456）の所在と、本リポの現状の事実・device の要る試験（2/4・3/4）・段
 ├── docs/cuda-device-lost.md  # CUDA の背後実装の模擬のロストの後の操作の拒否と作り直し（TASK-188）の所在と、本リポの現状の事実・ロストの後の操作の拒否（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）・device の要る試験の強め（4/5）・完了の条件の確かめ（5/5）・今の値の補い（base 931ba492）
 ├── docs/cuda-lost-pipeline.md  # CUDA の背後実装の模擬のロストの後のパイプラインの生成とロストの理由（TASK-561）の所在と、本リポの現状の事実・ロストの後のパイプラインの生成と device の要る試験（1/2）・完了の条件の確かめ（2/2）
 ├── docs/cuda-sticky-error.md  # CUDA の背後実装の sticky error を受けたときのロストへの移し（TASK-194）の所在と、本リポの現状の事実・sticky error の判定とロストへの移し（1/2）・完了の条件の確かめ（2/2）

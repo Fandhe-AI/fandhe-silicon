@@ -13255,6 +13255,285 @@ mod dispatch_check_device_tests {
     }
 }
 
+/// dispatch に渡したバッファとパイプラインのハンドルの拒否の、CUDA の device に触る試験（TASK-456）。device の無い環境では流さない。
+///
+/// 別の device のハンドル・ロストの後のハンドル・表に無いバッファ・解放の後のバッファを `dispatch`・`dispatch_ex` に渡し、
+/// 記録先の記録と、取り違えれば変わる数え先の値が変わらないことを照らす。
+#[cfg(all(test, feature = "native-blocking-wait", feature = "fault-injection"))]
+mod dispatch_handle_device_tests {
+    use super::*;
+    use fandhe_silicon_core::fault::{HookFault, inject};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    /// 各試験の上限。
+    const LIMIT: Duration = Duration::from_secs(30);
+
+    /// 各スレッドが `out[0]` に 1 を足す。`out` の先頭の 1 語だけを使う。
+    const COUNT: &str =
+        "extern \"C\" __global__ void count(unsigned int* out) { atomicAdd(out, 1u); }";
+
+    /// 1 回の dispatch が数え先に足す数（`DIMS` のスレッドの数）。
+    const STEP: u32 = 4;
+
+    /// どの dispatch にも渡す `dispatch_dims`。
+    const DIMS: [u32; 3] = [STEP, 1, 1];
+
+    /// `body` を別のスレッドで流し、`LIMIT` を過ぎたら失敗とする。`body` の panic はそのまま送り直す。
+    fn within(body: impl FnOnce() + Send + 'static) {
+        let (sender, receiver) = mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            body();
+            let _ = sender.send(());
+        });
+        match receiver.recv_timeout(LIMIT) {
+            Ok(()) => {
+                let _ = handle.join();
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                if let Err(payload) = handle.join() {
+                    std::panic::resume_unwind(payload);
+                }
+                panic!("the test body ended without reporting");
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                panic!("the test body did not end within {LIMIT:?}")
+            }
+        }
+    }
+
+    fn device() -> CudaDevice {
+        open_device(DeviceRequest {
+            backend: BACKEND,
+            profile: Profile::ComputeOnly,
+            ownership: DeviceOwnership::ProductIndependent,
+        })
+        .expect("CUDA device")
+    }
+
+    fn usage() -> BufferUsage {
+        BufferUsage::STORAGE | BufferUsage::UPLOAD | BufferUsage::DOWNLOAD
+    }
+
+    /// `COUNT` のパイプライン。配置は slot 0 だけ。
+    fn count_pipeline(d: &CudaDevice) -> PipelineHandle {
+        d.create_pipeline(
+            PipelineInput::CudaC {
+                source: COUNT,
+                entry_point: "count",
+            },
+            &BindingLayout::new(vec![0]),
+        )
+        .expect("pipeline")
+    }
+
+    /// `value` で始まる 4 バイトの数え先。
+    fn counter(d: &CudaDevice, value: u32) -> BufferHandle {
+        let h = d.allocate(4, usage()).expect("allocate");
+        d.upload(&h, 0, &value.to_ne_bytes()).expect("upload");
+        h
+    }
+
+    fn read_count(d: &CudaDevice, h: &BufferHandle) -> u32 {
+        let bytes = d.download_blocking(h, 0, 4).expect("download");
+        u32::from_ne_bytes(bytes.try_into().expect("4 bytes"))
+    }
+
+    /// `h` と同じ世代・device・大きさ・用途で、識別子だけが `id` のハンドル。
+    fn with_id(h: &BufferHandle, id: u64) -> BufferHandle {
+        BufferHandle::__backend_new(
+            h.__backend_generation(),
+            id,
+            h.__backend_device_id(),
+            h.size(),
+            h.usage(),
+        )
+    }
+
+    /// 開いている記録先の記録の数。集合に無い記録先は `None`。
+    fn records_of(d: &CudaDevice, encoder: &CommandEncoder) -> Option<usize> {
+        d.open.lock().get(&encoder.__backend_id()).map(Vec::len)
+    }
+
+    /// `out` を slot 0 に渡す同じ dispatch を、`dispatch` と `dispatch_ex` で 1 回ずつ呼んだ結果。
+    fn dispatch_both(
+        d: &CudaDevice,
+        encoder: &mut CommandEncoder,
+        pipeline: &PipelineHandle,
+        out: &BufferHandle,
+    ) -> [Result<(), ContractError>; 2] {
+        let bindings = [Binding::new(0, out, 0)];
+        [
+            d.dispatch(encoder, pipeline, &bindings, DIMS),
+            d.dispatch_ex(encoder, pipeline, &bindings, &[], DIMS, [1, 1, 1], &[]),
+        ]
+    }
+
+    /// バッファを `free` し、stream を同期してから同じ大きさと用途で確保し直す。確保し直したバッファは、
+    /// 解放したバッファの実体（slot）を再利用の一覧から取り出したもので、識別子は違う。
+    fn free_and_reuse(d: &CudaDevice, freed: BufferHandle, value: u32) -> BufferHandle {
+        let id = freed.__backend_id();
+        let slot = d.test_slot_of(&freed).expect("slot");
+        d.free(freed);
+        d.stream.synchronize().expect("synchronize");
+        let reused = counter(d, value);
+        assert_eq!(d.test_slot_of(&reused), Some(slot));
+        assert_ne!(reused.__backend_id(), id);
+        reused
+    }
+
+    // BIND-24
+    /// 2 つの device の最初のバッファは識別子が同じで、最初のパイプラインも内部 id が同じ。別の device のバッファかパイプラインを渡す
+    /// `dispatch` と `dispatch_ex` は `DeviceMismatch` で、記録先の前の記録を変えない。投入の後に増えるのは、通った dispatch の数え先だけ。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn another_devices_handles_are_rejected_by_dispatch_and_the_same_ids_stay_intact() {
+        within(|| {
+            let d = device();
+            let other = device();
+            let own = counter(&d, 22);
+            let foreign = counter(&other, 11);
+            assert_eq!(foreign.__backend_id(), own.__backend_id());
+            assert_ne!(foreign.__backend_device_id(), own.__backend_device_id());
+            let own_pipeline = count_pipeline(&d);
+            let foreign_pipeline = count_pipeline(&other);
+            assert_eq!(foreign_pipeline.__backend_id(), own_pipeline.__backend_id());
+            let mut e = d.create_encoder();
+            d.dispatch(&mut e, &own_pipeline, &[Binding::new(0, &own, 0)], DIMS)
+                .expect("dispatch");
+            for (pipeline, out) in [
+                (&own_pipeline, &foreign),
+                (&foreign_pipeline, &own),
+                (&foreign_pipeline, &foreign),
+            ] {
+                assert_eq!(
+                    dispatch_both(&d, &mut e, pipeline, out),
+                    [
+                        Err(ContractError::DeviceMismatch),
+                        Err(ContractError::DeviceMismatch)
+                    ]
+                );
+                assert_eq!(records_of(&d, &e), Some(1));
+            }
+            d.submit(e, &[]).expect("submit");
+            assert_eq!(read_count(&d, &own), 22 + STEP);
+            assert_eq!(read_count(&other, &foreign), 11);
+        });
+    }
+
+    // BIND-54
+    /// 模擬のロストの後は、ロストの前に作ったハンドルを渡す `dispatch` と `dispatch_ex` が `DeviceLost` で、記録先の前の記録を変えない。
+    /// 別の device のハンドルは `DeviceMismatch` より先に、解放したバッファのハンドルは表の照らしより先に、`DeviceLost` になる。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn dispatch_after_a_loss_returns_device_lost_before_checking_the_handles() {
+        within(|| {
+            let d = device();
+            let other = device();
+            let own = counter(&d, 0);
+            let foreign = counter(&other, 11);
+            let own_pipeline = count_pipeline(&d);
+            let foreign_pipeline = count_pipeline(&other);
+            let freed = counter(&d, 0);
+            let stale = with_id(&freed, freed.__backend_id());
+            d.free(freed);
+            let mut e = d.create_encoder();
+            d.dispatch(&mut e, &own_pipeline, &[Binding::new(0, &own, 0)], DIMS)
+                .expect("dispatch");
+
+            inject(
+                d.fault_hooks(),
+                HookFault::DeviceLost(DeviceLostReason::Unknown),
+            )
+            .expect("loss");
+            let generation = d.generation();
+            assert!(generation > own.__backend_generation());
+            let lost = || Err(ContractError::DeviceLost { generation });
+            for (pipeline, out) in [
+                (&own_pipeline, &own),
+                (&own_pipeline, &foreign),
+                (&foreign_pipeline, &own),
+                (&own_pipeline, &stale),
+            ] {
+                assert_eq!(dispatch_both(&d, &mut e, pipeline, out), [lost(), lost()]);
+                assert_eq!(records_of(&d, &e), Some(1));
+            }
+            assert_eq!(read_count(&other, &foreign), 11);
+        });
+    }
+
+    // BIND-25
+    /// 払い出していない識別子のバッファと、`free` の前に写したハンドルを渡す `dispatch` と `dispatch_ex` は
+    /// `dispatch_ex: unknown buffer handle` で、記録先の前の記録を変えない。解放した実体を再利用したバッファの値も変わらない。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn unknown_and_freed_buffers_are_rejected_by_dispatch_before_recording() {
+        within(|| {
+            let d = device();
+            let p = count_pipeline(&d);
+            let out = counter(&d, 0);
+            let freed = counter(&d, 5);
+            let stale = with_id(&freed, freed.__backend_id());
+            let reused = free_and_reuse(&d, freed, 7);
+            let mut e = d.create_encoder();
+            d.dispatch(&mut e, &p, &[Binding::new(0, &out, 0)], DIMS)
+                .expect("dispatch");
+            for unknown in [&with_id(&out, 0), &with_id(&out, u64::MAX), &stale] {
+                for result in dispatch_both(&d, &mut e, &p, unknown) {
+                    assert_eq!(
+                        result,
+                        Err(ContractError::InvalidArgument(
+                            "dispatch_ex: unknown buffer handle".into()
+                        ))
+                    );
+                }
+                assert_eq!(records_of(&d, &e), Some(1));
+            }
+            d.submit(e, &[]).expect("submit");
+            assert_eq!(read_count(&d, &out), STEP);
+            assert_eq!(read_count(&d, &reused), 7);
+        });
+    }
+
+    // BIND-25
+    /// dispatch を記録した後に束縛したバッファを `free` し、解放した実体を別のバッファが再利用してから投入すると、`submit` は
+    /// slot を含む `InvalidArgument` で、同じ記録先の前の dispatch も積まず、投入の数も進まない。再利用したバッファの値は変わらず、
+    /// そのバッファを束縛し直した dispatch は通る。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn submit_rejects_a_bound_buffer_freed_and_reused_after_recording() {
+        within(|| {
+            let d = device();
+            let p = count_pipeline(&d);
+            let kept = counter(&d, 5);
+            let freed = counter(&d, 0);
+            let mut e = d.create_encoder();
+            for out in [&kept, &freed] {
+                d.dispatch(&mut e, &p, &[Binding::new(0, out, 0)], DIMS)
+                    .expect("dispatch");
+            }
+            let reused = free_and_reuse(&d, freed, 7);
+            let submitted = d.test_submitted_count();
+            assert_eq!(
+                d.submit(e, &[]).map(|_| ()),
+                Err(ContractError::InvalidArgument(
+                    "a bound buffer was freed before submit (binding slot 0)".into()
+                ))
+            );
+            assert_eq!(d.test_submitted_count(), submitted);
+            assert_eq!(read_count(&d, &kept), 5);
+            assert_eq!(read_count(&d, &reused), 7);
+
+            let mut again = d.create_encoder();
+            d.dispatch(&mut again, &p, &[Binding::new(0, &reused, 0)], DIMS)
+                .expect("dispatch");
+            d.submit(again, &[]).expect("submit");
+            assert_eq!(read_count(&d, &reused), 7 + STEP);
+            assert_eq!(read_count(&d, &kept), 5);
+        });
+    }
+}
+
 /// dispatch の slot・`offset`・定数の合計の上限の、CUDA の device に触る試験。拒んだ呼び出しが記録先の記録を変えないことを照らし、
 /// 通った記録は投入して結果を読む。device の無い環境では流さない（TASK-454）。
 #[cfg(all(test, feature = "native-blocking-wait"))]
