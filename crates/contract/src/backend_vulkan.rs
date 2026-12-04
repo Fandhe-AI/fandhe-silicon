@@ -2779,6 +2779,8 @@ fn open_device(req: &DeviceRequest) -> Result<VulkanDevice, ContractError> {
                 properties.limits.max_framebuffer_width,
                 properties.limits.max_framebuffer_height,
             ),
+            #[cfg(test)]
+            probe: Default::default(),
         },
         buffers: Mutex::new(Buffers::default()),
         submit: Mutex::new(QueueState {

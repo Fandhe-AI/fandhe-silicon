@@ -90,7 +90,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics --lib backend_vulkan::graphics
 ```
 
-`test result: ok. 19 passed; 0 failed; 0 ignored` の形で通る。device に触らない。
+`test result: ok. 22 passed; 0 failed; 6 ignored` の形で通る。流れる 22 本は device に触らず、次の表の 19 本と「device に触らない試験」の 3 本。6 本は「下位の呼び出しを読む試験」で、`--ignored` を付けたときだけ走る。
 
 | 試験 | 確かめること |
 | ---- | ------------ |
@@ -123,8 +123,63 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics --lib b
 
 `crates/contract/tests/backend_vulkan_device.rs` の `graphics_request_returns_a_device_with_feature_graphics`（`#[ignore = "requires a Vulkan device"]`）は、`Profile::Graphics` の device の `graphics()` が `Some` であることを確かめる。device が要るので `--ignored` を付けたときだけ走る。
 
+## device の要る試験（2/3）
+
+Vulkan の device に触る試験。どれも `#[ignore = "requires a Vulkan device"]` を付けていて、`--ignored` を付けたときだけ走る。
+
+### 公開の口からの試験
+
+`crates/contract/tests/backend_vulkan_offscreen_target.rs`（`required-features` は `backend-vulkan` と `graphics`）。
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `graphics_device_creates_a_target_owned_by_the_same_device` | `Profile::Graphics` の device の `graphics()` が `Some` で、`create_offscreen_target(1280, 720, Rgba8Unorm)` が `Ok` を返し、handle の device の識別子と世代が、同じ device の `allocate` の handle の値と等しい |
+| `graphics_device_creates_color_and_depth_targets_with_distinct_ids` | `create_offscreen_target_with_depth(1280, 720, Rgba8Unorm, ..)`（`Depth32Float`・`Less`・書き込み有効・消去の値 1.0）が `Ok((色, 深度))` を返し、識別子が違い、device の識別子と世代が等しい |
+| `compute_only_device_has_no_graphics_ops` | `Profile::ComputeOnly` の device の `graphics()` が `None` |
+
+### 下位の呼び出しを読む試験
+
+`crates/contract/src/backend_vulkan/graphics.rs` の `device_tests`。公開の操作を、具体型の device で呼ぶ。
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `a_color_target_is_an_rgba8_image_in_device_local_memory` | 問合せ・image・確保・結び付け・view を 1 回ずつ、この順に呼ぶ。image の作成に渡す形式は `R8G8B8A8_UNORM`、大きさは 1280 × 720、用途は上の表のもの。Vulkan が返した要る大きさは 1280 × 720 × 4 バイト以上で、その大きさを、`DEVICE_LOCAL` を持ち除く性質を持たない、ヒープに入る型から確保する。破棄は view・image・メモリの順 |
+| `a_depth_target_is_a_d32_sfloat_image_of_the_color_size` | 色と深度を両方問い合わせてから、色・深度の順に作る。深度の image の作成に渡す形式は `D32_SFLOAT` で、大きさは色と同じ 1280 × 720。片方ずつ破棄できる |
+| `a_failure_partway_releases_the_created_resources_and_the_device_keeps_creating` | image の作成・確保・結び付け・view の作成 × 色・深度 × 2 つの結果コードの 16 通りで 1 つの呼び出しを失敗させ、Vulkan が作り終えた分だけを 1 回ずつ解放し、表に何も残らない。同じ device で次の作成が通り、失敗した作成の識別子は使わない |
+| `buffers_and_targets_share_the_allocation_count_limit` | `maxMemoryAllocationCount` の控えを 2 に下げた device で、届いた後の描画先とバッファの確保が、下位の確保を呼ばずに `AllocationFailed`。1 つ空くと、深度つきの作成は色までを作り、深度で拒んで色を解放する。再利用の一覧のバッファは、足りないときに解放される |
+| `destroying_a_foreign_stale_or_released_handle_does_nothing` | 別の device・世代違い・識別子違い・破棄した後の handle の破棄は、下位の API を呼ばず、表も変えない |
+| `dropping_the_device_releases_the_remaining_targets` | 破棄しなかった描画先を、device の破棄の中で、作った順に view・image・メモリの順で 1 回ずつ解放する |
+| `after_a_simulated_loss_creation_is_rejected_and_earlier_targets_are_released`（feature `fault-injection` の下） | 模擬のロストの後の 2 つの作成は、下位の API を呼ばずに今の世代の `DeviceLost`。ロストの前に作った描画先は、`destroy_offscreen_target` と device の破棄のどちらでも 1 回ずつ解放される |
+
+- 呼び出しの順と渡した値は、試験のビルドだけにある控え（同じファイルの `probe`）から読む。公開の操作と device の破棄が使う下位の呼び出しの口 `device_calls` が、試験のビルドでは実物の `VulkanTargetCalls` を控える包みに入れる。失敗させる呼び出しだけは Vulkan を呼ばずに結果コードを返す。公開の面と製品のビルドには出ない
+- Vulkan には、作った image の形式と大きさを読み戻す呼び出しが無い。形式・大きさ・用途は 2 段で確かめる。device の要る試験は、下位の呼び出しの口の `create_image` に渡した内容（`TargetSpec`）を読む。その内容から `vkCreateImage` に渡す値を作る `image_create_info` の欄は、下の device に触らない試験が確かめる
+- 実効の版が 1.3 以上の device が要る。1.3 未満の device では描画先の作成が `Unsupported` で、`Profile::ComputeOnly` の試験のほかは落ちる
+- この試験は Vulkan の検証レイヤーを有効にしない。製品の instance も層を要求しないので、検証の報告を見るときは、Vulkan のローダの環境変数で層を足して流す
+
+### device に触らない試験
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `the_create_infos_describe_a_single_2d_image_and_its_whole_view` | `VulkanTargetCalls` が image と view の作成に渡す値（`image_create_info`・`view_create_info`）の欄が、「作る資源」の表のとおり。`pNext` と旗は空 |
+| `the_probe_notes_each_call_and_withholds_only_the_failed_one` | 上の控える包みが、呼び出しを順に中へ渡し、失敗させる呼び出しだけを渡さない |
+| `the_probe_numbers_a_reused_handle_as_the_later_target` | 破棄の後に同じ値の handle が返っても、上の控えが、後から作った描画先の番号と内容に付ける |
+
+どれも `backend_vulkan::graphics::tests` にある。上限の問合せと `image_create_info` は、種類・並べ方・旗を同じ定数（`IMAGE_TYPE`・`IMAGE_TILING`・`IMAGE_FLAGS`）から、形式・用途を同じ `TargetSpec` から取る。
+
+### 確かめ方（2/3）
+
+device に触らずに数だけ確かめる（`--ignored` は付けない）:
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics,fault-injection --lib backend_vulkan::graphics::device_tests
+cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics --test backend_vulkan_offscreen_target
+```
+
+前者は `7 ignored`（`fault-injection` が無いと 6）、後者は `3 ignored` の形で通る。
+
 ## 段
 
 | 段 | 内容 | Issue |
 | -- | ---- | ----- |
 | 1/3 | 描画先の作成と破棄と、device に触らない試験 | #4629・#4630 |
+| 2/3 | device の要る試験 | #4631・#4632・#4633 |
