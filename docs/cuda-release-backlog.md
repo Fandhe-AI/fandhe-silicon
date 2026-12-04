@@ -15,6 +15,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 解放の保留と門 | [cuda-fault-gate](cuda-fault-gate.md) | 同左 |
 | 再利用の一覧とゼロ化 | [cuda-buffer-pool](cuda-buffer-pool.md) | 同左 |
 | 試験 | `crates/contract/src/backend_cuda.rs` の `release_backlog_device_tests` | 下の「device の要る試験（1/3）」 |
+| 門で止めた投入の試験 | `crates/contract/src/backend_cuda.rs` の `release_backlog_device_tests` の末尾の 1 本 | 下の「門で止めた投入の device の要る試験（4/4）」 |
 
 ## device の要る試験（1/3）
 
@@ -167,6 +168,28 @@ $ gh run view 44618302645 --job 135892813656 --log | grep -oE 'test ([a-z_]+::)*
       2 test more_than_nine_unfinished_submissions_are_held_without_waiting ... ignored, requires a CUDA device
 ```
 
+## 門で止めた投入の device の要る試験（4/4）
+
+`crates/contract/src/backend_cuda.rs` の module `release_backlog_device_tests`（`#[cfg(all(test, feature = "fault-injection"))]`）に、試験を 1 本置く。門は `FaultHooks` の `arm_gate`・`open_gate`（[cuda-fault-gate](cuda-fault-gate.md)）。門は stream に積む host の関数で、投入ごとに 1 つ積まれ、積んだ門は同時に複数が生きられる。`open_gate` は仕込み済みの門と積んだ門を全部開ける。stream は順に流れるので、窓の先頭の門が閉じている間は後ろの投入も終わらない。host の関数は条件変数で待つだけで、この背後実装はスレッドを作らず、門の待ちには 500 ms の上限がある。crate の中の投入済みの表の件数も読む。本体は別のスレッドで流し、130 秒で打ち切る。
+
+| 試験 | 呼ぶ口 | 照らす値 |
+| ---- | ------ | -------- |
+| `the_backlog_reaches_eight_under_the_gate_over_ten_thousand_rounds_and_ends_at_zero` | 門の仕込み・0 埋めの記録と投入・`free` を 10,000 回くり返す。バッファは回ごとに別で、8 回分を窓の初めに確保する。印が 8 つたまるごとに門を開け、全部の印を `poll` で `Complete` まで待ち、最後の印にもう 1 回 `poll` を呼ぶ | どの門の仕込みも `Ok(())`。各回の後の `pending_release_count` は `Some` で 9 以下、投入済みの表の件数は 9 以下。印が 8 つたまった回の後はどちらも 8 で、窓の確保が済んでからそこまでは 250 ms より早い。門を開けるのは `Ok(())`、最後の `poll` は `Complete` で、その後の `pending_release_count` は `Some(0)`、投入済みの表の件数は 0。2 つの数の最大を `max_pending_release_count=`・`max_submissions=` の 1 行で標準出力に出し、どちらも 8。各回の初めの経過は 120 秒未満 |
+
+数えるのは `free` が保留したバッファだけで、解放の後にゼロ化の完了を待つバッファは数えない。窓の中は門が閉じていて完了する投入が無いので、保留は投入の数と同じ 8 になる。確保を窓の初めに済ませるのは、新しいバッファの `allocate` が stream の完了を待ち、門を閉じた後に呼ぶと門が開くまで戻らないから。
+
+| 項目 | 値 |
+| ---- | -- |
+| module | `release_backlog_device_tests` |
+| feature | `backend-cuda`・`fault-injection` |
+| `#[ignore]` | `requires a CUDA device` |
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-cuda,fault-injection --lib backend_cuda::release_backlog_device_tests
+```
+
+`ignored` と数えられるのは `backend_cuda::release_backlog_device_tests` の中の 3 件（1/3 の 2 本とこの 1 本）。`--features backend-cuda` だけのビルドには、この module が無い。
+
 ## 段
 
 | 段 | 内容 | Issue |
@@ -174,3 +197,4 @@ $ gh run view 44618302645 --job 135892813656 --log | grep -oE 'test ([a-z_]+::)*
 | 1/3 | 解放の保留の数とゼロ化の完了待ちの device の要る試験を ignore 付きで足す | #4463 |
 | 2/3 | 上限を超える負荷と回収の点の device の要る試験を ignore 付きで足す | #4464 |
 | 3/3 | 完了の条件の確かめ | #4465 |
+| 4/4 | 門で止めた投入の解放の保留の数と投入済みの表の件数の device の要る試験を ignore 付きで足す | #21559 |
