@@ -11883,8 +11883,7 @@ mod imp {
             FunctionConstant, FunctionConstantValue, MslFloatFunctions, MslMathMode,
         };
 
-        /// 段ごとの関数を 1 つずつ集めたソース。`plain_vertex`・`flipped_vertex`・`flat_fragment` は受けられる関数で、
-        /// 残りは受けられない場合と、Metal に答えを任せる場合に使う。
+        /// 受けられる頂点・フラグメントの関数と、種類の違う関数として渡す compute の関数。
         const SHADERS: &str = "#include <metal_stdlib>\n\
             using namespace metal;\n\
             vertex float4 plain_vertex(uint id [[vertex_id]], const device float4* points [[buffer(0)]],\n\
@@ -11895,13 +11894,32 @@ mod imp {
                 constant float4& scale [[buffer(1)]]) {\n\
                 return points[id].yxzw * scale;\n\
             }\n\
-            struct Attributes { float4 position [[attribute(0)]]; };\n\
-            vertex float4 attribute_vertex(Attributes in [[stage_in]]) { return in.position; }\n\
             fragment float4 flat_fragment() { return float4(1.0); }\n\
-            fragment uint4 integer_fragment() { return uint4(1); }\n\
-            struct TwoColors { float4 first [[color(0)]]; float4 second [[color(1)]]; };\n\
-            fragment TwoColors two_color_fragment() { return TwoColors{float4(1.0), float4(0.5)}; }\n\
             kernel void compute_entry(device uint* out [[buffer(0)]]) { out[0] = 1; }\n";
+
+        // 次の 3 つは 1 つの試験だけが使う。ほかの試験が巻き込まれないように、ソースを分ける。
+
+        /// 頂点の記述子から入力を受ける頂点関数。
+        const ATTRIBUTE_SHADER: &str = "#include <metal_stdlib>\n\
+            using namespace metal;\n\
+            struct Attributes { float4 position [[attribute(0)]]; };\n\
+            vertex float4 attribute_vertex(Attributes in [[stage_in]]) { return in.position; }\n";
+
+        /// 色の添え物 0 に整数を書くフラグメント関数。
+        const INTEGER_SHADER: &str = "#include <metal_stdlib>\n\
+            using namespace metal;\n\
+            fragment uint4 integer_fragment() { return uint4(1); }\n";
+
+        /// 色の添え物 0 と 1 に書くフラグメント関数。
+        const TWO_COLOR_SHADER: &str = "#include <metal_stdlib>\n\
+            using namespace metal;\n\
+            struct TwoColors { float4 first [[color(0)]]; float4 second [[color(1)]]; };\n\
+            fragment TwoColors two_color_fragment() {\n\
+                TwoColors out;\n\
+                out.first = float4(1.0);\n\
+                out.second = float4(0.5);\n\
+                return out;\n\
+            }\n";
 
         /// 必須の function constant（番号 3）を、頂点とフラグメントの両方の関数が使うソース。
         const CONSTANT_SHADERS: &str = "#include <metal_stdlib>\n\
@@ -11999,9 +12017,9 @@ mod imp {
 
         /// 作られるか、状態の作成で拒まれるかのどちらかで、表がその結果と合うことを照らす。
         /// どちらになったかは標準エラーに 1 行出す（値は決めない）。
-        fn assert_created_or_rejected(case: &str, fragment: &str) {
+        fn assert_created_or_rejected(case: &str, fragment: PipelineInput<'_>) {
             let device = new_graphics_device();
-            match create(&device, "plain_vertex", fragment) {
+            match device.create_render_pipeline(msl(SHADERS, "plain_vertex"), fragment, &layout()) {
                 Ok(pipeline) => {
                     eprintln!("{case}: created");
                     assert_entry(&device, &pipeline, None);
@@ -12213,7 +12231,11 @@ mod imp {
         fn vertex_function_with_stage_in_and_no_vertex_descriptor_is_rejected() {
             let device = new_graphics_device();
             assert_rejected(
-                create(&device, "attribute_vertex", "flat_fragment"),
+                device.create_render_pipeline(
+                    msl(ATTRIBUTE_SHADER, "attribute_vertex"),
+                    msl(SHADERS, "flat_fragment"),
+                    &layout(),
+                ),
                 "render-pipeline",
                 "pipeline state creation failed: ",
             );
@@ -12224,14 +12246,17 @@ mod imp {
         #[test]
         #[ignore = "touches the Metal device; run only in a dedicated device session"]
         fn fragment_function_with_an_integer_output_is_handled_without_abort() {
-            assert_created_or_rejected("integer output", "integer_fragment");
+            assert_created_or_rejected("integer output", msl(INTEGER_SHADER, "integer_fragment"));
         }
 
         /// 形式を設定していない色の添え物 1 にも書くフラグメント関数は、作られるか状態の作成で拒まれ、異常終了しない。
         #[test]
         #[ignore = "touches the Metal device; run only in a dedicated device session"]
         fn fragment_function_writing_color_1_is_handled_without_abort() {
-            assert_created_or_rejected("color(1) output", "two_color_fragment");
+            assert_created_or_rejected(
+                "color(1) output",
+                msl(TWO_COLOR_SHADER, "two_color_fragment"),
+            );
         }
 
         /// compute と描画のパイプラインは 1 つの源の番号を分け合い、それぞれの表にだけ入る。
