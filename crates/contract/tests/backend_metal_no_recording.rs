@@ -6,9 +6,10 @@
 //! 描画・イベント・完了ハンドラに当たる呼び出しがコード本体に現れたら落とす。
 //! ただし feature `fault-injection` の試験用の門の待ちを積む 1 行（`encode_gate_wait` の中）だけは除き、
 //! その行がコード本体にちょうど 1 つで、門の関数の中にあることを別の試験で照らす（TASK-319 のポインタ）。
-//! `contents()` 越しの `copy_nonoverlapping` による読み書きの 2 つの `// SAFETY:` は、最後に使った投入が
-//! 完了していることの確かめに根拠を置く。compute encoder へ設定する 3 つの `unsafe` ブロックの `// SAFETY:` は、
-//! 呼ぶメソッドごとに 1 つずつあり、CPU 側で確かめた前提の語句を保つ。関数の定数の設定の SAFETY
+//! `contents()` 越しの `copy_nonoverlapping` による読み書きの 2 つの `// SAFETY:` は、そのバッファを使った投入が
+//! すべて完了していることの確かめに根拠を置く。compute encoder へ設定する 3 つの `unsafe` ブロックと、blit encoder へ
+//! バッファ間のコピーを積む 1 つの `// SAFETY:` は、呼ぶメソッドごとに 1 つずつあり、CPU 側で確かめた前提の語句を保つ。
+//! バッファを渡す 2 つ（束縛の設定とコピー）は、CPU の読み書きと重ならない根拠の語句も保つ。関数の定数の設定の SAFETY
 //! （記録に関わらない `setConstantValue_type_atIndex` の呼び出し）は別に 1 つだけ数える。
 //! テクスチャの記述子を作る呼び出し（`texture2DDescriptorWithPixelFormat_width_height_mipmapped`）の SAFETY も別に 1 つだけ数える。
 //! `create_texture` の記述子へ大きさなどを渡す呼び出し（`texture_plan` の値を渡す）の SAFETY も別に 1 つだけ数える。
@@ -53,7 +54,7 @@ const GATE_WAIT_FN: &str = "fn encode_gate_wait(";
 const GATE_WAIT_CFG: &str = "#[cfg(feature = \"fault-injection\")]";
 
 /// `contents()` の 2 つの `// SAFETY:` が含んでいなければならない、根拠の語句。
-const SAFETY_RATIONALE: &[&str] = &["最後に使った投入", "完了していること", "表の錠"];
+const SAFETY_RATIONALE: &[&str] = &["使った投入がすべて完了していること", "表の錠"];
 
 /// 行頭（空白を除く）が `//`・`///`・`//!` の行を外した本体の各行を返す。
 fn code_lines() -> impl Iterator<Item = (usize, &'static str)> {
@@ -67,7 +68,7 @@ fn code_lines() -> impl Iterator<Item = (usize, &'static str)> {
 const FIX_HINT: &str = "If you are adding operations beyond dispatch and buffer copy/clear recording (or other encoders) to the Metal backend, \
 write the synchronization rationale of the `// SAFETY:` comments around `contents()` and of the encoder \
 setters in src/backend_metal.rs (and the module-level comment) first, then update the tables in this test. \
-Also revisit how `free` and `release_finished` hand buffers to the reuse pool (release only when the last \
+Also revisit how `free` and `release_finished` hand buffers to the reuse pool (release only when every \
 submission that used the buffer has finished).";
 
 #[test]
@@ -201,8 +202,18 @@ const COLOR_ATTACHMENT_SAFETY_RATIONALE: &[&str] = &[
 ];
 
 /// compute encoder へ設定する 3 つの呼び出しの印と、それぞれの `// SAFETY:` が含んでいなければならない語句。
+/// blit encoder へのコピーの印も同じ形で持つ。
 const ENCODER_SAFETY: &[(&str, &[&str])] = &[
-    ("setBuffer_offset_atIndex", &["Retained", "offset", "index"]),
+    (
+        "setBuffer_offset_atIndex",
+        &[
+            "Retained",
+            "offset",
+            "index",
+            "CPU は読み書きしない",
+            "使った投入がすべて完了していること",
+        ],
+    ),
     ("setBytes_length_atIndex", &["index", "長さ"]),
     ("setThreadgroupMemoryLength_atIndex", &["index", "長さ"]),
     (
@@ -212,6 +223,10 @@ const ENCODER_SAFETY: &[(&str, &[&str])] = &[
             "validate_buffer_range",
             "別のバッファ",
             "4 の倍数",
+            "CPU は読み書きせず",
+            "in_flight",
+            "check_not_in_use",
+            "使った投入がすべて完了していること",
         ],
     ),
 ];
@@ -438,6 +453,30 @@ fn backend_metal_dispatch_execution_gate_stays_closed_outside_unit_tests() {
             "if !DISPATCH_EXECUTION_ENABLED && records.iter().any(|group| !group.is_empty())"
         ),
         "commit_records must reject recorded dispatches while the gate is closed"
+    );
+}
+
+/// 投入は、投入済みの表と、使うバッファの使っている投入の組への登録を、コマンドバッファの確定より前に行う。
+#[test]
+fn backend_metal_submission_is_registered_before_the_commit() {
+    let code: Vec<&str> = code_lines().map(|(_, line)| line.trim()).collect();
+    let start = code
+        .iter()
+        .position(|line| line.starts_with("fn commit_records("))
+        .expect("commit_records");
+    let find = |from: usize, what: &str| {
+        from + code[from..]
+            .iter()
+            .position(|line| line.contains(what))
+            .unwrap_or_else(|| panic!("`{what}` is not found in or after commit_records"))
+    };
+    let pending = find(start, "subs.pending.insert(sequence,");
+    let uses = find(pending, ".add(sequence,");
+    let commit = find(start, "buffer.commit();");
+    let end = find(start, "Ok(SubmitToken::__backend_new(generation, sequence,");
+    assert!(
+        pending < uses && uses < commit && commit < end,
+        "register before commit: pending {pending}, uses {uses}, commit {commit}, end {end}\n{FIX_HINT}"
     );
 }
 
