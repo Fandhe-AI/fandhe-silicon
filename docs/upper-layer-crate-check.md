@@ -261,3 +261,15 @@ grep -nE 'run: make upper-layer-check|run: make test-upper-layer-check' .github/
 | ------ | --------------- | -------------- |
 | 「単独のビルドと feature の木の記録（2/3）」の測定の workspace の feature の木の行数（通常・build の辺、dev の辺を含む）・`measure_pkgs` | 1・2・3 → 2・3・4（`measure_contract_pkgs=1`・`measure_forbidden=0`、`measure/Cargo.lock` の `fandhe-silicon-contract` の package 1 は変わらない。`measure-metal-gemm-arm` が core の `test-support` を通常の依存で有効にし、`measure/Cargo.toml` の `members` に加わった） | `cargo tree --locked --offline --target all --manifest-path measure/Cargo.toml --workspace --all-features -e features,normal,build \| grep -cE 'test-support\|fault-injection'`（2 が返る）とその `-e features,normal,build,dev` 版（3 が返る）、`make upper-layer-check \| grep '^record:'` |
 | 完了の条件の確かめ（3/3）の 6 の行（`measure/` の値）と、各「今の値の補い」の `record:` の行 | `measure_pkgs=3 measure_contract_pkgs=1` → `measure_pkgs=4 measure_contract_pkgs=1`（ほかの欄は `rs_files=10 direct_deps=3 forbid=yes unsafe_total=0 chip_deps=0 chip_paths=0 other_deps=0 measure_forbidden=0` のまま） | `make upper-layer-check \| grep '^record:'` |
+
+## 今の値の補い（TASK-2386 の 7/7）
+
+記録時点の表と既存の節は書き換えない。以下は TASK-2386 の 7/7 の変更の上で観測した今の値（実行環境は GPU なしの Linux）。
+
+| 表の行 | 前の値 → 今の値 | 測ったコマンド |
+| ------ | --------------- | -------------- |
+| 「今の値の補い（base c956c96）」の git 管理下のファイルと `rs_files` | git 管理下のファイル 11 個、`.rs` 10 個（`src/` 5・`tests/` 5）、`rs_files=10` → 14 個、13 個（`src/` 7・`tests/` 6〔`tests/common/mod.rs` を含む〕）、`rs_files=13`。`src/bind_group.rs`・`src/pipeline.rs`・`tests/upper_compute_dispatch.rs` が加わった | `git ls-files crates/upper \| wc -l`、`find crates/upper -name '*.rs'`、`make upper-layer-check \| grep '^record:'` |
+| `#![forbid(unsafe_code)]` の行 | `crates/upper/src/lib.rs` の 9 行目 → 11 行目 | `grep -n 'forbid(unsafe_code)' crates/upper/src/lib.rs` |
+| 「今の値の補い（base 55fd9c1）」の `record:` の `measure_pkgs`・`measure_contract_pkgs` | 4・1 → 6・2（`direct_deps=3 forbid=yes unsafe_total=0 chip_deps=0 chip_paths=0 other_deps=0 measure_forbidden=0` のまま） | `make upper-layer-check \| grep '^record:'` |
+| 測定の workspace の feature の木の行数（通常・build の辺、dev の辺を含む） | 2・3 → 3・5（`measure/Cargo.lock` の `fandhe-silicon-contract` の package は 1 のまま） | `cargo tree --locked --offline --target all --manifest-path measure/Cargo.toml --workspace --all-features -e features,normal,build \| grep -cE 'test-support\|fault-injection'` とその `-e features,normal,build,dev` 版 |
+| `ci.yml` の行番号 | `run: make upper-layer-check` 270 行目・`run: make test-upper-layer-check` 344 行目 → 381 行目・467 行目 | `grep -n 'run: make upper-layer-check\|run: make test-upper-layer-check' .github/workflows/ci.yml` |
