@@ -5107,6 +5107,10 @@ mod imp {
     ) {
         for transfer in transfers {
             match transfer {
+                // 0 埋めの呼び出しは safe な関数だが、範囲と、CPU の読み書きとの重なりは、この背後実装が確かめる。前提はコピーと同じで、
+                // `buffer` は生きた `Retained`、`offset + size` は確保長以下、両方とも 4 の倍数で `size` は 0 でないことを記録の時点に
+                // 確かめた。`buffer` を使う投入が終わるまで CPU は読み書きせず、ゼロ化も再利用の一覧への回しもしない
+                // （`in_flight`・`check_not_in_use`・`free`・`release_finished` が守る）。
                 PreparedTransfer::Clear {
                     buffer,
                     offset,
@@ -6146,7 +6150,7 @@ mod imp {
         ///
         /// 順は、`after` の照合（別 device は `DeviceMismatch`、世代違いは `DeviceLost`）、
         /// 空の列（`InvalidArgument`）、`wait`（`Unsupported`）、記録先の所属（`InvalidArgument`）、
-        /// 束縛のバッファの確かめ（`InvalidArgument`）。検査に当たると何も投入しない。
+        /// 記録したバッファ（束縛、コピーの元と先、クリアの対象）の確かめ（`InvalidArgument`）。検査に当たると何も投入しない。
         /// コマンドバッファは 1 つで、記録のある記録先ごとに、記録の順に compute encoder と blit encoder を渡した順に積む（記録の無い記録先は開かない）。
         /// `after` は照合だけで、追加の待ちは入れない。投入が印の順に終わることは前提にせず、使用中の判定はバッファごとに行う。
         fn submit_many(
@@ -7637,7 +7641,7 @@ mod imp {
     impl MemoryOps for MetalDevice {
         /// 記録先にバッファ間のコピーを積む。投入が blit encoder に積む。
         ///
-        /// 照らす順は、記録先（この device の開いている表）・device・表と世代と大きさ・用途・範囲・整列・
+        /// 照らす順は、ロスト・記録先（この device の開いている表）・device・表と世代と大きさ・用途・範囲・整列・
         /// 同じバッファの拒否・長さ 0。長さ 0 は何も記録せず `Ok(())`。拒否は記録先・表・バッファを変えない。
         fn copy_buffer_to_buffer(
             &self,
@@ -7669,7 +7673,7 @@ mod imp {
 
         /// 記録先にバッファの 0 埋めを積む。投入が blit encoder に積む。
         ///
-        /// 照らす順は、記録先・device・表と世代と大きさ・用途（`UPLOAD`）・範囲・整列・長さ 0。
+        /// 照らす順は、ロスト・記録先・device・表と世代と大きさ・用途（`UPLOAD`）・範囲・整列・長さ 0。
         /// 長さ 0 は何も記録せず `Ok(())`。拒否は記録先・表・バッファを変えない。
         fn clear_buffer(
             &self,
@@ -13136,8 +13140,184 @@ mod imp {
             assert_eq!(device.test_pending_release_count(), 0);
         }
 
+        /// 束縛の値をその場で読んで書き換えるカーネル。前のコピー・クリアの結果が出力に出る。
+        const IN_PLACE_KERNEL: &str = "#include <metal_stdlib>\n\
+            using namespace metal;\n\
+            kernel void in_place(device uint* a [[buffer(0)]],\n\
+                                uint gid [[thread_position_in_grid]]) {\n\
+                a[gid] = a[gid] * 2 + 1;\n\
+            }\n";
+
         /// 使った投入が終わっていないバッファの読み書きを拒む文。
         const IN_USE: &str = "buffer is in use by an unfinished submission";
+
+        /// コピー・クリアの投入が終わるまで、コピーの元と先・クリアの対象の読み書きは `IN_USE` で拒まれる。
+        /// 完了の後は通り、拒まれた書き込みは内容に出ない。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn reads_and_writes_of_copy_and_clear_buffers_are_rejected_until_completion() {
+            let device = new_device();
+            let held = HeldCommits::new(&device);
+            let src = buffer_with(&device, &ramp());
+            let dst = buffer_with(&device, &[0xEE; LEN as usize]);
+            let cleared = buffer_with(&device, &[0xEE; LEN as usize]);
+            let mut enc = device.create_encoder();
+            device
+                .copy_buffer_to_buffer(&mut enc, &src, 0, &dst, 0, LEN)
+                .expect("copy");
+            device
+                .clear_buffer(&mut enc, &cleared, 0, 32)
+                .expect("clear");
+            let token = device.submit(enc, &[]).expect("submit");
+            let in_use = ContractError::InvalidArgument(IN_USE.into());
+            for (name, buffer) in [("src", &src), ("dst", &dst), ("cleared", &cleared)] {
+                assert_eq!(
+                    device.upload(buffer, 0, &[0xFF; LEN as usize]),
+                    Err(in_use.clone()),
+                    "{name}"
+                );
+                assert_eq!(
+                    device.download_blocking(buffer, 0, LEN),
+                    Err(in_use.clone()),
+                    "{name}"
+                );
+                type Downloads = Arc<Mutex<Vec<Result<Vec<u8>, ContractError>>>>;
+                let seen: Downloads = Arc::new(Mutex::new(Vec::new()));
+                let sink = Arc::clone(&seen);
+                device.download_async(
+                    buffer,
+                    0,
+                    LEN,
+                    Box::new(move |result| sink.lock().expect("lock").push(result)),
+                );
+                assert_eq!(*seen.lock().expect("lock"), [Err(in_use.clone())], "{name}");
+            }
+            held.release();
+            device.wait_blocking(token, None).expect("wait_blocking");
+            assert_eq!(read_all(&device, &src), ramp());
+            assert_eq!(read_all(&device, &dst), ramp());
+            let mut expected = vec![0xEE_u8; LEN as usize];
+            expected[..32].fill(0);
+            assert_eq!(read_all(&device, &cleared), expected);
+            for buffer in [&src, &dst, &cleared] {
+                device
+                    .upload(buffer, 0, &[0xAB; LEN as usize])
+                    .expect("upload");
+                assert_eq!(read_all(&device, buffer), vec![0xAB; LEN as usize]);
+            }
+        }
+
+        /// 同じ記録先でコピー・クリアの後に記録した dispatch は、写した値と 0 埋めの後の値を読む。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn a_dispatch_after_a_copy_and_a_clear_in_the_same_encoder_sees_their_results() {
+            let device = new_device();
+            let pipeline = device
+                .create_pipeline(
+                    PipelineInput::Msl {
+                        source: IN_PLACE_KERNEL,
+                        entry_point: "in_place",
+                    },
+                    &BindingLayout::new(vec![0]),
+                )
+                .expect("create_pipeline");
+            let words: Vec<u32> = (0..16).map(|i| i + 100).collect();
+            let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+            let src = buffer_with(&device, &bytes);
+            let dst = buffer_with(&device, &[0xEE; LEN as usize]);
+            let mut enc = device.create_encoder();
+            device
+                .copy_buffer_to_buffer(&mut enc, &src, 0, &dst, 0, LEN)
+                .expect("copy");
+            device.clear_buffer(&mut enc, &dst, 0, 16).expect("clear");
+            device
+                .dispatch(&mut enc, &pipeline, &[Binding::new(0, &dst, 0)], [16, 1, 1])
+                .expect("dispatch");
+            submit_and_wait(&device, enc);
+            let expected: Vec<u8> = words
+                .iter()
+                .enumerate()
+                .map(|(i, w)| if i < 4 { 0 } else { *w })
+                .flat_map(|w| (w * 2 + 1).to_le_bytes())
+                .collect();
+            assert_eq!(read_all(&device, &dst), expected);
+            assert_eq!(read_all(&device, &src), bytes);
+        }
+
+        /// コピー・クリアを含む 2 つの記録先を `submit_many` が渡した順に流す。印は 1 つで、通し番号は 1 つだけ進む。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn submit_many_runs_copies_and_clears_in_the_given_order() {
+            let device = new_device();
+            let src = buffer_with(&device, &ramp());
+            let mid = buffer_with(&device, &[0xEE; LEN as usize]);
+            let dst = buffer_with(&device, &[0xEE; LEN as usize]);
+            let mut first = device.create_encoder();
+            device
+                .copy_buffer_to_buffer(&mut first, &src, 0, &mid, 0, LEN)
+                .expect("copy");
+            let mut second = device.create_encoder();
+            device
+                .clear_buffer(&mut second, &mid, 0, 16)
+                .expect("clear");
+            device
+                .copy_buffer_to_buffer(&mut second, &mid, 0, &dst, 0, 48)
+                .expect("copy");
+            let before = device.lock_submissions().next_sequence;
+            let token = device
+                .submit_many(vec![first, second], &[], &[])
+                .expect("submit_many");
+            assert_eq!(device.lock_submissions().next_sequence, before + 1);
+            device.wait_blocking(token, None).expect("wait_blocking");
+            let mut expected_mid = ramp();
+            expected_mid[..16].fill(0);
+            assert_eq!(read_all(&device, &mid), expected_mid);
+            let mut expected_dst = expected_mid;
+            expected_dst[48..].fill(0xEE);
+            assert_eq!(read_all(&device, &dst), expected_dst);
+            assert_eq!(read_all(&device, &src), ramp());
+        }
+
+        /// `submit_many` の記録先のどちらかに解放済みのバッファが 1 件でもあると、全体が `InvalidArgument` で、
+        /// 何も流れず、通し番号も進まない。もう片方の記録先のバッファは使用中にならない。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn submit_many_with_one_freed_buffer_enqueues_nothing() {
+            for freed_first in [true, false] {
+                let device = new_device();
+                let src = buffer_with(&device, &ramp());
+                let dst = buffer_with(&device, &[0xEE; LEN as usize]);
+                let freed = buffer_with(&device, &[0xEE; LEN as usize]);
+                let mut alive = device.create_encoder();
+                device
+                    .copy_buffer_to_buffer(&mut alive, &src, 0, &dst, 0, LEN)
+                    .expect("copy");
+                let mut broken = device.create_encoder();
+                device
+                    .clear_buffer(&mut broken, &freed, 0, 16)
+                    .expect("clear");
+                device.free(freed);
+                let before = device.lock_submissions().next_sequence;
+                let commands = if freed_first {
+                    vec![broken, alive]
+                } else {
+                    vec![alive, broken]
+                };
+                let r = device.submit_many(commands, &[], &[]);
+                assert!(
+                    matches!(r, Err(ContractError::InvalidArgument(_))),
+                    "{freed_first}: {r:?}"
+                );
+                assert_eq!(device.lock_submissions().next_sequence, before);
+                assert_eq!(read_all(&device, &dst), vec![0xEE; LEN as usize]);
+                device
+                    .upload(&src, 0, &[0xAB; LEN as usize])
+                    .expect("upload");
+                device
+                    .upload(&dst, 0, &[0xAB; LEN as usize])
+                    .expect("upload");
+            }
+        }
 
         /// 試験専用。確定していないコマンドバッファの持ち主。落とすと必ず確定し、device の破棄の完了待ちが戻らなくなるのを避ける。
         struct Uncommitted(Vec<CommandBuffer>);

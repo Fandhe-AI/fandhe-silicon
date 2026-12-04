@@ -288,3 +288,4 @@ cargo test -p fandhe-silicon-contract --features backend-metal --lib -- --ignore
 
 - `contents()` 越しの読み書きの `unsafe` の同期の根拠と、`free` の保留・使用中のバッファの読み書きの拒否は、最後に使った投入 1 つではなく、そのバッファを使った投入が全部完了していることの確かめに置く。所在と試験は [metal-buffer-copy-clear](metal-buffer-copy-clear.md) の「使用中の判定」
 - 確かめ方: `grep -n 'fn in_use' crates/contract/src/backend_metal.rs`
+- 「今の値の補い（base 6e269d6b）」の `backend_metal_no_recording.rs` の試験の数は 9 → 12、`FORBIDDEN_WORDS` の語の数は 12 → 26。足した語は、使わない blit の操作（テクスチャ・テンソル・間接コマンド・カウンタ・fence など）の語。確かめ方: `grep -c '^#\[test\]' crates/contract/tests/backend_metal_no_recording.rs`、`sed -n '/^const FORBIDDEN_WORDS/,/^];/p' crates/contract/tests/backend_metal_no_recording.rs | grep -c '^    "'`
