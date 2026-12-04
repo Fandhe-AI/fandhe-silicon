@@ -425,20 +425,25 @@ fn create_raw_targets(
 
 /// 作成の前の照らしを全部行う。何も作らず、表も錠も触らない。
 ///
-/// 順は、`ensure_not_lost`、`plan_targets`、実効の版（1.3 未満は `Unsupported` で、問合せを呼ばない）、作る image の全部の上限。
-fn check_target_request(
-    calls: &impl TargetCalls,
+/// 順は、`ensure_not_lost`、`plan_targets`、実効の版（1.3 未満は `Unsupported` で、問合せを呼ばない）、
+/// 下位の呼び出しの有無（`calls` が `None` なら `DeviceUnavailable`）、作る image の全部の上限。
+fn check_target_request<'a, C: TargetCalls>(
+    calls: Option<&'a C>,
     context: &TargetContext,
     max_texture_size: u32,
     request: &TargetRequest,
     ensure_not_lost: impl FnOnce() -> Result<(), ContractError>,
-) -> Result<CheckedTargets, ContractError> {
+) -> Result<(&'a C, CheckedTargets), ContractError> {
     ensure_not_lost()?;
     let specs = plan_targets(request, max_texture_size)?;
     if !context.version_supported {
         return Err(unsupported(request.op));
     }
-    CheckedTargets::new(calls, context.max_framebuffer, specs)
+    let calls = calls.ok_or_else(|| {
+        ContractError::DeviceUnavailable(format!("{}: device is not open", request.op))
+    })?;
+    let checked = CheckedTargets::new(calls, context.max_framebuffer, specs)?;
+    Ok((calls, checked))
 }
 
 /// 識別子を払い出してから描画先を全部作り、全部を作れたときだけ表に入れて、作った順に識別子を返す。
@@ -650,11 +655,9 @@ impl VulkanDevice {
         &self,
         request: &TargetRequest,
     ) -> Result<Vec<RenderTargetHandle>, ContractError> {
-        let calls = self.target_calls().ok_or_else(|| {
-            ContractError::DeviceUnavailable(format!("{}: device is not open", request.op))
-        })?;
-        let checked = check_target_request(
-            &calls,
+        let calls = self.target_calls();
+        let (calls, checked) = check_target_request(
+            calls.as_ref(),
             &self.graphics,
             self.limits.max_texture_size,
             request,
@@ -672,7 +675,7 @@ impl VulkanDevice {
         let mut buffers = self.lock();
         let generation = self.current_generation();
         let ids = create_and_register(
-            &calls,
+            calls,
             memory,
             &checked,
             &mut buffers,
@@ -1501,27 +1504,34 @@ mod tests {
         );
         let invalid = TargetRequest { width: 0, ..valid };
         let lost = ContractError::DeviceLost { generation: 7 };
-        let check = |supported: bool, request: &TargetRequest, loss: Result<(), ContractError>| {
+        let check = |(open, supported): (bool, bool), request: &TargetRequest, loss| {
             let calls = recorder();
-            let error =
-                check_target_request(&calls, &context(supported), MAX, request, || loss).err();
+            let open = open.then_some(&calls);
+            let error = check_target_request(open, &context(supported), MAX, request, || loss)
+                .map(|_| ())
+                .err();
             (error, calls.log())
         };
 
         // 前の照らしに落ちるものが、後の照らしに落ちるものより先に返る。問合せは最後。
-        assert_eq!(
-            check(false, &invalid, Err(lost.clone())),
-            (Some(lost), vec![])
-        );
-        let (error, log) = check(false, &invalid, Ok(()));
-        assert!(matches!(error, Some(ContractError::InvalidArgument(_))));
+        for open in [false, true] {
+            assert_eq!(
+                check((open, false), &invalid, Err(lost.clone())),
+                (Some(lost.clone()), vec![])
+            );
+            let (error, log) = check((open, false), &invalid, Ok(()));
+            assert!(matches!(error, Some(ContractError::InvalidArgument(_))));
+            assert!(log.is_empty());
+            assert_eq!(
+                check((open, false), &valid, Ok(())),
+                (Some(unsupported(OP)), vec![])
+            );
+        }
+        let (error, log) = check((false, true), &valid, Ok(()));
+        assert!(matches!(error, Some(ContractError::DeviceUnavailable(_))));
         assert!(log.is_empty());
         assert_eq!(
-            check(false, &valid, Ok(())),
-            (Some(unsupported(OP)), vec![])
-        );
-        assert_eq!(
-            check(true, &valid, Ok(())),
+            check((true, true), &valid, Ok(())),
             (
                 None,
                 ["query color", "query depth"].map(String::from).to_vec()

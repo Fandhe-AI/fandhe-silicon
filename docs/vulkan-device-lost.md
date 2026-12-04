@@ -171,7 +171,7 @@ $ gh run view 46650881529 --job 142654757333 --log | grep -oE '(lost_invalidatio
 - 同じ表の「照らしを呼ぶ所」の行の `poll` は、`is_lost` でなく `check_not_lost` を呼び、`Err` なら `Lost` を返す。`wait_blocking` も最初に `check_not_lost` を呼ぶ
 - 確かめ方: `grep -c 'check_not_lost()' crates/contract/src/backend_vulkan.rs`（11）、`grep -c 'fn is_lost(' crates/contract/src/backend_vulkan.rs`（1。`LostState` のメソッド）
 
-## 今の値の補い（base 85978018）
+## 今の値の補い（base 420345fa）
 
 上の節の値のうち、TASK-393 の 1/3 で変わったもの。上の節の表の行と前の「今の値の補い」の節は作成時の記録のまま書き換えず、現行の値はこの節だけに書く。所在の詳細は [vulkan-offscreen-target](vulkan-offscreen-target.md)。
 

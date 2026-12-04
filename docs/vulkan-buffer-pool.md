@@ -146,7 +146,7 @@ make verify + build-profiles (macos-latest)	pass
 | 同じ節の `allocate` | 最初に解放の保留を回収する | `grep -n 'fn allocate' crates/contract/src/backend_vulkan.rs` |
 | 同じ節の device の破棄 | queue の仕事の完了を確かめられずに投入の資源を手放す経路では、表と保留の列のバッファも破棄せずに手放し、再利用の一覧のバッファだけを破棄する | `grep -n 'impl Drop for VulkanDevice' crates/contract/src/backend_vulkan.rs` |
 
-## 今の値の補い（base 85978018）
+## 今の値の補い（base 420345fa）
 
 上の節の値のうち、TASK-393 の 1/3 で変わったもの。上の節の表の行と前の「今の値の補い」の節は作成時の記録のまま書き換えず、現行の値はこの節だけに書く。所在の詳細は [vulkan-offscreen-target](vulkan-offscreen-target.md)。
 
