@@ -282,9 +282,9 @@ cargo test -p fandhe-silicon-contract --features backend-metal --lib set_constan
 cargo test -p fandhe-silicon-contract --features backend-metal --lib -- --ignored <試験の名前>
 ```
 
-## 今の値の補い（base cf6b4b11）
+## 今の値の補い（base 420345fa）
 
-記録時点の表と既存の節は書き換えない。以下は base `cf6b4b11` に対するこの変更の後の今の値。
+記録時点の表と既存の節は書き換えない。以下は base `420345fa` に対するこの変更の後の今の値。
 
 - `contents()` 越しの読み書きの `unsafe` の同期の根拠と、`free` の保留・使用中のバッファの読み書きの拒否は、最後に使った投入 1 つではなく、そのバッファを使った投入が全部完了していることの確かめに置く。所在と試験は [metal-buffer-copy-clear](metal-buffer-copy-clear.md) の「使用中の判定」
 - 確かめ方: `grep -n 'fn in_use' crates/contract/src/backend_metal.rs`

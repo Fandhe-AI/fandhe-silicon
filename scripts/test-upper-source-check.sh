@@ -94,6 +94,23 @@ open(path, "w", encoding="utf-8").write(text.replace(old, new, 1))
 ' "$1" "$2" "$3"
 }
 
+# insert_in_body <ファイル> <関数> <n> <足す行>: n 番目（1 から）の `pub fn <関数>` の本体の先頭に 1 行足す。見つからなければ 1 を返す。
+# 宣言が複数行に分かれていても本体に入る（宣言の中に `{` が無いことを前提にする）。
+insert_in_body() {
+  python3 -I -c '
+import re, sys
+path, fn, nth, add = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4]
+text = open(path, encoding="utf-8").read()
+hits = [m.end() for m in re.finditer(r"pub fn %s\b" % re.escape(fn), text)]
+if len(hits) < nth:
+    sys.exit(1)
+brace = text.find("{\n", hits[nth - 1])
+if brace == -1:
+    sys.exit(1)
+open(path, "w", encoding="utf-8").write(text[: brace + 2] + add + "\n" + text[brace + 2 :])
+' "$1" "$2" "$3" "$4"
+}
+
 # need_edit <名前>: 直前の編集の戻り値が 0 でなければ場面を NG にして 1 を返す（黙って通さない）。
 need_edit() {
   failed=$((failed + 1))
@@ -105,7 +122,7 @@ TRAIT_REAL="${ROOT_DIR}/crates/core/src/execution/submit.rs"
 
 # ---- 実物の合格 ----
 run_tool
-judge "real crate passes" 0 "o:ok: upper source scan passed" "o:record:" "o:global_state=0 env_fs=0" "o:table_fns=4" "o:contract_call_mismatch=0" "o:dispatch_ex=0" "o:failure_constructs=0" "o:scanned: file=src/lib.rs" "e:!violation" "!error:" "!${ROOT_DIR}"
+judge "real crate passes" 0 "o:ok: upper source scan passed" "o:record:" "o:global_state=0 env_fs=0" "o:table_fns=7" "o:contract_calls=3" "o:contract_call_mismatch=0" "o:dispatch_ex=0" "o:failure_constructs=0" "o:scanned: file=src/lib.rs" "e:!violation" "!error:" "!${ROOT_DIR}"
 REAL_OPS="$(grep -o 'contract_ops=[0-9]*' "${OUT_F}" | head -n 1 | cut -d= -f2)"
 
 # ---- 変異体（終了コード 1）----
@@ -177,6 +194,7 @@ CALL_MUTANTS=(
   'dispatch_ex in submit|src/device.rs|pub fn submit(|let _ = self.device.queue().dispatch_ex(p, b, g);|check=contract-call fn=submit op=dispatch_ex expected=0 found=1|o:dispatch_ex=1'
   'gpu_timing in finish|src/encoder.rs|pub fn finish(|let _ = q.gpu_timing(t);|check=contract-call fn=finish op=gpu_timing expected=0 found=1|o:contract_call_mismatch=1'
   'path call in create|src/device.rs|pub fn create_command_encoder(|let _ = CommandQueue::poll(q, t);|check=contract-call fn=create_command_encoder op=poll expected=0 found=1|o:contract_call_mismatch=1'
+  'extra dispatch_checked|src/pass.rs|pub fn dispatch_workgroups(|let _ = self.recording.device.queue().dispatch_checked(a);|check=contract-call fn=dispatch_workgroups op=dispatch_checked expected=1 found=2|o:contract_call_mismatch=1'
   'spaced call|src/encoder.rs|pub fn begin_compute_pass(|let _ = q . poll (t);|check=contract-call fn=begin_compute_pass op=poll expected=0 found=1|o:contract_call_mismatch=1'
 )
 FAIL_MUTANTS=(
@@ -189,6 +207,7 @@ FAIL_MUTANTS=(
   'assert_eq in begin|src/encoder.rs|pub fn begin_compute_pass(|assert_eq!(1, 1);|check=failure-construct fn=begin_compute_pass|word=assert_eq!'
   'debug_assert in create|src/device.rs|pub fn create_command_encoder(|debug_assert!(true);|check=failure-construct fn=create_command_encoder|word=debug_assert!'
   'unwrap in submit|src/device.rs|pub fn submit(|x.unwrap();|check=failure-construct fn=submit|word=.unwrap('
+  'Err in dispatch|src/pass.rs|pub fn dispatch_workgroups(|return Err(e);|check=failure-construct fn=dispatch_workgroups|word=Err('
   'expect in finish|src/encoder.rs|pub fn finish(|x.expect("x");|check=failure-construct fn=finish|word=.expect('
 )
 for row in "${CALL_MUTANTS[@]}" "${FAIL_MUTANTS[@]}"; do
@@ -213,6 +232,37 @@ else
   need_edit "fn mutant submit renamed"
 fi
 rm -rf "${COPY}"
+
+# 検査つきの dispatch を検査なしの dispatch へ差し替える（dispatch_checked が 0、dispatch_ex が 1）。
+fresh_copy "fm"
+if replace_once "${COPY}/src/pass.rs" ".dispatch_checked(" ".dispatch_ex("; then
+  run_tool --crate-dir "${COPY}"
+  judge "fn mutant dispatch_checked replaced" 1 "e:violation: check=contract-call fn=dispatch_workgroups op=dispatch_checked expected=1 found=0" "e:violation: check=contract-call fn=dispatch_workgroups op=dispatch_ex expected=0 found=1" "o:contract_call_mismatch=2" "o:dispatch_ex=1" "e:FAILED:" "o:!ok:"
+else
+  need_edit "fn mutant dispatch_checked replaced"
+fi
+rm -rf "${COPY}"
+
+# 同じ名前の定義が複数ある関数は、どの定義の本体も照らす。定義 1 つにだけ足すので違反は 1 件。
+for row in 'set_pipeline|1' 'set_pipeline|2' 'set_pipeline|3' 'set_bind_group|1' 'set_bind_group|2'; do
+  IFS='|' read -r fn nth <<<"${row}"
+  fresh_copy "fm"
+  if insert_in_body "${COPY}/src/pass.rs" "${fn}" "${nth}" "let _ = q.dispatch_checked(a);"; then
+    run_tool --crate-dir "${COPY}"
+    judge "fn mutant call in ${fn} #${nth}" 1 "e:violation: check=contract-call fn=${fn} op=dispatch_checked expected=0 found=1 file=src/pass.rs line=" "e:FAILED: 1 violation(s)" "o:contract_calls=4" "o:contract_call_mismatch=1" "o:!ok:"
+  else
+    need_edit "fn mutant call in ${fn} #${nth}"
+  fi
+  rm -rf "${COPY}"
+  fresh_copy "fm"
+  if insert_in_body "${COPY}/src/pass.rs" "${fn}" "${nth}" 'assert!(true);'; then
+    run_tool --crate-dir "${COPY}"
+    judge "fn mutant assert in ${fn} #${nth}" 1 "e:violation: check=failure-construct fn=${fn} file=src/pass.rs line=" "e:word=assert!" "e:FAILED: 1 violation(s)" "o:!ok:"
+  else
+    need_edit "fn mutant assert in ${fn} #${nth}"
+  fi
+  rm -rf "${COPY}"
+done
 
 # ---- 関数の表の走査: 陰性の対照（終了コード 0）----
 # 表の外の関数の本体
@@ -308,6 +358,21 @@ fresh_copy "fmis2"
 printf 'fn finish() {}\n' >"${COPY}/src/dup.rs"
 run_tool --crate-dir "${COPY}"
 judge "fn defined twice" 2 "e:error: function finish must be found exactly once (found 2)" "o:!ok:" "o:!record:"
+rm -rf "${COPY}"
+
+# 複数の定義を期待する関数の定義が 1 つ減る・1 つ増える
+fresh_copy "fmis2b"
+if replace_once "${COPY}/src/pass.rs" "pub fn set_pipeline<" "pub fn set_pipeline_renamed<"; then
+  run_tool --crate-dir "${COPY}"
+  judge "one definition missing" 2 "e:error: function set_pipeline must be found exactly 3 times (found 2)" "o:!ok:" "o:!record:"
+else
+  need_edit "one definition missing"
+fi
+rm -rf "${COPY}"
+fresh_copy "fmis2c"
+printf 'fn set_bind_group() {}\n' >"${COPY}/src/dup.rs"
+run_tool --crate-dir "${COPY}"
+judge "one definition too many" 2 "e:error: function set_bind_group must be found exactly 2 times (found 3)" "o:!ok:" "o:!record:"
 rm -rf "${COPY}"
 
 fresh_copy "fmis3"

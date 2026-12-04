@@ -118,7 +118,7 @@ grep -n 'pub trait CommandQueue' crates/core/src/execution/submit.rs
 
 見つかった行から対応する `}` までの、一段目の `fn` が名前になる。
 
-呼び出しは `.` または `::` の直後（空白・改行は任意）に名前、続けて `(`（空白は任意）の形を数える。`Device` の操作と上の層の補助（`from_contract` など）は trait の名前ではないので数えない。
+呼び出しは `.` または `::` の直後（空白・改行は任意）に名前、続けて `(`（空白は任意）の形を数える。`Device` の操作と上の層の補助（`into_contract` など）は trait の名前ではないので数えない。
 
 ### 本体の取り方とマスク
 
@@ -283,6 +283,93 @@ grep -n "run: make upper-source-check\|run: make test-upper-source-check" .githu
 gh run view 41642253222 --json conclusion,headSha
 ```
 
+## `dispatch_workgroups` の行
+
+関数の表に 1 行を足した。数え方と字句は変えていない。
+
+| 関数 | 期待する契約の呼び出し |
+| ---- | ---------------------- |
+| `dispatch_workgroups` | `dispatch_checked` を 1 |
+
+`set_pipeline`・`set_bind_group`・`end` は名前が `src/` に 2 件以上あり、表には入れていない。契約の操作を呼ばないことは `crates/upper/tests/upper_compute_dispatch.rs` が確かめる（[upper-compute-path](./upper-compute-path.md)）。
+
+補い: 上の `set_pipeline`・`set_bind_group` は、「同じ名前の定義が複数ある関数の行（5/5）」で表に入った。`end` は入れていない。
+
+回帰テストに足した場面:
+
+| 場面 | 期待の終了コード | 見る出力 |
+| ---- | ---------------- | -------- |
+| `dispatch_checked` の呼び出しを 1 つ足す | 1 | `fn=dispatch_workgroups op=dispatch_checked expected=1 found=2` |
+| `dispatch_checked` の呼び出しを `dispatch_ex` に差し替える | 1 | `op=dispatch_checked expected=1 found=0`・`op=dispatch_ex expected=0 found=1`・`dispatch_ex=1` |
+| `Err(` を足す | 1 | `check=failure-construct fn=dispatch_workgroups` |
+
+実物の `crates/upper` の `record:` は `rs_files=7`・`table_fns=5`・`contract_calls=3` で、違反は 0 件。上の節の `rs_files=5`・`table_fns=4`・`contract_calls=2` は、それぞれの時点の値。
+
+## 同じ名前の定義が複数ある関数の行（5/5）
+
+### 数え方
+
+関数の表の関数ごとに、`src/` 全体での定義の数の期待を持つ。書いていない関数の期待は 1。定義の数が期待と違えば、数え始める前に終了コード 2 で止まる。
+
+| 関数 | 期待する定義の数 | どの定義の本体にも期待する契約の呼び出し |
+| ---- | ---------------- | ---------------------------------------- |
+| `set_pipeline` | 3 | なし |
+| `set_bind_group` | 2 | なし |
+
+定義が複数ある関数は、すべての定義の本体に、契約の呼び出しの走査と失敗の構築の走査を当てる。`table_fns` は関数の名前の数で、定義の数ではない。「関数ごとの契約の呼び出しと失敗の構築の走査（2/4）」の「ちょうど 1 件」「0 件または 2 件以上」は、期待が 1 の関数に当たる。
+
+### 出力の変更
+
+| 出力 | 形 |
+| ---- | -- |
+| 契約の呼び出しの違反 | `violation: check=contract-call fn=<関数> op=<名前> expected=<n> found=<n> file=<相対パス> line=<本体の始まりの行>`（`file` と `line` を末尾に足した） |
+| 失敗の構築の違反 | `violation: check=failure-construct fn=<関数> file=<相対パス> line=<n> word=<字句>`（`file` を足した） |
+| 定義の数の食い違い | `error: function <関数> must be found exactly <n> times (found <m>)`（期待が 1 の関数は `exactly once` のまま） |
+
+### 回帰テストに足した場面
+
+| 場面 | 期待の終了コード | 見る出力 |
+| ---- | ---------------- | -------- |
+| `set_pipeline` の 3 つ、`set_bind_group` の 2 つの定義の 1 つずつに `dispatch_checked` の呼び出しを足す（5 件） | 1 | `op=dispatch_checked expected=0 found=1 file=src/pass.rs`、`FAILED: 1 violation(s)` |
+| 同じ 5 つの定義の 1 つずつに `assert!` を足す（5 件） | 1 | `check=failure-construct`・`word=assert!`、`FAILED: 1 violation(s)` |
+| `set_pipeline` の定義を 1 つ減らす | 2 | `must be found exactly 3 times (found 2)` |
+| `set_bind_group` の定義を 1 つ増やす | 2 | `must be found exactly 2 times (found 3)` |
+
+### 完了の条件の確かめ
+
+この節を足した変更の上で流した。どちらも終了コード 0。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| (1) | 区間の 7 つの関数の契約の呼び出しの数。`dispatch_workgroups` は `dispatch_checked` を 1、`dispatch_ex` は 0 | `make upper-source-check` の `record:` | `table_fns=7` `contract_calls=3` `contract_call_mismatch=0` `dispatch_ex=0` |
+| (2) | 同じ 7 つの関数の本体の失敗の構築・panic | 同じ `record:` | `failure_constructs=0` |
+| (3) | グローバルな状態 | 同じ `record:` | `global_state=0` |
+| (4) | 環境変数・ファイルの読み取り | 同じ `record:` | `env_fs=0` `rs_files=7` `build_rs=no` |
+| (5) | 陽性対照 | `make test-upper-source-check` の最終行と、場面の群ごとの数 | `passed=86 failed=0`。群ごとの数は下の表 |
+
+7 つの関数は `create_command_encoder`・`submit`・`begin_compute_pass`・`finish`・`dispatch_workgroups`・`set_pipeline`・`set_bind_group`。`contract_calls=3` は `create_encoder`・`submit`・`dispatch_checked` の 1 件ずつ。
+
+| 群 | 期待の終了コード | 数 |
+| -- | ---------------- | -- |
+| 実物の合格 | 0 | 1 |
+| グローバルな状態の変異体 | 1 | 6 |
+| 環境変数・ファイルの変異体 | 1 | 15 |
+| 契約の呼び出しの変異体 | 1 | 14 |
+| 失敗の構築の変異体 | 1 | 16 |
+| 陰性の対照 | 0 | 7 |
+| 誤用・前提の不足 | 2 | 26 |
+| リビジョンを読むコマンドが無いとき | 0 | 1 |
+| 合計 | | 86 |
+
+誤用・前提の不足のうち `unreadable subdirectory` の 1 件は、uid 0 で流すと飛ばす。
+
+### 確かめ方
+
+```bash
+make upper-source-check
+make test-upper-source-check
+```
+
 ## 段の表
 
 | 段 | Issue・PR | 節 |
@@ -291,6 +378,7 @@ gh run view 41642253222 --json conclusion,headSha
 | 2/4 | #6905（PR #7900） | 関数ごとの契約の呼び出しと失敗の構築の走査（2/4） |
 | 3/4 | #6906（PR #7902） | CI への組み込み（3/4） |
 | 4/4 | #6907 | 完了の条件の確かめ（4/4） |
+| 5/5 | 親 #1059 | 同じ名前の定義が複数ある関数の行（5/5） |
 
 今の値の補い（base 8c52335）: 上の表の 4/4 は PR #7906（コミット 8c52335）。
 
