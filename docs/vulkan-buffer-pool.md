@@ -154,3 +154,14 @@ make verify + build-profiles (macos-latest)	pass
 | ------ | ------ | -------- |
 | 「確保の上限・確保・ゼロ化・再利用の一覧（1/3）」の `plan_allocation_count` の使用中の数 | `Buffers::in_use_allocations` の値。表のバッファ・解放を保留したバッファに加え、feature `graphics` のビルドでは描画先を含む。判定と再利用の一覧の解放は `admit_native_allocation` が行い、`allocate` と描画先の作成が使う | `grep -n 'fn in_use_allocations\|fn admit_native_allocation' crates/contract/src/backend_vulkan.rs` |
 | 前の補い（base fc164b7）の `free` の行の、保留したバッファを回す所 | feature `graphics` のビルドでは、描画先の作成の 2 つの中でも回す | `grep -n 'release_finished()' crates/contract/src/backend_vulkan/graphics.rs` |
+
+## 今の値の補い（メモリ型の選び）
+
+上の節の値のうち、メモリ型の選びをヒープの大きさと除く性質に照らす形にして変わったもの。上の節の表の行は作成時の記録のまま書き換えず、現行の値はこの節だけに書く。
+
+| 節と値 | 今の値 | 確かめ方 |
+| ------ | ------ | -------- |
+| 所在の表の部品の行の `select_memory_type` | `MemoryTable::select`。`memory_type_for` の名前と所在は同じ | `grep -n 'fn select(\|fn memory_type_for' crates/contract/src/backend_vulkan.rs` |
+| 「確保の部品」の `select_memory_type` の行 | `MemoryTable::select`。要るメモリ型のビットが許す型のうち、必須の性質（バッファは `HOST_VISIBLE` と `HOST_COHERENT`）を全部持ち、`PROTECTED`・`LAZILY_ALLOCATED`・`DEVICE_COHERENT_AMD`・`DEVICE_UNCACHED_AMD` を 1 つも持たず、ヒープの大きさが要る大きさ以上の最初のもの。条件に合わない型は飛ばして次の型を見る。描画先の確保も使う | `grep -n 'struct MemoryTable' crates/contract/src/backend_vulkan.rs` |
+| 同じ表の `memory_type_for` の行 | 要る大きさが 1 回の確保の上限を超えるときに加え、性質の合う型はあるがどのヒープにも入らないときも `AllocationFailed { requested_bytes: byte_len }`。性質の合う型が無いときは `BackendFailure { op: "allocate", .. }` のまま。どちらも `vkAllocateMemory` を呼ばない。ヒープの大きさちょうどは通る | `grep -n 'fn memory_type_for' crates/contract/src/backend_vulkan.rs` |
+| 試験の表 | `select_memory_type_skips_excluded_types_and_heaps_that_are_too_small` が加わる。小さいヒープの型・除く性質の型が先にあるときの後ろの型の選び、ヒープの大きさのちょうどと 1 つの超過、使える型が無い 2 つの理由を確かめる | `cargo test -p fandhe-silicon-contract --features backend-vulkan --lib backend_vulkan::tests::select_memory_type` |
