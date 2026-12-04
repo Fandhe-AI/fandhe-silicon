@@ -245,3 +245,39 @@ test result: ok. 159 passed; 0 failed; 0 ignored; 0 measured; 13 filtered out; f
 
 - `poll_ex` の「`Error` で終わった列（失敗の集合にある番号を含む）は `RuntimeError`」は、エラーの値がロストとして扱う 4 つ（2・4・7・11）のどれでもない投入の値。その 4 つの値で終わった投入を先頭の照らしで見つけた `poll_ex` は、device をロストへ移して `Lost` を返す。`poll` は今までどおり `Lost`。値の表と試験は [metal-device-loss-detection](metal-device-loss-detection.md)
 - 確かめ方: `grep -n 'const DEVICE_LOSS_CODES' crates/contract/src/backend_metal.rs`
+
+## 今の値の補い（base 1f797625）
+
+記録時点の表と既存の節は書き換えない。「対応するテスト」の `create_pipeline` の行に加えて、function constant の設定（`set_constant`）と、`MslSpecialized` の定数の値が dispatch の出力に出ることを確かめる試験がある（TASK-773 のポインタ）。実装の行・`unsafe` の個数・依存は変わらない。
+
+`create_pipeline` からは、`prepare_constants` が範囲外の番号をコンパイルの前に拒み、種別に合う長さのバイト列だけを渡す。`set_constant` の拒否の枝には直の呼び出しでだけ届くので、次の試験は関数を直に呼ぶ。
+
+`crates/contract/src/backend_metal.rs` の `imp::set_constant_tests`（feature `backend-metal` の macOS。device に触らず、`#[ignore]` は付かない）:
+
+| 試験 | 入力 | 期待 |
+| ---- | ---- | ---- |
+| `an_index_past_65535_is_invalid_argument` | 番号 65536 と `u32::MAX`（`UInt`・`Bool`、長さは種別どおり） | `InvalidArgument`。文は `function constant index out of range: <番号> (max 65535)` |
+| `both_ends_of_the_index_range_are_accepted` | 番号 0 と 65535（`UInt`・`Bool`） | `Ok` |
+| `a_byte_length_that_differs_from_the_kind_is_a_backend_failure` | 番号 0 で、`UInt` に 0・1・3・5・8 バイト、`Bool` に 0・2・3・4・8 バイト | `BackendFailure { op: "create_pipeline", backend: Metal }`。文は `function constant size does not match its type` |
+
+同じファイルの `imp::device_tests::dispatch`（feature `backend-metal` の macOS。device に触るので `#[ignore]` 付き）:
+
+| 試験 | 入力 | 期待 |
+| ---- | ---- | ---- |
+| `msl_specialized_constant_values_decide_the_dispatched_output` | 同じソースの `MslSpecialized` に `(7, true)`・`(9, true)`・`(9, false)`・`(u32::MAX, true)` の定数。4 つのパイプラインを作ってから 1 回ずつ流す | 出力の 1 語目が `U32` の値。2 語目は `Bool` が真のとき 1、偽のとき流す前に書いた値のまま |
+| `msl_specialized_ignores_constants_the_function_does_not_declare` | 宣言のある番号 0・1 に加えて、宣言の無い番号 2 と 65535 の定数 | 生成が `Ok` で、出力は宣言のある定数の値だけで決まる |
+| `set_constant_rejections_keep_the_values_used_for_specialization` | 番号 0 と 65535 を宣言したカーネル。両端に値を設定した後、範囲外の番号と長さの違うバイト列を同じ入れ物へ渡す。文法の誤ったソースと範囲外の番号を `create_pipeline` に渡す | 範囲外は `InvalidArgument`、長さの違いは `BackendFailure`。その入れ物で特殊化したパイプラインの出力は先に設定した 2 つの値。`create_pipeline` はコンパイルの失敗より先に `InvalidArgument` |
+
+確かめ方:
+
+```text
+cargo clippy --target aarch64-apple-darwin -p fandhe-silicon-contract --all-targets --features backend-metal -- -D warnings
+cargo test -p fandhe-silicon-contract --features backend-metal --test backend_metal_unsafe_count
+cargo test -p fandhe-silicon-contract --features backend-metal --lib set_constant_tests
+```
+
+1 本目は macOS 向けの型検査と lint で、Linux でも流れる。3 本目は macOS で 3 本が流れ、macOS 以外では 0 本になる。device の試験の枠で流すときのコマンドの形は次のとおり。
+
+```text
+cargo test -p fandhe-silicon-contract --features backend-metal --lib -- --ignored <試験の名前>
+```
