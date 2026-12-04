@@ -245,3 +245,10 @@ test result: ok. 159 passed; 0 failed; 0 ignored; 0 measured; 13 filtered out; f
 
 - `poll_ex` の「`Error` で終わった列（失敗の集合にある番号を含む）は `RuntimeError`」は、エラーの値がロストとして扱う 4 つ（2・4・7・11）のどれでもない投入の値。その 4 つの値で終わった投入を先頭の照らしで見つけた `poll_ex` は、device をロストへ移して `Lost` を返す。`poll` は今までどおり `Lost`。値の表と試験は [metal-device-loss-detection](metal-device-loss-detection.md)
 - 確かめ方: `grep -n 'const DEVICE_LOSS_CODES' crates/contract/src/backend_metal.rs`
+
+## 今の値の補い（base 1f797625）
+
+記録時点の表と既存の節は書き換えない。以下は base `1f797625` に対するこの変更の後の今の値。
+
+- `contents()` 越しの読み書きの `unsafe` の同期の根拠と、`free` の保留・使用中のバッファの読み書きの拒否は、最後に使った投入 1 つではなく、そのバッファを使った投入が全部完了していることの確かめに置く。所在と試験は [metal-buffer-copy-clear](metal-buffer-copy-clear.md) の「使用中の判定」
+- 確かめ方: `grep -n 'fn in_use' crates/contract/src/backend_metal.rs`

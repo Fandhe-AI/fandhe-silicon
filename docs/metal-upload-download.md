@@ -163,6 +163,13 @@ device に触らない試験は、新しい module `usage_reject_without_probe_t
 
 既存の `usage_role_check_tests` の 8 本は、使用中の引数をクロージャにした呼び方だけが変わり、期待は同じ。
 
+## 今の値の補い（base 1f797625）
+
+記録時点の表と既存の節は書き換えない。以下は base `1f797625` に対するこの変更の後の今の値。
+
+- 照らす順の 5 の「最後に使った投入が終わっているか」は、「そのバッファを使った投入が全部終わっているか」になった。返す値と順は変わらない。所在と試験は [metal-buffer-copy-clear](metal-buffer-copy-clear.md) の「使用中の判定」
+- 確かめ方: `grep -n 'fn check_not_in_use' crates/contract/src/backend_metal.rs`
+
 ## 段
 
 | 段 | 内容 | Issue |

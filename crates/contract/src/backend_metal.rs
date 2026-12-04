@@ -19,9 +19,10 @@
 //! `dispatch_ex`・`copy_buffer_to_buffer`・`clear_buffer`（TASK-610 のポインタ）は検査に通った引数を、記録先ごとの表に
 //! plain な値として積む。投入（`submit`・`submit_many`）は、記録したバッファが投入の時にまだ有効なことを全件確かめ、
 //! コマンドバッファを 1 つ作り、記録の順に、続く dispatch は compute encoder、続くコピー・クリアは blit encoder に
-//! 1 つずつ開いて積み、確定する。dispatch の束縛、コピーの元と先、クリアの対象の各バッファの最後に使った投入は、
-//! 払い出した通し番号になる（確かめと登録は同じ錠の中）。待ちセマフォは持たない。
-//! 読み書きの `unsafe` ブロックの同期の根拠は、最後に使った投入が完了していることを確かめてからコピーすることに置く。
+//! 1 つずつ開いて積み、確定する。dispatch の束縛、コピーの元と先、クリアの対象の各バッファは、使っている投入の組
+//! （`InFlightUses`）に、払い出した通し番号を確定の前に足す（確かめと登録は同じ錠の中）。待ちセマフォは持たない。
+//! 読み書きの `unsafe` ブロックの同期の根拠は、そのバッファを使った投入がすべて完了していることを確かめてからコピーすることに置く。
+//! 投入が通し番号の順に終わることは前提にしない。
 //! ロストは、feature `fault-injection` の模擬（`FaultHooks::simulate_device_lost`）と、どのビルドにもある実際のロストの
 //! 検出（TASK-192 のポインタ）の 2 つの経路で起きる。検出は、`Error` で終わったコマンドバッファのエラーの値が
 //! `DEVICE_LOSS_CODES` の 4 つのどれかのときに、理由 `DeviceLostReason::Unknown` でロストへ移す。
@@ -43,12 +44,12 @@
 //! 値の待ち）を積む門を仕込み、`open_gate`・device の `Drop`・`Device::destroy` が積んだ門を全部開ける（TASK-319 のポインタ）。
 //! 積んだ門は、積んでから 500 ms が過ぎると門の上限の見張りのスレッドが開ける。このスレッドは門の錠と event だけに触り、
 //! バッファ・投入済みの表・callback には触らない。門は投入の完了を遅らせるだけで、`free` の保留・読み書きの照らし・回収は、
-//! 最後に使った投入の完了の状態で決まる。
+//! そのバッファを使った投入の完了の状態で決まる。
 //!
 //! 製品のビルドでは、記録のある投入は `Unsupported` で拒む（`DISPATCH_EXECUTION_ENABLED`）。カーネルが触る範囲の保証が
 //! 入るまで、safe な経路から任意の MSL を走らせない。積み込みの形は単体試験のビルドだけが確かめる。
 //!
-//! `free` は、表から外したバッファを最後に使った投入が終わっていなければ解放の保留の一覧に置き、
+//! `free` は、表から外したバッファを使った投入が 1 つでも終わっていなければ解放の保留の一覧に置き、
 //! ゼロ化も再利用の一覧（pool）への回しもしない。終わったら（完了か失敗）、全バイトを 0 にしてから
 //! 同じ `byte_len` の pool へ回す（上限を超える分は解放する）。再利用された `allocate` の利用者に以前の内容は見えない。
 //! pool に入ったバッファは、device の Drop まで保持される（合計の上限は 64 MiB）。
@@ -649,7 +650,7 @@ enum TransferRecord {
 }
 
 impl TransferRecord {
-    /// この記録が触るバッファを、投入の時の確かめと `last_submission` の更新のために並べて返す。
+    /// この記録が触るバッファを、投入の時の確かめと、使っている投入の組への登録のために並べて返す。
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     fn buffers(&self) -> Vec<RecordedBuffer> {
         match self {
@@ -707,6 +708,33 @@ fn split_record_segments(records: Vec<EncoderRecord>) -> Vec<RecordSegment> {
         }
     }
     segments
+}
+
+/// 投入する記録が触るバッファの識別子を、並びの順に 1 回ずつ返す。dispatch の束縛、コピーの元と先、クリアの対象。
+///
+/// `commit_records` が、使っている投入の組に通し番号を足す相手を決めるのに使う。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn touched_buffer_ids(groups: &[Vec<RecordSegment>]) -> Vec<u64> {
+    let mut ids = Vec::new();
+    let mut seen = HashSet::new();
+    let mut touch = |id: u64| {
+        if seen.insert(id) {
+            ids.push(id);
+        }
+    };
+    for segment in groups.iter().flatten() {
+        match segment {
+            RecordSegment::Compute(dispatches) => dispatches
+                .iter()
+                .flat_map(|record| &record.bindings)
+                .for_each(|binding| touch(binding.buffer_id)),
+            RecordSegment::Transfer(transfers) => transfers
+                .iter()
+                .flat_map(TransferRecord::buffers)
+                .for_each(|buffer| touch(buffer.buffer_id)),
+        }
+    }
+    ids
 }
 
 /// コピー・クリアの記録の時点で、表から引いたバッファ 1 本の事実。
@@ -1659,12 +1687,17 @@ impl<G, C> Submissions<G, C> {
         self.state_ex_of(sequence, classify)
     }
 
-    /// 通し番号の投入が終わっているか（完了か失敗。走っているあいだは偽）。
+    /// 通し番号 1 つの投入が終わっているか（完了か失敗。走っているあいだは偽）。前後の番号の状態は見ない。
     ///
-    /// 読み取りだけで、回収も世代の照合もしない。答えは表の列の状態・watermark・失敗の集合で決まる。
+    /// 読み取りだけで、回収も世代の照合もしない。表にあれば列の状態、無ければ watermark 以下（回収済みの完了と失敗）が真。
+    /// 表に無く watermark を超える番号と 0 は、状態が分からないので偽（終わっていないとして扱う）。
+    /// バッファの使用中の判定は、この関数を `InFlightUses::in_use` に渡して行う。
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     fn is_finished(&self, sequence: u64, classify: impl Fn(&G) -> GroupState) -> bool {
-        self.state_of(sequence, classify) != CompletionState::Pending
+        match self.pending.get(&sequence) {
+            Some(group) => classify(group) != GroupState::Pending,
+            None => (1..=self.watermark).contains(&sequence),
+        }
     }
 
     /// 通し番号の完了状態。呼ぶ前に `reclaim` しておく。
@@ -2205,13 +2238,40 @@ impl<G> SizePool<G> {
     }
 }
 
-/// 表から外したが、最後に使った投入が終わっていないバッファの一覧。`device` の表の錠の中に置く。
+/// バッファ 1 本を使っている投入の通し番号の組。使ったことが無ければ空。
 ///
-/// 項目は通し番号と一緒に積んだ順に持つ。ゼロ化も再利用の一覧への回しも、この部品は行わない
+/// 1 つのバッファを読むだけの投入どうしは、番号の順に終わるとは限らない。最後に使った番号だけを覚えると、
+/// 先の投入が走っている間に「終わった」と答えうるので、終わったと分かっていない番号を全部覚える。
+/// 終わった番号は次に `add` を呼ぶときに外すので、足した後の長さは、終わっていない投入の件数（足した番号を含む）を超えない。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[derive(Debug, Default, PartialEq, Eq)]
+struct InFlightUses {
+    sequences: Vec<u64>,
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+impl InFlightUses {
+    /// 使う投入の番号を足す。先に、終わっている番号を外す。同じ番号は 1 つだけ持つ。
+    fn add(&mut self, sequence: u64, is_finished: impl Fn(u64) -> bool) {
+        self.sequences.retain(|used| !is_finished(*used));
+        if !self.sequences.contains(&sequence) {
+            self.sequences.push(sequence);
+        }
+    }
+
+    /// 使った投入が 1 つでも終わっていなければ真。読み書きの拒否（`check_not_in_use`）・`free`・保留の回収が共有する。
+    fn in_use(&self, is_finished: impl Fn(u64) -> bool) -> bool {
+        self.sequences.iter().any(|used| !is_finished(*used))
+    }
+}
+
+/// 表から外したが、使った投入が終わっていないバッファの一覧。`device` の表の錠の中に置く。
+///
+/// 項目は、使っている投入の組と一緒に積んだ順に持つ。ゼロ化も再利用の一覧への回しも、この部品は行わない
 /// （終わった項目を外して返し、続きは呼び出し側が錠の外で行う）。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 struct PendingReleases<B> {
-    items: Vec<(u64, B)>,
+    items: Vec<(InFlightUses, B)>,
 }
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -2220,20 +2280,20 @@ impl<B> PendingReleases<B> {
         Self { items: Vec::new() }
     }
 
-    /// 通し番号つきで末尾へ積む。
-    fn push(&mut self, sequence: u64, item: B) {
-        self.items.push((sequence, item));
+    /// 使っている投入の組つきで末尾へ積む。
+    fn push(&mut self, uses: InFlightUses, item: B) {
+        self.items.push((uses, item));
     }
 
-    /// `is_finished` が真の項目を積んだ順に外して返す。偽の項目は相対の順を保って残す（先頭で止めない）。
+    /// 使った投入が全部終わった項目を積んだ順に外して返す。残りは相対の順を保って残す（先頭で止めない）。
     fn take_finished(&mut self, is_finished: impl Fn(u64) -> bool) -> Vec<B> {
         let mut finished = Vec::new();
         let mut kept = Vec::new();
-        for (sequence, item) in self.items.drain(..) {
-            if is_finished(sequence) {
-                finished.push(item);
+        for (uses, item) in self.items.drain(..) {
+            if uses.in_use(&is_finished) {
+                kept.push((uses, item));
             } else {
-                kept.push((sequence, item));
+                finished.push(item);
             }
         }
         self.items = kept;
@@ -3916,6 +3976,7 @@ mod imp {
         DISPATCH_EXECUTION_ENABLED, MAX_FUNCTION_CONSTANT_INDEX, cache_key_version, host_range,
         metal_cache_key, usage_access_range,
     };
+    use super::{InFlightUses, touched_buffer_ids};
     use super::{MetalCapabilitySnapshot, highest_apple_family, metal_capability_of};
     #[cfg(feature = "graphics")]
     use super::{TargetTable, create_pair_or_release, offscreen_target_plan};
@@ -4264,8 +4325,8 @@ mod imp {
         slot: u64,
         /// 払い出したときの世代。`free` はロストの後でも、これと一致するハンドルなら外す。
         generation: u64,
-        /// このバッファを最後に使った投入の通し番号。使った投入が無ければ `None`。
-        last_submission: Option<u64>,
+        /// このバッファを使っている投入の通し番号の組。`commit_records` が確定の前に足す。
+        in_flight: InFlightUses,
         /// 確保のときに受けた用途。読み書きの用途の検査はこの値で判定する。
         usage: BufferUsage,
         /// 確保のときに `newBufferWithLength_options` へ渡した長さ（`allocate` が受けた `byte_len`）。
@@ -4285,7 +4346,7 @@ mod imp {
         next_slot: u64,
         /// 解放されたバッファの再利用の一覧。入っているのは全バイトが 0 のバッファだけ。
         pool: SizePool<Retained<ProtocolObject<dyn MTLBuffer>>>,
-        /// 表から外したが、最後に使った投入が終わっていないバッファの一覧。ゼロ化も再利用の一覧への回しもまだしていない。
+        /// 表から外したが、使った投入が終わっていないバッファの一覧。ゼロ化も再利用の一覧への回しもまだしていない。
         /// 終わったものは回収の点で外してゼロ化し、再利用の一覧へ回す。device の Drop ではゼロ化せずに落とす。
         pending: PendingReleases<BufferEntry>,
     }
@@ -4663,6 +4724,9 @@ mod imp {
                     // 記録の時点に `validate_buffer_range` で、offset と `size` の終端が各バッファの長さ以下であることを確かめ、
                     // 投入の時点に識別子と世代で記録したバッファと同じバッファであることを確かめた（終端はあふれない）。
                     // `src` と `dst` は別のバッファであることを記録の時点に確かめた。offset と `size` は 4 の倍数であることを確かめた。
+                    // `src`・`dst` を使う投入が終わるまで CPU は読み書きせず、ゼロ化も再利用の一覧への回しもしない。この投入の通し番号を
+                    // 確定の前に両方の `in_flight` へ足し、`upload`・`download_*` の `check_not_in_use` と、`free`・`release_finished` が、
+                    // そのバッファを使った投入がすべて完了していることを、表の錠と投入の錠の中で同じ判定（`InFlightUses::in_use`）で確かめる。
                     unsafe {
                         encoder.copyFromBuffer_sourceOffset_toBuffer_destinationOffset_size(
                             &src, src_offset, &dst, dst_offset, size,
@@ -4702,7 +4766,7 @@ mod imp {
             // SAFETY: `setBuffer_offset_atIndex` に渡す `buffer` は `Retained` で持った生きたバッファで、
             // 参照を保持する command buffer に積むので GPU が使う間も生きている。`offset` は記録の時点で
             // 確保の長さ以下かつ 4 の倍数（`BUFFER_OFFSET_ALIGN`）であることを確かめた。`index` は記録の時点で 0〜30 であることを確かめた。
-            // このバッファを使う投入が終わるまで CPU は読み書きしない（読み書きと解放は、最後に使った投入が
+            // このバッファを使う投入が終わるまで CPU は読み書きしない（読み書きと解放は、そのバッファを使った投入がすべて
             // 完了していることを表の錠と投入の錠の中で確かめてから行う）。
             unsafe { encoder.setBuffer_offset_atIndex(Some(buffer), *offset, *index) };
         }
@@ -4869,7 +4933,7 @@ mod imp {
         /// バッファの表の錠を取ったまま、全記録のバッファ（dispatch の束縛、コピーの元と先、クリアの対象）が有効なことを
         /// 確かめ（外れれば `InvalidArgument` で command buffer も通し番号も作らない）、command buffer を 1 つ作り、
         /// 記録の順に、続く dispatch は compute encoder、続くコピー・クリアは blit encoder を 1 つ開いて積んで閉じ、確定し、
-        /// 使った各バッファの最後に使った投入を払い出した通し番号にする。記録がまったく無いときは encoder を開かず、
+        /// 使う各バッファの使っている投入の組には、払い出した通し番号を確定の前に足す。記録がまったく無いときは encoder を開かず、
         /// 空の command buffer を確定する。
         /// 錠の順は バッファの表 -> パイプラインの表 -> 投入済みの表 -> 門（`fault-injection`）-> `commit_hold`。
         /// 錠の中の `commandBuffer()` は、キューの未完了の上限に当たると確定済みの仕事の進みを待つだけで戻る。
@@ -4903,21 +4967,7 @@ mod imp {
                     backend: BackendKind::Metal,
                 });
             }
-            let touched_ids: Vec<u64> = records
-                .iter()
-                .flatten()
-                .flat_map(|segment| match segment {
-                    RecordSegment::Compute(dispatches) => dispatches
-                        .iter()
-                        .flat_map(|record| record.bindings.iter().map(|binding| binding.buffer_id))
-                        .collect::<Vec<u64>>(),
-                    RecordSegment::Transfer(transfers) => transfers
-                        .iter()
-                        .flat_map(TransferRecord::buffers)
-                        .map(|buffer| buffer.buffer_id)
-                        .collect::<Vec<u64>>(),
-                })
-                .collect();
+            let touched_ids = touched_buffer_ids(&records);
             // encoder を開く前に、失敗しうる変換と表の引き直しを済ませる。
             let mut steps: Vec<Step> = Vec::new();
             {
@@ -5006,6 +5056,18 @@ mod imp {
             if let Some(value) = gate_wait {
                 spawn_gate_expiry(&self.gate, value)?;
             }
+            // 失敗しうる処理はここまで。確定の前に、投入済みの表と、使う各バッファの使っている投入の組へ登録する。
+            // ここより前で戻ったときは何も確定しておらず、登録も通し番号も進めていない。確定していない列は
+            // 終わっていないとして扱われるので、登録と確定の間に「使っていない」と答えることは無い。
+            subs.next_sequence = next;
+            subs.pending.insert(sequence, vec![buffer.clone()]);
+            for id in touched_ids {
+                if let Some(entry) = buffers.map.get_mut(&id) {
+                    entry
+                        .in_flight
+                        .add(sequence, |used| subs.is_finished(used, group_state));
+                }
+            }
             #[cfg(not(test))]
             buffer.commit();
             #[cfg(test)]
@@ -5016,13 +5078,6 @@ mod imp {
             }
             #[cfg(feature = "fault-injection")]
             drop(gate);
-            subs.next_sequence = next;
-            subs.pending.insert(sequence, vec![buffer]);
-            for id in touched_ids {
-                if let Some(entry) = buffers.map.get_mut(&id) {
-                    entry.last_submission = Some(sequence);
-                }
-            }
             Ok(SubmitToken::__backend_new(generation, sequence, self.id))
         }
 
@@ -5245,7 +5300,7 @@ mod imp {
                         buffer,
                         slot,
                         generation,
-                        last_submission,
+                        in_flight,
                         usage,
                         allocation_len,
                     } = entry;
@@ -5256,7 +5311,7 @@ mod imp {
                             buffer,
                             slot,
                             generation,
-                            last_submission,
+                            in_flight,
                             usage,
                             allocation_len,
                         })
@@ -5266,7 +5321,7 @@ mod imp {
             drop(rejected);
         }
 
-        /// 解放の保留の一覧から、最後に使った投入が終わったバッファを外し、ゼロ化して再利用の一覧へ回す。
+        /// 解放の保留の一覧から、使った投入が全部終わったバッファを外し、ゼロ化して再利用の一覧へ回す。
         ///
         /// 駆動する呼び出し（`submit`・`submit_many`・`allocate`・`poll`・`poll_ex`）が呼ぶ。`wait_blocking` は
         /// どの経路も最後に `poll` を通るので、そこで回収される。投入済みの表の錠を持った所からは呼ばない。
@@ -5283,12 +5338,14 @@ mod imp {
             }
         }
 
-        /// 最後に使った投入が終わっていないバッファの読み書きを `InvalidArgument` で拒む。
+        /// 使った投入が 1 つでも終わっていないバッファの読み書きを `InvalidArgument` で拒む。
         ///
         /// 表の錠を持った所（`with_buffer` の `f` の中）から呼ぶ。投入済みの表の錠は判定の間だけ持つ。
         fn check_not_in_use(&self, entry: &BufferEntry) -> Result<(), ContractError> {
-            if let Some(sequence) = entry.last_submission
-                && !self.lock_submissions().is_finished(sequence, group_state)
+            let subs = self.lock_submissions();
+            if entry
+                .in_flight
+                .in_use(|used| subs.is_finished(used, group_state))
             {
                 return Err(ContractError::InvalidArgument(
                     "buffer is in use by an unfinished submission".into(),
@@ -5393,7 +5450,7 @@ mod imp {
                     // Metal はその長さ以上のバッファを返す。再利用は実際の長さを鍵にして同じ長さの項目だけを
                     // 返すので、`allocation_len` は `length()` を超えない。よって `offset + len <= length()`。
                     // GPU の書き込みと重ならないことは、
-                    // 最後に使った投入が完了していることを、表の錠と投入の錠の中で
+                    // このバッファを使った投入がすべて完了していることを、表の錠と投入の錠の中で
                     // `check_not_in_use` が確かめてからコピーすることに根拠を置く。
                     // `with_buffer` が表の錠を持ったまま
                     // `f` を呼ぶため、コピーの間は `free` でバッファが落ちない。`out` は新しく確保した
@@ -5666,7 +5723,7 @@ mod imp {
         /// 空でない `wait` は何も投入せず `Unsupported`。記録先がこの device の開いている表に無ければ
         /// `InvalidArgument`（別の device の記録先を含む）で、何も投入しない。記録先は取り出した時点で消費され、
         /// 記録したバッファが投入の前に解放されていた場合（COMP-39）も `InvalidArgument` で、何も積まず通し番号も払い出さない。
-        /// 積めたら、使った各バッファの最後に使った投入が、払い出した通し番号になる。記録が無いときは空のコマンドバッファを確定する。
+        /// 使う各バッファの使っている投入の組に、払い出した通し番号を足す。記録が無いときは空のコマンドバッファを確定する。
         fn submit(
             &self,
             mut commands: CommandEncoder,
@@ -5689,7 +5746,8 @@ mod imp {
         /// 空の列（`InvalidArgument`）、`wait`（`Unsupported`）、記録先の所属（`InvalidArgument`）、
         /// 束縛のバッファの確かめ（`InvalidArgument`）。検査に当たると何も投入しない。
         /// コマンドバッファは 1 つで、記録のある記録先ごとに、記録の順に compute encoder と blit encoder を渡した順に積む（記録の無い記録先は開かない）。
-        /// 単一の列でコマンドバッファは投入順に完了するので、`after` は照合だけで追加の待ちは入れない。
+        /// `after` は照合だけで、追加の待ちは入れない。積む先は 1 つの queue で、同じバッファを使う投入どうしの読み書きの順は
+        /// Metal の資源の追跡（既定のまま）が守る。投入が印の順に終わることは前提にせず、使用中の判定はバッファごとに行う。
         fn submit_many(
             &self,
             mut commands: Vec<CommandEncoder>,
@@ -6113,9 +6171,9 @@ mod imp {
             // `upload` の経路では先に `entry.allocation_len` で範囲を照らし、ここで実長でも照らす（両方で照らす）。
             // `&mut BufferEntry` を受けているので、この領域を CPU 側で読み書きする他の参照は同時に存在しない
             // （表の項目は表の錠の中で、または表から外して単独で所有した状態でしか借りられない）。
-            // GPU の読み書きと重ならないことは、最後に使った投入が完了していることの確かめに根拠を置く。
+            // GPU の読み書きと重ならないことは、このバッファを使った投入がすべて完了していることの確かめに根拠を置く。
             // `upload` は表の錠と投入の錠の中で `check_not_in_use` が確かめてから書く。ゼロ化は、
-            // `free` と `release_finished` が最後に使った投入の完了（`is_finished`）を確かめてから
+            // `free` と `release_finished` が同じ判定（`InFlightUses::in_use`）で確かめてから
             // 表の外で単独で所有した項目に対して行う。`bytes` は呼び出し側の借用した領域で、
             // Metal の領域とは重ならない。
             unsafe {
@@ -7176,7 +7234,7 @@ mod imp {
                     buffer,
                     slot,
                     generation,
-                    last_submission: None,
+                    in_flight: InFlightUses::default(),
                     usage,
                     allocation_len: byte_len,
                 },
@@ -7189,7 +7247,7 @@ mod imp {
         /// `bytes` を `dst` の `dst_offset` から書き込む。範囲の検査に当たると、バッファの内容を変えずに返す。
         ///
         /// 記録した用途に `UPLOAD` が無いバッファ（長さ 0 の書き込みを含む）は `InvalidArgument` で、内容を変えない。
-        /// 最後に使った投入が終わっていないバッファも `InvalidArgument` で、内容を変えない。
+        /// 使った投入が 1 つでも終わっていないバッファも `InvalidArgument` で、内容を変えない。
         fn upload(
             &self,
             dst: &BufferHandle,
@@ -7219,7 +7277,7 @@ mod imp {
         /// `src` の `src_offset` から `byte_len` バイトを読み出す。待たずに返る。
         ///
         /// 記録した用途に `DOWNLOAD` が無いバッファ（長さ 0 の読み出しを含む）は `InvalidArgument` で、読まない。
-        /// 最後に使った投入が終わっていないバッファも `InvalidArgument` で、読まない。
+        /// 使った投入が 1 つでも終わっていないバッファも `InvalidArgument` で、読まない。
         #[cfg(feature = "native-blocking-wait")]
         fn download_blocking(
             &self,
@@ -7233,7 +7291,7 @@ mod imp {
         /// 読み出してから、その場で `callback` を 1 回だけ呼ぶ。失敗も `callback` に渡す。
         ///
         /// 記録した用途に `DOWNLOAD` が無いバッファ（長さ 0 の読み出しを含む）は `InvalidArgument` を渡し、読まない。
-        /// 最後に使った投入が終わっていないバッファも `InvalidArgument` を渡し、読まない。
+        /// 使った投入が 1 つでも終わっていないバッファも `InvalidArgument` を渡し、読まない。
         fn download_async(
             &self,
             src: &BufferHandle,
@@ -7244,7 +7302,7 @@ mod imp {
             callback(self.read_range("download_async", src, src_offset, byte_len));
         }
 
-        /// この device のハンドルなら、表から外す。最後に使った投入が終わっていれば（使った投入が無い場合を含む）、
+        /// この device のハンドルなら、表から外す。使った投入が全部終わっていれば（使った投入が無い場合を含む）、
         /// 全バイトを 0 にしてから再利用の一覧へ回す。終わっていなければ、解放の保留の一覧に置き、ゼロ化も一覧への回しもしない。
         ///
         /// 保留のバッファは、投入が終わった後の回収で、同じ流れ（ゼロ化してから一覧へ回す）に乗る。
@@ -7266,16 +7324,20 @@ mod imp {
                     buffer.__backend_generation(),
                     |entry| entry.generation,
                 );
-                let Some(entry) = removed else {
+                let Some(mut entry) = removed else {
                     return;
                 };
-                if let Some(sequence) = entry.last_submission {
-                    // 錠の順は表 → 投入済みの表。
-                    let finished = self.lock_submissions().is_finished(sequence, group_state);
-                    if !finished {
-                        buffers.pending.push(sequence, entry);
-                        return;
-                    }
+                // 錠の順は表 → 投入済みの表。
+                let in_use = {
+                    let subs = self.lock_submissions();
+                    entry
+                        .in_flight
+                        .in_use(|used| subs.is_finished(used, group_state))
+                };
+                if in_use {
+                    let uses = std::mem::take(&mut entry.in_flight);
+                    buffers.pending.push(uses, entry);
+                    return;
                 }
                 entry
             };
@@ -11936,6 +11998,109 @@ mod imp {
             assert_eq!(device.poll(token), CompletionState::Complete);
             assert_eq!(device.test_pending_release_count(), 0);
         }
+
+        /// 試験専用。確定していないコマンドバッファの持ち主。落とすと必ず確定し、device の破棄の完了待ちが戻らなくなるのを避ける。
+        struct Uncommitted(Vec<CommandBuffer>);
+
+        impl Drop for Uncommitted {
+            fn drop(&mut self) {
+                for buffer in &self.0 {
+                    buffer.commit();
+                }
+            }
+        }
+
+        /// `src` の全体を 2 つの先へ写す投入を 2 つ作り、2 つ目だけを確定して終わらせる。
+        ///
+        /// 1 つ目は確定せずに返すので、先の番号が終わっておらず、後の番号が終わっている。
+        fn finish_only_the_second_reader(
+            device: &MetalDevice,
+            src: &BufferHandle,
+            first_dst: &BufferHandle,
+            second_dst: &BufferHandle,
+        ) -> (Uncommitted, SubmitToken) {
+            let copy_to = |dst: &BufferHandle| {
+                let mut enc = device.create_encoder();
+                device
+                    .copy_buffer_to_buffer(&mut enc, src, 0, dst, 0, LEN)
+                    .expect("copy");
+                device.submit(enc, &[]).expect("submit")
+            };
+            device.hold_commits();
+            let first = copy_to(first_dst);
+            // 溜めたコマンドバッファを確定せずに取り出す。以後の投入はその場で確定される。
+            let uncommitted = Uncommitted(
+                device
+                    .commit_hold
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .take()
+                    .expect("held commits"),
+            );
+            assert_eq!(uncommitted.0.len(), 1);
+            let second = copy_to(second_dst);
+            device
+                .wait_blocking(second, Some(std::time::Duration::from_secs(5)))
+                .expect("wait_blocking");
+            assert_eq!(device.poll(second), CompletionState::Complete);
+            assert_eq!(device.poll(first), CompletionState::Pending);
+            (uncommitted, first)
+        }
+
+        /// 同じバッファを読む 2 つの投入のうち後の 1 つだけが終わっている間、そのバッファの読み書きは拒まれ、内容は変わらない。
+        /// 終わった投入だけが使ったバッファは、その間も読める。先の投入も終わると、全部の読み書きが通る。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn a_buffer_read_by_an_unfinished_earlier_submission_rejects_reads_and_writes() {
+            let device = new_device();
+            let src = buffer_with(&device, &ramp());
+            let first_dst = buffer_with(&device, &[0xEE; LEN as usize]);
+            let second_dst = buffer_with(&device, &[0xEE; LEN as usize]);
+            let (uncommitted, first) =
+                finish_only_the_second_reader(&device, &src, &first_dst, &second_dst);
+            let r = device.upload(&src, 0, &[0xFF; LEN as usize]);
+            assert!(is_invalid(&r), "{r:?}");
+            let r = device.download_blocking(&src, 0, LEN);
+            assert!(matches!(r, Err(ContractError::InvalidArgument(_))), "{r:?}");
+            assert_eq!(read_all(&device, &second_dst), ramp());
+            drop(uncommitted);
+            device.wait_blocking(first, None).expect("wait_blocking");
+            assert_eq!(read_all(&device, &first_dst), ramp());
+            assert_eq!(read_all(&device, &src), ramp());
+            device
+                .upload(&src, 0, &[0xFF; LEN as usize])
+                .expect("upload");
+            assert_eq!(read_all(&device, &src), vec![0xFF; LEN as usize]);
+        }
+
+        /// 同じバッファを読む 2 つの投入のうち後の 1 つだけが終わっている間の `free` は保留に置かれ、再利用の一覧へ回らない。
+        /// 終わった投入だけが使ったバッファの `free` は保留されない。先の投入も終わると保留から外れて一覧へ回り、
+        /// 先の投入が写した先は元の内容と一致する。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn freeing_a_buffer_read_by_an_unfinished_earlier_submission_is_deferred() {
+            let device = new_device();
+            let src = buffer_with(&device, &ramp());
+            let first_dst = buffer_with(&device, &[0xEE; LEN as usize]);
+            let second_dst = buffer_with(&device, &[0xEE; LEN as usize]);
+            let pool_before = device.test_pool_len();
+            let (uncommitted, first) =
+                finish_only_the_second_reader(&device, &src, &first_dst, &second_dst);
+            device.free(src);
+            assert_eq!(device.test_pending_release_count(), 1);
+            assert_eq!(device.test_pool_len(), pool_before);
+            device.free(second_dst);
+            assert_eq!(device.test_pending_release_count(), 1);
+            assert_eq!(device.test_pool_len(), pool_before + 1);
+            assert_eq!(device.poll(first), CompletionState::Pending);
+            assert_eq!(device.test_pending_release_count(), 1);
+            drop(uncommitted);
+            device.wait_blocking(first, None).expect("wait_blocking");
+            assert_eq!(device.poll(first), CompletionState::Complete);
+            assert_eq!(device.test_pending_release_count(), 0);
+            assert_eq!(device.test_pool_len(), pool_before + 2);
+            assert_eq!(read_all(&device, &first_dst), ramp());
+        }
     }
 
     /// 試験用の門の device の要る試験（TASK-319 の 2/4）。具体型の device の `fault_hooks` の口から門を仕込み、
@@ -14287,11 +14452,43 @@ pub use imp::{MetalCommandQueueNoneProvider, MetalDefaultDeviceNoneProvider, req
 
 #[cfg(test)]
 mod pending_release_tests {
-    use super::{BufState, GroupState, PendingReleases, Submissions, group_state_of};
+    use super::BufState::{Done, Failed, Running};
+    use super::{
+        BufState, CompletionState, GroupState, InFlightUses, PendingReleases, Submissions,
+        group_state_of,
+    };
 
     #[allow(clippy::ptr_arg)] // `Submissions<Vec<_>>` の分類関数は `&Vec` を受ける
     fn classify(group: &Vec<BufState>) -> GroupState {
         group_state_of(group.iter().copied())
+    }
+
+    /// watermark と、(通し番号, コマンドバッファ 1 つの状態) の列から投入済みの表を作る。
+    fn table(watermark: u64, groups: &[(u64, BufState)]) -> Submissions<Vec<BufState>> {
+        let mut subs = Submissions::new();
+        subs.watermark = watermark;
+        for (sequence, state) in groups {
+            subs.pending.insert(*sequence, vec![*state]);
+        }
+        subs.next_sequence = groups
+            .last()
+            .map_or(watermark, |(sequence, _)| *sequence)
+            .saturating_add(1);
+        subs
+    }
+
+    /// どれも終わっていない間に、渡した順に足した組。
+    fn uses(sequences: &[u64]) -> InFlightUses {
+        let mut uses = InFlightUses::default();
+        for sequence in sequences {
+            uses.add(*sequence, |_| false);
+        }
+        uses
+    }
+
+    /// 表の今の状態での使用中の判定。
+    fn in_use(subs: &Submissions<Vec<BufState>>, uses: &InFlightUses) -> bool {
+        uses.in_use(|sequence| subs.is_finished(sequence, classify))
     }
 
     #[test]
@@ -14304,8 +14501,8 @@ mod pending_release_tests {
     #[test]
     fn pushed_items_are_counted() {
         let mut list = PendingReleases::new();
-        list.push(1, "a");
-        list.push(2, "b");
+        list.push(uses(&[1]), "a");
+        list.push(uses(&[2]), "b");
         assert_eq!(list.len(), 2);
     }
 
@@ -14313,7 +14510,7 @@ mod pending_release_tests {
     fn only_finished_items_are_taken_in_pushed_order_and_the_rest_keep_their_order() {
         let mut list = PendingReleases::new();
         for (seq, name) in [(1, "a"), (2, "b"), (3, "c"), (4, "d"), (5, "e")] {
-            list.push(seq, name);
+            list.push(uses(&[seq]), name);
         }
         let taken = list.take_finished(|seq| seq % 2 == 1);
         assert_eq!(taken, vec!["a", "c", "e"]);
@@ -14325,8 +14522,8 @@ mod pending_release_tests {
     #[test]
     fn nothing_is_taken_when_none_is_finished_and_all_when_all_are() {
         let mut list = PendingReleases::new();
-        list.push(1, "a");
-        list.push(2, "b");
+        list.push(uses(&[1]), "a");
+        list.push(uses(&[2]), "b");
         assert!(list.take_finished(|_| false).is_empty());
         assert_eq!(list.len(), 2);
         assert_eq!(list.take_finished(|_| true), vec!["a", "b"]);
@@ -14336,50 +14533,174 @@ mod pending_release_tests {
     #[test]
     fn a_second_take_does_not_return_items_taken_before() {
         let mut list = PendingReleases::new();
-        list.push(1, "a");
-        list.push(2, "b");
+        list.push(uses(&[1]), "a");
+        list.push(uses(&[2]), "b");
         assert_eq!(list.take_finished(|seq| seq == 1), vec!["a"]);
         assert!(list.take_finished(|seq| seq == 1).is_empty());
         assert_eq!(list.len(), 1);
     }
 
+    /// `is_finished` は番号 1 つの答え。その番号だけを使ったバッファは、先の番号が走っていても使用中ではない。
+    /// 走っている番号も使ったバッファは、後の番号が完了・失敗していても使用中。
     #[test]
-    fn is_finished_is_false_for_running_and_true_for_completed_and_failed_groups() {
-        let mut subs: Submissions<Vec<BufState>> = Submissions::new();
-        subs.pending.insert(1, vec![BufState::Running]);
-        subs.pending.insert(2, vec![BufState::Done]);
-        subs.pending.insert(3, vec![BufState::Failed]);
-        subs.next_sequence = 4;
+    fn a_running_use_keeps_the_buffer_in_use_and_unrelated_submissions_do_not() {
+        let subs = table(0, &[(1, Running), (2, Done), (3, Failed)]);
         assert!(!subs.is_finished(1, classify));
         assert!(subs.is_finished(2, classify));
         assert!(subs.is_finished(3, classify));
+        for alone in [uses(&[2]), uses(&[3]), uses(&[2, 3])] {
+            assert!(!in_use(&subs, &alone), "{alone:?}");
+        }
+        for shared in [uses(&[1]), uses(&[1, 2]), uses(&[1, 3]), uses(&[1, 2, 3])] {
+            assert!(in_use(&subs, &shared), "{shared:?}");
+        }
+        assert!(!in_use(&subs, &InFlightUses::default()));
+    }
+
+    /// 2 つの投入が使うバッファは、どちらが先に終わっても、両方が終わるまで使用中。番号ごとの状態の答えは変わらない。
+    #[test]
+    fn a_buffer_shared_by_two_submissions_is_in_use_until_both_finish() {
+        let shared = uses(&[1, 2]);
+        for end in [Done, Failed] {
+            let ended = match end {
+                Done => CompletionState::Complete,
+                _ => CompletionState::Lost,
+            };
+            for (states, expected) in [
+                ([Running, Running], true),
+                ([Running, end], true),
+                ([end, Running], true),
+                ([end, end], false),
+            ] {
+                let mut subs = table(0, &[(1, states[0]), (2, states[1])]);
+                assert_eq!(in_use(&subs, &shared), expected, "{states:?}");
+                let before: Vec<_> = [1, 2].map(|s| subs.state_of(s, classify)).into();
+                assert_eq!(
+                    before,
+                    states.map(|s| if s == Running {
+                        CompletionState::Pending
+                    } else {
+                        ended
+                    })
+                );
+                // 回収は使用中の答えも番号ごとの状態の答えも変えない。
+                subs.reclaim(classify);
+                assert_eq!(in_use(&subs, &shared), expected, "{states:?}");
+                let after: Vec<_> = [1, 2].map(|s| subs.state_of(s, classify)).into();
+                assert_eq!(after, before, "{states:?}");
+            }
+        }
+    }
+
+    /// 1 つの列に走っているコマンドバッファが残っていれば、その番号は終わっていない。
+    #[test]
+    fn a_group_with_one_running_command_buffer_is_not_finished() {
+        let mut subs = table(0, &[(1, Done)]);
+        assert!(subs.is_finished(1, classify));
+        subs.pending.insert(1, vec![Done, Running]);
+        assert!(!subs.is_finished(1, classify));
+        assert!(in_use(&subs, &uses(&[1])));
     }
 
     #[test]
     fn is_finished_is_true_at_or_below_the_watermark_and_for_the_failed_set_without_reclaiming() {
-        let mut subs: Submissions<Vec<BufState>> = Submissions::new();
-        subs.watermark = 2;
+        let mut subs = table(3, &[]);
         subs.failed.insert(3);
         subs.next_sequence = 5;
         assert!(subs.is_finished(1, classify));
         assert!(subs.is_finished(2, classify));
         assert!(subs.is_finished(3, classify));
-        assert_eq!(subs.watermark, 2);
+        assert_eq!(subs.watermark, 3);
         assert!(subs.pending.is_empty());
+    }
+
+    /// 表にも watermark 以下にも無い番号は状態が分からないので、終わっていないとして扱う。間の空いた番号も番号ごとに答える。
+    #[test]
+    fn an_unknown_sequence_counts_as_unfinished() {
+        let subs = table(2, &[(4, Done), (7, Running), (9, Done)]);
+        for (sequence, finished) in [
+            (0, false),
+            (1, true),
+            (2, true),
+            (3, false),
+            (4, true),
+            (7, false),
+            (9, true),
+            (10, false),
+            (u64::MAX, false),
+        ] {
+            assert_eq!(subs.is_finished(sequence, classify), finished, "{sequence}");
+            assert_eq!(in_use(&subs, &uses(&[sequence])), !finished, "{sequence}");
+        }
+        assert!(!in_use(&subs, &uses(&[2, 4, 9])));
+    }
+
+    /// 足すときに終わった番号を外し、走っている番号は残す。同じ番号は 1 つだけ持つ。
+    #[test]
+    fn adding_a_use_drops_finished_ones_and_keeps_running_ones() {
+        let subs = table(1, &[(2, Running), (3, Done), (4, Failed), (5, Running)]);
+        let mut buffer = uses(&[1, 2, 3, 4]);
+        for _ in 0..2 {
+            buffer.add(5, |sequence| subs.is_finished(sequence, classify));
+            assert_eq!(buffer, uses(&[2, 5]));
+        }
+    }
+
+    /// 走っている投入を最大 3 件に保って 10,000 回使っても、番号の組は 3 件を超えない。
+    #[test]
+    fn the_uses_do_not_grow_with_the_number_of_submissions() {
+        let mut subs = table(0, &[]);
+        let mut buffer = InFlightUses::default();
+        for sequence in 1..=10_000_u64 {
+            subs.pending.insert(sequence, vec![Running]);
+            subs.next_sequence = sequence + 1;
+            buffer.add(sequence, |used| subs.is_finished(used, classify));
+            assert!(buffer.sequences.len() <= 3, "{buffer:?}");
+            if sequence > 2 {
+                subs.pending.insert(sequence - 2, vec![Done]);
+            }
+            subs.reclaim(classify);
+        }
+        assert_eq!(buffer, uses(&[9_998, 9_999, 10_000]));
+        assert!(in_use(&subs, &buffer));
+    }
+
+    /// 保留の項目は、自分が使った投入だけを待つ。読むだけの投入のうち後の 1 つが終わっても残り、関係の無い投入は待たない。
+    #[test]
+    fn held_items_wait_for_their_own_submissions_only() {
+        let mut list = PendingReleases::new();
+        list.push(uses(&[1, 2]), "shared");
+        list.push(uses(&[2]), "second only");
+        list.push(uses(&[1]), "first only");
+        let mut subs = table(0, &[(1, Running), (2, Done), (3, Running)]);
+        let taken = list.take_finished(|sequence| subs.is_finished(sequence, classify));
+        assert_eq!(taken, vec!["second only"]);
+        assert_eq!(list.len(), 2);
+        subs.pending.insert(1, vec![Done]);
+        let taken = list.take_finished(|sequence| subs.is_finished(sequence, classify));
+        assert_eq!(taken, vec!["shared", "first only"]);
+        assert_eq!(list.len(), 0);
     }
 }
 
 /// 解放の保留の一覧の数え方の、device に触らない試験（TASK-320）。
 #[cfg(test)]
 mod pending_release_count_tests {
-    use super::PendingReleases;
+    use super::{InFlightUses, PendingReleases};
+
+    /// 通し番号 1 つの組。
+    fn used_by(sequence: u64) -> InFlightUses {
+        let mut uses = InFlightUses::default();
+        uses.add(sequence, |_| false);
+        uses
+    }
 
     #[test]
     fn each_held_buffer_counts_once_even_for_the_same_submission() {
         let mut list = PendingReleases::new();
-        list.push(7, "a");
-        list.push(7, "b");
-        list.push(8, "c");
+        list.push(used_by(7), "a");
+        list.push(used_by(7), "b");
+        list.push(used_by(8), "c");
         assert_eq!(list.len(), 3);
         assert_eq!(list.take_finished(|sequence| sequence == 7), vec!["a", "b"]);
         assert_eq!(list.len(), 1);
@@ -17316,6 +17637,52 @@ mod copy_clear_check_tests {
             dst_offset: 0,
             size: 4,
         }
+    }
+
+    /// 投入が触るバッファの一覧に、dispatch の束縛の全部、コピーの元と先、クリアの対象が、並びの順に 1 回ずつ入る。
+    /// 記録先が 2 つ（`submit_many`）でも、どちらの記録のバッファも入る。
+    #[test]
+    fn touched_buffers_cover_bindings_copies_and_clears_once_in_order() {
+        assert!(touched_buffer_ids(&[]).is_empty());
+        assert!(touched_buffer_ids(&[Vec::new(), Vec::new()]).is_empty());
+        let bound = |ids: &[u64]| DispatchRecord {
+            pipeline: 1,
+            bindings: ids
+                .iter()
+                .zip(0..)
+                .map(|(id, slot)| RecordedBinding {
+                    slot,
+                    buffer_id: *id,
+                    generation: GEN,
+                    offset: 0,
+                })
+                .collect(),
+            constants: Vec::new(),
+            dispatch_dims: [1, 1, 1],
+            threads_per_threadgroup: [1, 1, 1],
+            threadgroup_memory: Vec::new(),
+        };
+        let clear_of = |id| TransferRecord::Clear {
+            buffer: recorded(id, GEN),
+            offset: 0,
+            size: 4,
+        };
+        let first = split_record_segments(vec![
+            bound(&[11, 12]).into(),
+            bound(&[13, 11]).into(),
+            copy_of(recorded(21, GEN), recorded(22, GEN)).into(),
+            clear_of(31).into(),
+            bound(&[14]).into(),
+        ]);
+        let second = split_record_segments(vec![
+            copy_of(recorded(22, GEN), recorded(41, GEN)).into(),
+            clear_of(12).into(),
+            clear_of(42).into(),
+        ]);
+        assert_eq!(
+            touched_buffer_ids(&[first, second]),
+            [11, 12, 13, 21, 22, 31, 14, 41, 42]
+        );
     }
 
     #[test]

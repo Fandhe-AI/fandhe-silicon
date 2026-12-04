@@ -242,3 +242,16 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 | ------ | --------------- | -------------- |
 | 「今の値の補い（base 2847d3c）」の行頭の `#[ignore` の件数（`crates/contract/src/backend_metal.rs`） | 85 → 144 | `grep -cE '^\s*#\[ignore' crates/contract/src/backend_metal.rs` |
 | 同じ節の `crates/contract/tests/backend_metal_device.rs` の行 | 59 → 60 | `grep -cE '^\s*#\[ignore' crates/contract/tests/backend_metal_device.rs` |
+
+## 今の値の補い（base 1f797625）
+
+記録時点の表と既存の節は書き換えない。以下は base `1f797625` に対するこの変更の後の今の値。
+
+| 表の行 | 前の値 → 今の値 | 測ったコマンド |
+| ------ | --------------- | -------------- |
+| 「最後に使った投入と解放の保留（2/5）」の判定 | 最後に使った投入 1 つの状態 → そのバッファを使った投入の全部の状態。所在と試験は [metal-buffer-copy-clear](metal-buffer-copy-clear.md) の「使用中の判定」 | `grep -n 'struct InFlightUses' crates/contract/src/backend_metal.rs` |
+| 同じ節の `pending_release_tests` の表の `is_finished_is_false_for_running_and_true_for_completed_and_failed_groups` | 番号ごとの答えだけを照らす → 名前を `a_running_use_keeps_the_buffer_in_use_and_unrelated_submissions_do_not` に変え、番号ごとの答えに加えて、バッファの使用中の答えも照らす | `grep -n 'fn a_running_use_keeps' crates/contract/src/backend_metal.rs` |
+| 「記録と積み（3/5）」の「束縛した各バッファの最後に使った投入は、その投入の番号になる」 | 束縛した各バッファの使っている投入の組に、確定の前にその投入の番号を足す | `grep -n 'fn touched_buffer_ids' crates/contract/src/backend_metal.rs` |
+| `pending_release_tests` の試験の数 | 7 → 13 | `cargo test -p fandhe-silicon-contract --features backend-metal --lib backend_metal::pending_release_tests` |
+| `backend_metal_no_recording.rs` の試験の数 | 10 → 11 | `grep -c '^#\[test\]' crates/contract/tests/backend_metal_no_recording.rs` |
+| 行頭の `#[ignore` の件数（`crates/contract/src/backend_metal.rs`） | 151 → 153 | `grep -cE '^\s*#\[ignore' crates/contract/src/backend_metal.rs` |
