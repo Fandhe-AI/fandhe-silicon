@@ -56,6 +56,18 @@ Metal・Vulkan は 3 操作とも引数を照らさず `Unsupported` を返す�
 | 試験用の device の返し | `crates/core/src/stub_device.rs` の `mod tests`（`debug_ops_*`） |
 | 3 操作それぞれを欠く `compile_fail,E0046` の例 | `crates/core/src/graphics.rs` の rustdoc、`crates/core/tests/graphics_ops_doctest_shape.rs` |
 
+## 外の crate からの試験
+
+| ファイル | feature | 確かめること |
+| -------- | ------- | ------------ |
+| `crates/core/tests/graphics_debug_types.rs` | `graphics` | 3 操作と `check_debug_label`・`check_query_index`・`occlusion_offset` の引数と戻り値の型、問合せの 2 関数の境界の入力 |
+| `crates/core/tests/graphics_debug_stub.rs` | `test-support` と `graphics` | 試験用の device の 3 操作の返し（生きた記録先・開いたグループの無い pop・NUL を含む名前・別の device の記録先・破棄した描画先の記録先）と記録先ごとの数え |
+
+```bash
+cargo test -p fandhe-silicon-core --features graphics --test graphics_debug_types
+cargo test -p fandhe-silicon-core --features test-support,graphics --test graphics_debug_stub
+```
+
 ## 確かめ方
 
 ```bash
