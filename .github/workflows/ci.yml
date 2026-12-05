@@ -155,10 +155,14 @@ jobs:
   # 実機（macOS）の上で直接実行する手順のスクリプト（回ごとの記録の形の検査・Metal の実機の回の手順）の回帰テストも、
   # 同じ理由でここで流す（check 名は増えない）。macOS の BSD 系の挙動と標準の bash 3.2 は test-hooks-macos ジョブで確かめる。
   # python3 と git は runner 同梱のものを使う（導入しない）。
+  # deny ジョブから、依存の取得（`--offline` で前の step の取得に頼る形）に頼らず、検査本体を deny ジョブで流さない回帰テストを移している
+  # （一覧と項目の対応・形式と機能の問合せの鍵の突き合わせ・試験の枠の記録の集計・Node での照合の土台・公開 API の差分・前の記録との比べ。
+  # 2026-12-05。deny ジョブの所要を縮めるため）。形式と機能の問合せの鍵の回帰テストは cargo が無いと実物の example の確かめを
+  # 黙って飛ばすので、ほかの Rust のジョブと同じ形で toolchain を入れる。check 名・ci-complete の needs は変えない。
   test-hooks:
     name: "hook script tests (ubuntu-latest)"
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -177,6 +181,13 @@ jobs:
           skip-globs: ${{ env.CHANGED_PATHS_SKIP_GLOBS }}
           always-run-globs: ${{ env.CHANGED_PATHS_ALWAYS_RUN_GLOBS }}
 
+      # Detect changed paths の後に置く（前に置くと判定が全体実行に倒れうる）。ツールの導入なので変更のパスによる skip でも省かない
+      - name: Install Rust toolchain (rust-toolchain.toml)
+        run: |
+          set -euo pipefail
+          rustup toolchain install
+          rustup show active-toolchain
+
       # 実行した bash のバージョンはテスト出力の先頭行に表示される
       - name: make test-hooks
         if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
@@ -190,7 +201,39 @@ jobs:
         if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
         run: make test-metal-session
 
-  # test-hooks と同じ回帰テストを macOS で流す。開発者の多くは macOS でフックを実行するため、BSD 系の挙動と
+      - name: make test-inventory-trace-check
+        if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
+        run: make test-inventory-trace-check
+
+      - name: make test-texture-format-key-check
+        if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
+        # cargo で example の実物の出力の形も確かめる（上の toolchain の step が要る）
+        run: make test-texture-format-key-check
+
+      - name: make test-feature-key-check
+        if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
+        # cargo で example の実物の出力の形も確かめる（上の toolchain の step が要る）
+        run: make test-feature-key-check
+
+      - name: make test-record-summary
+        if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
+        run: make test-record-summary
+
+      - name: make test-wasm-node-check
+        if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
+        # Node での照合の土台（scripts/wasm-node-check.sh）の回帰テスト。偽の node・wasm-bindgen・cargo で差し替える（node は runner 同梱）
+        run: make test-wasm-node-check
+
+      - name: make test-public-api-diff
+        if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
+        run: make test-public-api-diff
+
+      - name: make test-rerun-compare
+        if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
+        run: make test-rerun-compare
+
+  # test-hooks のうち、フックと手順のスクリプトの回帰テストを macOS で流す（deny ジョブから移した回帰テストは流さない）。
+  # 開発者の多くは macOS でフックを実行するため、BSD 系の挙動と
   # macOS 標準の bash 3.2（lefthook は PATH 上の bash で起動する）でも検証する。
   # 開発者が macOS で流す `make verify`（scripts/verify.sh）の記録の扱いと集計の道具の回帰テストも、macOS の標準の bash 3.2 で流す。
   # main 向けの PR の変更が検査の読まないパスだけのときは、check ジョブの判定で**ジョブごと**起動しない
@@ -285,12 +328,11 @@ jobs:
   # 依存の監査。ローカルの `make deny`（scripts/deny.sh）をそのまま実行する。
   # 必須チェック名（ジョブ名）を維持したまま、依存の完全固定・承認の記録の検査（`make deps-check`）と
   # その回帰テスト（`make test-deps-check`）もここで追加実行する（ジョブを増やさないため ci-complete の needs は不変）。
-  # 一覧と項目の対応の検査の回帰テスト（`make test-inventory-trace-check`。合成 fixture だけで submodule 不要）も同様に追加実行する。
-  # 形式の問合せの鍵の表の突き合わせの検査の回帰テスト（`make test-texture-format-key-check`。合成の入力だけで submodule 不要。cargo で example の出力の形も確かめる）も同様に追加実行する。検査本体（`scripts/texture-format-key-check.sh`）は引数が要り入力が private 側にあるため流さない。
-  # 機能の問合せの鍵の一覧の突き合わせの検査の回帰テスト（`make test-feature-key-check`。合成の入力だけで submodule 不要。cargo で example の出力の形も確かめる）も同様に追加実行する。検査本体（`make feature-key-check`）は入力が private 側にあるため流さない。
+  # 依存の取得に頼らない回帰テストのうち、検査本体をこのジョブで流さないもの（`make test-inventory-trace-check`・`make test-texture-format-key-check`・
+  # `make test-feature-key-check`・`make test-record-summary`・`make test-wasm-node-check`・`make test-public-api-diff`・`make test-rerun-compare`）は
+  # `test-hooks` ジョブが受け持つ（2026-12-05。このジョブの所要を縮めるため）。
   # 回ごとの記録の形の検査の回帰テスト（`make test-session-record-check`）と Metal の実機の回の手順のスクリプトの回帰テスト（`make test-metal-session`）は、
   # 同じ ubuntu-latest で同じ make ターゲットを流す `test-hooks` ジョブが受け持つので、ここでは流さない（ツールチェーンに依らない合成 fixture・偽のコマンドの試験）。
-  # 試験の枠の記録から集計を出す道具と `make verify` の記録の扱いの回帰テスト（`make test-record-summary`。合成の部品と偽の cargo）も同様に追加実行する。
   # CI の枠の検査（`make ci-frame-check`。本ファイルを入力にする）とその回帰テスト（`make test-ci-frame-check`。合成 fixture だけ）も同様に追加実行する。
   # 公開 API の wgpu 系の参照の検査（`make public-api-check`。走査した公開アイテムの数が `scanned:` / `record:` の行としてジョブのログに残る）とその回帰テスト（`make test-public-api-check`。一時 workspace の実物の rustdoc の JSON）も同様に追加実行する。
   # 公開 API の名前の検査（`make public-name-check`。決定表のソース 1 本の `--source` と `DecisionInput` の `--exact-fields` を渡す。走査の件数が `scanned:` / `scanned-source:` / `scanned-fields:` / `record:` の行としてジョブのログに残る）とその回帰テスト（`make test-public-name-check`。一時 workspace の実物の rustdoc の JSON）も同様に追加実行する。
@@ -413,25 +455,9 @@ jobs:
       - name: make test-deps-check
         run: make test-deps-check
 
-      - name: make test-inventory-trace-check
-        if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
-        run: make test-inventory-trace-check
-
-      - name: make test-texture-format-key-check
-        if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
-        run: make test-texture-format-key-check
-
-      - name: make test-feature-key-check
-        if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
-        run: make test-feature-key-check
-
       - name: make test-perf-record-check
         if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
         run: make test-perf-record-check
-
-      - name: make test-record-summary
-        if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
-        run: make test-record-summary
 
       - name: make ci-frame-check
         run: make ci-frame-check
@@ -439,10 +465,6 @@ jobs:
       - name: make test-ci-frame-check
         run: make test-ci-frame-check
 
-      - name: make test-wasm-node-check
-        if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
-        # Node での照合の土台（scripts/wasm-node-check.sh）の回帰テスト。偽の node・wasm-bindgen で差し替える。ジョブを増やさず deny ジョブで流す
-        run: make test-wasm-node-check
       - name: make test-wasm-web-load-check
         if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
         # web の出力の読み込みの検査（scripts/wasm-web-load-check.sh）の回帰テスト。偽の node・wasm-bindgen で差し替える。ジョブを増やさず deny ジョブで流す
@@ -517,14 +539,6 @@ jobs:
       - name: make test-public-api-webgpu-check
         if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
         run: make test-public-api-webgpu-check
-
-      - name: make test-public-api-diff
-        if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
-        run: make test-public-api-diff
-
-      - name: make test-rerun-compare
-        if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
-        run: make test-rerun-compare
 
       - name: make test-wasm-size
         if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
