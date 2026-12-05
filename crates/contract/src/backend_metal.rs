@@ -16283,6 +16283,58 @@ mod imp {
             assert_eq!(read_words(&d, &out, 3), vec![11, 22, 33]);
         }
 
+        // BIND-9
+        /// 1 件ずつは上限以下（2048・2048・1 バイト）で合計が 4096 を超える定数を渡す `dispatch_ex` は
+        /// `constants total exceeds the maximum length` で拒み、記録先の記録を変えない。直した入力は同じ記録先に記録できる。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn constants_whose_total_exceeds_the_limit_are_rejected_without_recording() {
+            let d = device();
+            let p = three_pipeline(&d);
+            let out = zeroed(&d, 16);
+            let (big_a, big_b, one) = (vec![0_u8; 2048], vec![0_u8; 2048], [0_u8; 1]);
+            let mut e = d.create_encoder();
+            assert_invalid(
+                d.dispatch_ex(
+                    &mut e,
+                    &p,
+                    &[Binding::new(0, &out, 0)],
+                    &[
+                        ConstantBinding::new(1, &big_a),
+                        ConstantBinding::new(3, &big_b),
+                        ConstantBinding::new(5, &one),
+                    ],
+                    [1, 1, 1],
+                    [1, 1, 1],
+                    &[],
+                ),
+                "constants total exceeds the maximum length",
+            );
+            assert_eq!(records_of(&d, &e), 0);
+            let (a, b, c) = (
+                11_u32.to_le_bytes(),
+                22_u32.to_le_bytes(),
+                33_u32.to_le_bytes(),
+            );
+            d.dispatch_ex(
+                &mut e,
+                &p,
+                &[Binding::new(0, &out, 0)],
+                &[
+                    ConstantBinding::new(1, &a),
+                    ConstantBinding::new(3, &b),
+                    ConstantBinding::new(5, &c),
+                ],
+                [1, 1, 1],
+                [1, 1, 1],
+                &[],
+            )
+            .expect("dispatch_ex");
+            assert_eq!(records_of(&d, &e), 1);
+            submit_and_wait(&d, e);
+            assert_eq!(read_words(&d, &out, 3), vec![11, 22, 33]);
+        }
+
         // BIND-26
         /// 4 バイトのバッファに offset 1000 を渡すと、`dispatch_ex` は offset の文、`dispatch_checked` は C4 の文で拒み、
         /// どちらも記録先の記録を変えない。

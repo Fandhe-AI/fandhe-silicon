@@ -15,7 +15,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 合計の検査 | 非公開の純粋な関数 `check_constant_total`。`checked_add` で数え、`check_dispatch_args` の定数の 1 件ごとの検査の後に呼ぶ | `grep -n 'fn check_constant_total' crates/contract/src/backend_metal.rs` |
 | 1 件ごとの上限 | 既存の `MAX_CONSTANT_BYTES`（4096）。合計の検査より先に当たる | `grep -n 'MAX_CONSTANT_BYTES' crates/contract/src/backend_metal.rs` |
 | Linux の試験の module | `constant_total_tests`（どの OS でも流れる） | `grep -n 'mod constant_total_tests' crates/contract/src/backend_metal.rs` |
-| device の要る試験 | `imp::constant_device_tests` の `#[ignore]` 付きの 3 本 | `grep -n 'mod constant_device_tests' crates/contract/src/backend_metal.rs` |
+| device の要る試験 | `imp::constant_device_tests` の `#[ignore]` 付きの 4 本 | `grep -n 'mod constant_device_tests' crates/contract/src/backend_metal.rs` |
 
 ## 振る舞い
 
@@ -40,12 +40,13 @@ cargo test -p fandhe-silicon-contract --features backend-metal --lib constant_to
 | `total_overflow_is_rejected_with_its_own_message` | `usize` のあふれは別の文で拒む |
 | `a_binding_offset_past_the_buffer_is_rejected` | offset がバッファの長さを超える束縛を拒む |
 
-device の要る試験（`constant_device_tests`・3 本。どれも `#[ignore = "touches the Metal device; run only in a dedicated device session"]` 付き）。
+device の要る試験（`constant_device_tests`・4 本。どれも `#[ignore = "touches the Metal device; run only in a dedicated device session"]` 付き）。
 
 | 試験 | 期待 |
 | ---- | ---- |
 | `constants_passed_out_of_slot_order_reach_their_own_slots` | slot の昇順と違う順で渡した 3 つの定数が slot ごとに届く |
 | `an_empty_constant_is_rejected_without_recording` | 空の定数は拒まれ、記録されない。直した入力は同じ記録先に記録できる |
+| `constants_whose_total_exceeds_the_limit_are_rejected_without_recording` | 1 件ずつは上限以下で合計が上限を超える定数は、合計の文で拒まれ、記録されない。直した入力は同じ記録先に記録できる |
 | `a_binding_offset_past_the_buffer_is_rejected_by_both_entries` | `dispatch_ex` と `dispatch_checked` が別の文で拒み、記録されない |
 
 device の要る試験は `DISPATCH_EXECUTION_ENABLED` により試験のビルドでだけ投入できるため、専用の device の回で流す。
