@@ -427,6 +427,31 @@ const MAX_DISPATCH_SLOT: u32 = 30;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const MAX_CONSTANT_BYTES: usize = 4096;
 
+/// 1 回の dispatch が渡す定数の bytes の長さの合計の上限（含む）。device や Apple の family の取得の可否に依らず一定で、
+/// 純粋な関数として持つ（CUDA の背後実装の `max_immediate_size` と同じ形）。`check_dispatch_args` が合計を照らす。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn max_constant_total_bytes() -> usize {
+    4096
+}
+
+/// 定数の長さの列の合計を `checked_add` で数え、`max_constant_total_bytes` を超える・桁あふれするものを
+/// `InvalidArgument` で拒む。1 件ごとの検査は呼び手が先に済ませる。副作用は持たない。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn check_constant_total(lens: impl IntoIterator<Item = usize>) -> Result<(), ContractError> {
+    let mut total = 0_usize;
+    for len in lens {
+        total = total
+            .checked_add(len)
+            .ok_or_else(|| ContractError::InvalidArgument("constants total overflows".into()))?;
+    }
+    if total > max_constant_total_bytes() {
+        return Err(ContractError::InvalidArgument(
+            "constants total exceeds the maximum length".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// 共有メモリ 1 件の長さの倍数。この倍数でない長さは拒否する。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const THREADGROUP_MEMORY_ALIGN: u32 = 16;
@@ -482,7 +507,7 @@ struct DispatchArgs<'a> {
 
 /// dispatch の引数を記録の前に検査する。最初に当たった項目を `InvalidArgument` で返し、副作用は持たない。
 ///
-/// 順は、`dispatch_dims`、`threads_per_threadgroup`、slot、束縛の offset（長さ、4 の倍数の順）、定数、共有メモリ。
+/// 順は、`dispatch_dims`、`threads_per_threadgroup`、slot、束縛の offset（長さ、4 の倍数の順）、定数（1 件ごと、合計の順）、共有メモリ。
 /// 足し算・掛け算は `checked_*` で行い、あふれも拒否する。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn check_dispatch_args(args: &DispatchArgs<'_>) -> Result<(), ContractError> {
@@ -569,6 +594,7 @@ fn check_dispatch_args(args: &DispatchArgs<'_>) -> Result<(), ContractError> {
             ));
         }
     }
+    check_constant_total(args.constants.iter().map(|c| c.len))?;
 
     let mut seen = HashSet::new();
     let mut total = args.pipeline_static_threadgroup_memory;
@@ -16194,6 +16220,367 @@ mod imp {
         }
     }
 
+    /// 定数の渡し方と、束縛の offset の超過の拒否の、Metal の device に触る試験（TASK-431 のポインタ）。
+    /// 定数が slot ごとに届くこと、空の定数・上限を超える offset が記録先の記録を変えずに拒まれることを照らす。
+    /// 定数の長さの合計の検査そのものは device に触らない `constant_total_tests` が受ける。
+    #[cfg(test)]
+    mod constant_device_tests {
+        use super::*;
+        use fandhe_silicon_core::execution::{Binding, ConstantBinding, DType};
+
+        /// 3 つの定数を slot 1・3・5 で受け、`out[0..3]` へ順に書く。
+        const THREE: &str = "#include <metal_stdlib>\n\
+            using namespace metal;\n\
+            kernel void three(device uint* out [[buffer(0)]], constant uint& a [[buffer(1)]], \
+            constant uint& b [[buffer(3)]], constant uint& c [[buffer(5)]]) {\n\
+                out[0] = a;\n\
+                out[1] = b;\n\
+                out[2] = c;\n\
+            }\n";
+
+        fn device() -> MetalDevice {
+            let device = MTLCreateSystemDefaultDevice().expect("default device");
+            let queue = device.newCommandQueue().expect("queue");
+            MetalDevice::new(
+                __backend_next_device_id().expect("id"),
+                take_next(&NEXT_GENERATION).expect("generation"),
+                String::new(),
+                LimitsTable {
+                    max_buffer_bytes: 1 << 20,
+                    max_dispatch_dims: [u32::MAX; 3],
+                    max_texture_size: MAX_TEXTURE_SIZE,
+                },
+                device,
+                queue,
+            )
+        }
+
+        fn usage() -> BufferUsage {
+            BufferUsage::STORAGE | BufferUsage::UPLOAD | BufferUsage::DOWNLOAD
+        }
+
+        fn three_pipeline(d: &MetalDevice) -> PipelineHandle {
+            d.create_pipeline(
+                PipelineInput::Msl {
+                    source: THREE,
+                    entry_point: "three",
+                },
+                &BindingLayout::new(vec![0, 1, 3, 5]),
+            )
+            .expect("create_pipeline")
+        }
+
+        /// 0 で埋めた `len` バイトの出力用バッファ。
+        fn zeroed(d: &MetalDevice, len: u64) -> BufferHandle {
+            let h = d.allocate(len, usage()).expect("allocate");
+            let zeros = vec![0_u8; usize::try_from(len).expect("len")];
+            d.upload(&h, 0, &zeros).expect("upload");
+            h
+        }
+
+        fn read_words(d: &MetalDevice, h: &BufferHandle, count: usize) -> Vec<u32> {
+            let bytes = d
+                .read_range("download_blocking", h, 0, (count * 4) as u64)
+                .expect("read_range");
+            let (words, rest) = bytes.as_chunks::<4>();
+            assert!(rest.is_empty());
+            words.iter().map(|w| u32::from_le_bytes(*w)).collect()
+        }
+
+        fn records_of(d: &MetalDevice, encoder: &CommandEncoder) -> usize {
+            d.open
+                .lock()
+                .get(&encoder.__backend_id())
+                .map_or(0, Vec::len)
+        }
+
+        /// 投入して、10 秒まで `poll` を繰り返し、`Complete` になることを確かめる。
+        fn submit_and_wait(d: &MetalDevice, encoder: CommandEncoder) {
+            let token = d.submit(encoder, &[]).expect("submit");
+            let started = std::time::Instant::now();
+            loop {
+                match d.poll(token) {
+                    CompletionState::Pending => {}
+                    state => {
+                        assert_eq!(state, CompletionState::Complete);
+                        return;
+                    }
+                }
+                assert!(
+                    started.elapsed() < std::time::Duration::from_secs(10),
+                    "submission did not complete"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        }
+
+        fn assert_invalid(result: Result<(), ContractError>, expected: &str) {
+            match result {
+                Err(ContractError::InvalidArgument(msg)) => assert_eq!(msg, expected),
+                other => panic!("expected InvalidArgument {expected:?}, got {other:?}"),
+            }
+        }
+
+        // BIND-9
+        /// slot の昇順と違う順（5・1・3）で渡した 3 つの定数は、渡した順に依らず slot ごとの値が届く。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn constants_passed_out_of_slot_order_reach_their_own_slots() {
+            let d = device();
+            let p = three_pipeline(&d);
+            let out = zeroed(&d, 16);
+            let (a, b, c) = (
+                11_u32.to_le_bytes(),
+                22_u32.to_le_bytes(),
+                33_u32.to_le_bytes(),
+            );
+            let mut e = d.create_encoder();
+            d.dispatch_ex(
+                &mut e,
+                &p,
+                &[Binding::new(0, &out, 0)],
+                &[
+                    ConstantBinding::new(5, &c),
+                    ConstantBinding::new(1, &a),
+                    ConstantBinding::new(3, &b),
+                ],
+                [1, 1, 1],
+                [1, 1, 1],
+                &[],
+            )
+            .expect("dispatch_ex");
+            assert_eq!(records_of(&d, &e), 1);
+            submit_and_wait(&d, e);
+            assert_eq!(read_words(&d, &out, 3), vec![11, 22, 33]);
+        }
+
+        // BIND-29
+        /// 空の定数を渡す `dispatch_ex`・`dispatch_checked` は `constant slot 3 is empty` で拒み、記録先の記録を変えない。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn an_empty_constant_is_rejected_without_recording() {
+            let d = device();
+            let p = three_pipeline(&d);
+            let out = zeroed(&d, 16);
+            let (a, c) = (11_u32.to_le_bytes(), 33_u32.to_le_bytes());
+            let consts = [
+                ConstantBinding::new(1, &a),
+                ConstantBinding::new(3, &[]),
+                ConstantBinding::new(5, &c),
+            ];
+            let mut e = d.create_encoder();
+            assert_invalid(
+                d.dispatch_ex(
+                    &mut e,
+                    &p,
+                    &[Binding::new(0, &out, 0)],
+                    &consts,
+                    [1, 1, 1],
+                    [1, 1, 1],
+                    &[],
+                ),
+                "constant slot 3 is empty",
+            );
+            assert_eq!(records_of(&d, &e), 0);
+            // `dispatch_checked` は宣言の C6 が先に空の定数を照らすことがあるので、拒否の種類は `InvalidArgument` だけを照らす。
+            let shape = [1_u64];
+            let declared = [
+                OperandSpec {
+                    slot: 0,
+                    dtype: DType::U32,
+                    shape: &[4],
+                    stride: &[],
+                    alignment: 0,
+                },
+                OperandSpec {
+                    slot: 1,
+                    dtype: DType::U32,
+                    shape: &shape,
+                    stride: &[],
+                    alignment: 0,
+                },
+                OperandSpec {
+                    slot: 3,
+                    dtype: DType::U32,
+                    shape: &shape,
+                    stride: &[],
+                    alignment: 0,
+                },
+                OperandSpec {
+                    slot: 5,
+                    dtype: DType::U32,
+                    shape: &shape,
+                    stride: &[],
+                    alignment: 0,
+                },
+            ];
+            let r = d.dispatch_checked(
+                &mut e,
+                &p,
+                &[Binding::new(0, &out, 0)],
+                &consts,
+                &declared,
+                [1, 1, 1],
+                [1, 1, 1],
+                &[],
+            );
+            assert!(matches!(r, Err(ContractError::InvalidArgument(_))), "{r:?}");
+            assert_eq!(records_of(&d, &e), 0);
+            // 空でない定数に直せば同じ記録先に記録でき、値が届く。
+            let b = 22_u32.to_le_bytes();
+            d.dispatch_ex(
+                &mut e,
+                &p,
+                &[Binding::new(0, &out, 0)],
+                &[
+                    ConstantBinding::new(1, &a),
+                    ConstantBinding::new(3, &b),
+                    ConstantBinding::new(5, &c),
+                ],
+                [1, 1, 1],
+                [1, 1, 1],
+                &[],
+            )
+            .expect("dispatch_ex");
+            assert_eq!(records_of(&d, &e), 1);
+            submit_and_wait(&d, e);
+            assert_eq!(read_words(&d, &out, 3), vec![11, 22, 33]);
+        }
+
+        // BIND-9
+        /// 1 件ずつは上限以下（2048・2048・1 バイト）で合計が 4096 を超える定数を渡す `dispatch_ex` は
+        /// `constants total exceeds the maximum length` で拒み、記録先の記録を変えない。直した入力は同じ記録先に記録できる。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn constants_whose_total_exceeds_the_limit_are_rejected_without_recording() {
+            let d = device();
+            let p = three_pipeline(&d);
+            let out = zeroed(&d, 16);
+            let (big_a, big_b, one) = (vec![0_u8; 2048], vec![0_u8; 2048], [0_u8; 1]);
+            let mut e = d.create_encoder();
+            assert_invalid(
+                d.dispatch_ex(
+                    &mut e,
+                    &p,
+                    &[Binding::new(0, &out, 0)],
+                    &[
+                        ConstantBinding::new(1, &big_a),
+                        ConstantBinding::new(3, &big_b),
+                        ConstantBinding::new(5, &one),
+                    ],
+                    [1, 1, 1],
+                    [1, 1, 1],
+                    &[],
+                ),
+                "constants total exceeds the maximum length",
+            );
+            assert_eq!(records_of(&d, &e), 0);
+            let (a, b, c) = (
+                11_u32.to_le_bytes(),
+                22_u32.to_le_bytes(),
+                33_u32.to_le_bytes(),
+            );
+            d.dispatch_ex(
+                &mut e,
+                &p,
+                &[Binding::new(0, &out, 0)],
+                &[
+                    ConstantBinding::new(1, &a),
+                    ConstantBinding::new(3, &b),
+                    ConstantBinding::new(5, &c),
+                ],
+                [1, 1, 1],
+                [1, 1, 1],
+                &[],
+            )
+            .expect("dispatch_ex");
+            assert_eq!(records_of(&d, &e), 1);
+            submit_and_wait(&d, e);
+            assert_eq!(read_words(&d, &out, 3), vec![11, 22, 33]);
+        }
+
+        // BIND-26
+        /// 4 バイトのバッファに offset 1000 を渡すと、`dispatch_ex` は offset の文、`dispatch_checked` は C4 の文で拒み、
+        /// どちらも記録先の記録を変えない。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn a_binding_offset_past_the_buffer_is_rejected_by_both_entries() {
+            let d = device();
+            let p = three_pipeline(&d);
+            let out = zeroed(&d, 4);
+            let (a, b, c) = (
+                1_u32.to_le_bytes(),
+                2_u32.to_le_bytes(),
+                3_u32.to_le_bytes(),
+            );
+            let consts = [
+                ConstantBinding::new(1, &a),
+                ConstantBinding::new(3, &b),
+                ConstantBinding::new(5, &c),
+            ];
+            let mut e = d.create_encoder();
+            assert_invalid(
+                d.dispatch_ex(
+                    &mut e,
+                    &p,
+                    &[Binding::new(0, &out, 1000)],
+                    &consts,
+                    [1, 1, 1],
+                    [1, 1, 1],
+                    &[],
+                ),
+                "binding slot 0 offset exceeds the buffer length",
+            );
+            assert_eq!(records_of(&d, &e), 0);
+            let shape = [1_u64];
+            let declared = [
+                OperandSpec {
+                    slot: 0,
+                    dtype: DType::U32,
+                    shape: &shape,
+                    stride: &[],
+                    alignment: 0,
+                },
+                OperandSpec {
+                    slot: 1,
+                    dtype: DType::U32,
+                    shape: &shape,
+                    stride: &[],
+                    alignment: 0,
+                },
+                OperandSpec {
+                    slot: 3,
+                    dtype: DType::U32,
+                    shape: &shape,
+                    stride: &[],
+                    alignment: 0,
+                },
+                OperandSpec {
+                    slot: 5,
+                    dtype: DType::U32,
+                    shape: &shape,
+                    stride: &[],
+                    alignment: 0,
+                },
+            ];
+            let r = d.dispatch_checked(
+                &mut e,
+                &p,
+                &[Binding::new(0, &out, 1000)],
+                &consts,
+                &declared,
+                [1, 1, 1],
+                [1, 1, 1],
+                &[],
+            );
+            assert!(
+                matches!(&r, Err(ContractError::InvalidArgument(m)) if m.starts_with("C4:")),
+                "{r:?}"
+            );
+            assert_eq!(records_of(&d, &e), 0);
+        }
+    }
+
     /// ロストの後のパイプラインの生成と、ロストの理由の Metal の device に触る試験（TASK-557）。模擬のロストと、試験のビルドだけの
     /// 差し込みでエラーの値を持たせた検出のロストの後に、パイプラインを作る口が返す値と、通知の理由と、検証の報告の受け口を照らす。
     #[cfg(all(test, feature = "fault-injection"))]
@@ -21795,6 +22182,118 @@ mod dispatch_check_tests {
         assert_invalid(
             check_with([4, 1, 1], SMALL, [1, 1, 1], &[0]),
             "slot 0 of the binding layout is not provided",
+        );
+    }
+}
+
+/// 定数の長さの合計の検査と、束縛の offset の超過の拒否を、device に触らず確かめる試験（TASK-431 のポインタ）。
+/// どの OS でも流れる。
+#[cfg(test)]
+mod constant_total_tests {
+    use super::*;
+
+    /// 束縛 1 件（slot 0・長さ 4 の確保・offset `offset`）と、渡した定数だけを持つ入力で `check_dispatch_args` を呼ぶ。
+    /// 配置は束縛の slot 0 と、定数の slot をすべて含む。
+    fn check(offset: u64, constants: &[ConstantArg]) -> Result<(), ContractError> {
+        let mut layout: Vec<u32> = vec![0];
+        layout.extend(constants.iter().map(|c| c.slot));
+        check_dispatch_args(&DispatchArgs {
+            dispatch_dims: [1, 1, 1],
+            threads_per_threadgroup: [1, 1, 1],
+            bindings: &[BindingArg {
+                slot: 0,
+                offset,
+                buffer_len: 4,
+            }],
+            constants,
+            threadgroup_memory: &[],
+            layout_slots: &layout,
+            pipeline_max_total_threads: 1024,
+            pipeline_static_threadgroup_memory: 0,
+            device_max_threadgroup_memory: 32768,
+            device_max_threads_per_threadgroup: [1024, 1024, 64],
+            max_dispatch_dims: [u32::MAX; 3],
+        })
+    }
+
+    fn consts(lens: &[usize]) -> Vec<ConstantArg> {
+        lens.iter()
+            .enumerate()
+            .map(|(i, len)| ConstantArg {
+                slot: 1 + u32::try_from(i).expect("slot"),
+                len: *len,
+            })
+            .collect()
+    }
+
+    fn assert_invalid(result: Result<(), ContractError>, expected: &str) {
+        match result {
+            Err(ContractError::InvalidArgument(msg)) => assert_eq!(msg, expected),
+            other => panic!("expected InvalidArgument {expected:?}, got {other:?}"),
+        }
+    }
+
+    const TOTAL_OVER: &str = "constants total exceeds the maximum length";
+
+    /// 上限は 4096 で、純粋な関数が返す。
+    #[test]
+    fn the_total_limit_is_4096() {
+        assert_eq!(max_constant_total_bytes(), 4096);
+    }
+
+    /// 合計がちょうど上限なら通り、1 バイト超えれば合計の文で拒む。1 件ごとの上限の内側の分け方でも同じ。
+    #[test]
+    fn total_passes_at_the_limit_and_rejects_one_more() {
+        for lens in [
+            &[4096][..],
+            &[2048, 2048],
+            &[4095, 1],
+            &[1024, 1024, 1024, 1024],
+        ] {
+            assert_eq!(check(0, &consts(lens)), Ok(()), "{lens:?}");
+        }
+        for lens in [&[2048, 2049][..], &[4096, 1], &[1, 1, 4095], &[2049, 2048]] {
+            assert_invalid(check(0, &consts(lens)), TOTAL_OVER);
+        }
+    }
+
+    /// 1 件ごとの上限は合計より先に当たり、文が違う。
+    #[test]
+    fn a_single_constant_over_the_limit_keeps_the_per_constant_message() {
+        assert_invalid(
+            check(0, &consts(&[4097])),
+            "constant slot 1 exceeds the maximum length",
+        );
+        assert_invalid(check(0, &consts(&[1, 0])), "constant slot 2 is empty");
+    }
+
+    /// 合計が `usize` をあふれる列は、合計の超過とは別の文で拒む。
+    #[test]
+    fn total_overflow_is_rejected_with_its_own_message() {
+        assert_invalid(
+            check_constant_total([usize::MAX, 1]),
+            "constants total overflows",
+        );
+        assert_invalid(
+            check_constant_total([usize::MAX / 2 + 1, usize::MAX / 2 + 1]),
+            "constants total overflows",
+        );
+        assert_invalid(check_constant_total([usize::MAX]), TOTAL_OVER);
+        assert_eq!(check_constant_total([4096]), Ok(()));
+        assert_eq!(check_constant_total(std::iter::empty()), Ok(()));
+    }
+
+    /// 4 バイトのバッファに offset 1000 の束縛は、定数の合計に関わらず offset の文で拒む。
+    #[test]
+    fn a_binding_offset_past_the_buffer_is_rejected() {
+        assert_invalid(
+            check(1000, &consts(&[4])),
+            "binding slot 0 offset exceeds the buffer length",
+        );
+        assert_eq!(check(4, &consts(&[4])), Ok(()));
+        assert_invalid(
+            check(8, &consts(&[4])),
+            "binding slot 0 offset exceeds the buffer length",
         );
     }
 }
