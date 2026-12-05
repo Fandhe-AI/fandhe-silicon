@@ -100,9 +100,10 @@ cleanup() {
 trap cleanup EXIT
 trap 'cleanup; exit 130' INT
 trap 'cleanup; exit 143' TERM
-if ! WORK="$(mktemp -d "${TMPDIR:-/tmp}/spirv-repro-check.XXXXXX" 2>/dev/null)"; then
+# 一時の領域とその祖先が他者に差し替えられないことを確かめてから作る（lib.sh の private_test_dir）。
+if ! WORK="$(private_test_dir spirv-repro-check 2>/dev/null)"; then
   WORK=""
-  echo "error: cannot create a temporary directory" >&2
+  echo "error: cannot create a private temporary directory" >&2
   exit 2
 fi
 
@@ -151,7 +152,7 @@ echo "glslang_version=$(version_line "${GLSLANG}")"
 compile_once() {
   local name="$1" path="$2" run="$3" d sum
   d="$(mktemp -d "${WORK}/run.XXXXXX" 2>/dev/null)" || {
-    echo "error: cannot create a temporary directory" >&2
+    echo "error: cannot create a private temporary directory" >&2
     return 2
   }
   if ! "${GLSLANG}" -V --target-env vulkan1.3 -o "${d}/${name}.spv" "${path}" </dev/null >/dev/null 2>&1 \
