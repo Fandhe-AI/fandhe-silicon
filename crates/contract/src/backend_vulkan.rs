@@ -48,10 +48,14 @@
 //! 実効の版が 1.3 以上の device は `textures()` でテクスチャの作成と破棄の口を返し（1.3 未満は `None`）、作成の鍵 `API_DEVICE_CREATE_TEXTURE` に値を返す
 //! （子モジュール `texture`。TASK-400 のポインタ。説明は `docs/vulkan-texture-create.md`）。
 //!
+//! サンプラーの作成は子モジュール `sampler` が行い、表の項目は device の `Drop` で破棄する
+//! （TASK-404 のポインタ。説明は `docs/vulkan-sampler-create.md`）。
+//!
 //! spec との対応: TASK-5（ポインタ表記）。
 
 #[cfg(feature = "graphics")]
 mod graphics;
+mod sampler;
 #[cfg(feature = "test-support")]
 pub mod spirv_operands;
 mod texture;
@@ -728,7 +732,9 @@ fn vulkan_capability_of(
     snapshot: Option<&CapabilitySnapshot>,
     feature: FeatureId,
 ) -> CapabilityQuery {
-    if feature == fandhe_silicon_core::capability::API_DEVICE_CREATE_TEXTURE {
+    if feature == fandhe_silicon_core::capability::API_DEVICE_CREATE_TEXTURE
+        || feature == fandhe_silicon_core::capability::API_DEVICE_CREATE_SAMPLER
+    {
         return texture::create_texture_query(
             snapshot.is_some_and(|s| api_version_at_least_1_3(s.api_version)),
         );
@@ -2438,6 +2444,10 @@ struct VulkanDevice {
     graphics: graphics::TargetContext,
     /// テクスチャの作成が読む捕捉。
     texture: texture::TextureContext,
+    /// 同時に生きるサンプラーの数の上限（`maxSamplerAllocationCount`）。`open_device` が捕捉する。
+    max_sampler_allocation_count: u32,
+    /// サンプラーの表。専用の錠で、バッファの表の錠と同時に持たない。
+    samplers: Mutex<sampler::SamplerTable>,
     /// バッファの表と再利用の一覧（feature `graphics` のビルドでは描画先の表も）。`Drop` が `native` より先に全部を解放する。
     buffers: Mutex<Buffers>,
     /// queue と投入済みの表。queue と command pool に触るのはこの錠を握っている間だけ。
@@ -2549,6 +2559,13 @@ impl Drop for VulkanDevice {
                     &mut buffers.textures,
                 );
             }
+            sampler::release_on_drop(
+                device,
+                self.samplers
+                    .get_mut()
+                    .unwrap_or_else(PoisonError::into_inner),
+                leak,
+            );
             for raw in pooled {
                 destroy_raw_buffer(device, raw.buffer, Some(raw.memory));
             }
@@ -2784,6 +2801,8 @@ fn open_device(req: &DeviceRequest) -> Result<VulkanDevice, ContractError> {
         native_allocation_calls: AtomicU64::new(0),
         max_memory_allocation_size: buffer_limits.max_memory_allocation_size,
         max_memory_allocation_count: properties.limits.max_memory_allocation_count,
+        max_sampler_allocation_count: properties.limits.max_sampler_allocation_count,
+        samplers: Mutex::new(sampler::SamplerTable::default()),
         memory_types,
         heap_sizes,
         texture: texture::TextureContext {

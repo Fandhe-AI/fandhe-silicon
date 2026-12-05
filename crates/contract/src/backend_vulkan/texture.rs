@@ -644,7 +644,7 @@ impl VulkanDevice {
     }
 }
 
-/// テクスチャの作成と破棄を行う。`destroy_view` は何もせず、`create_sampler` は `Unsupported`。
+/// テクスチャの作成と破棄を行う。`destroy_view` は何もせず、`create_sampler` は `sampler` module へ渡す。
 impl TextureOps for VulkanDevice {
     /// ロストの照らし、記述子の検査、作る形の照らし、形式と用途の組の上限の順に照らしてから、テクスチャを 1 つ作る。
     ///
@@ -693,15 +693,12 @@ impl TextureOps for VulkanDevice {
         let _ = view;
     }
 
-    fn create_sampler(
-        &self,
-        _desc: &SamplerDescriptor<'_>,
-    ) -> Result<SamplerHandle, ContractError> {
-        Err(unsupported("create_sampler"))
+    fn create_sampler(&self, desc: &SamplerDescriptor<'_>) -> Result<SamplerHandle, ContractError> {
+        self.create_sampler_impl(desc)
     }
 }
 
-/// 作成の鍵（`API_DEVICE_CREATE_TEXTURE`）の値。捕捉と実効の版 1.3 以上が成り立てば `S2`、なければ `S0`。理由・根拠は無い。
+/// 作成の鍵（`API_DEVICE_CREATE_TEXTURE`・`API_DEVICE_CREATE_SAMPLER`）の値。捕捉と実効の版 1.3 以上が成り立てば `S2`、なければ `S0`。理由・根拠は無い。
 pub(super) fn create_texture_query(
     captured: bool,
 ) -> fandhe_silicon_core::capability::CapabilityQuery {
@@ -722,10 +719,7 @@ mod tests {
     use std::cell::{Cell, RefCell};
 
     use ash::vk::Handle;
-    use fandhe_silicon_core::capability::{
-        API_DEVICE_CREATE_SAMPLER, API_DEVICE_CREATE_TEXTURE, CapabilityLevel,
-    };
-    use fandhe_silicon_core::capability_table::UNLISTED_FEATURE_QUERY;
+    use fandhe_silicon_core::capability::{API_DEVICE_CREATE_TEXTURE, CapabilityLevel};
     use fandhe_silicon_core::texture::TextureExtent;
 
     use super::super::{CapabilitySnapshot, vulkan_capability_of};
@@ -1487,7 +1481,7 @@ mod tests {
     }
 
     #[test]
-    fn create_texture_key_has_three_values() {
+    fn create_texture_key_has_two_values() {
         // TEX-26
         let captured = CapabilitySnapshot {
             api_version: vk::API_VERSION_1_3,
@@ -1501,12 +1495,6 @@ mod tests {
             assert_eq!(q.level, level);
             assert!(q.unsupported_reason.is_none());
             assert!(q.evidence.is_none());
-            let s = vulkan_capability_of(snapshot, API_DEVICE_CREATE_SAMPLER);
-            assert_eq!(s.level, UNLISTED_FEATURE_QUERY.level);
-            assert_eq!(
-                s.unsupported_reason,
-                UNLISTED_FEATURE_QUERY.unsupported_reason
-            );
         }
     }
 }
