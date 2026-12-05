@@ -565,3 +565,45 @@ fn the_old_function_keeps_its_signature_and_behavior() {
     assert_eq!((got[0].set, got[0].binding), (0, 1));
     assert_eq!(got[0].byte_length, ByteLength::Unsized);
 }
+
+#[test]
+fn unknown_elements_still_get_the_length_stride_and_constant_checks() {
+    for kind in [OP_TYPE_BOOL, OP_TYPE_VECTOR, OP_TYPE_MATRIX, OP_TYPE_STRUCT] {
+        let at = |b: Buf| odd_element(b.at(0, 0, 0), kind);
+        let id = Buf::f32_fixed(3).var_id();
+
+        // 長さ 0 の固定配列
+        let w = module(&at(Buf::f32_fixed(0)));
+        assert_eq!(
+            new(&w),
+            Err(unsupported(id, UnsupportedShape::InvalidLength))
+        );
+        // ArrayStride が 0
+        let w = module(&at(Buf {
+            stride: Some(0),
+            ..Buf::f32_runtime()
+        }));
+        assert_eq!(new(&w), Err(unsupported(id, UnsupportedShape::ZeroStride)));
+        // 固定長で ArrayStride が無い
+        let w = module(&at(Buf {
+            stride: None,
+            ..Buf::f32_fixed(3)
+        }));
+        assert_eq!(
+            new(&w),
+            Err(unsupported(id, UnsupportedShape::MissingArrayStride))
+        );
+        // 長さの定数が未定義
+        let mut v = at(Buf::f32_fixed(3));
+        remove(&mut v, OP_CONSTANT, &[]);
+        assert_eq!(
+            new(&module(&v)),
+            Err(unsupported(id, UnsupportedShape::LengthNotConstant))
+        );
+        // 正常な固定長は Unknown のまま
+        assert!(matches!(
+            new(&module(&at(Buf::f32_fixed(3)))).as_deref(),
+            Ok([BindingOperand::Unknown { .. }])
+        ));
+    }
+}

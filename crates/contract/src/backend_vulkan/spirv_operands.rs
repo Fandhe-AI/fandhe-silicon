@@ -685,38 +685,39 @@ fn resolve_variable(
         _ => return Err(unsupported(UnsupportedShape::BlockShape)),
     };
 
-    let (element, bits) = match lookup(types, elem_id)? {
-        TypeDef::Float { bits } => (ScalarKind::Float { bits: *bits }, *bits),
-        TypeDef::Int { bits, signed } => (
+    // Bool・vector / matrix・struct の要素は大きさを持たないが、stride・長さ・定数の検査は
+    // 既知の要素と同じ順で当てる（`Unknown` は検査を通った後にだけ返す）。
+    let element_kind: Result<(ScalarKind, u32), UnsupportedShape> = match lookup(types, elem_id)? {
+        TypeDef::Float { bits } => Ok((ScalarKind::Float { bits: *bits }, *bits)),
+        TypeDef::Int { bits, signed } => Ok((
             ScalarKind::Int {
                 bits: *bits,
                 signed: *signed,
             },
             *bits,
-        ),
-        TypeDef::Bool => return Ok(Some(unknown(set, binding, UnsupportedShape::Bool))),
-        TypeDef::VectorOrMatrix => {
-            return Ok(Some(unknown(
-                set,
-                binding,
-                UnsupportedShape::VectorOrMatrix,
-            )));
-        }
-        TypeDef::Struct { .. } => {
-            return Ok(Some(unknown(set, binding, UnsupportedShape::StructElement)));
-        }
+        )),
+        TypeDef::Bool => Err(UnsupportedShape::Bool),
+        TypeDef::VectorOrMatrix => Err(UnsupportedShape::VectorOrMatrix),
+        TypeDef::Struct { .. } => Err(UnsupportedShape::StructElement),
         _ => return Err(unsupported(UnsupportedShape::OtherType)),
     };
-    if bits == 0 || bits % 8 != 0 {
-        return Err(unsupported(UnsupportedShape::BitWidth));
-    }
-    let element_bytes = bits / 8;
+    let element_bytes = match &element_kind {
+        Ok((_, bits)) => {
+            if *bits == 0 || bits % 8 != 0 {
+                return Err(unsupported(UnsupportedShape::BitWidth));
+            }
+            Some(bits / 8)
+        }
+        Err(_) => None,
+    };
 
     let array_stride = decos.get(&member_id).and_then(|d| d.array_stride);
     if array_stride == Some(0) {
         return Err(unsupported(UnsupportedShape::ZeroStride));
     }
-    if array_stride.is_some_and(|stride| stride < element_bytes) {
+    if let Some(element_bytes) = element_bytes
+        && array_stride.is_some_and(|stride| stride < element_bytes)
+    {
         return Err(unsupported(UnsupportedShape::StrideSmallerThanElement));
     }
 
@@ -748,6 +749,11 @@ fn resolve_variable(
         }
     };
 
+    let (element, element_bytes) = match (element_kind, element_bytes) {
+        (Ok((element, _)), Some(element_bytes)) => (element, element_bytes),
+        (Err(shape), _) => return Ok(Some(unknown(set, binding, shape))),
+        (Ok(_), None) => return Err(unsupported(UnsupportedShape::BitWidth)),
+    };
     Ok(Some(BindingOperand::Known(ExtractedOperand {
         set,
         binding,
