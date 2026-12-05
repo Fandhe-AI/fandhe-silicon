@@ -17,6 +17,7 @@ SPIR-V のモジュールから storage buffer の宣言を取り出す検証用
 | ---- | ---- |
 | `extract_storage_buffer_operands(&[u32]) -> Result<Vec<ExtractedOperand>, SpirvExtractError>` | 語の列を借用で受け、storage buffer の宣言を（set, binding）の昇順で返す |
 | `extract_storage_buffer_bindings(&[u32]) -> Result<Vec<BindingOperand>, SpirvExtractError>` | 語の列を借用で受け、宣言を（set, binding）ごとに（set, binding）の昇順で返す。要素が Bool・vector / matrix・struct の変数は `Unknown` で返す |
+| `extract_storage_buffer_bindings_for_entry(&[u32], &str) -> Result<Vec<BindingOperand>, SpirvExtractError>` | 戻りは上と同じ。名前で選んだ `GLCompute` の入口に絞る（版 1.4 以上） |
 | `BindingOperand` | `Known(ExtractedOperand)` / `Unknown { set, binding, shape }`（`non_exhaustive`）。`key()` が（set, binding）を返す |
 | `ExtractedOperand` | `set`・`binding`・`element`（`ScalarKind`）・`element_bytes`・`array_stride`（`Option<u32>`）・`byte_length`（`ByteLength`）。フィールドは `pub` で、`Debug`・`Clone`・`PartialEq`・`Eq` を持つ |
 | `ScalarKind` | `Float { bits }` / `Int { bits, signed }`（`non_exhaustive`） |
@@ -30,7 +31,7 @@ SPIR-V のモジュールから storage buffer の宣言を取り出す検証用
 - 要素の型は浮動小数点か整数で、ビット幅は 8 の倍数。`element_bytes` はビット幅から求める
 - 固定長の配列の `byte_length` は `Fixed(長さ × ArrayStride)`。runtime array は `Unsized`
 - 並びは（set, binding）の昇順
-- 対象でない storage class の変数（push constant・`Uniform` + `Block` を含む）はエラーにせず結果から外す。モジュール全体の変数が対象で、エントリポイントでの絞り込みはしない
+- 対象でない storage class の変数（push constant・`Uniform` + `Block` を含む）はエラーにせず結果から外す。`extract_storage_buffer_operands` と `extract_storage_buffer_bindings` はモジュール全体の変数が対象で、エントリポイントでの絞り込みはしない
 
 ## 対象外の形と拒否する入力
 
@@ -57,6 +58,7 @@ SPIR-V のモジュールから storage buffer の宣言を取り出す検証用
 | `UnknownId`・`WrongKind` | 未定義の id、参照先の種類が合わない |
 | `StorageClassMismatch`・`MissingDecoration` | pointer と変数の storage class の食い違い、set か binding の欠落 |
 | `DuplicateDefinition`・`DuplicateBinding` | 定義・装飾の重複、（set, binding）の重複 |
+| `EntryPointNotFound` | 指定した名前の `GLCompute` の入口が無い（名前は表示に出さない） |
 
 ## binding ごとの不明を返す関数
 
@@ -66,6 +68,15 @@ SPIR-V のモジュールから storage buffer の宣言を取り出す検証用
 - （set, binding）の重複は、`Known` と `Unknown` をまたいでも `DuplicateBinding`
 - runtime array は `Unsized`。push constant は含めない
 - `extract_storage_buffer_operands` の署名と振る舞いは変わらず、`Unknown` の形があれば従来どおり `Unsupported` で失敗する
+
+## 入口の名前で絞る関数
+
+- `extract_storage_buffer_bindings_for_entry(words, entry_point)` は、全ての `OpEntryPoint` を復号し、execution model が `GLCompute`（5）で名前が `entry_point` とバイトで一致するものを選ぶ。名前は NUL 終端で、語の中は下位のバイトから詰める
+- 終端の NUL が命令の中に無い、または入口のオペランドが足りないときは `MissingOperands`（opcode 15）。`GLCompute` 以外の入口も復号するので、その入口でも同じ
+- 一致する入口が無ければ `EntryPointNotFound`。`GLCompute` 以外の同名の入口は選ばない。一致が 2 つ以上なら `DuplicateDefinition`（`id` は 2 つ目の入口の関数の id）
+- ヘッダーの版の語が 1.4 以上（major・minor が（1, 4）以上）のとき、選んだ入口の interface の id に載る変数だけを対象にする。ほかの変数は形が対象外でも見ない。interface の id が `OpVariable` のどれでもなければ `UnknownId`
+- 版が 1.4 より前のときは絞らず、`extract_storage_buffer_bindings` と同じくモジュール全体を対象にする（（set, binding）の重複は `DuplicateBinding`）
+- 命令の走査の段で返る失敗（装飾グループ・定義の重複・切り詰めなど）は、入口に関わらずモジュール全体の失敗のまま。入口の命令の有無で、既存の 2 関数の結果は変わらない
 
 ## 振る舞いとテストの対応
 
@@ -100,6 +111,12 @@ SPIR-V のモジュールから storage buffer の宣言を取り出す検証用
 | binding ごとの関数: runtime array は `Unsized`、`Known` と `Unknown` をまたぐ重複は `DuplicateBinding` | `a_runtime_array_stays_unsized_and_a_duplicate_binding_is_rejected`（同上） |
 | binding ごとの関数: 全部の接頭辞と 1 語の差し替えで panic せず、既存の関数と整合する | `every_prefix_of_a_module_is_classified_without_panic`（同上） |
 | 既存の関数の署名と振る舞いが変わらない | `the_old_function_keeps_its_signature_and_behavior`（同上） |
+| 入口の関数: 版 1.4 以上で interface の変数だけに絞る（同じ（set, binding）の別の入口の変数と重ならない） | `an_entry_point_narrows_the_variables_on_spirv_1_4_and_later`（同上） |
+| 入口の関数: 版 1.4 より前は絞らない | `an_entry_point_does_not_narrow_before_spirv_1_4`（同上） |
+| 入口の関数: 名前が無い・`GLCompute` 以外・同名が 2 つは拒否 | `an_unknown_or_non_compute_entry_name_is_rejected`（同上） |
+| 入口の関数: 名前を語の境界をまたいで復号し、終端が無ければ拒否 | `entry_names_are_decoded_across_word_boundaries`（同上） |
+| 入口の関数: interface の id が変数でなければ `UnknownId` | `an_interface_id_that_is_not_a_variable_is_rejected`（同上） |
+| 入口の関数: 全部の接頭辞と 1 語の差し替えで panic しない | `every_prefix_of_a_module_with_entry_points_is_classified_without_panic`（同上） |
 | 道具のファイルの `unsafe` の個数が 0 | `backend_vulkan_unsafe_count_matches_expected`（`crates/contract/tests/backend_vulkan_unsafe_count.rs`） |
 
 公開テストの入力は、テストコードの中で手組みした SPIR-V の語の列だけで、バイナリのファイル・外部の道具・GPU の実機には依らない。
@@ -112,7 +129,7 @@ worktree のルートで実行する。
 - `make verify`: `--all-features` で fmt・clippy・test を流す（統合テストを含む）
 - `cargo test --locked -p fandhe-silicon-contract --features backend-vulkan,test-support`: 道具の単体テスト・統合テスト・`unsafe` の個数テスト
 - `cargo test --locked -p fandhe-silicon-contract --features backend-vulkan,test-support --test backend_vulkan_spirv_operands`: 統合テストだけ
-- `cargo test --locked -p fandhe-silicon-contract --features backend-vulkan,test-support --test backend_vulkan_spirv_bindings`: binding ごとの関数の統合テストだけ
+- `cargo test --locked -p fandhe-silicon-contract --features backend-vulkan,test-support --test backend_vulkan_spirv_bindings`: binding ごとの関数と入口の関数の統合テストだけ
 - `make build-profiles`: feature の組ごとのビルド。`backend-vulkan` だけの組・wasm32 の組では道具はコンパイル対象外
 - `make check`: editorconfig-checker と shellcheck
 
