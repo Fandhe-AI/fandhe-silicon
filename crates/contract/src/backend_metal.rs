@@ -4866,6 +4866,8 @@ mod imp {
 
     use super::accept_compute_request;
     use super::check_requirements;
+    #[cfg(feature = "graphics")]
+    use super::merge_requirements;
     #[cfg(feature = "native-blocking-wait")]
     use super::span_of;
     use super::sweep_stale_table;
@@ -7811,6 +7813,31 @@ mod imp {
             Ok(PipelineHandle::__backend_new(id, self.id))
         }
 
+        /// 描画のパイプラインを、能力の要求を照らしてから作り、まとめた要求の列を持つ handle を返す（TASK-176 のポインタ）。
+        ///
+        /// 順は、ロスト、宣言のまとめ、入力の照らし、能力の照らし（最初の不足 1 件）、`new_render_pipeline`。
+        /// 不足のときは Metal の API を呼ばず、表も変えない。
+        fn new_render_pipeline_requiring(
+            &self,
+            op: &'static str,
+            vs: &PipelineInput<'_>,
+            fs: &PipelineInput<'_>,
+            layout: &BindingLayout,
+            depth_format: Option<DepthFormat>,
+            requirements: &[Requirement],
+        ) -> Result<PipelineHandle, ContractError> {
+            self.check_not_lost()?;
+            let merged = merge_requirements(&[], requirements)?;
+            check_render_inputs(op, vs, fs, &layout.slots)?;
+            check_requirements(self, &merged)?;
+            let handle = self.new_render_pipeline(op, vs, fs, layout, depth_format)?;
+            Ok(PipelineHandle::__backend_new_with_requirements(
+                handle.__backend_id(),
+                self.id,
+                merged,
+            ))
+        }
+
         /// 描画先の表の錠を取る。表は壊れない更新だけなので、汚れていても中身を使う。
         fn lock_targets(
             &self,
@@ -8105,6 +8132,45 @@ mod imp {
                 &fs,
                 layout,
                 Some(depth_format),
+            )
+        }
+
+        /// 能力の要求の宣言をまとめて device の能力に照らし、不足なら Metal の API を呼ぶ前に最初の 1 件の
+        /// `CapabilityInsufficient` を返す。通れば、まとめた要求の列を持つ handle を返す。
+        /// 順はロスト、宣言、入力、能力（TASK-176 のポインタ）。
+        fn create_render_pipeline_with_requirements(
+            &self,
+            vs: PipelineInput<'_>,
+            fs: PipelineInput<'_>,
+            layout: &BindingLayout,
+            requirements: &[Requirement],
+        ) -> Result<PipelineHandle, ContractError> {
+            self.new_render_pipeline_requiring(
+                "create_render_pipeline",
+                &vs,
+                &fs,
+                layout,
+                None,
+                requirements,
+            )
+        }
+
+        /// `create_render_pipeline_with_requirements` と同じ順で、深度の形式も指定して作る。
+        fn create_render_pipeline_with_depth_and_requirements(
+            &self,
+            vs: PipelineInput<'_>,
+            fs: PipelineInput<'_>,
+            layout: &BindingLayout,
+            depth_format: DepthFormat,
+            requirements: &[Requirement],
+        ) -> Result<PipelineHandle, ContractError> {
+            self.new_render_pipeline_requiring(
+                "create_render_pipeline_with_depth",
+                &vs,
+                &fs,
+                layout,
+                Some(depth_format),
+                requirements,
             )
         }
 
@@ -16945,6 +17011,197 @@ mod imp {
             assert_eq!(ex(&d, &mut forged, &short, &out, [1, 1, 1]), lost);
             assert_eq!(ex(&d, &mut e, &short, &out, [0, 1, 1]), lost);
             assert_eq!(records_of(&d, &e), 1);
+        }
+    }
+
+    /// 描画のパイプラインの生成で能力の要求を照らす、Metal の device に触る試験（TASK-176 のポインタ）。
+    #[cfg(all(test, feature = "graphics", feature = "fault-injection"))]
+    mod requirement_render_device_tests {
+        use super::*;
+        use crate::backend_metal::METAL_FEATURE_TABLE;
+        use fandhe_silicon_core::capability_requirement::{merge_requirements, satisfies};
+        use fandhe_silicon_core::fault::{HookFault, inject};
+        use fandhe_silicon_core::feature_key::FEATURE_VULKAN_EXTERNAL_MEMORY_FD;
+
+        const SHADERS: &str = "#include <metal_stdlib>\n\
+            using namespace metal;\n\
+            vertex float4 plain_vertex(uint id [[vertex_id]], const device float4* points [[buffer(0)]],\n\
+                constant float4& scale [[buffer(1)]]) {\n\
+                return points[id] * scale;\n\
+            }\n\
+            fragment float4 flat_fragment() { return float4(1.0); }\n";
+
+        fn new_graphics_device() -> MetalDevice {
+            let device = MTLCreateSystemDefaultDevice().expect("default device");
+            let queue = device.newCommandQueue().expect("queue");
+            let mut created = MetalDevice::new(
+                __backend_next_device_id().expect("id"),
+                take_next(&NEXT_GENERATION).expect("generation"),
+                String::new(),
+                LimitsTable {
+                    max_buffer_bytes: 1 << 20,
+                    max_dispatch_dims: [u32::MAX; 3],
+                    max_texture_size: MAX_TEXTURE_SIZE,
+                },
+                device,
+                queue,
+            );
+            created.graphics_enabled = true;
+            created
+        }
+
+        fn msl(entry_point: &str) -> PipelineInput<'_> {
+            PipelineInput::Msl {
+                source: SHADERS,
+                entry_point,
+            }
+        }
+
+        fn fd_requirement() -> Requirement {
+            Requirement {
+                feature: FEATURE_VULKAN_EXTERNAL_MEMORY_FD,
+                required: CapabilityLevel::S1,
+            }
+        }
+
+        fn shortage() -> ContractError {
+            ContractError::CapabilityInsufficient {
+                feature: FEATURE_VULKAN_EXTERNAL_MEMORY_FD,
+                required: CapabilityLevel::S1,
+                actual: CapabilityLevel::Unsupported,
+            }
+        }
+
+        /// 描画の表の件数と、次に払い出す番号。
+        fn tables(d: &MetalDevice) -> (usize, u64) {
+            let pipelines = d.lock_pipelines();
+            (
+                pipelines.render.len(),
+                pipelines.next_id.load(Ordering::SeqCst),
+            )
+        }
+
+        /// 2 つの口を同じ入力で呼ぶ。深度つきの口の深度は `Depth32Float`。
+        fn both(
+            d: &MetalDevice,
+            layout: &BindingLayout,
+            requirements: &[Requirement],
+        ) -> [Result<PipelineHandle, ContractError>; 2] {
+            [
+                d.create_render_pipeline_with_requirements(
+                    msl("plain_vertex"),
+                    msl("flat_fragment"),
+                    layout,
+                    requirements,
+                ),
+                d.create_render_pipeline_with_depth_and_requirements(
+                    msl("plain_vertex"),
+                    msl("flat_fragment"),
+                    layout,
+                    DepthFormat::Depth32Float,
+                    requirements,
+                ),
+            ]
+        }
+
+        // DEV-215
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn a_render_pipeline_with_a_short_requirement_is_rejected() {
+            let d = new_graphics_device();
+            assert_eq!(
+                d.query(FEATURE_VULKAN_EXTERNAL_MEMORY_FD),
+                CapabilityLevel::Unsupported
+            );
+            let before = tables(&d);
+            for result in both(&d, &BindingLayout::new(vec![0, 1]), &[fd_requirement()]) {
+                assert_eq!(result.err(), Some(shortage()));
+            }
+            assert_eq!(tables(&d), before);
+        }
+
+        // DEV-215
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn a_render_pipeline_keeps_the_declared_requirements() {
+            let d = new_graphics_device();
+            let layout = BindingLayout::new(vec![0, 1]);
+            for result in both(&d, &layout, &[]) {
+                assert!(result.expect("empty").__backend_requirements().is_empty());
+            }
+            let feature = METAL_FEATURE_TABLE
+                .iter()
+                .map(|row| row.feature)
+                .find(|f| satisfies(d.query(*f), CapabilityLevel::S1))
+                .expect("a feature the device satisfies at S1");
+            let requirement = Requirement {
+                feature,
+                required: CapabilityLevel::S1,
+            };
+            let declared = [requirement, requirement];
+            let expected = merge_requirements(&[], &declared).expect("merge");
+            let before = tables(&d).0;
+            let [plain, depth] = both(&d, &layout, &declared);
+            let (plain, depth) = (plain.expect("plain"), depth.expect("depth"));
+            for handle in [&plain, &depth] {
+                assert_eq!(handle.__backend_requirements(), expected.as_slice());
+                assert_eq!(handle.__backend_device_id(), d.id);
+            }
+            assert_eq!(tables(&d).0, before + 2);
+            let pipelines = d.lock_pipelines();
+            assert_eq!(
+                pipelines
+                    .render
+                    .get(&depth.__backend_id())
+                    .expect("depth")
+                    .depth_format,
+                Some(DepthFormat::Depth32Float)
+            );
+            drop(pipelines);
+            let old = d
+                .create_render_pipeline(msl("plain_vertex"), msl("flat_fragment"), &layout)
+                .expect("create_render_pipeline");
+            assert!(old.__backend_requirements().is_empty());
+        }
+
+        // DEV-215
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn the_render_input_checks_come_before_the_capability_check() {
+            let d = new_graphics_device();
+            let duplicate = BindingLayout::new(vec![0, 0]);
+            let before = tables(&d);
+            for result in both(&d, &duplicate, &[fd_requirement()]) {
+                assert_eq!(
+                    result.err(),
+                    Some(ContractError::InvalidArgument(
+                        "duplicate slot in binding layout: 0".into()
+                    ))
+                );
+            }
+            let s0 = [Requirement {
+                feature: FEATURE_VULKAN_EXTERNAL_MEMORY_FD,
+                required: CapabilityLevel::S0,
+            }];
+            let merge_error = merge_requirements(&[], &s0).err();
+            assert!(merge_error.is_some());
+            for result in both(&d, &duplicate, &s0) {
+                assert_eq!(result.err(), merge_error);
+            }
+            assert_eq!(tables(&d), before);
+
+            inject(
+                d.fault_hooks(),
+                HookFault::DeviceLost(DeviceLostReason::Unknown),
+            )
+            .expect("loss");
+            let lost = Some(ContractError::DeviceLost {
+                generation: d.current_generation(),
+            });
+            for result in both(&d, &duplicate, &[fd_requirement()]) {
+                assert_eq!(result.err(), lost);
+            }
+            assert_eq!(tables(&d), before);
         }
     }
 
