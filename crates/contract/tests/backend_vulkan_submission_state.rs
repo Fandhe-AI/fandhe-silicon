@@ -1,4 +1,4 @@
-//! Vulkan の device で、門で止めた投入に使ったバッファの解放の保留を公開の口から照らす試験（TASK-334 のポインタ）。
+//! Vulkan の device で、門で止めた投入に使ったバッファの解放の保留と、submit しない記録先の破棄を公開の口から照らす試験（TASK-334 のポインタ）。
 //!
 //! どの試験も device に触り、`#[ignore]` を付ける。どの試験も本体を別のスレッドで流し、上限の時間で打ち切る。
 #![cfg(all(
@@ -251,6 +251,43 @@ fn poll_ex_keeps_sources_behind_a_gated_copy_held() {
         assert_eq!(memory.download_blocking(&second_dst, 0, LEN), Ok(second));
         memory.free(first_dst);
         memory.free(second_dst);
+        assert_eq!(memory.pending_release_count(), Some(0));
+    });
+}
+
+// MEM-25
+/// コピーを記録して `submit` せずに破棄した記録先は通し番号を消費せず、その中だけのバッファは保留に入らない。
+#[test]
+#[ignore = "requires a Vulkan device"]
+fn an_encoder_dropped_without_submit_leaves_the_sequence_unchanged() {
+    within(|| {
+        let device = new_device();
+        let d = device.as_ref();
+        let memory = d.memory();
+        let queue = d.queue();
+        assert_eq!(memory.pending_release_count(), Some(0));
+        let first = match queue.submit(queue.create_encoder(), &[]) {
+            Ok(t) => t,
+            Err(e) => panic!("submit failed: {e:?}"),
+        };
+        let src = allocate(d);
+        let dst = allocate(d);
+        let mut encoder = queue.create_encoder();
+        assert_eq!(
+            memory.copy_buffer_to_buffer(&mut encoder, &src, 0, &dst, 0, LEN),
+            Ok(())
+        );
+        drop(encoder);
+        memory.free(src);
+        assert_eq!(memory.pending_release_count(), Some(0));
+        let second = match queue.submit(queue.create_encoder(), &[]) {
+            Ok(t) => t,
+            Err(e) => panic!("submit failed: {e:?}"),
+        };
+        assert_eq!(second.sequence, first.sequence + 1);
+        assert_eq!(second.generation, first.generation);
+        assert_eq!(queue.wait_blocking(second, None), Ok(()));
+        memory.free(dst);
         assert_eq!(memory.pending_release_count(), Some(0));
     });
 }
