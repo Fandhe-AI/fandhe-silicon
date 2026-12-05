@@ -300,6 +300,7 @@ mod device {
     use fandhe_silicon_core::capability::BackendKind;
     use fandhe_silicon_core::device::Device;
     use fandhe_silicon_core::execution::{BindingLayout, DType, OperandSpec, PipelineInput};
+    use fandhe_silicon_core::memory::BufferHandle;
     use fandhe_silicon_core::memory::BufferUsage;
 
     use super::*;
@@ -468,6 +469,299 @@ mod device {
             for buffer in buffers {
                 memory.free(buffer);
             }
+        });
+    }
+
+    /// GEMM のパイプラインと、slot 0 が `slot0_bytes` バイトの 3 つのバッファを用意して `body` を呼び、最後にバッファを解放する。
+    fn with_gemm(
+        slot0_bytes: u64,
+        body: impl FnOnce(&dyn Device, &PipelineHandle, &[BufferHandle; 3]),
+    ) {
+        let device = open_device().unwrap_or_else(|e| panic!("{e}"));
+        let compute = device.compute().expect("compute");
+        let decl = declared(&[1, 2], &[2, 2], &[1, 2]);
+        let pipeline = ok(
+            "create_pipeline_checked",
+            compute.create_pipeline_checked(
+                PipelineInput::CudaC {
+                    source: GEMM_SOURCE,
+                    entry_point: GEMM_ENTRY,
+                },
+                &BindingLayout::new(vec![0, 1, 2, 3]),
+                &decl,
+            ),
+        );
+        let memory = device.memory();
+        let usage = BufferUsage::STORAGE | BufferUsage::UPLOAD | BufferUsage::DOWNLOAD;
+        let buffers = [
+            ok("allocate", memory.allocate(slot0_bytes, usage)),
+            ok("allocate", memory.allocate(16, usage)),
+            ok("allocate", memory.allocate(8, usage)),
+        ];
+        body(device.as_ref(), &pipeline, &buffers);
+        for buffer in buffers {
+            memory.free(buffer);
+        }
+    }
+
+    /// 包み越しの `dispatch_checked` が `expected` の全文で拒まれ、`dispatch_ex` の数が増えないこと、
+    /// 包まない queue の戻りが等しいことを確かめる。
+    fn assert_rejected(
+        device: &dyn Device,
+        counting: &CountingQueue<'_>,
+        pipeline: &PipelineHandle,
+        bindings: &[Binding<'_>],
+        constants: &[ConstantBinding<'_>],
+        decl: &[OperandSpec<'_>],
+        expected: &str,
+    ) {
+        let mut encoder = counting.create_encoder();
+        let wrapped = counting.dispatch_checked(
+            &mut encoder,
+            pipeline,
+            bindings,
+            constants,
+            decl,
+            [1, 1, 1],
+            [16, 16, 1],
+            &[],
+        );
+        assert_eq!(
+            wrapped,
+            Err(ContractError::InvalidArgument(expected.into()))
+        );
+        assert_eq!(counting.calls(), 0);
+        let mut plain_encoder = device.queue().create_encoder();
+        let plain = device.queue().dispatch_checked(
+            &mut plain_encoder,
+            pipeline,
+            bindings,
+            constants,
+            decl,
+            [1, 1, 1],
+            [16, 16, 1],
+            &[],
+        );
+        assert_eq!(plain, wrapped);
+    }
+
+    /// 陽性対照: 有効な呼び出しを 1 回通して数が 1 になることを確かめ、投入して完了を待つ。
+    fn pass_once(
+        counting: &CountingQueue<'_>,
+        pipeline: &PipelineHandle,
+        buffers: &[BufferHandle; 3],
+    ) {
+        let bindings = [
+            Binding::new(0, &buffers[0], 0),
+            Binding::new(1, &buffers[1], 0),
+            Binding::new(2, &buffers[2], 0),
+        ];
+        let dims = u32_bytes(&[1, 2, 2]);
+        let constants = [ConstantBinding::new(3, &dims)];
+        let decl = declared(&[1, 2], &[2, 2], &[1, 2]);
+        let mut encoder = counting.create_encoder();
+        ok(
+            "dispatch_checked",
+            counting.dispatch_checked(
+                &mut encoder,
+                pipeline,
+                &bindings,
+                &constants,
+                &decl,
+                [1, 1, 1],
+                [16, 16, 1],
+                &[],
+            ),
+        );
+        assert_eq!(counting.calls(), 1);
+        let token = ok("submit", counting.submit(encoder, &[]));
+        ok(
+            "wait_blocking",
+            counting.wait_blocking(token, Some(Duration::from_secs(10))),
+        );
+    }
+
+    // ART-67・ART-88
+    /// slot 0 の offset が宣言の alignment の倍数でないと C5 で拒まれ、`dispatch_ex` が呼ばれない。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn c5_rejects_an_offset_that_is_not_a_multiple_of_the_declared_alignment() {
+        within(|| {
+            with_gemm(64, |device, pipeline, buffers| {
+                let counting = CountingQueue::new(device.queue());
+                let bindings = [
+                    Binding::new(0, &buffers[0], 4),
+                    Binding::new(1, &buffers[1], 0),
+                    Binding::new(2, &buffers[2], 0),
+                ];
+                let dims = u32_bytes(&[1, 2, 2]);
+                let constants = [ConstantBinding::new(3, &dims)];
+                let mut decl = declared(&[1, 2], &[2, 2], &[1, 2]);
+                decl[0].alignment = 16;
+                assert_rejected(
+                    device,
+                    &counting,
+                    pipeline,
+                    &bindings,
+                    &constants,
+                    &decl,
+                    "C5: slot 0: offset (4) is not a multiple of alignment (16)",
+                );
+                println!(
+                    "dispatch-checked op=c5 code=C5 dispatch_ex_calls={}",
+                    counting.calls()
+                );
+                pass_once(&counting, pipeline, buffers);
+            });
+        });
+    }
+
+    // ART-67・ART-88
+    /// 定数の長さが宣言の大きさと違うと C6 で拒まれ、`dispatch_ex` が呼ばれない。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn c6_rejects_a_constant_whose_length_differs_from_the_declaration() {
+        within(|| {
+            with_gemm(64, |device, pipeline, buffers| {
+                let counting = CountingQueue::new(device.queue());
+                let bindings = [
+                    Binding::new(0, &buffers[0], 0),
+                    Binding::new(1, &buffers[1], 0),
+                    Binding::new(2, &buffers[2], 0),
+                ];
+                let decl = declared(&[1, 2], &[2, 2], &[1, 2]);
+                let short = u32_bytes(&[1, 2]);
+                let long = u32_bytes(&[1, 2, 2, 2]);
+                assert_rejected(
+                    device,
+                    &counting,
+                    pipeline,
+                    &bindings,
+                    &[ConstantBinding::new(3, &short)],
+                    &decl,
+                    "C6: slot 3: constant byte length (8) differs from expected bytes (12)",
+                );
+                assert_rejected(
+                    device,
+                    &counting,
+                    pipeline,
+                    &bindings,
+                    &[ConstantBinding::new(3, &long)],
+                    &decl,
+                    "C6: slot 3: constant byte length (16) differs from expected bytes (12)",
+                );
+                println!(
+                    "dispatch-checked op=c6 code=C6 dispatch_ex_calls={}",
+                    counting.calls()
+                );
+                pass_once(&counting, pipeline, buffers);
+            });
+        });
+    }
+
+    // ART-67・ART-88
+    /// 宣言に無い slot や同じ slot の重ねての受け渡しは C7 で拒まれ、`dispatch_ex` が呼ばれない。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn c7_rejects_undeclared_and_repeated_slots() {
+        within(|| {
+            with_gemm(64, |device, pipeline, buffers| {
+                let counting = CountingQueue::new(device.queue());
+                let decl = declared(&[1, 2], &[2, 2], &[1, 2]);
+                let dims = u32_bytes(&[1, 2, 2]);
+                let base = [
+                    Binding::new(0, &buffers[0], 0),
+                    Binding::new(1, &buffers[1], 0),
+                    Binding::new(2, &buffers[2], 0),
+                ];
+                fn with_extra<'a>(base: &[Binding<'a>], extra: Binding<'a>) -> Vec<Binding<'a>> {
+                    let mut v = base.to_vec();
+                    v.push(extra);
+                    v
+                }
+                let one = [ConstantBinding::new(3, &dims)];
+                assert_rejected(
+                    device,
+                    &counting,
+                    pipeline,
+                    &with_extra(&base, Binding::new(5, &buffers[0], 0)),
+                    &one,
+                    &decl,
+                    "C7: slot 5: binding slot is not declared",
+                );
+                assert_rejected(
+                    device,
+                    &counting,
+                    pipeline,
+                    &with_extra(&base, Binding::new(0, &buffers[0], 0)),
+                    &one,
+                    &decl,
+                    "C7: slot 0: binding slot is passed more than once",
+                );
+                assert_rejected(
+                    device,
+                    &counting,
+                    pipeline,
+                    &base,
+                    &[
+                        ConstantBinding::new(3, &dims),
+                        ConstantBinding::new(6, &dims),
+                    ],
+                    &decl,
+                    "C7: slot 6: constant slot is not declared",
+                );
+                assert_rejected(
+                    device,
+                    &counting,
+                    pipeline,
+                    &base,
+                    &[
+                        ConstantBinding::new(3, &dims),
+                        ConstantBinding::new(3, &dims),
+                    ],
+                    &decl,
+                    "C7: slot 3: constant slot is passed more than once",
+                );
+                println!(
+                    "dispatch-checked op=c7 code=C7 dispatch_ex_calls={}",
+                    counting.calls()
+                );
+                pass_once(&counting, pipeline, buffers);
+            });
+        });
+    }
+
+    // ART-67・ART-88
+    /// 必要バイト数が `u64` であふれる宣言は C8 で拒まれ、`dispatch_ex` が呼ばれない。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn c8_rejects_a_required_size_that_overflows_u64() {
+        within(|| {
+            with_gemm(8, |device, pipeline, buffers| {
+                let counting = CountingQueue::new(device.queue());
+                let bindings = [
+                    Binding::new(0, &buffers[0], 0),
+                    Binding::new(1, &buffers[1], 0),
+                    Binding::new(2, &buffers[2], 0),
+                ];
+                let dims = u32_bytes(&[1, 2, 2]);
+                let constants = [ConstantBinding::new(3, &dims)];
+                let decl = declared(&[u64::MAX, 2], &[2, 2], &[1, 2]);
+                assert_rejected(
+                    device,
+                    &counting,
+                    pipeline,
+                    &bindings,
+                    &constants,
+                    &decl,
+                    "C8: slot 0: required byte size overflows u64",
+                );
+                println!(
+                    "dispatch-checked op=c8-overflow code=C8 dispatch_ex_calls={}",
+                    counting.calls()
+                );
+                pass_once(&counting, pipeline, buffers);
+            });
         });
     }
 }
