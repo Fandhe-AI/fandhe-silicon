@@ -1885,6 +1885,8 @@ mod device_tests {
     const PAIR_OP: &str = "create_offscreen_target_with_depth";
     /// 1280 × 720 の 1 画素 4 バイト。
     const BYTES: u64 = 3_686_400;
+    /// 1280 × 720 の 1 画素 16 バイト（`Rgba32Float`）。
+    const RGBA32F_BYTES: u64 = 14_745_600;
     /// 描画先 1 つを作る呼び出し。番号を付けて使う。
     const CREATE: [&str; 4] = ["image", "allocate", "bind", "view"];
     /// 描画先 1 つを解放する呼び出し。番号を付けて使う。
@@ -2046,6 +2048,39 @@ mod device_tests {
         assert_eq!(target_count(&device), 1);
         device.destroy_offscreen_target(depth);
         assert_eq!(probe.take_calls(), numbered(&RELEASE, 2));
+        assert_eq!(target_count(&device), 0);
+    }
+
+    /// `Rgba32Float` の色だけの作成は、問合せ・image・確保・結び付け・view を 1 回ずつ呼び、
+    /// `R32G32B32A32_SFLOAT` の 1280 × 720 の image を作る。要る大きさは 1 画素 16 バイトの分以上。
+    // TEX-7
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn a_color_target_in_rgba32float_is_an_r32g32b32a32_sfloat_image() {
+        let device = open();
+        let target = device
+            .create_offscreen_target(1280, 720, PixelFormat::Rgba32Float)
+            .expect("create Rgba32Float color target");
+        let probe = &device.graphics.probe;
+        assert_eq!(probe.take_calls(), creation(&["query color"], 1));
+        check_made(
+            &device,
+            1,
+            &target,
+            vk::Format::R32G32B32A32_SFLOAT,
+            vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::TRANSFER_SRC,
+            vk::ImageAspectFlags::COLOR,
+        );
+        let made = probe.made().swap_remove(0);
+        assert_eq!(made.spec.bytes, RGBA32F_BYTES);
+        assert!(
+            made.requirements.size >= RGBA32F_BYTES,
+            "required size {}",
+            made.requirements.size
+        );
+        assert_eq!(device.lock().in_use_allocations(), 1);
+        device.destroy_offscreen_target(target);
+        assert_eq!(probe.take_calls(), numbered(&RELEASE, 1));
         assert_eq!(target_count(&device), 0);
     }
 
