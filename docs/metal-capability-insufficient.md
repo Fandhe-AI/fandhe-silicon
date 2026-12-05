@@ -104,13 +104,32 @@ module `requirement_render_device_tests`（cfg は `test`・`graphics`・`fault-
 | `a_render_pipeline_keeps_the_declared_requirements` | 空の宣言と、満たす機能の `S1` を 2 件重ねた宣言 | 空は空の列、後者はまとめた列と device の識別子を持ち、表が 2 件増え、深度つきの項目の深度は `Depth32Float` |
 | `the_render_input_checks_come_before_the_capability_check` | 重複した slot と不足の宣言・`S0` の宣言、ロストの後の同じ入力 | `InvalidArgument`・`merge_requirements` と同じ `InvalidArgument`・`DeviceLost`。表は不変 |
 
+## 公開の口からの実の不足（5/6）
+
+`Device::compute()` の `create_pipeline_with_requirements` と、`Profile::Graphics` の device の `graphics()` の宣言つきの 2 つの生成に、`feature:VULKAN_EXTERNAL_MEMORY_FD` を `S1` で要る宣言を渡す。この機能は Metal では常に `Unsupported` を返す。
+
+| 試験 | 呼ぶ口 | 照らす値 |
+| ---- | ------ | -------- |
+| `a_real_shortage_is_reported_through_the_compute_port` | `compute()` の `create_pipeline_with_requirements`（不足の宣言と空の宣言） | 不足の宣言は `CapabilityInsufficient { required: S1, actual: Unsupported }`・種類は `Capability`。空の宣言の同じ入力は `Ok` |
+| `a_satisfied_requirement_passes_through_the_compute_port` | 実行時に `query` が `S1` 以上を返す最初の機能を選び、その機能を `S1` で要る宣言を渡す | 生成は `Ok`。handle の `__backend_requirements` が `merge_requirements` の値と等しく、空でない |
+| `a_real_shortage_differs_from_the_simulated_one_and_the_loss` | 実の不足、1/6 の模擬の不足、初期化の失敗の差し込みの `request`、模擬のロストの後の `allocate` | 実の不足と模擬の不足は値が違い種類は同じ `Capability`。初期化の失敗・ロストとは値も種類も違う |
+| `a_real_shortage_is_reported_through_the_graphics_ports` | `graphics()` の `create_render_pipeline_with_requirements`・`create_render_pipeline_with_depth_and_requirements`（`DepthFormat::Depth32Float`）。cfg は `graphics` | 2 つとも compute と同じ `CapabilityInsufficient`。空の宣言は 2 つとも `Ok` |
+
+どの試験も `#[ignore = "touches the Metal device; run only in a dedicated device session"]` を付け、本体を別のスレッドで流して 30 秒で打ち切る。
+
 ## 確かめ方
 
 ```bash
 cargo test -p fandhe-silicon-contract --features backend-metal,fault-injection --test backend_metal_capability_insufficient
 ```
 
-macOS では 2 件が `ignored` と数えられ、macOS 以外では `running 0 tests` になる。
+macOS では 5 件が `ignored` と数えられ、macOS 以外では `running 0 tests` になる。
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-metal,fault-injection,graphics --test backend_metal_capability_insufficient
+```
+
+macOS では 6 件が `ignored` と数えられ、macOS 以外では `running 0 tests` になる。
 
 ```bash
 cargo test -p fandhe-silicon-contract --features backend-metal --lib compute_requirement_tests
