@@ -62,7 +62,7 @@ device に触らない試験:
 | `the_base_key_check_accepts_the_assembled_key_and_rejects_each_changed_field` | 組み立てどおりのキーを通し、7 つの欄をそれぞれ変えたキーを拒む |
 | `the_shader_validation_check_rejects_a_set_variable_with_fixed_wording` | 未設定は通り、設定されていれば値によらず同じ文言で拒む |
 
-device の要る試験（ignore の属性付き）は 1 本、`a_broken_archive_entry_is_rejected_and_the_rebuilt_one_runs_the_same`:
+device の要る試験（ignore の属性付き）は、2/8 の 1 本、`a_broken_archive_entry_is_rejected_and_the_rebuilt_one_runs_the_same`:
 
 1. device のキーに `check_base_key` を通し、基準の archive を入れて実行する。出力は `CaseId::E2.reference()` のバイト列と同じで、台帳は 1 件。
 2. 同じキー・元の SHA-256 のまま、長さを保ってバイトを変えたエントリに替える。`load` は `Rejected(HashMismatch)`。拒否 1・渡した数 1・台帳 1 件のまま。
