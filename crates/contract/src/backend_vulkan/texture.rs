@@ -280,7 +280,14 @@ fn check_texture_limits(
     let p = match properties {
         Ok(p) => p,
         Err(vk::Result::ERROR_FORMAT_NOT_SUPPORTED) => return Err(unsupported(OP)),
-        Err(e) => return Err(failure("get_physical_device_image_format_properties", e, 0)),
+        // 大きさが未確定の段なので、メモリ不足も含めて `AllocationFailed` には写さない。
+        Err(e) => {
+            return Err(ContractError::BackendFailure {
+                op: OP,
+                backend: BACKEND,
+                detail: format!("get_physical_device_image_format_properties: {e:?}"),
+            });
+        }
     };
     let max = p.max_extent;
     if p.max_mip_levels == 0
@@ -1020,14 +1027,20 @@ mod tests {
         let mut calls = Recorder::new();
         calls.properties = Err(vk::Result::ERROR_FORMAT_NOT_SUPPORTED);
         assert_unsupported(request(&calls, &d).err().unwrap());
-        calls.properties = Err(vk::Result::ERROR_INITIALIZATION_FAILED);
-        assert!(matches!(
-            request(&calls, &d).err().unwrap(),
-            ContractError::BackendFailure {
-                op: "create_texture",
-                ..
-            }
-        ));
+        for code in [
+            vk::Result::ERROR_INITIALIZATION_FAILED,
+            vk::Result::ERROR_OUT_OF_HOST_MEMORY,
+            vk::Result::ERROR_OUT_OF_DEVICE_MEMORY,
+        ] {
+            calls.properties = Err(code);
+            assert!(matches!(
+                request(&calls, &d).err().unwrap(),
+                ContractError::BackendFailure {
+                    op: "create_texture",
+                    ..
+                }
+            ));
+        }
         for edit in [
             (|p: &mut vk::ImageFormatProperties| p.max_mip_levels = 0) as fn(&mut _),
             |p| p.max_array_layers = 0,

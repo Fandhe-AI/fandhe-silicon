@@ -41,7 +41,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 5 | 形式と用途の組の問合せ（`vkGetPhysicalDeviceImageFormatProperties`）が `VK_ERROR_FORMAT_NOT_SUPPORTED`、または 1 mip・1 層・1 サンプルも作れない答え | `Unsupported` |
 | 6 | 幅・高さ・奥行き・層数・mip の段数のどれかが問合せの上限を超える。上限ちょうどは次へ進む | `InvalidArgument`（超えた軸と上限の値を英語で載せる） |
 | 7 | 要るサンプル数が問合せの `sampleCounts` に無い | `Unsupported` |
-| 8 | 問合せのそのほかの失敗 | `BackendFailure` |
+| 8 | 問合せのそのほかの失敗（メモリ不足を含む） | `BackendFailure` |
 | 9 | バイト数（1 テクセルのバイト数 × 幅 × 高さ × 奥行き・層数 × サンプル数）が `u64` のあふれ | `InvalidArgument` |
 | 10 | 識別子が尽きた、合うメモリ型が無い（大きさが 1 回の確保の上限を超える場合を含む）、生きている確保の数が `maxMemoryAllocationCount` に届いている、メモリ不足 | `AllocationFailed`（バイト数を載せる） |
 | 11 | 下位のそのほかの失敗 | `BackendFailure` |
