@@ -21,8 +21,8 @@
 #   reproduction matched=<一致した数> total=<入力の数> label=<ok|ng>   （ok は全件一致のときだけ）
 #   spirv_val clean=<報告が 0 件の入力の数> total=<入力の数> label=<ok|ng>   （ok は全件が 0 件のときだけ）
 # 標準エラー: 誤用は `usage: ...`、前提の不足と失敗は `error: <固定の文言>`
-#   （コンパイルの失敗は `error: compile failed (op=<名前> run=<1|2>)`、spirv-val を実行できないときは
-#   `error: spirv-val command not found`）。
+#   （コンパイルの失敗は `error: compile failed (op=<名前> run=<1|2>)`、spirv-val が見つからないときは
+#   `error: spirv-val command not found`、起動の失敗・時間切れは `error: spirv-val failed to run`）。
 # 出すのは検査済みの名前・ハッシュ・件数・ラベル・版の 1 行・固定の文言だけ。一時ディレクトリ・入力のパス・
 #   ホスト名・環境変数の値は出さず、コンパイラと spirv-val の出力は捨てる。一時ディレクトリは終了時（EXIT・INT・TERM）に消す。
 # 実行環境: macOS の bash 3.2 と同梱の python3（3.8 以上の標準ライブラリだけ）でも動く。
@@ -222,7 +222,7 @@ compile_once() {
   if [ "${run}" = "1" ]; then
     local found
     if ! found="$(findings_of "${SPIRV_VAL}" "${d}/${name}.spv")"; then
-      echo "error: spirv-val command not found" >&2
+      echo "error: spirv-val failed to run" >&2
       return 2
     fi
     rm -rf -- "${d}"
