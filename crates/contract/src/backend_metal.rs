@@ -4865,6 +4865,7 @@ mod imp {
     use std::sync::{Arc, Mutex, MutexGuard};
 
     use super::accept_compute_request;
+    use super::check_requirements;
     #[cfg(feature = "native-blocking-wait")]
     use super::span_of;
     use super::sweep_stale_table;
@@ -6925,6 +6926,8 @@ mod imp {
         /// 照らす順は、記録先（この device の開いている表にあるか。表から外さない）、パイプライン
         /// （別の device は `DeviceMismatch`、表に無ければ `InvalidArgument`）、束縛のバッファ（並びの順。
         /// 別の device は `DeviceMismatch`、表に無い・世代違いは `InvalidArgument`）、その後に引数の値の検査。
+        /// 引数の値の検査の後に、パイプラインの handle が持つ能力の要求の列を能力の問合せに当て直し、
+        /// 最初の不足 1 件を `CapabilityInsufficient` で返す（TASK-176 のポインタ）。列が空なら問い合わせない。
         /// 拒否は記録先の表・device の状態を変えない。通ったら記録を積んで `Ok(())` を返す。
         fn dispatch_ex(
             &self,
@@ -7003,6 +7006,7 @@ mod imp {
                 ],
                 max_dispatch_dims: self.limits.max_dispatch_dims,
             })?;
+            check_requirements(self, pipeline.__backend_requirements())?;
 
             let record = DispatchRecord {
                 pipeline: pipeline.__backend_id(),
@@ -16692,6 +16696,255 @@ mod imp {
             assert_eq!(read_count(&d, &a), 64);
             assert_eq!(read_count(&d, &b), 64);
             assert_eq!(read_count(&d, &c), 64);
+        }
+    }
+
+    /// パイプラインの要求の当て直しの dispatch の記録の、Metal の device に触る試験（TASK-176 のポインタ）。
+    /// 不足の拒否が記録先を変えないこと、3 つの口が同じ当て直しを通ること、引数の検査とロストが先に当たることを照らす。
+    #[cfg(all(test, feature = "fault-injection"))]
+    mod requirement_dispatch_device_tests {
+        use super::*;
+        use fandhe_silicon_core::execution::{Binding, DType};
+        use fandhe_silicon_core::fault::{HookFault, inject};
+        use fandhe_silicon_core::feature_key::FEATURE_VULKAN_EXTERNAL_MEMORY_FD;
+
+        /// 各スレッドが `out[0]` に 1 を足す。`out` の先頭の 1 語だけを使う。
+        const COUNT: &str = "#include <metal_stdlib>\n\
+            using namespace metal;\n\
+            kernel void count(device atomic_uint* out [[buffer(0)]]) {\n\
+                atomic_fetch_add_explicit(out, 1u, memory_order_relaxed);\n\
+            }\n";
+
+        fn device() -> MetalDevice {
+            let device = MTLCreateSystemDefaultDevice().expect("default device");
+            let queue = device.newCommandQueue().expect("queue");
+            MetalDevice::new(
+                __backend_next_device_id().expect("id"),
+                take_next(&NEXT_GENERATION).expect("generation"),
+                String::new(),
+                LimitsTable {
+                    max_buffer_bytes: 1 << 20,
+                    max_dispatch_dims: [u32::MAX; 3],
+                    max_texture_size: MAX_TEXTURE_SIZE,
+                },
+                device,
+                queue,
+            )
+        }
+
+        fn counter(d: &MetalDevice) -> BufferHandle {
+            d.allocate(
+                4,
+                BufferUsage::STORAGE | BufferUsage::UPLOAD | BufferUsage::DOWNLOAD,
+            )
+            .expect("allocate")
+        }
+
+        fn records_of(d: &MetalDevice, encoder: &CommandEncoder) -> usize {
+            d.open
+                .lock()
+                .get(&encoder.__backend_id())
+                .map_or(0, Vec::len)
+        }
+
+        fn fd_requirement() -> Requirement {
+            Requirement {
+                feature: FEATURE_VULKAN_EXTERNAL_MEMORY_FD,
+                required: CapabilityLevel::S1,
+            }
+        }
+
+        /// `COUNT` のパイプライン。要求の列は引数のとおりに持たせる。
+        fn requiring(d: &MetalDevice, requirements: Vec<Requirement>) -> PipelineHandle {
+            let layout = BindingLayout::new(vec![0]);
+            let function = d
+                .compile_function(
+                    &PipelineInput::Msl {
+                        source: COUNT,
+                        entry_point: "count",
+                    },
+                    &layout,
+                )
+                .expect("compile_function");
+            let state = d
+                .device
+                .newComputePipelineStateWithFunction_error(&function)
+                .expect("pipeline state");
+            d.register_pipeline_requiring(state, &layout, requirements)
+                .expect("register")
+        }
+
+        fn ex(
+            d: &MetalDevice,
+            e: &mut CommandEncoder,
+            p: &PipelineHandle,
+            out: &BufferHandle,
+            dims: [u32; 3],
+        ) -> Result<(), ContractError> {
+            d.dispatch_ex(e, p, &[Binding::new(0, out, 0)], &[], dims, [1, 1, 1], &[])
+        }
+
+        fn checked(
+            d: &MetalDevice,
+            e: &mut CommandEncoder,
+            p: &PipelineHandle,
+            out: &BufferHandle,
+            dims: [u32; 3],
+        ) -> Result<(), ContractError> {
+            let shape = [1_u64];
+            let declared = [OperandSpec {
+                slot: 0,
+                dtype: DType::U32,
+                shape: &shape,
+                stride: &[],
+                alignment: 0,
+            }];
+            d.dispatch_checked(
+                e,
+                p,
+                &[Binding::new(0, out, 0)],
+                &[],
+                &declared,
+                dims,
+                [1, 1, 1],
+                &[],
+            )
+        }
+
+        fn assert_invalid(result: Result<(), ContractError>, expected: &str) {
+            match result {
+                Err(ContractError::InvalidArgument(msg)) => assert_eq!(msg, expected),
+                other => panic!("expected InvalidArgument {expected:?}, got {other:?}"),
+            }
+        }
+
+        fn shortage() -> Result<(), ContractError> {
+            Err(ContractError::CapabilityInsufficient {
+                feature: FEATURE_VULKAN_EXTERNAL_MEMORY_FD,
+                required: CapabilityLevel::S1,
+                actual: CapabilityLevel::Unsupported,
+            })
+        }
+
+        // DEV-215
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn dispatch_ex_rechecks_the_pipeline_requirements_before_recording() {
+            let d = device();
+            assert_eq!(
+                d.query(FEATURE_VULKAN_EXTERNAL_MEMORY_FD),
+                CapabilityLevel::Unsupported
+            );
+            let short = requiring(&d, vec![fd_requirement()]);
+            let plain = requiring(&d, vec![]);
+            assert_eq!(
+                short.__backend_requirements(),
+                [fd_requirement()].as_slice()
+            );
+            assert!(plain.__backend_requirements().is_empty());
+            let out = counter(&d);
+            let mut e = d.create_encoder();
+            assert_eq!(ex(&d, &mut e, &short, &out, [1, 1, 1]), shortage());
+            assert_eq!(records_of(&d, &e), 0);
+            ex(&d, &mut e, &plain, &out, [1, 1, 1]).expect("plain");
+            assert_eq!(records_of(&d, &e), 1);
+            assert_eq!(ex(&d, &mut e, &short, &out, [1, 1, 1]), shortage());
+            assert_eq!(records_of(&d, &e), 1);
+        }
+
+        // DEV-215
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn dispatch_and_dispatch_checked_reach_the_same_recheck() {
+            let d = device();
+            let short = requiring(&d, vec![fd_requirement()]);
+            let plain = requiring(&d, vec![]);
+            let out = counter(&d);
+            let mut e = d.create_encoder();
+            for round in 1..=2 {
+                d.dispatch(&mut e, &plain, &[Binding::new(0, &out, 0)], [1, 1, 1])
+                    .expect("dispatch");
+                checked(&d, &mut e, &plain, &out, [1, 1, 1]).expect("dispatch_checked");
+                assert_eq!(records_of(&d, &e), 2 * round);
+                assert_eq!(
+                    d.dispatch(&mut e, &short, &[Binding::new(0, &out, 0)], [1, 1, 1]),
+                    shortage()
+                );
+                assert_eq!(checked(&d, &mut e, &short, &out, [1, 1, 1]), shortage());
+                assert_eq!(records_of(&d, &e), 2 * round);
+            }
+        }
+
+        // DEV-215
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn dispatch_checks_the_record_operands_before_the_pipeline_requirements() {
+            let d = device();
+            let short = requiring(&d, vec![fd_requirement()]);
+            let plain = requiring(&d, vec![]);
+            let out = counter(&d);
+            let mut e = d.create_encoder();
+            ex(&d, &mut e, &plain, &out, [1, 1, 1]).expect("plain");
+            let mut forged = CommandEncoder::__backend_new(u64::MAX, None);
+            let not_open = "encoder is not open on this device";
+            assert_invalid(
+                d.dispatch(&mut forged, &short, &[Binding::new(0, &out, 0)], [1, 1, 1]),
+                not_open,
+            );
+            assert_invalid(ex(&d, &mut forged, &short, &out, [1, 1, 1]), not_open);
+            assert_invalid(checked(&d, &mut forged, &short, &out, [1, 1, 1]), not_open);
+            let zero = "dispatch_dims contains zero";
+            assert_invalid(
+                d.dispatch(&mut e, &short, &[Binding::new(0, &out, 0)], [0, 1, 1]),
+                zero,
+            );
+            assert_invalid(ex(&d, &mut e, &short, &out, [0, 1, 1]), zero);
+            assert_invalid(checked(&d, &mut e, &short, &out, [0, 1, 1]), zero);
+            assert_invalid(
+                d.dispatch_ex(
+                    &mut e,
+                    &short,
+                    &[Binding::new(1, &out, 0)],
+                    &[],
+                    [1, 1, 1],
+                    [1, 1, 1],
+                    &[],
+                ),
+                "slot 1 is not in the binding layout",
+            );
+            let undeclared = d.dispatch_checked(
+                &mut e,
+                &short,
+                &[Binding::new(0, &out, 0)],
+                &[],
+                &[],
+                [1, 1, 1],
+                [1, 1, 1],
+                &[],
+            );
+            assert!(
+                matches!(&undeclared, Err(ContractError::InvalidArgument(m)) if m.starts_with("C7:")),
+                "{undeclared:?}"
+            );
+            assert_eq!(records_of(&d, &e), 1);
+
+            inject(
+                d.fault_hooks(),
+                HookFault::DeviceLost(DeviceLostReason::Unknown),
+            )
+            .expect("loss");
+            let lost = Err(ContractError::DeviceLost {
+                generation: d.current_generation(),
+            });
+            assert_eq!(
+                d.dispatch(&mut e, &short, &[Binding::new(0, &out, 0)], [1, 1, 1]),
+                lost
+            );
+            assert_eq!(ex(&d, &mut e, &short, &out, [1, 1, 1]), lost);
+            assert_eq!(checked(&d, &mut e, &short, &out, [1, 1, 1]), lost);
+            assert_eq!(ex(&d, &mut forged, &short, &out, [1, 1, 1]), lost);
+            assert_eq!(ex(&d, &mut e, &short, &out, [0, 1, 1]), lost);
+            assert_eq!(records_of(&d, &e), 1);
         }
     }
 
