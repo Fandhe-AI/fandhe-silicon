@@ -20,7 +20,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 ## 振る舞い
 
 - 拒否は `ContractError::InvalidArgument` で、記録の前に返す。拒んだ呼び出しは記録先の記録を変えない。
-- 合計が上限（含む）を超えると `constants total exceeds the maximum length`。合計が `usize` をあふれると `constants total overflows`。
+- 合計が上限（含む）を超えると、合計と上限の数を含む `constants total {合計} bytes exceeds the limit of {上限} bytes`（CUDA の背後実装の同じ検査の文と同じ形）。合計が `usize` をあふれると `constants total overflows`。
 - 1 件が空なら `constant slot N is empty`、1 件が上限を超えれば `constant slot N exceeds the maximum length`（どちらも合計より先）。
 - 4 バイトのバッファに offset 1000 を渡す束縛は、`dispatch_ex` では `binding slot 0 offset exceeds the buffer length`、`dispatch_checked` では宣言の C4 の文で拒む。
 
