@@ -41,7 +41,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 試験 | 確かめること |
 | ---- | ------------ |
 | `default_artifact_hooks_is_none_through_dyn_device` | 上書きしない device は `dyn Device` 越しに `None` を返す |
-| `overridden_artifact_hooks_return_dummy_values` | 上書きした device の 3 メソッドが、ダミーの返す値をそのまま返す |
+| `overridden_artifact_hooks_return_dummy_values` | 上書きした device の 3 メソッド（4 つ目は別の試験が見る）が、ダミーの返す値をそのまま返す |
 | `overriding_device_can_still_report_none` | 上書きした device も `None` を返せる |
 | `the_declared_archive_hook_returns_dummy_values` | 宣言を渡す 4 つ目のメソッドが、渡した宣言の数に応じたダミーの値を返す |
 
@@ -207,3 +207,4 @@ cargo clippy -p fandhe-silicon-contract --all-targets --no-default-features --fe
 | 6/8 | metallib から作った部分 Top-k を投入して CPU の参照と比べる試験を `#[ignore]` 付きで足す | #4934 | #8255 |
 | 7/8 | metallib から作った協調行列の GEMM を投入して CPU の参照と比べる試験を `#[ignore]` 付きで足す | #4935 | #8256 |
 | 8/8 | 完了の条件の確かめ | #4936 | 本頁 |
+| TASK-497 の 1/6 | 宣言つきで archive からパイプラインを作る口を足す | #4947 | 本節 |

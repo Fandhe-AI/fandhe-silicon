@@ -2,7 +2,7 @@
 //!
 //! 試験用のダミーの device はこのファイルの中だけにあり、公開 API ではない。機材にもファイルにも触れない。
 //! 確かめるもの: 上書きしない device では `None` であること。
-//! ダミーの口を返すよう上書きした device で、3 つの操作がダミーの返す値をそのまま返すこと。
+//! ダミーの口を返すよう上書きした device で、4 つの操作（宣言つきの archive の口を含む）がダミーの返す値をそのまま返すこと。
 
 use fandhe_silicon_core::artifact::ArtifactHooks;
 use fandhe_silicon_core::capability::{
