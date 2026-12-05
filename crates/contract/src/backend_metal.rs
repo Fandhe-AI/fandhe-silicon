@@ -6223,7 +6223,7 @@ mod imp {
 
         /// 解放の保留の一覧から、使った投入が全部終わったバッファを外し、ゼロ化して再利用の一覧へ回す。
         ///
-        /// 駆動する呼び出し（`submit`・`submit_many`・`allocate`・`poll`・`poll_ex`）が呼ぶ。`wait_blocking` は
+        /// 駆動する呼び出し（`submit`・`submit_many`・`allocate`・`poll`・`poll_ex`）が呼ぶ。`poll`・`poll_ex` は先頭で呼び、ロストの後も回収する。`wait_blocking` は
         /// どの経路も最後に `poll` を通るので、そこで回収される。投入済みの表の錠を持った所からは呼ばない。
         fn release_finished(&self) {
             let finished = {
@@ -6674,6 +6674,8 @@ mod imp {
         ///
         /// 回収のあとで、終端になった登録済みの callback を呼ぶ（呼び出しが戻る前、このスレッドで）。
         fn poll(&self, token: SubmitToken) -> CompletionState {
+            // ロストの後も、ロストの前に保留した解放を回収するため、ロストの照らしより先に回収する（TASK-322）。
+            self.release_finished();
             if self.check_not_lost().is_err() {
                 return CompletionState::Lost;
             }
@@ -6689,7 +6691,6 @@ mod imp {
             if self.check_not_lost().is_err() {
                 return CompletionState::Lost;
             }
-            self.release_finished();
             self.drive_callbacks(generation);
             // 駆動の分類で見つけたロストも照らす。
             if self.check_not_lost().is_err() {
@@ -6707,6 +6708,8 @@ mod imp {
         ///
         /// 回収のあとで、終端になった登録済みの callback を呼ぶ（`poll` と同じく、錠を放してからこのスレッドで）。
         fn poll_ex(&self, token: SubmitToken) -> CompletionStateEx {
+            // ロストの後も、ロストの前に保留した解放を回収するため、ロストの照らしより先に回収する（TASK-322）。
+            self.release_finished();
             if self.check_not_lost().is_err() {
                 return CompletionStateEx::Lost;
             }
@@ -6722,7 +6725,6 @@ mod imp {
             if self.check_not_lost().is_err() {
                 return CompletionStateEx::Lost;
             }
-            self.release_finished();
             self.drive_callbacks(generation);
             // 駆動の分類で見つけたロストも照らす。
             if self.check_not_lost().is_err() {
@@ -14523,6 +14525,117 @@ mod imp {
                 device.download_blocking(&dst, 0, LEN).expect("download"),
                 ramp()
             );
+        }
+    }
+
+    /// ロストの後の解放の保留の回収の device の要る試験（TASK-322）。門で止めた投入が参照するバッファを `free` して保留にし、
+    /// 模擬のロストの後に、ロストの前の印の `poll`・`poll_ex` が `Lost` のまま保留を回収することを照らす。
+    /// 回収の点は、ロストの前の印の `poll`・`poll_ex`。経過の照らしは、門の上限（`GATE_EXPIRY`）の半分。
+    #[cfg(all(test, feature = "native-blocking-wait", feature = "fault-injection"))]
+    mod lost_reclaim_device_tests {
+        use super::super::GATE_EXPIRY;
+        use super::*;
+        use fandhe_silicon_core::fault::{HookFault, inject};
+        use std::time::{Duration, Instant};
+
+        const LEN: u64 = 64;
+        const RECLAIM_LIMIT: Duration = Duration::from_secs(5);
+        /// 門を開けてから、模擬のロストの後の回収を待つ間の 1 回の眠り。
+        const SETTLE: Duration = Duration::from_millis(250);
+
+        fn new_device() -> MetalDevice {
+            let device = MTLCreateSystemDefaultDevice().expect("default device");
+            let queue = device.newCommandQueue().expect("queue");
+            MetalDevice::new(
+                __backend_next_device_id().expect("id"),
+                take_next(&NEXT_GENERATION).expect("generation"),
+                String::new(),
+                LimitsTable {
+                    max_buffer_bytes: 1 << 20,
+                    max_dispatch_dims: [u32::MAX; 3],
+                    max_texture_size: MAX_TEXTURE_SIZE,
+                },
+                device,
+                queue,
+            )
+        }
+
+        fn rw() -> BufferUsage {
+            BufferUsage::STORAGE | BufferUsage::UPLOAD | BufferUsage::DOWNLOAD
+        }
+
+        /// 門を仕込んで `src` から `dst` へ写す投入を流し、`src` を `free` して解放の保留にする。
+        /// 戻す印はロストの前に払い出したもの。
+        fn gated_copy_and_free_source(device: &MetalDevice) -> (SubmitToken, BufferHandle) {
+            let src = device.allocate(LEN, rw()).expect("allocate");
+            let dst = device.allocate(LEN, rw()).expect("allocate");
+            assert_eq!(inject(device.fault_hooks(), HookFault::ArmGate), Ok(()));
+            let mut enc = device.create_encoder();
+            device
+                .copy_buffer_to_buffer(&mut enc, &src, 0, &dst, 0, LEN)
+                .expect("copy");
+            let token = device.submit(enc, &[]).expect("submit");
+            device.free(src);
+            (token, dst)
+        }
+
+        fn lose(device: &MetalDevice) {
+            inject(
+                device.fault_hooks(),
+                HookFault::DeviceLost(DeviceLostReason::Unknown),
+            )
+            .expect("loss");
+        }
+
+        /// 保留が 0 になるまで `step` を呼ぶ（呼ぶたびに回収の点を通る）。期限までに 0 にならなければ失敗。
+        fn reclaim_until_empty(device: &MetalDevice, mut step: impl FnMut()) {
+            let deadline = Instant::now() + RECLAIM_LIMIT;
+            while device.test_pending_release_count() != 0 {
+                assert!(Instant::now() < deadline, "the backlog was not reclaimed");
+                step();
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+
+        /// ロストの前に保留したバッファは、門を開けたあとのロストの前の印の `poll` で回収され、`poll` は `Lost` のまま。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn poll_reclaims_the_backlog_after_the_loss_and_still_returns_lost() {
+            let device = new_device();
+            let started = Instant::now();
+            let (token, _dst) = gated_copy_and_free_source(&device);
+            assert_eq!(device.pending_release_count(), Some(1));
+            lose(&device);
+            std::thread::sleep(SETTLE);
+            assert_eq!(device.poll(token), CompletionState::Lost);
+            // 門が閉じている間は投入が終わっていないので、回収されない。
+            assert_eq!(device.pending_release_count(), Some(1));
+            assert!(started.elapsed() < GATE_EXPIRY / 2);
+            assert_eq!(inject(device.fault_hooks(), HookFault::OpenGate), Ok(()));
+            reclaim_until_empty(&device, || {
+                assert_eq!(device.poll(token), CompletionState::Lost);
+            });
+            assert_eq!(device.pending_release_count(), Some(0));
+        }
+
+        /// `poll_ex` も同じ。ロストの後は `Lost` のまま、保留を回収する。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn poll_ex_reclaims_the_backlog_after_the_loss_and_still_returns_lost() {
+            let device = new_device();
+            let started = Instant::now();
+            let (token, _dst) = gated_copy_and_free_source(&device);
+            assert_eq!(device.pending_release_count(), Some(1));
+            lose(&device);
+            std::thread::sleep(SETTLE);
+            assert_eq!(device.poll_ex(token), CompletionStateEx::Lost);
+            assert_eq!(device.pending_release_count(), Some(1));
+            assert!(started.elapsed() < GATE_EXPIRY / 2);
+            assert_eq!(inject(device.fault_hooks(), HookFault::OpenGate), Ok(()));
+            reclaim_until_empty(&device, || {
+                assert_eq!(device.poll_ex(token), CompletionStateEx::Lost);
+            });
+            assert_eq!(device.pending_release_count(), Some(0));
         }
     }
 

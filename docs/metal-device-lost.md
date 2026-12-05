@@ -161,3 +161,25 @@ grep -n 'fn gpu_timing_is_unavailable_after_the_simulated_loss' crates/contract/
 
 - feature `graphics` の描画先の作成の 2 つ（`create_offscreen_target`・`create_offscreen_target_with_depth`）も、ロストの後は、幅・高さを照らす前に `check_not_lost` の `DeviceLost` を返す。所在と試験は [metal-offscreen-checks](metal-offscreen-checks.md)（TASK-382）
 - 確かめ方: `grep -c 'self.check_not_lost()' crates/contract/src/backend_metal.rs`（30）
+
+## ロストの後の解放の保留の回収（TASK-322）
+
+記録時点の表と既存の節は書き換えない。
+
+- Metal の背後実装の `poll`・`poll_ex` は、先頭で `release_finished`（使った投入が全部終わった、解放の保留のバッファを外してゼロ化し、再利用の一覧へ回す）を呼んでから、ロストを照らす。このため、ロストの前に保留したバッファは、ロストの後に呼ぶ、ロストの前の印の `poll`・`poll_ex` でも回収される。戻り値は変わらず、ロストの後は `CompletionState::Lost`・`CompletionStateEx::Lost`。CUDA の `poll` と同じ順で、[cuda-lost-release](cuda-lost-release.md) に所在がある
+- 変えていないもの: `allocate`・`submit`・`submit_many` などほかの駆動の口は、これまでどおり先頭の `check_not_lost` で `DeviceLost` を返し、回収に届かない。公開 API・`unsafe` の数・依存は足していない。`check_not_lost` の呼び出しの数も変わらない
+- 試験（`crates/contract/src/backend_metal.rs` の `imp::lost_reclaim_device_tests`。feature `native-blocking-wait` と `fault-injection` の下。どれも `#[ignore]` 付きの device の試験）:
+
+| 試験 | 照らす値 |
+| ---- | -------- |
+| `poll_reclaims_the_backlog_after_the_loss_and_still_returns_lost` | 門を仕込んだコピーの投入が読むバッファを `free` すると `pending_release_count` が `Some(1)`。模擬のロストの後、ロストの前の印の `poll` は `Lost` で、門が閉じている間は `Some(1)` のまま。`open_gate` の後、同じ印の `poll` をくり返すと `Some(0)` になり、どの `poll` も `Lost`。経過は門の上限の半分より短い |
+| `poll_ex_reclaims_the_backlog_after_the_loss_and_still_returns_lost` | 上と同じ形を `poll_ex` と `CompletionStateEx::Lost` で照らす |
+
+- 既存のロストの後の試験（`the_listed_operations_issue_nothing_after_the_loss` など）は、保留の数と再利用の一覧の数を照らしていないので、期待は変えていない
+- 確かめ方:
+
+```bash
+grep -n 'fn poll_reclaims_the_backlog_after_the_loss_and_still_returns_lost' crates/contract/src/backend_metal.rs
+grep -n 'fn poll_ex_reclaims_the_backlog_after_the_loss_and_still_returns_lost' crates/contract/src/backend_metal.rs
+grep -n 'self.release_finished();' crates/contract/src/backend_metal.rs
+```
