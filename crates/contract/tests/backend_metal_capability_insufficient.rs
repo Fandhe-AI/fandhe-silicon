@@ -9,6 +9,7 @@ use fandhe_silicon_contract::backend_metal::{MetalDefaultDeviceNoneProvider, Met
 use fandhe_silicon_core::capability::{
     BackendKind, Capabilities, CapabilityLevel, CapabilityQuery, FeatureId, LimitsTable,
 };
+use fandhe_silicon_core::capability_requirement::{Requirement, merge_requirements, satisfies};
 use fandhe_silicon_core::device::{
     Device, DeviceOwnership, DeviceProvider, DeviceRequest, Profile,
 };
@@ -21,6 +22,9 @@ use fandhe_silicon_core::fault::{HookFault, inject};
 use fandhe_silicon_core::feature_key::{
     FEATURE_EXPERIMENTAL_MESH_SHADER, FEATURE_SHADER_FLOAT32_ATOMIC,
 };
+use fandhe_silicon_core::feature_key::{FEATURE_QUERY_KEYS, FEATURE_VULKAN_EXTERNAL_MEMORY_FD};
+#[cfg(feature = "graphics")]
+use fandhe_silicon_core::graphics::DepthFormat;
 use fandhe_silicon_core::memory::BufferUsage;
 use std::sync::mpsc;
 use std::time::Duration;
@@ -266,5 +270,216 @@ fn the_simulated_shortage_is_distinct_from_the_other_failures_over_the_metal_dev
                 assert_ne!(a, b);
             }
         }
+    });
+}
+
+/// Metal では常に `Unsupported` の機能を `S1` で要る宣言。
+fn fd_requirement() -> Requirement {
+    Requirement {
+        feature: FEATURE_VULKAN_EXTERNAL_MEMORY_FD,
+        required: CapabilityLevel::S1,
+    }
+}
+
+/// `fd_requirement` を宣言したときの不足の値。
+fn fd_shortage_error() -> ContractError {
+    ContractError::CapabilityInsufficient {
+        feature: FEATURE_VULKAN_EXTERNAL_MEMORY_FD,
+        required: CapabilityLevel::S1,
+        actual: CapabilityLevel::Unsupported,
+    }
+}
+
+/// `COPY_KERNEL` のパイプラインを、公開の `compute()` から宣言つきで作る。
+fn create_copy_requiring(
+    device: &dyn Device,
+    requirements: &[Requirement],
+) -> Result<fandhe_silicon_core::execution::PipelineHandle, ContractError> {
+    device
+        .compute()
+        .expect("a Metal device must expose compute()")
+        .create_pipeline_with_requirements(
+            PipelineInput::Msl {
+                source: COPY_KERNEL,
+                entry_point: "copy_u32",
+            },
+            &BindingLayout::new(vec![0, 1]),
+            requirements,
+        )
+}
+
+// DEV-215
+/// 公開の `compute()` の `create_pipeline_with_requirements` は、device が持たない機能の宣言を
+/// 機能・要る段階・実際の段階つきの `CapabilityInsufficient` で返す。空の宣言の同じ入力は通る。
+#[test]
+#[ignore = "touches the Metal device; run only in a dedicated device session"]
+fn a_real_shortage_is_reported_through_the_compute_port() {
+    within(|| {
+        let device = new_device();
+        let device = device.as_ref();
+        assert!(create_copy_requiring(device, &[]).is_ok());
+        let shortage = create_copy_requiring(device, &[fd_requirement()])
+            .map(|_| ())
+            .expect_err("the feature is unsupported on Metal");
+        assert_eq!(shortage, fd_shortage_error());
+        assert_eq!(shortage.failure_class(), FailureClass::Capability);
+    });
+}
+
+// DEV-215
+/// device が `S1` 以上を返す機能を `S1` で要る宣言は通り、返った handle がまとめた要求を持つ。
+#[test]
+#[ignore = "touches the Metal device; run only in a dedicated device session"]
+fn a_satisfied_requirement_passes_through_the_compute_port() {
+    within(|| {
+        let device = new_device();
+        let device = device.as_ref();
+        let feature = FEATURE_QUERY_KEYS
+            .iter()
+            .copied()
+            .find(|f| satisfies(device.query(*f), CapabilityLevel::S1))
+            .expect("the device supports at least one feature");
+        let declared = [Requirement {
+            feature,
+            required: CapabilityLevel::S1,
+        }];
+        let pipeline = create_copy_requiring(device, &declared).expect("the requirement is met");
+        let merged = merge_requirements(&[], &declared).expect("valid declaration");
+        assert!(!merged.is_empty());
+        assert_eq!(pipeline.__backend_requirements(), merged.as_slice());
+    });
+}
+
+// DEV-215
+/// 実の不足と模擬の不足は同じ種類で値が違い、初期化の失敗・ロストとは値も種類も違う。
+#[test]
+#[ignore = "touches the Metal device; run only in a dedicated device session"]
+fn a_real_shortage_differs_from_the_simulated_one_and_the_loss() {
+    within(|| {
+        let device = new_device();
+        let device = device.as_ref();
+
+        let real = create_copy_requiring(device, &[fd_requirement()])
+            .map(|_| ())
+            .expect_err("the feature is unsupported on Metal");
+        assert_eq!(real, fd_shortage_error());
+        let simulated = FaultInjecting::new(Real(device), atomic_shortage())
+            .create_pipeline_with(|d| create_copy(d.0))
+            .expect_err("the simulated shortage must fail");
+        assert_eq!(simulated, atomic_shortage_error());
+        let initialization = match MetalDefaultDeviceNoneProvider::request(compute_only()) {
+            Ok(_) => panic!("the injected request must fail"),
+            Err(e) => e,
+        };
+        assert_eq!(
+            inject(
+                device.fault_hooks(),
+                HookFault::DeviceLost(DeviceLostReason::Unknown)
+            ),
+            Ok(())
+        );
+        let lost = device
+            .memory()
+            .allocate(16, BufferUsage::STORAGE)
+            .map(|_| ())
+            .expect_err("the device is lost");
+        assert_eq!(
+            lost,
+            ContractError::DeviceLost {
+                generation: device.generation()
+            }
+        );
+
+        assert_ne!(real, simulated);
+        assert_eq!(real.failure_class(), simulated.failure_class());
+        assert_eq!(real.failure_class(), FailureClass::Capability);
+        for other in [&initialization, &lost] {
+            assert_ne!(&real, other);
+            assert_ne!(&simulated, other);
+            assert_ne!(real.failure_class(), other.failure_class());
+        }
+        assert_ne!(initialization.failure_class(), lost.failure_class());
+    });
+}
+
+/// 頂点関数 1 つとフラグメント関数 1 つの MSL。slot 0 が頂点の並び、slot 1 が倍率。
+#[cfg(feature = "graphics")]
+const SHADERS: &str = "#include <metal_stdlib>\n\
+    using namespace metal;\n\
+    vertex float4 first_vertex(uint id [[vertex_id]], const device float4* points [[buffer(0)]],\n\
+        constant float4& scale [[buffer(1)]]) {\n\
+        return points[id] * scale;\n\
+    }\n\
+    fragment float4 flat_fragment() { return float4(1.0); }\n";
+
+/// `Graphics` の device を作る。
+#[cfg(feature = "graphics")]
+fn new_graphics_device() -> Box<dyn Device> {
+    match MetalDeviceProvider::request(DeviceRequest {
+        backend: BackendKind::Metal,
+        profile: Profile::Graphics,
+        ownership: DeviceOwnership::ProductIndependent,
+    }) {
+        Ok(d) => d,
+        Err(e) => panic!("request failed: {e:?}"),
+    }
+}
+
+// DEV-215
+/// 公開の `graphics()` の 2 つの宣言つきの生成が、同じ実の不足を返す。空の宣言の同じ入力は通る。
+#[cfg(feature = "graphics")]
+#[test]
+#[ignore = "touches the Metal device; run only in a dedicated device session"]
+fn a_real_shortage_is_reported_through_the_graphics_ports() {
+    within(|| {
+        let device = new_graphics_device();
+        let graphics = device.graphics().expect("graphics ops");
+        let msl = |entry_point| PipelineInput::Msl {
+            source: SHADERS,
+            entry_point,
+        };
+        let layout = BindingLayout::new(vec![0, 1]);
+        let depth = DepthFormat::Depth32Float;
+
+        assert!(
+            graphics
+                .create_render_pipeline_with_requirements(
+                    msl("first_vertex"),
+                    msl("flat_fragment"),
+                    &layout,
+                    &[]
+                )
+                .is_ok()
+        );
+        assert!(
+            graphics
+                .create_render_pipeline_with_depth_and_requirements(
+                    msl("first_vertex"),
+                    msl("flat_fragment"),
+                    &layout,
+                    depth,
+                    &[]
+                )
+                .is_ok()
+        );
+        let plain = graphics
+            .create_render_pipeline_with_requirements(
+                msl("first_vertex"),
+                msl("flat_fragment"),
+                &layout,
+                &[fd_requirement()],
+            )
+            .map(|_| ());
+        assert_eq!(plain, Err(fd_shortage_error()));
+        let with_depth = graphics
+            .create_render_pipeline_with_depth_and_requirements(
+                msl("first_vertex"),
+                msl("flat_fragment"),
+                &layout,
+                depth,
+                &[fd_requirement()],
+            )
+            .map(|_| ());
+        assert_eq!(with_depth, Err(fd_shortage_error()));
     });
 }
