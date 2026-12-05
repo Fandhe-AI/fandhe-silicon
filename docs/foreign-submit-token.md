@@ -17,6 +17,9 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 試験のファイル（Vulkan） | `crates/contract/tests/backend_vulkan_foreign_token.rs` | 同左 |
 | `[[test]]` の feature（Vulkan） | `backend-vulkan`・`native-blocking-wait` | `crates/contract/Cargo.toml` |
 | cfg（Vulkan） | `not(target_arch = "wasm32")` | 同左 |
+| 試験のファイル（CUDA） | `crates/contract/tests/backend_cuda_foreign_token.rs` | 同左 |
+| `[[test]]` の feature（CUDA） | `backend-cuda`・`native-blocking-wait` | `crates/contract/Cargo.toml` |
+| cfg（CUDA） | `not(target_arch = "wasm32")` | 同左 |
 
 ## Metal の試験（1/6）
 
@@ -52,6 +55,19 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | `wait_blocking_rejects_a_foreign_token_with_a_mismatch` | `first` の `wait_blocking` に `natural`・`worst`、`second` の `wait_blocking` に `natural` | `first` は `Err(ContractError::DeviceMismatch)`、`second` は `Ok(())` |
 | `a_rejected_foreign_token_leaves_the_receiving_device_unchanged` | `natural`・`worst` で 4 つの操作を呼んだ後 | `first` の `poll(own)` が `Complete`、`wait_blocking(own, None)` が `Ok(())`、次の投入の `sequence` が `own.sequence + 1` |
 
+## CUDA の試験（4/6）
+
+入口は `CudaDeviceProvider::request`（`Cuda`・`ComputeOnly`・`ProductIndependent`）で作った 2 つの device（`first`・`second`）の `Device::queue()` の `poll`・`poll_ex`・`on_complete`・`wait_blocking`。どの試験にも `#[ignore]` が付き、本体を別のスレッドで流して 30 秒で打ち切る。
+
+印は Metal の節の `own`・`natural`・`worst` と同じ作り方で、試験の前提も同じ。
+
+| 試験 | 入力 | 照らす値 |
+| ---- | ---- | -------- |
+| `poll_and_poll_ex_report_lost_for_a_foreign_token_with_the_same_sequence` | `first` の `poll`・`poll_ex` | `own` の `poll` は `Complete`。`natural`・`worst` の `poll` は `CompletionState::Lost`、`poll_ex` は `CompletionStateEx::Lost` |
+| `on_complete_reports_lost_in_the_call_for_a_foreign_token` | `first` の `on_complete` に `natural`・`worst` | 戻った直後に、積んだ値がどちらも `[CompletionState::Lost]`。続けて `poll(own)` を呼んでも増えない |
+| `wait_blocking_rejects_a_foreign_token_with_a_mismatch` | `first` の `wait_blocking` に `natural`・`worst`、`second` の `wait_blocking` に `natural` | `first` は `Err(ContractError::DeviceMismatch)`、`second` は `Ok(())` |
+| `a_rejected_foreign_token_leaves_the_receiving_device_unchanged` | `natural`・`worst` で 4 つの操作を呼んだ後 | `first` の `poll(own)` が `Complete`、`wait_blocking(own, None)` が `Ok(())`、次の投入の `sequence` が `own.sequence + 1` |
+
 ## 確かめ方
 
 ```bash
@@ -59,7 +75,10 @@ cargo test -p fandhe-silicon-contract --features backend-metal,native-blocking-w
 cargo clippy -p fandhe-silicon-contract --target aarch64-apple-darwin --all-targets --features backend-metal,native-blocking-wait -- -D warnings
 cargo test -p fandhe-silicon-contract --features backend-vulkan,native-blocking-wait --test backend_vulkan_foreign_token
 cargo clippy -p fandhe-silicon-contract --all-targets --features backend-vulkan,native-blocking-wait -- -D warnings
+cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait --test backend_cuda_foreign_token
+cargo clippy -p fandhe-silicon-contract --all-targets --features backend-cuda,native-blocking-wait -- -D warnings
 ```
 
 `--ignored` を付けない `cargo test` は、macOS 以外では `running 0 tests`。
 Vulkan の試験は、`--ignored` を付けない `cargo test` では `4 ignored` になる。
+CUDA の試験も、`--ignored` を付けない `cargo test` では `4 ignored` になる。
