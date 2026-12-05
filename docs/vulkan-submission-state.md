@@ -1,6 +1,6 @@
 # Vulkan の背後実装の投入状態と資源の寿命（TASK-334）の所在と本リポの現状
 
-TASK-334 の作業のうち、Vulkan の背後実装で、門で止めた投入に使ったバッファの解放の保留が待ちの `Timeout` の後も続くことを照らす試験の所在と、本リポで観測できる事実を置く。
+TASK-334 の作業のうち、Vulkan の背後実装で、門で止めた投入に使ったバッファの解放の保留が待ちの `Timeout` の後も続くこと、門を開けた後に `poll` が `Complete` を返して保留が回収されることを照らす試験の所在と、本リポで観測できる事実を置く。
 spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）。
 
 ## 記録の所在
@@ -34,10 +34,18 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | ファイル先頭の `#![cfg]` | 非 wasm32 かつ `backend-vulkan`・`fault-injection`・`native-blocking-wait` |
 | `#[ignore]` | `requires a Vulkan device` |
 
+## 門を開けた後の Complete と回収（2/6）
+
+同じファイル・同じ `#![cfg]`・同じ `#[ignore]`。
+
+| 試験 | 呼ぶ口 | 照らす値 |
+| ---- | ------ | -------- |
+| `the_gate_opening_completes_the_copy_and_the_count_drops_to_zero` | `upload` の後に門を仕込んでコピーを投入し、元を `free`、期限 100 ms の `wait_blocking`、`open_gate`、`poll` の繰り返し、`Complete` を見た後の `poll`、`download_blocking`、`dst` の `free` を呼ぶ | `free` の後と `Err(Timeout)` の後は `pending_release_count` が `Some(1)`。門を開けると `poll` が `Complete` になり、その後の `poll` も `Complete` で `Some(0)`。コピーの先は元の内容。`dst` の `free` の後も `Some(0)` |
+
 ## 確かめ方
 
 ```sh
 cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection,native-blocking-wait --test backend_vulkan_submission_state
 ```
 
-1 件が `ignored` になる。
+2 件が `ignored` になる。
