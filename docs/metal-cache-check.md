@@ -118,10 +118,42 @@ device の要る試験（ignore の属性付き）は、2/8 の 1 本、`a_broke
 | `the_options_hash_without_the_math_mode_is_the_same_for_safe_and_fast` | 落とした組み立ては `Safe`・`Fast` で等しい。実際の組み立ては 2 値が違い、どちらも落とした値と違う |
 | `dropping_the_math_mode_lets_a_fast_entry_through_a_safe_request_and_the_real_key_rejects_it` | 落とした組み立てでは `Fast` のエントリが `Safe` の要求に `verify_entry` と `load` を通る。実際の組み立てでは `KeyMismatch` で拒否し、`Safe`・`Fast` のエントリを入れた後はそれぞれ自分のバイト列の `Hit` |
 
+## metallib の経路（6/8）
+
+`crates/contract/src/metal_cache_check_device_tests.rs` の末尾に device に触らない `metallib_parts` module（Linux でも流れる）を、`relu_route::device` の中にツールチェーンの要る `metallib_route` module を足している。成果物は `xcrun metal` と `xcrun metallib` で作り、キーは試験の側で組み立てる。
+
+部品（`metallib_parts`）:
+
+| 部品 | 動き |
+| ---- | ---- |
+| `MetallibMath` | `Safe` は `-fmetal-math-mode=safe` を付け、`options_hash` の材料は `fmetal-math-mode=safe`。`Default` はフラグを付けず、材料は `default` |
+| `metal_compile_args` | `.air` を作る引数。数学モードのフラグと、`Some` のときの `-mmacosx-version-min=<版>` を足し、最後が `-o` |
+| `metallib_key` | `compiler_id` は `metallib`、`target` は `metal-metallib`、`compiler_version` は `xcrun metal --version` の標準出力の SHA-256、`driver_version` は metallib のバイト列の SHA-256 |
+| `without_dir` | 失敗の文言から一時ディレクトリのパスを除く |
+
+device に触らない試験:
+
+| 試験 | 照らす値 |
+| ---- | -------- |
+| `the_metallib_key_follows_the_toolchain_output_and_the_bytes` | 各欄の組み立て。数学モードだけ違うキーは `options_hash` だけが違い、バイト列だけ違うキーは `driver_version` だけが違う |
+| `the_compile_arguments_follow_the_math_mode_and_the_minimum_os_version` | コンパイル・link・版の問合せの引数の並び |
+| `the_scratch_path_is_removed_from_the_message` | パスの置き換え |
+
+ツールチェーンの要る試験（4 本とも ignore の属性付き。`MTL_SHADER_VALIDATION` が設定されていれば値を出さずに失敗する）:
+
+| 試験 | 手順 |
+| ---- | ---- |
+| `a_broken_metallib_entry_is_rejected_and_the_rebuilt_one_runs_the_same` | 2/8 と同じ形。破損は `Rejected(HashMismatch)`、作り直しの後は `Hit` で実行し、出力は参照と同じ。台帳 2 件 |
+| `a_rewritten_metallib_key_field_is_rejected_and_the_rebuilt_one_runs_the_same` | 3/8 と同じ形。3 欄とも `Rejected(KeyMismatch)`、作り直しの後は `Hit` |
+| `a_metallib_math_mode_change_selects_its_own_metallib` | 4/8 と同じ形。数学モードのフラグ無しの metallib は実行しない |
+| `a_min_os_rebuilt_metallib_has_another_driver_version_and_is_rejected` | 最小 OS の版を `14.0` にして作り直した metallib のバイト列と `driver_version` が基準と違うことを `assert` する。違わなければ失敗する。基準のエントリだけの入れ物で、その値のキーの `load` は `Rejected(KeyMismatch)`。作り直して入れると `Hit` で実行し、出力は参照と同じ。台帳 2 件・拒否 1・作り直し 1 |
+
+パイプラインは `create_pipeline_checked_from_metallib` で作り、`Hit` のエントリのバイト列を新しいファイルに書いたパスを渡す。標準出力の行の経路の語は `metallib`。
+
 ## 確かめ方
 
 ```bash
 cargo test -p fandhe-silicon-contract --features backend-metal,artifact-inspection,native-blocking-wait,test-support --lib metal_cache_check_device_tests
 ```
 
-Linux のビルドでは 10 件が通り、`ignored` は 0（`device` module は macOS のビルドだけ）。macOS のビルドでは `device` の試験 3 本が ignore の属性付きで加わる。
+Linux のビルドでは 13 件が通り、`ignored` は 0（`device` module は macOS のビルドだけ）。macOS のビルドでは `device` の試験 7 本が ignore の属性付きで加わる。

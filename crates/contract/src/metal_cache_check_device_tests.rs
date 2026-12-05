@@ -1005,6 +1005,560 @@ mod relu_route {
             }
             within(math_mode_body);
         }
+
+        /// metallib の経路の試験。成果物は `xcrun` で作り、キーは試験の側で組み立てる。
+        mod metallib_route {
+            use std::process::Command;
+
+            use fandhe_silicon_core::hash::sha256_u64;
+
+            use super::*;
+            use crate::metal_cache_check_device_tests::metallib_parts::{
+                METAL_VERSION_ARGS, METALLIB_LINK_ARGS, MIN_OS_REBUILD, MetallibMath,
+                metal_compile_args, metallib_key, without_dir,
+            };
+            use crate::metal_cache_check_device_tests::{driver_line, hex};
+
+            /// コンパイラの版の問合せの標準出力。
+            fn metal_version_stdout() -> Vec<u8> {
+                let out = Command::new("/usr/bin/xcrun")
+                    .args(METAL_VERSION_ARGS)
+                    .output()
+                    .expect("run xcrun metal --version");
+                assert!(out.status.success(), "xcrun metal --version failed");
+                out.stdout
+            }
+
+            /// 標準エラーからパスを除いて、成功を確かめる。
+            fn expect_success(out: &std::process::Output, what: &str, dir: &ScratchDir) {
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                let dir_text = dir.path.to_string_lossy();
+                assert!(
+                    out.status.success(),
+                    "{what} failed: {}",
+                    without_dir(&stderr, &dir_text)
+                );
+            }
+
+            /// Relu のソースから metallib を作り、バイト列を返す。
+            fn build_metallib(
+                dir: &ScratchDir,
+                name: &str,
+                math: MetallibMath,
+                min_os: Option<&str>,
+            ) -> Vec<u8> {
+                let metal = dir.file(&format!("{name}.metal"));
+                let air = dir.file(&format!("{name}.air"));
+                let lib = dir.file(&format!("{name}.metallib"));
+                std::fs::write(&metal, Kernel::Relu.source()).expect("write metal source");
+                let compiled = Command::new("/usr/bin/xcrun")
+                    .args(metal_compile_args(math, min_os))
+                    .arg(&air)
+                    .arg(&metal)
+                    .output()
+                    .expect("run xcrun metal");
+                expect_success(&compiled, "metal", dir);
+                let linked = Command::new("/usr/bin/xcrun")
+                    .args(METALLIB_LINK_ARGS)
+                    .arg(&lib)
+                    .arg(&air)
+                    .output()
+                    .expect("run xcrun metallib");
+                expect_success(&linked, "metallib", dir);
+                std::fs::remove_file(&metal).expect("remove metal source");
+                std::fs::remove_file(&air).expect("remove air");
+                std::fs::read(&lib).expect("read metallib")
+            }
+
+            fn key_of(version: &[u8], math: MetallibMath, bytes: &[u8]) -> CacheKey {
+                metallib_key(
+                    Kernel::Relu.source(),
+                    Kernel::Relu.entry(),
+                    version,
+                    math,
+                    bytes,
+                )
+            }
+
+            /// `metallib` のファイルから作ったパイプラインで Relu を 1 回流し、出力のバイト列を返す。
+            fn run_metallib(device: &dyn Device, metallib: &Path) -> Result<Vec<u8>, RunError> {
+                let mut held: Vec<BufferHandle> = Vec::new();
+                let result = run_metallib_body(device, metallib, &mut held);
+                for buf in held {
+                    device.memory().free(buf);
+                }
+                result
+            }
+
+            fn run_metallib_body(
+                device: &dyn Device,
+                metallib: &Path,
+                held: &mut Vec<BufferHandle>,
+            ) -> Result<Vec<u8>, RunError> {
+                let plan = relu_plan().map_err(|_| err("shape", "case"))?;
+                let specs = plan.specs();
+                let hooks = device
+                    .artifact_hooks()
+                    .ok_or_else(|| err("hooks", "no-hooks"))?;
+                let pipeline = hooks
+                    .create_pipeline_checked_from_metallib(metallib, Kernel::Relu.entry(), &specs)
+                    .map_err(|e| err("pipeline", error_kind(&e)))?;
+
+                let input = input_bytes().map_err(|_| err("shape", "case"))?;
+                let inp = alloc(device, input.len(), held)?;
+                device
+                    .memory()
+                    .upload(&held[inp], 0, &input)
+                    .map_err(|e| err("upload", error_kind(&e)))?;
+                let out = alloc(device, input.len(), held)?;
+
+                let bindings = [
+                    Binding::new(0, &held[inp], 0),
+                    Binding::new(1, &held[out], 0),
+                ];
+                let consts = [ConstantBinding::new(plan.const_slot, &plan.const_bytes)];
+                let tg: Vec<ThreadgroupMemory> = Vec::new();
+                let queue = device.queue();
+                let mut encoder = queue.create_encoder();
+                queue
+                    .dispatch_checked(
+                        &mut encoder,
+                        &pipeline,
+                        &bindings,
+                        &consts,
+                        &specs,
+                        plan.launch.groups,
+                        plan.launch.threads,
+                        &tg,
+                    )
+                    .map_err(|e| err("dispatch", error_kind(&e)))?;
+                let token = queue
+                    .submit(encoder, &[])
+                    .map_err(|e| err("submit", error_kind(&e)))?;
+                queue
+                    .wait_blocking(token, Some(WAIT))
+                    .map_err(|e| err("wait", error_kind(&e)))?;
+                if queue.poll(token) != CompletionState::Complete {
+                    return Err(err("poll", "not-complete"));
+                }
+                let len =
+                    u64::try_from(input.len()).map_err(|_| err("download", "size-overflow"))?;
+                device
+                    .memory()
+                    .download_blocking(&held[out], 0, len)
+                    .map_err(|e| err("download", error_kind(&e)))
+            }
+
+            /// 拒否の行を出して数える。
+            fn reject(
+                reason: RejectReason,
+                step: Step,
+                counts: &mut Counts,
+                ledger: &Ledger,
+            ) -> LoadFailure {
+                counts.rejections += 1;
+                let load = match reason {
+                    RejectReason::HashMismatch => Load::HashMismatch,
+                    _ => Load::KeyMismatch,
+                };
+                println!(
+                    "{}",
+                    cache_line(
+                        Route::Metallib,
+                        step,
+                        load,
+                        counts.rejections,
+                        counts.rebuilds,
+                        ledger.len()
+                    )
+                );
+                LoadFailure::Rejected(reason)
+            }
+
+            /// `key` を読み込み、`Hit` なら台帳に通し、エントリのバイト列を新しいファイルに書いて実行する。
+            fn load_and_run_metallib(
+                device: &dyn Device,
+                store: &CacheStore,
+                ledger: &mut Ledger,
+                key: &CacheKey,
+                step: Step,
+                counts: &mut Counts,
+                dir: &ScratchDir,
+            ) -> Result<Vec<u8>, LoadFailure> {
+                match store.load(key) {
+                    LoadOutcome::Hit(entry) => {
+                        ledger.record(entry.bytes());
+                        counts.handed += 1;
+                        println!(
+                            "{}",
+                            cache_line(
+                                Route::Metallib,
+                                step,
+                                Load::Hit,
+                                counts.rejections,
+                                counts.rebuilds,
+                                ledger.len()
+                            )
+                        );
+                        let path = dir.file(&format!("entry-{}.metallib", counts.handed));
+                        std::fs::write(&path, entry.bytes())
+                            .map_err(|_| LoadFailure::Run(err("write", "io")))?;
+                        run_metallib(device, &path).map_err(LoadFailure::Run)
+                    }
+                    LoadOutcome::Rejected(reason) => Err(reject(reason, step, counts, ledger)),
+                    _ => Err(LoadFailure::Run(err("load", "unknown-outcome"))),
+                }
+            }
+
+            /// `key` を読み込んで行を出し、`Hit` のキーとバイト列を返す。実行しない。
+            fn load_only_metallib(
+                store: &CacheStore,
+                ledger: &Ledger,
+                key: &CacheKey,
+                step: Step,
+                counts: &mut Counts,
+            ) -> Result<(CacheKey, Vec<u8>), LoadFailure> {
+                match store.load(key) {
+                    LoadOutcome::Hit(entry) => {
+                        println!(
+                            "{}",
+                            cache_line(
+                                Route::Metallib,
+                                step,
+                                Load::Hit,
+                                counts.rejections,
+                                counts.rebuilds,
+                                ledger.len()
+                            )
+                        );
+                        Ok((*entry.key(), entry.bytes().to_vec()))
+                    }
+                    LoadOutcome::Rejected(reason) => Err(reject(reason, step, counts, ledger)),
+                    _ => Err(LoadFailure::Run(err("load", "unknown-outcome"))),
+                }
+            }
+
+            /// 出力を行にして出し、期待と同じことを確かめる。
+            fn assert_metallib_output(output: &[u8]) {
+                let expected = expected_bytes().expect("expected bytes");
+                let (words, rest) = output.as_chunks::<4>();
+                assert!(
+                    rest.is_empty(),
+                    "output length is not a whole number of words"
+                );
+                let bits: Vec<u32> = words.iter().map(|w| u32::from_ne_bytes(*w)).collect();
+                println!("{}", output_line(Route::Metallib, &bits));
+                assert_eq!(output, expected.as_slice());
+            }
+
+            fn broken_body() {
+                let device = open_device().expect("open device");
+                let device: &dyn Device = &*device;
+                let dir = ScratchDir::new();
+                let version = metal_version_stdout();
+                let base = build_metallib(&dir, "base", MetallibMath::Safe, None);
+                let key = key_of(&version, MetallibMath::Safe, &base);
+
+                let mut store = CacheStore::new();
+                let mut ledger = Ledger::new();
+                let mut counts = Counts::default();
+
+                let entry = CacheEntry::new(key, base.clone());
+                let original_sha = *entry.sha256();
+                store.insert(entry);
+                let out = load_and_run_metallib(
+                    device,
+                    &store,
+                    &mut ledger,
+                    &key,
+                    Step::Base,
+                    &mut counts,
+                    &dir,
+                )
+                .expect("baseline run");
+                assert_metallib_output(&out);
+                assert_eq!(ledger.len(), 1);
+                assert_eq!(counts.handed, 1);
+
+                let broken = break_bytes(&base).expect("non-empty metallib");
+                let broken_sha = sha256_bytes(&broken);
+                assert_ne!(broken_sha, original_sha);
+                store.insert(CacheEntry::from_parts(key, broken, original_sha));
+                let rejected = load_and_run_metallib(
+                    device,
+                    &store,
+                    &mut ledger,
+                    &key,
+                    Step::Broken,
+                    &mut counts,
+                    &dir,
+                );
+                assert_eq!(
+                    rejected,
+                    Err(LoadFailure::Rejected(RejectReason::HashMismatch))
+                );
+                assert_eq!(counts.rejections, 1);
+                assert_eq!(counts.handed, 1);
+                assert_eq!(ledger.len(), 1);
+
+                let rebuilt = build_metallib(&dir, "rebuilt", MetallibMath::Safe, None);
+                counts.rebuilds += 1;
+                store.insert(CacheEntry::new(key, rebuilt));
+                let out = load_and_run_metallib(
+                    device,
+                    &store,
+                    &mut ledger,
+                    &key,
+                    Step::Broken,
+                    &mut counts,
+                    &dir,
+                )
+                .expect("rebuilt run");
+                assert_metallib_output(&out);
+
+                assert_eq!(ledger.len(), 2);
+                assert_eq!(counts.handed, 2);
+                assert_eq!(counts.rejections, 1);
+                assert_eq!(counts.rebuilds, 1);
+                assert!(!ledger.contains(&broken_sha));
+                assert!(ledger.contains(&original_sha));
+            }
+
+            // 破損した metallib のエントリの拒否と、作り直したエントリの実行。
+            #[test]
+            #[ignore = "requires the Metal toolchain; run only in a dedicated device session"]
+            fn a_broken_metallib_entry_is_rejected_and_the_rebuilt_one_runs_the_same() {
+                if let Err(message) = require_no_shader_validation(
+                    std::env::var_os("MTL_SHADER_VALIDATION").as_deref(),
+                ) {
+                    panic!("{message}");
+                }
+                within(broken_body);
+            }
+
+            fn rewritten_body() {
+                let device = open_device().expect("open device");
+                let device: &dyn Device = &*device;
+                let dir = ScratchDir::new();
+                let version = metal_version_stdout();
+                let base = build_metallib(&dir, "base", MetallibMath::Safe, None);
+                let key = key_of(&version, MetallibMath::Safe, &base);
+
+                for field in KeyField::ALL {
+                    let mut store = CacheStore::new();
+                    let mut ledger = Ledger::new();
+                    let mut counts = Counts::default();
+                    let step = Step::Rewritten(field);
+
+                    store.insert(CacheEntry::new(rewritten(&key, field), base.clone()));
+                    let rejected = load_and_run_metallib(
+                        device,
+                        &store,
+                        &mut ledger,
+                        &key,
+                        step,
+                        &mut counts,
+                        &dir,
+                    );
+                    assert_eq!(
+                        rejected,
+                        Err(LoadFailure::Rejected(RejectReason::KeyMismatch))
+                    );
+                    assert_eq!(counts.rejections, 1);
+                    assert_eq!(counts.handed, 0);
+                    assert_eq!(ledger.len(), 0);
+
+                    let name = format!("rebuilt-{}", field.name());
+                    let rebuilt = build_metallib(&dir, &name, MetallibMath::Safe, None);
+                    counts.rebuilds += 1;
+                    store.insert(CacheEntry::new(key, rebuilt));
+                    let out = load_and_run_metallib(
+                        device,
+                        &store,
+                        &mut ledger,
+                        &key,
+                        step,
+                        &mut counts,
+                        &dir,
+                    )
+                    .expect("rebuilt run");
+                    assert_metallib_output(&out);
+                    assert_eq!(ledger.len(), 1);
+                    assert_eq!(counts.handed, 1);
+                    assert_eq!(counts.rejections, 1);
+                    assert_eq!(counts.rebuilds, 1);
+                }
+            }
+
+            // キーの 1 欄を書き換えた metallib のエントリの拒否と、作り直したエントリの実行。
+            #[test]
+            #[ignore = "requires the Metal toolchain; run only in a dedicated device session"]
+            fn a_rewritten_metallib_key_field_is_rejected_and_the_rebuilt_one_runs_the_same() {
+                if let Err(message) = require_no_shader_validation(
+                    std::env::var_os("MTL_SHADER_VALIDATION").as_deref(),
+                ) {
+                    panic!("{message}");
+                }
+                within(rewritten_body);
+            }
+
+            fn math_body() {
+                let dir = ScratchDir::new();
+                let version = metal_version_stdout();
+                let safe = build_metallib(&dir, "safe", MetallibMath::Safe, None);
+                let safe_key = key_of(&version, MetallibMath::Safe, &safe);
+                let plain_key = CacheKey {
+                    options_hash: sha256_u64(MetallibMath::Default.material()),
+                    ..safe_key
+                };
+                assert_eq!(plain_key, key_of(&version, MetallibMath::Default, &safe));
+                assert_ne!(safe_key.options_hash, plain_key.options_hash);
+
+                let mut store = CacheStore::new();
+                let ledger = Ledger::new();
+                let mut counts = Counts::default();
+
+                store.insert(CacheEntry::new(safe_key, safe.clone()));
+                let rejected =
+                    load_only_metallib(&store, &ledger, &plain_key, Step::OptionsFast, &mut counts);
+                assert_eq!(
+                    rejected,
+                    Err(LoadFailure::Rejected(RejectReason::KeyMismatch))
+                );
+                assert_eq!(counts.rejections, 1);
+                assert_eq!(counts.handed, 0);
+                assert_eq!(ledger.len(), 0);
+
+                let plain = build_metallib(&dir, "plain", MetallibMath::Default, None);
+                counts.rebuilds += 1;
+                store.insert(CacheEntry::new(plain_key, plain.clone()));
+
+                let got =
+                    load_only_metallib(&store, &ledger, &plain_key, Step::OptionsFast, &mut counts);
+                assert_eq!(got, Ok((plain_key, plain)));
+                let got =
+                    load_only_metallib(&store, &ledger, &safe_key, Step::OptionsFast, &mut counts);
+                assert_eq!(got, Ok((safe_key, safe)));
+
+                assert_eq!(counts.rejections, 1);
+                assert_eq!(counts.rebuilds, 1);
+                assert_eq!(counts.handed, 0);
+                assert_eq!(ledger.len(), 0);
+            }
+
+            // 数学モードを変えたキーの拒否と、モードごとの metallib の取り違えの無さ。
+            #[test]
+            #[ignore = "requires the Metal toolchain; run only in a dedicated device session"]
+            fn a_metallib_math_mode_change_selects_its_own_metallib() {
+                if let Err(message) = require_no_shader_validation(
+                    std::env::var_os("MTL_SHADER_VALIDATION").as_deref(),
+                ) {
+                    panic!("{message}");
+                }
+                within(math_body);
+            }
+
+            fn min_os_body() {
+                let device = open_device().expect("open device");
+                let device: &dyn Device = &*device;
+                let dir = ScratchDir::new();
+                let version = metal_version_stdout();
+                let bytes0 = build_metallib(&dir, "base", MetallibMath::Safe, None);
+                let key0 = key_of(&version, MetallibMath::Safe, &bytes0);
+                let v0 = key0.driver_version.expect("driver_version");
+
+                let mut store = CacheStore::new();
+                let mut ledger = Ledger::new();
+                let mut counts = Counts::default();
+
+                store.insert(CacheEntry::new(key0, bytes0.clone()));
+                let out = load_and_run_metallib(
+                    device,
+                    &store,
+                    &mut ledger,
+                    &key0,
+                    Step::Base,
+                    &mut counts,
+                    &dir,
+                )
+                .expect("baseline run");
+                assert_metallib_output(&out);
+                assert_eq!(ledger.len(), 1);
+
+                let bytes1 =
+                    build_metallib(&dir, "min-os", MetallibMath::Safe, Some(MIN_OS_REBUILD));
+                let key1 = key_of(&version, MetallibMath::Safe, &bytes1);
+                let v1 = key1.driver_version.expect("driver_version");
+                println!("{}", driver_line(Route::Metallib, v0, v1));
+                assert!(
+                    bytes0 != bytes1,
+                    "the two metallibs have the same bytes: sha256 {} {}",
+                    hex(&sha256_bytes(&bytes0)),
+                    hex(&sha256_bytes(&bytes1))
+                );
+                assert!(v0 != v1, "the two driver_version values are the same");
+                assert_eq!(
+                    key1,
+                    CacheKey {
+                        driver_version: Some(v1),
+                        ..key0
+                    }
+                );
+
+                let rejected = load_and_run_metallib(
+                    device,
+                    &store,
+                    &mut ledger,
+                    &key1,
+                    Step::Rewritten(KeyField::DriverVersion),
+                    &mut counts,
+                    &dir,
+                );
+                assert_eq!(
+                    rejected,
+                    Err(LoadFailure::Rejected(RejectReason::KeyMismatch))
+                );
+                assert_eq!(counts.rejections, 1);
+                assert_eq!(counts.handed, 1);
+                assert_eq!(ledger.len(), 1);
+
+                let rebuilt = build_metallib(
+                    &dir,
+                    "min-os-again",
+                    MetallibMath::Safe,
+                    Some(MIN_OS_REBUILD),
+                );
+                counts.rebuilds += 1;
+                store.insert(CacheEntry::new(key1, rebuilt));
+                let out = load_and_run_metallib(
+                    device,
+                    &store,
+                    &mut ledger,
+                    &key1,
+                    Step::Rewritten(KeyField::DriverVersion),
+                    &mut counts,
+                    &dir,
+                )
+                .expect("rebuilt run");
+                assert_metallib_output(&out);
+                assert_eq!(ledger.len(), 2);
+                assert_eq!(counts.handed, 2);
+                assert_eq!(counts.rejections, 1);
+                assert_eq!(counts.rebuilds, 1);
+            }
+
+            // 最小 OS の版を変えた metallib の driver_version の違いと、そのキーの拒否・作り直しの実行。
+            #[test]
+            #[ignore = "requires the Metal toolchain; run only in a dedicated device session"]
+            fn a_min_os_rebuilt_metallib_has_another_driver_version_and_is_rejected() {
+                if let Err(message) = require_no_shader_validation(
+                    std::env::var_os("MTL_SHADER_VALIDATION").as_deref(),
+                ) {
+                    panic!("{message}");
+                }
+                within(min_os_body);
+            }
+        }
     }
 
     #[cfg(test)]
@@ -1207,6 +1761,166 @@ mod math_mode_dropped_control {
         match store.load(&fast_key) {
             LoadOutcome::Hit(hit) => assert_eq!(hit.bytes(), fast_bytes.as_slice()),
             _ => panic!("fast entry must hit"),
+        }
+    }
+}
+
+/// metallib の経路の、device とツールチェーンに触らない部品（TASK-503 のポインタ）。Linux でも流れる。
+#[cfg(test)]
+mod metallib_parts {
+    use fandhe_silicon_core::execution::CacheKey;
+    use fandhe_silicon_core::hash::sha256_u64;
+
+    /// metallib を作るときの数学モード。
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(super) enum MetallibMath {
+        /// `-fmetal-math-mode=safe` を付ける。
+        Safe,
+        /// 数学モードのフラグを付けない。
+        Default,
+    }
+
+    impl MetallibMath {
+        /// `options_hash` の材料。
+        pub(super) fn material(self) -> &'static [u8] {
+            match self {
+                Self::Safe => b"fmetal-math-mode=safe",
+                Self::Default => b"default",
+            }
+        }
+    }
+
+    /// 最小 OS の版を変えて作り直すときの版。
+    pub(super) const MIN_OS_REBUILD: &str = "14.0";
+
+    /// metallib の link の引数。この後に出力先と `.air` を足す。
+    pub(super) const METALLIB_LINK_ARGS: [&str; 4] = ["-sdk", "macosx", "metallib", "-o"];
+
+    /// コンパイラの版の問合せの引数。
+    pub(super) const METAL_VERSION_ARGS: [&str; 4] = ["-sdk", "macosx", "metal", "--version"];
+
+    /// `.metal` から `.air` を作る引数。この後に `.air` と `.metal` を足す。
+    pub(super) fn metal_compile_args(math: MetallibMath, min_os: Option<&str>) -> Vec<String> {
+        let mut args: Vec<String> = ["-sdk", "macosx", "metal", "-c"]
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect();
+        if math == MetallibMath::Safe {
+            args.push("-fmetal-math-mode=safe".to_owned());
+        }
+        if let Some(version) = min_os {
+            args.push(format!("-mmacosx-version-min={version}"));
+        }
+        args.push("-o".to_owned());
+        args
+    }
+
+    /// metallib の経路のキー。`driver_version` は metallib のバイト列の SHA-256 から作る。
+    pub(super) fn metallib_key(
+        source: &str,
+        entry: &str,
+        version_stdout: &[u8],
+        math: MetallibMath,
+        metallib: &[u8],
+    ) -> CacheKey {
+        CacheKey {
+            source_hash: sha256_u64(source.as_bytes()),
+            compiler_id: "metallib",
+            compiler_version: sha256_u64(version_stdout),
+            target: "metal-metallib",
+            options_hash: sha256_u64(math.material()),
+            bounds_checked: false,
+            specialization_hash: sha256_u64(format!("entry={entry}").as_bytes()),
+            driver_version: Some(sha256_u64(metallib)),
+        }
+    }
+
+    /// 失敗の文言から一時ディレクトリのパスを除く。
+    pub(super) fn without_dir(text: &str, dir: &str) -> String {
+        if dir.is_empty() {
+            return text.to_owned();
+        }
+        text.replace(dir, "<scratch>")
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use crate::metal_cache_check_device_tests::{KeyField, rewritten};
+        use crate::metal_options_parity_device_tests::Kernel;
+
+        #[test]
+        fn the_metallib_key_follows_the_toolchain_output_and_the_bytes() {
+            let (source, entry) = (Kernel::Relu.source(), Kernel::Relu.entry());
+            let safe = metallib_key(source, entry, b"v", MetallibMath::Safe, b"abc");
+            assert_eq!(safe.source_hash, sha256_u64(source.as_bytes()));
+            assert_eq!(safe.compiler_id, "metallib");
+            assert_eq!(safe.compiler_version, sha256_u64(b"v"));
+            assert_eq!(safe.target, "metal-metallib");
+            assert_eq!(safe.options_hash, sha256_u64(b"fmetal-math-mode=safe"));
+            assert!(!safe.bounds_checked);
+            assert_eq!(
+                safe.specialization_hash,
+                sha256_u64(format!("entry={entry}").as_bytes())
+            );
+            assert_eq!(safe.driver_version, Some(sha256_u64(b"abc")));
+
+            let plain = metallib_key(source, entry, b"v", MetallibMath::Default, b"abc");
+            assert_eq!(plain.options_hash, sha256_u64(b"default"));
+            assert_eq!(
+                plain,
+                CacheKey {
+                    options_hash: plain.options_hash,
+                    ..safe
+                }
+            );
+            assert_ne!(plain.options_hash, safe.options_hash);
+
+            let other = metallib_key(source, entry, b"v", MetallibMath::Safe, b"abd");
+            assert_eq!(
+                other,
+                CacheKey {
+                    driver_version: other.driver_version,
+                    ..safe
+                }
+            );
+            assert_ne!(other.driver_version, safe.driver_version);
+            assert_ne!(rewritten(&safe, KeyField::Target).target, "metal-metallib");
+        }
+
+        #[test]
+        fn the_compile_arguments_follow_the_math_mode_and_the_minimum_os_version() {
+            assert_eq!(
+                metal_compile_args(MetallibMath::Safe, None),
+                [
+                    "-sdk",
+                    "macosx",
+                    "metal",
+                    "-c",
+                    "-fmetal-math-mode=safe",
+                    "-o"
+                ]
+            );
+            let plain = metal_compile_args(MetallibMath::Default, None);
+            assert_eq!(plain, ["-sdk", "macosx", "metal", "-c", "-o"]);
+            let aged = metal_compile_args(MetallibMath::Safe, Some(MIN_OS_REBUILD));
+            let flag = format!("-mmacosx-version-min={MIN_OS_REBUILD}");
+            assert_eq!(aged.iter().filter(|a| **a == flag).count(), 1);
+            assert_eq!(aged.len(), 7);
+            assert_eq!(aged.last().map(String::as_str), Some("-o"));
+            assert_eq!(METALLIB_LINK_ARGS, ["-sdk", "macosx", "metallib", "-o"]);
+            assert_eq!(METAL_VERSION_ARGS, ["-sdk", "macosx", "metal", "--version"]);
+        }
+
+        #[test]
+        fn the_scratch_path_is_removed_from_the_message() {
+            let dir = "/tmp/x-1";
+            assert_eq!(
+                without_dir("bad /tmp/x-1/a.metal and /tmp/x-1/b.air", dir),
+                "bad <scratch>/a.metal and <scratch>/b.air"
+            );
+            assert_eq!(without_dir("no path", dir), "no path");
+            assert_eq!(without_dir("keep", ""), "keep");
         }
     }
 }
