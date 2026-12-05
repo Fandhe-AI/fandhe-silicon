@@ -1088,3 +1088,125 @@ mod relu_route {
         }
     }
 }
+
+/// 数学モードを含めない `options_hash` の組み立てと、実際の組み立ての対照（TASK-503 のポインタ）。device に触らない。
+#[cfg(test)]
+mod math_mode_dropped_control {
+    use fandhe_silicon_core::artifact_cache::{
+        CacheEntry, CacheStore, LoadOutcome, RejectReason, verify_entry,
+    };
+    use fandhe_silicon_core::execution::{CacheKey, MslMathMode, PipelineInput};
+    use fandhe_silicon_core::hash::sha256_u64;
+
+    use crate::backend_metal::metal_cache_key;
+    use crate::metal_options_parity_device_tests::Kernel;
+
+    fn relu_input_with(math_mode: MslMathMode) -> PipelineInput<'static> {
+        PipelineInput::MslWithOptions {
+            source: Kernel::Relu.source(),
+            entry_point: Kernel::Relu.entry(),
+            math_mode,
+        }
+    }
+
+    /// 数学モードを読まない組み立て。
+    fn options_hash_without_math_mode(input: &PipelineInput<'_>) -> Option<u64> {
+        match input {
+            PipelineInput::MslWithOptions { .. } => Some(sha256_u64(b"msl-with-options")),
+            _ => None,
+        }
+    }
+
+    /// 実際の組み立て。`metal_cache_key` の `options_hash` を返す。
+    fn options_hash_with_math_mode(input: &PipelineInput<'_>) -> Option<u64> {
+        metal_cache_key(input, false, 7).map(|key| key.options_hash)
+    }
+
+    fn key_with(options_hash: u64) -> CacheKey {
+        CacheKey {
+            source_hash: sha256_u64(Kernel::Relu.source().as_bytes()),
+            compiler_id: "metal",
+            compiler_version: 7,
+            target: "metal-msl",
+            options_hash,
+            bounds_checked: false,
+            specialization_hash: sha256_u64(b"entry=relu_f32"),
+            driver_version: Some(7),
+        }
+    }
+
+    #[test]
+    fn the_options_hash_without_the_math_mode_is_the_same_for_safe_and_fast() {
+        let safe = relu_input_with(MslMathMode::Safe);
+        let fast = relu_input_with(MslMathMode::Fast);
+        let dropped_safe = options_hash_without_math_mode(&safe);
+        assert!(dropped_safe.is_some());
+        assert_eq!(dropped_safe, options_hash_without_math_mode(&fast));
+
+        let real_safe = options_hash_with_math_mode(&safe);
+        let real_fast = options_hash_with_math_mode(&fast);
+        assert_eq!(real_safe, Some(sha256_u64(b"math_mode=Safe")));
+        assert_eq!(real_fast, Some(sha256_u64(b"math_mode=Fast")));
+        assert_ne!(real_safe, real_fast);
+        assert_ne!(real_safe, dropped_safe);
+        assert_ne!(real_fast, dropped_safe);
+
+        let msl = PipelineInput::Msl {
+            source: Kernel::Relu.source(),
+            entry_point: Kernel::Relu.entry(),
+        };
+        assert_eq!(options_hash_without_math_mode(&msl), None);
+        // `Msl` の `options_hash` は数学モードを持たない既定の材料で、`MslWithOptions` の 2 値と違う。
+        assert_ne!(options_hash_with_math_mode(&msl), real_safe);
+        assert_ne!(options_hash_with_math_mode(&msl), real_fast);
+    }
+
+    #[test]
+    fn dropping_the_math_mode_lets_a_fast_entry_through_a_safe_request_and_the_real_key_rejects_it()
+    {
+        let safe = relu_input_with(MslMathMode::Safe);
+        let fast = relu_input_with(MslMathMode::Fast);
+        let safe_bytes = vec![1u8, 2, 3];
+        let fast_bytes = vec![4u8, 5, 6];
+        assert_ne!(safe_bytes, fast_bytes);
+
+        // 数学モードを落とした組み立て: キーが等しく、取り違えて通る。
+        let dropped_safe = key_with(options_hash_without_math_mode(&safe).unwrap());
+        let dropped_fast = key_with(options_hash_without_math_mode(&fast).unwrap());
+        assert_eq!(dropped_safe, dropped_fast);
+        let entry = CacheEntry::new(dropped_fast, fast_bytes.clone());
+        assert_eq!(verify_entry(&entry, &dropped_safe), Ok(()));
+        let mut store = CacheStore::new();
+        store.insert(entry);
+        match store.load(&dropped_safe) {
+            LoadOutcome::Hit(hit) => assert_eq!(hit.bytes(), fast_bytes.as_slice()),
+            LoadOutcome::Rejected(_) => panic!("the dropped key must let the entry through"),
+            _ => panic!("unexpected outcome"),
+        }
+
+        // 実際の組み立て: キーが違い、拒否する。
+        let safe_key = key_with(options_hash_with_math_mode(&safe).unwrap());
+        let fast_key = key_with(options_hash_with_math_mode(&fast).unwrap());
+        assert_ne!(safe_key, fast_key);
+        let fast_entry = CacheEntry::new(fast_key, fast_bytes.clone());
+        assert_eq!(
+            verify_entry(&fast_entry, &safe_key),
+            Err(RejectReason::KeyMismatch)
+        );
+        let mut store = CacheStore::new();
+        store.insert(fast_entry);
+        assert!(matches!(
+            store.load(&safe_key),
+            LoadOutcome::Rejected(RejectReason::KeyMismatch)
+        ));
+        store.insert(CacheEntry::new(safe_key, safe_bytes.clone()));
+        match store.load(&safe_key) {
+            LoadOutcome::Hit(hit) => assert_eq!(hit.bytes(), safe_bytes.as_slice()),
+            _ => panic!("safe entry must hit"),
+        }
+        match store.load(&fast_key) {
+            LoadOutcome::Hit(hit) => assert_eq!(hit.bytes(), fast_bytes.as_slice()),
+            _ => panic!("fast entry must hit"),
+        }
+    }
+}
