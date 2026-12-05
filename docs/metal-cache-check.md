@@ -99,10 +99,29 @@ device の要る試験（ignore の属性付き）は、2/8 の 1 本、`a_broke
 
 `Fast` の archive はパイプラインの作成に渡さず、実行しない。標準出力の段の語は `options-fast`。
 
+## options_hash から数学モードを落とした組み立ての対照（5/8）
+
+`crates/contract/src/metal_cache_check_device_tests.rs` の末尾に、device に触らない `math_mode_dropped_control` module を足している（Linux でも流れる）。
+
+補助:
+
+| 補助 | 動き |
+| ---- | ---- |
+| `options_hash_without_math_mode` | `MslWithOptions` なら数学モードを読まない固定の材料の SHA-256 を返す。ほかの入力は `None` |
+| `options_hash_with_math_mode` | `MslWithOptions` の `Safe`・`Fast` で `math_mode=<語>` の SHA-256 を返す。ほかの入力は `None` |
+| `key_with` | Relu の `Safe` のキーと同じ欄に、引数の `options_hash` を入れたキーを作る |
+
+試験:
+
+| 試験 | 照らす値 |
+| ---- | -------- |
+| `the_options_hash_without_the_math_mode_is_the_same_for_safe_and_fast` | 落とした組み立ては `Safe`・`Fast` で等しい。実際の組み立ては 2 値が違い、どちらも落とした値と違う |
+| `dropping_the_math_mode_lets_a_fast_entry_through_a_safe_request_and_the_real_key_rejects_it` | 落とした組み立てでは `Fast` のエントリが `Safe` の要求に `verify_entry` と `load` を通る。実際の組み立てでは `KeyMismatch` で拒否し、`Safe`・`Fast` のエントリを入れた後はそれぞれ自分のバイト列の `Hit` |
+
 ## 確かめ方
 
 ```bash
 cargo test -p fandhe-silicon-contract --features backend-metal,artifact-inspection,native-blocking-wait,test-support --lib metal_cache_check_device_tests
 ```
 
-Linux のビルドでは 8 件が通り、`ignored` は 0（`device` module は macOS のビルドだけ）。macOS のビルドでは `device` の試験 3 本が ignore の属性付きで加わる。
+Linux のビルドでは 10 件が通り、`ignored` は 0（`device` module は macOS のビルドだけ）。macOS のビルドでは `device` の試験 3 本が ignore の属性付きで加わる。
