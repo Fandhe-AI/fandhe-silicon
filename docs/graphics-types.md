@@ -193,6 +193,7 @@ TASK-837 の 4/4（#5820）として、本リポで観測できる事実だけ�
 - 関連: 描画先の破棄の操作と試験用の device の描画先の表は [texture-view-destroy-copy.md](texture-view-destroy-copy.md)（TASK-372）。
 - 関連: 描画パスの状態を設定する操作と、試験用の device のその返しは [render-pass-types.md](render-pass-types.md)（TASK-838）。
 - 関連: mesh shader の描画の操作と、試験用の device のその返しは [draw-ops-types.md](draw-ops-types.md)（TASK-839）。
+- 関連: デバッグ用のマーカーとグループの操作は [render-debug-types.md](render-debug-types.md)（TASK-840）。
 
 ## 今の値の補い
 
@@ -339,7 +340,7 @@ cargo test -p fandhe-silicon-core --features graphics,test-support --test graphi
 | 試験 | 所在 | 本数・確かめること |
 | ---- | ---- | ------------------ |
 | mesh shader の描画の通る例 | `crates/core/src/graphics.rs` の `GraphicsOps` の rustdoc（line 562・633・704・775） | doctest 4 本（通常）。各 `compile_fail,E0046` の例に、欠けた 1 操作だけを足すとコンパイルが通る |
-| `graphics_ops_doctest_shape` | `crates/core/tests/graphics_ops_doctest_shape.rs`（`Cargo.toml` の `[[test]]`、`required-features = ["graphics"]`） | 1 本（`each_e0046_example_lacks_exactly_one_operation`）。`GraphicsOps` の操作が 23 個で、局所の実装を持つ `compile_fail,E0046` の例が 12 本、各例が trait の全操作から異なる 1 操作だけを除いた集合であること、mesh shader の 4 操作それぞれに例があることを、ソースの文字列から確かめる |
+| `graphics_ops_doctest_shape` | `crates/core/tests/graphics_ops_doctest_shape.rs`（`Cargo.toml` の `[[test]]`、`required-features = ["graphics"]`） | 1 本（`each_e0046_example_lacks_exactly_one_operation`）。`GraphicsOps` の操作が 26 個で、局所の実装を持つ `compile_fail,E0046` の例が 15 本、各例が trait の全操作から異なる 1 操作だけを除いた集合であること、mesh shader の 4 操作それぞれに例があることを、ソースの文字列から確かめる |
 | `FixedGraphics` の mesh shader の呼び出し | `crates/core/tests/graphics_types.rs` の `graphics_ops_is_implementable_and_object_safe`（293〜299 行目） | 4 操作の呼び出しが固定で `Ok(())`。`graphics_types` は 4 本のまま |
 
 ```text

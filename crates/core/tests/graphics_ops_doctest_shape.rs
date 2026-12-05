@@ -72,7 +72,7 @@ fn compile_fail_impls() -> Vec<BTreeSet<String>> {
 fn each_e0046_example_lacks_exactly_one_operation() {
     let (all, defaulted) = trait_ops();
     let blocks = compile_fail_impls();
-    assert_eq!(all.len(), 23, "required trait operations");
+    assert_eq!(all.len(), 26, "required trait operations");
     assert_eq!(
         defaulted,
         BTreeSet::from([
@@ -81,7 +81,7 @@ fn each_e0046_example_lacks_exactly_one_operation() {
         ]),
         "trait operations with a default body"
     );
-    assert_eq!(blocks.len(), 12, "E0046 examples with a local impl");
+    assert_eq!(blocks.len(), 15, "E0046 examples with a local impl");
 
     let mut missing_all = BTreeSet::new();
     for block in &blocks {
@@ -95,6 +95,9 @@ fn each_e0046_example_lacks_exactly_one_operation() {
         "draw_mesh_tasks_indirect",
         "multi_draw_mesh_tasks_indirect",
         "multi_draw_mesh_tasks_indirect_count",
+        "insert_debug_marker",
+        "push_debug_group",
+        "pop_debug_group",
     ] {
         assert!(missing_all.contains(name), "{name} has an E0046 example");
     }

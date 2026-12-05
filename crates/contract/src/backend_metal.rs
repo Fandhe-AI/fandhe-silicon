@@ -8389,6 +8389,26 @@ mod imp {
             graphics_unsupported("multi_draw_mesh_tasks_indirect_count")
         }
 
+        fn insert_debug_marker(
+            &self,
+            _encoder: &mut RenderEncoder,
+            _label: &str,
+        ) -> Result<(), ContractError> {
+            graphics_unsupported("insert_debug_marker")
+        }
+
+        fn push_debug_group(
+            &self,
+            _encoder: &mut RenderEncoder,
+            _label: &str,
+        ) -> Result<(), ContractError> {
+            graphics_unsupported("push_debug_group")
+        }
+
+        fn pop_debug_group(&self, _encoder: &mut RenderEncoder) -> Result<(), ContractError> {
+            graphics_unsupported("pop_debug_group")
+        }
+
         fn submit_render(
             &self,
             _encoder: RenderEncoder,

@@ -209,6 +209,26 @@ impl GraphicsOps for FixedGraphics {
         Ok(())
     }
 
+    fn insert_debug_marker(
+        &self,
+        _encoder: &mut RenderEncoder,
+        _label: &str,
+    ) -> Result<(), ContractError> {
+        Ok(())
+    }
+
+    fn push_debug_group(
+        &self,
+        _encoder: &mut RenderEncoder,
+        _label: &str,
+    ) -> Result<(), ContractError> {
+        Ok(())
+    }
+
+    fn pop_debug_group(&self, _encoder: &mut RenderEncoder) -> Result<(), ContractError> {
+        Ok(())
+    }
+
     fn submit_render(
         &self,
         encoder: RenderEncoder,

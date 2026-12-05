@@ -5,6 +5,7 @@
 //! 描画パスの状態の値の型と、範囲つきの描画の範囲の型と検査も置く。
 //! 描画パスの状態を設定する操作も trait にある。
 //! mesh shader の描画の操作も trait にある。
+//! デバッグ用のマーカーとグループの操作も trait にあり、名前の検査は [`check_debug_label`]。
 
 use crate::capability_requirement::{Requirement, merge_requirements};
 use crate::error::ContractError;
@@ -157,7 +158,7 @@ pub struct DepthConfig {
 ///
 /// ```compile_fail,E0451
 /// use fandhe_silicon_core::graphics::RenderEncoder;
-/// let _ = RenderEncoder { generation: 5, id: 3, device_id: 1, rejected: None };
+/// let _ = RenderEncoder { generation: 5, id: 3, device_id: 1, rejected: None, open_groups: 0 };
 /// ```
 ///
 /// `clone` は呼べない。
@@ -173,6 +174,7 @@ pub struct RenderEncoder {
     id: u64,
     device_id: u64,
     rejected: Option<ContractError>,
+    open_groups: u64,
 }
 
 impl RenderEncoder {
@@ -184,6 +186,7 @@ impl RenderEncoder {
             id,
             device_id,
             rejected: None,
+            open_groups: 0,
         }
     }
 
@@ -200,6 +203,7 @@ impl RenderEncoder {
             id,
             device_id,
             rejected: Some(error),
+            open_groups: 0,
         }
     }
 
@@ -225,6 +229,30 @@ impl RenderEncoder {
     #[doc(hidden)]
     pub fn __backend_rejected(&self) -> Option<&ContractError> {
         self.rejected.as_ref()
+    }
+
+    /// 背後実装向けの読み出しの口（開いているデバッグ用のグループの数）。
+    #[doc(hidden)]
+    pub fn __backend_open_groups(&self) -> u64 {
+        self.open_groups
+    }
+
+    /// 背後実装向けの口（グループを 1 つ開く）。数があふれるときは拒み、数を変えない。
+    #[doc(hidden)]
+    pub fn __backend_push_group(&mut self) -> Result<(), ContractError> {
+        self.open_groups = self.open_groups.checked_add(1).ok_or_else(|| {
+            ContractError::InvalidArgument("debug group count overflows".to_string())
+        })?;
+        Ok(())
+    }
+
+    /// 背後実装向けの口（グループを 1 つ閉じる）。開いたグループが無いときは拒み、数を変えない。
+    #[doc(hidden)]
+    pub fn __backend_pop_group(&mut self) -> Result<(), ContractError> {
+        self.open_groups = self.open_groups.checked_sub(1).ok_or_else(|| {
+            ContractError::InvalidArgument("no open debug group to pop".to_string())
+        })?;
+        Ok(())
     }
 }
 
@@ -273,6 +301,9 @@ impl RenderEncoder {
 ///     fn draw_mesh_tasks_indirect(&self, _encoder: &mut RenderEncoder, _indirect: &BufferHandle, _indirect_offset: u64) -> Result<(), ContractError> { Ok(()) }
 ///     fn multi_draw_mesh_tasks_indirect(&self, _encoder: &mut RenderEncoder, _indirect: &BufferHandle, _indirect_offset: u64, _count: u32) -> Result<(), ContractError> { Ok(()) }
 ///     fn multi_draw_mesh_tasks_indirect_count(&self, _encoder: &mut RenderEncoder, _indirect: &BufferHandle, _indirect_offset: u64, _count_buffer: &BufferHandle, _count_offset: u64, _max_count: u32) -> Result<(), ContractError> { Ok(()) }
+///     fn insert_debug_marker(&self, _encoder: &mut RenderEncoder, _label: &str) -> Result<(), ContractError> { Ok(()) }
+///     fn push_debug_group(&self, _encoder: &mut RenderEncoder, _label: &str) -> Result<(), ContractError> { Ok(()) }
+///     fn pop_debug_group(&self, _encoder: &mut RenderEncoder) -> Result<(), ContractError> { Ok(()) }
 ///     fn submit_render(&self, _encoder: RenderEncoder, _wait: &[ImportedSemaphoreHandle]) -> Result<SubmitToken, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn copy_target_to_buffer(&self, _encoder: &mut CommandEncoder, _target: &RenderTargetHandle, _dst: &BufferHandle, _dst_offset: u64) -> Result<(), ContractError> { Ok(()) }
 /// }
@@ -308,6 +339,9 @@ impl RenderEncoder {
 ///     fn draw_mesh_tasks_indirect(&self, _encoder: &mut RenderEncoder, _indirect: &BufferHandle, _indirect_offset: u64) -> Result<(), ContractError> { Ok(()) }
 ///     fn multi_draw_mesh_tasks_indirect(&self, _encoder: &mut RenderEncoder, _indirect: &BufferHandle, _indirect_offset: u64, _count: u32) -> Result<(), ContractError> { Ok(()) }
 ///     fn multi_draw_mesh_tasks_indirect_count(&self, _encoder: &mut RenderEncoder, _indirect: &BufferHandle, _indirect_offset: u64, _count_buffer: &BufferHandle, _count_offset: u64, _max_count: u32) -> Result<(), ContractError> { Ok(()) }
+///     fn insert_debug_marker(&self, _encoder: &mut RenderEncoder, _label: &str) -> Result<(), ContractError> { Ok(()) }
+///     fn push_debug_group(&self, _encoder: &mut RenderEncoder, _label: &str) -> Result<(), ContractError> { Ok(()) }
+///     fn pop_debug_group(&self, _encoder: &mut RenderEncoder) -> Result<(), ContractError> { Ok(()) }
 ///     fn submit_render(&self, _encoder: RenderEncoder, _wait: &[ImportedSemaphoreHandle]) -> Result<SubmitToken, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn copy_target_to_buffer(&self, _encoder: &mut CommandEncoder, _target: &RenderTargetHandle, _dst: &BufferHandle, _dst_offset: u64) -> Result<(), ContractError> { Ok(()) }
 /// }
@@ -343,6 +377,9 @@ impl RenderEncoder {
 ///     fn draw_mesh_tasks_indirect(&self, _encoder: &mut RenderEncoder, _indirect: &BufferHandle, _indirect_offset: u64) -> Result<(), ContractError> { Ok(()) }
 ///     fn multi_draw_mesh_tasks_indirect(&self, _encoder: &mut RenderEncoder, _indirect: &BufferHandle, _indirect_offset: u64, _count: u32) -> Result<(), ContractError> { Ok(()) }
 ///     fn multi_draw_mesh_tasks_indirect_count(&self, _encoder: &mut RenderEncoder, _indirect: &BufferHandle, _indirect_offset: u64, _count_buffer: &BufferHandle, _count_offset: u64, _max_count: u32) -> Result<(), ContractError> { Ok(()) }
+///     fn insert_debug_marker(&self, _encoder: &mut RenderEncoder, _label: &str) -> Result<(), ContractError> { Ok(()) }
+///     fn push_debug_group(&self, _encoder: &mut RenderEncoder, _label: &str) -> Result<(), ContractError> { Ok(()) }
+///     fn pop_debug_group(&self, _encoder: &mut RenderEncoder) -> Result<(), ContractError> { Ok(()) }
 ///     fn submit_render(&self, _encoder: RenderEncoder, _wait: &[ImportedSemaphoreHandle]) -> Result<SubmitToken, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn copy_target_to_buffer(&self, _encoder: &mut CommandEncoder, _target: &RenderTargetHandle, _dst: &BufferHandle, _dst_offset: u64) -> Result<(), ContractError> { Ok(()) }
 /// }
@@ -378,6 +415,9 @@ impl RenderEncoder {
 ///     fn draw_mesh_tasks_indirect(&self, _encoder: &mut RenderEncoder, _indirect: &BufferHandle, _indirect_offset: u64) -> Result<(), ContractError> { Ok(()) }
 ///     fn multi_draw_mesh_tasks_indirect(&self, _encoder: &mut RenderEncoder, _indirect: &BufferHandle, _indirect_offset: u64, _count: u32) -> Result<(), ContractError> { Ok(()) }
 ///     fn multi_draw_mesh_tasks_indirect_count(&self, _encoder: &mut RenderEncoder, _indirect: &BufferHandle, _indirect_offset: u64, _count_buffer: &BufferHandle, _count_offset: u64, _max_count: u32) -> Result<(), ContractError> { Ok(()) }
+///     fn insert_debug_marker(&self, _encoder: &mut RenderEncoder, _label: &str) -> Result<(), ContractError> { Ok(()) }
+///     fn push_debug_group(&self, _encoder: &mut RenderEncoder, _label: &str) -> Result<(), ContractError> { Ok(()) }
+///     fn pop_debug_group(&self, _encoder: &mut RenderEncoder) -> Result<(), ContractError> { Ok(()) }
 ///     fn submit_render(&self, _encoder: RenderEncoder, _wait: &[ImportedSemaphoreHandle]) -> Result<SubmitToken, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn copy_target_to_buffer(&self, _encoder: &mut CommandEncoder, _target: &RenderTargetHandle, _dst: &BufferHandle, _dst_offset: u64) -> Result<(), ContractError> { Ok(()) }
 /// }
@@ -413,6 +453,9 @@ impl RenderEncoder {
 ///     fn draw_mesh_tasks_indirect(&self, _encoder: &mut RenderEncoder, _indirect: &BufferHandle, _indirect_offset: u64) -> Result<(), ContractError> { Ok(()) }
 ///     fn multi_draw_mesh_tasks_indirect(&self, _encoder: &mut RenderEncoder, _indirect: &BufferHandle, _indirect_offset: u64, _count: u32) -> Result<(), ContractError> { Ok(()) }
 ///     fn multi_draw_mesh_tasks_indirect_count(&self, _encoder: &mut RenderEncoder, _indirect: &BufferHandle, _indirect_offset: u64, _count_buffer: &BufferHandle, _count_offset: u64, _max_count: u32) -> Result<(), ContractError> { Ok(()) }
+///     fn insert_debug_marker(&self, _encoder: &mut RenderEncoder, _label: &str) -> Result<(), ContractError> { Ok(()) }
+///     fn push_debug_group(&self, _encoder: &mut RenderEncoder, _label: &str) -> Result<(), ContractError> { Ok(()) }
+///     fn pop_debug_group(&self, _encoder: &mut RenderEncoder) -> Result<(), ContractError> { Ok(()) }
 ///     fn submit_render(&self, _encoder: RenderEncoder, _wait: &[ImportedSemaphoreHandle]) -> Result<SubmitToken, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn copy_target_to_buffer(&self, _encoder: &mut CommandEncoder, _target: &RenderTargetHandle, _dst: &BufferHandle, _dst_offset: u64) -> Result<(), ContractError> { Ok(()) }
 /// }
@@ -448,6 +491,9 @@ impl RenderEncoder {
 ///     fn draw_mesh_tasks_indirect(&self, _encoder: &mut RenderEncoder, _indirect: &BufferHandle, _indirect_offset: u64) -> Result<(), ContractError> { Ok(()) }
 ///     fn multi_draw_mesh_tasks_indirect(&self, _encoder: &mut RenderEncoder, _indirect: &BufferHandle, _indirect_offset: u64, _count: u32) -> Result<(), ContractError> { Ok(()) }
 ///     fn multi_draw_mesh_tasks_indirect_count(&self, _encoder: &mut RenderEncoder, _indirect: &BufferHandle, _indirect_offset: u64, _count_buffer: &BufferHandle, _count_offset: u64, _max_count: u32) -> Result<(), ContractError> { Ok(()) }
+///     fn insert_debug_marker(&self, _encoder: &mut RenderEncoder, _label: &str) -> Result<(), ContractError> { Ok(()) }
+///     fn push_debug_group(&self, _encoder: &mut RenderEncoder, _label: &str) -> Result<(), ContractError> { Ok(()) }
+///     fn pop_debug_group(&self, _encoder: &mut RenderEncoder) -> Result<(), ContractError> { Ok(()) }
 ///     fn submit_render(&self, _encoder: RenderEncoder, _wait: &[ImportedSemaphoreHandle]) -> Result<SubmitToken, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn copy_target_to_buffer(&self, _encoder: &mut CommandEncoder, _target: &RenderTargetHandle, _dst: &BufferHandle, _dst_offset: u64) -> Result<(), ContractError> { Ok(()) }
 /// }
@@ -483,6 +529,9 @@ impl RenderEncoder {
 ///     fn draw_mesh_tasks_indirect(&self, _encoder: &mut RenderEncoder, _indirect: &BufferHandle, _indirect_offset: u64) -> Result<(), ContractError> { Ok(()) }
 ///     fn multi_draw_mesh_tasks_indirect(&self, _encoder: &mut RenderEncoder, _indirect: &BufferHandle, _indirect_offset: u64, _count: u32) -> Result<(), ContractError> { Ok(()) }
 ///     fn multi_draw_mesh_tasks_indirect_count(&self, _encoder: &mut RenderEncoder, _indirect: &BufferHandle, _indirect_offset: u64, _count_buffer: &BufferHandle, _count_offset: u64, _max_count: u32) -> Result<(), ContractError> { Ok(()) }
+///     fn insert_debug_marker(&self, _encoder: &mut RenderEncoder, _label: &str) -> Result<(), ContractError> { Ok(()) }
+///     fn push_debug_group(&self, _encoder: &mut RenderEncoder, _label: &str) -> Result<(), ContractError> { Ok(()) }
+///     fn pop_debug_group(&self, _encoder: &mut RenderEncoder) -> Result<(), ContractError> { Ok(()) }
 ///     fn submit_render(&self, _encoder: RenderEncoder, _wait: &[ImportedSemaphoreHandle]) -> Result<SubmitToken, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn copy_target_to_buffer(&self, _encoder: &mut CommandEncoder, _target: &RenderTargetHandle, _dst: &BufferHandle, _dst_offset: u64) -> Result<(), ContractError> { Ok(()) }
 /// }
@@ -518,6 +567,9 @@ impl RenderEncoder {
 ///     fn draw_mesh_tasks_indirect(&self, _encoder: &mut RenderEncoder, _indirect: &BufferHandle, _indirect_offset: u64) -> Result<(), ContractError> { Ok(()) }
 ///     fn multi_draw_mesh_tasks_indirect(&self, _encoder: &mut RenderEncoder, _indirect: &BufferHandle, _indirect_offset: u64, _count: u32) -> Result<(), ContractError> { Ok(()) }
 ///     fn multi_draw_mesh_tasks_indirect_count(&self, _encoder: &mut RenderEncoder, _indirect: &BufferHandle, _indirect_offset: u64, _count_buffer: &BufferHandle, _count_offset: u64, _max_count: u32) -> Result<(), ContractError> { Ok(()) }
+///     fn insert_debug_marker(&self, _encoder: &mut RenderEncoder, _label: &str) -> Result<(), ContractError> { Ok(()) }
+///     fn push_debug_group(&self, _encoder: &mut RenderEncoder, _label: &str) -> Result<(), ContractError> { Ok(()) }
+///     fn pop_debug_group(&self, _encoder: &mut RenderEncoder) -> Result<(), ContractError> { Ok(()) }
 ///     fn submit_render(&self, _encoder: RenderEncoder, _wait: &[ImportedSemaphoreHandle]) -> Result<SubmitToken, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn copy_target_to_buffer(&self, _encoder: &mut CommandEncoder, _target: &RenderTargetHandle, _dst: &BufferHandle, _dst_offset: u64) -> Result<(), ContractError> { Ok(()) }
 /// }
@@ -553,6 +605,9 @@ impl RenderEncoder {
 ///     fn multi_draw_mesh_tasks_indirect(&self, _encoder: &mut RenderEncoder, _indirect: &BufferHandle, _indirect_offset: u64, _count: u32) -> Result<(), ContractError> { Ok(()) }
 ///     fn multi_draw_mesh_tasks_indirect_count(&self, _encoder: &mut RenderEncoder, _indirect: &BufferHandle, _indirect_offset: u64, _count_buffer: &BufferHandle, _count_offset: u64, _max_count: u32) -> Result<(), ContractError> { Ok(()) }
 ///     fn set_stencil_reference(&self, _encoder: &mut RenderEncoder, _reference: u32) -> Result<(), ContractError> { Ok(()) }
+///     fn insert_debug_marker(&self, _encoder: &mut RenderEncoder, _label: &str) -> Result<(), ContractError> { Ok(()) }
+///     fn push_debug_group(&self, _encoder: &mut RenderEncoder, _label: &str) -> Result<(), ContractError> { Ok(()) }
+///     fn pop_debug_group(&self, _encoder: &mut RenderEncoder) -> Result<(), ContractError> { Ok(()) }
 ///     fn submit_render(&self, _encoder: RenderEncoder, _wait: &[ImportedSemaphoreHandle]) -> Result<SubmitToken, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn copy_target_to_buffer(&self, _encoder: &mut CommandEncoder, _target: &RenderTargetHandle, _dst: &BufferHandle, _dst_offset: u64) -> Result<(), ContractError> { Ok(()) }
 /// }
@@ -589,6 +644,9 @@ impl RenderEncoder {
 ///     fn multi_draw_mesh_tasks_indirect(&self, _encoder: &mut RenderEncoder, _indirect: &BufferHandle, _indirect_offset: u64, _count: u32) -> Result<(), ContractError> { Ok(()) }
 ///     fn multi_draw_mesh_tasks_indirect_count(&self, _encoder: &mut RenderEncoder, _indirect: &BufferHandle, _indirect_offset: u64, _count_buffer: &BufferHandle, _count_offset: u64, _max_count: u32) -> Result<(), ContractError> { Ok(()) }
 ///     fn set_stencil_reference(&self, _encoder: &mut RenderEncoder, _reference: u32) -> Result<(), ContractError> { Ok(()) }
+///     fn insert_debug_marker(&self, _encoder: &mut RenderEncoder, _label: &str) -> Result<(), ContractError> { Ok(()) }
+///     fn push_debug_group(&self, _encoder: &mut RenderEncoder, _label: &str) -> Result<(), ContractError> { Ok(()) }
+///     fn pop_debug_group(&self, _encoder: &mut RenderEncoder) -> Result<(), ContractError> { Ok(()) }
 ///     fn submit_render(&self, _encoder: RenderEncoder, _wait: &[ImportedSemaphoreHandle]) -> Result<SubmitToken, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn copy_target_to_buffer(&self, _encoder: &mut CommandEncoder, _target: &RenderTargetHandle, _dst: &BufferHandle, _dst_offset: u64) -> Result<(), ContractError> { Ok(()) }
 /// }
@@ -624,6 +682,9 @@ impl RenderEncoder {
 ///     fn multi_draw_mesh_tasks_indirect(&self, _encoder: &mut RenderEncoder, _indirect: &BufferHandle, _indirect_offset: u64, _count: u32) -> Result<(), ContractError> { Ok(()) }
 ///     fn multi_draw_mesh_tasks_indirect_count(&self, _encoder: &mut RenderEncoder, _indirect: &BufferHandle, _indirect_offset: u64, _count_buffer: &BufferHandle, _count_offset: u64, _max_count: u32) -> Result<(), ContractError> { Ok(()) }
 ///     fn set_stencil_reference(&self, _encoder: &mut RenderEncoder, _reference: u32) -> Result<(), ContractError> { Ok(()) }
+///     fn insert_debug_marker(&self, _encoder: &mut RenderEncoder, _label: &str) -> Result<(), ContractError> { Ok(()) }
+///     fn push_debug_group(&self, _encoder: &mut RenderEncoder, _label: &str) -> Result<(), ContractError> { Ok(()) }
+///     fn pop_debug_group(&self, _encoder: &mut RenderEncoder) -> Result<(), ContractError> { Ok(()) }
 ///     fn submit_render(&self, _encoder: RenderEncoder, _wait: &[ImportedSemaphoreHandle]) -> Result<SubmitToken, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn copy_target_to_buffer(&self, _encoder: &mut CommandEncoder, _target: &RenderTargetHandle, _dst: &BufferHandle, _dst_offset: u64) -> Result<(), ContractError> { Ok(()) }
 /// }
@@ -660,6 +721,9 @@ impl RenderEncoder {
 ///     fn multi_draw_mesh_tasks_indirect(&self, _encoder: &mut RenderEncoder, _indirect: &BufferHandle, _indirect_offset: u64, _count: u32) -> Result<(), ContractError> { Ok(()) }
 ///     fn multi_draw_mesh_tasks_indirect_count(&self, _encoder: &mut RenderEncoder, _indirect: &BufferHandle, _indirect_offset: u64, _count_buffer: &BufferHandle, _count_offset: u64, _max_count: u32) -> Result<(), ContractError> { Ok(()) }
 ///     fn set_stencil_reference(&self, _encoder: &mut RenderEncoder, _reference: u32) -> Result<(), ContractError> { Ok(()) }
+///     fn insert_debug_marker(&self, _encoder: &mut RenderEncoder, _label: &str) -> Result<(), ContractError> { Ok(()) }
+///     fn push_debug_group(&self, _encoder: &mut RenderEncoder, _label: &str) -> Result<(), ContractError> { Ok(()) }
+///     fn pop_debug_group(&self, _encoder: &mut RenderEncoder) -> Result<(), ContractError> { Ok(()) }
 ///     fn submit_render(&self, _encoder: RenderEncoder, _wait: &[ImportedSemaphoreHandle]) -> Result<SubmitToken, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn copy_target_to_buffer(&self, _encoder: &mut CommandEncoder, _target: &RenderTargetHandle, _dst: &BufferHandle, _dst_offset: u64) -> Result<(), ContractError> { Ok(()) }
 /// }
@@ -695,6 +759,9 @@ impl RenderEncoder {
 ///     fn draw_mesh_tasks_indirect(&self, _encoder: &mut RenderEncoder, _indirect: &BufferHandle, _indirect_offset: u64) -> Result<(), ContractError> { Ok(()) }
 ///     fn multi_draw_mesh_tasks_indirect_count(&self, _encoder: &mut RenderEncoder, _indirect: &BufferHandle, _indirect_offset: u64, _count_buffer: &BufferHandle, _count_offset: u64, _max_count: u32) -> Result<(), ContractError> { Ok(()) }
 ///     fn set_stencil_reference(&self, _encoder: &mut RenderEncoder, _reference: u32) -> Result<(), ContractError> { Ok(()) }
+///     fn insert_debug_marker(&self, _encoder: &mut RenderEncoder, _label: &str) -> Result<(), ContractError> { Ok(()) }
+///     fn push_debug_group(&self, _encoder: &mut RenderEncoder, _label: &str) -> Result<(), ContractError> { Ok(()) }
+///     fn pop_debug_group(&self, _encoder: &mut RenderEncoder) -> Result<(), ContractError> { Ok(()) }
 ///     fn submit_render(&self, _encoder: RenderEncoder, _wait: &[ImportedSemaphoreHandle]) -> Result<SubmitToken, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn copy_target_to_buffer(&self, _encoder: &mut CommandEncoder, _target: &RenderTargetHandle, _dst: &BufferHandle, _dst_offset: u64) -> Result<(), ContractError> { Ok(()) }
 /// }
@@ -731,6 +798,9 @@ impl RenderEncoder {
 ///     fn multi_draw_mesh_tasks_indirect(&self, _encoder: &mut RenderEncoder, _indirect: &BufferHandle, _indirect_offset: u64, _count: u32) -> Result<(), ContractError> { Ok(()) }
 ///     fn multi_draw_mesh_tasks_indirect_count(&self, _encoder: &mut RenderEncoder, _indirect: &BufferHandle, _indirect_offset: u64, _count_buffer: &BufferHandle, _count_offset: u64, _max_count: u32) -> Result<(), ContractError> { Ok(()) }
 ///     fn set_stencil_reference(&self, _encoder: &mut RenderEncoder, _reference: u32) -> Result<(), ContractError> { Ok(()) }
+///     fn insert_debug_marker(&self, _encoder: &mut RenderEncoder, _label: &str) -> Result<(), ContractError> { Ok(()) }
+///     fn push_debug_group(&self, _encoder: &mut RenderEncoder, _label: &str) -> Result<(), ContractError> { Ok(()) }
+///     fn pop_debug_group(&self, _encoder: &mut RenderEncoder) -> Result<(), ContractError> { Ok(()) }
 ///     fn submit_render(&self, _encoder: RenderEncoder, _wait: &[ImportedSemaphoreHandle]) -> Result<SubmitToken, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn copy_target_to_buffer(&self, _encoder: &mut CommandEncoder, _target: &RenderTargetHandle, _dst: &BufferHandle, _dst_offset: u64) -> Result<(), ContractError> { Ok(()) }
 /// }
@@ -766,6 +836,9 @@ impl RenderEncoder {
 ///     fn draw_mesh_tasks_indirect(&self, _encoder: &mut RenderEncoder, _indirect: &BufferHandle, _indirect_offset: u64) -> Result<(), ContractError> { Ok(()) }
 ///     fn multi_draw_mesh_tasks_indirect(&self, _encoder: &mut RenderEncoder, _indirect: &BufferHandle, _indirect_offset: u64, _count: u32) -> Result<(), ContractError> { Ok(()) }
 ///     fn set_stencil_reference(&self, _encoder: &mut RenderEncoder, _reference: u32) -> Result<(), ContractError> { Ok(()) }
+///     fn insert_debug_marker(&self, _encoder: &mut RenderEncoder, _label: &str) -> Result<(), ContractError> { Ok(()) }
+///     fn push_debug_group(&self, _encoder: &mut RenderEncoder, _label: &str) -> Result<(), ContractError> { Ok(()) }
+///     fn pop_debug_group(&self, _encoder: &mut RenderEncoder) -> Result<(), ContractError> { Ok(()) }
 ///     fn submit_render(&self, _encoder: RenderEncoder, _wait: &[ImportedSemaphoreHandle]) -> Result<SubmitToken, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn copy_target_to_buffer(&self, _encoder: &mut CommandEncoder, _target: &RenderTargetHandle, _dst: &BufferHandle, _dst_offset: u64) -> Result<(), ContractError> { Ok(()) }
 /// }
@@ -802,6 +875,123 @@ impl RenderEncoder {
 ///     fn multi_draw_mesh_tasks_indirect(&self, _encoder: &mut RenderEncoder, _indirect: &BufferHandle, _indirect_offset: u64, _count: u32) -> Result<(), ContractError> { Ok(()) }
 ///     fn multi_draw_mesh_tasks_indirect_count(&self, _encoder: &mut RenderEncoder, _indirect: &BufferHandle, _indirect_offset: u64, _count_buffer: &BufferHandle, _count_offset: u64, _max_count: u32) -> Result<(), ContractError> { Ok(()) }
 ///     fn set_stencil_reference(&self, _encoder: &mut RenderEncoder, _reference: u32) -> Result<(), ContractError> { Ok(()) }
+///     fn insert_debug_marker(&self, _encoder: &mut RenderEncoder, _label: &str) -> Result<(), ContractError> { Ok(()) }
+///     fn push_debug_group(&self, _encoder: &mut RenderEncoder, _label: &str) -> Result<(), ContractError> { Ok(()) }
+///     fn pop_debug_group(&self, _encoder: &mut RenderEncoder) -> Result<(), ContractError> { Ok(()) }
+///     fn submit_render(&self, _encoder: RenderEncoder, _wait: &[ImportedSemaphoreHandle]) -> Result<SubmitToken, ContractError> { Err(ContractError::DeviceMismatch) }
+///     fn copy_target_to_buffer(&self, _encoder: &mut CommandEncoder, _target: &RenderTargetHandle, _dst: &BufferHandle, _dst_offset: u64) -> Result<(), ContractError> { Ok(()) }
+/// }
+/// ```
+///
+/// `insert_debug_marker` だけを持たない実装は拒まれる。
+///
+/// ```compile_fail,E0046
+/// # use fandhe_silicon_core::error::ContractError;
+/// # use fandhe_silicon_core::execution::{BindingLayout, CommandEncoder, ConstantBinding, ImportedSemaphoreHandle, PipelineHandle, PipelineInput, SubmitToken};
+/// # use fandhe_silicon_core::graphics::{DepthConfig, DepthFormat, GraphicsOps, IndexFormat, PixelFormat, RenderEncoder, ScissorRect, Viewport};
+/// # use fandhe_silicon_core::memory::BufferHandle;
+/// # use fandhe_silicon_core::render_target::RenderTargetHandle;
+/// struct G;
+/// impl GraphicsOps for G {
+///     fn create_render_pipeline(&self, _vs: PipelineInput<'_>, _fs: PipelineInput<'_>, _layout: &BindingLayout) -> Result<PipelineHandle, ContractError> { Err(ContractError::DeviceMismatch) }
+///     fn create_render_pipeline_with_depth(&self, _vs: PipelineInput<'_>, _fs: PipelineInput<'_>, _layout: &BindingLayout, _depth_format: DepthFormat) -> Result<PipelineHandle, ContractError> { Err(ContractError::DeviceMismatch) }
+///     fn create_offscreen_target(&self, _width: u32, _height: u32, _format: PixelFormat) -> Result<RenderTargetHandle, ContractError> { Err(ContractError::DeviceMismatch) }
+///     fn create_offscreen_target_with_depth(&self, _width: u32, _height: u32, _color_format: PixelFormat, _depth: DepthConfig) -> Result<(RenderTargetHandle, RenderTargetHandle), ContractError> { Err(ContractError::DeviceMismatch) }
+///     fn destroy_offscreen_target(&self, _target: RenderTargetHandle) {}
+///     fn create_render_encoder(&self, _target: &RenderTargetHandle) -> RenderEncoder { loop {} }
+///     fn create_render_encoder_with_depth(&self, _target: &RenderTargetHandle, _depth_target: &RenderTargetHandle, _clear_color: [f32; 4]) -> RenderEncoder { loop {} }
+///     fn draw(&self, _encoder: &mut RenderEncoder, _pipeline: &PipelineHandle, _vertex_buffer: &BufferHandle, _vertex_count: u32) -> Result<(), ContractError> { Ok(()) }
+///     fn draw_ex(&self, _encoder: &mut RenderEncoder, _pipeline: &PipelineHandle, _vertex_buffer: &BufferHandle, _vertex_count: u32, _vertex_constants: &[ConstantBinding<'_>]) -> Result<(), ContractError> { Ok(()) }
+///     fn set_pipeline(&self, _encoder: &mut RenderEncoder, _pipeline: &PipelineHandle) -> Result<(), ContractError> { Ok(()) }
+///     fn set_vertex_buffer(&self, _encoder: &mut RenderEncoder, _slot: u32, _buffer: &BufferHandle, _offset: u64, _size: Option<u64>) -> Result<(), ContractError> { Ok(()) }
+///     fn set_index_buffer(&self, _encoder: &mut RenderEncoder, _buffer: &BufferHandle, _format: IndexFormat, _offset: u64, _size: Option<u64>) -> Result<(), ContractError> { Ok(()) }
+///     fn set_immediates(&self, _encoder: &mut RenderEncoder, _offset: u32, _data: &[u8]) -> Result<(), ContractError> { Ok(()) }
+///     fn set_viewport(&self, _encoder: &mut RenderEncoder, _viewport: Viewport) -> Result<(), ContractError> { Ok(()) }
+///     fn set_scissor_rect(&self, _encoder: &mut RenderEncoder, _rect: ScissorRect) -> Result<(), ContractError> { Ok(()) }
+///     fn set_blend_constant(&self, _encoder: &mut RenderEncoder, _color: [f32; 4]) -> Result<(), ContractError> { Ok(()) }
+///     fn draw_mesh_tasks(&self, _encoder: &mut RenderEncoder, _group_count: [u32; 3]) -> Result<(), ContractError> { Ok(()) }
+///     fn draw_mesh_tasks_indirect(&self, _encoder: &mut RenderEncoder, _indirect: &BufferHandle, _indirect_offset: u64) -> Result<(), ContractError> { Ok(()) }
+///     fn multi_draw_mesh_tasks_indirect(&self, _encoder: &mut RenderEncoder, _indirect: &BufferHandle, _indirect_offset: u64, _count: u32) -> Result<(), ContractError> { Ok(()) }
+///     fn multi_draw_mesh_tasks_indirect_count(&self, _encoder: &mut RenderEncoder, _indirect: &BufferHandle, _indirect_offset: u64, _count_buffer: &BufferHandle, _count_offset: u64, _max_count: u32) -> Result<(), ContractError> { Ok(()) }
+///     fn set_stencil_reference(&self, _encoder: &mut RenderEncoder, _reference: u32) -> Result<(), ContractError> { Ok(()) }
+///     fn push_debug_group(&self, _encoder: &mut RenderEncoder, _label: &str) -> Result<(), ContractError> { Ok(()) }
+///     fn pop_debug_group(&self, _encoder: &mut RenderEncoder) -> Result<(), ContractError> { Ok(()) }
+///     fn submit_render(&self, _encoder: RenderEncoder, _wait: &[ImportedSemaphoreHandle]) -> Result<SubmitToken, ContractError> { Err(ContractError::DeviceMismatch) }
+///     fn copy_target_to_buffer(&self, _encoder: &mut CommandEncoder, _target: &RenderTargetHandle, _dst: &BufferHandle, _dst_offset: u64) -> Result<(), ContractError> { Ok(()) }
+/// }
+/// ```
+///
+/// `push_debug_group` だけを持たない実装は拒まれる。
+///
+/// ```compile_fail,E0046
+/// # use fandhe_silicon_core::error::ContractError;
+/// # use fandhe_silicon_core::execution::{BindingLayout, CommandEncoder, ConstantBinding, ImportedSemaphoreHandle, PipelineHandle, PipelineInput, SubmitToken};
+/// # use fandhe_silicon_core::graphics::{DepthConfig, DepthFormat, GraphicsOps, IndexFormat, PixelFormat, RenderEncoder, ScissorRect, Viewport};
+/// # use fandhe_silicon_core::memory::BufferHandle;
+/// # use fandhe_silicon_core::render_target::RenderTargetHandle;
+/// struct G;
+/// impl GraphicsOps for G {
+///     fn create_render_pipeline(&self, _vs: PipelineInput<'_>, _fs: PipelineInput<'_>, _layout: &BindingLayout) -> Result<PipelineHandle, ContractError> { Err(ContractError::DeviceMismatch) }
+///     fn create_render_pipeline_with_depth(&self, _vs: PipelineInput<'_>, _fs: PipelineInput<'_>, _layout: &BindingLayout, _depth_format: DepthFormat) -> Result<PipelineHandle, ContractError> { Err(ContractError::DeviceMismatch) }
+///     fn create_offscreen_target(&self, _width: u32, _height: u32, _format: PixelFormat) -> Result<RenderTargetHandle, ContractError> { Err(ContractError::DeviceMismatch) }
+///     fn create_offscreen_target_with_depth(&self, _width: u32, _height: u32, _color_format: PixelFormat, _depth: DepthConfig) -> Result<(RenderTargetHandle, RenderTargetHandle), ContractError> { Err(ContractError::DeviceMismatch) }
+///     fn destroy_offscreen_target(&self, _target: RenderTargetHandle) {}
+///     fn create_render_encoder(&self, _target: &RenderTargetHandle) -> RenderEncoder { loop {} }
+///     fn create_render_encoder_with_depth(&self, _target: &RenderTargetHandle, _depth_target: &RenderTargetHandle, _clear_color: [f32; 4]) -> RenderEncoder { loop {} }
+///     fn draw(&self, _encoder: &mut RenderEncoder, _pipeline: &PipelineHandle, _vertex_buffer: &BufferHandle, _vertex_count: u32) -> Result<(), ContractError> { Ok(()) }
+///     fn draw_ex(&self, _encoder: &mut RenderEncoder, _pipeline: &PipelineHandle, _vertex_buffer: &BufferHandle, _vertex_count: u32, _vertex_constants: &[ConstantBinding<'_>]) -> Result<(), ContractError> { Ok(()) }
+///     fn set_pipeline(&self, _encoder: &mut RenderEncoder, _pipeline: &PipelineHandle) -> Result<(), ContractError> { Ok(()) }
+///     fn set_vertex_buffer(&self, _encoder: &mut RenderEncoder, _slot: u32, _buffer: &BufferHandle, _offset: u64, _size: Option<u64>) -> Result<(), ContractError> { Ok(()) }
+///     fn set_index_buffer(&self, _encoder: &mut RenderEncoder, _buffer: &BufferHandle, _format: IndexFormat, _offset: u64, _size: Option<u64>) -> Result<(), ContractError> { Ok(()) }
+///     fn set_immediates(&self, _encoder: &mut RenderEncoder, _offset: u32, _data: &[u8]) -> Result<(), ContractError> { Ok(()) }
+///     fn set_viewport(&self, _encoder: &mut RenderEncoder, _viewport: Viewport) -> Result<(), ContractError> { Ok(()) }
+///     fn set_scissor_rect(&self, _encoder: &mut RenderEncoder, _rect: ScissorRect) -> Result<(), ContractError> { Ok(()) }
+///     fn set_blend_constant(&self, _encoder: &mut RenderEncoder, _color: [f32; 4]) -> Result<(), ContractError> { Ok(()) }
+///     fn draw_mesh_tasks(&self, _encoder: &mut RenderEncoder, _group_count: [u32; 3]) -> Result<(), ContractError> { Ok(()) }
+///     fn draw_mesh_tasks_indirect(&self, _encoder: &mut RenderEncoder, _indirect: &BufferHandle, _indirect_offset: u64) -> Result<(), ContractError> { Ok(()) }
+///     fn multi_draw_mesh_tasks_indirect(&self, _encoder: &mut RenderEncoder, _indirect: &BufferHandle, _indirect_offset: u64, _count: u32) -> Result<(), ContractError> { Ok(()) }
+///     fn multi_draw_mesh_tasks_indirect_count(&self, _encoder: &mut RenderEncoder, _indirect: &BufferHandle, _indirect_offset: u64, _count_buffer: &BufferHandle, _count_offset: u64, _max_count: u32) -> Result<(), ContractError> { Ok(()) }
+///     fn set_stencil_reference(&self, _encoder: &mut RenderEncoder, _reference: u32) -> Result<(), ContractError> { Ok(()) }
+///     fn insert_debug_marker(&self, _encoder: &mut RenderEncoder, _label: &str) -> Result<(), ContractError> { Ok(()) }
+///     fn pop_debug_group(&self, _encoder: &mut RenderEncoder) -> Result<(), ContractError> { Ok(()) }
+///     fn submit_render(&self, _encoder: RenderEncoder, _wait: &[ImportedSemaphoreHandle]) -> Result<SubmitToken, ContractError> { Err(ContractError::DeviceMismatch) }
+///     fn copy_target_to_buffer(&self, _encoder: &mut CommandEncoder, _target: &RenderTargetHandle, _dst: &BufferHandle, _dst_offset: u64) -> Result<(), ContractError> { Ok(()) }
+/// }
+/// ```
+///
+/// `pop_debug_group` だけを持たない実装は拒まれる。
+///
+/// ```compile_fail,E0046
+/// # use fandhe_silicon_core::error::ContractError;
+/// # use fandhe_silicon_core::execution::{BindingLayout, CommandEncoder, ConstantBinding, ImportedSemaphoreHandle, PipelineHandle, PipelineInput, SubmitToken};
+/// # use fandhe_silicon_core::graphics::{DepthConfig, DepthFormat, GraphicsOps, IndexFormat, PixelFormat, RenderEncoder, ScissorRect, Viewport};
+/// # use fandhe_silicon_core::memory::BufferHandle;
+/// # use fandhe_silicon_core::render_target::RenderTargetHandle;
+/// struct G;
+/// impl GraphicsOps for G {
+///     fn create_render_pipeline(&self, _vs: PipelineInput<'_>, _fs: PipelineInput<'_>, _layout: &BindingLayout) -> Result<PipelineHandle, ContractError> { Err(ContractError::DeviceMismatch) }
+///     fn create_render_pipeline_with_depth(&self, _vs: PipelineInput<'_>, _fs: PipelineInput<'_>, _layout: &BindingLayout, _depth_format: DepthFormat) -> Result<PipelineHandle, ContractError> { Err(ContractError::DeviceMismatch) }
+///     fn create_offscreen_target(&self, _width: u32, _height: u32, _format: PixelFormat) -> Result<RenderTargetHandle, ContractError> { Err(ContractError::DeviceMismatch) }
+///     fn create_offscreen_target_with_depth(&self, _width: u32, _height: u32, _color_format: PixelFormat, _depth: DepthConfig) -> Result<(RenderTargetHandle, RenderTargetHandle), ContractError> { Err(ContractError::DeviceMismatch) }
+///     fn destroy_offscreen_target(&self, _target: RenderTargetHandle) {}
+///     fn create_render_encoder(&self, _target: &RenderTargetHandle) -> RenderEncoder { loop {} }
+///     fn create_render_encoder_with_depth(&self, _target: &RenderTargetHandle, _depth_target: &RenderTargetHandle, _clear_color: [f32; 4]) -> RenderEncoder { loop {} }
+///     fn draw(&self, _encoder: &mut RenderEncoder, _pipeline: &PipelineHandle, _vertex_buffer: &BufferHandle, _vertex_count: u32) -> Result<(), ContractError> { Ok(()) }
+///     fn draw_ex(&self, _encoder: &mut RenderEncoder, _pipeline: &PipelineHandle, _vertex_buffer: &BufferHandle, _vertex_count: u32, _vertex_constants: &[ConstantBinding<'_>]) -> Result<(), ContractError> { Ok(()) }
+///     fn set_pipeline(&self, _encoder: &mut RenderEncoder, _pipeline: &PipelineHandle) -> Result<(), ContractError> { Ok(()) }
+///     fn set_vertex_buffer(&self, _encoder: &mut RenderEncoder, _slot: u32, _buffer: &BufferHandle, _offset: u64, _size: Option<u64>) -> Result<(), ContractError> { Ok(()) }
+///     fn set_index_buffer(&self, _encoder: &mut RenderEncoder, _buffer: &BufferHandle, _format: IndexFormat, _offset: u64, _size: Option<u64>) -> Result<(), ContractError> { Ok(()) }
+///     fn set_immediates(&self, _encoder: &mut RenderEncoder, _offset: u32, _data: &[u8]) -> Result<(), ContractError> { Ok(()) }
+///     fn set_viewport(&self, _encoder: &mut RenderEncoder, _viewport: Viewport) -> Result<(), ContractError> { Ok(()) }
+///     fn set_scissor_rect(&self, _encoder: &mut RenderEncoder, _rect: ScissorRect) -> Result<(), ContractError> { Ok(()) }
+///     fn set_blend_constant(&self, _encoder: &mut RenderEncoder, _color: [f32; 4]) -> Result<(), ContractError> { Ok(()) }
+///     fn draw_mesh_tasks(&self, _encoder: &mut RenderEncoder, _group_count: [u32; 3]) -> Result<(), ContractError> { Ok(()) }
+///     fn draw_mesh_tasks_indirect(&self, _encoder: &mut RenderEncoder, _indirect: &BufferHandle, _indirect_offset: u64) -> Result<(), ContractError> { Ok(()) }
+///     fn multi_draw_mesh_tasks_indirect(&self, _encoder: &mut RenderEncoder, _indirect: &BufferHandle, _indirect_offset: u64, _count: u32) -> Result<(), ContractError> { Ok(()) }
+///     fn multi_draw_mesh_tasks_indirect_count(&self, _encoder: &mut RenderEncoder, _indirect: &BufferHandle, _indirect_offset: u64, _count_buffer: &BufferHandle, _count_offset: u64, _max_count: u32) -> Result<(), ContractError> { Ok(()) }
+///     fn set_stencil_reference(&self, _encoder: &mut RenderEncoder, _reference: u32) -> Result<(), ContractError> { Ok(()) }
+///     fn insert_debug_marker(&self, _encoder: &mut RenderEncoder, _label: &str) -> Result<(), ContractError> { Ok(()) }
+///     fn push_debug_group(&self, _encoder: &mut RenderEncoder, _label: &str) -> Result<(), ContractError> { Ok(()) }
 ///     fn submit_render(&self, _encoder: RenderEncoder, _wait: &[ImportedSemaphoreHandle]) -> Result<SubmitToken, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn copy_target_to_buffer(&self, _encoder: &mut CommandEncoder, _target: &RenderTargetHandle, _dst: &BufferHandle, _dst_offset: u64) -> Result<(), ContractError> { Ok(()) }
 /// }
@@ -1054,6 +1244,23 @@ pub trait GraphicsOps {
         max_count: u32,
     ) -> Result<(), ContractError>;
 
+    /// 描画パスにデバッグ用のマーカーを 1 つ記録する。名前は NUL を含められない。
+    fn insert_debug_marker(
+        &self,
+        encoder: &mut RenderEncoder,
+        label: &str,
+    ) -> Result<(), ContractError>;
+
+    /// 描画パスにデバッグ用のグループを開く。開いた数は記録先ごとに数え、名前は NUL を含められない。
+    fn push_debug_group(
+        &self,
+        encoder: &mut RenderEncoder,
+        label: &str,
+    ) -> Result<(), ContractError>;
+
+    /// その記録先で開いているデバッグ用のグループを 1 つ閉じる。開いたグループが無ければ拒む。
+    fn pop_debug_group(&self, encoder: &mut RenderEncoder) -> Result<(), ContractError>;
+
     /// 記録先を値で受けて投入する。受けた記録先は再び使えない。
     ///
     /// ```compile_fail,E0382
@@ -1090,6 +1297,9 @@ pub use surface::{CurrentSurfaceTexture, SurfaceStatus, validate_surface_size};
 
 mod pass_state;
 pub use pass_state::{IndexFormat, ScissorRect, Viewport, index_format_bytes};
+
+mod debug_marker;
+pub use debug_marker::check_debug_label;
 
 mod draw_range;
 pub use draw_range::{
