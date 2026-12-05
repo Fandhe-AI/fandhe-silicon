@@ -182,13 +182,11 @@ $ gh run view 46650881529 --job 142654757333 --log | grep -oE '(lost_invalidatio
 
 ## 既存の試験との照合（TASK-335 の 1/4）
 
-記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-335。ポインタのみ）。本節は項目ごとに、受ける既存の試験の名前と置き場だけを引く。前の節は書き換えない。この段で足す試験は 0 本。
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-335。ポインタのみ）。本節は既存の試験の名前と置き場だけを引く。前の節は書き換えない。この段で足す試験は 0 本。
 
-| 項目 | 受ける試験（置き場） |
-| ---- | -------------------- |
-| MEM-29 | `public_operations_after_a_simulated_loss_return_device_lost`（`crates/contract/tests/backend_vulkan_device_lost.rs`）・`lost_invalidation_device_tests::operations_after_a_simulated_loss_return_device_lost_and_change_no_table`（`crates/contract/src/backend_vulkan.rs`） |
-| MEM-81 | 同上の 2 本・`lost_device_tests::a_simulated_loss_advances_the_generation_and_notifies_once_per_reason`（`crates/contract/src/backend_vulkan.rs`） |
-| MEM-31 | `a_device_requested_again_after_a_simulated_loss_round_trips_a_copy`（`crates/contract/tests/backend_vulkan_device_lost.rs`） |
+- 模擬のロストの後の公開の操作が `DeviceLost` を返す試験: `public_operations_after_a_simulated_loss_return_device_lost`（`crates/contract/tests/backend_vulkan_device_lost.rs`）・`lost_invalidation_device_tests::operations_after_a_simulated_loss_return_device_lost_and_change_no_table`（`crates/contract/src/backend_vulkan.rs`）
+- 世代が進み理由ごとに 1 回通知される試験: `lost_device_tests::a_simulated_loss_advances_the_generation_and_notifies_once_per_reason`（`crates/contract/src/backend_vulkan.rs`）
+- ロストの後に device を取り直して往復が通る試験: `a_device_requested_again_after_a_simulated_loss_round_trips_a_copy`（`crates/contract/tests/backend_vulkan_device_lost.rs`）
 
 確かめ方（どれも device の要る試験で `#[ignore]` 付き。`--ignored` を付けないと `ignored` と数える）:
 
