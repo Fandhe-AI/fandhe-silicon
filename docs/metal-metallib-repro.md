@@ -45,6 +45,31 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 repro serial op=<gemm|topk|relu> sha256=<64 桁の 16 進> same=<true|false>
 ```
 
+## 並行の試験（2/4）
+
+`#[ignore]` が付く。
+
+| 試験 | 入力 | 照らす値 |
+| ---- | ---- | -------- |
+| `concurrent_metallibs_match_the_serial_baseline` | 3 演算それぞれで、直列の基準 1 件と直列の 2 件目 1 件に加え、4 本の連鎖（metal → metallib）を同時に走らせる回を 5 ラウンド（20 件）流す | 基準と metallib のバイト列が違うものが 0 件 |
+
+- 各ラウンドは一時ディレクトリを先に 4 つ作り、`std::sync::Barrier` で 4 本が揃ってから同時に始める。1 本の連鎖は自分の一時ディレクトリと `run_bounded` を使う。
+- 演算ごとの総数は 22 件。
+
+### 出力の行
+
+演算ごとに標準出力へ 1 行出す。
+
+```text
+repro concurrent op=<gemm|topk|relu> total=22 differing=<N>
+```
+
+違うものがあるときは、続けて最初に違った連鎖のラウンドと本（直列の 2 件目は 0 と 0）と最初に違うバイトの位置を出す。
+
+```text
+repro concurrent op=<op> first_diff_round=<R> first_diff_chain=<C> first_diff_byte=<Some(位置)|None>
+```
+
 ## 確かめ方
 
 ```bash
@@ -53,4 +78,4 @@ cargo clippy -p fandhe-silicon-contract --target aarch64-apple-darwin --all-targ
 cargo test -p fandhe-silicon-contract --features backend-metal --test backend_metal_metallib_repro
 ```
 
-macOS 以外では最後のコマンドは 0 件になる。macOS では 2 本が ignored になる。
+macOS 以外では最後のコマンドは 0 件になる。macOS では 3 本が ignored になる。
