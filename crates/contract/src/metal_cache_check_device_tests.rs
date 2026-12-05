@@ -333,3 +333,554 @@ mod pure_tests {
         );
     }
 }
+/// Relu の archive を成果物キャッシュに通す試験の部品と、その試験。
+mod relu_route {
+    use std::ffi::OsStr;
+
+    use fandhe_silicon_core::execution::CacheKey;
+    use fandhe_silicon_core::hash::sha256_u64;
+    use fandhe_silicon_core::parity::case_inputs::CaseInput;
+
+    use super::relu_input;
+    use crate::metal_options_parity_device_tests::{Kernel, Plan, plan};
+
+    /// 基準の組（`CaseId::E2` の入力）の宣言・定数・起動の形。
+    fn relu_plan() -> Result<Plan, &'static str> {
+        let input = relu_input().map_err(|_| "the relu case input is unavailable")?;
+        plan(&CaseInput::Relu(input)).map_err(|_| "the relu plan cannot be built")
+    }
+
+    /// 基準のキーが、`Safe` の `MslWithOptions` の組み立てどおりかを照らす。値は文言に含めない。
+    fn check_base_key(key: &CacheKey) -> Result<(), &'static str> {
+        let kernel = Kernel::Relu;
+        let tag = format!("entry={}", kernel.entry());
+        if key.compiler_id != "metal" {
+            return Err("compiler_id is not metal");
+        }
+        if key.target != "metal-msl" {
+            return Err("target is not metal-msl");
+        }
+        if key.options_hash != sha256_u64(b"math_mode=Safe") {
+            return Err("options_hash does not follow the safe math mode");
+        }
+        if key.source_hash != sha256_u64(kernel.source().as_bytes()) {
+            return Err("source_hash does not follow the relu source");
+        }
+        if key.specialization_hash != sha256_u64(tag.as_bytes()) {
+            return Err("specialization_hash does not follow the entry name");
+        }
+        if key.bounds_checked {
+            return Err("bounds_checked is set");
+        }
+        if key.driver_version != Some(key.compiler_version) {
+            return Err("driver_version does not follow compiler_version");
+        }
+        Ok(())
+    }
+
+    /// 親の環境の `MTL_SHADER_VALIDATION`（無ければ `None`）を検査する。あれば固定の文言で失敗（値は含めない）。
+    fn require_no_shader_validation(value: Option<&OsStr>) -> Result<(), &'static str> {
+        match value {
+            None => Ok(()),
+            Some(_) => Err("MTL_SHADER_VALIDATION must not be set for this test"),
+        }
+    }
+
+    /// device に触って投入し、出力を読む部分と、それを使う device の要る試験。
+    #[cfg(target_os = "macos")]
+    mod device {
+        use std::path::{Path, PathBuf};
+        use std::sync::atomic::{AtomicU64, Ordering};
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        use fandhe_silicon_core::artifact_cache::{
+            CacheEntry, CacheStore, Ledger, LoadOutcome, RejectReason,
+        };
+        use fandhe_silicon_core::capability::BackendKind;
+        use fandhe_silicon_core::device::{
+            Device, DeviceOwnership, DeviceProvider, DeviceRequest, Profile,
+        };
+        use fandhe_silicon_core::error::{CompletionState, ContractError};
+        use fandhe_silicon_core::execution::{
+            Binding, CacheKey, ConstantBinding, MslMathMode, PipelineInput, ThreadgroupMemory,
+        };
+        use fandhe_silicon_core::hash::sha256_bytes;
+        use fandhe_silicon_core::memory::{BufferHandle, BufferUsage};
+
+        use super::{check_base_key, relu_plan, require_no_shader_validation};
+        use crate::backend_metal::MetalDeviceProvider;
+        use crate::metal_cache_check_device_tests::{
+            Load, Route, Step, break_bytes, cache_line, expected_bytes, input_bytes, output_line,
+        };
+        use crate::metal_options_parity_device_tests::Kernel;
+
+        /// 試験の上限。
+        const LIMIT: Duration = Duration::from_secs(600);
+        /// 1 回の投入の完了を待つ上限。
+        const WAIT: Duration = Duration::from_secs(60);
+
+        static NEXT_SCRATCH: AtomicU64 = AtomicU64::new(0);
+
+        /// `body` を別のスレッドで流し、`LIMIT` を過ぎたら失敗とする。`body` の panic はそのまま送り直す。
+        fn within(body: impl FnOnce() + Send + 'static) {
+            let (sender, receiver) = mpsc::channel();
+            let handle = std::thread::spawn(move || {
+                body();
+                let _ = sender.send(());
+            });
+            match receiver.recv_timeout(LIMIT) {
+                Ok(()) => {
+                    let _ = handle.join();
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    if let Err(payload) = handle.join() {
+                        std::panic::resume_unwind(payload);
+                    }
+                    panic!("the test body ended without reporting");
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    panic!("the test body did not end within {LIMIT:?}")
+                }
+            }
+        }
+
+        /// 失敗した手順と、契約のエラーを写した固定の種類の文字列。
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        struct RunError {
+            step: &'static str,
+            kind: &'static str,
+        }
+
+        fn err(step: &'static str, kind: &'static str) -> RunError {
+            RunError { step, kind }
+        }
+
+        /// 契約のエラーを、値を含まない固定の種類の文字列に写す。
+        fn error_kind(e: &ContractError) -> &'static str {
+            match e {
+                ContractError::InvalidArgument(_) => "invalid-argument",
+                ContractError::DeviceUnavailable(_) => "device-unavailable",
+                ContractError::DeviceLost { .. } => "device-lost",
+                ContractError::AllocationFailed { .. } => "allocation-failed",
+                ContractError::ArtifactRejected { .. } => "artifact-rejected",
+                ContractError::Timeout => "timeout",
+                ContractError::Unsupported { .. } => "unsupported",
+                ContractError::BackendFailure { .. } => "backend-failure",
+                _ => "other",
+            }
+        }
+
+        /// `load` の失敗。
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        enum LoadFailure {
+            Rejected(RejectReason),
+            Run(RunError),
+        }
+
+        /// 試験が持つ数え上げ。
+        #[derive(Debug, Default)]
+        struct Counts {
+            /// `load` が拒否した回数。
+            rejections: usize,
+            /// archive を作り直した回数。
+            rebuilds: usize,
+            /// 背後実装へバイト列を渡した回数。
+            handed: usize,
+        }
+
+        /// 試験ごとに新しく作る一時のディレクトリ。`Drop` で中身ごと消す。
+        struct ScratchDir {
+            path: PathBuf,
+        }
+
+        impl ScratchDir {
+            fn new() -> Self {
+                let n = NEXT_SCRATCH.fetch_add(1, Ordering::Relaxed);
+                let path = std::env::temp_dir().join(format!(
+                    "metal-cache-check-tests-{}-{}",
+                    std::process::id(),
+                    n
+                ));
+                std::fs::create_dir(&path).expect("create scratch dir");
+                Self { path }
+            }
+
+            fn file(&self, name: &str) -> PathBuf {
+                self.path.join(name)
+            }
+        }
+
+        impl Drop for ScratchDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.path);
+            }
+        }
+
+        /// Metal の device を 1 つ作る（ComputeOnly・ProductIndependent）。
+        fn open_device() -> Result<Box<dyn Device>, RunError> {
+            MetalDeviceProvider::request(DeviceRequest {
+                backend: BackendKind::Metal,
+                profile: Profile::ComputeOnly,
+                ownership: DeviceOwnership::ProductIndependent,
+            })
+            .map_err(|e| err("request", error_kind(&e)))
+        }
+
+        fn usage() -> BufferUsage {
+            BufferUsage::STORAGE | BufferUsage::UPLOAD | BufferUsage::DOWNLOAD
+        }
+
+        /// 確保する。確保したバッファは `held` に積み、添字を返す。
+        fn alloc(
+            device: &dyn Device,
+            bytes: usize,
+            held: &mut Vec<BufferHandle>,
+        ) -> Result<usize, RunError> {
+            let bytes = u64::try_from(bytes).map_err(|_| err("allocate", "size-overflow"))?;
+            let buf = device
+                .memory()
+                .allocate(bytes, usage())
+                .map_err(|e| err("allocate", error_kind(&e)))?;
+            held.push(buf);
+            Ok(held.len() - 1)
+        }
+
+        /// `archive` から作ったパイプラインで Relu を 1 回流し、出力のバイト列を返す。
+        fn run_archive(device: &dyn Device, archive: &Path) -> Result<Vec<u8>, RunError> {
+            let mut held: Vec<BufferHandle> = Vec::new();
+            let result = run_body(device, archive, &mut held);
+            for buf in held {
+                device.memory().free(buf);
+            }
+            result
+        }
+
+        fn run_body(
+            device: &dyn Device,
+            archive: &Path,
+            held: &mut Vec<BufferHandle>,
+        ) -> Result<Vec<u8>, RunError> {
+            let plan = relu_plan().map_err(|_| err("shape", "case"))?;
+            let specs = plan.specs();
+            let hooks = device
+                .artifact_hooks()
+                .ok_or_else(|| err("hooks", "no-hooks"))?;
+            let pipeline = hooks
+                .create_pipeline_checked_from_archive_path(
+                    Kernel::Relu.source(),
+                    Kernel::Relu.entry(),
+                    MslMathMode::Safe,
+                    archive,
+                    true,
+                    &specs,
+                )
+                .map_err(|e| err("pipeline", error_kind(&e)))?;
+
+            let input = input_bytes().map_err(|_| err("shape", "case"))?;
+            let inp = alloc(device, input.len(), held)?;
+            device
+                .memory()
+                .upload(&held[inp], 0, &input)
+                .map_err(|e| err("upload", error_kind(&e)))?;
+            let out = alloc(device, input.len(), held)?;
+
+            let bindings = [
+                Binding::new(0, &held[inp], 0),
+                Binding::new(1, &held[out], 0),
+            ];
+            let consts = [ConstantBinding::new(plan.const_slot, &plan.const_bytes)];
+            let tg: Vec<ThreadgroupMemory> = Vec::new();
+            let queue = device.queue();
+            let mut encoder = queue.create_encoder();
+            queue
+                .dispatch_checked(
+                    &mut encoder,
+                    &pipeline,
+                    &bindings,
+                    &consts,
+                    &specs,
+                    plan.launch.groups,
+                    plan.launch.threads,
+                    &tg,
+                )
+                .map_err(|e| err("dispatch", error_kind(&e)))?;
+            let token = queue
+                .submit(encoder, &[])
+                .map_err(|e| err("submit", error_kind(&e)))?;
+            queue
+                .wait_blocking(token, Some(WAIT))
+                .map_err(|e| err("wait", error_kind(&e)))?;
+            if queue.poll(token) != CompletionState::Complete {
+                return Err(err("poll", "not-complete"));
+            }
+            let len = u64::try_from(input.len()).map_err(|_| err("download", "size-overflow"))?;
+            device
+                .memory()
+                .download_blocking(&held[out], 0, len)
+                .map_err(|e| err("download", error_kind(&e)))
+        }
+
+        /// archive を作って、そのバイト列を返す。
+        fn build_archive(
+            device: &dyn Device,
+            dir: &ScratchDir,
+            name: &str,
+        ) -> Result<Vec<u8>, RunError> {
+            let hooks = device
+                .artifact_hooks()
+                .ok_or_else(|| err("hooks", "no-hooks"))?;
+            hooks
+                .compile_and_write_binary_archive(
+                    Kernel::Relu.source(),
+                    Kernel::Relu.entry(),
+                    MslMathMode::Safe,
+                    &dir.file(name),
+                )
+                .map_err(|e| err("archive", error_kind(&e)))
+        }
+
+        /// `key` を読み込み、`Hit` なら台帳に通して実行する。`Rejected` では背後実装を呼ばない。
+        fn load_and_run(
+            device: &dyn Device,
+            store: &CacheStore,
+            ledger: &mut Ledger,
+            key: &CacheKey,
+            step: Step,
+            counts: &mut Counts,
+            dir: &ScratchDir,
+        ) -> Result<Vec<u8>, LoadFailure> {
+            match store.load(key) {
+                LoadOutcome::Hit(entry) => {
+                    ledger.record(entry.bytes());
+                    counts.handed += 1;
+                    println!(
+                        "{}",
+                        cache_line(
+                            Route::Archive,
+                            step,
+                            Load::Hit,
+                            counts.rejections,
+                            counts.rebuilds,
+                            ledger.len()
+                        )
+                    );
+                    let path = dir.file(&format!("entry-{}.archive", counts.handed));
+                    std::fs::write(&path, entry.bytes())
+                        .map_err(|_| LoadFailure::Run(err("write", "io")))?;
+                    run_archive(device, &path).map_err(LoadFailure::Run)
+                }
+                LoadOutcome::Rejected(reason) => {
+                    counts.rejections += 1;
+                    let load = match reason {
+                        RejectReason::HashMismatch => Load::HashMismatch,
+                        _ => Load::KeyMismatch,
+                    };
+                    println!(
+                        "{}",
+                        cache_line(
+                            Route::Archive,
+                            step,
+                            load,
+                            counts.rejections,
+                            counts.rebuilds,
+                            ledger.len()
+                        )
+                    );
+                    Err(LoadFailure::Rejected(reason))
+                }
+                _ => Err(LoadFailure::Run(err("load", "unknown-outcome"))),
+            }
+        }
+
+        /// 出力のバイト列を行にして出し、期待と同じことを確かめる。
+        fn assert_same_as_reference(output: &[u8]) {
+            let expected = expected_bytes().expect("expected bytes");
+            let (words, rest) = output.as_chunks::<4>();
+            assert!(
+                rest.is_empty(),
+                "output length is not a whole number of words"
+            );
+            let bits: Vec<u32> = words.iter().map(|w| u32::from_ne_bytes(*w)).collect();
+            println!("{}", output_line(Route::Archive, &bits));
+            assert_eq!(output, expected.as_slice());
+        }
+
+        fn body() {
+            let device = open_device().expect("open device");
+            let device: &dyn Device = &*device;
+            let dir = ScratchDir::new();
+            let key = device
+                .compute()
+                .expect("compute")
+                .pipeline_cache_key(
+                    &PipelineInput::MslWithOptions {
+                        source: Kernel::Relu.source(),
+                        entry_point: Kernel::Relu.entry(),
+                        math_mode: MslMathMode::Safe,
+                    },
+                    false,
+                )
+                .expect("cache key");
+            check_base_key(&key).expect("base key");
+
+            let mut store = CacheStore::new();
+            let mut ledger = Ledger::new();
+            let mut counts = Counts::default();
+
+            let original = build_archive(device, &dir, "base.archive").expect("base archive");
+            let entry = CacheEntry::new(key, original.clone());
+            let original_sha = *entry.sha256();
+            store.insert(entry);
+            let out = load_and_run(
+                device,
+                &store,
+                &mut ledger,
+                &key,
+                Step::Base,
+                &mut counts,
+                &dir,
+            )
+            .expect("baseline run");
+            assert_same_as_reference(&out);
+            assert_eq!(ledger.len(), 1);
+            assert_eq!(counts.handed, 1);
+
+            let broken = break_bytes(&original).expect("non-empty archive");
+            let broken_sha = sha256_bytes(&broken);
+            assert_ne!(broken_sha, original_sha);
+            store.insert(CacheEntry::from_parts(key, broken, original_sha));
+            let rejected = load_and_run(
+                device,
+                &store,
+                &mut ledger,
+                &key,
+                Step::Broken,
+                &mut counts,
+                &dir,
+            );
+            assert_eq!(
+                rejected,
+                Err(LoadFailure::Rejected(RejectReason::HashMismatch))
+            );
+            assert_eq!(counts.rejections, 1);
+            assert_eq!(counts.handed, 1);
+            assert_eq!(ledger.len(), 1);
+
+            let rebuilt = build_archive(device, &dir, "rebuilt.archive").expect("rebuilt archive");
+            counts.rebuilds += 1;
+            store.insert(CacheEntry::new(key, rebuilt));
+            let out = load_and_run(
+                device,
+                &store,
+                &mut ledger,
+                &key,
+                Step::Broken,
+                &mut counts,
+                &dir,
+            )
+            .expect("rebuilt run");
+            assert_same_as_reference(&out);
+
+            assert_eq!(ledger.len(), 2);
+            assert_eq!(counts.handed, 2);
+            assert_eq!(counts.rejections, 1);
+            assert_eq!(counts.rebuilds, 1);
+            assert!(!ledger.contains(&broken_sha));
+            assert!(ledger.contains(&original_sha));
+        }
+
+        // 破損したエントリの拒否と、作り直したエントリの実行。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn a_broken_archive_entry_is_rejected_and_the_rebuilt_one_runs_the_same() {
+            if let Err(message) =
+                require_no_shader_validation(std::env::var_os("MTL_SHADER_VALIDATION").as_deref())
+            {
+                panic!("{message}");
+            }
+            within(body);
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use fandhe_silicon_core::execution::DType;
+
+        fn base_key() -> CacheKey {
+            let kernel = Kernel::Relu;
+            CacheKey {
+                source_hash: sha256_u64(kernel.source().as_bytes()),
+                compiler_id: "metal",
+                compiler_version: 7,
+                target: "metal-msl",
+                options_hash: sha256_u64(b"math_mode=Safe"),
+                bounds_checked: false,
+                specialization_hash: sha256_u64(b"entry=relu_f32"),
+                driver_version: Some(7),
+            }
+        }
+
+        #[test]
+        fn the_relu_kernel_has_the_expected_entry() {
+            assert_eq!(Kernel::Relu.entry(), "relu_f32");
+            assert!(Kernel::Relu.source().contains("relu_f32"));
+        }
+
+        #[test]
+        fn the_relu_plan_declares_two_buffers_and_one_constant() {
+            let p = relu_plan().expect("plan");
+            let len = relu_input().expect("input").len() as u64;
+            assert_eq!(p.layout(), vec![0, 1, 2]);
+            let specs = p.specs();
+            assert_eq!(specs.len(), 3);
+            for spec in &specs {
+                assert_eq!(spec.alignment, 4);
+                assert_eq!(spec.stride, &[1]);
+            }
+            assert_eq!((specs[0].dtype, specs[0].shape), (DType::F32, &[len][..]));
+            assert_eq!((specs[1].dtype, specs[1].shape), (DType::F32, &[len][..]));
+            assert_eq!((specs[2].dtype, specs[2].shape), (DType::U32, &[1u64][..]));
+            assert_eq!(p.const_slot, 2);
+            assert_eq!(
+                p.const_bytes,
+                u32::try_from(len).expect("len").to_ne_bytes()
+            );
+            let groups = u32::try_from(len.div_ceil(64)).expect("groups");
+            assert_eq!(p.launch.groups, [groups, 1, 1]);
+            assert_eq!(p.launch.threads, [64, 1, 1]);
+        }
+
+        #[test]
+        fn the_base_key_check_accepts_the_assembled_key_and_rejects_each_changed_field() {
+            assert_eq!(check_base_key(&base_key()), Ok(()));
+            let changes: [fn(&mut CacheKey); 7] = [
+                |k| k.compiler_id = "other",
+                |k| k.target = "metal-metallib",
+                |k| k.options_hash = sha256_u64(b"math_mode=Fast"),
+                |k| k.source_hash ^= 1,
+                |k| k.specialization_hash ^= 1,
+                |k| k.bounds_checked = true,
+                |k| k.driver_version = Some(8),
+            ];
+            for change in changes {
+                let mut key = base_key();
+                change(&mut key);
+                assert!(check_base_key(&key).is_err());
+            }
+        }
+
+        #[test]
+        fn the_shader_validation_check_rejects_a_set_variable_with_fixed_wording() {
+            assert_eq!(require_no_shader_validation(None), Ok(()));
+            for value in ["", "1", "secret-value"] {
+                let result = require_no_shader_validation(Some(OsStr::new(value)));
+                assert_eq!(
+                    result,
+                    Err("MTL_SHADER_VALIDATION must not be set for this test")
+                );
+            }
+        }
+    }
+}
