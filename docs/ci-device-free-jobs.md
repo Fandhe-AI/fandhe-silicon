@@ -53,6 +53,7 @@ CI で動かす、機材（実機・GPU）の要らない検査の枠につい�
 | `test-hooks` | `make test-hooks` | `scripts/hooks/test-hooks.sh` | フックの回帰テスト |
 | `test-hooks` | `make test-session-record-check` | `scripts/test-session-record-check.sh` | 回ごとの記録の形の検査の回帰テスト |
 | `test-hooks` | `make test-metal-session` | `scripts/test-metal-session.sh` | Metal の実機の回の手順のスクリプトの回帰テスト |
+| `test-hooks` | `make test-spirv-repro-check` | `scripts/test-spirv-repro-check.sh` | SPIR-V の再現を確かめる道具 `scripts/spirv-repro-check.sh` の回帰テスト（偽のコマンドと合成の入力だけ） |
 | `verify` | `make verify` | `scripts/verify.sh` | fmt・clippy・workspace の試験。試験の枠の記録から集計の表をジョブのログに出す（[test-frame](./test-frame.md)） |
 | `verify` | `make build-profiles` | `scripts/build-profiles.sh` | feature の組ごとの build・clippy・test と wasm32 の check、`crates/wasm-abi` の scalar 版・simd128 版の release ビルド（成果物の在りかと wasm の先頭 4 バイトの確かめ）、core の feature なしの clippy・test、core の `test-support` だけの clippy・test |
 | `verify` | `make profile-test-count-check` | `scripts/profile-test-count-check.sh` | 契約の crate の試験 `stub_device_profiles` を、`build-profiles.sh` の 3 つのプロファイルの組に `test-support` を足した組で流し、通った本数と `graphics_` の試験の本数を期待と照らす（`record:` の行がログに残る。[profile-switch-check](./profile-switch-check.md)） |
@@ -140,7 +141,7 @@ CI で動かす、機材（実機・GPU）の要らない検査の枠につい�
 
 今の値の補い（base 09a69f3）: `deny` ジョブは `make wasm-verify` の後のステップで `make wasm-build-check`（全行。`Makefile` の入口が共通の crate の型の名前を `--require-type` で渡す）も呼ぶ。`wasm-build-check` は上の「CI が呼ばない make ターゲット」の表から外した。その後の段落の「`make wasm-build-check`（全行）は CI から呼ばない」と、続く段落の「上の表の `wasm-build-check` の行は記録時点の書き方のまま」は記録時点の書き方のまま。
 
-`scripts/session-record-check.sh`・`scripts/metal-session.sh`・`scripts/record-summary.sh`・`scripts/public-api-diff.sh`・`scripts/rerun-compare.sh` の本体は引数が要るため make ターゲットを持たない（各スクリプトの先頭コメントと [makefile](../.claude/rules/makefile.md)）。
+`scripts/session-record-check.sh`・`scripts/metal-session.sh`・`scripts/record-summary.sh`・`scripts/public-api-diff.sh`・`scripts/rerun-compare.sh`・`scripts/spirv-repro-check.sh` の本体は引数が要るため make ターゲットを持たない（各スクリプトの先頭コメントと [makefile](../.claude/rules/makefile.md)）。
 
 ## `ci-frame-check`（`scripts/ci-frame-check.sh`）
 
