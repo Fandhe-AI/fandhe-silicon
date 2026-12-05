@@ -14802,7 +14802,8 @@ mod imp {
 
         // MEM-19・MEM-22
         /// 門で止めたコピーの元を `free` すると保留は 1 になり、期限 100 ms の `wait_blocking` が `Timeout` を返した後も、
-        /// `poll_ex` が `Pending` を返した後も 1 のままで解放されない。門を開けて待ち終えると 0 になり、コピーの先は元の内容になる。
+        /// `poll_ex` が `Pending` を返した後も 1 のままで解放されない。門を開けた後は `poll` で回収して保留が 0 になり、
+        /// `poll` は `Complete` を返し、コピーの先は元の内容になる。
         #[test]
         #[ignore = "touches the Metal device; run only in a dedicated device session"]
         #[cfg(feature = "fault-injection")]
@@ -14833,7 +14834,18 @@ mod imp {
             // 経過は約 100 ms で、門の上限 500 ms の半分より前。門が閉じている間に照らし終えた。
             assert!(started.elapsed() < GATE_EXPIRY / 2);
             assert_eq!(inject(device.fault_hooks(), HookFault::OpenGate), Ok(()));
-            assert_eq!(device.wait_blocking(token, Some(WAIT_LIMIT)), Ok(()));
+            // 門を開けた後は `poll` が回収の点になる。毎回 `Pending` か `Complete` で、保留が 0 になるまで回す。
+            let deadline = Instant::now() + WAIT_LIMIT;
+            while device.pending_release_count() != Some(0) {
+                assert!(Instant::now() < deadline, "the backlog was not reclaimed");
+                let state = device.poll(token);
+                assert!(
+                    matches!(state, CompletionState::Pending | CompletionState::Complete),
+                    "{state:?}"
+                );
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert_eq!(device.poll(token), CompletionState::Complete);
             assert_eq!(device.pending_release_count(), Some(0));
             assert_eq!(
                 device.download_blocking(&dst, 0, LEN).expect("download"),
