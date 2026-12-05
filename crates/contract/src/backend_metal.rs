@@ -39,7 +39,7 @@
 //! パイプラインの表を変えない。`Device::compute` から呼んでも、引数の宣言が合う `create_pipeline_checked`・要求の宣言が空の
 //! `create_pipeline_with_requirements` から呼んでも同じ。検出でロストへ移った後の `create_pipeline` も、入力を照らす前に同じ値を返す。
 //! feature `artifact-inspection` のビルドの `compile_and_write_binary_archive`・`create_pipeline_from_archive_path`・
-//! `create_pipeline_checked_from_metallib` も、模擬のロストの後は、パスを照らす前に同じ値を返し、パイプラインの表を変えない。
+//! `create_pipeline_checked_from_archive_path`・`create_pipeline_checked_from_metallib` も、模擬のロストの後は、パスを照らす前に同じ値を返し、パイプラインの表を変えない。
 //! 模擬のロストは、理由に `Unknown`・`ValidationError` のどちらを指定してもその理由で通知し、検出のロストは `Unknown` で
 //! 通知し、どちらも検証の報告の受け口に登録した関数を呼ばない（TASK-557）。
 //!
@@ -7390,6 +7390,56 @@ mod imp {
         }
     }
 
+    #[cfg(feature = "artifact-inspection")]
+    impl MetalDevice {
+        /// `path_str` の binary archive を使い、`layout` で表に置いたパイプラインを作る。
+        fn pipeline_from_binary_archive(
+            &self,
+            source: &str,
+            entry_point: &str,
+            math_mode: MslMathMode,
+            path_str: &str,
+            fail_on_archive_miss: bool,
+            layout: &BindingLayout,
+        ) -> Result<PipelineHandle, ContractError> {
+            let input = PipelineInput::MslWithOptions {
+                source,
+                entry_point,
+                math_mode,
+            };
+            let function = self.compile_function(&input, layout)?;
+            let archive_descriptor = MTLBinaryArchiveDescriptor::new();
+            archive_descriptor.setUrl(Some(&NSURL::fileURLWithPath(&NSString::from_str(path_str))));
+            let archive = self
+                .device
+                .newBinaryArchiveWithDescriptor_error(&archive_descriptor)
+                .map_err(|e| ContractError::ArtifactRejected {
+                    kind: "binary-archive",
+                    reason: format!("binary archive loading failed: {}", describe(&e)),
+                })?;
+            let descriptor = MTLComputePipelineDescriptor::new();
+            descriptor.setComputeFunction(Some(&function));
+            descriptor.setBinaryArchives(Some(&NSArray::from_retained_slice(&[archive])));
+            let options = if fail_on_archive_miss {
+                MTLPipelineOption::FailOnBinaryArchiveMiss
+            } else {
+                MTLPipelineOption::None
+            };
+            let state = self
+                .device
+                .newComputePipelineStateWithDescriptor_options_reflection_error(
+                    &descriptor,
+                    options,
+                    None,
+                )
+                .map_err(|e| ContractError::ArtifactRejected {
+                    kind: "compute-pipeline",
+                    reason: format!("pipeline state creation failed: {}", describe(&e)),
+                })?;
+            self.register_pipeline(state, layout)
+        }
+    }
+
     /// feature `artifact-inspection` のビルドで `Device::artifact_hooks()` が返す実装（TASK-492 のポインタ）。
     #[cfg(feature = "artifact-inspection")]
     impl ArtifactHooks for MetalDevice {
@@ -7450,42 +7500,44 @@ mod imp {
         ) -> Result<PipelineHandle, ContractError> {
             self.check_not_lost()?;
             let path_str = artifact_path_str(path)?;
-            let input = PipelineInput::MslWithOptions {
+            let layout = BindingLayout::new(Vec::new());
+            self.pipeline_from_binary_archive(
                 source,
                 entry_point,
                 math_mode,
-            };
-            let layout = BindingLayout::new(Vec::new());
-            let function = self.compile_function(&input, &layout)?;
-            let archive_descriptor = MTLBinaryArchiveDescriptor::new();
-            archive_descriptor.setUrl(Some(&NSURL::fileURLWithPath(&NSString::from_str(path_str))));
-            let archive = self
-                .device
-                .newBinaryArchiveWithDescriptor_error(&archive_descriptor)
-                .map_err(|e| ContractError::ArtifactRejected {
-                    kind: "binary-archive",
-                    reason: format!("binary archive loading failed: {}", describe(&e)),
-                })?;
-            let descriptor = MTLComputePipelineDescriptor::new();
-            descriptor.setComputeFunction(Some(&function));
-            descriptor.setBinaryArchives(Some(&NSArray::from_retained_slice(&[archive])));
-            let options = if fail_on_archive_miss {
-                MTLPipelineOption::FailOnBinaryArchiveMiss
-            } else {
-                MTLPipelineOption::None
-            };
-            let state = self
-                .device
-                .newComputePipelineStateWithDescriptor_options_reflection_error(
-                    &descriptor,
-                    options,
-                    None,
-                )
-                .map_err(|e| ContractError::ArtifactRejected {
-                    kind: "compute-pipeline",
-                    reason: format!("pipeline state creation failed: {}", describe(&e)),
-                })?;
-            self.register_pipeline(state, &layout)
+                path_str,
+                fail_on_archive_miss,
+                &layout,
+            )
+        }
+
+        /// MSL と `path` の binary archive から、`declared` の slot の並びの layout でパイプラインを作り、表に置いて handle を返す。
+        ///
+        /// slot の重複と宣言の次元数の検査、`path`（絶対パス）の検査は device とファイルに触る前に行う。
+        /// 失敗の種類は `create_pipeline_from_archive_path` と同じ。
+        /// 模擬のロストの後は、slot と宣言とパスを照らす前に、呼んだ時点の世代を載せた `DeviceLost` を返す（TASK-557）。
+        fn create_pipeline_checked_from_archive_path(
+            &self,
+            source: &str,
+            entry_point: &str,
+            math_mode: MslMathMode,
+            path: &std::path::Path,
+            fail_on_archive_miss: bool,
+            declared: &[OperandSpec<'_>],
+        ) -> Result<PipelineHandle, ContractError> {
+            self.check_not_lost()?;
+            let layout = BindingLayout::new(declared.iter().map(|d| d.slot).collect());
+            check_unique_slots(&layout.slots)?;
+            validate_declared_operands(declared, &layout)?;
+            let path_str = artifact_path_str(path)?;
+            self.pipeline_from_binary_archive(
+                source,
+                entry_point,
+                math_mode,
+                path_str,
+                fail_on_archive_miss,
+                &layout,
+            )
         }
 
         /// `metallib_path` の metallib から `entry_point` の関数を読み、`declared` の slot の並びの layout で表に置いて handle を返す。
@@ -11588,6 +11640,173 @@ mod imp {
                         other => panic!("unexpected: {other:?}"),
                     }
                     assert_eq!(record_count(&device, id), Some(0));
+                }
+
+                const U32X4: &[u64] = &[4];
+                const UNIT: &[i64] = &[1];
+
+                // ART-31・ART-32
+                /// 宣言つきで作った archive のパイプラインは、束縛 2 つの `dispatch_ex` を受け付け、出力が入力と同じになる。
+                #[test]
+                #[ignore = "touches the Metal device; run only in a dedicated device session"]
+                fn a_declared_archive_pipeline_accepts_two_bindings_and_copies() {
+                    let device = new_device();
+                    let dir = ScratchDir::new("declared-archive-copy");
+                    let (path, _) = archive_of(&device, &dir, "archived_copy");
+                    let hooks = device.artifact_hooks().expect("artifact hooks");
+                    let declared = [
+                        spec(0, DType::U32, U32X4, UNIT),
+                        spec(1, DType::U32, U32X4, UNIT),
+                    ];
+                    let handle = hooks
+                        .create_pipeline_checked_from_archive_path(
+                            ARCHIVE_MSL,
+                            "archived_copy",
+                            MslMathMode::Safe,
+                            &path,
+                            true,
+                            &declared,
+                        )
+                        .expect("create from archive");
+                    let src = buffer_of(&device, &[5, 6, 7, 8]);
+                    let dst = zeroed(&device, 4);
+                    let mut enc = device.create_encoder();
+                    let id = enc.__backend_id();
+                    device
+                        .dispatch_ex(
+                            &mut enc,
+                            &handle,
+                            &[Binding::new(0, &src, 0), Binding::new(1, &dst, 0)],
+                            &[],
+                            [4, 1, 1],
+                            [1, 1, 1],
+                            &[],
+                        )
+                        .expect("dispatch");
+                    assert_eq!(record_count(&device, id), Some(1));
+                    submit_and_wait(&device, enc);
+                    assert_eq!(read_u32s(&device, &dst, 4), vec![5, 6, 7, 8]);
+                }
+
+                // ART-31・ART-32
+                /// slot が重複する宣言は `InvalidArgument` で拒まれ、表の件数は変わらない。
+                #[test]
+                #[ignore = "touches the Metal device; run only in a dedicated device session"]
+                fn a_declared_archive_pipeline_rejects_duplicate_slots() {
+                    let device = new_device();
+                    let dir = ScratchDir::new("declared-archive-dup");
+                    let (path, _) = archive_of(&device, &dir, "archived_copy");
+                    let hooks = device.artifact_hooks().expect("artifact hooks");
+                    let before = device.lock_pipelines().map.len();
+                    let declared = [
+                        spec(0, DType::U32, U32X4, UNIT),
+                        spec(0, DType::U32, U32X4, UNIT),
+                    ];
+                    let r = hooks.create_pipeline_checked_from_archive_path(
+                        ARCHIVE_MSL,
+                        "archived_copy",
+                        MslMathMode::Safe,
+                        &path,
+                        true,
+                        &declared,
+                    );
+                    assert!(matches!(r, Err(ContractError::InvalidArgument(_))), "{r:?}");
+                    assert_eq!(device.lock_pipelines().map.len(), before);
+                }
+
+                // ART-31・ART-32
+                /// shape と stride の次元数が違う宣言は `C3:` で始まる `InvalidArgument` で拒まれ、表の件数は変わらない。
+                #[test]
+                #[ignore = "touches the Metal device; run only in a dedicated device session"]
+                fn a_declared_archive_pipeline_rejects_mismatched_dimensions_by_c3() {
+                    let device = new_device();
+                    let dir = ScratchDir::new("declared-archive-c3");
+                    let (path, _) = archive_of(&device, &dir, "archived_copy");
+                    let hooks = device.artifact_hooks().expect("artifact hooks");
+                    let before = device.lock_pipelines().map.len();
+                    let declared = [spec(0, DType::U32, &[4, 4], UNIT)];
+                    let r = hooks.create_pipeline_checked_from_archive_path(
+                        ARCHIVE_MSL,
+                        "archived_copy",
+                        MslMathMode::Safe,
+                        &path,
+                        true,
+                        &declared,
+                    );
+                    match r {
+                        Err(ContractError::InvalidArgument(m)) => {
+                            assert!(m.starts_with("C3:"), "{m}")
+                        }
+                        other => panic!("unexpected: {other:?}"),
+                    }
+                    assert_eq!(device.lock_pipelines().map.len(), before);
+                }
+
+                // ART-31・ART-32
+                /// 相対パスは `InvalidArgument` で拒まれ、表の件数は変わらない。
+                #[test]
+                #[ignore = "touches the Metal device; run only in a dedicated device session"]
+                fn a_declared_archive_pipeline_rejects_a_relative_path() {
+                    let device = new_device();
+                    let hooks = device.artifact_hooks().expect("artifact hooks");
+                    let before = device.lock_pipelines().map.len();
+                    let declared = [spec(0, DType::U32, U32X4, UNIT)];
+                    let r = hooks.create_pipeline_checked_from_archive_path(
+                        ARCHIVE_MSL,
+                        "archived_copy",
+                        MslMathMode::Safe,
+                        Path::new("relative.archive"),
+                        true,
+                        &declared,
+                    );
+                    assert!(matches!(r, Err(ContractError::InvalidArgument(_))), "{r:?}");
+                    assert_eq!(device.lock_pipelines().map.len(), before);
+                }
+
+                // ART-31・ART-32
+                /// archive に無い入口は、`fail_on_archive_miss` が `true` なら `compute-pipeline` で拒まれ、`false` なら作られる。
+                #[test]
+                #[ignore = "touches the Metal device; run only in a dedicated device session"]
+                fn a_declared_archive_entry_missing_fails_only_with_fail_on_miss() {
+                    let device = new_device();
+                    let dir = ScratchDir::new("declared-archive-miss");
+                    let (path, _) = archive_of(&device, &dir, "archived_copy");
+                    let hooks = device.artifact_hooks().expect("artifact hooks");
+                    let declared = [
+                        spec(0, DType::U32, U32X4, UNIT),
+                        spec(1, DType::U32, U32X4, UNIT),
+                    ];
+                    let before = device.lock_pipelines().map.len();
+                    let r = hooks.create_pipeline_checked_from_archive_path(
+                        ARCHIVE_MSL,
+                        "unarchived_copy",
+                        MslMathMode::Safe,
+                        &path,
+                        true,
+                        &declared,
+                    );
+                    assert!(
+                        matches!(
+                            r,
+                            Err(ContractError::ArtifactRejected {
+                                kind: "compute-pipeline",
+                                ..
+                            })
+                        ),
+                        "{r:?}"
+                    );
+                    assert_eq!(device.lock_pipelines().map.len(), before);
+                    hooks
+                        .create_pipeline_checked_from_archive_path(
+                            ARCHIVE_MSL,
+                            "unarchived_copy",
+                            MslMathMode::Safe,
+                            &path,
+                            false,
+                            &declared,
+                        )
+                        .expect("create without fail_on_archive_miss");
+                    assert_eq!(device.lock_pipelines().map.len(), before + 1);
                 }
 
                 /// device の要る比較試験が共有する補助関数（f32 の置き読み・T1 での突き合わせ）。
@@ -16964,6 +17183,63 @@ mod imp {
                 assert_eq!(write(), lost(generation));
                 assert_eq!(archive(), lost(generation));
                 assert_eq!(metallib(), lost(generation));
+                assert_eq!(d.generation(), generation);
+            }
+            assert_eq!(pipelines_of(&d), before);
+        }
+
+        // ART-31・ART-32
+        /// 模擬のロストの後は、`create_pipeline_checked_from_archive_path` が、相対パスと重複した slot の入力にも、
+        /// 呼んだ時点の世代の `DeviceLost` を返し、表を変えない。ロストの前は、同じ入力が `InvalidArgument` で拒まれる。
+        #[cfg(feature = "artifact-inspection")]
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn declared_archive_entry_after_a_simulated_loss_returns_device_lost() {
+            let d = new_device();
+            let hooks = d.artifact_hooks().expect("artifact hooks");
+            let relative = Path::new("relative.archive");
+            let shape = [1_u64];
+            let stride = [1_i64];
+            let spec = OperandSpec {
+                slot: 0,
+                dtype: DType::U32,
+                shape: &shape,
+                stride: &stride,
+                alignment: 4,
+            };
+            let duplicated = [spec, spec];
+            let single = [spec];
+            let call = |path: &Path, declared: &[OperandSpec<'_>]| {
+                hooks
+                    .create_pipeline_checked_from_archive_path(
+                        COUNT,
+                        "count",
+                        MslMathMode::Safe,
+                        path,
+                        true,
+                        declared,
+                    )
+                    .map(|_| ())
+            };
+            assert_eq!(
+                call(relative, &single),
+                Err(ContractError::InvalidArgument(
+                    "artifact path must be absolute".into()
+                ))
+            );
+            assert_eq!(
+                call(relative, &duplicated),
+                Err(ContractError::InvalidArgument(
+                    "duplicate slot in binding layout: 0".into()
+                ))
+            );
+            let before = pipelines_of(&d);
+
+            lose(&d, DeviceLostReason::Unknown);
+            let generation = d.generation();
+            for _ in 0..2 {
+                assert_eq!(call(relative, &single), lost(generation));
+                assert_eq!(call(relative, &duplicated), lost(generation));
                 assert_eq!(d.generation(), generation);
             }
             assert_eq!(pipelines_of(&d), before);

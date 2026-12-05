@@ -12,13 +12,13 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 項目 | 事実 | 確かめ方 |
 | ---- | ---- | -------- |
 | core の feature | `crates/core/Cargo.toml` の `artifact-inspection = []`。`[[test]]` の `device_artifact_hooks` が `required-features = ["artifact-inspection"]` を持つ | `grep -n 'artifact-inspection' crates/core/Cargo.toml` |
-| `artifact` module と trait | `crates/core/src/lib.rs` の `pub mod artifact;`（feature の裏）。`crates/core/src/artifact.rs` の trait `ArtifactHooks` は 3 メソッドで、既定の本体を持たない | `grep -n 'artifact' crates/core/src/lib.rs`、`grep -n 'fn ' crates/core/src/artifact.rs` |
+| `artifact` module と trait | `crates/core/src/lib.rs` の `pub mod artifact;`（feature の裏）。`crates/core/src/artifact.rs` の trait `ArtifactHooks` は 4 メソッドで、既定の本体を持たない | `grep -n 'artifact' crates/core/src/lib.rs`、`grep -n 'fn ' crates/core/src/artifact.rs` |
 | `Device::artifact_hooks` | `Option<&dyn ArtifactHooks>` を返す。既定の本体は `None`。feature の裏にある | `grep -n 'fn artifact_hooks' -B2 crates/core/src/device.rs` |
 | 契約の crate の feature | `artifact-inspection = ["backend-metal", "fandhe-silicon-core/artifact-inspection", "objc2-metal?/MTLBinaryArchive"]` | `grep -n 'artifact-inspection =' crates/contract/Cargo.toml` |
 | Metal の上書き | `imp`（macOS だけ）の中の `MetalDevice::artifact_hooks` が `Some(self)` を返す | `grep -n 'fn artifact_hooks' crates/contract/src/backend_metal.rs` |
-| 3 メソッドの実装 | `imp` の中の `impl ArtifactHooks for MetalDevice`。`compile_and_write_binary_archive`・`create_pipeline_from_archive_path`・`create_pipeline_checked_from_metallib` | `grep -n 'impl ArtifactHooks for MetalDevice\|fn compile_and_write_binary_archive\|fn create_pipeline_from_archive_path\|fn create_pipeline_checked_from_metallib' crates/contract/src/backend_metal.rs` |
+| 4 メソッドの実装 | `imp` の中の `impl ArtifactHooks for MetalDevice`。`compile_and_write_binary_archive`・`create_pipeline_from_archive_path`・`create_pipeline_checked_from_metallib`・`create_pipeline_checked_from_archive_path` | `grep -n 'impl ArtifactHooks for MetalDevice\|fn compile_and_write_binary_archive\|fn create_pipeline_from_archive_path\|fn create_pipeline_checked_from_metallib\|fn create_pipeline_checked_from_archive_path' crates/contract/src/backend_metal.rs` |
 | パスとファイルの部品 | `mod imp` の外の `ARTIFACT_READ_LIMIT`・`artifact_path_str`・`read_written_artifact`（feature の裏。どの OS でもビルドされる） | `grep -n 'const ARTIFACT_READ_LIMIT\|fn artifact_path_str\|fn read_written_artifact' crates/contract/src/backend_metal.rs` |
-| core の試験 | `crates/core/tests/device_artifact_hooks.rs`（3 本。device にもファイルにも触れない） | `grep -n 'fn ' crates/core/tests/device_artifact_hooks.rs` |
+| core の試験 | `crates/core/tests/device_artifact_hooks.rs`（4 本。device にもファイルにも触れない） | `grep -n 'fn ' crates/core/tests/device_artifact_hooks.rs` |
 | Linux の試験の module | `artifact_path_tests`（`#[cfg(all(test, feature = "artifact-inspection"))]`。8 本） | `grep -n 'mod artifact_path_tests' crates/contract/src/backend_metal.rs` |
 | device の要る試験の module | `imp::device_tests::artifact_hooks_reach`・`imp::device_tests::dispatch::metallib`・その下の `parity_gemm_relu`・`parity_topk`・`parity_coopmat`（補助は `parity_common`） | `grep -n 'mod artifact_hooks_reach\|mod metallib\|mod parity_' crates/contract/src/backend_metal.rs` |
 | 依存と cfg | `objc2-metal` の feature `MTLBinaryArchive` が `artifact-inspection` の裏で加わる。crate と版は変わらない。Metal の上書きは `imp`（macOS だけ）の中 | `grep -n 'objc2-metal' crates/contract/Cargo.toml` |
@@ -34,15 +34,16 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 ## 共通の crate の口（1/8）
 
-- `ArtifactHooks` の 3 メソッドは、`compile_and_write_binary_archive`（ソース・入口名・数学モード・パスを受け、書き出したバイト列を返す）、`create_pipeline_from_archive_path`（パスの binary archive を使ってパイプラインを作る。`fail_on_archive_miss` が `true` なら archive に無いときに失敗する）、`create_pipeline_checked_from_metallib`（metallib のファイルと入口名と宣言の列を受け、パイプラインを作る）。
+- `ArtifactHooks` の 4 メソッドは、`compile_and_write_binary_archive`（ソース・入口名・数学モード・パスを受け、書き出したバイト列を返す）、`create_pipeline_from_archive_path`（パスの binary archive を使ってパイプラインを作る。`fail_on_archive_miss` が `true` なら archive に無いときに失敗する）、`create_pipeline_checked_from_metallib`（metallib のファイルと入口名と宣言の列を受け、パイプラインを作る）、`create_pipeline_checked_from_archive_path`（`create_pipeline_from_archive_path` の引数に宣言の列を足した形で、宣言の slot の並びの layout でパイプラインを作る）。
 - `Device::artifact_hooks` の既定は `None`。
-- `crates/core/tests/device_artifact_hooks.rs` は次の 3 本。
+- `crates/core/tests/device_artifact_hooks.rs` は次の 4 本。
 
 | 試験 | 確かめること |
 | ---- | ------------ |
 | `default_artifact_hooks_is_none_through_dyn_device` | 上書きしない device は `dyn Device` 越しに `None` を返す |
-| `overridden_artifact_hooks_return_dummy_values` | 上書きした device の 3 メソッドが、ダミーの返す値をそのまま返す |
+| `overridden_artifact_hooks_return_dummy_values` | 上書きした device の 3 メソッド（4 つ目は別の試験が見る）が、ダミーの返す値をそのまま返す |
 | `overriding_device_can_still_report_none` | 上書きした device も `None` を返せる |
+| `the_declared_archive_hook_returns_dummy_values` | 宣言を渡す 4 つ目のメソッドが、渡した宣言の数に応じたダミーの値を返す |
 
 ```text
 cargo test -p fandhe-silicon-core --features artifact-inspection --test device_artifact_hooks
@@ -75,7 +76,7 @@ cargo test -p fandhe-silicon-contract --features artifact-inspection --lib artif
 - `compile_and_write_binary_archive` はソースを数学モードつきでコンパイルし、絶対パスへ binary archive を書き出して、書き出したバイト列を返す。パイプライン状態は作らず、表にも置かない。失敗は `ArtifactRejected { kind: "binary-archive" }`。
 - `create_pipeline_from_archive_path` は archive から作ったパイプラインを、束縛の無い layout で表に置く。
 - `create_pipeline_checked_from_metallib` は metallib のファイルから宣言の slot の layout でパイプラインを作り、表に置く。`reflect_function` を呼ぶ。
-- 3 メソッドとも、パスの検査は `artifact_path_str` を通る。
+- 4 メソッドとも、パスの検査は `artifact_path_str` を通る。
 
 ## device の要る試験（3/8〜7/8）
 
@@ -169,6 +170,31 @@ crates/core/Cargo.toml:267:required-features = ["artifact-inspection"]
 | `device_artifact_hooks` | 試験の実行ファイルの行が出る |
 | `imp::device_tests::artifact_hooks_reach` と `imp::device_tests::dispatch::metallib`（`parity_*` を含む） | 重複を除いて 17 本が `ignored, touches the Metal device; run only in a dedicated device session` の行で出る。上の表の 1+8+2+1+5 と同じ数 |
 
+## 宣言つきで archive から作る口（TASK-497 の 1/6）
+
+`create_pipeline_checked_from_archive_path(source, entry_point, math_mode, path, fail_on_archive_miss, declared)` は、
+`create_pipeline_from_archive_path` と同じく archive からパイプラインを作り、表には `declared` の slot の並びの layout を置く。
+束縛を渡す `dispatch_ex` が、宣言した slot なら受け付けられる。
+
+- 照らす順: ロスト（呼んだ時点の世代の `DeviceLost`）→ slot の重複 → 宣言の次元数 → パス → archive の読み込みとパイプラインの作成。先の 4 つは device とファイルに触る前に行い、失敗しても表は変わらない。
+- 失敗の種類: 先の検査は `InvalidArgument`、archive の読み込みは `ArtifactRejected { kind: "binary-archive" }`、パイプラインの作成は `ArtifactRejected { kind: "compute-pipeline" }`。
+- `create_pipeline_from_archive_path` は、空の layout で同じ private の共通の関数を通る（振る舞いは変わらない）。
+- unsafe と依存の増減はない。
+
+| 試験（すべて `#[ignore]` 付き。この PR では `--ignored` を付けて流していない） | module | 確かめること |
+| ---- | ---- | ---- |
+| `a_declared_archive_pipeline_accepts_two_bindings_and_copies` | `dispatch::metallib` | 束縛 2 つの `dispatch_ex` を記録し、投入後の出力が入力と同じ |
+| `a_declared_archive_pipeline_rejects_duplicate_slots` | 同上 | slot が重複する宣言は `InvalidArgument`、表の件数は不変 |
+| `a_declared_archive_pipeline_rejects_mismatched_dimensions_by_c3` | 同上 | 次元数の違う宣言は `C3:` で始まる `InvalidArgument`、表の件数は不変 |
+| `a_declared_archive_pipeline_rejects_a_relative_path` | 同上 | 相対パスは `InvalidArgument`、表の件数は不変 |
+| `a_declared_archive_entry_missing_fails_only_with_fail_on_miss` | 同上 | archive に無い入口は `true` で `compute-pipeline` の拒否、`false` で作られる |
+| `declared_archive_entry_after_a_simulated_loss_returns_device_lost` | `lost_pipeline_device_tests` | 模擬のロストの後は世代つきの `DeviceLost`、前は `InvalidArgument`、表は不変 |
+
+```text
+cargo test -p fandhe-silicon-core --features artifact-inspection --test device_artifact_hooks
+cargo clippy -p fandhe-silicon-contract --all-targets --no-default-features --features backend-metal,artifact-inspection,test-support,native-blocking-wait -- -D warnings
+```
+
 ## 段
 
 | 段 | 内容 | Issue | PR |
@@ -181,3 +207,4 @@ crates/core/Cargo.toml:267:required-features = ["artifact-inspection"]
 | 6/8 | metallib から作った部分 Top-k を投入して CPU の参照と比べる試験を `#[ignore]` 付きで足す | #4934 | #8255 |
 | 7/8 | metallib から作った協調行列の GEMM を投入して CPU の参照と比べる試験を `#[ignore]` 付きで足す | #4935 | #8256 |
 | 8/8 | 完了の条件の確かめ | #4936 | 本頁 |
+| TASK-497 の 1/6 | 宣言つきで archive からパイプラインを作る口を足す | #4947 | 本節 |
