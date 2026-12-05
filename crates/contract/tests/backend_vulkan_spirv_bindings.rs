@@ -10,7 +10,8 @@
 
 use fandhe_silicon_contract::backend_vulkan::spirv_operands::{
     BindingOperand, ByteLength, ExtractedOperand, ScalarKind, SpirvExtractError, UnsupportedShape,
-    extract_storage_buffer_bindings, extract_storage_buffer_operands,
+    extract_storage_buffer_bindings, extract_storage_buffer_bindings_for_entry,
+    extract_storage_buffer_operands,
 };
 
 const MAGIC: u32 = 0x0723_0203;
@@ -605,5 +606,218 @@ fn unknown_elements_still_get_the_length_stride_and_constant_checks() {
             new(&module(&at(Buf::f32_fixed(3)))).as_deref(),
             Ok([BindingOperand::Unknown { .. }])
         ));
+    }
+}
+
+const OP_ENTRY_POINT: u16 = 15;
+const EM_VERTEX: u32 = 0;
+const EM_FRAGMENT: u32 = 4;
+const EM_GL_COMPUTE: u32 = 5;
+const V1_3: u32 = 0x0001_0300;
+const V1_4: u32 = 0x0001_0400;
+
+fn module_v(version: u32, insts: &[Inst]) -> Vec<u32> {
+    let mut w = module(insts);
+    w[1] = version;
+    w
+}
+
+/// `OpEntryPoint` を作る。名前は下位のバイトから詰め、NUL 終端と語の詰め物を付ける。
+fn entry(model: u32, func: u32, name: &[u8], interface: &[u32]) -> Inst {
+    let mut bytes = name.to_vec();
+    bytes.push(0);
+    while !bytes.len().is_multiple_of(4) {
+        bytes.push(0);
+    }
+    let mut ops = vec![model, func];
+    ops.extend(
+        bytes
+            .chunks(4)
+            .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])),
+    );
+    ops.extend_from_slice(interface);
+    inst(OP_ENTRY_POINT, &ops)
+}
+
+fn for_entry(w: &[u32], name: &str) -> New {
+    extract_storage_buffer_bindings_for_entry(w, name)
+}
+
+fn int_buf() -> Buf {
+    Buf {
+        elem: Elem::Int(32, true),
+        ..Buf::f32_fixed(8)
+    }
+}
+
+// ART-59
+#[test]
+fn an_entry_point_narrows_the_variables_on_spirv_1_4_and_later() {
+    let x = Buf::f32_runtime().at(0, 0, 10);
+    let y = Buf::f32_runtime().at(0, 1, 20);
+    let z = int_buf().at(0, 0, 30);
+    let mut insts = vec![
+        entry(EM_GL_COMPUTE, 1, b"a", &[x.var_id(), y.var_id()]),
+        entry(EM_GL_COMPUTE, 2, b"b", &[z.var_id()]),
+    ];
+    insts.extend(flat(&[x, y, z]));
+    insts.extend(odd_element(Buf::f32_runtime().at(1, 0, 40), OP_TYPE_BOOL));
+    let w = module_v(V1_4, &insts);
+    assert_eq!(
+        for_entry(&w, "a"),
+        Ok(vec![known_f32(0, 0), known_f32(0, 1)])
+    );
+    let b = for_entry(&w, "b").unwrap();
+    assert_eq!(b.len(), 1);
+    assert!(matches!(
+        b[0],
+        BindingOperand::Known(ExtractedOperand {
+            set: 0,
+            binding: 0,
+            element: ScalarKind::Int { .. },
+            ..
+        })
+    ));
+    // 絞らない関数は同じ（set, binding）で失敗する。
+    assert!(matches!(
+        new(&w),
+        Err(SpirvExtractError::DuplicateBinding { .. })
+    ));
+}
+
+#[test]
+fn an_entry_point_does_not_narrow_before_spirv_1_4() {
+    let x = Buf::f32_runtime().at(0, 0, 10);
+    let y = Buf::f32_runtime().at(0, 1, 20);
+    let mut insts = vec![entry(EM_GL_COMPUTE, 1, b"a", &[x.var_id()])];
+    insts.extend(flat(&[x, y]));
+    let w = module_v(V1_3, &insts);
+    assert_eq!(
+        for_entry(&w, "a"),
+        Ok(vec![known_f32(0, 0), known_f32(0, 1)])
+    );
+    let z = int_buf().at(0, 0, 30);
+    let mut dup = vec![entry(EM_GL_COMPUTE, 1, b"a", &[x.var_id()])];
+    dup.extend(flat(&[x, z]));
+    assert!(matches!(
+        for_entry(&module_v(V1_3, &dup), "a"),
+        Err(SpirvExtractError::DuplicateBinding { set: 0, binding: 0 })
+    ));
+}
+
+// ART-59
+#[test]
+fn an_unknown_or_non_compute_entry_name_is_rejected() {
+    let x = Buf::f32_runtime().at(0, 0, 10);
+    for version in [V1_3, V1_4] {
+        let build = |entries: Vec<Inst>| {
+            let mut insts = entries;
+            insts.extend(flat(&[x]));
+            module_v(version, &insts)
+        };
+        let w = build(vec![entry(EM_GL_COMPUTE, 1, b"a", &[x.var_id()])]);
+        assert_eq!(
+            for_entry(&w, "missing"),
+            Err(SpirvExtractError::EntryPointNotFound)
+        );
+        let w = build(vec![
+            entry(EM_VERTEX, 1, b"a", &[]),
+            entry(EM_FRAGMENT, 2, b"a", &[]),
+        ]);
+        assert_eq!(
+            for_entry(&w, "a"),
+            Err(SpirvExtractError::EntryPointNotFound)
+        );
+        let w = build(vec![
+            entry(EM_GL_COMPUTE, 1, b"a", &[x.var_id()]),
+            entry(EM_GL_COMPUTE, 2, b"a", &[x.var_id()]),
+        ]);
+        assert!(matches!(
+            for_entry(&w, "a"),
+            Err(SpirvExtractError::DuplicateDefinition { .. })
+        ));
+    }
+    let text = SpirvExtractError::EntryPointNotFound.to_string();
+    assert!(!text.is_empty() && text.is_ascii() && !text.contains('\n'));
+    assert!(!text.contains("missing"));
+}
+
+#[test]
+fn entry_names_are_decoded_across_word_boundaries() {
+    let x = Buf::f32_runtime().at(0, 0, 10);
+    for name in ["", "abc", "abcd", "abcdefg", "abcdefgh"] {
+        let mut insts = vec![
+            entry(EM_GL_COMPUTE, 1, name.as_bytes(), &[x.var_id()]),
+            entry(EM_GL_COMPUTE, 2, b"other", &[]),
+        ];
+        insts.extend(flat(&[x]));
+        let w = module_v(V1_4, &insts);
+        assert_eq!(for_entry(&w, name), Ok(vec![known_f32(0, 0)]), "{name:?}");
+    }
+    // 終端の NUL が命令の中に無い。
+    let base = flat(&[x]);
+    let mut insts = vec![inst(OP_ENTRY_POINT, &[EM_GL_COMPUTE, 1, 0x6161_6161])];
+    insts.extend(base.clone());
+    let w = module_v(V1_4, &insts);
+    assert!(matches!(
+        for_entry(&w, "aaaa"),
+        Err(SpirvExtractError::MissingOperands {
+            opcode: OP_ENTRY_POINT,
+            ..
+        })
+    ));
+    // 既存の 2 関数は入口の命令の有無で結果が変わらない。
+    let without = module_v(V1_4, &base);
+    assert_eq!(new(&w), new(&without));
+    assert_eq!(old(&w), old(&without));
+}
+
+#[test]
+fn an_interface_id_that_is_not_a_variable_is_rejected() {
+    let x = Buf::f32_runtime().at(0, 0, 10);
+    for bad in [x.elem_id(), 999] {
+        let mut insts = vec![entry(EM_GL_COMPUTE, 1, b"a", &[x.var_id(), bad])];
+        insts.extend(flat(&[x]));
+        assert_eq!(
+            for_entry(&module_v(V1_4, &insts), "a"),
+            Err(SpirvExtractError::UnknownId { id: bad })
+        );
+    }
+}
+
+#[test]
+fn every_prefix_of_a_module_with_entry_points_is_classified_without_panic() {
+    let x = Buf::f32_runtime().at(0, 0, 10);
+    let y = Buf::f32_fixed(3).at(0, 1, 20);
+    let mut insts = vec![
+        entry(EM_GL_COMPUTE, 1, b"main", &[x.var_id(), y.var_id()]),
+        entry(EM_VERTEX, 2, b"main", &[]),
+    ];
+    insts.extend(flat(&[x, y]));
+    insts.extend(odd_element(Buf::f32_runtime().at(1, 0, 40), OP_TYPE_BOOL));
+    let good = module_v(V1_4, &insts);
+    let check = |w: &[u32]| {
+        if let Ok(v) = for_entry(w, "main") {
+            for pair in v.windows(2) {
+                assert!(pair[0].key() < pair[1].key());
+            }
+        }
+        check_consistent(w);
+    };
+    for n in 0..=good.len() {
+        check(&good[..n]);
+    }
+    let fixed_values = [0, 1, 2, 12, 0x7FFF_FFFF, 0x8000_0000, 0x0001_0000, u32::MAX];
+    for pos in 0..good.len() {
+        let orig = good[pos];
+        let mut values = fixed_values.to_vec();
+        values.push(orig | 0xFFFF_0000);
+        values.push(orig.wrapping_add(0x0001_0000));
+        values.push(orig & 0xFFFF);
+        for v in values {
+            let mut w = good.clone();
+            w[pos] = v;
+            check(&w);
+        }
     }
 }

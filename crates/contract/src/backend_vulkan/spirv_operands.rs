@@ -5,7 +5,8 @@
 //! 入力は信頼しない。範囲外を読まず、panic させず、算術は `checked_*` で行い、確保は読んだ命令の数に比例させる。
 //! 型の解決は固定の段数で行い、再帰しない。
 //! 取り出しの対象外の形は黙って落とさず [`SpirvExtractError::Unsupported`] で返す。
-//! push constant は対象に含めない。モジュール全体の変数が対象で、エントリポイントでの絞り込みはしない。
+//! push constant は対象に含めない。`extract_storage_buffer_operands` と `extract_storage_buffer_bindings` はモジュール全体の変数が対象。
+//! `extract_storage_buffer_bindings_for_entry` は、版 1.4 以上のモジュールで入口の interface に載る変数だけに絞る。
 //! 置き場・ゲートの説明は `docs/vulkan-operand-extraction.md`。
 //! spec との対応は `docs/spec/05-tasks.md` の TASK-98 のポインタのみ。
 //! `extract_storage_buffer_bindings` は、要素が Bool・vector / matrix・struct の変数を `BindingOperand::Unknown` で返す。
@@ -32,12 +33,15 @@ const OP_TYPE_RUNTIME_ARRAY: u16 = 29;
 const OP_TYPE_STRUCT: u16 = 30;
 const OP_TYPE_POINTER: u16 = 32;
 const OP_CONSTANT: u16 = 43;
+const OP_ENTRY_POINT: u16 = 15;
 const OP_VARIABLE: u16 = 59;
 const OP_DECORATE: u16 = 71;
 const OP_MEMBER_DECORATE: u16 = 72;
 const OP_DECORATION_GROUP: u16 = 73;
 const OP_GROUP_DECORATE: u16 = 74;
 const OP_GROUP_MEMBER_DECORATE: u16 = 75;
+
+const EXECUTION_MODEL_GL_COMPUTE: u32 = 5;
 
 const DECORATION_BLOCK: u32 = 2;
 const DECORATION_BUFFER_BLOCK: u32 = 3;
@@ -226,6 +230,8 @@ pub enum SpirvExtractError {
         /// binding の番号。
         binding: u32,
     },
+    /// 指定した名前の `GLCompute` の入口が無い。
+    EntryPointNotFound,
     /// 取り出しの対象外の形。
     Unsupported {
         /// 対象の変数の id。
@@ -274,6 +280,9 @@ impl fmt::Display for SpirvExtractError {
             }
             Self::DuplicateBinding { set, binding } => {
                 write!(f, "duplicate binding (set={set}, binding={binding})")
+            }
+            Self::EntryPointNotFound => {
+                write!(f, "no GLCompute entry point has the requested name")
             }
             Self::Unsupported { id, shape } => {
                 write!(f, "unsupported operand shape (id={id}, shape={shape:?})")
@@ -353,8 +362,17 @@ fn set_once(slot: &mut Option<u32>, id: u32, value: u32) -> Result<(), SpirvExtr
     Ok(())
 }
 
+/// `OpEntryPoint` の命令の位置（語番号）。復号は入口を選ぶときに行う。
+struct RawEntryPoint {
+    offset: usize,
+    ops_start: usize,
+    ops_end: usize,
+}
+
 /// 命令の走査で集めた、変数の解決に要る表。
 struct ParsedModule {
+    version: u32,
+    entry_points: Vec<RawEntryPoint>,
     types: BTreeMap<u32, TypeDef>,
     decos: BTreeMap<u32, Deco>,
     constants: BTreeMap<u32, Constant>,
@@ -404,6 +422,7 @@ fn parse_module(words: &[u32]) -> Result<ParsedModule, SpirvExtractError> {
     // (struct の id, メンバー番号) -> Offset。
     let mut member_offsets: BTreeMap<(u32, u32), u32> = BTreeMap::new();
     let mut variables: Vec<Variable> = Vec::new();
+    let mut entry_points: Vec<RawEntryPoint> = Vec::new();
 
     let mut pos = HEADER_WORDS;
     while pos < words.len() {
@@ -496,6 +515,11 @@ fn parse_module(words: &[u32]) -> Result<ParsedModule, SpirvExtractError> {
                     },
                 );
             }
+            OP_ENTRY_POINT => entry_points.push(RawEntryPoint {
+                offset: pos,
+                ops_start: pos + 1,
+                ops_end: end,
+            }),
             OP_VARIABLE => {
                 let id = o(1)?;
                 claim(&mut defined, id)?;
@@ -538,6 +562,8 @@ fn parse_module(words: &[u32]) -> Result<ParsedModule, SpirvExtractError> {
     }
 
     Ok(ParsedModule {
+        version: words.get(1).copied().unwrap_or(0),
+        entry_points,
         types,
         decos,
         constants,
@@ -588,8 +614,19 @@ pub fn extract_storage_buffer_bindings(
     words: &[u32],
 ) -> Result<Vec<BindingOperand>, SpirvExtractError> {
     let module = parse_module(words)?;
+    collect_bindings(&module, None)
+}
+
+/// `only` が `Some` のとき、その id の変数だけを宣言の順に解決する。
+fn collect_bindings(
+    module: &ParsedModule,
+    only: Option<&BTreeSet<u32>>,
+) -> Result<Vec<BindingOperand>, SpirvExtractError> {
     let mut out: Vec<BindingOperand> = Vec::new();
     for var in &module.variables {
+        if only.is_some_and(|set| !set.contains(&var.id)) {
+            continue;
+        }
         if let Some(b) = module.resolve(var, false)? {
             out.push(b);
         }
@@ -604,6 +641,96 @@ pub fn extract_storage_buffer_bindings(
         }
     }
     Ok(out)
+}
+
+/// 復号した `OpEntryPoint`。
+struct EntryPoint<'a> {
+    model: u32,
+    function: u32,
+    name: Vec<u8>,
+    interface: &'a [u32],
+}
+
+/// `OpEntryPoint` を復号する。名前の終端 NUL は命令の語の中だけで探す。
+fn decode_entry_point<'a>(
+    words: &'a [u32],
+    raw: &RawEntryPoint,
+) -> Result<EntryPoint<'a>, SpirvExtractError> {
+    let missing = SpirvExtractError::MissingOperands {
+        offset: raw.offset,
+        opcode: OP_ENTRY_POINT,
+    };
+    let ops = words.get(raw.ops_start..raw.ops_end).unwrap_or(&[]);
+    let model = *ops.first().ok_or(missing.clone())?;
+    let function = *ops.get(1).ok_or(missing.clone())?;
+    let mut name: Vec<u8> = Vec::new();
+    let mut idx = 2;
+    loop {
+        let word = *ops.get(idx).ok_or(missing.clone())?;
+        idx += 1;
+        let mut terminated = false;
+        for byte in word.to_le_bytes() {
+            if byte == 0 {
+                terminated = true;
+                break;
+            }
+            name.push(byte);
+        }
+        if terminated {
+            break;
+        }
+    }
+    Ok(EntryPoint {
+        model,
+        function,
+        name,
+        interface: ops.get(idx..).unwrap_or(&[]),
+    })
+}
+
+/// SPIR-V のモジュールから、名前で選んだ `GLCompute` の入口に絞って storage buffer の宣言を取り出す。
+///
+/// - 入口: 全ての `OpEntryPoint` を復号し、execution model が `GLCompute` で名前（NUL 終端・バイト比較）が
+///   `entry_point` と一致するものを選ぶ。無ければ [`SpirvExtractError::EntryPointNotFound`]、
+///   2 つ以上なら `DuplicateDefinition`。終端が命令の中に無ければ `MissingOperands`。
+/// - 版 1.4 以上（ヘッダーの版の語の major・minor）: 入口の interface の id に載る変数だけを対象にする。
+///   interface の id が `OpVariable` でなければ `UnknownId`。
+/// - 版 1.4 より前: 絞らず [`extract_storage_buffer_bindings`] と同じくモジュール全体を対象にする。
+/// - 戻り値とそのほかのエラーは [`extract_storage_buffer_bindings`] と同じ。
+pub fn extract_storage_buffer_bindings_for_entry(
+    words: &[u32],
+    entry_point: &str,
+) -> Result<Vec<BindingOperand>, SpirvExtractError> {
+    let module = parse_module(words)?;
+    let mut decoded = Vec::with_capacity(module.entry_points.len());
+    for raw in &module.entry_points {
+        decoded.push(decode_entry_point(words, raw)?);
+    }
+    let mut selected = decoded
+        .iter()
+        .filter(|e| e.model == EXECUTION_MODEL_GL_COMPUTE && e.name == entry_point.as_bytes());
+    let entry = selected
+        .next()
+        .ok_or(SpirvExtractError::EntryPointNotFound)?;
+    if let Some(second) = selected.next() {
+        return Err(SpirvExtractError::DuplicateDefinition {
+            id: second.function,
+        });
+    }
+    let major = (module.version >> 16) & 0xFF;
+    let minor = (module.version >> 8) & 0xFF;
+    if (major, minor) < (1, 4) {
+        return collect_bindings(&module, None);
+    }
+    let variable_ids: BTreeSet<u32> = module.variables.iter().map(|v| v.id).collect();
+    let mut ids: BTreeSet<u32> = BTreeSet::new();
+    for &id in entry.interface {
+        if !variable_ids.contains(&id) {
+            return Err(SpirvExtractError::UnknownId { id });
+        }
+        ids.insert(id);
+    }
+    collect_bindings(&module, Some(&ids))
 }
 
 fn lookup(types: &BTreeMap<u32, TypeDef>, id: u32) -> Result<&TypeDef, SpirvExtractError> {
