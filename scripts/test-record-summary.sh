@@ -2,7 +2,7 @@
 # record-summary.sh と、verify.sh の「試験の記録から集計を出す」部分の回帰テスト（spec TASK-23 のポインタ）。
 # 一時ディレクトリの合成の部品（ダミー値）で、終了コード・標準出力の完全一致・標準エラーの文言・違反の件数・
 # 入力の値の秘匿・入力を変更しないことを確かめる。verify.sh の関数は source して、偽の cargo で確かめる。
-# 呼び出し元: `make test-record-summary`（直接実行も可。CI の `deny` ジョブと、macOS の `test-hooks` ジョブ〔標準の bash 3.2〕が呼ぶ）。
+# 呼び出し元: `make test-record-summary`（直接実行も可。CI の `test-hooks` ジョブ〔ubuntu-latest〕と、`test-hooks-macos` ジョブ〔標準の bash 3.2〕が呼ぶ）。
 #
 # 判定は「終了コード + 標準出力 + 標準エラーの部分一致 + FAILED の件数」で行う。終了コードだけでは
 # 別の理由で落ちても気付けず、検査が素通りする退行（fail-open）を見逃すため。

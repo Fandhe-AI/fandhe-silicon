@@ -116,10 +116,10 @@ test-public-api-webgpu-check: ## public-api-webgpu-check の回帰テスト（�
 test-public-name-check: ## public-name-check の回帰テスト（ダミーの語の一覧の合成 JSON・合成ソースと、一時 workspace の実物の rustdoc の JSON。bash + python3 + cargo + git・ネットワーク不要・リポジトリのファイルは変更しない・CI の deny ジョブも実行する）。直接: scripts/test-public-name-check.sh
 	@scripts/test-public-name-check.sh
 
-test-public-api-diff: ## public-api-diff の回帰テスト（合成 JSON だけ。bash + python3・cargo もネットワークも不要・リポジトリのファイルは変更しない・CI の deny ジョブも実行する）。本体は比べる JSON の引数が要るため make ターゲットを持たない。直接: scripts/test-public-api-diff.sh / scripts/public-api-diff.sh <基準> <新>
+test-public-api-diff: ## public-api-diff の回帰テスト（合成 JSON だけ。bash + python3・cargo もネットワークも不要・リポジトリのファイルは変更しない・CI の test-hooks ジョブも実行する）。本体は比べる JSON の引数が要るため make ターゲットを持たない。直接: scripts/test-public-api-diff.sh / scripts/public-api-diff.sh <基準> <新>
 	@scripts/test-public-api-diff.sh
 
-test-rerun-compare: ## rerun-compare の回帰テスト（合成の記録の部品だけ。bash + python3・cargo もネットワークも不要・リポジトリのファイルは変更しない・CI の deny ジョブも実行する）。本体は比べる記録のディレクトリの引数が要るため make ターゲットを持たない。直接: scripts/test-rerun-compare.sh / scripts/rerun-compare.sh <前の記録> <新しい記録>
+test-rerun-compare: ## rerun-compare の回帰テスト（合成の記録の部品だけ。bash + python3・cargo もネットワークも不要・リポジトリのファイルは変更しない・CI の test-hooks ジョブも実行する）。本体は比べる記録のディレクトリの引数が要るため make ターゲットを持たない。直接: scripts/test-rerun-compare.sh / scripts/rerun-compare.sh <前の記録> <新しい記録>
 	@scripts/test-rerun-compare.sh
 
 test-public-api-check: ## public-api-check の回帰テスト（合成 JSON と、実行時に作る一時 workspace の実物の rustdoc の JSON。bash + python3 + cargo + git・ネットワーク不要・リポジトリのファイルは変更しない・CI の deny ジョブも実行する）。直接: scripts/test-public-api-check.sh

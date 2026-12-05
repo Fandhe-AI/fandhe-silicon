@@ -2,7 +2,7 @@
 # public-api-diff.sh の回帰テスト（spec TASK-17 のポインタ。親 Issue #65 の 1/5）。
 # 一時ディレクトリの合成 rustdoc JSON（ダミーの名前）を 2 本渡し、終了コード・標準出力・標準エラーの文言を
 # 確かめる。cargo もネットワークも `docs/spec` の取得も使わず、リポジトリのファイルを変更しない。
-# 呼び出し元: `make test-public-api-diff`（直接実行も可。CI の `deny` ジョブも呼ぶ）。
+# 呼び出し元: `make test-public-api-diff`（直接実行も可。CI の `test-hooks` ジョブも呼ぶ）。
 # 前提: python3（無ければ失敗にし、skip しない）。
 #
 # 判定は「終了コード + 標準出力 + 標準エラーの部分一致」で行う。終了コードだけでは別の理由で落ちても

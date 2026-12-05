@@ -2,7 +2,7 @@
 # 流し直しの照合（spec TASK-29 のポインタ。親 Issue #135 の 5/8）で、前の記録と新しい記録を比べる。
 # 記録 = 試験の枠が書き出す部品のディレクトリ（`<試験の ID>.<組み合わせの名前>.json`。
 # crates/core/src/rerun/run.rs の `export_outcomes` と crates/core/src/test_frame の `export_parts` が作る）。
-# 呼び出し元: 手元の直接実行と、回帰テスト `scripts/test-rerun-compare.sh`（`make test-rerun-compare`。CI の `deny` ジョブも呼ぶ）。
+# 呼び出し元: 手元の直接実行と、回帰テスト `scripts/test-rerun-compare.sh`（`make test-rerun-compare`。CI の `test-hooks` ジョブも呼ぶ）。
 # make ターゲットは持たない: 比べる記録のパスの引数が要るため。既定の入力を持たせると、
 # 実物を比べたと誤解させる（scripts/perf-record-check.sh・scripts/public-api-diff.sh と同じ扱い）。
 # `measure-perf` の run ごとの記録（scripts/perf-record-check.sh の対象）は扱わない。役割を重ねない。
