@@ -41,13 +41,24 @@ device の要る試験（`device`）。device の部分は別のスレッドで�
 | feature | `backend-cuda`・`native-blocking-wait`・`test-support` |
 | `#[ignore]` | `requires a CUDA device` |
 
+## 試験（2/2）
+
+同じファイルの `device` の module に、`#[ignore = "requires a CUDA device"]` 付きの 4 本を足す。どれも `m=1`・`n=2`・`k=2` の GEMM の宣言を元にし、包み越しと包まない queue の `dispatch_checked` の戻りが全文で等しく、包みの数が 0 のままであることを確かめる。最後に有効な呼び出しを 1 回通して数が 1 になることを確かめ、`submit` して `wait_blocking`（10 秒まで）で待つ。
+
+| 試験 | 違反の入力 | 照らす値（`InvalidArgument` の全文）・出力の行 |
+| ---- | ---------- | ---------------------------------------------- |
+| `c5_rejects_an_offset_that_is_not_a_multiple_of_the_declared_alignment` | slot 0 の宣言の `alignment` を 16、束縛の `offset` を 4（バッファは 64 バイト） | `C5: slot 0: offset (4) is not a multiple of alignment (16)`・`dispatch-checked op=c5 code=C5 dispatch_ex_calls=0` |
+| `c6_rejects_a_constant_whose_length_differs_from_the_declaration` | slot 3 の定数を 8 バイトと 16 バイト（別々の呼び出し） | `C6: slot 3: constant byte length (8) differs from expected bytes (12)`・`C6: slot 3: constant byte length (16) differs from expected bytes (12)`・`dispatch-checked op=c6 code=C6 dispatch_ex_calls=0` |
+| `c7_rejects_undeclared_and_repeated_slots` | 宣言に無い slot 5 の束縛・slot 0 の束縛の重ね・宣言に無い slot 6 の定数・slot 3 の定数の重ね | `C7: slot 5: binding slot is not declared`・`C7: slot 0: binding slot is passed more than once`・`C7: slot 6: constant slot is not declared`・`C7: slot 3: constant slot is passed more than once`・`dispatch-checked op=c7 code=C7 dispatch_ex_calls=0` |
+| `c8_rejects_a_required_size_that_overflows_u64` | slot 0 の shape を `[u64::MAX, 2]`（`F32`） | `C8: slot 0: required byte size overflows u64`・`dispatch-checked op=c8-overflow code=C8 dispatch_ex_calls=0` |
+
 ## 確かめ方
 
 ```bash
 cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait,test-support --lib cuda_dispatch_checked_device_tests
 ```
 
-2 件が通り、1 件が `ignored` と数えられる。
+2 件が通り、5 件が `ignored` と数えられる。
 
 ## 段
 
