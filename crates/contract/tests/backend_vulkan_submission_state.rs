@@ -116,5 +116,8 @@ fn a_timeout_keeps_the_freed_source_of_a_gated_copy_held() {
             Err(ContractError::Timeout)
         );
         assert_eq!(memory.pending_release_count(), Some(1));
+        // 門を開けて投入を終わらせ、`Drop` が止まったフェンスを待たないようにする。
+        assert_eq!(hooks(d).open_gate(), Ok(()));
+        assert_eq!(d.queue().wait_blocking(token, None), Ok(()));
     });
 }

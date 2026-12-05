@@ -298,6 +298,10 @@ name = "backend_vulkan_poll"
 required-features = ["backend-vulkan", "fault-injection"]
 
 [[test]]
+name = "backend_vulkan_submission_state"
+required-features = ["backend-vulkan", "fault-injection", "native-blocking-wait"]
+
+[[test]]
 name = "backend_vulkan_wait_blocking"
 required-features = ["backend-vulkan", "fault-injection", "native-blocking-wait"]
 
