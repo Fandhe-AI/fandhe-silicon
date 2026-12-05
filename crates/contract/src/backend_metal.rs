@@ -14540,8 +14540,6 @@ mod imp {
 
         const LEN: u64 = 64;
         const RECLAIM_LIMIT: Duration = Duration::from_secs(5);
-        /// 門を開けてから、模擬のロストの後の回収を待つ間の 1 回の眠り。
-        const SETTLE: Duration = Duration::from_millis(250);
 
         fn new_device() -> MetalDevice {
             let device = MTLCreateSystemDefaultDevice().expect("default device");
@@ -14606,7 +14604,8 @@ mod imp {
             let (token, _dst) = gated_copy_and_free_source(&device);
             assert_eq!(device.pending_release_count(), Some(1));
             lose(&device);
-            std::thread::sleep(SETTLE);
+            // 門は `GATE_EXPIRY` で開くので、閉じている間に照らし終えたことを経過で確かめる（眠らない）。
+            assert!(started.elapsed() < GATE_EXPIRY / 2);
             assert_eq!(device.poll(token), CompletionState::Lost);
             // 門が閉じている間は投入が終わっていないので、回収されない。
             assert_eq!(device.pending_release_count(), Some(1));
@@ -14627,7 +14626,7 @@ mod imp {
             let (token, _dst) = gated_copy_and_free_source(&device);
             assert_eq!(device.pending_release_count(), Some(1));
             lose(&device);
-            std::thread::sleep(SETTLE);
+            assert!(started.elapsed() < GATE_EXPIRY / 2);
             assert_eq!(device.poll_ex(token), CompletionStateEx::Lost);
             assert_eq!(device.pending_release_count(), Some(1));
             assert!(started.elapsed() < GATE_EXPIRY / 2);
