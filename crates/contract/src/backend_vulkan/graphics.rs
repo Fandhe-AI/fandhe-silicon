@@ -2301,4 +2301,97 @@ mod device_tests {
         drop(device);
         assert_eq!(probe.take_calls(), numbered(&RELEASE, 2));
     }
+
+    /// 作る大きさ（幅, 高さ）。いずれも最小の保証の 4096 以下。
+    const SIZES: [(u32, u32); 4] = [(1, 1), (640, 480), (1920, 1080), (4096, 4096)];
+
+    /// 控えの 1 件目の image の要る大きさ。無ければ `none`。
+    fn required_size(device: &VulkanDevice) -> String {
+        device
+            .graphics
+            .probe
+            .made()
+            .first()
+            .map_or_else(|| "none".to_owned(), |m| m.requirements.size.to_string())
+    }
+
+    /// 控えの 1 件目が `Rgba8Unorm` の幅 × 高さの image で、要る大きさが `bytes` 以上であることを照らす。
+    fn check_size(device: &VulkanDevice, width: u32, height: u32, bytes: u64) {
+        let made = device.graphics.probe.made();
+        assert_eq!(made.len(), 1);
+        let first = &made[0];
+        assert!(first.spec.format == vk::Format::R8G8B8A8_UNORM);
+        assert_eq!((first.spec.width, first.spec.height), (width, height));
+        assert!(
+            first.requirements.size >= bytes,
+            "required size {}",
+            first.requirements.size
+        );
+    }
+
+    /// 1280 × 720 以外の大きさでも、作った image の要る大きさは幅 × 高さ × 4 バイト以上で、確保の大きさと等しい。
+    // TEX-38
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn targets_of_other_sizes_are_created_with_the_bytes_of_their_image() {
+        let device = open();
+        for (width, height) in SIZES {
+            assert!(
+                width <= device.limits.max_texture_size && height <= device.limits.max_texture_size
+            );
+            device.graphics.probe.restart(None);
+            let target = device
+                .create_offscreen_target(width, height, PixelFormat::Rgba8Unorm)
+                .expect("create");
+            let bytes = u64::from(width) * u64::from(height) * 4;
+            assert_eq!(offscreen_target_bytes(width, height, 4), Ok(bytes));
+            check_size(&device, width, height, bytes);
+            let allocation = device.graphics.probe.made()[0]
+                .allocation
+                .expect("allocation");
+            assert_eq!(
+                allocation.0,
+                device.graphics.probe.made()[0].requirements.size
+            );
+            println!(
+                "target_size: {width}x{height} bytes={bytes} required_size={}",
+                required_size(&device)
+            );
+            device.destroy_offscreen_target(target);
+            assert_eq!(target_count(&device), 0);
+        }
+    }
+
+    /// 上限ちょうどの大きさは、作れるか、上限の検査で拒まれるか、確保できずに要る大きさを返すかのどれかで、表には残らない。
+    // TEX-38
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn a_target_at_the_size_limit_is_created_or_reports_its_exact_cause() {
+        let device = open();
+        let max = device.limits.max_texture_size;
+        let bytes = offscreen_target_bytes(max, max, 4).expect("bytes");
+        device.graphics.probe.restart(None);
+        let outcome = match device.create_offscreen_target(max, max, PixelFormat::Rgba8Unorm) {
+            Ok(target) => {
+                check_size(&device, max, max, bytes);
+                device.destroy_offscreen_target(target);
+                "created"
+            }
+            Err(ContractError::InvalidArgument(_)) => {
+                let calls = device.graphics.probe.take_calls();
+                assert!(calls.iter().all(|call| !call.starts_with("image")));
+                "invalid_argument"
+            }
+            Err(ContractError::AllocationFailed { requested_bytes }) => {
+                assert_eq!(requested_bytes, bytes);
+                "failed"
+            }
+            Err(other) => panic!("{other:?}"),
+        };
+        assert_eq!(target_count(&device), 0);
+        println!(
+            "target_size_limit: {outcome} {max}x{max} Rgba8Unorm required_size={}",
+            required_size(&device)
+        );
+    }
 }
