@@ -100,7 +100,7 @@ device に触らない試験:
 4. 1 回の `submit` で投入し、`wait_blocking` で、全段の合計 10 秒を上限に待ち、`poll` が `Complete` であることを確かめる
 5. 段の出力をすべて `download_blocking` で読む（段の間では読まない）
 
-Metal の試験は、`metal_flow_device_tests`・`metal_batch_topk_device_tests` の device の部分が `MetalDeviceProvider` とカーネルの供給を渡して、この本体で流す。
+Metal の試験は、`metal_flow_device_tests`・`metal_batch_topk_device_tests` の device の部分が `MetalDeviceProvider` とカーネルの供給を渡して、この本体で流す。CUDA の試験は、`cuda_cudac_flow_device_tests`（[cuda-cudac-flow](cuda-cudac-flow.md)）の device の部分が `CudaDeviceProvider` と CUDA C のカーネルを渡して、同じ本体で流す。
 
 待ちの失敗（時間切れを含む）では、投入が終わる前に `free` を呼ぶことがある。本体は投入の終わりを待ち直さず、使っている投入が終わるまで解放を保留する背後実装の `free` の動きに頼る。Metal の背後実装は使っている投入の組（`in_flight`）、CUDA の背後実装は最後に使った投入の通し番号（`last_submission`。dispatch が束縛したバッファにも付く）を照らし、終わっていなければ解放の保留の一覧に置く。
 
@@ -175,6 +175,13 @@ cargo clippy -p fandhe-silicon-contract --target aarch64-apple-darwin \
   --features backend-metal,native-blocking-wait,test-support --lib --tests -- -D warnings
 ```
 
+CUDA の feature だけでも、共通の本体と共通の部品の試験が流れる:
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait,test-support \
+  --lib -- dispatch_call_probe dispatch_flow cuda_cudac_flow_device_tests::pure_tests
+```
+
 ## 段の表
 
 | 段 | 内容 | 所在 |
@@ -183,3 +190,4 @@ cargo clippy -p fandhe-silicon-contract --target aarch64-apple-darwin \
 | 2 つのフローの共通の本体 | 背後実装の選択とカーネルの供給を受ける本体と、device に触らない試験 | 上の「2 つのフローの共通の本体」 |
 | Metal の試験の載せ替え | `metal_flow_device_tests`・`metal_batch_topk_device_tests` の device の部分を共通の本体で流す | 同上と「device の要る試験」 |
 | 2 つのフローの共通の入力・参照・判定 | Metal の 2 つのファイルの純粋な部品を 1 つの module に移す | 上の「2 つのフローの共通の入力・参照・判定」 |
+| CUDA の試験の載せ替え | `cuda_cudac_flow_device_tests` の device の部分を共通の本体と共通の判定で流す | 上の「2 つのフローの共通の本体」と [cuda-cudac-flow](cuda-cudac-flow.md) |

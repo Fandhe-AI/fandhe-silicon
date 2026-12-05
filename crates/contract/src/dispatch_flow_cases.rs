@@ -517,6 +517,16 @@ mod pure_tests {
         assert_eq!(a, b);
         assert_eq!(a.queries.len(), 4);
         assert_eq!(a.docs.len(), 6);
+        // 1 本の流れの先頭からクエリ、続けて文書。
+        let mut rng = SplitMix64::new(INPUT_SEED);
+        for v in a.queries.iter().chain(&a.docs) {
+            assert_eq!(v.to_bits(), rng.next_signed_unit_f32().to_bits());
+        }
+        let small = generate_inputs(SMALL, INPUT_SEED).expect("small");
+        assert_eq!(
+            (small.queries.len(), small.docs.len()),
+            (64 * 128, 20_000 * 128)
+        );
         let c = generate_inputs(tiny(), INPUT_SEED ^ 1).expect("c");
         assert_ne!(a, c);
         assert!(
@@ -548,6 +558,19 @@ mod pure_tests {
         let (vals, idx) = padded(&[(1.0, 7), (3.0, 9), (3.0, 2), (2.0, 4), (3.0, 5)], 3);
         let rows = merge_candidates(&vals, &idx, 1, 3).expect("merge");
         assert_eq!(pairs(&rows[0]), vec![(2, 3.0), (5, 3.0), (9, 3.0)]);
+    }
+
+    #[test]
+    fn merge_ranks_signed_zeros_by_total_order() {
+        let (vals, idx) = padded(&[(0.0, 7), (-0.0, 1), (0.0, 3)], 2);
+        let rows = merge_candidates(&vals, &idx, 1, 2).expect("merge");
+        assert_eq!(
+            rows[0]
+                .iter()
+                .map(|e| (e.slot(), e.score_bits()))
+                .collect::<Vec<_>>(),
+            vec![(3, 0.0f32.to_bits()), (7, 0.0f32.to_bits())]
+        );
     }
 
     #[test]
@@ -654,6 +677,8 @@ mod pure_tests {
         assert_eq!(l.constants[0].0, 3);
         assert_eq!(l.constants[0].1.len(), 8);
         assert_eq!(words(&l.constants[0].1), vec![100_000, 10]);
+        let small = topk_launch(SMALL, TOP_K).expect("small");
+        assert_eq!(words(&small.constants[0].1), vec![20_000, 10]);
     }
 
     #[test]
@@ -693,6 +718,7 @@ mod pure_tests {
         assert_eq!(scale.score_len(), Ok(6));
         assert_eq!(scale.candidate_len(4), Ok(2 * 256 * 4));
         assert_eq!(SMALL.label(), "20000:128:64");
+        assert_eq!(LARGE.label(), "100000:128:64");
     }
 
     #[test]
@@ -810,14 +836,10 @@ mod pure_tests {
 
     #[test]
     fn output_lines_hash_the_little_endian_words() {
+        let words = [1.0f32, -0.0].map(f32::to_bits);
         assert_eq!(
-            output_line("flow=a stage=x", [0x0403_0201u32, 5].into_iter()),
-            format!(
-                "output flow=a stage=x len=2 bytes=8 sha256={}",
-                sha256_bytes(&[1, 2, 3, 4, 5, 0, 0, 0])
-                    .map(|b| format!("{b:02x}"))
-                    .concat()
-            )
+            output_line("flow=a shape=odd37x41x53 stage=gemm", words.into_iter()),
+            "output flow=a shape=odd37x41x53 stage=gemm len=2 bytes=8 sha256=0cd40d287b3669a987311a242f957a55c86c626a988a6f0136e0b627684c9fdb"
         );
     }
 

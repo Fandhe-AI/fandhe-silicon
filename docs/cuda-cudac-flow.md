@@ -15,24 +15,19 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | dispatch の記録と投入 | [cuda-dispatch-record](cuda-dispatch-record.md) | 同左 |
 | GEMM の入力と参照 | [gemm-test-inputs](gemm-test-inputs.md) | 同左 |
 | 試験 | `crates/contract/src/cuda_cudac_flow_device_tests.rs`（契約の crate の単体試験のビルドの中の module） | 下の「試験（1/2）」 |
+| 確保から解放までの本体と、入力・CPU の参照・判定 | `crates/contract/src/dispatch_flow.rs`・`crates/contract/src/dispatch_flow_cases.rs` | [metal-dispatch-bindings](metal-dispatch-bindings.md) の「2 つのフローの共通の本体」「2 つのフローの共通の入力・参照・判定」 |
 
 ## 試験（1/2）
 
-module は `crates/contract/src/lib.rs` で、単体試験のビルドの `backend-cuda`・`native-blocking-wait`・`test-support` の feature の組で有効になる。カーネルは module の中の CUDA C の文字列の定数 5 つ（入口 `gemm_tiled`・`ew_add_f32`・`ew_relu_f32`・`batch_scores`・`batch_topk_partial`。どれもヘッダを読まない）。
+module は `crates/contract/src/lib.rs` で、単体試験のビルドの `backend-cuda`・`native-blocking-wait`・`test-support` の feature の組で有効になる。カーネルは module の中の CUDA C の文字列の定数 5 つ（入口 `gemm_tiled`・`ew_add_f32`・`ew_relu_f32`・`batch_scores`・`batch_topk_partial`。どれもヘッダを読まない）。このファイルが持つのは、背後実装の選択（`CudaDeviceProvider`）・カーネル・GEMM と要素ごとの演算の起動の形で、ほかは Metal の試験と同じ module を使う（TASK-433 のポインタ）。
 
 device に触らない試験（`pure_tests`）:
 
 | 試験 | 照らす値 |
 | ---- | -------- |
-| `flow_rows_have_their_input_and_addend_lengths` | GEMM の 3 つの形状（37×41×53・512³・2048³）の入力の長さと、加算の第 2 項の長さ・先頭の値・再現性 |
-| `gemm_launch_covers_columns_and_rows_with_16x16_blocks` | GEMM の block は 16×16×1 で、block の数は列と行を覆う最小の数（37×41 は `[3, 3, 1]`・512² は `[32, 32, 1]`・2048² は `[128, 128, 1]`）。`u32` に収まらない大きさは `SizeOverflow` |
-| `elementwise_launch_uses_256_threads_and_rejects_zero` | 加算と Relu の block は 256 スレッドで、長さ 1517 は `[6, 1, 1]`。長さ 0 は `LengthMismatch`、`u32` に収まらない長さは `SizeOverflow` |
-| `batch_launch_shapes_and_scale_checks` | 積和の block は 16×16×1 で、文書 20000・クエリ 64 は `[1250, 4, 1]`、文書 100000 は `[6250, 4, 1]`。部分 Top-k はクエリ 1 本に 256 スレッドの block 1 つ。`k` が 0 または 16 を超えると `InvalidK`、次元の 0 は `EmptyScale` |
-| `each_dispatch_takes_one_constant_of_packed_u32` | 1 回の dispatch の定数は 1 個で、`u32` を並べたバイト列（GEMM は `m`・`n`・`k` の 12 バイト、積和は文書の数・次元・クエリの数、部分 Top-k は文書の数・`k`） |
-| `flow_reference_is_ascending_mul_add_then_add_then_relu` | GEMM の参照は `k` の昇順の `mul_add`、加算は和、Relu は正の値をそのまま・それ以外（NaN・`-0.0` を含む）を `+0.0` にする。長さが合わなければ `LengthMismatch` |
-| `scores_reference_and_inputs_are_deterministic` | 積和の参照は次元の昇順の `mul_add` で、クエリと文書の入力は同じ seed から同じ値になる。長さが合わなければ `LengthMismatch` |
-| `merge_candidates_drops_sentinels_and_orders_by_total_order_then_index` | 部分 Top-k の候補の併合は、有限でない得点と番号 `0xffffffff` の枠を外し、全順序の降順・同点は番号の昇順に `k` 件を返す。長さが合わなければ `LengthMismatch` |
-| `byte_conversions_and_the_output_line` | f32 と u32 のバイト列の変換はビット列を保ち、4 の倍数でない長さは `InvalidBytes`。出力の行は `output <タグ> len=<要素数> bytes=<バイト数> sha256=<64 桁>` で、バイト列は要素ごとの little endian の 4 バイト |
+| `flow_rows_have_their_input_lengths` | GEMM の 3 つの形状（37×41×53・512³・2048³）の入力の長さ |
+| `gemm_launch_covers_columns_and_rows_with_16x16_blocks` | GEMM の block は 16×16×1 で、block の数は列と行を覆う最小の数（37×41 は `[3, 3, 1]`・512² は `[32, 32, 1]`・2048² は `[128, 128, 1]`）。配置は slot 0〜3 で、slot 3 の定数 1 個が `m`・`n`・`k` の 12 バイト。添字の積が `u32` に収まらない大きさは `SizeOverflow` |
+| `elementwise_launch_uses_256_threads_and_rejects_zero` | 加算と Relu の block は 256 スレッドで、長さ 1517 は `[6, 1, 1]`。定数は束縛の直後の slot（加算は 3、Relu は 2）に要素数の 1 個。長さ 0 は `LengthMismatch`、`u32` に収まらない長さは `SizeOverflow` |
 | `kernel_sources_declare_their_entries_without_headers` | 5 つのソースはそれぞれ自分の入口の `extern "C" __global__ void` の宣言を 1 つ持ち、`#include` を持たない |
 
 device の要る試験（`device`）。どれも入力と CPU の参照を作ってから、device の部分を別のスレッドで流して 60 秒で打ち切り、1 回の投入の完了を 10 秒まで待つ。試験の枠（`judge_and_export`）で判定し、ラベルが OK でなければ失敗にする:
@@ -54,11 +49,13 @@ device の要る試験（`device`）。どれも入力と CPU の参照を作っ
 cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait,test-support --lib cuda_cudac_flow_device_tests
 ```
 
-10 件が通り、5 件が `ignored` と数えられる。
+4 件が通り、5 件が `ignored` と数えられる。加算の第 2 項・CPU の参照・積和と部分 Top-k の起動の形・候補の併合・出力の行の試験は `dispatch_flow_cases` にある（`--lib dispatch_flow` で流れる）。
 
 ## 完了の条件の確かめ（2/2）
 
 記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-525。ポインタのみ）。
+
+この節の表と出力は、試験を共通の本体（TASK-433）へ載せ替える前の版の記録で、今は無い試験の名前と件数を含む。今の試験の名前と件数は「試験（1/2）」にある。
 
 時点のコミット: `858674c5`。`docs/spec` の gitlink は `ac56f928301ffca0c15d857b56302916a3cce0fb`。
 
@@ -179,3 +176,4 @@ $ gh run view 44949760398 --job 136984874107 --log | grep -oE 'test cuda_cudac_f
 | -- | ---- | ----- |
 | 1/2 | CUDA C の入力のフローの device の要る試験を ignore 付きで足す | #5007 |
 | 2/2 | 完了の条件の確かめ | #5008 |
+| 共通の本体への載せ替え（TASK-433） | 確保から解放まで・入力・CPU の参照・判定を、Metal の試験と同じ module で流す | #4777 |

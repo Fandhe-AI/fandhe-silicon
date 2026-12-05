@@ -48,20 +48,24 @@ pub mod cpu_ops;
 // フローの試験が device に届けた確保・dispatch の記録・投入を控えて期待と照らす試験用の部品（TASK-433 のポインタ）。
 #[cfg(all(
     test,
-    feature = "backend-metal",
+    any(feature = "backend-metal", feature = "backend-cuda"),
     feature = "test-support",
     not(target_arch = "wasm32")
 ))]
 mod dispatch_call_probe;
 
 // 2 つのフローの試験が背後実装をまたいで使う入力・CPU の参照・起動の形・判定（TASK-433 のポインタ）。
-#[cfg(all(test, feature = "backend-metal", feature = "test-support"))]
+#[cfg(all(
+    test,
+    any(feature = "backend-metal", feature = "backend-cuda"),
+    feature = "test-support"
+))]
 mod dispatch_flow_cases;
 
 // 2 つのフローを、背後実装の選択とカーネルの供給だけを受けて流す試験用の本体（TASK-433 のポインタ）。
 #[cfg(all(
     test,
-    feature = "backend-metal",
+    any(feature = "backend-metal", feature = "backend-cuda"),
     feature = "native-blocking-wait",
     feature = "test-support",
     not(target_arch = "wasm32")

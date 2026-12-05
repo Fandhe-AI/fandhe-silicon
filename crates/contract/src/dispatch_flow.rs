@@ -96,6 +96,9 @@ pub(crate) fn error_kind(e: &ContractError) -> &'static str {
         ContractError::ArtifactRejected { kind, .. } => match *kind {
             "msl" => "artifact-rejected-msl",
             "compute-pipeline" => "artifact-rejected-pipeline",
+            "cuda-c" => "artifact-rejected-cuda-c",
+            "module" => "artifact-rejected-module",
+            "function" => "artifact-rejected-function",
             _ => "artifact-rejected",
         },
         ContractError::ValidationFailed(_) => "validation-failed",
@@ -743,6 +746,13 @@ mod pure_tests {
             Verdict::Match
         );
         assert_eq!(state.counts(), (0, 2, 1));
+    }
+
+    #[test]
+    fn downloaded_words_keep_their_bits() {
+        let bits = [1.5f32, -0.0, f32::NAN, f32::INFINITY].map(f32::to_bits);
+        let back = to_f32(&bits.map(u32::to_ne_bytes));
+        assert_eq!(back.iter().map(|v| v.to_bits()).collect::<Vec<_>>(), bits);
     }
 
     #[test]
