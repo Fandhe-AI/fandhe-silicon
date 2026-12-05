@@ -286,6 +286,10 @@ name = "backend_vulkan_offscreen_target"
 required-features = ["backend-vulkan", "graphics"]
 
 [[test]]
+name = "backend_vulkan_offscreen_checks"
+required-features = ["backend-vulkan", "graphics"]
+
+[[test]]
 name = "backend_vulkan_transfer"
 required-features = ["backend-vulkan", "native-blocking-wait"]
 
