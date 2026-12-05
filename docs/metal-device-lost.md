@@ -173,6 +173,7 @@ grep -n 'fn gpu_timing_is_unavailable_after_the_simulated_loss' crates/contract/
 | 試験 | 照らす値 |
 | ---- | -------- |
 | `poll_reclaims_the_backlog_after_the_loss_and_still_returns_lost` | 門を仕込んだコピーの投入が読むバッファを `free` すると `pending_release_count` が `Some(1)`。模擬のロストの後、ロストの前の印の `poll` は `Lost` で、門が閉じている間は `Some(1)` のまま。`open_gate` の後、同じ印の `poll` をくり返すと `Some(0)` になり、どの `poll` も `Lost`。経過は門の上限の半分より短い |
+| `a_buffer_freed_after_the_loss_stays_held_until_the_gated_copy_completes` | 門を仕込んだコピーを投入し、模擬のロストの後に元を `free` する（ロストの前のハンドルでも `free` できる）と `pending_release_count` が `Some(1)`。ロストの前の印の `poll` は `Lost` で、門が閉じている間は `Some(1)` のまま。`open_gate` の後、同じ印の `poll` をくり返すと `Some(0)` になり、どの `poll` も `Lost` |
 | `poll_ex_reclaims_the_backlog_after_the_loss_and_still_returns_lost` | 上と同じ形を `poll_ex` と `CompletionStateEx::Lost` で照らす |
 
 - 既存のロストの後の試験（`the_listed_operations_issue_nothing_after_the_loss` など）は、保留の数と再利用の一覧の数を照らしていないので、期待は変えていない
@@ -181,5 +182,6 @@ grep -n 'fn gpu_timing_is_unavailable_after_the_simulated_loss' crates/contract/
 ```bash
 grep -n 'fn poll_reclaims_the_backlog_after_the_loss_and_still_returns_lost' crates/contract/src/backend_metal.rs
 grep -n 'fn poll_ex_reclaims_the_backlog_after_the_loss_and_still_returns_lost' crates/contract/src/backend_metal.rs
+grep -n 'fn a_buffer_freed_after_the_loss_stays_held_until_the_gated_copy_completes' crates/contract/src/backend_metal.rs
 grep -n 'self.release_finished();' crates/contract/src/backend_metal.rs
 ```

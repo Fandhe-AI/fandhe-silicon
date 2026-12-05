@@ -14611,6 +14611,7 @@ mod imp {
     /// ロストの後の解放の保留の回収の device の要る試験（TASK-322）。門で止めた投入が参照するバッファを `free` して保留にし、
     /// 模擬のロストの後に、ロストの前の印の `poll`・`poll_ex` が `Lost` のまま保留を回収することを照らす。
     /// 回収の点は、ロストの前の印の `poll`・`poll_ex`。経過の照らしは、門の上限（`GATE_EXPIRY`）の半分。
+    /// ロストの後に `free` したバッファが保留に積まれ、同じ点で回収されることも照らす。
     #[cfg(all(test, feature = "native-blocking-wait", feature = "fault-injection"))]
     mod lost_reclaim_device_tests {
         use super::super::GATE_EXPIRY;
@@ -14688,6 +14689,35 @@ mod imp {
             assert!(started.elapsed() < GATE_EXPIRY / 2);
             assert_eq!(device.poll(token), CompletionState::Lost);
             // 門が閉じている間は投入が終わっていないので、回収されない。
+            assert_eq!(device.pending_release_count(), Some(1));
+            assert!(started.elapsed() < GATE_EXPIRY / 2);
+            assert_eq!(inject(device.fault_hooks(), HookFault::OpenGate), Ok(()));
+            reclaim_until_empty(&device, || {
+                assert_eq!(device.poll(token), CompletionState::Lost);
+            });
+            assert_eq!(device.pending_release_count(), Some(0));
+        }
+
+        /// ロストの後に `free` したバッファも保留に積まれ、門を開けたあとのロストの前の印の `poll` で回収される。
+        /// `free` はロストの前のハンドルを払い出しの世代で照らし、投入が未完了なら保留に積む。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn a_buffer_freed_after_the_loss_stays_held_until_the_gated_copy_completes() {
+            let device = new_device();
+            let src = device.allocate(LEN, rw()).expect("allocate");
+            let dst = device.allocate(LEN, rw()).expect("allocate");
+            let started = Instant::now();
+            assert_eq!(inject(device.fault_hooks(), HookFault::ArmGate), Ok(()));
+            let mut enc = device.create_encoder();
+            device
+                .copy_buffer_to_buffer(&mut enc, &src, 0, &dst, 0, LEN)
+                .expect("copy");
+            let token = device.submit(enc, &[]).expect("submit");
+            assert_eq!(device.pending_release_count(), Some(0));
+            lose(&device);
+            device.free(src);
+            assert_eq!(device.pending_release_count(), Some(1));
+            assert_eq!(device.poll(token), CompletionState::Lost);
             assert_eq!(device.pending_release_count(), Some(1));
             assert!(started.elapsed() < GATE_EXPIRY / 2);
             assert_eq!(inject(device.fault_hooks(), HookFault::OpenGate), Ok(()));
