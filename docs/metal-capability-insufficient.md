@@ -148,3 +148,105 @@ cargo test -p fandhe-silicon-contract --features backend-metal,fault-injection,g
 ```
 
 macOS では 3 件が `ignored` と数えられ、macOS 以外では 0 件になる。
+
+## 完了の条件の確かめ（6/6）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-176。ポインタのみ）。
+
+時点のコミット: `baa576bb`（`a6aefd6d` を祖先に持つ main の commit。push の CI が `success`）。`docs/spec` の gitlink は `e6a53745ab803d3e0d7f080e21e784122c4cc8e1`。cargo と make は作業木（`2c12f102`）で流した。計数と名前は `git show`・`git grep` で `baa576bb` から引いた。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| 1 | 試験の宣言（統合の試験） | `grep -c '#\[test\]'`、`grep -c '^[[:space:]]*#\[ignore'`（どちらも `crates/contract/tests/backend_metal_capability_insufficient.rs`） | `#[test]` は 6、`#[ignore` は 6 |
+| 2 | 試験の宣言（device の要らない単体試験） | `crates/contract/src/backend_metal.rs` の列 0 の `mod compute_requirement_tests` を範囲に切り、同じ 2 つの `grep -c` | `#[test]` は 7、`#[ignore` は 0 |
+| 3 | 試験の宣言（device の要る単体試験） | 同じファイルの 4 スペースの字下げの `mod requirement_dispatch_device_tests`・`mod requirement_render_device_tests` を範囲に切り、同じ 2 つの `grep -c` | どちらも `#[test]` は 3、`#[ignore` は 3 |
+| 4 | 単独の試験の宣言 | `git grep -n -B3 "fn create_pipeline_with_requirements_keeps_the_merged_requirements" baa576bb -- crates/contract/src/backend_metal.rs` | `#[test]` と `#[ignore = "touches the Metal device; run only in a dedicated device session"]` が直前にある（下の (4) の出力） |
+| 5 | 試験の名前 | 20 件の名前を `fn <名前>(` の形で 1 行ずつ書いたファイルを `git grep -n -F -f` に渡す（下の (5) の出力） | 20 行 |
+| 6 | macOS の型検査 | `cargo clippy -p fandhe-silicon-contract --target aarch64-apple-darwin --all-targets --features backend-metal,fault-injection -- -D warnings`、`--features backend-metal,fault-injection,graphics`、`--all-features` の 3 通り | どれも終了コード 0 |
+| 7 | 依存 0・unsafe 0 | 5 つの squash を 1 つずつ `git diff --stat <c>^ <c>` と、`crates` の差分の `unsafe` を含む `+`・`-` の行の数、`git diff --stat beca022a baa576bb -- Cargo.lock deps-approved.toml crates/core`、`make deps-check`、`backend_metal_unsafe_count` | 下の (7) の出力。`unsafe` の行は 5 つとも 0、`Cargo.lock`・`deps-approved.toml`・`crates/core` の diff は出力なし、`make deps-check` は終了コード 0、`backend_metal_unsafe_count` は `1 passed` |
+| 8 | device の要らない単体試験 | `cargo test -p fandhe-silicon-contract --features backend-metal --lib compute_requirement_tests` | `7 passed; 0 failed`（`--ignored` は付けていない） |
+| 9 | CI | `gh run view 47574128146 --json conclusion,headSha,jobs`（`baa576bb` の main の push） | run の conclusion `success`、headSha `baa576bb6c6c0bc69e2d456dd9dcc06de36e9ee0`。`make verify (fmt + clippy + test)`・`make verify + build-profiles (macos-latest)`・`make deny (cargo-deny)`・`ci-complete` などが `success`、`PR title (Conventional Commits)` は `skipped` |
+| 10 | CI の macOS のビルド | `gh run view 47574128146 --log --job 145843719832`（`make verify + build-profiles (macos-latest)`）の `backend_metal_capability_insufficient` の部分 | `running 6 tests`、6 件とも `ignored`、`test result: ok. 0 passed; 0 failed; 6 ignored`（下の (10) の出力） |
+
+device の要る試験は `--ignored` を付けていない。
+
+(4) の出力。
+
+```text
+baa576bb:crates/contract/src/backend_metal.rs-9641-        /// 要求つきの生成は、宣言をまとめた列を handle に持たせ、表に 1 件足す。`create_pipeline` の handle は空の列を持つ。
+baa576bb:crates/contract/src/backend_metal.rs-9642-        #[test]
+baa576bb:crates/contract/src/backend_metal.rs-9643-        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+baa576bb:crates/contract/src/backend_metal.rs:9644:        fn create_pipeline_with_requirements_keeps_the_merged_requirements() {
+```
+
+(5) の出力（検索の範囲は `-- crates/contract/src/backend_metal.rs crates/contract/tests/backend_metal_capability_insufficient.rs`）。
+
+```text
+crates/contract/src/backend_metal.rs:9644:        fn create_pipeline_with_requirements_keeps_the_merged_requirements() {
+crates/contract/src/backend_metal.rs:16898:        fn dispatch_ex_rechecks_the_pipeline_requirements_before_recording() {
+crates/contract/src/backend_metal.rs:16924:        fn dispatch_and_dispatch_checked_reach_the_same_recheck() {
+crates/contract/src/backend_metal.rs:16947:        fn dispatch_checks_the_record_operands_before_the_pipeline_requirements() {
+crates/contract/src/backend_metal.rs:17110:        fn a_render_pipeline_with_a_short_requirement_is_rejected() {
+crates/contract/src/backend_metal.rs:17126:        fn a_render_pipeline_keeps_the_declared_requirements() {
+crates/contract/src/backend_metal.rs:17170:        fn the_render_input_checks_come_before_the_capability_check() {
+crates/contract/src/backend_metal.rs:23576:    fn declared_s0_or_unsupported_is_invalid_before_classification() {
+crates/contract/src/backend_metal.rs:23597:    fn input_plan_slot_and_constant_checks_come_before_the_capability_check() {
+crates/contract/src/backend_metal.rs:23655:    fn a_vulkan_only_feature_is_short_with_unsupported() {
+crates/contract/src/backend_metal.rs:23672:    fn a_failed_capture_is_short_with_s0() {
+crates/contract/src/backend_metal.rs:23686:    fn an_s2_requirement_accepts_s3_and_s2_and_rejects_s1() {
+crates/contract/src/backend_metal.rs:23708:    fn only_the_first_shortage_is_reported() {
+crates/contract/src/backend_metal.rs:23740:    fn an_empty_declaration_does_not_query() {
+crates/contract/tests/backend_metal_capability_insufficient.rs:138:fn a_simulated_shortage_names_the_feature_and_both_levels_over_the_metal_device() {
+crates/contract/tests/backend_metal_capability_insufficient.rs:186:fn the_simulated_shortage_is_distinct_from_the_other_failures_over_the_metal_device() {
+crates/contract/tests/backend_metal_capability_insufficient.rs:316:fn a_real_shortage_is_reported_through_the_compute_port() {
+crates/contract/tests/backend_metal_capability_insufficient.rs:333:fn a_satisfied_requirement_passes_through_the_compute_port() {
+crates/contract/tests/backend_metal_capability_insufficient.rs:357:fn a_real_shortage_differs_from_the_simulated_one_and_the_loss() {
+crates/contract/tests/backend_metal_capability_insufficient.rs:433:fn a_real_shortage_is_reported_through_the_graphics_ports() {
+```
+
+(7) の出力。
+
+```text
+== 582a7393
+crates/contract/Cargo.toml                         |   4 +
+.../tests/backend_metal_capability_insufficient.rs | 270 +++++++++++++++++++++
+docs/metal-capability-insufficient.md              |  42 ++++
+3 files changed, 316 insertions(+)
+unsafe lines: 0
+== dd234a68
+crates/contract/src/backend_metal.rs  | 386 ++++++++++++++++++++++++++++++++++
+docs/metal-capability-insufficient.md |  26 +++
+2 files changed, 412 insertions(+)
+unsafe lines: 0
+== af112d93
+crates/contract/src/backend_metal.rs  | 253 ++++++++++++++++++++++++++++++++++
+docs/metal-capability-insufficient.md |  32 +++++
+2 files changed, 285 insertions(+)
+unsafe lines: 0
+== 257a7b55
+crates/contract/src/backend_metal.rs  | 257 ++++++++++++++++++++++++++++++++++
+docs/metal-capability-insufficient.md |  31 ++++
+2 files changed, 288 insertions(+)
+unsafe lines: 0
+== a6aefd6d
+.../tests/backend_metal_capability_insufficient.rs | 215 +++++++++++++++++++++
+docs/metal-capability-insufficient.md |  21 +-
+2 files changed, 235 insertions(+), 1 deletion(-)
+unsafe lines: 0
+```
+
+(10) の出力。
+
+```text
+Running tests/backend_metal_capability_insufficient.rs (target/debug/build/fandhe-silicon-contract/de2a75963875fadb/out/backend_metal_capability_insufficient-de2a75963875fadb)
+
+running 6 tests
+test a_real_shortage_differs_from_the_simulated_one_and_the_loss ... ignored, touches the Metal device; run only in a dedicated device session
+test a_real_shortage_is_reported_through_the_compute_port ... ignored, touches the Metal device; run only in a dedicated device session
+test a_real_shortage_is_reported_through_the_graphics_ports ... ignored, touches the Metal device; run only in a dedicated device session
+test a_satisfied_requirement_passes_through_the_compute_port ... ignored, touches the Metal device; run only in a dedicated device session
+test a_simulated_shortage_names_the_feature_and_both_levels_over_the_metal_device ... ignored, touches the Metal device; run only in a dedicated device session
+test the_simulated_shortage_is_distinct_from_the_other_failures_over_the_metal_device ... ignored, touches the Metal device; run only in a dedicated device session
+
+test result: ok. 0 passed; 0 failed; 6 ignored; 0 measured; 0 filtered out; finished in 0.00s
+```

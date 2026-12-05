@@ -2,6 +2,7 @@
 //!
 //! 計数つきのスタブはこのファイルの中だけにあり、公開 API ではない。機材には触れない。
 //! 数えるもの: 照らし付きの 4 つの入口を呼んだ後の `ExternalInterop` の 8 操作の呼び出し回数。
+//! あわせて、拒否と一致の後の `MemoryOps` の呼び出し回数を数える。
 
 use std::cell::Cell;
 
@@ -25,6 +26,8 @@ struct CountingBackend {
     import_image_calls: Cell<u32>,
     export_semaphore_timeline_calls: Cell<u32>,
     import_semaphore_timeline_calls: Cell<u32>,
+    /// `MemoryOps` の全メソッドの呼び出し回数の合計。
+    memory_calls: Cell<u32>,
 }
 
 impl CountingBackend {
@@ -38,7 +41,13 @@ impl CountingBackend {
             import_image_calls: Cell::new(0),
             export_semaphore_timeline_calls: Cell::new(0),
             import_semaphore_timeline_calls: Cell::new(0),
+            memory_calls: Cell::new(0),
         }
+    }
+
+    /// `MemoryOps` の呼び出しの合計を返す。
+    fn memory_total(&self) -> u32 {
+        self.memory_calls.get()
     }
 
     /// 8 操作の呼び出し回数を `[export_memory, import_memory, export_semaphore, import_semaphore,
@@ -127,6 +136,86 @@ impl ExternalInterop for CountingBackend {
     ) -> Result<ImportedSemaphoreHandle, ContractError> {
         bump(&self.import_semaphore_timeline_calls);
         Err(unsupported("import_semaphore_timeline"))
+    }
+}
+
+impl fandhe_silicon_core::memory::MemoryOps for CountingBackend {
+    fn copy_buffer_to_buffer(
+        &self,
+        _encoder: &mut fandhe_silicon_core::execution::CommandEncoder,
+        _src: &BufferHandle,
+        _src_offset: u64,
+        _dst: &BufferHandle,
+        _dst_offset: u64,
+        _size: u64,
+    ) -> Result<(), ContractError> {
+        bump(&self.memory_calls);
+        Ok(())
+    }
+
+    fn clear_buffer(
+        &self,
+        _encoder: &mut fandhe_silicon_core::execution::CommandEncoder,
+        _buffer: &BufferHandle,
+        _offset: u64,
+        _size: u64,
+    ) -> Result<(), ContractError> {
+        bump(&self.memory_calls);
+        Ok(())
+    }
+
+    fn allocate(&self, byte_len: u64, usage: BufferUsage) -> Result<BufferHandle, ContractError> {
+        bump(&self.memory_calls);
+        Ok(BufferHandle::__backend_new(0, 1, 1, byte_len, usage))
+    }
+
+    fn upload(&self, _: &BufferHandle, _: u64, _: &[u8]) -> Result<(), ContractError> {
+        bump(&self.memory_calls);
+        Ok(())
+    }
+
+    #[cfg(feature = "native-blocking-wait")]
+    fn download_blocking(
+        &self,
+        _: &BufferHandle,
+        _: u64,
+        _: u64,
+    ) -> Result<Vec<u8>, ContractError> {
+        bump(&self.memory_calls);
+        Ok(Vec::new())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn download_async(
+        &self,
+        _: &BufferHandle,
+        _: u64,
+        _: u64,
+        callback: Box<dyn FnOnce(Result<Vec<u8>, ContractError>) + Send>,
+    ) {
+        bump(&self.memory_calls);
+        callback(Ok(Vec::new()));
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn download_async(
+        &self,
+        _: &BufferHandle,
+        _: u64,
+        _: u64,
+        callback: Box<dyn FnOnce(Result<Vec<u8>, ContractError>)>,
+    ) {
+        bump(&self.memory_calls);
+        callback(Ok(Vec::new()));
+    }
+
+    fn free(&self, _: BufferHandle) {
+        bump(&self.memory_calls);
+    }
+
+    fn pending_release_count(&self) -> Option<u64> {
+        bump(&self.memory_calls);
+        None
     }
 }
 
@@ -276,4 +365,43 @@ fn a_match_calls_only_the_import_of_its_own_entry() {
         unsupported("import_semaphore_timeline")
     );
     assert_eq!(backend.counts(), [0, 0, 0, 0, 0, 0, 0, 1]);
+}
+
+// INTEROP-11, INTEROP-67
+/// 拒否の 3 通りのどれでも、コピーの経路（`MemoryOps`）へ切り替えず、8 操作も呼ばない。
+#[test]
+fn a_rejection_does_not_switch_to_the_copy_path() {
+    let g = gpu();
+    let mut other = gpu();
+    other.device_uuid[0] ^= 1;
+    let cases = [
+        (Some(&g), Some(&other), IdentityMismatchReason::Mismatch),
+        (Some(&g), None, IdentityMismatchReason::Undeterminable),
+        (None, Some(&g), IdentityMismatchReason::Undeterminable),
+    ];
+    for (source, target, reason) in cases {
+        let backend = CountingBackend::new();
+        let results = call_all_entries(&backend, source, target);
+        assert_rejected_without_calls(&backend, results, reason);
+        assert_eq!(backend.memory_total(), 0);
+    }
+}
+
+// INTEROP-11, INTEROP-67
+/// 一致でも、呼ばれるのは入口ごとの取り込み 1 回だけで、`MemoryOps` は呼ばない。
+#[test]
+fn a_match_does_not_use_the_copy_path() {
+    let backend = CountingBackend::new();
+    let g = gpu();
+    let results = call_all_entries(&backend, Some(&g), Some(&g));
+    let [memory, image, semaphore, timeline] = results;
+    assert_eq!(memory.unwrap_err(), unsupported("import_memory"));
+    assert_eq!(image.unwrap_err(), unsupported("import_image"));
+    assert_eq!(semaphore.unwrap_err(), unsupported("import_semaphore"));
+    assert_eq!(
+        timeline.unwrap_err(),
+        unsupported("import_semaphore_timeline")
+    );
+    assert_eq!(backend.counts(), [0, 1, 0, 1, 0, 1, 0, 1]);
+    assert_eq!(backend.memory_total(), 0);
 }
