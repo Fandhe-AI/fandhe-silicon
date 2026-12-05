@@ -235,6 +235,39 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
       6 test backend_cuda::tests::readback_marks_report_only_marked_ids ... ok
 ```
 
+## 今の値の補い（base e301ebdd）
+
+記録時点の節は書き換えない。以下は base `e301ebdd` に対するこの変更の後の、`upload`・`download_blocking`・`download_async` の写しと待ちの今の値。対象は `crates/contract/src/backend_cuda.rs` の `transfer_flow`（流れ）・`CudaDevice::confirm_transfer`（待ち直し）・`finish_transfer`（転送が触る自前のメモリの片づけ）・`upload_in_chunks`・`UploadStaging`・`CudaDevice::send_upload_chunk`（`upload` の写しと小分け）。
+
+| 場合 | 前の値 → 今の値 | 照らす試験（device に触らない） |
+| ---- | --------------- | ------------------------------- |
+| 転送を積めて、その後の同期が成功する | 転送 1 回につき同期 1 回 → 同じ | `transfer_flow_does_not_confirm_when_the_transfer_and_its_wait_succeed` |
+| 転送を積む呼び出しか同期が `Err` を返す、または panic する | そのまま戻る → 残っている前の失敗の記録を取り出してから stream をもう 1 度同期し、最初の失敗を返す | `transfer_flow_confirms_once_after_any_failure_and_keeps_the_first_result`・`confirmed_after_record_takes_the_record_before_the_wait` |
+| 読み戻しの自前の書き込み先 | 積む呼び出しの `Err` では落とし、同期の `Err` と panic では落とさずに手放す → 待ち直しで終わりを確かめられたら落とし、確かめられなければ手放す | `finish_transfer_drops_the_held_memory_only_when_the_transfer_is_settled` |
+| `upload` が下位の API に渡すメモリ | 呼ぶ側の `bytes` → 4 MiB（`UPLOAD_CHUNK_BYTES`）ごとの自前の写し。写しは送る前に 1 回だけ確保し（4 MiB か入力の長さの小さい方）、前の転送の同期が成功してから次の分に使い回す。転送と同期の回数は 4 MiB までは 1 回ずつ、超えると 4 MiB ごとに 1 回ずつ | `upload_in_chunks_sends_copies_that_add_up_to_the_input` |
+| `upload` の途中の転送が失敗または panic する | 分けずに 1 回で送っていた → 残りを送らずに最初の失敗を返す。写しは、待ち直しで終わりを確かめられたら落とし、確かめられなければ手放す | `upload_in_chunks_stops_at_the_first_failure_and_keeps_an_unsettled_copy` |
+| `upload` の写しを確保できない | 写しは無い → 1 つも送らずに `AllocationFailed`。`requested_bytes` は求めた写しの大きさ | `upload_in_chunks_sends_nothing_when_the_copy_cannot_be_allocated` |
+
+- 転送を送る `send_upload_chunk` は写しの型（`UploadStaging`）だけを受ける。待ち直しも失敗して `upload` が戻ったとき、転送が続いていても読まれるのは手放した写しで、呼ぶ側の `bytes` ではない
+- `upload` が転送の失敗で戻ったとき、宛先の範囲の中身は決まらない（前の小分けだけ書けていることがある）
+- 下位の API の失敗と panic で返す値は、どの場合も前と同じ。待ち直しの成功で `Ok` にしない
+
+device の要る試験は `transfer_confirm_device_tests` の 7 本で、`#[ignore = "requires a CUDA device"]`。
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `a_failed_upload_is_confirmed_and_returns_the_first_failure` | 呼ぶ前から残っている記録・積む呼び出しの結果・転送の後に残った記録の 3 通りの失敗で、`upload` が待ち直して最初の失敗を返す。積まれた転送の値は読み戻せて、次の `upload` が通る |
+| `a_failed_read_back_is_confirmed_and_returns_the_first_failure` | 同じ 3 通りの失敗で、読み戻しが待ち直して最初の失敗を返し、次の読み戻しが通る |
+| `a_sticky_first_failure_is_confirmed_and_loses_the_device` | 最初の失敗が sticky error なら、待ち直してから、移した後の世代の `DeviceLost` を返す |
+| `a_failed_second_wait_keeps_the_first_failure` | 待ち直しも失敗したら最初の失敗を返す。待ち直しの失敗が sticky error のときだけロストへ移る |
+| `an_upload_across_chunk_boundaries_reads_back_unchanged` | 4 MiB の境目をまたぐ長さと位置の `upload` が、読み戻しで同じ列になり、範囲の外は変わらない |
+| `a_failure_in_the_second_chunk_sends_no_further_chunk` | 2 つ目の小分けの失敗で待ち直して最初の失敗を返し、3 つ目の範囲は変わらない。次の `upload` が通る |
+| `a_failed_transfer_returns_only_after_the_stream_has_drained`（feature `fault-injection`） | 門で止めた投入の後の `upload`・読み戻しが失敗で戻った時点で、その投入まで終わっている |
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-cuda,fault-injection,native-blocking-wait,test-support --lib backend_cuda::transfer_confirm_device_tests
+```
+
 ## 段
 
 | 段 | 内容 | Issue |

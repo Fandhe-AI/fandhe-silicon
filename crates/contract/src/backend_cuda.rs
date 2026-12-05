@@ -59,6 +59,11 @@
 //! 範囲を見ずに `InvalidArgument` で拒み、下位の API を呼ばない。照らす順は別の device、世代、表に無いハンドル、用途、範囲で、
 //! 判定には表に記録した用途を使いハンドルの申告は使わない（TASK-342）。
 //!
+//! `upload` は入力を `UPLOAD_CHUNK_BYTES` ごとに自前のメモリへ写してから転送し、呼ぶ側の借用を下位の API に渡さない。
+//! `upload`・`download_blocking`・`download_async` は、転送を積む呼び出しかその後の同期が失敗または panic したら、
+//! 前の失敗の記録を取り出してからもう 1 度同期し、最初の失敗を返す。それも失敗したときは、転送が触りうる自前のメモリを
+//! 解放しない（TASK-342）。
+//!
 //! `fault-injection` のビルドでは `arm_gate` が門を仕込み、次に成功する投入の event の前に stream へ門を待つ host の関数を積む。
 //! `open_gate` が門を開け、門の待ちには上限があって、過ぎると門は開かずに stream が先へ進む。
 //! `Drop`・`Device::destroy` は同期の前に門を開ける（TASK-345）。
@@ -799,6 +804,10 @@ fn open_device_with(
             leaked_buffers: AtomicU64::new(0),
             #[cfg(test)]
             release_as_without_pools: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(test)]
+            transfer_record: Mutex::new(None),
+            #[cfg(test)]
+            transfer_confirmations: Mutex::new(Vec::new()),
             open: Arc::new(OpenEncoders::default()),
             submissions: Mutex::new(Submissions::new()),
             validation: ValidationReporter::new(),
@@ -3130,6 +3139,13 @@ struct CudaDevice {
     /// 真なら `release_slice` が、memory pool を持つ device でも持たない device の分岐を通る。試験のビルドだけにある。
     #[cfg(test)]
     release_as_without_pools: std::sync::atomic::AtomicBool,
+    /// 値があれば、先の個数だけ転送を通した次の転送（`upload`・読み戻し）を積んだ後・最初の同期の前に、その失敗の記録を
+    /// context に残す。試験のビルドだけにある。
+    #[cfg(test)]
+    transfer_record: Mutex<Option<(usize, cudarc::driver::sys::CUresult)>>,
+    /// `confirm_transfer` の結果（終わりを確かめられたか）を、呼んだ順に積む。試験のビルドだけで持つ。
+    #[cfg(test)]
+    transfer_confirmations: Mutex<Vec<bool>>,
     open: Arc<OpenEncoders>,
     submissions: Mutex<Submissions<Arc<CudaEvent>>>,
     /// 検証の報告の受け口の登録を置く部品。この背後実装は報告を出さない（TASK-607）。
@@ -3208,12 +3224,98 @@ fn release_confirmed<B, E>(
     take_record: impl FnOnce() -> Result<(), E>,
     sync: impl FnOnce() -> Result<(), E>,
 ) -> bool {
-    let confirmed = stream_ordered || {
-        let _ = sync_confirmed(take_record);
-        sync_confirmed(sync)
-    };
+    let confirmed = stream_ordered || confirmed_after_record(take_record, sync);
     release_if(confirmed, buffer);
     confirmed
+}
+
+/// `take_record` で前の失敗の記録を取り出してから `sync` を 1 回呼び、`Ok` を返したときだけ `true`。
+/// `release_confirmed` と `CudaDevice::confirm_transfer` から呼ばれる。panic は外へ出さない。
+fn confirmed_after_record<E>(
+    take_record: impl FnOnce() -> Result<(), E>,
+    sync: impl FnOnce() -> Result<(), E>,
+) -> bool {
+    let _ = sync_confirmed(take_record);
+    sync_confirmed(sync)
+}
+
+/// host のメモリと device の間の転送を積んで待つ流れ。`CudaDevice` の `upload`・`read` から呼ばれる。
+///
+/// 待ち直さないのは、`enqueue` と `wait` がどちらも `Ok` を返したときだけ。それ以外（どちらかの `Err` と panic）は、
+/// 転送が始まっていてまだ host のメモリに触りうるとみなし、戻る前に `confirm` を 1 回だけ呼ぶ。
+/// 戻り値は、最初の結果（`confirm` の結果では変えない。panic は `op` の `BackendFailure`）と、終わりを確かめられたか。
+fn transfer_flow(
+    op: &'static str,
+    enqueue: impl FnOnce() -> Result<(), ContractError>,
+    wait: impl FnOnce() -> Result<(), ContractError>,
+    confirm: impl FnOnce() -> bool,
+) -> (Result<(), ContractError>, bool) {
+    let result = guard_memory_panic(op, || {
+        enqueue()?;
+        wait()
+    });
+    let settled = result.is_ok() || confirm();
+    (result, settled)
+}
+
+/// 転送が触る自前の host のメモリ `held` を、転送の結果に合わせて返すか片づける。`CudaDevice::read` と `upload_in_chunks` から呼ばれる。
+/// 成功なら `held` を返す。失敗なら、終わりを確かめられていれば（`settled`）落とし、確かめられなければ落とさずに手放す。
+fn finish_transfer<T>(
+    (result, settled): (Result<(), ContractError>, bool),
+    held: T,
+) -> Result<T, ContractError> {
+    match result {
+        Ok(()) => Ok(held),
+        Err(e) => {
+            release_if(settled, held);
+            Err(e)
+        }
+    }
+}
+
+/// `upload` が 1 回に写して送る最大のバイト数。増える host のメモリと、終わりを確かめられずに手放すメモリの上限でもある。
+const UPLOAD_CHUNK_BYTES: usize = 4 * 1024 * 1024;
+
+/// `upload` の入力の写しを持つ自前の host のメモリ。`CudaDevice::send_upload_chunk` はこの型だけを受け、呼ぶ側の借用を受けない。
+struct UploadStaging(Vec<u8>);
+
+impl UploadStaging {
+    /// `len` バイトを写せる空の写しを作る。確保できなければ abort せず `AllocationFailed` で返す。
+    fn with_capacity(len: usize) -> Result<Self, ContractError> {
+        let mut bytes = Vec::new();
+        bytes
+            .try_reserve_exact(len)
+            .map_err(|_| ContractError::AllocationFailed {
+                requested_bytes: len as u64,
+            })?;
+        Ok(Self(bytes))
+    }
+
+    /// 中身を `chunk` の写しに替える。`chunk` が確保した長さ以下なら確保し直さない。
+    fn fill(&mut self, chunk: &[u8]) {
+        self.0.clear();
+        self.0.extend_from_slice(chunk);
+    }
+}
+
+/// `bytes` を `UPLOAD_CHUNK_BYTES` ごとに自前のメモリへ写し、`send(先頭からの位置, 写し)` で 1 つずつ送る。`CudaDevice::upload` から呼ばれる。
+///
+/// 写しは送る前に `reserve` で 1 回だけ確保し、前の転送の終わりを確かめてから次の分に使い回す。`send` に `bytes` は渡さない。
+/// `send` が失敗したら残りを送らずにその失敗を返し、写しは `finish_transfer` が片づける。
+fn upload_in_chunks<B>(
+    bytes: &[u8],
+    reserve: impl FnOnce(usize) -> Result<B, ContractError>,
+    mut fill: impl FnMut(&mut B, &[u8]),
+    mut send: impl FnMut(usize, &B) -> (Result<(), ContractError>, bool),
+) -> Result<(), ContractError> {
+    let mut staging = reserve(bytes.len().min(UPLOAD_CHUNK_BYTES))?;
+    let mut sent = 0;
+    for chunk in bytes.chunks(UPLOAD_CHUNK_BYTES) {
+        fill(&mut staging, chunk);
+        staging = finish_transfer(send(sent, &staging), staging)?;
+        sent += chunk.len();
+    }
+    Ok(())
 }
 
 /// 破棄で呼ぶ登録済みの callback と値。同期を確かめたら回収して `take_ready` と同じ判定、
@@ -3993,19 +4095,11 @@ impl CudaDevice {
         #[cfg(test)]
         let stream_ordered =
             stream_ordered && !self.release_as_without_pools.load(Ordering::SeqCst);
-        let observe = |e: &DriverError| {
-            let _ = self.enter_lost_if_sticky("release_synchronize", e.0);
-        };
         let released = release_confirmed(
             stream_ordered,
             slice,
-            || self.stream.context().check_err().inspect_err(observe),
-            || {
-                let synced = self.stream.synchronize();
-                #[cfg(test)]
-                let synced = self.injection.apply("release_synchronize", synced);
-                synced.inspect_err(observe)
-            },
+            || self.take_record("release_synchronize"),
+            || self.synchronize_observed("release_synchronize"),
         );
         #[cfg(test)]
         if released {
@@ -4015,6 +4109,87 @@ impl CudaDevice {
         }
         #[cfg(not(test))]
         let _ = released;
+    }
+
+    /// 写し `staging` を `slice` の `from` からの範囲へ転送し、stream を同期する。`upload` から小分けごとに呼ばれる。
+    /// 失敗または panic したら `confirm_transfer` で待ち直し、最初の失敗と、終わりを確かめられたかを返す。
+    fn send_upload_chunk(
+        &self,
+        slice: &mut CudaSlice<u8>,
+        from: usize,
+        staging: &UploadStaging,
+    ) -> (Result<(), ContractError>, bool) {
+        let bytes = &staging.0;
+        transfer_flow(
+            "memcpy_htod",
+            || {
+                let copied = self
+                    .stream
+                    .memcpy_htod(bytes, &mut slice.slice_mut(from..from + bytes.len()));
+                self.driver_result("memcpy_htod", copied, |e| backend_failure("memcpy_htod", e))
+            },
+            || {
+                #[cfg(test)]
+                self.leave_transfer_record();
+                self.driver_result("memcpy_htod", self.stream.synchronize(), |e| {
+                    backend_failure("memcpy_htod", e)
+                })
+            },
+            || self.confirm_transfer(),
+        )
+    }
+
+    /// `transfer_record` の個数が 0 なら、仕込みを外して失敗の記録を context に残す。0 でなければ個数を 1 つ減らす。
+    #[cfg(test)]
+    fn leave_transfer_record(&self) {
+        let mut armed = self
+            .transfer_record
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match *armed {
+            Some((0, code)) => {
+                *armed = None;
+                self.stream
+                    .context()
+                    .record_err::<()>(Err(DriverError(code)));
+            }
+            Some((skip, code)) => *armed = Some((skip - 1, code)),
+            None => {}
+        }
+    }
+
+    /// context に残っている前の失敗の記録を取り出す。sticky error なら device をロストへ移す。
+    fn take_record(&self, op: &'static str) -> Result<(), DriverError> {
+        self.stream.context().check_err().inspect_err(|e| {
+            let _ = self.enter_lost_if_sticky(op, e.0);
+        })
+    }
+
+    /// stream を同期する。失敗が sticky error なら device をロストへ移す。試験のビルドでは `op` の名前の差し替えを当てる。
+    fn synchronize_observed(&self, op: &'static str) -> Result<(), DriverError> {
+        let synced = self.stream.synchronize();
+        #[cfg(test)]
+        let synced = self.injection.apply(op, synced);
+        synced.inspect_err(|e| {
+            let _ = self.enter_lost_if_sticky(op, e.0);
+        })
+    }
+
+    /// 終わりの分からない転送を待ち直す。確かめられたら `true`。`upload`・`read` から、最初の失敗の後に呼ばれる。
+    ///
+    /// cudarc の同期は、前の失敗の記録が残っていると待たずに失敗を返すので、記録を取り出してから stream を同期する。
+    /// 取り出した記録と同期の失敗が sticky error なら device をロストへ移す。
+    fn confirm_transfer(&self) -> bool {
+        let confirmed = confirmed_after_record(
+            || self.take_record("transfer_synchronize"),
+            || self.synchronize_observed("transfer_synchronize"),
+        );
+        #[cfg(test)]
+        self.transfer_confirmations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(confirmed);
+        confirmed
     }
 
     /// 門を待つ host の関数を stream に積む。門の参照を 1 つ `Arc::into_raw` で渡し、取り戻さない。
@@ -4128,6 +4303,9 @@ impl CudaDevice {
     }
 
     /// バッファの範囲を host へ読む。同期まで同じ関数の中で終える。未通知のロストは呼ぶ側が配る。
+    ///
+    /// 転送を積む呼び出しか最初の同期が失敗または panic したら `confirm_transfer` で待ち直し、最初の失敗を返す。
+    /// 待ち直しでも終わりを確かめられなければ、書き込み先を解放しない。
     fn read(
         &self,
         op: &'static str,
@@ -4162,32 +4340,24 @@ impl CudaDevice {
             .get(&src.__backend_id())
             .ok_or_else(|| ContractError::InvalidArgument("unknown buffer handle".into()))?
             .slice;
-        // 転送が終わったか、転送が始まらなかったと分かったときだけ `true` にする。
-        let mut settled = false;
-        let copied = guard_memory_panic("memcpy_dtoh", || {
-            let copied = self
-                .stream
-                .memcpy_dtoh(&slice.slice(start..end), out.as_mut_slice());
-            if let Err(e) =
+        let copied = transfer_flow(
+            "memcpy_dtoh",
+            || {
+                let copied = self
+                    .stream
+                    .memcpy_dtoh(&slice.slice(start..end), out.as_mut_slice());
                 self.driver_result("memcpy_dtoh", copied, |e| backend_failure("memcpy_dtoh", e))
-            {
-                settled = true;
-                return Err(e);
-            }
-            self.driver_result("synchronize", self.stream.synchronize(), |e| {
-                backend_failure("synchronize", e)
-            })?;
-            settled = true;
-            Ok(())
-        });
-        if let Err(e) = copied {
-            if !settled {
-                // 転送が終わったと確かめられないので、書き込み先を解放しない。
-                std::mem::forget(out);
-            }
-            return Err(e);
-        }
-        Ok(out)
+            },
+            || {
+                #[cfg(test)]
+                self.leave_transfer_record();
+                self.driver_result("synchronize", self.stream.synchronize(), |e| {
+                    backend_failure("synchronize", e)
+                })
+            },
+            || self.confirm_transfer(),
+        );
+        finish_transfer(copied, out)
     }
 }
 
@@ -4529,6 +4699,14 @@ impl MemoryOps for CudaDevice {
         ))
     }
 
+    /// `bytes` を `UPLOAD_CHUNK_BYTES` ごとに自前のメモリへ写し、転送を積んで stream を同期することをくり返してから戻る。
+    ///
+    /// 下位の API に渡すのは写しだけなので、失敗して戻った後に転送が続いていても、呼ぶ側の `bytes` は読まれない。
+    /// 転送を積む呼び出しか最初の同期が失敗または panic したら、`confirm_transfer` で待ち直し、残りを送らずに最初の失敗を返す。
+    /// 待ち直しが成功しても `Ok` にしない。待ち直しも失敗したときは、写しを解放しない。
+    ///
+    /// 写しを確保できなければ、何も送らずに `AllocationFailed`。転送が失敗したときの宛先の範囲の中身は決まらない
+    /// （前の分だけ書けていることがある）。バッファの表の錠は、全部を送り終えるまで持つ。
     fn upload(
         &self,
         dst: &BufferHandle,
@@ -4546,7 +4724,7 @@ impl MemoryOps for CudaDevice {
             ));
         }
         let mut buffers = self.lock();
-        let (start, end) = self.range(
+        let (start, _end) = self.range(
             "upload",
             UsageRole::UploadDestination,
             &buffers.map,
@@ -4562,13 +4740,13 @@ impl MemoryOps for CudaDevice {
             .get_mut(&dst.__backend_id())
             .ok_or_else(|| ContractError::InvalidArgument("unknown buffer handle".into()))?
             .slice;
-        guard_memory_panic("memcpy_htod", || {
-            let copied = self
-                .stream
-                .memcpy_htod(bytes, &mut slice.slice_mut(start..end))
-                .and_then(|()| self.stream.synchronize());
-            self.driver_result("memcpy_htod", copied, |e| backend_failure("memcpy_htod", e))
-        })
+        upload_in_chunks(
+            bytes,
+            UploadStaging::with_capacity,
+            UploadStaging::fill,
+            // 範囲は上で照らしたので、和はあふれず、確保の長さを超えない。
+            |sent, staging| self.send_upload_chunk(slice, start + sent, staging),
+        )
     }
 
     #[cfg(feature = "native-blocking-wait")]
@@ -8716,7 +8894,7 @@ mod teardown_tests {
         assert_eq!(count.load(Ordering::SeqCst), 1);
     }
 
-    /// `release_confirmed` に渡す stream の代わり。前の失敗の記録が残っていれば、同期は待たずに記録を取り出して失敗を返す。
+    /// `release_confirmed` と `confirmed_after_record` に渡す stream の代わり。前の失敗の記録が残っていれば、同期は待たずに記録を取り出して失敗を返す。
     #[derive(Default)]
     struct FakeStream {
         record: std::cell::Cell<bool>,
@@ -8813,6 +8991,217 @@ mod teardown_tests {
             || stream.take_record(),
             || stream.synchronize()
         ));
+    }
+
+    /// 転送を積めて最初の同期が成功したときだけ、待ち直さずに終わりを確かめたことにする。
+    #[test]
+    fn transfer_flow_does_not_confirm_when_the_transfer_and_its_wait_succeed() {
+        let waits = std::cell::Cell::new(0);
+        let done = transfer_flow(
+            "op",
+            || Ok(()),
+            || {
+                waits.set(waits.get() + 1);
+                Ok(())
+            },
+            || unreachable!("confirmed a settled transfer"),
+        );
+        assert_eq!((done, waits.get()), ((Ok(()), true), 1));
+    }
+
+    /// 転送を積む呼び出しの失敗・最初の同期の失敗・どちらかの panic では、1 回だけ待ち直す。
+    /// 返す値は最初の結果のままで、終わりを確かめられたかは待ち直しの結果だけで決まる。
+    #[test]
+    fn transfer_flow_confirms_once_after_any_failure_and_keeps_the_first_result() {
+        let failure = |op| backend_failure(op, "first");
+        let panicked = || ContractError::BackendFailure {
+            op: "op",
+            backend: BACKEND,
+            detail: "driver call panicked".into(),
+        };
+        let run = |step: &str, confirmed: bool| {
+            let calls = std::cell::RefCell::new(Vec::new());
+            let outcome = |name: &'static str| {
+                calls.borrow_mut().push(name);
+                match step.strip_prefix(name) {
+                    Some(" fails") => Err(failure(name)),
+                    Some(" panics") => panic!("{step}"),
+                    _ => Ok(()),
+                }
+            };
+            let got = transfer_flow(
+                "op",
+                || outcome("enqueue"),
+                || outcome("wait"),
+                || {
+                    calls.borrow_mut().push("confirm");
+                    confirmed
+                },
+            );
+            (got, calls.into_inner())
+        };
+        for confirmed in [true, false] {
+            for (step, first, calls) in [
+                (
+                    "enqueue fails",
+                    failure("enqueue"),
+                    vec!["enqueue", "confirm"],
+                ),
+                ("enqueue panics", panicked(), vec!["enqueue", "confirm"]),
+                (
+                    "wait fails",
+                    failure("wait"),
+                    vec!["enqueue", "wait", "confirm"],
+                ),
+                (
+                    "wait panics",
+                    panicked(),
+                    vec!["enqueue", "wait", "confirm"],
+                ),
+            ] {
+                assert_eq!(
+                    run(step, confirmed),
+                    ((Err(first), confirmed), calls),
+                    "{step}"
+                );
+            }
+        }
+    }
+
+    /// 待ち直しは、残っている記録を取り出してから待つ。同期の失敗と panic では確かめたことにしない。
+    #[test]
+    fn confirmed_after_record_takes_the_record_before_the_wait() {
+        for record in [false, true] {
+            let stream = FakeStream::default();
+            stream.record.set(record);
+            assert!(confirmed_after_record(
+                || stream.take_record(),
+                || stream.synchronize()
+            ));
+            assert_eq!((stream.record.get(), stream.waits.get()), (false, 1));
+        }
+        assert!(!confirmed_after_record(|| Ok(()), || Err(())));
+        assert!(!confirmed_after_record(
+            || Ok::<(), ()>(()),
+            || panic!("sync panics")
+        ));
+    }
+
+    /// 転送が触る自前のメモリは、成功なら返し、失敗なら返さない。終わりを確かめられた失敗でだけ落とす。
+    #[test]
+    fn finish_transfer_drops_the_held_memory_only_when_the_transfer_is_settled() {
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let held = || Counted(Arc::clone(&dropped));
+        let failure = || backend_failure("synchronize", "first");
+        let kept = finish_transfer((Ok(()), true), held());
+        assert!(kept.is_ok());
+        assert_eq!(dropped.load(Ordering::SeqCst), 0);
+        drop(kept);
+        assert_eq!(dropped.load(Ordering::SeqCst), 1);
+        for (settled, count) in [(false, 1), (true, 2)] {
+            let failed = finish_transfer((Err(failure()), settled), held()).map(|_| ());
+            assert_eq!(failed, Err(failure()));
+            assert_eq!(dropped.load(Ordering::SeqCst), count);
+        }
+    }
+
+    /// `len` バイトの、小分けの境目をまたいでもくり返しに見えない列。
+    fn chunk_pattern(len: usize) -> Vec<u8> {
+        (0..len).map(|i| (i % 251) as u8).collect()
+    }
+
+    /// 境目の長さのどれでも、送った列を位置の順につなぐと入力と同じ。1 つは上限以下で、確保は 1 回だけ、確保し直しも無い。
+    /// 送る関数に渡るのは写しで、入力の範囲を指さない。
+    #[test]
+    fn upload_in_chunks_sends_copies_that_add_up_to_the_input() {
+        const CHUNK: usize = UPLOAD_CHUNK_BYTES;
+        for (len, sizes) in [
+            (1, vec![1]),
+            (CHUNK - 1, vec![CHUNK - 1]),
+            (CHUNK, vec![CHUNK]),
+            (CHUNK + 1, vec![CHUNK, 1]),
+            (2 * CHUNK + 5, vec![CHUNK, CHUNK, 5]),
+        ] {
+            let bytes = chunk_pattern(len);
+            let reserved = std::cell::Cell::new(None);
+            let mut received = Vec::new();
+            let mut sent = Vec::new();
+            let mut address = None;
+            let result = upload_in_chunks(
+                &bytes,
+                |n| {
+                    assert_eq!(reserved.replace(Some(n)), None, "reserved twice");
+                    UploadStaging::with_capacity(n)
+                },
+                UploadStaging::fill,
+                |at, UploadStaging(staging)| {
+                    assert_eq!(at, received.len());
+                    assert!(!bytes.as_ptr_range().contains(&staging.as_ptr()));
+                    assert_eq!(*address.get_or_insert(staging.as_ptr()), staging.as_ptr());
+                    received.extend_from_slice(staging);
+                    sent.push(staging.len());
+                    (Ok(()), true)
+                },
+            );
+            assert_eq!(result, Ok(()), "len={len}");
+            assert_eq!(reserved.get(), Some(len.min(CHUNK)), "len={len}");
+            assert_eq!(sent, sizes, "len={len}");
+            assert!(received == bytes, "len={len}");
+        }
+    }
+
+    /// 途中の転送が失敗したら、残りを送らずにその失敗を返す。写しは、終わりを確かめられたときだけ落とす。
+    #[test]
+    fn upload_in_chunks_stops_at_the_first_failure_and_keeps_an_unsettled_copy() {
+        let bytes = vec![7; 2 * UPLOAD_CHUNK_BYTES + 1];
+        for failing in 0..3 {
+            for settled in [true, false] {
+                let dropped = Arc::new(AtomicUsize::new(0));
+                let mut sends = 0;
+                let result = upload_in_chunks(
+                    &bytes,
+                    |_| Ok(Counted(Arc::clone(&dropped))),
+                    |_, _| {},
+                    |_, _| {
+                        assert_eq!(dropped.load(Ordering::SeqCst), 0);
+                        sends += 1;
+                        if sends == failing + 1 {
+                            (Err(backend_failure("memcpy_htod", "first")), settled)
+                        } else {
+                            (Ok(()), true)
+                        }
+                    },
+                );
+                assert_eq!(result, Err(backend_failure("memcpy_htod", "first")));
+                assert_eq!(sends, failing + 1);
+                assert_eq!(dropped.load(Ordering::SeqCst), usize::from(settled));
+            }
+        }
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let done = upload_in_chunks(
+            &bytes,
+            |_| Ok(Counted(Arc::clone(&dropped))),
+            |_, _| {},
+            |_, _| (Ok(()), true),
+        );
+        assert_eq!((done, dropped.load(Ordering::SeqCst)), (Ok(()), 1));
+    }
+
+    /// 写しを確保できなければ、abort せずに `AllocationFailed` を返し、1 つも送らない。
+    #[test]
+    fn upload_in_chunks_sends_nothing_when_the_copy_cannot_be_allocated() {
+        let failed = ContractError::AllocationFailed {
+            requested_bytes: usize::MAX as u64,
+        };
+        let reserve = || UploadStaging::with_capacity(usize::MAX);
+        assert_eq!(reserve().map(|_| ()), Err(failed.clone()));
+        let result = upload_in_chunks(
+            &[1, 2, 3],
+            |_| reserve(),
+            UploadStaging::fill,
+            |_, _| unreachable!("sent without a copy"),
+        );
+        assert_eq!(result, Err(failed));
     }
 
     /// 落とす途中の panic は外へ出ない。
@@ -11472,6 +11861,239 @@ mod unconfirmed_release_device_tests {
             assert_eq!(d.open_gate(), Ok(()));
             stays_held_and_unused(d, slot);
         });
+    }
+}
+
+/// `upload` と読み戻しの待ち直しの、CUDA の device に触る試験。device の無い環境では流さない（TASK-342 のポインタ）。
+#[cfg(test)]
+mod transfer_confirm_device_tests {
+    use super::*;
+    use cudarc::driver::sys::CUresult as R;
+
+    const LEN: usize = 4096;
+    const FAILED: R = R::CUDA_ERROR_INVALID_VALUE;
+    const STICKY: R = R::CUDA_ERROR_ILLEGAL_ADDRESS;
+
+    /// 失敗させる所。
+    #[derive(Debug, Clone, Copy)]
+    enum At {
+        /// 呼ぶ前から残っている記録。転送を積む呼び出しが、積まずに失敗を返す。
+        BeforeTheCall,
+        /// 転送は積まれ、積む呼び出しの結果だけが失敗になる。
+        Enqueue,
+        /// 転送の後に残った記録。最初の同期が、待たずに失敗を返す。
+        Wait,
+    }
+
+    const EVERYWHERE: [At; 3] = [At::BeforeTheCall, At::Enqueue, At::Wait];
+
+    fn device() -> CudaDevice {
+        open_device(DeviceRequest {
+            backend: BACKEND,
+            profile: Profile::ComputeOnly,
+            ownership: DeviceOwnership::ProductIndependent,
+        })
+        .expect("CUDA device")
+    }
+
+    /// 全バイトが `byte` のバッファ。
+    fn filled(d: &CudaDevice, byte: u8) -> BufferHandle {
+        let h = d
+            .allocate(LEN as u64, BufferUsage::UPLOAD | BufferUsage::DOWNLOAD)
+            .expect("allocate");
+        assert_eq!(d.upload(&h, 0, &[byte; LEN]), Ok(()));
+        h
+    }
+
+    /// 次の転送を `at` で失敗させる。`op` は転送を積む呼び出しの名前。
+    fn fail_next(d: &CudaDevice, at: At, op: &'static str, code: R) {
+        match at {
+            At::BeforeTheCall => d.stream.context().record_err::<()>(Err(DriverError(code))),
+            At::Enqueue => d.injection.arm(op, code),
+            At::Wait => *d.transfer_record.lock().expect("record") = Some((0, code)),
+        }
+    }
+
+    /// 呼んだ後の待ち直しの結果を取り出す。
+    fn confirmations(d: &CudaDevice) -> Vec<bool> {
+        std::mem::take(&mut *d.transfer_confirmations.lock().expect("confirmations"))
+    }
+
+    fn read(d: &CudaDevice, h: &BufferHandle) -> Result<Vec<u8>, ContractError> {
+        d.read("download_blocking", h, 0, LEN as u64)
+    }
+
+    fn upload_failure() -> Result<(), ContractError> {
+        Err(backend_failure("memcpy_htod", DriverError(FAILED)))
+    }
+
+    fn read_failure(at: At) -> Result<Vec<u8>, ContractError> {
+        let op = match at {
+            At::BeforeTheCall | At::Enqueue => "memcpy_dtoh",
+            At::Wait => "synchronize",
+        };
+        Err(backend_failure(op, DriverError(FAILED)))
+    }
+
+    /// `upload` がどこで失敗しても、待ち直してから最初の失敗を返す。積まれた転送の値は読み戻せて、次の `upload` が通る。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn a_failed_upload_is_confirmed_and_returns_the_first_failure() {
+        let d = device();
+        let h = filled(&d, 1);
+        assert_eq!(confirmations(&d), []);
+        for at in EVERYWHERE {
+            assert_eq!(d.upload(&h, 0, &[1u8; LEN]), Ok(()));
+            fail_next(&d, at, "memcpy_htod", FAILED);
+            assert_eq!(d.upload(&h, 0, &[2u8; LEN]), upload_failure(), "{at:?}");
+            assert_eq!(confirmations(&d), [true], "{at:?}");
+            assert!(!d.is_lost());
+            let written = match at {
+                At::BeforeTheCall => 1,
+                At::Enqueue | At::Wait => 2,
+            };
+            assert_eq!(read(&d, &h), Ok(vec![written; LEN]), "{at:?}");
+        }
+        assert_eq!(d.upload(&h, 0, &[3u8; LEN]), Ok(()));
+        assert_eq!(read(&d, &h), Ok(vec![3; LEN]));
+        assert_eq!(confirmations(&d), []);
+    }
+
+    /// 読み戻しがどこで失敗しても、待ち直してから最初の失敗を返す。次の読み戻しは通る。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn a_failed_read_back_is_confirmed_and_returns_the_first_failure() {
+        let d = device();
+        let h = filled(&d, 1);
+        for at in EVERYWHERE {
+            fail_next(&d, at, "memcpy_dtoh", FAILED);
+            assert_eq!(read(&d, &h), read_failure(at), "{at:?}");
+            assert_eq!(confirmations(&d), [true], "{at:?}");
+            assert!(!d.is_lost());
+            assert_eq!(read(&d, &h), Ok(vec![1; LEN]), "{at:?}");
+            assert_eq!(confirmations(&d), []);
+        }
+    }
+
+    /// 最初の失敗が sticky error なら、待ち直しの後に、移した後の世代の `DeviceLost` を返す。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn a_sticky_first_failure_is_confirmed_and_loses_the_device() {
+        for at in EVERYWHERE {
+            for op in ["memcpy_htod", "memcpy_dtoh"] {
+                let d = device();
+                let h = filled(&d, 1);
+                fail_next(&d, at, op, STICKY);
+                let got = if op == "memcpy_htod" {
+                    d.upload(&h, 0, &[2u8; LEN])
+                } else {
+                    read(&d, &h).map(|_| ())
+                };
+                assert!(d.is_lost(), "{op} {at:?}");
+                let generation = d.generation();
+                assert_eq!(
+                    got,
+                    Err(ContractError::DeviceLost { generation }),
+                    "{op} {at:?}"
+                );
+                assert_eq!(confirmations(&d), [true], "{op} {at:?}");
+            }
+        }
+    }
+
+    /// 待ち直しも失敗したら、返す値は最初の失敗のまま。待ち直しの失敗が sticky error のときだけロストへ移る。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn a_failed_second_wait_keeps_the_first_failure() {
+        for upload in [true, false] {
+            let d = device();
+            let h = filled(&d, 1);
+            for code in [FAILED, STICKY] {
+                fail_next(&d, At::Wait, "", FAILED);
+                d.injection.arm("transfer_synchronize", code);
+                if upload {
+                    assert_eq!(d.upload(&h, 0, &[1u8; LEN]), upload_failure());
+                } else {
+                    assert_eq!(read(&d, &h), read_failure(At::Wait));
+                }
+                assert_eq!(confirmations(&d), [false]);
+                assert_eq!(d.is_lost(), code == STICKY);
+                if !d.is_lost() {
+                    assert_eq!(read(&d, &h), Ok(vec![1; LEN]));
+                }
+            }
+        }
+    }
+
+    /// 小分けの境目をまたぐ長さと位置の `upload` が、読み戻しで同じ列になり、範囲の外は変わらない。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn an_upload_across_chunk_boundaries_reads_back_unchanged() {
+        const CHUNK: usize = UPLOAD_CHUNK_BYTES;
+        let d = device();
+        let len = 2 * CHUNK + 8192;
+        let usage = BufferUsage::UPLOAD | BufferUsage::DOWNLOAD;
+        for (at, n) in [
+            (0, CHUNK),
+            (0, CHUNK + 1),
+            (4099, CHUNK - 1),
+            (4099, 2 * CHUNK + 5),
+            (0, len),
+        ] {
+            let h = d.allocate(len as u64, usage).expect("allocate");
+            let bytes: Vec<u8> = (0..n).map(|i| (i % 251) as u8 + 1).collect();
+            assert_eq!(d.upload(&h, at as u64, &bytes), Ok(()));
+            let mut expected = vec![0; len];
+            expected[at..at + n].copy_from_slice(&bytes);
+            let got = d.read("download_blocking", &h, 0, len as u64);
+            assert!(got == Ok(expected), "at={at} n={n}");
+            d.free(h);
+        }
+    }
+
+    /// 2 つ目の小分けの転送の後に記録が残ったら、待ち直して最初の失敗を返し、3 つ目は送らない。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn a_failure_in_the_second_chunk_sends_no_further_chunk() {
+        const CHUNK: usize = UPLOAD_CHUNK_BYTES;
+        let d = device();
+        let len = 2 * CHUNK + 64;
+        let usage = BufferUsage::UPLOAD | BufferUsage::DOWNLOAD;
+        let h = d.allocate(len as u64, usage).expect("allocate");
+        *d.transfer_record.lock().expect("record") = Some((1, FAILED));
+        assert_eq!(d.upload(&h, 0, &vec![9; len]), upload_failure());
+        assert_eq!(confirmations(&d), [true]);
+        let rest = d.read("download_blocking", &h, 2 * CHUNK as u64, 64);
+        assert_eq!(rest, Ok(vec![0; 64]));
+        assert_eq!(d.upload(&h, 0, &vec![8; len]), Ok(()));
+        let all = d.read("download_blocking", &h, 0, len as u64);
+        assert!(all == Ok(vec![8; len]));
+        assert_eq!(confirmations(&d), []);
+    }
+
+    /// 門で止めた投入の後の `upload`・読み戻しが、積んだ後に失敗しても、戻った時点でその投入まで終わっている。
+    #[cfg(feature = "fault-injection")]
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn a_failed_transfer_returns_only_after_the_stream_has_drained() {
+        let d = device();
+        let h = filled(&d, 1);
+        for at in EVERYWHERE {
+            for upload in [true, false] {
+                d.arm_gate().expect("arm_gate");
+                let token = d.submit(d.create_encoder(), &[]).expect("submit");
+                if upload {
+                    fail_next(&d, at, "memcpy_htod", FAILED);
+                    assert_eq!(d.upload(&h, 0, &[1u8; LEN]), upload_failure(), "{at:?}");
+                } else {
+                    fail_next(&d, at, "memcpy_dtoh", FAILED);
+                    assert_eq!(read(&d, &h), read_failure(at), "{at:?}");
+                }
+                assert_eq!(d.poll(token), CompletionState::Complete, "{at:?}");
+                assert_eq!(confirmations(&d), [true], "{at:?}");
+            }
+        }
+        assert_eq!(read(&d, &h), Ok(vec![1; LEN]));
     }
 }
 
