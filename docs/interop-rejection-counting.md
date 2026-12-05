@@ -25,6 +25,15 @@ TASK-753 の作業の所在と、本リポの現状の事実を置く。spec の
 | `an_undeterminable_source_rejection_calls_none_of_the_eight_operations` | export 元が `None`（取り込み先は `Some`） | 4 つとも `Undeterminable`、全部 0 |
 | `a_match_calls_only_the_import_of_its_own_entry` | 同じ識別子の組を、入口ごとに新しいスタブで 1 つずつ | 自分の取り込みだけが 1 回、ほかの 7 操作は 0 回 |
 
+## 試験（2/3）
+
+スタブは `MemoryOps` の全メソッドも数える（`memory_total()` が呼び出しの合計を返す）。
+
+| 試験 | 入力 | 照らす値 |
+| ---- | ---- | -------- |
+| `a_rejection_does_not_switch_to_the_copy_path` | 試験（1/3）の拒否の 3 通りを、通りごとに新しいスタブで 4 つの入口へ | 4 つとも拒否の `Err`、8 操作の計数が全部 0、`MemoryOps` の呼び出しの合計が 0 |
+| `a_match_does_not_use_the_copy_path` | 同じ識別子の組を 1 つのスタブで 4 つの入口へ | 呼ばれるのは入口ごとの取り込み 1 回だけ、`MemoryOps` の呼び出しの合計が 0 |
+
 ## 確かめ方
 
 ```bash
