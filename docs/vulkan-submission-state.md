@@ -1,6 +1,6 @@
 # Vulkan の背後実装の投入状態と資源の寿命（TASK-334）の所在と本リポの現状
 
-TASK-334 の作業のうち、Vulkan の背後実装で、門で止めた投入に使ったバッファの解放の保留が待ちの `Timeout` の後も続くこと、門を開けた後に `poll` が `Complete` を返して保留が回収されることを照らす試験の所在と、本リポで観測できる事実を置く。
+TASK-334 の作業のうち、Vulkan の背後実装で、門で止めた投入に使ったバッファの解放の保留が待ちの `Timeout` の後も続くこと、門を開けた後に `poll` が `Complete` を返して保留が回収されること、`poll_ex` の間も保留が保たれることを照らす試験の所在と、本リポで観測できる事実を置く。
 spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）。
 
 ## 記録の所在
@@ -42,10 +42,18 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | ---- | ------ | -------- |
 | `the_gate_opening_completes_the_copy_and_the_count_drops_to_zero` | `upload` の後に門を仕込んでコピーを投入し、元を `free`、期限 100 ms の `wait_blocking`、`open_gate`、`poll` の繰り返し、`Complete` を見た後の `poll`、`download_blocking`、`dst` の `free` を呼ぶ | `free` の後と `Err(Timeout)` の後は `pending_release_count` が `Some(1)`。門を開けると `poll` が `Complete` になり、その後の `poll` も `Complete` で `Some(0)`。コピーの先は元の内容。`dst` の `free` の後も `Some(0)` |
 
+## poll_ex の間の保全（3/6）
+
+同じファイル・同じ `#![cfg]`・同じ `#[ignore]`。
+
+| 試験 | 呼ぶ口 | 照らす値 |
+| ---- | ------ | -------- |
+| `poll_ex_keeps_sources_behind_a_gated_copy_held` | 2 つのコピーを 1 つの記録先に入れて門を仕込んで投入し、2 つの元を `free`、`poll_ex`、期限 100 ms の `wait_blocking`、`poll_ex`、`open_gate`、`poll_ex` の繰り返し、`Complete` を見た後の `poll_ex`、`download_blocking` を呼ぶ | 元の `free` の後は `pending_release_count` が `Some(2)`。`poll_ex` は `Pending`。`Err(Timeout)` の後の `poll_ex` も `Pending` で `Some(2)`。門を開けると `Complete` になり、その後の `poll_ex` も `Complete` で `Some(0)`。コピーの先はそれぞれの元の内容。先の `free` の後も `Some(0)` |
+
 ## 確かめ方
 
 ```sh
 cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection,native-blocking-wait --test backend_vulkan_submission_state
 ```
 
-2 件が `ignored` になる。
+3 件が `ignored` になる。

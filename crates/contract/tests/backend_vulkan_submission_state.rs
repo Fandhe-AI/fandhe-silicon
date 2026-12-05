@@ -13,7 +13,7 @@ use fandhe_silicon_core::capability::BackendKind;
 use fandhe_silicon_core::device::{
     Device, DeviceOwnership, DeviceProvider, DeviceRequest, Profile,
 };
-use fandhe_silicon_core::error::{CompletionState, ContractError};
+use fandhe_silicon_core::error::{CompletionState, CompletionStateEx, ContractError};
 use fandhe_silicon_core::execution::SubmitToken;
 use fandhe_silicon_core::fault::FaultHooks;
 use fandhe_silicon_core::memory::{BufferHandle, BufferUsage};
@@ -177,6 +177,80 @@ fn the_gate_opening_completes_the_copy_and_the_count_drops_to_zero() {
         assert_eq!(memory.pending_release_count(), Some(0));
         assert_eq!(memory.download_blocking(&dst, 0, LEN), Ok(bytes));
         memory.free(dst);
+        assert_eq!(memory.pending_release_count(), Some(0));
+    });
+}
+
+/// `poll_ex` が `Complete` を返すまで繰り返す。`Pending` 以外の状態と上限の超過は失敗とする。
+fn poll_ex_until_complete(device: &dyn Device, token: SubmitToken) {
+    let start = Instant::now();
+    loop {
+        match device.queue().poll_ex(token) {
+            CompletionStateEx::Complete => return,
+            CompletionStateEx::Pending => {}
+            other => panic!("unexpected state: {other:?}"),
+        }
+        assert!(
+            start.elapsed() < WAIT_LIMIT,
+            "submission did not complete in time"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+// MEM-22
+/// 門で止めた 1 つの投入の 2 つのコピー元を `free` した後、`Timeout` の前後の `poll_ex` は `Pending` で保留の数も変わらない。完了の後に 0 になる。
+#[test]
+#[ignore = "requires a Vulkan device"]
+fn poll_ex_keeps_sources_behind_a_gated_copy_held() {
+    within(|| {
+        let device = new_device();
+        let d = device.as_ref();
+        let memory = d.memory();
+        let queue = d.queue();
+        assert_eq!(memory.pending_release_count(), Some(0));
+        let first_src = allocate(d);
+        let first_dst = allocate(d);
+        let second_src = allocate(d);
+        let second_dst = allocate(d);
+        let first = pattern();
+        let second: Vec<u8> = first.iter().map(|b| !b).collect();
+        assert_eq!(memory.upload(&first_src, 0, &first), Ok(()));
+        assert_eq!(memory.upload(&second_src, 0, &second), Ok(()));
+        assert_eq!(hooks(d).arm_gate(), Ok(()));
+        let mut encoder = queue.create_encoder();
+        assert_eq!(
+            memory.copy_buffer_to_buffer(&mut encoder, &first_src, 0, &first_dst, 0, LEN),
+            Ok(())
+        );
+        assert_eq!(
+            memory.copy_buffer_to_buffer(&mut encoder, &second_src, 0, &second_dst, 0, LEN),
+            Ok(())
+        );
+        let token = match queue.submit(encoder, &[]) {
+            Ok(t) => t,
+            Err(e) => panic!("submit failed: {e:?}"),
+        };
+        memory.free(first_src);
+        memory.free(second_src);
+        assert_eq!(memory.pending_release_count(), Some(2));
+        assert_eq!(queue.poll_ex(token), CompletionStateEx::Pending);
+        assert_eq!(memory.pending_release_count(), Some(2));
+        assert_eq!(
+            queue.wait_blocking(token, Some(Duration::from_millis(100))),
+            Err(ContractError::Timeout)
+        );
+        assert_eq!(queue.poll_ex(token), CompletionStateEx::Pending);
+        assert_eq!(memory.pending_release_count(), Some(2));
+        assert_eq!(hooks(d).open_gate(), Ok(()));
+        poll_ex_until_complete(d, token);
+        // 完了を見た後の `poll_ex` は回収の点を決まって通る。
+        assert_eq!(queue.poll_ex(token), CompletionStateEx::Complete);
+        assert_eq!(memory.pending_release_count(), Some(0));
+        assert_eq!(memory.download_blocking(&first_dst, 0, LEN), Ok(first));
+        assert_eq!(memory.download_blocking(&second_dst, 0, LEN), Ok(second));
+        memory.free(first_dst);
+        memory.free(second_dst);
         assert_eq!(memory.pending_release_count(), Some(0));
     });
 }
