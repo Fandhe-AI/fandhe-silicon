@@ -14692,6 +14692,170 @@ mod imp {
         }
     }
 
+    /// 門で止めた投入に使ったバッファの解放の保留が待ちの `Timeout` と `poll_ex` の後も続くことと、dispatch を記録した記録先を
+    /// 投入せずに捨てたときの開いている記録先の数の device の要る試験（TASK-321）。
+    /// 時間の流れは、門を仕込む前に `started` を取り、`wait_blocking` の期限 100 ms が過ぎた後の照らしを `GATE_EXPIRY`（500 ms）の
+    /// 半分（250 ms）より前に終える。門が閉じたままであることは `poll_ex` の `Pending` が示す。眠らない。
+    #[cfg(all(test, feature = "native-blocking-wait"))]
+    mod submission_state_device_tests {
+        #[cfg(feature = "fault-injection")]
+        use super::super::GATE_EXPIRY;
+        use super::*;
+        use fandhe_silicon_core::execution::Binding;
+        #[cfg(feature = "fault-injection")]
+        use fandhe_silicon_core::fault::{HookFault, inject};
+        use std::time::Duration;
+        #[cfg(feature = "fault-injection")]
+        use std::time::Instant;
+
+        #[cfg(feature = "fault-injection")]
+        const LEN: u64 = 64;
+        const WAIT_LIMIT: Duration = Duration::from_secs(5);
+
+        /// 各スレッドが `out[tid]` に 7 を書く。
+        const FILL: &str = "#include <metal_stdlib>\n\
+            using namespace metal;\n\
+            kernel void fill(device uint* out [[buffer(0)]], uint tid [[thread_position_in_grid]]) {\n\
+                out[tid] = 7u;\n\
+            }\n";
+
+        fn new_device() -> MetalDevice {
+            let device = MTLCreateSystemDefaultDevice().expect("default device");
+            let queue = device.newCommandQueue().expect("queue");
+            MetalDevice::new(
+                __backend_next_device_id().expect("id"),
+                take_next(&NEXT_GENERATION).expect("generation"),
+                String::new(),
+                LimitsTable {
+                    max_buffer_bytes: 1 << 20,
+                    max_dispatch_dims: [u32::MAX; 3],
+                    max_texture_size: MAX_TEXTURE_SIZE,
+                },
+                device,
+                queue,
+            )
+        }
+
+        fn rw() -> BufferUsage {
+            BufferUsage::STORAGE | BufferUsage::UPLOAD | BufferUsage::DOWNLOAD
+        }
+
+        #[cfg(feature = "fault-injection")]
+        fn ramp() -> Vec<u8> {
+            (0..LEN as u8).collect()
+        }
+
+        fn words_of(device: &MetalDevice, handle: &BufferHandle) -> Vec<u32> {
+            let bytes = device
+                .download_blocking(handle, 0, handle.size())
+                .expect("download");
+            let (chunks, rest) = bytes.as_chunks::<4>();
+            assert!(rest.is_empty());
+            chunks.iter().map(|w| u32::from_le_bytes(*w)).collect()
+        }
+
+        /// 4 語に 7 を書く dispatch を `encoder` に記録する。
+        fn record_fill(
+            device: &MetalDevice,
+            encoder: &mut CommandEncoder,
+            pipeline: &PipelineHandle,
+            out: &BufferHandle,
+        ) {
+            device
+                .dispatch_ex(
+                    encoder,
+                    pipeline,
+                    &[Binding::new(0, out, 0)],
+                    &[],
+                    [1, 1, 1],
+                    [4, 1, 1],
+                    &[],
+                )
+                .expect("dispatch_ex");
+        }
+
+        // MEM-19・MEM-22
+        /// 門で止めたコピーの元を `free` すると保留は 1 になり、期限 100 ms の `wait_blocking` が `Timeout` を返した後も、
+        /// `poll_ex` が `Pending` を返した後も 1 のままで解放されない。門を開けて待ち終えると 0 になり、コピーの先は元の内容になる。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        #[cfg(feature = "fault-injection")]
+        fn a_timeout_keeps_the_freed_source_of_a_gated_copy_held() {
+            let device = new_device();
+            let src = device.allocate(LEN, rw()).expect("allocate");
+            let dst = device.allocate(LEN, rw()).expect("allocate");
+            device.upload(&src, 0, &ramp()).expect("upload");
+            assert_eq!(device.pending_release_count(), Some(0));
+            let started = Instant::now();
+            assert_eq!(inject(device.fault_hooks(), HookFault::ArmGate), Ok(()));
+            let mut enc = device.create_encoder();
+            device
+                .copy_buffer_to_buffer(&mut enc, &src, 0, &dst, 0, LEN)
+                .expect("copy");
+            let token = device.submit(enc, &[]).expect("submit");
+            device.free(src);
+            assert_eq!(device.pending_release_count(), Some(1));
+            let waited = Instant::now();
+            assert_eq!(
+                device.wait_blocking(token, Some(Duration::from_millis(100))),
+                Err(ContractError::Timeout)
+            );
+            assert!(waited.elapsed() >= Duration::from_millis(100));
+            assert_eq!(device.pending_release_count(), Some(1));
+            assert_eq!(device.poll_ex(token), CompletionStateEx::Pending);
+            assert_eq!(device.pending_release_count(), Some(1));
+            // 経過は約 100 ms で、門の上限 500 ms の半分より前。門が閉じている間に照らし終えた。
+            assert!(started.elapsed() < GATE_EXPIRY / 2);
+            assert_eq!(inject(device.fault_hooks(), HookFault::OpenGate), Ok(()));
+            assert_eq!(device.wait_blocking(token, Some(WAIT_LIMIT)), Ok(()));
+            assert_eq!(device.pending_release_count(), Some(0));
+            assert_eq!(
+                device.download_blocking(&dst, 0, LEN).expect("download"),
+                ramp()
+            );
+        }
+
+        // MEM-24
+        /// dispatch を記録した記録先を投入せずに捨てると、開いている数は 0 → 1 → 0 で、投入の回数と解放の保留の数は変わらず、
+        /// 出力は書かれない。同じ dispatch を記録した別の記録先を投入すると出力が書かれ、投入の回数は 1 増える。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn dropping_an_encoder_with_a_recorded_dispatch_submits_and_runs_nothing() {
+            let device = new_device();
+            let pipeline = device
+                .create_pipeline(
+                    PipelineInput::Msl {
+                        source: FILL,
+                        entry_point: "fill",
+                    },
+                    &BindingLayout::new(vec![0]),
+                )
+                .expect("create_pipeline");
+            let out = device.allocate(16, rw()).expect("allocate");
+            device.upload(&out, 0, &[0; 16]).expect("upload");
+            let submitted = device.test_submitted_count();
+            assert_eq!(device.test_open_encoder_count(), 0);
+            let mut dropped = device.create_encoder();
+            record_fill(&device, &mut dropped, &pipeline, &out);
+            assert_eq!(device.test_open_encoder_count(), 1);
+            assert_eq!(words_of(&device, &out), vec![0; 4]);
+            drop(dropped);
+            assert_eq!(device.test_open_encoder_count(), 0);
+            assert_eq!(device.test_submitted_count(), submitted);
+            assert_eq!(device.pending_release_count(), Some(0));
+            let token = device.submit(device.create_encoder(), &[]).expect("submit");
+            assert_eq!(device.wait_blocking(token, Some(WAIT_LIMIT)), Ok(()));
+            assert_eq!(words_of(&device, &out), vec![0; 4]);
+            let mut kept = device.create_encoder();
+            record_fill(&device, &mut kept, &pipeline, &out);
+            let token = device.submit(kept, &[]).expect("submit");
+            assert_eq!(device.wait_blocking(token, Some(WAIT_LIMIT)), Ok(()));
+            assert_eq!(words_of(&device, &out), vec![7; 4]);
+            assert_eq!(device.test_submitted_count(), submitted + 2);
+            assert_eq!(device.test_open_encoder_count(), 0);
+        }
+    }
+
     /// `wait_blocking` の device の要る試験（TASK-594 の 2/3）。具体型の device の `fault_hooks` の口から門を仕込み、
     /// 門で止めた投入の期限付きの待ち・期限なしの待ち・返していない番号・待つ前の照らしの順を照らす。
     /// 期限を持たない待ちは、門の見張りが開けるまでに戻る。
