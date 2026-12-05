@@ -70,10 +70,19 @@ device の要る試験（ignore の属性付き）は 1 本、`a_broken_archive_
 
 標準出力には `cache route=archive step=<段> load=<結果> ...` の行と、`cache output route=archive bits=...` の行を出す。段の語は、基準が `base`、壊したエントリの拒否と作り直しの後の実行が `broken`。
 
+## archive のキーの 3 欄の書き換えの拒否と作り直し（3/8）
+
+`device` module に、`a_rewritten_key_field_is_rejected_and_the_rebuilt_one_runs_the_same`（ignore の属性付き）を足している。書き換えは 1/8 の部品 `rewritten` を使い、段の語は `rewritten-compiler_version`・`rewritten-target`・`rewritten-driver_version`。
+
+欄ごとに新しい入れ物・台帳・数え上げを作り、次を行う。
+
+1. 書き換えたキーで基準の archive のバイト列を入れる。device のキーでの `load` は `Rejected(KeyMismatch)`。拒否 1・渡した数 0・台帳 0 件。
+2. archive を 1 回作り直し、device のキーで入れ直す。`load` は `Hit` で、台帳に通して実行する。出力は `CaseId::E2.reference()` のバイト列と同じ。渡した数 1・台帳 1 件・拒否 1・作り直し 1。
+
 ## 確かめ方
 
 ```bash
 cargo test -p fandhe-silicon-contract --features backend-metal,artifact-inspection,native-blocking-wait,test-support --lib metal_cache_check_device_tests
 ```
 
-Linux のビルドでは 8 件が通り、`ignored` は 0（`device` module は macOS のビルドだけ）。macOS のビルドでは `device` の試験 1 本が ignore の属性付きで加わる。
+Linux のビルドでは 8 件が通り、`ignored` は 0（`device` module は macOS のビルドだけ）。macOS のビルドでは `device` の試験 2 本が ignore の属性付きで加わる。

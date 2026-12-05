@@ -801,6 +801,70 @@ mod relu_route {
             }
             within(body);
         }
+
+        use crate::metal_cache_check_device_tests::{KeyField, rewritten};
+
+        fn rewritten_key_body() {
+            let device = open_device().expect("open device");
+            let device: &dyn Device = &*device;
+            let dir = ScratchDir::new();
+            let key = device
+                .compute()
+                .expect("compute")
+                .pipeline_cache_key(
+                    &PipelineInput::MslWithOptions {
+                        source: Kernel::Relu.source(),
+                        entry_point: Kernel::Relu.entry(),
+                        math_mode: MslMathMode::Safe,
+                    },
+                    false,
+                )
+                .expect("cache key");
+            check_base_key(&key).expect("base key");
+            let base = build_archive(device, &dir, "base.archive").expect("base archive");
+
+            for field in KeyField::ALL {
+                let mut store = CacheStore::new();
+                let mut ledger = Ledger::new();
+                let mut counts = Counts::default();
+                let step = Step::Rewritten(field);
+
+                store.insert(CacheEntry::new(rewritten(&key, field), base.clone()));
+                let rejected =
+                    load_and_run(device, &store, &mut ledger, &key, step, &mut counts, &dir);
+                assert_eq!(
+                    rejected,
+                    Err(LoadFailure::Rejected(RejectReason::KeyMismatch))
+                );
+                assert_eq!(counts.rejections, 1);
+                assert_eq!(counts.handed, 0);
+                assert_eq!(ledger.len(), 0);
+
+                let name = format!("rebuilt-{}.archive", field.name());
+                let rebuilt = build_archive(device, &dir, &name).expect("rebuilt archive");
+                counts.rebuilds += 1;
+                store.insert(CacheEntry::new(key, rebuilt));
+                let out = load_and_run(device, &store, &mut ledger, &key, step, &mut counts, &dir)
+                    .expect("rebuilt run");
+                assert_same_as_reference(&out);
+                assert_eq!(ledger.len(), 1);
+                assert_eq!(counts.handed, 1);
+                assert_eq!(counts.rejections, 1);
+                assert_eq!(counts.rebuilds, 1);
+            }
+        }
+
+        // キーの 1 欄を書き換えたエントリの拒否と、作り直したエントリの実行。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn a_rewritten_key_field_is_rejected_and_the_rebuilt_one_runs_the_same() {
+            if let Err(message) =
+                require_no_shader_validation(std::env::var_os("MTL_SHADER_VALIDATION").as_deref())
+            {
+                panic!("{message}");
+            }
+            within(rewritten_key_body);
+        }
     }
 
     #[cfg(test)]
