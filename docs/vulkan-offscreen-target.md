@@ -90,7 +90,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics --lib backend_vulkan::graphics
 ```
 
-`test result: ok. 22 passed; 0 failed; 6 ignored` の形で通る。流れる 22 本は device に触らず、次の表の 19 本と「device に触らない試験」の 3 本。6 本は「下位の呼び出しを読む試験」で、`--ignored` を付けたときだけ走る。
+`test result: ok. 22 passed; 0 failed; 8 ignored` の形で通る。流れる 22 本は device に触らず、次の表の 19 本と「device に触らない試験」の 3 本。8 本は「下位の呼び出しを読む試験」で、`--ignored` を付けたときだけ走る。
 
 | 試験 | 確かめること |
 | ---- | ------------ |
@@ -135,6 +135,7 @@ Vulkan の device に触る試験。どれも `#[ignore = "requires a Vulkan dev
 | ---- | ------------ |
 | `graphics_device_creates_a_target_owned_by_the_same_device` | `Profile::Graphics` の device の `graphics()` が `Some` で、`create_offscreen_target(1280, 720, Rgba8Unorm)` が `Ok` を返し、handle の device の識別子と世代が、同じ device の `allocate` の handle の値と等しい |
 | `graphics_device_creates_color_and_depth_targets_with_distinct_ids` | `create_offscreen_target_with_depth(1280, 720, Rgba8Unorm, ..)`（`Depth32Float`・`Less`・書き込み有効・消去の値 1.0）が `Ok((色, 深度))` を返し、識別子が違い、device の識別子と世代が等しい |
+| `graphics_device_creates_bgra8unorm_and_rgba32float_targets` | `create_offscreen_target(1280, 720, ..)` が `Bgra8Unorm`・`Rgba32Float` のどちらでも `Ok` を返し、handle の device の識別子と世代が、同じ device の `allocate` の handle の値と等しい |
 | `compute_only_device_has_no_graphics_ops` | `Profile::ComputeOnly` の device の `graphics()` が `None` |
 
 ### 下位の呼び出しを読む試験
@@ -144,6 +145,8 @@ Vulkan の device に触る試験。どれも `#[ignore = "requires a Vulkan dev
 | 試験 | 確かめること |
 | ---- | ------------ |
 | `a_color_target_is_an_rgba8_image_in_device_local_memory` | 問合せ・image・確保・結び付け・view を 1 回ずつ、この順に呼ぶ。image の作成に渡す形式は `R8G8B8A8_UNORM`、大きさは 1280 × 720、用途は上の表のもの。Vulkan が返した要る大きさは 1280 × 720 × 4 バイト以上で、その大きさを、`DEVICE_LOCAL` を持ち除く性質を持たない、ヒープに入る型から確保する。破棄は view・image・メモリの順 |
+| `a_bgra8_color_target_is_a_b8g8r8a8_image_in_device_local_memory` | 形式が `B8G8R8A8_UNORM` で、そのほかは上の `Rgba8Unorm` の試験と同じ形で照らす |
+| `a_color_target_in_rgba32float_is_an_r32g32b32a32_sfloat_image` | 形式が `R32G32B32A32_SFLOAT` で、要る大きさは 1280 × 720 × 16 バイト以上。そのほかは上と同じ形で照らす |
 | `a_depth_target_is_a_d32_sfloat_image_of_the_color_size` | 色と深度を両方問い合わせてから、色・深度の順に作る。深度の image の作成に渡す形式は `D32_SFLOAT` で、大きさは色と同じ 1280 × 720。片方ずつ破棄できる |
 | `a_failure_partway_releases_the_created_resources_and_the_device_keeps_creating` | image の作成・確保・結び付け・view の作成 × 色・深度 × 2 つの結果コードの 16 通りで 1 つの呼び出しを失敗させ、Vulkan が作り終えた分だけを 1 回ずつ解放し、表に何も残らない。同じ device で次の作成が通り、失敗した作成の識別子は使わない |
 | `buffers_and_targets_share_the_allocation_count_limit` | `maxMemoryAllocationCount` の控えを 2 に下げた device で、届いた後の描画先とバッファの確保が、下位の確保を呼ばずに `AllocationFailed`。1 つ空くと、深度つきの作成は色までを作り、深度で拒んで色を解放する。再利用の一覧のバッファは、足りないときに解放される |
@@ -175,7 +178,7 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics,fault-i
 cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics --test backend_vulkan_offscreen_target
 ```
 
-前者は `8 ignored`（`fault-injection` が無いと 7）、後者は `3 ignored` の形で通る。前者のうち 1 本は TASK-395 の試験で、[vulkan-offscreen-target-formats.md](vulkan-offscreen-target-formats.md) にある。
+前者は `9 ignored`（`fault-injection` が無いと 8）、後者は `4 ignored` の形で通る。前者のうち 2 本と後者のうち 1 本は TASK-395 の試験で、[vulkan-offscreen-target-formats.md](vulkan-offscreen-target-formats.md) にある。
 
 ## 段
 
