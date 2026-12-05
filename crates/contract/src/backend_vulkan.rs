@@ -45,12 +45,16 @@
 //! feature `graphics` のビルドで `Profile::Graphics` で作った device は、`graphics()` が描画の口を返す。描画先の作成と破棄だけを行う
 //! （子モジュール `graphics`。TASK-393 のポインタ。説明は `docs/vulkan-offscreen-target.md`）。
 //!
+//! すべての device は `textures()` でテクスチャの作成と破棄の口を返し、作成の鍵 `API_DEVICE_CREATE_TEXTURE` に値を返す
+//! （子モジュール `texture`。TASK-400 のポインタ。説明は `docs/vulkan-texture-create.md`）。
+//!
 //! spec との対応: TASK-5（ポインタ表記）。
 
 #[cfg(feature = "graphics")]
 mod graphics;
 #[cfg(feature = "test-support")]
 pub mod spirv_operands;
+mod texture;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -724,6 +728,9 @@ fn vulkan_capability_of(
     snapshot: Option<&CapabilitySnapshot>,
     feature: FeatureId,
 ) -> CapabilityQuery {
+    if feature == fandhe_silicon_core::capability::API_DEVICE_CREATE_TEXTURE {
+        return texture::create_texture_query(snapshot.is_some());
+    }
     let table: &[FeatureRow<VulkanRule>] = if find_row(&VULKAN_FEATURE_TABLE, feature).is_some() {
         &VULKAN_FEATURE_TABLE
     } else {
@@ -1153,6 +1160,8 @@ struct Buffers {
     /// 描画先の表。確保の数をバッファと合わせて照らすため、同じ錠の中に置く。
     #[cfg(feature = "graphics")]
     targets: graphics::TargetTable,
+    /// テクスチャの表。確保の数をバッファと合わせて照らすため、同じ錠の中に置く。
+    textures: texture::TextureTable,
 }
 
 impl Buffers {
@@ -1161,7 +1170,7 @@ impl Buffers {
         let buffers = self.map.len().saturating_add(self.pending.len());
         #[cfg(feature = "graphics")]
         let buffers = buffers.saturating_add(self.targets.len());
-        buffers
+        buffers.saturating_add(self.textures.len())
     }
 }
 
@@ -2425,6 +2434,8 @@ struct VulkanDevice {
     /// 描画先の作成が読む捕捉。
     #[cfg(feature = "graphics")]
     graphics: graphics::TargetContext,
+    /// テクスチャの作成が読む捕捉。
+    texture: texture::TextureContext,
     /// バッファの表と再利用の一覧（feature `graphics` のビルドでは描画先の表も）。`Drop` が `native` より先に全部を解放する。
     buffers: Mutex<Buffers>,
     /// queue と投入済みの表。queue と command pool に触るのはこの錠を握っている間だけ。
@@ -2528,6 +2539,12 @@ impl Drop for VulkanDevice {
                     &self.graphics,
                     device,
                     &mut buffers.targets,
+                );
+                texture::destroy_all(
+                    &self.native.instance,
+                    &self.texture,
+                    device,
+                    &mut buffers.textures,
                 );
             }
             for raw in pooled {
@@ -2767,6 +2784,7 @@ fn open_device(req: &DeviceRequest) -> Result<VulkanDevice, ContractError> {
         max_memory_allocation_count: properties.limits.max_memory_allocation_count,
         memory_types,
         heap_sizes,
+        texture: texture::TextureContext { physical },
         #[cfg(feature = "graphics")]
         graphics: graphics::TargetContext {
             enabled: matches!(req.profile, Profile::Graphics),
@@ -2815,6 +2833,9 @@ impl Capabilities for VulkanDevice {
 }
 
 impl Device for VulkanDevice {
+    fn textures(&self) -> Option<&dyn fandhe_silicon_core::texture::TextureOps> {
+        Some(self)
+    }
     fn backend(&self) -> BackendKind {
         BACKEND
     }
