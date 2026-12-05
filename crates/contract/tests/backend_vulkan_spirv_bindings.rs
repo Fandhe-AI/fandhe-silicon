@@ -10,7 +10,8 @@
 
 use fandhe_silicon_contract::backend_vulkan::spirv_operands::{
     BindingOperand, ByteLength, ExtractedOperand, ScalarKind, SpirvExtractError, UnsupportedShape,
-    extract_storage_buffer_bindings, extract_storage_buffer_operands,
+    extract_storage_buffer_bindings, extract_storage_buffer_bindings_for_entry,
+    extract_storage_buffer_operands,
 };
 
 const MAGIC: u32 = 0x0723_0203;
@@ -607,7 +608,6 @@ fn unknown_elements_still_get_the_length_stride_and_constant_checks() {
         ));
     }
 }
-use fandhe_silicon_contract::backend_vulkan::spirv_operands::extract_storage_buffer_bindings_for_entry;
 
 const OP_ENTRY_POINT: u16 = 15;
 const EM_VERTEX: u32 = 0;

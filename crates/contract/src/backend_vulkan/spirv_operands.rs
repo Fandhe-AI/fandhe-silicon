@@ -722,9 +722,10 @@ pub fn extract_storage_buffer_bindings_for_entry(
     if (major, minor) < (1, 4) {
         return collect_bindings(&module, None);
     }
+    let variable_ids: BTreeSet<u32> = module.variables.iter().map(|v| v.id).collect();
     let mut ids: BTreeSet<u32> = BTreeSet::new();
     for &id in entry.interface {
-        if !module.variables.iter().any(|v| v.id == id) {
+        if !variable_ids.contains(&id) {
             return Err(SpirvExtractError::UnknownId { id });
         }
         ids.insert(id);
