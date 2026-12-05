@@ -1301,6 +1301,9 @@ pub use pass_state::{IndexFormat, ScissorRect, Viewport, index_format_bytes};
 mod debug_marker;
 pub use debug_marker::check_debug_label;
 
+mod render_query;
+pub use render_query::{check_query_index, occlusion_offset};
+
 mod draw_range;
 pub use draw_range::{
     DrawRange, IndexedDrawRange, validate_draw_range, validate_indexed_draw_range,
