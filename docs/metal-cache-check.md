@@ -108,7 +108,7 @@ device の要る試験（ignore の属性付き）は、2/8 の 1 本、`a_broke
 | 補助 | 動き |
 | ---- | ---- |
 | `options_hash_without_math_mode` | `MslWithOptions` なら数学モードを読まない固定の材料の SHA-256 を返す。ほかの入力は `None` |
-| `options_hash_with_math_mode` | `MslWithOptions` の `Safe`・`Fast` で `math_mode=<語>` の SHA-256 を返す。ほかの入力は `None` |
+| `options_hash_with_math_mode` | 製品の `metal_cache_key`（`backend_metal.rs`。`pub(crate)`）を呼び、そのキーの `options_hash` を返す。キーを作れない入力は `None` |
 | `key_with` | Relu の `Safe` のキーと同じ欄に、引数の `options_hash` を入れたキーを作る |
 
 試験:

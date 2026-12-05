@@ -1098,6 +1098,7 @@ mod math_mode_dropped_control {
     use fandhe_silicon_core::execution::{CacheKey, MslMathMode, PipelineInput};
     use fandhe_silicon_core::hash::sha256_u64;
 
+    use crate::backend_metal::metal_cache_key;
     use crate::metal_options_parity_device_tests::Kernel;
 
     fn relu_input_with(math_mode: MslMathMode) -> PipelineInput<'static> {
@@ -1116,19 +1117,9 @@ mod math_mode_dropped_control {
         }
     }
 
-    /// 実際の組み立て（`math_mode=<語>` の SHA-256）。
+    /// 実際の組み立て。`metal_cache_key` の `options_hash` を返す。
     fn options_hash_with_math_mode(input: &PipelineInput<'_>) -> Option<u64> {
-        match input {
-            PipelineInput::MslWithOptions {
-                math_mode: MslMathMode::Safe,
-                ..
-            } => Some(sha256_u64(b"math_mode=Safe")),
-            PipelineInput::MslWithOptions {
-                math_mode: MslMathMode::Fast,
-                ..
-            } => Some(sha256_u64(b"math_mode=Fast")),
-            _ => None,
-        }
+        metal_cache_key(input, false, 7).map(|key| key.options_hash)
     }
 
     fn key_with(options_hash: u64) -> CacheKey {
@@ -1165,7 +1156,9 @@ mod math_mode_dropped_control {
             entry_point: Kernel::Relu.entry(),
         };
         assert_eq!(options_hash_without_math_mode(&msl), None);
-        assert_eq!(options_hash_with_math_mode(&msl), None);
+        // `Msl` の `options_hash` は数学モードを持たない既定の材料で、`MslWithOptions` の 2 値と違う。
+        assert_ne!(options_hash_with_math_mode(&msl), real_safe);
+        assert_ne!(options_hash_with_math_mode(&msl), real_fast);
     }
 
     #[test]

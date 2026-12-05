@@ -349,7 +349,7 @@ fn specialization_tag(entry_point: &str, constants: &[FunctionConstant]) -> Opti
 /// `specialization_hash` は `specialization_tag` の `sha256_u64`。`compiler_version` と `driver_version` は
 /// どちらも `version`（`cache_key_version` の値）。`bounds_checked` は引数の値。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn metal_cache_key(
+pub(crate) fn metal_cache_key(
     input: &PipelineInput<'_>,
     bounds_checked: bool,
     version: u64,
