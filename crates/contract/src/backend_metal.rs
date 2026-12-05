@@ -4110,6 +4110,30 @@ mod offscreen_format_plan_tests {
     }
 }
 
+/// `Rgba8Unorm` の描画先の作成の前の計画が、いくつかの大きさで返すバイト数の試験（TASK-381）。device に触らない。
+#[cfg(all(test, feature = "graphics"))]
+mod offscreen_size_plan_tests {
+    use super::*;
+    use fandhe_silicon_core::graphics::PixelFormat;
+
+    #[test]
+    fn plan_counts_four_bytes_per_pixel_for_rgba8unorm_sizes() {
+        for (w, h) in [
+            (1u32, 1u32),
+            (1920, 1080),
+            (16384, 1),
+            (1, 16384),
+            (16384, 16384),
+        ] {
+            assert_eq!(
+                offscreen_target_plan(w, h, 16384, PixelFormat::Rgba8Unorm, None),
+                Ok((u64::from(w) * u64::from(h) * 4, None))
+            );
+        }
+        assert_eq!(16384u64 * 16384 * 4, 1 << 30);
+    }
+}
+
 /// 能力の判定の材料。device を作るときに 1 回だけ GPU family を問い合わせて捕捉し、
 /// `query`・`query_ex` は読み直さない。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -12757,6 +12781,77 @@ mod imp {
         #[ignore = "touches the Metal device; run only in a dedicated device session"]
         fn rgba32float_target_is_rgba32float_with_sixteen_bytes_per_pixel() {
             check(PixelFormat::Rgba32Float, MTLPixelFormat::RGBA32Float, 16);
+        }
+    }
+
+    /// `Rgba8Unorm` の描画先をいくつかの大きさで作り、テクスチャの形とバイト数を照らす、device に触る試験（TASK-381）。
+    #[cfg(all(test, feature = "graphics"))]
+    mod offscreen_size_device_tests {
+        use super::*;
+        use crate::backend_metal::offscreen_target_plan;
+        use fandhe_silicon_core::graphics::{GraphicsOps, PixelFormat};
+
+        fn new_graphics_device() -> MetalDevice {
+            let device = MTLCreateSystemDefaultDevice().expect("default device");
+            let queue = device.newCommandQueue().expect("queue");
+            let mut created = MetalDevice::new(
+                __backend_next_device_id().expect("id"),
+                take_next(&NEXT_GENERATION).expect("generation"),
+                String::new(),
+                LimitsTable {
+                    max_buffer_bytes: 1 << 20,
+                    max_dispatch_dims: [u32::MAX; 3],
+                    max_texture_size: MAX_TEXTURE_SIZE,
+                },
+                device,
+                queue,
+            );
+            created.graphics_enabled = true;
+            created
+        }
+
+        // TEX-38
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn rgba8unorm_targets_have_requested_sizes_and_four_bytes_per_pixel() {
+            let device = new_graphics_device();
+            let sizes = [
+                (1u32, 1u32),
+                (640, 480),
+                (1920, 1080),
+                (4096, 4096),
+                (16384, 1),
+                (1, 16384),
+            ];
+            for (w, h) in sizes {
+                let target = device
+                    .create_offscreen_target(w, h, PixelFormat::Rgba8Unorm)
+                    .expect("create color target");
+                assert_eq!(
+                    device.target_shape(&target),
+                    Some(TargetShape {
+                        width: w as usize,
+                        height: h as usize,
+                        pixel_format: MTLPixelFormat::RGBA8Unorm,
+                        storage_mode: MTLStorageMode::Private,
+                        usage: MTLTextureUsage::RenderTarget | MTLTextureUsage::ShaderRead,
+                        texture_type: MTLTextureType::Type2D,
+                        mipmap_level_count: 1,
+                        sample_count: 1,
+                    })
+                );
+                assert_eq!(
+                    offscreen_target_plan(
+                        w,
+                        h,
+                        device.limits.max_texture_size,
+                        PixelFormat::Rgba8Unorm,
+                        None
+                    ),
+                    Ok((u64::from(w) * u64::from(h) * 4, None))
+                );
+                device.destroy_offscreen_target(target);
+            }
         }
     }
 
