@@ -109,7 +109,7 @@ const TOPK_MSL: &str = "#include <metal_stdlib>\n\
 
 /// 部品の失敗。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PartError {
+pub(crate) enum PartError {
     /// 要素数・添字が各型に収まらない。
     SizeOverflow,
     /// 列の長さが期待と違う。
@@ -134,7 +134,7 @@ impl fmt::Display for PartError {
 
 /// 3 つのカーネル。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Kernel {
+pub(crate) enum Kernel {
     Gemm,
     Relu,
     Topk,
@@ -142,7 +142,7 @@ enum Kernel {
 
 impl Kernel {
     /// カーネルの MSL のソース。
-    fn source(self) -> &'static str {
+    pub(crate) fn source(self) -> &'static str {
         match self {
             Self::Gemm => GEMM_MSL,
             Self::Relu => RELU_MSL,
@@ -151,7 +151,7 @@ impl Kernel {
     }
 
     /// カーネルの入口名。
-    fn entry(self) -> &'static str {
+    pub(crate) fn entry(self) -> &'static str {
         match self {
             Self::Gemm => GEMM_ENTRY,
             Self::Relu => RELU_ENTRY,
@@ -162,9 +162,9 @@ impl Kernel {
 
 /// 1 回の起動の形。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Launch {
-    groups: [u32; 3],
-    threads: [u32; 3],
+pub(crate) struct Launch {
+    pub(crate) groups: [u32; 3],
+    pub(crate) threads: [u32; 3],
 }
 
 fn to_u32(x: usize) -> Result<u32, PartError> {
@@ -208,7 +208,7 @@ fn topk_launch() -> Launch {
     }
 }
 
-fn f32_ne_bytes(values: &[f32]) -> Vec<u8> {
+pub(crate) fn f32_ne_bytes(values: &[f32]) -> Vec<u8> {
     values.iter().flat_map(|v| v.to_ne_bytes()).collect()
 }
 
@@ -216,7 +216,7 @@ fn u32_ne_bytes(values: &[u32]) -> Vec<u8> {
     values.iter().flat_map(|v| v.to_ne_bytes()).collect()
 }
 
-fn f32_from_ne_bytes(bytes: &[u8]) -> Result<Vec<f32>, PartError> {
+pub(crate) fn f32_from_ne_bytes(bytes: &[u8]) -> Result<Vec<f32>, PartError> {
     let (words, rest) = bytes.as_chunks::<4>();
     if !rest.is_empty() {
         return Err(PartError::InvalidBytes);
@@ -224,7 +224,7 @@ fn f32_from_ne_bytes(bytes: &[u8]) -> Result<Vec<f32>, PartError> {
     Ok(words.iter().map(|w| f32::from_ne_bytes(*w)).collect())
 }
 
-fn u32_from_ne_bytes(bytes: &[u8]) -> Result<Vec<u32>, PartError> {
+pub(crate) fn u32_from_ne_bytes(bytes: &[u8]) -> Result<Vec<u32>, PartError> {
     let (words, rest) = bytes.as_chunks::<4>();
     if !rest.is_empty() {
         return Err(PartError::InvalidBytes);
@@ -282,31 +282,31 @@ impl Operand {
 
 /// 1 ケースを流すのに要る、カーネル・起動の形・宣言・定数のバイト列。
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Plan {
-    kernel: Kernel,
-    launch: Launch,
+pub(crate) struct Plan {
+    pub(crate) kernel: Kernel,
+    pub(crate) launch: Launch,
     /// 宣言。バッファの slot の後ろに定数の slot が続く。
     operands: Vec<Operand>,
     /// 定数の slot。
-    const_slot: u32,
+    pub(crate) const_slot: u32,
     /// 定数のバイト列（native endian の u32 の並び）。
-    const_bytes: Vec<u8>,
+    pub(crate) const_bytes: Vec<u8>,
 }
 
 impl Plan {
     /// 宣言の slot の並び。`BindingLayout` はこの並びそのものを使う。
-    fn layout(&self) -> Vec<u32> {
+    pub(crate) fn layout(&self) -> Vec<u32> {
         self.operands.iter().map(|o| o.slot).collect()
     }
 
     /// `OperandSpec` の並び。
-    fn specs(&self) -> Vec<OperandSpec<'_>> {
+    pub(crate) fn specs(&self) -> Vec<OperandSpec<'_>> {
         self.operands.iter().map(Operand::spec).collect()
     }
 }
 
 /// ケースの入力から、流し方の組を作る。
-fn plan(input: &CaseInput) -> Result<Plan, PartError> {
+pub(crate) fn plan(input: &CaseInput) -> Result<Plan, PartError> {
     match input {
         CaseInput::Gemm(g) => {
             let (m, k, n) = (g.m(), g.k(), g.n());
@@ -358,7 +358,7 @@ fn plan(input: &CaseInput) -> Result<Plan, PartError> {
 
 /// 出力のバイト列。f32 の列は各要素の little endian の 4 バイト、Top-k は 1 件ごとにスロットとスコアのビット列の
 /// little endian の 4 バイトずつ。
-fn output_bytes(output: &CaseOutput) -> Vec<u8> {
+pub(crate) fn output_bytes(output: &CaseOutput) -> Vec<u8> {
     match output {
         CaseOutput::F32(values) => values.iter().flat_map(|v| v.to_le_bytes()).collect(),
         CaseOutput::TopK(entries) => entries
@@ -373,7 +373,7 @@ fn output_bytes(output: &CaseOutput) -> Vec<u8> {
     }
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
