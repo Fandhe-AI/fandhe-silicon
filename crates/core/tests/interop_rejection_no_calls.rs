@@ -1,0 +1,279 @@
+//! 同一 GPU の拒否の後に、相互運用の 8 操作が呼ばれないことを呼び出しの計数で確かめる公開テスト（TASK-753）。
+//!
+//! 計数つきのスタブはこのファイルの中だけにあり、公開 API ではない。機材には触れない。
+//! 数えるもの: 照らし付きの 4 つの入口を呼んだ後の `ExternalInterop` の 8 操作の呼び出し回数。
+
+use std::cell::Cell;
+
+use fandhe_silicon_core::error::{ContractError, IdentityMismatchReason};
+use fandhe_silicon_core::execution::{ImportedSemaphoreHandle, SubmitToken};
+use fandhe_silicon_core::interop::{
+    ExternalImageDescriptor, ExternalImageFormat, ExternalImageHandle, ExternalImageLayout,
+    ExternalImageTiling, ExternalInterop, ExternalMemoryHandle, ExternalSemaphoreHandle,
+    ImportedImageHandle, PhysicalGpuId, import_image_checked, import_memory_checked,
+    import_semaphore_checked, import_semaphore_timeline_checked,
+};
+use fandhe_silicon_core::memory::{BufferHandle, BufferUsage};
+
+/// 8 操作それぞれの呼び出しを数え、数えるだけの `Err` を返すスタブ。
+struct CountingBackend {
+    export_memory_calls: Cell<u32>,
+    import_memory_calls: Cell<u32>,
+    export_semaphore_calls: Cell<u32>,
+    import_semaphore_calls: Cell<u32>,
+    export_image_calls: Cell<u32>,
+    import_image_calls: Cell<u32>,
+    export_semaphore_timeline_calls: Cell<u32>,
+    import_semaphore_timeline_calls: Cell<u32>,
+}
+
+impl CountingBackend {
+    fn new() -> Self {
+        Self {
+            export_memory_calls: Cell::new(0),
+            import_memory_calls: Cell::new(0),
+            export_semaphore_calls: Cell::new(0),
+            import_semaphore_calls: Cell::new(0),
+            export_image_calls: Cell::new(0),
+            import_image_calls: Cell::new(0),
+            export_semaphore_timeline_calls: Cell::new(0),
+            import_semaphore_timeline_calls: Cell::new(0),
+        }
+    }
+
+    /// 8 操作の呼び出し回数を `[export_memory, import_memory, export_semaphore, import_semaphore,
+    /// export_image, import_image, export_semaphore_timeline, import_semaphore_timeline]` の順で返す。
+    fn counts(&self) -> [u32; 8] {
+        [
+            self.export_memory_calls.get(),
+            self.import_memory_calls.get(),
+            self.export_semaphore_calls.get(),
+            self.import_semaphore_calls.get(),
+            self.export_image_calls.get(),
+            self.import_image_calls.get(),
+            self.export_semaphore_timeline_calls.get(),
+            self.import_semaphore_timeline_calls.get(),
+        ]
+    }
+}
+
+/// 計数に 1 を足す。
+fn bump(cell: &Cell<u32>) {
+    cell.set(cell.get() + 1);
+}
+
+fn unsupported(op: &'static str) -> ContractError {
+    ContractError::UnsupportedExtensionDefault { op }
+}
+
+impl ExternalInterop for CountingBackend {
+    fn export_memory(&self, _: &BufferHandle) -> Result<ExternalMemoryHandle, ContractError> {
+        bump(&self.export_memory_calls);
+        Err(unsupported("export_memory"))
+    }
+
+    fn import_memory(
+        &self,
+        _: ExternalMemoryHandle,
+        _: u64,
+        _: BufferUsage,
+    ) -> Result<BufferHandle, ContractError> {
+        bump(&self.import_memory_calls);
+        Err(unsupported("import_memory"))
+    }
+
+    fn export_semaphore(&self, _: SubmitToken) -> Result<ExternalSemaphoreHandle, ContractError> {
+        bump(&self.export_semaphore_calls);
+        Err(unsupported("export_semaphore"))
+    }
+
+    fn import_semaphore(
+        &self,
+        _: ExternalSemaphoreHandle,
+    ) -> Result<ImportedSemaphoreHandle, ContractError> {
+        bump(&self.import_semaphore_calls);
+        Err(unsupported("import_semaphore"))
+    }
+
+    fn export_image(
+        &self,
+        _: ExternalImageDescriptor,
+    ) -> Result<ExternalImageHandle, ContractError> {
+        bump(&self.export_image_calls);
+        Err(unsupported("export_image"))
+    }
+
+    fn import_image(
+        &self,
+        _: ExternalImageHandle,
+        _: ExternalImageDescriptor,
+    ) -> Result<ImportedImageHandle, ContractError> {
+        bump(&self.import_image_calls);
+        Err(unsupported("import_image"))
+    }
+
+    fn export_semaphore_timeline(
+        &self,
+        _: SubmitToken,
+    ) -> Result<(ExternalSemaphoreHandle, u64), ContractError> {
+        bump(&self.export_semaphore_timeline_calls);
+        Err(unsupported("export_semaphore_timeline"))
+    }
+
+    fn import_semaphore_timeline(
+        &self,
+        _: ExternalSemaphoreHandle,
+        _: u64,
+    ) -> Result<ImportedSemaphoreHandle, ContractError> {
+        bump(&self.import_semaphore_timeline_calls);
+        Err(unsupported("import_semaphore_timeline"))
+    }
+}
+
+fn gpu() -> PhysicalGpuId {
+    PhysicalGpuId {
+        device_uuid: [7; 16],
+        driver_uuid: Some([9; 16]),
+    }
+}
+
+fn mismatch(reason: IdentityMismatchReason) -> ContractError {
+    ContractError::DeviceIdentityMismatch { reason }
+}
+
+fn desc() -> ExternalImageDescriptor {
+    ExternalImageDescriptor {
+        format: ExternalImageFormat::Rgba8Unorm,
+        extent: [4, 4, 1],
+        tiling: ExternalImageTiling::Optimal,
+        initial_layout: ExternalImageLayout::Undefined,
+        dedicated: None,
+    }
+}
+
+/// 4 つの照らし付きの入口を、同じ識別子の組で順に呼ぶ。戻りは `[memory, image, semaphore, timeline]` の順。
+fn call_all_entries(
+    backend: &CountingBackend,
+    source: Option<&PhysicalGpuId>,
+    target: Option<&PhysicalGpuId>,
+) -> [Result<(), ContractError>; 4] {
+    let memory = ExternalMemoryHandle::__backend_new(1, false, source.copied());
+    [
+        import_memory_checked(backend, target, memory, 32, BufferUsage::STORAGE).map(|_| ()),
+        import_image_checked(
+            backend,
+            source,
+            target,
+            ExternalImageHandle::__backend_new(2, false),
+            desc(),
+        )
+        .map(|_| ()),
+        import_semaphore_checked(
+            backend,
+            source,
+            target,
+            ExternalSemaphoreHandle::__backend_new(3, false),
+        )
+        .map(|_| ()),
+        import_semaphore_timeline_checked(
+            backend,
+            source,
+            target,
+            ExternalSemaphoreHandle::__backend_new(4, true),
+            7,
+        )
+        .map(|_| ()),
+    ]
+}
+
+/// 4 つの入口が拒否の `Err` を返し、8 操作とも 0 回であることを確かめる。
+fn assert_rejected_without_calls(
+    backend: &CountingBackend,
+    results: [Result<(), ContractError>; 4],
+    reason: IdentityMismatchReason,
+) {
+    for result in results {
+        assert_eq!(result.unwrap_err(), mismatch(reason));
+    }
+    assert_eq!(backend.counts(), [0; 8]);
+}
+
+// INTEROP-11, INTEROP-67
+/// `Mismatch` の拒否では、4 つの入口とも 8 操作を 1 つも呼ばない。
+#[test]
+fn a_mismatch_rejection_calls_none_of_the_eight_operations() {
+    let backend = CountingBackend::new();
+    let source = gpu();
+    let mut target = gpu();
+    target.device_uuid[0] ^= 1;
+    let results = call_all_entries(&backend, Some(&source), Some(&target));
+    assert_rejected_without_calls(&backend, results, IdentityMismatchReason::Mismatch);
+}
+
+// INTEROP-11, INTEROP-67
+/// 取り込み先が `None` の `Undeterminable` の拒否でも、8 操作を 1 つも呼ばない。
+#[test]
+fn an_undeterminable_target_rejection_calls_none_of_the_eight_operations() {
+    let backend = CountingBackend::new();
+    let source = gpu();
+    let results = call_all_entries(&backend, Some(&source), None);
+    assert_rejected_without_calls(&backend, results, IdentityMismatchReason::Undeterminable);
+}
+
+// INTEROP-11, INTEROP-67
+/// export 元が `None` の `Undeterminable` の拒否でも、8 操作を 1 つも呼ばない。
+#[test]
+fn an_undeterminable_source_rejection_calls_none_of_the_eight_operations() {
+    let backend = CountingBackend::new();
+    let target = gpu();
+    let results = call_all_entries(&backend, None, Some(&target));
+    assert_rejected_without_calls(&backend, results, IdentityMismatchReason::Undeterminable);
+}
+
+// INTEROP-11, INTEROP-67
+/// 一致では、各入口が自分の取り込みだけを 1 回呼び、ほかの 7 操作は 0 回。
+#[test]
+fn a_match_calls_only_the_import_of_its_own_entry() {
+    let g = gpu();
+
+    let backend = CountingBackend::new();
+    let memory = ExternalMemoryHandle::__backend_new(1, false, Some(g));
+    let result = import_memory_checked(&backend, Some(&g), memory, 32, BufferUsage::STORAGE);
+    assert_eq!(result.unwrap_err(), unsupported("import_memory"));
+    assert_eq!(backend.counts(), [0, 1, 0, 0, 0, 0, 0, 0]);
+
+    let backend = CountingBackend::new();
+    let result = import_image_checked(
+        &backend,
+        Some(&g),
+        Some(&g),
+        ExternalImageHandle::__backend_new(2, false),
+        desc(),
+    );
+    assert_eq!(result.unwrap_err(), unsupported("import_image"));
+    assert_eq!(backend.counts(), [0, 0, 0, 0, 0, 1, 0, 0]);
+
+    let backend = CountingBackend::new();
+    let result = import_semaphore_checked(
+        &backend,
+        Some(&g),
+        Some(&g),
+        ExternalSemaphoreHandle::__backend_new(3, false),
+    );
+    assert_eq!(result.unwrap_err(), unsupported("import_semaphore"));
+    assert_eq!(backend.counts(), [0, 0, 0, 1, 0, 0, 0, 0]);
+
+    let backend = CountingBackend::new();
+    let result = import_semaphore_timeline_checked(
+        &backend,
+        Some(&g),
+        Some(&g),
+        ExternalSemaphoreHandle::__backend_new(4, true),
+        7,
+    );
+    assert_eq!(
+        result.unwrap_err(),
+        unsupported("import_semaphore_timeline")
+    );
+    assert_eq!(backend.counts(), [0, 0, 0, 0, 0, 0, 0, 1]);
+}
