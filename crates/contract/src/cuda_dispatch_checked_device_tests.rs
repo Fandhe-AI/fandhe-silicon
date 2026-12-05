@@ -1,0 +1,473 @@
+//! CUDA の背後実装の上で、`dispatch_checked` の既定の本体が違反の宣言を `InvalidArgument` で拒み、
+//! そのとき `dispatch_ex` を呼ばないことを数える device の要る試験と、その純粋な部品（TASK-533 のポインタ）。
+//!
+//! 契約の crate の単体試験のビルドの中にだけ置く。このファイルが持つのは、`dispatch_ex` の呼び出しを数える
+//! 包み `CountingQueue` と、GEMM の CUDA C のカーネルと、試験だけ。
+//! device の部分は `device` module にあり、ignore 属性付き。エラーは固定の英語の文言で、値を含めない。
+
+use std::cell::Cell;
+
+use fandhe_silicon_core::error::{CompletionState, CompletionStateEx, ContractError, RetryPolicy};
+use fandhe_silicon_core::execution::{
+    Binding, CommandEncoder, CommandQueue, ConstantBinding, GpuTiming, ImportedSemaphoreHandle,
+    PipelineHandle, SubmitToken, ThreadgroupMemory,
+};
+
+/// GEMM の入口名。
+const GEMM_ENTRY: &str = "gemm_tiled";
+
+/// `c (m×n) = a (m×k) * b (k×n)`。スレッドが 1 要素を持ち、0 から `k` の昇順に `fmaf` で積む。
+/// 引数は slot 0〜2 のバッファと、slot 3 の `GemmDims`（`m`・`n`・`k` の順の `unsigned int`）。
+const GEMM_SOURCE: &str = r#"
+struct GemmDims {
+    unsigned int m;
+    unsigned int n;
+    unsigned int k;
+};
+
+extern "C" __global__ void gemm_tiled(const float* a, const float* b, float* c, GemmDims d) {
+    unsigned int col = blockIdx.x * blockDim.x + threadIdx.x;
+    unsigned int row = blockIdx.y * blockDim.y + threadIdx.y;
+    if (row < d.m && col < d.n) {
+        float acc = 0.0f;
+        for (unsigned int p = 0; p < d.k; ++p) {
+            acc = fmaf(a[row * d.k + p], b[p * d.n + col], acc);
+        }
+        c[row * d.n + col] = acc;
+    }
+}
+"#;
+
+/// `u32` の並びをネイティブ順のバイト列にする。
+fn u32_bytes(values: &[u32]) -> Vec<u8> {
+    values.iter().flat_map(|v| v.to_ne_bytes()).collect()
+}
+
+/// 内側の `CommandQueue` へ渡しつつ、`dispatch_ex` の呼び出しを数える包み。
+///
+/// `dispatch_checked` は上書きしない。既定の本体が検査を通したときだけ自分の `dispatch_ex` を呼ぶので、
+/// 数は検査を通った呼び出しの数になる。
+struct CountingQueue<'a> {
+    inner: &'a dyn CommandQueue,
+    calls: Cell<usize>,
+}
+
+impl<'a> CountingQueue<'a> {
+    fn new(inner: &'a dyn CommandQueue) -> Self {
+        Self {
+            inner,
+            calls: Cell::new(0),
+        }
+    }
+
+    /// これまでの `dispatch_ex` の呼び出しの数。
+    fn calls(&self) -> usize {
+        self.calls.get()
+    }
+}
+
+impl CommandQueue for CountingQueue<'_> {
+    fn create_encoder(&self) -> CommandEncoder {
+        self.inner.create_encoder()
+    }
+
+    fn submit(
+        &self,
+        commands: CommandEncoder,
+        wait: &[ImportedSemaphoreHandle],
+    ) -> Result<SubmitToken, ContractError> {
+        self.inner.submit(commands, wait)
+    }
+
+    fn submit_many(
+        &self,
+        commands: Vec<CommandEncoder>,
+        after: &[SubmitToken],
+        wait: &[ImportedSemaphoreHandle],
+    ) -> Result<SubmitToken, ContractError> {
+        self.inner.submit_many(commands, after, wait)
+    }
+
+    fn poll(&self, token: SubmitToken) -> CompletionState {
+        self.inner.poll(token)
+    }
+
+    fn on_complete(&self, token: SubmitToken, callback: Box<dyn FnOnce(CompletionState) + Send>) {
+        self.inner.on_complete(token, callback);
+    }
+
+    fn wait_blocking(
+        &self,
+        token: SubmitToken,
+        timeout: Option<std::time::Duration>,
+    ) -> Result<(), ContractError> {
+        self.inner.wait_blocking(token, timeout)
+    }
+
+    fn poll_ex(&self, token: SubmitToken) -> CompletionStateEx {
+        self.inner.poll_ex(token)
+    }
+
+    fn submit_ex(
+        &self,
+        commands: CommandEncoder,
+        wait: &[ImportedSemaphoreHandle],
+        retry: RetryPolicy,
+    ) -> Result<SubmitToken, ContractError> {
+        self.inner.submit_ex(commands, wait, retry)
+    }
+
+    #[cfg(feature = "ext-interop")]
+    fn submit_exportable(
+        &self,
+        commands: CommandEncoder,
+        wait: &[ImportedSemaphoreHandle],
+        exportable: bool,
+    ) -> Result<SubmitToken, ContractError> {
+        self.inner.submit_exportable(commands, wait, exportable)
+    }
+
+    fn gpu_timing(&self, token: SubmitToken) -> GpuTiming {
+        self.inner.gpu_timing(token)
+    }
+
+    fn dispatch_ex(
+        &self,
+        encoder: &mut CommandEncoder,
+        pipeline: &PipelineHandle,
+        bindings: &[Binding<'_>],
+        consts: &[ConstantBinding<'_>],
+        dispatch_dims: [u32; 3],
+        threads_per_threadgroup: [u32; 3],
+        threadgroup_memory: &[ThreadgroupMemory],
+    ) -> Result<(), ContractError> {
+        self.calls.set(self.calls.get() + 1);
+        self.inner.dispatch_ex(
+            encoder,
+            pipeline,
+            bindings,
+            consts,
+            dispatch_dims,
+            threads_per_threadgroup,
+            threadgroup_memory,
+        )
+    }
+
+    fn dispatch(
+        &self,
+        encoder: &mut CommandEncoder,
+        pipeline: &PipelineHandle,
+        bindings: &[Binding<'_>],
+        dispatch_dims: [u32; 3],
+    ) -> Result<(), ContractError> {
+        self.inner
+            .dispatch(encoder, pipeline, bindings, dispatch_dims)
+    }
+
+    fn max_buffer_bytes(&self) -> u64 {
+        self.inner.max_buffer_bytes()
+    }
+}
+
+#[cfg(test)]
+mod pure_tests {
+    use fandhe_silicon_core::execution::{DType, OperandSpec};
+    use fandhe_silicon_core::memory::{BufferHandle, BufferUsage};
+
+    use super::*;
+
+    /// `dispatch_ex` の回数を持つ偽の queue。`dispatch_checked` は上書きしない。
+    struct Fake {
+        calls: Cell<usize>,
+    }
+
+    impl CommandQueue for Fake {
+        fn create_encoder(&self) -> CommandEncoder {
+            CommandEncoder::__backend_new(1, None)
+        }
+        fn submit(
+            &self,
+            _c: CommandEncoder,
+            _w: &[ImportedSemaphoreHandle],
+        ) -> Result<SubmitToken, ContractError> {
+            Ok(SubmitToken::__backend_new(0, 0, 0))
+        }
+        fn submit_many(
+            &self,
+            _c: Vec<CommandEncoder>,
+            _a: &[SubmitToken],
+            _w: &[ImportedSemaphoreHandle],
+        ) -> Result<SubmitToken, ContractError> {
+            Ok(SubmitToken::__backend_new(0, 0, 0))
+        }
+        fn poll(&self, _t: SubmitToken) -> CompletionState {
+            CompletionState::Complete
+        }
+        fn on_complete(&self, _t: SubmitToken, cb: Box<dyn FnOnce(CompletionState) + Send>) {
+            cb(CompletionState::Complete);
+        }
+        fn wait_blocking(
+            &self,
+            _t: SubmitToken,
+            _o: Option<std::time::Duration>,
+        ) -> Result<(), ContractError> {
+            Ok(())
+        }
+        fn dispatch_ex(
+            &self,
+            _e: &mut CommandEncoder,
+            _p: &PipelineHandle,
+            _b: &[Binding<'_>],
+            _c: &[ConstantBinding<'_>],
+            _d: [u32; 3],
+            _t: [u32; 3],
+            _m: &[ThreadgroupMemory],
+        ) -> Result<(), ContractError> {
+            self.calls.set(self.calls.get() + 1);
+            Ok(())
+        }
+        fn max_buffer_bytes(&self) -> u64 {
+            4000
+        }
+    }
+
+    /// 宣言 1 件（slot 0・`F32`）で `dispatch_checked` を 1 回呼ぶ。
+    fn call(queue: &dyn CommandQueue, shape: &[u64]) -> Result<(), ContractError> {
+        let mut encoder = queue.create_encoder();
+        let pipeline = PipelineHandle::__backend_new(1, 1);
+        let buffer = BufferHandle::__backend_new(1, 1, 1, 16, BufferUsage::STORAGE);
+        let bindings = [Binding::new(0, &buffer, 0)];
+        let declared = [OperandSpec {
+            slot: 0,
+            dtype: DType::F32,
+            shape,
+            stride: &[1],
+            alignment: 0,
+        }];
+        queue.dispatch_checked(
+            &mut encoder,
+            &pipeline,
+            &bindings,
+            &[],
+            &declared,
+            [1, 1, 1],
+            [1, 1, 1],
+            &[],
+        )
+    }
+
+    #[test]
+    fn counting_queue_counts_dispatch_ex_reached_through_the_default_body() {
+        let fake = Fake {
+            calls: Cell::new(0),
+        };
+        let counting = CountingQueue::new(&fake);
+        // 拒まれる宣言は `dispatch_ex` に届かない。
+        assert!(matches!(
+            call(&counting, &[0]),
+            Err(ContractError::InvalidArgument(_))
+        ));
+        assert_eq!((counting.calls(), fake.calls.get()), (0, 0));
+        // 通る宣言は 1 回だけ届く。
+        assert_eq!(call(&counting, &[4]), Ok(()));
+        assert_eq!((counting.calls(), fake.calls.get()), (1, 1));
+
+        let fake = Fake {
+            calls: Cell::new(0),
+        };
+        let counting = CountingQueue::new(&fake);
+        assert_eq!(call(&counting, &[4]), Ok(()));
+        assert_eq!(call(&counting, &[4]), Ok(()));
+        assert_eq!((counting.calls(), fake.calls.get()), (2, 2));
+    }
+
+    #[test]
+    fn the_cuda_backend_does_not_override_dispatch_checked() {
+        let source = include_str!("backend_cuda.rs");
+        assert_eq!(
+            source.matches("fn dispatch_checked").count(),
+            0,
+            "the CUDA backend now overrides dispatch_checked; revisit the premise of this module (CountingQueue counts the dispatch_ex reached by the default body)"
+        );
+    }
+}
+
+/// device に投入して待つ部分と、それを使う ignore 属性付きの試験。
+mod device {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    use fandhe_silicon_core::capability::BackendKind;
+    use fandhe_silicon_core::device::Device;
+    use fandhe_silicon_core::execution::{BindingLayout, DType, OperandSpec, PipelineInput};
+    use fandhe_silicon_core::memory::BufferUsage;
+
+    use super::*;
+    use crate::backend_cuda::CudaDeviceProvider;
+    use crate::dispatch_flow::{self, RunError, error_kind};
+
+    /// device の部分（device の作成から最後の解放まで）の上限。
+    const LIMIT: Duration = Duration::from_secs(60);
+
+    /// `body` を別のスレッドで流し、`LIMIT` を過ぎたら失敗とする。`body` の panic はそのまま送り直す。
+    fn within(body: impl FnOnce() + Send + 'static) {
+        let (sender, receiver) = mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            body();
+            let _ = sender.send(());
+        });
+        match receiver.recv_timeout(LIMIT) {
+            Ok(()) => {
+                let _ = handle.join();
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                if let Err(payload) = handle.join() {
+                    std::panic::resume_unwind(payload);
+                }
+                panic!("the test body ended without reporting");
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                panic!("the test body did not end within {LIMIT:?}")
+            }
+        }
+    }
+
+    fn open_device() -> Result<Box<dyn Device>, RunError> {
+        dispatch_flow::open_device::<CudaDeviceProvider>(BackendKind::Cuda)
+    }
+
+    /// 失敗の値を種類の語に写して panic する。値は出さない。
+    fn ok<T>(step: &str, r: Result<T, ContractError>) -> T {
+        r.unwrap_or_else(|e| panic!("{step} failed: {}", error_kind(&e)))
+    }
+
+    /// GEMM の宣言。slot 0〜2 は `F32` の行列（stride `[2, 1]`・alignment 4）、slot 3 は `U32` の `[3]`。
+    fn declared<'a>(
+        a_shape: &'a [u64],
+        b_shape: &'a [u64],
+        c_shape: &'a [u64],
+    ) -> [OperandSpec<'a>; 4] {
+        let matrix = |slot, shape| OperandSpec {
+            slot,
+            dtype: DType::F32,
+            shape,
+            stride: &[2, 1],
+            alignment: 4,
+        };
+        [
+            matrix(0, a_shape),
+            matrix(1, b_shape),
+            matrix(2, c_shape),
+            OperandSpec {
+                slot: 3,
+                dtype: DType::U32,
+                shape: &[3],
+                stride: &[1],
+                alignment: 0,
+            },
+        ]
+    }
+
+    // ART-88
+    /// 行数 0 の GEMM の宣言が C8 で拒まれ、`dispatch_ex` が呼ばれない。同じ形で行数 1 なら 1 回呼ばれて完了する。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn a_gemm_declared_with_a_zero_row_count_is_rejected_by_c8_without_calling_dispatch_ex() {
+        within(|| {
+            let device = open_device().unwrap_or_else(|e| panic!("{e}"));
+            let compute = device.compute().expect("compute");
+            let decl_m1 = declared(&[1, 2], &[2, 2], &[1, 2]);
+            let pipeline = ok(
+                "create_pipeline_checked",
+                compute.create_pipeline_checked(
+                    PipelineInput::CudaC {
+                        source: GEMM_SOURCE,
+                        entry_point: GEMM_ENTRY,
+                    },
+                    &BindingLayout::new(vec![0, 1, 2, 3]),
+                    &decl_m1,
+                ),
+            );
+
+            let memory = device.memory();
+            let usage = BufferUsage::STORAGE | BufferUsage::UPLOAD | BufferUsage::DOWNLOAD;
+            let buffers = [
+                ok("allocate", memory.allocate(8, usage)),
+                ok("allocate", memory.allocate(16, usage)),
+                ok("allocate", memory.allocate(8, usage)),
+            ];
+            let bindings = [
+                Binding::new(0, &buffers[0], 0),
+                Binding::new(1, &buffers[1], 0),
+                Binding::new(2, &buffers[2], 0),
+            ];
+
+            let counting = CountingQueue::new(device.queue());
+            let decl_m0 = declared(&[0, 2], &[2, 2], &[0, 2]);
+            let dims_m0 = u32_bytes(&[0, 2, 2]);
+            let consts_m0 = [ConstantBinding::new(3, &dims_m0)];
+            let expected = Err(ContractError::InvalidArgument(
+                "C8: slot 0: shape contains a zero-length dimension".into(),
+            ));
+
+            let mut encoder = counting.create_encoder();
+            let wrapped = counting.dispatch_checked(
+                &mut encoder,
+                &pipeline,
+                &bindings,
+                &consts_m0,
+                &decl_m0,
+                [1, 1, 1],
+                [16, 16, 1],
+                &[],
+            );
+            let calls = counting.calls();
+            assert_eq!(wrapped, expected);
+            assert_eq!(calls, 0);
+            println!("dispatch-checked op=gemm-m0 code=C8 dispatch_ex_calls={calls}");
+
+            // 包まない queue も既定の本体のままで、同じ戻りになる。
+            let mut plain_encoder = device.queue().create_encoder();
+            let plain = device.queue().dispatch_checked(
+                &mut plain_encoder,
+                &pipeline,
+                &bindings,
+                &consts_m0,
+                &decl_m0,
+                [1, 1, 1],
+                [16, 16, 1],
+                &[],
+            );
+            assert_eq!(plain, wrapped);
+
+            // 陽性対照: 行数 1 の宣言は通り、`dispatch_ex` が 1 回呼ばれて完了する。
+            let dims_m1 = u32_bytes(&[1, 2, 2]);
+            let consts_m1 = [ConstantBinding::new(3, &dims_m1)];
+            let mut ok_encoder = counting.create_encoder();
+            ok(
+                "dispatch_checked",
+                counting.dispatch_checked(
+                    &mut ok_encoder,
+                    &pipeline,
+                    &bindings,
+                    &consts_m1,
+                    &decl_m1,
+                    [1, 1, 1],
+                    [16, 16, 1],
+                    &[],
+                ),
+            );
+            let calls = counting.calls();
+            assert_eq!(calls, 1);
+            println!("dispatch-checked op=gemm-m1 code=none dispatch_ex_calls={calls}");
+            let token = ok("submit", counting.submit(ok_encoder, &[]));
+            ok(
+                "wait_blocking",
+                counting.wait_blocking(token, Some(Duration::from_secs(10))),
+            );
+            for buffer in buffers {
+                memory.free(buffer);
+            }
+        });
+    }
+}
