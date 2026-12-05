@@ -92,6 +92,10 @@ mod metal_options_parity_device_tests;
 #[cfg(all(test, feature = "backend-metal", feature = "test-support"))]
 mod metal_specialized_options_device_tests;
 
+// 数学モード Safe・関数の精度 Precise・function constant 18 個を付けた特殊化の GEMM（腕 G9）の 10 セルの device の要る試験とその純粋な部品（TASK-774 のポインタ）。
+#[cfg(all(test, feature = "backend-metal", feature = "test-support"))]
+mod metal_g9_device_tests;
+
 // `Ptx` の入力から作ったパイプラインを投入する device の要る試験とその純粋な部品（TASK-524 のポインタ）。
 #[cfg(all(
     test,

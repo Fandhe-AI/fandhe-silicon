@@ -9949,6 +9949,60 @@ mod imp {
                 assert_eq!(read_u32s(&device, &dst, 16), expected);
             }
 
+            /// TASK-774 のポインタ（COMP-99・ART-13）。`GEMM_8X8X8` を `Safe` と `Fast` の `MslWithOptions` で作って投入し、
+            /// 出力を CPU の参照と比べる。`Safe` は最大絶対誤差が 1e-3 未満のときだけ合格で、`Fast` は誤差を標準出力に出すだけ。
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn msl_with_options_gemm_dispatch_matches_reference_for_safe_and_reports_fast() {
+                use crate::backend_metal::gemm8_check::{
+                    SIDE, inputs, max_abs_error, reference, report_line, safe_is_within_tolerance,
+                };
+                let device = new_device();
+                let (a, b) = inputs();
+                let expected = reference(&a, &b);
+                let to_words =
+                    |values: &[f32]| -> Vec<u32> { values.iter().map(|v| v.to_bits()).collect() };
+                let layout = BindingLayout::new(vec![0, 1, 2]);
+                for (mode, name) in [(MslMathMode::Safe, "Safe"), (MslMathMode::Fast, "Fast")] {
+                    let p = device
+                        .create_pipeline(msl_with_options(GEMM_8X8X8, mode), &layout)
+                        .expect("create_pipeline");
+                    let a_buf = buffer_of(&device, &to_words(&a));
+                    let b_buf = buffer_of(&device, &to_words(&b));
+                    let c_buf = zeroed(&device, (SIDE * SIDE) as u64);
+                    let mut enc = device.create_encoder();
+                    device
+                        .dispatch_ex(
+                            &mut enc,
+                            &p,
+                            &[
+                                Binding::new(0, &a_buf, 0),
+                                Binding::new(1, &b_buf, 0),
+                                Binding::new(2, &c_buf, 0),
+                            ],
+                            &[],
+                            [1, 1, 1],
+                            [SIDE as u32, SIDE as u32, 1],
+                            &[],
+                        )
+                        .expect("dispatch_ex");
+                    submit_and_wait(&device, enc);
+                    let out: Vec<f32> = read_u32s(&device, &c_buf, (SIDE * SIDE) as u64)
+                        .into_iter()
+                        .map(f32::from_bits)
+                        .collect();
+                    let error = max_abs_error(&expected, &out);
+                    println!("{}", report_line(name, error));
+                    if mode == MslMathMode::Safe {
+                        assert!(
+                            safe_is_within_tolerance(error),
+                            "{}",
+                            report_line(name, error)
+                        );
+                    }
+                }
+            }
+
             /// COMP-5・COMP-27 のポインタ。定数の slot が配置に含まれ、カーネルがその値を読む。
             #[test]
             #[ignore = "touches the Metal device; run only in a dedicated device session"]
@@ -21466,5 +21520,130 @@ mod dispatch_check_tests {
             check_with([4, 1, 1], SMALL, [1, 1, 1], &[0]),
             "slot 0 of the binding layout is not provided",
         );
+    }
+}
+
+/// 8×8×8 の GEMM を `MslWithOptions` で作って投入する device の試験（TASK-774 のポインタ）が使う、入力・CPU の参照・誤差・判定。
+/// device に触らず、どの OS でも流れる。投入する側は macOS の `imp` の試験で、この module の値を使う。
+#[cfg(test)]
+mod gemm8_check {
+    /// 数学モード `Safe` の出力に許す最大絶対誤差（これ未満で合格）。`Fast` の誤差は判定に使わず、出力するだけ。
+    pub(super) const SAFE_MAX_ABS_ERROR: f32 = 1e-3;
+
+    /// 行列の一辺。
+    pub(super) const SIDE: usize = 8;
+
+    /// A・B の入力（どちらも `SIDE × SIDE`、行優先）。値は決定的で、符号と大きさに幅がある。
+    pub(super) fn inputs() -> (Vec<f32>, Vec<f32>) {
+        let a = (0..SIDE * SIDE)
+            .map(|i| ((i * 37 + 11) % 17) as f32 / 8.0 - 1.0)
+            .collect();
+        let b = (0..SIDE * SIDE)
+            .map(|i| ((i * 29 + 5) % 19) as f32 / 9.0 - 1.0)
+            .collect();
+        (a, b)
+    }
+
+    /// カーネルと同じ順（`k` の昇順の `fma`）で求めた CPU の参照。
+    pub(super) fn reference(a: &[f32], b: &[f32]) -> Vec<f32> {
+        let mut c = vec![0.0_f32; SIDE * SIDE];
+        for y in 0..SIDE {
+            for x in 0..SIDE {
+                let mut acc = 0.0_f32;
+                for k in 0..SIDE {
+                    acc = a[y * SIDE + k].mul_add(b[k * SIDE + x], acc);
+                }
+                c[y * SIDE + x] = acc;
+            }
+        }
+        c
+    }
+
+    /// 参照と出力の最大絶対誤差。長さが違う・非有限の要素がある（NaN を含む）ときは無限大にし、合格にさせない。
+    pub(super) fn max_abs_error(reference: &[f32], actual: &[f32]) -> f32 {
+        if reference.len() != actual.len() {
+            return f32::INFINITY;
+        }
+        let mut worst = 0.0_f32;
+        for (r, a) in reference.iter().zip(actual) {
+            let d = (r - a).abs();
+            if !d.is_finite() {
+                return f32::INFINITY;
+            }
+            worst = worst.max(d);
+        }
+        worst
+    }
+
+    /// `Safe` の誤差が合格か。
+    pub(super) fn safe_is_within_tolerance(error: f32) -> bool {
+        error < SAFE_MAX_ABS_ERROR
+    }
+
+    /// 誤差の 1 行。
+    pub(super) fn report_line(mode: &str, error: f32) -> String {
+        format!("gemm8 math_mode={mode} max_abs_error={error:e}")
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn inputs_are_deterministic_and_have_the_right_size() {
+            let (a, b) = inputs();
+            assert_eq!((a.len(), b.len()), (64, 64));
+            assert_eq!(inputs(), (a.clone(), b.clone()));
+            assert!(a.iter().chain(&b).all(|v| (-1.0..=1.0).contains(v)));
+            assert!(a.iter().any(|v| *v < 0.0) && a.iter().any(|v| *v > 0.0));
+            assert_ne!(a, b);
+        }
+
+        #[test]
+        fn reference_is_the_fma_dot_product_in_ascending_k() {
+            // 単位行列との積は、もう一方をそのまま返す。
+            let mut ident = vec![0.0_f32; SIDE * SIDE];
+            for i in 0..SIDE {
+                ident[i * SIDE + i] = 1.0;
+            }
+            let (a, _) = inputs();
+            assert_eq!(reference(&a, &ident), a);
+            assert_eq!(reference(&ident, &a), a);
+            let (a, b) = inputs();
+            let c = reference(&a, &b);
+            let mut sum = 0.0_f32;
+            for k in 0..SIDE {
+                sum = a[3 * SIDE + k].mul_add(b[k * SIDE + 5], sum);
+            }
+            assert_eq!(c[3 * SIDE + 5].to_bits(), sum.to_bits());
+        }
+
+        #[test]
+        fn max_abs_error_takes_the_worst_element_and_never_passes_bad_output() {
+            let r = vec![1.0_f32, 2.0, 3.0];
+            assert_eq!(max_abs_error(&r, &r), 0.0);
+            assert_eq!(max_abs_error(&r, &[1.0, 2.5, 2.75]), 0.5);
+            assert_eq!(max_abs_error(&r, &[1.0, 2.0]), f32::INFINITY);
+            assert_eq!(max_abs_error(&r, &[1.0, f32::NAN, 3.0]), f32::INFINITY);
+            assert_eq!(max_abs_error(&r, &[1.0, f32::INFINITY, 3.0]), f32::INFINITY);
+        }
+
+        #[test]
+        fn safe_tolerance_is_strictly_below_one_thousandth() {
+            assert!(safe_is_within_tolerance(0.0));
+            assert!(safe_is_within_tolerance(9.99e-4));
+            assert!(!safe_is_within_tolerance(1e-3));
+            assert!(!safe_is_within_tolerance(1.1e-3));
+            assert!(!safe_is_within_tolerance(f32::INFINITY));
+            assert!(!safe_is_within_tolerance(f32::NAN));
+        }
+
+        #[test]
+        fn report_line_has_a_fixed_shape() {
+            assert_eq!(
+                report_line("Fast", 1.5e-6),
+                "gemm8 math_mode=Fast max_abs_error=1.5e-6"
+            );
+        }
     }
 }
