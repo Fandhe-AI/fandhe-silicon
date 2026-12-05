@@ -4,6 +4,8 @@
 //! 確保の失敗の模擬の値は、故障の差し込みのデコレータ `FaultInjecting` が内側を呼ばずに返す値で、背後実装が計算した値ではない。
 //! その試験だけが feature `fault-injection` の下にあり、その feature の無い組では 0 件になる。
 //! Vulkan の device が要る。どの試験も `#[ignore]` を付けていて、`--ignored` を付けたときだけ走る。
+//! 上限ちょうどの大きさの描画先を作る試験が 1 本あり、作れた場合・`InvalidArgument`・`AllocationFailed` のどれだったかを 1 行で出す。
+//! 上限の大きさを確保するので、その試験は単独で（`--test-threads=1` で）流す。
 #![cfg(not(target_arch = "wasm32"))]
 
 use fandhe_silicon_contract::backend_vulkan::VulkanDeviceProvider;
@@ -142,4 +144,54 @@ mod simulated_allocation_failure {
             Err(e) => panic!("create through PassThrough failed: {e:?}"),
         }
     }
+}
+
+/// 上限ちょうどの作成の結果を 3 通りの名前に写す。作れた描画先は `destroy` で破棄する。ほかの値はパニック。
+fn limit_outcome<T>(
+    result: Result<T, ContractError>,
+    bytes: u64,
+    destroy: impl FnOnce(T),
+) -> &'static str {
+    match result {
+        Ok(made) => {
+            destroy(made);
+            "created"
+        }
+        Err(ContractError::InvalidArgument(_)) => "invalid_argument",
+        Err(ContractError::AllocationFailed { requested_bytes }) if requested_bytes == bytes => {
+            "failed"
+        }
+        Err(e) => panic!("unexpected result: {e:?}"),
+    }
+}
+
+// TEX-8, TEX-9, TEX-10
+/// 上限ちょうどの作成は、作れたか `InvalidArgument` か正確な `AllocationFailed` で、結果を 1 行出す。
+#[test]
+#[ignore = "requires a Vulkan device"]
+fn a_target_at_the_size_limit_is_created_or_reports_its_exact_cause() {
+    let device = new_device();
+    let ops = graphics(device.as_ref());
+    let max = device.limits().max_texture_size;
+    let bytes = u64::from(max)
+        .checked_mul(u64::from(max))
+        .and_then(|b| b.checked_mul(4))
+        .expect("bytes");
+    let color = limit_outcome(
+        ops.create_offscreen_target(max, max, PixelFormat::Rgba8Unorm),
+        bytes,
+        |t| ops.destroy_offscreen_target(t),
+    );
+    println!("offscreen_limit: {color} {max}x{max} Rgba8Unorm requested_bytes={bytes}");
+    let with_depth = limit_outcome(
+        ops.create_offscreen_target_with_depth(max, max, PixelFormat::Rgba8Unorm, depth_config()),
+        bytes,
+        |(c, d)| {
+            ops.destroy_offscreen_target(c);
+            ops.destroy_offscreen_target(d);
+        },
+    );
+    println!(
+        "offscreen_limit: {with_depth} {max}x{max} Rgba8Unorm+Depth32Float requested_bytes={bytes}"
+    );
 }
