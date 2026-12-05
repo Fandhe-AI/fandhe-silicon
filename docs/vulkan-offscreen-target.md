@@ -175,7 +175,7 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics,fault-i
 cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics --test backend_vulkan_offscreen_target
 ```
 
-前者は `7 ignored`（`fault-injection` が無いと 6）、後者は `3 ignored` の形で通る。
+前者は `8 ignored`（`fault-injection` が無いと 7）、後者は `3 ignored` の形で通る。前者のうち 1 本は TASK-395 の試験で、[vulkan-offscreen-target-formats.md](vulkan-offscreen-target-formats.md) にある。
 
 ## 段
 
