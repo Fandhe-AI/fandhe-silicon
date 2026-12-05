@@ -16,6 +16,8 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 模擬のロスト | [metal-device-lost](metal-device-lost.md) | 同左 |
 | 初期化の失敗の差し込み | [metal-device-request](metal-device-request.md) | 同左 |
 | 試験 | `crates/contract/tests/backend_metal_capability_insufficient.rs` | 下の「能力不足の模擬の device の要る試験（1/6）」 |
+| compute の受け付け | `accept_compute_request`（`crates/contract/src/backend_metal.rs`） | `git grep -n "fn accept_compute_request" -- crates/contract/src/backend_metal.rs` |
+| compute の生成 | `create_pipeline_with_requirements` の上書き | `git grep -n "fn create_pipeline_with_requirements" -- crates/contract/src/backend_metal.rs` |
 
 ## 能力不足の模擬の device の要る試験（1/6）
 
@@ -33,6 +35,24 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | cfg | `#![cfg(target_os = "macos")]`（macOS 以外では 0 件） |
 | `#[ignore]` | `touches the Metal device; run only in a dedicated device session` |
 
+## compute のパイプラインの生成（2/6）
+
+`create_pipeline_with_requirements` は、ロスト、宣言のまとめ（`merge_requirements`）、入力の分類、コンパイルの計画・`layout.slots`・function constant の検査、能力の照らし（`check_requirements`。最初の不足 1 件）の順に行い、そのあとで Metal の API を呼ぶ。通れば、まとめた要求の列を持つ handle を返す。`create_pipeline` は空の宣言のままで、能力を問い合わせない。
+
+device の要らない単体試験（`crates/contract/src/backend_metal.rs` の `compute_requirement_tests`。どの OS でも流れる）:
+
+| 試験 | 入力 | 照らす値 |
+| ---- | ---- | -------- |
+| `declared_s0_or_unsupported_is_invalid_before_classification` | `S0`・`Unsupported` の宣言と、分類で落ちる入力・重複した slot | `merge_requirements` と同じ `InvalidArgument`。問合せは 0 回 |
+| `input_plan_slot_and_constant_checks_come_before_the_capability_check` | 不足する宣言と、`CudaC`・`Wgsl`・重複した slot・重複した function constant | 入力・slot・定数の `Err`。問合せは 0 回 |
+| `a_vulkan_only_feature_is_short_with_unsupported` | `feature:VULKAN_EXTERNAL_MEMORY_FD` を `S1` で要る宣言 | `CapabilityInsufficient { required: S1, actual: Unsupported }`。問合せは 1 回 |
+| `a_failed_capture_is_short_with_s0` | 捕捉の失敗の能力で `feature:SHADER_F16` を `S1` で要る宣言 | `actual: S0` の `CapabilityInsufficient` |
+| `an_s2_requirement_accepts_s3_and_s2_and_rejects_s1` | `S2` を要る宣言に `S3`・`S2`・`S1` の機能 | 前の 2 つは `Ok`、`S1` は `CapabilityInsufficient` |
+| `only_the_first_shortage_is_reported` | 満たす 1 件のあとに不足 2 件の宣言。同じ機能の `S1`・`S2` の宣言 | 最初の不足だけ・問合せは 2 回。`S2` の 1 件にまとまる |
+| `an_empty_declaration_does_not_query` | 空の宣言 | `Ok`・まとめた列は空・問合せは 0 回 |
+
+device の要る試験は 1 本（`create_pipeline_with_requirements_keeps_the_merged_requirements`）で、`#[ignore = "touches the Metal device; run only in a dedicated device session"]` を付ける。まとめた要求の列が handle に載り、パイプラインの表が 1 件増え、`create_pipeline` の handle の列は空であることを照らす。
+
 ## 確かめ方
 
 ```bash
@@ -40,3 +60,9 @@ cargo test -p fandhe-silicon-contract --features backend-metal,fault-injection -
 ```
 
 macOS では 2 件が `ignored` と数えられ、macOS 以外では `running 0 tests` になる。
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-metal --lib compute_requirement_tests
+```
+
+どの OS でも 7 件が通る（`--ignored` は付けない）。

@@ -82,8 +82,12 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
+use fandhe_silicon_core::capability::Capabilities;
 use fandhe_silicon_core::capability::{
     BackendKind, CapabilityEvidence, CapabilityLevel, CapabilityQuery, FeatureId,
+};
+use fandhe_silicon_core::capability_requirement::{
+    Requirement, check_requirements, merge_requirements,
 };
 use fandhe_silicon_core::capability_table::{
     FeatureRow, UNLISTED_FEATURE_QUERY, find_row, query_from_table,
@@ -92,6 +96,7 @@ use fandhe_silicon_core::device_lost::LostCallback;
 use fandhe_silicon_core::error::DeviceLostReason;
 use fandhe_silicon_core::error::UnsupportedReason;
 use fandhe_silicon_core::error::{CompletionState, CompletionStateEx, ContractError};
+use fandhe_silicon_core::execution::BindingLayout;
 use fandhe_silicon_core::execution::{
     __BackendSharedEncoderCloser, CacheKey, DType, FunctionConstant, FunctionConstantValue,
     GpuTiming, ImportedSemaphoreHandle, MslFloatFunctions, MslMathMode, OperandBinding,
@@ -1096,6 +1101,28 @@ fn prepare_constants(
         .iter()
         .map(|c| constant_wire(&c.value).map(|(kind, bytes)| (c.index, kind, bytes)))
         .collect()
+}
+
+/// 能力の要求つきの compute のパイプラインの生成の受け付け（TASK-176 のポインタ）。
+///
+/// 宣言のまとめ、入力の分類、コンパイルの計画、`layout.slots` と function constant の検査、能力の照らしの順に行う。
+/// device にも Metal の API にも触らない。`MetalDevice::create_pipeline_with_requirements` が、
+/// Metal の API を呼ぶ前に呼ぶ。通れば受け付けた入力と、宣言をまとめた要求の列を返す。
+/// 能力が足りないときは、最初の 1 件の `CapabilityInsufficient` を返す。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn accept_compute_request<'a, C: Capabilities + ?Sized>(
+    caps: &C,
+    input: &PipelineInput<'a>,
+    layout: &BindingLayout,
+    requirements: &[Requirement],
+) -> Result<(AcceptedPipelineInput<'a>, Vec<Requirement>), ContractError> {
+    let merged = merge_requirements(&[], requirements)?;
+    let accepted = classify_pipeline_input(input)?;
+    compile_plan(input)?;
+    check_unique_slots(&layout.slots)?;
+    prepare_constants(accepted.2)?;
+    check_requirements(caps, &merged)?;
+    Ok((accepted, merged))
 }
 
 /// 関数が宣言する function constant の（番号, 必須か）の並びと、渡した番号から、足りない必須の番号を
@@ -4837,6 +4864,7 @@ mod imp {
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::sync::{Arc, Mutex, MutexGuard};
 
+    use super::accept_compute_request;
     #[cfg(feature = "native-blocking-wait")]
     use super::span_of;
     use super::sweep_stale_table;
@@ -4874,6 +4902,7 @@ mod imp {
     #[cfg(feature = "graphics")]
     use super::{TextureKind, TexturePlan, texture_plan};
     use super::{destroy_in_order, run_callbacks};
+    use fandhe_silicon_core::capability_requirement::Requirement;
     #[cfg(feature = "graphics")]
     use fandhe_silicon_core::execution::ConstantBinding;
     #[cfg(feature = "graphics")]
@@ -7310,6 +7339,30 @@ mod imp {
             state: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
             layout: &BindingLayout,
         ) -> Result<PipelineHandle, ContractError> {
+            self.register_pipeline_requiring(state, layout, Vec::new())
+        }
+
+        /// `register_pipeline` に、まとめた能力の要求の列を持たせた handle を返す（TASK-176 のポインタ）。
+        fn register_pipeline_requiring(
+            &self,
+            state: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
+            layout: &BindingLayout,
+            requirements: Vec<Requirement>,
+        ) -> Result<PipelineHandle, ContractError> {
+            let handle = self.register_pipeline_entry(state, layout)?;
+            Ok(PipelineHandle::__backend_new_with_requirements(
+                handle.__backend_id(),
+                self.id,
+                requirements,
+            ))
+        }
+
+        /// パイプライン状態を表に置き、要求の無い handle を返す。
+        fn register_pipeline_entry(
+            &self,
+            state: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
+            layout: &BindingLayout,
+        ) -> Result<PipelineHandle, ContractError> {
             let mut pipelines = self.lock_pipelines();
             let id =
                 take_next(&pipelines.next_id).ok_or_else(|| ContractError::BackendFailure {
@@ -7391,6 +7444,29 @@ mod imp {
                     reason: format!("pipeline state creation failed: {}", describe(&e)),
                 })?;
             self.register_pipeline(state, layout)
+        }
+
+        /// 能力の要求を照らしてから compute パイプラインを作り、まとめた要求の列を持つ handle を返す（TASK-176 のポインタ）。
+        ///
+        /// 順は、ロスト、宣言のまとめ、入力の分類、計画・slot・定数の検査、能力、Metal の API。
+        /// 不足は最初の 1 件の `CapabilityInsufficient` で、Metal の API を呼ばずに返す。
+        fn create_pipeline_with_requirements(
+            &self,
+            input: PipelineInput<'_>,
+            layout: &BindingLayout,
+            requirements: &[Requirement],
+        ) -> Result<PipelineHandle, ContractError> {
+            self.check_not_lost()?;
+            let (_, merged) = accept_compute_request(self, &input, layout, requirements)?;
+            let function = self.compile_function(&input, layout)?;
+            let state = self
+                .device
+                .newComputePipelineStateWithFunction_error(&function)
+                .map_err(|e| ContractError::ArtifactRejected {
+                    kind: "compute-pipeline",
+                    reason: format!("pipeline state creation failed: {}", describe(&e)),
+                })?;
+            self.register_pipeline_requiring(state, layout, merged)
         }
 
         /// MSL の 4 つの入力のキャッシュキーを返す（TASK-501 のポインタ）。パイプラインは作らない。
@@ -9490,6 +9566,48 @@ mod imp {
                 .create_pipeline(msl("k"), &BindingLayout::new(vec![0]))
                 .expect("create_pipeline");
             assert_eq!(h.__backend_device_id(), device.id);
+        }
+
+        /// 要求つきの生成は、宣言をまとめた列を handle に持たせ、表に 1 件足す。`create_pipeline` の handle は空の列を持つ。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn create_pipeline_with_requirements_keeps_the_merged_requirements() {
+            use crate::backend_metal::METAL_FEATURE_TABLE;
+            use fandhe_silicon_core::capability_requirement::{merge_requirements, satisfies};
+
+            let device = new_device();
+            let layout = BindingLayout::new(vec![0]);
+            let feature = METAL_FEATURE_TABLE
+                .iter()
+                .map(|row| row.feature)
+                .find(|f| satisfies(device.query(*f), CapabilityLevel::S1))
+                .expect("a feature the device satisfies at S1");
+            let declared = [
+                Requirement {
+                    feature,
+                    required: CapabilityLevel::S1,
+                },
+                Requirement {
+                    feature,
+                    required: CapabilityLevel::S1,
+                },
+            ];
+            let before = device.lock_pipelines().map.len();
+            let handle = device
+                .create_pipeline_with_requirements(msl("k"), &layout, &declared)
+                .expect("create_pipeline_with_requirements");
+            assert_eq!(
+                handle.__backend_requirements(),
+                merge_requirements(&[], &declared)
+                    .expect("merge")
+                    .as_slice()
+            );
+            assert_eq!(handle.__backend_device_id(), device.id);
+            assert_eq!(device.lock_pipelines().map.len(), before + 1);
+            let plain = device
+                .create_pipeline(msl("k"), &layout)
+                .expect("create_pipeline");
+            assert!(plain.__backend_requirements().is_empty());
         }
 
         /// 2 回作ると識別子が違う。
@@ -22845,5 +22963,273 @@ mod gemm8_check {
                 "gemm8 math_mode=Fast max_abs_error=1.5e-6"
             );
         }
+    }
+}
+#[cfg(test)]
+mod compute_requirement_tests {
+    use super::*;
+    use fandhe_silicon_core::capability::{CapabilityQuery, LimitsTable};
+    use std::cell::Cell;
+
+    static LIMITS: LimitsTable = LimitsTable {
+        max_buffer_bytes: 1 << 20,
+        max_dispatch_dims: [u32::MAX; 3],
+        max_texture_size: 1 << 14,
+    };
+
+    /// 捕捉した値と、機能ごとの上書きの段階から答え、`query` の回数を数える試験用の能力。
+    struct FakeCaps {
+        snapshot: Option<MetalCapabilitySnapshot>,
+        levels: Vec<(FeatureId, CapabilityLevel)>,
+        queries: Cell<usize>,
+    }
+
+    impl FakeCaps {
+        fn new(snapshot: Option<MetalCapabilitySnapshot>) -> Self {
+            Self {
+                snapshot,
+                levels: Vec::new(),
+                queries: Cell::new(0),
+            }
+        }
+
+        fn with_levels(levels: &[(FeatureId, CapabilityLevel)]) -> Self {
+            Self {
+                levels: levels.to_vec(),
+                ..Self::new(Some(MetalCapabilitySnapshot {
+                    apple_family: Some(9),
+                }))
+            }
+        }
+    }
+
+    impl Capabilities for FakeCaps {
+        fn query(&self, feature: FeatureId) -> CapabilityLevel {
+            self.queries.set(self.queries.get() + 1);
+            match self.levels.iter().find(|(f, _)| *f == feature) {
+                Some((_, level)) => *level,
+                None => metal_capability_of(self.snapshot.as_ref(), feature).level,
+            }
+        }
+
+        fn limits(&self) -> &LimitsTable {
+            &LIMITS
+        }
+
+        fn query_ex(&self, feature: FeatureId) -> CapabilityQuery {
+            CapabilityQuery {
+                level: self.query(feature),
+                unsupported_reason: None,
+                evidence: None,
+            }
+        }
+    }
+
+    fn msl() -> PipelineInput<'static> {
+        PipelineInput::Msl {
+            source: "",
+            entry_point: "k",
+        }
+    }
+
+    fn need(feature: FeatureId, required: CapabilityLevel) -> Requirement {
+        Requirement { feature, required }
+    }
+
+    fn short(
+        feature: FeatureId,
+        required: CapabilityLevel,
+        actual: CapabilityLevel,
+    ) -> ContractError {
+        ContractError::CapabilityInsufficient {
+            feature,
+            required,
+            actual,
+        }
+    }
+
+    fn unique() -> BindingLayout {
+        BindingLayout::new(vec![0, 1])
+    }
+
+    fn accept(
+        caps: &FakeCaps,
+        input: &PipelineInput<'_>,
+        layout: &BindingLayout,
+        requirements: &[Requirement],
+    ) -> Result<Vec<Requirement>, ContractError> {
+        accept_compute_request(caps, input, layout, requirements).map(|(_, merged)| merged)
+    }
+
+    // DEV-215
+    #[test]
+    fn declared_s0_or_unsupported_is_invalid_before_classification() {
+        let caps = FakeCaps::new(None);
+        let cuda_c = PipelineInput::CudaC {
+            source: "",
+            entry_point: "k",
+        };
+        let duplicated = BindingLayout::new(vec![3, 3]);
+        for level in [CapabilityLevel::S0, CapabilityLevel::Unsupported] {
+            let declared = [need(FEATURE_SHADER_F16, level)];
+            let expected = merge_requirements(&[], &declared).err();
+            assert!(matches!(expected, Some(ContractError::InvalidArgument(_))));
+            assert_eq!(accept(&caps, &cuda_c, &unique(), &declared).err(), expected);
+            assert_eq!(
+                accept(&caps, &msl(), &duplicated, &declared).err(),
+                expected
+            );
+        }
+        assert_eq!(caps.queries.get(), 0);
+    }
+
+    #[test]
+    fn input_plan_slot_and_constant_checks_come_before_the_capability_check() {
+        let caps = FakeCaps::new(Some(MetalCapabilitySnapshot {
+            apple_family: Some(9),
+        }));
+        let declared = [need(FEATURE_VULKAN_EXTERNAL_MEMORY_FD, CapabilityLevel::S1)];
+        let cuda_c = PipelineInput::CudaC {
+            source: "",
+            entry_point: "k",
+        };
+        assert!(matches!(
+            accept(&caps, &cuda_c, &unique(), &declared).err(),
+            Some(ContractError::ArtifactRejected {
+                kind: "unsupported-input",
+                ..
+            })
+        ));
+        let wgsl = PipelineInput::Wgsl {
+            source: "",
+            entry_point: "k",
+        };
+        assert_eq!(
+            accept(&caps, &wgsl, &unique(), &declared).err(),
+            Some(ContractError::Unsupported {
+                op: "create_pipeline",
+                backend: BackendKind::Metal,
+            })
+        );
+        assert_eq!(
+            accept(&caps, &msl(), &BindingLayout::new(vec![3, 3]), &declared).err(),
+            Some(ContractError::InvalidArgument(
+                "duplicate slot in binding layout: 3".into()
+            ))
+        );
+        let constants = [
+            FunctionConstant {
+                index: 1,
+                value: FunctionConstantValue::Bool(true),
+            },
+            FunctionConstant {
+                index: 1,
+                value: FunctionConstantValue::Bool(false),
+            },
+        ];
+        let specialized = PipelineInput::MslSpecialized {
+            source: "",
+            entry_point: "k",
+            function_constants: &constants,
+        };
+        let expected = prepare_constants(&constants).err();
+        assert!(expected.is_some());
+        assert_eq!(
+            accept(&caps, &specialized, &unique(), &declared).err(),
+            expected
+        );
+        assert_eq!(caps.queries.get(), 0);
+    }
+
+    #[test]
+    fn a_vulkan_only_feature_is_short_with_unsupported() {
+        let caps = FakeCaps::new(Some(MetalCapabilitySnapshot {
+            apple_family: Some(9),
+        }));
+        let declared = [need(FEATURE_VULKAN_EXTERNAL_MEMORY_FD, CapabilityLevel::S1)];
+        assert_eq!(
+            accept(&caps, &msl(), &unique(), &declared).err(),
+            Some(short(
+                FEATURE_VULKAN_EXTERNAL_MEMORY_FD,
+                CapabilityLevel::S1,
+                CapabilityLevel::Unsupported
+            ))
+        );
+        assert_eq!(caps.queries.get(), 1);
+    }
+
+    #[test]
+    fn a_failed_capture_is_short_with_s0() {
+        let caps = FakeCaps::new(None);
+        let declared = [need(FEATURE_SHADER_F16, CapabilityLevel::S1)];
+        assert_eq!(
+            accept(&caps, &msl(), &unique(), &declared).err(),
+            Some(short(
+                FEATURE_SHADER_F16,
+                CapabilityLevel::S1,
+                CapabilityLevel::S0
+            ))
+        );
+    }
+
+    #[test]
+    fn an_s2_requirement_accepts_s3_and_s2_and_rejects_s1() {
+        let caps = FakeCaps::with_levels(&[
+            (FEATURE_SHADER_F16, CapabilityLevel::S3),
+            (FEATURE_SUBGROUP, CapabilityLevel::S2),
+            (FEATURE_SURFACE, CapabilityLevel::S1),
+        ]);
+        for feature in [FEATURE_SHADER_F16, FEATURE_SUBGROUP] {
+            let declared = [need(feature, CapabilityLevel::S2)];
+            assert!(accept(&caps, &msl(), &unique(), &declared).is_ok());
+        }
+        let declared = [need(FEATURE_SURFACE, CapabilityLevel::S2)];
+        assert_eq!(
+            accept(&caps, &msl(), &unique(), &declared).err(),
+            Some(short(
+                FEATURE_SURFACE,
+                CapabilityLevel::S2,
+                CapabilityLevel::S1
+            ))
+        );
+    }
+
+    #[test]
+    fn only_the_first_shortage_is_reported() {
+        let caps = FakeCaps::with_levels(&[
+            (FEATURE_SHADER_F16, CapabilityLevel::S2),
+            (FEATURE_SUBGROUP, CapabilityLevel::S1),
+            (FEATURE_SURFACE, CapabilityLevel::S1),
+        ]);
+        let declared = [
+            need(FEATURE_SHADER_F16, CapabilityLevel::S2),
+            need(FEATURE_SUBGROUP, CapabilityLevel::S3),
+            need(FEATURE_SURFACE, CapabilityLevel::S3),
+        ];
+        assert_eq!(
+            accept(&caps, &msl(), &unique(), &declared).err(),
+            Some(short(
+                FEATURE_SUBGROUP,
+                CapabilityLevel::S3,
+                CapabilityLevel::S1
+            ))
+        );
+        assert_eq!(caps.queries.get(), 2);
+
+        let both = [
+            need(FEATURE_SHADER_F16, CapabilityLevel::S1),
+            need(FEATURE_SHADER_F16, CapabilityLevel::S2),
+        ];
+        assert_eq!(
+            accept(&caps, &msl(), &unique(), &both).ok(),
+            Some(vec![need(FEATURE_SHADER_F16, CapabilityLevel::S2)])
+        );
+    }
+
+    #[test]
+    fn an_empty_declaration_does_not_query() {
+        let caps = FakeCaps::new(None);
+        assert_eq!(accept(&caps, &msl(), &unique(), &[]).ok(), Some(Vec::new()));
+        assert_eq!(caps.queries.get(), 0);
     }
 }
