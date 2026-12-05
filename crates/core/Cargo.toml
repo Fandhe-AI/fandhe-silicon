@@ -279,6 +279,10 @@ name = "interop_same_gpu"
 required-features = ["ext-interop"]
 
 [[test]]
+name = "interop_rejection_no_calls"
+required-features = ["ext-interop"]
+
+[[test]]
 name = "capability_webgpu_ports"
 required-features = ["test-support"]
 
