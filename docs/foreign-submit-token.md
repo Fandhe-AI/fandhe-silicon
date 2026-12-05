@@ -82,3 +82,73 @@ cargo clippy -p fandhe-silicon-contract --all-targets --features backend-cuda,na
 `--ignored` を付けない `cargo test` は、macOS 以外では `running 0 tests`。
 Vulkan の試験は、`--ignored` を付けない `cargo test` では `4 ignored` になる。
 CUDA の試験も、`--ignored` を付けない `cargo test` では `4 ignored` になる。
+
+## 完了の条件の確かめ（5/6）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-353。ポインタのみ）。
+
+時点のコミット: `baa576bb`。`docs/spec` の gitlink は `e6a53745ab803d3e0d7f080e21e784122c4cc8e1`。完全な SHA は `baa576bb6c6c0bc69e2d456dd9dcc06de36e9ee0`。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| 1 | 試験の宣言（Metal） | `grep -c '#\[test\]'`、`grep -c '^[[:space:]]*#\[ignore'`（どちらも `crates/contract/tests/backend_metal_foreign_token.rs`） | `#[test]` は 4、`#[ignore` は 4 |
+| 1 | 試験の宣言（Vulkan） | 同じ 2 つの `grep -c`（`backend_vulkan_foreign_token.rs`） | `#[test]` は 4、`#[ignore` は 4 |
+| 1 | 試験の宣言（CUDA） | 同じ 2 つの `grep -c`（`backend_cuda_foreign_token.rs`） | `#[test]` は 4、`#[ignore` は 4 |
+| 2 | 試験の名前 | 下の (2) の `git grep` | 下の (2) の出力（12 行。3 つのファイルに 4 つずつ） |
+| 3 | 型検査（Metal） | `cargo clippy -p fandhe-silicon-contract --all-targets --features backend-metal,native-blocking-wait -- -D warnings` | 終了コード 0 |
+| 3 | 型検査（Vulkan） | `cargo clippy -p fandhe-silicon-contract --all-targets --features backend-vulkan,native-blocking-wait -- -D warnings` | 終了コード 0 |
+| 3 | 型検査（CUDA） | `cargo clippy -p fandhe-silicon-contract --all-targets --features backend-cuda,native-blocking-wait -- -D warnings` | 終了コード 0 |
+| 3 | 型検査（全 feature） | `cargo clippy -p fandhe-silicon-contract --all-targets --all-features -- -D warnings` | 終了コード 0 |
+| 4 | 依存 0・unsafe 0 | 下の (4) の 3 つの `git diff --stat`、`make deps-check`、各背後実装の個数テスト | `git diff --stat` はどれも出力なし、`make deps-check` は終了コード 0、個数テスト 3 本は `1 passed` |
+| 5 | main の push の CI | `gh run view 47574128146 --json conclusion,headSha,jobs`。run は `baa576bb` の main の push | conclusion `success`、headSha `baa576bb6c6c0bc69e2d456dd9dcc06de36e9ee0`。`make verify (fmt + clippy + test)`・`make verify + build-profiles (macos-latest)`・`make deny (cargo-deny)`・`ci-complete` が `success` |
+
+(2) の出力（`git grep -n -e "fn poll_and_poll_ex_report_lost_for_a_foreign_token_with_the_same_sequence" -e "fn on_complete_reports_lost_in_the_call_for_a_foreign_token" -e "fn wait_blocking_rejects_a_foreign_token_with_a_mismatch" -e "fn a_rejected_foreign_token_leaves_the_receiving_device_unchanged" -- crates/contract`）。
+
+```text
+crates/contract/tests/backend_cuda_foreign_token.rs:91:fn poll_and_poll_ex_report_lost_for_a_foreign_token_with_the_same_sequence() {
+crates/contract/tests/backend_cuda_foreign_token.rs:106:fn on_complete_reports_lost_in_the_call_for_a_foreign_token() {
+crates/contract/tests/backend_cuda_foreign_token.rs:129:fn wait_blocking_rejects_a_foreign_token_with_a_mismatch() {
+crates/contract/tests/backend_cuda_foreign_token.rs:147:fn a_rejected_foreign_token_leaves_the_receiving_device_unchanged() {
+crates/contract/tests/backend_metal_foreign_token.rs:61:fn poll_and_poll_ex_report_lost_for_a_foreign_token_with_the_same_sequence() {
+crates/contract/tests/backend_metal_foreign_token.rs:74:fn on_complete_reports_lost_in_the_call_for_a_foreign_token() {
+crates/contract/tests/backend_metal_foreign_token.rs:95:fn wait_blocking_rejects_a_foreign_token_with_a_mismatch() {
+crates/contract/tests/backend_metal_foreign_token.rs:111:fn a_rejected_foreign_token_leaves_the_receiving_device_unchanged() {
+crates/contract/tests/backend_vulkan_foreign_token.rs:91:fn poll_and_poll_ex_report_lost_for_a_foreign_token_with_the_same_sequence() {
+crates/contract/tests/backend_vulkan_foreign_token.rs:106:fn on_complete_reports_lost_in_the_call_for_a_foreign_token() {
+crates/contract/tests/backend_vulkan_foreign_token.rs:129:fn wait_blocking_rejects_a_foreign_token_with_a_mismatch() {
+crates/contract/tests/backend_vulkan_foreign_token.rs:147:fn a_rejected_foreign_token_leaves_the_receiving_device_unchanged() {
+```
+
+(4) の 3 つの `git diff --stat <c>^ <c> -- Cargo.lock deps-approved.toml crates/core crates/contract/src` の `<c>` は、1/6 の `beca022a`、2/6 の `1983b83b`、4/6 の `d0fe7aba`。個数テストは `cargo test -p fandhe-silicon-contract --features backend-<metal・vulkan・cuda>,native-blocking-wait --test backend_<metal・vulkan・cuda>_unsafe_count`。
+
+(5) の `make verify (fmt + clippy + test)`（Linux）のログの、`backend_vulkan_foreign_token` と `backend_cuda_foreign_token` の部分。
+
+```text
+Running tests/backend_vulkan_foreign_token.rs
+running 4 tests
+test a_rejected_foreign_token_leaves_the_receiving_device_unchanged ... ignored, requires a Vulkan device
+test on_complete_reports_lost_in_the_call_for_a_foreign_token ... ignored, requires a Vulkan device
+test poll_and_poll_ex_report_lost_for_a_foreign_token_with_the_same_sequence ... ignored, requires a Vulkan device
+test wait_blocking_rejects_a_foreign_token_with_a_mismatch ... ignored, requires a Vulkan device
+test result: ok. 0 passed; 0 failed; 4 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+Running tests/backend_cuda_foreign_token.rs
+running 4 tests
+test a_rejected_foreign_token_leaves_the_receiving_device_unchanged ... ignored, requires a CUDA device
+test on_complete_reports_lost_in_the_call_for_a_foreign_token ... ignored, requires a CUDA device
+test poll_and_poll_ex_report_lost_for_a_foreign_token_with_the_same_sequence ... ignored, requires a CUDA device
+test wait_blocking_rejects_a_foreign_token_with_a_mismatch ... ignored, requires a CUDA device
+test result: ok. 0 passed; 0 failed; 4 ignored; 0 measured; 0 filtered out; finished in 0.00s
+```
+
+`make verify + build-profiles (macos-latest)` のログの、`backend_metal_foreign_token` の部分。
+
+```text
+Running tests/backend_metal_foreign_token.rs
+running 4 tests
+test a_rejected_foreign_token_leaves_the_receiving_device_unchanged ... ignored, touches the Metal device; run only in a dedicated device session
+test on_complete_reports_lost_in_the_call_for_a_foreign_token ... ignored, touches the Metal device; run only in a dedicated device session
+test poll_and_poll_ex_report_lost_for_a_foreign_token_with_the_same_sequence ... ignored, touches the Metal device; run only in a dedicated device session
+test wait_blocking_rejects_a_foreign_token_with_a_mismatch ... ignored, touches the Metal device; run only in a dedicated device session
+test result: ok. 0 passed; 0 failed; 4 ignored; 0 measured; 0 filtered out; finished in 0.00s
+```
