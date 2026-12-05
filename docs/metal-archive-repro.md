@@ -76,6 +76,38 @@ device の要る試験（`device`。`#[ignore]`）:
 | `repro child op=<演算> mode=<モード> len=<長さ> sha256=<64 桁>` | 子が書き出した archive |
 | `repro serial op=<演算> sha256=<64 桁> same=<true\|false>` | 直列 2 回の比べ |
 
+## 並行の試験（3/6）
+
+演算（GEMM・Relu・部分 Top-k）ごとに `Safe` の archive を 22 件書かせる。直列 2 件（1 件目が基準）と、4 プロセス同時 × 5 ラウンドの 20 件。
+
+| 項目 | 振る舞い |
+| ---- | -------- |
+| 合図つきのラウンド | `run_gated_round` は子を全員起こした後に合図のファイルを `create_new` で作る。子は合図が現れるまで書き出さない |
+| 失敗 | 5 つ以上は `TooWide`（子も合図も作らない）。合図のファイルが既にある・作れなければ `Gate`。打ち切り・終了コードは通常のラウンドと同じ |
+| 1 ラウンドの子 | 子ごとに別の一時ディレクトリ。ラウンドが終わってから次へ進むので、同時に生きる子は 4 まで |
+| バイト列の比べ | 基準と違う件数を数えて行に出す。違っても失敗にしない |
+| 出力の比べ | 親が 1 つの device で、22 件の archive それぞれから `fail_on_archive_miss=true` でパイプラインを作り、その演算の全ケース（GEMM 14・Relu 1・Top-k 2）を `dispatch_checked` で流す。出力のバイト列が基準の archive の出力と違う件数が 0 であることを `assert` する |
+
+device に触らない試験の追加:
+
+| 試験 | 照らす値 |
+| ---- | -------- |
+| `the_concurrent_plan_is_five_rounds_of_four_and_22_archives_per_operation` | ラウンド 5・4 × 5 = 20・計 22 |
+| `the_cases_split_into_14_gemm_1_relu_and_2_topk` | 演算ごとのケースの件数 |
+| `the_concurrent_line_has_a_fixed_shape` | 行の書式 |
+| `the_gated_dummy_is_listed_exactly_once` | 合図を待つダミーの子の名前が `--list` にちょうど 1 件 |
+| `a_gated_round_wider_than_four_starts_no_child_and_opens_no_gate` | 5 つで `TooWide`、合図は作られない |
+| `a_gated_round_refuses_a_gate_that_already_exists` | 既にある合図で `Gate` |
+| `a_gated_round_of_four_starts_children_waiting_for_the_gate` | 合図を待つ 4 つの子が合図で動き、待ちの上限より十分早く終わる |
+
+device の要る試験の追加（`#[ignore]`）:
+
+| 試験 | 照らす値 |
+| ---- | -------- |
+| `concurrent_archives_match_the_serial_baseline_in_their_outputs` | 上の表の流れ。演算ごとに出力の違う件数が 0 |
+
+追加の行: `repro concurrent op=<演算> total=<件数> byte_differing=<件数> output_differing=<件数>`。
+
 ## 確かめ方
 
 ```sh
