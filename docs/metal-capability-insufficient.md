@@ -18,6 +18,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 試験 | `crates/contract/tests/backend_metal_capability_insufficient.rs` | 下の「能力不足の模擬の device の要る試験（1/6）」 |
 | compute の受け付け | `accept_compute_request`（`crates/contract/src/backend_metal.rs`） | `git grep -n "fn accept_compute_request" -- crates/contract/src/backend_metal.rs` |
 | compute の生成 | `create_pipeline_with_requirements` の上書き | `git grep -n "fn create_pipeline_with_requirements" -- crates/contract/src/backend_metal.rs` |
+| dispatch の当て直し | `dispatch_ex`（`crates/contract/src/backend_metal.rs`） | `git grep -n "fn dispatch_ex" -- crates/contract/src/backend_metal.rs` |
 
 ## 能力不足の模擬の device の要る試験（1/6）
 
@@ -53,6 +54,31 @@ device の要らない単体試験（`crates/contract/src/backend_metal.rs` の 
 
 device の要る試験は 1 本（`create_pipeline_with_requirements_keeps_the_merged_requirements`）で、`#[ignore = "touches the Metal device; run only in a dedicated device session"]` を付ける。まとめた要求の列が handle に載り、パイプラインの表が 1 件増え、`create_pipeline` の handle の列は空であることを照らす。
 
+## dispatch の当て直し（3/6）
+
+`dispatch_ex` は、引数の検査の後に、パイプラインの handle が持つ能力の要求の列を能力の問合せに当て直す。
+
+| 順 | 照らすもの | 外れたときの値 |
+| -- | ---------- | -------------- |
+| 1 | ロスト | `DeviceLost` |
+| 2 | 記録先 | `InvalidArgument` |
+| 3 | パイプラインの device と表 | `DeviceMismatch`・`InvalidArgument` |
+| 4 | 束縛のバッファ | `DeviceMismatch`・`InvalidArgument` |
+| 5 | 引数の値（`check_dispatch_args`） | `InvalidArgument` |
+| 6 | handle の要求の当て直し | 最初の不足 1 件の `CapabilityInsufficient` |
+
+- 拒否は記録先を変えない
+- `dispatch` は既定の本体から、`dispatch_checked` は引数の宣言の検査の後に `dispatch_ex` へ届く
+- 要求の列が空なら問い合わせない
+
+device の要る試験（`requirement_dispatch_device_tests`。cfg は `test` と `fault-injection`。どれも `#[ignore = "touches the Metal device; run only in a dedicated device session"]`）:
+
+| 試験 | 入力 | 照らす値 |
+| ---- | ---- | -------- |
+| `dispatch_ex_rechecks_the_pipeline_requirements_before_recording` | `feature:VULKAN_EXTERNAL_MEMORY_FD` を `S1` で要るパイプラインと空のパイプラインを `dispatch_ex` へ | 前者は `CapabilityInsufficient { required: S1, actual: Unsupported }` で記録は増えず、後者は `Ok` で 1 件増える |
+| `dispatch_and_dispatch_checked_reach_the_same_recheck` | 同じ 2 つを `dispatch`・`dispatch_checked` へ（2 回） | 前者は同じ不足で記録は不変、後者は `Ok` |
+| `dispatch_checks_the_record_operands_before_the_pipeline_requirements` | 不足するパイプラインに、開いていない記録先・0 の次元・配置に無い slot・宣言の無い束縛、ロストの後の各入力 | 引数の `InvalidArgument` が先、ロストでは `DeviceLost` が先。記録は不変 |
+
 ## 確かめ方
 
 ```bash
@@ -66,3 +92,9 @@ cargo test -p fandhe-silicon-contract --features backend-metal --lib compute_req
 ```
 
 どの OS でも 7 件が通る（`--ignored` は付けない）。
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-metal,fault-injection --lib requirement_dispatch_device_tests
+```
+
+macOS では 3 件が `ignored` と数えられ、macOS 以外では 0 件になる。
