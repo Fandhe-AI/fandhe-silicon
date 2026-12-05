@@ -93,3 +93,11 @@ spec の本文・決定の内容は転記しない（[spec-confidentiality](../.
 | 表の行 | 前の値 → 今の値 | 確かめ方 |
 | ------ | --------------- | -------- |
 | `wasm-macos` ジョブが流す make | `make wasm-verify`・`make wasm-size`・`make wasm-node-check` の 3 つ → 続けて `make wasm-web-load-check` の step があり 4 つ | `grep -n 'run: make wasm-' .github/workflows/ci.yml`（`wasm-macos` ジョブの 4 件の最後が `make wasm-web-load-check`） |
+
+## 今の値の補い（base 6e77418）
+
+記録時点の表と既存の節は書き換えない。以下は base `6e77418` に本 PR の変更を当てた今の値。
+
+| 表の行 | 前の値 → 今の値 | 確かめ方 |
+| ------ | --------------- | -------- |
+| 本リポの CI の現状の `verify-macos` ジョブの「呼んでいるもの」の `make measure-verify` | 条件なし → main への push と main 以外を base にする PR だけで流す（main 向けの PR では step の `if: github.event_name != 'pull_request' \|\| github.base_ref != 'main'` で省く）。`deny` ジョブの `make measure-verify` は PR でも省かない。ジョブ・check 名・`ci-complete` の `needs` は変えていない | `grep -n -B1 'run: make measure-verify' .github/workflows/ci.yml` |

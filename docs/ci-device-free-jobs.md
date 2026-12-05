@@ -289,3 +289,13 @@ python3 が無い場合の終了コード 2 を確かめるケースは無い。
 | -- | ----------------- | -------------- |
 | `ci.yml` が呼ぶ検査と make ターゲットの対応の `deny` の `make test-session-record-check`・`make test-metal-session` の 2 行 | `deny` も呼ぶ（「上記 `test-hooks` と同じ回帰テスト」）→ `deny` からは外れ、`test-hooks`（`ubuntu-latest`・`macos-latest`）だけが呼ぶ。どちらも合成 fixture・偽のコマンドの試験でツールチェーンに依らず、同じ `ubuntu-latest` の 2 つのジョブで同じ件数（passed 146・298）だった（件数は OS で変わる。手元の macOS では `make test-session-record-check` が passed 149）。check 名・`ci-complete` の `needs` は変えていない | `grep -n -E 'run: make test-(session-record-check\|metal-session)' .github/workflows/ci.yml` |
 | 失敗したときの扱いの「ステップ」の行（条件で黙って飛ばさない） | 例外として、`test-hooks`・`verify`・`deny`・`wasm-macos`・`verify-macos` の重い step に `if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'` が付く。`main` 向けの PR の変更が検査の読まないパス（`ci.yml` の env `CHANGED_PATHS_SKIP_GLOBS`）だけのときだけ省き、判定の `run` と `reason` は `Detect changed paths` の step のログに残る。ツールの導入と版の確かめ・依存の監査（`deny` ジョブの `make measure-verify` を含む）・依存の向きと公開面の検査と `make doctest-error-code-check` の本体・`make ci-frame-check` と、依存の監査・依存グラフの検査と CI の枠の検査の回帰テスト（`make test-deps-check`・`make test-dep-graph-wgpu-check`・`make test-core-deps-check`・`make test-exec-deps-check`・`make test-ci-frame-check`）には付けない。区分と skip-globs の条件は [github-actions](../.claude/rules/github-actions.md)（「発火条件」） | `grep -c "^ *if: .*steps.paths.outputs.run != 'false'" .github/workflows/ci.yml`（43） |
+
+## 今の値の補い（base 6e77418）
+
+記録時点の表と既存の節は書き換えない。以下は base `6e77418` に本 PR の変更を当てた今の値（オーナー判断 2026-12-05。macOS の runner の待ちを減らすため）。
+
+| 節 | 記録の値 → 今の値 | 確かめ方 |
+| -- | ----------------- | -------- |
+| `ci.yml` が呼ぶ検査と make ターゲットの対応の `verify-macos` の `make measure-verify` の行と、「`verify-macos` の測定の別 workspace（TASK-1008）」の節の「条件・`continue-on-error` は無く」 | 条件なし → main 向けの PR では step の `if: github.event_name != 'pull_request' \|\| github.base_ref != 'main'` で省き、main への push と main 以外を base にする PR だけで流す。`deny` ジョブの同じステップは条件なしのまま（PR でも省かない）。`continue-on-error` は無く、`timeout-minutes`・check 名・`ci-complete` の `needs` は変えていない | `grep -n -B1 'run: make measure-verify' .github/workflows/ci.yml`（`verify-macos` の 1 件だけ直前の行が `if:`） |
+| 同節の確かめ方の「PR の CI の `verify-macos` のログ」 | PR の CI のログ → main への push の run の `verify-macos` のログ（main 向けの PR の run では、この step は skipped になる） | — |
+| 失敗したときの扱いの「ステップ」の行（条件で黙って飛ばさない） | 変更のパスによる skip の例外に加えて、`verify-macos` の `make measure-verify` の step だけはイベントと base で省く（上の行の `if`）。省いた step は PR の check-run の step の一覧に skipped として残る。区分は [github-actions](../.claude/rules/github-actions.md)（「既存ジョブへ検査を足すとき」）と `AGENTS.md`（「PR での重い step の省略の例外」） | `grep -c "github.event_name != 'pull_request' \|\| github.base_ref != 'main'" .github/workflows/ci.yml`（1） |
