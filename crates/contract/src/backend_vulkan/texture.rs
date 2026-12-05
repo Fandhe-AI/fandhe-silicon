@@ -350,9 +350,10 @@ trait TextureCalls {
     fn create_image(&self, checked: &CheckedTexture) -> Result<vk::Image, vk::Result>;
     /// 作った image の要るメモリを読む。
     fn memory_requirements(&self, image: vk::Image) -> vk::MemoryRequirements;
-    /// image に使うメモリを確保する。
+    /// image に使う専用のメモリを確保する。
     fn allocate_memory(
         &self,
+        image: vk::Image,
         size: u64,
         memory_type_index: u32,
     ) -> Result<vk::DeviceMemory, vk::Result>;
@@ -411,7 +412,7 @@ fn create_raw_texture(
         release_texture_parts(calls, image, None);
         return Err(exhausted());
     }
-    let allocated = match calls.allocate_memory(requirements.size, index) {
+    let allocated = match calls.allocate_memory(image, requirements.size, index) {
         Ok(allocated) => allocated,
         Err(e) => {
             release_texture_parts(calls, image, None);
@@ -567,21 +568,25 @@ impl TextureCalls for VulkanTextureCalls<'_> {
 
     fn allocate_memory(
         &self,
+        image: vk::Image,
         size: u64,
         memory_type_index: u32,
     ) -> Result<vk::DeviceMemory, vk::Result> {
+        let mut dedicated = vk::MemoryDedicatedAllocateInfo::default().image(image);
         let info = vk::MemoryAllocateInfo::default()
             .allocation_size(size)
-            .memory_type_index(memory_type_index);
-        // SAFETY: `device` は生きている device。`info` は呼び出しの間だけ生きる局所の値で、`pNext` は無い。`size` は image の
-        // 要るメモリの大きさそのもの。メモリ型の添字は `MemoryTable::select` が選んだもので、1 回の確保の上限とその型のヒープの
+            .memory_type_index(memory_type_index)
+            .push_next(&mut dedicated);
+        // SAFETY: `device` は生きている device。`info` と `dedicated` は呼び出しの間だけ生きる局所の値で、`pNext` は
+        // `VkMemoryDedicatedAllocateInfo`（1.1 core）の 1 つだけ。その `image` はこの device から作った、メモリを結び付けていない
+        // image。`size` は image の要るメモリの大きさそのもの。メモリ型の添字は `MemoryTable::select` が選んだもので、1 回の確保の上限とその型のヒープの
         // 大きさの両方が `size` 以上あり、有効にしていない機能（`protectedMemory`・`deviceCoherentMemory`）の型ではない。
         // 生きている確保の数（`maxMemoryAllocationCount`）は、`create_raw_texture` が呼び出し側の `admit` に照らしてから呼ぶ。
         unsafe { self.device.allocate_memory(&info, None) }
     }
 
     fn bind_memory(&self, image: vk::Image, memory: vk::DeviceMemory) -> Result<(), vk::Result> {
-        // SAFETY: `image` はメモリを結び付けていない image、`memory` はその image の要るメモリの大きさで確保した、要るメモリ型の
+        // SAFETY: `image` はメモリを結び付けていない image、`memory` はその image を指定した専用の確保で、要る大きさと、要るメモリ型の
         // ビットに含まれる型のメモリ。offset 0 は整列の要求を満たす。どちらもほかの呼び出しに見えていない。
         unsafe { self.device.bind_image_memory(image, memory, 0) }
     }
@@ -663,8 +668,11 @@ impl TextureOps for VulkanDevice {
     /// この device の表のテクスチャを外して、image・メモリを解放する。別の device の handle と表に無い handle は何もしない。
     /// ロストの後も解放する。
     fn destroy_texture(&self, texture: TextureHandle) {
-        let raw = take_texture(&mut self.lock().textures, self.id, &texture);
-        if let (Some(raw), Some(calls)) = (raw, self.texture_calls()) {
+        // 確保数の照らし（`admit_native_allocation`）が生きたメモリを数え落とさないよう、錠は解放の完了まで保持する。
+        let mut buffers = self.lock();
+        if let Some(raw) = take_texture(&mut buffers.textures, self.id, &texture)
+            && let Some(calls) = self.texture_calls()
+        {
             destroy_raw_texture(&calls, raw);
         }
     }
@@ -798,7 +806,12 @@ mod tests {
             self.calls.borrow_mut().push("memory_requirements");
             self.requirements
         }
-        fn allocate_memory(&self, _s: u64, _t: u32) -> Result<vk::DeviceMemory, vk::Result> {
+        fn allocate_memory(
+            &self,
+            _i: vk::Image,
+            _s: u64,
+            _t: u32,
+        ) -> Result<vk::DeviceMemory, vk::Result> {
             self.note("allocate_memory")?;
             Ok(vk::DeviceMemory::from_raw(self.fresh()))
         }
