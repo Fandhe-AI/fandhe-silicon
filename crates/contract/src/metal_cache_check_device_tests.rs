@@ -864,6 +864,147 @@ mod relu_route {
             }
             within(rewritten_key_body);
         }
+
+        /// 数学モードを指定して archive を作り、そのバイト列を返す。
+        fn build_archive_in_mode(
+            device: &dyn Device,
+            dir: &ScratchDir,
+            name: &str,
+            math_mode: MslMathMode,
+        ) -> Result<Vec<u8>, RunError> {
+            let hooks = device
+                .artifact_hooks()
+                .ok_or_else(|| err("hooks", "no-hooks"))?;
+            hooks
+                .compile_and_write_binary_archive(
+                    Kernel::Relu.source(),
+                    Kernel::Relu.entry(),
+                    math_mode,
+                    &dir.file(name),
+                )
+                .map_err(|e| err("archive", error_kind(&e)))
+        }
+
+        /// `key` を読み込んで行を出し、`Hit` のキーとバイト列を返す。背後実装へは渡さず、実行しない。
+        fn load_only(
+            store: &CacheStore,
+            ledger: &Ledger,
+            key: &CacheKey,
+            step: Step,
+            counts: &mut Counts,
+        ) -> Result<(CacheKey, Vec<u8>), LoadFailure> {
+            match store.load(key) {
+                LoadOutcome::Hit(entry) => {
+                    println!(
+                        "{}",
+                        cache_line(
+                            Route::Archive,
+                            step,
+                            Load::Hit,
+                            counts.rejections,
+                            counts.rebuilds,
+                            ledger.len()
+                        )
+                    );
+                    Ok((*entry.key(), entry.bytes().to_vec()))
+                }
+                LoadOutcome::Rejected(reason) => {
+                    counts.rejections += 1;
+                    let load = match reason {
+                        RejectReason::HashMismatch => Load::HashMismatch,
+                        _ => Load::KeyMismatch,
+                    };
+                    println!(
+                        "{}",
+                        cache_line(
+                            Route::Archive,
+                            step,
+                            load,
+                            counts.rejections,
+                            counts.rebuilds,
+                            ledger.len()
+                        )
+                    );
+                    Err(LoadFailure::Rejected(reason))
+                }
+                _ => Err(LoadFailure::Run(err("load", "unknown-outcome"))),
+            }
+        }
+
+        fn math_mode_body() {
+            let device = open_device().expect("open device");
+            let device: &dyn Device = &*device;
+            let dir = ScratchDir::new();
+            let key_in = |math_mode| {
+                device
+                    .compute()
+                    .expect("compute")
+                    .pipeline_cache_key(
+                        &PipelineInput::MslWithOptions {
+                            source: Kernel::Relu.source(),
+                            entry_point: Kernel::Relu.entry(),
+                            math_mode,
+                        },
+                        false,
+                    )
+                    .expect("cache key")
+            };
+            let safe_key = key_in(MslMathMode::Safe);
+            let fast_key = key_in(MslMathMode::Fast);
+            check_base_key(&safe_key).expect("base key");
+            assert_ne!(safe_key.options_hash, fast_key.options_hash);
+            assert_eq!(fast_key.options_hash, super::sha256_u64(b"math_mode=Fast"));
+            assert_eq!(
+                CacheKey {
+                    options_hash: safe_key.options_hash,
+                    ..fast_key
+                },
+                safe_key
+            );
+
+            let mut store = CacheStore::new();
+            let ledger = Ledger::new();
+            let mut counts = Counts::default();
+
+            let safe = build_archive_in_mode(device, &dir, "safe.archive", MslMathMode::Safe)
+                .expect("safe archive");
+            store.insert(CacheEntry::new(safe_key, safe.clone()));
+            let rejected = load_only(&store, &ledger, &fast_key, Step::OptionsFast, &mut counts);
+            assert_eq!(
+                rejected,
+                Err(LoadFailure::Rejected(RejectReason::KeyMismatch))
+            );
+            assert_eq!(counts.rejections, 1);
+            assert_eq!(counts.handed, 0);
+            assert_eq!(ledger.len(), 0);
+
+            let fast = build_archive_in_mode(device, &dir, "fast.archive", MslMathMode::Fast)
+                .expect("fast archive");
+            counts.rebuilds += 1;
+            store.insert(CacheEntry::new(fast_key, fast.clone()));
+
+            let got = load_only(&store, &ledger, &fast_key, Step::OptionsFast, &mut counts);
+            assert_eq!(got, Ok((fast_key, fast)));
+            let got = load_only(&store, &ledger, &safe_key, Step::OptionsFast, &mut counts);
+            assert_eq!(got, Ok((safe_key, safe)));
+
+            assert_eq!(counts.rejections, 1);
+            assert_eq!(counts.rebuilds, 1);
+            assert_eq!(counts.handed, 0);
+            assert_eq!(ledger.len(), 0);
+        }
+
+        // 数学モードを変えたキーの拒否と、モードごとの archive の取り違えの無さ。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn a_math_mode_change_changes_only_the_options_hash_and_selects_its_own_archive() {
+            if let Err(message) =
+                require_no_shader_validation(std::env::var_os("MTL_SHADER_VALIDATION").as_deref())
+            {
+                panic!("{message}");
+            }
+            within(math_mode_body);
+        }
     }
 
     #[cfg(test)]
