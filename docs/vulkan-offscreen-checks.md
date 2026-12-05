@@ -56,7 +56,7 @@ cargo clippy -p fandhe-silicon-contract --all-targets --features backend-vulkan,
 
 | # | 確かめる項目 | 方法 | 結果 |
 | - | ------------ | ---- | ---- |
-| 1 | 試験の宣言の数 | `grep -c '#\[test\]'` と、行頭の `#[ignore` の `grep -c`（`backend_vulkan_offscreen_checks.rs`。`fault-injection` の module の分を含む） | どちらも 3 |
+| 1 | 試験の宣言の数 | `grep -c '#\[test\]'` と、`grep -c '^ *#\[ignore'`（字下げを許す行頭。`backend_vulkan_offscreen_checks.rs`。`fault-injection` の module の分を含む） | どちらも 3 |
 | 2 | 試験の名前 | `git grep -n` で 3 つの名前を 1 つずつ引く | 下の (2) の出力 |
 | 3 | 型検査 | `cargo clippy -p fandhe-silicon-contract --all-targets` に `-D warnings` を付け、`--features backend-vulkan,graphics`・`--features backend-vulkan,graphics,fault-injection`・`--all-features` の 3 組 | 3 組とも終了コード 0 |
 | 4 | 依存 0・unsafe 0 | 1/4〜3/4 のコミット（`bd6936d5`・`f09c5e76`・`560dfb71`）の `git show --stat`、`Cargo.lock`・`deps-approved.toml`・`crates/core`・`crates/contract/src` の差分、`make deps-check`、`cargo test -p fandhe-silicon-contract --test backend_vulkan_unsafe_count` | 触ったのは `crates/contract/Cargo.toml`・試験ファイル・この頁だけ。ほかの差分は空。`make deps-check` は終了コード 0。個数の試験は `1 passed; 0 failed` |
