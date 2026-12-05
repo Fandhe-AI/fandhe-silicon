@@ -1,0 +1,1512 @@
+//! Vulkan の背後実装のテクスチャの作成と破棄（`TextureOps`）。
+//!
+//! テクスチャは `OPTIMAL` の image 1 つと、それだけに結び付けた `DEVICE_LOCAL` のメモリの組で、表はバッファの表と同じ錠
+//! （`Buffers` の `textures`）の中に置く。確保の数の照らしはバッファの確保と同じ判定を使う。作る前に、core の記述子の検査、
+//! この背後実装が作る形か、形式と用途の組の上限（`vkGetPhysicalDeviceImageFormatProperties`）の順に照らす。
+//! 下位の呼び出しは `TextureCalls` の裏に置き、作成の順と途中の失敗の後始末は device に触らない試験で確かめる。
+//!
+//! spec との対応: TASK-400（ポインタ表記。説明は `docs/vulkan-texture-create.md`）。
+
+use std::collections::BTreeMap;
+
+use ash::vk;
+use fandhe_silicon_core::error::ContractError;
+use fandhe_silicon_core::sampler::{SamplerDescriptor, SamplerHandle};
+use fandhe_silicon_core::texture::{
+    TextureDescriptor, TextureDimension, TextureHandle, TextureOps, TextureUsage, TextureView,
+    validate_texture_descriptor,
+};
+use fandhe_silicon_core::texture_format::TextureFormat;
+
+use super::{BACKEND, Buffers, MemoryTable, VulkanDevice, remove_issued, unsupported};
+use checked::CheckedTexture;
+
+/// 失敗の値に載せる操作の名前。
+const OP: &str = "create_texture";
+
+/// 作成が読む、`open_device` が捕捉した値。
+pub(super) struct TextureContext {
+    /// device を作った物理 device。形式ごとの上限の問合せに使う。
+    pub(super) physical: vk::PhysicalDevice,
+    /// 実効の版が 1.3 以上か。偽なら `textures()` は口を出さず、`create_texture` は `Unsupported`。
+    pub(super) version_supported: bool,
+}
+
+/// 1 つのテクスチャの native の資源。解放は `destroy_raw_texture` だけが行う。
+struct RawTexture {
+    image: vk::Image,
+    memory: vk::DeviceMemory,
+}
+
+/// テクスチャの表の 1 件。
+struct TextureEntry {
+    raw: RawTexture,
+    /// 払い出したときの device の世代。
+    generation: u64,
+}
+
+/// device が持つテクスチャの表。識別子は 1 から払い出し、再利用しない。
+#[derive(Default)]
+pub(super) struct TextureTable {
+    last_id: u64,
+    map: BTreeMap<u64, TextureEntry>,
+}
+
+impl TextureTable {
+    /// 表にあるテクスチャの数。1 件に 1 つの `VkDeviceMemory` を持つ。
+    pub(super) fn len(&self) -> usize {
+        self.map.len()
+    }
+
+    /// 次に払い出す識別子。尽きていたら `None`。表は変えない。
+    fn next_id(&self) -> Option<u64> {
+        self.last_id.checked_add(1)
+    }
+}
+
+/// 作るテクスチャの形式の表。1 行は、core の形式・Vulkan の形式・1 テクセルのバイト数。`VkFormat` は公開しない。
+const FORMATS: [(TextureFormat, vk::Format, u64); 39] = [
+    (TextureFormat::R8Unorm, vk::Format::R8_UNORM, 1),
+    (TextureFormat::R8Snorm, vk::Format::R8_SNORM, 1),
+    (TextureFormat::R8Uint, vk::Format::R8_UINT, 1),
+    (TextureFormat::R8Sint, vk::Format::R8_SINT, 1),
+    (TextureFormat::R16Uint, vk::Format::R16_UINT, 2),
+    (TextureFormat::R16Sint, vk::Format::R16_SINT, 2),
+    (TextureFormat::R16Float, vk::Format::R16_SFLOAT, 2),
+    (TextureFormat::Rg8Unorm, vk::Format::R8G8_UNORM, 2),
+    (TextureFormat::Rg8Snorm, vk::Format::R8G8_SNORM, 2),
+    (TextureFormat::Rg8Uint, vk::Format::R8G8_UINT, 2),
+    (TextureFormat::Rg8Sint, vk::Format::R8G8_SINT, 2),
+    (TextureFormat::Depth16Unorm, vk::Format::D16_UNORM, 2),
+    (TextureFormat::R32Uint, vk::Format::R32_UINT, 4),
+    (TextureFormat::R32Sint, vk::Format::R32_SINT, 4),
+    (TextureFormat::R32Float, vk::Format::R32_SFLOAT, 4),
+    (TextureFormat::Rg16Uint, vk::Format::R16G16_UINT, 4),
+    (TextureFormat::Rg16Sint, vk::Format::R16G16_SINT, 4),
+    (TextureFormat::Rg16Float, vk::Format::R16G16_SFLOAT, 4),
+    (TextureFormat::Rgba8Unorm, vk::Format::R8G8B8A8_UNORM, 4),
+    (TextureFormat::Rgba8UnormSrgb, vk::Format::R8G8B8A8_SRGB, 4),
+    (TextureFormat::Rgba8Snorm, vk::Format::R8G8B8A8_SNORM, 4),
+    (TextureFormat::Rgba8Uint, vk::Format::R8G8B8A8_UINT, 4),
+    (TextureFormat::Rgba8Sint, vk::Format::R8G8B8A8_SINT, 4),
+    (TextureFormat::Bgra8Unorm, vk::Format::B8G8R8A8_UNORM, 4),
+    (TextureFormat::Bgra8UnormSrgb, vk::Format::B8G8R8A8_SRGB, 4),
+    (
+        TextureFormat::Rgb9e5Ufloat,
+        vk::Format::E5B9G9R9_UFLOAT_PACK32,
+        4,
+    ),
+    (
+        TextureFormat::Rgb10a2Uint,
+        vk::Format::A2B10G10R10_UINT_PACK32,
+        4,
+    ),
+    (
+        TextureFormat::Rgb10a2Unorm,
+        vk::Format::A2B10G10R10_UNORM_PACK32,
+        4,
+    ),
+    (
+        TextureFormat::Rg11b10Ufloat,
+        vk::Format::B10G11R11_UFLOAT_PACK32,
+        4,
+    ),
+    (TextureFormat::Depth32Float, vk::Format::D32_SFLOAT, 4),
+    (TextureFormat::Rg32Uint, vk::Format::R32G32_UINT, 8),
+    (TextureFormat::Rg32Sint, vk::Format::R32G32_SINT, 8),
+    (TextureFormat::Rg32Float, vk::Format::R32G32_SFLOAT, 8),
+    (TextureFormat::Rgba16Uint, vk::Format::R16G16B16A16_UINT, 8),
+    (TextureFormat::Rgba16Sint, vk::Format::R16G16B16A16_SINT, 8),
+    (
+        TextureFormat::Rgba16Float,
+        vk::Format::R16G16B16A16_SFLOAT,
+        8,
+    ),
+    (TextureFormat::Rgba32Uint, vk::Format::R32G32B32A32_UINT, 16),
+    (TextureFormat::Rgba32Sint, vk::Format::R32G32B32A32_SINT, 16),
+    (
+        TextureFormat::Rgba32Float,
+        vk::Format::R32G32B32A32_SFLOAT,
+        16,
+    ),
+];
+
+/// 作る image の内容。`plan_texture` が作る。
+#[derive(Clone, Copy)]
+struct TextureSpec {
+    format: vk::Format,
+    image_type: vk::ImageType,
+    extent: vk::Extent3D,
+    mip_levels: u32,
+    array_layers: u32,
+    samples: vk::SampleCountFlags,
+    usage: vk::ImageUsageFlags,
+    /// 1 テクセルのバイト数。
+    texel_bytes: u64,
+}
+
+impl std::fmt::Debug for TextureSpec {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TextureSpec")
+            .field("format", &self.format.as_raw())
+            .field(
+                "extent",
+                &(self.extent.width, self.extent.height, self.extent.depth),
+            )
+            .finish_non_exhaustive()
+    }
+}
+
+impl TextureSpec {
+    /// mip 0 の全部の層・サンプルのバイト数。あふれたら `InvalidArgument`。
+    fn requested_bytes(&self) -> Result<u64, ContractError> {
+        let samples = u64::from(sample_count_value(self.samples));
+        [
+            u64::from(self.extent.width),
+            u64::from(self.extent.height),
+            u64::from(self.extent.depth),
+            u64::from(self.array_layers),
+            samples,
+        ]
+        .into_iter()
+        .try_fold(self.texel_bytes, u64::checked_mul)
+        .ok_or_else(|| {
+            ContractError::InvalidArgument("texture byte size overflows u64".to_string())
+        })
+    }
+}
+
+/// サンプル数の旗を数に戻す。作る値は `TYPE_1`・`TYPE_4` だけ。
+fn sample_count_value(samples: vk::SampleCountFlags) -> u32 {
+    if samples == vk::SampleCountFlags::TYPE_4 {
+        4
+    } else {
+        1
+    }
+}
+
+/// 下位の呼び出しの失敗を写す。メモリ不足は `AllocationFailed`、ほかは `BackendFailure`。
+fn failure(call: &str, result: vk::Result, requested_bytes: u64) -> ContractError {
+    match result {
+        vk::Result::ERROR_OUT_OF_HOST_MEMORY | vk::Result::ERROR_OUT_OF_DEVICE_MEMORY => {
+            ContractError::AllocationFailed { requested_bytes }
+        }
+        other => ContractError::BackendFailure {
+            op: OP,
+            backend: BACKEND,
+            detail: format!("{call}: {other:?}"),
+        },
+    }
+}
+
+/// 用途を image の用途の旗に写す。写せない用途は `None`。
+fn image_usage(usage: TextureUsage, depth: bool) -> Option<vk::ImageUsageFlags> {
+    if usage.contains(TextureUsage::TRANSIENT_ATTACHMENT)
+        || usage.contains(TextureUsage::STORAGE_ATOMIC)
+    {
+        return None;
+    }
+    let render = if depth {
+        vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT
+    } else {
+        vk::ImageUsageFlags::COLOR_ATTACHMENT
+    };
+    let mapping = [
+        (TextureUsage::COPY_SRC, vk::ImageUsageFlags::TRANSFER_SRC),
+        (TextureUsage::COPY_DST, vk::ImageUsageFlags::TRANSFER_DST),
+        (TextureUsage::TEXTURE_BINDING, vk::ImageUsageFlags::SAMPLED),
+        (TextureUsage::STORAGE_BINDING, vk::ImageUsageFlags::STORAGE),
+        (TextureUsage::RENDER_ATTACHMENT, render),
+    ];
+    Some(
+        mapping
+            .into_iter()
+            .filter(|(bit, _)| usage.contains(*bit))
+            .fold(vk::ImageUsageFlags::empty(), |acc, (_, flag)| acc | flag),
+    )
+}
+
+/// 記述子から作る image の内容を決める純粋関数。下位の API を呼ばない。
+///
+/// 作らない形（形式の表に無い形式・`TRANSIENT_ATTACHMENT` か `STORAGE_ATOMIC` の用途・元の形式と違う `view_formats`・
+/// サンプル数が 1 と 4 以外・サンプル数 4 で層数が 2 以上）は `Unsupported`。
+fn plan_texture(desc: &TextureDescriptor<'_>) -> Result<TextureSpec, ContractError> {
+    let (_, format, texel_bytes) = *FORMATS
+        .iter()
+        .find(|(f, _, _)| *f == desc.format)
+        .ok_or_else(|| unsupported(OP))?;
+    let usage =
+        image_usage(desc.usage, desc.format.has_depth_aspect()).ok_or_else(|| unsupported(OP))?;
+    if desc.view_formats.iter().any(|f| *f != desc.format) {
+        return Err(unsupported(OP));
+    }
+    let layers = desc.size.depth_or_array_layers;
+    let samples = match desc.sample_count {
+        1 => vk::SampleCountFlags::TYPE_1,
+        4 if layers == 1 || desc.dimension == TextureDimension::D3 => vk::SampleCountFlags::TYPE_4,
+        _ => return Err(unsupported(OP)),
+    };
+    let (image_type, depth, array_layers) = match desc.dimension {
+        TextureDimension::D1 => (vk::ImageType::TYPE_1D, 1, layers),
+        TextureDimension::D2 => (vk::ImageType::TYPE_2D, 1, layers),
+        TextureDimension::D3 => (vk::ImageType::TYPE_3D, layers, 1),
+        _ => return Err(unsupported(OP)),
+    };
+    Ok(TextureSpec {
+        format,
+        image_type,
+        extent: vk::Extent3D {
+            width: desc.size.width,
+            height: desc.size.height,
+            depth,
+        },
+        mip_levels: desc.mip_level_count,
+        array_layers,
+        samples,
+        usage,
+        texel_bytes,
+    })
+}
+
+/// 形式と用途の組の問合せの結果に、作る image を照らす純粋関数。
+///
+/// 問合せが `VK_ERROR_FORMAT_NOT_SUPPORTED`、または 1 mip・1 層・1 サンプルも作れない答え、要るサンプル数が無い答えは
+/// `Unsupported`。大きさの各軸・層数・mip の段数が上限を超えれば `InvalidArgument`（上限ちょうどは通す）。
+/// ほかの失敗は `BackendFailure`。
+fn check_texture_limits(
+    spec: &TextureSpec,
+    properties: Result<vk::ImageFormatProperties, vk::Result>,
+) -> Result<(), ContractError> {
+    let p = match properties {
+        Ok(p) => p,
+        Err(vk::Result::ERROR_FORMAT_NOT_SUPPORTED) => return Err(unsupported(OP)),
+        // 大きさが未確定の段なので、メモリ不足も含めて `AllocationFailed` には写さない。
+        Err(e) => {
+            return Err(ContractError::BackendFailure {
+                op: OP,
+                backend: BACKEND,
+                detail: format!("get_physical_device_image_format_properties: {e:?}"),
+            });
+        }
+    };
+    let max = p.max_extent;
+    if p.max_mip_levels == 0
+        || p.max_array_layers == 0
+        || max.width == 0
+        || max.height == 0
+        || max.depth == 0
+        || !p.sample_counts.contains(vk::SampleCountFlags::TYPE_1)
+    {
+        return Err(unsupported(OP));
+    }
+    let exceeded = |name: &str, value: u32, limit: u32| {
+        (value > limit).then(|| {
+            ContractError::InvalidArgument(format!(
+                "texture {name} {value} exceeds the limit {limit} of the format"
+            ))
+        })
+    };
+    let e = spec.extent;
+    if let Some(err) = exceeded("width", e.width, max.width)
+        .or_else(|| exceeded("height", e.height, max.height))
+        .or_else(|| exceeded("depth", e.depth, max.depth))
+        .or_else(|| exceeded("array layers", spec.array_layers, p.max_array_layers))
+        .or_else(|| exceeded("mip levels", spec.mip_levels, p.max_mip_levels))
+    {
+        return Err(err);
+    }
+    if !p.sample_counts.contains(spec.samples) {
+        return Err(unsupported(OP));
+    }
+    Ok(())
+}
+
+/// 照らし終えた内容の型の置き場。欄をこの module に閉じ、`CheckedTexture` の値を `new` だけが作れるようにする。
+mod checked {
+    use fandhe_silicon_core::error::ContractError;
+
+    use super::{TextureCalls, TextureSpec, check_texture_limits};
+
+    /// `check_texture_limits` を通った、作る image の内容。`create_image` はこの値だけを受けるので、照らす前に
+    /// image を作る経路は無い。
+    pub(super) struct CheckedTexture(TextureSpec);
+
+    impl CheckedTexture {
+        /// 形式と用途の組を問い合わせて照らし、通ったときだけ値を返す。
+        pub(super) fn new(
+            calls: &impl TextureCalls,
+            spec: TextureSpec,
+        ) -> Result<Self, ContractError> {
+            check_texture_limits(&spec, calls.format_properties(&spec))?;
+            Ok(Self(spec))
+        }
+
+        /// 照らし終えた内容。
+        pub(super) fn spec(&self) -> &TextureSpec {
+            &self.0
+        }
+    }
+}
+
+/// テクスチャの作成と解放が使う下位の呼び出し。実物は `VulkanTextureCalls`、試験は記録するだけの値。
+trait TextureCalls {
+    /// 形式と用途の組で作れる `OPTIMAL` の image の上限を読む。
+    fn format_properties(
+        &self,
+        spec: &TextureSpec,
+    ) -> Result<vk::ImageFormatProperties, vk::Result>;
+    /// 照らし終えた内容の image を作る。
+    fn create_image(&self, checked: &CheckedTexture) -> Result<vk::Image, vk::Result>;
+    /// 作った image の要るメモリを読む。
+    fn memory_requirements(&self, image: vk::Image) -> vk::MemoryRequirements;
+    /// image に使う専用のメモリを確保する。
+    fn allocate_memory(
+        &self,
+        image: vk::Image,
+        size: u64,
+        memory_type_index: u32,
+    ) -> Result<vk::DeviceMemory, vk::Result>;
+    /// image にメモリの先頭から結び付ける。
+    fn bind_memory(&self, image: vk::Image, memory: vk::DeviceMemory) -> Result<(), vk::Result>;
+    /// image を壊す。
+    fn destroy_image(&self, image: vk::Image);
+    /// メモリを解放する。
+    fn free_memory(&self, memory: vk::DeviceMemory);
+}
+
+/// 作り終えた分を、image・メモリの順に 1 回ずつ解放する。
+fn release_texture_parts(
+    calls: &impl TextureCalls,
+    image: vk::Image,
+    memory: Option<vk::DeviceMemory>,
+) {
+    calls.destroy_image(image);
+    if let Some(memory) = memory {
+        calls.free_memory(memory);
+    }
+}
+
+/// テクスチャ 1 つの native の資源を、持ち主の値を消費して解放する。
+fn destroy_raw_texture(calls: &impl TextureCalls, raw: RawTexture) {
+    release_texture_parts(calls, raw.image, Some(raw.memory));
+}
+
+/// テクスチャを 1 つ作る。順は、image・要るメモリ・メモリ型の選び・確保数の照らし・確保・結び付け。
+///
+/// 途中で失敗したら、作り終えた分を解放してから返す。合うメモリ型が無いとき（大きさが上限を超えるときを含む）と
+/// `admit` が偽のときは、`vkAllocateMemory` を呼ばずに `AllocationFailed`。
+fn create_raw_texture(
+    calls: &impl TextureCalls,
+    memory: MemoryTable<'_>,
+    checked: &CheckedTexture,
+    bytes: u64,
+    admit: impl FnOnce() -> bool,
+) -> Result<RawTexture, ContractError> {
+    let exhausted = || ContractError::AllocationFailed {
+        requested_bytes: bytes,
+    };
+    let image = calls
+        .create_image(checked)
+        .map_err(|e| failure("create_image", e, bytes))?;
+    let requirements = calls.memory_requirements(image);
+    let Ok(index) = memory.select(
+        vk::MemoryPropertyFlags::DEVICE_LOCAL,
+        requirements.size,
+        requirements.memory_type_bits,
+    ) else {
+        release_texture_parts(calls, image, None);
+        return Err(exhausted());
+    };
+    if !admit() {
+        release_texture_parts(calls, image, None);
+        return Err(exhausted());
+    }
+    let allocated = match calls.allocate_memory(image, requirements.size, index) {
+        Ok(allocated) => allocated,
+        Err(e) => {
+            release_texture_parts(calls, image, None);
+            return Err(failure("allocate_memory", e, bytes));
+        }
+    };
+    match calls.bind_memory(image, allocated) {
+        Ok(()) => Ok(RawTexture {
+            image,
+            memory: allocated,
+        }),
+        Err(e) => {
+            release_texture_parts(calls, image, Some(allocated));
+            Err(failure("bind_image_memory", e, bytes))
+        }
+    }
+}
+
+/// 作成の前の照らしを全部行う。何も作らず、表も錠も触らない。
+///
+/// 順は、`ensure_not_lost`、core の記述子の検査、`plan_texture`、下位の呼び出しの有無（`calls` が `None` なら
+/// `DeviceUnavailable`）、形式と用途の組の上限、バイト数の計算。
+fn check_texture_request<'a, C: TextureCalls>(
+    calls: Option<&'a C>,
+    max_texture_size: u32,
+    desc: &TextureDescriptor<'_>,
+    ensure_not_lost: impl FnOnce() -> Result<(), ContractError>,
+) -> Result<(&'a C, CheckedTexture, u64), ContractError> {
+    ensure_not_lost()?;
+    validate_texture_descriptor(
+        desc,
+        max_texture_size,
+        max_texture_size,
+        max_texture_size,
+        u32::MAX,
+    )?;
+    let spec = plan_texture(desc)?;
+    let calls = calls
+        .ok_or_else(|| ContractError::DeviceUnavailable(format!("{OP}: device is not open")))?;
+    let checked = CheckedTexture::new(calls, spec)?;
+    let bytes = checked.spec().requested_bytes()?;
+    Ok((calls, checked, bytes))
+}
+
+/// テクスチャを作って表に入れ、識別子を返す。バッファの表の錠の中で呼ぶ。
+///
+/// 識別子が尽きているときは、下位の作成を呼ばずに `AllocationFailed`。識別子は作れたときだけ進める。
+fn create_and_register(
+    calls: &impl TextureCalls,
+    memory: MemoryTable<'_>,
+    checked: &CheckedTexture,
+    bytes: u64,
+    buffers: &mut Buffers,
+    generation: u64,
+    admit: impl FnOnce(&mut Buffers) -> bool,
+) -> Result<u64, ContractError> {
+    let id = buffers
+        .textures
+        .next_id()
+        .ok_or(ContractError::AllocationFailed {
+            requested_bytes: bytes,
+        })?;
+    let raw = create_raw_texture(calls, memory, checked, bytes, || admit(buffers))?;
+    buffers.textures.last_id = id;
+    buffers
+        .textures
+        .map
+        .insert(id, TextureEntry { raw, generation });
+    Ok(id)
+}
+
+/// `device_id` の device の表から、handle のテクスチャを外して返す。解放は呼び出し側が行う。
+///
+/// 別の device の handle と、払い出しの世代と識別子の組が表に無い handle は、表を変えずに `None`。
+fn take_texture(
+    table: &mut TextureTable,
+    device_id: u64,
+    texture: &TextureHandle,
+) -> Option<RawTexture> {
+    if texture.__backend_device_id() != device_id {
+        return None;
+    }
+    remove_issued(
+        &mut table.map,
+        texture.__backend_id(),
+        texture.__backend_generation(),
+        |entry| entry.generation,
+    )
+    .map(|entry| entry.raw)
+}
+
+/// 作る image の値。tiling は `OPTIMAL`、共有は `EXCLUSIVE`、初めの配置は `UNDEFINED`。旗と `pNext` は無い。
+fn image_create_info(spec: &TextureSpec) -> vk::ImageCreateInfo<'static> {
+    vk::ImageCreateInfo::default()
+        .flags(IMAGE_FLAGS)
+        .image_type(spec.image_type)
+        .format(spec.format)
+        .extent(spec.extent)
+        .mip_levels(spec.mip_levels)
+        .array_layers(spec.array_layers)
+        .samples(spec.samples)
+        .tiling(IMAGE_TILING)
+        .usage(spec.usage)
+        .sharing_mode(vk::SharingMode::EXCLUSIVE)
+        .initial_layout(vk::ImageLayout::UNDEFINED)
+}
+
+/// image の並べ方。上限の問合せと `image_create_info` の両方が使う。
+const IMAGE_TILING: vk::ImageTiling = vk::ImageTiling::OPTIMAL;
+/// image の作成の旗（無し）。上限の問合せと `image_create_info` の両方が使う。
+const IMAGE_FLAGS: vk::ImageCreateFlags = vk::ImageCreateFlags::empty();
+
+/// `TextureCalls` の実物。`VulkanDevice` が持つ instance・物理 device・device を借りる。
+struct VulkanTextureCalls<'a> {
+    instance: &'a ash::Instance,
+    physical: vk::PhysicalDevice,
+    device: &'a ash::Device,
+}
+
+impl TextureCalls for VulkanTextureCalls<'_> {
+    fn format_properties(
+        &self,
+        spec: &TextureSpec,
+    ) -> Result<vk::ImageFormatProperties, vk::Result> {
+        // SAFETY: `instance` は生きている instance、`physical` はその instance が列挙した物理 device。形式・種類・用途は
+        // `plan_texture` が表と記述子から作った 1.0 core の値で、用途は空でなく、作成の旗は無い。出力は ash が用意する局所の値で、
+        // 失敗のときは読まれない。
+        unsafe {
+            self.instance.get_physical_device_image_format_properties(
+                self.physical,
+                spec.format,
+                spec.image_type,
+                IMAGE_TILING,
+                spec.usage,
+                IMAGE_FLAGS,
+            )
+        }
+    }
+
+    fn create_image(&self, checked: &CheckedTexture) -> Result<vk::Image, vk::Result> {
+        let info = image_create_info(checked.spec());
+        // SAFETY: `device` は生きている device。`info` は呼び出しの間だけ生きる局所の値で、`pNext` は無い。値は
+        // `CheckedTexture` を通ったもので、`format_properties` が同じ形式・種類・並べ方・用途・旗で問い合わせた組の答えの
+        // 中（各軸・層数・mip の段数が上限以下で、要るサンプル数が `sampleCounts` にある）にある。共有は `EXCLUSIVE`、
+        // 初めの配置は `UNDEFINED`。
+        unsafe { self.device.create_image(&info, None) }
+    }
+
+    fn memory_requirements(&self, image: vk::Image) -> vk::MemoryRequirements {
+        // SAFETY: `image` は直前にこの device から作った、破棄していない image。分かれた面を持たない形式で、旗も無い。
+        unsafe { self.device.get_image_memory_requirements(image) }
+    }
+
+    fn allocate_memory(
+        &self,
+        image: vk::Image,
+        size: u64,
+        memory_type_index: u32,
+    ) -> Result<vk::DeviceMemory, vk::Result> {
+        let mut dedicated = vk::MemoryDedicatedAllocateInfo::default().image(image);
+        let info = vk::MemoryAllocateInfo::default()
+            .allocation_size(size)
+            .memory_type_index(memory_type_index)
+            .push_next(&mut dedicated);
+        // SAFETY: `device` は生きている device。`info` と `dedicated` は呼び出しの間だけ生きる局所の値で、`pNext` は
+        // `VkMemoryDedicatedAllocateInfo`（1.1 core）の 1 つだけ。その `image` はこの device から作った、メモリを結び付けていない
+        // image。`size` は image の要るメモリの大きさそのもの。メモリ型の添字は `MemoryTable::select` が選んだもので、1 回の確保の上限とその型のヒープの
+        // 大きさの両方が `size` 以上あり、有効にしていない機能（`protectedMemory`・`deviceCoherentMemory`）の型ではない。
+        // 生きている確保の数（`maxMemoryAllocationCount`）は、`create_raw_texture` が呼び出し側の `admit` に照らしてから呼ぶ。
+        unsafe { self.device.allocate_memory(&info, None) }
+    }
+
+    fn bind_memory(&self, image: vk::Image, memory: vk::DeviceMemory) -> Result<(), vk::Result> {
+        // SAFETY: `image` はメモリを結び付けていない image、`memory` はその image を指定した専用の確保で、要る大きさと、要るメモリ型の
+        // ビットに含まれる型のメモリ。offset 0 は整列の要求を満たす。どちらもほかの呼び出しに見えていない。
+        unsafe { self.device.bind_image_memory(image, memory, 0) }
+    }
+
+    fn destroy_image(&self, image: vk::Image) {
+        // SAFETY: `image` はこの device から作ったもので、持ち主の値を消費して 1 回だけ渡される。view は作っておらず、
+        // テクスチャを使う投入は無いので、GPU の処理は image を使っていない。結び付けたメモリより先に壊す。
+        unsafe { self.device.destroy_image(image, None) }
+    }
+
+    fn free_memory(&self, memory: vk::DeviceMemory) {
+        // SAFETY: `memory` はこの device から確保したもので、持ち主の値を消費して 1 回だけ渡される。結び付けた image は
+        // 先に壊していて、マップはしていない。
+        unsafe { self.device.free_memory(memory, None) }
+    }
+}
+
+/// device の破棄で、表に残るテクスチャを全部解放する。`Native` が device を破棄する前に呼ぶ。
+pub(super) fn destroy_all(
+    instance: &ash::Instance,
+    context: &TextureContext,
+    device: &ash::Device,
+    table: &mut TextureTable,
+) {
+    let calls = VulkanTextureCalls {
+        instance,
+        physical: context.physical,
+        device,
+    };
+    for entry in std::mem::take(&mut table.map).into_values() {
+        destroy_raw_texture(&calls, entry.raw);
+    }
+}
+
+impl VulkanDevice {
+    /// 開いている device の下位の呼び出しの口を返す。
+    fn texture_calls(&self) -> Option<VulkanTextureCalls<'_>> {
+        self.native
+            .device
+            .as_ref()
+            .map(|device| VulkanTextureCalls {
+                instance: &self.native.instance,
+                physical: self.texture.physical,
+                device,
+            })
+    }
+}
+
+/// テクスチャの作成と破棄を行う。`destroy_view` は何もせず、`create_sampler` は `Unsupported`。
+impl TextureOps for VulkanDevice {
+    /// ロストの照らし、記述子の検査、作る形の照らし、形式と用途の組の上限の順に照らしてから、テクスチャを 1 つ作る。
+    ///
+    /// ロストの後は `DeviceLost`。core の検査のエラーはそのまま返す。作らない形と、形式と用途の組を作れない device は
+    /// `Unsupported`、大きさ・層数・mip の段数が上限を超えれば `InvalidArgument`。メモリが確保できないとき・確保の数が
+    /// 上限のとき・識別子が尽きたときは `AllocationFailed`（mip 0 の全部の層・サンプルのバイト数）。
+    /// 下位の作成の失敗は、`allocate` と同じくロストの印を立てない。
+    fn create_texture(&self, desc: &TextureDescriptor<'_>) -> Result<TextureHandle, ContractError> {
+        if !self.texture.version_supported {
+            return Err(unsupported(OP));
+        }
+        let calls = self.texture_calls();
+        let (calls, checked, bytes) =
+            check_texture_request(calls.as_ref(), self.limits.max_texture_size, desc, || {
+                self.check_not_lost()?;
+                self.release_finished();
+                Ok(())
+            })?;
+        let mut buffers = self.lock();
+        let generation = self.current_generation();
+        let id = create_and_register(
+            calls,
+            self.memory_table(),
+            &checked,
+            bytes,
+            &mut buffers,
+            generation,
+            |buffers| self.admit_native_allocation(buffers, 0),
+        )?;
+        Ok(TextureHandle::__backend_new(generation, id, self.id, desc))
+    }
+
+    /// この device の表のテクスチャを外して、image・メモリを解放する。別の device の handle と表に無い handle は何もしない。
+    /// ロストの後も解放する。
+    fn destroy_texture(&self, texture: TextureHandle) {
+        // 確保数の照らし（`admit_native_allocation`）が生きたメモリを数え落とさないよう、錠は解放の完了まで保持する。
+        let mut buffers = self.lock();
+        if let Some(raw) = take_texture(&mut buffers.textures, self.id, &texture)
+            && let Some(calls) = self.texture_calls()
+        {
+            destroy_raw_texture(&calls, raw);
+        }
+    }
+
+    fn destroy_view<'t>(&self, view: TextureView<'t>) {
+        let _ = view;
+    }
+
+    fn create_sampler(
+        &self,
+        _desc: &SamplerDescriptor<'_>,
+    ) -> Result<SamplerHandle, ContractError> {
+        Err(unsupported("create_sampler"))
+    }
+}
+
+/// 作成の鍵（`API_DEVICE_CREATE_TEXTURE`）の値。捕捉と実効の版 1.3 以上が成り立てば `S2`、なければ `S0`。理由・根拠は無い。
+pub(super) fn create_texture_query(
+    captured: bool,
+) -> fandhe_silicon_core::capability::CapabilityQuery {
+    use fandhe_silicon_core::capability::{CapabilityLevel, CapabilityQuery};
+    CapabilityQuery {
+        level: if captured {
+            CapabilityLevel::S2
+        } else {
+            CapabilityLevel::S0
+        },
+        unsupported_reason: None,
+        evidence: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::{Cell, RefCell};
+
+    use ash::vk::Handle;
+    use fandhe_silicon_core::capability::{
+        API_DEVICE_CREATE_SAMPLER, API_DEVICE_CREATE_TEXTURE, CapabilityLevel,
+    };
+    use fandhe_silicon_core::capability_table::UNLISTED_FEATURE_QUERY;
+    use fandhe_silicon_core::texture::TextureExtent;
+
+    use super::super::{CapabilitySnapshot, vulkan_capability_of};
+    use super::*;
+
+    /// ash の型は `Debug` を持たないので、`==` で比べる `assert_eq!`。
+    macro_rules! assert_eq {
+        ($a:expr, $b:expr $(,)?) => {
+            assert!($a == $b)
+        };
+    }
+
+    /// 呼ばれた下位の呼び出しの名前を記録し、指定の呼び出しに結果コードを差し込む。
+    struct Recorder {
+        calls: RefCell<Vec<&'static str>>,
+        properties: Result<vk::ImageFormatProperties, vk::Result>,
+        fail: Option<(&'static str, vk::Result)>,
+        requirements: vk::MemoryRequirements,
+        next_handle: Cell<u64>,
+    }
+
+    fn big_properties() -> vk::ImageFormatProperties {
+        vk::ImageFormatProperties {
+            max_extent: vk::Extent3D {
+                width: 16384,
+                height: 16384,
+                depth: 2048,
+            },
+            max_mip_levels: 15,
+            max_array_layers: 2048,
+            sample_counts: vk::SampleCountFlags::TYPE_1 | vk::SampleCountFlags::TYPE_4,
+            max_resource_size: u64::MAX,
+        }
+    }
+
+    impl Recorder {
+        fn new() -> Self {
+            Self {
+                calls: RefCell::default(),
+                properties: Ok(big_properties()),
+                fail: None,
+                requirements: vk::MemoryRequirements {
+                    size: 4096,
+                    alignment: 256,
+                    memory_type_bits: 1,
+                },
+                next_handle: Cell::new(1),
+            }
+        }
+
+        fn failing(call: &'static str, result: vk::Result) -> Self {
+            Self {
+                fail: Some((call, result)),
+                ..Self::new()
+            }
+        }
+
+        fn names(&self) -> Vec<&'static str> {
+            self.calls.borrow().clone()
+        }
+
+        fn note(&self, name: &'static str) -> Result<(), vk::Result> {
+            self.calls.borrow_mut().push(name);
+            match self.fail {
+                Some((call, result)) if call == name => Err(result),
+                _ => Ok(()),
+            }
+        }
+
+        fn fresh(&self) -> u64 {
+            let value = self.next_handle.get();
+            self.next_handle.set(value + 1);
+            value
+        }
+    }
+
+    impl TextureCalls for Recorder {
+        fn format_properties(
+            &self,
+            _spec: &TextureSpec,
+        ) -> Result<vk::ImageFormatProperties, vk::Result> {
+            self.calls.borrow_mut().push("format_properties");
+            self.properties
+        }
+        fn create_image(&self, _checked: &CheckedTexture) -> Result<vk::Image, vk::Result> {
+            self.note("create_image")?;
+            Ok(vk::Image::from_raw(self.fresh()))
+        }
+        fn memory_requirements(&self, _image: vk::Image) -> vk::MemoryRequirements {
+            self.calls.borrow_mut().push("memory_requirements");
+            self.requirements
+        }
+        fn allocate_memory(
+            &self,
+            _i: vk::Image,
+            _s: u64,
+            _t: u32,
+        ) -> Result<vk::DeviceMemory, vk::Result> {
+            self.note("allocate_memory")?;
+            Ok(vk::DeviceMemory::from_raw(self.fresh()))
+        }
+        fn bind_memory(&self, _i: vk::Image, _m: vk::DeviceMemory) -> Result<(), vk::Result> {
+            self.note("bind_memory")
+        }
+        fn destroy_image(&self, _image: vk::Image) {
+            self.calls.borrow_mut().push("destroy_image");
+        }
+        fn free_memory(&self, _memory: vk::DeviceMemory) {
+            self.calls.borrow_mut().push("free_memory");
+        }
+    }
+
+    const TYPES: [vk::MemoryType; 1] = [vk::MemoryType {
+        property_flags: vk::MemoryPropertyFlags::DEVICE_LOCAL,
+        heap_index: 0,
+    }];
+    const HEAPS: [u64; 1] = [1 << 30];
+
+    fn memory() -> MemoryTable<'static> {
+        MemoryTable {
+            types: &TYPES,
+            heap_sizes: &HEAPS,
+            max_allocation_size: 1 << 30,
+        }
+    }
+
+    const MAX: u32 = 16384;
+
+    fn desc(
+        dimension: TextureDimension,
+        w: u32,
+        h: u32,
+        d: u32,
+        format: TextureFormat,
+        usage: TextureUsage,
+    ) -> TextureDescriptor<'static> {
+        TextureDescriptor::new(
+            dimension,
+            TextureExtent {
+                width: w,
+                height: h,
+                depth_or_array_layers: d,
+            },
+            format,
+            usage,
+        )
+    }
+
+    fn d2(format: TextureFormat, usage: TextureUsage) -> TextureDescriptor<'static> {
+        desc(TextureDimension::D2, 8, 8, 1, format, usage)
+    }
+
+    fn request(
+        calls: &Recorder,
+        d: &TextureDescriptor<'_>,
+    ) -> Result<(CheckedTexture, u64), ContractError> {
+        check_texture_request(Some(calls), MAX, d, || Ok(())).map(|(_, c, b)| (c, b))
+    }
+
+    fn assert_unsupported(err: ContractError) {
+        assert!(
+            matches!(
+                err,
+                ContractError::Unsupported {
+                    op: "create_texture",
+                    backend: BACKEND
+                }
+            ),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn untouched_shapes_are_unsupported_and_call_nothing() {
+        // TEX-21
+        let ms = |count| {
+            let mut d = d2(TextureFormat::Rgba8Unorm, TextureUsage::RENDER_ATTACHMENT);
+            d.sample_count = count;
+            d
+        };
+        let mut layered = ms(4);
+        layered.size.depth_or_array_layers = 2;
+        let mut views = d2(TextureFormat::Rgba8Unorm, TextureUsage::TEXTURE_BINDING);
+        let srgb = [TextureFormat::Rgba8UnormSrgb];
+        views.view_formats = &srgb;
+        let cases = [
+            d2(TextureFormat::Stencil8, TextureUsage::COPY_DST),
+            d2(TextureFormat::Depth24Plus, TextureUsage::COPY_DST),
+            d2(TextureFormat::Depth24PlusStencil8, TextureUsage::COPY_DST),
+            d2(TextureFormat::R16Unorm, TextureUsage::COPY_DST),
+            d2(
+                TextureFormat::Rgba8Unorm,
+                TextureUsage::TRANSIENT_ATTACHMENT | TextureUsage::RENDER_ATTACHMENT,
+            ),
+            d2(TextureFormat::R32Uint, TextureUsage::STORAGE_ATOMIC),
+            views,
+            ms(2),
+            ms(8),
+            layered,
+        ];
+        for case in &cases {
+            let calls = Recorder::new();
+            let err = request(&calls, case).err().expect("must be rejected");
+            let core_error = matches!(err, ContractError::InvalidArgument(_));
+            // core の検査が先に拒むものは InvalidArgument、それ以外は Unsupported。どちらも下位を呼ばない。
+            if !core_error {
+                assert_unsupported(err);
+            }
+            assert!(calls.names().is_empty(), "{:?}", calls.names());
+        }
+    }
+
+    #[test]
+    fn stencil_and_depth_formats_outside_the_table_are_unsupported() {
+        for format in [
+            TextureFormat::Stencil8,
+            TextureFormat::Depth24Plus,
+            TextureFormat::Depth24PlusStencil8,
+            TextureFormat::R16Unorm,
+        ] {
+            assert_unsupported(
+                plan_texture(&d2(format, TextureUsage::COPY_DST)).expect_err("outside the table"),
+            );
+        }
+        assert_unsupported(
+            plan_texture(&d2(
+                TextureFormat::Rgba8Unorm,
+                TextureUsage::TRANSIENT_ATTACHMENT | TextureUsage::RENDER_ATTACHMENT,
+            ))
+            .expect_err("transient"),
+        );
+        assert_unsupported(
+            plan_texture(&d2(TextureFormat::R32Uint, TextureUsage::STORAGE_ATOMIC))
+                .expect_err("atomic"),
+        );
+        let mut views = d2(TextureFormat::Rgba8Unorm, TextureUsage::TEXTURE_BINDING);
+        let srgb = [TextureFormat::Rgba8UnormSrgb];
+        views.view_formats = &srgb;
+        assert_unsupported(plan_texture(&views).expect_err("view formats"));
+        for count in [2, 8] {
+            let mut d = d2(TextureFormat::Rgba8Unorm, TextureUsage::RENDER_ATTACHMENT);
+            d.sample_count = count;
+            assert_unsupported(plan_texture(&d).expect_err("sample count"));
+        }
+        let mut d = d2(TextureFormat::Rgba8Unorm, TextureUsage::RENDER_ATTACHMENT);
+        d.sample_count = 4;
+        d.size.depth_or_array_layers = 2;
+        assert_unsupported(plan_texture(&d).expect_err("layered multisample"));
+        d.size.depth_or_array_layers = 1;
+        assert_eq!(
+            plan_texture(&d).unwrap().samples,
+            vk::SampleCountFlags::TYPE_4
+        );
+    }
+
+    #[test]
+    fn core_validation_errors_pass_through_without_calls() {
+        let calls = Recorder::new();
+        let empty = d2(TextureFormat::Rgba8Unorm, TextureUsage::empty());
+        let err = request(&calls, &empty).err().unwrap();
+        assert!(matches!(err, ContractError::InvalidArgument(_)));
+        let wide = desc(
+            TextureDimension::D2,
+            MAX + 1,
+            1,
+            1,
+            TextureFormat::Rgba8Unorm,
+            TextureUsage::COPY_DST,
+        );
+        let err = request(&calls, &wide).err().unwrap();
+        assert!(matches!(err, ContractError::InvalidArgument(_)));
+        assert!(calls.names().is_empty());
+    }
+
+    #[test]
+    fn lost_device_is_reported_before_anything() {
+        let calls = Recorder::new();
+        let d = d2(TextureFormat::Rgba8Unorm, TextureUsage::COPY_DST);
+        let lost = || Err(ContractError::DeviceLost { generation: 3 });
+        let err = check_texture_request(Some(&calls), MAX, &d, lost)
+            .err()
+            .unwrap();
+        assert!(matches!(err, ContractError::DeviceLost { generation: 3 }));
+        assert!(calls.names().is_empty());
+    }
+
+    #[test]
+    fn missing_device_is_unavailable_before_the_query() {
+        let d = d2(TextureFormat::Rgba8Unorm, TextureUsage::COPY_DST);
+        let err = check_texture_request::<Recorder>(None, MAX, &d, || Ok(()))
+            .err()
+            .unwrap();
+        assert!(matches!(err, ContractError::DeviceUnavailable(_)));
+    }
+
+    #[test]
+    fn format_query_answers_map_to_the_failure_kinds() {
+        let d = d2(TextureFormat::Rgba8Unorm, TextureUsage::COPY_DST);
+        let mut calls = Recorder::new();
+        calls.properties = Err(vk::Result::ERROR_FORMAT_NOT_SUPPORTED);
+        assert_unsupported(request(&calls, &d).err().unwrap());
+        for code in [
+            vk::Result::ERROR_INITIALIZATION_FAILED,
+            vk::Result::ERROR_OUT_OF_HOST_MEMORY,
+            vk::Result::ERROR_OUT_OF_DEVICE_MEMORY,
+        ] {
+            calls.properties = Err(code);
+            assert!(matches!(
+                request(&calls, &d).err().unwrap(),
+                ContractError::BackendFailure {
+                    op: "create_texture",
+                    ..
+                }
+            ));
+        }
+        for edit in [
+            (|p: &mut vk::ImageFormatProperties| p.max_mip_levels = 0) as fn(&mut _),
+            |p| p.max_array_layers = 0,
+            |p| p.max_extent.width = 0,
+            |p| p.max_extent.height = 0,
+            |p| p.max_extent.depth = 0,
+            |p| p.sample_counts = vk::SampleCountFlags::TYPE_4,
+        ] {
+            let mut p = big_properties();
+            edit(&mut p);
+            calls.properties = Ok(p);
+            assert_unsupported(request(&calls, &d).err().unwrap());
+        }
+        assert!(!calls.names().contains(&"create_image"));
+    }
+
+    #[test]
+    fn limits_above_the_answer_are_invalid_and_the_limit_itself_passes() {
+        let mut calls = Recorder::new();
+        let mut p = big_properties();
+        p.max_extent = vk::Extent3D {
+            width: 8,
+            height: 8,
+            depth: 4,
+        };
+        p.max_array_layers = 3;
+        p.max_mip_levels = 2;
+        calls.properties = Ok(p);
+        let ok = |w, h, dim, layers, mips| {
+            let mut d = desc(
+                dim,
+                w,
+                h,
+                layers,
+                TextureFormat::Rgba8Unorm,
+                TextureUsage::COPY_DST,
+            );
+            d.mip_level_count = mips;
+            d
+        };
+        let edge = ok(8, 8, TextureDimension::D2, 3, 2);
+        assert!(request(&calls, &edge).is_ok());
+        let edge3 = ok(8, 8, TextureDimension::D3, 4, 2);
+        assert!(request(&calls, &edge3).is_ok());
+        let too_deep = ok(8, 8, TextureDimension::D3, 5, 1);
+        let too_many_layers = ok(8, 8, TextureDimension::D2, 4, 1);
+        let too_many_mips = ok(8, 8, TextureDimension::D2, 1, 3);
+        let too_wide = ok(9, 8, TextureDimension::D2, 1, 1);
+        let too_tall = ok(8, 8, TextureDimension::D2, 1, 1);
+        for (case, needle) in [
+            (too_deep, "depth 5"),
+            (too_many_layers, "array layers 4"),
+            (too_many_mips, "mip levels 3"),
+            (too_wide, "width 9"),
+        ] {
+            match request(&calls, &case).err().unwrap() {
+                ContractError::InvalidArgument(msg) => assert!(msg.contains(needle), "{msg}"),
+                other => panic!("{other:?}"),
+            }
+        }
+        assert!(request(&calls, &too_tall).is_ok());
+        assert!(!calls.names().contains(&"create_image"));
+    }
+
+    #[test]
+    fn multisample_count_missing_from_the_answer_is_unsupported() {
+        let mut calls = Recorder::new();
+        let mut p = big_properties();
+        p.sample_counts = vk::SampleCountFlags::TYPE_1;
+        calls.properties = Ok(p);
+        let mut d = d2(TextureFormat::Rgba8Unorm, TextureUsage::RENDER_ATTACHMENT);
+        d.sample_count = 4;
+        assert_unsupported(request(&calls, &d).err().unwrap());
+    }
+
+    #[test]
+    fn format_table_maps_39_formats_one_to_one() {
+        // TEX-22
+        assert_eq!(FORMATS.len(), 39);
+        let want: Vec<TextureFormat> = TextureFormat::all()
+            .iter()
+            .copied()
+            .filter(|f| f.required_feature().is_none())
+            .filter(|f| {
+                !matches!(
+                    f,
+                    TextureFormat::Stencil8
+                        | TextureFormat::Depth24Plus
+                        | TextureFormat::Depth24PlusStencil8
+                )
+            })
+            .collect();
+        let mut have: Vec<TextureFormat> = FORMATS.iter().map(|(f, _, _)| *f).collect();
+        for f in &want {
+            assert!(have.contains(f), "{f:?} is missing");
+        }
+        have.sort_by_key(|f| format!("{f:?}"));
+        have.dedup();
+        assert_eq!(have.len(), 39);
+        assert_eq!(want.len(), 39);
+        let mut vk_formats: Vec<i32> = FORMATS.iter().map(|(_, v, _)| v.as_raw()).collect();
+        vk_formats.sort_unstable();
+        vk_formats.dedup();
+        assert_eq!(vk_formats.len(), 39);
+    }
+
+    #[test]
+    fn format_table_spot_checks() {
+        let find = |f: TextureFormat| FORMATS.iter().find(|(x, _, _)| *x == f).copied().unwrap();
+        assert_eq!(
+            find(TextureFormat::Rgb9e5Ufloat).1,
+            vk::Format::E5B9G9R9_UFLOAT_PACK32
+        );
+        assert_eq!(
+            find(TextureFormat::Rg11b10Ufloat).1,
+            vk::Format::B10G11R11_UFLOAT_PACK32
+        );
+        assert_eq!(
+            find(TextureFormat::Rgb10a2Unorm).1,
+            vk::Format::A2B10G10R10_UNORM_PACK32
+        );
+        assert_eq!(
+            find(TextureFormat::Rgb10a2Uint).1,
+            vk::Format::A2B10G10R10_UINT_PACK32
+        );
+        assert_eq!(
+            find(TextureFormat::Depth16Unorm),
+            (TextureFormat::Depth16Unorm, vk::Format::D16_UNORM, 2)
+        );
+        assert_eq!(
+            find(TextureFormat::Depth32Float),
+            (TextureFormat::Depth32Float, vk::Format::D32_SFLOAT, 4)
+        );
+        assert_eq!(find(TextureFormat::Rgba32Float).2, 16);
+        assert_eq!(find(TextureFormat::R8Unorm).2, 1);
+        assert_eq!(find(TextureFormat::Rg32Float).2, 8);
+    }
+
+    #[test]
+    fn usage_maps_to_image_flags_by_aspect() {
+        let all = TextureUsage::COPY_SRC
+            | TextureUsage::COPY_DST
+            | TextureUsage::TEXTURE_BINDING
+            | TextureUsage::STORAGE_BINDING
+            | TextureUsage::RENDER_ATTACHMENT;
+        let base = vk::ImageUsageFlags::TRANSFER_SRC
+            | vk::ImageUsageFlags::TRANSFER_DST
+            | vk::ImageUsageFlags::SAMPLED
+            | vk::ImageUsageFlags::STORAGE;
+        assert_eq!(
+            image_usage(all, false),
+            Some(base | vk::ImageUsageFlags::COLOR_ATTACHMENT)
+        );
+        assert_eq!(
+            image_usage(all, true),
+            Some(base | vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT)
+        );
+        assert_eq!(
+            image_usage(TextureUsage::COPY_SRC, false),
+            Some(vk::ImageUsageFlags::TRANSFER_SRC)
+        );
+    }
+
+    #[test]
+    fn plan_follows_the_dimension() {
+        let usage = TextureUsage::COPY_DST;
+        let mut d = desc(
+            TextureDimension::D1,
+            16,
+            1,
+            3,
+            TextureFormat::R8Unorm,
+            usage,
+        );
+        d.mip_level_count = 2;
+        let s = plan_texture(&d).unwrap();
+        assert_eq!(s.image_type, vk::ImageType::TYPE_1D);
+        assert_eq!(
+            (s.extent.width, s.extent.height, s.extent.depth),
+            (16, 1, 1)
+        );
+        assert_eq!((s.array_layers, s.mip_levels), (3, 2));
+        let s = plan_texture(&desc(
+            TextureDimension::D2,
+            4,
+            5,
+            6,
+            TextureFormat::R8Unorm,
+            usage,
+        ))
+        .unwrap();
+        assert_eq!(s.image_type, vk::ImageType::TYPE_2D);
+        assert_eq!((s.extent.width, s.extent.height, s.extent.depth), (4, 5, 1));
+        assert_eq!(
+            (s.array_layers, s.samples),
+            (6, vk::SampleCountFlags::TYPE_1)
+        );
+        let s = plan_texture(&desc(
+            TextureDimension::D3,
+            4,
+            5,
+            6,
+            TextureFormat::R8Unorm,
+            usage,
+        ))
+        .unwrap();
+        assert_eq!(s.image_type, vk::ImageType::TYPE_3D);
+        assert_eq!((s.extent.width, s.extent.height, s.extent.depth), (4, 5, 6));
+        assert_eq!(s.array_layers, 1);
+        let info = image_create_info(&s);
+        assert_eq!(info.tiling, vk::ImageTiling::OPTIMAL);
+        assert_eq!(info.initial_layout, vk::ImageLayout::UNDEFINED);
+        assert_eq!(info.sharing_mode, vk::SharingMode::EXCLUSIVE);
+        assert_eq!(info.flags, vk::ImageCreateFlags::empty());
+    }
+
+    #[test]
+    fn requested_bytes_multiplies_everything_and_rejects_overflow() {
+        // TEX-23
+        let mut d = desc(
+            TextureDimension::D2,
+            4,
+            3,
+            5,
+            TextureFormat::Rgba32Float,
+            TextureUsage::RENDER_ATTACHMENT,
+        );
+        d.sample_count = 1;
+        assert_eq!(
+            plan_texture(&d).unwrap().requested_bytes().unwrap(),
+            16 * 4 * 3 * 5
+        );
+        let mut ms = d2(TextureFormat::Rgba8Unorm, TextureUsage::RENDER_ATTACHMENT);
+        ms.sample_count = 4;
+        assert_eq!(
+            plan_texture(&ms).unwrap().requested_bytes().unwrap(),
+            4 * 8 * 8 * 4
+        );
+        let mut spec = plan_texture(&d).unwrap();
+        spec.extent.width = u32::MAX;
+        spec.extent.height = u32::MAX;
+        spec.extent.depth = u32::MAX;
+        assert!(matches!(
+            spec.requested_bytes().unwrap_err(),
+            ContractError::InvalidArgument(_)
+        ));
+    }
+
+    fn checked_and_bytes(calls: &Recorder) -> (CheckedTexture, u64) {
+        let d = d2(TextureFormat::Rgba8Unorm, TextureUsage::COPY_DST);
+        let r = request(calls, &d).unwrap();
+        calls.calls.borrow_mut().clear();
+        r
+    }
+
+    #[test]
+    fn creation_runs_the_calls_in_order() {
+        let calls = Recorder::new();
+        let (checked, bytes) = checked_and_bytes(&calls);
+        let raw = create_raw_texture(&calls, memory(), &checked, bytes, || true).unwrap();
+        assert_eq!(
+            calls.names(),
+            [
+                "create_image",
+                "memory_requirements",
+                "allocate_memory",
+                "bind_memory"
+            ]
+        );
+        destroy_raw_texture(&calls, raw);
+        assert_eq!(&calls.names()[4..], ["destroy_image", "free_memory"]);
+    }
+
+    #[test]
+    fn failures_release_the_parts_in_reverse_order() {
+        // TEX-24
+        let exhausted = |e: ContractError| {
+            assert!(
+                matches!(
+                    e,
+                    ContractError::AllocationFailed {
+                        requested_bytes: 256
+                    }
+                ),
+                "{e:?}"
+            )
+        };
+        let probe = Recorder::new();
+        let (checked, bytes) = checked_and_bytes(&probe);
+        assert_eq!(bytes, 256);
+
+        let calls = Recorder::failing("create_image", vk::Result::ERROR_OUT_OF_DEVICE_MEMORY);
+        exhausted(
+            create_raw_texture(&calls, memory(), &checked, bytes, || true)
+                .err()
+                .unwrap(),
+        );
+        assert_eq!(calls.names(), ["create_image"]);
+
+        let calls = Recorder::failing("create_image", vk::Result::ERROR_UNKNOWN);
+        assert!(matches!(
+            create_raw_texture(&calls, memory(), &checked, bytes, || true)
+                .err()
+                .unwrap(),
+            ContractError::BackendFailure { .. }
+        ));
+
+        let mut calls = Recorder::new();
+        calls.requirements.memory_type_bits = 0;
+        exhausted(
+            create_raw_texture(&calls, memory(), &checked, bytes, || true)
+                .err()
+                .unwrap(),
+        );
+        assert_eq!(
+            calls.names(),
+            ["create_image", "memory_requirements", "destroy_image"]
+        );
+
+        let calls = Recorder::new();
+        exhausted(
+            create_raw_texture(&calls, memory(), &checked, bytes, || false)
+                .err()
+                .unwrap(),
+        );
+        assert_eq!(
+            calls.names(),
+            ["create_image", "memory_requirements", "destroy_image"]
+        );
+
+        let calls = Recorder::failing("allocate_memory", vk::Result::ERROR_OUT_OF_HOST_MEMORY);
+        exhausted(
+            create_raw_texture(&calls, memory(), &checked, bytes, || true)
+                .err()
+                .unwrap(),
+        );
+        assert_eq!(
+            calls.names(),
+            [
+                "create_image",
+                "memory_requirements",
+                "allocate_memory",
+                "destroy_image"
+            ]
+        );
+
+        let calls = Recorder::failing("allocate_memory", vk::Result::ERROR_UNKNOWN);
+        assert!(matches!(
+            create_raw_texture(&calls, memory(), &checked, bytes, || true)
+                .err()
+                .unwrap(),
+            ContractError::BackendFailure { .. }
+        ));
+
+        let calls = Recorder::failing("bind_memory", vk::Result::ERROR_UNKNOWN);
+        assert!(matches!(
+            create_raw_texture(&calls, memory(), &checked, bytes, || true)
+                .err()
+                .unwrap(),
+            ContractError::BackendFailure { .. }
+        ));
+        assert_eq!(
+            &calls.names()[3..],
+            ["bind_memory", "destroy_image", "free_memory"]
+        );
+    }
+
+    #[test]
+    fn registration_issues_ids_from_one_and_does_not_skip_on_failure() {
+        // TEX-25
+        let mut buffers = Buffers::default();
+        let ok = Recorder::new();
+        let (checked, bytes) = checked_and_bytes(&ok);
+        let make = |calls: &Recorder, buffers: &mut Buffers| {
+            create_and_register(calls, memory(), &checked, bytes, buffers, 7, |_| true)
+        };
+        assert_eq!(make(&ok, &mut buffers).unwrap(), 1);
+        let bad = Recorder::failing("create_image", vk::Result::ERROR_UNKNOWN);
+        assert!(make(&bad, &mut buffers).is_err());
+        assert_eq!(make(&ok, &mut buffers).unwrap(), 2);
+        assert_eq!(buffers.textures.len(), 2);
+        assert_eq!(buffers.in_use_allocations(), 2);
+
+        let mut exhausted = Buffers::default();
+        exhausted.textures.last_id = u64::MAX;
+        let untouched = Recorder::new();
+        let err = make(&untouched, &mut exhausted).err().unwrap();
+        assert!(matches!(
+            err,
+            ContractError::AllocationFailed {
+                requested_bytes: 256
+            }
+        ));
+        assert!(untouched.names().is_empty());
+        assert_eq!(exhausted.textures.len(), 0);
+    }
+
+    #[test]
+    fn take_texture_ignores_foreign_stale_and_unknown_handles() {
+        let calls = Recorder::new();
+        let (checked, bytes) = checked_and_bytes(&calls);
+        let mut buffers = Buffers::default();
+        let id = create_and_register(&calls, memory(), &checked, bytes, &mut buffers, 7, |_| true)
+            .unwrap();
+        let d = d2(TextureFormat::Rgba8Unorm, TextureUsage::COPY_DST);
+        let handle =
+            |generation, id, device| TextureHandle::__backend_new(generation, id, device, &d);
+        let table = &mut buffers.textures;
+        assert!(take_texture(table, 1, &handle(7, id, 2)).is_none());
+        assert!(take_texture(table, 1, &handle(8, id, 1)).is_none());
+        assert!(take_texture(table, 1, &handle(7, id + 1, 1)).is_none());
+        assert_eq!(table.len(), 1);
+        let raw = take_texture(table, 1, &handle(7, id, 1)).expect("own handle");
+        assert_eq!(table.len(), 0);
+        assert!(take_texture(table, 1, &handle(7, id, 1)).is_none());
+        calls.calls.borrow_mut().clear();
+        destroy_raw_texture(&calls, raw);
+        assert_eq!(calls.names(), ["destroy_image", "free_memory"]);
+    }
+
+    #[test]
+    fn destroy_all_releases_every_entry() {
+        let calls = Recorder::new();
+        let (checked, bytes) = checked_and_bytes(&calls);
+        let mut buffers = Buffers::default();
+        for _ in 0..2 {
+            create_and_register(&calls, memory(), &checked, bytes, &mut buffers, 1, |_| true)
+                .unwrap();
+        }
+        calls.calls.borrow_mut().clear();
+        for entry in std::mem::take(&mut buffers.textures.map).into_values() {
+            destroy_raw_texture(&calls, entry.raw);
+        }
+        assert_eq!(
+            calls.names(),
+            [
+                "destroy_image",
+                "free_memory",
+                "destroy_image",
+                "free_memory"
+            ]
+        );
+        assert_eq!(buffers.textures.len(), 0);
+    }
+
+    #[test]
+    fn create_texture_key_has_three_values() {
+        // TEX-26
+        let captured = CapabilitySnapshot {
+            api_version: vk::API_VERSION_1_3,
+            subgroup: None,
+        };
+        for (snapshot, level) in [
+            (Some(&captured), CapabilityLevel::S2),
+            (None, CapabilityLevel::S0),
+        ] {
+            let q = vulkan_capability_of(snapshot, API_DEVICE_CREATE_TEXTURE);
+            assert_eq!(q.level, level);
+            assert!(q.unsupported_reason.is_none());
+            assert!(q.evidence.is_none());
+            let s = vulkan_capability_of(snapshot, API_DEVICE_CREATE_SAMPLER);
+            assert_eq!(s.level, UNLISTED_FEATURE_QUERY.level);
+            assert_eq!(
+                s.unsupported_reason,
+                UNLISTED_FEATURE_QUERY.unsupported_reason
+            );
+        }
+    }
+}
