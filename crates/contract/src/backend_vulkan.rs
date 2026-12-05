@@ -45,7 +45,7 @@
 //! feature `graphics` のビルドで `Profile::Graphics` で作った device は、`graphics()` が描画の口を返す。描画先の作成と破棄だけを行う
 //! （子モジュール `graphics`。TASK-393 のポインタ。説明は `docs/vulkan-offscreen-target.md`）。
 //!
-//! すべての device は `textures()` でテクスチャの作成と破棄の口を返し、作成の鍵 `API_DEVICE_CREATE_TEXTURE` に値を返す
+//! 実効の版が 1.3 以上の device は `textures()` でテクスチャの作成と破棄の口を返し（1.3 未満は `None`）、作成の鍵 `API_DEVICE_CREATE_TEXTURE` に値を返す
 //! （子モジュール `texture`。TASK-400 のポインタ。説明は `docs/vulkan-texture-create.md`）。
 //!
 //! spec との対応: TASK-5（ポインタ表記）。

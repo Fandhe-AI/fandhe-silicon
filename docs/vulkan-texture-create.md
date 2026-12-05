@@ -28,7 +28,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 ### 口
 
-`textures()` は、プロファイルによらず `Some` を返す。
+`textures()` は、プロファイルによらず、実効の Vulkan の版が 1.3 以上の device で `Some` を返し、1.3 未満では `None` を返す。
 
 ### 作成で照らす順と返す値
 
@@ -69,7 +69,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 ### 作成の鍵
 
-`API_DEVICE_CREATE_TEXTURE` は、判定の材料を捕捉した device で `S2`、捕捉が無いとき `S0`。どちらも理由と根拠は無い。`API_DEVICE_CREATE_SAMPLER` は変えず、行の無い鍵の値のまま。
+`API_DEVICE_CREATE_TEXTURE` は、判定の材料を捕捉し、かつ実効の版が 1.3 以上の device で `S2`、捕捉が無いか 1.3 未満のとき `S0`。どちらも理由と根拠は無い。`API_DEVICE_CREATE_SAMPLER` は変えず、行の無い鍵の値のまま。
 
 ### 破棄ほか
 
