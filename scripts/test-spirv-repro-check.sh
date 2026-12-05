@@ -318,6 +318,15 @@ judge "order: run succeeds" 0 "o:reproduction matched=3 total=3 label=ok"
 check "order: op lines follow the argument order" \
   test "$(grep '^op=' "${OUT_F}" | sed 's/^op=\([^ ]*\) .*/\1/' | tr '\n' ' ')" = "zeta alpha mid "
 
+# ---- 12. 3 演算の名前（TASK-481） ----
+
+for n in gemm topk elementwise; do printf 'synthetic-%s\n' "${n}" >"${work}/in/${n}.glsl"; done
+run_tool --glslang "${G_SAME}" --spirv-val "${V_CLEAN}" gemm="${work}/in/gemm.glsl" topk="${work}/in/topk.glsl" elementwise="${work}/in/elementwise.glsl"
+judge "ops: gemm, topk and elementwise names reproduce 3 of 3" 0 \
+  "o:reproduction matched=3 total=3 label=ok" "o:spirv_val clean=3 total=3 label=ok"
+check "ops: op lines follow the argument order" \
+  test "$(grep '^op=' "${OUT_F}" | sed 's/^op=\([^ ]*\) .*/\1/' | tr '\n' ' ')" = "gemm topk elementwise "
+
 # ---- 番兵: 本物のコマンド名を PATH から引いていない ----
 
 check "sentinel: no real command name was looked up on PATH" test ! -e "${HIT_F}"

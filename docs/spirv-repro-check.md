@@ -124,3 +124,16 @@ op=add sha256_1=<64 桁> sha256_2=<64 桁> same=true spirv_val_findings=0
 reproduction matched=1 total=1 label=ok
 spirv_val clean=1 total=1 label=ok
 ```
+
+## 3 演算の名前を渡す例
+
+GEMM・部分 Top-k・要素ごとの演算の 3 つの名前（`gemm`・`topk`・`elementwise`）を渡して流す。入力の GLSL は利用者が用意し、リポジトリにシェーダーは置いていない。
+
+```sh
+scripts/spirv-repro-check.sh \
+  --glslang /path/to/glslangValidator \
+  --spirv-val /path/to/spirv-val \
+  gemm=/path/to/gemm.comp topk=/path/to/topk.comp elementwise=/path/to/elementwise.comp
+```
+
+回帰テストの 12 番目の節（TASK-481）が、偽のコマンドと 1 行の合成の入力で、終了コード 0・`reproduction matched=3 total=3 label=ok`・`spirv_val clean=3 total=3 label=ok` と、`op=` の行が引数の順（`gemm`・`topk`・`elementwise`）に並ぶことを確かめる。本物のコマンドは流さない。
