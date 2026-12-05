@@ -28,6 +28,8 @@ const OP: &str = "create_texture";
 pub(super) struct TextureContext {
     /// device を作った物理 device。形式ごとの上限の問合せに使う。
     pub(super) physical: vk::PhysicalDevice,
+    /// 実効の版が 1.3 以上か。偽なら `textures()` は口を出さず、`create_texture` は `Unsupported`。
+    pub(super) version_supported: bool,
 }
 
 /// 1 つのテクスチャの native の資源。解放は `destroy_raw_texture` だけが行う。
@@ -644,6 +646,9 @@ impl TextureOps for VulkanDevice {
     /// 上限のとき・識別子が尽きたときは `AllocationFailed`（mip 0 の全部の層・サンプルのバイト数）。
     /// 下位の作成の失敗は、`allocate` と同じくロストの印を立てない。
     fn create_texture(&self, desc: &TextureDescriptor<'_>) -> Result<TextureHandle, ContractError> {
+        if !self.texture.version_supported {
+            return Err(unsupported(OP));
+        }
         let calls = self.texture_calls();
         let (calls, checked, bytes) =
             check_texture_request(calls.as_ref(), self.limits.max_texture_size, desc, || {

@@ -729,7 +729,9 @@ fn vulkan_capability_of(
     feature: FeatureId,
 ) -> CapabilityQuery {
     if feature == fandhe_silicon_core::capability::API_DEVICE_CREATE_TEXTURE {
-        return texture::create_texture_query(snapshot.is_some());
+        return texture::create_texture_query(
+            snapshot.is_some_and(|s| api_version_at_least_1_3(s.api_version)),
+        );
     }
     let table: &[FeatureRow<VulkanRule>] = if find_row(&VULKAN_FEATURE_TABLE, feature).is_some() {
         &VULKAN_FEATURE_TABLE
@@ -2784,7 +2786,13 @@ fn open_device(req: &DeviceRequest) -> Result<VulkanDevice, ContractError> {
         max_memory_allocation_count: properties.limits.max_memory_allocation_count,
         memory_types,
         heap_sizes,
-        texture: texture::TextureContext { physical },
+        texture: texture::TextureContext {
+            physical,
+            version_supported: api_version_at_least_1_3(effective_api_version(
+                instance_version,
+                properties.api_version,
+            )),
+        },
         #[cfg(feature = "graphics")]
         graphics: graphics::TargetContext {
             enabled: matches!(req.profile, Profile::Graphics),
@@ -2834,7 +2842,8 @@ impl Capabilities for VulkanDevice {
 
 impl Device for VulkanDevice {
     fn textures(&self) -> Option<&dyn fandhe_silicon_core::texture::TextureOps> {
-        Some(self)
+        // 専用確保（1.1 core）と `maxMemoryAllocationSize`（1.3 で捕捉）に頼るので、実効の版が 1.3 未満では口を出さない。
+        self.texture.version_supported.then_some(self)
     }
     fn backend(&self) -> BackendKind {
         BACKEND
