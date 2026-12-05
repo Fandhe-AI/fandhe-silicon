@@ -29,6 +29,14 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 `requested_bytes` はデコレータが返す値で、背後実装が計算した値は見ない。この 1 本だけが feature `fault-injection` の下にある。
 
+## 試験（3/4）
+
+| 試験の名前 | 呼ぶ口 | 入力 | 照らす値 |
+| ---------- | ------ | ---- | -------- |
+| `a_target_at_the_size_limit_is_created_or_reports_its_exact_cause` | `create_offscreen_target`・`create_offscreen_target_with_depth`（深度は `Depth32Float`） | `limits().max_texture_size` × 同じ値の `Rgba8Unorm`（`requested_bytes` は 上限×上限×4） | 2 つの口とも `Ok`（すぐ破棄する）・`Err(InvalidArgument(_))`・`Err(AllocationFailed { requested_bytes })` のどれか。ほかはパニック。結果を `offscreen_limit: <created／invalid_argument／failed> <上限>x<上限> <形式> requested_bytes=<バイト数>` の形で 1 行ずつ出す（形式は `Rgba8Unorm` と `Rgba8Unorm+Depth32Float`） |
+
+この 1 本は上限の大きさを確保するので、単独で（`--test-threads=1` で）流す。
+
 ## 確かめ方
 
 device の要る試験は `#[ignore]` 付きで、次のコマンドでは走らない（コンパイルと lint だけ通る）。
