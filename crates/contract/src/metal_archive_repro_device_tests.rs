@@ -338,6 +338,11 @@ fn wait_for_gate(path: &Path, interval: Duration, limit: Duration) -> Result<(),
     }
 }
 
+/// 準備完了の通知として `path` のファイルを作る（子が合図の待機点に着いたときに呼ぶ）。
+fn announce_ready(path: &Path) -> io::Result<()> {
+    fs::File::create_new(path).map(|_| ())
+}
+
 /// 子のプロセスの入れ物。落とすと、終わっていなければ kill して wait し、読み取りを閉じる。
 struct ChildGuard {
     child: Child,
@@ -399,6 +404,8 @@ enum RoundError {
     Failed(usize),
     /// 開始の合図のファイルを作れない（既にある場合を含む）。起こした子はすべて止めてある。
     Gate,
+    /// 全員の準備完了の通知が期限までにそろわない。起こした子はすべて止めてある。
+    NotReady,
 }
 
 /// `commands` の子をすべて起こし、すべてが終わるまで待って、子ごとの標準出力を返す。起こす数は `WIDTH` まで。
@@ -478,23 +485,30 @@ fn cases_of(op: Op) -> Vec<CaseId> {
         .collect()
 }
 
-/// 子を全員起こしてから `gate` を作り、全員が終わるまで待って、子ごとの標準出力を返す。
-/// - 前提: `gate` は無いパス。子は `gate` が現れるまで動き出さない作りであること。
-/// - エラー: 5 つ以上なら `TooWide`（何も起こさない）、`gate` が既にある・作れなければ `Gate`。
+/// 子を全員起こし、全員の準備完了の通知（`ready` の各パスのファイル）を期限つきで待ってから
+/// `gate` を作り、全員が終わるまで待って、子ごとの標準出力を返す。
+/// - 前提: `gate` と `ready` の各パスは無いパス。`ready[i]` は `commands[i]` の子が `gate` を待つ直前に
+///   作る。子は `gate` が現れるまで動き出さない作りであること。
+/// - エラー: 5 つ以上なら `TooWide`（何も起こさない）、`gate` が既にある・作れない、または `ready` の数が
+///   合わなければ `Gate`、通知が期限までにそろわなければ `NotReady`（`gate` は作らない）。
 fn run_gated_round(
     commands: Vec<Command>,
     limit: Duration,
     gate: &Path,
+    ready: &[PathBuf],
 ) -> Result<Vec<String>, RoundError> {
     if commands.len() > WIDTH {
         return Err(RoundError::TooWide);
     }
-    if fs::symlink_metadata(gate).is_ok() {
+    if ready.len() != commands.len() || fs::symlink_metadata(gate).is_ok() {
         return Err(RoundError::Gate);
     }
     let mut guards: Vec<ChildGuard> = Vec::with_capacity(commands.len());
     for (i, command) in commands.into_iter().enumerate() {
         guards.push(ChildGuard::spawn(command, limit).map_err(|_| RoundError::Spawn(i))?);
+    }
+    for path in ready {
+        wait_for_gate(path, GATE_INTERVAL, GATE_LIMIT).map_err(|_| RoundError::NotReady)?;
     }
     fs::File::create_new(gate).map_err(|_| RoundError::Gate)?;
     loop {
@@ -578,6 +592,8 @@ mod pure_tests {
         "metal_archive_repro_device_tests::pure_tests::gated_dummy_child";
     /// ダミーの子が待つ合図のパスを渡す環境変数。
     const DUMMY_GATE_ENV: &str = "FANDHE_ARCHIVE_REPRO_DUMMY_GATE";
+    /// ダミーの子が準備完了を知らせるファイルのパスを渡す環境変数。
+    const DUMMY_READY_ENV: &str = "FANDHE_ARCHIVE_REPRO_DUMMY_READY";
 
     /// 合図を待つダミーの子の役を演じる。環境変数が無ければ何もしない。
     #[test]
@@ -585,19 +601,33 @@ mod pure_tests {
         let Some(gate) = std::env::var_os(DUMMY_GATE_ENV) else {
             return;
         };
+        let Some(ready) = std::env::var_os(DUMMY_READY_ENV) else {
+            std::process::exit(5);
+        };
+        if super::announce_ready(std::path::Path::new(&ready)).is_err() {
+            std::process::exit(5);
+        }
         if wait_for_gate(std::path::Path::new(&gate), GATE_INTERVAL, GATE_LIMIT).is_err() {
             std::process::exit(4);
         }
         println!("dummy-gated");
     }
 
-    fn gated_dummy(gate: &std::path::Path) -> std::process::Command {
+    fn gated_dummy(gate: &std::path::Path, ready: &std::path::Path) -> std::process::Command {
         child_command(
             &current_exe(),
             GATED_DUMMY_TEST_NAME,
             false,
-            &[(DUMMY_GATE_ENV, gate.as_os_str())],
+            &[
+                (DUMMY_GATE_ENV, gate.as_os_str()),
+                (DUMMY_READY_ENV, ready.as_os_str()),
+            ],
         )
+    }
+
+    /// `dir` の下の `n` 個の準備完了のパス。
+    fn ready_paths(dir: &std::path::Path, n: usize) -> Vec<std::path::PathBuf> {
+        (0..n).map(|i| dir.join(format!("ready{i}"))).collect()
     }
 
     fn dummy(role: &str) -> std::process::Command {
@@ -989,9 +1019,10 @@ mod pure_tests {
     fn a_gated_round_wider_than_four_starts_no_child_and_opens_no_gate() {
         let dir = ScratchDir::new("gate-wide").expect("dir");
         let gate = dir.path().join("go");
-        let commands = (0..=WIDTH).map(|_| gated_dummy(&gate)).collect();
+        let ready = ready_paths(dir.path(), WIDTH + 1);
+        let commands = ready.iter().map(|r| gated_dummy(&gate, r)).collect();
         assert_eq!(
-            run_gated_round(commands, CHILD_LIMIT, &gate),
+            run_gated_round(commands, CHILD_LIMIT, &gate, &ready),
             Err(RoundError::TooWide)
         );
         assert!(!gate.exists());
@@ -1002,9 +1033,10 @@ mod pure_tests {
         let dir = ScratchDir::new("gate-dup").expect("dir");
         let gate = dir.path().join("go");
         std::fs::write(&gate, b"").expect("gate");
-        let commands = vec![gated_dummy(&gate)];
+        let ready = ready_paths(dir.path(), 1);
+        let commands = vec![gated_dummy(&gate, &ready[0])];
         assert_eq!(
-            run_gated_round(commands, CHILD_LIMIT, &gate),
+            run_gated_round(commands, CHILD_LIMIT, &gate, &ready),
             Err(RoundError::Gate)
         );
     }
@@ -1014,8 +1046,10 @@ mod pure_tests {
         let dir = ScratchDir::new("gate-four").expect("dir");
         let gate = dir.path().join("go");
         let started = Instant::now();
-        let commands = (0..WIDTH).map(|_| gated_dummy(&gate)).collect();
-        let outputs = run_gated_round(commands, CHILD_LIMIT, &gate).expect("round");
+        let ready = ready_paths(dir.path(), WIDTH);
+        let commands = ready.iter().map(|r| gated_dummy(&gate, r)).collect();
+        let outputs = run_gated_round(commands, CHILD_LIMIT, &gate, &ready).expect("round");
+        assert!(ready.iter().all(|r| r.exists()));
         assert_eq!(outputs.len(), WIDTH);
         for text in outputs {
             assert_eq!(
@@ -1050,9 +1084,10 @@ mod device {
 
     use super::{
         CHILD_LIMIT, CHILD_TEST_NAME, GATE_INTERVAL, GATE_LIMIT, Mode, OPS, OUT_ENV, Op, ROLE_ENV,
-        SERIAL_RUNS, SHADER_VALIDATION_ENV, ScratchDir, WIDTH, check_written, child_command,
-        child_line, child_line_from, hex, parse_role, read_archive, require_no_shader_validation,
-        role_value, run_round, serial_line, sha256_bytes, wait_for_gate,
+        SERIAL_RUNS, SHADER_VALIDATION_ENV, ScratchDir, WIDTH, announce_ready, check_written,
+        child_command, child_line, child_line_from, hex, parse_role, read_archive,
+        require_no_shader_validation, role_value, run_round, serial_line, sha256_bytes,
+        wait_for_gate,
     };
     use super::{CONCURRENT_TOTAL, ROUNDS, cases_of, concurrent_line, run_gated_round};
     use crate::backend_metal::MetalDeviceProvider;
@@ -1064,6 +1099,8 @@ mod device {
     const WAIT: Duration = Duration::from_secs(60);
     /// 子の開始の合図のファイルのパスを渡す環境変数。
     const GATE_ENV: &str = "FANDHE_ARCHIVE_REPRO_GATE";
+    /// 子が準備完了を知らせるファイルのパスを渡す環境変数。
+    const READY_ENV: &str = "FANDHE_ARCHIVE_REPRO_READY";
     /// archive として読むファイルの大きさの上限。
     const MAX_ARCHIVE_BYTES: u64 = 1 << 28;
 
@@ -1080,10 +1117,12 @@ mod device {
         };
         let out = PathBuf::from(std::env::var_os(OUT_ENV).expect("output path variable"));
         assert!(out.is_absolute(), "output path must be absolute");
-        if let Some(gate) = std::env::var_os(GATE_ENV)
-            && wait_for_gate(Path::new(&gate), GATE_INTERVAL, GATE_LIMIT).is_err()
-        {
-            panic!("the start gate did not appear in time");
+        if let Some(gate) = std::env::var_os(GATE_ENV) {
+            let ready = std::env::var_os(READY_ENV).expect("ready path variable");
+            announce_ready(Path::new(&ready)).expect("announce ready");
+            if wait_for_gate(Path::new(&gate), GATE_INTERVAL, GATE_LIMIT).is_err() {
+                panic!("the start gate did not appear in time");
+            }
         }
         let device = MetalDeviceProvider::request(DeviceRequest {
             backend: BackendKind::Metal,
@@ -1198,9 +1237,11 @@ mod device {
         let role = role_value(op, mode);
         let mut dirs = Vec::new();
         let mut commands = Vec::new();
+        let mut ready = Vec::new();
         for i in 0..WIDTH {
             let dir = ScratchDir::new(&format!("{role}-c{i}")).expect("scratch directory");
             let out = dir.path().join(format!("{role}.archive"));
+            let ready_path = gate_dir.path().join(format!("ready{i}"));
             commands.push(child_command(
                 exe,
                 CHILD_TEST_NAME,
@@ -1209,11 +1250,13 @@ mod device {
                     (ROLE_ENV, OsStr::new(&role)),
                     (OUT_ENV, out.as_os_str()),
                     (GATE_ENV, gate.as_os_str()),
+                    (READY_ENV, ready_path.as_os_str()),
                 ],
             ));
+            ready.push(ready_path);
             dirs.push((dir, out));
         }
-        let outputs = run_gated_round(commands, CHILD_LIMIT, &gate)
+        let outputs = run_gated_round(commands, CHILD_LIMIT, &gate, &ready)
             .unwrap_or_else(|e| panic!("gated round failed: {e:?}"));
         dirs.into_iter()
             .zip(outputs)
