@@ -98,6 +98,16 @@ mod metal_options_parity_device_tests;
 ))]
 mod metal_archive_repro_device_tests;
 
+// Metal の binary archive と metallib を成果物キャッシュに通す試験の枠と、device に触らない部品（TASK-503 のポインタ）。
+#[cfg(all(
+    test,
+    feature = "backend-metal",
+    feature = "test-support",
+    feature = "artifact-inspection",
+    feature = "native-blocking-wait"
+))]
+mod metal_cache_check_device_tests;
+
 // 定数と数学モード・関数の精度を付けた特殊化の MSL の作成と投入の device の要る試験とその純粋な部品（TASK-486 のポインタ）。
 #[cfg(all(test, feature = "backend-metal", feature = "test-support"))]
 mod metal_specialized_options_device_tests;
