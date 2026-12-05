@@ -222,6 +222,10 @@ name = "backend_metal_offscreen_large"
 required-features = ["backend-metal", "graphics"]
 
 [[test]]
+name = "backend_metal_offscreen_size"
+required-features = ["backend-metal", "graphics"]
+
+[[test]]
 name = "backend_metal_offscreen_target"
 required-features = ["backend-metal", "graphics"]
 
@@ -287,6 +291,10 @@ required-features = ["backend-vulkan"]
 
 [[test]]
 name = "backend_vulkan_offscreen_target"
+required-features = ["backend-vulkan", "graphics"]
+
+[[test]]
+name = "backend_vulkan_offscreen_checks"
 required-features = ["backend-vulkan", "graphics"]
 
 [[test]]

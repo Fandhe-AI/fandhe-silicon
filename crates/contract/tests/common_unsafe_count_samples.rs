@@ -390,12 +390,20 @@ fn compare_counts_fails_when_only_kinds_differ() {
 }
 
 /// 同じ背後実装の持ち場にある、ずらさない行（実ファイルの個数のまま）。
-const VULKAN_EXTRA: [ExpectedFile; 2] = [
+const VULKAN_EXTRA: [ExpectedFile; 3] = [
     ExpectedFile {
         path: "src/backend_vulkan/graphics.rs",
         source: include_str!("../src/backend_vulkan/graphics.rs"),
         expected: UnsafeCounts {
             block: 9,
+            ..UnsafeCounts::ZERO
+        },
+    },
+    ExpectedFile {
+        path: "src/backend_vulkan/texture.rs",
+        source: include_str!("../src/backend_vulkan/texture.rs"),
+        expected: UnsafeCounts {
+            block: 7,
             ..UnsafeCounts::ZERO
         },
     },
