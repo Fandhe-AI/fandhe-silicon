@@ -166,6 +166,10 @@ name = "backend_metal_cache_key_fields"
 required-features = ["backend-metal"]
 
 [[test]]
+name = "backend_metal_metallib_repro"
+required-features = ["backend-metal"]
+
+[[test]]
 name = "backend_metal_capability"
 required-features = ["backend-metal", "test-support"]
 
