@@ -1,6 +1,6 @@
 # Vulkan の背後実装の投入状態と資源の寿命（TASK-334）の所在と本リポの現状
 
-TASK-334 の作業のうち、Vulkan の背後実装で、門で止めた投入に使ったバッファの解放の保留が待ちの `Timeout` の後も続くこと、門を開けた後に `poll` が `Complete` を返して保留が回収されること、`poll_ex` の間も保留が保たれることを照らす試験の所在と、本リポで観測できる事実を置く。
+TASK-334 の作業のうち、Vulkan の背後実装で、門で止めた投入に使ったバッファの解放の保留が待ちの `Timeout` の後も続くこと、門を開けた後に `poll` が `Complete` を返して保留が回収されること、`poll_ex` の間も保留が保たれること、`submit` せずに破棄した記録先が通し番号を消費せず開いている記録先を残さないことを照らす試験の所在と、本リポで観測できる事実を置く。
 spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）。
 
 ## 記録の所在
@@ -50,10 +50,30 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | ---- | ------ | -------- |
 | `poll_ex_keeps_sources_behind_a_gated_copy_held` | 2 つのコピーを 1 つの記録先に入れて門を仕込んで投入し、2 つの元を `free`、`poll_ex`、期限 100 ms の `wait_blocking`、`poll_ex`、`open_gate`、`poll_ex` の繰り返し、`Complete` を見た後の `poll_ex`、`download_blocking` を呼ぶ | 元の `free` の後は `pending_release_count` が `Some(2)`。`poll_ex` は `Pending`。`Err(Timeout)` の後の `poll_ex` も `Pending` で `Some(2)`。門を開けると `Complete` になり、その後の `poll_ex` も `Complete` で `Some(0)`。コピーの先はそれぞれの元の内容。先の `free` の後も `Some(0)` |
 
+## submit しない記録先の破棄（4/6）
+
+統合の試験は同じファイル・同じ `#![cfg]`・同じ `#[ignore]`。
+
+| 試験 | 呼ぶ口 | 照らす値 |
+| ---- | ------ | -------- |
+| `an_encoder_dropped_without_submit_leaves_the_sequence_unchanged` | 空の記録先を投入し、コピーを記録した別の記録先を `submit` せずに破棄、その中だけで使った元を `free`、もう一度空の記録先を投入、`wait_blocking`、`dst` の `free` を呼ぶ | 破棄と `free` の後も `pending_release_count` は `Some(0)`。次の投入の `sequence` は前の値 + 1 で `generation` は同じ。`dst` の `free` の後も `Some(0)` |
+
+lib の試験（開いている記録先の件数・払い出した番号・投入済みの表は非公開の欄なので、`crates/contract/src/backend_vulkan.rs` の `#[cfg(test)]` の `submit_device_tests` に置く。`#[ignore = "requires a Vulkan device"]`）:
+
+| 試験 | 呼ぶ口 | 照らす値 |
+| ---- | ------ | -------- |
+| `an_unsubmitted_encoder_leaves_no_open_encoder` | 記録先を作り、コピーを記録して破棄し、バッファを `free` する | 作成後の開いている件数は 1、破棄の後は 0。払い出した番号の数と投入済みの表の件数は 0 |
+
 ## 確かめ方
 
 ```sh
 cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection,native-blocking-wait --test backend_vulkan_submission_state
+```
+
+4 件が `ignored` になる。
+
+```sh
+cargo test -p fandhe-silicon-contract --features backend-vulkan --lib backend_vulkan::submit_device_tests
 ```
 
 3 件が `ignored` になる。
