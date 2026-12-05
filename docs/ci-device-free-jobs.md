@@ -292,10 +292,10 @@ python3 が無い場合の終了コード 2 を確かめるケースは無い。
 
 ## 今の値の補い（base 6e77418）
 
-記録時点の表と既存の節は書き換えない。以下は base `6e77418` に本 PR の変更を当てた今の値（オーナー判断 2026-12-05。macOS の runner の待ちを減らすため）。
+記録時点の表と既存の節は書き換えない。以下は base `6e77418` に本 PR の変更を当てた今の値。
 
 | 節 | 記録の値 → 今の値 | 確かめ方 |
 | -- | ----------------- | -------- |
-| `ci.yml` が呼ぶ検査と make ターゲットの対応の `verify-macos` の `make measure-verify` の行と、「`verify-macos` の測定の別 workspace（TASK-1008）」の節の「条件・`continue-on-error` は無く」 | 条件なし → main 向けの PR では step の `if: github.event_name != 'pull_request' \|\| github.base_ref != 'main'` で省き、main への push と main 以外を base にする PR だけで流す。`deny` ジョブの同じステップは条件なしのまま（PR でも省かない）。`continue-on-error` は無く、`timeout-minutes`・check 名・`ci-complete` の `needs` は変えていない | `grep -n -B1 'run: make measure-verify' .github/workflows/ci.yml`（`verify-macos` の 1 件だけ直前の行が `if:`） |
-| 同節の確かめ方の「PR の CI の `verify-macos` のログ」 | PR の CI のログ → main への push の run の `verify-macos` のログ（main 向けの PR の run では、この step は skipped になる） | — |
-| 失敗したときの扱いの「ステップ」の行（条件で黙って飛ばさない） | 変更のパスによる skip の例外に加えて、`verify-macos` の `make measure-verify` の step だけはイベントと base で省く（上の行の `if`）。省いた step は PR の check-run の step の一覧に skipped として残る。区分は [github-actions](../.claude/rules/github-actions.md)（「既存ジョブへ検査を足すとき」）と `AGENTS.md`（「PR での重い step の省略の例外」） | `grep -c "github.event_name != 'pull_request' \|\| github.base_ref != 'main'" .github/workflows/ci.yml`（1） |
+| `ci.yml` が呼ぶ検査と make ターゲットの対応の `verify-macos` の `make measure-verify` の行と、「`verify-macos` の測定の別 workspace（TASK-1008）」の節の「条件・`continue-on-error` は無く」 | 条件なし → main 向けの PR の変更が `make measure-verify` の読まないパスだけのときは、step の `if: github.base_ref != 'main' \|\| needs.check.outputs.measure-run != 'false'` で省く。判定は `check` ジョブの `Detect changed paths (measure-verify)`（skip-globs は env の `CHANGED_PATHS_SKIP_GLOBS` に `MEASURE_VERIFY_EXTRA_SKIP_GLOBS` の `README.md`・`crates/exec/**`・`crates/upper/**`・`crates/wasm-abi/**`・`wasm/**`・`baseline-wgpu/**` を足したもの。知らないパスは流す側）。main への push・base が main 以外の PR・出力が欠けたときは流す。`deny` ジョブの同じステップは条件なしのまま。`continue-on-error`・`timeout-minutes`・check 名・`ci-complete` の `needs` は変えていない | `grep -n -B1 'run: make measure-verify' .github/workflows/ci.yml`（`verify-macos` の 1 件だけ直前の行が `if:`） |
+| 同節の確かめ方の「PR の CI の `verify-macos` のログ」 | `measure/`・`crates/core`・`crates/contract`・`scripts/` などに触れる PR と main への push の run の `verify-macos` のログで見る（読まないパスだけの main 向けの PR では、この step は skipped） | — |
+| 失敗したときの扱いの「ステップ」の行（条件で黙って飛ばさない） | 変更のパスによる skip の例外に、`verify-macos` の `make measure-verify` の step が加わる（上の行の `if`。判定の `run` と `reason` は `check` の `Detect changed paths (measure-verify)` の step のログに残る） | `grep -n 'measure-run' .github/workflows/ci.yml`。許可リストを足す・measure の試験が読むファイルを増やすときは `git grep -n -E 'CARGO_MANIFEST_DIR\|repo_root\|repo_path\|include_(str\|bytes)!\|path = "\.\./\.\./\.\./' -- measure` で、`MEASURE_VERIFY_EXTRA_SKIP_GLOBS` のパスを読まないことを確かめ直す |

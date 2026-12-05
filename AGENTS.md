@@ -79,14 +79,11 @@ P0 と P1 はいずれも codex ジョブを失敗させる（マージ前に解
     `.agents/`・`.claude/`・`skills-lock.json`・`CLAUDE.md`・`AGENTS.md`・`docs/**/*.md` を読まない（2026-11-28 に
     `git grep` で確認。`make check` の editorconfig-checker・shellcheck は常に実行する）。読むようにするときは、同じ PR で
     skip-globs から外す
-  - ツールの導入と版の確かめ（SHA256 検証を含む）、依存の監査（`make deny`・`make deps-check`・`deny` ジョブの `make measure-verify`）、
+  - ツールの導入と版の確かめ（SHA256 検証を含む）、依存の監査（`make deny`・`make deps-check`・`make measure-verify`）、
     依存の向き・公開面の検査と `make doctest-error-code-check` の本体、CI の枠の検査（`make ci-frame-check`）と、依存の監査・
     依存グラフ・CI の枠の検査の回帰テストは PR でも省かない。`check`・`pr-title`・`ci-complete`、チェックサム検証・署名・
     権限の判定、シンボル検査、SHA 固定検査、シークレット・fork 経路に関する検査も省かず、弱めない
   - 検査を別のジョブへ置き換えるときは、置き換え前の job 名と検査項目の一覧を PR に示す
-  - `verify-macos` の `make measure-verify` の step は、main 向けの PR では省く（2026-12-05・オーナー判断。macOS の runner の待ちを減らすため）。
-    `if` は `github.event_name != 'pull_request' || github.base_ref != 'main'` の形に限る。`deny` ジョブの `make measure-verify` は
-    これまでどおり PR でも省かない。ほかの macOS の step にイベントの条件を広げる変更・この形から外れる `if` は **P1**
 
 ## 2. アーキテクチャ・設計整合の観点
 

@@ -4,7 +4,7 @@
 # CI 側で独自のチェックを定義せず、scripts/ の実体を呼ぶ（make スキルの「入口は複数でも
 # 実処理の定義は一つ」）。Rust の品質ゲートも `make verify` / `make build-profiles` / `make profile-test-count-check` / `make test-profile-test-count-check` / `make deny` / `make deps-check` / `make test-deps-check` / `make test-inventory-trace-check` / `make test-texture-format-key-check` / `make test-feature-key-check` / `make test-session-record-check` / `make test-perf-record-check` / `make test-metal-session` / `make test-record-summary` / `make ci-frame-check` / `make test-ci-frame-check` / `make public-api-check` / `make test-public-api-check` / `make public-name-check` / `make test-public-name-check` / `make public-api-sdk-check` / `make test-public-api-sdk-check` / `make core-deps-check` / `make test-core-deps-check` / `make exec-deps-check` / `make test-exec-deps-check` / `make exec-surface-check` / `make test-exec-surface-check` / `make doctest-error-code-check` / `make test-doctest-error-code-check` / `make public-api-webgpu-check` / `make test-public-api-webgpu-check` / `make test-dep-graph-wgpu-check` / `make baseline-positive-control` / `make test-baseline-positive-control` / `make baseline-verify` / `make upper-layer-check` / `make test-upper-layer-check` / `make upper-source-check` / `make test-upper-source-check` / `make test-rerun-compare` / `make test-public-api-diff` / `make measure-verify` / `make wasm-verify` / `make wasm-build-check` / `make test-wasm-size` / `make test-wasm-build-check` / `make wasm-backend-check` / `make test-wasm-backend-check` / `make test-wasm-compile-probe-check` / `make test-wasm-node-check` / `make test-wasm-web-load-check` / `make test-hooks` を呼ぶ。
 # 実物の `make wasm-verify` / `make wasm-size` / `make wasm-node-check` / `make wasm-web-load-check` は Linux arm64 の `wasm-arm64` ジョブでも流す（TASK-22 のポインタ）。
-# macOS でだけ有効になる Metal の背後実装（feature `backend-metal`）のビルド・lint・device の要らない試験は `verify-macos` ジョブで流す（同じジョブで測定専用の別 workspace の `make measure-verify`〔main への push と main 以外を base にする PR だけ〕と、比較基準の別 workspace の `make baseline-verify` も流す。TASK-158・TASK-18 の記録のポインタ）。
+# macOS でだけ有効になる Metal の背後実装（feature `backend-metal`）のビルド・lint・device の要らない試験は `verify-macos` ジョブで流す（同じジョブで測定専用の別 workspace の `make measure-verify`〔main 向けの PR の変更がその読まないパスだけなら省く〕と、比較基準の別 workspace の `make baseline-verify` も流す。TASK-158・TASK-18 の記録のポインタ）。
 # ジョブを追加したら必ず ci-complete の needs にも追加すること。
 # main 向けの PR の変更が検査の読まないパス（env の CHANGED_PATHS_SKIP_GLOBS）だけなら、test-hooks・verify・deny・wasm-arm64 の
 # 重い step を changed-paths の判定で省く（ジョブは success で終わり check 名は変わらない。main への push は常に全体実行。
@@ -74,6 +74,17 @@ env:
   CHANGED_PATHS_ALWAYS_RUN_GLOBS: |
     .claude/hooks/**
     .claude/settings*.json
+  # verify-macos の `make measure-verify` だけに足す、検査の読まないパス（CHANGED_PATHS_SKIP_GLOBS に続けて渡す。単一宣言点）。
+  # measure/ の workspace は path で crates/core・crates/contract に依存し（contract は core だけに依存）、試験は scripts/・docs/*.example.json・
+  # measure/Cargo.lock を読む。次のパスはどれも読まない（`git grep` で確かめた。README.md を読むのは test-metal-session で、measure の試験は
+  # metal-session.sh に README.md を渡さない）。ここに無いパス（ルートの Cargo.toml・Cargo.lock・rust-toolchain.toml・Makefile・scripts/ ほか）は流す側に倒れる
+  MEASURE_VERIFY_EXTRA_SKIP_GLOBS: |
+    README.md
+    crates/exec/**
+    crates/upper/**
+    crates/wasm-abi/**
+    wasm/**
+    baseline-wgpu/**
 
 jobs:
   # 全イベントで走るこのジョブが、macOS の 2 ジョブ（test-hooks-macos・verify-macos）のジョブ単位の skip の判定も担う
@@ -84,6 +95,7 @@ jobs:
     timeout-minutes: 10
     outputs:
       run: ${{ steps.paths.outputs.run }}
+      measure-run: ${{ steps.measure-paths.outputs.run }}
     steps:
       - name: Checkout
         # actions/checkout v7.0.1（fandhe-frontend の ci.yml と同一 SHA に固定）
@@ -101,6 +113,16 @@ jobs:
         uses: Fandhe-AI/actions/changed-paths@latest
         with:
           skip-globs: ${{ env.CHANGED_PATHS_SKIP_GLOBS }}
+          always-run-globs: ${{ env.CHANGED_PATHS_ALWAYS_RUN_GLOBS }}
+
+      # verify-macos の `make measure-verify` の step だけの同じ判定。skip-globs は CHANGED_PATHS_SKIP_GLOBS に
+      # MEASURE_VERIFY_EXTRA_SKIP_GLOBS を足したもの（どちらも検査の読まないパスの許可リスト。知らないパスは流す側）。
+      # 上の判定と同じく、作業ツリーにファイルを作る step より前に置く。出力は verify-macos の step の if が `!= 'false'` で読む
+      - name: Detect changed paths (measure-verify)
+        id: measure-paths
+        uses: Fandhe-AI/actions/changed-paths@latest
+        with:
+          skip-globs: ${{ format('{0}{1}', env.CHANGED_PATHS_SKIP_GLOBS, env.MEASURE_VERIFY_EXTRA_SKIP_GLOBS) }}
           always-run-globs: ${{ env.CHANGED_PATHS_ALWAYS_RUN_GLOBS }}
 
       - name: Install pinned lint tools
@@ -683,11 +705,10 @@ jobs:
 
       - name: make measure-verify
         # 測定専用の別 workspace（measure/）の fmt / clippy / test / 依存の検査を macOS でも流す（TASK-1008 のポインタ）。
-        # main 向けの PR では省き、main への push と main 以外を base にする PR だけで流す（オーナー判断 2026-12-05。
-        # macOS の runner の待ちを減らすため）。PR では deny ジョブの同じステップが Linux で省かずに流す（fmt・cfg の無い
-        # コードの clippy / test・measure/ の deps-check）。PR で見ないのは macOS でだけコンパイルされる部分で、main で拾う。
-        # `== 'push'` にしない（イベントを足したときに流す側へ倒す）。変更のパスによる skip ではジョブごと省く
-        if: github.event_name != 'pull_request' || github.base_ref != 'main'
+        # 変更のパスによる skip ではジョブごと省く（measure/ の依存の検査は deny ジョブの同じステップが省かずに流す）。
+        # main 向けの PR の変更がこの検査の読まないパスだけのときは、check ジョブの `Detect changed paths (measure-verify)` の判定で
+        # この step だけ省く（main への push・base が main 以外の PR・出力が欠けたときは流す）
+        if: github.base_ref != 'main' || needs.check.outputs.measure-run != 'false'
         run: make measure-verify
 
       - name: make baseline-verify
