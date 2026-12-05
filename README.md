@@ -320,14 +320,14 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/vulkan-upload-download.md` | Vulkan の背後実装の upload・download_blocking の範囲とあふれの検査（TASK-329）の所在と、本リポの現状の事実・境界の入力の試験（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）・今の値の補い（base fc164b7） |
 | `docs/vulkan-handle-check.md` | Vulkan の背後実装のハンドルの検証と free の無視（TASK-330）の所在と、本リポの現状の事実・device の要る試験（1/2）・完了の条件の確かめ（2/2）・今の値の補い（base fc164b7） |
 | `docs/vulkan-simulated-device-lost.md` | Vulkan の背後実装の模擬のロスト（TASK-2933）の所在と、本リポの現状の事実・世代の読み方（1/4）・模擬のロスト（2/4）・device の要る試験（3/4）・完了の条件の確かめ（4/4）・今の値の補い（base 3ae802a）・今の値の補い（base 8da468ea） |
-| `docs/vulkan-device-lost.md` | Vulkan の背後実装の模擬のロストの後の操作の拒否と作り直し（TASK-187）の所在と、本リポの現状の事実・ロストの後の操作の拒否（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）・段・今の値の補い（base 8da468ea）・今の値の補い（base 420345fa）・既存の試験との照合（TASK-335 の 1/4） |
+| `docs/vulkan-device-lost.md` | Vulkan の背後実装の模擬のロストの後の操作の拒否と作り直し（TASK-187）の所在と、本リポの現状の事実・ロストの後の操作の拒否（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）・段・今の値の補い（base 8da468ea）・今の値の補い（base 420345fa）・既存の試験との照合（TASK-335 の 1/4）・ロストの後の free の遅延解放の試験（TASK-335 の 2/4） |
 | `docs/vulkan-fault-gate.md` | Vulkan の背後実装の試験用の門（TASK-332）の所在と、本リポの現状の事実・門の仕込みと開け（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）・解放の保留の数（4/6）・解放の保留の数の device の要る試験（5/6）・完了の条件の確かめ（6/6） |
 | `docs/vulkan-poll.md` | Vulkan の背後実装の `poll`・`poll_ex`（TASK-599）の所在と、本リポの現状の事実・device の要る試験（1/2）・完了の条件の確かめ（2/2） |
 | `docs/vulkan-wait-blocking.md` | Vulkan の背後実装の `wait_blocking`（TASK-600）の所在と、本リポの現状の事実・待つ前の照らしと待ちの部品（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）・段・今の値の補い（base 8da468ea） |
 | `docs/vulkan-copy-clear.md` | Vulkan の背後実装のバッファのコピーとクリアの記録（TASK-618）の所在と、本リポの現状の事実・記録と投入と解放の保留（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）・段 |
 | `docs/vulkan-device-loss-detection.md` | Vulkan の背後実装の実際のデバイスロストの検出（TASK-193）の所在と、本リポの現状の事実・検出の判定と移し（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）・段 |
 | `docs/vulkan-release-backlog.md` | Vulkan の背後実装の解放の保留の数・投入済みの表の件数・回収の点（TASK-333）の所在と、本リポの現状の事実・device の要る試験（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）・段・門で止めた投入の device の要る試験（4/4） |
-| `docs/vulkan-submission-state.md` | Vulkan の背後実装の投入状態と資源の寿命（TASK-334）の所在と、本リポの現状の事実・投入状態の試験の枠と Timeout の後の保留（1/6）・門を開けた後の Complete と回収（2/6）・poll_ex の間の保全（3/6） |
+| `docs/vulkan-submission-state.md` | Vulkan の背後実装の投入状態と資源の寿命（TASK-334）の所在と、本リポの現状の事実・投入状態の試験の枠と Timeout の後の保留（1/6）・門を開けた後の Complete と回収（2/6）・poll_ex の間の保全（3/6）・submit しない記録先の破棄（4/6） |
 | `docs/vulkan-offscreen-target.md` | Vulkan の背後実装の描画先の作成（TASK-393）の所在と、本リポの現状の事実・描画先の作成と破棄（1/3）・device の要る試験（2/3）・段 |
 | `docs/session-record.example.json` | 回ごとの記録のダミーの記入例（値はすべてダミー） |
 | `docs/run-record.example.json` | run ごとの記録のダミーの記入例（値はすべてダミー。書き出しの実物と一致） |
@@ -441,7 +441,7 @@ direnv allow  # direnv を使う場合のみ。.envrc の読み込みを許可�
 | `make test-wasm-web-load-check` | `scripts/test-wasm-web-load-check.sh` | `make wasm-web-load-check` の回帰テスト（偽の node・cargo・wasm-bindgen と、本物の node で偽の glue を読む。ネットワーク不要。リポジトリのファイルは変更しない。CI の `deny` ジョブも実行する） |
 | `make test-session-record-check` | `scripts/test-session-record-check.sh` | `session-record-check` 自体の回帰テスト（合成 fixture。bash + python3。ネットワーク不要）。検査本体は引数が要るため make ターゲットを持たず、`scripts/session-record-check.sh <path>` を直接実行する（`--input-fd <番号>` は `perf-record-check.sh --session` が 1 回だけ読んだバイト列を渡すための連携用の口。手で使うものではない） |
 | `make test-perf-record-check` | `scripts/test-perf-record-check.sh` | `perf-record-check` 自体の回帰テスト（合成 fixture。bash + python3。cargo・ネットワーク不要）。検査本体は引数が要るため make ターゲットを持たず、`scripts/perf-record-check.sh <path>` または `--session <回の記録> [--clock <CPU の時計の 1 行>...] [<path>...]` を直接実行する（`--clock` は回のディレクトリの `clock/` の直下の 1 行を渡す。置き場と権限の条件は [docs/metal-run-procedure.md](docs/metal-run-procedure.md)） |
-| （make ターゲットなし）`scripts/spirv-repro-check.sh [--glslang <コマンド>] <名前>=<GLSL のパス>...` | `scripts/spirv-repro-check.sh` | GLSL の compute シェーダーを入力ごとに別の一時ディレクトリで 2 回 SPIR-V にコンパイルし、出力の SHA-256 が一致するかを見る。`glslangValidator`（`--glslang` で差し替え可）と python3 が要る。例: `scripts/spirv-repro-check.sh add=/path/add.comp`。終了コード: 0 全件一致 / 1 不一致あり / 2 誤用・前提の不足・コンパイルの失敗 |
+| （make ターゲットなし）`scripts/spirv-repro-check.sh [--glslang <コマンド>] [--spirv-val <コマンド>] <名前>=<GLSL のパス>...` | `scripts/spirv-repro-check.sh` | GLSL の compute シェーダーを入力ごとに別の一時ディレクトリで 2 回 SPIR-V にコンパイルし、出力の SHA-256 が一致するかを見る。1 回目の出力は `spirv-val` にも通し、報告の件数を入力ごとに数える。`glslangValidator`（`--glslang` で差し替え可）・`spirv-val`（`--spirv-val` で差し替え可）と python3 が要る。例: `scripts/spirv-repro-check.sh add=/path/add.comp`。終了コード: 0 全件一致かつ報告 0 件 / 1 不一致または報告のある入力あり / 2 誤用・前提の不足・コンパイルの失敗・spirv-val を実行できない |
 | `make test-record-summary` | `scripts/test-record-summary.sh` | `record-summary` と `verify.sh` の記録の扱いの回帰テスト（合成の部品と偽の cargo。bash + python3。ネットワーク不要）。集計の本体は引数（部品のディレクトリ）が要るため make ターゲットを持たず、`scripts/record-summary.sh <dir>` を直接実行する。CI の `test-hooks` ジョブが実行し、`test-hooks-macos` ジョブでは標準の bash 3.2 でも直接実行する |
 | `make test-metal-session` | `scripts/test-metal-session.sh` | `metal-session` 自体の回帰テスト（macOS のコマンドは偽のコマンドで差し替えるので Linux でも流れる。bash + python3 + git。ネットワーク不要）。本体はサブコマンド（`probe` / `run` / `redact` / `scan`）と引数が要るため make ターゲットを持たず、`scripts/metal-session.sh` を直接実行する。CI の `deny` ジョブと `test-hooks`・`test-hooks-macos` ジョブも実行する |
 | `make test-hooks` | `scripts/hooks/test-hooks.sh` | フックスクリプト自体の回帰テスト（一時 git リポジトリで検出・許可ケースを検証。bash + git のみ） |

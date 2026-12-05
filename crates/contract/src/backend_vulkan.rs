@@ -6718,6 +6718,29 @@ mod submit_device_tests {
         assert_eq!(issued_count(&device), 0);
     }
 
+    // MEM-25
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn an_unsubmitted_encoder_leaves_no_open_encoder() {
+        let device = open();
+        assert_eq!(open_len(&device), 0);
+        let usage = BufferUsage::UPLOAD | BufferUsage::DOWNLOAD;
+        let src = device.allocate(64, usage).expect("allocate");
+        let dst = device.allocate(64, usage).expect("allocate");
+        let mut encoder = device.create_encoder();
+        assert_eq!(open_len(&device), 1);
+        assert_eq!(
+            device.copy_buffer_to_buffer(&mut encoder, &src, 0, &dst, 0, 64),
+            Ok(())
+        );
+        drop(encoder);
+        assert_eq!(open_len(&device), 0);
+        assert_eq!(issued_count(&device), 0);
+        assert_eq!(pending_len(&device), 0);
+        device.free(src);
+        device.free(dst);
+    }
+
     // CMD-12
     // CMD-67
     #[test]

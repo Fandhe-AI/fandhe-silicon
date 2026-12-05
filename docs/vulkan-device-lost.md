@@ -196,3 +196,18 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection,
 ```
 
 1 本目は 2 件、2 本目は 3 件が `ignored` と数えられる。
+
+## ロストの後の free の遅延解放の試験（TASK-335 の 2/4）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-335。ポインタのみ）。前の節は書き換えない。試験は `crates/contract/tests/backend_vulkan_lost_release.rs` に置く（feature `backend-vulkan`・`fault-injection`・`native-blocking-wait` の下）。
+
+| 試験 | 内容 |
+| ---- | ---- |
+| `a_buffer_freed_after_a_simulated_loss_is_held_until_the_gated_copy_completes` | 門で止めたコピーを投入して模擬のロストにした後、コピーに使っていないバッファの `free` は数を増やさず、コピーの元と先の `free` で数が 1、2 になる。ロストの後の `poll` は `Lost` を返し、数は 2 のまま。門を開けてロストの後の `wait_blocking` を繰り返すと、毎回 `DeviceLost` を返しつつ数が 0 になる |
+| `a_free_after_a_simulated_loss_of_an_idle_buffer_does_not_panic` | 投入に使っていないバッファを模擬のロストの後に `free` しても panic せず、数は 0 のまま |
+
+どちらも device の要る試験で `#[ignore]` 付き。確かめ方（`--ignored` を付けないと 2 件が `ignored` と数えられる）:
+
+```sh
+cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection,native-blocking-wait --test backend_vulkan_lost_release
+```
