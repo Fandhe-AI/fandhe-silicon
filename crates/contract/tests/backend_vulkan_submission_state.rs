@@ -1,0 +1,123 @@
+//! Vulkan の device で、門で止めた投入に使ったバッファの解放の保留を公開の口から照らす試験（TASK-334 のポインタ）。
+//!
+//! どの試験も device に触り、`#[ignore]` を付ける。どの試験も本体を別のスレッドで流し、上限の時間で打ち切る。
+#![cfg(all(
+    not(target_arch = "wasm32"),
+    feature = "backend-vulkan",
+    feature = "fault-injection",
+    feature = "native-blocking-wait"
+))]
+
+use fandhe_silicon_contract::backend_vulkan::VulkanDeviceProvider;
+use fandhe_silicon_core::capability::BackendKind;
+use fandhe_silicon_core::device::{
+    Device, DeviceOwnership, DeviceProvider, DeviceRequest, Profile,
+};
+use fandhe_silicon_core::error::ContractError;
+use fandhe_silicon_core::execution::SubmitToken;
+use fandhe_silicon_core::fault::FaultHooks;
+use fandhe_silicon_core::memory::{BufferHandle, BufferUsage};
+use std::sync::mpsc;
+use std::time::Duration;
+
+/// 試験 1 本の上限。
+const LIMIT: Duration = Duration::from_secs(30);
+
+/// 試験のバッファの長さ。
+const LEN: u64 = 64;
+
+/// `body` を別のスレッドで流し、`LIMIT` を過ぎたら失敗とする。`body` の panic はそのまま送り直す。
+fn within(body: impl FnOnce() + Send + 'static) {
+    let (sender, receiver) = mpsc::channel();
+    let handle = std::thread::spawn(move || {
+        body();
+        let _ = sender.send(());
+    });
+    match receiver.recv_timeout(LIMIT) {
+        Ok(()) => {
+            let _ = handle.join();
+        }
+        Err(mpsc::RecvTimeoutError::Disconnected) => {
+            if let Err(payload) = handle.join() {
+                std::panic::resume_unwind(payload);
+            }
+            panic!("the test body ended without reporting");
+        }
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            panic!("the test body did not end within {LIMIT:?}")
+        }
+    }
+}
+
+fn new_device() -> Box<dyn Device> {
+    match VulkanDeviceProvider::request(DeviceRequest {
+        backend: BackendKind::Vulkan,
+        profile: Profile::ComputeOnly,
+        ownership: DeviceOwnership::ProductIndependent,
+    }) {
+        Ok(d) => d,
+        Err(e) => panic!("request failed: {e:?}"),
+    }
+}
+
+fn hooks(device: &dyn Device) -> &dyn FaultHooks {
+    match device.fault_hooks() {
+        Some(h) => h,
+        None => panic!("the Vulkan device has no fault hooks"),
+    }
+}
+
+/// `UPLOAD | DOWNLOAD` の `LEN` バイトのバッファを確保する。
+fn allocate(device: &dyn Device) -> BufferHandle {
+    match device
+        .memory()
+        .allocate(LEN, BufferUsage::UPLOAD | BufferUsage::DOWNLOAD)
+    {
+        Ok(h) => h,
+        Err(e) => panic!("allocate failed: {e:?}"),
+    }
+}
+
+/// 門を仕込み、`src` から `dst` へのコピーを記録して投入する。
+fn submit_gated_copy(device: &dyn Device, src: &BufferHandle, dst: &BufferHandle) -> SubmitToken {
+    assert_eq!(hooks(device).arm_gate(), Ok(()));
+    let queue = device.queue();
+    let mut encoder = queue.create_encoder();
+    assert_eq!(
+        device
+            .memory()
+            .copy_buffer_to_buffer(&mut encoder, src, 0, dst, 0, LEN),
+        Ok(())
+    );
+    match queue.submit(encoder, &[]) {
+        Ok(t) => t,
+        Err(e) => panic!("submit failed: {e:?}"),
+    }
+}
+
+// MEM-20
+/// 門で止めたコピーの元を `free` した後、期限つきの `wait_blocking` が `Timeout` を返しても保留の数は変わらない。
+#[test]
+#[ignore = "requires a Vulkan device"]
+fn a_timeout_keeps_the_freed_source_of_a_gated_copy_held() {
+    within(|| {
+        let device = new_device();
+        let d = device.as_ref();
+        let memory = d.memory();
+        assert_eq!(memory.pending_release_count(), Some(0));
+        let src = allocate(d);
+        let dst = allocate(d);
+        let token = submit_gated_copy(d, &src, &dst);
+        memory.free(src);
+        assert_eq!(memory.pending_release_count(), Some(1));
+        assert_eq!(
+            d.queue()
+                .wait_blocking(token, Some(Duration::from_millis(100))),
+            Err(ContractError::Timeout)
+        );
+        assert_eq!(memory.pending_release_count(), Some(1));
+        // 門を開けて投入を終わらせ、`Drop` が止まったフェンスを待たないようにする。
+        assert_eq!(hooks(d).open_gate(), Ok(()));
+        assert_eq!(d.queue().wait_blocking(token, None), Ok(()));
+    });
+}
