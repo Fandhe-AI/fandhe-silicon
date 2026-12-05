@@ -237,3 +237,80 @@ fn a_metallib_holds_no_absolute_path_and_an_air_does() {
         "air does not hold the scratch directory path"
     );
 }
+
+/// 並行に走らせる連鎖の本数。
+const CONCURRENT_CHAINS: usize = 4;
+/// 並行の回の数。
+const CONCURRENT_ROUNDS: usize = 5;
+
+/// 2 つのバイト列が違う最初の位置。一致なら `None`。前置きだけ一致して長さが違うときは短い方の長さ。
+fn first_difference(a: &[u8], b: &[u8]) -> Option<usize> {
+    match a.iter().zip(b).position(|(x, y)| x != y) {
+        Some(i) => Some(i),
+        None if a.len() != b.len() => Some(a.len().min(b.len())),
+        None => None,
+    }
+}
+
+// ART-33
+#[test]
+#[ignore = "requires the Metal toolchain; run only in a dedicated device session"]
+fn concurrent_metallibs_match_the_serial_baseline() {
+    let mut failures = Vec::new();
+    for (op, source) in [("gemm", GEMM_MSL), ("topk", TOPK_MSL), ("relu", RELU_MSL)] {
+        let baseline = compile(source, &ScratchDir::new(), op).metallib;
+        // ((ラウンド, 本), metallib)。直列の 2 件目は (0, 0)。
+        let mut builds: Vec<((usize, usize), Vec<u8>)> =
+            vec![((0, 0), compile(source, &ScratchDir::new(), op).metallib)];
+        for round in 1..=CONCURRENT_ROUNDS {
+            // スレッドの中で作ると、揃う前の失敗で残りが待ち続けるので先に作る。
+            let dirs: Vec<ScratchDir> = (0..CONCURRENT_CHAINS).map(|_| ScratchDir::new()).collect();
+            let barrier = std::sync::Barrier::new(CONCURRENT_CHAINS);
+            let libs: Vec<Vec<u8>> = std::thread::scope(|scope| {
+                let handles: Vec<_> = dirs
+                    .iter()
+                    .map(|dir| {
+                        let barrier = &barrier;
+                        scope.spawn(move || {
+                            barrier.wait();
+                            compile(source, dir, op).metallib
+                        })
+                    })
+                    .collect();
+                handles
+                    .into_iter()
+                    .map(|h| h.join().expect("chain thread"))
+                    .collect()
+            });
+            for (i, lib) in libs.into_iter().enumerate() {
+                builds.push(((round, i + 1), lib));
+            }
+        }
+        let total = 1 + builds.len();
+        assert_eq!(
+            total,
+            2 + CONCURRENT_CHAINS * CONCURRENT_ROUNDS,
+            "unexpected build count for {op}"
+        );
+        let baseline_hash = sha256_bytes(&baseline);
+        let differing: Vec<_> = builds
+            .iter()
+            .filter(|(_, lib)| sha256_bytes(lib) != baseline_hash)
+            .collect();
+        println!(
+            "repro concurrent op={op} total={total} differing={}",
+            differing.len()
+        );
+        if let Some(((round, chain), lib)) = differing.first() {
+            let at = first_difference(&baseline, lib);
+            println!(
+                "repro concurrent op={op} first_diff_round={round} first_diff_chain={chain} first_diff_byte={at:?}"
+            );
+            failures.push(format!("{op}: {} differing", differing.len()));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "metallibs differ from the serial baseline: {failures:?}"
+    );
+}
