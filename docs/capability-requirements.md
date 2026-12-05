@@ -178,7 +178,7 @@ feature `graphics` の裏。
 | `create_render_pipeline_with_requirements(vs, fs, layout, requirements)` | 1. 宣言の `InvalidArgument`。2. 宣言が空なら `create_render_pipeline` を 1 回呼ぶ。3. 空でなければ `UnsupportedExtensionDefault { op: "create_render_pipeline_with_requirements" }` |
 | `create_render_pipeline_with_depth_and_requirements(vs, fs, layout, depth_format, requirements)` | 同じ順。空なら `create_render_pipeline_with_depth` を 1 回呼ぶ。空でなければ `UnsupportedExtensionDefault { op: "create_render_pipeline_with_depth_and_requirements" }` |
 
-必須の操作は 23 個のまま。`crates/contract` の `GraphicsOps` の実装は 2 つの操作を上書きせず、既定の本体を継ぐ。
+必須の操作は 26 個のまま。`crates/contract` の `GraphicsOps` の実装は 2 つの操作を上書きせず、既定の本体を継ぐ。
 
 ### 試験用の device
 
@@ -190,7 +190,7 @@ feature `graphics` の裏。
 
 ### 既存の試験の直し
 
-`crates/core/tests/graphics_ops_doctest_shape.rs` は、署名の終わりの行が `;` の操作を必須、`{` の操作を既定の本体として分け、必須の操作が 23 個で、既定の本体を持つ操作が上の 2 つであることを確かめる。`compile_fail,E0046` の例は 12 本で、各例が必須の操作から異なる 1 操作だけを除いた集合であることは変えていない。
+`crates/core/tests/graphics_ops_doctest_shape.rs` は、署名の終わりの行が `;` の操作を必須、`{` の操作を既定の本体として分け、必須の操作が 26 個で、既定の本体を持つ操作が上の 2 つであることを確かめる。`compile_fail,E0046` の例は 15 本で、各例が必須の操作から異なる 1 操作だけを除いた集合であることは変えていない。
 
 ### 対応するテスト
 

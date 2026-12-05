@@ -151,7 +151,7 @@ make build-profiles
 | 試験 | 所在 | 本数・確かめること |
 | ---- | ---- | ------------------ |
 | 通る例（doctest） | `crates/core/src/graphics.rs` の `GraphicsOps` の rustdoc（line 562・633・704・775） | 通常の doctest 4 本。直前の `compile_fail,E0046` の例（欠けた操作はそれぞれ `draw_mesh_tasks`・`draw_mesh_tasks_indirect`・`multi_draw_mesh_tasks_indirect`・`multi_draw_mesh_tasks_indirect_count`）に、その 1 操作だけを足した実装がコンパイルに通る |
-| `graphics_ops_doctest_shape` | `crates/core/tests/graphics_ops_doctest_shape.rs`（`crates/core/Cargo.toml` の `[[test]]`、`required-features = ["graphics"]`） | 1 本（`each_e0046_example_lacks_exactly_one_operation`）。`GraphicsOps` の操作が 23 個、局所の実装を持つ `compile_fail,E0046` の例が 12 本で、各例は全操作から異なる 1 操作だけを除いた集合であること、mesh shader の 4 操作それぞれに例があることを、ソースの文字列から確かめる |
+| `graphics_ops_doctest_shape` | `crates/core/tests/graphics_ops_doctest_shape.rs`（`crates/core/Cargo.toml` の `[[test]]`、`required-features = ["graphics"]`） | 1 本（`each_e0046_example_lacks_exactly_one_operation`）。`GraphicsOps` の操作が 26 個、局所の実装を持つ `compile_fail,E0046` の例が 15 本で、各例は全操作から異なる 1 操作だけを除いた集合であること、mesh shader の 4 操作それぞれに例があることを、ソースの文字列から確かめる |
 | `FixedGraphics` の呼び出し | `crates/core/tests/graphics_types.rs` の `graphics_ops_is_implementable_and_object_safe`（293〜299 行目） | `draw_mesh_tasks`・`draw_mesh_tasks_indirect`・`multi_draw_mesh_tasks_indirect`・`multi_draw_mesh_tasks_indirect_count` の呼び出しが固定で `Ok(())`。`graphics_types` は 4 本のまま |
 
 ```text

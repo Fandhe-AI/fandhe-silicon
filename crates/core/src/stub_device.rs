@@ -40,7 +40,7 @@ use crate::execution::{
 #[cfg(feature = "graphics")]
 use crate::graphics::{
     DepthConfig, DepthFormat, GraphicsOps, IndexFormat, PixelFormat, RenderEncoder, ScissorRect,
-    Viewport,
+    Viewport, check_debug_label,
 };
 use crate::memory::{
     BufferHandle, BufferUsage, MemoryOps, validate_allocation_size, validate_buffer_range,
@@ -1151,6 +1151,31 @@ impl GraphicsOps for StubGraphics {
         })
     }
 
+    fn insert_debug_marker(
+        &self,
+        encoder: &mut RenderEncoder,
+        label: &str,
+    ) -> Result<(), ContractError> {
+        self.check_encoder(encoder)?;
+        check_debug_label(label)?;
+        Ok(())
+    }
+
+    fn push_debug_group(
+        &self,
+        encoder: &mut RenderEncoder,
+        label: &str,
+    ) -> Result<(), ContractError> {
+        self.check_encoder(encoder)?;
+        check_debug_label(label)?;
+        encoder.__backend_push_group()
+    }
+
+    fn pop_debug_group(&self, encoder: &mut RenderEncoder) -> Result<(), ContractError> {
+        self.check_encoder(encoder)?;
+        encoder.__backend_pop_group()
+    }
+
     fn submit_render(
         &self,
         encoder: RenderEncoder,
@@ -2076,6 +2101,91 @@ mod tests {
         g.destroy_offscreen_target(target);
         let pipeline = PipelineHandle::__backend_new(1, 5);
         for (name, r) in call_state_ops(&g, &mut enc, &pipeline) {
+            assert!(is_invalid_argument(r), "{name}");
+        }
+    }
+
+    /// 3 つのデバッグ用の操作を同じ記録先で呼ぶ。
+    #[cfg(feature = "graphics")]
+    fn call_debug_ops(
+        g: &StubGraphics,
+        enc: &mut RenderEncoder,
+    ) -> Vec<(&'static str, Result<(), ContractError>)> {
+        vec![
+            ("insert_debug_marker", g.insert_debug_marker(enc, "m")),
+            ("push_debug_group", g.push_debug_group(enc, "g")),
+            ("pop_debug_group", g.pop_debug_group(enc)),
+        ]
+    }
+
+    #[cfg(feature = "graphics")]
+    #[test]
+    fn debug_ops_accept_live_encoder_and_count_groups() {
+        let g = StubGraphics::new(BackendKind::Vulkan, 5, Arc::new(AtomicU64::new(1)));
+        let target = g
+            .create_offscreen_target(1, 1, PixelFormat::Rgba8Unorm)
+            .expect("target");
+        let mut enc = g.create_render_encoder(&target);
+        assert!(g.insert_debug_marker(&mut enc, "").is_ok());
+        assert_eq!(enc.__backend_open_groups(), 0);
+        assert!(g.push_debug_group(&mut enc, "g").is_ok());
+        assert_eq!(enc.__backend_open_groups(), 1);
+        assert!(g.pop_debug_group(&mut enc).is_ok());
+        assert_eq!(enc.__backend_open_groups(), 0);
+    }
+
+    #[cfg(feature = "graphics")]
+    #[test]
+    fn debug_ops_reject_bad_label_and_unmatched_pop_without_changing_count() {
+        let g = StubGraphics::new(BackendKind::Vulkan, 5, Arc::new(AtomicU64::new(1)));
+        let target = g
+            .create_offscreen_target(1, 1, PixelFormat::Rgba8Unorm)
+            .expect("target");
+        let mut enc = g.create_render_encoder(&target);
+        assert!(is_invalid_argument(g.pop_debug_group(&mut enc)));
+        assert!(is_invalid_argument(g.push_debug_group(&mut enc, "a\0b")));
+        assert!(is_invalid_argument(g.insert_debug_marker(&mut enc, "a\0b")));
+        assert_eq!(enc.__backend_open_groups(), 0);
+        assert!(g.push_debug_group(&mut enc, "ok").is_ok());
+        assert!(is_invalid_argument(g.push_debug_group(&mut enc, "\0")));
+        assert_eq!(enc.__backend_open_groups(), 1);
+    }
+
+    #[cfg(feature = "graphics")]
+    #[test]
+    fn debug_ops_reject_encoder_carrying_a_rejection() {
+        let g = StubGraphics::new(BackendKind::Vulkan, 5, Arc::new(AtomicU64::new(1)));
+        let foreign = RenderTargetHandle::__backend_new(9, 1, 9);
+        let mut enc = g.create_render_encoder(&foreign);
+        for (name, r) in call_debug_ops(&g, &mut enc) {
+            assert!(matches!(r, Err(ContractError::DeviceMismatch)), "{name}");
+        }
+    }
+
+    #[cfg(feature = "graphics")]
+    #[test]
+    fn debug_ops_reject_encoder_of_another_device() {
+        let g = StubGraphics::new(BackendKind::Vulkan, 5, Arc::new(AtomicU64::new(1)));
+        let other = StubGraphics::new(BackendKind::Vulkan, 6, Arc::new(AtomicU64::new(1)));
+        let target = other
+            .create_offscreen_target(1, 1, PixelFormat::Rgba8Unorm)
+            .expect("target");
+        let mut enc = other.create_render_encoder(&target);
+        for (name, r) in call_debug_ops(&g, &mut enc) {
+            assert!(matches!(r, Err(ContractError::DeviceMismatch)), "{name}");
+        }
+    }
+
+    #[cfg(feature = "graphics")]
+    #[test]
+    fn debug_ops_reject_encoder_of_destroyed_target() {
+        let g = StubGraphics::new(BackendKind::Vulkan, 5, Arc::new(AtomicU64::new(1)));
+        let target = g
+            .create_offscreen_target(1, 1, PixelFormat::Rgba8Unorm)
+            .expect("target");
+        let mut enc = g.create_render_encoder(&target);
+        g.destroy_offscreen_target(target);
+        for (name, r) in call_debug_ops(&g, &mut enc) {
             assert!(is_invalid_argument(r), "{name}");
         }
     }
