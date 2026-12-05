@@ -19,6 +19,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | compute の受け付け | `accept_compute_request`（`crates/contract/src/backend_metal.rs`） | `git grep -n "fn accept_compute_request" -- crates/contract/src/backend_metal.rs` |
 | compute の生成 | `create_pipeline_with_requirements` の上書き | `git grep -n "fn create_pipeline_with_requirements" -- crates/contract/src/backend_metal.rs` |
 | dispatch の当て直し | `dispatch_ex`（`crates/contract/src/backend_metal.rs`） | `git grep -n "fn dispatch_ex" -- crates/contract/src/backend_metal.rs` |
+| 描画の生成 | `create_render_pipeline_with_requirements`・`create_render_pipeline_with_depth_and_requirements` の上書き（`graphics` の裏）と `new_render_pipeline_requiring` | `git grep -n "fn new_render_pipeline_requiring" -- crates/contract/src/backend_metal.rs` |
 
 ## 能力不足の模擬の device の要る試験（1/6）
 
@@ -79,6 +80,30 @@ device の要る試験（`requirement_dispatch_device_tests`。cfg は `test` �
 | `dispatch_and_dispatch_checked_reach_the_same_recheck` | 同じ 2 つを `dispatch`・`dispatch_checked` へ（2 回） | 前者は同じ不足で記録は不変、後者は `Ok` |
 | `dispatch_checks_the_record_operands_before_the_pipeline_requirements` | 不足するパイプラインに、開いていない記録先・0 の次元・配置に無い slot・宣言の無い束縛、ロストの後の各入力 | 引数の `InvalidArgument` が先、ロストでは `DeviceLost` が先。記録は不変 |
 
+## 描画のパイプラインの生成（4/6）
+
+2 つの口は、次の順で照らしてから `new_render_pipeline` を呼ぶ。
+
+| 順 | 照らすもの | 外れたときの値 |
+| -- | ---------- | -------------- |
+| 1 | ロスト | `DeviceLost` |
+| 2 | 宣言のまとめ（`merge_requirements`） | `InvalidArgument` |
+| 3 | 入力（`check_render_inputs`） | `InvalidArgument`・`ArtifactRejected` |
+| 4 | 能力（`check_requirements`。最初の不足 1 件） | `CapabilityInsufficient` |
+| 5 | 色・深度の形式の写しと Metal の API | 既存の `new_render_pipeline` のとおり |
+
+- 不足のときは描画の表の件数も次の番号も変わらない
+- 空の宣言は能力を問い合わせず、handle の要求の列は空
+- 既存の `create_render_pipeline`・`create_render_pipeline_with_depth` は宣言なしのまま
+
+module `requirement_render_device_tests`（cfg は `test`・`graphics`・`fault-injection`。各試験は `#[ignore]` 付き）。
+
+| 試験 | 入力 | 照らす値 |
+| ---- | ---- | -------- |
+| `a_render_pipeline_with_a_short_requirement_is_rejected` | `feature:VULKAN_EXTERNAL_MEMORY_FD` を `S1` で要る宣言を 2 つの口へ | `CapabilityInsufficient { required: S1, actual: Unsupported }`・表は不変 |
+| `a_render_pipeline_keeps_the_declared_requirements` | 空の宣言と、満たす機能の `S1` を 2 件重ねた宣言 | 空は空の列、後者はまとめた列と device の識別子を持ち、表が 2 件増え、深度つきの項目の深度は `Depth32Float` |
+| `the_render_input_checks_come_before_the_capability_check` | 重複した slot と不足の宣言・`S0` の宣言、ロストの後の同じ入力 | `InvalidArgument`・`merge_requirements` と同じ `InvalidArgument`・`DeviceLost`。表は不変 |
+
 ## 確かめ方
 
 ```bash
@@ -95,6 +120,12 @@ cargo test -p fandhe-silicon-contract --features backend-metal --lib compute_req
 
 ```bash
 cargo test -p fandhe-silicon-contract --features backend-metal,fault-injection --lib requirement_dispatch_device_tests
+```
+
+macOS では 3 件が `ignored` と数えられ、macOS 以外では 0 件になる。
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-metal,fault-injection,graphics --lib requirement_render_device_tests
 ```
 
 macOS では 3 件が `ignored` と数えられ、macOS 以外では 0 件になる。
