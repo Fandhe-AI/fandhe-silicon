@@ -47,3 +47,36 @@ cargo clippy -p fandhe-silicon-contract --all-targets --features backend-vulkan,
 cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics,fault-injection --test backend_vulkan_offscreen_checks
 cargo clippy -p fandhe-silicon-contract --all-targets --features backend-vulkan,graphics,fault-injection -- -D warnings
 ```
+
+## 完了の条件の確かめ（4/4）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-397。ポインタのみ）。
+
+時点のコミット: `a6aefd6d`。CI は `af112d93` の main の push の run。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| 1 | 試験の宣言の数 | `grep -c '#\[test\]'` と、`grep -c '^ *#\[ignore'`（字下げを許す行頭。`backend_vulkan_offscreen_checks.rs`。`fault-injection` の module の分を含む） | どちらも 3 |
+| 2 | 試験の名前 | `git grep -n` で 3 つの名前を 1 つずつ引く | 下の (2) の出力 |
+| 3 | 型検査 | `cargo clippy -p fandhe-silicon-contract --all-targets` に `-D warnings` を付け、`--features backend-vulkan,graphics`・`--features backend-vulkan,graphics,fault-injection`・`--all-features` の 3 組 | 3 組とも終了コード 0 |
+| 4 | 依存 0・unsafe 0 | 1/4〜3/4 のコミット（`bd6936d5`・`f09c5e76`・`560dfb71`）の `git show --stat`、`Cargo.lock`・`deps-approved.toml`・`crates/core`・`crates/contract/src` の差分、`make deps-check`、`cargo test -p fandhe-silicon-contract --test backend_vulkan_unsafe_count` | 触ったのは `crates/contract/Cargo.toml`・試験ファイル・この頁だけ。ほかの差分は空。`make deps-check` は終了コード 0。個数の試験は `1 passed; 0 failed` |
+| 5 | main の push の CI | `gh run view 47564350508 --json conclusion,headSha,jobs`（headSha は `560dfb71` を祖先に持つ） | run は `success`、headSha `af112d937c4db3acbfbdb6d601b72847084866ee`。`make verify (fmt + clippy + test)`・`make verify + build-profiles (macos-latest)`・`make deny (cargo-deny)` が `success` |
+
+(2) の出力（`git grep -n "fn zero_and_over_limit_sizes_are_invalid_argument_through_the_public_device\|fn a_simulated_allocation_failure_leaves_the_device_creating_targets\|fn a_target_at_the_size_limit_is_created_or_reports_its_exact_cause" -- crates/contract/tests/backend_vulkan_offscreen_checks.rs`）。
+
+```text
+crates/contract/tests/backend_vulkan_offscreen_checks.rs:60:fn zero_and_over_limit_sizes_are_invalid_argument_through_the_public_device() {
+crates/contract/tests/backend_vulkan_offscreen_checks.rs:111:    fn a_simulated_allocation_failure_leaves_the_device_creating_targets() {
+crates/contract/tests/backend_vulkan_offscreen_checks.rs:172:fn a_target_at_the_size_limit_is_created_or_reports_its_exact_cause() {
+```
+
+(5) の出力（`make verify` のログの `--all-features` の部分）。device の要る試験は `--ignored` を付けずに流した結果で、3 本とも `ignored`。
+
+```text
+running 3 tests
+test a_target_at_the_size_limit_is_created_or_reports_its_exact_cause ... ignored, requires a Vulkan device
+test simulated_allocation_failure::a_simulated_allocation_failure_leaves_the_device_creating_targets ... ignored, requires a Vulkan device
+test zero_and_over_limit_sizes_are_invalid_argument_through_the_public_device ... ignored, requires a Vulkan device
+
+test result: ok. 0 passed; 0 failed; 3 ignored; 0 measured; 0 filtered out; finished in 0.00s
+```
