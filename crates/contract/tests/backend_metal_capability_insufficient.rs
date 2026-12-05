@@ -125,7 +125,7 @@ fn atomic_shortage_error() -> ContractError {
 }
 
 // DEV-215
-/// device の問合せが `S2` を返す機能を `Unsupported` に差し替えると、その機能の問合せは `Unsupported` になり、
+/// device の機能の問合せを `Unsupported` に差し替えると、その機能の問合せは `Unsupported` になり、
 /// mesh shader の機能の `query_ex` は device の値のまま。
 /// パイプラインの生成は内側を呼ばずに機能・要る段階・実際の段階を載せた `CapabilityInsufficient` を返す。
 /// 差し込みの無い筋書きでは、同じ device の同じ生成が通る。
@@ -135,10 +135,8 @@ fn a_simulated_shortage_names_the_feature_and_both_levels_over_the_metal_device(
     within(|| {
         let device = new_device();
         let device = device.as_ref();
-        assert_eq!(
-            device.query(FEATURE_SHADER_FLOAT32_ATOMIC),
-            CapabilityLevel::S2
-        );
+        // 実機の元の値は固定しない（Apple の family が低い device では `S2` でない）。差し替えの前後で同じ値に戻ることだけを照らす。
+        let original = device.query(FEATURE_SHADER_FLOAT32_ATOMIC);
         let mesh = device.query_ex(FEATURE_EXPERIMENTAL_MESH_SHADER);
 
         let pass = FaultInjecting::new(Real(device), FaultScript::PassThrough);
@@ -158,10 +156,7 @@ fn a_simulated_shortage_names_the_feature_and_both_levels_over_the_metal_device(
             }
         );
         assert_eq!(shortage.query_ex(FEATURE_EXPERIMENTAL_MESH_SHADER), mesh);
-        assert_eq!(
-            device.query(FEATURE_SHADER_FLOAT32_ATOMIC),
-            CapabilityLevel::S2
-        );
+        assert_eq!(device.query(FEATURE_SHADER_FLOAT32_ATOMIC), original);
 
         let mut inner_calls = 0;
         let created = shortage.create_pipeline_with(|d| {
