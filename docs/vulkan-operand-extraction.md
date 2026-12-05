@@ -1,13 +1,14 @@
-# Vulkan の成果物からオペランドの宣言を取り出す道具（TASK-98）の所在と現状の事実
+# Vulkan の成果物からオペランドの宣言を取り出す道具（TASK-98・TASK-513）の所在と現状の事実
 
 SPIR-V のモジュールから storage buffer の宣言を取り出す検証用の道具について、本リポのコードと公開テストから説明できる振る舞いを記録する。
-記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-98。ポインタのみ）。spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）。
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-98・TASK-513。ポインタのみ）。spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）。
 
 ## 置き場と有効になる条件
 
 - 実装: `crates/contract/src/backend_vulkan/spirv_operands.rs`。`crates/contract/src/backend_vulkan.rs` の `#[cfg(feature = "test-support")] pub mod spirv_operands;` で公開する
 - 有効になる条件: feature `backend-vulkan` と `test-support` の両方が有効で、wasm32 でないこと。`test-support` なしのビルドには入らない
 - 統合テスト: `crates/contract/tests/backend_vulkan_spirv_operands.rs`。`crates/contract/Cargo.toml` の `[[test]]` で `required-features = ["backend-vulkan", "test-support"]`
+- 統合テスト（binding ごとの関数）: `crates/contract/tests/backend_vulkan_spirv_bindings.rs`。同じ `required-features`
 - `unsafe`: 使わない（`#![forbid(unsafe_code)]`）。`crates/contract/tests/backend_vulkan_unsafe_count.rs` の期待値の表に個数 0 の行がある（[unsafe-policy](unsafe-policy.md)）
 
 ## 公開面
@@ -15,6 +16,8 @@ SPIR-V のモジュールから storage buffer の宣言を取り出す検証用
 | 名前 | 内容 |
 | ---- | ---- |
 | `extract_storage_buffer_operands(&[u32]) -> Result<Vec<ExtractedOperand>, SpirvExtractError>` | 語の列を借用で受け、storage buffer の宣言を（set, binding）の昇順で返す |
+| `extract_storage_buffer_bindings(&[u32]) -> Result<Vec<BindingOperand>, SpirvExtractError>` | 語の列を借用で受け、宣言を（set, binding）ごとに（set, binding）の昇順で返す。要素が Bool・vector / matrix・struct の変数は `Unknown` で返す |
+| `BindingOperand` | `Known(ExtractedOperand)` / `Unknown { set, binding, shape }`（`non_exhaustive`）。`key()` が（set, binding）を返す |
 | `ExtractedOperand` | `set`・`binding`・`element`（`ScalarKind`）・`element_bytes`・`array_stride`（`Option<u32>`）・`byte_length`（`ByteLength`）。フィールドは `pub` で、`Debug`・`Clone`・`PartialEq`・`Eq` を持つ |
 | `ScalarKind` | `Float { bits }` / `Int { bits, signed }`（`non_exhaustive`） |
 | `ByteLength` | `Fixed(u64)`（固定長の配列）/ `Unsized`（runtime array。0 や推測で埋めない）（`non_exhaustive`） |
@@ -55,9 +58,18 @@ SPIR-V のモジュールから storage buffer の宣言を取り出す検証用
 | `StorageClassMismatch`・`MissingDecoration` | pointer と変数の storage class の食い違い、set か binding の欠落 |
 | `DuplicateDefinition`・`DuplicateBinding` | 定義・装飾の重複、（set, binding）の重複 |
 
+## binding ごとの不明を返す関数
+
+- `extract_storage_buffer_bindings` は、set・binding の装飾を解決した後で要素が Bool・vector / matrix・struct の変数を、`BindingOperand::Unknown { set, binding, shape }` として結果に入れる。モジュール全体は失敗させない
+- `shape` は `Bool`・`VectorOrMatrix`・`StructElement` のどれか
+- 上の 3 つ以外の対象外の形と不正な入力は、`extract_storage_buffer_operands` と同じくモジュール全体の `Err`。失敗の順も同じ（宣言の順で最初の失敗）
+- （set, binding）の重複は、`Known` と `Unknown` をまたいでも `DuplicateBinding`
+- runtime array は `Unsized`。push constant は含めない
+- `extract_storage_buffer_operands` の署名と振る舞いは変わらず、`Unknown` の形があれば従来どおり `Unsupported` で失敗する
+
 ## 振る舞いとテストの対応
 
-テストは `crates/contract/tests/backend_vulkan_spirv_operands.rs` の関数。`unsafe` の行だけ別ファイル。
+テストは `crates/contract/tests/backend_vulkan_spirv_operands.rs` の関数。binding ごとの関数の行と、個数の行は別ファイル。
 
 | 振る舞い | テスト |
 | -------- | ------ |
@@ -82,6 +94,12 @@ SPIR-V のモジュールから storage buffer の宣言を取り出す検証用
 | `UnsupportedShape` の各種別を返す（`non_exhaustive` のため網羅は機械で確かめられず、手で保つ） | `unsupported_element_shapes_are_reported`、`unsupported_block_shapes_are_reported`、`unsupported_other_types_are_reported`、`unsupported_legacy_buffer_block_is_reported`、`unsupported_length_and_stride_shapes_are_reported`、`decoration_groups_are_rejected_with_the_group_id` |
 | 対象でない storage class の変数（push constant を含む）と `Uniform` + `Block` はエラーにせず外れる | `non_storage_buffer_variables_are_skipped` |
 | エラーが `std::error::Error` で、表示が空でない ASCII の 1 行 | `errors_are_std_errors_with_ascii_display` |
+| binding ごとの関数: 対応済みのモジュールで既存の関数の結果を `Known` に包んだものと一致する | `bindings_of_a_supported_module_equal_the_old_function_as_known`（`backend_vulkan_spirv_bindings.rs`） |
+| binding ごとの関数: 3 つの形が binding ごとに `Unknown` になり、既存の関数は従来どおり失敗する | `unsupported_bool_vector_matrix_and_struct_elements_become_unknown_per_binding`（同上） |
+| binding ごとの関数: ほかの対象外の形と不正な入力は既存の関数と同じ `Err`、失敗の順も同じ | `other_unsupported_shapes_and_malformed_input_still_fail_the_whole_module`（同上） |
+| binding ごとの関数: runtime array は `Unsized`、`Known` と `Unknown` をまたぐ重複は `DuplicateBinding` | `a_runtime_array_stays_unsized_and_a_duplicate_binding_is_rejected`（同上） |
+| binding ごとの関数: 全部の接頭辞と 1 語の差し替えで panic せず、既存の関数と整合する | `every_prefix_of_a_module_is_classified_without_panic`（同上） |
+| 既存の関数の署名と振る舞いが変わらない | `the_old_function_keeps_its_signature_and_behavior`（同上） |
 | 道具のファイルの `unsafe` の個数が 0 | `backend_vulkan_unsafe_count_matches_expected`（`crates/contract/tests/backend_vulkan_unsafe_count.rs`） |
 
 公開テストの入力は、テストコードの中で手組みした SPIR-V の語の列だけで、バイナリのファイル・外部の道具・GPU の実機には依らない。
@@ -94,6 +112,7 @@ worktree のルートで実行する。
 - `make verify`: `--all-features` で fmt・clippy・test を流す（統合テストを含む）
 - `cargo test --locked -p fandhe-silicon-contract --features backend-vulkan,test-support`: 道具の単体テスト・統合テスト・`unsafe` の個数テスト
 - `cargo test --locked -p fandhe-silicon-contract --features backend-vulkan,test-support --test backend_vulkan_spirv_operands`: 統合テストだけ
+- `cargo test --locked -p fandhe-silicon-contract --features backend-vulkan,test-support --test backend_vulkan_spirv_bindings`: binding ごとの関数の統合テストだけ
 - `make build-profiles`: feature の組ごとのビルド。`backend-vulkan` だけの組・wasm32 の組では道具はコンパイル対象外
 - `make check`: editorconfig-checker と shellcheck
 
