@@ -444,10 +444,11 @@ fn check_constant_total(lens: impl IntoIterator<Item = usize>) -> Result<(), Con
             .checked_add(len)
             .ok_or_else(|| ContractError::InvalidArgument("constants total overflows".into()))?;
     }
-    if total > max_constant_total_bytes() {
-        return Err(ContractError::InvalidArgument(
-            "constants total exceeds the maximum length".into(),
-        ));
+    let max = max_constant_total_bytes();
+    if total > max {
+        return Err(ContractError::InvalidArgument(format!(
+            "constants total {total} bytes exceeds the limit of {max} bytes"
+        )));
     }
     Ok(())
 }
@@ -16448,8 +16449,9 @@ mod imp {
         }
 
         // BIND-9
-        /// 1 件ずつは上限以下（2048・2048・1 バイト）で合計が 4096 を超える定数を渡す `dispatch_ex` は
-        /// `constants total exceeds the maximum length` で拒み、記録先の記録を変えない。直した入力は同じ記録先に記録できる。
+        /// 1 件ずつは上限以下（2048・2048・1 バイト）で合計が上限を超える定数を渡す `dispatch_ex` は
+        /// 合計と上限の数を含む文（`constants total {合計} bytes exceeds the limit of {上限} bytes`）で拒み、
+        /// 記録先の記録を変えない。直した入力は同じ記録先に記録できる。
         #[test]
         #[ignore = "touches the Metal device; run only in a dedicated device session"]
         fn constants_whose_total_exceeds_the_limit_are_rejected_without_recording() {
@@ -16472,7 +16474,11 @@ mod imp {
                     [1, 1, 1],
                     &[],
                 ),
-                "constants total exceeds the maximum length",
+                &format!(
+                    "constants total {} bytes exceeds the limit of {} bytes",
+                    2048 + 2048 + 1,
+                    super::super::max_constant_total_bytes()
+                ),
             );
             assert_eq!(records_of(&d, &e), 0);
             let (a, b, c) = (
@@ -22233,7 +22239,13 @@ mod constant_total_tests {
         }
     }
 
-    const TOTAL_OVER: &str = "constants total exceeds the maximum length";
+    /// 合計の超過の文。合計と上限の数は引数と `max_constant_total_bytes` から組み立てる。
+    fn total_over(total: usize) -> String {
+        format!(
+            "constants total {total} bytes exceeds the limit of {} bytes",
+            max_constant_total_bytes()
+        )
+    }
 
     /// 上限は 4096 で、純粋な関数が返す。
     #[test]
@@ -22253,7 +22265,7 @@ mod constant_total_tests {
             assert_eq!(check(0, &consts(lens)), Ok(()), "{lens:?}");
         }
         for lens in [&[2048, 2049][..], &[4096, 1], &[1, 1, 4095], &[2049, 2048]] {
-            assert_invalid(check(0, &consts(lens)), TOTAL_OVER);
+            assert_invalid(check(0, &consts(lens)), &total_over(lens.iter().sum()));
         }
     }
 
@@ -22278,7 +22290,7 @@ mod constant_total_tests {
             check_constant_total([usize::MAX / 2 + 1, usize::MAX / 2 + 1]),
             "constants total overflows",
         );
-        assert_invalid(check_constant_total([usize::MAX]), TOTAL_OVER);
+        assert_invalid(check_constant_total([usize::MAX]), &total_over(usize::MAX));
         assert_eq!(check_constant_total([4096]), Ok(()));
         assert_eq!(check_constant_total(std::iter::empty()), Ok(()));
     }
