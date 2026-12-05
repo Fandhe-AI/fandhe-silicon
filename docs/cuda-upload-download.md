@@ -235,6 +235,33 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
       6 test backend_cuda::tests::readback_marks_report_only_marked_ids ... ok
 ```
 
+## 今の値の補い（base e301ebdd）
+
+記録時点の節は書き換えない。以下は base `e301ebdd` に対するこの変更の後の、`upload`・`download_blocking`・`download_async` の待ちの今の値。対象は `crates/contract/src/backend_cuda.rs` の `transfer_flow`（流れ）・`CudaDevice::confirm_transfer`（待ち直し）・`finish_read`（読み戻しの書き込み先）。
+
+| 場合 | 前の値 → 今の値 | 照らす試験（device に触らない） |
+| ---- | --------------- | ------------------------------- |
+| 転送を積めて、その後の同期が成功する | 同期 1 回で `Ok` → 同じ | `transfer_flow_does_not_confirm_when_the_transfer_and_its_wait_succeed` |
+| 転送を積む呼び出しか同期が `Err` を返す、または panic する | そのまま戻る → 残っている前の失敗の記録を取り出してから stream をもう 1 度同期し、最初の失敗を返す | `transfer_flow_confirms_once_after_any_failure_and_keeps_the_first_result`・`confirmed_after_record_takes_the_record_before_the_wait` |
+| 読み戻しの自前の書き込み先 | 積む呼び出しの `Err` では落とし、同期の `Err` と panic では落とさずに手放す → 待ち直しで終わりを確かめられたら落とし、確かめられなければ手放す | `finish_read_drops_the_destination_only_when_the_transfer_is_settled` |
+| `upload` の待ち直しも失敗または panic する | 待ち直しは無い → 最初の失敗を返す。転送が終わったことを確かめられないので、戻った後も写しが続いていて、渡した `bytes` が読まれている可能性がある | `transfer_flow_confirms_once_after_any_failure_and_keeps_the_first_result` |
+
+返す値は、どの場合も前と同じ。待ち直しの成功で `Ok` にしない。
+
+device の要る試験は `transfer_confirm_device_tests` の 5 本で、`#[ignore = "requires a CUDA device"]`。
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `a_failed_upload_is_confirmed_and_returns_the_first_failure` | 呼ぶ前から残っている記録・積む呼び出しの結果・転送の後に残った記録の 3 通りの失敗で、`upload` が待ち直して最初の失敗を返す。積まれた転送の値は読み戻せて、次の `upload` が通る |
+| `a_failed_read_back_is_confirmed_and_returns_the_first_failure` | 同じ 3 通りの失敗で、読み戻しが待ち直して最初の失敗を返し、次の読み戻しが通る |
+| `a_sticky_first_failure_is_confirmed_and_loses_the_device` | 最初の失敗が sticky error なら、待ち直してから、移した後の世代の `DeviceLost` を返す |
+| `a_failed_second_wait_keeps_the_first_failure` | 待ち直しも失敗したら最初の失敗を返す。待ち直しの失敗が sticky error のときだけロストへ移る |
+| `a_failed_transfer_returns_only_after_the_stream_has_drained`（feature `fault-injection`） | 門で止めた投入の後の `upload`・読み戻しが失敗で戻った時点で、その投入まで終わっている |
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-cuda,fault-injection,native-blocking-wait,test-support --lib backend_cuda::transfer_confirm_device_tests
+```
+
 ## 段
 
 | 段 | 内容 | Issue |
