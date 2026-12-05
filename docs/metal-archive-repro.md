@@ -108,6 +108,40 @@ device の要る試験の追加（`#[ignore]`）:
 
 追加の行: `repro concurrent op=<演算> total=<件数> byte_differing=<件数> output_differing=<件数>`。
 
+## 差の位置の行とスレッド並列の試験（4/6）
+
+並行の試験は、基準とバイト列が違う archive ごとに、最初に違う位置・違うバイトの数・長さの行を出す（既存の判定は変えない）。
+行は違う archive 1 件につき 1 行で、直列の 2 件目が違うときは `round=serial` の欄で出す。パス・PID・環境変数の中身は含めない。
+
+スレッド並列の試験は、1 つのプロセスの中で 4 スレッドが、それぞれ自分の device と一時ディレクトリで archive を書く。
+演算ごとに、別プロセスの直列 2 件（1 件目が基準）と、4 スレッド同時 5 ラウンドの計 22 件を書かせる。
+各スレッドは準備（一時ディレクトリとパス）を終えてから `Barrier` で揃い、揃ってから device を作って書き出す。
+準備が失敗しても panic しても揃えの待ちには着くので、ほかのスレッドは止まり続けない。幅が 4 を超えるとスレッドは起こさない。
+判定は並行の試験と同じで、親の 1 つの device で各 archive から `fail_on_archive_miss=true` でパイプラインを作って全ケースを流し、
+出力が基準と違う件数が 0 であることを `assert` する。バイト列の違いは数えるだけで失敗にしない。
+
+device に触らない試験の追加:
+
+| 試験 | 照らす値 |
+| ---- | -------- |
+| `the_diff_line_has_a_fixed_shape` | 位置あり・`none`・直列の 3 通りの行の書式 |
+| `the_slot_follows_the_order_the_archives_are_written` | 書き出した順の番号と直列・ラウンド・子の対応 |
+| `the_threaded_line_has_a_fixed_shape` | 行の書式 |
+| `a_threaded_round_wider_than_four_starts_no_thread` | 5 つで `TooWide`、準備は 1 回も呼ばれない |
+| `a_threaded_round_of_four_releases_the_threads_together` | 全員の準備が終わってから本体が始まり、結果が番号順 |
+| `a_failed_or_panicking_preparation_does_not_hang_the_round` | 準備の失敗・panic で `Prepare` が返り、ラウンドが止まらない |
+
+device の要る試験の追加（`#[ignore]`）:
+
+| 試験 | 照らす値 |
+| ---- | -------- |
+| `threaded_archives_match_the_serial_baseline_in_their_outputs` | 上の流れ。演算ごとに出力の違う件数が 0 |
+
+追加の行:
+
+- `repro diff op=<演算> round=<番号|serial> child=<番号> len=<長さ> base_len=<基準の長さ> first_diff_at=<位置|none> diff_bytes=<件数>`
+- `repro threaded op=<演算> total=<件数> byte_differing=<件数> output_differing=<件数>`
+
 ## 確かめ方
 
 ```sh
