@@ -203,6 +203,21 @@ impl ArtifactHooks for DummyHooks {
             reason: "dummy".to_string(),
         })
     }
+
+    fn create_pipeline_checked_from_archive_path(
+        &self,
+        _: &str,
+        _: &str,
+        _: MslMathMode,
+        _: &Path,
+        _: bool,
+        declared: &[OperandSpec<'_>],
+    ) -> Result<PipelineHandle, ContractError> {
+        Ok(PipelineHandle::__backend_new(
+            100 + declared.len() as u64,
+            1,
+        ))
+    }
 }
 
 /// 口を持つかを選べるダミーの device。
@@ -361,4 +376,48 @@ fn overriding_device_can_still_report_none() {
         ownership: DeviceOwnership::ProductIndependent,
     };
     assert!(device.artifact_hooks().is_none());
+}
+
+// ART-31・ART-32
+#[test]
+fn the_declared_archive_hook_returns_dummy_values() {
+    let device: Box<dyn Device> = Box::new(DummyDevice {
+        hooks: Some(DummyHooks),
+        ownership: DeviceOwnership::ProductIndependent,
+    });
+    let hooks = device.artifact_hooks().expect("hooks");
+    let path = Path::new("/nonexistent/artifact.bin");
+    let spec = |slot| OperandSpec {
+        slot,
+        dtype: DType::U32,
+        shape: &[4],
+        stride: &[1],
+        alignment: 4,
+    };
+
+    let two = [spec(0), spec(1)];
+    let pipeline = hooks
+        .create_pipeline_checked_from_archive_path(
+            "src",
+            "main0",
+            MslMathMode::Safe,
+            path,
+            true,
+            &two,
+        )
+        .expect("pipeline");
+    assert_eq!(pipeline.__backend_id(), 102);
+    assert_eq!(pipeline.__backend_device_id(), 1);
+
+    let none = hooks
+        .create_pipeline_checked_from_archive_path(
+            "src",
+            "main0",
+            MslMathMode::Safe,
+            path,
+            true,
+            &[],
+        )
+        .expect("pipeline");
+    assert_eq!(none.__backend_id(), 100);
 }
