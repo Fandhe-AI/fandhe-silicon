@@ -255,3 +255,11 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 | `pending_release_tests` の試験の数 | 7 → 13 | `cargo test -p fandhe-silicon-contract --features backend-metal --lib backend_metal::pending_release_tests` |
 | `backend_metal_no_recording.rs` の試験の数 | 11 → 12 | `grep -c '^#\[test\]' crates/contract/tests/backend_metal_no_recording.rs` |
 | 行頭の `#[ignore` の件数（`crates/contract/src/backend_metal.rs`） | 154 → 160 | `grep -cE '^\s*#\[ignore' crates/contract/src/backend_metal.rs` |
+
+## 今の値の補い（base e75dc932）
+
+記録時点の表と既存の節は書き換えない。以下は base `e75dc932` に対するこの変更の後の今の値（実行環境は GPU なしの Linux）。
+
+| 表の行 | 前の値 → 今の値 | 測ったコマンド |
+| ------ | --------------- | -------------- |
+| 行頭の `#[ignore` の件数（`crates/contract/src/backend_metal.rs`） | 178 → 179（足したのは 8×8×8 の GEMM の投入と CPU の参照との比べの 1 本。所在は [metal-compile-options](metal-compile-options.md)） | `grep -cE '^\s*#\[ignore' crates/contract/src/backend_metal.rs` |

@@ -171,6 +171,8 @@ const fn tile(bm: u32, bn: u32, bk: u32, wm: u32, wn: u32, staged: bool) -> Tile
 }
 
 /// 行ごとの起動の値。`G6` の腕の表と同じ値を、この crate の試験の側に書き直したもの。
+///
+/// `measure/crates/metal-gemm-arm/src/launch.rs` の `G6` の値の写しである。そちらを変えるときはこの表も直す。
 fn row_spec(row: GemmGateRow) -> RowSpec {
     match row {
         GemmGateRow::Sq512 => RowSpec {
