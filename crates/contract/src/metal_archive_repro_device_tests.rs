@@ -11,8 +11,10 @@
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Read};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::Barrier;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -474,6 +476,98 @@ fn concurrent_line(op: Op, total: usize, byte_differing: usize, output_differing
     )
 }
 
+/// 並行の試験の 22 件のうちの 1 件の位置。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ArchiveSlot {
+    /// 直列に書いた `index` 件目。
+    Serial(usize),
+    /// `round` 回目のラウンドの `child` 番目の子。
+    Round { round: usize, child: usize },
+}
+
+/// 書き出した順の番号 `index`（0 と 1 は直列、以降はラウンドの順）から位置を求める。
+fn slot_of(index: usize) -> ArchiveSlot {
+    if index < SERIAL_RUNS {
+        ArchiveSlot::Serial(index)
+    } else {
+        let n = index - SERIAL_RUNS;
+        ArchiveSlot::Round {
+            round: n / WIDTH,
+            child: n % WIDTH,
+        }
+    }
+}
+
+/// 基準と違う archive 1 件の、最初に違うバイトの位置・違うバイトの数・長さの行。
+fn diff_line(op: Op, slot: ArchiveSlot, diff: &ByteDiff) -> String {
+    let at = diff
+        .first_diff_at
+        .map_or_else(|| "none".to_string(), |n| n.to_string());
+    let place = match slot {
+        ArchiveSlot::Serial(i) => format!("round=serial child={i}"),
+        ArchiveSlot::Round { round, child } => format!("round={round} child={child}"),
+    };
+    format!(
+        "repro diff op={} {place} len={} base_len={} first_diff_at={at} diff_bytes={}",
+        op.name(),
+        diff.len,
+        diff.base_len,
+        diff.diff_bytes
+    )
+}
+
+fn threaded_line(op: Op, total: usize, byte_differing: usize, output_differing: usize) -> String {
+    format!(
+        "repro threaded op={} total={total} byte_differing={byte_differing} output_differing={output_differing}",
+        op.name()
+    )
+}
+
+/// スレッドのラウンドの失敗。
+#[derive(Debug, PartialEq, Eq)]
+enum ThreadRoundError {
+    /// 幅が `WIDTH` を超える。スレッドは起こしていない。
+    TooWide,
+    /// `i` 番目の準備が失敗した（panic を含む）。
+    Prepare(usize),
+    /// `i` 番目の本体が panic した。
+    Panicked(usize),
+}
+
+/// `width` 本のスレッドが自分で `prepare` を終え、全員が揃ってから `work` を同時に始める。結果はスレッドの番号順。
+/// 準備が失敗・panic しても揃えの待ちには必ず着くので、ほかのスレッドは止まり続けない。
+fn run_threaded_round<P: Send, T: Send, E>(
+    width: usize,
+    prepare: impl Fn(usize) -> Result<P, E> + Sync,
+    work: impl Fn(usize, P) -> T + Sync,
+) -> Result<Vec<T>, ThreadRoundError> {
+    if width > WIDTH {
+        return Err(ThreadRoundError::TooWide);
+    }
+    let barrier = Barrier::new(width);
+    let results: Vec<Result<T, ThreadRoundError>> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..width)
+            .map(|i| {
+                let (barrier, prepare, work) = (&barrier, &prepare, &work);
+                scope.spawn(move || {
+                    let prepared = catch_unwind(AssertUnwindSafe(|| prepare(i)));
+                    barrier.wait();
+                    match prepared {
+                        Ok(Ok(p)) => Ok(work(i, p)),
+                        _ => Err(ThreadRoundError::Prepare(i)),
+                    }
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .enumerate()
+            .map(|(i, h)| h.join().unwrap_or(Err(ThreadRoundError::Panicked(i))))
+            .collect()
+    });
+    results.into_iter().collect()
+}
+
 /// 演算 `op` のカーネルで流すケース（`CaseId::ALL` の順）。入力と流し方を作れなければ panic（試験専用）。
 fn cases_of(op: Op) -> Vec<CaseId> {
     CaseId::ALL
@@ -548,8 +642,13 @@ fn run_gated_round(
 mod pure_tests {
     use std::ffi::OsStr;
     use std::panic::{AssertUnwindSafe, catch_unwind};
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
 
+    use super::{
+        ArchiveSlot, ByteDiff, ThreadRoundError, diff_line, run_threaded_round, slot_of,
+        threaded_line,
+    };
     use super::{
         CHILD_LIMIT, CHILD_TEST_NAME, CheckError, ChildGuard, ChildLine, GATE_INTERVAL, GATE_LIMIT,
         GateError, Mode, OPS, OUT_ENV, Op, ROLE_ENV, RoleError, RoundError, SERIAL_RUNS,
@@ -1011,6 +1110,106 @@ mod pure_tests {
     }
 
     #[test]
+    fn the_diff_line_has_a_fixed_shape() {
+        let at = ByteDiff {
+            first_diff_at: Some(17),
+            diff_bytes: 4,
+            len: 100,
+            base_len: 98,
+        };
+        let same = ByteDiff {
+            first_diff_at: None,
+            diff_bytes: 0,
+            len: 100,
+            base_len: 100,
+        };
+        assert_eq!(
+            diff_line(Op::Gemm, ArchiveSlot::Round { round: 2, child: 3 }, &at),
+            "repro diff op=gemm round=2 child=3 len=100 base_len=98 first_diff_at=17 diff_bytes=4"
+        );
+        assert_eq!(
+            diff_line(Op::Relu, ArchiveSlot::Round { round: 0, child: 0 }, &same),
+            "repro diff op=relu round=0 child=0 len=100 base_len=100 first_diff_at=none diff_bytes=0"
+        );
+        assert_eq!(
+            diff_line(Op::Topk, ArchiveSlot::Serial(1), &at),
+            "repro diff op=topk round=serial child=1 len=100 base_len=98 first_diff_at=17 diff_bytes=4"
+        );
+    }
+
+    #[test]
+    fn the_slot_follows_the_order_the_archives_are_written() {
+        assert_eq!(slot_of(0), ArchiveSlot::Serial(0));
+        assert_eq!(slot_of(1), ArchiveSlot::Serial(1));
+        assert_eq!(slot_of(2), ArchiveSlot::Round { round: 0, child: 0 });
+        assert_eq!(slot_of(5), ArchiveSlot::Round { round: 0, child: 3 });
+        assert_eq!(slot_of(6), ArchiveSlot::Round { round: 1, child: 0 });
+        assert_eq!(
+            slot_of(CONCURRENT_TOTAL - 1),
+            ArchiveSlot::Round {
+                round: ROUNDS - 1,
+                child: WIDTH - 1
+            }
+        );
+    }
+
+    #[test]
+    fn the_threaded_line_has_a_fixed_shape() {
+        assert_eq!(
+            threaded_line(Op::Relu, 22, 3, 0),
+            "repro threaded op=relu total=22 byte_differing=3 output_differing=0"
+        );
+    }
+
+    #[test]
+    fn a_threaded_round_wider_than_four_starts_no_thread() {
+        let prepared = AtomicUsize::new(0);
+        let result = run_threaded_round(
+            WIDTH + 1,
+            |_| {
+                prepared.fetch_add(1, Ordering::SeqCst);
+                Ok::<(), ()>(())
+            },
+            |_, ()| (),
+        );
+        assert_eq!(result, Err(ThreadRoundError::TooWide));
+        assert_eq!(prepared.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn a_threaded_round_of_four_releases_the_threads_together() {
+        let prepared = AtomicUsize::new(0);
+        let result = run_threaded_round(
+            WIDTH,
+            |i| {
+                prepared.fetch_add(1, Ordering::SeqCst);
+                Ok::<usize, ()>(i)
+            },
+            |i, p| (i, p, prepared.load(Ordering::SeqCst)),
+        )
+        .expect("round");
+        let expected: Vec<(usize, usize, usize)> = (0..WIDTH).map(|i| (i, i, WIDTH)).collect();
+        assert_eq!(result, expected);
+    }
+
+    #[test]
+    fn a_failed_or_panicking_preparation_does_not_hang_the_round() {
+        let started = Instant::now();
+        let failed = run_threaded_round(WIDTH, |i| if i == 2 { Err(()) } else { Ok(i) }, |_, p| p);
+        assert_eq!(failed, Err(ThreadRoundError::Prepare(2)));
+        let panicked = run_threaded_round(
+            WIDTH,
+            |i| {
+                assert_ne!(i, 1, "preparation panics");
+                Ok::<usize, ()>(i)
+            },
+            |_, p| p,
+        );
+        assert_eq!(panicked, Err(ThreadRoundError::Prepare(1)));
+        assert!(started.elapsed() < Duration::from_secs(20));
+    }
+
+    #[test]
     fn the_gated_dummy_is_listed_exactly_once() {
         assert_eq!(listed_count(GATED_DUMMY_TEST_NAME), 1);
     }
@@ -1090,6 +1289,7 @@ mod device {
         wait_for_gate,
     };
     use super::{CONCURRENT_TOTAL, ROUNDS, cases_of, concurrent_line, run_gated_round};
+    use super::{ChildLine, byte_diff, diff_line, run_threaded_round, slot_of, threaded_line};
     use crate::backend_metal::MetalDeviceProvider;
     use crate::metal_options_parity_device_tests::{
         Plan, f32_from_ne_bytes, f32_ne_bytes, output_bytes, plan, u32_from_ne_bytes,
@@ -1483,6 +1683,12 @@ mod device {
                 .iter()
                 .filter(|(_, w)| w.bytes != base_bytes)
                 .count();
+            for (index, (_, w)) in archives.iter().enumerate().skip(1) {
+                let diff = byte_diff(&base_bytes, &w.bytes);
+                if diff.first_diff_at.is_some() {
+                    println!("{}", diff_line(op, slot_of(index), &diff));
+                }
+            }
             let base_outputs = outputs_from_archive(device.as_ref(), op, &archives[0].1.path);
             let names = cases_of(op);
             let mut output_differing = 0;
@@ -1497,6 +1703,110 @@ mod device {
             println!(
                 "{}",
                 concurrent_line(op, archives.len(), byte_differing, output_differing)
+            );
+            failures.push((op, output_differing, first_bad));
+        }
+        for (op, differing, first_bad) in failures {
+            assert_eq!(
+                differing,
+                0,
+                "outputs differ from the baseline: op={} first={first_bad:?}",
+                op.name()
+            );
+        }
+    }
+
+    /// 1 つのスレッドの準備。一時ディレクトリと出力のパスを作る（device は持ち運べないので本体で作る）。
+    fn prepare_thread(role: &str, i: usize) -> Result<(ScratchDir, PathBuf), ()> {
+        let dir = ScratchDir::new(&format!("{role}-t{i}")).map_err(|_| ())?;
+        let out = dir.path().join(format!("{role}.archive"));
+        Ok((dir, out))
+    }
+
+    /// 1 つのスレッドで自分の device を作って 1 件を書き、行とファイルの両方を照らして `Written` を作る。
+    fn write_in_thread(op: Op, prepared: (ScratchDir, PathBuf)) -> Written {
+        let (dir, out) = prepared;
+        let device = open_device();
+        let hooks = device.artifact_hooks().unwrap_or_else(|| fail("hooks"));
+        let kernel = op.kernel();
+        let written = hooks
+            .compile_and_write_binary_archive(
+                kernel.source(),
+                kernel.entry(),
+                MslMathMode::Safe,
+                &out,
+            )
+            .unwrap_or_else(|_| fail("write"));
+        let line = ChildLine {
+            op,
+            mode: Mode::Safe,
+            len: written.len(),
+            sha256: hex(&sha256_bytes(&written)),
+        };
+        let bytes = read_archive(&out, MAX_ARCHIVE_BYTES)
+            .unwrap_or_else(|e| panic!("archive read failed: {e:?}"));
+        check_written(&line, &bytes).unwrap_or_else(|e| panic!("archive check failed: {e:?}"));
+        Written {
+            _dir: dir,
+            path: out,
+            bytes,
+        }
+    }
+
+    /// 3 演算を Safe で、別プロセスの直列 2 件と、1 つのプロセスの 4 スレッド同時 5 ラウンドの計 22 件ずつ書かせ、
+    /// 親の device で各 archive からパイプラインを作って全ケースを流し、出力が基準と一致する。
+    // ART-31・ART-32
+    #[test]
+    #[ignore = "touches the Metal device; run only in a dedicated device session"]
+    fn threaded_archives_match_the_serial_baseline_in_their_outputs() {
+        if let Err(message) =
+            require_no_shader_validation(std::env::var_os(SHADER_VALIDATION_ENV).as_deref())
+        {
+            panic!("{message}");
+        }
+        let exe = std::env::current_exe().expect("current exe");
+        let device = open_device();
+        let mut failures = Vec::new();
+        for op in OPS {
+            let role = role_value(op, Mode::Safe);
+            let mut archives: Vec<(String, Written)> = Vec::new();
+            for i in 0..SERIAL_RUNS {
+                archives.push((
+                    format!("serial {i}"),
+                    write_serial_in_child(&exe, op, Mode::Safe),
+                ));
+            }
+            for round in 0..ROUNDS {
+                let written = run_threaded_round(
+                    WIDTH,
+                    |i| prepare_thread(&role, i),
+                    |_, prepared| write_in_thread(op, prepared),
+                )
+                .unwrap_or_else(|e| panic!("threaded round failed: {e:?}"));
+                for (thread, w) in written.into_iter().enumerate() {
+                    archives.push((format!("round {round} thread {thread}"), w));
+                }
+            }
+            assert_eq!(archives.len(), CONCURRENT_TOTAL);
+            let base_bytes = archives[0].1.bytes.clone();
+            let byte_differing = archives[1..]
+                .iter()
+                .filter(|(_, w)| w.bytes != base_bytes)
+                .count();
+            let base_outputs = outputs_from_archive(device.as_ref(), op, &archives[0].1.path);
+            let names = cases_of(op);
+            let mut output_differing = 0;
+            let mut first_bad = None;
+            for (label, w) in &archives[1..] {
+                let got = outputs_from_archive(device.as_ref(), op, &w.path);
+                if let Some(at) = got.iter().zip(&base_outputs).position(|(a, b)| a != b) {
+                    output_differing += 1;
+                    first_bad.get_or_insert((label.clone(), names[at].name()));
+                }
+            }
+            println!(
+                "{}",
+                threaded_line(op, archives.len(), byte_differing, output_differing)
             );
             failures.push((op, output_differing, first_bad));
         }
