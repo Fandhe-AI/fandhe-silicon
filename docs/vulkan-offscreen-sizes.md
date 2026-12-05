@@ -32,3 +32,27 @@ cargo clippy -p fandhe-silicon-contract --all-targets --features backend-vulkan,
 ```
 
 `--ignored` を付けないと、前者は `11 ignored`、後者は `10 ignored` の形で通る。
+
+## 完了の条件の確かめ（2/2）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-396。ポインタのみ）。
+
+時点のコミット: `296174c8`。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| 1 | 試験の宣言 | `device_tests` を `awk` で切り出して `grep -c '^[[:space:]]*#\[test\]'`、`grep -c '^[[:space:]]*#\[ignore'`。試験の名前は下の (1) の `git grep` | `#[test]` は 11、`#[ignore` は 11。`git grep` の出力は 3 行 |
+| 2 | device に触らない試験 | `cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics --lib plan_rejects_zero_and_over_limit_sizes`（`--ignored` は付けていない） | `test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 166 filtered out` |
+| 3 | 型検査 | `cargo clippy -p fandhe-silicon-contract --all-targets --features backend-vulkan,graphics -- -D warnings`、同じコマンドの `--all-features` | 2 組とも終了コード 0 |
+| 4 | 依存 0・unsafe 0 | `git diff --stat 47461b63^ 47461b63 -- Cargo.lock deps-approved.toml crates/core crates/contract/Cargo.toml crates/contract/tests/backend_vulkan_unsafe_count.rs`、`make deps-check`、`cargo test -p fandhe-silicon-contract --test backend_vulkan_unsafe_count` | 1 つ目は出力なし、`make deps-check` は終了コード 0、`test result: ok. 1 passed; 0 failed` |
+| 5 | main の push の CI | `gh run view 47564350508 --json conclusion,headSha,jobs`。`git merge-base --is-ancestor 47461b63 <headSha>` | run の conclusion `success`、headSha `af112d937c4db3acbfbdb6d601b72847084866ee`。`make verify (fmt + clippy + test)`・`make verify + build-profiles (macos-latest)`・`make deny (cargo-deny)` が `success`。`47461b63` は headSha の祖先（終了コード 0） |
+
+(4) の `47461b63^` は、1/2 の 1 つ前のコミット。
+
+(1) の出力（`git grep -n "fn targets_of_other_sizes_are_created_with_the_bytes_of_their_image\|fn a_target_at_the_size_limit_is_created_or_reports_its_exact_cause\|fn plan_rejects_zero_and_over_limit_sizes" 296174c8 -- crates/contract/src/backend_vulkan/graphics.rs`）。
+
+```text
+296174c8:crates/contract/src/backend_vulkan/graphics.rs:1323:    fn plan_rejects_zero_and_over_limit_sizes() {
+296174c8:crates/contract/src/backend_vulkan/graphics.rs:2336:    fn targets_of_other_sizes_are_created_with_the_bytes_of_their_image() {
+296174c8:crates/contract/src/backend_vulkan/graphics.rs:2369:    fn a_target_at_the_size_limit_is_created_or_reports_its_exact_cause() {
+```
