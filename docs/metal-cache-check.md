@@ -79,10 +79,30 @@ device の要る試験（ignore の属性付き）は、2/8 の 1 本、`a_broke
 1. 書き換えたキーで基準の archive のバイト列を入れる。device のキーでの `load` は `Rejected(KeyMismatch)`。拒否 1・渡した数 0・台帳 0 件。
 2. archive を 1 回作り直し、device のキーで入れ直す。`load` は `Hit` で、台帳に通して実行する。出力は `CaseId::E2.reference()` のバイト列と同じ。渡した数 1・台帳 1 件・拒否 1・作り直し 1。
 
+## 数学モードの変更の拒否と取り違えの無さ（4/8）
+
+`device` module に、補助 2 つと `a_math_mode_change_changes_only_the_options_hash_and_selects_its_own_archive`（ignore の属性付き）を足している。
+
+補助:
+
+| 補助 | 動き |
+| ---- | ---- |
+| `build_archive_in_mode` | 数学モードを引数に取って archive を作り、バイト列を返す |
+| `load_only` | `CacheStore::load` の結果の行を出し、`Hit` ならキーとバイト列を返す。背後実装へは渡さず、台帳にも通さない |
+
+試験の手順:
+
+1. `Safe` のキーと `Fast` のキーを device から取る。違いは `options_hash` だけで、`Fast` の値は `math_mode=Fast` の SHA-256 から作る。
+2. `Safe` の archive だけを入れた入れ物で、`Fast` のキーの `load` は `Rejected(KeyMismatch)`。拒否 1・渡した数 0・台帳 0 件。
+3. `Fast` の archive を 1 回作って入れる。`Fast` のキーの `load` は `Fast` のバイト列、`Safe` のキーの `load` は `Safe` のバイト列の `Hit`。
+4. 終わりは拒否 1・作り直し 1・渡した数 0・台帳 0 件。
+
+`Fast` の archive はパイプラインの作成に渡さず、実行しない。標準出力の段の語は `options-fast`。
+
 ## 確かめ方
 
 ```bash
 cargo test -p fandhe-silicon-contract --features backend-metal,artifact-inspection,native-blocking-wait,test-support --lib metal_cache_check_device_tests
 ```
 
-Linux のビルドでは 8 件が通り、`ignored` は 0（`device` module は macOS のビルドだけ）。macOS のビルドでは `device` の試験 2 本が ignore の属性付きで加わる。
+Linux のビルドでは 8 件が通り、`ignored` は 0（`device` module は macOS のビルドだけ）。macOS のビルドでは `device` の試験 3 本が ignore の属性付きで加わる。
