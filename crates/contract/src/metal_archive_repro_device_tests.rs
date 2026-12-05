@@ -523,6 +523,15 @@ fn threaded_line(op: Op, total: usize, byte_differing: usize, output_differing: 
     )
 }
 
+/// 既定の数学モードの観察の行。2 つの SHA-256 と同じかどうかを出すだけで、判定には使わない。
+fn observe_line(op: Op, mode: Mode, sha256_a: &str, sha256_b: &str, same: bool) -> String {
+    format!(
+        "repro observe op={} mode={} sha256_a={sha256_a} sha256_b={sha256_b} same={same}",
+        op.name(),
+        mode.name()
+    )
+}
+
 /// スレッドのラウンドの失敗。
 #[derive(Debug, PartialEq, Eq)]
 enum ThreadRoundError {
@@ -645,6 +654,7 @@ mod pure_tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
 
+    use super::observe_line;
     use super::{
         ArchiveSlot, ByteDiff, ThreadRoundError, diff_line, run_threaded_round, slot_of,
         threaded_line,
@@ -1162,6 +1172,20 @@ mod pure_tests {
     }
 
     #[test]
+    fn the_observe_line_has_a_fixed_shape() {
+        let a = "a".repeat(64);
+        let b = "b".repeat(64);
+        assert_eq!(
+            observe_line(Op::Gemm, Mode::Fast, &a, &b, false),
+            format!("repro observe op=gemm mode=fast sha256_a={a} sha256_b={b} same=false")
+        );
+        assert_eq!(
+            observe_line(Op::Topk, Mode::Fast, &a, &a, true),
+            format!("repro observe op=topk mode=fast sha256_a={a} sha256_b={a} same=true")
+        );
+    }
+
+    #[test]
     fn a_threaded_round_wider_than_four_starts_no_thread() {
         let prepared = AtomicUsize::new(0);
         let result = run_threaded_round(
@@ -1281,6 +1305,7 @@ mod device {
     use fandhe_silicon_core::parity::case_inputs::{CaseInput, CaseOutput};
     use fandhe_silicon_core::parity::topk::TopKEntry;
 
+    use super::observe_line;
     use super::{
         CHILD_LIMIT, CHILD_TEST_NAME, GATE_INTERVAL, GATE_LIMIT, Mode, OPS, OUT_ENV, Op, ROLE_ENV,
         SERIAL_RUNS, SHADER_VALIDATION_ENV, ScratchDir, WIDTH, announce_ready, check_written,
@@ -1816,6 +1841,36 @@ mod device {
                 0,
                 "outputs differ from the baseline: op={} first={first_bad:?}",
                 op.name()
+            );
+        }
+    }
+
+    /// 3 演算を既定の数学モード（Fast）で別プロセスに 2 回ずつ書かせ、2 つの SHA-256 と同じかどうかを出す。
+    /// 同じかどうかは合否にせず、書き出せて空でないことだけを照らす。Fast の archive は実行しない。
+    // ART-31・ART-32
+    #[test]
+    #[ignore = "touches the Metal device; run only in a dedicated device session"]
+    fn default_math_mode_archives_are_observed_without_a_verdict() {
+        if let Err(message) =
+            require_no_shader_validation(std::env::var_os(SHADER_VALIDATION_ENV).as_deref())
+        {
+            panic!("{message}");
+        }
+        let exe = std::env::current_exe().expect("current exe");
+        for op in OPS {
+            let runs: Vec<Vec<u8>> = (0..SERIAL_RUNS)
+                .map(|_| write_in_child(&exe, op, Mode::Fast))
+                .collect();
+            assert!(
+                runs.iter().all(|run| !run.is_empty()),
+                "default math mode archive is empty: op={}",
+                op.name()
+            );
+            let a = hex(&sha256_bytes(&runs[0]));
+            let b = hex(&sha256_bytes(&runs[1]));
+            println!(
+                "{}",
+                observe_line(op, Mode::Fast, &a, &b, runs[0] == runs[1])
             );
         }
     }

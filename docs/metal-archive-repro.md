@@ -1,6 +1,7 @@
 # Metal の binary archive の書き出しの再現の試験（TASK-497）の所在と本リポの現状
 
 `ArtifactHooks::compile_and_write_binary_archive` で書き出した binary archive が、別プロセス・別の一時ディレクトリで直列に 2 回書いても同じバイト列になるかを確かめる試験の枠と、その試験の所在を置く。
+既定の数学モード（`Fast`）の archive は、直列に 2 回書いた SHA-256 を行に出すだけで、同じかどうかを合否にしない。
 spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）。
 
 ## 記録の所在
@@ -14,6 +15,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | module | `crates/contract/src/metal_archive_repro_device_tests.rs`（契約の crate の単体試験のビルドの中だけ） |
 | 有効になる条件 | `crates/contract/src/lib.rs` の `cfg`。単体試験で feature `backend-metal`・`test-support`・`artifact-inspection`・`native-blocking-wait` がすべて有効 |
 | カーネル | `metal_options_parity_device_tests` の GEMM・Relu・部分 Top-k の MSL と入口名（`pub(crate)`）。数学モードは `Safe` |
+| 既定の数学モードの観察 | `Fast` で書き出す（5/6）。archive は実行しない |
 | device に触る部分 | macOS の `device` module。試験は `#[ignore = "touches the Metal device; run only in a dedicated device session"]` |
 
 ## 部品と直列の試験（2/6）
@@ -142,6 +144,58 @@ device の要る試験の追加（`#[ignore]`）:
 - `repro diff op=<演算> round=<番号|serial> child=<番号> len=<長さ> base_len=<基準の長さ> first_diff_at=<位置|none> diff_bytes=<件数>`
 - `repro threaded op=<演算> total=<件数> byte_differing=<件数> output_differing=<件数>`
 
+## 既定の数学モードの観察（5/6）
+
+演算ごとに `Fast` の archive を、別プロセス・別の一時ディレクトリで直列に 2 回書かせる。
+子の行とファイルを照らし、書き出しが成功して空でないことを `assert` する。2 つが同じかどうかは行に出すだけで、`assert` しない。
+`Fast` の archive からパイプラインは作らず、dispatch もしない。
+
+device に触らない試験の追加:
+
+| 試験 | 照らす値 |
+| ---- | -------- |
+| `the_observe_line_has_a_fixed_shape` | 行の書式（`same` が偽・真の 2 通り） |
+
+device の要る試験の追加（`#[ignore]`）:
+
+| 試験 | 照らす値 |
+| ---- | -------- |
+| `default_math_mode_archives_are_observed_without_a_verdict` | 上の流れ。書き出しの成功と空でないこと |
+
+追加の行: `repro observe op=<演算> mode=fast sha256_a=<64 桁> sha256_b=<64 桁> same=<true|false>`。
+
+## device の要る試験の一覧
+
+macOS の `device` module の `#[ignore]` 付きの 5 本。`#[ignore]` の理由はどれも `touches the Metal device; run only in a dedicated device session`。
+
+| 試験 | 照らす値 |
+| ---- | -------- |
+| `archive_child_writes_one_archive_for_its_role` | 子の役。archive を 1 つ書き、行を 1 つ出す |
+| `serial_archives_of_the_three_kernels_are_identical` | `Safe` の直列 2 回のバイト列が演算ごとに一致 |
+| `concurrent_archives_match_the_serial_baseline_in_their_outputs` | 22 件の archive の出力が基準と一致 |
+| `threaded_archives_match_the_serial_baseline_in_their_outputs` | スレッド並列の 22 件の出力が基準と一致 |
+| `default_math_mode_archives_are_observed_without_a_verdict` | `Fast` の書き出しと SHA-256 の行 |
+
+## 行の書式の一覧
+
+| 行 | 出す試験 |
+| -- | -------- |
+| `repro child` | 子の役 |
+| `repro serial` | 直列 |
+| `repro concurrent` | 並行 |
+| `repro diff` | 並行・スレッド並列 |
+| `repro threaded` | スレッド並列 |
+| `repro observe` | 既定の数学モードの観察 |
+
+## ダミーの子
+
+次の 2 本は `#[test]` で、ほかの試験が子として起こすダミー。環境変数が無ければ何もしない。
+
+| 試験 | 内容 |
+| ---- | ---- |
+| `dummy_child` | 環境変数の値に応じて、行を出す・寝る・失敗で終わる子 |
+| `gated_dummy_child` | 準備完了のファイルを作り、合図のファイルが現れるまで待つ子 |
+
 ## 確かめ方
 
 ```sh
@@ -149,3 +203,32 @@ cargo test -p fandhe-silicon-contract --features backend-metal,artifact-inspecti
 ```
 
 device の要る試験は `#[ignore]` で数えられ、`--ignored` を付けたときだけ流れる。
+
+この環境（Linux）では `device` module が入らないので、上のコマンドは次の件数で通る。
+
+```text
+test result: ok. 34 passed; 0 failed; 0 ignored; 0 measured; 353 filtered out
+```
+
+macOS の `device` module の `#[ignore]` 付きの試験は、次のコマンドの出力で数えられる。
+
+```sh
+grep -c '#\[ignore = "touches the Metal device' crates/contract/src/metal_archive_repro_device_tests.rs
+```
+
+```text
+5
+```
+
+unsafe の行と依存の記録の差は、ベースとの比べで 0 件。
+
+```sh
+git diff -U0 "$B" -- crates | grep '^[-+]' | grep -v -e '^--- ' -e '^+++ ' | grep -c unsafe
+git diff --stat "$B" -- Cargo.toml Cargo.lock deps-approved.toml
+```
+
+```text
+0
+```
+
+2 つ目のコマンドの出力は空。
