@@ -411,7 +411,8 @@ mod relu_route {
         use super::{check_base_key, relu_plan, require_no_shader_validation};
         use crate::backend_metal::MetalDeviceProvider;
         use crate::metal_cache_check_device_tests::{
-            Load, Route, Step, break_bytes, cache_line, expected_bytes, input_bytes, output_line,
+            KeyField, Load, Route, Step, break_bytes, cache_line, expected_bytes, input_bytes,
+            output_line, rewritten,
         };
         use crate::metal_options_parity_device_tests::Kernel;
 
@@ -801,8 +802,6 @@ mod relu_route {
             }
             within(body);
         }
-
-        use crate::metal_cache_check_device_tests::{KeyField, rewritten};
 
         fn rewritten_key_body() {
             let device = open_device().expect("open device");
