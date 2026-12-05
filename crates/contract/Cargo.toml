@@ -266,6 +266,10 @@ name = "backend_vulkan_spirv_operands"
 required-features = ["backend-vulkan", "test-support"]
 
 [[test]]
+name = "backend_vulkan_spirv_bindings"
+required-features = ["backend-vulkan", "test-support"]
+
+[[test]]
 name = "backend_vulkan_request"
 required-features = ["backend-vulkan"]
 
