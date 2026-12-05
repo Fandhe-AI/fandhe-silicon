@@ -2011,6 +2011,32 @@ mod device_tests {
         assert_eq!(target_count(&device), 0);
     }
 
+    /// `Bgra8Unorm` の色だけの作成は、問合せ・image・確保・結び付け・view を 1 回ずつ呼び、
+    /// `B8G8R8A8_UNORM` の 1280 × 720 の image を作る。破棄は view・image・メモリの順に行う。
+    // TEX-7
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn a_bgra8_color_target_is_a_b8g8r8a8_image_in_device_local_memory() {
+        let device = open();
+        let target = device
+            .create_offscreen_target(1280, 720, PixelFormat::Bgra8Unorm)
+            .expect("create bgra8 color target");
+        let probe = &device.graphics.probe;
+        assert_eq!(probe.take_calls(), creation(&["query color"], 1));
+        check_made(
+            &device,
+            1,
+            &target,
+            vk::Format::B8G8R8A8_UNORM,
+            vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::TRANSFER_SRC,
+            vk::ImageAspectFlags::COLOR,
+        );
+        assert_eq!(device.lock().in_use_allocations(), 1);
+        device.destroy_offscreen_target(target);
+        assert_eq!(probe.take_calls(), numbered(&RELEASE, 1));
+        assert_eq!(target_count(&device), 0);
+    }
+
     /// 深度つきの作成は、両方を問い合わせてから色・深度の順に作る。深度は `D32_SFLOAT` で、幅と高さは色と同じ。
     // TEX-4
     #[test]
