@@ -8,6 +8,8 @@
 //! push constant は対象に含めない。モジュール全体の変数が対象で、エントリポイントでの絞り込みはしない。
 //! 置き場・ゲートの説明は `docs/vulkan-operand-extraction.md`。
 //! spec との対応は `docs/spec/05-tasks.md` の TASK-98 のポインタのみ。
+//! `extract_storage_buffer_bindings` は、要素が Bool・vector / matrix・struct の変数を `BindingOperand::Unknown` で返す。
+//! 対応づけは `docs/spec/05-tasks.md` の TASK-513 のポインタのみ。
 //! 命令・装飾・storage class の番号は Khronos の公開の SPIR-V 仕様のものを使う。
 
 #![forbid(unsafe_code)]
@@ -90,6 +92,33 @@ pub struct ExtractedOperand {
     pub array_stride: Option<u32>,
     /// 全体のバイト長。
     pub byte_length: ByteLength,
+}
+
+/// （set, binding）ごとの取り出しの結果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum BindingOperand {
+    /// 取り出せた宣言。
+    Known(ExtractedOperand),
+    /// set・binding は分かったが、要素の形が取り出しの対象外。
+    Unknown {
+        /// descriptor set の番号。
+        set: u32,
+        /// binding の番号。
+        binding: u32,
+        /// 対象外の形（Bool・VectorOrMatrix・StructElement のどれか）。
+        shape: UnsupportedShape,
+    },
+}
+
+impl BindingOperand {
+    /// （set, binding）を返す。
+    pub fn key(&self) -> (u32, u32) {
+        match self {
+            BindingOperand::Known(x) => (x.set, x.binding),
+            BindingOperand::Unknown { set, binding, .. } => (*set, *binding),
+        }
+    }
 }
 
 /// 取り出しの対象外の形。
@@ -324,12 +353,29 @@ fn set_once(slot: &mut Option<u32>, id: u32, value: u32) -> Result<(), SpirvExtr
     Ok(())
 }
 
-/// SPIR-V のモジュール（語の列）から storage buffer の宣言を取り出す。
-///
-/// 並びは（set, binding）の昇順。対象外の形・不正な入力は [`SpirvExtractError`] で返す。
-pub fn extract_storage_buffer_operands(
-    words: &[u32],
-) -> Result<Vec<ExtractedOperand>, SpirvExtractError> {
+/// 命令の走査で集めた、変数の解決に要る表。
+struct ParsedModule {
+    types: BTreeMap<u32, TypeDef>,
+    decos: BTreeMap<u32, Deco>,
+    constants: BTreeMap<u32, Constant>,
+    member_offsets: BTreeMap<(u32, u32), u32>,
+    variables: Vec<Variable>,
+}
+
+impl ParsedModule {
+    fn resolve(&self, var: &Variable) -> Result<Option<BindingOperand>, SpirvExtractError> {
+        resolve_variable(
+            var,
+            &self.types,
+            &self.decos,
+            &self.constants,
+            &self.member_offsets,
+        )
+    }
+}
+
+/// ヘッダーの検査から命令の走査までを行う。
+fn parse_module(words: &[u32]) -> Result<ParsedModule, SpirvExtractError> {
     let magic = *words
         .first()
         .ok_or(SpirvExtractError::TooShort { words: 0 })?;
@@ -485,10 +531,30 @@ pub fn extract_storage_buffer_operands(
         pos = end;
     }
 
+    Ok(ParsedModule {
+        types,
+        decos,
+        constants,
+        member_offsets,
+        variables,
+    })
+}
+
+/// SPIR-V のモジュール（語の列）から storage buffer の宣言を取り出す。
+///
+/// 並びは（set, binding）の昇順。対象外の形・不正な入力は [`SpirvExtractError`] で返す。
+pub fn extract_storage_buffer_operands(
+    words: &[u32],
+) -> Result<Vec<ExtractedOperand>, SpirvExtractError> {
+    let module = parse_module(words)?;
     let mut out: Vec<ExtractedOperand> = Vec::new();
-    for var in &variables {
-        if let Some(operand) = resolve_variable(var, &types, &decos, &constants, &member_offsets)? {
-            out.push(operand);
+    for var in &module.variables {
+        match module.resolve(var)? {
+            Some(BindingOperand::Known(operand)) => out.push(operand),
+            Some(BindingOperand::Unknown { shape, .. }) => {
+                return Err(SpirvExtractError::Unsupported { id: var.id, shape });
+            }
+            None => {}
         }
     }
     out.sort_by_key(|x| (x.set, x.binding));
@@ -505,18 +571,48 @@ pub fn extract_storage_buffer_operands(
     Ok(out)
 }
 
+/// SPIR-V のモジュールから storage buffer の宣言を（set, binding）ごとに取り出す。
+///
+/// - 戻り値: （set, binding）の昇順。要素が Bool・vector / matrix・struct の変数は
+///   [`BindingOperand::Unknown`] で返し、モジュール全体は失敗させない。
+/// - エラー: 上の 3 つ以外の対象外の形・不正な入力・（set, binding）の重複（`Known` と `Unknown` をまたぐ）は
+///   [`extract_storage_buffer_operands`] と同じくモジュール全体の `Err`。
+/// - runtime array は [`ByteLength::Unsized`]。push constant は含めない。
+pub fn extract_storage_buffer_bindings(
+    words: &[u32],
+) -> Result<Vec<BindingOperand>, SpirvExtractError> {
+    let module = parse_module(words)?;
+    let mut out: Vec<BindingOperand> = Vec::new();
+    for var in &module.variables {
+        if let Some(b) = module.resolve(var)? {
+            out.push(b);
+        }
+    }
+    out.sort_by_key(BindingOperand::key);
+    for pair in out.windows(2) {
+        if let [a, b] = pair
+            && a.key() == b.key()
+        {
+            let (set, binding) = a.key();
+            return Err(SpirvExtractError::DuplicateBinding { set, binding });
+        }
+    }
+    Ok(out)
+}
+
 fn lookup(types: &BTreeMap<u32, TypeDef>, id: u32) -> Result<&TypeDef, SpirvExtractError> {
     types.get(&id).ok_or(SpirvExtractError::UnknownId { id })
 }
 
 /// 変数 1 つを固定の段数（変数 → pointer → block → 配列 → 要素）で解決する。対象外の変数は `None`。
+/// 要素が Bool・vector / matrix・struct のときは set・binding つきの `Unknown` を返す。
 fn resolve_variable(
     var: &Variable,
     types: &BTreeMap<u32, TypeDef>,
     decos: &BTreeMap<u32, Deco>,
     constants: &BTreeMap<u32, Constant>,
     member_offsets: &BTreeMap<(u32, u32), u32>,
-) -> Result<Option<ExtractedOperand>, SpirvExtractError> {
+) -> Result<Option<BindingOperand>, SpirvExtractError> {
     let unsupported = |shape| SpirvExtractError::Unsupported { id: var.id, shape };
     // Uniform / StorageBuffer 以外（UniformConstant の画像・サンプラ等、`TypeDef` に入れない型を
     // 指す変数を含む）は、型を引く前に対象外として返す。
@@ -598,9 +694,17 @@ fn resolve_variable(
             },
             *bits,
         ),
-        TypeDef::Bool => return Err(unsupported(UnsupportedShape::Bool)),
-        TypeDef::VectorOrMatrix => return Err(unsupported(UnsupportedShape::VectorOrMatrix)),
-        TypeDef::Struct { .. } => return Err(unsupported(UnsupportedShape::StructElement)),
+        TypeDef::Bool => return Ok(Some(unknown(set, binding, UnsupportedShape::Bool))),
+        TypeDef::VectorOrMatrix => {
+            return Ok(Some(unknown(
+                set,
+                binding,
+                UnsupportedShape::VectorOrMatrix,
+            )));
+        }
+        TypeDef::Struct { .. } => {
+            return Ok(Some(unknown(set, binding, UnsupportedShape::StructElement)));
+        }
         _ => return Err(unsupported(UnsupportedShape::OtherType)),
     };
     if bits == 0 || bits % 8 != 0 {
@@ -644,14 +748,22 @@ fn resolve_variable(
         }
     };
 
-    Ok(Some(ExtractedOperand {
+    Ok(Some(BindingOperand::Known(ExtractedOperand {
         set,
         binding,
         element,
         element_bytes,
         array_stride,
         byte_length,
-    }))
+    })))
+}
+
+fn unknown(set: u32, binding: u32, shape: UnsupportedShape) -> BindingOperand {
+    BindingOperand::Unknown {
+        set,
+        binding,
+        shape,
+    }
 }
 
 #[cfg(test)]
