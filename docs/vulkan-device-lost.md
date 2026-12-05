@@ -179,3 +179,20 @@ $ gh run view 46650881529 --job 142654757333 --log | grep -oE '(lost_invalidatio
 | ------ | ------ | -------- |
 | 「所在」の「照らしを呼ぶ所」の行 | feature `graphics` のビルドでは、描画先の作成の 2 つ（`create_offscreen_target`・`create_offscreen_target_with_depth`）も、`check_not_lost` を呼んでから入力を照らす | `grep -n 'check_not_lost()' crates/contract/src/backend_vulkan/graphics.rs` |
 | 同じ行に無い破棄の操作 | feature `graphics` のビルドの `destroy_offscreen_target` は、`free` と同じく `check_not_lost` を呼ばない。払い出しの世代と識別子が表と合えば、ロストの前に作った描画先を外して解放する | `grep -n 'fn destroy_offscreen_target\|fn take_target' crates/contract/src/backend_vulkan/graphics.rs` |
+
+## 既存の試験との照合（TASK-335 の 1/4）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-335。ポインタのみ）。本節は既存の試験の名前と置き場だけを引く。前の節は書き換えない。この段で足す試験は 0 本。
+
+- 模擬のロストの後の公開の操作が `DeviceLost` を返す試験: `public_operations_after_a_simulated_loss_return_device_lost`（`crates/contract/tests/backend_vulkan_device_lost.rs`）・`lost_invalidation_device_tests::operations_after_a_simulated_loss_return_device_lost_and_change_no_table`（`crates/contract/src/backend_vulkan.rs`）
+- 世代が進み理由ごとに 1 回通知される試験: `lost_device_tests::a_simulated_loss_advances_the_generation_and_notifies_once_per_reason`（`crates/contract/src/backend_vulkan.rs`）
+- ロストの後に device を取り直して往復が通る試験: `a_device_requested_again_after_a_simulated_loss_round_trips_a_copy`（`crates/contract/tests/backend_vulkan_device_lost.rs`）
+
+確かめ方（どれも device の要る試験で `#[ignore]` 付き。`--ignored` を付けないと `ignored` と数える）:
+
+```sh
+cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection,native-blocking-wait --test backend_vulkan_device_lost
+cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection,native-blocking-wait --lib backend_vulkan::lost_device_tests
+```
+
+1 本目は 2 件、2 本目は 3 件が `ignored` と数えられる。
