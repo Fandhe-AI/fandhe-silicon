@@ -106,6 +106,10 @@ name = "backend_cuda_fault"
 required-features = ["backend-cuda", "fault-injection"]
 
 [[test]]
+name = "backend_cuda_foreign_token"
+required-features = ["backend-cuda", "native-blocking-wait"]
+
+[[test]]
 name = "backend_cuda_handle_check"
 required-features = ["backend-cuda", "native-blocking-wait"]
 
