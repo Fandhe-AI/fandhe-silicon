@@ -39,10 +39,41 @@ module は `crates/contract/src/lib.rs` で、単体試験のビルドの `backe
 | `the_expected_bytes_are_the_reference_of_the_relu_case` | 期待のバイト列が `CaseId::E2.reference()` の f32 の列のネイティブのバイト列と同じで、入力と要素数が等しい |
 | `the_output_lines_have_fixed_wording` | 経路・段・`load` の結果の全組で行の字句が固定。`hex` と `driver_version` の行の値 |
 
+## archive の破損の拒否と作り直し（2/8）
+
+同じファイルの `relu_route` module に、Relu の archive をキャッシュに通す部品と試験を足している。device に触る部分は macOS のビルドだけの `device` module にある。
+
+部品:
+
+| 部品 | 動き |
+| ---- | ---- |
+| `relu_plan` | `CaseId::E2` の入力から、`metal_options_parity_device_tests` の `plan` で宣言・定数・起動の形を作る。カーネルのソースと入口名も同じ module の `Kernel::Relu` から使う |
+| `check_base_key` | `Safe` の `MslWithOptions` のキーが、`metal_cache_key` の組み立てどおり（`compiler_id`・`target`・`options_hash`・`source_hash`・`specialization_hash`・`bounds_checked`・`driver_version`）かを照らす。違う欄は固定の英語の文言で返し、値は含めない |
+| `require_no_shader_validation` | 親の環境に `MTL_SHADER_VALIDATION` があれば固定の文言で失敗にする。値は出さない |
+| `device` の `Counts`・`ScratchDir` | 拒否の回数・作り直しの回数・背後実装へバイト列を渡した回数の数え上げと、`Drop` で消える一時ディレクトリ |
+| `load_and_run` | `CacheStore::load` が `Hit` なら、バイト列を `Ledger::record` に通し、一時ファイルに書いて `create_pipeline_checked_from_archive_path` で作り、`dispatch_checked` で投入して出力を返す。`Rejected` では背後実装を呼ばず、拒否の回数だけ増やす |
+
+device に触らない試験:
+
+| 試験 | 照らす値 |
+| ---- | -------- |
+| `the_relu_kernel_has_the_expected_entry` | 入口名が `relu_f32` で、ソースが入口名を含む |
+| `the_relu_plan_declares_two_buffers_and_one_constant` | layout は `[0, 1, 2]`。slot 0・1 は f32 で `[len]`、slot 2 は u32 の `[1]`。stride は 1、alignment は 4。定数は `len` の u32 のネイティブのバイト列で、起動は groups `[ceil(len/64), 1, 1]`・threads `[64, 1, 1]` |
+| `the_base_key_check_accepts_the_assembled_key_and_rejects_each_changed_field` | 組み立てどおりのキーを通し、7 つの欄をそれぞれ変えたキーを拒む |
+| `the_shader_validation_check_rejects_a_set_variable_with_fixed_wording` | 未設定は通り、設定されていれば値によらず同じ文言で拒む |
+
+device の要る試験（ignore の属性付き）は 1 本、`a_broken_archive_entry_is_rejected_and_the_rebuilt_one_runs_the_same`:
+
+1. device のキーに `check_base_key` を通し、基準の archive を入れて実行する。出力は `CaseId::E2.reference()` のバイト列と同じで、台帳は 1 件。
+2. 同じキー・元の SHA-256 のまま、長さを保ってバイトを変えたエントリに替える。`load` は `Rejected(HashMismatch)`。拒否 1・渡した数 1・台帳 1 件のまま。
+3. archive を 1 回作り直して入れ直し、`load` の `Hit` を台帳に通して実行する。出力は参照と同じ。拒否 1・作り直し 1・渡した数 2・台帳 2 件で、壊したバイト列の SHA-256 は台帳に無く、元の SHA-256 は台帳にある。
+
+標準出力には `cache route=archive step=<段> load=<結果> ...` の行と、`cache output route=archive bits=...` の行を出す。段の語は、基準が `base`、壊したエントリの拒否と作り直しの後の実行が `broken`。
+
 ## 確かめ方
 
 ```bash
 cargo test -p fandhe-silicon-contract --features backend-metal,artifact-inspection,native-blocking-wait,test-support --lib metal_cache_check_device_tests
 ```
 
-4 件が通る（`ignored` は 0）。
+Linux のビルドでは 8 件が通り、`ignored` は 0（`device` module は macOS のビルドだけ）。macOS のビルドでは `device` の試験 1 本が ignore の属性付きで加わる。
