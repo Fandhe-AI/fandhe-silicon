@@ -157,3 +157,60 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
 - `create_pipeline` の入力の分類からコンパイル・特殊化までは、`imp` の中の `compile_function` にある。確かめ方: `grep -n 'fn compile_function' crates/contract/src/backend_metal.rs`
 - 「完了の条件の確かめ（3/3）」の (2)・(3) の `grep` のコマンドは、今の base でもそのまま流せる。出力の行数は (2) が 30 行、(3) が 7 行。
 - パイプラインの reflection の取り出しの所在と試験は [metal-pipeline-reflection](metal-pipeline-reflection.md) に置く。
+
+## 投入と CPU の参照との比べ
+
+オプション付きの入力で作ったパイプラインを実際に投入し、出力を CPU の参照と比べる device の要る試験の所在と振る舞いを置く。記録の正は private spec 側にある（TASK-774。ポインタのみ）。上の 2/3 の「dispatch・投入・出力の読み出しは行わず」は、生成の試験の範囲の説明で、この節の試験が別に投入する。
+
+### 8×8×8 の GEMM
+
+| 項目 | 事実 |
+| ---- | ---- |
+| ファイル | `crates/contract/src/backend_metal.rs`（device に触る試験は `imp` の `device_tests::dispatch`、device に触らない部品は末尾の `gemm8_check`） |
+| device の要る試験 | `msl_with_options_gemm_dispatch_matches_reference_for_safe_and_reports_fast`（`#[ignore]` 付き 1 本） |
+| 流れ | 生成の試験と同じ `GEMM_8X8X8` を `Safe`・`Fast` の `MslWithOptions` で作り、`dispatch_ex`（threadgroup 数 `[1,1,1]`・スレッド数 `[8,8,1]`）で 1 回ずつ投入し、完了を待って出力を読む |
+| 判定 | `Safe` は CPU の参照との最大絶対誤差が 1e-3 未満のときだけ合格。`Fast` は誤差を標準出力に出すだけで、判定に使わない |
+| 出す行 | `gemm8 math_mode=<Safe または Fast> max_abs_error=<値>` |
+| CPU の参照 | カーネルと同じ `k` の昇順の `fma`。長さが違う・非有限の要素がある出力は誤差を無限大にして合格にしない |
+| device に触らない試験 | `gemm8_check::tests` の 5 本（入力・参照・誤差・判定の閾値・行の形） |
+
+### 腕 `G9` の門の 10 セル
+
+| 項目 | 事実 |
+| ---- | ---- |
+| ファイル | `crates/contract/src/metal_g9_device_tests.rs`（`cfg` は `test`・`backend-metal`・`test-support`。`lib.rs` の `mod metal_g9_device_tests;`） |
+| 入力の組み立て | `MslSpecializedWithOptions`。数学モード `Safe`・関数の精度 `Precise`・function constant 18 個（番号 0〜17 の昇順） |
+| ソース | 実行時に一覧（`FANDHE_SILICON_KERNEL_MANIFEST`）とソースのディレクトリ（`FANDHE_SILICON_KERNEL_DIR`）から受け、device を作る前に一覧の sha256 で照らす。入口は f32 が `gemm_simdgroup_tiled`、binary16 の入出力で累積が f32 のものが `gemm_simdgroup_tiled_f16`。2 つの入口は一覧で `specialized` の行に 1 回ずつ現れ、同じファイルの同じ sha256 を指すこと |
+| 投入 | `dispatch_ex` を 1 回。束縛は A・B・出力の 3 つ、`wait_blocking(token, None)` で待つ。f32 は slot 0〜6（定数は slot 3〜6）、binary16 は slot 0〜3（定数は slot 3 だけ）。threadgroup のメモリは index 0 |
+| 入力・参照・判定 | 門の枠 `parity::gemm_gate::run_cell`（セルごとに T-1 で参照と比べる）。行は 5 つ、dtype は f32 と binary16 の入力の 2 つで 10 セル |
+| 起動の値 | 行ごとのスレッド数・threadgroup 数・threadgroup のメモリ長・tile の形を、この crate の試験の側の表に持つ。非整列の行は 8 の倍数へ詰めた大きさで投入し、出力は元の大きさへ切り出す |
+| device の要る試験 | `metal_g9_device_tests::device` の `g9_<行>_<dtype>_matches_reference` が 10 本（`#[ignore]` 付き。`device` module は macOS で `native-blocking-wait` のとき） |
+| device に触らない試験 | `metal_g9_device_tests::pure_tests` の 16 本 |
+
+セルごとに、門の枠の結果の行に続けて次の欄を 1 行で標準出力に出す。後の比べに使うので、欄の名前と順を変えない。
+
+```text
+g9 cell=<セル> compared=… exceeded=… non_finite=… bit_mismatches=… max_abs_diff=… sha256=<出力> validation=<on|off> msl_sha256=<MSL> math_mode=Safe float_functions=Precise constants=<番号=型:値 を 18 個> threadgroup_memory=<バイト数> threads=<数> groups=<幅>x<高さ> dispatches=1
+```
+
+- `sha256` は出力を元の大きさに切り出した後の、行優先のバイト列（f32 は 4 バイト、binary16 は 2 バイトのリトルエンディアン）の値で、枠が計算する。
+- 検証レイヤーの欄は、`MTL_DEBUG_LAYER=1` と `MTL_SHADER_VALIDATION=1` がどちらも立っているときだけ `on`。
+- 4096 の行は CPU の参照を作る時間が長い。各試験の本体の上限は 3600 秒で、debug のビルドで足りなければ `--release` を付ける。
+
+### 流し方（device の要る回）
+
+```text
+cargo test -p fandhe-silicon-contract --features backend-metal --lib -- --ignored --nocapture msl_with_options_gemm_dispatch_matches_reference_for_safe_and_reports_fast
+FANDHE_SILICON_KERNEL_MANIFEST=<一覧の絶対パス> FANDHE_SILICON_KERNEL_DIR=<ソースのディレクトリ> cargo test -p fandhe-silicon-contract --features backend-metal,native-blocking-wait,test-support --lib -- --ignored --nocapture --test-threads=1 metal_g9_device_tests::device
+```
+
+`#[ignore]` の行は 8×8×8 の GEMM が 1 本、`G9` が 10 本で、合わせて 11 本増える。
+
+### 確かめ方
+
+```console
+$ cargo test -p fandhe-silicon-contract --features backend-metal,test-support --lib metal_g9_device_tests
+$ cargo test -p fandhe-silicon-contract --features backend-metal --lib gemm8_check
+```
+
+どちらも device に触らない。前者は `16 passed; 0 failed`、後者は `5 passed; 0 failed`。

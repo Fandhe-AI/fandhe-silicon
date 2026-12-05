@@ -20,9 +20,9 @@ use fandhe_silicon_core::parity::gemm_inputs::{GemmGateRow, GemmInputsF32};
 use crate::dispatch_call_probe::ExpectedDispatch;
 
 /// 一覧のファイルの絶対パスを受ける環境変数の名前。
-const MANIFEST_ENV: &str = "FANDHE_SILICON_KERNEL_MANIFEST";
+pub(crate) const MANIFEST_ENV: &str = "FANDHE_SILICON_KERNEL_MANIFEST";
 /// 取得したソースを置いたディレクトリを受ける環境変数の名前。
-const DIR_ENV: &str = "FANDHE_SILICON_KERNEL_DIR";
+pub(crate) const DIR_ENV: &str = "FANDHE_SILICON_KERNEL_DIR";
 /// 特殊化する GEMM の入口名を受ける環境変数の名前。
 const SPECIALIZED_GEMM_ENV: &str = "FANDHE_SILICON_GEMM_SPECIALIZED_ENTRY";
 /// 特殊化しない GEMM の入口名を受ける環境変数の名前。
@@ -35,7 +35,7 @@ const RELU_ENV: &str = "FANDHE_SILICON_RELU_ENTRY";
 /// 一覧のファイルの大きさの上限（バイト）。
 const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
 /// ソースのファイルの大きさの上限（バイト）。
-const MAX_SOURCE_BYTES: u64 = 1024 * 1024;
+pub(crate) const MAX_SOURCE_BYTES: u64 = 1024 * 1024;
 /// 入口名の長さの上限（バイト）。
 const MAX_ENTRY_BYTES: usize = 64;
 
@@ -51,7 +51,7 @@ type Lookup<'a> = &'a dyn Fn(&str) -> Option<OsString>;
 
 /// カーネルの役割。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Role {
+pub(crate) enum Role {
     /// function constant で特殊化する GEMM。
     SpecializedGemm,
     /// 特殊化しない GEMM。
@@ -64,7 +64,7 @@ enum Role {
 
 /// 一覧の行の `mode`。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Mode {
+pub(crate) enum Mode {
     Msl,
     Specialized,
 }
@@ -110,7 +110,7 @@ fn gemm_role(row: GemmGateRow) -> Option<Role> {
 
 /// この module の部品の失敗。文言は固定で、値・パス・入口名・ソースを含まない。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum FlowError {
+pub(crate) enum FlowError {
     /// 一覧のパスが与えられていない。
     ManifestPathMissing,
     /// ソースのディレクトリが与えられていない。
@@ -178,11 +178,11 @@ impl std::error::Error for FlowError {}
 
 /// 一覧の 1 行から使う欄。
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct ManifestLine {
-    file_name: String,
-    sha256: [u8; 32],
-    mode: Mode,
-    entry: String,
+pub(crate) struct ManifestLine {
+    pub(crate) file_name: String,
+    pub(crate) sha256: [u8; 32],
+    pub(crate) mode: Mode,
+    pub(crate) entry: String,
 }
 
 /// 入口名の形（`[A-Za-z_][A-Za-z0-9_]{0,63}`）か。
@@ -227,7 +227,7 @@ fn path_file_name(path: &str) -> Option<&str> {
 /// 一覧のテキストを行に分け、各行の 5 欄から使う欄を取り出す。
 ///
 /// 改行は LF で、最後の LF は付けても付けなくてもよい。欄は半角の空白 1 つで区切る。
-fn parse_manifest_lines(text: &str) -> Result<Vec<ManifestLine>, FlowError> {
+pub(crate) fn parse_manifest_lines(text: &str) -> Result<Vec<ManifestLine>, FlowError> {
     let body = text.strip_suffix('\n').unwrap_or(text);
     if body.is_empty() {
         return Err(FlowError::ManifestMalformed(0));
@@ -261,7 +261,7 @@ fn parse_manifest_lines(text: &str) -> Result<Vec<ManifestLine>, FlowError> {
 }
 
 /// 通常のファイルを、大きさの上限を読む前に照らしてから読む。
-fn read_limited(path: &Path, limit: u64) -> Result<Vec<u8>, ReadFailure> {
+pub(crate) fn read_limited(path: &Path, limit: u64) -> Result<Vec<u8>, ReadFailure> {
     let meta = std::fs::metadata(path).map_err(|_| ReadFailure::Unreadable)?;
     if !meta.is_file() {
         return Err(ReadFailure::Unreadable);
@@ -281,13 +281,13 @@ fn read_limited(path: &Path, limit: u64) -> Result<Vec<u8>, ReadFailure> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ReadFailure {
+pub(crate) enum ReadFailure {
     Unreadable,
     TooLarge,
 }
 
 /// 一覧のファイルを読み、行に分ける。
-fn read_manifest(path: &Path) -> Result<Vec<ManifestLine>, FlowError> {
+pub(crate) fn read_manifest(path: &Path) -> Result<Vec<ManifestLine>, FlowError> {
     let bytes = read_limited(path, MAX_MANIFEST_BYTES).map_err(|e| match e {
         ReadFailure::Unreadable => FlowError::ManifestUnreadable,
         ReadFailure::TooLarge => FlowError::ManifestTooLarge,
@@ -298,7 +298,7 @@ fn read_manifest(path: &Path) -> Result<Vec<ManifestLine>, FlowError> {
 
 /// ソースの照合の失敗。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SourceError {
+pub(crate) enum SourceError {
     /// 大きさが上限を超える。
     TooLarge,
     /// sha256 が一覧の値と合わない。
@@ -308,7 +308,7 @@ enum SourceError {
 }
 
 /// ソースのバイト列を、長さ → sha256 → UTF-8 の順に照らして文字列にする。device を作る前に済ませる。
-fn verify_source(bytes: &[u8], expected: &[u8; 32]) -> Result<String, SourceError> {
+pub(crate) fn verify_source(bytes: &[u8], expected: &[u8; 32]) -> Result<String, SourceError> {
     if bytes.len() as u64 > MAX_SOURCE_BYTES {
         return Err(SourceError::TooLarge);
     }
