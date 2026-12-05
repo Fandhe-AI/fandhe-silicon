@@ -13,18 +13,21 @@ use fandhe_silicon_core::capability::BackendKind;
 use fandhe_silicon_core::device::{
     Device, DeviceOwnership, DeviceProvider, DeviceRequest, Profile,
 };
-use fandhe_silicon_core::error::ContractError;
+use fandhe_silicon_core::error::{CompletionState, ContractError};
 use fandhe_silicon_core::execution::SubmitToken;
 use fandhe_silicon_core::fault::FaultHooks;
 use fandhe_silicon_core::memory::{BufferHandle, BufferUsage};
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// 試験 1 本の上限。
 const LIMIT: Duration = Duration::from_secs(30);
 
 /// 試験のバッファの長さ。
 const LEN: u64 = 64;
+
+/// 完了を待つ繰り返しの上限。
+const WAIT_LIMIT: Duration = Duration::from_secs(10);
 
 /// `body` を別のスレッドで流し、`LIMIT` を過ぎたら失敗とする。`body` の panic はそのまま送り直す。
 fn within(body: impl FnOnce() + Send + 'static) {
@@ -95,6 +98,28 @@ fn submit_gated_copy(device: &dyn Device, src: &BufferHandle, dst: &BufferHandle
     }
 }
 
+/// 試験の入力の内容。
+fn pattern() -> Vec<u8> {
+    (0..LEN).map(|i| (i as u8) ^ 0xA5).collect()
+}
+
+/// `poll` が `Complete` を返すまで繰り返す。`Pending` 以外の状態と上限の超過は失敗とする。
+fn poll_until_complete(device: &dyn Device, token: SubmitToken) {
+    let start = Instant::now();
+    loop {
+        match device.queue().poll(token) {
+            CompletionState::Complete => return,
+            CompletionState::Pending => {}
+            other => panic!("unexpected state: {other:?}"),
+        }
+        assert!(
+            start.elapsed() < WAIT_LIMIT,
+            "submission did not complete in time"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
 // MEM-20
 /// 門で止めたコピーの元を `free` した後、期限つきの `wait_blocking` が `Timeout` を返しても保留の数は変わらない。
 #[test]
@@ -119,5 +144,39 @@ fn a_timeout_keeps_the_freed_source_of_a_gated_copy_held() {
         // 門を開けて投入を終わらせ、`Drop` が止まったフェンスを待たないようにする。
         assert_eq!(hooks(d).open_gate(), Ok(()));
         assert_eq!(d.queue().wait_blocking(token, None), Ok(()));
+    });
+}
+
+// MEM-20
+/// 門を開けると `poll` が `Complete` を返し、回収の後に保留の数が 0 になり、コピーの先は元の内容になる。
+#[test]
+#[ignore = "requires a Vulkan device"]
+fn the_gate_opening_completes_the_copy_and_the_count_drops_to_zero() {
+    within(|| {
+        let device = new_device();
+        let d = device.as_ref();
+        let memory = d.memory();
+        assert_eq!(memory.pending_release_count(), Some(0));
+        let src = allocate(d);
+        let dst = allocate(d);
+        let bytes = pattern();
+        assert_eq!(memory.upload(&src, 0, &bytes), Ok(()));
+        let token = submit_gated_copy(d, &src, &dst);
+        memory.free(src);
+        assert_eq!(memory.pending_release_count(), Some(1));
+        assert_eq!(
+            d.queue()
+                .wait_blocking(token, Some(Duration::from_millis(100))),
+            Err(ContractError::Timeout)
+        );
+        assert_eq!(memory.pending_release_count(), Some(1));
+        assert_eq!(hooks(d).open_gate(), Ok(()));
+        poll_until_complete(d, token);
+        // 完了を見た後の `poll` は回収の点を決まって通る。
+        assert_eq!(d.queue().poll(token), CompletionState::Complete);
+        assert_eq!(memory.pending_release_count(), Some(0));
+        assert_eq!(memory.download_blocking(&dst, 0, LEN), Ok(bytes));
+        memory.free(dst);
+        assert_eq!(memory.pending_release_count(), Some(0));
     });
 }
