@@ -124,7 +124,7 @@ cargo test -p fandhe-silicon-contract --no-default-features --features backend-m
 ## device の要る試験
 
 `#[cfg(test)]` の下にだけある読み出しの口 `MetalDevice::recorded_encoder` と、`RenderRecording` の欄 `descriptor` を使う。製品のビルドには無い。
-module は `backend_metal::render_encoder_device_tests`。`unsafe` は足さない。
+module は `backend_metal::render_encoder_device_tests`。
 
 ```text
 cargo test -p fandhe-silicon-contract --no-default-features --features backend-metal,graphics --lib render_encoder_device_tests -- --ignored

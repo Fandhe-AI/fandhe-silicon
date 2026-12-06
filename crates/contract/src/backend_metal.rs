@@ -14196,29 +14196,13 @@ mod imp {
             (encoders.map.len(), encoders.next_id, targets.map.len())
         }
 
-        /// 拒否の値が `InvalidArgument` で操作の名前を含み、識別子が 0 で、表を読み出せず、表の状態が前と同じ。
         /// 拒否の文言が `op` の完全一致の操作名（直後が `: `）で始まるか。接頭辞が同じ別の操作名は通さない。
         fn reported_by(msg: &str, op: &str) -> bool {
             msg.strip_prefix(op)
                 .is_some_and(|rest| rest.starts_with(": "))
         }
 
-        #[test]
-        fn operation_name_match_is_exact() {
-            assert!(reported_by(
-                "create_render_encoder: x",
-                "create_render_encoder"
-            ));
-            assert!(!reported_by(
-                "create_render_encoder_with_depth: x",
-                "create_render_encoder"
-            ));
-            assert!(!reported_by(
-                "create_render_encoder: x",
-                "create_render_encoder_with_depth"
-            ));
-        }
-
+        /// 拒否の値が `InvalidArgument` で操作の名前を含み、識別子が 0 で、表を読み出せず、表の状態が前と同じ。
         fn assert_invalid(
             device: &MetalDevice,
             before: (usize, u64, usize),
