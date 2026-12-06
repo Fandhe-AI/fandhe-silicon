@@ -30,7 +30,7 @@ use fandhe_silicon_core::sampler::{
 };
 use fandhe_silicon_core::texture::TextureOps;
 
-/// 上限の試験が確保してよい sampler の数の予算。device の上限がこれより大きいときは試験を見送る。
+/// 上限の試験が確保してよい sampler の数の予算。device の上限がこれより大きいときは試験を見送り、等しいときは次の 1 回で拒否を確かめる。
 const SAMPLER_BUDGET: u32 = 65_536;
 
 /// 指定のプロファイルで device を作る。`Box<dyn Device>` は `Debug` を持たないので `match` で取り出す。
@@ -222,6 +222,7 @@ fn rejected_descriptors_return_their_errors_without_skipping_an_identifier() {
 }
 
 /// 作れた数がちょうど上限で、上限の後は同じ `CapacityExceeded` を返し続ける。
+/// 上限が `SAMPLER_BUDGET` と等しい device では、予算の数だけ作った次の 1 回で拒否を確かめ、
 /// 上限が `SAMPLER_BUDGET` を超える device では、確保しきらずに見送る。
 #[test]
 #[ignore = "requires a Vulkan device"]
@@ -244,6 +245,22 @@ fn creation_stops_at_exactly_the_sampler_allocation_limit() {
                 stopped = Some(capacity);
                 break;
             }
+            Err(e) => panic!("unexpected error: {e:?}"),
+        }
+    }
+    if stopped.is_none() {
+        // 予算ちょうどの数だけ作れた。上限が予算と等しければ次の 1 回が拒まれるので、その 1 回で確かめる。
+        match ops.create_sampler(&desc) {
+            Err(ContractError::CapacityExceeded {
+                op,
+                backend,
+                capacity,
+            }) => {
+                assert_eq!(op, "create_sampler");
+                assert_eq!(backend, BackendKind::Vulkan);
+                stopped = Some(capacity);
+            }
+            Ok(h) => handles.push(h),
             Err(e) => panic!("unexpected error: {e:?}"),
         }
     }
