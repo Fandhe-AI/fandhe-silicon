@@ -223,7 +223,7 @@ fn queries_return_the_creation_values_for_every_kind() {
             (64, 32, 1),
             7,
             1,
-            TextureFormat::Bgra8Unorm,
+            TextureFormat::Rgba8Unorm,
             TextureUsage::RENDER_ATTACHMENT | TextureUsage::TEXTURE_BINDING,
         ),
         desc(
