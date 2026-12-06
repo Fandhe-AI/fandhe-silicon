@@ -254,6 +254,10 @@ name = "backend_metal_error_mapping"
 required-features = ["backend-metal", "graphics"]
 
 [[test]]
+name = "backend_metal_artifact_errors"
+required-features = ["backend-metal", "graphics", "artifact-inspection"]
+
+[[test]]
 name = "backend_metal_request"
 required-features = ["backend-metal"]
 

@@ -14,7 +14,8 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 入力の分類 | `crates/contract/src/backend_metal.rs` の `classify_pipeline_input` | `git grep -n "fn classify_pipeline_input" -- crates/contract/src/backend_metal.rs` |
 | 描画の入力の検査 | 同じファイルの `check_render_inputs` と、`RenderStage` の `map_error` | `git grep -n "fn check_render_inputs\|fn map_error" -- crates/contract/src/backend_metal.rs` |
 | 提供しない操作 | 同じファイルの `create_sampler` と、`wait` を拒む `reject_wait` | `git grep -n "fn create_sampler\|fn reject_wait" -- crates/contract/src/backend_metal.rs` |
-| 試験 | `crates/contract/tests/backend_metal_error_mapping.rs`。公開の口だけを呼ぶ | 下の「確かめ方」 |
+| 成果物の種類ごとの失敗の写し | `compile_function`・`impl ArtifactHooks for MetalDevice`・`create_render_pipeline` | `git grep -n "fn compile_function\|impl ArtifactHooks for MetalDevice\|fn create_render_pipeline(" -- crates/contract/src/backend_metal.rs` |
+| 試験 | `crates/contract/tests/backend_metal_error_mapping.rs`・`crates/contract/tests/backend_metal_artifact_errors.rs`。公開の口だけを呼ぶ | 下の「確かめ方」 |
 
 ## device の要る試験（1/3）
 
@@ -35,6 +36,26 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | cfg | `target_os = "macos"` |
 | ignore の理由 | `touches the Metal device; run only in a dedicated device session` |
 
+## device の要る試験（2/3）
+
+`Profile::Graphics` の device から `compute()`・`graphics()`・`artifact_hooks()` を取って呼ぶ。本体は別のスレッドで流し、30 秒以内に終わらなければ失敗とする。失敗は `ArtifactRejected { kind, reason }` の `kind` と `reason` の頭で照らす。
+
+| 試験 | 呼ぶ口 | 照らす値 |
+| ---- | ------ | -------- |
+| `an_invalid_msl_and_a_missing_entry_are_rejected_with_the_msl_kind` | 文法の誤った MSL と無い入口名で `create_pipeline`・`create_pipeline_checked`、文法の誤った頂点で `create_render_pipeline` | `kind: "msl"`。文法の誤りは `MSL compilation failed: `、無い入口名は ``entry point `no_such` was not found in the MSL source`` と全文で一致、描画は `vertex stage: ` が頭に付く。拒否の後の `create_pipeline` の handle の `__backend_id()` は、拒否の無い別の device の同じ呼び出しの値と等しい |
+| `a_vertex_function_that_needs_a_vertex_descriptor_is_rejected_with_the_render_pipeline_kind` | `[[stage_in]]` の頂点関数で `create_render_pipeline` | `kind: "render-pipeline"`、`reason` は `pipeline state creation failed: ` で始まる。続く正しい対の `__backend_id()` は拒否の無い別の device の値と等しい |
+| `a_metallib_that_cannot_be_loaded_is_rejected_with_the_metallib_kind` | 存在しないパスと 16 バイトの通常のファイルで `create_pipeline_checked_from_metallib` | `kind: "metallib"`、`reason` は `metallib loading failed: ` で始まる。続く `create_pipeline` の `__backend_id()` は拒否の無い別の device の値と等しい |
+| `a_bad_archive_is_binary_archive_and_a_missing_entry_is_compute_pipeline_kind` | `create_pipeline_from_archive_path`・`compile_and_write_binary_archive` | 読み込めない archive は `kind: "binary-archive"`・`binary archive loading failed: `、書けないパスは `kind: "binary-archive"`・`binary archive serialization failed: `。書いた archive に無い入口を `fail_on_archive_miss = true` で呼ぶと `kind: "compute-pipeline"`・`pipeline state creation failed: `、`false` では成功 |
+
+作業用のファイルは一時フォルダーの下に試験ごとに作り、終わりに消す。
+
+| 項目 | 値 |
+| ---- | -- |
+| ファイル | `crates/contract/tests/backend_metal_artifact_errors.rs` |
+| `required-features` | `backend-metal`・`graphics`・`artifact-inspection` |
+| cfg | `target_os = "macos"` |
+| ignore の理由 | `touches the Metal device; run only in a dedicated device session` |
+
 ## 確かめ方
 
 ```sh
@@ -43,8 +64,15 @@ cargo test -p fandhe-silicon-contract --features backend-metal,graphics --test b
 
 macOS 以外では 0 件。macOS で device の無い環境では 3 件が `ignored` と数えられ、device のある環境では `-- --ignored` を付けて流す。
 
+```sh
+cargo test -p fandhe-silicon-contract --features backend-metal,graphics,artifact-inspection --test backend_metal_artifact_errors
+```
+
+macOS 以外では 0 件。macOS で device の無い環境では 4 件が `ignored` と数えられる。
+
 ## 段
 
 | 段 | Issue | 内容 |
 | -- | ----- | ---- |
 | 1/3 | `#4084` | 対応しない入力と提供しない操作の値を公開の口から照らす device の要る試験 |
+| 2/3 | `#4088` | 成果物の種類ごとの作成の失敗の値を公開の口から照らす device の要る試験 |
