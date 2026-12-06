@@ -41,7 +41,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
     3. handle が別の device のものは `DeviceMismatch`。表に無い（破棄済みを含む）・種類や個数が表と合わないは `InvalidArgument`、世代違いも `InvalidArgument`。
     4. 種類が `Timestamp` でない・添字が表の個数以上は `InvalidArgument`。
     5. 使えない device は `Unsupported { op: "write_timestamp", backend: Metal }`。
-- 拒否は記録先と表を変えない。同じ添字への 2 回目も拒まず、記録は 2 件になる。
+- 拒否は記録先と表を変えない。同じ添字への 2 回目も拒まず、記録は 2 件になる。投入（`commit_records`）は、同じ投入の中で同じ組の同じ添字を 2 回書く記録（複数の記録先をまたぐ分を含む）を `InvalidArgument` で拒み、command buffer も通し番号も作らない。
 - 投入（`commit_records`）は、記録の順に積む。書き込み 1 件ごとに、前のコマンドの encoder を閉じてから、標本の取り先（開始の添字がその書き込みの添字、終了は取らない）を持つ空の blit encoder を開き、すぐ閉じる。投入の時にも識別子と世代で組が今も表にあることを照らし、外れれば `InvalidArgument` で command buffer も通し番号も作らない。
 - 投入が使った組は、その投入の通し番号を確定の前に項目へ足し、`destroy` の手放しを投入が終わるまで遅らせる。錠の順はバッファの表、組の表、パイプラインの表、投入済みの表。
 - 製品のビルドでは記録を含む投入は `Unsupported { op: "submit" }` のままで、投入の本体は単体試験のビルドの中の差し替えで確かめる。
