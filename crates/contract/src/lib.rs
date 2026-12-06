@@ -178,3 +178,7 @@ mod cuda_ptx_reproduce_device_tests;
     not(target_arch = "wasm32")
 ))]
 mod cuda_dispatch_checked_device_tests;
+
+// 試験用の device で submit から poll と CPU の参照の一致までを流す単体試験（TASK-642 のポインタ）。
+#[cfg(all(test, feature = "test-support"))]
+mod stub_flow_tests;
