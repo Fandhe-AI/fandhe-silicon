@@ -98,4 +98,4 @@ cargo test -p fandhe-silicon-contract --no-default-features --features backend-m
 
 - `backend_metal_no_recording` は、`setDepthStencilState` が `new_render_recording` の 1 行だけにあることを固定する（字句の検査）。
 - `backend_metal_unsafe_count` は、`unsafe` の数が変わらないことを確かめる。
-- `tests/backend_metal_render_encoder_depth.rs`（`#[ignore]` 付き。device が要る）は、正しい組が拒否の値を持たない記録先になること、別 device・破棄済み・大きさの違う組・色と深度の取り違え・同じ描画先の 2 回渡しが拒否の値を持つ記録先（識別子 0）になることを確かめる。
+- この操作を device で直接流す試験は、まだ無い。拒否の順と描画パスの設定の振る舞いは、その試験が入るまで本書に書かない。
