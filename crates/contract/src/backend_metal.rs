@@ -13,6 +13,7 @@
 //! 2 つとも、ロストの後は、幅・高さを照らす前に、呼んだ時点の `generation()` を載せた `DeviceLost` を返し、描画先の表を変えない（TASK-382 のポインタ）。
 //! 同じ口の `create_render_pipeline`・`create_render_pipeline_with_depth` は、頂点とフラグメントの MSL から描画のパイプライン状態を作り、
 //! 色・深度の形式と `layout` の写しと一緒に、compute と番号を分け合う表に置く（TASK-842 のポインタ）。描画の記録の操作と投入は `Unsupported` を返すので、作ったパイプラインは走らない。
+//! `create_render_encoder` は、色の描画先を表から引いて照らし、command buffer と render encoder を作って記録先の表に置く（TASK-843 のポインタ）。投入はしない。
 //!
 //! macOS のとき公開するのは `MetalDeviceProvider` で、feature `fault-injection` の下では加えて、差し込みの provider
 //! （`MetalDefaultDeviceNoneProvider`・`MetalCommandQueueNoneProvider`）と、`request` の呼び出しの数を読む
@@ -2696,12 +2697,20 @@ impl<T> TargetTable<T> {
         }
     }
 
+    /// 資源を入れて識別子を返す。識別子が尽きたときは表を変えず、渡した資源をそのまま返す。
+    fn try_insert(&mut self, resource: T) -> Result<u64, T> {
+        let id = self.next_id;
+        match id.checked_add(1) {
+            Some(next) => self.next_id = next,
+            None => return Err(resource),
+        }
+        self.map.insert(id, resource);
+        Ok(id)
+    }
+
     /// 資源を入れて識別子を返す。識別子が尽きたときは `None` で、表を変えず、渡した資源は落とす。
     fn insert(&mut self, resource: T) -> Option<u64> {
-        let id = self.next_id;
-        self.next_id = id.checked_add(1)?;
-        self.map.insert(id, resource);
-        Some(id)
+        self.try_insert(resource).ok()
     }
 
     /// 識別子の資源を表から外して返す。無ければ `None`。
@@ -2849,6 +2858,7 @@ mod checked_target {
 }
 
 /// 描画先の作成の 2 つの口が、Metal の作成の前に通す照らしの順（TASK-382 のポインタ）。
+/// 記録先の作成（`create_render_encoder`）も、描画先を引く前に同じ順で通す。
 ///
 /// ロストの照らし、callback の駆動と払い出しの世代の読み取り、もう 1 度のロストの照らし、入力の計画（`plan`）の順に呼ぶ。
 /// 駆動は利用者の callback を呼ぶので、その中のロストを 2 回目の照らしで見る。どれかが失敗したら、その値をそのまま返し、後は呼ばない。
@@ -3383,6 +3393,18 @@ mod offscreen_target_tests {
         assert_eq!(table.remove(2), None);
         assert_eq!(table.insert('c'), Some(3));
         assert_eq!(table.map.len(), 2);
+    }
+
+    #[test]
+    fn try_insert_exhaustion_returns_the_resource_and_leaves_the_table_unchanged() {
+        let mut table = TargetTable::new();
+        table.next_id = u64::MAX;
+        assert_eq!(table.try_insert('a'), Err('a'));
+        assert!(table.map.is_empty());
+        assert_eq!(table.next_id, u64::MAX);
+        let mut table = TargetTable::new();
+        assert_eq!(table.try_insert('a'), Ok(1));
+        assert_eq!(table.next_id, 2);
     }
 
     #[test]
@@ -5106,6 +5128,13 @@ mod imp {
         precheck_submit_many, prepare_constants, register_table, remove_issued, retire,
         split_record_segments, take_next,
     };
+    #[cfg(feature = "graphics")]
+    use super::{
+        DEFAULT_CLEAR_COLOR, TargetFacts, TargetRole, TargetTable, check_color_target,
+        checked_target::{CheckedTarget, TargetFormat},
+        clear_color_f64, create_pair_or_release, create_target, offscreen_target_request,
+        resolve_render_target,
+    };
     use super::{
         DISPATCH_EXECUTION_ENABLED, MAX_FUNCTION_CONSTANT_INDEX, cache_key_version, host_range,
         metal_cache_key, usage_access_range,
@@ -5114,12 +5143,6 @@ mod imp {
     use super::{MetalCapabilitySnapshot, highest_apple_family, metal_capability_of};
     #[cfg(feature = "graphics")]
     use super::{RenderStage, check_render_inputs};
-    #[cfg(feature = "graphics")]
-    use super::{
-        TargetTable,
-        checked_target::{CheckedTarget, TargetFormat},
-        create_pair_or_release, create_target, offscreen_target_request,
-    };
     #[cfg(feature = "graphics")]
     use super::{TextureKind, TexturePlan, texture_plan};
     use super::{destroy_in_order, run_callbacks};
@@ -5179,6 +5202,8 @@ mod imp {
     #[cfg(feature = "artifact-inspection")]
     use objc2_foundation::{NSArray, NSURL};
     use objc2_foundation::{NSProcessInfo, NSRange, NSString};
+    #[cfg(feature = "graphics")]
+    use objc2_metal::MTLRenderCommandEncoder;
     #[cfg(feature = "artifact-inspection")]
     use objc2_metal::{MTLBinaryArchive, MTLBinaryArchiveDescriptor};
     use objc2_metal::{
@@ -5188,6 +5213,11 @@ mod imp {
         MTLCreateSystemDefaultDevice, MTLDataType, MTLDevice, MTLFunction,
         MTLFunctionConstantValues, MTLGPUFamily, MTLLibrary, MTLMathFloatingPointFunctions,
         MTLMathMode, MTLPipelineOption, MTLResourceOptions, MTLSize,
+    };
+    #[cfg(feature = "graphics")]
+    use objc2_metal::{
+        MTLClearColor, MTLLoadAction, MTLRenderPassColorAttachmentDescriptor,
+        MTLRenderPassDescriptor, MTLStoreAction,
     };
     #[cfg(feature = "fault-injection")]
     use objc2_metal::{MTLEvent, MTLSharedEvent};
@@ -5575,6 +5605,9 @@ mod imp {
         /// 描画先のテクスチャの表（色と深度）。テクスチャを作る間は錠を握らない。
         #[cfg(feature = "graphics")]
         targets: Mutex<TargetTable<TargetEntry>>,
+        /// 作った描画の記録先の表。投入せずに捨てた記録先も、device の破棄まで残る。錠は Metal の呼び出しの間は握らない。
+        #[cfg(feature = "graphics")]
+        render_encoders: Mutex<TargetTable<RenderRecording>>,
         /// `create_texture` が作ったテクスチャの表。テクスチャを作る間は錠を握らない。
         #[cfg(feature = "graphics")]
         textures: Mutex<TargetTable<Retained<ProtocolObject<dyn MTLTexture>>>>,
@@ -6319,6 +6352,8 @@ mod imp {
                 #[cfg(feature = "graphics")]
                 targets: Mutex::new(TargetTable::new()),
                 #[cfg(feature = "graphics")]
+                render_encoders: Mutex::new(TargetTable::new()),
+                #[cfg(feature = "graphics")]
                 textures: Mutex::new(TargetTable::new()),
                 #[cfg(test)]
                 commit_hold: Mutex::new(None),
@@ -6679,6 +6714,17 @@ mod imp {
             // 溜めた確定を先に流す（確定されない列を待たないため）。
             #[cfg(test)]
             self.release_held_commits();
+            // 開いたままの描画の encoder は、閉じてから手放す。
+            #[cfg(feature = "graphics")]
+            {
+                let table = self
+                    .render_encoders
+                    .get_mut()
+                    .unwrap_or_else(|e| e.into_inner());
+                for (_, recording) in table.map.drain() {
+                    recording.encoder.endEncoding();
+                }
+            }
             self.open.discard_all();
             let generation = self.generation.load(Ordering::Acquire);
             let subs = self
@@ -8122,18 +8168,148 @@ mod imp {
             self.device.newTextureWithDescriptor(&descriptor)
         }
 
-        /// 記録先を作らない側のメソッドが返す、拒否の値を載せた記録先。
-        fn rejected_render_encoder(&self, op: &'static str) -> RenderEncoder {
-            RenderEncoder::__backend_new_rejected(
-                self.current_generation(),
-                0,
-                self.id,
-                ContractError::Unsupported {
-                    op,
-                    backend: BACKEND,
-                },
-            )
+        /// 描画の記録先の表の錠を取る。表は壊れない更新だけなので、汚れていても中身を使う。
+        fn lock_render_encoders(&self) -> MutexGuard<'_, TargetTable<RenderRecording>> {
+            self.render_encoders
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
         }
+
+        /// 記録先を作らない側のメソッドが返す、`error` を載せた記録先。識別子は 0。
+        fn rejected_render_encoder(&self, error: ContractError) -> RenderEncoder {
+            RenderEncoder::__backend_new_rejected(self.current_generation(), 0, self.id, error)
+        }
+
+        /// 色の描画先 1 つを引いて照らし、記録先を作る。`create_render_encoder` の本体（TASK-843 のポインタ）。
+        ///
+        /// 順は、ロスト・駆動・ロスト、device の識別子と表の照らし、深度の設定を持たないことの照らし、
+        /// command buffer と render encoder の作成、記録先の表への登録。返す世代は駆動の後の世代。
+        /// どの失敗でも表に項目を足さず、開いた encoder があれば閉じてから手放す。
+        fn try_create_render_encoder(
+            &self,
+            op: &'static str,
+            target: &RenderTargetHandle,
+        ) -> Result<RenderEncoder, ContractError> {
+            let mut texture = None;
+            let (generation, texture) = offscreen_target_request(
+                || self.check_not_lost(),
+                || self.drive_and_generation(),
+                || {
+                    let facts = resolve_render_target(
+                        op,
+                        TargetRole::Color,
+                        target.__backend_device_id(),
+                        self.id,
+                        target.__backend_id(),
+                        |id| {
+                            let table = self.lock_targets();
+                            let entry = table.map.get(&id)?;
+                            texture = Some(entry.texture.clone());
+                            Some(TargetFacts {
+                                id,
+                                width: entry.width,
+                                height: entry.height,
+                                depth: entry.depth,
+                            })
+                        },
+                    )?;
+                    check_color_target(op, &facts)?;
+                    texture.ok_or_else(|| {
+                        ContractError::InvalidArgument(format!(
+                            "{op}: color render target is not in this device's table"
+                        ))
+                    })
+                },
+            )?;
+            self.new_render_recording(op, generation, texture)
+        }
+
+        /// 色の添え物を消去・保存で設定した描画パスから、command buffer と render encoder を作って記録先の表に登録する。
+        ///
+        /// 投入も確定もせず、encoder は開いたまま表に置く（`Drop` が閉じる）。
+        /// 失敗した場合は、作った資源を落とす。開いた encoder は `endEncoding` を呼んでから落とす。
+        fn new_render_recording(
+            &self,
+            op: &'static str,
+            generation: u64,
+            color: Retained<ProtocolObject<dyn MTLTexture>>,
+        ) -> Result<RenderEncoder, ContractError> {
+            let descriptor = MTLRenderPassDescriptor::new();
+            let attachment = color_attachment_zero(&descriptor);
+            attachment.setTexture(Some(&color));
+            attachment.setLoadAction(MTLLoadAction::Clear);
+            attachment.setStoreAction(MTLStoreAction::Store);
+            let [red, green, blue, alpha] = clear_color_f64(DEFAULT_CLEAR_COLOR);
+            attachment.setClearColor(MTLClearColor {
+                red,
+                green,
+                blue,
+                alpha,
+            });
+            let command_buffer =
+                self.queue
+                    .commandBuffer()
+                    .ok_or_else(|| ContractError::BackendFailure {
+                        op: "commandBuffer",
+                        backend: BACKEND,
+                        detail: format!("{op}: commandBuffer returned None"),
+                    })?;
+            let encoder = command_buffer
+                .renderCommandEncoderWithDescriptor(&descriptor)
+                .ok_or_else(|| ContractError::BackendFailure {
+                    op: RENDER_ENCODER_CALL,
+                    backend: BACKEND,
+                    detail: format!("{op}: {RENDER_ENCODER_CALL} returned None"),
+                })?;
+            let recording = RenderRecording {
+                command_buffer,
+                encoder,
+                color,
+                depth: None,
+            };
+            let inserted = self.lock_render_encoders().try_insert(recording);
+            match inserted {
+                Ok(id) => Ok(RenderEncoder::__backend_new(generation, id, self.id)),
+                Err(rejected) => {
+                    rejected.encoder.endEncoding();
+                    Err(ContractError::BackendFailure {
+                        op,
+                        backend: BACKEND,
+                        detail: "render encoder id space is exhausted".into(),
+                    })
+                }
+            }
+        }
+    }
+
+    /// 描画パスの記述子の色の添え物 0 を取る。
+    #[cfg(feature = "graphics")]
+    fn color_attachment_zero(
+        descriptor: &MTLRenderPassDescriptor,
+    ) -> Retained<MTLRenderPassColorAttachmentDescriptor> {
+        // SAFETY: `objectAtIndexedSubscript` の前提は、渡す番号が色の添え物の配列の範囲に入ること。渡すのは定数の 0 で、
+        // 配列の個数は、Apple の Metal Feature Set Tables の color render target の最大数で、どの GPU family も 8 なので
+        // 範囲に入る。記述子は呼び出し元が直前に作ったもので、配列はこの関数の中だけで借りて読み、
+        // ほかのスレッドや投入とは分け合わない。
+        unsafe { descriptor.colorAttachments().objectAtIndexedSubscript(0) }
+    }
+
+    /// 下位の API で render encoder を作る呼び出しの名前。失敗の値の `op` に載せる。
+    #[cfg(feature = "graphics")]
+    const RENDER_ENCODER_CALL: &str = "renderCommandEncoderWithDescriptor";
+
+    /// 描画の記録先が開いたまま持つ render encoder の型。
+    #[cfg(feature = "graphics")]
+    type RenderEncoderObject = Retained<ProtocolObject<dyn MTLRenderCommandEncoder>>;
+
+    /// 記録先の表の項目。作った command buffer・render encoder・描画先のテクスチャを、記録先の寿命の間保つ。
+    #[cfg(feature = "graphics")]
+    #[allow(dead_code)]
+    struct RenderRecording {
+        command_buffer: CommandBuffer,
+        encoder: RenderEncoderObject,
+        color: Retained<ProtocolObject<dyn MTLTexture>>,
+        depth: Option<Retained<ProtocolObject<dyn MTLTexture>>>,
     }
 
     /// 照らし終えた描画先 1 つの内容。下位の形式は、Metal の画素の形式と用途。`new_target` はこの値だけを受ける。
@@ -8481,8 +8657,11 @@ mod imp {
             drop(removed);
         }
 
-        fn create_render_encoder(&self, _target: &RenderTargetHandle) -> RenderEncoder {
-            self.rejected_render_encoder("create_render_encoder")
+        fn create_render_encoder(&self, target: &RenderTargetHandle) -> RenderEncoder {
+            match self.try_create_render_encoder("create_render_encoder", target) {
+                Ok(encoder) => encoder,
+                Err(error) => self.rejected_render_encoder(error),
+            }
         }
 
         fn create_render_encoder_with_depth(
@@ -8491,7 +8670,10 @@ mod imp {
             _depth_target: &RenderTargetHandle,
             _clear_color: [f32; 4],
         ) -> RenderEncoder {
-            self.rejected_render_encoder("create_render_encoder_with_depth")
+            self.rejected_render_encoder(ContractError::Unsupported {
+                op: "create_render_encoder_with_depth",
+                backend: BACKEND,
+            })
         }
 
         fn draw(
