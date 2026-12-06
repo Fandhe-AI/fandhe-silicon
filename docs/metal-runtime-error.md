@@ -21,12 +21,15 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 ## 現状の形
 
+device に触らない単体試験で確かめている範囲（投入済みの表の遷移と `wait_result` の戻り）だけを書く。
+
 - 仕込みは 1 件で、仕込み済みなら最初の説明を保つ。常に `Ok` を返す。
-- 確定した投入が仕込みを取る。確定の前に拒んだ投入は取らず、仕込みは残る。
-- 取った投入は、群が終わるまで `Pending`、終わったら失敗になる。device のロストの印は立たず、使用中のバッファは群が終わるまで保つ。
-- `wait_blocking` は `BackendFailure`（`op` は `wait_blocking`、説明は渡した文字列）を返す。期限なしの待ちも期限付きの待ちも同じ。
-- 回収の後も、`poll` は `Lost`、`poll_ex` は `RuntimeError`。`gpu_timing` は `Unavailable`、`on_complete` は `Lost` で呼ぶ。
+- 取った投入は、群が終わるまで `Pending`、終わったら失敗になる。
+- `wait_result` は、説明のある投入に `BackendFailure`（`op` は `wait_blocking`、説明は渡した文字列）を返す。
+- 説明の表は取り除く経路が無く、仕込みを取った投入の数だけ増える（試験用の feature の裏だけ）。
 - ほかの投入の状態は変わらない。実際に `Error` で終わった投入の説明は `the submission ended with an error` のまま。
+
+device の要る試験（`wait_blocking` の戻り・確定前に拒んだ投入が仕込みを取らないこと・`on_complete`・`poll`・`poll_ex`・`gpu_timing` への結線）は後続の段で足す。それまでは、それらの動きを本書の約束にしない。
 
 ## 確かめ方
 
