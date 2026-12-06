@@ -3277,7 +3277,8 @@ impl MemoryOps for VulkanDevice {
     /// 同じ長さ・同じ用途のバッファが再利用の一覧にあればそれを（ゼロ化済み）、無ければ新しく確保してゼロ化したものを表に入れる。
     /// ロスト済みなら、呼んだ時点の世代を載せた `DeviceLost` を返す（`check_not_lost`）。
     fn allocate(&self, byte_len: u64, usage: BufferUsage) -> Result<BufferHandle, ContractError> {
-        let _drive = self.drive_on_return();
+        // 返す値を決める前に駆動する。戻り際には駆動せず、戻り値と通知先へ渡す状態を食い違わせない。
+        self.drive_now();
         self.check_not_lost()?;
         self.release_finished();
         if byte_len == 0 {
@@ -4102,14 +4103,19 @@ impl CommandQueue for VulkanDevice {
         mut commands: CommandEncoder,
         wait: &[ImportedSemaphoreHandle],
     ) -> Result<SubmitToken, ContractError> {
-        let _drive = self.drive_on_return();
         self.check_not_lost()?;
         let issued = self.issue_locked(&[commands.__backend_id()], "submit", |_| {
             reject_wait("submit(wait)", wait)
         });
+        // 駆動が観測したロストは、積んだ投入の印を捨てずに後の呼び出しと通知で伝える。
         self.drive_now();
-        self.settle_observed_loss()?;
-        let (generation, sequence) = issued?;
+        let (generation, sequence) = match issued {
+            Ok(issued) => issued,
+            Err(error) => {
+                self.settle_observed_loss()?;
+                return Err(error);
+            }
+        };
         commands.__backend_disarm_closer();
         Ok(SubmitToken::__backend_new(generation, sequence, self.id))
     }
@@ -4127,15 +4133,20 @@ impl CommandQueue for VulkanDevice {
         after: &[SubmitToken],
         wait: &[ImportedSemaphoreHandle],
     ) -> Result<SubmitToken, ContractError> {
-        let _drive = self.drive_on_return();
         self.check_not_lost()?;
         let ids: Vec<u64> = commands.iter().map(CommandEncoder::__backend_id).collect();
         let issued = self.issue_locked(&ids, "submit_many", |generation| {
             precheck_submit_many(ids.len(), after, wait, self.id, generation)
         });
+        // 駆動が観測したロストは、積んだ投入の印を捨てずに後の呼び出しと通知で伝える。
         self.drive_now();
-        self.settle_observed_loss()?;
-        let (generation, sequence) = issued?;
+        let (generation, sequence) = match issued {
+            Ok(issued) => issued,
+            Err(error) => {
+                self.settle_observed_loss()?;
+                return Err(error);
+            }
+        };
         for command in &mut commands {
             command.__backend_disarm_closer();
         }
@@ -4148,7 +4159,6 @@ impl CommandQueue for VulkanDevice {
     /// `Lost` を返す。
     /// ロスト済みなら、ロストの前の印にも今の世代の印にも `Lost` を返す。
     fn poll(&self, token: SubmitToken) -> CompletionState {
-        let _drive = self.drive_on_return();
         // ロストの照らし（`check_not_lost`）。
         if self.check_not_lost().is_err() {
             return CompletionState::Lost;
@@ -4245,7 +4255,6 @@ impl CommandQueue for VulkanDevice {
         token: SubmitToken,
         timeout: Option<std::time::Duration>,
     ) -> Result<(), ContractError> {
-        let _drive = self.drive_on_return();
         // ロストの照らし（`check_not_lost`・`settle_observed_loss`）。
         let result = self
             .check_not_lost()
