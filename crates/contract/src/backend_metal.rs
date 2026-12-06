@@ -14707,6 +14707,28 @@ mod imp {
                     assert_eq!(device.lock_pipelines().map.len(), before + 1, "{entry}");
                 }
 
+                /// MSL の入口から宣言つきで作り、表の件数が 1 増えることを確かめる。
+                fn builds_from_msl_and_grows_table(
+                    device: &MetalDevice,
+                    source: &str,
+                    entry: &str,
+                    declared: &[OperandSpec<'_>],
+                ) {
+                    let layout = BindingLayout::new(declared.iter().map(|d| d.slot).collect());
+                    let before = device.lock_pipelines().map.len();
+                    device
+                        .create_pipeline_checked(
+                            PipelineInput::Msl {
+                                source,
+                                entry_point: entry,
+                            },
+                            &layout,
+                            declared,
+                        )
+                        .expect("create from msl");
+                    assert_eq!(device.lock_pipelines().map.len(), before + 1, "{entry}");
+                }
+
                 /// 書き出した archive のパスとバイト列を返す。
                 fn archive_of(
                     device: &MetalDevice,
@@ -14760,6 +14782,45 @@ mod imp {
                         spec(2, DType::U32, &[1], &[1]),
                     ];
                     builds_and_grows_table(&device, &relu, "relu_f32", &declared);
+                }
+
+                // BIND-14
+                /// TASK-435 のポインタ。GEMM・ReLU・部分 Top-k の宣言が合う入力は、MSL と metallib の両方の入口で作られ、表が 1 ずつ増える。
+                #[test]
+                #[ignore = "touches the Metal device; run only in a dedicated device session"]
+                fn gemm_relu_and_topk_pass_c2_through_both_checked_entries() {
+                    let device = new_device();
+                    let dir = ScratchDir::new("c2-both");
+                    let m4: &[u64] = &[4, 4];
+                    let rm4: &[i64] = &[4, 1];
+                    let gemm = [
+                        spec(0, DType::F32, m4, rm4),
+                        spec(1, DType::F32, m4, rm4),
+                        spec(2, DType::F32, m4, rm4),
+                        spec(3, DType::U32, &[3], &[1]),
+                    ];
+                    let relu = [
+                        spec(0, DType::F32, &[8], &[1]),
+                        spec(1, DType::F32, &[8], &[1]),
+                        spec(2, DType::U32, &[1], &[1]),
+                    ];
+                    let topk = [
+                        spec(0, DType::F32, &[8], &[1]),
+                        spec(1, DType::U32, &[3], &[1]),
+                        spec(2, DType::F32, &[3], &[1]),
+                        spec(3, DType::U32, &[1], &[1]),
+                        spec(4, DType::U32, &[2], &[1]),
+                    ];
+                    let cases: [(&str, &str, &[OperandSpec<'_>]); 3] = [
+                        (GEMM_MSL, "gemm_f32", &gemm),
+                        (RELU_MSL, "relu_f32", &relu),
+                        (TOPK_MSL, "topk_f32", &topk),
+                    ];
+                    for (source, entry, declared) in cases {
+                        builds_from_msl_and_grows_table(&device, source, entry, declared);
+                        let lib = build_metallib(&dir, entry, source);
+                        builds_and_grows_table(&device, &lib, entry, declared);
+                    }
                 }
 
                 /// ART-58 のポインタ。`.metal` と `.air` が無い状態でも、metallib だけからパイプラインが作られる。
