@@ -2382,6 +2382,15 @@ fn take_remaining<G>(
     ready
 }
 
+/// 最初の panic の中身だけを残し、後のものは捨てる。
+fn keep_first_panic(slot: &mut Option<PanicPayload>, payload: PanicPayload) {
+    if slot.is_none() {
+        *slot = Some(payload);
+    } else {
+        discard_panic(payload);
+    }
+}
+
 /// 使わない panic の中身を捨てる。中身の破棄が panic しても、そこから巻き戻らない。
 fn discard_panic(payload: PanicPayload) {
     if let Err(inner) = catch_unwind(AssertUnwindSafe(|| drop(payload))) {
@@ -3401,19 +3410,34 @@ impl MemoryOps for VulkanDevice {
 
 impl VulkanDevice {
     /// 終端になった登録を投入済みの表から外し、錠を放してから呼ぶ。回収はしない。最初の panic の中身を返す。
+    ///
+    /// 外した後、錠を放してからロストの印を確定する（`settle_observed_loss`）。駆動の中の `classify` が観測したロストは、
+    /// 通知の前に世代へ反映され、外した通知先にも残る登録にも `Lost` が届く。
     fn drive_callbacks_catching(&self) -> Option<PanicPayload> {
-        drive_locked(
-            &self.submit,
-            |state| {
-                take_ready(
-                    &state.submissions,
-                    &mut state.registrations,
-                    self.current_generation(),
-                    |submitted| self.classify(submitted),
-                )
-            },
-            || self.current_generation(),
-        )
+        let ready = {
+            let mut state = self.submit.lock().unwrap_or_else(PoisonError::into_inner);
+            let state = &mut *state;
+            take_ready(
+                &state.submissions,
+                &mut state.registrations,
+                self.current_generation(),
+                |submitted| self.classify(submitted),
+            )
+        };
+        let mut first_panic = self.settle_catching();
+        if let Some(payload) = run_callbacks(ready, || self.current_generation()) {
+            keep_first_panic(&mut first_panic, payload);
+        }
+        first_panic
+    }
+
+    /// `settle_observed_loss` を呼び、世代の古い登録への通知が panic しても巻き戻らず、最初の panic の中身を返す。
+    /// 錠を持たずに呼ぶ。
+    fn settle_catching(&self) -> Option<PanicPayload> {
+        catch_unwind(AssertUnwindSafe(|| {
+            let _ = self.settle_observed_loss();
+        }))
+        .err()
     }
 
     /// 操作が戻る時に `drive_callbacks_catching` を呼ぶ印。操作の先頭で作る。
@@ -4128,33 +4152,48 @@ impl CommandQueue for VulkanDevice {
     /// `on_complete`・`poll` は待たされる。
     fn on_complete(&self, token: SubmitToken, callback: Box<dyn FnOnce(CompletionState) + Send>) {
         let _drive = self.drive_on_return();
-        if self.check_not_lost().is_err() {
-            callback(CompletionState::Lost);
-            return;
-        }
-        let ready = {
-            let mut state = self.lock_submit();
-            let state = &mut *state;
-            let current = self.current_generation();
-            let owner_ok = check_token_owner(&token, self.id, current).is_ok();
-            register_or_settle(
-                &state.submissions,
-                &mut state.registrations,
-                owner_ok,
-                self.lost.is_lost(),
-                token.generation,
-                token.sequence,
-                callback,
-                |submitted| self.classify(submitted),
-            )
+        let mut first_panic = None;
+        // ロストの照らし。古い登録への通知が panic しても、この呼び出しの通知先へ状態を渡してから再送出する。
+        let lost = match catch_unwind(AssertUnwindSafe(|| self.check_not_lost())) {
+            Ok(checked) => checked.is_err(),
+            Err(payload) => {
+                first_panic = Some(payload);
+                true
+            }
+        };
+        let ready = if lost {
+            Some((callback, CompletionState::Lost))
+        } else {
+            let ready = {
+                let mut state = self.lock_submit();
+                let state = &mut *state;
+                let current = self.current_generation();
+                let owner_ok = check_token_owner(&token, self.id, current).is_ok();
+                register_or_settle(
+                    &state.submissions,
+                    &mut state.registrations,
+                    owner_ok,
+                    self.lost.is_lost(),
+                    token.generation,
+                    token.sequence,
+                    callback,
+                    |submitted| self.classify(submitted),
+                )
+            };
+            // 錠を放してから、`classify` が観測したロストを確定する（`poll` と同じ）。
+            if let Some(payload) = self.settle_catching() {
+                keep_first_panic(&mut first_panic, payload);
+            }
+            ready
         };
         if let Some((callback, state)) = ready {
-            let state = if token.generation < self.current_generation() {
-                CompletionState::Lost
-            } else {
-                state
-            };
-            callback(state);
+            let delivered = vec![(callback, token.generation, state)];
+            if let Some(payload) = run_callbacks(delivered, || self.current_generation()) {
+                keep_first_panic(&mut first_panic, payload);
+            }
+        }
+        if let Some(payload) = first_panic {
+            resume_unwind(payload);
         }
     }
 
