@@ -625,17 +625,30 @@ mod tests {
         assert!(check_sampler_capabilities(&only_border, &opaque).is_ok());
     }
 
+    /// 本番の `create_sampler_impl` と同じ順（照らし → 作成と登録）を Recorder 経由で流す。
+    fn create_via(
+        calls: &Recorder,
+        caps: &FakeCaps,
+        desc: &SamplerDescriptor<'_>,
+    ) -> Result<u64, ContractError> {
+        let checked = CheckedSampler::new(caps, desc)?;
+        create_and_register(calls, &mut SamplerTable::default(), &checked, 8, 1)
+    }
+
     #[test]
     fn rejections_call_nothing() {
         let calls = Recorder::new();
-        let bad = with(|d| d.lod_min_clamp = -1.0);
-        assert!(CheckedSampler::new(&FakeCaps::all(CapabilityLevel::S1), &bad).is_err());
-        let aniso = with(|d| d.anisotropy_clamp = 2);
-        assert!(CheckedSampler::new(&FakeCaps::all(CapabilityLevel::S1), &aniso).is_err());
+        let s1 = FakeCaps::all(CapabilityLevel::S1);
         let none = FakeCaps::all(CapabilityLevel::Unsupported);
+        let bad = with(|d| d.lod_min_clamp = -1.0);
+        let aniso = with(|d| d.anisotropy_clamp = 2);
         let cmp = with(|d| d.compare = Some(CompareFunction::Always));
-        assert!(CheckedSampler::new(&none, &cmp).is_err());
+        assert!(create_via(&calls, &s1, &bad).is_err());
+        assert!(create_via(&calls, &s1, &aniso).is_err());
+        assert!(create_via(&calls, &none, &cmp).is_err());
         assert_eq!(calls.create_count(), 0);
+        assert!(create_via(&calls, &s1, &base()).is_ok());
+        assert_eq!(calls.create_count(), 1);
     }
 
     #[test]
