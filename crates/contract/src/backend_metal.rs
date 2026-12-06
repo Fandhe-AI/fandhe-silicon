@@ -20173,6 +20173,40 @@ mod imp {
                 y
             );
         }
+
+        // BIND-25（TASK-434）
+        /// `free` の前に写したハンドルを束縛した `dispatch_ex` は `InvalidArgument` の
+        /// `buffer handle is not in this device's table` で、記録先の前の記録を変えない。
+        /// 同じ記録先に有効なバッファを束縛した `dispatch_ex` は通り、記録が 1 件増える。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn dispatch_handle_freed_handle_is_rejected_with_the_table_message() {
+            let d = device();
+            let p = count_pipeline(&d);
+            let out = counter(&d);
+            let freed = d.allocate(16, usage()).expect("allocate");
+            let stale = BufferHandle::__backend_new(
+                freed.__backend_generation(),
+                freed.__backend_id(),
+                freed.__backend_device_id(),
+                freed.size(),
+                usage(),
+            );
+            d.free(freed);
+            let mut e = d.create_encoder();
+            ex(&d, &mut e, &p, &out, [4, 1, 1]).expect("dispatch_ex");
+            let before = records_of(&d, &e);
+            assert_eq!(before, 1);
+            assert_invalid(
+                ex(&d, &mut e, &p, &stale, [4, 1, 1]),
+                "buffer handle is not in this device's table",
+            );
+            assert_eq!(records_of(&d, &e), before);
+            ex(&d, &mut e, &p, &out, [4, 1, 1]).expect("dispatch_ex");
+            assert_eq!(records_of(&d, &e), before + 1);
+            submit_and_wait(&d, e);
+            assert_eq!(read_count(&d, &out), 8);
+        }
     }
 
     /// パイプラインの要求の当て直しの dispatch の記録の、Metal の device に触る試験（TASK-176 のポインタ）。
