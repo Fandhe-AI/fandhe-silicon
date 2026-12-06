@@ -167,7 +167,7 @@ git grep -c -E "^\s*#\[ignore" 2c808081 -- crates/contract/src/metal_query_set_d
 
 - macOS の `--all-features` の通常の `cargo test` では、単体試験の module は 8 件とも `ignored, requires a Metal device`。そのうち `lost_device_rejects_create_and_write` と `destroying_a_set_used_by_a_pending_submission_still_completes` は feature `fault-injection` のときだけコンパイルされる。
 - 統合の試験は `1 passed; 0 failed; 3 ignored` の形になる。通る 1 本は `the_entry_path_and_shared_checks_compile_without_a_device`。
-- 単体試験のファイルは macOS で `native-blocking-wait` を有効にしたときだけ、統合の試験のファイルは macOS だけでコンパイルされる。macOS 以外のビルドでは、どちらも 0 件と数える。
+- 単体試験のファイルは macOS で `native-blocking-wait` を有効にしたときだけ、統合の試験のファイルは macOS だけでコンパイルされる。macOS 以外のビルドでは、`cargo test` の出力に出る件数がどちらも 0 件になる（上の `git grep -c` は cfg に関わらずファイルの中の行を数えるので、8 と 3 のまま）。
 
 ### 流し方
 
