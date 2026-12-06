@@ -2903,6 +2903,112 @@ fn create_pair_or_release<E>(
     }
 }
 
+/// 記録先に渡された描画先の、表から引いた事実（TASK-843 のポインタ）。handle の欄ではなく表の値を使う。
+#[cfg(feature = "graphics")]
+#[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
+#[derive(Clone, Debug, PartialEq)]
+struct TargetFacts {
+    /// 描画先の識別子。
+    id: u64,
+    /// 幅（画素）。
+    width: u32,
+    /// 高さ（画素）。
+    height: u32,
+    /// 深度の設定。色の描画先は `None`、深度の描画先は作成のときに渡された値。
+    depth: Option<fandhe_silicon_core::graphics::DepthConfig>,
+}
+
+/// 記録先に渡す描画先の役割。エラーの文に載せる名前を持つ。
+#[cfg(feature = "graphics")]
+#[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TargetRole {
+    Color,
+    Depth,
+}
+
+#[cfg(feature = "graphics")]
+#[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
+impl TargetRole {
+    /// エラーの文に載せる名前。
+    fn name(self) -> &'static str {
+        match self {
+            Self::Color => "color",
+            Self::Depth => "depth",
+        }
+    }
+}
+
+/// 描画先 1 つを表から引く。device の識別子が自 device と違えば `DeviceMismatch`（`find` は呼ばない）、
+/// 表に無ければ操作の名前と役割の名前を載せた `InvalidArgument`。
+#[cfg(feature = "graphics")]
+#[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
+fn resolve_render_target(
+    op: &'static str,
+    role: TargetRole,
+    handle_device_id: u64,
+    own_device_id: u64,
+    id: u64,
+    find: impl FnOnce(u64) -> Option<TargetFacts>,
+) -> Result<TargetFacts, ContractError> {
+    if handle_device_id != own_device_id {
+        return Err(ContractError::DeviceMismatch);
+    }
+    find(id).ok_or_else(|| {
+        ContractError::InvalidArgument(format!(
+            "{op}: {} render target is not in this device's table",
+            role.name()
+        ))
+    })
+}
+
+/// 色だけを受ける記録先の描画先を照らす。深度の設定を持つ描画先は `InvalidArgument`。
+#[cfg(feature = "graphics")]
+#[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
+fn check_color_target(op: &'static str, color: &TargetFacts) -> Result<(), ContractError> {
+    if color.depth.is_some() {
+        return Err(ContractError::InvalidArgument(format!(
+            "{op}: the color render target is a depth target"
+        )));
+    }
+    Ok(())
+}
+
+/// 色と深度の組を照らす。色が深度の設定を持つ、深度が深度の設定を持たない、同じ描画先、大きさの違い、の順に当て、
+/// 最初に当たった原因だけを `InvalidArgument` で返す。
+#[cfg(feature = "graphics")]
+#[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
+fn check_color_and_depth_targets(
+    op: &'static str,
+    color: &TargetFacts,
+    depth: &TargetFacts,
+) -> Result<(), ContractError> {
+    let cause = if color.depth.is_some() {
+        "the color render target is a depth target"
+    } else if depth.depth.is_none() {
+        "the depth render target has no depth configuration"
+    } else if color.id == depth.id {
+        "the color and depth render targets are the same target"
+    } else if color.width != depth.width || color.height != depth.height {
+        "the color and depth render targets differ in size"
+    } else {
+        return Ok(());
+    };
+    Err(ContractError::InvalidArgument(format!("{op}: {cause}")))
+}
+
+/// `create_render_encoder` が使う消去の色。
+#[cfg(feature = "graphics")]
+#[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
+const DEFAULT_CLEAR_COLOR: [f32; 4] = [0.02, 0.02, 0.03, 1.0];
+
+/// 消去の色の各成分を `f64` へ広げる（下位の API の色の型へ渡す形）。値の検査はしない。
+#[cfg(feature = "graphics")]
+#[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
+fn clear_color_f64(c: [f32; 4]) -> [f64; 4] {
+    c.map(f64::from)
+}
+
 /// 描画のパイプラインの、入力を渡す段。エラーの文に段の名前を載せるために使う（TASK-842 のポインタ）。
 #[cfg(feature = "graphics")]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -3205,7 +3311,7 @@ mod offscreen_target_tests {
     use std::rc::Rc;
 
     use super::*;
-    use fandhe_silicon_core::graphics::{DepthFormat, PixelFormat};
+    use fandhe_silicon_core::graphics::{DepthConfig, DepthFormat, PixelFormat};
 
     const MAX: u32 = 16384;
 
@@ -3341,6 +3447,118 @@ mod offscreen_target_tests {
         .unwrap();
         assert_eq!((color.__backend_id(), depth.__backend_id()), (1, 2));
         assert_eq!(released.get(), 0);
+    }
+
+    fn facts(id: u64, width: u32, height: u32, depth: Option<DepthConfig>) -> TargetFacts {
+        TargetFacts {
+            id,
+            width,
+            height,
+            depth,
+        }
+    }
+
+    fn depth_cfg() -> DepthConfig {
+        DepthConfig {
+            format: DepthFormat::Depth32Float,
+            clear_value: 0.5,
+            compare: fandhe_silicon_core::graphics::CompareFunction::Less,
+            write_enabled: true,
+        }
+    }
+
+    fn message(result: Result<(), ContractError>) -> String {
+        match result {
+            Err(ContractError::InvalidArgument(m)) => m,
+            other => panic!("expected InvalidArgument, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn resolve_rejects_a_foreign_device_without_looking_up() {
+        let calls = Cell::new(0);
+        let result = resolve_render_target("op", TargetRole::Color, 2, 1, 7, |_| {
+            calls.set(calls.get() + 1);
+            None
+        });
+        assert_eq!(result, Err(ContractError::DeviceMismatch));
+        assert_eq!(calls.get(), 0);
+    }
+
+    #[test]
+    fn resolve_names_the_operation_and_role_when_missing() {
+        for (role, name) in [(TargetRole::Color, "color"), (TargetRole::Depth, "depth")] {
+            let Err(ContractError::InvalidArgument(m)) =
+                resolve_render_target("create_x", role, 1, 1, 9, |_| None)
+            else {
+                panic!("expected InvalidArgument");
+            };
+            assert!(m.contains("create_x") && m.contains(name), "{m}");
+        }
+    }
+
+    #[test]
+    fn resolve_returns_the_table_value() {
+        let found = facts(3, 4, 5, None);
+        let got = resolve_render_target("op", TargetRole::Color, 1, 1, 3, |id| {
+            assert_eq!(id, 3);
+            Some(found.clone())
+        });
+        assert_eq!(got, Ok(found));
+    }
+
+    #[test]
+    fn color_target_check_rejects_only_a_depth_target() {
+        assert_eq!(check_color_target("op", &facts(1, 2, 2, None)), Ok(()));
+        let m = message(check_color_target("op", &facts(1, 2, 2, Some(depth_cfg()))));
+        assert!(m.contains("op"));
+    }
+
+    #[test]
+    fn color_and_depth_check_reports_the_first_cause() {
+        let color = facts(1, 8, 8, None);
+        let depth = facts(2, 8, 8, Some(depth_cfg()));
+        assert_eq!(check_color_and_depth_targets("op", &color, &depth), Ok(()));
+
+        let color_with_depth = facts(1, 8, 8, Some(depth_cfg()));
+        let a = message(check_color_and_depth_targets(
+            "op",
+            &color_with_depth,
+            &depth,
+        ));
+        let b = message(check_color_and_depth_targets("op", &color, &color));
+        let same = facts(1, 8, 8, Some(depth_cfg()));
+        let c = message(check_color_and_depth_targets("op", &color, &same));
+        let wide = facts(2, 9, 8, Some(depth_cfg()));
+        let d = message(check_color_and_depth_targets("op", &color, &wide));
+        let tall = facts(2, 8, 9, Some(depth_cfg()));
+        let e = message(check_color_and_depth_targets("op", &color, &tall));
+        let all = [&a, &b, &c, &d, &e];
+        for (i, x) in all.iter().enumerate() {
+            assert!(x.contains("op"));
+            for y in &all[i + 1..] {
+                if i != 3 {
+                    assert_ne!(x, y);
+                }
+            }
+        }
+        assert_eq!(d, e);
+
+        // 色が深度の設定を持ち、同じ id で、大きさも違う組は最初の原因を返す。
+        let many = message(check_color_and_depth_targets(
+            "op",
+            &facts(1, 8, 8, Some(depth_cfg())),
+            &facts(1, 9, 9, None),
+        ));
+        assert_eq!(many, a);
+    }
+
+    #[test]
+    fn clear_color_widens_each_component() {
+        let wide = clear_color_f64(DEFAULT_CLEAR_COLOR);
+        for (w, n) in wide.iter().zip(DEFAULT_CLEAR_COLOR) {
+            assert_eq!(*w, f64::from(n));
+        }
     }
 }
 
@@ -5356,7 +5574,7 @@ mod imp {
         graphics_enabled: bool,
         /// 描画先のテクスチャの表（色と深度）。テクスチャを作る間は錠を握らない。
         #[cfg(feature = "graphics")]
-        targets: Mutex<TargetTable<Retained<ProtocolObject<dyn MTLTexture>>>>,
+        targets: Mutex<TargetTable<TargetEntry>>,
         /// `create_texture` が作ったテクスチャの表。テクスチャを作る間は錠を握らない。
         #[cfg(feature = "graphics")]
         textures: Mutex<TargetTable<Retained<ProtocolObject<dyn MTLTexture>>>>,
@@ -7839,15 +8057,13 @@ mod imp {
         }
 
         /// 描画先の表の錠を取る。表は壊れない更新だけなので、汚れていても中身を使う。
-        fn lock_targets(
-            &self,
-        ) -> MutexGuard<'_, TargetTable<Retained<ProtocolObject<dyn MTLTexture>>>> {
+        fn lock_targets(&self) -> MutexGuard<'_, TargetTable<TargetEntry>> {
             self.targets.lock().unwrap_or_else(|e| e.into_inner())
         }
 
-        /// テクスチャを表に入れて識別子を返す。識別子が尽きたら `None`（テクスチャは落ちる）。錠は入れる間だけ取る。
-        fn insert_target(&self, texture: Retained<ProtocolObject<dyn MTLTexture>>) -> Option<u64> {
-            self.lock_targets().insert(texture)
+        /// 項目を表に入れて識別子を返す。識別子が尽きたら `None`（項目は落ちる）。錠は入れる間だけ取る。
+        fn insert_target(&self, entry: TargetEntry) -> Option<u64> {
+            self.lock_targets().insert(entry)
         }
 
         /// 照らし終えた内容の描画先を 1 つ作って表に入れ、`generation` の handle を返す。`create_offscreen_target*` が使う。
@@ -7857,11 +8073,20 @@ mod imp {
             &self,
             generation: u64,
             target: &MetalTarget,
+            depth: Option<DepthConfig>,
         ) -> Result<RenderTargetHandle, ContractError> {
+            let (width, height) = (target.width(), target.height());
             let id = create_target(
                 target.requested_bytes(),
                 || self.new_target_texture(target),
-                |texture| self.insert_target(texture),
+                |texture| {
+                    self.insert_target(TargetEntry {
+                        texture,
+                        width,
+                        height,
+                        depth,
+                    })
+                },
             )?;
             Ok(RenderTargetHandle::__backend_new(generation, id, self.id))
         }
@@ -7914,6 +8139,16 @@ mod imp {
     /// 照らし終えた描画先 1 つの内容。下位の形式は、Metal の画素の形式と用途。`new_target` はこの値だけを受ける。
     #[cfg(feature = "graphics")]
     type MetalTarget = CheckedTarget<(MTLPixelFormat, MTLTextureUsage)>;
+
+    /// 描画先の表の項目。テクスチャと、作成のときの大きさ・深度の設定（保持するだけ）。
+    #[cfg(feature = "graphics")]
+    #[cfg_attr(not(test), allow(dead_code))]
+    struct TargetEntry {
+        texture: Retained<ProtocolObject<dyn MTLTexture>>,
+        width: u32,
+        height: u32,
+        depth: Option<DepthConfig>,
+    }
 
     /// 描画先の形式を Metal の画素の形式と用途に写す。写せない形式は `Unsupported`。
     #[cfg(feature = "graphics")]
@@ -8197,7 +8432,7 @@ mod imp {
                     })
                 },
             )?;
-            self.new_target(generation, &color)
+            self.new_target(generation, &color, None)
         }
 
         /// 色と深度（Private・RenderTarget）の描画先の組を作る。色は `create_offscreen_target` と同じ形で、2 つの handle の世代は同じ。
@@ -8213,6 +8448,7 @@ mod imp {
         ) -> Result<(RenderTargetHandle, RenderTargetHandle), ContractError> {
             let op = "create_offscreen_target_with_depth";
             let max = self.limits.max_texture_size;
+            let depth_config = depth;
             let (generation, (color, depth)) = offscreen_target_request(
                 || self.check_not_lost(),
                 || self.drive_and_generation(),
@@ -8227,8 +8463,8 @@ mod imp {
                 },
             )?;
             create_pair_or_release(
-                || self.new_target(generation, &color),
-                |_color| self.new_target(generation, &depth),
+                || self.new_target(generation, &color, None),
+                |_color| self.new_target(generation, &depth, Some(depth_config)),
                 |color| {
                     let removed = self.lock_targets().remove(color.__backend_id());
                     drop(removed);
@@ -12816,7 +13052,14 @@ mod imp {
         fn target_shape(&self, target: &RenderTargetHandle) -> Option<TargetShape> {
             use objc2_metal::MTLResource;
             let table = self.lock_targets();
-            let texture = table.map.get(&target.__backend_id())?;
+            let entry = table.map.get(&target.__backend_id())?;
+            let texture = &entry.texture;
+            assert_eq!(usize::try_from(entry.width), Ok(texture.width()));
+            assert_eq!(usize::try_from(entry.height), Ok(texture.height()));
+            assert_eq!(
+                entry.depth.is_some(),
+                !texture.usage().contains(MTLTextureUsage::ShaderRead)
+            );
             Some(TargetShape {
                 width: texture.width(),
                 height: texture.height(),
