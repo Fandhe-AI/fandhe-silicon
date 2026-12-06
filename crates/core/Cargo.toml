@@ -407,6 +407,14 @@ name = "graphics_mesh_stub"
 required-features = ["test-support", "graphics"]
 
 [[test]]
+name = "graphics_debug_types"
+required-features = ["graphics"]
+
+[[test]]
+name = "graphics_debug_stub"
+required-features = ["test-support", "graphics"]
+
+[[test]]
 name = "graphics_ops_doctest_shape"
 required-features = ["graphics"]
 
