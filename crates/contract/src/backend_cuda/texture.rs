@@ -128,13 +128,25 @@ struct ArraySpec {
 
 impl ArraySpec {
     /// 下位の API に渡す記述子。
+    ///
+    /// `UNORM_INT8X*` / `SNORM_INT8X*` は成分数が形式の側に含まれるので、`NumChannels` は 1 を渡す。
     fn descriptor(&self) -> CUDA_ARRAY3D_DESCRIPTOR {
+        use CUarray_format as F;
+        let packed = matches!(
+            self.format,
+            F::CU_AD_FORMAT_UNORM_INT8X1
+                | F::CU_AD_FORMAT_UNORM_INT8X2
+                | F::CU_AD_FORMAT_UNORM_INT8X4
+                | F::CU_AD_FORMAT_SNORM_INT8X1
+                | F::CU_AD_FORMAT_SNORM_INT8X2
+                | F::CU_AD_FORMAT_SNORM_INT8X4
+        );
         CUDA_ARRAY3D_DESCRIPTOR {
             Width: self.width,
             Height: self.height,
             Depth: self.depth,
             Format: self.format,
-            NumChannels: self.channels,
+            NumChannels: if packed { 1 } else { self.channels },
             Flags: self.flags,
         }
     }
@@ -667,8 +679,27 @@ mod tests {
         assert_eq!(both.flags, CUDA_ARRAY3D_LAYERED | CUDA_ARRAY3D_SURFACE_LDST);
         let raw = both.descriptor();
         assert_eq!((raw.Width, raw.Height, raw.Depth), (4, 3, 2));
-        assert_eq!(raw.NumChannels, 4);
+        assert_eq!(raw.NumChannels, 1);
         assert_eq!(raw.Flags, both.flags);
+    }
+
+    /// packed な 8 bit の形式は `NumChannels` が 1、それ以外は成分数のまま。
+    #[test]
+    fn packed_formats_use_one_channel() {
+        for (f, want) in [
+            (TextureFormat::R8Unorm, 1),
+            (TextureFormat::Rg8Unorm, 1),
+            (TextureFormat::Rgba8Unorm, 1),
+            (TextureFormat::R8Snorm, 1),
+            (TextureFormat::Rg8Snorm, 1),
+            (TextureFormat::Rgba8Snorm, 1),
+            (TextureFormat::Rgba8Uint, 4),
+            (TextureFormat::Rg16Float, 2),
+            (TextureFormat::Rgba32Float, 4),
+        ] {
+            let raw = plan_array(&desc2d(f)).expect("plan").descriptor();
+            assert_eq!(raw.NumChannels, want, "{f:?}");
+        }
     }
 
     /// バイト数は積で、あふれは `InvalidArgument`。あふれでは下位の作成を呼ばない。
