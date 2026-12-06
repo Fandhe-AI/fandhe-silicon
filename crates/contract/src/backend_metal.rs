@@ -14,6 +14,7 @@
 //! 同じ口の `create_render_pipeline`・`create_render_pipeline_with_depth` は、頂点とフラグメントの MSL から描画のパイプライン状態を作り、
 //! 色・深度の形式と `layout` の写しと一緒に、compute と番号を分け合う表に置く（TASK-842 のポインタ）。描画の記録の操作と投入は `Unsupported` を返すので、作ったパイプラインは走らない。
 //! `create_render_encoder` は、色の描画先を表から引いて照らし、command buffer と render encoder を作って記録先の表に置く（TASK-843 のポインタ）。投入はしない。
+//! `create_render_encoder_with_depth` は、色と深度の描画先を引いて照らし、深度の添え物と depth-stencil 状態を設定した記録先を同じ表に置く。
 //!
 //! macOS のとき公開するのは `MetalDeviceProvider` で、feature `fault-injection` の下では加えて、差し込みの provider
 //! （`MetalDefaultDeviceNoneProvider`・`MetalCommandQueueNoneProvider`）と、`request` の呼び出しの数を読む
@@ -5130,7 +5131,8 @@ mod imp {
     };
     #[cfg(feature = "graphics")]
     use super::{
-        DEFAULT_CLEAR_COLOR, TargetFacts, TargetRole, TargetTable, check_color_target,
+        DEFAULT_CLEAR_COLOR, TargetFacts, TargetRole, TargetTable, check_color_and_depth_targets,
+        check_color_target,
         checked_target::{CheckedTarget, TargetFormat},
         clear_color_f64, create_pair_or_release, create_target, offscreen_target_request,
         resolve_render_target,
@@ -5151,8 +5153,8 @@ mod imp {
     use fandhe_silicon_core::execution::ConstantBinding;
     #[cfg(feature = "graphics")]
     use fandhe_silicon_core::graphics::{
-        DepthConfig, DepthFormat, GraphicsOps, IndexFormat, PixelFormat, RenderEncoder,
-        ScissorRect, Viewport,
+        CompareFunction, DepthConfig, DepthFormat, GraphicsOps, IndexFormat, PixelFormat,
+        RenderEncoder, ScissorRect, Viewport,
     };
     #[cfg(feature = "graphics")]
     use fandhe_silicon_core::render_target::RenderTargetHandle;
@@ -5216,8 +5218,9 @@ mod imp {
     };
     #[cfg(feature = "graphics")]
     use objc2_metal::{
-        MTLClearColor, MTLLoadAction, MTLRenderPassColorAttachmentDescriptor,
-        MTLRenderPassDescriptor, MTLStoreAction,
+        MTLClearColor, MTLCompareFunction, MTLDepthStencilDescriptor, MTLDepthStencilState,
+        MTLLoadAction, MTLRenderPassColorAttachmentDescriptor, MTLRenderPassDescriptor,
+        MTLStoreAction,
     };
     #[cfg(feature = "fault-injection")]
     use objc2_metal::{MTLEvent, MTLSharedEvent};
@@ -7976,6 +7979,23 @@ mod imp {
         }
     }
 
+    /// 深度の比較関数を Metal の比較関数に写す。写せない値は下位の呼び出しの前に `Unsupported` で返す。
+    #[cfg(feature = "graphics")]
+    fn metal_compare_function(
+        compare: CompareFunction,
+        op: &'static str,
+    ) -> Result<MTLCompareFunction, ContractError> {
+        match compare {
+            CompareFunction::Less => Ok(MTLCompareFunction::Less),
+            CompareFunction::LessEqual => Ok(MTLCompareFunction::LessEqual),
+            CompareFunction::Always => Ok(MTLCompareFunction::Always),
+            _ => Err(ContractError::Unsupported {
+                op,
+                backend: BACKEND,
+            }),
+        }
+    }
+
     /// `Unsupported` を返す。`GraphicsOps` の描画・記録の側のメソッドが、引数を検査せずに返す。
     #[cfg(feature = "graphics")]
     fn graphics_unsupported<T>(op: &'static str) -> Result<T, ContractError> {
@@ -8180,6 +8200,42 @@ mod imp {
             RenderEncoder::__backend_new_rejected(self.current_generation(), 0, self.id, error)
         }
 
+        /// 描画先 1 つを表から引き、事実とテクスチャの複製を返す。表の錠は引く間だけ取る。
+        fn lookup_render_target(
+            &self,
+            op: &'static str,
+            role: TargetRole,
+            handle: &RenderTargetHandle,
+        ) -> Result<(TargetFacts, Retained<ProtocolObject<dyn MTLTexture>>), ContractError>
+        {
+            let mut texture = None;
+            let facts = resolve_render_target(
+                op,
+                role,
+                handle.__backend_device_id(),
+                self.id,
+                handle.__backend_id(),
+                |id| {
+                    let table = self.lock_targets();
+                    let entry = table.map.get(&id)?;
+                    texture = Some(entry.texture.clone());
+                    Some(TargetFacts {
+                        id,
+                        width: entry.width,
+                        height: entry.height,
+                        depth: entry.depth,
+                    })
+                },
+            )?;
+            let texture = texture.ok_or_else(|| {
+                ContractError::InvalidArgument(format!(
+                    "{op}: {} render target is not in this device's table",
+                    role.name()
+                ))
+            })?;
+            Ok((facts, texture))
+        }
+
         /// 色の描画先 1 つを引いて照らし、記録先を作る。`create_render_encoder` の本体（TASK-843 のポインタ）。
         ///
         /// 順は、ロスト・駆動・ロスト、device の識別子と表の照らし、深度の設定を持たないことの照らし、
@@ -8190,38 +8246,62 @@ mod imp {
             op: &'static str,
             target: &RenderTargetHandle,
         ) -> Result<RenderEncoder, ContractError> {
-            let mut texture = None;
             let (generation, texture) = offscreen_target_request(
                 || self.check_not_lost(),
                 || self.drive_and_generation(),
                 || {
-                    let facts = resolve_render_target(
-                        op,
-                        TargetRole::Color,
-                        target.__backend_device_id(),
-                        self.id,
-                        target.__backend_id(),
-                        |id| {
-                            let table = self.lock_targets();
-                            let entry = table.map.get(&id)?;
-                            texture = Some(entry.texture.clone());
-                            Some(TargetFacts {
-                                id,
-                                width: entry.width,
-                                height: entry.height,
-                                depth: entry.depth,
-                            })
-                        },
-                    )?;
+                    let (facts, texture) =
+                        self.lookup_render_target(op, TargetRole::Color, target)?;
                     check_color_target(op, &facts)?;
-                    texture.ok_or_else(|| {
-                        ContractError::InvalidArgument(format!(
-                            "{op}: color render target is not in this device's table"
-                        ))
-                    })
+                    Ok(texture)
                 },
             )?;
-            self.new_render_recording(op, generation, texture)
+            self.new_render_recording(op, generation, texture, DEFAULT_CLEAR_COLOR, None)
+        }
+
+        /// 色と深度の描画先を引いて照らし、深度の添え物つきの記録先を作る。`create_render_encoder_with_depth` の本体。
+        ///
+        /// 2 つの handle の device の識別子を先に両方照らし、続けて表を色、深度の順に引く。
+        /// 比較関数の写しは、ネイティブの資源を作る前に行う。
+        fn try_create_render_encoder_with_depth(
+            &self,
+            op: &'static str,
+            target: &RenderTargetHandle,
+            depth_target: &RenderTargetHandle,
+            clear_color: [f32; 4],
+        ) -> Result<RenderEncoder, ContractError> {
+            let (generation, (color, depth)) = offscreen_target_request(
+                || self.check_not_lost(),
+                || self.drive_and_generation(),
+                || {
+                    if target.__backend_device_id() != self.id
+                        || depth_target.__backend_device_id() != self.id
+                    {
+                        return Err(ContractError::DeviceMismatch);
+                    }
+                    let (color_facts, color) =
+                        self.lookup_render_target(op, TargetRole::Color, target)?;
+                    let (depth_facts, depth) =
+                        self.lookup_render_target(op, TargetRole::Depth, depth_target)?;
+                    check_color_and_depth_targets(op, &color_facts, &depth_facts)?;
+                    let Some(config) = depth_facts.depth else {
+                        return Err(ContractError::InvalidArgument(format!(
+                            "{op}: the depth render target has no depth configuration"
+                        )));
+                    };
+                    let compare = metal_compare_function(config.compare, op)?;
+                    Ok((
+                        color,
+                        DepthAttachmentInput {
+                            texture: depth,
+                            clear_value: config.clear_value,
+                            write_enabled: config.write_enabled,
+                            compare,
+                        },
+                    ))
+                },
+            )?;
+            self.new_render_recording(op, generation, color, clear_color, Some(depth))
         }
 
         /// 色の添え物を消去・保存で設定した描画パスから、command buffer と render encoder を作って記録先の表に登録する。
@@ -8233,19 +8313,45 @@ mod imp {
             op: &'static str,
             generation: u64,
             color: Retained<ProtocolObject<dyn MTLTexture>>,
+            clear_color: [f32; 4],
+            depth: Option<DepthAttachmentInput>,
         ) -> Result<RenderEncoder, ContractError> {
             let descriptor = MTLRenderPassDescriptor::new();
             let attachment = color_attachment_zero(&descriptor);
             attachment.setTexture(Some(&color));
             attachment.setLoadAction(MTLLoadAction::Clear);
             attachment.setStoreAction(MTLStoreAction::Store);
-            let [red, green, blue, alpha] = clear_color_f64(DEFAULT_CLEAR_COLOR);
+            let [red, green, blue, alpha] = clear_color_f64(clear_color);
             attachment.setClearColor(MTLClearColor {
                 red,
                 green,
                 blue,
                 alpha,
             });
+            let depth_state = match &depth {
+                Some(input) => {
+                    let attachment = descriptor.depthAttachment();
+                    attachment.setTexture(Some(&input.texture));
+                    attachment.setLoadAction(MTLLoadAction::Clear);
+                    attachment.setStoreAction(MTLStoreAction::Store);
+                    attachment.setClearDepth(f64::from(input.clear_value));
+                    let stencil = MTLDepthStencilDescriptor::new();
+                    stencil.setDepthCompareFunction(input.compare);
+                    stencil.setDepthWriteEnabled(input.write_enabled);
+                    let state = self
+                        .device
+                        .newDepthStencilStateWithDescriptor(&stencil)
+                        .ok_or_else(|| ContractError::BackendFailure {
+                            op: "newDepthStencilStateWithDescriptor",
+                            backend: BACKEND,
+                            detail: format!(
+                                "{op}: newDepthStencilStateWithDescriptor returned None"
+                            ),
+                        })?;
+                    Some(state)
+                }
+                None => None,
+            };
             let command_buffer =
                 self.queue
                     .commandBuffer()
@@ -8261,11 +8367,15 @@ mod imp {
                     backend: BACKEND,
                     detail: format!("{op}: {RENDER_ENCODER_CALL} returned None"),
                 })?;
+            if let Some(state) = &depth_state {
+                encoder.setDepthStencilState(Some(state));
+            }
             let recording = RenderRecording {
                 command_buffer,
                 encoder,
                 color,
-                depth: None,
+                depth: depth.map(|input| input.texture),
+                depth_stencil: depth_state,
             };
             let inserted = self.lock_render_encoders().try_insert(recording);
             match inserted {
@@ -8310,6 +8420,16 @@ mod imp {
         encoder: RenderEncoderObject,
         color: Retained<ProtocolObject<dyn MTLTexture>>,
         depth: Option<Retained<ProtocolObject<dyn MTLTexture>>>,
+        depth_stencil: Option<Retained<ProtocolObject<dyn MTLDepthStencilState>>>,
+    }
+
+    /// 深度の添え物と depth-stencil 状態の設定に使う、表から引いた値。
+    #[cfg(feature = "graphics")]
+    struct DepthAttachmentInput {
+        texture: Retained<ProtocolObject<dyn MTLTexture>>,
+        clear_value: f32,
+        write_enabled: bool,
+        compare: MTLCompareFunction,
     }
 
     /// 照らし終えた描画先 1 つの内容。下位の形式は、Metal の画素の形式と用途。`new_target` はこの値だけを受ける。
@@ -8666,14 +8786,19 @@ mod imp {
 
         fn create_render_encoder_with_depth(
             &self,
-            _target: &RenderTargetHandle,
-            _depth_target: &RenderTargetHandle,
-            _clear_color: [f32; 4],
+            target: &RenderTargetHandle,
+            depth_target: &RenderTargetHandle,
+            clear_color: [f32; 4],
         ) -> RenderEncoder {
-            self.rejected_render_encoder(ContractError::Unsupported {
-                op: "create_render_encoder_with_depth",
-                backend: BACKEND,
-            })
+            match self.try_create_render_encoder_with_depth(
+                "create_render_encoder_with_depth",
+                target,
+                depth_target,
+                clear_color,
+            ) {
+                Ok(encoder) => encoder,
+                Err(error) => self.rejected_render_encoder(error),
+            }
         }
 
         fn draw(

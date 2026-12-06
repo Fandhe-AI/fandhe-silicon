@@ -48,7 +48,7 @@ cargo test -p fandhe-silicon-contract --no-default-features --features backend-m
 
 ## `create_render_encoder`
 
-色の描画先 1 つから、command buffer と render encoder まで作った記録先を返す。`create_render_encoder_with_depth` は従来の値（`Unsupported`）を持つ記録先を返す。
+色の描画先 1 つから、command buffer と render encoder まで作った記録先を返す。`create_render_encoder_with_depth` は次の節に書く。
 
 ### 照らす順と返す値
 
@@ -68,7 +68,7 @@ cargo test -p fandhe-silicon-contract --no-default-features --features backend-m
 ### 記録先の表
 
 - `MetalDevice::render_encoders`（`TargetTable<RenderRecording>`）。識別子は 1 から払い出し、使い回さない。
-- `RenderRecording` は command buffer・render encoder・作った時点の色のテクスチャ・深度（今は `None`）を持つ。
+- `RenderRecording` は command buffer・render encoder・作った時点の色のテクスチャ・深度のテクスチャ（`create_render_encoder` では `None`）・depth-stencil 状態を持つ。
 - 成功した記録先に `commit` も `endEncoding` も呼ばない。device の `Drop` が、表に残る render encoder に `endEncoding` を呼んでから手放す。
 
 ### 描画パスの設定
@@ -89,3 +89,13 @@ cargo test -p fandhe-silicon-contract --no-default-features --features backend-m
 | `backend_metal_no_recording` | 描画の記録の語を禁じ、render encoder の語・`endEncoding` を決まった行と関数に固定し、header の feature の集合と `// SAFETY:` の数を固定する |
 | `backend_metal_unsafe_count` | `unsafe` のブロックの数 |
 | `try_insert_exhaustion_returns_the_resource_and_leaves_the_table_unchanged` | 識別子が尽きたとき、表を変えず資源を返す |
+
+## `create_render_encoder_with_depth`
+
+色と深度の描画先と消去の色 `clear_color` を受けて記録先を作る。記録先の表と `Drop` は `create_render_encoder` と共有する。この節は、公開の試験が確かめている範囲だけを書く。
+
+### 確かめている範囲
+
+- `backend_metal_no_recording` は、`setDepthStencilState` が `new_render_recording` の 1 行だけにあることを固定する（字句の検査）。
+- `backend_metal_unsafe_count` は、`unsafe` の数が変わらないことを確かめる。
+- この操作を device で直接流す試験は、まだ無い。拒否の順と描画パスの設定の振る舞いは、その試験が入るまで本書に書かない。

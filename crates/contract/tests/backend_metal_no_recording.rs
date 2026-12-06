@@ -5,7 +5,7 @@
 //! バッファのコピー・クリアの記録（blit encoder の生成・バッファ間のコピー・0 埋め）。
 //! 描画の記録の呼び出し・イベント・完了ハンドラに当たる呼び出しと、blit encoder のほかの操作（テクスチャ・テンソル・
 //! 間接コマンド・カウンタ・fence など）がコード本体に現れたら落とす。
-//! 描画の記録先の作成（TASK-843 のポインタ）だけは、render encoder の語を持つ決まった行（字句・持ち主の関数・個数を固定）と、
+//! 描画の記録先の作成（TASK-843 のポインタ）だけは、render encoder の語と `setDepthStencilState` を持つ決まった行（字句・持ち主の関数・個数を固定）と、
 //! `graphics` の転送の中の 3 つの header の feature を許す。
 //! ただし feature `fault-injection` の試験用の門の待ちを積む 1 行（`encode_gate_wait` の中）だけは除き、
 //! その行がコード本体にちょうど 1 つで、門の関数の中にあることを別の試験で照らす（TASK-319 のポインタ）。
@@ -91,6 +91,13 @@ const RENDER_ENCODER_LINES: &[(&str, &str, usize)] = &[
         1,
     ),
 ];
+
+/// `setDepthStencilState` を持ってよい 1 行（前後の空白を除いた字句、持ち主、個数）。
+const DEPTH_STENCIL_LINE: (&str, &str, usize) = (
+    "encoder.setDepthStencilState(Some(state));",
+    "fn new_render_recording(",
+    1,
+);
 
 /// `endEncoding` を持ってよい行の持ち主と個数。`drop` は `impl Drop for MetalDevice` の中のものを指す。
 const END_ENCODING_OWNERS: &[(&str, usize)] = &[
@@ -305,8 +312,24 @@ fn render_encoder_words_sit_only_on_the_fixed_lines_of_the_recorder_creation() {
                 line.trim()
             ));
         }
-        if line.contains("setDepthStencilState") {
-            problems.push(format!("src/backend_metal.rs:{no}: `setDepthStencilState`"));
+        if line.contains("setDepthStencilState") && line.trim() != DEPTH_STENCIL_LINE.0 {
+            problems.push(format!(
+                "src/backend_metal.rs:{no}: unexpected `{}`",
+                line.trim()
+            ));
+        }
+    }
+    let (text, owner, count) = DEPTH_STENCIL_LINE;
+    let found: Vec<usize> = (0..code.len())
+        .filter(|i| code[*i].1.trim() == text)
+        .collect();
+    if found.len() != count {
+        problems.push(format!("`{text}`: {} lines, expected {count}", found.len()));
+    }
+    for i in found {
+        let got = owner_of(&code, i);
+        if got != owner {
+            problems.push(format!("`{text}` is in `{got}`, expected `{owner}`"));
         }
     }
     let ends: Vec<String> = (0..code.len())
