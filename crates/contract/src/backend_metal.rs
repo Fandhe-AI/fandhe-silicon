@@ -104,7 +104,9 @@ use fandhe_silicon_core::execution::{
     GpuTiming, ImportedSemaphoreHandle, MslFloatFunctions, MslMathMode, OperandBinding,
     OperandConstant, OperandSpec, PipelineInput, SubmitToken, validate_dispatch_operands,
 };
-use fandhe_silicon_core::execution::{QUERY_SIZE, validate_query_set_count};
+use fandhe_silicon_core::execution::{
+    QUERY_SIZE, validate_query_resolve, validate_query_set_count,
+};
 use fandhe_silicon_core::feature_key::{
     FEATURE_EXPERIMENTAL_COOPERATIVE_MATRIX, FEATURE_MAPPABLE_PRIMARY_BUFFERS, FEATURE_SHADER_F16,
     FEATURE_SHADER_FLOAT32_ATOMIC, FEATURE_SUBGROUP, FEATURE_SUBGROUP_BARRIER, FEATURE_SURFACE,
@@ -116,7 +118,7 @@ use fandhe_silicon_core::hash::sha256_u64;
 use fandhe_silicon_core::memory::{
     BufferUsage, UsageRole, validate_buffer_range, validate_usage_for_role,
 };
-use fandhe_silicon_core::query_set::{QuerySetDescriptor, QueryType};
+use fandhe_silicon_core::query_set::{QuerySetDescriptor, QueryType, RecordedUse, ResolveLedger};
 #[cfg(feature = "graphics")]
 use fandhe_silicon_core::render_target::RenderTargetHandle;
 #[cfg(feature = "graphics")]
@@ -691,6 +693,14 @@ enum TransferRecord {
         offset: u64,
         size: u64,
     },
+    /// 問合せの結果の解決。`query_count` は 1 以上。
+    Resolve {
+        query_set: RecordedQuerySet,
+        first_query: u32,
+        query_count: u32,
+        dst: RecordedBuffer,
+        dst_offset: u64,
+    },
 }
 
 impl TransferRecord {
@@ -700,6 +710,16 @@ impl TransferRecord {
         match self {
             TransferRecord::Copy { src, dst, .. } => vec![*src, *dst],
             TransferRecord::Clear { buffer, .. } => vec![*buffer],
+            TransferRecord::Resolve { dst, .. } => vec![*dst],
+        }
+    }
+
+    /// この記録が使う問合せの組。解決だけが持つ。
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    fn query_set(&self) -> Option<RecordedQuerySet> {
+        match self {
+            TransferRecord::Resolve { query_set, .. } => Some(*query_set),
+            TransferRecord::Copy { .. } | TransferRecord::Clear { .. } => None,
         }
     }
 }
@@ -808,18 +828,26 @@ fn touched_buffer_ids(groups: &[Vec<RecordSegment>]) -> Vec<u64> {
     ids
 }
 
-/// 投入する記録が使う問合せの組の識別子を、並びの順に 1 回ずつ返す。
+/// 投入する記録が使う問合せの組の識別子を、並びの順に 1 回ずつ返す。タイムスタンプの書き込みと解決の組。
 ///
 /// `commit_records` が、使っている投入の組に通し番号を足す相手を決めるのに使う。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn touched_query_set_ids(groups: &[Vec<RecordSegment>]) -> Vec<u64> {
     let mut ids = Vec::new();
     let mut seen = HashSet::new();
+    let mut touch = |id: u64| {
+        if seen.insert(id) {
+            ids.push(id);
+        }
+    };
     for segment in groups.iter().flatten() {
-        if let RecordSegment::Timestamp(record) = segment
-            && seen.insert(record.query_set.query_set_id)
-        {
-            ids.push(record.query_set.query_set_id);
+        match segment {
+            RecordSegment::Timestamp(record) => touch(record.query_set.query_set_id),
+            RecordSegment::Transfer(transfers) => transfers
+                .iter()
+                .filter_map(TransferRecord::query_set)
+                .for_each(|set| touch(set.query_set_id)),
+            RecordSegment::Compute(_) => {}
         }
     }
     ids
@@ -989,6 +1017,25 @@ fn check_recorded_query_sets(
 ) -> Result<(), ContractError> {
     for record in records {
         let set = record.query_set;
+        let alive = set.generation == current_generation
+            && lookup(set.query_set_id) == Some(set.generation);
+        if !alive {
+            return Err(ContractError::InvalidArgument(
+                "query set handle is not live".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// 投入の時の解決の組の確かめ。規則は `check_recorded_query_sets` と同じ。副作用は持たない。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn check_recorded_resolve_sets(
+    records: &[TransferRecord],
+    lookup: impl Fn(u64) -> Option<u64>,
+    current_generation: u64,
+) -> Result<(), ContractError> {
+    for set in records.iter().filter_map(TransferRecord::query_set) {
         let alive = set.generation == current_generation
             && lookup(set.query_set_id) == Some(set.generation);
         if !alive {
@@ -5444,19 +5491,14 @@ struct QuerySetOperand {
     entry: Option<QuerySetFacts>,
 }
 
-/// `write_timestamp` の記録の時点の照らし。device に触らない。
-///
-/// - 照らす順: 記録先が開いている・ロスト・device・表・世代・種類と個数・種類が `Timestamp`・添字・使える device
-/// - エラー: 記録先 `InvalidArgument`・ロスト `DeviceLost`・別の device `DeviceMismatch`・
-///   ほかの入力の外れ `InvalidArgument`・使えない device `Unsupported`
+/// 記録先・ロスト・device・表・世代・種類と個数を、この順に照らして組の事実を返す。
+/// `write_timestamp` と `resolve_query_set` の記録の時点の照らしが共有する。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn check_timestamp_record(
+fn check_query_set_handle(
     encoder_open: bool,
     ensure_not_lost: impl FnOnce() -> Result<(), ContractError>,
     operand: QuerySetOperand,
-    index: u32,
-    support: &QuerySetSupport,
-) -> Result<TimestampRecord, ContractError> {
+) -> Result<QuerySetFacts, ContractError> {
     if !encoder_open {
         return Err(ContractError::InvalidArgument(
             "encoder is not open on this device".into(),
@@ -5476,6 +5518,23 @@ fn check_timestamp_record(
     if entry.ty != operand.ty || entry.count != operand.count {
         return Err(not_live());
     }
+    Ok(entry)
+}
+
+/// `write_timestamp` の記録の時点の照らし。device に触らない。
+///
+/// - 照らす順: 記録先が開いている・ロスト・device・表・世代・種類と個数・種類が `Timestamp`・添字・使える device
+/// - エラー: 記録先 `InvalidArgument`・ロスト `DeviceLost`・別の device `DeviceMismatch`・
+///   ほかの入力の外れ `InvalidArgument`・使えない device `Unsupported`
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn check_timestamp_record(
+    encoder_open: bool,
+    ensure_not_lost: impl FnOnce() -> Result<(), ContractError>,
+    operand: QuerySetOperand,
+    index: u32,
+    support: &QuerySetSupport,
+) -> Result<TimestampRecord, ContractError> {
+    let entry = check_query_set_handle(encoder_open, ensure_not_lost, operand)?;
     if entry.ty != QueryType::Timestamp || index >= entry.count {
         return Err(ContractError::InvalidArgument(
             "timestamp query index is out of range".into(),
@@ -5494,6 +5553,132 @@ fn check_timestamp_record(
         },
         index,
     })
+}
+
+/// 解決の範囲の引数。組の中の最初の添字・個数・解決先の offset。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[derive(Debug, Clone, Copy)]
+struct ResolveRange {
+    first_query: u32,
+    query_count: u32,
+    dst_offset: u64,
+}
+
+/// `resolve_query_set` の記録の時点の照らし。device に触らない。
+///
+/// - 照らす順: 記録先が開いている・ロスト・組のハンドル（device・表・世代・種類と個数）・解決先のバッファ
+///   （device・表・世代・大きさ）・解決先の用途（`QUERY_RESOLVE`）・範囲と整列と長さ・確かめていない解決先
+/// - `ledger_check` は解決先を `RecordedUse::Resolve` として台帳に当てた結果で、呼び出し側が表の錠の中で求める
+/// - 通って `query_count` が 0 なら `Ok(None)`（何も記録しない）
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn check_resolve_record(
+    encoder_open: bool,
+    ensure_not_lost: impl FnOnce() -> Result<(), ContractError>,
+    set: QuerySetOperand,
+    dst: TransferOperand,
+    range: ResolveRange,
+    ledger_check: Result<(), ContractError>,
+) -> Result<Option<TransferRecord>, ContractError> {
+    let ResolveRange {
+        first_query,
+        query_count,
+        dst_offset,
+    } = range;
+    let facts = check_query_set_handle(encoder_open, ensure_not_lost, set)?;
+    let dst_entry = check_transfer_operand(dst)?;
+    match validate_usage_for_role(dst_entry.usage, UsageRole::QueryResolveDestination) {
+        Ok(()) => {}
+        Err(ContractError::InvalidArgument(msg)) => {
+            return Err(ContractError::InvalidArgument(format!(
+                "resolve_query_set: {msg}"
+            )));
+        }
+        Err(other) => return Err(other),
+    }
+    validate_query_resolve(
+        facts.count,
+        QUERY_SIZE,
+        first_query,
+        query_count,
+        dst_entry.allocation_len,
+        dst_offset,
+    )?;
+    if query_count == 0 {
+        return Ok(None);
+    }
+    ledger_check?;
+    Ok(Some(TransferRecord::Resolve {
+        query_set: RecordedQuerySet {
+            query_set_id: set.id,
+            generation: set.generation,
+        },
+        first_query,
+        query_count,
+        dst: RecordedBuffer {
+            buffer_id: dst_entry.buffer_id,
+            generation: dst_entry.generation,
+        },
+        dst_offset,
+    }))
+}
+
+/// 投入の時の、確かめていない解決先の照らし。`groups` は渡した記録先の順の列で、`submit_many` は 1 つの投入として照らす。
+///
+/// 記録の順に、使うバッファと解決を台帳に当てる（`ResolveLedger::check_submission`）。外れれば `InvalidArgument`。
+/// 通れば、登録する解決先の識別子を並びの順に重複なく返す。台帳は変えない。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn check_submission_resolves(
+    groups: &[Vec<RecordSegment>],
+    ledger: &ResolveLedger,
+) -> Result<Vec<u64>, ContractError> {
+    // 先に持ち主のある集合を並べ、その後で借用の列を組む。
+    enum Slot {
+        Buffers(Vec<u64>),
+        Resolve(u64),
+    }
+    let mut slots: Vec<Slot> = Vec::new();
+    for segment in groups.iter().flatten() {
+        match segment {
+            RecordSegment::Compute(dispatches) => {
+                for record in dispatches {
+                    slots.push(Slot::Buffers(
+                        record.bindings.iter().map(|b| b.buffer_id).collect(),
+                    ));
+                }
+            }
+            RecordSegment::Transfer(transfers) => {
+                for record in transfers {
+                    match record {
+                        TransferRecord::Resolve { dst, .. } => {
+                            slots.push(Slot::Resolve(dst.buffer_id))
+                        }
+                        other => slots.push(Slot::Buffers(
+                            other.buffers().iter().map(|b| b.buffer_id).collect(),
+                        )),
+                    }
+                }
+            }
+            RecordSegment::Timestamp(_) => {}
+        }
+    }
+    let uses: Vec<RecordedUse<'_>> = slots
+        .iter()
+        .map(|slot| match slot {
+            Slot::Buffers(ids) => RecordedUse::Buffers(ids),
+            Slot::Resolve(destination) => RecordedUse::Resolve {
+                destination: *destination,
+            },
+        })
+        .collect();
+    ledger.check_submission(&uses)?;
+    let mut seen = HashSet::new();
+    Ok(slots
+        .iter()
+        .filter_map(|slot| match slot {
+            Slot::Resolve(id) if seen.insert(*id) => Some(*id),
+            _ => None,
+        })
+        .collect())
 }
 
 /// 標本の取り先を持つ空の blit encoder を作る下位の呼び出し。実物は `MetalSamplePass`、試験は偽の値を使う。
@@ -5844,6 +6029,472 @@ mod query_set_tests {
         assert_eq!(finished.len(), 1);
         drop(finished);
         assert_eq!(Rc::strong_count(&witness), 1);
+    }
+}
+#[cfg(test)]
+mod resolve_record_tests {
+    use super::*;
+
+    const GEN: u64 = 3;
+    const DST: u64 = 40;
+
+    fn invalid(message: &str) -> ContractError {
+        ContractError::InvalidArgument(message.into())
+    }
+
+    fn set_operand(count: u32) -> QuerySetOperand {
+        QuerySetOperand {
+            same_device: true,
+            id: 7,
+            generation: GEN,
+            ty: QueryType::Timestamp,
+            count,
+            entry: Some(QuerySetFacts {
+                generation: GEN,
+                ty: QueryType::Timestamp,
+                count,
+            }),
+        }
+    }
+
+    fn dst_operand(len: u64) -> TransferOperand {
+        TransferOperand {
+            same_device: true,
+            entry: Some(TransferEntry {
+                buffer_id: DST,
+                generation: GEN,
+                generation_matches: true,
+                size_matches: true,
+                usage: BufferUsage::QUERY_RESOLVE,
+                allocation_len: len,
+            }),
+        }
+    }
+
+    fn range(first_query: u32, query_count: u32, dst_offset: u64) -> ResolveRange {
+        ResolveRange {
+            first_query,
+            query_count,
+            dst_offset,
+        }
+    }
+
+    fn resolve(
+        set: QuerySetOperand,
+        dst: TransferOperand,
+        r: ResolveRange,
+    ) -> Result<Option<TransferRecord>, ContractError> {
+        check_resolve_record(true, || Ok(()), set, dst, r, Ok(()))
+    }
+
+    fn buffer(id: u64) -> RecordedBuffer {
+        RecordedBuffer {
+            buffer_id: id,
+            generation: GEN,
+        }
+    }
+
+    fn resolve_record(dst: u64) -> TransferRecord {
+        TransferRecord::Resolve {
+            query_set: RecordedQuerySet {
+                query_set_id: 7,
+                generation: GEN,
+            },
+            first_query: 0,
+            query_count: 2,
+            dst: buffer(dst),
+            dst_offset: 0,
+        }
+    }
+
+    fn copy(src: u64, dst: u64) -> TransferRecord {
+        TransferRecord::Copy {
+            src: buffer(src),
+            src_offset: 0,
+            dst: buffer(dst),
+            dst_offset: 0,
+            size: 4,
+        }
+    }
+
+    fn clear(id: u64) -> TransferRecord {
+        TransferRecord::Clear {
+            buffer: buffer(id),
+            offset: 0,
+            size: 4,
+        }
+    }
+
+    fn dispatch(id: u64) -> DispatchRecord {
+        DispatchRecord {
+            pipeline: 1,
+            bindings: vec![RecordedBinding {
+                slot: 0,
+                buffer_id: id,
+                generation: GEN,
+                offset: 0,
+            }],
+            constants: Vec::new(),
+            dispatch_dims: [1, 1, 1],
+            threads_per_threadgroup: [1, 1, 1],
+            threadgroup_memory: Vec::new(),
+        }
+    }
+
+    fn stamp(set: u64, index: u32) -> TimestampRecord {
+        TimestampRecord {
+            query_set: RecordedQuerySet {
+                query_set_id: set,
+                generation: GEN,
+            },
+            index,
+        }
+    }
+
+    fn unconfirmed(dst: u64, sequence: u64) -> ResolveLedger {
+        let mut ledger = ResolveLedger::new();
+        ledger.register_resolve(dst, sequence);
+        ledger
+    }
+
+    fn ledger_result(ledger: &ResolveLedger) -> Result<(), ContractError> {
+        ledger.check_submission(&[RecordedUse::Resolve { destination: DST }])
+    }
+
+    #[test]
+    fn a_valid_resolve_is_recorded_with_the_given_range() {
+        let record = resolve(set_operand(4), dst_operand(4096), range(1, 2, 256))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            record,
+            TransferRecord::Resolve {
+                query_set: RecordedQuerySet {
+                    query_set_id: 7,
+                    generation: GEN,
+                },
+                first_query: 1,
+                query_count: 2,
+                dst: buffer(DST),
+                dst_offset: 256,
+            }
+        );
+        assert_eq!(record.buffers(), vec![buffer(DST)]);
+        assert_eq!(
+            record.query_set(),
+            Some(RecordedQuerySet {
+                query_set_id: 7,
+                generation: GEN
+            })
+        );
+        assert_eq!(copy(1, 2).query_set(), None);
+    }
+
+    #[test]
+    fn rejections_follow_the_checking_order() {
+        let ok = range(0, 1, 0);
+        // 記録先が閉じていてロストもしている: 記録先が先。
+        let r = check_resolve_record(
+            false,
+            || lost_result(true, GEN),
+            set_operand(4),
+            dst_operand(64),
+            ok,
+            Ok(()),
+        );
+        assert_eq!(r, Err(invalid("encoder is not open on this device")));
+        // ロストで組が別の device: ロストが先。
+        let mut other_set = set_operand(4);
+        other_set.same_device = false;
+        let r = check_resolve_record(
+            true,
+            || lost_result(true, GEN),
+            other_set,
+            dst_operand(64),
+            ok,
+            Ok(()),
+        );
+        assert_eq!(r, Err(ContractError::DeviceLost { generation: GEN }));
+        // 組が別の device で解決先も外れている: 組が先。
+        let mut gone = dst_operand(64);
+        gone.entry = None;
+        assert_eq!(
+            resolve(other_set, gone, ok),
+            Err(ContractError::DeviceMismatch)
+        );
+        // 解決先が外れていて範囲も外れている: 解決先が先。
+        assert_eq!(
+            resolve(set_operand(4), gone, range(0, 9, 1)),
+            Err(invalid("buffer handle is not in this device's table"))
+        );
+        // 用途が無く範囲も外れている: 用途が先。
+        let mut usage = dst_operand(64);
+        if let Some(entry) = usage.entry.as_mut() {
+            entry.usage = BufferUsage::UPLOAD;
+        }
+        let r = resolve(set_operand(4), usage, range(0, 9, 1));
+        assert!(
+            matches!(&r, Err(ContractError::InvalidArgument(m)) if m.starts_with("resolve_query_set: ")),
+            "{r:?}"
+        );
+        // 範囲が外れていて台帳も外れている: 範囲が先。
+        let ledger = unconfirmed(DST, 1);
+        let r = check_resolve_record(
+            true,
+            || Ok(()),
+            set_operand(4),
+            dst_operand(64),
+            range(0, 9, 0),
+            ledger_result(&ledger),
+        );
+        assert!(matches!(&r, Err(ContractError::InvalidArgument(m)) if m.contains("exceeds")));
+    }
+
+    #[test]
+    fn handle_problems_of_the_set_and_the_destination_are_rejected() {
+        let ok = range(0, 1, 0);
+        let mut gone = set_operand(4);
+        gone.entry = None;
+        assert_eq!(
+            resolve(gone, dst_operand(64), ok),
+            Err(invalid("query set handle is not live"))
+        );
+        let mut stale = set_operand(4);
+        stale.generation = GEN + 1;
+        assert_eq!(
+            resolve(stale, dst_operand(64), ok),
+            Err(invalid("query set handle generation does not match"))
+        );
+        let mut count_differs = set_operand(4);
+        count_differs.count = 5;
+        assert_eq!(
+            resolve(count_differs, dst_operand(64), ok),
+            Err(invalid("query set handle is not live"))
+        );
+        let mut other_dst = dst_operand(64);
+        other_dst.same_device = false;
+        assert_eq!(
+            resolve(set_operand(4), other_dst, ok),
+            Err(ContractError::DeviceMismatch)
+        );
+        let mut stale_dst = dst_operand(64);
+        if let Some(entry) = stale_dst.entry.as_mut() {
+            entry.generation_matches = false;
+        }
+        assert_eq!(
+            resolve(set_operand(4), stale_dst, ok),
+            Err(invalid(
+                "buffer handle generation does not match this device"
+            ))
+        );
+        let mut size_differs = dst_operand(64);
+        if let Some(entry) = size_differs.entry.as_mut() {
+            entry.size_matches = false;
+        }
+        assert_eq!(
+            resolve(set_operand(4), size_differs, ok),
+            Err(invalid(
+                "buffer handle size does not match the buffer length"
+            ))
+        );
+    }
+
+    #[test]
+    fn range_boundaries_and_alignment() {
+        // 組の終端と解決先の終端ちょうどは通る。
+        assert!(resolve(set_operand(4), dst_operand(256 + 16), range(2, 2, 256)).is_ok());
+        // 組の終端を 1 つ超える。
+        assert!(resolve(set_operand(4), dst_operand(4096), range(3, 2, 0)).is_err());
+        // 解決先の終端を 1 つ超える。
+        assert!(resolve(set_operand(4), dst_operand(256 + 15), range(2, 2, 256)).is_err());
+        // offset が 256 の倍数でない。
+        assert!(resolve(set_operand(4), dst_operand(4096), range(0, 1, 8)).is_err());
+        // 添字の和があふれても拒む。
+        assert!(resolve(set_operand(4), dst_operand(4096), range(u32::MAX, 2, 0)).is_err());
+    }
+
+    #[test]
+    fn a_zero_count_records_nothing_even_for_an_unconfirmed_destination() {
+        let ledger = unconfirmed(DST, 1);
+        let r = check_resolve_record(
+            true,
+            || Ok(()),
+            set_operand(4),
+            dst_operand(64),
+            range(4, 0, 0),
+            ledger_result(&ledger),
+        );
+        assert_eq!(r, Ok(None));
+        // 組の個数を超える最初の添字は、個数が 0 でも拒む。
+        assert!(resolve(set_operand(4), dst_operand(64), range(5, 0, 0)).is_err());
+    }
+
+    #[test]
+    fn an_unconfirmed_destination_is_rejected_and_the_ledger_is_unchanged() {
+        let ledger = unconfirmed(DST, 1);
+        let before = ledger.clone();
+        let r = check_resolve_record(
+            true,
+            || Ok(()),
+            set_operand(4),
+            dst_operand(64),
+            range(0, 1, 0),
+            ledger_result(&ledger),
+        );
+        assert!(matches!(r, Err(ContractError::InvalidArgument(_))));
+        assert_eq!(ledger, before);
+    }
+
+    #[test]
+    fn segments_split_in_record_order_and_resolves_join_the_blit_run() {
+        let records = vec![
+            EncoderRecord::Dispatch(dispatch(1)),
+            EncoderRecord::Transfer(resolve_record(DST)),
+            EncoderRecord::Transfer(copy(2, 3)),
+            EncoderRecord::Timestamp(stamp(8, 0)),
+            EncoderRecord::Transfer(resolve_record(41)),
+        ];
+        let segments = split_record_segments(records);
+        assert_eq!(
+            segments,
+            vec![
+                RecordSegment::Compute(vec![dispatch(1)]),
+                RecordSegment::Transfer(vec![resolve_record(DST), copy(2, 3)]),
+                RecordSegment::Timestamp(stamp(8, 0)),
+                RecordSegment::Transfer(vec![resolve_record(41)]),
+            ]
+        );
+        let groups = vec![segments];
+        let buffers = touched_buffer_ids(&groups);
+        assert!(buffers.contains(&DST) && buffers.contains(&41));
+        assert_eq!(touched_query_set_ids(&groups), vec![7, 8]);
+    }
+
+    #[test]
+    fn freed_destinations_and_sets_are_rejected_at_submit() {
+        let records = [resolve_record(DST)];
+        let alive = |id: u64| (id == DST).then_some(GEN);
+        assert!(check_recorded_transfers(&records, alive, GEN).is_ok());
+        assert!(check_recorded_transfers(&records, |_| None, GEN).is_err());
+        assert!(check_recorded_transfers(&records, alive, GEN + 1).is_err());
+        let set_alive = |id: u64| (id == 7).then_some(GEN);
+        assert!(check_recorded_resolve_sets(&records, set_alive, GEN).is_ok());
+        assert_eq!(
+            check_recorded_resolve_sets(&records, |_| None, GEN),
+            Err(invalid("query set handle is not live"))
+        );
+        assert!(check_recorded_resolve_sets(&records, |_| Some(GEN + 1), GEN).is_err());
+        assert!(check_recorded_resolve_sets(&records, set_alive, GEN + 1).is_err());
+        assert!(check_recorded_resolve_sets(&[copy(1, 2)], |_| None, GEN).is_ok());
+    }
+
+    fn group(segments: Vec<RecordSegment>) -> Vec<Vec<RecordSegment>> {
+        vec![segments]
+    }
+
+    #[test]
+    fn an_unconfirmed_destination_blocks_every_kind_of_use() {
+        let ledger = unconfirmed(DST, 1);
+        let before = ledger.clone();
+        let uses = [
+            RecordSegment::Compute(vec![dispatch(DST)]),
+            RecordSegment::Transfer(vec![copy(DST, 2)]),
+            RecordSegment::Transfer(vec![copy(2, DST)]),
+            RecordSegment::Transfer(vec![clear(DST)]),
+            RecordSegment::Transfer(vec![resolve_record(DST)]),
+        ];
+        for segment in uses {
+            let r = check_submission_resolves(&group(vec![segment.clone()]), &ledger);
+            assert!(
+                matches!(r, Err(ContractError::InvalidArgument(_))),
+                "{segment:?}"
+            );
+        }
+        assert_eq!(ledger, before);
+        // 項目の無いバッファと確かめた解決先は通る。
+        let ok = group(vec![RecordSegment::Transfer(vec![copy(1, 2)])]);
+        assert_eq!(check_submission_resolves(&ok, &ledger), Ok(Vec::new()));
+        let mut confirmed = ledger.clone();
+        confirmed.observe_poll(1, CompletionState::Complete);
+        let resolve_again = group(vec![RecordSegment::Transfer(vec![resolve_record(DST)])]);
+        assert_eq!(
+            check_submission_resolves(&resolve_again, &confirmed),
+            Ok(vec![DST])
+        );
+    }
+
+    #[test]
+    fn a_use_after_a_resolve_in_the_same_submission_is_rejected() {
+        let ledger = ResolveLedger::new();
+        // 解決より前の使用と、同じ投入の中の別の解決は通る。
+        let before = group(vec![
+            RecordSegment::Transfer(vec![copy(DST, 2)]),
+            RecordSegment::Transfer(vec![resolve_record(DST)]),
+        ]);
+        assert_eq!(check_submission_resolves(&before, &ledger), Ok(vec![DST]));
+        let twice = group(vec![RecordSegment::Transfer(vec![
+            resolve_record(DST),
+            resolve_record(DST),
+            resolve_record(41),
+        ])]);
+        assert_eq!(
+            check_submission_resolves(&twice, &ledger),
+            Ok(vec![DST, 41])
+        );
+        // 解決より後の使用は拒む。
+        let after = group(vec![RecordSegment::Transfer(vec![
+            resolve_record(DST),
+            copy(DST, 2),
+        ])]);
+        assert!(check_submission_resolves(&after, &ledger).is_err());
+        let after_compute = group(vec![
+            RecordSegment::Transfer(vec![resolve_record(DST)]),
+            RecordSegment::Compute(vec![dispatch(DST)]),
+        ]);
+        assert!(check_submission_resolves(&after_compute, &ledger).is_err());
+        // `submit_many`: 前の記録先の解決の後に、次の記録先が使う。
+        let many = vec![
+            vec![RecordSegment::Transfer(vec![resolve_record(DST)])],
+            vec![RecordSegment::Transfer(vec![clear(DST)])],
+        ];
+        assert!(check_submission_resolves(&many, &ledger).is_err());
+        // 時刻の書き込みは何も使わない。
+        let stamps = group(vec![RecordSegment::Timestamp(stamp(7, 0))]);
+        assert_eq!(check_submission_resolves(&stamps, &ledger), Ok(Vec::new()));
+    }
+
+    #[test]
+    fn only_the_token_of_the_resolving_submission_confirms_the_destination() {
+        let submit = |ledger: &mut ResolveLedger| {
+            let g = group(vec![RecordSegment::Transfer(vec![resolve_record(DST)])]);
+            for id in check_submission_resolves(&g, ledger).unwrap() {
+                ledger.register_resolve(id, 5);
+            }
+        };
+        let later_use = group(vec![RecordSegment::Transfer(vec![clear(DST)])]);
+        let mut ledger = ResolveLedger::new();
+        submit(&mut ledger);
+        assert!(check_submission_resolves(&later_use, &ledger).is_err());
+        ledger.observe_poll(6, CompletionState::Complete);
+        ledger.observe_poll(5, CompletionState::Pending);
+        ledger.observe_poll(5, CompletionState::Lost);
+        ledger.observe_poll_ex(5, CompletionStateEx::RuntimeError);
+        ledger.observe_poll_ex(5, CompletionStateEx::Unknown);
+        ledger.observe_poll_ex(5, CompletionStateEx::Lost);
+        ledger.observe_completion_result(5, &Err(ContractError::Timeout));
+        ledger.observe_completion_result(6, &Ok(()));
+        assert!(check_submission_resolves(&later_use, &ledger).is_err());
+        assert!(ledger.check_host_access(DST).is_err());
+        ledger.observe_completion_result(5, &Ok(()));
+        assert!(check_submission_resolves(&later_use, &ledger).is_ok());
+        assert!(ledger.check_host_access(DST).is_ok());
+        submit(&mut ledger);
+        ledger.observe_poll_ex(5, CompletionStateEx::Complete);
+        assert!(check_submission_resolves(&later_use, &ledger).is_ok());
+        submit(&mut ledger);
+        ledger.release(DST);
+        assert!(check_submission_resolves(&later_use, &ledger).is_ok());
+        assert_eq!(ledger.state(DST), None);
     }
 }
 #[cfg(test)]
@@ -6269,9 +6920,10 @@ mod imp {
     use super::{MetalCapabilitySnapshot, highest_apple_family, metal_capability_of};
     use super::{
         QuerySetEntry, QuerySetFacts, QuerySetOperand, QuerySetProbe, QuerySetSupport,
-        QuerySetTable, SampleBufferFailure, TimestampSamplePass, capture_query_support,
-        check_recorded_query_sets, check_timestamp_record, create_query_set_with,
-        encode_timestamp_sample, query_period, touched_query_set_ids,
+        QuerySetTable, ResolveRange, SampleBufferFailure, TimestampSamplePass,
+        capture_query_support, check_recorded_query_sets, check_recorded_resolve_sets,
+        check_resolve_record, check_submission_resolves, check_timestamp_record,
+        create_query_set_with, encode_timestamp_sample, query_period, touched_query_set_ids,
     };
     #[cfg(feature = "graphics")]
     use super::{RenderStage, check_render_inputs};
@@ -6286,6 +6938,7 @@ mod imp {
         CompareFunction, DepthConfig, DepthFormat, GraphicsOps, IndexFormat, PixelFormat,
         RenderEncoder, ScissorRect, Viewport,
     };
+    use fandhe_silicon_core::query_set::{RecordedUse, ResolveLedger};
     #[cfg(feature = "graphics")]
     use fandhe_silicon_core::render_target::RenderTargetHandle;
     #[cfg(feature = "graphics")]
@@ -6660,6 +7313,9 @@ mod imp {
         /// 表から外したが、使った投入が終わっていないバッファの一覧。ゼロ化も再利用の一覧への回しもまだしていない。
         /// 終わったものは回収の点で外してゼロ化し、再利用の一覧へ回す。device の Drop ではゼロ化せずに落とす。
         pending: PendingReleases<BufferEntry>,
+        /// 解決先のバッファが、解決の投入の完了を確かめた状態か。バッファの表の錠の下で読み書きする
+        /// （新しい錠は足さない）。
+        resolves: ResolveLedger,
     }
 
     /// device のパイプラインの表。識別子は device ごとに 1 から払い出す。
@@ -6944,6 +7600,13 @@ mod imp {
             offset: usize,
             size: usize,
         },
+        Resolve {
+            sample_buffer: MetalSampleBuffer,
+            first: usize,
+            count: usize,
+            dst: MetalBuffer,
+            dst_offset: usize,
+        },
     }
 
     /// 標本の取り先を持つ空の blit encoder を、command buffer に開いて閉じる実物。
@@ -7082,6 +7745,7 @@ mod imp {
     /// 表に無いもの・`usize` に収まらない値は `InvalidArgument`（積み始める前に返る）。
     fn prepare_transfers(
         buffers: &Buffers,
+        sets: &QuerySetTable<MetalSampleBuffer>,
         records: Vec<TransferRecord>,
     ) -> Result<Vec<PreparedTransfer>, ContractError> {
         let get = |buffer: RecordedBuffer| -> Result<MetalBuffer, ContractError> {
@@ -7120,6 +7784,26 @@ mod imp {
                     offset: to_usize(offset)?,
                     size: to_usize(size)?,
                 },
+                TransferRecord::Resolve {
+                    query_set,
+                    first_query,
+                    query_count,
+                    dst,
+                    dst_offset,
+                } => {
+                    let Some(set) = sets.map.get(&query_set.query_set_id) else {
+                        return Err(ContractError::InvalidArgument(
+                            "query set handle is not live".into(),
+                        ));
+                    };
+                    PreparedTransfer::Resolve {
+                        sample_buffer: set.sample_buffer.clone(),
+                        first: to_usize(first_query)?,
+                        count: to_usize(query_count)?,
+                        dst: get(dst)?,
+                        dst_offset: to_usize(dst_offset)?,
+                    }
+                }
             });
         }
         Ok(prepared)
@@ -7159,6 +7843,29 @@ mod imp {
                     unsafe {
                         encoder.copyFromBuffer_sourceOffset_toBuffer_destinationOffset_size(
                             &src, src_offset, &dst, dst_offset, size,
+                        )
+                    };
+                }
+                PreparedTransfer::Resolve {
+                    sample_buffer,
+                    first,
+                    count,
+                    dst,
+                    dst_offset,
+                } => {
+                    // SAFETY: `resolveCounters_inRange_destinationBuffer_destinationOffset` に渡す範囲 `first..first + count` は、
+                    // 記録の時点に `validate_query_resolve` で組の個数以内であることを確かめ、投入の時に識別子と世代で
+                    // 同じ組であることを確かめた。`dst_offset + count * 8` は解決先の長さ以下で `dst_offset` は 256 の倍数であることも
+                    // 同じ関数で確かめた（終端はあふれない）。標本の入れ物と `dst` は投入の時に表から写した `Retained` で、
+                    // その投入が終わるまで組の表か手放しの一覧（`in_flight`・`PendingReleases`）が保ち、command buffer も参照を保つ。
+                    // `dst` を使う投入が終わるまで CPU は読み書きせず、ゼロ化も再利用の一覧への回しもしない
+                    // （`in_flight`・`check_not_in_use`・確かめていない解決先の拒否が守る）。
+                    unsafe {
+                        encoder.resolveCounters_inRange_destinationBuffer_destinationOffset(
+                            &sample_buffer,
+                            NSRange::new(first, count),
+                            &dst,
+                            dst_offset,
                         )
                     };
                 }
@@ -7394,7 +8101,8 @@ mod imp {
                         check_recorded_buffers(std::slice::from_ref(dispatches), lookup, current)?
                     }
                     RecordSegment::Transfer(transfers) => {
-                        check_recorded_transfers(transfers, lookup, current)?
+                        check_recorded_transfers(transfers, lookup, current)?;
+                        check_recorded_resolve_sets(transfers, set_lookup, current)?
                     }
                     RecordSegment::Timestamp(record) => check_recorded_query_sets(
                         std::slice::from_ref(record),
@@ -7403,6 +8111,8 @@ mod imp {
                     )?,
                 }
             }
+            // 確かめていない解決先を使う記録を、通し番号も command buffer も作る前に拒む。
+            let resolve_dsts = check_submission_resolves(&records, &buffers.resolves)?;
             // 任意の MSL がカーネルのアクセス範囲を保証されないまま走るのを防ぐ。記録を含む投入は、
             // 範囲の保証が入るまで製品のビルドでは何も積まず確定せずに拒む（fail-closed）。
             if !DISPATCH_EXECUTION_ENABLED && records.iter().any(|group| !group.is_empty()) {
@@ -7428,7 +8138,7 @@ mod imp {
                             )));
                         }
                         RecordSegment::Transfer(transfers) => {
-                            steps.push(Step::Blit(prepare_transfers(&buffers, transfers)?));
+                            steps.push(Step::Blit(prepare_transfers(&buffers, &sets, transfers)?));
                         }
                         RecordSegment::Timestamp(record) => {
                             let Some(entry) = sets.map.get(&record.query_set.query_set_id) else {
@@ -7534,6 +8244,9 @@ mod imp {
             for id in touched_set_ids {
                 sets.add_use(id, sequence, |used| subs.is_finished(used, group_state));
             }
+            for id in resolve_dsts {
+                buffers.resolves.register_resolve(id, sequence);
+            }
             #[cfg(not(test))]
             buffer.commit();
             #[cfg(test)]
@@ -7576,6 +8289,7 @@ mod imp {
                     next_slot: 1,
                     pool: SizePool::new(),
                     pending: PendingReleases::new(),
+                    resolves: ResolveLedger::new(),
                 }),
                 pipelines: Mutex::new(Pipelines {
                     next_id: AtomicU64::new(1),
@@ -7674,6 +8388,104 @@ mod imp {
             )
         }
 
+        /// `poll` の値を求める。確かめていない解決先の台帳には触らない。`wait_blocking` の待ちの中も、これを使う。
+        fn poll_state(&self, token: SubmitToken) -> CompletionState {
+            // ロストの後も、ロストの前に保留した解放を回収するため、ロストの照らしより先に回収する（TASK-322）。
+            self.release_finished();
+            if self.check_not_lost().is_err() {
+                return CompletionState::Lost;
+            }
+            let generation = self.current_generation();
+            if check_token_owner(&token, self.id, generation).is_err() {
+                return CompletionState::Lost;
+            }
+            let state = {
+                let mut subs = self.lock_submissions();
+                subs.reclaim_and_state_of(token.sequence, |group| self.observe_group(group))
+            };
+            // ロストの照らし（`check_not_lost`）。
+            if self.check_not_lost().is_err() {
+                return CompletionState::Lost;
+            }
+            self.drive_callbacks(generation);
+            // 駆動の分類で見つけたロストも照らす。
+            if self.check_not_lost().is_err() {
+                return CompletionState::Lost;
+            }
+            state
+        }
+
+        /// `poll_ex` の値を求める。確かめていない解決先の台帳には触らない。
+        fn poll_ex_state(&self, token: SubmitToken) -> CompletionStateEx {
+            // ロストの後も、ロストの前に保留した解放を回収するため、ロストの照らしより先に回収する（TASK-322）。
+            self.release_finished();
+            if self.check_not_lost().is_err() {
+                return CompletionStateEx::Lost;
+            }
+            let generation = self.current_generation();
+            if check_token_owner(&token, self.id, generation).is_err() {
+                return CompletionStateEx::Lost;
+            }
+            let state = {
+                let mut subs = self.lock_submissions();
+                subs.reclaim_and_state_ex_of(token.sequence, |group| self.observe_group(group))
+            };
+            // ロストの照らし（`check_not_lost`）。
+            if self.check_not_lost().is_err() {
+                return CompletionStateEx::Lost;
+            }
+            self.drive_callbacks(generation);
+            // 駆動の分類で見つけたロストも照らす。
+            if self.check_not_lost().is_err() {
+                return CompletionStateEx::Lost;
+            }
+            state
+        }
+
+        /// `wait_blocking` の本体。確かめていない解決先の台帳には触らない。
+        #[cfg(feature = "native-blocking-wait")]
+        fn wait_outcome(
+            &self,
+            token: SubmitToken,
+            timeout: Option<std::time::Duration>,
+        ) -> Result<(), ContractError> {
+            self.check_not_lost()?;
+            check_token_owner(&token, self.id, self.current_generation())?;
+            let unissued = self.lock_submissions().unissued_last(token.sequence);
+            if let Some(last) = unissued {
+                return Err(unissued_wait_error(token.sequence, last));
+            }
+            match timeout {
+                None => {
+                    let done = self.wait_for_completion(token, true);
+                    // ロストの照らし（`check_not_lost`）。
+                    self.check_not_lost()?;
+                    let detail = self.failure_detail_of(token.sequence);
+                    wait_result(done, detail.as_deref())
+                }
+                Some(limit) => {
+                    let started = std::time::Instant::now();
+                    loop {
+                        match self.poll_state(token) {
+                            CompletionState::Pending => {}
+                            done => {
+                                self.check_not_lost()?;
+                                let detail = self.failure_detail_of(token.sequence);
+                                return wait_result(done, detail.as_deref());
+                            }
+                        }
+                        let elapsed = started.elapsed();
+                        if elapsed >= limit {
+                            return Err(ContractError::Timeout);
+                        }
+                        std::thread::sleep(
+                            (limit - elapsed).min(std::time::Duration::from_millis(1)),
+                        );
+                    }
+                }
+            }
+        }
+
         /// 対象の列の完了を呼び出し元のスレッドで待ち、その後の `poll` の値を返す。`wait_blocking(None)` が使う。
         ///
         /// 列を clone して表の錠を放してから待つ。待つ間も同じ錠を取る `poll`・`submit` を妨げない（錠を握ったまま待たない）。
@@ -7704,7 +8516,7 @@ mod imp {
                 });
             self.lock_submissions()
                 .complete_wait(token.sequence, span, record_timing);
-            self.poll(token)
+            self.poll_state(token)
         }
 
         /// 試験専用。投入に成功した回数の通算。
@@ -7893,6 +8705,39 @@ mod imp {
             f(entry)
         }
 
+        /// `with_buffer` と同じ照らしの後に、確かめていない解決先でないことを照らして `f` を呼ぶ。
+        ///
+        /// ホストの読み書き（`upload`・`download_*`）が使う。確かめていない解決先は、用途・使用中・範囲の照らしより前に
+        /// 下位を呼ばずに `InvalidArgument` で返し、状態を変えない。
+        fn with_host_buffer<R>(
+            &self,
+            handle: &BufferHandle,
+            f: impl FnOnce(&mut BufferEntry) -> Result<R, ContractError>,
+        ) -> Result<R, ContractError> {
+            if handle.__backend_device_id() != self.id {
+                return Err(ContractError::DeviceMismatch);
+            }
+            let mut buffers = self.lock_buffers();
+            let id = handle.__backend_id();
+            if !buffers.map.contains_key(&id) {
+                return Err(ContractError::InvalidArgument(
+                    "buffer handle is not in this device's table".into(),
+                ));
+            }
+            if handle.__backend_generation() != self.current_generation() {
+                return Err(ContractError::InvalidArgument(
+                    "buffer handle generation does not match this device".into(),
+                ));
+            }
+            buffers.resolves.check_host_access(id)?;
+            match buffers.map.get_mut(&id) {
+                Some(entry) => f(entry),
+                None => Err(ContractError::InvalidArgument(
+                    "buffer handle is not in this device's table".into(),
+                )),
+            }
+        }
+
         /// 用途・使用中・範囲を照らしてから `[offset, offset + len)` を読み出す。`download_*` が共有する。
         ///
         /// 用途は確保のときに記録した値で判定する（`ReadbackSource`）。`op` は拒否の文言に入る操作の名前。
@@ -7904,7 +8749,7 @@ mod imp {
             byte_len: u64,
         ) -> Result<Vec<u8>, ContractError> {
             self.check_not_lost()?;
-            self.with_buffer(src, |entry| {
+            self.with_host_buffer(src, |entry| {
                 let buffer = &entry.buffer;
                 // 用途・使用中・範囲の順に照らす。使用中の判定は用途を通ったときだけ呼ぶ。
                 // 範囲は `host_range` が検査と `usize` への変換を行う。
@@ -8282,27 +9127,11 @@ mod imp {
         ///
         /// 回収のあとで、終端になった登録済みの callback を呼ぶ（呼び出しが戻る前、このスレッドで）。
         fn poll(&self, token: SubmitToken) -> CompletionState {
-            // ロストの後も、ロストの前に保留した解放を回収するため、ロストの照らしより先に回収する（TASK-322）。
-            self.release_finished();
-            if self.check_not_lost().is_err() {
-                return CompletionState::Lost;
-            }
-            let generation = self.current_generation();
-            if check_token_owner(&token, self.id, generation).is_err() {
-                return CompletionState::Lost;
-            }
-            let state = {
-                let mut subs = self.lock_submissions();
-                subs.reclaim_and_state_of(token.sequence, |group| self.observe_group(group))
-            };
-            // ロストの照らし（`check_not_lost`）。
-            if self.check_not_lost().is_err() {
-                return CompletionState::Lost;
-            }
-            self.drive_callbacks(generation);
-            // 駆動の分類で見つけたロストも照らす。
-            if self.check_not_lost().is_err() {
-                return CompletionState::Lost;
+            let state = self.poll_state(token);
+            if state == CompletionState::Complete {
+                self.lock_buffers()
+                    .resolves
+                    .observe_poll(token.sequence, state);
             }
             state
         }
@@ -8316,27 +9145,11 @@ mod imp {
         ///
         /// 回収のあとで、終端になった登録済みの callback を呼ぶ（`poll` と同じく、錠を放してからこのスレッドで）。
         fn poll_ex(&self, token: SubmitToken) -> CompletionStateEx {
-            // ロストの後も、ロストの前に保留した解放を回収するため、ロストの照らしより先に回収する（TASK-322）。
-            self.release_finished();
-            if self.check_not_lost().is_err() {
-                return CompletionStateEx::Lost;
-            }
-            let generation = self.current_generation();
-            if check_token_owner(&token, self.id, generation).is_err() {
-                return CompletionStateEx::Lost;
-            }
-            let state = {
-                let mut subs = self.lock_submissions();
-                subs.reclaim_and_state_ex_of(token.sequence, |group| self.observe_group(group))
-            };
-            // ロストの照らし（`check_not_lost`）。
-            if self.check_not_lost().is_err() {
-                return CompletionStateEx::Lost;
-            }
-            self.drive_callbacks(generation);
-            // 駆動の分類で見つけたロストも照らす。
-            if self.check_not_lost().is_err() {
-                return CompletionStateEx::Lost;
+            let state = self.poll_ex_state(token);
+            if state == CompletionStateEx::Complete {
+                self.lock_buffers()
+                    .resolves
+                    .observe_poll_ex(token.sequence, state);
             }
             state
         }
@@ -8394,41 +9207,12 @@ mod imp {
             token: SubmitToken,
             timeout: Option<std::time::Duration>,
         ) -> Result<(), ContractError> {
-            self.check_not_lost()?;
-            check_token_owner(&token, self.id, self.current_generation())?;
-            let unissued = self.lock_submissions().unissued_last(token.sequence);
-            if let Some(last) = unissued {
-                return Err(unissued_wait_error(token.sequence, last));
-            }
-            match timeout {
-                None => {
-                    let done = self.wait_for_completion(token, true);
-                    // ロストの照らし（`check_not_lost`）。
-                    self.check_not_lost()?;
-                    let detail = self.failure_detail_of(token.sequence);
-                    wait_result(done, detail.as_deref())
-                }
-                Some(limit) => {
-                    let started = std::time::Instant::now();
-                    loop {
-                        match self.poll(token) {
-                            CompletionState::Pending => {}
-                            done => {
-                                self.check_not_lost()?;
-                                let detail = self.failure_detail_of(token.sequence);
-                                return wait_result(done, detail.as_deref());
-                            }
-                        }
-                        let elapsed = started.elapsed();
-                        if elapsed >= limit {
-                            return Err(ContractError::Timeout);
-                        }
-                        std::thread::sleep(
-                            (limit - elapsed).min(std::time::Duration::from_millis(1)),
-                        );
-                    }
-                }
-            }
+            let result = self.wait_outcome(token, timeout);
+            // 呼び出し側が受ける値が `Ok` のときだけ、その投入の解決先を確かめた状態にする。
+            self.lock_buffers()
+                .resolves
+                .observe_completion_result(token.sequence, &result);
+            result
         }
 
         /// 投入の GPU 側の開始・終了時刻（秒）。読み取り専用で、回収も `on_complete` の駆動も状態の変更もしない。
@@ -9982,20 +10766,65 @@ mod imp {
             Ok(())
         }
 
-        /// 解決は `Unsupported`。
+        /// 記録先に問合せの結果の解決を積む。投入が、blit encoder に `resolveCounters` を記録の順で積む。
+        ///
+        /// 照らす順は、記録先・ロスト・組のハンドル・解決先のバッファ（device・表・世代・大きさ）・解決先の用途・
+        /// 範囲と整列と長さ・確かめていない解決先。`query_count` が 0 なら何も積まずに `Ok`。拒否は記録先・表を変えない。
+        /// 書かれていない添字の値は不定で、待たず、解決先のほかの範囲を変えない。
         fn resolve_query_set(
             &self,
-            _encoder: &mut CommandEncoder,
-            _query_set: &QuerySetHandle,
-            _first_query: u32,
-            _query_count: u32,
-            _destination: &BufferHandle,
-            _destination_offset: u64,
+            encoder: &mut CommandEncoder,
+            query_set: &QuerySetHandle,
+            first_query: u32,
+            query_count: u32,
+            destination: &BufferHandle,
+            destination_offset: u64,
         ) -> Result<(), ContractError> {
-            Err(ContractError::Unsupported {
-                op: "resolve_query_set",
-                backend: BACKEND,
-            })
+            let set_entry = {
+                let sets = self.lock_query_sets();
+                sets.map
+                    .get(&query_set.__backend_id())
+                    .map(|entry| QuerySetFacts {
+                        generation: entry.generation,
+                        ty: entry.ty,
+                        count: entry.count,
+                    })
+            };
+            let set = QuerySetOperand {
+                same_device: query_set.__backend_device_id() == self.id,
+                id: query_set.__backend_id(),
+                generation: query_set.__backend_generation(),
+                ty: query_set.ty(),
+                count: query_set.count(),
+                entry: set_entry,
+            };
+            // 表の錠の中では、ロストの照らし（通知を呼びうる）を呼ばない。表の事実と台帳の答えだけをここで求める。
+            let (dst, ledger_check) = {
+                let buffers = self.lock_buffers();
+                (
+                    self.transfer_operand(&buffers, destination),
+                    buffers.resolves.check_submission(&[RecordedUse::Resolve {
+                        destination: destination.__backend_id(),
+                    }]),
+                )
+            };
+            let record = check_resolve_record(
+                self.open.is_open(encoder.__backend_id()),
+                || self.check_not_lost(),
+                set,
+                dst,
+                ResolveRange {
+                    first_query,
+                    query_count,
+                    dst_offset: destination_offset,
+                },
+                ledger_check,
+            )?;
+            if let Some(record) = record {
+                self.open.record(encoder.__backend_id(), record)?;
+                encoder.__backend_record();
+            }
+            Ok(())
         }
 
         /// この device の組を表から外す。別の device・表に無い・世代違いは何もしない。
@@ -10549,7 +11378,7 @@ mod imp {
             bytes: &[u8],
         ) -> Result<(), ContractError> {
             self.check_not_lost()?;
-            self.with_buffer(dst, |entry| {
+            self.with_host_buffer(dst, |entry| {
                 let len = u64::try_from(bytes.len()).map_err(|_| {
                     ContractError::InvalidArgument("data length does not fit u64".into())
                 })?;
@@ -10621,6 +11450,7 @@ mod imp {
                 let Some(mut entry) = removed else {
                     return;
                 };
+                buffers.resolves.release(buffer.__backend_id());
                 // 錠の順は表 → 投入済みの表。
                 let in_use = {
                     let subs = self.lock_submissions();

@@ -11,13 +11,13 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 | 項目 | 事実 | 確かめ方 |
 | ---- | ---- | -------- |
-| 純粋な部品 | `crates/contract/src/backend_metal.rs` の `QuerySetProbe`・`QuerySetSupport`・`capture_query_support`・`query_period`・`SampleBufferFailure`・`QuerySetTable`・`create_query_set_with`（`imp` の外）。書き込みの部品は `TimestampRecord`・`check_timestamp_record`・`check_recorded_query_sets`・`touched_query_set_ids`・`TimestampSamplePass`・`encode_timestamp_sample` | 同ファイル |
+| 純粋な部品 | `crates/contract/src/backend_metal.rs` の `QuerySetProbe`・`QuerySetSupport`・`capture_query_support`・`query_period`・`SampleBufferFailure`・`QuerySetTable`・`create_query_set_with`（`imp` の外）。書き込みの部品は `TimestampRecord`・`check_timestamp_record`・`check_recorded_query_sets`・`touched_query_set_ids`・`TimestampSamplePass`・`encode_timestamp_sample`。解決の部品は `TransferRecord::Resolve`・`ResolveRange`・`check_query_set_handle`・`check_resolve_record`・`check_recorded_resolve_sets`・`check_submission_resolves` | 同ファイル |
 | 下位への問い | `imp` の中の `MetalQueryProbe` | 同ファイル |
-| 欄 | `imp` の中の `MetalDevice` の `query_support`・`timestamp_counter_set`・`query_sets` | 同ファイル |
+| 欄 | `imp` の中の `MetalDevice` の `query_support`・`timestamp_counter_set`・`query_sets`。確かめていない解決先の台帳は `Buffers::resolves`（バッファの表の錠の下） | 同ファイル |
 | 標本の入れ物の作成 | `imp` の中の `MetalDevice::new_counter_sample_buffer` | 同ファイル |
 | 操作 | `imp` の中の `impl QuerySetOps for MetalDevice` | 同ファイル |
 | 標本の取り先 | `imp` の中の `MetalSamplePass`（空の blit encoder に標本の取り先を付けて開き、何も積まずに閉じる） | 同ファイル |
-| 試験の module | `backend_metal::query_set_tests`・`backend_metal::timestamp_record_tests`（`#[cfg(test)]`。device に触らない） | 下の「確かめ方」 |
+| 試験の module | `backend_metal::query_set_tests`・`backend_metal::timestamp_record_tests`・`backend_metal::resolve_record_tests`（`#[cfg(test)]`。device に触らない） | 下の「確かめ方」 |
 | 範囲の守り | `crates/contract/tests/backend_metal_no_recording.rs` | 同ファイル |
 | `unsafe` の個数 | `crates/contract/tests/backend_metal_unsafe_count.rs` の `EXPECTED` | 同ファイル |
 
@@ -45,7 +45,16 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 - 投入（`commit_records`）は、記録の順に積む。書き込み 1 件ごとに、前のコマンドの encoder を閉じてから、標本の取り先（開始の添字がその書き込みの添字、終了は取らない）を持つ空の blit encoder を開き、すぐ閉じる。投入の時にも識別子と世代で組が今も表にあることを照らし、外れれば `InvalidArgument` で command buffer も通し番号も作らない。
 - 投入が使った組は、その投入の通し番号を確定の前に項目へ足し、`destroy` の手放しを投入が終わるまで遅らせる。錠の順はバッファの表、組の表、パイプラインの表、投入済みの表。
 - 製品のビルドでは記録を含む投入は `Unsupported { op: "submit" }` のままで、投入の本体は単体試験のビルドの中の差し替えで確かめる。
-- `resolve_query_set` は `Unsupported { op, backend: Metal }` を返す。
+- `resolve_query_set(encoder, set, first_query, query_count, dst, dst_offset)` は、次の順に照らしてから記録先の列の末尾に積む:
+    1. 記録先・ロスト・組の handle は `write_timestamp` と同じ順と返し。
+    2. 解決先のバッファが別の device のものは `DeviceMismatch`。表に無い・世代違い・大きさ違いは `InvalidArgument`。
+    3. 解決先の用途に `QUERY_RESOLVE` が無ければ `InvalidArgument`（文は `resolve_query_set: ` で始まる）。
+    4. 範囲・整列・長さは `validate_query_resolve`。`query_count` が 0 なら、何も積まずに `Ok`。
+    5. 確かめていない解決先なら `InvalidArgument`。
+- 解決は blit の経路で、コピー・クリアと同じ blit encoder に記録の順で `resolveCounters` を積む。解決先は、その投入が使うバッファとして `free` の手放しの遅らせと `upload`・`download_*` の拒否の対象になる。書かれていない添字の値は不定で、待たず、解決先のほかの範囲を変えない。値は刻みの数のまま。
+- 投入の口のどれでも（`submit`・`submit_ex`・`submit_many` など）、投入の時に `check_submission_resolves` が記録の順に照らす。確かめていない解決先を使う記録（束縛・コピーの両側・クリア・別の解決の解決先）と、同じ投入の中で解決より後にその解決先を使う記録は `InvalidArgument` で、command buffer も通し番号も作らず、台帳を変えない。`submit_many` は渡した記録先をつないだ 1 つの投入として照らす。解決より前の使用と、同じ投入の中の別の解決は拒まない。
+- 解決を含む投入は、通った後で解決先を確かめていない状態にする（commit の前）。確かめた状態になるのは、その投入のトークンそのものについて `poll`・`poll_ex` が `Complete` を、または `wait_blocking` が `Ok` を、呼び出し側へ返したときだけ。基盤の回収・別の投入のトークン・`RuntimeError`・`Unknown`・`Ok` 以外の待ちの結果では確かめた状態にならない。
+- 確かめていない解決先への `upload`・`download_blocking`・`download_async` は、`with_host_buffer` が、device・表・世代の後、用途・使用中・範囲の照らしより前に `InvalidArgument` で返す。下位は呼ばず、状態は変えない。`free` は台帳の項目を消す。
 
 ## 作らない形
 
@@ -65,6 +74,12 @@ cargo test -p fandhe-silicon-contract --features backend-metal --lib query_set_t
 
 ```bash
 cargo test -p fandhe-silicon-contract --features backend-metal --lib timestamp_record_tests
+```
+
+解決の部品は次で、`11 passed` の形で通る:
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-metal --lib resolve_record_tests
 ```
 
 macOS の型検査と守りの試験:
