@@ -121,7 +121,7 @@ test backend_cuda::recovery_device_tests::an_injected_runtime_error_does_not_los
 git diff --stat 22d3328e 2c808081 -- ':(glob)crates/contract/tests/backend_cuda_*_count.rs' Cargo.lock deps-approved.toml
 ```
 
-出力は空。変更ファイルは段ごとに次のとおり。
+出力は空。変更ファイルは段ごとに次のとおり（`5f62ac79` は 1/3 のマージで、その親 `5f62ac79^` は上の `22d3328e`。`2c808081` は 2/3 のマージ）。
 
 ```sh
 git diff --name-only 5f62ac79^ 5f62ac79
