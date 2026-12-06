@@ -84,7 +84,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 | 試験 | 確かめること |
 | ---- | ------------ |
-| `both_profiles_have_textures_and_answer_s2_for_the_create_texture_key` | 2 つのプロファイルで `textures()` が `Some`、作成の鍵が S2、サンプラーの鍵が一覧の外の答え |
+| `both_profiles_have_textures_and_answer_s2_for_the_create_texture_key` | 2 つのプロファイルで `textures()` が `Some`、作成の鍵とサンプラーの作成の鍵がどちらも S2（理由・根拠なし） |
 | `creation_after_a_simulated_loss_is_device_lost` | 模擬のロストの後の作成が `DeviceLost`（世代は device の値）、ロストの前の handle の問い合わせは記述子のまま、ロストの後も破棄できる |
 | `formats_in_the_table_create_a_2d_texture_and_others_are_unsupported` | 形式の表の 39 形式は作れるか `Unsupported`、表に無い形式は `Unsupported`、`Rgba8Unorm` は作れる |
 | `queries_return_the_creation_values_for_every_kind` | 次元・層・mip・サンプル数の 6 種類で 9 つの問い合わせが記述子と等しく、識別子が 1 から続き、device の識別子と世代がバッファと等しい |

@@ -12,7 +12,6 @@ use fandhe_silicon_core::capability::{
     API_DEVICE_CREATE_SAMPLER, API_DEVICE_CREATE_TEXTURE, BackendKind, CapabilityLevel,
     CapabilityQuery,
 };
-use fandhe_silicon_core::capability_table::UNLISTED_FEATURE_QUERY;
 use fandhe_silicon_core::device::{
     Device, DeviceOwnership, DeviceProvider, DeviceRequest, Profile,
 };
@@ -126,7 +125,11 @@ fn both_profiles_have_textures_and_answer_s2_for_the_create_texture_key() {
         );
         assert_eq!(
             device.query_ex(API_DEVICE_CREATE_SAMPLER),
-            UNLISTED_FEATURE_QUERY,
+            CapabilityQuery {
+                level: CapabilityLevel::S2,
+                unsupported_reason: None,
+                evidence: None,
+            },
             "{profile:?}"
         );
     }
