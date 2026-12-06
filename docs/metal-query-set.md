@@ -61,7 +61,7 @@ device の要らない試験（Linux でも流れる）:
 cargo test -p fandhe-silicon-contract --features backend-metal --lib query_set_tests
 ```
 
-`10 passed` の形で通る。書き込みの部品は次で、`12 passed` の形で通る:
+`10 passed` の形で通る。書き込みの部品は次で、`13 passed` の形で通る:
 
 ```bash
 cargo test -p fandhe-silicon-contract --features backend-metal --lib timestamp_record_tests

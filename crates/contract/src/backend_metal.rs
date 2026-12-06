@@ -6114,6 +6114,45 @@ mod timestamp_record_tests {
     }
 
     #[test]
+    fn a_second_write_to_the_same_index_is_accepted_and_both_are_kept_in_order() {
+        let open = OpenEncoders::new();
+        open.lock().insert(1, Vec::new());
+        write(&open, 1, operand(4), 0).unwrap();
+        open.record(1, EncoderRecord::Transfer(clear(1))).unwrap();
+        write(&open, 1, operand(4), 0).unwrap();
+        let records = open.lock().get(&1).unwrap().clone();
+        let segments = split_record_segments(records);
+        assert_eq!(
+            segments,
+            vec![
+                RecordSegment::Timestamp(stamp(7, 0)),
+                RecordSegment::Transfer(vec![clear(1)]),
+                RecordSegment::Timestamp(stamp(7, 0)),
+            ]
+        );
+        let pass = FakePass {
+            calls: RefCell::new(Vec::new()),
+            can_open: true,
+        };
+        for segment in &segments {
+            if let RecordSegment::Timestamp(t) = segment {
+                encode_timestamp_sample(&pass, &"set", t.index as usize).unwrap();
+            }
+        }
+        assert_eq!(
+            *pass.calls.borrow(),
+            [
+                "attach set 0",
+                "open",
+                "close",
+                "attach set 0",
+                "open",
+                "close"
+            ]
+        );
+    }
+
+    #[test]
     fn a_set_used_by_a_submission_is_released_when_the_submission_finishes() {
         let mut table: QuerySetTable<Rc<()>> = QuerySetTable::new();
         let witness = Rc::new(());
