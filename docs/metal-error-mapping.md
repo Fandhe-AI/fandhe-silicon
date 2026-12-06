@@ -76,3 +76,88 @@ macOS 以外では 0 件。macOS で device の無い環境では 4 件が `igno
 | -- | ----- | ---- |
 | 1/3 | `#4084` | 対応しない入力と提供しない操作の値を公開の口から照らす device の要る試験 |
 | 2/3 | `#4088` | 成果物の種類ごとの作成の失敗の値を公開の口から照らす device の要る試験 |
+
+## 完了の条件の確かめ（3/3）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-278。ポインタのみ）。以下は時点のコミットに ref を付けて流したコマンドと出力。
+
+### 時点のコミット
+
+`8ef27124f9bcb70e2b690302d54ac020c253224d`
+
+### 試験の名前
+
+```sh
+git grep -n "fn <名前>" 8ef27124 -- <ファイル>
+```
+
+```text
+8ef27124:crates/contract/tests/backend_metal_error_mapping.rs:171:fn unsupported_languages_are_rejected_by_every_pipeline_entry_through_the_public_device() {
+8ef27124:crates/contract/tests/backend_metal_error_mapping.rs:265:fn wgsl_and_the_operations_the_metal_device_does_not_provide_return_unsupported_with_their_names() {
+8ef27124:crates/contract/tests/backend_metal_error_mapping.rs:358:fn download_async_is_provided_and_returns_the_bytes_instead_of_unsupported() {
+8ef27124:crates/contract/tests/backend_metal_artifact_errors.rs:175:fn an_invalid_msl_and_a_missing_entry_are_rejected_with_the_msl_kind() {
+8ef27124:crates/contract/tests/backend_metal_artifact_errors.rs:242:fn a_vertex_function_that_needs_a_vertex_descriptor_is_rejected_with_the_render_pipeline_kind() {
+8ef27124:crates/contract/tests/backend_metal_artifact_errors.rs:280:fn a_metallib_that_cannot_be_loaded_is_rejected_with_the_metallib_kind() {
+8ef27124:crates/contract/tests/backend_metal_artifact_errors.rs:313:fn a_bad_archive_is_binary_archive_and_a_missing_entry_is_compute_pipeline_kind() {
+```
+
+### ignore の数
+
+```sh
+git grep -c '#\[ignore' 8ef27124 -- crates/contract/tests/backend_metal_error_mapping.rs crates/contract/tests/backend_metal_artifact_errors.rs
+```
+
+```text
+8ef27124:crates/contract/tests/backend_metal_artifact_errors.rs:4
+8ef27124:crates/contract/tests/backend_metal_error_mapping.rs:3
+```
+
+device の無い macOS の CI（main の push の run `47619521687` の `make verify + build-profiles (macos-latest)`）のログでは、2 つの試験のバイナリがそれぞれ次の行で数えられた。
+
+```text
+test result: ok. 0 passed; 0 failed; 3 ignored; 0 measured; 0 filtered out
+test result: ok. 0 passed; 0 failed; 4 ignored; 0 measured; 0 filtered out
+```
+
+### unsafe の個数の試験と依存の記録の差
+
+```sh
+git diff --stat 7bb1810d^ 7bb1810d -- crates/contract/tests/backend_metal_unsafe_count.rs Cargo.lock deps-approved.toml
+git diff --stat 8ef27124^ 8ef27124 -- crates/contract/tests/backend_metal_unsafe_count.rs Cargo.lock deps-approved.toml
+```
+
+どちらも出力は空。各コミットの変更ファイルは次のとおり。
+
+```sh
+git diff --name-only 7bb1810d^ 7bb1810d
+```
+
+```text
+CLAUDE.md
+README.md
+crates/contract/Cargo.toml
+crates/contract/tests/backend_metal_error_mapping.rs
+docs/metal-error-mapping.md
+```
+
+```sh
+git diff --name-only 8ef27124^ 8ef27124
+```
+
+```text
+CLAUDE.md
+README.md
+crates/contract/Cargo.toml
+crates/contract/tests/backend_metal_artifact_errors.rs
+docs/metal-error-mapping.md
+```
+
+### CI の run
+
+```sh
+gh run view 47619521687 --json conclusion,headSha
+```
+
+```json
+{"conclusion":"success","headSha":"8ef27124f9bcb70e2b690302d54ac020c253224d"}
+```
