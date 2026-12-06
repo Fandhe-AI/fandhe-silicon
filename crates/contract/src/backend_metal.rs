@@ -1537,6 +1537,20 @@ struct Submissions<G, C = Callback> {
     /// 呼ぶときに表から外すので、どれも 1 回しか呼ばれない。
     /// 世代が device の今の世代と違う項目は、Metal の完了状態に関わらず `Lost` で呼ぶ（`poll` と同じ値）。
     callbacks: Vec<(u64, u64, C)>,
+    /// 次に確定する投入を失敗にする仕込み（説明）。`fault-injection` のビルドだけが置く。
+    armed_failure: Option<String>,
+    /// 仕込みを取った通し番号から説明への表。載っている番号は、群が終わったら失敗として分類する。
+    /// 取り除く経路は無く、仕込みを取った投入の数だけ増える（`failed` の集合と同じ方針。
+    /// 仕込みは試験用の feature の裏でしか置かれず、1 回の仕込みで 1 件なので、試験の長さに比例する範囲に収まる）。
+    failure_details: HashMap<u64, String>,
+}
+
+/// 説明のある投入は、群が完了しても失敗に寄せる。未完了と失敗はそのまま。
+fn forced(state: GroupState, armed: bool) -> GroupState {
+    match state {
+        GroupState::Completed if armed => GroupState::Failed,
+        other => other,
+    }
 }
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -1550,7 +1564,30 @@ impl<G, C> Submissions<G, C> {
             failed: HashSet::new(),
             timings: BTreeMap::new(),
             callbacks: Vec::new(),
+            armed_failure: None,
+            failure_details: HashMap::new(),
         }
+    }
+
+    /// 次に確定する投入を失敗にする仕込みを置く。仕込み済みなら何もせず、最初の説明を保つ。
+    #[cfg(any(test, feature = "fault-injection"))]
+    fn arm_failure(&mut self, detail: String) {
+        if self.armed_failure.is_none() {
+            self.armed_failure = Some(detail);
+        }
+    }
+
+    /// 仕込みがあれば、確定した通し番号に付けて取り除く。
+    fn attach_armed_failure(&mut self, sequence: u64) {
+        if let Some(detail) = self.armed_failure.take() {
+            self.failure_details.insert(sequence, detail);
+        }
+    }
+
+    /// 仕込みを取った投入の説明。
+    #[cfg(any(test, feature = "native-blocking-wait"))]
+    fn failure_detail(&self, sequence: u64) -> Option<&str> {
+        self.failure_details.get(&sequence).map(String::as_str)
     }
 
     /// 時刻を表に書く。上限を超えた分は通し番号の最も小さいものから捨てる。
@@ -1576,6 +1613,7 @@ impl<G, C> Submissions<G, C> {
     #[cfg(any(test, feature = "native-blocking-wait"))]
     fn complete_wait(&mut self, sequence: u64, span: Option<(f64, f64)>, record: bool) -> bool {
         match (record, span) {
+            _ if self.failure_details.contains_key(&sequence) => false,
             (true, Some((start, end))) => {
                 self.record_timing(sequence, start, end);
                 true
@@ -1598,7 +1636,8 @@ impl<G, C> Submissions<G, C> {
             };
         }
         if let Some(group) = self.pending.get(&sequence) {
-            return match classify(group) {
+            let armed = self.failure_details.contains_key(&sequence);
+            return match forced(classify(group), armed) {
                 GroupState::Pending => GpuTiming::Pending,
                 GroupState::Completed => GpuTiming::Reclaimed,
                 GroupState::Failed => GpuTiming::Unavailable,
@@ -1777,7 +1816,8 @@ impl<G, C> Submissions<G, C> {
     fn reclaim_observing(&mut self, classify: impl Fn(&G) -> GroupState) -> Option<u64> {
         while let Some(entry) = self.pending.first_entry() {
             let sequence = *entry.key();
-            match classify(entry.get()) {
+            let armed = self.failure_details.contains_key(&sequence);
+            match forced(classify(entry.get()), armed) {
                 GroupState::Pending => return Some(sequence),
                 GroupState::Completed => {
                     entry.remove();
@@ -1837,7 +1877,8 @@ impl<G, C> Submissions<G, C> {
     /// watermark 以下の他は `Complete`。
     fn state_of(&self, sequence: u64, classify: impl Fn(&G) -> GroupState) -> CompletionState {
         if let Some(group) = self.pending.get(&sequence) {
-            return match classify(group) {
+            let armed = self.failure_details.contains_key(&sequence);
+            return match forced(classify(group), armed) {
                 GroupState::Pending => CompletionState::Pending,
                 GroupState::Completed => CompletionState::Complete,
                 GroupState::Failed => CompletionState::Lost,
@@ -1860,7 +1901,8 @@ impl<G, C> Submissions<G, C> {
     /// `Unknown` で、`Complete` とは返さない。
     fn state_ex_of(&self, sequence: u64, classify: impl Fn(&G) -> GroupState) -> CompletionStateEx {
         if let Some(group) = self.pending.get(&sequence) {
-            return match classify(group) {
+            let armed = self.failure_details.contains_key(&sequence);
+            return match forced(classify(group), armed) {
                 GroupState::Pending => CompletionStateEx::Pending,
                 GroupState::Completed => CompletionStateEx::Complete,
                 GroupState::Failed => CompletionStateEx::RuntimeError,
@@ -2179,15 +2221,18 @@ fn terminal_state(state: CompletionState) -> CompletionState {
 /// `wait_blocking` が待ったあとの `poll` の値を結果に写す。
 ///
 /// 失敗した投入は `DeviceLost` ではなく `BackendFailure`（この関数は `DeviceLost` を返さない。`wait_blocking` の `DeviceLost` は待つ前の照らしが返す）。
+/// `detail` は差し込みで失敗にした投入に渡された説明で、あれば `BackendFailure` の説明になる。
 #[cfg(any(test, feature = "native-blocking-wait"))]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn wait_result(state: CompletionState) -> Result<(), ContractError> {
+fn wait_result(state: CompletionState, detail: Option<&str>) -> Result<(), ContractError> {
     match state {
         CompletionState::Complete => Ok(()),
         CompletionState::Lost => Err(ContractError::BackendFailure {
             op: "wait_blocking",
             backend: BackendKind::Metal,
-            detail: "the submission ended with an error".into(),
+            detail: detail
+                .unwrap_or("the submission ended with an error")
+                .into(),
         }),
         CompletionState::Pending => Err(ContractError::BackendFailure {
             op: "wait_blocking",
@@ -7299,6 +7344,14 @@ mod imp {
             self.submissions.lock().unwrap_or_else(|e| e.into_inner())
         }
 
+        /// 差し込みで失敗にした投入の説明。錠は読んですぐ放す。
+        #[cfg(feature = "native-blocking-wait")]
+        fn failure_detail_of(&self, sequence: u64) -> Option<String> {
+            self.lock_submissions()
+                .failure_detail(sequence)
+                .map(str::to_owned)
+        }
+
         /// 試験用の門の錠を取る。汚れていても中身を使う。錠の順は投入済みの表の錠の後、`commit_hold` の前。
         #[cfg(feature = "fault-injection")]
         fn lock_gate(&self) -> MutexGuard<'_, GateInner> {
@@ -7470,6 +7523,7 @@ mod imp {
             // 終わっていないとして扱われるので、登録と確定の間に「使っていない」と答えることは無い。
             subs.next_sequence = next;
             subs.pending.insert(sequence, vec![buffer.clone()]);
+            subs.attach_armed_failure(sequence);
             for id in touched_ids {
                 if let Some(entry) = buffers.map.get_mut(&id) {
                     entry
@@ -7987,7 +8041,7 @@ mod imp {
 
     /// 模擬のロストと試験用の門を持つ故障の差し込みの口。実際の故障ではない。
     ///
-    /// `simulate_runtime_error`・`simulate_validation_report` は既定の本体のまま（`UnsupportedExtensionDefault`）。
+    /// `simulate_validation_report` は既定の本体のまま（`UnsupportedExtensionDefault`）。
     /// ロストの後の操作の拒否は `Device` の各操作の先頭の `check_not_lost` が持つ。
     #[cfg(feature = "fault-injection")]
     impl FaultHooks for MetalDevice {
@@ -8022,6 +8076,15 @@ mod imp {
         /// 仕込みを外し、積んだ門を全部開ける。何度呼んでもよい。常に `Ok`。
         fn open_gate(&self) -> Result<(), ContractError> {
             self.open_all_gates();
+            Ok(())
+        }
+
+        /// 次に確定する投入 1 件を、`detail` を説明にした失敗にする。仕込み済みなら最初の説明を保つ。常に `Ok`。
+        ///
+        /// 失敗にした投入の `wait_blocking` は `BackendFailure`（説明は `detail`）、`poll` は `Lost`、`poll_ex` は `RuntimeError`
+        /// を返し、回収の後も変わらない。device は失われず、ほかの投入の状態も変わらない。
+        fn simulate_runtime_error(&self, detail: String) -> Result<(), ContractError> {
+            self.lock_submissions().arm_failure(detail);
             Ok(())
         }
     }
@@ -8342,7 +8405,8 @@ mod imp {
                     let done = self.wait_for_completion(token, true);
                     // ロストの照らし（`check_not_lost`）。
                     self.check_not_lost()?;
-                    wait_result(done)
+                    let detail = self.failure_detail_of(token.sequence);
+                    wait_result(done, detail.as_deref())
                 }
                 Some(limit) => {
                     let started = std::time::Instant::now();
@@ -8351,7 +8415,8 @@ mod imp {
                             CompletionState::Pending => {}
                             done => {
                                 self.check_not_lost()?;
-                                return wait_result(done);
+                                let detail = self.failure_detail_of(token.sequence);
+                                return wait_result(done, detail.as_deref());
                             }
                         }
                         let elapsed = started.elapsed();
@@ -14490,21 +14555,23 @@ mod imp {
 
             #[test]
             #[ignore = "touches the Metal device; run only in a dedicated device session"]
-            fn the_hooks_are_present_and_only_the_loss_is_overridden() {
+            fn the_hooks_are_present_and_only_the_validation_report_keeps_the_default() {
                 let device = new_device();
                 assert!(device.fault_hooks().is_some());
                 assert_eq!(inject(device.fault_hooks(), HookFault::ArmGate), Ok(()));
                 assert_eq!(inject(device.fault_hooks(), HookFault::OpenGate), Ok(()));
-                for fault in [
-                    HookFault::RuntimeError("x".into()),
+                assert_eq!(
+                    inject(device.fault_hooks(), HookFault::RuntimeError("x".into())),
+                    Ok(())
+                );
+                let r = inject(
+                    device.fault_hooks(),
                     HookFault::ValidationReport("x".into()),
-                ] {
-                    let r = inject(device.fault_hooks(), fault);
-                    assert!(
-                        matches!(r, Err(ContractError::UnsupportedExtensionDefault { .. })),
-                        "{r:?}"
-                    );
-                }
+                );
+                assert!(
+                    matches!(r, Err(ContractError::UnsupportedExtensionDefault { .. })),
+                    "{r:?}"
+                );
             }
 
             #[test]
@@ -21735,17 +21802,91 @@ mod precheck_tests {
 
     #[test]
     fn wait_result_does_not_report_a_failure_as_device_lost() {
-        assert!(wait_result(CompletionState::Complete).is_ok());
-        let lost = wait_result(CompletionState::Lost);
+        assert!(wait_result(CompletionState::Complete, None).is_ok());
+        let lost = wait_result(CompletionState::Lost, None);
         assert!(
             matches!(lost, Err(ContractError::BackendFailure { .. })),
             "{lost:?}"
         );
-        let pending = wait_result(CompletionState::Pending);
+        let pending = wait_result(CompletionState::Pending, None);
         assert!(
             matches!(pending, Err(ContractError::BackendFailure { .. })),
             "{pending:?}"
         );
+    }
+
+    #[test]
+    fn an_armed_failure_is_pending_until_its_group_ends_then_fails() {
+        let mut subs = table(&[vec![Running]]);
+        subs.arm_failure("d".into());
+        subs.attach_armed_failure(1);
+        assert_eq!(subs.state_of(1, classify), CompletionState::Pending);
+        assert_eq!(subs.state_ex_of(1, classify), CompletionStateEx::Pending);
+        subs.pending.insert(1, vec![Done]);
+        assert_eq!(subs.state_of(1, classify), CompletionState::Lost);
+        assert_eq!(
+            subs.state_ex_of(1, classify),
+            CompletionStateEx::RuntimeError
+        );
+        subs.reclaim(classify);
+        assert!(subs.failed.contains(&1));
+        assert_eq!(subs.state_of(1, classify), CompletionState::Lost);
+        assert_eq!(
+            subs.state_ex_of(1, classify),
+            CompletionStateEx::RuntimeError
+        );
+        assert_eq!(subs.failure_detail(1), Some("d"));
+    }
+
+    #[test]
+    fn an_armed_failure_wait_carries_its_detail_and_a_plain_one_keeps_the_default() {
+        let armed = wait_result(CompletionState::Lost, Some("d"));
+        assert!(
+            matches!(&armed, Err(ContractError::BackendFailure { op: "wait_blocking", backend: BackendKind::Metal, detail }) if detail == "d"),
+            "{armed:?}"
+        );
+        let plain = wait_result(CompletionState::Lost, None);
+        assert!(
+            matches!(&plain, Err(ContractError::BackendFailure { detail, .. }) if detail == "the submission ended with an error"),
+            "{plain:?}"
+        );
+        let subs = table(&[vec![Failed]]);
+        assert_eq!(subs.failure_detail(1), None);
+    }
+
+    #[test]
+    fn only_the_armed_sequence_fails_among_three() {
+        let mut subs = table(&[vec![Done], vec![Done], vec![Done]]);
+        subs.failure_details.insert(2, "d".into());
+        for _ in 0..2 {
+            assert_eq!(subs.state_of(1, classify), CompletionState::Complete);
+            assert_eq!(subs.state_of(2, classify), CompletionState::Lost);
+            assert_eq!(
+                subs.state_ex_of(2, classify),
+                CompletionStateEx::RuntimeError
+            );
+            assert_eq!(subs.state_of(3, classify), CompletionState::Complete);
+            subs.reclaim(classify);
+        }
+    }
+
+    #[test]
+    fn the_arm_is_taken_once_and_a_second_arm_keeps_the_first_detail() {
+        let mut subs = table(&[vec![Done], vec![Done]]);
+        subs.arm_failure("a".into());
+        subs.arm_failure("b".into());
+        subs.attach_armed_failure(1);
+        subs.attach_armed_failure(2);
+        assert_eq!(subs.failure_detail(1), Some("a"));
+        assert_eq!(subs.state_of(2, classify), CompletionState::Complete);
+    }
+
+    #[test]
+    fn no_time_is_recorded_for_an_armed_failure() {
+        let mut subs = table(&[vec![Done]]);
+        subs.failure_details.insert(1, "d".into());
+        assert!(!subs.complete_wait(1, Some((0.0, 1.0)), true));
+        assert_eq!(subs.timing_of(1, classify), GpuTiming::Unavailable);
     }
 
     #[test]

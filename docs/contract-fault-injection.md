@@ -356,3 +356,12 @@ feature `fault-injection` の下で、3 つの背後実装の module（`backend_
 | 表の行 | 前の値 → 今の値 | 測ったコマンド |
 | ------ | --------------- | -------------- |
 | 「能力の問合せの値の差し替え（TASK-921 の 1/6）」の `override_returns_the_given_query_for_the_target_key` | 11 通りの値 → 12 通りの値（`Unsupported` の理由に `ProvidedBySameGpu` を足した） | `cargo test -p fandhe-silicon-core --features fault-injection --test fault_decorator_capability_override` |
+
+## 今の値の補い（base fc309f1e）
+
+記録時点の表と既存の節は書き換えない。以下は base `fc309f1e` に対するこの変更の後の今の値（TASK-280。所在は [metal-runtime-error](metal-runtime-error.md)）。
+
+| 表の行 | 前の値 → 今の値 | 測ったコマンド |
+| ------ | --------------- | -------------- |
+| 「Metal の `fault_hooks`（TASK-2932）」の節の `FaultHooks` の項 | `simulate_device_lost`・`arm_gate`・`open_gate` を上書きし、`simulate_runtime_error`・`simulate_validation_report` は既定の本体のまま → `simulate_device_lost`・`arm_gate`・`open_gate`・`simulate_runtime_error` を上書きし、`simulate_validation_report` は既定の本体のまま | `grep -n 'fn simulate_runtime_error' crates/contract/src/backend_metal.rs` |
+| 同じ節の device に触る試験の項（`device_tests::lost` と `fault_hooks_are_present_and_the_loss_moves_the_generation_once`） | `arm_gate`・`open_gate` が `Ok(())`、`simulate_runtime_error`・`simulate_validation_report` が既定の本体を返すこと → `arm_gate`・`open_gate`・`simulate_runtime_error` が `Ok(())`、`simulate_validation_report` が既定の本体を返すこと | `grep -n 'HookFault::' crates/contract/tests/backend_metal_fault.rs`、`grep -n 'fn the_hooks_are_present_and_only_the_validation_report_keeps_the_default' -A12 crates/contract/src/backend_metal.rs` |
