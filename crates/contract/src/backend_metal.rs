@@ -3007,6 +3007,25 @@ fn check_color_and_depth_targets(
     Err(ContractError::InvalidArgument(format!("{op}: {cause}")))
 }
 
+/// 未投入のまま表に置く描画の記録先の上限。キューの未完了の command buffer の枠を使い切る前に拒むための値。
+#[cfg(feature = "graphics")]
+#[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
+const MAX_OPEN_RENDER_RECORDINGS: usize = 32;
+
+/// 表に置いた記録先の数が上限に達していれば、下位の API を呼ばずに `BackendFailure` で拒む。
+#[cfg(feature = "graphics")]
+#[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
+fn check_render_recording_capacity(op: &'static str, open: usize) -> Result<(), ContractError> {
+    if open >= MAX_OPEN_RENDER_RECORDINGS {
+        return Err(ContractError::BackendFailure {
+            op,
+            backend: BackendKind::Metal,
+            detail: format!("too many open render recordings (limit {MAX_OPEN_RENDER_RECORDINGS})"),
+        });
+    }
+    Ok(())
+}
+
 /// `create_render_encoder` が使う消去の色。
 #[cfg(feature = "graphics")]
 #[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
@@ -3534,6 +3553,19 @@ mod offscreen_target_tests {
         assert_eq!(check_color_target("op", &facts(1, 2, 2, None)), Ok(()));
         let m = message(check_color_target("op", &facts(1, 2, 2, Some(depth_cfg()))));
         assert!(m.contains("op"));
+    }
+
+    #[test]
+    fn render_recording_capacity_rejects_at_the_limit() {
+        let below = MAX_OPEN_RENDER_RECORDINGS - 1;
+        assert_eq!(check_render_recording_capacity("op", below), Ok(()));
+        match check_render_recording_capacity("op", MAX_OPEN_RENDER_RECORDINGS) {
+            Err(ContractError::BackendFailure { op, detail, .. }) => {
+                assert_eq!(op, "op");
+                assert!(detail.contains("too many open render recordings"));
+            }
+            other => panic!("expected BackendFailure, got {other:?}"),
+        }
     }
 
     #[test]
@@ -5130,7 +5162,8 @@ mod imp {
     };
     #[cfg(feature = "graphics")]
     use super::{
-        DEFAULT_CLEAR_COLOR, TargetFacts, TargetRole, TargetTable, check_color_target,
+        DEFAULT_CLEAR_COLOR, MAX_OPEN_RENDER_RECORDINGS, TargetFacts, TargetRole, TargetTable,
+        check_color_target, check_render_recording_capacity,
         checked_target::{CheckedTarget, TargetFormat},
         clear_color_f64, create_pair_or_release, create_target, offscreen_target_request,
         resolve_render_target,
@@ -8234,6 +8267,9 @@ mod imp {
             generation: u64,
             color: Retained<ProtocolObject<dyn MTLTexture>>,
         ) -> Result<RenderEncoder, ContractError> {
+            // 枠を使い切る前に拒み、commandBuffer() が待ち続けないようにする。
+            let open = self.lock_render_encoders().map.len();
+            check_render_recording_capacity(op, open)?;
             let descriptor = MTLRenderPassDescriptor::new();
             let attachment = color_attachment_zero(&descriptor);
             attachment.setTexture(Some(&color));
