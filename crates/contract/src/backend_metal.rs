@@ -7359,6 +7359,8 @@ mod imp {
             if self.loss_seen.load(Ordering::Acquire) {
                 drop(subs);
                 drop(buffers);
+                // 通知先が問合せの組の操作や poll を呼んでも錠を取り直せるよう、ここで放す。
+                drop(sets);
                 self.check_not_lost()?;
                 return Err(ContractError::BackendFailure {
                     op: "submit",
