@@ -30,8 +30,8 @@ use fandhe_silicon_core::sampler::{
 };
 use fandhe_silicon_core::texture::TextureOps;
 
-/// 上限の試験が確保してよい sampler の数の予算。device の上限がこれより大きいときは試験を見送り、等しいときは次の 1 回で拒否を確かめる。
-const SAMPLER_BUDGET: u32 = 65_536;
+/// 上限の試験が作成を繰り返す回数の打ち切り。この回数の中で `CapacityExceeded` が出なければ試験は失敗する。
+const SAMPLER_LOOP_LIMIT: u32 = 1_000_000;
 
 /// 指定のプロファイルで device を作る。`Box<dyn Device>` は `Debug` を持たないので `match` で取り出す。
 fn new_device(profile: Profile) -> Box<dyn Device> {
@@ -222,8 +222,8 @@ fn rejected_descriptors_return_their_errors_without_skipping_an_identifier() {
 }
 
 /// 作れた数がちょうど上限で、上限の後は同じ `CapacityExceeded` を返し続ける。
-/// 上限が `SAMPLER_BUDGET` と等しい device では、予算の数だけ作った次の 1 回で拒否を確かめ、
-/// 上限が `SAMPLER_BUDGET` を超える device では、確保しきらずに見送る。
+/// 作成を最大 `SAMPLER_LOOP_LIMIT` 回繰り返し、拒否が出た回の番号（0 始まり）が `capacity` と等しいことを確かめる。
+/// 打ち切りの回数の中で拒否が出なければ失敗する。
 #[test]
 #[ignore = "requires a Vulkan device"]
 fn creation_stops_at_exactly_the_sampler_allocation_limit() {
@@ -232,7 +232,7 @@ fn creation_stops_at_exactly_the_sampler_allocation_limit() {
     let desc = SamplerDescriptor::default();
     let mut handles = Vec::new();
     let mut stopped = None;
-    for _ in 0..SAMPLER_BUDGET {
+    for attempt in 0..SAMPLER_LOOP_LIMIT {
         match ops.create_sampler(&desc) {
             Ok(h) => handles.push(h),
             Err(ContractError::CapacityExceeded {
@@ -242,36 +242,17 @@ fn creation_stops_at_exactly_the_sampler_allocation_limit() {
             }) => {
                 assert_eq!(op, "create_sampler");
                 assert_eq!(backend, BackendKind::Vulkan);
-                stopped = Some(capacity);
+                stopped = Some((attempt, capacity));
                 break;
             }
             Err(e) => panic!("unexpected error: {e:?}"),
         }
     }
-    if stopped.is_none() {
-        // 予算ちょうどの数だけ作れた。上限が予算と等しければ次の 1 回が拒まれるので、その 1 回で確かめる。
-        match ops.create_sampler(&desc) {
-            Err(ContractError::CapacityExceeded {
-                op,
-                backend,
-                capacity,
-            }) => {
-                assert_eq!(op, "create_sampler");
-                assert_eq!(backend, BackendKind::Vulkan);
-                stopped = Some(capacity);
-            }
-            Ok(h) => handles.push(h),
-            Err(e) => panic!("unexpected error: {e:?}"),
-        }
-    }
-    let Some(capacity) = stopped else {
-        // 上限が予算より大きい device では境界を確かめられないので見送る（失敗にしない）。
-        eprintln!(
-            "skipped: the sampler allocation limit exceeds the test budget ({SAMPLER_BUDGET})"
-        );
-        return;
+    let Some((attempt, capacity)) = stopped else {
+        panic!("no CapacityExceeded within {SAMPLER_LOOP_LIMIT} creations");
     };
     assert!(capacity >= 1);
+    assert_eq!(attempt, capacity);
     assert_eq!(handles.len(), capacity as usize);
     match ops.create_sampler(&desc) {
         Err(ContractError::CapacityExceeded { capacity: c, .. }) => assert_eq!(c, capacity),
