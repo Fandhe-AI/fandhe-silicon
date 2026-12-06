@@ -104,7 +104,6 @@ fn submit_empty(device: &dyn Device) -> SubmitToken {
     }
 }
 
-// ERR-12, ERR-20, ERR-22, ERR-25
 /// 完了不明の筋書きの `wait_blocking(token, Some(100ms))` は内側を呼ばずに `Timeout` を返す。差し込みの無い筋書きの同じ呼び出しは、
 /// 完了している投入に `Ok(())`。同じ device の能力不足の模擬・初期化の失敗・実行時エラー・ロストの値とは、値も種類も互いに異なる。
 /// ロストの後の `poll`・`poll_ex` は `Lost`。
@@ -224,7 +223,6 @@ fn a_completion_unknown_wait_is_distinct_from_the_other_failures_over_the_metal_
     });
 }
 
-// ERR-26
 /// 門で止めた投入に完了不明の筋書きを被せると、投入の直後も 100 ミリ秒以上たった後も `poll_ex` は `Unknown`。
 /// 差し込みの無い筋書きの `poll_ex` は、投入の直後は `Pending`、100 ミリ秒以上たった後は `Pending` か `Complete` で、門を開けて完了を待つと `Complete`。
 /// 完了不明の筋書きは、内側が完了した後も `Unknown` を返す。
