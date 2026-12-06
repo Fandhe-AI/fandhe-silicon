@@ -19549,3 +19549,176 @@ mod recovery_device_tests {
         });
     }
 }
+
+/// CUDA の device に触る、模擬のロストの後の無効化と作り直した device の試験（TASK-294）。
+/// device の無い環境では流さない。
+#[cfg(all(test, feature = "native-blocking-wait", feature = "fault-injection"))]
+mod recovery_after_loss_device_tests {
+    use super::*;
+    use fandhe_silicon_core::fault::{HookFault, inject};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    /// 各試験の上限。
+    const LIMIT: Duration = Duration::from_secs(30);
+
+    /// 確保の長さ。
+    const LEN: u64 = 64;
+
+    /// ロストの通知が受けた値。
+    #[derive(Debug, Clone, PartialEq)]
+    enum Event {
+        Lost(DeviceLostReason),
+    }
+
+    /// 受けた値を呼ばれた順に溜める入れ物。
+    type Log = Arc<Mutex<Vec<Event>>>;
+
+    /// `body` を別のスレッドで流し、`LIMIT` を過ぎたら失敗とする。`body` の panic はそのまま送り直す。
+    fn within(body: impl FnOnce() + Send + 'static) {
+        let (sender, receiver) = mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            body();
+            let _ = sender.send(());
+        });
+        match receiver.recv_timeout(LIMIT) {
+            Ok(()) => {
+                let _ = handle.join();
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                if let Err(payload) = handle.join() {
+                    std::panic::resume_unwind(payload);
+                }
+                panic!("the test body ended without reporting");
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                panic!("the test body did not end within {LIMIT:?}")
+            }
+        }
+    }
+
+    fn request() -> DeviceRequest {
+        DeviceRequest {
+            backend: BACKEND,
+            profile: Profile::ComputeOnly,
+            ownership: DeviceOwnership::ProductIndependent,
+        }
+    }
+
+    fn device() -> CudaDevice {
+        open_device(request()).expect("CUDA device")
+    }
+
+    fn usage() -> BufferUsage {
+        BufferUsage::STORAGE | BufferUsage::UPLOAD | BufferUsage::DOWNLOAD
+    }
+
+    fn lose(d: &dyn Device, reason: DeviceLostReason) {
+        inject(d.fault_hooks(), HookFault::DeviceLost(reason)).expect("loss");
+    }
+
+    /// ロストの通知に、受けた理由を `log` へ足す関数を登録する。
+    fn register(d: &CudaDevice, log: &Log) {
+        let sink = Arc::clone(log);
+        d.set_lost_callback(Box::new(move |r| sink.lock().unwrap().push(Event::Lost(r))));
+    }
+
+    fn pattern() -> Vec<u8> {
+        (0..LEN)
+            .map(|i| (i as u8).wrapping_mul(5).wrapping_add(1))
+            .collect()
+    }
+
+    /// 確保・upload・download の往復が同じバイトを返し、`free` で後始末できる。
+    fn round_trip(d: &CudaDevice) {
+        let buffer = d.allocate(LEN, usage()).expect("buffer");
+        d.upload(&buffer, 0, &pattern()).expect("upload");
+        assert_eq!(d.download_blocking(&buffer, 0, LEN), Ok(pattern()));
+        d.free(buffer);
+    }
+
+    // ERR-41
+    /// ロストの後も確保済みのバッファの `free` は通り、投入に使っていないバッファは再利用の一覧へ入る。
+    /// 古い device の確保と投入は `DeviceLost` を返し、作り直した device は世代が大きく往復が通る。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn a_lost_device_invalidates_its_buffers_and_a_new_context_has_a_higher_generation() {
+        within(|| {
+            let old = device();
+            let buffer = old.allocate(LEN, usage()).expect("buffer");
+            lose(&old, DeviceLostReason::Unknown);
+            let generation = old.generation();
+
+            let pool_before = old.test_pool_len();
+            old.free(buffer);
+            assert_eq!(old.test_pool_len(), pool_before + 1);
+            assert_eq!(old.pending_release_count(), Some(0));
+
+            let lost = Err(ContractError::DeviceLost { generation });
+            assert_eq!(old.allocate(LEN, usage()).map(|_| ()), lost);
+            assert_eq!(old.submit(old.create_encoder(), &[]).map(|_| ()), lost);
+
+            let fresh = open_device(request()).expect("CUDA device");
+            assert!(fresh.generation() > old.generation());
+            round_trip(&fresh);
+
+            assert_eq!(old.allocate(LEN, usage()).map(|_| ()), lost);
+        });
+    }
+
+    // ERR-41
+    /// 古い device への 2 度目のロストの差し込みは、作り直した device の世代・往復・通知に響かない。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn a_second_loss_of_the_old_device_does_not_affect_the_new_device() {
+        within(|| {
+            let old = device();
+            let old_log = Log::default();
+            register(&old, &old_log);
+            lose(&old, DeviceLostReason::Unknown);
+            assert_eq!(
+                *old_log.lock().unwrap(),
+                vec![Event::Lost(DeviceLostReason::Unknown)]
+            );
+
+            let fresh = open_device(request()).expect("CUDA device");
+            let fresh_log = Log::default();
+            register(&fresh, &fresh_log);
+            let fresh_generation = fresh.generation();
+            round_trip(&fresh);
+
+            lose(&old, DeviceLostReason::Unknown);
+            assert_eq!(fresh.generation(), fresh_generation);
+            round_trip(&fresh);
+            assert_eq!(old_log.lock().unwrap().len(), 1);
+            assert!(fresh_log.lock().unwrap().is_empty());
+        });
+    }
+
+    // ERR-41
+    /// 古い device のバッファのハンドルは、作り直した device の `upload` に `DeviceMismatch` で拒まれ、
+    /// 作り直した device の再利用の一覧の件数と `pending_release_count` を変えない。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn buffers_of_the_old_device_are_rejected_by_the_new_device() {
+        within(|| {
+            let old = device();
+            let old_handle = old.allocate(LEN, usage()).expect("buffer");
+            lose(&old, DeviceLostReason::Unknown);
+
+            let fresh = open_device(request()).expect("CUDA device");
+            assert_ne!(fresh.id, old.id);
+            let before = (fresh.test_pool_len(), fresh.pending_release_count());
+            assert_eq!(
+                fresh.upload(&old_handle, 0, &[1]),
+                Err(ContractError::DeviceMismatch)
+            );
+            assert_eq!(
+                (fresh.test_pool_len(), fresh.pending_release_count()),
+                before
+            );
+
+            old.free(old_handle);
+        });
+    }
+}
