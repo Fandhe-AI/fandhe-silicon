@@ -1697,6 +1697,8 @@ impl<G, C> Submissions<G, C> {
     #[cfg(any(test, feature = "native-blocking-wait"))]
     fn complete_wait(&mut self, sequence: u64, span: Option<(f64, f64)>, record: bool) -> bool {
         match (record, span) {
+            // 説明つきの投入は、実際の Error で終わった投入と同じく時刻を残さない（未回収でも回収の後でも）。
+            _ if self.failure_detail(sequence).is_some() => false,
             (true, Some((start, end))) => {
                 self.record_timing(sequence, start, end);
                 true
@@ -1719,7 +1721,8 @@ impl<G, C> Submissions<G, C> {
             };
         }
         if let Some(group) = self.pending.get(&sequence) {
-            return match classify(group) {
+            let armed = self.armed.contains_key(&sequence);
+            return match forced(classify(group), armed) {
                 GroupState::Pending => GpuTiming::Pending,
                 GroupState::Completed => GpuTiming::Reclaimed,
                 GroupState::Failed => GpuTiming::Unavailable,
@@ -22832,6 +22835,22 @@ mod precheck_tests {
         subs.attach_armed_failure(2);
         assert_eq!(subs.failure_detail(1), Some("a"));
         assert_eq!(subs.state_of(2, classify), CompletionState::Complete);
+    }
+
+    #[test]
+    fn no_time_is_recorded_for_an_armed_failure() {
+        let mut subs = table(&[vec![Done]]);
+        subs.armed.insert(1, "d".into());
+        // 未回収の間。
+        assert!(!subs.complete_wait(1, Some((0.0, 1.0)), true));
+        assert!(subs.timings.is_empty());
+        assert_eq!(subs.timing_of(1, classify), GpuTiming::Unavailable);
+        // 回収で仕込みの表から外れた後も同じ。
+        subs.reclaim(classify);
+        assert!(subs.armed.is_empty());
+        assert!(!subs.complete_wait(1, Some((0.0, 1.0)), true));
+        assert!(subs.timings.is_empty());
+        assert_eq!(subs.timing_of(1, classify), GpuTiming::Unavailable);
     }
 
     #[test]
