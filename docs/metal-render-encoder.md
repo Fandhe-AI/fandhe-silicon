@@ -92,30 +92,10 @@ cargo test -p fandhe-silicon-contract --no-default-features --features backend-m
 
 ## `create_render_encoder_with_depth`
 
-色と深度の描画先と消去の色 `clear_color` から、深度の添え物と depth-stencil 状態を設定した記録先を作る。記録先の表と `Drop` は `create_render_encoder` と共有する。
+色と深度の描画先と消去の色 `clear_color` を受けて記録先を作る。記録先の表と `Drop` は `create_render_encoder` と共有する。この節は、公開の試験が確かめている範囲だけを書く。
 
-### 照らす順と返す値
+### 確かめている範囲
 
-| 順 | 場合 | 返す記録先 |
-| -- | ---- | ---------- |
-| 1 | 自 device がロスト | `DeviceLost { generation }` を持つ記録先 |
-| 2 | 色・深度どちらかの handle の device の識別子が違う | `DeviceMismatch` を持つ記録先（表は引かない） |
-| 3 | 色・深度（この順）が自 device の表に無い | `InvalidArgument`（文に操作の名前と `color` か `depth`）を持つ記録先 |
-| 4 | `check_color_and_depth_targets` に当たる | `InvalidArgument` を持つ記録先 |
-| 5 | 深度の比較関数を写せない | `Unsupported` を持つ記録先（Metal の資源を作る前） |
-| 6 | `newDepthStencilStateWithDescriptor`・`commandBuffer`・`renderCommandEncoderWithDescriptor` が `None`、識別子が尽きた | `BackendFailure`（`op` は失敗した呼び出しの名前）を持つ記録先 |
-| 7 | 成功 | 拒否の値を持たない記録先 |
-
-- 1〜6 は記録先の識別子が 0 で、記録先の表に項目を足さず、描画先の表も変えない。handle の欄は信じず、表から引いた値だけを使う。
-- 比較関数は `Less`・`LessEqual`・`Always` を Metal の同名の値に写す（`metal_compare_function`）。
-
-### 描画パスの設定
-
-- 色の添え物 0 の消去の色は引数 `clear_color`（各成分 `f64::from`。値の検査はしない）。
-- 深度の添え物は、テクスチャ・読み込み `Clear`・保存 `Store`・消去の値 `DepthConfig::clear_value`（`f64::from`）。
-- depth-stencil 状態は、比較関数と `write_enabled` を設定して作る。順は、状態、command buffer、render encoder、`setDepthStencilState`。状態は記録先の項目が保つ。
-- `unsafe` は増えない（`color_attachment_zero` の 1 ブロックのまま）。
-
-### 確かめ方
-
-`backend_metal_no_recording` は、`setDepthStencilState` が `new_render_recording` の 1 行だけにあることを固定する。`backend_metal_unsafe_count` は `unsafe` の数が変わらないことを確かめる。
+- `backend_metal_no_recording` は、`setDepthStencilState` が `new_render_recording` の 1 行だけにあることを固定する（字句の検査）。
+- `backend_metal_unsafe_count` は、`unsafe` の数が変わらないことを確かめる。
+- この操作を device で直接流す試験は、まだ無い。拒否の順と描画パスの設定の振る舞いは、その試験が入るまで本書に書かない。
