@@ -2774,10 +2774,11 @@ fn classify_reflected_buffer(
     })
 }
 
-/// 宣言の slot がすべて `layout.slots` にあることを確かめる。device に触らない。
+/// 宣言の slot の集合と `layout.slots` の集合が一致することを確かめる。device に触らない。
 ///
-/// 呼び出し側が先に `check_unique_slots` と件数の照らし（C1）を通す前提で、
-/// 件数が同じなら集合が一致する。照らした宣言と別の slot の layout が登録されるのを防ぐ。
+/// 宣言の slot がすべて `layout.slots` にあり、`layout.slots` の slot がすべて宣言にあることを見る。
+/// 呼び出し側が先に `check_unique_slots` と件数の照らし（C1）を通す前提で、宣言の slot の重複も
+/// ここで拒まれる。照らした宣言と別の slot の layout が登録されるのを、コンパイルの前に防ぐ。
 /// 違反は先頭が `C2:` の `InvalidArgument`。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn check_layout_matches_declared(
@@ -2789,6 +2790,13 @@ fn check_layout_matches_declared(
             return Err(ContractError::InvalidArgument(format!(
                 "C2: slot {}: declared slot is not in the binding layout",
                 spec.slot
+            )));
+        }
+    }
+    for &slot in &layout.slots {
+        if !declared.iter().any(|spec| spec.slot == slot) {
+            return Err(ContractError::InvalidArgument(format!(
+                "C2: slot {slot}: binding layout slot is not declared"
             )));
         }
     }
@@ -26364,6 +26372,15 @@ mod reflected_operand_check_tests {
         assert!(is_c2(check_layout_matches_declared(
             &d,
             &BindingLayout::new(vec![1])
+        )));
+    }
+
+    #[test]
+    fn duplicate_declared_slots_are_rejected_before_compile() {
+        let d = [spec(0, DType::F32, &[1]), spec(0, DType::F32, &[1])];
+        assert!(is_c2(check_layout_matches_declared(
+            &d,
+            &BindingLayout::new(vec![0, 1])
         )));
     }
 
