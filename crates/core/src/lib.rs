@@ -24,6 +24,7 @@
 //! 値を指す鍵の型と、上限の値の鍵の定数と一覧（`value_key` モジュール）も feature の条件なしで公開される。
 //! テクスチャの次元・大きさ・用途・記述子の型と、テクスチャを指す handle とその問い合わせ（`texture` モジュール）も feature の条件なしで公開される。テクスチャの作成の記述子を照らす純粋関数、操作の時点の用途と view の形式を照らす純粋関数、storage texture の束縛のアクセスの値の型、その束縛の用途とシェーダーの宣言との照合の純粋関数も同じモジュールにある。テクスチャを作る操作の集まりの trait（`TextureOps`）も同じモジュールにある。テクスチャをコピーの転送元・転送先として指す指定の値の型も同じモジュールにある。テクスチャの view の型と、view の元のテクスチャを返す問い合わせも同じモジュールにある。テクスチャと view を破棄する操作も `TextureOps` にある。サンプラーを作る操作も `TextureOps` にある。
 //! サンプラーの記述子の欄の値の型（`sampler` モジュール）も feature の条件なしで公開される。サンプラーの記述子と、サンプラーを指す handle も同じモジュールにある。サンプラーの比較関数の値の型も同じモジュールにある。
+//! 問合せの組の型・操作の集まりの trait・解決先の完了を確かめた状態の台帳（`query_set` モジュール）も feature の条件なしで公開される。
 //! SPIR-V のバイト列から語の列を作る型と関数（`spirv` モジュール）と、`const` の文脈で語の列を作るマクロ `spirv_words_const!`（crate の根）も feature の条件なしで公開される。
 //! 検証レイヤーの不正を利用側へ届ける受け口（`validation` モジュール）と、失敗の種類を返す入口（`error` モジュールの `FailureClass`）も同じく条件なしで公開される。
 //!
@@ -58,6 +59,7 @@ pub mod hash;
 pub mod interop;
 pub mod limit_key;
 pub mod memory;
+pub mod query_set;
 pub mod render_target;
 pub mod sampler;
 pub mod spirv;

@@ -9,6 +9,10 @@
 //! `Device::textures()` も要求のプロファイルで答えが変わる。`CpuOnly` は `None`、`ComputeOnly`・`Graphics` は `Some` を返す
 //! （所有形態によらない。TASK-150 のポインタ）。
 //!
+//! `Device::query_sets()` はどのプロファイルでも `Some` を返す。作れるのは `Timestamp` の組だけで、周期は固定の `1.0`。
+//! 解決を含む投入は、`poll`・`wait_blocking` が完了を返すまで解決先を確かめていない状態にし、その間の投入の使用と
+//! ホストの読み書きは `InvalidArgument` で拒む（TASK-609 のポインタ）。
+//!
 //! feature `graphics` のビルドでは `Device::graphics()` も要求のプロファイルで答えが変わる。`CpuOnly`・`ComputeOnly` は `None`、
 //! `Graphics` は `Some` を返す（所有形態によらない。TASK-837 のポインタ）。描画の口は描画先の handle とパイプラインの
 //! device の識別子を `render_target::check_render_target_device` などで照らす（TASK-375・TEX-12 のポインタ）。
@@ -35,7 +39,8 @@ use crate::error::{CompletionState, ContractError, UnsupportedReason};
 use crate::execution::{
     __BackendSharedEncoderCloser, __backend_next_encoder_id, Binding, BindingLayout,
     CommandEncoder, CommandQueue, ComputeOps, ConstantBinding, ImportedSemaphoreHandle,
-    PipelineHandle, PipelineInput, SubmitToken, ThreadgroupMemory,
+    PipelineHandle, PipelineInput, QUERY_SIZE, SubmitToken, ThreadgroupMemory,
+    validate_query_resolve, validate_query_set_count,
 };
 #[cfg(feature = "graphics")]
 use crate::graphics::{
@@ -43,7 +48,11 @@ use crate::graphics::{
     Viewport, check_debug_label,
 };
 use crate::memory::{
-    BufferHandle, BufferUsage, MemoryOps, validate_allocation_size, validate_buffer_range,
+    BufferHandle, BufferUsage, MemoryOps, UsageRole, validate_allocation_size,
+    validate_buffer_range, validate_usage_for_role,
+};
+use crate::query_set::{
+    QuerySetDescriptor, QuerySetHandle, QuerySetOps, QueryType, RecordedUse, ResolveLedger,
 };
 #[cfg(feature = "graphics")]
 use crate::render_target::{RenderTargetHandle, check_render_target_device};
@@ -114,24 +123,30 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 struct Buffers {
     next_id: u64,
     map: HashMap<u64, Vec<u8>>,
+    /// 確保のときに記録した用途。
+    usages: HashMap<u64, BufferUsage>,
 }
 
 /// ホストのメモリで動く `MemoryOps`。`StubDevice` が持つ。
 struct StubMemory {
     backend: BackendKind,
     id: u64,
-    buffers: Mutex<Buffers>,
+    buffers: Arc<Mutex<Buffers>>,
+    /// 解決先の台帳。錠は `buffers` の後に取る。
+    ledger: Arc<Mutex<ResolveLedger>>,
 }
 
 impl StubMemory {
-    fn new(backend: BackendKind, id: u64) -> Self {
+    fn new(backend: BackendKind, id: u64, ledger: Arc<Mutex<ResolveLedger>>) -> Self {
         Self {
             backend,
             id,
-            buffers: Mutex::new(Buffers {
+            buffers: Arc::new(Mutex::new(Buffers {
                 next_id: 1,
                 map: HashMap::new(),
-            }),
+                usages: HashMap::new(),
+            })),
+            ledger,
         }
     }
 
@@ -171,6 +186,7 @@ impl StubMemory {
     ) -> Result<Vec<u8>, ContractError> {
         let mut guard = lock(&self.buffers);
         let data = self.check(&mut guard.map, src)?;
+        lock(&self.ledger).check_host_access(src.__backend_id())?;
         let alloc_len = u64::try_from(data.len()).unwrap_or(u64::MAX);
         validate_buffer_range(offset, len, alloc_len)?;
         let alloc_failed = || ContractError::AllocationFailed {
@@ -233,6 +249,7 @@ impl MemoryOps for StubMemory {
         let id = guard.next_id;
         guard.next_id = id.checked_add(1).ok_or_else(failed)?;
         guard.map.insert(id, data);
+        guard.usages.insert(id, usage);
         Ok(BufferHandle::__backend_new(
             self.id, id, self.id, byte_len, usage,
         ))
@@ -246,6 +263,7 @@ impl MemoryOps for StubMemory {
     ) -> Result<(), ContractError> {
         let mut guard = lock(&self.buffers);
         let data = self.check(&mut guard.map, dst)?;
+        lock(&self.ledger).check_host_access(dst.__backend_id())?;
         let len = u64::try_from(bytes.len())
             .map_err(|_| ContractError::InvalidArgument("upload length overflows".to_string()))?;
         let alloc_len = u64::try_from(data.len()).unwrap_or(u64::MAX);
@@ -299,6 +317,8 @@ impl MemoryOps for StubMemory {
         let mut guard = lock(&self.buffers);
         if self.check(&mut guard.map, &buffer).is_ok() {
             guard.map.remove(&buffer.__backend_id());
+            guard.usages.remove(&buffer.__backend_id());
+            lock(&self.ledger).release(buffer.__backend_id());
         }
     }
 }
@@ -306,6 +326,15 @@ impl MemoryOps for StubMemory {
 /// 開いている記録先の集合。破棄時の hook を兼ねる。
 struct OpenEncoders {
     ids: Mutex<HashSet<u64>>,
+    /// 記録先ごとの問合せの組の記録。
+    records: Mutex<HashMap<u64, Vec<StubQueryRecord>>>,
+}
+
+/// 記録先に積んだ問合せの組の記録。
+#[derive(Clone, Copy)]
+enum StubQueryRecord {
+    Timestamp,
+    Resolve { destination: u64 },
 }
 
 impl OpenEncoders {
@@ -330,6 +359,7 @@ impl OpenEncoders {
 impl __BackendSharedEncoderCloser for OpenEncoders {
     fn close(&self, id: u64) {
         lock(&self.ids).remove(&id);
+        lock(&self.records).remove(&id);
     }
 }
 
@@ -362,17 +392,50 @@ struct StubQueue {
     id: u64,
     open: Arc<OpenEncoders>,
     next_sequence: Arc<AtomicU64>,
+    ledger: Arc<Mutex<ResolveLedger>>,
 }
 
 impl StubQueue {
-    fn new(backend: BackendKind, id: u64) -> Self {
+    fn new(backend: BackendKind, id: u64, ledger: Arc<Mutex<ResolveLedger>>) -> Self {
         Self {
             backend,
             id,
             open: Arc::new(OpenEncoders {
                 ids: Mutex::new(HashSet::new()),
+                records: Mutex::new(HashMap::new()),
             }),
             next_sequence: Arc::new(AtomicU64::new(1)),
+            ledger,
+        }
+    }
+
+    /// 渡した記録先の問合せの組の記録を取り出し、台帳に照らす。拒むときは記録を捨てる。
+    /// 通ったときは、投入の印を得てから登録する解決先の識別子の列を返す。
+    fn check_query_records(&self, ids: &[u64]) -> Result<Vec<u64>, ContractError> {
+        let mut uses = Vec::new();
+        {
+            let mut records = lock(&self.open.records);
+            for id in ids {
+                for r in records.remove(id).unwrap_or_default() {
+                    if let StubQueryRecord::Resolve { destination } = r {
+                        uses.push(destination);
+                    }
+                }
+            }
+        }
+        let recorded: Vec<RecordedUse<'_>> = uses
+            .iter()
+            .map(|d| RecordedUse::Resolve { destination: *d })
+            .collect();
+        lock(&self.ledger).check_submission(&recorded)?;
+        Ok(uses)
+    }
+
+    /// 投入の印を得た後、解決先を台帳へ登録する。
+    fn register_resolves(&self, destinations: &[u64], token: &SubmitToken) {
+        let mut ledger = lock(&self.ledger);
+        for d in destinations {
+            ledger.register_resolve(*d, token.sequence);
         }
     }
 
@@ -425,9 +488,13 @@ impl CommandQueue for StubQueue {
                 backend: self.backend,
             });
         }
-        self.open.claim(&[commands.__backend_id()])?;
+        let id = commands.__backend_id();
+        self.open.claim(&[id])?;
+        let destinations = self.check_query_records(&[id])?;
         commands.__backend_disarm_closer();
-        self.issue()
+        let token = self.issue()?;
+        self.register_resolves(&destinations, &token);
+        Ok(token)
     }
 
     fn submit_many(
@@ -452,10 +519,13 @@ impl CommandQueue for StubQueue {
         }
         let ids: Vec<u64> = commands.iter().map(|c| c.__backend_id()).collect();
         self.open.claim(&ids)?;
+        let destinations = self.check_query_records(&ids)?;
         for c in &mut commands {
             c.__backend_disarm_closer();
         }
-        self.issue()
+        let token = self.issue()?;
+        self.register_resolves(&destinations, &token);
+        Ok(token)
     }
 
     fn poll(&self, token: SubmitToken) -> CompletionState {
@@ -466,6 +536,7 @@ impl CommandQueue for StubQueue {
         {
             return CompletionState::Lost;
         }
+        lock(&self.ledger).observe_poll(token.sequence, CompletionState::Complete);
         CompletionState::Complete
     }
 
@@ -491,6 +562,7 @@ impl CommandQueue for StubQueue {
         // Lost になる印は、ここで種類別のエラー（DeviceMismatch / DeviceLost / InvalidArgument）になる。
         self.check_token(&token)?;
         debug_assert_eq!(self.poll(token), CompletionState::Complete);
+        lock(&self.ledger).observe_completion_result(token.sequence, &Ok(()));
         Ok(())
     }
 
@@ -689,6 +761,196 @@ impl TextureOps for StubTextures {
     }
 }
 
+/// 問合せの組の `QuerySetOps`。`StubDevice` が持つ。
+///
+/// 作れるのは `Timestamp` だけで、ほかの種類は `Unsupported`。識別子は 1 から払い出し、再利用しない
+/// （尽きたら `AllocationFailed`）。handle の世代と device の識別子は device の `generation()` と同じ値。
+/// `timestamp_period` は固定の `1.0`。書き込みと解決は記録先に記録を積み、投入の時点で台帳に照らす（TASK-609 のポインタ）。
+struct StubQuerySets {
+    backend: BackendKind,
+    id: u64,
+    next_set: AtomicU64,
+    /// 作って破棄していない組の種類と個数。
+    live: Mutex<HashMap<u64, (QueryType, u32)>>,
+    open: Arc<OpenEncoders>,
+    buffers: Arc<Mutex<Buffers>>,
+    ledger: Arc<Mutex<ResolveLedger>>,
+}
+
+impl StubQuerySets {
+    fn new(
+        backend: BackendKind,
+        id: u64,
+        open: Arc<OpenEncoders>,
+        buffers: Arc<Mutex<Buffers>>,
+        ledger: Arc<Mutex<ResolveLedger>>,
+    ) -> Self {
+        Self {
+            backend,
+            id,
+            next_set: AtomicU64::new(1),
+            live: Mutex::new(HashMap::new()),
+            open,
+            buffers,
+            ledger,
+        }
+    }
+
+    fn invalid(msg: &str) -> ContractError {
+        ContractError::InvalidArgument(msg.to_string())
+    }
+
+    /// 記録先がこの queue で開いているか照らす。
+    fn check_encoder(&self, encoder: &CommandEncoder) -> Result<(), ContractError> {
+        if lock(&self.open.ids).contains(&encoder.__backend_id()) {
+            Ok(())
+        } else {
+            Err(Self::invalid("command encoder is not open on this queue"))
+        }
+    }
+
+    /// 組の handle を照らす。別の device は `DeviceMismatch`、世代・表・種類・個数の違いは `InvalidArgument`。
+    fn check_set(&self, set: &QuerySetHandle) -> Result<(), ContractError> {
+        if set.__backend_device_id() != self.id {
+            return Err(ContractError::DeviceMismatch);
+        }
+        if set.__backend_generation() != self.id {
+            return Err(Self::invalid("query set handle generation does not match"));
+        }
+        match lock(&self.live).get(&set.__backend_id()) {
+            Some(&(ty, count)) if ty == set.ty() && count == set.count() => Ok(()),
+            _ => Err(Self::invalid("query set handle is not live")),
+        }
+    }
+
+    fn push_record(&self, encoder: &mut CommandEncoder, record: StubQueryRecord) {
+        lock(&self.open.records)
+            .entry(encoder.__backend_id())
+            .or_default()
+            .push(record);
+        encoder.__backend_record();
+    }
+}
+
+impl QuerySetOps for StubQuerySets {
+    fn create_query_set(
+        &self,
+        desc: &QuerySetDescriptor<'_>,
+    ) -> Result<QuerySetHandle, ContractError> {
+        validate_query_set_count(desc.count)?;
+        if desc.ty != QueryType::Timestamp {
+            return Err(ContractError::Unsupported {
+                op: "create_query_set",
+                backend: self.backend,
+            });
+        }
+        let mut current = self.next_set.load(Ordering::Relaxed);
+        loop {
+            let Some(next) = current.checked_add(1) else {
+                return Err(ContractError::AllocationFailed {
+                    requested_bytes: u64::from(desc.count).saturating_mul(QUERY_SIZE),
+                });
+            };
+            match self.next_set.compare_exchange_weak(
+                current,
+                next,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => {
+                    lock(&self.live).insert(current, (desc.ty, desc.count));
+                    return Ok(QuerySetHandle::__backend_new(
+                        self.id, current, self.id, desc.ty, desc.count,
+                    ));
+                }
+                Err(actual) => current = actual,
+            }
+        }
+    }
+
+    fn write_timestamp(
+        &self,
+        encoder: &mut CommandEncoder,
+        query_set: &QuerySetHandle,
+        query_index: u32,
+    ) -> Result<(), ContractError> {
+        self.check_encoder(encoder)?;
+        self.check_set(query_set)?;
+        if query_set.ty() != QueryType::Timestamp || query_index >= query_set.count() {
+            return Err(Self::invalid("timestamp query index is out of range"));
+        }
+        self.push_record(encoder, StubQueryRecord::Timestamp);
+        Ok(())
+    }
+
+    fn resolve_query_set(
+        &self,
+        encoder: &mut CommandEncoder,
+        query_set: &QuerySetHandle,
+        first_query: u32,
+        query_count: u32,
+        destination: &BufferHandle,
+        destination_offset: u64,
+    ) -> Result<(), ContractError> {
+        self.check_encoder(encoder)?;
+        self.check_set(query_set)?;
+        if destination.__backend_device_id() != self.id {
+            return Err(ContractError::DeviceMismatch);
+        }
+        let dst_id = destination.__backend_id();
+        let (len, usage) = {
+            let guard = lock(&self.buffers);
+            let Some(data) = guard.map.get(&dst_id) else {
+                return Err(Self::invalid("buffer handle is not live"));
+            };
+            if destination.__backend_generation() != self.id {
+                return Err(Self::invalid("buffer handle generation does not match"));
+            }
+            let len = u64::try_from(data.len()).unwrap_or(u64::MAX);
+            if len != destination.size() {
+                return Err(Self::invalid("buffer handle size does not match"));
+            }
+            (len, guard.usages.get(&dst_id).copied())
+        };
+        validate_usage_for_role(
+            usage.unwrap_or(BufferUsage::empty()),
+            UsageRole::QueryResolveDestination,
+        )?;
+        validate_query_resolve(
+            query_set.count(),
+            QUERY_SIZE,
+            first_query,
+            query_count,
+            len,
+            destination_offset,
+        )?;
+        if query_count == 0 {
+            return Ok(());
+        }
+        let uses = [RecordedUse::Resolve {
+            destination: dst_id,
+        }];
+        lock(&self.ledger).check_submission(&uses)?;
+        self.push_record(
+            encoder,
+            StubQueryRecord::Resolve {
+                destination: dst_id,
+            },
+        );
+        Ok(())
+    }
+
+    fn destroy(&self, query_set: QuerySetHandle) {
+        if query_set.__backend_device_id() == self.id && query_set.__backend_generation() == self.id
+        {
+            lock(&self.live).remove(&query_set.__backend_id());
+        }
+    }
+
+    fn timestamp_period(&self) -> Result<f64, ContractError> {
+        Ok(1.0)
+    }
+}
 /// 描画の操作を満たす `GraphicsOps`。`StubDevice` が feature `graphics` のビルドで持つ。
 ///
 /// 入力・配置・形式・大きさは検査も解釈もせず、印の device の識別子は device の `generation()` と同じ値にする。
@@ -1249,6 +1511,7 @@ pub struct StubDevice {
     queue: StubQueue,
     compute: StubCompute,
     textures: StubTextures,
+    query_sets: StubQuerySets,
     #[cfg(feature = "graphics")]
     graphics: StubGraphics,
 }
@@ -1257,7 +1520,16 @@ impl StubDevice {
     /// 要求から device を作る。組み合わせの検査はせず、どの要求でも成功する。
     pub fn new(req: DeviceRequest) -> Self {
         let id = next_id();
-        let queue = StubQueue::new(req.backend, id);
+        let ledger = Arc::new(Mutex::new(ResolveLedger::new()));
+        let queue = StubQueue::new(req.backend, id, Arc::clone(&ledger));
+        let memory = StubMemory::new(req.backend, id, Arc::clone(&ledger));
+        let query_sets = StubQuerySets::new(
+            req.backend,
+            id,
+            Arc::clone(&queue.open),
+            Arc::clone(&memory.buffers),
+            ledger,
+        );
         #[cfg(feature = "graphics")]
         let graphics = StubGraphics::new(req.backend, id, Arc::clone(&queue.next_sequence));
         Self {
@@ -1265,10 +1537,11 @@ impl StubDevice {
             ownership: req.ownership,
             profile: req.profile,
             id,
-            memory: StubMemory::new(req.backend, id),
+            memory,
             queue,
             compute: StubCompute::new(req.backend, id),
             textures: StubTextures::new(req.backend, id),
+            query_sets,
             #[cfg(feature = "graphics")]
             graphics,
         }
@@ -1359,6 +1632,10 @@ impl Device for StubDevice {
             Profile::CpuOnly => None,
             Profile::ComputeOnly | Profile::Graphics => Some(&self.textures),
         }
+    }
+
+    fn query_sets(&self) -> Option<&dyn QuerySetOps> {
+        Some(&self.query_sets)
     }
 
     #[cfg(feature = "graphics")]
@@ -1737,6 +2014,36 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn create_query_set_reports_exhausted_id_space() {
+        let sets = StubDevice::new(request());
+        sets.query_sets
+            .next_set
+            .store(u64::MAX - 1, Ordering::Relaxed);
+        let desc = QuerySetDescriptor::new(QueryType::Timestamp, 4);
+        let h = sets.query_sets.create_query_set(&desc).expect("set");
+        assert_eq!(h.__backend_id(), u64::MAX - 1);
+        assert!(matches!(
+            sets.query_sets.create_query_set(&desc),
+            Err(ContractError::AllocationFailed {
+                requested_bytes: 32
+            })
+        ));
+    }
+
+    #[test]
+    fn free_drops_ledger_entry() {
+        let d = StubDevice::new(request());
+        let buf = d
+            .memory
+            .allocate(64, BufferUsage::QUERY_RESOLVE)
+            .expect("buffer");
+        lock(&d.memory.ledger).register_resolve(buf.__backend_id(), 1);
+        let id = buf.__backend_id();
+        d.memory.free(buf);
+        assert_eq!(lock(&d.memory.ledger).state(id), None);
     }
 
     #[cfg(feature = "graphics")]
