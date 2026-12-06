@@ -119,3 +119,65 @@ cargo test -p fandhe-silicon-contract --all-features --test backend_metal_unsafe
 cargo test -p fandhe-silicon-contract --all-features --lib metal_query_set_device_tests -- --ignored
 cargo test -p fandhe-silicon-contract --all-features --test backend_metal_query_set -- --ignored
 ```
+
+## 完了の条件の確かめ（6/6）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-609。ポインタのみ）。
+
+### 時点のコミットと CI の run
+
+| 項目 | 値 |
+| ---- | -- |
+| 時点のコミット | `2c8080817e0c303fe6f602dfac72018def09e2dc`（5/6 の `2cb0ce5f` を祖先に持つ） |
+| main の push の CI の run | `47647981937` |
+
+```bash
+git merge-base --is-ancestor 2cb0ce5f 2c808081
+gh run view 47647981937 --json conclusion,headSha
+```
+
+1 行目は終了コード 0、2 行目は `conclusion` が `success`、`headSha` が上の時点のコミットになる。行番号は固定せず、名前で引く。
+
+### device の要らない確かめ
+
+上の「確かめ方」の 3 つの試験の module（`query_set_tests`・`timestamp_record_tests`・`resolve_record_tests`）と、守りの試験を流す。共通の crate 側の試験は次で流す。
+
+```bash
+cargo test -p fandhe-silicon-core --features test-support,native-blocking-wait
+```
+
+どれも `N passed; 0 failed` の形で通る。
+
+### device の要る試験の名前
+
+```bash
+git grep -n -E "fn (query_sets_is_some_for_both_profiles|timestamp_period_is_positive_finite_and_stable|create_reports_type_and_count_and_rejects_others|two_timestamps_resolve_to_nonzero_ascending_ticks|unconfirmed_resolve_destination_is_rejected_until_confirmed|lost_device_rejects_create_and_write|destroying_a_set_used_by_a_pending_submission_still_completes|resolved_ticks_and_gpu_timing_have_consistent_structure)\(" 2c808081 -- crates/contract/src/metal_query_set_device_tests.rs
+git grep -n -E "fn (the_entry_path_and_shared_checks_compile_without_a_device|create_destroy_type_count_and_period_work|submit_with_write_and_resolve_is_unsupported_and_leaves_state|simulated_loss_rejects_create_write_and_period)\(" 2c808081 -- crates/contract/tests/backend_metal_query_set.rs
+```
+
+1 行目は 8 行、2 行目は 4 行が出る。
+
+### `#[ignore]` の数
+
+```bash
+git grep -c -E "^\s*#\[ignore" 2c808081 -- crates/contract/src/metal_query_set_device_tests.rs crates/contract/tests/backend_metal_query_set.rs
+```
+
+単体試験のファイルは 8、統合の試験のファイルは 3 と数える。
+
+- macOS の `--all-features` の通常の `cargo test` では、単体試験の module は 8 件とも `ignored, requires a Metal device`。そのうち `lost_device_rejects_create_and_write` と `destroying_a_set_used_by_a_pending_submission_still_completes` は feature `fault-injection` のときだけコンパイルされる。
+- 統合の試験は `1 passed; 0 failed; 3 ignored` の形になる。通る 1 本は `the_entry_path_and_shared_checks_compile_without_a_device`。
+- 単体試験のファイルは macOS で `native-blocking-wait` を有効にしたときだけ、統合の試験のファイルは macOS だけでコンパイルされる。macOS 以外のビルドでは、どちらも 0 件と数える。
+
+### 流し方
+
+上の「device の要る試験（5/6）」の末尾の 2 行のコマンド（`-- --ignored` 付き）と同じ。
+
+### `unsafe`・依存の差
+
+```bash
+git diff --stat 22d3328e 2cb0ce5f -- ':(glob)crates/contract/tests/backend_metal_*_count.rs' Cargo.lock deps-approved.toml
+git diff --name-only 2cb0ce5f^ 2cb0ce5f
+```
+
+1 行目は出力が空なら、個数の試験のファイル・`Cargo.lock`・`deps-approved.toml` に差が無い。2 行目は 5/6 が変えたファイルの一覧。
