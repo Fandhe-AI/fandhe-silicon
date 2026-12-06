@@ -43,8 +43,8 @@ name = "objc2-metal"
 version = "=0.3.2"
 used_by = ["fandhe-silicon-contract"]
 approved_on = "2026-10-20"
-approval_ref = "#421"
-purpose = "Metal の背後実装の device の取得・確保の FFI（macOS 向けだけ）"
+approval_ref = "#714"
+purpose = "Metal の背後実装の device の取得・確保と、問合せの組の標本と解決の FFI（macOS 向けだけ）"
 
 [[approval]]
 name = "objc2-core-graphics"

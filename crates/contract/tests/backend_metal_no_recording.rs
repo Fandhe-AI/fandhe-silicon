@@ -9,6 +9,8 @@
 //! `graphics` の転送の中の 3 つの header の feature を許す。
 //! ただし feature `fault-injection` の試験用の門の待ちを積む 1 行（`encode_gate_wait` の中）だけは除き、
 //! その行がコード本体にちょうど 1 つで、門の関数の中にあることを別の試験で照らす（TASK-319 のポインタ）。
+//! 問合せの組の作成・書き込み・解決（TASK-609 のポインタ）は、決まった行と 2 つの header の feature
+//! （`MTLCounters`・`MTLBlitPass`）だけで許す。
 //! `contents()` 越しの `copy_nonoverlapping` による読み書きの 2 つの `// SAFETY:` は、そのバッファを使った投入が
 //! すべて完了していることの確かめに根拠を置く。compute encoder へ設定する 3 つの `unsafe` ブロックと、blit encoder へ
 //! バッファ間のコピーを積む 1 つの `// SAFETY:` は、呼ぶメソッドごとに 1 つずつあり、CPU 側で確かめた前提の語句を保つ。
@@ -131,6 +133,9 @@ const FORBIDDEN_FEATURES: &[&str] = &[
     "MTLRenderPass",
 ];
 
+/// 問合せの組のために、依存の行へちょうど 1 回ずつ置く objc2-metal の header の feature。
+const QUERY_OBJC2_FEATURES: &[&str] = &["MTLCounters", "MTLBlitPass"];
+
 /// `graphics` の転送の中に、この集合ちょうどで置く objc2-metal の header の feature。
 const GRAPHICS_OBJC2_FEATURES: &[&str] = &[
     "MTLPixelFormat",
@@ -241,6 +246,9 @@ fn objc2_metal_features_do_not_include_other_encoder_headers() {
         .expect("objc2-metal dependency line");
     let mut hits = Vec::new();
     for feature in FORBIDDEN_FEATURES {
+        if QUERY_OBJC2_FEATURES.contains(feature) {
+            continue;
+        }
         if line.contains(&format!("\"{feature}\"")) {
             hits.push(*feature);
         }
@@ -249,12 +257,26 @@ fn objc2_metal_features_do_not_include_other_encoder_headers() {
         hits.is_empty(),
         "objc2-metal must not enable these encoder features: {hits:?}\n{FIX_HINT}"
     );
-    for feature in ["MTLBlitPass", "MTLComputePass"] {
-        assert!(
-            !MANIFEST.contains(feature),
+    for feature in QUERY_OBJC2_FEATURES {
+        assert_eq!(
+            line.matches(&format!("\"{feature}\"")).count(),
+            1,
+            "`{feature}` in the dependency line\n{FIX_HINT}"
+        );
+        assert_eq!(
+            MANIFEST.matches(feature).count(),
+            1,
             "`{feature}` in the manifest\n{FIX_HINT}"
         );
+        assert!(
+            !MANIFEST.contains(&format!("objc2-metal?/{feature}")),
+            "`{feature}` is forwarded\n{FIX_HINT}"
+        );
     }
+    assert!(
+        !MANIFEST.contains("MTLComputePass"),
+        "`MTLComputePass` in the manifest\n{FIX_HINT}"
+    );
 }
 
 /// `setFragment` の例外の行は、コード本体にちょうど 1 つで、`new_render_pipeline` の中にある。
@@ -408,6 +430,13 @@ const TEXTURE_PLAN_SAFETY_RATIONALE: &[&str] = &[
     "この関数の中だけ",
 ];
 
+/// 問合せの組の標本の入れ物の記述子へ個数を渡す呼び出しに結びつく `// SAFETY:` を見分ける語句。
+const COUNTER_SAMPLE_SAFETY_MARKER: &str = "MTLCounterSampleBufferDescriptor";
+
+/// 標本の入れ物の記述子へ個数を渡す呼び出しの `// SAFETY:` が含んでいなければならない、根拠の語句。
+const COUNTER_SAMPLE_SAFETY_RATIONALE: &[&str] =
+    &["validate_query_set_count", "1 以上", "この関数の中だけ"];
+
 /// 描画のパイプラインの記述子から色の添え物を取る呼び出しに結びつく `// SAFETY:` を見分ける語句。
 const COLOR_ATTACHMENT_SAFETY_MARKER: &str = "objectAtIndexedSubscript";
 
@@ -476,6 +505,7 @@ fn backend_metal_contents_safety_comments_state_the_completed_submission_rationa
                 && !flat.contains(DESCRIPTOR_SAFETY_MARKER)
                 && !flat.contains(TEXTURE_PLAN_SAFETY_MARKER)
                 && !flat.contains(COLOR_ATTACHMENT_SAFETY_MARKER)
+                && !flat.contains(COUNTER_SAMPLE_SAFETY_MARKER)
                 && !ENCODER_SAFETY
                     .iter()
                     .any(|(marker, _)| flat.contains(marker))
@@ -781,6 +811,41 @@ fn backend_metal_color_attachment_safety_comment_keeps_its_rationale() {
     assert!(
         misses.is_empty(),
         "the color attachment SAFETY comment lost its rationale:\n{}",
+        misses.join("\n")
+    );
+}
+
+#[test]
+fn backend_metal_counter_sample_safety_comment_keeps_its_rationale() {
+    let comments = safety_comments();
+    let found: Vec<_> = comments
+        .iter()
+        .filter(|(_, text)| flatten(text).contains(COUNTER_SAMPLE_SAFETY_MARKER))
+        .collect();
+    assert_eq!(
+        found.len(),
+        1,
+        "expected exactly one `// SAFETY:` comment for `{COUNTER_SAMPLE_SAFETY_MARKER}`"
+    );
+    let mut misses = Vec::new();
+    for (no, text) in &found {
+        let flat = flatten(text);
+        if flat.contains("contents()") {
+            misses.push(format!(
+                "src/backend_metal.rs:{no}: the counter sample SAFETY must not mention `contents()`"
+            ));
+        }
+        for phrase in COUNTER_SAMPLE_SAFETY_RATIONALE {
+            if !flat.contains(phrase) {
+                misses.push(format!(
+                    "src/backend_metal.rs:{no}: missing `{phrase}` in the counter sample SAFETY comment"
+                ));
+            }
+        }
+    }
+    assert!(
+        misses.is_empty(),
+        "the counter sample SAFETY comment lost its rationale:\n{}",
         misses.join("\n")
     );
 }

@@ -103,6 +103,7 @@ use fandhe_silicon_core::execution::{
     GpuTiming, ImportedSemaphoreHandle, MslFloatFunctions, MslMathMode, OperandBinding,
     OperandConstant, OperandSpec, PipelineInput, SubmitToken, validate_dispatch_operands,
 };
+use fandhe_silicon_core::execution::{QUERY_SIZE, validate_query_set_count};
 use fandhe_silicon_core::feature_key::{
     FEATURE_EXPERIMENTAL_COOPERATIVE_MATRIX, FEATURE_MAPPABLE_PRIMARY_BUFFERS, FEATURE_SHADER_F16,
     FEATURE_SHADER_FLOAT32_ATOMIC, FEATURE_SUBGROUP, FEATURE_SUBGROUP_BARRIER, FEATURE_SURFACE,
@@ -114,6 +115,7 @@ use fandhe_silicon_core::hash::sha256_u64;
 use fandhe_silicon_core::memory::{
     BufferUsage, UsageRole, validate_buffer_range, validate_usage_for_role,
 };
+use fandhe_silicon_core::query_set::{QuerySetDescriptor, QueryType};
 #[cfg(feature = "graphics")]
 use fandhe_silicon_core::render_target::RenderTargetHandle;
 #[cfg(feature = "graphics")]
@@ -5096,8 +5098,519 @@ mod create_key_tests {
     }
 }
 
+/// 問合せの組の使えるかの捕捉が下位に問う 4 つ。実物は `MetalQueryProbe`、試験は偽の値を使う。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+trait QuerySetProbe {
+    /// timestamp の counter set の値。
+    type CounterSet;
+    /// 段の境界での標本の取得に対応するか。
+    fn supports_stage_boundary_sampling(&self) -> bool;
+    /// 名前が timestamp の counter set。無ければ `None`。
+    fn timestamp_counter_set(&self) -> Option<Self::CounterSet>;
+    /// 周波数の口を持つ OS か。
+    fn responds_to_timestamp_frequency(&self) -> bool;
+    /// 周波数（刻み / 秒）。`responds_to_timestamp_frequency` が真のときだけ呼ぶ。
+    fn timestamp_frequency(&self) -> u64;
+}
+
+/// `MetalDevice::new` が 1 回だけ捕捉する、問合せの組の使えるかと刻みの周期。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct QuerySetSupport {
+    /// 段の境界での標本の取得に対応する。
+    stage_boundary: bool,
+    /// timestamp の counter set がある。
+    timestamp_set: bool,
+    /// 刻み 1 つのナノ秒。周波数の口が無い・周波数が 0 なら `None`。
+    period: Option<f64>,
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+impl QuerySetSupport {
+    /// `Timestamp` の組を作れるか。
+    fn usable(&self) -> bool {
+        self.stage_boundary && self.timestamp_set
+    }
+}
+
+/// 周波数（刻み / 秒）から刻み 1 つのナノ秒を求める。0 は `None`。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn period_from_frequency(frequency: u64) -> Option<f64> {
+    (frequency > 0).then(|| 1e9 / frequency as f64)
+}
+
+/// 下位に問い、捕捉の値と timestamp の counter set を返す。周波数は、口がある OS でだけ読む。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn capture_query_support<P: QuerySetProbe>(probe: &P) -> (QuerySetSupport, Option<P::CounterSet>) {
+    let counter_set = probe.timestamp_counter_set();
+    let period = if probe.responds_to_timestamp_frequency() {
+        period_from_frequency(probe.timestamp_frequency())
+    } else {
+        None
+    };
+    let support = QuerySetSupport {
+        stage_boundary: probe.supports_stage_boundary_sampling(),
+        timestamp_set: counter_set.is_some(),
+        period,
+    };
+    (support, counter_set)
+}
+
+/// `timestamp_period` の値。使えない device・周期が分からない device は `Unsupported`（0 は返さない）。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn query_period(support: &QuerySetSupport) -> Result<f64, ContractError> {
+    match support.period {
+        Some(period) if support.usable() => Ok(period),
+        _ => Err(ContractError::Unsupported {
+            op: "timestamp_period",
+            backend: BackendKind::Metal,
+        }),
+    }
+}
+
+/// 標本の入れ物の作成の失敗の種類。下位のエラーの番号を写す。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SampleBufferFailure {
+    OutOfMemory,
+    Invalid,
+    Internal,
+    Other,
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+impl SampleBufferFailure {
+    /// `MTLCounterSampleBufferError` の番号から種類を求める。
+    fn from_code(code: isize) -> Self {
+        match code {
+            0 => Self::OutOfMemory,
+            1 => Self::Invalid,
+            2 => Self::Internal,
+            _ => Self::Other,
+        }
+    }
+
+    /// `create_query_set` の `BackendFailure` にする。説明は固定の文と種類の名前だけ。
+    fn into_error(self) -> ContractError {
+        let kind = match self {
+            Self::OutOfMemory => "out of memory",
+            Self::Invalid => "invalid",
+            Self::Internal => "internal",
+            Self::Other => "other",
+        };
+        ContractError::BackendFailure {
+            op: "create_query_set",
+            backend: BackendKind::Metal,
+            detail: format!("counter sample buffer creation failed: {kind}"),
+        }
+    }
+}
+
+/// 問合せの組の表の 1 項目。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+struct QuerySetEntry<S> {
+    /// 標本の入れ物。
+    sample_buffer: S,
+    /// 払い出したときの世代。
+    generation: u64,
+    /// この組を使っている投入。
+    in_flight: InFlightUses,
+}
+
+/// 問合せの組の表。識別子を 1 から払い出して再利用せず、使用中に破棄された組は手放しを遅らせる。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+struct QuerySetTable<S> {
+    next_id: u64,
+    map: HashMap<u64, QuerySetEntry<S>>,
+    pending: PendingReleases<S>,
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+impl<S> QuerySetTable<S> {
+    fn new() -> Self {
+        Self {
+            next_id: 1,
+            map: HashMap::new(),
+            pending: PendingReleases::new(),
+        }
+    }
+
+    /// 項目を入れて識別子を返す。尽きたときは表を変えず、渡した項目を返す。
+    fn try_insert(&mut self, entry: QuerySetEntry<S>) -> Result<u64, QuerySetEntry<S>> {
+        let id = self.next_id;
+        match id.checked_add(1) {
+            Some(next) => self.next_id = next,
+            None => return Err(entry),
+        }
+        self.map.insert(id, entry);
+        Ok(id)
+    }
+
+    /// 識別子と世代が合う項目を外す。使用中なら手放しを遅らせて `None`、そうでなければ標本の入れ物を返す。
+    /// 返した入れ物は、呼び出し側が錠の外で落とす。
+    fn destroy(
+        &mut self,
+        id: u64,
+        generation: u64,
+        in_use: impl Fn(&InFlightUses) -> bool,
+    ) -> Option<S> {
+        let entry = remove_issued(&mut self.map, id, generation, |e| e.generation)?;
+        if in_use(&entry.in_flight) {
+            self.pending.push(entry.in_flight, entry.sample_buffer);
+            None
+        } else {
+            Some(entry.sample_buffer)
+        }
+    }
+
+    /// 使った投入が全部終わった、遅らせていた入れ物を外して返す。
+    fn take_finished(&mut self, is_finished: impl Fn(u64) -> bool) -> Vec<S> {
+        self.pending.take_finished(is_finished)
+    }
+}
+
+/// `create_query_set` の照らす順。下位を呼ぶのは、ロスト・個数・種類・捕捉を通った後の `create` だけ。
+///
+/// - エラー: ロスト `DeviceLost`・個数 `InvalidArgument`・`Timestamp` 以外と非対応 `Unsupported`・
+///   識別子の枯渇 `AllocationFailed`（作った入れ物は落とす）
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn create_query_set_with<S>(
+    desc: &QuerySetDescriptor<'_>,
+    ensure_not_lost: impl FnOnce() -> Result<(), ContractError>,
+    support: &QuerySetSupport,
+    create: impl FnOnce(Option<&str>, u32) -> Result<S, ContractError>,
+    register: impl FnOnce(S) -> Result<u64, S>,
+) -> Result<u64, ContractError> {
+    ensure_not_lost()?;
+    validate_query_set_count(desc.count)?;
+    let unsupported = || ContractError::Unsupported {
+        op: "create_query_set",
+        backend: BackendKind::Metal,
+    };
+    if desc.ty != QueryType::Timestamp || !support.usable() {
+        return Err(unsupported());
+    }
+    let sample_buffer = create(desc.label, desc.count)?;
+    register(sample_buffer).map_err(|rejected| {
+        drop(rejected);
+        ContractError::AllocationFailed {
+            requested_bytes: u64::from(desc.count).saturating_mul(QUERY_SIZE),
+        }
+    })
+}
+#[cfg(test)]
+mod query_set_tests {
+    use super::*;
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    /// 呼ばれた回数を数える偽の下位。
+    struct FakeProbe {
+        stage: bool,
+        set: bool,
+        responds: bool,
+        frequency: u64,
+        frequency_calls: Cell<u32>,
+    }
+
+    impl FakeProbe {
+        fn new(stage: bool, set: bool, responds: bool, frequency: u64) -> Self {
+            Self {
+                stage,
+                set,
+                responds,
+                frequency,
+                frequency_calls: Cell::new(0),
+            }
+        }
+    }
+
+    impl QuerySetProbe for FakeProbe {
+        type CounterSet = ();
+        fn supports_stage_boundary_sampling(&self) -> bool {
+            self.stage
+        }
+        fn timestamp_counter_set(&self) -> Option<()> {
+            self.set.then_some(())
+        }
+        fn responds_to_timestamp_frequency(&self) -> bool {
+            self.responds
+        }
+        fn timestamp_frequency(&self) -> u64 {
+            self.frequency_calls.set(self.frequency_calls.get() + 1);
+            self.frequency
+        }
+    }
+
+    fn usable() -> QuerySetSupport {
+        capture_query_support(&FakeProbe::new(true, true, true, 24_000_000)).0
+    }
+
+    fn desc(ty: QueryType, count: u32) -> QuerySetDescriptor<'static> {
+        QuerySetDescriptor::new(ty, count)
+    }
+
+    /// 作成の流れを、`create` の呼び出し回数つきで流す。
+    fn run(
+        d: &QuerySetDescriptor<'_>,
+        lost: bool,
+        support: &QuerySetSupport,
+        table: &mut QuerySetTable<Rc<()>>,
+        created: &Cell<u32>,
+    ) -> Result<u64, ContractError> {
+        create_query_set_with(
+            d,
+            || lost_result(lost, 3),
+            support,
+            |_, _| {
+                created.set(created.get() + 1);
+                Ok(Rc::new(()))
+            },
+            |sample_buffer| {
+                table
+                    .try_insert(QuerySetEntry {
+                        sample_buffer,
+                        generation: 3,
+                        in_flight: InFlightUses::default(),
+                    })
+                    .map_err(|e| e.sample_buffer)
+            },
+        )
+    }
+
+    fn unsupported(op: &'static str) -> ContractError {
+        ContractError::Unsupported {
+            op,
+            backend: BackendKind::Metal,
+        }
+    }
+
+    #[test]
+    fn capture_covers_four_cases() {
+        let (s, set) = capture_query_support(&FakeProbe::new(false, true, true, 1));
+        assert!(!s.usable() && set.is_some());
+        let (s, set) = capture_query_support(&FakeProbe::new(true, false, true, 1));
+        assert!(!s.usable() && set.is_none());
+        let (s, _) = capture_query_support(&FakeProbe::new(true, true, true, 1));
+        assert!(s.usable());
+        let probe = FakeProbe::new(true, true, false, 1);
+        let (s, _) = capture_query_support(&probe);
+        assert!(s.usable());
+        assert_eq!(probe.frequency_calls.get(), 0);
+        assert_eq!(query_period(&s), Err(unsupported("timestamp_period")));
+    }
+
+    #[test]
+    fn unusable_support_rejects_create_and_period() {
+        for (stage, set) in [(false, true), (true, false)] {
+            let (s, _) = capture_query_support(&FakeProbe::new(stage, set, true, 24_000_000));
+            let created = Cell::new(0);
+            let mut table = QuerySetTable::new();
+            let d = desc(QueryType::Timestamp, 4);
+            assert_eq!(
+                run(&d, false, &s, &mut table, &created),
+                Err(unsupported("create_query_set"))
+            );
+            assert_eq!(created.get(), 0);
+            assert_eq!(query_period(&s), Err(unsupported("timestamp_period")));
+        }
+    }
+
+    #[test]
+    fn period_is_the_inverse_of_the_frequency() {
+        let (s, _) = capture_query_support(&FakeProbe::new(true, true, true, 0));
+        assert_eq!(query_period(&s), Err(unsupported("timestamp_period")));
+        assert_eq!(period_from_frequency(0), None);
+        let s = usable();
+        let first = query_period(&s).unwrap();
+        assert_eq!(first, 1e9 / 24_000_000_f64);
+        assert_eq!(query_period(&s).unwrap(), first);
+    }
+
+    #[test]
+    fn out_of_range_inputs_do_not_call_the_lower_layer() {
+        let created = Cell::new(0);
+        let mut table = QuerySetTable::new();
+        for ty in [QueryType::Occlusion, QueryType::PipelineStatistics] {
+            assert_eq!(
+                run(&desc(ty, 4), false, &usable(), &mut table, &created),
+                Err(unsupported("create_query_set"))
+            );
+        }
+        assert_eq!(
+            run(
+                &desc(QueryType::Timestamp, 4),
+                true,
+                &usable(),
+                &mut table,
+                &created
+            ),
+            Err(ContractError::DeviceLost { generation: 3 })
+        );
+        assert_eq!(created.get(), 0);
+        assert!(table.map.is_empty());
+    }
+
+    #[test]
+    fn count_bounds_are_checked_before_the_type() {
+        let created = Cell::new(0);
+        let mut table = QuerySetTable::new();
+        for count in [0, 4097] {
+            let r = run(
+                &desc(QueryType::Occlusion, count),
+                false,
+                &usable(),
+                &mut table,
+                &created,
+            );
+            assert!(matches!(r, Err(ContractError::InvalidArgument(_))), "{r:?}");
+        }
+        assert_eq!(created.get(), 0);
+        for count in [1, 4096] {
+            let r = run(
+                &desc(QueryType::Timestamp, count),
+                false,
+                &usable(),
+                &mut table,
+                &created,
+            );
+            assert!(r.is_ok());
+        }
+        assert_eq!(created.get(), 2);
+    }
+
+    #[test]
+    fn ids_start_at_one_and_are_not_reused() {
+        let created = Cell::new(0);
+        let mut table = QuerySetTable::new();
+        let d = desc(QueryType::Timestamp, 2);
+        let a = run(&d, false, &usable(), &mut table, &created).unwrap();
+        assert_eq!(a, 1);
+        assert!(table.destroy(a, 3, |_| false).is_some());
+        let b = run(&d, false, &usable(), &mut table, &created).unwrap();
+        assert_eq!(b, 2);
+    }
+
+    #[test]
+    fn exhausted_ids_fail_and_drop_the_new_sample_buffer() {
+        let created = Cell::new(0);
+        let mut table: QuerySetTable<Rc<()>> = QuerySetTable::new();
+        table.next_id = u64::MAX;
+        let witness = Rc::new(());
+        let w = witness.clone();
+        let r = create_query_set_with(
+            &desc(QueryType::Timestamp, 5),
+            || Ok(()),
+            &usable(),
+            |_, _| {
+                created.set(created.get() + 1);
+                Ok(w)
+            },
+            |sample_buffer| {
+                table
+                    .try_insert(QuerySetEntry {
+                        sample_buffer,
+                        generation: 3,
+                        in_flight: InFlightUses::default(),
+                    })
+                    .map_err(|e| e.sample_buffer)
+            },
+        );
+        assert_eq!(
+            r,
+            Err(ContractError::AllocationFailed {
+                requested_bytes: 5 * QUERY_SIZE
+            })
+        );
+        assert_eq!(Rc::strong_count(&witness), 1);
+        assert!(table.map.is_empty());
+        assert_eq!(table.next_id, u64::MAX);
+    }
+
+    #[test]
+    fn creation_failure_maps_to_a_fixed_backend_failure_and_leaves_no_entry() {
+        let mut table: QuerySetTable<Rc<()>> = QuerySetTable::new();
+        let r = create_query_set_with(
+            &desc(QueryType::Timestamp, 2),
+            || Ok(()),
+            &usable(),
+            |_, _| -> Result<Rc<()>, ContractError> {
+                Err(SampleBufferFailure::from_code(1).into_error())
+            },
+            |_: Rc<()>| unreachable!("register is not reached"),
+        );
+        assert_eq!(
+            r,
+            Err(ContractError::BackendFailure {
+                op: "create_query_set",
+                backend: BackendKind::Metal,
+                detail: "counter sample buffer creation failed: invalid".into(),
+            })
+        );
+        assert!(table.map.is_empty());
+        assert_eq!(table.next_id, 1);
+        table.next_id = 1;
+        assert_eq!(
+            SampleBufferFailure::from_code(0),
+            SampleBufferFailure::OutOfMemory
+        );
+        assert_eq!(
+            SampleBufferFailure::from_code(2),
+            SampleBufferFailure::Internal
+        );
+        assert_eq!(
+            SampleBufferFailure::from_code(99),
+            SampleBufferFailure::Other
+        );
+    }
+
+    #[test]
+    fn destroy_ignores_unknown_and_stale_handles() {
+        let created = Cell::new(0);
+        let mut table = QuerySetTable::new();
+        let id = run(
+            &desc(QueryType::Timestamp, 2),
+            false,
+            &usable(),
+            &mut table,
+            &created,
+        )
+        .unwrap();
+        assert!(table.destroy(id + 7, 3, |_| false).is_none());
+        assert!(table.destroy(id, 4, |_| false).is_none());
+        assert_eq!(table.map.len(), 1);
+        assert!(table.destroy(id, 3, |_| false).is_some());
+        assert!(table.map.is_empty());
+    }
+
+    #[test]
+    fn destroy_delays_release_while_an_unfinished_submission_uses_the_set() {
+        let mut table: QuerySetTable<Rc<()>> = QuerySetTable::new();
+        let witness = Rc::new(());
+        let mut uses = InFlightUses::default();
+        uses.add(9, |_| false);
+        let id = table
+            .try_insert(QuerySetEntry {
+                sample_buffer: witness.clone(),
+                generation: 3,
+                in_flight: uses,
+            })
+            .unwrap_or_else(|_| unreachable!());
+        let kept = table.destroy(id, 3, |u| u.in_use(|_| false));
+        assert!(kept.is_none());
+        assert!(table.map.is_empty());
+        assert_eq!(Rc::strong_count(&witness), 2);
+        assert!(table.take_finished(|_| false).is_empty());
+        assert_eq!(Rc::strong_count(&witness), 2);
+        let finished = table.take_finished(|_| true);
+        assert_eq!(finished.len(), 1);
+        drop(finished);
+        assert_eq!(Rc::strong_count(&witness), 1);
+    }
+}
 #[cfg(target_os = "macos")]
 mod imp {
+    use std::cell::Cell;
     use std::collections::HashMap;
     use std::ffi::c_void;
     use std::ptr::NonNull;
@@ -5141,6 +5654,10 @@ mod imp {
     };
     use super::{InFlightUses, touched_buffer_ids};
     use super::{MetalCapabilitySnapshot, highest_apple_family, metal_capability_of};
+    use super::{
+        QuerySetEntry, QuerySetProbe, QuerySetSupport, QuerySetTable, SampleBufferFailure,
+        capture_query_support, create_query_set_with, query_period,
+    };
     #[cfg(feature = "graphics")]
     use super::{RenderStage, check_render_inputs};
     #[cfg(feature = "graphics")]
@@ -5190,6 +5707,7 @@ mod imp {
     use fandhe_silicon_core::memory::{
         BufferHandle, BufferUsage, MemoryOps, UsageRole, validate_allocation_size,
     };
+    use fandhe_silicon_core::query_set::{QuerySetDescriptor, QuerySetHandle, QuerySetOps};
     use fandhe_silicon_core::validation::{
         ValidationCallback, ValidationIntake, ValidationReporter,
     };
@@ -5219,14 +5737,17 @@ mod imp {
         MTLClearColor, MTLLoadAction, MTLRenderPassColorAttachmentDescriptor,
         MTLRenderPassDescriptor, MTLStoreAction,
     };
+    use objc2_metal::{
+        MTLCounterSampleBuffer, MTLCounterSampleBufferDescriptor, MTLCounterSamplingPoint,
+        MTLCounterSet, MTLStorageMode,
+    };
     #[cfg(feature = "fault-injection")]
     use objc2_metal::{MTLEvent, MTLSharedEvent};
     #[cfg(feature = "graphics")]
     use objc2_metal::{MTLFunctionType, MTLRenderPipelineDescriptor, MTLRenderPipelineState};
     #[cfg(feature = "graphics")]
     use objc2_metal::{
-        MTLPixelFormat, MTLStorageMode, MTLTexture, MTLTextureDescriptor, MTLTextureType,
-        MTLTextureUsage,
+        MTLPixelFormat, MTLTexture, MTLTextureDescriptor, MTLTextureType, MTLTextureUsage,
     };
 
     /// 計画をライブラリのコンパイルのオプションにする。`create_pipeline` から呼ばれる。
@@ -5599,6 +6120,12 @@ mod imp {
         open: Arc<OpenEncoders>,
         /// 投入済みの表。Objective-C の型を持つので、この錠の中だけに置く。
         submissions: Mutex<Submissions<Vec<CommandBuffer>>>,
+        /// 作るときに捕捉した、問合せの組の使えるかと刻みの周期。
+        query_support: QuerySetSupport,
+        /// 名前が timestamp の counter set。標本の入れ物を作るときに使う。
+        timestamp_counter_set: Option<Retained<ProtocolObject<dyn MTLCounterSet>>>,
+        /// 問合せの組の表。錠の順は、この表の錠、投入済みの表の錠。Metal の呼び出しの間は握らない。
+        query_sets: Mutex<QuerySetTable<MetalSampleBuffer>>,
         /// `Profile::Graphics` で作った device だけ `true`。`graphics()` が `Some` を返す条件。
         #[cfg(feature = "graphics")]
         graphics_enabled: bool,
@@ -5761,6 +6288,8 @@ mod imp {
 
     /// Metal のバッファ（参照を保持する）。
     type MetalBuffer = Retained<ProtocolObject<dyn MTLBuffer>>;
+    /// 問合せの組の標本の入れ物。
+    type MetalSampleBuffer = Retained<ProtocolObject<dyn MTLCounterSampleBuffer>>;
 
     /// 投入の時に compute encoder へ積む 1 件。記録を、Metal の呼び出しにそのまま渡せる値へ変換したもの。
     ///
@@ -6320,6 +6849,8 @@ mod imp {
             device: Retained<ProtocolObject<dyn MTLDevice>>,
             queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
         ) -> Self {
+            let (query_support, timestamp_counter_set) =
+                capture_query_support(&MetalQueryProbe(&device));
             Self {
                 id,
                 generation: AtomicU64::new(generation),
@@ -6347,6 +6878,9 @@ mod imp {
                 }),
                 open: Arc::new(OpenEncoders::new()),
                 submissions: Mutex::new(Submissions::new()),
+                query_support,
+                timestamp_counter_set,
+                query_sets: Mutex::new(QuerySetTable::new()),
                 #[cfg(feature = "graphics")]
                 graphics_enabled: false,
                 #[cfg(feature = "graphics")]
@@ -6572,6 +7106,12 @@ mod imp {
             for entry in finished {
                 self.retire_entry(entry);
             }
+            let released = {
+                let mut sets = self.lock_query_sets();
+                let subs = self.lock_submissions();
+                sets.take_finished(|sequence| subs.is_finished(sequence, group_state))
+            };
+            drop(released);
         }
 
         /// 使った投入が 1 つでも終わっていないバッファの読み書きを `InvalidArgument` で拒む。
@@ -6880,6 +7420,11 @@ mod imp {
 
         /// `create_pipeline` を持つ `ComputeOps` の実装（この型自身）を返す（TASK-2956 のポインタ）。
         fn compute(&self) -> Option<&dyn ComputeOps> {
+            Some(self)
+        }
+
+        /// 問合せの組を作る操作の実装（この型自身）を返す。プロファイルによらない（TASK-609 のポインタ）。
+        fn query_sets(&self) -> Option<&dyn QuerySetOps> {
             Some(self)
         }
 
@@ -8451,6 +8996,162 @@ mod imp {
             _ => return None,
         };
         Some(pixel_format)
+    }
+
+    /// 問合せの組の使えるかを `MTLDevice` に問う実物。
+    struct MetalQueryProbe<'a>(&'a ProtocolObject<dyn MTLDevice>);
+
+    impl QuerySetProbe for MetalQueryProbe<'_> {
+        type CounterSet = Retained<ProtocolObject<dyn MTLCounterSet>>;
+
+        fn supports_stage_boundary_sampling(&self) -> bool {
+            self.0
+                .supportsCounterSampling(MTLCounterSamplingPoint::AtStageBoundary)
+        }
+
+        fn timestamp_counter_set(&self) -> Option<Self::CounterSet> {
+            // 名前の文字列で見分ける。定数の `MTLCommonCounterSetTimestamp` は外部の static で、読むと unsafe が増える。
+            self.0
+                .counterSets()?
+                .to_vec()
+                .into_iter()
+                .find(|set| set.name().to_string() == "timestamp")
+        }
+
+        fn responds_to_timestamp_frequency(&self) -> bool {
+            // 周波数の口は新しい OS にだけある。呼ぶ前に有無を確かめる。
+            self.0.respondsToSelector(sel!(queryTimestampFrequency))
+        }
+
+        fn timestamp_frequency(&self) -> u64 {
+            self.0.queryTimestampFrequency()
+        }
+    }
+
+    impl MetalDevice {
+        /// 問合せの組の表の錠を取る。表は壊れない更新だけなので、汚れていても中身を使う。
+        fn lock_query_sets(&self) -> MutexGuard<'_, QuerySetTable<MetalSampleBuffer>> {
+            self.query_sets.lock().unwrap_or_else(|e| e.into_inner())
+        }
+
+        /// timestamp の標本の入れ物を `count` 個分作る。storage は shared。失敗は種類だけを写して返す。
+        fn new_counter_sample_buffer(
+            &self,
+            label: Option<&str>,
+            count: u32,
+        ) -> Result<MetalSampleBuffer, ContractError> {
+            let set = self
+                .timestamp_counter_set
+                .as_ref()
+                .ok_or(ContractError::Unsupported {
+                    op: "create_query_set",
+                    backend: BACKEND,
+                })?;
+            let descriptor = MTLCounterSampleBufferDescriptor::new();
+            descriptor.setCounterSet(Some(set));
+            descriptor.setStorageMode(MTLStorageMode::Shared);
+            if let Some(label) = label {
+                descriptor.setLabel(&NSString::from_str(label));
+            }
+            // SAFETY: `setSampleCount` に渡す個数は、`create_query_set` が `validate_query_set_count` を通した
+            // 1 以上・上限以下の値で、`usize` への変換で値は変わらない。
+            // 記述子 `MTLCounterSampleBufferDescriptor` はこの関数の中だけで持ち、device は `self` が保つので生きている。
+            unsafe { descriptor.setSampleCount(count as usize) };
+            self.device
+                .newCounterSampleBufferWithDescriptor_error(&descriptor)
+                .map_err(|error| SampleBufferFailure::from_code(error.code()).into_error())
+        }
+    }
+
+    impl QuerySetOps for MetalDevice {
+        /// ロスト・個数・種類・捕捉の順に照らしてから、`Timestamp` の組を 1 つ作る。
+        ///
+        /// 下位を呼ぶのは、照らしを全部通った後の 1 回だけ。作れなかったときと識別子が尽きたときは表を変えない。
+        fn create_query_set(
+            &self,
+            desc: &QuerySetDescriptor<'_>,
+        ) -> Result<QuerySetHandle, ContractError> {
+            let generation = Cell::new(0);
+            let id = create_query_set_with(
+                desc,
+                || {
+                    self.check_not_lost()?;
+                    generation.set(self.current_generation());
+                    Ok(())
+                },
+                &self.query_support,
+                |label, count| self.new_counter_sample_buffer(label, count),
+                |sample_buffer| {
+                    self.lock_query_sets()
+                        .try_insert(QuerySetEntry {
+                            sample_buffer,
+                            generation: generation.get(),
+                            in_flight: InFlightUses::default(),
+                        })
+                        .map_err(|entry| entry.sample_buffer)
+                },
+            )?;
+            Ok(QuerySetHandle::__backend_new(
+                generation.get(),
+                id,
+                self.id,
+                desc.ty,
+                desc.count,
+            ))
+        }
+
+        /// 書き込みは `Unsupported`。
+        fn write_timestamp(
+            &self,
+            _encoder: &mut CommandEncoder,
+            _query_set: &QuerySetHandle,
+            _query_index: u32,
+        ) -> Result<(), ContractError> {
+            Err(ContractError::Unsupported {
+                op: "write_timestamp",
+                backend: BACKEND,
+            })
+        }
+
+        /// 解決は `Unsupported`。
+        fn resolve_query_set(
+            &self,
+            _encoder: &mut CommandEncoder,
+            _query_set: &QuerySetHandle,
+            _first_query: u32,
+            _query_count: u32,
+            _destination: &BufferHandle,
+            _destination_offset: u64,
+        ) -> Result<(), ContractError> {
+            Err(ContractError::Unsupported {
+                op: "resolve_query_set",
+                backend: BACKEND,
+            })
+        }
+
+        /// この device の組を表から外す。別の device・表に無い・世代違いは何もしない。
+        /// 使った投入が終わっていない間は、手放しを遅らせて回収の点で手放す。
+        fn destroy(&self, query_set: QuerySetHandle) {
+            if query_set.__backend_device_id() != self.id {
+                return;
+            }
+            let released = {
+                let mut sets = self.lock_query_sets();
+                let subs = self.lock_submissions();
+                sets.destroy(
+                    query_set.__backend_id(),
+                    query_set.__backend_generation(),
+                    |uses| uses.in_use(|sequence| subs.is_finished(sequence, group_state)),
+                )
+            };
+            drop(released);
+        }
+
+        /// 刻み 1 つのナノ秒。ロストの後は `DeviceLost`、使えないときと周期が分からないときは `Unsupported`。
+        fn timestamp_period(&self) -> Result<f64, ContractError> {
+            self.check_not_lost()?;
+            query_period(&self.query_support)
+        }
     }
 
     /// テクスチャを作る操作。作成とテクスチャの破棄の口を持ち、view の破棄は何もしない。サンプラーは作らない。
