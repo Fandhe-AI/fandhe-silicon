@@ -14477,6 +14477,7 @@ mod imp {
             );
         }
     }
+
     /// 描画先の作成の 2 つの口が Metal の device の上で作るテクスチャの形を確かめる、device に触る試験専用の module
     /// （TASK-377 のポインタ）。実機の回でだけ流す。
     #[cfg(all(test, feature = "graphics"))]
