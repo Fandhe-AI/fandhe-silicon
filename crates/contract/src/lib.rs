@@ -116,6 +116,10 @@ mod metal_specialized_options_device_tests;
 #[cfg(all(test, feature = "backend-metal", feature = "test-support"))]
 mod metal_g9_device_tests;
 
+// 問合せの組の作成・書き込み・解決の device の要る試験（TASK-609 のポインタ）。
+#[cfg(all(test, feature = "backend-metal", feature = "test-support"))]
+mod metal_query_set_device_tests;
+
 // `Ptx` の入力から作ったパイプラインを投入する device の要る試験とその純粋な部品（TASK-524 のポインタ）。
 #[cfg(all(
     test,

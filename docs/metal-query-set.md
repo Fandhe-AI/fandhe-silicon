@@ -88,3 +88,34 @@ macOS の型検査と守りの試験:
 cargo clippy --target aarch64-apple-darwin -p fandhe-silicon-contract --all-targets --features backend-metal -- -D warnings
 cargo test -p fandhe-silicon-contract --all-features --test backend_metal_unsafe_count --test backend_metal_no_recording
 ```
+
+## device の要る試験（5/6）
+
+どの試験も `#[ignore = "requires a Metal device"]` 付きで、通常の `cargo test` では流れない。device に触らない部分は `#[ignore]` なしで通る。
+
+| 置き場 | 内容 |
+| ------ | ---- |
+| `crates/contract/src/metal_query_set_device_tests.rs` | 単体試験のビルドの中。macOS で `native-blocking-wait` を有効にしたときだけコンパイルされる。投入の門が開くので、投入して解決先の値を読む |
+| `crates/contract/tests/backend_metal_query_set.rs` | 製品のビルドから見える口。投入の門は閉じている。macOS だけ |
+
+単体試験のビルドの試験:
+
+| 試験 | 照らす動き |
+| ---- | ---------- |
+| `query_sets_is_some_for_both_profiles` | 両プロファイルで `query_sets()` が `Some` |
+| `timestamp_period_is_positive_finite_and_stable` | 周期が正の有限値で 2 回とも同じ。口が無ければ 2 回とも `Unsupported` |
+| `create_reports_type_and_count_and_rejects_others` | 種類・個数を返す。`Occlusion`・`PipelineStatistics` は `Unsupported`、個数 0・4097 は `InvalidArgument` |
+| `two_timestamps_resolve_to_nonzero_ascending_ticks` | 2 つの添字に書いて解決し、待った後の値が 0 でなく後が前以上。書かれていない添字を含む範囲でも完了する |
+| `unconfirmed_resolve_destination_is_rejected_until_confirmed` | 確かめる前は解決先を使う投入・`upload`・`download_blocking` が `InvalidArgument`、確かめた後は通る |
+| `lost_device_rejects_create_and_write` | 模擬のロストの後の作成・書き込みが `DeviceLost`（`fault-injection`） |
+| `destroying_a_set_used_by_a_pending_submission_still_completes` | 未完了の投入が使う組を `destroy` しても投入が完了する（`fault-injection`） |
+| `resolved_ticks_and_gpu_timing_have_consistent_structure` | 解決した刻みと `gpu_timing` の構造だけ照らし、2 つの秒の値を標準出力に出す。許容の値は断言しない |
+
+統合の試験は、口が `Some`・作成・破棄・種類・個数・周期、書き込みと解決を含む投入の `Unsupported { op: "submit" }` と状態が変わらないこと、ロストの後の拒否を照らす。
+
+流し方（`--ignored` を付けたときだけ device に触る）:
+
+```bash
+cargo test -p fandhe-silicon-contract --all-features --lib metal_query_set_device_tests -- --ignored
+cargo test -p fandhe-silicon-contract --all-features --test backend_metal_query_set -- --ignored
+```
