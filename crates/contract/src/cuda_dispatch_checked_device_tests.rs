@@ -874,4 +874,265 @@ mod device {
             });
         });
     }
+
+    /// `h` の世代・device・大きさ・用途を継ぎ、識別子だけを表に無い値にしたハンドル。
+    fn missing_handle(h: &BufferHandle) -> BufferHandle {
+        BufferHandle::__backend_new(
+            h.__backend_generation(),
+            u64::MAX,
+            h.__backend_device_id(),
+            h.size(),
+            h.usage(),
+        )
+    }
+
+    /// 陽性対照: 同じ存在しないハンドルを slot 0 に束縛した M=1 の宣言は共通の層を通って `dispatch_ex` が 1 回呼ばれ、
+    /// 内側が `InvalidArgument` で拒む。投入はしない。
+    fn reach_inner_once(
+        device: &dyn Device,
+        counting: &CountingQueue<'_>,
+        pipeline: &PipelineHandle,
+        missing: &BufferHandle,
+        buffers: &[BufferHandle; 3],
+    ) {
+        let bindings = [
+            Binding::new(0, missing, 0),
+            Binding::new(1, &buffers[1], 0),
+            Binding::new(2, &buffers[2], 0),
+        ];
+        let dims = u32_bytes(&[1, 2, 2]);
+        let constants = [ConstantBinding::new(3, &dims)];
+        let decl = declared(&[1, 2], &[2, 2], &[1, 2]);
+        let expected = Err(ContractError::InvalidArgument(
+            "dispatch_ex: unknown buffer handle".into(),
+        ));
+        let mut encoder = counting.create_encoder();
+        let wrapped = counting.dispatch_checked(
+            &mut encoder,
+            pipeline,
+            &bindings,
+            &constants,
+            &decl,
+            [1, 1, 1],
+            [16, 16, 1],
+            &[],
+        );
+        assert_eq!(wrapped, expected);
+        assert_eq!(counting.calls(), 1);
+        let mut plain_encoder = device.queue().create_encoder();
+        let plain = device.queue().dispatch_checked(
+            &mut plain_encoder,
+            pipeline,
+            &bindings,
+            &constants,
+            &decl,
+            [1, 1, 1],
+            [16, 16, 1],
+            &[],
+        );
+        assert_eq!(plain, wrapped);
+    }
+
+    // TASK-459・BIND-51
+    /// 存在しないハンドルを束縛した行数 0 の宣言は C8 で拒まれ、`dispatch_ex` が呼ばれない。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn operand_c8_rejects_a_zero_row_declaration_bound_to_a_missing_buffer_handle() {
+        within(|| {
+            with_gemm(64, |device, pipeline, buffers| {
+                let counting = CountingQueue::new(device.queue());
+                let m = missing_handle(&buffers[0]);
+                let bindings = [
+                    Binding::new(0, &m, 0),
+                    Binding::new(1, &buffers[1], 0),
+                    Binding::new(2, &buffers[2], 0),
+                ];
+                let dims = u32_bytes(&[0, 2, 2]);
+                let constants = [ConstantBinding::new(3, &dims)];
+                let decl = declared(&[0, 2], &[2, 2], &[0, 2]);
+                assert_rejected(
+                    device,
+                    &counting,
+                    pipeline,
+                    &bindings,
+                    &constants,
+                    &decl,
+                    "C8: slot 0: shape contains a zero-length dimension",
+                );
+                reach_inner_once(device, &counting, pipeline, &m, buffers);
+            });
+        });
+    }
+
+    // TASK-459・BIND-53
+    /// 存在しないハンドルを束縛した offset が alignment の倍数でない宣言は C5 で拒まれ、`dispatch_ex` が呼ばれない。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn operand_c5_rejects_a_misaligned_offset_bound_to_a_missing_buffer_handle() {
+        within(|| {
+            with_gemm(64, |device, pipeline, buffers| {
+                let counting = CountingQueue::new(device.queue());
+                let m = missing_handle(&buffers[0]);
+                let bindings = [
+                    Binding::new(0, &m, 4),
+                    Binding::new(1, &buffers[1], 0),
+                    Binding::new(2, &buffers[2], 0),
+                ];
+                let dims = u32_bytes(&[1, 2, 2]);
+                let constants = [ConstantBinding::new(3, &dims)];
+                let mut decl = declared(&[1, 2], &[2, 2], &[1, 2]);
+                decl[0].alignment = 16;
+                assert_rejected(
+                    device,
+                    &counting,
+                    pipeline,
+                    &bindings,
+                    &constants,
+                    &decl,
+                    "C5: slot 0: offset (4) is not a multiple of alignment (16)",
+                );
+                reach_inner_once(device, &counting, pipeline, &m, buffers);
+            });
+        });
+    }
+
+    // TASK-459・BIND-53
+    /// 存在しないハンドルを束縛しても、定数の長さが宣言と違えば C6 で拒まれ、`dispatch_ex` が呼ばれない。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn operand_c6_rejects_a_constant_length_mismatch_with_a_missing_buffer_handle() {
+        within(|| {
+            with_gemm(64, |device, pipeline, buffers| {
+                let counting = CountingQueue::new(device.queue());
+                let m = missing_handle(&buffers[0]);
+                let bindings = [
+                    Binding::new(0, &m, 0),
+                    Binding::new(1, &buffers[1], 0),
+                    Binding::new(2, &buffers[2], 0),
+                ];
+                let decl = declared(&[1, 2], &[2, 2], &[1, 2]);
+                let short = u32_bytes(&[1, 2]);
+                let long = u32_bytes(&[1, 2, 2, 2]);
+                assert_rejected(
+                    device,
+                    &counting,
+                    pipeline,
+                    &bindings,
+                    &[ConstantBinding::new(3, &short)],
+                    &decl,
+                    "C6: slot 3: constant byte length (8) differs from expected bytes (12)",
+                );
+                assert_rejected(
+                    device,
+                    &counting,
+                    pipeline,
+                    &bindings,
+                    &[ConstantBinding::new(3, &long)],
+                    &decl,
+                    "C6: slot 3: constant byte length (16) differs from expected bytes (12)",
+                );
+                reach_inner_once(device, &counting, pipeline, &m, buffers);
+            });
+        });
+    }
+
+    // TASK-459・BIND-53
+    /// 存在しないハンドルを束縛しても、宣言に無い slot や重ねての受け渡しは C7 で拒まれ、`dispatch_ex` が呼ばれない。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn operand_c7_rejects_undeclared_and_repeated_slots_with_a_missing_buffer_handle() {
+        within(|| {
+            with_gemm(64, |device, pipeline, buffers| {
+                let counting = CountingQueue::new(device.queue());
+                let m = missing_handle(&buffers[0]);
+                let decl = declared(&[1, 2], &[2, 2], &[1, 2]);
+                let dims = u32_bytes(&[1, 2, 2]);
+                let base = [
+                    Binding::new(0, &m, 0),
+                    Binding::new(1, &buffers[1], 0),
+                    Binding::new(2, &buffers[2], 0),
+                ];
+                fn with_extra<'a>(base: &[Binding<'a>], extra: Binding<'a>) -> Vec<Binding<'a>> {
+                    let mut v = base.to_vec();
+                    v.push(extra);
+                    v
+                }
+                let one = [ConstantBinding::new(3, &dims)];
+                assert_rejected(
+                    device,
+                    &counting,
+                    pipeline,
+                    &with_extra(&base, Binding::new(5, &m, 0)),
+                    &one,
+                    &decl,
+                    "C7: slot 5: binding slot is not declared",
+                );
+                assert_rejected(
+                    device,
+                    &counting,
+                    pipeline,
+                    &with_extra(&base, Binding::new(0, &m, 0)),
+                    &one,
+                    &decl,
+                    "C7: slot 0: binding slot is passed more than once",
+                );
+                assert_rejected(
+                    device,
+                    &counting,
+                    pipeline,
+                    &base,
+                    &[
+                        ConstantBinding::new(3, &dims),
+                        ConstantBinding::new(6, &dims),
+                    ],
+                    &decl,
+                    "C7: slot 6: constant slot is not declared",
+                );
+                assert_rejected(
+                    device,
+                    &counting,
+                    pipeline,
+                    &base,
+                    &[
+                        ConstantBinding::new(3, &dims),
+                        ConstantBinding::new(3, &dims),
+                    ],
+                    &decl,
+                    "C7: slot 3: constant slot is passed more than once",
+                );
+                reach_inner_once(device, &counting, pipeline, &m, buffers);
+            });
+        });
+    }
+
+    // TASK-459・BIND-53
+    /// 存在しないハンドルを束縛しても、必要バイト数が `u64` であふれる宣言は C8 で拒まれ、`dispatch_ex` が呼ばれない。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn operand_c8_rejects_an_overflowing_size_bound_to_a_missing_buffer_handle() {
+        within(|| {
+            with_gemm(64, |device, pipeline, buffers| {
+                let counting = CountingQueue::new(device.queue());
+                let m = missing_handle(&buffers[0]);
+                let bindings = [
+                    Binding::new(0, &m, 0),
+                    Binding::new(1, &buffers[1], 0),
+                    Binding::new(2, &buffers[2], 0),
+                ];
+                let dims = u32_bytes(&[1, 2, 2]);
+                let constants = [ConstantBinding::new(3, &dims)];
+                let decl = declared(&[u64::MAX, 2], &[2, 2], &[1, 2]);
+                assert_rejected(
+                    device,
+                    &counting,
+                    pipeline,
+                    &bindings,
+                    &constants,
+                    &decl,
+                    "C8: slot 0: required byte size overflows u64",
+                );
+                reach_inner_once(device, &counting, pipeline, &m, buffers);
+            });
+        });
+    }
 }
