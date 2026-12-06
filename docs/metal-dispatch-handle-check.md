@@ -12,8 +12,8 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 項目 | 事実 | 確かめ方 |
 | ---- | ---- | -------- |
 | 口 | `crates/contract/src/backend_metal.rs` の `impl CommandQueue for MetalDevice` の `dispatch_ex` | `git grep -n -F "fn dispatch_ex(" -- crates/contract/src/backend_metal.rs` |
-| バッファのハンドルの照らし | 同じファイルの `with_buffer`。device の識別子、表、世代の順に照らし、device の識別子が違えば `DeviceMismatch`、表に無ければ `InvalidArgument` の `buffer handle is not in this device's table` を返す |
-| 解放 | 同じファイルの `impl MemoryOps for MetalDevice` の `free`。払い出したときの世代と一致するハンドルの項目を表から外す | `git grep -n -F "fn free(" -- crates/contract/src/backend_metal.rs` | `git grep -n -F "fn with_buffer<" -- crates/contract/src/backend_metal.rs` |
+| バッファのハンドルの照らし | 同じファイルの `with_buffer`。device の識別子、表、世代の順に照らし、device の識別子が違えば `DeviceMismatch`、表に無ければ `InvalidArgument` の `buffer handle is not in this device's table` を返す | `git grep -n -F "fn with_buffer<" -- crates/contract/src/backend_metal.rs` |
+| 解放 | 同じファイルの `impl MemoryOps for MetalDevice` の `free`。払い出したときの世代と一致するハンドルの項目を表から外す | `git grep -n -F "fn free(" -- crates/contract/src/backend_metal.rs` |
 | 試験 | 同じファイルの `imp::dispatch_check_device_tests` module（macOS だけ。`#[cfg(test)]`。追加の feature は要らない。`#[ignore]` 付き） | 下の「確かめ方」 |
 
 ## device の要る試験（1/3）
