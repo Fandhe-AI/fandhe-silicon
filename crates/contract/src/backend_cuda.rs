@@ -55,6 +55,9 @@
 //! `CudaDevice` は `Device::destroy` を上書きし、登録済みの完了の callback を `Lost` で呼び切ってから stream を同期し、
 //! `fault-injection` のビルドではロストの通知を `Destroyed` で 1 回呼んでから解放する（TASK-191）。
 //!
+//! `textures()` はテクスチャの作成と破棄の口を返し、作成の鍵 `API_DEVICE_CREATE_TEXTURE` に値を返す
+//! （子 module `texture`。TASK-409 のポインタ。説明は `docs/cuda-texture-create.md`）。
+//!
 //! `upload` は確保のときの用途に `UPLOAD` が無ければ、`download_blocking`・`download_async` は `DOWNLOAD` が無ければ、
 //! 範囲を見ずに `InvalidArgument` で拒み、下位の API を呼ばない。照らす順は別の device、世代、表に無いハンドル、用途、範囲で、
 //! 判定には表に記録した用途を使いハンドルの申告は使わない（TASK-342）。
@@ -115,6 +118,8 @@
 //! パイプラインの表に登録する前に、カーネルの仮引数の数と大きさを、宣言を `slot` の昇順に並べた位置と照らし（C2。
 //! `check_declared_params`）、食い違えば先頭が `C2:` の `InvalidArgument` を返して表に何も足さない。仮引数の位置と型は
 //! 照らさない（TASK-458）。
+
+mod texture;
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::c_void;
@@ -792,6 +797,7 @@ fn open_device_with(
             #[cfg(test)]
             native_allocation_calls: AtomicU64::new(0),
             pipelines: Mutex::new(Pipelines::default()),
+            textures: Mutex::new(texture::TextureTable::default()),
             #[cfg(test)]
             nvrtc_calls: AtomicU64::new(0),
             #[cfg(test)]
@@ -1026,6 +1032,9 @@ fn evaluate(rule: &CudaRule, snapshot: &CapabilitySnapshot) -> CapabilityQuery {
 /// 捕捉した値と表から 1 つの機能の値を決める純粋な関数。下位の API を呼ばない。
 /// `CudaDevice` の `query`・`query_ex` から呼ばれる。
 fn cuda_capability_of(snapshot: &CapabilitySnapshot, feature: FeatureId) -> CapabilityQuery {
+    if feature == fandhe_silicon_core::capability::API_DEVICE_CREATE_TEXTURE {
+        return texture::create_texture_query(true);
+    }
     query_from_table(&CUDA_FEATURE_TABLE, feature, |rule| {
         evaluate(rule, snapshot)
     })
@@ -3120,6 +3129,8 @@ struct CudaDevice {
     #[cfg(test)]
     native_allocation_calls: AtomicU64,
     pipelines: Mutex<Pipelines>,
+    /// テクスチャ（CUDA array）の表。バッファの表の錠と同時に持たない。
+    textures: Mutex<texture::TextureTable>,
     /// `compile_with_nvrtc` に入った回数。試験のビルドだけで数える。
     #[cfg(test)]
     nvrtc_calls: AtomicU64,
@@ -3184,12 +3195,28 @@ impl Drop for CudaDevice {
                 .get_mut()
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
         );
+        let textures = std::mem::take(
+            self.textures
+                .get_mut()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
         let submissions = std::mem::replace(
             self.submissions
                 .get_mut()
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
             Submissions::new(),
         );
+        // 同期を確かめられたときだけ、context を結び付けて配列を破棄する。そうでなければ破棄せずに手放す。
+        let bound = synced
+            && matches!(
+                catch_unwind(AssertUnwindSafe(|| self.stream.context().bind_to_thread())),
+                Ok(Ok(()))
+            );
+        if let Err(payload) = catch_unwind(AssertUnwindSafe(|| {
+            texture::destroy_all(&texture::CudaArrayCalls, textures, bound);
+        })) {
+            discard_panic(payload);
+        }
         if !synced {
             std::mem::forget(Arc::clone(&self.stream));
         }
@@ -4399,6 +4426,10 @@ impl Device for CudaDevice {
     }
     /// `create_pipeline` を持つ `ComputeOps` の実装（この型自身）を返す（TASK-166 のポインタ）。
     fn compute(&self) -> Option<&dyn ComputeOps> {
+        Some(self)
+    }
+    /// テクスチャの作成と破棄の口（この型自身）を返す。
+    fn textures(&self) -> Option<&dyn fandhe_silicon_core::texture::TextureOps> {
         Some(self)
     }
     /// 実行時の判定なしに、この device の相互運用の操作を返す。
