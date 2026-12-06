@@ -19296,3 +19296,256 @@ mod cudac_reproduce_device_tests {
         });
     }
 }
+
+/// CUDA の device に触る、呼び出しの誤りの後・差し込んだ実行時エラーの後・模擬のロストの後の継続の試験（TASK-294）。
+/// device の無い環境では流さない。
+#[cfg(all(test, feature = "native-blocking-wait", feature = "fault-injection"))]
+mod recovery_device_tests {
+    use super::*;
+    use fandhe_silicon_core::error::CompletionStateEx;
+    use fandhe_silicon_core::fault::decorator::{FaultInjecting, FaultScript};
+    use fandhe_silicon_core::fault::{HookFault, inject};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    /// 各試験の上限。
+    const LIMIT: Duration = Duration::from_secs(30);
+
+    /// 確保の長さ。
+    const LEN: u64 = 64;
+
+    /// ロストの通知が受けた値。
+    #[derive(Debug, Clone, PartialEq)]
+    enum Event {
+        Lost(DeviceLostReason),
+    }
+
+    /// 受けた値を呼ばれた順に溜める入れ物。
+    type Log = Arc<Mutex<Vec<Event>>>;
+
+    /// `body` を別のスレッドで流し、`LIMIT` を過ぎたら失敗とする。`body` の panic はそのまま送り直す。
+    fn within(body: impl FnOnce() + Send + 'static) {
+        let (sender, receiver) = mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            body();
+            let _ = sender.send(());
+        });
+        match receiver.recv_timeout(LIMIT) {
+            Ok(()) => {
+                let _ = handle.join();
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                if let Err(payload) = handle.join() {
+                    std::panic::resume_unwind(payload);
+                }
+                panic!("the test body ended without reporting");
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                panic!("the test body did not end within {LIMIT:?}")
+            }
+        }
+    }
+
+    fn request() -> DeviceRequest {
+        DeviceRequest {
+            backend: BACKEND,
+            profile: Profile::ComputeOnly,
+            ownership: DeviceOwnership::ProductIndependent,
+        }
+    }
+
+    fn device() -> CudaDevice {
+        open_device(request()).expect("CUDA device")
+    }
+
+    fn usage() -> BufferUsage {
+        BufferUsage::STORAGE | BufferUsage::UPLOAD | BufferUsage::DOWNLOAD
+    }
+
+    fn lose(d: &dyn Device, reason: DeviceLostReason) {
+        inject(d.fault_hooks(), HookFault::DeviceLost(reason)).expect("loss");
+    }
+
+    /// ロストの通知に、受けた理由を `log` へ足す関数を登録する。
+    fn register(d: &CudaDevice, log: &Log) {
+        let sink = Arc::clone(log);
+        d.set_lost_callback(Box::new(move |r| sink.lock().unwrap().push(Event::Lost(r))));
+    }
+
+    fn pattern() -> Vec<u8> {
+        (0..LEN)
+            .map(|i| (i as u8).wrapping_mul(5).wrapping_add(1))
+            .collect()
+    }
+
+    /// 世代・確保の呼び出し数・再利用の一覧の件数・`pending_release_count` の値。
+    fn counters(d: &CudaDevice) -> (u64, u64, usize, Option<u64>) {
+        (
+            d.generation(),
+            d.test_native_allocation_calls(),
+            d.test_pool_len(),
+            d.pending_release_count(),
+        )
+    }
+
+    /// 確保・upload・download の往復が同じバイトを返し、`free` で後始末できる。
+    fn round_trip(d: &CudaDevice) {
+        let buffer = d.allocate(LEN, usage()).expect("buffer");
+        d.upload(&buffer, 0, &pattern()).expect("upload");
+        assert_eq!(d.download_blocking(&buffer, 0, LEN), Ok(pattern()));
+        d.free(buffer);
+    }
+
+    // ERR-38
+    /// 呼び出しの誤りは、2 回続けても同じ値を返し、世代・確保の呼び出し数・再利用の一覧の件数・`pending_release_count` の値を変えない。
+    /// 誤りの後も、確保・upload・download の往復が通る。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn a_call_error_is_repeated_identically_and_leaves_the_counters_unchanged() {
+        within(|| {
+            let d = device();
+            let before = counters(&d);
+            let first = d.allocate(0, usage()).map(|_| ());
+            let second = d.allocate(0, usage()).map(|_| ());
+            assert_eq!(
+                first,
+                Err(ContractError::InvalidArgument(
+                    "allocation length must not be zero".into()
+                ))
+            );
+            assert_eq!(first, second);
+            assert_eq!(counters(&d), before);
+
+            let upload_less = d
+                .allocate(LEN, BufferUsage::STORAGE | BufferUsage::DOWNLOAD)
+                .expect("buffer");
+            let download_less = d
+                .allocate(LEN, BufferUsage::STORAGE | BufferUsage::UPLOAD)
+                .expect("buffer");
+            let before = counters(&d);
+            let first = d.upload(&upload_less, 0, &[1]);
+            let second = d.upload(&upload_less, 0, &[1]);
+            match &first {
+                Err(ContractError::InvalidArgument(m)) => assert!(m.starts_with("upload: ")),
+                other => panic!("unexpected upload result: {other:?}"),
+            }
+            assert_eq!(first, second);
+            let first = d.download_blocking(&download_less, 0, 1);
+            let second = d.download_blocking(&download_less, 0, 1);
+            match &first {
+                Err(ContractError::InvalidArgument(m)) => {
+                    assert!(m.starts_with("download_blocking: "));
+                }
+                other => panic!("unexpected download result: {other:?}"),
+            }
+            assert_eq!(first, second);
+            assert_eq!(counters(&d), before);
+
+            let token = || SubmitToken::__backend_new(d.generation(), 1, d.id);
+            let first = d.wait_blocking(token(), None);
+            let second = d.wait_blocking(token(), None);
+            assert_eq!(
+                first,
+                Err(ContractError::InvalidArgument(
+                    "wait_blocking: sequence 1 was not returned by submit on this device (last returned: 0)"
+                        .into()
+                ))
+            );
+            assert_eq!(first, second);
+            assert_eq!(counters(&d), before);
+
+            let layout = BindingLayout::new(vec![]);
+            let msl = || PipelineInput::Msl {
+                source: "x",
+                entry_point: "k",
+            };
+            let first = d.create_pipeline(msl(), &layout).map(|_| ());
+            let second = d.create_pipeline(msl(), &layout).map(|_| ());
+            assert_eq!(
+                first,
+                Err(ContractError::ArtifactRejected {
+                    kind: "unsupported-input",
+                    reason: "pipeline input Msl is not accepted by the CUDA backend; accepted inputs are CudaC and Ptx"
+                        .into()
+                })
+            );
+            assert_eq!(first, second);
+            assert_eq!(counters(&d), before);
+
+            d.free(upload_less);
+            d.free(download_less);
+            round_trip(&d);
+        });
+    }
+
+    // ERR-24 / ERR-42
+    /// 差し込んだ実行時エラーは、投入の状態を `RuntimeError`・`Lost` と待ちの `BackendFailure` で返す。
+    /// 内側の device は失われず世代も変わらず、差し込みの無い投入と往復が通る。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn an_injected_runtime_error_does_not_lose_the_device_and_the_next_submission_works() {
+        within(|| {
+            let d = device();
+            let generation = d.generation();
+            let token = d.submit(d.create_encoder(), &[]).expect("submit");
+            let injected = FaultInjecting::new(
+                &d,
+                FaultScript::RuntimeError {
+                    backend: BackendKind::Cuda,
+                    detail: "injected".into(),
+                },
+            );
+            assert_eq!(
+                injected.poll_ex_with(|q| q.poll_ex(token)),
+                CompletionStateEx::RuntimeError
+            );
+            assert_eq!(injected.poll_with(|q| q.poll(token)), CompletionState::Lost);
+            assert_eq!(
+                injected.wait_blocking_with(|q| q.wait_blocking(token, None)),
+                Err(ContractError::BackendFailure {
+                    op: "wait_blocking",
+                    backend: BackendKind::Cuda,
+                    detail: "injected".into()
+                })
+            );
+            assert_eq!(d.generation(), generation);
+
+            assert_eq!(d.wait_blocking(token, None), Ok(()));
+            assert_eq!(d.poll_ex(token), CompletionStateEx::Complete);
+            let next = d.submit(d.create_encoder(), &[]).expect("submit");
+            assert_eq!(d.wait_blocking(next, None), Ok(()));
+            assert_eq!(d.generation(), generation);
+            round_trip(&d);
+        });
+    }
+
+    // ERR-47
+    /// 模擬のロストの通知は理由つきで 1 回だけ届く。`request` で作り直した device は世代が大きく、往復と投入・待ちが通る。
+    /// 古い device の確保は `DeviceLost` を返し、通知は 1 回のまま。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn after_a_simulated_loss_a_re_requested_device_round_trips_and_the_lost_callback_fires_once() {
+        within(|| {
+            let old = device();
+            let log = Log::default();
+            register(&old, &log);
+            let reason = DeviceLostReason::Unrecoverable("injected loss".into());
+            lose(&old, reason.clone());
+            assert_eq!(*log.lock().unwrap(), vec![Event::Lost(reason.clone())]);
+
+            let fresh = open_device(request()).expect("CUDA device");
+            assert!(fresh.generation() > old.generation());
+            round_trip(&fresh);
+            let token = fresh.submit(fresh.create_encoder(), &[]).expect("submit");
+            assert_eq!(fresh.wait_blocking(token, None), Ok(()));
+
+            assert_eq!(
+                old.allocate(LEN, usage()).map(|_| ()),
+                Err(ContractError::DeviceLost {
+                    generation: old.generation()
+                })
+            );
+            assert_eq!(*log.lock().unwrap(), vec![Event::Lost(reason)]);
+        });
+    }
+}
