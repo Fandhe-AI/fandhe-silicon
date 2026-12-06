@@ -764,4 +764,114 @@ mod device {
             });
         });
     }
+
+    // TASK-459・BIND-53
+    /// 束縛のバッファが宣言の必要バイト数より小さいと C4 で拒まれ、`dispatch_ex` が呼ばれない。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn operand_c4_rejects_a_binding_smaller_than_the_declared_bytes() {
+        within(|| {
+            with_gemm(16, |device, pipeline, buffers| {
+                let counting = CountingQueue::new(device.queue());
+                let bindings = [
+                    Binding::new(0, &buffers[0], 0),
+                    Binding::new(1, &buffers[1], 0),
+                    Binding::new(2, &buffers[2], 0),
+                ];
+                let dims = u32_bytes(&[1, 2, 2]);
+                let constants = [ConstantBinding::new(3, &dims)];
+                let mut decl = declared(&[1, 2], &[2, 2], &[1, 2]);
+                decl[0].shape = &[100];
+                decl[0].stride = &[1];
+                assert_rejected(
+                    device,
+                    &counting,
+                    pipeline,
+                    &bindings,
+                    &constants,
+                    &decl,
+                    "C4: slot 0: required bytes (400) exceed remaining buffer capacity (16)",
+                );
+                pass_once(&counting, pipeline, buffers);
+            });
+        });
+    }
+
+    // TASK-459・BIND-53
+    /// 必要バイト数が `max_buffer_bytes` を 1 超える宣言は C8 で拒まれ、`dispatch_ex` が呼ばれない。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn operand_c8_rejects_a_declaration_one_byte_over_max_buffer_bytes() {
+        within(|| {
+            with_gemm(16, |device, pipeline, buffers| {
+                let counting = CountingQueue::new(device.queue());
+                let bindings = [
+                    Binding::new(0, &buffers[0], 0),
+                    Binding::new(1, &buffers[1], 0),
+                    Binding::new(2, &buffers[2], 0),
+                ];
+                let dims = u32_bytes(&[1, 2, 2]);
+                let constants = [ConstantBinding::new(3, &dims)];
+                let max = counting.max_buffer_bytes();
+                assert_eq!(max, device.queue().max_buffer_bytes());
+                let over = [max
+                    .checked_add(1)
+                    .expect("max_buffer_bytes + 1 fits in u64")];
+                let mut decl = declared(&[1, 2], &[2, 2], &[1, 2]);
+                decl[0].dtype = DType::Bool;
+                decl[0].shape = &over;
+                decl[0].stride = &[1];
+                assert_rejected(
+                    device,
+                    &counting,
+                    pipeline,
+                    &bindings,
+                    &constants,
+                    &decl,
+                    &format!(
+                        "C8: slot 0: required bytes ({}) exceed max_buffer_bytes ({max})",
+                        over[0]
+                    ),
+                );
+                pass_once(&counting, pipeline, buffers);
+            });
+        });
+    }
+
+    // TASK-459・BIND-53
+    /// 必要バイト数が `max_buffer_bytes` ちょうどの宣言は C8 を通り、容量 16 バイトの束縛のため C4 で拒まれる。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn operand_c8_accepts_a_declaration_of_exactly_max_buffer_bytes_and_c4_stops_it() {
+        within(|| {
+            with_gemm(16, |device, pipeline, buffers| {
+                let counting = CountingQueue::new(device.queue());
+                let bindings = [
+                    Binding::new(0, &buffers[0], 0),
+                    Binding::new(1, &buffers[1], 0),
+                    Binding::new(2, &buffers[2], 0),
+                ];
+                let dims = u32_bytes(&[1, 2, 2]);
+                let constants = [ConstantBinding::new(3, &dims)];
+                let max = counting.max_buffer_bytes();
+                let exact = [max];
+                let mut decl = declared(&[1, 2], &[2, 2], &[1, 2]);
+                decl[0].dtype = DType::Bool;
+                decl[0].shape = &exact;
+                decl[0].stride = &[1];
+                assert_rejected(
+                    device,
+                    &counting,
+                    pipeline,
+                    &bindings,
+                    &constants,
+                    &decl,
+                    &format!(
+                        "C4: slot 0: required bytes ({max}) exceed remaining buffer capacity (16)"
+                    ),
+                );
+                pass_once(&counting, pipeline, buffers);
+            });
+        });
+    }
 }
