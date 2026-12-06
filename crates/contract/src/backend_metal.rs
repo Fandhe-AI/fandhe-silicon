@@ -1000,24 +1000,6 @@ fn check_recorded_query_sets(
     Ok(())
 }
 
-/// 投入の時の、標本の取り先の添字の重複の確かめ。1 つの command buffer の中では、同じ問合せの組の同じ添字を
-/// 開始の添字に 2 回使えない。全記録（`submit_many` の複数の記録先をまたぐ分を含む）を並びの順に見て、
-/// 2 回目に当たる書き込みを `InvalidArgument` で返す。副作用は持たない。
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn check_distinct_timestamp_samples(groups: &[Vec<RecordSegment>]) -> Result<(), ContractError> {
-    let mut seen = HashSet::new();
-    for segment in groups.iter().flatten() {
-        if let RecordSegment::Timestamp(record) = segment
-            && !seen.insert((record.query_set.query_set_id, record.index))
-        {
-            return Err(ContractError::InvalidArgument(
-                "timestamp query index is written twice in one submission".into(),
-            ));
-        }
-    }
-    Ok(())
-}
-
 /// 投入の時のコピー・クリアのバッファの確かめ。全記録の全バッファを並びの順に見て、最初に外れたものを
 /// `InvalidArgument` で返す。規則は `check_recorded_buffers` と同じ（表に有る・表の世代が記録の世代と同じ・
 /// 記録の世代が今の世代と同じ）。副作用は持たない。
@@ -6059,35 +6041,6 @@ mod timestamp_record_tests {
     }
 
     #[test]
-    fn a_repeated_sample_index_in_one_submission_is_rejected() {
-        let message = "timestamp query index is written twice in one submission";
-        let same_encoder = vec![vec![
-            RecordSegment::Timestamp(stamp(5, 1)),
-            RecordSegment::Timestamp(stamp(5, 1)),
-        ]];
-        assert_eq!(
-            check_distinct_timestamp_samples(&same_encoder),
-            Err(invalid(message))
-        );
-        let across_encoders = vec![
-            vec![RecordSegment::Timestamp(stamp(5, 1))],
-            vec![RecordSegment::Timestamp(stamp(5, 1))],
-        ];
-        assert_eq!(
-            check_distinct_timestamp_samples(&across_encoders),
-            Err(invalid(message))
-        );
-        let distinct = vec![
-            vec![RecordSegment::Timestamp(stamp(5, 1))],
-            vec![
-                RecordSegment::Timestamp(stamp(5, 2)),
-                RecordSegment::Timestamp(stamp(6, 1)),
-            ],
-        ];
-        assert_eq!(check_distinct_timestamp_samples(&distinct), Ok(()));
-    }
-
-    #[test]
     fn submit_time_check_rejects_destroyed_and_stale_sets() {
         let records = [stamp(5, 0)];
         let live = |id: u64| (id == 5).then_some(GEN);
@@ -6233,8 +6186,8 @@ mod imp {
     use super::{
         QuerySetEntry, QuerySetFacts, QuerySetOperand, QuerySetProbe, QuerySetSupport,
         QuerySetTable, SampleBufferFailure, TimestampSamplePass, capture_query_support,
-        check_distinct_timestamp_samples, check_recorded_query_sets, check_timestamp_record,
-        create_query_set_with, encode_timestamp_sample, query_period, touched_query_set_ids,
+        check_recorded_query_sets, check_timestamp_record, create_query_set_with,
+        encode_timestamp_sample, query_period, touched_query_set_ids,
     };
     #[cfg(feature = "graphics")]
     use super::{RenderStage, check_render_inputs};
@@ -7358,8 +7311,6 @@ mod imp {
                     )?,
                 }
             }
-            // 同じ投入の中で同じ添字を 2 回書く記録は、1 つの command buffer に載せられないので拒む。
-            check_distinct_timestamp_samples(&records)?;
             // 任意の MSL がカーネルのアクセス範囲を保証されないまま走るのを防ぐ。記録を含む投入は、
             // 範囲の保証が入るまで製品のビルドでは何も積まず確定せずに拒む（fail-closed）。
             if !DISPATCH_EXECUTION_ENABLED && records.iter().any(|group| !group.is_empty()) {
