@@ -314,6 +314,10 @@ name = "backend_vulkan_texture"
 required-features = ["backend-vulkan", "fault-injection"]
 
 [[test]]
+name = "backend_vulkan_sampler"
+required-features = ["backend-vulkan", "fault-injection"]
+
+[[test]]
 name = "backend_vulkan_transfer"
 required-features = ["backend-vulkan", "native-blocking-wait"]
 
