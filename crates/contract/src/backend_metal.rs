@@ -14823,6 +14823,104 @@ mod imp {
                     }
                 }
 
+                /// MSL と metallib の両方の入口で、宣言が `C2:` で始まる `InvalidArgument` になり、表が変わらないことを確かめる。
+                fn rejected_by_c2_through_both_entries(
+                    device: &MetalDevice,
+                    lib: &Path,
+                    source: &str,
+                    entry: &str,
+                    declared: &[OperandSpec<'_>],
+                ) {
+                    let layout = BindingLayout::new(declared.iter().map(|d| d.slot).collect());
+                    let before = device.lock_pipelines().map.len();
+                    let from_msl = device.create_pipeline_checked(
+                        PipelineInput::Msl {
+                            source,
+                            entry_point: entry,
+                        },
+                        &layout,
+                        declared,
+                    );
+                    match from_msl {
+                        Err(ContractError::InvalidArgument(m)) => {
+                            assert!(m.starts_with("C2:"), "{m}");
+                        }
+                        other => panic!("unexpected: {:?}", other.map(|_| ())),
+                    }
+                    assert_eq!(device.lock_pipelines().map.len(), before, "{entry}");
+                    let hooks = device.artifact_hooks().expect("artifact hooks");
+                    match hooks.create_pipeline_checked_from_metallib(lib, entry, declared) {
+                        Err(ContractError::InvalidArgument(m)) => {
+                            assert!(m.starts_with("C2:"), "{m}");
+                        }
+                        other => panic!("unexpected: {:?}", other.map(|_| ())),
+                    }
+                    assert_eq!(device.lock_pipelines().map.len(), before, "{entry}");
+                }
+
+                // BIND-46
+                /// TASK-435 のポインタ。型だけが違う宣言は、MSL と metallib の両方の入口で `C2:` の `InvalidArgument` になり、表は変わらない。
+                #[test]
+                #[ignore = "touches the Metal device; run only in a dedicated device session"]
+                fn a_dtype_only_mismatch_is_rejected_by_c2_through_both_entries() {
+                    let device = new_device();
+                    let dir = ScratchDir::new("c2-dtype");
+                    let lib = build_metallib(&dir, "relu", RELU_MSL);
+                    let f32_as_u32 = [
+                        spec(0, DType::U32, &[8], &[1]),
+                        spec(1, DType::F32, &[8], &[1]),
+                        spec(2, DType::U32, &[1], &[1]),
+                    ];
+                    rejected_by_c2_through_both_entries(
+                        &device,
+                        &lib,
+                        RELU_MSL,
+                        "relu_f32",
+                        &f32_as_u32,
+                    );
+                    let u32_as_i32 = [
+                        spec(0, DType::F32, &[8], &[1]),
+                        spec(1, DType::F32, &[8], &[1]),
+                        spec(2, DType::I32, &[1], &[1]),
+                    ];
+                    rejected_by_c2_through_both_entries(
+                        &device,
+                        &lib,
+                        RELU_MSL,
+                        "relu_f32",
+                        &u32_as_i32,
+                    );
+                }
+
+                // BIND-47
+                /// TASK-435 のポインタ。バイト長だけが違う宣言は、両方の入口で `C2:` の `InvalidArgument` になり、表は変わらない。差が無い宣言は通る。
+                #[test]
+                #[ignore = "touches the Metal device; run only in a dedicated device session"]
+                fn a_byte_length_only_mismatch_is_rejected_by_c2_through_both_entries() {
+                    let device = new_device();
+                    let dir = ScratchDir::new("c2-bytes");
+                    let lib = build_metallib(&dir, "gemm", GEMM_MSL);
+                    let m4: &[u64] = &[4, 4];
+                    let rm4: &[i64] = &[4, 1];
+                    let matching = [
+                        spec(0, DType::F32, m4, rm4),
+                        spec(1, DType::F32, m4, rm4),
+                        spec(2, DType::F32, m4, rm4),
+                        spec(3, DType::U32, &[3], &[1]),
+                    ];
+                    builds_from_msl_and_grows_table(&device, GEMM_MSL, "gemm_f32", &matching);
+                    builds_and_grows_table(&device, &lib, "gemm_f32", &matching);
+                    let longer = [
+                        spec(0, DType::F32, m4, rm4),
+                        spec(1, DType::F32, m4, rm4),
+                        spec(2, DType::F32, m4, rm4),
+                        spec(3, DType::U32, &[4], &[1]),
+                    ];
+                    rejected_by_c2_through_both_entries(
+                        &device, &lib, GEMM_MSL, "gemm_f32", &longer,
+                    );
+                }
+
                 /// ART-58 のポインタ。`.metal` と `.air` が無い状態でも、metallib だけからパイプラインが作られる。
                 #[test]
                 #[ignore = "touches the Metal device; run only in a dedicated device session"]
