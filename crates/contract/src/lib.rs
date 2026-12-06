@@ -76,6 +76,15 @@ mod dispatch_flow;
 #[cfg(all(test, feature = "backend-metal", feature = "test-support"))]
 mod metal_flow_device_tests;
 
+// `dispatch_ex` を含む投入で `gpu_timing` を確かめる device の要る試験（TASK-596 のポインタ）。
+#[cfg(all(
+    test,
+    feature = "backend-metal",
+    feature = "native-blocking-wait",
+    target_os = "macos"
+))]
+mod metal_gpu_timing_dispatch_device_tests;
+
 // バッチの積和と部分 Top-k の device の要る試験とその純粋な部品（TASK-485 のポインタ）。
 #[cfg(all(test, feature = "backend-metal", feature = "test-support"))]
 mod metal_batch_topk_device_tests;
