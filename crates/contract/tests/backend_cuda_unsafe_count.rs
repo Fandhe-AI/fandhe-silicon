@@ -8,15 +8,25 @@ mod common;
 
 use common::{ExpectedFile, UnsafeCounts, check_backend};
 
-const EXPECTED: &[ExpectedFile] = &[ExpectedFile {
-    path: "src/backend_cuda.rs",
-    source: include_str!("../src/backend_cuda.rs"),
-    expected: UnsafeCounts {
-        block: 8,
-        func: 1,
-        ..UnsafeCounts::ZERO
+const EXPECTED: &[ExpectedFile] = &[
+    ExpectedFile {
+        path: "src/backend_cuda.rs",
+        source: include_str!("../src/backend_cuda.rs"),
+        expected: UnsafeCounts {
+            block: 8,
+            func: 1,
+            ..UnsafeCounts::ZERO
+        },
     },
-}];
+    ExpectedFile {
+        path: "src/backend_cuda/texture.rs",
+        source: include_str!("../src/backend_cuda/texture.rs"),
+        expected: UnsafeCounts {
+            block: 2,
+            ..UnsafeCounts::ZERO
+        },
+    },
+];
 
 #[test]
 fn backend_cuda_unsafe_count_matches_expected() {
