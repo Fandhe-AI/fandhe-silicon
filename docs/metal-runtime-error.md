@@ -60,3 +60,108 @@ macOS で device の無い流しでは 3 件が ignored と数えられ、macOS 
 | -- | ---- | ----- |
 | 1/3 | 仕込みと、失敗の説明を `wait_blocking` に載せる実装・単体試験 | #4096 |
 | 2/3 | 差し込みで失敗にした投入の wait_blocking・poll・poll_ex の device の要る試験 | #4100 |
+| 3/3 | 完了の条件の確かめ | #4099 |
+
+## 完了の条件の確かめ（3/3）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-280。ポインタのみ）。以下は時点のコミットに ref を付けて流したコマンドと出力。
+
+### 時点のコミット
+
+```text
+f414e77eab3509def4d23f34969543c99c11bd2a
+```
+
+### 試験の名前
+
+device の要る試験 3 本。
+
+```sh
+git grep -n -E "fn (an_armed_runtime_error_fails_the_next_submission_with_its_description|the_device_keeps_working_after_the_injected_failure|only_the_armed_submission_fails_among_three)\(" f414e77e -- crates/contract/tests/backend_metal_runtime_error.rs
+```
+
+```text
+f414e77e:crates/contract/tests/backend_metal_runtime_error.rs:95:fn an_armed_runtime_error_fails_the_next_submission_with_its_description() {
+f414e77e:crates/contract/tests/backend_metal_runtime_error.rs:127:fn the_device_keeps_working_after_the_injected_failure() {
+f414e77e:crates/contract/tests/backend_metal_runtime_error.rs:161:fn only_the_armed_submission_fails_among_three() {
+```
+
+device に触らない単体試験。
+
+```sh
+git grep -n -E "fn (an_armed_failure_is_pending_until_its_group_ends_then_fails|an_armed_failure_wait_carries_its_detail_and_a_plain_one_keeps_the_default|only_the_armed_sequence_fails_among_three|the_arm_is_taken_once_and_a_second_arm_keeps_the_first_detail|no_time_is_recorded_for_an_armed_failure|the_hooks_are_present_and_only_the_validation_report_keeps_the_default)\(" f414e77e -- crates/contract/src/backend_metal.rs
+```
+
+```text
+f414e77e:crates/contract/src/backend_metal.rs:14558:            fn the_hooks_are_present_and_only_the_validation_report_keeps_the_default() {
+f414e77e:crates/contract/src/backend_metal.rs:21819:    fn an_armed_failure_is_pending_until_its_group_ends_then_fails() {
+f414e77e:crates/contract/src/backend_metal.rs:21842:    fn an_armed_failure_wait_carries_its_detail_and_a_plain_one_keeps_the_default() {
+f414e77e:crates/contract/src/backend_metal.rs:21858:    fn only_the_armed_sequence_fails_among_three() {
+f414e77e:crates/contract/src/backend_metal.rs:21874:    fn the_arm_is_taken_once_and_a_second_arm_keeps_the_first_detail() {
+f414e77e:crates/contract/src/backend_metal.rs:21885:    fn no_time_is_recorded_for_an_armed_failure() {
+```
+
+### ignore の数
+
+```sh
+git grep -c '#\[ignore' f414e77e -- crates/contract/tests/backend_metal_runtime_error.rs
+```
+
+```text
+f414e77e:crates/contract/tests/backend_metal_runtime_error.rs:3
+```
+
+device の無い macOS の CI（main の push の run `47637065431` の `make verify + build-profiles (macos-latest)`）のログでは、この試験のバイナリが次の行で数えられた。
+
+```text
+running 3 tests
+test an_armed_runtime_error_fails_the_next_submission_with_its_description ... ignored, touches the Metal device; run only in a dedicated device session
+test only_the_armed_submission_fails_among_three ... ignored, touches the Metal device; run only in a dedicated device session
+test the_device_keeps_working_after_the_injected_failure ... ignored, touches the Metal device; run only in a dedicated device session
+
+test result: ok. 0 passed; 0 failed; 3 ignored; 0 measured; 0 filtered out; finished in 0.00s
+```
+
+### 個数の試験と依存の記録の差
+
+個数の試験のファイルと依存の記録に、この段の前（`fc309f1e`）から 2/3 のマージまでの差は無い。
+
+```sh
+git diff --stat fc309f1e f414e77e -- ':(glob)crates/contract/tests/backend_metal_*_count.rs' Cargo.lock deps-approved.toml
+```
+
+出力は空。変更ファイルはコミットごとに次のとおり。
+
+```sh
+git diff --name-only d9098ad0^ d9098ad0
+```
+
+```text
+CLAUDE.md
+README.md
+crates/contract/src/backend_metal.rs
+docs/contract-fault-injection.md
+docs/metal-runtime-error.md
+```
+
+```sh
+git diff --name-only f414e77e^ f414e77e
+```
+
+```text
+CLAUDE.md
+README.md
+crates/contract/Cargo.toml
+crates/contract/tests/backend_metal_runtime_error.rs
+docs/metal-runtime-error.md
+```
+
+### CI の run
+
+```sh
+gh run view 47637065431 --json conclusion,headSha
+```
+
+```json
+{"conclusion":"success","headSha":"f414e77eab3509def4d23f34969543c99c11bd2a"}
+```
