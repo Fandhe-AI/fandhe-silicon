@@ -3,8 +3,10 @@
 //!
 //! 持つのは compute の dispatch の記録（compute encoder の生成・バッファ・定数・共有メモリの設定・dispatch）と、
 //! バッファのコピー・クリアの記録（blit encoder の生成・バッファ間のコピー・0 埋め）。
-//! 描画・イベント・完了ハンドラに当たる呼び出しと、blit encoder のほかの操作（テクスチャ・テンソル・間接コマンド・
-//! カウンタ・fence など）がコード本体に現れたら落とす。
+//! 描画の記録の呼び出し・イベント・完了ハンドラに当たる呼び出しと、blit encoder のほかの操作（テクスチャ・テンソル・
+//! 間接コマンド・カウンタ・fence など）がコード本体に現れたら落とす。
+//! 描画の記録先の作成（TASK-843 のポインタ）だけは、render encoder の語を持つ決まった行（字句・持ち主の関数・個数を固定）と、
+//! `graphics` の転送の中の 3 つの header の feature を許す。
 //! ただし feature `fault-injection` の試験用の門の待ちを積む 1 行（`encode_gate_wait` の中）だけは除き、
 //! その行がコード本体にちょうど 1 つで、門の関数の中にあることを別の試験で照らす（TASK-319 のポインタ）。
 //! `contents()` 越しの `copy_nonoverlapping` による読み書きの 2 つの `// SAFETY:` は、そのバッファを使った投入が
@@ -14,7 +16,7 @@
 //! （記録に関わらない `setConstantValue_type_atIndex` の呼び出し）は別に 1 つだけ数える。
 //! テクスチャの記述子を作る呼び出し（`texture2DDescriptorWithPixelFormat_width_height_mipmapped`）の SAFETY も別に 1 つだけ数える。
 //! `create_texture` の記述子へ大きさなどを渡す呼び出し（`texture_plan` の値を渡す）の SAFETY も別に 1 つだけ数える。
-//! 描画のパイプラインの記述子から色の添え物を取る呼び出し（`objectAtIndexedSubscript`）の SAFETY も別に 1 つだけ数える。
+//! 描画のパイプラインの記述子と描画パスの記述子から色の添え物を取る呼び出し（`objectAtIndexedSubscript`）の SAFETY は別に 2 つだけ数える。
 //! 対象はソースの文字列なので feature・target ではゲートせず、Metal の型にも device にも触らない
 //! （どの OS でも流れる）。`unsafe` の個数の試験（`backend_metal_unsafe_count.rs`）と同じ読み方をする。
 
@@ -51,7 +53,75 @@ const FORBIDDEN_WORDS: &[&str] = &[
     "resolveCounters",
     "updateFence",
     "waitForFence",
+    "drawPrimitives",
+    "setRenderPipelineState",
+    "setVertexBuffer",
+    "setVertexBytes",
+    "setFragment",
+    "setViewport",
+    "setScissorRect",
+    "setIndexBuffer",
 ];
+
+/// `setFragment` の語を持ってよい、描画のパイプラインの記述子の 1 行（前後の空白を除いた字句）。
+const FRAGMENT_FUNCTION_LINE: &str = "descriptor.setFragmentFunction(Some(&fragment));";
+const FRAGMENT_FUNCTION_FN: &str = "fn new_render_pipeline(";
+
+/// render encoder の語（`renderCommandEncoder`・`RenderCommandEncoder`）を持ってよい行。
+/// （前後の空白を除いた字句、持ち主、個数）。持ち主は行を囲む最も近い関数の宣言の頭か、行そのもの（`use`・`type`・`const`）。
+const RENDER_ENCODER_LINES: &[(&str, &str, usize)] = &[
+    (
+        "use objc2_metal::MTLRenderCommandEncoder;",
+        "use objc2_metal::MTLRenderCommandEncoder;",
+        1,
+    ),
+    (
+        ".renderCommandEncoderWithDescriptor(&descriptor)",
+        "fn new_render_recording(",
+        1,
+    ),
+    (
+        "const RENDER_ENCODER_CALL: &str = \"renderCommandEncoderWithDescriptor\";",
+        "const RENDER_ENCODER_CALL: &str = \"renderCommandEncoderWithDescriptor\";",
+        1,
+    ),
+    (
+        "type RenderEncoderObject = Retained<ProtocolObject<dyn MTLRenderCommandEncoder>>;",
+        "type RenderEncoderObject = Retained<ProtocolObject<dyn MTLRenderCommandEncoder>>;",
+        1,
+    ),
+];
+
+/// `endEncoding` を持ってよい行の持ち主と個数。`drop` は `impl Drop for MetalDevice` の中のものを指す。
+const END_ENCODING_OWNERS: &[(&str, usize)] = &[
+    ("fn encode_transfers(", 1),
+    ("fn encode_run(", 1),
+    ("fn new_render_recording(", 1),
+    ("impl Drop for MetalDevice::fn drop(", 1),
+];
+
+/// 持ち主を求める。行を囲む最も近い `fn` の宣言の頭。`fn drop(` のときはその `impl` の行を前に付ける。
+fn owner_of(code: &[(usize, &str)], index: usize) -> String {
+    let fn_at = (0..=index)
+        .rev()
+        .find(|i| {
+            let t = code[*i].1.trim_start();
+            t.starts_with("fn ") || t.starts_with("pub fn ") || t.starts_with("unsafe fn ")
+        })
+        .expect("enclosing fn");
+    let head = code[fn_at].1.trim_start();
+    let head = &head[head.find("fn ").unwrap()..];
+    let head = &head[..head.find('(').unwrap() + 1];
+    if head == "fn drop(" {
+        let impl_at = (0..fn_at)
+            .rev()
+            .find(|i| code[*i].1.trim_start().starts_with("impl "))
+            .expect("enclosing impl");
+        let impl_head = code[impl_at].1.trim().trim_end_matches('{').trim();
+        return format!("{impl_head}::{head}");
+    }
+    head.to_string()
+}
 
 /// objc2-metal の feature に入っていてはならない、encoder 系の header 名。
 const FORBIDDEN_FEATURES: &[&str] = &[
@@ -59,6 +129,16 @@ const FORBIDDEN_FEATURES: &[&str] = &[
     "MTLBlitPass",
     "MTLComputePass",
     "MTLRenderPass",
+];
+
+/// `graphics` の転送の中に、この集合ちょうどで置く objc2-metal の header の feature。
+const GRAPHICS_OBJC2_FEATURES: &[&str] = &[
+    "MTLPixelFormat",
+    "MTLRenderPipeline",
+    "MTLTexture",
+    "MTLRenderPass",
+    "MTLRenderCommandEncoder",
+    "MTLDepthStencil",
 ];
 
 const MANIFEST: &str = include_str!("../Cargo.toml");
@@ -82,7 +162,7 @@ fn code_lines() -> impl Iterator<Item = (usize, &'static str)> {
         .filter(|(_, line)| !line.trim_start().starts_with("//"))
 }
 
-const FIX_HINT: &str = "If you are adding operations beyond dispatch and buffer copy/clear recording (or other encoders) to the Metal backend, \
+const FIX_HINT: &str = "If you are adding operations beyond dispatch, buffer copy/clear recording and the creation of render recorders (or other encoders) to the Metal backend, \
 write the synchronization rationale of the `// SAFETY:` comments around `contents()` and of the encoder \
 setters in src/backend_metal.rs (and the module-level comment) first, then update the tables in this test. \
 Also revisit how `free` and `release_finished` hand buffers to the reuse pool (release only when every \
@@ -92,8 +172,17 @@ submission that used the buffer has finished).";
 fn backend_metal_code_has_no_words_beyond_compute_dispatch() {
     let mut hits = Vec::new();
     for (no, line) in code_lines() {
+        let render_line = RENDER_ENCODER_LINES
+            .iter()
+            .any(|(text, _, _)| line.trim().starts_with(text));
         for word in FORBIDDEN_WORDS {
             if *word == "encodeWaitForEvent" && line.trim() == GATE_WAIT_LINE {
+                continue;
+            }
+            if *word == "setFragment" && line.trim() == FRAGMENT_FUNCTION_LINE {
+                continue;
+            }
+            if render_line && (*word == "renderCommandEncoder" || *word == "RenderCommandEncoder") {
                 continue;
             }
             if line.to_lowercase().contains(&word.to_lowercase()) {
@@ -160,6 +249,118 @@ fn objc2_metal_features_do_not_include_other_encoder_headers() {
         hits.is_empty(),
         "objc2-metal must not enable these encoder features: {hits:?}\n{FIX_HINT}"
     );
+    for feature in ["MTLBlitPass", "MTLComputePass"] {
+        assert!(
+            !MANIFEST.contains(feature),
+            "`{feature}` in the manifest\n{FIX_HINT}"
+        );
+    }
+}
+
+/// `setFragment` の例外の行は、コード本体にちょうど 1 つで、`new_render_pipeline` の中にある。
+#[test]
+fn the_fragment_function_line_is_only_in_the_render_pipeline_creation() {
+    let code: Vec<(usize, &str)> = code_lines().collect();
+    let hits: Vec<usize> = (0..code.len())
+        .filter(|i| code[*i].1.trim() == FRAGMENT_FUNCTION_LINE)
+        .collect();
+    assert_eq!(
+        hits.len(),
+        1,
+        "fragment function lines: {hits:?}\n{FIX_HINT}"
+    );
+    assert_eq!(owner_of(&code, hits[0]), FRAGMENT_FUNCTION_FN, "{FIX_HINT}");
+}
+
+/// render encoder の語の行・`endEncoding`・`setDepthStencilState` の、字句・持ち主・個数が表のとおりである。
+#[test]
+fn render_encoder_words_sit_only_on_the_fixed_lines_of_the_recorder_creation() {
+    let code: Vec<(usize, &str)> = code_lines().collect();
+    let mut problems = Vec::new();
+    for (text, owner, count) in RENDER_ENCODER_LINES {
+        let found: Vec<usize> = (0..code.len())
+            .filter(|i| code[*i].1.trim().starts_with(text))
+            .collect();
+        if found.len() != *count {
+            problems.push(format!("`{text}`: {} lines, expected {count}", found.len()));
+        }
+        for i in found {
+            let got = if text == owner {
+                text.to_string()
+            } else {
+                owner_of(&code, i)
+            };
+            if got != *owner {
+                problems.push(format!("`{text}` is in `{got}`, expected `{owner}`"));
+            }
+        }
+    }
+    for (no, line) in &code {
+        let fixed = RENDER_ENCODER_LINES
+            .iter()
+            .any(|(text, _, _)| line.trim().starts_with(text));
+        if line.to_lowercase().contains("rendercommandencoder") && !fixed {
+            problems.push(format!(
+                "src/backend_metal.rs:{no}: unexpected `{}`",
+                line.trim()
+            ));
+        }
+        if line.contains("setDepthStencilState") {
+            problems.push(format!("src/backend_metal.rs:{no}: `setDepthStencilState`"));
+        }
+    }
+    let ends: Vec<String> = (0..code.len())
+        .filter(|i| code[*i].1.contains("endEncoding"))
+        .map(|i| owner_of(&code, i))
+        .collect();
+    for (owner, count) in END_ENCODING_OWNERS {
+        let got = ends.iter().filter(|o| *o == owner).count();
+        if got != *count {
+            problems.push(format!(
+                "`endEncoding` in `{owner}`: {got}, expected {count}"
+            ));
+        }
+    }
+    if ends.len() != END_ENCODING_OWNERS.iter().map(|(_, c)| c).sum::<usize>() {
+        problems.push(format!("`endEncoding` owners: {ends:?}"));
+    }
+    assert!(problems.is_empty(), "{}\n{FIX_HINT}", problems.join("\n"));
+}
+
+/// 描画の header の feature は `graphics` の転送の中だけにあり、objc2-metal の feature の集合はちょうど 6 つである。
+#[test]
+fn render_headers_are_enabled_only_through_the_graphics_forwarding() {
+    for feature in [
+        "MTLRenderPass",
+        "MTLRenderCommandEncoder",
+        "MTLDepthStencil",
+    ] {
+        let lines: Vec<&str> = MANIFEST.lines().filter(|l| l.contains(feature)).collect();
+        assert_eq!(lines.len(), 1, "`{feature}` lines: {lines:?}\n{FIX_HINT}");
+        assert!(
+            lines[0].trim_start().starts_with("graphics = ["),
+            "{FIX_HINT}"
+        );
+        assert_eq!(
+            lines[0]
+                .matches(&format!("\"objc2-metal?/{feature}\""))
+                .count(),
+            1,
+            "{FIX_HINT}"
+        );
+    }
+    let graphics = MANIFEST
+        .lines()
+        .find(|l| l.trim_start().starts_with("graphics = ["))
+        .expect("graphics line");
+    let mut got: Vec<&str> = graphics
+        .split('"')
+        .filter_map(|part| part.strip_prefix("objc2-metal?/"))
+        .collect();
+    got.sort_unstable();
+    let mut want = GRAPHICS_OBJC2_FEATURES.to_vec();
+    want.sort_unstable();
+    assert_eq!(got, want, "{FIX_HINT}");
 }
 
 /// `// SAFETY:` で始まるコメントの塊（続く `//` の行を含む）を、行番号付きで集める。
@@ -541,8 +742,25 @@ fn backend_metal_color_attachment_safety_comment_keeps_its_rationale() {
         .collect();
     assert_eq!(
         color.len(),
-        1,
-        "expected exactly one `// SAFETY:` comment for `{COLOR_ATTACHMENT_SAFETY_MARKER}`"
+        2,
+        "expected exactly two `// SAFETY:` comments for `{COLOR_ATTACHMENT_SAFETY_MARKER}`"
+    );
+    let code: Vec<(usize, &str)> = code_lines().collect();
+    let mut owners: Vec<String> = color
+        .iter()
+        .map(|(no, _)| {
+            let after = code
+                .iter()
+                .position(|(n, _)| n > no)
+                .expect("code after SAFETY");
+            owner_of(&code, after)
+        })
+        .collect();
+    owners.sort();
+    assert_eq!(
+        owners,
+        ["fn color_attachment_zero(", "fn new_render_pipeline("],
+        "{FIX_HINT}"
     );
     let mut misses = Vec::new();
     for (no, text) in &color {

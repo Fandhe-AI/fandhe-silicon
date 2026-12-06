@@ -37,8 +37,8 @@ contract-core = []
 cpu-isa = []
 cpu-ops = []
 native-blocking-wait = ["fandhe-silicon-core/native-blocking-wait"]
-# 共通の crate の同名の feature へ転送し、Metal の背後実装の描画先と描画のパイプラインの作成のために objc2-metal の 3 つの header の feature を有効にする。
-graphics = ["fandhe-silicon-core/graphics", "objc2-metal?/MTLPixelFormat", "objc2-metal?/MTLRenderPipeline", "objc2-metal?/MTLTexture"]
+# 共通の crate の同名の feature へ転送し、Metal の背後実装の描画先と描画のパイプラインの作成のために objc2-metal の 3 つの header の feature を有効にし、描画の記録先の作成のために 3 つを足す。
+graphics = ["fandhe-silicon-core/graphics", "objc2-metal?/MTLPixelFormat", "objc2-metal?/MTLRenderPipeline", "objc2-metal?/MTLTexture", "objc2-metal?/MTLRenderPass", "objc2-metal?/MTLRenderCommandEncoder", "objc2-metal?/MTLDepthStencil"]
 ext-interop = ["fandhe-silicon-core/ext-interop"]
 # backend-* は共通契約の入口（contract-core）を前提とする。artifact-inspection は Metal の成果物を検査するため backend-metal を要求する。
 backend-metal = ["contract-core", "dep:objc2", "dep:objc2-foundation", "dep:objc2-metal", "dep:objc2-core-graphics"]

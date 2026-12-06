@@ -45,3 +45,47 @@ cargo test -p fandhe-silicon-contract --no-default-features --features backend-m
 | `color_target_check_rejects_only_a_depth_target` | 深度の設定の有無の 2 通り |
 | `color_and_depth_check_reports_the_first_cause` | 通る組、原因ごとの組、複数に当たるときの最初の原因 |
 | `clear_color_widens_each_component` | `DEFAULT_CLEAR_COLOR` の各成分が `f64::from` と等しい |
+
+## `create_render_encoder`
+
+色の描画先 1 つから、command buffer と render encoder まで作った記録先を返す。`create_render_encoder_with_depth` は従来の値（`Unsupported`）を持つ記録先を返す。
+
+### 照らす順と返す値
+
+| 順 | 場合 | 返す記録先 |
+| -- | ---- | ---------- |
+| 1 | 自 device がロスト | `DeviceLost { generation }` を持つ記録先 |
+| 2 | 描画先 handle の device の識別子が違う | `DeviceMismatch` を持つ記録先（自 device の表は引かない） |
+| 3 | 描画先が自 device の表に無い | `InvalidArgument`（文に操作の名前と `color`）を持つ記録先 |
+| 4 | 描画先が深度の設定を持つ | `InvalidArgument` を持つ記録先 |
+| 5 | `commandBuffer`・`renderCommandEncoderWithDescriptor` が `None`、識別子が尽きた | `BackendFailure`（`op` は失敗した呼び出しの名前）を持つ記録先 |
+| 6 | 成功 | 拒否の値を持たない記録先（世代は駆動の後の世代） |
+
+- 1〜5 は記録先の識別子が 0 で、記録先の表に項目を足さず、描画先の表も変えない。識別子が尽きたときは、開いた encoder に `endEncoding` を呼んでから手放す。
+- ロスト・駆動・ロストの順は `offscreen_target_request` を使い、`create_offscreen_target` と同じ。handle の欄は信じず、表から引いた値だけを使う。
+- 表の錠は、描画先の事実とテクスチャの複製を取り出す間だけ取る。Metal の呼び出しの間は、描画先の表も記録先の表も握らない。
+
+### 記録先の表
+
+- `MetalDevice::render_encoders`（`TargetTable<RenderRecording>`）。識別子は 1 から払い出し、使い回さない。
+- `RenderRecording` は command buffer・render encoder・作った時点の色のテクスチャ・深度（今は `None`）を持つ。
+- 成功した記録先に `commit` も `endEncoding` も呼ばない。device の `Drop` が、表に残る render encoder に `endEncoding` を呼んでから手放す。
+
+### 描画パスの設定
+
+- 色の添え物 0 は、テクスチャ・読み込み `Clear`・保存 `Store`・消去の色 `DEFAULT_CLEAR_COLOR`（各成分 `f64::from`）。
+- 色の添え物は `color_attachment_zero` で取る。`unsafe` はこの 1 ブロックだけで、`// SAFETY:` に番号 0 が範囲に入る根拠を書く。
+- `graphics` の転送に objc2-metal の header の feature `MTLRenderPass`・`MTLRenderCommandEncoder`・`MTLDepthStencil` を足している。
+
+### 確かめ方
+
+```text
+cargo test -p fandhe-silicon-contract --test backend_metal_no_recording --test backend_metal_unsafe_count
+cargo test -p fandhe-silicon-contract --no-default-features --features backend-metal,graphics --lib backend_metal
+```
+
+| 試験 | 内容 |
+| ---- | ---- |
+| `backend_metal_no_recording` | 描画の記録の語を禁じ、render encoder の語・`endEncoding` を決まった行と関数に固定し、header の feature の集合と `// SAFETY:` の数を固定する |
+| `backend_metal_unsafe_count` | `unsafe` のブロックの数 |
+| `try_insert_exhaustion_returns_the_resource_and_leaves_the_table_unchanged` | 識別子が尽きたとき、表を変えず資源を返す |
