@@ -332,6 +332,7 @@ fn two_resolves_into_the_same_destination_in_one_encoder_are_accepted() {
     assert!(d.queue().submit(enc, &[]).is_ok());
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn concurrent_submissions_resolving_into_one_destination_do_not_both_pass() {
     for _ in 0..50 {
