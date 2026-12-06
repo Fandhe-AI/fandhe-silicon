@@ -2382,6 +2382,17 @@ fn take_remaining<G>(
     ready
 }
 
+/// ロストを観測していたら、外した通知先の状態を全部 `Lost` にする。通知先は呼ばない。
+fn demote_if_lost(ready: Vec<Ready>, lost_observed: bool) -> Vec<Ready> {
+    if !lost_observed {
+        return ready;
+    }
+    ready
+        .into_iter()
+        .map(|(callback, generation, _)| (callback, generation, CompletionState::Lost))
+        .collect()
+}
+
 /// 最初の panic の中身だけを残し、後のものは捨てる。
 fn keep_first_panic(slot: &mut Option<PanicPayload>, payload: PanicPayload) {
     if slot.is_none() {
@@ -2685,6 +2696,8 @@ impl Drop for VulkanDevice {
             std::mem::forget(std::mem::take(&mut state.submissions.pending));
             self.native.leak = true;
         }
+        // 待ちが `ERROR_DEVICE_LOST` を返したか。残る通知先の補正に使う。
+        let mut lost_in_wait = false;
         if !state.submissions.pending.is_empty()
             && let Some(device) = &self.native.device
         {
@@ -2698,6 +2711,7 @@ impl Drop for VulkanDevice {
                 // それ以外の失敗は数回待ち直し、なお失敗なら
                 // 仕事が残る可能性があるので解放せずに手放す（漏らす）。
                 let waited = unsafe { device.device_wait_idle() };
+                lost_in_wait |= matches!(waited, Err(vk::Result::ERROR_DEVICE_LOST));
                 if matches!(waited, Ok(()) | Err(vk::Result::ERROR_DEVICE_LOST)) {
                     settled = true;
                     break;
@@ -2721,6 +2735,11 @@ impl Drop for VulkanDevice {
                 |submitted| self.classify(submitted),
             )
         };
+        // 待ちの `ERROR_DEVICE_LOST` と、判定が立てた印（`loss_seen`）のどちらのロストも、通知の前に反映する（通知先は呼ばない）。
+        let remaining = demote_if_lost(
+            remaining,
+            lost_in_wait || self.loss_seen.load(Ordering::Acquire),
+        );
         if let Some(payload) = run_callbacks(remaining, || self.current_generation()) {
             discard_panic(payload);
         }
@@ -8807,6 +8826,25 @@ mod on_complete_tests {
             deliver(ready, 1);
             assert_eq!(*seen.lock().unwrap(), vec![CompletionState::Lost]);
             assert!(seen_done.lock().unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn drop_gives_lost_to_completed_registrations_when_loss_was_observed() {
+        for lost in [false, true] {
+            let mut subs = pending_table();
+            let mut regs = Registrations::default();
+            let (seen, callback) = recorder();
+            assert!(register(&subs, &mut regs, 1, 1, callback).is_none());
+            subs.pending.insert(1, GroupState::Completed);
+            let ready = take_remaining(&subs, &mut regs, true, 1, classify);
+            deliver(demote_if_lost(ready, lost), 1);
+            let expected = if lost {
+                CompletionState::Lost
+            } else {
+                CompletionState::Complete
+            };
+            assert_eq!(*seen.lock().unwrap(), vec![expected]);
         }
     }
 
