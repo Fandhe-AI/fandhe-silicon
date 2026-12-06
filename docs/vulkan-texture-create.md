@@ -69,13 +69,13 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 ### 作成の鍵
 
-`API_DEVICE_CREATE_TEXTURE` は、判定の材料を捕捉し、かつ実効の版が 1.3 以上の device で `S2`、捕捉が無いか 1.3 未満のとき `S0`。どちらも理由と根拠は無い。`API_DEVICE_CREATE_SAMPLER` は変えず、行の無い鍵の値のまま。
+`API_DEVICE_CREATE_TEXTURE` は、判定の材料を捕捉し、かつ実効の版が 1.3 以上の device で `S2`、捕捉が無いか 1.3 未満のとき `S0`。どちらも理由と根拠は無い。`API_DEVICE_CREATE_SAMPLER` も同じ値を返す（[vulkan-sampler-create](vulkan-sampler-create.md)）。
 
 ### 破棄ほか
 
 - `destroy_texture`: この device の識別子で、払い出しの世代と識別子が表にある handle だけを外し、image・メモリの順に解放する。別の device の handle と表に無い handle は何もしない。ロストの後も解放する
 - `destroy_view`: 何もしない
-- `create_sampler`: `Unsupported`（`op` は `create_sampler`）
+- `create_sampler`: サンプラーを作る（[vulkan-sampler-create](vulkan-sampler-create.md)）
 - device の破棄: 表に残るテクスチャを、描画先と同じ位置で解放する。投入の資源を漏らすときは破棄しない
 
 ## device の要る試験（2/3）
