@@ -3459,6 +3459,14 @@ impl VulkanDevice {
         .err()
     }
 
+    /// 駆動を今すぐ 1 回行う。通知先の panic は再送出する。返す値を決める前に呼び、駆動が観測したロストを、
+    /// 呼び出し側へ返す結果と通知先へ渡す状態の両方に先に反映する。
+    fn drive_now(&self) {
+        if let Some(payload) = self.drive_callbacks_catching() {
+            resume_unwind(payload);
+        }
+    }
+
     /// 操作が戻る時に `drive_callbacks_catching` を呼ぶ印。操作の先頭で作る。
     fn drive_on_return(&self) -> OnReturn<impl FnMut() -> Option<PanicPayload> + '_> {
         OnReturn(|| self.drive_callbacks_catching())
@@ -4099,6 +4107,7 @@ impl CommandQueue for VulkanDevice {
         let issued = self.issue_locked(&[commands.__backend_id()], "submit", |_| {
             reject_wait("submit(wait)", wait)
         });
+        self.drive_now();
         self.settle_observed_loss()?;
         let (generation, sequence) = issued?;
         commands.__backend_disarm_closer();
@@ -4124,6 +4133,7 @@ impl CommandQueue for VulkanDevice {
         let issued = self.issue_locked(&ids, "submit_many", |generation| {
             precheck_submit_many(ids.len(), after, wait, self.id, generation)
         });
+        self.drive_now();
         self.settle_observed_loss()?;
         let (generation, sequence) = issued?;
         for command in &mut commands {
@@ -4154,7 +4164,8 @@ impl CommandQueue for VulkanDevice {
                 .submissions
                 .state_of(token.sequence, |submitted| self.classify(submitted))
         };
-        // ロストの照らし（`settle_observed_loss`）。
+        // 返す値を決める前に駆動し、駆動が観測したロストを答えにも反映する（通知先へ渡す状態と揃える）。
+        self.drive_now();
         if self.settle_observed_loss().is_err() {
             return CompletionState::Lost;
         }
@@ -4167,7 +4178,8 @@ impl CommandQueue for VulkanDevice {
     /// `poll`・`poll_ex`・`wait_blocking`（feature `native-blocking-wait` の下）・`allocate`・`on_complete`・device の破棄の
     /// 中で終端と分かった時に、その呼び出しを行ったスレッドで呼ぶ。値は `poll` と同じ判定で、別の device の印・世代違いの印・
     /// 払い出していない番号・ロストした device は、登録せずにその場で `Lost`。ロストへ移った時は、登録した世代の古い
-    /// ものにも `Lost` を 1 回渡す。回収はしない。`wait_blocking` が待つ間は投入済みの表の錠を握るので、その間の
+    /// ものにも `Lost` を 1 回渡す。回収はしない。登録した通知先は device が持つので、通知先が同じ device を共有する強い参照
+    /// （`Arc` など）を持つと循環して破棄が走らない。通知先は device を強く参照しない。`wait_blocking` が待つ間は投入済みの表の錠を握るので、その間の
     /// `on_complete`・`poll` は待たされる。
     fn on_complete(&self, token: SubmitToken, callback: Box<dyn FnOnce(CompletionState) + Send>) {
         let _drive = self.drive_on_return();
@@ -4239,6 +4251,7 @@ impl CommandQueue for VulkanDevice {
             .check_not_lost()
             .and_then(|()| self.wait_on_token(token, timeout));
         self.release_finished();
+        self.drive_now();
         self.settle_observed_loss()?;
         result
     }
