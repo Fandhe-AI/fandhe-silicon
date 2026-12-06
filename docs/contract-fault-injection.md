@@ -222,7 +222,7 @@ TASK-271 の作業を進めるにあたり、記録の所在と本リポの現�
 
 `backend-metal` と `fault-injection` の両方を付けた macOS のビルドにだけある。対応するタスクのポインタ: TASK-271。
 
-- Metal の device は `Device::fault_hooks()` を上書きし、自身を `Some` で返す。`FaultHooks` は `simulate_device_lost` だけを上書きし、`arm_gate`・`open_gate`・`simulate_runtime_error`・`simulate_validation_report` は既定の本体（`UnsupportedExtensionDefault`）のまま
+- Metal の device は `Device::fault_hooks()` を上書きし、自身を `Some` で返す。`FaultHooks` は `simulate_device_lost`・`arm_gate`・`open_gate`・`simulate_runtime_error` を上書きし、`simulate_validation_report` は既定の本体（`UnsupportedExtensionDefault`）のまま（所在は [metal-runtime-error](metal-runtime-error.md)）
 - `simulate_device_lost(reason)`: 1 回目は、指定の理由を記録し、`Device::generation()` の値をプロセスの世代の源から取り直し、登録済みのコールバックを錠の外で 1 回、指定の理由で呼ぶ。理由は `Unrecoverable` を含めてそのまま渡す。2 回目以降は何もせず `Ok`（世代もコールバックの数も変わらない）。世代の源が尽きていれば、状態を変えずに `BackendFailure` を返す。`Drop` ではコールバックを呼ばない
 - device の型は `DeviceLostNotify` を実装し、コールバックの登録は上書きになる。ロストの後の登録は保持するだけで呼ばない。`Box<dyn Device>` からは登録に届かないので、登録は crate の内側の試験から行う
 - 世代は device ごとに書き換えられる値で、投入の印・バッファのハンドルの払い出しと照合も、いまの値を読む。ロストの後の操作の拒否はこの段では持たない
@@ -336,7 +336,7 @@ feature `fault-injection` の下で、3 つの背後実装の module（`backend_
 | 表の行 | 前の値 → 今の値 | 測ったコマンド |
 | ------ | --------------- | -------------- |
 | 「Metal の `fault_hooks`（TASK-2932）」の節の `FaultHooks` の項 | `simulate_device_lost` だけを上書きし、ほかの 4 操作は既定の本体のまま → `simulate_device_lost`・`arm_gate`・`open_gate` を上書きし、`simulate_runtime_error`・`simulate_validation_report` は既定の本体のまま（所在は [metal-fault-gate](metal-fault-gate.md)） | `grep -n 'fn arm_gate\|fn open_gate\|fn simulate_device_lost' crates/contract/src/backend_metal.rs` |
-| 同じ節の device に触る試験の項（`device_tests::lost` と `fault_hooks_are_present_and_the_loss_moves_the_generation_once`） | `arm_gate`・`open_gate` が既定の本体を返すこと → `arm_gate`・`open_gate` が `Ok(())`、`simulate_runtime_error`・`simulate_validation_report` が既定の本体を返すこと | `grep -n 'HookFault::' crates/contract/tests/backend_metal_fault.rs`、`grep -n 'fn the_hooks_are_present_and_only_the_loss_is_overridden' -A12 crates/contract/src/backend_metal.rs` |
+| 同じ節の device に触る試験の項（`device_tests::lost` と `fault_hooks_are_present_and_the_loss_moves_the_generation_once`） | `arm_gate`・`open_gate` が既定の本体を返すこと → `arm_gate`・`open_gate`・`simulate_runtime_error` が `Ok(())`、`simulate_validation_report` が既定の本体を返すこと | `grep -n 'HookFault::' crates/contract/tests/backend_metal_fault.rs`、`grep -n 'fn the_hooks_are_present_and_only_the_validation_report_keeps_the_default' -A12 crates/contract/src/backend_metal.rs` |
 
 ## Vulkan の `fault_hooks`（TASK-2933）
 
