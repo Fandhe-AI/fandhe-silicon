@@ -12,6 +12,7 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 | 名前の検査 `check_debug_label` | `crates/core/src/graphics/debug_marker.rs`（`graphics` モジュールから公開） |
 | 開いたグループの数え | `crates/core/src/graphics.rs` の `RenderEncoder`（非公開の欄と `__backend_open_groups`・`__backend_push_group`・`__backend_pop_group`） |
 | 試験用の device の実装 | `crates/core/src/stub_device.rs` の `impl GraphicsOps for StubGraphics` |
+| 問合せの添字の照らし `check_query_index`・遮蔽の offset の計算 `occlusion_offset` | `crates/core/src/graphics/render_query.rs`（`graphics` モジュールから公開） |
 | Metal・Vulkan の実装 | `crates/contract/src/backend_metal.rs`・`crates/contract/src/backend_vulkan/graphics.rs` |
 
 ## 操作
@@ -40,10 +41,17 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 
 Metal・Vulkan は 3 操作とも引数を照らさず `Unsupported` を返す。
 
+## 問合せの添字と遮蔽の offset
+
+- `check_query_index(set_count, index)` は `index >= set_count` を `InvalidArgument` で拒む。`set_count` が 0 のときは常に拒む。
+- `occlusion_offset(index, max_offset)` は `index * QUERY_SIZE`（8）を返す。`max_offset` を超えると `InvalidArgument`、等しいときは通す。数えるときのあふれも `InvalidArgument`。
+- どちらも device・状態に触れない。
+
 ## 試験
 
 | 内容 | 場所 |
 | ---- | ---- |
+| 問合せの添字と遮蔽の offset | `crates/core/src/graphics/render_query.rs` の `mod tests` と rustdoc の例 |
 | 名前の検査と数え | `crates/core/src/graphics/debug_marker.rs` の `mod tests` |
 | 試験用の device の返し | `crates/core/src/stub_device.rs` の `mod tests`（`debug_ops_*`） |
 | 3 操作それぞれを欠く `compile_fail,E0046` の例 | `crates/core/src/graphics.rs` の rustdoc、`crates/core/tests/graphics_ops_doctest_shape.rs` |
