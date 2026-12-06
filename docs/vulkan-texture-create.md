@@ -107,3 +107,50 @@ cargo test -p fandhe-silicon-contract --test backend_vulkan_unsafe_count
 ```
 
 試験は下位の呼び出しを記録するだけの値で、作る形の拒否が下位の作成を呼ばないこと、上限の超過、形式の表、バイト数の計算とあふれ、失敗時の後始末の順、識別子の払い出しと尽きたとき、別の device の handle の無視、作成の鍵の値を確かめる。
+
+## 完了の条件の確かめ（3/3）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-400。ポインタのみ）。
+
+### device に触らない試験
+
+```sh
+cargo test -p fandhe-silicon-contract --features backend-vulkan --lib backend_vulkan::texture
+cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics --lib backend_vulkan::texture
+cargo test -p fandhe-silicon-contract --test backend_vulkan_unsafe_count
+```
+
+通るときの出力で見るところ:
+
+- 先の 2 本は `test result: ok.` の行で `failed` が 0、`passed` が 19（`backend_vulkan::texture::tests` の `#[test]` の数）。フィルタは部分一致なので、試験の名前がすべて `backend_vulkan::texture::tests::` で始まることも見る
+- 後の 1 本は `test result: ok. 1 passed; 0 failed`（この試験は `required-features` を持たない）
+
+### device の要る試験の件数
+
+```sh
+cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection --test backend_vulkan_texture
+```
+
+通るときの出力は `0 passed; 0 failed; 5 ignored`。
+
+### device の要る 5 本
+
+どれも `#[ignore = "requires a Vulkan device"]` で、`--ignored` を付けたときだけ走る。先頭の 1 本は `Profile::Graphics` を request するので、feature `graphics` を足す。実効の版が 1.3 未満の device では `textures()` が `None` になり、試験は落ちる。
+
+5 本をまとめて流す。
+
+```sh
+cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection,graphics --test backend_vulkan_texture -- --ignored
+```
+
+通るときの出力は `5 passed; 0 failed`。
+
+1 本ずつ流す。通るときの出力は `1 passed`。
+
+```sh
+cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection,graphics --test backend_vulkan_texture -- --ignored --exact both_profiles_have_textures_and_answer_s2_for_the_create_texture_key
+cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection,graphics --test backend_vulkan_texture -- --ignored --exact creation_after_a_simulated_loss_is_device_lost
+cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection,graphics --test backend_vulkan_texture -- --ignored --exact formats_in_the_table_create_a_2d_texture_and_others_are_unsupported
+cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection,graphics --test backend_vulkan_texture -- --ignored --exact queries_return_the_creation_values_for_every_kind
+cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection,graphics --test backend_vulkan_texture -- --ignored --exact rejected_descriptors_do_not_use_an_identifier
+```
