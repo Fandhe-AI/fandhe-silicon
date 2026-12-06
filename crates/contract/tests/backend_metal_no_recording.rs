@@ -10,7 +10,7 @@
 //! ただし feature `fault-injection` の試験用の門の待ちを積む 1 行（`encode_gate_wait` の中）だけは除き、
 //! その行がコード本体にちょうど 1 つで、門の関数の中にあることを別の試験で照らす（TASK-319 のポインタ）。
 //! 問合せの組の作成・書き込み・解決（TASK-609 のポインタ）は、決まった行と 2 つの header の feature
-//! （`MTLCounters`・`MTLBlitPass`）だけで許す。
+//! （`MTLCounters`・`MTLBlitPass`）だけで許す。標本の取り先の設定の 3 つの `// SAFETY:` は別に数える。
 //! `contents()` 越しの `copy_nonoverlapping` による読み書きの 2 つの `// SAFETY:` は、そのバッファを使った投入が
 //! すべて完了していることの確かめに根拠を置く。compute encoder へ設定する 3 つの `unsafe` ブロックと、blit encoder へ
 //! バッファ間のコピーを積む 1 つの `// SAFETY:` は、呼ぶメソッドごとに 1 つずつあり、CPU 側で確かめた前提の語句を保つ。
@@ -501,6 +501,24 @@ const ENCODER_SAFETY: &[(&str, &[&str])] = &[
     ),
 ];
 
+/// 標本の取り先の設定の 3 つの呼び出しの印と、それぞれの `// SAFETY:` が含んでいなければならない語句。
+const SAMPLE_ATTACHMENT_SAFETY: &[(&str, &[&str])] = &[
+    (
+        "setStartOfEncoderSampleIndex",
+        &[
+            "組の個数より小さい",
+            "識別子と世代",
+            "in_flight",
+            "この関数の中で",
+        ],
+    ),
+    (
+        "setEndOfEncoderSampleIndex",
+        &["MTLCounterDontSample", "定数"],
+    ),
+    ("setObject_atIndexedSubscript", &["定数の 0", "範囲に入る"]),
+];
+
 /// 描画先のテクスチャの記述子へ幅と高さを渡す 2 つの呼び出しの印と、それぞれの `// SAFETY:` が含んでいなければならない語句。
 const TARGET_DESCRIPTOR_SAFETY: &[(&str, &[&str])] = &[
     ("setWidth", &["offscreen_target_plan", "1 以上", "上限以下"]),
@@ -533,6 +551,9 @@ fn backend_metal_contents_safety_comments_state_the_completed_submission_rationa
                     .iter()
                     .any(|(marker, _)| flat.contains(marker))
                 && !TARGET_DESCRIPTOR_SAFETY
+                    .iter()
+                    .any(|(marker, _)| flat.contains(marker))
+                && !SAMPLE_ATTACHMENT_SAFETY
                     .iter()
                     .any(|(marker, _)| flat.contains(marker))
         })
@@ -834,6 +855,38 @@ fn backend_metal_color_attachment_safety_comment_keeps_its_rationale() {
     assert!(
         misses.is_empty(),
         "the color attachment SAFETY comment lost its rationale:\n{}",
+        misses.join("\n")
+    );
+}
+
+#[test]
+fn backend_metal_sample_attachment_safety_comments_keep_their_rationale() {
+    let comments = safety_comments();
+    let mut misses = Vec::new();
+    for (marker, phrases) in SAMPLE_ATTACHMENT_SAFETY {
+        let found: Vec<_> = comments
+            .iter()
+            .filter(|(_, text)| flatten(text).contains(marker))
+            .collect();
+        assert_eq!(
+            found.len(),
+            1,
+            "expected exactly one `// SAFETY:` comment for `{marker}`"
+        );
+        for (no, text) in &found {
+            let flat = flatten(text);
+            for phrase in *phrases {
+                if !flat.contains(phrase) {
+                    misses.push(format!(
+                        "src/backend_metal.rs:{no}: missing `{phrase}` in the `{marker}` SAFETY comment"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(
+        misses.is_empty(),
+        "a sample attachment SAFETY comment lost its rationale:\n{}",
         misses.join("\n")
     );
 }
