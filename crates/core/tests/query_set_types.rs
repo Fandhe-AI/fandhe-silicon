@@ -1,6 +1,4 @@
 //! 問合せの組の記述子・種類・handle の値を別の crate から固定する公開テスト（TASK-609）。
-//!
-//! 機材には触れない。
 
 use fandhe_silicon_core::query_set::{QuerySetDescriptor, QuerySetHandle, QueryType};
 

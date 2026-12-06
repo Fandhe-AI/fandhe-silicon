@@ -1,6 +1,6 @@
 //! 確かめた解決先の台帳の遷移と照らしを別の crate から固定する公開テスト（TASK-609）。
 //!
-//! 純粋な部品だけを使い、機材にも device にも触れない。
+//! 純粋な部品だけを使い、device に触れない。
 
 use fandhe_silicon_core::error::{CompletionState, CompletionStateEx, ContractError};
 use fandhe_silicon_core::query_set::{RecordedUse, ResolveDestinationState, ResolveLedger};

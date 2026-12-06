@@ -1,6 +1,6 @@
 //! `Device::query_sets` の既定が `None` であることを別の crate から固定する公開テスト（TASK-609）。
 //!
-//! 試験用のダミーの device はこのファイルの中だけにあり、公開 API ではない。機材には触れない。
+//! 試験用のダミーの device はこのファイルの中だけにあり、公開 API ではない。
 
 use fandhe_silicon_core::capability::{
     BackendKind, Capabilities, CapabilityLevel, FeatureId, LimitsTable,
