@@ -274,6 +274,10 @@ name = "backend_metal_request_no_other_provider"
 required-features = ["backend-metal", "backend-vulkan", "backend-cuda", "fault-injection"]
 
 [[test]]
+name = "backend_metal_runtime_error"
+required-features = ["backend-metal", "fault-injection", "native-blocking-wait"]
+
+[[test]]
 name = "backend_metal_texture"
 required-features = ["backend-metal", "graphics", "fault-injection"]
 

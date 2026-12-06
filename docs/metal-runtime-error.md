@@ -29,16 +29,34 @@ device に触らない単体試験で確かめている範囲（投入済みの�
 - 説明の表は取り除く経路が無く、仕込みを取った投入の数だけ増える（試験用の feature の裏だけ）。
 - ほかの投入の状態は変わらない。実際に `Error` で終わった投入の説明は `the submission ended with an error` のまま。
 
-device の要る試験（`wait_blocking` の戻り・確定前に拒んだ投入が仕込みを取らないこと・`on_complete`・`poll`・`poll_ex`・`gpu_timing` への結線）は後続の段で足す。それまでは、それらの動きを本書の約束にしない。
+`wait_blocking`・`poll`・`poll_ex` の戻りは、節「device の要る試験（2/3）」の 3 本が Metal の device の上で照らす。確定の前に拒んだ投入が仕込みを取らないこと・`on_complete`・`gpu_timing` への結線は、本書の約束にしない。
+
+## device の要る試験（2/3）
+
+| 試験 | 照らす値 |
+| ---- | -------- |
+| `an_armed_runtime_error_fails_the_next_submission_with_its_description` | 仕込みの後の投入は、`wait_blocking` が上限なし・ありのどちらでも `BackendFailure`（`op` は `wait_blocking`、`backend` は Metal、説明は `injected`）で、`failure_class()` は `Runtime`。`poll` は `Lost`、`poll_ex` は `RuntimeError`。別の投入で回収を進めた後も、`poll` は `Lost`、`poll_ex` は `RuntimeError`、`wait_blocking` は同じ `BackendFailure` |
+| `the_device_keeps_working_after_the_injected_failure` | 失敗の後も世代は変わらない。確保・書き込み・読み戻しの往復は値を保つ。新しい投入は `wait_blocking` が `Ok(())`、`poll` と `poll_ex` は `Complete` |
+| `only_the_armed_submission_fails_among_three` | 投入 A・仕込み・投入 B・投入 C の順で、B だけが `BackendFailure`。A と C は `Ok(())` と `Complete` で、B の失敗の後も `Complete` のまま。B の `poll_ex` は `RuntimeError` |
+
+- ファイル: `crates/contract/tests/backend_metal_runtime_error.rs`
+- `required-features`: `backend-metal`・`fault-injection`・`native-blocking-wait`
+- cfg: `target_os = "macos"`
+- ignore の属性の理由: `touches the Metal device; run only in a dedicated device session`
+- 本体の上限: 30 秒
 
 ## 確かめ方
 
 ```text
 cargo test -p fandhe-silicon-contract --features backend-metal,fault-injection,native-blocking-wait --lib armed
+cargo test -p fandhe-silicon-contract --features backend-metal,fault-injection,native-blocking-wait --test backend_metal_runtime_error
 ```
+
+macOS で device の無い流しでは 3 件が ignored と数えられ、macOS 以外では 0 件になる。
 
 ## 段
 
 | 段 | 内容 | Issue |
 | -- | ---- | ----- |
 | 1/3 | 仕込みと、失敗の説明を `wait_blocking` に載せる実装・単体試験 | #4096 |
+| 2/3 | 差し込みで失敗にした投入の wait_blocking・poll・poll_ex の device の要る試験 | #4100 |
