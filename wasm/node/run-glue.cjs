@@ -48,6 +48,18 @@ function readF32(file) {
 const EXPORTS = {
   roundtrip_f32: { kind: "fixed", call: (glue, row) => f32ToHex(glue.roundtrip_f32(hexToF32(row.input))) },
   detect_isa_bits: { kind: "fixed", call: (glue) => [(glue.detect_isa_bits() >>> 0).toString(16).padStart(8, "0")] },
+  stub_flow_f32: {
+    kind: "fixed",
+    call: (glue, row) => {
+      const input = hexToF32(row.input);
+      const out = new Float32Array(input.length);
+      new Uint32Array(out.buffer).fill(FILL_WORD);
+      if (glue.stub_flow_f32(input, out) >>> 0 !== 0) {
+        throw new Error("nonzero return");
+      }
+      return f32ToHex(out);
+    },
+  },
   gemm_scalar: { kind: "gemm", call: (glue, a, b, m, k, n, out) => glue.gemm_scalar(a, b, m, k, n, out) },
   gemm_simd: { kind: "gemm", call: (glue, a, b, m, k, n, out) => glue.gemm_simd(a, b, m, k, n, out) },
   topk_scalar: { kind: "topk", call: (glue, scores, k, out) => glue.topk_scalar(scores, k, out) },

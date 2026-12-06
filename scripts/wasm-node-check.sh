@@ -8,7 +8,8 @@
 #   [--record-dir <dir> --record-combination <name>]
 #        scripts/wasm-node-check.sh --recount <dir> [--expect-cases <path>]
 #   --wasm  既にある scalar の .wasm を使う（cargo を呼ばない）。省略時は行が使うビルドだけを
-#           `-p wasm-glue` で --profile wasm-size でビルドする（simd128 は +simd128 と別の target ディレクトリ）
+#           `-p wasm-glue --features stub-flow` で --profile wasm-size でビルドする（simd128 は +simd128 と別の target ディレクトリ）。
+#           渡す .wasm が stub-flow なしのビルドなら、固定の行 stub_flow_f32 は呼び出しの失敗として mismatch になる
 #   --wasm-simd128 既にある simd128 の .wasm（TASK-994）。どちらかの口を渡したら cargo でビルドしない
 #   --cases 照合の入力の JSON（既定: wasm/node/cases.json）
 #   --output-dir 選んだときだけ、native-scalar の生成の行の保存の形（manifest・入力・参照・wasm の出力・outputs.json）
@@ -104,7 +105,7 @@ import sys
 
 HEX = re.compile(r"[0-9a-f]{8}\Z")
 ID = re.compile(r"[a-z0-9][a-z0-9-]{0,63}\Z")
-FIXED_EXPORTS = ("roundtrip_f32", "detect_isa_bits")
+FIXED_EXPORTS = ("roundtrip_f32", "detect_isa_bits", "stub_flow_f32")
 # T1 の閾値（TASK-995）。要素ごとに、相対が T1_RELATIVE 未満か絶対が T1_ABSOLUTE 未満なら一致（厳密な `<`・誤差は f64）。
 # 共通の道具の `T1` と同じ値で、閾値で比べる行（KINDS の t1 の欄）の判定と `t1:` の行だけが読む。引数・環境変数・入力では変えない。
 # BEGIN t1-thresholds
@@ -482,6 +483,8 @@ def load_cases(path):
             ref = r.get("reference")
             if ref is not None:
                 ref = hexlist(ref, "reference")
+            if r["export"] == "stub_flow_f32" and ref is not None and ref != inp:
+                die("stub_flow_f32 reference must equal its input in row: " + rid)
             row.update(case=None, src=src, inp=inp, ref=ref)
         rows.append(row)
     return rows, expect
@@ -1287,7 +1290,7 @@ main() {
     if [ "${need_scalar}" = 1 ]; then
       log "cargo build (wasm-glue, wasm32-unknown-unknown, profile wasm-size, scalar)"
       env -u RUSTFLAGS -u CARGO_BUILD_RUSTFLAGS -u CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS CARGO_ENCODED_RUSTFLAGS= \
-        cargo build --manifest-path wasm/Cargo.toml -p wasm-glue --locked \
+        cargo build --manifest-path wasm/Cargo.toml -p wasm-glue --locked --features stub-flow \
         --target wasm32-unknown-unknown --profile wasm-size >&2
       wasm_scalar="${target_dir}/wasm32-unknown-unknown/wasm-size/wasm_glue.wasm"
     fi
@@ -1295,7 +1298,7 @@ main() {
       log "cargo build (wasm-glue, wasm32-unknown-unknown, profile wasm-size, simd128)"
       env -u RUSTFLAGS -u CARGO_BUILD_RUSTFLAGS -u CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS \
         CARGO_ENCODED_RUSTFLAGS="$(printf -- '-C\037target-feature=+simd128')" \
-        cargo build --manifest-path wasm/Cargo.toml -p wasm-glue --locked \
+        cargo build --manifest-path wasm/Cargo.toml -p wasm-glue --locked --features stub-flow \
         --target wasm32-unknown-unknown --profile wasm-size --target-dir "${target_dir}/node-simd128" >&2
       wasm_simd="${target_dir}/node-simd128/wasm32-unknown-unknown/wasm-size/wasm_glue.wasm"
     fi

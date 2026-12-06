@@ -151,6 +151,12 @@ pub fn topk_simd(scores: &[f32], k: usize, out: &mut [u8]) -> u32 {
     })
 }
 
+// 試験用の feature の下だけの export（TASK-642 のポインタ）。
+#[cfg(feature = "stub-flow")]
+mod stub_flow;
+#[cfg(feature = "stub-flow")]
+pub use stub_flow::stub_flow_f32;
+
 #[cfg(test)]
 mod tests {
     use super::{
