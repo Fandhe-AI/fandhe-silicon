@@ -66,6 +66,26 @@ c は、device の作成で異方性の機能を有効にしていないので�
 
 表に残るサンプラーは、device の `Drop` が `vkDestroySampler` で破棄する。投入の資源を漏らす側（`Native` の `leak`）では破棄しない。
 
+## device の要る試験（2/3）
+
+`crates/contract/tests/backend_vulkan_sampler.rs`（`required-features` は `backend-vulkan` と `fault-injection`）。公開の口（`VulkanDeviceProvider::request` から `Device::textures()`）だけを呼ぶ。どれも `#[ignore = "requires a Vulkan device"]` で、`--ignored` を付けたときだけ走る。
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `both_profiles_have_textures_and_answer_s2_for_both_create_keys` | 2 つのプロファイルで `textures()` が `Some`、テクスチャとサンプラーの作成の鍵がどちらも S2（理由・根拠なし） |
+| `default_descriptor_creates_a_sampler_on_the_same_device` | 既定の記述子で作れ、識別子は 1、device の識別子と世代がバッファと等しい |
+| `creation_after_a_simulated_loss_is_device_lost` | 模擬のロストの後の作成が `DeviceLost`（世代は device の値） |
+| `rejected_descriptors_return_their_errors_without_skipping_an_identifier` | 記述子の値の拒否 7 種が `InvalidArgument`（欄の名前入り）、能力の 4 行が `CapabilityInsufficient`（`required` は S1、`actual` は device の問合せの値）、拒否の後の作成の識別子が飛ばない |
+| `creation_stops_at_exactly_the_sampler_allocation_limit` | 作れた数がちょうど `CapacityExceeded` の `capacity`、上限の後も同じ値を返す |
+
+前提: 実効の版が 1.3 以上の device（1.3 未満では `textures()` が `None` で試験は落ちる）。`Profile::Graphics` を使う試験は feature `graphics` を足して流す（無いと request が `InvalidCombination`）。サンプラーの破棄の操作は公開しないので、試験は handle を解放しない。
+
+件数だけを確かめるコマンド（`5 ignored` で通る）:
+
+```sh
+cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection --test backend_vulkan_sampler
+```
+
 ## 確かめ方
 
 ```bash
