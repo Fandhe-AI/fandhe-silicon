@@ -53,3 +53,58 @@ macOS 以外では 0 件になる。device の無い環境では 5 件が `ignor
 | 段 | 内容 | Issue |
 | -- | ---- | ----- |
 | 1/2 | 能力の取得の失敗と非対応の区別・診断・能力不足の照らす順の device の要る試験を ignore 付きで足す | #4190 |
+| 2/2 | 完了の条件の確かめ | #4191 |
+
+## 完了の条件の確かめ（2/2）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-556。ポインタのみ）。
+
+時点のコミットは `866cf8747d1cc3ec0f10bbd9702d9740aa7f161e`（1/2 のマージ。親は `5e57fc3f8f5cb39b1d714a112d0673a28eb20bcf`）。
+この commit の main の push の CI（run `47692716167`）は全体が `success` で、macOS のジョブ（`make verify + build-profiles (macos-latest)`、job `146218853565`）の `make verify` の段が (3) の出力を持つ。
+試験の名前と件数は `git grep` で `866cf874` から、差は `git diff` で引いた。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| 1 | 5 本の試験の名前 | `git grep -n "fn <名前>" 866cf874 -- crates/contract/tests/backend_metal_error_values.rs` を 1 本ずつ | 5 本とも 1 行ずつ当たる |
+| 2 | `#[ignore]` の件数 | `git grep -c "^#\[ignore" 866cf874 -- crates/contract/tests/backend_metal_error_values.rs` | 5。無印の `#\[ignore` で数えると 6 になる（5 行目のモジュールの説明の 1 行が当たる） |
+| 3 | device の無い環境の実行 | 上の run の macOS のジョブの `Running tests/backend_metal_error_values.rs` | `running 5 tests`・5 本とも `ignored`・`5 ignored` |
+| 4 | unsafe の個数の試験の期待 | `git diff --stat 5e57fc3f 866cf874 -- crates/contract/tests/backend_metal_unsafe_count.rs` | 出力なし。`crates` の差分の `unsafe` を含む `+`・`-` の行は 0 |
+| 5 | 依存の記録 | `git diff --stat 5e57fc3f 866cf874 -- Cargo.lock deps-approved.toml` | 出力なし |
+| 6 | main の push の CI | `gh run view 47692716167 --json conclusion,headSha,jobs` | `conclusion` は `success`、`headSha` は `866cf8747d1cc3ec0f10bbd9702d9740aa7f161e`。`PR title (Conventional Commits)` の `skipped` 以外のジョブは `success` |
+
+device の要る試験は `--ignored` を付けていない。
+
+(1) の出力。
+
+```text
+866cf874:crates/contract/tests/backend_metal_error_values.rs:181:fn a_failed_query_is_s0_and_stays_distinct_from_unsupported_over_the_metal_device() {
+866cf874:crates/contract/tests/backend_metal_error_values.rs:223:fn the_two_step_rule_reads_the_device_or_reports_s0_over_the_metal_device() {
+866cf874:crates/contract/tests/backend_metal_error_values.rs:271:fn unsupported_reasons_and_evidence_follow_the_common_rules_over_the_metal_device() {
+866cf874:crates/contract/tests/backend_metal_error_values.rs:310:fn a_real_shortage_is_returned_before_the_metal_api_is_reached() {
+866cf874:crates/contract/tests/backend_metal_error_values.rs:345:fn diagnostics_report_the_adapter_and_backend_names_over_the_metal_device() {
+```
+
+(2) の出力（`git grep -n "^#\[ignore" …`）。
+
+```text
+866cf874:crates/contract/tests/backend_metal_error_values.rs:180:#[ignore = "touches the Metal device; run only in a dedicated device session"]
+866cf874:crates/contract/tests/backend_metal_error_values.rs:222:#[ignore = "touches the Metal device; run only in a dedicated device session"]
+866cf874:crates/contract/tests/backend_metal_error_values.rs:270:#[ignore = "touches the Metal device; run only in a dedicated device session"]
+866cf874:crates/contract/tests/backend_metal_error_values.rs:309:#[ignore = "touches the Metal device; run only in a dedicated device session"]
+866cf874:crates/contract/tests/backend_metal_error_values.rs:344:#[ignore = "touches the Metal device; run only in a dedicated device session"]
+```
+
+(3) の出力（CI のログの時刻とジョブ名の前置きは省いた）。
+
+```text
+running 5 tests
+test a_failed_query_is_s0_and_stays_distinct_from_unsupported_over_the_metal_device ... ignored, touches the Metal device; run only in a dedicated device session
+test a_real_shortage_is_returned_before_the_metal_api_is_reached ... ignored, touches the Metal device; run only in a dedicated device session
+test diagnostics_report_the_adapter_and_backend_names_over_the_metal_device ... ignored, touches the Metal device; run only in a dedicated device session
+test the_two_step_rule_reads_the_device_or_reports_s0_over_the_metal_device ... ignored, touches the Metal device; run only in a dedicated device session
+test unsupported_reasons_and_evidence_follow_the_common_rules_over_the_metal_device ... ignored, touches the Metal device; run only in a dedicated device session
+
+test result: ok. 0 passed; 0 failed; 5 ignored; 0 measured; 0 filtered out; finished in 0.00s
+```
+
+(4)・(5) の `git diff --stat` の出力はどちらも空。
