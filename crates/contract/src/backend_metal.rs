@@ -2774,6 +2774,27 @@ fn classify_reflected_buffer(
     })
 }
 
+/// 宣言の slot がすべて `layout.slots` にあることを確かめる。device に触らない。
+///
+/// 呼び出し側が先に `check_unique_slots` と件数の照らし（C1）を通す前提で、
+/// 件数が同じなら集合が一致する。照らした宣言と別の slot の layout が登録されるのを防ぐ。
+/// 違反は先頭が `C2:` の `InvalidArgument`。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn check_layout_matches_declared(
+    declared: &[OperandSpec<'_>],
+    layout: &BindingLayout,
+) -> Result<(), ContractError> {
+    for spec in declared {
+        if !layout.slots.contains(&spec.slot) {
+            return Err(ContractError::InvalidArgument(format!(
+                "C2: slot {}: declared slot is not in the binding layout",
+                spec.slot
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// 宣言と reflection のバッファ引数を slot の組で比べる。device に触らない。
 ///
 /// 呼び出し側が先に `check_unique_slots` を通す前提。違反は先頭が `C2:` の `InvalidArgument`。
@@ -2796,6 +2817,10 @@ fn check_reflected_operands(
     }
     let mut ordered: Vec<&OperandSpec<'_>> = declared.iter().collect();
     ordered.sort_by_key(|d| d.slot);
+    // 件数が一致していても、宣言の slot が重複すると 1 つの引数を複数回照らして残りを見逃すので拒否する。
+    if let Some(w) = ordered.windows(2).find(|w| w[0].slot == w[1].slot) {
+        return Err(c2(format!("slot {}: declared more than once", w[0].slot)));
+    }
     for spec in ordered {
         let Some(buf) = reflection.buffers.iter().find(|b| b.slot == spec.slot) else {
             return Err(c2(format!(
@@ -7073,12 +7098,13 @@ mod imp {
         OpenEncoders, PendingReleases, PipelineReflection, RecordSegment, RecordedBinding,
         RecordedBuffer, ReflectedDataType, SizePool, Submissions, TransferEntry, TransferOperand,
         TransferRecord, check_clear_record, check_copy_record, check_declared_operands,
-        check_dispatch_args, check_handle_record, check_recorded_buffers, check_recorded_transfers,
-        check_reflected_operands, check_token_owner, check_unique_slots, classify_pipeline_input,
-        classify_reflected_buffer, compile_plan, drive_table_with, driven_generation, encode_plan,
-        finish_all, group_state_of, missing_required_constants, missing_required_reason,
-        observe_buffer, precheck_submit, precheck_submit_many, prepare_constants, register_table,
-        remove_issued, retire, split_record_segments, take_next,
+        check_dispatch_args, check_handle_record, check_layout_matches_declared,
+        check_recorded_buffers, check_recorded_transfers, check_reflected_operands,
+        check_token_owner, check_unique_slots, classify_pipeline_input, classify_reflected_buffer,
+        compile_plan, drive_table_with, driven_generation, encode_plan, finish_all, group_state_of,
+        missing_required_constants, missing_required_reason, observe_buffer, precheck_submit,
+        precheck_submit_many, prepare_constants, register_table, remove_issued, retire,
+        split_record_segments, take_next,
     };
     #[cfg(feature = "graphics")]
     use super::{
@@ -9954,6 +9980,7 @@ mod imp {
             self.check_not_lost()?;
             check_unique_slots(&layout.slots)?;
             validate_declared_operands(declared, layout)?;
+            check_layout_matches_declared(declared, layout)?;
             let function = self.compile_function(&input, layout)?;
             let (state, reflection) = self.reflect_function(&function)?;
             check_reflected_operands(declared, &reflection)?;
@@ -26318,6 +26345,26 @@ mod reflected_operand_check_tests {
         let d = [spec(0, DType::F32, &[3])];
         assert!(check_reflected_operands(&d, &one).is_ok());
         assert!(check_reflected_operands(&d, &whole).is_ok());
+    }
+
+    #[test]
+    fn duplicate_declared_slots_are_rejected() {
+        let r = refl(vec![
+            rb(0, S::Bytes(4), T::Float),
+            rb(1, S::Bytes(4), T::Float),
+        ]);
+        let d = [spec(0, DType::F32, &[1]), spec(0, DType::F32, &[1])];
+        assert!(is_c2(check_reflected_operands(&d, &r)));
+    }
+
+    #[test]
+    fn layout_slots_must_cover_declared_slots() {
+        let d = [spec(0, DType::F32, &[1])];
+        assert!(check_layout_matches_declared(&d, &BindingLayout::new(vec![0])).is_ok());
+        assert!(is_c2(check_layout_matches_declared(
+            &d,
+            &BindingLayout::new(vec![1])
+        )));
     }
 
     #[test]
