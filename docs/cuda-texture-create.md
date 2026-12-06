@@ -55,7 +55,7 @@ texture object・surface object は作らない。作成時に内容は埋めな
 
 ### 作成の鍵
 
-`API_DEVICE_CREATE_TEXTURE` は、能力の捕捉がある device で `S2`・理由なし・根拠なし、捕捉が無ければ `S0`。`API_DEVICE_CREATE_SAMPLER` は表に行が無いままの値を返す。`limits().max_texture_size` は変わらない。
+`API_DEVICE_CREATE_TEXTURE` は、常に `S2`・理由なし・根拠なし（能力の捕捉は device の作成時に必ず得られるので、`S0` の分岐には CUDA の背後実装からは到達しない）。`API_DEVICE_CREATE_SAMPLER` は表に行が無いままの値を返す。`limits().max_texture_size` は変わらない。
 
 ### 破棄ほか
 
