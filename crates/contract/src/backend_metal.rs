@@ -14921,6 +14921,53 @@ mod imp {
                     );
                 }
 
+                // BIND-60
+                /// TASK-435 のポインタ。MSL の入口で、件数の違う宣言と次元数の違う宣言は、コンパイルの前に `C1:`・`C3:` の `InvalidArgument` で拒まれ、表は変わらない。
+                #[test]
+                #[ignore = "touches the Metal device; run only in a dedicated device session"]
+                fn c1_and_c3_are_rejected_before_compilation_through_the_msl_entry() {
+                    let device = new_device();
+                    let before = device.lock_pipelines().map.len();
+                    let not_msl = || PipelineInput::Msl {
+                        source: "not msl",
+                        entry_point: "relu_f32",
+                    };
+                    // 対照: 宣言が整っていればコンパイルまで進み、MSL でないので拒まれる。
+                    let layout3 = BindingLayout::new(vec![0, 1, 2]);
+                    let matching = [
+                        spec(0, DType::F32, &[8], &[1]),
+                        spec(1, DType::F32, &[8], &[1]),
+                        spec(2, DType::U32, &[1], &[1]),
+                    ];
+                    assert!(matches!(
+                        device.create_pipeline_checked(not_msl(), &layout3, &matching),
+                        Err(ContractError::ArtifactRejected { .. })
+                    ));
+                    assert_eq!(device.lock_pipelines().map.len(), before);
+
+                    let assert_rejected =
+                        |layout: &BindingLayout, declared: &[OperandSpec<'_>], prefix: &str| {
+                            match device.create_pipeline_checked(not_msl(), layout, declared) {
+                                Err(ContractError::InvalidArgument(m)) => {
+                                    assert!(m.starts_with(prefix), "{m}");
+                                }
+                                other => panic!("unexpected: {:?}", other.map(|_| ())),
+                            }
+                            assert_eq!(device.lock_pipelines().map.len(), before);
+                        };
+                    // C1: 宣言が少ない。
+                    assert_rejected(&layout3, &matching[..2], "C1:");
+                    // C1: 宣言が多い。
+                    assert_rejected(&BindingLayout::new(vec![0, 1]), &matching, "C1:");
+                    // C3: 件数は合い、shape と stride の次元数が違う。
+                    let bad_dims = [
+                        spec(0, DType::F32, &[4, 4], &[1]),
+                        spec(1, DType::F32, &[8], &[1]),
+                        spec(2, DType::U32, &[1], &[1]),
+                    ];
+                    assert_rejected(&layout3, &bad_dims, "C3:");
+                }
+
                 /// ART-58 のポインタ。`.metal` と `.air` が無い状態でも、metallib だけからパイプラインが作られる。
                 #[test]
                 #[ignore = "touches the Metal device; run only in a dedicated device session"]
