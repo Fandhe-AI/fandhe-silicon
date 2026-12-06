@@ -59,3 +59,98 @@ CUDA の device の無い環境では どちらの module も 3 件が `ignored`
 | -- | ----- |
 | 1/3 | `#4170` |
 | 2/3 | `#4171` |
+| 3/3 | `#4172` |
+
+## 完了の条件の確かめ（3/3）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-294。ポインタのみ）。以下は時点のコミットに ref を付けて流したコマンドと出力。
+
+### 時点のコミット
+
+```text
+2c8080817e0c303fe6f602dfac72018def09e2dc
+```
+
+### 試験の名前
+
+device の要る試験 6 本。
+
+```sh
+git grep -n -F -e "fn a_call_error_is_repeated_identically_and_leaves_the_counters_unchanged(" -e "fn an_injected_runtime_error_does_not_lose_the_device_and_the_next_submission_works(" -e "fn after_a_simulated_loss_a_re_requested_device_round_trips_and_the_lost_callback_fires_once(" -e "fn a_lost_device_invalidates_its_buffers_and_a_new_context_has_a_higher_generation(" -e "fn a_second_loss_of_the_old_device_does_not_affect_the_new_device(" -e "fn buffers_of_the_old_device_are_rejected_by_the_new_device(" 2c808081 -- crates/contract/src/backend_cuda.rs
+```
+
+```text
+2c808081:crates/contract/src/backend_cuda.rs:19404:    fn a_call_error_is_repeated_identically_and_leaves_the_counters_unchanged() {
+2c808081:crates/contract/src/backend_cuda.rs:19486:    fn an_injected_runtime_error_does_not_lose_the_device_and_the_next_submission_works() {
+2c808081:crates/contract/src/backend_cuda.rs:19527:    fn after_a_simulated_loss_a_re_requested_device_round_trips_and_the_lost_callback_fires_once() {
+2c808081:crates/contract/src/backend_cuda.rs:19645:    fn a_lost_device_invalidates_its_buffers_and_a_new_context_has_a_higher_generation() {
+2c808081:crates/contract/src/backend_cuda.rs:19673:    fn a_second_loss_of_the_old_device_does_not_affect_the_new_device() {
+2c808081:crates/contract/src/backend_cuda.rs:19703:    fn buffers_of_the_old_device_are_rejected_by_the_new_device() {
+```
+
+### ignore の数
+
+1/3 の前の main（`22d3328e`）と 2/3 のマージ（`2c808081`）で、同じコマンドを流した。
+
+```sh
+git grep -c -F '#[ignore = "requires a CUDA device"]' 22d3328e -- crates/contract/src/backend_cuda.rs
+git grep -c -F '#[ignore = "requires a CUDA device"]' 2c808081 -- crates/contract/src/backend_cuda.rs
+```
+
+```text
+22d3328e:crates/contract/src/backend_cuda.rs:156
+2c808081:crates/contract/src/backend_cuda.rs:162
+```
+
+device の無い CI（main の push の run `47647981937` のジョブ `make verify (fmt + clippy + test)` のステップ `make verify`）のログでは、6 本が次の行で数えられた。
+
+```text
+test backend_cuda::recovery_after_loss_device_tests::a_lost_device_invalidates_its_buffers_and_a_new_context_has_a_higher_generation ... ignored, requires a CUDA device
+test backend_cuda::recovery_after_loss_device_tests::a_second_loss_of_the_old_device_does_not_affect_the_new_device ... ignored, requires a CUDA device
+test backend_cuda::recovery_after_loss_device_tests::buffers_of_the_old_device_are_rejected_by_the_new_device ... ignored, requires a CUDA device
+test backend_cuda::recovery_device_tests::a_call_error_is_repeated_identically_and_leaves_the_counters_unchanged ... ignored, requires a CUDA device
+test backend_cuda::recovery_device_tests::after_a_simulated_loss_a_re_requested_device_round_trips_and_the_lost_callback_fires_once ... ignored, requires a CUDA device
+test backend_cuda::recovery_device_tests::an_injected_runtime_error_does_not_lose_the_device_and_the_next_submission_works ... ignored, requires a CUDA device
+```
+
+### 個数の試験と依存の記録の差
+
+個数の試験のファイル（glob）と依存の記録に、1/3 の前の main から 2/3 のマージまでの差は無い。
+
+```sh
+git diff --stat 22d3328e 2c808081 -- ':(glob)crates/contract/tests/backend_cuda_*_count.rs' Cargo.lock deps-approved.toml
+```
+
+出力は空。変更ファイルは段ごとに次のとおり。
+
+```sh
+git diff --name-only 5f62ac79^ 5f62ac79
+```
+
+```text
+CLAUDE.md
+README.md
+crates/contract/src/backend_cuda.rs
+docs/cuda-recovery.md
+```
+
+```sh
+git diff --name-only 2c808081^ 2c808081
+```
+
+```text
+CLAUDE.md
+README.md
+crates/contract/src/backend_cuda.rs
+docs/cuda-recovery.md
+```
+
+### CI の run
+
+```sh
+gh run view 47647981937 -R Fandhe-AI/fandhe-silicon --json conclusion,headSha
+```
+
+```json
+{"conclusion":"success","headSha":"2c8080817e0c303fe6f602dfac72018def09e2dc"}
+```
