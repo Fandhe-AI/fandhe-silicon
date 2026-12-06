@@ -97,7 +97,6 @@ const END_ENCODING_OWNERS: &[(&str, usize)] = &[
     ("fn encode_transfers(", 1),
     ("fn encode_run(", 1),
     ("fn new_render_recording(", 1),
-    ("fn reclaim_dropped_renders(", 1),
     ("impl Drop for MetalDevice::fn drop(", 1),
 ];
 

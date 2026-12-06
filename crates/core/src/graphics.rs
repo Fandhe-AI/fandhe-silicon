@@ -158,25 +158,7 @@ pub struct DepthConfig {
 ///
 /// ```compile_fail,E0451
 /// use fandhe_silicon_core::graphics::RenderEncoder;
-/// let _ = RenderEncoder { generation: 5, id: 3, device_id: 1, rejected: None, open_groups: 0, closer: None };
-/// ```
-///
-/// 破棄の hook を付けると、破棄で識別子が 1 回渡る。外すと渡らない。
-///
-/// ```
-/// use std::sync::{Arc, Mutex};
-/// use fandhe_silicon_core::execution::__BackendSharedEncoderCloser;
-/// use fandhe_silicon_core::graphics::RenderEncoder;
-/// struct Log(Mutex<Vec<u64>>);
-/// impl __BackendSharedEncoderCloser for Log {
-///     fn close(&self, id: u64) { self.0.lock().unwrap().push(id); }
-/// }
-/// let log = Arc::new(Log(Mutex::new(Vec::new())));
-/// drop(RenderEncoder::__backend_new_shared(1, 7, 1, log.clone()));
-/// let mut e = RenderEncoder::__backend_new_shared(1, 8, 1, log.clone());
-/// e.__backend_disarm_closer();
-/// drop(e);
-/// assert_eq!(*log.0.lock().unwrap(), vec![7]);
+/// let _ = RenderEncoder { generation: 5, id: 3, device_id: 1, rejected: None, open_groups: 0 };
 /// ```
 ///
 /// `clone` は呼べない。
@@ -186,34 +168,13 @@ pub struct DepthConfig {
 /// let e = RenderEncoder::__backend_new(5, 3, 1);
 /// let _ = e.clone();
 /// ```
+#[derive(Debug)]
 pub struct RenderEncoder {
     generation: u64,
     id: u64,
     device_id: u64,
     rejected: Option<ContractError>,
     open_groups: u64,
-    closer: Option<std::sync::Arc<dyn crate::execution::__BackendSharedEncoderCloser>>,
-}
-
-impl std::fmt::Debug for RenderEncoder {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("RenderEncoder")
-            .field("generation", &self.generation)
-            .field("id", &self.id)
-            .field("device_id", &self.device_id)
-            .field("rejected", &self.rejected)
-            .field("open_groups", &self.open_groups)
-            .finish_non_exhaustive()
-    }
-}
-
-impl Drop for RenderEncoder {
-    /// 投入されずに破棄されたとき、付けた hook に識別子を渡す。
-    fn drop(&mut self) {
-        if let Some(closer) = self.closer.take() {
-            closer.close(self.id);
-        }
-    }
 }
 
 impl RenderEncoder {
@@ -226,27 +187,7 @@ impl RenderEncoder {
             device_id,
             rejected: None,
             open_groups: 0,
-            closer: None,
         }
-    }
-
-    /// 背後実装向けの組み立ての口（破棄の hook つき）。破棄されると `closer.close(id)` を 1 回呼ぶ。検査はしない。
-    #[doc(hidden)]
-    pub fn __backend_new_shared(
-        generation: u64,
-        id: u64,
-        device_id: u64,
-        closer: std::sync::Arc<dyn crate::execution::__BackendSharedEncoderCloser>,
-    ) -> Self {
-        let mut encoder = Self::__backend_new(generation, id, device_id);
-        encoder.closer = Some(closer);
-        encoder
-    }
-
-    /// 背後実装向けの口。破棄の hook を外す。投入で記録先を片付けた側が呼ぶ。
-    #[doc(hidden)]
-    pub fn __backend_disarm_closer(&mut self) {
-        self.closer = None;
     }
 
     /// 背後実装向けの組み立ての口（エラーの値つき）。検査はしない。
@@ -263,7 +204,6 @@ impl RenderEncoder {
             device_id,
             rejected: Some(error),
             open_groups: 0,
-            closer: None,
         }
     }
 
