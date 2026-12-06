@@ -72,7 +72,7 @@ mod device {
         }
     }
 
-    /// 解決先のバッファを作り、0 以外の模様で埋める。
+    /// 解決先のバッファを作り、0 で埋める（解決が書いた印を 0 以外の値で見分けるため）。
     fn resolve_destination(device: &dyn Device) -> BufferHandle {
         let memory = device.memory();
         let dst = memory
@@ -82,7 +82,7 @@ mod device {
             )
             .expect("allocate dst");
         memory
-            .upload(&dst, 0, &[0xAB; DST_BYTES as usize])
+            .upload(&dst, 0, &[0u8; DST_BYTES as usize])
             .expect("upload dst");
         dst
     }
