@@ -50,9 +50,127 @@ cargo test -p fandhe-silicon-contract --features backend-metal --test backend_me
 
 macOS では `dispatch_handle_` の絞りで 2 本の試験が `ignored` と数えられる。device のある環境では `-- --ignored` を付けて流す。
 
+## 完了の条件の確かめ（3/3）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-434。ポインタのみ）。
+
+時点のコミット: `70b9b261`。1/3 の squash は `3fa55338`、2/3 の squash は `3dc8162b`（`70b9b261` の祖先）。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| (1) | 試験の宣言 | `70b9b261` の `backend_metal.rs` の `dispatch_check_device_tests` に `grep -c` を当てる | 出力 (1) |
+| (2) | 試験の名前 | `git grep -n` で 5 個の関数名を 1 つずつ引く（行番号は出力のとおりで、名前で引く） | 出力 (2) |
+| (3) | 照らしの所在 | `git grep -n -F` で 3 つの字句を引く | 出力 (3) |
+| (4) | macOS の型検査 | `--target aarch64-apple-darwin` の clippy の 4 組の終了コード | 出力 (4) |
+| (5) | 依存 | 1/3 と 2/3 の squash の、それぞれの親との依存のファイルの差と `make deps-check` の終了コード | 出力 (5) |
+| (6) | unsafe | `3fa55338^` と `3dc8162b` の `backend_metal.rs` の `grep -c unsafe` と個数の試験 | 出力 (6) |
+| (7) | 変えたファイル | 1/3 と 2/3 の squash の、それぞれの親との差のファイル名 | 出力 (7) |
+| (8) | CI | `3dc8162b` を祖先に持つ main の push の run の conclusion と、`verify-macos` のログの `dispatch_handle_` の `ignored` の行 | 出力 (8) |
+
+(4) の `cargo clippy` と (5) の `make deps-check` と (6) の個数の試験の `cargo test` は作業木で流した。2/3 の squash の push の run は後の push で打ち切られたので、(8) は `3dc8162b` を祖先に持つ後の main の run を引く。
+
+出力 (1):
+
+```text
+$ git show 70b9b261:crates/contract/src/backend_metal.rs | awk '/^    mod dispatch_check_device_tests \{$/{f=1} f{print} f&&/^    }$/{exit}' | grep -c '^[[:space:]]*#\[test\]'
+7
+$ git show 70b9b261:crates/contract/src/backend_metal.rs | awk '/^    mod dispatch_check_device_tests \{$/{f=1} f{print} f&&/^    }$/{exit}' | grep -c '^[[:space:]]*#\[ignore'
+7
+```
+
+出力 (2):
+
+```text
+$ git grep -n -e "fn dispatch_handle_buffer_of_another_device_with_the_same_id_is_rejected_and_untouched(" -e "fn dispatch_handle_freed_handle_is_rejected_with_the_table_message(" -e "fn dispatch_entries_reject_a_pipeline_of_another_device_with_the_same_id(" -e "fn record_time_rejections_leave_the_encoder_records_unchanged(" -e "fn the_listed_operations_issue_nothing_after_the_loss(" 70b9b261 -- crates/contract/src/backend_metal.rs
+70b9b261:crates/contract/src/backend_metal.rs:13885:            fn record_time_rejections_leave_the_encoder_records_unchanged() {
+70b9b261:crates/contract/src/backend_metal.rs:19400:        fn the_listed_operations_issue_nothing_after_the_loss() {
+70b9b261:crates/contract/src/backend_metal.rs:19998:        fn dispatch_entries_reject_a_pipeline_of_another_device_with_the_same_id() {
+70b9b261:crates/contract/src/backend_metal.rs:20139:        fn dispatch_handle_buffer_of_another_device_with_the_same_id_is_rejected_and_untouched() {
+70b9b261:crates/contract/src/backend_metal.rs:20183:        fn dispatch_handle_freed_handle_is_rejected_with_the_table_message() {
+```
+
+出力 (3):
+
+```text
+$ git grep -n -F -e "fn with_buffer<" -e "fn dispatch_ex(" -e "buffer handle is not in this device's table" 70b9b261 -- crates/contract/src/backend_metal.rs
+70b9b261:crates/contract/src/backend_metal.rs:891:            "buffer handle is not in this device's table".into(),
+70b9b261:crates/contract/src/backend_metal.rs:6267:            Err(invalid("buffer handle is not in this device's table"))
+70b9b261:crates/contract/src/backend_metal.rs:8801:        fn with_buffer<R>(
+70b9b261:crates/contract/src/backend_metal.rs:8812:                    "buffer handle is not in this device's table".into(),
+70b9b261:crates/contract/src/backend_metal.rs:8839:                    "buffer handle is not in this device's table".into(),
+70b9b261:crates/contract/src/backend_metal.rs:8851:                    "buffer handle is not in this device's table".into(),
+70b9b261:crates/contract/src/backend_metal.rs:9360:        fn dispatch_ex(
+70b9b261:crates/contract/src/backend_metal.rs:20083:                "buffer handle is not in this device's table",
+70b9b261:crates/contract/src/backend_metal.rs:20179:        /// `buffer handle is not in this device's table` で、記録先の前の記録を変えない。
+70b9b261:crates/contract/src/backend_metal.rs:20202:                "buffer handle is not in this device's table",
+```
+
+出力 (4):
+
+```text
+$ cargo clippy -p fandhe-silicon-contract --target aarch64-apple-darwin --all-targets --features backend-metal -- -D warnings > /dev/null 2>&1; echo "exit=$?"
+exit=0
+$ cargo clippy -p fandhe-silicon-contract --target aarch64-apple-darwin --all-targets --features backend-metal,native-blocking-wait -- -D warnings > /dev/null 2>&1; echo "exit=$?"
+exit=0
+$ cargo clippy -p fandhe-silicon-contract --target aarch64-apple-darwin --all-targets --features backend-metal,test-support -- -D warnings > /dev/null 2>&1; echo "exit=$?"
+exit=0
+$ cargo clippy -p fandhe-silicon-contract --target aarch64-apple-darwin --all-targets --features backend-metal,native-blocking-wait,test-support -- -D warnings > /dev/null 2>&1; echo "exit=$?"
+exit=0
+```
+
+出力 (5):
+
+```text
+$ git diff --stat 3fa55338^ 3fa55338 -- Cargo.lock deps-approved.toml Cargo.toml crates/contract/Cargo.toml crates/contract/tests/backend_metal_unsafe_count.rs
+$ git diff --stat 3dc8162b^ 3dc8162b -- Cargo.lock deps-approved.toml Cargo.toml crates/contract/Cargo.toml crates/contract/tests/backend_metal_unsafe_count.rs
+$ make deps-check > /dev/null 2>&1; echo "exit=$?"
+exit=0
+```
+
+出力 (6):
+
+```text
+$ git show 3fa55338^:crates/contract/src/backend_metal.rs | grep -c unsafe
+25
+$ git show 3dc8162b:crates/contract/src/backend_metal.rs | grep -c unsafe
+25
+$ cargo test -p fandhe-silicon-contract --features backend-metal --test backend_metal_unsafe_count 2>&1 | grep -E '^(running|test result:)'
+running 1 test
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+```
+
+出力 (7):
+
+```text
+$ git diff --name-only 3fa55338^ 3fa55338
+crates/contract/src/backend_metal.rs
+docs/metal-dispatch-handle-check.md
+$ git diff --name-only 3dc8162b^ 3dc8162b
+crates/contract/src/backend_metal.rs
+docs/metal-dispatch-handle-check.md
+```
+
+出力 (8):
+
+```text
+$ git merge-base --is-ancestor 3dc8162b 70b9b261; echo "exit=$?"
+exit=0
+$ gh run view 47670172462 --json conclusion,headSha --jq '.conclusion, .headSha'
+success
+70b9b26184b0eb9793ff8c4dfdd67e5f776f19f4
+$ gh run view 47670172462 --json jobs --jq '.jobs[] | select(.name=="make verify (fmt + clippy + test)" or .name=="make deny (cargo-deny)" or .name=="make verify + build-profiles (macos-latest)") | [.name, .conclusion] | @tsv'
+make deny (cargo-deny)	success
+make verify (fmt + clippy + test)	success
+make verify + build-profiles (macos-latest)	success
+$ gh run view 47670172462 --job 146148111956 --log | grep -oE 'backend_metal::imp::dispatch_check_device_tests::dispatch_handle_[a-z_]+ \.\.\. ignored, touches the Metal device; run only in a dedicated device session' | sort | uniq -c
+      8 backend_metal::imp::dispatch_check_device_tests::dispatch_handle_buffer_of_another_device_with_the_same_id_is_rejected_and_untouched ... ignored, touches the Metal device; run only in a dedicated device session
+      8 backend_metal::imp::dispatch_check_device_tests::dispatch_handle_freed_handle_is_rejected_with_the_table_message ... ignored, touches the Metal device; run only in a dedicated device session
+```
+
 ## 段
 
 | 段 | 内容 | Issue |
 | -- | ---- | ----- |
 | 1/3 | 同じ番号の別 device のバッファを渡す dispatch の拒否と相手のバッファの不変の device の要る試験を ignore 付きで足す | #4779 |
 | 2/3 | free したハンドルを渡す dispatch_ex の拒否と文言の device の要る試験を ignore 付きで足す | #4781 |
+| 3/3 | 完了の条件の確かめ | #21682 |
