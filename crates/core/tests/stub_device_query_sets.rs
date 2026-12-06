@@ -331,3 +331,30 @@ fn two_resolves_into_the_same_destination_in_one_encoder_are_accepted() {
     resolve(&d, &mut enc, &set, &buf).unwrap();
     assert!(d.queue().submit(enc, &[]).is_ok());
 }
+
+#[test]
+fn concurrent_submissions_resolving_into_one_destination_do_not_both_pass() {
+    for _ in 0..50 {
+        let d = dev();
+        let set = make_set(&d, 2);
+        let buf = make_buffer(&d);
+        let mut e1 = d.queue().create_encoder();
+        let mut e2 = d.queue().create_encoder();
+        resolve(&d, &mut e1, &set, &buf).unwrap();
+        resolve(&d, &mut e2, &set, &buf).unwrap();
+        let (r1, r2) = std::thread::scope(|s| {
+            let h1 = s.spawn(|| d.queue().submit(e1, &[]));
+            let h2 = s.spawn(|| d.queue().submit(e2, &[]));
+            (h1.join().unwrap(), h2.join().unwrap())
+        });
+        // 検査と登録が分かれていると両方が通り、後の登録が先の通し番号を上書きする。
+        assert!(
+            r1.is_ok() != r2.is_ok(),
+            "exactly one submission must pass the ledger check"
+        );
+        let t = r1.or(r2).unwrap();
+        assert!(is_invalid(upload(&d, &buf)));
+        d.queue().poll(t);
+        assert_eq!(upload(&d, &buf), Ok(()));
+    }
+}

@@ -409,9 +409,15 @@ impl StubQueue {
         }
     }
 
-    /// 渡した記録先の問合せの組の記録を取り出し、台帳に照らす。拒むときは記録を捨てる。
-    /// 通ったときは、投入の印を得てから登録する解決先の識別子の列を返す。
-    fn check_query_records(&self, ids: &[u64]) -> Result<Vec<u64>, ContractError> {
+    /// 渡した記録先の問合せの組の記録を取り出し、台帳に照らし、通ったら投入の印を得て
+    /// 解決先を登録する。検査・印の発行・登録は同じ台帳の錠の下で行い、並行する投入が
+    /// 同じ解決先で両方とも検査を通ることを防ぐ。拒むときは記録を捨てる。
+    /// `before_issue` は検査を通った後、印の発行の前に呼ぶ。
+    fn check_and_issue(
+        &self,
+        ids: &[u64],
+        before_issue: impl FnOnce(),
+    ) -> Result<SubmitToken, ContractError> {
         let mut uses = Vec::new();
         {
             let mut records = lock(&self.open.records);
@@ -427,16 +433,14 @@ impl StubQueue {
             .iter()
             .map(|d| RecordedUse::Resolve { destination: *d })
             .collect();
-        lock(&self.ledger).check_submission(&recorded)?;
-        Ok(uses)
-    }
-
-    /// 投入の印を得た後、解決先を台帳へ登録する。
-    fn register_resolves(&self, destinations: &[u64], token: &SubmitToken) {
         let mut ledger = lock(&self.ledger);
-        for d in destinations {
+        ledger.check_submission(&recorded)?;
+        before_issue();
+        let token = self.issue()?;
+        for d in &uses {
             ledger.register_resolve(*d, token.sequence);
         }
+        Ok(token)
     }
 
     /// 投入の印を 1 つ払い出す。
@@ -490,11 +494,7 @@ impl CommandQueue for StubQueue {
         }
         let id = commands.__backend_id();
         self.open.claim(&[id])?;
-        let destinations = self.check_query_records(&[id])?;
-        commands.__backend_disarm_closer();
-        let token = self.issue()?;
-        self.register_resolves(&destinations, &token);
-        Ok(token)
+        self.check_and_issue(&[id], || commands.__backend_disarm_closer())
     }
 
     fn submit_many(
@@ -519,13 +519,11 @@ impl CommandQueue for StubQueue {
         }
         let ids: Vec<u64> = commands.iter().map(|c| c.__backend_id()).collect();
         self.open.claim(&ids)?;
-        let destinations = self.check_query_records(&ids)?;
-        for c in &mut commands {
-            c.__backend_disarm_closer();
-        }
-        let token = self.issue()?;
-        self.register_resolves(&destinations, &token);
-        Ok(token)
+        self.check_and_issue(&ids, || {
+            for c in &mut commands {
+                c.__backend_disarm_closer();
+            }
+        })
     }
 
     fn poll(&self, token: SubmitToken) -> CompletionState {
