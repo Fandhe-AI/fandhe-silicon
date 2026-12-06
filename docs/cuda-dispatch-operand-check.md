@@ -60,3 +60,72 @@ device に触らない 2 件が通り、13 件が ignored になる。
 | -- | ---- | ----- |
 | 1/3 | 容量不足の C4 と上限の C8 の試験 | #4861 |
 | 2/3 | 存在しないハンドルを束縛した M=0 と C5〜C8 のあふれの試験 | #4862 |
+| 3/3 | 完了の条件の確かめ | #4863 |
+
+## 完了の条件の確かめ（3/3）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-459。ポインタのみ）。
+
+時点のコミットは `b9a9a55754556f8c1305d02435d5a49995861fa3`（2/3 のマージ。親は `db9e9169310d2cc0926e50fd3f2d326f79dc3ba6`）。1/3 のマージは `d35891d49b0f3b63ee028ac3b3c05de2eb74a839`（親は `70b9b26184b0eb9793ff8c4dfdd67e5f776f19f4`）。
+2/3 の commit の main の push の CI（run `47696677673`）は全体が `success` で、Linux のジョブ（`make verify (fmt + clippy + test)`、job `146231249797`）の `make verify` の段が (3) の出力を持つ。この run は 1/3 と 2/3 の試験を両方含む。
+試験の名前と件数は `git grep` で `b9a9a557` から、差は `git show` で commit ごとに引いた。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| 1 | `operand_` の試験の名前 | `git grep -n "fn operand_" b9a9a557 -- crates/contract/src/cuda_dispatch_checked_device_tests.rs` | 8 行。1/3 の 3 本と 2/3 の 5 本 |
+| 2 | `#[ignore]` の件数 | `git grep -n 'ignore = "requires a CUDA device"' b9a9a557 -- <同じファイル>` | ファイル全体で 13 行。`operand_` の 8 本は、どれも `fn` の行の直前の行に付く |
+| 3 | device の無い環境の実行 | 上の run の Linux のジョブの `make verify` の段の `cuda_dispatch_checked_device_tests` の行 | `operand_` の 8 本は `ignored, requires a CUDA device`、`pure_tests` の 2 本は `ok` |
+| 4 | unsafe | commit ごとに `git show -U0 --format= <commit> -- crates` の `+`・`-` の行で `unsafe` を含むものを数える。`git show --stat --format= <commit> -- crates/contract/tests/backend_cuda_unsafe_count.rs` | 1/3・2/3 とも 0 行。個数の試験のファイルの差は出力なし |
+| 5 | 依存の記録 | `git show --stat --format= <commit> -- Cargo.lock deps-approved.toml` | 1/3・2/3 とも出力なし |
+| 6 | 製品のコードの差 | `git show --stat --format= <commit>` | 1/3・2/3 とも `crates/contract/src/cuda_dispatch_checked_device_tests.rs` と `docs/cuda-dispatch-operand-check.md` の 2 ファイルだけ |
+| 7 | main の push の CI | `gh run view 47696677673 --json conclusion,headSha,jobs` | `conclusion` は `success`、`headSha` は `b9a9a55754556f8c1305d02435d5a49995861fa3`。`PR title (Conventional Commits)` の `skipped` 以外のジョブは `success` |
+
+device の要る試験は `--ignored` を付けていない。
+
+(1) の出力。
+
+```text
+b9a9a557:crates/contract/src/cuda_dispatch_checked_device_tests.rs:772:    fn operand_c4_rejects_a_binding_smaller_than_the_declared_bytes() {
+b9a9a557:crates/contract/src/cuda_dispatch_checked_device_tests.rs:804:    fn operand_c8_rejects_a_declaration_one_byte_over_max_buffer_bytes() {
+b9a9a557:crates/contract/src/cuda_dispatch_checked_device_tests.rs:845:    fn operand_c8_accepts_a_declaration_of_exactly_max_buffer_bytes_and_c4_stops_it() {
+b9a9a557:crates/contract/src/cuda_dispatch_checked_device_tests.rs:940:    fn operand_c8_rejects_a_zero_row_declaration_bound_to_a_missing_buffer_handle() {
+b9a9a557:crates/contract/src/cuda_dispatch_checked_device_tests.rs:971:    fn operand_c5_rejects_a_misaligned_offset_bound_to_a_missing_buffer_handle() {
+b9a9a557:crates/contract/src/cuda_dispatch_checked_device_tests.rs:1003:    fn operand_c6_rejects_a_constant_length_mismatch_with_a_missing_buffer_handle() {
+b9a9a557:crates/contract/src/cuda_dispatch_checked_device_tests.rs:1043:    fn operand_c7_rejects_undeclared_and_repeated_slots_with_a_missing_buffer_handle() {
+b9a9a557:crates/contract/src/cuda_dispatch_checked_device_tests.rs:1112:    fn operand_c8_rejects_an_overflowing_size_bound_to_a_missing_buffer_handle() {
+```
+
+(2) の出力。
+
+```text
+b9a9a557:crates/contract/src/cuda_dispatch_checked_device_tests.rs:375:    #[ignore = "requires a CUDA device"]
+b9a9a557:crates/contract/src/cuda_dispatch_checked_device_tests.rs:587:    #[ignore = "requires a CUDA device"]
+b9a9a557:crates/contract/src/cuda_dispatch_checked_device_tests.rs:622:    #[ignore = "requires a CUDA device"]
+b9a9a557:crates/contract/src/cuda_dispatch_checked_device_tests.rs:665:    #[ignore = "requires a CUDA device"]
+b9a9a557:crates/contract/src/cuda_dispatch_checked_device_tests.rs:737:    #[ignore = "requires a CUDA device"]
+b9a9a557:crates/contract/src/cuda_dispatch_checked_device_tests.rs:771:    #[ignore = "requires a CUDA device"]
+b9a9a557:crates/contract/src/cuda_dispatch_checked_device_tests.rs:803:    #[ignore = "requires a CUDA device"]
+b9a9a557:crates/contract/src/cuda_dispatch_checked_device_tests.rs:844:    #[ignore = "requires a CUDA device"]
+b9a9a557:crates/contract/src/cuda_dispatch_checked_device_tests.rs:939:    #[ignore = "requires a CUDA device"]
+b9a9a557:crates/contract/src/cuda_dispatch_checked_device_tests.rs:970:    #[ignore = "requires a CUDA device"]
+b9a9a557:crates/contract/src/cuda_dispatch_checked_device_tests.rs:1002:    #[ignore = "requires a CUDA device"]
+b9a9a557:crates/contract/src/cuda_dispatch_checked_device_tests.rs:1042:    #[ignore = "requires a CUDA device"]
+b9a9a557:crates/contract/src/cuda_dispatch_checked_device_tests.rs:1111:    #[ignore = "requires a CUDA device"]
+```
+
+(3) の出力（CI のログの時刻とジョブ名の前置きは省き、`cuda_dispatch_checked_device_tests` の行だけを名前の順に並べた）。
+
+```text
+test cuda_dispatch_checked_device_tests::device::operand_c4_rejects_a_binding_smaller_than_the_declared_bytes ... ignored, requires a CUDA device
+test cuda_dispatch_checked_device_tests::device::operand_c5_rejects_a_misaligned_offset_bound_to_a_missing_buffer_handle ... ignored, requires a CUDA device
+test cuda_dispatch_checked_device_tests::device::operand_c6_rejects_a_constant_length_mismatch_with_a_missing_buffer_handle ... ignored, requires a CUDA device
+test cuda_dispatch_checked_device_tests::device::operand_c7_rejects_undeclared_and_repeated_slots_with_a_missing_buffer_handle ... ignored, requires a CUDA device
+test cuda_dispatch_checked_device_tests::device::operand_c8_accepts_a_declaration_of_exactly_max_buffer_bytes_and_c4_stops_it ... ignored, requires a CUDA device
+test cuda_dispatch_checked_device_tests::device::operand_c8_rejects_a_declaration_one_byte_over_max_buffer_bytes ... ignored, requires a CUDA device
+test cuda_dispatch_checked_device_tests::device::operand_c8_rejects_a_zero_row_declaration_bound_to_a_missing_buffer_handle ... ignored, requires a CUDA device
+test cuda_dispatch_checked_device_tests::device::operand_c8_rejects_an_overflowing_size_bound_to_a_missing_buffer_handle ... ignored, requires a CUDA device
+test cuda_dispatch_checked_device_tests::pure_tests::counting_queue_counts_dispatch_ex_reached_through_the_default_body ... ok
+test cuda_dispatch_checked_device_tests::pure_tests::the_cuda_backend_does_not_override_dispatch_checked ... ok
+```
+
+(4)・(5) の出力はどちらも空。(6) の出力は 2 ファイルの行だけ。
