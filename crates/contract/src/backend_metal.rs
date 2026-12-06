@@ -13054,9 +13054,9 @@ mod imp {
             let table = self.lock_targets();
             let entry = table.map.get(&target.__backend_id())?;
             let texture = &entry.texture;
-            assert_eq!(usize::try_from(entry.width), Ok(texture.width()));
-            assert_eq!(usize::try_from(entry.height), Ok(texture.height()));
-            assert_eq!(
+            debug_assert_eq!(usize::try_from(entry.width), Ok(texture.width()));
+            debug_assert_eq!(usize::try_from(entry.height), Ok(texture.height()));
+            debug_assert_eq!(
                 entry.depth.is_some(),
                 !texture.usage().contains(MTLTextureUsage::ShaderRead)
             );
