@@ -20129,6 +20129,50 @@ mod imp {
             assert_eq!(read_count(&d, &b), 64);
             assert_eq!(read_count(&d, &c), 64);
         }
+
+        // BIND-24（TASK-434）
+        /// 2 つの device で最初に確保した 16 バイトのバッファは内部 id が同じになる。通る `dispatch_ex` を 1 件記録した
+        /// 記録先に別の device のバッファを束縛した `dispatch_ex` を渡すと `DeviceMismatch` で、記録は 1 件のまま。
+        /// 投入した後も、どちらのバッファの 16 バイトも書き込んだ内容のまま。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn dispatch_handle_buffer_of_another_device_with_the_same_id_is_rejected_and_untouched() {
+            let d = device();
+            let other = device();
+            let mine = d.allocate(16, usage()).expect("allocate");
+            let theirs = other.allocate(16, usage()).expect("allocate");
+            let x: Vec<u8> = (0u8..16).collect();
+            let y: Vec<u8> = (0x80u8..0x90).collect();
+            assert_ne!(x, y);
+            d.upload(&mine, 0, &x).expect("upload");
+            other.upload(&theirs, 0, &y).expect("upload");
+            assert_eq!(mine.__backend_id(), theirs.__backend_id());
+            assert_ne!(mine.__backend_device_id(), theirs.__backend_device_id());
+            let p = count_pipeline(&d);
+            let out = counter(&d);
+            let mut e = d.create_encoder();
+            ex(&d, &mut e, &p, &out, [4, 1, 1]).expect("dispatch_ex");
+            let before = records_of(&d, &e);
+            assert_eq!(before, 1);
+            assert_eq!(
+                ex(&d, &mut e, &p, &theirs, [4, 1, 1]),
+                Err(ContractError::DeviceMismatch)
+            );
+            assert_eq!(records_of(&d, &e), before);
+            submit_and_wait(&d, e);
+            assert_eq!(read_count(&d, &out), 4);
+            assert_eq!(
+                d.read_range("download_blocking", &mine, 0, 16)
+                    .expect("read_range"),
+                x
+            );
+            assert_eq!(
+                other
+                    .read_range("download_blocking", &theirs, 0, 16)
+                    .expect("read_range"),
+                y
+            );
+        }
     }
 
     /// パイプラインの要求の当て直しの dispatch の記録の、Metal の device に触る試験（TASK-176 のポインタ）。
