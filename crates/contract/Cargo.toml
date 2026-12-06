@@ -250,6 +250,10 @@ name = "backend_metal_render_pipeline"
 required-features = ["backend-metal", "graphics", "fault-injection"]
 
 [[test]]
+name = "backend_metal_error_mapping"
+required-features = ["backend-metal", "graphics"]
+
+[[test]]
 name = "backend_metal_request"
 required-features = ["backend-metal"]
 
