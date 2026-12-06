@@ -5210,7 +5210,7 @@ mod imp {
     };
     #[cfg(feature = "graphics")]
     use super::{
-        DEFAULT_CLEAR_COLOR, MAX_OPEN_RENDER_RECORDINGS, TargetFacts, TargetRole, TargetTable,
+        DEFAULT_CLEAR_COLOR, DroppedRenderIds, TargetFacts, TargetRole, TargetTable,
         check_color_target, check_render_recording_capacity,
         checked_target::{CheckedTarget, TargetFormat},
         clear_color_f64, create_pair_or_release, create_target, offscreen_target_request,

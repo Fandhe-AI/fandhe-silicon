@@ -158,7 +158,7 @@ pub struct DepthConfig {
 ///
 /// ```compile_fail,E0451
 /// use fandhe_silicon_core::graphics::RenderEncoder;
-/// let _ = RenderEncoder { generation: 5, id: 3, device_id: 1, rejected: None, open_groups: 0 };
+/// let _ = RenderEncoder { generation: 5, id: 3, device_id: 1, rejected: None, open_groups: 0, closer: None };
 /// ```
 ///
 /// 破棄の hook を付けると、破棄で識別子が 1 回渡る。外すと渡らない。
