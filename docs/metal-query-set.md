@@ -11,12 +11,13 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 | 項目 | 事実 | 確かめ方 |
 | ---- | ---- | -------- |
-| 純粋な部品 | `crates/contract/src/backend_metal.rs` の `QuerySetProbe`・`QuerySetSupport`・`capture_query_support`・`query_period`・`SampleBufferFailure`・`QuerySetTable`・`create_query_set_with`（`imp` の外） | 同ファイル |
+| 純粋な部品 | `crates/contract/src/backend_metal.rs` の `QuerySetProbe`・`QuerySetSupport`・`capture_query_support`・`query_period`・`SampleBufferFailure`・`QuerySetTable`・`create_query_set_with`（`imp` の外）。書き込みの部品は `TimestampRecord`・`check_timestamp_record`・`check_recorded_query_sets`・`touched_query_set_ids`・`TimestampSamplePass`・`encode_timestamp_sample` | 同ファイル |
 | 下位への問い | `imp` の中の `MetalQueryProbe` | 同ファイル |
 | 欄 | `imp` の中の `MetalDevice` の `query_support`・`timestamp_counter_set`・`query_sets` | 同ファイル |
 | 標本の入れ物の作成 | `imp` の中の `MetalDevice::new_counter_sample_buffer` | 同ファイル |
 | 操作 | `imp` の中の `impl QuerySetOps for MetalDevice` | 同ファイル |
-| 試験の module | `backend_metal::query_set_tests`（`#[cfg(test)]`。device に触らない） | 下の「確かめ方」 |
+| 標本の取り先 | `imp` の中の `MetalSamplePass`（空の blit encoder に標本の取り先を付けて開き、何も積まずに閉じる） | 同ファイル |
+| 試験の module | `backend_metal::query_set_tests`・`backend_metal::timestamp_record_tests`（`#[cfg(test)]`。device に触らない） | 下の「確かめ方」 |
 | 範囲の守り | `crates/contract/tests/backend_metal_no_recording.rs` | 同ファイル |
 | `unsafe` の個数 | `crates/contract/tests/backend_metal_unsafe_count.rs` の `EXPECTED` | 同ファイル |
 
@@ -34,7 +35,17 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 - handle の世代は呼び出しの時点の device の世代で、種類と個数は作ったときの値をそのまま持つ。
 - `destroy(query_set)` は、この device の識別子と世代が合う組だけを表から外す。別の device の handle・表に無い識別子・世代違いは何もしない。使った投入が終わっていない組は、手放しを遅らせ、回収の点（`release_finished`）で手放す。device の `Drop` は、表に残る組を欄の解放で落とす。
 - `timestamp_period()` は、ロストの後は `DeviceLost`。使えない device と、周波数の口を持たない OS と、周波数が 0 の device は `Unsupported { op: "timestamp_period", backend: Metal }`（0 は返さない）。それ以外は 1e9 / 周波数（ナノ秒 / 刻み）を `f64` で返す。値は捕捉のときに 1 回だけ決め、時刻の対による校正はしない。周波数の口は `respondsToSelector` で有無を確かめてから呼ぶ。
-- `write_timestamp`・`resolve_query_set` は `Unsupported { op, backend: Metal }` を返す。
+- `write_timestamp(encoder, set, index)` は、次の順に照らしてから記録先の列の末尾に積む:
+    1. 記録先がこの device で開いていない（別の device・未知の識別子・0）は `InvalidArgument`。
+    2. ロストの後は `DeviceLost`。
+    3. handle が別の device のものは `DeviceMismatch`。表に無い（破棄済みを含む）・種類や個数が表と合わないは `InvalidArgument`、世代違いも `InvalidArgument`。
+    4. 種類が `Timestamp` でない・添字が表の個数以上は `InvalidArgument`。
+    5. 使えない device は `Unsupported { op: "write_timestamp", backend: Metal }`。
+- 拒否は記録先と表を変えない。同じ添字への 2 回目も拒まず、記録は 2 件になる。
+- 投入（`commit_records`）は、記録の順に積む。書き込み 1 件ごとに、前のコマンドの encoder を閉じてから、標本の取り先（開始の添字がその書き込みの添字、終了は取らない）を持つ空の blit encoder を開き、すぐ閉じる。投入の時にも識別子と世代で組が今も表にあることを照らし、外れれば `InvalidArgument` で command buffer も通し番号も作らない。
+- 投入が使った組は、その投入の通し番号を確定の前に項目へ足し、`destroy` の手放しを投入が終わるまで遅らせる。錠の順はバッファの表、組の表、パイプラインの表、投入済みの表。
+- 製品のビルドでは記録を含む投入は `Unsupported { op: "submit" }` のままで、投入の本体は単体試験のビルドの中の差し替えで確かめる。
+- `resolve_query_set` は `Unsupported { op, backend: Metal }` を返す。
 
 ## 作らない形
 
@@ -50,7 +61,11 @@ device の要らない試験（Linux でも流れる）:
 cargo test -p fandhe-silicon-contract --features backend-metal --lib query_set_tests
 ```
 
-`10 passed` の形で通る。
+`10 passed` の形で通る。書き込みの部品は次で、`13 passed` の形で通る:
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-metal --lib timestamp_record_tests
+```
 
 macOS の型検査と守りの試験:
 

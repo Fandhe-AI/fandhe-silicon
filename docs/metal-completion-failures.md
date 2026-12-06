@@ -51,3 +51,72 @@ macOS 以外では 0 件。macOS で device の無い環境では 2 件が `igno
 | 段 | 内容 | Issue |
 | -- | ---- | ----- |
 | 1/2 | 完了不明の待ちと他の失敗の区別・100 ミリ秒後の `poll_ex` の `Unknown` の device の要る試験を足す | #4090 |
+
+## 完了の条件の確かめ（2/2）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-279。ポインタのみ）。以下は時点のコミットに ref を付けて流したコマンドと出力。
+
+### 時点のコミット
+
+`26e4f99a0947d4d7d11af643b8277ff1d41ac636`
+
+### 試験の名前
+
+```sh
+git grep -n "fn <名前>" 26e4f99a -- crates/contract/tests/backend_metal_completion_failures.rs
+```
+
+```text
+26e4f99a:crates/contract/tests/backend_metal_completion_failures.rs:112:fn a_completion_unknown_wait_is_distinct_from_the_other_failures_over_the_metal_device() {
+26e4f99a:crates/contract/tests/backend_metal_completion_failures.rs:231:fn a_completion_unknown_poll_ex_stays_unknown_after_the_wait_limit_over_the_metal_device() {
+```
+
+### ignore の数
+
+```sh
+git grep -c '#\[ignore' 26e4f99a -- crates/contract/tests/backend_metal_completion_failures.rs
+```
+
+```text
+26e4f99a:crates/contract/tests/backend_metal_completion_failures.rs:2
+```
+
+device の無い macOS の CI（main の push の run `47628238820` の `make verify + build-profiles (macos-latest)`）のログでは、この試験のバイナリが次の行で数えられた。
+
+```text
+running 2 tests
+test a_completion_unknown_poll_ex_stays_unknown_after_the_wait_limit_over_the_metal_device ... ignored, touches the Metal device; run only in a dedicated device session
+test a_completion_unknown_wait_is_distinct_from_the_other_failures_over_the_metal_device ... ignored, touches the Metal device; run only in a dedicated device session
+
+test result: ok. 0 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out
+```
+
+### unsafe の個数の試験と依存の記録の差
+
+```sh
+git diff --stat 3d832a24 26e4f99a -- crates/contract/tests/backend_metal_unsafe_count.rs Cargo.lock deps-approved.toml
+```
+
+出力は空。変更ファイルは次のとおり。
+
+```sh
+git diff --name-only 3d832a24 26e4f99a
+```
+
+```text
+CLAUDE.md
+README.md
+crates/contract/Cargo.toml
+crates/contract/tests/backend_metal_completion_failures.rs
+docs/metal-completion-failures.md
+```
+
+### CI の run
+
+```sh
+gh run view 47628238820 --json conclusion,headSha
+```
+
+```json
+{"conclusion":"success","headSha":"26e4f99a0947d4d7d11af643b8277ff1d41ac636"}
+```

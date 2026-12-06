@@ -704,12 +704,35 @@ impl TransferRecord {
     }
 }
 
-/// 記録先の列の 1 件。dispatch とコピー・クリアを、記録の順のまま 1 つの列に持つ。
+/// 記録した問合せの組 1 つ。識別子と払い出しの世代で指し、Objective-C の型を持たない。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct RecordedQuerySet {
+    query_set_id: u64,
+    generation: u64,
+}
+
+/// 記録したタイムスタンプの書き込み 1 件。`write_timestamp` が検査の後に積む。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TimestampRecord {
+    query_set: RecordedQuerySet,
+    index: u32,
+}
+
+/// 記録先の列の 1 件。dispatch・コピー・クリア・タイムスタンプの書き込みを、記録の順のまま 1 つの列に持つ。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum EncoderRecord {
     Dispatch(DispatchRecord),
     Transfer(TransferRecord),
+    Timestamp(TimestampRecord),
+}
+
+impl From<TimestampRecord> for EncoderRecord {
+    fn from(record: TimestampRecord) -> Self {
+        EncoderRecord::Timestamp(record)
+    }
 }
 
 impl From<DispatchRecord> for EncoderRecord {
@@ -737,6 +760,8 @@ impl PartialEq<DispatchRecord> for EncoderRecord {
 enum RecordSegment {
     Compute(Vec<DispatchRecord>),
     Transfer(Vec<TransferRecord>),
+    /// 標本の取り先を持つ空の blit encoder 1 つ分。隣の記録とまとめない。
+    Timestamp(TimestampRecord),
 }
 
 /// 記録先 1 つ分の列を、記録の順のまま、続く同じ種類ごとの並びに分ける。空の列は空を返す。
@@ -749,6 +774,7 @@ fn split_record_segments(records: Vec<EncoderRecord>) -> Vec<RecordSegment> {
             (EncoderRecord::Transfer(t), Some(RecordSegment::Transfer(run))) => run.push(t),
             (EncoderRecord::Dispatch(d), _) => segments.push(RecordSegment::Compute(vec![d])),
             (EncoderRecord::Transfer(t), _) => segments.push(RecordSegment::Transfer(vec![t])),
+            (EncoderRecord::Timestamp(t), _) => segments.push(RecordSegment::Timestamp(t)),
         }
     }
     segments
@@ -776,6 +802,24 @@ fn touched_buffer_ids(groups: &[Vec<RecordSegment>]) -> Vec<u64> {
                 .iter()
                 .flat_map(TransferRecord::buffers)
                 .for_each(|buffer| touch(buffer.buffer_id)),
+            RecordSegment::Timestamp(_) => {}
+        }
+    }
+    ids
+}
+
+/// 投入する記録が使う問合せの組の識別子を、並びの順に 1 回ずつ返す。
+///
+/// `commit_records` が、使っている投入の組に通し番号を足す相手を決めるのに使う。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn touched_query_set_ids(groups: &[Vec<RecordSegment>]) -> Vec<u64> {
+    let mut ids = Vec::new();
+    let mut seen = HashSet::new();
+    for segment in groups.iter().flatten() {
+        if let RecordSegment::Timestamp(record) = segment
+            && seen.insert(record.query_set.query_set_id)
+        {
+            ids.push(record.query_set.query_set_id);
         }
     }
     ids
@@ -933,6 +977,27 @@ fn check_clear_record(
         offset,
         size,
     }))
+}
+
+/// 投入の時のタイムスタンプの書き込みの組の確かめ。識別子が表に有り、表の世代が記録の世代と同じで、
+/// 記録の世代が今の世代と同じことを照らす。外れれば `InvalidArgument`。副作用は持たない。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn check_recorded_query_sets(
+    records: &[TimestampRecord],
+    lookup: impl Fn(u64) -> Option<u64>,
+    current_generation: u64,
+) -> Result<(), ContractError> {
+    for record in records {
+        let set = record.query_set;
+        let alive = set.generation == current_generation
+            && lookup(set.query_set_id) == Some(set.generation);
+        if !alive {
+            return Err(ContractError::InvalidArgument(
+                "query set handle is not live".into(),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// 投入の時のコピー・クリアのバッファの確かめ。全記録の全バッファを並びの順に見て、最初に外れたものを
@@ -5259,6 +5324,10 @@ struct QuerySetEntry<S> {
     sample_buffer: S,
     /// 払い出したときの世代。
     generation: u64,
+    /// 作ったときの種類。
+    ty: QueryType,
+    /// 作ったときの個数。
+    count: u32,
     /// この組を使っている投入。
     in_flight: InFlightUses,
 }
@@ -5309,6 +5378,13 @@ impl<S> QuerySetTable<S> {
         }
     }
 
+    /// 投入が使う組の項目に通し番号を足す。表に無ければ何もしない。確定の前に呼ぶ。
+    fn add_use(&mut self, id: u64, sequence: u64, is_finished: impl Fn(u64) -> bool) {
+        if let Some(entry) = self.map.get_mut(&id) {
+            entry.in_flight.add(sequence, is_finished);
+        }
+    }
+
     /// 使った投入が全部終わった、遅らせていた入れ物を外して返す。
     fn take_finished(&mut self, is_finished: impl Fn(u64) -> bool) -> Vec<S> {
         self.pending.take_finished(is_finished)
@@ -5344,6 +5420,116 @@ fn create_query_set_with<S>(
         }
     })
 }
+
+/// 書き込みの記録の時点で、表から引いた組 1 つの事実。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[derive(Debug, Clone, Copy)]
+struct QuerySetFacts {
+    generation: u64,
+    ty: QueryType,
+    count: u32,
+}
+
+/// 書き込みの記録の時点で、ハンドル 1 本について引いた事実。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[derive(Debug, Clone, Copy)]
+struct QuerySetOperand {
+    /// ハンドルの払い出し元がこの device か。
+    same_device: bool,
+    id: u64,
+    generation: u64,
+    ty: QueryType,
+    count: u32,
+    /// 表に項目があれば、その事実。
+    entry: Option<QuerySetFacts>,
+}
+
+/// `write_timestamp` の記録の時点の照らし。device に触らない。
+///
+/// - 照らす順: 記録先が開いている・ロスト・device・表・世代・種類と個数・種類が `Timestamp`・添字・使える device
+/// - エラー: 記録先 `InvalidArgument`・ロスト `DeviceLost`・別の device `DeviceMismatch`・
+///   ほかの入力の外れ `InvalidArgument`・使えない device `Unsupported`
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn check_timestamp_record(
+    encoder_open: bool,
+    ensure_not_lost: impl FnOnce() -> Result<(), ContractError>,
+    operand: QuerySetOperand,
+    index: u32,
+    support: &QuerySetSupport,
+) -> Result<TimestampRecord, ContractError> {
+    if !encoder_open {
+        return Err(ContractError::InvalidArgument(
+            "encoder is not open on this device".into(),
+        ));
+    }
+    ensure_not_lost()?;
+    if !operand.same_device {
+        return Err(ContractError::DeviceMismatch);
+    }
+    let not_live = || ContractError::InvalidArgument("query set handle is not live".into());
+    let entry = operand.entry.ok_or_else(not_live)?;
+    if entry.generation != operand.generation {
+        return Err(ContractError::InvalidArgument(
+            "query set handle generation does not match".into(),
+        ));
+    }
+    if entry.ty != operand.ty || entry.count != operand.count {
+        return Err(not_live());
+    }
+    if entry.ty != QueryType::Timestamp || index >= entry.count {
+        return Err(ContractError::InvalidArgument(
+            "timestamp query index is out of range".into(),
+        ));
+    }
+    if !support.usable() {
+        return Err(ContractError::Unsupported {
+            op: "write_timestamp",
+            backend: BackendKind::Metal,
+        });
+    }
+    Ok(TimestampRecord {
+        query_set: RecordedQuerySet {
+            query_set_id: operand.id,
+            generation: operand.generation,
+        },
+        index,
+    })
+}
+
+/// 標本の取り先を持つ空の blit encoder を作る下位の呼び出し。実物は `MetalSamplePass`、試験は偽の値を使う。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+trait TimestampSamplePass {
+    /// 標本の入れ物。
+    type SampleBuffer;
+    /// 開いた encoder。
+    type Encoder;
+    /// 標本の取り先（開始の添字だけ、終了は取らない）を設定する。
+    fn attach(&self, sample_buffer: &Self::SampleBuffer, start_index: usize);
+    /// 設定した取り先を持つ encoder を開く。
+    fn open(&self) -> Option<Self::Encoder>;
+    /// 何も積まずに閉じる。
+    fn close(&self, encoder: Self::Encoder);
+}
+
+/// 取り先の設定・encoder を開く・閉じる、を順に行う。開けなければ `BackendFailure` で、閉じる呼び出しはしない。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn encode_timestamp_sample<P: TimestampSamplePass>(
+    pass: &P,
+    sample_buffer: &P::SampleBuffer,
+    index: usize,
+) -> Result<(), ContractError> {
+    pass.attach(sample_buffer, index);
+    let Some(encoder) = pass.open() else {
+        return Err(ContractError::BackendFailure {
+            op: "submit",
+            backend: BackendKind::Metal,
+            detail: "blitCommandEncoderWithDescriptor returned None".into(),
+        });
+    };
+    pass.close(encoder);
+    Ok(())
+}
+
 #[cfg(test)]
 mod query_set_tests {
     use super::*;
@@ -5417,6 +5603,8 @@ mod query_set_tests {
                     .try_insert(QuerySetEntry {
                         sample_buffer,
                         generation: 3,
+                        ty: d.ty,
+                        count: d.count,
                         in_flight: InFlightUses::default(),
                     })
                     .map_err(|e| e.sample_buffer)
@@ -5557,6 +5745,8 @@ mod query_set_tests {
                     .try_insert(QuerySetEntry {
                         sample_buffer,
                         generation: 3,
+                        ty: QueryType::Timestamp,
+                        count: 5,
                         in_flight: InFlightUses::default(),
                     })
                     .map_err(|e| e.sample_buffer)
@@ -5639,6 +5829,8 @@ mod query_set_tests {
             .try_insert(QuerySetEntry {
                 sample_buffer: witness.clone(),
                 generation: 3,
+                ty: QueryType::Timestamp,
+                count: 2,
                 in_flight: uses,
             })
             .unwrap_or_else(|_| unreachable!());
@@ -5654,9 +5846,383 @@ mod query_set_tests {
         assert_eq!(Rc::strong_count(&witness), 1);
     }
 }
+#[cfg(test)]
+mod timestamp_record_tests {
+    use super::*;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    const GEN: u64 = 3;
+
+    fn usable() -> QuerySetSupport {
+        QuerySetSupport {
+            stage_boundary: true,
+            timestamp_set: true,
+            period: Some(41.6),
+        }
+    }
+
+    fn unusable() -> QuerySetSupport {
+        QuerySetSupport {
+            stage_boundary: false,
+            ..usable()
+        }
+    }
+
+    fn operand(count: u32) -> QuerySetOperand {
+        QuerySetOperand {
+            same_device: true,
+            id: 7,
+            generation: GEN,
+            ty: QueryType::Timestamp,
+            count,
+            entry: Some(QuerySetFacts {
+                generation: GEN,
+                ty: QueryType::Timestamp,
+                count,
+            }),
+        }
+    }
+
+    fn check(
+        open: bool,
+        lost: bool,
+        op: QuerySetOperand,
+        index: u32,
+    ) -> Result<TimestampRecord, ContractError> {
+        check_timestamp_record(open, || lost_result(lost, GEN), op, index, &usable())
+    }
+
+    fn invalid(message: &str) -> ContractError {
+        ContractError::InvalidArgument(message.into())
+    }
+
+    #[test]
+    fn index_bounds_are_checked_against_the_table_count() {
+        let ok = check(true, false, operand(4), 3).unwrap();
+        assert_eq!(ok.index, 3);
+        assert_eq!(ok.query_set.query_set_id, 7);
+        assert_eq!(ok.query_set.generation, GEN);
+        assert_eq!(
+            check(true, false, operand(4), 4),
+            Err(invalid("timestamp query index is out of range"))
+        );
+    }
+
+    #[test]
+    fn rejections_follow_the_checking_order() {
+        // 記録先が閉じていてロストもしている: 記録先が先。
+        assert_eq!(
+            check(false, true, operand(4), 0),
+            Err(invalid("encoder is not open on this device"))
+        );
+        // ロストで別の device: ロストが先。
+        let mut other = operand(4);
+        other.same_device = false;
+        assert_eq!(
+            check(true, true, other, 0),
+            Err(ContractError::DeviceLost { generation: GEN })
+        );
+        // 別の device で世代も違う: device が先。
+        other.generation = GEN + 1;
+        assert_eq!(
+            check(true, false, other, 0),
+            Err(ContractError::DeviceMismatch)
+        );
+    }
+
+    #[test]
+    fn stale_missing_and_mismatched_handles_are_rejected() {
+        let mut stale = operand(4);
+        stale.generation = GEN + 1;
+        assert_eq!(
+            check(true, false, stale, 0),
+            Err(invalid("query set handle generation does not match"))
+        );
+        let mut gone = operand(4);
+        gone.entry = None;
+        assert_eq!(
+            check(true, false, gone, 0),
+            Err(invalid("query set handle is not live"))
+        );
+        let mut count_differs = operand(4);
+        count_differs.count = 5;
+        assert_eq!(
+            check(true, false, count_differs, 0),
+            Err(invalid("query set handle is not live"))
+        );
+        let mut ty_differs = operand(4);
+        ty_differs.ty = QueryType::Occlusion;
+        assert_eq!(
+            check(true, false, ty_differs, 0),
+            Err(invalid("query set handle is not live"))
+        );
+    }
+
+    #[test]
+    fn a_set_that_is_not_a_timestamp_set_rejects_every_index() {
+        let mut op = operand(4);
+        op.ty = QueryType::Occlusion;
+        op.entry = Some(QuerySetFacts {
+            generation: GEN,
+            ty: QueryType::Occlusion,
+            count: 4,
+        });
+        assert_eq!(
+            check(true, false, op, 0),
+            Err(invalid("timestamp query index is out of range"))
+        );
+    }
+
+    #[test]
+    fn an_unusable_device_is_unsupported_after_the_other_checks() {
+        let r = check_timestamp_record(true, || Ok(()), operand(4), 0, &unusable());
+        assert_eq!(
+            r,
+            Err(ContractError::Unsupported {
+                op: "write_timestamp",
+                backend: BackendKind::Metal,
+            })
+        );
+        let r = check_timestamp_record(true, || Ok(()), operand(4), 9, &unusable());
+        assert_eq!(r, Err(invalid("timestamp query index is out of range")));
+    }
+
+    /// 書き込みの本体と同じ並びで、照らしてから開いている記録先に積む。
+    fn write(
+        open: &OpenEncoders,
+        encoder: u64,
+        op: QuerySetOperand,
+        index: u32,
+    ) -> Result<(), ContractError> {
+        let record =
+            check_timestamp_record(open.is_open(encoder), || Ok(()), op, index, &usable())?;
+        open.record(encoder, record)
+    }
+
+    #[test]
+    fn rejected_writes_leave_the_encoder_unchanged_and_repeats_are_kept() {
+        let open = OpenEncoders::new();
+        open.lock().insert(1, Vec::new());
+        assert!(write(&open, 1, operand(4), 4).is_err());
+        assert!(write(&open, 2, operand(4), 0).is_err());
+        assert!(open.lock().get(&1).unwrap().is_empty());
+        assert!(!open.is_open(2));
+        write(&open, 1, operand(4), 1).unwrap();
+        write(&open, 1, operand(4), 1).unwrap();
+        let records = open.lock().get(&1).unwrap().clone();
+        assert_eq!(records.len(), 2);
+        assert_eq!(records[0], records[1]);
+    }
+
+    fn stamp(set: u64, index: u32) -> TimestampRecord {
+        TimestampRecord {
+            query_set: RecordedQuerySet {
+                query_set_id: set,
+                generation: GEN,
+            },
+            index,
+        }
+    }
+
+    fn clear(buffer_id: u64) -> TransferRecord {
+        TransferRecord::Clear {
+            buffer: RecordedBuffer {
+                buffer_id,
+                generation: GEN,
+            },
+            offset: 0,
+            size: 4,
+        }
+    }
+
+    fn dispatch(buffer_id: u64) -> DispatchRecord {
+        DispatchRecord {
+            pipeline: 1,
+            bindings: vec![RecordedBinding {
+                slot: 0,
+                buffer_id,
+                generation: GEN,
+                offset: 0,
+            }],
+            constants: Vec::new(),
+            dispatch_dims: [1, 1, 1],
+            threads_per_threadgroup: [1, 1, 1],
+            threadgroup_memory: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn each_timestamp_is_its_own_segment_in_record_order() {
+        let records = vec![
+            EncoderRecord::Transfer(clear(1)),
+            EncoderRecord::Timestamp(stamp(5, 0)),
+            EncoderRecord::Timestamp(stamp(5, 1)),
+            EncoderRecord::Dispatch(dispatch(2)),
+            EncoderRecord::Timestamp(stamp(6, 0)),
+            EncoderRecord::Transfer(clear(3)),
+        ];
+        let segments = split_record_segments(records);
+        assert_eq!(
+            segments,
+            vec![
+                RecordSegment::Transfer(vec![clear(1)]),
+                RecordSegment::Timestamp(stamp(5, 0)),
+                RecordSegment::Timestamp(stamp(5, 1)),
+                RecordSegment::Compute(vec![dispatch(2)]),
+                RecordSegment::Timestamp(stamp(6, 0)),
+                RecordSegment::Transfer(vec![clear(3)]),
+            ]
+        );
+        let groups = vec![segments];
+        assert_eq!(touched_buffer_ids(&groups), vec![1, 2, 3]);
+        assert_eq!(touched_query_set_ids(&groups), vec![5, 6]);
+    }
+
+    #[test]
+    fn timestamps_alone_touch_no_buffer() {
+        let groups = vec![vec![RecordSegment::Timestamp(stamp(5, 0))]];
+        assert!(touched_buffer_ids(&groups).is_empty());
+    }
+
+    #[test]
+    fn submit_time_check_rejects_destroyed_and_stale_sets() {
+        let records = [stamp(5, 0)];
+        let live = |id: u64| (id == 5).then_some(GEN);
+        assert_eq!(check_recorded_query_sets(&records, live, GEN), Ok(()));
+        let gone = |_: u64| None;
+        let message = "query set handle is not live";
+        assert_eq!(
+            check_recorded_query_sets(&records, gone, GEN),
+            Err(invalid(message))
+        );
+        let other_generation = |_: u64| Some(GEN + 1);
+        assert_eq!(
+            check_recorded_query_sets(&records, other_generation, GEN),
+            Err(invalid(message))
+        );
+        assert_eq!(
+            check_recorded_query_sets(&records, live, GEN + 1),
+            Err(invalid(message))
+        );
+    }
+
+    /// 呼び出しの順を記録する偽の下位。
+    struct FakePass {
+        calls: RefCell<Vec<String>>,
+        can_open: bool,
+    }
+
+    impl TimestampSamplePass for FakePass {
+        type SampleBuffer = &'static str;
+        type Encoder = u8;
+        fn attach(&self, sample_buffer: &&'static str, start_index: usize) {
+            self.calls
+                .borrow_mut()
+                .push(format!("attach {sample_buffer} {start_index}"));
+        }
+        fn open(&self) -> Option<u8> {
+            self.calls.borrow_mut().push("open".into());
+            self.can_open.then_some(1)
+        }
+        fn close(&self, _encoder: u8) {
+            self.calls.borrow_mut().push("close".into());
+        }
+    }
+
+    #[test]
+    fn sample_pass_attaches_then_opens_then_closes() {
+        let pass = FakePass {
+            calls: RefCell::new(Vec::new()),
+            can_open: true,
+        };
+        encode_timestamp_sample(&pass, &"set", 2).unwrap();
+        assert_eq!(*pass.calls.borrow(), ["attach set 2", "open", "close"]);
+    }
+
+    #[test]
+    fn sample_pass_that_cannot_open_fails_without_closing() {
+        let pass = FakePass {
+            calls: RefCell::new(Vec::new()),
+            can_open: false,
+        };
+        let r = encode_timestamp_sample(&pass, &"set", 0);
+        assert_eq!(
+            r,
+            Err(ContractError::BackendFailure {
+                op: "submit",
+                backend: BackendKind::Metal,
+                detail: "blitCommandEncoderWithDescriptor returned None".into(),
+            })
+        );
+        assert_eq!(*pass.calls.borrow(), ["attach set 0", "open"]);
+    }
+
+    #[test]
+    fn a_second_write_to_the_same_index_is_accepted_and_both_are_kept_in_order() {
+        let open = OpenEncoders::new();
+        open.lock().insert(1, Vec::new());
+        write(&open, 1, operand(4), 0).unwrap();
+        open.record(1, EncoderRecord::Transfer(clear(1))).unwrap();
+        write(&open, 1, operand(4), 0).unwrap();
+        let records = open.lock().get(&1).unwrap().clone();
+        let segments = split_record_segments(records);
+        assert_eq!(
+            segments,
+            vec![
+                RecordSegment::Timestamp(stamp(7, 0)),
+                RecordSegment::Transfer(vec![clear(1)]),
+                RecordSegment::Timestamp(stamp(7, 0)),
+            ]
+        );
+        let pass = FakePass {
+            calls: RefCell::new(Vec::new()),
+            can_open: true,
+        };
+        for segment in &segments {
+            if let RecordSegment::Timestamp(t) = segment {
+                encode_timestamp_sample(&pass, &"set", t.index as usize).unwrap();
+            }
+        }
+        assert_eq!(
+            *pass.calls.borrow(),
+            [
+                "attach set 0",
+                "open",
+                "close",
+                "attach set 0",
+                "open",
+                "close"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_set_used_by_a_submission_is_released_when_the_submission_finishes() {
+        let mut table: QuerySetTable<Rc<()>> = QuerySetTable::new();
+        let witness = Rc::new(());
+        let id = table
+            .try_insert(QuerySetEntry {
+                sample_buffer: witness.clone(),
+                generation: GEN,
+                ty: QueryType::Timestamp,
+                count: 2,
+                in_flight: InFlightUses::default(),
+            })
+            .unwrap_or_else(|_| unreachable!());
+        table.add_use(id, 9, |_| false);
+        table.add_use(id + 1, 9, |_| false);
+        let kept = table.destroy(id, GEN, |uses| uses.in_use(|_| false));
+        assert!(kept.is_none());
+        assert!(table.take_finished(|_| false).is_empty());
+        assert_eq!(Rc::strong_count(&witness), 2);
+        drop(table.take_finished(|s| s == 9));
+        assert_eq!(Rc::strong_count(&witness), 1);
+    }
+}
 #[cfg(target_os = "macos")]
 mod imp {
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
     use std::collections::HashMap;
     use std::ffi::c_void;
     use std::ptr::NonNull;
@@ -5702,8 +6268,10 @@ mod imp {
     use super::{InFlightUses, touched_buffer_ids};
     use super::{MetalCapabilitySnapshot, highest_apple_family, metal_capability_of};
     use super::{
-        QuerySetEntry, QuerySetProbe, QuerySetSupport, QuerySetTable, SampleBufferFailure,
-        capture_query_support, create_query_set_with, query_period,
+        QuerySetEntry, QuerySetFacts, QuerySetOperand, QuerySetProbe, QuerySetSupport,
+        QuerySetTable, SampleBufferFailure, TimestampSamplePass, capture_query_support,
+        check_recorded_query_sets, check_timestamp_record, create_query_set_with,
+        encode_timestamp_sample, query_period, touched_query_set_ids,
     };
     #[cfg(feature = "graphics")]
     use super::{RenderStage, check_render_inputs};
@@ -5779,15 +6347,16 @@ mod imp {
         MTLFunctionConstantValues, MTLGPUFamily, MTLLibrary, MTLMathFloatingPointFunctions,
         MTLMathMode, MTLPipelineOption, MTLResourceOptions, MTLSize,
     };
+    use objc2_metal::{
+        MTLBlitPassDescriptor, MTLBlitPassSampleBufferAttachmentDescriptor, MTLCounterDontSample,
+        MTLCounterSampleBuffer, MTLCounterSampleBufferDescriptor, MTLCounterSamplingPoint,
+        MTLCounterSet, MTLStorageMode,
+    };
     #[cfg(feature = "graphics")]
     use objc2_metal::{
         MTLClearColor, MTLCompareFunction, MTLDepthStencilDescriptor, MTLDepthStencilState,
         MTLLoadAction, MTLRenderPassColorAttachmentDescriptor, MTLRenderPassDescriptor,
         MTLStoreAction,
-    };
-    use objc2_metal::{
-        MTLCounterSampleBuffer, MTLCounterSampleBufferDescriptor, MTLCounterSamplingPoint,
-        MTLCounterSet, MTLStorageMode,
     };
     #[cfg(feature = "fault-injection")]
     use objc2_metal::{MTLEvent, MTLSharedEvent};
@@ -6172,7 +6741,8 @@ mod imp {
         query_support: QuerySetSupport,
         /// 名前が timestamp の counter set。標本の入れ物を作るときに使う。
         timestamp_counter_set: Option<Retained<ProtocolObject<dyn MTLCounterSet>>>,
-        /// 問合せの組の表。錠の順は、この表の錠、投入済みの表の錠。Metal の呼び出しの間は握らない。
+        /// 問合せの組の表。錠の順は、バッファの表の錠、この表の錠、投入済みの表の錠。Metal の呼び出しの間は握らない
+        /// （`commit_records` の積み込みの間だけは、通し番号の登録のために握る）。
         query_sets: Mutex<QuerySetTable<MetalSampleBuffer>>,
         /// `Profile::Graphics` で作った device だけ `true`。`graphics()` が `Some` を返す条件。
         #[cfg(feature = "graphics")]
@@ -6376,10 +6946,62 @@ mod imp {
         },
     }
 
+    /// 標本の取り先を持つ空の blit encoder を、command buffer に開いて閉じる実物。
+    struct MetalSamplePass<'a> {
+        buffer: &'a CommandBuffer,
+        descriptor: RefCell<Option<Retained<MTLBlitPassDescriptor>>>,
+    }
+
+    impl<'a> MetalSamplePass<'a> {
+        fn new(buffer: &'a CommandBuffer) -> Self {
+            Self {
+                buffer,
+                descriptor: RefCell::new(None),
+            }
+        }
+    }
+
+    impl TimestampSamplePass for MetalSamplePass<'_> {
+        type SampleBuffer = MetalSampleBuffer;
+        type Encoder = Retained<ProtocolObject<dyn MTLBlitCommandEncoder>>;
+
+        fn attach(&self, sample_buffer: &MetalSampleBuffer, start_index: usize) {
+            let descriptor = MTLBlitPassDescriptor::new();
+            let attachment = MTLBlitPassSampleBufferAttachmentDescriptor::new();
+            attachment.setSampleBuffer(Some(sample_buffer));
+            // SAFETY: `setStartOfEncoderSampleIndex` に渡す `start_index` は、書き込みの記録の時点に組の個数より小さいことを
+            // 確かめた添字で、投入の時に識別子と世代で同じ組であることを確かめた。標本の入れ物は、その投入が終わるまで
+            // 組の表か手放しの一覧（`in_flight`・`PendingReleases`）が保つ。段の境界の標本に対応する device でだけ組を作る。
+            // 記述子はこの関数の中で作り、1 つの encoder にだけ渡す。
+            unsafe { attachment.setStartOfEncoderSampleIndex(start_index) };
+            // SAFETY: `setEndOfEncoderSampleIndex` に渡すのは `MTLCounterDontSample` の定数で、終了の標本は取らない。
+            unsafe { attachment.setEndOfEncoderSampleIndex(MTLCounterDontSample) };
+            // SAFETY: `setObject_atIndexedSubscript` の添字は定数の 0 で、blit の標本の取り先の数の範囲に入る。
+            // `attachment` はこの呼び出しの間生きており、配列が保持する。
+            unsafe {
+                descriptor
+                    .sampleBufferAttachments()
+                    .setObject_atIndexedSubscript(Some(&attachment), 0)
+            };
+            *self.descriptor.borrow_mut() = Some(descriptor);
+        }
+
+        fn open(&self) -> Option<Self::Encoder> {
+            let descriptor = self.descriptor.borrow_mut().take()?;
+            self.buffer.blitCommandEncoderWithDescriptor(&descriptor)
+        }
+
+        fn close(&self, encoder: Self::Encoder) {
+            encode_transfers(&encoder, Vec::new());
+        }
+    }
+
     /// 投入の時に command buffer へ順に積む 1 つ分。compute encoder の run の並びか、blit encoder 1 つ分。
     enum Step {
         Compute(Vec<Vec<(PreparedDispatch, bool)>>),
         Blit(Vec<PreparedTransfer>),
+        /// 標本の入れ物と開始の添字。
+        Sample(MetalSampleBuffer, usize),
     }
 
     /// `NSUInteger` に収まらない値は、切り詰めずに `InvalidArgument` にする。
@@ -6750,7 +7372,7 @@ mod imp {
         /// 記録の順に、続く dispatch は compute encoder、続くコピー・クリアは blit encoder を 1 つ開いて積んで閉じ、確定し、
         /// 使う各バッファの使っている投入の組には、払い出した通し番号を確定の前に足す。記録がまったく無いときは encoder を開かず、
         /// 空の command buffer を確定する。
-        /// 錠の順は バッファの表 -> パイプラインの表 -> 投入済みの表 -> 門（`fault-injection`）-> `commit_hold`。
+        /// 錠の順は バッファの表 -> 問合せの組の表 -> パイプラインの表 -> 投入済みの表 -> 門（`fault-injection`）-> `commit_hold`。
         /// 錠の中の `commandBuffer()` は、キューの未完了の上限に当たると確定済みの仕事の進みを待つだけで戻る。
         /// 製品の経路では、確定していないコマンドバッファを錠の中で溜めない（溜めると戻らなくなる）。
         /// 試験ビルドだけ、`commit_or_hold` で確定を遅らせて溜めることがある（数個まで。上限には届かない）。
@@ -6760,10 +7382,12 @@ mod imp {
             records: Vec<Vec<EncoderRecord>>,
         ) -> Result<SubmitToken, ContractError> {
             let mut buffers = self.lock_buffers();
+            let mut sets = self.lock_query_sets();
             let records: Vec<Vec<RecordSegment>> =
                 records.into_iter().map(split_record_segments).collect();
             let current = self.current_generation();
             let lookup = |id: u64| buffers.map.get(&id).map(|entry| entry.generation);
+            let set_lookup = |id: u64| sets.map.get(&id).map(|entry| entry.generation);
             for segment in records.iter().flatten() {
                 match segment {
                     RecordSegment::Compute(dispatches) => {
@@ -6772,6 +7396,11 @@ mod imp {
                     RecordSegment::Transfer(transfers) => {
                         check_recorded_transfers(transfers, lookup, current)?
                     }
+                    RecordSegment::Timestamp(record) => check_recorded_query_sets(
+                        std::slice::from_ref(record),
+                        set_lookup,
+                        current,
+                    )?,
                 }
             }
             // 任意の MSL がカーネルのアクセス範囲を保証されないまま走るのを防ぐ。記録を含む投入は、
@@ -6783,6 +7412,7 @@ mod imp {
                 });
             }
             let touched_ids = touched_buffer_ids(&records);
+            let touched_set_ids = touched_query_set_ids(&records);
             // encoder を開く前に、失敗しうる変換と表の引き直しを済ませる。
             let mut steps: Vec<Step> = Vec::new();
             {
@@ -6800,6 +7430,17 @@ mod imp {
                         RecordSegment::Transfer(transfers) => {
                             steps.push(Step::Blit(prepare_transfers(&buffers, transfers)?));
                         }
+                        RecordSegment::Timestamp(record) => {
+                            let Some(entry) = sets.map.get(&record.query_set.query_set_id) else {
+                                return Err(ContractError::InvalidArgument(
+                                    "query set handle is not live".into(),
+                                ));
+                            };
+                            steps.push(Step::Sample(
+                                entry.sample_buffer.clone(),
+                                to_usize(record.index)?,
+                            ));
+                        }
                     }
                 }
             }
@@ -6810,6 +7451,8 @@ mod imp {
             if self.loss_seen.load(Ordering::Acquire) {
                 drop(subs);
                 drop(buffers);
+                // 通知先が問合せの組の操作や poll を呼んでも錠を取り直せるよう、ここで放す。
+                drop(sets);
                 self.check_not_lost()?;
                 return Err(ContractError::BackendFailure {
                     op: "submit",
@@ -6864,6 +7507,10 @@ mod imp {
                         };
                         encode_transfers(&encoder, transfers);
                     }
+                    Step::Sample(sample_buffer, index) => {
+                        let pass = MetalSamplePass::new(&buffer);
+                        encode_timestamp_sample(&pass, &sample_buffer, index)?;
+                    }
                 }
             }
             // 門の上限の見張りを始めてから確定する。始められなければ確定せず、仕込みも残す。
@@ -6883,6 +7530,9 @@ mod imp {
                         .in_flight
                         .add(sequence, |used| subs.is_finished(used, group_state));
                 }
+            }
+            for id in touched_set_ids {
+                sets.add_use(id, sequence, |used| subs.is_finished(used, group_state));
             }
             #[cfg(not(test))]
             buffer.commit();
@@ -9276,6 +9926,8 @@ mod imp {
                         .try_insert(QuerySetEntry {
                             sample_buffer,
                             generation: generation.get(),
+                            ty: desc.ty,
+                            count: desc.count,
                             in_flight: InFlightUses::default(),
                         })
                         .map_err(|entry| entry.sample_buffer)
@@ -9290,17 +9942,44 @@ mod imp {
             ))
         }
 
-        /// 書き込みは `Unsupported`。
+        /// 記録先にタイムスタンプの書き込みを積む。投入が、標本の取り先を持つ空の blit encoder に積み替える。
+        ///
+        /// 照らす順は、記録先・ロスト・device・表と世代と種類・個数・種類と添字・使える device。
+        /// 同じ添字への 2 回目も積む。拒否は記録先・表を変えない。
         fn write_timestamp(
             &self,
-            _encoder: &mut CommandEncoder,
-            _query_set: &QuerySetHandle,
-            _query_index: u32,
+            encoder: &mut CommandEncoder,
+            query_set: &QuerySetHandle,
+            query_index: u32,
         ) -> Result<(), ContractError> {
-            Err(ContractError::Unsupported {
-                op: "write_timestamp",
-                backend: BACKEND,
-            })
+            let entry = {
+                let sets = self.lock_query_sets();
+                sets.map
+                    .get(&query_set.__backend_id())
+                    .map(|entry| QuerySetFacts {
+                        generation: entry.generation,
+                        ty: entry.ty,
+                        count: entry.count,
+                    })
+            };
+            let operand = QuerySetOperand {
+                same_device: query_set.__backend_device_id() == self.id,
+                id: query_set.__backend_id(),
+                generation: query_set.__backend_generation(),
+                ty: query_set.ty(),
+                count: query_set.count(),
+                entry,
+            };
+            let record = check_timestamp_record(
+                self.open.is_open(encoder.__backend_id()),
+                || self.check_not_lost(),
+                operand,
+                query_index,
+                &self.query_support,
+            )?;
+            self.open.record(encoder.__backend_id(), record)?;
+            encoder.__backend_record();
+            Ok(())
         }
 
         /// 解決は `Unsupported`。
