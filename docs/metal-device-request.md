@@ -289,3 +289,16 @@ cargo test -p fandhe-silicon-contract --features backend-metal --lib -- --ignore
 - `contents()` 越しの読み書きの `unsafe` の同期の根拠と、`free` の保留・使用中のバッファの読み書きの拒否は、最後に使った投入 1 つではなく、そのバッファを使った投入が全部完了していることの確かめに置く。所在と試験は [metal-buffer-copy-clear](metal-buffer-copy-clear.md) の「使用中の判定」
 - 確かめ方: `grep -n 'fn in_use' crates/contract/src/backend_metal.rs`
 - 「今の値の補い（base 6e269d6b）」の `backend_metal_no_recording.rs` の試験の数は 9 → 12、`FORBIDDEN_WORDS` の語の数は 12 → 26。足した語は、使わない blit の操作（テクスチャ・テンソル・間接コマンド・カウンタ・fence など）の語。確かめ方: `grep -c '^#\[test\]' crates/contract/tests/backend_metal_no_recording.rs`、`sed -n '/^const FORBIDDEN_WORDS/,/^];/p' crates/contract/tests/backend_metal_no_recording.rs | grep -c '^    "'`
+
+## 今の値の補い（base 61915dc7）
+
+記録時点の表と既存の節は書き換えない。以下は base `61915dc7` に対する今の値。
+
+- 「今の値の補い（base 6e269d6b）」の表の `objc2_metal_features_do_not_include_other_encoder_headers` の行（依存の行に `MTLBlitPass` などが無いこと）は、今の試験と異なる。この試験は `objc2-metal` の依存の行について次を照らす
+    - 禁止の一覧（`MTLRenderCommandEncoder`・`MTLBlitPass`・`MTLComputePass`・`MTLRenderPass`）のうち、問合せの組の表（`MTLCounters`・`MTLBlitPass`）に無いものが、依存の行に無いこと。残る禁止は `MTLRenderCommandEncoder`・`MTLComputePass`・`MTLRenderPass`
+    - 問合せの組の表の 2 つの feature が、依存の行にちょうど 1 回ずつあり、マニフェスト全体にもちょうど 1 回ずつ現れ、`objc2-metal?/` の転送の形では現れないこと
+    - `MTLComputePass` がマニフェストのどこにも現れないこと
+- 描画の header の feature は、別の試験 `render_headers_are_enabled_only_through_the_graphics_forwarding` が照らす。`MTLRenderPass`・`MTLRenderCommandEncoder`・`MTLDepthStencil` は `graphics` の転送の行にだけあり、`graphics` の転送の中の `objc2-metal?/` の feature の集合は、描画の feature の表（`MTLPixelFormat`・`MTLRenderPipeline`・`MTLTexture`・`MTLRenderPass`・`MTLRenderCommandEncoder`・`MTLDepthStencil`）とちょうど一致する
+- マニフェストの注記が `MTLBlitPass` などの feature 名を含むと上の「ちょうど 1 回」の照らしが外れるため、`crates/contract/Cargo.toml` の注記には feature 名を書かない
+- 所在: 描画の記録先は [metal-render-encoder](metal-render-encoder.md)（TASK-843）、問合せの組は [metal-query-set](metal-query-set.md)（TASK-609）
+- `backend_metal_no_recording.rs` の試験の数は 16。確かめ方: `grep -c '^#\[test\]' crates/contract/tests/backend_metal_no_recording.rs`、`cargo test -p fandhe-silicon-contract --test backend_metal_no_recording`
