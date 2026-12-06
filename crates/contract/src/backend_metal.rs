@@ -6496,6 +6496,82 @@ mod resolve_record_tests {
         assert!(check_submission_resolves(&later_use, &ledger).is_ok());
         assert_eq!(ledger.state(DST), None);
     }
+
+    #[test]
+    fn each_resolve_destination_is_confirmed_only_by_its_own_token() {
+        let mut ledger = ResolveLedger::new();
+        ledger.register_resolve(DST, 5);
+        ledger.register_resolve(41, 7);
+        let uses_41 = group(vec![RecordSegment::Transfer(vec![clear(41)])]);
+        let uses_dst = group(vec![RecordSegment::Transfer(vec![clear(DST)])]);
+        ledger.observe_poll(5, CompletionState::Complete);
+        assert!(check_submission_resolves(&uses_dst, &ledger).is_ok());
+        assert!(check_submission_resolves(&uses_41, &ledger).is_err());
+        assert!(ledger.check_host_access(DST).is_ok());
+        assert!(ledger.check_host_access(41).is_err());
+        ledger.observe_poll_ex(7, CompletionStateEx::Complete);
+        assert!(check_submission_resolves(&uses_41, &ledger).is_ok());
+        assert!(ledger.check_host_access(41).is_ok());
+    }
+
+    #[test]
+    fn a_rejected_submission_registers_nothing_and_leaves_the_ledger_equal() {
+        let ledger = unconfirmed(DST, 1);
+        let before = ledger.clone();
+        // 解決の後に同じ解決先を使う記録先をつないだ投入は拒む。登録する解決先は返らない。
+        let many = vec![
+            vec![RecordSegment::Transfer(vec![resolve_record(41)])],
+            vec![RecordSegment::Transfer(vec![clear(DST)])],
+        ];
+        assert!(check_submission_resolves(&many, &ledger).is_err());
+        assert_eq!(ledger, before);
+        assert_eq!(ledger.state(41), None);
+        // 同じ記録先から拒んだ使用を除くと、登録する解決先が返る。
+        let ok = vec![vec![RecordSegment::Transfer(vec![resolve_record(41)])]];
+        assert_eq!(check_submission_resolves(&ok, &ledger), Ok(vec![41]));
+    }
+
+    #[test]
+    fn host_access_to_an_unconfirmed_destination_is_rejected_without_changing_the_ledger() {
+        let mut ledger = unconfirmed(DST, 1);
+        let before = ledger.clone();
+        for _ in 0..2 {
+            assert!(matches!(
+                ledger.check_host_access(DST),
+                Err(ContractError::InvalidArgument(_))
+            ));
+        }
+        assert_eq!(ledger, before);
+        // 項目の無いバッファは拒まない。
+        assert!(ledger.check_host_access(41).is_ok());
+        ledger.observe_completion_result(1, &Ok(()));
+        assert!(ledger.check_host_access(DST).is_ok());
+        // 解放した後は項目が無く、同じ識別子の読み書きは拒まない。
+        let mut fresh = unconfirmed(DST, 2);
+        fresh.release(DST);
+        assert!(fresh.check_host_access(DST).is_ok());
+    }
+
+    #[test]
+    fn a_resolve_after_other_commands_starts_a_new_encoder_segment_in_record_order() {
+        // compute・時刻の書き込み・コピーの後の解決は、それぞれ前の記録とは別の区間になる（区間ごとに encoder を開いて閉じる）。
+        let records = vec![
+            EncoderRecord::Dispatch(dispatch(1)),
+            EncoderRecord::Transfer(resolve_record(DST)),
+            EncoderRecord::Timestamp(stamp(7, 1)),
+            EncoderRecord::Transfer(copy(2, 3)),
+            EncoderRecord::Transfer(resolve_record(41)),
+        ];
+        assert_eq!(
+            split_record_segments(records),
+            vec![
+                RecordSegment::Compute(vec![dispatch(1)]),
+                RecordSegment::Transfer(vec![resolve_record(DST)]),
+                RecordSegment::Timestamp(stamp(7, 1)),
+                RecordSegment::Transfer(vec![copy(2, 3), resolve_record(41)]),
+            ]
+        );
+    }
 }
 #[cfg(test)]
 mod timestamp_record_tests {

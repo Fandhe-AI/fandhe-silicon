@@ -76,7 +76,7 @@ cargo test -p fandhe-silicon-contract --features backend-metal --lib query_set_t
 cargo test -p fandhe-silicon-contract --features backend-metal --lib timestamp_record_tests
 ```
 
-解決の部品は次で、`11 passed` の形で通る:
+解決の部品は次で、`15 passed` の形で通る:
 
 ```bash
 cargo test -p fandhe-silicon-contract --features backend-metal --lib resolve_record_tests
