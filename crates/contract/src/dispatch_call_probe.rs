@@ -354,6 +354,10 @@ impl Device for CallProbe {
         self.inner.textures()
     }
 
+    fn query_sets(&self) -> Option<&dyn fandhe_silicon_core::query_set::QuerySetOps> {
+        self.inner.query_sets()
+    }
+
     #[cfg(feature = "artifact-inspection")]
     fn artifact_hooks(&self) -> Option<&dyn fandhe_silicon_core::artifact::ArtifactHooks> {
         self.inner.artifact_hooks()

@@ -192,6 +192,13 @@ pub trait Device: Capabilities {
         None
     }
 
+    /// 問合せの組の操作の口。既定は `None`（持たない）。
+    ///
+    /// 持つ実装だけが上書きする。対応するタスクのポインタ: TASK-609。
+    fn query_sets(&self) -> Option<&dyn crate::query_set::QuerySetOps> {
+        None
+    }
+
     /// 成果物の検査の口。既定は `None`（持たない）。
     ///
     /// 持つ背後実装だけが上書きする。feature `artifact-inspection` のビルドにだけある。対応する項目のポインタ: DEV-80、TASK-492。
