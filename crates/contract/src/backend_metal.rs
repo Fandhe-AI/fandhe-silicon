@@ -102,7 +102,8 @@ use fandhe_silicon_core::execution::BindingLayout;
 use fandhe_silicon_core::execution::{
     __BackendSharedEncoderCloser, CacheKey, DType, FunctionConstant, FunctionConstantValue,
     GpuTiming, ImportedSemaphoreHandle, MslFloatFunctions, MslMathMode, OperandBinding,
-    OperandConstant, OperandSpec, PipelineInput, SubmitToken, validate_dispatch_operands,
+    OperandConstant, OperandSpec, PipelineInput, SubmitToken, required_bytes,
+    validate_dispatch_operands,
 };
 use fandhe_silicon_core::execution::{
     QUERY_SIZE, validate_query_resolve, validate_query_set_count,
@@ -2686,7 +2687,7 @@ fn check_declared_operands(
 /// reflection が返すバッファ引数の要素の型。
 ///
 /// `Struct` は構造体の引数、`Other` は上の 5 つにも `Struct` にも当たらない型の `MTLDataType` の値をそのまま持つ。
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ReflectedDataType {
     Float,
@@ -2699,7 +2700,7 @@ enum ReflectedDataType {
 }
 
 /// reflection が返すバッファ引数のバイト長。0 は `Unchecked`、0 でなければ `Bytes`。
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ReflectedSize {
     Bytes(u64),
@@ -2707,7 +2708,7 @@ enum ReflectedSize {
 }
 
 /// reflection から読んだバッファ引数 1 つ（slot・バイト長・要素の型）。
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct ReflectedBuffer {
     slot: u32,
@@ -2718,9 +2719,10 @@ struct ReflectedBuffer {
 /// パイプラインの reflection から読んだ値。
 ///
 /// `argument_count` はバッファ以外も含む引数の数、`buffers` はバッファ引数の並び（slot の昇順）。
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct PipelineReflection {
+    #[cfg_attr(not(test), allow(dead_code))]
     argument_count: usize,
     buffers: Vec<ReflectedBuffer>,
 }
@@ -2728,7 +2730,7 @@ struct PipelineReflection {
 /// `DType` に対応する reflection の要素の型を返す。
 ///
 /// `F32`→`Float`・`F16`→`Half`・`U32`→`UInt`・`I32`→`Int`・`Bool`→`Bool`。表に無い `DType` は `None`。
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn expected_data_type(dtype: DType) -> Option<ReflectedDataType> {
     match dtype {
         DType::F32 => Some(ReflectedDataType::Float),
@@ -2744,7 +2746,7 @@ fn expected_data_type(dtype: DType) -> Option<ReflectedDataType> {
 ///
 /// index が `u32`、バイト長が `u64` に収まらないときは `BackendFailure` を返す。
 /// バイト長 0 は `ReflectedSize::Unchecked`、型は変えずに持つ。
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn classify_reflected_buffer(
     index: usize,
     data_size: usize,
@@ -2770,6 +2772,98 @@ fn classify_reflected_buffer(
         size,
         data_type,
     })
+}
+
+/// 宣言の slot の集合と `layout.slots` の集合が一致することを確かめる。device に触らない。
+///
+/// 宣言の slot がすべて `layout.slots` にあり、`layout.slots` の slot がすべて宣言にあることを見る。
+/// 呼び出し側が先に `check_unique_slots` と件数の照らし（C1）を通す前提で、宣言の slot の重複も
+/// ここで拒まれる。照らした宣言と別の slot の layout が登録されるのを、コンパイルの前に防ぐ。
+/// 違反は先頭が `C2:` の `InvalidArgument`。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn check_layout_matches_declared(
+    declared: &[OperandSpec<'_>],
+    layout: &BindingLayout,
+) -> Result<(), ContractError> {
+    for spec in declared {
+        if !layout.slots.contains(&spec.slot) {
+            return Err(ContractError::InvalidArgument(format!(
+                "C2: slot {}: declared slot is not in the binding layout",
+                spec.slot
+            )));
+        }
+    }
+    for &slot in &layout.slots {
+        if !declared.iter().any(|spec| spec.slot == slot) {
+            return Err(ContractError::InvalidArgument(format!(
+                "C2: slot {slot}: binding layout slot is not declared"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// 宣言と reflection のバッファ引数を slot の組で比べる。device に触らない。
+///
+/// 呼び出し側が先に `check_unique_slots` を通す前提。違反は先頭が `C2:` の `InvalidArgument`。
+/// - 宣言の件数が reflection のバッファ引数の数と違う、または宣言の slot が reflection に無い。
+/// - reflection の型が `Other`、または期待する型（`expected_data_type`）と違う。`Struct` は型を比べない。
+/// - バイト長が `Bytes(n)` で、`n` が `dtype.byte_size()` とも `required_bytes` とも違う
+///   （`required_bytes` があふれたら前者だけ）。`Unchecked` はバイト長を比べない。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn check_reflected_operands(
+    declared: &[OperandSpec<'_>],
+    reflection: &PipelineReflection,
+) -> Result<(), ContractError> {
+    let c2 = |m: String| ContractError::InvalidArgument(format!("C2: {m}"));
+    if declared.len() != reflection.buffers.len() {
+        return Err(c2(format!(
+            "declared {} operands but the kernel has {} buffer arguments",
+            declared.len(),
+            reflection.buffers.len()
+        )));
+    }
+    let mut ordered: Vec<&OperandSpec<'_>> = declared.iter().collect();
+    ordered.sort_by_key(|d| d.slot);
+    // 件数が一致していても、宣言の slot が重複すると 1 つの引数を複数回照らして残りを見逃すので拒否する。
+    if let Some(w) = ordered.windows(2).find(|w| w[0].slot == w[1].slot) {
+        return Err(c2(format!("slot {}: declared more than once", w[0].slot)));
+    }
+    for spec in ordered {
+        let Some(buf) = reflection.buffers.iter().find(|b| b.slot == spec.slot) else {
+            return Err(c2(format!(
+                "slot {}: no buffer argument at this slot in the kernel",
+                spec.slot
+            )));
+        };
+        match buf.data_type {
+            ReflectedDataType::Struct => {}
+            ReflectedDataType::Other(raw) => {
+                return Err(c2(format!(
+                    "slot {}: type mismatch (kernel argument type {raw})",
+                    spec.slot
+                )));
+            }
+            actual => {
+                if expected_data_type(spec.dtype) != Some(actual) {
+                    return Err(c2(format!(
+                        "slot {}: type mismatch (declared {:?}, kernel {actual:?})",
+                        spec.slot, spec.dtype
+                    )));
+                }
+            }
+        }
+        if let ReflectedSize::Bytes(n) = buf.size {
+            let one = spec.dtype.byte_size();
+            if n != one && required_bytes(spec) != Some(n) {
+                return Err(c2(format!(
+                    "slot {}: byte length mismatch (kernel {n}, declared element {one})",
+                    spec.slot
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// 書き出したファイルを読むときの上限のバイト数。
@@ -7012,7 +7106,8 @@ mod imp {
         OpenEncoders, PendingReleases, PipelineReflection, RecordSegment, RecordedBinding,
         RecordedBuffer, ReflectedDataType, SizePool, Submissions, TransferEntry, TransferOperand,
         TransferRecord, check_clear_record, check_copy_record, check_declared_operands,
-        check_dispatch_args, check_handle_record, check_recorded_buffers, check_recorded_transfers,
+        check_dispatch_args, check_handle_record, check_layout_matches_declared,
+        check_recorded_buffers, check_recorded_transfers, check_reflected_operands,
         check_token_owner, check_unique_slots, classify_pipeline_input, classify_reflected_buffer,
         compile_plan, drive_table_with, driven_generation, encode_plan, finish_all, group_state_of,
         missing_required_constants, missing_required_reason, observe_buffer, precheck_submit,
@@ -7078,13 +7173,14 @@ mod imp {
     use fandhe_silicon_core::device_lost::{DeviceLostNotify, LostCallback};
     use fandhe_silicon_core::error::DeviceLostReason;
     use fandhe_silicon_core::error::{CompletionState, CompletionStateEx, ContractError};
+    #[cfg(feature = "artifact-inspection")]
+    use fandhe_silicon_core::execution::MslMathMode;
+    use fandhe_silicon_core::execution::validate_declared_operands;
     use fandhe_silicon_core::execution::{
         __BackendSharedEncoderCloser, __backend_next_encoder_id, BindingLayout, CacheKey,
         CommandEncoder, CommandQueue, ComputeOps, GpuTiming, ImportedSemaphoreHandle,
         OperandBinding, OperandConstant, OperandSpec, PipelineHandle, PipelineInput, SubmitToken,
     };
-    #[cfg(feature = "artifact-inspection")]
-    use fandhe_silicon_core::execution::{MslMathMode, validate_declared_operands};
     #[cfg(feature = "fault-injection")]
     use fandhe_silicon_core::fault::FaultHooks;
     use fandhe_silicon_core::memory::{
@@ -9809,7 +9905,6 @@ mod imp {
         /// 関数から reflection 付きでパイプライン状態を作り、引数の数とバッファの引数ごとの
         /// slot・バイト長・型を返す。表には置かない。バイト長 0 は `ReflectedSize::Unchecked`、
         /// 型 `Struct` は `ReflectedDataType::Struct`。
-        #[cfg_attr(not(test), allow(dead_code))]
         fn reflect_function(
             &self,
             function: &ProtocolObject<dyn MTLFunction>,
@@ -9875,6 +9970,28 @@ mod imp {
                     kind: "compute-pipeline",
                     reason: format!("pipeline state creation failed: {}", describe(&e)),
                 })?;
+            self.register_pipeline(state, layout)
+        }
+
+        /// MSL のソースから、宣言を照らしたうえで compute パイプラインを作り、表に置いて handle を返す。
+        ///
+        /// 順は、ロスト（`DeviceLost`）、slot の重複・宣言の件数と次元数（`InvalidArgument`。
+        /// ここまで Metal の API は呼ばない）、コンパイルと状態の作成（失敗は `ArtifactRejected`）、
+        /// 状態の reflection と宣言の比べ（違えば `InvalidArgument`）、表への登録。
+        /// 拒否では表を変えない。
+        fn create_pipeline_checked(
+            &self,
+            input: PipelineInput<'_>,
+            layout: &BindingLayout,
+            declared: &[OperandSpec<'_>],
+        ) -> Result<PipelineHandle, ContractError> {
+            self.check_not_lost()?;
+            check_unique_slots(&layout.slots)?;
+            validate_declared_operands(declared, layout)?;
+            check_layout_matches_declared(declared, layout)?;
+            let function = self.compile_function(&input, layout)?;
+            let (state, reflection) = self.reflect_function(&function)?;
+            check_reflected_operands(declared, &reflection)?;
             self.register_pipeline(state, layout)
         }
 
@@ -10076,6 +10193,7 @@ mod imp {
         ///
         /// slot の重複と宣言の次元数の検査、`metallib_path`（絶対パス）の検査は device とファイルに触る前に行う。
         /// MSL のソースからはコンパイルしない。読み込みの失敗と入口の名前が無いときは `ArtifactRejected { kind: "metallib" }`。
+        /// 作った状態の reflection を宣言と照らし、違えば `InvalidArgument` で返して表を変えない。
         /// 模擬のロストの後は、slot と宣言とパスを照らす前に、呼んだ時点の世代を載せた `DeviceLost` を返す（TASK-557）。
         fn create_pipeline_checked_from_metallib(
             &self,
@@ -10101,7 +10219,8 @@ mod imp {
                     kind: "metallib",
                     reason: format!("entry point `{entry_point}` was not found in the metallib"),
                 })?;
-            let (state, _reflection) = self.reflect_function(&function)?;
+            let (state, reflection) = self.reflect_function(&function)?;
+            check_reflected_operands(declared, &reflection)?;
             self.register_pipeline(state, &layout)
         }
     }
@@ -26188,6 +26307,181 @@ mod reflection_value_tests {
         assert_eq!(reflection.argument_count, 3);
         assert_eq!(reflection.buffers, buffers);
         assert_eq!(reflection.buffers.len(), 2);
+    }
+}
+
+#[cfg(test)]
+mod reflected_operand_check_tests {
+    use super::*;
+
+    fn rb(slot: u32, size: ReflectedSize, data_type: ReflectedDataType) -> ReflectedBuffer {
+        ReflectedBuffer {
+            slot,
+            size,
+            data_type,
+        }
+    }
+
+    fn refl(buffers: Vec<ReflectedBuffer>) -> PipelineReflection {
+        PipelineReflection {
+            argument_count: buffers.len(),
+            buffers,
+        }
+    }
+
+    fn spec<'a>(slot: u32, dtype: DType, shape: &'a [u64]) -> OperandSpec<'a> {
+        OperandSpec {
+            slot,
+            dtype,
+            shape,
+            stride: &[],
+            alignment: 4,
+        }
+    }
+
+    fn is_c2(r: Result<(), ContractError>) -> bool {
+        matches!(r, Err(ContractError::InvalidArgument(ref m)) if m.starts_with("C2"))
+    }
+
+    use ReflectedDataType as T;
+    use ReflectedSize as S;
+
+    #[test]
+    fn matching_declaration_passes_with_element_or_whole_size() {
+        let one = refl(vec![rb(0, S::Bytes(4), T::Float)]);
+        let whole = refl(vec![rb(0, S::Bytes(12), T::Float)]);
+        let d = [spec(0, DType::F32, &[3])];
+        assert!(check_reflected_operands(&d, &one).is_ok());
+        assert!(check_reflected_operands(&d, &whole).is_ok());
+    }
+
+    #[test]
+    fn duplicate_declared_slots_are_rejected() {
+        let r = refl(vec![
+            rb(0, S::Bytes(4), T::Float),
+            rb(1, S::Bytes(4), T::Float),
+        ]);
+        let d = [spec(0, DType::F32, &[1]), spec(0, DType::F32, &[1])];
+        assert!(is_c2(check_reflected_operands(&d, &r)));
+    }
+
+    #[test]
+    fn layout_slots_must_cover_declared_slots() {
+        let d = [spec(0, DType::F32, &[1])];
+        assert!(check_layout_matches_declared(&d, &BindingLayout::new(vec![0])).is_ok());
+        assert!(is_c2(check_layout_matches_declared(
+            &d,
+            &BindingLayout::new(vec![1])
+        )));
+    }
+
+    #[test]
+    fn duplicate_declared_slots_are_rejected_before_compile() {
+        let d = [spec(0, DType::F32, &[1]), spec(0, DType::F32, &[1])];
+        assert!(is_c2(check_layout_matches_declared(
+            &d,
+            &BindingLayout::new(vec![0, 1])
+        )));
+    }
+
+    #[test]
+    fn dtype_only_mismatch_is_rejected() {
+        let r = refl(vec![rb(0, S::Bytes(4), T::Float)]);
+        assert!(is_c2(check_reflected_operands(
+            &[spec(0, DType::U32, &[1])],
+            &r
+        )));
+    }
+
+    #[test]
+    fn byte_length_only_mismatch_is_rejected() {
+        let r = refl(vec![rb(0, S::Bytes(8), T::Float)]);
+        assert!(is_c2(check_reflected_operands(
+            &[spec(0, DType::F32, &[3])],
+            &r
+        )));
+    }
+
+    #[test]
+    fn unchecked_size_skips_length_but_not_type() {
+        let r = refl(vec![rb(0, S::Unchecked, T::Float)]);
+        assert!(check_reflected_operands(&[spec(0, DType::F32, &[7])], &r).is_ok());
+        assert!(is_c2(check_reflected_operands(
+            &[spec(0, DType::I32, &[7])],
+            &r
+        )));
+    }
+
+    #[test]
+    fn struct_skips_type_but_not_length() {
+        let r = refl(vec![rb(3, S::Bytes(12), T::Struct)]);
+        assert!(check_reflected_operands(&[spec(3, DType::U32, &[3])], &r).is_ok());
+        assert!(check_reflected_operands(&[spec(3, DType::F32, &[3])], &r).is_ok());
+        assert!(is_c2(check_reflected_operands(
+            &[spec(3, DType::U32, &[4])],
+            &r
+        )));
+    }
+
+    #[test]
+    fn struct_with_unchecked_size_passes_anything() {
+        let r = refl(vec![rb(0, S::Unchecked, T::Struct)]);
+        assert!(check_reflected_operands(&[spec(0, DType::Bool, &[99])], &r).is_ok());
+    }
+
+    #[test]
+    fn count_and_slot_mismatches_are_rejected() {
+        let r = refl(vec![
+            rb(0, S::Bytes(4), T::Float),
+            rb(1, S::Bytes(4), T::Float),
+        ]);
+        // reflection にだけある slot。
+        assert!(is_c2(check_reflected_operands(
+            &[spec(0, DType::F32, &[1])],
+            &r
+        )));
+        // 宣言が多い。
+        assert!(is_c2(check_reflected_operands(
+            &[
+                spec(0, DType::F32, &[1]),
+                spec(1, DType::F32, &[1]),
+                spec(2, DType::F32, &[1])
+            ],
+            &r
+        )));
+        // 件数は同じで slot が無い。
+        assert!(is_c2(check_reflected_operands(
+            &[spec(0, DType::F32, &[1]), spec(5, DType::F32, &[1])],
+            &r
+        )));
+    }
+
+    #[test]
+    fn declaration_order_does_not_matter() {
+        let r = refl(vec![
+            rb(0, S::Bytes(4), T::Float),
+            rb(1, S::Bytes(4), T::UInt),
+        ]);
+        let d = [spec(1, DType::U32, &[1]), spec(0, DType::F32, &[1])];
+        assert!(check_reflected_operands(&d, &r).is_ok());
+    }
+
+    #[test]
+    fn other_type_is_rejected_even_when_declared_matches_size() {
+        let r = refl(vec![rb(0, S::Bytes(4), T::Other(9))]);
+        assert!(is_c2(check_reflected_operands(
+            &[spec(0, DType::F32, &[1])],
+            &r
+        )));
+    }
+
+    #[test]
+    fn overflowing_whole_size_compares_only_the_element_size() {
+        let d = [spec(0, DType::F32, &[u64::MAX, 2])];
+        let ok = refl(vec![rb(0, S::Bytes(4), T::Float)]);
+        let bad = refl(vec![rb(0, S::Bytes(8), T::Float)]);
+        assert!(check_reflected_operands(&d, &ok).is_ok());
+        assert!(is_c2(check_reflected_operands(&d, &bad)));
     }
 }
 
