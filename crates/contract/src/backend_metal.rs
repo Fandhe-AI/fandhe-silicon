@@ -9532,6 +9532,8 @@ mod imp {
                 color,
                 depth: depth.map(|input| input.texture),
                 depth_stencil: depth_state,
+                #[cfg(test)]
+                descriptor,
             };
             let inserted = self.lock_render_encoders().try_insert(recording);
             match inserted {
@@ -9577,6 +9579,9 @@ mod imp {
         color: Retained<ProtocolObject<dyn MTLTexture>>,
         depth: Option<Retained<ProtocolObject<dyn MTLTexture>>>,
         depth_stencil: Option<Retained<ProtocolObject<dyn MTLDepthStencilState>>>,
+        /// 試験専用。作った描画パスの記述子。製品のビルドには無い。
+        #[cfg(test)]
+        descriptor: Retained<MTLRenderPassDescriptor>,
     }
 
     /// 深度の添え物と depth-stencil 状態の設定に使う、表から引いた値。
@@ -14718,6 +14723,405 @@ mod imp {
                 mipmap_level_count: texture.mipmapLevelCount(),
                 sample_count: texture.sampleCount(),
             })
+        }
+    }
+
+    /// 描画の記録先の描画パスを読み出した値。`recorded_encoder` が返し、device の要る試験だけが使う（TASK-843）。
+    #[cfg(all(test, feature = "graphics"))]
+    #[derive(Debug, PartialEq)]
+    struct RecordedShape {
+        width: usize,
+        height: usize,
+        pixel_format: MTLPixelFormat,
+        clear_color: [f64; 4],
+        load_action: MTLLoadAction,
+        store_action: MTLStoreAction,
+        depth: Option<RecordedDepth>,
+    }
+
+    /// `RecordedShape` の深度の添え物の部分。
+    #[cfg(all(test, feature = "graphics"))]
+    #[derive(Debug, PartialEq)]
+    struct RecordedDepth {
+        pixel_format: MTLPixelFormat,
+        clear_depth: f64,
+        load_action: MTLLoadAction,
+        store_action: MTLStoreAction,
+    }
+
+    #[cfg(all(test, feature = "graphics"))]
+    impl MetalDevice {
+        /// 記録先の識別子で表を引き、描画パスの設定を読み出す。拒否の値を持つ記録先・別の device・表に無い記録先は `None`。
+        fn recorded_encoder(&self, encoder: &RenderEncoder) -> Option<RecordedShape> {
+            if encoder.__backend_rejected().is_some() || encoder.__backend_device_id() != self.id {
+                return None;
+            }
+            let table = self.lock_render_encoders();
+            let recording = table.map.get(&encoder.__backend_id())?;
+            let color = color_attachment_zero(&recording.descriptor);
+            let texture = color.texture()?;
+            let clear = color.clearColor();
+            let depth = recording.descriptor.depthAttachment();
+            let depth = depth.texture().map(|texture| RecordedDepth {
+                pixel_format: texture.pixelFormat(),
+                clear_depth: depth.clearDepth(),
+                load_action: depth.loadAction(),
+                store_action: depth.storeAction(),
+            });
+            Some(RecordedShape {
+                width: texture.width(),
+                height: texture.height(),
+                pixel_format: texture.pixelFormat(),
+                clear_color: [clear.red, clear.green, clear.blue, clear.alpha],
+                load_action: color.loadAction(),
+                store_action: color.storeAction(),
+                depth,
+            })
+        }
+    }
+
+    /// 描画の記録先の作成の 2 つの口が Metal の device の上で作る描画パスの設定と、拒否の値を確かめる、device に触る試験専用の module
+    /// （TASK-843 のポインタ）。
+    #[cfg(all(test, feature = "graphics"))]
+    mod render_encoder_device_tests {
+        use super::*;
+        use fandhe_silicon_core::graphics::{
+            CompareFunction, DepthConfig, DepthFormat, GraphicsOps, PixelFormat,
+        };
+
+        /// `Graphics` の device を具体型で作る。具体型の表を読むため、`request_with` を通さず同じ手順で作る。
+        fn new_graphics_device() -> MetalDevice {
+            let device = MTLCreateSystemDefaultDevice().expect("default device");
+            let queue = device.newCommandQueue().expect("queue");
+            let mut created = MetalDevice::new(
+                __backend_next_device_id().expect("id"),
+                take_next(&NEXT_GENERATION).expect("generation"),
+                String::new(),
+                LimitsTable {
+                    max_buffer_bytes: 1 << 20,
+                    max_dispatch_dims: [u32::MAX; 3],
+                    max_texture_size: MAX_TEXTURE_SIZE,
+                },
+                device,
+                queue,
+            );
+            created.graphics_enabled = true;
+            created
+        }
+
+        fn depth_config(clear_value: f32, compare: CompareFunction, write: bool) -> DepthConfig {
+            DepthConfig {
+                format: DepthFormat::Depth32Float,
+                clear_value,
+                compare,
+                write_enabled: write,
+            }
+        }
+
+        fn depth_pair(device: &MetalDevice, size: u32) -> (RenderTargetHandle, RenderTargetHandle) {
+            device
+                .create_offscreen_target_with_depth(
+                    size,
+                    size,
+                    PixelFormat::Rgba8Unorm,
+                    depth_config(1.0, CompareFunction::Less, true),
+                )
+                .expect("create color and depth targets")
+        }
+
+        /// (記録先の表の件数, 次に払い出す識別子, 描画先の表の件数)。
+        fn state(device: &MetalDevice) -> (usize, u64, usize) {
+            let encoders = device.lock_render_encoders();
+            let targets = device.lock_targets();
+            (encoders.map.len(), encoders.next_id, targets.map.len())
+        }
+
+        /// 拒否の文言が `op` の完全一致の操作名（直後が `: `）で始まるか。接頭辞が同じ別の操作名は通さない。
+        fn reported_by(msg: &str, op: &str) -> bool {
+            msg.strip_prefix(op)
+                .is_some_and(|rest| rest.starts_with(": "))
+        }
+
+        /// 拒否の値が `InvalidArgument` で操作の名前を含み、識別子が 0 で、表を読み出せず、表の状態が前と同じ。
+        fn assert_invalid(
+            device: &MetalDevice,
+            before: (usize, u64, usize),
+            encoder: &RenderEncoder,
+            op: &str,
+        ) {
+            let error = encoder.__backend_rejected().expect("rejected");
+            match &error {
+                ContractError::InvalidArgument(msg) => {
+                    assert!(reported_by(msg, op), "{op}: {error:?}")
+                }
+                other => panic!("{other:?}"),
+            }
+            assert_eq!(encoder.__backend_id(), 0);
+            assert!(device.recorded_encoder(encoder).is_none());
+            assert_eq!(state(device), before);
+        }
+
+        // REND-12
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn create_render_encoder_has_the_fixed_clear_color() {
+            let device = new_graphics_device();
+            let target = device
+                .create_offscreen_target(512, 512, PixelFormat::Rgba8Unorm)
+                .expect("create color target");
+            let encoder = device.create_render_encoder(&target);
+            assert!(encoder.__backend_rejected().is_none());
+            assert_eq!(encoder.__backend_id(), 1);
+            assert_eq!(
+                device.recorded_encoder(&encoder),
+                Some(RecordedShape {
+                    width: 512,
+                    height: 512,
+                    pixel_format: MTLPixelFormat::RGBA8Unorm,
+                    clear_color: clear_color_f64(DEFAULT_CLEAR_COLOR),
+                    load_action: MTLLoadAction::Clear,
+                    store_action: MTLStoreAction::Store,
+                    depth: None,
+                })
+            );
+        }
+
+        // REND-14
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn create_render_encoder_with_depth_passes_the_clear_color_and_depth_value() {
+            let device = new_graphics_device();
+            let clear_color = [0.25, 0.5, 0.75, 1.0];
+            for clear_value in [0.5_f32, 0.25] {
+                for compare in [
+                    CompareFunction::Less,
+                    CompareFunction::LessEqual,
+                    CompareFunction::Always,
+                ] {
+                    for write in [true, false] {
+                        let (color, depth) = device
+                            .create_offscreen_target_with_depth(
+                                64,
+                                64,
+                                PixelFormat::Rgba8Unorm,
+                                depth_config(clear_value, compare, write),
+                            )
+                            .expect("create color and depth targets");
+                        let encoder =
+                            device.create_render_encoder_with_depth(&color, &depth, clear_color);
+                        assert!(encoder.__backend_rejected().is_none(), "{encoder:?}");
+                        assert_eq!(
+                            device.recorded_encoder(&encoder),
+                            Some(RecordedShape {
+                                width: 64,
+                                height: 64,
+                                pixel_format: MTLPixelFormat::RGBA8Unorm,
+                                clear_color: clear_color_f64(clear_color),
+                                load_action: MTLLoadAction::Clear,
+                                store_action: MTLStoreAction::Store,
+                                depth: Some(RecordedDepth {
+                                    pixel_format: MTLPixelFormat::Depth32Float,
+                                    clear_depth: f64::from(clear_value),
+                                    load_action: MTLLoadAction::Clear,
+                                    store_action: MTLStoreAction::Store,
+                                }),
+                            })
+                        );
+                    }
+                }
+            }
+            assert_eq!(state(&device).0, 12);
+        }
+
+        // REND-100
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn create_render_encoder_with_depth_accepts_a_non_default_clear_color() {
+            let device = new_graphics_device();
+            let (color, depth) = depth_pair(&device, 64);
+            for clear_color in [
+                [1.0, 0.0, 0.0, 1.0],
+                [0.0, 0.0, 0.0, 0.0],
+                [0.5, 0.25, 0.125, 1.0],
+            ] {
+                let encoder = device.create_render_encoder_with_depth(&color, &depth, clear_color);
+                assert!(encoder.__backend_rejected().is_none(), "{encoder:?}");
+                let shape = device.recorded_encoder(&encoder).expect("recorded");
+                assert_eq!(shape.clear_color, clear_color_f64(clear_color));
+            }
+        }
+
+        // REND-16
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn lost_and_foreign_device_are_rejected_without_touching_the_tables() {
+            let device = new_graphics_device();
+            let other = new_graphics_device();
+            let (color, depth) = depth_pair(&device, 64);
+            let (foreign_color, foreign_depth) = depth_pair(&other, 64);
+            let before = state(&device);
+            for encoder in [
+                device.create_render_encoder(&foreign_color),
+                device.create_render_encoder_with_depth(&foreign_color, &depth, [0.0; 4]),
+                device.create_render_encoder_with_depth(&color, &foreign_depth, [0.0; 4]),
+            ] {
+                assert_eq!(
+                    encoder.__backend_rejected(),
+                    Some(&ContractError::DeviceMismatch)
+                );
+                assert_eq!(encoder.__backend_id(), 0);
+                assert!(device.recorded_encoder(&encoder).is_none());
+                assert_eq!(state(&device), before);
+            }
+            device
+                .enter_lost(DeviceLostReason::Unknown, "render_encoder_device_tests")
+                .expect("enter the lost state");
+            let generation = device.current_generation();
+            for encoder in [
+                device.create_render_encoder(&color),
+                device.create_render_encoder_with_depth(&color, &depth, [0.0; 4]),
+            ] {
+                assert_eq!(
+                    encoder.__backend_rejected(),
+                    Some(&ContractError::DeviceLost { generation })
+                );
+                assert_eq!(encoder.__backend_id(), 0);
+                assert!(device.recorded_encoder(&encoder).is_none());
+                assert_eq!(state(&device), before);
+            }
+        }
+
+        // REND-16
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn unknown_and_mismatched_targets_are_rejected_with_the_operation_name() {
+            let device = new_graphics_device();
+            let (color, depth) = depth_pair(&device, 64);
+            let (small_color, small_depth) = depth_pair(&device, 32);
+            let alone = device
+                .create_offscreen_target(64, 64, PixelFormat::Rgba8Unorm)
+                .expect("create color target");
+            let one = "create_render_encoder";
+            let two = "create_render_encoder_with_depth";
+            // 破棄した描画先と、表に無い識別子。
+            let stale = RenderTargetHandle::__backend_new(
+                alone.__backend_generation(),
+                alone.__backend_id(),
+                device.id,
+            );
+            let unknown = RenderTargetHandle::__backend_new(
+                alone.__backend_generation(),
+                u64::MAX,
+                device.id,
+            );
+            device.destroy_offscreen_target(alone);
+            let before = state(&device);
+            for handle in [&stale, &unknown] {
+                assert_invalid(&device, before, &device.create_render_encoder(handle), one);
+                assert_invalid(
+                    &device,
+                    before,
+                    &device.create_render_encoder_with_depth(handle, &depth, [0.0; 4]),
+                    two,
+                );
+                assert_invalid(
+                    &device,
+                    before,
+                    &device.create_render_encoder_with_depth(&color, handle, [0.0; 4]),
+                    two,
+                );
+            }
+            // 組の拒否。
+            assert_invalid(&device, before, &device.create_render_encoder(&depth), one);
+            assert_invalid(
+                &device,
+                before,
+                &device.create_render_encoder_with_depth(&depth, &small_depth, [0.0; 4]),
+                two,
+            );
+            assert_invalid(
+                &device,
+                before,
+                &device.create_render_encoder_with_depth(&color, &small_color, [0.0; 4]),
+                two,
+            );
+            assert_invalid(
+                &device,
+                before,
+                &device.create_render_encoder_with_depth(&depth, &depth, [0.0; 4]),
+                two,
+            );
+            assert_invalid(
+                &device,
+                before,
+                &device.create_render_encoder_with_depth(&color, &small_depth, [0.0; 4]),
+                two,
+            );
+            // 拒否の後の作成は通る。
+            let encoder = device.create_render_encoder(&color);
+            assert!(encoder.__backend_rejected().is_none(), "{encoder:?}");
+            let encoder = device.create_render_encoder_with_depth(&color, &depth, [0.0; 4]);
+            assert!(encoder.__backend_rejected().is_none(), "{encoder:?}");
+        }
+
+        // REND-16
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn identifiers_count_up_and_rejections_do_not_skip() {
+            let device = new_graphics_device();
+            let (color, depth) = depth_pair(&device, 64);
+            let first = device.create_render_encoder(&color);
+            let second = device.create_render_encoder_with_depth(&color, &depth, [0.0; 4]);
+            assert_eq!((first.__backend_id(), second.__backend_id()), (1, 2));
+            let rejected = device.create_render_encoder(&depth);
+            assert!(rejected.__backend_rejected().is_some());
+            assert_eq!(rejected.__backend_id(), 0);
+            let third = device.create_render_encoder(&color);
+            assert_eq!(third.__backend_id(), 3);
+        }
+
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn dropping_the_device_with_open_recordings_is_safe() {
+            let device = new_graphics_device();
+            let (color, depth) = depth_pair(&device, 64);
+            let _ = device.create_render_encoder(&color);
+            let _ = device.create_render_encoder(&color);
+            let _ = device.create_render_encoder_with_depth(&color, &depth, [0.0; 4]);
+            assert_eq!(state(&device).0, 3);
+            drop(device);
+        }
+
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn draw_and_submit_render_are_unsupported_on_a_created_recording() {
+            let device = new_graphics_device();
+            let target = device
+                .create_offscreen_target(64, 64, PixelFormat::Rgba8Unorm)
+                .expect("create color target");
+            let mut encoder = device.create_render_encoder(&target);
+            let pipeline = PipelineHandle::__backend_new(1, device.id);
+            let buffer = BufferHandle::__backend_new(
+                device.current_generation(),
+                1,
+                device.id,
+                16,
+                BufferUsage::VERTEX,
+            );
+            assert_eq!(
+                device.draw(&mut encoder, &pipeline, &buffer, 3),
+                Err(ContractError::Unsupported {
+                    op: "draw",
+                    backend: BACKEND
+                })
+            );
+            assert_eq!(
+                device.submit_render(encoder, &[]).err(),
+                Some(ContractError::Unsupported {
+                    op: "submit_render",
+                    backend: BACKEND
+                })
+            );
         }
     }
 
