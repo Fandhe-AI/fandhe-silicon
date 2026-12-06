@@ -62,6 +62,7 @@ mod texture;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
@@ -96,6 +97,7 @@ use fandhe_silicon_core::memory::{
     BufferHandle, BufferUsage, MemoryOps, UsageRole, validate_allocation_size,
     validate_buffer_range, validate_usage_for_role,
 };
+use fandhe_silicon_core::validation::{ValidationCallback, ValidationIntake, ValidationReporter};
 
 /// この provider が受け持つ背後実装。
 const BACKEND: BackendKind = BackendKind::Vulkan;
@@ -2261,6 +2263,181 @@ fn wait_in_slices(
 struct QueueState {
     queue: vk::Queue,
     submissions: Submissions<Submitted>,
+    /// `on_complete` で登録して、呼んでいない関数の表。
+    registrations: Registrations,
+}
+
+/// 登録した完了の通知先。
+type CompletionCallback = Box<dyn FnOnce(CompletionState) + Send>;
+
+/// panic の中身。
+type PanicPayload = Box<dyn std::any::Any + Send>;
+
+/// 表から外した通知先と、その登録の世代と、渡す状態。
+type Ready = (CompletionCallback, u64, CompletionState);
+
+/// `on_complete` の 1 件の登録。
+struct Registration {
+    /// 登録した印の世代。
+    generation: u64,
+    /// 登録した印の通し番号。
+    sequence: u64,
+    callback: CompletionCallback,
+}
+
+/// 登録の表。投入済みの表と同じ錠の中に置き、`G` に依らない関数だけが触る。
+#[derive(Default)]
+struct Registrations(Vec<Registration>);
+
+/// 登録の本体。終端なら表に積まず、通知先と渡す状態を返す。終わっていなければ表に積んで `None`。回収はしない。
+///
+/// 持ち主・世代が合わない印と、ロストした device は `Lost`。それ以外は `Submissions::state_of` の値で、
+/// `Pending` だけを表に積む。
+#[allow(clippy::too_many_arguments)]
+fn register_or_settle<G>(
+    subs: &Submissions<G>,
+    regs: &mut Registrations,
+    owner_ok: bool,
+    lost: bool,
+    generation: u64,
+    sequence: u64,
+    callback: CompletionCallback,
+    classify: impl Fn(&G) -> GroupState,
+) -> Option<(CompletionCallback, CompletionState)> {
+    if !owner_ok || lost {
+        return Some((callback, CompletionState::Lost));
+    }
+    match subs.state_of(sequence, classify) {
+        CompletionState::Pending => {
+            regs.0.push(Registration {
+                generation,
+                sequence,
+                callback,
+            });
+            None
+        }
+        state => Some((callback, state)),
+    }
+}
+
+/// 終端になった登録を表から外して返す。世代が今より古いものは `Lost`、同じものは `state_of` の値。`Pending` は表に残す。
+fn take_ready<G>(
+    subs: &Submissions<G>,
+    regs: &mut Registrations,
+    current_generation: u64,
+    classify: impl Fn(&G) -> GroupState,
+) -> Vec<Ready> {
+    let mut ready = Vec::new();
+    let mut kept = Vec::new();
+    for entry in std::mem::take(&mut regs.0) {
+        let state = if entry.generation < current_generation {
+            CompletionState::Lost
+        } else {
+            subs.state_of(entry.sequence, &classify)
+        };
+        if state == CompletionState::Pending {
+            kept.push(entry);
+        } else {
+            ready.push((entry.callback, entry.generation, state));
+        }
+    }
+    regs.0 = kept;
+    ready
+}
+
+/// 世代が今より古い登録を全部外して、`Lost` を付けて返す。
+fn take_stale(regs: &mut Registrations, current_generation: u64) -> Vec<Ready> {
+    let mut ready = Vec::new();
+    let mut kept = Vec::new();
+    for entry in std::mem::take(&mut regs.0) {
+        if entry.generation < current_generation {
+            ready.push((entry.callback, entry.generation, CompletionState::Lost));
+        } else {
+            kept.push(entry);
+        }
+    }
+    regs.0 = kept;
+    ready
+}
+
+/// 破棄の時に残る登録を全部外して返す。`settled` が偽なら全部 `Lost`。そうでなければ `take_ready` と同じ判定で、
+/// `Pending` が残るものも `Lost`。
+fn take_remaining<G>(
+    subs: &Submissions<G>,
+    regs: &mut Registrations,
+    settled: bool,
+    current_generation: u64,
+    classify: impl Fn(&G) -> GroupState,
+) -> Vec<Ready> {
+    let mut ready = if settled {
+        take_ready(subs, regs, current_generation, classify)
+    } else {
+        Vec::new()
+    };
+    ready.extend(
+        std::mem::take(&mut regs.0)
+            .into_iter()
+            .map(|entry| (entry.callback, entry.generation, CompletionState::Lost)),
+    );
+    ready
+}
+
+/// 使わない panic の中身を捨てる。中身の破棄が panic しても、そこから巻き戻らない。
+fn discard_panic(payload: PanicPayload) {
+    if let Err(inner) = catch_unwind(AssertUnwindSafe(|| drop(payload))) {
+        std::mem::forget(inner);
+    }
+}
+
+/// 外した通知先を全部 1 回ずつ呼ぶ。1 つが panic しても残りを呼び切り、最初の panic の中身を返す。
+///
+/// 呼ぶ直前に `read_generation` で世代を読み直し、登録の世代より進んでいれば `Lost` を渡す。錠を放してから呼ぶこと。
+fn run_callbacks(ready: Vec<Ready>, read_generation: impl Fn() -> u64) -> Option<PanicPayload> {
+    let mut first_panic = None;
+    for (callback, generation, state) in ready {
+        let state = if generation < read_generation() {
+            CompletionState::Lost
+        } else {
+            state
+        };
+        if let Err(payload) = catch_unwind(AssertUnwindSafe(|| callback(state))) {
+            if first_panic.is_none() {
+                first_panic = Some(payload);
+            } else {
+                discard_panic(payload);
+            }
+        }
+    }
+    first_panic
+}
+
+/// 錠の中で `take` が外した通知先を、錠を放してから `run_callbacks` で呼ぶ。錠は poison されていても中身を使う。
+fn drive_locked<T>(
+    table: &Mutex<T>,
+    take: impl FnOnce(&mut T) -> Vec<Ready>,
+    read_generation: impl Fn() -> u64,
+) -> Option<PanicPayload> {
+    let ready = {
+        let mut guard = table.lock().unwrap_or_else(PoisonError::into_inner);
+        take(&mut guard)
+    };
+    run_callbacks(ready, read_generation)
+}
+
+/// 関数が戻る時に `F` を呼ぶ印。`F` が返した panic の中身は、ほかの panic で巻き戻している最中なら捨て、そうでなければ
+/// 再送出する。錠の guard より先に作り、後に捨てられるようにする（宣言の逆順）。
+struct OnReturn<F: FnMut() -> Option<PanicPayload>>(F);
+
+impl<F: FnMut() -> Option<PanicPayload>> Drop for OnReturn<F> {
+    fn drop(&mut self) {
+        if let Some(payload) = (self.0)() {
+            if std::thread::panicking() {
+                discard_panic(payload);
+            } else {
+                resume_unwind(payload);
+            }
+        }
+    }
 }
 
 /// 開いている記録先の識別子と、その記録先に積んだコピー・クリアの列。`CommandEncoder` の破棄の hook を兼ねる。
@@ -2456,6 +2633,8 @@ struct VulkanDevice {
     open: Arc<OpenEncoders>,
     /// ロストの状態。模擬のロストと実際のロストの検出が共に使う。
     lost: LostState,
+    /// 検証の報告の受け口。登録を保持するだけで、この背後実装は報告を出さない。
+    validation: ValidationReporter,
     /// ロストの印。下位の呼び出しが `VK_ERROR_DEVICE_LOST` を返したときに錠の中で立て、錠の外の `enter_observed_loss` が
     /// ロストへ移す。下ろさない。
     loss_seen: AtomicBool,
@@ -2520,6 +2699,26 @@ impl Drop for VulkanDevice {
                 self.native.leak = true;
             }
         }
+        // 残る登録を、待った後の判定（待ちを確かめられなければ `Lost`）で 1 回ずつ呼ぶ。panic は捨てる。
+        let settled = !self.native.leak;
+        let remaining = {
+            let mut guard = self.lock_submit();
+            let guard = &mut *guard;
+            take_remaining(
+                &guard.submissions,
+                &mut guard.registrations,
+                settled,
+                self.current_generation(),
+                |submitted| self.classify(submitted),
+            )
+        };
+        if let Some(payload) = run_callbacks(remaining, || self.current_generation()) {
+            discard_panic(payload);
+        }
+        let state = self
+            .submit
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner);
         let pending = std::mem::take(&mut state.submissions.pending);
         if let (Some(device), Some(pool)) = (&self.native.device, self.native.command_pool) {
             for submitted in pending.into_values() {
@@ -2831,9 +3030,11 @@ fn open_device(req: &DeviceRequest) -> Result<VulkanDevice, ContractError> {
         submit: Mutex::new(QueueState {
             queue,
             submissions: Submissions::new(),
+            registrations: Registrations::default(),
         }),
         open: Arc::new(OpenEncoders::default()),
         lost: LostState::default(),
+        validation: ValidationReporter::new(),
         loss_seen: AtomicBool::new(false),
         #[cfg(test)]
         injected_results: Mutex::new(BTreeMap::new()),
@@ -2843,6 +3044,14 @@ fn open_device(req: &DeviceRequest) -> Result<VulkanDevice, ContractError> {
         gate_available: gate_usable,
         native,
     })
+}
+
+/// 検証の報告の受け口の登録を受け付けて保持し、登録していれば置き換える。
+/// この背後実装は報告を出さないので、登録した関数は呼ばれない。
+impl ValidationIntake for VulkanDevice {
+    fn set_validation_callback(&self, callback: ValidationCallback) {
+        self.validation.set_callback(callback);
+    }
 }
 
 impl Capabilities for VulkanDevice {
@@ -2907,6 +3116,7 @@ impl FaultHooks for VulkanDevice {
     /// 1 回目は理由を記録して世代を取り直し、登録してある通知先を錠の外で 1 回呼ぶ。
     /// 2 回目以降は何もせず `Ok`。世代の源が尽きたときは状態を変えず `BackendFailure`。
     fn simulate_device_lost(&self, reason: DeviceLostReason) -> Result<(), ContractError> {
+        let _sweep = self.sweep_on_loss();
         lost_transition(
             self.lost.lose(reason, &self.generation, &NEXT_GENERATION),
             "simulate_device_lost",
@@ -3039,6 +3249,7 @@ impl MemoryOps for VulkanDevice {
     /// 同じ長さ・同じ用途のバッファが再利用の一覧にあればそれを（ゼロ化済み）、無ければ新しく確保してゼロ化したものを表に入れる。
     /// ロスト済みなら、呼んだ時点の世代を載せた `DeviceLost` を返す（`check_not_lost`）。
     fn allocate(&self, byte_len: u64, usage: BufferUsage) -> Result<BufferHandle, ContractError> {
+        let _drive = self.drive_on_return();
         self.check_not_lost()?;
         self.release_finished();
         if byte_len == 0 {
@@ -3189,6 +3400,49 @@ impl MemoryOps for VulkanDevice {
 }
 
 impl VulkanDevice {
+    /// 終端になった登録を投入済みの表から外し、錠を放してから呼ぶ。回収はしない。最初の panic の中身を返す。
+    fn drive_callbacks_catching(&self) -> Option<PanicPayload> {
+        drive_locked(
+            &self.submit,
+            |state| {
+                take_ready(
+                    &state.submissions,
+                    &mut state.registrations,
+                    self.current_generation(),
+                    |submitted| self.classify(submitted),
+                )
+            },
+            || self.current_generation(),
+        )
+    }
+
+    /// 操作が戻る時に `drive_callbacks_catching` を呼ぶ印。操作の先頭で作る。
+    fn drive_on_return(&self) -> OnReturn<impl FnMut() -> Option<PanicPayload> + '_> {
+        OnReturn(|| self.drive_callbacks_catching())
+    }
+
+    /// 世代の古い登録を全部外し、錠を放してから `Lost` で呼ぶ。
+    fn sweep_stale_callbacks(&self) -> Option<PanicPayload> {
+        drive_locked(
+            &self.submit,
+            |state| take_stale(&mut state.registrations, self.current_generation()),
+            || self.current_generation(),
+        )
+    }
+
+    /// 作った時にロストしておらず、戻る時にロストしていれば、世代の古い登録に `Lost` を渡す印。
+    /// ロストへ移す呼び出しの先頭で作る。
+    fn sweep_on_loss(&self) -> OnReturn<impl FnMut() -> Option<PanicPayload> + '_> {
+        let was_lost = self.lost.is_lost();
+        OnReturn(move || {
+            if !was_lost && self.lost.is_lost() {
+                self.sweep_stale_callbacks()
+            } else {
+                None
+            }
+        })
+    }
+
     /// device の世代を読む唯一の口。各操作は読んだ値で照らして払い出す。
     /// `check_not_lost` も読むが、その値はロスト済みのときに返す `DeviceLost` にだけ使う。
     fn current_generation(&self) -> u64 {
@@ -3205,6 +3459,7 @@ impl VulkanDevice {
     /// 印があればロストへ移し（`enter_observed_loss` の `Err` はそのまま返す）、ロスト済みなら呼んだ時点の世代を載せた
     /// `DeviceLost` を返す。錠を持たずに呼ぶ。
     fn settle_observed_loss(&self) -> Result<(), ContractError> {
+        let _sweep = self.sweep_on_loss();
         self.enter_observed_loss()?;
         lost_result(self.lost.is_lost(), self.current_generation())
     }
@@ -3796,6 +4051,7 @@ impl CommandQueue for VulkanDevice {
         mut commands: CommandEncoder,
         wait: &[ImportedSemaphoreHandle],
     ) -> Result<SubmitToken, ContractError> {
+        let _drive = self.drive_on_return();
         self.check_not_lost()?;
         let issued = self.issue_locked(&[commands.__backend_id()], "submit", |_| {
             reject_wait("submit(wait)", wait)
@@ -3819,6 +4075,7 @@ impl CommandQueue for VulkanDevice {
         after: &[SubmitToken],
         wait: &[ImportedSemaphoreHandle],
     ) -> Result<SubmitToken, ContractError> {
+        let _drive = self.drive_on_return();
         self.check_not_lost()?;
         let ids: Vec<u64> = commands.iter().map(CommandEncoder::__backend_id).collect();
         let issued = self.issue_locked(&ids, "submit_many", |generation| {
@@ -3838,6 +4095,7 @@ impl CommandQueue for VulkanDevice {
     /// `Lost` を返す。
     /// ロスト済みなら、ロストの前の印にも今の世代の印にも `Lost` を返す。
     fn poll(&self, token: SubmitToken) -> CompletionState {
+        let _drive = self.drive_on_return();
         // ロストの照らし（`check_not_lost`）。
         if self.check_not_lost().is_err() {
             return CompletionState::Lost;
@@ -3860,8 +4118,44 @@ impl CommandQueue for VulkanDevice {
         answer
     }
 
-    fn on_complete(&self, _token: SubmitToken, callback: Box<dyn FnOnce(CompletionState) + Send>) {
-        callback(CompletionState::Lost);
+    /// 印の投入の完了を、1 回だけ通知先へ渡す。`Pending` は渡さない。錠を持ったまま呼ばない。
+    ///
+    /// 登録の時点で終端なら、この呼び出しの中で呼んで登録しない。終わっていなければ登録して戻り、後の `submit`・`submit_many`・
+    /// `poll`・`poll_ex`・`wait_blocking`（feature `native-blocking-wait` の下）・`allocate`・`on_complete`・device の破棄の
+    /// 中で終端と分かった時に、その呼び出しを行ったスレッドで呼ぶ。値は `poll` と同じ判定で、別の device の印・世代違いの印・
+    /// 払い出していない番号・ロストした device は、登録せずにその場で `Lost`。ロストへ移った時は、登録した世代の古い
+    /// ものにも `Lost` を 1 回渡す。回収はしない。`wait_blocking` が待つ間は投入済みの表の錠を握るので、その間の
+    /// `on_complete`・`poll` は待たされる。
+    fn on_complete(&self, token: SubmitToken, callback: Box<dyn FnOnce(CompletionState) + Send>) {
+        let _drive = self.drive_on_return();
+        if self.check_not_lost().is_err() {
+            callback(CompletionState::Lost);
+            return;
+        }
+        let ready = {
+            let mut state = self.lock_submit();
+            let state = &mut *state;
+            let current = self.current_generation();
+            let owner_ok = check_token_owner(&token, self.id, current).is_ok();
+            register_or_settle(
+                &state.submissions,
+                &mut state.registrations,
+                owner_ok,
+                self.lost.is_lost(),
+                token.generation,
+                token.sequence,
+                callback,
+                |submitted| self.classify(submitted),
+            )
+        };
+        if let Some((callback, state)) = ready {
+            let state = if token.generation < self.current_generation() {
+                CompletionState::Lost
+            } else {
+                state
+            };
+            callback(state);
+        }
     }
 
     /// 印の投入の完了を、投入済みの表の錠を握ったまま `vkWaitForFences` で待つ。
@@ -3881,6 +4175,7 @@ impl CommandQueue for VulkanDevice {
         token: SubmitToken,
         timeout: Option<std::time::Duration>,
     ) -> Result<(), ContractError> {
+        let _drive = self.drive_on_return();
         // ロストの照らし（`check_not_lost`・`settle_observed_loss`）。
         let result = self
             .check_not_lost()
@@ -8256,5 +8551,246 @@ mod release_backlog_device_tests {
             assert_eq!((max_held, max_submitted), (full, full));
             assert!(window.is_empty(), "tokens are left in the window");
         });
+    }
+}
+#[cfg(test)]
+mod on_complete_tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    /// 偽の資源は分類の値そのもの。
+    type Fake = GroupState;
+
+    fn classify(group: &Fake) -> GroupState {
+        *group
+    }
+
+    /// 通し番号 1 を終わっていない投入として払い出した表。
+    fn pending_table() -> Submissions<Fake> {
+        let mut subs = Submissions::<Fake>::new();
+        subs.issue(|| Ok(GroupState::Pending)).unwrap();
+        subs
+    }
+
+    /// 渡された状態の列を残す通知先。
+    fn recorder() -> (Arc<Mutex<Vec<CompletionState>>>, CompletionCallback) {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&seen);
+        (
+            seen,
+            Box::new(move |state| sink.lock().unwrap().push(state)),
+        )
+    }
+
+    fn register(
+        subs: &Submissions<Fake>,
+        regs: &mut Registrations,
+        sequence: u64,
+        generation: u64,
+        callback: CompletionCallback,
+    ) -> Option<(CompletionCallback, CompletionState)> {
+        register_or_settle(
+            subs, regs, true, false, generation, sequence, callback, classify,
+        )
+    }
+
+    fn deliver(ready: Vec<Ready>, generation: u64) {
+        assert!(run_callbacks(ready, || generation).is_none());
+    }
+
+    #[test]
+    fn a_terminal_registration_is_returned_at_once_and_not_stored() {
+        let mut subs = Submissions::<Fake>::new();
+        subs.issue(|| Ok(GroupState::Completed)).unwrap();
+        subs.issue(|| Ok(GroupState::Failed)).unwrap();
+        subs.issue(|| Ok(GroupState::Pending)).unwrap();
+        subs.reclaim(classify, |_| {});
+        subs.wait_failures.insert(
+            3,
+            ContractError::BackendFailure {
+                op: "wait_blocking",
+                backend: BACKEND,
+                detail: String::new(),
+            },
+        );
+        let cases = [
+            (1, CompletionState::Complete),
+            (2, CompletionState::Lost),
+            (3, CompletionState::Lost),
+            (0, CompletionState::Lost),
+            (9, CompletionState::Lost),
+        ];
+        for (sequence, expected) in cases {
+            let mut regs = Registrations::default();
+            let (_seen, callback) = recorder();
+            let (_, state) = register(&subs, &mut regs, sequence, 1, callback).unwrap();
+            assert_eq!(state, expected, "sequence {sequence}");
+            assert!(regs.0.is_empty());
+        }
+        for (owner_ok, lost) in [(false, false), (true, true)] {
+            let mut regs = Registrations::default();
+            let (_seen, callback) = recorder();
+            let (_, state) =
+                register_or_settle(&subs, &mut regs, owner_ok, lost, 1, 1, callback, classify)
+                    .unwrap();
+            assert_eq!(state, CompletionState::Lost);
+            assert!(regs.0.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_pending_registration_is_stored_and_called_once_by_the_drive() {
+        let mut subs = pending_table();
+        let mut regs = Registrations::default();
+        let (seen, callback) = recorder();
+        assert!(register(&subs, &mut regs, 1, 1, callback).is_none());
+        assert_eq!(regs.0.len(), 1);
+        // 終わらないままの駆動では呼ばれず、`Pending` は渡さない。
+        assert!(take_ready(&subs, &mut regs, 1, classify).is_empty());
+        assert_eq!(regs.0.len(), 1);
+        subs.pending.insert(1, GroupState::Completed);
+        deliver(take_ready(&subs, &mut regs, 1, classify), 1);
+        assert_eq!(*seen.lock().unwrap(), vec![CompletionState::Complete]);
+        // 2 回目の駆動では増えない。
+        deliver(take_ready(&subs, &mut regs, 1, classify), 1);
+        assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_stale_sweep_calls_lost_once() {
+        let subs = pending_table();
+        let mut regs = Registrations::default();
+        let (seen, callback) = recorder();
+        assert!(register(&subs, &mut regs, 1, 1, callback).is_none());
+        assert!(take_stale(&mut regs, 1).is_empty());
+        deliver(take_stale(&mut regs, 2), 2);
+        deliver(take_stale(&mut regs, 2), 2);
+        deliver(take_ready(&subs, &mut regs, 2, classify), 2);
+        assert_eq!(*seen.lock().unwrap(), vec![CompletionState::Lost]);
+    }
+
+    #[test]
+    fn a_drive_after_a_generation_change_gives_lost() {
+        let mut subs = pending_table();
+        let mut regs = Registrations::default();
+        let (seen, callback) = recorder();
+        assert!(register(&subs, &mut regs, 1, 1, callback).is_none());
+        subs.pending.insert(1, GroupState::Completed);
+        deliver(take_ready(&subs, &mut regs, 2, classify), 2);
+        assert_eq!(*seen.lock().unwrap(), vec![CompletionState::Lost]);
+    }
+
+    #[test]
+    fn the_rest_are_called_when_one_panics_and_the_first_panic_is_returned() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mut ready: Vec<Ready> = Vec::new();
+        for index in 0..3_u32 {
+            let calls = Arc::clone(&calls);
+            let callback: CompletionCallback = Box::new(move |_| {
+                calls.fetch_add(1, Ordering::SeqCst);
+                if index < 2 {
+                    std::panic::panic_any(index);
+                }
+            });
+            ready.push((callback, 1, CompletionState::Complete));
+        }
+        let payload = run_callbacks(ready, || 1).expect("a panic is returned");
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+        assert_eq!(*payload.downcast::<u32>().unwrap(), 0);
+    }
+
+    #[test]
+    fn callbacks_run_after_the_lock_is_released() {
+        let table = Arc::new(Mutex::new(Registrations::default()));
+        let observed = Arc::new(Mutex::new(None));
+        let (probe_table, probe_slot) = (Arc::clone(&table), Arc::clone(&observed));
+        let callback: CompletionCallback = Box::new(move |_| {
+            *probe_slot.lock().unwrap() = Some(probe_table.try_lock().is_ok());
+        });
+        let mut taken = Some(callback);
+        let panic = drive_locked(
+            &table,
+            |_| vec![(taken.take().unwrap(), 1, CompletionState::Complete)],
+            || 1,
+        );
+        assert!(panic.is_none());
+        assert_eq!(*observed.lock().unwrap(), Some(true));
+    }
+
+    #[test]
+    fn a_panicking_lost_notice_still_sweeps_and_resumes_its_panic() {
+        let lost = LostState::default();
+        lost.set_callback(Box::new(|_| std::panic::panic_any("notice")));
+        let table = Mutex::new(Registrations::default());
+        let subs = pending_table();
+        let (seen, callback) = recorder();
+        assert!(register(&subs, &mut table.lock().unwrap(), 1, 1, callback).is_none());
+        let generation = AtomicU64::new(1);
+        let source = AtomicU64::new(2);
+        let outcome = catch_unwind(AssertUnwindSafe(|| {
+            let _sweep = OnReturn(|| {
+                drive_locked(
+                    &table,
+                    |regs| take_stale(regs, generation.load(Ordering::Acquire)),
+                    || generation.load(Ordering::Acquire),
+                )
+            });
+            let _ = lost.lose(DeviceLostReason::Unknown, &generation, &source);
+        }));
+        let payload = outcome.expect_err("the notice panic continues");
+        assert_eq!(*payload.downcast::<&str>().unwrap(), "notice");
+        assert_eq!(*seen.lock().unwrap(), vec![CompletionState::Lost]);
+        assert!(table.lock().is_ok());
+    }
+
+    #[test]
+    fn a_late_panic_is_dropped_while_another_panic_unwinds() {
+        let outcome = catch_unwind(AssertUnwindSafe(|| {
+            let _drive = OnReturn(|| Some(Box::new("late") as PanicPayload));
+            std::panic::panic_any("first");
+        }));
+        assert_eq!(*outcome.unwrap_err().downcast::<&str>().unwrap(), "first");
+    }
+
+    #[test]
+    fn drop_gives_lost_to_pending_and_to_everything_when_unsettled() {
+        for settled in [true, false] {
+            let mut subs = Submissions::<Fake>::new();
+            subs.issue(|| Ok(GroupState::Pending)).unwrap();
+            subs.issue(|| Ok(GroupState::Completed)).unwrap();
+            let mut regs = Registrations::default();
+            let (seen, first) = recorder();
+            let (seen_done, second) = recorder();
+            assert!(register(&subs, &mut regs, 1, 1, first).is_none());
+            assert!(register(&subs, &mut regs, 2, 1, second).is_some());
+            let ready = take_remaining(&subs, &mut regs, settled, 1, classify);
+            assert!(regs.0.is_empty());
+            deliver(ready, 1);
+            assert_eq!(*seen.lock().unwrap(), vec![CompletionState::Lost]);
+            assert!(seen_done.lock().unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn settled_drop_passes_completed_registrations_their_value() {
+        let mut subs = pending_table();
+        let mut regs = Registrations::default();
+        let (seen, callback) = recorder();
+        assert!(register(&subs, &mut regs, 1, 1, callback).is_none());
+        subs.pending.insert(1, GroupState::Completed);
+        deliver(take_remaining(&subs, &mut regs, true, 1, classify), 1);
+        assert_eq!(*seen.lock().unwrap(), vec![CompletionState::Complete]);
+        let mut subs = pending_table();
+        let (seen, callback) = recorder();
+        assert!(register(&subs, &mut regs, 1, 1, callback).is_none());
+        subs.pending.insert(1, GroupState::Pending);
+        deliver(take_remaining(&subs, &mut regs, true, 1, classify), 1);
+        assert_eq!(*seen.lock().unwrap(), vec![CompletionState::Lost]);
+    }
+
+    #[test]
+    fn the_vulkan_device_takes_a_validation_callback() {
+        fn takes<T: ValidationIntake>() {}
+        takes::<VulkanDevice>();
     }
 }

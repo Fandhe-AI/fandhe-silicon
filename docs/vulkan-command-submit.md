@@ -298,3 +298,11 @@ make deny (cargo-deny): success
 | ------ | ------ | -------- |
 | 「記録先の集合と submit（1/5）」の下位の API の失敗の値の表の `VK_ERROR_DEVICE_LOST` の行 | `vkQueueSubmit` が `VK_ERROR_DEVICE_LOST` を返すと、device はロストへ移り（理由 `Unknown` の通知 1 回）、`submit`・`submit_many` は移した後の世代の `DeviceLost` を返す。番号を消費しない。ほかの結果コードの行は変わらず、device はロストへ移らない | `grep -n 'fn issue_locked\|fn note_loss' crates/contract/src/backend_vulkan.rs` |
 | 「投入の完了の問い合わせ（2/5）」の `poll` | 最初にロストの照らし（`check_not_lost`）を通し、`Err` なら `Lost` を返す | `grep -n 'fn poll' -A6 crates/contract/src/backend_vulkan.rs` |
+
+## 今の値の補い（base 5ac58233）
+
+上の節の値のうち、TASK-601 の 1/3 で変わったもの。上の節の表の行と前の「今の値の補い」の節は作成時の記録のまま書き換えず、現行の値はこの節だけに書く。所在の詳細は [vulkan-on-complete](vulkan-on-complete.md)。
+
+| 節と値 | 今の値 | 確かめ方 |
+| ------ | ------ | -------- |
+| 「記録先の集合と submit（1/5）」の「poll と on_complete」の `on_complete` の行と、「投入の完了の問い合わせ（2/5）」の `on_complete` の行 | 終端なら呼び出しの中で 1 回呼ぶ。終わっていなければ登録して戻り、後の `submit`・`submit_many`・`poll`・`allocate`・`wait_blocking`・`on_complete`・device の破棄の中で終端と分かった時に呼ぶ。別の device の印・世代違いの印・払い出していない番号・ロストした device は、登録せずにその場で `Lost` | `grep -n 'fn on_complete' crates/contract/src/backend_vulkan.rs` |

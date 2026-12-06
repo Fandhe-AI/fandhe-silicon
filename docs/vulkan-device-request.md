@@ -264,3 +264,11 @@ ok: all 3 configurations match
 | 節と値 | 今の値 | 確かめ方 |
 | ------ | ------ | -------- |
 | 「device の要る試験（4/5）」の `graphics_request_returns_a_device_with_feature_graphics` の行の `graphics()` | `None` → `Some`。feature `graphics` のビルドの `Profile::Graphics` の device だけで、`ComputeOnly` の device は `None` のまま | `grep -n 'fn graphics' crates/contract/src/backend_vulkan.rs` |
+
+## 今の値の補い（base 5ac58233）
+
+上の節の値のうち、TASK-601 の 1/3 で変わったもの。上の節の表の行と前の「今の値の補い」の節は作成時の記録のまま書き換えず、現行の値はこの節だけに書く。所在の詳細は [vulkan-on-complete](vulkan-on-complete.md)。
+
+| 節と値 | 今の値 | 確かめ方 |
+| ------ | ------ | -------- |
+| 「device の取得と診断（2/5）」の device の値の表の `queue()` の行と「今の値の補い」の同じ行の `on_complete` | 終端なら呼び出しの中で 1 回呼ぶ。終わっていなければ登録して戻り、後の駆動の呼び出しの中で終端と分かった時に呼ぶ。別の device の印・世代違いの印・払い出していない番号・ロストした device は、登録せずにその場で `Lost` | `grep -n 'fn on_complete' crates/contract/src/backend_vulkan.rs` |
