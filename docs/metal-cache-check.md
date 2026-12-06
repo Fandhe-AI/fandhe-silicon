@@ -157,3 +157,150 @@ cargo test -p fandhe-silicon-contract --features backend-metal,artifact-inspecti
 ```
 
 Linux のビルドでは 13 件が通り、`ignored` は 0（`device` module は macOS のビルドだけ）。macOS のビルドでは `device` の試験 7 本が ignore の属性付きで加わる。
+
+## 完了の条件の確かめ（7/8）
+
+記録の正は private spec 側の記録に従う（ポインタのみ。TASK-503）。
+
+時点のコミット: `f9f5bf39`（`b8051d9c` を祖先に持つ main の commit。push の CI が `success`）。計数と名前は `git show`・`git grep` で `f9f5bf39` から引いた。cargo と make は作業木で流した。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| 1 | 試験の宣言の数 | `crates/contract/src/metal_cache_check_device_tests.rs` に `grep -c '#\[test\]'`、`grep -c '^[[:space:]]*#\[ignore'`、理由の字句ごとの `grep -c` | `#[test]` は 20、`#[ignore` は 7。理由が `touches the Metal device` のものが 3、`requires the Metal toolchain` のものが 4。`unsafe` を含む行は 0 |
+| 2 | 試験の名前 | 20 件の名前を `fn <名前>(` の形で 1 行ずつ書いたファイルを `git grep -n -F -f` に渡す（下の (2) の出力） | 20 行 |
+| 3 | `#[ignore` の 7 本の直前の属性 | 7 本の名前に `git grep -n -B2`（下の (3) の出力） | 7 本とも `#[test]` と `#[ignore = "…"]` が直前にある |
+| 4 | device に触らない試験 | `cargo test -p fandhe-silicon-contract --features backend-metal,artifact-inspection,native-blocking-wait,test-support --lib metal_cache_check_device_tests`（`--ignored` は付けていない） | `13 passed; 0 failed; 0 ignored`（Linux） |
+| 5 | 型検査と lint | `cargo clippy -p fandhe-silicon-contract --all-targets --no-default-features --features backend-metal,artifact-inspection,test-support,native-blocking-wait -- -D warnings` を、既定の target と `--target aarch64-apple-darwin` で流す | どちらも終了コード 0 |
+| 6 | 依存 0・unsafe 0 | 6 つの squash を 1 つずつ `git diff --stat <c>^ <c>` と、`crates` の差分の `unsafe` を含む `+`・`-` の行の数。`Cargo.toml`・`Cargo.lock`・`deps-approved.toml`・`crates/core`・`crates/contract/Cargo.toml` の squash ごとの diff。`make deps-check`（下の (6) の出力） | `unsafe` の行は 6 つとも 0、依存のファイルの diff は 6 つとも出力なし、`make deps-check` は終了コード 0 |
+| 7 | CI | `gh run view 47581877772 --json conclusion,headSha,jobs`（`f9f5bf39` の main の push） | run の conclusion `success`、headSha `f9f5bf39cebc581e05a7a87d0d0c8a7ebe473442`。`make verify (fmt + clippy + test)`・`make verify + build-profiles (macos-latest)`・`make deny (cargo-deny)`・`make check (editorconfig-checker + shellcheck)`・`ci-complete` などが `success`、`PR title (Conventional Commits)` は `skipped` |
+| 8 | CI の macOS のビルド | `gh run view 47581877772 --log --job 145868168205`（`make verify + build-profiles (macos-latest)`）の `make verify` の段の `metal_cache_check_device_tests::` の行 | 20 行。13 行が `ok`、7 行が `ignored`（下の (8) の出力）。同じ段の lib の試験のバイナリの `test result` の行は `ok. 891 passed; 0 failed; 464 ignored` |
+
+device の要る試験は `--ignored` を付けていない。
+
+(2) の出力。
+
+```text
+crates/contract/src/metal_cache_check_device_tests.rs:216:    fn breaking_keeps_the_length_and_changes_the_bytes() {
+crates/contract/src/metal_cache_check_device_tests.rs:233:    fn rewriting_one_field_changes_only_that_field_of_the_key() {
+crates/contract/src/metal_cache_check_device_tests.rs:263:    fn the_expected_bytes_are_the_reference_of_the_relu_case() {
+crates/contract/src/metal_cache_check_device_tests.rs:280:    fn the_output_lines_have_fixed_wording() {
+crates/contract/src/metal_cache_check_device_tests.rs:797:        fn a_broken_archive_entry_is_rejected_and_the_rebuilt_one_runs_the_same() {
+crates/contract/src/metal_cache_check_device_tests.rs:859:        fn a_rewritten_key_field_is_rejected_and_the_rebuilt_one_runs_the_same() {
+crates/contract/src/metal_cache_check_device_tests.rs:1000:        fn a_math_mode_change_changes_only_the_options_hash_and_selects_its_own_archive() {
+crates/contract/src/metal_cache_check_device_tests.rs:1330:            fn a_broken_metallib_entry_is_rejected_and_the_rebuilt_one_runs_the_same() {
+crates/contract/src/metal_cache_check_device_tests.rs:1396:            fn a_rewritten_metallib_key_field_is_rejected_and_the_rebuilt_one_runs_the_same() {
+crates/contract/src/metal_cache_check_device_tests.rs:1452:            fn a_metallib_math_mode_change_selects_its_own_metallib() {
+crates/contract/src/metal_cache_check_device_tests.rs:1553:            fn a_min_os_rebuilt_metallib_has_another_driver_version_and_is_rejected() {
+crates/contract/src/metal_cache_check_device_tests.rs:1584:        fn the_relu_kernel_has_the_expected_entry() {
+crates/contract/src/metal_cache_check_device_tests.rs:1590:        fn the_relu_plan_declares_two_buffers_and_one_constant() {
+crates/contract/src/metal_cache_check_device_tests.rs:1614:        fn the_base_key_check_accepts_the_assembled_key_and_rejects_each_changed_field() {
+crates/contract/src/metal_cache_check_device_tests.rs:1633:        fn the_shader_validation_check_rejects_a_set_variable_with_fixed_wording() {
+crates/contract/src/metal_cache_check_device_tests.rs:1693:    fn the_options_hash_without_the_math_mode_is_the_same_for_safe_and_fast() {
+crates/contract/src/metal_cache_check_device_tests.rs:1719:    fn dropping_the_math_mode_lets_a_fast_entry_through_a_safe_request_and_the_real_key_rejects_it()
+crates/contract/src/metal_cache_check_device_tests.rs:1853:        fn the_metallib_key_follows_the_toolchain_output_and_the_bytes() {
+crates/contract/src/metal_cache_check_device_tests.rs:1892:        fn the_compile_arguments_follow_the_math_mode_and_the_minimum_os_version() {
+crates/contract/src/metal_cache_check_device_tests.rs:1916:        fn the_scratch_path_is_removed_from_the_message() {
+```
+
+(3) の出力（行頭のファイル名は省く）。
+
+```text
+-795-        #[test]
+-796-        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+:797:        fn a_broken_archive_entry_is_rejected_and_the_rebuilt_one_runs_the_same() {
+--
+-857-        #[test]
+-858-        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+:859:        fn a_rewritten_key_field_is_rejected_and_the_rebuilt_one_runs_the_same() {
+--
+-998-        #[test]
+-999-        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+:1000:        fn a_math_mode_change_changes_only_the_options_hash_and_selects_its_own_archive() {
+--
+-1328-            #[test]
+-1329-            #[ignore = "requires the Metal toolchain; run only in a dedicated device session"]
+:1330:            fn a_broken_metallib_entry_is_rejected_and_the_rebuilt_one_runs_the_same() {
+--
+-1394-            #[test]
+-1395-            #[ignore = "requires the Metal toolchain; run only in a dedicated device session"]
+:1396:            fn a_rewritten_metallib_key_field_is_rejected_and_the_rebuilt_one_runs_the_same() {
+--
+-1450-            #[test]
+-1451-            #[ignore = "requires the Metal toolchain; run only in a dedicated device session"]
+:1452:            fn a_metallib_math_mode_change_selects_its_own_metallib() {
+--
+-1551-            #[test]
+-1552-            #[ignore = "requires the Metal toolchain; run only in a dedicated device session"]
+:1553:            fn a_min_os_rebuilt_metallib_has_another_driver_version_and_is_rejected() {
+```
+
+(6) の出力。
+
+```text
+== 29b630a1
+CLAUDE.md                                          |   1 +
+README.md                                          |   1 +
+crates/contract/src/lib.rs                         |  10 +
+.../contract/src/metal_cache_check_device_tests.rs | 335 +++++++++++++++++++++
+docs/metal-cache-check.md                          |  48 +++
+5 files changed, 395 insertions(+)
+unsafe lines: 0
+== c8a96a71
+.../contract/src/metal_cache_check_device_tests.rs | 551 +++++++++++++++++++++
+docs/metal-cache-check.md                          |  33 +-
+2 files changed, 583 insertions(+), 1 deletion(-)
+unsafe lines: 0
+== d4883641
+.../contract/src/metal_cache_check_device_tests.rs | 65 +++++++++++++++++++++-
+docs/metal-cache-check.md                          | 13 ++++-
+2 files changed, 75 insertions(+), 3 deletions(-)
+unsafe lines: 0
+== 4ec948c6
+.../contract/src/metal_cache_check_device_tests.rs | 141 +++++++++++++++++++++
+docs/metal-cache-check.md                          |  22 +++-
+2 files changed, 162 insertions(+), 1 deletion(-)
+unsafe lines: 0
+== 4575f313
+crates/contract/src/backend_metal.rs               |   2 +-
+.../contract/src/metal_cache_check_device_tests.rs | 122 +++++++++++++++++++++
+docs/metal-cache-check.md                          |  21 +++-
+3 files changed, 143 insertions(+), 2 deletions(-)
+unsafe lines: 0
+== b8051d9c
+.../contract/src/metal_cache_check_device_tests.rs | 714 +++++++++++++++++++++
+docs/metal-cache-check.md                          |  34 +-
+2 files changed, 747 insertions(+), 1 deletion(-)
+unsafe lines: 0
+== 29b630a1（依存のファイルの diff）
+== c8a96a71（依存のファイルの diff）
+== d4883641（依存のファイルの diff）
+== 4ec948c6（依存のファイルの diff）
+== 4575f313（依存のファイルの diff）
+== b8051d9c（依存のファイルの diff）
+make deps-check の終了コード 0
+```
+
+(8) の出力。
+
+```text
+test metal_cache_check_device_tests::math_mode_dropped_control::dropping_the_math_mode_lets_a_fast_entry_through_a_safe_request_and_the_real_key_rejects_it ... ok
+test metal_cache_check_device_tests::math_mode_dropped_control::the_options_hash_without_the_math_mode_is_the_same_for_safe_and_fast ... ok
+test metal_cache_check_device_tests::metallib_parts::tests::the_compile_arguments_follow_the_math_mode_and_the_minimum_os_version ... ok
+test metal_cache_check_device_tests::metallib_parts::tests::the_metallib_key_follows_the_toolchain_output_and_the_bytes ... ok
+test metal_cache_check_device_tests::metallib_parts::tests::the_scratch_path_is_removed_from_the_message ... ok
+test metal_cache_check_device_tests::pure_tests::breaking_keeps_the_length_and_changes_the_bytes ... ok
+test metal_cache_check_device_tests::pure_tests::rewriting_one_field_changes_only_that_field_of_the_key ... ok
+test metal_cache_check_device_tests::pure_tests::the_expected_bytes_are_the_reference_of_the_relu_case ... ok
+test metal_cache_check_device_tests::pure_tests::the_output_lines_have_fixed_wording ... ok
+test metal_cache_check_device_tests::relu_route::device::a_broken_archive_entry_is_rejected_and_the_rebuilt_one_runs_the_same ... ignored, touches the Metal device; run only in a dedicated device session
+test metal_cache_check_device_tests::relu_route::device::a_math_mode_change_changes_only_the_options_hash_and_selects_its_own_archive ... ignored, touches the Metal device; run only in a dedicated device session
+test metal_cache_check_device_tests::relu_route::device::a_rewritten_key_field_is_rejected_and_the_rebuilt_one_runs_the_same ... ignored, touches the Metal device; run only in a dedicated device session
+test metal_cache_check_device_tests::relu_route::device::metallib_route::a_broken_metallib_entry_is_rejected_and_the_rebuilt_one_runs_the_same ... ignored, requires the Metal toolchain; run only in a dedicated device session
+test metal_cache_check_device_tests::relu_route::device::metallib_route::a_metallib_math_mode_change_selects_its_own_metallib ... ignored, requires the Metal toolchain; run only in a dedicated device session
+test metal_cache_check_device_tests::relu_route::device::metallib_route::a_min_os_rebuilt_metallib_has_another_driver_version_and_is_rejected ... ignored, requires the Metal toolchain; run only in a dedicated device session
+test metal_cache_check_device_tests::relu_route::device::metallib_route::a_rewritten_metallib_key_field_is_rejected_and_the_rebuilt_one_runs_the_same ... ignored, requires the Metal toolchain; run only in a dedicated device session
+test metal_cache_check_device_tests::relu_route::tests::the_base_key_check_accepts_the_assembled_key_and_rejects_each_changed_field ... ok
+test metal_cache_check_device_tests::relu_route::tests::the_relu_kernel_has_the_expected_entry ... ok
+test metal_cache_check_device_tests::relu_route::tests::the_relu_plan_declares_two_buffers_and_one_constant ... ok
+test metal_cache_check_device_tests::relu_route::tests::the_shader_validation_check_rejects_a_set_variable_with_fixed_wording ... ok
+```
