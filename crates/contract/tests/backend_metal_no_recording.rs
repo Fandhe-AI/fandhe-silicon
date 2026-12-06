@@ -19,6 +19,7 @@
 //! テクスチャの記述子を作る呼び出し（`texture2DDescriptorWithPixelFormat_width_height_mipmapped`）の SAFETY も別に 1 つだけ数える。
 //! `create_texture` の記述子へ大きさなどを渡す呼び出し（`texture_plan` の値を渡す）の SAFETY も別に 1 つだけ数える。
 //! 描画のパイプラインの記述子と描画パスの記述子から色の添え物を取る呼び出し（`objectAtIndexedSubscript`）の SAFETY は別に 2 つだけ数える。
+//! 問合せの結果を解決先のバッファへ解決する呼び出しの `// SAFETY:` も、別に 1 つだけ数える。
 //! 対象はソースの文字列なので feature・target ではゲートせず、Metal の型にも device にも触らない
 //! （どの OS でも流れる）。`unsafe` の個数の試験（`backend_metal_unsafe_count.rs`）と同じ読み方をする。
 
@@ -100,6 +101,13 @@ const DEPTH_STENCIL_LINE: (&str, &str, usize) = (
     "fn new_render_recording(",
     1,
 );
+
+/// `resolveCounters` を持ってよい行（前後の空白を除いた字句、持ち主の関数の宣言の頭、個数）。
+const RESOLVE_COUNTERS_LINES: &[(&str, &str, usize)] = &[(
+    "encoder.resolveCounters_inRange_destinationBuffer_destinationOffset(",
+    "fn encode_transfers(",
+    1,
+)];
 
 /// `endEncoding` を持ってよい行の持ち主と個数。`drop` は `impl Drop for MetalDevice` の中のものを指す。
 const END_ENCODING_OWNERS: &[(&str, usize)] = &[
@@ -195,6 +203,13 @@ fn backend_metal_code_has_no_words_beyond_compute_dispatch() {
                 continue;
             }
             if render_line && (*word == "renderCommandEncoder" || *word == "RenderCommandEncoder") {
+                continue;
+            }
+            if *word == "resolveCounters"
+                && RESOLVE_COUNTERS_LINES
+                    .iter()
+                    .any(|(text, _, _)| line.trim() == *text)
+            {
                 continue;
             }
             if line.to_lowercase().contains(&word.to_lowercase()) {
@@ -460,6 +475,17 @@ const COUNTER_SAMPLE_SAFETY_MARKER: &str = "MTLCounterSampleBufferDescriptor";
 const COUNTER_SAMPLE_SAFETY_RATIONALE: &[&str] =
     &["validate_query_set_count", "1 以上", "この関数の中だけ"];
 
+/// 問合せの結果の解決の呼び出しに結びつく `// SAFETY:` を見分ける語句と、含んでいなければならない根拠の語句。
+const RESOLVE_SAFETY: (&str, &[&str]) = (
+    "resolveCounters_inRange_destinationBuffer_destinationOffset",
+    &[
+        "validate_query_resolve",
+        "識別子と世代",
+        "in_flight",
+        "CPU は読み書きせず",
+    ],
+);
+
 /// 描画のパイプラインの記述子から色の添え物を取る呼び出しに結びつく `// SAFETY:` を見分ける語句。
 const COLOR_ATTACHMENT_SAFETY_MARKER: &str = "objectAtIndexedSubscript";
 
@@ -547,6 +573,7 @@ fn backend_metal_contents_safety_comments_state_the_completed_submission_rationa
                 && !flat.contains(TEXTURE_PLAN_SAFETY_MARKER)
                 && !flat.contains(COLOR_ATTACHMENT_SAFETY_MARKER)
                 && !flat.contains(COUNTER_SAMPLE_SAFETY_MARKER)
+                && !flat.contains(RESOLVE_SAFETY.0)
                 && !ENCODER_SAFETY
                     .iter()
                     .any(|(marker, _)| flat.contains(marker))
@@ -922,6 +949,75 @@ fn backend_metal_counter_sample_safety_comment_keeps_its_rationale() {
     assert!(
         misses.is_empty(),
         "the counter sample SAFETY comment lost its rationale:\n{}",
+        misses.join("\n")
+    );
+}
+
+/// `resolveCounters` の行は、字句・持ち主・個数が表のとおりで、ほかにその語を含むコードの行が無い。
+#[test]
+fn resolve_counters_sit_only_on_the_fixed_line_of_the_blit_encoding() {
+    let code: Vec<(usize, &str)> = code_lines().collect();
+    let mut problems = Vec::new();
+    for (text, owner, count) in RESOLVE_COUNTERS_LINES {
+        let found: Vec<usize> = (0..code.len())
+            .filter(|i| code[*i].1.trim() == *text)
+            .collect();
+        if found.len() != *count {
+            problems.push(format!("`{text}`: {} lines, expected {count}", found.len()));
+        }
+        for i in found {
+            let got = owner_of(&code, i);
+            if got != *owner {
+                problems.push(format!("`{text}` is in `{got}`, expected `{owner}`"));
+            }
+        }
+    }
+    for (no, line) in &code {
+        let fixed = RESOLVE_COUNTERS_LINES
+            .iter()
+            .any(|(text, _, _)| line.trim() == *text);
+        if line.to_lowercase().contains("resolvecounters") && !fixed {
+            problems.push(format!(
+                "src/backend_metal.rs:{no}: unexpected `{}`",
+                line.trim()
+            ));
+        }
+    }
+    assert!(problems.is_empty(), "{}\n{FIX_HINT}", problems.join("\n"));
+}
+
+#[test]
+fn backend_metal_resolve_safety_comment_keeps_its_rationale() {
+    let comments = safety_comments();
+    let (marker, phrases) = RESOLVE_SAFETY;
+    let found: Vec<_> = comments
+        .iter()
+        .filter(|(_, text)| flatten(text).contains(marker))
+        .collect();
+    assert_eq!(
+        found.len(),
+        1,
+        "expected exactly one `// SAFETY:` comment for `{marker}`"
+    );
+    let mut misses = Vec::new();
+    for (no, text) in &found {
+        let flat = flatten(text);
+        if flat.contains("contents()") {
+            misses.push(format!(
+                "src/backend_metal.rs:{no}: the resolve SAFETY must not mention `contents()`"
+            ));
+        }
+        for phrase in phrases {
+            if !flat.contains(phrase) {
+                misses.push(format!(
+                    "src/backend_metal.rs:{no}: missing `{phrase}` in the resolve SAFETY comment"
+                ));
+            }
+        }
+    }
+    assert!(
+        misses.is_empty(),
+        "the resolve SAFETY comment lost its rationale:\n{}",
         misses.join("\n")
     );
 }
