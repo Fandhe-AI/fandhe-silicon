@@ -1576,7 +1576,7 @@ struct Submissions<G, C = Callback> {
     /// 通し番号から列への表。回収されるまで保持する。
     pending: BTreeMap<u64, G>,
     /// 失敗として回収した通し番号。watermark 以下の失敗の番号だけを持つので、増えるのは失敗の件数だけ。
-    failed: HashSet<u64>,
+    failed: FailedSet,
     /// 通し番号から (開始, 終了)（秒）への表。書くのは完了で起きる待ち（`wait_blocking(None)`）が完了を検出した時だけ。
     /// `TIMING_TABLE_MAX` 件を超えたら通し番号の最も小さいものから捨てる。
     timings: BTreeMap<u64, (f64, f64)>,
@@ -1586,10 +1586,44 @@ struct Submissions<G, C = Callback> {
     callbacks: Vec<(u64, u64, C)>,
     /// 次に確定する投入を失敗にする仕込み（説明）。`fault-injection` のビルドだけが置く。
     armed_failure: Option<String>,
-    /// 仕込みを取った通し番号から説明への表。載っている番号は、群が終わったら失敗として分類する。
-    /// 取り除く経路は無く、仕込みを取った投入の数だけ増える（`failed` の集合と同じ方針。
-    /// 仕込みは試験用の feature の裏でしか置かれず、1 回の仕込みで 1 件なので、試験の長さに比例する範囲に収まる）。
-    failure_details: HashMap<u64, String>,
+    /// 仕込みを取って未回収の通し番号から説明への表。載っている番号は、群が終わったら失敗として分類する。
+    /// 回収で表から外れたとき、説明は `failed` の側の記録へ移る。
+    armed: HashMap<u64, String>,
+}
+
+/// 失敗として回収した通し番号の集合。説明を持つ失敗は説明も持ち、回収の後も読める。
+/// 件数は失敗の件数と同じで、説明の記憶もその範囲に収まる。
+#[derive(Default)]
+struct FailedSet {
+    entries: HashMap<u64, Option<String>>,
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+impl FailedSet {
+    /// 説明なしの失敗を加える。
+    #[cfg(test)]
+    fn insert(&mut self, sequence: u64) {
+        self.entries.entry(sequence).or_insert(None);
+    }
+
+    /// 説明つきの失敗を加える。
+    fn insert_with_detail(&mut self, sequence: u64, detail: Option<String>) {
+        self.entries.insert(sequence, detail);
+    }
+
+    fn contains(&self, sequence: &u64) -> bool {
+        self.entries.contains_key(sequence)
+    }
+
+    #[cfg(test)]
+    fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    #[cfg(any(test, feature = "native-blocking-wait"))]
+    fn detail(&self, sequence: u64) -> Option<&str> {
+        self.entries.get(&sequence)?.as_deref()
+    }
 }
 
 /// 説明のある投入は、群が完了しても失敗に寄せる。未完了と失敗はそのまま。
@@ -1608,11 +1642,11 @@ impl<G, C> Submissions<G, C> {
             next_sequence: 1,
             watermark: 0,
             pending: BTreeMap::new(),
-            failed: HashSet::new(),
+            failed: FailedSet::default(),
             timings: BTreeMap::new(),
             callbacks: Vec::new(),
             armed_failure: None,
-            failure_details: HashMap::new(),
+            armed: HashMap::new(),
         }
     }
 
@@ -1627,14 +1661,17 @@ impl<G, C> Submissions<G, C> {
     /// 仕込みがあれば、確定した通し番号に付けて取り除く。
     fn attach_armed_failure(&mut self, sequence: u64) {
         if let Some(detail) = self.armed_failure.take() {
-            self.failure_details.insert(sequence, detail);
+            self.armed.insert(sequence, detail);
         }
     }
 
-    /// 仕込みを取った投入の説明。
+    /// 失敗にする投入の説明。未回収なら仕込みの表、回収の後なら失敗の記録から読む。
     #[cfg(any(test, feature = "native-blocking-wait"))]
     fn failure_detail(&self, sequence: u64) -> Option<&str> {
-        self.failure_details.get(&sequence).map(String::as_str)
+        match self.armed.get(&sequence) {
+            Some(detail) => Some(detail.as_str()),
+            None => self.failed.detail(sequence),
+        }
     }
 
     /// 時刻を表に書く。上限を超えた分は通し番号の最も小さいものから捨てる。
@@ -1660,7 +1697,8 @@ impl<G, C> Submissions<G, C> {
     #[cfg(any(test, feature = "native-blocking-wait"))]
     fn complete_wait(&mut self, sequence: u64, span: Option<(f64, f64)>, record: bool) -> bool {
         match (record, span) {
-            _ if self.failure_details.contains_key(&sequence) => false,
+            // 説明つきの投入は、実際の Error で終わった投入と同じく時刻を残さない（未回収でも回収の後でも）。
+            _ if self.failure_detail(sequence).is_some() => false,
             (true, Some((start, end))) => {
                 self.record_timing(sequence, start, end);
                 true
@@ -1683,7 +1721,7 @@ impl<G, C> Submissions<G, C> {
             };
         }
         if let Some(group) = self.pending.get(&sequence) {
-            let armed = self.failure_details.contains_key(&sequence);
+            let armed = self.armed.contains_key(&sequence);
             return match forced(classify(group), armed) {
                 GroupState::Pending => GpuTiming::Pending,
                 GroupState::Completed => GpuTiming::Reclaimed,
@@ -1863,7 +1901,7 @@ impl<G, C> Submissions<G, C> {
     fn reclaim_observing(&mut self, classify: impl Fn(&G) -> GroupState) -> Option<u64> {
         while let Some(entry) = self.pending.first_entry() {
             let sequence = *entry.key();
-            let armed = self.failure_details.contains_key(&sequence);
+            let armed = self.armed.contains_key(&sequence);
             match forced(classify(entry.get()), armed) {
                 GroupState::Pending => return Some(sequence),
                 GroupState::Completed => {
@@ -1871,7 +1909,8 @@ impl<G, C> Submissions<G, C> {
                 }
                 GroupState::Failed => {
                     entry.remove();
-                    self.failed.insert(sequence);
+                    let detail = self.armed.remove(&sequence);
+                    self.failed.insert_with_detail(sequence, detail);
                 }
             }
             self.watermark = sequence;
@@ -1924,7 +1963,7 @@ impl<G, C> Submissions<G, C> {
     /// watermark 以下の他は `Complete`。
     fn state_of(&self, sequence: u64, classify: impl Fn(&G) -> GroupState) -> CompletionState {
         if let Some(group) = self.pending.get(&sequence) {
-            let armed = self.failure_details.contains_key(&sequence);
+            let armed = self.armed.contains_key(&sequence);
             return match forced(classify(group), armed) {
                 GroupState::Pending => CompletionState::Pending,
                 GroupState::Completed => CompletionState::Complete,
@@ -1948,7 +1987,7 @@ impl<G, C> Submissions<G, C> {
     /// `Unknown` で、`Complete` とは返さない。
     fn state_ex_of(&self, sequence: u64, classify: impl Fn(&G) -> GroupState) -> CompletionStateEx {
         if let Some(group) = self.pending.get(&sequence) {
-            let armed = self.failure_details.contains_key(&sequence);
+            let armed = self.armed.contains_key(&sequence);
             return match forced(classify(group), armed) {
                 GroupState::Pending => CompletionStateEx::Pending,
                 GroupState::Completed => CompletionStateEx::Complete,
@@ -22761,9 +22800,20 @@ mod precheck_tests {
     }
 
     #[test]
+    fn the_detail_stays_readable_after_the_failure_is_reclaimed() {
+        let mut subs = table(&[vec![Done], vec![Failed]]);
+        subs.armed.insert(1, "d".into());
+        subs.reclaim(classify);
+        assert!(subs.armed.is_empty());
+        assert!(subs.failed.contains(&1) && subs.failed.contains(&2));
+        assert_eq!(subs.failure_detail(1), Some("d"));
+        assert_eq!(subs.failure_detail(2), None);
+    }
+
+    #[test]
     fn only_the_armed_sequence_fails_among_three() {
         let mut subs = table(&[vec![Done], vec![Done], vec![Done]]);
-        subs.failure_details.insert(2, "d".into());
+        subs.armed.insert(2, "d".into());
         for _ in 0..2 {
             assert_eq!(subs.state_of(1, classify), CompletionState::Complete);
             assert_eq!(subs.state_of(2, classify), CompletionState::Lost);
@@ -22790,8 +22840,16 @@ mod precheck_tests {
     #[test]
     fn no_time_is_recorded_for_an_armed_failure() {
         let mut subs = table(&[vec![Done]]);
-        subs.failure_details.insert(1, "d".into());
+        subs.armed.insert(1, "d".into());
+        // 未回収の間。
         assert!(!subs.complete_wait(1, Some((0.0, 1.0)), true));
+        assert!(subs.timings.is_empty());
+        assert_eq!(subs.timing_of(1, classify), GpuTiming::Unavailable);
+        // 回収で仕込みの表から外れた後も同じ。
+        subs.reclaim(classify);
+        assert!(subs.armed.is_empty());
+        assert!(!subs.complete_wait(1, Some((0.0, 1.0)), true));
+        assert!(subs.timings.is_empty());
         assert_eq!(subs.timing_of(1, classify), GpuTiming::Unavailable);
     }
 

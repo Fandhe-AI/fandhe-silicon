@@ -15,7 +15,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | ---- | ---- | ---- |
 | 仕込み | device の口と、投入済みの表の欄 | `FaultHooks::simulate_runtime_error`・`Submissions::arm_failure` |
 | 確定 | 確定する投入が仕込みを取る | `commit_records`・`attach_armed_failure` |
-| 失敗の記録 | 通し番号から説明への表と、完了を失敗に寄せる分類 | `failure_details`・`forced` |
+| 失敗の記録 | 未回収の投入の説明の表と、回収の後の説明を持つ失敗の記録、完了を失敗に寄せる分類 | `armed`・`FailedSet`・`forced` |
 | 待ちの戻り | 説明を `BackendFailure` に載せる | `wait_result`・`failure_detail_of` |
 | 単体試験 | device に触らない | `an_armed_failure_is_pending_until_its_group_ends_then_fails` ほか |
 
@@ -26,7 +26,7 @@ device に触らない単体試験で確かめている範囲（投入済みの�
 - 仕込みは 1 件で、仕込み済みなら最初の説明を保つ。常に `Ok` を返す。
 - 取った投入は、群が終わるまで `Pending`、終わったら失敗になる。
 - `wait_result` は、説明のある投入に `BackendFailure`（`op` は `wait_blocking`、説明は渡した文字列）を返す。
-- 説明の表は取り除く経路が無く、仕込みを取った投入の数だけ増える（試験用の feature の裏だけ）。
+- 説明は回収のときに `failed` の側の記録（`FailedSet`）へ移り、回収の後も `wait_blocking` が読める。記憶は失敗の件数と同じ範囲に収まる。
 - ほかの投入の状態は変わらない。実際に `Error` で終わった投入の説明は `the submission ended with an error` のまま。
 
 `wait_blocking`・`poll`・`poll_ex` の戻りは、節「device の要る試験（2/3）」の 3 本が Metal の device の上で照らす。確定の前に拒んだ投入が仕込みを取らないこと・`on_complete`・`gpu_timing` への結線は、本書の約束にしない。
