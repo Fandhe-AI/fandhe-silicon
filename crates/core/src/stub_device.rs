@@ -10,8 +10,8 @@
 //! （所有形態によらない。TASK-150 のポインタ）。
 //!
 //! `Device::query_sets()` はどのプロファイルでも `Some` を返す。作れるのは `Timestamp` の組だけで、周期は固定の `1.0`。
-//! 解決を含む投入は、`poll`・`wait_blocking` が完了を返すまで解決先を確かめていない状態にし、その間の投入の使用と
-//! ホストの読み書きは `InvalidArgument` で拒む（TASK-609 のポインタ）。
+//! 解決を含む投入は、`poll`・`wait_blocking` が完了を返すまで解決先を確かめていない状態にし、その間の解決の投入の再度の使用と
+//! ホストの読み書きは `InvalidArgument` で拒む（dispatch の束縛やコピーが使うバッファは台帳に照らさない）（TASK-609 のポインタ）。
 //!
 //! feature `graphics` のビルドでは `Device::graphics()` も要求のプロファイルで答えが変わる。`CpuOnly`・`ComputeOnly` は `None`、
 //! `Graphics` は `Some` を返す（所有形態によらない。TASK-837 のポインタ）。描画の口は描画先の handle とパイプラインの
