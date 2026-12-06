@@ -389,6 +389,16 @@ fn compare_counts_fails_when_only_kinds_differ() {
     assert!(err.contains("p.rs: block: expected 0, actual 1"), "{err}");
 }
 
+/// CUDA の背後実装の持ち場にある、ずらさない行（実ファイルの個数のまま）。
+const CUDA_EXTRA: [ExpectedFile; 1] = [ExpectedFile {
+    path: "src/backend_cuda/texture.rs",
+    source: include_str!("../src/backend_cuda/texture.rs"),
+    expected: UnsafeCounts {
+        block: 2,
+        ..UnsafeCounts::ZERO
+    },
+}];
+
 /// 同じ背後実装の持ち場にある、ずらさない行（実ファイルの個数のまま）。
 const VULKAN_EXTRA: [ExpectedFile; 4] = [
     ExpectedFile {
@@ -434,6 +444,9 @@ fn table_for(path: &'static str, source: &'static str, delta: usize) -> Vec<Expe
     }];
     if path == "src/backend_vulkan.rs" {
         table.extend(VULKAN_EXTRA);
+    }
+    if path == "src/backend_cuda.rs" {
+        table.extend(CUDA_EXTRA);
     }
     table
 }
