@@ -8289,16 +8289,7 @@ mod imp {
                             "{op}: the depth render target has no depth configuration"
                         )));
                     };
-                    let compare = metal_compare_function(config.compare, op)?;
-                    Ok((
-                        color,
-                        DepthAttachmentInput {
-                            texture: depth,
-                            clear_value: config.clear_value,
-                            write_enabled: config.write_enabled,
-                            compare,
-                        },
-                    ))
+                    Ok((color, depth_attachment_input(depth, config, op)?))
                 },
             )?;
             self.new_render_recording(op, generation, color, clear_color, Some(depth))
@@ -8316,31 +8307,13 @@ mod imp {
             clear_color: [f32; 4],
             depth: Option<DepthAttachmentInput>,
         ) -> Result<RenderEncoder, ContractError> {
-            let descriptor = MTLRenderPassDescriptor::new();
-            let attachment = color_attachment_zero(&descriptor);
-            attachment.setTexture(Some(&color));
-            attachment.setLoadAction(MTLLoadAction::Clear);
-            attachment.setStoreAction(MTLStoreAction::Store);
-            let [red, green, blue, alpha] = clear_color_f64(clear_color);
-            attachment.setClearColor(MTLClearColor {
-                red,
-                green,
-                blue,
-                alpha,
-            });
-            let depth_state = match &depth {
-                Some(input) => {
-                    let attachment = descriptor.depthAttachment();
-                    attachment.setTexture(Some(&input.texture));
-                    attachment.setLoadAction(MTLLoadAction::Clear);
-                    attachment.setStoreAction(MTLStoreAction::Store);
-                    attachment.setClearDepth(f64::from(input.clear_value));
-                    let stencil = MTLDepthStencilDescriptor::new();
-                    stencil.setDepthCompareFunction(input.compare);
-                    stencil.setDepthWriteEnabled(input.write_enabled);
+            let (descriptor, stencil) =
+                render_pass_descriptors(&color, clear_color, depth.as_ref());
+            let depth_state = match &stencil {
+                Some(stencil) => {
                     let state = self
                         .device
-                        .newDepthStencilStateWithDescriptor(&stencil)
+                        .newDepthStencilStateWithDescriptor(stencil)
                         .ok_or_else(|| ContractError::BackendFailure {
                             op: "newDepthStencilStateWithDescriptor",
                             backend: BACKEND,
@@ -8390,6 +8363,57 @@ mod imp {
                 }
             }
         }
+    }
+
+    /// 描画パスの記述子と、深度があるときの depth-stencil の記述子を作る。device に状態は作らない。
+    #[cfg(feature = "graphics")]
+    fn render_pass_descriptors(
+        color: &Retained<ProtocolObject<dyn MTLTexture>>,
+        clear_color: [f32; 4],
+        depth: Option<&DepthAttachmentInput>,
+    ) -> (
+        Retained<MTLRenderPassDescriptor>,
+        Option<Retained<MTLDepthStencilDescriptor>>,
+    ) {
+        let descriptor = MTLRenderPassDescriptor::new();
+        let attachment = color_attachment_zero(&descriptor);
+        attachment.setTexture(Some(color));
+        attachment.setLoadAction(MTLLoadAction::Clear);
+        attachment.setStoreAction(MTLStoreAction::Store);
+        let [red, green, blue, alpha] = clear_color_f64(clear_color);
+        attachment.setClearColor(MTLClearColor {
+            red,
+            green,
+            blue,
+            alpha,
+        });
+        let stencil = depth.map(|input| {
+            let attachment = descriptor.depthAttachment();
+            attachment.setTexture(Some(&input.texture));
+            attachment.setLoadAction(MTLLoadAction::Clear);
+            attachment.setStoreAction(MTLStoreAction::Store);
+            attachment.setClearDepth(f64::from(input.clear_value));
+            let stencil = MTLDepthStencilDescriptor::new();
+            stencil.setDepthCompareFunction(input.compare);
+            stencil.setDepthWriteEnabled(input.write_enabled);
+            stencil
+        });
+        (descriptor, stencil)
+    }
+
+    /// 深度の描画先の設定から、添え物と状態の設定に使う値を作る。比較関数を写せなければ `Unsupported`。
+    #[cfg(feature = "graphics")]
+    fn depth_attachment_input(
+        texture: Retained<ProtocolObject<dyn MTLTexture>>,
+        config: DepthConfig,
+        op: &'static str,
+    ) -> Result<DepthAttachmentInput, ContractError> {
+        Ok(DepthAttachmentInput {
+            texture,
+            clear_value: config.clear_value,
+            write_enabled: config.write_enabled,
+            compare: metal_compare_function(config.compare, op)?,
+        })
     }
 
     /// 描画パスの記述子の色の添え物 0 を取る。
@@ -13416,6 +13440,48 @@ mod imp {
                 compare: CompareFunction::Less,
                 write_enabled: true,
             }
+        }
+
+        /// 深度付き記録先の設定が、描画パスの記述子と depth-stencil の記述子へ反映されることを確かめる。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn depth_config_and_clear_color_reach_the_native_descriptors() {
+            let device = new_graphics_device();
+            let config = DepthConfig {
+                format: DepthFormat::Depth32Float,
+                clear_value: 0.25,
+                compare: CompareFunction::LessEqual,
+                write_enabled: false,
+            };
+            let (color, depth) = device
+                .create_offscreen_target_with_depth(8, 4, PixelFormat::Rgba8Unorm, config)
+                .expect("targets");
+            let op = "create_render_encoder_with_depth";
+            let (_, color_texture) = device
+                .lookup_render_target(op, TargetRole::Color, &color)
+                .expect("color");
+            let (facts, depth_texture) = device
+                .lookup_render_target(op, TargetRole::Depth, &depth)
+                .expect("depth");
+            let stored = facts.depth.expect("stored depth config");
+            let input = depth_attachment_input(depth_texture, stored, op).expect("input");
+            let (descriptor, stencil) =
+                render_pass_descriptors(&color_texture, [0.25, 0.5, 0.75, 1.0], Some(&input));
+            let clear = color_attachment_zero(&descriptor).clearColor();
+            assert_eq!(
+                [clear.red, clear.green, clear.blue, clear.alpha],
+                [0.25, 0.5, 0.75, 1.0]
+            );
+            assert_eq!(descriptor.depthAttachment().clearDepth(), 0.25);
+            let stencil = stencil.expect("depth-stencil descriptor");
+            assert_eq!(
+                stencil.depthCompareFunction(),
+                MTLCompareFunction::LessEqual
+            );
+            assert!(!stencil.isDepthWriteEnabled());
+            let (plain, none) = render_pass_descriptors(&color_texture, [0.0; 4], None);
+            assert!(none.is_none());
+            assert_eq!(color_attachment_zero(&plain).clearColor().red, 0.0);
         }
 
         #[test]
