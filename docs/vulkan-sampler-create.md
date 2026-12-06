@@ -95,3 +95,50 @@ make check && make verify
 ```
 
 試験は、記述子の値の拒否と順、能力の行の拒否と順、拒否が下位の作成を呼ばないこと、写しの全値、数の上限と拒否の後の表、識別子の払い出し、失敗の写し、`Drop` での破棄、作成の鍵の値を確かめる。
+
+## 完了の条件の確かめ（3/3）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-404。ポインタのみ）。
+
+### device に触らない試験
+
+```sh
+cargo test -p fandhe-silicon-contract --features backend-vulkan --lib backend_vulkan::sampler
+cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics --lib backend_vulkan::sampler
+cargo test -p fandhe-silicon-contract --test backend_vulkan_unsafe_count
+```
+
+通るときの出力で見るところ:
+
+- 先の 2 本は `test result: ok.` の行で `failed` が 0、`passed` が 9（`backend_vulkan::sampler::tests` の `#[test]` の数）。フィルタは部分一致なので、試験の名前がすべて `backend_vulkan::sampler::tests::` で始まることも見る
+- 後の 1 本は `test result: ok. 1 passed; 0 failed`（この試験は `required-features` を持たない）
+
+### device の要る試験の件数
+
+```sh
+cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection --test backend_vulkan_sampler
+```
+
+通るときの出力は `0 passed; 0 failed; 5 ignored`。
+
+### device の要る 5 本
+
+どれも `#[ignore = "requires a Vulkan device"]` で、`--ignored` を付けたときだけ走る。先頭の 1 本は `Profile::Graphics` を request するので、feature `graphics` を足す。実効の版が 1.3 未満の device では `textures()` が `None` になり、試験は落ちる。
+
+5 本をまとめて流す。
+
+```sh
+cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection,graphics --test backend_vulkan_sampler -- --ignored
+```
+
+通るときの出力は `5 passed; 0 failed`。
+
+1 本ずつ流す。通るときの出力は `1 passed`。
+
+```sh
+cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection,graphics --test backend_vulkan_sampler -- --ignored --exact both_profiles_have_textures_and_answer_s2_for_both_create_keys
+cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection,graphics --test backend_vulkan_sampler -- --ignored --exact creation_after_a_simulated_loss_is_device_lost
+cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection,graphics --test backend_vulkan_sampler -- --ignored --exact creation_stops_at_exactly_the_sampler_allocation_limit
+cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection,graphics --test backend_vulkan_sampler -- --ignored --exact default_descriptor_creates_a_sampler_on_the_same_device
+cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection,graphics --test backend_vulkan_sampler -- --ignored --exact rejected_descriptors_return_their_errors_without_skipping_an_identifier
+```
