@@ -48,7 +48,7 @@ cargo test -p fandhe-silicon-contract --no-default-features --features backend-m
 
 ## `create_render_encoder`
 
-色の描画先 1 つから、command buffer と render encoder まで作った記録先を返す。`create_render_encoder_with_depth` は従来の値（`Unsupported`）を持つ記録先を返す。
+色の描画先 1 つから、command buffer と render encoder まで作った記録先を返す。`create_render_encoder_with_depth` は次の節に書く。
 
 ### 照らす順と返す値
 
@@ -68,7 +68,7 @@ cargo test -p fandhe-silicon-contract --no-default-features --features backend-m
 ### 記録先の表
 
 - `MetalDevice::render_encoders`（`TargetTable<RenderRecording>`）。識別子は 1 から払い出し、使い回さない。
-- `RenderRecording` は command buffer・render encoder・作った時点の色のテクスチャ・深度（今は `None`）を持つ。
+- `RenderRecording` は command buffer・render encoder・作った時点の色のテクスチャ・深度のテクスチャ（`create_render_encoder` では `None`）・depth-stencil 状態を持つ。
 - 成功した記録先に `commit` も `endEncoding` も呼ばない。device の `Drop` が、表に残る render encoder に `endEncoding` を呼んでから手放す。
 
 ### 描画パスの設定
@@ -89,3 +89,33 @@ cargo test -p fandhe-silicon-contract --no-default-features --features backend-m
 | `backend_metal_no_recording` | 描画の記録の語を禁じ、render encoder の語・`endEncoding` を決まった行と関数に固定し、header の feature の集合と `// SAFETY:` の数を固定する |
 | `backend_metal_unsafe_count` | `unsafe` のブロックの数 |
 | `try_insert_exhaustion_returns_the_resource_and_leaves_the_table_unchanged` | 識別子が尽きたとき、表を変えず資源を返す |
+
+## `create_render_encoder_with_depth`
+
+色と深度の描画先と消去の色 `clear_color` から、深度の添え物と depth-stencil 状態を設定した記録先を作る。記録先の表と `Drop` は `create_render_encoder` と共有する。
+
+### 照らす順と返す値
+
+| 順 | 場合 | 返す記録先 |
+| -- | ---- | ---------- |
+| 1 | 自 device がロスト | `DeviceLost { generation }` を持つ記録先 |
+| 2 | 色・深度どちらかの handle の device の識別子が違う | `DeviceMismatch` を持つ記録先（表は引かない） |
+| 3 | 色・深度（この順）が自 device の表に無い | `InvalidArgument`（文に操作の名前と `color` か `depth`）を持つ記録先 |
+| 4 | `check_color_and_depth_targets` に当たる | `InvalidArgument` を持つ記録先 |
+| 5 | 深度の比較関数を写せない | `Unsupported` を持つ記録先（Metal の資源を作る前） |
+| 6 | `newDepthStencilStateWithDescriptor`・`commandBuffer`・`renderCommandEncoderWithDescriptor` が `None`、識別子が尽きた | `BackendFailure`（`op` は失敗した呼び出しの名前）を持つ記録先 |
+| 7 | 成功 | 拒否の値を持たない記録先 |
+
+- 1〜6 は記録先の識別子が 0 で、記録先の表に項目を足さず、描画先の表も変えない。handle の欄は信じず、表から引いた値だけを使う。
+- 比較関数は `Less`・`LessEqual`・`Always` を Metal の同名の値に写す（`metal_compare_function`）。
+
+### 描画パスの設定
+
+- 色の添え物 0 の消去の色は引数 `clear_color`（各成分 `f64::from`。値の検査はしない）。
+- 深度の添え物は、テクスチャ・読み込み `Clear`・保存 `Store`・消去の値 `DepthConfig::clear_value`（`f64::from`）。
+- depth-stencil 状態は、比較関数と `write_enabled` を設定して作る。順は、状態、command buffer、render encoder、`setDepthStencilState`。状態は記録先の項目が保つ。
+- `unsafe` は増えない（`color_attachment_zero` の 1 ブロックのまま）。
+
+### 確かめ方
+
+`backend_metal_no_recording` は、`setDepthStencilState` が `new_render_recording` の 1 行だけにあることを固定する。`backend_metal_unsafe_count` は `unsafe` の数が変わらないことを確かめる。
