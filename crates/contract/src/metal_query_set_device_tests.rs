@@ -1,0 +1,326 @@
+//! 問合せの組の device の要る試験（TASK-609 のポインタ）。
+//!
+//! 単体試験のビルドの中にだけ置く。投入の門は単体試験のビルドで開くので、投入して解決先の値を読める。
+//! 試験は macOS で `native-blocking-wait` を有効にしたビルドの `device` module にあり、すべて `#[ignore]` 付き。
+//! 組の作成が `Unsupported` を返す device では、その答えを照らして終える。
+
+#[cfg(all(target_os = "macos", feature = "native-blocking-wait"))]
+mod device {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    use crate::backend_metal::MetalDeviceProvider;
+    use fandhe_silicon_core::capability::BackendKind;
+    use fandhe_silicon_core::device::{
+        Device, DeviceOwnership, DeviceProvider, DeviceRequest, Profile,
+    };
+    use fandhe_silicon_core::error::ContractError;
+    use fandhe_silicon_core::execution::{GpuTiming, SubmitToken};
+    use fandhe_silicon_core::memory::{BufferHandle, BufferUsage};
+    use fandhe_silicon_core::query_set::{
+        QuerySetDescriptor, QuerySetHandle, QuerySetOps, QueryType,
+    };
+
+    const LIMIT: Duration = Duration::from_secs(30);
+    const DST_BYTES: u64 = 256;
+
+    /// 本体を別のスレッドで流し、上限の時間で打ち切る。device は本体の中で作る。
+    fn within(body: impl FnOnce() + Send + 'static) {
+        let (sender, receiver) = mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            body();
+            let _ = sender.send(());
+        });
+        match receiver.recv_timeout(LIMIT) {
+            Ok(()) => {
+                let _ = handle.join();
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                if let Err(payload) = handle.join() {
+                    std::panic::resume_unwind(payload);
+                }
+                panic!("the test body ended without reporting");
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                panic!("the test body did not end within {LIMIT:?}")
+            }
+        }
+    }
+
+    fn open(profile: Profile) -> Box<dyn Device> {
+        MetalDeviceProvider::request(DeviceRequest {
+            backend: BackendKind::Metal,
+            profile,
+            ownership: DeviceOwnership::ProductIndependent,
+        })
+        .unwrap_or_else(|e| panic!("request failed: {e:?}"))
+    }
+
+    fn is_unsupported(e: &ContractError, expected_op: &str) -> bool {
+        matches!(
+            e,
+            ContractError::Unsupported { op, backend: BackendKind::Metal } if *op == expected_op
+        )
+    }
+
+    /// 組を作る。作成が `Unsupported` を返す device なら `None`。
+    fn create_or_none(ops: &dyn QuerySetOps, count: u32) -> Option<QuerySetHandle> {
+        match ops.create_query_set(&QuerySetDescriptor::new(QueryType::Timestamp, count)) {
+            Ok(set) => Some(set),
+            Err(e) if is_unsupported(&e, "create_query_set") => None,
+            Err(e) => panic!("create_query_set failed: {e:?}"),
+        }
+    }
+
+    /// 解決先のバッファを作り、0 以外の模様で埋める。
+    fn resolve_destination(device: &dyn Device) -> BufferHandle {
+        let memory = device.memory();
+        let dst = memory
+            .allocate(
+                DST_BYTES,
+                BufferUsage::QUERY_RESOLVE | BufferUsage::DOWNLOAD | BufferUsage::UPLOAD,
+            )
+            .expect("allocate dst");
+        memory
+            .upload(&dst, 0, &[0xAB; DST_BYTES as usize])
+            .expect("upload dst");
+        dst
+    }
+
+    /// 解決先のバイト列を little-endian の `u64` の列に解く。
+    fn ticks(bytes: &[u8]) -> Vec<u64> {
+        bytes
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .map(|c| u64::from_le_bytes(*c))
+            .collect()
+    }
+
+    /// 添字 0・1 に書き込み、0..4 を解決する投入を出す。
+    fn submit_two_writes_and_resolve(
+        device: &dyn Device,
+        ops: &dyn QuerySetOps,
+        set: &QuerySetHandle,
+        dst: &BufferHandle,
+    ) -> SubmitToken {
+        let queue = device.queue();
+        let mut encoder = queue.create_encoder();
+        ops.write_timestamp(&mut encoder, set, 0).expect("write 0");
+        ops.write_timestamp(&mut encoder, set, 1).expect("write 1");
+        ops.resolve_query_set(&mut encoder, set, 0, 4, dst, 0)
+            .expect("resolve");
+        queue.submit(encoder, &[]).expect("submit")
+    }
+
+    #[test]
+    #[ignore = "requires a Metal device"]
+    fn query_sets_is_some_for_both_profiles() {
+        within(|| {
+            assert!(open(Profile::ComputeOnly).query_sets().is_some());
+            #[cfg(feature = "graphics")]
+            assert!(open(Profile::Graphics).query_sets().is_some());
+        });
+    }
+
+    #[test]
+    #[ignore = "requires a Metal device"]
+    fn timestamp_period_is_positive_finite_and_stable() {
+        within(|| {
+            let device = open(Profile::ComputeOnly);
+            let ops = device.query_sets().expect("query_sets");
+            match (ops.timestamp_period(), ops.timestamp_period()) {
+                (Ok(a), Ok(b)) => {
+                    assert!(a.is_finite() && a > 0.0, "{a}");
+                    assert_eq!(a, b);
+                }
+                (Err(a), Err(b)) => {
+                    assert!(is_unsupported(&a, "timestamp_period"), "{a:?}");
+                    assert!(is_unsupported(&b, "timestamp_period"), "{b:?}");
+                }
+                other => panic!("period answers differ: {other:?}"),
+            }
+        });
+    }
+
+    #[test]
+    #[ignore = "requires a Metal device"]
+    fn create_reports_type_and_count_and_rejects_others() {
+        within(|| {
+            let device = open(Profile::ComputeOnly);
+            let ops = device.query_sets().expect("query_sets");
+            for count in [0, 4097] {
+                let r = ops.create_query_set(&QuerySetDescriptor::new(QueryType::Timestamp, count));
+                assert!(matches!(r, Err(ContractError::InvalidArgument(_))), "{r:?}");
+            }
+            for ty in [QueryType::Occlusion, QueryType::PipelineStatistics] {
+                let r = ops.create_query_set(&QuerySetDescriptor::new(ty, 4));
+                assert!(
+                    matches!(&r, Err(e) if is_unsupported(e, "create_query_set")),
+                    "{r:?}"
+                );
+            }
+            let Some(set) = create_or_none(ops, 4) else {
+                return;
+            };
+            assert_eq!(set.ty(), QueryType::Timestamp);
+            assert_eq!(set.count(), 4);
+            ops.destroy(set);
+        });
+    }
+
+    #[test]
+    #[ignore = "requires a Metal device"]
+    fn two_timestamps_resolve_to_nonzero_ascending_ticks() {
+        within(|| {
+            let device = open(Profile::ComputeOnly);
+            let ops = device.query_sets().expect("query_sets");
+            let Some(set) = create_or_none(ops, 4) else {
+                return;
+            };
+            let dst = resolve_destination(device.as_ref());
+            let token = submit_two_writes_and_resolve(device.as_ref(), ops, &set, &dst);
+            device
+                .queue()
+                .wait_blocking(token, None)
+                .expect("wait_blocking");
+            let bytes = device
+                .memory()
+                .download_blocking(&dst, 0, 32)
+                .expect("download");
+            let t = ticks(&bytes);
+            assert!(t[0] != 0 && t[1] != 0, "{t:?}");
+            assert!(t[1] >= t[0], "{t:?}");
+        });
+    }
+
+    #[test]
+    #[ignore = "requires a Metal device"]
+    fn unconfirmed_resolve_destination_is_rejected_until_confirmed() {
+        within(|| {
+            let device = open(Profile::ComputeOnly);
+            let ops = device.query_sets().expect("query_sets");
+            let Some(set) = create_or_none(ops, 4) else {
+                return;
+            };
+            let memory = device.memory();
+            let queue = device.queue();
+            let dst = resolve_destination(device.as_ref());
+            let other = memory
+                .allocate(DST_BYTES, BufferUsage::UPLOAD | BufferUsage::DOWNLOAD)
+                .expect("allocate other");
+            let token = submit_two_writes_and_resolve(device.as_ref(), ops, &set, &dst);
+
+            let reuse = || {
+                let mut encoder = queue.create_encoder();
+                memory.copy_buffer_to_buffer(&mut encoder, &dst, 0, &other, 0, 16)?;
+                queue.submit(encoder, &[])
+            };
+            let r = reuse();
+            assert!(matches!(r, Err(ContractError::InvalidArgument(_))), "{r:?}");
+            let r = memory.upload(&dst, 0, &[1; 8]);
+            assert!(matches!(r, Err(ContractError::InvalidArgument(_))), "{r:?}");
+            let r = memory.download_blocking(&dst, 0, 8);
+            assert!(matches!(r, Err(ContractError::InvalidArgument(_))), "{r:?}");
+
+            queue.wait_blocking(token, None).expect("wait_blocking");
+            let second = reuse().expect("reuse after confirmation");
+            queue.wait_blocking(second, None).expect("wait second");
+            let t = ticks(&memory.download_blocking(&dst, 0, 16).expect("download"));
+            assert!(t[0] != 0 && t[1] != 0, "{t:?}");
+            memory.upload(&dst, 0, &[2; 8]).expect("upload");
+        });
+    }
+
+    #[cfg(feature = "fault-injection")]
+    #[test]
+    #[ignore = "requires a Metal device"]
+    fn lost_device_rejects_create_and_write() {
+        use fandhe_silicon_core::error::DeviceLostReason;
+        within(|| {
+            let device = open(Profile::ComputeOnly);
+            let ops = device.query_sets().expect("query_sets");
+            let set = create_or_none(ops, 4);
+            let mut encoder = device.queue().create_encoder();
+            device
+                .fault_hooks()
+                .expect("fault_hooks")
+                .simulate_device_lost(DeviceLostReason::Unknown)
+                .expect("simulate loss");
+            let generation = device.generation();
+            let r = ops.create_query_set(&QuerySetDescriptor::new(QueryType::Timestamp, 4));
+            assert!(
+                matches!(r, Err(ContractError::DeviceLost { generation: g }) if g == generation),
+                "{r:?}"
+            );
+            if let Some(set) = set {
+                let r = ops.write_timestamp(&mut encoder, &set, 0);
+                assert!(
+                    matches!(r, Err(ContractError::DeviceLost { generation: g }) if g == generation),
+                    "{r:?}"
+                );
+            }
+        });
+    }
+
+    #[cfg(feature = "fault-injection")]
+    #[test]
+    #[ignore = "requires a Metal device"]
+    fn destroying_a_set_used_by_a_pending_submission_still_completes() {
+        use fandhe_silicon_core::error::CompletionState;
+        within(|| {
+            let device = open(Profile::ComputeOnly);
+            let ops = device.query_sets().expect("query_sets");
+            let Some(set) = create_or_none(ops, 2) else {
+                return;
+            };
+            let hooks = device.fault_hooks().expect("fault_hooks");
+            let queue = device.queue();
+            hooks.arm_gate().expect("arm_gate");
+            let mut encoder = queue.create_encoder();
+            ops.write_timestamp(&mut encoder, &set, 0).expect("write");
+            let token = queue.submit(encoder, &[]).expect("submit");
+            assert_eq!(queue.poll(token), CompletionState::Pending);
+            ops.destroy(set);
+            hooks.open_gate().expect("open_gate");
+            queue.wait_blocking(token, None).expect("wait_blocking");
+            assert!(create_or_none(ops, 2).is_some());
+        });
+    }
+
+    #[test]
+    #[ignore = "requires a Metal device"]
+    fn resolved_ticks_and_gpu_timing_have_consistent_structure() {
+        within(|| {
+            let device = open(Profile::ComputeOnly);
+            let ops = device.query_sets().expect("query_sets");
+            let Some(set) = create_or_none(ops, 4) else {
+                return;
+            };
+            let dst = resolve_destination(device.as_ref());
+            let token = submit_two_writes_and_resolve(device.as_ref(), ops, &set, &dst);
+            let queue = device.queue();
+            queue.wait_blocking(token, None).expect("wait_blocking");
+            let bytes = device
+                .memory()
+                .download_blocking(&dst, 0, 16)
+                .expect("download");
+            let t = ticks(&bytes);
+            assert!(t[0] != 0 && t[1] != 0 && t[1] >= t[0], "{t:?}");
+            let GpuTiming::Available {
+                start_seconds,
+                end_seconds,
+            } = queue.gpu_timing(token)
+            else {
+                panic!("gpu_timing is not available after wait_blocking");
+            };
+            let timing = end_seconds - start_seconds;
+            assert!(timing.is_finite() && timing > 0.0, "{timing}");
+            println!("gpu_timing seconds: {timing}");
+            if let Ok(period) = ops.timestamp_period() {
+                let seconds = (t[1] - t[0]) as f64 * period * 1e-9;
+                println!("resolved ticks seconds: {seconds}");
+            }
+        });
+    }
+}
