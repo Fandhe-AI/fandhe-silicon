@@ -1885,6 +1885,31 @@ impl __BackendSharedEncoderCloser for OpenEncoders {
     }
 }
 
+/// 破棄された描画の記録先の識別子の溜め。`RenderEncoder` の破棄の hook が積み、device が次の作成の前に表から外す。
+///
+/// Objective-C の型を持たないので、hook に要る `Send`・`Sync` を満たす。
+#[cfg(feature = "graphics")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[derive(Default)]
+struct DroppedRenderIds(Mutex<Vec<u64>>);
+
+#[cfg(feature = "graphics")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+impl DroppedRenderIds {
+    /// 溜めた識別子を全部取り出す。錠が汚れていても中身を使う。
+    fn take(&self) -> Vec<u64> {
+        std::mem::take(&mut *self.0.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+}
+
+#[cfg(feature = "graphics")]
+impl __BackendSharedEncoderCloser for DroppedRenderIds {
+    /// 投入されずに破棄された記録先の識別子を溜める。
+    fn close(&self, id: u64) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).push(id);
+    }
+}
+
 /// 使わない panic の中身を捨てる。中身の `Drop` が panic しても、そこから巻き戻らない。
 ///
 /// 破棄で出た panic の中身も `forget` で捨てる（その破棄から呼び出し元へ巻き戻らないため。漏れるのは panic の中身だけで、
@@ -3553,6 +3578,29 @@ mod offscreen_target_tests {
         assert_eq!(check_color_target("op", &facts(1, 2, 2, None)), Ok(()));
         let m = message(check_color_target("op", &facts(1, 2, 2, Some(depth_cfg()))));
         assert!(m.contains("op"));
+    }
+
+    #[test]
+    fn dropped_render_ids_are_queued_by_the_hook_and_taken_once() {
+        use fandhe_silicon_core::graphics::RenderEncoder;
+        use std::sync::Arc;
+        let ids = Arc::new(DroppedRenderIds::default());
+        let closer: Arc<dyn __BackendSharedEncoderCloser> = ids.clone();
+        for id in 1..=(MAX_OPEN_RENDER_RECORDINGS as u64 * 2) {
+            drop(RenderEncoder::__backend_new_shared(
+                1,
+                id,
+                1,
+                closer.clone(),
+            ));
+        }
+        let mut disarmed = RenderEncoder::__backend_new_shared(1, 99, 1, closer);
+        disarmed.__backend_disarm_closer();
+        drop(disarmed);
+        let taken = ids.take();
+        assert_eq!(taken.len(), MAX_OPEN_RENDER_RECORDINGS * 2);
+        assert!(!taken.contains(&99));
+        assert!(ids.take().is_empty());
     }
 
     #[test]
@@ -5641,6 +5689,9 @@ mod imp {
         /// 作った描画の記録先の表。投入せずに捨てた記録先も、device の破棄まで残る。錠は Metal の呼び出しの間は握らない。
         #[cfg(feature = "graphics")]
         render_encoders: Mutex<TargetTable<RenderRecording>>,
+        /// 破棄された描画の記録先の識別子の溜め。`new_render_recording` が表から外して encoder を閉じる。
+        #[cfg(feature = "graphics")]
+        dropped_renders: Arc<DroppedRenderIds>,
         /// `create_texture` が作ったテクスチャの表。テクスチャを作る間は錠を握らない。
         #[cfg(feature = "graphics")]
         textures: Mutex<TargetTable<Retained<ProtocolObject<dyn MTLTexture>>>>,
@@ -6386,6 +6437,8 @@ mod imp {
                 targets: Mutex::new(TargetTable::new()),
                 #[cfg(feature = "graphics")]
                 render_encoders: Mutex::new(TargetTable::new()),
+                #[cfg(feature = "graphics")]
+                dropped_renders: Arc::new(DroppedRenderIds::default()),
                 #[cfg(feature = "graphics")]
                 textures: Mutex::new(TargetTable::new()),
                 #[cfg(test)]
@@ -8213,6 +8266,16 @@ mod imp {
             RenderEncoder::__backend_new_rejected(self.current_generation(), 0, self.id, error)
         }
 
+        /// 破棄または投入の失敗で手放された記録先を、encoder を閉じてから表から外し、枠を戻す。
+        fn reclaim_dropped_renders(&self) {
+            for id in self.dropped_renders.take() {
+                let removed = self.lock_render_encoders().remove(id);
+                if let Some(recording) = removed {
+                    recording.encoder.endEncoding();
+                }
+            }
+        }
+
         /// 色の描画先 1 つを引いて照らし、記録先を作る。`create_render_encoder` の本体（TASK-843 のポインタ）。
         ///
         /// 順は、ロスト・駆動・ロスト、device の識別子と表の照らし、深度の設定を持たないことの照らし、
@@ -8267,6 +8330,8 @@ mod imp {
             generation: u64,
             color: Retained<ProtocolObject<dyn MTLTexture>>,
         ) -> Result<RenderEncoder, ContractError> {
+            // 手放された記録先の枠を先に戻す。
+            self.reclaim_dropped_renders();
             // 枠を使い切る前に拒み、commandBuffer() が待ち続けないようにする。
             let open = self.lock_render_encoders().map.len();
             check_render_recording_capacity(op, open)?;
@@ -8305,7 +8370,13 @@ mod imp {
             };
             let inserted = self.lock_render_encoders().try_insert(recording);
             match inserted {
-                Ok(id) => Ok(RenderEncoder::__backend_new(generation, id, self.id)),
+                Ok(id) => {
+                    let closer: Arc<dyn __BackendSharedEncoderCloser> =
+                        self.dropped_renders.clone();
+                    Ok(RenderEncoder::__backend_new_shared(
+                        generation, id, self.id, closer,
+                    ))
+                }
                 Err(rejected) => {
                     rejected.encoder.endEncoding();
                     Err(ContractError::BackendFailure {
