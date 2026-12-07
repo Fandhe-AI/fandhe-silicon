@@ -11,7 +11,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 | 項目 | 事実 | 確かめ方 |
 | ---- | ---- | -------- |
-| 形式の鍵の表 | `crates/contract/src/backend_metal.rs` の `METAL_TEXTURE_FORMAT_TABLE`（15 行）。機能の表 `METAL_FEATURE_TABLE` とは別の静的な表 | `grep -n 'METAL_TEXTURE_FORMAT_TABLE' crates/contract/src/backend_metal.rs` |
+| 形式の鍵の表 | `crates/contract/src/backend_metal.rs` の `METAL_TEXTURE_FORMAT_TABLE`（28 行）。機能の表 `METAL_FEATURE_TABLE` とは別の静的な表 | `grep -n 'METAL_TEXTURE_FORMAT_TABLE' crates/contract/src/backend_metal.rs` |
 | 引き分け | 同じファイルの `metal_capability_of`。鍵は `FeatureId` の完全一致で引く | `grep -n 'fn metal_capability_of' crates/contract/src/backend_metal.rs` |
 | 規則の当て方 | 同じファイルの `metal_evaluate`（`MetalRule::AppleFamily`） | `grep -n 'fn metal_evaluate' crates/contract/src/backend_metal.rs` |
 | device に触らない試験 | `backend_metal.rs` の `texture_format_key_tests` module の 3 本（どの OS でも流れる） | 下の「確かめ方」 |
@@ -56,9 +56,9 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 | 試験 | 照らす値 |
 | ---- | -------- |
-| `texture_format_key_tests::fifteen_rows_carry_the_eight_bit_format_keys_and_the_family_rule` | 表の行の鍵の並びが上の 15 個と等しく、全行が上の規則で、15 鍵が `TEXTURE_FORMAT_QUERY_KEYS` にあり、機能の表・表示先の表に行が無い |
-| `texture_format_key_tests::format_keys_follow_the_family_rule_through_metal_capability_of` | 15 鍵 × 世代 2・9・1・family なし・捕捉の失敗で、上の表の値 |
-| `texture_format_key_tests::other_format_keys_have_no_row` | `TEXTURE_FORMAT_QUERY_KEYS` の 15 鍵以外が、捕捉の失敗・family なし・世代 1・9 で `UNLISTED_FEATURE_QUERY` |
+| `texture_format_key_tests::rows_carry_the_registered_format_keys_and_the_family_rule` | 表の行の鍵の並びが上の 15 個に 13 個（下の「32 ビット系・詰め形式 13 形式の鍵の表（TASK-1317 の 1/4）」の並び）を続けた 28 個と等しく、全行が上の規則で、28 鍵が `TEXTURE_FORMAT_QUERY_KEYS` にあり、機能の表・表示先の表に行が無い |
+| `texture_format_key_tests::format_keys_follow_the_family_rule_through_metal_capability_of` | 28 鍵 × 世代 2・9・1・family なし・捕捉の失敗で、上の表の値 |
+| `texture_format_key_tests::other_format_keys_have_no_row` | `TEXTURE_FORMAT_QUERY_KEYS` の 28 鍵以外が、捕捉の失敗・family なし・世代 1・9 で `UNLISTED_FEATURE_QUERY` |
 
 ### 確かめ方
 
@@ -119,6 +119,38 @@ cargo clippy -p fandhe-silicon-contract --target aarch64-apple-darwin --all-targ
 ```
 
 Linux では 1 本目は `running 0 tests` と `test result: ok. 0 passed; 0 failed; 0 ignored` になる。
+
+## 32 ビット系・詰め形式 13 形式の鍵の表（TASK-1317 の 1/4）
+
+`METAL_TEXTURE_FORMAT_TABLE` の末尾に 13 行を足している。13 行はどれも `MetalRule::AppleFamily { min: 2, below: NotMet::NotSupported, without_apple: NotMet::NotSupported }` で、`source` は `Metal Feature Set Tables; MTLDevice.supportsFamily`。値は上の 8 ビット系の節の捕捉の値ごとの表と同じ（Apple2 以上は `S2`・`RuntimeApi`、届かない GPU と family の無い GPU は `Unsupported`・`NotSupported`・`RuntimeApi`、捕捉の失敗は `S0`）。
+
+行の並びは `TEXTURE_FORMAT_QUERY_KEYS` の中の相対の順。
+
+| 鍵の定数（`fandhe_silicon_core::texture_format_key`） |
+| --- |
+| `TEXFORMAT_R32_UINT` |
+| `TEXFORMAT_R32_SINT` |
+| `TEXFORMAT_R32_FLOAT` |
+| `TEXFORMAT_RGB9E5_UFLOAT` |
+| `TEXFORMAT_RGB10A2_UINT` |
+| `TEXFORMAT_RGB10A2_UNORM` |
+| `TEXFORMAT_RG11B10_UFLOAT` |
+| `TEXFORMAT_RG32_UINT` |
+| `TEXFORMAT_RG32_SINT` |
+| `TEXFORMAT_RG32_FLOAT` |
+| `TEXFORMAT_RGBA32_UINT` |
+| `TEXFORMAT_RGBA32_SINT` |
+| `TEXFORMAT_RGBA32_FLOAT` |
+
+`texture_format_key_tests` の 3 本が 28 鍵を照らす。
+
+| 試験 | 前 → 後 |
+| --- | --- |
+| `rows_carry_the_registered_format_keys_and_the_family_rule` | 行の鍵の並び 15 → 28、鍵ごとの照らしの対象 15 → 28 |
+| `format_keys_follow_the_family_rule_through_metal_capability_of` | 回す鍵 15 → 28 |
+| `other_format_keys_have_no_row` | 除く鍵 15 → 28 |
+
+確かめ方: `cargo test -p fandhe-silicon-contract --features backend-metal --lib backend_metal::texture_format_key_tests`（`backend-metal,graphics` と `--all-features` の組でも同じ）。期待は `test result: ok. 3 passed; 0 failed; 0 ignored`。
 
 ## 完了の条件の確かめ（4/4）
 
