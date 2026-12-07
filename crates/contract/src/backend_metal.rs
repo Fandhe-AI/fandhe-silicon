@@ -131,9 +131,13 @@ use fandhe_silicon_core::texture::{
 use fandhe_silicon_core::texture_format::TextureFormat;
 use fandhe_silicon_core::texture_format_key::{
     TEXFORMAT_BGRA8_UNORM, TEXFORMAT_BGRA8_UNORM_SRGB, TEXFORMAT_R8_SINT, TEXFORMAT_R8_SNORM,
-    TEXFORMAT_R8_UINT, TEXFORMAT_R8_UNORM, TEXFORMAT_RG8_SINT, TEXFORMAT_RG8_SNORM,
-    TEXFORMAT_RG8_UINT, TEXFORMAT_RG8_UNORM, TEXFORMAT_RGBA8_SINT, TEXFORMAT_RGBA8_SNORM,
-    TEXFORMAT_RGBA8_UINT, TEXFORMAT_RGBA8_UNORM, TEXFORMAT_RGBA8_UNORM_SRGB,
+    TEXFORMAT_R8_UINT, TEXFORMAT_R8_UNORM, TEXFORMAT_R32_FLOAT, TEXFORMAT_R32_SINT,
+    TEXFORMAT_R32_UINT, TEXFORMAT_RG8_SINT, TEXFORMAT_RG8_SNORM, TEXFORMAT_RG8_UINT,
+    TEXFORMAT_RG8_UNORM, TEXFORMAT_RG11B10_UFLOAT, TEXFORMAT_RG32_FLOAT, TEXFORMAT_RG32_SINT,
+    TEXFORMAT_RG32_UINT, TEXFORMAT_RGB9E5_UFLOAT, TEXFORMAT_RGB10A2_UINT, TEXFORMAT_RGB10A2_UNORM,
+    TEXFORMAT_RGBA8_SINT, TEXFORMAT_RGBA8_SNORM, TEXFORMAT_RGBA8_UINT, TEXFORMAT_RGBA8_UNORM,
+    TEXFORMAT_RGBA8_UNORM_SRGB, TEXFORMAT_RGBA32_FLOAT, TEXFORMAT_RGBA32_SINT,
+    TEXFORMAT_RGBA32_UINT,
 };
 
 /// 部分範囲 `[offset, offset + len)` を確保長 `allocation_len` に照らし、ホストの `usize` の組にして返す。
@@ -4929,7 +4933,7 @@ const CREATE_TEXTURE_UNCAPTURED_QUERY: CapabilityQuery = CapabilityQuery {
 /// 形式の鍵（`texformat:`）の表。`METAL_FEATURE_TABLE` に行の無い鍵のときに引く。
 /// ここにも行の無い形式の鍵は `UNLISTED_FEATURE_QUERY` になる。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-static METAL_TEXTURE_FORMAT_TABLE: [FeatureRow<MetalRule>; 15] = [
+static METAL_TEXTURE_FORMAT_TABLE: [FeatureRow<MetalRule>; 28] = [
     FeatureRow {
         feature: TEXFORMAT_R8_UNORM,
         rule: MetalRule::AppleFamily {
@@ -5058,6 +5062,123 @@ static METAL_TEXTURE_FORMAT_TABLE: [FeatureRow<MetalRule>; 15] = [
     },
     FeatureRow {
         feature: TEXFORMAT_BGRA8_UNORM_SRGB,
+        rule: MetalRule::AppleFamily {
+            min: 2,
+            below: NotMet::NotSupported,
+            without_apple: NotMet::NotSupported,
+        },
+        source: "Metal Feature Set Tables; MTLDevice.supportsFamily",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_R32_UINT,
+        rule: MetalRule::AppleFamily {
+            min: 2,
+            below: NotMet::NotSupported,
+            without_apple: NotMet::NotSupported,
+        },
+        source: "Metal Feature Set Tables; MTLDevice.supportsFamily",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_R32_SINT,
+        rule: MetalRule::AppleFamily {
+            min: 2,
+            below: NotMet::NotSupported,
+            without_apple: NotMet::NotSupported,
+        },
+        source: "Metal Feature Set Tables; MTLDevice.supportsFamily",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_R32_FLOAT,
+        rule: MetalRule::AppleFamily {
+            min: 2,
+            below: NotMet::NotSupported,
+            without_apple: NotMet::NotSupported,
+        },
+        source: "Metal Feature Set Tables; MTLDevice.supportsFamily",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_RGB9E5_UFLOAT,
+        rule: MetalRule::AppleFamily {
+            min: 2,
+            below: NotMet::NotSupported,
+            without_apple: NotMet::NotSupported,
+        },
+        source: "Metal Feature Set Tables; MTLDevice.supportsFamily",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_RGB10A2_UINT,
+        rule: MetalRule::AppleFamily {
+            min: 2,
+            below: NotMet::NotSupported,
+            without_apple: NotMet::NotSupported,
+        },
+        source: "Metal Feature Set Tables; MTLDevice.supportsFamily",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_RGB10A2_UNORM,
+        rule: MetalRule::AppleFamily {
+            min: 2,
+            below: NotMet::NotSupported,
+            without_apple: NotMet::NotSupported,
+        },
+        source: "Metal Feature Set Tables; MTLDevice.supportsFamily",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_RG11B10_UFLOAT,
+        rule: MetalRule::AppleFamily {
+            min: 2,
+            below: NotMet::NotSupported,
+            without_apple: NotMet::NotSupported,
+        },
+        source: "Metal Feature Set Tables; MTLDevice.supportsFamily",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_RG32_UINT,
+        rule: MetalRule::AppleFamily {
+            min: 2,
+            below: NotMet::NotSupported,
+            without_apple: NotMet::NotSupported,
+        },
+        source: "Metal Feature Set Tables; MTLDevice.supportsFamily",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_RG32_SINT,
+        rule: MetalRule::AppleFamily {
+            min: 2,
+            below: NotMet::NotSupported,
+            without_apple: NotMet::NotSupported,
+        },
+        source: "Metal Feature Set Tables; MTLDevice.supportsFamily",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_RG32_FLOAT,
+        rule: MetalRule::AppleFamily {
+            min: 2,
+            below: NotMet::NotSupported,
+            without_apple: NotMet::NotSupported,
+        },
+        source: "Metal Feature Set Tables; MTLDevice.supportsFamily",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_RGBA32_UINT,
+        rule: MetalRule::AppleFamily {
+            min: 2,
+            below: NotMet::NotSupported,
+            without_apple: NotMet::NotSupported,
+        },
+        source: "Metal Feature Set Tables; MTLDevice.supportsFamily",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_RGBA32_SINT,
+        rule: MetalRule::AppleFamily {
+            min: 2,
+            below: NotMet::NotSupported,
+            without_apple: NotMet::NotSupported,
+        },
+        source: "Metal Feature Set Tables; MTLDevice.supportsFamily",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_RGBA32_FLOAT,
         rule: MetalRule::AppleFamily {
             min: 2,
             below: NotMet::NotSupported,
@@ -5526,13 +5647,37 @@ mod texture_format_key_tests {
         ]
     }
 
+    fn thirty_two_bit_and_packed_keys() -> [FeatureId; 13] {
+        [
+            TEXFORMAT_R32_UINT,
+            TEXFORMAT_R32_SINT,
+            TEXFORMAT_R32_FLOAT,
+            TEXFORMAT_RGB9E5_UFLOAT,
+            TEXFORMAT_RGB10A2_UINT,
+            TEXFORMAT_RGB10A2_UNORM,
+            TEXFORMAT_RG11B10_UFLOAT,
+            TEXFORMAT_RG32_UINT,
+            TEXFORMAT_RG32_SINT,
+            TEXFORMAT_RG32_FLOAT,
+            TEXFORMAT_RGBA32_UINT,
+            TEXFORMAT_RGBA32_SINT,
+            TEXFORMAT_RGBA32_FLOAT,
+        ]
+    }
+
+    fn all_format_keys() -> Vec<FeatureId> {
+        let mut keys = eight_bit_keys().to_vec();
+        keys.extend(thirty_two_bit_and_packed_keys());
+        keys
+    }
+
     fn captured(g: Option<u8>) -> Option<MetalCapabilitySnapshot> {
         Some(MetalCapabilitySnapshot { apple_family: g })
     }
 
     #[test]
     fn fifteen_rows_carry_the_eight_bit_format_keys_and_the_family_rule() {
-        let keys = eight_bit_keys();
+        let keys = all_format_keys();
         let row_keys: Vec<FeatureId> = METAL_TEXTURE_FORMAT_TABLE
             .iter()
             .map(|r| r.feature)
@@ -5562,7 +5707,7 @@ mod texture_format_key_tests {
             unsupported_reason: None,
             evidence: None,
         };
-        for k in eight_bit_keys() {
+        for k in all_format_keys() {
             assert_eq!(
                 metal_capability_of(captured(Some(2)).as_ref(), k),
                 metal_runtime_decided(true),
@@ -5589,7 +5734,7 @@ mod texture_format_key_tests {
 
     #[test]
     fn other_format_keys_have_no_row() {
-        let own = eight_bit_keys();
+        let own = all_format_keys();
         for k in TEXTURE_FORMAT_QUERY_KEYS
             .iter()
             .filter(|k| !own.contains(k))
