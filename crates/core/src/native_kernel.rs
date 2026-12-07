@@ -67,7 +67,7 @@ impl NativeKernelOp {
     pub const fn input_count(self) -> usize {
         match self {
             Self::F16Fma => 3,
-            _ => 1,
+            Self::SubgroupSumU32 | Self::SubgroupSumF32 | Self::AtomicAdd => 1,
         }
     }
 
@@ -75,7 +75,7 @@ impl NativeKernelOp {
     const fn elem_bytes(self) -> u64 {
         match self {
             Self::F16Fma => 2,
-            _ => 4,
+            Self::SubgroupSumU32 | Self::SubgroupSumF32 | Self::AtomicAdd => 4,
         }
     }
 }
@@ -139,7 +139,9 @@ impl NativeKernelRequest {
             (NativeKernelOp::AtomicAdd, None) => Err(invalid("atomic add requires m")),
             (_, Some(_)) => Err(invalid("m is only valid for atomic add")),
             (NativeKernelOp::F16Fma, None) => Ok(self.n),
-            (_, None) => Ok(self.n.div_ceil(SUM_BLOCK_ELEMS)),
+            (NativeKernelOp::SubgroupSumU32 | NativeKernelOp::SubgroupSumF32, None) => {
+                Ok(self.n.div_ceil(SUM_BLOCK_ELEMS))
+            }
         }
     }
 
