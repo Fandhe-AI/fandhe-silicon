@@ -40,7 +40,10 @@ pub(super) fn capture(
         .and_then(|index| families.get(index))
         .map_or(0, |properties| properties.timestamp_valid_bits);
     QueryContext {
-        usable: valid_bits != 0 && limits.timestamp_compute_and_graphics == vk::TRUE,
+        usable: valid_bits != 0
+            && limits.timestamp_compute_and_graphics == vk::TRUE
+            && limits.timestamp_period.is_finite()
+            && limits.timestamp_period > 0.0,
         period: f64::from(limits.timestamp_period),
     }
 }
@@ -76,13 +79,13 @@ impl QuerySetTable {
 }
 
 /// 下位の呼び出し。実物は `VulkanQueryCalls`、試験は記録するだけの値。
-pub(super) trait QueryCalls {
+trait QueryCalls {
     fn create_query_pool(&self, count: u32) -> Result<vk::QueryPool, vk::Result>;
     fn destroy_query_pool(&self, pool: vk::QueryPool);
 }
 
 /// 開いている device への下位の呼び出し。
-pub(super) struct VulkanQueryCalls<'a> {
+struct VulkanQueryCalls<'a> {
     device: &'a ash::Device,
 }
 
@@ -196,6 +199,14 @@ fn take_for_destroy(
 
 /// 遅らせていた組のうち、参照する投入が終わったものを手放す。
 pub(super) fn release_finished_pools(
+    device: &ash::Device,
+    table: &mut QuerySetTable,
+    unfinished: impl Fn(u64) -> bool,
+) {
+    release_with(&VulkanQueryCalls { device }, table, unfinished);
+}
+
+fn release_with(
     calls: &impl QueryCalls,
     table: &mut QuerySetTable,
     unfinished: impl Fn(u64) -> bool,
@@ -234,7 +245,7 @@ fn period_with(
 
 impl VulkanDevice {
     /// 開いている device の下位の呼び出しの口。device が無ければ `None`。
-    pub(super) fn query_calls(&self) -> Option<VulkanQueryCalls<'_>> {
+    fn query_calls(&self) -> Option<VulkanQueryCalls<'_>> {
         self.native
             .device
             .as_ref()
@@ -527,14 +538,14 @@ mod tests {
         assert!(table.has_pending());
         assert!(recorder.destroyed.borrow().is_empty());
 
-        release_finished_pools(&recorder, &mut table, |_| true);
+        release_with(&recorder, &mut table, |_| true);
         assert!(recorder.destroyed.borrow().is_empty());
         assert!(table.has_pending());
 
-        release_finished_pools(&recorder, &mut table, |_| false);
+        release_with(&recorder, &mut table, |_| false);
         assert_eq!(recorder.destroyed.borrow().as_slice(), &[1][..]);
         assert!(!table.has_pending());
-        release_finished_pools(&recorder, &mut table, |_| false);
+        release_with(&recorder, &mut table, |_| false);
         assert_eq!(recorder.destroyed.borrow().len(), 1);
     }
 
@@ -600,5 +611,21 @@ mod tests {
         assert!(!capture(&[family(0)], 0, &limits(vk::TRUE)).usable);
         assert!(!capture(&[family(64)], 0, &limits(vk::FALSE)).usable);
         assert!(!capture(&[family(64)], 3, &limits(vk::TRUE)).usable);
+    }
+
+    #[test]
+    fn capture_rejects_non_positive_or_non_finite_period() {
+        let family = [vk::QueueFamilyProperties {
+            timestamp_valid_bits: 64,
+            ..Default::default()
+        }];
+        for period in [0.0_f32, -1.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let limits = vk::PhysicalDeviceLimits {
+                timestamp_period: period,
+                timestamp_compute_and_graphics: vk::TRUE,
+                ..Default::default()
+            };
+            assert!(!capture(&family, 0, &limits).usable, "{period}");
+        }
     }
 }

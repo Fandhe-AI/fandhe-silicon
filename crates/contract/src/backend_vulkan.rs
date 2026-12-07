@@ -3697,9 +3697,9 @@ impl VulkanDevice {
     /// 解放を保留したバッファのうち、最後に使った投入が終わったものを再利用の一覧へ回す。両方の錠を握って呼ぶ。
     fn retire_finished(&self, buffers: &mut Buffers, state: &QueueState) {
         if buffers.queries.has_pending()
-            && let Some(calls) = self.query_calls()
+            && let Some(device) = self.native.device.as_ref()
         {
-            query::release_finished_pools(&calls, &mut buffers.queries, |sequence| {
+            query::release_finished_pools(device, &mut buffers.queries, |sequence| {
                 state.submissions.is_unfinished(sequence)
             });
         }
