@@ -181,7 +181,7 @@ make upper-layer-check
 | ---- | ---- |
 | 置き場 | `measure/crates/upper-dispatch/tests/cuda_dispatch.rs` |
 | 有効になる条件 | 先頭が `#![cfg(feature = "cuda")]`。feature `cuda` が無いビルドでは 0 件 |
-| 試験 | `both_paths_agree_and_match_the_expected_check_on_pass_and_c4_to_c8_inputs`・`both_paths_reject_c1_and_c3_inputs_at_creation_with_the_same_value`・`both_paths_agree_and_reject_zero_and_over_limit_dispatch_dims`（`#[test]` 3 本。どれも `#[ignore = "requires a CUDA device"]` 付き） |
+| 試験 | `both_paths_agree_and_match_the_expected_check_on_pass_and_c4_to_c8_inputs`・`both_paths_reject_c1_and_c3_inputs_at_creation_with_the_same_value`・`both_paths_agree_and_reject_zero_and_over_limit_dispatch_dims`・`unsupported_msl_input_is_rejected_with_the_same_value_on_both_paths`・`bind_group_creation_checks_nothing_and_the_rejection_comes_from_dispatch`（`#[test]` 5 本。どれも `#[ignore = "requires a CUDA device"]` 付き） |
 | device | `CudaDeviceProvider::request`（`Profile::ComputeOnly`・`DeviceOwnership::ProductIndependent`）を試験ごとに取り直す |
 | カーネル | 入力ごとに `CudaKernel::new` を組み、`pipeline_input()` の `CudaC` を両方の経路に渡す（仮引数は 1/5 の節の表） |
 
@@ -246,6 +246,27 @@ make upper-layer-check
 
 最後に (zero の件数, 超過の件数) が (1, 1) であることを断言する。
 
+### 対応しない入力の作成
+
+試験 `unsupported_msl_input_is_rejected_with_the_same_value_on_both_paths`。宣言の照らしを通る入力 `pass_base` に、CUDA の背後実装が受け付けない `PipelineInput::Msl`（入口 `one_f32`）を渡す。
+
+- 2 つの `Outcome` が等しく、dispatch は `None`。
+- 作成の結果は `ContractError::ArtifactRejected` で、`kind` が `unsupported-input`、`reason` が `Msl` を含む。
+- 下-1 の `create_pipeline_checked` を直接呼んだ `Err` と、`ComputePipeline::create_checked` の `Err` が等しい。
+
+投入はしない。
+
+### 束縛の組の作成と dispatch
+
+試験 `bind_group_creation_checks_nothing_and_the_rejection_comes_from_dispatch`。入力 `c7_undeclared_slot`（宣言に無い slot のバッファ）と `c4_offset_past_end`（バッファの大きさを超える offset）を流す。仮引数はどちらも `Buffer{0}`。
+
+- 上の層のパイプラインの作成は `Ok`。
+- `BindGroup::new` は値をそのまま返す（失敗の経路が無い）。
+- 拒否は `dispatch_workgroups` で初めて返り、`InvalidArgument` で文言が `C7:`／`C4:` で始まる。
+- 同じ入力の `run_direct` の dispatch の結果と等しい。
+
+記録先は投入せずに落とし、確保したバッファは `free` する。
+
 ### 確かめ方
 
 ```sh
@@ -256,7 +277,7 @@ make measure-verify
 make upper-layer-check
 ```
 
-1 つ目は `0 passed; 0 failed; 3 ignored`、feature 無しでは `running 0 tests`。2 つ目は 3 本の名前を出す。
+1 つ目は `0 passed; 0 failed; 5 ignored`、feature 無しでは `running 0 tests`。2 つ目は 5 本の名前を出す。
 
 `make upper-layer-check` の `record:` の行の今の値（base a55b6176）: `measure_pkgs=7`・`measure_contract_pkgs=3`・`measure_forbidden=0`。
 

@@ -1,6 +1,7 @@
 //! CUDA の device で、上の層の経路と下-1 の直接の経路の記録の時点の結果を比べる（TASK-2425）。
 //! 正しい宣言の 3 件、C4〜C8 の 6 件、作成の時点で拒否される C1・C3 の 2 件、
-//! dispatch_dims で拒否される 2 件を両方の経路に流す。投入はしない。
+//! dispatch_dims で拒否される 2 件、対応しない入力の作成の拒否、
+//! 束縛の組の作成が検査をしないことを流す。投入はしない。
 //! device に触るので `#[ignore]`。feature `cuda` が無いビルドでは 0 件。
 
 #![cfg(feature = "cuda")]
@@ -12,8 +13,12 @@ use fandhe_silicon_core::device::{
 };
 use fandhe_silicon_core::dispatch_inputs::{DISPATCH_INPUTS, DispatchInput, ExpectedCheck};
 use fandhe_silicon_core::error::ContractError;
+use fandhe_silicon_core::execution::PipelineInput;
+use fandhe_silicon_upper::{
+    BindGroup, BindGroupConst, BindGroupEntry, Buffer, ComputePipeline, UpperDevice,
+};
 use measure_upper_dispatch::cuda::CudaKernel;
-use measure_upper_dispatch::{run_direct, run_via_upper};
+use measure_upper_dispatch::{THREADS_PER_THREADGROUP, run_direct, run_via_upper};
 
 fn device() -> Box<dyn Device> {
     match CudaDeviceProvider::request(DeviceRequest {
@@ -184,4 +189,142 @@ fn both_paths_agree_and_reject_zero_and_over_limit_dispatch_dims() {
         }
     }
     assert_eq!((zero, over), (1, 1));
+}
+/// 名前で入力を引く。
+fn input(name: &str) -> &'static DispatchInput {
+    DISPATCH_INPUTS
+        .iter()
+        .find(|i| i.name == name)
+        .unwrap_or_else(|| panic!("no input named {name}"))
+}
+
+/// CUDA の背後実装が受け付けない `Msl` の入力。
+fn msl() -> PipelineInput<'static> {
+    PipelineInput::Msl {
+        source: "kernel void one_f32() {}",
+        entry_point: "one_f32",
+    }
+}
+
+#[test]
+#[ignore = "requires a CUDA device"]
+fn unsupported_msl_input_is_rejected_with_the_same_value_on_both_paths() {
+    // UPPER-58
+    let d = device();
+    let base = input("pass_base");
+    let direct = run_direct(d.as_ref(), base, msl()).expect("direct");
+    let upper = run_via_upper(d.as_ref(), base, msl()).expect("upper");
+    assert_eq!(direct, upper);
+    assert_eq!(upper.dispatch, None);
+    match &upper.create {
+        Err(ContractError::ArtifactRejected { kind, reason }) => {
+            assert_eq!(*kind, "unsupported-input");
+            assert!(reason.contains("Msl"), "{reason}");
+        }
+        other => panic!("unexpected create result: {other:?}"),
+    }
+    let compute = d.compute().expect("compute");
+    let layout = base.layout();
+    let raw = match compute.create_pipeline_checked(msl(), &layout, base.declared) {
+        Ok(_) => panic!("direct create must fail"),
+        Err(e) => e,
+    };
+    let via = match ComputePipeline::create_checked(
+        compute,
+        msl(),
+        &layout,
+        base.declared,
+        THREADS_PER_THREADGROUP,
+        Vec::new(),
+    ) {
+        Ok(_) => panic!("upper create must fail"),
+        Err(e) => e,
+    };
+    assert_eq!(raw, via);
+}
+
+#[test]
+#[ignore = "requires a CUDA device"]
+fn bind_group_creation_checks_nothing_and_the_rejection_comes_from_dispatch() {
+    // UPPER-57
+    let d = device();
+    for name in ["c7_undeclared_slot", "c4_offset_past_end"] {
+        let input = input(name);
+        assert_eq!(input.layout_slots, [0], "{name}");
+        match input.expected {
+            ExpectedCheck::C7 => assert!(
+                input
+                    .buffers
+                    .iter()
+                    .any(|b| !input.declared.iter().any(|o| o.slot == b.slot)),
+                "{name}"
+            ),
+            ExpectedCheck::C4 => assert!(
+                input.buffers.iter().any(|b| b.offset > b.byte_len),
+                "{name}"
+            ),
+            e => panic!("{name}: unexpected {e:?}"),
+        }
+        let compute = d.compute().expect(name);
+        let dims = input
+            .dispatch_dims(d.limits().max_dispatch_dims)
+            .expect(name);
+        let layout = input.layout();
+        let k = kernel(input);
+        let pipeline = match ComputePipeline::create_checked(
+            compute,
+            k.pipeline_input(),
+            &layout,
+            input.declared,
+            THREADS_PER_THREADGROUP,
+            Vec::new(),
+        ) {
+            Ok(p) => p,
+            Err(e) => panic!("{name}: create failed: {e:?}"),
+        };
+        let handles = input.allocate_buffers(d.memory()).expect(name);
+        let buffers: Vec<Buffer> = handles.into_iter().map(Buffer::from_handle).collect();
+        let result = {
+            let entries: Vec<BindGroupEntry<'_>> = input
+                .buffers
+                .iter()
+                .zip(&buffers)
+                .map(|(spec, buffer)| BindGroupEntry {
+                    slot: spec.slot,
+                    buffer,
+                    offset: spec.offset,
+                })
+                .collect();
+            let consts: Vec<BindGroupConst<'_>> = input
+                .constants
+                .iter()
+                .map(|c| BindGroupConst {
+                    slot: c.slot,
+                    bytes: c.bytes,
+                })
+                .collect();
+            let group = BindGroup::new(&entries, &consts);
+            let mut pass = UpperDevice::new(d.as_ref())
+                .queue()
+                .create_command_encoder()
+                .begin_compute_pass()
+                .set_pipeline(&pipeline)
+                .set_bind_group(&group);
+            let r = pass.dispatch_workgroups(dims);
+            drop(pass.end());
+            r
+        };
+        for b in buffers {
+            d.memory().free(b.into_handle());
+        }
+        let prefix = input.expected.prefix().expect(name);
+        match &result {
+            Err(ContractError::InvalidArgument(m)) => {
+                assert!(m.starts_with(prefix), "{name}: {m}")
+            }
+            other => panic!("{name}: {other:?}"),
+        }
+        let direct = run_direct(d.as_ref(), input, k.pipeline_input()).expect(name);
+        assert_eq!(direct.dispatch, Some(result), "{name}");
+    }
 }
