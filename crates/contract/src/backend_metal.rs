@@ -3487,8 +3487,11 @@ struct TexturePlan {
 
 /// 形式ごとに、受ける用途・4 サンプルのマルチサンプルを受けるか・1 テクセルのバイト数を返す。
 ///
-/// 値は wgpu 30.0.1 の `TextureFormat::guaranteed_format_features` を機能なしで引いた用途と
-/// `MULTISAMPLE_X4` の有無を持つ。`None` の形式はこの背後実装が作らない。
+/// 基本の形式の値は wgpu 30.0.1 の `TextureFormat::guaranteed_format_features` を機能なしで引いた用途と
+/// `MULTISAMPLE_X4` の有無を持つ。
+/// 16 ビット正規化の 6 形式（`R16Unorm` 等。`required_feature()` を持つ）は機能が前提で、
+/// 機能を有効にした場合の用途（基本 + `STORAGE_BINDING`・描画先にはしない）と `MULTISAMPLE_X4` の有無を持つ。
+/// `None` の形式はこの背後実装が作らない。
 #[cfg(feature = "graphics")]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn texture_format_floor(format: TextureFormat) -> Option<(TextureUsage, bool, u64)> {
