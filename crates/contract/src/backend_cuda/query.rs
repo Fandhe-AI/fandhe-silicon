@@ -169,6 +169,7 @@ impl QuerySetOps for CudaDevice {
 
     /// ロストの後は `DeviceLost`、そうでなければ 1.0。
     fn timestamp_period(&self) -> Result<f64, ContractError> {
+        let _deliver = self.lost_delivery();
         timestamp_period_with(|| self.check_not_lost())
     }
 }
