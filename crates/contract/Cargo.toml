@@ -332,6 +332,10 @@ name = "backend_vulkan_device"
 required-features = ["backend-vulkan"]
 
 [[test]]
+name = "backend_vulkan_shader_arith"
+required-features = ["backend-vulkan", "vulkan-shader-arith"]
+
+[[test]]
 name = "backend_vulkan_offscreen_target"
 required-features = ["backend-vulkan", "graphics"]
 

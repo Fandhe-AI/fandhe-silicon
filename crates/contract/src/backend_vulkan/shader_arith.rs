@@ -523,4 +523,89 @@ mod tests {
             assert_eq!(links.last(), Some(&Link::Other));
         }
     }
+
+    fn open_compute() -> super::super::VulkanDevice {
+        use fandhe_silicon_core::capability::BackendKind;
+        use fandhe_silicon_core::device::{DeviceOwnership, DeviceRequest, Profile};
+        let req = DeviceRequest {
+            backend: BackendKind::Vulkan,
+            profile: Profile::ComputeOnly,
+            ownership: DeviceOwnership::ProductIndependent,
+        };
+        super::super::open_device(&req).expect("open_device")
+    }
+
+    fn report(e: ShaderArithFeatures) {
+        eprintln!(
+            "shader_float16={} storage_buffer_16bit_access={} shader_buffer_float32_atomic_add={}",
+            e.shader_float16, e.storage_buffer_16bit_access, e.shader_buffer_float32_atomic_add
+        );
+    }
+
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    // 開いた device の組は、同じ物理 device から選び直した組と一致し、版の門と有効にしない項目を守る。
+    fn opened_device_matches_selection_from_the_same_physical_device() {
+        let device = open_compute();
+        let held = device.shader_arith.enabled;
+        let version = device.capabilities.expect("capture").api_version;
+        let again = select_for(
+            &device.native.instance,
+            device.physical,
+            device.app_api_version,
+            version,
+        )
+        .expect("select_for");
+        assert_eq!(again.enabled, held);
+        let at_least = |major: u32, minor: u32| {
+            (
+                vk::api_version_major(version),
+                vk::api_version_minor(version),
+            ) >= (major, minor)
+        };
+        if !at_least(1, 2) {
+            assert!(!held.shader_float16 && !held.storage_buffer_16bit_access);
+        }
+        if !at_least(1, 1) {
+            assert!(!held.shader_buffer_float32_atomic_add);
+        }
+        let chain = CreateChain::new(held);
+        if let Some(s) = &chain.storage_16bit {
+            assert_eq!(s.uniform_and_storage_buffer16_bit_access, vk::FALSE);
+            assert_eq!(s.storage_push_constant16, vk::FALSE);
+            assert_eq!(s.storage_input_output16, vk::FALSE);
+        }
+        if let Some(s) = &chain.float16 {
+            assert_eq!(s.shader_int8, vk::FALSE);
+        }
+        if let Some(s) = &chain.atomic_float {
+            assert_eq!(s.shader_buffer_float32_atomics, vk::FALSE);
+            assert_eq!(s.shader_shared_float32_atomics, vk::FALSE);
+            assert_eq!(s.shader_shared_float32_atomic_add, vk::FALSE);
+            assert_eq!(s.shader_image_float32_atomics, vk::FALSE);
+            assert_eq!(s.shader_image_float32_atomic_add, vk::FALSE);
+            assert_eq!(s.sparse_image_float32_atomics, vk::FALSE);
+            assert_eq!(s.sparse_image_float32_atomic_add, vk::FALSE);
+            assert_eq!(s.shader_buffer_float64_atomics, vk::FALSE);
+            assert_eq!(s.shader_buffer_float64_atomic_add, vk::FALSE);
+            assert_eq!(s.shader_shared_float64_atomics, vk::FALSE);
+            assert_eq!(s.shader_shared_float64_atomic_add, vk::FALSE);
+        }
+        report(held);
+    }
+
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    // 続けて 2 回作っても同じ組になり、世代は増える。
+    fn reopening_keeps_the_same_shader_arith_set() {
+        use fandhe_silicon_core::device::Device;
+        let first = open_compute();
+        let set = first.shader_arith.enabled;
+        let generation = first.generation();
+        drop(first);
+        let second = open_compute();
+        assert_eq!(second.shader_arith.enabled, set);
+        assert!(second.generation() > generation);
+        report(second.shader_arith.enabled);
+    }
 }
