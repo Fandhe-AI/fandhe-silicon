@@ -2,9 +2,9 @@
 
 ## 文書の位置づけ
 
-本リポジトリで作業するすべての AI エージェント・開発者、および ai-review（provider:
-codex）による PR 自動レビュー（`.github/workflows/ai-review.yml` wrapper → Fandhe-AI/actions
-の ai-review reusable workflow）が共通で用いるレビュー観点集。codex は PR の **base コミット**の
+本リポジトリで作業するすべての AI エージェント・開発者、および ai-review（codex・antigravity
+ほか）による PR 自動レビュー（`.github/workflows/ai-review.yml` wrapper → Fandhe-AI/actions
+の ai-review reusable workflow）が共通で用いるレビュー観点集。各 provider は PR の **base コミット**の
 本ファイルを読むため、本ファイルの変更はマージ後の次の PR から有効になる。
 
 `crates/`・`deny.toml`・`make verify` / `make deny` 等の Rust 関連の資産は導入中のものを含む。
@@ -19,7 +19,7 @@ codex）による PR 自動レビュー（`.github/workflows/ai-review.yml` wrap
 | P1 | 修正必須。設計原則・依存規約・CI 規約・運用規約への違反 | ジョブ失敗 |
 | P2 | 修正推奨。可読性・保守性・テスト網羅・ドキュメントの改善 | 通過（コメントのみ） |
 
-P0 と P1 はいずれも codex ジョブを失敗させる（マージ前に解消が必要）。P2 は指摘のみで通過する。
+P0 と P1 はいずれも ai-review のレビュージョブを失敗させる（マージ前に解消が必要）。P2 は指摘のみで通過する。
 
 ## 1. セキュリティ観点
 
