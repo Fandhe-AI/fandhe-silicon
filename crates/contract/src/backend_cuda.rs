@@ -119,7 +119,11 @@
 //! パイプラインの表に登録する前に、カーネルの仮引数の数と大きさを、宣言を `slot` の昇順に並べた位置と照らし（C2。
 //! `check_declared_params`）、食い違えば先頭が `C2:` の `InvalidArgument` を返して表に何も足さない。仮引数の位置と型は
 //! 照らさない（TASK-458）。
+//!
+//! `Device::query_sets()` は `Some` を返し、`Timestamp` の問合せの組を作って破棄できる（刻みの周期は 1.0）。
+//! device の作成で時刻の基準の event を 1 つ記録して同期する（TASK-623）。
 
+mod query;
 mod texture;
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -715,7 +719,8 @@ fn driver_library_present() -> bool {
 }
 
 /// 要求を検査し、ドライバが読めれば device 0 の context と stream を作って `CudaDevice` を返す。
-/// 作るまでの失敗はすべて `DeviceUnavailable`。`CudaDeviceProvider::request` から呼ばれる。
+/// 基準の event の作成・記録・同期の失敗は `BackendFailure`（`op` は `record_event`）、それ以外は `DeviceUnavailable`。
+/// `CudaDeviceProvider::request` から呼ばれる。
 fn request_device(req: DeviceRequest) -> Result<Box<dyn Device>, ContractError> {
     open_device(req).map(|d| Box::new(d) as Box<dyn Device>)
 }
@@ -765,6 +770,11 @@ fn open_device_with(
         let stream = ctx.new_stream().map_err(|e| {
             ContractError::DeviceUnavailable(format!("CudaContext::new_stream: {e:?}"))
         })?;
+        let base_event = query::record_base_event(
+            || ctx.new_event(Some(cudarc::driver::sys::CUevent_flags::CU_EVENT_DEFAULT)),
+            |e| e.record(&stream),
+            CudaEvent::synchronize,
+        )?;
         let exhausted =
             || ContractError::DeviceUnavailable("device counter space is exhausted".into());
         let id = __backend_next_device_id().ok_or_else(exhausted)?;
@@ -801,6 +811,8 @@ fn open_device_with(
             native_allocation_calls: AtomicU64::new(0),
             pipelines: Mutex::new(Pipelines::default()),
             textures: Mutex::new(texture::TextureTable::default()),
+            base_event: Arc::new(base_event),
+            query_sets: Mutex::new(query::QuerySetTable::default()),
             #[cfg(test)]
             nvrtc_calls: AtomicU64::new(0),
             #[cfg(test)]
@@ -3159,6 +3171,10 @@ struct CudaDevice {
     pipelines: Mutex<Pipelines>,
     /// テクスチャ（CUDA array）の表。バッファの表の錠と同時に持たない。
     textures: Mutex<texture::TextureTable>,
+    /// device の作成で stream に記録し、同期した時刻つきの event。
+    base_event: Arc<CudaEvent>,
+    /// 問合せの組の表。ほかの錠と同時に持たない。
+    query_sets: Mutex<query::QuerySetTable>,
     /// `compile_with_nvrtc` に入った回数。試験のビルドだけで数える。
     #[cfg(test)]
     nvrtc_calls: AtomicU64,
@@ -3193,7 +3209,7 @@ struct CudaDevice {
 
 impl Drop for CudaDevice {
     /// stream を同期してから、登録済みの完了の callback を呼び、再利用の一覧・確保済みのバッファ・
-    /// パイプライン・投入の表を解放する。同期を確かめられないときは、それらと stream を解放しない。
+    /// パイプライン・投入の表を解放する。同期を確かめられないときは、それらと stream と基準の event を解放しない。
     /// ロストの通知は呼ばない。`Drop` から panic は外へ出さない。
     /// `fault-injection` のビルドでは、同期の前に門を全部開ける。
     fn drop(&mut self) {
@@ -3247,6 +3263,7 @@ impl Drop for CudaDevice {
         }
         if !synced {
             std::mem::forget(Arc::clone(&self.stream));
+            std::mem::forget(Arc::clone(&self.base_event));
         }
         release_if(synced, (buffers, pipelines, submissions));
     }
@@ -4458,6 +4475,10 @@ impl Device for CudaDevice {
     }
     /// テクスチャの作成と破棄の口（この型自身）を返す。
     fn textures(&self) -> Option<&dyn fandhe_silicon_core::texture::TextureOps> {
+        Some(self)
+    }
+    /// 問合せの組の操作（この型自身）を返す。プロファイルによらない。
+    fn query_sets(&self) -> Option<&dyn fandhe_silicon_core::query_set::QuerySetOps> {
         Some(self)
     }
     /// 実行時の判定なしに、この device の相互運用の操作を返す。
