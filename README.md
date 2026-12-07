@@ -509,8 +509,8 @@ Linux・macOS（標準の bash 3.2 を含む）について実行します。`sc
 
 - `main` には ruleset `main-protection` を適用している（`setup-repo-guards` スキルの手順で導入）
   - 削除・force push の禁止、PR 必須（承認数 0・レビュースレッドの resolve 必須・squash merge のみ）
-  - required status checks（`strict` は無効。`Cursor Bugbot` は cursor App、それ以外は GitHub Actions の発行に束縛）:
-    `ci-complete`・`ai-review / ai-review-gate`・`Cursor Bugbot` と、
+  - required status checks（`strict` は無効。どれも GitHub Actions の発行に束縛）:
+    `ci-complete`・`ai-review / ai-review-gate` と、
     `ci.yml` の個別ジョブ（`check` / `verify` / `deny` / `test-hooks`〔check 名 `hook script tests (ubuntu-latest)`〕/ `test-hooks-macos`〔check 名 `hook script tests (macos-latest)`〕/ `pr-title` / `wasm-arm64`〔check 名 `wasm32 build + size + node (ubuntu-24.04-arm)`〕）の check 名。
     個別ジョブも登録するのは、implement-issue-tree の自動マージ前ゲートが PR 上の全 check を必須チェックに含めることを要求するため
     （`ci-complete` の集約は従来どおり維持する）。ai-review の必須は gate 1 本だけで、provider ごとのチェックは必須に入れない（理由と autoMerge の `coveredChecks` は `.claude/rules/github-actions.md`）。ai-review のレビュー基準は `AGENTS.md`
