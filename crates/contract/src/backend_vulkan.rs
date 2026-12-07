@@ -8938,3 +8938,118 @@ mod on_complete_tests {
         takes::<VulkanDevice>();
     }
 }
+/// Vulkan の device に触る、`on_complete` と検証の報告の受け口の試験（TASK-601 のポインタ）。
+#[cfg(test)]
+mod on_complete_device_tests {
+    use super::*;
+    use std::thread::ThreadId;
+    use std::time::{Duration, Instant};
+
+    const LEN: u64 = 16;
+
+    /// 受けた状態と呼ばれたスレッドの記録。
+    type Seen = Arc<Mutex<Vec<(CompletionState, ThreadId)>>>;
+
+    fn open() -> VulkanDevice {
+        open_device(&DeviceRequest {
+            backend: BackendKind::Vulkan,
+            profile: Profile::ComputeOnly,
+            ownership: DeviceOwnership::ProductIndependent,
+        })
+        .expect("open_device")
+    }
+
+    /// 印の写しを返す。
+    fn copy_of(t: &SubmitToken) -> SubmitToken {
+        SubmitToken::__backend_new(t.generation, t.sequence, t.__backend_device_id())
+    }
+
+    /// 空の記録先を投入して印を返す。
+    fn submit_empty(d: &VulkanDevice) -> SubmitToken {
+        d.submit(d.create_encoder(), &[]).expect("submit")
+    }
+
+    /// `poll` を 1 ms 間隔で繰り返し、`Complete` になるまで待つ。10 秒で失敗とする。
+    fn poll_until_complete(d: &VulkanDevice, t: &SubmitToken) {
+        let start = Instant::now();
+        loop {
+            match d.poll(copy_of(t)) {
+                CompletionState::Complete => return,
+                CompletionState::Pending => {}
+                other => panic!("unexpected state: {other:?}"),
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "the token did not complete in time"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// 受けた状態と呼ばれたスレッドを積む callback と、その記録を返す。
+    fn recorder() -> (Seen, Box<dyn FnOnce(CompletionState) + Send>) {
+        let seen: Seen = Arc::new(Mutex::new(Vec::new()));
+        let s = Arc::clone(&seen);
+        let callback = Box::new(move |state| {
+            s.lock().unwrap().push((state, std::thread::current().id()));
+        });
+        (seen, callback)
+    }
+
+    /// 通常の操作では、登録した検証の報告の関数は呼ばれない。
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn the_validation_callback_is_not_called_by_normal_operations() {
+        let d = open();
+        let mut counts: Vec<Arc<AtomicU64>> = Vec::new();
+        for _ in 0..2 {
+            let count = Arc::new(AtomicU64::new(0));
+            counts.push(Arc::clone(&count));
+            let c = Arc::clone(&count);
+            let callback: ValidationCallback = Box::new(move |_| {
+                c.fetch_add(1, Ordering::SeqCst);
+            });
+            ValidationIntake::set_validation_callback(&d, callback);
+            let usage = BufferUsage::STORAGE | BufferUsage::UPLOAD | BufferUsage::DOWNLOAD;
+            let h = d.allocate(LEN, usage).expect("allocate");
+            d.upload(&h, 0, &[0u8; LEN as usize]).expect("upload");
+            let t = submit_empty(&d);
+            poll_until_complete(&d, &t);
+            let (_seen, cb) = recorder();
+            d.on_complete(copy_of(&t), cb);
+            d.free(h);
+            for c in &counts {
+                assert_eq!(c.load(Ordering::SeqCst), 0);
+            }
+            assert_eq!(d.validation.delivered_count(), 0);
+            assert_eq!(d.validation.undelivered_count(), 0);
+        }
+    }
+
+    /// 登録を残したまま device を破棄すると、登録は `Pending` でなく 1 回だけ、破棄したスレッドで呼ばれる。
+    #[test]
+    #[cfg(feature = "fault-injection")]
+    #[ignore = "requires a Vulkan device"]
+    fn a_registration_left_at_drop_is_called_once_by_the_dropping_thread() {
+        let d = open();
+        assert_eq!(FaultHooks::arm_gate(&d), Ok(()));
+        let usage = BufferUsage::UPLOAD | BufferUsage::DOWNLOAD;
+        let src = d.allocate(LEN, usage).expect("allocate");
+        let dst = d.allocate(LEN, usage).expect("allocate");
+        let mut enc = d.create_encoder();
+        assert_eq!(
+            d.copy_buffer_to_buffer(&mut enc, &src, 0, &dst, 0, LEN),
+            Ok(())
+        );
+        let t = d.submit(enc, &[]).expect("submit");
+        let (seen, cb) = recorder();
+        d.on_complete(copy_of(&t), cb);
+        assert!(seen.lock().unwrap().is_empty());
+        assert_eq!(d.lock_submit().registrations.0.len(), 1);
+        drop(d);
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert_ne!(seen[0].0, CompletionState::Pending);
+        assert_eq!(seen[0].1, std::thread::current().id());
+    }
+}

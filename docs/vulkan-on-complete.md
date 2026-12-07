@@ -77,3 +77,31 @@ device に触らない試験で、偽の資源の表に対して次を照らす�
 | `drop_gives_lost_to_pending_and_to_everything_when_unsettled` | `Drop` の判定。待ちを確かめられなければ全部 `Lost`、そうでなければ終わっていないものが `Lost` |
 | `settled_drop_passes_completed_registrations_their_value` | `Drop` で完了したものは `Complete` |
 | `the_vulkan_device_takes_a_validation_callback` | `VulkanDevice` が `ValidationIntake` を実装する |
+
+## 試験（2/3）
+
+device の要る試験を足した。どれも `#[ignore = "requires a Vulkan device"]` 付きで、CI では流れない。
+
+| 試験 | 呼ぶ口 | 照らす値 |
+| ---- | ------ | -------- |
+| `a_reclaimed_token_calls_back_complete_once_inside_the_call` | 回収済みの印を `on_complete` に渡す | 呼び出しの中で `Complete` を 1 回、呼ばれたスレッドは呼び出し元、続けて `poll` と投入を呼んでも 1 件のまま |
+| `foreign_and_unissued_tokens_call_back_lost_once_inside_the_call` | 別の device の印・払い出していない番号の印・番号 0 の印を渡す | どれも呼び出しの中で `Lost` を 1 回、通し番号は登録で進まず次の投入で 1 だけ進む、駆動を重ねても 1 件のまま |
+| `a_gated_registration_calls_back_complete_once_from_the_driving_call` | 門で止めた投入を登録し、門を開けて `poll` | 開けるまで呼ばれず、`Complete` がちょうど 1 回（`Pending` なし）、呼ばれたスレッドは `poll` を呼んだスレッド |
+| `a_registration_gets_lost_once_when_the_device_is_lost_afterwards` | 登録の後に模擬のロスト | `Lost` が 1 回、続く `poll`・`wait_blocking`・破棄で増えない |
+| `a_registration_that_got_complete_is_not_called_again_after_the_loss` | `Complete` を受けた後に模擬のロスト | `Complete` のまま、続く `poll`・`wait_blocking`・破棄で呼び直されない |
+| `registrations_after_the_loss_call_back_lost_once_inside_the_call` | ロストの後に回収済みの印と門で止めた印を渡す | どちらも呼び出しの中で `Lost` を 1 回、続く駆動で増えない |
+| `the_validation_callback_is_not_called_by_normal_operations`（lib） | 登録した検証の報告の関数のあとに確保・書き込み・投入・`poll`・`on_complete`・解放 | 関数は呼ばれず、`delivered_count` と `undelivered_count` は 0。登録し直しても同じ |
+| `a_registration_left_at_drop_is_called_once_by_the_dropping_thread`（lib） | 門で止めた投入を登録したまま device を破棄 | 登録の表の件数は 1 から、破棄で 1 回呼ばれ `Pending` でなく、呼ばれたスレッドは破棄したスレッド |
+
+| 項目 | 値 |
+| ---- | -- |
+| 統合の試験 | `crates/contract/tests/backend_vulkan_on_complete.rs`（6 件）。`required-features` は `backend-vulkan`・`fault-injection`・`native-blocking-wait` |
+| lib の試験 | `on_complete_device_tests`（`crates/contract/src/backend_vulkan.rs`）。`#[cfg(test)]`。破棄の試験は `fault-injection` の下 |
+| `#[ignore]` | `requires a Vulkan device` |
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection,native-blocking-wait --test backend_vulkan_on_complete
+cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection,native-blocking-wait --lib backend_vulkan::on_complete_device_tests
+```
+
+統合の試験は 6 件、lib の試験は 2 件が `ignored` と数えられる（`fault-injection` を外すと lib は 1 件）。
