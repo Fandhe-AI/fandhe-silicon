@@ -1399,6 +1399,7 @@ mod device {
         use super::super::{
             GEMM_MSL, Kernel, RELU_MSL, TOPK_MSL, hex, identical_line, matched_line, output_bytes,
         };
+        use super::checked::run_17_strict;
         use super::{
             CaseId, Route, Verdict, compare, judge, open_device, run_case, subject, within,
         };
@@ -1581,6 +1582,28 @@ mod device {
                 "ART-3",
                 Route::Checked,
             );
+        }
+
+        /// 事前にコンパイルした成果物から作ったパイプラインで 17 ケースを流し、
+        /// 全ケースで CPU の参照と一致して誤差が 0 になる。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn safe_metallib_runs_the_17_cases_with_zero_error() {
+            // 項目 ID のポインタ: PARITY-8
+            within(|| {
+                judge(&subject("options_metallib_17_cases", "PARITY-8"), || {
+                    let device = match open_device() {
+                        Ok(d) => d,
+                        Err(e) => {
+                            println!("{e}");
+                            return Verdict::Mismatch;
+                        }
+                    };
+                    let dir = ScratchDir::new("metallib");
+                    let route = Route::Precompiled(build_libs(&dir));
+                    run_17_strict(&*device, &route)
+                })
+            });
         }
     }
     /// `create_pipeline_checked` の経路の試験。
