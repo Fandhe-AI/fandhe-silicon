@@ -350,6 +350,173 @@ cargo test -p fandhe-silicon-contract --features backend-metal,graphics --lib ba
 - `--ignored --nocapture` を付けると、`eight_bit_format_keys_pass_the_common_frame` が 15 鍵それぞれの level・理由・根拠を 1 行ずつ出す。4 本とも `ok` なら、「8 ビット系 15 鍵の問合せと作成の device の要る試験（3/4）」の表の値が成り立っている。
 - `eight_bit_queries_match_2d_texture_creation` が落ちるときは、問合せの level と 2D テクスチャの作成の可否が食い違っている。
 
+## 完了の条件の確かめ（TASK-1317 の 4/4）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-1317。ポインタのみ）。
+時点のコミットは `72d88f4f`。1/4 の squash は `6a6c2e2d`、2/4 の squash は `a0c190f6`、3/4 の squash は `72d88f4f`。
+device の要る 4 本は流していない（`--ignored` を付けない）。(3)・(4)・(5) のコマンドは、`crates/contract` と本頁が `72d88f4f` と差のない作業木で流した。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| (1) | 試験の宣言の数 | `backend_metal.rs` の行頭の `#[test]`・`#[ignore` を `6a6c2e2d^`・`6a6c2e2d`・`a0c190f6`・`72d88f4f` の 4 点で数える。`backend_metal_texture_format_query.rs` の行頭の `#[ignore` も数える | `#[test]` は 604 → 604 → 608 → 608、`#[ignore` は 4 点とも 218。`backend_metal_texture_format_query.rs` は 2 → 2 → 2 → 4 |
+| (2) | 試験の名前と `#[ignore]` | 頁に挙げた試験の関数を `72d88f4f` で引き、device の要る 4 本は直前の行も見る | 引いた 11 本とも在り、device の要る 4 本の直前に `#[ignore = "touches the Metal device; run only in a dedicated device session"]` |
+| (3) | 13 鍵の値の表の行 | `METAL_TEXTURE_FORMAT_TABLE` の 13 個の `TEXFORMAT_*` の行と、行の規則を数える | 表は 28 行。13 鍵の行は表の中に 1 行ずつ在り、規則は 13 行とも `MetalRule::AppleFamily { min: 2, … }` |
+| (4) | device に触らない試験 | `texture_format_key_tests`・`texture_format_wide_packed_capture_tests` を 3 つの feature の組で流す | 下の出力。すべて `failed` 0 |
+| (5) | device の要る試験のファイル（0 件の確認）と unsafe の個数の試験 | `backend_metal_texture_format_query` を `--ignored` なしで流し、`backend_metal_unsafe_count` を流す。macOS 向けの型検査を流す | Linux では `running 0 tests`、unsafe の個数の試験は `1 passed`、`aarch64-apple-darwin` の clippy は警告なしで終わる |
+| (6) | 依存と crates の差 | 1/4・2/4・3/4 の各 squash の差 | `Cargo.lock`・`deps-approved.toml`・ルートの `Cargo.toml`・`crates/*/Cargo.toml`・`crates/core` の差は空。`crates` の差は 1/4・2/4 が `crates/contract/src/backend_metal.rs` だけ、3/4 が `crates/contract/tests/backend_metal_texture_format_query.rs` だけ。`unsafe` を含む行は 4 点とも 25。`make deps-check` は ok |
+| (7) | CI | 3/4 の squash の push の `ci.yml` の run | 1/4・2/4 の squash は 3/4 の squash の祖先（`exit=0`）。run は `success`、headSha は `72d88f4f…`。`make verify`・`make deny`・`make check`・macOS の `make verify + build-profiles`・`ci-complete` の各 job は `success` |
+| (8) | CI のログの試験の行 | verify の job と macOS の job のログ | device に触らない 7 本は `ok`、device の要る 4 本は macOS の job で `ignored`（Linux の job のログには device の要る 4 本は出ない） |
+
+- (1) 試験の宣言の数（`6a6c2e2d^`・`6a6c2e2d`・`a0c190f6`・`72d88f4f` の順）:
+
+    ```text
+    backend_metal.rs  #[test]: 604 / 604 / 608 / 608
+    backend_metal.rs  #[ignore: 218 / 218 / 218 / 218
+    backend_metal_texture_format_query.rs  #[ignore: 2 / 2 / 2 / 4
+    ```
+
+- (2) 試験の名前（`72d88f4f` の行番号。`backend_metal.rs` の 8 本と、`backend_metal_texture_format_query.rs` の 2 本と、`backend_metal_offscreen_formats.rs` の 1 本）:
+
+    ```text
+    backend_metal.rs
+    5679:    fn rows_carry_the_registered_format_keys_and_the_family_rule() {
+    5704:    fn format_keys_follow_the_family_rule_through_metal_capability_of() {
+    5736:    fn other_format_keys_have_no_row() {
+    5982:    fn thirteen_keys_by_five_captures() {
+    6012:    fn format_unit_equals_query_ex_of_the_wide_and_packed_keys() {
+    6031:    fn wide_and_packed_rows_pass_the_common_table_checks() {
+    6052:    fn wide_and_packed_keys_are_looked_up_by_exact_match() {
+    17447:        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+    17448:        fn rgba32float_target_is_rgba32float_with_sixteen_bytes_per_pixel() {
+    backend_metal_texture_format_query.rs
+    187:#[ignore = "touches the Metal device; run only in a dedicated device session"]
+    188:fn wide_and_packed_format_keys_pass_the_common_frame() {
+    231:#[ignore = "touches the Metal device; run only in a dedicated device session"]
+    232:fn wide_and_packed_queries_match_2d_texture_creation() {
+    backend_metal_offscreen_formats.rs
+    16:#[ignore = "touches the Metal device; run only in a dedicated device session"]
+    17:fn graphics_device_creates_bgra8unorm_and_rgba32float_targets() {
+    ```
+
+- (3) 13 鍵の値の表の行（`backend_metal.rs` の `METAL_TEXTURE_FORMAT_TABLE`。行は 5073 行目から 9 行ずつ）:
+
+    ```text
+    4936: static METAL_TEXTURE_FORMAT_TABLE: [FeatureRow<MetalRule>; 28] = [
+    5073: feature: TEXFORMAT_R32_UINT         5082: feature: TEXFORMAT_R32_SINT
+    5091: feature: TEXFORMAT_R32_FLOAT        5100: feature: TEXFORMAT_RGB9E5_UFLOAT
+    5109: feature: TEXFORMAT_RGB10A2_UINT     5118: feature: TEXFORMAT_RGB10A2_UNORM
+    5127: feature: TEXFORMAT_RG11B10_UFLOAT   5136: feature: TEXFORMAT_RG32_UINT
+    5145: feature: TEXFORMAT_RG32_SINT        5154: feature: TEXFORMAT_RG32_FLOAT
+    5163: feature: TEXFORMAT_RGBA32_UINT      5172: feature: TEXFORMAT_RGBA32_SINT
+    5181: feature: TEXFORMAT_RGBA32_FLOAT
+    表の中の `feature:` の行: 28、`min: 2` の行: 28、13 行の範囲の `MetalRule::AppleFamily`: 13
+    ```
+
+- (4) `test result:` の行（`running` の行と合わせて抜く）:
+
+    ```text
+    $ cargo test -p fandhe-silicon-contract --features backend-metal --lib backend_metal::texture_format_key_tests
+    running 3 tests
+    test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 308 filtered out
+    $ cargo test -p fandhe-silicon-contract --features backend-metal --lib backend_metal::texture_format_wide_packed_capture_tests
+    running 3 tests
+    test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 308 filtered out
+    $ cargo test -p fandhe-silicon-contract --features backend-metal,graphics --lib backend_metal::texture_format_key_tests
+    running 3 tests
+    test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 350 filtered out
+    $ cargo test -p fandhe-silicon-contract --features backend-metal,graphics --lib backend_metal::texture_format_wide_packed_capture_tests
+    running 3 tests
+    test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 350 filtered out
+    $ cargo test -p fandhe-silicon-contract --all-features --lib backend_metal::texture_format_key_tests
+    running 3 tests
+    test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 1237 filtered out
+    $ cargo test -p fandhe-silicon-contract --all-features --lib backend_metal::texture_format_wide_packed_capture_tests
+    running 4 tests
+    test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 1236 filtered out
+    ```
+
+- (5) device の要る試験のファイルと unsafe の個数の試験:
+
+    ```text
+    $ cargo test -p fandhe-silicon-contract --features backend-metal,graphics,test-support --test backend_metal_texture_format_query
+    running 0 tests
+    test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+    $ cargo test -p fandhe-silicon-contract --features backend-metal --test backend_metal_unsafe_count
+    running 1 test
+    test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+    $ cargo clippy -p fandhe-silicon-contract --target aarch64-apple-darwin --all-targets --features backend-metal,graphics,test-support -- -D warnings
+    Finished `dev` profile [unoptimized + debuginfo] target(s)
+    ```
+
+- (6) 依存と crates の差（各 squash の `git diff --name-only <squash>^ <squash> -- crates` と、`unsafe` を含む行の数）:
+
+    ```text
+    6a6c2e2d: crates/contract/src/backend_metal.rs
+    a0c190f6: crates/contract/src/backend_metal.rs
+    72d88f4f: crates/contract/tests/backend_metal_texture_format_query.rs
+    unsafe を含む行（backend_metal.rs）: 25 / 25 / 25 / 25
+    $ make deps-check
+    [deps-check.sh] ok: all dependency requirements are pinned to =x.y.z and match deps-approved.toml
+    ```
+
+- (7) CI（`72d88f4f` の main の push の `ci.yml` の run `47897765671`）:
+
+    ```text
+    completed success
+    72d88f4fcbe447c630b7caad9e28892115341ccd
+    146905150584 make deny (cargo-deny) success
+    146905150640 make check (editorconfig-checker + shellcheck) success
+    146905150717 make verify (fmt + clippy + test) success
+    146905386241 make verify + build-profiles (macos-latest) success
+    146912642521 ci-complete success
+    ```
+
+- (8) CI のログの試験の行（`sort | uniq -c` の左の数は feature の組ごとに流れた回数。`graphics_device_creates_bgra8unorm_and_rgba32float_targets` は Vulkan の試験にも同じ名前があり、その行は `ignored, requires a Vulkan device` なので除く）:
+
+    macOS の job `146905386241`:
+
+    ```text
+          2 backend_metal::imp::offscreen_format_device_tests::rgba32float_target_is_rgba32float_with_sixteen_bytes_per_pixel ... ignored, touches the Metal device; run only in a dedicated device session
+          8 backend_metal::texture_format_key_tests::format_keys_follow_the_family_rule_through_metal_capability_of ... ok
+          8 backend_metal::texture_format_key_tests::other_format_keys_have_no_row ... ok
+          8 backend_metal::texture_format_key_tests::rows_carry_the_registered_format_keys_and_the_family_rule ... ok
+          8 backend_metal::texture_format_wide_packed_capture_tests::format_unit_equals_query_ex_of_the_wide_and_packed_keys ... ok
+          8 backend_metal::texture_format_wide_packed_capture_tests::thirteen_keys_by_five_captures ... ok
+          8 backend_metal::texture_format_wide_packed_capture_tests::wide_and_packed_keys_are_looked_up_by_exact_match ... ok
+          3 backend_metal::texture_format_wide_packed_capture_tests::wide_and_packed_rows_pass_the_common_table_checks ... ok
+          2 graphics_device_creates_bgra8unorm_and_rgba32float_targets ... ignored, touches the Metal device; run only in a dedicated device session
+          2 wide_and_packed_format_keys_pass_the_common_frame ... ignored, touches the Metal device; run only in a dedicated device session
+          2 wide_and_packed_queries_match_2d_texture_creation ... ignored, touches the Metal device; run only in a dedicated device session
+    ```
+
+    verify の job `146905150717` は、上のうち device に触らない 7 本が、同じ回数で `ok`。device の要る 4 本の行は無い。
+
+### 13 鍵の device の要る試験の流し方と出力の見方
+
+device の要る試験は 4 本で、どれも `#[ignore]` 付き。
+
+| 試験 | 所在 |
+| ---- | ---- |
+| `wide_and_packed_format_keys_pass_the_common_frame` | `crates/contract/tests/backend_metal_texture_format_query.rs` |
+| `wide_and_packed_queries_match_2d_texture_creation` | 同上 |
+| `graphics_device_creates_bgra8unorm_and_rgba32float_targets` | `crates/contract/tests/backend_metal_offscreen_formats.rs`（`Rgba32Float` の描画先） |
+| `backend_metal::imp::offscreen_format_device_tests::rgba32float_target_is_rgba32float_with_sixteen_bytes_per_pixel` | `crates/contract/src/backend_metal.rs`（lib の試験） |
+
+device の専用の回の手順は [metal-run-procedure](metal-run-procedure.md) にある。流すコマンドは次のとおり。
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-metal,graphics,test-support --test backend_metal_texture_format_query wide_and_packed -- --ignored --nocapture
+cargo test -p fandhe-silicon-contract --features backend-metal,graphics --test backend_metal_offscreen_formats -- --ignored
+cargo test -p fandhe-silicon-contract --features backend-metal,graphics --lib backend_metal::imp::offscreen_format_device_tests::rgba32float_target_is_rgba32float_with_sixteen_bytes_per_pixel -- --ignored
+```
+
+出力の見方は次のとおり。
+
+- macOS 以外では `running 0 tests` で、0 件。
+- macOS で `--ignored` を付けないと、4 本とも `ignored, touches the Metal device; run only in a dedicated device session` と数えられる。
+- `--ignored --nocapture` を付けると、`wide_and_packed_format_keys_pass_the_common_frame` が 13 鍵それぞれの level・理由・根拠を 1 行ずつ出す。
+- `wide_and_packed_queries_match_2d_texture_creation` が落ちるときは、問合せの level と 2D テクスチャの作成の可否が食い違っている。
+
 ## 段
 
 | 段 | 内容 | Issue |
