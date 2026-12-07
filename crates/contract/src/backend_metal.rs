@@ -15812,6 +15812,82 @@ mod imp {
                 }
             }
 
+            /// ART-69 のポインタ。上限ちょうどの長さのバッファを束縛した宣言は通り、書き込みが読み戻せる。
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn dispatch_checked_accepts_a_bound_buffer_of_exactly_the_limit() {
+                let device = new_device();
+                let limit = device.limits().max_buffer_bytes;
+                let dst = zeroed(&device, limit / 4);
+                let p = pipeline(&device, "group_mark", vec![0]);
+                let shape = [limit / 4];
+                let declared = [decl(0, DType::U32, &shape, 0)];
+                let mut enc = device.create_encoder();
+                let id = enc.__backend_id();
+                let r = device.dispatch_checked(
+                    &mut enc,
+                    &p,
+                    &[Binding::new(0, &dst, 0)],
+                    &[],
+                    &declared,
+                    [1, 1, 1],
+                    [1, 1, 1],
+                    &[],
+                );
+                assert_eq!(r, Ok(()));
+                assert_eq!(record_count(&device, id), Some(1));
+                submit_and_wait(&device, enc);
+                assert_eq!(read_u32s(&device, &dst, 1), vec![1]);
+            }
+
+            /// ART-69 のポインタ。上限を 1 バイト超える宣言は、同じバッファを束縛していても C8 で拒み、記録先を壊さない。
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn dispatch_checked_rejects_one_byte_over_the_limit_with_a_bound_buffer() {
+                let device = new_device();
+                let limit = device.limits().max_buffer_bytes;
+                let over_len = limit.checked_add(1).expect("limit + 1");
+                let dst = zeroed(&device, limit / 4);
+                let p = pipeline(&device, "group_mark", vec![0]);
+                let mut enc = device.create_encoder();
+                let id = enc.__backend_id();
+                let over = [over_len];
+                let declared = [decl(0, DType::Bool, &over, 0)];
+                let r = device.dispatch_checked(
+                    &mut enc,
+                    &p,
+                    &[Binding::new(0, &dst, 0)],
+                    &[],
+                    &declared,
+                    [1, 1, 1],
+                    [1, 1, 1],
+                    &[],
+                );
+                match &r {
+                    Err(ContractError::InvalidArgument(m)) => {
+                        assert!(m.starts_with("C8: slot 0:"), "{m}");
+                        assert!(m.contains(&format!("({over_len})")), "{m}");
+                        assert!(m.contains(&format!("({limit})")), "{m}");
+                    }
+                    other => panic!("{other:?}"),
+                }
+                assert_eq!(record_count(&device, id), Some(0));
+                let at = [limit];
+                let declared = [decl(0, DType::Bool, &at, 0)];
+                let r = device.dispatch_checked(
+                    &mut enc,
+                    &p,
+                    &[Binding::new(0, &dst, 0)],
+                    &[],
+                    &declared,
+                    [1, 1, 1],
+                    [1, 1, 1],
+                    &[],
+                );
+                assert_eq!(r, Ok(()));
+                assert_eq!(record_count(&device, id), Some(1));
+            }
+
             /// TASK-492 のポインタ。事前にコンパイルした metallib と binary archive から作る経路の device の試験。
             #[cfg(feature = "artifact-inspection")]
             mod metallib {
