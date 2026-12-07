@@ -1,4 +1,5 @@
-//! Metal の device で、入力 10 件を上の層の経路と下-1 の直接の経路に流して記録の時点の結果を比べる（TASK-2403）。
+//! Metal の device で、上の層の経路と下-1 の直接の経路の記録の時点の結果を比べる（TASK-2403）。
+//! 入力 10 件の比べ・対応しない入力の作成の拒否・束縛の組の作成と dispatch の拒否の 3 本。
 //! device に触るので `#[ignore]`。macOS 以外では 0 件。投入はしない。
 
 #![cfg(target_os = "macos")]
@@ -11,7 +12,10 @@ use fandhe_silicon_core::device::{
 use fandhe_silicon_core::dispatch_inputs::{DISPATCH_INPUTS, DispatchInput, ExpectedCheck};
 use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::execution::PipelineInput;
-use measure_upper_dispatch::{run_direct, run_via_upper};
+use fandhe_silicon_upper::{
+    BindGroup, BindGroupConst, BindGroupEntry, Buffer, ComputePipeline, UpperDevice,
+};
+use measure_upper_dispatch::{THREADS_PER_THREADGROUP, run_direct, run_via_upper};
 
 /// 宣言（slot・dtype）に合わせた 3 つの入口。
 const KERNELS: &str = "#include <metal_stdlib>
@@ -127,4 +131,141 @@ fn both_paths_agree_and_match_the_expected_check_on_ten_inputs() {
         }
     }
     assert_eq!((passed, checked, zero), (3, 6, 1));
+}
+
+/// 名前で入力を引く。
+fn input(name: &str) -> &'static DispatchInput {
+    DISPATCH_INPUTS
+        .iter()
+        .find(|i| i.name == name)
+        .unwrap_or_else(|| panic!("no input named {name}"))
+}
+
+#[test]
+#[ignore = "touches the Metal device; run only in a dedicated device session"]
+fn unsupported_spirv_input_is_rejected_with_the_same_value_on_both_paths() {
+    // UPPER-58
+    const WORDS: [u32; 1] = [0x0723_0203];
+    fn spirv() -> PipelineInput<'static> {
+        PipelineInput::SpirV {
+            words: &WORDS,
+            entry_point: "one_f32",
+        }
+    }
+    let d = device();
+    let base = input("pass_base");
+    let direct = run_direct(d.as_ref(), base, spirv()).expect("direct");
+    let upper = run_via_upper(d.as_ref(), base, spirv()).expect("upper");
+    assert_eq!(direct, upper);
+    assert_eq!(upper.dispatch, None);
+    match &upper.create {
+        Err(ContractError::ArtifactRejected { kind, reason }) => {
+            assert_eq!(*kind, "unsupported-input");
+            assert!(reason.contains("SpirV"), "{reason}");
+        }
+        other => panic!("unexpected create result: {other:?}"),
+    }
+    let compute = d.compute().expect("compute");
+    let layout = base.layout();
+    let raw = match compute.create_pipeline_checked(spirv(), &layout, base.declared) {
+        Ok(_) => panic!("direct create must fail"),
+        Err(e) => e,
+    };
+    let via = match ComputePipeline::create_checked(
+        compute,
+        spirv(),
+        &layout,
+        base.declared,
+        THREADS_PER_THREADGROUP,
+        Vec::new(),
+    ) {
+        Ok(_) => panic!("upper create must fail"),
+        Err(e) => e,
+    };
+    assert_eq!(raw, via);
+}
+
+#[test]
+#[ignore = "touches the Metal device; run only in a dedicated device session"]
+fn bind_group_creation_checks_nothing_and_the_rejection_comes_from_dispatch() {
+    // UPPER-57
+    let d = device();
+    for name in ["c7_undeclared_slot", "c4_offset_past_end"] {
+        let input = input(name);
+        assert_eq!(input.layout_slots, [0], "{name}");
+        match input.expected {
+            ExpectedCheck::C7 => assert!(
+                input
+                    .buffers
+                    .iter()
+                    .any(|b| !input.declared.iter().any(|o| o.slot == b.slot)),
+                "{name}"
+            ),
+            ExpectedCheck::C4 => assert!(
+                input.buffers.iter().any(|b| b.offset > b.byte_len),
+                "{name}"
+            ),
+            e => panic!("{name}: unexpected {e:?}"),
+        }
+        let compute = d.compute().expect(name);
+        let dims = input
+            .dispatch_dims(d.limits().max_dispatch_dims)
+            .expect(name);
+        let layout = input.layout();
+        let pipeline = match ComputePipeline::create_checked(
+            compute,
+            kernel(input),
+            &layout,
+            input.declared,
+            THREADS_PER_THREADGROUP,
+            Vec::new(),
+        ) {
+            Ok(p) => p,
+            Err(e) => panic!("{name}: create failed: {e:?}"),
+        };
+        let handles = input.allocate_buffers(d.memory()).expect(name);
+        let buffers: Vec<Buffer> = handles.into_iter().map(Buffer::from_handle).collect();
+        let result = {
+            let entries: Vec<BindGroupEntry<'_>> = input
+                .buffers
+                .iter()
+                .zip(&buffers)
+                .map(|(spec, buffer)| BindGroupEntry {
+                    slot: spec.slot,
+                    buffer,
+                    offset: spec.offset,
+                })
+                .collect();
+            let consts: Vec<BindGroupConst<'_>> = input
+                .constants
+                .iter()
+                .map(|c| BindGroupConst {
+                    slot: c.slot,
+                    bytes: c.bytes,
+                })
+                .collect();
+            let group = BindGroup::new(&entries, &consts);
+            let mut pass = UpperDevice::new(d.as_ref())
+                .queue()
+                .create_command_encoder()
+                .begin_compute_pass()
+                .set_pipeline(&pipeline)
+                .set_bind_group(&group);
+            let r = pass.dispatch_workgroups(dims);
+            drop(pass.end());
+            r
+        };
+        for b in buffers {
+            d.memory().free(b.into_handle());
+        }
+        let prefix = input.expected.prefix().expect(name);
+        match &result {
+            Err(ContractError::InvalidArgument(m)) => {
+                assert!(m.starts_with(prefix), "{name}: {m}")
+            }
+            other => panic!("{name}: {other:?}"),
+        }
+        let direct = run_direct(d.as_ref(), input, kernel(input)).expect(name);
+        assert_eq!(direct.dispatch, Some(result), "{name}");
+    }
 }
