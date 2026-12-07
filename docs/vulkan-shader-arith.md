@@ -113,10 +113,10 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan,vulkan-shader-ar
 標準エラーに出る `[build-profiles.sh] cargo …` の行から、次の 3 行を探す。
 
 ```text
-cargo build  -p fandhe-silicon-contract --no-default-features --features contract-core,cpu-isa,cpu-ops,backend-vulkan,graphics,vulkan-shader-arith
-cargo clippy -p fandhe-silicon-contract --no-default-features --features contract-core,cpu-isa,cpu-ops,backend-vulkan,graphics,vulkan-shader-arith
-cargo test   -p fandhe-silicon-contract --no-default-features --features contract-core,cpu-isa,cpu-ops,backend-vulkan,graphics,vulkan-shader-arith
+cargo build -p fandhe-silicon-contract --no-default-features --features contract-core,cpu-isa,cpu-ops,backend-vulkan,graphics,vulkan-shader-arith
+cargo clippy -p fandhe-silicon-contract --all-targets --no-default-features --features contract-core,cpu-isa,cpu-ops,backend-vulkan,graphics,vulkan-shader-arith -- -D warnings
+cargo test -p fandhe-silicon-contract --no-default-features --features contract-core,cpu-isa,cpu-ops,backend-vulkan,graphics,vulkan-shader-arith
 ```
 
-- build と clippy（`-D warnings`）は、各行の後にエラーと警告が出ていなければ通っている。test は各 `test result:` が `ok`。
+- build と clippy（`--all-targets` と `-- -D warnings` 付き）は、各行の後にエラーと警告が出ていなければ通っている。test は各 `test result:` が `ok`。
 - 全 feature の行（`--all-features`）にもこの feature が入るので、`make verify` でも同じ試験が流れる。
