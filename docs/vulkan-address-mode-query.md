@@ -13,7 +13,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | ---- | ---- | -------- |
 | 表の行 | `crates/contract/src/backend_vulkan.rs` の `VULKAN_FEATURE_TABLE` の末尾の 2 行（`FEATURE_ADDRESS_MODE_CLAMP_TO_ZERO`・`FEATURE_ADDRESS_MODE_CLAMP_TO_BORDER` の順）。規則は `VulkanRule::CoreEnumerant`、`source` は `Vulkan: VkSamplerAddressMode CLAMP_TO_BORDER (core)` | `grep -n 'VulkanRule::CoreEnumerant' crates/contract/src/backend_vulkan.rs` |
 | 規則の当て方 | 同じファイルの `evaluate`（`vulkan_capability_of` から呼ばれる） | 同左 |
-| device に触らない試験 | `backend_vulkan.rs` の `tests` module の `address_mode_` で始まる 3 本と、既存の 5 本の直し | 下の「確かめ方」 |
+| device に触らない試験 | `backend_vulkan.rs` の `tests` module の `address_mode_` で始まる 3 本と、既存の 3 本の直し（うち 2 本は doc コメントだけ。行の一覧の定数 `ROWS` も 5 つに直した） | 下の「確かめ方」 |
 | device の要る試験 | `crates/contract/tests/backend_vulkan_capability.rs` の 1 本 | 下の「device の要る試験（1/2）」 |
 
 ## 2 機能の行（1/2）
@@ -56,6 +56,8 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --t
 ```
 
 `0 passed; 0 failed; 3 ignored` になる。
+
+## 段
 
 | 段 | 内容 | Issue |
 | -- | ---- | ----- |
