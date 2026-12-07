@@ -4176,10 +4176,20 @@ impl CommandQueue for VulkanDevice {
         if self.settle_observed_loss().is_err() {
             return CompletionState::Lost;
         }
-        let state = self.lock_submit();
-        state
-            .submissions
-            .state_of(token.sequence, |submitted| self.classify(submitted))
+        // 最後の分類が観測したロストは、錠を放してから確定し、確定の結果を答えに使う（通知先の登録も `Lost` で掃かれる）。
+        let answer = {
+            let state = self.lock_submit();
+            state
+                .submissions
+                .state_of(token.sequence, |submitted| self.classify(submitted))
+        };
+        if let Some(payload) = self.settle_catching() {
+            resume_unwind(payload);
+        }
+        if self.lost.is_lost() {
+            return CompletionState::Lost;
+        }
+        answer
     }
 
     /// 印の投入の完了を、1 回だけ通知先へ渡す。`Pending` は渡さない。錠を持ったまま呼ばない。
