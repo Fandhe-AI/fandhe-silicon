@@ -163,3 +163,11 @@ $ gh run view 44936900129 --job 136945403471 --log | grep -oE 'test cuda_ptx_dev
 | -- | ---- | ----- |
 | 1/2 | PTX の入力のパイプラインの投入の device の要る試験を ignore 付きで足す | #5001 |
 | 2/2 | 完了の条件の確かめ | #5002 |
+
+## 今の値の補い（base 82eda4fd）
+
+記録時点の表と既存の節は書き換えない。以下は base `82eda4fd` の今の値。
+
+| 表の行 | 前の値 → 今の値 | 測ったコマンド |
+| ------ | --------------- | -------------- |
+| 「確かめ方」の件数 | 8 件が通り 2 件が `ignored` → 9 件が通り 3 件が `ignored`（TASK-981 の純粋な関数の試験 1 本と device の要る試験 1 本。所在は [cuda-ptx-signed-zero-run](cuda-ptx-signed-zero-run.md)） | `cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait,test-support --lib cuda_ptx_device_tests` |
