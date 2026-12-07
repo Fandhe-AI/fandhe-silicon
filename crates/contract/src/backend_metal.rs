@@ -13797,6 +13797,239 @@ mod imp {
         }
     }
 
+    /// N のカーネルを実機の device で走らせる試験（TASK-933 のポインタ）。実機の回でだけ流す。
+    ///
+    /// MSL のコンパイル・束縛・計算結果・印を、4 操作の境界の長さで確かめる。
+    #[cfg(all(test, feature = "native-blocking-wait"))]
+    mod native_kernel_device_tests {
+        use super::*;
+        use fandhe_silicon_core::native_kernel::{
+            NativeKernelOp, NativeKernelRequest, NativeKernelRoute,
+        };
+
+        const LENGTHS: [u64; 6] = [1, 255, 256, 257, 1000, 65_539];
+
+        fn new_device() -> MetalDevice {
+            let device = MTLCreateSystemDefaultDevice().expect("default device");
+            let queue = device.newCommandQueue().expect("queue");
+            MetalDevice::new(
+                __backend_next_device_id().expect("id"),
+                take_next(&NEXT_GENERATION).expect("generation"),
+                String::new(),
+                LimitsTable {
+                    max_buffer_bytes: 1 << 20,
+                    max_dispatch_dims: [u32::MAX; 3],
+                    max_texture_size: MAX_TEXTURE_SIZE,
+                },
+                device,
+                queue,
+            )
+        }
+
+        fn alloc(device: &MetalDevice, bytes: u64) -> BufferHandle {
+            device
+                .allocate(
+                    bytes,
+                    BufferUsage::STORAGE | BufferUsage::UPLOAD | BufferUsage::DOWNLOAD,
+                )
+                .expect("allocate")
+        }
+
+        /// 0..=2047 の整数の binary16 のビット。
+        fn f16_bits(v: u32) -> u16 {
+            if v == 0 {
+                return 0;
+            }
+            let e = 31 - v.leading_zeros();
+            let mant = (v << (10 - e)) & 0x3ff;
+            (((e + 15) << 10) | mant) as u16
+        }
+
+        /// 非負の整数の binary16 のビットを整数に戻す。
+        fn f16_int(bits: u16) -> u32 {
+            if bits == 0 {
+                return 0;
+            }
+            let e = u32::from(bits >> 10) - 15;
+            (u32::from(bits & 0x3ff) | 0x400) >> (10 - e)
+        }
+
+        fn words(bytes: &[u8]) -> Vec<u32> {
+            bytes
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|c| u32::from_le_bytes(*c))
+                .collect()
+        }
+
+        fn upload_u32(device: &MetalDevice, h: &BufferHandle, v: &[u32]) {
+            let bytes: Vec<u8> = v.iter().flat_map(|x| x.to_le_bytes()).collect();
+            device.upload(h, 0, &bytes).expect("upload");
+        }
+
+        fn request(
+            op: NativeKernelOp,
+            route: NativeKernelRoute,
+            n: u64,
+            m: u64,
+        ) -> NativeKernelRequest {
+            NativeKernelRequest {
+                op,
+                route,
+                n,
+                m: (op == NativeKernelOp::AtomicAdd).then_some(m),
+            }
+        }
+
+        /// 能力が走らせる水準なら走らせて `true`。そうでなければ `Unsupported` と印の不変を確かめて `false`。
+        fn runs_or_unsupported(
+            device: &MetalDevice,
+            req: &NativeKernelRequest,
+            ins: &[&BufferHandle],
+            out: &BufferHandle,
+            marker: &BufferHandle,
+        ) -> bool {
+            let r = NativeKernelOps::run(device, req, ins, out, marker);
+            let level = Capabilities::query_ex(device, req.op.feature()).level;
+            if crate::backend_metal::native_run::level_runs(level) {
+                r.expect("run");
+                true
+            } else {
+                assert!(matches!(r, Err(ContractError::Unsupported { .. })), "{r:?}");
+                assert_eq!(words(&device.download_blocking(marker, 0, 4).unwrap()), [0]);
+                false
+            }
+        }
+
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn f16_fma_computes_every_element_and_writes_the_marker() {
+            let device = new_device();
+            for n in LENGTHS {
+                let a: Vec<u32> = (0..n as u32).map(|i| i % 7).collect();
+                let b: Vec<u32> = (0..n as u32).map(|i| i % 5).collect();
+                let c: Vec<u32> = (0..n as u32).map(|i| i % 3).collect();
+                let pack = |v: &[u32]| -> Vec<u8> {
+                    v.iter().flat_map(|x| f16_bits(*x).to_le_bytes()).collect()
+                };
+                let ha = alloc(&device, n * 2);
+                let hb = alloc(&device, n * 2);
+                let hc = alloc(&device, n * 2);
+                device.upload(&ha, 0, &pack(&a)).unwrap();
+                device.upload(&hb, 0, &pack(&b)).unwrap();
+                device.upload(&hc, 0, &pack(&c)).unwrap();
+                let out = alloc(&device, n * 2);
+                let marker = alloc(&device, 4);
+                let req = request(NativeKernelOp::F16Fma, NativeKernelRoute::Native, n, 0);
+                if !runs_or_unsupported(&device, &req, &[&ha, &hb, &hc], &out, &marker) {
+                    return;
+                }
+                let got = device.download_blocking(&out, 0, n * 2).unwrap();
+                for i in 0..n as usize {
+                    let bits = u16::from_le_bytes([got[2 * i], got[2 * i + 1]]);
+                    assert_eq!(f16_int(bits), a[i] * b[i] + c[i], "n={n} i={i}");
+                }
+                let mk = words(&device.download_blocking(&marker, 0, 4).unwrap());
+                assert_eq!(mk, [0x4E], "n={n}");
+            }
+        }
+
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn subgroup_sums_match_the_per_block_totals_and_write_the_marker() {
+            let device = new_device();
+            for op in [
+                NativeKernelOp::SubgroupSumU32,
+                NativeKernelOp::SubgroupSumF32,
+            ] {
+                for n in LENGTHS {
+                    let x: Vec<u32> = (0..n as u32).map(|i| i % 13 + 1).collect();
+                    let blocks = n.div_ceil(256);
+                    let input = alloc(&device, n * 4);
+                    if op == NativeKernelOp::SubgroupSumU32 {
+                        upload_u32(&device, &input, &x);
+                    } else {
+                        let f: Vec<u32> = x.iter().map(|v| (*v as f32).to_bits()).collect();
+                        upload_u32(&device, &input, &f);
+                    }
+                    let out = alloc(&device, blocks * 4);
+                    let marker = alloc(&device, 4);
+                    let req = request(op, NativeKernelRoute::Native, n, 0);
+                    if !runs_or_unsupported(&device, &req, &[&input], &out, &marker) {
+                        break;
+                    }
+                    let got = words(&device.download_blocking(&out, 0, blocks * 4).unwrap());
+                    for (b, g) in got.iter().enumerate() {
+                        let want: u32 = x.iter().skip(b * 256).take(256).sum();
+                        let have = if op == NativeKernelOp::SubgroupSumU32 {
+                            *g
+                        } else {
+                            f32::from_bits(*g) as u32
+                        };
+                        assert_eq!(have, want, "{op:?} n={n} block={b}");
+                    }
+                    let mk = words(&device.download_blocking(&marker, 0, 4).unwrap());
+                    assert_eq!(mk, [0x4E], "{op:?} n={n}");
+                }
+            }
+        }
+
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn atomic_add_clears_the_output_then_accumulates_and_writes_the_marker() {
+            let device = new_device();
+            for n in LENGTHS {
+                for m in [1_u64, 64, 4096] {
+                    let x: Vec<u32> = (0..n as u32).map(|i| i % 7 + 1).collect();
+                    let f: Vec<u32> = x.iter().map(|v| (*v as f32).to_bits()).collect();
+                    let input = alloc(&device, n * 4);
+                    upload_u32(&device, &input, &f);
+                    let out = alloc(&device, m * 4);
+                    // 前の内容が残らないこと（phase 0 が 0 にすること）も確かめる。
+                    upload_u32(&device, &out, &vec![1.0_f32.to_bits(); m as usize]);
+                    let marker = alloc(&device, 4);
+                    let req = request(NativeKernelOp::AtomicAdd, NativeKernelRoute::Native, n, m);
+                    if !runs_or_unsupported(&device, &req, &[&input], &out, &marker) {
+                        return;
+                    }
+                    let got = words(&device.download_blocking(&out, 0, m * 4).unwrap());
+                    let mut want = vec![0_u32; m as usize];
+                    for (i, v) in x.iter().enumerate() {
+                        want[i % m as usize] += v;
+                    }
+                    for (j, g) in got.iter().enumerate() {
+                        assert_eq!(f32::from_bits(*g) as u32, want[j], "n={n} m={m} j={j}");
+                    }
+                    let mk = words(&device.download_blocking(&marker, 0, 4).unwrap());
+                    assert_eq!(mk, [0x4E], "n={n} m={m}");
+                }
+            }
+        }
+
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn gpu_emulated_route_does_not_touch_output_or_marker() {
+            let device = new_device();
+            let input = alloc(&device, 256 * 4);
+            let out = alloc(&device, 4);
+            let marker = alloc(&device, 4);
+            let req = request(
+                NativeKernelOp::SubgroupSumU32,
+                NativeKernelRoute::GpuEmulated,
+                256,
+                0,
+            );
+            let r = NativeKernelOps::run(&device, &req, &[&input], &out, &marker);
+            assert!(matches!(r, Err(ContractError::Unsupported { .. })), "{r:?}");
+            assert_eq!(words(&device.download_blocking(&out, 0, 4).unwrap()), [0]);
+            assert_eq!(
+                words(&device.download_blocking(&marker, 0, 4).unwrap()),
+                [0]
+            );
+        }
+    }
+
     /// device に触る試験専用の数の口の確認。実機の回でだけ流す。
     #[cfg(test)]
     mod device_tests {

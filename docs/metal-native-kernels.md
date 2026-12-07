@@ -11,7 +11,7 @@ feature `native-blocking-wait` のビルドにだけある。
 | MSL のソース（4 入口） | `crates/contract/src/backend_metal/native_kernels.metal` |
 | device に触らない部品（入口名・起動の値・params・検査の順） | `crates/contract/src/backend_metal.rs` の `native_run` |
 | `MetalDevice` の `Device::native_kernels`・`NativeKernelOps::run`・パイプラインの表 | 同ファイルの `mod imp` |
-| 試験 | 同ファイルの `native_kernel_tests`（device に触らない） |
+| 試験 | 同ファイルの `native_kernel_tests`（device に触らない）と、`mod imp` の `native_kernel_device_tests`（`#[ignore]` 付き。4 操作の境界長・計算結果・印を実機で確かめる） |
 
 ## 入口と束縛
 
