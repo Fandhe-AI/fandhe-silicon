@@ -199,6 +199,14 @@ pub trait Device: Capabilities {
         None
     }
 
+    /// N・G のカーネルを走らせる口。既定は `None`（持たない）。
+    ///
+    /// 持つ背後実装だけが上書きする。feature `native-blocking-wait` のビルドにだけある。対応するタスクのポインタ: TASK-933。
+    #[cfg(feature = "native-blocking-wait")]
+    fn native_kernels(&self) -> Option<&dyn crate::native_kernel::NativeKernelOps> {
+        None
+    }
+
     /// 成果物の検査の口。既定は `None`（持たない）。
     ///
     /// 持つ背後実装だけが上書きする。feature `artifact-inspection` のビルドにだけある。対応する項目のポインタ: DEV-80、TASK-492。

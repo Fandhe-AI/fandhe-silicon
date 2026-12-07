@@ -28,6 +28,8 @@
 //! SPIR-V のバイト列から語の列を作る型と関数（`spirv` モジュール）と、`const` の文脈で語の列を作るマクロ `spirv_words_const!`（crate の根）も feature の条件なしで公開される。
 //! 検証レイヤーの不正を利用側へ届ける受け口（`validation` モジュール）と、失敗の種類を返す入口（`error` モジュールの `FailureClass`）も同じく条件なしで公開される。
 //!
+//! feature `native-blocking-wait` を有効にしたときだけ、N・G のカーネルを走らせる口の型と trait（`native_kernel` モジュール）が公開される。
+//!
 //! feature `ext-interop` を有効にしたときだけ、相互運用の公開の型と `ExternalInterop` の trait（`interop` モジュール）が公開される。
 //!
 //! feature `test-support` を有効にしたときだけ、背後実装の出力を比べるための検証用の道具
@@ -59,6 +61,8 @@ pub mod hash;
 pub mod interop;
 pub mod limit_key;
 pub mod memory;
+#[cfg(feature = "native-blocking-wait")]
+pub mod native_kernel;
 pub mod query_set;
 pub mod render_target;
 pub mod sampler;
