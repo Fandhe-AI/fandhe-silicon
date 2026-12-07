@@ -8381,6 +8381,442 @@ mod timestamp_record_tests {
         assert_eq!(Rc::strong_count(&witness), 1);
     }
 }
+/// N のカーネルを走らせる口の、device に触らない部品（TASK-933）。
+///
+/// 入口名・起動の値・params の配置・検査の順を持つ。`MetalDevice` の `NativeKernelOps::run` が使う。
+#[cfg(feature = "native-blocking-wait")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod native_run {
+    use fandhe_silicon_core::capability::{BackendKind, CapabilityLevel, FeatureId};
+    use fandhe_silicon_core::error::ContractError;
+    use fandhe_silicon_core::memory::BufferHandle;
+    use fandhe_silicon_core::native_kernel::{
+        NativeKernelOp, NativeKernelRequest, NativeKernelRoute,
+    };
+
+    /// N の 4 入口を持つ MSL のソース。
+    pub(super) const NATIVE_KERNELS_MSL: &str = include_str!("backend_metal/native_kernels.metal");
+    /// 1 threadgroup の thread 数。MSL の `kBlock` と同じ。
+    pub(super) const NATIVE_THREADS_PER_GROUP: u32 = 256;
+    /// 総和の threadgroup のメモリのバイト数（256 × 4。16 の倍数）。
+    pub(super) const NATIVE_SUM_TG_BYTES: u32 = 1024;
+    /// params 定数のバイト数。
+    pub(super) const NATIVE_PARAMS_BYTES: usize = 32;
+
+    /// N の入口名。N の 4 操作以外は `None`。
+    pub(super) fn native_entry(op: NativeKernelOp) -> Option<&'static str> {
+        match op {
+            NativeKernelOp::F16Fma => Some("fandhe_native_f16_fma_n"),
+            NativeKernelOp::SubgroupSumU32 => Some("fandhe_native_subgroup_sum_u32_n"),
+            NativeKernelOp::SubgroupSumF32 => Some("fandhe_native_subgroup_sum_f32_n"),
+            NativeKernelOp::AtomicAdd => Some("fandhe_native_atomic_add_f32_n"),
+            _ => None,
+        }
+    }
+
+    /// 能力の段階が S2〜S6 なら走らせられる。
+    pub(super) fn level_runs(level: CapabilityLevel) -> bool {
+        matches!(
+            level,
+            CapabilityLevel::S2
+                | CapabilityLevel::S3
+                | CapabilityLevel::S4
+                | CapabilityLevel::S5
+                | CapabilityLevel::S6
+        )
+    }
+
+    /// 検査の順は、ロスト、値、別の device のバッファ、走らせられない経路。device に触らず、投入しない。
+    ///
+    /// `GpuEmulated` は検査の後に `Unsupported` を返す。
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn precheck_native_run(
+        lost: Result<(), ContractError>,
+        request: &NativeKernelRequest,
+        inputs: &[&BufferHandle],
+        output: &BufferHandle,
+        marker: &BufferHandle,
+        device_id: u64,
+        max_buffer_bytes: u64,
+        level_of: impl Fn(FeatureId) -> CapabilityLevel,
+    ) -> Result<(), ContractError> {
+        lost?;
+        request.check_operands(inputs, output, marker, max_buffer_bytes)?;
+        let foreign = inputs
+            .iter()
+            .copied()
+            .chain([output, marker])
+            .any(|b| b.__backend_device_id() != device_id);
+        if foreign {
+            return Err(ContractError::DeviceMismatch);
+        }
+        match request.route {
+            NativeKernelRoute::Native if level_runs(level_of(request.op.feature())) => Ok(()),
+            _ => Err(ContractError::Unsupported {
+                op: request.op.name(),
+                backend: BackendKind::Metal,
+            }),
+        }
+    }
+
+    /// 1 回の dispatch の値。
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(super) struct NativeDispatch {
+        /// atomic の加算の段。0 が出力の 0 化、1 が加算。ほかの操作は 0。
+        pub(super) phase: u32,
+        /// この dispatch の先頭の threadgroup の、段の中での番号。
+        pub(super) base_group: u64,
+        /// threadgroup の数。
+        pub(super) groups: u32,
+        /// 動的な threadgroup のメモリのバイト数。0 は置かない。
+        pub(super) tg_bytes: u32,
+    }
+
+    /// 要求を、`max_groups` 個以下の threadgroup ごとの dispatch に分ける。
+    ///
+    /// 段の順に並び、`base_group` は段の中で 0 から隙間なく進む。atomic の加算は phase 0（`m` 要素）の後に phase 1（`n` 要素）。
+    pub(super) fn native_launch_plan(
+        request: &NativeKernelRequest,
+        max_groups: u32,
+    ) -> Result<Vec<NativeDispatch>, ContractError> {
+        let block = u64::from(NATIVE_THREADS_PER_GROUP);
+        let max = u64::from(max_groups.max(1));
+        let mut stages: Vec<(u32, u64)> = Vec::new();
+        let mut tg_bytes = 0;
+        match request.op {
+            NativeKernelOp::AtomicAdd => {
+                stages.push((0, request.output_len()?.div_ceil(block)));
+                stages.push((1, request.n.div_ceil(block)));
+            }
+            NativeKernelOp::SubgroupSumU32 | NativeKernelOp::SubgroupSumF32 => {
+                tg_bytes = NATIVE_SUM_TG_BYTES;
+                stages.push((0, request.n.div_ceil(block)));
+            }
+            _ => stages.push((0, request.n.div_ceil(block))),
+        }
+        let mut plan = Vec::new();
+        for (phase, total) in stages {
+            let mut base = 0u64;
+            while base < total {
+                let groups = u32::try_from((total - base).min(max))
+                    .map_err(|_| ContractError::InvalidArgument("group count overflows".into()))?;
+                plan.push(NativeDispatch {
+                    phase,
+                    base_group: base,
+                    groups,
+                    tg_bytes,
+                });
+                base += u64::from(groups);
+            }
+        }
+        Ok(plan)
+    }
+
+    /// MSL の `Params` と同じ配置（n・m・base_group は u64、phase は u32、残りは 0）のバイト列。
+    pub(super) fn native_params_bytes(
+        n: u64,
+        m: u64,
+        base_group: u64,
+        phase: u32,
+    ) -> [u8; NATIVE_PARAMS_BYTES] {
+        let mut out = [0u8; NATIVE_PARAMS_BYTES];
+        out[0..8].copy_from_slice(&n.to_le_bytes());
+        out[8..16].copy_from_slice(&m.to_le_bytes());
+        out[16..24].copy_from_slice(&base_group.to_le_bytes());
+        out[24..28].copy_from_slice(&phase.to_le_bytes());
+        out
+    }
+}
+
+#[cfg(all(test, feature = "native-blocking-wait"))]
+mod native_kernel_tests {
+    use super::native_run::*;
+    use super::*;
+    use fandhe_silicon_core::capability::{BackendKind, CapabilityLevel};
+    use fandhe_silicon_core::memory::{BufferHandle, BufferUsage};
+    use fandhe_silicon_core::native_kernel::{
+        NativeKernelOp, NativeKernelRequest, NativeKernelRoute,
+    };
+
+    const DEVICE: u64 = 7;
+    const OPS: [NativeKernelOp; 4] = [
+        NativeKernelOp::F16Fma,
+        NativeKernelOp::SubgroupSumU32,
+        NativeKernelOp::SubgroupSumF32,
+        NativeKernelOp::AtomicAdd,
+    ];
+    const LENGTHS: [u64; 13] = [
+        1,
+        31,
+        32,
+        33,
+        255,
+        256,
+        257,
+        1000,
+        65_539,
+        1 << 12,
+        1 << 16,
+        1 << 18,
+        1 << 22,
+    ];
+    const MS: [u64; 3] = [1, 64, 4096];
+
+    fn elem(op: NativeKernelOp) -> u64 {
+        if op == NativeKernelOp::F16Fma { 2 } else { 4 }
+    }
+
+    fn request(
+        op: NativeKernelOp,
+        route: NativeKernelRoute,
+        n: u64,
+        m: u64,
+    ) -> NativeKernelRequest {
+        NativeKernelRequest {
+            op,
+            route,
+            n,
+            m: (op == NativeKernelOp::AtomicAdd).then_some(m),
+        }
+    }
+
+    fn buf(size: u64, device: u64) -> BufferHandle {
+        BufferHandle::__backend_new(1, 1, device, size, BufferUsage::STORAGE)
+    }
+
+    fn level(family: Option<u8>, f: FeatureId) -> CapabilityLevel {
+        metal_capability_of(
+            Some(&MetalCapabilitySnapshot {
+                apple_family: family,
+            }),
+            f,
+        )
+        .level
+    }
+
+    fn unsupported(op: NativeKernelOp) -> ContractError {
+        ContractError::Unsupported {
+            op: op.name(),
+            backend: BackendKind::Metal,
+        }
+    }
+
+    fn all_requests() -> Vec<NativeKernelRequest> {
+        let mut v = Vec::new();
+        for op in OPS {
+            for n in LENGTHS {
+                if op == NativeKernelOp::AtomicAdd {
+                    for m in MS {
+                        v.push(request(op, NativeKernelRoute::Native, n, m));
+                    }
+                } else {
+                    v.push(request(op, NativeKernelRoute::Native, n, 0));
+                }
+            }
+        }
+        v
+    }
+
+    // 起動の値の表が、dispatch の引数の検査を通り、段ごとに要素を過不足なく覆う。
+    #[test]
+    fn launch_plans_pass_the_dispatch_argument_check() {
+        for req in all_requests() {
+            let plan = native_launch_plan(&req, u32::MAX).unwrap();
+            let k = u32::try_from(req.op.input_count()).unwrap();
+            let out_len = req.output_len().unwrap();
+            let slots: Vec<u32> = (0..k + 3).collect();
+            let mut bindings: Vec<BindingArg> = (0..k)
+                .map(|slot| BindingArg {
+                    slot,
+                    offset: 0,
+                    buffer_len: req.n * elem(req.op),
+                })
+                .collect();
+            bindings.push(BindingArg {
+                slot: k,
+                offset: 0,
+                buffer_len: out_len * elem(req.op),
+            });
+            bindings.push(BindingArg {
+                slot: k + 1,
+                offset: 0,
+                buffer_len: 4,
+            });
+            let consts = [ConstantArg {
+                slot: k + 2,
+                len: NATIVE_PARAMS_BYTES,
+            }];
+            for d in &plan {
+                let tg_one = [ThreadgroupArg {
+                    index: 0,
+                    bytes: d.tg_bytes,
+                }];
+                let tg: &[ThreadgroupArg] = if d.tg_bytes == 0 { &[] } else { &tg_one };
+                check_dispatch_args(&DispatchArgs {
+                    dispatch_dims: [d.groups, 1, 1],
+                    threads_per_threadgroup: [NATIVE_THREADS_PER_GROUP, 1, 1],
+                    bindings: &bindings,
+                    constants: &consts,
+                    threadgroup_memory: tg,
+                    layout_slots: &slots,
+                    pipeline_max_total_threads: 256,
+                    pipeline_static_threadgroup_memory: 0,
+                    device_max_threadgroup_memory: 16384,
+                    device_max_threads_per_threadgroup: [1024, 1024, 1024],
+                    max_dispatch_dims: [u32::MAX; 3],
+                })
+                .unwrap();
+            }
+            let stages: Vec<(u32, u64)> = if req.op == NativeKernelOp::AtomicAdd {
+                vec![(0, out_len), (1, req.n)]
+            } else {
+                vec![(0, req.n)]
+            };
+            for (phase, elems) in stages {
+                let groups: u64 = plan
+                    .iter()
+                    .filter(|d| d.phase == phase)
+                    .map(|d| u64::from(d.groups))
+                    .sum();
+                assert!(groups * 256 >= elems);
+                assert!((groups - 1) * 256 < elems);
+            }
+            if matches!(
+                req.op,
+                NativeKernelOp::SubgroupSumU32 | NativeKernelOp::SubgroupSumF32
+            ) {
+                let groups: u64 = plan.iter().map(|d| u64::from(d.groups)).sum();
+                assert_eq!(groups, out_len);
+            }
+        }
+    }
+
+    #[test]
+    fn launch_plans_split_by_the_group_limit_without_gaps() {
+        let req = request(
+            NativeKernelOp::AtomicAdd,
+            NativeKernelRoute::Native,
+            256 * 10,
+            256 * 4,
+        );
+        let plan = native_launch_plan(&req, 3).unwrap();
+        let phases: Vec<u32> = plan.iter().map(|d| d.phase).collect();
+        assert_eq!(phases, [0, 0, 1, 1, 1, 1]);
+        let bases: Vec<u64> = plan.iter().map(|d| d.base_group).collect();
+        assert_eq!(bases, [0, 3, 0, 3, 6, 9]);
+        assert!(plan.iter().all(|d| d.groups <= 3));
+        let total: u64 = plan.iter().map(|d| u64::from(d.groups)).sum();
+        assert_eq!(total, 4 + 10);
+    }
+
+    #[test]
+    fn precheck_orders_lost_values_foreign_buffers_then_capability() {
+        let ok = request(NativeKernelOp::F16Fma, NativeKernelRoute::Native, 4, 0);
+        let inputs = [buf(8, DEVICE), buf(8, DEVICE), buf(8, DEVICE)];
+        let refs: Vec<&BufferHandle> = inputs.iter().collect();
+        let out = buf(8, DEVICE);
+        type Args<'a> = (
+            Result<(), ContractError>,
+            &'a NativeKernelRequest,
+            &'a BufferHandle,
+            Option<u8>,
+        );
+        let run = |(lost, req, mark, fam): Args<'_>| {
+            precheck_native_run(lost, req, &refs, &out, mark, DEVICE, 1 << 30, |f| {
+                level(fam, f)
+            })
+        };
+        let bad = request(NativeKernelOp::F16Fma, NativeKernelRoute::Native, 0, 0);
+        let own_mark = buf(4, DEVICE);
+        let foreign_mark = buf(4, DEVICE + 1);
+        let lost = Err(ContractError::DeviceLost { generation: 1 });
+        assert!(matches!(
+            run((lost, &bad, &foreign_mark, None)),
+            Err(ContractError::DeviceLost { .. })
+        ));
+        assert!(matches!(
+            run((Ok(()), &bad, &foreign_mark, Some(9))),
+            Err(ContractError::InvalidArgument(_))
+        ));
+        assert!(matches!(
+            run((Ok(()), &ok, &foreign_mark, None)),
+            Err(ContractError::DeviceMismatch)
+        ));
+        assert!(run((Ok(()), &ok, &own_mark, Some(9))).is_ok());
+        assert!(matches!(
+            run((Ok(()), &ok, &own_mark, None)),
+            Err(e) if e == unsupported(NativeKernelOp::F16Fma)
+        ));
+    }
+
+    #[test]
+    fn precheck_follows_the_capability_table() {
+        for op in OPS {
+            let req = request(op, NativeKernelRoute::Native, 4, 4);
+            let inputs: Vec<BufferHandle> =
+                (0..op.input_count()).map(|_| buf(64, DEVICE)).collect();
+            let refs: Vec<&BufferHandle> = inputs.iter().collect();
+            let (out, mark) = (buf(64, DEVICE), buf(4, DEVICE));
+            let run = |req: &NativeKernelRequest, fam: Option<u8>| {
+                precheck_native_run(Ok(()), req, &refs, &out, &mark, DEVICE, 1 << 30, |f| {
+                    level(fam, f)
+                })
+            };
+            for fam in [None, Some(1u8), Some(6), Some(7), Some(9)] {
+                let got = run(&req, fam);
+                let expect = level_runs(level(fam, op.feature()));
+                assert_eq!(got.is_ok(), expect, "{op:?} {fam:?}");
+                if let Err(e) = got {
+                    assert_eq!(e, unsupported(op));
+                }
+            }
+            let uncaptured =
+                precheck_native_run(Ok(()), &req, &refs, &out, &mark, DEVICE, 1 << 30, |f| {
+                    metal_capability_of(None, f).level
+                });
+            assert_eq!(uncaptured, Err(unsupported(op)));
+            let g = request(op, NativeKernelRoute::GpuEmulated, 4, 4);
+            assert_eq!(run(&g, Some(9)), Err(unsupported(op)));
+        }
+        assert!(level_runs(level(Some(9), NativeKernelOp::F16Fma.feature())));
+        assert!(level_runs(level(
+            Some(7),
+            NativeKernelOp::AtomicAdd.feature()
+        )));
+        assert!(!level_runs(level(
+            Some(6),
+            NativeKernelOp::AtomicAdd.feature()
+        )));
+    }
+
+    #[test]
+    fn msl_source_has_the_native_entries_and_marker() {
+        let mut names = Vec::new();
+        for op in OPS {
+            let name = native_entry(op).unwrap();
+            assert!(
+                NATIVE_KERNELS_MSL.contains(&format!("kernel void {name}(")),
+                "{name}"
+            );
+            names.push(name);
+        }
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), 4);
+        assert!(NATIVE_KERNELS_MSL.contains("0x4E"));
+        assert_eq!(NativeKernelRoute::Native.marker(), 0x4E);
+    }
+
+    #[test]
+    fn params_bytes_follow_the_msl_layout() {
+        let b = native_params_bytes(0x0102, 0x0304, 0x0506, 1);
+        assert_eq!(&b[0..8], &0x0102u64.to_le_bytes());
+        assert_eq!(&b[8..16], &0x0304u64.to_le_bytes());
+        assert_eq!(&b[16..24], &0x0506u64.to_le_bytes());
+        assert_eq!(&b[24..28], &1u32.to_le_bytes());
+        assert_eq!(&b[28..], &[0u8; 4]);
+    }
+}
 #[cfg(target_os = "macos")]
 mod imp {
     use std::cell::{Cell, RefCell};
@@ -8394,6 +8830,11 @@ mod imp {
     use super::check_requirements;
     #[cfg(feature = "graphics")]
     use super::merge_requirements;
+    #[cfg(feature = "native-blocking-wait")]
+    use super::native_run::{
+        NATIVE_KERNELS_MSL, native_entry, native_launch_plan, native_params_bytes,
+        precheck_native_run,
+    };
     #[cfg(feature = "native-blocking-wait")]
     use super::span_of;
     use super::sweep_stale_table;
@@ -8449,6 +8890,10 @@ mod imp {
         CompareFunction, DepthConfig, DepthFormat, GraphicsOps, IndexFormat, PixelFormat,
         RenderEncoder, ScissorRect, Viewport,
     };
+    #[cfg(feature = "native-blocking-wait")]
+    use fandhe_silicon_core::native_kernel::{
+        NativeKernelOp, NativeKernelOps, NativeKernelRequest, NativeKernelRoute,
+    };
     use fandhe_silicon_core::query_set::{RecordedUse, ResolveLedger};
     #[cfg(feature = "graphics")]
     use fandhe_silicon_core::render_target::RenderTargetHandle;
@@ -8474,7 +8919,7 @@ mod imp {
     use fandhe_silicon_core::device_lost::{DeviceLostNotify, LostCallback};
     use fandhe_silicon_core::error::DeviceLostReason;
     use fandhe_silicon_core::error::{CompletionState, CompletionStateEx, ContractError};
-    #[cfg(feature = "artifact-inspection")]
+    #[cfg(any(feature = "artifact-inspection", feature = "native-blocking-wait"))]
     use fandhe_silicon_core::execution::MslMathMode;
     use fandhe_silicon_core::execution::validate_declared_operands;
     use fandhe_silicon_core::execution::{
@@ -8912,6 +9357,9 @@ mod imp {
         /// 問合せの組の表。錠の順は、バッファの表の錠、この表の錠、投入済みの表の錠。Metal の呼び出しの間は握らない
         /// （`commit_records` の積み込みの間だけは、通し番号の登録のために握る）。
         query_sets: Mutex<QuerySetTable<MetalSampleBuffer>>,
+        /// N・G のカーネルのパイプライン。device ごとに 1 回作って持つ。錠は Metal・投入の呼び出しの間は握らない。
+        #[cfg(feature = "native-blocking-wait")]
+        native_pipelines: Mutex<HashMap<(NativeKernelOp, NativeKernelRoute), Arc<PipelineHandle>>>,
         /// `Profile::Graphics` で作った device だけ `true`。`graphics()` が `Some` を返す条件。
         #[cfg(feature = "graphics")]
         graphics_enabled: bool,
@@ -9814,6 +10262,8 @@ mod imp {
                 query_support,
                 timestamp_counter_set,
                 query_sets: Mutex::new(QuerySetTable::new()),
+                #[cfg(feature = "native-blocking-wait")]
+                native_pipelines: Mutex::new(HashMap::new()),
                 #[cfg(feature = "graphics")]
                 graphics_enabled: false,
                 #[cfg(feature = "graphics")]
@@ -10380,6 +10830,110 @@ mod imp {
         MetalCapabilitySnapshot { apple_family }
     }
 
+    #[cfg(feature = "native-blocking-wait")]
+    impl MetalDevice {
+        /// N の入口のパイプラインを引く。無ければ `Safe` の `MslWithOptions` で作って表に置く。
+        ///
+        /// 表の錠は有無の確認と登録の間だけ持ち、作成の間は握らない。
+        fn native_pipeline(
+            &self,
+            op: NativeKernelOp,
+            route: NativeKernelRoute,
+        ) -> Result<Arc<PipelineHandle>, ContractError> {
+            let key = (op, route);
+            let cached = self
+                .native_pipelines
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(&key)
+                .cloned();
+            if let Some(handle) = cached {
+                return Ok(handle);
+            }
+            let unsupported = || ContractError::Unsupported {
+                op: op.name(),
+                backend: BackendKind::Metal,
+            };
+            let entry_point = native_entry(op).ok_or_else(unsupported)?;
+            let slots = (0..=u32::try_from(op.input_count()).map_err(|_| unsupported())? + 2)
+                .collect::<Vec<u32>>();
+            let handle = Arc::new(ComputeOps::create_pipeline(
+                self,
+                PipelineInput::MslWithOptions {
+                    source: NATIVE_KERNELS_MSL,
+                    entry_point,
+                    math_mode: MslMathMode::Safe,
+                },
+                &BindingLayout::new(slots),
+            )?);
+            self.native_pipelines
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(key, handle.clone());
+            Ok(handle)
+        }
+    }
+
+    /// N のカーネルを投入し、完了を待って戻る。`GpuEmulated` は検査の後に `Unsupported`。
+    ///
+    /// 照らす順は `precheck_native_run`。製品のビルドでは投入の門で `Unsupported { op: "submit" }` になる。
+    #[cfg(feature = "native-blocking-wait")]
+    impl NativeKernelOps for MetalDevice {
+        fn run(
+            &self,
+            request: &NativeKernelRequest,
+            inputs: &[&BufferHandle],
+            output: &BufferHandle,
+            marker: &BufferHandle,
+        ) -> Result<(), ContractError> {
+            use fandhe_silicon_core::execution::{Binding, ConstantBinding, ThreadgroupMemory};
+
+            precheck_native_run(
+                self.check_not_lost(),
+                request,
+                inputs,
+                output,
+                marker,
+                self.id,
+                self.limits.max_buffer_bytes,
+                |f| Capabilities::query_ex(self, f).level,
+            )?;
+            let pipeline = self.native_pipeline(request.op, request.route)?;
+            let plan = native_launch_plan(request, self.limits.max_dispatch_dims[0])?;
+            let input_count = inputs.len();
+            let const_slot = u32::try_from(input_count + 2)
+                .map_err(|_| ContractError::InvalidArgument("too many inputs".into()))?;
+            let out_slot = const_slot - 2;
+            let mut bindings: Vec<Binding<'_>> = inputs
+                .iter()
+                .enumerate()
+                .map(|(i, b)| Binding::new(i as u32, b, 0))
+                .collect();
+            bindings.push(Binding::new(out_slot, output, 0));
+            bindings.push(Binding::new(out_slot + 1, marker, 0));
+            let mut encoder = CommandQueue::create_encoder(self);
+            for d in &plan {
+                let params =
+                    native_params_bytes(request.n, request.m.unwrap_or(0), d.base_group, d.phase);
+                let consts = [ConstantBinding::new(const_slot, &params)];
+                let tg = [ThreadgroupMemory::new(0, d.tg_bytes)];
+                let tg: &[ThreadgroupMemory] = if d.tg_bytes == 0 { &[] } else { &tg };
+                CommandQueue::dispatch_ex(
+                    self,
+                    &mut encoder,
+                    &pipeline,
+                    &bindings,
+                    &consts,
+                    [d.groups, 1, 1],
+                    [super::native_run::NATIVE_THREADS_PER_GROUP, 1, 1],
+                    tg,
+                )?;
+            }
+            let token = CommandQueue::submit(self, encoder, &[])?;
+            CommandQueue::wait_blocking(self, token, None)
+        }
+    }
+
     impl Capabilities for MetalDevice {
         /// 捕捉した能力の判定の材料と表から決める。下位の API を呼ばない。
         fn query(&self, feature: FeatureId) -> CapabilityLevel {
@@ -10473,6 +11027,12 @@ mod imp {
 
         fn generation(&self) -> u64 {
             self.current_generation()
+        }
+
+        // N・G のカーネルの口は TASK-933 のポインタ。
+        #[cfg(feature = "native-blocking-wait")]
+        fn native_kernels(&self) -> Option<&dyn NativeKernelOps> {
+            Some(self)
         }
 
         #[cfg(feature = "fault-injection")]
