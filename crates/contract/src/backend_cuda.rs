@@ -19836,3 +19836,80 @@ mod raster_blend_feature_tests {
         assert_eq!(tail, RASTER_BLEND_KEYS.to_vec());
     }
 }
+
+/// 能力の表のラスタライズ・ブレンドの 5 機能の行の、device の要る試験（TASK-1193）。device の無い環境では流さない。
+#[cfg(test)]
+mod raster_blend_feature_device_tests {
+    use super::*;
+
+    fn device() -> Box<dyn Device> {
+        CudaDeviceProvider::request(DeviceRequest {
+            backend: BackendKind::Cuda,
+            profile: Profile::ComputeOnly,
+            ownership: DeviceOwnership::ProductIndependent,
+        })
+        .expect("request")
+    }
+
+    /// 開いた device の `query_ex` が `Unsupported`・`ProvidedBySameGpu`（`Vulkan`）・根拠なしで、`query` が `Unsupported`。値を 1 行で標準出力に出す。
+    fn assert_provided_by_vulkan_over_the_device(key: FeatureId) {
+        let d = device();
+        let q = d.query_ex(key);
+        assert_eq!(
+            q,
+            CapabilityQuery {
+                level: CapabilityLevel::Unsupported,
+                unsupported_reason: Some(UnsupportedReason::ProvidedBySameGpu {
+                    backend: BackendKind::Vulkan,
+                }),
+                evidence: None,
+            },
+            "{key:?}"
+        );
+        assert_eq!(d.query(key), CapabilityLevel::Unsupported, "{key:?}");
+        println!(
+            "query: feature={} level={:?} reason={:?} evidence={:?}",
+            key.0, q.level, q.unsupported_reason, q.evidence
+        );
+    }
+
+    // COVF-93・COVF-162・COVF-163・COVF-164・COVF-165
+    /// `FEATURE_POLYGON_MODE_LINE` は、開いた device で `Unsupported`・`ProvidedBySameGpu`（`Vulkan`）・根拠なし。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn polygon_mode_line_is_provided_by_vulkan_over_the_device() {
+        assert_provided_by_vulkan_over_the_device(FEATURE_POLYGON_MODE_LINE);
+    }
+
+    // COVF-93・COVF-162・COVF-163・COVF-164・COVF-165
+    /// `FEATURE_POLYGON_MODE_POINT` は、開いた device で `Unsupported`・`ProvidedBySameGpu`（`Vulkan`）・根拠なし。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn polygon_mode_point_is_provided_by_vulkan_over_the_device() {
+        assert_provided_by_vulkan_over_the_device(FEATURE_POLYGON_MODE_POINT);
+    }
+
+    // COVF-93・COVF-162・COVF-163・COVF-164・COVF-165
+    /// `FEATURE_CONSERVATIVE_RASTERIZATION` は、開いた device で `Unsupported`・`ProvidedBySameGpu`（`Vulkan`）・根拠なし。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn conservative_rasterization_is_provided_by_vulkan_over_the_device() {
+        assert_provided_by_vulkan_over_the_device(FEATURE_CONSERVATIVE_RASTERIZATION);
+    }
+
+    // COVF-93・COVF-162・COVF-163・COVF-164・COVF-165
+    /// `FEATURE_DEPTH_CLIP_CONTROL` は、開いた device で `Unsupported`・`ProvidedBySameGpu`（`Vulkan`）・根拠なし。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn depth_clip_control_is_provided_by_vulkan_over_the_device() {
+        assert_provided_by_vulkan_over_the_device(FEATURE_DEPTH_CLIP_CONTROL);
+    }
+
+    // COVF-93・COVF-162・COVF-163・COVF-164・COVF-165
+    /// `FEATURE_DUAL_SOURCE_BLENDING` は、開いた device で `Unsupported`・`ProvidedBySameGpu`（`Vulkan`）・根拠なし。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn dual_source_blending_is_provided_by_vulkan_over_the_device() {
+        assert_provided_by_vulkan_over_the_device(FEATURE_DUAL_SOURCE_BLENDING);
+    }
+}

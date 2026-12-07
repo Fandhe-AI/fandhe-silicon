@@ -15,6 +15,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 返す値 | 同じファイルの `PROVIDED_BY_VULKAN_QUERY` | 同左 |
 | 規則の当て方 | 同じファイルの `evaluate`（`cuda_capability_of` から呼ばれる） | 同左 |
 | device に触らない試験 | `backend_cuda.rs` の `raster_blend_feature_tests` module の 3 本 | 下の「確かめ方」 |
+| device の要る試験 | `backend_cuda.rs` の `raster_blend_feature_device_tests` module の 5 本 | 下の「device の要る試験（2/3）」 |
 
 ## 5 機能の行（1/3）
 
@@ -49,6 +50,24 @@ cargo test -p fandhe-silicon-contract --features backend-cuda,test-support --lib
 ```
 
 1 本目は `3 passed; 0 failed; 0 ignored`。2 本目は `0 failed`。3 本目は能力の表の既存の試験（`keys_without_a_row_are_unlisted`・`table_passes_the_common_checks` を含む）を流し、`0 failed`。
+
+## device の要る試験（2/3）
+
+どれも `#[ignore = "requires a CUDA device"]` が付く。`CudaDeviceProvider::request`（`ComputeOnly`・`ProductIndependent`）で開いた device で、`query_ex` が `Unsupported`・`ProvidedBySameGpu { backend: Vulkan }`・根拠なし、`query` が `Unsupported` であることを照らし、`query: feature=<鍵> level=<段階> reason=<理由> evidence=<根拠>` の 1 行を標準出力に出す。
+
+| 試験 | 鍵 |
+| ---- | -- |
+| `raster_blend_feature_device_tests::polygon_mode_line_is_provided_by_vulkan_over_the_device` | `FEATURE_POLYGON_MODE_LINE` |
+| `raster_blend_feature_device_tests::polygon_mode_point_is_provided_by_vulkan_over_the_device` | `FEATURE_POLYGON_MODE_POINT` |
+| `raster_blend_feature_device_tests::conservative_rasterization_is_provided_by_vulkan_over_the_device` | `FEATURE_CONSERVATIVE_RASTERIZATION` |
+| `raster_blend_feature_device_tests::depth_clip_control_is_provided_by_vulkan_over_the_device` | `FEATURE_DEPTH_CLIP_CONTROL` |
+| `raster_blend_feature_device_tests::dual_source_blending_is_provided_by_vulkan_over_the_device` | `FEATURE_DUAL_SOURCE_BLENDING` |
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda::raster_blend_feature_device_tests
+```
+
+`0 passed; 0 failed; 5 ignored` になる。
 
 ## 段
 
