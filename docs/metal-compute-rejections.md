@@ -56,10 +56,10 @@ device の要る試験の型検査（macOS でなくてよい）:
 cargo clippy -p fandhe-silicon-contract --target aarch64-apple-darwin --features backend-metal,native-blocking-wait,fault-injection,test-support --lib --tests -- -D warnings
 ```
 
-表の試験の名前の引き方（関数名の後に `(` を付ける）:
+表の試験の名前の引き方（関数名の後に `(` を付け、試験のファイルは Metal のものに絞る）:
 
 ```bash
-git grep -n "fn <名前>(" -- crates/contract/src/backend_metal.rs crates/contract/tests
+git grep -n "fn <名前>(" -- crates/contract/src/backend_metal.rs 'crates/contract/tests/backend_metal*.rs'
 ```
 
 ## 完了の条件の確かめ（2/2）
