@@ -5258,7 +5258,7 @@ mod vulkan_only_feature_tests {
 
     /// `NoApi` の規則の行は、6 つの鍵に 1 つずつで、ほかの鍵に無い。
     #[test]
-    fn the_no_api_rows_are_the_four_keys() {
+    fn the_no_api_rows_are_the_six_keys() {
         let rows: Vec<FeatureId> = METAL_FEATURE_TABLE
             .iter()
             .filter(|row| row.rule == MetalRule::NoApi)
@@ -5276,7 +5276,7 @@ mod vulkan_only_feature_tests {
 
     /// 6 つの鍵は、捕捉の失敗を含むどの捕捉の値でも `Unsupported`・`NoApi`・根拠なしを返す。
     #[test]
-    fn the_four_keys_are_no_api_without_evidence_for_every_capture() {
+    fn the_six_keys_are_no_api_without_evidence_for_every_capture() {
         for key in NO_API_KEYS {
             for s in captures() {
                 assert_eq!(
@@ -5290,7 +5290,7 @@ mod vulkan_only_feature_tests {
 
     /// 鍵の一覧の中で、`NoApi` を返す鍵は 6 つだけ。
     #[test]
-    fn only_the_four_keys_are_no_api_for_every_capture() {
+    fn only_the_six_keys_are_no_api_for_every_capture() {
         for s in captures() {
             let mut no_api = Vec::new();
             for list in [

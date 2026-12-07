@@ -33,7 +33,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | `raster_feature_tests::polygon_mode_point_is_no_api_without_evidence_for_every_capture` | `FEATURE_POLYGON_MODE_POINT` の表の行が 1 つで規則が `MetalRule::NoApi`、捕捉の失敗・Apple の family なし・世代 1〜9 のどれでも `Unsupported`・`NoApi`・根拠なし |
 | `raster_feature_tests::conservative_rasterization_is_no_api_without_evidence_for_every_capture` | `FEATURE_CONSERVATIVE_RASTERIZATION` について同じ |
 
-`MetalRule::NoApi` の行の鍵の集合を照らす `vulkan_only_feature_tests` の 3 本は、期待をこの 2 つの鍵を足した 6 つに広げてある（名前は変わらない。[metal-vulkan-only-feature-query](metal-vulkan-only-feature-query.md)）。
+`MetalRule::NoApi` の行の鍵の集合を照らす `vulkan_only_feature_tests` の 3 本は、期待をこの 2 つの鍵を足した 6 つに広げてある（試験の名前の four を six に改めた。モジュール名は変わらない。[metal-vulkan-only-feature-query](metal-vulkan-only-feature-query.md)）。
 
 ### 確かめ方
 
