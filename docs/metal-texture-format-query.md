@@ -17,6 +17,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | device に触らない試験 | `backend_metal.rs` の `texture_format_key_tests` module の 3 本（どの OS でも流れる） | 下の「確かめ方」 |
 | 15 鍵の値の device に触らない試験（2/4） | `backend_metal.rs` の `texture_format_capture_tests` module（どの OS でも流れる） | 下の「8 ビット系 15 鍵の値の device に触らない試験（2/4）」 |
 | 15 鍵の問合せと作成の device の要る試験（3/4） | `crates/contract/tests/backend_metal_texture_format_query.rs`（`[[test]]` の feature は `backend-metal`・`graphics`・`test-support`。cfg は `target_os = "macos"`） | 下の「8 ビット系 15 鍵の問合せと作成の device の要る試験（3/4）」 |
+| 13 鍵の値の device に触らない試験（TASK-1317 の 2/4） | `backend_metal.rs` の `texture_format_wide_packed_capture_tests` module（どの OS でも流れる） | 下の「32 ビット系・詰め形式 13 鍵の値の device に触らない試験（TASK-1317 の 2/4）」 |
 
 ## 8 ビット系 15 形式の鍵の表（1/4）
 
@@ -151,6 +152,27 @@ Linux では 1 本目は `running 0 tests` と `test result: ok. 0 passed; 0 fai
 | `other_format_keys_have_no_row` | 除く鍵 15 → 28 |
 
 確かめ方: `cargo test -p fandhe-silicon-contract --features backend-metal --lib backend_metal::texture_format_key_tests`（`backend-metal,graphics` と `--all-features` の組でも同じ）。期待は `test result: ok. 3 passed; 0 failed; 0 ignored`。
+
+## 32 ビット系・詰め形式 13 鍵の値の device に触らない試験（TASK-1317 の 2/4）
+
+捕捉の値は、捕捉の失敗・Apple の family なし・世代 1・6・9 の 5 つ。期待は `CapabilityQuery` のリテラルで書き、`metal_runtime_decided` を経由しない。
+
+| 試験 | 照らす値 |
+| ---- | -------- |
+| `texture_format_wide_packed_capture_tests::thirteen_keys_by_five_captures` | 13 鍵が重ならず、`TEXTURE_FORMAT_QUERY_KEYS` にあり、形式の鍵の表に 1 行ずつ、機能の表・表示先の表に行が無い。5 つの捕捉の値で、捕捉の失敗は `S0`（理由・根拠なし）、family なし・世代 1 は `Unsupported`（`NotSupported`・`RuntimeApi`）、世代 6・9 は `S2`（`RuntimeApi`）。`S0` は捕捉の失敗だけ |
+| `texture_format_wide_packed_capture_tests::format_unit_equals_query_ex_of_the_wide_and_packed_keys` | `TEXTURE_FORMAT_ROWS` の 13 組で、`texture_format_features(format).format_query()` が同じ鍵の `query_ex` と等しく、上の値とも等しい |
+| `texture_format_wide_packed_capture_tests::wide_and_packed_rows_pass_the_common_table_checks`（`test-support` のとき） | 形式の鍵の表が `check_table_keys`・`check_table_queries`（5 つの捕捉の値）を通る |
+| `texture_format_wide_packed_capture_tests::wide_and_packed_keys_are_looked_up_by_exact_match` | 似た綴りの鍵・空の鍵・上限と downlevel の鍵の全件が、5 つの捕捉の値で `metal_capability_of` と `query_ex` の両方とも `UNLISTED_FEATURE_QUERY` |
+
+### 確かめ方
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-metal --lib backend_metal::texture_format_wide_packed_capture_tests
+cargo test -p fandhe-silicon-contract --features backend-metal,graphics --lib backend_metal::texture_format_wide_packed_capture_tests
+cargo test -p fandhe-silicon-contract --all-features --lib backend_metal::texture_format_wide_packed_capture_tests
+```
+
+先の 2 つは `3 passed; 0 failed; 0 ignored`、`--all-features` は `4 passed; 0 failed; 0 ignored` になる。
 
 ## 完了の条件の確かめ（4/4）
 
