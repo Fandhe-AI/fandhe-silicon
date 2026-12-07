@@ -36,7 +36,7 @@
 
 ## device の要る試験
 
-`measure/crates/upper-dispatch/tests/metal_dispatch.rs`。`#![cfg(target_os = "macos")]` で、macOS 以外では 0 件。試験は 1 本で、`#[ignore = "touches the Metal device; run only in a dedicated device session"]` を付ける。
+`measure/crates/upper-dispatch/tests/metal_dispatch.rs`。`#![cfg(target_os = "macos")]` で、macOS 以外では 0 件。試験は 3 本で、どれも `#[ignore = "touches the Metal device; run only in a dedicated device session"]` を付ける。device は試験ごとに取り直す。次の節は 1 本目（入力 10 件の比べ）。
 
 - device: `MetalDeviceProvider::request`（`ComputeOnly`・`ProductIndependent`）を試験の中で 1 回取る。
 - カーネル: `PipelineInput::Msl` の 3 つの入口を `layout_slots` で選ぶ。`[0]` は `one_f32`、`[3]` は `one_u32`、`[0, 1, 2, 3]` は `four`。
@@ -62,6 +62,27 @@
 - `Pass` は dispatch が `Ok(())`。C 系は `InvalidArgument` で、文言が `C4:`〜`C8:` の接頭辞で始まる。`zero_dispatch_dims` は `InvalidArgument` で、文言に `dispatch_dims` を含む。
 
 最後に (`Pass`, C 系, `ZeroDispatchDims`) の件数が (3, 6, 1) であることを照らす。投入（`submit`）はしない。
+
+### 対応しない入力の作成
+
+試験 `unsupported_spirv_input_is_rejected_with_the_same_value_on_both_paths`。宣言の照らしを通る入力 `pass_base` に、`PipelineInput::SpirV`（入口 `one_f32`）を渡す。
+
+- 2 つの `Outcome` が等しく、dispatch は `None`。
+- 作成の結果は `ContractError::ArtifactRejected` で、`kind` が `unsupported-input`、`reason` が `SpirV` を含む。
+- 下-1 の `create_pipeline_checked` を直接呼んだ `Err` と、`ComputePipeline::create_checked` の `Err` が等しい。
+
+投入はしない。
+
+### 束縛の組の作成と dispatch
+
+試験 `bind_group_creation_checks_nothing_and_the_rejection_comes_from_dispatch`。入力 `c7_undeclared_slot`（宣言に無い slot のバッファ）と `c4_offset_past_end`（バッファの大きさを超える offset）を、入口 `one_f32` で流す。
+
+- 上の層のパイプラインの作成は `Ok`。
+- `BindGroup::new` は値をそのまま返す（失敗の経路が無い）。
+- 拒否は `dispatch_workgroups` で初めて返り、`InvalidArgument` で文言が `C7:`／`C4:` で始まる。
+- 同じ入力の `run_direct` の dispatch の結果と等しい。
+
+記録先は投入せずに落とし、確保したバッファは `free` する。
 
 ## 確かめ方
 
