@@ -282,3 +282,29 @@ make upper-layer-check
 `make upper-layer-check` の `record:` の行の今の値（base a55b6176）: `measure_pkgs=7`・`measure_contract_pkgs=3`・`measure_forbidden=0`。
 
 完了の条件の正は private spec 側の記録に従う（ポインタのみ。`docs/spec/05-tasks.md` の TASK-2425）。
+
+## 完了の条件の確かめ（TASK-2425 の 5/5）
+
+origin/main のコミット `09c6288c`（4/5 の試験を足したコミット `1ef2ac9f` を含む）の push の `ci.yml` の run `47904862219`（success）のジョブのログと、同じコミットのソースから観測した。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ---- | ---- | ---- |
+| (1) | device に触らない試験の宣言 | コマンド 2 | `tests/cuda_kernel.rs` に `#[test]` が 6 本。`#[ignore` は 0 |
+| (2) | device の要る試験の宣言 | コマンド 1 | `tests/cuda_dispatch.rs` の先頭は `#![cfg(feature = "cuda")]`。`#[test]` が 5 本（`both_paths_agree_and_match_the_expected_check_on_pass_and_c4_to_c8_inputs`・`both_paths_reject_c1_and_c3_inputs_at_creation_with_the_same_value`・`both_paths_agree_and_reject_zero_and_over_limit_dispatch_dims`・`unsupported_msl_input_is_rejected_with_the_same_value_on_both_paths`・`bind_group_creation_checks_nothing_and_the_rejection_comes_from_dispatch`）で、どれも `#[ignore = "requires a CUDA device"]` 付き |
+| (3) | Linux の CI（ジョブ `make deny (cargo-deny)` の `make measure-verify`） | コマンド 3・4（ジョブ `146927071595`） | `tests/cuda_dispatch.rs` は `0 passed; 0 failed; 5 ignored`。`tests/cuda_kernel.rs` は `6 passed; 0 failed; 0 ignored` |
+| (4) | macOS の CI（ジョブ `make verify + build-profiles (macos-latest)` の `make measure-verify`） | コマンド 3・4（ジョブ `146927499781`） | `tests/cuda_dispatch.rs` は `0 passed; 0 failed; 5 ignored`。`tests/cuda_kernel.rs` は `6 passed; 0 failed; 0 ignored` |
+| (5) | 測定の workspace の検査 | ジョブ `146927071595` の `make upper-layer-check` の `record:` の行 | `measure_pkgs=7`・`measure_contract_pkgs=3`・`measure_forbidden=0` |
+| (6) | 手元の品質ゲート | `make check`・`make verify`・`make measure-verify`・`make deny` | 終了コードはすべて 0 |
+
+CI の観測は `--ignored` を付けない実行で、device の要る 5 本は ignored として数えられた。`--ignored` 付きで device に触る実行はしていないので、その結果はこの節に書かない。
+
+### 5/5 のコマンド
+
+```text
+1: grep -nE '^#!\[cfg|^\s*#\[(test|ignore)|^fn ' measure/crates/upper-dispatch/tests/cuda_dispatch.rs
+2: grep -nE '^\s*#\[(test|ignore)' measure/crates/upper-dispatch/tests/cuda_kernel.rs
+3: gh run view 47904862219 --json conclusion,headSha
+4: gh api --allow-escape-sequences repos/<owner>/<repo>/actions/jobs/<ジョブ ID>/logs（`Running tests/cuda_(dispatch|kernel).rs` の後の `test result:` の行を引く）
+```
+
+完了の条件の正は private spec 側の記録に従う（ポインタのみ。`docs/spec/05-tasks.md` の TASK-2425）。
