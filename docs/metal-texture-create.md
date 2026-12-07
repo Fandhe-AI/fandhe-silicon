@@ -28,10 +28,10 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 - `create_texture(desc)` は、次の順に照らしてから Metal を呼ぶ:
     1. ロストの後は `DeviceLost`。
     2. `validate_texture_descriptor` を、1 次元・2 次元の上限 `limits().max_texture_size`、3 次元の 1 辺の上限 2048、層数の上限 2048 で呼び、エラーはその値のまま返す。
-    3. 次のどれかに当たる記述子は `Unsupported { op: "create_texture", backend: Metal }`: Apple の GPU family を捕捉していない device、`texture_format_floor` に無い形式（使うのに機能の要る形式）、形式ごとの受ける用途の外の用途、サンプル数が 2 以上で 4 でないもの・形式が 4 サンプルを受けないもの・層数が 2 以上のもの、device が 4 サンプルを受けないもの。
+    3. 次のどれかに当たる記述子は `Unsupported { op: "create_texture", backend: Metal }`: Apple の GPU family を捕捉していない device、`texture_format_floor` に無い形式、捕捉した世代が `texture_format_min_family` に届かない device、形式ごとの受ける用途の外の用途、サンプル数が 2 以上で 4 でないもの・形式が 4 サンプルを受けないもの・層数が 2 以上のもの、device が 4 サンプルを受けないもの。
 - 種類は、1 次元が `Type1D`、2 次元で 1 層・1 サンプルが `Type2D`、2 層以上が `Type2DArray`、4 サンプルが `Type2DMultisample`、3 次元が `Type3D`。幅・高さ・奥行き・配列の長さ・mip の段数・サンプル数は記述子の値を渡す（奥行きは 3 次元だけ、配列の長さは 2 次元の配列だけが `depth_or_array_layers`、ほかは 1）。
 - 用途は、`TEXTURE_BINDING` が `ShaderRead`、`STORAGE_BINDING` が `ShaderRead | ShaderWrite`、`RENDER_ATTACHMENT` が `RenderTarget`。`view_formats` に元と違う形式があれば `PixelFormatView` を足す。`TRANSIENT_ATTACHMENT` を含めば置き場を `Memoryless`、ほかは `Private` にする。`COPY_SRC`・`COPY_DST` は旗を足さない。
-- 形式は `texture_format_floor` の 42 形式を 1 対 1 に写す。`Depth24Plus` は `Depth32Float`、`Depth24PlusStencil8` は `Depth32Float_Stencil8` に写す。
+- 形式は `texture_format_floor` の 48 形式（16 ビット正規化の 6 形式を含む）を 1 対 1 に写す。`Depth24Plus` は `Depth32Float`、`Depth24PlusStencil8` は `Depth32Float_Stencil8` に写す。
 - Metal が作れなかった場合と識別子が尽きた場合は、1 テクセルのバイト数 × 幅 × 高さ × `depth_or_array_layers` × サンプル数を `requested_bytes` にして `AllocationFailed` を返す。
 - 返す handle の世代は呼び出しの時点の device の世代、識別子は 1 から、device の識別子は device の値で、大きさ・次元・mip の段数・サンプル数・形式・用途は記述子の値をそのまま持つ。
 - `destroy_texture(texture)` は、この device の識別子を持つ handle のテクスチャを表から外して解放する。別の device の handle と、表に無い識別子は何もしない。`destroy_view(view)` は何もしない。`create_sampler(desc)` は `Unsupported { op: "create_sampler", backend: Metal }` を返す。
@@ -46,7 +46,7 @@ cargo test -p fandhe-silicon-contract --features backend-metal,graphics --lib cr
 cargo test -p fandhe-silicon-contract --features backend-metal --lib create_key_tests
 ```
 
-1 行目は `6 passed`、2・3 行目は `2 passed` の形で通る。
+1 行目は `7 passed`、2・3 行目は `2 passed` の形で通る。
 
 macOS の型検査と unsafe の守り:
 
@@ -63,7 +63,7 @@ cargo test -p fandhe-silicon-contract --all-features --test backend_metal_unsafe
 | --- | --- | --- |
 | `both_profiles_have_textures_and_answer_s2_for_the_create_texture_key` | `ComputeOnly`・`Graphics` の device の `textures()`・`query_ex`・`query` | `textures()` が `Some`。`API_DEVICE_CREATE_TEXTURE` の `query_ex` が `S2`・理由なし・根拠なし、`query` が `S2`。`API_DEVICE_CREATE_SAMPLER` の `query_ex` が表に行の無い鍵の値 |
 | `queries_return_the_creation_values_for_every_kind` | `Graphics` の device の `create_texture`・`destroy_texture` | 1 次元、mip 7 の 2 次元、6 層の 2 次元、4 サンプルの 2 次元、mip 3 の 3 次元、`Depth24PlusStencil8`、`RENDER_ATTACHMENT \| TRANSIENT_ATTACHMENT`、`view_formats` に `Rgba8UnormSrgb` を持つ記述子の 8 つが `Ok`。9 つの問い合わせが記述子の値と等しい。識別子が 1 から 8、device の識別子と世代が同じ device のバッファと等しい |
-| `every_format_without_a_required_feature_creates_a_2d_texture` | `ComputeOnly` の device の `create_texture` | `TextureFormat::all()` のうち `required_feature()` が `None` の 42 形式は `Ok` で 9 つの問い合わせが記述子の値と等しい。ほかの形式は `Unsupported { op: "create_texture", backend: Metal }` |
+| `every_provided_format_creates_a_2d_texture` | `ComputeOnly` の device の `create_texture` | 名前で列挙した 48 形式は `Ok` で 9 つの問い合わせが記述子の値と等しい。ほかの形式は `Unsupported { op: "create_texture", backend: Metal }` で `required_feature()` を持つ |
 | `rejected_descriptors_do_not_use_an_identifier` | `Graphics` の device の `create_texture`・`destroy_texture` | `R8Snorm` の `RENDER_ATTACHMENT`、8 サンプル、`R32Uint` の 4 サンプルが `Unsupported`。空の用途、3 次元の幅 2049、層数 2049 が `InvalidArgument`。その後の作成の識別子が 1、破棄の後の作成の識別子が 2 |
 | `creation_after_a_simulated_loss_is_device_lost` | `Graphics` の device の `create_texture` と `fault_hooks()` の模擬のロスト | ロストの後の作成が `DeviceLost` で、その世代は前に作った handle の世代と違う。前に作った handle の 9 つの問い合わせは記述子の値のまま |
 
@@ -244,4 +244,15 @@ feature `graphics` の無いビルドの作成の鍵（行なし）とサンプ�
 ```text
 cargo test -p fandhe-silicon-contract --features backend-metal,graphics --lib create_key_tests   # 4 passed
 cargo test -p fandhe-silicon-contract --features backend-metal --lib create_key_tests            # 2 passed
+```
+
+## 16 ビット正規化 6 形式の作成と提供する形式の集合（TASK-1316 の 1/4）
+
+- `R16Unorm`・`R16Snorm`・`Rg16Unorm`・`Rg16Snorm`・`Rgba16Unorm`・`Rgba16Snorm` を `texture_format_floor` に足し、`metal_texture_format` で Metal の同名の 16 ビット正規化の形式に 1 対 1 で写す。用途は基本の用途に `STORAGE_BINDING` を足したもの、4 サンプルを受け、1 テクセルのバイト数は R=2・Rg=4・Rgba=8。
+- `texture_format_min_family` は、この 6 形式で 2、ほかの形式で 1 を返す。`texture_plan` は Apple の family を捕捉していない device の拒否、`texture_format_floor` の照らしの後に、捕捉した世代がこの値に届かなければ `Unsupported` で返す。
+- 提供する形式の期待は、名前で列挙した集合（`PROVIDED_BASE` の 42 形式と `PROVIDED_16BIT_NORM` の 6 形式）との完全一致で照らす。lib の試験は `every_provided_format_takes_the_basic_usages`（48 形式）、device の試験は `every_provided_format_creates_a_2d_texture`。集合の外の形式は `texture_format_floor` が `None` で、どれも `required_feature()` を持つ。
+- 世代ごとの計画は `sixteen_bit_norm_formats_need_apple_family_two` が照らす（世代 1 は `Unsupported`、2 以上は `Ok`）。
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-metal,graphics --lib texture_plan_tests   # 7 passed
 ```
