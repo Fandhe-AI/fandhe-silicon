@@ -106,7 +106,7 @@ cargo test -p fandhe-silicon-contract --all-features --lib backend_metal::textur
 
 | 試験 | 照らす値 |
 | ---- | -------- |
-| `backend_metal::offscreen_format_device_tests::bgra8unorm_target_is_bgra8_with_four_bytes_per_pixel`（lib の試験） | 描画先の画素の形式が `MTLPixelFormat::BGRA8Unorm` |
+| `backend_metal::imp::offscreen_format_device_tests::bgra8unorm_target_is_bgra8_with_four_bytes_per_pixel`（lib の試験） | 描画先の画素の形式が `MTLPixelFormat::BGRA8Unorm` |
 | `graphics_device_creates_bgra8unorm_and_rgba32float_targets`（`backend_metal_offscreen_formats`） | 作成の成功と、device の識別子・世代が同じこと |
 
 詳細は [metal-offscreen-target-formats](metal-offscreen-target-formats.md) にある。
@@ -251,14 +251,14 @@ device の要る試験は 4 本で、どれも `#[ignore]` 付き。
 | `eight_bit_format_keys_pass_the_common_frame` | `crates/contract/tests/backend_metal_texture_format_query.rs` |
 | `eight_bit_queries_match_2d_texture_creation` | 同上 |
 | `graphics_device_creates_bgra8unorm_and_rgba32float_targets` | `crates/contract/tests/backend_metal_offscreen_formats.rs`（`Bgra8Unorm` の描画先） |
-| `backend_metal::offscreen_format_device_tests::bgra8unorm_target_is_bgra8_with_four_bytes_per_pixel` | `crates/contract/src/backend_metal.rs`（lib の試験） |
+| `backend_metal::imp::offscreen_format_device_tests::bgra8unorm_target_is_bgra8_with_four_bytes_per_pixel` | `crates/contract/src/backend_metal.rs`（lib の試験） |
 
 device の専用の回の手順は [metal-run-procedure](metal-run-procedure.md) にある。流すコマンドは次のとおり。
 
 ```bash
 cargo test -p fandhe-silicon-contract --features backend-metal,graphics,test-support --test backend_metal_texture_format_query -- --ignored --nocapture
 cargo test -p fandhe-silicon-contract --features backend-metal,graphics --test backend_metal_offscreen_formats -- --ignored
-cargo test -p fandhe-silicon-contract --features backend-metal,graphics --lib backend_metal::offscreen_format_device_tests::bgra8unorm_target_is_bgra8_with_four_bytes_per_pixel -- --ignored
+cargo test -p fandhe-silicon-contract --features backend-metal,graphics --lib backend_metal::imp::offscreen_format_device_tests::bgra8unorm_target_is_bgra8_with_four_bytes_per_pixel -- --ignored
 ```
 
 出力の見方は次のとおり。
