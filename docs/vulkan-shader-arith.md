@@ -1,0 +1,56 @@
+# Vulkan の背後実装の f16・16bit storage・float の atomic の加算の有効化（TASK-942）の所在と本リポの現状
+
+feature `vulkan-shader-arith` を付けたビルドだけ、Vulkan の device の作成で 3 つの機能を、物理 device が対応するときに有効にする。その所在と、本リポで観測できる事実を置く。
+spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）。
+
+## 記録の所在
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-942。ポインタのみ）。
+
+## 所在
+
+| 項目 | 事実 | 確かめ方 |
+| ---- | ---- | -------- |
+| feature | `crates/contract/Cargo.toml` の `vulkan-shader-arith = ["backend-vulkan"]` | `feature_default_scope.rs` |
+| 選び方 | `crates/contract/src/backend_vulkan/shader_arith.rs` の `select`（純粋な関数）。有効にする項目の表は同ファイルの `ITEMS` | 同ファイルの試験 |
+| 下位の呼び出し | 同ファイルの `select_for`。`unsafe` はこの中の 2 ブロックだけ | `cargo test -p fandhe-silicon-contract --test backend_vulkan_unsafe_count` |
+| 作成の鎖 | 同ファイルの `CreateChain`（`new`・`attach`） | 同ファイルの試験 |
+| 組み込み | `backend_vulkan.rs` の `open_device`。feature の裏だけ | 同ファイル |
+| 試験用の欄 | `VulkanDevice` の `shader_arith`（試験のビルドと feature の下だけ。公開の口は無い） | 同ファイル |
+
+## feature の含意
+
+`vulkan-shader-arith` は `backend-vulkan` を含意する。`default` にも、`backend-vulkan` を含む本番の組の含意にも入らず、足した組はテスト・診断専用の feature に届かない（`feature_default_scope.rs`）。`scripts/build-profiles.sh` の `NATIVE_SETS` に、`backend-vulkan,graphics` の組へ足した 1 行がある。
+
+## 有効にする 3 つと版の門
+
+| 機能 | 構造体 | 門 |
+| ---- | ------ | -- |
+| `shaderFloat16` | `PhysicalDeviceShaderFloat16Int8Features` | 実効の版が 1.2 以上 |
+| `storageBuffer16BitAccess` | `PhysicalDevice16BitStorageFeatures` | 実効の版が 1.2 以上 |
+| `shaderBufferFloat32AtomicAdd` | `PhysicalDeviceShaderAtomicFloatFeaturesEXT` | 実効の版が 1.1 以上で、拡張 `VK_EXT_shader_atomic_float` が一覧にある |
+
+- 物理 device の対応は request ごとに 1 回だけ読む。3 つは互いに独立に決まり、対応しないものがあっても残りは有効にする。作成は失敗させない。
+- 拡張の構造体は、一覧で拡張を確かめた後にだけ読む。
+- 拡張の一覧の取得が失敗したときは、atomic の加算だけを有効にせず、作成は続ける。失敗は `vk_failure` で写した値として試験用の欄に残る（試験 `extension_list_failure_disables_only_atomic`）。
+- 有効にしない項目: `shaderBufferFloat32Atomics`、`uniformAndStorageBuffer16BitAccess`、`shaderInt8`、64 ビットの atomic、shared・image の atomic など（試験 `only_listed_fields_are_enabled`）。
+
+## `pNext` の鎖の組み方
+
+- 個別の構造体を `push_next` でつなぐ。`PhysicalDeviceVulkan11Features`・`PhysicalDeviceVulkan12Features`・`PhysicalDeviceFeatures2` は作成の鎖に入れず、`pEnabledFeatures` は保つ。
+- 有効にした機能が無いときは構造体を 1 つもつながない。拡張名は atomic の加算を有効にするときだけ、`VK_EXT_shader_atomic_float` の 1 つを設定する。
+- 構造体と拡張名の列は `create_device` の呼び出しの間だけ生きる局所の値。
+- feature `fault-injection` の timeline semaphore の構造体と同じ鎖に置ける（試験 `chain_coexists_with_timeline_features`）。
+
+## feature を付けないビルドの不変
+
+追加は全部 `cfg` の裏で、`DeviceCreateInfo` の組み立てと呼ぶ下位の関数は変わらない。能力の表と問合せの値、公開の型・口も変えない。
+
+## 確かめ方
+
+```sh
+cargo test -p fandhe-silicon-contract --no-default-features \
+  --features contract-core,cpu-isa,cpu-ops,backend-vulkan,graphics,vulkan-shader-arith --lib shader_arith
+cargo test -p fandhe-silicon-contract --test feature_default_scope
+make build-profiles
+```

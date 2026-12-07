@@ -56,6 +56,8 @@
 #[cfg(feature = "graphics")]
 mod graphics;
 mod sampler;
+#[cfg(feature = "vulkan-shader-arith")]
+mod shader_arith;
 #[cfg(feature = "test-support")]
 pub mod spirv_operands;
 mod texture;
@@ -2643,6 +2645,9 @@ struct VulkanDevice {
     /// `open_device` が選んだ物理 device。device の要る試験が、再列挙せずに同じ物理 device から性質を取り直すために持つ。
     #[cfg(test)]
     physical: vk::PhysicalDevice,
+    /// 作成で有効にした組と拡張の一覧の失敗。device の要る試験が読む。
+    #[cfg(all(test, feature = "vulkan-shader-arith"))]
+    shader_arith: shader_arith::ShaderArithSelection,
     /// 試験のビルドだけにある確保の回数の計数（`test_native_allocation_calls` が読む）。製品のビルドには存在しない。
     #[cfg(test)]
     native_allocation_calls: AtomicU64,
@@ -3002,6 +3007,15 @@ fn open_device(req: &DeviceRequest) -> Result<VulkanDevice, ContractError> {
     #[cfg(feature = "fault-injection")]
     let mut timeline_features =
         vk::PhysicalDeviceTimelineSemaphoreFeatures::default().timeline_semaphore(true);
+    #[cfg(feature = "vulkan-shader-arith")]
+    let shader_arith = shader_arith::select_for(
+        &native.instance,
+        physical,
+        instance_version,
+        properties.api_version,
+    );
+    #[cfg(feature = "vulkan-shader-arith")]
+    let mut shader_arith_chain = shader_arith::CreateChain::new(shader_arith.enabled);
     let device_info = vk::DeviceCreateInfo::default()
         .queue_create_infos(&queue_infos)
         .enabled_features(&features);
@@ -3011,10 +3025,14 @@ fn open_device(req: &DeviceRequest) -> Result<VulkanDevice, ContractError> {
     } else {
         device_info
     };
+    #[cfg(feature = "vulkan-shader-arith")]
+    let device_info = shader_arith_chain.attach(device_info);
     // SAFETY: `device_info` と、それが指す `queue_infos`・`priorities`・`features` は呼び出しの間だけ
-    // 生きる局所の値。`family` は上の読み取りで得た添字で、その家族の queue 数は 1 以上。層・拡張は無い。
+    // 生きる局所の値。`family` は上の読み取りで得た添字で、その家族の queue 数は 1 以上。層は無い。
+    // 拡張は、feature `vulkan-shader-arith` のビルドで float の atomic の加算を有効にするときだけ、静的な名前 1 つ（局所の列）。
     // feature `fault-injection` のビルドで門を張れる device（実効の版が 1.2 以上で機能がある）では、`pNext` に
     // `VkPhysicalDeviceTimelineSemaphoreFeatures`（1.2 core）が入り、これも呼び出しの間だけ生きる局所の値。
+    // feature `vulkan-shader-arith` のビルドでは、有効にする個別の構造体だけが `pNext` に入り、どれも呼び出しの間だけ生きる局所の値。
     let device = unsafe { native.instance.create_device(physical, &device_info, None) }
         .map_err(|e| vk_failure("create_device", e))?;
     let device = native.device.insert(device);
@@ -3042,6 +3060,8 @@ fn open_device(req: &DeviceRequest) -> Result<VulkanDevice, ContractError> {
         app_api_version: app_info.api_version,
         #[cfg(test)]
         physical,
+        #[cfg(all(test, feature = "vulkan-shader-arith"))]
+        shader_arith,
         #[cfg(test)]
         native_allocation_calls: AtomicU64::new(0),
         max_memory_allocation_size: buffer_limits.max_memory_allocation_size,
@@ -4624,6 +4644,25 @@ mod tests {
         FEATURE_ADDRESS_MODE_CLAMP_TO_ZERO,
         FEATURE_ADDRESS_MODE_CLAMP_TO_BORDER,
     ];
+
+    /// feature `vulkan-shader-arith` で開いた device が、有効にした組と拡張の一覧の失敗の有無を試験用の欄に残す。
+    #[cfg(feature = "vulkan-shader-arith")]
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn opened_device_keeps_the_enabled_shader_arith_set() {
+        let req = DeviceRequest {
+            backend: BackendKind::Vulkan,
+            profile: Profile::ComputeOnly,
+            ownership: DeviceOwnership::ProductIndependent,
+        };
+        let device = open_device(&req).expect("open_device");
+        let e = device.shader_arith.enabled;
+        eprintln!(
+            "shader_float16={} storage_buffer_16bit_access={} shader_buffer_float32_atomic_add={}",
+            e.shader_float16, e.storage_buffer_16bit_access, e.shader_buffer_float32_atomic_add
+        );
+        assert!(device.shader_arith.extension_list_error.is_none());
+    }
 
     /// device が保持する物理 device から独立に取得した subgroup の性質で、`open_device` が保持した捕捉値と、device の
     /// `query`・`query_ex` の subgroup の 2 行と突き合わせる。`open_device` が `pNext` の取得結果を保存し忘れる
