@@ -1,4 +1,4 @@
-# glue: wasm32 向けの cdylib。製品の crate（crates/contract）に path で依存し、試験だけが crates/core にも path で依存する。
+# glue: wasm32 向けの cdylib。製品の crate（crates/contract）に path で依存し、試験と、既定で無効の feature `stub-flow` の下だけが crates/core にも path で依存する。
 [package]
 name = "wasm-glue"
 version = "0.0.0"
@@ -14,6 +14,12 @@ crate-type = ["cdylib"]
 [dependencies]
 # 既定の feature が将来変わっても組が変わらないよう明示する。backend-* は入れない。
 fandhe-silicon-contract = { path = "../../../crates/contract", default-features = false, features = ["contract-core", "cpu-isa", "cpu-ops"] }
+
+# 試験用の feature `stub-flow` の下だけで使う。有効にすると core の `test-support` も有効になる。
+fandhe-silicon-core = { path = "../../../crates/core", optional = true }
+
+[features]
+stub-flow = ["dep:fandhe-silicon-core", "fandhe-silicon-core/test-support"]
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen = "=0.2.128"

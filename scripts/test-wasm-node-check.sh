@@ -647,10 +647,10 @@ bundled_check elementwise-rows "${fix}/elementwise-rows.json"
 
 # 23. run-glue.cjs 自体（本物の node で偽の glue を読ませる）。引数は 6 つ（TASK-994）
 mkdir -p "${work}/glue"
-echo 'exports.roundtrip_f32 = (a) => a; exports.detect_isa_bits = () => 0;' >"${work}/glue/id.js"
+echo 'exports.roundtrip_f32 = (a) => a; exports.detect_isa_bits = () => 0; exports.stub_flow_f32 = (a, out) => { out.set(a); return 0; };' >"${work}/glue/id.js"
 echo 'exports.roundtrip_f32 = (a) => a.map((x) => x + 1);' >"${work}/glue/inc.js"
 echo 'exports.roundtrip_f32 = () => { throw new Error("boom"); };' >"${work}/glue/throw.js"
-echo 'exports.roundtrip_f32 = (a) => a; exports.detect_isa_bits = () => 1;' >"${work}/glue/simd.js"
+echo 'exports.roundtrip_f32 = (a) => a; exports.detect_isa_bits = () => 1; exports.stub_flow_f32 = (a, out) => { out.set(a); return 0; };' >"${work}/glue/simd.js"
 mkdir -p "${work}/glue/out"
 python3 -I - "${CASES_REAL}" "${work}/glue/fixed-cases.json" <<'PY'
 import json, sys
@@ -1343,7 +1343,7 @@ printf '%s\n' '{"id":"isa-a","output":["00000000"]}' '{"id":"isa-b","output":["0
 rm -rf "${FAKE_TARGET}"
 RUSTFLAGS="-C debuginfo=2" CARGO_BUILD_RUSTFLAGS="-C debuginfo=2" w --cases "${fix}/isa.json"
 expect "47 both builds" 0 "summary: rows=2 match=2"
-check "47 two builds with -p wasm-glue and no --workspace" "$([ "$(grep -cE '^cargo build --manifest-path wasm/Cargo.toml -p wasm-glue --locked --target wasm32-unknown-unknown --profile wasm-size' "${FAKE_LOG}")" = 2 ] && ! grep -q -- '--workspace' "${FAKE_LOG}" && echo 0 || echo 1)"
+check "47 two builds with -p wasm-glue and no --workspace" "$([ "$(grep -cE '^cargo build --manifest-path wasm/Cargo.toml -p wasm-glue --locked --features stub-flow --target wasm32-unknown-unknown --profile wasm-size' "${FAKE_LOG}")" = 2 ] && ! grep -q -- '--workspace' "${FAKE_LOG}" && echo 0 || echo 1)"
 check "47 scalar build has an empty encoded rustflags and no RUSTFLAGS" "$(grep -qxF 'env rustflags= RUSTFLAGS=unset' "${FAKE_LOG}" && echo 0 || echo 1)"
 check "47 simd128 build has +simd128 and a separate target dir" "$(grep -qxF 'env rustflags=-C|target-feature=+simd128 RUSTFLAGS=unset' "${FAKE_LOG}" && grep -qE "^cargo build .*--target-dir ${FAKE_TARGET}/node-simd128\$" "${FAKE_LOG}" && echo 0 || echo 1)"
 check "47 wasm-bindgen uses a separate out-dir per build" "$([ "$(grep '^wasm-bindgen ' "${FAKE_LOG}" | grep -o -- '--out-dir [^ ]*' | sort -u | wc -l | tr -d ' ')" = 2 ] && echo 0 || echo 1)"
@@ -3722,6 +3722,49 @@ w --recount "${work}/out139"
 expect "139 the recount stops on an order reference equal to the native reference" 2 "error: manifest bits reference equals the native-scalar reference" "!recount-bits:" "!recount-summary:"
 reset_gen
 rm -rf "${fix}/outs"
+res_ok
+
+# 140. stub_flow_f32（TASK-642 のポインタ）
+# reference が input と違う行は終了コード 2
+python3 -I - "${fix}/stub-ref.json" <<'PY2'
+import json, sys
+json.dump({"rows": [{"id": "stub-bad", "export": "stub_flow_f32", "input": ["3f800000"], "reference_source": "fixed", "reference": ["bf800000"]}]}, open(sys.argv[1], "w"))
+PY2
+w --wasm "${dummy_wasm}" --cases "${fix}/stub-ref.json"
+expect "140 stub_flow_f32 reference must equal its input" 2 "reference must equal its input"
+# cargo でビルドする経路は scalar・simd128 とも feature を付ける
+python3 -I - "${fix}/stub-build.json" <<'PY2'
+import json, sys
+rows = [{"id": "stub-a", "export": "stub_flow_f32", "build": b, "input": ["80000000"], "reference_source": "fixed", "reference": ["80000000"]} for b in ("scalar", "simd128")]
+rows[1]["id"] = "stub-b"
+json.dump({"rows": rows}, open(sys.argv[1], "w"))
+PY2
+res_ok
+w --cases "${fix}/stub-build.json"
+check "140 both cargo builds enable stub-flow" "$([ "$(grep -c '^cargo build .*--features stub-flow ' "${FAKE_LOG}")" = 2 ] && echo 0 || echo 1)"
+# 本物の node と偽の glue
+cat >"${work}/glue/stub-ok.js" <<'JS'
+exports.stub_flow_f32 = (a, out) => { out.set(a); return 0; };
+JS
+echo 'exports.stub_flow_f32 = () => 3;' >"${work}/glue/stub-ng.js"
+echo 'exports.stub_flow_f32 = () => 0;' >"${work}/glue/stub-nowrite.js"
+echo 'exports.roundtrip_f32 = (a) => a;' >"${work}/glue/stub-none.js"
+python3 -I - "${fix}/stub-run.json" <<'PY2'
+import json, sys
+json.dump({"rows": [{"id": "stub-run", "export": "stub_flow_f32", "input": ["80000000", "7fc00001", "00000001"], "reference_source": "fixed"}]}, open(sys.argv[1], "w"))
+PY2
+for g in ok ng nowrite none; do
+  "${REAL_NODE}" "${NODE_SCRIPT}" "${work}/glue/stub-${g}.js" "${fix}/stub-run.json" "${work}/glue/rs-${g}.jsonl" - - "${work}/glue/out" >"${OUT_F}" 2>"${ERR_F}" || true
+done
+check "140 stub_flow_f32 keeps the bit patterns" "$(grep -qF '"output":["80000000","7fc00001","00000001"]' "${work}/glue/rs-ok.jsonl" && echo 0 || echo 1)"
+check "140 stub_flow_f32 nonzero return is a call failure" "$(grep -qF 'call failed' "${work}/glue/rs-ng.jsonl" && echo 0 || echo 1)"
+check "140 stub_flow_f32 unwritten output keeps the fill word" "$(grep -qF '"output":["7fc0dead","7fc0dead","7fc0dead"]' "${work}/glue/rs-nowrite.jsonl" && echo 0 || echo 1)"
+check "140 stub_flow_f32 missing export is a call failure" "$(grep -qF 'call failed' "${work}/glue/rs-none.jsonl" && echo 0 || echo 1)"
+# 実物の cases.json の行
+check "140 real cases hold the four stub_flow_f32 rows" "$(python3 -I -c 'import json,sys
+r=[x for x in json.load(open(sys.argv[1]))["rows"] if x["export"]=="stub_flow_f32"]
+ok=[x["id"] for x in r]==["stub-flow-empty","stub-flow-bits","stub-flow-empty-simd128","stub-flow-bits-simd128"] and all(x["reference"]==x["input"] and x["reference_source"]=="fixed" for x in r) and [x["build"] for x in r]==["scalar","scalar","simd128","simd128"] and len(r[1]["input"])==16
+sys.exit(0 if ok else 1)' "${CASES_REAL}" && echo 0 || echo 1)"
 res_ok
 
 echo "passed: ${passed}, failed: ${failed}"

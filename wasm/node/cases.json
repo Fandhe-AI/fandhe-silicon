@@ -38,6 +38,38 @@
       "reference": ["00000001"]
     },
     {
+      "id": "stub-flow-empty",
+      "export": "stub_flow_f32",
+      "build": "scalar",
+      "input": [],
+      "reference_source": "fixed",
+      "reference": []
+    },
+    {
+      "id": "stub-flow-bits",
+      "export": "stub_flow_f32",
+      "build": "scalar",
+      "input": ["00000000", "80000000", "7fc00000", "7fc00001", "ffc00000", "7f800000", "ff800000", "00000001", "7f7fffff", "00800000", "3f800000", "bf800000", "40490fdb", "3dcccccd", "c2f6e979", "5f000000"],
+      "reference_source": "fixed",
+      "reference": ["00000000", "80000000", "7fc00000", "7fc00001", "ffc00000", "7f800000", "ff800000", "00000001", "7f7fffff", "00800000", "3f800000", "bf800000", "40490fdb", "3dcccccd", "c2f6e979", "5f000000"]
+    },
+    {
+      "id": "stub-flow-empty-simd128",
+      "export": "stub_flow_f32",
+      "build": "simd128",
+      "input": [],
+      "reference_source": "fixed",
+      "reference": []
+    },
+    {
+      "id": "stub-flow-bits-simd128",
+      "export": "stub_flow_f32",
+      "build": "simd128",
+      "input": ["00000000", "80000000", "7fc00000", "7fc00001", "ffc00000", "7f800000", "ff800000", "00000001", "7f7fffff", "00800000", "3f800000", "bf800000", "40490fdb", "3dcccccd", "c2f6e979", "5f000000"],
+      "reference_source": "fixed",
+      "reference": ["00000000", "80000000", "7fc00000", "7fc00001", "ffc00000", "7f800000", "ff800000", "00000001", "7f7fffff", "00800000", "3f800000", "bf800000", "40490fdb", "3dcccccd", "c2f6e979", "5f000000"]
+    },
+    {
       "id": "gemm-64-scalar-gemm-scalar",
       "export": "gemm_scalar",
       "build": "scalar",
