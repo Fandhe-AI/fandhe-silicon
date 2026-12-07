@@ -398,6 +398,129 @@ fn matched_line(matched: usize, total: usize) -> String {
     format!("cases matched={matched}/{total}")
 }
 
+/// 宣言のバッファ 1 要素のバイト数（f32・u32）。
+pub(crate) const ELEMENT_BYTES: u64 = 4;
+
+/// 宣言のうち定数の slot を除いたバッファのバイト数の合計。積と和があふれたら `SizeOverflow`。
+pub(crate) fn declared_buffer_bytes(plan: &Plan) -> Result<u64, PartError> {
+    let mut total: u64 = 0;
+    for operand in plan.operands.iter().filter(|o| o.slot != plan.const_slot) {
+        let elements = operand
+            .shape
+            .iter()
+            .try_fold(1u64, |acc, &d| acc.checked_mul(d))
+            .ok_or(PartError::SizeOverflow)?;
+        let bytes = elements
+            .checked_mul(ELEMENT_BYTES)
+            .ok_or(PartError::SizeOverflow)?;
+        total = total.checked_add(bytes).ok_or(PartError::SizeOverflow)?;
+    }
+    Ok(total)
+}
+
+/// 参照と実測の誤差の集計。
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ErrorStats {
+    /// 比べた組の数。
+    pub(crate) compared: usize,
+    /// ビット列が食い違った組の数。
+    pub(crate) bit_mismatch: usize,
+    /// 有限どうしの組の絶対誤差の最大。
+    pub(crate) max_abs: f64,
+    /// 有限どうしの組の相対誤差の最大。参照が 0 で絶対誤差が正なら無限大。
+    pub(crate) max_rel: f64,
+}
+
+/// 食い違った組が有限どうしなら、絶対誤差と相対誤差の最大を更新する。
+fn update_finite_errors(stats: &mut ErrorStats, reference: f32, actual: f32) {
+    if !(reference.is_finite() && actual.is_finite()) {
+        return;
+    }
+    let (r, a) = (f64::from(reference), f64::from(actual));
+    let abs = (a - r).abs();
+    let rel = if r != 0.0 {
+        abs / r.abs()
+    } else if abs > 0.0 {
+        f64::INFINITY
+    } else {
+        0.0
+    };
+    stats.max_abs = stats.max_abs.max(abs);
+    stats.max_rel = stats.max_rel.max(rel);
+}
+
+/// 同じ型の 2 つの出力を組ごとに比べて集計する。長さまたは型が違えば `LengthMismatch`。
+/// f32 は両方 NaN なら payload を問わず食い違いに数えない。Top-k はスロットとスコアのビット列で比べる。
+pub(crate) fn error_stats(
+    reference: &CaseOutput,
+    actual: &CaseOutput,
+) -> Result<ErrorStats, PartError> {
+    let mut stats = ErrorStats {
+        compared: 0,
+        bit_mismatch: 0,
+        max_abs: 0.0,
+        max_rel: 0.0,
+    };
+    match (reference, actual) {
+        (CaseOutput::F32(r), CaseOutput::F32(a)) => {
+            if r.len() != a.len() {
+                return Err(PartError::LengthMismatch);
+            }
+            for (&rv, &av) in r.iter().zip(a) {
+                stats.compared += 1;
+                if rv.to_bits() == av.to_bits() || (rv.is_nan() && av.is_nan()) {
+                    continue;
+                }
+                stats.bit_mismatch += 1;
+                update_finite_errors(&mut stats, rv, av);
+            }
+        }
+        (CaseOutput::TopK(r), CaseOutput::TopK(a)) => {
+            if r.len() != a.len() {
+                return Err(PartError::LengthMismatch);
+            }
+            for (re, ae) in r.iter().zip(a) {
+                stats.compared += 1;
+                if re.slot() == ae.slot() && re.score_bits() == ae.score_bits() {
+                    continue;
+                }
+                stats.bit_mismatch += 1;
+                update_finite_errors(&mut stats, re.score(), ae.score());
+            }
+        }
+        _ => return Err(PartError::LengthMismatch),
+    }
+    Ok(stats)
+}
+
+/// 追加の Top-k の入力を、-0.0 のビットを保ったまま流す入力へ写す。
+pub(crate) fn additional_case_input(
+    input: &fandhe_silicon_core::parity::topk_inputs::TopKInput,
+) -> CaseInput {
+    CaseInput::TopK {
+        scores: input.scores().to_vec(),
+        k: input.k(),
+    }
+}
+
+/// 1 ケースの誤差の行。
+pub(crate) fn errors_line(case: &str, stats: &ErrorStats) -> String {
+    format!(
+        "errors case={case} compared={} bit_mismatch={} max_abs={:e} max_rel={:e}",
+        stats.compared, stats.bit_mismatch, stats.max_abs, stats.max_rel
+    )
+}
+
+/// 1 ケースの確保のバイト数の行。
+pub(crate) fn alloc_line(case: &str, bytes: u64) -> String {
+    format!("alloc case={case} bytes={bytes}")
+}
+
+/// 確保のバイト数の最大の行。
+pub(crate) fn max_alloc_line(bytes: u64) -> String {
+    format!("alloc max_bytes={bytes}")
+}
+
 #[cfg(test)]
 mod pure_tests {
     use fandhe_silicon_core::execution::DType;
@@ -639,6 +762,179 @@ mod pure_tests {
                 }
             }
         }
+    }
+
+    use super::{
+        ELEMENT_BYTES, ErrorStats, additional_case_input, alloc_line, declared_buffer_bytes,
+        error_stats, errors_line, max_alloc_line,
+    };
+    use fandhe_silicon_core::parity::case_inputs::additional_topk_inputs;
+
+    fn expected_bytes(input: &CaseInput) -> u64 {
+        let e = ELEMENT_BYTES;
+        match input {
+            CaseInput::Gemm(g) => (g.m() * g.k() + g.k() * g.n() + g.m() * g.n()) as u64 * e,
+            CaseInput::Relu(v) => v.len() as u64 * 2 * e,
+            CaseInput::TopK { scores, k } => (scores.len() + 2 * k + 1) as u64 * e,
+        }
+    }
+
+    #[test]
+    fn declared_buffer_bytes_match_the_input_and_peak_at_22604() {
+        let mut max = 0;
+        for id in CaseId::ALL {
+            let input = id.input().expect("input");
+            let bytes = declared_buffer_bytes(&plan(&input).expect("plan")).expect("bytes");
+            assert_eq!(bytes, expected_bytes(&input), "{}", id.name());
+            let fixed = match id.name() {
+                "g-10" => Some(12),
+                "g-01" => Some(36),
+                "e-2" => Some(296),
+                "e-3" => Some(192),
+                "e-4" => Some(132),
+                "g-12" | "e-1" => Some(22604),
+                _ => None,
+            };
+            if let Some(f) = fixed {
+                assert_eq!(bytes, f, "{}", id.name());
+            }
+            max = max.max(bytes);
+        }
+        assert_eq!(max, 22604);
+        let extra: Vec<(&str, u64)> = additional_topk_inputs()
+            .iter()
+            .map(|i| {
+                let p = plan(&additional_case_input(i)).expect("plan");
+                (i.name(), declared_buffer_bytes(&p).expect("bytes"))
+            })
+            .collect();
+        assert_eq!(
+            extra,
+            vec![
+                ("signed_zero_adjacent", 28),
+                ("signed_zero_separated", 52),
+                ("signed_zero_cut_at_k", 32),
+                ("signed_zero_repeated", 52),
+            ]
+        );
+    }
+
+    #[test]
+    fn declared_buffer_bytes_reports_overflow() {
+        let mut p = plan(&CaseInput::Relu(vec![1.0])).expect("plan");
+        p.operands[0].shape = vec![u64::MAX, 2];
+        assert_eq!(declared_buffer_bytes(&p), Err(PartError::SizeOverflow));
+        p.operands[0].shape = vec![u64::MAX / 2];
+        assert_eq!(declared_buffer_bytes(&p), Err(PartError::SizeOverflow));
+        p.operands[0].shape = vec![u64::MAX / 4];
+        p.operands[1].shape = vec![u64::MAX / 4];
+        assert_eq!(declared_buffer_bytes(&p), Err(PartError::SizeOverflow));
+    }
+
+    #[test]
+    fn error_stats_count_bit_mismatches_and_finite_errors() {
+        let f = |v: &[f32]| CaseOutput::F32(v.to_vec());
+        let same = error_stats(&f(&[1.0, -2.0]), &f(&[1.0, -2.0])).expect("stats");
+        assert_eq!(
+            same,
+            ErrorStats {
+                compared: 2,
+                bit_mismatch: 0,
+                max_abs: 0.0,
+                max_rel: 0.0
+            }
+        );
+        let zero = error_stats(&f(&[0.0]), &f(&[-0.0])).expect("stats");
+        assert_eq!((zero.bit_mismatch, zero.max_abs), (1, 0.0));
+        let nan_a = f32::from_bits(0x7fc0_0000);
+        let nan_b = f32::from_bits(0x7fc0_0001);
+        let nan = error_stats(&f(&[nan_a]), &f(&[nan_b])).expect("stats");
+        assert_eq!(nan.bit_mismatch, 0);
+        let half = error_stats(&f(&[1.0]), &f(&[1.5])).expect("stats");
+        assert_eq!(
+            (half.bit_mismatch, half.max_abs, half.max_rel),
+            (1, 0.5, 0.5)
+        );
+        let inf = error_stats(&f(&[0.0]), &f(&[1.0])).expect("stats");
+        assert_eq!((inf.max_abs, inf.max_rel), (1.0, f64::INFINITY));
+        assert_eq!(
+            error_stats(&f(&[1.0]), &f(&[1.0, 2.0])),
+            Err(PartError::LengthMismatch)
+        );
+        let t = |s: u32, v: f32| CaseOutput::TopK(vec![TopKEntry::new(s, v)]);
+        assert_eq!(
+            error_stats(&t(1, 1.0), &CaseOutput::F32(vec![1.0])),
+            Err(PartError::LengthMismatch)
+        );
+        assert_eq!(
+            error_stats(&t(1, 1.0), &t(1, 1.0))
+                .expect("stats")
+                .bit_mismatch,
+            0
+        );
+        assert_eq!(
+            error_stats(&t(1, 1.0), &t(2, 1.0))
+                .expect("stats")
+                .bit_mismatch,
+            1
+        );
+        let bits = error_stats(&t(1, 0.0), &t(1, -0.0)).expect("stats");
+        assert_eq!((bits.bit_mismatch, bits.max_abs), (1, 0.0));
+        let nan_top = error_stats(&t(1, nan_a), &t(1, nan_b)).expect("stats");
+        assert_eq!(nan_top.bit_mismatch, 1);
+    }
+
+    #[test]
+    fn additional_case_input_keeps_scores_k_and_signed_zero() {
+        let inputs = additional_topk_inputs();
+        let names: Vec<&str> = inputs.iter().map(|i| i.name()).collect();
+        assert_eq!(
+            names,
+            [
+                "signed_zero_adjacent",
+                "signed_zero_separated",
+                "signed_zero_cut_at_k",
+                "signed_zero_repeated"
+            ]
+        );
+        for i in inputs {
+            let CaseInput::TopK { scores, k } = additional_case_input(i) else {
+                panic!("not top-k");
+            };
+            assert_eq!(k, i.k());
+            let a: Vec<u32> = scores.iter().map(|s| s.to_bits()).collect();
+            let b: Vec<u32> = i.scores().iter().map(|s| s.to_bits()).collect();
+            assert_eq!(a, b);
+            assert!(scores.iter().any(|s| *s == 0.0 && s.is_sign_negative()));
+            let p = plan(&additional_case_input(i)).expect("plan");
+            assert_eq!(p.kernel, Kernel::Topk);
+        }
+    }
+
+    #[test]
+    fn errors_and_alloc_lines_have_fixed_shapes() {
+        let zero = ErrorStats {
+            compared: 3,
+            bit_mismatch: 0,
+            max_abs: 0.0,
+            max_rel: 0.0,
+        };
+        assert_eq!(
+            errors_line("g-01", &zero),
+            "errors case=g-01 compared=3 bit_mismatch=0 max_abs=0e0 max_rel=0e0"
+        );
+        let some = ErrorStats {
+            compared: 2,
+            bit_mismatch: 1,
+            max_abs: 0.5,
+            max_rel: f64::INFINITY,
+        };
+        assert_eq!(
+            errors_line("e-2", &some),
+            "errors case=e-2 compared=2 bit_mismatch=1 max_abs=5e-1 max_rel=inf"
+        );
+        assert_eq!(alloc_line("g-12", 22604), "alloc case=g-12 bytes=22604");
+        assert_eq!(max_alloc_line(22604), "alloc max_bytes=22604");
     }
 }
 
