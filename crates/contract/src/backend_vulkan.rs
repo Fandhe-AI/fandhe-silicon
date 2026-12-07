@@ -4157,6 +4157,8 @@ impl CommandQueue for VulkanDevice {
     ///
     /// 印の持ち主を照らして通らなければ `Lost`。通れば解放の保留と投入済みの表を回収してから、`Pending`・`Complete`・
     /// `Lost` を返す。
+    /// 答えを決める観測と同じ錠の中で終端の登録を外し、答えが終端ならその登録を戻る前にこの呼び出しの中で呼ぶ。
+    /// 持ち主の合わない印でも、ロストしていなければ登録済みの完了を戻る前に呼ぶ。
     /// ロスト済みなら、ロストの前の印にも今の世代の印にも `Lost` を返す。
     fn poll(&self, token: SubmitToken) -> CompletionState {
         // ロストの照らし（`check_not_lost`）。
@@ -4164,6 +4166,8 @@ impl CommandQueue for VulkanDevice {
             return CompletionState::Lost;
         }
         if check_token_owner(&token, self.id, self.current_generation()).is_err() {
+            // 持ち主の合わない印でも、登録済みの完了は答えを返す前に通知する。
+            self.drive_now();
             return CompletionState::Lost;
         }
         self.release_finished();
@@ -4176,14 +4180,28 @@ impl CommandQueue for VulkanDevice {
         if self.settle_observed_loss().is_err() {
             return CompletionState::Lost;
         }
-        // 最後の分類が観測したロストは、錠を放してから確定し、確定の結果を答えに使う（通知先の登録も `Lost` で掃かれる）。
-        let answer = {
-            let state = self.lock_submit();
-            state
+        // 答えと通知の取り出しを同じ錠の中で行う。答えを先に観測し、その後に終端の登録を外すので、答えが終端なら
+        // その登録も外れて、この呼び出しの中で呼ばれる。
+        let (answer, ready) = {
+            let mut state = self.lock_submit();
+            let state = &mut *state;
+            let answer = state
                 .submissions
-                .state_of(token.sequence, |submitted| self.classify(submitted))
+                .state_of(token.sequence, |submitted| self.classify(submitted));
+            let ready = take_ready(
+                &state.submissions,
+                &mut state.registrations,
+                self.current_generation(),
+                |submitted| self.classify(submitted),
+            );
+            (answer, ready)
         };
-        if let Some(payload) = self.settle_catching() {
+        // 最後の分類が観測したロストは、錠を放してから確定し、確定の結果を答えに使う（通知先の登録も `Lost` で掃かれる）。
+        let mut first_panic = self.settle_catching();
+        if let Some(payload) = run_callbacks(ready, || self.current_generation()) {
+            keep_first_panic(&mut first_panic, payload);
+        }
+        if let Some(payload) = first_panic {
             resume_unwind(payload);
         }
         if self.lost.is_lost() {
@@ -4270,8 +4288,8 @@ impl CommandQueue for VulkanDevice {
             .check_not_lost()
             .and_then(|()| self.wait_on_token(token, timeout));
         self.release_finished();
+        // 駆動の中でロストの印を確定する。待ちの結果は置き換えない。
         self.drive_now();
-        self.settle_observed_loss()?;
         result
     }
 
@@ -8744,6 +8762,23 @@ mod on_complete_tests {
         // 2 回目の駆動では増えない。
         deliver(take_ready(&subs, &mut regs, 1, classify), 1);
         assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_terminal_answer_is_followed_by_the_registration_in_the_same_observation() {
+        let mut subs = pending_table();
+        let mut regs = Registrations::default();
+        let (seen, callback) = recorder();
+        assert!(register(&subs, &mut regs, 1, 1, callback).is_none());
+        subs.pending.insert(1, GroupState::Completed);
+        // `poll` と同じ順: 答えを観測し、その後に終端の登録を外す。
+        let answer = subs.state_of(1, classify);
+        let ready = take_ready(&subs, &mut regs, 1, classify);
+        assert_eq!(answer, CompletionState::Complete);
+        assert_eq!(ready.len(), 1);
+        deliver(ready, 1);
+        assert_eq!(*seen.lock().unwrap(), vec![answer]);
+        assert!(regs.0.is_empty());
     }
 
     #[test]
