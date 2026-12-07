@@ -256,15 +256,16 @@ device の要る試験は 4 本で、どれも `#[ignore]` 付き。
 device の専用の回の手順は [metal-run-procedure](metal-run-procedure.md) にある。流すコマンドは次のとおり。
 
 ```bash
-cargo test -p fandhe-silicon-contract --features backend-metal,graphics,test-support --test backend_metal_texture_format_query -- --ignored
+cargo test -p fandhe-silicon-contract --features backend-metal,graphics,test-support --test backend_metal_texture_format_query -- --ignored --nocapture
 cargo test -p fandhe-silicon-contract --features backend-metal,graphics --test backend_metal_offscreen_formats -- --ignored
+cargo test -p fandhe-silicon-contract --features backend-metal,graphics --lib backend_metal::offscreen_format_device_tests::bgra8unorm_target_is_bgra8_with_four_bytes_per_pixel -- --ignored
 ```
 
 出力の見方は次のとおり。
 
 - macOS 以外では `running 0 tests` で、0 件。
-- macOS で `--ignored` を付けないと、2 本とも `ignored, touches the Metal device; run only in a dedicated device session` と数えられる。
-- `--ignored` を付けると、`eight_bit_format_keys_pass_the_common_frame` が 15 鍵それぞれの level・理由・根拠を 1 行ずつ出す。2 本とも `ok` なら、「8 ビット系 15 鍵の問合せと作成の device の要る試験（3/4）」の表の値が成り立っている。
+- macOS で `--ignored` を付けないと、4 本とも `ignored, touches the Metal device; run only in a dedicated device session` と数えられる。
+- `--ignored --nocapture` を付けると、`eight_bit_format_keys_pass_the_common_frame` が 15 鍵それぞれの level・理由・根拠を 1 行ずつ出す。4 本とも `ok` なら、「8 ビット系 15 鍵の問合せと作成の device の要る試験（3/4）」の表の値が成り立っている。
 - `eight_bit_queries_match_2d_texture_creation` が落ちるときは、問合せの level と 2D テクスチャの作成の可否が食い違っている。
 
 ## 段
