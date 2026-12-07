@@ -80,8 +80,6 @@ const ITEMS: [Item; 3] = [
 pub(super) struct ShaderArithSelection {
     /// 有効にする組。
     pub(super) enabled: ShaderArithFeatures,
-    /// 拡張の一覧の取得が失敗したときの写し。このとき atomic の加算だけを有効にしない。
-    pub(super) extension_list_error: Option<ContractError>,
 }
 
 /// 版が 1.2 以上か。variant が 0 以外は偽。
@@ -99,23 +97,17 @@ fn lists_atomic_float(props: &[vk::ExtensionProperties]) -> bool {
 }
 
 /// 有効にする組を選ぶ純粋な部分。`list_extensions` は実効の版が 1.1 以上のときだけ 1 回呼び、
-/// `read_support` は読む範囲が空でないときだけ 1 回呼ぶ。失敗は返さず、`extension_list_error` に残す。
+/// `read_support` は読む範囲が空でないときだけ 1 回呼ぶ。
+/// 拡張の一覧の取得の失敗は `Err` で返す（拡張が無いだけなら `Ok` で atomic の加算だけを有効にしない）。
 fn select(
     instance_version: u32,
     physical_version: u32,
     list_extensions: impl FnOnce() -> Result<bool, vk::Result>,
     read_support: impl FnOnce(ReadPlan) -> SupportSnapshot,
-) -> ShaderArithSelection {
+) -> Result<ShaderArithSelection, ContractError> {
     let version = effective_api_version(instance_version, physical_version);
-    let mut extension_list_error = None;
     let atomic = if api_version_at_least_1_1(version) {
-        match list_extensions() {
-            Ok(listed) => listed,
-            Err(e) => {
-                extension_list_error = Some(vk_failure("enumerate_device_extension_properties", e));
-                false
-            }
-        }
+        list_extensions().map_err(|e| vk_failure("enumerate_device_extension_properties", e))?
     } else {
         false
     };
@@ -136,10 +128,7 @@ fn select(
             }
         }
     }
-    ShaderArithSelection {
-        enabled,
-        extension_list_error,
-    }
+    Ok(ShaderArithSelection { enabled })
 }
 
 /// 物理 device の対応を読んで有効にする組を選ぶ。`open_device` が request ごとに 1 回呼ぶ。
@@ -148,7 +137,7 @@ pub(super) fn select_for(
     physical: vk::PhysicalDevice,
     instance_version: u32,
     physical_version: u32,
-) -> ShaderArithSelection {
+) -> Result<ShaderArithSelection, ContractError> {
     select(
         instance_version,
         physical_version,
@@ -285,7 +274,7 @@ mod tests {
         ] {
             for ext in [true, false] {
                 for bits in 0..8u8 {
-                    let sel = select(iv, pv, || Ok(ext), |_| snapshot(bits));
+                    let sel = select(iv, pv, || Ok(ext), |_| snapshot(bits)).unwrap();
                     let lv = level(iv, pv);
                     let want = ShaderArithFeatures {
                         shader_float16: lv >= 2 && bits & 1 != 0,
@@ -296,7 +285,6 @@ mod tests {
                         sel.enabled, want,
                         "iv={iv:#x} pv={pv:#x} ext={ext} bits={bits}"
                     );
-                    assert!(sel.extension_list_error.is_none());
                 }
             }
         }
@@ -307,7 +295,7 @@ mod tests {
     fn old_or_foreign_versions_enable_nothing() {
         let foreign = vk::make_api_version(1, 1, 3, 0);
         for (iv, pv) in [(V1_0, V1_0), (foreign, V1_3), (V1_3, foreign)] {
-            let sel = select(iv, pv, || Ok(true), |_| snapshot(7));
+            let sel = select(iv, pv, || Ok(true), |_| snapshot(7)).unwrap();
             assert_eq!(sel.enabled, ShaderArithFeatures::default());
         }
     }
@@ -347,25 +335,21 @@ mod tests {
     }
 
     #[test]
-    // 拡張の一覧の取得の失敗は atomic の加算だけを無効にし、失敗は返さず写した値を残す。
-    fn extension_list_failure_disables_only_atomic() {
+    // 拡張の一覧の取得の失敗は Err で伝わり、機能の対応は読まない。拡張が無いだけなら Ok で atomic だけ無効。
+    fn extension_list_failure_is_propagated() {
         let e = vk::Result::ERROR_OUT_OF_HOST_MEMORY;
-        let sel = select(V1_3, V1_3, || Err(e), |_| snapshot(7));
-        assert_eq!(
-            sel.enabled,
-            ShaderArithFeatures {
-                shader_float16: true,
-                storage_buffer_16bit_access: true,
-                shader_buffer_float32_atomic_add: false,
-            }
-        );
-        assert_eq!(
-            sel.extension_list_error,
-            Some(vk_failure("enumerate_device_extension_properties", e))
-        );
-        let sel = select(V1_1, V1_1, || Err(e), |_| panic!("must not read"));
-        assert_eq!(sel.enabled, ShaderArithFeatures::default());
-        assert!(sel.extension_list_error.is_some());
+        for v in [V1_1, V1_3] {
+            let r = select(v, v, || Err(e), |_| panic!("must not read"));
+            assert_eq!(
+                r,
+                Err(vk_failure("enumerate_device_extension_properties", e))
+            );
+        }
+        let sel = select(V1_3, V1_3, || Ok(false), |_| snapshot(7)).unwrap();
+        assert!(!sel.enabled.shader_buffer_float32_atomic_add);
+        assert!(sel.enabled.shader_float16);
+        // 版が 1.0 では一覧を取らないので、失敗の経路に入らない。
+        assert!(select(V1_0, V1_0, || Err(e), |_| panic!("must not read")).is_ok());
     }
 
     #[test]

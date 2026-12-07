@@ -3013,7 +3013,7 @@ fn open_device(req: &DeviceRequest) -> Result<VulkanDevice, ContractError> {
         physical,
         instance_version,
         properties.api_version,
-    );
+    )?;
     #[cfg(feature = "vulkan-shader-arith")]
     let mut shader_arith_chain = shader_arith::CreateChain::new(shader_arith.enabled);
     let device_info = vk::DeviceCreateInfo::default()
@@ -4661,7 +4661,6 @@ mod tests {
             "shader_float16={} storage_buffer_16bit_access={} shader_buffer_float32_atomic_add={}",
             e.shader_float16, e.storage_buffer_16bit_access, e.shader_buffer_float32_atomic_add
         );
-        assert!(device.shader_arith.extension_list_error.is_none());
     }
 
     /// device が保持する物理 device から独立に取得した subgroup の性質で、`open_device` が保持した捕捉値と、device の
