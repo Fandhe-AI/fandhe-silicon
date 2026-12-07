@@ -290,6 +290,10 @@ name = "backend_metal_texture"
 required-features = ["backend-metal", "graphics", "fault-injection"]
 
 [[test]]
+name = "backend_metal_texture_format_query"
+required-features = ["backend-metal", "graphics", "test-support"]
+
+[[test]]
 name = "backend_metal_usage_role"
 required-features = ["backend-metal", "native-blocking-wait"]
 
