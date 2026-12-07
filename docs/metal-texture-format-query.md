@@ -20,6 +20,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 13 鍵の値の device に触らない試験（TASK-1317 の 2/4） | `backend_metal.rs` の `texture_format_wide_packed_capture_tests` module（どの OS でも流れる） | 下の「32 ビット系・詰め形式 13 鍵の値の device に触らない試験（TASK-1317 の 2/4）」 |
 | 16 ビット系 15 鍵の値の device に触らない試験（TASK-1316 の 2/4） | `backend_metal.rs` の `texture_format_sixteen_bit_capture_tests` module（どの OS でも流れる。作成の計画との一致の試験は feature `graphics` のとき） | 下の「16 ビット系 15 形式の鍵の表と値の device に触らない試験（TASK-1316 の 2/4）」 |
 | 13 鍵の問合せと作成の device の要る試験（TASK-1317 の 3/4） | `crates/contract/tests/backend_metal_texture_format_query.rs`（feature と cfg は上の 3/4 の行と同じ） | 下の「32 ビット系・詰め形式 13 鍵の問合せと作成の device の要る試験（TASK-1317 の 3/4）」 |
+| 16 ビット系 15 鍵の問合せと作成の device の要る試験（TASK-1316 の 3/4） | `crates/contract/tests/backend_metal_texture_format_query.rs`（feature と cfg は上の 3/4 の行と同じ） | 下の「16 ビット系 15 鍵の問合せと作成の device の要る試験（TASK-1316 の 3/4）」 |
 
 ## 8 ビット系 15 形式の鍵の表（1/4）
 
@@ -569,6 +570,26 @@ cargo test -p fandhe-silicon-contract --all-features --lib backend_metal::textur
 ```
 
 先の 2 つはそれぞれ `3 passed`・`4 passed`、`--all-features` は `5 passed`（いずれも `0 failed; 0 ignored`）になる。
+
+## 16 ビット系 15 鍵の問合せと作成の device の要る試験（TASK-1316 の 3/4）
+
+どちらも `#[ignore]` 付きで、`ComputeOnly`・`Graphics` の両プロファイルで流す。macOS 以外では 0 件になる。
+
+| 試験 | 呼ぶ口 | 照らす値 |
+| ---- | ------ | -------- |
+| `sixteen_bit_format_keys_pass_the_common_frame` | `check_texture_format_queries`・`check_texture_format_features`（`TEXTURE_FORMAT_ROWS` 全行）・`check_rowless_texture_format_keys`・`texture_format_keys_without_rows` | 15 組が `TEXTURE_FORMAT_ROWS` の組と 1 回ずつ一致し、4 つの検査が通り、15 鍵に行の無い鍵が無い。15 鍵とも `query_ex` が level `S2`・理由なし・根拠 `RuntimeApi`（`Unsupported` でない）。鍵ごとの level・理由・根拠を 1 行ずつ出す |
+| `sixteen_bit_queries_match_2d_texture_creation` | `query_ex`・`TextureOps::create_texture`・`destroy_texture` | 15 鍵とも level が `Unsupported` でない。2D・4x4・mip 1・sample 1・`TEXTURE_BINDING \| COPY_DST` の作成の可否が、level が `S0`・`Unsupported` 以外かどうかと一致する。作れたときはテクスチャの問い合わせ 9 つ（大きさ・幅・高さ・奥行き／層数・mip 数・sample 数・次元・形式・用途）が入力と等しい |
+
+48 形式の作成は `backend_metal_texture` の `every_provided_format_creates_a_2d_texture` が確かめる。
+
+### 確かめ方
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-metal,graphics,test-support --test backend_metal_texture_format_query
+cargo clippy -p fandhe-silicon-contract --target aarch64-apple-darwin --all-targets --features backend-metal,graphics,test-support -- -D warnings
+```
+
+Linux では 1 本目は `running 0 tests` と `test result: ok. 0 passed; 0 failed; 0 ignored` になる。
 
 ## 段
 
