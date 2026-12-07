@@ -97,3 +97,29 @@ cargo clippy --manifest-path measure/Cargo.toml -p measure-upper-dispatch --targ
 ```
 
 `make upper-layer-check` の `record:` の行の今の値（base 9b7b7fb7）: `measure_pkgs=7`・`measure_contract_pkgs=3`・`measure_forbidden=0`。
+
+## 完了の条件の確かめ（4/4）
+
+origin/main のコミット `0970f0ec`（device の要る試験を足したコミット `a7be25d5` を含む）の push の `ci.yml` の run `47880266884`（success）のジョブのログと、同じコミットのソースから観測した。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ---- | ---- | ---- |
+| (1) | device に触らない試験の宣言 | コマンド 1 | `tests/stub_device.rs` に `#[test]` が 2 本（`both_paths_agree_on_every_input`・`results_match_the_expected_check`）。`#[ignore` は 0 |
+| (2) | device の要る試験の宣言 | コマンド 2 | `tests/metal_dispatch.rs` の先頭は `#![cfg(target_os = "macos")]`。`#[test]` が 3 本（`both_paths_agree_and_match_the_expected_check_on_ten_inputs`・`unsupported_spirv_input_is_rejected_with_the_same_value_on_both_paths`・`bind_group_creation_checks_nothing_and_the_rejection_comes_from_dispatch`）で、どれも `#[ignore = "touches the Metal device; run only in a dedicated device session"]` 付き |
+| (3) | Linux の CI（ジョブ `make deny (cargo-deny)` の `make measure-verify`） | コマンド 3・4（ジョブ `146843080537`） | `tests/metal_dispatch.rs` は `running 0 tests`・`0 passed; 0 failed; 0 ignored`。`tests/stub_device.rs` は `2 passed; 0 failed; 0 ignored` |
+| (4) | macOS の CI（ジョブ `make verify + build-profiles (macos-latest)` の `make measure-verify`） | コマンド 3・4（ジョブ `146843380143`） | `tests/metal_dispatch.rs` は `running 3 tests` で 3 本とも `ignored, touches the Metal device; run only in a dedicated device session`、`0 passed; 0 failed; 3 ignored`。`tests/stub_device.rs` は `2 passed; 0 failed; 0 ignored` |
+| (5) | 測定の workspace の検査 | ジョブ `146843080537` の `make upper-layer-check` の `record:` の行 | `measure_pkgs=7`・`measure_contract_pkgs=3`・`measure_forbidden=0` |
+| (6) | 手元の品質ゲート | `make check`・`make verify`・`make measure-verify`・`make deny` | 終了コードはすべて 0 |
+
+CI の観測は `--ignored` を付けない実行で、device の要る 3 本は ignored として数えられた。`--ignored` 付きで device に触る実行はしていないので、その結果はこの節に書かない。
+
+### 4/4 のコマンド
+
+```text
+1: grep -nE '^\s*#\[(test|ignore)' measure/crates/upper-dispatch/tests/stub_device.rs
+2: grep -nE '^#!\[cfg|^\s*#\[(test|ignore)' measure/crates/upper-dispatch/tests/metal_dispatch.rs
+3: gh run view 47880266884 --json conclusion,headSha
+4: gh api --allow-escape-sequences repos/<owner>/<repo>/actions/jobs/<ジョブ ID>/logs（`Running tests/(metal_dispatch|stub_device).rs` の後の `test result:` の行を引く）
+```
+
+完了の条件の正は private spec 側の記録に従う（ポインタのみ。`docs/spec/05-tasks.md` の TASK-2403）。
