@@ -68,6 +68,17 @@ fn c3_shape_stride_dimension_mismatch_is_rejected() {
     assert!(accepted.is_ok(), "{accepted:?}");
 }
 
+// COMP-98
+/// `shape` 1 次元・`stride` 2 次元の宣言は C3 で拒否され、`shape` を 2 次元にそろえると通る（TASK-771 のポインタ）。
+#[test]
+fn c3_stride_with_more_dimensions_than_shape_is_rejected() {
+    let layout = BindingLayout::new(vec![0]);
+    let rejected = validate_declared_operands(&[spec(0, &[4], &[1, 1])], &layout);
+    assert!(is_rejected_by(&rejected, "C3"), "{rejected:?}");
+    let accepted = validate_declared_operands(&[spec(0, &[4, 4], &[1, 1])], &layout);
+    assert!(accepted.is_ok(), "{accepted:?}");
+}
+
 /// 戻り値の型が `Result<(), ContractError>` であることを署名ごとコンパイル時に固定する。
 #[test]
 fn declared_check_return_type_is_pinned() {
