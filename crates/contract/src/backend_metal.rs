@@ -5903,6 +5903,191 @@ mod texture_format_capture_tests {
     }
 }
 
+/// 32 ビット系・詰め形式 13 形式の鍵の値の device に触らない試験（TASK-1317。どの OS でも流れる）。
+#[cfg(test)]
+mod texture_format_wide_packed_capture_tests {
+    use super::*;
+    use fandhe_silicon_core::capability::LimitsTable;
+    use fandhe_silicon_core::downlevel_key::DOWNLEVEL_QUERY_KEYS;
+    use fandhe_silicon_core::limit_key::LIMIT_QUERY_KEYS;
+    use fandhe_silicon_core::texture_format_key::{TEXTURE_FORMAT_QUERY_KEYS, TEXTURE_FORMAT_ROWS};
+
+    fn keys() -> [FeatureId; 13] {
+        [
+            TEXFORMAT_R32_UINT,
+            TEXFORMAT_R32_SINT,
+            TEXFORMAT_R32_FLOAT,
+            TEXFORMAT_RGB9E5_UFLOAT,
+            TEXFORMAT_RGB10A2_UINT,
+            TEXFORMAT_RGB10A2_UNORM,
+            TEXFORMAT_RG11B10_UFLOAT,
+            TEXFORMAT_RG32_UINT,
+            TEXFORMAT_RG32_SINT,
+            TEXFORMAT_RG32_FLOAT,
+            TEXFORMAT_RGBA32_UINT,
+            TEXFORMAT_RGBA32_SINT,
+            TEXFORMAT_RGBA32_FLOAT,
+        ]
+    }
+
+    /// 捕捉の値 5 つと、それぞれで 13 鍵が返す値。
+    fn captures() -> [(Option<MetalCapabilitySnapshot>, CapabilityQuery); 5] {
+        let snap = |g| Some(MetalCapabilitySnapshot { apple_family: g });
+        let q = |level, reason, evidence| CapabilityQuery {
+            level,
+            unsupported_reason: reason,
+            evidence,
+        };
+        let no = q(
+            CapabilityLevel::Unsupported,
+            Some(UnsupportedReason::NotSupported),
+            Some(CapabilityEvidence::RuntimeApi),
+        );
+        let yes = q(
+            CapabilityLevel::S2,
+            None,
+            Some(CapabilityEvidence::RuntimeApi),
+        );
+        [
+            (None, q(CapabilityLevel::S0, None, None)),
+            (snap(None), no),
+            (snap(Some(1)), no),
+            (snap(Some(6)), yes),
+            (snap(Some(9)), yes),
+        ]
+    }
+
+    /// 捕捉の値を固定して `query_ex` を委ねる、device に触らない口。
+    struct Captured(Option<MetalCapabilitySnapshot>);
+
+    static LIMITS: LimitsTable = LimitsTable {
+        max_buffer_bytes: 0,
+        max_dispatch_dims: [0; 3],
+        max_texture_size: 0,
+    };
+
+    impl Capabilities for Captured {
+        fn query(&self, f: FeatureId) -> CapabilityLevel {
+            metal_capability_of(self.0.as_ref(), f).level
+        }
+        fn limits(&self) -> &LimitsTable {
+            &LIMITS
+        }
+        fn query_ex(&self, f: FeatureId) -> CapabilityQuery {
+            metal_capability_of(self.0.as_ref(), f)
+        }
+    }
+
+    #[test]
+    fn thirteen_keys_by_five_captures() {
+        let ks = keys();
+        for (i, k) in ks.iter().enumerate() {
+            assert!(!ks[..i].contains(k), "{k:?}");
+        }
+        for k in ks {
+            assert!(TEXTURE_FORMAT_QUERY_KEYS.contains(&k), "{k:?}");
+            let in_table = METAL_TEXTURE_FORMAT_TABLE
+                .iter()
+                .filter(|r| r.feature == k)
+                .count();
+            assert_eq!(in_table, 1, "{k:?}");
+            assert!(find_row(&METAL_FEATURE_TABLE, k).is_none(), "{k:?}");
+            assert!(find_row(&METAL_SURFACE_TABLE, k).is_none(), "{k:?}");
+            let s0_at: Vec<usize> = captures()
+                .iter()
+                .enumerate()
+                .filter(|(_, (s, _))| {
+                    metal_capability_of(s.as_ref(), k).level == CapabilityLevel::S0
+                })
+                .map(|(i, _)| i)
+                .collect();
+            assert_eq!(s0_at, [0], "{k:?}");
+            for (s, expected) in captures() {
+                assert_eq!(metal_capability_of(s.as_ref(), k), expected, "{k:?} {s:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn format_unit_equals_query_ex_of_the_wide_and_packed_keys() {
+        let pairs: Vec<_> = TEXTURE_FORMAT_ROWS
+            .iter()
+            .flat_map(|r| r.keys)
+            .filter(|p| keys().contains(&p.key))
+            .collect();
+        assert_eq!(pairs.len(), 13);
+        for (s, expected) in captures() {
+            let dev = Captured(s);
+            for p in &pairs {
+                let unit = dev.texture_format_features(p.format).format_query();
+                assert_eq!(unit, dev.query_ex(p.key), "{:?} {s:?}", p.key);
+                assert_eq!(unit, expected, "{:?} {s:?}", p.key);
+            }
+        }
+    }
+
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn wide_and_packed_rows_pass_the_common_table_checks() {
+        use fandhe_silicon_core::capability_table_check::{check_table_keys, check_table_queries};
+
+        assert_eq!(
+            check_table_keys(&METAL_TEXTURE_FORMAT_TABLE, TEXTURE_FORMAT_QUERY_KEYS),
+            Ok(())
+        );
+        for (s, _) in captures() {
+            assert_eq!(
+                check_table_queries(
+                    &METAL_TEXTURE_FORMAT_TABLE,
+                    TEXTURE_FORMAT_QUERY_KEYS,
+                    |r| { metal_evaluate(r, s.as_ref()) }
+                ),
+                Ok(()),
+                "{s:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn wide_and_packed_keys_are_looked_up_by_exact_match() {
+        let mut others: Vec<FeatureId> = [
+            "texformat:r32uint",
+            "texformat:R32UINT",
+            "texformat:R32Uint ",
+            " texformat:R32Uint",
+            "R32Uint",
+            "texformat:R32",
+            "texformat:R32Uint2",
+            "texformat:Rgba32",
+            "texformat:Rgba32Floa",
+            "texformat:Rgb10a2",
+            "texformat:Rg11b10Float",
+            "texformat:Rgb9e5Float",
+            "texformat:rgba32float",
+            "",
+            "texformat:",
+        ]
+        .into_iter()
+        .map(FeatureId)
+        .collect();
+        others.extend(LIMIT_QUERY_KEYS.iter().copied());
+        others.extend(DOWNLEVEL_QUERY_KEYS.iter().copied());
+        for k in others {
+            assert!(!TEXTURE_FORMAT_QUERY_KEYS.contains(&k), "{k:?}");
+            assert!(find_row(&METAL_FEATURE_TABLE, k).is_none(), "{k:?}");
+            assert!(find_row(&METAL_TEXTURE_FORMAT_TABLE, k).is_none(), "{k:?}");
+            assert!(find_row(&METAL_SURFACE_TABLE, k).is_none(), "{k:?}");
+            for (s, _) in captures() {
+                assert_eq!(
+                    metal_capability_of(s.as_ref(), k),
+                    UNLISTED_FEATURE_QUERY,
+                    "{k:?} {s:?}"
+                );
+                assert_eq!(Captured(s).query_ex(k), UNLISTED_FEATURE_QUERY, "{k:?}");
+            }
+        }
+    }
+}
 /// テクスチャとサンプラーを作る操作の行の 2 つの鍵の値の試験（TASK-385。どの OS でも流れる）。
 #[cfg(test)]
 mod create_key_tests {
