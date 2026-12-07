@@ -181,8 +181,8 @@ make upper-layer-check
 | ---- | ---- |
 | 置き場 | `measure/crates/upper-dispatch/tests/cuda_dispatch.rs` |
 | 有効になる条件 | 先頭が `#![cfg(feature = "cuda")]`。feature `cuda` が無いビルドでは 0 件 |
-| 試験 | `both_paths_agree_and_match_the_expected_check_on_pass_and_c4_to_c8_inputs`（`#[test]` 1 本。`#[ignore = "requires a CUDA device"]` 付き） |
-| device | `CudaDeviceProvider::request`（`Profile::ComputeOnly`・`DeviceOwnership::ProductIndependent`）を試験の中で 1 回取る |
+| 試験 | `both_paths_agree_and_match_the_expected_check_on_pass_and_c4_to_c8_inputs`・`both_paths_reject_c1_and_c3_inputs_at_creation_with_the_same_value`・`both_paths_agree_and_reject_zero_and_over_limit_dispatch_dims`（`#[test]` 3 本。どれも `#[ignore = "requires a CUDA device"]` 付き） |
+| device | `CudaDeviceProvider::request`（`Profile::ComputeOnly`・`DeviceOwnership::ProductIndependent`）を試験ごとに取り直す |
 | カーネル | 入力ごとに `CudaKernel::new` を組み、`pipeline_input()` の `CudaC` を両方の経路に渡す（仮引数は 1/5 の節の表） |
 
 ### 流す入力
@@ -211,6 +211,41 @@ make upper-layer-check
 
 最後に (`Pass` の件数, C 系の件数) が (3, 6) であることを断言する。投入（`submit`）はしない。
 
+### 作成の時点の拒否
+
+`expected` が `C1`・`C3` の 2 件。名前の並びを断言する。
+
+| 入力の名前 | `expected` | 仮引数 |
+| ---------- | ---------- | ------ |
+| `c1_layout_count` | `C1` | `Buffer{0}`・`Buffer{1}` |
+| `c3_stride_dims` | `C3` | `Buffer{0}` |
+
+入力ごとに次の順で断言する。
+
+1. 宣言の照らしの無い `create_pipeline` が `Ok`（カーネルは配置に合う）。
+2. `run_direct` と `run_via_upper` の `Outcome` が等しい。
+3. `dispatch` が `None`（作成が失敗した入力は dispatch を呼ばない）。
+4. `create` が `Err(ContractError::InvalidArgument(m))` で、`m` が接頭辞 `C1:`／`C3:` で始まる。
+
+最後に (C1 の件数, C3 の件数) が (1, 1) であることを断言する。
+
+### dispatch_dims の拒否
+
+`expected` が `ZeroDispatchDims`・`DispatchDimsOverLimit` の 2 件。名前の並びを断言する。
+
+| 入力の名前 | `expected` | 仮引数 |
+| ---------- | ---------- | ------ |
+| `zero_dispatch_dims` | `ZeroDispatchDims` | `Buffer{0..2}`・`Constant{3, 4}` |
+| `dispatch_dims_over_limit` | `DispatchDimsOverLimit` | `Buffer{0}` |
+
+超過の入力は `limits().max_dispatch_dims` から `dispatch_dims` で作る。作れなければ上限の値を出して失敗にし、作れた値の軸 0 が上限を超えることも断言する。入力ごとに次の順で断言する。
+
+1. 2 つの経路とも `create` が `Ok(())`。
+2. `Outcome` が等しい。
+3. `dispatch` が `Some(Err(ContractError::InvalidArgument(m)))` で、`m` に `dispatch_dims` を含む。
+
+最後に (zero の件数, 超過の件数) が (1, 1) であることを断言する。
+
 ### 確かめ方
 
 ```sh
@@ -221,8 +256,8 @@ make measure-verify
 make upper-layer-check
 ```
 
-1 つ目は `0 passed; 0 failed; 1 ignored`、feature 無しでは `running 0 tests`。
+1 つ目は `0 passed; 0 failed; 3 ignored`、feature 無しでは `running 0 tests`。2 つ目は 3 本の名前を出す。
 
-`make upper-layer-check` の `record:` の行の今の値（base 17b3ba49）: `measure_pkgs=7`・`measure_contract_pkgs=3`・`measure_forbidden=0`。
+`make upper-layer-check` の `record:` の行の今の値（base a55b6176）: `measure_pkgs=7`・`measure_contract_pkgs=3`・`measure_forbidden=0`。
 
 完了の条件の正は private spec 側の記録に従う（ポインタのみ。`docs/spec/05-tasks.md` の TASK-2425）。

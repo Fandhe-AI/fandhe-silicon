@@ -1,5 +1,6 @@
 //! CUDA の device で、上の層の経路と下-1 の直接の経路の記録の時点の結果を比べる（TASK-2425）。
-//! 正しい宣言の 3 件と C4〜C8 の 6 件を両方の経路に流す。投入はしない。
+//! 正しい宣言の 3 件、C4〜C8 の 6 件、作成の時点で拒否される C1・C3 の 2 件、
+//! dispatch_dims で拒否される 2 件を両方の経路に流す。投入はしない。
 //! device に触るので `#[ignore]`。feature `cuda` が無いビルドでは 0 件。
 
 #![cfg(feature = "cuda")]
@@ -95,4 +96,92 @@ fn both_paths_agree_and_match_the_expected_check_on_pass_and_c4_to_c8_inputs() {
         }
     }
     assert_eq!((passed, checked), (3, 6));
+}
+
+#[test]
+#[ignore = "requires a CUDA device"]
+fn both_paths_reject_c1_and_c3_inputs_at_creation_with_the_same_value() {
+    // UPPER-11
+    let d = device();
+    let inputs: Vec<&DispatchInput> = DISPATCH_INPUTS
+        .iter()
+        .filter(|i| matches!(i.expected, ExpectedCheck::C1 | ExpectedCheck::C3))
+        .collect();
+    let names: Vec<&str> = inputs.iter().map(|i| i.name).collect();
+    assert_eq!(names, ["c1_layout_count", "c3_stride_dims"]);
+    let (mut c1, mut c3) = (0, 0);
+    for input in inputs {
+        let k = kernel(input);
+        let Some(compute) = d.compute() else {
+            panic!("{}: no compute ops", input.name)
+        };
+        // 宣言の照らしの無い作成は通る。拒否の出どころが宣言であることを示す。
+        if let Err(e) = compute.create_pipeline(k.pipeline_input(), &input.layout()) {
+            panic!("{}: {e:?}", input.name);
+        }
+        let direct = run_direct(d.as_ref(), input, k.pipeline_input()).expect(input.name);
+        let upper = run_via_upper(d.as_ref(), input, k.pipeline_input()).expect(input.name);
+        assert_eq!(direct, upper, "{}", input.name);
+        assert_eq!(upper.dispatch, None, "{}", input.name);
+        let Some(prefix) = input.expected.prefix() else {
+            panic!("{}: no prefix", input.name)
+        };
+        match &upper.create {
+            Err(ContractError::InvalidArgument(m)) => {
+                assert!(m.starts_with(prefix), "{}: {m}", input.name)
+            }
+            other => panic!("{}: {other:?}", input.name),
+        }
+        match input.expected {
+            ExpectedCheck::C1 => c1 += 1,
+            _ => c3 += 1,
+        }
+    }
+    assert_eq!((c1, c3), (1, 1));
+}
+
+#[test]
+#[ignore = "requires a CUDA device"]
+fn both_paths_agree_and_reject_zero_and_over_limit_dispatch_dims() {
+    // UPPER-8・UPPER-9
+    let d = device();
+    let max = d.limits().max_dispatch_dims;
+    let inputs: Vec<&DispatchInput> = DISPATCH_INPUTS
+        .iter()
+        .filter(|i| {
+            matches!(
+                i.expected,
+                ExpectedCheck::ZeroDispatchDims | ExpectedCheck::DispatchDimsOverLimit
+            )
+        })
+        .collect();
+    let names: Vec<&str> = inputs.iter().map(|i| i.name).collect();
+    assert_eq!(names, ["zero_dispatch_dims", "dispatch_dims_over_limit"]);
+    let (mut zero, mut over) = (0, 0);
+    for input in inputs {
+        let Some(dims) = input.dispatch_dims(max) else {
+            panic!("{}: max_dispatch_dims {max:?}", input.name)
+        };
+        assert_eq!(input.expected.prefix(), None, "{}", input.name);
+        match input.expected {
+            ExpectedCheck::DispatchDimsOverLimit => {
+                over += 1;
+                assert!(dims[0] > max[0], "{}: {dims:?} {max:?}", input.name);
+            }
+            _ => zero += 1,
+        }
+        let k = kernel(input);
+        let direct = run_direct(d.as_ref(), input, k.pipeline_input()).expect(input.name);
+        let upper = run_via_upper(d.as_ref(), input, k.pipeline_input()).expect(input.name);
+        assert_eq!(direct.create, Ok(()), "{}", input.name);
+        assert_eq!(upper.create, Ok(()), "{}", input.name);
+        assert_eq!(direct, upper, "{}", input.name);
+        match &upper.dispatch {
+            Some(Err(ContractError::InvalidArgument(m))) => {
+                assert!(m.contains("dispatch_dims"), "{}: {m}", input.name)
+            }
+            other => panic!("{}: {other:?}", input.name),
+        }
+    }
+    assert_eq!((zero, over), (1, 1));
 }
