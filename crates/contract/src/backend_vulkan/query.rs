@@ -23,7 +23,7 @@ const OP_CREATE: &str = "create_query_set";
 /// `open_device` が捕捉する、タイムスタンプを使えるかと刻みの周期。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct QueryContext {
-    /// 使う queue family が時刻を書け、compute と graphics の queue で時刻が同じ単位か。
+    /// 使う queue family が時刻を書け、compute と graphics の queue で時刻が同じ単位で、刻みの周期が正かつ有限か。
     usable: bool,
     /// 刻みの周期（ナノ秒 / 刻み）。
     period: f64,

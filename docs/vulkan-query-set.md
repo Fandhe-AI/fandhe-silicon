@@ -12,7 +12,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 項目 | 事実 | 確かめ方 |
 | ---- | ---- | -------- |
 | 本体 | `crates/contract/src/backend_vulkan/query.rs` の `impl QuerySetOps for VulkanDevice`。子モジュールは非公開。`query_sets()` は `Some`（プロファイルによらない） | 同ファイル |
-| 捕捉 | 同じファイルの `capture`。`open_device` が 1 回だけ呼び、`VulkanDevice` の欄に持つ。使えるのは、使う queue family の `timestamp_valid_bits` が 0 でなく、`timestamp_compute_and_graphics` が真のとき | 同ファイル |
+| 捕捉 | 同じファイルの `capture`。`open_device` が 1 回だけ呼び、`VulkanDevice` の欄に持つ。使えるのは、使う queue family の `timestamp_valid_bits` が 0 でなく、`timestamp_compute_and_graphics` が真で、`timestamp_period` が正かつ有限のとき | 同ファイル |
 | 表 | 同じファイルの `QuerySetTable`。`Buffers` の欄で、バッファの表と同じ錠に置く。錠の順はバッファの表、次に投入済みの表 | `grep -n 'queries' crates/contract/src/backend_vulkan.rs` |
 | 下位の呼び出し | 同じファイルの `QueryCalls` と、その実物の `VulkanQueryCalls`。`unsafe` はこの実物の中だけにある | 同ファイル |
 | 破棄を遅らせる | 参照する投入が終わっていない組は、破棄を遅らせ、回収の点（`retire_finished`）で手放す | 同ファイルの `release_finished_pools` |
