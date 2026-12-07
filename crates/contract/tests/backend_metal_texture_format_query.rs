@@ -1,6 +1,7 @@
-//! Metal の背後実装の 8 ビット系 15 形式の鍵の問合せと、2D テクスチャの作成の突き合わせ（TASK-1315 のポインタ）。
+//! Metal の背後実装の 8 ビット系 15 形式（TASK-1315 のポインタ）と 32 ビット系・詰め形式 13 形式
+//! （TASK-1317 のポインタ）の鍵の問合せと、2D テクスチャの作成の突き合わせ。
 //!
-//! 15 鍵で `query_ex` が共通の枠を通ること、問合せの値が `Unsupported` でないこと、問合せの値と
+//! 各鍵で `query_ex` が共通の枠を通ること、問合せの値が `Unsupported` でないこと、問合せの値と
 //! 同じ形式の 2D テクスチャの作成の可否が一致することを確かめる。
 //! どの試験も Metal の device に触るので `#[ignore]` を付ける。macOS 以外ではこのファイルは 0 件になる。
 //! どの試験も Apple の GPU family を持つ device（Apple Silicon の Mac）を前提にする。
@@ -8,7 +9,9 @@
 #![cfg(target_os = "macos")]
 
 use fandhe_silicon_contract::backend_metal::MetalDeviceProvider;
-use fandhe_silicon_core::capability::{BackendKind, CapabilityLevel, FeatureId};
+use fandhe_silicon_core::capability::{
+    BackendKind, CapabilityEvidence, CapabilityLevel, CapabilityQuery, FeatureId,
+};
 use fandhe_silicon_core::device::{
     Device, DeviceOwnership, DeviceProvider, DeviceRequest, Profile,
 };
@@ -47,6 +50,30 @@ const EIGHT_BIT: [(TextureFormat, FeatureId); 15] = [
     ),
 ];
 
+/// 32 ビット系 9 形式・詰め形式 4 形式と形式の鍵の組。
+const WIDE_PACKED: [(TextureFormat, FeatureId); 13] = [
+    (TextureFormat::R32Uint, keys::TEXFORMAT_R32_UINT),
+    (TextureFormat::R32Sint, keys::TEXFORMAT_R32_SINT),
+    (TextureFormat::R32Float, keys::TEXFORMAT_R32_FLOAT),
+    (TextureFormat::Rgb9e5Ufloat, keys::TEXFORMAT_RGB9E5_UFLOAT),
+    (TextureFormat::Rgb10a2Uint, keys::TEXFORMAT_RGB10A2_UINT),
+    (TextureFormat::Rgb10a2Unorm, keys::TEXFORMAT_RGB10A2_UNORM),
+    (TextureFormat::Rg11b10Ufloat, keys::TEXFORMAT_RG11B10_UFLOAT),
+    (TextureFormat::Rg32Uint, keys::TEXFORMAT_RG32_UINT),
+    (TextureFormat::Rg32Sint, keys::TEXFORMAT_RG32_SINT),
+    (TextureFormat::Rg32Float, keys::TEXFORMAT_RG32_FLOAT),
+    (TextureFormat::Rgba32Uint, keys::TEXFORMAT_RGBA32_UINT),
+    (TextureFormat::Rgba32Sint, keys::TEXFORMAT_RGBA32_SINT),
+    (TextureFormat::Rgba32Float, keys::TEXFORMAT_RGBA32_FLOAT),
+];
+
+/// Apple2 以上の device が 13 鍵に返す値（device の結果からは作らない）。
+const WIDE_PACKED_EXPECTED: CapabilityQuery = CapabilityQuery {
+    level: CapabilityLevel::S2,
+    unsupported_reason: None,
+    evidence: Some(CapabilityEvidence::RuntimeApi),
+};
+
 /// 指定のプロファイルで device を作る。`Box<dyn Device>` は `Debug` を持たないので `match` で取り出す。
 fn new_device(profile: Profile) -> Box<dyn Device> {
     match MetalDeviceProvider::request(DeviceRequest {
@@ -67,9 +94,9 @@ fn textures(device: &dyn Device) -> &dyn TextureOps {
     }
 }
 
-/// 15 組が `TEXTURE_FORMAT_ROWS` の鍵と形式の組と 1 回ずつ一致することを照らす。
-fn assert_pairs_match_rows() {
-    for (format, key) in EIGHT_BIT {
+/// 組が `TEXTURE_FORMAT_ROWS` の鍵と形式の組と 1 回ずつ一致することを照らす。
+fn assert_pairs_match_rows(pairs: &[(TextureFormat, FeatureId)]) {
+    for &(format, key) in pairs {
         let hits = TEXTURE_FORMAT_ROWS
             .iter()
             .flat_map(|row| row.keys.iter())
@@ -82,7 +109,7 @@ fn assert_pairs_match_rows() {
 #[test]
 #[ignore = "touches the Metal device; run only in a dedicated device session"]
 fn eight_bit_format_keys_pass_the_common_frame() {
-    assert_pairs_match_rows();
+    assert_pairs_match_rows(&EIGHT_BIT);
     let keys: Vec<FeatureId> = EIGHT_BIT.iter().map(|&(_, key)| key).collect();
     for profile in [Profile::ComputeOnly, Profile::Graphics] {
         let device = new_device(profile);
@@ -123,6 +150,90 @@ fn eight_bit_queries_match_2d_texture_creation() {
         let device = new_device(profile);
         let ops = textures(device.as_ref());
         for (format, key) in EIGHT_BIT {
+            let q = device.query_ex(key);
+            assert_ne!(
+                q.level,
+                CapabilityLevel::Unsupported,
+                "{profile:?} {format:?} {q:?}"
+            );
+            let d = TextureDescriptor::new(
+                TextureDimension::D2,
+                TextureExtent {
+                    width: 4,
+                    height: 4,
+                    depth_or_array_layers: 1,
+                },
+                format,
+                TextureUsage::TEXTURE_BINDING | TextureUsage::COPY_DST,
+            );
+            let created = ops.create_texture(&d);
+            let expected = !matches!(q.level, CapabilityLevel::S0 | CapabilityLevel::Unsupported);
+            assert_eq!(
+                created.is_ok(),
+                expected,
+                "{profile:?} {format:?} {q:?} {created:?}"
+            );
+            if let Ok(handle) = created {
+                assert_eq!(handle.format(), format, "{profile:?}");
+                assert_eq!(handle.dimension(), TextureDimension::D2, "{profile:?}");
+                ops.destroy_texture(handle);
+            }
+        }
+    }
+}
+
+// COVT-3
+#[test]
+#[ignore = "touches the Metal device; run only in a dedicated device session"]
+fn wide_and_packed_format_keys_pass_the_common_frame() {
+    assert_pairs_match_rows(&WIDE_PACKED);
+    let keys: Vec<FeatureId> = WIDE_PACKED.iter().map(|&(_, key)| key).collect();
+    for profile in [Profile::ComputeOnly, Profile::Graphics] {
+        let device = new_device(profile);
+        assert_eq!(
+            check_texture_format_queries(device.as_ref(), &keys),
+            Ok(()),
+            "{profile:?}"
+        );
+        assert_eq!(
+            check_texture_format_features(device.as_ref(), TEXTURE_FORMAT_ROWS),
+            Ok(()),
+            "{profile:?}"
+        );
+        assert_eq!(
+            check_rowless_texture_format_keys(device.as_ref()),
+            Ok(()),
+            "{profile:?}"
+        );
+        assert_eq!(
+            texture_format_keys_without_rows(device.as_ref(), &keys),
+            Vec::<FeatureId>::new(),
+            "{profile:?}"
+        );
+        for (format, key) in WIDE_PACKED {
+            let q = device.query_ex(key);
+            println!(
+                "{profile:?} {format:?}: level={:?} reason={:?} evidence={:?}",
+                q.level, q.unsupported_reason, q.evidence
+            );
+            assert_ne!(
+                q.level,
+                CapabilityLevel::Unsupported,
+                "{profile:?} {format:?}"
+            );
+            assert_eq!(q, WIDE_PACKED_EXPECTED, "{profile:?} {format:?}");
+        }
+    }
+}
+
+// COVT-3
+#[test]
+#[ignore = "touches the Metal device; run only in a dedicated device session"]
+fn wide_and_packed_queries_match_2d_texture_creation() {
+    for profile in [Profile::ComputeOnly, Profile::Graphics] {
+        let device = new_device(profile);
+        let ops = textures(device.as_ref());
+        for (format, key) in WIDE_PACKED {
             let q = device.query_ex(key);
             assert_ne!(
                 q.level,
