@@ -1,6 +1,6 @@
 # Metal の `create_pipeline_checked` の経路の 17 ケースと -0.0 の追加入力（TASK-978）の所在と本リポの現状
 
-TASK-978 の作業のうち、確保のバイト数の合計と誤差を数える純粋な部品の所在と、本リポで観測できる事実を置く。
+TASK-978 の作業のうち、確保のバイト数の合計と誤差を数える純粋な部品と device の要る試験の所在と、本リポで観測できる事実を置く。
 spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）。
 
 ## 記録の所在
@@ -37,6 +37,20 @@ device に触らない試験（`pure_tests`）:
 | `error_stats_count_bit_mismatches_and_finite_errors` | 同じ出力は食い違い 0・誤差 0。+0.0 と -0.0 は食い違い 1・絶対誤差 0。payload の違う NaN は f32 では食い違いなし。参照 1.0・実測 1.5 は絶対 0.5・相対 0.5。参照 0.0・実測 1.0 は絶対 1・相対無限大。長さ違い・型違いは `LengthMismatch`。Top-k はスロット違い・スコアのビット違いが食い違い |
 | `additional_case_input_keeps_scores_k_and_signed_zero` | 4 入力の名前と並び、スコアのビット列と k が元と同じ、-0.0 が -0.0 のまま、`plan` が `Kernel::Topk` で通る |
 | `errors_and_alloc_lines_have_fixed_shapes` | 3 種の行の固定の文字列（0 は `0e0`） |
+
+## device の要る試験（2/3）
+
+`device::checked` module は macOS で `native-blocking-wait` と `artifact-inspection` を有効にしたビルドだけに入る。
+試験は `#[ignore = "touches the Metal device; run only in a dedicated device session"]` 付きで、本体の上限は 600 秒、1 回の投入の完了の待ちは 60 秒。
+
+| 試験 | 呼ぶ口 | 出す行の形 | `Match` の条件 |
+| ---- | ------ | ---------- | -------------- |
+| `safe_msl_checked_runs_the_17_cases_with_zero_error` | `create_pipeline_checked`（`MslWithOptions`・`Safe`）・`dispatch_checked`・`submit`・`wait_blocking`・`poll`・`download_blocking` | `output case=<名前> len=<数> sha256=<64 桁> bytes=<16 進>`・`errors case=<名前> compared=<数> bit_mismatch=<数> max_abs=<数> max_rel=<数>`・`alloc case=<名前> bytes=<数>`・`alloc max_bytes=<数>`・`cases matched=<数>/<数>`。失敗したケースは `case=<名前> <エラー>` | 17 ケースすべてで CPU の参照との `compare` が一致し、誤差の 3 つの値（`bit_mismatch`・`max_abs`・`max_rel`）がすべて 0 |
+| `safe_msl_checked_orders_signed_zero_topk_inputs` | 同上 | `output case=<名前> …`・`cases matched=<数>/<数>`。失敗した入力は `case=<名前> <エラー>` | 追加の Top-k の入力 4 件すべてで、期待の並びとの `compare` が一致し、出力のバイト列が期待と同じ |
+
+17 ケースを流す関数 `run_17_strict(device, route)` は `Verdict` を返す。
+ケースごとに、出力の行・誤差の行・確保の行の順に出し、全ケースの後に確保の最大の行と一致した数の行を出す。
+流せなかったケース・参照が作れなかったケース・誤差を数えられなかったケースは、エラーの行を出して一致に数えない。
 
 ## 確かめ方
 
