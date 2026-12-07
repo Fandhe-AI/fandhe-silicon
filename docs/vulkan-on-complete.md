@@ -105,3 +105,122 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection,
 ```
 
 統合の試験は 6 件、lib の試験は 2 件が `ignored` と数えられる（`fault-injection` を外すと lib は 1 件）。
+
+## 完了の条件の確かめ（3/3）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-601。ポインタのみ）。
+
+時点のコミット: `df36514a`。`docs/spec` の gitlink は `a4ea366e695df5511521cca2a0a9667062d22102`。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| (1) | 試験の宣言 | 統合の試験・lib の `on_complete_device_tests`・`on_complete_tests` の行頭の `#[test]`・`#[ignore` を数える | 統合は `#[test]` 6・`#[ignore` 6、lib の device の要る試験は `#[ignore` 2、device に触らない試験は `#[test]` 13（下の出力 (1)） |
+| (2) | device に触らない試験 | `--lib on_complete_tests`（`backend-vulkan`）を流す。`--ignored` は付けない | 13 件が `passed`、`ignored` は 0（下の出力 (2)） |
+| (3) | device の要る試験 | 統合の試験と lib の `on_complete_device_tests`（`backend-vulkan,fault-injection,native-blocking-wait`）を流す。`--ignored` は付けない | 統合は 6 件、lib は 2 件が `ignored` と数えられた（下の出力 (3)） |
+| (4) | clippy | `--all-targets -- -D warnings` を 3 つの feature の組と `--all-features` で流す | どれも終了コード 0（下の出力 (4)） |
+| (5) | CI | 時点のコミットの main の push の run のジョブの conclusion と headSha、`verify` のログの `on_complete` の試験の行 | 下の出力 (5) |
+| (6) | 依存 0・unsafe 0 | `9cad0242` から時点のコミットまでの `Cargo.lock`・`deps-approved.toml`・`backend_vulkan_unsafe_count.rs` の差分、`crates/contract/Cargo.toml` の足した行、`crates/contract` の差分の `unsafe` を含む行、`make deps-check`、`backend_vulkan_unsafe_count` | 下の出力 (6) |
+
+(6) の `9cad0242` は、1/3 の 1 つ前のコミット。
+
+出力 (1):
+
+```text
+$ grep -c '^[[:space:]]*#\[test\]' crates/contract/tests/backend_vulkan_on_complete.rs
+6
+$ grep -c '^[[:space:]]*#\[ignore' crates/contract/tests/backend_vulkan_on_complete.rs
+6
+$ awk '/^mod on_complete_device_tests/{f=1} f&&/^}/{f=0} f' crates/contract/src/backend_vulkan.rs | grep -c '^[[:space:]]*#\[ignore'
+2
+$ awk '/^mod on_complete_tests/{f=1} f&&/^}/{f=0} f' crates/contract/src/backend_vulkan.rs | grep -c '^[[:space:]]*#\[test\]'
+13
+```
+
+出力 (2):
+
+```text
+$ cargo test -p fandhe-silicon-contract --features backend-vulkan --lib on_complete_tests
+running 13 tests
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 145 filtered out; finished in 0.00s
+```
+
+出力 (3):
+
+```text
+$ cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection,native-blocking-wait --test backend_vulkan_on_complete
+running 6 tests
+test result: ok. 0 passed; 0 failed; 6 ignored; 0 measured; 0 filtered out; finished in 0.00s
+$ cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection,native-blocking-wait --lib backend_vulkan::on_complete_device_tests
+running 2 tests
+test result: ok. 0 passed; 0 failed; 2 ignored; 0 measured; 199 filtered out; finished in 0.00s
+```
+
+出力 (4):
+
+```text
+$ cargo clippy -p fandhe-silicon-contract --all-targets --features backend-vulkan -- -D warnings
+終了コード 0
+$ cargo clippy -p fandhe-silicon-contract --all-targets --features backend-vulkan,fault-injection -- -D warnings
+終了コード 0
+$ cargo clippy -p fandhe-silicon-contract --all-targets --features backend-vulkan,native-blocking-wait -- -D warnings
+終了コード 0
+$ cargo clippy -p fandhe-silicon-contract --all-targets --all-features -- -D warnings
+終了コード 0
+```
+
+出力 (5):
+
+```text
+$ gh run view 47764980271 --json conclusion,headSha,jobs --jq '"\(.conclusion) \(.headSha)", (.jobs[]|select(.name=="make check" or .name=="make verify (fmt + clippy + test)" or .name=="make deny (cargo-deny)" or .name=="make verify + build-profiles (macos-latest)")|"\(.name) \(.conclusion)")'
+success df36514a6aaecf06dd28e788233c0e3b21c482f7
+make deny (cargo-deny) success
+make verify (fmt + clippy + test) success
+make verify + build-profiles (macos-latest) success
+$ gh run view 47764980271 --job 146447961413 --log | grep -E 'backend_vulkan::on_complete|test (<統合の 6 本の名前>) ' | sed 's/^.*Z //' | sort | uniq -c
+      2 test a_gated_registration_calls_back_complete_once_from_the_driving_call ... ignored, requires a Vulkan device
+      2 test a_reclaimed_token_calls_back_complete_once_inside_the_call ... ignored, requires a Vulkan device
+      2 test a_registration_gets_lost_once_when_the_device_is_lost_afterwards ... ignored, requires a Vulkan device
+      2 test a_registration_that_got_complete_is_not_called_again_after_the_loss ... ignored, requires a Vulkan device
+      2 test foreign_and_unissued_tokens_call_back_lost_once_inside_the_call ... ignored, requires a Vulkan device
+      2 test registrations_after_the_loss_call_back_lost_once_inside_the_call ... ignored, requires a Vulkan device
+      2 test backend_vulkan::on_complete_device_tests::a_registration_left_at_drop_is_called_once_by_the_dropping_thread ... ignored, requires a Vulkan device
+      7 test backend_vulkan::on_complete_device_tests::the_validation_callback_is_not_called_by_normal_operations ... ignored, requires a Vulkan device
+      7 test backend_vulkan::on_complete_tests::a_drive_after_a_generation_change_gives_lost ... ok
+      7 test backend_vulkan::on_complete_tests::a_late_panic_is_dropped_while_another_panic_unwinds ... ok
+      7 test backend_vulkan::on_complete_tests::a_panicking_lost_notice_still_sweeps_and_resumes_its_panic ... ok
+      7 test backend_vulkan::on_complete_tests::a_pending_registration_is_stored_and_called_once_by_the_drive ... ok
+      7 test backend_vulkan::on_complete_tests::a_stale_sweep_calls_lost_once ... ok
+      7 test backend_vulkan::on_complete_tests::a_terminal_answer_is_followed_by_the_registration_in_the_same_observation ... ok
+      7 test backend_vulkan::on_complete_tests::a_terminal_registration_is_returned_at_once_and_not_stored ... ok
+      7 test backend_vulkan::on_complete_tests::callbacks_run_after_the_lock_is_released ... ok
+      7 test backend_vulkan::on_complete_tests::drop_gives_lost_to_completed_registrations_when_loss_was_observed ... ok
+      7 test backend_vulkan::on_complete_tests::drop_gives_lost_to_pending_and_to_everything_when_unsettled ... ok
+      7 test backend_vulkan::on_complete_tests::settled_drop_passes_completed_registrations_their_value ... ok
+      7 test backend_vulkan::on_complete_tests::the_rest_are_called_when_one_panics_and_the_first_panic_is_returned ... ok
+      7 test backend_vulkan::on_complete_tests::the_vulkan_device_takes_a_validation_callback ... ok
+```
+
+出力 (6):
+
+```text
+$ git diff --stat 9cad0242..df36514a -- Cargo.lock deps-approved.toml crates/contract/tests/backend_vulkan_unsafe_count.rs
+$ git diff 9cad0242..df36514a -- crates/contract/Cargo.toml | grep '^[-+]' | grep -v -e '^+++ ' -e '^--- '
++[[test]]
++name = "backend_vulkan_on_complete"
++required-features = ["backend-vulkan", "fault-injection", "native-blocking-wait"]
++
+$ git diff -U0 9cad0242..df36514a -- crates/contract | grep '^[-+]' | grep -v -e '^--- ' -e '^+++ ' | grep -c unsafe
+0
+$ make deps-check
+終了コード 0
+$ cargo test -p fandhe-silicon-contract --features backend-vulkan --test backend_vulkan_unsafe_count
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+```
+
+## 段
+
+| 段 | 内容 |
+| -- | ---- |
+| 1/3 | `on_complete` を駆動の呼び出しの中で完了を確かめて呼ぶ形にする |
+| 2/3 | device の要る試験を ignore 付きで足す |
+| 3/3 | 完了の条件の確かめ |
