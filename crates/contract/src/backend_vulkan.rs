@@ -45,6 +45,9 @@
 //! feature `graphics` のビルドで `Profile::Graphics` で作った device は、`graphics()` が描画の口を返す。描画先の作成と破棄だけを行う
 //! （子モジュール `graphics`。TASK-393 のポインタ。説明は `docs/vulkan-offscreen-target.md`）。
 //!
+//! テクスチャの形式の鍵（`texformat:<形式>`）は子モジュール `format_query` の別の表で答える。値は `request` の中で 1 回だけ捕捉した
+//! optimal tiling の形式特性から決める（TASK-1322 のポインタ。説明は `docs/vulkan-texture-format-query.md`）。
+//!
 //! 実効の版が 1.3 以上の device は `textures()` でテクスチャの作成と破棄の口を返し（1.3 未満は `None`）、作成の鍵 `API_DEVICE_CREATE_TEXTURE` に値を返す
 //! （子モジュール `texture`。TASK-400 のポインタ。説明は `docs/vulkan-texture-create.md`）。
 //!
@@ -53,6 +56,7 @@
 //!
 //! spec との対応: TASK-5（ポインタ表記）。
 
+mod format_query;
 #[cfg(feature = "graphics")]
 mod graphics;
 mod sampler;
@@ -612,6 +616,8 @@ struct CapabilitySnapshot {
     api_version: u32,
     /// subgroup の性質。版が 1.1 未満で読まなかったときは `None`。
     subgroup: Option<SubgroupSnapshot>,
+    /// 形式特性。版が 1.1 未満で読まなかったときは `None`。
+    formats: Option<format_query::FormatSnapshot>,
 }
 
 /// 能力の捕捉を作る純粋な部分。`instance_version` は `instance_api_version` の結果。
@@ -626,6 +632,7 @@ fn capture_capabilities(
     CapabilitySnapshot {
         api_version,
         subgroup: api_version_at_least_1_1(api_version).then(read_subgroup),
+        formats: None,
     }
 }
 
@@ -758,6 +765,11 @@ fn vulkan_capability_of(
         return texture::create_texture_query(
             snapshot.is_some_and(|s| api_version_at_least_1_3(s.api_version)),
         );
+    }
+    if let Some(q) =
+        format_query::format_query_of(snapshot.and_then(|s| s.formats.as_ref()), feature)
+    {
+        return q;
     }
     let table: &[FeatureRow<VulkanRule>] = if find_row(&VULKAN_FEATURE_TABLE, feature).is_some() {
         &VULKAN_FEATURE_TABLE
@@ -2915,6 +2927,28 @@ fn open_device(req: &DeviceRequest) -> Result<VulkanDevice, ContractError> {
             }
         },
     ));
+    let capabilities = capabilities.map(|captured| CapabilitySnapshot {
+        formats: format_query::capture_format_features(
+            instance_version,
+            properties.api_version,
+            format_query::table_formats(),
+            |format| {
+                let mut props = vk::FormatProperties2::default();
+                // SAFETY: `native.instance` は生きている instance、`physical` はその instance が列挙した物理 device
+                // で、どちらも `native` が持つ間は有効。`capture_format_features` は実効の版が 1.1 以上の門を通った後だけ
+                // この closure を呼ぶので、`vkGetPhysicalDeviceFormatProperties2` は core の関数として使える。`props` は
+                // この呼び出しの間だけ生きる局所の値で、`pNext` の鎖は空。呼び出しが書く先は `props` だけ。
+                // 渡す形式は表の静的な `vk::Format`。
+                unsafe {
+                    native
+                        .instance
+                        .get_physical_device_format_properties2(physical, format, &mut props)
+                };
+                props.format_properties.optimal_tiling_features
+            },
+        ),
+        ..captured
+    });
 
     let buffer_limits = capture_buffer_limits(
         effective_api_version(instance_version, properties.api_version),
@@ -4614,6 +4648,7 @@ mod tests {
         CapabilitySnapshot {
             api_version,
             subgroup,
+            formats: None,
         }
     }
 

@@ -65,7 +65,7 @@ impl TextureTable {
 }
 
 /// 作るテクスチャの形式の表。1 行は、core の形式・Vulkan の形式・1 テクセルのバイト数。`VkFormat` は公開しない。
-const FORMATS: [(TextureFormat, vk::Format, u64); 39] = [
+pub(super) const FORMATS: [(TextureFormat, vk::Format, u64); 39] = [
     (TextureFormat::R8Unorm, vk::Format::R8_UNORM, 1),
     (TextureFormat::R8Snorm, vk::Format::R8_SNORM, 1),
     (TextureFormat::R8Uint, vk::Format::R8_UINT, 1),
@@ -1486,6 +1486,7 @@ mod tests {
         let captured = CapabilitySnapshot {
             api_version: vk::API_VERSION_1_3,
             subgroup: None,
+            formats: None,
         };
         for (snapshot, level) in [
             (Some(&captured), CapabilityLevel::S2),
