@@ -172,3 +172,57 @@ make upper-layer-check
 ```
 
 `make upper-layer-check` の `record:` の行の今の値（base 442e8b9a）: `measure_pkgs=7`・`measure_contract_pkgs=3`・`measure_forbidden=0`。
+
+## CUDA の device の要る試験（TASK-2425 の 2/5）
+
+### 所在
+
+| 項目 | 内容 |
+| ---- | ---- |
+| 置き場 | `measure/crates/upper-dispatch/tests/cuda_dispatch.rs` |
+| 有効になる条件 | 先頭が `#![cfg(feature = "cuda")]`。feature `cuda` が無いビルドでは 0 件 |
+| 試験 | `both_paths_agree_and_match_the_expected_check_on_pass_and_c4_to_c8_inputs`（`#[test]` 1 本。`#[ignore = "requires a CUDA device"]` 付き） |
+| device | `CudaDeviceProvider::request`（`Profile::ComputeOnly`・`DeviceOwnership::ProductIndependent`）を試験の中で 1 回取る |
+| カーネル | 入力ごとに `CudaKernel::new` を組み、`pipeline_input()` の `CudaC` を両方の経路に渡す（仮引数は 1/5 の節の表） |
+
+### 流す入力
+
+`DISPATCH_INPUTS` のうち `expected` が `Pass`・`C4`〜`C8` の 9 件。名前の並びを断言する。
+
+| 入力の名前 | `expected` | 仮引数 |
+| ---------- | ---------- | ------ |
+| `pass_base` | `Pass` | `Buffer{0}` |
+| `pass_aligned_offset` | `Pass` | `Buffer{0}` |
+| `pass_constant_len` | `Pass` | `Constant{3, 12}` |
+| `c4_capacity` | `C4` | `Buffer{0}` |
+| `c4_offset_past_end` | `C4` | `Buffer{0}` |
+| `c5_alignment` | `C5` | `Buffer{0}` |
+| `c6_constant_len` | `C6` | `Constant{3, 8}` |
+| `c7_undeclared_slot` | `C7` | `Buffer{0}` |
+| `c8_zero_length` | `C8` | `Buffer{0}` |
+
+### 照らす値
+
+入力ごとに次の順で断言する。失敗の文に入力の名前が出る。
+
+1. 2 つの経路とも `create` が `Ok(())`。
+2. `run_direct` と `run_via_upper` の `Outcome` が等しい。
+3. `Pass` は `dispatch` が `Some(Ok(()))`。C4〜C8 は `Some(Err(ContractError::InvalidArgument(m)))` で、`m` が `ExpectedCheck::prefix()` の接頭辞で始まる。
+
+最後に (`Pass` の件数, C 系の件数) が (3, 6) であることを断言する。投入（`submit`）はしない。
+
+### 確かめ方
+
+```sh
+cargo test --manifest-path measure/Cargo.toml -p measure-upper-dispatch --features cuda --test cuda_dispatch
+cargo test --manifest-path measure/Cargo.toml -p measure-upper-dispatch --features cuda --test cuda_dispatch -- --ignored --list
+cargo clippy --manifest-path measure/Cargo.toml -p measure-upper-dispatch --features cuda --all-targets --locked -- -D warnings
+make measure-verify
+make upper-layer-check
+```
+
+1 つ目は `0 passed; 0 failed; 1 ignored`、feature 無しでは `running 0 tests`。
+
+`make upper-layer-check` の `record:` の行の今の値（base 17b3ba49）: `measure_pkgs=7`・`measure_contract_pkgs=3`・`measure_forbidden=0`。
+
+完了の条件の正は private spec 側の記録に従う（ポインタのみ。`docs/spec/05-tasks.md` の TASK-2425）。
