@@ -96,7 +96,7 @@ $ git show 82eda4fd:crates/contract/src/cuda_ptx_device_tests.rs | grep -n -F '#
 出力 (4):
 
 ```text
-$ cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait,test-support --lib cuda_ptx_device_tests
+$ cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait,test-support --lib cuda_ptx_device_tests 2>&1 | grep -E '^(running|test .*ignored|test result)'
 running 12 tests
 test cuda_ptx_device_tests::device::nvrtc_ptx_text_runs_the_17_cases_and_prints_the_outputs ... ignored, requires a CUDA device
 test cuda_ptx_device_tests::device::ptx_pipelines_order_signed_zero_topk_inputs ... ignored, requires a CUDA device
