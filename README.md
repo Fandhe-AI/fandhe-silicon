@@ -216,7 +216,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/upper-layer-crate-check.md` | 上の層の crate の実物に当てた検査の記録の所在と、本リポの現状・unsafe と直接依存の記録（1/3）・単独のビルドと feature の木の記録（2/3）・完了の条件の確かめ（3/3）・今の値の補い（base 6a62700）・今の値の補い（base 2f36d3d）・今の値の補い（base c956c96）・今の値の補い（base f4b9d8f）・今の値の補い（base 55fd9c1）・今の値の補い（TASK-2386 の 7/7）（TASK-262） |
 | `docs/cross-layer-types.md` | 層をまたぐ型の受け渡しの試験の所在・層をまたぐ受け渡しの試験（1/2）・完了の条件の確かめ（2/2）・段の表・今の値の補い（base 2f36d3d）・今の値の補い（base c956c96）・下-2 の計算の補い（TASK-260） |
 | `docs/upper-exec-same-device.md` | 上の層と下-2 を 1 つの device で通す試験の所在・上の層と下-2 を 1 つの device で通す試験（1/3）・上の層の検査を新しい試験を含む構成に当てた記録（2/3）・完了の条件の確かめ（3/3）・段の表・今の値の補い（base c956c96）・今の値の補い（base f4b9d8f）・今の値の補い（base 904126a）・今の値の補い（base dbbb5c0）・今の値の補い（base 515bb19）・今の値の補い（base 8e4b99b）・今の値の補い（base 55fd9c1）・今の値の補い（TASK-2386 の 7/7）（TASK-261）・CPU の経路の試験の補い（TASK-260） |
-| `docs/upper-dispatch-check.md` | 上の層と下-1 の直接を比べる試験の所在・比べ方・device に触らない試験・確かめ方（TASK-2403）・CUDA の `CudaC` のカーネルの組み立て（TASK-2425） |
+| `docs/upper-dispatch-check.md` | 上の層と下-1 の直接を比べる試験の所在・比べ方・device に触らない試験・device の要る試験・確かめ方・完了の条件の確かめ（4/4）（TASK-2403）・CUDA の `CudaC` のカーネルの組み立て（1/5）・CUDA の device の要る試験（2/5）・完了の条件の確かめ（5/5）（TASK-2425）・段の表 |
 | `docs/baseline-positive-control.md` | 比較基準への陽性対照の所在・出力の読み方・振る舞いと対応するテスト・確かめ方（TASK-12） |
 | `docs/public-api-diff.md` | 公開 API の差分の道具の所在・2 つの JSON の作り方・流し方・振る舞いと対応するテスト・確かめ方・完了の条件の確かめ（5/5）（TASK-17） |
 | `docs/measurement-record.md` | 測定の記録の形式と置き場の決定の記録の所在と、本リポの現状（コード・検査・既存の書式の文書）の事実・本リポでの反映の方針（TASK-28） |
@@ -367,6 +367,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/vulkan-sampler-create.md` | Vulkan の背後実装のサンプラーの作成（TASK-404）の所在と、本リポの現状の事実・作成で照らす順と返す値（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）・今の値の補い（base 0970f0ec） |
 | `docs/vulkan-texture-format-query.md` | Vulkan の背後実装のテクスチャの形式の鍵の値（TASK-1322）の所在と、本リポの現状の事実・捕捉と 8 ビット系 15 行の値 |
 | `docs/vulkan-texture-create.md` | Vulkan の背後実装のテクスチャの作成（TASK-400）の所在と、本リポの現状の事実・テクスチャの作成と作成の鍵（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3） |
+| `docs/vulkan-shader-arith.md` | Vulkan の背後実装の f16・16bit storage・float の atomic の加算の有効化（TASK-942）の所在と、本リポの現状の事実・feature と有効にする機能の選び方（1/3） |
 | `docs/session-record.example.json` | 回ごとの記録のダミーの記入例（値はすべてダミー） |
 | `docs/run-record.example.json` | run ごとの記録のダミーの記入例（値はすべてダミー。書き出しの実物と一致） |
 | `docs/spec/` | 仕様・フェーズ文書（private の submodule。前述の「仕様」） |
