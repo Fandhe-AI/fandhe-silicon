@@ -15,6 +15,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 部品 | `TEXTURE_FORMAT_TABLE`・`FormatRule`・`FormatSnapshot`・`capture_format_features`・`format_query_of` | `grep -n 'TEXTURE_FORMAT_TABLE\|capture_format_features\|format_query_of' crates/contract/src/backend_vulkan/format_query.rs` |
 | cfg | feature `backend-vulkan` かつ `not(target_arch = "wasm32")` | `crates/contract/src/lib.rs` |
 | 試験 | `format_query.rs` と `backend_vulkan.rs` の `tests` module。device に触れない | `cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --lib -- format_query capability_of_` |
+| device の要る試験 | `crates/contract/tests/backend_vulkan_texture_format_query.rs`（`[[test]]` は feature `backend-vulkan` と `test-support`。cfg は `not(target_arch = "wasm32")`）。2 本とも `#[ignore = "requires a Vulkan device"]` | `cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --test backend_vulkan_texture_format_query` |
 
 ## 捕捉
 
@@ -62,3 +63,34 @@ optimal tiling の形式特性を `FormatSnapshot` に入れる。実効の版�
 cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --lib -- format_query capability_of_
 cargo test -p fandhe-silicon-contract --test backend_vulkan_unsafe_count
 ```
+
+## 8 ビット系 15 鍵の問合せと作成の device の要る試験（4/6）
+
+`request` で得た device に対し、公開の口だけで次を確かめる。流すプロファイルは `ComputeOnly` と、feature `graphics` を足したときの `Graphics`。
+
+| 試験 | 呼ぶ口 | 照らす値 |
+| ---- | ------ | -------- |
+| `eight_bit_format_keys_pass_the_common_frame` | `query`・`query_ex`・共通の枠 `check_texture_format_queries`・`check_texture_format_features`・`check_rowless_texture_format_keys`・`texture_format_keys_without_rows` | 15 鍵が共通の枠を通る。値が `S0`（理由・根拠なし）・`S2`（根拠 `RuntimeApi`）・`Unsupported`（理由 `NotSupported`・根拠 `RuntimeApi`）のどれかで、`query` の level が `query_ex` と等しい |
+| `eight_bit_queries_match_2d_texture_creation` | `query_ex`・`create_texture`・`destroy_texture` | 4x4・mip 1・サンプル 1・用途 `TEXTURE_BINDING` と `COPY_DST` の 2D テクスチャが、`S2` なら作れて形式と次元が記述子と等しく、`Unsupported` なら `Unsupported` で拒まれる。`S0` は失敗にする。15 形式とも `Unsupported` でないことを照らす |
+
+実効の版が 1.3 未満の device では `textures()` が `None` になり、2 本目は落ちる。各鍵の値は標準出力に 1 行ずつ出る。
+
+### `Bgra8Unorm` の描画先
+
+次の既存の試験が、描画先の `Bgra8Unorm` を対応する `vk::Format` で作ることを照らす。
+
+| 試験 | 所在 | 照らす値 |
+| ---- | ---- | -------- |
+| `graphics_device_creates_bgra8unorm_and_rgba32float_targets` | `crates/contract/tests/backend_vulkan_offscreen_target.rs` | `Bgra8Unorm` と `Rgba32Float` の描画先が作れる（[vulkan-offscreen-target-formats.md](vulkan-offscreen-target-formats.md)） |
+| `a_bgra8_color_target_is_a_b8g8r8a8_image_in_device_local_memory` | `crates/contract/src/backend_vulkan/graphics.rs` の `device_tests`（feature `graphics`） | 描画先の image が `B8G8R8A8_UNORM` で device local のメモリに作られる |
+
+`Rgba8Unorm` は 15 鍵に含まれ、上の 2 本で同じ形で照らす。
+
+### 確かめ方
+
+```text
+cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --test backend_vulkan_texture_format_query
+cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics,test-support --test backend_vulkan_texture_format_query
+```
+
+どちらも `0 passed; 0 failed; 2 ignored` で数えられる。`--ignored` は付けない。
