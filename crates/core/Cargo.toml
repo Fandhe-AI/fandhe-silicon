@@ -15,7 +15,7 @@ publish.workspace = true
 test-support = []
 # 故障の差し込み口（テスト専用。default にも本番の組にも入れない。説明は docs/contract-fault-injection.md）。
 fault-injection = []
-# download_blocking（ブロッキング待ちの取り出し）を MemoryOps に載せる。native 向けで、既定にも本番の組にも入れない。
+# download_blocking（ブロッキング待ちの取り出し）と native_kernel の口（Device::native_kernels）を載せる。native 向けで、既定にも本番の組にも入れない。
 native-blocking-wait = []
 # 相互運用の口を載せる。既定にも本番の組にも入れない。裏にあるのは次の 3 つ（説明は docs/contract-interop-types.md）。
 #   - interop モジュール（相互運用の公開の型と ExternalInterop trait。照合の純粋関数を含む）
@@ -445,3 +445,11 @@ required-features = ["test-support"]
 [[test]]
 name = "graphics_pipeline_requirements"
 required-features = ["test-support", "graphics"]
+
+[[test]]
+name = "native_kernel_stub"
+required-features = ["test-support", "native-blocking-wait"]
+
+[[test]]
+name = "native_kernel_device_default"
+required-features = ["native-blocking-wait"]

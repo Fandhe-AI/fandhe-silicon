@@ -54,3 +54,25 @@ cargo test -p fandhe-silicon-contract --no-default-features \
 cargo test -p fandhe-silicon-contract --test feature_default_scope
 make build-profiles
 ```
+
+## device の要る試験（2/3）
+
+どれも `#[ignore = "requires a Vulkan device"]` を付けてある。標準の流しでは走らず、ignored として数えられる。
+有効にした 3 つの真偽は、試験が標準エラーに 1 行で出す。
+
+| 試験 | 置き場 | 確かめる内容 |
+| ---- | ------ | ------------ |
+| `compute_device_round_trips_with_shader_arith` | `crates/contract/tests/backend_vulkan_shader_arith.rs` | feature を付けた `ComputeOnly` の `request` が device を返し、診断・確保・`upload`・`download_blocking`・`free` の往復が通る |
+| `graphics_device_round_trips_with_shader_arith` | 同上（feature `graphics` の下） | 同じ往復が `Graphics` でも通る |
+| `opened_device_matches_selection_from_the_same_physical_device` | `crates/contract/src/backend_vulkan/shader_arith.rs` の試験 module | 試験用の欄の組が、同じ物理 device から `select_for` で選び直した組と一致する。版の門の外の項目が偽で、有効にしない項目の欄が偽のまま |
+| `reopening_keeps_the_same_shader_arith_set` | 同上 | 続けて 2 回作ると 2 回目も同じ組で、世代が増える |
+
+往復の読み戻しは feature `native-blocking-wait` の下だけで流れる。`tests/` の試験は `[[test]]` の `required-features` が `backend-vulkan` と `vulkan-shader-arith`。
+
+ignored の数え方（`--ignored` は付けない）:
+
+```sh
+cargo test -p fandhe-silicon-contract --features backend-vulkan,vulkan-shader-arith,native-blocking-wait,graphics \
+  --test backend_vulkan_shader_arith
+cargo test -p fandhe-silicon-contract --features backend-vulkan,vulkan-shader-arith --lib shader_arith
+```
