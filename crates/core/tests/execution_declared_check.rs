@@ -42,8 +42,7 @@ fn c1_binding_count_match_is_accepted() {
     assert!(r.is_ok(), "{r:?}");
 }
 
-// COMP-98
-/// 宣言 3 件（slot 0・1・2）に対し `slots` が 2 件だと C1 で拒否され、宣言を 2 件にそろえると通る（TASK-771 のポインタ）。
+/// 宣言 3 件（slot 0・1・2）に対し `slots` が 2 件だと C1 で拒否され、宣言を 2 件にそろえると通る（BIND-33）。
 #[test]
 fn c1_more_declared_than_slots_is_rejected() {
     let layout = BindingLayout::new(vec![0, 1]);
