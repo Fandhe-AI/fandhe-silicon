@@ -5757,6 +5757,7 @@ mod texture_format_capture_tests {
         }
     }
 }
+
 /// テクスチャとサンプラーを作る操作の行の 2 つの鍵の値の試験（TASK-385。どの OS でも流れる）。
 #[cfg(test)]
 mod create_key_tests {
