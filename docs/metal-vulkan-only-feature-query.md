@@ -80,3 +80,11 @@ cargo test -p fandhe-silicon-contract --all-features --lib backend_metal::vulkan
 | 2/4 | Vulkan 専用の 4 機能の行 | #6618 |
 | 3/4 | 試験 | #6619 |
 | 4/4 | 完了の条件の確かめ | #6620 |
+
+## 今の値の補い（base ac9dec9b）
+
+記録時点の表と既存の節は書き換えない。以下は base `ac9dec9b` の今の値。
+
+| 表の行 | 前の値 → 今の値 | 測ったコマンド |
+| ------ | --------------- | -------------- |
+| 「所在」の表の「表の行」の確かめ方の当たり | 4 行 → 6 行（Vulkan 専用の 4 機能の行に、ポリゴンの点の塗りと保守的ラスタライズの 2 行が加わった。Vulkan 専用の 4 機能の行は 4 行のまま。TASK-1190。[metal-raster-feature-query](metal-raster-feature-query.md)） | `grep -c 'rule: MetalRule::NoApi' crates/contract/src/backend_metal.rs` |

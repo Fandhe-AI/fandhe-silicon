@@ -160,3 +160,7 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 ## 今の値の補い（base ebafd36d）
 
 「Metal の表示先の鍵の行（2/4）」の「8 行の表」`METAL_FEATURE_TABLE` は 11 行になった（Vulkan 専用の機能の 3 行を足した。TASK-1226。[metal-vulkan-only-feature-query](metal-vulkan-only-feature-query.md)）。`FEATURE_QUERY_KEYS` の鍵のうち値が変わったのはその頁の 4 つの鍵だけ（`FEATURE_VULKAN_EXTERNAL_MEMORY_FD` は根拠だけ、足した 3 行の鍵は理由が `UnknownFeature` から `NoApi`）で、`feature:SURFACE` の値と、表を引く順は変わらない。
+
+## 今の値の補い（base ac9dec9b）
+
+「Metal の表示先の鍵の行（2/4）」の「8 行の表」`METAL_FEATURE_TABLE` は 13 行になった（上の補いの 11 行に、ポリゴンの点の塗りと保守的ラスタライズの 2 行を足した。TASK-1190。[metal-raster-feature-query](metal-raster-feature-query.md)）。`FEATURE_QUERY_KEYS` の鍵のうち、この 2 行で値が変わったのは `FEATURE_POLYGON_MODE_POINT`・`FEATURE_CONSERVATIVE_RASTERIZATION` の 2 つだけで、理由が `UnknownFeature` から `NoApi` に変わった（段階は `Unsupported`、根拠なしのまま）。`feature:SURFACE` の値と、表を引く順は変わらない。
