@@ -4712,6 +4712,100 @@ mod tests {
         assert_eq!(miss.unsupported_reason, miss_yes.unsupported_reason);
     }
 
+    /// 形式の捕捉を差し替えた組。`flags` が `None` なら捕捉なし。
+    fn with_format_capture(
+        s: &CapabilitySnapshot,
+        flags: Option<vk::FormatFeatureFlags>,
+    ) -> CapabilitySnapshot {
+        CapabilitySnapshot {
+            formats: flags.and_then(|f| {
+                format_query::capture_format_features(
+                    vk::API_VERSION_1_1,
+                    vk::API_VERSION_1_1,
+                    format_query::table_formats(),
+                    |_| f,
+                )
+            }),
+            ..*s
+        }
+    }
+
+    type QueryTriple = (
+        CapabilityLevel,
+        Option<UnsupportedReason>,
+        Option<CapabilityEvidence>,
+    );
+
+    fn triple(q: CapabilityQuery) -> QueryTriple {
+        (q.level, q.unsupported_reason, q.evidence)
+    }
+
+    /// 形式の捕捉の 3 状態（なし・`SAMPLED_IMAGE` あり・なし）ごとに、表の 15 鍵の値が `vulkan_capability_of` 越しに決まる。
+    #[test]
+    fn capability_of_returns_the_value_table_for_every_format_key() {
+        let s0: QueryTriple = (CapabilityLevel::S0, None, None);
+        let s2: QueryTriple = (
+            CapabilityLevel::S2,
+            None,
+            Some(CapabilityEvidence::RuntimeApi),
+        );
+        let no: QueryTriple = (
+            CapabilityLevel::Unsupported,
+            Some(UnsupportedReason::NotSupported),
+            Some(CapabilityEvidence::RuntimeApi),
+        );
+        for s in snapshots().into_iter().flatten() {
+            let states = [
+                (None, s0),
+                (Some(vk::FormatFeatureFlags::SAMPLED_IMAGE), s2),
+                (Some(vk::FormatFeatureFlags::BLIT_SRC), no),
+            ];
+            for (flags, expected) in states {
+                let snap = with_format_capture(&s, flags);
+                for row in &format_query::TEXTURE_FORMAT_TABLE {
+                    assert_eq!(
+                        triple(vulkan_capability_of(Some(&snap), row.feature)),
+                        expected
+                    );
+                    assert_eq!(triple(vulkan_capability_of(None, row.feature)), s0);
+                }
+            }
+        }
+    }
+
+    /// 表に行の無い鍵と機能の鍵の値は、形式の捕捉の有無に影響されない。
+    #[test]
+    fn capability_of_leaves_keys_without_a_format_row_unchanged() {
+        use fandhe_silicon_core::feature_key::{FEATURE_QUERY_KEYS, FEATURE_SURFACE};
+        use fandhe_silicon_core::texture_format_key::TEXTURE_FORMAT_QUERY_KEYS;
+        for s in snapshots().into_iter().flatten() {
+            let bare = with_format_capture(&s, None);
+            for flags in [
+                None,
+                Some(vk::FormatFeatureFlags::SAMPLED_IMAGE),
+                Some(vk::FormatFeatureFlags::BLIT_SRC),
+            ] {
+                let snap = with_format_capture(&s, flags);
+                let unlisted = TEXTURE_FORMAT_QUERY_KEYS.iter().filter(|&&key| {
+                    !format_query::TEXTURE_FORMAT_TABLE
+                        .iter()
+                        .any(|r| r.feature == key)
+                });
+                for &key in unlisted {
+                    let got = triple(vulkan_capability_of(Some(&snap), key));
+                    assert_eq!(got, triple(vulkan_capability_of(Some(&bare), key)));
+                    assert_eq!(got, triple(vulkan_capability_of(None, key)));
+                }
+                for &key in FEATURE_QUERY_KEYS.iter().chain([&FEATURE_SURFACE]) {
+                    assert_eq!(
+                        triple(vulkan_capability_of(Some(&snap), key)),
+                        triple(vulkan_capability_of(Some(&bare), key))
+                    );
+                }
+            }
+        }
+    }
+
     const ROWS: [FeatureId; 5] = [
         FEATURE_SUBGROUP,
         FEATURE_SUBGROUP_BARRIER,

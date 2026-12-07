@@ -14,7 +14,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 実装 | `crates/contract/src/backend_vulkan/format_query.rs`（表・捕捉・値の関数）と、`crates/contract/src/backend_vulkan.rs`（`request` での捕捉と `vulkan_capability_of` の引き分け） | `grep -n 'format_query' crates/contract/src/backend_vulkan.rs` |
 | 部品 | `TEXTURE_FORMAT_TABLE`・`FormatRule`・`FormatSnapshot`・`capture_format_features`・`format_query_of` | `grep -n 'TEXTURE_FORMAT_TABLE\|capture_format_features\|format_query_of' crates/contract/src/backend_vulkan/format_query.rs` |
 | cfg | feature `backend-vulkan` かつ `not(target_arch = "wasm32")` | `crates/contract/src/lib.rs` |
-| 試験 | `format_query.rs` の `tests` module。device に触れない | `cargo test -p fandhe-silicon-contract --features backend-vulkan --lib format_query` |
+| 試験 | `format_query.rs` と `backend_vulkan.rs` の `tests` module。device に触れない | `cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --lib -- format_query capability_of_` |
 
 ## 捕捉
 
@@ -42,9 +42,23 @@ optimal tiling の形式特性を `FormatSnapshot` に入れる。実効の版�
 
 表に行の無い鍵は、今までと同じ値を返す。
 
+## device に触らない試験
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `table_keys_are_the_fifteen_eight_bit_formats` | 表の鍵が 8 ビット系 15 形式の鍵の集合と一致し、重複しない |
+| `table_formats_match_the_creation_table` | 表の `vk::Format` が、テクスチャの作成の表 `FORMATS` の同じ形式の行と等しい |
+| `only_the_read_format_is_s2_when_a_single_format_has_the_bit` | 1 形式だけが `SAMPLED_IMAGE` を返すと、その鍵だけが `S2`、ほかの 14 鍵は `Unsupported` |
+| `bits_other_than_sampled_image_are_unsupported_for_every_key` | `SAMPLED_IMAGE` 以外の bit だけでは 15 鍵とも `Unsupported` |
+| `narrowing_does_not_change_the_answers` | 全 bit の捕捉と `SAMPLED_IMAGE` だけの捕捉が等しく、値も変わらない |
+| `capture_gate_covers_versions_and_reads_each_format_once_in_table_order` | 1.1 未満は `read` を呼ばず、1.1 以上は各形式を表の順に 1 回だけ読む |
+| `common_table_checks_pass_for_every_capture_state` | 共通の表の検査が、捕捉なし・あり・なしの 3 状態で通る（feature `test-support`） |
+| `capability_of_returns_the_value_table_for_every_format_key` | `vulkan_capability_of` が 15 鍵に、捕捉の 3 状態に応じた値を返す |
+| `capability_of_leaves_keys_without_a_format_row_unchanged` | 表に行の無い鍵と機能の鍵の値が、形式の捕捉の有無で変わらない |
+
 ## 確かめ方
 
 ```text
-cargo test -p fandhe-silicon-contract --features backend-vulkan --lib format_query
+cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --lib -- format_query capability_of_
 cargo test -p fandhe-silicon-contract --test backend_vulkan_unsafe_count
 ```
