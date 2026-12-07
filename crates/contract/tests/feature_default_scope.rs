@@ -7,6 +7,7 @@
 //! `cargo metadata` は有効な feature に左右されないので、どの feature の組で流しても結果は同じになる。
 //! 判定は純粋関数 `violations` に分け、実物の features を 1 か所だけ変えた入力を渡す陽性対照を常設する。
 //! 想定外の形は黙って通さず panic で止める。
+//! feature `vulkan-shader-arith`（TASK-942）は既定で無効で、`backend-vulkan` を含意し、足した組がテスト・診断専用に届かないことも確かめる。
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::process::{Command, Stdio};
@@ -15,13 +16,14 @@ type Features = BTreeMap<String, Vec<String>>;
 
 const PACKAGE: &str = "fandhe-silicon-contract";
 const DEFAULT_EXPECTED: [&str; 3] = ["contract-core", "cpu-isa", "cpu-ops"];
-const OFF_BY_DEFAULT: [&str; 6] = [
+const OFF_BY_DEFAULT: [&str; 7] = [
     "backend-metal",
     "backend-vulkan",
     "backend-cuda",
     "graphics",
     "ext-interop",
     "native-blocking-wait",
+    "vulkan-shader-arith",
 ];
 const TEST_ONLY: [&str; 4] = [
     "test-support",
@@ -36,6 +38,10 @@ const PRODUCTION_SETS: [&str; 4] = [
     "contract-core,cpu-isa,cpu-ops,backend-vulkan,graphics",
     "contract-core,cpu-isa,cpu-ops,backend-vulkan,backend-cuda,graphics,ext-interop",
 ];
+
+/// `scripts/build-profiles.sh` の `NATIVE_SETS` にある `vulkan-shader-arith` の組（TASK-942）の写し。
+const SHADER_ARITH_SET: &str =
+    "contract-core,cpu-isa,cpu-ops,backend-vulkan,graphics,vulkan-shader-arith";
 
 // ---- 起動 ----
 
@@ -344,6 +350,22 @@ fn violations(map: &Features) -> Vec<String> {
             }
         }
     }
+    // vulkan-shader-arith は本番の組の含意に入らず、backend-vulkan を含意し、足した組はテスト・診断専用に届かない。
+    let reach = closure(map, &split_set(SHADER_ARITH_SET), &mut v);
+    for f in TEST_ONLY {
+        if reach.contains(f) {
+            v.push(format!("{f} is reachable from the vulkan-shader-arith set"));
+        }
+    }
+    match map.get("vulkan-shader-arith") {
+        Some(l) if l.iter().any(|i| i == "backend-vulkan") => {}
+        _ => v.push("vulkan-shader-arith must require backend-vulkan".into()),
+    }
+    for (label, roots) in &scopes {
+        if closure(map, roots, &mut Vec::new()).contains("vulkan-shader-arith") {
+            v.push(format!("vulkan-shader-arith is reachable from {label}"));
+        }
+    }
     match map.get("artifact-inspection") {
         Some(l) if l.iter().any(|i| i == "backend-metal") => {}
         _ => v.push("artifact-inspection must require backend-metal".into()),
@@ -387,6 +409,25 @@ fn production_sets_match_build_profiles_script() {
             .unwrap_or_else(|| panic!("no quoted set on line: {}", lines[0]));
         assert_eq!(inner, *want, "set for {tag} differs");
     }
+}
+
+#[test]
+fn build_profiles_script_has_one_shader_arith_set() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../scripts/build-profiles.sh"
+    );
+    let text = std::fs::read_to_string(path).expect("build-profiles.sh must be readable");
+    let lines: Vec<&str> = text
+        .lines()
+        .filter(|l| l.contains("# spec TASK-220") && l.contains("vulkan-shader-arith"))
+        .collect();
+    assert_eq!(
+        lines.len(),
+        1,
+        "exactly one TASK-220 shader-arith line expected"
+    );
+    assert_eq!(lines[0].split('"').nth(1), Some(SHADER_ARITH_SET));
 }
 
 #[test]
@@ -548,4 +589,36 @@ fn control_default_removed_or_shrunk() {
 fn control_gated_feature_removed() {
     assert_caught(|m| drop(m.remove("graphics")), "graphics removed");
     assert_caught(|m| drop(m.remove("test-support")), "test-support removed");
+}
+
+#[test]
+fn control_shader_arith_implied_by_backend_vulkan() {
+    assert_caught(
+        |m| {
+            m.get_mut("backend-vulkan")
+                .unwrap()
+                .push("vulkan-shader-arith".into())
+        },
+        "backend-vulkan -> vulkan-shader-arith",
+    );
+}
+
+#[test]
+fn control_shader_arith_reaches_test_only_feature() {
+    assert_caught(
+        |m| {
+            m.get_mut("vulkan-shader-arith")
+                .unwrap()
+                .push("test-support".into())
+        },
+        "vulkan-shader-arith -> test-support",
+    );
+}
+
+#[test]
+fn control_shader_arith_loses_backend_vulkan() {
+    assert_caught(
+        |m| m.get_mut("vulkan-shader-arith").unwrap().clear(),
+        "vulkan-shader-arith emptied",
+    );
 }

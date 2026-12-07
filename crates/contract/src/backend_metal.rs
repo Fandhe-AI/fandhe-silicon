@@ -3487,8 +3487,11 @@ struct TexturePlan {
 
 /// 形式ごとに、受ける用途・4 サンプルのマルチサンプルを受けるか・1 テクセルのバイト数を返す。
 ///
-/// 値は wgpu 30.0.1 の `TextureFormat::guaranteed_format_features` を機能なしで引いた用途と
-/// `MULTISAMPLE_X4` の有無で、使うのに機能の要らない形式だけを持つ。`None` の形式はこの背後実装が作らない。
+/// 基本の形式の値は wgpu 30.0.1 の `TextureFormat::guaranteed_format_features` を機能なしで引いた用途と
+/// `MULTISAMPLE_X4` の有無を持つ。
+/// 16 ビット正規化の 6 形式（`R16Unorm` 等。`required_feature()` を持つ）は機能が前提で、
+/// 機能を有効にした場合の用途（基本 + `STORAGE_BINDING`・描画先にはしない）と `MULTISAMPLE_X4` の有無を持つ。
+/// `None` の形式はこの背後実装が作らない。
 #[cfg(feature = "graphics")]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn texture_format_floor(format: TextureFormat) -> Option<(TextureUsage, bool, u64)> {
@@ -3525,6 +3528,9 @@ fn texture_format_floor(format: TextureFormat) -> Option<(TextureUsage, bool, u6
         F::Rg11b10Ufloat => (basic, true, 4),
         F::Rg32Uint | F::Rg32Sint | F::Rg32Float => (all, false, 8),
         F::Rgba16Uint | F::Rgba16Sint | F::Rgba16Float => (all, true, 8),
+        F::R16Unorm | F::R16Snorm => (storage, true, 2),
+        F::Rg16Unorm | F::Rg16Snorm => (storage, true, 4),
+        F::Rgba16Unorm | F::Rgba16Snorm => (storage, true, 8),
         F::Depth24PlusStencil8 => (attachment, true, 8),
         F::Rgba32Uint | F::Rgba32Sint | F::Rgba32Float => (all, false, 16),
         _ => return None,
@@ -3532,12 +3538,28 @@ fn texture_format_floor(format: TextureFormat) -> Option<(TextureUsage, bool, u6
     Some(row)
 }
 
+/// 形式ごとに、`create_texture` が受ける最も低い Apple GPU family の世代を返す。`texture_plan` が使う。
+#[cfg(feature = "graphics")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn texture_format_min_family(format: TextureFormat) -> u8 {
+    use TextureFormat as F;
+    match format {
+        F::R16Unorm
+        | F::R16Snorm
+        | F::Rg16Unorm
+        | F::Rg16Snorm
+        | F::Rgba16Unorm
+        | F::Rgba16Snorm => 2,
+        _ => 1,
+    }
+}
+
 /// テクスチャの作成の記述子を、Metal を呼ぶ前に照らして計画にする。device に触らない。
 ///
 /// 共通の crate の作成の検査 `validate_texture_descriptor` を、1 次元・2 次元の上限 `max_texture_size`、
 /// 3 次元の上限 `MAX_TEXTURE_DIMENSION_3D`、層数の上限 `MAX_TEXTURE_ARRAY_LAYERS` で先に通し、そのエラーは値のまま返す。
 /// 続けて、この背後実装が作る範囲の外の記述子を `Unsupported` で返す: Apple の GPU family を捕捉していない device、
-/// `texture_format_floor` に無い形式、その形式の受ける用途の外の用途、2 以上のサンプル数で
+/// `texture_format_floor` に無い形式、捕捉した世代が `texture_format_min_family` に届かない device、その形式の受ける用途の外の用途、2 以上のサンプル数で
 /// `TEXTURE_MULTISAMPLE_COUNT` でないか・形式が受けないか・層数が 2 以上のもの。`create_texture` が使う。
 #[cfg(feature = "graphics")]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -3557,11 +3579,14 @@ fn texture_plan(
         op: "create_texture",
         backend: BackendKind::Metal,
     };
-    if apple_family.is_none() {
+    let Some(family) = apple_family else {
         return Err(unsupported());
-    }
+    };
     let (allowed, multisample, texel_bytes) =
         texture_format_floor(desc.format).ok_or_else(unsupported)?;
+    if family < texture_format_min_family(desc.format) {
+        return Err(unsupported());
+    }
     if !allowed.contains(desc.usage) {
         return Err(unsupported());
     }
@@ -4615,7 +4640,8 @@ mod texture_plan_tests {
         };
         rejected(&d2(TextureFormat::Rgba8Unorm, bind), None);
         rejected(&d2(TextureFormat::Bc1RgbaUnorm, bind), APPLE9);
-        rejected(&d2(TextureFormat::R16Unorm, bind), APPLE9);
+        rejected(&d2(TextureFormat::R16Unorm, bind), Some(1));
+        rejected(&d2(TextureFormat::R16Unorm, rt), APPLE9);
         rejected(&d2(TextureFormat::Depth32FloatStencil8, rt), APPLE9);
         rejected(&d2(TextureFormat::R8Snorm, rt), APPLE9);
         rejected(
@@ -4640,15 +4666,73 @@ mod texture_plan_tests {
         rejected(&ms_array, APPLE9);
     }
 
+    const PROVIDED_BASE: [TextureFormat; 42] = [
+        TextureFormat::R8Unorm,
+        TextureFormat::R8Snorm,
+        TextureFormat::R8Uint,
+        TextureFormat::R8Sint,
+        TextureFormat::R16Uint,
+        TextureFormat::R16Sint,
+        TextureFormat::R16Float,
+        TextureFormat::Rg8Unorm,
+        TextureFormat::Rg8Snorm,
+        TextureFormat::Rg8Uint,
+        TextureFormat::Rg8Sint,
+        TextureFormat::R32Uint,
+        TextureFormat::R32Sint,
+        TextureFormat::R32Float,
+        TextureFormat::Rg16Uint,
+        TextureFormat::Rg16Sint,
+        TextureFormat::Rg16Float,
+        TextureFormat::Rgba8Unorm,
+        TextureFormat::Rgba8UnormSrgb,
+        TextureFormat::Rgba8Snorm,
+        TextureFormat::Rgba8Uint,
+        TextureFormat::Rgba8Sint,
+        TextureFormat::Bgra8Unorm,
+        TextureFormat::Bgra8UnormSrgb,
+        TextureFormat::Rgb9e5Ufloat,
+        TextureFormat::Rgb10a2Uint,
+        TextureFormat::Rgb10a2Unorm,
+        TextureFormat::Rg11b10Ufloat,
+        TextureFormat::Rg32Uint,
+        TextureFormat::Rg32Sint,
+        TextureFormat::Rg32Float,
+        TextureFormat::Rgba16Uint,
+        TextureFormat::Rgba16Sint,
+        TextureFormat::Rgba16Float,
+        TextureFormat::Rgba32Uint,
+        TextureFormat::Rgba32Sint,
+        TextureFormat::Rgba32Float,
+        TextureFormat::Stencil8,
+        TextureFormat::Depth16Unorm,
+        TextureFormat::Depth24Plus,
+        TextureFormat::Depth24PlusStencil8,
+        TextureFormat::Depth32Float,
+    ];
+
+    const PROVIDED_16BIT_NORM: [TextureFormat; 6] = [
+        TextureFormat::R16Unorm,
+        TextureFormat::R16Snorm,
+        TextureFormat::Rg16Unorm,
+        TextureFormat::Rg16Snorm,
+        TextureFormat::Rgba16Unorm,
+        TextureFormat::Rgba16Snorm,
+    ];
+
     #[test]
-    fn every_floor_format_needs_no_feature_and_takes_the_basic_usages() {
+    fn every_provided_format_takes_the_basic_usages() {
         let basic = TextureUsage::COPY_SRC | TextureUsage::COPY_DST | TextureUsage::TEXTURE_BINDING;
-        let mut provided = 0;
+        let expected: Vec<TextureFormat> = TextureFormat::all()
+            .iter()
+            .copied()
+            .filter(|f| PROVIDED_BASE.contains(f) || PROVIDED_16BIT_NORM.contains(f))
+            .collect();
+        let mut provided = Vec::new();
         for &format in TextureFormat::all() {
             match texture_format_floor(format) {
                 Some((usage, _, bytes)) => {
-                    provided += 1;
-                    assert_eq!(format.required_feature(), None, "{format:?}");
+                    provided.push(format);
                     assert!(usage.contains(basic), "{format:?}");
                     assert!(!usage.contains(TextureUsage::STORAGE_ATOMIC), "{format:?}");
                     assert!([1, 2, 4, 8, 16].contains(&bytes), "{format:?}");
@@ -4656,7 +4740,43 @@ mod texture_plan_tests {
                 None => assert!(format.required_feature().is_some(), "{format:?}"),
             }
         }
-        assert_eq!(provided, 42);
+        assert_eq!(provided, expected);
+        assert_eq!(provided.len(), 48);
+        assert_eq!(PROVIDED_BASE.len() + PROVIDED_16BIT_NORM.len(), 48);
+        for format in PROVIDED_BASE {
+            assert_eq!(format.required_feature(), None, "{format:?}");
+        }
+    }
+
+    #[test]
+    fn sixteen_bit_norm_formats_need_apple_family_two() {
+        let bind = TextureUsage::TEXTURE_BINDING;
+        let plan = |format, usage, family| {
+            texture_plan(
+                &desc(TextureDimension::D2, 8, 8, 1, format, usage),
+                MAX,
+                family,
+            )
+        };
+        for (format, bytes) in PROVIDED_16BIT_NORM.into_iter().zip([2u64, 2, 4, 4, 8, 8]) {
+            assert_eq!(texture_format_min_family(format), 2, "{format:?}");
+            assert_eq!(plan(format, bind, None), Err(unsupported()), "{format:?}");
+            assert_eq!(
+                plan(format, bind, Some(1)),
+                Err(unsupported()),
+                "{format:?}"
+            );
+            for family in [Some(2), APPLE9] {
+                let p = plan(format, bind, family).unwrap();
+                assert_eq!(p.requested_bytes, 8 * 8 * bytes, "{format:?}");
+            }
+            let storage = plan(format, TextureUsage::STORAGE_BINDING, Some(2)).unwrap();
+            assert!(storage.usage.shader_write, "{format:?}");
+        }
+        for format in PROVIDED_BASE {
+            assert_eq!(texture_format_min_family(format), 1, "{format:?}");
+            assert!(plan(format, bind, Some(1)).is_ok(), "{format:?}");
+        }
     }
 }
 
@@ -11631,6 +11751,12 @@ mod imp {
             F::Rgba16Uint => MTLPixelFormat::RGBA16Uint,
             F::Rgba16Sint => MTLPixelFormat::RGBA16Sint,
             F::Rgba16Float => MTLPixelFormat::RGBA16Float,
+            F::R16Unorm => MTLPixelFormat::R16Unorm,
+            F::R16Snorm => MTLPixelFormat::R16Snorm,
+            F::Rg16Unorm => MTLPixelFormat::RG16Unorm,
+            F::Rg16Snorm => MTLPixelFormat::RG16Snorm,
+            F::Rgba16Unorm => MTLPixelFormat::RGBA16Unorm,
+            F::Rgba16Snorm => MTLPixelFormat::RGBA16Snorm,
             F::Rgba32Uint => MTLPixelFormat::RGBA32Uint,
             F::Rgba32Sint => MTLPixelFormat::RGBA32Sint,
             F::Rgba32Float => MTLPixelFormat::RGBA32Float,

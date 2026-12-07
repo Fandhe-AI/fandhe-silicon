@@ -209,21 +209,75 @@ fn queries_return_the_creation_values_for_every_kind() {
     device.memory().free(buffer);
 }
 
+const PROVIDED_BASE: [TextureFormat; 42] = [
+    TextureFormat::R8Unorm,
+    TextureFormat::R8Snorm,
+    TextureFormat::R8Uint,
+    TextureFormat::R8Sint,
+    TextureFormat::R16Uint,
+    TextureFormat::R16Sint,
+    TextureFormat::R16Float,
+    TextureFormat::Rg8Unorm,
+    TextureFormat::Rg8Snorm,
+    TextureFormat::Rg8Uint,
+    TextureFormat::Rg8Sint,
+    TextureFormat::R32Uint,
+    TextureFormat::R32Sint,
+    TextureFormat::R32Float,
+    TextureFormat::Rg16Uint,
+    TextureFormat::Rg16Sint,
+    TextureFormat::Rg16Float,
+    TextureFormat::Rgba8Unorm,
+    TextureFormat::Rgba8UnormSrgb,
+    TextureFormat::Rgba8Snorm,
+    TextureFormat::Rgba8Uint,
+    TextureFormat::Rgba8Sint,
+    TextureFormat::Bgra8Unorm,
+    TextureFormat::Bgra8UnormSrgb,
+    TextureFormat::Rgb9e5Ufloat,
+    TextureFormat::Rgb10a2Uint,
+    TextureFormat::Rgb10a2Unorm,
+    TextureFormat::Rg11b10Ufloat,
+    TextureFormat::Rg32Uint,
+    TextureFormat::Rg32Sint,
+    TextureFormat::Rg32Float,
+    TextureFormat::Rgba16Uint,
+    TextureFormat::Rgba16Sint,
+    TextureFormat::Rgba16Float,
+    TextureFormat::Rgba32Uint,
+    TextureFormat::Rgba32Sint,
+    TextureFormat::Rgba32Float,
+    TextureFormat::Stencil8,
+    TextureFormat::Depth16Unorm,
+    TextureFormat::Depth24Plus,
+    TextureFormat::Depth24PlusStencil8,
+    TextureFormat::Depth32Float,
+];
+
+const PROVIDED_16BIT_NORM: [TextureFormat; 6] = [
+    TextureFormat::R16Unorm,
+    TextureFormat::R16Snorm,
+    TextureFormat::Rg16Unorm,
+    TextureFormat::Rg16Snorm,
+    TextureFormat::Rgba16Unorm,
+    TextureFormat::Rgba16Snorm,
+];
+
 #[test]
 #[ignore = "touches the Metal device; run only in a dedicated device session"]
-fn every_format_without_a_required_feature_creates_a_2d_texture() {
+fn every_provided_format_creates_a_2d_texture() {
     let device = new_device(Profile::ComputeOnly);
     let ops = textures(device.as_ref());
     let usage = TextureUsage::TEXTURE_BINDING | TextureUsage::COPY_SRC | TextureUsage::COPY_DST;
-    let mut created = 0;
+    let mut created = Vec::new();
     for &format in TextureFormat::all() {
         let (w, h) = format.block_dimensions();
         let d = desc(TextureDimension::D2, (w * 4, h * 4, 1), 1, 1, format, usage);
         let result = ops.create_texture(&d);
-        if format.required_feature().is_none() {
+        if PROVIDED_BASE.contains(&format) || PROVIDED_16BIT_NORM.contains(&format) {
             match result {
                 Ok(handle) => {
-                    created += 1;
+                    created.push(format);
                     assert_queries(&handle, &d);
                     ops.destroy_texture(handle);
                 }
@@ -238,9 +292,16 @@ fn every_format_without_a_required_feature_creates_a_2d_texture() {
                 }),
                 "{format:?}"
             );
+            assert!(format.required_feature().is_some(), "{format:?}");
         }
     }
-    assert_eq!(created, 42);
+    let expected: Vec<TextureFormat> = TextureFormat::all()
+        .iter()
+        .copied()
+        .filter(|f| PROVIDED_BASE.contains(f) || PROVIDED_16BIT_NORM.contains(f))
+        .collect();
+    assert_eq!(created, expected);
+    assert_eq!(created.len(), 48);
 }
 
 #[test]

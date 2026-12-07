@@ -88,3 +88,89 @@ cargo test -p fandhe-silicon-contract --all-features --lib backend_metal::vulkan
 | 表の行 | 前の値 → 今の値 | 測ったコマンド |
 | ------ | --------------- | -------------- |
 | 「所在」の表の「表の行」の確かめ方の当たり | 4 行 → 6 行（Vulkan 専用の 4 機能の行に、ポリゴンの点の塗りと保守的ラスタライズの 2 行が加わった。Vulkan 専用の 4 機能の行は 4 行のまま。TASK-1190。[metal-raster-feature-query](metal-raster-feature-query.md)） | `grep -c 'rule: MetalRule::NoApi' crates/contract/src/backend_metal.rs` |
+
+## 完了の条件の確かめ（4/4）
+
+記録の正は private spec 側にある（TASK-1226。ポインタのみ）。
+時点のコミットは `dcb853fe`（`docs/spec` の gitlink は `a4ea366e695df5511521cca2a0a9667062d22102`）。1/4〜3/4 は squash `0cf10949` として入っている。
+device の要る 4 本は流していない（`--ignored` を付けない）。(2)〜(5) のコマンドは時点のコミットの作業木で流した。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| (1) | 4 つの鍵の表の行 | `backend_metal.rs` で `rule: MetalRule::NoApi` を数え、4 つの鍵の `feature:` の行の位置を引く | 6 件（Vulkan 専用の 4 行に、ポリゴンの点の塗りと保守的ラスタライズの 2 行が加わる）。4 つの鍵の行は 4824・4829・4834・4839 |
+| (2) | 試験の名前と `#[ignore]` | 7 本の関数を引き、device の要る 4 本は直前の行も見る | 7 本とも在り、device の要る 4 本の直前に `#[ignore = "touches the Metal device; run only in a dedicated device session"]` |
+| (3) | device に触らない試験 | `vulkan_only_feature_tests` を 3 つの feature の組で流す | 下の出力。すべて `failed` 0 |
+| (4) | device の要る 4 本 | `imp::vulkan_only_feature_device_tests` の `#[ignore` の宣言を数える（この環境ではこの module はビルドされない） | 4 件。試験は流していない |
+| (5) | unsafe の個数の試験 | `backend_metal_unsafe_count` を流す | 下の出力。`failed` 0 |
+| (6) | 依存の差 | 1/4〜3/4 の squash の差と `make deps-check` | 依存の manifest の差は空。`make deps-check` は ok |
+| (7) | CI | 1/4〜3/4 の squash を祖先に持つ main の push の `ci.yml` の run | 祖先（`exit=0`）。run は `success`、headSha は `09c6288c…` |
+| (8) | 今の値 | 4 つの鍵の行の値 | `Unsupported`・理由 `NoApi`・根拠なし。(3) の試験が通ることで確かめた |
+
+- (1) 表の行:
+
+    ```text
+    $ grep -c 'rule: MetalRule::NoApi' crates/contract/src/backend_metal.rs
+    6
+    $ grep -nE 'feature: FEATURE_VULKAN_(EXTERNAL_MEMORY_(FD|WIN32|DMA_BUF)|GOOGLE_DISPLAY_TIMING),' crates/contract/src/backend_metal.rs | head -4
+    4824:        feature: FEATURE_VULKAN_EXTERNAL_MEMORY_FD,
+    4829:        feature: FEATURE_VULKAN_EXTERNAL_MEMORY_WIN32,
+    4834:        feature: FEATURE_VULKAN_EXTERNAL_MEMORY_DMA_BUF,
+    4839:        feature: FEATURE_VULKAN_GOOGLE_DISPLAY_TIMING,
+    ```
+
+- (2) 試験の名前と `#[ignore]`:
+
+    ```text
+    5532:    fn the_no_api_rows_are_the_four_keys() {
+    5550:    fn the_four_keys_are_no_api_without_evidence_for_every_capture() {
+    5564:    fn only_the_four_keys_are_no_api_for_every_capture() {
+    18618-        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+    18619:        fn external_memory_fd_is_no_api_over_the_device() {
+    18626-        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+    18627:        fn external_memory_win32_is_no_api_over_the_device() {
+    18634-        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+    18635:        fn external_memory_dma_buf_is_no_api_over_the_device() {
+    18642-        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+    18643:        fn google_display_timing_is_no_api_over_the_device() {
+    ```
+
+- (3)(5) 試験の出力:
+
+    ```text
+    $ cargo test -p fandhe-silicon-contract --features backend-metal --lib backend_metal::vulkan_only_feature_tests
+    running 3 tests
+    test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 308 filtered out; finished in 0.00s
+    $ cargo test -p fandhe-silicon-contract --features backend-metal,graphics --lib backend_metal::vulkan_only_feature_tests
+    running 3 tests
+    test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 350 filtered out; finished in 0.01s
+    $ cargo test -p fandhe-silicon-contract --all-features --lib backend_metal::vulkan_only_feature_tests
+    running 3 tests
+    test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 1237 filtered out; finished in 0.00s
+    $ cargo test -p fandhe-silicon-contract --features backend-metal --test backend_metal_unsafe_count
+    running 1 test
+    test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.16s
+    ```
+
+- (4) device の要る 4 本の宣言の数（`vulkan_only_feature_device_tests` の module の範囲）:
+
+    ```text
+    $ sed -n 18578,18660p crates/contract/src/backend_metal.rs | grep -c '#\[ignore'
+    4
+    ```
+
+- (6) 依存の差:
+
+    ```text
+    $ git diff --name-only 0cf10949^ 0cf10949 -- Cargo.lock deps-approved.toml Cargo.toml 'crates/*/Cargo.toml'
+    $ make deps-check
+    [deps-check.sh] ok: all dependency requirements are pinned to =x.y.z and match deps-approved.toml
+    ```
+
+- (7) CI:
+
+    ```text
+    $ git merge-base --is-ancestor 0cf10949 09c6288c; echo "exit=$?"
+    exit=0
+    $ gh run view 47904862219 --json conclusion,headSha,jobs --jq '{conclusion,headSha,jobs:[.jobs[]|select(.name|test("make verify|make deny"))|{name,conclusion}]}'
+    {"conclusion":"success","headSha":"09c6288c07de73d78d85b19fb4dfa767cdb910d2","jobs":[{"name":"make verify (fmt + clippy + test)","conclusion":"success"},{"name":"make deny (cargo-deny)","conclusion":"success"},{"name":"make verify + build-profiles (macos-latest)","conclusion":"success"}]}
+    ```
