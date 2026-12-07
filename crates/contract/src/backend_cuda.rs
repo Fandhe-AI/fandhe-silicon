@@ -38,6 +38,7 @@
 //! `FEATURE_VULKAN_EXTERNAL_MEMORY_DMA_BUF`）の行は、捕捉した値を読まずに `Unsupported`・`NoApi`・根拠なしを返す（TASK-1227）。
 //! 表示の時刻の `FEATURE_VULKAN_GOOGLE_DISPLAY_TIMING` の行も捕捉した値を読まず、理由に、同じ GPU の Vulkan の
 //! 背後実装が受け持つことを表す値（`ProvidedBySameGpu`）を返す（TASK-1227）。
+//! ポリゴンの線・点の塗り・保守的ラスタライズ・深度クリップの制御・2 つ目の出力のブレンドの 5 機能の行も同じ値を返す（TASK-1193）。
 //!
 //! 能力の表の `FEATURE_IMMEDIATES` の行は、実行時の問合せではなく資料を根拠にし、compute capability が 7.5 以上なら
 //! `S1`・`StaticVendorTable` を返す。資料を根拠にする行は資料の名前・版・節を持ち、どれかが空ならコンパイルできない（TASK-146）。
@@ -161,8 +162,10 @@ use fandhe_silicon_core::execution::{
 #[cfg(feature = "fault-injection")]
 use fandhe_silicon_core::fault::FaultHooks;
 use fandhe_silicon_core::feature_key::{
+    FEATURE_CONSERVATIVE_RASTERIZATION, FEATURE_DEPTH_CLIP_CONTROL, FEATURE_DUAL_SOURCE_BLENDING,
     FEATURE_EXPERIMENTAL_COOPERATIVE_MATRIX, FEATURE_IMMEDIATES, FEATURE_MAPPABLE_PRIMARY_BUFFERS,
-    FEATURE_SHADER_F16, FEATURE_SHADER_FLOAT32_ATOMIC, FEATURE_SUBGROUP, FEATURE_SUBGROUP_BARRIER,
+    FEATURE_POLYGON_MODE_LINE, FEATURE_POLYGON_MODE_POINT, FEATURE_SHADER_F16,
+    FEATURE_SHADER_FLOAT32_ATOMIC, FEATURE_SUBGROUP, FEATURE_SUBGROUP_BARRIER,
     FEATURE_VULKAN_EXTERNAL_MEMORY_DMA_BUF, FEATURE_VULKAN_EXTERNAL_MEMORY_FD,
     FEATURE_VULKAN_EXTERNAL_MEMORY_WIN32, FEATURE_VULKAN_GOOGLE_DISPLAY_TIMING,
 };
@@ -885,7 +888,7 @@ const VENDOR_TABLE_QUERY: CapabilityQuery = CapabilityQuery {
 
 /// CUDA の能力の表。行の無い鍵は `UNLISTED_FEATURE_QUERY` になる。
 /// `VendorTable` の行の `source` は `<資料の名前> <版>: <節>` の形で書く。
-static CUDA_FEATURE_TABLE: [FeatureRow<CudaRule>; 11] = [
+static CUDA_FEATURE_TABLE: [FeatureRow<CudaRule>; 16] = [
     FeatureRow {
         feature: FEATURE_EXPERIMENTAL_COOPERATIVE_MATRIX,
         rule: CudaRule::MinComputeCapability { major: 7, minor: 0 },
@@ -946,6 +949,31 @@ static CUDA_FEATURE_TABLE: [FeatureRow<CudaRule>; 11] = [
             section: "14.5.10.3 Function Parameters",
         }),
         source: "CUDA C++ Programming Guide 12.6: 14.5.10.3 Function Parameters",
+    },
+    FeatureRow {
+        feature: FEATURE_POLYGON_MODE_LINE,
+        rule: CudaRule::ProvidedByVulkan,
+        source: "CUDA Driver API reference",
+    },
+    FeatureRow {
+        feature: FEATURE_POLYGON_MODE_POINT,
+        rule: CudaRule::ProvidedByVulkan,
+        source: "CUDA Driver API reference",
+    },
+    FeatureRow {
+        feature: FEATURE_CONSERVATIVE_RASTERIZATION,
+        rule: CudaRule::ProvidedByVulkan,
+        source: "CUDA Driver API reference",
+    },
+    FeatureRow {
+        feature: FEATURE_DEPTH_CLIP_CONTROL,
+        rule: CudaRule::ProvidedByVulkan,
+        source: "CUDA Driver API reference",
+    },
+    FeatureRow {
+        feature: FEATURE_DUAL_SOURCE_BLENDING,
+        rule: CudaRule::ProvidedByVulkan,
+        source: "CUDA Driver API reference",
     },
 ];
 
@@ -18026,7 +18054,7 @@ mod vulkan_only_feature_tests {
         }
     }
 
-    /// 表示の時刻の鍵は、表に `ProvidedByVulkan` の規則の行を 1 つ持ち、この規則の行はほかに無い。
+    /// `ProvidedByVulkan` の規則の行は、表示の時刻の鍵と 5 つのラスタライズ・ブレンドの鍵の 6 行で、表示の時刻の鍵の行は 1 つ。
     #[test]
     fn the_display_timing_key_has_the_only_provided_by_vulkan_row() {
         let keys: Vec<FeatureId> = CUDA_FEATURE_TABLE
@@ -18034,7 +18062,17 @@ mod vulkan_only_feature_tests {
             .filter(|row| row.rule == CudaRule::ProvidedByVulkan)
             .map(|row| row.feature)
             .collect();
-        assert_eq!(keys, vec![FEATURE_VULKAN_GOOGLE_DISPLAY_TIMING]);
+        assert_eq!(
+            keys,
+            vec![
+                FEATURE_VULKAN_GOOGLE_DISPLAY_TIMING,
+                FEATURE_POLYGON_MODE_LINE,
+                FEATURE_POLYGON_MODE_POINT,
+                FEATURE_CONSERVATIVE_RASTERIZATION,
+                FEATURE_DEPTH_CLIP_CONTROL,
+                FEATURE_DUAL_SOURCE_BLENDING,
+            ]
+        );
         assert_eq!(
             CUDA_FEATURE_TABLE
                 .iter()
@@ -18044,7 +18082,7 @@ mod vulkan_only_feature_tests {
         );
     }
 
-    /// 4 つの鍵の一覧の中で、`ProvidedBySameGpu` を返す鍵は表示の時刻だけで、どの compute capability・属性の捕捉でも
+    /// 4 つの鍵の一覧の中で、`ProvidedBySameGpu` を返す鍵は表示の時刻と 5 つのラスタライズ・ブレンドの鍵の 6 つだけで、どの compute capability・属性の捕捉でも
     /// `Unsupported`・`backend` が `Vulkan`・根拠なしを返す。
     #[test]
     fn only_the_display_timing_key_is_provided_by_vulkan_for_every_snapshot() {
@@ -18080,7 +18118,14 @@ mod vulkan_only_feature_tests {
                 }
                 assert_eq!(
                     provided,
-                    vec![(FEATURE_VULKAN_GOOGLE_DISPLAY_TIMING, expected)],
+                    vec![
+                        (FEATURE_POLYGON_MODE_LINE, expected),
+                        (FEATURE_POLYGON_MODE_POINT, expected),
+                        (FEATURE_CONSERVATIVE_RASTERIZATION, expected),
+                        (FEATURE_VULKAN_GOOGLE_DISPLAY_TIMING, expected),
+                        (FEATURE_DEPTH_CLIP_CONTROL, expected),
+                        (FEATURE_DUAL_SOURCE_BLENDING, expected),
+                    ],
                     "{cc:?} {map:?}"
                 );
             }
@@ -19720,5 +19765,74 @@ mod recovery_after_loss_device_tests {
 
             old.free(old_handle);
         });
+    }
+}
+
+/// 能力の表のラスタライズ・ブレンドの 5 機能の行の、device に触らない試験（TASK-1193）。
+#[cfg(test)]
+mod raster_blend_feature_tests {
+    use super::*;
+
+    const RASTER_BLEND_KEYS: [FeatureId; 5] = [
+        FEATURE_POLYGON_MODE_LINE,
+        FEATURE_POLYGON_MODE_POINT,
+        FEATURE_CONSERVATIVE_RASTERIZATION,
+        FEATURE_DEPTH_CLIP_CONTROL,
+        FEATURE_DUAL_SOURCE_BLENDING,
+    ];
+
+    /// 5 つの鍵は、表に `ProvidedByVulkan` の規則の行を 1 つずつ持つ。
+    // COVF-93・COVF-162・COVF-163・COVF-164・COVF-165
+    #[test]
+    fn the_five_keys_have_one_provided_by_vulkan_row_each() {
+        for key in RASTER_BLEND_KEYS {
+            let rows: Vec<(CudaRule, &str)> = CUDA_FEATURE_TABLE
+                .iter()
+                .filter(|row| row.feature == key)
+                .map(|row| (row.rule, row.source))
+                .collect();
+            assert_eq!(
+                rows,
+                vec![(CudaRule::ProvidedByVulkan, "CUDA Driver API reference")],
+                "{key:?}"
+            );
+        }
+    }
+
+    /// 5 つの鍵は、どの compute capability・属性の捕捉でも `Unsupported`・`Vulkan` の `ProvidedBySameGpu`・根拠なしを返す。
+    // COVF-93・COVF-162・COVF-163・COVF-164・COVF-165
+    #[test]
+    fn the_five_keys_are_provided_by_vulkan_for_every_snapshot() {
+        let expected = CapabilityQuery {
+            level: CapabilityLevel::Unsupported,
+            unsupported_reason: Some(UnsupportedReason::ProvidedBySameGpu {
+                backend: BackendKind::Vulkan,
+            }),
+            evidence: None,
+        };
+        for key in RASTER_BLEND_KEYS {
+            for cc in [(1, 0), (5, 3), (7, 4), (7, 5), (9, 0), (99, 9)] {
+                for map in [None, Some(false), Some(true)] {
+                    let snapshot = CapabilitySnapshot {
+                        compute_capability: cc,
+                        can_map_host_memory: map,
+                    };
+                    assert_eq!(
+                        cuda_capability_of(&snapshot, key),
+                        expected,
+                        "{key:?} {cc:?} {map:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// 5 行は既存の 11 行の後ろに、鍵の順で並ぶ。
+    // COVF-93・COVF-162・COVF-163・COVF-164・COVF-165
+    #[test]
+    fn the_five_rows_follow_the_existing_rows() {
+        assert_eq!(CUDA_FEATURE_TABLE.len(), 16);
+        let tail: Vec<FeatureId> = CUDA_FEATURE_TABLE[11..].iter().map(|r| r.feature).collect();
+        assert_eq!(tail, RASTER_BLEND_KEYS.to_vec());
     }
 }

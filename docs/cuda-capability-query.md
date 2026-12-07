@@ -200,3 +200,12 @@ record: commit=49185a2513f3ac9e2299c3ad9eaa3463b84ba558 documents=10 public_item
 | ------ | --------------- | -------------- |
 | 「能力の表と問合せ（1/4）」の「表は次の 6 行」 | 10 行 → 11 行（`FEATURE_VULKAN_GOOGLE_DISPLAY_TIMING` の 1 行を足した。規則は `CudaRule::ProvidedByVulkan`、`source` は `CUDA Driver API reference`） | `grep -n 'static CUDA_FEATURE_TABLE' crates/contract/src/backend_cuda.rs` |
 | 同じ節の「返す値」の表 | `ProvidedByVulkan` の規則の行は、compute capability と属性の捕捉によらず `Unsupported`・`ProvidedBySameGpu { backend: Vulkan }`・根拠なし。表の 1 行目（`MIN_COMPUTE_CAPABILITY` より低い）は、`NoApi` と `ProvidedByVulkan` の規則の行を除く | `grep -n 'CudaRule::ProvidedByVulkan =>' crates/contract/src/backend_cuda.rs` |
+
+## 今の値の補い（base 70e0edd8）
+
+記録時点の表と既存の節は書き換えない。以下は base `70e0edd8` に能力の表の `ProvidedByVulkan` の規則の 5 行を足した後の今の値（TASK-1193。[cuda-raster-blend-feature-query](cuda-raster-blend-feature-query.md)）。
+
+| 表の行 | 前の値 → 今の値 | 測ったコマンド |
+| ------ | --------------- | -------------- |
+| 「能力の表と問合せ（1/4）」の「表は次の 6 行」 | 11 行 → 16 行（`FEATURE_POLYGON_MODE_LINE`・`FEATURE_POLYGON_MODE_POINT`・`FEATURE_CONSERVATIVE_RASTERIZATION`・`FEATURE_DEPTH_CLIP_CONTROL`・`FEATURE_DUAL_SOURCE_BLENDING` の 5 行を足した。規則は `CudaRule::ProvidedByVulkan`、`source` は `CUDA Driver API reference`） | `grep -n 'static CUDA_FEATURE_TABLE' crates/contract/src/backend_cuda.rs` |
+| 同じ節の「表に行の無い鍵」 | 5 つの鍵は行のある鍵になり、理由が `UnknownFeature` → `ProvidedBySameGpu { backend: Vulkan }` | `grep -n 'FEATURE_POLYGON_MODE_LINE' crates/contract/src/backend_cuda.rs` |
