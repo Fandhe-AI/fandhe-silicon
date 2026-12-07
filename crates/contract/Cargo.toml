@@ -48,6 +48,8 @@ backend-cuda = ["contract-core", "dep:cudarc"]
 # モジュールの骨格と依存の閉じ込めは TASK-234。参照: BUILD-17・D-26・D-32）。
 backend-dx12-compute = ["contract-core"]
 # GL（GLES）の背後実装の feature はここに足す（形は spec TASK-2581、骨格は TASK-2583）。
+# 物理 device が対応するときだけ f16・16bit storage・float の atomic の加算を device の作成で有効にする（説明は docs/vulkan-shader-arith.md）。
+vulkan-shader-arith = ["backend-vulkan"]
 # テスト・診断専用（本番ビルドに含めない）
 # test-support は core の同名 feature（検証用の道具）へ転送する（説明は docs/parity-tool.md の「所在」）。
 test-support = ["fandhe-silicon-core/test-support"]
