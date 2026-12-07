@@ -359,3 +359,11 @@ $ make measure-verify
 | 3/5 | 数学モード Safe の MSL と metallib の 17 ケース（3/5） |
 | 4/5 | 定数と精度を付けた作成と投入（4/5） |
 | 5/5 | 完了の条件の確かめ（5/5） |
+
+## 今の値の補い（base c205da94）
+
+記録時点の表と既存の節は書き換えない。以下は base `c205da94` の今の値。
+
+| 表の行 | 前の値 → 今の値 | 測ったコマンド |
+| ------ | --------------- | -------------- |
+| 「数学モード Safe の MSL と metallib の 17 ケース（3/5）」の「確かめ方」の純粋な部分の試験の数 | 10 → 15（TASK-978 の純粋な部品の試験 5 本。所在は [metal-checked-parity-run](metal-checked-parity-run.md)） | `cargo test -p fandhe-silicon-contract --features backend-metal,test-support --lib metal_options_parity_device_tests` |
