@@ -17907,6 +17907,60 @@ mod imp {
         }
     }
 
+    #[cfg(test)]
+    mod raster_feature_device_tests {
+        //! ポリゴンの点の塗り・保守的ラスタライズの 2 機能の問合せの値の device の要る確かめ（TASK-1190 のポインタ）。
+        use super::super::vulkan_only_feature_tests::EXPECTED;
+        use super::*;
+        use fandhe_silicon_core::feature_key::{
+            FEATURE_CONSERVATIVE_RASTERIZATION, FEATURE_POLYGON_MODE_POINT,
+        };
+
+        /// `ComputeOnly`（feature `graphics` があれば `Graphics` も）で開いた device の `query_ex` が `EXPECTED` で、
+        /// `query` が `Unsupported`。プロファイルごとに値を 1 行で標準出力に出す。
+        fn assert_no_api_over_the_device(key: FeatureId) {
+            let mut profiles = vec![Profile::ComputeOnly];
+            if cfg!(feature = "graphics") {
+                profiles.push(Profile::Graphics);
+            }
+            for profile in profiles {
+                let device = MetalDeviceProvider::request(DeviceRequest {
+                    backend: BackendKind::Metal,
+                    profile,
+                    ownership: DeviceOwnership::ProductIndependent,
+                })
+                .expect("request");
+                let q = device.query_ex(key);
+                println!(
+                    "query: profile={profile:?} feature={} level={:?} reason={:?} evidence={:?}",
+                    key.0, q.level, q.unsupported_reason, q.evidence
+                );
+                assert_eq!(q, EXPECTED, "{profile:?} {key:?}");
+                assert_eq!(
+                    device.query(key),
+                    CapabilityLevel::Unsupported,
+                    "{profile:?} {key:?}"
+                );
+            }
+        }
+
+        // TASK-1190 のポインタ。
+        /// `FEATURE_POLYGON_MODE_POINT` は、開いた device で `Unsupported`・`NoApi`・根拠なし。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn polygon_mode_point_is_no_api_over_the_device() {
+            assert_no_api_over_the_device(FEATURE_POLYGON_MODE_POINT);
+        }
+
+        // TASK-1190 のポインタ。
+        /// `FEATURE_CONSERVATIVE_RASTERIZATION` は、開いた device で `Unsupported`・`NoApi`・根拠なし。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn conservative_rasterization_is_no_api_over_the_device() {
+            assert_no_api_over_the_device(FEATURE_CONSERVATIVE_RASTERIZATION);
+        }
+    }
+
     /// バッファのコピーとクリアの記録と、投入の後の内容・解放の扱いの device の要る確かめ（TASK-610 のポインタ）。
     ///
     /// 投入は単体試験のビルドで開くので、結果は `download_blocking` の読み戻しを host で作った期待と全バイトで比べる。
