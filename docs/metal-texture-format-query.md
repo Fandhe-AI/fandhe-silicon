@@ -15,6 +15,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 引き分け | 同じファイルの `metal_capability_of`。鍵は `FeatureId` の完全一致で引く | `grep -n 'fn metal_capability_of' crates/contract/src/backend_metal.rs` |
 | 規則の当て方 | 同じファイルの `metal_evaluate`（`MetalRule::AppleFamily`） | `grep -n 'fn metal_evaluate' crates/contract/src/backend_metal.rs` |
 | device に触らない試験 | `backend_metal.rs` の `texture_format_key_tests` module の 3 本（どの OS でも流れる） | 下の「確かめ方」 |
+| 15 鍵の値の device に触らない試験（2/4） | `backend_metal.rs` の `texture_format_capture_tests` module（どの OS でも流れる） | 下の「8 ビット系 15 鍵の値の device に触らない試験（2/4）」 |
 
 ## 8 ビット系 15 形式の鍵の表（1/4）
 
@@ -68,8 +69,30 @@ cargo test -p fandhe-silicon-contract --all-features --lib backend_metal::textur
 
 3 本とも `3 passed; 0 failed; 0 ignored` になる。
 
+## 8 ビット系 15 鍵の値の device に触らない試験（2/4）
+
+捕捉の値は、捕捉の失敗・Apple の family なし・世代 1・6・9 の 5 つ。期待は `CapabilityQuery` のリテラルで書き、`metal_runtime_decided` を経由しない。
+
+| 試験 | 照らす値 |
+| ---- | -------- |
+| `texture_format_capture_tests::fifteen_keys_by_five_captures` | 15 鍵が重ならず、5 つの捕捉の値で、捕捉の失敗は `S0`（理由・根拠なし）、family なし・世代 1 は `Unsupported`（`NotSupported`・`RuntimeApi`）、世代 6・9 は `S2`（`RuntimeApi`）。`S0` は捕捉の失敗だけ |
+| `texture_format_capture_tests::format_unit_equals_query_ex_of_the_format_key` | `TEXTURE_FORMAT_ROWS` の 15 組で、`texture_format_features(format).format_query()` が同じ鍵の `query_ex` と等しく、上の値とも等しい |
+| `texture_format_capture_tests::format_key_table_passes_the_common_checks`（`test-support` のとき） | `check_table_keys`・`check_table_queries`（5 つの捕捉の値）を通る |
+| `texture_format_capture_tests::format_features_pass_the_common_frame`（`test-support` のとき） | `check_texture_format_features` が 5 つの捕捉の値で通る |
+
+### 確かめ方
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-metal --lib backend_metal::texture_format_capture_tests
+cargo test -p fandhe-silicon-contract --features backend-metal,graphics --lib backend_metal::texture_format_capture_tests
+cargo test -p fandhe-silicon-contract --all-features --lib backend_metal::texture_format_capture_tests
+```
+
+先の 2 つは `2 passed; 0 failed; 0 ignored`、`--all-features` は `4 passed; 0 failed; 0 ignored` になる。
+
 ## 段
 
 | 段 | 内容 | Issue |
 | -- | ---- | ----- |
 | 1/4 | 8 ビット系 15 形式の鍵の表 | #6722 |
+| 2/4 | 8 ビット系 15 鍵の値の device に触らない試験 | #6723 |
