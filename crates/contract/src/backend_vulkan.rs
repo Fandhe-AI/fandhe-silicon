@@ -4167,19 +4167,19 @@ impl CommandQueue for VulkanDevice {
             return CompletionState::Lost;
         }
         self.release_finished();
-        let answer = {
+        {
             let mut state = self.lock_submit();
             self.reclaim_submitted(&mut state);
-            state
-                .submissions
-                .state_of(token.sequence, |submitted| self.classify(submitted))
-        };
-        // 返す値を決める前に駆動し、駆動が観測したロストを答えにも反映する（通知先へ渡す状態と揃える）。
+        }
+        // 返す値を決める前に駆動し、駆動が観測したロストと終端を、通知先へ渡す状態と揃えて答えに反映する。
         self.drive_now();
         if self.settle_observed_loss().is_err() {
             return CompletionState::Lost;
         }
-        answer
+        let state = self.lock_submit();
+        state
+            .submissions
+            .state_of(token.sequence, |submitted| self.classify(submitted))
     }
 
     /// 印の投入の完了を、1 回だけ通知先へ渡す。`Pending` は渡さない。錠を持ったまま呼ばない。

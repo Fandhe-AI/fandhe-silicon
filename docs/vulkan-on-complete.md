@@ -44,9 +44,9 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 ## ロストの後と `Drop`
 
 - ロストへ移った直後に、世代がロストの前の登録へ `Lost` を 1 回ずつ呼ぶ。ロストへ移る場所は、模擬のロスト（`simulate_device_lost`。feature `fault-injection` の下）と、下位の呼び出しの失敗の印を拾う `settle_observed_loss`
-- `submit`・`submit_many`・`poll`・`allocate`・`wait_blocking` は、先頭のロストの照らしで早く戻る道でも、戻る前に駆動を通す
+- `allocate` は先頭で駆動を通す。`submit`・`submit_many`・`poll`・`wait_blocking` は、先頭のロストの照らし（`check_not_lost`）で早く戻る道では駆動を通さず、照らしの中のロストの確定と世代の古い登録の掃き出しだけが走る
 - ロストの前の駆動で終端を渡して表から外れた登録は、呼び直さない
-- `Drop` は、device の queue の待ちの後に、残る登録を 1 回ずつ呼ぶ。待ちを確かめられなかったときは全部 `Lost`、そうでなければ `poll` と同じ判定の値で、終わっていないものは `Lost`。呼んだ後に fence・command buffer・資源を解放する。通知先の panic は捨てる。ロストの通知は呼ばない
+- `Drop` は、device の queue の待ちの後に、残る登録を 1 回ずつ呼ぶ。待ちを確かめられなかったときは全部 `Lost`、そうでなければ `poll` と同じ判定の値で、終わっていないものは `Lost`。待ちか判定でロストを観測していたら全部 `Lost`。呼んだ後に fence・command buffer・資源を解放する。通知先の panic は捨てる。ロストの通知は呼ばない
 
 ## 検証の報告の受け口
 
