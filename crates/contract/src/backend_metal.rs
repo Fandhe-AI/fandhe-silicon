@@ -109,7 +109,8 @@ use fandhe_silicon_core::execution::{
     QUERY_SIZE, validate_query_resolve, validate_query_set_count,
 };
 use fandhe_silicon_core::feature_key::{
-    FEATURE_EXPERIMENTAL_COOPERATIVE_MATRIX, FEATURE_MAPPABLE_PRIMARY_BUFFERS, FEATURE_SHADER_F16,
+    FEATURE_CONSERVATIVE_RASTERIZATION, FEATURE_EXPERIMENTAL_COOPERATIVE_MATRIX,
+    FEATURE_MAPPABLE_PRIMARY_BUFFERS, FEATURE_POLYGON_MODE_POINT, FEATURE_SHADER_F16,
     FEATURE_SHADER_FLOAT32_ATOMIC, FEATURE_SUBGROUP, FEATURE_SUBGROUP_BARRIER, FEATURE_SURFACE,
     FEATURE_TEXTURE_COMPRESSION_ASTC_HDR, FEATURE_VULKAN_EXTERNAL_MEMORY_DMA_BUF,
     FEATURE_VULKAN_EXTERNAL_MEMORY_FD, FEATURE_VULKAN_EXTERNAL_MEMORY_WIN32,
@@ -4745,7 +4746,7 @@ enum MetalRule {
 
 /// Metal の能力の表。行の無い鍵は `UNLISTED_FEATURE_QUERY` になる。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-static METAL_FEATURE_TABLE: [FeatureRow<MetalRule>; 11] = [
+static METAL_FEATURE_TABLE: [FeatureRow<MetalRule>; 13] = [
     FeatureRow {
         feature: FEATURE_EXPERIMENTAL_COOPERATIVE_MATRIX,
         rule: MetalRule::AppleFamily {
@@ -4826,6 +4827,16 @@ static METAL_FEATURE_TABLE: [FeatureRow<MetalRule>; 11] = [
     },
     FeatureRow {
         feature: FEATURE_VULKAN_GOOGLE_DISPLAY_TIMING,
+        rule: MetalRule::NoApi,
+        source: "Metal API reference",
+    },
+    FeatureRow {
+        feature: FEATURE_POLYGON_MODE_POINT,
+        rule: MetalRule::NoApi,
+        source: "Metal API reference",
+    },
+    FeatureRow {
+        feature: FEATURE_CONSERVATIVE_RASTERIZATION,
         rule: MetalRule::NoApi,
         source: "Metal API reference",
     },
@@ -5212,20 +5223,22 @@ mod family_answer_tests {
     }
 }
 
-/// Vulkan 専用の 4 機能の行の試験（TASK-1226。どの OS でも流れる）。
+/// `NoApi` の行の鍵の試験（Vulkan 専用の 4 機能は TASK-1226、ポリゴンの点の塗りと保守的ラスタライズは TASK-1190。どの OS でも流れる）。
 #[cfg(test)]
 mod vulkan_only_feature_tests {
     use super::*;
     use fandhe_silicon_core::capability::KeyList;
 
-    const VULKAN_ONLY_KEYS: [FeatureId; 4] = [
+    const NO_API_KEYS: [FeatureId; 6] = [
         FEATURE_VULKAN_EXTERNAL_MEMORY_FD,
         FEATURE_VULKAN_EXTERNAL_MEMORY_WIN32,
         FEATURE_VULKAN_EXTERNAL_MEMORY_DMA_BUF,
         FEATURE_VULKAN_GOOGLE_DISPLAY_TIMING,
+        FEATURE_POLYGON_MODE_POINT,
+        FEATURE_CONSERVATIVE_RASTERIZATION,
     ];
 
-    /// 4 つの鍵の期待の値。`imp` の device の要る試験も使う。
+    /// 6 つの鍵の期待の値。`imp` の device の要る試験も使う。
     pub(super) const EXPECTED: CapabilityQuery = CapabilityQuery {
         level: CapabilityLevel::Unsupported,
         unsupported_reason: Some(UnsupportedReason::NoApi),
@@ -5233,7 +5246,7 @@ mod vulkan_only_feature_tests {
     };
 
     /// 捕捉の値 11 個: 捕捉の失敗・Apple の family なし・世代 1〜9。
-    fn captures() -> Vec<Option<MetalCapabilitySnapshot>> {
+    pub(super) fn captures() -> Vec<Option<MetalCapabilitySnapshot>> {
         let mut all = vec![None, Some(MetalCapabilitySnapshot { apple_family: None })];
         all.extend((1..=9).map(|g| {
             Some(MetalCapabilitySnapshot {
@@ -5243,7 +5256,7 @@ mod vulkan_only_feature_tests {
         all
     }
 
-    /// `NoApi` の規則の行は、4 つの鍵に 1 つずつで、ほかの鍵に無い。
+    /// `NoApi` の規則の行は、6 つの鍵に 1 つずつで、ほかの鍵に無い。
     #[test]
     fn the_no_api_rows_are_the_four_keys() {
         let rows: Vec<FeatureId> = METAL_FEATURE_TABLE
@@ -5251,8 +5264,8 @@ mod vulkan_only_feature_tests {
             .filter(|row| row.rule == MetalRule::NoApi)
             .map(|row| row.feature)
             .collect();
-        assert_eq!(rows, VULKAN_ONLY_KEYS);
-        for key in VULKAN_ONLY_KEYS {
+        assert_eq!(rows, NO_API_KEYS);
+        for key in NO_API_KEYS {
             let count = METAL_FEATURE_TABLE
                 .iter()
                 .filter(|row| row.feature == key)
@@ -5261,10 +5274,10 @@ mod vulkan_only_feature_tests {
         }
     }
 
-    /// 4 つの鍵は、捕捉の失敗を含むどの捕捉の値でも `Unsupported`・`NoApi`・根拠なしを返す。
+    /// 6 つの鍵は、捕捉の失敗を含むどの捕捉の値でも `Unsupported`・`NoApi`・根拠なしを返す。
     #[test]
     fn the_four_keys_are_no_api_without_evidence_for_every_capture() {
-        for key in VULKAN_ONLY_KEYS {
+        for key in NO_API_KEYS {
             for s in captures() {
                 assert_eq!(
                     metal_capability_of(s.as_ref(), key),
@@ -5275,7 +5288,7 @@ mod vulkan_only_feature_tests {
         }
     }
 
-    /// 4 つの鍵の一覧の中で、`NoApi` を返す鍵は Vulkan 専用の 4 つだけ。
+    /// 鍵の一覧の中で、`NoApi` を返す鍵は 6 つだけ。
     #[test]
     fn only_the_four_keys_are_no_api_for_every_capture() {
         for s in captures() {
@@ -5293,11 +5306,47 @@ mod vulkan_only_feature_tests {
                     }
                 }
             }
-            assert_eq!(no_api.len(), VULKAN_ONLY_KEYS.len(), "{s:?} {no_api:?}");
-            for key in VULKAN_ONLY_KEYS {
+            assert_eq!(no_api.len(), NO_API_KEYS.len(), "{s:?} {no_api:?}");
+            for key in NO_API_KEYS {
                 assert!(no_api.contains(&key), "{key:?} {s:?}");
             }
         }
+    }
+}
+
+/// ポリゴンの点の塗り・保守的ラスタライズの 2 機能の行の試験（TASK-1190。どの OS でも流れる）。
+#[cfg(test)]
+mod raster_feature_tests {
+    use super::vulkan_only_feature_tests::{EXPECTED, captures};
+    use super::*;
+
+    /// 表に鍵の行がちょうど 1 つあり規則が `NoApi` で、どの捕捉の値でも `EXPECTED` を返す。
+    fn assert_one_no_api_row_and_no_api_for_every_capture(key: FeatureId) {
+        let rows: Vec<&FeatureRow<MetalRule>> = METAL_FEATURE_TABLE
+            .iter()
+            .filter(|row| row.feature == key)
+            .collect();
+        assert_eq!(rows.len(), 1, "{key:?}");
+        assert_eq!(rows[0].rule, MetalRule::NoApi, "{key:?}");
+        for s in captures() {
+            assert_eq!(
+                metal_capability_of(s.as_ref(), key),
+                EXPECTED,
+                "{key:?} {s:?}"
+            );
+        }
+    }
+
+    // TASK-1190 のポインタ。
+    #[test]
+    fn polygon_mode_point_is_no_api_without_evidence_for_every_capture() {
+        assert_one_no_api_row_and_no_api_for_every_capture(FEATURE_POLYGON_MODE_POINT);
+    }
+
+    // TASK-1190 のポインタ。
+    #[test]
+    fn conservative_rasterization_is_no_api_without_evidence_for_every_capture() {
+        assert_one_no_api_row_and_no_api_for_every_capture(FEATURE_CONSERVATIVE_RASTERIZATION);
     }
 }
 
