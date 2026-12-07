@@ -16,6 +16,21 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 解放の後の投入の拒否 | 同じファイルの `plan_transfers` | `git grep -n -F "a bound buffer was freed before submit" -- crates/contract/src/backend_cuda.rs` |
 | 試験 | 同じファイルの `dispatch_handle_device_tests` と、下の表の既存の試験 | 下の「確かめ方」 |
 
+## 現状と前提の確認（1/4）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-456。ポインタのみ）。この節には、頁の試験が立つ実物の名前と、`git grep` の確かめ方だけを置く。
+
+| 前提 | 頁 | 実物 | 確かめ方 |
+| ---- | -- | ---- | -------- |
+| TASK-23 | [test-frame](test-frame.md) | `crates/core/src/test_frame.rs`（`crates/core/src/lib.rs` の `pub mod test_frame`） | `git grep -n -F "pub mod test_frame;" -- crates/core/src/lib.rs` |
+| TASK-160 | [cuda-device-request](cuda-device-request.md) | `crates/contract/src/backend_cuda.rs` の `impl DeviceProvider for CudaDeviceProvider` の `request` | `git grep -n -F "impl DeviceProvider for CudaDeviceProvider" -- crates/contract/src/backend_cuda.rs` |
+| TASK-188 | [cuda-device-lost](cuda-device-lost.md) | 同じファイルの `simulate_device_lost` | `git grep -n -F "fn simulate_device_lost(" -- crates/contract/src/backend_cuda.rs` |
+| TASK-188 | [cuda-device-lost](cuda-device-lost.md) | 同じファイルの `lost_invalidation_device_tests` | `git grep -n -F "mod lost_invalidation_device_tests" -- crates/contract/src/backend_cuda.rs` |
+| TASK-293 | [cuda-lost-reason](cuda-lost-reason.md) | 同じファイルの `lost_reason_device_tests` | `git grep -n -F "mod lost_reason_device_tests" -- crates/contract/src/backend_cuda.rs` |
+| TASK-343 | [cuda-handle-check](cuda-handle-check.md) | `crates/contract/tests/backend_cuda_handle_check.rs` | `git ls-files crates/contract/tests/backend_cuda_handle_check.rs` |
+| TASK-805 | [cuda-dispatch-record](cuda-dispatch-record.md) | 同じ `backend_cuda.rs` の `impl CommandQueue for CudaDevice` の `dispatch_ex` | `git grep -n -F "impl CommandQueue for CudaDevice" -- crates/contract/src/backend_cuda.rs` |
+| TASK-434 | [metal-dispatch-handle-check](metal-dispatch-handle-check.md) | `crates/contract/src/backend_metal.rs` の `imp::dispatch_check_device_tests` | `git grep -n -F "mod dispatch_check_device_tests" -- crates/contract/src/backend_metal.rs` |
+
 ## device の要る試験（2/4・3/4）
 
 device に触る試験で、どれも `#[ignore = "requires a CUDA device"]` を付ける。どの試験も本体を別のスレッドで流し、30 秒以内に終わらなければ失敗とする。カーネルは試験が CUDA C で渡し、1 回の dispatch が 4 バイトの数え先に 4 を足す。ハンドルの写しと、払い出していない識別子のハンドルは `BufferHandle::__backend_new` で作る。
@@ -56,5 +71,6 @@ device の無い環境では、1 本目は 4 件が `ignored` と数えられる
 
 | 段 | 内容 | Issue |
 | -- | ---- | ----- |
+| 1/4 | 前提の実物の所在の節を足す | #4847 |
 | 2/4 | 別の device のハンドルとロストの後のハンドルの device の要る試験を ignore 付きで足す | #4848 |
 | 3/4 | 表に無いバッファと解放の後のバッファの device の要る試験を ignore 付きで足す | #4849 |
