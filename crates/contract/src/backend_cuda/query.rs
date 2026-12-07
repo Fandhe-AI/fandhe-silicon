@@ -38,15 +38,13 @@ impl QuerySetTable {
 
 /// 組を表に登録して識別子を返す。純粋で、device に触らない。
 ///
-/// ロスト、個数、種類、識別子の順に照らし、拒否のときは表も `last_id` も変えない。
-/// `generation` は `ensure_not_lost` が `Ok` を返した後に読む。
+/// 個数、種類、識別子の順に照らし、拒否のときは表も `last_id` も変えない。
+/// ロストの照らしは呼び出し側が表の錠を取る前に済ませる。`generation` はその照らしの前に読んだ値を渡す。
 fn create_in_table(
     table: &mut QuerySetTable,
     desc: &QuerySetDescriptor<'_>,
-    generation: impl FnOnce() -> u64,
-    ensure_not_lost: impl FnOnce() -> Result<(), ContractError>,
+    generation: u64,
 ) -> Result<u64, ContractError> {
-    ensure_not_lost()?;
     validate_query_set_count(desc.count)?;
     if desc.ty != QueryType::Timestamp {
         return Err(ContractError::Unsupported {
@@ -59,12 +57,7 @@ fn create_in_table(
         .ok_or_else(|| ContractError::AllocationFailed {
             requested_bytes: u64::from(desc.count).saturating_mul(QUERY_SIZE),
         })?;
-    table.map.insert(
-        id,
-        QuerySetEntry {
-            generation: generation(),
-        },
-    );
+    table.map.insert(id, QuerySetEntry { generation });
     table.last_id = id;
     Ok(id)
 }
@@ -130,23 +123,12 @@ impl QuerySetOps for CudaDevice {
         desc: &QuerySetDescriptor<'_>,
     ) -> Result<QuerySetHandle, ContractError> {
         let _deliver = self.lost_delivery();
-        let generation = std::cell::Cell::new(0);
-        let id = create_in_table(
-            &mut self.lock_query_sets(),
-            desc,
-            || generation.get(),
-            || {
-                self.check_not_lost()?;
-                generation.set(self.current_generation());
-                Ok(())
-            },
-        )?;
+        // 世代はロストの照らしの前に読む（照らしの後に読むと、並行のロストの後の世代の handle を払い出しうる）。
+        let generation = self.current_generation();
+        self.check_not_lost()?;
+        let id = create_in_table(&mut self.lock_query_sets(), desc, generation)?;
         Ok(QuerySetHandle::__backend_new(
-            generation.get(),
-            id,
-            self.id,
-            desc.ty,
-            desc.count,
+            generation, id, self.id, desc.ty, desc.count,
         ))
     }
 
@@ -209,7 +191,7 @@ mod tests {
     }
 
     fn create(table: &mut QuerySetTable, ty: QueryType, count: u32) -> Result<u64, ContractError> {
-        create_in_table(table, &QuerySetDescriptor::new(ty, count), || 5, || Ok(()))
+        create_in_table(table, &QuerySetDescriptor::new(ty, count), 5)
     }
 
     /// `Timestamp` 以外は `Unsupported` で、表も識別子も変わらない。
@@ -246,17 +228,13 @@ mod tests {
         }
     }
 
-    /// ロストの照らしは個数・種類より先で、個数の拒否は種類より先。
+    /// 個数の拒否は種類より先。
     #[test]
     fn check_order() {
         let mut table = QuerySetTable::default();
         let desc = QuerySetDescriptor::new(QueryType::Occlusion, 0);
         assert!(matches!(
-            create_in_table(&mut table, &desc, || 5, lost),
-            Err(ContractError::DeviceLost { .. })
-        ));
-        assert!(matches!(
-            create_in_table(&mut table, &desc, || 5, || Ok(())),
+            create_in_table(&mut table, &desc, 5),
             Err(ContractError::InvalidArgument(_))
         ));
         assert!(table.map.is_empty());
