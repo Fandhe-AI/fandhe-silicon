@@ -716,7 +716,7 @@ cargo test -p fandhe-silicon-contract --features backend-metal,graphics,fault-in
 - macOS 以外では `running 0 tests` で、0 件。
 - macOS で `--ignored` を付けないと、3 本とも `ignored, touches the Metal device; run only in a dedicated device session` と数えられる。
 - `--ignored --nocapture` を付けると、`sixteen_bit_format_keys_pass_the_common_frame` が 15 鍵それぞれの level・理由・根拠を 1 行ずつ出す。
-- `sixteen_bit_queries_match_2d_texture_creation` や `every_provided_format_creates_a_2d_texture` が落ちるときは、問合せの level と 2D テクスチャの作成の可否が食い違っている。
+- `sixteen_bit_queries_match_2d_texture_creation` が落ちるときは、問合せの level と 2D テクスチャの作成の可否が食い違っている。`every_provided_format_creates_a_2d_texture` は `query_ex` を呼ばず、提供対象 48 形式の作成可否や、非提供形式の `Unsupported` の応答が想定と食い違っている。
 
 ## 段
 
