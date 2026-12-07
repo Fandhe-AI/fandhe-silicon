@@ -34,9 +34,9 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 | 試験 | 照らす値 |
 | ---- | -------- |
-| `vulkan_only_feature_tests::the_no_api_rows_are_the_six_keys` | 規則が `MetalRule::NoApi` の行の鍵の並びが上の 4 つと、ポリゴンの点の塗り・保守的ラスタライズの 2 つ（[metal-raster-feature-query](metal-raster-feature-query.md)）で、鍵ごとに表の行が 1 つ |
-| `vulkan_only_feature_tests::the_six_keys_are_no_api_without_evidence_for_every_capture` | 上の 6 つの鍵 × 捕捉の失敗・Apple の family なし・世代 1〜9 で、`metal_capability_of` が `Unsupported`・`NoApi`・根拠なし |
-| `vulkan_only_feature_tests::only_the_six_keys_are_no_api_for_every_capture` | 4 つの鍵の一覧（機能・downlevel・上限・テクスチャの形式）× 同じ捕捉で、理由が `NoApi` の鍵が上の 6 つだけ |
+| `vulkan_only_feature_tests::the_no_api_rows_are_the_four_keys` | 規則が `MetalRule::NoApi` の行の鍵の並びが上の 4 つと、ポリゴンの点の塗り・保守的ラスタライズの 2 つ（[metal-raster-feature-query](metal-raster-feature-query.md)）で、鍵ごとに表の行が 1 つ |
+| `vulkan_only_feature_tests::the_four_keys_are_no_api_without_evidence_for_every_capture` | 上の 6 つの鍵 × 捕捉の失敗・Apple の family なし・世代 1〜9 で、`metal_capability_of` が `Unsupported`・`NoApi`・根拠なし |
+| `vulkan_only_feature_tests::only_the_four_keys_are_no_api_for_every_capture` | 4 つの鍵の一覧（機能・downlevel・上限・テクスチャの形式）× 同じ捕捉で、理由が `NoApi` の鍵が上の 6 つだけ |
 
 既存の `capability_tests::no_api_row_returns_no_api` と `family_answer_tests::a_no_above_the_ceiling_gives_the_table_value_and_not_s0` も、`FEATURE_VULKAN_EXTERNAL_MEMORY_FD` の根拠なしを照らす。
 

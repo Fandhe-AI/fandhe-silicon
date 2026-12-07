@@ -159,11 +159,3 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
 | 「所在」の表と「能力の表と問合せ（1/3）」の「表は次の 8 行」 | 8 行 → 11 行（`FEATURE_VULKAN_EXTERNAL_MEMORY_WIN32`・`FEATURE_VULKAN_EXTERNAL_MEMORY_DMA_BUF`・`FEATURE_VULKAN_GOOGLE_DISPLAY_TIMING` の 3 行を足した。規則は `MetalRule::NoApi`） | `grep -n 'static METAL_FEATURE_TABLE' crates/contract/src/backend_metal.rs` |
 | 同じ節の 2 つの表の `NoApi` の行と、`no_api_row_returns_no_api` の行 | 根拠 `RuntimeApi` → 根拠なし | `grep -n -A 4 'MetalRule::NoApi =>' crates/contract/src/backend_metal.rs` |
 | 「device の要る試験（2/3）」の `selected_features_return_the_expected_values` と `capture_failure_gives_s0_and_not_unsupported` | `FEATURE_VULKAN_EXTERNAL_MEMORY_FD` の期待が `Unsupported`・`NoApi`・`RuntimeApi` → `Unsupported`・`NoApi`・根拠なし | `grep -n -A 4 'const NO_API' crates/contract/tests/backend_metal_capability.rs` |
-
-## 今の値の補い（TASK-1190 の 1/3）
-
-記録時点の表と既存の節は書き換えない。以下は Vulkan 専用の機能の行を足した後に、ポリゴンの点の塗りと保守的ラスタライズの行を足した今の値（[metal-raster-feature-query](metal-raster-feature-query.md)）。
-
-| 表の行 | 前の値 → 今の値 | 測ったコマンド |
-| ------ | --------------- | -------------- |
-| 「所在」の表と「能力の表と問合せ（1/3）」の表の行数 | 11 行 → 13 行（`FEATURE_POLYGON_MODE_POINT`・`FEATURE_CONSERVATIVE_RASTERIZATION` の 2 行を足した。規則は `MetalRule::NoApi`・根拠なし） | `grep -n 'static METAL_FEATURE_TABLE' crates/contract/src/backend_metal.rs` |
