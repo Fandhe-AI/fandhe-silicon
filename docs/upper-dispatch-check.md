@@ -34,12 +34,45 @@
 | `both_paths_agree_on_every_input` | `DISPATCH_INPUTS` の 13 件すべてで、2 つの経路の `Outcome` が等しい。失敗の文に入力の名前が出る |
 | `results_match_the_expected_check` | `ExpectedCheck::prefix()` が `Some` の 8 件は `InvalidArgument` で文言が接頭辞で始まる（C1・C3 は作成が `Err`、C4〜C8 は作成が `Ok` で dispatch が `Err`）。`None` の 5 件は作成が `Ok` で、dispatch が `Unsupported { op: "dispatch_ex", .. }` |
 
+## device の要る試験
+
+`measure/crates/upper-dispatch/tests/metal_dispatch.rs`。`#![cfg(target_os = "macos")]` で、macOS 以外では 0 件。試験は 1 本で、`#[ignore = "touches the Metal device; run only in a dedicated device session"]` を付ける。
+
+- device: `MetalDeviceProvider::request`（`ComputeOnly`・`ProductIndependent`）を試験の中で 1 回取る。
+- カーネル: `PipelineInput::Msl` の 3 つの入口を `layout_slots` で選ぶ。`[0]` は `one_f32`、`[3]` は `one_u32`、`[0, 1, 2, 3]` は `four`。
+- 流す入力: `DISPATCH_INPUTS` のうち `expected` が `Pass`・`C4`〜`C8`・`ZeroDispatchDims` の 10 件。
+
+| 入力の名前 | `expected` | 入口 |
+| ---------- | ---------- | ---- |
+| `pass_base` | `Pass` | `one_f32` |
+| `pass_aligned_offset` | `Pass` | `one_f32` |
+| `pass_constant_len` | `Pass` | `one_u32` |
+| `c4_capacity` | `C4` | `one_f32` |
+| `c4_offset_past_end` | `C4` | `one_f32` |
+| `c5_alignment` | `C5` | `one_f32` |
+| `c6_constant_len` | `C6` | `one_u32` |
+| `c7_undeclared_slot` | `C7` | `one_f32` |
+| `c8_zero_length` | `C8` | `one_f32` |
+| `zero_dispatch_dims` | `ZeroDispatchDims` | `four` |
+
+入力ごとに次を照らす。失敗の文に入力の名前が出る。
+
+- 2 つの経路とも、作成が `Ok(())`。
+- 2 つの `Outcome` が等しい。
+- `Pass` は dispatch が `Ok(())`。C 系は `InvalidArgument` で、文言が `C4:`〜`C8:` の接頭辞で始まる。`zero_dispatch_dims` は `InvalidArgument` で、文言に `dispatch_dims` を含む。
+
+最後に (`Pass`, C 系, `ZeroDispatchDims`) の件数が (3, 6, 1) であることを照らす。投入（`submit`）はしない。
+
 ## 確かめ方
 
 ```sh
 cargo test --manifest-path measure/Cargo.toml -p measure-upper-dispatch
 make measure-verify
 make upper-layer-check
+# macOS で（device に触る）
+cargo test --manifest-path measure/Cargo.toml -p measure-upper-dispatch --test metal_dispatch -- --ignored
+# macOS 向けの型の検査（Linux から）
+cargo clippy --manifest-path measure/Cargo.toml -p measure-upper-dispatch --target aarch64-apple-darwin --all-targets --locked -- -D warnings
 ```
 
 `make upper-layer-check` の `record:` の行の今の値（base 9b7b7fb7）: `measure_pkgs=7`・`measure_contract_pkgs=3`・`measure_forbidden=0`。
