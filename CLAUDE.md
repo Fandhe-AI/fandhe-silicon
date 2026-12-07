@@ -282,7 +282,7 @@ fandhe-silicon/
 ├── docs/cuda-dispatch-record.md  # CUDA の背後実装の dispatch の記録と投入（TASK-805）の所在と、本リポの現状の事実・記録の時点の照らしと投入の門（1/4）・カーネルの起動と仮引数の照らし（2/4）・device の要る試験（3/4）・完了の条件の確かめ（4/4）・今の値の補い（base e57d795）
 ├── docs/cuda-dispatch-check.md  # CUDA の背後実装の dispatch の記録時の照らし（TASK-806）の所在と、本リポの現状の事実・dispatch_dims の 0 と上限の照らし（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）・今の値の補い（base e57d795）
 ├── docs/cuda-dispatch-handle-check.md  # CUDA の背後実装の dispatch に渡すハンドルの拒否の試験（TASK-456）の所在と、本リポの現状の事実・device の要る試験（2/4・3/4）・段
-├── docs/cuda-compute-rejections.md  # CUDA の背後実装のロスト・能力不足・取り違えの後の compute の操作の試験の対応（TASK-814）の所在・試験と入力の対応・確かめ方
+├── docs/cuda-compute-rejections.md  # CUDA の背後実装のロスト・能力不足・取り違えの後の compute の操作の試験の対応（TASK-814）の所在・試験と入力の対応・確かめ方・完了の条件の確かめ（2/2）
 ├── docs/cuda-device-lost.md  # CUDA の背後実装の模擬のロストの後の操作の拒否と作り直し（TASK-188）の所在と、本リポの現状の事実・ロストの後の操作の拒否（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）・device の要る試験の強め（4/5）・完了の条件の確かめ（5/5）・今の値の補い（base 931ba492）
 ├── docs/cuda-lost-pipeline.md  # CUDA の背後実装の模擬のロストの後のパイプラインの生成とロストの理由（TASK-561）の所在と、本リポの現状の事実・ロストの後のパイプラインの生成と device の要る試験（1/2）・完了の条件の確かめ（2/2）
 ├── docs/cuda-sticky-error.md  # CUDA の背後実装の sticky error を受けたときのロストへの移し（TASK-194）の所在と、本リポの現状の事実・sticky error の判定とロストへの移し（1/2）・完了の条件の確かめ（2/2）
