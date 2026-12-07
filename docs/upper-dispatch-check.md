@@ -308,3 +308,17 @@ CI の観測は `--ignored` を付けない実行で、device の要る 5 本は
 ```
 
 完了の条件の正は private spec 側の記録に従う（ポインタのみ。`docs/spec/05-tasks.md` の TASK-2425）。
+
+## 段の表
+
+| 段 | 足したもの | コミット |
+| -- | ---------- | -------- |
+| TASK-2403 の 1/4 | 試験の crate `measure-upper-dispatch` と、2 つの経路を流す `run_direct`・`run_via_upper` | `09ce49c8` |
+| TASK-2403 の 2/4 | 上の層と下-1 の直接の比べを Metal の device で比べる試験（`tests/metal_dispatch.rs`） | `92cdc56c` |
+| TASK-2403 の 3/4 | 対応しない入力の拒否と束縛の組の検査なしを Metal の device で確かめる試験 | `a7be25d5` |
+| TASK-2403 の 4/4 | 完了の条件の確かめ | `442e8b9a` |
+| TASK-2425 の 1/5 | CUDA 向け `CudaC` のカーネルの組み立て（`src/cuda.rs`）と feature `cuda`、device に触らない試験（`tests/cuda_kernel.rs`） | `17b3ba49` |
+| TASK-2425 の 2/5 | 同じ比べを CUDA の device で比べる試験（`tests/cuda_dispatch.rs`） | `a55b6176` |
+| TASK-2425 の 3/5 | 作成の時点の拒否と dispatch_dims の拒否を CUDA の device で比べる試験 | `f47470d4` |
+| TASK-2425 の 4/5 | 対応しない入力の拒否と束縛の組の検査なしを CUDA の device で確かめる試験 | `1ef2ac9f` |
+| TASK-2425 の 5/5 | 完了の条件の確かめ | `dcb853fe` |
