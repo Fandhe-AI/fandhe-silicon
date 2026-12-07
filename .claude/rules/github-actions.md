@@ -37,7 +37,7 @@ description: >
   登録漏れは自動マージの停止、登録した check が生成されないと pending のままマージ不能になる）
 - **ai-review の必須は集約ジョブ `ai-review / ai-review-gate`（integration_id 15368）1 本だけ**（オーナー決定 2026-12-06・12-07）。
   provider ごとの `ai-review / codex / *`・`ai-review / antigravity / *` と gate の外の `ai-review / local-llm / *` は必須に入れない
-  （provider の追加・削除は `Fandhe-AI/actions` 側の変更だけで起き、列挙すると追随のたびに ruleset の PUT が要るため。gate はgate の needs の全 provider（codex・antigravity）が通ったときだけ成功する）。
+  （provider の追加・削除は `Fandhe-AI/actions` 側の変更だけで起き、列挙すると追随のたびに ruleset の PUT が要るため。gate は needs の全 provider（codex・antigravity）が通ったときだけ成功する）。
   G0 は PR HEAD の全 check-run が必須であることを要求し、`ci.yml` の個別ジョブはそれを満たすが、例外はこの provider 別だけで、
   implement-issue-tree の args `coveredChecks` で「gate が代表するチェック」として宣言し G0 の判定から外す（Fandhe-AI/agent-cli-skills#1126）。
   それ以外のジョブを `coveredChecks` で外さない
