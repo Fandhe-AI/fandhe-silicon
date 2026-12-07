@@ -42,3 +42,37 @@ test stub_flow_tests::stub_flow_f32_special_bits_match_cpu_reference ... ok
 
 test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 13 filtered out; finished in 0.00s
 ```
+
+## wasm32 の Node での照合（2/3）
+
+### 所在
+
+- feature `stub-flow`（`wasm/crates/glue`。既定で無効）。有効にすると `fandhe-silicon-core` の `test-support` が有効になる
+- export `stub_flow_f32`（`wasm/crates/glue/src/stub_flow.rs`）。feature の下だけにある
+
+### 振る舞い
+
+- 入力と出力の長さが違えば、何もせず 1 を返す
+- 試験用の device に upload → 空の記録先の submit → poll → `download_async` を通し、戻りを `out` へ書いて 0 を返す
+- どの段が失敗しても `out` は変えず 1 を返す。確保した buffer は成否に関わらず解放する
+- 値は変換せずバイト列のまま通すので、`-0.0`・NaN のペイロード・非正規化数が保たれる
+
+### 照合の行
+
+固定の行として `wasm/node/cases.json` に 4 行ある。参照は入力と同じ列で、8 桁の 16 進で比べる。
+
+| 行の id | build | 入力 |
+| ------- | ----- | ---- |
+| `stub-flow-empty` | scalar | 空 |
+| `stub-flow-bits` | scalar | 16 語（±0・NaN 2 種・±Inf・非正規化数・最大有限値・最小正規数・通常の値） |
+| `stub-flow-empty-simd128` | simd128 | 空 |
+| `stub-flow-bits-simd128` | simd128 | `stub-flow-bits` と同じ |
+
+- `scripts/wasm-node-check.sh` の cargo でビルドする経路は、scalar・simd128 とも `--features stub-flow` を付ける。`make wasm-size` と `make wasm-web-load-check` は feature なしでビルドする
+- `--wasm`・`--wasm-simd128` で feature なしの `.wasm` を渡すと、この行は呼び出しの失敗として mismatch になる
+- `reference` が `input` と違う `stub_flow_f32` の行は、終了コード 2 で止まる
+
+### 確かめ方
+
+- `make test-wasm-node-check`: 項目 140 が、参照の照らし・cargo の feature・本物の node での `run-glue.cjs`・実物の `cases.json` の 4 行を確かめる
+- `make wasm-node-check` は Node と wasm-bindgen の CLI が要り、CI の `wasm-arm64` ジョブで流れる
