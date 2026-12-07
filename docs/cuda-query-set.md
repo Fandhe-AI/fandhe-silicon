@@ -14,6 +14,9 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 組の表と照らし | `crates/contract/src/backend_cuda/query.rs` の `QuerySetTable`・`create_in_table`・`take_query_set` | 同ファイル |
 | 周期 | 同ファイルの `timestamp_period_with` | 同ファイル |
 | 基準の event | 同ファイルの `record_base_event`。`CudaDevice` の欄 `base_event` が持つ | 同ファイル |
+| 書き込みの記録の照らし | 同ファイルの `check_timestamp_record` | 同ファイル |
+| 投入の時の組の照らし | 同ファイルの `check_recorded_query_sets`。`backend_cuda.rs` の `plan` が呼ぶ | 同ファイル |
+| 枠への書き込み | 同ファイルの `commit_timestamps`。`backend_cuda.rs` の `issue_event` が呼ぶ | 同ファイル |
 | device の口 | `crates/contract/src/backend_cuda.rs` の `impl Device for CudaDevice` の `query_sets()` が `Some` を返す | 同ファイル |
 | 試験 | `backend_cuda::query::tests` | 下の「確かめ方」 |
 
@@ -30,10 +33,30 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | - | 上のどれにも当たらない | 表へ登録して handle を返す |
 
 - 識別子は 1 から払い出し、再利用しない
-- `write_timestamp`・`resolve_query_set` は記録先を変えず `Unsupported` を返す
+- `resolve_query_set` は記録先を変えず `Unsupported` を返す
 - `destroy` は別の device の handle・表に無い handle・世代の違う handle を無視する。ロストの後も表から外す
 - `timestamp_period` は 1.0 を返す。ロストの後は `DeviceLost`
 - 基準の event は device の作成で作成・記録・同期の順に行う。失敗は `BackendFailure`（`op` は `record_event`）
+
+## 書き込みの記録と投入（2/6）
+
+`write_timestamp` は記録先の列の末尾に記録を足し、件数を 1 つ増やす。stream へ積むのは投入（`submit`・`submit_many`）の時。
+拒否の後は、記録先も表も変えない。
+
+| 順 | 条件 | 返す値 |
+| -- | ---- | ------ |
+| 1 | 記録先がこの device で開いていない | `InvalidArgument` |
+| 2 | ロストの後 | `DeviceLost` |
+| 3 | handle が別の device のもの | `DeviceMismatch` |
+| 4 | 表に無い（破棄済みを含む）・種類や個数が表と合わない | `InvalidArgument` |
+| 5 | 世代が違う | `InvalidArgument` |
+| 6 | 種類が `Timestamp` でない・添字が個数以上 | `InvalidArgument` |
+
+- 投入の時、記録した組が表に無い・世代が違うときは、何も積まずに `InvalidArgument` を返す
+- 投入は記録の順に、時刻を測れる新しい event を stream に記録して枠へ入れる。同じ添字への 2 回目は枠を新しい event に置き換える
+- 積む途中の失敗は `BackendFailure`（`op` は `record_event`）。通し番号を使わず、枠は変えない
+- 組を破棄しても、枠が持つ event は `Arc` で生き続ける
+- 組の表の錠は、バッファの表と投入済みの表の錠の後に取る葉で、持ったまま別の錠を取らない
 
 ## 確かめ方
 
