@@ -852,6 +852,7 @@ mod tests {
         let captured = CapabilitySnapshot {
             api_version: vk::API_VERSION_1_3,
             subgroup: None,
+            formats: None,
         };
         for (snapshot, level) in [
             (Some(&captured), CapabilityLevel::S2),
