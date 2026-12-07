@@ -142,3 +142,13 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection,
 cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection,graphics --test backend_vulkan_sampler -- --ignored --exact default_descriptor_creates_a_sampler_on_the_same_device
 cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection,graphics --test backend_vulkan_sampler -- --ignored --exact rejected_descriptors_return_their_errors_without_skipping_an_identifier
 ```
+
+## 今の値の補い（base 0970f0ec）
+
+記録時点の表と既存の節は書き換えない。以下は base `0970f0ec` の今の値（TASK-1196。[vulkan-address-mode-query](vulkan-address-mode-query.md)）。
+
+| 表の行 | 前の値 → 今の値 | 測ったコマンド |
+| ------ | --------------- | -------------- |
+| 「能力の 4 行（順）」の「能力の表にこれらの機能の行が無いので、該当する記述子は全部ここで拒まれる」 | 4 つとも行が無い → `FEATURE_ADDRESS_MODE_CLAMP_TO_BORDER`・`FEATURE_ADDRESS_MODE_CLAMP_TO_ZERO` の 2 つは能力の表に行があり、捕捉が成功した device では `S2` を返し、要る段階 `S1` を満たすので、この照らしでは拒まれない。異方性フィルタと比較のサンプラーの 2 つは前のまま | `grep -n 'static VULKAN_FEATURE_TABLE' crates/contract/src/backend_vulkan.rs` |
+| 「device の要る試験（2/3）」の `rejected_descriptors_return_their_errors_without_skipping_an_identifier` の「能力の 4 行が `CapabilityInsufficient`」 | 4 行 → 2 行（`DOWNLEVEL_ANISOTROPIC_FILTERING`・`DOWNLEVEL_COMPARISON_SAMPLERS`）。2 つのアドレスモードは同じファイルの `address_mode_creation_agrees_with_the_device_query` が、問合せと作成の結果が合うことを照らす | `grep -n 'let insufficient' -A 13 crates/contract/tests/backend_vulkan_sampler.rs` |
+| 件数だけを確かめるコマンドの出力 | `5 ignored` → `6 ignored` | `cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection --test backend_vulkan_sampler` |
