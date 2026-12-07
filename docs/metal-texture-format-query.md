@@ -18,6 +18,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 15 鍵の値の device に触らない試験（2/4） | `backend_metal.rs` の `texture_format_capture_tests` module（どの OS でも流れる） | 下の「8 ビット系 15 鍵の値の device に触らない試験（2/4）」 |
 | 15 鍵の問合せと作成の device の要る試験（3/4） | `crates/contract/tests/backend_metal_texture_format_query.rs`（`[[test]]` の feature は `backend-metal`・`graphics`・`test-support`。cfg は `target_os = "macos"`） | 下の「8 ビット系 15 鍵の問合せと作成の device の要る試験（3/4）」 |
 | 13 鍵の値の device に触らない試験（TASK-1317 の 2/4） | `backend_metal.rs` の `texture_format_wide_packed_capture_tests` module（どの OS でも流れる） | 下の「32 ビット系・詰め形式 13 鍵の値の device に触らない試験（TASK-1317 の 2/4）」 |
+| 13 鍵の問合せと作成の device の要る試験（TASK-1317 の 3/4） | `crates/contract/tests/backend_metal_texture_format_query.rs`（feature と cfg は上の 3/4 の行と同じ） | 下の「32 ビット系・詰め形式 13 鍵の問合せと作成の device の要る試験（TASK-1317 の 3/4）」 |
 
 ## 8 ビット系 15 形式の鍵の表（1/4）
 
@@ -173,6 +174,33 @@ cargo test -p fandhe-silicon-contract --all-features --lib backend_metal::textur
 ```
 
 先の 2 つは `3 passed; 0 failed; 0 ignored`、`--all-features` は `4 passed; 0 failed; 0 ignored` になる。
+
+## 32 ビット系・詰め形式 13 鍵の問合せと作成の device の要る試験（TASK-1317 の 3/4）
+
+どちらも `#[ignore]` 付きで、`ComputeOnly`・`Graphics` の両プロファイルで流す。macOS 以外では 0 件になる。
+
+| 試験 | 呼ぶ口 | 照らす値 |
+| ---- | ------ | -------- |
+| `wide_and_packed_format_keys_pass_the_common_frame` | `check_texture_format_queries`・`check_texture_format_features`（`TEXTURE_FORMAT_ROWS` 全行）・`check_rowless_texture_format_keys`・`texture_format_keys_without_rows` | 13 組が `TEXTURE_FORMAT_ROWS` の組と 1 回ずつ一致し、4 つの検査が通り、13 鍵に行の無い鍵が無い。13 鍵とも `query_ex` が level `S2`・理由なし・根拠 `RuntimeApi`（`Unsupported` でない）。鍵ごとの level・理由・根拠を 1 行ずつ出す |
+| `wide_and_packed_queries_match_2d_texture_creation` | `query_ex`・`TextureOps::create_texture`・`destroy_texture` | 13 鍵とも level が `Unsupported` でない。2D・4x4・mip 1・sample 1・`TEXTURE_BINDING \| COPY_DST` の作成の可否が、level が `S0`・`Unsupported` 以外かどうかと一致する。作れたときは形式と次元が入力と等しい |
+
+### `Rgba32Float` の描画先
+
+| 試験 | 照らす値 |
+| ---- | -------- |
+| `backend_metal::imp::offscreen_format_device_tests::rgba32float_target_is_rgba32float_with_sixteen_bytes_per_pixel`（lib の試験） | 描画先の画素の形式が `MTLPixelFormat::RGBA32Float`、1 画素 16 バイト |
+| `graphics_device_creates_bgra8unorm_and_rgba32float_targets`（`backend_metal_offscreen_formats`） | 作成の成功と、device の識別子・世代が同じこと |
+
+詳細は [metal-offscreen-target-formats](metal-offscreen-target-formats.md) にある。
+
+### 確かめ方
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-metal,graphics,test-support --test backend_metal_texture_format_query
+cargo clippy -p fandhe-silicon-contract --target aarch64-apple-darwin --all-targets --features backend-metal,graphics,test-support -- -D warnings
+```
+
+Linux では 1 本目は `running 0 tests` と `test result: ok. 0 passed; 0 failed; 0 ignored` になる。
 
 ## 完了の条件の確かめ（4/4）
 
