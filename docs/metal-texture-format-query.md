@@ -1,0 +1,75 @@
+# Metal の背後実装の形式の鍵の問合せの値（TASK-1315）の所在と本リポの現状
+
+TASK-1315 の作業のうち、Metal の背後実装の `Capabilities::query`・`query_ex` が形式の鍵（`texformat:`）に返す値の所在と、本リポで観測できる事実を置く。
+spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）。能力の表と問合せは [metal-capability-query](metal-capability-query.md) にある。
+
+## 記録の所在
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-1315。ポインタのみ）。内容・理由・経緯は本書に置かない。
+
+## 所在
+
+| 項目 | 事実 | 確かめ方 |
+| ---- | ---- | -------- |
+| 形式の鍵の表 | `crates/contract/src/backend_metal.rs` の `METAL_TEXTURE_FORMAT_TABLE`（15 行）。機能の表 `METAL_FEATURE_TABLE` とは別の静的な表 | `grep -n 'METAL_TEXTURE_FORMAT_TABLE' crates/contract/src/backend_metal.rs` |
+| 引き分け | 同じファイルの `metal_capability_of`。鍵は `FeatureId` の完全一致で引く | `grep -n 'fn metal_capability_of' crates/contract/src/backend_metal.rs` |
+| 規則の当て方 | 同じファイルの `metal_evaluate`（`MetalRule::AppleFamily`） | `grep -n 'fn metal_evaluate' crates/contract/src/backend_metal.rs` |
+| device に触らない試験 | `backend_metal.rs` の `texture_format_key_tests` module の 3 本（どの OS でも流れる） | 下の「確かめ方」 |
+
+## 8 ビット系 15 形式の鍵の表（1/4）
+
+15 行はどれも `MetalRule::AppleFamily { min: 2, below: NotMet::NotSupported, without_apple: NotMet::NotSupported }` で、`source` は `Metal Feature Set Tables; MTLDevice.supportsFamily`。
+
+| 定数（`fandhe_silicon_core::texture_format_key`） | 鍵 |
+| ---- | ---- |
+| `TEXFORMAT_R8_UNORM` | `texformat:R8Unorm` |
+| `TEXFORMAT_R8_SNORM` | `texformat:R8Snorm` |
+| `TEXFORMAT_R8_UINT` | `texformat:R8Uint` |
+| `TEXFORMAT_R8_SINT` | `texformat:R8Sint` |
+| `TEXFORMAT_RG8_UNORM` | `texformat:Rg8Unorm` |
+| `TEXFORMAT_RG8_SNORM` | `texformat:Rg8Snorm` |
+| `TEXFORMAT_RG8_UINT` | `texformat:Rg8Uint` |
+| `TEXFORMAT_RG8_SINT` | `texformat:Rg8Sint` |
+| `TEXFORMAT_RGBA8_UNORM` | `texformat:Rgba8Unorm` |
+| `TEXFORMAT_RGBA8_UNORM_SRGB` | `texformat:Rgba8UnormSrgb` |
+| `TEXFORMAT_RGBA8_SNORM` | `texformat:Rgba8Snorm` |
+| `TEXFORMAT_RGBA8_UINT` | `texformat:Rgba8Uint` |
+| `TEXFORMAT_RGBA8_SINT` | `texformat:Rgba8Sint` |
+| `TEXFORMAT_BGRA8_UNORM` | `texformat:Bgra8Unorm` |
+| `TEXFORMAT_BGRA8_UNORM_SRGB` | `texformat:Bgra8UnormSrgb` |
+
+捕捉した値ごとに `metal_capability_of` が返す値は次のとおり。
+
+| 捕捉した値 | level | 理由 | 根拠 |
+| ---------- | ----- | ---- | ---- |
+| Apple の GPU family が 2 以上 | `S2` | なし | `RuntimeApi` |
+| Apple の GPU family が 1 | `Unsupported` | `NotSupported` | `RuntimeApi` |
+| Apple の family なし | `Unsupported` | `NotSupported` | `RuntimeApi` |
+| 捕捉の失敗 | `S0` | なし | なし |
+
+表を引く順は、テクスチャを作る操作の行の鍵（feature `graphics` のとき）、機能の表、形式の鍵の表、表示先の表。どれにも行の無い鍵は `UNLISTED_FEATURE_QUERY`（`Unsupported`・`UnknownFeature`・根拠なし）になる。
+`Capabilities::texture_format_features` は既定の本体のままで、形式の単位の値を返し、要素は持たない。
+
+### device に触らない試験
+
+| 試験 | 照らす値 |
+| ---- | -------- |
+| `texture_format_key_tests::fifteen_rows_carry_the_eight_bit_format_keys_and_the_family_rule` | 表の行の鍵の並びが上の 15 個と等しく、全行が上の規則で、15 鍵が `TEXTURE_FORMAT_QUERY_KEYS` にあり、機能の表・表示先の表に行が無い |
+| `texture_format_key_tests::format_keys_follow_the_family_rule_through_metal_capability_of` | 15 鍵 × 世代 2・9・1・family なし・捕捉の失敗で、上の表の値 |
+| `texture_format_key_tests::other_format_keys_have_no_row` | `TEXTURE_FORMAT_QUERY_KEYS` の 15 鍵以外が、捕捉の失敗・family なし・世代 1・9 で `UNLISTED_FEATURE_QUERY` |
+
+### 確かめ方
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-metal --lib backend_metal::texture_format_key_tests
+cargo test -p fandhe-silicon-contract --features backend-metal,graphics --lib backend_metal::texture_format_key_tests
+cargo test -p fandhe-silicon-contract --all-features --lib backend_metal::texture_format_key_tests
+```
+
+3 本とも `3 passed; 0 failed; 0 ignored` になる。
+
+## 段
+
+| 段 | 内容 | Issue |
+| -- | ---- | ----- |
+| 1/4 | 8 ビット系 15 形式の鍵の表 | #6722 |

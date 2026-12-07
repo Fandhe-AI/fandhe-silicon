@@ -129,6 +129,12 @@ use fandhe_silicon_core::texture::{
 };
 #[cfg(feature = "graphics")]
 use fandhe_silicon_core::texture_format::TextureFormat;
+use fandhe_silicon_core::texture_format_key::{
+    TEXFORMAT_BGRA8_UNORM, TEXFORMAT_BGRA8_UNORM_SRGB, TEXFORMAT_R8_SINT, TEXFORMAT_R8_SNORM,
+    TEXFORMAT_R8_UINT, TEXFORMAT_R8_UNORM, TEXFORMAT_RG8_SINT, TEXFORMAT_RG8_SNORM,
+    TEXFORMAT_RG8_UINT, TEXFORMAT_RG8_UNORM, TEXFORMAT_RGBA8_SINT, TEXFORMAT_RGBA8_SNORM,
+    TEXFORMAT_RGBA8_UINT, TEXFORMAT_RGBA8_UNORM, TEXFORMAT_RGBA8_UNORM_SRGB,
+};
 
 /// 部分範囲 `[offset, offset + len)` を確保長 `allocation_len` に照らし、ホストの `usize` の組にして返す。
 ///
@@ -4920,7 +4926,148 @@ const CREATE_TEXTURE_UNCAPTURED_QUERY: CapabilityQuery = CapabilityQuery {
     evidence: None,
 };
 
-/// 表示先の鍵の表。`METAL_FEATURE_TABLE` に行の無い鍵のときに引く。
+/// 形式の鍵（`texformat:`）の表。`METAL_FEATURE_TABLE` に行の無い鍵のときに引く。
+/// ここにも行の無い形式の鍵は `UNLISTED_FEATURE_QUERY` になる。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+static METAL_TEXTURE_FORMAT_TABLE: [FeatureRow<MetalRule>; 15] = [
+    FeatureRow {
+        feature: TEXFORMAT_R8_UNORM,
+        rule: MetalRule::AppleFamily {
+            min: 2,
+            below: NotMet::NotSupported,
+            without_apple: NotMet::NotSupported,
+        },
+        source: "Metal Feature Set Tables; MTLDevice.supportsFamily",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_R8_SNORM,
+        rule: MetalRule::AppleFamily {
+            min: 2,
+            below: NotMet::NotSupported,
+            without_apple: NotMet::NotSupported,
+        },
+        source: "Metal Feature Set Tables; MTLDevice.supportsFamily",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_R8_UINT,
+        rule: MetalRule::AppleFamily {
+            min: 2,
+            below: NotMet::NotSupported,
+            without_apple: NotMet::NotSupported,
+        },
+        source: "Metal Feature Set Tables; MTLDevice.supportsFamily",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_R8_SINT,
+        rule: MetalRule::AppleFamily {
+            min: 2,
+            below: NotMet::NotSupported,
+            without_apple: NotMet::NotSupported,
+        },
+        source: "Metal Feature Set Tables; MTLDevice.supportsFamily",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_RG8_UNORM,
+        rule: MetalRule::AppleFamily {
+            min: 2,
+            below: NotMet::NotSupported,
+            without_apple: NotMet::NotSupported,
+        },
+        source: "Metal Feature Set Tables; MTLDevice.supportsFamily",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_RG8_SNORM,
+        rule: MetalRule::AppleFamily {
+            min: 2,
+            below: NotMet::NotSupported,
+            without_apple: NotMet::NotSupported,
+        },
+        source: "Metal Feature Set Tables; MTLDevice.supportsFamily",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_RG8_UINT,
+        rule: MetalRule::AppleFamily {
+            min: 2,
+            below: NotMet::NotSupported,
+            without_apple: NotMet::NotSupported,
+        },
+        source: "Metal Feature Set Tables; MTLDevice.supportsFamily",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_RG8_SINT,
+        rule: MetalRule::AppleFamily {
+            min: 2,
+            below: NotMet::NotSupported,
+            without_apple: NotMet::NotSupported,
+        },
+        source: "Metal Feature Set Tables; MTLDevice.supportsFamily",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_RGBA8_UNORM,
+        rule: MetalRule::AppleFamily {
+            min: 2,
+            below: NotMet::NotSupported,
+            without_apple: NotMet::NotSupported,
+        },
+        source: "Metal Feature Set Tables; MTLDevice.supportsFamily",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_RGBA8_UNORM_SRGB,
+        rule: MetalRule::AppleFamily {
+            min: 2,
+            below: NotMet::NotSupported,
+            without_apple: NotMet::NotSupported,
+        },
+        source: "Metal Feature Set Tables; MTLDevice.supportsFamily",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_RGBA8_SNORM,
+        rule: MetalRule::AppleFamily {
+            min: 2,
+            below: NotMet::NotSupported,
+            without_apple: NotMet::NotSupported,
+        },
+        source: "Metal Feature Set Tables; MTLDevice.supportsFamily",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_RGBA8_UINT,
+        rule: MetalRule::AppleFamily {
+            min: 2,
+            below: NotMet::NotSupported,
+            without_apple: NotMet::NotSupported,
+        },
+        source: "Metal Feature Set Tables; MTLDevice.supportsFamily",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_RGBA8_SINT,
+        rule: MetalRule::AppleFamily {
+            min: 2,
+            below: NotMet::NotSupported,
+            without_apple: NotMet::NotSupported,
+        },
+        source: "Metal Feature Set Tables; MTLDevice.supportsFamily",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_BGRA8_UNORM,
+        rule: MetalRule::AppleFamily {
+            min: 2,
+            below: NotMet::NotSupported,
+            without_apple: NotMet::NotSupported,
+        },
+        source: "Metal Feature Set Tables; MTLDevice.supportsFamily",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_BGRA8_UNORM_SRGB,
+        rule: MetalRule::AppleFamily {
+            min: 2,
+            below: NotMet::NotSupported,
+            without_apple: NotMet::NotSupported,
+        },
+        source: "Metal Feature Set Tables; MTLDevice.supportsFamily",
+    },
+];
+
+/// 表示先の鍵の表。`METAL_FEATURE_TABLE` と形式の鍵の表のどちらにも行の無い鍵のときに引く。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 static METAL_SURFACE_TABLE: [FeatureRow<MetalRule>; 1] = [FeatureRow {
     feature: FEATURE_SURFACE,
@@ -4931,6 +5078,7 @@ static METAL_SURFACE_TABLE: [FeatureRow<MetalRule>; 1] = [FeatureRow {
 /// 捕捉した値と表から 1 つの機能の値を決める純粋な関数。下位の API を呼ばない。
 /// `MetalDevice` の `query`・`query_ex` から呼ばれる。feature `graphics` のビルドでは、テクスチャを作る操作の
 /// 行の鍵に、表を引かずに捕捉の値で 3 通りの値（Apple の family あり・family なし・捕捉の失敗）を返す。
+/// ほかの鍵は機能の表・形式の鍵の表・表示先の表の順に行を探す。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn metal_capability_of(
     snapshot: Option<&MetalCapabilitySnapshot>,
@@ -4946,6 +5094,8 @@ fn metal_capability_of(
     }
     let table: &[FeatureRow<MetalRule>] = if find_row(&METAL_FEATURE_TABLE, feature).is_some() {
         &METAL_FEATURE_TABLE
+    } else if find_row(&METAL_TEXTURE_FORMAT_TABLE, feature).is_some() {
+        &METAL_TEXTURE_FORMAT_TABLE
     } else {
         &METAL_SURFACE_TABLE
     };
@@ -5347,6 +5497,111 @@ mod raster_feature_tests {
     #[test]
     fn conservative_rasterization_is_no_api_without_evidence_for_every_capture() {
         assert_one_no_api_row_and_no_api_for_every_capture(FEATURE_CONSERVATIVE_RASTERIZATION);
+    }
+}
+
+/// 8 ビット系 15 形式の鍵の値の試験（TASK-1315。どの OS でも流れる）。
+#[cfg(test)]
+mod texture_format_key_tests {
+    use super::*;
+    use fandhe_silicon_core::texture_format_key::TEXTURE_FORMAT_QUERY_KEYS;
+
+    fn eight_bit_keys() -> [FeatureId; 15] {
+        [
+            TEXFORMAT_R8_UNORM,
+            TEXFORMAT_R8_SNORM,
+            TEXFORMAT_R8_UINT,
+            TEXFORMAT_R8_SINT,
+            TEXFORMAT_RG8_UNORM,
+            TEXFORMAT_RG8_SNORM,
+            TEXFORMAT_RG8_UINT,
+            TEXFORMAT_RG8_SINT,
+            TEXFORMAT_RGBA8_UNORM,
+            TEXFORMAT_RGBA8_UNORM_SRGB,
+            TEXFORMAT_RGBA8_SNORM,
+            TEXFORMAT_RGBA8_UINT,
+            TEXFORMAT_RGBA8_SINT,
+            TEXFORMAT_BGRA8_UNORM,
+            TEXFORMAT_BGRA8_UNORM_SRGB,
+        ]
+    }
+
+    fn captured(g: Option<u8>) -> Option<MetalCapabilitySnapshot> {
+        Some(MetalCapabilitySnapshot { apple_family: g })
+    }
+
+    #[test]
+    fn fifteen_rows_carry_the_eight_bit_format_keys_and_the_family_rule() {
+        let keys = eight_bit_keys();
+        let row_keys: Vec<FeatureId> = METAL_TEXTURE_FORMAT_TABLE
+            .iter()
+            .map(|r| r.feature)
+            .collect();
+        assert_eq!(row_keys, keys);
+        for row in &METAL_TEXTURE_FORMAT_TABLE {
+            assert!(matches!(
+                row.rule,
+                MetalRule::AppleFamily {
+                    min: 2,
+                    below: NotMet::NotSupported,
+                    without_apple: NotMet::NotSupported,
+                }
+            ));
+        }
+        for k in keys {
+            assert!(TEXTURE_FORMAT_QUERY_KEYS.contains(&k), "{k:?}");
+            assert!(find_row(&METAL_FEATURE_TABLE, k).is_none(), "{k:?}");
+            assert!(find_row(&METAL_SURFACE_TABLE, k).is_none(), "{k:?}");
+        }
+    }
+
+    #[test]
+    fn format_keys_follow_the_family_rule_through_metal_capability_of() {
+        let s0 = CapabilityQuery {
+            level: CapabilityLevel::S0,
+            unsupported_reason: None,
+            evidence: None,
+        };
+        for k in eight_bit_keys() {
+            assert_eq!(
+                metal_capability_of(captured(Some(2)).as_ref(), k),
+                metal_runtime_decided(true),
+                "{k:?}"
+            );
+            assert_eq!(
+                metal_capability_of(captured(Some(9)).as_ref(), k),
+                metal_runtime_decided(true),
+                "{k:?}"
+            );
+            assert_eq!(
+                metal_capability_of(captured(Some(1)).as_ref(), k),
+                metal_runtime_decided(false),
+                "{k:?}"
+            );
+            assert_eq!(
+                metal_capability_of(captured(None).as_ref(), k),
+                metal_runtime_decided(false),
+                "{k:?}"
+            );
+            assert_eq!(metal_capability_of(None, k), s0, "{k:?}");
+        }
+    }
+
+    #[test]
+    fn other_format_keys_have_no_row() {
+        let own = eight_bit_keys();
+        for k in TEXTURE_FORMAT_QUERY_KEYS
+            .iter()
+            .filter(|k| !own.contains(k))
+        {
+            for s in [None, captured(None), captured(Some(1)), captured(Some(9))] {
+                assert_eq!(
+                    metal_capability_of(s.as_ref(), *k),
+                    UNLISTED_FEATURE_QUERY,
+                    "{k:?} {s:?}"
+                );
+            }
+        }
     }
 }
 
