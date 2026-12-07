@@ -390,17 +390,29 @@ fn compare_counts_fails_when_only_kinds_differ() {
 }
 
 /// CUDA の背後実装の持ち場にある、ずらさない行（実ファイルの個数のまま）。
-const CUDA_EXTRA: [ExpectedFile; 1] = [ExpectedFile {
-    path: "src/backend_cuda/texture.rs",
-    source: include_str!("../src/backend_cuda/texture.rs"),
-    expected: UnsafeCounts {
-        block: 2,
-        ..UnsafeCounts::ZERO
+const CUDA_EXTRA: [ExpectedFile; 2] = [
+    ExpectedFile {
+        path: "src/backend_cuda/query.rs",
+        source: include_str!("../src/backend_cuda/query.rs"),
+        expected: UnsafeCounts::ZERO,
     },
-}];
+    ExpectedFile {
+        path: "src/backend_cuda/texture.rs",
+        source: include_str!("../src/backend_cuda/texture.rs"),
+        expected: UnsafeCounts {
+            block: 2,
+            ..UnsafeCounts::ZERO
+        },
+    },
+];
 
 /// 同じ背後実装の持ち場にある、ずらさない行（実ファイルの個数のまま）。
-const VULKAN_EXTRA: [ExpectedFile; 6] = [
+const VULKAN_EXTRA: [ExpectedFile; 7] = [
+    ExpectedFile {
+        path: "src/backend_vulkan/format_query.rs",
+        source: include_str!("../src/backend_vulkan/format_query.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
     ExpectedFile {
         path: "src/backend_vulkan/graphics.rs",
         source: include_str!("../src/backend_vulkan/graphics.rs"),

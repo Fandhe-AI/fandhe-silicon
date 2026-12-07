@@ -1,5 +1,5 @@
 //! Metal の背後実装の 8 ビット系 15 形式（TASK-1315 のポインタ）と 32 ビット系・詰め形式 13 形式
-//! （TASK-1317 のポインタ）の鍵の問合せと、2D テクスチャの作成の突き合わせ。
+//! （TASK-1317 のポインタ）と 16 ビット系 15 形式（TASK-1316 のポインタ）の鍵の問合せと、2D テクスチャの作成の突き合わせ。
 //!
 //! 各鍵で `query_ex` が共通の枠を通ること、問合せの値が `Unsupported` でないこと、問合せの値と
 //! 同じ形式の 2D テクスチャの作成の可否が一致することを確かめる。
@@ -16,7 +16,7 @@ use fandhe_silicon_core::device::{
     Device, DeviceOwnership, DeviceProvider, DeviceRequest, Profile,
 };
 use fandhe_silicon_core::texture::{
-    TextureDescriptor, TextureDimension, TextureExtent, TextureOps, TextureUsage,
+    TextureDescriptor, TextureDimension, TextureExtent, TextureHandle, TextureOps, TextureUsage,
 };
 use fandhe_silicon_core::texture_format::TextureFormat;
 use fandhe_silicon_core::texture_format_key::{self as keys, TEXTURE_FORMAT_ROWS};
@@ -74,6 +74,32 @@ const WIDE_PACKED_EXPECTED: CapabilityQuery = CapabilityQuery {
     evidence: Some(CapabilityEvidence::RuntimeApi),
 };
 
+/// 16 ビット系 15 形式と形式の鍵の組。
+const SIXTEEN_BIT: [(TextureFormat, FeatureId); 15] = [
+    (TextureFormat::R16Uint, keys::TEXFORMAT_R16_UINT),
+    (TextureFormat::R16Sint, keys::TEXFORMAT_R16_SINT),
+    (TextureFormat::R16Unorm, keys::TEXFORMAT_R16_UNORM),
+    (TextureFormat::R16Snorm, keys::TEXFORMAT_R16_SNORM),
+    (TextureFormat::R16Float, keys::TEXFORMAT_R16_FLOAT),
+    (TextureFormat::Rg16Uint, keys::TEXFORMAT_RG16_UINT),
+    (TextureFormat::Rg16Sint, keys::TEXFORMAT_RG16_SINT),
+    (TextureFormat::Rg16Unorm, keys::TEXFORMAT_RG16_UNORM),
+    (TextureFormat::Rg16Snorm, keys::TEXFORMAT_RG16_SNORM),
+    (TextureFormat::Rg16Float, keys::TEXFORMAT_RG16_FLOAT),
+    (TextureFormat::Rgba16Uint, keys::TEXFORMAT_RGBA16_UINT),
+    (TextureFormat::Rgba16Sint, keys::TEXFORMAT_RGBA16_SINT),
+    (TextureFormat::Rgba16Unorm, keys::TEXFORMAT_RGBA16_UNORM),
+    (TextureFormat::Rgba16Snorm, keys::TEXFORMAT_RGBA16_SNORM),
+    (TextureFormat::Rgba16Float, keys::TEXFORMAT_RGBA16_FLOAT),
+];
+
+/// Apple2 以上の device が 15 鍵に返す値（device の結果からは作らない）。
+const SIXTEEN_BIT_EXPECTED: CapabilityQuery = CapabilityQuery {
+    level: CapabilityLevel::S2,
+    unsupported_reason: None,
+    evidence: Some(CapabilityEvidence::RuntimeApi),
+};
+
 /// 指定のプロファイルで device を作る。`Box<dyn Device>` は `Debug` を持たないので `match` で取り出す。
 fn new_device(profile: Profile) -> Box<dyn Device> {
     match MetalDeviceProvider::request(DeviceRequest {
@@ -104,6 +130,23 @@ fn assert_pairs_match_rows(pairs: &[(TextureFormat, FeatureId)]) {
             .count();
         assert_eq!(hits, 1, "{format:?} / {key:?}");
     }
+}
+
+/// 作れたテクスチャの問い合わせが記述子と等しいことを照らす。
+fn assert_queries(handle: &TextureHandle, d: &TextureDescriptor<'_>) {
+    assert_eq!(handle.size(), d.size, "{d:?}");
+    assert_eq!(handle.width(), d.size.width, "{d:?}");
+    assert_eq!(handle.height(), d.size.height, "{d:?}");
+    assert_eq!(
+        handle.depth_or_array_layers(),
+        d.size.depth_or_array_layers,
+        "{d:?}"
+    );
+    assert_eq!(handle.mip_level_count(), d.mip_level_count, "{d:?}");
+    assert_eq!(handle.sample_count(), d.sample_count, "{d:?}");
+    assert_eq!(handle.dimension(), d.dimension, "{d:?}");
+    assert_eq!(handle.format(), d.format, "{d:?}");
+    assert_eq!(handle.usage(), d.usage, "{d:?}");
 }
 
 #[test]
@@ -260,6 +303,89 @@ fn wide_and_packed_queries_match_2d_texture_creation() {
             if let Ok(handle) = created {
                 assert_eq!(handle.format(), format, "{profile:?}");
                 assert_eq!(handle.dimension(), TextureDimension::D2, "{profile:?}");
+                ops.destroy_texture(handle);
+            }
+        }
+    }
+}
+
+// COVT-7
+#[test]
+#[ignore = "touches the Metal device; run only in a dedicated device session"]
+fn sixteen_bit_format_keys_pass_the_common_frame() {
+    assert_pairs_match_rows(&SIXTEEN_BIT);
+    let keys: Vec<FeatureId> = SIXTEEN_BIT.iter().map(|&(_, key)| key).collect();
+    for profile in [Profile::ComputeOnly, Profile::Graphics] {
+        let device = new_device(profile);
+        assert_eq!(
+            check_texture_format_queries(device.as_ref(), &keys),
+            Ok(()),
+            "{profile:?}"
+        );
+        assert_eq!(
+            check_texture_format_features(device.as_ref(), TEXTURE_FORMAT_ROWS),
+            Ok(()),
+            "{profile:?}"
+        );
+        assert_eq!(
+            check_rowless_texture_format_keys(device.as_ref()),
+            Ok(()),
+            "{profile:?}"
+        );
+        assert_eq!(
+            texture_format_keys_without_rows(device.as_ref(), &keys),
+            Vec::<FeatureId>::new(),
+            "{profile:?}"
+        );
+        for (format, key) in SIXTEEN_BIT {
+            let q = device.query_ex(key);
+            println!(
+                "{profile:?} {format:?}: level={:?} reason={:?} evidence={:?}",
+                q.level, q.unsupported_reason, q.evidence
+            );
+            assert_ne!(
+                q.level,
+                CapabilityLevel::Unsupported,
+                "{profile:?} {format:?}"
+            );
+            assert_eq!(q, SIXTEEN_BIT_EXPECTED, "{profile:?} {format:?}");
+        }
+    }
+}
+
+// COVT-7
+#[test]
+#[ignore = "touches the Metal device; run only in a dedicated device session"]
+fn sixteen_bit_queries_match_2d_texture_creation() {
+    for profile in [Profile::ComputeOnly, Profile::Graphics] {
+        let device = new_device(profile);
+        let ops = textures(device.as_ref());
+        for (format, key) in SIXTEEN_BIT {
+            let q = device.query_ex(key);
+            assert_ne!(
+                q.level,
+                CapabilityLevel::Unsupported,
+                "{profile:?} {format:?} {q:?}"
+            );
+            let d = TextureDescriptor::new(
+                TextureDimension::D2,
+                TextureExtent {
+                    width: 4,
+                    height: 4,
+                    depth_or_array_layers: 1,
+                },
+                format,
+                TextureUsage::TEXTURE_BINDING | TextureUsage::COPY_DST,
+            );
+            let created = ops.create_texture(&d);
+            let expected = !matches!(q.level, CapabilityLevel::S0 | CapabilityLevel::Unsupported);
+            assert_eq!(
+                created.is_ok(),
+                expected,
+                "{profile:?} {format:?} {q:?} {created:?}"
+            );
+            if let Ok(handle) = created {
+                assert_queries(&handle, &d);
                 ops.destroy_texture(handle);
             }
         }
