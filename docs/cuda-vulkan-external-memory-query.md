@@ -224,8 +224,8 @@ $ gh run view 46696568275 --job 142818098115 --log | grep -oE 'test [a-z_:]*(ext
 
 | 試験 | 照らす値 |
 | ---- | -------- |
-| `vulkan_only_feature_tests::the_display_timing_key_has_the_only_provided_by_vulkan_row` | `CudaRule::ProvidedByVulkan` の行が 1 つで、鍵が `FEATURE_VULKAN_GOOGLE_DISPLAY_TIMING`。この鍵の行も 1 つ |
-| `vulkan_only_feature_tests::only_the_display_timing_key_is_provided_by_vulkan_for_every_snapshot` | 4 つの鍵の一覧（機能・downlevel・上限・テクスチャの形式）× compute capability 1.0・5.3・7.4・7.5・9.0・99.9 × 属性（不明・偽・真）で、`ProvidedBySameGpu` を返す鍵がこの 1 つだけで、値が上の表のとおり |
+| `vulkan_only_feature_tests::the_display_timing_key_has_the_only_provided_by_vulkan_row` | `CudaRule::ProvidedByVulkan` の行が 6 つで、鍵が表の並びで `FEATURE_VULKAN_GOOGLE_DISPLAY_TIMING` と 5 つのラスタライズ・ブレンドの鍵（[cuda-raster-blend-feature-query](cuda-raster-blend-feature-query.md)）。表示の時刻の鍵の行は 1 つ |
+| `vulkan_only_feature_tests::only_the_display_timing_key_is_provided_by_vulkan_for_every_snapshot` | 4 つの鍵の一覧（機能・downlevel・上限・テクスチャの形式）× compute capability 1.0・5.3・7.4・7.5・9.0・99.9 × 属性（不明・偽・真）で、`ProvidedBySameGpu` を返す鍵が表示の時刻と 5 つのラスタライズ・ブレンドの鍵の 6 つだけで、値が上の表のとおり |
 | `vulkan_only_feature_device_tests::google_display_timing_is_provided_by_vulkan_over_the_device` | device の要る試験（`#[ignore = "requires a CUDA device"]`）。開いた device の `query_ex` が上の表のとおりで、`query` が `Unsupported`。`query:` の 1 行を標準出力に出す |
 
 ### 表示の時刻の確かめ方
