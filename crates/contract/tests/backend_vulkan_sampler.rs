@@ -12,6 +12,7 @@ use fandhe_silicon_core::capability::{
     API_DEVICE_CREATE_SAMPLER, API_DEVICE_CREATE_TEXTURE, BackendKind, CapabilityLevel,
     CapabilityQuery,
 };
+use fandhe_silicon_core::capability_requirement::satisfies;
 use fandhe_silicon_core::device::{
     Device, DeviceOwnership, DeviceProvider, DeviceRequest, Profile,
 };
@@ -181,17 +182,6 @@ fn rejected_descriptors_return_their_errors_without_skipping_an_identifier() {
 
     let insufficient = [
         (
-            FEATURE_ADDRESS_MODE_CLAMP_TO_BORDER,
-            with(|d| d.address_mode_u = AddressMode::ClampToBorder),
-        ),
-        (
-            FEATURE_ADDRESS_MODE_CLAMP_TO_ZERO,
-            with(|d| {
-                d.address_mode_u = AddressMode::ClampToBorder;
-                d.border_color = Some(SamplerBorderColor::Zero);
-            }),
-        ),
-        (
             DOWNLEVEL_ANISOTROPIC_FILTERING,
             with(|d| {
                 all_linear(d);
@@ -219,6 +209,49 @@ fn rejected_descriptors_return_their_errors_without_skipping_an_identifier() {
     }
 
     create_default_expecting(ops, 2);
+}
+
+/// アドレスモードの 2 つの指定で、作成の結果が device の問合せの値と合う。
+/// 問合せが `S1` 以上なら作れ、満たさなければ同じ鍵の `CapabilityInsufficient` になる。
+// COVF-94・COVF-95
+#[test]
+#[ignore = "requires a Vulkan device"]
+fn address_mode_creation_agrees_with_the_device_query() {
+    let device = new_device(Profile::ComputeOnly);
+    let ops = textures(device.as_ref());
+    let cases = [
+        (
+            FEATURE_ADDRESS_MODE_CLAMP_TO_BORDER,
+            with(|d| d.address_mode_u = AddressMode::ClampToBorder),
+        ),
+        (
+            FEATURE_ADDRESS_MODE_CLAMP_TO_ZERO,
+            with(|d| {
+                d.address_mode_u = AddressMode::ClampToBorder;
+                d.border_color = Some(SamplerBorderColor::Zero);
+            }),
+        ),
+    ];
+    for (feature, d) in &cases {
+        let level = device.query(*feature);
+        let result = ops.create_sampler(d);
+        if satisfies(level, CapabilityLevel::S1) {
+            assert!(result.is_ok(), "{d:?}: {result:?}");
+        } else {
+            match result {
+                Err(ContractError::CapabilityInsufficient {
+                    feature: f,
+                    required,
+                    actual,
+                }) => {
+                    assert_eq!(f, *feature, "{d:?}");
+                    assert_eq!(required, CapabilityLevel::S1, "{d:?}");
+                    assert_eq!(actual, level, "{d:?}");
+                }
+                other => panic!("expected CapabilityInsufficient for {d:?}, got {other:?}"),
+            }
+        }
+    }
 }
 
 /// 作れた数がちょうど上限で、上限の後は同じ `CapacityExceeded` を返し続ける。

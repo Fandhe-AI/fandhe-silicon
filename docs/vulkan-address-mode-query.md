@@ -15,6 +15,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 規則の当て方 | 同じファイルの `evaluate`（`vulkan_capability_of` から呼ばれる） | 同左 |
 | device に触らない試験 | `backend_vulkan.rs` の `tests` module の `address_mode_` で始まる 3 本と、既存の 3 本の直し（うち 2 本は doc コメントだけ。行の一覧の定数 `ROWS` も 5 つに直した） | 下の「確かめ方」 |
 | device の要る試験 | `crates/contract/tests/backend_vulkan_capability.rs` の 1 本 | 下の「device の要る試験（1/2）」 |
+| サンプラーの作成との整合の試験 | `crates/contract/tests/backend_vulkan_sampler.rs` の `address_mode_creation_agrees_with_the_device_query` | 下の「サンプラーの作成との整合の試験（2/2）」 |
 
 ## 2 機能の行（1/2）
 
@@ -56,6 +57,50 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --t
 ```
 
 `0 passed; 0 failed; 3 ignored` になる。
+
+## サンプラーの作成との整合の試験（2/2）
+
+`address_mode_creation_agrees_with_the_device_query` に `#[ignore = "requires a Vulkan device"]` が付く。`ComputeOnly` の device で、次の 2 つの指定を作り、結果を `query` の値と照らす。
+
+| 指定 | 当てる鍵 |
+| ---- | -------- |
+| `ClampToBorder`（境界色は既定） | `FEATURE_ADDRESS_MODE_CLAMP_TO_BORDER` |
+| `ClampToBorder` と境界色 `Zero` | `FEATURE_ADDRESS_MODE_CLAMP_TO_ZERO` |
+
+問合せの値が `S1` 以上なら作成は `Ok`。満たさなければ、同じ鍵・`required` が `S1`・`actual` が問合せの値の `CapabilityInsufficient` だけを通す。捕捉のある device では 2 つの鍵とも `S2` なので、2 つとも `Ok` になる。
+
+`rejected_descriptors_return_their_errors_without_skipping_an_identifier` の `CapabilityInsufficient` の組は、異方性（`DOWNLEVEL_ANISOTROPIC_FILTERING`）と比較関数（`DOWNLEVEL_COMPARISON_SAMPLERS`）の 2 つになった。
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection --test backend_vulkan_sampler
+```
+
+`0 passed; 0 failed; 6 ignored` になる。
+
+## 完了の条件の確かめ（2/2）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-1196。ポインタのみ）。
+
+device に触らない試験と通るときの出力。
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-vulkan --lib backend_vulkan::tests::address_mode
+cargo test -p fandhe-silicon-contract --features backend-vulkan --test backend_vulkan_unsafe_count
+cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --test backend_vulkan_capability
+cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection --test backend_vulkan_sampler
+```
+
+順に `3 passed`、`1 passed`、`0 passed; 0 failed; 3 ignored`、`0 passed; 0 failed; 6 ignored`。
+
+device の要る試験と通るときの出力。
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection,graphics --test backend_vulkan_sampler -- --ignored
+cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection,graphics --test backend_vulkan_sampler -- --ignored --exact address_mode_creation_agrees_with_the_device_query
+cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --test backend_vulkan_capability -- --ignored --exact address_mode_keys_are_s2_with_runtime_api_on_a_device
+```
+
+順に `6 passed; 0 failed`、`1 passed`、`1 passed`。
 
 ## 段
 
