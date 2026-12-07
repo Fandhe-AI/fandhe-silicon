@@ -56,7 +56,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 | 試験 | 照らす値 |
 | ---- | -------- |
-| `texture_format_key_tests::fifteen_rows_carry_the_eight_bit_format_keys_and_the_family_rule` | 表の行の鍵の並びが上の 15 個に 13 個（下の「32 ビット系・詰め形式 13 形式の鍵の表（TASK-1317 の 1/4）」の並び）を続けた 28 個と等しく、全行が上の規則で、28 鍵が `TEXTURE_FORMAT_QUERY_KEYS` にあり、機能の表・表示先の表に行が無い |
+| `texture_format_key_tests::rows_carry_the_registered_format_keys_and_the_family_rule` | 表の行の鍵の並びが上の 15 個に 13 個（下の「32 ビット系・詰め形式 13 形式の鍵の表（TASK-1317 の 1/4）」の並び）を続けた 28 個と等しく、全行が上の規則で、28 鍵が `TEXTURE_FORMAT_QUERY_KEYS` にあり、機能の表・表示先の表に行が無い |
 | `texture_format_key_tests::format_keys_follow_the_family_rule_through_metal_capability_of` | 28 鍵 × 世代 2・9・1・family なし・捕捉の失敗で、上の表の値 |
 | `texture_format_key_tests::other_format_keys_have_no_row` | `TEXTURE_FORMAT_QUERY_KEYS` の 28 鍵以外が、捕捉の失敗・family なし・世代 1・9 で `UNLISTED_FEATURE_QUERY` |
 
@@ -146,7 +146,7 @@ Linux では 1 本目は `running 0 tests` と `test result: ok. 0 passed; 0 fai
 
 | 試験 | 前 → 後 |
 | --- | --- |
-| `fifteen_rows_carry_the_eight_bit_format_keys_and_the_family_rule` | 行の鍵の並び 15 → 28、鍵ごとの照らしの対象 15 → 28 |
+| `rows_carry_the_registered_format_keys_and_the_family_rule` | 行の鍵の並び 15 → 28、鍵ごとの照らしの対象 15 → 28 |
 | `format_keys_follow_the_family_rule_through_metal_capability_of` | 回す鍵 15 → 28 |
 | `other_format_keys_have_no_row` | 除く鍵 15 → 28 |
 

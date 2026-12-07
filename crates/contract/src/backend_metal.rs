@@ -5676,7 +5676,7 @@ mod texture_format_key_tests {
     }
 
     #[test]
-    fn fifteen_rows_carry_the_eight_bit_format_keys_and_the_family_rule() {
+    fn rows_carry_the_registered_format_keys_and_the_family_rule() {
         let keys = all_format_keys();
         let row_keys: Vec<FeatureId> = METAL_TEXTURE_FORMAT_TABLE
             .iter()
