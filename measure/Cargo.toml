@@ -7,7 +7,7 @@
 # 検査の入口は `make measure-verify`（scripts/measure-verify.sh）。
 [workspace]
 resolver = "3"
-members = ["crates/clock-resolution", "crates/cpu-ops-arm", "crates/detect", "crates/kernel-accept", "crates/metal-gemm-arm", "crates/perf"]
+members = ["crates/clock-resolution", "crates/cpu-ops-arm", "crates/detect", "crates/kernel-accept", "crates/metal-gemm-arm", "crates/perf", "crates/upper-dispatch"]
 
 [workspace.package]
 edition = "2024"

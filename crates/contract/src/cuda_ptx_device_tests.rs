@@ -8,8 +8,10 @@
 use std::fmt;
 
 use fandhe_silicon_core::hash::sha256_bytes;
+use fandhe_silicon_core::parity::case_inputs::CaseInput;
 use fandhe_silicon_core::parity::case_inputs::CaseOutput;
 use fandhe_silicon_core::parity::topk::TopKEntry;
+use fandhe_silicon_core::parity::topk_inputs::TopKInput;
 
 /// GEMM の入口名。
 pub(super) const GEMM_ENTRY: &str = "gemm_main";
@@ -180,8 +182,17 @@ fn output_line(case: &str, output: &CaseOutput) -> String {
     )
 }
 
+/// 追加の部分 Top-k の入力 1 件を `CaseInput` に写す。スコアはビット列のまま写すので、-0.0 の符号を保つ。
+fn additional_case_input(input: &TopKInput) -> CaseInput {
+    CaseInput::TopK {
+        scores: input.scores().to_vec(),
+        k: input.k(),
+    }
+}
+
 #[cfg(test)]
 mod pure_tests {
+    use fandhe_silicon_core::parity::case_inputs::additional_topk_inputs;
     use fandhe_silicon_core::parity::case_inputs::{
         CaseId, CaseInput, CaseOutput, total_output_len,
     };
@@ -306,6 +317,37 @@ mod pure_tests {
         );
         let t = CaseOutput::TopK(vec![TopKEntry::new(3, 0.5)]);
         assert_eq!(hex(&output_bytes(&t)), "030000000000003f");
+    }
+
+    #[test]
+    fn additional_case_inputs_keep_the_four_signed_zero_inputs() {
+        let inputs = additional_topk_inputs();
+        let names: Vec<&str> = inputs.iter().map(|i| i.name()).collect();
+        assert_eq!(
+            names,
+            [
+                "signed_zero_adjacent",
+                "signed_zero_separated",
+                "signed_zero_cut_at_k",
+                "signed_zero_repeated"
+            ]
+        );
+        for i in inputs {
+            let CaseInput::TopK { scores, k } = super::additional_case_input(i) else {
+                panic!("not a top-k input");
+            };
+            assert_eq!(k, i.k());
+            assert!(1 <= k && k <= scores.len());
+            assert_eq!(
+                scores.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                i.scores().iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+            );
+            for (before, after) in i.scores().iter().zip(&scores) {
+                if *before == 0.0 && before.is_sign_negative() {
+                    assert!(after.is_sign_negative());
+                }
+            }
+        }
     }
 
     #[test]
@@ -817,6 +859,49 @@ mod device {
                 let matched = rows.iter().filter(|r| r.1 == Verdict::Match).count();
                 println!("cases matched={matched}/{}", CaseId::ALL.len());
                 if release_ok && matched == CaseId::ALL.len() {
+                    Verdict::Match
+                } else {
+                    Verdict::Mismatch
+                }
+            });
+        });
+    }
+
+    // PARITY-4
+    /// `Ptx` で渡して作ったパイプラインで -0.0 を含む部分 Top-k の追加入力 4 件を流し、手で計算した期待の並びと
+    /// スロットとスコアのビット列まで一致する。入力ごとの出力の行を標準出力に出す。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn ptx_pipelines_order_signed_zero_topk_inputs() {
+        within(|| {
+            judge(&subject("cuda_ptx_signed_zero_topk", "PARITY-4"), || {
+                let device = match open_device() {
+                    Ok(d) => d,
+                    Err(e) => {
+                        println!("{e}");
+                        return Verdict::Mismatch;
+                    }
+                };
+                let kernels = Kernels::compile();
+                let inputs = fandhe_silicon_core::parity::case_inputs::additional_topk_inputs();
+                let mut matched = 0;
+                for i in inputs {
+                    let input = super::additional_case_input(i);
+                    match run_case(&*device, &kernels, &input) {
+                        Ok(actual) => {
+                            println!("{}", output_line(i.name(), &actual));
+                            let expected = CaseOutput::TopK(i.expected());
+                            if compare(&expected, &actual) == Verdict::Match
+                                && super::output_bytes(&expected) == super::output_bytes(&actual)
+                            {
+                                matched += 1;
+                            }
+                        }
+                        Err(e) => println!("case={} {e}", i.name()),
+                    }
+                }
+                println!("cases matched={matched}/{}", inputs.len());
+                if matched == inputs.len() {
                     Verdict::Match
                 } else {
                     Verdict::Mismatch
