@@ -68,6 +68,7 @@ device に触らない試験で、偽の資源の表に対して次を照らす�
 | ---- | -------- |
 | `a_terminal_registration_is_returned_at_once_and_not_stored` | 回収した番号・失敗の番号・待ちが失敗した番号・0・払い出していない番号・持ち主違い・ロストした device の値がその場で返り、表は空 |
 | `a_pending_registration_is_stored_and_called_once_by_the_drive` | 終わっていない投入は登録され、終わらない間は呼ばれず、終わった後の駆動で `Complete` が 1 回、2 回目の駆動で増えない |
+| `a_terminal_answer_is_followed_by_the_registration_in_the_same_observation` | 終わった投入の答えを観測した後に終端の登録を外すと、登録に渡る値は観測した答えの `Complete` と同じで 1 回、表は空 |
 | `a_stale_sweep_calls_lost_once` | 世代の古い登録に `Lost` が 1 回、掃き出しの後の駆動で増えない |
 | `a_drive_after_a_generation_change_gives_lost` | 世代が進んだ後の駆動は、登録に `Lost` を渡す |
 | `the_rest_are_called_when_one_panics_and_the_first_panic_is_returned` | 2 つが panic しても 3 つとも 1 回ずつ呼ばれ、返る中身は最初のもの |
@@ -75,6 +76,7 @@ device に触らない試験で、偽の資源の表に対して次を照らす�
 | `a_panicking_lost_notice_still_sweeps_and_resumes_its_panic` | ロストの通知先が panic しても掃き出しは呼び切られ、通知先の panic が続く |
 | `a_late_panic_is_dropped_while_another_panic_unwinds` | 巻き戻しの最中は、戻る時の panic を捨てる |
 | `drop_gives_lost_to_pending_and_to_everything_when_unsettled` | `Drop` の判定。待ちを確かめられなければ全部 `Lost`、そうでなければ終わっていないものが `Lost` |
+| `drop_gives_lost_to_completed_registrations_when_loss_was_observed` | `Drop` で完了した登録は、ロストを観測していれば `Lost`、していなければ `Complete` |
 | `settled_drop_passes_completed_registrations_their_value` | `Drop` で完了したものは `Complete` |
 | `the_vulkan_device_takes_a_validation_callback` | `VulkanDevice` が `ValidationIntake` を実装する |
 
