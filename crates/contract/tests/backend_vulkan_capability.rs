@@ -13,6 +13,7 @@ use fandhe_silicon_core::device::{
     Device, DeviceOwnership, DeviceProvider, DeviceRequest, Profile,
 };
 use fandhe_silicon_core::feature_key::{
+    FEATURE_ADDRESS_MODE_CLAMP_TO_BORDER, FEATURE_ADDRESS_MODE_CLAMP_TO_ZERO,
     FEATURE_EXPERIMENTAL_COOPERATIVE_MATRIX, FEATURE_EXPERIMENTAL_MESH_SHADER,
     FEATURE_MULTI_DRAW_INDIRECT_COUNT, FEATURE_QUERY_KEYS, FEATURE_SHADER_F16,
     FEATURE_SHADER_FLOAT32_ATOMIC, FEATURE_SUBGROUP, FEATURE_SUBGROUP_BARRIER,
@@ -65,6 +66,30 @@ fn every_key_passes_the_common_rules_without_s0() {
         let q = check_query_ex(device.as_ref(), key).expect("common rules");
         assert_eq!(device.query(key), q.level, "{key:?}");
         assert_ne!(q.level, CapabilityLevel::S0, "{key:?}");
+        println!(
+            "query: feature={} level={:?} reason={:?} evidence={:?}",
+            key.0, q.level, q.unsupported_reason, q.evidence
+        );
+    }
+}
+
+// COVF-94・COVF-95
+#[test]
+#[ignore = "requires a Vulkan device"]
+fn address_mode_keys_are_s2_with_runtime_api_on_a_device() {
+    let device = new_device();
+    let expected = CapabilityQuery {
+        level: CapabilityLevel::S2,
+        unsupported_reason: None,
+        evidence: Some(CapabilityEvidence::RuntimeApi),
+    };
+    for key in [
+        FEATURE_ADDRESS_MODE_CLAMP_TO_ZERO,
+        FEATURE_ADDRESS_MODE_CLAMP_TO_BORDER,
+    ] {
+        let q = device.query_ex(key);
+        assert_eq!(q, expected, "{key:?}");
+        assert_eq!(device.query(key), CapabilityLevel::S2, "{key:?}");
         println!(
             "query: feature={} level={:?} reason={:?} evidence={:?}",
             key.0, q.level, q.unsupported_reason, q.evidence

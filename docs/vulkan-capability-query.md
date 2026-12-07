@@ -142,3 +142,15 @@ make verify + build-profiles (macos-latest)	pass
 | ------ | ------ | -------- |
 | 能力の表 | 表示先の鍵は 3 行の表と別の 1 行の表にある。3 行の表の行と値は変わらない | `grep -n 'static VULKAN_SURFACE_TABLE' crates/contract/src/backend_vulkan.rs` |
 | `query_ex(FEATURE_SURFACE)` | 捕捉のある device で `Unsupported`・`NotSupported`・根拠なし。捕捉が無いときは `S0` | `cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --lib backend_vulkan::tests::surface_key` |
+
+## 今の値の補い（base 23664f95）
+
+上の節の値のうち、TASK-1196 の 1/2 で変わったもの。上の節は作成時の記録のまま書き換えず、現行の値はこの節だけに書く。所在の詳細は [vulkan-address-mode-query](vulkan-address-mode-query.md)。
+
+| 節と値 | 今の値 | 確かめ方 |
+| ------ | ------ | -------- |
+| 能力の表の行数 | 5 行。末尾の 2 行がアドレスモードの 2 つの鍵 | `grep -n 'static VULKAN_FEATURE_TABLE' crates/contract/src/backend_vulkan.rs` |
+| `S2` 以上を返す分岐 | 2 つの鍵は捕捉のあるとき `S2`・理由なし・根拠 `RuntimeApi`。ほかの鍵は変わらない | `cargo test -p fandhe-silicon-contract --features backend-vulkan --lib backend_vulkan::tests::address_mode` |
+| `keys_without_a_row_are_unlisted` | 鍵の数から差し引く行の数が 5 | `cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --lib backend_vulkan::tests::keys_without_a_row` |
+| `no_key_returns_s3_or_above` | 2 つの鍵だけ `S2` も許し、`S3` 以上はどの鍵でも許さない | 同左の `no_key_returns` |
+| `backend_vulkan_capability.rs` の `#[ignore]` | 3 本 | `grep -c '^#\[ignore' crates/contract/tests/backend_vulkan_capability.rs` |

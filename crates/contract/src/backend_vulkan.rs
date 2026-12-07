@@ -26,7 +26,7 @@
 //! バリアとコピー・塗りつぶしを記録して fence 付きで `vkQueueSubmit` し、完了を待たずに印を返す。device の破棄は queue の仕事を
 //! 待ってから投入済みの fence と command buffer を解放する（TASK-598・TASK-618 のポインタ。説明は `docs/vulkan-command-submit.md`）。
 //!
-//! 表示先の鍵 `FEATURE_SURFACE` は 3 行の表と別の 1 行の表で答え、`limits()` の 3 項目（確保の上限・dispatch の
+//! 表示先の鍵 `FEATURE_SURFACE` は 能力の表と別の 1 行の表で答え、`limits()` の 3 項目（確保の上限・dispatch の
 //! 次元の上限・テクスチャの大きさの上限）は `request` の中で読んだ物理 device の上限から組み立てる
 //! （TASK-180 のポインタ。説明は `docs/vulkan-capability-list.md`）。
 //!
@@ -91,6 +91,7 @@ use fandhe_silicon_core::execution::{
 #[cfg(feature = "fault-injection")]
 use fandhe_silicon_core::fault::FaultHooks;
 use fandhe_silicon_core::feature_key::{
+    FEATURE_ADDRESS_MODE_CLAMP_TO_BORDER, FEATURE_ADDRESS_MODE_CLAMP_TO_ZERO,
     FEATURE_MAPPABLE_PRIMARY_BUFFERS, FEATURE_SUBGROUP, FEATURE_SUBGROUP_BARRIER, FEATURE_SURFACE,
 };
 use fandhe_silicon_core::memory::{
@@ -651,11 +652,13 @@ enum VulkanRule {
     NotSupported {
         evidence: Option<CapabilityEvidence>,
     },
+    /// 版と subgroup の性質によらず、常に `S2`（理由なし・根拠 `RuntimeApi`）。
+    CoreEnumerant,
 }
 
 /// Vulkan の能力の表。この表と `VULKAN_SURFACE_TABLE` のどちらにも行の無い鍵は、`vulkan_capability_of` が
 /// `UNLISTED_FEATURE_QUERY` を返す。
-static VULKAN_FEATURE_TABLE: [FeatureRow<VulkanRule>; 3] = [
+static VULKAN_FEATURE_TABLE: [FeatureRow<VulkanRule>; 5] = [
     FeatureRow {
         feature: FEATURE_SUBGROUP,
         rule: VulkanRule::Subgroup,
@@ -671,9 +674,19 @@ static VULKAN_FEATURE_TABLE: [FeatureRow<VulkanRule>; 3] = [
         rule: VulkanRule::NotYetUsable,
         source: "Vulkan: vkMapMemory (HOST_VISIBLE | HOST_COHERENT memory type)",
     },
+    FeatureRow {
+        feature: FEATURE_ADDRESS_MODE_CLAMP_TO_ZERO,
+        rule: VulkanRule::CoreEnumerant,
+        source: "Vulkan: VkSamplerAddressMode CLAMP_TO_BORDER (core)",
+    },
+    FeatureRow {
+        feature: FEATURE_ADDRESS_MODE_CLAMP_TO_BORDER,
+        rule: VulkanRule::CoreEnumerant,
+        source: "Vulkan: VkSamplerAddressMode CLAMP_TO_BORDER (core)",
+    },
 ];
 
-/// 表示先の鍵だけの表。`vulkan_capability_of` が、3 行の表に行の無い鍵のときに引く。
+/// 表示先の鍵だけの表。`vulkan_capability_of` が、能力の表に行の無い鍵のときに引く。
 static VULKAN_SURFACE_TABLE: [FeatureRow<VulkanRule>; 1] = [FeatureRow {
     feature: FEATURE_SURFACE,
     rule: VulkanRule::NotSupported { evidence: None },
@@ -724,6 +737,11 @@ fn evaluate(rule: &VulkanRule, snapshot: Option<&CapabilitySnapshot>) -> Capabil
             level: CapabilityLevel::Unsupported,
             unsupported_reason: Some(UnsupportedReason::NotSupported),
             evidence,
+        },
+        VulkanRule::CoreEnumerant => CapabilityQuery {
+            level: CapabilityLevel::S2,
+            unsupported_reason: None,
+            evidence: Some(CapabilityEvidence::RuntimeApi),
         },
     }
 }
@@ -2617,7 +2635,7 @@ struct VulkanDevice {
     adapter_name: String,
     limits: LimitsTable,
     /// 能力の判定の材料。`open_device` が返す device は、版が 1.1 未満でも常に `Some`（版の問合せの失敗は
-    /// `request` が失敗を返す）。`None` は表の関数へ直に渡したときだけ現れ、表の 3 行と表示先の鍵が `S0` になる。
+    /// `request` が失敗を返す）。`None` は表の関数へ直に渡したときだけ現れ、表の行と表示先の鍵が `S0` になる。
     capabilities: Option<CapabilitySnapshot>,
     /// instance の作成で `ApplicationInfo::api_version` に渡した値。試験が、渡した版を独立の期待値と照らすために持つ。
     #[cfg(test)]
@@ -4599,10 +4617,12 @@ mod tests {
         }
     }
 
-    const ROWS: [FeatureId; 3] = [
+    const ROWS: [FeatureId; 5] = [
         FEATURE_SUBGROUP,
         FEATURE_SUBGROUP_BARRIER,
         FEATURE_MAPPABLE_PRIMARY_BUFFERS,
+        FEATURE_ADDRESS_MODE_CLAMP_TO_ZERO,
+        FEATURE_ADDRESS_MODE_CLAMP_TO_BORDER,
     ];
 
     /// device が保持する物理 device から独立に取得した subgroup の性質で、`open_device` が保持した捕捉値と、device の
@@ -4972,7 +4992,7 @@ mod tests {
         }
     }
 
-    /// 捕捉が無い（`None`）とき表の 3 行が `S0`（理由・根拠なし）になり、行の無い鍵は `UNLISTED_FEATURE_QUERY` のまま（DEV-84）。公開 API からは届かず、表の関数に `None` を渡したときの値。
+    /// 捕捉が無い（`None`）とき表の行が `S0`（理由・根拠なし）になり、行の無い鍵は `UNLISTED_FEATURE_QUERY` のまま（DEV-84）。公開 API からは届かず、表の関数に `None` を渡したときの値。
     #[test]
     fn missing_capture_gives_s0_on_the_rows() {
         let failed: Option<CapabilitySnapshot> = None;
@@ -5014,17 +5034,19 @@ mod tests {
         all
     }
 
-    /// どの鍵・捕捉の値の組でも、`S0`・`S1`・`Unsupported` だけが返り、`S3` 以上は返らない（DEV-89）。
+    /// どの鍵・捕捉の値の組でも、`S0`・`S1`・`Unsupported` だけが返る。アドレスモードの 2 つの鍵に限り `S2` も返る。`S3` 以上は返らない（DEV-89）。
     #[test]
     fn no_key_returns_s3_or_above() {
         for &key in fandhe_silicon_core::feature_key::FEATURE_QUERY_KEYS {
+            let allows_s2 = key == FEATURE_ADDRESS_MODE_CLAMP_TO_ZERO
+                || key == FEATURE_ADDRESS_MODE_CLAMP_TO_BORDER;
             for s in snapshots() {
                 let q = vulkan_capability_of(s.as_ref(), key);
                 assert!(
                     matches!(
                         q.level,
                         CapabilityLevel::S0 | CapabilityLevel::S1 | CapabilityLevel::Unsupported
-                    ),
+                    ) || (allows_s2 && q.level == CapabilityLevel::S2),
                     "{key:?} {q:?}"
                 );
             }
@@ -5078,6 +5100,59 @@ mod tests {
         }
     }
 
+    const ADDRESS_MODE_KEYS: [FeatureId; 2] = [
+        FEATURE_ADDRESS_MODE_CLAMP_TO_ZERO,
+        FEATURE_ADDRESS_MODE_CLAMP_TO_BORDER,
+    ];
+
+    // COVF-94・COVF-95
+    /// 捕捉のあるどの値でも、アドレスモードの 2 つの鍵は `S2`・理由なし・根拠 `RuntimeApi`。
+    #[test]
+    fn address_mode_keys_are_s2_with_runtime_api_for_every_capture() {
+        let expected = CapabilityQuery {
+            level: CapabilityLevel::S2,
+            unsupported_reason: None,
+            evidence: Some(CapabilityEvidence::RuntimeApi),
+        };
+        for s in snapshots().into_iter().flatten() {
+            for key in ADDRESS_MODE_KEYS {
+                assert_eq!(vulkan_capability_of(Some(&s), key), expected, "{key:?}");
+            }
+        }
+    }
+
+    // COVF-94・COVF-95
+    /// 捕捉が無いとき、アドレスモードの 2 つの鍵は `S0`・理由なし・根拠なし。
+    #[test]
+    fn address_mode_keys_are_s0_without_a_capture() {
+        for key in ADDRESS_MODE_KEYS {
+            let q = vulkan_capability_of(None, key);
+            assert_eq!(q.level, CapabilityLevel::S0, "{key:?}");
+            assert_eq!(q.unsupported_reason, None, "{key:?}");
+            assert_eq!(q.evidence, None, "{key:?}");
+        }
+    }
+
+    // COVF-94・COVF-95
+    /// アドレスモードの 2 つの鍵の行は `VULKAN_FEATURE_TABLE` の末尾にあり、`VULKAN_SURFACE_TABLE` には無い。
+    #[test]
+    fn address_mode_keys_have_rows_only_in_the_feature_table() {
+        assert_eq!(VULKAN_FEATURE_TABLE.len(), 5);
+        assert_eq!(
+            VULKAN_FEATURE_TABLE[3].feature,
+            FEATURE_ADDRESS_MODE_CLAMP_TO_ZERO
+        );
+        assert_eq!(
+            VULKAN_FEATURE_TABLE[4].feature,
+            FEATURE_ADDRESS_MODE_CLAMP_TO_BORDER
+        );
+        for key in ADDRESS_MODE_KEYS {
+            let row = find_row(&VULKAN_FEATURE_TABLE, key).expect("row");
+            assert_eq!(row.rule, VulkanRule::CoreEnumerant, "{key:?}");
+            assert!(find_row(&VULKAN_SURFACE_TABLE, key).is_none(), "{key:?}");
+        }
+    }
+
     /// 表は core の共通の規則の検査（鍵の一覧との突き合わせと、問合せの値）を通る（DEV-87）。
     #[cfg(feature = "test-support")]
     #[test]
@@ -5101,7 +5176,7 @@ mod tests {
 
     // --- TASK-180: 表示先の鍵と `limits()` の 3 項目（device の要らない試験） ---
 
-    /// 表示先の鍵は 3 行の表に行が無い。
+    /// 表示先の鍵は能力の表（`VULKAN_FEATURE_TABLE`）に行が無い。
     #[test]
     fn surface_key_has_no_row_in_the_feature_table() {
         assert!(find_row(&VULKAN_FEATURE_TABLE, FEATURE_SURFACE).is_none());
