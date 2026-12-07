@@ -5,6 +5,8 @@
 
 #![forbid(unsafe_code)]
 
+pub mod cuda;
+
 use fandhe_silicon_core::device::Device;
 use fandhe_silicon_core::dispatch_inputs::DispatchInput;
 use fandhe_silicon_core::error::ContractError;

@@ -123,3 +123,52 @@ CI の観測は `--ignored` を付けない実行で、device の要る 3 本は
 ```
 
 完了の条件の正は private spec 側の記録に従う（ポインタのみ。`docs/spec/05-tasks.md` の TASK-2403）。
+
+## CUDA の CudaC のカーネルの組み立て（TASK-2425 の 1/5）
+
+private spec 側の記録に従う（ポインタのみ。`docs/spec/05-tasks.md` の TASK-2425）。
+
+### 所在
+
+- `measure/crates/upper-dispatch/src/cuda.rs`（`pub mod cuda`）。公開する名前は `CUDA_ENTRY_POINT`・`BUFFER_PARAM_BYTES`・`CudaParam`・`CudaKernelError`・`CudaKernel`。
+- feature `cuda` は契約の crate の `backend-cuda` を有効にする。この module は feature に依らず、core の型だけを使う純粋な部分で、device に触らない。
+
+### 組み立ての規則
+
+1. `layout_slots` を安定に昇順に並べ、1 slot につき仮引数 1 つ（重複した slot もその数だけ）。名前は位置 `p<i>`。
+2. slot が `constants` にあれば `Constant`（大きさは先頭の定数のバイト長）。それ以外は `Buffer`（8 バイトのポインタ。`buffers` に無い slot も含む）。
+3. 長さ 0 の定数は `Err(CudaKernelError::EmptyConstant { slot })`。
+4. ソースは、`Constant` ごとに `struct upper_dispatch_arg<i> { unsigned char bytes[<n>]; };` の行、続いて `extern "C" __global__ void upper_dispatch(...) {}` の行（本体は空）。`pipeline_input()` は `PipelineInput::CudaC`。
+
+### 入力ごとの仮引数
+
+| 入力 | 仮引数 |
+| ---- | ------ |
+| `pass_base`・`pass_aligned_offset`・`c3_stride_dims`・`c4_capacity`・`c4_offset_past_end`・`c5_alignment`・`c7_undeclared_slot`・`c8_zero_length`・`dispatch_dims_over_limit`（9 件） | `Buffer{0}` |
+| `pass_constant_len` | `Constant{3, 12}` |
+| `c6_constant_len` | `Constant{3, 8}` |
+| `c1_layout_count` | `Buffer{0}`・`Buffer{1}` |
+| `zero_dispatch_dims` | `Buffer{0}`・`Buffer{1}`・`Buffer{2}`・`Constant{3, 4}` |
+
+### device に触らない試験
+
+`tests/cuda_kernel.rs`（`#[test]` 6 本・`#[ignore` 0）。
+
+| 試験 | 内容 |
+| ---- | ---- |
+| `params_follow_the_layout_slots_for_every_input` | 13 件の仮引数が上の表のとおり |
+| `params_fit_the_declaration_on_inputs_that_pass_c1_and_c3` | C1・C3 を通る 11 件で、仮引数の数・slot の並び・大きさが宣言に合う |
+| `constant_params_take_the_constant_bytes` | 定数の仮引数の大きさが定数のバイト長、バッファは 8 |
+| `sources_match_the_fixed_text` | 3 入力のソースが決まった字句に一致 |
+| `pipeline_input_is_cuda_c_with_the_source_and_entry` | `CudaC` の source と入口名 |
+| `unsorted_layout_and_empty_constant` | 並びが逆の配置の整列と、長さ 0 の定数の拒否 |
+
+### 確かめ方
+
+```sh
+cargo test --manifest-path measure/Cargo.toml -p measure-upper-dispatch --test cuda_kernel
+make measure-verify
+make upper-layer-check
+```
+
+`make upper-layer-check` の `record:` の行の今の値（base 442e8b9a）: `measure_pkgs=7`・`measure_contract_pkgs=3`・`measure_forbidden=0`。
