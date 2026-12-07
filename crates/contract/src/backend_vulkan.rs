@@ -2645,7 +2645,7 @@ struct VulkanDevice {
     /// `open_device` が選んだ物理 device。device の要る試験が、再列挙せずに同じ物理 device から性質を取り直すために持つ。
     #[cfg(test)]
     physical: vk::PhysicalDevice,
-    /// 作成で有効にした組と拡張の一覧の失敗。device の要る試験が読む。
+    /// 作成で有効にした組。device の要る試験が読む。
     #[cfg(all(test, feature = "vulkan-shader-arith"))]
     shader_arith: shader_arith::ShaderArithSelection,
     /// 試験のビルドだけにある確保の回数の計数（`test_native_allocation_calls` が読む）。製品のビルドには存在しない。
@@ -4645,7 +4645,7 @@ mod tests {
         FEATURE_ADDRESS_MODE_CLAMP_TO_BORDER,
     ];
 
-    /// feature `vulkan-shader-arith` で開いた device が、有効にした組と拡張の一覧の失敗の有無を試験用の欄に残す。
+    /// feature `vulkan-shader-arith` で開いた device が、有効にした組を試験用の欄に残す。
     #[cfg(feature = "vulkan-shader-arith")]
     #[test]
     #[ignore = "requires a Vulkan device"]

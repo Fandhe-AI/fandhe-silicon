@@ -32,7 +32,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 - 物理 device の対応は request ごとに 1 回だけ読む。3 つは互いに独立に決まり、対応しないものがあっても残りは有効にする。作成は失敗させない。
 - 拡張の構造体は、一覧で拡張を確かめた後にだけ読む。
-- 拡張の一覧の取得が失敗したときは、atomic の加算だけを有効にせず、作成は続ける。失敗は `vk_failure` で写した値として試験用の欄に残る（試験 `extension_list_failure_disables_only_atomic`）。
+- 拡張の一覧の取得が失敗したときは、失敗を `vk_failure` で写した `Err` として `select_for` から `open_device` へ伝え、request が失敗する（試験 `extension_list_failure_is_propagated`）。拡張が無いだけなら atomic の加算だけを有効にしない。
 - 有効にしない項目: `shaderBufferFloat32Atomics`、`uniformAndStorageBuffer16BitAccess`、`shaderInt8`、64 ビットの atomic、shared・image の atomic など（試験 `only_listed_fields_are_enabled`）。
 
 ## `pNext` の鎖の組み方
