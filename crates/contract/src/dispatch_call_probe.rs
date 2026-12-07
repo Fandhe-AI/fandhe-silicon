@@ -358,6 +358,11 @@ impl Device for CallProbe {
         self.inner.query_sets()
     }
 
+    #[cfg(feature = "native-blocking-wait")]
+    fn native_kernels(&self) -> Option<&dyn fandhe_silicon_core::native_kernel::NativeKernelOps> {
+        self.inner.native_kernels()
+    }
+
     #[cfg(feature = "artifact-inspection")]
     fn artifact_hooks(&self) -> Option<&dyn fandhe_silicon_core::artifact::ArtifactHooks> {
         self.inner.artifact_hooks()

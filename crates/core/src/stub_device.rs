@@ -23,6 +23,8 @@
 //! 描画パスの状態を設定する操作（`set_pipeline` ほか）は当て直さない。
 
 use std::collections::{HashMap, HashSet};
+#[cfg(feature = "native-blocking-wait")]
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -51,6 +53,8 @@ use crate::memory::{
     BufferHandle, BufferUsage, MemoryOps, UsageRole, validate_allocation_size,
     validate_buffer_range, validate_usage_for_role,
 };
+#[cfg(feature = "native-blocking-wait")]
+use crate::native_kernel::{NativeKernelOps, NativeKernelRequest, NativeKernelRoute};
 use crate::query_set::{
     QuerySetDescriptor, QuerySetHandle, QuerySetOps, QueryType, RecordedUse, ResolveLedger,
 };
@@ -1478,6 +1482,61 @@ impl GraphicsOps for StubGraphics {
     }
 }
 
+/// N・G のカーネルを走らせる口の `NativeKernelOps`。`StubDevice` が持つ。
+///
+/// 投入の代わりに要求の値を記録し、バッファの中身には触れない。
+#[cfg(feature = "native-blocking-wait")]
+struct StubNativeKernels {
+    backend: BackendKind,
+    id: u64,
+    lost: AtomicBool,
+    records: Mutex<Vec<NativeKernelRequest>>,
+}
+
+#[cfg(feature = "native-blocking-wait")]
+impl NativeKernelOps for StubNativeKernels {
+    fn run(
+        &self,
+        request: &NativeKernelRequest,
+        inputs: &[&BufferHandle],
+        output: &BufferHandle,
+        marker: &BufferHandle,
+    ) -> Result<(), ContractError> {
+        if self.lost.load(Ordering::SeqCst) {
+            return Err(ContractError::DeviceLost {
+                generation: self.id,
+            });
+        }
+        request.check_operands(inputs, output, marker, LIMITS.max_buffer_bytes)?;
+        let foreign = inputs
+            .iter()
+            .copied()
+            .chain([output, marker])
+            .any(|b| b.__backend_device_id() != self.id);
+        if foreign {
+            return Err(ContractError::DeviceMismatch);
+        }
+        if request.route == NativeKernelRoute::Native {
+            let level = StubCaps.query_ex(request.op.feature()).level;
+            if !matches!(
+                level,
+                CapabilityLevel::S2
+                    | CapabilityLevel::S3
+                    | CapabilityLevel::S4
+                    | CapabilityLevel::S5
+                    | CapabilityLevel::S6
+            ) {
+                return Err(ContractError::Unsupported {
+                    op: request.op.name(),
+                    backend: self.backend,
+                });
+            }
+        }
+        lock(&self.records).push(*request);
+        Ok(())
+    }
+}
+
 /// GPU も背後実装も使わない試験用の device。
 ///
 /// 要求の `backend` と所有形態をそのまま持つ。
@@ -1500,6 +1559,10 @@ impl GraphicsOps for StubGraphics {
 /// 作っていない描画先・破棄した描画先を渡すと `InvalidArgument` を返す。破棄した描画先を使う記録先を `draw`・`draw_ex`・`submit_render` に渡しても同じ。別 device で作った記録先を `draw`・`draw_ex`・`submit_render` に渡すと `DeviceMismatch` を返す。
 /// 描画パスの状態を設定する 8 操作（`set_pipeline` ほか）は、記録先の照合を通ると何もせず `Unsupported` を返し、引数の値は照らさない。
 /// mesh shader の描画の 4 操作（`draw_mesh_tasks` ほか）は、引数を照らさず何もせず `Unsupported` を返す。
+///
+/// feature `native-blocking-wait` のビルドでは `native_kernels()` も `profile` で変わり、`CpuOnly` は `None`、`ComputeOnly`・`Graphics` は `Some` を返す。
+/// `Some` の `run` はロスト、値、別 device のバッファ、経路 `Native` の非対応の順に照らす。
+/// 試験用の device の `Native` は能力の問合せが非対応を返すので常に `Unsupported`。通った要求は投入せず記録に積む。
 pub struct StubDevice {
     backend: BackendKind,
     ownership: DeviceOwnership,
@@ -1510,6 +1573,8 @@ pub struct StubDevice {
     compute: StubCompute,
     textures: StubTextures,
     query_sets: StubQuerySets,
+    #[cfg(feature = "native-blocking-wait")]
+    native_kernels: StubNativeKernels,
     #[cfg(feature = "graphics")]
     graphics: StubGraphics,
 }
@@ -1540,9 +1605,28 @@ impl StubDevice {
             compute: StubCompute::new(req.backend, id),
             textures: StubTextures::new(req.backend, id),
             query_sets,
+            #[cfg(feature = "native-blocking-wait")]
+            native_kernels: StubNativeKernels {
+                backend: req.backend,
+                id,
+                lost: AtomicBool::new(false),
+                records: Mutex::new(Vec::new()),
+            },
             #[cfg(feature = "graphics")]
             graphics,
         }
+    }
+
+    /// N・G のカーネルを走らせる口の答えだけをロストにする。ほかの口は変えない。
+    #[cfg(feature = "native-blocking-wait")]
+    pub fn simulate_native_kernels_lost(&self) {
+        self.native_kernels.lost.store(true, Ordering::SeqCst);
+    }
+
+    /// N・G のカーネルを走らせる口が投入の代わりに積んだ要求の写し。
+    #[cfg(feature = "native-blocking-wait")]
+    pub fn native_kernel_requests(&self) -> Vec<NativeKernelRequest> {
+        lock(&self.native_kernels.records).clone()
     }
 }
 
@@ -1634,6 +1718,14 @@ impl Device for StubDevice {
 
     fn query_sets(&self) -> Option<&dyn QuerySetOps> {
         Some(&self.query_sets)
+    }
+
+    #[cfg(feature = "native-blocking-wait")]
+    fn native_kernels(&self) -> Option<&dyn NativeKernelOps> {
+        match self.profile {
+            Profile::CpuOnly => None,
+            Profile::ComputeOnly | Profile::Graphics => Some(&self.native_kernels),
+        }
     }
 
     #[cfg(feature = "graphics")]
