@@ -26,7 +26,7 @@
 //! バリアとコピー・塗りつぶしを記録して fence 付きで `vkQueueSubmit` し、完了を待たずに印を返す。device の破棄は queue の仕事を
 //! 待ってから投入済みの fence と command buffer を解放する（TASK-598・TASK-618 のポインタ。説明は `docs/vulkan-command-submit.md`）。
 //!
-//! 表示先の鍵 `FEATURE_SURFACE` は 3 行の表と別の 1 行の表で答え、`limits()` の 3 項目（確保の上限・dispatch の
+//! 表示先の鍵 `FEATURE_SURFACE` は 能力の表と別の 1 行の表で答え、`limits()` の 3 項目（確保の上限・dispatch の
 //! 次元の上限・テクスチャの大きさの上限）は `request` の中で読んだ物理 device の上限から組み立てる
 //! （TASK-180 のポインタ。説明は `docs/vulkan-capability-list.md`）。
 //!
@@ -686,7 +686,7 @@ static VULKAN_FEATURE_TABLE: [FeatureRow<VulkanRule>; 5] = [
     },
 ];
 
-/// 表示先の鍵だけの表。`vulkan_capability_of` が、3 行の表に行の無い鍵のときに引く。
+/// 表示先の鍵だけの表。`vulkan_capability_of` が、能力の表に行の無い鍵のときに引く。
 static VULKAN_SURFACE_TABLE: [FeatureRow<VulkanRule>; 1] = [FeatureRow {
     feature: FEATURE_SURFACE,
     rule: VulkanRule::NotSupported { evidence: None },
@@ -2635,7 +2635,7 @@ struct VulkanDevice {
     adapter_name: String,
     limits: LimitsTable,
     /// 能力の判定の材料。`open_device` が返す device は、版が 1.1 未満でも常に `Some`（版の問合せの失敗は
-    /// `request` が失敗を返す）。`None` は表の関数へ直に渡したときだけ現れ、表の 3 行と表示先の鍵が `S0` になる。
+    /// `request` が失敗を返す）。`None` は表の関数へ直に渡したときだけ現れ、表の行と表示先の鍵が `S0` になる。
     capabilities: Option<CapabilitySnapshot>,
     /// instance の作成で `ApplicationInfo::api_version` に渡した値。試験が、渡した版を独立の期待値と照らすために持つ。
     #[cfg(test)]
