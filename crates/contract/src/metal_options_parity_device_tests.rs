@@ -1583,4 +1583,140 @@ mod device {
             );
         }
     }
+    /// `create_pipeline_checked` の経路の試験。
+    #[cfg(feature = "artifact-inspection")]
+    mod checked {
+        use fandhe_silicon_core::parity::case_inputs::additional_topk_inputs;
+
+        use super::super::{
+            additional_case_input, alloc_line, declared_buffer_bytes, error_stats, errors_line,
+            matched_line, max_alloc_line, output_bytes, output_line, plan,
+        };
+        use super::{
+            CaseId, CaseOutput, Device, Route, Verdict, compare, judge, open_device, run_case,
+            subject, within,
+        };
+
+        /// 17 ケースを流し、ケースごとに出力・誤差・確保の行を出す。
+        /// 全ケースで `compare` が一致し、誤差の 3 つの値がすべて 0 のときだけ `Match` を返す。
+        /// 流せなかったケースと参照が作れなかったケースは、エラーの行を出して数えない。
+        pub(super) fn run_17_strict(device: &dyn Device, route: &Route) -> Verdict {
+            let mut matched = 0usize;
+            let mut max_bytes = 0u64;
+            for id in CaseId::ALL {
+                let name = id.name();
+                let (Ok(input), Ok(reference)) = (id.input(), id.reference()) else {
+                    println!("case={name} reference failed");
+                    continue;
+                };
+                let bytes = match plan(&input).and_then(|p| declared_buffer_bytes(&p)) {
+                    Ok(b) => b,
+                    Err(e) => {
+                        println!("case={name} {e}");
+                        continue;
+                    }
+                };
+                max_bytes = max_bytes.max(bytes);
+                let actual = match run_case(device, route, &input) {
+                    Ok(a) => a,
+                    Err(e) => {
+                        println!("case={name} {e}");
+                        continue;
+                    }
+                };
+                let verdict = compare(&reference, &actual);
+                println!("{}", output_line(name, &actual));
+                let stats = match error_stats(&reference, &actual) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        println!("case={name} {e}");
+                        continue;
+                    }
+                };
+                println!("{}", errors_line(name, &stats));
+                println!("{}", alloc_line(name, bytes));
+                if verdict == Verdict::Match
+                    && stats.bit_mismatch == 0
+                    && stats.max_abs == 0.0
+                    && stats.max_rel == 0.0
+                {
+                    matched += 1;
+                }
+            }
+            println!("{}", max_alloc_line(max_bytes));
+            println!("{}", matched_line(matched, CaseId::ALL.len()));
+            if matched == CaseId::ALL.len() {
+                Verdict::Match
+            } else {
+                Verdict::Mismatch
+            }
+        }
+
+        /// `create_pipeline_checked` の経路で 17 ケースを流し、全ケースで CPU の参照と一致して誤差が 0 になる。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn safe_msl_checked_runs_the_17_cases_with_zero_error() {
+            // 項目 ID のポインタ: PARITY-7
+            within(|| {
+                judge(
+                    &subject("options_safe_msl_checked_17_cases", "PARITY-7"),
+                    || {
+                        let device = match open_device() {
+                            Ok(d) => d,
+                            Err(e) => {
+                                println!("{e}");
+                                return Verdict::Mismatch;
+                            }
+                        };
+                        run_17_strict(&*device, &Route::Checked)
+                    },
+                );
+            });
+        }
+
+        /// `create_pipeline_checked` の経路で -0.0 を含む追加の Top-k の入力 4 件を流し、
+        /// 期待の並びと出力のバイト列が全件で同じになる。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn safe_msl_checked_orders_signed_zero_topk_inputs() {
+            // 項目 ID のポインタ: PARITY-4
+            within(|| {
+                judge(
+                    &subject("options_safe_msl_checked_signed_zero_topk", "PARITY-4"),
+                    || {
+                        let device = match open_device() {
+                            Ok(d) => d,
+                            Err(e) => {
+                                println!("{e}");
+                                return Verdict::Mismatch;
+                            }
+                        };
+                        let inputs = additional_topk_inputs();
+                        let mut matched = 0usize;
+                        for i in inputs {
+                            let input = additional_case_input(i);
+                            let expected = CaseOutput::TopK(i.expected());
+                            match run_case(&*device, &Route::Checked, &input) {
+                                Ok(actual) => {
+                                    println!("{}", output_line(i.name(), &actual));
+                                    if compare(&expected, &actual) == Verdict::Match
+                                        && output_bytes(&actual) == output_bytes(&expected)
+                                    {
+                                        matched += 1;
+                                    }
+                                }
+                                Err(e) => println!("case={} {e}", i.name()),
+                            }
+                        }
+                        println!("{}", matched_line(matched, inputs.len()));
+                        if inputs.len() == 4 && matched == inputs.len() {
+                            Verdict::Match
+                        } else {
+                            Verdict::Mismatch
+                        }
+                    },
+                );
+            });
+        }
+    }
 }
