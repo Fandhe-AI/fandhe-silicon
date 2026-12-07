@@ -15,22 +15,37 @@ description: >
 - 例外: `ci.yml` の `test-hooks-macos`（check 名 `hook script tests (macos-latest)`）は macOS の BSD 系挙動と標準 bash 3.2 を検証するため `macos-latest` の単独ジョブにする。ubuntu 側の `test-hooks` も matrix から外し、`runs-on: ubuntu-latest` と `name: "hook script tests (ubuntu-latest)"` のリテラルの単独ジョブにする（check 名は 2 件とも不変。job 単位の `if` で skip するジョブは matrix にしない。「発火条件」）
 - 例外: `ci.yml` の `wasm-arm64`（check 名 `wasm32 build + size + node (ubuntu-24.04-arm)`）は、wasm32 のビルド・glue 込みの量・Node での照合を、版固定の Node と wasm-bindgen の CLI を入れた arm64 の `ubuntu-24.04-arm`（public リポの標準の GitHub ホステッド runner）で流す。`wasm/node/cases.json` に wasm の出力をネイティブの NEON の参照と比べる行があり、その参照は aarch64 のビルドでだけ作られるため（Apple 固有の検証ではない）。キャッシュは使わない。macOS の runner の待ちを減らすため macOS から移した（2026-11-30。旧ジョブ `wasm-macos`・check 名 `wasm32 build + size + node (macos-latest)`）。`ubuntu-24.04-arm` は `scripts/ci-frame-check.sh` の `ALLOWED_LABELS`（runner のラベルの単一宣言点）と `scripts/test-ci-frame-check.sh` の fixture に足す（足すのはこの 1 件だけで、このジョブのため）。版固定の Node と wasm-bindgen の CLI の SHA256 は linux-arm64（`aarch64-unknown-linux-gnu`）の資産で取り直す（版と SHA256 の検証は省かない）
 - 例外: `ci.yml` の `verify-macos`（check 名 `make verify + build-profiles (macos-latest)`）は、macOS でだけ有効になる Metal の背後実装をビルド・lint・device の要らない試験で確かめる。main 向けの PR の変更が検査の読まないパスだけのときは job 単位の `if` で起動しない（「発火条件」）。device の要る試験は流さない。`make profile-test-count-check`・`make measure-verify` も流す。標準の `macos-latest` だけを使い（larger runner のラベルは書かない）、キャッシュは使わない。`ci-complete` の `needs` に入れており、ruleset の必須チェックにも登録している
-- 例外: `ai-review.yml` の `codex / review` は組織の reusable workflow（`Fandhe-AI/actions`）が codex 専用 self-hosted runner で動かす。
-  fork PR では reusable workflow 側が fail-closed で実行を拒否する。public で self-hosted を使うと fork PR 経由で任意コードが実行されるため、
-  新たに self-hosted を追加しない（`preflight` / `post_feedback` は ubuntu-latest）
+- 例外（組織承認済み。codex は 2026-08-07、antigravity は 2026-12-05、local LLM は 2026-12-06）: `ai-review.yml` が呼ぶ組織の reusable workflow（`Fandhe-AI/actions` の `ai-review-multi.yml`）の review ジョブ
+  （provider: codex・antigravity と、gate の外の local LLM）は、provider ごとの self-hosted の専用 runner
+  （非 root・sudo なし・docker.sock なし・PAT なし・1 ランナー 1 provider。ラベルは provider 名、local LLM は `llm`）で動く。
+  fork PR では reusable workflow 側が fail-closed で実行を拒否する。適用条件・例外が及ばない範囲は
+  Fandhe-AI/actions の `ai-review/docs/runner-exception.md` に従い、ここへ書き写さない。
+  例外は review ジョブに閉じる（`preflight`・`post_feedback`・集約の `ai-review-gate` は wrapper の `post-feedback-runner: ubuntu-latest`）。
+  public で self-hosted を使うと fork PR 経由で任意コードが実行されるため、これ以外に self-hosted を追加しない
 
 ## 必須チェックと集約ジョブ
 
-- ruleset `main-protection` の required status checks（13 件）:
+- ruleset `main-protection` の required status checks（11 件）:
   - `ci.yml`: `ci-complete`・`make check (editorconfig-checker + shellcheck)`・`make verify (fmt + clippy + test)`〔`make verify` は試験の枠の記録から集計の表をジョブのログに出す。artifact・PR の Summary には出さない〕・
     `make deny (cargo-deny)`（`make deps-check` / `make test-deps-check` / `make test-perf-record-check` / `make ci-frame-check` / `make test-ci-frame-check` / `make public-api-check` / `make test-public-api-check` / `make public-name-check` / `make test-public-name-check` / `make public-api-sdk-check` / `make test-public-api-sdk-check` / `make core-deps-check` / `make test-core-deps-check` / `make exec-deps-check` / `make test-exec-deps-check` / `make exec-surface-check` / `make test-exec-surface-check` / `make doctest-error-code-check` / `make test-doctest-error-code-check` / `make public-api-webgpu-check` / `make test-public-api-webgpu-check` / `make test-dep-graph-wgpu-check` / `make baseline-positive-control` / `make test-baseline-positive-control` / `make baseline-verify` / `make upper-layer-check` / `make test-upper-layer-check` / `make upper-source-check` / `make test-upper-source-check` / `make measure-verify` / `make wasm-verify` / `make wasm-build-check` / `make test-wasm-size` / `make test-wasm-build-check` / `make wasm-backend-check` / `make test-wasm-backend-check` / `make test-wasm-compile-probe-check` / `make test-wasm-web-load-check` も含む。check 名は不変）・`PR title (Conventional Commits)`・`wasm32 build + size + node (ubuntu-24.04-arm)`〔ジョブ `wasm-arm64`〕・`make verify + build-profiles (macos-latest)`〔ジョブ `verify-macos`〕・`hook script tests (ubuntu-latest)`〔ジョブ `test-hooks`〕・`hook script tests (macos-latest)`〔ジョブ `test-hooks-macos`〕（`make test-hooks` に加えて `make test-session-record-check` / `make test-metal-session` も流し、ubuntu の `test-hooks` は `deny` から移した依存の取得に頼らない回帰テスト `make test-inventory-trace-check` / `make test-texture-format-key-check` / `make test-feature-key-check` / `make test-record-summary` / `make test-wasm-node-check` / `make test-public-api-diff` / `make test-rerun-compare` / `make test-spirv-repro-check` も流す〔2026-12-05。toolchain は `rust-toolchain.toml`〕。macOS では `/bin/bash`〔標準の 3.2〕で直接実行する step もある。macOS では `scripts/test-record-summary.sh` も `/bin/bash` で直接実行する。check 名は不変）
-  - `ai-review.yml`: `codex / preflight`・`codex / review`・`codex / post_feedback`
+  - `ai-review.yml`: `ai-review / ai-review-gate`（集約。ai-review の必須はこの 1 本だけ。下の「ai-review の必須は集約ジョブ 1 本」）
   - 外部 App: `Cursor Bugbot`（cursor App に束縛。それ以外は GitHub Actions の integration に束縛）
 - `wasm-arm64`（check 名 `wasm32 build + size + node (ubuntu-24.04-arm)`）は `ci-complete` の `needs` に入っており、ruleset にも登録している。旧名 `wasm32 build + size + node (macos-latest)` は、旧ジョブを消す PR のマージの前に ruleset から外し、新しい名前はその PR のマージの直後に足す（2026-11-30 ユーザー承認）
 - `verify-macos`（check 名 `make verify + build-profiles (macos-latest)`）と `test-hooks-macos`（check 名 `hook script tests (macos-latest)`）は `ci-complete` の `needs` に入っており、ruleset にも登録している。PR で job 単位の `if` により skipped になることがある（skipped の check-run は必須チェックを満たす。`ci-complete` が許容する条件は「発火条件」）
-- 個別ジョブまで登録するのは、implement-issue-tree の自動マージ前ゲート（G0）が PR 上の全 check を必須チェックに含めることを要求するため。
+- 個別ジョブまで登録するのは、implement-issue-tree の自動マージ前ゲート（G0）が PR 上の全 check を必須チェックに含めることを要求するため（例外は下の ai-review の provider 別チェックだけ）。
   PR で生成される check を増やす・減らす・改名するときは、ruleset 側も同時に更新する（ユーザー判断事項。
   登録漏れは自動マージの停止、登録した check が生成されないと pending のままマージ不能になる）
+- **ai-review の必須は集約ジョブ `ai-review / ai-review-gate`（integration_id 15368）1 本だけ**（オーナー決定 2026-12-06・12-07）。
+  provider ごとの `ai-review / codex / *`・`ai-review / antigravity / *` と gate の外の `ai-review / local-llm / *` は必須に入れない
+  （provider の追加・削除は `Fandhe-AI/actions` 側の変更だけで起き、列挙すると追随のたびに ruleset の PUT が要るため。gate は needs の全 provider（codex・antigravity）が通ったときだけ成功する）。
+  G0 は PR HEAD の全 check-run が必須であることを要求し、`ci.yml` の個別ジョブはそれを満たすが、例外はこの provider 別だけで、
+  implement-issue-tree の args `coveredChecks` で「gate が代表するチェック」として宣言し G0 の判定から外す（Fandhe-AI/agent-cli-skills#1126）。
+  それ以外のジョブを `coveredChecks` で外さない
+  - autoMerge で実行するときの宣言: `"externalChecks": [{"app": "cursor", "context": "Cursor Bugbot"}]` と `"coveredChecks": [{"gate": {"app": "github-actions", "context": "ai-review / ai-review-gate"}, "covers": ["ai-review / codex / *", "ai-review / antigravity / *", "ai-review / local-llm / *"]}]`
+  - 除外が効く条件: gate が必須に App ID 束縛で載り、HEAD で success し、PR が `.github` を変えていないとき。どれかを満たさなければ従来どおり辞退する（fail-closed）。
+    宣言の無い実行と、`coveredChecks` を持たない版の implement-issue-tree でも止まる（スキルは `update-external.yml` の「エージェントスキルを最新に更新」PR で入る）
+  - 除外の根拠は人の判断: gate が `needs` で代表するのは codex・antigravity で、local LLM は gate の外の参考レビューのため結果をマージ条件にしない。
+    gate の `needs` の中身は呼び出し先（`ai-review-multi.yml@latest`）の版で変わり G0 は検出できない。その変更は Fandhe-AI/actions 側のレビューと `multi-gate.test.mjs` で扱う
 - `ci.yml` の集約ジョブ `ci-complete` が各ジョブの結果を検証する。**ジョブを追加したら必ず `needs` にも追加する**
 - matrix を変えると check 名（`hook script tests (<os>)` 等）が変わる。push だけで生成される check は ruleset に登録しない
 - job 単位の `if` で skip するジョブは matrix にしない（skip された matrix のジョブは check 名の式が展開されず、必須チェックの名前と合わないため）
