@@ -132,22 +132,39 @@ use fandhe_silicon_core::texture::{
 #[cfg(feature = "graphics")]
 use fandhe_silicon_core::texture_format::TextureFormat;
 use fandhe_silicon_core::texture_format_key::{
+    TEXFORMAT_ASTC_B4X4_HDR, TEXFORMAT_ASTC_B4X4_UNORM, TEXFORMAT_ASTC_B4X4_UNORM_SRGB,
+    TEXFORMAT_ASTC_B5X4_HDR, TEXFORMAT_ASTC_B5X4_UNORM, TEXFORMAT_ASTC_B5X4_UNORM_SRGB,
+    TEXFORMAT_ASTC_B5X5_HDR, TEXFORMAT_ASTC_B5X5_UNORM, TEXFORMAT_ASTC_B5X5_UNORM_SRGB,
+    TEXFORMAT_ASTC_B6X5_HDR, TEXFORMAT_ASTC_B6X5_UNORM, TEXFORMAT_ASTC_B6X5_UNORM_SRGB,
+    TEXFORMAT_ASTC_B6X6_HDR, TEXFORMAT_ASTC_B6X6_UNORM, TEXFORMAT_ASTC_B6X6_UNORM_SRGB,
+    TEXFORMAT_ASTC_B8X5_HDR, TEXFORMAT_ASTC_B8X5_UNORM, TEXFORMAT_ASTC_B8X5_UNORM_SRGB,
+    TEXFORMAT_ASTC_B8X6_HDR, TEXFORMAT_ASTC_B8X6_UNORM, TEXFORMAT_ASTC_B8X6_UNORM_SRGB,
+    TEXFORMAT_ASTC_B8X8_HDR, TEXFORMAT_ASTC_B8X8_UNORM, TEXFORMAT_ASTC_B8X8_UNORM_SRGB,
+    TEXFORMAT_ASTC_B10X5_HDR, TEXFORMAT_ASTC_B10X5_UNORM, TEXFORMAT_ASTC_B10X5_UNORM_SRGB,
+    TEXFORMAT_ASTC_B10X6_HDR, TEXFORMAT_ASTC_B10X6_UNORM, TEXFORMAT_ASTC_B10X6_UNORM_SRGB,
+    TEXFORMAT_ASTC_B10X8_HDR, TEXFORMAT_ASTC_B10X8_UNORM, TEXFORMAT_ASTC_B10X8_UNORM_SRGB,
+    TEXFORMAT_ASTC_B10X10_HDR, TEXFORMAT_ASTC_B10X10_UNORM, TEXFORMAT_ASTC_B10X10_UNORM_SRGB,
+    TEXFORMAT_ASTC_B12X10_HDR, TEXFORMAT_ASTC_B12X10_UNORM, TEXFORMAT_ASTC_B12X10_UNORM_SRGB,
+    TEXFORMAT_ASTC_B12X12_HDR, TEXFORMAT_ASTC_B12X12_UNORM, TEXFORMAT_ASTC_B12X12_UNORM_SRGB,
     TEXFORMAT_BC1_RGBA_UNORM, TEXFORMAT_BC1_RGBA_UNORM_SRGB, TEXFORMAT_BC2_RGBA_UNORM,
     TEXFORMAT_BC2_RGBA_UNORM_SRGB, TEXFORMAT_BC3_RGBA_UNORM, TEXFORMAT_BC3_RGBA_UNORM_SRGB,
     TEXFORMAT_BC4_R_SNORM, TEXFORMAT_BC4_R_UNORM, TEXFORMAT_BC5_RG_SNORM, TEXFORMAT_BC5_RG_UNORM,
     TEXFORMAT_BC6H_RGB_FLOAT, TEXFORMAT_BC6H_RGB_UFLOAT, TEXFORMAT_BC7_RGBA_UNORM,
     TEXFORMAT_BC7_RGBA_UNORM_SRGB, TEXFORMAT_BGRA8_UNORM, TEXFORMAT_BGRA8_UNORM_SRGB,
-    TEXFORMAT_R8_SINT, TEXFORMAT_R8_SNORM, TEXFORMAT_R8_UINT, TEXFORMAT_R8_UNORM,
-    TEXFORMAT_R16_FLOAT, TEXFORMAT_R16_SINT, TEXFORMAT_R16_SNORM, TEXFORMAT_R16_UINT,
-    TEXFORMAT_R16_UNORM, TEXFORMAT_R32_FLOAT, TEXFORMAT_R32_SINT, TEXFORMAT_R32_UINT,
-    TEXFORMAT_RG8_SINT, TEXFORMAT_RG8_SNORM, TEXFORMAT_RG8_UINT, TEXFORMAT_RG8_UNORM,
-    TEXFORMAT_RG11B10_UFLOAT, TEXFORMAT_RG16_FLOAT, TEXFORMAT_RG16_SINT, TEXFORMAT_RG16_SNORM,
-    TEXFORMAT_RG16_UINT, TEXFORMAT_RG16_UNORM, TEXFORMAT_RG32_FLOAT, TEXFORMAT_RG32_SINT,
-    TEXFORMAT_RG32_UINT, TEXFORMAT_RGB9E5_UFLOAT, TEXFORMAT_RGB10A2_UINT, TEXFORMAT_RGB10A2_UNORM,
-    TEXFORMAT_RGBA8_SINT, TEXFORMAT_RGBA8_SNORM, TEXFORMAT_RGBA8_UINT, TEXFORMAT_RGBA8_UNORM,
-    TEXFORMAT_RGBA8_UNORM_SRGB, TEXFORMAT_RGBA16_FLOAT, TEXFORMAT_RGBA16_SINT,
-    TEXFORMAT_RGBA16_SNORM, TEXFORMAT_RGBA16_UINT, TEXFORMAT_RGBA16_UNORM, TEXFORMAT_RGBA32_FLOAT,
-    TEXFORMAT_RGBA32_SINT, TEXFORMAT_RGBA32_UINT,
+    TEXFORMAT_EAC_R11_SNORM, TEXFORMAT_EAC_R11_UNORM, TEXFORMAT_EAC_RG11_SNORM,
+    TEXFORMAT_EAC_RG11_UNORM, TEXFORMAT_ETC2_RGB8_A1_UNORM, TEXFORMAT_ETC2_RGB8_A1_UNORM_SRGB,
+    TEXFORMAT_ETC2_RGB8_UNORM, TEXFORMAT_ETC2_RGB8_UNORM_SRGB, TEXFORMAT_ETC2_RGBA8_UNORM,
+    TEXFORMAT_ETC2_RGBA8_UNORM_SRGB, TEXFORMAT_R8_SINT, TEXFORMAT_R8_SNORM, TEXFORMAT_R8_UINT,
+    TEXFORMAT_R8_UNORM, TEXFORMAT_R16_FLOAT, TEXFORMAT_R16_SINT, TEXFORMAT_R16_SNORM,
+    TEXFORMAT_R16_UINT, TEXFORMAT_R16_UNORM, TEXFORMAT_R32_FLOAT, TEXFORMAT_R32_SINT,
+    TEXFORMAT_R32_UINT, TEXFORMAT_RG8_SINT, TEXFORMAT_RG8_SNORM, TEXFORMAT_RG8_UINT,
+    TEXFORMAT_RG8_UNORM, TEXFORMAT_RG11B10_UFLOAT, TEXFORMAT_RG16_FLOAT, TEXFORMAT_RG16_SINT,
+    TEXFORMAT_RG16_SNORM, TEXFORMAT_RG16_UINT, TEXFORMAT_RG16_UNORM, TEXFORMAT_RG32_FLOAT,
+    TEXFORMAT_RG32_SINT, TEXFORMAT_RG32_UINT, TEXFORMAT_RGB9E5_UFLOAT, TEXFORMAT_RGB10A2_UINT,
+    TEXFORMAT_RGB10A2_UNORM, TEXFORMAT_RGBA8_SINT, TEXFORMAT_RGBA8_SNORM, TEXFORMAT_RGBA8_UINT,
+    TEXFORMAT_RGBA8_UNORM, TEXFORMAT_RGBA8_UNORM_SRGB, TEXFORMAT_RGBA16_FLOAT,
+    TEXFORMAT_RGBA16_SINT, TEXFORMAT_RGBA16_SNORM, TEXFORMAT_RGBA16_UINT, TEXFORMAT_RGBA16_UNORM,
+    TEXFORMAT_RGBA32_FLOAT, TEXFORMAT_RGBA32_SINT, TEXFORMAT_RGBA32_UINT,
 };
 
 /// 部分範囲 `[offset, offset + len)` を確保長 `allocation_len` に照らし、ホストの `usize` の組にして返す。
@@ -4549,7 +4566,7 @@ mod render_pipeline_input_tests {
 mod texture_plan_tests {
     use super::*;
     use fandhe_silicon_core::texture::TextureExtent;
-    use fandhe_silicon_core::texture_format::{AstcBlock, AstcChannel};
+    use fandhe_silicon_core::texture_format::{AstcBlock, AstcChannel, TextureFormat};
 
     const MAX: u32 = 16384;
     const APPLE9: Option<u8> = Some(9);
@@ -5489,7 +5506,7 @@ const CREATE_TEXTURE_UNCAPTURED_QUERY: CapabilityQuery = CapabilityQuery {
 /// 形式の鍵（`texformat:`）の表。`METAL_FEATURE_TABLE` に行の無い鍵のときに引く。
 /// ここにも行の無い形式の鍵は `UNLISTED_FEATURE_QUERY` になる。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-static METAL_TEXTURE_FORMAT_TABLE: [FeatureRow<MetalRule>; 57] = [
+static METAL_TEXTURE_FORMAT_TABLE: [FeatureRow<MetalRule>; 109] = [
     FeatureRow {
         feature: TEXFORMAT_R8_UNORM,
         rule: MetalRule::AppleFamily {
@@ -5946,6 +5963,474 @@ static METAL_TEXTURE_FORMAT_TABLE: [FeatureRow<MetalRule>; 57] = [
         feature: TEXFORMAT_BC7_RGBA_UNORM_SRGB,
         rule: MetalRule::BcCompression,
         source: "Metal Feature Set Tables; MTLDevice.supportsBCTextureCompression",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_ETC2_RGB8_UNORM,
+        rule: MetalRule::AppleFamily {
+            min: 2,
+            below: NotMet::NotSupported,
+            without_apple: NotMet::NotSupported,
+        },
+        source: "Metal Feature Set Tables; MTLDevice.supportsFamily",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_ETC2_RGB8_UNORM_SRGB,
+        rule: MetalRule::AppleFamily {
+            min: 2,
+            below: NotMet::NotSupported,
+            without_apple: NotMet::NotSupported,
+        },
+        source: "Metal Feature Set Tables; MTLDevice.supportsFamily",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_ETC2_RGB8_A1_UNORM,
+        rule: MetalRule::AppleFamily {
+            min: 2,
+            below: NotMet::NotSupported,
+            without_apple: NotMet::NotSupported,
+        },
+        source: "Metal Feature Set Tables; MTLDevice.supportsFamily",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_ETC2_RGB8_A1_UNORM_SRGB,
+        rule: MetalRule::AppleFamily {
+            min: 2,
+            below: NotMet::NotSupported,
+            without_apple: NotMet::NotSupported,
+        },
+        source: "Metal Feature Set Tables; MTLDevice.supportsFamily",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_ETC2_RGBA8_UNORM,
+        rule: MetalRule::AppleFamily {
+            min: 2,
+            below: NotMet::NotSupported,
+            without_apple: NotMet::NotSupported,
+        },
+        source: "Metal Feature Set Tables; MTLDevice.supportsFamily",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_ETC2_RGBA8_UNORM_SRGB,
+        rule: MetalRule::AppleFamily {
+            min: 2,
+            below: NotMet::NotSupported,
+            without_apple: NotMet::NotSupported,
+        },
+        source: "Metal Feature Set Tables; MTLDevice.supportsFamily",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_EAC_R11_UNORM,
+        rule: MetalRule::AppleFamily {
+            min: 2,
+            below: NotMet::NotSupported,
+            without_apple: NotMet::NotSupported,
+        },
+        source: "Metal Feature Set Tables; MTLDevice.supportsFamily",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_EAC_R11_SNORM,
+        rule: MetalRule::AppleFamily {
+            min: 2,
+            below: NotMet::NotSupported,
+            without_apple: NotMet::NotSupported,
+        },
+        source: "Metal Feature Set Tables; MTLDevice.supportsFamily",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_EAC_RG11_UNORM,
+        rule: MetalRule::AppleFamily {
+            min: 2,
+            below: NotMet::NotSupported,
+            without_apple: NotMet::NotSupported,
+        },
+        source: "Metal Feature Set Tables; MTLDevice.supportsFamily",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_EAC_RG11_SNORM,
+        rule: MetalRule::AppleFamily {
+            min: 2,
+            below: NotMet::NotSupported,
+            without_apple: NotMet::NotSupported,
+        },
+        source: "Metal Feature Set Tables; MTLDevice.supportsFamily",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_ASTC_B4X4_UNORM,
+        rule: MetalRule::AppleFamily {
+            min: 2,
+            below: NotMet::NotSupported,
+            without_apple: NotMet::NotSupported,
+        },
+        source: "Metal Feature Set Tables; MTLDevice.supportsFamily",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_ASTC_B4X4_UNORM_SRGB,
+        rule: MetalRule::AppleFamily {
+            min: 2,
+            below: NotMet::NotSupported,
+            without_apple: NotMet::NotSupported,
+        },
+        source: "Metal Feature Set Tables; MTLDevice.supportsFamily",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_ASTC_B4X4_HDR,
+        rule: MetalRule::AppleFamily {
+            min: 6,
+            below: NotMet::NotSupported,
+            without_apple: NotMet::NotSupported,
+        },
+        source: "Metal Feature Set Tables; MTLDevice.supportsFamily",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_ASTC_B5X4_UNORM,
+        rule: MetalRule::AppleFamily {
+            min: 2,
+            below: NotMet::NotSupported,
+            without_apple: NotMet::NotSupported,
+        },
+        source: "Metal Feature Set Tables; MTLDevice.supportsFamily",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_ASTC_B5X4_UNORM_SRGB,
+        rule: MetalRule::AppleFamily {
+            min: 2,
+            below: NotMet::NotSupported,
+            without_apple: NotMet::NotSupported,
+        },
+        source: "Metal Feature Set Tables; MTLDevice.supportsFamily",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_ASTC_B5X4_HDR,
+        rule: MetalRule::AppleFamily {
+            min: 6,
+            below: NotMet::NotSupported,
+            without_apple: NotMet::NotSupported,
+        },
+        source: "Metal Feature Set Tables; MTLDevice.supportsFamily",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_ASTC_B5X5_UNORM,
+        rule: MetalRule::AppleFamily {
+            min: 2,
+            below: NotMet::NotSupported,
+            without_apple: NotMet::NotSupported,
+        },
+        source: "Metal Feature Set Tables; MTLDevice.supportsFamily",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_ASTC_B5X5_UNORM_SRGB,
+        rule: MetalRule::AppleFamily {
+            min: 2,
+            below: NotMet::NotSupported,
+            without_apple: NotMet::NotSupported,
+        },
+        source: "Metal Feature Set Tables; MTLDevice.supportsFamily",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_ASTC_B5X5_HDR,
+        rule: MetalRule::AppleFamily {
+            min: 6,
+            below: NotMet::NotSupported,
+            without_apple: NotMet::NotSupported,
+        },
+        source: "Metal Feature Set Tables; MTLDevice.supportsFamily",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_ASTC_B6X5_UNORM,
+        rule: MetalRule::AppleFamily {
+            min: 2,
+            below: NotMet::NotSupported,
+            without_apple: NotMet::NotSupported,
+        },
+        source: "Metal Feature Set Tables; MTLDevice.supportsFamily",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_ASTC_B6X5_UNORM_SRGB,
+        rule: MetalRule::AppleFamily {
+            min: 2,
+            below: NotMet::NotSupported,
+            without_apple: NotMet::NotSupported,
+        },
+        source: "Metal Feature Set Tables; MTLDevice.supportsFamily",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_ASTC_B6X5_HDR,
+        rule: MetalRule::AppleFamily {
+            min: 6,
+            below: NotMet::NotSupported,
+            without_apple: NotMet::NotSupported,
+        },
+        source: "Metal Feature Set Tables; MTLDevice.supportsFamily",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_ASTC_B6X6_UNORM,
+        rule: MetalRule::AppleFamily {
+            min: 2,
+            below: NotMet::NotSupported,
+            without_apple: NotMet::NotSupported,
+        },
+        source: "Metal Feature Set Tables; MTLDevice.supportsFamily",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_ASTC_B6X6_UNORM_SRGB,
+        rule: MetalRule::AppleFamily {
+            min: 2,
+            below: NotMet::NotSupported,
+            without_apple: NotMet::NotSupported,
+        },
+        source: "Metal Feature Set Tables; MTLDevice.supportsFamily",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_ASTC_B6X6_HDR,
+        rule: MetalRule::AppleFamily {
+            min: 6,
+            below: NotMet::NotSupported,
+            without_apple: NotMet::NotSupported,
+        },
+        source: "Metal Feature Set Tables; MTLDevice.supportsFamily",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_ASTC_B8X5_UNORM,
+        rule: MetalRule::AppleFamily {
+            min: 2,
+            below: NotMet::NotSupported,
+            without_apple: NotMet::NotSupported,
+        },
+        source: "Metal Feature Set Tables; MTLDevice.supportsFamily",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_ASTC_B8X5_UNORM_SRGB,
+        rule: MetalRule::AppleFamily {
+            min: 2,
+            below: NotMet::NotSupported,
+            without_apple: NotMet::NotSupported,
+        },
+        source: "Metal Feature Set Tables; MTLDevice.supportsFamily",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_ASTC_B8X5_HDR,
+        rule: MetalRule::AppleFamily {
+            min: 6,
+            below: NotMet::NotSupported,
+            without_apple: NotMet::NotSupported,
+        },
+        source: "Metal Feature Set Tables; MTLDevice.supportsFamily",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_ASTC_B8X6_UNORM,
+        rule: MetalRule::AppleFamily {
+            min: 2,
+            below: NotMet::NotSupported,
+            without_apple: NotMet::NotSupported,
+        },
+        source: "Metal Feature Set Tables; MTLDevice.supportsFamily",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_ASTC_B8X6_UNORM_SRGB,
+        rule: MetalRule::AppleFamily {
+            min: 2,
+            below: NotMet::NotSupported,
+            without_apple: NotMet::NotSupported,
+        },
+        source: "Metal Feature Set Tables; MTLDevice.supportsFamily",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_ASTC_B8X6_HDR,
+        rule: MetalRule::AppleFamily {
+            min: 6,
+            below: NotMet::NotSupported,
+            without_apple: NotMet::NotSupported,
+        },
+        source: "Metal Feature Set Tables; MTLDevice.supportsFamily",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_ASTC_B8X8_UNORM,
+        rule: MetalRule::AppleFamily {
+            min: 2,
+            below: NotMet::NotSupported,
+            without_apple: NotMet::NotSupported,
+        },
+        source: "Metal Feature Set Tables; MTLDevice.supportsFamily",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_ASTC_B8X8_UNORM_SRGB,
+        rule: MetalRule::AppleFamily {
+            min: 2,
+            below: NotMet::NotSupported,
+            without_apple: NotMet::NotSupported,
+        },
+        source: "Metal Feature Set Tables; MTLDevice.supportsFamily",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_ASTC_B8X8_HDR,
+        rule: MetalRule::AppleFamily {
+            min: 6,
+            below: NotMet::NotSupported,
+            without_apple: NotMet::NotSupported,
+        },
+        source: "Metal Feature Set Tables; MTLDevice.supportsFamily",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_ASTC_B10X5_UNORM,
+        rule: MetalRule::AppleFamily {
+            min: 2,
+            below: NotMet::NotSupported,
+            without_apple: NotMet::NotSupported,
+        },
+        source: "Metal Feature Set Tables; MTLDevice.supportsFamily",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_ASTC_B10X5_UNORM_SRGB,
+        rule: MetalRule::AppleFamily {
+            min: 2,
+            below: NotMet::NotSupported,
+            without_apple: NotMet::NotSupported,
+        },
+        source: "Metal Feature Set Tables; MTLDevice.supportsFamily",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_ASTC_B10X5_HDR,
+        rule: MetalRule::AppleFamily {
+            min: 6,
+            below: NotMet::NotSupported,
+            without_apple: NotMet::NotSupported,
+        },
+        source: "Metal Feature Set Tables; MTLDevice.supportsFamily",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_ASTC_B10X6_UNORM,
+        rule: MetalRule::AppleFamily {
+            min: 2,
+            below: NotMet::NotSupported,
+            without_apple: NotMet::NotSupported,
+        },
+        source: "Metal Feature Set Tables; MTLDevice.supportsFamily",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_ASTC_B10X6_UNORM_SRGB,
+        rule: MetalRule::AppleFamily {
+            min: 2,
+            below: NotMet::NotSupported,
+            without_apple: NotMet::NotSupported,
+        },
+        source: "Metal Feature Set Tables; MTLDevice.supportsFamily",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_ASTC_B10X6_HDR,
+        rule: MetalRule::AppleFamily {
+            min: 6,
+            below: NotMet::NotSupported,
+            without_apple: NotMet::NotSupported,
+        },
+        source: "Metal Feature Set Tables; MTLDevice.supportsFamily",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_ASTC_B10X8_UNORM,
+        rule: MetalRule::AppleFamily {
+            min: 2,
+            below: NotMet::NotSupported,
+            without_apple: NotMet::NotSupported,
+        },
+        source: "Metal Feature Set Tables; MTLDevice.supportsFamily",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_ASTC_B10X8_UNORM_SRGB,
+        rule: MetalRule::AppleFamily {
+            min: 2,
+            below: NotMet::NotSupported,
+            without_apple: NotMet::NotSupported,
+        },
+        source: "Metal Feature Set Tables; MTLDevice.supportsFamily",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_ASTC_B10X8_HDR,
+        rule: MetalRule::AppleFamily {
+            min: 6,
+            below: NotMet::NotSupported,
+            without_apple: NotMet::NotSupported,
+        },
+        source: "Metal Feature Set Tables; MTLDevice.supportsFamily",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_ASTC_B10X10_UNORM,
+        rule: MetalRule::AppleFamily {
+            min: 2,
+            below: NotMet::NotSupported,
+            without_apple: NotMet::NotSupported,
+        },
+        source: "Metal Feature Set Tables; MTLDevice.supportsFamily",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_ASTC_B10X10_UNORM_SRGB,
+        rule: MetalRule::AppleFamily {
+            min: 2,
+            below: NotMet::NotSupported,
+            without_apple: NotMet::NotSupported,
+        },
+        source: "Metal Feature Set Tables; MTLDevice.supportsFamily",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_ASTC_B10X10_HDR,
+        rule: MetalRule::AppleFamily {
+            min: 6,
+            below: NotMet::NotSupported,
+            without_apple: NotMet::NotSupported,
+        },
+        source: "Metal Feature Set Tables; MTLDevice.supportsFamily",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_ASTC_B12X10_UNORM,
+        rule: MetalRule::AppleFamily {
+            min: 2,
+            below: NotMet::NotSupported,
+            without_apple: NotMet::NotSupported,
+        },
+        source: "Metal Feature Set Tables; MTLDevice.supportsFamily",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_ASTC_B12X10_UNORM_SRGB,
+        rule: MetalRule::AppleFamily {
+            min: 2,
+            below: NotMet::NotSupported,
+            without_apple: NotMet::NotSupported,
+        },
+        source: "Metal Feature Set Tables; MTLDevice.supportsFamily",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_ASTC_B12X10_HDR,
+        rule: MetalRule::AppleFamily {
+            min: 6,
+            below: NotMet::NotSupported,
+            without_apple: NotMet::NotSupported,
+        },
+        source: "Metal Feature Set Tables; MTLDevice.supportsFamily",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_ASTC_B12X12_UNORM,
+        rule: MetalRule::AppleFamily {
+            min: 2,
+            below: NotMet::NotSupported,
+            without_apple: NotMet::NotSupported,
+        },
+        source: "Metal Feature Set Tables; MTLDevice.supportsFamily",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_ASTC_B12X12_UNORM_SRGB,
+        rule: MetalRule::AppleFamily {
+            min: 2,
+            below: NotMet::NotSupported,
+            without_apple: NotMet::NotSupported,
+        },
+        source: "Metal Feature Set Tables; MTLDevice.supportsFamily",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_ASTC_B12X12_HDR,
+        rule: MetalRule::AppleFamily {
+            min: 6,
+            below: NotMet::NotSupported,
+            without_apple: NotMet::NotSupported,
+        },
+        source: "Metal Feature Set Tables; MTLDevice.supportsFamily",
     },
 ];
 
@@ -7151,6 +7636,72 @@ mod texture_format_key_tests {
         ]
     }
 
+    fn etc2_eac_keys() -> [FeatureId; 10] {
+        [
+            TEXFORMAT_ETC2_RGB8_UNORM,
+            TEXFORMAT_ETC2_RGB8_UNORM_SRGB,
+            TEXFORMAT_ETC2_RGB8_A1_UNORM,
+            TEXFORMAT_ETC2_RGB8_A1_UNORM_SRGB,
+            TEXFORMAT_ETC2_RGBA8_UNORM,
+            TEXFORMAT_ETC2_RGBA8_UNORM_SRGB,
+            TEXFORMAT_EAC_R11_UNORM,
+            TEXFORMAT_EAC_R11_SNORM,
+            TEXFORMAT_EAC_RG11_UNORM,
+            TEXFORMAT_EAC_RG11_SNORM,
+        ]
+    }
+
+    fn astc_keys() -> [FeatureId; 42] {
+        [
+            TEXFORMAT_ASTC_B4X4_UNORM,
+            TEXFORMAT_ASTC_B4X4_UNORM_SRGB,
+            TEXFORMAT_ASTC_B4X4_HDR,
+            TEXFORMAT_ASTC_B5X4_UNORM,
+            TEXFORMAT_ASTC_B5X4_UNORM_SRGB,
+            TEXFORMAT_ASTC_B5X4_HDR,
+            TEXFORMAT_ASTC_B5X5_UNORM,
+            TEXFORMAT_ASTC_B5X5_UNORM_SRGB,
+            TEXFORMAT_ASTC_B5X5_HDR,
+            TEXFORMAT_ASTC_B6X5_UNORM,
+            TEXFORMAT_ASTC_B6X5_UNORM_SRGB,
+            TEXFORMAT_ASTC_B6X5_HDR,
+            TEXFORMAT_ASTC_B6X6_UNORM,
+            TEXFORMAT_ASTC_B6X6_UNORM_SRGB,
+            TEXFORMAT_ASTC_B6X6_HDR,
+            TEXFORMAT_ASTC_B8X5_UNORM,
+            TEXFORMAT_ASTC_B8X5_UNORM_SRGB,
+            TEXFORMAT_ASTC_B8X5_HDR,
+            TEXFORMAT_ASTC_B8X6_UNORM,
+            TEXFORMAT_ASTC_B8X6_UNORM_SRGB,
+            TEXFORMAT_ASTC_B8X6_HDR,
+            TEXFORMAT_ASTC_B8X8_UNORM,
+            TEXFORMAT_ASTC_B8X8_UNORM_SRGB,
+            TEXFORMAT_ASTC_B8X8_HDR,
+            TEXFORMAT_ASTC_B10X5_UNORM,
+            TEXFORMAT_ASTC_B10X5_UNORM_SRGB,
+            TEXFORMAT_ASTC_B10X5_HDR,
+            TEXFORMAT_ASTC_B10X6_UNORM,
+            TEXFORMAT_ASTC_B10X6_UNORM_SRGB,
+            TEXFORMAT_ASTC_B10X6_HDR,
+            TEXFORMAT_ASTC_B10X8_UNORM,
+            TEXFORMAT_ASTC_B10X8_UNORM_SRGB,
+            TEXFORMAT_ASTC_B10X8_HDR,
+            TEXFORMAT_ASTC_B10X10_UNORM,
+            TEXFORMAT_ASTC_B10X10_UNORM_SRGB,
+            TEXFORMAT_ASTC_B10X10_HDR,
+            TEXFORMAT_ASTC_B12X10_UNORM,
+            TEXFORMAT_ASTC_B12X10_UNORM_SRGB,
+            TEXFORMAT_ASTC_B12X10_HDR,
+            TEXFORMAT_ASTC_B12X12_UNORM,
+            TEXFORMAT_ASTC_B12X12_UNORM_SRGB,
+            TEXFORMAT_ASTC_B12X12_HDR,
+        ]
+    }
+
+    fn is_hdr_key(k: FeatureId) -> bool {
+        k.0.ends_with(".Hdr")
+    }
+
     fn all_format_keys() -> Vec<FeatureId> {
         let mut keys = eight_bit_keys().to_vec();
         keys.extend(thirty_two_bit_and_packed_keys());
@@ -7170,15 +7721,19 @@ mod texture_format_key_tests {
         let family_keys = all_format_keys();
         let mut keys = family_keys.clone();
         keys.extend(bc_keys());
+        keys.extend(etc2_eac_keys());
+        keys.extend(astc_keys());
         let row_keys: Vec<FeatureId> = METAL_TEXTURE_FORMAT_TABLE
             .iter()
             .map(|r| r.feature)
             .collect();
         assert_eq!(row_keys, keys);
-        assert_eq!(METAL_TEXTURE_FORMAT_TABLE.len(), 57);
-        let (family_rows, bc_rows) = METAL_TEXTURE_FORMAT_TABLE.split_at(family_keys.len());
+        assert_eq!(METAL_TEXTURE_FORMAT_TABLE.len(), 109);
+        let (family_rows, rest) = METAL_TEXTURE_FORMAT_TABLE.split_at(family_keys.len());
+        let (bc_rows, compressed_rows) = rest.split_at(14);
         assert_eq!(family_rows.len(), 43);
         assert_eq!(bc_rows.len(), 14);
+        assert_eq!(compressed_rows.len(), 52);
         for row in family_rows {
             assert!(matches!(
                 row.rule,
@@ -7192,6 +7747,26 @@ mod texture_format_key_tests {
         for row in bc_rows {
             assert_eq!(row.rule, MetalRule::BcCompression, "{:?}", row.feature);
         }
+        let mut hdr_rows = 0;
+        for row in compressed_rows {
+            let min = if is_hdr_key(row.feature) {
+                hdr_rows += 1;
+                6
+            } else {
+                2
+            };
+            assert_eq!(
+                row.rule,
+                MetalRule::AppleFamily {
+                    min,
+                    below: NotMet::NotSupported,
+                    without_apple: NotMet::NotSupported,
+                },
+                "{:?}",
+                row.feature
+            );
+        }
+        assert_eq!(hdr_rows, 14);
         for k in keys {
             assert!(TEXTURE_FORMAT_QUERY_KEYS.contains(&k), "{k:?}");
             assert!(find_row(&METAL_FEATURE_TABLE, k).is_none(), "{k:?}");
@@ -7235,10 +7810,15 @@ mod texture_format_key_tests {
     fn other_format_keys_have_no_row() {
         let mut own = all_format_keys();
         own.extend(bc_keys());
-        for k in TEXTURE_FORMAT_QUERY_KEYS
+        own.extend(etc2_eac_keys());
+        own.extend(astc_keys());
+        assert_eq!(own.len(), 109);
+        let others: Vec<_> = TEXTURE_FORMAT_QUERY_KEYS
             .iter()
             .filter(|k| !own.contains(k))
-        {
+            .collect();
+        assert_eq!(others.len(), 9);
+        for k in others {
             for s in [None, captured(None), captured(Some(1)), captured(Some(9))] {
                 assert_eq!(
                     metal_capability_of(s.as_ref(), *k),
@@ -8106,6 +8686,410 @@ mod texture_format_bc_capture_tests {
         }
     }
 }
+/// ETC2・EAC 10 形式と ASTC 42 組の鍵の値の device に触らない試験（TASK-1320。どの OS でも流れる）。
+#[cfg(test)]
+mod texture_format_etc2_eac_astc_capture_tests {
+    use super::*;
+    use fandhe_silicon_core::capability::LimitsTable;
+    use fandhe_silicon_core::downlevel_key::DOWNLEVEL_QUERY_KEYS;
+    use fandhe_silicon_core::limit_key::LIMIT_QUERY_KEYS;
+    use fandhe_silicon_core::texture_format::{AstcBlock, AstcChannel, TextureFormat};
+    use fandhe_silicon_core::texture_format_key::{TEXTURE_FORMAT_QUERY_KEYS, TEXTURE_FORMAT_ROWS};
+
+    /// ETC2・EAC の 10 鍵に続けて ASTC の 42 鍵（block が外、channel が内）。
+    fn keys() -> [FeatureId; 52] {
+        [
+            TEXFORMAT_ETC2_RGB8_UNORM,
+            TEXFORMAT_ETC2_RGB8_UNORM_SRGB,
+            TEXFORMAT_ETC2_RGB8_A1_UNORM,
+            TEXFORMAT_ETC2_RGB8_A1_UNORM_SRGB,
+            TEXFORMAT_ETC2_RGBA8_UNORM,
+            TEXFORMAT_ETC2_RGBA8_UNORM_SRGB,
+            TEXFORMAT_EAC_R11_UNORM,
+            TEXFORMAT_EAC_R11_SNORM,
+            TEXFORMAT_EAC_RG11_UNORM,
+            TEXFORMAT_EAC_RG11_SNORM,
+            TEXFORMAT_ASTC_B4X4_UNORM,
+            TEXFORMAT_ASTC_B4X4_UNORM_SRGB,
+            TEXFORMAT_ASTC_B4X4_HDR,
+            TEXFORMAT_ASTC_B5X4_UNORM,
+            TEXFORMAT_ASTC_B5X4_UNORM_SRGB,
+            TEXFORMAT_ASTC_B5X4_HDR,
+            TEXFORMAT_ASTC_B5X5_UNORM,
+            TEXFORMAT_ASTC_B5X5_UNORM_SRGB,
+            TEXFORMAT_ASTC_B5X5_HDR,
+            TEXFORMAT_ASTC_B6X5_UNORM,
+            TEXFORMAT_ASTC_B6X5_UNORM_SRGB,
+            TEXFORMAT_ASTC_B6X5_HDR,
+            TEXFORMAT_ASTC_B6X6_UNORM,
+            TEXFORMAT_ASTC_B6X6_UNORM_SRGB,
+            TEXFORMAT_ASTC_B6X6_HDR,
+            TEXFORMAT_ASTC_B8X5_UNORM,
+            TEXFORMAT_ASTC_B8X5_UNORM_SRGB,
+            TEXFORMAT_ASTC_B8X5_HDR,
+            TEXFORMAT_ASTC_B8X6_UNORM,
+            TEXFORMAT_ASTC_B8X6_UNORM_SRGB,
+            TEXFORMAT_ASTC_B8X6_HDR,
+            TEXFORMAT_ASTC_B8X8_UNORM,
+            TEXFORMAT_ASTC_B8X8_UNORM_SRGB,
+            TEXFORMAT_ASTC_B8X8_HDR,
+            TEXFORMAT_ASTC_B10X5_UNORM,
+            TEXFORMAT_ASTC_B10X5_UNORM_SRGB,
+            TEXFORMAT_ASTC_B10X5_HDR,
+            TEXFORMAT_ASTC_B10X6_UNORM,
+            TEXFORMAT_ASTC_B10X6_UNORM_SRGB,
+            TEXFORMAT_ASTC_B10X6_HDR,
+            TEXFORMAT_ASTC_B10X8_UNORM,
+            TEXFORMAT_ASTC_B10X8_UNORM_SRGB,
+            TEXFORMAT_ASTC_B10X8_HDR,
+            TEXFORMAT_ASTC_B10X10_UNORM,
+            TEXFORMAT_ASTC_B10X10_UNORM_SRGB,
+            TEXFORMAT_ASTC_B10X10_HDR,
+            TEXFORMAT_ASTC_B12X10_UNORM,
+            TEXFORMAT_ASTC_B12X10_UNORM_SRGB,
+            TEXFORMAT_ASTC_B12X10_HDR,
+            TEXFORMAT_ASTC_B12X12_UNORM,
+            TEXFORMAT_ASTC_B12X12_UNORM_SRGB,
+            TEXFORMAT_ASTC_B12X12_HDR,
+        ]
+    }
+
+    /// ASTC の `Hdr` の 14 鍵。
+    fn hdr_keys() -> [FeatureId; 14] {
+        [
+            TEXFORMAT_ASTC_B4X4_HDR,
+            TEXFORMAT_ASTC_B5X4_HDR,
+            TEXFORMAT_ASTC_B5X5_HDR,
+            TEXFORMAT_ASTC_B6X5_HDR,
+            TEXFORMAT_ASTC_B6X6_HDR,
+            TEXFORMAT_ASTC_B8X5_HDR,
+            TEXFORMAT_ASTC_B8X6_HDR,
+            TEXFORMAT_ASTC_B8X8_HDR,
+            TEXFORMAT_ASTC_B10X5_HDR,
+            TEXFORMAT_ASTC_B10X6_HDR,
+            TEXFORMAT_ASTC_B10X8_HDR,
+            TEXFORMAT_ASTC_B10X10_HDR,
+            TEXFORMAT_ASTC_B12X10_HDR,
+            TEXFORMAT_ASTC_B12X12_HDR,
+        ]
+    }
+
+    /// 鍵ごとの Apple の GPU family の下限。
+    fn min_of(k: FeatureId) -> u8 {
+        if hdr_keys().contains(&k) { 6 } else { 2 }
+    }
+
+    fn query(level: CapabilityLevel, reason: Option<UnsupportedReason>) -> CapabilityQuery {
+        CapabilityQuery {
+            level,
+            unsupported_reason: reason,
+            evidence: match level {
+                CapabilityLevel::S0 => None,
+                _ => Some(CapabilityEvidence::RuntimeApi),
+            },
+        }
+    }
+
+    /// 捕捉の値 7 つ（捕捉の失敗・family なし・世代 1・2・5・6・9）。
+    fn captures() -> [Option<MetalCapabilitySnapshot>; 7] {
+        let snap = |g| {
+            Some(MetalCapabilitySnapshot {
+                apple_family: g,
+                bc_texture_compression: false,
+            })
+        };
+        [
+            None,
+            snap(None),
+            snap(Some(1)),
+            snap(Some(2)),
+            snap(Some(5)),
+            snap(Some(6)),
+            snap(Some(9)),
+        ]
+    }
+
+    /// 捕捉の値と鍵の下限から決まる期待値。
+    fn expected(s: &Option<MetalCapabilitySnapshot>, min: u8) -> CapabilityQuery {
+        match s {
+            None => query(CapabilityLevel::S0, None),
+            Some(snap) => match snap.apple_family {
+                Some(g) if g >= min => query(CapabilityLevel::S2, None),
+                _ => query(
+                    CapabilityLevel::Unsupported,
+                    Some(UnsupportedReason::NotSupported),
+                ),
+            },
+        }
+    }
+
+    /// 捕捉の値を固定して `query_ex` を委ねる、device に触らない口。
+    struct Captured(Option<MetalCapabilitySnapshot>);
+
+    static LIMITS: LimitsTable = LimitsTable {
+        max_buffer_bytes: 0,
+        max_dispatch_dims: [0; 3],
+        max_texture_size: 0,
+    };
+
+    impl Capabilities for Captured {
+        fn query(&self, f: FeatureId) -> CapabilityLevel {
+            metal_capability_of(self.0.as_ref(), f).level
+        }
+        fn limits(&self) -> &LimitsTable {
+            &LIMITS
+        }
+        fn query_ex(&self, f: FeatureId) -> CapabilityQuery {
+            metal_capability_of(self.0.as_ref(), f)
+        }
+    }
+
+    #[test]
+    fn etc2_eac_astc_keys_by_seven_captures() {
+        let ks = keys();
+        for (i, k) in ks.iter().enumerate() {
+            assert!(!ks[..i].contains(k), "{k:?}");
+        }
+        let (mut ldr, mut hdr, mut etc) = (0, 0, 0);
+        for (i, k) in ks.into_iter().enumerate() {
+            assert!(TEXTURE_FORMAT_QUERY_KEYS.contains(&k), "{k:?}");
+            let rows: Vec<_> = METAL_TEXTURE_FORMAT_TABLE
+                .iter()
+                .filter(|r| r.feature == k)
+                .collect();
+            assert_eq!(rows.len(), 1, "{k:?}");
+            assert_eq!(
+                rows[0].rule,
+                MetalRule::AppleFamily {
+                    min: min_of(k),
+                    below: NotMet::NotSupported,
+                    without_apple: NotMet::NotSupported,
+                },
+                "{k:?}"
+            );
+            assert!(find_row(&METAL_FEATURE_TABLE, k).is_none(), "{k:?}");
+            assert!(find_row(&METAL_SURFACE_TABLE, k).is_none(), "{k:?}");
+            let s0_at: Vec<usize> = captures()
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| metal_capability_of(s.as_ref(), k).level == CapabilityLevel::S0)
+                .map(|(i, _)| i)
+                .collect();
+            assert_eq!(s0_at, [0], "{k:?}");
+            for s in captures() {
+                assert_eq!(
+                    metal_capability_of(s.as_ref(), k),
+                    expected(&s, min_of(k)),
+                    "{k:?} {s:?}"
+                );
+            }
+            let at = |g| {
+                let s = Some(MetalCapabilitySnapshot {
+                    apple_family: Some(g),
+                    bc_texture_compression: false,
+                });
+                metal_capability_of(s.as_ref(), k).level
+            };
+            if min_of(k) == 6 {
+                hdr += 1;
+                assert_eq!(at(5), CapabilityLevel::Unsupported, "{k:?}");
+                assert_eq!(at(6), CapabilityLevel::S2, "{k:?}");
+            } else {
+                if i < 10 {
+                    etc += 1;
+                } else {
+                    ldr += 1;
+                }
+                assert_eq!(at(1), CapabilityLevel::Unsupported, "{k:?}");
+                assert_eq!(at(2), CapabilityLevel::S2, "{k:?}");
+            }
+        }
+        assert_eq!((etc, ldr, hdr), (10, 28, 14));
+    }
+
+    #[test]
+    fn astc_keys_pair_with_the_42_formats() {
+        let row = TEXTURE_FORMAT_ROWS
+            .iter()
+            .find(|r| r.row == "Astc")
+            .expect("Astc row");
+        assert_eq!(row.keys.len(), 42);
+        let expected_formats: Vec<TextureFormat> = AstcBlock::all()
+            .iter()
+            .flat_map(|b| {
+                AstcChannel::all().iter().map(move |c| TextureFormat::Astc {
+                    block: *b,
+                    channel: *c,
+                })
+            })
+            .collect();
+        let formats: Vec<TextureFormat> = row.keys.iter().map(|p| p.format).collect();
+        assert_eq!(formats, expected_formats);
+        for p in row.keys {
+            let rows: Vec<_> = METAL_TEXTURE_FORMAT_TABLE
+                .iter()
+                .filter(|r| r.feature == p.key)
+                .collect();
+            assert_eq!(rows.len(), 1, "{:?}", p.key);
+            let min = match p.format {
+                TextureFormat::Astc {
+                    channel: AstcChannel::Hdr,
+                    ..
+                } => 6,
+                _ => 2,
+            };
+            assert_eq!(
+                rows[0].rule,
+                MetalRule::AppleFamily {
+                    min,
+                    below: NotMet::NotSupported,
+                    without_apple: NotMet::NotSupported,
+                },
+                "{:?}",
+                p.key
+            );
+        }
+    }
+
+    #[test]
+    fn format_unit_equals_query_ex_of_the_etc2_eac_astc_keys() {
+        let pairs: Vec<_> = TEXTURE_FORMAT_ROWS
+            .iter()
+            .flat_map(|r| r.keys)
+            .filter(|p| keys().contains(&p.key))
+            .collect();
+        assert_eq!(pairs.len(), 52);
+        for s in captures() {
+            let dev = Captured(s);
+            for p in &pairs {
+                let unit = dev.texture_format_features(p.format).format_query();
+                assert_eq!(unit, dev.query_ex(p.key), "{:?} {s:?}", p.key);
+                assert_eq!(unit, expected(&s, min_of(p.key)), "{:?} {s:?}", p.key);
+            }
+        }
+    }
+
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn etc2_eac_astc_rows_pass_the_common_table_checks() {
+        use fandhe_silicon_core::capability_table_check::{check_table_keys, check_table_queries};
+
+        assert_eq!(
+            check_table_keys(&METAL_TEXTURE_FORMAT_TABLE, TEXTURE_FORMAT_QUERY_KEYS),
+            Ok(())
+        );
+        for s in captures() {
+            assert_eq!(
+                check_table_queries(
+                    &METAL_TEXTURE_FORMAT_TABLE,
+                    TEXTURE_FORMAT_QUERY_KEYS,
+                    |r| { metal_evaluate(r, s.as_ref()) }
+                ),
+                Ok(()),
+                "{s:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn etc2_eac_astc_keys_are_looked_up_by_exact_match() {
+        let mut others: Vec<FeatureId> = [
+            "texformat:Astc",
+            "texformat:Astc.B4x4",
+            "texformat:Astc.B4x4.Unorm.X",
+            "texformat:Astc.B4x4.unorm",
+            "texformat:Astc.B4X4.Unorm",
+            "texformat:Astc.4x4.Unorm",
+            "texformat:Astc.B4x4.Unorm ",
+            " texformat:Astc.B4x4.Unorm",
+            "texformat:etc2rgb8unorm",
+            "texformat:Etc2Rgb8",
+            "texformat:EacR11",
+            "Etc2Rgb8Unorm",
+            "",
+            "texformat:",
+        ]
+        .into_iter()
+        .map(FeatureId)
+        .collect();
+        others.extend(LIMIT_QUERY_KEYS.iter().copied());
+        others.extend(DOWNLEVEL_QUERY_KEYS.iter().copied());
+        for k in others {
+            assert!(!TEXTURE_FORMAT_QUERY_KEYS.contains(&k), "{k:?}");
+            assert!(find_row(&METAL_FEATURE_TABLE, k).is_none(), "{k:?}");
+            assert!(find_row(&METAL_TEXTURE_FORMAT_TABLE, k).is_none(), "{k:?}");
+            assert!(find_row(&METAL_SURFACE_TABLE, k).is_none(), "{k:?}");
+            for s in captures() {
+                assert_eq!(
+                    metal_capability_of(s.as_ref(), k),
+                    UNLISTED_FEATURE_QUERY,
+                    "{k:?} {s:?}"
+                );
+                assert_eq!(Captured(s).query_ex(k), UNLISTED_FEATURE_QUERY, "{k:?}");
+            }
+        }
+    }
+
+    /// 52 形式で、作成の計画が `Ok` であることと問合せが `S2` であることが捕捉の値ごとに一致すること。
+    #[cfg(feature = "graphics")]
+    #[test]
+    fn etc2_eac_astc_plans_match_the_queries() {
+        use fandhe_silicon_core::texture::TextureExtent;
+
+        let unsupported = ContractError::Unsupported {
+            op: "create_texture",
+            backend: BackendKind::Metal,
+        };
+        let pairs: Vec<_> = TEXTURE_FORMAT_ROWS
+            .iter()
+            .flat_map(|r| r.keys)
+            .filter(|p| keys().contains(&p.key))
+            .collect();
+        assert_eq!(pairs.len(), 52);
+        for p in pairs {
+            let (bw, bh) = p.format.block_dimensions();
+            let d = TextureDescriptor::new(
+                TextureDimension::D2,
+                TextureExtent {
+                    width: bw * 4,
+                    height: bh * 4,
+                    depth_or_array_layers: 1,
+                },
+                p.format,
+                TextureUsage::TEXTURE_BINDING,
+            );
+            for s in captures() {
+                let Some(snap) = s else { continue };
+                let level = metal_capability_of(Some(&snap), p.key).level;
+                match snap.apple_family {
+                    Some(g) => {
+                        let plan = texture_plan(&d, 16384, Some(g));
+                        assert_eq!(
+                            plan.is_ok(),
+                            level == CapabilityLevel::S2,
+                            "{:?} {s:?}",
+                            p.key
+                        );
+                        assert_eq!(plan.is_ok(), g >= min_of(p.key), "{:?} {s:?}", p.key);
+                        if let Err(e) = plan {
+                            assert_eq!(e, unsupported, "{:?} {s:?}", p.key);
+                        }
+                    }
+                    None => {
+                        assert_eq!(level, CapabilityLevel::Unsupported, "{:?} {s:?}", p.key);
+                        assert_eq!(
+                            texture_plan(&d, 16384, None).unwrap_err(),
+                            unsupported,
+                            "{:?} {s:?}",
+                            p.key
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// テクスチャとサンプラーを作る操作の行の 2 つの鍵の値の試験（TASK-385。どの OS でも流れる）。
 #[cfg(test)]
 mod create_key_tests {
