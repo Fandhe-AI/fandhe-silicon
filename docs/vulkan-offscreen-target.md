@@ -178,7 +178,7 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics,fault-i
 cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics --test backend_vulkan_offscreen_target
 ```
 
-前者は `9 ignored`（`fault-injection` が無いと 8）、後者は `4 ignored` の形で通る。前者のうち 2 本と後者のうち 1 本は TASK-395 の試験で、[vulkan-offscreen-target-formats.md](vulkan-offscreen-target-formats.md) にある。
+前者は `11 ignored`（`fault-injection` が無いと 10）、後者は `4 ignored` の形で通る。前者のうち 2 本と後者のうち 1 本は TASK-395 の試験で、[vulkan-offscreen-target-formats.md](vulkan-offscreen-target-formats.md) にある。前者のうち別の 2 本（`targets_of_other_sizes_are_created_with_the_bytes_of_their_image`・`a_target_at_the_size_limit_is_created_or_reports_its_exact_cause`）は TASK-396 の試験で、[vulkan-offscreen-sizes.md](vulkan-offscreen-sizes.md) にある。
 
 ## 完了の条件の確かめ（3/3）
 
@@ -207,7 +207,7 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics --test 
 | 6 | unsafe の個数 | `cargo test -p fandhe-silicon-contract --test backend_vulkan_unsafe_count`、`git diff -U0 <段>^ <段> -- crates \| grep '^[-+]' \| grep -v -e '^--- ' -e '^+++ ' \| grep -c unsafe`（2 つの段それぞれ） | `test result: ok. 1 passed; 0 failed`。`unsafe` を含む足し・消しの行の数は `fd93ed3b` が 9、`b49bfdb2` が 0 |
 | 7 | main の push の CI | `gh run view 47943204949 --json conclusion,headSha,jobs`。`git merge-base --is-ancestor <段> <headSha>`（2 つの段それぞれ） | run の conclusion `success`、headSha `0b5ee30be01c88643471565fd45eb814847a0c50`。`make verify (fmt + clippy + test)`・`make verify + build-profiles (macos-latest)`・`make deny (cargo-deny)` が `success`。`fd93ed3b`・`b49bfdb2` はどちらも headSha の祖先（終了コード 0） |
 
-(1) の `device_tests` は `mod device_tests` からファイルの末尾までで、TASK-395 の試験と、`fault-injection` の下の試験も含む。(2) の `ignored` は `fault-injection` を付けずに流すので、(1) の `#[ignore` の数より 1 少ない。(5)・(6) の `fd93ed3b^`・`b49bfdb2^` は、各段の 1 つ前のコミット。
+(1) の `device_tests` は `mod device_tests` からファイルの末尾までで、TASK-395 の試験 2 本と TASK-396 の試験 2 本、`fault-injection` の下の試験も含む。(2) の `ignored` は `fault-injection` を付けずに流すので、(1) の `#[ignore` の数より 1 少ない。(5)・(6) の `fd93ed3b^`・`b49bfdb2^` は、各段の 1 つ前のコミット。
 
 (1) の出力（`git grep -n -e "fn <11 本の名前>" d63f8cae -- crates/contract/src/backend_vulkan/graphics.rs crates/contract/tests/backend_vulkan_offscreen_target.rs`）。
 
