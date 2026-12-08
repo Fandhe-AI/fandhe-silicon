@@ -1,6 +1,6 @@
 # Vulkan の背後実装の問合せの組（TASK-616）の所在と本リポの現状
 
-Vulkan の背後実装の device は、`Device::query_sets()` で問合せの組の操作の口を返す。`Timestamp` の組の作成・破棄・種類と個数・刻みの周期が動く。
+Vulkan の背後実装の device は、`Device::query_sets()` で問合せの組の操作の口を返す。`Timestamp` の組の作成・破棄・種類と個数・刻みの周期・時刻の書き込みの記録と投入が動く。
 spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）。
 
 ## 記録の所在
@@ -14,11 +14,11 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 本体 | `crates/contract/src/backend_vulkan/query.rs` の `impl QuerySetOps for VulkanDevice`。子モジュールは非公開。`query_sets()` は `Some`（プロファイルによらない） | 同ファイル |
 | 捕捉 | 同じファイルの `capture`。`open_device` が 1 回だけ呼び、`VulkanDevice` の欄に持つ。使えるのは、使う queue family の `timestamp_valid_bits` が 0 でなく、`timestamp_compute_and_graphics` が真で、`timestamp_period` が正かつ有限のとき | 同ファイル |
 | 表 | 同じファイルの `QuerySetTable`。`Buffers` の欄で、バッファの表と同じ錠に置く。錠の順はバッファの表、次に投入済みの表 | `grep -n 'queries' crates/contract/src/backend_vulkan.rs` |
-| 下位の呼び出し | 同じファイルの `QueryCalls` と、その実物の `VulkanQueryCalls`。`unsafe` はこの実物の中だけにある | 同ファイル |
+| 下位の呼び出し | 組の作成・破棄は同じファイルの `QueryCalls` と、その実物の `VulkanQueryCalls`。リセットと時刻の書き込みは投入で命令を積む `record_transfer_command` の中にある | 同ファイル・`crates/contract/src/backend_vulkan.rs` |
 | 破棄を遅らせる | 参照する投入が終わっていない組は、破棄を遅らせ、回収の点（`retire_finished`）で手放す | 同ファイルの `release_finished_pools` |
 | device の破棄 | `Drop` が、表に残る組と遅らせていた組を `texture::destroy_all` の後に手放す。投入の資源を漏らすときは手放さない | `crates/contract/src/backend_vulkan.rs` の `Drop` |
 | 試験 | `backend_vulkan::query::tests`。device に触らない | 下の「確かめ方」 |
-| unsafe の個数 | `crates/contract/tests/backend_vulkan_unsafe_count.rs` の `src/backend_vulkan/query.rs` の行 | `cargo test -p fandhe-silicon-contract --test backend_vulkan_unsafe_count` |
+| unsafe の個数 | `crates/contract/tests/backend_vulkan_unsafe_count.rs` の `src/backend_vulkan/query.rs` の行と、`src/backend_vulkan.rs` の行（投入の命令の腕を含む） | `cargo test -p fandhe-silicon-contract --test backend_vulkan_unsafe_count` |
 
 ## 作成で照らす順と返す値
 
@@ -41,7 +41,34 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | ---- | ---- |
 | `destroy` | この device の識別子と世代が合う組だけを表から外す。別の device・表に無い・世代違いのハンドルは何もしない。ロストの後も動く |
 | `timestamp_period` | ロストの後は `DeviceLost`。使える device は捕捉した値（`f64`）、使えない device は `Unsupported`（0 を返さない） |
-| `write_timestamp`・`resolve_query_set` | `Unsupported`（`op` は同名） |
+| `write_timestamp` | 下の「書き込みで照らす順と投入の動き」 |
+| `resolve_query_set` | `Unsupported`（`op` は同名） |
+
+## 書き込みで照らす順と投入の動き
+
+記録の時点（`write_timestamp`）は次の順に照らす。拒否のときは記録先も表も変えない。
+
+| 順 | 照らすこと | 返す値 |
+| -- | ---------- | ------ |
+| 1 | 記録先がこの device で開いていない | `InvalidArgument`（`encoder is not open on this device`） |
+| 2 | ロストの後 | `DeviceLost` |
+| 3 | 別の device の組 | `DeviceMismatch` |
+| 4 | 表に無い・破棄済み | `InvalidArgument`（`query set handle is not live`） |
+| 5 | 世代違い | `InvalidArgument`（`query set handle generation does not match`） |
+| 5b | 種類や個数が表と合わない | `InvalidArgument`（`query set handle is not live`） |
+| 6 | 種類が `Timestamp` でない・添字が個数以上 | `InvalidArgument`（`timestamp query index is out of range`） |
+| 7 | 捕捉が使えない | `Unsupported`（`op` は `write_timestamp`） |
+
+通れば、開いている記録先の列の末尾に書き込みを足し、記録の件数を 1 つ増やす。
+
+投入（`submit`・`submit_ex`・`submit_many`）では、次の動きをする。
+
+- 投入の時点に組の生存を表に照らし直す。外れれば `InvalidArgument`（`query set handle is not live`）で、何も投入せず通し番号も消費しない
+- 記録の順に、書く添字だけの `vkCmdResetQueryPool`（1 個）と、段が `BOTTOM_OF_PIPE` の `vkCmdWriteTimestamp` を積む。各タイムスタンプの件の前には全体のメモリバリア（`ALL_COMMANDS` → `ALL_COMMANDS`）を置き、同じ添字への 2 回目も拒まず、先の書き込みを終えてからリセットして後の値が残る
+- 問合せの記録を含む投入では、各 command buffer の先頭に全体のメモリバリア（`ALL_COMMANDS` → `ALL_COMMANDS`）を 1 つ積む
+- 組を初めて使う投入では、最初の command buffer の先頭のバリアの後に、全範囲のリセットを積む
+- 投入が成功したときだけ、組を初期化済みにして、最後に使った投入をその通し番号にする。失敗では変えない
+- 投入が使った組の破棄は、その投入の回収まで遅らせる
 
 ## 確かめ方
 
