@@ -69,6 +69,10 @@ pub enum AirSearchError {
     EmptyPatterns,
     /// パターンの id の重複。
     DuplicatePatternId,
+    /// パターンの id か symbol が空。
+    EmptyPatternKey,
+    /// 本文の中に、引用符つきの識別子（`@"name"`）がある。読めないので数えずに拒む。
+    QuotedIdentifier,
     /// 判定で指した入口が報告に無い。
     FunctionNotFound,
     /// 判定で指した id が報告のパターンに無い。
@@ -87,6 +91,8 @@ impl AirSearchError {
             Self::DuplicateFunctionName => "function name is duplicated",
             Self::EmptyPatterns => "pattern list is empty",
             Self::DuplicatePatternId => "pattern id is duplicated",
+            Self::EmptyPatternKey => "pattern id or symbol is empty",
+            Self::QuotedIdentifier => "quoted identifier is not supported",
             Self::FunctionNotFound => "function is not found",
             Self::UnknownPatternId => "pattern id is unknown",
         }
@@ -146,6 +152,9 @@ pub fn search(text: &str, patterns: &[AirPattern]) -> Result<AirReport, AirSearc
         return Err(AirSearchError::EmptyPatterns);
     }
     for (i, p) in patterns.iter().enumerate() {
+        if p.id.is_empty() || p.symbol.is_empty() {
+            return Err(AirSearchError::EmptyPatternKey);
+        }
         if patterns[..i].iter().any(|q| q.id == p.id) {
             return Err(AirSearchError::DuplicatePatternId);
         }
@@ -193,6 +202,9 @@ pub fn search(text: &str, patterns: &[AirPattern]) -> Result<AirReport, AirSearc
             continue;
         };
         for piece in code.split('@').skip(1) {
+            if piece.starts_with('"') {
+                return Err(AirSearchError::QuotedIdentifier);
+            }
             let ident = ident_after(piece);
             for (p, slot) in patterns.iter().zip(counts.iter_mut()) {
                 let hit = ident == p.symbol

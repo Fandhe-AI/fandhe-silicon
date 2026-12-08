@@ -231,6 +231,8 @@ fn error_text_is_fixed() {
         DuplicateFunctionName,
         EmptyPatterns,
         DuplicatePatternId,
+        EmptyPatternKey,
+        QuotedIdentifier,
         FunctionNotFound,
         UnknownPatternId,
     ] {
@@ -239,10 +241,41 @@ fn error_text_is_fixed() {
 }
 
 #[test]
-fn quoted_name_is_not_read() {
+fn quoted_name_is_error() {
     let text = with_header(
         "define void @k(ptr %a) #0 {\n  %1 = call half @\"air.fma.f16\"(half %a)\n  ret void\n}\n",
     );
-    let r = search(&text, &OP_PATTERNS[..1]).unwrap();
-    assert_eq!(r.count("k", OP_PATTERNS[0].id), Some(0));
+    assert_eq!(
+        search(&text, &OP_PATTERNS[..1]).unwrap_err(),
+        AirSearchError::QuotedIdentifier
+    );
+}
+
+#[test]
+fn empty_pattern_key_is_error() {
+    let ir = "define void @k() {\n  %1 = load ptr, ptr @.str\n  ret void\n}\n";
+    let empty_symbol = [AirPattern {
+        id: "e",
+        symbol: "",
+    }];
+    assert_eq!(
+        search(ir, &empty_symbol).unwrap_err(),
+        AirSearchError::EmptyPatternKey
+    );
+    let empty_id = [AirPattern {
+        id: "",
+        symbol: "air.fma.f16",
+    }];
+    assert_eq!(
+        search(ir, &empty_id).unwrap_err(),
+        AirSearchError::EmptyPatternKey
+    );
+}
+
+#[test]
+fn dotted_suffix_is_counted() {
+    let ir =
+        "define void @k() {\n  %1 = call float @air.simd_sum.f32.v2(float %w)\n  ret void\n}\n";
+    let r = search(ir, &OP_PATTERNS).unwrap();
+    assert_eq!(r.count("k", "subgroup-sum-f32"), Some(1));
 }
