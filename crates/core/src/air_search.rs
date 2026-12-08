@@ -73,6 +73,8 @@ pub enum AirSearchError {
     EmptyPatternKey,
     /// 本文の中に、引用符つきの識別子（`@"name"`）がある。読めないので数えずに拒む。
     QuotedIdentifier,
+    /// 本文の中に、呼び出し先が同じ行で決まらない `call`・`invoke` の行がある（複数行の呼び出しなど）。
+    UnparsedCall,
     /// 判定で指した入口が報告に無い。
     FunctionNotFound,
     /// 判定で指した id が報告のパターンに無い。
@@ -93,6 +95,7 @@ impl AirSearchError {
             Self::DuplicatePatternId => "pattern id is duplicated",
             Self::EmptyPatternKey => "pattern id or symbol is empty",
             Self::QuotedIdentifier => "quoted identifier is not supported",
+            Self::UnparsedCall => "call target is not on the same line",
             Self::FunctionNotFound => "function is not found",
             Self::UnknownPatternId => "pattern id is unknown",
         }
@@ -166,55 +169,66 @@ fn code_part(line: &str) -> Result<String, AirSearchError> {
 
 /// 行の呼び出し（`call`・`invoke`）の呼び出し先の識別子。
 ///
-/// キーワードの後ろの、括弧の外の最初の `@` だけを呼び出し先とする。
-/// 関数アドレスの参照（`ptrtoint ptr @name to i64` など）と引数の中の `@` は数えない。
-fn callee(code: &str) -> Option<&str> {
+/// キーワードの後ろを、括弧の外で読み、最初の `@name` を呼び出し先とする。
+/// 戻り値の型や属性の括弧（`align(4)`・`addrspace(1)*` など）は読み飛ばす。
+/// `%name(` の形（間接呼び出し）と `asm` は呼び出し先を持たないので `None`。
+/// 関数アドレスの参照（`ptrtoint ptr @name to i64`）・引数の中の `@`・メタデータの `@` は数えない。
+/// 呼び出し先が行の中で決まらない形（呼び出し先が次の行にある複数行の呼び出しなど）は、
+/// 0 件として通さず `UnparsedCall` で返す。
+fn callee(code: &str) -> Result<Option<&str>, AirSearchError> {
     let is_word = |c: char| is_ident_char(c) || matches!(c, '%' | '@' | '!');
     let mut start = 0;
     let after = loop {
         let rest = &code[start..];
-        let pos = rest
+        let Some((i, len)) = rest
             .find("call")
             .map(|i| (i, 4))
             .into_iter()
             .chain(rest.find("invoke").map(|i| (i, 6)))
-            .min_by_key(|(i, _)| *i)?;
-        let (i, len) = pos;
+            .min_by_key(|(i, _)| *i)
+        else {
+            return Ok(None);
+        };
         let b = start + i;
         let before_ok = code[..b].chars().next_back().is_none_or(|c| !is_word(c));
-        let after_ok = code[b + len..].chars().next().is_none_or(|c| !is_word(c));
+        let after_ok = code[b + len..]
+            .chars()
+            .next()
+            .is_none_or(|c| !is_word(c) && c != ':');
         if before_ok && after_ok {
             break &code[b + len..];
         }
         start = b + len;
     };
-    // 呼び出し先のオペランドだけを読む。括弧（引数・型）を閉じた後は、
-    // 次の非空白が `@` のときだけ読み続け、メタデータなどへは進まない。
     let mut depth = 0usize;
-    let mut closed = false;
-    for (i, c) in after.char_indices() {
-        if closed {
-            if c.is_whitespace() {
-                continue;
-            }
-            if c == '@' {
-                return Some(ident_after(&after[i + 1..]));
-            }
-            return None;
-        }
+    let mut chars = after.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
         match c {
             '(' => depth += 1,
-            ')' => {
-                depth = depth.saturating_sub(1);
-                if depth == 0 {
-                    closed = true;
+            ')' => depth = depth.saturating_sub(1),
+            '@' if depth == 0 => return Ok(Some(ident_after(&after[i + 1..]))),
+            '%' if depth == 0 => {
+                // `%name(` は間接呼び出し。`%struct.T` のような型名は読み飛ばす。
+                let ident = ident_after(&after[i + 1..]);
+                let tail = after[i + 1 + ident.len()..].trim_start();
+                if tail.starts_with('(') {
+                    return Ok(None);
                 }
             }
-            '@' if depth == 0 => return Some(ident_after(&after[i + 1..])),
+            c if depth == 0 && c.is_ascii_alphabetic() => {
+                let word = ident_after(&after[i..]);
+                if word == "asm" {
+                    return Ok(None);
+                }
+                // 語の残りを読み飛ばす。
+                for _ in 1..word.chars().count() {
+                    chars.next();
+                }
+            }
             _ => {}
         }
     }
-    None
+    Err(AirSearchError::UnparsedCall)
 }
 
 /// 行が `define` の行か（行頭に字下げが無く、`define` の後が空白か行末）。
@@ -281,7 +295,7 @@ pub fn search(text: &str, patterns: &[AirPattern]) -> Result<AirReport, AirSearc
         let Some((_, counts)) = functions.last_mut() else {
             continue;
         };
-        if let Some(ident) = callee(&code) {
+        if let Some(ident) = callee(&code)? {
             for (p, slot) in patterns.iter().zip(counts.iter_mut()) {
                 let hit = ident == p.symbol
                     || ident

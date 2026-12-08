@@ -44,6 +44,7 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 | `{` で終わらない `define` の行 | `DefineNotOpened` |
 | 名前の無い `define` の行 | `MissingFunctionName` |
 | 閉じない本文、本文の中の次の `define` の行 | `UnterminatedFunction` |
+| 呼び出し先が同じ行で決まらない `call`・`invoke` の行 | `UnparsedCall` |
 | 本文のある関数の名前の重複 | `DuplicateFunctionName` |
 | パターンの列が空 | `EmptyPatterns` |
 | パターンの id か symbol が空 | `EmptyPatternKey` |

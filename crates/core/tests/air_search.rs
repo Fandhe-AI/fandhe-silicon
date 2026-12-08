@@ -135,13 +135,17 @@ fn judge_input(g_call: bool) -> String {
                 "@air.atomic.global.add.f32(ptr %p)",
             ),
         };
-        s.push_str(&format!("define void @n_{op}() {{\n  call {n_call}\n}}\n"));
+        s.push_str(&format!(
+            "define void @n_{op}() {{\n  call void {n_call}\n}}\n"
+        ));
         let body = if g_call && op == "add" {
             g_body
         } else {
-            "fadd"
+            "@other()"
         };
-        s.push_str(&format!("define void @g_{op}() {{\n  call {body}\n}}\n"));
+        s.push_str(&format!(
+            "define void @g_{op}() {{\n  call void {body}\n}}\n"
+        ));
     }
     s
 }
@@ -306,4 +310,76 @@ fn tail_call_is_counted() {
     let ir = "define void @k() {\n  %1 = tail call half @air.fma.f16(half %a)\n  ret void\n}\n";
     let r = search(ir, &OP_PATTERNS).unwrap();
     assert_eq!(r.count("k", "f16-fma"), Some(1));
+}
+
+fn count_f16(body: &str) -> u64 {
+    let ir = format!("define void @k() {{\n{body}  ret void\n}}\n");
+    search(&ir, &OP_PATTERNS)
+        .unwrap()
+        .count("k", "f16-fma")
+        .unwrap()
+}
+
+#[test]
+fn callee_metadata_reference_is_not_counted() {
+    let n = count_f16("  %1 = call half %f(half %x), !callees !{ptr @air.fma.f16}\n");
+    assert_eq!(n, 0);
+}
+
+#[test]
+fn call_inside_identifier_is_not_a_call() {
+    let n = count_f16(
+        "  %my-call = ptrtoint ptr @air.fma.f16 to i64\n  %a$invoke = ptrtoint ptr @air.fma.f16 to i64\n",
+    );
+    assert_eq!(n, 0);
+}
+
+#[test]
+fn invoke_is_counted() {
+    let n = count_f16("  %1 = invoke half @air.fma.f16(half %x) to label %ok unwind label %bad\n");
+    assert_eq!(n, 1);
+}
+
+#[test]
+fn explicit_function_type_call_is_counted() {
+    let n =
+        count_f16("  %1 = call half (half, half, half) @air.fma.f16(half %x, half %y, half %z)\n");
+    assert_eq!(n, 1);
+}
+
+#[test]
+fn parenthesized_attributes_before_callee_are_counted() {
+    assert_eq!(
+        count_f16("  %1 = call ptr align(4) noundef @air.fma.f16(half %x)\n"),
+        1
+    );
+    assert_eq!(
+        count_f16("  %1 = call float addrspace(1)* @air.fma.f16(half %x)\n"),
+        1
+    );
+    assert_eq!(
+        count_f16("  %1 = call %struct.T @air.fma.f16(half %x)\n"),
+        1
+    );
+}
+
+#[test]
+fn multiline_call_is_rejected() {
+    let ir = "define void @k() {\n  %1 = call half\n    @air.fma.f16(half %x)\n  ret void\n}\n";
+    assert_eq!(
+        search(ir, &OP_PATTERNS).unwrap_err(),
+        AirSearchError::UnparsedCall
+    );
+    let ir =
+        "define void @k() {\n  %1 = call half align(4)\n    @air.fma.f16(half %x)\n  ret void\n}\n";
+    assert_eq!(
+        search(ir, &OP_PATTERNS).unwrap_err(),
+        AirSearchError::UnparsedCall
+    );
+}
+
+#[test]
+fn inline_asm_and_indirect_calls_are_not_rejected() {
+    let n = count_f16("  call void asm sideeffect \"nop\", \"\"()\n  call void %f(half %x)\n");
+    assert_eq!(n, 0);
 }
