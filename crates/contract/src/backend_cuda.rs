@@ -143,7 +143,7 @@ use cudarc::driver::{
 use cudarc::nvrtc::{CompileError, CompileOptions, Ptx};
 use fandhe_silicon_core::capability::{
     BackendKind, Capabilities, CapabilityEvidence, CapabilityLevel, CapabilityQuery, FeatureId,
-    LimitsTable,
+    LimitsTable, WEBGPU_DEVICE_PORT, WEBGPU_HANDLE_PORT, WEBGPU_PORT_UNSUPPORTED,
 };
 use fandhe_silicon_core::capability_requirement::{
     Requirement, check_requirements, merge_requirements,
@@ -1073,7 +1073,11 @@ fn evaluate(rule: &CudaRule, snapshot: &CapabilitySnapshot) -> CapabilityQuery {
 
 /// 捕捉した値と表から 1 つの機能の値を決める純粋な関数。下位の API を呼ばない。
 /// `CudaDevice` の `query`・`query_ex` から呼ばれる。
+/// WebGPU の 2 つの口の鍵は鍵の一覧の外にあり、表を引かず捕捉の値によらず `WEBGPU_PORT_UNSUPPORTED` を返す。
 fn cuda_capability_of(snapshot: &CapabilitySnapshot, feature: FeatureId) -> CapabilityQuery {
+    if feature == WEBGPU_DEVICE_PORT || feature == WEBGPU_HANDLE_PORT {
+        return WEBGPU_PORT_UNSUPPORTED;
+    }
     if feature == fandhe_silicon_core::capability::API_DEVICE_CREATE_TEXTURE {
         return texture::create_texture_query(true);
     }
@@ -20152,6 +20156,112 @@ mod capability_list_tests {
             }
         }
         out
+    }
+
+    const WEBGPU_PORTS: [FeatureId; 2] = [WEBGPU_DEVICE_PORT, WEBGPU_HANDLE_PORT];
+
+    /// probe の捕捉なし・全通過・全不通過の 3 通り。
+    fn probes() -> [(&'static str, Option<CudaProbeSnapshot>); 3] {
+        [
+            ("none", None),
+            (
+                "all-passed",
+                Some(CudaProbeSnapshot::from_passed(
+                    [true; CUDA_PROBE_TABLE.len()],
+                )),
+            ),
+            (
+                "all-failed",
+                Some(CudaProbeSnapshot::from_passed(
+                    [false; CUDA_PROBE_TABLE.len()],
+                )),
+            ),
+        ]
+    }
+
+    // TASK-155 のポインタ。
+    /// WebGPU の 2 つの口の鍵は、どの捕捉・probe でも `WEBGPU_PORT_UNSUPPORTED`。
+    #[test]
+    fn webgpu_ports_return_the_unsupported_value_for_every_capture() {
+        for snapshot in snapshots() {
+            for key in WEBGPU_PORTS {
+                assert_eq!(
+                    cuda_capability_of(&snapshot, key),
+                    WEBGPU_PORT_UNSUPPORTED,
+                    "{key:?} {snapshot:?}"
+                );
+                for (name, probe) in probes() {
+                    assert_eq!(
+                        cuda_capability_with_probe(&snapshot, probe.as_ref(), key),
+                        WEBGPU_PORT_UNSUPPORTED,
+                        "{key:?} {snapshot:?} {name}"
+                    );
+                }
+            }
+        }
+    }
+
+    // TASK-155 のポインタ。
+    /// 2 つの鍵は 4 つの鍵の一覧にも、機能の表・probe の表にも無い。
+    #[test]
+    fn webgpu_ports_are_outside_every_key_list_and_table() {
+        for key in WEBGPU_PORTS {
+            for list in LISTS {
+                assert!(!list.keys().contains(&key), "{list:?} {key:?}");
+            }
+            assert!(
+                fandhe_silicon_core::capability_table::find_row(&CUDA_FEATURE_TABLE, key).is_none(),
+                "{key:?}"
+            );
+            assert!(
+                CUDA_PROBE_TABLE.iter().all(|row| row.feature != key),
+                "{key:?}"
+            );
+        }
+    }
+
+    // TASK-155 のポインタ。
+    /// 全捕捉と probe の 3 通りで、共通の検査 `check_webgpu_ports` が `Ok`。
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn webgpu_ports_pass_the_common_check() {
+        use fandhe_silicon_core::capability_rule::check_webgpu_ports;
+
+        struct Probed(CapabilitySnapshot, Option<CudaProbeSnapshot>);
+
+        impl Capabilities for Probed {
+            fn query(&self, feature: FeatureId) -> CapabilityLevel {
+                self.query_ex(feature).level
+            }
+
+            fn limits(&self) -> &LimitsTable {
+                static LIMITS: LimitsTable = LimitsTable {
+                    max_buffer_bytes: 1,
+                    max_dispatch_dims: [1, 1, 1],
+                    max_texture_size: 0,
+                };
+                &LIMITS
+            }
+
+            fn query_ex(&self, feature: FeatureId) -> CapabilityQuery {
+                cuda_capability_with_probe(&self.0, self.1.as_ref(), feature)
+            }
+        }
+
+        for snapshot in snapshots() {
+            assert_eq!(
+                check_webgpu_ports(&TableCaps(snapshot)),
+                Ok(()),
+                "{snapshot:?}"
+            );
+            for (name, probe) in probes() {
+                assert_eq!(
+                    check_webgpu_ports(&Probed(snapshot, probe)),
+                    Ok(()),
+                    "{snapshot:?} {name}"
+                );
+            }
+        }
     }
 
     /// 4 つの一覧のどれでも、`query_list` の長さと鍵の並びが `keys()` と同じで、各要素の値が同じ鍵の `query_ex` と等しい。
