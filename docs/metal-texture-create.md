@@ -276,7 +276,7 @@ cargo test -p fandhe-silicon-contract --features backend-metal,graphics --lib te
 - Metal の形式への写しは、ASTC が `Unorm` を LDR、`UnormSrgb` を sRGB、`Hdr` を HDR の接尾の形式に、`Etc2Rgba8*` が EAC の RGBA8 の形式に写す。写しが `Some` を返す形式は `texture_format_floor` が `Some` を返す形式と一致する。
 - `texture_format_min_family` は、ETC2・EAC と ASTC の `Unorm`・`UnormSrgb` で 2、ASTC の `Hdr` で 6 を返す。下限に届かない世代と捕捉のない世代は `Unsupported`。
 - 圧縮形式の 3 次元は、ASTC では `texture_plan` が `Unsupported`、ETC2・EAC では共通の検査が先に `InvalidArgument` で拒む。
-- 提供する形式の期待は、5 つの集合（`PROVIDED_BASE`・`PROVIDED_16BIT_NORM`・`PROVIDED_BC`・`PROVIDED_ETC2_EAC`・`PROVIDED_ASTC`）の和（114 形式）との完全一致。device の試験の件数は 48 に、BC の性質が真なら 14、Apple2 以上なら 38、Apple6 以上なら 14 を足した値。
+- この節の時点の値（今の値は後の節の補い）。提供する形式の期待は、5 つの集合（`PROVIDED_BASE`・`PROVIDED_16BIT_NORM`・`PROVIDED_BC`・`PROVIDED_ETC2_EAC`・`PROVIDED_ASTC`）の和（114 形式）との完全一致。device の試験の件数は 48 に、BC の性質が真なら 14、Apple2 以上なら 38、Apple6 以上なら 14 を足した値。
 - lib の試験: `astc_set_is_the_product_of_blocks_and_channels`・`etc2_eac_and_astc_formats_need_their_min_family`・`etc2_eac_and_astc_reject_three_dimensional_and_unaligned_sizes`・`astc_block_byte_count_overflow_is_invalid_argument`。写しの試験 `texture_format_map_tests` は macOS で流れる。
 
 ```bash
