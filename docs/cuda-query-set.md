@@ -48,9 +48,10 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 1 | 記録先がこの device で開いていない | `InvalidArgument` |
 | 2 | ロストの後 | `DeviceLost` |
 | 3 | handle が別の device のもの | `DeviceMismatch` |
-| 4 | 表に無い（破棄済みを含む）・種類や個数が表と合わない | `InvalidArgument` |
+| 4 | 表に無い（破棄済みを含む） | `InvalidArgument` |
 | 5 | 世代が違う | `InvalidArgument` |
-| 6 | 種類が `Timestamp` でない・添字が個数以上 | `InvalidArgument` |
+| 6 | 種類や個数が表と合わない | `InvalidArgument` |
+| 7 | 種類が `Timestamp` でない・添字が個数以上 | `InvalidArgument` |
 
 - 投入の時、記録した組が表に無い・世代が違うときは、何も積まずに `InvalidArgument` を返す
 - 投入は記録の順に、時刻を測れる新しい event を stream に記録して枠へ入れる。同じ添字への 2 回目は枠を新しい event に置き換える
