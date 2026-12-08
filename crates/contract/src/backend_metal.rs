@@ -130,17 +130,22 @@ use fandhe_silicon_core::texture::{
 #[cfg(feature = "graphics")]
 use fandhe_silicon_core::texture_format::TextureFormat;
 use fandhe_silicon_core::texture_format_key::{
-    TEXFORMAT_BGRA8_UNORM, TEXFORMAT_BGRA8_UNORM_SRGB, TEXFORMAT_R8_SINT, TEXFORMAT_R8_SNORM,
-    TEXFORMAT_R8_UINT, TEXFORMAT_R8_UNORM, TEXFORMAT_R16_FLOAT, TEXFORMAT_R16_SINT,
-    TEXFORMAT_R16_SNORM, TEXFORMAT_R16_UINT, TEXFORMAT_R16_UNORM, TEXFORMAT_R32_FLOAT,
-    TEXFORMAT_R32_SINT, TEXFORMAT_R32_UINT, TEXFORMAT_RG8_SINT, TEXFORMAT_RG8_SNORM,
-    TEXFORMAT_RG8_UINT, TEXFORMAT_RG8_UNORM, TEXFORMAT_RG11B10_UFLOAT, TEXFORMAT_RG16_FLOAT,
-    TEXFORMAT_RG16_SINT, TEXFORMAT_RG16_SNORM, TEXFORMAT_RG16_UINT, TEXFORMAT_RG16_UNORM,
-    TEXFORMAT_RG32_FLOAT, TEXFORMAT_RG32_SINT, TEXFORMAT_RG32_UINT, TEXFORMAT_RGB9E5_UFLOAT,
-    TEXFORMAT_RGB10A2_UINT, TEXFORMAT_RGB10A2_UNORM, TEXFORMAT_RGBA8_SINT, TEXFORMAT_RGBA8_SNORM,
-    TEXFORMAT_RGBA8_UINT, TEXFORMAT_RGBA8_UNORM, TEXFORMAT_RGBA8_UNORM_SRGB,
-    TEXFORMAT_RGBA16_FLOAT, TEXFORMAT_RGBA16_SINT, TEXFORMAT_RGBA16_SNORM, TEXFORMAT_RGBA16_UINT,
-    TEXFORMAT_RGBA16_UNORM, TEXFORMAT_RGBA32_FLOAT, TEXFORMAT_RGBA32_SINT, TEXFORMAT_RGBA32_UINT,
+    TEXFORMAT_BC1_RGBA_UNORM, TEXFORMAT_BC1_RGBA_UNORM_SRGB, TEXFORMAT_BC2_RGBA_UNORM,
+    TEXFORMAT_BC2_RGBA_UNORM_SRGB, TEXFORMAT_BC3_RGBA_UNORM, TEXFORMAT_BC3_RGBA_UNORM_SRGB,
+    TEXFORMAT_BC4_R_SNORM, TEXFORMAT_BC4_R_UNORM, TEXFORMAT_BC5_RG_SNORM, TEXFORMAT_BC5_RG_UNORM,
+    TEXFORMAT_BC6H_RGB_FLOAT, TEXFORMAT_BC6H_RGB_UFLOAT, TEXFORMAT_BC7_RGBA_UNORM,
+    TEXFORMAT_BC7_RGBA_UNORM_SRGB, TEXFORMAT_BGRA8_UNORM, TEXFORMAT_BGRA8_UNORM_SRGB,
+    TEXFORMAT_R8_SINT, TEXFORMAT_R8_SNORM, TEXFORMAT_R8_UINT, TEXFORMAT_R8_UNORM,
+    TEXFORMAT_R16_FLOAT, TEXFORMAT_R16_SINT, TEXFORMAT_R16_SNORM, TEXFORMAT_R16_UINT,
+    TEXFORMAT_R16_UNORM, TEXFORMAT_R32_FLOAT, TEXFORMAT_R32_SINT, TEXFORMAT_R32_UINT,
+    TEXFORMAT_RG8_SINT, TEXFORMAT_RG8_SNORM, TEXFORMAT_RG8_UINT, TEXFORMAT_RG8_UNORM,
+    TEXFORMAT_RG11B10_UFLOAT, TEXFORMAT_RG16_FLOAT, TEXFORMAT_RG16_SINT, TEXFORMAT_RG16_SNORM,
+    TEXFORMAT_RG16_UINT, TEXFORMAT_RG16_UNORM, TEXFORMAT_RG32_FLOAT, TEXFORMAT_RG32_SINT,
+    TEXFORMAT_RG32_UINT, TEXFORMAT_RGB9E5_UFLOAT, TEXFORMAT_RGB10A2_UINT, TEXFORMAT_RGB10A2_UNORM,
+    TEXFORMAT_RGBA8_SINT, TEXFORMAT_RGBA8_SNORM, TEXFORMAT_RGBA8_UINT, TEXFORMAT_RGBA8_UNORM,
+    TEXFORMAT_RGBA8_UNORM_SRGB, TEXFORMAT_RGBA16_FLOAT, TEXFORMAT_RGBA16_SINT,
+    TEXFORMAT_RGBA16_SNORM, TEXFORMAT_RGBA16_UINT, TEXFORMAT_RGBA16_UNORM, TEXFORMAT_RGBA32_FLOAT,
+    TEXFORMAT_RGBA32_SINT, TEXFORMAT_RGBA32_UINT,
 };
 
 /// 部分範囲 `[offset, offset + len)` を確保長 `allocation_len` に照らし、ホストの `usize` の組にして返す。
@@ -4989,7 +4994,6 @@ struct MetalCapabilitySnapshot {
     /// device が満たす Apple の GPU family の最も高い世代（1〜9）。1 つも満たさないときは `None`。
     apple_family: Option<u8>,
     /// device を作るときに 1 回だけ捕捉する、BC の圧縮形式を受けるかの性質。
-    #[cfg_attr(not(feature = "graphics"), allow(dead_code))]
     bc_texture_compression: bool,
 }
 
@@ -5031,6 +5035,9 @@ enum MetalRule {
     NotSupported {
         evidence: Option<CapabilityEvidence>,
     },
+    /// 捕捉した `bc_texture_compression` が真なら `S2`、偽なら `Unsupported`（`NotSupported`・`RuntimeApi`）。
+    /// 捕捉に失敗していれば `S0`。Apple の GPU family の世代は読まない。
+    BcCompression,
 }
 
 /// Metal の能力の表。行の無い鍵は `UNLISTED_FEATURE_QUERY` になる。
@@ -5158,7 +5165,7 @@ fn not_met(v: NotMet) -> CapabilityQuery {
     }
 }
 
-/// 1 つの行の規則を捕捉した値に当てる。`snapshot` が `None`（捕捉の失敗）なら、family の行は `S0`。
+/// 1 つの行の規則を捕捉した値に当てる。`snapshot` が `None`（捕捉の失敗）なら、family の行と BC の行は `S0`。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn metal_evaluate(rule: &MetalRule, snapshot: Option<&MetalCapabilitySnapshot>) -> CapabilityQuery {
     match *rule {
@@ -5188,6 +5195,14 @@ fn metal_evaluate(rule: &MetalRule, snapshot: Option<&MetalCapabilitySnapshot>) 
                 None => not_met(without_apple),
             },
         },
+        MetalRule::BcCompression => match snapshot {
+            None => CapabilityQuery {
+                level: CapabilityLevel::S0,
+                unsupported_reason: None,
+                evidence: None,
+            },
+            Some(s) => metal_runtime_decided(s.bc_texture_compression),
+        },
     }
 }
 
@@ -5212,7 +5227,7 @@ const CREATE_TEXTURE_UNCAPTURED_QUERY: CapabilityQuery = CapabilityQuery {
 /// 形式の鍵（`texformat:`）の表。`METAL_FEATURE_TABLE` に行の無い鍵のときに引く。
 /// ここにも行の無い形式の鍵は `UNLISTED_FEATURE_QUERY` になる。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-static METAL_TEXTURE_FORMAT_TABLE: [FeatureRow<MetalRule>; 43] = [
+static METAL_TEXTURE_FORMAT_TABLE: [FeatureRow<MetalRule>; 57] = [
     FeatureRow {
         feature: TEXFORMAT_R8_UNORM,
         rule: MetalRule::AppleFamily {
@@ -5599,6 +5614,76 @@ static METAL_TEXTURE_FORMAT_TABLE: [FeatureRow<MetalRule>; 43] = [
             without_apple: NotMet::NotSupported,
         },
         source: "Metal Feature Set Tables; MTLDevice.supportsFamily",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_BC1_RGBA_UNORM,
+        rule: MetalRule::BcCompression,
+        source: "Metal Feature Set Tables; MTLDevice.supportsBCTextureCompression",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_BC1_RGBA_UNORM_SRGB,
+        rule: MetalRule::BcCompression,
+        source: "Metal Feature Set Tables; MTLDevice.supportsBCTextureCompression",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_BC2_RGBA_UNORM,
+        rule: MetalRule::BcCompression,
+        source: "Metal Feature Set Tables; MTLDevice.supportsBCTextureCompression",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_BC2_RGBA_UNORM_SRGB,
+        rule: MetalRule::BcCompression,
+        source: "Metal Feature Set Tables; MTLDevice.supportsBCTextureCompression",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_BC3_RGBA_UNORM,
+        rule: MetalRule::BcCompression,
+        source: "Metal Feature Set Tables; MTLDevice.supportsBCTextureCompression",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_BC3_RGBA_UNORM_SRGB,
+        rule: MetalRule::BcCompression,
+        source: "Metal Feature Set Tables; MTLDevice.supportsBCTextureCompression",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_BC4_R_UNORM,
+        rule: MetalRule::BcCompression,
+        source: "Metal Feature Set Tables; MTLDevice.supportsBCTextureCompression",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_BC4_R_SNORM,
+        rule: MetalRule::BcCompression,
+        source: "Metal Feature Set Tables; MTLDevice.supportsBCTextureCompression",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_BC5_RG_UNORM,
+        rule: MetalRule::BcCompression,
+        source: "Metal Feature Set Tables; MTLDevice.supportsBCTextureCompression",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_BC5_RG_SNORM,
+        rule: MetalRule::BcCompression,
+        source: "Metal Feature Set Tables; MTLDevice.supportsBCTextureCompression",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_BC6H_RGB_UFLOAT,
+        rule: MetalRule::BcCompression,
+        source: "Metal Feature Set Tables; MTLDevice.supportsBCTextureCompression",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_BC6H_RGB_FLOAT,
+        rule: MetalRule::BcCompression,
+        source: "Metal Feature Set Tables; MTLDevice.supportsBCTextureCompression",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_BC7_RGBA_UNORM,
+        rule: MetalRule::BcCompression,
+        source: "Metal Feature Set Tables; MTLDevice.supportsBCTextureCompression",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_BC7_RGBA_UNORM_SRGB,
+        rule: MetalRule::BcCompression,
+        source: "Metal Feature Set Tables; MTLDevice.supportsBCTextureCompression",
     },
 ];
 
@@ -6110,6 +6195,25 @@ mod texture_format_key_tests {
         ]
     }
 
+    fn bc_keys() -> [FeatureId; 14] {
+        [
+            TEXFORMAT_BC1_RGBA_UNORM,
+            TEXFORMAT_BC1_RGBA_UNORM_SRGB,
+            TEXFORMAT_BC2_RGBA_UNORM,
+            TEXFORMAT_BC2_RGBA_UNORM_SRGB,
+            TEXFORMAT_BC3_RGBA_UNORM,
+            TEXFORMAT_BC3_RGBA_UNORM_SRGB,
+            TEXFORMAT_BC4_R_UNORM,
+            TEXFORMAT_BC4_R_SNORM,
+            TEXFORMAT_BC5_RG_UNORM,
+            TEXFORMAT_BC5_RG_SNORM,
+            TEXFORMAT_BC6H_RGB_UFLOAT,
+            TEXFORMAT_BC6H_RGB_FLOAT,
+            TEXFORMAT_BC7_RGBA_UNORM,
+            TEXFORMAT_BC7_RGBA_UNORM_SRGB,
+        ]
+    }
+
     fn all_format_keys() -> Vec<FeatureId> {
         let mut keys = eight_bit_keys().to_vec();
         keys.extend(thirty_two_bit_and_packed_keys());
@@ -6126,13 +6230,19 @@ mod texture_format_key_tests {
 
     #[test]
     fn rows_carry_the_registered_format_keys_and_the_family_rule() {
-        let keys = all_format_keys();
+        let family_keys = all_format_keys();
+        let mut keys = family_keys.clone();
+        keys.extend(bc_keys());
         let row_keys: Vec<FeatureId> = METAL_TEXTURE_FORMAT_TABLE
             .iter()
             .map(|r| r.feature)
             .collect();
         assert_eq!(row_keys, keys);
-        for row in &METAL_TEXTURE_FORMAT_TABLE {
+        assert_eq!(METAL_TEXTURE_FORMAT_TABLE.len(), 57);
+        let (family_rows, bc_rows) = METAL_TEXTURE_FORMAT_TABLE.split_at(family_keys.len());
+        assert_eq!(family_rows.len(), 43);
+        assert_eq!(bc_rows.len(), 14);
+        for row in family_rows {
             assert!(matches!(
                 row.rule,
                 MetalRule::AppleFamily {
@@ -6141,6 +6251,9 @@ mod texture_format_key_tests {
                     without_apple: NotMet::NotSupported,
                 }
             ));
+        }
+        for row in bc_rows {
+            assert_eq!(row.rule, MetalRule::BcCompression, "{:?}", row.feature);
         }
         for k in keys {
             assert!(TEXTURE_FORMAT_QUERY_KEYS.contains(&k), "{k:?}");
@@ -6183,7 +6296,8 @@ mod texture_format_key_tests {
 
     #[test]
     fn other_format_keys_have_no_row() {
-        let own = all_format_keys();
+        let mut own = all_format_keys();
+        own.extend(bc_keys());
         for k in TEXTURE_FORMAT_QUERY_KEYS
             .iter()
             .filter(|k| !own.contains(k))
@@ -6790,6 +6904,271 @@ mod texture_format_sixteen_bit_capture_tests {
     }
 }
 
+/// BC 14 形式の鍵の値の device に触らない試験（TASK-1319。どの OS でも流れる）。
+#[cfg(test)]
+mod texture_format_bc_capture_tests {
+    use super::*;
+    use fandhe_silicon_core::capability::LimitsTable;
+    use fandhe_silicon_core::downlevel_key::DOWNLEVEL_QUERY_KEYS;
+    use fandhe_silicon_core::limit_key::LIMIT_QUERY_KEYS;
+    use fandhe_silicon_core::texture_format_key::{TEXTURE_FORMAT_QUERY_KEYS, TEXTURE_FORMAT_ROWS};
+
+    fn keys() -> [FeatureId; 14] {
+        [
+            TEXFORMAT_BC1_RGBA_UNORM,
+            TEXFORMAT_BC1_RGBA_UNORM_SRGB,
+            TEXFORMAT_BC2_RGBA_UNORM,
+            TEXFORMAT_BC2_RGBA_UNORM_SRGB,
+            TEXFORMAT_BC3_RGBA_UNORM,
+            TEXFORMAT_BC3_RGBA_UNORM_SRGB,
+            TEXFORMAT_BC4_R_UNORM,
+            TEXFORMAT_BC4_R_SNORM,
+            TEXFORMAT_BC5_RG_UNORM,
+            TEXFORMAT_BC5_RG_SNORM,
+            TEXFORMAT_BC6H_RGB_UFLOAT,
+            TEXFORMAT_BC6H_RGB_FLOAT,
+            TEXFORMAT_BC7_RGBA_UNORM,
+            TEXFORMAT_BC7_RGBA_UNORM_SRGB,
+        ]
+    }
+
+    #[cfg(feature = "graphics")]
+    fn pairs() -> [(TextureFormat, FeatureId); 14] {
+        [
+            (TextureFormat::Bc1RgbaUnorm, TEXFORMAT_BC1_RGBA_UNORM),
+            (
+                TextureFormat::Bc1RgbaUnormSrgb,
+                TEXFORMAT_BC1_RGBA_UNORM_SRGB,
+            ),
+            (TextureFormat::Bc2RgbaUnorm, TEXFORMAT_BC2_RGBA_UNORM),
+            (
+                TextureFormat::Bc2RgbaUnormSrgb,
+                TEXFORMAT_BC2_RGBA_UNORM_SRGB,
+            ),
+            (TextureFormat::Bc3RgbaUnorm, TEXFORMAT_BC3_RGBA_UNORM),
+            (
+                TextureFormat::Bc3RgbaUnormSrgb,
+                TEXFORMAT_BC3_RGBA_UNORM_SRGB,
+            ),
+            (TextureFormat::Bc4RUnorm, TEXFORMAT_BC4_R_UNORM),
+            (TextureFormat::Bc4RSnorm, TEXFORMAT_BC4_R_SNORM),
+            (TextureFormat::Bc5RgUnorm, TEXFORMAT_BC5_RG_UNORM),
+            (TextureFormat::Bc5RgSnorm, TEXFORMAT_BC5_RG_SNORM),
+            (TextureFormat::Bc6hRgbUfloat, TEXFORMAT_BC6H_RGB_UFLOAT),
+            (TextureFormat::Bc6hRgbFloat, TEXFORMAT_BC6H_RGB_FLOAT),
+            (TextureFormat::Bc7RgbaUnorm, TEXFORMAT_BC7_RGBA_UNORM),
+            (
+                TextureFormat::Bc7RgbaUnormSrgb,
+                TEXFORMAT_BC7_RGBA_UNORM_SRGB,
+            ),
+        ]
+    }
+
+    /// 捕捉の値 8 つと、それぞれで 14 鍵が返す値。
+    fn captures() -> [(Option<MetalCapabilitySnapshot>, CapabilityQuery); 8] {
+        let snap = |g, bc| {
+            Some(MetalCapabilitySnapshot {
+                apple_family: g,
+                bc_texture_compression: bc,
+            })
+        };
+        let q = |level, reason, evidence| CapabilityQuery {
+            level,
+            unsupported_reason: reason,
+            evidence,
+        };
+        let no = q(
+            CapabilityLevel::Unsupported,
+            Some(UnsupportedReason::NotSupported),
+            Some(CapabilityEvidence::RuntimeApi),
+        );
+        let yes = q(
+            CapabilityLevel::S2,
+            None,
+            Some(CapabilityEvidence::RuntimeApi),
+        );
+        [
+            (None, q(CapabilityLevel::S0, None, None)),
+            (snap(None, false), no),
+            (snap(None, true), yes),
+            (snap(Some(6), false), no),
+            (snap(Some(7), false), no),
+            (snap(Some(7), true), yes),
+            (snap(Some(8), true), yes),
+            (snap(Some(9), true), yes),
+        ]
+    }
+
+    /// 捕捉の値を固定して `query_ex` を委ねる、device に触らない口。
+    struct Captured(Option<MetalCapabilitySnapshot>);
+
+    static LIMITS: LimitsTable = LimitsTable {
+        max_buffer_bytes: 0,
+        max_dispatch_dims: [0; 3],
+        max_texture_size: 0,
+    };
+
+    impl Capabilities for Captured {
+        fn query(&self, f: FeatureId) -> CapabilityLevel {
+            metal_capability_of(self.0.as_ref(), f).level
+        }
+        fn limits(&self) -> &LimitsTable {
+            &LIMITS
+        }
+        fn query_ex(&self, f: FeatureId) -> CapabilityQuery {
+            metal_capability_of(self.0.as_ref(), f)
+        }
+    }
+
+    #[test]
+    fn bc_keys_by_eight_captures() {
+        let ks = keys();
+        for (i, k) in ks.iter().enumerate() {
+            assert!(!ks[..i].contains(k), "{k:?}");
+        }
+        for k in ks {
+            assert!(TEXTURE_FORMAT_QUERY_KEYS.contains(&k), "{k:?}");
+            let rows: Vec<_> = METAL_TEXTURE_FORMAT_TABLE
+                .iter()
+                .filter(|r| r.feature == k)
+                .collect();
+            assert_eq!(rows.len(), 1, "{k:?}");
+            assert_eq!(rows[0].rule, MetalRule::BcCompression, "{k:?}");
+            assert!(find_row(&METAL_FEATURE_TABLE, k).is_none(), "{k:?}");
+            assert!(find_row(&METAL_SURFACE_TABLE, k).is_none(), "{k:?}");
+            let s0_at: Vec<usize> = captures()
+                .iter()
+                .enumerate()
+                .filter(|(_, (s, _))| {
+                    metal_capability_of(s.as_ref(), k).level == CapabilityLevel::S0
+                })
+                .map(|(i, _)| i)
+                .collect();
+            assert_eq!(s0_at, [0], "{k:?}");
+            for (s, expected) in captures() {
+                assert_eq!(metal_capability_of(s.as_ref(), k), expected, "{k:?} {s:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn format_unit_equals_query_ex_of_the_bc_keys() {
+        let pairs: Vec<_> = TEXTURE_FORMAT_ROWS
+            .iter()
+            .flat_map(|r| r.keys)
+            .filter(|p| keys().contains(&p.key))
+            .collect();
+        assert_eq!(pairs.len(), 14);
+        for (s, expected) in captures() {
+            let dev = Captured(s);
+            for p in &pairs {
+                let unit = dev.texture_format_features(p.format).format_query();
+                assert_eq!(unit, dev.query_ex(p.key), "{:?} {s:?}", p.key);
+                assert_eq!(unit, expected, "{:?} {s:?}", p.key);
+            }
+        }
+    }
+
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn bc_rows_pass_the_common_table_checks() {
+        use fandhe_silicon_core::capability_table_check::{check_table_keys, check_table_queries};
+
+        assert_eq!(
+            check_table_keys(&METAL_TEXTURE_FORMAT_TABLE, TEXTURE_FORMAT_QUERY_KEYS),
+            Ok(())
+        );
+        for (s, _) in captures() {
+            assert_eq!(
+                check_table_queries(
+                    &METAL_TEXTURE_FORMAT_TABLE,
+                    TEXTURE_FORMAT_QUERY_KEYS,
+                    |r| { metal_evaluate(r, s.as_ref()) }
+                ),
+                Ok(()),
+                "{s:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn bc_keys_are_looked_up_by_exact_match() {
+        let mut others: Vec<FeatureId> = [
+            "texformat:bc1rgbaunorm",
+            "texformat:Bc1RgbaUnorm ",
+            " texformat:Bc1RgbaUnorm",
+            "Bc1RgbaUnorm",
+            "texformat:Bc1",
+            "texformat:Bc7RgbaUnormSrg",
+            "texformat:Bc6hRgbUfloat2",
+            "",
+            "texformat:",
+        ]
+        .into_iter()
+        .map(FeatureId)
+        .collect();
+        others.extend(LIMIT_QUERY_KEYS.iter().copied());
+        others.extend(DOWNLEVEL_QUERY_KEYS.iter().copied());
+        for k in others {
+            assert!(!TEXTURE_FORMAT_QUERY_KEYS.contains(&k), "{k:?}");
+            assert!(find_row(&METAL_FEATURE_TABLE, k).is_none(), "{k:?}");
+            assert!(find_row(&METAL_TEXTURE_FORMAT_TABLE, k).is_none(), "{k:?}");
+            assert!(find_row(&METAL_SURFACE_TABLE, k).is_none(), "{k:?}");
+            for (s, _) in captures() {
+                assert_eq!(
+                    metal_capability_of(s.as_ref(), k),
+                    UNLISTED_FEATURE_QUERY,
+                    "{k:?} {s:?}"
+                );
+                assert_eq!(Captured(s).query_ex(k), UNLISTED_FEATURE_QUERY, "{k:?}");
+            }
+        }
+    }
+
+    /// BC 14 形式で、作成の計画・BC の門と問合せの値が捕捉の値ごとに一致すること。
+    #[cfg(feature = "graphics")]
+    #[test]
+    fn bc_plans_match_the_queries() {
+        use fandhe_silicon_core::texture::TextureExtent;
+
+        let unsupported = ContractError::Unsupported {
+            op: "create_texture",
+            backend: BackendKind::Metal,
+        };
+        for (format, key) in pairs() {
+            let d = TextureDescriptor::new(
+                TextureDimension::D2,
+                TextureExtent {
+                    width: 8,
+                    height: 8,
+                    depth_or_array_layers: 1,
+                },
+                format,
+                TextureUsage::TEXTURE_BINDING,
+            );
+            for (s, expected) in captures() {
+                let Some(snap) = s else { continue };
+                let level = metal_capability_of(Some(&snap), key).level;
+                assert_eq!(level, expected.level, "{format:?} {s:?}");
+                match snap.apple_family {
+                    Some(g) => {
+                        let creatable = texture_plan(&d, 16384, Some(g)).is_ok()
+                            && bc_creatable(format, Some(&snap));
+                        assert_eq!(creatable, level == CapabilityLevel::S2, "{format:?} {s:?}");
+                        assert_eq!(creatable, snap.bc_texture_compression, "{format:?} {s:?}");
+                    }
+                    None => {
+                        assert_eq!(
+                            texture_plan(&d, 16384, None).unwrap_err(),
+                            unsupported,
+                            "{format:?} {s:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
 /// テクスチャとサンプラーを作る操作の行の 2 つの鍵の値の試験（TASK-385。どの OS でも流れる）。
 #[cfg(test)]
 mod create_key_tests {
