@@ -129,3 +129,9 @@ cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda
 cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait,fault-injection --lib backend_cuda::resolve_settle_tests
 cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait --lib backend_cuda::gpu_timing_tests
 ```
+
+`wait_blocking(token, None)` は、冒頭の回収で投入が表から外れる前に時刻を読む組を控える。解放を保留したバッファと完了済みの投入が同時にあっても、その呼び出しが `Ok` なら `gpu_timing` は時刻を返す。device の要る試験は次のコマンドで流す。
+
+```sh
+cargo test -p fandhe-silicon-contract --features backend-cuda,fault-injection,native-blocking-wait --test backend_cuda_release_backlog gpu_timing -- --ignored
+```

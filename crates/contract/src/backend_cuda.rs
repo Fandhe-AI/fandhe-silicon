@@ -5964,10 +5964,8 @@ impl CommandQueue for CudaDevice {
         timeout: Option<std::time::Duration>,
     ) -> Result<(), ContractError> {
         let _deliver = self.lost_delivery();
-        self.release_finished();
-        check_wait_token(self.is_lost(), &token, self.id, self.current_generation())?;
-        // 回収で表から外れる前に、時刻を読む組を控える。
-        let span = if timeout.is_none() {
+        // 冒頭の回収で表から外れる前に、時刻を読む組を控える（自分の device の token だけ）。
+        let span = if timeout.is_none() && token.__backend_device_id() == self.id {
             self.lock_submissions()
                 .pending
                 .get(&token.sequence)
@@ -5975,6 +5973,8 @@ impl CommandQueue for CudaDevice {
         } else {
             None
         };
+        self.release_finished();
+        check_wait_token(self.is_lost(), &token, self.id, self.current_generation())?;
         let (step, event) = {
             let (_buffers, subs) = self.lock_observed();
             let step = subs.wait_step(token.sequence);
