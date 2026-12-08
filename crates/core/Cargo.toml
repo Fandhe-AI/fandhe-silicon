@@ -451,5 +451,9 @@ name = "native_kernel_stub"
 required-features = ["test-support", "native-blocking-wait"]
 
 [[test]]
+name = "native_probe_stub"
+required-features = ["test-support", "native-blocking-wait"]
+
+[[test]]
 name = "native_kernel_device_default"
 required-features = ["native-blocking-wait"]
