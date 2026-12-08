@@ -75,11 +75,12 @@ device に触らない試験で、同じファイルの `tests` module にある
 ## device の要る試験（3/4）
 
 `crates/contract/tests/backend_cuda_capability.rs` に置く。`required-features` は `backend-cuda` と `test-support`。
-どの試験も `#[ignore = "requires a CUDA device"]` 付きで、既定では流れない。
+どの試験も `#[ignore]` 付きで、既定では流れない。2 本は `requires a CUDA device`、`probe_rows_return_s3_when_the_probe_passes` は NVRTC が使え compute capability 7.5 以上の device を要る（`requires a CUDA device with NVRTC and compute capability 7.5 or later`）。
 
 | 試験 | 確かめること |
 | ---- | ------------ |
 | `rows_follow_the_compute_capability_and_the_attribute` | 閾値の 5 鍵が、`adapter_name` から読んだ compute capability が 7.5 以上なら、`FEATURE_SUBGROUP`・`FEATURE_SUBGROUP_BARRIER`・`FEATURE_SHADER_FLOAT32_ATOMIC` は `S3`・理由なし・`ProbeCompile`（NVRTC が読める device）か、NVRTC が使えない環境の `S2`・`RuntimeApi`、`FEATURE_EXPERIMENTAL_COOPERATIVE_MATRIX`・`FEATURE_SHADER_F16` は `S2`。未満ならどれも `Unsupported`。`S2` と `Unsupported` の根拠は `RuntimeApi`。`FEATURE_MAPPABLE_PRIMARY_BUFFERS` は「`S2`・理由なし」か「`Unsupported`・`NotSupported`」のどちらかで、根拠は `RuntimeApi`。ホストメモリ属性の取得に失敗した device では、この鍵だけ `S0`（理由・根拠なし）も許容する |
+| `probe_rows_return_s3_when_the_probe_passes` | NVRTC が使え compute capability 7.5 以上の device で、`FEATURE_SUBGROUP`・`FEATURE_SUBGROUP_BARRIER`・`FEATURE_SHADER_FLOAT32_ATOMIC` の `query_ex` が `S3`・`ProbeCompile` の値で、`query` も `S3`。probe が通らない環境では `S2` のままなので失敗する |
 | `every_key_passes_the_common_rules_without_s0` | 鍵の一覧のすべての鍵で `check_query_ex` が通り、`query` と `query_ex` の level が等しく、level が `S0` でない。鍵ごとに 1 行を標準出力に出す |
 
 確かめ方（device を使わない）: `cargo test -p fandhe-silicon-contract --features backend-cuda,test-support --test backend_cuda_capability` が `0 passed; 0 failed; 3 ignored` で終わること。
