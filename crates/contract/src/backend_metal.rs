@@ -12096,8 +12096,9 @@ mod imp {
     }
 
     /// 本体が返す device。共有の device は `Rc` で包んだ形で返る。
+    /// `MetalDevice` は大きいので、共有でない device も `Box` で包み、2 つの形の大きさをそろえる。
     enum Built {
-        Fresh(MetalDevice),
+        Fresh(Box<MetalDevice>),
         Shared(Rc<MetalDevice>),
     }
 
@@ -12108,7 +12109,7 @@ mod imp {
         use_table: bool,
     ) -> Result<Box<dyn Device>, ContractError> {
         request_build(req, faults, use_table).map(|built| match built {
-            Built::Fresh(d) => Box::new(d) as Box<dyn Device>,
+            Built::Fresh(d) => d as Box<dyn Device>,
             Built::Shared(inner) => Box::new(SharedMetalDevice { inner }),
         })
     }
@@ -12117,7 +12118,7 @@ mod imp {
     #[cfg(test)]
     fn request_concrete(req: DeviceRequest, faults: Faults) -> Result<MetalDevice, ContractError> {
         match request_build(req, faults, false)? {
-            Built::Fresh(d) => Ok(d),
+            Built::Fresh(d) => Ok(*d),
             Built::Shared(_) => Err(ContractError::InvalidCombination(
                 "request_concrete does not serve Shared".into(),
             )),
@@ -12261,7 +12262,7 @@ mod imp {
             }
             return Ok(Built::Shared(inner));
         }
-        Ok(Built::Fresh(created))
+        Ok(Built::Fresh(Box::new(created)))
     }
 
     thread_local! {
