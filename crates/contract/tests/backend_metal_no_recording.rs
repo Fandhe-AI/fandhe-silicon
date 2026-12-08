@@ -1150,3 +1150,25 @@ fn backend_metal_draw_safety_comments_state_the_validated_preconditions() {
         misses.join("\n")
     );
 }
+
+/// `draw` と `draw_ex` は、操作の名前だけを変えて同じ `record_draw` を通る（`draw` は空の定数）。
+/// device に触らない。拒否の文の頭が操作の名前になることは `record_draw` の引数で決まる。
+#[test]
+fn draw_and_draw_ex_both_delegate_to_record_draw() {
+    let body: String = code_lines()
+        .flat_map(|(_, line)| line.chars())
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    let calls = [
+        "self.record_draw(\"draw\",encoder,pipeline,vertex_buffer,vertex_count,&[])",
+        "self.record_draw(\"draw_ex\",encoder,pipeline,vertex_buffer,vertex_count,vertex_constants,)",
+    ];
+    for call in calls {
+        let expected: String = call.chars().filter(|c| !c.is_whitespace()).collect();
+        assert_eq!(
+            body.matches(&expected).count(),
+            1,
+            "missing delegation `{call}`\n{FIX_HINT}"
+        );
+    }
+}
