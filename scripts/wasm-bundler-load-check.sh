@@ -282,9 +282,10 @@ def check_tool(bundler_dir, node_version):
             die("package-lock.json has a package without a registry resolved")
         if not isinstance(integ, str) or not integ.startswith("sha512-"):
             die("package-lock.json has a package without a sha512 integrity")
-    st = lstat_or_none(os.path.join(bundler_dir, "build.mjs"))
-    if st is None or not stat.S_ISREG(st.st_mode):
-        die("build.mjs is missing")
+    for fname in ("build.mjs", "entry.mjs", "observe.mjs"):
+        st = lstat_or_none(os.path.join(bundler_dir, fname))
+        if st is None or not stat.S_ISREG(st.st_mode):
+            die(fname + " is missing")
     if not re.match(r"^v\d+\.\d+\.\d+$", node_version):
         die("unexpected node version")
     return want

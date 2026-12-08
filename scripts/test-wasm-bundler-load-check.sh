@@ -130,7 +130,7 @@ pristine="${work}/pristine"
 mkdir -p "${pristine}/scripts" "${pristine}/wasm/node/bundler/node_modules/@rspack/core" "${pristine}/wasm/crates/glue"
 cp "${DIR}/wasm-bundler-load-check.sh" "${DIR}/lib.sh" "${pristine}/scripts/"
 chmod +x "${pristine}/scripts/wasm-bundler-load-check.sh"
-cp "${BUNDLER_SRC}/package.json" "${BUNDLER_SRC}/package-lock.json" "${BUNDLER_SRC}/build.mjs" "${pristine}/wasm/node/bundler/"
+cp "${BUNDLER_SRC}/package.json" "${BUNDLER_SRC}/package-lock.json" "${BUNDLER_SRC}/build.mjs" "${BUNDLER_SRC}/entry.mjs" "${BUNDLER_SRC}/observe.mjs" "${pristine}/wasm/node/bundler/"
 printf '{"version":"%s"}\n' "${PKGVER}" >"${pristine}/wasm/node/bundler/node_modules/@rspack/core/package.json"
 cp "${ROOT_DIR}/wasm/crates/glue/Cargo.toml" "${pristine}/wasm/crates/glue/"
 check "p0 script is the real one" "$(cmp -s "${DIR}/wasm-bundler-load-check.sh" "${pristine}/scripts/wasm-bundler-load-check.sh" && echo 0 || echo 1)"
@@ -457,6 +457,12 @@ prereq "10p package.json two dependencies" "exactly one entry"
 newrepo
 rm "${repo}/${BD}/build.mjs"
 prereq "10q build.mjs missing" "build.mjs is missing"
+newrepo
+rm "${repo}/${BD}/entry.mjs"
+prereq "10q2 entry.mjs missing" "entry.mjs is missing"
+newrepo
+rm "${repo}/${BD}/observe.mjs"
+prereq "10q3 observe.mjs missing" "observe.mjs is missing"
 newrepo
 rm "${repo}/${BD}/package-lock.json"
 prereq "10r lockfile missing" "package-lock.json"

@@ -26,7 +26,7 @@ const compiler = rspack({
 const failed = await new Promise((resolve) => {
   compiler.run((err, stats) => {
     const bad = Boolean(err) || !stats || stats.hasErrors() || stats.hasWarnings();
-    compiler.close(() => resolve(bad));
+    compiler.close((closeErr) => resolve(bad || Boolean(closeErr)));
   });
 });
 process.exit(failed ? 1 : 0);
