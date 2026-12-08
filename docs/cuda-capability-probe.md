@@ -71,7 +71,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 ## device の試験（3/4）
 
-どれも `#[ignore = "requires a CUDA device"]` を付け、compute capability 7.5 以上の device を前提にする。
+どれも `#[ignore]` を付け、compute capability 7.5 以上の device を前提にする。`probe_rows_return_s3_when_the_probe_passes` の理由文は `requires a CUDA device with NVRTC and compute capability 7.5 or later`、ほかは `requires a CUDA device`。`probe_rows_return_s3_when_the_probe_passes`・`request_probes_each_row_once_and_queries_do_not_probe_again`・`the_probe_leaves_the_create_pipeline_counts_alone` は NVRTC が使えることも前提にする（使えないと `probe_compile_calls` が 0 になり、`create_pipeline` も失敗する）。
 
 | 試験 | 置き場 | 確かめること |
 | ---- | ------ | ------------ |
