@@ -105,3 +105,11 @@ make public-api-check && make public-name-check && make public-api-webgpu-check 
 | ------ | --------------- | -------------- |
 | 「公開に足した名前」の `PipelineHandle` の行（背後実装向けの口は 3 つ） | `__backend_new`・`__backend_id`・`__backend_device_id` → ほかに `__backend_new_with_requirements`・`__backend_requirements`（どれも `#[doc(hidden)]`）。欄は非公開のまま | `grep -n 'pub fn __backend' crates/core/src/execution/compute.rs` |
 | 「今の値の補い（base 70ab958）」の `ComputeOps` の既定の本体を持つメソッド | `create_pipeline_checked` と `pipeline_cache_key` の 2 つ → ほかに `create_pipeline_with_requirements`・`create_pipeline_checked_with_requirements` の 4 つ（必須は `create_pipeline` のまま） | `grep -n '^    fn ' crates/core/src/execution/compute.rs` |
+
+## 今の値の補い（base c775cd6）
+
+記録時点の表と既存の節は書き換えない。以下は base `c775cd6` に TASK-504 の 1/4 を当てた後の値（実行環境は GPU なしの Linux）。所在は [compile-diagnostics](compile-diagnostics.md)（TASK-504）。
+
+| 表の行 | 前の値 → 今の値 | 測ったコマンド |
+| ------ | --------------- | -------------- |
+| 「今の値の補い（base c9eef53）」の `ComputeOps` の既定の本体を持つメソッド | `create_pipeline_checked`・`pipeline_cache_key`・`create_pipeline_with_requirements`・`create_pipeline_checked_with_requirements` の 4 つ → ほかに `compile_diagnostics` の 5 つ（必須は `create_pipeline` のまま）。`compile_diagnostics` の既定の本体は入力を読まずに `ContractError::UnsupportedExtensionDefault { op: "compile_diagnostics" }` を返す | `grep -n '^    fn ' crates/core/src/execution/compute.rs`、`cargo test -p fandhe-silicon-core --test compile_diagnostics default_body_rejects_without_reading_input` |
