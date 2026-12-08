@@ -1819,7 +1819,7 @@ impl<G> Submissions<G> {
     /// `wait_blocking` が待つ前に、通し番号から次の一歩を決める。呼ぶ前に `reclaim` しておく。表を変えない。
     ///
     /// 払い出していない番号（0 を含む）は `Unissued`、待ちが失敗した番号はその値、失敗の集合にある番号は
-    /// `BackendFailure`、表にあれば `Wait`、回収済みの他は `Done`。
+    /// `BackendFailure`、表にある番号と解決の書き込みが残る番号は `Wait`、回収済みの他は `Done`。
     #[cfg(any(test, feature = "native-blocking-wait"))]
     fn wait_step(&self, sequence: u64) -> WaitStep {
         if sequence == 0 || sequence >= self.next_sequence {
@@ -1833,7 +1833,8 @@ impl<G> Submissions<G> {
         if self.failed.contains(&sequence) {
             return WaitStep::Failed(failed_wait_error());
         }
-        if self.pending.contains_key(&sequence) {
+        // 解決の転送が残る番号も、終わるまでは待つ側に置く。
+        if self.pending.contains_key(&sequence) || self.host_writes_due.contains(&sequence) {
             WaitStep::Wait
         } else {
             WaitStep::Done
@@ -1896,7 +1897,7 @@ enum HostWriteVerdict {
 /// 書き込み待ちの通し番号を昇順に決着させる。呼ぶ前に `reclaim` しておく。
 ///
 /// `write(通し番号, 書くか)` は解決先へ書く（書かないときは捕まえた値を捨てる）。書けたら `true`。
-/// ロスト済み・失敗した投入・完了の問合せが失敗した番号は書かずに外す。完了を観測した番号は書いてから外し、
+/// ロスト済み・失敗した投入・完了の問合せが失敗した番号は書かずに外す（捨てる転送の終わりを確かめられなければ失敗の集合へ移す）。完了を観測した番号は書いてから外し、
 /// 書けなければ失敗の集合へ移す（以後は `Lost`）。未完了と、回収が止まった先頭は残す。
 fn settle_host_writes<G>(
     subs: &mut Submissions<G>,
@@ -1925,7 +1926,10 @@ fn settle_host_writes<G>(
             HostWriteVerdict::Keep => {}
             HostWriteVerdict::Skip => {
                 subs.host_writes_due.remove(&sequence);
-                write(sequence, false);
+                // 転送の終わりを確かめられなければ、番号を失敗の集合に残し、解決先の解放を保留し続ける。
+                if write(sequence, false) == WriteStep::Failed {
+                    subs.failed.insert(sequence);
+                }
             }
             HostWriteVerdict::Write => match write(sequence, true) {
                 WriteStep::Done => {
@@ -3388,7 +3392,21 @@ impl Drop for CudaDevice {
     fn drop(&mut self) {
         #[cfg(feature = "fault-injection")]
         self.gate.open_all();
-        let synced = sync_confirmed(|| self.stream.synchronize());
+        // 転送用の stream も同期できたときだけ、写しと解決先のバッファを解放する。
+        let drained = {
+            let mut buffers = std::mem::take(
+                self.buffers
+                    .get_mut()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+            );
+            let drained = self.drain_resolve_inflight(&mut buffers);
+            *self
+                .buffers
+                .get_mut()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = buffers;
+            drained
+        };
+        let synced = sync_confirmed(|| self.stream.synchronize()) && drained;
         let generation = self.current_generation();
         // `get_mut` は錠を取らない。callback は表から外した後に呼ぶ。
         let ready = teardown_ready(
@@ -3578,8 +3596,11 @@ fn teardown_ready<G>(
     classify: impl Fn(&G) -> GroupState,
 ) -> Vec<(CompletionCallback, CompletionState)> {
     let mut ready = Vec::new();
-    // 破棄では解決先へ書かない。
-    subs.host_writes_due.clear();
+    // 破棄では解決先へ書かない。書き終えていない投入は完了として通知せず、失敗として扱って `Lost` にする。
+    for sequence in std::mem::take(&mut subs.host_writes_due) {
+        subs.pending.remove(&sequence);
+        subs.failed.insert(sequence);
+    }
     if synced {
         subs.reclaim(&classify);
         ready = subs.take_ready(generation, &classify);
@@ -3838,7 +3859,15 @@ impl CudaDevice {
                         return Err(error);
                     }
                 }
-                self.observed_state_of(sequence)
+                // 計算の完了の後も、解決の転送が残る間は待つ。
+                loop {
+                    let (state, writing) = self.observed_state_with_writes(sequence);
+                    if state == CompletionState::Pending && writing {
+                        std::thread::sleep(WAIT_POLL_INTERVAL);
+                    } else {
+                        break state;
+                    }
+                }
             }
             Some(limit) => {
                 let started = std::time::Instant::now();
@@ -3895,6 +3924,16 @@ impl CudaDevice {
         );
     }
 
+    /// 回収してから通し番号の完了状態と、解決の転送が残るかを返す。バッファの表の錠を先に取る。
+    #[cfg(feature = "native-blocking-wait")]
+    fn observed_state_with_writes(&self, sequence: u64) -> (CompletionState, bool) {
+        let (_buffers, subs) = self.lock_observed();
+        (
+            subs.state_of(sequence, |e| self.classify_event(e)),
+            subs.host_writes_due.contains(&sequence),
+        )
+    }
+
     /// 回収してから通し番号の完了状態を返す。バッファの表の錠を先に取る。
     fn observed_state_of(&self, sequence: u64) -> CompletionState {
         let (_buffers, subs) = self.lock_observed();
@@ -3923,7 +3962,7 @@ impl CudaDevice {
             .enqueue_resolves(buffers, &writes, &mut inflight)
             .is_err()
         {
-            self.abandon_resolve_inflight(inflight);
+            let _ = self.abandon_resolve_inflight(inflight);
             return WriteStep::Failed;
         }
         if inflight.stagings.is_empty() {
@@ -3937,7 +3976,7 @@ impl CudaDevice {
         match recorded {
             Ok(event) => inflight.event = Some(event),
             Err(_) => {
-                self.abandon_resolve_inflight(inflight);
+                let _ = self.abandon_resolve_inflight(inflight);
                 return WriteStep::Failed;
             }
         }
@@ -4012,8 +4051,11 @@ impl CudaDevice {
             return WriteStep::Done;
         };
         if !write {
-            self.abandon_resolve_inflight(inflight);
-            return WriteStep::Done;
+            return if self.abandon_resolve_inflight(inflight) {
+                WriteStep::Done
+            } else {
+                WriteStep::Failed
+            };
         }
         let state = inflight
             .event
@@ -4026,14 +4068,17 @@ impl CudaDevice {
                 WriteStep::Keep
             }
             GroupState::Failed => {
-                self.abandon_resolve_inflight(inflight);
+                let _ = self.abandon_resolve_inflight(inflight);
                 WriteStep::Failed
             }
         }
     }
 
-    /// 終わりの分からない解決の転送を待ち直す。確かめられなければ、転送がまだ触りうる写しを落とさずに手放す。
-    fn abandon_resolve_inflight(&self, inflight: ResolveInflight) {
+    /// 終わりの分からない解決の転送を待ち直し、終わりを確かめられたかを返す。
+    ///
+    /// 確かめられなければ、転送がまだ触りうる写し・stream・event を落とさずに手放す。
+    /// 呼び出し側は偽のとき、転送先のバッファを解放しない（番号を失敗の集合に残す・device の資源を手放す）。
+    fn abandon_resolve_inflight(&self, inflight: ResolveInflight) -> bool {
         let confirmed = confirmed_after_record(
             || self.take_record("transfer_synchronize"),
             || {
@@ -4042,9 +4087,19 @@ impl CudaDevice {
                 })
             },
         );
-        if !confirmed {
-            std::mem::forget(inflight.stagings);
+        release_if(confirmed, inflight);
+        confirmed
+    }
+
+    /// 転送中の解決をすべて取り出して待ち直す。全部の終わりを確かめられたときだけ `true`。
+    /// `CudaDevice::drop` から呼ばれる。
+    fn drain_resolve_inflight(&self, buffers: &mut Buffers) -> bool {
+        let mut all = true;
+        for inflight in std::mem::take(&mut buffers.resolve_inflight).into_values() {
+            // 1 件が失敗しても残りは待ち直す（短絡しない）。
+            all &= self.abandon_resolve_inflight(inflight);
         }
+        all
     }
     /// 識別子のバッファのうち、読み戻しの窓の中にあるものがあればその識別子を返す。印の錠だけを短く取る。
     fn readback_marked(&self, buffer_ids: &[u64]) -> Option<u64> {
@@ -20505,12 +20560,82 @@ mod resolve_settle_tests {
         assert_eq!(*order.borrow(), ["buffers", "submissions", "observe"]);
     }
 
-    /// 破棄の回収は解決先へ書かない。
+    /// 破棄の回収は解決先へ書かず、書き終えていない投入は完了として通知しない。
     #[test]
-    fn teardown_drops_pending_host_writes() {
+    fn teardown_reports_unwritten_resolves_as_lost() {
         let mut subs = table(&[GroupState::Completed]);
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = std::sync::Arc::clone(&seen);
+        subs.callbacks.push((
+            1,
+            1,
+            Box::new(move |state| sink.lock().unwrap().push(state)),
+        ));
         let ready = teardown_ready(&mut subs, true, 1, |g| *g);
-        assert!(ready.is_empty());
         assert!(subs.host_writes_due.is_empty());
+        assert_eq!(ready.len(), 1);
+        assert_eq!(ready[0].1, CompletionState::Lost);
+        assert!(subs.is_unfinished(1));
+    }
+
+    /// 転送が続く間は `Keep`。完了も待ちも返さず、解放を保留したまま、後の観測で `Done` へ進む。
+    #[test]
+    fn a_kept_write_stays_pending_until_it_is_done() {
+        let mut subs = table(&[GroupState::Completed]);
+        let steps = RefCell::new(vec![WriteStep::Keep, WriteStep::Keep, WriteStep::Done]);
+        for round in 0..3 {
+            subs.reclaim(|g| *g);
+            settle_host_writes(
+                &mut subs,
+                false,
+                |g| *g,
+                |_, write| {
+                    assert!(write);
+                    steps.borrow_mut().remove(0)
+                },
+            );
+            if round < 2 {
+                assert!(subs.host_writes_due.contains(&1));
+                assert_eq!(subs.state_of(1, |g| *g), CompletionState::Pending);
+                assert!(subs.is_unfinished(1));
+                assert_eq!(subs.wait_step(1), WaitStep::Wait);
+            }
+        }
+        assert!(subs.host_writes_due.is_empty());
+        assert_eq!(subs.state_of(1, |g| *g), CompletionState::Complete);
+        assert_eq!(subs.wait_step(1), WaitStep::Done);
+    }
+
+    /// 転送が続いた後の失敗は、投入を失敗の集合へ移す。
+    #[test]
+    fn a_kept_write_can_turn_into_a_failure() {
+        let mut subs = table(&[GroupState::Completed]);
+        for step in [WriteStep::Keep, WriteStep::Failed] {
+            subs.reclaim(|g| *g);
+            settle_host_writes(&mut subs, false, |g| *g, |_, _| step);
+        }
+        assert!(subs.failed.contains(&1));
+        assert!(subs.host_writes_due.is_empty());
+        assert!(subs.is_unfinished(1));
+        assert_eq!(subs.state_of(1, |g| *g), CompletionState::Lost);
+    }
+
+    /// 捨てる転送の終わりを確かめられなければ、番号は失敗の集合に残り、解放を保留し続ける。
+    #[test]
+    fn an_unconfirmed_abandon_keeps_the_sequence_unfinished() {
+        let mut subs = table(&[GroupState::Completed]);
+        subs.reclaim(|g| *g);
+        settle_host_writes(
+            &mut subs,
+            true,
+            |g| *g,
+            |_, write| {
+                assert!(!write);
+                WriteStep::Failed
+            },
+        );
+        assert!(subs.host_writes_due.is_empty());
+        assert!(subs.failed.contains(&1));
+        assert!(subs.is_unfinished(1));
     }
 }
