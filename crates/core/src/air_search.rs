@@ -167,14 +167,131 @@ fn code_part(line: &str) -> Result<String, AirSearchError> {
     Ok(out)
 }
 
+/// 字句に分ける。空白が区切りで、識別子の字と `%`・`@`・`!`・`#` の連なりが 1 つ、それ以外の字は 1 字ずつ。
+fn tokens(s: &str) -> Vec<&str> {
+    let is_tok = |c: char| is_ident_char(c) || matches!(c, '%' | '@' | '!' | '#');
+    let mut out = Vec::new();
+    let mut start: Option<usize> = None;
+    for (i, c) in s.char_indices() {
+        if is_tok(c) {
+            start.get_or_insert(i);
+            continue;
+        }
+        if let Some(st) = start.take() {
+            out.push(&s[st..i]);
+        }
+        if !c.is_whitespace() {
+            out.push(&s[i..i + c.len_utf8()]);
+        }
+    }
+    if let Some(st) = start {
+        out.push(&s[st..]);
+    }
+    out
+}
+
+/// `toks[i]` が `open` のとき、対応する閉じの次の位置を返す。閉じない・開きでなければ `None`。
+fn skip_balanced(toks: &[&str], i: usize, open: &str, close: &str) -> Option<usize> {
+    if toks.get(i) != Some(&open) {
+        return None;
+    }
+    let mut depth = 0usize;
+    for (j, t) in toks.iter().enumerate().skip(i) {
+        if *t == open {
+            depth += 1;
+        } else if *t == close {
+            depth -= 1;
+            if depth == 0 {
+                return Some(j + 1);
+            }
+        }
+    }
+    None
+}
+
+/// 呼び出しの前置（`tail`・fast-math のフラグ・呼び出しの規約）の語。
+fn is_call_prefix(t: &str) -> bool {
+    matches!(
+        t,
+        "tail"
+            | "musttail"
+            | "notail"
+            | "fast"
+            | "nnan"
+            | "ninf"
+            | "nsz"
+            | "arcp"
+            | "contract"
+            | "afn"
+            | "reassoc"
+            | "ccc"
+            | "fastcc"
+            | "coldcc"
+            | "swiftcc"
+            | "tailcc"
+            | "swifttailcc"
+            | "anyregcc"
+            | "preserve_mostcc"
+            | "preserve_allcc"
+            | "preserve_nonecc"
+            | "cxx_fast_tlscc"
+            | "ghccc"
+            | "cfguard_checkcc"
+    )
+}
+
+/// 戻り値の属性の語。
+fn is_ret_attr(t: &str) -> bool {
+    matches!(
+        t,
+        "noundef" | "signext" | "zeroext" | "inreg" | "nonnull" | "noalias"
+    )
+}
+
+/// 括弧つきの引数を取りうる戻り値の属性の語。
+fn is_paren_attr(t: &str) -> bool {
+    matches!(
+        t,
+        "dereferenceable" | "dereferenceable_or_null" | "align" | "range" | "nofpclass"
+    )
+}
+
+/// 戻り値の属性・`addrspace(N)`・型の後ろの `*` を読み飛ばした次の位置。
+fn skip_attrs(toks: &[&str], mut i: usize, allow_star: bool) -> Result<usize, AirSearchError> {
+    loop {
+        let Some(&t) = toks.get(i) else {
+            return Ok(i);
+        };
+        if is_ret_attr(t) || (t == "*" && allow_star) {
+            i += 1;
+        } else if t == "addrspace" || is_paren_attr(t) {
+            i += 1;
+            if toks.get(i) == Some(&"(") {
+                i = skip_balanced(toks, i, "(", ")").ok_or(AirSearchError::UnparsedCall)?;
+            } else if t == "align"
+                && toks
+                    .get(i)
+                    .is_some_and(|n| n.chars().all(|c| c.is_ascii_digit()))
+            {
+                i += 1;
+            } else {
+                return Err(AirSearchError::UnparsedCall);
+            }
+        } else {
+            return Ok(i);
+        }
+    }
+}
+
 /// 行の呼び出し（`call`・`invoke`）の呼び出し先の識別子。
 ///
-/// キーワードの後ろを、括弧の外で読み、最初の `@name` を呼び出し先とする。
-/// 戻り値の型や属性の括弧（`align(4)`・`addrspace(1)*` など）は読み飛ばす。
-/// `%name(` の形（間接呼び出し）と `asm` は呼び出し先を持たないので `None`。
-/// 関数アドレスの参照（`ptrtoint ptr @name to i64`）・引数の中の `@`・メタデータの `@` は数えない。
-/// 呼び出し先が行の中で決まらない形（呼び出し先が次の行にある複数行の呼び出しなど）は、
-/// 0 件として通さず `UnparsedCall` で返す。
+/// キーワードの後ろを字句に分け、左から文法の順に読む。
+/// 前置（`tail`・fast-math のフラグ・規約）、戻り値の属性、型（`void`・`iN`・浮動小数・`ptr`・`<..>`・`[..]`・`{..}`・`%name`、
+/// 後ろに `*`・`addrspace(N)`）、続く関数の型の括弧、の次の字句を呼び出し先とする。
+/// `@name` は直接呼び出しで `Some(name)`、`%name` の間接呼び出しと `asm` は `None`。
+/// 呼び出し先と、その後ろの `(` が同じ行で読めない形（呼び出し先が次の行にある複数行の呼び出しなど）や
+/// 知らない字句は、0 件として通さず `UnparsedCall` で返す。
+/// 関数アドレスの参照（`ptrtoint ptr @name to i64`）・引数の中・メタデータの中の `@` は読まない。
 fn callee(code: &str) -> Result<Option<&str>, AirSearchError> {
     let is_word = |c: char| is_ident_char(c) || matches!(c, '%' | '@' | '!');
     let mut start = 0;
@@ -200,78 +317,61 @@ fn callee(code: &str) -> Result<Option<&str>, AirSearchError> {
         }
         start = b + len;
     };
-    // 呼び出し先のオペランドの位置まで、括弧の外の語を順に読む。
-    // `%name` は戻り値型か間接の呼び出し先で、続く `(...)` の後ろが `@` なら型（その `@` が呼び出し先）。
-    let bytes = after.as_bytes();
-    let skip_group = |mut i: usize| -> Option<usize> {
-        // `i` は `(` の位置。対応する `)` の次の位置を返す。
-        let mut depth = 0usize;
-        while i < bytes.len() {
-            match bytes[i] {
-                b'(' => depth += 1,
-                b')' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        return Some(i + 1);
-                    }
-                }
-                _ => {}
-            }
-            i += 1;
-        }
-        None
-    };
+    let bad = AirSearchError::UnparsedCall;
+    let toks = tokens(after);
     let mut i = 0;
-    let mut seen_token = false;
-    while i < bytes.len() {
-        let c = bytes[i];
-        if c == b'(' {
-            i = skip_group(i).ok_or(AirSearchError::UnparsedCall)?;
-            seen_token = true;
-        } else if c == b'@' {
-            return Ok(Some(ident_after(&after[i + 1..])));
-        } else if c == b'%' {
-            let end = i + 1 + ident_after(&after[i + 1..]).len();
-            let tail = after[end..].trim_start();
-            let paren = end + (after[end..].len() - tail.len());
-            if !tail.starts_with('(') {
-                i = end;
-                seen_token = true;
-                continue;
-            }
-            let adjacent = paren == end;
-            let group_end = skip_group(paren).ok_or(AirSearchError::UnparsedCall)?;
-            let next = after[group_end..].trim_start();
-            match next.chars().next() {
-                // 型 `%T (...)` の後ろに呼び出し先が続く。
-                Some('@') | Some('%') => {
-                    i = group_end;
-                    seen_token = true;
-                }
-                // 行末: 型と呼び出し先の行またぎ、または型の後ろに何も無い間接呼び出し。
-                // 前に型の語があり、`%name(` と詰めて書かれているときだけ間接呼び出しとする。
-                None => {
-                    return if adjacent && seen_token {
-                        Ok(None)
-                    } else {
-                        Err(AirSearchError::UnparsedCall)
-                    };
-                }
-                // `,` `!` などが続く。呼び出し先は `%name` で、間接呼び出し。
-                Some(_) => return Ok(None),
-            }
-        } else if c.is_ascii_alphabetic() {
-            let word = ident_after(&after[i..]);
-            if word == "asm" {
-                return Ok(None);
-            }
-            i += word.len();
-            seen_token = true;
-        } else {
+    // 前置。`cc N` の形の規約も読み飛ばす。
+    while let Some(&t) = toks.get(i) {
+        if is_call_prefix(t) {
             i += 1;
+        } else if t == "cc" {
+            i += 2;
+        } else {
+            break;
         }
     }
-    Err(AirSearchError::UnparsedCall)
+    i = skip_attrs(&toks, i, false)?;
+    // 型。
+    let ty = *toks.get(i).ok_or(bad)?;
+    let is_scalar = ty == "void"
+        || matches!(
+            ty,
+            "half" | "bfloat" | "float" | "double" | "x86_fp80" | "fp128" | "ppc_fp128" | "ptr"
+        )
+        || (ty.len() > 1 && ty.starts_with('i') && ty[1..].chars().all(|c| c.is_ascii_digit()));
+    let is_named = ty.len() > 1 && ty.starts_with('%');
+    if is_scalar || is_named {
+        i += 1;
+    } else if ty == "<" {
+        i = skip_balanced(&toks, i, "<", ">").ok_or(bad)?;
+    } else if ty == "[" {
+        i = skip_balanced(&toks, i, "[", "]").ok_or(bad)?;
+    } else if ty == "{" {
+        i = skip_balanced(&toks, i, "{", "}").ok_or(bad)?;
+    } else {
+        return Err(bad);
+    }
+    i = skip_attrs(&toks, i, true)?;
+    // 関数の型の仮引数の並び。
+    if toks.get(i) == Some(&"(") {
+        i = skip_balanced(&toks, i, "(", ")").ok_or(bad)?;
+        i = skip_attrs(&toks, i, true)?;
+    }
+    // 呼び出し先。
+    let target = *toks.get(i).ok_or(bad)?;
+    if target == "asm" {
+        return Ok(None);
+    }
+    let direct = target.len() > 1 && target.starts_with('@');
+    let indirect = target.len() > 1 && target.starts_with('%');
+    if !(direct || indirect) || toks.get(i + 1) != Some(&"(") {
+        return Err(bad);
+    }
+    if direct {
+        Ok(Some(&target[1..]))
+    } else {
+        Ok(None)
+    }
 }
 
 /// 行が `define` の行か（行頭に字下げが無く、`define` の後が空白か行末）。

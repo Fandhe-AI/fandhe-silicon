@@ -422,3 +422,54 @@ fn named_type_call_with_target_on_next_line_is_rejected() {
         AirSearchError::UnparsedCall
     );
 }
+
+#[test]
+fn spaced_indirect_call_is_not_rejected() {
+    assert_eq!(count_f16("  call void %fp ()\n"), 0);
+    assert_eq!(count_f16("  call void %fp (half %x)\n"), 0);
+}
+
+#[test]
+fn named_type_without_target_on_the_line_is_rejected() {
+    for body in [
+        "  %1 = call noundef %T()\n    @air.fma.f16()\n",
+        "  %1 = call noundef %T ()\n    @air.fma.f16()\n",
+    ] {
+        let ir = format!("define void @k() {{\n{body}  ret void\n}}\n");
+        assert_eq!(
+            search(&ir, &OP_PATTERNS).unwrap_err(),
+            AirSearchError::UnparsedCall
+        );
+    }
+}
+
+#[test]
+fn grammar_forms_are_counted() {
+    assert_eq!(count_f16("  %1 = call %T @air.fma.f16()\n"), 1);
+    assert_eq!(
+        count_f16("  %1 = call void (i32, ...) @air.fma.f16(i32 1)\n"),
+        1
+    );
+    assert_eq!(
+        count_f16("  %1 = tail call fast noundef half @air.fma.f16(half %x)\n"),
+        1
+    );
+    assert_eq!(
+        count_f16("  %1 = call fastcc <4 x half> @air.fma.f16(half %x)\n"),
+        1
+    );
+    assert_eq!(
+        count_f16("  %1 = call i32 (ptr, ...) @air.fma.f16 (ptr %p)\n"),
+        1
+    );
+}
+
+#[test]
+fn unknown_token_in_call_is_rejected() {
+    let ir =
+        "define void @k() {\n  %1 = call frobnicate half @air.fma.f16(half %x)\n  ret void\n}\n";
+    assert_eq!(
+        search(ir, &OP_PATTERNS).unwrap_err(),
+        AirSearchError::UnparsedCall
+    );
+}
