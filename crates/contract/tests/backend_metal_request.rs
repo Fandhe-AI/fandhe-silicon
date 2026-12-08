@@ -89,24 +89,61 @@ fn request_reports_shared_as_unsupported_on_metal() {
 }
 
 #[test]
-fn request_reports_imported_as_unsupported_on_metal() {
-    let e = expect_err(MetalDeviceProvider::request(request(
-        BackendKind::Metal,
-        Profile::ComputeOnly,
-        DeviceOwnership::Imported {
-            native: NativeDeviceHandle::new(0_u32),
-        },
-    )));
-    assert!(
-        matches!(
-            e,
-            ContractError::Unsupported {
-                backend: BackendKind::Metal,
-                ..
+fn request_rejects_imported_with_a_mismatched_payload_as_invalid_combination() {
+    // 中身が Metal の device への参照を保持する値でなければ、device を作る前に `InvalidCombination`。
+    let payloads: [NativeDeviceHandle; 3] = [
+        NativeDeviceHandle::new(0_u32),
+        NativeDeviceHandle::new(String::from("x")),
+        NativeDeviceHandle::new(std::sync::Arc::new(0_u8)),
+    ];
+    for native in payloads {
+        let e = expect_err(MetalDeviceProvider::request(request(
+            BackendKind::Metal,
+            Profile::ComputeOnly,
+            DeviceOwnership::Imported { native },
+        )));
+        match &e {
+            ContractError::InvalidCombination(msg) => {
+                assert!(msg.contains("MTLDevice"), "{msg}");
             }
-        ),
-        "{e:?}"
-    );
+            other => panic!("expected InvalidCombination, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn request_checks_backend_and_profile_before_the_imported_payload() {
+    let imported = || DeviceOwnership::Imported {
+        native: NativeDeviceHandle::new(0_u32),
+    };
+    // 背後実装の検査が先に当たる。
+    let e = expect_err(MetalDeviceProvider::request(request(
+        BackendKind::Vulkan,
+        Profile::ComputeOnly,
+        imported(),
+    )));
+    match &e {
+        ContractError::InvalidCombination(msg) => assert!(msg.contains("Vulkan"), "{msg}"),
+        other => panic!("expected InvalidCombination, got {other:?}"),
+    }
+    // プロファイルの検査が所有形態より先に当たる。
+    #[cfg(not(feature = "graphics"))]
+    let profiles = vec![Profile::CpuOnly, Profile::Graphics];
+    #[cfg(feature = "graphics")]
+    let profiles = vec![Profile::CpuOnly];
+    for profile in profiles {
+        let e = expect_err(MetalDeviceProvider::request(request(
+            BackendKind::Metal,
+            profile,
+            imported(),
+        )));
+        match &e {
+            ContractError::InvalidCombination(msg) => {
+                assert!(!msg.contains("MTLDevice"), "{profile:?}: {msg}");
+            }
+            other => panic!("expected InvalidCombination, got {other:?}"),
+        }
+    }
 }
 
 #[test]
