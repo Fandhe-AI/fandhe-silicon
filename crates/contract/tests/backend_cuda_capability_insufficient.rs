@@ -130,6 +130,10 @@ fn a_simulated_shortage_names_the_feature_and_both_levels_over_the_cuda_device()
         let device = new_device();
         let device = device.as_ref();
         let atomic_level = device.query(FEATURE_SHADER_FLOAT32_ATOMIC);
+        assert!(matches!(
+            atomic_level,
+            CapabilityLevel::S2 | CapabilityLevel::S3
+        ));
         let mesh = device.query_ex(FEATURE_EXPERIMENTAL_MESH_SHADER);
 
         let pass = FaultInjecting::new(Real(device), FaultScript::PassThrough);
