@@ -20,7 +20,7 @@ spec の本文・決定の内容は転記しない（[spec-confidentiality](../.
 | `verify` | `make verify (fmt + clippy + test)` | `ubuntu-latest` | `make verify`、`make build-profiles`、`make profile-test-count-check`、`make test-profile-test-count-check` |
 | `deny` | `make deny (cargo-deny)` | `ubuntu-latest` | `make deny`、`make baseline-positive-control`、`make upper-layer-check`、`make upper-source-check`、`make measure-verify`、`make wasm-verify`、`make deps-check`、`make test-deps-check`、`make test-inventory-trace-check`、`make test-texture-format-key-check`、`make test-feature-key-check`、`make test-session-record-check`、`make test-perf-record-check`、`make test-record-summary`、`make ci-frame-check`、`make test-ci-frame-check`、`make test-metal-session`、`make test-wasm-node-check`、`make test-wasm-web-load-check`、`make public-api-check`、`make test-public-api-check`、`make test-dep-graph-wgpu-check`、`make test-baseline-positive-control`、`make test-upper-layer-check`、`make test-upper-source-check`、`make public-name-check`、`make test-public-name-check`、`make public-api-sdk-check`、`make test-public-api-sdk-check`、`make core-deps-check`、`make test-core-deps-check`、`make exec-deps-check`、`make test-exec-deps-check`、`make exec-surface-check`、`make test-exec-surface-check`、`make doctest-error-code-check`、`make test-doctest-error-code-check`、`make public-api-webgpu-check`、`make test-public-api-webgpu-check`、`make test-public-api-diff`、`make test-rerun-compare`、`make test-wasm-size`、`make test-wasm-build-check`、`make wasm-backend-check`、`make test-wasm-backend-check`、`make test-wasm-compile-probe-check` |
 | `wasm-arm64` | `wasm32 build + size + node (ubuntu-24.04-arm)` | `ubuntu-24.04-arm`（Linux arm64） | `make wasm-verify`、`make wasm-size`、`make wasm-node-check`、`make wasm-web-load-check`（版固定・SHA256 検証済みの Node と wasm-bindgen の CLI を導入。キャッシュなし） |
-| `verify-macos` | `make verify + build-profiles (macos-latest)` | `macos-latest`（arm64） | `make verify`、`make build-profiles`、`make profile-test-count-check`、`make public-api-webgpu-check`（`backend-metal` を有効にしたビルド・lint・device の要らない試験。device の要る試験と `xcrun metal` は流さない。キャッシュなし。ポインタ: TASK-18 の記録、TASK-158） |
+| `verify-macos` | `make verify + build-profiles (macos-latest)` | `macos-latest`（arm64） | `make verify`、`make build-profiles`、`make profile-test-count-check`（`backend-metal` を有効にしたビルド・lint・device の要らない試験。device の要る試験と `xcrun metal` は流さない。キャッシュなし。ポインタ: TASK-18 の記録、TASK-158） |
 | `pr-title` | `PR title (Conventional Commits)`（`pull_request` のみ） | `ubuntu-latest` | `scripts/hooks/commit-msg-check.sh` |
 | `ci-complete` | `ci-complete` | `ubuntu-latest` | 上の 7 ジョブの結果の検証（`needs` に 7 件） |
 
@@ -110,3 +110,11 @@ spec の本文・決定の内容は転記しない（[spec-confidentiality](../.
 | ------ | --------------- | -------- |
 | `wasm-arm64` ジョブが流す make | `make wasm-verify`・`make wasm-size`・`make wasm-node-check`・`make wasm-web-load-check` の 4 つ → 続けて `make wasm-bundler-load-check` があり 5 つ | `grep -n 'run: make wasm-\|run: npm ci' .github/workflows/ci.yml` |
 | `wasm-arm64` ジョブの npm の step | なし → `make wasm-web-load-check` の後に `npm ci --ignore-scripts --no-audit --no-fund`（`working-directory: wasm/node/bundler`）があり、その次が `make wasm-bundler-load-check` | 同上 |
+
+## 今の値の補い（`verify-macos` の WebGPU の名前の検査）
+
+記録時点の表と既存の節は書き換えない。以下は本 PR の変更を当てた今の値。
+
+| 表の行 | 前の値 → 今の値 | 確かめ方 |
+| ------ | --------------- | -------- |
+| `verify-macos` の「呼ぶ make」 | 上の補いの列に `make public-api-webgpu-check` が無い → `make profile-test-count-check` の次のステップに `make public-api-webgpu-check` がある（`deny` ジョブの同じステップも残っている。check 名・`ci-complete` の `needs` は変えていない） | `grep -n 'run: make public-api-webgpu-check' .github/workflows/ci.yml`（`deny` ジョブと `verify-macos` ジョブの 2 件が返る） |
