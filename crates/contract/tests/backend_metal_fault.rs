@@ -81,16 +81,7 @@ fn checks_run_before_the_device_is_created_for_ownership() {
         BackendKind::Metal,
         DeviceOwnership::Shared,
     )));
-    assert!(
-        matches!(
-            e,
-            ContractError::Unsupported {
-                backend: BackendKind::Metal,
-                ..
-            }
-        ),
-        "{e:?}"
-    );
+    assert!(matches!(e, ContractError::DeviceUnavailable(_)), "{e:?}");
     // 合わない中身の `Imported` は、device を作る前に `InvalidCombination` になる。
     let e = expect_err(MetalDefaultDeviceNoneProvider::request(compute_request(
         BackendKind::Metal,

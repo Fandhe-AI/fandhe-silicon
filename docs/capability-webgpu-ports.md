@@ -72,3 +72,29 @@ device の要る試験は `crates/contract/tests/backend_vulkan_capability.rs` �
 cargo test -p fandhe-silicon-contract --features backend-vulkan --lib backend_vulkan::tests::webgpu_ports
 cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --lib backend_vulkan::tests::webgpu_ports
 ```
+
+## CUDA の背後実装の返し（3/5）
+
+| 物 | 場所 | 内容 |
+| -- | ---- | ---- |
+| 分岐 | `crates/contract/src/backend_cuda.rs` の `cuda_capability_of` の最初の文 | 2 件の鍵のとき、表と捕捉の値と probe を読まずに `WEBGPU_PORT_UNSUPPORTED` を返す |
+| 経路 | 同 `CudaDevice` の `query`・`query_ex` | どちらも上の関数を通る |
+
+2 件の鍵は鍵の一覧（機能・downlevel・上限・形式）の外にあり、`CUDA_FEATURE_TABLE` にも probe の登録の表にも行を持たない。
+
+device に触れない試験（どの OS でも流れる）。捕捉の値は、compute capability 6 値とホストメモリのマップの属性 3 値の組、および probe の 3 通り（捕捉なし・全通過・全不通過）。
+
+| 試験（`backend_cuda::capability_list_tests::`） | 内容 |
+| ---------------------------------------------- | ---- |
+| `webgpu_ports_return_the_unsupported_value_for_every_capture` | 捕捉の値のすべてで、2 件の鍵が `WEBGPU_PORT_UNSUPPORTED` と等しい |
+| `webgpu_ports_are_outside_every_key_list_and_table` | 2 件の鍵が 4 つの鍵の一覧と、機能の表・probe の表のどこにも無い |
+| `webgpu_ports_pass_the_common_check` | feature `test-support` のとき、上の捕捉の値のすべてで `check_webgpu_ports` が `Ok` |
+
+device の要る試験は `crates/contract/tests/backend_cuda_capability.rs` の `webgpu_ports_return_the_unsupported_value_over_the_device`。`#[ignore = "requires a CUDA device"]` が付くので既定では流れない。
+
+確かめ方。
+
+```sh
+cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda::capability_list_tests::webgpu_ports
+cargo test -p fandhe-silicon-contract --features backend-cuda,test-support --lib backend_cuda::capability_list_tests::webgpu_ports
+```

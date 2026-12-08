@@ -29,3 +29,15 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 組み立て | 渡された device から上限の表と `adapter_name` を作り、その上に新しくコマンドキューを作る。呼び出し元のコマンドキューは取り込まない。作れなければ `DeviceUnavailable` | `backend_metal.rs` の `request_with` |
 | `ownership()` | `Imported` を返す | `request_with` の `created.ownership` の代入 |
 | `Drop` | 新しい `Drop` は無い。既存の `Drop` が完了していない投入の完了を待ち、基盤が作った資源を解放する。ネイティブの device は参照を手放すだけで、明示の `release` はしない | `backend_metal.rs` の `impl Drop for MetalDevice` |
+
+## `Shared`（2/6）
+
+| 項目 | 事実 | 確かめ方 |
+| ---- | ---- | -------- |
+| 鍵 | `profile`。`ComputeOnly` と `Graphics` は別の場所を持つ | `slots_differ_for_compute_and_graphics_only` |
+| 表 | `request` を呼んだスレッドごとに場所を持つ。場所は `MetalDevice` への弱い参照を持つ。共有の動きは device の要る試験 `shared_requests_share_one_device_until_the_last_destroy` で確かめる | `backend_metal.rs` の `SHARED_DEVICES` |
+| 返す値 | `ownership()` は `Shared`。`ownership()` を device で確かめる試験は 4/6 で足す | `backend_metal.rs` の `SharedMetalDevice` |
+| 新しく作る場合 | 場所が空、全部の持ち主が落ちた後、ロスト済みのとき | `empty_or_dropped_slots_give_none`・`live_slot_gives_the_same_value_unless_lost` |
+| 共有しない相手 | `ProductIndependent` と `Imported` の device は表に入れず、共有もしない | `request_build` の `shared` の分岐 |
+| `destroy` と `Drop` | 新しい `Drop` は無い。片方の `destroy` の後も他方が使え、最後の `destroy` の後は作り直すことは `shared_requests_share_one_device_until_the_last_destroy` で、ロスト後に共有しないことは `a_lost_shared_device_is_not_handed_out_again`（feature `fault-injection`）で確かめる。残りの device の試験は 4/6 で足す | `SharedMetalDevice::destroy` |
+| 差し込みの入口 | `MetalDefaultDeviceNoneProvider`・`MetalCommandQueueNoneProvider` は表を読まず書かない | `request_lets_shared_reach_the_default_device`・`checks_run_before_the_device_is_created_for_ownership` |
