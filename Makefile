@@ -92,10 +92,10 @@ wasm-web-load-check: ## wasm-bindgen の --target web の出力を Node で読�
 test-wasm-web-load-check: ## scripts/wasm-web-load-check.sh 自体の回帰テスト（偽の node・cargo・wasm-bindgen と、本物の node で偽の glue を読む。bash + python3 + node・ネットワーク不要・リポジトリのファイルは変更しない。CI の deny ジョブも実行する）。直接: scripts/test-wasm-web-load-check.sh
 	@scripts/test-wasm-web-load-check.sh
 
-wasm-bundler-load-check: ## wasm-bindgen の --target bundler の出力を Rspack で束ねて Node で読み込み、4 組 × 11 項目の行を出す検査（bash + python3 + node v24.13.0 + cargo + wasm-bindgen の CLI + wasm/node/bundler の npm ci。終了コード 0・1・2）。直接: scripts/wasm-bundler-load-check.sh [--from-dir <dir>]
+wasm-bundler-load-check: ## wasm-bindgen の --target bundler の出力を Rspack で束ねて Node で読み込み、4 組 × 11 項目の行を出す検査（bash + python3 + node v24.13.0 + cargo + wasm-bindgen の CLI + wasm/node/bundler の npm ci。終了コード 0・1・2。CI の wasm-arm64 ジョブが呼ぶ）。直接: scripts/wasm-bundler-load-check.sh [--from-dir <dir>]
 	@scripts/wasm-bundler-load-check.sh
 
-test-wasm-bundler-load-check: ## scripts/wasm-bundler-load-check.sh 自体の回帰テスト（偽の node・cargo・wasm-bindgen と、本物の node で偽の glue を読む。bash + python3 + node・ネットワーク不要・リポジトリのファイルは変更しない）。直接: scripts/test-wasm-bundler-load-check.sh
+test-wasm-bundler-load-check: ## scripts/wasm-bundler-load-check.sh 自体の回帰テスト（偽の node・cargo・wasm-bindgen と、本物の node で偽の glue を読む。bash + python3 + node・ネットワーク不要・リポジトリのファイルは変更しない。CI の deny ジョブも実行する）。直接: scripts/test-wasm-bundler-load-check.sh
 	@scripts/test-wasm-bundler-load-check.sh
 
 test-record-summary: ## scripts/record-summary.sh（試験の枠の記録の部品から集計の表を出す）と scripts/verify.sh の記録の扱いの回帰テスト（合成の部品と偽の cargo。bash + python3。ネットワーク不要）。集計の本体は引数（部品のディレクトリ）が要るので make ターゲットを持たない（直接: scripts/record-summary.sh <dir>）。直接: scripts/test-record-summary.sh
