@@ -16180,6 +16180,8 @@ mod imp {
         color_format: PixelFormat,
         depth_format: Option<DepthFormat>,
         buffer: MetalBuffer,
+        /// 頂点バッファの確保時の論理の長さ。範囲の照らしは `MTLBuffer::length()` でなくこの値を使う。
+        buffer_len: u64,
     }
 
     /// 同じ物（ポインタが同じ）が無いときだけ `item` を足す。
@@ -16239,7 +16241,7 @@ mod imp {
                             .ok_or_else(|| missing("PipelineHandle"))?;
                         (entry.state.clone(), entry.color_format, entry.depth_format)
                     };
-                    let buffer = {
+                    let (buffer, buffer_len) = {
                         let buffers = self.lock_buffers();
                         let entry = buffers
                             .map
@@ -16250,7 +16252,7 @@ mod imp {
                                 "{op}: BufferHandle generation does not match this device"
                             )));
                         }
-                        entry.buffer.clone()
+                        (entry.buffer.clone(), entry.allocation_len)
                     };
                     Ok(DrawLookup {
                         color,
@@ -16259,6 +16261,7 @@ mod imp {
                         color_format,
                         depth_format,
                         buffer,
+                        buffer_len,
                     })
                 },
                 |found| {
@@ -16267,7 +16270,11 @@ mod imp {
                         .map(|constant| (constant.slot, constant.bytes.len()))
                         .collect();
                     super::check_draw_constants(op, &sizes)?;
-                    super::check_draw_vertex_range(op, vertex_count, found.buffer.length())?;
+                    super::check_draw_vertex_range(
+                        op,
+                        vertex_count,
+                        usize::try_from(found.buffer_len).unwrap_or(usize::MAX),
+                    )?;
                     let pipeline_depth = found
                         .depth_format
                         .map(|format| metal_depth_format(format, op))

@@ -13,6 +13,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | ---- | ---- | -------- |
 | 頂点バッファの index | `crates/contract/src/backend_metal.rs` の `DRAW_VERTEX_BUFFER_INDEX`（値は 0） | 同ファイル |
 | 定数の検査 | 同ファイルの `check_draw_constants(op, &[(slot, 長さ)])` | 下の「確かめ方」 |
+| 頂点数の範囲の照らし | 同ファイルの `check_draw_vertex_range(op, 頂点数, 確保時の長さ)` | 試験 `vertex_range_accepts_up_to_the_buffer_length_and_rejects_beyond` |
 | 画素の形式の照らし | 同ファイルの `check_attachment_formats` | 下の「確かめ方」 |
 | 照らす順 | 同ファイルの `draw_request` | 下の「確かめ方」 |
 | 試験の module | `backend_metal::render_draw_tests`（device に触らない） | 下の「確かめ方」 |
@@ -76,7 +77,7 @@ cargo test -p fandhe-silicon-contract --no-default-features --features backend-m
 
 `crates/contract/src/backend_metal.rs` の `MetalDevice::record_draw` が `draw_ex` の本体で、`draw_ex` は操作の名前 `draw_ex` を渡して呼ぶだけ。`draw` と `submit_render` は `Unsupported` を返す。
 
-照らす順は上の `draw_request` のとおり。表を引くときは、記録先の表・描画のパイプラインの表・バッファの表の順に、値を複製してから錠を放す（2 つの錠を同時に持たない）。表に無いときは、文が `{op}: ` で始まり、`RenderEncoder`・`PipelineHandle`・`BufferHandle` のどれかを含む `InvalidArgument` を返す。compute のパイプラインは描画のパイプラインの表に無いので拒まれる。値の検査は `check_draw_constants`・`check_draw_vertex_range`（頂点数 × 4 バイトが頂点バッファの長さに収まること。超過・桁あふれは `InvalidArgument`）と `check_attachment_formats` を順に当て、続けて描画のパイプラインが持つ能力要求を `check_requirements` で device の能力に照らす。
+照らす順は上の `draw_request` のとおり。表を引くときは、記録先の表・描画のパイプラインの表・バッファの表の順に、値を複製してから錠を放す（2 つの錠を同時に持たない）。表に無いときは、文が `{op}: ` で始まり、`RenderEncoder`・`PipelineHandle`・`BufferHandle` のどれかを含む `InvalidArgument` を返す。compute のパイプラインは描画のパイプラインの表に無いので拒まれる。値の検査は `check_draw_constants`・`check_draw_vertex_range`（頂点数 × 4 バイトが頂点バッファの確保時の長さ `allocation_len` に収まること。超過・桁あふれは `InvalidArgument`）と `check_attachment_formats` を順に当て、続けて描画のパイプラインが持つ能力要求を `check_requirements` で device の能力に照らす。
 
 通ったら、記録先の表の錠を持つ間に、次を順に記録して `Ok(())` を返す。
 
@@ -85,7 +86,7 @@ cargo test -p fandhe-silicon-contract --no-default-features --features backend-m
 3. 定数ごとに、呼び出しの時点の値を slot の index へ束縛（定数が空なら何もしない）
 4. 三角形・開始頂点 0・頂点数 `vertex_count` の描画 1 回
 
-頂点数は頂点バッファの長さと照らさず、そのまま渡す。拒否した呼び出しは何も記録せず、記録先は続けて使える。記録先は束縛したバッファとパイプライン状態を、同じ物を重ねずに保持する。記録した描画は commit されず、`submit_render` は `Unsupported` を返す。
+頂点数は `check_draw_vertex_range` で頂点バッファの確保時の長さ（`allocation_len`）に照らし済みで、そのまま渡す。拒否した呼び出しは何も記録せず、記録先は続けて使える。記録先は束縛したバッファとパイプライン状態を、同じ物を重ねずに保持する。記録した描画は commit されず、`submit_render` は `Unsupported` を返す。
 
 確かめ方:
 
