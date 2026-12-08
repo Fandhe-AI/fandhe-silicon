@@ -3385,6 +3385,96 @@ fn check_color_and_depth_targets(
     Err(ContractError::InvalidArgument(format!("{op}: {cause}")))
 }
 
+/// 描画の頂点バッファを束縛する頂点ステージの index。オフセットは 0。
+#[cfg(feature = "graphics")]
+#[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
+const DRAW_VERTEX_BUFFER_INDEX: usize = 0;
+
+/// 描画に渡す定数の (slot, 長さ) の列を照らす。引数の順に 1 件ずつ、slot が `MAX_DISPATCH_SLOT` を超える、
+/// 頂点バッファの index と同じ、前の件と同じ slot、長さ 0、長さが `MAX_CONSTANT_BYTES` を超える、の順に当て、
+/// 最初に当たった原因だけを `InvalidArgument`（文は `{op}: ` で始まる）で返す。全件の後に合計を照らす。
+#[cfg(feature = "graphics")]
+#[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
+fn check_draw_constants(op: &'static str, constants: &[(u32, usize)]) -> Result<(), ContractError> {
+    let mut seen = HashSet::new();
+    for &(slot, len) in constants {
+        let cause = if slot > MAX_DISPATCH_SLOT {
+            format!("constant slot {slot} exceeds the maximum slot")
+        } else if usize::try_from(slot) == Ok(DRAW_VERTEX_BUFFER_INDEX) {
+            format!("constant slot {slot} overlaps the vertex buffer index")
+        } else if !seen.insert(slot) {
+            format!("duplicate constant slot {slot}")
+        } else if len == 0 {
+            format!("constant slot {slot} is empty")
+        } else if len > MAX_CONSTANT_BYTES {
+            format!("constant slot {slot} exceeds the maximum length")
+        } else {
+            continue;
+        };
+        return Err(ContractError::InvalidArgument(format!("{op}: {cause}")));
+    }
+    match check_constant_total(constants.iter().map(|&(_, len)| len)) {
+        Err(ContractError::InvalidArgument(msg)) => {
+            Err(ContractError::InvalidArgument(format!("{op}: {msg}")))
+        }
+        other => other,
+    }
+}
+
+/// パイプラインと記録先の画素の形式を照らす。色が違う、深度の有無が違う、両方に深度があり形式が違う、の順に当て、
+/// 最初に当たった原因だけを `InvalidArgument`（文は `{op}: ` で始まる）で返す。
+#[cfg(feature = "graphics")]
+#[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
+fn check_attachment_formats<T: PartialEq>(
+    op: &'static str,
+    pipeline_color: &T,
+    target_color: &T,
+    pipeline_depth: Option<&T>,
+    target_depth: Option<&T>,
+) -> Result<(), ContractError> {
+    let cause = if pipeline_color != target_color {
+        "the pipeline and the recording differ in color format"
+    } else {
+        match (pipeline_depth, target_depth) {
+            (None, None) => return Ok(()),
+            (Some(_), None) => {
+                "the pipeline has a depth format but the recording has no depth attachment"
+            }
+            (None, Some(_)) => {
+                "the recording has a depth attachment but the pipeline has no depth format"
+            }
+            (Some(a), Some(b)) if a != b => "the pipeline and the recording differ in depth format",
+            (Some(_), Some(_)) => return Ok(()),
+        }
+    };
+    Err(ContractError::InvalidArgument(format!("{op}: {cause}")))
+}
+
+/// 描画の受け付けの順を固定する。ロスト、`handle_device_ids`（記録先・パイプライン・頂点バッファの順）の
+/// 識別子の食い違い（`DeviceMismatch`）、`rejected` の複製、`lookup`、`check_values` の順に当て、
+/// 先に当たった拒否の後の関数は呼ばない。
+#[cfg(feature = "graphics")]
+#[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
+fn draw_request<T>(
+    own_device_id: u64,
+    check_not_lost: impl FnOnce() -> Result<(), ContractError>,
+    handle_device_ids: [u64; 3],
+    rejected: Option<&ContractError>,
+    lookup: impl FnOnce() -> Result<T, ContractError>,
+    check_values: impl FnOnce(&T) -> Result<(), ContractError>,
+) -> Result<T, ContractError> {
+    check_not_lost()?;
+    if handle_device_ids.iter().any(|&id| id != own_device_id) {
+        return Err(ContractError::DeviceMismatch);
+    }
+    if let Some(e) = rejected {
+        return Err(e.clone());
+    }
+    let found = lookup()?;
+    check_values(&found)?;
+    Ok(found)
+}
+
 /// `create_render_encoder` が使う消去の色。
 #[cfg(feature = "graphics")]
 #[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
@@ -3792,6 +3882,223 @@ fn texture_plan(
         usage,
         requested_bytes,
     })
+}
+
+/// 描画の受け付けの部品（`check_draw_constants`・`check_attachment_formats`・`draw_request`）の単体試験。device に触らない。
+#[cfg(all(test, feature = "graphics"))]
+mod render_draw_tests {
+    use std::cell::RefCell;
+
+    use super::*;
+
+    fn msg(r: Result<(), ContractError>) -> String {
+        match r {
+            Err(ContractError::InvalidArgument(m)) => m,
+            other => panic!("expected InvalidArgument, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn constants_accept_boundary_values() {
+        assert!(check_draw_constants("draw", &[]).is_ok());
+        assert!(check_draw_constants("draw", &[(30, 1)]).is_ok());
+        assert!(check_draw_constants("draw", &[(1, 4096)]).is_ok());
+        assert!(check_draw_constants("draw", &[(1, 2048), (2, 2048)]).is_ok());
+    }
+
+    #[test]
+    fn constants_reject_each_cause() {
+        let m = msg(check_draw_constants("draw", &[(31, 4)]));
+        assert!(m.contains("maximum slot"), "{m}");
+        let m = msg(check_draw_constants("draw", &[(0, 4)]));
+        assert!(m.contains("vertex buffer index"), "{m}");
+        let m = msg(check_draw_constants("draw", &[(1, 4), (1, 4)]));
+        assert!(m.contains("duplicate"), "{m}");
+        let m = msg(check_draw_constants("draw", &[(1, 0)]));
+        assert!(m.contains("is empty"), "{m}");
+        let m = msg(check_draw_constants("draw", &[(1, 4097)]));
+        assert!(m.contains("maximum length"), "{m}");
+        let m = msg(check_draw_constants("draw", &[(1, 2048), (2, 2049)]));
+        assert!(m.contains("total"), "{m}");
+    }
+
+    #[test]
+    fn constants_report_the_first_cause() {
+        let m = msg(check_draw_constants("draw", &[(31, 0)]));
+        assert!(m.contains("maximum slot"), "{m}");
+        let m = msg(check_draw_constants("draw", &[(1, 0), (31, 4)]));
+        assert!(m.contains("is empty"), "{m}");
+    }
+
+    #[test]
+    fn constants_messages_start_with_the_operation_name() {
+        let cases: [&[(u32, usize)]; 6] = [
+            &[(31, 4)],
+            &[(0, 4)],
+            &[(1, 4), (1, 4)],
+            &[(1, 0)],
+            &[(1, 4097)],
+            &[(1, 2048), (2, 2049)],
+        ];
+        for op in ["draw", "draw_ex"] {
+            for c in cases {
+                let m = msg(check_draw_constants(op, c));
+                assert!(m.starts_with(&format!("{op}: ")), "{m}");
+            }
+        }
+        let m = msg(check_draw_constants("draw_ex", &[(0, 4)]));
+        assert!(!m.starts_with("draw: "), "{m}");
+    }
+
+    #[test]
+    fn formats_accept_matching_pairs() {
+        assert!(check_attachment_formats("draw", &1_u32, &1, None, None).is_ok());
+        assert!(check_attachment_formats("draw", &1_u32, &1, Some(&2), Some(&2)).is_ok());
+    }
+
+    #[test]
+    fn formats_reject_each_cause() {
+        let m = msg(check_attachment_formats("draw", &1_u32, &2, None, None));
+        assert!(m.starts_with("draw: ") && m.contains("color"), "{m}");
+        let m = msg(check_attachment_formats(
+            "draw_ex",
+            &1_u32,
+            &1,
+            Some(&2),
+            None,
+        ));
+        assert!(
+            m.starts_with("draw_ex: ") && m.contains("no depth attachment"),
+            "{m}"
+        );
+        let m = msg(check_attachment_formats("draw", &1_u32, &1, None, Some(&2)));
+        assert!(m.contains("no depth format"), "{m}");
+        let m = msg(check_attachment_formats(
+            "draw",
+            &1_u32,
+            &1,
+            Some(&2),
+            Some(&3),
+        ));
+        assert!(m.contains("depth format") && m.contains("differ"), "{m}");
+    }
+
+    #[test]
+    fn formats_report_color_first() {
+        let m = msg(check_attachment_formats(
+            "draw",
+            &1_u32,
+            &2,
+            Some(&2),
+            Some(&3),
+        ));
+        assert!(m.contains("color"), "{m}");
+    }
+
+    struct Probe {
+        calls: RefCell<Vec<&'static str>>,
+    }
+
+    impl Probe {
+        fn run(
+            &self,
+            lost: Option<ContractError>,
+            ids: [u64; 3],
+            rejected: Option<&ContractError>,
+            lookup: Result<u32, ContractError>,
+            values: Result<(), ContractError>,
+        ) -> Result<u32, ContractError> {
+            draw_request(
+                7,
+                || {
+                    self.calls.borrow_mut().push("lost");
+                    lost.map_or(Ok(()), Err)
+                },
+                ids,
+                rejected,
+                || {
+                    self.calls.borrow_mut().push("lookup");
+                    lookup
+                },
+                |_| {
+                    self.calls.borrow_mut().push("values");
+                    values
+                },
+            )
+        }
+    }
+
+    fn probe() -> Probe {
+        Probe {
+            calls: RefCell::new(Vec::new()),
+        }
+    }
+
+    fn lost_err() -> ContractError {
+        ContractError::DeviceLost { generation: 3 }
+    }
+
+    #[test]
+    fn request_stops_at_lost() {
+        let p = probe();
+        let r = p.run(Some(lost_err()), [7, 7, 7], None, Ok(1), Ok(()));
+        assert_eq!(r, Err(lost_err()));
+        assert_eq!(*p.calls.borrow(), vec!["lost"]);
+    }
+
+    #[test]
+    fn request_stops_at_device_mismatch() {
+        for ids in [[8, 7, 7], [7, 8, 7], [7, 7, 8], [8, 8, 8], [7, 8, 8]] {
+            let p = probe();
+            let r = p.run(None, ids, None, Ok(1), Ok(()));
+            assert_eq!(r, Err(ContractError::DeviceMismatch));
+            assert_eq!(*p.calls.borrow(), vec!["lost"]);
+        }
+    }
+
+    #[test]
+    fn request_returns_the_rejected_value() {
+        let p = probe();
+        let rej = ContractError::InvalidArgument("rejected".into());
+        let r = p.run(None, [7, 7, 7], Some(&rej), Ok(1), Ok(()));
+        assert_eq!(r, Err(rej));
+        assert_eq!(*p.calls.borrow(), vec!["lost"]);
+    }
+
+    #[test]
+    fn request_stops_at_lookup_error() {
+        let p = probe();
+        let e = ContractError::InvalidArgument("missing".into());
+        let r = p.run(None, [7, 7, 7], None, Err(e.clone()), Ok(()));
+        assert_eq!(r, Err(e));
+        assert_eq!(*p.calls.borrow(), vec!["lost", "lookup"]);
+    }
+
+    #[test]
+    fn request_returns_the_value_check_error() {
+        let p = probe();
+        let e = ContractError::InvalidArgument("bad value".into());
+        let r = p.run(None, [7, 7, 7], None, Ok(1), Err(e.clone()));
+        assert_eq!(r, Err(e));
+        assert_eq!(*p.calls.borrow(), vec!["lost", "lookup", "values"]);
+    }
+
+    #[test]
+    fn request_returns_the_looked_up_value() {
+        let p = probe();
+        let r = p.run(None, [7, 7, 7], None, Ok(42), Ok(()));
+        assert_eq!(r, Ok(42));
+        assert_eq!(*p.calls.borrow(), vec!["lost", "lookup", "values"]);
+    }
+
+    #[test]
+    fn request_checks_lost_before_rejected() {
+        let p = probe();
+        let rej = ContractError::InvalidArgument("rejected".into());
+        let r = p.run(Some(lost_err()), [7, 7, 7], Some(&rej), Ok(1), Ok(()));
+        assert_eq!(r, Err(lost_err()));
+        assert_eq!(*p.calls.borrow(), vec!["lost"]);
+    }
 }
 
 /// 描画先の部品（`TargetTable`・`offscreen_target_plan`・`create_pair_or_release`）の単体試験。device に触らない。

@@ -1,0 +1,73 @@
+# Metal の背後実装の描画の記録（TASK-844）の所在と本リポの現状
+
+Metal の背後実装が、描画の受け付けで使う照らす順と値の検査の部品を置く。どれも device にも Metal の API にも触れない純粋な関数。
+spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）。
+
+## 記録の所在
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-844。ポインタのみ）。
+
+## 所在
+
+| 項目 | 事実 | 確かめ方 |
+| ---- | ---- | -------- |
+| 頂点バッファの index | `crates/contract/src/backend_metal.rs` の `DRAW_VERTEX_BUFFER_INDEX`（値は 0） | 同ファイル |
+| 定数の検査 | 同ファイルの `check_draw_constants(op, &[(slot, 長さ)])` | 下の「確かめ方」 |
+| 画素の形式の照らし | 同ファイルの `check_attachment_formats` | 下の「確かめ方」 |
+| 照らす順 | 同ファイルの `draw_request` | 下の「確かめ方」 |
+| 試験の module | `backend_metal::render_draw_tests`（device に触らない） | 下の「確かめ方」 |
+
+部品は feature `graphics` の下にあり、`backend-metal` を有効にすればどの OS でも試験が流れる。
+
+## 照らす部品
+
+### `draw_request`
+
+| 段 | 内容 | 当たったときの返し |
+| -- | ---- | ------------------ |
+| 1 | `check_not_lost` | その `Err` |
+| 2 | `handle_device_ids`（記録先・パイプライン・頂点バッファの順）を自 device の識別子と比べる | `DeviceMismatch` |
+| 3 | `rejected` が `Some` | その値の複製 |
+| 4 | `lookup` | その `Err` |
+| 5 | `check_values` | その `Err` |
+
+先に当たった拒否の後の関数は呼ばない。全部通れば `lookup` の値を返す。
+
+### `check_draw_constants`
+
+引数の順に 1 件ずつ、次の順に当てて最初の原因だけを `InvalidArgument` で返す。文は `{op}: ` で始まる。
+
+1. slot が `MAX_DISPATCH_SLOT`（30）を超える
+2. slot が `DRAW_VERTEX_BUFFER_INDEX` と同じ
+3. 前の件と同じ slot
+4. 長さが 0
+5. 長さが `MAX_CONSTANT_BYTES`（4096）を超える
+
+全件の後に `check_constant_total` で合計を照らす（桁あふれを含む）。
+
+### `check_attachment_formats`
+
+色が違う、深度の有無が違う（2 通り）、両方に深度があり形式が違う、の順に当て、最初の原因だけを `InvalidArgument` で返す。文は `{op}: ` で始まる。
+
+## 確かめ方
+
+```text
+cargo test -p fandhe-silicon-contract --no-default-features --features backend-metal,graphics --lib render_draw_tests
+```
+
+| 試験 | 内容 |
+| ---- | ---- |
+| `constants_accept_boundary_values` | 空の列・slot 30・長さ 4096・合計 4096 が通る |
+| `constants_reject_each_cause` | 原因ごとの拒否（slot 31・slot 0・重複・長さ 0・4097・合計 4097） |
+| `constants_report_the_first_cause` | 複数に当たるとき上の順の最初の原因 |
+| `constants_messages_start_with_the_operation_name` | `draw`・`draw_ex` の 2 通りで文が `{op}: ` で始まる |
+| `formats_accept_matching_pairs` | 深度なし・ありの一致が通る |
+| `formats_reject_each_cause` | 色・深度の有無（2 通り）・深度の形式の拒否 |
+| `formats_report_color_first` | 色と深度が違うとき色の原因 |
+| `request_stops_at_lost` | ロストでほかの関数を呼ばない |
+| `request_stops_at_device_mismatch` | 3 つの位置と複数の位置で `DeviceMismatch`、後の関数を呼ばない |
+| `request_returns_the_rejected_value` | `rejected` の複製を返し `lookup`・`check_values` を呼ばない |
+| `request_stops_at_lookup_error` | `lookup` の `Err` の後に `check_values` を呼ばない |
+| `request_returns_the_value_check_error` | `check_values` の `Err` を返す |
+| `request_returns_the_looked_up_value` | 全部通れば `lookup` の値 |
+| `request_checks_lost_before_rejected` | ロストと `rejected` が同時ならロストが先 |
