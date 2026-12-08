@@ -5616,7 +5616,24 @@ mod texture_plan_tests {
             let storage = plan(format, TextureUsage::STORAGE_BINDING, Some(2)).unwrap();
             assert!(storage.usage.shader_write, "{format:?}");
         }
+        // depth-stencil の 4 形式は下限が世代 2 なので、世代 1 では作れない。
+        let family_two_depth = [
+            TextureFormat::Stencil8,
+            TextureFormat::Depth16Unorm,
+            TextureFormat::Depth24Plus,
+            TextureFormat::Depth24PlusStencil8,
+        ];
         for format in PROVIDED_BASE {
+            if family_two_depth.contains(&format) {
+                assert_eq!(texture_format_min_family(format), 2, "{format:?}");
+                assert_eq!(
+                    plan(format, bind, Some(1)),
+                    Err(unsupported()),
+                    "{format:?}"
+                );
+                assert!(plan(format, bind, Some(2)).is_ok(), "{format:?}");
+                continue;
+            }
             assert_eq!(texture_format_min_family(format), 1, "{format:?}");
             assert!(plan(format, bind, Some(1)).is_ok(), "{format:?}");
         }
