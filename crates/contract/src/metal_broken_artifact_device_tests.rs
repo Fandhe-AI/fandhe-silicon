@@ -711,9 +711,87 @@ impl Drop for ScratchDir {
     }
 }
 
+/// metallib として読み込ませる 6 種（`valid` と 5 つの壊し方）。
+const METALLIB_VARIANTS: [Variant; 6] = [
+    Variant::Valid,
+    Variant::Break(Breakage::FlipSparse),
+    Variant::Break(Breakage::FlipHead),
+    Variant::Break(Breakage::TruncateHalf),
+    Variant::Break(Breakage::ZeroFill),
+    Variant::Break(Breakage::Empty),
+];
+
+/// 親が書く metallib のファイルの名前。
+fn metallib_file_name(variant: Variant) -> String {
+    format!("{}.metallib", variant.name())
+}
+
+/// `.metal` から `.air` を作る `xcrun` の引数。この後に `.air` と `.metal` を足す。
+const METAL_COMPILE_ARGS: [&str; 6] = [
+    "-sdk",
+    "macosx",
+    "metal",
+    "-c",
+    "-fmetal-math-mode=safe",
+    "-o",
+];
+
+/// `.air` から metallib を作る `xcrun` の引数。この後に出力先と `.air` を足す。
+const METALLIB_LINK_ARGS: [&str; 4] = ["-sdk", "macosx", "metallib", "-o"];
+
+/// 失敗の文言から一時ディレクトリのパスを除く。
+fn without_dir(text: &str, dir: &str) -> String {
+    if dir.is_empty() {
+        return text.to_owned();
+    }
+    text.replace(dir, "<scratch>")
+}
+
 #[cfg(test)]
 mod pure_tests {
     use super::*;
+
+    #[test]
+    fn the_metallib_parts_are_fixed() {
+        let names: Vec<_> = METALLIB_VARIANTS.iter().map(|v| v.name()).collect();
+        assert_eq!(
+            names,
+            [
+                "valid",
+                "flip-sparse",
+                "flip-head",
+                "truncate-half",
+                "zero-fill",
+                "empty"
+            ]
+        );
+        assert!(!METALLIB_VARIANTS.contains(&Variant::OtherFunction));
+        assert_eq!(
+            metallib_file_name(Variant::Break(Breakage::ZeroFill)),
+            "zero-fill.metallib"
+        );
+        assert_eq!(
+            METAL_COMPILE_ARGS,
+            [
+                "-sdk",
+                "macosx",
+                "metal",
+                "-c",
+                "-fmetal-math-mode=safe",
+                "-o"
+            ]
+        );
+        assert_eq!(METALLIB_LINK_ARGS, ["-sdk", "macosx", "metallib", "-o"]);
+    }
+
+    #[test]
+    fn the_scratch_path_is_removed_from_the_message() {
+        assert_eq!(
+            without_dir("bad /tmp/x-1/a.metal in /tmp/x-1", "/tmp/x-1"),
+            "bad <scratch>/a.metal in <scratch>"
+        );
+        assert_eq!(without_dir("keep", ""), "keep");
+    }
 
     use Observation::{Loaded, RejectedAtArchive, RejectedAtPipeline, RejectedOther};
 
@@ -1475,8 +1553,15 @@ mod device {
         child_command, child_line_from, parse_role, read_archive_rows, reading_line,
         require_no_shader_validation, role_value, run_child,
     };
+    use super::{
+        METAL_COMPILE_ARGS, METALLIB_LINK_ARGS, METALLIB_VARIANTS, MetallibRow, metallib_file_name,
+        read_metallib_rows, without_dir,
+    };
     use crate::backend_metal::MetalDeviceProvider;
     use crate::metal_options_parity_device_tests::Kernel;
+    use crate::metal_options_parity_device_tests::plan;
+    use fandhe_silicon_core::parity::case_inputs::{CaseId, CaseInput};
+    use std::process::Command;
 
     fn request_device() -> Box<dyn Device> {
         MetalDeviceProvider::request(DeviceRequest {
@@ -1487,7 +1572,7 @@ mod device {
         .unwrap_or_else(|_| panic!("device request failed"))
     }
 
-    /// 子の役。環境変数の役の binary archive を読み込ませ、観察の行を 1 つ出す。
+    /// 子の役。環境変数の役に応じて binary archive または metallib を読み込ませ、観察の行を 1 つ出す。
     // ART-53
     #[test]
     #[ignore = "touches the Metal device; run only in a dedicated device session"]
@@ -1503,6 +1588,10 @@ mod device {
             Ok(None) => return,
             Err(_) => panic!("unsupported role value"),
         };
+        if (role.kind, role.fail_on_miss) == (ArtifactKind::Metallib, None) {
+            metallib_child(role);
+            return;
+        }
         let fail_on_miss = match (role.kind, role.fail_on_miss) {
             (ArtifactKind::Archive, Some(fail)) => fail,
             _ => panic!("unsupported role kind"),
@@ -1524,6 +1613,30 @@ mod device {
             validation: Setting::from_env(std::env::var_os(SHADER_VALIDATION_ENV).as_deref()),
             variant: role.variant,
             fail_on_miss: role.fail_on_miss,
+            result: Observation::from_result(&result),
+        };
+        println!("{}", line.render());
+    }
+
+    /// metallib の役の子。relu の入口と宣言で読み込ませ、観察の行を 1 つ出す。
+    fn metallib_child(role: Role) {
+        let path = std::path::PathBuf::from(std::env::var_os(PATH_ENV).expect("path variable"));
+        assert!(path.is_absolute(), "path must be absolute");
+        let input = match CaseId::E2.input() {
+            Ok(CaseInput::Relu(values)) => CaseInput::Relu(values),
+            _ => panic!("the relu case input is unavailable"),
+        };
+        let plan = plan(&input).unwrap_or_else(|_| panic!("the relu plan cannot be built"));
+        let specs = plan.specs();
+        let device = request_device();
+        let hooks = device.artifact_hooks().expect("artifact hooks");
+        let result =
+            hooks.create_pipeline_checked_from_metallib(&path, Kernel::Relu.entry(), &specs);
+        let line = ChildLine {
+            kind: role.kind,
+            validation: Setting::from_env(std::env::var_os(SHADER_VALIDATION_ENV).as_deref()),
+            variant: role.variant,
+            fail_on_miss: None,
             result: Observation::from_result(&result),
         };
         println!("{}", line.render());
@@ -1625,6 +1738,120 @@ mod device {
                 println!(
                     "{}",
                     reading_line("broken-archive", *setting, variant, reading)
+                );
+            }
+        }
+        drop(dir);
+        assert!(!kept.exists());
+    }
+
+    /// 標準エラーからパスを除いて、成功を確かめる。
+    fn expect_success(out: &std::process::Output, what: &str, dir: &ScratchDir) {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let dir_text = dir.path().to_string_lossy();
+        assert!(
+            out.status.success(),
+            "{what} failed: {}",
+            without_dir(&stderr, &dir_text)
+        );
+    }
+
+    /// relu の MSL から `valid.metallib` を作り、5 つの壊し方のファイルを書く。
+    fn write_metallibs(dir: &ScratchDir) {
+        let metal = dir.path().join("relu.metal");
+        let air = dir.path().join("relu.air");
+        let valid_path = dir.path().join(metallib_file_name(Variant::Valid));
+        fs::write(&metal, Kernel::Relu.source()).expect("write metal source");
+        let compiled = Command::new("/usr/bin/xcrun")
+            .args(METAL_COMPILE_ARGS)
+            .arg(&air)
+            .arg(&metal)
+            .output()
+            .expect("run xcrun metal");
+        expect_success(&compiled, "metal", dir);
+        let linked = Command::new("/usr/bin/xcrun")
+            .args(METALLIB_LINK_ARGS)
+            .arg(&valid_path)
+            .arg(&air)
+            .output()
+            .expect("run xcrun metallib");
+        expect_success(&linked, "metallib", dir);
+        let valid = fs::read(&valid_path).expect("read metallib");
+        for b in Breakage::ALL {
+            let broken = break_with(b, &valid).unwrap_or_else(|| panic!("breaking failed"));
+            fs::write(
+                dir.path().join(metallib_file_name(Variant::Break(b))),
+                broken,
+            )
+            .unwrap_or_else(|_| panic!("write failed"));
+        }
+    }
+
+    /// 壊した metallib を、2 つの設定で別プロセスに読み込ませる。
+    // ART-53
+    #[test]
+    #[ignore = "requires the Metal toolchain; run only in a dedicated device session"]
+    fn broken_metallibs_are_observed_under_both_settings() {
+        if let Err(message) =
+            require_no_shader_validation(std::env::var_os(SHADER_VALIDATION_ENV).as_deref())
+        {
+            panic!("{message}");
+        }
+        let exe = std::env::current_exe().expect("current exe");
+        let dir = ScratchDir::new("metallibs").expect("scratch directory");
+        let kept = dir.path().to_path_buf();
+        write_metallibs(&dir);
+        let mut per_setting: Vec<(Setting, Vec<MetallibRow>)> = Vec::new();
+        for setting in [Setting::Normal, Setting::Validation] {
+            let mut rows = Vec::new();
+            for variant in METALLIB_VARIANTS {
+                let role = Role {
+                    kind: ArtifactKind::Metallib,
+                    variant,
+                    fail_on_miss: None,
+                };
+                let value = role_value(&role);
+                let path = dir.path().join(metallib_file_name(variant));
+                let command = child_command(
+                    &exe,
+                    CHILD_TEST_NAME,
+                    true,
+                    setting,
+                    &[(ROLE_ENV, OsStr::new(&value)), (PATH_ENV, path.as_os_str())],
+                );
+                let text = run_child(command, CHILD_LIMIT).unwrap_or_else(|e| {
+                    panic!(
+                        "child run failed: setting={} variant={}: {e:?}",
+                        setting.name(),
+                        variant.name()
+                    )
+                });
+                let result = child_line_from(&text, &role, setting).unwrap_or_else(|e| {
+                    panic!(
+                        "child output check failed: setting={} variant={}: {e:?}",
+                        setting.name(),
+                        variant.name()
+                    )
+                });
+                let row = MetallibRow {
+                    setting,
+                    variant,
+                    result,
+                };
+                println!("{}", row.render());
+                rows.push(row);
+            }
+            per_setting.push((setting, rows));
+        }
+        for (_, rows) in &per_setting {
+            assert_eq!(rows.len(), 6);
+        }
+        assert_eq!(per_setting.iter().map(|(_, r)| r.len()).sum::<usize>(), 12);
+        for (setting, rows) in &per_setting {
+            for (variant, reading) in read_metallib_rows(rows) {
+                println!(
+                    "{}",
+                    reading_line("broken-metallib", *setting, variant, reading)
                 );
             }
         }

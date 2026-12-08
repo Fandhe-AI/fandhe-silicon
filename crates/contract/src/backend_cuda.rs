@@ -8636,6 +8636,161 @@ mod probe_rule_tests {
         assert_eq!(calls, 0);
     }
 }
+/// request の中の probe の値と呼び出しの数を、CUDA の device で確かめる試験。device の無い環境では流さない。
+#[cfg(test)]
+mod probe_device_tests {
+    use super::*;
+    use fandhe_silicon_core::feature_key::FEATURE_QUERY_KEYS;
+    use std::time::Instant;
+
+    /// 入口を 1 つ持つ小さなカーネル。
+    const COUNT: &str =
+        "extern \"C\" __global__ void count(unsigned int* out) { atomicAdd(out, 1u); }";
+
+    /// probe が通らないときの 3 機能の値。
+    const RUNTIME_API_S2: CapabilityQuery = CapabilityQuery {
+        level: CapabilityLevel::S2,
+        unsupported_reason: None,
+        evidence: Some(CapabilityEvidence::RuntimeApi),
+    };
+
+    fn request() -> DeviceRequest {
+        DeviceRequest {
+            backend: BACKEND,
+            profile: Profile::ComputeOnly,
+            ownership: DeviceOwnership::ProductIndependent,
+        }
+    }
+
+    fn device() -> CudaDevice {
+        open_device(request()).expect("CUDA device")
+    }
+
+    fn device_without_probe(version: NvrtcVersion) -> CudaDevice {
+        open_device_with(request(), || version).expect("CUDA device")
+    }
+
+    fn probe_keys() -> Vec<FeatureId> {
+        CUDA_PROBE_TABLE.iter().map(|r| r.feature).collect()
+    }
+
+    fn table_len(d: &CudaDevice) -> usize {
+        d.pipelines
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .map
+            .len()
+    }
+
+    /// NVRTC の版の照らしが通らない device では probe を試さず、3 機能が表の値のままである。
+    // DEV-91
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn a_device_without_a_usable_nvrtc_keeps_the_probe_keys_at_s2() {
+        let versions = [
+            NvrtcVersion::LibraryMissing,
+            NvrtcVersion::QueryFailed(cudarc::nvrtc::sys::nvrtcResult::NVRTC_ERROR_INTERNAL_ERROR),
+            NvrtcVersion::QueryPanicked,
+        ];
+        for version in versions {
+            let d = device_without_probe(version);
+            assert!(d.compute_capability >= (7, 5));
+            assert_eq!(d.probe, None, "{version:?}");
+            for key in probe_keys() {
+                assert_eq!(d.query_ex(key), RUNTIME_API_S2, "{version:?} {key:?}");
+                assert_eq!(d.query(key), CapabilityLevel::S2, "{version:?} {key:?}");
+            }
+            assert_eq!(d.probe_compile_calls.load(Ordering::SeqCst), 0);
+        }
+    }
+
+    /// 1 行だけ通らない結果では、その鍵だけが表の値のままで、ほかの 2 鍵は `S3` である。
+    // DEV-91
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn a_single_failed_probe_row_keeps_only_its_key_at_s2() {
+        let mut d = device_without_probe(NvrtcVersion::LibraryMissing);
+        assert!(d.compute_capability >= (7, 5));
+        for failed in 0..CUDA_PROBE_TABLE.len() {
+            let mut passed = [true; CUDA_PROBE_TABLE.len()];
+            passed[failed] = false;
+            d.probe = Some(CudaProbeSnapshot::from_passed(passed));
+            for (i, row) in CUDA_PROBE_TABLE.iter().enumerate() {
+                let (query, level) = if i == failed {
+                    (RUNTIME_API_S2, CapabilityLevel::S2)
+                } else {
+                    (CUDA_PROBE_PASSED_QUERY, CapabilityLevel::S3)
+                };
+                assert_eq!(d.query_ex(row.feature), query, "{failed} {i}");
+                assert_eq!(d.query(row.feature), level, "{failed} {i}");
+            }
+        }
+    }
+
+    /// request は表の行ごとに 1 回ずつ試し、`query`・`query_ex` は試し直さない。
+    // DEV-91
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn request_probes_each_row_once_and_queries_do_not_probe_again() {
+        let d = device();
+        let counts = |d: &CudaDevice| {
+            (
+                d.probe_compile_calls.load(Ordering::SeqCst),
+                d.nvrtc_calls.load(Ordering::SeqCst),
+                d.pipeline_driver_calls.load(Ordering::SeqCst),
+            )
+        };
+        assert_eq!(counts(&d), (3, 0, 0));
+        for _ in 0..3 {
+            for &key in FEATURE_QUERY_KEYS {
+                let _ = d.query(key);
+                let _ = d.query_ex(key);
+            }
+        }
+        assert_eq!(counts(&d), (3, 0, 0));
+    }
+
+    /// probe は `create_pipeline` の NVRTC の呼び出しの数え方を変えない。
+    // DEV-91
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn the_probe_leaves_the_create_pipeline_counts_alone() {
+        let d = device();
+        d.create_pipeline(
+            PipelineInput::CudaC {
+                source: COUNT,
+                entry_point: "count",
+            },
+            &BindingLayout::new(vec![0]),
+        )
+        .expect("create_pipeline");
+        assert_eq!(d.nvrtc_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(d.probe_compile_calls.load(Ordering::SeqCst), 3);
+        assert_eq!(table_len(&d), 1);
+    }
+
+    /// request の経過時間と 3 機能の値を 1 行ずつ出す。しきい値は置かない。
+    // DEV-91
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn request_time_and_probe_key_values_are_printed() {
+        let start = Instant::now();
+        let d = device();
+        let elapsed = start.elapsed();
+        println!(
+            "request: elapsed_ms={} probe_compile_calls={}",
+            elapsed.as_millis(),
+            d.probe_compile_calls.load(Ordering::SeqCst)
+        );
+        for key in probe_keys() {
+            let q = d.query_ex(key);
+            println!(
+                "query: feature={} level={:?} reason={:?} evidence={:?}",
+                key.0, q.level, q.unsupported_reason, q.evidence
+            );
+        }
+    }
+}
 /// CUDA の device に触る試験。device の無い環境では流さない。
 #[cfg(test)]
 mod device_tests {
