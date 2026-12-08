@@ -137,6 +137,33 @@ fn ident_after(rest: &str) -> &str {
     &rest[..end]
 }
 
+/// 行からコメント（文字列の外の `;` から行末）と文字列リテラルの中身を除く。
+///
+/// `@"name"` の形（引用符つきの名前）は読めないので `QuotedIdentifier` で返す。
+fn code_part(line: &str) -> Result<String, AirSearchError> {
+    let mut out = String::with_capacity(line.len());
+    let mut in_str = false;
+    let mut prev = '\0';
+    for c in line.chars() {
+        if in_str {
+            if c == '"' {
+                in_str = false;
+            }
+        } else if c == ';' {
+            break;
+        } else if c == '"' {
+            if prev == '@' {
+                return Err(AirSearchError::QuotedIdentifier);
+            }
+            in_str = true;
+        } else {
+            out.push(c);
+        }
+        prev = c;
+    }
+    Ok(out)
+}
+
 /// 行が `define` の行か（行頭に字下げが無く、`define` の後が空白か行末）。
 fn is_define_line(line: &str) -> bool {
     line.strip_prefix("define")
@@ -146,7 +173,7 @@ fn is_define_line(line: &str) -> bool {
 /// `text` を関数ごとに分け、各パターンの呼び出しを数える。
 ///
 /// 数えるのは本文（`define` の行の `{` から `}` だけの行まで）の中だけで、`declare` や関数の外の行は数えない。
-/// 行の `;` から行末はコメントとして除く。
+/// 行の `;` から行末はコメントとして除き、文字列リテラルの中は数えない。
 pub fn search(text: &str, patterns: &[AirPattern]) -> Result<AirReport, AirSearchError> {
     if patterns.is_empty() {
         return Err(AirSearchError::EmptyPatterns);
@@ -197,14 +224,11 @@ pub fn search(text: &str, patterns: &[AirPattern]) -> Result<AirReport, AirSearc
             open = false;
             continue;
         }
-        let code = line.split(';').next().unwrap_or("");
+        let code = code_part(line)?;
         let Some((_, counts)) = functions.last_mut() else {
             continue;
         };
         for piece in code.split('@').skip(1) {
-            if piece.starts_with('"') {
-                return Err(AirSearchError::QuotedIdentifier);
-            }
             let ident = ident_after(piece);
             for (p, slot) in patterns.iter().zip(counts.iter_mut()) {
                 let hit = ident == p.symbol

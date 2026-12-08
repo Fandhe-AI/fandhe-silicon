@@ -28,12 +28,12 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 
 - 行頭に字下げの無い `define` の行から、`}` だけの行までを 1 つの関数の本文とし、`define` の行の最初の `@` の後ろの識別子を名前にする。
 - 数えるのは本文の中だけ。`declare` の行と、関数の外の行は数えない。
-- 本文の行は最初の `;` から行末を除き、残りの `@` ごとに後ろの識別子を読む。
+- 本文の行は、文字列リテラルの外の最初の `;` から行末を除き、文字列リテラルの中身も除いて、残りの `@` ごとに後ろの識別子を読む。
 - 識別子が `symbol` と等しいか `symbol.` で始まるとき、そのパターンに 1 件足す（`air.simd_sum.f32.v2` は `air.simd_sum.f32` に当たり、`air.fma.f16x` は `air.fma.f16` に当たらない）。
 - u32 の総和と f32 の総和は接尾辞まで含めて区別し、互いの呼び出しを数えない。
 - 別の関数の呼び出しは、その関数の件数に足さない。
 - 識別子に使う字は英数字と `_`・`.`・`$`・`-` だけ。本文の中の `@"name"` の形（引用符つきの名前）は読めないので `QuotedIdentifier` の `Err` で返す。パターンの id と symbol が空のときは `EmptyPatternKey` の `Err`。
-- コメントは最初の `;` で切るので、`;` を含む文字列の中の `@` は数えない。
+- 文字列リテラルの中の `@`（`"// @air.fma.f16"` など）は数えない。
 
 ### `Err` になる入力
 
@@ -46,6 +46,8 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 | 閉じない本文、本文の中の次の `define` の行 | `UnterminatedFunction` |
 | 本文のある関数の名前の重複 | `DuplicateFunctionName` |
 | パターンの列が空 | `EmptyPatterns` |
+| パターンの id か symbol が空 | `EmptyPatternKey` |
+| 本文の中の `@"name"` の形（引用符つきの名前） | `QuotedIdentifier` |
 | パターンの id の重複 | `DuplicatePatternId` |
 | 判定で指した入口が報告に無い | `FunctionNotFound` |
 | 判定で指した id が報告のパターンに無い | `UnknownPatternId` |

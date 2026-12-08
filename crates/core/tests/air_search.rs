@@ -279,3 +279,17 @@ fn dotted_suffix_is_counted() {
     let r = search(ir, &OP_PATTERNS).unwrap();
     assert_eq!(r.count("k", "subgroup-sum-f32"), Some(1));
 }
+
+#[test]
+fn identifier_inside_string_literal_is_not_counted() {
+    let ir = "define void @k() {\n  call void asm sideeffect \"// @air.fma.f16\", \"\"()\n  call void asm sideeffect \"a;b\", \"\"()\n  ret void\n}\n";
+    let r = search(ir, &OP_PATTERNS).unwrap();
+    assert_eq!(r.count("k", "f16-fma"), Some(0));
+}
+
+#[test]
+fn call_after_string_literal_is_counted() {
+    let ir = "define void @k() {\n  call void asm \"x\", \"\"()\n  %1 = call half @air.fma.f16(half %a)\n  ret void\n}\n";
+    let r = search(ir, &OP_PATTERNS).unwrap();
+    assert_eq!(r.count("k", "f16-fma"), Some(1));
+}
