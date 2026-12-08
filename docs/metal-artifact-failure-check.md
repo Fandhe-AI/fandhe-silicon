@@ -79,3 +79,93 @@ cargo test -p fandhe-silicon-contract --features backend-metal --test backend_me
 ```
 
 macOS 以外では 0 件になる。macOS では部品の試験が流れ、device の要る試験は ignored になる。
+
+## 完了の条件の確かめ（TASK-489）
+
+記録の正は private spec 側にある（ポインタのみ）。対象は TASK-489。
+時点のコミットは `ef127d73`。1/3 の squash は `8dfdbf43`、2/3 の squash は `ec1a7ba4`。
+device の要る 4 本は流していない（`--ignored` を付けない）。コードを引く `git grep`・`git show` と手元のコマンドは時点のコミットに当てた。macOS だけでコンパイルされる試験の一覧と `test result:` は CI のログから取った。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| (1) | 試験の宣言 | 試験のファイルの行頭の `#[test]`・`#[ignore` を数え、5 本の関数を引く | `#[test]` は 5、`#[ignore` は 4。device の要る 4 本の直前に `#[ignore = "touches the Metal device; run only in a dedicated device session"]`。先頭に `#![cfg(target_os = "macos")]` |
+| (2) | 試験の一覧と `test result:` | macOS の job の `make verify` のログ | 5 本が並び、部品の試験は `ok`、device の要る 4 本は `ignored`。`test result: ok. 1 passed; 0 failed; 4 ignored; 0 measured; 0 filtered out` |
+| (3) | 拒否の箇所 | `backend_metal.rs` を `git grep` で引く | `compile_function` が `msl` の `kind` で拒否し、`create_pipeline` 系が `compute-pipeline` の `kind` で拒否する |
+| (4) | unsafe | 1/3・2/3 の各 squash の `crates` の差に含まれる `unsafe` の行を数える。時点のコミットで個数の試験を流す | 2 点とも 0。個数の試験は `ok` |
+| (5) | 依存 | 1/3・2/3 の各 squash の差 | 1/3 は `crates/contract/Cargo.toml` だけで、差は `[[test]]` の 1 節。2/3 は空。時点のコミットで `make deps-check` は ok |
+| (6) | CI | 2/3 の squash を祖先に持つ main の push の `ci.yml` の run | 1/3 の squash は 2/3 の squash の祖先（`exit=0`）。2/3 の squash は run の headSha の祖先（`exit=0`）。run は 48050744296、`conclusion` は `success`、headSha は `6dd3161ff28fb30183f734d81f7d4dfa7d93ef1a` |
+
+- (1) 試験の宣言（`ef127d73` のファイルの行番号）:
+
+    ```text
+    7:#![cfg(target_os = "macos")]
+    109:#[test]
+    110:fn outcome_name_maps_each_result_shape() {
+    131:#[test]
+    132:#[ignore = "touches the Metal device; run only in a dedicated device session"]
+    133:fn a_broken_msl_and_a_missing_entry_are_rejected_with_the_msl_kind_by_every_compute_entry() {
+    244:#[test]
+    245:#[ignore = "touches the Metal device; run only in a dedicated device session"]
+    246:fn candidate_threadgroup_memory_over_the_limit() {
+    257:#[test]
+    258:#[ignore = "touches the Metal device; run only in a dedicated device session"]
+    259:fn candidate_max_total_threads_over_the_limit() {
+    270:#[test]
+    271:#[ignore = "touches the Metal device; run only in a dedicated device session"]
+    272:fn candidate_vertex_function_as_compute_entry() {
+    ```
+
+- (2) CI のログ（run 48050744296 の macOS の job の `make verify` の段。時刻の列を除いた）:
+
+    ```text
+    running 5 tests
+    test a_broken_msl_and_a_missing_entry_are_rejected_with_the_msl_kind_by_every_compute_entry ... ignored, touches the Metal device; run only in a dedicated device session
+    test candidate_max_total_threads_over_the_limit ... ignored, touches the Metal device; run only in a dedicated device session
+    test candidate_threadgroup_memory_over_the_limit ... ignored, touches the Metal device; run only in a dedicated device session
+    test candidate_vertex_function_as_compute_entry ... ignored, touches the Metal device; run only in a dedicated device session
+    test outcome_name_maps_each_result_shape ... ok
+
+    test result: ok. 1 passed; 0 failed; 4 ignored; 0 measured; 0 filtered out; finished in 0.00s
+    ```
+
+- (3) 拒否の箇所（`ef127d73` の `crates/contract/src/backend_metal.rs` を `git grep -n` で引いた行。`compute-pipeline` の行は先頭の 2 か所だけ載せる）:
+
+    ```text
+    13376:        fn compile_function(
+    13396:                .map_err(|e| rejected("msl", "MSL compilation failed", &e))?;
+    13403:                    reason: format!("entry point `{entry_point}` was not found in the MSL source"),
+    13491:                    kind: "compute-pipeline",
+    13492:                    reason: format!("pipeline state creation failed: {}", describe(&e)),
+    13532:                    kind: "compute-pipeline",
+    13533:                    reason: format!("pipeline state creation failed: {}", describe(&e)),
+    ```
+
+- (4) unsafe（各 squash の `crates` の差の `unsafe` の行数。続けて個数の試験）:
+
+    ```text
+    8dfdbf43: 0
+    ec1a7ba4: 0
+    $ cargo test -p fandhe-silicon-contract --features backend-metal --test backend_metal_unsafe_count
+    running 1 test
+    test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+    ```
+
+- (5) 依存（各 squash の `Cargo.lock`・`deps-approved.toml`・`Cargo.toml`・`crates/*/Cargo.toml` の差のファイル名。`crates/contract/Cargo.toml` の差は 1/3 の `[[test]]` の 1 節）:
+
+    ```text
+    8dfdbf43: crates/contract/Cargo.toml
+    ec1a7ba4: （空）
+    +[[test]]
+    +name = "backend_metal_artifact_failure_check"
+    +required-features = ["backend-metal"]
+    $ make deps-check
+    [deps-check.sh] ok: all dependency requirements are pinned to =x.y.z and match deps-approved.toml
+    ```
+
+- (6) CI（祖先の確かめの終了コードと run の記録）:
+
+    ```text
+    8dfdbf43 は ec1a7ba4 の祖先: exit=0
+    ec1a7ba4 は 6dd3161f の祖先: exit=0
+    event=push  headBranch=main  conclusion=success  headSha=6dd3161ff28fb30183f734d81f7d4dfa7d93ef1a
+    ```
