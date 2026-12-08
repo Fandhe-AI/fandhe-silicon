@@ -5744,11 +5744,11 @@ fn metal_capability_of(
 }
 
 /// probe の登録の行の数。`METAL_PROBE_TABLE` の長さに使う。
-#[cfg_attr(not(all(target_os = "macos", test)), allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const METAL_PROBE_COUNT: usize = 3;
 
 /// probe の登録の 1 行。機能の鍵・コンパイルする MSL のソース・ソースの入口名。
-#[cfg_attr(not(all(target_os = "macos", test)), allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 struct MetalProbeRow {
     feature: FeatureId,
     source: &'static str,
@@ -5756,7 +5756,7 @@ struct MetalProbeRow {
 }
 
 /// `half` の `fma` を使う probe のソース。
-#[cfg_attr(not(all(target_os = "macos", test)), allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const METAL_PROBE_SOURCE_F16: &str = "#include <metal_stdlib>
 using namespace metal;
 kernel void fandhe_probe_f16(
@@ -5768,7 +5768,7 @@ kernel void fandhe_probe_f16(
 ";
 
 /// `simd_sum` を使う probe のソース。
-#[cfg_attr(not(all(target_os = "macos", test)), allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const METAL_PROBE_SOURCE_SUBGROUP: &str = "#include <metal_stdlib>
 using namespace metal;
 kernel void fandhe_probe_subgroup(
@@ -5780,7 +5780,7 @@ kernel void fandhe_probe_subgroup(
 ";
 
 /// `atomic<float>` の store と加算を使う probe のソース。
-#[cfg_attr(not(all(target_os = "macos", test)), allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const METAL_PROBE_SOURCE_FLOAT32_ATOMIC: &str = "#include <metal_stdlib>
 using namespace metal;
 kernel void fandhe_probe_float32_atomic(
@@ -5793,7 +5793,7 @@ kernel void fandhe_probe_float32_atomic(
 ";
 
 /// probe の登録の表。行の順は `MetalProbeSnapshot` の欄の順と同じ。
-#[cfg_attr(not(all(target_os = "macos", test)), allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 static METAL_PROBE_TABLE: [MetalProbeRow; METAL_PROBE_COUNT] = [
     MetalProbeRow {
         feature: FEATURE_SHADER_F16,
@@ -5814,12 +5814,12 @@ static METAL_PROBE_TABLE: [MetalProbeRow; METAL_PROBE_COUNT] = [
 
 /// probe の結果。登録の表の行の順に、パイプラインの作成までコンパイルが通ったかを持つ。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(not(all(target_os = "macos", test)), allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 struct MetalProbeSnapshot {
     passed: [bool; METAL_PROBE_COUNT],
 }
 
-#[cfg_attr(not(all(target_os = "macos", test)), allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 impl MetalProbeSnapshot {
     /// `feature` の行の結果。登録の無い鍵は `false`。
     fn passed(&self, feature: FeatureId) -> bool {
@@ -5831,7 +5831,7 @@ impl MetalProbeSnapshot {
 }
 
 /// probe が通った機能に返す値（`S3`・理由なし・根拠 `ProbeCompile`）。
-#[cfg_attr(not(all(target_os = "macos", test)), allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const METAL_PROBE_PASSED_QUERY: CapabilityQuery = CapabilityQuery {
     level: CapabilityLevel::S3,
     unsupported_reason: None,
@@ -5840,7 +5840,7 @@ const METAL_PROBE_PASSED_QUERY: CapabilityQuery = CapabilityQuery {
 
 /// 表の値 `base` と probe の結果から値を決める純粋な関数。`base` が `S2` で、その機能の probe が
 /// 通ったときだけ `METAL_PROBE_PASSED_QUERY` を返し、ほかは `base` をそのまま返す。
-#[cfg_attr(not(all(target_os = "macos", test)), allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn metal_probe_apply(
     base: CapabilityQuery,
     probe: Option<&MetalProbeSnapshot>,
@@ -5855,13 +5855,48 @@ fn metal_probe_apply(
 }
 
 /// `metal_capability_of` の値に probe の結果を重ねた値。
-#[cfg_attr(not(all(target_os = "macos", test)), allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn metal_capability_with_probe(
     snapshot: Option<&MetalCapabilitySnapshot>,
     probe: Option<&MetalProbeSnapshot>,
     feature: FeatureId,
 ) -> CapabilityQuery {
     metal_probe_apply(metal_capability_of(snapshot, feature), probe, feature)
+}
+
+/// probe の走らせ方。登録の表の行の順に、各行で `compiles` を 1 回だけ呼び、戻りを結果に入れる。
+/// 下位の API は呼ばず、呼ぶのは渡された関数だけ。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn metal_probe_run(mut compiles: impl FnMut(&MetalProbeRow) -> bool) -> MetalProbeSnapshot {
+    let mut passed = [false; METAL_PROBE_COUNT];
+    for (slot, row) in passed.iter_mut().zip(METAL_PROBE_TABLE.iter()) {
+        *slot = compiles(row);
+    }
+    MetalProbeSnapshot { passed }
+}
+
+/// probe の結果に差し込みを当てる。`fails_all` なら全行を通らなかったことにし（結果が無くても
+/// `Some` を返す）、`fails_for` が登録の鍵ならその行だけを通らなかったことにする。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn metal_probe_inject(
+    probe: Option<MetalProbeSnapshot>,
+    fails_all: bool,
+    fails_for: Option<FeatureId>,
+) -> Option<MetalProbeSnapshot> {
+    if fails_all {
+        return Some(MetalProbeSnapshot {
+            passed: [false; METAL_PROBE_COUNT],
+        });
+    }
+    let mut probe = probe?;
+    if let Some(feature) = fails_for
+        && let Some(i) = METAL_PROBE_TABLE
+            .iter()
+            .position(|row| row.feature == feature)
+    {
+        probe.passed[i] = false;
+    }
+    Some(probe)
 }
 
 #[cfg(test)]
@@ -6260,6 +6295,135 @@ mod probe_rule_tests {
                     check_query(key, metal_capability_with_probe(s.as_ref(), probe, key))
                         .unwrap_or_else(|e| panic!("{key:?} {s:?} {probe:?}: {e:?}"));
                 }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod probe_fault_tests {
+    //! probe の走らせ方と差し込みの当て方の確かめ（TASK-182。device に触れず、どの OS でも流れる）。
+    use super::*;
+    use fandhe_silicon_core::feature_key::{FEATURE_QUERY_KEYS, FEATURE_SUBGROUP_BARRIER};
+
+    const REGISTERED: [FeatureId; 3] = [
+        FEATURE_SHADER_F16,
+        FEATURE_SUBGROUP,
+        FEATURE_SHADER_FLOAT32_ATOMIC,
+    ];
+
+    fn probe(passed: [bool; 3]) -> MetalProbeSnapshot {
+        MetalProbeSnapshot { passed }
+    }
+
+    fn snap(g: Option<u8>) -> MetalCapabilitySnapshot {
+        MetalCapabilitySnapshot {
+            apple_family: g,
+            bc_texture_compression: false,
+        }
+    }
+
+    #[test]
+    fn run_calls_the_closure_once_per_row_in_table_order() {
+        for results in [
+            [true, true, true],
+            [false, false, false],
+            [true, false, true],
+            [false, true, false],
+        ] {
+            let mut seen = Vec::new();
+            let got = metal_probe_run(|row| {
+                seen.push(row.feature);
+                results[seen.len() - 1]
+            });
+            assert_eq!(seen, REGISTERED);
+            assert_eq!(got, probe(results));
+        }
+    }
+
+    #[test]
+    fn inject_gives_the_expected_value_for_every_combination() {
+        let inputs = [
+            None,
+            Some(probe([false; 3])),
+            Some(probe([true; 3])),
+            Some(probe([true, false, true])),
+        ];
+        let targets = [
+            None,
+            Some(FEATURE_SHADER_F16),
+            Some(FEATURE_SUBGROUP),
+            Some(FEATURE_SHADER_FLOAT32_ATOMIC),
+            Some(FEATURE_SUBGROUP_BARRIER),
+        ];
+        for input in inputs {
+            for fails_all in [false, true] {
+                for target in targets {
+                    let got = metal_probe_inject(input, fails_all, target);
+                    let want = if fails_all {
+                        Some(probe([false; 3]))
+                    } else {
+                        input.map(|p| {
+                            let mut passed = p.passed;
+                            for (i, key) in REGISTERED.iter().enumerate() {
+                                if target == Some(*key) {
+                                    passed[i] = false;
+                                }
+                            }
+                            probe(passed)
+                        })
+                    };
+                    assert_eq!(got, want, "{input:?} {fails_all} {target:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn s3_requires_a_table_s2_and_a_row_that_was_not_failed() {
+        let captures = [
+            None,
+            Some(snap(None)),
+            Some(snap(Some(1))),
+            Some(snap(Some(6))),
+            Some(snap(Some(9))),
+        ];
+        let injections = [
+            (false, None),
+            (true, None),
+            (false, Some(FEATURE_SHADER_F16)),
+            (false, Some(FEATURE_SUBGROUP)),
+            (false, Some(FEATURE_SHADER_FLOAT32_ATOMIC)),
+        ];
+        for s in captures {
+            for (fails_all, target) in injections {
+                let injected = metal_probe_inject(Some(probe([true; 3])), fails_all, target);
+                for key in REGISTERED {
+                    let base = metal_capability_of(s.as_ref(), key);
+                    let got = metal_capability_with_probe(s.as_ref(), injected.as_ref(), key);
+                    let dropped = fails_all || target == Some(key);
+                    if base.level == CapabilityLevel::S2 && !dropped {
+                        assert_eq!(got, METAL_PROBE_PASSED_QUERY, "{key:?} {s:?}");
+                    } else {
+                        assert_eq!(got, base, "{key:?} {s:?} {fails_all} {target:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn injecting_an_unregistered_key_changes_no_key() {
+        for &key in FEATURE_QUERY_KEYS {
+            if REGISTERED.contains(&key) {
+                continue;
+            }
+            for input in [None, Some(probe([true; 3])), Some(probe([false; 3]))] {
+                assert_eq!(
+                    metal_probe_inject(input, false, Some(key)),
+                    input,
+                    "{key:?}"
+                );
             }
         }
     }
@@ -9968,7 +10132,10 @@ mod imp {
         metal_cache_key, usage_access_range,
     };
     use super::{InFlightUses, touched_buffer_ids};
-    use super::{MetalCapabilitySnapshot, highest_apple_family, metal_capability_of};
+    use super::{
+        MetalCapabilitySnapshot, MetalProbeRow, MetalProbeSnapshot, highest_apple_family,
+        metal_capability_with_probe, metal_probe_inject, metal_probe_run,
+    };
     use super::{
         QuerySetEntry, QuerySetFacts, QuerySetOperand, QuerySetProbe, QuerySetSupport,
         QuerySetTable, ResolveRange, SampleBufferFailure, TimestampSamplePass,
@@ -10152,6 +10319,10 @@ mod imp {
         /// `Some(c)` なら、能力の判定の材料を捕捉し直し、世代が `c` より高い Apple の family の
         /// `supportsFamily` を呼ばずに `NO` と答える（`Some(0)` はどの世代も `NO`）。
         apple_family_no_above: Option<u8>,
+        /// probe の全行を、コンパイルが通らなかったものとして扱う。
+        probe_compile_fails: bool,
+        /// その鍵の probe の行だけを、コンパイルが通らなかったものとして扱う。
+        probe_compile_fails_for: Option<FeatureId>,
     }
 
     /// 要求の組み合わせを照らし、device を作って返す。本物の `request` と差し込みの型が共有する。
@@ -10257,6 +10428,11 @@ mod imp {
         if faults.capability_capture_fails {
             created.capabilities = None;
         }
+        created.probe = metal_probe_inject(
+            created.probe,
+            faults.probe_compile_fails,
+            faults.probe_compile_fails_for,
+        );
         #[cfg(feature = "graphics")]
         let created = {
             let mut created = created;
@@ -10480,6 +10656,12 @@ mod imp {
         /// 呼ぶ直前に 1 つ増やす。製品のビルドには存在しない。
         #[cfg(test)]
         native_allocation_calls: AtomicU64,
+        /// 作るときに流した probe の結果。`None` は probe を流していない。
+        probe: Option<MetalProbeSnapshot>,
+        /// 試験専用。probe のコンパイルを試みた回数の通算。試みる直前に 1 つ増やす。
+        /// 製品のビルドには存在しない。
+        #[cfg(test)]
+        probe_compile_calls: AtomicU64,
         /// 試験専用。描画先のテクスチャの作成（`newTextureWithDescriptor`）の回数と差し込み（TASK-382 のポインタ）。
         /// 製品のビルドには存在しない。
         #[cfg(all(test, feature = "graphics"))]
@@ -11330,7 +11512,7 @@ mod imp {
         ) -> Self {
             let (query_support, timestamp_counter_set) =
                 capture_query_support(&MetalQueryProbe(&device));
-            Self {
+            let mut created = Self {
                 id,
                 generation: AtomicU64::new(generation),
                 lost: super::LostState::default(),
@@ -11375,13 +11557,27 @@ mod imp {
                 commit_hold: Mutex::new(None),
                 #[cfg(test)]
                 native_allocation_calls: AtomicU64::new(0),
+                probe: None,
+                #[cfg(test)]
+                probe_compile_calls: AtomicU64::new(0),
                 #[cfg(all(test, feature = "graphics"))]
                 target_creation: TargetCreationProbe::default(),
                 #[cfg(feature = "fault-injection")]
                 gate: Arc::new(Mutex::new(GateInner::default())),
                 #[cfg(test)]
                 injected_errors: Mutex::new(Vec::new()),
-            }
+            };
+            created.probe = Some(created.run_probes());
+            created
+        }
+
+        /// 登録の表の各行をコンパイルし、結果を返す。`new` から 1 回だけ呼ぶ。
+        fn run_probes(&self) -> MetalProbeSnapshot {
+            metal_probe_run(|row| {
+                #[cfg(test)]
+                self.probe_compile_calls.fetch_add(1, Ordering::SeqCst);
+                compile_probe_row(&self.device, row)
+            })
         }
 
         /// 試験専用。確定を遅らせる状態なら溜め、そうでなければ確定する。`commit_records` から投入の錠の中で呼ぶ。
@@ -11899,6 +12095,22 @@ mod imp {
     }
 
     /// device が満たす Apple の GPU family の最も高い世代を問い合わせる。`MetalDevice::new` が 1 回だけ呼ぶ。
+    /// probe の 1 行をコンパイルし、パイプラインの作成まで通ったかを返す。コンパイルの設定は渡さない。
+    /// 作った library・function・pipeline は捨て、表にもハンドルにも残さない。
+    fn compile_probe_row(device: &ProtocolObject<dyn MTLDevice>, row: &MetalProbeRow) -> bool {
+        let Ok(library) =
+            device.newLibraryWithSource_options_error(&NSString::from_str(row.source), None)
+        else {
+            return false;
+        };
+        let Some(function) = library.newFunctionWithName(&NSString::from_str(row.entry)) else {
+            return false;
+        };
+        device
+            .newComputePipelineStateWithFunction_error(&function)
+            .is_ok()
+    }
+
     fn capture_capabilities(device: &ProtocolObject<dyn MTLDevice>) -> MetalCapabilitySnapshot {
         capture_with_no_above(device, None)
     }
@@ -12037,18 +12249,19 @@ mod imp {
     }
 
     impl Capabilities for MetalDevice {
-        /// 捕捉した能力の判定の材料と表から決める。下位の API を呼ばない。
+        /// 捕捉した能力の判定の材料と表と、作るときに保った probe の結果から決める。下位の API を呼ばない。
         fn query(&self, feature: FeatureId) -> CapabilityLevel {
-            metal_capability_of(self.capabilities.as_ref(), feature).level
+            self.query_ex(feature).level
         }
 
         fn limits(&self) -> &LimitsTable {
             &self.limits
         }
 
-        /// 捕捉した能力の判定の材料と表から決める。表に行の無い機能 ID は `UNLISTED_FEATURE_QUERY`。
+        /// 捕捉した能力の判定の材料と表と、作るときに保った probe の結果から決める。下位の API を呼ばない。
+        /// 表に行の無い機能 ID は `UNLISTED_FEATURE_QUERY`。
         fn query_ex(&self, feature: FeatureId) -> CapabilityQuery {
-            metal_capability_of(self.capabilities.as_ref(), feature)
+            metal_capability_with_probe(self.capabilities.as_ref(), self.probe.as_ref(), feature)
         }
     }
 
@@ -21108,6 +21321,7 @@ mod imp {
     mod family_no_device_tests {
         //! `supportsFamily` の答えを `NO` に差し替えた device の能力の問合せの確かめ（TASK-185 のポインタ）。
         use super::super::family_answer_tests::EXPECTED;
+        use super::super::{METAL_PROBE_COUNT, metal_probe_apply};
         use super::*;
         use fandhe_silicon_core::error::UnsupportedReason;
         use fandhe_silicon_core::feature_key::FEATURE_VULKAN_EXTERNAL_MEMORY_FD;
@@ -21134,14 +21348,18 @@ mod imp {
 
         // DEV-98
         /// 世代が `c`（0〜7）より高い `supportsFamily` に `NO` と答えた device で、family の 7 行の
-        /// `query_ex` が表の値どおり、`query` が同じ段階。`NoApi` の行は変わらない。
+        /// `query_ex` が表の値に全行が通った probe の規則を当てた値、`query` が同じ段階。`NoApi` の行は変わらない。
         #[test]
         #[ignore = "touches the Metal device; run only in a dedicated device session"]
         fn a_no_above_the_ceiling_gives_the_table_values_over_the_device() {
+            let all_passed = MetalProbeSnapshot {
+                passed: [true; METAL_PROBE_COUNT],
+            };
             for ceiling in 0..=7u8 {
                 let device = device_answering_no_above(ceiling);
                 for (feature, values) in EXPECTED {
-                    let want = values[usize::from(ceiling)];
+                    let want =
+                        metal_probe_apply(values[usize::from(ceiling)], Some(&all_passed), feature);
                     assert_eq!(device.query_ex(feature), want, "{feature:?} {ceiling}");
                     assert_eq!(device.query(feature), want.level, "{feature:?} {ceiling}");
                 }
