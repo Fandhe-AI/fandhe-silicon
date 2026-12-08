@@ -89,6 +89,10 @@ mod metal_gpu_timing_dispatch_device_tests;
 #[cfg(all(test, feature = "backend-metal", feature = "test-support"))]
 mod metal_batch_topk_device_tests;
 
+// 同じカーネルを同じ記録先に N 回記録して 1 回で投入する試験とその純粋な部品（TASK-637 のポインタ）。
+#[cfg(all(test, feature = "backend-metal", feature = "test-support"))]
+mod metal_multi_dispatch_device_tests;
+
 // 数学モードと関数の精度を付けた入力の GEMM と GEMM→加算→Relu の device の要る試験とその純粋な部品（TASK-486 のポインタ）。
 #[cfg(all(test, feature = "backend-metal", feature = "test-support"))]
 mod metal_options_flow_device_tests;
