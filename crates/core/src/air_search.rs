@@ -169,7 +169,7 @@ fn code_part(line: &str) -> Result<String, AirSearchError> {
 /// キーワードの後ろの、括弧の外の最初の `@` だけを呼び出し先とする。
 /// 関数アドレスの参照（`ptrtoint ptr @name to i64` など）と引数の中の `@` は数えない。
 fn callee(code: &str) -> Option<&str> {
-    let is_word = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '%' | '@');
+    let is_word = |c: char| is_ident_char(c) || matches!(c, '%' | '@' | '!');
     let mut start = 0;
     let after = loop {
         let rest = &code[start..];
@@ -188,11 +188,28 @@ fn callee(code: &str) -> Option<&str> {
         }
         start = b + len;
     };
+    // 呼び出し先のオペランドだけを読む。括弧（引数・型）を閉じた後は、
+    // 次の非空白が `@` のときだけ読み続け、メタデータなどへは進まない。
     let mut depth = 0usize;
+    let mut closed = false;
     for (i, c) in after.char_indices() {
+        if closed {
+            if c.is_whitespace() {
+                continue;
+            }
+            if c == '@' {
+                return Some(ident_after(&after[i + 1..]));
+            }
+            return None;
+        }
         match c {
             '(' => depth += 1,
-            ')' => depth = depth.saturating_sub(1),
+            ')' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    closed = true;
+                }
+            }
             '@' if depth == 0 => return Some(ident_after(&after[i + 1..])),
             _ => {}
         }
