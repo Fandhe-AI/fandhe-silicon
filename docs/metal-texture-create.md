@@ -249,7 +249,7 @@ cargo test -p fandhe-silicon-contract --features backend-metal --lib create_key_
 ## 16 ビット正規化 6 形式の作成と提供する形式の集合（TASK-1316 の 1/4）
 
 - `R16Unorm`・`R16Snorm`・`Rg16Unorm`・`Rg16Snorm`・`Rgba16Unorm`・`Rgba16Snorm` を `texture_format_floor` に足し、`metal_texture_format` で Metal の同名の 16 ビット正規化の形式に 1 対 1 で写す。用途は基本の用途に `STORAGE_BINDING` を足したもの、4 サンプルを受け、1 テクセルのバイト数は R=2・Rg=4・Rgba=8。
-- `texture_format_min_family` は、この 6 形式で 2、ほかの形式で 1 を返す。`texture_plan` は Apple の family を捕捉していない device の拒否、`texture_format_floor` の照らしの後に、捕捉した世代がこの値に届かなければ `Unsupported` で返す。
+- `texture_format_min_family` は、この 6 形式・depth-stencil の 5 形式・ETC2・EAC・ASTC の LDR で 2、ASTC の `Hdr` で 6、ほかの形式で 1 を返す。`texture_plan` は Apple の family を捕捉していない device の拒否、`texture_format_floor` の照らしの後に、捕捉した世代がこの値に届かなければ `Unsupported` で返す。
 - 提供する形式の期待は、名前で列挙した集合（`PROVIDED_BASE` の 42 形式と `PROVIDED_16BIT_NORM` の 6 形式）との完全一致で照らす。lib の試験は `every_provided_format_takes_the_basic_usages`（48 形式）、device の試験は `every_provided_format_creates_a_2d_texture`。集合の外の形式は `texture_format_floor` が `None` で、どれも `required_feature()` を持つ。
 - 世代ごとの計画は `sixteen_bit_norm_formats_need_apple_family_two` が照らす（世代 1 は `Unsupported`、2 以上は `Ok`）。
 
