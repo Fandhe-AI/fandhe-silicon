@@ -3235,7 +3235,7 @@ struct CudaDevice {
 
 impl Drop for CudaDevice {
     /// stream を同期してから、登録済みの完了の callback を呼び、再利用の一覧・確保済みのバッファ・
-    /// パイプライン・投入の表を解放する。同期を確かめられないときは、それらと stream と基準の event を解放しない。
+    /// パイプライン・投入の表・問合せの組の表（枠が持つ event）を解放する。同期を確かめられないときは、それらと stream と基準の event を解放しない。
     /// ロストの通知は呼ばない。`Drop` から panic は外へ出さない。
     /// `fault-injection` のビルドでは、同期の前に門を全部開ける。
     fn drop(&mut self) {
@@ -3276,6 +3276,11 @@ impl Drop for CudaDevice {
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
             Submissions::new(),
         );
+        let query_sets = std::mem::take(
+            self.query_sets
+                .get_mut()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
         // 同期を確かめられたときだけ、context を結び付けて配列を破棄する。そうでなければ破棄せずに手放す。
         let bound = synced
             && matches!(
@@ -3291,7 +3296,7 @@ impl Drop for CudaDevice {
             std::mem::forget(Arc::clone(&self.stream));
             std::mem::forget(Arc::clone(&self.base_event));
         }
-        release_if(synced, (buffers, pipelines, submissions));
+        release_if(synced, (buffers, pipelines, submissions, query_sets));
     }
 }
 

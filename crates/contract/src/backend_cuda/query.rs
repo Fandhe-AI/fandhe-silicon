@@ -245,18 +245,26 @@ pub(super) struct StagedTimestamp<E> {
 
 /// 積んだ event を、記録の順に枠へ入れる。同じ添字の後の記録が枠を置き換える。
 ///
-/// 表に無い組と世代の違う組には入れず、event を手放す（積んだ後に破棄された組）。
-pub(super) fn commit_timestamps<E>(table: &mut QuerySetTable<E>, staged: Vec<StagedTimestamp<E>>) {
+/// 表に無い組と世代の違う組には入れない（積んだ後に破棄された組）。入れなかった event と、置き換えられた枠の event は
+/// 返す。呼び出し側は組の表の錠を放してから落とす（event の破棄が下位の呼び出しを行いうるため）。
+#[must_use]
+pub(super) fn commit_timestamps<E>(
+    table: &mut QuerySetTable<E>,
+    staged: Vec<StagedTimestamp<E>>,
+) -> Vec<Arc<E>> {
+    let mut released = Vec::new();
     for item in staged {
         let slot = table
             .map
             .get_mut(&item.query_set_id)
             .filter(|entry| entry.generation == item.generation)
             .and_then(|entry| entry.slots.get_mut(item.index as usize));
-        if let Some(slot) = slot {
-            *slot = Some(item.event);
+        match slot {
+            Some(slot) => released.extend(slot.replace(item.event)),
+            None => released.push(item.event),
         }
     }
+    released
 }
 
 impl CudaDevice {
@@ -289,7 +297,9 @@ impl CudaDevice {
     /// 投入で積んだ event を枠へ入れる。バッファの表と投入済みの表の錠を持ったまま呼べる。
     pub(super) fn commit_timestamps(&self, staged: Vec<StagedTimestamp<CudaEvent>>) {
         if !staged.is_empty() {
-            commit_timestamps(&mut self.lock_query_sets(), staged);
+            let released = commit_timestamps(&mut self.lock_query_sets(), staged);
+            // 錠は上の文の終わりで放している。event の破棄はその後に行う。
+            drop(released);
         }
     }
 }
@@ -359,7 +369,9 @@ impl QuerySetOps for CudaDevice {
     /// この device の表の組を外す。別の device の handle と表に無い handle は何もしない。ロストの後も外す。
     fn destroy(&self, query_set: QuerySetHandle) {
         let _deliver = self.lost_delivery();
-        let _ = take_query_set(&mut self.lock_query_sets(), self.id, &query_set);
+        let taken = take_query_set(&mut self.lock_query_sets(), self.id, &query_set);
+        // 錠は上の文の終わりで放している。枠が持つ event の破棄はその後に行う。
+        drop(taken);
     }
 
     /// ロストの後は `DeviceLost`、そうでなければ 1.0。
@@ -751,7 +763,7 @@ mod tests {
         let (mut table, handle) = table_with_set(3);
         let id = handle.__backend_id();
         let first = Arc::new(10u32);
-        commit_timestamps(
+        let _ = commit_timestamps(
             &mut table,
             vec![
                 StagedTimestamp {
@@ -766,7 +778,7 @@ mod tests {
         assert_eq!(slot(&table, id, 0), Some(10));
         assert_eq!(slot(&table, id, 1), None);
         assert_eq!(slot(&table, id, 2), Some(30));
-        commit_timestamps(&mut table, vec![staged(id, 5, 0, 11), staged(id, 5, 0, 12)]);
+        let _ = commit_timestamps(&mut table, vec![staged(id, 5, 0, 11), staged(id, 5, 0, 12)]);
         assert_eq!(slot(&table, id, 0), Some(12));
         // 置き換えた前の event は、持っている側の参照が生きている間は値が変わらない。
         assert_eq!(*first, 10);
@@ -778,7 +790,7 @@ mod tests {
     fn commit_ignores_dead_targets() {
         let (mut table, handle) = table_with_set(1);
         let id = handle.__backend_id();
-        commit_timestamps(
+        let _ = commit_timestamps(
             &mut table,
             vec![
                 staged(id + 1, 5, 0, 1),
@@ -808,7 +820,7 @@ mod tests {
         assert_eq!(slot(&table, id, 0), None);
         let ok = subs.issue(|| Ok(0)).unwrap();
         assert_eq!(ok, 1);
-        commit_timestamps(&mut table, vec![staged(id, 5, 0, 7)]);
+        let _ = commit_timestamps(&mut table, vec![staged(id, 5, 0, 7)]);
         assert_eq!(slot(&table, id, 0), Some(7));
     }
 
@@ -818,7 +830,7 @@ mod tests {
         let (mut table, handle) = table_with_set(1);
         let id = handle.__backend_id();
         let event = Arc::new(9u32);
-        commit_timestamps(
+        let _ = commit_timestamps(
             &mut table,
             vec![StagedTimestamp {
                 query_set_id: id,
