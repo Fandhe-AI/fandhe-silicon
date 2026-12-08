@@ -3760,7 +3760,7 @@ fn texture_format_floor(format: TextureFormat) -> Option<(TextureUsage, bool, u6
 }
 
 /// 形式ごとに、`create_texture` が受ける最も低い Apple GPU family の世代を返す。`texture_plan` が使う。
-/// ETC2・EAC と ASTC の LDR（`Unorm`・`UnormSrgb`）は 2、ASTC の `Hdr` は 6、`Depth32FloatStencil8` は 2。
+/// ETC2・EAC と ASTC の LDR（`Unorm`・`UnormSrgb`）は 2、ASTC の `Hdr` は 6、16 ビット正規化の 6 形式と depth-stencil の 5 形式（`Stencil8`・`Depth16Unorm`・`Depth24Plus`・`Depth24PlusStencil8`・`Depth32FloatStencil8`）は 2、ほかは 1。
 #[cfg(feature = "graphics")]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn texture_format_min_family(format: TextureFormat) -> u8 {
