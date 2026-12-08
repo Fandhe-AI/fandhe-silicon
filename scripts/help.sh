@@ -53,6 +53,7 @@ cat <<'EOF'
   test-profile-dep-graph-check scripts/test-profile-dep-graph-check.sh  profile-dep-graph-check 自体の回帰テスト（合成 tree・偽の cargo / git と、一時 workspace の実物の cargo tree。bash + python3 + cargo + git）
   profile-dep-graph-positive-control scripts/profile-dep-graph-positive-control.sh  profile-dep-graph-check の陽性対照。判定の名前の一覧に実物の依存グラフへ載っている名前を 1 件足して流し、全プロファイルで違反が出ることを確かめる（make deny も呼ぶ。bash + python3 + cargo + git）
   test-profile-dep-graph-positive-control scripts/test-profile-dep-graph-positive-control.sh  profile-dep-graph-positive-control 自体の回帰テスト（偽の内側の検査と実物のリポジトリ。bash + python3 + cargo + git）
+  darwin-clippy   scripts/darwin-clippy.sh      macOS 向け（aarch64-apple-darwin）の clippy（-D warnings）を Linux でも流す型検査（cargo + rustup の target。CI の verify ジョブも実行する）
   profile-test-count-check scripts/profile-test-count-check.sh  stub_device_profiles を 3 つのプロファイルの組に test-support を足して流し、通った本数と graphics_ の試験の本数を期待と照らす検査（bash + cargo。CI の verify・verify-macos ジョブも実行する）
   test-profile-test-count-check scripts/test-profile-test-count-check.sh  profile-test-count-check 自体の回帰テスト（合成の build-profiles.sh と偽の cargo。bash。CI の verify ジョブも実行する）
   baseline-positive-control scripts/baseline-positive-control.sh  比較基準の別 workspace に依存グラフの検査と公開 API の検査を当てる陽性対照（狭い定義・広い定義・公開 API のそれぞれが 1 件以上で合格・どれか 0 件なら失敗・読めない入力や誤用は終了コード 2。件数は record: の行。bash + python3 + cargo + git・make deny には含めない・CI の deny ジョブが make deny の後に呼ぶ）
