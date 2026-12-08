@@ -180,9 +180,55 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics --test 
 
 前者は `9 ignored`（`fault-injection` が無いと 8）、後者は `4 ignored` の形で通る。前者のうち 2 本と後者のうち 1 本は TASK-395 の試験で、[vulkan-offscreen-target-formats.md](vulkan-offscreen-target-formats.md) にある。
 
+## 完了の条件の確かめ（3/3）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-393。ポインタのみ）。
+
+時点のコミット: `d63f8cae`。
+
+### 内容の項目と試験
+
+| 内容の項目 | 引く試験 | device |
+| ---------- | -------- | ------ |
+| `create_offscreen_target(1280, 720, Rgba8Unorm)` が `Ok` の handle を返す | `graphics_device_creates_a_target_owned_by_the_same_device`・`a_color_target_is_an_rgba8_image_in_device_local_memory` | 要る（`#[ignore]`） |
+| `create_offscreen_target_with_depth(1280, 720, Rgba8Unorm, ..)`（`Depth32Float`・`Less`・書き込み有効・消去の値 1.0）が `Ok((色, 深度))` を返す | `graphics_device_creates_color_and_depth_targets_with_distinct_ids` | 要る（`#[ignore]`） |
+| 深度が `D32_SFLOAT` の image で、色と同じ大きさ | 作る関数に渡した内容: `a_depth_target_is_a_d32_sfloat_image_of_the_color_size`。その内容から Vulkan に渡す値: `the_create_infos_describe_a_single_2d_image_and_its_whole_view` | 前者は要る（`#[ignore]`）、後者は要らない |
+| 作成の前の照らし・途中の失敗の後始末・破棄 | `plan_rejects_zero_and_over_limit_sizes`・`limits_accept_the_exact_extent_and_reject_one_more`・`a_pair_is_created_in_order_and_released_view_image_memory`・`a_failure_releases_only_what_was_created_and_returns_the_failed_target_bytes`・`the_request_is_checked_in_order_before_any_query`・`take_ignores_foreign_stale_and_unknown_handles` | 要らない |
+
+### 確かめる項目
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| 1 | 試験の宣言 | `graphics.rs` の `device_tests` を `awk '/^mod device_tests/{f=1} f'` で切り出して `grep -c '^[[:space:]]*#\[test\]'`、`grep -c '^[[:space:]]*#\[ignore'`。`backend_vulkan_offscreen_target.rs` の同じ 2 つ。試験の名前は下の (1) の `git grep` | `device_tests` は `#[test]` が 11、`#[ignore` が 11。`backend_vulkan_offscreen_target.rs` は `#[test]` が 4、`#[ignore` が 4。`git grep` の出力は 11 行 |
+| 2 | device に触らない試験 | `cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics --lib backend_vulkan::graphics`（`--ignored` は付けていない） | `test result: ok. 22 passed; 0 failed; 10 ignored; 0 measured; 189 filtered out` |
+| 3 | 公開の口の試験の数 | `cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics --test backend_vulkan_offscreen_target`（`--ignored` は付けていない） | `test result: ok. 0 passed; 0 failed; 4 ignored; 0 measured; 0 filtered out` |
+| 4 | 型検査 | `cargo clippy -p fandhe-silicon-contract --all-targets --features backend-vulkan,graphics -- -D warnings`、同じコマンドの `--all-features` | 2 組とも終了コード 0 |
+| 5 | 依存 | `git diff --stat fd93ed3b^ fd93ed3b -- Cargo.lock deps-approved.toml`、`git diff --stat b49bfdb2^ b49bfdb2 -- Cargo.lock deps-approved.toml`、`git diff <段>^ <段> -- crates/contract/Cargo.toml`（2 つの段それぞれ）、`make deps-check` | `Cargo.lock`・`deps-approved.toml` の差は 2 つとも出力なし。`crates/contract/Cargo.toml` の差は、`fd93ed3b` が出力なし、`b49bfdb2` が `[[test]] name = "backend_vulkan_offscreen_target"`・`required-features = ["backend-vulkan", "graphics"]` の節 1 つの追加。`make deps-check` は終了コード 0 |
+| 6 | unsafe の個数 | `cargo test -p fandhe-silicon-contract --test backend_vulkan_unsafe_count`、`git diff -U0 <段>^ <段> -- crates \| grep '^[-+]' \| grep -v -e '^--- ' -e '^+++ ' \| grep -c unsafe`（2 つの段それぞれ） | `test result: ok. 1 passed; 0 failed`。`unsafe` を含む足し・消しの行の数は `fd93ed3b` が 9、`b49bfdb2` が 0 |
+| 7 | main の push の CI | `gh run view 47943204949 --json conclusion,headSha,jobs`。`git merge-base --is-ancestor <段> <headSha>`（2 つの段それぞれ） | run の conclusion `success`、headSha `0b5ee30be01c88643471565fd45eb814847a0c50`。`make verify (fmt + clippy + test)`・`make verify + build-profiles (macos-latest)`・`make deny (cargo-deny)` が `success`。`fd93ed3b`・`b49bfdb2` はどちらも headSha の祖先（終了コード 0） |
+
+(1) の `device_tests` は `mod device_tests` からファイルの末尾までで、TASK-395 の試験と、`fault-injection` の下の試験も含む。(2) の `ignored` は `fault-injection` を付けずに流すので、(1) の `#[ignore` の数より 1 少ない。(5)・(6) の `fd93ed3b^`・`b49bfdb2^` は、各段の 1 つ前のコミット。
+
+(1) の出力（`git grep -n -e "fn <11 本の名前>" d63f8cae -- crates/contract/src/backend_vulkan/graphics.rs crates/contract/tests/backend_vulkan_offscreen_target.rs`）。
+
+```text
+d63f8cae:crates/contract/src/backend_vulkan/graphics.rs:1343:    fn plan_rejects_zero_and_over_limit_sizes() {
+d63f8cae:crates/contract/src/backend_vulkan/graphics.rs:1410:    fn limits_accept_the_exact_extent_and_reject_one_more() {
+d63f8cae:crates/contract/src/backend_vulkan/graphics.rs:1478:    fn a_pair_is_created_in_order_and_released_view_image_memory() {
+d63f8cae:crates/contract/src/backend_vulkan/graphics.rs:1546:    fn a_failure_releases_only_what_was_created_and_returns_the_failed_target_bytes() {
+d63f8cae:crates/contract/src/backend_vulkan/graphics.rs:1631:    fn the_request_is_checked_in_order_before_any_query() {
+d63f8cae:crates/contract/src/backend_vulkan/graphics.rs:1733:    fn take_ignores_foreign_stale_and_unknown_handles() {
+d63f8cae:crates/contract/src/backend_vulkan/graphics.rs:1792:    fn the_create_infos_describe_a_single_2d_image_and_its_whole_view() {
+d63f8cae:crates/contract/src/backend_vulkan/graphics.rs:2017:    fn a_color_target_is_an_rgba8_image_in_device_local_memory() {
+d63f8cae:crates/contract/src/backend_vulkan/graphics.rs:2066:    fn a_depth_target_is_a_d32_sfloat_image_of_the_color_size() {
+d63f8cae:crates/contract/tests/backend_vulkan_offscreen_target.rs:30:fn graphics_device_creates_a_target_owned_by_the_same_device() {
+d63f8cae:crates/contract/tests/backend_vulkan_offscreen_target.rs:48:fn graphics_device_creates_color_and_depth_targets_with_distinct_ids() {
+```
+
 ## 段
 
 | 段 | 内容 | Issue |
 | -- | ---- | ----- |
 | 1/3 | 描画先の作成と破棄と、device に触らない試験 | #4629・#4630 |
 | 2/3 | device の要る試験 | #4631・#4632・#4633 |
+| 3/3 | 完了の条件の確かめ | #4634 |
