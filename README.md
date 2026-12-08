@@ -161,6 +161,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/declared-operand-check.md` | 引数の宣言の C1・C3 を判定する純粋関数（TASK-420）の所在・現状の振る舞い（1/4）・C1 の件数の試験（2/4）・C3 の次元数の試験（3/4）・完了の条件の確かめ（4/4） |
 | `docs/operand-check-composition.md` | 引数の宣言の C1・C3 と C4〜C8 を続けて判定する純粋関数（TASK-426）の所在・所在と現状の振る舞い（1/6）・直接の呼び出しの試験（2/6）・検査が通る 6 通りの入力の試験（3/6）・同じ slot の宣言が複数あるときの C4（4/6）・複数の違反の順と重複した宣言の試験（5/6）・完了の条件の確かめ（6/6） |
 | `docs/compute-operand-check-record.md` | 引数の宣言の C1〜C8 の外の crate からの試験と入力の対応（TASK-771）の所在・入力と試験の対応（4/6）・完了の条件の確かめ（6/6） |
+| `docs/operand-more-side-check.md` | 引数の宣言の C1・C3・C6 の多い側の入力と試験の対応（TASK-475）の所在・入力と試験の対応（1/2）・完了の条件の確かめ（2/2） |
 | `docs/dispatch-checked-default.md` | 投入の前の検査の既定の本体と上限を返す必須のメソッド `CommandQueue::max_buffer_bytes`（TASK-569）の所在・上限を返す必須のメソッド（1/6）・既定の本体（2/6）・容量と上限の拒否の試験（3/6）・検査の順と受け渡しの試験（4/6）・試験用の device の queue の試験（5/6）・完了の条件の確かめ（6/6）・今の値の補い（base f433877） |
 | `docs/dispatch-check-inputs.md` | dispatch の検査の入力の組と入力から契約の型の値を作る関数（TASK-2944）の所在・入力の組と当たる検査（1/2）・完了の条件の確かめ（2/2） |
 | `docs/buffer-range-check.md` | バッファの引数検査の純粋関数（TASK-309 の 1/4）の所在・現状の振る舞い・対応するテスト・確かめ方・境界の入力の試験（2/4）・拒否のときの内容の不変の試験（3/4）・完了の条件の確かめ（4/4）・今の値の補い（base 3e32680） |
@@ -240,7 +241,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/metal-constant-total.md` | Metal の定数の上限と合計の検査（TASK-431）の所在と、本リポの現状の事実・振る舞い・試験 |
 | `docs/metal-function-constant-check.md` | Metal の必須の function constant の検査（TASK-490）の所在と、本リポの現状の事実・振る舞い・試験 |
 | `docs/metal-dispatch-check.md` | Metal の背後実装の dispatch の記録時の照らし（TASK-776）の所在と、本リポの現状の事実・dispatch_dims の 0 と上限の照らし（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3） |
-| `docs/metal-multi-dispatch-submit.md` | Metal で同じカーネルを N 回記録して 1 回で投入する試験（TASK-637）の所在と、本リポの現状の事実・流しの本体と CPU の参照（1/4） |
+| `docs/metal-multi-dispatch-submit.md` | Metal で同じカーネルを N 回記録して 1 回で投入する試験（TASK-637）の所在と、本リポの現状の事実・流しの本体と CPU の参照（1/4）・N=1 と N=8 の device の要る試験（2/4） |
 | `docs/metal-dispatch-bindings.md` | Metal の `dispatch_ex` の束縛と定数の渡し方の試験（TASK-433）の所在と、本リポの現状の事実・束縛・定数の渡し方の試験・2 つのフローの共通の本体・2 つのフローの共通の入力・参照・判定・device の要る試験・段の表 |
 | `docs/metal-compute-rejections.md` | Metal の背後実装のロスト・能力不足・取り違えの後の compute の操作の試験の対応（TASK-784）の所在と、本リポの現状の事実・試験と入力の対応・確かめ方・完了の条件の確かめ（2/2） |
 | `docs/metal-dispatch-handle-check.md` | Metal の背後実装の dispatch に渡すハンドルの拒否の試験（TASK-434）の所在と本リポの現状・device の要る試験（1/3・2/3）・確かめ方・完了の条件の確かめ（3/3）・段 |
