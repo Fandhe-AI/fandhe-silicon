@@ -97,14 +97,30 @@ const COUNTS: [u32; 7] = [1, 8, 64, 512, 4_096, 32_768, 262_144];
 /// 一致が必須の回数。流しが失敗しても不一致として扱う。
 const REQUIRED: [u32; 2] = [1, 8];
 
-/// 流しの本体が契約のエラーを経ずに作る固定の種類の語。
-const FLOW_KINDS: [&str; 6] = [
-    "zero-count",
-    "no-compute",
-    "not-complete",
-    "length-mismatch",
-    "size-overflow",
-    "output-count",
+/// 契約のエラーを写した種類の語（`dispatch_flow::error_kind` の出力）。
+/// 流しの本体が作る固定の語は含めない。ここに無い語は不一致にする。
+const CONTRACT_KINDS: [&str; 21] = [
+    "invalid-combination",
+    "device-unavailable",
+    "device-lost",
+    "device-mismatch",
+    "invalid-argument",
+    "allocation-failed",
+    "artifact-rejected-msl",
+    "artifact-rejected-pipeline",
+    "artifact-rejected-cuda-c",
+    "artifact-rejected-module",
+    "artifact-rejected-function",
+    "artifact-rejected",
+    "validation-failed",
+    "timeout",
+    "unsupported",
+    "capability-insufficient",
+    "device-identity-mismatch",
+    "unsupported-extension-default",
+    "backend-failure",
+    "capacity-exceeded",
+    "other",
 ];
 
 /// 1 つの回数の観測。`Failed` は契約のエラーの種類の語を持つ。
@@ -142,10 +158,11 @@ fn run_failure_kind(text: &str) -> Option<&str> {
     text.rsplit_once("kind=").map(|(_, kind)| kind)
 }
 
-/// 種類の語を観測にする。種類が取れない・流しの本体の固定の語は契約のエラーではないので不一致にする。
+/// 種類の語を観測にする。契約のエラーの語の一覧にある語だけを `Failed` にし、
+/// 種類が取れない・空・一覧に無い語は不一致にする。
 fn failure_observed(kind: Option<&str>) -> Observed {
     match kind {
-        Some(k) if !FLOW_KINDS.contains(&k) => Observed::Failed(k.to_string()),
+        Some(k) if CONTRACT_KINDS.contains(&k) => Observed::Failed(k.to_string()),
         _ => Observed::Mismatch,
     }
 }
@@ -424,7 +441,16 @@ mod pure_tests {
 
     #[test]
     fn flow_kinds_are_mismatch_and_contract_kinds_are_failed() {
-        for k in FLOW_KINDS {
+        for k in [
+            "zero-count",
+            "no-compute",
+            "not-complete",
+            "length-mismatch",
+            "size-overflow",
+            "output-count",
+            "",
+            "unknown-new-kind",
+        ] {
             assert_eq!(failure_observed(Some(k)), Observed::Mismatch);
         }
         assert_eq!(failure_observed(None), Observed::Mismatch);
