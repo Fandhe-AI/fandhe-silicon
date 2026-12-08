@@ -267,7 +267,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/metal-render-encoder.md` | Metal の背後実装の描画の記録先（TASK-843）の所在と、本リポの現状の事実・描画先の表の項目と照らす部品・`create_render_encoder` の記録先の作成・`create_render_encoder_with_depth` の記録先の作成・device の要る試験（4/4） |
 | `docs/metal-capability-query.md` | Metal の背後実装の能力の問合せ（TASK-173）の所在と、本リポの現状の事実・能力の表と問合せ（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）・今の値の補い（base c5c2151）・今の値の補い（base ebafd36d）・今の値の補い（base ac9dec9b） |
 | `docs/metal-family-answer.md` | Metal の背後実装の GPU family の問いの答えと能力の表の値（TASK-185）の所在と、本リポの現状の事実・問いの答えと能力の表の値（1/3）・答えを差し替えた device の試験（2/3）・完了の条件の確かめ（3/3）・今の値の補い（base ebafd36d） |
-| `docs/metal-capability-probe.md` | Metal の背後実装の能力の問合せの probe（TASK-182）の所在と、本リポの現状の事実・登録の表と S3 を返す規則（1/4）・request の中の probe と接続（2/4） |
+| `docs/metal-capability-probe.md` | Metal の背後実装の能力の問合せの probe（TASK-182）の所在と、本リポの現状の事実・登録の表と S3 を返す規則（1/4）・request の中の probe と接続（2/4）・device の試験（3/4） |
 | `docs/metal-vulkan-only-feature-query.md` | Metal の背後実装の Vulkan 専用の 4 機能の問合せの値（TASK-1226）の所在と、本リポの現状の事実・Vulkan 専用の 4 機能の行（2/4）・device の要る試験（3/4）・今の値の補い（base ac9dec9b）・完了の条件の確かめ（4/4） |
 | `docs/metal-raster-feature-query.md` | Metal の背後実装のポリゴンの点の塗り・保守的ラスタライズの問合せの値の試験（TASK-1190）の所在と、本リポの現状の事実・2 機能の行（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）・段 |
 | `docs/metal-poll-lost.md` | Metal の背後実装の模擬のロストの後の `poll`・`poll_ex` の試験（TASK-593）の所在と、本リポの現状の事実・模擬のロストの後の `poll`・`poll_ex` の device の要る試験（1/2）・完了の条件の確かめ（2/2） |
@@ -348,6 +348,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/cuda-vulkan-external-memory-query.md` | CUDA の背後実装の Vulkan 専用の外部メモリの機能の問合せの値（TASK-1227）の所在と、本リポの現状の事実・外部メモリの 3 機能の行（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）・今の値の補い（base 1f797625）・表示の時刻の行・今の値の補い（base 1dcd7241） |
 | `docs/cuda-raster-blend-feature-query.md` | CUDA の背後実装のラスタライズ・ブレンドの 5 機能の問合せの値（TASK-1193）の所在と、本リポの現状の事実・5 機能の行（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3） |
 | `docs/cuda-vendor-table-query.md` | CUDA の背後実装の資料を根拠にする能力の値（TASK-146）の所在と、本リポの現状の事実・資料を根拠にする行（3/6）・device に触らない試験（5/6） |
+| `docs/metal-broken-artifact.md` | 壊した binary archive・metallib の読み込みの観察（TASK-500）の所在と、本リポの現状の事実・壊し方・行の書式・`Reading` の純粋な部品（1/4） |
 | `docs/metal-cache-check.md` | Metal の成果物キャッシュの照らしの試験（TASK-503）の所在と、本リポの現状の事実・試験の枠と device に触らない部品（1/8）・archive の破損の拒否と作り直し（2/8）・archive のキーの 3 欄の書き換えの拒否と作り直し（3/8）・数学モードの変更の拒否と取り違えの無さ（4/8）・options_hash から数学モードを落とした組み立ての対照（5/8）・metallib の経路（6/8）・完了の条件の確かめ（7/8） |
 | `docs/cuda-cache-check.md` | CUDA の背後実装の成果物キャッシュの照合（TASK-539）の所在と、本リポの現状の事実・成果物キャッシュの照合の device の要る試験（1/2）・完了の条件の確かめ（2/2） |
 | `docs/cuda-dispatch-extents.md` | CUDA の背後実装の dispatch の `offset` と定数の合計の照らし（TASK-454）の所在と、本リポの現状の事実・`offset` と定数の合計の照らし（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3） |

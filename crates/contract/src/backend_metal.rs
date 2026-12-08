@@ -10511,12 +10511,39 @@ mod imp {
         request_inner(req, faults, false)
     }
 
+    /// 本体が返す device。共有の device は `Rc` で包んだ形で返る。
+    enum Built {
+        Fresh(MetalDevice),
+        Shared(Rc<MetalDevice>),
+    }
+
     /// `request_with` の本体。`use_table` が真のときだけ、`Shared` で共有の表を読み書きする。
     fn request_inner(
         req: DeviceRequest,
         faults: Faults,
         use_table: bool,
     ) -> Result<Box<dyn Device>, ContractError> {
+        request_build(req, faults, use_table).map(|built| match built {
+            Built::Fresh(d) => Box::new(d) as Box<dyn Device>,
+            Built::Shared(inner) => Box::new(SharedMetalDevice { inner }),
+        })
+    }
+
+    /// `request_with` と同じ本体で、`Shared` でない device を具体型で返す。試験が数の欄を読むために使う。
+    fn request_concrete(req: DeviceRequest, faults: Faults) -> Result<MetalDevice, ContractError> {
+        match request_build(req, faults, false)? {
+            Built::Fresh(d) => Ok(d),
+            Built::Shared(_) => Err(ContractError::InvalidCombination(
+                "request_concrete does not serve Shared".into(),
+            )),
+        }
+    }
+
+    fn request_build(
+        req: DeviceRequest,
+        faults: Faults,
+        use_table: bool,
+    ) -> Result<Built, ContractError> {
         if req.backend != BACKEND {
             return Err(ContractError::InvalidCombination(format!(
                 "Metal provider cannot serve backend {:?}",
@@ -10570,7 +10597,7 @@ mod imp {
             // 借用は弱い参照の複製だけの間で、upgrade と破棄は借用の外で行う。
             let weak = slot.and_then(|i| SHARED_DEVICES.with(|t| t.borrow()[i].clone()));
             if let Some(inner) = upgrade_unless_lost(weak.as_ref(), |d| d.lost.is_lost()) {
-                return Ok(Box::new(SharedMetalDevice { inner }));
+                return Ok(Built::Shared(inner));
             }
         }
 
@@ -10647,9 +10674,9 @@ mod imp {
             if use_table && let Some(i) = slot {
                 SHARED_DEVICES.with(|t| t.borrow_mut()[i] = Some(Rc::downgrade(&inner)));
             }
-            return Ok(Box::new(SharedMetalDevice { inner }));
+            return Ok(Built::Shared(inner));
         }
-        Ok(Box::new(created))
+        Ok(Built::Fresh(created))
     }
 
     thread_local! {
@@ -21623,6 +21650,230 @@ mod imp {
             let snapshot = capture_capabilities(&device);
             println!("apple_family={:?}", snapshot.apple_family);
             assert!(snapshot.apple_family.is_some());
+        }
+    }
+
+    #[cfg(test)]
+    mod probe_device_tests {
+        //! probe の値と、通らない probe の device の確かめ（TASK-182 のポインタ）。
+        use super::super::METAL_PROBE_COUNT;
+        use super::super::METAL_PROBE_PASSED_QUERY;
+        use super::*;
+        use fandhe_silicon_core::capability::CapabilityEvidence;
+        use fandhe_silicon_core::capability_table::UNLISTED_FEATURE_QUERY;
+        use fandhe_silicon_core::feature_key::{
+            FEATURE_QUERY_KEYS, FEATURE_SHADER_F16, FEATURE_SHADER_FLOAT32_ATOMIC, FEATURE_SUBGROUP,
+        };
+
+        const PROBED: [FeatureId; 3] = [
+            FEATURE_SHADER_F16,
+            FEATURE_SUBGROUP,
+            FEATURE_SHADER_FLOAT32_ATOMIC,
+        ];
+
+        /// probe が通らなかった機能の値（表の `S2`）。
+        const S2_RUNTIME: CapabilityQuery = CapabilityQuery {
+            level: CapabilityLevel::S2,
+            unsupported_reason: None,
+            evidence: Some(CapabilityEvidence::RuntimeApi),
+        };
+
+        /// 能力の材料の捕捉が失敗した device の値。
+        const CAPTURE_FAILED: CapabilityQuery = CapabilityQuery {
+            level: CapabilityLevel::S0,
+            unsupported_reason: None,
+            evidence: None,
+        };
+
+        fn compute_request() -> DeviceRequest {
+            DeviceRequest {
+                backend: BackendKind::Metal,
+                profile: Profile::ComputeOnly,
+                ownership: DeviceOwnership::ProductIndependent,
+            }
+        }
+
+        fn request_device(faults: Faults) -> Box<dyn Device> {
+            request_with(compute_request(), faults).expect("request")
+        }
+
+        /// 数の欄を具体型で読むため、`request_with` と同じ本体の `request_concrete` で作る。
+        fn concrete_device(faults: Faults) -> MetalDevice {
+            request_concrete(compute_request(), faults).expect("request")
+        }
+
+        /// 差し込みの組の一覧。名前は assert の文言に使う。
+        fn fault_cases() -> Vec<(String, Faults)> {
+            let mut cases = vec![
+                ("default".to_string(), Faults::default()),
+                (
+                    "probe_compile_fails".to_string(),
+                    Faults {
+                        probe_compile_fails: true,
+                        ..Faults::default()
+                    },
+                ),
+            ];
+            for key in PROBED {
+                cases.push((
+                    format!("probe_compile_fails_for {key:?}"),
+                    Faults {
+                        probe_compile_fails_for: Some(key),
+                        ..Faults::default()
+                    },
+                ));
+            }
+            cases.push((
+                "capability_capture_fails".to_string(),
+                Faults {
+                    capability_capture_fails: true,
+                    ..Faults::default()
+                },
+            ));
+            for ceiling in [0u8, 6] {
+                cases.push((
+                    format!("apple_family_no_above {ceiling}"),
+                    Faults {
+                        apple_family_no_above: Some(ceiling),
+                        ..Faults::default()
+                    },
+                ));
+            }
+            cases
+        }
+
+        // DEV-91
+        /// 全行の probe が通らない device は、3 機能に表の `S2` を返す（`S0`・`Unsupported` ではない）。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn probe_compile_fails_keeps_the_table_s2() {
+            let device = request_device(Faults {
+                probe_compile_fails: true,
+                ..Faults::default()
+            });
+            for key in PROBED {
+                assert_eq!(device.query_ex(key), S2_RUNTIME, "{key:?}");
+                assert_eq!(device.query(key), CapabilityLevel::S2, "{key:?}");
+            }
+        }
+
+        // DEV-91
+        /// 1 鍵だけ probe が通らない device は、その鍵が `S2`、ほかの 2 鍵が `S3`。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn probe_compile_fails_for_one_key_keeps_only_that_key_at_s2() {
+            for failing in PROBED {
+                let device = request_device(Faults {
+                    probe_compile_fails_for: Some(failing),
+                    ..Faults::default()
+                });
+                for key in PROBED {
+                    if key == failing {
+                        assert_eq!(device.query_ex(key), S2_RUNTIME, "{failing:?} {key:?}");
+                        assert_eq!(
+                            device.query(key),
+                            CapabilityLevel::S2,
+                            "{failing:?} {key:?}"
+                        );
+                    } else {
+                        assert_eq!(
+                            device.query_ex(key),
+                            METAL_PROBE_PASSED_QUERY,
+                            "{failing:?} {key:?}"
+                        );
+                        assert_eq!(
+                            device.query(key),
+                            CapabilityLevel::S3,
+                            "{failing:?} {key:?}"
+                        );
+                    }
+                }
+            }
+        }
+
+        // DEV-91
+        /// 捕捉が失敗した device は、3 機能に `S3` を返さず `S0`。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn capture_failure_does_not_give_s3() {
+            let device = request_device(Faults {
+                capability_capture_fails: true,
+                ..Faults::default()
+            });
+            for key in PROBED {
+                assert_eq!(device.query_ex(key), CAPTURE_FAILED, "{key:?}");
+                assert_eq!(device.query(key), CapabilityLevel::S0, "{key:?}");
+            }
+        }
+
+        // DEV-91
+        /// 世代の上限 0 では 3 機能とも表に無い行の値、上限 6 では `SHADER_F16` だけが `S3`。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn family_ceiling_does_not_lift_unlisted_rows() {
+            let low = request_device(Faults {
+                apple_family_no_above: Some(0),
+                ..Faults::default()
+            });
+            for key in PROBED {
+                assert_eq!(low.query_ex(key), UNLISTED_FEATURE_QUERY, "{key:?}");
+                assert_eq!(low.query(key), UNLISTED_FEATURE_QUERY.level, "{key:?}");
+            }
+            let mid = request_device(Faults {
+                apple_family_no_above: Some(6),
+                ..Faults::default()
+            });
+            assert_eq!(mid.query_ex(FEATURE_SHADER_F16), METAL_PROBE_PASSED_QUERY);
+            assert_eq!(mid.query(FEATURE_SHADER_F16), CapabilityLevel::S3);
+            for key in [FEATURE_SUBGROUP, FEATURE_SHADER_FLOAT32_ATOMIC] {
+                assert_eq!(mid.query_ex(key), UNLISTED_FEATURE_QUERY, "{key:?}");
+                assert_eq!(mid.query(key), UNLISTED_FEATURE_QUERY.level, "{key:?}");
+            }
+        }
+
+        // DEV-91
+        /// コンパイルの試行は `request` の中の 1 行 1 回で、`query`・`query_ex` は増やさない。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn probe_compiles_once_per_row_in_request_and_queries_add_none() {
+            let rows = METAL_PROBE_COUNT as u64;
+            for (name, faults) in fault_cases() {
+                let device = concrete_device(faults);
+                let calls = || device.probe_compile_calls.load(Ordering::SeqCst);
+                assert_eq!(calls(), rows, "{name} after request");
+                for _ in 0..2 {
+                    for &key in FEATURE_QUERY_KEYS {
+                        device.query(key);
+                        device.query_ex(key);
+                    }
+                }
+                assert_eq!(calls(), rows, "{name} after queries");
+                let via_request = request_device(faults);
+                for key in PROBED {
+                    assert_eq!(
+                        device.query_ex(key),
+                        via_request.query_ex(key),
+                        "{name} {key:?}"
+                    );
+                }
+            }
+        }
+
+        // DEV-91
+        /// `request` の経過時間と、3 機能の値を標準出力に出す。時間のしきい値は置かない。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn request_time_and_probed_values_are_printed() {
+            let start = std::time::Instant::now();
+            let device = request_with(compute_request(), Faults::default()).expect("request");
+            println!("request_elapsed_us={}", start.elapsed().as_micros());
+            for key in PROBED {
+                let q = device.query_ex(key);
+                println!(
+                    "probe: {} level={:?} reason={:?} evidence={:?}",
+                    key.0, q.level, q.unsupported_reason, q.evidence
+                );
+            }
         }
     }
 
