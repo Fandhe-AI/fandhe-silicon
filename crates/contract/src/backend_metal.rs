@@ -3550,11 +3550,14 @@ struct TexturePlan {
 /// 機能を有効にした場合の用途（基本 + `STORAGE_BINDING`・描画先にはしない）と `MULTISAMPLE_X4` の有無を持つ。
 /// BC の 14 形式（`required_feature()` を持つ）も wgpu 30.0.1 の値を機能なしで引いた用途を持ち、
 /// 圧縮形式の 3 つめの値は 1 ブロックのバイト数（`Bc1`・`Bc4` が 8、ほかが 16）。
+/// ETC2・EAC の 10 形式と ASTC の 42 通りも基本の用途・マルチサンプルなしで、1 ブロックのバイト数は
+/// `Etc2Rgb8*`・`Etc2Rgb8A1*`・`EacR11*` が 8、`Etc2Rgba8*`・`EacRg11*`・ASTC が 16。
 /// `None` の形式はこの背後実装が作らない。
 #[cfg(feature = "graphics")]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn texture_format_floor(format: TextureFormat) -> Option<(TextureUsage, bool, u64)> {
     use TextureFormat as F;
+    use fandhe_silicon_core::texture_format::AstcChannel;
     let basic = TextureUsage::COPY_SRC | TextureUsage::COPY_DST | TextureUsage::TEXTURE_BINDING;
     let attachment = basic | TextureUsage::RENDER_ATTACHMENT | TextureUsage::TRANSIENT_ATTACHMENT;
     let storage = basic | TextureUsage::STORAGE_BINDING;
@@ -3603,17 +3606,47 @@ fn texture_format_floor(format: TextureFormat) -> Option<(TextureUsage, bool, u6
         | F::Bc6hRgbFloat
         | F::Bc7RgbaUnorm
         | F::Bc7RgbaUnormSrgb => (basic, false, 16),
+        F::Etc2Rgb8Unorm
+        | F::Etc2Rgb8UnormSrgb
+        | F::Etc2Rgb8A1Unorm
+        | F::Etc2Rgb8A1UnormSrgb
+        | F::EacR11Unorm
+        | F::EacR11Snorm => (basic, false, 8),
+        F::Etc2Rgba8Unorm | F::Etc2Rgba8UnormSrgb | F::EacRg11Unorm | F::EacRg11Snorm => {
+            (basic, false, 16)
+        }
+        F::Astc {
+            channel: AstcChannel::Unorm | AstcChannel::UnormSrgb | AstcChannel::Hdr,
+            ..
+        } => (basic, false, 16),
         _ => return None,
     };
     Some(row)
 }
 
 /// 形式ごとに、`create_texture` が受ける最も低い Apple GPU family の世代を返す。`texture_plan` が使う。
+/// ETC2・EAC と ASTC の LDR（`Unorm`・`UnormSrgb`）は 2、ASTC の `Hdr` は 6。
 #[cfg(feature = "graphics")]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn texture_format_min_family(format: TextureFormat) -> u8 {
     use TextureFormat as F;
+    use fandhe_silicon_core::texture_format::AstcChannel;
     match format {
+        F::Astc {
+            channel: AstcChannel::Hdr,
+            ..
+        } => 6,
+        F::Astc { .. }
+        | F::Etc2Rgb8Unorm
+        | F::Etc2Rgb8UnormSrgb
+        | F::Etc2Rgb8A1Unorm
+        | F::Etc2Rgb8A1UnormSrgb
+        | F::Etc2Rgba8Unorm
+        | F::Etc2Rgba8UnormSrgb
+        | F::EacR11Unorm
+        | F::EacR11Snorm
+        | F::EacRg11Unorm
+        | F::EacRg11Snorm => 2,
         F::R16Unorm
         | F::R16Snorm
         | F::Rg16Unorm
@@ -4516,6 +4549,7 @@ mod render_pipeline_input_tests {
 mod texture_plan_tests {
     use super::*;
     use fandhe_silicon_core::texture::TextureExtent;
+    use fandhe_silicon_core::texture_format::{AstcBlock, AstcChannel};
 
     const MAX: u32 = 16384;
     const APPLE9: Option<u8> = Some(9);
@@ -4740,7 +4774,8 @@ mod texture_plan_tests {
             assert_eq!(texture_plan(d, MAX, family), Err(unsupported()), "{d:?}");
         };
         rejected(&d2(TextureFormat::Rgba8Unorm, bind), None);
-        rejected(&d2(TextureFormat::Etc2Rgb8Unorm, bind), APPLE9);
+        rejected(&d2(TextureFormat::Etc2Rgb8Unorm, bind), Some(1));
+        rejected(&d2(TextureFormat::R64Uint, bind), APPLE9);
         rejected(&d2(TextureFormat::Bc1RgbaUnorm, rt), APPLE9);
         rejected(&d2(TextureFormat::R16Unorm, bind), Some(1));
         rejected(&d2(TextureFormat::R16Unorm, rt), APPLE9);
@@ -4822,6 +4857,52 @@ mod texture_plan_tests {
         TextureFormat::Rgba16Snorm,
     ];
 
+    const PROVIDED_ETC2_EAC: [TextureFormat; 10] = [
+        TextureFormat::Etc2Rgb8Unorm,
+        TextureFormat::Etc2Rgb8UnormSrgb,
+        TextureFormat::Etc2Rgb8A1Unorm,
+        TextureFormat::Etc2Rgb8A1UnormSrgb,
+        TextureFormat::Etc2Rgba8Unorm,
+        TextureFormat::Etc2Rgba8UnormSrgb,
+        TextureFormat::EacR11Unorm,
+        TextureFormat::EacR11Snorm,
+        TextureFormat::EacRg11Unorm,
+        TextureFormat::EacRg11Snorm,
+    ];
+
+    const ASTC_BLOCKS: [AstcBlock; 14] = [
+        AstcBlock::B4x4,
+        AstcBlock::B5x4,
+        AstcBlock::B5x5,
+        AstcBlock::B6x5,
+        AstcBlock::B6x6,
+        AstcBlock::B8x5,
+        AstcBlock::B8x6,
+        AstcBlock::B8x8,
+        AstcBlock::B10x5,
+        AstcBlock::B10x6,
+        AstcBlock::B10x8,
+        AstcBlock::B10x10,
+        AstcBlock::B12x10,
+        AstcBlock::B12x12,
+    ];
+    const ASTC_CHANNELS: [AstcChannel; 3] =
+        [AstcChannel::Unorm, AstcChannel::UnormSrgb, AstcChannel::Hdr];
+
+    /// ブロックが外側、チャネルが内側の 42 通り。
+    const PROVIDED_ASTC: [TextureFormat; 42] = {
+        let mut out = [TextureFormat::R8Unorm; 42];
+        let mut i = 0;
+        while i < 42 {
+            out[i] = TextureFormat::Astc {
+                block: ASTC_BLOCKS[i / 3],
+                channel: ASTC_CHANNELS[i % 3],
+            };
+            i += 1;
+        }
+        out
+    };
+
     const PROVIDED_BC: [TextureFormat; 14] = [
         TextureFormat::Bc1RgbaUnorm,
         TextureFormat::Bc1RgbaUnormSrgb,
@@ -4849,6 +4930,8 @@ mod texture_plan_tests {
                 PROVIDED_BASE.contains(f)
                     || PROVIDED_16BIT_NORM.contains(f)
                     || PROVIDED_BC.contains(f)
+                    || PROVIDED_ETC2_EAC.contains(f)
+                    || PROVIDED_ASTC.contains(f)
             })
             .collect();
         let mut provided = Vec::new();
@@ -4864,10 +4947,14 @@ mod texture_plan_tests {
             }
         }
         assert_eq!(provided, expected);
-        assert_eq!(provided.len(), 62);
+        assert_eq!(provided.len(), 114);
         assert_eq!(
-            PROVIDED_BASE.len() + PROVIDED_16BIT_NORM.len() + PROVIDED_BC.len(),
-            62
+            PROVIDED_BASE.len()
+                + PROVIDED_16BIT_NORM.len()
+                + PROVIDED_BC.len()
+                + PROVIDED_ETC2_EAC.len()
+                + PROVIDED_ASTC.len(),
+            114
         );
         for format in PROVIDED_BASE {
             assert_eq!(format.required_feature(), None, "{format:?}");
@@ -4917,6 +5004,132 @@ mod texture_plan_tests {
             0xFFFF_FFFC,
             2048,
             TextureFormat::Bc7RgbaUnorm,
+            TextureUsage::TEXTURE_BINDING,
+        );
+        assert!(matches!(
+            texture_plan(&huge, u32::MAX, APPLE9),
+            Err(ContractError::InvalidArgument(_))
+        ));
+    }
+
+    fn bytes_per_block(format: TextureFormat) -> u64 {
+        match format {
+            TextureFormat::Etc2Rgb8Unorm
+            | TextureFormat::Etc2Rgb8UnormSrgb
+            | TextureFormat::Etc2Rgb8A1Unorm
+            | TextureFormat::Etc2Rgb8A1UnormSrgb
+            | TextureFormat::EacR11Unorm
+            | TextureFormat::EacR11Snorm => 8,
+            _ => 16,
+        }
+    }
+
+    fn etc2_eac_and_astc() -> impl Iterator<Item = TextureFormat> {
+        PROVIDED_ETC2_EAC.into_iter().chain(PROVIDED_ASTC)
+    }
+
+    #[test]
+    fn astc_set_is_the_product_of_blocks_and_channels() {
+        let mut product = Vec::new();
+        for &block in AstcBlock::all() {
+            for &channel in AstcChannel::all() {
+                product.push(TextureFormat::Astc { block, channel });
+            }
+        }
+        assert_eq!(product, PROVIDED_ASTC);
+    }
+
+    #[test]
+    fn etc2_eac_and_astc_formats_need_their_min_family() {
+        let bind = TextureUsage::TEXTURE_BINDING;
+        for format in etc2_eac_and_astc() {
+            let hdr = matches!(
+                format,
+                TextureFormat::Astc {
+                    channel: AstcChannel::Hdr,
+                    ..
+                }
+            );
+            let min = if hdr { 6 } else { 2 };
+            assert_eq!(texture_format_min_family(format), min, "{format:?}");
+            let (bw, bh) = format.block_dimensions();
+            let bytes = bytes_per_block(format);
+            let d2 = desc(TextureDimension::D2, bw, bh, 1, format, bind);
+            assert_eq!(texture_plan(&d2, MAX, None), Err(unsupported()));
+            for family in [1u8, 2, 5, 6, 9] {
+                let r = texture_plan(&d2, MAX, Some(family));
+                if family < min {
+                    assert_eq!(r, Err(unsupported()), "{format:?} {family}");
+                } else {
+                    let p = r.unwrap();
+                    assert_eq!(p.kind, TextureKind::D2);
+                    assert_eq!(p.requested_bytes, bytes, "{format:?}");
+                }
+            }
+            let big = desc(TextureDimension::D2, bw * 4, bh * 4, 1, format, bind);
+            let p = texture_plan(&big, MAX, APPLE9).unwrap();
+            assert_eq!(p.requested_bytes, 16 * bytes, "{format:?}");
+            let arr = desc(TextureDimension::D2, bw * 4, bh * 4, 3, format, bind);
+            let p = texture_plan(&arr, MAX, APPLE9).unwrap();
+            assert_eq!(p.kind, TextureKind::D2Array);
+            assert_eq!(p.requested_bytes, 16 * 3 * bytes, "{format:?}");
+        }
+    }
+
+    #[test]
+    fn etc2_eac_and_astc_reject_three_dimensional_and_unaligned_sizes() {
+        let bind = TextureUsage::TEXTURE_BINDING;
+        for format in etc2_eac_and_astc() {
+            let (bw, bh) = format.block_dimensions();
+            let d3 = desc(TextureDimension::D3, bw * 4, bh * 4, 4, format, bind);
+            let r = texture_plan(&d3, MAX, APPLE9);
+            if matches!(format, TextureFormat::Astc { .. }) {
+                assert_eq!(r, Err(unsupported()), "{format:?}");
+            } else {
+                assert!(
+                    matches!(r, Err(ContractError::InvalidArgument(_))),
+                    "{format:?}"
+                );
+            }
+            let odd = desc(TextureDimension::D2, bw * 4 + 1, bh * 4, 1, format, bind);
+            assert!(
+                matches!(
+                    texture_plan(&odd, MAX, APPLE9),
+                    Err(ContractError::InvalidArgument(_))
+                ),
+                "{format:?}"
+            );
+            let d1 = desc(TextureDimension::D1, bw * 4, 1, 1, format, bind);
+            assert!(
+                matches!(
+                    texture_plan(&d1, MAX, APPLE9),
+                    Err(ContractError::InvalidArgument(_))
+                ),
+                "{format:?}"
+            );
+            let storage = desc(
+                TextureDimension::D2,
+                bw * 4,
+                bh * 4,
+                1,
+                format,
+                TextureUsage::STORAGE_BINDING,
+            );
+            assert_eq!(texture_plan(&storage, MAX, APPLE9), Err(unsupported()));
+        }
+    }
+
+    #[test]
+    fn astc_block_byte_count_overflow_is_invalid_argument() {
+        let huge = desc(
+            TextureDimension::D2,
+            0xFFFF_FFF0,
+            0xFFFF_FFF0,
+            2048,
+            TextureFormat::Astc {
+                block: AstcBlock::B12x12,
+                channel: AstcChannel::Hdr,
+            },
             TextureUsage::TEXTURE_BINDING,
         );
         assert!(matches!(
@@ -14378,6 +14591,7 @@ mod imp {
     #[cfg(feature = "graphics")]
     fn metal_texture_format(format: TextureFormat) -> Option<MTLPixelFormat> {
         use TextureFormat as F;
+        use fandhe_silicon_core::texture_format::{AstcBlock as B, AstcChannel as C};
         let pixel_format = match format {
             F::R8Unorm => MTLPixelFormat::R8Unorm,
             F::R8Snorm => MTLPixelFormat::R8Snorm,
@@ -14440,9 +14654,96 @@ mod imp {
             F::Bc6hRgbFloat => MTLPixelFormat::BC6H_RGBFloat,
             F::Bc7RgbaUnorm => MTLPixelFormat::BC7_RGBAUnorm,
             F::Bc7RgbaUnormSrgb => MTLPixelFormat::BC7_RGBAUnorm_sRGB,
+            F::Etc2Rgb8Unorm => MTLPixelFormat::ETC2_RGB8,
+            F::Etc2Rgb8UnormSrgb => MTLPixelFormat::ETC2_RGB8_sRGB,
+            F::Etc2Rgb8A1Unorm => MTLPixelFormat::ETC2_RGB8A1,
+            F::Etc2Rgb8A1UnormSrgb => MTLPixelFormat::ETC2_RGB8A1_sRGB,
+            F::Etc2Rgba8Unorm => MTLPixelFormat::EAC_RGBA8,
+            F::Etc2Rgba8UnormSrgb => MTLPixelFormat::EAC_RGBA8_sRGB,
+            F::EacR11Unorm => MTLPixelFormat::EAC_R11Unorm,
+            F::EacR11Snorm => MTLPixelFormat::EAC_R11Snorm,
+            F::EacRg11Unorm => MTLPixelFormat::EAC_RG11Unorm,
+            F::EacRg11Snorm => MTLPixelFormat::EAC_RG11Snorm,
+            F::Astc { block, channel } => match (block, channel) {
+                (B::B4x4, C::Unorm) => MTLPixelFormat::ASTC_4x4_LDR,
+                (B::B4x4, C::UnormSrgb) => MTLPixelFormat::ASTC_4x4_sRGB,
+                (B::B4x4, C::Hdr) => MTLPixelFormat::ASTC_4x4_HDR,
+                (B::B5x4, C::Unorm) => MTLPixelFormat::ASTC_5x4_LDR,
+                (B::B5x4, C::UnormSrgb) => MTLPixelFormat::ASTC_5x4_sRGB,
+                (B::B5x4, C::Hdr) => MTLPixelFormat::ASTC_5x4_HDR,
+                (B::B5x5, C::Unorm) => MTLPixelFormat::ASTC_5x5_LDR,
+                (B::B5x5, C::UnormSrgb) => MTLPixelFormat::ASTC_5x5_sRGB,
+                (B::B5x5, C::Hdr) => MTLPixelFormat::ASTC_5x5_HDR,
+                (B::B6x5, C::Unorm) => MTLPixelFormat::ASTC_6x5_LDR,
+                (B::B6x5, C::UnormSrgb) => MTLPixelFormat::ASTC_6x5_sRGB,
+                (B::B6x5, C::Hdr) => MTLPixelFormat::ASTC_6x5_HDR,
+                (B::B6x6, C::Unorm) => MTLPixelFormat::ASTC_6x6_LDR,
+                (B::B6x6, C::UnormSrgb) => MTLPixelFormat::ASTC_6x6_sRGB,
+                (B::B6x6, C::Hdr) => MTLPixelFormat::ASTC_6x6_HDR,
+                (B::B8x5, C::Unorm) => MTLPixelFormat::ASTC_8x5_LDR,
+                (B::B8x5, C::UnormSrgb) => MTLPixelFormat::ASTC_8x5_sRGB,
+                (B::B8x5, C::Hdr) => MTLPixelFormat::ASTC_8x5_HDR,
+                (B::B8x6, C::Unorm) => MTLPixelFormat::ASTC_8x6_LDR,
+                (B::B8x6, C::UnormSrgb) => MTLPixelFormat::ASTC_8x6_sRGB,
+                (B::B8x6, C::Hdr) => MTLPixelFormat::ASTC_8x6_HDR,
+                (B::B8x8, C::Unorm) => MTLPixelFormat::ASTC_8x8_LDR,
+                (B::B8x8, C::UnormSrgb) => MTLPixelFormat::ASTC_8x8_sRGB,
+                (B::B8x8, C::Hdr) => MTLPixelFormat::ASTC_8x8_HDR,
+                (B::B10x5, C::Unorm) => MTLPixelFormat::ASTC_10x5_LDR,
+                (B::B10x5, C::UnormSrgb) => MTLPixelFormat::ASTC_10x5_sRGB,
+                (B::B10x5, C::Hdr) => MTLPixelFormat::ASTC_10x5_HDR,
+                (B::B10x6, C::Unorm) => MTLPixelFormat::ASTC_10x6_LDR,
+                (B::B10x6, C::UnormSrgb) => MTLPixelFormat::ASTC_10x6_sRGB,
+                (B::B10x6, C::Hdr) => MTLPixelFormat::ASTC_10x6_HDR,
+                (B::B10x8, C::Unorm) => MTLPixelFormat::ASTC_10x8_LDR,
+                (B::B10x8, C::UnormSrgb) => MTLPixelFormat::ASTC_10x8_sRGB,
+                (B::B10x8, C::Hdr) => MTLPixelFormat::ASTC_10x8_HDR,
+                (B::B10x10, C::Unorm) => MTLPixelFormat::ASTC_10x10_LDR,
+                (B::B10x10, C::UnormSrgb) => MTLPixelFormat::ASTC_10x10_sRGB,
+                (B::B10x10, C::Hdr) => MTLPixelFormat::ASTC_10x10_HDR,
+                (B::B12x10, C::Unorm) => MTLPixelFormat::ASTC_12x10_LDR,
+                (B::B12x10, C::UnormSrgb) => MTLPixelFormat::ASTC_12x10_sRGB,
+                (B::B12x10, C::Hdr) => MTLPixelFormat::ASTC_12x10_HDR,
+                (B::B12x12, C::Unorm) => MTLPixelFormat::ASTC_12x12_LDR,
+                (B::B12x12, C::UnormSrgb) => MTLPixelFormat::ASTC_12x12_sRGB,
+                (B::B12x12, C::Hdr) => MTLPixelFormat::ASTC_12x12_HDR,
+                _ => return None,
+            },
             _ => return None,
         };
         Some(pixel_format)
+    }
+
+    #[cfg(all(test, feature = "graphics"))]
+    mod texture_format_map_tests {
+        use super::super::texture_format_floor;
+        use super::metal_texture_format;
+        use fandhe_silicon_core::texture_format::TextureFormat;
+
+        #[test]
+        fn creatable_formats_and_pixel_format_map_agree() {
+            let mut mapped = Vec::new();
+            for &format in TextureFormat::all() {
+                assert_eq!(
+                    texture_format_floor(format).is_some(),
+                    metal_texture_format(format).is_some(),
+                    "{format:?}"
+                );
+                if let Some(p) = metal_texture_format(format) {
+                    mapped.push((format, p.0));
+                }
+            }
+            assert_eq!(mapped.len(), 114);
+            let astc = mapped
+                .iter()
+                .filter(|(f, _)| matches!(f, TextureFormat::Astc { .. }))
+                .count();
+            assert_eq!(astc, 42);
+            let mut values: Vec<_> = mapped.iter().map(|(_, v)| *v).collect();
+            values.sort_unstable();
+            values.dedup();
+            assert_eq!(values.len(), 114);
+        }
     }
 
     /// 問合せの組の使えるかを `MTLDevice` に問う実物。

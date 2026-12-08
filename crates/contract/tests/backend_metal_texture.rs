@@ -24,8 +24,8 @@ use fandhe_silicon_core::memory::BufferUsage;
 use fandhe_silicon_core::texture::{
     TextureDescriptor, TextureDimension, TextureExtent, TextureHandle, TextureOps, TextureUsage,
 };
-use fandhe_silicon_core::texture_format::TextureFormat;
-use objc2_metal::{MTLCreateSystemDefaultDevice, MTLDevice};
+use fandhe_silicon_core::texture_format::{AstcBlock, AstcChannel, TextureFormat};
+use objc2_metal::{MTLCreateSystemDefaultDevice, MTLDevice, MTLGPUFamily};
 
 /// 指定のプロファイルで device を作る。`Box<dyn Device>` は `Debug` を持たないので `match` で取り出す。
 fn new_device(profile: Profile) -> Box<dyn Device> {
@@ -281,16 +281,77 @@ const PROVIDED_BC: [TextureFormat; 14] = [
     TextureFormat::Bc7RgbaUnormSrgb,
 ];
 
+const PROVIDED_ETC2_EAC: [TextureFormat; 10] = [
+    TextureFormat::Etc2Rgb8Unorm,
+    TextureFormat::Etc2Rgb8UnormSrgb,
+    TextureFormat::Etc2Rgb8A1Unorm,
+    TextureFormat::Etc2Rgb8A1UnormSrgb,
+    TextureFormat::Etc2Rgba8Unorm,
+    TextureFormat::Etc2Rgba8UnormSrgb,
+    TextureFormat::EacR11Unorm,
+    TextureFormat::EacR11Snorm,
+    TextureFormat::EacRg11Unorm,
+    TextureFormat::EacRg11Snorm,
+];
+
+const ASTC_BLOCKS: [AstcBlock; 14] = [
+    AstcBlock::B4x4,
+    AstcBlock::B5x4,
+    AstcBlock::B5x5,
+    AstcBlock::B6x5,
+    AstcBlock::B6x6,
+    AstcBlock::B8x5,
+    AstcBlock::B8x6,
+    AstcBlock::B8x8,
+    AstcBlock::B10x5,
+    AstcBlock::B10x6,
+    AstcBlock::B10x8,
+    AstcBlock::B10x10,
+    AstcBlock::B12x10,
+    AstcBlock::B12x12,
+];
+const ASTC_CHANNELS: [AstcChannel; 3] =
+    [AstcChannel::Unorm, AstcChannel::UnormSrgb, AstcChannel::Hdr];
+
+/// ブロックが外側、チャネルが内側の 42 通り。
+const PROVIDED_ASTC: [TextureFormat; 42] = {
+    let mut out = [TextureFormat::R8Unorm; 42];
+    let mut i = 0;
+    while i < 42 {
+        out[i] = TextureFormat::Astc {
+            block: ASTC_BLOCKS[i / 3],
+            channel: ASTC_CHANNELS[i % 3],
+        };
+        i += 1;
+    }
+    out
+};
+
+fn is_hdr(f: &TextureFormat) -> bool {
+    matches!(
+        f,
+        TextureFormat::Astc {
+            channel: AstcChannel::Hdr,
+            ..
+        }
+    )
+}
+
 #[test]
 #[ignore = "touches the Metal device; run only in a dedicated device session"]
 fn every_provided_format_creates_a_2d_texture() {
-    let bc = MTLCreateSystemDefaultDevice()
-        .expect("the default Metal device must exist in this session")
-        .supportsBCTextureCompression();
+    let mtl = MTLCreateSystemDefaultDevice()
+        .expect("the default Metal device must exist in this session");
+    let bc = mtl.supportsBCTextureCompression();
+    let apple2 = mtl.supportsFamily(MTLGPUFamily::Apple2);
+    let apple6 = mtl.supportsFamily(MTLGPUFamily::Apple6);
     let provided = |f: &TextureFormat| {
         PROVIDED_BASE.contains(f)
             || PROVIDED_16BIT_NORM.contains(f)
             || (bc && PROVIDED_BC.contains(f))
+            || (apple2
+                && (PROVIDED_ETC2_EAC.contains(f) || (PROVIDED_ASTC.contains(f) && !is_hdr(f))))
+            || (apple6 && PROVIDED_ASTC.contains(f) && is_hdr(f))
     };
     let device = new_device(Profile::ComputeOnly);
     let ops = textures(device.as_ref());
@@ -327,7 +388,10 @@ fn every_provided_format_creates_a_2d_texture() {
         .filter(|f| provided(f))
         .collect();
     assert_eq!(created, expected);
-    assert_eq!(created.len(), if bc { 62 } else { 48 });
+    assert_eq!(
+        created.len(),
+        48 + if bc { 14 } else { 0 } + if apple2 { 38 } else { 0 } + if apple6 { 14 } else { 0 }
+    );
 }
 
 #[test]

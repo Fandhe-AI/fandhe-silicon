@@ -31,7 +31,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
     3. 次のどれかに当たる記述子は `Unsupported { op: "create_texture", backend: Metal }`: Apple の GPU family を捕捉していない device、`texture_format_floor` に無い形式、捕捉した世代が `texture_format_min_family` に届かない device、形式ごとの受ける用途の外の用途、サンプル数が 2 以上で 4 でないもの・形式が 4 サンプルを受けないもの・層数が 2 以上のもの、device が 4 サンプルを受けないもの。
 - 種類は、1 次元が `Type1D`、2 次元で 1 層・1 サンプルが `Type2D`、2 層以上が `Type2DArray`、4 サンプルが `Type2DMultisample`、3 次元が `Type3D`。幅・高さ・奥行き・配列の長さ・mip の段数・サンプル数は記述子の値を渡す（奥行きは 3 次元だけ、配列の長さは 2 次元の配列だけが `depth_or_array_layers`、ほかは 1）。
 - 用途は、`TEXTURE_BINDING` が `ShaderRead`、`STORAGE_BINDING` が `ShaderRead | ShaderWrite`、`RENDER_ATTACHMENT` が `RenderTarget`。`view_formats` に元と違う形式があれば `PixelFormatView` を足す。`TRANSIENT_ATTACHMENT` を含めば置き場を `Memoryless`、ほかは `Private` にする。`COPY_SRC`・`COPY_DST` は旗を足さない。
-- 形式は `texture_format_floor` の 48 形式（16 ビット正規化の 6 形式を含む）を 1 対 1 に写す。`Depth24Plus` は `Depth32Float`、`Depth24PlusStencil8` は `Depth32Float_Stencil8` に写す。
+- 形式は `texture_format_floor` の 114 形式（16 ビット正規化・BC・ETC2・EAC・ASTC の群を含む。群ごとは下の各節）を 1 対 1 に写す。`Depth24Plus` は `Depth32Float`、`Depth24PlusStencil8` は `Depth32Float_Stencil8` に写す。
 - Metal が作れなかった場合と識別子が尽きた場合は、1 テクセルのバイト数 × 幅 × 高さ × `depth_or_array_layers` × サンプル数を `requested_bytes` にして `AllocationFailed` を返す。
 - 返す handle の世代は呼び出しの時点の device の世代、識別子は 1 から、device の識別子は device の値で、大きさ・次元・mip の段数・サンプル数・形式・用途は記述子の値をそのまま持つ。
 - `destroy_texture(texture)` は、この device の識別子を持つ handle のテクスチャを表から外して解放する。別の device の handle と、表に無い識別子は何もしない。`destroy_view(view)` は何もしない。`create_sampler(desc)` は `Unsupported { op: "create_sampler", backend: Metal }` を返す。
@@ -267,4 +267,18 @@ cargo test -p fandhe-silicon-contract --features backend-metal,graphics --lib te
 
 ```bash
 cargo test -p fandhe-silicon-contract --features backend-metal,graphics --lib texture_plan_tests   # 10 passed
+```
+
+## ETC2・EAC 10 形式と ASTC 42 通りの作成（TASK-1320 の 1/4）
+
+- ETC2・EAC の 10 形式（`Etc2Rgb8Unorm`・`Etc2Rgb8UnormSrgb`・`Etc2Rgb8A1Unorm`・`Etc2Rgb8A1UnormSrgb`・`Etc2Rgba8Unorm`・`Etc2Rgba8UnormSrgb`・`EacR11Unorm`・`EacR11Snorm`・`EacRg11Unorm`・`EacRg11Snorm`）と、ASTC の 14 ブロック × 3 チャネル（`Unorm`・`UnormSrgb`・`Hdr`）の 42 通りを `texture_format_floor` と `metal_texture_format` に足す。
+- 用途は基本の用途、マルチサンプルなし。1 ブロックのバイト数は `Etc2Rgb8*`・`Etc2Rgb8A1*`・`EacR11*` が 8、`Etc2Rgba8*`・`EacRg11*`・ASTC が 16。
+- Metal の形式への写しは、ASTC が `Unorm` を LDR、`UnormSrgb` を sRGB、`Hdr` を HDR の接尾の形式に、`Etc2Rgba8*` が EAC の RGBA8 の形式に写す。写しが `Some` を返す形式は `texture_format_floor` が `Some` を返す形式と一致する。
+- `texture_format_min_family` は、ETC2・EAC と ASTC の `Unorm`・`UnormSrgb` で 2、ASTC の `Hdr` で 6 を返す。下限に届かない世代と捕捉のない世代は `Unsupported`。
+- 圧縮形式の 3 次元は、ASTC では `texture_plan` が `Unsupported`、ETC2・EAC では共通の検査が先に `InvalidArgument` で拒む。
+- 提供する形式の期待は、5 つの集合（`PROVIDED_BASE`・`PROVIDED_16BIT_NORM`・`PROVIDED_BC`・`PROVIDED_ETC2_EAC`・`PROVIDED_ASTC`）の和（114 形式）との完全一致。device の試験の件数は 48 に、BC の性質が真なら 14、Apple2 以上なら 38、Apple6 以上なら 14 を足した値。
+- lib の試験: `astc_set_is_the_product_of_blocks_and_channels`・`etc2_eac_and_astc_formats_need_their_min_family`・`etc2_eac_and_astc_reject_three_dimensional_and_unaligned_sizes`・`astc_block_byte_count_overflow_is_invalid_argument`。写しの試験 `texture_format_map_tests` は macOS で流れる。
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-metal,graphics --lib texture_plan_tests   # 14 passed
 ```
