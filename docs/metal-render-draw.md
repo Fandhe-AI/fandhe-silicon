@@ -102,7 +102,7 @@ cargo clippy -p fandhe-silicon-contract --target aarch64-apple-darwin --all-targ
 確かめ方:
 
 ```text
-cargo test -p fandhe-silicon-contract --features graphics --lib render_draw_tests
+cargo test -p fandhe-silicon-contract --no-default-features --features backend-metal,graphics --lib render_draw_tests
 cargo test -p fandhe-silicon-contract --test backend_metal_no_recording --test backend_metal_unsafe_count
 cargo clippy -p fandhe-silicon-contract --target aarch64-apple-darwin --all-targets --no-default-features --features backend-metal,graphics -- -D warnings
 ```
