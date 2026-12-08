@@ -10504,42 +10504,52 @@ mod imp {
                 ));
             }
         }
-        match req.ownership {
-            DeviceOwnership::ProductIndependent => {}
+        let imported: Option<Retained<ProtocolObject<dyn MTLDevice>>> = match &req.ownership {
+            DeviceOwnership::ProductIndependent => None,
             DeviceOwnership::Shared => {
                 return Err(ContractError::Unsupported {
                     op: "request(DeviceOwnership::Shared)",
                     backend: BACKEND,
                 });
             }
-            DeviceOwnership::Imported { .. } => {
-                return Err(ContractError::Unsupported {
-                    op: "request(DeviceOwnership::Imported)",
-                    backend: BACKEND,
-                });
-            }
+            DeviceOwnership::Imported { native } => Some(
+                native
+                    .__backend_downcast_ref::<Retained<ProtocolObject<dyn MTLDevice>>>()
+                    .cloned()
+                    .ok_or_else(|| {
+                        ContractError::InvalidCombination(
+                            "imported payload must hold Retained<ProtocolObject<dyn MTLDevice>>"
+                                .into(),
+                        )
+                    })?,
+            ),
             _ => {
                 return Err(ContractError::InvalidCombination(
                     "unknown device ownership".into(),
                 ));
             }
-        }
-
-        let injected = if faults.default_device_none {
-            " (injected)"
-        } else {
-            ""
         };
-        let device = if faults.default_device_none {
-            None
-        } else {
-            MTLCreateSystemDefaultDevice()
-        }
-        .ok_or_else(|| {
-            ContractError::DeviceUnavailable(format!(
-                "MTLCreateSystemDefaultDevice returned None{injected}"
-            ))
-        })?;
+
+        let device = match imported {
+            Some(device) => device,
+            None => {
+                let injected = if faults.default_device_none {
+                    " (injected)"
+                } else {
+                    ""
+                };
+                if faults.default_device_none {
+                    None
+                } else {
+                    MTLCreateSystemDefaultDevice()
+                }
+                .ok_or_else(|| {
+                    ContractError::DeviceUnavailable(format!(
+                        "MTLCreateSystemDefaultDevice returned None{injected}"
+                    ))
+                })?
+            }
+        };
 
         let queue_injected = if faults.command_queue_none {
             " (injected)"
@@ -10570,6 +10580,7 @@ mod imp {
         let adapter_name = device.name().to_string();
 
         let mut created = MetalDevice::new(id, generation, adapter_name, limits, device, queue);
+        created.ownership = req.ownership;
         if let Some(ceiling) = faults.apple_family_no_above {
             created.capabilities = Some(capture_with_no_above(&created.device, Some(ceiling)));
         }
@@ -10593,8 +10604,9 @@ mod imp {
     /// Metal の背後実装で device を作る入口。
     ///
     /// `request` は `Metal` の背後実装・`ComputeOnly`（`graphics` feature が有効なら `Graphics` も）・
-    /// `ProductIndependent` の組だけを受ける。`ProductIndependent` では、呼ぶたびに新しい device と
-    /// コマンドキューを作り、共有しない。
+    /// `ProductIndependent` か `Imported` の組を受ける。`ProductIndependent` では、呼ぶたびに新しい
+    /// device とコマンドキューを作り、共有しない。`Imported` では、`NativeDeviceHandle` に包まれた
+    /// Metal の device への参照を保持する値を採用し、その上に新しくコマンドキューを作る。
     #[derive(Debug, Clone, Copy, Default)]
     pub struct MetalDeviceProvider;
 
@@ -10603,7 +10615,9 @@ mod imp {
         ///
         /// - 背後実装が Metal でない、`CpuOnly`、`graphics` が無効での `Graphics`:
         ///   `InvalidCombination`（device を作る前）。
-        /// - `Shared`・`Imported`: `Unsupported`（device を作る前）。
+        /// - `Shared`: `Unsupported`（device を作る前）。
+        /// - `Imported` の中身が Metal の device への参照を保持する値でない: `InvalidCombination`（device を作る前）。
+        ///   合う中身なら、既定の device は取らず渡された device を使い、その上にコマンドキューを作る。
         /// - 既定の device またはコマンドキューが得られない: `DeviceUnavailable`。
         ///
         /// 別の背後実装へは切り替えない。
@@ -10615,8 +10629,9 @@ mod imp {
 
     /// 既定の device の取得が `None` を返した場合を作る差し込み用の入口。実際の故障ではない。
     ///
-    /// 要求の検査は `MetalDeviceProvider` と同じで、検査を通ったら `MTLCreateSystemDefaultDevice` を
-    /// 呼ばずに、その結果を `None` として扱い、`DeviceUnavailable` を返す（device に触らない）。
+    /// 要求の検査は `MetalDeviceProvider` と同じで（`Imported` の合わない中身も同じ `InvalidCombination`）、
+    /// 検査を通ったら `MTLCreateSystemDefaultDevice` を呼ばずに、その結果を `None` として扱い、
+    /// `DeviceUnavailable` を返す（device に触らない）。合う `Imported` は渡された device を使うので、この差し込みは当たらない。
     /// 初期化失敗の経路を、実機の故障なしで通すための試験・診断用で、feature `fault-injection` の裏にある。
     #[cfg(feature = "fault-injection")]
     #[derive(Debug, Clone, Copy, Default)]
@@ -10639,8 +10654,9 @@ mod imp {
 
     /// コマンドキューの作成が `None` を返した場合を作る差し込み用の入口。実際の故障ではない。
     ///
-    /// 要求の検査は `MetalDeviceProvider` と同じで、検査を通ったら本物の既定の device を取り、
-    /// `newCommandQueue` の結果を `None` として扱い、`DeviceUnavailable` を返す（device に触る）。
+    /// 要求の検査は `MetalDeviceProvider` と同じで（`Imported` の合わない中身も同じ `InvalidCombination`）、
+    /// 検査を通ったら本物の device（`Imported` なら渡された device）を使い、
+    /// `newCommandQueue` の結果を `None` として扱い、`DeviceUnavailable` を返す。
     /// 初期化失敗の経路を通すための試験・診断用で、feature `fault-injection` の裏にある。
     #[cfg(feature = "fault-injection")]
     #[derive(Debug, Clone, Copy, Default)]
