@@ -109,7 +109,7 @@ $ grep -n '21 bundler' scripts/test-wasm-node-check.sh | cut -c1-80
 | root の依存が `package.json` と同じ 1 件 | 2 件・範囲 |
 | `@rspack/core`・`@rspack/binding-linux-x64-gnu`・`@rspack/binding-linux-arm64-gnu`・`@rspack/binding-darwin-arm64` が同じ版で載る | 欠け・版違い |
 | root 以外の全 package が `https://registry.npmjs.org/` 始まりの `resolved` と `sha512-` 始まりの `integrity` を持つ | 欠け・registry の外 |
-| `wasm/node/bundler/build.mjs` が通常のファイル | 欠け |
+| `wasm/node/bundler/` の `build.mjs`・`entry.mjs`・`observe.mjs` がすべて通常のファイル | 欠け |
 | ビルドの経路は wasm-bindgen の CLI が `wasm/crates/glue/Cargo.toml` の版と一致 | 版違い |
 
 ### 11 項目と export
