@@ -100,25 +100,25 @@ const RENDER_ENCODER_LINES: &[(&str, &str, usize)] = &[
 const DRAW_RECORD_LINES: &[(&str, &str, &str, usize)] = &[
     (
         "setRenderPipelineState",
-        "objc.setRenderPipelineState(",
+        "objc.setRenderPipelineState(&found.state);",
         "fn record_draw(",
         1,
     ),
     (
         "setVertexBuffer",
-        "unsafe { objc.setVertexBuffer_offset_atIndex(",
+        "unsafe { objc.setVertexBuffer_offset_atIndex(Some(&found.buffer), 0, index) };",
         "fn record_draw(",
         1,
     ),
     (
         "setVertexBytes",
-        "unsafe { objc.setVertexBytes_length_atIndex(",
+        "unsafe { objc.setVertexBytes_length_atIndex(pointer, bytes.len(), *slot) };",
         "fn record_draw(",
         1,
     ),
     (
         "drawPrimitives",
-        "unsafe { objc.drawPrimitives_vertexStart_vertexCount(",
+        "unsafe { objc.drawPrimitives_vertexStart_vertexCount(triangle, 0, count) };",
         "fn record_draw(",
         1,
     ),
@@ -236,7 +236,7 @@ fn backend_metal_code_has_no_words_beyond_compute_dispatch() {
             }
             if DRAW_RECORD_LINES
                 .iter()
-                .any(|(w, text, _, _)| w == word && line.trim().starts_with(text))
+                .any(|(w, text, _, _)| w == word && line.trim() == *text)
             {
                 continue;
             }
@@ -1087,7 +1087,7 @@ fn draw_record_words_sit_only_on_the_fixed_lines_of_record_draw() {
     let mut problems = Vec::new();
     for (word, text, owner, count) in DRAW_RECORD_LINES {
         let found: Vec<usize> = (0..code.len())
-            .filter(|i| code[*i].1.trim().starts_with(text))
+            .filter(|i| code[*i].1.trim() == *text)
             .collect();
         if found.len() != *count {
             problems.push(format!("`{word}`: {} lines, expected {count}", found.len()));
@@ -1102,7 +1102,7 @@ fn draw_record_words_sit_only_on_the_fixed_lines_of_record_draw() {
     for (no, line) in &code {
         let lower = line.to_lowercase();
         for (word, text, _, _) in DRAW_RECORD_LINES {
-            if lower.contains(&word.to_lowercase()) && !line.trim().starts_with(text) {
+            if lower.contains(&word.to_lowercase()) && line.trim() != *text {
                 problems.push(format!(
                     "src/backend_metal.rs:{no}: unexpected `{}`",
                     line.trim()

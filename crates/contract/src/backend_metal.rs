@@ -16245,7 +16245,8 @@ mod imp {
                         &found.color.pixelFormat(),
                         pipeline_depth.as_ref(),
                         target_depth.as_ref(),
-                    )
+                    )?;
+                    check_requirements(self, pipeline.__backend_requirements())
                 },
             )?;
             let count = to_usize(vertex_count)?;
