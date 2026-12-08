@@ -232,6 +232,10 @@ name = "backend_metal_gpu_timing_lost"
 required-features = ["backend-metal", "native-blocking-wait", "fault-injection"]
 
 [[test]]
+name = "backend_metal_hooks"
+required-features = ["backend-metal", "ext-interop", "fault-injection", "artifact-inspection"]
+
+[[test]]
 name = "backend_metal_offscreen_checks"
 required-features = ["backend-metal", "graphics"]
 
@@ -270,6 +274,10 @@ required-features = ["backend-metal", "graphics"]
 [[test]]
 name = "backend_metal_artifact_errors"
 required-features = ["backend-metal", "graphics", "artifact-inspection"]
+
+[[test]]
+name = "backend_metal_artifact_failure_check"
+required-features = ["backend-metal"]
 
 [[test]]
 name = "backend_metal_request"
