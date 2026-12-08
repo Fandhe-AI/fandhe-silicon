@@ -1082,6 +1082,126 @@ fn cuda_capability_of(snapshot: &CapabilitySnapshot, feature: FeatureId) -> Capa
     })
 }
 
+/// `FEATURE_SHADER_FLOAT32_ATOMIC` の probe のソース。f32 の `atomicAdd` を使う。
+#[cfg_attr(not(test), allow(dead_code))]
+const CUDA_PROBE_SOURCE_FLOAT32_ATOMIC: &str = "extern \"C\" __global__ void fandhe_probe_float32_atomic(float* out) { atomicAdd(out, 1.0f); }";
+
+/// `FEATURE_SUBGROUP` の probe のソース。`__shfl_sync` と `__ballot_sync` を使う。
+#[cfg_attr(not(test), allow(dead_code))]
+const CUDA_PROBE_SOURCE_SUBGROUP: &str = "extern \"C\" __global__ void fandhe_probe_subgroup(unsigned int* out) { unsigned int v = __shfl_sync(0xffffffffu, threadIdx.x, 0); unsigned int b = __ballot_sync(0xffffffffu, v == 0u); out[threadIdx.x] = v + b; }";
+
+/// `FEATURE_SUBGROUP_BARRIER` の probe のソース。`__syncwarp` を使う。
+#[cfg_attr(not(test), allow(dead_code))]
+const CUDA_PROBE_SOURCE_SUBGROUP_BARRIER: &str = "extern \"C\" __global__ void fandhe_probe_subgroup_barrier(unsigned int* out) { __syncwarp(); out[threadIdx.x] = 1u; }";
+
+/// probe の登録の表の 1 行。機能を使う短いカーネルのソースと入口名を持つ。
+#[cfg_attr(not(test), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CudaProbeRow {
+    /// probe が確かめる機能の鍵。
+    feature: FeatureId,
+    /// NVRTC に渡す CUDA C のソース。
+    source: &'static str,
+    /// ソースの入口名。
+    entry: &'static str,
+}
+
+/// probe の登録の表。ここに行のある鍵だけが `S3` を返しうる。
+#[cfg_attr(not(test), allow(dead_code))]
+const CUDA_PROBE_TABLE: [CudaProbeRow; 3] = [
+    CudaProbeRow {
+        feature: FEATURE_SHADER_FLOAT32_ATOMIC,
+        source: CUDA_PROBE_SOURCE_FLOAT32_ATOMIC,
+        entry: "fandhe_probe_float32_atomic",
+    },
+    CudaProbeRow {
+        feature: FEATURE_SUBGROUP,
+        source: CUDA_PROBE_SOURCE_SUBGROUP,
+        entry: "fandhe_probe_subgroup",
+    },
+    CudaProbeRow {
+        feature: FEATURE_SUBGROUP_BARRIER,
+        source: CUDA_PROBE_SOURCE_SUBGROUP_BARRIER,
+        entry: "fandhe_probe_subgroup_barrier",
+    },
+];
+
+/// probe の結果。登録の表の行の順に、通ったかどうかを持つ。
+#[cfg_attr(not(test), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CudaProbeSnapshot {
+    passed: [bool; CUDA_PROBE_TABLE.len()],
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+impl CudaProbeSnapshot {
+    /// 登録の表の行の順に並べた結果から作る。
+    fn from_passed(passed: [bool; CUDA_PROBE_TABLE.len()]) -> Self {
+        Self { passed }
+    }
+
+    /// その鍵の probe が通ったか。登録の無い鍵は `false`。
+    fn passed(&self, feature: FeatureId) -> bool {
+        CUDA_PROBE_TABLE
+            .iter()
+            .position(|row| row.feature == feature)
+            .is_some_and(|i| self.passed[i])
+    }
+}
+
+/// probe が通った機能の値。段階は `S3`、理由は無し、根拠は `ProbeCompile`。
+#[cfg_attr(not(test), allow(dead_code))]
+const CUDA_PROBE_PASSED_QUERY: CapabilityQuery = CapabilityQuery {
+    level: CapabilityLevel::S3,
+    unsupported_reason: None,
+    evidence: Some(CapabilityEvidence::ProbeCompile),
+};
+
+/// 表の戻りが `S2` で、その機能の probe が通っているときだけ `CUDA_PROBE_PASSED_QUERY` を返す。
+/// ほかの組（`probe` が `None`・probe が通らない・`S2` でない戻り・登録の無い鍵）は `base` のまま返す。
+#[cfg_attr(not(test), allow(dead_code))]
+fn cuda_probe_apply(
+    base: CapabilityQuery,
+    probe: Option<&CudaProbeSnapshot>,
+    feature: FeatureId,
+) -> CapabilityQuery {
+    match probe {
+        Some(p) if base.level == CapabilityLevel::S2 && p.passed(feature) => {
+            CUDA_PROBE_PASSED_QUERY
+        }
+        _ => base,
+    }
+}
+
+/// `cuda_capability_of` の値に probe の結果を重ねた値。下位の API を呼ばない。
+#[cfg_attr(not(test), allow(dead_code))]
+fn cuda_capability_with_probe(
+    snapshot: &CapabilitySnapshot,
+    probe: Option<&CudaProbeSnapshot>,
+    feature: FeatureId,
+) -> CapabilityQuery {
+    cuda_probe_apply(cuda_capability_of(snapshot, feature), probe, feature)
+}
+
+/// 登録の表の各行を `try_row` で試し、結果を表の行の順に集める。
+/// NVRTC の版の照らしが通らなければ、`try_row` を呼ばずに `None`（probe を実施しない）。
+/// 表の戻りが `S2` でない行は、`try_row` を呼ばずに通らなかったことにする。
+/// `try_row` には行と device の compute capability を渡す。
+#[cfg_attr(not(test), allow(dead_code))]
+fn capture_cuda_probe(
+    snapshot: &CapabilitySnapshot,
+    nvrtc: NvrtcVersion,
+    mut try_row: impl FnMut(&CudaProbeRow, (i32, i32)) -> bool,
+) -> Option<CudaProbeSnapshot> {
+    nvrtc_version_gate(nvrtc).ok()?;
+    let mut passed = [false; CUDA_PROBE_TABLE.len()];
+    for (slot, row) in passed.iter_mut().zip(CUDA_PROBE_TABLE.iter()) {
+        if cuda_capability_of(snapshot, row.feature).level == CapabilityLevel::S2 {
+            *slot = try_row(row, snapshot.compute_capability);
+        }
+    }
+    Some(CudaProbeSnapshot::from_passed(passed))
+}
 /// CUDA の背後実装の `DeviceProvider`。
 ///
 /// `request` は、背後実装が CUDA でない・`Graphics`・`CpuOnly` を `InvalidCombination` で、
@@ -8201,6 +8321,250 @@ mod tests {
         assert_eq!(marks.lock().unwrap().first_marked(&[1, 2, 3]), Some(2));
         assert_eq!(marks.lock().unwrap().first_marked(&[1, 3]), None);
         assert_eq!(marks.lock().unwrap().first_marked(&[]), None);
+    }
+}
+/// probe の登録の表と `S3` を返す規則の、device に触れない試験。
+#[cfg(test)]
+mod probe_rule_tests {
+    use super::*;
+    use fandhe_silicon_core::feature_key::FEATURE_QUERY_KEYS;
+
+    fn snapshot(cc: (i32, i32), map: Option<bool>) -> CapabilitySnapshot {
+        CapabilitySnapshot {
+            compute_capability: cc,
+            can_map_host_memory: map,
+        }
+    }
+
+    const COMPUTE_CAPABILITIES: [(i32, i32); 5] = [(1, 0), (7, 4), (7, 5), (9, 0), (12, 1)];
+
+    fn probe_keys() -> Vec<FeatureId> {
+        CUDA_PROBE_TABLE.iter().map(|r| r.feature).collect()
+    }
+
+    fn all_passed() -> CudaProbeSnapshot {
+        CudaProbeSnapshot::from_passed([true; CUDA_PROBE_TABLE.len()])
+    }
+
+    fn none_passed() -> CudaProbeSnapshot {
+        CudaProbeSnapshot::from_passed([false; CUDA_PROBE_TABLE.len()])
+    }
+
+    /// 登録の表は 3 行で、鍵は重ならず、鍵の一覧にあり、能力の表で `MinComputeCapability` の行を持つ。
+    #[test]
+    fn the_probe_table_has_three_distinct_listed_keys_with_threshold_rows() {
+        let keys = probe_keys();
+        assert_eq!(
+            keys,
+            vec![
+                FEATURE_SHADER_FLOAT32_ATOMIC,
+                FEATURE_SUBGROUP,
+                FEATURE_SUBGROUP_BARRIER
+            ]
+        );
+        let distinct: BTreeSet<&str> = keys.iter().map(|k| k.0).collect();
+        assert_eq!(distinct.len(), keys.len());
+        for key in keys {
+            assert!(FEATURE_QUERY_KEYS.contains(&key), "{key:?}");
+            let row = fandhe_silicon_core::capability_table::find_row(&CUDA_FEATURE_TABLE, key)
+                .expect("row in the capability table");
+            assert!(
+                matches!(row.rule, CudaRule::MinComputeCapability { .. }),
+                "{key:?}"
+            );
+        }
+    }
+
+    /// ソースは入口名・`extern "C"`・`__global__` を持ち、`#include` を持たず、その機能の構文を使う。
+    #[test]
+    fn the_probe_sources_name_their_entry_and_use_the_feature_syntax() {
+        let syntax: [&[&str]; 3] = [
+            &["atomicAdd"],
+            &["__shfl_sync", "__ballot_sync"],
+            &["__syncwarp"],
+        ];
+        let mut entries = BTreeSet::new();
+        for (row, needles) in CUDA_PROBE_TABLE.iter().zip(syntax) {
+            assert!(row.source.contains(row.entry), "{}", row.entry);
+            assert!(row.source.contains("extern \"C\""), "{}", row.entry);
+            assert!(row.source.contains("__global__"), "{}", row.entry);
+            assert!(!row.source.contains("#include"), "{}", row.entry);
+            for needle in needles {
+                assert!(row.source.contains(needle), "{} {needle}", row.entry);
+            }
+            assert!(entries.insert(row.entry), "{}", row.entry);
+        }
+    }
+
+    /// compute capability・probe の 3 通り・登録の 3 鍵の組で、重ねた値が期待の表のとおりになる。
+    #[test]
+    fn the_rule_returns_s3_only_for_a_passed_row_on_an_s2_base() {
+        let probes: [(&str, Option<CudaProbeSnapshot>); 3] = [
+            ("none", None),
+            ("failed", Some(none_passed())),
+            ("passed", Some(all_passed())),
+        ];
+        for cc in COMPUTE_CAPABILITIES {
+            let snap = snapshot(cc, Some(true));
+            let supported = cc >= MIN_COMPUTE_CAPABILITY;
+            for (name, probe) in &probes {
+                for key in probe_keys() {
+                    let got = cuda_capability_with_probe(&snap, probe.as_ref(), key);
+                    let expected = if !supported {
+                        runtime_decided(false)
+                    } else if *name == "passed" {
+                        CUDA_PROBE_PASSED_QUERY
+                    } else {
+                        runtime_decided(true)
+                    };
+                    assert_eq!(got, expected, "{cc:?} {name} {key:?}");
+                }
+            }
+        }
+    }
+
+    /// 1 行だけ通らなかった結果では、その鍵だけが `S2`・`RuntimeApi` のままで、ほかの 2 鍵は `S3`。
+    #[test]
+    fn a_single_failed_row_keeps_only_its_key_at_s2() {
+        let snap = snapshot((9, 0), Some(true));
+        let keys = probe_keys();
+        for failed in 0..keys.len() {
+            let mut passed = [true; CUDA_PROBE_TABLE.len()];
+            passed[failed] = false;
+            let probe = CudaProbeSnapshot::from_passed(passed);
+            for (i, &key) in keys.iter().enumerate() {
+                let got = cuda_capability_with_probe(&snap, Some(&probe), key);
+                let expected = if i == failed {
+                    runtime_decided(true)
+                } else {
+                    CUDA_PROBE_PASSED_QUERY
+                };
+                assert_eq!(got, expected, "{failed} {key:?}");
+            }
+        }
+    }
+
+    /// 登録の無い鍵は、全行が通っていても `cuda_capability_of` の値のまま。
+    #[test]
+    fn unregistered_keys_keep_the_table_value() {
+        let probe = all_passed();
+        let registered = probe_keys();
+        for cc in COMPUTE_CAPABILITIES {
+            for map in [None, Some(false), Some(true)] {
+                let snap = snapshot(cc, map);
+                for &key in FEATURE_QUERY_KEYS {
+                    if registered.contains(&key) {
+                        continue;
+                    }
+                    assert!(!probe.passed(key), "{key:?}");
+                    assert_eq!(
+                        cuda_capability_with_probe(&snap, Some(&probe), key),
+                        cuda_capability_of(&snap, key),
+                        "{cc:?} {map:?} {key:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// 表の戻りが `S2` でない値は、通った行でも上書きしない。
+    #[test]
+    fn the_rule_does_not_override_a_non_s2_base() {
+        let probe = all_passed();
+        for base in [
+            CapabilityQuery {
+                level: CapabilityLevel::S0,
+                unsupported_reason: None,
+                evidence: None,
+            },
+            CapabilityQuery {
+                level: CapabilityLevel::S1,
+                unsupported_reason: None,
+                evidence: Some(CapabilityEvidence::StaticVendorTable),
+            },
+            runtime_decided(false),
+        ] {
+            assert_eq!(cuda_probe_apply(base, Some(&probe), FEATURE_SUBGROUP), base);
+        }
+    }
+
+    /// 重ねた値は core の共通の規則を通る。
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn the_probed_values_pass_the_common_rules() {
+        use fandhe_silicon_core::capability_rule::check_query;
+
+        for cc in COMPUTE_CAPABILITIES {
+            let snap = snapshot(cc, Some(true));
+            for probe in [None, Some(none_passed()), Some(all_passed())] {
+                for &key in FEATURE_QUERY_KEYS {
+                    let q = cuda_capability_with_probe(&snap, probe.as_ref(), key);
+                    assert_eq!(check_query(key, q), Ok(()), "{cc:?} {key:?}");
+                }
+            }
+        }
+    }
+
+    /// NVRTC の版の照らしが通らないときは、行を試さずに `None`。
+    #[test]
+    fn capture_does_not_probe_without_a_usable_nvrtc() {
+        let snap = snapshot((9, 0), Some(true));
+        for nvrtc in [
+            NvrtcVersion::LibraryMissing,
+            NvrtcVersion::QueryFailed(cudarc::nvrtc::sys::nvrtcResult::NVRTC_ERROR_INTERNAL_ERROR),
+            NvrtcVersion::QueryPanicked,
+        ] {
+            let mut calls = 0;
+            let got = capture_cuda_probe(&snap, nvrtc, |_, _| {
+                calls += 1;
+                true
+            });
+            assert_eq!(got, None, "{nvrtc:?}");
+            assert_eq!(calls, 0, "{nvrtc:?}");
+        }
+    }
+
+    /// 表の戻りが `S2` の device では、行を表の順に 1 回ずつ試し、結果を行ごとに入れる。
+    #[test]
+    fn capture_tries_each_row_in_table_order_on_an_s2_device() {
+        let nvrtc = NvrtcVersion::Known {
+            major: 12,
+            minor: 0,
+        };
+        let snap = snapshot((7, 5), Some(true));
+        let mut seen = Vec::new();
+        let got = capture_cuda_probe(&snap, nvrtc, |row, cc| {
+            seen.push((row.feature, cc));
+            true
+        });
+        assert_eq!(got, Some(all_passed()));
+        let expected: Vec<_> = probe_keys().into_iter().map(|k| (k, (7, 5))).collect();
+        assert_eq!(seen, expected);
+
+        for (failed, failed_row) in CUDA_PROBE_TABLE.iter().enumerate() {
+            let got = capture_cuda_probe(&snap, nvrtc, |row, _| row.feature != failed_row.feature)
+                .expect("probe ran");
+            for (i, row) in CUDA_PROBE_TABLE.iter().enumerate() {
+                assert_eq!(got.passed(row.feature), i != failed, "{failed} {i}");
+            }
+        }
+    }
+
+    /// 表の戻りが `S2` でない device では、行を試さず、全行が通らなかったことになる。
+    #[test]
+    fn capture_skips_every_row_below_the_compute_capability_threshold() {
+        let nvrtc = NvrtcVersion::Known {
+            major: 12,
+            minor: 0,
+        };
+        let snap = snapshot((7, 4), Some(true));
+        let mut calls = 0;
+        let got = capture_cuda_probe(&snap, nvrtc, |_, _| {
+            calls += 1;
+            true
+        });
+        assert_eq!(got, Some(none_passed()));
+        assert_eq!(calls, 0);
     }
 }
 /// CUDA の device に触る試験。device の無い環境では流さない。

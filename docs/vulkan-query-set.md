@@ -110,3 +110,25 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 cargo test -p fandhe-silicon-contract --features backend-vulkan --lib query::tests
 cargo test -p fandhe-silicon-contract --test backend_vulkan_unsafe_count
 ```
+
+## device の要る試験（4/5）
+
+`crates/contract/tests/backend_vulkan_query_set.rs`（TASK-616）。公開の口だけを呼ぶ。どの試験も `#[ignore = "requires a Vulkan device"]` 付きで、通常の `cargo test` では流れない。タイムスタンプを使えない device では、組の作成が `Unsupported` であることを照らして終える。
+
+| 試験 | 照らす動き |
+| ---- | ---------- |
+| `query_sets_is_some_for_each_profile` | `ComputeOnly`（feature `graphics` があれば `Graphics` も）で `query_sets()` が `Some` |
+| `timestamp_period_is_positive_finite_and_stable` | 周期が呼ぶたびに同じで、正の有限値。使えない device では周期も組の作成も `Unsupported` |
+| `create_reports_type_and_count_and_rejects_other_kinds_and_counts` | 種類・個数を返す。`Occlusion`・`PipelineStatistics` は `Unsupported`、個数 0・上限超えは `InvalidArgument` |
+| `two_timestamps_resolve_to_nonzero_ascending_ticks` | 2 つの添字を解決し、待った後の値が 0 でなく後が前以上。解決の範囲の外は変わらない |
+| `an_unconfirmed_destination_is_rejected_until_confirmed` | 確かめる前は解決先を使う投入・`upload`・`download_blocking` が `InvalidArgument`。後の投入を待っても同じで、解決の投入の `poll` が `Complete` の後は通る |
+| `simulated_loss_rejects_create_write_and_period` | 模擬のロストの後の作成・周期・書き込みが `DeviceLost` |
+| `destroying_a_set_used_by_a_pending_submission_still_completes` | 終わっていない投入が使う組を `destroy` しても、投入は終わり値が読める |
+
+流し方（`--ignored` を付けたときだけ device に触る）:
+
+```sh
+cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection,native-blocking-wait --test backend_vulkan_query_set -- --ignored
+```
+
+`Graphics` のプロファイルも照らすときは `--features` に `graphics` を足す。

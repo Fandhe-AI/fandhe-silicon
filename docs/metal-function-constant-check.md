@@ -84,3 +84,64 @@ FANDHE_SILICON_KERNEL_MANIFEST=<一覧の絶対パス> FANDHE_SILICON_KERNEL_DIR
 | `unspecialized_gemm_f16_is_rejected_in_process_then_specialized_builds` | f16 の入口で同じ |
 
 環境変数が無いときは `kernel setup failed: manifest: ...` の固定の文で失敗する。
+
+## 完了の条件の確かめ（TASK-490）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-490。ポインタのみ）。
+
+時点のコミット: `a5bac366`
+
+| # | 確かめ | コマンド | 結果 |
+| - | ------ | -------- | ---- |
+| 1 | 判定の部品の純粋な試験 | `cargo test -p fandhe-silicon-contract --features backend-metal --lib precheck_tests::required_constant_check` | 下の (1) の行、終了コード 0 |
+| 2 | 入力の組み立ての純粋な試験 | `cargo test -p fandhe-silicon-contract --features backend-metal,test-support --lib metal_g9_device_tests::function_constant_precheck` | 下の (2) の行、終了コード 0 |
+| 3 | device の要る試験の印 | `required_constant_precheck` の module と `function_constant_precheck::on_device` の module の範囲の `#[ignore` の行 | 各 2 行（下の (3)） |
+| 4 | metallib の経路の行の順 | `create_pipeline_checked_from_metallib` の本体の `grep -n` | `newFunctionWithName`、`check_required_function_constants`、`reflect_function` の順（下の (4)） |
+| 5 | unsafe の個数の試験 | `cargo test -p fandhe-silicon-contract --test backend_metal_unsafe_count` | 下の (5) の行、終了コード 0 |
+| 6 | 依存 | `make deps-check`、1/3・2/3 の squash（`6016b7d6`・`2acef37a`）それぞれの `crates/contract/tests`・`Cargo.lock`・`deps-approved.toml`・`Cargo.toml`・`crates/*/Cargo.toml` の差 | `make deps-check` は終了コード 0。差は 2 つの squash とも 0 件 |
+| 7 | CI | main の push の run | run 48006170465（headSha `8dfdbf43becb4967b47a23dfb89a11397b9f68cb`、`2acef37a` を祖先に持つ）の全ジョブが success |
+
+(1)（ローカル、時点のコミット）
+
+```text
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 327 filtered out; finished in 0.00s
+```
+
+(2)（ローカル、時点のコミット）
+
+```text
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 462 filtered out; finished in 0.00s
+```
+
+(3) `#[ignore` の行（ローカル、時点のコミット。`crates/contract/src/backend_metal.rs` の `required_constant_precheck` と `crates/contract/src/metal_g9_device_tests.rs` の `on_device`）
+
+```text
+backend_metal.rs:15808:            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+backend_metal.rs:15833:            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+metal_g9_device_tests.rs:1611:        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+metal_g9_device_tests.rs:1618:        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+```
+
+macOS のジョブ（run 48006170465 の `make verify + build-profiles (macos-latest)`）のログで、同じ 4 本が ignored と数えられた行。`--ignored` は付けていない。
+
+```text
+test backend_metal::imp::device_tests::required_constant_precheck::a_required_function_constant_in_a_metallib_is_rejected_before_the_pipeline_state ... ignored, touches the Metal device; run only in a dedicated device session
+test backend_metal::imp::device_tests::required_constant_precheck::metallibs_without_required_constants_still_build ... ignored, touches the Metal device; run only in a dedicated device session
+test metal_g9_device_tests::function_constant_precheck::on_device::unspecialized_gemm_f16_is_rejected_in_process_then_specialized_builds ... ignored, touches the Metal device; run only in a dedicated device session
+test metal_g9_device_tests::function_constant_precheck::on_device::unspecialized_gemm_f32_is_rejected_in_process_then_specialized_builds ... ignored, touches the Metal device; run only in a dedicated device session
+```
+
+(4) `create_pipeline_checked_from_metallib`（`crates/contract/src/backend_metal.rs` の 13380 行から）の本体の行の順（コードの行の順）
+
+```text
+13399:                .newFunctionWithName(&NSString::from_str(entry_point))
+13404:            check_required_function_constants(
+13406:                &declared_function_constants(&function),
+13409:            let (state, reflection) = self.reflect_function(&function)?;
+```
+
+(5)（ローカル、時点のコミット）
+
+```text
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+```

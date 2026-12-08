@@ -195,3 +195,80 @@ fn a_broken_msl_and_a_missing_entry_are_rejected_with_the_msl_kind_by_every_comp
         assert_eq!(handle.__backend_id(), baseline);
     });
 }
+
+/// 64 KiB の静的な threadgroup メモリを持つ kernel。入口は `k`。
+const THREADGROUP_HEAVY: &str = "#include <metal_stdlib>\n\
+    using namespace metal;\n\
+    kernel void k(device float* out [[buffer(0)]], uint tid [[thread_position_in_grid]]) {\n\
+        threadgroup float big[16384];\n\
+        big[tid % 16384] = 1.0;\n\
+        threadgroup_barrier(mem_flags::mem_threadgroup);\n\
+        out[tid] = big[0];\n\
+    }\n";
+
+/// `max_total_threads_per_threadgroup` に 4096 を付けた kernel。入口は `k`。
+const MAX_THREADS_HEAVY: &str = "#include <metal_stdlib>\n\
+    using namespace metal;\n\
+    [[max_total_threads_per_threadgroup(4096)]]\n\
+    kernel void k(device float* out [[buffer(0)]], uint tid [[thread_position_in_grid]]) { out[tid] = 1.0; }\n";
+
+/// 頂点関数だけを持つ MSL。入口は `v`。
+const VERTEX_ONLY: &str = "#include <metal_stdlib>\n\
+    using namespace metal;\n\
+    vertex float4 v(uint id [[vertex_id]]) { return float4(0); }\n";
+
+/// 候補 1 つを `create_pipeline` に渡し、結果の名前を 1 行で出す。名前が既知の 3 つのどれかであることだけを照らす。
+fn report_candidate(
+    candidate: &'static str,
+    source: &'static str,
+    entry_point: &'static str,
+    slots: Vec<u32>,
+) {
+    let device = compute_device();
+    let compute = device.compute().expect("compute ops");
+    let result = compute.create_pipeline(
+        PipelineInput::Msl {
+            source,
+            entry_point,
+        },
+        &BindingLayout::new(slots),
+    );
+    let name = outcome_name(&result);
+    println!("candidate={candidate} outcome={name}");
+    assert!(
+        matches!(name, "ok" | "msl" | "compute-pipeline"),
+        "{candidate}: unexpected outcome {name}"
+    );
+}
+
+#[test]
+#[ignore = "touches the Metal device; run only in a dedicated device session"]
+fn candidate_threadgroup_memory_over_the_limit() {
+    run_within(|| {
+        report_candidate(
+            "threadgroup_memory_over_the_limit",
+            THREADGROUP_HEAVY,
+            "k",
+            vec![0],
+        )
+    });
+}
+
+#[test]
+#[ignore = "touches the Metal device; run only in a dedicated device session"]
+fn candidate_max_total_threads_over_the_limit() {
+    run_within(|| {
+        report_candidate(
+            "max_total_threads_over_the_limit",
+            MAX_THREADS_HEAVY,
+            "k",
+            vec![0],
+        )
+    });
+}
+
+#[test]
+#[ignore = "touches the Metal device; run only in a dedicated device session"]
+fn candidate_vertex_function_as_compute_entry() {
+    run_within(|| report_candidate("vertex_function_as_compute_entry", VERTEX_ONLY, "v", vec![]));
+}
