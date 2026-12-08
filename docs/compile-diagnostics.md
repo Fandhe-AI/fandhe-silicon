@@ -70,15 +70,15 @@ cargo test -p fandhe-silicon-core --doc
 
 順は、ロスト、入力の分類、入口名の NUL、slot の重複、コンパイル。パイプラインは作らず、表にも触らない。
 
+device に触らない部品の試験で確かめている戻りは次の表のとおり。
+
 | 入力・状況 | 戻り |
 | ---------- | ---- |
-| MSL の 4 入力でコンパイルが失敗 | `Ok`（`Error` を 1 件以上含む一覧） |
-| MSL の 4 入力でコンパイルが成功 | `Ok(空の一覧)` |
 | `Wgsl`・知らない variant | `Unsupported { op: "compile_diagnostics", backend: Metal }` |
 | `SpirV`・`CudaC`・`Ptx`・`Dxil` | `ArtifactRejected { kind: "unsupported-input" }`（`create_pipeline` と同じ値） |
 | 入口名が NUL を含む | `InvalidArgument` |
-| slot の重複 | `create_pipeline` と同じ拒否 |
-| ロスト済み | `DeviceLost` |
+
+ロスト済みの `DeviceLost`、slot の重複の拒否、MSL のコンパイルの失敗・成功での一覧の中身を device で流す `#[ignore]` 付きの試験は、この段では未着手（3/4 以降）。
 
 ### 説明文の解析
 
