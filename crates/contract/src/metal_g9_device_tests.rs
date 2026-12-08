@@ -1381,3 +1381,243 @@ mod pure_tests {
         }
     }
 }
+/// 実行時に受ける GEMM の入口を、function constant を渡さない MSL の入力で `create_pipeline` に渡すと、
+/// このプロセスで `ArtifactRejected { kind: "msl" }` が返り、続けて定数を渡した入力ではパイプラインが作れることを確かめる。
+/// 入力の組み立てと拒否の理由の形は、どの OS でも流れる純粋な部分である。
+mod function_constant_precheck {
+    use fandhe_silicon_core::execution::{MslMathMode, PipelineInput};
+
+    use super::G9Launch;
+
+    /// 定数を渡さない `Msl` の入力。
+    fn unspecialized_msl<'a>(source: &'a str, launch: &G9Launch) -> PipelineInput<'a> {
+        PipelineInput::Msl {
+            source,
+            entry_point: launch.entry,
+        }
+    }
+
+    /// 定数を渡さず、数学モード `Safe` を付けた入力。
+    fn unspecialized_msl_safe<'a>(source: &'a str, launch: &G9Launch) -> PipelineInput<'a> {
+        PipelineInput::MslWithOptions {
+            source,
+            entry_point: launch.entry,
+            math_mode: MslMathMode::Safe,
+        }
+    }
+
+    /// 起動の形の function constant をそのまま渡す入力。
+    fn specialized_msl<'a>(source: &'a str, launch: &'a G9Launch) -> PipelineInput<'a> {
+        PipelineInput::MslSpecialized {
+            source,
+            entry_point: launch.entry,
+            function_constants: &launch.function_constants,
+        }
+    }
+
+    /// 必須の定数が渡っていないことを示す拒否の理由の形か。番号の並びは見ない。
+    fn is_missing_required_reason(reason: &str) -> bool {
+        reason.starts_with("required function constant at index ")
+            && reason.ends_with(" was not provided")
+    }
+
+    #[cfg(test)]
+    mod pure_tests {
+        use super::*;
+        use crate::metal_g9_device_tests::{ENTRY_F16_ACC, ENTRY_F32, g9_cell, g9_launch};
+        use fandhe_silicon_core::parity::gemm_inputs::{GemmGateRow, GemmInputDtype};
+
+        fn launch_of(dtype: GemmInputDtype) -> G9Launch {
+            let cell = g9_cell(GemmGateRow::Sq512, dtype).expect("g9 cell");
+            g9_launch(cell).expect("launch")
+        }
+
+        // ART-82
+        #[test]
+        fn unspecialized_inputs_pass_the_g9_entry_names_through() {
+            const SRC: &str = "// synthetic\n";
+            for (dtype, entry) in [
+                (GemmInputDtype::F32, ENTRY_F32),
+                (GemmInputDtype::F16Acc, ENTRY_F16_ACC),
+            ] {
+                let launch = launch_of(dtype);
+                let PipelineInput::Msl {
+                    source,
+                    entry_point,
+                } = unspecialized_msl(SRC, &launch)
+                else {
+                    panic!("expected Msl");
+                };
+                assert_eq!(source, SRC);
+                assert_eq!(entry_point, entry);
+
+                let PipelineInput::MslWithOptions {
+                    source,
+                    entry_point,
+                    math_mode,
+                } = unspecialized_msl_safe(SRC, &launch)
+                else {
+                    panic!("expected MslWithOptions");
+                };
+                assert_eq!(source, SRC);
+                assert_eq!(entry_point, entry);
+                assert!(matches!(math_mode, MslMathMode::Safe));
+
+                let PipelineInput::MslSpecialized {
+                    source,
+                    entry_point,
+                    function_constants,
+                } = specialized_msl(SRC, &launch)
+                else {
+                    panic!("expected MslSpecialized");
+                };
+                assert_eq!(source, SRC);
+                assert_eq!(entry_point, entry);
+                assert!(std::ptr::eq(
+                    function_constants.as_ptr(),
+                    launch.function_constants.as_ptr()
+                ));
+                assert_eq!(function_constants.len(), launch.function_constants.len());
+            }
+        }
+
+        // ART-82
+        #[test]
+        fn missing_required_reason_shape_is_recognized() {
+            assert!(is_missing_required_reason(
+                "required function constant at index 0 was not provided"
+            ));
+            assert!(is_missing_required_reason(
+                "required function constant at index 0, 3 was not provided"
+            ));
+            assert!(!is_missing_required_reason(
+                "MSL compilation failed: synthetic"
+            ));
+            assert!(!is_missing_required_reason(""));
+        }
+    }
+
+    /// device の要る試験。macOS で `native-blocking-wait` を有効にしたビルドだけに入る。
+    #[cfg(all(target_os = "macos", feature = "native-blocking-wait"))]
+    mod on_device {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        use fandhe_silicon_core::capability::BackendKind;
+        use fandhe_silicon_core::device::{
+            DeviceOwnership, DeviceProvider, DeviceRequest, Profile,
+        };
+        use fandhe_silicon_core::error::ContractError;
+        use fandhe_silicon_core::execution::BindingLayout;
+        use fandhe_silicon_core::parity::gemm_inputs::{GemmGateRow, GemmInputDtype};
+
+        use super::{
+            is_missing_required_reason, specialized_msl, unspecialized_msl, unspecialized_msl_safe,
+        };
+        use crate::backend_metal::MetalDeviceProvider;
+        use crate::metal_g9_device_tests::{G9Source, g9_cell, g9_launch};
+
+        /// 各試験の本体の上限。
+        const LIMIT: Duration = Duration::from_secs(600);
+
+        /// `body` を別のスレッドで流し、`LIMIT` を過ぎたら失敗とする。`body` の panic はそのまま送り直す。
+        fn within(body: impl FnOnce() + Send + 'static) {
+            let (sender, receiver) = mpsc::channel();
+            let handle = std::thread::spawn(move || {
+                body();
+                let _ = sender.send(());
+            });
+            match receiver.recv_timeout(LIMIT) {
+                Ok(()) => {
+                    let _ = handle.join();
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    if let Err(payload) = handle.join() {
+                        std::panic::resume_unwind(payload);
+                    }
+                    panic!("the test body ended without reporting");
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    panic!("the test body did not end within {LIMIT:?}")
+                }
+            }
+        }
+
+        /// 契約のエラーを、値を含まない固定の語に写す。
+        fn kind_of(e: &ContractError) -> &'static str {
+            match e {
+                ContractError::ArtifactRejected { kind, .. } => kind,
+                ContractError::DeviceUnavailable(_) => "device-unavailable",
+                ContractError::InvalidArgument(_) => "invalid-argument",
+                ContractError::BackendFailure { .. } => "backend-failure",
+                _ => "other",
+            }
+        }
+
+        /// 拒否の種類が `msl` で、理由の形が必須の定数の欠けであること。理由の中身は出さない。
+        fn is_missing_required_rejection(e: &ContractError) -> bool {
+            matches!(
+                e,
+                ContractError::ArtifactRejected { kind, reason }
+                    if *kind == "msl" && is_missing_required_reason(reason)
+            )
+        }
+
+        fn reject_then_build(dtype: GemmInputDtype) {
+            let cell = g9_cell(GemmGateRow::Sq512, dtype).expect("g9 cell");
+            let launch = g9_launch(cell).expect("launch");
+            let source = G9Source::from_lookup(&|n| std::env::var_os(n))
+                .unwrap_or_else(|e| panic!("kernel setup failed: {e}"));
+            within(move || {
+                let device = MetalDeviceProvider::request(DeviceRequest {
+                    backend: BackendKind::Metal,
+                    profile: Profile::ComputeOnly,
+                    ownership: DeviceOwnership::ProductIndependent,
+                })
+                .unwrap_or_else(|e| panic!("device request failed: kind={}", kind_of(&e)));
+                let compute = device.compute().expect("compute");
+                let layout = BindingLayout::new(launch.layout.clone());
+
+                match compute.create_pipeline(unspecialized_msl(&source.text, &launch), &layout) {
+                    Ok(_) => panic!("unspecialized input was not rejected"),
+                    Err(e) => assert!(
+                        is_missing_required_rejection(&e),
+                        "unspecialized input was not rejected as a missing required constant: kind={}",
+                        kind_of(&e)
+                    ),
+                }
+
+                if let Err(e) =
+                    compute.create_pipeline(specialized_msl(&source.text, &launch), &layout)
+                {
+                    panic!("specialized input failed: kind={}", kind_of(&e));
+                }
+
+                match compute
+                    .create_pipeline(unspecialized_msl_safe(&source.text, &launch), &layout)
+                {
+                    Ok(_) => panic!("unspecialized input with options was not rejected"),
+                    Err(e) => assert!(
+                        is_missing_required_rejection(&e),
+                        "unspecialized input with options was not rejected as a missing required constant: kind={}",
+                        kind_of(&e)
+                    ),
+                }
+            });
+        }
+
+        // ART-82
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn unspecialized_gemm_f32_is_rejected_in_process_then_specialized_builds() {
+            reject_then_build(GemmInputDtype::F32);
+        }
+
+        // ART-82
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn unspecialized_gemm_f16_is_rejected_in_process_then_specialized_builds() {
+            reject_then_build(GemmInputDtype::F16Acc);
+        }
+    }
+}

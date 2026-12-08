@@ -160,7 +160,7 @@ use fandhe_silicon_core::error::DeviceLostReason;
 use fandhe_silicon_core::error::{CompletionState, ContractError, UnsupportedReason};
 use fandhe_silicon_core::execution::{
     __BackendSharedEncoderCloser, __backend_next_encoder_id, Binding, BindingLayout, CacheKey,
-    CommandEncoder, CommandQueue, ComputeOps, ConstantBinding, ImportedSemaphoreHandle,
+    CommandEncoder, CommandQueue, ComputeOps, ConstantBinding, GpuTiming, ImportedSemaphoreHandle,
     OperandSpec, PipelineHandle, PipelineInput, QUERY_SIZE, SubmitToken, ThreadgroupMemory,
     required_bytes, validate_declared_operands,
 };
@@ -1642,7 +1642,7 @@ enum GroupState {
 /// event の完了を待たずに問い合わせる。問合せの失敗と panic は `Failed`。
 ///
 /// 投入済みの表は event を `Arc` で持ち、再利用の一覧は値で持つので、どちらからも呼べる形にする。
-/// device の `Drop` だけが使う。device の操作は sticky error を見る `CudaDevice::classify_event` を使う。
+/// device の `Drop` と `gpu_timing` が使う。ほかの device の操作は sticky error を見る `CudaDevice::classify_event` を使う。
 fn event_state<E: std::borrow::Borrow<CudaEvent>>(event: &E) -> GroupState {
     let event: &CudaEvent = event.borrow();
     match catch_unwind(AssertUnwindSafe(|| event.try_is_complete())) {
@@ -1652,9 +1652,84 @@ fn event_state<E: std::borrow::Borrow<CudaEvent>>(event: &E) -> GroupState {
     }
 }
 
+/// 1 回の投入の開始と終了の event。どちらも時刻つきで同じ stream に記録する。
+///
+/// 完了の判定は終了の event で行い（`Borrow<CudaEvent>`）、開始の event は表から外れるのと同時に手放す。
+struct SubmissionSpan<E> {
+    /// 積み込みの前に記録した event。
+    #[cfg_attr(not(any(test, feature = "native-blocking-wait")), allow(dead_code))]
+    start: Arc<E>,
+    /// 積み込みの後に記録した event。
+    end: Arc<E>,
+}
+
+impl<E> Clone for SubmissionSpan<E> {
+    fn clone(&self) -> Self {
+        Self {
+            start: Arc::clone(&self.start),
+            end: Arc::clone(&self.end),
+        }
+    }
+}
+
+impl std::borrow::Borrow<CudaEvent> for SubmissionSpan<CudaEvent> {
+    fn borrow(&self) -> &CudaEvent {
+        &self.end
+    }
+}
+
+/// 開始・終了の event を記録して間に積み込みを挟み、組を返す。
+///
+/// 開始の記録が失敗したら `launch`・`end` を呼ばない。`launch` が失敗したら `end` を呼ばない。
+fn bracket_launch<E>(
+    start: impl FnOnce() -> Result<E, ContractError>,
+    launch: impl FnOnce() -> Result<(), ContractError>,
+    end: impl FnOnce() -> Result<E, ContractError>,
+) -> Result<SubmissionSpan<E>, ContractError> {
+    let start = Arc::new(start()?);
+    launch()?;
+    let end = Arc::new(end()?);
+    Ok(SubmissionSpan { start, end })
+}
+
+/// 投入ごとの時刻の表の件数の上限。超えたら通し番号の最も小さいものから捨てる。
+#[cfg(any(test, feature = "native-blocking-wait"))]
+const TIMING_TABLE_MAX: usize = 1024;
+
+/// 経過のミリ秒の組を、秒の組に直す。負・非有限の値と、終了が開始より前の組は `None`。
+#[cfg(any(test, feature = "native-blocking-wait"))]
+fn span_seconds(start_ms: f32, end_ms: f32) -> Option<(f64, f64)> {
+    let start = f64::from(start_ms) / 1000.0;
+    let end = f64::from(end_ms) / 1000.0;
+    (start.is_finite() && end.is_finite() && start >= 0.0 && end >= start).then_some((start, end))
+}
+
+/// 時刻を残すのは、期限なしの待ちが `Ok` を返したときだけ。
+#[cfg(any(test, feature = "native-blocking-wait"))]
+fn records_timing(
+    timeout: Option<std::time::Duration>,
+    result: &Result<(), ContractError>,
+) -> bool {
+    timeout.is_none() && result.is_ok()
+}
+
+/// `gpu_timing` の返し。ロスト済みと別 device・世代違いの印は `Unavailable`、ほかは表の問合せ。
+fn gpu_timing_of<G>(
+    lost: bool,
+    owner_ok: bool,
+    subs: &Submissions<G>,
+    sequence: u64,
+    classify: impl Fn(&G) -> GroupState,
+) -> GpuTiming {
+    if lost || !owner_ok {
+        return GpuTiming::Unavailable;
+    }
+    subs.timing_of(sequence, classify)
+}
+
 /// 投入済みの表。投入の通し番号は device ごとに 1 から払い出す。
 ///
-/// `G` は 1 回の投入の完了を表す値で、本物では投入の最後に記録した `CudaEvent`、試験では偽の状態。
+/// `G` は 1 回の投入の完了を表す値で、本物では投入の開始・終了の event の組 `SubmissionSpan`、試験では偽の状態。
 /// 回収されるまで保持する。
 struct Submissions<G> {
     /// 次に払い出す通し番号。
@@ -1673,6 +1748,8 @@ struct Submissions<G> {
     wait_failures: BTreeMap<u64, ContractError>,
     /// 解決を含み、完了を観測した呼び出しの中でホストが解決先へ書き終えていない通し番号。完了を返さない。
     host_writes_due: BTreeSet<u64>,
+    /// `wait_blocking` が残した投入ごとの GPU 側の開始・終了（秒）。件数は `TIMING_TABLE_MAX` まで。
+    timings: BTreeMap<u64, (f64, f64)>,
 }
 
 /// `on_complete` に渡された callback。
@@ -1690,6 +1767,7 @@ impl<G> Submissions<G> {
             stalled: None,
             wait_failures: BTreeMap::new(),
             host_writes_due: BTreeSet::new(),
+            timings: BTreeMap::new(),
         }
     }
 
@@ -1845,6 +1923,63 @@ impl<G> Submissions<G> {
     #[cfg(any(test, feature = "native-blocking-wait"))]
     fn mark_wait_failure(&mut self, sequence: u64, error: ContractError) {
         self.wait_failures.entry(sequence).or_insert(error);
+    }
+
+    /// 通し番号の開始・終了（秒）を表に入れる。件数が上限を超えたら通し番号の最も小さいものから捨てる。
+    #[cfg(any(test, feature = "native-blocking-wait"))]
+    fn record_timing(&mut self, sequence: u64, start: f64, end: f64) {
+        self.timings.insert(sequence, (start, end));
+        while self.timings.len() > TIMING_TABLE_MAX {
+            self.timings.pop_first();
+        }
+    }
+
+    /// 期限なしの待ちが `Ok` で終わった番号の時刻を残す。失敗した番号と、`span` が `None` の呼び出しは書かない。書いたら真。
+    #[cfg(any(test, feature = "native-blocking-wait"))]
+    fn complete_wait(&mut self, sequence: u64, span: Option<(f64, f64)>) -> bool {
+        if self.failed.contains(&sequence) || self.wait_failures.contains_key(&sequence) {
+            return false;
+        }
+        let Some((start, end)) = span else {
+            return false;
+        };
+        self.record_timing(sequence, start, end);
+        true
+    }
+
+    /// `gpu_timing` の返し。表を変えず、回収もしない。
+    ///
+    /// 時刻があれば `Available`（回収の後も残る）。待ちが失敗した番号は `Unavailable`。解決の書き込みが残る番号は `Pending`。
+    /// 表にある番号は `classify` の結果（未完了は `Pending`、完了は `Reclaimed`、失敗は `Unavailable`）。
+    /// 失敗の集合にある番号と払い出していない番号（0 を含む）は `Unavailable`、回収済みの他は `Reclaimed`。
+    fn timing_of(&self, sequence: u64, classify: impl Fn(&G) -> GroupState) -> GpuTiming {
+        if let Some(&(start_seconds, end_seconds)) = self.timings.get(&sequence) {
+            return GpuTiming::Available {
+                start_seconds,
+                end_seconds,
+            };
+        }
+        if self.wait_failures.contains_key(&sequence) {
+            return GpuTiming::Unavailable;
+        }
+        if self.host_writes_due.contains(&sequence) {
+            return GpuTiming::Pending;
+        }
+        if let Some(group) = self.pending.get(&sequence) {
+            return match classify(group) {
+                GroupState::Pending => GpuTiming::Pending,
+                GroupState::Completed => GpuTiming::Reclaimed,
+                GroupState::Failed => GpuTiming::Unavailable,
+            };
+        }
+        if self.failed.contains(&sequence) {
+            return GpuTiming::Unavailable;
+        }
+        if (1..=self.watermark).contains(&sequence) {
+            GpuTiming::Reclaimed
+        } else {
+            GpuTiming::Unavailable
+        }
     }
 
     /// 通し番号の昇順に、決着した先頭から表を外して watermark を進め、止まった先頭の番号を返す。
@@ -3384,7 +3519,7 @@ struct CudaDevice {
     #[cfg(test)]
     transfer_confirmations: Mutex<Vec<bool>>,
     open: Arc<OpenEncoders>,
-    submissions: Mutex<Submissions<Arc<CudaEvent>>>,
+    submissions: Mutex<Submissions<SubmissionSpan<CudaEvent>>>,
     /// 検証の報告の受け口の登録を置く部品。この背後実装は報告を出さない（TASK-607）。
     validation: ValidationReporter,
 }
@@ -3738,7 +3873,7 @@ impl CudaDevice {
     }
 
     /// 投入済みの表の錠を取る。poison されていても中身を使う。
-    fn lock_submissions(&self) -> MutexGuard<'_, Submissions<Arc<CudaEvent>>> {
+    fn lock_submissions(&self) -> MutexGuard<'_, Submissions<SubmissionSpan<CudaEvent>>> {
         self.submissions
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -3898,12 +4033,31 @@ impl CudaDevice {
         }
     }
 
+    /// 完了を確かめた投入の開始・終了の時刻を、基準の event からの経過で読んで表に残す。錠は読む間持たない。
+    ///
+    /// 読めない値・外れた値は残さない（待ちの結果は変えない）。
+    #[cfg(feature = "native-blocking-wait")]
+    fn record_wait_timing(&self, sequence: u64, span: &SubmissionSpan<CudaEvent>) {
+        let elapsed = |event: &CudaEvent| {
+            self.driver_result(
+                "event_elapsed",
+                query::event_elapsed(&self.base_event, event),
+                |e| backend_failure("event_elapsed", e),
+            )
+        };
+        let (Ok(start), Ok(end)) = (elapsed(&span.start), elapsed(&span.end)) else {
+            return;
+        };
+        self.lock_submissions()
+            .complete_wait(sequence, span_seconds(start, end));
+    }
+
     /// バッファの表 → 投入済みの表の順に錠を取り、完了を観測してから返す。
     fn lock_observed(
         &self,
     ) -> (
         MutexGuard<'_, Buffers>,
-        MutexGuard<'_, Submissions<Arc<CudaEvent>>>,
+        MutexGuard<'_, Submissions<SubmissionSpan<CudaEvent>>>,
     ) {
         lock_observed(
             || self.lock(),
@@ -3915,7 +4069,11 @@ impl CudaDevice {
     /// 投入済みの表を回収し、完了した解決の投入の値を解決先へ書く。呼ぶ側が「バッファの表 → 投入済みの表」の順で錠を持つ。
     ///
     /// 書き込みの失敗はその投入を失敗として扱い（以後は `Lost`）、確かめた状態にしない。ロストの後は書かない。
-    fn observe_completions(&self, buffers: &mut Buffers, subs: &mut Submissions<Arc<CudaEvent>>) {
+    fn observe_completions(
+        &self,
+        buffers: &mut Buffers,
+        subs: &mut Submissions<SubmissionSpan<CudaEvent>>,
+    ) {
         subs.reclaim(|e| self.classify_event(e));
         if subs.host_writes_due.is_empty() {
             return;
@@ -4195,6 +4353,18 @@ impl CudaDevice {
             .map(|entry| entry.slot)
     }
 
+    /// 時刻つきの event を stream に記録する。`name` は故障の差し込みの名前で、失敗の `op` は `record_event`。
+    fn record_timed_event(&self, name: &'static str) -> Result<CudaEvent, ContractError> {
+        guard_memory_panic("record_event", || {
+            self.driver_result(
+                name,
+                self.stream
+                    .record_event(Some(cudarc::driver::sys::CUevent_flags::CU_EVENT_DEFAULT)),
+                |e| backend_failure("record_event", e),
+            )
+        })
+    }
+
     /// 記録先の列を stream に積んでから event を記録し、通し番号を払い出して印を返す。呼ぶ側がバッファの表と投入済みの表の錠を持つ。
     ///
     /// `jobs` を記録の順に積み、通れば各バッファの最後に使った投入をこの番号にする。積む途中と event の記録の失敗は
@@ -4203,7 +4373,7 @@ impl CudaDevice {
     /// （`op` は `launch_host_function`。sticky error は `DeviceLost`）で仕込みを残す。門を積んだ後に event の記録が失敗したら、門は積んだまま残り `open_gate` で開く。
     fn issue_event(
         &self,
-        subs: &mut Submissions<Arc<CudaEvent>>,
+        subs: &mut Submissions<SubmissionSpan<CudaEvent>>,
         generation: u64,
         buffers: &mut Buffers,
         jobs: &[TransferJob],
@@ -4217,13 +4387,11 @@ impl CudaDevice {
             self.gate.attach_with(|latch| {
                 guard_memory_panic("launch_host_function", || self.launch_gate(latch))
             })?;
-            self.launch_transfers(map, jobs, &mut launches, &mut staged, &mut resolves)?;
-            guard_memory_panic("record_event", || {
-                self.driver_result("record_event", self.stream.record_event(None), |e| {
-                    backend_failure("record_event", e)
-                })
-                .map(Arc::new)
-            })
+            bracket_launch(
+                || self.record_timed_event("record_start_event"),
+                || self.launch_transfers(map, jobs, &mut launches, &mut staged, &mut resolves),
+                || self.record_timed_event("record_event"),
+            )
         })?;
         for id in jobs.iter().flat_map(TransferJob::buffer_ids) {
             if let Some(entry) = map.get_mut(&id) {
@@ -5762,6 +5930,26 @@ impl CommandQueue for CudaDevice {
             std::panic::resume_unwind(payload);
         }
     }
+    /// 投入の GPU 側の開始・終了の時刻（秒）。錠は投入済みの表だけで、回収・callback の駆動・ロストへの移しはしない。
+    ///
+    /// 時刻を残すのは `wait_blocking(token, None)` が `Ok` を返したときだけで、期限つきの待ち・`poll`・`poll_ex`・回収・
+    /// `on_complete` は残さない。表の上限は 1,024 件で、超えたら通し番号の最も小さいものから捨てる。秒は基準の event からの経過で、
+    /// 背後実装どうしの絶対値は比べない。返す値:
+    ///
+    /// - `Available`: 表に時刻がある（回収の後も残る）
+    /// - `Pending`: 投入済みで未完了、または解決の書き込みが残る
+    /// - `Reclaimed`: 完了して回収された、時刻を残さずに完了した、または表から捨てられた投入
+    /// - `Unavailable`: 失敗した投入、ロスト済み、別 device・世代違いの印、払い出していない番号（0 を含む）
+    fn gpu_timing(&self, token: SubmitToken) -> GpuTiming {
+        gpu_timing_of(
+            self.is_lost(),
+            check_token_owner(&token, self.id, self.current_generation()).is_ok(),
+            &self.lock_submissions(),
+            token.sequence,
+            event_state,
+        )
+    }
+
     /// 投入の完了まで呼び出し元のスレッドで待つ。待つ間は錠を持たない。
     ///
     /// 最初に `poll` と同じく解放を保留したバッファを回す。照らす順は、ロスト済み（`DeviceLost`）、別 device の印（`DeviceMismatch`）、世代違いの印（`DeviceLost`）、
@@ -5776,13 +5964,25 @@ impl CommandQueue for CudaDevice {
         timeout: Option<std::time::Duration>,
     ) -> Result<(), ContractError> {
         let _deliver = self.lost_delivery();
+        // 冒頭の回収で表から外れる前に、時刻を読む組を控える（自分の device の token だけ）。
+        let span = if timeout.is_none() && token.__backend_device_id() == self.id {
+            self.lock_submissions()
+                .pending
+                .get(&token.sequence)
+                .cloned()
+        } else {
+            None
+        };
         self.release_finished();
         check_wait_token(self.is_lost(), &token, self.id, self.current_generation())?;
         let (step, event) = {
             let (_buffers, subs) = self.lock_observed();
             let step = subs.wait_step(token.sequence);
             let event = match step {
-                WaitStep::Wait => subs.pending.get(&token.sequence).cloned(),
+                WaitStep::Wait => subs
+                    .pending
+                    .get(&token.sequence)
+                    .map(|s| Arc::clone(&s.end)),
                 _ => None,
             };
             (step, event)
@@ -5796,6 +5996,9 @@ impl CommandQueue for CudaDevice {
             WaitStep::Done => Ok(()),
             WaitStep::Wait => self.wait_issued(token.sequence, event, timeout),
         };
+        if let (true, Some(span)) = (records_timing(timeout, &result), &span) {
+            self.record_wait_timing(token.sequence, span);
+        }
         self.release_finished();
         self.drive_callbacks();
         let outcome = self.check_not_lost().and(result);
@@ -15675,7 +15878,7 @@ mod lost_invalidation_device_tests {
         d.lock_submissions()
             .pending
             .get(&sequence)
-            .map(Arc::strong_count)
+            .map(|span| Arc::strong_count(&span.end))
     }
 
     /// 未通知のロストをここで作る（通知は配らない）。次の device の操作の戻りで配られる。
@@ -20659,5 +20862,236 @@ mod resolve_settle_tests {
         assert!(subs.host_writes_due.is_empty());
         assert!(subs.failed.contains(&1));
         assert!(subs.is_unfinished(1));
+    }
+}
+#[cfg(test)]
+mod gpu_timing_tests {
+    use super::*;
+    use std::cell::Cell;
+
+    fn classify(state: &GroupState) -> GroupState {
+        *state
+    }
+
+    fn table(states: &[GroupState]) -> Submissions<GroupState> {
+        let mut subs = Submissions::<GroupState>::new();
+        for state in states {
+            subs.issue(|| Ok(*state)).expect("issue");
+        }
+        subs
+    }
+
+    fn available(start_seconds: f64, end_seconds: f64) -> GpuTiming {
+        GpuTiming::Available {
+            start_seconds,
+            end_seconds,
+        }
+    }
+
+    #[test]
+    fn gpu_timing_covers_the_four_returns() {
+        use GroupState::{Completed, Failed, Pending};
+        let mut subs = table(&[Completed, Pending, Failed, Completed]);
+        subs.record_timing(1, 1.0, 2.5);
+        assert_eq!(subs.timing_of(1, classify), available(1.0, 2.5));
+        assert_eq!(subs.timing_of(2, classify), GpuTiming::Pending);
+        assert_eq!(subs.timing_of(3, classify), GpuTiming::Unavailable);
+        assert_eq!(subs.timing_of(4, classify), GpuTiming::Reclaimed);
+    }
+
+    #[test]
+    fn gpu_timing_boundaries_follow_the_watermark_and_the_failed_set() {
+        use GroupState::{Completed, Failed, Pending};
+        let mut subs = table(&[Completed, Failed, Completed, Pending]);
+        subs.reclaim(classify);
+        assert_eq!(subs.timing_of(0, classify), GpuTiming::Unavailable);
+        assert_eq!(subs.timing_of(1, classify), GpuTiming::Reclaimed);
+        assert_eq!(subs.timing_of(2, classify), GpuTiming::Unavailable);
+        assert_eq!(subs.timing_of(3, classify), GpuTiming::Reclaimed);
+        assert_eq!(subs.timing_of(4, classify), GpuTiming::Pending);
+        assert_eq!(subs.timing_of(5, classify), GpuTiming::Unavailable);
+        assert_eq!(subs.timing_of(u64::MAX, classify), GpuTiming::Unavailable);
+    }
+
+    #[test]
+    fn wait_failures_and_pending_writes_decide_before_the_table() {
+        use GroupState::Completed;
+        let mut subs = table(&[Completed, Completed, Completed]);
+        subs.mark_wait_failure(1, failed_wait_error());
+        subs.host_writes_due.insert(2);
+        assert_eq!(subs.timing_of(1, classify), GpuTiming::Unavailable);
+        assert_eq!(subs.timing_of(2, classify), GpuTiming::Pending);
+        subs.reclaim(classify);
+        assert_eq!(subs.timing_of(2, classify), GpuTiming::Pending);
+    }
+
+    #[test]
+    fn a_recorded_time_survives_reclaiming() {
+        let mut subs = table(&[GroupState::Completed]);
+        subs.record_timing(1, 3.0, 4.0);
+        subs.reclaim(classify);
+        assert_eq!(subs.timing_of(1, classify), available(3.0, 4.0));
+    }
+
+    #[test]
+    fn the_timing_table_drops_the_smallest_sequence_past_its_limit() {
+        let mut subs = Submissions::<GroupState>::new();
+        for sequence in 1..=(TIMING_TABLE_MAX as u64 + 1) {
+            subs.pending.insert(sequence, GroupState::Completed);
+            subs.next_sequence = sequence + 1;
+            subs.record_timing(sequence, sequence as f64, sequence as f64 + 0.5);
+            subs.reclaim(classify);
+        }
+        assert_eq!(subs.timings.len(), 1024);
+        assert_eq!(subs.timing_of(1, classify), GpuTiming::Reclaimed);
+        assert_eq!(subs.timing_of(2, classify), available(2.0, 2.5));
+        assert_eq!(subs.timing_of(1025, classify), available(1025.0, 1025.5));
+    }
+
+    #[test]
+    fn timing_of_does_not_change_the_table() {
+        use GroupState::{Completed, Failed, Pending};
+        let subs = table(&[Completed, Pending, Failed]);
+        for _ in 0..3 {
+            for sequence in 0..5 {
+                let _ = subs.timing_of(sequence, classify);
+            }
+        }
+        assert_eq!(subs.pending.len(), 3);
+        assert_eq!(subs.watermark, 0);
+        assert!(subs.failed.is_empty());
+        assert!(subs.timings.is_empty());
+    }
+
+    #[test]
+    fn only_an_untimed_ok_wait_records_a_time() {
+        let ok: Result<(), ContractError> = Ok(());
+        let err: Result<(), ContractError> = Err(failed_wait_error());
+        assert!(records_timing(None, &ok));
+        assert!(!records_timing(
+            Some(std::time::Duration::from_millis(1)),
+            &ok
+        ));
+        assert!(!records_timing(None, &err));
+    }
+
+    #[test]
+    fn polling_reclaiming_and_settling_do_not_record_a_time() {
+        use GroupState::Completed;
+        let mut subs = table(&[Completed, Completed]);
+        subs.host_writes_due.insert(2);
+        let _ = subs.state_of(1, classify);
+        subs.reclaim(classify);
+        let _ = subs.take_ready(1, classify);
+        settle_host_writes(&mut subs, false, classify, |_, _| WriteStep::Done);
+        assert!(subs.timings.is_empty());
+        assert_eq!(subs.timing_of(1, classify), GpuTiming::Reclaimed);
+    }
+
+    #[test]
+    fn a_span_taken_before_reclaiming_can_still_be_recorded() {
+        let mut subs = table(&[GroupState::Completed]);
+        let taken = subs.pending.get(&1).copied();
+        subs.reclaim(classify);
+        assert!(taken.is_some() && subs.pending.is_empty());
+        assert!(subs.complete_wait(1, Some((0.5, 1.5))));
+        assert_eq!(subs.timing_of(1, classify), available(0.5, 1.5));
+    }
+
+    #[test]
+    fn complete_wait_skips_bad_spans_and_failed_sequences() {
+        use GroupState::Completed;
+        let mut subs = table(&[Completed, Completed, Completed]);
+        assert!(!subs.complete_wait(1, None));
+        subs.failed.insert(2);
+        assert!(!subs.complete_wait(2, Some((0.0, 1.0))));
+        subs.mark_wait_failure(3, failed_wait_error());
+        assert!(!subs.complete_wait(3, Some((0.0, 1.0))));
+        assert!(subs.timings.is_empty());
+    }
+
+    #[test]
+    fn span_seconds_converts_and_rejects_bad_values() {
+        assert_eq!(span_seconds(1000.0, 2500.0), Some((1.0, 2.5)));
+        assert_eq!(span_seconds(0.0, 0.0), Some((0.0, 0.0)));
+        assert_eq!(span_seconds(-1.0, 1.0), None);
+        assert_eq!(span_seconds(f32::NAN, 1.0), None);
+        assert_eq!(span_seconds(0.0, f32::INFINITY), None);
+        assert_eq!(span_seconds(f32::NEG_INFINITY, 1.0), None);
+        assert_eq!(span_seconds(2.0, 1.0), None);
+    }
+
+    #[test]
+    fn a_lost_device_or_a_foreign_token_is_unavailable() {
+        let mut subs = table(&[GroupState::Completed]);
+        subs.record_timing(1, 1.0, 2.0);
+        assert_eq!(
+            gpu_timing_of(false, true, &subs, 1, classify),
+            available(1.0, 2.0)
+        );
+        assert_eq!(
+            gpu_timing_of(true, true, &subs, 1, classify),
+            GpuTiming::Unavailable
+        );
+        assert_eq!(
+            gpu_timing_of(false, false, &subs, 1, classify),
+            GpuTiming::Unavailable
+        );
+    }
+
+    #[test]
+    fn bracket_launch_runs_start_then_launch_then_end() {
+        let log = std::cell::RefCell::new(Vec::new());
+        let span = bracket_launch(
+            || {
+                log.borrow_mut().push("start");
+                Ok(1u8)
+            },
+            || {
+                log.borrow_mut().push("launch");
+                Ok(())
+            },
+            || {
+                log.borrow_mut().push("end");
+                Ok(2u8)
+            },
+        )
+        .expect("span");
+        assert_eq!(*log.borrow(), ["start", "launch", "end"]);
+        assert_eq!((*span.start, *span.end), (1, 2));
+    }
+
+    #[test]
+    fn bracket_launch_failures_stop_the_later_steps_and_keep_the_sequence() {
+        let fail = || ContractError::InvalidArgument("x".into());
+        let calls = Cell::new(0u32);
+        let mut subs = Submissions::<SubmissionSpan<u8>>::new();
+        let start_failed = subs.issue(|| {
+            bracket_launch(
+                || Err::<u8, _>(fail()),
+                || {
+                    calls.set(calls.get() + 1);
+                    Ok(())
+                },
+                || {
+                    calls.set(calls.get() + 1);
+                    Ok(0)
+                },
+            )
+        });
+        assert!(start_failed.is_err());
+        let launch_failed = subs.issue(|| {
+            bracket_launch(
+                || Ok(0u8),
+                || Err(fail()),
+                || {
+                    calls.set(calls.get() + 1);
+                    Ok(0)
+                },
+            )
+        });
+        assert!(launch_failed.is_err());
+        assert_eq!(calls.get(), 0);
+        assert_eq!(subs.next_sequence, 1);
     }
 }

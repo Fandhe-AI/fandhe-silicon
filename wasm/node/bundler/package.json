@@ -1,0 +1,8 @@
+{
+  "name": "fandhe-silicon-wasm-bundler-check",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@rspack/core": "2.3.6"
+  }
+}

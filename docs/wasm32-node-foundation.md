@@ -423,3 +423,11 @@ glue の 7 つの export は TASK-2957 の範囲（量の測定の再測定は T
 | 表の行 | 前の値 → 今の値 | 確かめ方 |
 | ------ | --------------- | -------- |
 | `wasm-macos` ジョブが流す make | `make wasm-verify`・`make wasm-size`・`make wasm-node-check` の 3 つ → 続けて `make wasm-web-load-check` の step があり 4 つ | `grep -n 'run: make wasm-' .github/workflows/ci.yml`（`wasm-macos` ジョブの 4 件の最後が `make wasm-web-load-check`） |
+
+## 今の値の補い（base f38e148）
+
+記録時点の表と既存の節は書き換えない。以下は base `f38e148` に本 PR の変更を当てた今の値。
+
+| 表の行 | 前の値 → 今の値 | 確かめ方 |
+| ------ | --------------- | -------- |
+| check 21 の npm パッケージのファイルの検査 | pathspec に除外なし → `wasm/node/bundler` を除く（同じ置き場は別の 5 行で照らす） | `grep -n '21 no npm package files' scripts/test-wasm-node-check.sh` |
