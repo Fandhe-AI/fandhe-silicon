@@ -36,3 +36,9 @@ cargo test -p fandhe-silicon-core --features test-support,native-blocking-wait -
 cargo test -p fandhe-silicon-core --features native-blocking-wait --doc
 make verify
 ```
+
+### 出力の見方
+
+- 1 本目の `native_kernel_device_default` は `ok. 1 passed; 0 failed`、`native_kernel_stub` は `ok. 5 passed; 0 failed`。
+- doctest の行は `failed 0`。`native_kernel` の `compile_fail` の例（`NativeKernelOp`・`NativeKernelRoute`）は `... compile fail ... ok` で出る。
+- 時点のコミットと CI の run は [docs/metal-native-kernels.md](metal-native-kernels.md) の「完了の条件の確かめ（5/5）」に書く。
