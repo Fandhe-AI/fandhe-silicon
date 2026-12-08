@@ -3788,6 +3788,10 @@ fn texture_format_min_family(format: TextureFormat) -> u8 {
         | F::Rg16Snorm
         | F::Rgba16Unorm
         | F::Rgba16Snorm
+        | F::Stencil8
+        | F::Depth16Unorm
+        | F::Depth24Plus
+        | F::Depth24PlusStencil8
         | F::Depth32FloatStencil8 => 2,
         _ => 1,
     }
@@ -10154,7 +10158,7 @@ mod texture_format_depth_stencil_capture_tests {
         }
     }
 
-    /// 5 形式で、世代 2 以上は計画が `Ok` かつ問合せが `S2`。世代 1 は `Depth32FloatStencil8` だけ両方 `Unsupported`。
+    /// 5 形式で、世代 2 以上は計画が `Ok` かつ問合せが `S2`。世代 1 は 5 形式とも両方 `Unsupported`。
     #[cfg(feature = "graphics")]
     #[test]
     fn depth_stencil_plans_match_the_queries() {
@@ -10191,20 +10195,18 @@ mod texture_format_depth_stencil_capture_tests {
                     p.key
                 );
             }
-            if p.key == TEXFORMAT_DEPTH32_FLOAT_STENCIL8 {
-                assert_eq!(
-                    texture_plan(&d, 16384, Some(1)).unwrap_err(),
-                    unsupported,
-                    "{:?}",
-                    p.key
-                );
-                assert_eq!(
-                    metal_capability_of(snap(Some(1)).as_ref(), p.key).level,
-                    CapabilityLevel::Unsupported,
-                    "{:?}",
-                    p.key
-                );
-            }
+            assert_eq!(
+                texture_plan(&d, 16384, Some(1)).unwrap_err(),
+                unsupported,
+                "{:?}",
+                p.key
+            );
+            assert_eq!(
+                metal_capability_of(snap(Some(1)).as_ref(), p.key).level,
+                CapabilityLevel::Unsupported,
+                "{:?}",
+                p.key
+            );
             assert_eq!(
                 texture_plan(&d, 16384, None).unwrap_err(),
                 unsupported,

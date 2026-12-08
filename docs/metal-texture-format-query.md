@@ -1198,7 +1198,7 @@ cargo test -p fandhe-silicon-contract --features backend-metal,graphics,fault-in
 | `texture_format_depth_stencil_capture_tests::depth_stencil_rows_pass_the_common_table_checks`（`test-support` のとき） | 形式の鍵の表が `check_table_keys`・`check_table_queries`（5 つの捕捉の値）を通る |
 | `texture_format_depth_stencil_capture_tests::depth_stencil_keys_are_looked_up_by_exact_match` | 似た綴りの鍵・空の鍵・上限と downlevel の鍵の全件が、5 つの捕捉の値で `metal_capability_of` と `query_ex` の両方とも `UNLISTED_FEATURE_QUERY` |
 | `texture_format_depth_stencil_capture_tests::depth32float_key_has_no_row` | `TEXFORMAT_DEPTH32_FLOAT` が形式の鍵の表に行を持たず、5 つの捕捉の値で `UNLISTED_FEATURE_QUERY` |
-| `texture_format_depth_stencil_capture_tests::depth_stencil_plans_match_the_queries`（`graphics` のとき） | 5 形式の 2D・`TEXTURE_BINDING` の記述子で、世代 2・9 は計画が `Ok` かつ問合せが `S2`。`Depth32FloatStencil8` は世代 1 で計画が `Unsupported`（`create_texture`・Metal）かつ問合せも `Unsupported`。family なしは 5 形式とも計画・問合せとも `Unsupported` |
+| `texture_format_depth_stencil_capture_tests::depth_stencil_plans_match_the_queries`（`graphics` のとき） | 5 形式の 2D・`TEXTURE_BINDING` の記述子で、世代 2・9 は計画が `Ok` かつ問合せが `S2`。世代 1 は 5 形式とも計画が `Unsupported`（`create_texture`・Metal）かつ問合せも `Unsupported`。family なしは 5 形式とも計画・問合せとも `Unsupported` |
 
 ### 確かめ方
 
