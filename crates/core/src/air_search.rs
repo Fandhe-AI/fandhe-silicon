@@ -200,32 +200,75 @@ fn callee(code: &str) -> Result<Option<&str>, AirSearchError> {
         }
         start = b + len;
     };
-    let mut depth = 0usize;
-    let mut chars = after.char_indices().peekable();
-    while let Some((i, c)) = chars.next() {
-        match c {
-            '(' => depth += 1,
-            ')' => depth = depth.saturating_sub(1),
-            '@' if depth == 0 => return Ok(Some(ident_after(&after[i + 1..]))),
-            '%' if depth == 0 => {
-                // `%name(` は間接呼び出し。`%struct.T` のような型名は読み飛ばす。
-                let ident = ident_after(&after[i + 1..]);
-                let tail = after[i + 1 + ident.len()..].trim_start();
-                if tail.starts_with('(') {
-                    return Ok(None);
+    // 呼び出し先のオペランドの位置まで、括弧の外の語を順に読む。
+    // `%name` は戻り値型か間接の呼び出し先で、続く `(...)` の後ろが `@` なら型（その `@` が呼び出し先）。
+    let bytes = after.as_bytes();
+    let skip_group = |mut i: usize| -> Option<usize> {
+        // `i` は `(` の位置。対応する `)` の次の位置を返す。
+        let mut depth = 0usize;
+        while i < bytes.len() {
+            match bytes[i] {
+                b'(' => depth += 1,
+                b')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some(i + 1);
+                    }
                 }
+                _ => {}
             }
-            c if depth == 0 && c.is_ascii_alphabetic() => {
-                let word = ident_after(&after[i..]);
-                if word == "asm" {
-                    return Ok(None);
-                }
-                // 語の残りを読み飛ばす。
-                for _ in 1..word.chars().count() {
-                    chars.next();
-                }
+            i += 1;
+        }
+        None
+    };
+    let mut i = 0;
+    let mut seen_token = false;
+    while i < bytes.len() {
+        let c = bytes[i];
+        if c == b'(' {
+            i = skip_group(i).ok_or(AirSearchError::UnparsedCall)?;
+            seen_token = true;
+        } else if c == b'@' {
+            return Ok(Some(ident_after(&after[i + 1..])));
+        } else if c == b'%' {
+            let end = i + 1 + ident_after(&after[i + 1..]).len();
+            let tail = after[end..].trim_start();
+            let paren = end + (after[end..].len() - tail.len());
+            if !tail.starts_with('(') {
+                i = end;
+                seen_token = true;
+                continue;
             }
-            _ => {}
+            let adjacent = paren == end;
+            let group_end = skip_group(paren).ok_or(AirSearchError::UnparsedCall)?;
+            let next = after[group_end..].trim_start();
+            match next.chars().next() {
+                // 型 `%T (...)` の後ろに呼び出し先が続く。
+                Some('@') | Some('%') => {
+                    i = group_end;
+                    seen_token = true;
+                }
+                // 行末: 型と呼び出し先の行またぎ、または型の後ろに何も無い間接呼び出し。
+                // 前に型の語があり、`%name(` と詰めて書かれているときだけ間接呼び出しとする。
+                None => {
+                    return if adjacent && seen_token {
+                        Ok(None)
+                    } else {
+                        Err(AirSearchError::UnparsedCall)
+                    };
+                }
+                // `,` `!` などが続く。呼び出し先は `%name` で、間接呼び出し。
+                Some(_) => return Ok(None),
+            }
+        } else if c.is_ascii_alphabetic() {
+            let word = ident_after(&after[i..]);
+            if word == "asm" {
+                return Ok(None);
+            }
+            i += word.len();
+            seen_token = true;
+        } else {
+            i += 1;
         }
     }
     Err(AirSearchError::UnparsedCall)

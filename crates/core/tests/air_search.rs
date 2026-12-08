@@ -237,6 +237,7 @@ fn error_text_is_fixed() {
         DuplicatePatternId,
         EmptyPatternKey,
         QuotedIdentifier,
+        UnparsedCall,
         FunctionNotFound,
         UnknownPatternId,
     ] {
@@ -382,4 +383,42 @@ fn multiline_call_is_rejected() {
 fn inline_asm_and_indirect_calls_are_not_rejected() {
     let n = count_f16("  call void asm sideeffect \"nop\", \"\"()\n  call void %f(half %x)\n");
     assert_eq!(n, 0);
+}
+
+#[test]
+fn named_return_type_with_direct_callee_is_counted() {
+    assert_eq!(count_f16("  %1 = call %T () @air.fma.f16()\n"), 1);
+    assert_eq!(
+        count_f16("  %1 = call %struct.T (half) @air.fma.f16(half %x)\n"),
+        1
+    );
+    assert_eq!(count_f16("  %1 = call %asm @air.fma.f16(half %x)\n"), 1);
+    assert_eq!(
+        count_f16("  %1 = call %asm (half) @air.fma.f16(half %x)\n"),
+        1
+    );
+}
+
+#[test]
+fn named_type_with_other_target_is_not_counted() {
+    assert_eq!(count_f16("  %1 = call %T () @target()\n"), 0);
+}
+
+#[test]
+fn real_indirect_call_and_inline_asm_are_not_counted() {
+    assert_eq!(count_f16("  call void %fp()\n"), 0);
+    assert_eq!(
+        count_f16("  call void %fp(ptr @air.fma.f16), !callees !{ptr @air.fma.f16}\n"),
+        0
+    );
+    assert_eq!(count_f16("  call void asm sideeffect \"nop\", \"\"()\n"), 0);
+}
+
+#[test]
+fn named_type_call_with_target_on_next_line_is_rejected() {
+    let ir = "define void @k() {\n  %1 = call %T ()\n    @air.fma.f16()\n  ret void\n}\n";
+    assert_eq!(
+        search(ir, &OP_PATTERNS).unwrap_err(),
+        AirSearchError::UnparsedCall
+    );
 }
