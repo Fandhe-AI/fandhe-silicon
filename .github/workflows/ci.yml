@@ -9,7 +9,7 @@
 # main 向けの PR の変更が検査の読まないパス（env の CHANGED_PATHS_SKIP_GLOBS）だけなら、test-hooks・verify・deny・wasm-arm64 の
 # 重い step を changed-paths の判定で省く（ジョブは success で終わり check 名は変わらない。main への push は常に全体実行。
 # 省かない step の区分は .claude/rules/github-actions.md の「発火条件」）。macOS の 2 ジョブ（test-hooks-macos・verify-macos）は、
-# 同じ判定を check ジョブの出力で受けてジョブごと起動を省く（macOS の runner を取らないため。skipped は ci-complete が条件付きで許容する）。
+# PR では起動せず main への push でだけ起動する（利用者の決定 2026-12-08。PR の macOS の待ちでマージが止まるため。skipped は ci-complete が PR のときだけ許容する）。
 #
 # runner: public リポジトリのため GitHub ホステッド（ubuntu-latest。wasm-arm64 は ubuntu-24.04-arm、test-hooks-macos・verify-macos は macos-latest）を使う。
 name: CI
@@ -23,14 +23,13 @@ permissions:
   contents: read
 
 concurrency:
-  # PR は PR 番号ごと、main への push はブランチの ref ごとのグループにし、どちらも新しい実行で古い実行を中断する
-  # （main は最新の commit の全体実行の結果だけを残し、macOS の runner の枠を空ける）。それ以外のイベントは run ごとの
+  # PR は PR 番号ごと、main への push はブランチの ref ごとのグループにする。PR だけ新しい実行で古い実行を中断する。
+  # main への push は中断しない（実行中の 1 本 + 待ちの最新の 1 本。macOS の 2 ジョブは main への push でだけ走るため、
+  # 実行中の run を取り消すとその commit の macOS の結果が残らない。利用者の決定 2026-12-08）。それ以外のイベントは run ごとの
   # グループで中断しない（今の on には無いが、足したときに push の実行を巻き込まないため）。
-  # 置き換えられた main の実行は cancelled で終わる。main の赤の通知（main-red-notify.yml）は最新の実行だけで判定するので、
-  # 置き換えられた実行の cancelled は原則として通知しない（cancel の完了時に新しい実行がまだ一覧に現れていないと
-  # 「検証されないまま終わった」として起票されることがあり、新しい実行が成功すると close される）
+  # 待ちの run が新しい push の run に置き換えられたときは cancelled で終わる。main の赤の通知（main-red-notify.yml）は最新の実行だけで判定する
   group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.event_name == 'push' && github.ref || format('run-{0}', github.run_id) }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # 検査ツールの pin の正（単一宣言点）。SHA256 は GitHub リリース資産を実際にダウンロードして
 # 実測し、リリース API の digest と一致することを確認した値（2026-10-07）。
@@ -76,8 +75,9 @@ env:
     .claude/settings*.json
 
 jobs:
-  # 全イベントで走るこのジョブが、macOS の 2 ジョブ（test-hooks-macos・verify-macos）のジョブ単位の skip の判定も担う
-  # （判定の step の出力 run を job の outputs で渡す。このジョブ自身の step は省かない）。
+  # 全イベントで走るこのジョブは、変更のパスの判定の出力 run を job の outputs で渡す（このジョブ自身の step は省かない）。
+  # 2026-12-08 から macOS の 2 ジョブ（test-hooks-macos・verify-macos）は PR では起動せず main への push で必ず起動するため、
+  # この出力は起動の条件にも ci-complete の許容にも使っていない（判定の仕組みは残す）。
   check:
     name: "make check (editorconfig-checker + shellcheck)"
     runs-on: ubuntu-latest
@@ -94,8 +94,7 @@ jobs:
           persist-credentials: false
 
       # PR の変更が検査の読まないパス（env の CHANGED_PATHS_SKIP_GLOBS）だけかの判定。checkout の直後に置く
-      # （前の step が作業ツリーにファイルを作ると判定が全体実行に倒れる）。出力 run は macOS の 2 ジョブの if が
-      # `!= 'false'` で読む（出力が欠けたとき・このジョブが失敗したときは起動する側に倒れる）
+      # （前の step が作業ツリーにファイルを作ると判定が全体実行に倒れる）。出力 run は job の outputs で渡す（2026-12-08 から読み手は無い）
       - name: Detect changed paths
         id: paths
         uses: Fandhe-AI/actions/changed-paths@latest
@@ -240,13 +239,13 @@ jobs:
   # 開発者の多くは macOS でフックを実行するため、BSD 系の挙動と
   # macOS 標準の bash 3.2（lefthook は PATH 上の bash で起動する）でも検証する。
   # 開発者が macOS で流す `make verify`（scripts/verify.sh）の記録の扱いと集計の道具の回帰テストも、macOS の標準の bash 3.2 で流す。
-  # main 向けの PR の変更が検査の読まないパスだけのときは、check ジョブの判定で**ジョブごと**起動しない
-  # （skipped は ci-complete が pull_request・base が main・run が false のときだけ許容する）。job 単位の if で skip するので matrix にしない
+  # PR では**ジョブごと**起動せず、main への push でだけ起動する（利用者の決定 2026-12-08。落ちれば main-red-notify.yml が Issue にする。
+  # skipped は ci-complete が pull_request のときだけ許容する）。job 単位の if で skip するので matrix にしない
   # （skipped の matrix のジョブは check 名の式が展開されず、必須チェックの名前と合わない）。step 単位の判定は置かない。
   test-hooks-macos:
     name: "hook script tests (macos-latest)"
     needs: check
-    if: ${{ !cancelled() && (github.base_ref != 'main' || needs.check.outputs.run != 'false') }}
+    if: ${{ !cancelled() && github.event_name != 'pull_request' }}
     runs-on: macos-latest
     timeout-minutes: 10
     steps:
@@ -691,11 +690,11 @@ jobs:
   # `--ignored`・`--include-ignored` は付けず、device の要る試験（`#[ignore]`）とシェーダーのコンパイラ（`xcrun metal`）は流さない。
   # larger runner のラベルは使わない。キャッシュは使わない。python3 は runner 同梱のものを使う（`make verify` の集計が 3.8 以上を要る）。
   # ruleset の必須チェックに登録している（`ci-complete` の `needs` にも入れている）。
-  # main 向けの PR の変更が検査の読まないパスだけのときは、check ジョブの判定で**ジョブごと**起動しない（test-hooks-macos と同じ条件と許容）。
+  # PR では**ジョブごと**起動せず、main への push でだけ起動する（test-hooks-macos と同じ条件と許容。利用者の決定 2026-12-08）。
   verify-macos:
     name: "make verify + build-profiles (macos-latest)"
     needs: check
-    if: ${{ !cancelled() && (github.base_ref != 'main' || needs.check.outputs.run != 'false') }}
+    if: ${{ !cancelled() && github.event_name != 'pull_request' }}
     runs-on: macos-latest
     timeout-minutes: 30
     permissions:
@@ -766,8 +765,7 @@ jobs:
   # ジョブを追加したら必ず needs へも追加すること（漏れると未検査のままマージ可能になる）。
   # fail-closed: success 以外は失敗とし、skipped は次の 2 つだけ明示的に許容する。
   # - 条件付きジョブ pr-title が本来 skip されるべき状況（pull_request 以外のイベント）
-  # - macOS の 2 ジョブ（test-hooks-macos・verify-macos）が、main 向けの pull_request で check の判定 run が false のとき
-  #   （check が失敗・出力が欠けたときは 2 ジョブが起動するので、ここでも run == "false" のときに限る）
+  # - macOS の 2 ジョブ（test-hooks-macos・verify-macos）が pull_request のとき（PR では起動しない。main への push では skipped・失敗で落ちる）
   ci-complete:
     name: ci-complete
     if: always()
@@ -788,15 +786,13 @@ jobs:
         env:
           RESULTS: ${{ toJSON(needs) }}
           EVENT_NAME: ${{ github.event_name }}
-          BASE_REF: ${{ github.base_ref }}
         run: |
-          echo "${RESULTS}" | jq -e --arg ev "${EVENT_NAME}" --arg base "${BASE_REF}" '
-            (.check.outputs.run // "") as $run
-            | to_entries
+          echo "${RESULTS}" | jq -e --arg ev "${EVENT_NAME}" '
+            to_entries
             | map(select((
                 .value.result == "success"
                 or (.key == "pr-title" and .value.result == "skipped" and $ev != "pull_request")
                 or ((.key == "test-hooks-macos" or .key == "verify-macos") and .value.result == "skipped"
-                    and $ev == "pull_request" and $base == "main" and $run == "false")
+                    and $ev == "pull_request")
               ) | not))
             | length == 0' > /dev/null

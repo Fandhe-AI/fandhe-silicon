@@ -77,27 +77,49 @@ fn checks_run_before_the_device_is_created_for_profiles() {
 
 #[test]
 fn checks_run_before_the_device_is_created_for_ownership() {
-    for ownership in [
+    let e = expect_err(MetalDefaultDeviceNoneProvider::request(compute_request(
+        BackendKind::Metal,
         DeviceOwnership::Shared,
+    )));
+    assert!(
+        matches!(
+            e,
+            ContractError::Unsupported {
+                backend: BackendKind::Metal,
+                ..
+            }
+        ),
+        "{e:?}"
+    );
+    // 合わない中身の `Imported` は、device を作る前に `InvalidCombination` になる。
+    let e = expect_err(MetalDefaultDeviceNoneProvider::request(compute_request(
+        BackendKind::Metal,
         DeviceOwnership::Imported {
             native: NativeDeviceHandle::new(0_u32),
         },
-    ] {
-        let e = expect_err(MetalDefaultDeviceNoneProvider::request(compute_request(
+    )));
+    assert!(matches!(e, ContractError::InvalidCombination(_)), "{e:?}");
+}
+
+#[test]
+fn injected_providers_reject_a_mismatched_imported_payload_like_the_real_provider() {
+    let req = || {
+        compute_request(
             BackendKind::Metal,
-            ownership,
-        )));
-        assert!(
-            matches!(
-                e,
-                ContractError::Unsupported {
-                    backend: BackendKind::Metal,
-                    ..
-                }
-            ),
-            "{e:?}"
-        );
-    }
+            DeviceOwnership::Imported {
+                native: NativeDeviceHandle::new(0_u32),
+            },
+        )
+    };
+    let real = expect_err(MetalDeviceProvider::request(req()));
+    let default_none = expect_err(MetalDefaultDeviceNoneProvider::request(req()));
+    let queue_none = expect_err(MetalCommandQueueNoneProvider::request(req()));
+    assert!(
+        matches!(real, ContractError::InvalidCombination(_)),
+        "{real:?}"
+    );
+    assert_eq!(default_none, real);
+    assert_eq!(queue_none, real);
 }
 
 #[test]

@@ -126,7 +126,7 @@ make test-hooks  # CI の test-hooks ジョブ（scripts/hooks/ 自体の回帰�
 3. CI へ置く場合は `scripts/` に実体を置いて `Makefile` から呼び、`ci.yml` にジョブを追加して集約ジョブ `ci-complete` の `needs` にも必ず追加する
     - ツールの導入・バージョン固定は既存の `check` / `deny` ジョブの方式（バージョン + SHA256 検証）に合わせる
 4. `scripts/hooks/` を変更した場合は `scripts/hooks/test-hooks.sh` に検出・許可（OK / NG）ケースを追加し、
-    `make test-hooks` を通す（Linux の検証は CI の `test-hooks` ジョブ、macOS の検証は `test-hooks-macos` ジョブが行う）
+    `make test-hooks` を通す（Linux の検証は CI の `test-hooks` ジョブが PR で行い、macOS の検証は `test-hooks-macos` ジョブが main への push でだけ行う。PR では macOS で流れないため、macOS で動かせるならローカルでも流す）
 5. 編集後に以下を実行し、summary の合計時間をユーザーへ報告する（1 秒以上なら構成を見直す）
 
 ```bash

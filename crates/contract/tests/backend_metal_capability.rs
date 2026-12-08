@@ -8,8 +8,9 @@
 use fandhe_silicon_contract::backend_metal::MetalDeviceProvider;
 use fandhe_silicon_core::capability::{
     BackendKind, CapabilityEvidence, CapabilityLevel, CapabilityQuery, FeatureId,
+    WEBGPU_DEVICE_PORT, WEBGPU_HANDLE_PORT,
 };
-use fandhe_silicon_core::capability_rule::check_query_ex;
+use fandhe_silicon_core::capability_rule::{check_query_ex, check_webgpu_ports};
 use fandhe_silicon_core::capability_table::UNLISTED_FEATURE_QUERY;
 use fandhe_silicon_core::device::{
     Device, DeviceOwnership, DeviceProvider, DeviceRequest, Profile,
@@ -91,4 +92,68 @@ fn every_key_passes_the_common_rules_without_s0() {
         assert_ne!(q.level, CapabilityLevel::S0, "{key:?}");
         assert_eq!(device.query(key), q.level, "{key:?}");
     }
+}
+
+// DEV-91
+#[test]
+#[ignore = "touches the Metal device; run only in a dedicated device session"]
+fn probed_features_return_s3_with_probe_compile() {
+    let device = new_device();
+    for key in [
+        FEATURE_SHADER_F16,
+        FEATURE_SUBGROUP,
+        FEATURE_SHADER_FLOAT32_ATOMIC,
+    ] {
+        assert_eq!(device.query_ex(key), S3_PROBED, "{key:?}");
+        assert_eq!(device.query(key), CapabilityLevel::S3, "{key:?}");
+        assert_eq!(
+            check_query_ex(device.as_ref(), key).expect("common rules"),
+            S3_PROBED,
+            "{key:?}"
+        );
+    }
+}
+
+// DEV-91
+#[test]
+#[ignore = "touches the Metal device; run only in a dedicated device session"]
+fn unprobed_keys_keep_their_values_and_never_report_probe_compile() {
+    let probed = [
+        FEATURE_SHADER_F16,
+        FEATURE_SUBGROUP,
+        FEATURE_SHADER_FLOAT32_ATOMIC,
+    ];
+    let device = new_device();
+    for (key, expected) in EXPECTED {
+        if !probed.contains(&key) {
+            assert_eq!(device.query_ex(key), expected, "{key:?}");
+        }
+    }
+    for &key in FEATURE_QUERY_KEYS {
+        if probed.contains(&key) {
+            continue;
+        }
+        let q = device.query_ex(key);
+        assert_ne!(q.level, CapabilityLevel::S3, "{key:?}");
+        assert_ne!(
+            q.evidence,
+            Some(CapabilityEvidence::ProbeCompile),
+            "{key:?}"
+        );
+    }
+}
+
+// TASK-155 のポインタ。
+#[test]
+#[ignore = "touches the Metal device; run only in a dedicated device session"]
+fn webgpu_ports_return_the_unsupported_value_over_the_device() {
+    let device = new_device();
+    for feature in [WEBGPU_DEVICE_PORT, WEBGPU_HANDLE_PORT] {
+        let q = device.query_ex(feature);
+        println!(
+            "query: {} level={:?} reason={:?} evidence={:?}",
+            feature.0, q.level, q.unsupported_reason, q.evidence
+        );
+    }
+    check_webgpu_ports(device.as_ref()).expect("webgpu ports");
 }

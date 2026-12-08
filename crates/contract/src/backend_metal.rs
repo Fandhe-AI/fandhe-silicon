@@ -87,6 +87,7 @@ use std::sync::{Mutex, MutexGuard};
 use fandhe_silicon_core::capability::Capabilities;
 use fandhe_silicon_core::capability::{
     BackendKind, CapabilityEvidence, CapabilityLevel, CapabilityQuery, FeatureId,
+    WEBGPU_DEVICE_PORT, WEBGPU_HANDLE_PORT, WEBGPU_PORT_UNSUPPORTED,
 };
 use fandhe_silicon_core::capability_requirement::{
     Requirement, check_requirements, merge_requirements,
@@ -5719,12 +5720,17 @@ static METAL_SURFACE_TABLE: [FeatureRow<MetalRule>; 1] = [FeatureRow {
 /// 捕捉した値と表から 1 つの機能の値を決める純粋な関数。下位の API を呼ばない。
 /// `MetalDevice` の `query`・`query_ex` から呼ばれる。feature `graphics` のビルドでは、テクスチャを作る操作の
 /// 行の鍵に、表を引かずに捕捉の値で 3 通りの値（Apple の family あり・family なし・捕捉の失敗）を返す。
+/// WebGPU の 2 つの口の鍵（`WEBGPU_DEVICE_PORT`・`WEBGPU_HANDLE_PORT`）は鍵の一覧の外にあり、
+/// 表を引かずに捕捉の値によらず `WEBGPU_PORT_UNSUPPORTED` を返す。
 /// ほかの鍵は機能の表・形式の鍵の表・表示先の表の順に行を探す。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn metal_capability_of(
     snapshot: Option<&MetalCapabilitySnapshot>,
     feature: FeatureId,
 ) -> CapabilityQuery {
+    if feature == WEBGPU_DEVICE_PORT || feature == WEBGPU_HANDLE_PORT {
+        return WEBGPU_PORT_UNSUPPORTED;
+    }
     #[cfg(feature = "graphics")]
     if feature == fandhe_silicon_core::capability::API_DEVICE_CREATE_TEXTURE {
         return match snapshot {
@@ -6661,6 +6667,126 @@ mod vulkan_only_feature_tests {
             assert_eq!(no_api.len(), NO_API_KEYS.len(), "{s:?} {no_api:?}");
             for key in NO_API_KEYS {
                 assert!(no_api.contains(&key), "{key:?} {s:?}");
+            }
+        }
+    }
+}
+
+/// WebGPU の 2 つの口の鍵の値の試験（TASK-155。どの OS でも流れる）。
+#[cfg(test)]
+mod webgpu_port_tests {
+    use super::vulkan_only_feature_tests::captures;
+    use super::*;
+    use fandhe_silicon_core::capability::KeyList;
+
+    const PORTS: [FeatureId; 2] = [WEBGPU_DEVICE_PORT, WEBGPU_HANDLE_PORT];
+
+    /// probe の結果 3 通り: なし・全通過・全不通過。
+    fn probes() -> [Option<MetalProbeSnapshot>; 3] {
+        [
+            None,
+            Some(MetalProbeSnapshot {
+                passed: [true; METAL_PROBE_COUNT],
+            }),
+            Some(MetalProbeSnapshot {
+                passed: [false; METAL_PROBE_COUNT],
+            }),
+        ]
+    }
+
+    /// 捕捉の値は `captures()` の 11 個と、それぞれの BC 圧縮ありの変種。
+    fn all_captures() -> Vec<Option<MetalCapabilitySnapshot>> {
+        let mut all = captures();
+        let variants: Vec<_> = all
+            .iter()
+            .flatten()
+            .map(|s| MetalCapabilitySnapshot {
+                bc_texture_compression: true,
+                ..*s
+            })
+            .map(Some)
+            .collect();
+        all.extend(variants);
+        all
+    }
+
+    // TASK-155 のポインタ。
+    #[test]
+    fn webgpu_ports_return_the_unsupported_value_for_every_capture() {
+        for s in all_captures() {
+            for key in PORTS {
+                assert_eq!(
+                    metal_capability_of(s.as_ref(), key),
+                    WEBGPU_PORT_UNSUPPORTED
+                );
+                for p in probes() {
+                    assert_eq!(
+                        metal_capability_with_probe(s.as_ref(), p.as_ref(), key),
+                        WEBGPU_PORT_UNSUPPORTED,
+                        "{key:?} {s:?} {p:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    // TASK-155 のポインタ。
+    #[test]
+    fn webgpu_ports_are_outside_every_key_list_and_table() {
+        for key in PORTS {
+            for list in [
+                KeyList::Features,
+                KeyList::Downlevel,
+                KeyList::Limits,
+                KeyList::TextureFormats,
+            ] {
+                assert!(!list.keys().contains(&key), "{key:?} {list:?}");
+            }
+            assert!(find_row(&METAL_FEATURE_TABLE, key).is_none(), "{key:?}");
+            assert!(
+                find_row(&METAL_TEXTURE_FORMAT_TABLE, key).is_none(),
+                "{key:?}"
+            );
+            assert!(find_row(&METAL_SURFACE_TABLE, key).is_none(), "{key:?}");
+            assert!(
+                METAL_PROBE_TABLE.iter().all(|row| row.feature != key),
+                "{key:?}"
+            );
+        }
+    }
+
+    // TASK-155 のポインタ。
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn webgpu_ports_pass_the_common_check() {
+        use fandhe_silicon_core::capability::LimitsTable;
+        use fandhe_silicon_core::capability_rule::check_webgpu_ports;
+
+        /// 捕捉の値と probe の結果を固定して `query_ex` を委ねる、device に触らない口。
+        struct Captured(Option<MetalCapabilitySnapshot>, Option<MetalProbeSnapshot>);
+
+        static LIMITS: LimitsTable = LimitsTable {
+            max_buffer_bytes: 0,
+            max_dispatch_dims: [0; 3],
+            max_texture_size: 0,
+        };
+
+        impl Capabilities for Captured {
+            fn query(&self, f: FeatureId) -> CapabilityLevel {
+                self.query_ex(f).level
+            }
+            fn limits(&self) -> &LimitsTable {
+                &LIMITS
+            }
+            fn query_ex(&self, f: FeatureId) -> CapabilityQuery {
+                metal_capability_with_probe(self.0.as_ref(), self.1.as_ref(), f)
+            }
+        }
+
+        for s in all_captures() {
+            for p in probes() {
+                let device = Captured(s, p);
+                assert_eq!(check_webgpu_ports(&device), Ok(()), "{s:?} {p:?}");
             }
         }
     }
@@ -10352,6 +10478,11 @@ mod imp {
     /// 照らす順は、背後実装、プロファイル（`Graphics` の feature、`CpuOnly`、未知の値）、所有形態。
     /// 最初に当たったものを返し、そのあいだは Metal の呼び出しをしない。
     fn request_with(req: DeviceRequest, faults: Faults) -> Result<Box<dyn Device>, ContractError> {
+        request_concrete(req, faults).map(|created| Box::new(created) as Box<dyn Device>)
+    }
+
+    /// `request_with` の本体。具体型の device を返し、試験が数の欄を同じ経路で読めるようにする。
+    fn request_concrete(req: DeviceRequest, faults: Faults) -> Result<MetalDevice, ContractError> {
         if req.backend != BACKEND {
             return Err(ContractError::InvalidCombination(format!(
                 "Metal provider cannot serve backend {:?}",
@@ -10378,42 +10509,52 @@ mod imp {
                 ));
             }
         }
-        match req.ownership {
-            DeviceOwnership::ProductIndependent => {}
+        let imported: Option<Retained<ProtocolObject<dyn MTLDevice>>> = match &req.ownership {
+            DeviceOwnership::ProductIndependent => None,
             DeviceOwnership::Shared => {
                 return Err(ContractError::Unsupported {
                     op: "request(DeviceOwnership::Shared)",
                     backend: BACKEND,
                 });
             }
-            DeviceOwnership::Imported { .. } => {
-                return Err(ContractError::Unsupported {
-                    op: "request(DeviceOwnership::Imported)",
-                    backend: BACKEND,
-                });
-            }
+            DeviceOwnership::Imported { native } => Some(
+                native
+                    .__backend_downcast_ref::<Retained<ProtocolObject<dyn MTLDevice>>>()
+                    .cloned()
+                    .ok_or_else(|| {
+                        ContractError::InvalidCombination(
+                            "imported payload must hold Retained<ProtocolObject<dyn MTLDevice>>"
+                                .into(),
+                        )
+                    })?,
+            ),
             _ => {
                 return Err(ContractError::InvalidCombination(
                     "unknown device ownership".into(),
                 ));
             }
-        }
-
-        let injected = if faults.default_device_none {
-            " (injected)"
-        } else {
-            ""
         };
-        let device = if faults.default_device_none {
-            None
-        } else {
-            MTLCreateSystemDefaultDevice()
-        }
-        .ok_or_else(|| {
-            ContractError::DeviceUnavailable(format!(
-                "MTLCreateSystemDefaultDevice returned None{injected}"
-            ))
-        })?;
+
+        let device = match imported {
+            Some(device) => device,
+            None => {
+                let injected = if faults.default_device_none {
+                    " (injected)"
+                } else {
+                    ""
+                };
+                if faults.default_device_none {
+                    None
+                } else {
+                    MTLCreateSystemDefaultDevice()
+                }
+                .ok_or_else(|| {
+                    ContractError::DeviceUnavailable(format!(
+                        "MTLCreateSystemDefaultDevice returned None{injected}"
+                    ))
+                })?
+            }
+        };
 
         let queue_injected = if faults.command_queue_none {
             " (injected)"
@@ -10444,6 +10585,7 @@ mod imp {
         let adapter_name = device.name().to_string();
 
         let mut created = MetalDevice::new(id, generation, adapter_name, limits, device, queue);
+        created.ownership = req.ownership;
         if let Some(ceiling) = faults.apple_family_no_above {
             created.capabilities = Some(capture_with_no_above(&created.device, Some(ceiling)));
         }
@@ -10461,14 +10603,15 @@ mod imp {
             created.graphics_enabled = matches!(req.profile, Profile::Graphics);
             created
         };
-        Ok(Box::new(created))
+        Ok(created)
     }
 
     /// Metal の背後実装で device を作る入口。
     ///
     /// `request` は `Metal` の背後実装・`ComputeOnly`（`graphics` feature が有効なら `Graphics` も）・
-    /// `ProductIndependent` の組だけを受ける。`ProductIndependent` では、呼ぶたびに新しい device と
-    /// コマンドキューを作り、共有しない。
+    /// `ProductIndependent` か `Imported` の組を受ける。`ProductIndependent` では、呼ぶたびに新しい
+    /// device とコマンドキューを作り、共有しない。`Imported` では、`NativeDeviceHandle` に包まれた
+    /// Metal の device への参照を保持する値を採用し、その上に新しくコマンドキューを作る。
     #[derive(Debug, Clone, Copy, Default)]
     pub struct MetalDeviceProvider;
 
@@ -10477,7 +10620,9 @@ mod imp {
         ///
         /// - 背後実装が Metal でない、`CpuOnly`、`graphics` が無効での `Graphics`:
         ///   `InvalidCombination`（device を作る前）。
-        /// - `Shared`・`Imported`: `Unsupported`（device を作る前）。
+        /// - `Shared`: `Unsupported`（device を作る前）。
+        /// - `Imported` の中身が Metal の device への参照を保持する値でない: `InvalidCombination`（device を作る前）。
+        ///   合う中身なら、既定の device は取らず渡された device を使い、その上にコマンドキューを作る。
         /// - 既定の device またはコマンドキューが得られない: `DeviceUnavailable`。
         ///
         /// 別の背後実装へは切り替えない。
@@ -10489,8 +10634,9 @@ mod imp {
 
     /// 既定の device の取得が `None` を返した場合を作る差し込み用の入口。実際の故障ではない。
     ///
-    /// 要求の検査は `MetalDeviceProvider` と同じで、検査を通ったら `MTLCreateSystemDefaultDevice` を
-    /// 呼ばずに、その結果を `None` として扱い、`DeviceUnavailable` を返す（device に触らない）。
+    /// 要求の検査は `MetalDeviceProvider` と同じで（`Imported` の合わない中身も同じ `InvalidCombination`）、
+    /// 検査を通ったら `MTLCreateSystemDefaultDevice` を呼ばずに、その結果を `None` として扱い、
+    /// `DeviceUnavailable` を返す（device に触らない）。合う `Imported` は渡された device を使うので、この差し込みは当たらない。
     /// 初期化失敗の経路を、実機の故障なしで通すための試験・診断用で、feature `fault-injection` の裏にある。
     #[cfg(feature = "fault-injection")]
     #[derive(Debug, Clone, Copy, Default)]
@@ -10513,8 +10659,9 @@ mod imp {
 
     /// コマンドキューの作成が `None` を返した場合を作る差し込み用の入口。実際の故障ではない。
     ///
-    /// 要求の検査は `MetalDeviceProvider` と同じで、検査を通ったら本物の既定の device を取り、
-    /// `newCommandQueue` の結果を `None` として扱い、`DeviceUnavailable` を返す（device に触る）。
+    /// 要求の検査は `MetalDeviceProvider` と同じで（`Imported` の合わない中身も同じ `InvalidCombination`）、
+    /// 検査を通ったら本物の device（`Imported` なら渡された device）を使い、
+    /// `newCommandQueue` の結果を `None` として扱い、`DeviceUnavailable` を返す。
     /// 初期化失敗の経路を通すための試験・診断用で、feature `fault-injection` の裏にある。
     #[cfg(feature = "fault-injection")]
     #[derive(Debug, Clone, Copy, Default)]
@@ -21336,6 +21483,230 @@ mod imp {
             let snapshot = capture_capabilities(&device);
             println!("apple_family={:?}", snapshot.apple_family);
             assert!(snapshot.apple_family.is_some());
+        }
+    }
+
+    #[cfg(test)]
+    mod probe_device_tests {
+        //! probe の値と、通らない probe の device の確かめ（TASK-182 のポインタ）。
+        use super::super::METAL_PROBE_COUNT;
+        use super::super::METAL_PROBE_PASSED_QUERY;
+        use super::*;
+        use fandhe_silicon_core::capability::CapabilityEvidence;
+        use fandhe_silicon_core::capability_table::UNLISTED_FEATURE_QUERY;
+        use fandhe_silicon_core::feature_key::{
+            FEATURE_QUERY_KEYS, FEATURE_SHADER_F16, FEATURE_SHADER_FLOAT32_ATOMIC, FEATURE_SUBGROUP,
+        };
+
+        const PROBED: [FeatureId; 3] = [
+            FEATURE_SHADER_F16,
+            FEATURE_SUBGROUP,
+            FEATURE_SHADER_FLOAT32_ATOMIC,
+        ];
+
+        /// probe が通らなかった機能の値（表の `S2`）。
+        const S2_RUNTIME: CapabilityQuery = CapabilityQuery {
+            level: CapabilityLevel::S2,
+            unsupported_reason: None,
+            evidence: Some(CapabilityEvidence::RuntimeApi),
+        };
+
+        /// 能力の材料の捕捉が失敗した device の値。
+        const CAPTURE_FAILED: CapabilityQuery = CapabilityQuery {
+            level: CapabilityLevel::S0,
+            unsupported_reason: None,
+            evidence: None,
+        };
+
+        fn compute_request() -> DeviceRequest {
+            DeviceRequest {
+                backend: BackendKind::Metal,
+                profile: Profile::ComputeOnly,
+                ownership: DeviceOwnership::ProductIndependent,
+            }
+        }
+
+        fn request_device(faults: Faults) -> Box<dyn Device> {
+            request_with(compute_request(), faults).expect("request")
+        }
+
+        /// 数の欄を具体型で読むため、`request_with` と同じ本体の `request_concrete` で作る。
+        fn concrete_device(faults: Faults) -> MetalDevice {
+            request_concrete(compute_request(), faults).expect("request")
+        }
+
+        /// 差し込みの組の一覧。名前は assert の文言に使う。
+        fn fault_cases() -> Vec<(String, Faults)> {
+            let mut cases = vec![
+                ("default".to_string(), Faults::default()),
+                (
+                    "probe_compile_fails".to_string(),
+                    Faults {
+                        probe_compile_fails: true,
+                        ..Faults::default()
+                    },
+                ),
+            ];
+            for key in PROBED {
+                cases.push((
+                    format!("probe_compile_fails_for {key:?}"),
+                    Faults {
+                        probe_compile_fails_for: Some(key),
+                        ..Faults::default()
+                    },
+                ));
+            }
+            cases.push((
+                "capability_capture_fails".to_string(),
+                Faults {
+                    capability_capture_fails: true,
+                    ..Faults::default()
+                },
+            ));
+            for ceiling in [0u8, 6] {
+                cases.push((
+                    format!("apple_family_no_above {ceiling}"),
+                    Faults {
+                        apple_family_no_above: Some(ceiling),
+                        ..Faults::default()
+                    },
+                ));
+            }
+            cases
+        }
+
+        // DEV-91
+        /// 全行の probe が通らない device は、3 機能に表の `S2` を返す（`S0`・`Unsupported` ではない）。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn probe_compile_fails_keeps_the_table_s2() {
+            let device = request_device(Faults {
+                probe_compile_fails: true,
+                ..Faults::default()
+            });
+            for key in PROBED {
+                assert_eq!(device.query_ex(key), S2_RUNTIME, "{key:?}");
+                assert_eq!(device.query(key), CapabilityLevel::S2, "{key:?}");
+            }
+        }
+
+        // DEV-91
+        /// 1 鍵だけ probe が通らない device は、その鍵が `S2`、ほかの 2 鍵が `S3`。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn probe_compile_fails_for_one_key_keeps_only_that_key_at_s2() {
+            for failing in PROBED {
+                let device = request_device(Faults {
+                    probe_compile_fails_for: Some(failing),
+                    ..Faults::default()
+                });
+                for key in PROBED {
+                    if key == failing {
+                        assert_eq!(device.query_ex(key), S2_RUNTIME, "{failing:?} {key:?}");
+                        assert_eq!(
+                            device.query(key),
+                            CapabilityLevel::S2,
+                            "{failing:?} {key:?}"
+                        );
+                    } else {
+                        assert_eq!(
+                            device.query_ex(key),
+                            METAL_PROBE_PASSED_QUERY,
+                            "{failing:?} {key:?}"
+                        );
+                        assert_eq!(
+                            device.query(key),
+                            CapabilityLevel::S3,
+                            "{failing:?} {key:?}"
+                        );
+                    }
+                }
+            }
+        }
+
+        // DEV-91
+        /// 捕捉が失敗した device は、3 機能に `S3` を返さず `S0`。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn capture_failure_does_not_give_s3() {
+            let device = request_device(Faults {
+                capability_capture_fails: true,
+                ..Faults::default()
+            });
+            for key in PROBED {
+                assert_eq!(device.query_ex(key), CAPTURE_FAILED, "{key:?}");
+                assert_eq!(device.query(key), CapabilityLevel::S0, "{key:?}");
+            }
+        }
+
+        // DEV-91
+        /// 世代の上限 0 では 3 機能とも表に無い行の値、上限 6 では `SHADER_F16` だけが `S3`。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn family_ceiling_does_not_lift_unlisted_rows() {
+            let low = request_device(Faults {
+                apple_family_no_above: Some(0),
+                ..Faults::default()
+            });
+            for key in PROBED {
+                assert_eq!(low.query_ex(key), UNLISTED_FEATURE_QUERY, "{key:?}");
+                assert_eq!(low.query(key), UNLISTED_FEATURE_QUERY.level, "{key:?}");
+            }
+            let mid = request_device(Faults {
+                apple_family_no_above: Some(6),
+                ..Faults::default()
+            });
+            assert_eq!(mid.query_ex(FEATURE_SHADER_F16), METAL_PROBE_PASSED_QUERY);
+            assert_eq!(mid.query(FEATURE_SHADER_F16), CapabilityLevel::S3);
+            for key in [FEATURE_SUBGROUP, FEATURE_SHADER_FLOAT32_ATOMIC] {
+                assert_eq!(mid.query_ex(key), UNLISTED_FEATURE_QUERY, "{key:?}");
+                assert_eq!(mid.query(key), UNLISTED_FEATURE_QUERY.level, "{key:?}");
+            }
+        }
+
+        // DEV-91
+        /// コンパイルの試行は `request` の中の 1 行 1 回で、`query`・`query_ex` は増やさない。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn probe_compiles_once_per_row_in_request_and_queries_add_none() {
+            let rows = METAL_PROBE_COUNT as u64;
+            for (name, faults) in fault_cases() {
+                let device = concrete_device(faults);
+                let calls = || device.probe_compile_calls.load(Ordering::SeqCst);
+                assert_eq!(calls(), rows, "{name} after request");
+                for _ in 0..2 {
+                    for &key in FEATURE_QUERY_KEYS {
+                        device.query(key);
+                        device.query_ex(key);
+                    }
+                }
+                assert_eq!(calls(), rows, "{name} after queries");
+                let via_request = request_device(faults);
+                for key in PROBED {
+                    assert_eq!(
+                        device.query_ex(key),
+                        via_request.query_ex(key),
+                        "{name} {key:?}"
+                    );
+                }
+            }
+        }
+
+        // DEV-91
+        /// `request` の経過時間と、3 機能の値を標準出力に出す。時間のしきい値は置かない。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn request_time_and_probed_values_are_printed() {
+            let start = std::time::Instant::now();
+            let device = request_with(compute_request(), Faults::default()).expect("request");
+            println!("request_elapsed_us={}", start.elapsed().as_micros());
+            for key in PROBED {
+                let q = device.query_ex(key);
+                println!(
+                    "probe: {} level={:?} reason={:?} evidence={:?}",
+                    key.0, q.level, q.unsupported_reason, q.evidence
+                );
+            }
         }
     }
 
