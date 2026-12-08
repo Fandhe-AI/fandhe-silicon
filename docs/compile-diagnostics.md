@@ -63,7 +63,7 @@ cargo test -p fandhe-silicon-core --doc
 
 | 所在 | 内容 |
 | ---- | ---- |
-| `crates/contract/src/backend_metal.rs` の `compile_diagnostics_parts` | `classify_for_diagnostics`・`check_entry_point_without_nul`・`diagnostics_from_description`（device に触らず、どの OS でも試験が流れる） |
+| `crates/contract/src/backend_metal.rs` の `compile_diagnostics_parts` | `classify_for_diagnostics`・`check_entry_point_without_nul`・`diagnostics_from_description`・`rename_unsupported_op`（計画・オプションが返す `Unsupported` の操作名を `compile_diagnostics` に書き換える）（device に触らず、どの OS でも試験が流れる） |
 | 同ファイルの `ComputeOps for MetalDevice` | `compile_diagnostics` の上書き |
 
 ### 照らす順と戻り
@@ -84,13 +84,13 @@ device に触らない部品の試験で確かめている戻りは次の表の�
 
 - 行の形は `<file>:<line>:<col>: <kind>: <message>`。形でない行（見出し・ソースの抜粋・`^` の行・空行）は捨てる
 - 種別は `fatal error`・`error` が `Error`、`warning` が `Warning`、`note` が `Info`。メッセージは加工しない
-- 位置は `offset_of_line_column` が `Some` のときだけ付け、`length` は 0。行・列が `u32` に収まらないとき、ソースの範囲の外のときは位置なし
+- 位置は `offset_of_line_column` が `Some` のときだけ付け、`length` は 0。行・列が `u32` に収まらないとき、ソースの範囲の外のときは位置なし。ファイル名が `program_source` 以外（ヘッダ・仮想ファイル）の行と、ソースに `#line` があるときの全行も位置なし
 - `Error` が 1 件も無いときは、説明文全体（trim 済み）を載せた位置なしの `Error` を先頭に足す。説明文が空なら固定の英語の文を使う
 - 行末の `\r` は 1 つ外す
 
 ### 対応するテスト
 
-試験は `compile_diagnostics_parts_tests`。解析は `error_line_becomes_one_error_with_location`・`error_and_note_lines_map_to_error_and_info`・`warning_only_gets_a_leading_error_with_the_whole_description`・`fatal_error_maps_to_error`・`column_one_past_the_line_end_points_to_the_line_end`・`location_outside_the_source_is_dropped`・`numbers_beyond_u32_keep_the_diagnostic_without_location`・`description_without_shaped_lines_becomes_one_error`・`empty_description_uses_the_fixed_message`・`crlf_lines_are_parsed`・`lines_not_matching_the_shape_are_ignored`・`multibyte_column_counts_bytes`。入力の分類は `msl_inputs_are_accepted_for_diagnostics`・`wgsl_is_unsupported_for_compile_diagnostics`・`other_languages_keep_the_create_pipeline_rejection`、入口名は `entry_point_with_nul_is_invalid_argument`。
+試験は `compile_diagnostics_parts_tests`。解析は `error_line_becomes_one_error_with_location`・`error_and_note_lines_map_to_error_and_info`・`warning_only_gets_a_leading_error_with_the_whole_description`・`fatal_error_maps_to_error`・`column_one_past_the_line_end_points_to_the_line_end`・`location_outside_the_source_is_dropped`・`numbers_beyond_u32_keep_the_diagnostic_without_location`・`description_without_shaped_lines_becomes_one_error`・`empty_description_uses_the_fixed_message`・`crlf_lines_are_parsed`・`lines_not_matching_the_shape_are_ignored`・`multibyte_column_counts_bytes`・`header_lines_get_no_location`・`line_directive_in_source_drops_locations`・`rename_unsupported_op_only_rewrites_create_pipeline`。入力の分類は `msl_inputs_are_accepted_for_diagnostics`・`wgsl_is_unsupported_for_compile_diagnostics`・`other_languages_keep_the_create_pipeline_rejection`、入口名は `entry_point_with_nul_is_invalid_argument`。
 
 ### 確かめ方
 

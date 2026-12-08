@@ -12311,16 +12311,17 @@ mod compile_diagnostics_parts {
         out
     }
 
-    /// 診断行のファイル名が、呼び出し元のソースではないヘッダ（パス付き・ヘッダの拡張子）かを返す。
+    /// 診断行の位置を呼び出し元のソースへ対応づけてよいかを返す。
     ///
-    /// ヘッダ側の行・列を呼び出し元のソースの位置として付けないために、位置の付与の前に使う。
-    fn is_header_file(file: &str) -> bool {
-        file.contains('/')
-            || file.contains('\\')
-            || [".h", ".hpp", ".hh", ".inc", ".metal_stdlib"]
-                .iter()
-                .any(|ext| file.ends_with(ext))
-            || file == "metal_stdlib"
+    /// ファイル名が `program_source` で、ソースに `#line` が無いときだけ対応づける
+    /// （ヘッダ・`#line` による仮想ファイルや行番号の付け替えは元の位置と一致しない）。
+    fn maps_to_source(source: &str, file: &str) -> bool {
+        file == "program_source"
+            && !source.lines().any(|l| {
+                l.trim_start()
+                    .strip_prefix('#')
+                    .is_some_and(|r| r.trim_start().starts_with("line"))
+            })
     }
 
     /// `Unsupported { op: "create_pipeline" }` の操作名を `compile_diagnostics` に書き換える。
@@ -12366,7 +12367,7 @@ mod compile_diagnostics_parts {
         let message = rest.strip_prefix(": ")?;
         let diagnostic = CompileDiagnostic::new(severity, message);
         let located = match (line_no.parse::<u32>(), col_no.parse::<u32>()) {
-            _ if is_header_file(file) => None,
+            _ if !maps_to_source(source, file) => None,
             (Ok(l), Ok(c)) => {
                 offset_of_line_column(source, l, c).map(|off| DiagnosticLocation::new(l, c, off, 0))
             }
@@ -12416,6 +12417,17 @@ mod compile_diagnostics_parts_tests {
     }
 
     #[test]
+    fn line_directive_in_source_drops_locations() {
+        let d = diagnostics_from_description(
+            "#line 1 \"generated.metal\"\nx\n",
+            "generated.metal:1:1: error: bad\nprogram_source:2:1: error: bad2\n",
+        );
+        assert_eq!(d.len(), 2);
+        assert_eq!(loc(&d[0]), None);
+        assert_eq!(loc(&d[1]), None);
+    }
+
+    #[test]
     fn rename_unsupported_op_only_rewrites_create_pipeline() {
         let a = ContractError::Unsupported {
             op: "create_pipeline",
@@ -12434,7 +12446,10 @@ mod compile_diagnostics_parts_tests {
 
     #[test]
     fn error_and_note_lines_map_to_error_and_info() {
-        let d = diagnostics_from_description(SRC, "p:2:13: error: bad\np:1:1: note: see here\n");
+        let d = diagnostics_from_description(
+            SRC,
+            "program_source:2:13: error: bad\nprogram_source:1:1: note: see here\n",
+        );
         assert_eq!(d.len(), 2);
         assert_eq!(d[0].severity, DiagnosticSeverity::Error);
         assert_eq!(d[1].severity, DiagnosticSeverity::Info);
@@ -12443,17 +12458,17 @@ mod compile_diagnostics_parts_tests {
 
     #[test]
     fn warning_only_gets_a_leading_error_with_the_whole_description() {
-        let d = diagnostics_from_description(SRC, "p:1:1: warning: unused\n");
+        let d = diagnostics_from_description(SRC, "program_source:1:1: warning: unused\n");
         assert_eq!(d.len(), 2);
         assert_eq!(d[0].severity, DiagnosticSeverity::Error);
-        assert_eq!(d[0].message, "p:1:1: warning: unused");
+        assert_eq!(d[0].message, "program_source:1:1: warning: unused");
         assert_eq!(d[0].location, None);
         assert_eq!(d[1].severity, DiagnosticSeverity::Warning);
     }
 
     #[test]
     fn fatal_error_maps_to_error() {
-        let d = diagnostics_from_description(SRC, "p:1:1: fatal error: stop");
+        let d = diagnostics_from_description(SRC, "program_source:1:1: fatal error: stop");
         assert_eq!(d.len(), 1);
         assert_eq!(d[0].severity, DiagnosticSeverity::Error);
         assert_eq!(d[0].message, "stop");
@@ -12461,13 +12476,17 @@ mod compile_diagnostics_parts_tests {
 
     #[test]
     fn column_one_past_the_line_end_points_to_the_line_end() {
-        let d = diagnostics_from_description("ab\ncd", "p:1:3: error: e");
+        let d = diagnostics_from_description("ab\ncd", "program_source:1:3: error: e");
         assert_eq!(loc(&d[0]), Some((1, 3, 2, 0)));
     }
 
     #[test]
     fn location_outside_the_source_is_dropped() {
-        for desc in ["p:9:1: error: e", "p:1:99: error: e", "p:0:1: error: e"] {
+        for desc in [
+            "program_source:9:1: error: e",
+            "program_source:1:99: error: e",
+            "program_source:0:1: error: e",
+        ] {
             let d = diagnostics_from_description("ab\ncd", desc);
             assert_eq!(d.len(), 1, "{desc}");
             assert_eq!(d[0].message, "e");
@@ -12479,7 +12498,7 @@ mod compile_diagnostics_parts_tests {
     fn numbers_beyond_u32_keep_the_diagnostic_without_location() {
         let d = diagnostics_from_description(
             "ab",
-            "p:99999999999:1: error: e\np:1:99999999999: error: f",
+            "program_source:99999999999:1: error: e\nprogram_source:1:99999999999: error: f",
         );
         assert_eq!(d.len(), 2);
         assert!(d.iter().all(|x| x.location.is_none()));
@@ -12505,7 +12524,10 @@ mod compile_diagnostics_parts_tests {
 
     #[test]
     fn crlf_lines_are_parsed() {
-        let d = diagnostics_from_description("ab\r\ncd", "p:2:1: error: e\r\nq:1:1: note: n\r\n");
+        let d = diagnostics_from_description(
+            "ab\r\ncd",
+            "program_source:2:1: error: e\r\nprogram_source:1:1: note: n\r\n",
+        );
         assert_eq!(d.len(), 2);
         assert_eq!(d[0].message, "e");
         assert_eq!(d[1].message, "n");
@@ -12513,7 +12535,7 @@ mod compile_diagnostics_parts_tests {
 
     #[test]
     fn lines_not_matching_the_shape_are_ignored() {
-        let desc = ":1:1: error: a\nbad name:1:1: error: b\np:x:1: error: c\np:1:y: error: d\np:1:1: remark: e\np:1:1: error f\n";
+        let desc = ":1:1: error: a\nbad name:1:1: error: b\nprogram_source:x:1: error: c\nprogram_source:1:y: error: d\nprogram_source:1:1: remark: e\nprogram_source:1:1: error f\n";
         let d = diagnostics_from_description(SRC, desc);
         assert_eq!(d.len(), 1);
         assert_eq!(d[0].location, None);
@@ -12524,9 +12546,9 @@ mod compile_diagnostics_parts_tests {
     #[test]
     fn multibyte_column_counts_bytes() {
         let src = "a\u{e9}=b";
-        let d = diagnostics_from_description(src, "p:1:4: error: e");
+        let d = diagnostics_from_description(src, "program_source:1:4: error: e");
         assert_eq!(loc(&d[0]), Some((1, 4, 3, 0)));
-        let d = diagnostics_from_description(src, "p:1:3: error: e");
+        let d = diagnostics_from_description(src, "program_source:1:3: error: e");
         assert_eq!(d[0].location, None);
     }
 
