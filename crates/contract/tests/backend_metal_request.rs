@@ -6,6 +6,8 @@
 
 #![cfg(target_os = "macos")]
 
+#[cfg(feature = "fault-injection")]
+use fandhe_silicon_contract::backend_metal::MetalDefaultDeviceNoneProvider;
 use fandhe_silicon_contract::backend_metal::MetalDeviceProvider;
 use fandhe_silicon_core::capability::BackendKind;
 use fandhe_silicon_core::device::{
@@ -69,21 +71,17 @@ fn request_rejects_graphics_without_the_graphics_feature() {
     assert!(matches!(e, ContractError::InvalidCombination(_)), "{e:?}");
 }
 
+#[cfg(feature = "fault-injection")]
 #[test]
-fn request_reports_shared_as_unsupported_on_metal() {
-    let e = expect_err(MetalDeviceProvider::request(request(
+fn request_lets_shared_reach_the_default_device() {
+    // 検査を通った `Shared` は device の取得へ進む。取得を `None` にする差し込みで `DeviceUnavailable` になる。
+    let e = expect_err(MetalDefaultDeviceNoneProvider::request(request(
         BackendKind::Metal,
         Profile::ComputeOnly,
         DeviceOwnership::Shared,
     )));
     assert!(
-        matches!(
-            e,
-            ContractError::Unsupported {
-                backend: BackendKind::Metal,
-                ..
-            }
-        ),
+        matches!(&e, ContractError::DeviceUnavailable(m) if m.contains("(injected)")),
         "{e:?}"
     );
 }
@@ -165,7 +163,7 @@ fn request_reports_the_backend_mismatch_when_profile_and_ownership_also_fail() {
 
 #[test]
 fn request_checks_profile_before_ownership() {
-    // `Metal` + `CpuOnly` + `Shared` は、所有形態の `Unsupported` ではなくプロファイルの `InvalidCombination`。
+    // `Metal` + `CpuOnly` + `Shared` は、所有形態に進まず、プロファイルの `InvalidCombination`。
     let e = expect_err(MetalDeviceProvider::request(request(
         BackendKind::Metal,
         Profile::CpuOnly,
