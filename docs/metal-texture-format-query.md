@@ -11,14 +11,15 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 | 項目 | 事実 | 確かめ方 |
 | ---- | ---- | -------- |
-| 形式の鍵の表 | `crates/contract/src/backend_metal.rs` の `METAL_TEXTURE_FORMAT_TABLE`（43 行）。機能の表 `METAL_FEATURE_TABLE` とは別の静的な表 | `grep -n 'METAL_TEXTURE_FORMAT_TABLE' crates/contract/src/backend_metal.rs` |
+| 形式の鍵の表 | `crates/contract/src/backend_metal.rs` の `METAL_TEXTURE_FORMAT_TABLE`（57 行）。機能の表 `METAL_FEATURE_TABLE` とは別の静的な表 | `grep -n 'METAL_TEXTURE_FORMAT_TABLE' crates/contract/src/backend_metal.rs` |
 | 引き分け | 同じファイルの `metal_capability_of`。鍵は `FeatureId` の完全一致で引く | `grep -n 'fn metal_capability_of' crates/contract/src/backend_metal.rs` |
-| 規則の当て方 | 同じファイルの `metal_evaluate`（`MetalRule::AppleFamily`） | `grep -n 'fn metal_evaluate' crates/contract/src/backend_metal.rs` |
+| 規則の当て方 | 同じファイルの `metal_evaluate`（`MetalRule::AppleFamily`・`MetalRule::BcCompression`） | `grep -n 'fn metal_evaluate' crates/contract/src/backend_metal.rs` |
 | device に触らない試験 | `backend_metal.rs` の `texture_format_key_tests` module の 3 本（どの OS でも流れる） | 下の「確かめ方」 |
 | 15 鍵の値の device に触らない試験（2/4） | `backend_metal.rs` の `texture_format_capture_tests` module（どの OS でも流れる） | 下の「8 ビット系 15 鍵の値の device に触らない試験（2/4）」 |
 | 15 鍵の問合せと作成の device の要る試験（3/4） | `crates/contract/tests/backend_metal_texture_format_query.rs`（`[[test]]` の feature は `backend-metal`・`graphics`・`test-support`。cfg は `target_os = "macos"`） | 下の「8 ビット系 15 鍵の問合せと作成の device の要る試験（3/4）」 |
 | 13 鍵の値の device に触らない試験（TASK-1317 の 2/4） | `backend_metal.rs` の `texture_format_wide_packed_capture_tests` module（どの OS でも流れる） | 下の「32 ビット系・詰め形式 13 鍵の値の device に触らない試験（TASK-1317 の 2/4）」 |
 | 16 ビット系 15 鍵の値の device に触らない試験（TASK-1316 の 2/4） | `backend_metal.rs` の `texture_format_sixteen_bit_capture_tests` module（どの OS でも流れる。作成の計画との一致の試験は feature `graphics` のとき） | 下の「16 ビット系 15 形式の鍵の表と値の device に触らない試験（TASK-1316 の 2/4）」 |
+| BC 14 鍵の値の device に触らない試験（TASK-1319 の 2/4） | `backend_metal.rs` の `texture_format_bc_capture_tests` module（どの OS でも流れる。作成の計画との一致の試験は feature `graphics` のとき） | 下の「BC 14 形式の鍵の表と値の device に触らない試験（TASK-1319 の 2/4）」 |
 | 13 鍵の問合せと作成の device の要る試験（TASK-1317 の 3/4） | `crates/contract/tests/backend_metal_texture_format_query.rs`（feature と cfg は上の 3/4 の行と同じ） | 下の「32 ビット系・詰め形式 13 鍵の問合せと作成の device の要る試験（TASK-1317 の 3/4）」 |
 | 16 ビット系 15 鍵の問合せと作成の device の要る試験（TASK-1316 の 3/4） | `crates/contract/tests/backend_metal_texture_format_query.rs`（feature と cfg は上の 3/4 の行と同じ） | 下の「16 ビット系 15 鍵の問合せと作成の device の要る試験（TASK-1316 の 3/4）」 |
 
@@ -717,6 +718,65 @@ cargo test -p fandhe-silicon-contract --features backend-metal,graphics,fault-in
 - macOS で `--ignored` を付けないと、3 本とも `ignored, touches the Metal device; run only in a dedicated device session` と数えられる。
 - `--ignored --nocapture` を付けると、`sixteen_bit_format_keys_pass_the_common_frame` が 15 鍵それぞれの level・理由・根拠を 1 行ずつ出す。
 - `sixteen_bit_queries_match_2d_texture_creation` が落ちるときは、問合せの level と 2D テクスチャの作成の可否が食い違っている。`every_provided_format_creates_a_2d_texture` は `query_ex` を呼ばず、提供対象 48 形式の作成可否や、非提供形式の `Unsupported` の応答が想定と食い違っている。
+
+## BC 14 形式の鍵の表と値の device に触らない試験（TASK-1319 の 2/4）
+
+`METAL_TEXTURE_FORMAT_TABLE` の末尾に BC 系 14 形式の行を足した。各行の規則は `MetalRule::BcCompression`、`source` は `"Metal Feature Set Tables; MTLDevice.supportsBCTextureCompression"`。
+行の並びは `TEXTURE_FORMAT_QUERY_KEYS` の中の相対の順。値は device を作るときに捕捉した `MetalCapabilitySnapshot::bc_texture_compression` の真偽で決まり、Apple の GPU family の世代は読まない。
+
+| 捕捉 | 値 |
+| ---- | -- |
+| 捕捉の失敗 | `S0`（理由・根拠なし） |
+| `bc_texture_compression` が真（family の有無によらない） | `S2`・理由なし・`RuntimeApi` |
+| `bc_texture_compression` が偽（family の有無によらない） | `Unsupported`・`NotSupported`・`RuntimeApi` |
+
+機能の表 `METAL_FEATURE_TABLE`・`texture_format_features` の値・作成の写しは変わらない。
+
+| 定数（`fandhe_silicon_core::texture_format_key`） | 鍵 |
+| ---- | ---- |
+| `TEXFORMAT_BC1_RGBA_UNORM` | `texformat:Bc1RgbaUnorm` |
+| `TEXFORMAT_BC1_RGBA_UNORM_SRGB` | `texformat:Bc1RgbaUnormSrgb` |
+| `TEXFORMAT_BC2_RGBA_UNORM` | `texformat:Bc2RgbaUnorm` |
+| `TEXFORMAT_BC2_RGBA_UNORM_SRGB` | `texformat:Bc2RgbaUnormSrgb` |
+| `TEXFORMAT_BC3_RGBA_UNORM` | `texformat:Bc3RgbaUnorm` |
+| `TEXFORMAT_BC3_RGBA_UNORM_SRGB` | `texformat:Bc3RgbaUnormSrgb` |
+| `TEXFORMAT_BC4_R_UNORM` | `texformat:Bc4RUnorm` |
+| `TEXFORMAT_BC4_R_SNORM` | `texformat:Bc4RSnorm` |
+| `TEXFORMAT_BC5_RG_UNORM` | `texformat:Bc5RgUnorm` |
+| `TEXFORMAT_BC5_RG_SNORM` | `texformat:Bc5RgSnorm` |
+| `TEXFORMAT_BC6H_RGB_UFLOAT` | `texformat:Bc6hRgbUfloat` |
+| `TEXFORMAT_BC6H_RGB_FLOAT` | `texformat:Bc6hRgbFloat` |
+| `TEXFORMAT_BC7_RGBA_UNORM` | `texformat:Bc7RgbaUnorm` |
+| `TEXFORMAT_BC7_RGBA_UNORM_SRGB` | `texformat:Bc7RgbaUnormSrgb` |
+
+`texture_format_key_tests` の期待は、family の 43 鍵と BC の 14 鍵を分けて持つ形に直した。
+
+| 試験 | 前 → 後 |
+| --- | --- |
+| 表の長さ（`METAL_TEXTURE_FORMAT_TABLE`） | 43 → 57 |
+| `rows_carry_the_registered_format_keys_and_the_family_rule` | 行の鍵の並び 43 → 57（family の 43 鍵に BC の 14 鍵を続けた並び）、規則の照らし 43 行が `AppleFamily`（世代 2・`NotSupported`・`NotSupported`）→ 先頭 43 行が `AppleFamily` で末尾 14 行が `BcCompression`、鍵ごとの照らしの対象 43 → 57 |
+| `other_format_keys_have_no_row` | 除く鍵 43 → 57 |
+| `format_keys_follow_the_family_rule_through_metal_capability_of` | 回す鍵 43 のまま |
+
+### device に触らない試験
+
+| 試験 | 照らす値 |
+| ---- | -------- |
+| `texture_format_bc_capture_tests::bc_keys_by_eight_captures` | 14 鍵が重ならず、`TEXTURE_FORMAT_QUERY_KEYS` にあり、形式の鍵の表に 1 行ずつ（規則は `BcCompression`）、機能の表・表示先の表に行が無い。8 つの捕捉の値（捕捉の失敗・family なしで BC 偽・family なしで BC 真・世代 6 で偽・世代 7 で偽・世代 7 で真・世代 8 で真・世代 9 で真）で上の値。`S0` は捕捉の失敗だけ |
+| `texture_format_bc_capture_tests::format_unit_equals_query_ex_of_the_bc_keys` | `TEXTURE_FORMAT_ROWS` の 14 組で、`texture_format_features(format).format_query()` が同じ鍵の `query_ex` と等しく、上の値とも等しい |
+| `texture_format_bc_capture_tests::bc_rows_pass_the_common_table_checks`（`test-support` のとき） | 形式の鍵の表が `check_table_keys`・`check_table_queries`（8 つの捕捉の値）を通る |
+| `texture_format_bc_capture_tests::bc_keys_are_looked_up_by_exact_match` | 似た綴りの鍵・空の鍵・上限と downlevel の鍵の全件が、8 つの捕捉の値で `metal_capability_of` と `query_ex` の両方とも `UNLISTED_FEATURE_QUERY` |
+| `texture_format_bc_capture_tests::bc_plans_match_the_queries`（`graphics` のとき） | 14 形式の 8×8・2D・`TEXTURE_BINDING` の記述子で、Apple の family がある 5 つの捕捉の値について、「作成の計画が `Ok` かつ `bc_creatable` が真」と「問合せが `S2`」が等しく、どちらも `bc_texture_compression` の真偽と等しい。family なしの 2 つは計画が `Unsupported`（`create_texture`・Metal） |
+
+### 確かめ方
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-metal --lib backend_metal::texture_format_bc_capture_tests
+cargo test -p fandhe-silicon-contract --features backend-metal,graphics --lib backend_metal::texture_format_bc_capture_tests
+cargo test -p fandhe-silicon-contract --all-features --lib backend_metal::texture_format_bc_capture_tests
+```
+
+先の 2 つはそれぞれ `3 passed`・`4 passed`、`--all-features` は `5 passed`（いずれも `0 failed; 0 ignored`）になる。
 
 ## 段
 
