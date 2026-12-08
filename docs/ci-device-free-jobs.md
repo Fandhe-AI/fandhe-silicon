@@ -62,6 +62,7 @@ CI で動かす、機材（実機・GPU）の要らない検査の枠につい�
 | `verify-macos` | `make build-profiles` | `scripts/build-profiles.sh` | `verify` と同じ feature の組ごとの確かめを macOS で流す（`backend-metal` 単独の組と `--all-features` の組を含む。Linux では macOS 向けの依存がビルドされない） |
 | `verify-macos` | `make profile-test-count-check` | `scripts/profile-test-count-check.sh` | `verify` と同じ照合を macOS で流す（ComputeOnly の組が Metal の依存を実際にビルドする） |
 | `verify-macos` | `make measure-verify` | `scripts/measure-verify.sh` | `deny` と同じ測定専用の別 workspace（`measure/`）の fmt / clippy / test / 依存の検査を macOS で流す（回帰テストは持たない） |
+| `verify-macos` | `make public-api-webgpu-check` | `scripts/public-api-webgpu-check.sh` | `deny` と同じ公開面の WebGPU の名前の検査を macOS で流す（rustdoc の JSON は流した OS の target で作る。回帰テストは流さない） |
 | `deny` | `make deny` | `scripts/deny.sh` | 依存（ライセンス・ソース・禁止対象）と workspace の path の検査、製品の依存グラフの wgpu 系 crate の検査（`record:` の件数がログに残る）、契約の crate のプロファイルごとの依存グラフの検査と陽性対照（`record:`・`positive-control:` の行がログに残る） |
 | `deny` | `make measure-verify` | `scripts/measure-verify.sh` | 測定専用の別 workspace（`measure/`）の fmt / clippy / test / 依存の検査（回帰テストは持たない） |
 | `deny` | `make wasm-verify` | `scripts/wasm-verify.sh` | wasm32 向けの別 workspace（`wasm/`）の fmt / clippy（ホストと wasm32）/ test / wasm32 の build / `crates/core` と `crates/contract` の試験の wasm32 型検査 / wasm32 のコンパイル試験の検査（[wasm32-compile-probe-check](./wasm32-compile-probe-check.md)）/ 依存の検査（回帰テストは持たない） |
@@ -260,6 +261,19 @@ python3 が無い場合の終了コード 2 を確かめるケースは無い。
 | `make test-ci-frame-check` | 検査自体の回帰テスト（末尾に `passed: <件数>, failed: <件数>`） |
 | `grep -n "run: make " .github/workflows/ci.yml` | 上の対応表と `ci.yml` の突き合わせ |
 | PR の CI の `verify-macos` のログ | `[measure-verify.sh] cargo fmt --all --check (measure/)`・`[measure-verify.sh] cargo clippy (measure/) -D warnings`・`[measure-verify.sh] cargo test (measure/)`・`[measure-verify.sh] deps-check (measure/)` の 4 行が出る |
+
+## `verify-macos` の公開面の WebGPU の名前の検査（TASK-155）
+
+`ci.yml` の `verify-macos` に、`make profile-test-count-check` の後のステップとして `make public-api-webgpu-check` を足している。条件・`continue-on-error` は無く、`timeout-minutes`・check 名・`ci-complete` の `needs` は変えていない。`deny` ジョブの同じステップも残っている。
+
+`verify-macos` は PR では起動せず main への push でだけ起動するので、このステップの結果は main への push の run で読む。
+
+| コマンド | 確かめること |
+| -------- | ------------ |
+| `make ci-frame-check` | 実物の `ci.yml` が F1〜F6 を満たす（終了コード 0） |
+| `make test-ci-frame-check` | 検査自体の回帰テスト（末尾に `passed: <件数>, failed: <件数>`） |
+| `grep -n "run: make " .github/workflows/ci.yml` | `make public-api-webgpu-check` が `deny` と `verify-macos` の 2 か所にある |
+| `make public-api-webgpu-check`（Linux で流した場合） | `ok:` の行が出て終了コード 0 |
 
 ## 関連
 

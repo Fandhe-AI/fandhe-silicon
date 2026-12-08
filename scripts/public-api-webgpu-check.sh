@@ -77,7 +77,7 @@
 #   scanned の末尾に `webgpu_names=<n>`、record の末尾に `webgpu_names_total=<n>`。組 B の JSON にも同じ規則をかけ、
 #      組 A で数えた同じ (crate, 名前, 種類, 語) は同じ個数まで引いて、組 A と組 B の和集合で数える
 #      （`native-blocking-wait` の裏のアイテムは組 B にだけ現れる）。(4) の対象にならない種類（const・static・field・module・
-#      関連型・関連定数・マクロ）は数えない。JSON は Linux で生成するので、`cfg(target_os)` で外れる面は見ない。
+#      関連型・関連定数・マクロ）は数えない。JSON は流した OS の target で作り、その組で見える面を数える（CI では Linux の `deny` と macOS の `verify-macos` の両方で流す）。
 #      外部 crate を指す glob の再公開・解決できない参照先は、組 A・B とも (1) と同じ規則で終了コード 2。
 #   commit は JSON を作る経路では ROOT_DIR の HEAD（変更が在れば末尾に `-dirty`）、--json の経路では `-`。
 #
@@ -90,7 +90,7 @@
 #   出力: scanned の末尾に `submit_token_ops=<n> submit_token_violations=<n>`、record の末尾に
 #   `submit_token_checked=<0|1> submit_token_ops_total=<n> submit_token_violations_total=<n>`、ok の末尾に `, submit token ops ok|skipped`、
 #   違反は `violation: crate=<c> features=<f> item=<名前> kind=function check=submit-token-op reason=not-allowed`。
-#   (5) の検査しないもの: `SubmitToken` を受けない口、名前だけで照合するので一覧と同じ名前の別の口、`cfg(target_os)` で外れる面、
+#   (5) の検査しないもの: `SubmitToken` を受けない口、名前だけで照合するので一覧と同じ名前の別の口、流した OS の target で外れる面、
 #   `#[doc(hidden)]` の公開の口、`SubmitToken` の impl に無い trait の既定の本体だけの `Self` メソッド、
 #   exec・upper・wasm-abi の公開面、production の組。
 #

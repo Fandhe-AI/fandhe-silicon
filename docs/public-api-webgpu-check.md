@@ -271,3 +271,15 @@
 | 4 | 印は `submit` の戻り値で得られ、投入せずに落とした記録先からも拒まれた投入からも払い出されない | `submit_returns_token`・`dropped_encoder_issues_no_token`・`rejected_submit_issues_no_token` | 3 本とも ok |
 | 5 | 払い出していない印を `poll` が受け付けない | `poll_reports_lost_for_foreign_or_unissued_tokens`（`crates/core/tests/stub_device_queue.rs`、TASK-156） | ok |
 | 6 | unsafe・依存の差分が 0 | `git diff --stat origin/main`・`make deps-check` | `Cargo.lock`・`deps-approved.toml` の差分なし。`make deps-check` は終了コード 0 |
+
+## macOS の組でも流す（TASK-155 の 4/5）
+
+- rustdoc の JSON は流した OS の target で作るので、macOS で流すと `cfg(target_os = "macos")` の公開面も数に入る。
+- CI では Linux の `deny` ジョブと macOS の `verify-macos` ジョブの 2 か所で `make public-api-webgpu-check` を流す。回帰テスト（`make test-public-api-webgpu-check`）は `deny` ジョブだけで流す。
+- `verify-macos` は main への push でだけ起動する。
+
+| コマンド | 確かめること |
+| -------- | ------------ |
+| `grep -n "run: make public-api-webgpu-check" .github/workflows/ci.yml` | 2 行（`deny` と `verify-macos`）が出る |
+| `make ci-frame-check` | 終了コード 0 |
+| `make public-api-webgpu-check` | `ok:` の行が出る（流した OS の組の結果） |
