@@ -16,10 +16,22 @@ use std::path::Path;
 const WORD: &str = "__backend_downcast_ref";
 const DEVICE_RS: &str = "crates/core/src/device.rs";
 
+/// 各エントリのパスを集める。読めないエントリは `errors` へ。
+fn entry_paths(rd: fs::ReadDir, errors: &mut Vec<String>) -> Vec<std::path::PathBuf> {
+    let mut paths = Vec::new();
+    for e in rd {
+        match e {
+            Ok(e) => paths.push(e.path()),
+            Err(err) => errors.push(format!("read_dir entry: {err}")),
+        }
+    }
+    paths
+}
+
 /// `dir` の下の `.rs` を名前順に集める。読めないものは `errors` へ。
 fn walk(dir: &Path, base: &Path, out: &mut Vec<(String, String)>, errors: &mut Vec<String>) {
     let mut entries: Vec<_> = match fs::read_dir(dir) {
-        Ok(rd) => rd.filter_map(Result::ok).map(|e| e.path()).collect(),
+        Ok(rd) => entry_paths(rd, &mut *errors),
         Err(e) => {
             errors.push(format!("{}: {e}", dir.display()));
             return;
@@ -50,7 +62,7 @@ fn collect_src_files(crates_dir: &Path) -> (Vec<(String, String)>, Vec<String>) 
     let mut out = Vec::new();
     let mut errors = Vec::new();
     let mut crates: Vec<_> = match fs::read_dir(crates_dir) {
-        Ok(rd) => rd.filter_map(Result::ok).map(|e| e.path()).collect(),
+        Ok(rd) => entry_paths(rd, &mut errors),
         Err(e) => {
             errors.push(format!("{}: {e}", crates_dir.display()));
             return (out, errors);
