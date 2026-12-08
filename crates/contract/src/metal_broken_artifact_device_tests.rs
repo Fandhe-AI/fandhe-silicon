@@ -710,6 +710,7 @@ impl Drop for ScratchDir {
         let _ = fs::remove_dir_all(&self.path);
     }
 }
+
 #[cfg(test)]
 mod pure_tests {
     use super::*;
@@ -1455,6 +1456,7 @@ mod pure_tests {
         assert!(b.path().is_dir());
     }
 }
+
 /// device に触る部分と、それを使う `#[ignore]` 付きの試験。
 #[cfg(target_os = "macos")]
 mod device {
