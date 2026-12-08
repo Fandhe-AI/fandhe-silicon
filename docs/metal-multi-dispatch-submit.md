@@ -14,6 +14,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 流しの本体 | `crates/contract/src/dispatch_flow.rs` の `run_repeated`（単体試験のビルドの中だけ） | `git grep -n "fn run_repeated" -- crates/contract/src/dispatch_flow.rs` |
 | 純粋な部品と単体試験 | `crates/contract/src/metal_multi_dispatch_device_tests.rs` | `git grep -n "fn " -- crates/contract/src/metal_multi_dispatch_device_tests.rs` |
 | mod の条件 | `lib.rs` の `#[cfg(all(test, feature = "backend-metal", feature = "test-support"))]` | `git grep -n -B1 "mod metal_multi_dispatch_device_tests" -- crates/contract/src/lib.rs` |
+| device の要る試験 | 同ファイルの module `device`（`#[cfg(all(target_os = "macos", feature = "native-blocking-wait"))]`） | `git grep -n -A1 "ignore = \"touches the Metal device" -- crates/contract/src/metal_multi_dispatch_device_tests.rs` |
 | 共通の控えと照らし | [metal-dispatch-bindings](metal-dispatch-bindings.md) | 同左 |
 
 ## 流しの本体と CPU の参照（1/4）
@@ -48,6 +49,23 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | `dispatch_flow::pure_tests::the_repeated_run_rejects_zero_and_frees_on_every_failure` | 0 回は確保の前に断る。手順ごとの失敗で上の語が返り、解放していないバッファは 0 |
 | `metal_multi_dispatch_device_tests::pure_tests` | 参照・回数の検査・判定・期待する記録の列・使い回す数・起動の形・MSL の入口が 1 つ |
 
+## N=1 と N=8 の device の要る試験（2/4）
+
+module `device` の `#[ignore = "touches the Metal device; run only in a dedicated device session"]` 付きの試験 2 本。feature の組は `backend-metal,native-blocking-wait,test-support`。`CallProbe` で包んだ device に `run_repeated` を流し、判定は core の試験の枠（`judge_and_export`）で行う。組み合わせの環境変数が無いときも失敗になる。
+
+| 試験 | N | 断言 |
+| ---- | -- | ---- |
+| `one_dispatch_in_one_submit_matches_reference` | 1 | 出力が参照 `i + N` と一致（`stage_verdict`）。`CallProbe::finish` が `Match` |
+| `eight_dispatches_in_one_submit_match_reference` | 8 | 同上 |
+
+`CallProbe::finish` が照らすもの。
+
+- dispatch が N 件で、各件の束縛は 1 つ・定数は slot 1 に要素数
+- どの記録もその後に投入がある。記録と投入の間に確保が無い
+- 確保は 1 件（使い回す数は N − 1）で、ほかに確保が無い
+
+投入の数は `finish` の要約の行 `calls … submits=` に出る。失敗の出力は固定の語と種類だけで、値とハンドルの識別子を出さない。受ける環境変数は試験の枠の分だけ（`FANDHE_SILICON_TEST_MACHINE_COMBINATION`・`FANDHE_SILICON_TEST_RECORD_DIR`）。
+
 ## 確かめ方
 
 Linux でも流れる、device に触れない試験。
@@ -62,4 +80,11 @@ macOS 向けの型検査。
 ```bash
 cargo clippy -p fandhe-silicon-contract --target aarch64-apple-darwin \
   --features backend-metal,native-blocking-wait,test-support --lib --tests -- -D warnings
+```
+
+device の要る試験は macOS で、専用の device の回にだけ流す。
+
+```bash
+cargo test --release -p fandhe-silicon-contract --features backend-metal,native-blocking-wait,test-support \
+  --lib metal_multi_dispatch_device_tests::device -- --ignored
 ```
