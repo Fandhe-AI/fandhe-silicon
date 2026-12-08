@@ -59,6 +59,7 @@
 mod format_query;
 #[cfg(feature = "graphics")]
 mod graphics;
+mod query;
 mod sampler;
 #[cfg(feature = "vulkan-shader-arith")]
 mod shader_arith;
@@ -1204,6 +1205,8 @@ struct Buffers {
     targets: graphics::TargetTable,
     /// テクスチャの表。確保の数をバッファと合わせて照らすため、同じ錠の中に置く。
     textures: texture::TextureTable,
+    /// 問合せの組の表。
+    queries: query::QuerySetTable,
 }
 
 impl Buffers {
@@ -2676,6 +2679,8 @@ struct VulkanDevice {
     graphics: graphics::TargetContext,
     /// テクスチャの作成が読む捕捉。
     texture: texture::TextureContext,
+    /// 問合せの組が読む捕捉。
+    query: query::QueryContext,
     /// 同時に生きるサンプラーの数の上限（`maxSamplerAllocationCount`）。`open_device` が捕捉する。
     max_sampler_allocation_count: u32,
     /// サンプラーの表。専用の錠で、バッファの表の錠と同時に持たない。
@@ -2707,7 +2712,7 @@ struct VulkanDevice {
 
 impl Drop for VulkanDevice {
     /// 投入済みの fence と command buffer を queue の仕事を待ってから解放し、続けて表に残るバッファ（`free` されなかったもの）・
-    /// 描画先（feature `graphics` のビルド）・再利用の一覧のバッファを、`Native` が device を破棄する前に解放する。
+    /// 描画先（feature `graphics` のビルド）・問合せの組・再利用の一覧のバッファを、`Native` が device を破棄する前に解放する。
     fn drop(&mut self) {
         // 待つ前に門を全部開け、門の semaphore と device を錠から外す。開けられなければ待たずに手放す。
         #[cfg(feature = "fault-injection")]
@@ -2820,6 +2825,7 @@ impl Drop for VulkanDevice {
                     device,
                     &mut buffers.textures,
                 );
+                query::destroy_all(device, &mut buffers.queries);
             }
             sampler::release_on_drop(
                 device,
@@ -3006,6 +3012,7 @@ fn open_device(req: &DeviceRequest) -> Result<VulkanDevice, ContractError> {
             .get_physical_device_queue_family_properties(physical)
     };
     let family = select_queue_family(&families, req.profile)?;
+    let query = query::capture(&families, family, &properties.limits);
 
     // SAFETY: `physical` はこの instance の物理 device。
     let supported = unsafe { native.instance.get_physical_device_features(physical) };
@@ -3104,6 +3111,7 @@ fn open_device(req: &DeviceRequest) -> Result<VulkanDevice, ContractError> {
         samplers: Mutex::new(sampler::SamplerTable::default()),
         memory_types,
         heap_sizes,
+        query,
         texture: texture::TextureContext {
             physical,
             version_supported: api_version_at_least_1_3(effective_api_version(
@@ -3169,6 +3177,9 @@ impl Capabilities for VulkanDevice {
 }
 
 impl Device for VulkanDevice {
+    fn query_sets(&self) -> Option<&dyn fandhe_silicon_core::query_set::QuerySetOps> {
+        Some(self)
+    }
     fn textures(&self) -> Option<&dyn fandhe_silicon_core::texture::TextureOps> {
         // 専用確保（1.1 core）と `maxMemoryAllocationSize`（1.3 で捕捉）に頼るので、実効の版が 1.3 未満では口を出さない。
         self.texture.version_supported.then_some(self)
@@ -3719,6 +3730,13 @@ impl VulkanDevice {
 
     /// 解放を保留したバッファのうち、最後に使った投入が終わったものを再利用の一覧へ回す。両方の錠を握って呼ぶ。
     fn retire_finished(&self, buffers: &mut Buffers, state: &QueueState) {
+        if buffers.queries.has_pending()
+            && let Some(device) = self.native.device.as_ref()
+        {
+            query::release_finished_pools(device, &mut buffers.queries, |sequence| {
+                state.submissions.is_unfinished(sequence)
+            });
+        }
         if buffers.pending.is_empty() {
             return;
         }
@@ -3733,7 +3751,7 @@ impl VulkanDevice {
     /// 回収の点の入口。保留が無ければ投入済みの表の錠を取らずに戻る。錠はバッファの表、次に投入済みの表の順に取る。
     fn release_finished(&self) {
         let mut buffers = self.lock();
-        if buffers.pending.is_empty() {
+        if buffers.pending.is_empty() && !buffers.queries.has_pending() {
             return;
         }
         let mut state = self.lock_submit();
