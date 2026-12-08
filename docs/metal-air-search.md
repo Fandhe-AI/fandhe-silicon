@@ -16,7 +16,7 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 | 項目 | 内容 |
 | ---- | ---- |
 | `AirPattern` | 名前（`id`）と数える識別子（`symbol`） |
-| `F16_FMA_PATTERN` / `SUBGROUP_SUM_U32_PATTERN` / `SUBGROUP_SUM_F32_PATTERN` / `ATOMIC_ADD_PATTERN` | 4 操作のパターン。`symbol` は順に `air.fma.f16`・`air.simd_sum`・`air.simd_sum`・`air.atomic.global.add.f32` |
+| `F16_FMA_PATTERN` / `SUBGROUP_SUM_U32_PATTERN` / `SUBGROUP_SUM_F32_PATTERN` / `ATOMIC_ADD_PATTERN` | 4 操作のパターン。`symbol` は順に `air.fma.f16`・`air.simd_sum.u.i32`・`air.simd_sum.f32`・`air.atomic.global.add.f32` |
 | `OP_PATTERNS` | 上の 4 つをこの順に並べた配列 |
 | `AirReport` | `count(function, id)`（無ければ `None`）と `functions()`（本文のある関数を出現の順で） |
 | `AirSearchError` | `Err` の種類。`as_str()` と `Display` は固定の英語の文言 |
@@ -29,8 +29,8 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 - 行頭に字下げの無い `define` の行から、`}` だけの行までを 1 つの関数の本文とし、`define` の行の最初の `@` の後ろの識別子を名前にする。
 - 数えるのは本文の中だけ。`declare` の行と、関数の外の行は数えない。
 - 本文の行は最初の `;` から行末を除き、残りの `@` ごとに後ろの識別子を読む。
-- 識別子が `symbol` と等しいか `symbol.` で始まるとき、そのパターンに 1 件足す（`air.simd_sum.u.i32` は `air.simd_sum` に当たり、`air.fma.f16x` は `air.fma.f16` に当たらない）。
-- `symbol` が同じ 2 つのパターンには、それぞれに 1 件ずつ足す。
+- 識別子が `symbol` と等しいか `symbol.` で始まるとき、そのパターンに 1 件足す（`air.simd_sum.f32.v2` は `air.simd_sum.f32` に当たり、`air.fma.f16x` は `air.fma.f16` に当たらない）。
+- u32 の総和と f32 の総和は接尾辞まで含めて区別し、互いの呼び出しを数えない。
 - 別の関数の呼び出しは、その関数の件数に足さない。
 - 識別子に使う字は英数字と `_`・`.`・`$`・`-` だけ。`@"name"` の形（引用符つきの名前）は読めず、その呼び出しは数えない。
 - コメントは最初の `;` で切るので、`;` を含む文字列の中の `@` は数えない。

@@ -23,16 +23,16 @@ pub const F16_FMA_PATTERN: AirPattern = AirPattern {
     symbol: "air.fma.f16",
 };
 
-/// u32 の subgroup の総和のパターン（型の接尾辞つきの名前にも当たる）。
+/// u32 の subgroup の総和のパターン（型の接尾辞まで含めて区別する）。
 pub const SUBGROUP_SUM_U32_PATTERN: AirPattern = AirPattern {
     id: "subgroup-sum-u32",
-    symbol: "air.simd_sum",
+    symbol: "air.simd_sum.u.i32",
 };
 
-/// f32 の subgroup の総和のパターン（`symbol` は u32 と同じ）。
+/// f32 の subgroup の総和のパターン。
 pub const SUBGROUP_SUM_F32_PATTERN: AirPattern = AirPattern {
     id: "subgroup-sum-f32",
-    symbol: "air.simd_sum",
+    symbol: "air.simd_sum.f32",
 };
 
 /// f32 の atomic の加算のパターン。

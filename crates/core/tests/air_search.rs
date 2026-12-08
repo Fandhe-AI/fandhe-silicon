@@ -63,8 +63,8 @@ define void @b() {\n  ret void\n}\n";
 fn typed_suffix_is_counted() {
     let ir = "define void @k() {\n  %1 = call i32 @air.simd_sum.u.i32(i32 %v)\n  %2 = call float @air.simd_sum.f32(float %w)\n  ret void\n}\n";
     let r = search(ir, &OP_PATTERNS).unwrap();
-    assert_eq!(r.count("k", "subgroup-sum-u32"), Some(2));
-    assert_eq!(r.count("k", "subgroup-sum-f32"), Some(2));
+    assert_eq!(r.count("k", "subgroup-sum-u32"), Some(1));
+    assert_eq!(r.count("k", "subgroup-sum-f32"), Some(1));
 }
 
 #[test]
@@ -211,8 +211,8 @@ fn op_patterns_are_the_four() {
         got,
         [
             ("f16-fma", "air.fma.f16"),
-            ("subgroup-sum-u32", "air.simd_sum"),
-            ("subgroup-sum-f32", "air.simd_sum"),
+            ("subgroup-sum-u32", "air.simd_sum.u.i32"),
+            ("subgroup-sum-f32", "air.simd_sum.f32"),
             ("atomic-add", "air.atomic.global.add.f32"),
         ]
     );
