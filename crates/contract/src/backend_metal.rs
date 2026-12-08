@@ -95,6 +95,7 @@ use fandhe_silicon_core::capability_requirement::{
 use fandhe_silicon_core::capability_table::{
     FeatureRow, UNLISTED_FEATURE_QUERY, find_row, query_from_table,
 };
+use fandhe_silicon_core::device::Profile;
 use fandhe_silicon_core::device_lost::LostCallback;
 use fandhe_silicon_core::error::DeviceLostReason;
 use fandhe_silicon_core::error::UnsupportedReason;
@@ -1319,6 +1320,32 @@ fn check_required_function_constants(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 struct GenerationExhausted;
+
+/// `Shared` の共有の表で、`profile` が指す場所の番号。検査を通った `ComputeOnly` と `Graphics` だけが `Some`。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn shared_slot(profile: Profile) -> Option<usize> {
+    match profile {
+        Profile::ComputeOnly => Some(0),
+        Profile::Graphics => Some(1),
+        _ => None,
+    }
+}
+
+/// 表の場所の弱い参照から、共有できる値を取り出す。
+///
+/// 参照が空、全部の持ち主が落ちている、または `is_lost` が真（ロスト済み）のときは `None`。
+/// 値を作らずに判定できるよう、値の型は呼び出し側が決める。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn upgrade_unless_lost<T>(
+    slot: Option<&std::rc::Weak<T>>,
+    is_lost: impl FnOnce(&T) -> bool,
+) -> Option<std::rc::Rc<T>> {
+    let strong = slot?.upgrade()?;
+    if is_lost(&strong) {
+        return None;
+    }
+    Some(strong)
+}
 
 /// ロストの状態。最初のロストの理由と、登録されたコールバック 1 つを錠の中に持つ。
 ///
@@ -10234,6 +10261,7 @@ mod imp {
     use std::collections::HashMap;
     use std::ffi::c_void;
     use std::ptr::NonNull;
+    use std::rc::{Rc, Weak};
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -10296,6 +10324,7 @@ mod imp {
     #[cfg(feature = "graphics")]
     use super::{TextureKind, TexturePlan, bc_creatable, texture_plan};
     use super::{destroy_in_order, run_callbacks};
+    use super::{shared_slot, upgrade_unless_lost};
     use fandhe_silicon_core::capability_requirement::Requirement;
     #[cfg(feature = "graphics")]
     use fandhe_silicon_core::execution::ConstantBinding;
@@ -10477,7 +10506,17 @@ mod imp {
     ///
     /// 照らす順は、背後実装、プロファイル（`Graphics` の feature、`CpuOnly`、未知の値）、所有形態。
     /// 最初に当たったものを返し、そのあいだは Metal の呼び出しをしない。
+    #[cfg(any(test, feature = "fault-injection"))]
     fn request_with(req: DeviceRequest, faults: Faults) -> Result<Box<dyn Device>, ContractError> {
+        request_inner(req, faults, false)
+    }
+
+    /// `request_with` の本体。`use_table` が真のときだけ、`Shared` で共有の表を読み書きする。
+    fn request_inner(
+        req: DeviceRequest,
+        faults: Faults,
+        use_table: bool,
+    ) -> Result<Box<dyn Device>, ContractError> {
         if req.backend != BACKEND {
             return Err(ContractError::InvalidCombination(format!(
                 "Metal provider cannot serve backend {:?}",
@@ -10506,12 +10545,7 @@ mod imp {
         }
         let imported: Option<Retained<ProtocolObject<dyn MTLDevice>>> = match &req.ownership {
             DeviceOwnership::ProductIndependent => None,
-            DeviceOwnership::Shared => {
-                return Err(ContractError::Unsupported {
-                    op: "request(DeviceOwnership::Shared)",
-                    backend: BACKEND,
-                });
-            }
+            DeviceOwnership::Shared => None,
             DeviceOwnership::Imported { native } => Some(
                 native
                     .__backend_downcast_ref::<Retained<ProtocolObject<dyn MTLDevice>>>()
@@ -10529,6 +10563,16 @@ mod imp {
                 ));
             }
         };
+
+        let shared = matches!(req.ownership, DeviceOwnership::Shared);
+        let slot = shared_slot(req.profile);
+        if shared && use_table {
+            // 借用は弱い参照の複製だけの間で、upgrade と破棄は借用の外で行う。
+            let weak = slot.and_then(|i| SHARED_DEVICES.with(|t| t.borrow()[i].clone()));
+            if let Some(inner) = upgrade_unless_lost(weak.as_ref(), |d| d.lost.is_lost()) {
+                return Ok(Box::new(SharedMetalDevice { inner }));
+            }
+        }
 
         let device = match imported {
             Some(device) => device,
@@ -10598,13 +10642,113 @@ mod imp {
             created.graphics_enabled = matches!(req.profile, Profile::Graphics);
             created
         };
+        if shared {
+            let inner = Rc::new(created);
+            if use_table && let Some(i) = slot {
+                SHARED_DEVICES.with(|t| t.borrow_mut()[i] = Some(Rc::downgrade(&inner)));
+            }
+            return Ok(Box::new(SharedMetalDevice { inner }));
+        }
         Ok(Box::new(created))
+    }
+
+    thread_local! {
+        /// `request` を呼んだスレッドごとの `Shared` の表。`profile` の場所ごとの弱い参照を持つ。
+        static SHARED_DEVICES: RefCell<[Option<Weak<MetalDevice>>; 2]> =
+            const { RefCell::new([None, None]) };
+    }
+
+    /// `Shared` で返す値。同じ `MetalDevice` への参照を持ち、各口を中の device に委ねる。
+    ///
+    /// 最後の 1 つが落ちたときだけ、`MetalDevice` の `Drop` が解放する。
+    struct SharedMetalDevice {
+        inner: Rc<MetalDevice>,
+    }
+
+    impl Capabilities for SharedMetalDevice {
+        fn query(&self, feature: FeatureId) -> CapabilityLevel {
+            self.inner.query(feature)
+        }
+
+        fn limits(&self) -> &LimitsTable {
+            self.inner.limits()
+        }
+
+        fn query_ex(&self, feature: FeatureId) -> CapabilityQuery {
+            self.inner.query_ex(feature)
+        }
+    }
+
+    impl Device for SharedMetalDevice {
+        fn backend(&self) -> BackendKind {
+            self.inner.backend()
+        }
+
+        fn ownership(&self) -> &DeviceOwnership {
+            self.inner.ownership()
+        }
+
+        fn generation(&self) -> u64 {
+            self.inner.generation()
+        }
+
+        fn memory(&self) -> &dyn MemoryOps {
+            self.inner.memory()
+        }
+
+        fn queue(&self) -> &dyn CommandQueue {
+            self.inner.queue()
+        }
+
+        fn diagnostics(&self) -> DeviceDiagnostics {
+            self.inner.diagnostics()
+        }
+
+        fn compute(&self) -> Option<&dyn ComputeOps> {
+            self.inner.compute()
+        }
+
+        fn query_sets(&self) -> Option<&dyn QuerySetOps> {
+            self.inner.query_sets()
+        }
+
+        #[cfg(feature = "graphics")]
+        fn graphics(&self) -> Option<&dyn GraphicsOps> {
+            self.inner.graphics()
+        }
+
+        #[cfg(feature = "graphics")]
+        fn textures(&self) -> Option<&dyn TextureOps> {
+            self.inner.textures()
+        }
+
+        #[cfg(feature = "native-blocking-wait")]
+        fn native_kernels(&self) -> Option<&dyn NativeKernelOps> {
+            self.inner.native_kernels()
+        }
+
+        #[cfg(feature = "fault-injection")]
+        fn fault_hooks(&self) -> Option<&dyn FaultHooks> {
+            self.inner.fault_hooks()
+        }
+
+        #[cfg(feature = "artifact-inspection")]
+        fn artifact_hooks(&self) -> Option<&dyn ArtifactHooks> {
+            self.inner.artifact_hooks()
+        }
+
+        /// 最後の 1 つのときだけ中の device を破棄する。ほかは参照を手放すだけ。
+        fn destroy(self: Box<Self>) {
+            if let Ok(device) = Rc::try_unwrap(self.inner) {
+                Device::destroy(Box::new(device));
+            }
+        }
     }
 
     /// Metal の背後実装で device を作る入口。
     ///
     /// `request` は `Metal` の背後実装・`ComputeOnly`（`graphics` feature が有効なら `Graphics` も）・
-    /// `ProductIndependent` か `Imported` の組を受ける。`ProductIndependent` では、呼ぶたびに新しい
+    /// `ProductIndependent`・`Shared`・`Imported` の組を受ける。`ProductIndependent` では、呼ぶたびに新しい
     /// device とコマンドキューを作り、共有しない。`Imported` では、`NativeDeviceHandle` に包まれた
     /// Metal の device への参照を保持する値を採用し、その上に新しくコマンドキューを作る。
     #[derive(Debug, Clone, Copy, Default)]
@@ -10615,7 +10759,8 @@ mod imp {
         ///
         /// - 背後実装が Metal でない、`CpuOnly`、`graphics` が無効での `Graphics`:
         ///   `InvalidCombination`（device を作る前）。
-        /// - `Shared`: `Unsupported`（device を作る前）。
+        /// - `Shared`: 同じスレッド・同じ `profile` の生きていてロストしていない device があれば、それを共有して返す。
+        ///   無ければ（ロスト済み・全部落ちた後を含む）新しく作る。`ProductIndependent`・`Imported` とは共有しない。
         /// - `Imported` の中身が Metal の device への参照を保持する値でない: `InvalidCombination`（device を作る前）。
         ///   合う中身なら、既定の device は取らず渡された device を使い、その上にコマンドキューを作る。
         /// - 既定の device またはコマンドキューが得られない: `DeviceUnavailable`。
@@ -10623,7 +10768,7 @@ mod imp {
         /// 別の背後実装へは切り替えない。
         fn request(req: DeviceRequest) -> Result<Box<dyn Device>, ContractError> {
             note_request_call();
-            request_with(req, Faults::default())
+            request_inner(req, Faults::default(), true)
         }
     }
 
@@ -31719,5 +31864,38 @@ mod compute_requirement_tests {
         let caps = FakeCaps::new(None);
         assert_eq!(accept(&caps, &msl(), &unique(), &[]).ok(), Some(Vec::new()));
         assert_eq!(caps.queries.get(), 0);
+    }
+}
+
+#[cfg(test)]
+mod shared_table_tests {
+    use super::{Profile, shared_slot, upgrade_unless_lost};
+    use std::rc::Rc;
+
+    #[test]
+    fn slots_differ_for_compute_and_graphics_only() {
+        let compute = shared_slot(Profile::ComputeOnly);
+        let graphics = shared_slot(Profile::Graphics);
+        assert!(compute.is_some() && graphics.is_some());
+        assert_ne!(compute, graphics);
+        assert_eq!(shared_slot(Profile::CpuOnly), None);
+    }
+
+    #[test]
+    fn empty_or_dropped_slots_give_none() {
+        assert!(upgrade_unless_lost::<u32>(None, |_| false).is_none());
+        let rc = Rc::new(1_u32);
+        let weak = Rc::downgrade(&rc);
+        drop(rc);
+        assert!(upgrade_unless_lost(Some(&weak), |_| false).is_none());
+    }
+
+    #[test]
+    fn live_slot_gives_the_same_value_unless_lost() {
+        let rc = Rc::new(1_u32);
+        let weak = Rc::downgrade(&rc);
+        let got = upgrade_unless_lost(Some(&weak), |_| false).expect("live");
+        assert!(Rc::ptr_eq(&rc, &got));
+        assert!(upgrade_unless_lost(Some(&weak), |_| true).is_none());
     }
 }
