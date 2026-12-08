@@ -735,6 +735,8 @@ fn open_device(req: DeviceRequest) -> Result<CudaDevice, ContractError> {
 }
 
 /// `open_device` の本体。NVRTC の版の問合せの結果は `nvrtc` が返す値を保持する。
+/// NVRTC の版の照らしが通れば、登録の表の probe を `capture_cuda_probe` で 1 回試して `probe` に保つ。
+/// probe の失敗は `request` を失敗させない。
 /// 差し込みの provider（feature `fault-injection`）は、`nvrtc` に差し込みの結果を返す閉包を渡す。
 fn open_device_with(
     req: DeviceRequest,
@@ -781,7 +783,7 @@ fn open_device_with(
             || ContractError::DeviceUnavailable("device counter space is exhausted".into());
         let id = __backend_next_device_id().ok_or_else(exhausted)?;
         let generation = take_next(&NEXT_GENERATION).ok_or_else(exhausted)?;
-        Ok(CudaDevice {
+        let mut device = CudaDevice {
             id,
             generation: AtomicU64::new(generation),
             lost: LostState::default(),
@@ -805,6 +807,9 @@ fn open_device_with(
                 compute_capability: attributes.compute_capability,
                 can_map_host_memory,
             },
+            probe: None,
+            #[cfg(test)]
+            probe_compile_calls: AtomicU64::new(0),
             stream,
             buffers: Mutex::new(Buffers::default()),
             readback: Mutex::new(ReadbackMarks::default()),
@@ -834,7 +839,11 @@ fn open_device_with(
             open: Arc::new(OpenEncoders::default()),
             submissions: Mutex::new(Submissions::new()),
             validation: ValidationReporter::new(),
-        })
+        };
+        device.probe = capture_cuda_probe(&device.capabilities, device.nvrtc_version, |row, cc| {
+            device.try_probe_row(row, cc)
+        });
+        Ok(device)
     })
 }
 
@@ -1072,7 +1081,7 @@ fn evaluate(rule: &CudaRule, snapshot: &CapabilitySnapshot) -> CapabilityQuery {
 }
 
 /// 捕捉した値と表から 1 つの機能の値を決める純粋な関数。下位の API を呼ばない。
-/// `CudaDevice` の `query`・`query_ex` から呼ばれる。
+/// `cuda_capability_with_probe` と `capture_cuda_probe` から呼ばれる。
 /// WebGPU の 2 つの口の鍵は鍵の一覧の外にあり、表を引かず捕捉の値によらず `WEBGPU_PORT_UNSUPPORTED` を返す。
 fn cuda_capability_of(snapshot: &CapabilitySnapshot, feature: FeatureId) -> CapabilityQuery {
     if feature == WEBGPU_DEVICE_PORT || feature == WEBGPU_HANDLE_PORT {
@@ -1087,19 +1096,15 @@ fn cuda_capability_of(snapshot: &CapabilitySnapshot, feature: FeatureId) -> Capa
 }
 
 /// `FEATURE_SHADER_FLOAT32_ATOMIC` の probe のソース。f32 の `atomicAdd` を使う。
-#[cfg_attr(not(test), allow(dead_code))]
 const CUDA_PROBE_SOURCE_FLOAT32_ATOMIC: &str = "extern \"C\" __global__ void fandhe_probe_float32_atomic(float* out) { atomicAdd(out, 1.0f); }";
 
 /// `FEATURE_SUBGROUP` の probe のソース。`__shfl_sync` と `__ballot_sync` を使う。
-#[cfg_attr(not(test), allow(dead_code))]
 const CUDA_PROBE_SOURCE_SUBGROUP: &str = "extern \"C\" __global__ void fandhe_probe_subgroup(unsigned int* out) { unsigned int v = __shfl_sync(0xffffffffu, threadIdx.x, 0); unsigned int b = __ballot_sync(0xffffffffu, v == 0u); out[threadIdx.x] = v + b; }";
 
 /// `FEATURE_SUBGROUP_BARRIER` の probe のソース。`__syncwarp` を使う。
-#[cfg_attr(not(test), allow(dead_code))]
 const CUDA_PROBE_SOURCE_SUBGROUP_BARRIER: &str = "extern \"C\" __global__ void fandhe_probe_subgroup_barrier(unsigned int* out) { __syncwarp(); out[threadIdx.x] = 1u; }";
 
 /// probe の登録の表の 1 行。機能を使う短いカーネルのソースと入口名を持つ。
-#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct CudaProbeRow {
     /// probe が確かめる機能の鍵。
@@ -1111,7 +1116,6 @@ struct CudaProbeRow {
 }
 
 /// probe の登録の表。ここに行のある鍵だけが `S3` を返しうる。
-#[cfg_attr(not(test), allow(dead_code))]
 const CUDA_PROBE_TABLE: [CudaProbeRow; 3] = [
     CudaProbeRow {
         feature: FEATURE_SHADER_FLOAT32_ATOMIC,
@@ -1131,13 +1135,11 @@ const CUDA_PROBE_TABLE: [CudaProbeRow; 3] = [
 ];
 
 /// probe の結果。登録の表の行の順に、通ったかどうかを持つ。
-#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct CudaProbeSnapshot {
     passed: [bool; CUDA_PROBE_TABLE.len()],
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 impl CudaProbeSnapshot {
     /// 登録の表の行の順に並べた結果から作る。
     fn from_passed(passed: [bool; CUDA_PROBE_TABLE.len()]) -> Self {
@@ -1154,7 +1156,6 @@ impl CudaProbeSnapshot {
 }
 
 /// probe が通った機能の値。段階は `S3`、理由は無し、根拠は `ProbeCompile`。
-#[cfg_attr(not(test), allow(dead_code))]
 const CUDA_PROBE_PASSED_QUERY: CapabilityQuery = CapabilityQuery {
     level: CapabilityLevel::S3,
     unsupported_reason: None,
@@ -1163,7 +1164,6 @@ const CUDA_PROBE_PASSED_QUERY: CapabilityQuery = CapabilityQuery {
 
 /// 表の戻りが `S2` で、その機能の probe が通っているときだけ `CUDA_PROBE_PASSED_QUERY` を返す。
 /// ほかの組（`probe` が `None`・probe が通らない・`S2` でない戻り・登録の無い鍵）は `base` のまま返す。
-#[cfg_attr(not(test), allow(dead_code))]
 fn cuda_probe_apply(
     base: CapabilityQuery,
     probe: Option<&CudaProbeSnapshot>,
@@ -1178,7 +1178,7 @@ fn cuda_probe_apply(
 }
 
 /// `cuda_capability_of` の値に probe の結果を重ねた値。下位の API を呼ばない。
-#[cfg_attr(not(test), allow(dead_code))]
+/// `CudaDevice` の `query`・`query_ex` から呼ばれる。
 fn cuda_capability_with_probe(
     snapshot: &CapabilitySnapshot,
     probe: Option<&CudaProbeSnapshot>,
@@ -1187,11 +1187,19 @@ fn cuda_capability_with_probe(
     cuda_probe_apply(cuda_capability_of(snapshot, feature), probe, feature)
 }
 
+/// `CudaDevice::query` の本体。`cuda_capability_with_probe` の段階だけを返す。
+fn cuda_query_level(
+    snapshot: &CapabilitySnapshot,
+    probe: Option<&CudaProbeSnapshot>,
+    feature: FeatureId,
+) -> CapabilityLevel {
+    cuda_capability_with_probe(snapshot, probe, feature).level
+}
+
 /// 登録の表の各行を `try_row` で試し、結果を表の行の順に集める。
 /// NVRTC の版の照らしが通らなければ、`try_row` を呼ばずに `None`（probe を実施しない）。
 /// 表の戻りが `S2` でない行は、`try_row` を呼ばずに通らなかったことにする。
 /// `try_row` には行と device の compute capability を渡す。
-#[cfg_attr(not(test), allow(dead_code))]
 fn capture_cuda_probe(
     snapshot: &CapabilitySnapshot,
     nvrtc: NvrtcVersion,
@@ -1716,7 +1724,7 @@ fn guard_pipeline_panic<T>(
 }
 
 /// CUDA C のソースを NVRTC で PTX にする。NVRTC を呼ぶのはこの関数だけ。
-/// ライブラリが無ければ `Unsupported`。`CudaDevice::compile_with_nvrtc` から呼ばれる。
+/// ライブラリが無ければ `Unsupported`。`CudaDevice::compile_with_nvrtc` と `CudaDevice::try_probe_row` から呼ばれる。
 fn compile_cuda_c(source: &str, capability: (i32, i32)) -> Result<Ptx, ContractError> {
     let options = compile_options(capability)?;
     if !nvrtc_library_present() {
@@ -3600,6 +3608,11 @@ struct CudaDevice {
     nvrtc_version: NvrtcVersion,
     /// `query`・`query_ex` が読む能力の判定の材料。`open_device` で 1 回だけ捕捉する。
     capabilities: CapabilitySnapshot,
+    /// `open_device_with` で 1 回だけ試した probe の結果。`None` は probe を実施していない。`query`・`query_ex` が読む。
+    probe: Option<CudaProbeSnapshot>,
+    /// probe が 1 行を試した回数。試験のビルドだけで数える。
+    #[cfg(test)]
+    probe_compile_calls: AtomicU64,
     stream: Arc<CudaStream>,
     buffers: Mutex<Buffers>,
     /// 読み戻しの窓の間の印。表の錠を持つ `read` が足し、錠を取る前の `upload`・`submit`・`submit_many` が読む。
@@ -3994,6 +4007,27 @@ impl CudaDevice {
                 ptx.to_src().as_bytes(),
             ));
         Ok(ptx)
+    }
+
+    /// probe の 1 行を試す。ソースを PTX にし、module を読み込み、入口の関数を取り出せれば真。
+    /// module と function はその場で捨てる。`driver_result` を通さず、`compile_with_nvrtc` を呼ばない。
+    fn try_probe_row(&self, row: &CudaProbeRow, capability: (i32, i32)) -> bool {
+        #[cfg(test)]
+        self.probe_compile_calls.fetch_add(1, Ordering::SeqCst);
+        guard_pipeline_panic(|| {
+            let ptx = compile_cuda_c(row.source, capability)?;
+            let ctx = self.stream.context();
+            ctx.bind_to_thread()
+                .map_err(|e| backend_failure("bind_to_thread", e))?;
+            let module = ctx
+                .load_module(ptx)
+                .map_err(|e| backend_failure("cuModuleLoadData", e))?;
+            module
+                .load_function(row.entry)
+                .map_err(|e| backend_failure("cuModuleGetFunction", e))?;
+            Ok(())
+        })
+        .is_ok()
     }
 
     /// 投入済みの表の錠を取る。poison されていても中身を使う。
@@ -5223,7 +5257,7 @@ impl CudaDevice {
 
 impl Capabilities for CudaDevice {
     fn query(&self, feature: FeatureId) -> CapabilityLevel {
-        cuda_capability_of(&self.capabilities, feature).level
+        cuda_query_level(&self.capabilities, self.probe.as_ref(), feature)
     }
 
     fn limits(&self) -> &LimitsTable {
@@ -5231,7 +5265,7 @@ impl Capabilities for CudaDevice {
     }
 
     fn query_ex(&self, feature: FeatureId) -> CapabilityQuery {
-        cuda_capability_of(&self.capabilities, feature)
+        cuda_capability_with_probe(&self.capabilities, self.probe.as_ref(), feature)
     }
 }
 
@@ -8352,6 +8386,37 @@ mod probe_rule_tests {
 
     fn none_passed() -> CudaProbeSnapshot {
         CudaProbeSnapshot::from_passed([false; CUDA_PROBE_TABLE.len()])
+    }
+
+    /// device の問合せの本体が probe の規則に従い、保った値を読むだけであること。
+    #[test]
+    fn device_query_bodies_follow_the_probe_rule() {
+        let none = CudaProbeSnapshot::from_passed([false; CUDA_PROBE_TABLE.len()]);
+        let all = CudaProbeSnapshot::from_passed([true; CUDA_PROBE_TABLE.len()]);
+        let probes = [None, Some(&none), Some(&all)];
+        let mut keys = FEATURE_QUERY_KEYS.to_vec();
+        keys.push(fandhe_silicon_core::capability::API_DEVICE_CREATE_TEXTURE);
+        for cc in COMPUTE_CAPABILITIES {
+            let snap = snapshot(cc, Some(true));
+            for probe in probes {
+                for &key in &keys {
+                    let full = cuda_capability_with_probe(&snap, probe, key);
+                    assert_eq!(cuda_query_level(&snap, probe, key), full.level);
+                }
+            }
+        }
+        let snap = snapshot((9, 0), Some(true));
+        for key in probe_keys() {
+            assert_eq!(
+                cuda_query_level(&snap, Some(&all), key),
+                CapabilityLevel::S3
+            );
+            assert_eq!(
+                cuda_capability_with_probe(&snap, Some(&all), key),
+                CUDA_PROBE_PASSED_QUERY
+            );
+            assert_eq!(cuda_query_level(&snap, None, key), CapabilityLevel::S2);
+        }
     }
 
     /// 登録の表は 3 行で、鍵は重ならず、鍵の一覧にあり、能力の表で `MinComputeCapability` の行を持つ。
@@ -16897,10 +16962,10 @@ mod requirement_pipeline_device_tests {
     fn create_pipeline_with_requirements_returns_a_shortage_without_compiling() {
         within(|| {
             let d = device();
-            assert_eq!(d.query(FEATURE_SHADER_FLOAT32_ATOMIC), CapabilityLevel::S2);
+            let atomic_level = d.query(FEATURE_SHADER_FLOAT32_ATOMIC);
             let layout = BindingLayout::new(vec![0]);
             let mesh = req(FEATURE_EXPERIMENTAL_MESH_SHADER, CapabilityLevel::S1);
-            let atomic3 = req(FEATURE_SHADER_FLOAT32_ATOMIC, CapabilityLevel::S3);
+            let atomic4 = req(FEATURE_SHADER_FLOAT32_ATOMIC, CapabilityLevel::S4);
             let mesh_error = Err(ContractError::CapabilityInsufficient {
                 feature: FEATURE_EXPERIMENTAL_MESH_SHADER,
                 required: CapabilityLevel::S1,
@@ -16908,8 +16973,8 @@ mod requirement_pipeline_device_tests {
             });
             let atomic_error = Err(ContractError::CapabilityInsufficient {
                 feature: FEATURE_SHADER_FLOAT32_ATOMIC,
-                required: CapabilityLevel::S3,
-                actual: CapabilityLevel::S2,
+                required: CapabilityLevel::S4,
+                actual: atomic_level,
             });
             let pipelines_before = pipelines_of(&d);
             let calls_before = calls_of(&d);
@@ -16929,12 +16994,12 @@ mod requirement_pipeline_device_tests {
                     mesh_error
                 );
                 assert_eq!(
-                    d.create_pipeline_with_requirements(count(), &layout, &[atomic3])
+                    d.create_pipeline_with_requirements(count(), &layout, &[atomic4])
                         .map(|_| ()),
                     atomic_error
                 );
                 assert_eq!(
-                    d.create_pipeline_with_requirements(count(), &layout, &[mesh, atomic3])
+                    d.create_pipeline_with_requirements(count(), &layout, &[mesh, atomic4])
                         .map(|_| ()),
                     mesh_error
                 );
@@ -17217,7 +17282,6 @@ mod requirement_dispatch_device_tests {
     fn dispatch_ex_rechecks_the_pipeline_requirements_before_recording() {
         within(|| {
             let d = device();
-            assert_eq!(d.query(FEATURE_SHADER_FLOAT32_ATOMIC), CapabilityLevel::S2);
             let (p, short, out, mut e) = setup(&d);
             let shortage = || {
                 Err(ContractError::CapabilityInsufficient {

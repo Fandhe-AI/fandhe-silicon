@@ -164,3 +164,83 @@ running 0 tests
 
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1416 filtered out
 ```
+
+## 完了の条件の確かめ（TASK-182）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-182。ポインタのみ）。
+
+時点のコミット: `c49da94b`。1/4 は `e4ef8d10`、2/4 は `a5bac366`、3/4 は `6dd3161f`。device の要る試験は流していない（`--ignored` は付けていない）。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| 1 | 3 機能の表の行と `S3` を返す規則 | `grep -n -e 'METAL_PROBE_TABLE' -e 'fn metal_probe_apply' -e 'fn metal_capability_with_probe' -e 'METAL_PROBE_PASSED_QUERY' crates/contract/src/backend_metal.rs` | 表 `METAL_PROBE_TABLE` は `FEATURE_SHADER_F16`・`FEATURE_SUBGROUP`・`FEATURE_SHADER_FLOAT32_ATOMIC` の 3 行。規則は `metal_probe_apply`（表の値が `S2` で probe が通った鍵だけ `METAL_PROBE_PASSED_QUERY` = `S3`・理由なし・`ProbeCompile`） |
+| 2 | 単体の試験 | `cargo test -p fandhe-silicon-contract --all-features --lib -- backend_metal::capability_tests backend_metal::probe_rule_tests backend_metal::probe_fault_tests`、同じ絞りの `--features backend-metal` | 下の (2)、終了コード 0 |
+| 3 | device の要る試験が `ignored` で数えられること | macOS の CI の job のログ（run 48050744296）から試験名と結果だけを抜く。行頭の `#[ignore` を数える | 下の (3) |
+| 4 | unsafe の個数の試験 | `cargo test -p fandhe-silicon-contract --all-features --test backend_metal_unsafe_count`。各 squash の `<squash>^ <squash>` の差 | 下の (4)。差は空 |
+| 5 | 依存の差 | `git diff --stat <squash>^ <squash> -- Cargo.lock deps-approved.toml Cargo.toml crates/core 'crates/*/Cargo.toml'`、`make deps-check` | 3 つの squash とも差は空。`make deps-check` は ok |
+| 6 | main の push の CI | `git merge-base --is-ancestor`、`gh run view 48050744296` | 下の (6) |
+
+(1) 表の 3 行
+
+```text
+feature: FEATURE_SHADER_F16               entry: "fandhe_probe_f16"
+feature: FEATURE_SUBGROUP                 entry: "fandhe_probe_subgroup"
+feature: FEATURE_SHADER_FLOAT32_ATOMIC    entry: "fandhe_probe_float32_atomic"
+```
+
+(2) 単体の試験（`--all-features`、続けて `--features backend-metal`）
+
+```text
+running 20 tests
+test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 1420 filtered out; finished in 0.00s
+running 17 tests
+test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 316 filtered out; finished in 0.00s
+```
+
+(3) macOS の CI の job のログ（`backend_metal::` の試験だけ。理由は `ignored, touches the Metal device; run only in a dedicated device session`）
+
+```text
+backend_metal::capability_tests::s3_is_returned_only_for_probed_keys_when_s2_holds ... ok
+backend_metal::probe_rule_tests::* （7 本）... ok
+backend_metal::probe_fault_tests::* （4 本）... ok
+backend_metal::imp::probe_device_tests::capture_failure_does_not_give_s3 ... ignored
+backend_metal::imp::probe_device_tests::family_ceiling_does_not_lift_unlisted_rows ... ignored
+backend_metal::imp::probe_device_tests::probe_compile_fails_for_one_key_keeps_only_that_key_at_s2 ... ignored
+backend_metal::imp::probe_device_tests::probe_compile_fails_keeps_the_table_s2 ... ignored
+backend_metal::imp::probe_device_tests::probe_compiles_once_per_row_in_request_and_queries_add_none ... ignored
+backend_metal::imp::probe_device_tests::request_time_and_probed_values_are_printed ... ignored
+Running tests/backend_metal_capability.rs
+test result: ok. 0 passed; 0 failed; 5 ignored; 0 measured; 0 filtered out
+```
+
+行頭の `#[ignore` の数
+
+| 時点 | `crates/contract/src/backend_metal.rs` | `crates/contract/tests/backend_metal_capability.rs` |
+| ---- | -------------------------------------- | --------------------------------------------------- |
+| `e4ef8d10^` | 226 | 2 |
+| `e4ef8d10` | 226 | 2 |
+| `a5bac366` | 226 | 2 |
+| `6dd3161f` | 232 | 5 |
+| `c49da94b` | 232 | 5 |
+
+3/4 で足した device の試験は 8 本で、`backend_metal.rs` が 6 本（`probe_device_tests`）、`backend_metal_capability.rs` が 2 本（`probed_features_return_s3_with_probe_compile`・`unprobed_keys_keep_their_values_and_never_report_probe_compile`）。`6dd3161f` の表の +3 本のうち 1 本は別タスク（TASK-155）の試験で、この 8 本には含めない。Linux では `--test backend_metal_capability` は 0 本になる。
+
+(4) unsafe の個数の試験（`unsafe` を含む行の数は `backend_metal.rs` で `e4ef8d10^`・`e4ef8d10`・`a5bac366`・`6dd3161f`・`c49da94b` のすべてで 25）
+
+```text
+running 1 test
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
+```
+
+`crates/contract/tests/backend_metal_unsafe_count.rs`・`crates/contract/tests/common_unsafe_count_samples.rs` の差は、3 つの squash のそれぞれで空。
+
+(6) main の push の CI
+
+```text
+git merge-base --is-ancestor e4ef8d10 6dd3161f  -> exit=0
+git merge-base --is-ancestor a5bac366 6dd3161f  -> exit=0
+{"conclusion":"success","headSha":"6dd3161ff28fb30183f734d81f7d4dfa7d93ef1a","jobs":[
+  {"conclusion":"success","name":"make verify (fmt + clippy + test)"},
+  {"conclusion":"success","name":"make deny (cargo-deny)"},
+  {"conclusion":"success","name":"make verify + build-profiles (macos-latest)"}]}
+```
