@@ -3,11 +3,13 @@
 //! feature `native-blocking-wait` を有効にしたビルドにだけある。操作と経路は値で渡し、メソッドは [`NativeKernelOps::run`] の 1 つ。
 //! 値の検査は device に触らない純粋関数 [`NativeKernelRequest::check_operands`] に置き、背後実装と試験用の device が同じ規則を使う。
 //! 要素のバイト数は f16 が 2、u32・f32 が 4。バッファは先頭から使う。
+//! [`run_f32_probe`] は device の `native_kernels()` と `memory()` だけで f32 の要求を 1 回走らせて出力を返す（TASK-1347）。
 
 use crate::capability::FeatureId;
+use crate::device::Device;
 use crate::error::ContractError;
 use crate::feature_key::{FEATURE_SHADER_F16, FEATURE_SHADER_FLOAT32_ATOMIC, FEATURE_SUBGROUP};
-use crate::memory::{BufferHandle, validate_allocation_size};
+use crate::memory::{BufferHandle, BufferUsage, MemoryOps, validate_allocation_size};
 
 /// 印のバッファの大きさ（u32 1 個）のバイト数。
 pub const MARKER_BYTES: u64 = 4;
@@ -205,4 +207,127 @@ pub trait NativeKernelOps {
         output: &BufferHandle,
         marker: &BufferHandle,
     ) -> Result<(), ContractError>;
+}
+
+/// 長さ `len` の 0 のバイト列を、ホストの確保の失敗で abort せずに作る。
+fn zero_bytes(len: u64) -> Result<Vec<u8>, ContractError> {
+    let failed = || ContractError::AllocationFailed {
+        requested_bytes: len,
+    };
+    let n = usize::try_from(len).map_err(|_| failed())?;
+    let mut v = Vec::new();
+    v.try_reserve_exact(n).map_err(|_| failed())?;
+    v.resize(n, 0);
+    Ok(v)
+}
+
+/// f32 の列をリトルエンディアンのバイト列にする。確保の失敗は abort せず `AllocationFailed` で返す。
+fn f32s_to_bytes(input: &[f32]) -> Result<Vec<u8>, ContractError> {
+    let len = (input.len() as u64).saturating_mul(4);
+    let failed = || ContractError::AllocationFailed {
+        requested_bytes: len,
+    };
+    let n = input.len().checked_mul(4).ok_or_else(failed)?;
+    let mut v = Vec::new();
+    v.try_reserve_exact(n).map_err(|_| failed())?;
+    for x in input {
+        v.extend_from_slice(&x.to_le_bytes());
+    }
+    Ok(v)
+}
+
+/// 確保・書き込み・実行・取り出しを行う。確保した buffer は成否によらず `buffers` に残る。
+fn run_with_buffers(
+    memory: &dyn MemoryOps,
+    ops: &dyn NativeKernelOps,
+    request: &NativeKernelRequest,
+    input: &[f32],
+    sizes: [u64; 2],
+    buffers: &mut Vec<BufferHandle>,
+) -> Result<Vec<f32>, ContractError> {
+    let [in_bytes, out_bytes] = sizes;
+    let usage = BufferUsage::STORAGE | BufferUsage::UPLOAD | BufferUsage::DOWNLOAD;
+    for bytes in [in_bytes, out_bytes, MARKER_BYTES] {
+        buffers.push(memory.allocate(bytes, usage)?);
+    }
+    let [input_buf, output_buf, marker_buf] = buffers.as_slice() else {
+        return Err(invalid("buffers are not allocated"));
+    };
+    let bytes = f32s_to_bytes(input)?;
+    memory.upload(input_buf, 0, &bytes)?;
+    memory.upload(output_buf, 0, &zero_bytes(out_bytes)?)?;
+    memory.upload(marker_buf, 0, &zero_bytes(MARKER_BYTES)?)?;
+    ops.run(request, &[input_buf], output_buf, marker_buf)?;
+    let out = memory.download_blocking(output_buf, 0, out_bytes)?;
+    if u64::try_from(out.len()).ok() != Some(out_bytes) {
+        return Err(invalid("downloaded byte size does not match the output"));
+    }
+    let (chunks, _) = out.as_chunks::<4>();
+    let failed = || ContractError::AllocationFailed {
+        requested_bytes: out_bytes,
+    };
+    let mut values = Vec::new();
+    values
+        .try_reserve_exact(chunks.len())
+        .map_err(|_| failed())?;
+    values.extend(chunks.iter().map(|c| f32::from_le_bytes(*c)));
+    Ok(values)
+}
+
+/// f32 の小さな確かめを device の `native_kernels()` と `memory()` だけで 1 回流し、出力を返す。
+///
+/// - 前提: 操作は `SubgroupSumF32` か `AtomicAdd`。`input.len()` は `request.n` と等しい。
+/// - 戻り値: 出力の `output_len()` 個の f32。buffer は成否によらず解放する。
+/// - エラー: 値の外れは device に触れず `InvalidArgument`。`native_kernels()` が無ければ `Unsupported`。`run` の失敗はそのまま返す。
+///
+/// 照らす順と試験は `docs/native-probe.md`。
+pub fn run_f32_probe(
+    device: &dyn Device,
+    request: &NativeKernelRequest,
+    input: &[f32],
+) -> Result<Vec<f32>, ContractError> {
+    if !matches!(
+        request.op,
+        NativeKernelOp::SubgroupSumF32 | NativeKernelOp::AtomicAdd
+    ) {
+        return Err(invalid("operation is not an f32 operation"));
+    }
+    let out_len = request.output_len()?;
+    if request.n == 0 {
+        return Err(invalid("n must be positive"));
+    }
+    if request.m == Some(0) {
+        return Err(invalid("m must be positive"));
+    }
+    if u64::try_from(input.len()).ok() != Some(request.n) {
+        return Err(invalid("input length does not match n"));
+    }
+    let elem = request.op.elem_bytes();
+    let in_bytes = request
+        .n
+        .checked_mul(elem)
+        .ok_or_else(|| invalid("input byte size overflows"))?;
+    let out_bytes = out_len
+        .checked_mul(elem)
+        .ok_or_else(|| invalid("output byte size overflows"))?;
+    let Some(ops) = device.native_kernels() else {
+        return Err(ContractError::Unsupported {
+            op: request.op.name(),
+            backend: device.backend(),
+        });
+    };
+    let memory = device.memory();
+    let mut buffers = Vec::with_capacity(3);
+    let result = run_with_buffers(
+        memory,
+        ops,
+        request,
+        input,
+        [in_bytes, out_bytes],
+        &mut buffers,
+    );
+    for b in buffers.drain(..) {
+        memory.free(b);
+    }
+    result
 }
