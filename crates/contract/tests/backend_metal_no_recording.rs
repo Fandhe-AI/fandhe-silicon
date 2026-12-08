@@ -211,7 +211,7 @@ fn code_lines() -> impl Iterator<Item = (usize, &'static str)> {
         .filter(|(_, line)| !line.trim_start().starts_with("//"))
 }
 
-const FIX_HINT: &str = "If you are adding operations beyond dispatch, buffer copy/clear recording the creation of render recorders and the fixed draw-recording lines of `record_draw` (or other encoders) to the Metal backend, \
+const FIX_HINT: &str = "If you are adding operations beyond dispatch, buffer copy/clear recording, the creation of render recorders and the fixed draw-recording lines of `record_draw` (or other encoders) to the Metal backend, \
 write the synchronization rationale of the `// SAFETY:` comments around `contents()` and of the encoder \
 setters in src/backend_metal.rs (and the module-level comment) first, then update the tables in this test. \
 Also revisit how `free` and `release_finished` hand buffers to the reuse pool (release only when every \

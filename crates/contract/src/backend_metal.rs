@@ -16297,6 +16297,7 @@ mod imp {
             Ok(())
         }
     }
+
     /// 描画パスの記述子の色の添え物 0 を取る。
     #[cfg(feature = "graphics")]
     fn color_attachment_zero(
@@ -16339,6 +16340,7 @@ mod imp {
     }
 
     /// 試験専用。描画の記録で呼んだ引数。複製した定数は (slot, bytes) の並び。
+    /// 記録するだけで、読んで確かめる device の試験は後続の分で足す（それまで `dead_code` を許す）。
     #[cfg(all(test, feature = "graphics"))]
     #[allow(dead_code)]
     struct RecordedDraw {
