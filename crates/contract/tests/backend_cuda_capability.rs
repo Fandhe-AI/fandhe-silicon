@@ -68,8 +68,10 @@ fn rows_follow_the_compute_capability_and_the_attribute() {
     ] {
         let q = device.query_ex(key);
         if supported {
-            // request の中で通った probe の値
-            assert_eq!(q, S3_PROBED, "{key:?}");
+            // NVRTC が無い・版の照らしやコンパイルが通らない環境では probe を試せず、表の値のまま。
+            let base = (q.level, q.evidence)
+                == (CapabilityLevel::S2, Some(CapabilityEvidence::RuntimeApi));
+            assert!(q == S3_PROBED || base, "{key:?}: {q:?}");
         } else {
             assert_eq!(q.level, CapabilityLevel::Unsupported, "{key:?}");
             assert_eq!(q.evidence, Some(CapabilityEvidence::RuntimeApi), "{key:?}");
@@ -96,6 +98,22 @@ fn rows_follow_the_compute_capability_and_the_attribute() {
                 },
         "{m:?}"
     );
+}
+
+/// probe が通る環境（NVRTC が使える device）だけの試験。通らない環境では `S2` のままなのでこの試験は失敗する。
+#[test]
+#[ignore = "requires a CUDA device with NVRTC and compute capability 7.5 or later"]
+fn probe_rows_return_s3_when_the_probe_passes() {
+    let device = new_device();
+    assert!(compute_capability(device.as_ref()) >= (7, 5));
+    for key in [
+        FEATURE_SUBGROUP,
+        FEATURE_SUBGROUP_BARRIER,
+        FEATURE_SHADER_FLOAT32_ATOMIC,
+    ] {
+        assert_eq!(device.query_ex(key), S3_PROBED, "{key:?}");
+        assert_eq!(device.query(key), CapabilityLevel::S3, "{key:?}");
+    }
 }
 
 // DEV-88
