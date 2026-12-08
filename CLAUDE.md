@@ -236,7 +236,7 @@ fandhe-silicon/
 ├── docs/metal-render-encoder.md  # Metal の背後実装の描画の記録先（TASK-843）の所在と、本リポの現状の事実・描画先の表の項目と照らす部品・`create_render_encoder` の記録先の作成・`create_render_encoder_with_depth` の記録先の作成・device の要る試験（4/4）
 ├── docs/metal-capability-query.md  # Metal の背後実装の能力の問合せ（TASK-173）の所在と、本リポの現状の事実・能力の表と問合せ（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）・今の値の補い（base c5c2151）・今の値の補い（base ebafd36d）・今の値の補い（base ac9dec9b）
 ├── docs/metal-family-answer.md  # Metal の背後実装の GPU family の問いの答えと能力の表の値（TASK-185）の所在と、本リポの現状の事実・問いの答えと能力の表の値（1/3）・答えを差し替えた device の試験（2/3）・完了の条件の確かめ（3/3）・今の値の補い（base ebafd36d）
-├── docs/metal-capability-probe.md  # Metal の背後実装の能力の問合せの probe（TASK-182）の所在と、本リポの現状の事実・登録の表と S3 を返す規則（1/4）・request の中の probe と接続（2/4）・device の試験（3/4）
+├── docs/metal-capability-probe.md  # Metal の背後実装の能力の問合せの probe（TASK-182）の所在と、本リポの現状の事実・登録の表と S3 を返す規則（1/4）・request の中の probe と接続（2/4）・device の試験（3/4）・完了の条件の確かめ（4/4）
 ├── docs/metal-vulkan-only-feature-query.md  # Metal の背後実装の Vulkan 専用の 4 機能の問合せの値（TASK-1226）の所在と、本リポの現状の事実・Vulkan 専用の 4 機能の行（2/4）・device の要る試験（3/4）・今の値の補い（base ac9dec9b）・完了の条件の確かめ（4/4）
 ├── docs/metal-raster-feature-query.md  # Metal の背後実装のポリゴンの点の塗り・保守的ラスタライズの問合せの値の試験（TASK-1190）の所在と、本リポの現状の事実・2 機能の行（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）・段
 ├── docs/metal-poll-lost.md  # Metal の背後実装の模擬のロストの後の `poll`・`poll_ex` の試験（TASK-593）の所在と、本リポの現状の事実・模擬のロストの後の `poll`・`poll_ex` の device の要る試験（1/2）・完了の条件の確かめ（2/2）
@@ -272,7 +272,7 @@ fandhe-silicon/
 ├── docs/cuda-buffer-pool.md  # CUDA の背後実装のバッファの再利用の一覧とゼロ化（TASK-340）の所在と、本リポの現状の事実・再利用の一覧とゼロ化（1/4）・境界の入力の試験（2/4）・device の要る試験（3/4）・完了の条件の確かめ（4/4）・今の値の補い（base 1417dc5）・今の値の補い（base 70ab958）・今の値の補い（base 5b71dda）・今の値の補い（base 90b8b4e）・今の値の補い（base 931ba492）・今の値の補い（base 67dfc423）
 ├── docs/cuda-allocate-limit.md  # CUDA の背後実装の確保の上限と模擬の OOM の後の継続の試験（TASK-341）の所在と、本リポの現状の事実・上限の確保の device の要る試験（2/6・3/6）・模擬の OOM の後の継続の device の要る試験（4/6・5/6）・段
 ├── docs/cuda-capability-query.md  # CUDA の背後実装の能力の問合せ（TASK-175）の所在と、本リポの現状の事実・能力の表と問合せ（1/4）・能力の表の共通の規則の検査（2/4）・device の要る試験（3/4）・完了の条件の確かめ（4/4）・今の値の補い（base 1417dc5）・今の値の補い（base 70ab958）・今の値の補い（base 2de25555）・今の値の補い（base 1f797625）・今の値の補い（base 1dcd7241）・今の値の補い（base 70e0edd8）
-├── docs/cuda-capability-probe.md  # CUDA の背後実装の能力の問合せの probe（TASK-184）の所在と、本リポの現状の事実・登録の表と S3 を返す規則（1/4）
+├── docs/cuda-capability-probe.md  # CUDA の背後実装の能力の問合せの probe（TASK-184）の所在と、本リポの現状の事実・登録の表と S3 を返す規則（1/4）・request の中の probe と接続（2/4）
 ├── docs/cuda-capability-list.md  # CUDA の背後実装の能力の一覧・形式単位・表示先の鍵・上限（TASK-181）の所在と、本リポの現状の事実・能力の一覧・形式単位・表示先の鍵の試験（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）
 ├── docs/cuda-decision-policies.md  # CUDA の能力の問合せの結果を決定表と 2 つの利用コードの模擬へ流す試験（TASK-1365）の所在と、本リポの現状の事実・能力の問合せの結果を利用コードの模擬へ流す試験（2/3）・段
 ├── docs/cuda-ext-accessors.md  # CUDA の背後実装の拡張アクセサ（TASK-197）の所在と、本リポの現状の事実・物理 GPU の識別子（1/4）・相互運用と故障の差し込みの口（2/4）・device の要る試験（3/4）・完了の条件の確かめ（4/4）・今の値の補い（base 788d89a）・今の値の補い（base 1417dc5）・今の値の補い（base 70ab958）・今の値の補い（base 283f144）・今の値の補い（base 6e269d6）・成果物の検査の口（5/5）・段（5/5）
@@ -349,7 +349,7 @@ fandhe-silicon/
 ├── docs/vulkan-offscreen-sizes.md  # Vulkan の背後実装の `Rgba8Unorm` の描画先の大きさの作成の試験（TASK-396）の所在と、本リポの現状の事実・試験（1/2）・確かめ方・完了の条件の確かめ（2/2）
 ├── docs/vulkan-offscreen-checks.md  # Vulkan の背後実装の描画先の作成の入力の検査と失敗の値の試験（TASK-397）の所在と、本リポの現状の事実・試験（1/4）・試験（2/4）・試験（3/4）・確かめ方・完了の条件の確かめ（4/4）
 ├── docs/vulkan-sampler-create.md  # Vulkan の背後実装のサンプラーの作成（TASK-404）の所在と、本リポの現状の事実・作成で照らす順と返す値（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）・今の値の補い（base 0970f0ec）
-├── docs/vulkan-query-set.md  # Vulkan の背後実装の問合せの組（TASK-616）の所在と、本リポの現状の事実・作成で照らす順と返す値・タイムスタンプの書き込みと投入の動き・問合せの結果の解決と確かめていない解決先の拒否・device の要る試験（4/5）
+├── docs/vulkan-query-set.md  # Vulkan の背後実装の問合せの組（TASK-616）の所在と、本リポの現状の事実・作成で照らす順と返す値・タイムスタンプの書き込みと投入の動き・問合せの結果の解決と確かめていない解決先の拒否・device の要る試験（4/5）・完了の条件の確かめ（5/5）
 ├── docs/vulkan-texture-format-query.md  # Vulkan の背後実装のテクスチャの形式の鍵の値（TASK-1322）の所在と、本リポの現状の事実・捕捉と 8 ビット系 15 行の値・8 ビット系 15 鍵の問合せと作成の device の要る試験（4/6）・完了の条件の確かめ（6/6）
 ├── docs/vulkan-texture-create.md  # Vulkan の背後実装のテクスチャの作成（TASK-400）の所在と、本リポの現状の事実・テクスチャの作成と作成の鍵（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）
 ├── docs/vulkan-shader-arith.md  # Vulkan の背後実装の f16・16bit storage・float の atomic の加算の有効化（TASK-942）の所在と、本リポの現状の事実・feature と有効にする機能の選び方（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）

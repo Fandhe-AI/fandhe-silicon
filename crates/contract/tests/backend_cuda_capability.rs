@@ -27,6 +27,13 @@ fn new_device() -> Box<dyn Device> {
     .expect("request")
 }
 
+/// request の中で probe が通った機能の問合せの結果。
+const S3_PROBED: CapabilityQuery = CapabilityQuery {
+    level: CapabilityLevel::S3,
+    unsupported_reason: None,
+    evidence: Some(CapabilityEvidence::ProbeCompile),
+};
+
 /// `adapter_name` の末尾の ` (cuda compute_capability=<major>.<minor>)` から値を読む。
 fn compute_capability(device: &dyn Device) -> (i32, i32) {
     let name = device.diagnostics().adapter_name;
@@ -44,21 +51,32 @@ fn compute_capability(device: &dyn Device) -> (i32, i32) {
 fn rows_follow_the_compute_capability_and_the_attribute() {
     let device = new_device();
     let cc = compute_capability(device.as_ref());
-    let expected_level = if cc >= (7, 5) {
+    let supported = cc >= (7, 5);
+    let expected_level = if supported {
         CapabilityLevel::S2
     } else {
         CapabilityLevel::Unsupported
     };
+    for key in [FEATURE_EXPERIMENTAL_COOPERATIVE_MATRIX, FEATURE_SHADER_F16] {
+        let q = device.query_ex(key);
+        assert_eq!(q.level, expected_level, "{key:?}");
+        assert_eq!(q.evidence, Some(CapabilityEvidence::RuntimeApi), "{key:?}");
+    }
     for key in [
-        FEATURE_EXPERIMENTAL_COOPERATIVE_MATRIX,
-        FEATURE_SHADER_F16,
         FEATURE_SUBGROUP,
         FEATURE_SUBGROUP_BARRIER,
         FEATURE_SHADER_FLOAT32_ATOMIC,
     ] {
         let q = device.query_ex(key);
-        assert_eq!(q.level, expected_level, "{key:?}");
-        assert_eq!(q.evidence, Some(CapabilityEvidence::RuntimeApi), "{key:?}");
+        if supported {
+            // NVRTC が無い・版の照らしやコンパイルが通らない環境では probe を試せず、表の値のまま。
+            let base = (q.level, q.evidence)
+                == (CapabilityLevel::S2, Some(CapabilityEvidence::RuntimeApi));
+            assert!(q == S3_PROBED || base, "{key:?}: {q:?}");
+        } else {
+            assert_eq!(q.level, CapabilityLevel::Unsupported, "{key:?}");
+            assert_eq!(q.evidence, Some(CapabilityEvidence::RuntimeApi), "{key:?}");
+        }
     }
     let m = device.query_ex(FEATURE_MAPPABLE_PRIMARY_BUFFERS);
     assert!(
@@ -81,6 +99,22 @@ fn rows_follow_the_compute_capability_and_the_attribute() {
                 },
         "{m:?}"
     );
+}
+
+/// probe が通る環境（NVRTC が使える device）だけの試験。通らない環境では `S2` のままなのでこの試験は失敗する。
+#[test]
+#[ignore = "requires a CUDA device with NVRTC and compute capability 7.5 or later"]
+fn probe_rows_return_s3_when_the_probe_passes() {
+    let device = new_device();
+    assert!(compute_capability(device.as_ref()) >= (7, 5));
+    for key in [
+        FEATURE_SUBGROUP,
+        FEATURE_SUBGROUP_BARRIER,
+        FEATURE_SHADER_FLOAT32_ATOMIC,
+    ] {
+        assert_eq!(device.query_ex(key), S3_PROBED, "{key:?}");
+        assert_eq!(device.query(key), CapabilityLevel::S3, "{key:?}");
+    }
 }
 
 // DEV-88
