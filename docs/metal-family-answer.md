@@ -57,7 +57,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 | 試験 | 確かめること |
 | ---- | ------------ |
-| `a_no_above_the_ceiling_gives_the_table_values_over_the_device` | 上限 `c` が 0〜7 の device で、family の 7 行の `query_ex` が 1/3 の表の値に全行が通った probe の規則（`metal_probe_apply`）を当てた値、`query` がその段階。`FEATURE_VULKAN_EXTERNAL_MEMORY_FD` が `Unsupported`・`NoApi`・`RuntimeApi` |
+| `a_no_above_the_ceiling_gives_the_table_values_over_the_device` | 上限 `c` が 0〜7 の device で、family の 7 行の `query_ex` が 1/3 の表の値に全行が通った probe の規則（`metal_probe_apply`）と台帳の規則（`metal_ledger_apply`）を当てた値、`query` がその段階。`FEATURE_VULKAN_EXTERNAL_MEMORY_FD` が `Unsupported`・`NoApi`・根拠なし |
 | `an_answered_no_is_distinct_from_the_capture_failure` | 上限 0 の device の family の 7 行が 1/3 の表の `c` = 0 の値で、`query` が `Unsupported`。`Faults::capability_capture_fails` の device と、2 つの差し込みを重ねた device の 7 行は `S0`・理由なし・根拠なし |
 
 期待の値は 1/3 の試験と同じ表（`family_answer_tests::EXPECTED`）から取り、device の結果からは作らない。
