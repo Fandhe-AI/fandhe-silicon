@@ -147,7 +147,7 @@ test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 1389 filtered out
 | `probe_device_tests::probe_compile_fails_for_one_key_keeps_only_that_key_at_s2` | 1 鍵だけ通らない device で、その鍵が `S2`・`RuntimeApi`、ほかの 2 鍵が `S3` |
 | `probe_device_tests::capture_failure_does_not_give_s3` | 捕捉の失敗を差し込んだ device で 3 機能が `S0`（理由・根拠なし） |
 | `probe_device_tests::family_ceiling_does_not_lift_unlisted_rows` | 世代の上限 0 で 3 機能が表に無い行の値。上限 6 で `SHADER_F16` が `S3`、ほか 2 鍵が表に無い行の値 |
-| `probe_device_tests::probe_compiles_once_per_row_in_request_and_queries_add_none` | 差し込みの 8 組で、device を作った後の `probe_compile_calls` が行数（3）で、全鍵の `query`・`query_ex` を 2 回ずつ呼んでも変わらない。具象の device を作る helper は `request_with` と同じ順で差し込みを当て、`request_with` の device と 3 機能の値が等しい |
+| `probe_device_tests::probe_compiles_once_per_row_in_request_and_queries_add_none` | 差し込みの 8 組で、device を作った後の `probe_compile_calls` が行数（3）で、全鍵の `query`・`query_ex` を 2 回ずつ呼んでも変わらない。具象の device を作る helper は `request_with` と同じ本体 `request_concrete` を呼び、`request_with` の device と 3 機能の値が等しい |
 | `probe_device_tests::request_time_and_probed_values_are_printed` | `request` の経過時間（`request_elapsed_us=`）と、3 機能の `level`・`reason`・`evidence` を標準出力に出す。時間の assert は置かない |
 
 ### 確かめ方

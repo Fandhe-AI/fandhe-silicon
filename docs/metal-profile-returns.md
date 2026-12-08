@@ -12,7 +12,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 項目 | 事実 | 確かめ方 |
 | ---- | ---- | -------- |
 | 実装 | `crates/contract/src/backend_metal.rs` の `request_with` と `metal_capability_of` | `crates/contract/src/backend_metal.rs` |
-| 試験 | `crates/contract/tests/backend_metal_profiles.rs`（device に触らない）と、`backend_metal.rs` の `mod capability_tests` の `ids_outside_the_key_list_are_unlisted` | 下の「確かめ方」 |
+| 試験 | `crates/contract/tests/backend_metal_profiles.rs`（device に触らない試験と、`#[ignore]` 付きの device の要る試験 2 本）と、`backend_metal.rs` の `mod capability_tests` の `ids_outside_the_key_list_are_unlisted` | 下の「確かめ方」 |
 | cfg | 統合試験は feature `backend-metal` かつ `target_os = "macos"`。lib の試験はどの OS でも流れる | `crates/contract/Cargo.toml` |
 | 関連 | device の取得は [metal-device-request.md](./metal-device-request.md)、能力の問合せは [metal-capability-query.md](./metal-capability-query.md) | 各文書 |
 
@@ -35,6 +35,17 @@ cargo test -p fandhe-silicon-contract --features backend-metal --test backend_me
 cargo test -p fandhe-silicon-contract --features backend-metal,graphics --test backend_metal_profiles
 cargo test -p fandhe-silicon-contract --features backend-metal --lib ids_outside_the_key_list_are_unlisted
 ```
+
+## device の要る試験（2/3）
+
+試験は `crates/contract/tests/backend_metal_profiles.rs` の末尾にあり、どちらも `#[ignore = "touches the Metal device; run only in a dedicated device session"]` 付き。このファイルは device に触らない 1 本に加えて、この 2 本を持つ。
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `cpu_only_is_rejected_where_compute_only_opens_a_device` | `ComputeOnly`・`ProductIndependent` の `request` が device を返して `backend()` が `Metal`、同じ環境で `CpuOnly` と 3 つの所有形態の 3 組がどれも `InvalidCombination` |
+| `unlisted_ids_are_unknown_features_on_a_metal_device` | 上の 5 つの ID が `FEATURE_QUERY_KEYS` に無く、`query_ex` が `UNLISTED_FEATURE_QUERY` と等しく、`query` が `Unsupported`。1 つの ID につき 1 行 `query: feature=… level=… reason=… evidence=…` を標準出力に出す |
+
+確かめ方: `cargo test -p fandhe-silicon-contract --features backend-metal --test backend_metal_profiles`（`--features backend-metal,graphics` も同じ）で device の要る 2 本が `ignored` と数えられる。`grep -c '^#\[ignore' crates/contract/tests/backend_metal_profiles.rs` が 2。
 
 ## 段
 

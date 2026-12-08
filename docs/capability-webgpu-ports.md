@@ -20,3 +20,29 @@
 
 - 2 件の鍵に上の値を求める規則を `check_webgpu_ports` が確かめる。core の試験は表を持つスタブ（`CapabilityTable`）などの実装に当てる。試験用の device（`StubDevice`）も 2 つの鍵に同じ値を返し、この検査を通す
 - 公開の名前の検査 `scripts/public-api-webgpu-check.sh` の範囲は [public-api-webgpu-check](public-api-webgpu-check.md) に従う
+
+## Metal の背後実装の返し（1/5）
+
+| 物 | 場所 | 内容 |
+| -- | ---- | ---- |
+| 分岐 | `crates/contract/src/backend_metal.rs` の `metal_capability_of` の最初の文 | 2 件の鍵のとき、表と捕捉の値を読まずに `WEBGPU_PORT_UNSUPPORTED` を返す |
+| 経路 | 同 `MetalDevice` の `query`・`query_ex` | どちらも上の関数を通る（probe の結果は `Unsupported` を変えない） |
+
+2 件の鍵は鍵の一覧（機能・downlevel・上限・形式）の外にあり、機能の表・形式の鍵の表・表示先の表・probe の登録の表のどれにも行を持たない。
+
+device に触れない試験（どの OS でも流れる）。
+
+| 試験（`backend_metal::webgpu_port_tests::`） | 内容 |
+| -------------------------------------------- | ---- |
+| `webgpu_ports_return_the_unsupported_value_for_every_capture` | 捕捉の値のすべて（捕捉の失敗・family なし・世代 1〜9、それぞれ BC 圧縮の有無）と probe の 3 通り（なし・全通過・全不通過）で、2 件の鍵が `WEBGPU_PORT_UNSUPPORTED` と等しい |
+| `webgpu_ports_are_outside_every_key_list_and_table` | 2 件の鍵が 4 つの鍵の一覧と 3 つの表と probe の登録の表のどこにも無い |
+| `webgpu_ports_pass_the_common_check` | feature `test-support` のとき、上の捕捉の値と probe の組すべてで `check_webgpu_ports` が `Ok` |
+
+device の要る試験は `crates/contract/tests/backend_metal_capability.rs` の `webgpu_ports_return_the_unsupported_value_over_the_device`。macOS でだけビルドされ、`#[ignore = "touches the Metal device; run only in a dedicated device session"]` が付くので既定では流れない。
+
+確かめ方。
+
+```sh
+cargo test -p fandhe-silicon-contract --features backend-metal --lib backend_metal::webgpu_port_tests
+cargo test -p fandhe-silicon-contract --features backend-metal,test-support --lib backend_metal::webgpu_port_tests
+```

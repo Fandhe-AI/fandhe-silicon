@@ -8,8 +8,9 @@
 use fandhe_silicon_contract::backend_metal::MetalDeviceProvider;
 use fandhe_silicon_core::capability::{
     BackendKind, CapabilityEvidence, CapabilityLevel, CapabilityQuery, FeatureId,
+    WEBGPU_DEVICE_PORT, WEBGPU_HANDLE_PORT,
 };
-use fandhe_silicon_core::capability_rule::check_query_ex;
+use fandhe_silicon_core::capability_rule::{check_query_ex, check_webgpu_ports};
 use fandhe_silicon_core::capability_table::UNLISTED_FEATURE_QUERY;
 use fandhe_silicon_core::device::{
     Device, DeviceOwnership, DeviceProvider, DeviceRequest, Profile,
@@ -140,4 +141,19 @@ fn unprobed_keys_keep_their_values_and_never_report_probe_compile() {
             "{key:?}"
         );
     }
+}
+
+// TASK-155 のポインタ。
+#[test]
+#[ignore = "touches the Metal device; run only in a dedicated device session"]
+fn webgpu_ports_return_the_unsupported_value_over_the_device() {
+    let device = new_device();
+    for feature in [WEBGPU_DEVICE_PORT, WEBGPU_HANDLE_PORT] {
+        let q = device.query_ex(feature);
+        println!(
+            "query: {} level={:?} reason={:?} evidence={:?}",
+            feature.0, q.level, q.unsupported_reason, q.evidence
+        );
+    }
+    check_webgpu_ports(device.as_ref()).expect("webgpu ports");
 }
