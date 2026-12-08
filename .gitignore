@@ -35,3 +35,6 @@ Thumbs.db
 !/.vscode/settings.json
 *.swp
 *~
+
+# bundler の検査の npm の置き場の依存の展開先（追跡しない）
+/wasm/node/bundler/node_modules/
