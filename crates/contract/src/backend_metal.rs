@@ -6235,7 +6235,7 @@ mod probe_rule_tests {
             evidence: Some(CapabilityEvidence::RuntimeApi),
         };
         let no_api = CapabilityQuery {
-            level: CapabilityLevel::S0,
+            level: CapabilityLevel::Unsupported,
             unsupported_reason: Some(UnsupportedReason::NoApi),
             evidence: None,
         };
