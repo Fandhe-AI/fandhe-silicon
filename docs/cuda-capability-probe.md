@@ -63,7 +63,8 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 試験 | 確かめること |
 | ---- | ------------ |
 | `device_query_bodies_follow_the_probe_rule`（`probe_rule_tests`） | `cuda_query_level` が `cuda_capability_with_probe` の段階と一致する。9.0 で probe が全て通れば 3 鍵が `S3`、`probe` が `None` なら `S2` |
-| `rows_follow_the_compute_capability_and_the_attribute`（device の要る試験） | 7.5 以上で 3 鍵が `S3`・理由なし・`ProbeCompile`、ほかの 2 鍵は `S2`。未満は `Unsupported` |
-| `a_simulated_shortage_names_the_feature_and_both_levels_over_the_cuda_device`（同） | `FEATURE_SHADER_FLOAT32_ATOMIC` の device の問合せが模擬の前後で `S3` |
-| `create_pipeline_with_requirements_returns_a_shortage_without_compiling`（同） | device の問合せが `S3`。`S4` を要る印で `required: S4`・`actual: S3` の不足 |
-| `dispatch_ex_rechecks_the_pipeline_requirements_before_recording`（同） | device の問合せが `S3` |
+| `rows_follow_the_compute_capability_and_the_attribute`（device の要る試験） | 7.5 以上で 3 鍵が `S3`・`ProbeCompile` か `S2`・`RuntimeApi`（NVRTC が使えない環境）、ほかの 2 鍵は `S2`。未満は `Unsupported` |
+| `probe_rows_return_s3_when_the_probe_passes`（同。NVRTC と 7.5 以上が前提） | 3 鍵の `query_ex` が `S3`・理由なし・`ProbeCompile`、`query` が `S3` |
+| `a_simulated_shortage_names_the_feature_and_both_levels_over_the_cuda_device`（同） | `FEATURE_SHADER_FLOAT32_ATOMIC` の device の問合せが模擬の前後で同じ段階（実測値から作る） |
+| `create_pipeline_with_requirements_returns_a_shortage_without_compiling`（同） | `S4` を要る印で `required: S4`・`actual` は device の問合せの実測値の不足 |
+| `dispatch_ex_rechecks_the_pipeline_requirements_before_recording`（同） | 実測値に依らず通る |

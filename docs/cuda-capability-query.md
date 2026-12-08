@@ -79,7 +79,7 @@ device に触らない試験で、同じファイルの `tests` module にある
 
 | 試験 | 確かめること |
 | ---- | ------------ |
-| `rows_follow_the_compute_capability_and_the_attribute` | 閾値の 5 鍵が、`adapter_name` から読んだ compute capability が 7.5 以上なら、`FEATURE_SUBGROUP`・`FEATURE_SUBGROUP_BARRIER`・`FEATURE_SHADER_FLOAT32_ATOMIC` は `S3`・理由なし・`ProbeCompile`（NVRTC が読める device）、`FEATURE_EXPERIMENTAL_COOPERATIVE_MATRIX`・`FEATURE_SHADER_F16` は `S2`。未満ならどれも `Unsupported`。`S2` と `Unsupported` の根拠は `RuntimeApi`。`FEATURE_MAPPABLE_PRIMARY_BUFFERS` は「`S2`・理由なし」か「`Unsupported`・`NotSupported`」のどちらかで、根拠は `RuntimeApi`。ホストメモリ属性の取得に失敗した device では、この鍵だけ `S0`（理由・根拠なし）も許容する |
+| `rows_follow_the_compute_capability_and_the_attribute` | 閾値の 5 鍵が、`adapter_name` から読んだ compute capability が 7.5 以上なら、`FEATURE_SUBGROUP`・`FEATURE_SUBGROUP_BARRIER`・`FEATURE_SHADER_FLOAT32_ATOMIC` は `S3`・理由なし・`ProbeCompile`（NVRTC が読める device）か、NVRTC が使えない環境の `S2`・`RuntimeApi`、`FEATURE_EXPERIMENTAL_COOPERATIVE_MATRIX`・`FEATURE_SHADER_F16` は `S2`。未満ならどれも `Unsupported`。`S2` と `Unsupported` の根拠は `RuntimeApi`。`FEATURE_MAPPABLE_PRIMARY_BUFFERS` は「`S2`・理由なし」か「`Unsupported`・`NotSupported`」のどちらかで、根拠は `RuntimeApi`。ホストメモリ属性の取得に失敗した device では、この鍵だけ `S0`（理由・根拠なし）も許容する |
 | `every_key_passes_the_common_rules_without_s0` | 鍵の一覧のすべての鍵で `check_query_ex` が通り、`query` と `query_ex` の level が等しく、level が `S0` でない。鍵ごとに 1 行を標準出力に出す |
 
 確かめ方（device を使わない）: `cargo test -p fandhe-silicon-contract --features backend-cuda,test-support --test backend_cuda_capability` が `0 passed; 0 failed; 3 ignored` で終わること。
@@ -97,7 +97,7 @@ device に触らない試験で、同じファイルの `tests` module にある
 | 2 | 属性の読み取りの失敗で `S0`、真で `S2`・偽で `Unsupported` | 同じコマンドの `backend_cuda::tests::mappable_follows_the_attribute_and_is_s0_when_unread` | `ok` |
 | 3 | `S3` 以上を返さない | 同じコマンドの `backend_cuda::tests::no_key_returns_s3_or_above`、`grep -c 'CapabilityLevel::S[3-6]' crates/contract/src/backend_cuda.rs` | `ok`、grep の件数 0 |
 | 4 | 共通の規則の検査を表が通る | `cargo test -p fandhe-silicon-contract --features backend-cuda,test-support --lib backend_cuda`（`table_passes_the_common_checks` を含む） | 45 passed; 0 failed; 11 ignored、終了コード 0 |
-| 5 | device の要る試験の宣言 | `cargo test -p fandhe-silicon-contract --features backend-cuda,test-support --test backend_cuda_capability` | 0 passed; 0 failed; 3 ignored、終了コード 0 |
+| 5 | device の要る試験の宣言 | `cargo test -p fandhe-silicon-contract --features backend-cuda,test-support --test backend_cuda_capability` | 0 passed; 0 failed; 2 ignored、終了コード 0 |
 | 6 | unsafe・依存 | `cargo test -p fandhe-silicon-contract --test backend_cuda_unsafe_count`、`git diff 8e32db0 origin/main --stat -- Cargo.toml crates/contract/Cargo.toml Cargo.lock deps-approved.toml`、`make deps-check`、`grep -c '^\[\[approval\]\]' deps-approved.toml` | 1 passed、差分は `crates/contract/Cargo.toml` の 4 行（`[[test]]` の 1 ブロック）だけ、`deps-check` は終了コード 0、件数 5 |
 | 7 | 公開 API | `make public-api-check`、`make public-api-sdk-check`、`make public-name-check` | 3 つとも終了コード 0。`wgpu_type_refs_total=0`、`sdk_type_refs_total=0`、`name_hits_total=0` |
 | 8 | CI で流れる場所 | `grep -n 'all-features' scripts/verify.sh`、`grep -n 'backend-cuda' scripts/build-profiles.sh`、`gh run view 42495199336 --json conclusion,headSha,jobs`（main の push の run） | `verify.sh` が `cargo test --workspace --all-features` を流す。`build-profiles.sh` に `backend-cuda`・`backend-cuda,test-support` の組がある。conclusion success、headSha `49185a2513f3ac9e2299c3ad9eaa3463b84ba558`、`make verify (fmt + clippy + test)` success、`make verify + build-profiles (macos-latest)` success、`make deny (cargo-deny)` success |
@@ -126,7 +126,7 @@ test result: ok. 45 passed; 0 failed; 11 ignored; 0 measured; 13 filtered out; f
 
 ```text
 running 2 tests
-test result: ok. 0 passed; 0 failed; 3 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 0.00s
 ```
 
 (6) の出力。

@@ -16958,7 +16958,7 @@ mod requirement_pipeline_device_tests {
     fn create_pipeline_with_requirements_returns_a_shortage_without_compiling() {
         within(|| {
             let d = device();
-            assert_eq!(d.query(FEATURE_SHADER_FLOAT32_ATOMIC), CapabilityLevel::S3);
+            let atomic_level = d.query(FEATURE_SHADER_FLOAT32_ATOMIC);
             let layout = BindingLayout::new(vec![0]);
             let mesh = req(FEATURE_EXPERIMENTAL_MESH_SHADER, CapabilityLevel::S1);
             let atomic4 = req(FEATURE_SHADER_FLOAT32_ATOMIC, CapabilityLevel::S4);
@@ -16970,7 +16970,7 @@ mod requirement_pipeline_device_tests {
             let atomic_error = Err(ContractError::CapabilityInsufficient {
                 feature: FEATURE_SHADER_FLOAT32_ATOMIC,
                 required: CapabilityLevel::S4,
-                actual: CapabilityLevel::S3,
+                actual: atomic_level,
             });
             let pipelines_before = pipelines_of(&d);
             let calls_before = calls_of(&d);
@@ -17278,7 +17278,6 @@ mod requirement_dispatch_device_tests {
     fn dispatch_ex_rechecks_the_pipeline_requirements_before_recording() {
         within(|| {
             let d = device();
-            assert_eq!(d.query(FEATURE_SHADER_FLOAT32_ATOMIC), CapabilityLevel::S3);
             let (p, short, out, mut e) = setup(&d);
             let shortage = || {
                 Err(ContractError::CapabilityInsufficient {
