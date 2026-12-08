@@ -35,9 +35,9 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 項目 | 事実 | 確かめ方 |
 | ---- | ---- | -------- |
 | 鍵 | `profile`。`ComputeOnly` と `Graphics` は別の場所を持つ | `slots_differ_for_compute_and_graphics_only` |
-| 表 | `request` を呼んだスレッドごとに 1 つ。場所ごとに `MetalDevice` への弱い参照を持つ。別のスレッドとは共有しない | `backend_metal.rs` の `SHARED_DEVICES` |
-| 返す値 | 同じ `MetalDevice` を指す値。識別子・世代・バッファの表・ロストの状態が共有した値どうしで同じ。`ownership()` は `Shared` | `backend_metal.rs` の `SharedMetalDevice` |
+| 表 | `request` を呼んだスレッドごとに場所を持つ。場所は `MetalDevice` への弱い参照を持つ。共有の動きを device で確かめる試験は 4/6 で足す | `backend_metal.rs` の `SHARED_DEVICES` |
+| 返す値 | `ownership()` は `Shared`。device の要る試験は 4/6 で足す | `backend_metal.rs` の `SharedMetalDevice` |
 | 新しく作る場合 | 場所が空、全部の持ち主が落ちた後、ロスト済みのとき | `empty_or_dropped_slots_give_none`・`live_slot_gives_the_same_value_unless_lost` |
 | 共有しない相手 | `ProductIndependent` と `Imported` の device は表に入れず、共有もしない | `request_inner` の `shared` の分岐 |
-| `destroy` と `Drop` | `destroy` は最後の 1 つだけが中の device を破棄し、ほかは参照を手放す。最後の 1 つが落ちると既存の `Drop` が完了していない投入を待って解放する。新しい `Drop` は無い | `SharedMetalDevice::destroy` |
+| `destroy` と `Drop` | 新しい `Drop` は無い。`destroy` の振る舞いを device で確かめる試験は 4/6 で足す | `SharedMetalDevice::destroy` |
 | 差し込みの入口 | `MetalDefaultDeviceNoneProvider`・`MetalCommandQueueNoneProvider` は表を読まず書かない | `request_lets_shared_reach_the_default_device`・`checks_run_before_the_device_is_created_for_ownership` |
