@@ -448,7 +448,12 @@ fn read_metallib_rows(rows: &[MetallibRow]) -> Vec<(Variant, Reading)> {
             let reading = match (setting, valid_failed) {
                 (_, true) => Reading::ValidControlFailed,
                 (Setting::Validation, false) => match (find(variant), find(Variant::Valid)) {
-                    (Some(a), Some(b)) if a == b => Reading::SameAsValidControl,
+                    // metallib の拒否は段で区別せず、読み込めたかどうかだけで比べる。
+                    (Some(a), Some(b))
+                        if matches!(a, Observation::Loaded) == matches!(b, Observation::Loaded) =>
+                    {
+                        Reading::SameAsValidControl
+                    }
                     (Some(_), Some(_)) => Reading::DiffersFromValidControl,
                     _ => Reading::Mixed,
                 },
@@ -924,5 +929,23 @@ mod pure_tests {
                     .all(|(_, r)| *r == Reading::Rejected)
             );
         }
+        // 検査つきでは、基準が RejectedOther で対象が別の拒否でも拒否同士は一致。
+        let mut rows = vec![MetallibRow {
+            setting: Setting::Validation,
+            variant: Variant::Valid,
+            result: RejectedOther,
+        }];
+        for b in Breakage::ALL {
+            rows.push(MetallibRow {
+                setting: Setting::Validation,
+                variant: Variant::Break(b),
+                result: RejectedAtPipeline,
+            });
+        }
+        assert!(
+            read_metallib_rows(&rows)
+                .iter()
+                .all(|(_, r)| *r == Reading::SameAsValidControl)
+        );
     }
 }

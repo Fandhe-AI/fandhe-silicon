@@ -78,6 +78,8 @@ metallib は、通常の設定で `valid` が `ok` でなければ全部 `indete
 | `observation_names_and_child_lines_round_trip` | 名前と子の行の往復。欄の違い・余分な欄・大文字の拒否 |
 | `archive_readings_follow_the_fixed_table` | 通常の設定の 5 つの `Reading`、基準が外れたときの 2 つ、検査つきの 2 つ、親の行と `Reading` の行の字句 |
 | `metallib_readings_follow_the_fixed_table` | `loaded`・`rejected`、基準が外れたとき、検査つきの 2 つ、行の字句 |
+| `missing_rows_never_read_as_same_or_used` | 欠けた行は `same-as-valid-control`・`loaded` と読まず `indeterminate:mixed` 等に倒す |
+| `metallib_rejection_variants_read_as_rejected` | metallib の拒否の段の違いを `rejected` に正規化。検査つきでは段が違っても `same-as-valid-control` |
 
 確かめ方:
 
