@@ -104,6 +104,9 @@ pub mod route_evidence;
 #[cfg(feature = "test-support")]
 pub mod ptx_search;
 
+#[cfg(feature = "test-support")]
+pub mod air_search;
+
 #[cfg(feature = "fault-injection")]
 pub mod fault;
 

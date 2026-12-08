@@ -1,0 +1,239 @@
+//! `fandhe_silicon_core::air_search` の外の crate からの試験。
+//!
+//! 公開のパスだけを使い、入力は試験の中に組んだ最小の中間表現のテキスト。device には触れない。
+//! 手順の頁: `docs/metal-air-search.md`。ポインタ: `docs/spec/05-tasks.md` の TASK-937。
+
+use fandhe_silicon_core::air_search::{
+    AirExpectation, AirPattern, AirRoute, AirSearchError, OP_PATTERNS, judge_routes, route_line,
+    search,
+};
+
+const HEADER: &str = "declare half @air.fma.f16(half, half, half)\n\
+declare i32 @air.simd_sum.u.i32(i32)\n\
+declare float @air.atomic.global.add.f32(ptr, float)\n";
+
+fn with_header(body: &str) -> String {
+    format!("{HEADER}{body}")
+}
+
+#[test]
+fn counts_n_and_g_per_function() {
+    let ir = with_header(
+        "define void @k_n(ptr %a) local_unnamed_addr #0 {\n\
+    %1 = call half @air.fma.f16(half %x, half %y, half %z)\n\
+    %2 = call i32 @air.simd_sum.u.i32(i32 %v)\n\
+    %3 = call float @air.atomic.global.add.f32(ptr %p, float %f)\n\
+    ret void\n\
+}\n\
+define void @k_g(ptr %a) #0 {\n\
+    %1 = fadd float %x, %y\n\
+    ret void\n\
+}\n",
+    );
+    let r = search(&ir, &OP_PATTERNS).unwrap();
+    assert_eq!(r.functions().collect::<Vec<_>>(), ["k_n", "k_g"]);
+    assert_eq!(r.count("k_n", "f16-fma"), Some(1));
+    assert_eq!(r.count("k_n", "subgroup-sum-u32"), Some(1));
+    assert_eq!(r.count("k_n", "atomic-add"), Some(1));
+    for p in OP_PATTERNS {
+        assert_eq!(r.count("k_g", p.id), Some(0));
+    }
+    assert_eq!(r.count("nope", "f16-fma"), None);
+    assert_eq!(r.count("k_n", "nope"), None);
+}
+
+#[test]
+fn declare_only_is_not_counted() {
+    let ir = with_header("define void @k() {\n  ret void\n}\n");
+    let r = search(&ir, &OP_PATTERNS).unwrap();
+    assert_eq!(r.count("k", "f16-fma"), Some(0));
+    assert_eq!(r.count("k", "atomic-add"), Some(0));
+}
+
+#[test]
+fn calls_in_other_functions_are_not_counted() {
+    let ir = "define void @a() {\n  %1 = call half @air.fma.f16(half %x)\n  ret void\n}\n\
+define void @b() {\n  ret void\n}\n";
+    let r = search(ir, &OP_PATTERNS).unwrap();
+    assert_eq!(r.count("a", "f16-fma"), Some(1));
+    assert_eq!(r.count("b", "f16-fma"), Some(0));
+}
+
+#[test]
+fn typed_suffix_is_counted() {
+    let ir = "define void @k() {\n  %1 = call i32 @air.simd_sum.u.i32(i32 %v)\n  %2 = call float @air.simd_sum.f32(float %w)\n  ret void\n}\n";
+    let r = search(ir, &OP_PATTERNS).unwrap();
+    assert_eq!(r.count("k", "subgroup-sum-u32"), Some(2));
+    assert_eq!(r.count("k", "subgroup-sum-f32"), Some(2));
+}
+
+#[test]
+fn prefix_only_name_is_not_counted() {
+    let ir = "define void @k() {\n  %1 = call half @air.fma.f16x(half %x)\n  %2 = call half @air.fma.f16_extra(half %x)\n  ret void\n}\n";
+    let r = search(ir, &OP_PATTERNS).unwrap();
+    assert_eq!(r.count("k", "f16-fma"), Some(0));
+}
+
+#[test]
+fn comments_are_not_counted() {
+    let ir =
+        "define void @k() {\n  ; call half @air.fma.f16(half %x)\n  ret void ; @air.fma.f16\n}\n";
+    let r = search(ir, &OP_PATTERNS).unwrap();
+    assert_eq!(r.count("k", "f16-fma"), Some(0));
+}
+
+#[test]
+fn malformed_inputs_are_errors() {
+    let p = &OP_PATTERNS;
+    assert_eq!(search("", p).unwrap_err(), AirSearchError::EmptyInput);
+    assert_eq!(
+        search("  \n\t\n", p).unwrap_err(),
+        AirSearchError::EmptyInput
+    );
+    assert_eq!(
+        search("declare void @f()\n", p).unwrap_err(),
+        AirSearchError::NoDefine
+    );
+    assert_eq!(
+        search("define void @k()\n", p).unwrap_err(),
+        AirSearchError::DefineNotOpened
+    );
+    assert_eq!(
+        search("define void @k() {\n  ret void\n", p).unwrap_err(),
+        AirSearchError::UnterminatedFunction
+    );
+    assert_eq!(
+        search("define void @a() {\n  ret void\ndefine void @b() {\n}\n", p).unwrap_err(),
+        AirSearchError::UnterminatedFunction
+    );
+    assert_eq!(
+        search("define void () {\n}\n", p).unwrap_err(),
+        AirSearchError::MissingFunctionName
+    );
+    assert_eq!(
+        search("define void @k() {\n}\ndefine void @k() {\n}\n", p).unwrap_err(),
+        AirSearchError::DuplicateFunctionName
+    );
+    let ok = "define void @k() {\n}\n";
+    assert_eq!(search(ok, &[]).unwrap_err(), AirSearchError::EmptyPatterns);
+    let dup = [OP_PATTERNS[0], OP_PATTERNS[0]];
+    assert_eq!(
+        search(ok, &dup).unwrap_err(),
+        AirSearchError::DuplicatePatternId
+    );
+}
+
+fn judge_input(g_call: bool) -> String {
+    let mut s = String::new();
+    for op in ["f16", "su32", "sf32", "add"] {
+        let (n_call, g_body) = match op {
+            "f16" => ("@air.fma.f16(half %x)", "@air.fma.f16(half %x)"),
+            "su32" => ("@air.simd_sum.u.i32(i32 %x)", "@air.simd_sum.u.i32(i32 %x)"),
+            "sf32" => ("@air.simd_sum.f32(float %x)", "@air.simd_sum.f32(float %x)"),
+            _ => (
+                "@air.atomic.global.add.f32(ptr %p)",
+                "@air.atomic.global.add.f32(ptr %p)",
+            ),
+        };
+        s.push_str(&format!("define void @n_{op}() {{\n  call {n_call}\n}}\n"));
+        let body = if g_call && op == "add" {
+            g_body
+        } else {
+            "fadd"
+        };
+        s.push_str(&format!("define void @g_{op}() {{\n  call {body}\n}}\n"));
+    }
+    s
+}
+
+fn ops() -> Vec<(&'static str, String, String)> {
+    let names = ["f16", "su32", "sf32", "add"];
+    OP_PATTERNS
+        .iter()
+        .zip(names)
+        .map(|(p, n)| (p.id, format!("n_{n}"), format!("g_{n}")))
+        .collect()
+}
+
+#[test]
+fn judge_rows_ok_and_ng() {
+    let r = search(&judge_input(true), &OP_PATTERNS).unwrap();
+    let owned = ops();
+    let ops: Vec<(&str, &str, &str)> = owned
+        .iter()
+        .map(|(a, b, c)| (*a, b.as_str(), c.as_str()))
+        .collect();
+    let rows = judge_routes(&r, &ops).unwrap();
+    assert_eq!(rows.len(), 8);
+    for (i, row) in rows.iter().enumerate() {
+        let (route, exp) = if i % 2 == 0 {
+            (AirRoute::N, AirExpectation::AtLeastOne)
+        } else {
+            (AirRoute::G, AirExpectation::Zero)
+        };
+        assert_eq!(row.route, route);
+        assert_eq!(row.expected, exp);
+    }
+    assert!(rows.iter().any(|r| r.ok));
+    assert!(rows.iter().any(|r| !r.ok));
+    assert_eq!(
+        route_line(&rows[0]),
+        "op=f16-fma route=N function=n_f16 count=1 expected=at-least-1 ok=true"
+    );
+    assert_eq!(
+        route_line(&rows[7]),
+        "op=atomic-add route=G function=g_add count=1 expected=zero ok=false"
+    );
+}
+
+#[test]
+fn judge_missing_function_is_error() {
+    let r = search(&judge_input(false), &OP_PATTERNS).unwrap();
+    assert_eq!(
+        judge_routes(&r, &[("f16-fma", "n_missing", "g_f16")]).unwrap_err(),
+        AirSearchError::FunctionNotFound
+    );
+}
+
+#[test]
+fn judge_unknown_op_is_error() {
+    let r = search(&judge_input(false), &OP_PATTERNS).unwrap();
+    assert_eq!(
+        judge_routes(&r, &[("other", "n_f16", "g_f16")]).unwrap_err(),
+        AirSearchError::UnknownPatternId
+    );
+}
+
+#[test]
+fn op_patterns_are_the_four() {
+    let got: Vec<(&str, &str)> = OP_PATTERNS.iter().map(|p| (p.id, p.symbol)).collect();
+    assert_eq!(
+        got,
+        [
+            ("f16-fma", "air.fma.f16"),
+            ("subgroup-sum-u32", "air.simd_sum"),
+            ("subgroup-sum-f32", "air.simd_sum"),
+            ("atomic-add", "air.atomic.global.add.f32"),
+        ]
+    );
+    let _: AirPattern = OP_PATTERNS[0];
+}
+
+#[test]
+fn error_text_is_fixed() {
+    use AirSearchError::*;
+    for e in [
+        EmptyInput,
+        NoDefine,
+        DefineNotOpened,
+        MissingFunctionName,
+        UnterminatedFunction,
+        DuplicateFunctionName,
+        EmptyPatterns,
+        DuplicatePatternId,
+        FunctionNotFound,
+        UnknownPatternId,
+    ] {
+        assert_eq!(e.to_string(), e.as_str());
+    }
+}
