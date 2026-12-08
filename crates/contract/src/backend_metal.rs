@@ -3390,6 +3390,31 @@ fn check_color_and_depth_targets(
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const DRAW_VERTEX_BUFFER_INDEX: usize = 0;
 
+/// 1 頂点が頂点バッファから読む最小のバイト数（32 ビットの値 1 つ）。頂点バッファの長さの下限の照らしに使う。
+#[cfg(feature = "graphics")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const DRAW_MIN_VERTEX_BYTES: usize = 4;
+
+/// 頂点数 × `DRAW_MIN_VERTEX_BYTES` が頂点バッファの長さに収まることを照らす（先頭の頂点は 0 固定）。
+/// 積の桁あふれと長さ超過は `InvalidArgument`（文は `{op}: ` で始まる）で返す。
+#[cfg(feature = "graphics")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn check_draw_vertex_range(
+    op: &'static str,
+    vertex_count: u32,
+    buffer_len: usize,
+) -> Result<(), ContractError> {
+    let needed = usize::try_from(vertex_count)
+        .ok()
+        .and_then(|count| count.checked_mul(DRAW_MIN_VERTEX_BYTES));
+    match needed {
+        Some(needed) if needed <= buffer_len => Ok(()),
+        _ => Err(ContractError::InvalidArgument(format!(
+            "{op}: vertex count {vertex_count} exceeds the vertex buffer length {buffer_len}"
+        ))),
+    }
+}
+
 /// 描画に渡す定数の (slot, 長さ) の列を照らす。引数の順に 1 件ずつ、slot が `MAX_DISPATCH_SLOT` を超える、
 /// 頂点バッファの index と同じ、前の件と同じ slot、長さ 0、長さが `MAX_CONSTANT_BYTES` を超える、の順に当て、
 /// 最初に当たった原因だけを `InvalidArgument`（文は `{op}: ` で始まる）で返す。全件の後に合計を照らす。
@@ -3904,6 +3929,14 @@ mod render_draw_tests {
         assert!(check_draw_constants("draw", &[(30, 1)]).is_ok());
         assert!(check_draw_constants("draw", &[(1, 4096)]).is_ok());
         assert!(check_draw_constants("draw", &[(1, 2048), (2, 2048)]).is_ok());
+    }
+
+    #[test]
+    fn vertex_range_accepts_up_to_the_buffer_length_and_rejects_beyond() {
+        assert!(check_draw_vertex_range("draw_ex", 3, 12).is_ok());
+        assert!(check_draw_vertex_range("draw_ex", 0, 0).is_ok());
+        let m = msg(check_draw_vertex_range("draw_ex", 4, 15));
+        assert!(m.starts_with("draw_ex: ") && m.contains("exceeds"), "{m}");
     }
 
     #[test]
@@ -16234,6 +16267,7 @@ mod imp {
                         .map(|constant| (constant.slot, constant.bytes.len()))
                         .collect();
                     super::check_draw_constants(op, &sizes)?;
+                    super::check_draw_vertex_range(op, vertex_count, found.buffer.length())?;
                     let pipeline_depth = found
                         .depth_format
                         .map(|format| metal_depth_format(format, op))
@@ -16278,9 +16312,9 @@ mod imp {
                 // 記録先の表の錠を持つ間にだけ行う（表の錠）。
                 unsafe { objc.setVertexBytes_length_atIndex(pointer, bytes.len(), *slot) };
             }
-            // SAFETY: `drawPrimitives_vertexStart_vertexCount` の頂点数は、呼び出し側がバッファの実容量に合わせる
-            // 呼び出し側の約束で、この関数は頂点バッファの長さと照らさない。記録は encode だけで、command buffer は
-            // commit されない。`submit_render` は `Unsupported` を返すので、記録した描画を実行する経路は無い。
+            // SAFETY: `drawPrimitives_vertexStart_vertexCount` の先頭の頂点は 0 で、頂点数は記録の前に
+            // `check_draw_vertex_range` で頂点バッファの長さに収まる範囲（検査済みの範囲）と確かめた。
+            // 記録は encode だけで、command buffer は commit されない。`submit_render` は `Unsupported` を返す。
             // encoder への設定は記録先の表の錠を持つ間にだけ行う（表の錠）。
             unsafe { objc.drawPrimitives_vertexStart_vertexCount(triangle, 0, count) };
             push_unique(&mut entry.bound_buffers, &found.buffer);

@@ -580,7 +580,7 @@ const DRAW_SAFETY: &[(&str, &[&str])] = &[
     ),
     (
         "drawPrimitives_vertexStart_vertexCount",
-        &["呼び出し側の約束", "commit されない", "表の錠"],
+        &["検査済みの範囲", "commit されない", "表の錠"],
     ),
 ];
 
