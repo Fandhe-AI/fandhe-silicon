@@ -26,13 +26,14 @@ fn new_device() -> Box<dyn Device> {
     .expect("request")
 }
 
-/// `adapter_name` の末尾の ` (cuda compute_capability=<major>.<minor>)` から値を読む。
+/// request の中で probe が通った機能の問合せの結果。
 const S3_PROBED: CapabilityQuery = CapabilityQuery {
     level: CapabilityLevel::S3,
     unsupported_reason: None,
     evidence: Some(CapabilityEvidence::ProbeCompile),
 };
 
+/// `adapter_name` の末尾の ` (cuda compute_capability=<major>.<minor>)` から値を読む。
 fn compute_capability(device: &dyn Device) -> (i32, i32) {
     let name = device.diagnostics().adapter_name;
     let tail = name

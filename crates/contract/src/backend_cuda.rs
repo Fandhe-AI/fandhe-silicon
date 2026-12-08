@@ -8384,7 +8384,7 @@ mod probe_rule_tests {
         CudaProbeSnapshot::from_passed([false; CUDA_PROBE_TABLE.len()])
     }
 
-    /// 登録の表は 3 行で、鍵は重ならず、鍵の一覧にあり、能力の表で `MinComputeCapability` の行を持つ。
+    /// device の問合せの本体が probe の規則に従い、保った値を読むだけであること。
     #[test]
     fn device_query_bodies_follow_the_probe_rule() {
         let none = CudaProbeSnapshot::from_passed([false; CUDA_PROBE_TABLE.len()]);
@@ -8415,6 +8415,7 @@ mod probe_rule_tests {
         }
     }
 
+    /// 登録の表は 3 行で、鍵は重ならず、鍵の一覧にあり、能力の表で `MinComputeCapability` の行を持つ。
     #[test]
     fn the_probe_table_has_three_distinct_listed_keys_with_threshold_rows() {
         let keys = probe_keys();
