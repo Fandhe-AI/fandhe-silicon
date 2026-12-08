@@ -94,3 +94,32 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics,test-su
 ```
 
 どちらも `0 passed; 0 failed; 2 ignored` で数えられる。`--ignored` は付けない。
+
+## 完了の条件の確かめ（6/6）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-1322。ポインタのみ）。
+
+時点のコミット: `d5b4faf0`
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| 1 | 表の 15 鍵の行 | `grep -c 'row!(TEXFORMAT_' crates/contract/src/backend_vulkan/format_query.rs` | `15`（試験 `table_keys_are_the_fifteen_eight_bit_formats` は下の 2 に含まれ通る） |
+| 2 | device に触らない単体試験 | `cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --lib -- format_query capability_of_` | `16 passed; 0 failed; 0 ignored` |
+| 3 | 8 ビット系 15 鍵の device の要る試験 | `cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --test backend_vulkan_texture_format_query`・`--features backend-vulkan,graphics,test-support` の同じ試験 | どちらも `0 passed; 0 failed; 2 ignored` |
+| 4 | 既存の描画先の試験 | `cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics --test backend_vulkan_offscreen_target`・`--features backend-vulkan,graphics,test-support --lib a_bgra8_color_target_is_a_b8g8r8a8_image_in_device_local_memory` | `0 passed; 0 failed; 4 ignored`・`0 passed; 0 failed; 1 ignored` |
+| 5 | unsafe の個数の試験 | `cargo test -p fandhe-silicon-contract --test backend_vulkan_unsafe_count` | `1 passed; 0 failed` |
+| 6 | 依存の差と承認の記録 | `git diff --stat f5c17609^ d5b4faf0 -- Cargo.lock deps-approved.toml Cargo.toml`・`make deps-check` | 差は空・終了コード 0 |
+| 7 | 8 ビット系の device の要る試験を含む main の push の CI | `gh run view 47977151879 --json conclusion,headSha,event,headBranch`・`git merge-base --is-ancestor 54101e58 <headSha>` | `success`・headSha `d5b4faf0f357be70d358642e91eca5766ff85596`・event `push`・headBranch `main`・祖先の確かめは終了コード 0 |
+
+device の要る試験は `--ignored` を付けずに流したので、`ignored` と数えられるだけで走っていない。`test result:` の `passed` は走って通った本数、`ignored` は走っていない本数を表す。
+
+```text
+$ cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --test backend_vulkan_texture_format_query 2>&1 | grep -oE '^test [a-z0-9_:]+ \.\.\. ignored' | wc -l
+2
+$ cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics --test backend_vulkan_offscreen_target 2>&1 | grep -oE '^test [a-z0-9_:]+ \.\.\. ignored' | wc -l
+4
+$ cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics,test-support --lib a_bgra8_color_target_is_a_b8g8r8a8_image_in_device_local_memory 2>&1 | grep -oE '^test [a-z0-9_:]+ \.\.\. ignored' | wc -l
+1
+$ gh run view 47977151879 --json conclusion,headSha,event,headBranch
+{"conclusion":"success","event":"push","headBranch":"main","headSha":"d5b4faf0f357be70d358642e91eca5766ff85596"}
+```
