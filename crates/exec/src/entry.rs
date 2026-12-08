@@ -397,7 +397,10 @@ impl<'d> Exec<'d> {
     /// ほかの経路が決まった呼び出しは `Err(ContractError::Unsupported { .. })` を返す。
     /// 経路の選び方が f32 の非正規化数の判定を求め、`Route::Native`・`Route::GpuEmulated` で差し込みの無い経路に届く呼び出しは
     /// `Err(ContractError::Unsupported { op: "subgroup_sum_f32", .. })` を返し、出力に書かない。
-    /// feature `native-blocking-wait` で device が `native_kernels()` を持つときは、判定で経路が決まっても本体は同じ `Err` を返す。
+    /// feature `native-blocking-wait` で device が `native_kernels()` を持つときは、判定のために `run_f32_probe` を 1 回呼ぶ。
+    /// その `Err`（`DeviceLost` など）はそのまま返り、保持せず出力に書かない。
+    /// 判定が `Unknown` になれば次候補の `Route::Cpu` へ進むか `Outcome::Unavailable` になる。
+    /// 判定で `Route::Native`・`Route::GpuEmulated` に決まったときは、本体は `Err(ContractError::Unsupported { op: "subgroup_sum_f32", .. })` を返す。
     /// `Route::Cpu` は判定を CPU で計算して本体に届く。
     ///
     /// device の形（feature `native-blocking-wait`）で経路が `Route::Cpu` のときは、`x` の先頭 `n` × 4 バイトを
@@ -455,7 +458,10 @@ impl<'d> Exec<'d> {
     /// `Err(ContractError::Unsupported { .. })` を返す。
     /// 経路の選び方が f32 の非正規化数の判定を求め、`Route::Native`・`Route::GpuEmulated` で差し込みの無い経路に届く呼び出しは
     /// `Err(ContractError::Unsupported { op: "atomic_add", .. })` を返し、出力に書かない。
-    /// feature `native-blocking-wait` で device が `native_kernels()` を持つときは、判定で経路が決まっても本体は同じ `Err` を返す。
+    /// feature `native-blocking-wait` で device が `native_kernels()` を持つときは、判定のために `run_f32_probe` を 1 回呼ぶ。
+    /// その `Err`（`DeviceLost` など）はそのまま返り、保持せず出力に書かない。
+    /// 判定が `Unknown` になれば次候補の `Route::Cpu` へ進むか `Outcome::Unavailable` になる。
+    /// 判定で `Route::Native`・`Route::GpuEmulated` に決まったときは、本体は `Err(ContractError::Unsupported { op: "atomic_add", .. })` を返す。
     /// `Route::Cpu` は判定を CPU で計算して本体に届く。
     ///
     /// device の形（feature `native-blocking-wait`）で経路が `Route::Cpu` のときは、`x` の先頭 `n` × 4 バイトを
