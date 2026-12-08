@@ -117,6 +117,50 @@ fn probe_rows_return_s3_when_the_probe_passes() {
     }
 }
 
+// DEV-91
+#[test]
+#[ignore = "requires a CUDA device"]
+fn probe_keys_return_s3_and_pass_the_common_rules_over_the_device() {
+    let device = new_device();
+    assert!(compute_capability(device.as_ref()) >= (7, 5));
+    for key in [
+        FEATURE_SUBGROUP,
+        FEATURE_SUBGROUP_BARRIER,
+        FEATURE_SHADER_FLOAT32_ATOMIC,
+    ] {
+        assert_eq!(device.query_ex(key), S3_PROBED, "{key:?}");
+        assert_eq!(device.query(key), CapabilityLevel::S3, "{key:?}");
+        let q = check_query_ex(device.as_ref(), key).expect("common rules");
+        assert_eq!(q, S3_PROBED, "{key:?}");
+    }
+}
+
+// DEV-91
+#[test]
+#[ignore = "requires a CUDA device"]
+fn unregistered_keys_do_not_return_s3_over_the_device() {
+    let device = new_device();
+    let probed = [
+        FEATURE_SUBGROUP,
+        FEATURE_SUBGROUP_BARRIER,
+        FEATURE_SHADER_FLOAT32_ATOMIC,
+    ];
+    let named = [
+        FEATURE_SHADER_F16,
+        FEATURE_EXPERIMENTAL_COOPERATIVE_MATRIX,
+        FEATURE_MAPPABLE_PRIMARY_BUFFERS,
+    ];
+    for key in named.into_iter().chain(
+        FEATURE_QUERY_KEYS
+            .iter()
+            .copied()
+            .filter(|k| !probed.contains(k)),
+    ) {
+        assert_ne!(device.query_ex(key).level, CapabilityLevel::S3, "{key:?}");
+        assert_ne!(device.query(key), CapabilityLevel::S3, "{key:?}");
+    }
+}
+
 // DEV-88
 #[test]
 #[ignore = "requires a CUDA device"]

@@ -68,3 +68,22 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | `a_simulated_shortage_names_the_feature_and_both_levels_over_the_cuda_device`（同） | `FEATURE_SHADER_FLOAT32_ATOMIC` の device の問合せが模擬の前後で同じ段階（実測値から作る） |
 | `create_pipeline_with_requirements_returns_a_shortage_without_compiling`（同） | `S4` を要る印で `required: S4`・`actual` は device の問合せの実測値の不足 |
 | `dispatch_ex_rechecks_the_pipeline_requirements_before_recording`（同） | 実測値に依らず通る |
+
+## device の試験（3/4）
+
+どれも `#[ignore = "requires a CUDA device"]` を付け、compute capability 7.5 以上の device を前提にする。
+
+| 試験 | 置き場 | 確かめること |
+| ---- | ------ | ------------ |
+| `probe_keys_return_s3_and_pass_the_common_rules_over_the_device` | `crates/contract/tests/backend_cuda_capability.rs` | 3 鍵の `query_ex` が `S3`・理由なし・`ProbeCompile`、`query` が `S3`、`check_query_ex` が通って同じ値 |
+| `unregistered_keys_do_not_return_s3_over_the_device` | 同 | 登録の無い鍵（名指しの 3 鍵と、一覧のうち 3 機能の鍵を除く全鍵）が `S3` でない |
+| `a_device_without_a_usable_nvrtc_keeps_the_probe_keys_at_s2` | `backend_cuda.rs` の `probe_device_tests` | NVRTC の版の照らしが通らない 3 通りで `probe` が `None`・3 鍵が `S2`・`RuntimeApi`・`probe_compile_calls` が 0 |
+| `a_single_failed_probe_row_keeps_only_its_key_at_s2` | 同 | 1 行だけ通らない結果で、その鍵だけが `S2`・`RuntimeApi`、ほかの 2 鍵が `S3` |
+| `request_probes_each_row_once_and_queries_do_not_probe_again` | 同 | request の直後に `probe_compile_calls` が 3・`nvrtc_calls` と `pipeline_driver_calls` が 0。`query`・`query_ex` を繰り返しても変わらない |
+| `the_probe_leaves_the_create_pipeline_counts_alone` | 同 | `CudaC` の `create_pipeline` の後に `nvrtc_calls` が 1・`probe_compile_calls` が 3・パイプラインの表が 1 件 |
+| `request_time_and_probe_key_values_are_printed` | 同 | request の経過時間と 3 鍵の値を 1 行ずつ出す（しきい値なし） |
+
+device を使わない確かめ（ignored として数えられ、型検査も通る）:
+
+- `cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda::probe_device_tests`
+- `cargo test -p fandhe-silicon-contract --features backend-cuda,test-support --test backend_cuda_capability`
