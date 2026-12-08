@@ -26,9 +26,10 @@
 //! サンプラーの記述子の欄の値の型（`sampler` モジュール）も feature の条件なしで公開される。サンプラーの記述子と、サンプラーを指す handle も同じモジュールにある。サンプラーの比較関数の値の型も同じモジュールにある。
 //! 問合せの組の型・操作の集まりの trait・解決先の完了を確かめた状態の台帳（`query_set` モジュール）も feature の条件なしで公開される。
 //! SPIR-V のバイト列から語の列を作る型と関数（`spirv` モジュール）と、`const` の文脈で語の列を作るマクロ `spirv_words_const!`（crate の根）も feature の条件なしで公開される。
+//! コンパイルの診断の型と、行・列から offset を求める関数（`compile_diagnostic` モジュール）も feature の条件なしで公開される。診断の一覧を返す操作の口は `execution::ComputeOps::compile_diagnostics`。
 //! 検証レイヤーの不正を利用側へ届ける受け口（`validation` モジュール）と、失敗の種類を返す入口（`error` モジュールの `FailureClass`）も同じく条件なしで公開される。
 //!
-//! feature `native-blocking-wait` を有効にしたときだけ、N・G のカーネルを走らせる口の型と trait（`native_kernel` モジュール）が公開される。
+//! feature `native-blocking-wait` を有効にしたときだけ、N・G のカーネルを走らせる口の型と trait と、その口と `memory()` だけで f32 の小さな確かめを流す関数 `run_f32_probe`（`native_kernel` モジュール）が公開される。
 //!
 //! feature `ext-interop` を有効にしたときだけ、相互運用の公開の型と `ExternalInterop` の trait（`interop` モジュール）が公開される。
 //!
@@ -49,6 +50,7 @@ pub mod binding;
 pub mod capability;
 pub mod capability_requirement;
 pub mod capability_table;
+pub mod compile_diagnostic;
 pub mod decision;
 pub mod device;
 pub mod device_lost;
