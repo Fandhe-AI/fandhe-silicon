@@ -21,7 +21,7 @@ feature の条件なしで公開する。外部依存は無い。
 ## 型
 
 - 3 つの型は `#[non_exhaustive]`。`DiagnosticSeverity` と `DiagnosticLocation` は `Debug`・`Clone`・`Copy`・`PartialEq`・`Eq`・`Hash`。`CompileDiagnostic` は `Debug`・`Clone`・`PartialEq`・`Eq`
-- `DiagnosticLocation` は `line`・`column`・`offset`・`length`（どれも `u32`、`pub`）を持ち、`new` で作る。行と列は 1 始まり、offset は 0 始まりで、どれも UTF-8 のバイトで数える。長さ 0 は「長さが分からない、または点」
+- `DiagnosticLocation` は `line`・`column`・`offset`・`length`（どれも `u32`、`pub`）を持ち、`new` で作る。行と列は 1 始まり、offset は 0 始まり。列・offset・長さは UTF-8 のバイトで数える。長さ 0 は「長さが分からない、または点」
 - `CompileDiagnostic` は `severity`・`message: String`・`location: Option<DiagnosticLocation>`（どれも `pub`）を持つ。`new` は位置なしで作り、`with_location` で位置を付ける
 - 外の crate から構造体式では作れない（`compile_fail,E0639` の doctest）
 
