@@ -81,6 +81,39 @@ metallib は、通常の設定で `valid` が `ok` でなければ全部 `indete
 | `metallib_readings_follow_the_fixed_table` | `loaded`・`rejected`、基準が外れたとき、検査つきの 2 つ、行の字句 |
 | `missing_rows_never_read_as_same_or_used` | 欠けた行は `same-as-valid-control`・`used` と読まず `indeterminate:mixed` 等に倒す |
 | `metallib_rejection_variants_read_as_rejected` | metallib の拒否の段の違いを `rejected` に正規化。検査つきでは段が違っても `same-as-valid-control` |
+| `the_child_test_names_are_listed_as_expected` | 子の試験の名前は macOS で 1 件、ほかでは 0 件。ダミーの子は 1 件 |
+| `the_constants_are_fixed` | 環境変数の名前・子 1 つの上限 120 秒・標準出力の上限 1 MiB |
+| `the_role_round_trips_and_rejects_other_values` | 役の値の往復。組の違い・欄の過不足・大文字・未知の名前の拒否 |
+| `the_child_command_passes_the_role_and_sets_or_drops_shader_validation` | 子の引数と環境。`normal` は変数を外し、`validation` は `1` を渡す |
+| `a_parent_with_shader_validation_set_fails_with_a_fixed_message` | 親の環境に変数があると、値を含まない固定の文言で失敗 |
+| `the_child_line_is_read_once_even_after_the_harness_prefix` | 試験の枠の前置きの後の行を読む。0 行・2 行・頼んだ値との食い違いは失敗 |
+| `a_dummy_child_line_is_collected_and_a_failing_or_late_child_fails` | ダミーの子の行の取り込み。失敗の終了と上限超過の失敗 |
+| `scratch_directories_are_distinct_and_removed_on_drop` | 一時ディレクトリは別の名前で、落とすと消える |
+
+## binary archive の device の要る試験（2/4）
+
+macOS の `device` module にあり、どちらも `#[ignore]` 付き。製品の口 `ArtifactHooks` の `create_pipeline_from_archive_path` を通して読み込ませる。
+
+| 試験 | 動き |
+| ---- | ---- |
+| `broken_artifact_child` | 子の役。環境変数の役が無ければ何もしない。役の kind が `archive` 以外・値の形が違うときは panic。device を取り、relu の MSL を `Safe` で、`fail_on_miss` を役の値にして読み込ませ、子の行を 1 行出す |
+| `broken_binary_archives_are_observed_under_both_settings` | 親の試験。archive を書き、子を 1 つずつ直列に起こし、観察の行と `Reading` の行を出す |
+
+- 子の役は環境変数 `FANDHE_BROKEN_ARTIFACT_ROLE`（`archive/<variant>/<true|false>`）、読み込ませるファイルは `FANDHE_BROKEN_ARTIFACT_PATH`（絶対パス）で渡す。
+- 親は relu の archive を `valid`、gemm の archive を `other-function` として書き、`valid` のバイト列から 5 つの壊し方でファイルを作る（一時ディレクトリの下。名前は variant の名前）。device は子を起こす前に手放す。
+- 子は試験のバイナリ自身を `--exact <名前> --ignored --nocapture --test-threads=1` で起こす。待ちの上限は 1 つ 120 秒で、過ぎたら `kill` して `wait`。標準出力は 1 MiB まで取り込む。
+- 設定ごとに子の環境の `MTL_SHADER_VALIDATION` を外す（`normal`）か `1` を渡す（`validation`）。親は変数を持たない。
+- 子は 7 つのファイル × `fail_on_miss` の 2 通り × 設定 2 つ = 28 回。並行にしない。
+- 出す行は、観察の行 28 件（書式は上の表）と、設定ごとの 5 つの壊し方の `Reading` の行 10 件。
+- 試験が照らすのは、子の行がちょうど 1 行で頼んだ `kind`・`variant`・`fail_on_miss`・`validation` と合うこと、28 件そろうこと、一時ディレクトリが消えること。観察の値と `Reading` の値は照らさない。
+
+device の要る試験の流し方（`--ignored` を付けたときだけ流れる）:
+
+```sh
+cargo test -p fandhe-silicon-contract --lib \
+  --features backend-metal,test-support,artifact-inspection,native-blocking-wait \
+  -- --ignored --nocapture metal_broken_artifact_device_tests::device::broken_binary_archives
+```
 
 確かめ方:
 
