@@ -79,7 +79,7 @@ use std::time::Duration;
 use ash::vk;
 use fandhe_silicon_core::capability::{
     BackendKind, Capabilities, CapabilityEvidence, CapabilityLevel, CapabilityQuery, FeatureId,
-    LimitsTable,
+    LimitsTable, WEBGPU_DEVICE_PORT, WEBGPU_HANDLE_PORT, WEBGPU_PORT_UNSUPPORTED,
 };
 use fandhe_silicon_core::capability_table::{FeatureRow, find_row, query_from_table};
 use fandhe_silicon_core::device::{
@@ -759,10 +759,15 @@ fn evaluate(rule: &VulkanRule, snapshot: Option<&CapabilitySnapshot>) -> Capabil
 
 /// 捕捉した値と表から 1 つの機能の値を決める純粋な関数。下位の API を呼ばない。
 /// `VulkanDevice` の `query`・`query_ex` から呼ばれる。
+/// WebGPU の 2 つの口の鍵（`WEBGPU_DEVICE_PORT`・`WEBGPU_HANDLE_PORT`）は鍵の一覧の外にあり、
+/// 表を引かずに捕捉の値によらず `WEBGPU_PORT_UNSUPPORTED` を返す。
 fn vulkan_capability_of(
     snapshot: Option<&CapabilitySnapshot>,
     feature: FeatureId,
 ) -> CapabilityQuery {
+    if feature == WEBGPU_DEVICE_PORT || feature == WEBGPU_HANDLE_PORT {
+        return WEBGPU_PORT_UNSUPPORTED;
+    }
     if feature == fandhe_silicon_core::capability::API_DEVICE_CREATE_TEXTURE
         || feature == fandhe_silicon_core::capability::API_DEVICE_CREATE_SAMPLER
     {
@@ -5648,6 +5653,108 @@ mod tests {
                 }),
                 Ok(())
             );
+        }
+    }
+
+    // --- TASK-155: WebGPU の 2 つの口の鍵（device の要らない試験） ---
+
+    const WEBGPU_PORTS: [FeatureId; 2] = [WEBGPU_DEVICE_PORT, WEBGPU_HANDLE_PORT];
+
+    /// 捕捉の値は `snapshots()` の全部と、`Some` それぞれの形式の捕捉 2 通りの変種。
+    fn webgpu_port_captures() -> Vec<Option<CapabilitySnapshot>> {
+        let mut all = snapshots();
+        let variants: Vec<_> = all
+            .iter()
+            .flatten()
+            .flat_map(|s| {
+                [
+                    with_format_capture(s, Some(vk::FormatFeatureFlags::SAMPLED_IMAGE)),
+                    with_format_capture(s, Some(vk::FormatFeatureFlags::BLIT_SRC)),
+                ]
+            })
+            .map(Some)
+            .collect();
+        all.extend(variants);
+        all
+    }
+
+    // TASK-155 のポインタ。
+    #[test]
+    fn webgpu_ports_return_the_unsupported_value_for_every_capture() {
+        for (i, s) in webgpu_port_captures().iter().enumerate() {
+            for key in WEBGPU_PORTS {
+                assert_eq!(
+                    vulkan_capability_of(s.as_ref(), key),
+                    WEBGPU_PORT_UNSUPPORTED,
+                    "{key:?} #{i}"
+                );
+            }
+        }
+    }
+
+    // TASK-155 のポインタ。
+    #[test]
+    fn webgpu_ports_are_outside_every_key_list_and_table() {
+        use fandhe_silicon_core::capability::KeyList;
+
+        for key in WEBGPU_PORTS {
+            for list in [
+                KeyList::Features,
+                KeyList::Downlevel,
+                KeyList::Limits,
+                KeyList::TextureFormats,
+            ] {
+                assert!(!list.keys().contains(&key), "{key:?} {list:?}");
+            }
+            assert!(find_row(&VULKAN_FEATURE_TABLE, key).is_none(), "{key:?}");
+            assert!(find_row(&VULKAN_SURFACE_TABLE, key).is_none(), "{key:?}");
+            assert!(
+                find_row(&format_query::TEXTURE_FORMAT_TABLE, key).is_none(),
+                "{key:?}"
+            );
+            assert!(
+                format_query::format_query_of(None, key).is_none(),
+                "{key:?}"
+            );
+            for (i, s) in webgpu_port_captures().iter().enumerate() {
+                let formats = s.as_ref().and_then(|s| s.formats.as_ref());
+                assert!(
+                    format_query::format_query_of(formats, key).is_none(),
+                    "{key:?} #{i}"
+                );
+            }
+        }
+    }
+
+    // TASK-155 のポインタ。
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn webgpu_ports_pass_the_common_check() {
+        use fandhe_silicon_core::capability_rule::check_webgpu_ports;
+
+        /// 捕捉の値を固定して `query_ex` を委ねる、device に触らない口。
+        struct Captured(Option<CapabilitySnapshot>);
+
+        static LIMITS: LimitsTable = LimitsTable {
+            max_buffer_bytes: 0,
+            max_dispatch_dims: [0; 3],
+            max_texture_size: 0,
+        };
+
+        impl Capabilities for Captured {
+            fn query(&self, f: FeatureId) -> CapabilityLevel {
+                self.query_ex(f).level
+            }
+            fn limits(&self) -> &LimitsTable {
+                &LIMITS
+            }
+            fn query_ex(&self, f: FeatureId) -> CapabilityQuery {
+                vulkan_capability_of(self.0.as_ref(), f)
+            }
+        }
+
+        for (i, s) in webgpu_port_captures().into_iter().enumerate() {
+            assert_eq!(check_webgpu_ports(&Captured(s)), Ok(()), "#{i}");
         }
     }
 
