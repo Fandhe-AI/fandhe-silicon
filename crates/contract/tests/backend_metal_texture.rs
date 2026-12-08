@@ -255,6 +255,8 @@ const PROVIDED_BASE: [TextureFormat; 42] = [
     TextureFormat::Depth32Float,
 ];
 
+const PROVIDED_DEPTH_STENCIL: [TextureFormat; 1] = [TextureFormat::Depth32FloatStencil8];
+
 const PROVIDED_16BIT_NORM: [TextureFormat; 6] = [
     TextureFormat::R16Unorm,
     TextureFormat::R16Snorm,
@@ -352,6 +354,7 @@ fn every_provided_format_creates_a_2d_texture() {
             || (apple2
                 && (PROVIDED_ETC2_EAC.contains(f) || (PROVIDED_ASTC.contains(f) && !is_hdr(f))))
             || (apple6 && PROVIDED_ASTC.contains(f) && is_hdr(f))
+            || (apple2 && PROVIDED_DEPTH_STENCIL.contains(f))
     };
     let device = new_device(Profile::ComputeOnly);
     let ops = textures(device.as_ref());
@@ -390,7 +393,7 @@ fn every_provided_format_creates_a_2d_texture() {
     assert_eq!(created, expected);
     assert_eq!(
         created.len(),
-        48 + if bc { 14 } else { 0 } + if apple2 { 38 } else { 0 } + if apple6 { 14 } else { 0 }
+        48 + if bc { 14 } else { 0 } + if apple2 { 39 } else { 0 } + if apple6 { 14 } else { 0 }
     );
 }
 

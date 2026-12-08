@@ -3657,6 +3657,7 @@ struct TexturePlan {
 /// 機能を有効にした場合の用途（基本 + `STORAGE_BINDING`・描画先にはしない）と `MULTISAMPLE_X4` の有無を持つ。
 /// BC の 14 形式（`required_feature()` を持つ）も wgpu 30.0.1 の値を機能なしで引いた用途を持ち、
 /// 圧縮形式の 3 つめの値は 1 ブロックのバイト数（`Bc1`・`Bc4` が 8、ほかが 16）。
+/// `Depth32FloatStencil8`（`required_feature()` を持つ）は機能が前提で、描画先を含む用途・4 サンプル・1 テクセル 8 バイトを持つ。
 /// ETC2・EAC の 10 形式と ASTC の 42 通りも基本の用途・マルチサンプルなしで、1 ブロックのバイト数は
 /// `Etc2Rgb8*`・`Etc2Rgb8A1*`・`EacR11*` が 8、`Etc2Rgba8*`・`EacRg11*`・ASTC が 16。
 /// `None` の形式はこの背後実装が作らない。
@@ -3700,7 +3701,7 @@ fn texture_format_floor(format: TextureFormat) -> Option<(TextureUsage, bool, u6
         F::R16Unorm | F::R16Snorm => (storage, true, 2),
         F::Rg16Unorm | F::Rg16Snorm => (storage, true, 4),
         F::Rgba16Unorm | F::Rgba16Snorm => (storage, true, 8),
-        F::Depth24PlusStencil8 => (attachment, true, 8),
+        F::Depth24PlusStencil8 | F::Depth32FloatStencil8 => (attachment, true, 8),
         F::Rgba32Uint | F::Rgba32Sint | F::Rgba32Float => (all, false, 16),
         F::Bc1RgbaUnorm | F::Bc1RgbaUnormSrgb | F::Bc4RUnorm | F::Bc4RSnorm => (basic, false, 8),
         F::Bc2RgbaUnorm
@@ -3732,7 +3733,7 @@ fn texture_format_floor(format: TextureFormat) -> Option<(TextureUsage, bool, u6
 }
 
 /// 形式ごとに、`create_texture` が受ける最も低い Apple GPU family の世代を返す。`texture_plan` が使う。
-/// ETC2・EAC と ASTC の LDR（`Unorm`・`UnormSrgb`）は 2、ASTC の `Hdr` は 6。
+/// ETC2・EAC と ASTC の LDR（`Unorm`・`UnormSrgb`）は 2、ASTC の `Hdr` は 6、`Depth32FloatStencil8` は 2。
 #[cfg(feature = "graphics")]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn texture_format_min_family(format: TextureFormat) -> u8 {
@@ -3759,7 +3760,8 @@ fn texture_format_min_family(format: TextureFormat) -> u8 {
         | F::Rg16Unorm
         | F::Rg16Snorm
         | F::Rgba16Unorm
-        | F::Rgba16Snorm => 2,
+        | F::Rgba16Snorm
+        | F::Depth32FloatStencil8 => 2,
         _ => 1,
     }
 }
@@ -5103,7 +5105,7 @@ mod texture_plan_tests {
         rejected(&d2(TextureFormat::Bc1RgbaUnorm, rt), APPLE9);
         rejected(&d2(TextureFormat::R16Unorm, bind), Some(1));
         rejected(&d2(TextureFormat::R16Unorm, rt), APPLE9);
-        rejected(&d2(TextureFormat::Depth32FloatStencil8, rt), APPLE9);
+        rejected(&d2(TextureFormat::Depth32FloatStencil8, rt), Some(1));
         rejected(&d2(TextureFormat::R8Snorm, rt), APPLE9);
         rejected(
             &d2(TextureFormat::Bgra8Unorm, TextureUsage::STORAGE_BINDING),
@@ -5244,6 +5246,8 @@ mod texture_plan_tests {
         TextureFormat::Bc7RgbaUnormSrgb,
     ];
 
+    const PROVIDED_DEPTH_STENCIL: [TextureFormat; 1] = [TextureFormat::Depth32FloatStencil8];
+
     #[test]
     fn every_provided_format_takes_the_basic_usages() {
         let basic = TextureUsage::COPY_SRC | TextureUsage::COPY_DST | TextureUsage::TEXTURE_BINDING;
@@ -5256,6 +5260,7 @@ mod texture_plan_tests {
                     || PROVIDED_BC.contains(f)
                     || PROVIDED_ETC2_EAC.contains(f)
                     || PROVIDED_ASTC.contains(f)
+                    || PROVIDED_DEPTH_STENCIL.contains(f)
             })
             .collect();
         let mut provided = Vec::new();
@@ -5271,18 +5276,70 @@ mod texture_plan_tests {
             }
         }
         assert_eq!(provided, expected);
-        assert_eq!(provided.len(), 114);
+        assert_eq!(provided.len(), 115);
         assert_eq!(
             PROVIDED_BASE.len()
                 + PROVIDED_16BIT_NORM.len()
                 + PROVIDED_BC.len()
                 + PROVIDED_ETC2_EAC.len()
-                + PROVIDED_ASTC.len(),
-            114
+                + PROVIDED_ASTC.len()
+                + PROVIDED_DEPTH_STENCIL.len(),
+            115
         );
         for format in PROVIDED_BASE {
             assert_eq!(format.required_feature(), None, "{format:?}");
         }
+    }
+
+    #[test]
+    fn depth32float_stencil8_needs_apple_family_two() {
+        let f = TextureFormat::Depth32FloatStencil8;
+        let bind = TextureUsage::TEXTURE_BINDING;
+        let rt = TextureUsage::RENDER_ATTACHMENT;
+        assert_eq!(texture_format_min_family(f), 2);
+        let both = desc(TextureDimension::D2, 8, 8, 1, f, bind | rt);
+        for family in [None, Some(1)] {
+            assert_eq!(texture_plan(&both, MAX, family), Err(unsupported()));
+        }
+        for family in [Some(2), APPLE9] {
+            let p = texture_plan(&both, MAX, family).unwrap();
+            assert_eq!(p.kind, TextureKind::D2);
+            assert_eq!(p.requested_bytes, 8 * 8 * 8);
+            assert!(p.usage.render_target);
+        }
+        let mut ms = desc(TextureDimension::D2, 8, 8, 1, f, rt);
+        ms.sample_count = 4;
+        let p = texture_plan(&ms, MAX, APPLE9).unwrap();
+        assert_eq!(p.kind, TextureKind::D2Multisample);
+        assert_eq!(p.requested_bytes, 8 * 8 * 4 * 8);
+        let transient = desc(
+            TextureDimension::D2,
+            8,
+            8,
+            1,
+            f,
+            rt | TextureUsage::TRANSIENT_ATTACHMENT,
+        );
+        assert!(
+            texture_plan(&transient, MAX, APPLE9)
+                .unwrap()
+                .usage
+                .memoryless
+        );
+        let d3 = desc(TextureDimension::D3, 8, 8, 4, f, bind);
+        assert!(matches!(
+            texture_plan(&d3, MAX, APPLE9),
+            Err(ContractError::InvalidArgument(_))
+        ));
+        let storage = desc(
+            TextureDimension::D2,
+            8,
+            8,
+            1,
+            f,
+            TextureUsage::STORAGE_BINDING,
+        );
+        assert_eq!(texture_plan(&storage, MAX, APPLE9), Err(unsupported()));
     }
 
     #[test]
@@ -16319,6 +16376,7 @@ mod imp {
             F::Depth16Unorm => MTLPixelFormat::Depth16Unorm,
             F::Depth24Plus | F::Depth32Float => MTLPixelFormat::Depth32Float,
             F::Depth24PlusStencil8 => MTLPixelFormat::Depth32Float_Stencil8,
+            F::Depth32FloatStencil8 => MTLPixelFormat::Depth32Float_Stencil8,
             F::Bc1RgbaUnorm => MTLPixelFormat::BC1_RGBA,
             F::Bc1RgbaUnormSrgb => MTLPixelFormat::BC1_RGBA_sRGB,
             F::Bc2RgbaUnorm => MTLPixelFormat::BC2_RGBA,
@@ -16396,6 +16454,7 @@ mod imp {
     #[cfg(all(test, feature = "graphics"))]
     mod texture_format_map_tests {
         use super::super::texture_format_floor;
+        use super::MTLPixelFormat;
         use super::metal_texture_format;
         use fandhe_silicon_core::texture_format::TextureFormat;
 
@@ -16412,27 +16471,57 @@ mod imp {
                     mapped.push((format, p.0));
                 }
             }
-            assert_eq!(mapped.len(), 114);
+            assert_eq!(mapped.len(), 115);
             let astc = mapped
                 .iter()
                 .filter(|(f, _)| matches!(f, TextureFormat::Astc { .. }))
                 .count();
             assert_eq!(astc, 42);
-            // 既存の別名: Depth24Plus は Depth32Float と同じ MTLPixelFormat に写る。
-            // 別名の 1 組を明示して外し、残り 113 形式の写し先が一意であることを確かめる。
+            // 別名の 2 組（Depth24Plus と Depth32Float、Depth32FloatStencil8 と Depth24PlusStencil8）を
+            // 明示して外し、残り 113 形式の写し先が一意であることを確かめる。
             let value_of = |f: TextureFormat| mapped.iter().find(|(g, _)| *g == f).map(|(_, v)| *v);
             assert_eq!(
                 value_of(TextureFormat::Depth24Plus),
                 value_of(TextureFormat::Depth32Float)
             );
+            assert_eq!(
+                value_of(TextureFormat::Depth32FloatStencil8),
+                value_of(TextureFormat::Depth24PlusStencil8)
+            );
             let mut values: Vec<_> = mapped
                 .iter()
-                .filter(|(f, _)| *f != TextureFormat::Depth24Plus)
+                .filter(|(f, _)| {
+                    !matches!(
+                        f,
+                        TextureFormat::Depth24Plus | TextureFormat::Depth24PlusStencil8
+                    )
+                })
                 .map(|(_, v)| *v)
                 .collect();
             values.sort_unstable();
             values.dedup();
             assert_eq!(values.len(), 113);
+        }
+
+        #[test]
+        fn depth_stencil_formats_map_to_fixed_pixel_formats() {
+            let pairs = [
+                (TextureFormat::Stencil8, MTLPixelFormat::Stencil8),
+                (TextureFormat::Depth16Unorm, MTLPixelFormat::Depth16Unorm),
+                (TextureFormat::Depth24Plus, MTLPixelFormat::Depth32Float),
+                (
+                    TextureFormat::Depth24PlusStencil8,
+                    MTLPixelFormat::Depth32Float_Stencil8,
+                ),
+                (
+                    TextureFormat::Depth32FloatStencil8,
+                    MTLPixelFormat::Depth32Float_Stencil8,
+                ),
+            ];
+            assert_eq!(pairs.len(), 5);
+            for (format, pixel) in pairs {
+                assert_eq!(metal_texture_format(format), Some(pixel), "{format:?}");
+            }
         }
     }
 

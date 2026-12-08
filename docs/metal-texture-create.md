@@ -31,7 +31,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
     3. 次のどれかに当たる記述子は `Unsupported { op: "create_texture", backend: Metal }`: Apple の GPU family を捕捉していない device、`texture_format_floor` に無い形式、捕捉した世代が `texture_format_min_family` に届かない device、形式ごとの受ける用途の外の用途、サンプル数が 2 以上で 4 でないもの・形式が 4 サンプルを受けないもの・層数が 2 以上のもの、device が 4 サンプルを受けないもの。
 - 種類は、1 次元が `Type1D`、2 次元で 1 層・1 サンプルが `Type2D`、2 層以上が `Type2DArray`、4 サンプルが `Type2DMultisample`、3 次元が `Type3D`。幅・高さ・奥行き・配列の長さ・mip の段数・サンプル数は記述子の値を渡す（奥行きは 3 次元だけ、配列の長さは 2 次元の配列だけが `depth_or_array_layers`、ほかは 1）。
 - 用途は、`TEXTURE_BINDING` が `ShaderRead`、`STORAGE_BINDING` が `ShaderRead | ShaderWrite`、`RENDER_ATTACHMENT` が `RenderTarget`。`view_formats` に元と違う形式があれば `PixelFormatView` を足す。`TRANSIENT_ATTACHMENT` を含めば置き場を `Memoryless`、ほかは `Private` にする。`COPY_SRC`・`COPY_DST` は旗を足さない。
-- 形式は `texture_format_floor` の 114 形式（16 ビット正規化・BC・ETC2・EAC・ASTC の群を含む。群ごとは下の各節）を 1 対 1 に写す。`Depth24Plus` は `Depth32Float`、`Depth24PlusStencil8` は `Depth32Float_Stencil8` に写す。
+- 形式は `texture_format_floor` の 115 形式（16 ビット正規化・BC・ETC2・EAC・ASTC・depth-stencil の群を含む。群ごとは下の各節）を 1 対 1 に写す。`Depth24Plus` は `Depth32Float`、`Depth24PlusStencil8` と `Depth32FloatStencil8` は `Depth32Float_Stencil8` に写す。
 - Metal が作れなかった場合と識別子が尽きた場合は、1 テクセルのバイト数 × 幅 × 高さ × `depth_or_array_layers` × サンプル数を `requested_bytes` にして `AllocationFailed` を返す。
 - 返す handle の世代は呼び出しの時点の device の世代、識別子は 1 から、device の識別子は device の値で、大きさ・次元・mip の段数・サンプル数・形式・用途は記述子の値をそのまま持つ。
 - `destroy_texture(texture)` は、この device の識別子を持つ handle のテクスチャを表から外して解放する。別の device の handle と、表に無い識別子は何もしない。`destroy_view(view)` は何もしない。`create_sampler(desc)` は `Unsupported { op: "create_sampler", backend: Metal }` を返す。
@@ -281,4 +281,25 @@ cargo test -p fandhe-silicon-contract --features backend-metal,graphics --lib te
 
 ```bash
 cargo test -p fandhe-silicon-contract --features backend-metal,graphics --lib texture_plan_tests   # 14 passed
+```
+
+## `Depth32FloatStencil8` の作成と depth-stencil 5 形式の写し（TASK-1321 の 1/4）
+
+- `Depth32FloatStencil8`（`required_feature()` を持つ）を `texture_format_floor` と `metal_texture_format` に足す。用途は基本の用途に `RENDER_ATTACHMENT`・`TRANSIENT_ATTACHMENT` を足したもの、4 サンプルを受ける、1 テクセル 8 バイト。
+- `texture_format_min_family` は 2 を返す。世代 1 と捕捉のない世代の計画は `Unsupported`、世代 2 以上は `Ok`（2 次元。`RENDER_ATTACHMENT` と 4 サンプルも `Ok`、`STORAGE_BINDING` は `Unsupported`）。3 次元は共通の検査が `InvalidArgument` で拒む。
+- 5 形式と `MTLPixelFormat` の写し:
+
+| 形式 | `MTLPixelFormat` |
+| --- | --- |
+| `Stencil8` | `Stencil8` |
+| `Depth16Unorm` | `Depth16Unorm` |
+| `Depth24Plus` | `Depth32Float` |
+| `Depth24PlusStencil8` | `Depth32Float_Stencil8` |
+| `Depth32FloatStencil8` | `Depth32Float_Stencil8` |
+
+- 提供する形式の期待は、6 つの集合（`PROVIDED_BASE`・`PROVIDED_16BIT_NORM`・`PROVIDED_BC`・`PROVIDED_ETC2_EAC`・`PROVIDED_ASTC`・`PROVIDED_DEPTH_STENCIL`）の和（115 形式）との完全一致。device の試験の件数は 48 に、BC の性質が真なら 14、Apple2 以上なら 39、Apple6 以上なら 14 を足した値。
+- lib の試験: `depth32float_stencil8_needs_apple_family_two`。写しの試験 `depth_stencil_formats_map_to_fixed_pixel_formats` と `creatable_formats_and_pixel_format_map_agree` は macOS で流れる。
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-metal,graphics --lib texture_plan_tests   # 15 passed
 ```
