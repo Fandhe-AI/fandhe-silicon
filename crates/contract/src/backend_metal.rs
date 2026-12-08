@@ -6145,6 +6145,90 @@ fn metal_probe_inject(
     Some(probe)
 }
 
+/// 実装台帳の 1 行。機能の鍵と、その実装を確かめる公開テストの名前。
+#[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
+struct MetalLedgerRow {
+    feature: FeatureId,
+    tests: &'static [&'static str],
+}
+
+/// 実装台帳の表。行の順は `METAL_PROBE_TABLE` と同じ。名前は
+/// `metal_native_kernel_device_tests.rs` の `NativeKernelRoute::Native` の試験を指す。
+#[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
+static METAL_LEDGER_TABLE: [MetalLedgerRow; 3] = [
+    MetalLedgerRow {
+        feature: FEATURE_SHADER_F16,
+        tests: &["f16_fma_native_output_shape"],
+    },
+    MetalLedgerRow {
+        feature: FEATURE_SUBGROUP,
+        tests: &[
+            "subgroup_sum_u32_native_output_shape",
+            "subgroup_sum_f32_native_output_shape",
+        ],
+    },
+    MetalLedgerRow {
+        feature: FEATURE_SHADER_FLOAT32_ATOMIC,
+        tests: &[
+            "atomic_add_native_m1_output_shape",
+            "atomic_add_native_m64_output_shape",
+            "atomic_add_native_m4096_output_shape",
+        ],
+    },
+];
+
+/// 台帳の行がある機能に返す値（`S4`・理由なし・根拠 `ImplementationLedger`）。
+#[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
+const METAL_LEDGER_QUERY: CapabilityQuery = CapabilityQuery {
+    level: CapabilityLevel::S4,
+    unsupported_reason: None,
+    evidence: Some(CapabilityEvidence::ImplementationLedger),
+};
+
+/// 台帳の規則の下位の関門。`feature` が `METAL_PROBE_TABLE` の鍵なら `base` が
+/// `S3`・根拠 `ProbeCompile`、そうでなければ `base` が `S2` のときに成り立つ。
+#[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
+fn metal_ledger_gate(base: CapabilityQuery, feature: FeatureId) -> bool {
+    if METAL_PROBE_TABLE.iter().any(|row| row.feature == feature) {
+        base.level == CapabilityLevel::S3 && base.evidence == Some(CapabilityEvidence::ProbeCompile)
+    } else {
+        base.level == CapabilityLevel::S2
+    }
+}
+
+/// `rows` に `feature` の行があり、関門が成り立つときだけ `METAL_LEDGER_QUERY` を返し、
+/// ほかは `base` をそのまま返す。下位の API は呼ばない。
+#[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
+fn metal_ledger_apply_rows(
+    rows: &[MetalLedgerRow],
+    base: CapabilityQuery,
+    feature: FeatureId,
+) -> CapabilityQuery {
+    if rows.iter().any(|row| row.feature == feature) && metal_ledger_gate(base, feature) {
+        METAL_LEDGER_QUERY
+    } else {
+        base
+    }
+}
+
+/// `METAL_LEDGER_TABLE` で `metal_ledger_apply_rows` を呼ぶ。
+#[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
+fn metal_ledger_apply(base: CapabilityQuery, feature: FeatureId) -> CapabilityQuery {
+    metal_ledger_apply_rows(&METAL_LEDGER_TABLE, base, feature)
+}
+
+/// `metal_capability_with_probe` の値に台帳の規則を重ねた値。
+#[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
+fn metal_capability_with_ledger(
+    snapshot: Option<&MetalCapabilitySnapshot>,
+    probe: Option<&MetalProbeSnapshot>,
+    feature: FeatureId,
+) -> CapabilityQuery {
+    metal_ledger_apply(
+        metal_capability_with_probe(snapshot, probe, feature),
+        feature,
+    )
+}
 #[cfg(test)]
 mod capability_tests {
     //! 能力の表と純粋な関数の確かめ（TASK-173。どの OS でも流れる）。
@@ -6697,6 +6781,308 @@ mod probe_fault_tests {
     }
 }
 
+#[cfg(test)]
+mod ledger_rule_tests {
+    //! 実装台帳の表と `S4` を返す規則の確かめ（TASK-147。device に触れず、どの OS でも流れる）。
+    use super::*;
+    use fandhe_silicon_core::feature_key::FEATURE_QUERY_KEYS;
+
+    const LEDGERED: [FeatureId; 3] = [
+        FEATURE_SHADER_F16,
+        FEATURE_SUBGROUP,
+        FEATURE_SHADER_FLOAT32_ATOMIC,
+    ];
+
+    const DEVICE_TESTS_SRC: &str = include_str!("metal_native_kernel_device_tests.rs");
+
+    const S0: CapabilityQuery = CapabilityQuery {
+        level: CapabilityLevel::S0,
+        unsupported_reason: None,
+        evidence: None,
+    };
+    const YES: CapabilityQuery = CapabilityQuery {
+        level: CapabilityLevel::S2,
+        unsupported_reason: None,
+        evidence: Some(CapabilityEvidence::RuntimeApi),
+    };
+    const UNL: CapabilityQuery = UNLISTED_FEATURE_QUERY;
+    const S3P: CapabilityQuery = CapabilityQuery {
+        level: CapabilityLevel::S3,
+        unsupported_reason: None,
+        evidence: Some(CapabilityEvidence::ProbeCompile),
+    };
+    const S4L: CapabilityQuery = CapabilityQuery {
+        level: CapabilityLevel::S4,
+        unsupported_reason: None,
+        evidence: Some(CapabilityEvidence::ImplementationLedger),
+    };
+
+    fn snap(g: Option<u8>) -> MetalCapabilitySnapshot {
+        MetalCapabilitySnapshot {
+            apple_family: g,
+            bc_texture_compression: false,
+        }
+    }
+
+    /// 捕捉の値 5 つ: 捕捉の失敗・Apple の family なし・世代 1・6・9。
+    fn captures() -> [Option<MetalCapabilitySnapshot>; 5] {
+        [
+            None,
+            Some(snap(None)),
+            Some(snap(Some(1))),
+            Some(snap(Some(6))),
+            Some(snap(Some(9))),
+        ]
+    }
+
+    const NONE_PASSED: MetalProbeSnapshot = MetalProbeSnapshot {
+        passed: [false; METAL_PROBE_COUNT],
+    };
+    const ALL_PASSED: MetalProbeSnapshot = MetalProbeSnapshot {
+        passed: [true; METAL_PROBE_COUNT],
+    };
+
+    fn s1() -> CapabilityQuery {
+        CapabilityQuery {
+            level: CapabilityLevel::S1,
+            unsupported_reason: None,
+            evidence: Some(CapabilityEvidence::RuntimeApi),
+        }
+    }
+
+    fn no_api() -> CapabilityQuery {
+        CapabilityQuery {
+            level: CapabilityLevel::Unsupported,
+            unsupported_reason: Some(UnsupportedReason::NoApi),
+            evidence: None,
+        }
+    }
+
+    /// `name` が識別子として（前後が識別子の文字でなく）`src` に 1 回以上現れるか。
+    fn occurs_as_ident(src: &str, name: &str) -> bool {
+        let is_ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
+        src.match_indices(name).any(|(i, _)| {
+            let before = src[..i].chars().next_back();
+            let after = src[i + name.len()..].chars().next();
+            !before.is_some_and(is_ident) && !after.is_some_and(is_ident)
+        })
+    }
+
+    /// `src` に識別子として現れない名前の一覧。
+    fn missing_names<'a>(rows: &'a [MetalLedgerRow], src: &str) -> Vec<&'a str> {
+        rows.iter()
+            .flat_map(|row| row.tests.iter().copied())
+            .filter(|name| !occurs_as_ident(src, name))
+            .collect()
+    }
+
+    #[test]
+    fn table_has_three_distinct_keys_matching_the_probe_table() {
+        assert_eq!(METAL_LEDGER_TABLE.len(), 3);
+        for (i, row) in METAL_LEDGER_TABLE.iter().enumerate() {
+            assert_eq!(row.feature, LEDGERED[i]);
+            assert!(FEATURE_QUERY_KEYS.contains(&row.feature));
+            assert!(!row.tests.is_empty(), "{:?}", row.feature);
+            for other in &METAL_LEDGER_TABLE[i + 1..] {
+                assert_ne!(row.feature, other.feature);
+            }
+        }
+        for probe_row in &METAL_PROBE_TABLE {
+            assert!(
+                METAL_LEDGER_TABLE
+                    .iter()
+                    .any(|r| r.feature == probe_row.feature)
+            );
+        }
+        let mut names: Vec<&str> = METAL_LEDGER_TABLE
+            .iter()
+            .flat_map(|row| row.tests.iter().copied())
+            .collect();
+        let total = names.len();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), total);
+    }
+
+    #[test]
+    fn every_ledger_test_name_occurs_in_the_device_tests() {
+        assert!(missing_names(&METAL_LEDGER_TABLE, DEVICE_TESTS_SRC).is_empty());
+    }
+
+    #[test]
+    fn name_check_detects_a_missing_or_partial_name() {
+        let renamed = [
+            MetalLedgerRow {
+                feature: FEATURE_SHADER_F16,
+                tests: &["f16_fma_native_output"],
+            },
+            MetalLedgerRow {
+                feature: FEATURE_SUBGROUP,
+                tests: &["subgroup_sum_u32_native_shape_missing"],
+            },
+        ];
+        assert_eq!(
+            missing_names(&renamed, DEVICE_TESTS_SRC),
+            [
+                "f16_fma_native_output",
+                "subgroup_sum_u32_native_shape_missing"
+            ]
+        );
+    }
+
+    #[test]
+    fn rule_matches_the_expected_table_for_every_capture_and_probe() {
+        // 行は f16・subgroup・atomic の順。
+        let expect_none: [[CapabilityQuery; 3]; 5] = [
+            [S0, S0, S0],
+            [UNL, UNL, UNL],
+            [YES, UNL, UNL],
+            [YES, UNL, UNL],
+            [YES, YES, YES],
+        ];
+        let expect_all: [[CapabilityQuery; 3]; 5] = [
+            [S0, S0, S0],
+            [UNL, UNL, UNL],
+            [S4L, UNL, UNL],
+            [S4L, UNL, UNL],
+            [S4L, S4L, S4L],
+        ];
+        for (ci, s) in captures().iter().enumerate() {
+            for (ki, key) in LEDGERED.iter().enumerate() {
+                assert_eq!(
+                    metal_capability_with_ledger(s.as_ref(), None, *key),
+                    expect_none[ci][ki],
+                    "none {ci} {ki}"
+                );
+                assert_eq!(
+                    metal_capability_with_ledger(s.as_ref(), Some(&NONE_PASSED), *key),
+                    expect_none[ci][ki],
+                    "failed {ci} {ki}"
+                );
+                assert_eq!(
+                    metal_capability_with_ledger(s.as_ref(), Some(&ALL_PASSED), *key),
+                    expect_all[ci][ki],
+                    "passed {ci} {ki}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn one_failed_probe_row_leaves_only_that_key_at_s2() {
+        let s = snap(Some(9));
+        for failed in 0..METAL_PROBE_COUNT {
+            let mut probe = ALL_PASSED;
+            probe.passed[failed] = false;
+            for (ki, key) in LEDGERED.iter().enumerate() {
+                let want = if ki == failed { YES } else { S4L };
+                assert_eq!(
+                    metal_capability_with_ledger(Some(&s), Some(&probe), *key),
+                    want,
+                    "{failed} {ki}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn gate_for_a_key_outside_the_probe_table_is_s2() {
+        let rows = [MetalLedgerRow {
+            feature: FEATURE_SUBGROUP_BARRIER,
+            tests: &["synthetic_ledger_row"],
+        }];
+        assert_eq!(
+            metal_ledger_apply_rows(&rows, YES, FEATURE_SUBGROUP_BARRIER),
+            S4L
+        );
+        for base in [S3P, s1(), S0, no_api(), UNL] {
+            assert_eq!(
+                metal_ledger_apply_rows(&rows, base, FEATURE_SUBGROUP_BARRIER),
+                base
+            );
+        }
+        // 行の無い鍵は `S2` でも変わらない。
+        assert_eq!(metal_ledger_apply_rows(&rows, YES, FEATURE_SUBGROUP), YES);
+    }
+
+    #[test]
+    fn gate_for_a_probe_registered_key_is_s3_with_probe_evidence() {
+        let s3_other = CapabilityQuery {
+            level: CapabilityLevel::S3,
+            unsupported_reason: None,
+            evidence: Some(CapabilityEvidence::RuntimeApi),
+        };
+        for key in LEDGERED {
+            assert_eq!(metal_ledger_apply(S3P, key), S4L);
+            for base in [YES, s1(), S0, no_api(), UNL, s3_other, S4L] {
+                assert_eq!(metal_ledger_apply(base, key), base);
+            }
+        }
+    }
+
+    #[test]
+    fn keys_outside_the_ledger_follow_the_probe_layer() {
+        let s = snap(Some(9));
+        for &key in FEATURE_QUERY_KEYS {
+            if LEDGERED.contains(&key) {
+                continue;
+            }
+            assert_eq!(
+                metal_capability_with_ledger(Some(&s), Some(&ALL_PASSED), key),
+                metal_capability_with_probe(Some(&s), Some(&ALL_PASSED), key),
+                "{key:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_ledger_keys_differ_from_the_probe_layer() {
+        let mut differing = 0;
+        for &key in FEATURE_QUERY_KEYS {
+            for s in captures() {
+                for probe in [None, Some(&NONE_PASSED), Some(&ALL_PASSED)] {
+                    let with_ledger = metal_capability_with_ledger(s.as_ref(), probe, key);
+                    let with_probe = metal_capability_with_probe(s.as_ref(), probe, key);
+                    if with_ledger != with_probe {
+                        assert!(LEDGERED.contains(&key), "{key:?}");
+                        assert_eq!(with_probe, S3P, "{key:?}");
+                        assert_eq!(with_ledger, S4L, "{key:?}");
+                        differing += 1;
+                    }
+                }
+            }
+        }
+        assert!(differing > 0);
+    }
+
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn returned_values_pass_the_common_checks() {
+        use fandhe_silicon_core::capability_rule::check_query;
+        for &key in FEATURE_QUERY_KEYS {
+            for s in captures() {
+                for probe in [None, Some(&NONE_PASSED), Some(&ALL_PASSED)] {
+                    check_query(key, metal_capability_with_ledger(s.as_ref(), probe, key))
+                        .unwrap_or_else(|e| panic!("{key:?} {s:?} {probe:?}: {e:?}"));
+                }
+            }
+        }
+    }
+
+    #[cfg(feature = "native-blocking-wait")]
+    #[test]
+    fn native_kernel_op_features_are_ledger_keys() {
+        use fandhe_silicon_core::native_kernel::NativeKernelOp;
+        for op in [
+            NativeKernelOp::F16Fma,
+            NativeKernelOp::SubgroupSumU32,
+            NativeKernelOp::SubgroupSumF32,
+            NativeKernelOp::AtomicAdd,
+        ] {
+            assert!(LEDGERED.contains(&op.feature()), "{op:?}");
+        }
+    }
+}
 #[cfg(test)]
 mod family_answer_tests {
     //! GPU family の問いの答えと能力の表の値の確かめ（TASK-185。どの OS でも流れる）。
