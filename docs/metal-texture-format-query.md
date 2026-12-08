@@ -11,7 +11,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 | 項目 | 事実 | 確かめ方 |
 | ---- | ---- | -------- |
-| 形式の鍵の表 | `crates/contract/src/backend_metal.rs` の `METAL_TEXTURE_FORMAT_TABLE`（57 行）。機能の表 `METAL_FEATURE_TABLE` とは別の静的な表 | `grep -n 'METAL_TEXTURE_FORMAT_TABLE' crates/contract/src/backend_metal.rs` |
+| 形式の鍵の表 | `crates/contract/src/backend_metal.rs` の `METAL_TEXTURE_FORMAT_TABLE`（109 行）。機能の表 `METAL_FEATURE_TABLE` とは別の静的な表 | `grep -n 'METAL_TEXTURE_FORMAT_TABLE' crates/contract/src/backend_metal.rs` |
 | 引き分け | 同じファイルの `metal_capability_of`。鍵は `FeatureId` の完全一致で引く | `grep -n 'fn metal_capability_of' crates/contract/src/backend_metal.rs` |
 | 規則の当て方 | 同じファイルの `metal_evaluate`（`MetalRule::AppleFamily`・`MetalRule::BcCompression`） | `grep -n 'fn metal_evaluate' crates/contract/src/backend_metal.rs` |
 | device に触らない試験 | `backend_metal.rs` の `texture_format_key_tests` module の 3 本（どの OS でも流れる） | 下の「確かめ方」 |
@@ -20,6 +20,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 13 鍵の値の device に触らない試験（TASK-1317 の 2/4） | `backend_metal.rs` の `texture_format_wide_packed_capture_tests` module（どの OS でも流れる） | 下の「32 ビット系・詰め形式 13 鍵の値の device に触らない試験（TASK-1317 の 2/4）」 |
 | 16 ビット系 15 鍵の値の device に触らない試験（TASK-1316 の 2/4） | `backend_metal.rs` の `texture_format_sixteen_bit_capture_tests` module（どの OS でも流れる。作成の計画との一致の試験は feature `graphics` のとき） | 下の「16 ビット系 15 形式の鍵の表と値の device に触らない試験（TASK-1316 の 2/4）」 |
 | BC 14 鍵の値の device に触らない試験（TASK-1319 の 2/4） | `backend_metal.rs` の `texture_format_bc_capture_tests` module（どの OS でも流れる。作成の計画との一致の試験は feature `graphics` のとき） | 下の「BC 14 形式の鍵の表と値の device に触らない試験（TASK-1319 の 2/4）」 |
+| ETC2・EAC 10 鍵と ASTC 42 鍵の値の device に触らない試験（TASK-1320 の 2/4） | `backend_metal.rs` の `texture_format_etc2_eac_astc_capture_tests` module（どの OS でも流れる。作成の計画との一致の試験は feature `graphics` のとき） | 下の「ETC2・EAC 10 形式と ASTC 42 組の鍵の表と値の device に触らない試験（TASK-1320 の 2/4）」 |
 | 13 鍵の問合せと作成の device の要る試験（TASK-1317 の 3/4） | `crates/contract/tests/backend_metal_texture_format_query.rs`（feature と cfg は上の 3/4 の行と同じ） | 下の「32 ビット系・詰め形式 13 鍵の問合せと作成の device の要る試験（TASK-1317 の 3/4）」 |
 | 16 ビット系 15 鍵の問合せと作成の device の要る試験（TASK-1316 の 3/4） | `crates/contract/tests/backend_metal_texture_format_query.rs`（feature と cfg は上の 3/4 の行と同じ） | 下の「16 ビット系 15 鍵の問合せと作成の device の要る試験（TASK-1316 の 3/4）」 |
 | BC 14 鍵の問合せと作成の device の要る試験（TASK-1319 の 3/4） | `crates/contract/tests/backend_metal_texture_format_query.rs`（feature と cfg は上の 3/4 の行と同じ） | 下の「BC 14 鍵の問合せと作成の device の要る試験（TASK-1319 の 3/4）」 |
@@ -942,6 +943,57 @@ cargo test -p fandhe-silicon-contract --features backend-metal,graphics,fault-in
 - macOS で `--ignored` を付けないと、3 本とも `ignored, touches the Metal device; run only in a dedicated device session` と数えられる。
 - `--ignored --nocapture` を付けると、`bc_format_keys_pass_the_common_frame` が 14 鍵それぞれの level・理由・根拠を 1 行ずつ出す。
 - `bc_queries_match_2d_texture_creation` が落ちるときは、問合せの level と 2D テクスチャの作成の可否、または device の `supportsBCTextureCompression` の真偽が食い違っている。`every_provided_format_creates_a_2d_texture` は `query_ex` を呼ばず、提供対象の形式の作成可否や、非提供形式の `Unsupported` の応答が想定と食い違っている。
+
+## ETC2・EAC 10 形式と ASTC 42 組の鍵の表と値の device に触らない試験（TASK-1320 の 2/4）
+
+`METAL_TEXTURE_FORMAT_TABLE` の末尾（BC 系の行の後）に、ETC2・EAC の 10 行と ASTC の 42 行を足した。各行の規則は `MetalRule::AppleFamily { min, below: NotMet::NotSupported, without_apple: NotMet::NotSupported }`、`source` は `"Metal Feature Set Tables; MTLDevice.supportsFamily"`。
+行の並びは `TEXTURE_FORMAT_QUERY_KEYS` の中の相対の順（ETC2・EAC の 10 鍵、続けて ASTC の block を外・channel を内にした 42 鍵）。`min` は ETC2・EAC と ASTC の `Unorm`・`UnormSrgb` の 38 行が 2、ASTC の `Hdr` の 14 行が 6。
+
+| 捕捉 | 値 |
+| ---- | -- |
+| 捕捉の失敗 | `S0`（理由・根拠なし） |
+| Apple の family が `min` 以上 | `S2`・理由なし・`RuntimeApi` |
+| Apple の family が `min` 未満 | `Unsupported`・`NotSupported`・`RuntimeApi` |
+| Apple の family なし | `Unsupported`・`NotSupported`・`RuntimeApi` |
+
+`texformat:Astc`（1 つの鍵としての ASTC）には行が無く、問合せは `UNLISTED_FEATURE_QUERY` を返す。鍵は `FeatureId` の完全一致で引き、文字列を解析して block・channel の値を作らない。
+機能の表 `METAL_FEATURE_TABLE`・作成の写し・`texture_format_features` は変わらない。
+
+| 定数（`fandhe_silicon_core::texture_format_key`） | 件数 | `min` |
+| ---- | ---- | ----- |
+| `TEXFORMAT_ETC2_RGB8_UNORM`・`_UNORM_SRGB`、`TEXFORMAT_ETC2_RGB8_A1_UNORM`・`_UNORM_SRGB`、`TEXFORMAT_ETC2_RGBA8_UNORM`・`_UNORM_SRGB`、`TEXFORMAT_EAC_R11_UNORM`・`_SNORM`、`TEXFORMAT_EAC_RG11_UNORM`・`_SNORM` | 10 | 2 |
+| `TEXFORMAT_ASTC_B<w>X<h>_UNORM`・`_UNORM_SRGB`（block は `4X4`・`5X4`・`5X5`・`6X5`・`6X6`・`8X5`・`8X6`・`8X8`・`10X5`・`10X6`・`10X8`・`10X10`・`12X10`・`12X12` の 14 通り） | 28 | 2 |
+| `TEXFORMAT_ASTC_B<w>X<h>_HDR`（同じ 14 通り） | 14 | 6 |
+
+`texture_format_key_tests` の期待は、family の 43 鍵・BC の 14 鍵・ETC2・EAC の 10 鍵・ASTC の 42 鍵を分けて持つ形に直した。
+
+| 試験 | 前 → 後 |
+| --- | --- |
+| 表の長さ（`METAL_TEXTURE_FORMAT_TABLE`） | 57 → 109 |
+| `rows_carry_the_registered_format_keys_and_the_family_rule` | 行の鍵の並び 57 → 109（BC の後ろに ETC2・EAC の 10 鍵と ASTC の 42 鍵を続けた並び）、表の分け方 43 / 14 → 43 / 14 / 52、末尾 52 行は `AppleFamily`（`Hdr` の 14 行が `min` 6、ほかの 38 行が `min` 2）、鍵ごとの照らしの対象 57 → 109 |
+| `other_format_keys_have_no_row` | 除く鍵 57 → 109、残りの鍵の件数 → 9 件と等しいことを照らす |
+| `format_keys_follow_the_family_rule_through_metal_capability_of` | 回す鍵 43 のまま |
+
+### device に触らない試験
+
+| 試験 | 照らす値 |
+| ---- | -------- |
+| `texture_format_etc2_eac_astc_capture_tests::etc2_eac_astc_keys_by_seven_captures` | 52 鍵が重ならず、`TEXTURE_FORMAT_QUERY_KEYS` にあり、形式の鍵の表に 1 行ずつ（規則は上の `min` の `AppleFamily`）、機能の表・表示先の表に行が無い。7 つの捕捉の値（捕捉の失敗・family なし・世代 1・2・5・6・9）で上の値。`S0` は捕捉の失敗だけ。`Hdr` の 14 鍵は世代 5 で `Unsupported`・世代 6 で `S2`、ETC2・EAC の 10 鍵と LDR の 28 鍵は世代 1 で `Unsupported`・世代 2 で `S2` |
+| `texture_format_etc2_eac_astc_capture_tests::astc_keys_pair_with_the_42_formats` | `TEXTURE_FORMAT_ROWS` の `"Astc"` の行の 42 組の形式が `AstcBlock::all()` × `AstcChannel::all()` の順と等しく、42 組すべてに形式の鍵の表の行があり、`min` が channel `Hdr` のとき 6、ほかは 2 |
+| `texture_format_etc2_eac_astc_capture_tests::format_unit_equals_query_ex_of_the_etc2_eac_astc_keys` | `TEXTURE_FORMAT_ROWS` の 52 組で、`texture_format_features(format).format_query()` が同じ鍵の `query_ex` と等しく、上の値とも等しい |
+| `texture_format_etc2_eac_astc_capture_tests::etc2_eac_astc_rows_pass_the_common_table_checks`（`test-support` のとき） | 形式の鍵の表が `check_table_keys`・`check_table_queries`（7 つの捕捉の値）を通る |
+| `texture_format_etc2_eac_astc_capture_tests::etc2_eac_astc_keys_are_looked_up_by_exact_match` | `texformat:Astc` を含む似た綴りの鍵・空の鍵・上限と downlevel の鍵の全件が、7 つの捕捉の値で `metal_capability_of` と `query_ex` の両方とも `UNLISTED_FEATURE_QUERY` |
+| `texture_format_etc2_eac_astc_capture_tests::etc2_eac_astc_plans_match_the_queries`（`graphics` のとき） | 52 形式の（ブロックの 4 倍の大きさの）2D・`TEXTURE_BINDING` の記述子で、Apple の family がある捕捉の値について、作成の計画が `Ok` であることと問合せが `S2` であることが等しく、どちらも世代が `min` 以上であることと等しい。計画が拒むときは `Unsupported`（`create_texture`・Metal）。family なしの捕捉は計画が `Unsupported` で問合せも `Unsupported` |
+
+### 確かめ方
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-metal --lib backend_metal::texture_format_etc2_eac_astc_capture_tests
+cargo test -p fandhe-silicon-contract --features backend-metal,graphics --lib backend_metal::texture_format_etc2_eac_astc_capture_tests
+cargo test -p fandhe-silicon-contract --all-features --lib backend_metal::texture_format_etc2_eac_astc_capture_tests
+```
+
+それぞれ `4 passed`・`5 passed`・`6 passed`（いずれも `0 failed; 0 ignored`）になる。
 
 ## 段
 
