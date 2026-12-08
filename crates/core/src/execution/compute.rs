@@ -10,6 +10,7 @@
 //! 対応づけ: TASK-769、TASK-415（ポインタのみ）。
 
 use crate::capability_requirement::{Requirement, merge_requirements};
+use crate::compile_diagnostic::CompileDiagnostic;
 use crate::error::ContractError;
 use crate::execution::{CacheKey, OperandSpec, PipelineInput, validate_declared_operands};
 use crate::memory::BufferHandle;
@@ -394,5 +395,63 @@ pub trait ComputeOps {
         _bounds_checked: bool,
     ) -> Option<CacheKey> {
         None
+    }
+
+    /// コンパイルの診断の一覧を返す。
+    ///
+    /// 既定の本体は入力を読まずに `UnsupportedExtensionDefault { op: "compile_diagnostics" }` を返す。
+    /// 上書きした実装は、コンパイルできない入力には `Ok` を返して一覧に重大度 `Error` を含め、
+    /// コンパイルできる入力には `Ok` で空の一覧か警告などを返す。`Err` は操作そのものが失敗したとき。
+    /// パイプラインは作らず、handle も残さない。
+    ///
+    /// ```
+    /// use fandhe_silicon_core::compile_diagnostic::{CompileDiagnostic, DiagnosticSeverity};
+    /// use fandhe_silicon_core::error::ContractError;
+    /// use fandhe_silicon_core::execution::{BindingLayout, ComputeOps, PipelineHandle, PipelineInput};
+    /// struct C;
+    /// impl ComputeOps for C {
+    ///     fn create_pipeline(
+    ///         &self,
+    ///         _input: PipelineInput<'_>,
+    ///         _layout: &BindingLayout,
+    ///     ) -> Result<PipelineHandle, ContractError> {
+    ///         Ok(PipelineHandle::__backend_new(1, 1))
+    ///     }
+    /// }
+    /// let input = PipelineInput::Msl { source: "", entry_point: "main" };
+    /// let layout = BindingLayout::new(vec![]);
+    /// assert!(matches!(
+    ///     C.compile_diagnostics(input, &layout),
+    ///     Err(ContractError::UnsupportedExtensionDefault { op: "compile_diagnostics" })
+    /// ));
+    ///
+    /// struct D;
+    /// impl ComputeOps for D {
+    ///     fn create_pipeline(
+    ///         &self,
+    ///         _input: PipelineInput<'_>,
+    ///         _layout: &BindingLayout,
+    ///     ) -> Result<PipelineHandle, ContractError> {
+    ///         Ok(PipelineHandle::__backend_new(1, 1))
+    ///     }
+    ///     fn compile_diagnostics(
+    ///         &self,
+    ///         _input: PipelineInput<'_>,
+    ///         _layout: &BindingLayout,
+    ///     ) -> Result<Vec<CompileDiagnostic>, ContractError> {
+    ///         Ok(vec![CompileDiagnostic::new(DiagnosticSeverity::Error, "bad")])
+    ///     }
+    /// }
+    /// let input = PipelineInput::Msl { source: "", entry_point: "main" };
+    /// assert_eq!(D.compile_diagnostics(input, &layout).unwrap().len(), 1);
+    /// ```
+    fn compile_diagnostics(
+        &self,
+        _input: PipelineInput<'_>,
+        _layout: &BindingLayout,
+    ) -> Result<Vec<CompileDiagnostic>, ContractError> {
+        Err(ContractError::UnsupportedExtensionDefault {
+            op: "compile_diagnostics",
+        })
     }
 }
