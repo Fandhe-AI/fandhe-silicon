@@ -50,7 +50,7 @@ fn break_with(b: Breakage, bytes: &[u8]) -> Option<Vec<u8>> {
     let out = match b {
         Breakage::FlipSparse => {
             let mut positions = if len >= 4 {
-                vec![len / 4, len / 2, len / 4 * 3]
+                vec![len / 4, len / 2, len / 4 * 3 + (len % 4) * 3 / 4]
             } else {
                 vec![0]
             };
@@ -477,6 +477,17 @@ mod pure_tests {
     use super::*;
 
     use Observation::{Loaded, RejectedAtArchive, RejectedAtPipeline, RejectedOther};
+
+    /// 長さが 4 の倍数でなくても、flip-sparse は 3 箇所を重ならずに壊す。
+    #[test]
+    fn flip_sparse_flips_three_distinct_positions_for_any_length() {
+        for len in 4..=64usize {
+            let src = vec![0u8; len];
+            let out = break_with(Breakage::FlipSparse, &src).expect("changed");
+            let flipped = out.iter().filter(|&&b| b == 0xff).count();
+            assert_eq!(flipped, 3, "len={len}");
+        }
+    }
 
     fn arow(setting: Setting, variant: Variant, fail: bool, result: Observation) -> ArchiveRow {
         ArchiveRow {
