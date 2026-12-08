@@ -75,6 +75,7 @@ metallib は、通常の設定で `valid` が `ok` でなければ全部 `indete
 | 試験 | 照らす値 |
 | ---- | -------- |
 | `breaking_changes_the_bytes_and_keeps_the_length_where_it_should` | 5 つの壊し方の長さと内容。空の入力と全 0 の `zero-fill` は `None` |
+| `flip_sparse_flips_three_distinct_positions_for_any_length` | 長さ 4〜64 のどの入力でも `flip-sparse` は重ならない 3 箇所だけを壊す |
 | `observation_names_and_child_lines_round_trip` | 名前と子の行の往復。欄の違い・余分な欄・大文字の拒否 |
 | `archive_readings_follow_the_fixed_table` | 通常の設定の 5 つの `Reading`、基準が外れたときの 2 つ、検査つきの 2 つ、親の行と `Reading` の行の字句 |
 | `metallib_readings_follow_the_fixed_table` | `loaded`・`rejected`、基準が外れたとき、検査つきの 2 つ、行の字句 |
