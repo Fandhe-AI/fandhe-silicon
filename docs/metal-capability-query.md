@@ -23,7 +23,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 ## 能力の表と問合せ（1/3）
 
 device を作るときに、Apple の GPU family（`MTLGPUFamily::Apple9` から `Apple1` の順に `supportsFamily` を問い、最初に真になった世代）を 1 回だけ捕捉する。
-`query`・`query_ex` は捕捉した値と能力の表と、作るときに保った probe の結果だけから答え、下位の API を呼ばない。
+`query`・`query_ex` は捕捉した値と能力の表と、作るときに保った probe の結果と台帳だけから答え、下位の API を呼ばない。
 
 表は次の 8 行:
 
@@ -51,7 +51,7 @@ device を作るときに、Apple の GPU family（`MTLGPUFamily::Apple9` から
 | `NoApi` の行（捕捉の失敗を含むどの入力でも） | `Unsupported` | `NoApi` | `RuntimeApi` |
 | 表に行の無い鍵（捕捉の失敗を含むどの入力でも） | `Unsupported` | `UnknownFeature` | なし（`UNLISTED_FEATURE_QUERY`） |
 
-`metal_capability_of` に `S3` 以上を返す分岐は無い。device の `query`・`query_ex` はこの値に probe の結果を重ねる（[metal-capability-probe](metal-capability-probe.md)）。
+`metal_capability_of` に `S3` 以上を返す分岐は無い。device の `query`・`query_ex` はこの値に probe の結果と台帳の規則を重ねる（[metal-capability-probe](metal-capability-probe.md)・[metal-capability-ledger](metal-capability-ledger.md)）。
 
 試験（device に触らない）:
 
@@ -77,7 +77,7 @@ test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 377 filtered out
 
 | 試験 | 確かめること |
 | ---- | ------------ |
-| `selected_features_return_the_expected_values` | 11 機能が定数の期待どおり。`FEATURE_SHADER_F16`・`FEATURE_SUBGROUP`・`FEATURE_SHADER_FLOAT32_ATOMIC` が `S3`・理由なし・`ProbeCompile`、`FEATURE_EXPERIMENTAL_COOPERATIVE_MATRIX`・`FEATURE_SUBGROUP_BARRIER`・`FEATURE_MAPPABLE_PRIMARY_BUFFERS`・`FEATURE_TEXTURE_COMPRESSION_ASTC_HDR` が `S2`・理由なし・`RuntimeApi`、`FEATURE_VULKAN_EXTERNAL_MEMORY_FD` が `Unsupported`・`NoApi`・`RuntimeApi`、`FEATURE_TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES`・`FEATURE_MULTI_DRAW_INDIRECT_COUNT`・`FEATURE_EXPERIMENTAL_MESH_SHADER` が `UNLISTED_FEATURE_QUERY`。`query` の段階が `query_ex` と等しい。鍵ごとに `query:` の行を標準出力に出す |
+| `selected_features_return_the_expected_values` | 11 機能が定数の期待どおり。`FEATURE_SHADER_F16`・`FEATURE_SUBGROUP`・`FEATURE_SHADER_FLOAT32_ATOMIC` が `S4`・理由なし・`ImplementationLedger`、`FEATURE_EXPERIMENTAL_COOPERATIVE_MATRIX`・`FEATURE_SUBGROUP_BARRIER`・`FEATURE_MAPPABLE_PRIMARY_BUFFERS`・`FEATURE_TEXTURE_COMPRESSION_ASTC_HDR` が `S2`・理由なし・`RuntimeApi`、`FEATURE_VULKAN_EXTERNAL_MEMORY_FD` が `Unsupported`・`NoApi`・`RuntimeApi`、`FEATURE_TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES`・`FEATURE_MULTI_DRAW_INDIRECT_COUNT`・`FEATURE_EXPERIMENTAL_MESH_SHADER` が `UNLISTED_FEATURE_QUERY`。`query` の段階が `query_ex` と等しい。鍵ごとに `query:` の行を標準出力に出す |
 | `every_key_passes_the_common_rules_without_s0` | 鍵の一覧のすべての鍵で `check_query_ex` が通り、段階が `S0` でなく、`query` と `query_ex` の段階が等しい |
 | `capture_failure_gives_s0_and_not_unsupported` | 捕捉の失敗を差し込んだ device で、`FEATURE_SHADER_F16` が `S0`・理由なし・根拠なし、`FEATURE_VULKAN_EXTERNAL_MEMORY_FD` が `Unsupported`・`NoApi`・`RuntimeApi`、表に行の無い鍵が `UNLISTED_FEATURE_QUERY` |
 | `request_captures_the_apple_family` | 捕捉の関数が Apple の family の世代を取り出す（`is_some()`）。`apple_family=` の行を標準出力に出す |
