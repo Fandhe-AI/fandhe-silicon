@@ -6,6 +6,13 @@
 //! 解析に失敗する入力は `None` で返し、panic しない。
 
 use std::ffi::OsStr;
+use std::fs;
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::execution::PipelineHandle;
@@ -470,6 +477,238 @@ fn read_metallib_rows(rows: &[MetallibRow]) -> Vec<(Variant, Reading)> {
             (variant, reading)
         })
         .collect()
+}
+
+/// 子の役を渡す環境変数。
+const ROLE_ENV: &str = "FANDHE_BROKEN_ARTIFACT_ROLE";
+/// 子が読み込む成果物の絶対パスを渡す環境変数。
+const PATH_ENV: &str = "FANDHE_BROKEN_ARTIFACT_PATH";
+/// 通常の設定で動かすために、親で検査し子ごとに外すか渡す環境変数。
+const SHADER_VALIDATION_ENV: &str = "MTL_SHADER_VALIDATION";
+/// 子として起こす試験の名前（`--list` の表記）。
+const CHILD_TEST_NAME: &str = "metal_broken_artifact_device_tests::device::broken_artifact_child";
+/// 子 1 つの待ちの上限。
+const CHILD_LIMIT: Duration = Duration::from_secs(120);
+/// 子の終了を見る間隔。
+const POLL_INTERVAL: Duration = Duration::from_millis(10);
+/// 子の標準出力を取り込む上限のバイト数。
+const MAX_CHILD_OUTPUT: u64 = 1 << 20;
+
+/// 子の役。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Role {
+    kind: ArtifactKind,
+    variant: Variant,
+    fail_on_miss: Option<bool>,
+}
+
+/// 役の値の解析の失敗。
+#[derive(Debug, PartialEq, Eq)]
+struct RoleError;
+
+/// 環境変数の値の形（`<kind>/<variant>/<true|false|none>`）。
+fn role_value(role: &Role) -> String {
+    format!(
+        "{}/{}/{}",
+        role.kind.name(),
+        role.variant.name(),
+        fail_on_miss_name(role.fail_on_miss),
+    )
+}
+
+/// 環境変数の値から役を読む。変数が無ければ `Ok(None)`。組は binary archive の `true`・`false` と
+/// metallib の `none` だけを受ける。
+fn parse_role(value: Option<&str>) -> Result<Option<Role>, RoleError> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    let mut it = value.split('/');
+    let kind = ArtifactKind::from_name(it.next().ok_or(RoleError)?).ok_or(RoleError)?;
+    let variant = Variant::from_name(it.next().ok_or(RoleError)?).ok_or(RoleError)?;
+    let fail_on_miss = match (kind, it.next().ok_or(RoleError)?) {
+        (ArtifactKind::Archive, "true") => Some(true),
+        (ArtifactKind::Archive, "false") => Some(false),
+        (ArtifactKind::Metallib, "none") => None,
+        _ => return Err(RoleError),
+    };
+    if it.next().is_some() {
+        return Err(RoleError);
+    }
+    Ok(Some(Role {
+        kind,
+        variant,
+        fail_on_miss,
+    }))
+}
+
+/// 親の環境の `MTL_SHADER_VALIDATION`（無ければ `None`）を検査する。あれば固定の文言で失敗（値は含めない）。
+fn require_no_shader_validation(value: Option<&OsStr>) -> Result<(), &'static str> {
+    match value {
+        None => Ok(()),
+        Some(_) => Err("MTL_SHADER_VALIDATION must not be set for this test"),
+    }
+}
+
+/// 試験のバイナリ自身を、名前が `test_name` の試験だけを流す子として組み立てる。環境は引き継ぎ、
+/// `envs` を足し、`MTL_SHADER_VALIDATION` は設定に従って外すか渡す。
+fn child_command(
+    exe: &Path,
+    test_name: &str,
+    ignored: bool,
+    setting: Setting,
+    envs: &[(&str, &OsStr)],
+) -> Command {
+    let mut command = Command::new(exe);
+    command.args(["--exact", test_name]);
+    if ignored {
+        command.arg("--ignored");
+    }
+    command.args(["--nocapture", "--test-threads=1"]);
+    for (name, value) in envs {
+        command.env(name, value);
+    }
+    match setting.env_value() {
+        None => command.env_remove(SHADER_VALIDATION_ENV),
+        Some(value) => command.env(SHADER_VALIDATION_ENV, value),
+    };
+    command
+}
+
+/// 子のプロセスの入れ物。落とすと、終わっていなければ kill して wait し、読み取りを閉じる。
+struct ChildGuard {
+    child: Child,
+    reader: Option<JoinHandle<String>>,
+    done: bool,
+}
+
+impl ChildGuard {
+    /// 標準入力なし・標準出力は読み取り・標準エラーは親のものを引き継いで起こす。
+    fn spawn(mut command: Command) -> io::Result<Self> {
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit());
+        let mut child = command.spawn()?;
+        let Some(mut out) = child.stdout.take() else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(io::Error::other("child stdout was not piped"));
+        };
+        let reader = std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = (&mut out).take(MAX_CHILD_OUTPUT).read_to_end(&mut buf);
+            let _ = io::copy(&mut out, &mut io::sink());
+            String::from_utf8_lossy(&buf).into_owned()
+        });
+        Ok(Self {
+            child,
+            reader: Some(reader),
+            done: false,
+        })
+    }
+}
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        if !self.done {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+        if let Some(reader) = self.reader.take() {
+            let _ = reader.join();
+        }
+    }
+}
+
+/// 1 つの子の実行の失敗。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RunError {
+    Spawn,
+    Wait,
+    /// 打ち切りを過ぎた。子は止めて wait してある。
+    TimedOut,
+    /// 終了コードが成功でない。
+    Failed,
+}
+
+/// 子を 1 つ起こして終わるまで待ち、標準出力を返す。`limit` を過ぎたら kill して wait してから失敗を返す。
+fn run_child(command: Command, limit: Duration) -> Result<String, RunError> {
+    let mut guard = ChildGuard::spawn(command).map_err(|_| RunError::Spawn)?;
+    let deadline = Instant::now() + limit;
+    let status = loop {
+        match guard.child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() >= deadline => return Err(RunError::TimedOut),
+            Ok(None) => std::thread::sleep(POLL_INTERVAL),
+            Err(_) => return Err(RunError::Wait),
+        }
+    };
+    guard.done = true;
+    if !status.success() {
+        return Err(RunError::Failed);
+    }
+    guard
+        .reader
+        .take()
+        .and_then(|r| r.join().ok())
+        .ok_or(RunError::Wait)
+}
+
+/// 照らしの失敗。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CheckError {
+    /// 子の出力に頼んだ役の行がちょうど 1 行ない。
+    ChildLines,
+}
+
+/// 子の出力から、頼んだ役と設定に合う行をちょうど 1 行読んで観察の値を返す。`--nocapture` では試験の枠の
+/// 前置きが同じ行の頭に付くので、行の頭の印から読む。
+fn child_line_from(text: &str, role: &Role, setting: Setting) -> Result<Observation, CheckError> {
+    let mut lines = text
+        .lines()
+        .filter_map(|l| l.find("broken-child ").map(|at| &l[at..]))
+        .filter_map(ChildLine::parse);
+    let line = lines.next().ok_or(CheckError::ChildLines)?;
+    if lines.next().is_some()
+        || line.kind != role.kind
+        || line.variant != role.variant
+        || line.fail_on_miss != role.fail_on_miss
+        || line.validation != setting
+    {
+        return Err(CheckError::ChildLines);
+    }
+    Ok(line.result)
+}
+
+/// 一時ディレクトリ。作ったものだけを `Drop` で消す。
+struct ScratchDir {
+    path: PathBuf,
+}
+
+static SCRATCH_SEQ: AtomicUsize = AtomicUsize::new(0);
+
+impl ScratchDir {
+    /// `temp_dir()` の下に PID と連番を含む名前で作る。既にあれば失敗。
+    fn new(tag: &str) -> io::Result<Self> {
+        let seq = SCRATCH_SEQ.fetch_add(1, Ordering::Relaxed);
+        let name = format!(
+            "fandhe-silicon-broken-artifact-{}-{seq}-{tag}",
+            std::process::id()
+        );
+        let path = std::env::temp_dir().join(name);
+        fs::create_dir(&path)?;
+        Ok(Self { path })
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for ScratchDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
 }
 
 #[cfg(test)]
@@ -958,5 +1197,438 @@ mod pure_tests {
                 .iter()
                 .all(|(_, r)| *r == Reading::SameAsValidControl)
         );
+    }
+
+    /// ダミーの子の試験の名前。
+    const DUMMY_TEST_NAME: &str = "metal_broken_artifact_device_tests::pure_tests::dummy_child";
+    /// ダミーの子の役を渡す環境変数。
+    const DUMMY_ENV: &str = "FANDHE_BROKEN_ARTIFACT_DUMMY";
+
+    fn current_exe() -> PathBuf {
+        std::env::current_exe().expect("current exe")
+    }
+
+    fn archive_role(variant: Variant, fail: bool) -> Role {
+        Role {
+            kind: ArtifactKind::Archive,
+            variant,
+            fail_on_miss: Some(fail),
+        }
+    }
+
+    fn sample_line(role: &Role, setting: Setting, result: Observation) -> String {
+        ChildLine {
+            kind: role.kind,
+            validation: setting,
+            variant: role.variant,
+            fail_on_miss: role.fail_on_miss,
+            result,
+        }
+        .render()
+    }
+
+    /// ダミーの子の役を演じる。環境変数が無ければ何もしない。
+    #[test]
+    fn dummy_child() {
+        let role = archive_role(Variant::Valid, true);
+        match std::env::var(DUMMY_ENV).as_deref() {
+            Ok("print-line") => println!("{}", sample_line(&role, Setting::Normal, Loaded)),
+            Ok("print-two") => {
+                println!("{}", sample_line(&role, Setting::Normal, Loaded));
+                println!("{}", sample_line(&role, Setting::Normal, RejectedOther));
+            }
+            Ok("sleep") => std::thread::sleep(Duration::from_secs(120)),
+            Ok("fail") => std::process::exit(3),
+            _ => {}
+        }
+    }
+
+    fn dummy(role: &str, setting: Setting) -> Command {
+        child_command(
+            &current_exe(),
+            DUMMY_TEST_NAME,
+            false,
+            setting,
+            &[(DUMMY_ENV, OsStr::new(role))],
+        )
+    }
+
+    /// `--list` の出力で `name: test` の行の数。
+    fn listed_count(name: &str) -> usize {
+        let out = Command::new(current_exe())
+            .arg("--list")
+            .output()
+            .expect("list");
+        let expected = format!("{name}: test");
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter(|l| *l == expected)
+            .count()
+    }
+
+    #[test]
+    fn the_child_test_names_are_listed_as_expected() {
+        let child = if cfg!(target_os = "macos") { 1 } else { 0 };
+        assert_eq!(listed_count(CHILD_TEST_NAME), child);
+        assert_eq!(listed_count(DUMMY_TEST_NAME), 1);
+    }
+
+    #[test]
+    fn the_constants_are_fixed() {
+        assert_eq!(ROLE_ENV, "FANDHE_BROKEN_ARTIFACT_ROLE");
+        assert_eq!(PATH_ENV, "FANDHE_BROKEN_ARTIFACT_PATH");
+        assert_eq!(SHADER_VALIDATION_ENV, "MTL_SHADER_VALIDATION");
+        assert_eq!(CHILD_LIMIT, Duration::from_secs(120));
+        assert_eq!(MAX_CHILD_OUTPUT, 1 << 20);
+    }
+
+    #[test]
+    fn the_role_round_trips_and_rejects_other_values() {
+        for variant in Variant::ALL {
+            for fail in [true, false] {
+                let role = archive_role(variant, fail);
+                let text = role_value(&role);
+                assert_eq!(parse_role(Some(&text)), Ok(Some(role)), "{text}");
+            }
+            let role = Role {
+                kind: ArtifactKind::Metallib,
+                variant,
+                fail_on_miss: None,
+            };
+            let text = role_value(&role);
+            assert_eq!(parse_role(Some(&text)), Ok(Some(role)), "{text}");
+        }
+        assert_eq!(
+            role_value(&archive_role(Variant::Break(Breakage::Empty), false)),
+            "archive/empty/false"
+        );
+        assert_eq!(parse_role(None), Ok(None));
+        for bad in [
+            "archive/valid/none",
+            "metallib/valid/true",
+            "metallib/valid/false",
+            "archive/valid",
+            "archive/valid/true/x",
+            "Archive/valid/true",
+            "archive/Valid/true",
+            "archive/valid/TRUE",
+            "archive/unknown/true",
+            "other/valid/true",
+            "",
+        ] {
+            assert_eq!(parse_role(Some(bad)), Err(RoleError), "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_child_command_passes_the_role_and_sets_or_drops_shader_validation() {
+        let role = role_value(&archive_role(Variant::Valid, true));
+        for (setting, expected) in [
+            (Setting::Normal, None),
+            (Setting::Validation, Some(OsStr::new("1"))),
+        ] {
+            let command = child_command(
+                &current_exe(),
+                CHILD_TEST_NAME,
+                true,
+                setting,
+                &[
+                    (ROLE_ENV, OsStr::new(&role)),
+                    (PATH_ENV, OsStr::new("/x/y")),
+                ],
+            );
+            let args: Vec<String> = command
+                .get_args()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+            assert_eq!(
+                args,
+                [
+                    "--exact",
+                    CHILD_TEST_NAME,
+                    "--ignored",
+                    "--nocapture",
+                    "--test-threads=1"
+                ]
+            );
+            let envs: Vec<_> = command.get_envs().collect();
+            let value = |name: &str| envs.iter().find(|(n, _)| *n == name).map(|(_, v)| *v);
+            assert_eq!(value(ROLE_ENV), Some(Some(OsStr::new(&role))));
+            assert_eq!(value(PATH_ENV), Some(Some(OsStr::new("/x/y"))));
+            assert_eq!(value(SHADER_VALIDATION_ENV), Some(expected));
+            assert_eq!(command.get_program(), current_exe().as_os_str());
+        }
+    }
+
+    #[test]
+    fn a_parent_with_shader_validation_set_fails_with_a_fixed_message() {
+        assert_eq!(require_no_shader_validation(None), Ok(()));
+        let err = require_no_shader_validation(Some(OsStr::new("secret-value"))).unwrap_err();
+        assert!(!err.contains("secret-value"));
+        assert!(err.contains(SHADER_VALIDATION_ENV));
+    }
+
+    #[test]
+    fn the_child_line_is_read_once_even_after_the_harness_prefix() {
+        let role = archive_role(Variant::Break(Breakage::ZeroFill), false);
+        let line = sample_line(&role, Setting::Validation, RejectedAtPipeline);
+        let prefixed = format!("test some::name ... {line}\n");
+        assert_eq!(
+            child_line_from(&prefixed, &role, Setting::Validation),
+            Ok(RejectedAtPipeline)
+        );
+        assert_eq!(
+            child_line_from(&format!("{line}\n"), &role, Setting::Validation),
+            Ok(RejectedAtPipeline)
+        );
+        // 0 行・2 行。
+        for text in [
+            String::new(),
+            "running 0 tests\n".to_string(),
+            format!("{line}\n{line}\n"),
+        ] {
+            assert_eq!(
+                child_line_from(&text, &role, Setting::Validation),
+                Err(CheckError::ChildLines)
+            );
+        }
+        // 頼んだ値との食い違い。
+        let text = format!("{line}\n");
+        assert!(child_line_from(&text, &role, Setting::Normal).is_err());
+        assert!(
+            child_line_from(
+                &text,
+                &archive_role(Variant::Break(Breakage::ZeroFill), true),
+                Setting::Validation
+            )
+            .is_err()
+        );
+        assert!(
+            child_line_from(
+                &text,
+                &archive_role(Variant::Break(Breakage::Empty), false),
+                Setting::Validation
+            )
+            .is_err()
+        );
+        let metallib = Role {
+            kind: ArtifactKind::Metallib,
+            variant: role.variant,
+            fail_on_miss: None,
+        };
+        assert!(child_line_from(&text, &metallib, Setting::Validation).is_err());
+        // 読めない行は数えない。
+        assert!(
+            child_line_from("broken-child kind=archive\n", &role, Setting::Validation).is_err()
+        );
+    }
+
+    #[test]
+    fn a_dummy_child_line_is_collected_and_a_failing_or_late_child_fails() {
+        let role = archive_role(Variant::Valid, true);
+        let text = run_child(dummy("print-line", Setting::Normal), CHILD_LIMIT).expect("run");
+        assert_eq!(child_line_from(&text, &role, Setting::Normal), Ok(Loaded));
+        let text = run_child(dummy("print-two", Setting::Normal), CHILD_LIMIT).expect("run");
+        assert!(child_line_from(&text, &role, Setting::Normal).is_err());
+        assert_eq!(
+            run_child(dummy("fail", Setting::Normal), CHILD_LIMIT),
+            Err(RunError::Failed)
+        );
+        let started = Instant::now();
+        assert_eq!(
+            run_child(dummy("sleep", Setting::Normal), Duration::from_millis(200)),
+            Err(RunError::TimedOut)
+        );
+        assert!(started.elapsed() < Duration::from_secs(60));
+    }
+
+    #[test]
+    fn scratch_directories_are_distinct_and_removed_on_drop() {
+        let a = ScratchDir::new("t").expect("a");
+        let b = ScratchDir::new("t").expect("b");
+        assert_ne!(a.path(), b.path());
+        let name = a.path().file_name().unwrap().to_string_lossy().into_owned();
+        assert!(name.contains(&std::process::id().to_string()));
+        assert!(a.path().is_dir());
+        let kept = a.path().to_path_buf();
+        drop(a);
+        assert!(!kept.exists());
+        assert!(b.path().is_dir());
+    }
+}
+
+/// device に触る部分と、それを使う `#[ignore]` 付きの試験。
+#[cfg(target_os = "macos")]
+mod device {
+    use std::ffi::OsStr;
+    use std::fs;
+
+    use fandhe_silicon_core::capability::BackendKind;
+    use fandhe_silicon_core::device::{
+        Device, DeviceOwnership, DeviceProvider, DeviceRequest, Profile,
+    };
+    use fandhe_silicon_core::execution::MslMathMode;
+
+    use super::{
+        ArchiveRow, ArtifactKind, Breakage, CHILD_LIMIT, CHILD_TEST_NAME, ChildLine, Observation,
+        PATH_ENV, ROLE_ENV, Role, SHADER_VALIDATION_ENV, ScratchDir, Setting, Variant, break_with,
+        child_command, child_line_from, parse_role, read_archive_rows, reading_line,
+        require_no_shader_validation, role_value, run_child,
+    };
+    use crate::backend_metal::MetalDeviceProvider;
+    use crate::metal_options_parity_device_tests::Kernel;
+
+    fn request_device() -> Box<dyn Device> {
+        MetalDeviceProvider::request(DeviceRequest {
+            backend: BackendKind::Metal,
+            profile: Profile::ComputeOnly,
+            ownership: DeviceOwnership::ProductIndependent,
+        })
+        .unwrap_or_else(|_| panic!("device request failed"))
+    }
+
+    /// 子の役。環境変数の役の binary archive を読み込ませ、観察の行を 1 つ出す。
+    // ART-53
+    #[test]
+    #[ignore = "touches the Metal device; run only in a dedicated device session"]
+    fn broken_artifact_child() {
+        // 非 UTF-8 は未設定と区別して拒否する。
+        let value = std::env::var_os(ROLE_ENV);
+        let text = match &value {
+            None => None,
+            Some(v) => Some(v.to_str().expect("unsupported role value")),
+        };
+        let role = match parse_role(text) {
+            Ok(Some(role)) => role,
+            Ok(None) => return,
+            Err(_) => panic!("unsupported role value"),
+        };
+        let fail_on_miss = match (role.kind, role.fail_on_miss) {
+            (ArtifactKind::Archive, Some(fail)) => fail,
+            _ => panic!("unsupported role kind"),
+        };
+        let path = std::path::PathBuf::from(std::env::var_os(PATH_ENV).expect("path variable"));
+        assert!(path.is_absolute(), "path must be absolute");
+        let device = request_device();
+        let hooks = device.artifact_hooks().expect("artifact hooks");
+        let kernel = Kernel::Relu;
+        let result = hooks.create_pipeline_from_archive_path(
+            kernel.source(),
+            kernel.entry(),
+            MslMathMode::Safe,
+            &path,
+            fail_on_miss,
+        );
+        let line = ChildLine {
+            kind: role.kind,
+            validation: Setting::from_env(std::env::var_os(SHADER_VALIDATION_ENV).as_deref()),
+            variant: role.variant,
+            fail_on_miss: role.fail_on_miss,
+            result: Observation::from_result(&result),
+        };
+        println!("{}", line.render());
+    }
+
+    /// 親が作る 7 つのファイルの名前。
+    fn file_name(variant: Variant) -> String {
+        format!("{}.archive", variant.name())
+    }
+
+    /// relu の archive（`valid`）と gemm の archive（`other-function`）と、5 つの壊し方のファイルを書く。
+    fn write_archives(dir: &ScratchDir) {
+        let device = request_device();
+        let hooks = device.artifact_hooks().expect("artifact hooks");
+        let write = |kernel: Kernel, variant: Variant| {
+            hooks
+                .compile_and_write_binary_archive(
+                    kernel.source(),
+                    kernel.entry(),
+                    MslMathMode::Safe,
+                    &dir.path().join(file_name(variant)),
+                )
+                .unwrap_or_else(|_| panic!("archive write failed"))
+        };
+        let valid = write(Kernel::Relu, Variant::Valid);
+        write(Kernel::Gemm, Variant::OtherFunction);
+        for b in Breakage::ALL {
+            let broken = break_with(b, &valid).unwrap_or_else(|| panic!("breaking failed"));
+            fs::write(dir.path().join(file_name(Variant::Break(b))), broken)
+                .unwrap_or_else(|_| panic!("write failed"));
+        }
+    }
+
+    /// 壊した binary archive を、2 つの設定と 2 通りの `fail_on_archive_miss` で別プロセスに読み込ませる。
+    // ART-53
+    #[test]
+    #[ignore = "touches the Metal device; run only in a dedicated device session"]
+    fn broken_binary_archives_are_observed_under_both_settings() {
+        if let Err(message) =
+            require_no_shader_validation(std::env::var_os(SHADER_VALIDATION_ENV).as_deref())
+        {
+            panic!("{message}");
+        }
+        let exe = std::env::current_exe().expect("current exe");
+        let dir = ScratchDir::new("archives").expect("scratch directory");
+        let kept = dir.path().to_path_buf();
+        write_archives(&dir);
+        let mut per_setting: Vec<(Setting, Vec<ArchiveRow>)> = Vec::new();
+        for setting in [Setting::Normal, Setting::Validation] {
+            let mut rows = Vec::new();
+            for variant in Variant::ALL {
+                for fail in [true, false] {
+                    let role = Role {
+                        kind: ArtifactKind::Archive,
+                        variant,
+                        fail_on_miss: Some(fail),
+                    };
+                    let value = role_value(&role);
+                    let path = dir.path().join(file_name(variant));
+                    let command = child_command(
+                        &exe,
+                        CHILD_TEST_NAME,
+                        true,
+                        setting,
+                        &[(ROLE_ENV, OsStr::new(&value)), (PATH_ENV, path.as_os_str())],
+                    );
+                    let text = run_child(command, CHILD_LIMIT).unwrap_or_else(|e| {
+                        panic!(
+                            "child run failed: setting={} variant={} fail_on_miss={fail}: {e:?}",
+                            setting.name(),
+                            variant.name()
+                        )
+                    });
+                    let result = child_line_from(&text, &role, setting).unwrap_or_else(|e| {
+                        panic!(
+                            "child output check failed: setting={} variant={} fail_on_miss={fail}: {e:?}",
+                            setting.name(),
+                            variant.name()
+                        )
+                    });
+                    let row = ArchiveRow {
+                        setting,
+                        variant,
+                        fail_on_miss: fail,
+                        result,
+                    };
+                    println!("{}", row.render());
+                    rows.push(row);
+                }
+            }
+            per_setting.push((setting, rows));
+        }
+        for (_, rows) in &per_setting {
+            assert_eq!(rows.len(), 14);
+        }
+        assert_eq!(per_setting.iter().map(|(_, r)| r.len()).sum::<usize>(), 28);
+        for (setting, rows) in &per_setting {
+            for (variant, reading) in read_archive_rows(rows) {
+                println!(
+                    "{}",
+                    reading_line("broken-archive", *setting, variant, reading)
+                );
+            }
+        }
+        drop(dir);
+        assert!(!kept.exists());
     }
 }
