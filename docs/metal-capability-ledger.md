@@ -99,3 +99,83 @@ device の `query_ex` は `metal_capability_with_ledger(capabilities, probe, fea
 | 同 `only_ledger_keys_return_s4_over_the_public_api` | 公開の口で `S4` の鍵が台帳の 3 鍵だけ |
 
 device の値を述べる期待は `EXPECTED` の 3 行、`probe_device_tests` の 2 本、`family_no_device_tests` の 1 本に置く。確かめ方は `cargo test -p fandhe-silicon-contract --all-features --lib -- backend_metal::` で、Linux では device の試験は 0 件。
+
+## 完了の条件の確かめ（TASK-147）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-147。ポインタのみ）。
+
+時点のコミット: `1c083365`。1/3 は `0aef8f97`、2/3 は `12746c9b`。device の要る試験は流していない（`--ignored` は付けていない）。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| 1 | 3 機能の台帳の行と `S4` の規則 | `grep -n -e 'METAL_LEDGER_TABLE' -e 'struct MetalLedgerRow' -e 'const METAL_LEDGER_QUERY' -e 'fn metal_ledger_' -e 'fn metal_capability_with_ledger' crates/contract/src/backend_metal.rs` | 表 `METAL_LEDGER_TABLE` は `FEATURE_SHADER_F16`・`FEATURE_SUBGROUP`・`FEATURE_SHADER_FLOAT32_ATOMIC` の 3 行。規則は `metal_ledger_apply_rows`（`metal_ledger_gate` が成り立つ鍵だけ `METAL_LEDGER_QUERY` = `S4`・理由なし・`ImplementationLedger`）。`impl Capabilities for MetalDevice` の `query_ex` が `metal_capability_with_ledger` を呼ぶ |
+| 2 | 単体の試験 | `cargo test -p fandhe-silicon-contract --all-features --lib -- backend_metal::ledger_rule_tests`、同じ絞りの `--features backend-metal` | 下の (2)、終了コード 0 |
+| 3 | device の要る試験が `ignored` で数えられること | macOS の CI の job のログ（run 48084118353）から試験名と結果だけを抜く。行頭の `#[ignore` を数える | 下の (3) |
+| 4 | unsafe の個数の試験 | `cargo test -p fandhe-silicon-contract --all-features --test backend_metal_unsafe_count`。各 squash の `<squash>^ <squash>` の差 | 下の (4)。差は空 |
+| 5 | 依存の差 | `git diff --stat <squash>^ <squash> -- Cargo.lock deps-approved.toml Cargo.toml crates/core 'crates/*/Cargo.toml'`、`make deps-check` | 2 つの squash とも差は空。`make deps-check` は ok |
+| 6 | main の push の CI | `git merge-base --is-ancestor`、`gh run view 48084118353` | 下の (6) |
+
+(1) 表の 3 行
+
+```text
+feature: FEATURE_SHADER_F16               tests: f16_fma_native_output_shape
+feature: FEATURE_SUBGROUP                 tests: subgroup_sum_u32_native_output_shape, subgroup_sum_f32_native_output_shape
+feature: FEATURE_SHADER_FLOAT32_ATOMIC    tests: atomic_add_native_m1_output_shape, atomic_add_native_m64_output_shape, atomic_add_native_m4096_output_shape
+```
+
+(2) 単体の試験（`--all-features`、続けて `--features backend-metal`）
+
+```text
+running 11 tests
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 1487 filtered out; finished in 0.00s
+running 9 tests
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 340 filtered out; finished in 0.00s
+```
+
+(3) macOS の CI の job のログ（`backend_metal::` と `tests/backend_metal_capability.rs` の試験だけ。理由は `ignored, touches the Metal device; run only in a dedicated device session`）
+
+```text
+backend_metal::ledger_rule_tests::* （11 本）... ok
+backend_metal::imp::ledger_device_tests::capture_failure_gives_no_s4 ... ignored
+backend_metal::imp::ledger_device_tests::every_key_passes_the_common_rules ... ignored
+backend_metal::imp::ledger_device_tests::family_ceiling_limits_s4 ... ignored
+backend_metal::imp::ledger_device_tests::ledger_values_are_printed ... ignored
+backend_metal::imp::ledger_device_tests::only_ledger_keys_return_s4_with_implementation_ledger ... ignored
+backend_metal::imp::ledger_device_tests::probe_compile_fails_for_one_key_drops_only_that_key_from_s4 ... ignored
+backend_metal::imp::ledger_device_tests::probe_compile_fails_gives_no_s4 ... ignored
+backend_metal::imp::ledger_device_tests::queries_add_no_compile_calls ... ignored
+Running tests/backend_metal_capability.rs
+test result: ok. 0 passed; 0 failed; 6 ignored; 0 measured; 0 filtered out
+```
+
+行頭の `#[ignore` の数
+
+| 時点 | `crates/contract/src/backend_metal.rs` | `crates/contract/tests/backend_metal_capability.rs` |
+| ---- | -------------------------------------- | --------------------------------------------------- |
+| `0aef8f97^` | 234 | 5 |
+| `0aef8f97` | 234 | 5 |
+| `12746c9b^` | 234 | 5 |
+| `12746c9b` | 242 | 6 |
+| `1c083365` | 242 | 6 |
+
+2/3 で足した device の要る試験は 9 本で、`backend_metal.rs` が 8 本（`ledger_device_tests`）、`backend_metal_capability.rs` が 1 本（`only_ledger_keys_return_s4_over_the_public_api`）。`ledgered_features_return_s4_with_implementation_ledger` は既存の試験の名前の置き換えで、本数は増えない。1/3 は device の要る試験を足していない。
+
+(4) unsafe の個数の試験（`unsafe` を含む行の数は `backend_metal.rs` で `0aef8f97^`・`0aef8f97`・`12746c9b^`・`12746c9b`・`1c083365` のすべてで 25）
+
+```text
+running 1 test
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+```
+
+`crates/contract/tests/backend_metal_unsafe_count.rs`・`crates/contract/tests/common_unsafe_count_samples.rs` の差は、2 つの squash のそれぞれで空。
+
+(6) main の push の CI
+
+```text
+git merge-base --is-ancestor 0aef8f97 5076d4ee  -> exit=0
+git merge-base --is-ancestor 12746c9b 5076d4ee  -> exit=0
+{"conclusion":"success","headSha":"5076d4eea94d53f2eb6a607dcd22e819c547dccd","jobs":[
+  {"conclusion":"success","name":"make verify (fmt + clippy + test)"},
+  {"conclusion":"success","name":"make deny (cargo-deny)"},
+  {"conclusion":"success","name":"make verify + build-profiles (macos-latest)"}]}
+```
