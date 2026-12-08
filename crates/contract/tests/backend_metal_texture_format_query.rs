@@ -1,6 +1,7 @@
 //! Metal の背後実装の 8 ビット系 15 形式（TASK-1315 のポインタ）と 32 ビット系・詰め形式 13 形式
 //! （TASK-1317 のポインタ）と 16 ビット系 15 形式（TASK-1316 のポインタ）の鍵の問合せと、2D テクスチャの作成の突き合わせ。
 //! BC 系 14 形式（TASK-1319 のポインタ）も対象に含める。BC の期待は device の `supportsBCTextureCompression` の真偽から決まる。
+//! ETC2・EAC 10 形式と ASTC 42 形式（TASK-1320 のポインタ）も対象に含める。ASTC の `Hdr` の鍵は Apple6 以上の device を前提にする。
 //!
 //! 各鍵で `query_ex` が共通の枠を通ること、問合せの値が `Unsupported` でないこと、問合せの値と
 //! 同じ形式の 2D テクスチャの作成の可否が一致することを確かめる。
@@ -13,6 +14,7 @@ use fandhe_silicon_contract::backend_metal::MetalDeviceProvider;
 use fandhe_silicon_core::capability::{
     BackendKind, CapabilityEvidence, CapabilityLevel, CapabilityQuery, FeatureId,
 };
+use fandhe_silicon_core::capability_table::UNLISTED_FEATURE_QUERY;
 use fandhe_silicon_core::device::{
     Device, DeviceOwnership, DeviceProvider, DeviceRequest, Profile,
 };
@@ -20,7 +22,7 @@ use fandhe_silicon_core::error::{ContractError, UnsupportedReason};
 use fandhe_silicon_core::texture::{
     TextureDescriptor, TextureDimension, TextureExtent, TextureHandle, TextureOps, TextureUsage,
 };
-use fandhe_silicon_core::texture_format::TextureFormat;
+use fandhe_silicon_core::texture_format::{AstcBlock, AstcChannel, TextureFormat};
 use fandhe_silicon_core::texture_format_key::{self as keys, TEXTURE_FORMAT_ROWS};
 use fandhe_silicon_core::texture_format_query_check::{
     check_rowless_texture_format_keys, check_texture_format_features, check_texture_format_queries,
@@ -164,6 +166,379 @@ fn device_supports_bc() -> bool {
     MTLCreateSystemDefaultDevice()
         .expect("the default Metal device must exist in this session")
         .supportsBCTextureCompression()
+}
+
+/// ETC2・EAC 10 形式と ASTC 42 形式（block が外・channel が内）と形式の鍵の組。
+const ETC2_EAC_ASTC: [(TextureFormat, FeatureId); 52] = [
+    (
+        TextureFormat::Etc2Rgb8Unorm,
+        keys::TEXFORMAT_ETC2_RGB8_UNORM,
+    ),
+    (
+        TextureFormat::Etc2Rgb8UnormSrgb,
+        keys::TEXFORMAT_ETC2_RGB8_UNORM_SRGB,
+    ),
+    (
+        TextureFormat::Etc2Rgb8A1Unorm,
+        keys::TEXFORMAT_ETC2_RGB8_A1_UNORM,
+    ),
+    (
+        TextureFormat::Etc2Rgb8A1UnormSrgb,
+        keys::TEXFORMAT_ETC2_RGB8_A1_UNORM_SRGB,
+    ),
+    (
+        TextureFormat::Etc2Rgba8Unorm,
+        keys::TEXFORMAT_ETC2_RGBA8_UNORM,
+    ),
+    (
+        TextureFormat::Etc2Rgba8UnormSrgb,
+        keys::TEXFORMAT_ETC2_RGBA8_UNORM_SRGB,
+    ),
+    (TextureFormat::EacR11Unorm, keys::TEXFORMAT_EAC_R11_UNORM),
+    (TextureFormat::EacR11Snorm, keys::TEXFORMAT_EAC_R11_SNORM),
+    (TextureFormat::EacRg11Unorm, keys::TEXFORMAT_EAC_RG11_UNORM),
+    (TextureFormat::EacRg11Snorm, keys::TEXFORMAT_EAC_RG11_SNORM),
+    (
+        TextureFormat::Astc {
+            block: AstcBlock::B4x4,
+            channel: AstcChannel::Unorm,
+        },
+        keys::TEXFORMAT_ASTC_B4X4_UNORM,
+    ),
+    (
+        TextureFormat::Astc {
+            block: AstcBlock::B4x4,
+            channel: AstcChannel::UnormSrgb,
+        },
+        keys::TEXFORMAT_ASTC_B4X4_UNORM_SRGB,
+    ),
+    (
+        TextureFormat::Astc {
+            block: AstcBlock::B4x4,
+            channel: AstcChannel::Hdr,
+        },
+        keys::TEXFORMAT_ASTC_B4X4_HDR,
+    ),
+    (
+        TextureFormat::Astc {
+            block: AstcBlock::B5x4,
+            channel: AstcChannel::Unorm,
+        },
+        keys::TEXFORMAT_ASTC_B5X4_UNORM,
+    ),
+    (
+        TextureFormat::Astc {
+            block: AstcBlock::B5x4,
+            channel: AstcChannel::UnormSrgb,
+        },
+        keys::TEXFORMAT_ASTC_B5X4_UNORM_SRGB,
+    ),
+    (
+        TextureFormat::Astc {
+            block: AstcBlock::B5x4,
+            channel: AstcChannel::Hdr,
+        },
+        keys::TEXFORMAT_ASTC_B5X4_HDR,
+    ),
+    (
+        TextureFormat::Astc {
+            block: AstcBlock::B5x5,
+            channel: AstcChannel::Unorm,
+        },
+        keys::TEXFORMAT_ASTC_B5X5_UNORM,
+    ),
+    (
+        TextureFormat::Astc {
+            block: AstcBlock::B5x5,
+            channel: AstcChannel::UnormSrgb,
+        },
+        keys::TEXFORMAT_ASTC_B5X5_UNORM_SRGB,
+    ),
+    (
+        TextureFormat::Astc {
+            block: AstcBlock::B5x5,
+            channel: AstcChannel::Hdr,
+        },
+        keys::TEXFORMAT_ASTC_B5X5_HDR,
+    ),
+    (
+        TextureFormat::Astc {
+            block: AstcBlock::B6x5,
+            channel: AstcChannel::Unorm,
+        },
+        keys::TEXFORMAT_ASTC_B6X5_UNORM,
+    ),
+    (
+        TextureFormat::Astc {
+            block: AstcBlock::B6x5,
+            channel: AstcChannel::UnormSrgb,
+        },
+        keys::TEXFORMAT_ASTC_B6X5_UNORM_SRGB,
+    ),
+    (
+        TextureFormat::Astc {
+            block: AstcBlock::B6x5,
+            channel: AstcChannel::Hdr,
+        },
+        keys::TEXFORMAT_ASTC_B6X5_HDR,
+    ),
+    (
+        TextureFormat::Astc {
+            block: AstcBlock::B6x6,
+            channel: AstcChannel::Unorm,
+        },
+        keys::TEXFORMAT_ASTC_B6X6_UNORM,
+    ),
+    (
+        TextureFormat::Astc {
+            block: AstcBlock::B6x6,
+            channel: AstcChannel::UnormSrgb,
+        },
+        keys::TEXFORMAT_ASTC_B6X6_UNORM_SRGB,
+    ),
+    (
+        TextureFormat::Astc {
+            block: AstcBlock::B6x6,
+            channel: AstcChannel::Hdr,
+        },
+        keys::TEXFORMAT_ASTC_B6X6_HDR,
+    ),
+    (
+        TextureFormat::Astc {
+            block: AstcBlock::B8x5,
+            channel: AstcChannel::Unorm,
+        },
+        keys::TEXFORMAT_ASTC_B8X5_UNORM,
+    ),
+    (
+        TextureFormat::Astc {
+            block: AstcBlock::B8x5,
+            channel: AstcChannel::UnormSrgb,
+        },
+        keys::TEXFORMAT_ASTC_B8X5_UNORM_SRGB,
+    ),
+    (
+        TextureFormat::Astc {
+            block: AstcBlock::B8x5,
+            channel: AstcChannel::Hdr,
+        },
+        keys::TEXFORMAT_ASTC_B8X5_HDR,
+    ),
+    (
+        TextureFormat::Astc {
+            block: AstcBlock::B8x6,
+            channel: AstcChannel::Unorm,
+        },
+        keys::TEXFORMAT_ASTC_B8X6_UNORM,
+    ),
+    (
+        TextureFormat::Astc {
+            block: AstcBlock::B8x6,
+            channel: AstcChannel::UnormSrgb,
+        },
+        keys::TEXFORMAT_ASTC_B8X6_UNORM_SRGB,
+    ),
+    (
+        TextureFormat::Astc {
+            block: AstcBlock::B8x6,
+            channel: AstcChannel::Hdr,
+        },
+        keys::TEXFORMAT_ASTC_B8X6_HDR,
+    ),
+    (
+        TextureFormat::Astc {
+            block: AstcBlock::B8x8,
+            channel: AstcChannel::Unorm,
+        },
+        keys::TEXFORMAT_ASTC_B8X8_UNORM,
+    ),
+    (
+        TextureFormat::Astc {
+            block: AstcBlock::B8x8,
+            channel: AstcChannel::UnormSrgb,
+        },
+        keys::TEXFORMAT_ASTC_B8X8_UNORM_SRGB,
+    ),
+    (
+        TextureFormat::Astc {
+            block: AstcBlock::B8x8,
+            channel: AstcChannel::Hdr,
+        },
+        keys::TEXFORMAT_ASTC_B8X8_HDR,
+    ),
+    (
+        TextureFormat::Astc {
+            block: AstcBlock::B10x5,
+            channel: AstcChannel::Unorm,
+        },
+        keys::TEXFORMAT_ASTC_B10X5_UNORM,
+    ),
+    (
+        TextureFormat::Astc {
+            block: AstcBlock::B10x5,
+            channel: AstcChannel::UnormSrgb,
+        },
+        keys::TEXFORMAT_ASTC_B10X5_UNORM_SRGB,
+    ),
+    (
+        TextureFormat::Astc {
+            block: AstcBlock::B10x5,
+            channel: AstcChannel::Hdr,
+        },
+        keys::TEXFORMAT_ASTC_B10X5_HDR,
+    ),
+    (
+        TextureFormat::Astc {
+            block: AstcBlock::B10x6,
+            channel: AstcChannel::Unorm,
+        },
+        keys::TEXFORMAT_ASTC_B10X6_UNORM,
+    ),
+    (
+        TextureFormat::Astc {
+            block: AstcBlock::B10x6,
+            channel: AstcChannel::UnormSrgb,
+        },
+        keys::TEXFORMAT_ASTC_B10X6_UNORM_SRGB,
+    ),
+    (
+        TextureFormat::Astc {
+            block: AstcBlock::B10x6,
+            channel: AstcChannel::Hdr,
+        },
+        keys::TEXFORMAT_ASTC_B10X6_HDR,
+    ),
+    (
+        TextureFormat::Astc {
+            block: AstcBlock::B10x8,
+            channel: AstcChannel::Unorm,
+        },
+        keys::TEXFORMAT_ASTC_B10X8_UNORM,
+    ),
+    (
+        TextureFormat::Astc {
+            block: AstcBlock::B10x8,
+            channel: AstcChannel::UnormSrgb,
+        },
+        keys::TEXFORMAT_ASTC_B10X8_UNORM_SRGB,
+    ),
+    (
+        TextureFormat::Astc {
+            block: AstcBlock::B10x8,
+            channel: AstcChannel::Hdr,
+        },
+        keys::TEXFORMAT_ASTC_B10X8_HDR,
+    ),
+    (
+        TextureFormat::Astc {
+            block: AstcBlock::B10x10,
+            channel: AstcChannel::Unorm,
+        },
+        keys::TEXFORMAT_ASTC_B10X10_UNORM,
+    ),
+    (
+        TextureFormat::Astc {
+            block: AstcBlock::B10x10,
+            channel: AstcChannel::UnormSrgb,
+        },
+        keys::TEXFORMAT_ASTC_B10X10_UNORM_SRGB,
+    ),
+    (
+        TextureFormat::Astc {
+            block: AstcBlock::B10x10,
+            channel: AstcChannel::Hdr,
+        },
+        keys::TEXFORMAT_ASTC_B10X10_HDR,
+    ),
+    (
+        TextureFormat::Astc {
+            block: AstcBlock::B12x10,
+            channel: AstcChannel::Unorm,
+        },
+        keys::TEXFORMAT_ASTC_B12X10_UNORM,
+    ),
+    (
+        TextureFormat::Astc {
+            block: AstcBlock::B12x10,
+            channel: AstcChannel::UnormSrgb,
+        },
+        keys::TEXFORMAT_ASTC_B12X10_UNORM_SRGB,
+    ),
+    (
+        TextureFormat::Astc {
+            block: AstcBlock::B12x10,
+            channel: AstcChannel::Hdr,
+        },
+        keys::TEXFORMAT_ASTC_B12X10_HDR,
+    ),
+    (
+        TextureFormat::Astc {
+            block: AstcBlock::B12x12,
+            channel: AstcChannel::Unorm,
+        },
+        keys::TEXFORMAT_ASTC_B12X12_UNORM,
+    ),
+    (
+        TextureFormat::Astc {
+            block: AstcBlock::B12x12,
+            channel: AstcChannel::UnormSrgb,
+        },
+        keys::TEXFORMAT_ASTC_B12X12_UNORM_SRGB,
+    ),
+    (
+        TextureFormat::Astc {
+            block: AstcBlock::B12x12,
+            channel: AstcChannel::Hdr,
+        },
+        keys::TEXFORMAT_ASTC_B12X12_HDR,
+    ),
+];
+
+/// Apple2 以上の device が 52 鍵に返す値。`Hdr` の鍵は Apple6 以上の device で同じ値になる（device の結果からは作らない）。
+const ETC2_EAC_ASTC_EXPECTED: CapabilityQuery = CapabilityQuery {
+    level: CapabilityLevel::S2,
+    unsupported_reason: None,
+    evidence: Some(CapabilityEvidence::RuntimeApi),
+};
+
+/// ASTC の `Hdr` の形式か。
+fn is_hdr(format: TextureFormat) -> bool {
+    matches!(
+        format,
+        TextureFormat::Astc {
+            channel: AstcChannel::Hdr,
+            ..
+        }
+    )
+}
+
+/// 52 組の形式・鍵が重ならず、ASTC の組が block と channel の全組と一致し、件数の内訳が合うことを照らす。
+fn assert_etc2_eac_astc_shape() {
+    for (i, &(format, key)) in ETC2_EAC_ASTC.iter().enumerate() {
+        for &(other_format, other_key) in &ETC2_EAC_ASTC[i + 1..] {
+            assert_ne!(format, other_format);
+            assert_ne!(key, other_key);
+        }
+    }
+    let astc: Vec<TextureFormat> = ETC2_EAC_ASTC
+        .iter()
+        .map(|&(format, _)| format)
+        .filter(|f| matches!(f, TextureFormat::Astc { .. }))
+        .collect();
+    assert_eq!(
+        astc.len(),
+        AstcBlock::all().len() * AstcChannel::all().len()
+    );
+    for &block in AstcBlock::all() {
+        for &channel in AstcChannel::all() {
+            assert!(astc.contains(&TextureFormat::Astc { block, channel }));
+        }
+    }
+    let hdr = ETC2_EAC_ASTC.iter().filter(|&&(f, _)| is_hdr(f)).count();
+    assert_eq!(astc.len(), 42);
+    assert_eq!(ETC2_EAC_ASTC.len() - astc.len(), 10);
+    assert_eq!(astc.len() - hdr, 28);
+    assert_eq!(hdr, 14);
 }
 
 /// 指定のプロファイルで device を作る。`Box<dyn Device>` は `Debug` を持たないので `match` で取り出す。
@@ -543,6 +918,109 @@ fn bc_queries_match_2d_texture_creation() {
             assert_eq!(
                 created.is_ok(),
                 bc,
+                "{profile:?} {format:?} {q:?} {created:?}"
+            );
+            match created {
+                Ok(handle) => {
+                    assert_queries(&handle, &d);
+                    ops.destroy_texture(handle);
+                }
+                Err(e) => assert_eq!(
+                    e,
+                    ContractError::Unsupported {
+                        op: "create_texture",
+                        backend: BackendKind::Metal,
+                    },
+                    "{profile:?} {format:?}"
+                ),
+            }
+        }
+    }
+}
+
+// COVT-71
+#[test]
+#[ignore = "touches the Metal device; run only in a dedicated device session"]
+fn etc2_eac_astc_format_keys_pass_the_common_frame() {
+    assert_etc2_eac_astc_shape();
+    assert_pairs_match_rows(&ETC2_EAC_ASTC);
+    let keys: Vec<FeatureId> = ETC2_EAC_ASTC.iter().map(|&(_, key)| key).collect();
+    for profile in [Profile::ComputeOnly, Profile::Graphics] {
+        let device = new_device(profile);
+        assert_eq!(
+            check_texture_format_queries(device.as_ref(), &keys),
+            Ok(()),
+            "{profile:?}"
+        );
+        assert_eq!(
+            check_texture_format_features(device.as_ref(), TEXTURE_FORMAT_ROWS),
+            Ok(()),
+            "{profile:?}"
+        );
+        assert_eq!(
+            check_rowless_texture_format_keys(device.as_ref()),
+            Ok(()),
+            "{profile:?}"
+        );
+        assert_eq!(
+            texture_format_keys_without_rows(device.as_ref(), &keys),
+            Vec::<FeatureId>::new(),
+            "{profile:?}"
+        );
+        for (format, key) in ETC2_EAC_ASTC {
+            let q = device.query_ex(key);
+            println!(
+                "{profile:?} {format:?}: level={:?} reason={:?} evidence={:?}",
+                q.level, q.unsupported_reason, q.evidence
+            );
+            assert_ne!(
+                q.level,
+                CapabilityLevel::Unsupported,
+                "{profile:?} {format:?}"
+            );
+            assert_eq!(q, ETC2_EAC_ASTC_EXPECTED, "{profile:?} {format:?}");
+        }
+        let astc = FeatureId("texformat:Astc");
+        assert_eq!(device.query_ex(astc), UNLISTED_FEATURE_QUERY, "{profile:?}");
+        assert_eq!(
+            device.query(astc),
+            CapabilityLevel::Unsupported,
+            "{profile:?}"
+        );
+    }
+}
+
+// COVT-71
+#[test]
+#[ignore = "touches the Metal device; run only in a dedicated device session"]
+fn etc2_eac_astc_queries_match_2d_texture_creation() {
+    for profile in [Profile::ComputeOnly, Profile::Graphics] {
+        let device = new_device(profile);
+        let ops = textures(device.as_ref());
+        for (format, key) in ETC2_EAC_ASTC {
+            let q = device.query_ex(key);
+            assert_eq!(q, ETC2_EAC_ASTC_EXPECTED, "{profile:?} {format:?}");
+            assert_ne!(
+                q.level,
+                CapabilityLevel::Unsupported,
+                "{profile:?} {format:?} {q:?}"
+            );
+            let (block_w, block_h) = format.block_dimensions();
+            let d = TextureDescriptor::new(
+                TextureDimension::D2,
+                TextureExtent {
+                    width: block_w * 4,
+                    height: block_h * 4,
+                    depth_or_array_layers: 1,
+                },
+                format,
+                TextureUsage::TEXTURE_BINDING | TextureUsage::COPY_DST,
+            );
+            let created = ops.create_texture(&d);
+            let expected = !matches!(q.level, CapabilityLevel::S0 | CapabilityLevel::Unsupported);
+            assert_eq!(
+                created.is_ok(),
+                expected,
                 "{profile:?} {format:?} {q:?} {created:?}"
             );
             match created {
