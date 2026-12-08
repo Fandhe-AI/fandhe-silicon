@@ -43,12 +43,18 @@ const NO_API: CapabilityQuery = CapabilityQuery {
     evidence: None,
 };
 
+const S3_PROBED: CapabilityQuery = CapabilityQuery {
+    level: CapabilityLevel::S3,
+    unsupported_reason: None,
+    evidence: Some(CapabilityEvidence::ProbeCompile),
+};
+
 const EXPECTED: [(FeatureId, CapabilityQuery); 11] = [
     (FEATURE_EXPERIMENTAL_COOPERATIVE_MATRIX, S2),
-    (FEATURE_SHADER_F16, S2),
-    (FEATURE_SUBGROUP, S2),
+    (FEATURE_SHADER_F16, S3_PROBED), // request の中で通った probe の値
+    (FEATURE_SUBGROUP, S3_PROBED),   // request の中で通った probe の値
     (FEATURE_SUBGROUP_BARRIER, S2),
-    (FEATURE_SHADER_FLOAT32_ATOMIC, S2),
+    (FEATURE_SHADER_FLOAT32_ATOMIC, S3_PROBED), // request の中で通った probe の値
     (
         FEATURE_TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES,
         UNLISTED_FEATURE_QUERY,
