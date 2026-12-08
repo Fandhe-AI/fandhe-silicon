@@ -10352,6 +10352,11 @@ mod imp {
     /// 照らす順は、背後実装、プロファイル（`Graphics` の feature、`CpuOnly`、未知の値）、所有形態。
     /// 最初に当たったものを返し、そのあいだは Metal の呼び出しをしない。
     fn request_with(req: DeviceRequest, faults: Faults) -> Result<Box<dyn Device>, ContractError> {
+        request_concrete(req, faults).map(|created| Box::new(created) as Box<dyn Device>)
+    }
+
+    /// `request_with` の本体。具体型の device を返し、試験が数の欄を同じ経路で読めるようにする。
+    fn request_concrete(req: DeviceRequest, faults: Faults) -> Result<MetalDevice, ContractError> {
         if req.backend != BACKEND {
             return Err(ContractError::InvalidCombination(format!(
                 "Metal provider cannot serve backend {:?}",
@@ -10461,7 +10466,7 @@ mod imp {
             created.graphics_enabled = matches!(req.profile, Profile::Graphics);
             created
         };
-        Ok(Box::new(created))
+        Ok(created)
     }
 
     /// Metal の背後実装で device を作る入口。
@@ -21383,34 +21388,9 @@ mod imp {
             request_with(compute_request(), faults).expect("request")
         }
 
-        /// 数の欄を具体型で読むため、`request_with` を通さず同じ手順で作る。
+        /// 数の欄を具体型で読むため、`request_with` と同じ本体の `request_concrete` で作る。
         fn concrete_device(faults: Faults) -> MetalDevice {
-            let device = MTLCreateSystemDefaultDevice().expect("default device");
-            let queue = device.newCommandQueue().expect("queue");
-            let mut created = MetalDevice::new(
-                __backend_next_device_id().expect("id"),
-                take_next(&NEXT_GENERATION).expect("generation"),
-                String::new(),
-                LimitsTable {
-                    max_buffer_bytes: u64::try_from(device.maxBufferLength()).unwrap_or(u64::MAX),
-                    max_dispatch_dims: [u32::MAX; 3],
-                    max_texture_size: MAX_TEXTURE_SIZE,
-                },
-                device,
-                queue,
-            );
-            if let Some(ceiling) = faults.apple_family_no_above {
-                created.capabilities = Some(capture_with_no_above(&created.device, Some(ceiling)));
-            }
-            if faults.capability_capture_fails {
-                created.capabilities = None;
-            }
-            created.probe = metal_probe_inject(
-                created.probe,
-                faults.probe_compile_fails,
-                faults.probe_compile_fails_for,
-            );
-            created
+            request_concrete(compute_request(), faults).expect("request")
         }
 
         /// 差し込みの組の一覧。名前は assert の文言に使う。
