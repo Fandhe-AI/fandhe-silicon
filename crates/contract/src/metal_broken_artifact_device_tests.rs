@@ -1756,7 +1756,7 @@ mod device {
         );
     }
 
-    /// relu の MSL から metallib を作ってバイト列を返し、5 つの壊し方のファイルを書く。
+    /// relu の MSL から `valid.metallib` を作り、5 つの壊し方のファイルを書く。
     fn write_metallibs(dir: &ScratchDir) {
         let metal = dir.path().join("relu.metal");
         let air = dir.path().join("relu.air");
