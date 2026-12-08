@@ -41,3 +41,15 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 共有しない相手 | `ProductIndependent` と `Imported` の device は表に入れず、共有もしない | `request_build` の `shared` の分岐 |
 | `destroy` と `Drop` | 新しい `Drop` は無い。片方の `destroy` の後も他方が使え、最後の `destroy` の後は作り直すことは `shared_requests_share_one_device_until_the_last_destroy` で、ロスト後に共有しないことは `a_lost_shared_device_is_not_handed_out_again`（feature `fault-injection`）で確かめる。残りの device の試験は 4/6 で足す | `SharedMetalDevice::destroy` |
 | 差し込みの入口 | `MetalDefaultDeviceNoneProvider`・`MetalCommandQueueNoneProvider` は表を読まず書かない | `request_lets_shared_reach_the_default_device`・`checks_run_before_the_device_is_created_for_ownership` |
+
+## `Imported` の device の要る試験（3/6）
+
+試験は `crates/contract/tests/backend_metal_imported.rs`（feature `backend-metal`）に置く。device に触るので `#[ignore]` を付け、`--ignored` を付けたときだけ走る。macOS 以外では 0 件になる。試験の中で既定の device を取り、その複製を `NativeDeviceHandle::new` で包んで `Imported` で要求する。
+
+| 試験 | 確かめる動き |
+| ---- | ------------ |
+| `imported_device_adopts_the_given_device_and_round_trips_bytes` | `ownership()` は `Imported`。`diagnostics().adapter_name` は渡した device の `name()` と一致する。確保・書き込み・`download_async` での読み戻しが同じ値になる |
+| `the_given_device_stays_usable_after_dropping_an_imported_device_with_a_submission_in_flight` | 空の投入を待たずに `Drop` しても落ちず、渡した側の device で `newCommandQueue`・`newBufferWithLength_options` が `Some` を返す |
+| `the_given_device_stays_usable_after_destroying_an_imported_device_with_a_submission_in_flight` | 同じ手順を `destroy` で行っても同じ |
+| `two_imported_devices_from_one_given_device_do_not_share` | 同じ device を渡した 2 つの `Imported` は世代が違い、一方のバッファを他方に渡すと `DeviceMismatch` |
+| `imported_and_product_independent_devices_do_not_share` | `Imported` と `ProductIndependent` は世代が違い、バッファを互いに渡すと `DeviceMismatch` |
