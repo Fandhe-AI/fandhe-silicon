@@ -121,6 +121,7 @@
 //! 照らさない（TASK-458）。
 //!
 //! `Device::query_sets()` は `Some` を返し、`Timestamp` の問合せの組を作って破棄できる（刻みの周期は 1.0）。
+//! `write_timestamp` は記録先に積み、投入で時刻つきの event を stream に記録して組の枠へ入れる。
 //! device の作成で時刻の基準の event を 1 つ記録して同期する（TASK-623）。
 
 mod query;
@@ -1965,6 +1966,18 @@ enum TransferRecord {
     },
     /// `dispatch_ex` が照らしの後に積む dispatch 1 件（TASK-805）。
     Dispatch(DispatchRecord),
+    /// `write_timestamp` が照らしの後に積む書き込み 1 件。投入で時刻つきの event を記録して枠に入れる。
+    Timestamp {
+        query_set: RecordedQuerySet,
+        index: u32,
+    },
+}
+
+/// 記録した問合せの組。識別子と払い出しの世代で指し、event は持たない。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct RecordedQuerySet {
+    query_set_id: u64,
+    generation: u64,
 }
 
 impl TransferRecord {
@@ -1981,6 +1994,7 @@ impl TransferRecord {
                     RecordedArg::Constant { .. } => None,
                 })
                 .collect(),
+            TransferRecord::Timestamp { .. } => Vec::new(),
         }
     }
 }
@@ -2338,6 +2352,12 @@ enum TransferJob {
     },
     /// 照らしを通った dispatch 1 件。ポインタの解決は積む前に `prepare_launches` が全件まとめて行う。
     Dispatch(DispatchRecord),
+    /// 照らしを通った書き込み 1 件。積む時に新しい時刻つきの event を記録して枠に入れる。
+    Timestamp {
+        query_set_id: u64,
+        generation: u64,
+        index: u32,
+    },
 }
 
 impl TransferJob {
@@ -2354,6 +2374,7 @@ impl TransferJob {
                     RecordedArg::Constant { .. } => None,
                 })
                 .collect(),
+            TransferJob::Timestamp { .. } => Vec::new(),
         }
     }
 }
@@ -2644,6 +2665,11 @@ fn plan_transfers(
                 range: transfer_range(*offset, *size, length_of(buffer.buffer_id)?)?,
             }),
             TransferRecord::Dispatch(dispatch) => Ok(TransferJob::Dispatch(dispatch.clone())),
+            TransferRecord::Timestamp { query_set, index } => Ok(TransferJob::Timestamp {
+                query_set_id: query_set.query_set_id,
+                generation: query_set.generation,
+                index: *index,
+            }),
         })
         .collect()
 }
@@ -3173,8 +3199,8 @@ struct CudaDevice {
     textures: Mutex<texture::TextureTable>,
     /// device の作成で stream に記録し、同期した時刻つきの event。
     base_event: Arc<CudaEvent>,
-    /// 問合せの組の表。ほかの錠と同時に持たない。
-    query_sets: Mutex<query::QuerySetTable>,
+    /// 問合せの組の表。錠は葉で、バッファの表と投入済みの表の錠の後に取り、持ったまま別の錠を取らない。
+    query_sets: Mutex<query::QuerySetTable<CudaEvent>>,
     /// `compile_with_nvrtc` に入った回数。試験のビルドだけで数える。
     #[cfg(test)]
     nvrtc_calls: AtomicU64,
@@ -3209,7 +3235,7 @@ struct CudaDevice {
 
 impl Drop for CudaDevice {
     /// stream を同期してから、登録済みの完了の callback を呼び、再利用の一覧・確保済みのバッファ・
-    /// パイプライン・投入の表を解放する。同期を確かめられないときは、それらと stream と基準の event を解放しない。
+    /// パイプライン・投入の表・問合せの組の表（枠が持つ event）を解放する。同期を確かめられないときは、それらと stream と基準の event を解放しない。
     /// ロストの通知は呼ばない。`Drop` から panic は外へ出さない。
     /// `fault-injection` のビルドでは、同期の前に門を全部開ける。
     fn drop(&mut self) {
@@ -3250,6 +3276,11 @@ impl Drop for CudaDevice {
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
             Submissions::new(),
         );
+        let query_sets = std::mem::take(
+            self.query_sets
+                .get_mut()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
         // 同期を確かめられたときだけ、context を結び付けて配列を破棄する。そうでなければ破棄せずに手放す。
         let bound = synced
             && matches!(
@@ -3265,7 +3296,7 @@ impl Drop for CudaDevice {
             std::mem::forget(Arc::clone(&self.stream));
             std::mem::forget(Arc::clone(&self.base_event));
         }
-        release_if(synced, (buffers, pipelines, submissions));
+        release_if(synced, (buffers, pipelines, submissions, query_sets));
     }
 }
 
@@ -3788,12 +3819,13 @@ impl CudaDevice {
         jobs: &[TransferJob],
     ) -> Result<SubmitToken, ContractError> {
         let mut launches = self.prepare_launches(map, jobs)?;
+        let mut staged = Vec::new();
         let sequence = subs.issue(|| {
             #[cfg(feature = "fault-injection")]
             self.gate.attach_with(|latch| {
                 guard_memory_panic("launch_host_function", || self.launch_gate(latch))
             })?;
-            self.launch_transfers(map, jobs, &mut launches)?;
+            self.launch_transfers(map, jobs, &mut launches, &mut staged)?;
             guard_memory_panic("record_event", || {
                 self.driver_result("record_event", self.stream.record_event(None), |e| {
                     backend_failure("record_event", e)
@@ -3806,6 +3838,7 @@ impl CudaDevice {
                 entry.last_submission = Some(sequence);
             }
         }
+        self.commit_timestamps(staged);
         Ok(SubmitToken::__backend_new(generation, sequence, self.id))
     }
 
@@ -3814,11 +3847,13 @@ impl CudaDevice {
     /// 範囲は件ごとに積む前に `try_slice`・`try_slice_mut` で切り、外れれば `InvalidArgument`。
     /// driver の失敗と panic は `BackendFailure`（`op` は `memcpy_dtod`・`memset_zeros`・`cuLaunchKernel`。driver の sticky error は `DeviceLost`）で、積んだ分は戻さない。
     /// dispatch の件は `launches` の先頭から順に 1 件ずつ取って起動する。
+    /// 書き込みの件は時刻つきの event を記録して `staged` に積む（`BackendFailure` の `op` は `record_event`）。
     fn launch_transfers(
         &self,
         map: &mut BTreeMap<u64, BufferEntry>,
         jobs: &[TransferJob],
         launches: &mut std::vec::IntoIter<PreparedLaunch<'_>>,
+        staged: &mut Vec<query::StagedTimestamp<CudaEvent>>,
     ) -> Result<(), ContractError> {
         let unknown = || ContractError::InvalidArgument("unknown buffer handle".into());
         for job in jobs {
@@ -3870,6 +3905,27 @@ impl CudaDevice {
                                 detail: "the dispatch has no prepared launch".into(),
                             })?;
                     guard_memory_panic("cuLaunchKernel", || self.launch_kernel(&mut launch))?;
+                }
+                TransferJob::Timestamp {
+                    query_set_id,
+                    generation,
+                    index,
+                } => {
+                    let event = guard_memory_panic("record_event", || {
+                        self.driver_result(
+                            "record_event",
+                            self.stream.record_event(Some(
+                                cudarc::driver::sys::CUevent_flags::CU_EVENT_DEFAULT,
+                            )),
+                            |e| backend_failure("record_event", e),
+                        )
+                    })?;
+                    staged.push(query::StagedTimestamp {
+                        query_set_id,
+                        generation,
+                        index,
+                        event: Arc::new(event),
+                    });
                 }
             }
         }
@@ -4076,6 +4132,7 @@ impl CudaDevice {
     }
 
     /// 記録の列を、表の（世代・長さ）と今の世代に照らして stream に積む件の列へ組み立てる。呼ぶ側がバッファの表の錠を持つ。
+    /// 記録した問合せの組が破棄済み・世代違いなら `InvalidArgument`（組の表の錠は葉で、ここで短く取る）。
     fn plan(
         &self,
         map: &BTreeMap<u64, BufferEntry>,
@@ -4089,6 +4146,7 @@ impl CudaDevice {
             },
             self.current_generation(),
         )?;
+        self.check_recorded_query_sets(records)?;
         check_dispatch_gate(&jobs, DISPATCH_EXECUTION_ENABLED)?;
         Ok(jobs)
     }
