@@ -67,7 +67,7 @@ make build-profiles
 | `opened_device_matches_selection_from_the_same_physical_device` | `crates/contract/src/backend_vulkan/shader_arith.rs` の試験 module | 試験用の欄の組が、同じ物理 device から `select_for` で選び直した組と一致する。版の門の外の項目が偽で、有効にしない項目の欄が偽のまま |
 | `reopening_keeps_the_same_shader_arith_set` | 同上 | 続けて 2 回作ると 2 回目も同じ組で、世代が増える |
 
-往復の読み戻しは feature `native-blocking-wait` の下だけで流れる。`tests/` の試験は `[[test]]` の `required-features` が `backend-vulkan` と `vulkan-shader-arith`。
+往復の戻りの確認は feature `native-blocking-wait` の下だけで流れる。`tests/` の試験は `[[test]]` の `required-features` が `backend-vulkan` と `vulkan-shader-arith`。
 
 ignored の数え方（`--ignored` は付けない）:
 
@@ -76,3 +76,47 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan,vulkan-shader-ar
   --test backend_vulkan_shader_arith
 cargo test -p fandhe-silicon-contract --features backend-vulkan,vulkan-shader-arith --lib shader_arith
 ```
+
+## 完了の条件の確かめ（3/3）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-942。ポインタのみ）。
+
+### device に触らない試験
+
+```sh
+cargo test -p fandhe-silicon-contract --no-default-features \
+  --features contract-core,cpu-isa,cpu-ops,backend-vulkan,graphics,vulkan-shader-arith --lib shader_arith
+cargo test -p fandhe-silicon-contract --all-features --lib shader_arith
+```
+
+- 出力の見方: 末尾の `test result:` の行が `ok` で、`failed` が 0 なら通っている。device の要る試験は `ignored` に数えられる。
+- 1 本目の組には `fault-injection` が無い。`chain_coexists_with_timeline_features` は feature `fault-injection` の下にあるので、流れるのは `--all-features` の行だけ。
+- 版の門・拡張の有無・拡張の一覧の失敗の伝播・有効にしない項目の試験は、device に触れず `shader_arith` の試験 module で流れる。
+
+### device の要る試験の流し方
+
+Vulkan の device がある環境でだけ流す。
+
+```sh
+cargo test -p fandhe-silicon-contract --features backend-vulkan,vulkan-shader-arith,native-blocking-wait,graphics \
+  --test backend_vulkan_shader_arith -- --ignored
+cargo test -p fandhe-silicon-contract --features backend-vulkan,vulkan-shader-arith \
+  --lib shader_arith -- --ignored --nocapture
+```
+
+- 1 本目は `compute_device_round_trips_with_shader_arith` と `graphics_device_round_trips_with_shader_arith`。往復の戻りの確認は `native-blocking-wait` の下で流れる。
+- 2 本目は `opened_device_matches_selection_from_the_same_physical_device` と `reopening_keeps_the_same_shader_arith_set`。`--nocapture` を付けると、標準エラーに `shader_float16=… storage_buffer_16bit_access=… shader_buffer_float32_atomic_add=…` の 1 行を出す。この 3 つの真偽が、その device で有効にした組。
+- 出力の見方: `test result:` が `ok` で `failed` が 0。device が無い環境では作成が失敗するので、通るかどうかは device の有無に依る。
+
+### `make build-profiles` の見方
+
+標準エラーに出る `[build-profiles.sh] cargo …` の行から、次の 3 行を探す。
+
+```text
+cargo build -p fandhe-silicon-contract --no-default-features --features contract-core,cpu-isa,cpu-ops,backend-vulkan,graphics,vulkan-shader-arith
+cargo clippy -p fandhe-silicon-contract --all-targets --no-default-features --features contract-core,cpu-isa,cpu-ops,backend-vulkan,graphics,vulkan-shader-arith -- -D warnings
+cargo test -p fandhe-silicon-contract --no-default-features --features contract-core,cpu-isa,cpu-ops,backend-vulkan,graphics,vulkan-shader-arith
+```
+
+- build と clippy（`--all-targets` と `-- -D warnings` 付き）は、各行の後にエラーと警告が出ていなければ通っている。test は各 `test result:` が `ok`。
+- 全 feature の行（`--all-features`）にもこの feature が入るので、`make verify` でも同じ試験が流れる。
