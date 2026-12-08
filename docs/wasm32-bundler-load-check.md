@@ -57,4 +57,4 @@ $ git check-ignore -q wasm/node/bundler/node_modules/x; echo $?
 $ grep -n '21 bundler' scripts/test-wasm-node-check.sh | cut -c1-80
 ```
 
-最後のコマンドは check 21 の 3 行（追跡するファイルの集合・`node_modules` の無視・依存の完全固定）を出す。
+最後のコマンドは check 21 の 5 行（追跡するファイルの集合・`node_modules` の無視・依存の完全固定・`overrides` などの禁止・lockfile と `package.json` の整合）を出す。

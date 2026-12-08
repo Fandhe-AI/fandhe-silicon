@@ -430,4 +430,4 @@ glue の 7 つの export は TASK-2957 の範囲（量の測定の再測定は T
 
 | 表の行 | 前の値 → 今の値 | 確かめ方 |
 | ------ | --------------- | -------- |
-| check 21 の npm パッケージのファイルの検査 | pathspec に除外なし → `wasm/node/bundler` を除く（同じ置き場は別の 3 行で照らす） | `grep -n '21 no npm package files' scripts/test-wasm-node-check.sh` |
+| check 21 の npm パッケージのファイルの検査 | pathspec に除外なし → `wasm/node/bundler` を除く（同じ置き場は別の 5 行で照らす） | `grep -n '21 no npm package files' scripts/test-wasm-node-check.sh` |
