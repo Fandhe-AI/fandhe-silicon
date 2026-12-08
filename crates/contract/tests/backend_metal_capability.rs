@@ -44,18 +44,18 @@ const NO_API: CapabilityQuery = CapabilityQuery {
     evidence: None,
 };
 
-const S3_PROBED: CapabilityQuery = CapabilityQuery {
-    level: CapabilityLevel::S3,
+const S4_LEDGER: CapabilityQuery = CapabilityQuery {
+    level: CapabilityLevel::S4,
     unsupported_reason: None,
-    evidence: Some(CapabilityEvidence::ProbeCompile),
+    evidence: Some(CapabilityEvidence::ImplementationLedger),
 };
 
 const EXPECTED: [(FeatureId, CapabilityQuery); 11] = [
     (FEATURE_EXPERIMENTAL_COOPERATIVE_MATRIX, S2),
-    (FEATURE_SHADER_F16, S3_PROBED), // request の中で通った probe の値
-    (FEATURE_SUBGROUP, S3_PROBED),   // request の中で通った probe の値
+    (FEATURE_SHADER_F16, S4_LEDGER), // request の中で通った probe と台帳の値
+    (FEATURE_SUBGROUP, S4_LEDGER),   // request の中で通った probe と台帳の値
     (FEATURE_SUBGROUP_BARRIER, S2),
-    (FEATURE_SHADER_FLOAT32_ATOMIC, S3_PROBED), // request の中で通った probe の値
+    (FEATURE_SHADER_FLOAT32_ATOMIC, S4_LEDGER), // request の中で通った probe と台帳の値
     (
         FEATURE_TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES,
         UNLISTED_FEATURE_QUERY,
@@ -94,21 +94,21 @@ fn every_key_passes_the_common_rules_without_s0() {
     }
 }
 
-// DEV-91
+// DEV-92
 #[test]
 #[ignore = "touches the Metal device; run only in a dedicated device session"]
-fn probed_features_return_s3_with_probe_compile() {
+fn ledgered_features_return_s4_with_implementation_ledger() {
     let device = new_device();
     for key in [
         FEATURE_SHADER_F16,
         FEATURE_SUBGROUP,
         FEATURE_SHADER_FLOAT32_ATOMIC,
     ] {
-        assert_eq!(device.query_ex(key), S3_PROBED, "{key:?}");
-        assert_eq!(device.query(key), CapabilityLevel::S3, "{key:?}");
+        assert_eq!(device.query_ex(key), S4_LEDGER, "{key:?}");
+        assert_eq!(device.query(key), CapabilityLevel::S4, "{key:?}");
         assert_eq!(
             check_query_ex(device.as_ref(), key).expect("common rules"),
-            S3_PROBED,
+            S4_LEDGER,
             "{key:?}"
         );
     }
@@ -135,11 +135,41 @@ fn unprobed_keys_keep_their_values_and_never_report_probe_compile() {
         }
         let q = device.query_ex(key);
         assert_ne!(q.level, CapabilityLevel::S3, "{key:?}");
+        assert_ne!(q.level, CapabilityLevel::S4, "{key:?}");
         assert_ne!(
             q.evidence,
             Some(CapabilityEvidence::ProbeCompile),
             "{key:?}"
         );
+        assert_ne!(
+            q.evidence,
+            Some(CapabilityEvidence::ImplementationLedger),
+            "{key:?}"
+        );
+    }
+}
+
+// DEV-92
+#[test]
+#[ignore = "touches the Metal device; run only in a dedicated device session"]
+fn only_ledger_keys_return_s4_over_the_public_api() {
+    let device = new_device();
+    let s4: Vec<FeatureId> = FEATURE_QUERY_KEYS
+        .iter()
+        .copied()
+        .filter(|&key| device.query_ex(key).level == CapabilityLevel::S4)
+        .collect();
+    let mut want = vec![
+        FEATURE_SHADER_F16,
+        FEATURE_SUBGROUP,
+        FEATURE_SHADER_FLOAT32_ATOMIC,
+    ];
+    let mut got = s4.clone();
+    want.sort_by_key(|key| key.0);
+    got.sort_by_key(|key| key.0);
+    assert_eq!(got, want);
+    for key in s4 {
+        assert_eq!(device.query_ex(key), S4_LEDGER, "{key:?}");
     }
 }
 

@@ -68,3 +68,16 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | `shared_requests_with_different_profiles_get_different_devices`（feature `graphics`） | `ComputeOnly` と `Graphics` は世代が違い、同じ profile の 2 回目は 1 回目と同じ世代 |
 | `a_loss_on_one_shared_device_reaches_the_other_and_the_next_request_is_new`（feature `fault-injection`） | 片方に差し込んだロストが他方の確保で `DeviceLost` になり、次の `Shared` の要求は新しい device で使える |
 | `a_shared_request_on_another_thread_gets_a_different_device` | 別のスレッドの `Shared` は呼んだスレッドの device と世代が違い、そのスレッドの中の 2 回は同じ世代 |
+
+## 背後実装の外から中身を読まないことの検査の試験（5/6）
+
+試験は `crates/contract/tests/native_handle_access_scope.rs`（feature なし・device に触れない・wasm32 では外す）に置く。`crates/*/src` の `.rs` を走査し、読めないファイルがあれば落とす。
+
+| 試験 | 確かめる動き |
+| ---- | ------------ |
+| `backend_downcast_is_called_only_by_its_definition_and_backend_modules` | 読む口の語を含むファイルは `crates/core/src/device.rs` と `crates/contract/src/backend_*.rs` だけ |
+| `the_scan_is_not_empty` | 走査したファイルが 0 でなく、定義がちょうど 1 つで `device.rs` にある |
+| `backend_downcast_definition_is_doc_hidden` | 読む口の定義の直前に `#[doc(hidden)]` がある |
+| `native_device_handle_has_no_public_field` | `NativeDeviceHandle` の本体に `pub` の欄が無い |
+| `native_device_handle_debug_hides_the_payload` | `{:?}`・`{:#?}` が `NativeDeviceHandle(..)` で、`Imported` の `Debug` も中身を出さない |
+| `the_checks_flag_synthetic_violations` | 合成の入力で、置き場の違反・`#[doc(hidden)]` の欠け・公開の欄を拾う |
