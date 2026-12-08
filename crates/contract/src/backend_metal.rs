@@ -8394,7 +8394,7 @@ mod native_run {
         NativeKernelOp, NativeKernelRequest, NativeKernelRoute,
     };
 
-    /// N の 4 入口を持つ MSL のソース。
+    /// N・G の 8 入口を持つ MSL のソース。
     pub(super) const NATIVE_KERNELS_MSL: &str = include_str!("backend_metal/native_kernels.metal");
     /// 1 threadgroup の thread 数。MSL の `kBlock` と同じ。
     pub(super) const NATIVE_THREADS_PER_GROUP: u32 = 256;
@@ -8414,6 +8414,29 @@ mod native_run {
         }
     }
 
+    /// G の入口名。G の 4 操作以外は `None`。
+    pub(super) fn gpu_emulated_entry(op: NativeKernelOp) -> Option<&'static str> {
+        match op {
+            NativeKernelOp::F16Fma => Some("fandhe_native_f16_fma_g"),
+            NativeKernelOp::SubgroupSumU32 => Some("fandhe_native_subgroup_sum_u32_g"),
+            NativeKernelOp::SubgroupSumF32 => Some("fandhe_native_subgroup_sum_f32_g"),
+            NativeKernelOp::AtomicAdd => Some("fandhe_native_atomic_add_f32_g"),
+            _ => None,
+        }
+    }
+
+    /// 経路に合う入口名。
+    pub(super) fn kernel_entry(
+        op: NativeKernelOp,
+        route: NativeKernelRoute,
+    ) -> Option<&'static str> {
+        match route {
+            NativeKernelRoute::Native => native_entry(op),
+            NativeKernelRoute::GpuEmulated => gpu_emulated_entry(op),
+            _ => None,
+        }
+    }
+
     /// 能力の段階が S2〜S6 なら走らせられる。
     pub(super) fn level_runs(level: CapabilityLevel) -> bool {
         matches!(
@@ -8428,7 +8451,7 @@ mod native_run {
 
     /// 検査の順は、ロスト、値、別の device のバッファ、走らせられない経路。device に触らず、投入しない。
     ///
-    /// `GpuEmulated` は検査の後に `Unsupported` を返す。
+    /// `Native` は能力の段階が走らせられるときだけ通る。`GpuEmulated` は能力の問合せを見ずに通る。
     #[allow(clippy::too_many_arguments)]
     pub(super) fn precheck_native_run(
         lost: Result<(), ContractError>,
@@ -8452,6 +8475,7 @@ mod native_run {
         }
         match request.route {
             NativeKernelRoute::Native if level_runs(level_of(request.op.feature())) => Ok(()),
+            NativeKernelRoute::GpuEmulated => Ok(()),
             _ => Err(ContractError::Unsupported {
                 op: request.op.name(),
                 backend: BackendKind::Metal,
@@ -8776,7 +8800,7 @@ mod native_kernel_tests {
                 });
             assert_eq!(uncaptured, Err(unsupported(op)));
             let g = request(op, NativeKernelRoute::GpuEmulated, 4, 4);
-            assert_eq!(run(&g, Some(9)), Err(unsupported(op)));
+            assert!(run(&g, Some(9)).is_ok());
         }
         assert!(level_runs(level(Some(9), NativeKernelOp::F16Fma.feature())));
         assert!(level_runs(level(
@@ -8808,6 +8832,119 @@ mod native_kernel_tests {
     }
 
     #[test]
+    fn precheck_lets_gpu_emulated_run_without_the_capability() {
+        for op in OPS {
+            let g = request(op, NativeKernelRoute::GpuEmulated, 4, 4);
+            let inputs: Vec<BufferHandle> =
+                (0..op.input_count()).map(|_| buf(64, DEVICE)).collect();
+            let refs: Vec<&BufferHandle> = inputs.iter().collect();
+            let (out, mark) = (buf(64, DEVICE), buf(4, DEVICE));
+            let run = |req: &NativeKernelRequest, mark: &BufferHandle, lost| {
+                precheck_native_run(lost, req, &refs, &out, mark, DEVICE, 1 << 30, |f| {
+                    level(None, f)
+                })
+            };
+            for fam in [None, Some(1u8), Some(6), Some(7), Some(9)] {
+                let got =
+                    precheck_native_run(Ok(()), &g, &refs, &out, &mark, DEVICE, 1 << 30, |f| {
+                        level(fam, f)
+                    });
+                assert!(got.is_ok(), "{op:?} {fam:?}");
+            }
+            let uncaptured =
+                precheck_native_run(Ok(()), &g, &refs, &out, &mark, DEVICE, 1 << 30, |f| {
+                    metal_capability_of(None, f).level
+                });
+            assert!(uncaptured.is_ok());
+            let lost = Err(ContractError::DeviceLost { generation: 1 });
+            assert!(matches!(
+                run(&g, &mark, lost),
+                Err(ContractError::DeviceLost { .. })
+            ));
+            let bad = request(op, NativeKernelRoute::GpuEmulated, 0, 0);
+            assert!(matches!(
+                run(&bad, &mark, Ok(())),
+                Err(ContractError::InvalidArgument(_))
+            ));
+            let foreign = buf(4, DEVICE + 1);
+            assert!(matches!(
+                run(&g, &foreign, Ok(())),
+                Err(ContractError::DeviceMismatch)
+            ));
+        }
+    }
+
+    #[test]
+    fn gpu_emulated_launch_plans_match_native() {
+        for req in all_requests() {
+            let g = NativeKernelRequest {
+                route: NativeKernelRoute::GpuEmulated,
+                ..req
+            };
+            for max in [u32::MAX, 3] {
+                assert_eq!(
+                    native_launch_plan(&g, max).unwrap(),
+                    native_launch_plan(&req, max).unwrap()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn kernel_entry_routes() {
+        for op in OPS {
+            assert_eq!(
+                kernel_entry(op, NativeKernelRoute::Native),
+                native_entry(op)
+            );
+            let g = kernel_entry(op, NativeKernelRoute::GpuEmulated).unwrap();
+            assert!(g.ends_with("_g"), "{g}");
+        }
+    }
+
+    #[test]
+    fn msl_source_has_the_eight_entries_and_both_markers() {
+        let mut names = Vec::new();
+        for op in OPS {
+            for route in [NativeKernelRoute::Native, NativeKernelRoute::GpuEmulated] {
+                let name = kernel_entry(op, route).unwrap();
+                assert!(
+                    NATIVE_KERNELS_MSL.contains(&format!("kernel void {name}(")),
+                    "{name}"
+                );
+                names.push(name);
+            }
+        }
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), 8);
+        assert!(NATIVE_KERNELS_MSL.contains("0x4E"));
+        assert!(NATIVE_KERNELS_MSL.contains("0x47"));
+        assert_eq!(NativeKernelRoute::Native.marker(), 0x4E);
+        assert_eq!(NativeKernelRoute::GpuEmulated.marker(), 0x47);
+        let guard = NATIVE_KERNELS_MSL.find("#if __METAL_VERSION__").unwrap();
+        for op in OPS {
+            let name = gpu_emulated_entry(op).unwrap();
+            let start = NATIVE_KERNELS_MSL
+                .find(&format!("kernel void {name}("))
+                .unwrap();
+            assert!(start < guard, "{name}");
+            let rest = &NATIVE_KERNELS_MSL[start + 1..];
+            let end = rest.find("kernel void").unwrap_or(rest.len());
+            let end = end.min(rest.find("#if").unwrap_or(rest.len()));
+            let body = &rest[..end];
+            assert!(!body.contains("simd_sum"), "{name}");
+            assert!(!body.contains("atomic<float>"), "{name}");
+            assert!(!body.contains("atomic_fetch_add"), "{name}");
+            assert_eq!(
+                body.contains("atomic_compare_exchange_weak_explicit"),
+                op == NativeKernelOp::AtomicAdd,
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
     fn params_bytes_follow_the_msl_layout() {
         let b = native_params_bytes(0x0102, 0x0304, 0x0506, 1);
         assert_eq!(&b[0..8], &0x0102u64.to_le_bytes());
@@ -8832,7 +8969,7 @@ mod imp {
     use super::merge_requirements;
     #[cfg(feature = "native-blocking-wait")]
     use super::native_run::{
-        NATIVE_KERNELS_MSL, native_entry, native_launch_plan, native_params_bytes,
+        NATIVE_KERNELS_MSL, kernel_entry, native_launch_plan, native_params_bytes,
         precheck_native_run,
     };
     #[cfg(feature = "native-blocking-wait")]
@@ -10832,7 +10969,7 @@ mod imp {
 
     #[cfg(feature = "native-blocking-wait")]
     impl MetalDevice {
-        /// N の入口のパイプラインを引く。無ければ `Safe` の `MslWithOptions` で作って表に置く。
+        /// 経路の入口のパイプラインを引く。無ければ `Safe` の `MslWithOptions` で作って表に置く。
         ///
         /// 表の錠は有無の確認と登録の間だけ持ち、作成の間は握らない。
         fn native_pipeline(
@@ -10854,7 +10991,7 @@ mod imp {
                 op: op.name(),
                 backend: BackendKind::Metal,
             };
-            let entry_point = native_entry(op).ok_or_else(unsupported)?;
+            let entry_point = kernel_entry(op, route).ok_or_else(unsupported)?;
             let slots = (0..=u32::try_from(op.input_count()).map_err(|_| unsupported())? + 2)
                 .collect::<Vec<u32>>();
             let handle = Arc::new(ComputeOps::create_pipeline(
@@ -10874,7 +11011,7 @@ mod imp {
         }
     }
 
-    /// N のカーネルを投入し、完了を待って戻る。`GpuEmulated` は検査の後に `Unsupported`。
+    /// N・G のカーネルを投入し、完了を待って戻る。`GpuEmulated` は能力の問合せを見ずに投入する。
     ///
     /// 照らす順は `precheck_native_run`。製品のビルドでは投入の門で `Unsupported { op: "submit" }` になる。
     #[cfg(feature = "native-blocking-wait")]
@@ -13797,7 +13934,7 @@ mod imp {
         }
     }
 
-    /// N のカーネルを実機の device で走らせる試験（TASK-933 のポインタ）。実機の回でだけ流す。
+    /// N・G のカーネルを Metal の device で走らせる試験（TASK-933 のポインタ）。device の要る回でだけ流す。
     ///
     /// MSL のコンパイル・束縛・計算結果・印を、4 操作の境界の長さで確かめる。
     #[cfg(all(test, feature = "native-blocking-wait"))]
@@ -14008,25 +14145,91 @@ mod imp {
         }
 
         #[test]
-        #[ignore = "touches the Metal device; run only in a dedicated device session"]
-        fn gpu_emulated_route_does_not_touch_output_or_marker() {
+        #[ignore = "requires a Metal device"]
+        fn gpu_emulated_route_runs_every_op_and_writes_the_g_marker() {
             let device = new_device();
-            let input = alloc(&device, 256 * 4);
-            let out = alloc(&device, 4);
-            let marker = alloc(&device, 4);
-            let req = request(
+            let g = NativeKernelRoute::GpuEmulated;
+            for n in LENGTHS {
+                let a: Vec<u32> = (0..n as u32).map(|i| i % 7).collect();
+                let b: Vec<u32> = (0..n as u32).map(|i| i % 5).collect();
+                let c: Vec<u32> = (0..n as u32).map(|i| i % 3).collect();
+                let pack = |v: &[u32]| -> Vec<u8> {
+                    v.iter().flat_map(|x| f16_bits(*x).to_le_bytes()).collect()
+                };
+                let ha = alloc(&device, n * 2);
+                let hb = alloc(&device, n * 2);
+                let hc = alloc(&device, n * 2);
+                device.upload(&ha, 0, &pack(&a)).unwrap();
+                device.upload(&hb, 0, &pack(&b)).unwrap();
+                device.upload(&hc, 0, &pack(&c)).unwrap();
+                let out = alloc(&device, n * 2);
+                let marker = alloc(&device, 4);
+                let req = request(NativeKernelOp::F16Fma, g, n, 0);
+                NativeKernelOps::run(&device, &req, &[&ha, &hb, &hc], &out, &marker).expect("run");
+                let got = device.download_blocking(&out, 0, n * 2).unwrap();
+                for i in 0..n as usize {
+                    let bits = u16::from_le_bytes([got[2 * i], got[2 * i + 1]]);
+                    assert_eq!(f16_int(bits), a[i] * b[i] + c[i], "n={n} i={i}");
+                }
+                let mk = words(&device.download_blocking(&marker, 0, 4).unwrap());
+                assert_eq!(mk, [0x47], "n={n}");
+            }
+            for op in [
                 NativeKernelOp::SubgroupSumU32,
-                NativeKernelRoute::GpuEmulated,
-                256,
-                0,
-            );
-            let r = NativeKernelOps::run(&device, &req, &[&input], &out, &marker);
-            assert!(matches!(r, Err(ContractError::Unsupported { .. })), "{r:?}");
-            assert_eq!(words(&device.download_blocking(&out, 0, 4).unwrap()), [0]);
-            assert_eq!(
-                words(&device.download_blocking(&marker, 0, 4).unwrap()),
-                [0]
-            );
+                NativeKernelOp::SubgroupSumF32,
+            ] {
+                for n in LENGTHS {
+                    let x: Vec<u32> = (0..n as u32).map(|i| i % 13 + 1).collect();
+                    let blocks = n.div_ceil(256);
+                    let input = alloc(&device, n * 4);
+                    if op == NativeKernelOp::SubgroupSumU32 {
+                        upload_u32(&device, &input, &x);
+                    } else {
+                        let f: Vec<u32> = x.iter().map(|v| (*v as f32).to_bits()).collect();
+                        upload_u32(&device, &input, &f);
+                    }
+                    let out = alloc(&device, blocks * 4);
+                    let marker = alloc(&device, 4);
+                    let req = request(op, g, n, 0);
+                    NativeKernelOps::run(&device, &req, &[&input], &out, &marker).expect("run");
+                    let got = words(&device.download_blocking(&out, 0, blocks * 4).unwrap());
+                    for (b, v) in got.iter().enumerate() {
+                        let want: u32 = x.iter().skip(b * 256).take(256).sum();
+                        let have = if op == NativeKernelOp::SubgroupSumU32 {
+                            *v
+                        } else {
+                            f32::from_bits(*v) as u32
+                        };
+                        assert_eq!(have, want, "{op:?} n={n} block={b}");
+                    }
+                    let mk = words(&device.download_blocking(&marker, 0, 4).unwrap());
+                    assert_eq!(mk, [0x47], "{op:?} n={n}");
+                }
+            }
+            for n in LENGTHS {
+                for m in [1_u64, 64, 4096] {
+                    let x: Vec<u32> = (0..n as u32).map(|i| i % 7 + 1).collect();
+                    let f: Vec<u32> = x.iter().map(|v| (*v as f32).to_bits()).collect();
+                    let input = alloc(&device, n * 4);
+                    upload_u32(&device, &input, &f);
+                    let out = alloc(&device, m * 4);
+                    // 前の内容が残らないこと（phase 0 が 0 にすること）も確かめる。
+                    upload_u32(&device, &out, &vec![1.0_f32.to_bits(); m as usize]);
+                    let marker = alloc(&device, 4);
+                    let req = request(NativeKernelOp::AtomicAdd, g, n, m);
+                    NativeKernelOps::run(&device, &req, &[&input], &out, &marker).expect("run");
+                    let got = words(&device.download_blocking(&out, 0, m * 4).unwrap());
+                    let mut want = vec![0_u32; m as usize];
+                    for (i, v) in x.iter().enumerate() {
+                        want[i % m as usize] += v;
+                    }
+                    for (j, v) in got.iter().enumerate() {
+                        assert_eq!(f32::from_bits(*v) as u32, want[j], "n={n} m={m} j={j}");
+                    }
+                    let mk = words(&device.download_blocking(&marker, 0, 4).unwrap());
+                    assert_eq!(mk, [0x47], "n={n} m={m}");
+                }
+            }
         }
     }
 
