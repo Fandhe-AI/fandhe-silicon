@@ -5863,6 +5863,7 @@ fn metal_capability_with_probe(
 ) -> CapabilityQuery {
     metal_probe_apply(metal_capability_of(snapshot, feature), probe, feature)
 }
+
 #[cfg(test)]
 mod capability_tests {
     //! 能力の表と純粋な関数の確かめ（TASK-173。どの OS でも流れる）。
@@ -6253,6 +6254,7 @@ mod probe_rule_tests {
         }
     }
 }
+
 #[cfg(test)]
 mod family_answer_tests {
     //! GPU family の問いの答えと能力の表の値の確かめ（TASK-185。どの OS でも流れる）。
