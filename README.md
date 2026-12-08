@@ -239,7 +239,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/metal-dispatch-record.md` | Metal の dispatch の記録（TASK-775）の所在と、本リポの現状の事実・記録の前の検査（1/5）・最後に使った投入と解放の保留（2/5）・記録と積み（3/5）・device の要る試験（4/5）・完了の条件の確かめ（5/5）・段の表・今の値の補い（base f433877）・今の値の補い（base 2847d3c）・今の値の補い（base 075fb6da）・今の値の補い（base 36d319c8）・今の値の補い（base 420345fa） |
 | `docs/metal-dispatch-checked.md` | Metal の投入の前の検査の上書き（TASK-436）の所在と、本リポの現状の事実・上書きの振る舞い（1/5）・宣言の照らしの関数の試験（2/5）・device の要る試験（3/5・4/5）・完了の条件の確かめ（5/5）・段の表・今の値の補い（base 2847d3c） |
 | `docs/metal-constant-total.md` | Metal の定数の上限と合計の検査（TASK-431）の所在と、本リポの現状の事実・振る舞い・試験 |
-| `docs/metal-function-constant-check.md` | Metal の必須の function constant の検査（TASK-490）の所在と、本リポの現状の事実・振る舞い・試験 |
+| `docs/metal-function-constant-check.md` | Metal の必須の function constant の検査（TASK-490）の所在と、本リポの現状の事実・振る舞い・試験・実行時に受けた GEMM の入口の定数なしの入力の試験（2/3） |
 | `docs/metal-dispatch-check.md` | Metal の背後実装の dispatch の記録時の照らし（TASK-776）の所在と、本リポの現状の事実・dispatch_dims の 0 と上限の照らし（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3） |
 | `docs/metal-multi-dispatch-submit.md` | Metal で同じカーネルを N 回記録して 1 回で投入する試験（TASK-637）の所在と、本リポの現状の事実・流しの本体と CPU の参照（1/4）・N=1 と N=8 の device の要る試験（2/4）・N を増やす device の要る試験（3/4） |
 | `docs/metal-dispatch-bindings.md` | Metal の `dispatch_ex` の束縛と定数の渡し方の試験（TASK-433）の所在と、本リポの現状の事実・束縛・定数の渡し方の試験・2 つのフローの共通の本体・2 つのフローの共通の入力・参照・判定・device の要る試験・段の表 |
@@ -312,7 +312,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/cuda-on-complete.md` | CUDA の背後実装の完了の通知と検証の報告の受け口（TASK-607）の所在と、本リポの現状の事実・検証の報告の受け口の登録（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）・門で止めた投入に登録した callback の device の要る試験（4/5）・完了の条件の確かめ（5/5） |
 | `docs/cuda-fault-gate.md` | CUDA の背後実装の試験用の門（TASK-345）の所在と、本リポの現状の事実・門の仕込みと開け（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）・解放の保留の数（4/6）・解放の保留の数の device の要る試験（5/6）・完了の条件の確かめ（6/6）・今の値の補い（base 931ba492） |
 | `docs/cuda-copy-clear.md` | CUDA の背後実装のバッファのコピーとクリアの記録（TASK-624）の所在と、本リポの現状の事実・記録と投入と解放の保留（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）・今の値の補い（base 25769d1）・今の値の補い（base b1acf99） |
-| `docs/cuda-query-set.md` | CUDA の背後実装の問合せの組（TASK-623）の所在と、本リポの現状の事実・作成・破棄・種類・個数・周期と基準の event（1/6）・タイムスタンプの書き込みの記録と投入での積み込み（2/6）・問合せの結果の解決と確かめていない解決先の拒否（3/6） |
+| `docs/cuda-query-set.md` | CUDA の背後実装の問合せの組（TASK-623）の所在と、本リポの現状の事実・作成・破棄・種類・個数・周期と基準の event（1/6）・タイムスタンプの書き込みの記録と投入での積み込み（2/6）・問合せの結果の解決と確かめていない解決先の拒否（3/6）・`gpu_timing` の event の時刻（4/6） |
 | `docs/cuda-completion-failures.md` | CUDA の背後実装の完了不明の模擬（TASK-292）の所在と、本リポの現状の事実・device の要る試験（2/8・3/8）・実装の側の rustdoc（5/8） |
 | `docs/cuda-wait-blocking.md` | CUDA の背後実装の `wait_blocking`（TASK-606）の所在と、本リポの現状の事実・待つ前の照らしと待ちの部品（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）・完了を確かめられなかった投入のバッファの保留（4/5）・完了の条件の確かめ（5/5） |
 | `docs/cuda-poll.md` | CUDA の背後実装の `poll`・`poll_ex`（TASK-605）の所在と、本リポの現状の事実・device の要る試験（1/2）・完了の条件の確かめ（2/2） |
