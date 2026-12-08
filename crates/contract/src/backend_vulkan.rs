@@ -105,6 +105,7 @@ use fandhe_silicon_core::memory::{
     BufferHandle, BufferUsage, MemoryOps, UsageRole, validate_allocation_size,
     validate_buffer_range, validate_usage_for_role,
 };
+use fandhe_silicon_core::query_set::ResolveLedger;
 use fandhe_silicon_core::validation::{ValidationCallback, ValidationIntake, ValidationReporter};
 
 /// この provider が受け持つ背後実装。
@@ -1207,6 +1208,8 @@ struct Buffers {
     textures: texture::TextureTable,
     /// 問合せの組の表。
     queries: query::QuerySetTable,
+    /// 解決先のバッファの、解決の投入の完了を確かめたかの台帳。
+    resolves: ResolveLedger,
 }
 
 impl Buffers {
@@ -1298,6 +1301,8 @@ enum TransferRecord {
     },
     /// タイムスタンプの書き込み。`write_timestamp` が照らしの後に積む。
     Timestamp(query::TimestampRecord),
+    /// 問合せの結果の解決。`resolve_query_set` が照らしの後に積む。
+    Resolve(query::ResolveRecord),
 }
 
 impl TransferRecord {
@@ -1307,6 +1312,7 @@ impl TransferRecord {
             TransferRecord::Copy { src, dst, .. } => vec![*src, *dst],
             TransferRecord::Clear { buffer, .. } => vec![*buffer],
             TransferRecord::Timestamp(_) => Vec::new(),
+            TransferRecord::Resolve(record) => vec![record.dst],
         }
     }
 
@@ -1314,6 +1320,7 @@ impl TransferRecord {
     fn query_set(&self) -> Option<query::RecordedQuerySet> {
         match self {
             TransferRecord::Timestamp(record) => Some(record.query_set),
+            TransferRecord::Resolve(record) => Some(record.query_set),
             _ => None,
         }
     }
@@ -1499,6 +1506,14 @@ enum TransferJob {
         query_set: u64,
         index: u32,
     },
+    /// 問合せの結果の解決。`dst_offset` から `count` 件分を書く。
+    Resolve {
+        query_set: u64,
+        first: u32,
+        count: u32,
+        dst: u64,
+        dst_offset: u64,
+    },
 }
 
 impl TransferJob {
@@ -1508,6 +1523,7 @@ impl TransferJob {
             TransferJob::Copy { src, dst, .. } => vec![*src, *dst],
             TransferJob::Clear { buffer, .. } => vec![*buffer],
             TransferJob::Timestamp { .. } => Vec::new(),
+            TransferJob::Resolve { dst, .. } => vec![*dst],
         }
     }
 }
@@ -1590,6 +1606,27 @@ fn plan_transfers(
                         query_set: record.query_set.query_set_id,
                         index: record.index,
                     }),
+                    TransferRecord::Resolve(record) => {
+                        let bytes = u64::from(record.query_count)
+                            .checked_mul(fandhe_silicon_core::execution::QUERY_SIZE)
+                            .ok_or_else(|| {
+                                ContractError::InvalidArgument(
+                                    "recorded transfer range exceeds the buffer".into(),
+                                )
+                            })?;
+                        check_recorded_range(
+                            record.dst_offset,
+                            bytes,
+                            length_of(record.dst.buffer_id)?,
+                        )?;
+                        Ok(TransferJob::Resolve {
+                            query_set: record.query_set.query_set_id,
+                            first: record.first_query,
+                            count: record.query_count,
+                            dst: record.dst.buffer_id,
+                            dst_offset: record.dst_offset,
+                        })
+                    }
                 })
                 .collect()
         })
@@ -1623,12 +1660,22 @@ enum TransferCommand<B> {
     },
     /// `vkCmdWriteTimestamp`（段は `BOTTOM_OF_PIPE`）。
     WriteTimestamp { pool: vk::QueryPool, index: u32 },
+    /// 解決の直前に置く全体のメモリバリア。
+    ResolveBarrier,
+    /// `vkCmdCopyQueryPoolResults`（64 ビット・待たない）。
+    CopyQueryResults {
+        pool: vk::QueryPool,
+        first: u32,
+        count: u32,
+        dst: B,
+        dst_offset: u64,
+    },
 }
 
 /// 記録先 1 つの件の列を、command buffer に記録する命令の列へ直す。device に触らない。
 ///
-/// 各件の前に転送どうしのバリア（タイムスタンプの件は全段のバリア）を 1 つ置き、列の最後に host へのバリアを 1 つ置く。件が無ければ何も置かない。
-/// タイムスタンプの件は、書く添字だけのリセットと書き込みの 2 命令になる。
+/// 各件の前に転送どうしのバリア（タイムスタンプの件は全段のバリア、解決の件は写しの段へのバリア）を 1 つ置き、列の最後に host へのバリアを 1 つ置く。件が無ければ何も置かない。
+/// タイムスタンプの件は、書く添字だけのリセットと書き込みの 2 命令、解決の件は区切りのバリアと写しの 2 命令になる。
 /// `buffer_of` は識別子から native のバッファを、`pool_of` は組の native の pool を引き、引けなければ `InvalidArgument`。
 fn command_plan<B: Copy>(
     jobs: &[TransferJob],
@@ -1652,6 +1699,27 @@ fn command_plan<B: Copy>(
                 count: 1,
             });
             commands.push(TransferCommand::WriteTimestamp { pool, index });
+            continue;
+        }
+        if let TransferJob::Resolve {
+            query_set,
+            first,
+            count,
+            dst,
+            dst_offset,
+        } = *job
+        {
+            let pool = pool_of(query_set).ok_or_else(|| {
+                ContractError::InvalidArgument("query set handle is not live".into())
+            })?;
+            commands.push(TransferCommand::ResolveBarrier);
+            commands.push(TransferCommand::CopyQueryResults {
+                pool,
+                first,
+                count,
+                dst: resolve(dst)?,
+                dst_offset,
+            });
             continue;
         }
         commands.push(TransferCommand::TransferBarrier);
@@ -1678,7 +1746,7 @@ fn command_plan<B: Copy>(
                 offset,
                 size,
             },
-            TransferJob::Timestamp { .. } => continue,
+            TransferJob::Timestamp { .. } | TransferJob::Resolve { .. } => continue,
         });
     }
     if !commands.is_empty() {
@@ -1820,6 +1888,55 @@ fn record_transfer_command(
                     vk::PipelineStageFlags::BOTTOM_OF_PIPE,
                     pool,
                     index,
+                )
+            };
+        }
+        TransferCommand::ResolveBarrier => {
+            let (src_stage, dst_stage, src_access, dst_access) = query::resolve_barrier_masks();
+            let barriers = [vk::MemoryBarrier::default()
+                .src_access_mask(src_access)
+                .dst_access_mask(dst_access)];
+            // SAFETY: 呼ぶのはバッファの表と投入済みの表の両方の錠を握った `submit_recorded` の中だけで、command pool と
+            // `command_buffer` の外部同期はその錠が担う。`command_buffer` はその錠の中で `begin` した recording 状態の
+            // command buffer で、render pass の外。全体のメモリバリアを 1 つだけ渡し、配列は呼び出しの間だけ生きる局所の値。
+            // 段と access の組は `resolve_barrier_masks` で、先の段 `TRANSFER` で起きる種類の access だけ。
+            unsafe {
+                device.cmd_pipeline_barrier(
+                    command_buffer,
+                    src_stage,
+                    dst_stage,
+                    vk::DependencyFlags::empty(),
+                    &barriers,
+                    &[],
+                    &[],
+                );
+            }
+        }
+        TransferCommand::CopyQueryResults {
+            pool,
+            first,
+            count,
+            dst,
+            dst_offset,
+        } => {
+            // SAFETY: 呼ぶのはバッファの表と投入済みの表の両方の錠を握った `submit_recorded` の中だけで、command pool と
+            // `command_buffer` の外部同期はその錠が担う。`command_buffer` はその錠の中で `begin` した recording 状態の
+            // command buffer で、render pass の外。`pool` は生きている `TIMESTAMP` の組で、投入の時点に表に照らし直し、
+            // 同じ錠の中で最後に使った投入を入れるので回収まで破棄されない。`first + count` は個数以下（記録の時点に
+            // `validate_query_resolve` で照らし、個数は変わらない）で、範囲の問合せは初めて使う組の全範囲のリセットで
+            // uninitialized でない。`dst` は表の生きているバッファで `TRANSFER_DST` で作り、`dst_offset` は 256 の倍数、
+            // 範囲は投入の時点に表の長さで照らし直した。間隔は 8、旗は `TYPE_64` だけで待たない。投入が終わるまでと確かめるまで、
+            // ホストの読み書きは拒み、`free` は手放しを遅らせる。
+            unsafe {
+                device.cmd_copy_query_pool_results(
+                    command_buffer,
+                    pool,
+                    first,
+                    count,
+                    dst,
+                    dst_offset,
+                    query::copy_query_results_stride(),
+                    query::copy_query_results_flags(),
                 )
             };
         }
@@ -3499,8 +3616,9 @@ impl MemoryOps for VulkanDevice {
         ))
     }
 
-    /// 照らす順は、ハンドル（別 device は `DeviceMismatch`、世代違い・表に無い識別子は `InvalidArgument`）、記録した用途の
-    /// `UPLOAD`、コピー・クリアで最後に使った投入が終わっていないこと、範囲（いずれも `InvalidArgument`）。通れば永続にマップした
+    /// 照らす順は、ハンドル（別 device は `DeviceMismatch`、世代違い・表に無い識別子は `InvalidArgument`）、問合せの結果の
+    /// 解決先で、解決の投入の完了を確かめていないこと（`ResolveLedger::check_host_access`）、記録した用途の `UPLOAD`、
+    /// コピー・クリアで最後に使った投入が終わっていないこと、範囲（ハンドルの後はいずれも `InvalidArgument`）。通れば永続にマップした
     /// 領域へ写す。拒むときは内容を変えない。
     /// ロスト済みなら、呼んだ時点の世代を載せた `DeviceLost` を返す（`check_not_lost`）。
     fn upload(
@@ -3512,8 +3630,10 @@ impl MemoryOps for VulkanDevice {
         self.check_not_lost()?;
         let len = u64::try_from(bytes.len())
             .map_err(|_| ContractError::InvalidArgument("length exceeds u64".into()))?;
-        let mut buffers = self.lock();
+        let mut guard = self.lock();
+        let buffers = &mut *guard;
         let entry = self.entry_mut(&mut buffers.map, dst)?;
+        buffers.resolves.check_host_access(dst.__backend_id())?;
         let last = entry.last_submission;
         let (start, end) = host_access_range(
             "upload",
@@ -3540,8 +3660,10 @@ impl MemoryOps for VulkanDevice {
         byte_len: u64,
     ) -> Result<Vec<u8>, ContractError> {
         self.check_not_lost()?;
-        let mut buffers = self.lock();
+        let mut guard = self.lock();
+        let buffers = &mut *guard;
         let entry = self.entry_mut(&mut buffers.map, src)?;
+        buffers.resolves.check_host_access(src.__backend_id())?;
         let last = entry.last_submission;
         let (start, end) = host_access_range(
             "download_blocking",
@@ -3586,6 +3708,7 @@ impl MemoryOps for VulkanDevice {
         ) else {
             return;
         };
+        buffers.resolves.release(buffer.__backend_id());
         match entry.last_submission {
             Some(sequence) if self.submission_unfinished(sequence) => {
                 buffers.pending.push(sequence, entry);
@@ -4055,7 +4178,7 @@ impl VulkanDevice {
                 record_transfer_command(device, command_buffer, *command);
             }
             // SAFETY: `command_buffer` は直前に `begin` した recording 状態の command buffer で、間に記録したのは
-            // `record_transfer_command` の render pass の外のバリア・コピー・塗りつぶし・問合せのリセットと時刻の書き込みだけ（命令の無い記録先は空のまま）。
+            // `record_transfer_command` の render pass の外のバリア・コピー・塗りつぶし・問合せのリセットと時刻の書き込みと結果の写しだけ（命令の無い記録先は空のまま）。
             let ended = unsafe { device.end_command_buffer(command_buffer) };
             if let Err(e) = ended {
                 release_submitted(device, pool, submitted);
@@ -4188,6 +4311,7 @@ impl VulkanDevice {
             |id| buffers.queries.generation_of(id),
             generation,
         )?;
+        let resolve_dsts = query::check_submission_resolves(groups, &buffers.resolves)?;
         let commands = jobs
             .iter()
             .map(|group| {
@@ -4198,14 +4322,7 @@ impl VulkanDevice {
                 )
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let used: BTreeSet<u64> = jobs
-            .iter()
-            .flatten()
-            .filter_map(|job| match job {
-                TransferJob::Timestamp { query_set, .. } => Some(*query_set),
-                _ => None,
-            })
-            .collect();
+        let used: BTreeSet<u64> = query::used_query_sets(&jobs);
         let commands = query::prepend_query_heads(
             commands,
             !used.is_empty(),
@@ -4221,6 +4338,9 @@ impl VulkanDevice {
             if let Some(entry) = buffers.map.get_mut(&id) {
                 entry.last_submission = Some(sequence);
             }
+        }
+        for id in resolve_dsts {
+            buffers.resolves.register_resolve(id, sequence);
         }
         Ok(sequence)
     }
@@ -4367,53 +4487,11 @@ impl CommandQueue for VulkanDevice {
     /// 持ち主の合わない印でも、ロストしていなければ登録済みの完了を戻る前に呼ぶ。
     /// ロスト済みなら、ロストの前の印にも今の世代の印にも `Lost` を返す。
     fn poll(&self, token: SubmitToken) -> CompletionState {
-        // ロストの照らし（`check_not_lost`）。
-        if self.check_not_lost().is_err() {
-            return CompletionState::Lost;
+        let state = self.poll_state(token);
+        if state == CompletionState::Complete {
+            self.lock().resolves.observe_poll(token.sequence, state);
         }
-        if check_token_owner(&token, self.id, self.current_generation()).is_err() {
-            // 持ち主の合わない印でも、登録済みの完了は答えを返す前に通知する。
-            self.drive_now();
-            return CompletionState::Lost;
-        }
-        self.release_finished();
-        {
-            let mut state = self.lock_submit();
-            self.reclaim_submitted(&mut state);
-        }
-        // 返す値を決める前に駆動し、駆動が観測したロストと終端を、通知先へ渡す状態と揃えて答えに反映する。
-        self.drive_now();
-        if self.settle_observed_loss().is_err() {
-            return CompletionState::Lost;
-        }
-        // 答えと通知の取り出しを同じ錠の中で行う。答えを先に観測し、その後に終端の登録を外すので、答えが終端なら
-        // その登録も外れて、この呼び出しの中で呼ばれる。
-        let (answer, ready) = {
-            let mut state = self.lock_submit();
-            let state = &mut *state;
-            let answer = state
-                .submissions
-                .state_of(token.sequence, |submitted| self.classify(submitted));
-            let ready = take_ready(
-                &state.submissions,
-                &mut state.registrations,
-                self.current_generation(),
-                |submitted| self.classify(submitted),
-            );
-            (answer, ready)
-        };
-        // 最後の分類が観測したロストは、錠を放してから確定し、確定の結果を答えに使う（通知先の登録も `Lost` で掃かれる）。
-        let mut first_panic = self.settle_catching();
-        if let Some(payload) = run_callbacks(ready, || self.current_generation()) {
-            keep_first_panic(&mut first_panic, payload);
-        }
-        if let Some(payload) = first_panic {
-            resume_unwind(payload);
-        }
-        if self.lost.is_lost() {
-            return CompletionState::Lost;
-        }
-        answer
+        state
     }
 
     /// 印の投入の完了を、1 回だけ通知先へ渡す。`Pending` は渡さない。錠を持ったまま呼ばない。
@@ -4493,6 +4571,10 @@ impl CommandQueue for VulkanDevice {
         let result = self
             .check_not_lost()
             .and_then(|()| self.wait_on_token(token, timeout));
+        // 呼び出し側が受ける値が `Ok` のときだけ、その投入の解決先を確かめた状態にする。
+        self.lock()
+            .resolves
+            .observe_completion_result(token.sequence, &result);
         self.release_finished();
         // 駆動の中でロストの印を確定する。待ちの結果は置き換えない。
         self.drive_now();
@@ -4516,6 +4598,60 @@ impl CommandQueue for VulkanDevice {
     /// `limits()` の `max_buffer_bytes` と同じ値を返す。
     fn max_buffer_bytes(&self) -> u64 {
         self.limits.max_buffer_bytes
+    }
+}
+
+/// `poll` の本体。
+impl VulkanDevice {
+    /// 答えを決めるだけで、確かめた印は付けない（`poll` が `Complete` のときだけ付ける）。
+    fn poll_state(&self, token: SubmitToken) -> CompletionState {
+        // ロストの照らし（`check_not_lost`）。
+        if self.check_not_lost().is_err() {
+            return CompletionState::Lost;
+        }
+        if check_token_owner(&token, self.id, self.current_generation()).is_err() {
+            // 持ち主の合わない印でも、登録済みの完了は答えを返す前に通知する。
+            self.drive_now();
+            return CompletionState::Lost;
+        }
+        self.release_finished();
+        {
+            let mut state = self.lock_submit();
+            self.reclaim_submitted(&mut state);
+        }
+        // 返す値を決める前に駆動し、駆動が観測したロストと終端を、通知先へ渡す状態と揃えて答えに反映する。
+        self.drive_now();
+        if self.settle_observed_loss().is_err() {
+            return CompletionState::Lost;
+        }
+        // 答えと通知の取り出しを同じ錠の中で行う。答えを先に観測し、その後に終端の登録を外すので、答えが終端なら
+        // その登録も外れて、この呼び出しの中で呼ばれる。
+        let (answer, ready) = {
+            let mut state = self.lock_submit();
+            let state = &mut *state;
+            let answer = state
+                .submissions
+                .state_of(token.sequence, |submitted| self.classify(submitted));
+            let ready = take_ready(
+                &state.submissions,
+                &mut state.registrations,
+                self.current_generation(),
+                |submitted| self.classify(submitted),
+            );
+            (answer, ready)
+        };
+        // 最後の分類が観測したロストは、錠を放してから確定し、確定の結果を答えに使う（通知先の登録も `Lost` で掃かれる）。
+        let mut first_panic = self.settle_catching();
+        if let Some(payload) = run_callbacks(ready, || self.current_generation()) {
+            keep_first_panic(&mut first_panic, payload);
+        }
+        if let Some(payload) = first_panic {
+            resume_unwind(payload);
+        }
+        if self.lost.is_lost() {
+            return CompletionState::Lost;
+        }
+        answer
     }
 }
 
