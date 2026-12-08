@@ -1,13 +1,13 @@
 //! Vulkan の背後実装の問合せの組（`QuerySetOps`）。
 //!
-//! `Timestamp` の組の作成・破棄・種類と個数・刻みの周期を扱う。使えるかは `open_device` が 1 回だけ捕捉する。
+//! `Timestamp` の組の作成・破棄・種類と個数・刻みの周期・書き込みの記録を扱う。使えるかは `open_device` が 1 回だけ捕捉する。
 //! 表は `Buffers` の欄に置く。錠の順は、バッファの表（この表を含む）、次に投入済みの表。
 //! 組を参照する投入が終わっていない間は破棄を遅らせ、回収の点で手放す。
 //! 下位の呼び出しは `QueryCalls` の裏に置き、順と失敗の後の表は device に触らない試験で確かめる。
 //!
 //! spec との対応: TASK-616（ポインタ表記。説明は `docs/vulkan-query-set.md`）。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use ash::vk;
 use fandhe_silicon_core::error::ContractError;
@@ -15,7 +15,10 @@ use fandhe_silicon_core::execution::{CommandEncoder, QUERY_SIZE, validate_query_
 use fandhe_silicon_core::memory::BufferHandle;
 use fandhe_silicon_core::query_set::{QuerySetDescriptor, QuerySetHandle, QuerySetOps, QueryType};
 
-use super::{BACKEND, PendingReleases, VulkanDevice, remove_issued, unsupported};
+use super::{
+    BACKEND, PendingReleases, TransferCommand, TransferRecord, VulkanDevice, remove_issued,
+    unsupported,
+};
 
 /// 失敗の値に載せる、作成の操作の名前。
 const OP_CREATE: &str = "create_query_set";
@@ -55,6 +58,45 @@ struct QuerySetEntry {
     generation: u64,
     /// 組を使った最後の投入の通し番号。使っていなければ `None`。
     last_submission: Option<u64>,
+    /// 払い出したときの種類。
+    ty: QueryType,
+    /// 払い出したときの個数。
+    count: u32,
+    /// 成功した投入が全範囲のリセットを済ませたか。
+    initialized: bool,
+}
+
+/// 記録の時点の、組への参照（識別子と世代）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct RecordedQuerySet {
+    pub(super) query_set_id: u64,
+    pub(super) generation: u64,
+}
+
+/// 記録先に積んだ、タイムスタンプの書き込み 1 件。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct TimestampRecord {
+    pub(super) query_set: RecordedQuerySet,
+    pub(super) index: u32,
+}
+
+/// 表から引いた組の事実。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct QueryFacts {
+    generation: u64,
+    ty: QueryType,
+    count: u32,
+}
+
+/// 書き込みの引数のハンドルが言う値と、表から引いた事実。
+#[derive(Debug, Clone, Copy)]
+struct QuerySetOperand {
+    same_device: bool,
+    id: u64,
+    generation: u64,
+    ty: QueryType,
+    count: u32,
+    entry: Option<QueryFacts>,
 }
 
 /// 問合せの組の表。識別子は 1 から払い出し、再利用しない。
@@ -70,6 +112,34 @@ impl QuerySetTable {
     /// 次に払い出す識別子。尽きていたら `None`。表は変えない。
     fn next_id(&self) -> Option<u64> {
         self.last_id.checked_add(1)
+    }
+
+    /// 識別子の組の事実。表に無ければ `None`。
+    pub(super) fn facts(&self, id: u64) -> Option<QueryFacts> {
+        self.map.get(&id).map(|entry| QueryFacts {
+            generation: entry.generation,
+            ty: entry.ty,
+            count: entry.count,
+        })
+    }
+
+    /// 識別子の組の払い出しの世代。表に無ければ `None`。
+    pub(super) fn generation_of(&self, id: u64) -> Option<u64> {
+        self.map.get(&id).map(|entry| entry.generation)
+    }
+
+    /// 識別子の組の native の pool。表に無ければ `None`。
+    pub(super) fn pool_of(&self, id: u64) -> Option<vk::QueryPool> {
+        self.map.get(&id).map(|entry| entry.pool)
+    }
+
+    /// 使う組のうち、まだ全範囲のリセットを済ませていないものの（pool, 個数）を識別子の昇順で返す。
+    pub(super) fn first_use_resets(&self, used: &BTreeSet<u64>) -> Vec<(vk::QueryPool, u32)> {
+        used.iter()
+            .filter_map(|id| self.map.get(id))
+            .filter(|entry| !entry.initialized)
+            .map(|entry| (entry.pool, entry.count))
+            .collect()
     }
 
     /// 破棄を遅らせている組があるか。
@@ -165,6 +235,9 @@ fn create_and_register(
             pool,
             generation,
             last_submission: None,
+            ty: QueryType::Timestamp,
+            count,
+            initialized: false,
         },
     );
     Ok(id)
@@ -243,6 +316,147 @@ fn period_with(
     }
 }
 
+/// 組のハンドルを、ロスト・device・表・世代・種類と個数の順に照らす（記録先の照らしは呼び出し側が先に済ませる）。
+fn check_query_set_handle(
+    ensure_not_lost: impl FnOnce() -> Result<(), ContractError>,
+    operand: QuerySetOperand,
+) -> Result<QueryFacts, ContractError> {
+    ensure_not_lost()?;
+    if !operand.same_device {
+        return Err(ContractError::DeviceMismatch);
+    }
+    let not_live = || ContractError::InvalidArgument("query set handle is not live".into());
+    let entry = operand.entry.ok_or_else(not_live)?;
+    if entry.generation != operand.generation {
+        return Err(ContractError::InvalidArgument(
+            "query set handle generation does not match".into(),
+        ));
+    }
+    if entry.ty != operand.ty || entry.count != operand.count {
+        return Err(not_live());
+    }
+    Ok(entry)
+}
+
+/// `write_timestamp` の記録の時点の照らし。device に触らない。
+///
+/// - 順: 記録先が開いている・ロスト・組のハンドル・種類と添字・使える device
+/// - エラー: 記録先と入力の外れは `InvalidArgument`、別の device は `DeviceMismatch`、使えない device は `Unsupported`
+fn check_timestamp_record(
+    encoder_open: bool,
+    ensure_not_lost: impl FnOnce() -> Result<(), ContractError>,
+    operand: QuerySetOperand,
+    index: u32,
+    usable: bool,
+) -> Result<TimestampRecord, ContractError> {
+    if !encoder_open {
+        return Err(ContractError::InvalidArgument(
+            "encoder is not open on this device".into(),
+        ));
+    }
+    let entry = check_query_set_handle(ensure_not_lost, operand)?;
+    if entry.ty != QueryType::Timestamp || index >= entry.count {
+        return Err(ContractError::InvalidArgument(
+            "timestamp query index is out of range".into(),
+        ));
+    }
+    if !usable {
+        return Err(unsupported("write_timestamp"));
+    }
+    Ok(TimestampRecord {
+        query_set: RecordedQuerySet {
+            query_set_id: operand.id,
+            generation: operand.generation,
+        },
+        index,
+    })
+}
+
+/// 投入の時の組の確かめ。表に有り、表の世代が記録の世代と同じで、記録の世代が今の世代と同じことを照らす。
+pub(super) fn check_recorded_query_sets(
+    sets: impl IntoIterator<Item = RecordedQuerySet>,
+    lookup: impl Fn(u64) -> Option<u64>,
+    current_generation: u64,
+) -> Result<(), ContractError> {
+    for set in sets {
+        let alive = set.generation == current_generation
+            && lookup(set.query_set_id) == Some(set.generation);
+        if !alive {
+            return Err(ContractError::InvalidArgument(
+                "query set handle is not live".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// 先頭に置く全体のメモリバリアの段と access（元の段, 先の段, 元の access, 先の access）。
+pub(super) fn head_barrier_masks() -> (
+    vk::PipelineStageFlags,
+    vk::PipelineStageFlags,
+    vk::AccessFlags,
+    vk::AccessFlags,
+) {
+    (
+        vk::PipelineStageFlags::ALL_COMMANDS,
+        vk::PipelineStageFlags::ALL_COMMANDS,
+        vk::AccessFlags::MEMORY_WRITE,
+        vk::AccessFlags::MEMORY_READ | vk::AccessFlags::MEMORY_WRITE,
+    )
+}
+
+/// 問合せの記録を含む投入の各 command buffer の先頭に、全体のバリアを置く。
+///
+/// 最初の command buffer では、そのバリアの後に、初めて使う組の全範囲のリセットを `first_use` の順に置く。
+/// 問合せの記録が無い投入（`has_queries` が偽）は、列を変えない。
+pub(super) fn prepend_query_heads<B>(
+    commands: Vec<Vec<TransferCommand<B>>>,
+    has_queries: bool,
+    first_use: &[(vk::QueryPool, u32)],
+) -> Vec<Vec<TransferCommand<B>>> {
+    if !has_queries {
+        return commands;
+    }
+    commands
+        .into_iter()
+        .enumerate()
+        .map(|(index, group)| {
+            let mut head = vec![TransferCommand::QueryBarrier];
+            if index == 0 {
+                head.extend(
+                    first_use
+                        .iter()
+                        .map(|&(pool, count)| TransferCommand::ResetQueries {
+                            pool,
+                            first: 0,
+                            count,
+                        }),
+                );
+            }
+            head.extend(group);
+            head
+        })
+        .collect()
+}
+
+/// 投入 `submit` を呼び、成功したときだけ、使った組を初期化済みにして最後に使った投入をその番号にする。
+///
+/// 失敗したときは表を変えない。
+pub(super) fn issue_marking(
+    table: &mut QuerySetTable,
+    used: &BTreeSet<u64>,
+    submit: impl FnOnce() -> Result<u64, ContractError>,
+) -> Result<u64, ContractError> {
+    let sequence = submit()?;
+    for id in used {
+        if let Some(entry) = table.map.get_mut(id) {
+            entry.initialized = true;
+            entry.last_submission = Some(sequence);
+        }
+    }
+    Ok(sequence)
+}
+
 impl VulkanDevice {
     /// 開いている device の下位の呼び出しの口。device が無ければ `None`。
     fn query_calls(&self) -> Option<VulkanQueryCalls<'_>> {
@@ -275,13 +489,37 @@ impl QuerySetOps for VulkanDevice {
         ))
     }
 
+    /// 記録先・ロスト・組のハンドル・種類と添字・使える device の順に照らし、記録先の列の末尾に書き込みを足す。
+    ///
+    /// 照らしの失敗は記録先も表も変えない。下位の命令は投入のときに積む。
     fn write_timestamp(
         &self,
-        _encoder: &mut CommandEncoder,
-        _query_set: &QuerySetHandle,
-        _query_index: u32,
+        encoder: &mut CommandEncoder,
+        query_set: &QuerySetHandle,
+        query_index: u32,
     ) -> Result<(), ContractError> {
-        Err(unsupported("write_timestamp"))
+        let encoder_id = encoder.__backend_id();
+        let encoder_open = self.open.is_open(encoder_id);
+        let entry = self.lock().queries.facts(query_set.__backend_id());
+        let operand = QuerySetOperand {
+            same_device: query_set.__backend_device_id() == self.id,
+            id: query_set.__backend_id(),
+            generation: query_set.__backend_generation(),
+            ty: query_set.ty(),
+            count: query_set.count(),
+            entry,
+        };
+        let record = check_timestamp_record(
+            encoder_open,
+            || self.check_not_lost(),
+            operand,
+            query_index,
+            self.query.usable,
+        )?;
+        self.open
+            .record(encoder_id, TransferRecord::Timestamp(record))?;
+        encoder.__backend_record();
+        Ok(())
     }
 
     fn resolve_query_set(
@@ -627,5 +865,262 @@ mod tests {
             };
             assert!(!capture(&family, 0, &limits).usable, "{period}");
         }
+    }
+    // CMD-50
+    fn operand(entry: Option<QueryFacts>) -> QuerySetOperand {
+        QuerySetOperand {
+            same_device: true,
+            id: 1,
+            generation: 7,
+            ty: QueryType::Timestamp,
+            count: 4,
+            entry,
+        }
+    }
+
+    fn facts() -> Option<QueryFacts> {
+        Some(QueryFacts {
+            generation: 7,
+            ty: QueryType::Timestamp,
+            count: 4,
+        })
+    }
+
+    fn not_lost() -> Result<(), ContractError> {
+        Ok(())
+    }
+
+    fn invalid(text: &str) -> ContractError {
+        ContractError::InvalidArgument(text.into())
+    }
+
+    #[test]
+    fn write_checks_run_in_order_and_return_their_values() {
+        let check = |open, lost: bool, op: QuerySetOperand, index, usable| {
+            check_timestamp_record(
+                open,
+                || {
+                    if lost {
+                        Err(ContractError::DeviceLost { generation: 2 })
+                    } else {
+                        Ok(())
+                    }
+                },
+                op,
+                index,
+                usable,
+            )
+        };
+        // 記録先が閉じているのは、ロストより先。
+        assert!(
+            check(false, true, operand(facts()), 0, true)
+                == Err(invalid("encoder is not open on this device"))
+        );
+        assert!(
+            check(true, true, operand(facts()), 0, true)
+                == Err(ContractError::DeviceLost { generation: 2 })
+        );
+        let foreign = QuerySetOperand {
+            same_device: false,
+            ..operand(facts())
+        };
+        assert!(check(true, false, foreign, 0, true) == Err(ContractError::DeviceMismatch));
+        assert!(
+            check(true, false, operand(None), 0, true)
+                == Err(invalid("query set handle is not live"))
+        );
+        let stale = QuerySetOperand {
+            generation: 8,
+            ..operand(facts())
+        };
+        assert!(
+            check(true, false, stale, 0, true)
+                == Err(invalid("query set handle generation does not match"))
+        );
+        let wrong_count = QuerySetOperand {
+            count: 5,
+            ..operand(facts())
+        };
+        assert!(
+            check(true, false, wrong_count, 0, true)
+                == Err(invalid("query set handle is not live"))
+        );
+        assert!(
+            check(true, false, operand(facts()), 4, true)
+                == Err(invalid("timestamp query index is out of range"))
+        );
+        assert!(matches!(
+            check(true, false, operand(facts()), 3, false),
+            Err(ContractError::Unsupported {
+                op: "write_timestamp",
+                ..
+            })
+        ));
+        let record = check(true, false, operand(facts()), 3, true).unwrap();
+        assert!(
+            record
+                == TimestampRecord {
+                    query_set: RecordedQuerySet {
+                        query_set_id: 1,
+                        generation: 7,
+                    },
+                    index: 3,
+                }
+        );
+    }
+
+    #[test]
+    fn a_refused_write_leaves_the_open_encoder_unchanged() {
+        let open = super::super::OpenEncoders::default();
+        open.open(5);
+        let refused = check_timestamp_record(open.is_open(5), not_lost, operand(None), 0, true);
+        assert!(refused.is_err());
+        assert!(open.claim(&[5]).unwrap()[0].is_empty());
+    }
+
+    #[test]
+    fn commands_follow_the_recorded_order_with_a_reset_before_each_write() {
+        use super::super::{TransferJob, command_plan};
+        let pool = vk::QueryPool::from_raw(9);
+        let jobs = [
+            TransferJob::Clear {
+                buffer: 1,
+                offset: 0,
+                size: 4,
+            },
+            TransferJob::Timestamp {
+                query_set: 1,
+                index: 2,
+            },
+            TransferJob::Timestamp {
+                query_set: 1,
+                index: 2,
+            },
+        ];
+        let plan = command_plan(&jobs, Some, |id| (id == 1).then_some(pool)).unwrap();
+        let reset = TransferCommand::ResetQueries {
+            pool,
+            first: 2,
+            count: 1,
+        };
+        let write = TransferCommand::WriteTimestamp { pool, index: 2 };
+        assert!(
+            plan == vec![
+                TransferCommand::TransferBarrier,
+                TransferCommand::Fill {
+                    buffer: 1,
+                    offset: 0,
+                    size: 4,
+                },
+                TransferCommand::TransferBarrier,
+                reset,
+                write,
+                TransferCommand::TransferBarrier,
+                reset,
+                write,
+                TransferCommand::HostBarrier,
+            ]
+        );
+        let gone = command_plan::<u64>(&jobs[1..], Some, |_| None);
+        assert!(gone == Err(invalid("query set handle is not live")));
+    }
+
+    #[test]
+    fn heads_are_added_only_to_submissions_with_query_records() {
+        let pool = vk::QueryPool::from_raw(3);
+        let body = || {
+            vec![
+                vec![TransferCommand::<u64>::HostBarrier],
+                vec![TransferCommand::TransferBarrier],
+            ]
+        };
+        assert!(prepend_query_heads(body(), false, &[(pool, 4)]) == body());
+        let reset = TransferCommand::ResetQueries {
+            pool,
+            first: 0,
+            count: 4,
+        };
+        let out = prepend_query_heads(body(), true, &[(pool, 4)]);
+        assert!(
+            out == vec![
+                vec![
+                    TransferCommand::QueryBarrier,
+                    reset,
+                    TransferCommand::HostBarrier
+                ],
+                vec![
+                    TransferCommand::QueryBarrier,
+                    TransferCommand::TransferBarrier
+                ],
+            ]
+        );
+        let initialized = prepend_query_heads(body(), true, &[]);
+        assert!(initialized[0][0] == TransferCommand::QueryBarrier);
+        assert!(initialized[0][1] == TransferCommand::HostBarrier);
+    }
+
+    #[test]
+    fn head_barrier_is_a_full_memory_barrier() {
+        let (src_stage, dst_stage, src_access, dst_access) = head_barrier_masks();
+        let all = vk::PipelineStageFlags::ALL_COMMANDS.as_raw();
+        assert_eq!(src_stage.as_raw(), all);
+        assert_eq!(dst_stage.as_raw(), all);
+        assert_eq!(src_access.as_raw(), vk::AccessFlags::MEMORY_WRITE.as_raw());
+        assert_eq!(
+            dst_access.as_raw(),
+            (vk::AccessFlags::MEMORY_READ | vk::AccessFlags::MEMORY_WRITE).as_raw()
+        );
+    }
+
+    #[test]
+    fn first_use_lists_only_uninitialized_sets_in_id_order() {
+        let recorder = Recorder::new();
+        let mut table = QuerySetTable::default();
+        let a = registered(&recorder, &mut table);
+        let b = registered(&recorder, &mut table);
+        let used: BTreeSet<u64> = [b, a].into_iter().collect();
+        assert_eq!(table.first_use_resets(&used).len(), 2);
+        table.map.get_mut(&a).unwrap().initialized = true;
+        let rest = table.first_use_resets(&used);
+        assert!(rest == vec![(vk::QueryPool::from_raw(2), 4)]);
+    }
+
+    #[test]
+    fn marks_are_set_only_after_a_successful_submission() {
+        let recorder = Recorder::new();
+        let mut table = QuerySetTable::default();
+        let id = registered(&recorder, &mut table);
+        let used: BTreeSet<u64> = [id].into_iter().collect();
+        let failed = issue_marking(&mut table, &used, || {
+            Err(ContractError::DeviceLost { generation: 1 })
+        });
+        assert!(failed.is_err());
+        let entry = table.map.get(&id).unwrap();
+        assert!(!entry.initialized);
+        assert!(entry.last_submission.is_none());
+        assert_eq!(issue_marking(&mut table, &used, || Ok(11)).unwrap(), 11);
+        let entry = table.map.get(&id).unwrap();
+        assert!(entry.initialized);
+        assert!(entry.last_submission == Some(11));
+        // 印を入れた組の破棄は、投入が終わるまで遅らせる。
+        let taken = take_for_destroy(&mut table, 9, &handle(id, 9, 7), |s| s == 11);
+        assert!(taken.is_none());
+        assert!(table.has_pending());
+        release_with(&recorder, &mut table, |_| false);
+        assert_eq!(recorder.destroyed.borrow().as_slice(), &[1][..]);
+    }
+
+    #[test]
+    fn recorded_sets_are_checked_again_at_submit() {
+        let set = |id, generation| RecordedQuerySet {
+            query_set_id: id,
+            generation,
+        };
+        let lookup = |id: u64| (id == 1).then_some(7);
+        let gone = invalid("query set handle is not live");
+        assert!(check_recorded_query_sets([set(1, 7)], lookup, 7).is_ok());
+        assert!(check_recorded_query_sets([set(2, 7)], lookup, 7) == Err(gone.clone()));
+        assert!(check_recorded_query_sets([set(1, 6)], lookup, 7) == Err(gone.clone()));
+        assert!(check_recorded_query_sets([set(1, 7)], lookup, 8) == Err(gone));
     }
 }

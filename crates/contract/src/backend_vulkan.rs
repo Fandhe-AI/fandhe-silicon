@@ -1296,6 +1296,8 @@ enum TransferRecord {
         offset: u64,
         size: u64,
     },
+    /// タイムスタンプの書き込み。`write_timestamp` が照らしの後に積む。
+    Timestamp(query::TimestampRecord),
 }
 
 impl TransferRecord {
@@ -1304,6 +1306,15 @@ impl TransferRecord {
         match self {
             TransferRecord::Copy { src, dst, .. } => vec![*src, *dst],
             TransferRecord::Clear { buffer, .. } => vec![*buffer],
+            TransferRecord::Timestamp(_) => Vec::new(),
+        }
+    }
+
+    /// この記録が触る問合せの組。
+    fn query_set(&self) -> Option<query::RecordedQuerySet> {
+        match self {
+            TransferRecord::Timestamp(record) => Some(record.query_set),
+            _ => None,
         }
     }
 }
@@ -1484,6 +1495,10 @@ enum TransferJob {
         offset: u64,
         size: u64,
     },
+    Timestamp {
+        query_set: u64,
+        index: u32,
+    },
 }
 
 impl TransferJob {
@@ -1492,6 +1507,7 @@ impl TransferJob {
         match self {
             TransferJob::Copy { src, dst, .. } => vec![*src, *dst],
             TransferJob::Clear { buffer, .. } => vec![*buffer],
+            TransferJob::Timestamp { .. } => Vec::new(),
         }
     }
 }
@@ -1570,6 +1586,10 @@ fn plan_transfers(
                             size,
                         })
                     }
+                    TransferRecord::Timestamp(record) => Ok(TransferJob::Timestamp {
+                        query_set: record.query_set.query_set_id,
+                        index: record.index,
+                    }),
                 })
                 .collect()
         })
@@ -1593,15 +1613,27 @@ enum TransferCommand<B> {
     },
     /// `vkCmdFillBuffer` で 0 を書く範囲。
     Fill { buffer: B, offset: u64, size: u64 },
+    /// 問合せの記録を含む投入の command buffer の先頭に置く全体のメモリバリア。
+    QueryBarrier,
+    /// `vkCmdResetQueryPool` の範囲。
+    ResetQueries {
+        pool: vk::QueryPool,
+        first: u32,
+        count: u32,
+    },
+    /// `vkCmdWriteTimestamp`（段は `BOTTOM_OF_PIPE`）。
+    WriteTimestamp { pool: vk::QueryPool, index: u32 },
 }
 
 /// 記録先 1 つの件の列を、command buffer に記録する命令の列へ直す。device に触らない。
 ///
 /// 各件の前に転送どうしのバリアを 1 つ置き、列の最後に host へのバリアを 1 つ置く。件が無ければ何も置かない。
-/// `buffer_of` は識別子から native のバッファを引き、引けなければ `InvalidArgument`。
+/// タイムスタンプの件は、書く添字だけのリセットと書き込みの 2 命令になる。
+/// `buffer_of` は識別子から native のバッファを、`pool_of` は組の native の pool を引き、引けなければ `InvalidArgument`。
 fn command_plan<B: Copy>(
     jobs: &[TransferJob],
     buffer_of: impl Fn(u64) -> Option<B>,
+    pool_of: impl Fn(u64) -> Option<vk::QueryPool>,
 ) -> Result<Vec<TransferCommand<B>>, ContractError> {
     let resolve = |id: u64| {
         buffer_of(id).ok_or_else(|| ContractError::InvalidArgument("unknown buffer handle".into()))
@@ -1609,6 +1641,18 @@ fn command_plan<B: Copy>(
     let mut commands = Vec::new();
     for job in jobs {
         commands.push(TransferCommand::TransferBarrier);
+        if let TransferJob::Timestamp { query_set, index } = *job {
+            let pool = pool_of(query_set).ok_or_else(|| {
+                ContractError::InvalidArgument("query set handle is not live".into())
+            })?;
+            commands.push(TransferCommand::ResetQueries {
+                pool,
+                first: index,
+                count: 1,
+            });
+            commands.push(TransferCommand::WriteTimestamp { pool, index });
+            continue;
+        }
         commands.push(match *job {
             TransferJob::Copy {
                 src,
@@ -1632,6 +1676,7 @@ fn command_plan<B: Copy>(
                 offset,
                 size,
             },
+            TransferJob::Timestamp { .. } => continue,
         });
     }
     if !commands.is_empty() {
@@ -1666,7 +1711,7 @@ fn barrier_masks(
     }
 }
 
-/// 命令 1 つを、`begin` した recording 状態の command buffer に記録する。
+/// 命令 1 つ（バリア・コピー・塗りつぶし・問合せのリセット・時刻の書き込み）を、`begin` した recording 状態の command buffer に記録する。
 ///
 /// 呼ぶのは、バッファの表と投入済みの表の両方の錠を握った `submit_recorded` の中だけ。呼び出しの前提（command pool と
 /// command buffer の外部同期、命令が指すバッファの生存）は、呼ぶ側が握る錠が守る。
@@ -1731,6 +1776,50 @@ fn record_transfer_command(
             // 4 の倍数で（記録の時点の整列の照らし）、長さは 1 以上、範囲は投入の時点に表の長さで照らし直した。投入が
             // 終わるまでの host の読み書きと資源の破棄は、`cmd_copy_buffer` と同じく保留と拒否で起きない。
             unsafe { device.cmd_fill_buffer(command_buffer, buffer, offset, size, 0) };
+        }
+        TransferCommand::QueryBarrier => {
+            let (src_stage, dst_stage, src_access, dst_access) = query::head_barrier_masks();
+            let barriers = [vk::MemoryBarrier::default()
+                .src_access_mask(src_access)
+                .dst_access_mask(dst_access)];
+            // SAFETY: 呼ぶのはバッファの表と投入済みの表の両方の錠を握った `submit_recorded` の中だけで、command pool と
+            // `command_buffer` の外部同期はその錠が担う。`command_buffer` はその錠の中で `begin` した recording 状態の
+            // command buffer で、render pass の外。全体のメモリバリアを 1 つだけ渡し、配列は呼び出しの間だけ生きる局所の値。
+            // 段は `ALL_COMMANDS`、access は `MEMORY_*` で、どの段でも使える組。
+            unsafe {
+                device.cmd_pipeline_barrier(
+                    command_buffer,
+                    src_stage,
+                    dst_stage,
+                    vk::DependencyFlags::empty(),
+                    &barriers,
+                    &[],
+                    &[],
+                );
+            }
+        }
+        TransferCommand::ResetQueries { pool, first, count } => {
+            // SAFETY: 呼ぶのはバッファの表と投入済みの表の両方の錠を握った `submit_recorded` の中だけで、command pool と
+            // `command_buffer` の外部同期はその錠が担う。`command_buffer` はその錠の中で `begin` した recording 状態の
+            // command buffer で、render pass の外。`pool` はこの device の問合せの組の表の生きている組で、投入の時点に
+            // 表に照らし直し、同じ錠の中で最後に使った投入を入れるので、その投入の回収まで破棄されない。
+            // `first + count` は組の個数以下（添字は記録の時点に個数で照らし、全範囲は個数そのもの）。
+            unsafe { device.cmd_reset_query_pool(command_buffer, pool, first, count) };
+        }
+        TransferCommand::WriteTimestamp { pool, index } => {
+            // SAFETY: 呼ぶのはバッファの表と投入済みの表の両方の錠を握った `submit_recorded` の中だけで、command pool と
+            // `command_buffer` の外部同期はその錠が担う。`command_buffer` はその錠の中で `begin` した recording 状態の
+            // command buffer で、render pass の外。`pool` は `TIMESTAMP` の種類の生きている組で（`ResetQueries` と同じ根拠）、
+            // `index` は個数より小さい。この命令の直前にその添字をリセットするので問合せは unavailable で、段は
+            // `BOTTOM_OF_PIPE`。使う queue family の有効なビット数が 0 の device では、記録の時点で拒む。
+            unsafe {
+                device.cmd_write_timestamp(
+                    command_buffer,
+                    vk::PipelineStageFlags::BOTTOM_OF_PIPE,
+                    pool,
+                    index,
+                )
+            };
         }
     }
 }
@@ -3964,7 +4053,7 @@ impl VulkanDevice {
                 record_transfer_command(device, command_buffer, *command);
             }
             // SAFETY: `command_buffer` は直前に `begin` した recording 状態の command buffer で、間に記録したのは
-            // `record_transfer_command` の render pass の外のバリア・コピー・塗りつぶしだけ（命令の無い記録先は空のまま）。
+            // `record_transfer_command` の render pass の外のバリア・コピー・塗りつぶし・問合せのリセットと時刻の書き込みだけ（命令の無い記録先は空のまま）。
             let ended = unsafe { device.end_command_buffer(command_buffer) };
             if let Err(e) = ended {
                 release_submitted(device, pool, submitted);
@@ -4089,18 +4178,43 @@ impl VulkanDevice {
             },
             generation,
         )?;
+        query::check_recorded_query_sets(
+            groups
+                .iter()
+                .flatten()
+                .filter_map(TransferRecord::query_set),
+            |id| buffers.queries.generation_of(id),
+            generation,
+        )?;
         let commands = jobs
             .iter()
             .map(|group| {
-                command_plan(group, |id| {
-                    buffers.map.get(&id).map(|entry| entry.raw.buffer)
-                })
+                command_plan(
+                    group,
+                    |id| buffers.map.get(&id).map(|entry| entry.raw.buffer),
+                    |id| buffers.queries.pool_of(id),
+                )
             })
             .collect::<Result<Vec<_>, _>>()?;
+        let used: BTreeSet<u64> = jobs
+            .iter()
+            .flatten()
+            .filter_map(|job| match job {
+                TransferJob::Timestamp { query_set, .. } => Some(*query_set),
+                _ => None,
+            })
+            .collect();
+        let commands = query::prepend_query_heads(
+            commands,
+            !used.is_empty(),
+            &buffers.queries.first_use_resets(&used),
+        );
         let queue = state.queue;
-        let sequence = state
-            .submissions
-            .issue(|| self.submit_recorded(queue, &commands, generation, call))?;
+        let sequence = query::issue_marking(&mut buffers.queries, &used, || {
+            state
+                .submissions
+                .issue(|| self.submit_recorded(queue, &commands, generation, call))
+        })?;
         for id in jobs.iter().flatten().flat_map(TransferJob::buffer_ids) {
             if let Some(entry) = buffers.map.get_mut(&id) {
                 entry.last_submission = Some(sequence);
@@ -6557,7 +6671,7 @@ mod copy_clear_tests {
         ];
         let native = |id: u64| (id <= 2).then_some(id * 10);
         assert_eq!(
-            command_plan(&jobs, native),
+            command_plan(&jobs, native, |_| None),
             Ok(vec![
                 TransferCommand::TransferBarrier,
                 TransferCommand::Copy {
@@ -6576,7 +6690,7 @@ mod copy_clear_tests {
                 TransferCommand::HostBarrier,
             ])
         );
-        assert_eq!(command_plan(&[], native), Ok(Vec::new()));
+        assert_eq!(command_plan(&[], native, |_| None), Ok(Vec::new()));
         assert_eq!(
             command_plan(
                 &[TransferJob::Clear {
@@ -6584,7 +6698,8 @@ mod copy_clear_tests {
                     offset: 0,
                     size: 4,
                 }],
-                native
+                native,
+                |_| None
             ),
             Err(invalid("unknown buffer handle"))
         );
