@@ -293,3 +293,17 @@ fn call_after_string_literal_is_counted() {
     let r = search(ir, &OP_PATTERNS).unwrap();
     assert_eq!(r.count("k", "f16-fma"), Some(1));
 }
+
+#[test]
+fn function_address_reference_is_not_counted() {
+    let ir = "define void @k() {\n  %p = ptrtoint ptr @air.fma.f16 to i64\n  call void %f(ptr @air.fma.f16)\n  ret void\n}\n";
+    let r = search(ir, &OP_PATTERNS).unwrap();
+    assert_eq!(r.count("k", "f16-fma"), Some(0));
+}
+
+#[test]
+fn tail_call_is_counted() {
+    let ir = "define void @k() {\n  %1 = tail call half @air.fma.f16(half %a)\n  ret void\n}\n";
+    let r = search(ir, &OP_PATTERNS).unwrap();
+    assert_eq!(r.count("k", "f16-fma"), Some(1));
+}

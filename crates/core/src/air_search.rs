@@ -164,6 +164,42 @@ fn code_part(line: &str) -> Result<String, AirSearchError> {
     Ok(out)
 }
 
+/// 行の呼び出し（`call`・`invoke`）の呼び出し先の識別子。
+///
+/// キーワードの後ろの、括弧の外の最初の `@` だけを呼び出し先とする。
+/// 関数アドレスの参照（`ptrtoint ptr @name to i64` など）と引数の中の `@` は数えない。
+fn callee(code: &str) -> Option<&str> {
+    let is_word = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '%' | '@');
+    let mut start = 0;
+    let after = loop {
+        let rest = &code[start..];
+        let pos = rest
+            .find("call")
+            .map(|i| (i, 4))
+            .into_iter()
+            .chain(rest.find("invoke").map(|i| (i, 6)))
+            .min_by_key(|(i, _)| *i)?;
+        let (i, len) = pos;
+        let b = start + i;
+        let before_ok = code[..b].chars().next_back().is_none_or(|c| !is_word(c));
+        let after_ok = code[b + len..].chars().next().is_none_or(|c| !is_word(c));
+        if before_ok && after_ok {
+            break &code[b + len..];
+        }
+        start = b + len;
+    };
+    let mut depth = 0usize;
+    for (i, c) in after.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            '@' if depth == 0 => return Some(ident_after(&after[i + 1..])),
+            _ => {}
+        }
+    }
+    None
+}
+
 /// 行が `define` の行か（行頭に字下げが無く、`define` の後が空白か行末）。
 fn is_define_line(line: &str) -> bool {
     line.strip_prefix("define")
@@ -228,8 +264,7 @@ pub fn search(text: &str, patterns: &[AirPattern]) -> Result<AirReport, AirSearc
         let Some((_, counts)) = functions.last_mut() else {
             continue;
         };
-        for piece in code.split('@').skip(1) {
-            let ident = ident_after(piece);
+        if let Some(ident) = callee(&code) {
             for (p, slot) in patterns.iter().zip(counts.iter_mut()) {
                 let hit = ident == p.symbol
                     || ident
