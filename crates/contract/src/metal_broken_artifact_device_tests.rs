@@ -405,13 +405,16 @@ fn read_archive_rows(rows: &[ArchiveRow]) -> Vec<(Variant, Reading)> {
             let variant = Variant::Break(b);
             let reading = match (setting, baseline) {
                 (_, Some(r)) => r,
-                (Setting::Validation, None) => {
-                    if pair(variant) == pair(Variant::Valid) {
-                        Reading::SameAsValidControl
-                    } else {
-                        Reading::DiffersFromValidControl
+                (Setting::Validation, None) => match (pair(variant), pair(Variant::Valid)) {
+                    ((Some(a), Some(b)), (Some(c), Some(d))) => {
+                        if (a, b) == (c, d) {
+                            Reading::SameAsValidControl
+                        } else {
+                            Reading::DiffersFromValidControl
+                        }
                     }
-                }
+                    _ => Reading::Mixed,
+                },
                 (Setting::Normal, None) => {
                     use Observation::{Loaded, RejectedAtArchive, RejectedAtPipeline};
                     match pair(variant) {
@@ -422,7 +425,7 @@ fn read_archive_rows(rows: &[ArchiveRow]) -> Vec<(Variant, Reading)> {
                         (Some(RejectedAtPipeline), Some(RejectedAtPipeline)) => {
                             Reading::RejectedAtPipeline
                         }
-                        (Some(Loaded), _) => Reading::Used,
+                        (Some(Loaded), Some(_)) => Reading::Used,
                         _ => Reading::Mixed,
                     }
                 }
@@ -444,17 +447,19 @@ fn read_metallib_rows(rows: &[MetallibRow]) -> Vec<(Variant, Reading)> {
             let variant = Variant::Break(b);
             let reading = match (setting, valid_failed) {
                 (_, true) => Reading::ValidControlFailed,
-                (Setting::Validation, false) => {
-                    if find(variant) == find(Variant::Valid) {
-                        Reading::SameAsValidControl
-                    } else {
-                        Reading::DiffersFromValidControl
-                    }
-                }
+                (Setting::Validation, false) => match (find(variant), find(Variant::Valid)) {
+                    (Some(a), Some(b)) if a == b => Reading::SameAsValidControl,
+                    (Some(_), Some(_)) => Reading::DiffersFromValidControl,
+                    _ => Reading::Mixed,
+                },
                 (Setting::Normal, false) => match find(variant) {
                     Some(Observation::Loaded) => Reading::Loaded,
-                    Some(Observation::RejectedOther) => Reading::Rejected,
-                    _ => Reading::Mixed,
+                    Some(
+                        Observation::RejectedOther
+                        | Observation::RejectedAtArchive
+                        | Observation::RejectedAtPipeline,
+                    ) => Reading::Rejected,
+                    None => Reading::Mixed,
                 },
             };
             (variant, reading)
@@ -863,5 +868,61 @@ mod pure_tests {
                 "differs-from-valid-control"
             ]
         );
+    }
+
+    #[test]
+    fn missing_rows_never_read_as_same_or_used() {
+        // 基準と対象の行がともに欠けても一致にならない。
+        let none: Vec<ArchiveRow> = vec![arow(Setting::Validation, Variant::Valid, true, Loaded)];
+        assert!(
+            read_archive_rows(&none)
+                .iter()
+                .all(|(_, r)| *r == Reading::Mixed)
+        );
+        // fail_on_miss=false の行が欠けた Loaded は Used にならない。
+        let mut rows = archive_rows(
+            Setting::Normal,
+            (Loaded, Loaded),
+            (RejectedAtPipeline, RejectedAtPipeline),
+            [(Loaded, Loaded); 5],
+        );
+        rows.retain(|r| !(r.variant == Variant::Break(Breakage::ALL[0]) && !r.fail_on_miss));
+        let got = read_archive_rows(&rows);
+        assert_eq!(got[0].1, Reading::Mixed);
+        assert_eq!(got[1].1, Reading::Used);
+        // metallib も同様。
+        let mrows: Vec<MetallibRow> = vec![MetallibRow {
+            setting: Setting::Validation,
+            variant: Variant::Valid,
+            result: Loaded,
+        }];
+        assert!(
+            read_metallib_rows(&mrows)
+                .iter()
+                .all(|(_, r)| *r == Reading::Mixed)
+        );
+    }
+
+    #[test]
+    fn metallib_rejection_variants_read_as_rejected() {
+        for rejected in [RejectedOther, RejectedAtArchive, RejectedAtPipeline] {
+            let mut rows = vec![MetallibRow {
+                setting: Setting::Normal,
+                variant: Variant::Valid,
+                result: Loaded,
+            }];
+            for b in Breakage::ALL {
+                rows.push(MetallibRow {
+                    setting: Setting::Normal,
+                    variant: Variant::Break(b),
+                    result: rejected,
+                });
+            }
+            assert!(
+                read_metallib_rows(&rows)
+                    .iter()
+                    .all(|(_, r)| *r == Reading::Rejected)
+            );
+        }
     }
 }
