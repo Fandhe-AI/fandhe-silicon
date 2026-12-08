@@ -1,6 +1,6 @@
 # Vulkan の背後実装の問合せの組（TASK-616）の所在と本リポの現状
 
-Vulkan の背後実装の device は、`Device::query_sets()` で問合せの組の操作の口を返す。`Timestamp` の組の作成・破棄・種類と個数・刻みの周期・時刻の書き込みの記録と投入が動く。
+Vulkan の背後実装の device は、`Device::query_sets()` で問合せの組の操作の口を返す。`Timestamp` の組の作成・破棄・種類と個数・刻みの周期・時刻の書き込みの記録と投入、問合せの結果の解決の記録と投入が動く。
 spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）。
 
 ## 記録の所在
@@ -17,6 +17,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 下位の呼び出し | 組の作成・破棄は同じファイルの `QueryCalls` と、その実物の `VulkanQueryCalls`。リセットと時刻の書き込みは投入で命令を積む `record_transfer_command` の中にある | 同ファイル・`crates/contract/src/backend_vulkan.rs` |
 | 破棄を遅らせる | 参照する投入が終わっていない組は、破棄を遅らせ、回収の点（`retire_finished`）で手放す | 同ファイルの `release_finished_pools` |
 | device の破棄 | `Drop` が、表に残る組と遅らせていた組を `texture::destroy_all` の後に手放す。投入の資源を漏らすときは手放さない | `crates/contract/src/backend_vulkan.rs` の `Drop` |
+| 確かめた印の台帳 | `Buffers` の欄 `resolves`（core の `ResolveLedger`）。バッファの表と同じ錠に置く | `grep -n 'resolves' crates/contract/src/backend_vulkan.rs` |
 | 試験 | `backend_vulkan::query::tests`。device に触らない | 下の「確かめ方」 |
 | unsafe の個数 | `crates/contract/tests/backend_vulkan_unsafe_count.rs` の `src/backend_vulkan/query.rs` の行と、`src/backend_vulkan.rs` の行（投入の命令の腕を含む） | `cargo test -p fandhe-silicon-contract --test backend_vulkan_unsafe_count` |
 
@@ -42,7 +43,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | `destroy` | この device の識別子と世代が合う組だけを表から外す。別の device・表に無い・世代違いのハンドルは何もしない。ロストの後も動く |
 | `timestamp_period` | ロストの後は `DeviceLost`。使える device は捕捉した値（`f64`）、使えない device は `Unsupported`（0 を返さない） |
 | `write_timestamp` | 下の「書き込みで照らす順と投入の動き」 |
-| `resolve_query_set` | `Unsupported`（`op` は同名） |
+| `resolve_query_set` | 下の「解決で照らす順と投入の動き」 |
 
 ## 書き込みで照らす順と投入の動き
 
@@ -69,6 +70,39 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 - 組を初めて使う投入では、最初の command buffer の先頭のバリアの後に、全範囲のリセットを積む
 - 投入が成功したときだけ、組を初期化済みにして、最後に使った投入をその通し番号にする。失敗では変えない
 - 投入が使った組の破棄は、その投入の回収まで遅らせる
+
+## 解決で照らす順と投入の動き
+
+記録の時点（`resolve_query_set`）は次の順に照らす。拒否のときは記録先も表も台帳も変えない。
+
+| 順 | 照らすこと | 返す値 |
+| -- | ---------- | ------ |
+| 1 | 記録先がこの device で開いていない | `InvalidArgument`（`encoder is not open on this device`） |
+| 2 | ロストの後 | `DeviceLost` |
+| 3 | 組のハンドル（`write_timestamp` の 3〜5b と同じ） | `DeviceMismatch`・`InvalidArgument` |
+| 4 | 解決先のバッファ（別の device は `DeviceMismatch`、世代違い・表に無い・大きさ違い） | `DeviceMismatch`・`InvalidArgument` |
+| 5 | 解決先の用途に `QUERY_RESOLVE` が無い | `InvalidArgument`（`resolve_query_set:` で始まる） |
+| 6 | 範囲・256 の倍数の offset・長さ | `InvalidArgument` |
+| 7 | `query_count` が 0 | 何も記録せず `Ok` |
+| 8 | 確かめていない解決先 | `InvalidArgument` |
+
+投入（`submit`・`submit_ex`・`submit_many`）では、次の動きをする。
+
+- 投入の時点に、組の生存と解決先のバッファの生存と範囲を表に照らし直す。外れれば `InvalidArgument` で、何も投入せず通し番号も消費しない
+- 解決の件ごとに、全体のメモリバリア（`ALL_COMMANDS` → `TRANSFER`）と `vkCmdCopyQueryPoolResults` を積む。間隔は 8、旗は `TYPE_64` だけで、`WAIT`・`PARTIAL`・`WITH_AVAILABILITY` は付けない
+- 書かれていない添字の値は決まらず、待たず、解決先のほかの範囲を変えない
+- 解決だけの投入でも、組を使う投入として先頭のバリアと初めて使う組の全範囲のリセットを積み、最後に使った投入を記録する
+- 解決先のバッファは、コピー・クリアと同じく、投入が終わるまで `free` の手放しを遅らせ、`upload`・`download_blocking` を拒む
+
+## 確かめていない解決先の拒否
+
+- 投入が通ると、解決先のバッファは確かめていない解決先になる。確かめた解決先になるのは、解決の投入の通し番号そのものについて、`poll`・`poll_ex` が `Complete` を返したとき、または `wait_blocking` が `Ok` を返したときだけ
+- 次では確かめた解決先にならない: 回収の点（`submit`・`allocate` など）で完了を見ただけのとき、後の投入の通し番号で確かめたとき、`Pending`・`Lost`・`RuntimeError`・`Unknown`、`Ok` 以外の `wait_blocking`
+- 確かめていない解決先を使う記録（コピーの両側・クリア・別の解決の解決先。バッファ全体）を含む投入は、どの投入の口でも `InvalidArgument` で拒み、記録は捨てる。`submit_many` は何も投入せず渡した記録先を全部閉じる
+- 同じ投入の中で、解決より後の記録が同じ解決先を使うと拒む。解決より前の使用と、同じ投入の中の別の解決は拒まない。`submit_many` の複数の記録先は 1 つの投入として照らす
+- 確かめていない解決先への `upload`・`download_blocking` は、ハンドルの照らしの後、下位を呼ばずに `InvalidArgument` で拒み、内容も状態も変えない
+- 後の投入が `after` で解決の投入を待っても、確かめたことにならない
+- バッファを `free` すると台帳の項目を消す
 
 ## 確かめ方
 
