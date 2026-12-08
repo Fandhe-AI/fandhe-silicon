@@ -323,3 +323,11 @@ python3 が無い場合の終了コード 2 を確かめるケースは無い。
 | 節 | 記録の値 → 今の値 | 測ったコマンド |
 | -- | ----------------- | -------------- |
 | 上の `verify-macos` の make ターゲットの対応表 | `make public-api-webgpu-check` の行なし → 加わる | `grep -n "run: make public-api-webgpu-check" .github/workflows/ci.yml`（`deny` と `verify-macos` の 2 か所） |
+
+## 今の値の補い（`verify` の `make darwin-clippy`）
+
+記録時点の表と既存の節は書き換えない。上の make ターゲットの対応表の `verify` の行に、`make build-profiles` の後・`make profile-test-count-check` の前のステップとして `make darwin-clippy`（`scripts/darwin-clippy.sh`。macOS 向け〈`aarch64-apple-darwin`〉の clippy〈`-D warnings`〉を Linux で流す型検査）が加わる。直前に `rustup target add aarch64-apple-darwin` のステップがあり、どちらも `if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'` を持つ。`continue-on-error` は無く、check 名・`ci-complete` の `needs` は変えていない。
+
+| 節 | 記録の値 → 今の値 | 確かめ方 |
+| -- | ----------------- | -------- |
+| 対応表の `verify` の行 | `make darwin-clippy` の行なし → 加わる | `grep -n "run: make darwin-clippy" .github/workflows/ci.yml` |
