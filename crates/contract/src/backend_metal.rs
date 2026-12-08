@@ -10530,6 +10530,7 @@ mod imp {
     }
 
     /// `request_with` と同じ本体で、`Shared` でない device を具体型で返す。試験が数の欄を読むために使う。
+    #[cfg(test)]
     fn request_concrete(req: DeviceRequest, faults: Faults) -> Result<MetalDevice, ContractError> {
         match request_build(req, faults, false)? {
             Built::Fresh(d) => Ok(d),
@@ -10796,6 +10797,51 @@ mod imp {
         fn request(req: DeviceRequest) -> Result<Box<dyn Device>, ContractError> {
             note_request_call();
             request_inner(req, Faults::default(), true)
+        }
+    }
+
+    #[cfg(test)]
+    mod shared_device_tests {
+        use super::*;
+
+        fn shared_request() -> DeviceRequest {
+            DeviceRequest {
+                backend: BackendKind::Metal,
+                profile: Profile::ComputeOnly,
+                ownership: DeviceOwnership::Shared,
+            }
+        }
+
+        /// 同じプロファイルの再要求で資源を共有し、片方の破棄の後も他方が使え、最後の破棄の後に作り直せる。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn shared_requests_share_one_device_until_the_last_destroy() {
+            let a = MetalDeviceProvider::request(shared_request()).expect("first");
+            let b = MetalDeviceProvider::request(shared_request()).expect("second");
+            assert_eq!(a.generation(), b.generation());
+            a.destroy();
+            assert!(b.memory().allocate(16, BufferUsage::STORAGE).is_ok());
+            let first_gen = b.generation();
+            b.destroy();
+            let c = MetalDeviceProvider::request(shared_request()).expect("recreated");
+            assert_ne!(c.generation(), first_gen);
+            c.destroy();
+        }
+
+        /// ロストした device は共有せず、次の要求は新しく作る。
+        #[cfg(feature = "fault-injection")]
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn a_lost_shared_device_is_not_handed_out_again() {
+            let a = MetalDeviceProvider::request(shared_request()).expect("first");
+            a.fault_hooks()
+                .expect("hooks")
+                .simulate_device_lost(DeviceLostReason::Unknown)
+                .expect("lose");
+            let b = MetalDeviceProvider::request(shared_request()).expect("after loss");
+            assert_ne!(a.generation(), b.generation());
+            b.destroy();
+            a.destroy();
         }
     }
 
