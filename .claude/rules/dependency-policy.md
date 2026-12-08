@@ -44,5 +44,5 @@
 - npm の依存は `wasm/node/bundler/` に限る
 - `package.json` は完全固定にする（`^`・`~`・範囲の禁止）
 - `package-lock.json` を追跡し、CI は `npm ci --ignore-scripts` で入れる
-- 追加・更新・削除は Cargo の依存と同じく承認制で、記録は [docs/wasm32-bundler-load-check.md](../../docs/wasm32-bundler-load-check.md) の道具の表に置く
+- 追加・更新・削除は Cargo の依存と同じく承認制で、記録は [docs/wasm32-bundler-load-check.md](../../docs/wasm32-bundler-load-check.md) の道具の表に置く。記録には名前・版・目的・承認日・承認参照（明示の承認が書かれた本リポの Issue / PR 番号）を必ず含める。得ていない承認は書かない
 - `make deps-check` は npm を見ないので PR のレビューで確かめる（builder は npm の依存を自分で足さない）

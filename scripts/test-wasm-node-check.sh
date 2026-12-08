@@ -377,6 +377,27 @@ ok = bool(deps) and all(re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", str(v)) for v in
 ok = ok and not any(k in d for k in ("devDependencies", "optionalDependencies", "peerDependencies"))
 print(0 if ok else 1)
 ' "${ROOT_DIR}/wasm/node/bundler/package.json" 2>/dev/null || echo 1)"
+check "21 bundler package.json has no overrides, bundledDependencies or scripts" "$(python3 -I -c '
+import json, sys
+d = json.load(open(sys.argv[1]))
+bad = ("overrides", "resolutions", "bundledDependencies", "bundleDependencies", "scripts")
+print(1 if any(k in d for k in bad) else 0)
+' "${ROOT_DIR}/wasm/node/bundler/package.json" 2>/dev/null || echo 1)"
+check "21 bundler lockfile is v3, registry-only, sha512 and matches package.json" "$(python3 -I -c '
+import json, sys
+p = json.load(open(sys.argv[1]))
+l = json.load(open(sys.argv[2]))
+ok = l.get("lockfileVersion") == 3
+pk = l.get("packages", {})
+root = pk.get("", {})
+ok = ok and root.get("dependencies") == p.get("dependencies")
+for name, v in pk.items():
+    if name == "":
+        continue
+    ok = ok and str(v.get("resolved", "")).startswith("https://registry.npmjs.org/")
+    ok = ok and str(v.get("integrity", "")).startswith("sha512-")
+print(0 if ok else 1)
+' "${ROOT_DIR}/wasm/node/bundler/package.json" "${ROOT_DIR}/wasm/node/bundler/package-lock.json" 2>/dev/null || echo 1)"
 
 # 22. 同梱の入力（偽 node が参照どおりの結果を返すと 0）。固定の行と生成の行（TASK-994）の両方を扱う
 # （生成の行が足されても、この項目を直さずに通る）。
