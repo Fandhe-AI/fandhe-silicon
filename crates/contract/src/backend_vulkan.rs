@@ -1613,7 +1613,7 @@ enum TransferCommand<B> {
     },
     /// `vkCmdFillBuffer` で 0 を書く範囲。
     Fill { buffer: B, offset: u64, size: u64 },
-    /// 問合せの記録を含む投入の command buffer の先頭に置く全体のメモリバリア。
+    /// 全段の同期の全体のメモリバリア。問合せの記録を含む投入の先頭と、各タイムスタンプの書き込みの前に置く。
     QueryBarrier,
     /// `vkCmdResetQueryPool` の範囲。
     ResetQueries {
