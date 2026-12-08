@@ -69,3 +69,53 @@ make verify
 ```bash
 cargo test -p fandhe-silicon-contract --features backend-metal,test-support,native-blocking-wait metal_native_kernel_device_tests
 ```
+
+## 完了の条件の確かめ（5/5）
+
+### 時点
+
+- 時点のコミット: `d5b4faf0`（4/5 の `89f63814` を祖先に持つ。`git merge-base --is-ancestor 89f63814 d5b4faf0` が終了コード 0）。
+- main の push の CI（`ci.yml`）の run `47977151879` が `success`（headSha は `d5b4faf0f357be70d358642e91eca5766ff85596`）。
+- `89f63814` と `d5b4faf0` の間の差分は、N・G のカーネルの口・Metal の入口・試験のどのファイルにも及ばない。
+
+### 確かめ方（device に触れない）
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-metal,native-blocking-wait --lib backend_metal::native_kernel_tests
+cargo test -p fandhe-silicon-contract --features backend-metal,test-support,native-blocking-wait --lib metal_native_kernel_device_tests
+cargo test -p fandhe-silicon-contract --features backend-metal --test backend_metal_unsafe_count
+make verify
+```
+
+### 出力の見方
+
+- 1 本目は `test result: ok. 10 passed; 0 failed`（`backend_metal::native_kernel_tests` の 10 本）。
+- 2 本目は `ok. 10 passed; 0 failed`（`metal_native_kernel_device_tests::pure_tests` の 10 本）。Linux では device の要る試験はコンパイルされず、件数に入らない。
+- 3 本目は `ok. 1 passed; 0 failed`。
+- macOS のビルドでは、device の要る試験が `ignored, <理由>` の行で出る（`--ignored` を付けない限り流れない）。
+    - `backend_metal::imp::native_kernel_device_tests` の 4 本（`ignored, touches the Metal device; run only in a dedicated device session` が 3 本、`ignored, requires a Metal device` が 1 本）。
+    - `metal_native_kernel_device_tests::device` の 12 本（すべて `ignored, requires a Metal device`）。
+
+### device の要る試験の名前と流し方
+
+`backend_metal::imp::native_kernel_device_tests`:
+`f16_fma_computes_every_element_and_writes_the_marker`・`subgroup_sums_match_the_per_block_totals_and_write_the_marker`・`atomic_add_clears_the_output_then_accumulates_and_writes_the_marker`・`gpu_emulated_route_runs_every_op_and_writes_the_g_marker`。
+
+`metal_native_kernel_device_tests::device`:
+`f16_fma_native_output_shape`・`f16_fma_gpu_emulated_output_shape`・`subgroup_sum_u32_native_output_shape`・`subgroup_sum_u32_gpu_emulated_output_shape`・`subgroup_sum_f32_native_output_shape`・`subgroup_sum_f32_gpu_emulated_output_shape`・`atomic_add_native_m1_output_shape`・`atomic_add_native_m64_output_shape`・`atomic_add_native_m4096_output_shape`・`atomic_add_gpu_emulated_m1_output_shape`・`atomic_add_gpu_emulated_m64_output_shape`・`atomic_add_gpu_emulated_m4096_output_shape`。
+
+流すときは macOS で `--ignored` を付け、名前の前方一致で絞る。
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-metal,test-support,native-blocking-wait --lib -- --ignored metal_native_kernel_device_tests::device
+cargo test -p fandhe-silicon-contract --features backend-metal,native-blocking-wait --lib -- --ignored backend_metal::imp::native_kernel_device_tests
+```
+
+### CI のログで確かめる
+
+```bash
+gh run view --job <job の ID> --log | grep native_kernel
+```
+
+- Linux の `make verify` の job には、上の 20 本が `... ok` で出て、device の要る試験の行は出ない。
+- macOS の `make verify + build-profiles` の job には、純粋な 20 本が `... ok`、device の要る 16 本が `... ignored, <理由>` で出る。
