@@ -1492,8 +1492,13 @@ mod device {
     #[test]
     #[ignore = "touches the Metal device; run only in a dedicated device session"]
     fn broken_artifact_child() {
-        let value = std::env::var(ROLE_ENV).ok();
-        let role = match parse_role(value.as_deref()) {
+        // 非 UTF-8 は未設定と区別して拒否する。
+        let value = std::env::var_os(ROLE_ENV);
+        let text = match &value {
+            None => None,
+            Some(v) => Some(v.to_str().expect("unsupported role value")),
+        };
+        let role = match parse_role(text) {
             Ok(Some(role)) => role,
             Ok(None) => return,
             Err(_) => panic!("unsupported role value"),
