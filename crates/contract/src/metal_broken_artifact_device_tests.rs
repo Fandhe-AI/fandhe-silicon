@@ -1579,10 +1579,9 @@ mod device {
     fn broken_artifact_child() {
         // 非 UTF-8 は未設定と区別して拒否する。
         let value = std::env::var_os(ROLE_ENV);
-        let text = match &value {
-            None => None,
-            Some(v) => Some(v.to_str().expect("unsupported role value")),
-        };
+        let text = value
+            .as_deref()
+            .map(|v| v.to_str().expect("unsupported role value"));
         let role = match parse_role(text) {
             Ok(Some(role)) => role,
             Ok(None) => return,
