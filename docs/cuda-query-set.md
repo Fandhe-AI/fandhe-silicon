@@ -135,3 +135,25 @@ cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wa
 ```sh
 cargo test -p fandhe-silicon-contract --features backend-cuda,fault-injection,native-blocking-wait --test backend_cuda_release_backlog gpu_timing -- --ignored
 ```
+
+## device の要る試験（5/6）
+
+`crates/contract/tests/backend_cuda_query_set.rs`。公開の口だけを呼ぶ。どの試験も `#[ignore = "requires a CUDA device"]` 付きで、通常の `cargo test` では流れない。`ComputeOnly` の device で照らす。
+
+| 試験 | 照らす動き |
+| ---- | ---------- |
+| `query_sets_is_some_and_the_period_is_one` | `query_sets()` が `Some`、周期が 1.0 |
+| `create_reports_type_and_count_and_rejects_other_kinds_and_counts` | 種類・個数を返す。`Occlusion`・`PipelineStatistics` は `Unsupported`、個数 0・4097 は `InvalidArgument` |
+| `two_timestamps_resolve_to_positive_ascending_values` | 2 つの添字を解決し、待った後の値が 0 より大きく後が前以上。書かれていない添字の領域は変わらない |
+| `an_unconfirmed_destination_is_rejected_until_poll_completes` | 確かめる前は解決先を使う投入・`upload`・`download_blocking` が `InvalidArgument`、`poll` が `Complete` の後は通る |
+| `simulated_loss_rejects_create_write_and_timing` | 模擬のロストの後の作成・書き込み・周期が `DeviceLost`、前の印の `gpu_timing` が `Unavailable` |
+| `gpu_timing_follows_how_the_submission_was_waited` | 門で止めている間は `Pending`、`None` の待ちの後は `Available`、期限つきの待ちだけなら `Reclaimed` |
+| `gpu_timing_and_resolved_values_both_span_real_work` | `gpu_timing` の差と解決した 2 値の差が正。値は標準出力へ出す |
+| `the_oldest_of_1025_timed_submissions_is_reclaimed` | 1,025 件の後に最も古い投入が `Reclaimed`、最後が `Available` |
+| `destroying_a_set_used_by_a_pending_submission_keeps_the_values` | 未完了の投入が使う組を `destroy` しても、解決の値が読める |
+
+流し方（`--ignored` を付けたときだけ device に触る）:
+
+```sh
+cargo test -p fandhe-silicon-contract --features backend-cuda,fault-injection,native-blocking-wait --test backend_cuda_query_set -- --ignored
+```

@@ -1,6 +1,6 @@
 //! Vulkan の背後実装の問合せの組（`QuerySetOps`）。
 //!
-//! `Timestamp` の組の作成・破棄・種類と個数・刻みの周期・書き込みの記録を扱う。使えるかは `open_device` が 1 回だけ捕捉する。
+//! `Timestamp` の組の作成・破棄・種類と個数・刻みの周期・書き込みの記録・結果の解決の記録を扱う。使えるかは `open_device` が 1 回だけ捕捉する。
 //! 表は `Buffers` の欄に置く。錠の順は、バッファの表（この表を含む）、次に投入済みの表。
 //! 組を参照する投入が終わっていない間は破棄を遅らせ、回収の点で手放す。
 //! 下位の呼び出しは `QueryCalls` の裏に置き、順と失敗の後の表は device に触らない試験で確かめる。
@@ -11,12 +11,17 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use ash::vk;
 use fandhe_silicon_core::error::ContractError;
-use fandhe_silicon_core::execution::{CommandEncoder, QUERY_SIZE, validate_query_set_count};
-use fandhe_silicon_core::memory::BufferHandle;
-use fandhe_silicon_core::query_set::{QuerySetDescriptor, QuerySetHandle, QuerySetOps, QueryType};
+use fandhe_silicon_core::execution::{
+    CommandEncoder, QUERY_SIZE, validate_query_resolve, validate_query_set_count,
+};
+use fandhe_silicon_core::memory::{BufferHandle, UsageRole};
+use fandhe_silicon_core::query_set::{
+    QuerySetDescriptor, QuerySetHandle, QuerySetOps, QueryType, RecordedUse, ResolveLedger,
+};
 
 use super::{
-    BACKEND, PendingReleases, TransferCommand, TransferRecord, VulkanDevice, remove_issued,
+    BACKEND, PendingReleases, RecordedBuffer, TransferCommand, TransferJob, TransferOperand,
+    TransferRecord, VulkanDevice, check_transfer_operand, check_transfer_usage, remove_issued,
     unsupported,
 };
 
@@ -78,6 +83,16 @@ pub(super) struct RecordedQuerySet {
 pub(super) struct TimestampRecord {
     pub(super) query_set: RecordedQuerySet,
     pub(super) index: u32,
+}
+
+/// 記録先に積んだ、問合せの結果の解決 1 件。`query_count` は 1 以上。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct ResolveRecord {
+    pub(super) query_set: RecordedQuerySet,
+    pub(super) first_query: u32,
+    pub(super) query_count: u32,
+    pub(super) dst: RecordedBuffer,
+    pub(super) dst_offset: u64,
 }
 
 /// 表から引いた組の事実。
@@ -372,6 +387,148 @@ fn check_timestamp_record(
     })
 }
 
+/// `resolve_query_set` の範囲の引数。
+#[derive(Debug, Clone, Copy)]
+struct ResolveRange {
+    first_query: u32,
+    query_count: u32,
+    dst_offset: u64,
+}
+
+/// `resolve_query_set` の記録の時点の照らし。device に触らない。
+///
+/// - 順: 記録先が開いている・ロスト・組のハンドル・解決先のバッファ・解決先の用途・範囲と整列と長さ・`query_count` が 0（何も記録せず `Ok(None)`）・確かめていない解決先
+/// - `ledger_check` は解決先を台帳に当てた結果で、呼び出し側がバッファの表の錠の中で求める
+/// - `query_count` が 0 のときは台帳の照らしの前に `Ok(None)` を返す（台帳の結果は見ない）
+fn check_resolve_record(
+    encoder_open: bool,
+    ensure_not_lost: impl FnOnce() -> Result<(), ContractError>,
+    set: QuerySetOperand,
+    dst: TransferOperand,
+    range: ResolveRange,
+    ledger_check: Result<(), ContractError>,
+) -> Result<Option<ResolveRecord>, ContractError> {
+    if !encoder_open {
+        return Err(ContractError::InvalidArgument(
+            "encoder is not open on this device".into(),
+        ));
+    }
+    let facts = check_query_set_handle(ensure_not_lost, set)?;
+    let dst_entry = check_transfer_operand(dst)?;
+    check_transfer_usage(
+        "resolve_query_set",
+        dst_entry.usage,
+        UsageRole::QueryResolveDestination,
+    )?;
+    validate_query_resolve(
+        facts.count,
+        QUERY_SIZE,
+        range.first_query,
+        range.query_count,
+        dst_entry.allocation_len,
+        range.dst_offset,
+    )?;
+    if range.query_count == 0 {
+        return Ok(None);
+    }
+    ledger_check?;
+    Ok(Some(ResolveRecord {
+        query_set: RecordedQuerySet {
+            query_set_id: set.id,
+            generation: set.generation,
+        },
+        first_query: range.first_query,
+        query_count: range.query_count,
+        dst: RecordedBuffer {
+            buffer_id: dst_entry.buffer_id,
+            generation: dst_entry.generation,
+        },
+        dst_offset: range.dst_offset,
+    }))
+}
+
+/// 投入の時の、確かめていない解決先の照らし。`groups` は渡した記録先の順の列で、1 つの投入として照らす。
+///
+/// 通れば、解決先の識別子を並びの順に重複なく返す。台帳は変えない。
+pub(super) fn check_submission_resolves(
+    groups: &[Vec<TransferRecord>],
+    ledger: &ResolveLedger,
+) -> Result<Vec<u64>, ContractError> {
+    enum Slot {
+        Buffers(Vec<u64>),
+        Resolve(u64),
+    }
+    let slots: Vec<Slot> = groups
+        .iter()
+        .flatten()
+        .filter_map(|record| match record {
+            TransferRecord::Timestamp(_) => None,
+            TransferRecord::Resolve(resolve) => Some(Slot::Resolve(resolve.dst.buffer_id)),
+            other => Some(Slot::Buffers(
+                other.buffers().iter().map(|b| b.buffer_id).collect(),
+            )),
+        })
+        .collect();
+    let uses: Vec<RecordedUse<'_>> = slots
+        .iter()
+        .map(|slot| match slot {
+            Slot::Buffers(ids) => RecordedUse::Buffers(ids),
+            Slot::Resolve(destination) => RecordedUse::Resolve {
+                destination: *destination,
+            },
+        })
+        .collect();
+    ledger.check_submission(&uses)?;
+    let mut seen = BTreeSet::new();
+    Ok(slots
+        .iter()
+        .filter_map(|slot| match slot {
+            Slot::Resolve(id) if seen.insert(*id) => Some(*id),
+            _ => None,
+        })
+        .collect())
+}
+
+/// 投入が使う組（タイムスタンプの書き込みと解決）の識別子。
+pub(super) fn used_query_sets(jobs: &[Vec<TransferJob>]) -> BTreeSet<u64> {
+    jobs.iter()
+        .flatten()
+        .filter_map(|job| match job {
+            TransferJob::Timestamp { query_set, .. } | TransferJob::Resolve { query_set, .. } => {
+                Some(*query_set)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// 解決の直前に置く全体のメモリバリアの段と access（元の段, 先の段, 元の access, 先の access）。
+///
+/// 先の段は写しの段（`TRANSFER`）で、その段で起きる種類の access だけを置く。
+pub(super) fn resolve_barrier_masks() -> (
+    vk::PipelineStageFlags,
+    vk::PipelineStageFlags,
+    vk::AccessFlags,
+    vk::AccessFlags,
+) {
+    (
+        vk::PipelineStageFlags::ALL_COMMANDS,
+        vk::PipelineStageFlags::TRANSFER,
+        vk::AccessFlags::MEMORY_WRITE,
+        vk::AccessFlags::TRANSFER_READ | vk::AccessFlags::TRANSFER_WRITE,
+    )
+}
+
+/// 解決の写しの旗。待たず（`WAIT` なし）、書かれていない添字の値は決めない。
+pub(super) fn copy_query_results_flags() -> vk::QueryResultFlags {
+    vk::QueryResultFlags::TYPE_64
+}
+
+/// 解決の写しの結果 1 件の間隔（バイト）。
+pub(super) fn copy_query_results_stride() -> u64 {
+    QUERY_SIZE
+}
+
 /// 投入の時の組の確かめ。表に有り、表の世代が記録の世代と同じで、記録の世代が今の世代と同じことを照らす。
 pub(super) fn check_recorded_query_sets(
     sets: impl IntoIterator<Item = RecordedQuerySet>,
@@ -522,16 +679,56 @@ impl QuerySetOps for VulkanDevice {
         Ok(())
     }
 
+    /// 記録先・ロスト・組のハンドル・解決先のバッファ・解決先の用途・範囲と整列と長さ・確かめていない解決先の順に照らし、
+    /// 記録先の列の末尾に解決を足す。`query_count` が 0 なら、確かめていない解決先の照らしより前に何も足さずに `Ok`。
+    ///
+    /// 照らしの失敗は記録先も表も台帳も変えない。書かれていない添字の値は決まらず、待たない。
     fn resolve_query_set(
         &self,
-        _encoder: &mut CommandEncoder,
-        _query_set: &QuerySetHandle,
-        _first_query: u32,
-        _query_count: u32,
-        _destination: &BufferHandle,
-        _destination_offset: u64,
+        encoder: &mut CommandEncoder,
+        query_set: &QuerySetHandle,
+        first_query: u32,
+        query_count: u32,
+        destination: &BufferHandle,
+        destination_offset: u64,
     ) -> Result<(), ContractError> {
-        Err(unsupported("resolve_query_set"))
+        let encoder_id = encoder.__backend_id();
+        let (entry, dst, ledger_check) = {
+            let buffers = self.lock();
+            (
+                buffers.queries.facts(query_set.__backend_id()),
+                self.transfer_operand(&buffers, destination),
+                buffers.resolves.check_submission(&[RecordedUse::Resolve {
+                    destination: destination.__backend_id(),
+                }]),
+            )
+        };
+        let set = QuerySetOperand {
+            same_device: query_set.__backend_device_id() == self.id,
+            id: query_set.__backend_id(),
+            generation: query_set.__backend_generation(),
+            ty: query_set.ty(),
+            count: query_set.count(),
+            entry,
+        };
+        let record = check_resolve_record(
+            self.open.is_open(encoder_id),
+            || self.check_not_lost(),
+            set,
+            dst,
+            ResolveRange {
+                first_query,
+                query_count,
+                dst_offset: destination_offset,
+            },
+            ledger_check,
+        )?;
+        if let Some(record) = record {
+            self.open
+                .record(encoder_id, TransferRecord::Resolve(record))?;
+            encoder.__backend_record();
+        }
+        Ok(())
     }
 
     /// この device の組を表から外す。参照する投入が終わっていなければ、回収の点まで手放しを遅らせる。ロストの後も動く。
@@ -1122,5 +1319,435 @@ mod tests {
         assert!(check_recorded_query_sets([set(2, 7)], lookup, 7) == Err(gone.clone()));
         assert!(check_recorded_query_sets([set(1, 6)], lookup, 7) == Err(gone.clone()));
         assert!(check_recorded_query_sets([set(1, 7)], lookup, 8) == Err(gone));
+    }
+
+    // CMD-51
+    use fandhe_silicon_core::error::CompletionState;
+    use fandhe_silicon_core::memory::BufferUsage;
+
+    use super::super::TransferEntry;
+
+    fn dst_operand(usage: BufferUsage, len: u64) -> TransferOperand {
+        TransferOperand {
+            same_device: true,
+            generation_current: true,
+            entry: Some(TransferEntry {
+                buffer_id: 40,
+                generation: 1,
+                issued_matches: true,
+                size_matches: true,
+                usage,
+                allocation_len: len,
+            }),
+        }
+    }
+
+    fn range(first_query: u32, query_count: u32, dst_offset: u64) -> ResolveRange {
+        ResolveRange {
+            first_query,
+            query_count,
+            dst_offset,
+        }
+    }
+
+    fn resolve_check(
+        open: bool,
+        lost: bool,
+        set: QuerySetOperand,
+        dst: TransferOperand,
+        r: ResolveRange,
+        ledger: Result<(), ContractError>,
+    ) -> Result<Option<ResolveRecord>, ContractError> {
+        check_resolve_record(
+            open,
+            || {
+                if lost {
+                    Err(ContractError::DeviceLost { generation: 2 })
+                } else {
+                    Ok(())
+                }
+            },
+            set,
+            dst,
+            r,
+            ledger,
+        )
+    }
+
+    fn resolve_ok(r: ResolveRange) -> Result<Option<ResolveRecord>, ContractError> {
+        resolve_check(
+            true,
+            false,
+            operand(facts()),
+            dst_operand(BufferUsage::QUERY_RESOLVE, 1024),
+            r,
+            Ok(()),
+        )
+    }
+
+    #[test]
+    fn resolve_checks_run_in_order() {
+        let good_dst = dst_operand(BufferUsage::QUERY_RESOLVE, 1024);
+        let one = range(0, 1, 0);
+        // 記録先が閉じているのは、ロストより先。
+        assert!(
+            resolve_check(false, true, operand(facts()), good_dst, one, Ok(()))
+                == Err(invalid("encoder is not open on this device"))
+        );
+        assert!(
+            resolve_check(true, true, operand(facts()), good_dst, one, Ok(()))
+                == Err(ContractError::DeviceLost { generation: 2 })
+        );
+        let foreign_set = QuerySetOperand {
+            same_device: false,
+            ..operand(facts())
+        };
+        assert!(
+            resolve_check(true, false, foreign_set, good_dst, one, Ok(()))
+                == Err(ContractError::DeviceMismatch)
+        );
+        for set in [
+            operand(None),
+            QuerySetOperand {
+                generation: 6,
+                ..operand(facts())
+            },
+            QuerySetOperand {
+                count: 5,
+                ..operand(facts())
+            },
+        ] {
+            assert!(resolve_check(true, false, set, good_dst, one, Ok(())).is_err());
+        }
+        // 組の外れは、解決先の外れより先。
+        let foreign_dst = TransferOperand {
+            same_device: false,
+            ..good_dst
+        };
+        assert!(
+            resolve_check(true, false, operand(None), foreign_dst, one, Ok(()))
+                == Err(invalid("query set handle is not live"))
+        );
+        assert!(
+            resolve_check(true, false, operand(facts()), foreign_dst, one, Ok(()))
+                == Err(ContractError::DeviceMismatch)
+        );
+        let stale = TransferOperand {
+            generation_current: false,
+            ..good_dst
+        };
+        let unknown = TransferOperand {
+            entry: None,
+            ..good_dst
+        };
+        let mut wrong_size = good_dst;
+        if let Some(entry) = wrong_size.entry.as_mut() {
+            entry.size_matches = false;
+        }
+        for dst in [stale, unknown, wrong_size] {
+            assert!(matches!(
+                resolve_check(true, false, operand(facts()), dst, one, Ok(())),
+                Err(ContractError::InvalidArgument(_))
+            ));
+        }
+        // 用途の外れは範囲・台帳の外れより先。
+        let no_usage = dst_operand(BufferUsage::UPLOAD, 1024);
+        let refused = resolve_check(
+            true,
+            false,
+            operand(facts()),
+            no_usage,
+            range(0, 1, 1),
+            Err(invalid("ledger")),
+        );
+        assert!(matches!(
+            refused,
+            Err(ContractError::InvalidArgument(ref m)) if m.starts_with("resolve_query_set:")
+        ));
+        // 範囲の外れは台帳の外れより先。
+        let bad_range = resolve_check(
+            true,
+            false,
+            operand(facts()),
+            good_dst,
+            range(0, 1, 255),
+            Err(invalid("ledger")),
+        );
+        assert!(bad_range != Err(invalid("ledger")) && bad_range.is_err());
+        assert!(
+            resolve_check(
+                true,
+                false,
+                operand(facts()),
+                good_dst,
+                one,
+                Err(invalid("ledger"))
+            ) == Err(invalid("ledger"))
+        );
+    }
+
+    #[test]
+    fn resolve_range_boundaries() {
+        assert!(resolve_ok(range(0, 1, 255)).is_err());
+        assert!(resolve_ok(range(0, 1, 0)).is_ok());
+        assert!(resolve_ok(range(0, 1, 256)).is_ok());
+        // 個数 4 の組。
+        assert!(resolve_ok(range(0, 4, 0)).is_ok());
+        assert!(resolve_ok(range(1, 4, 0)).is_err());
+        // 終端が解決先の長さちょうどは通り、1 超えると拒む。
+        let tight = dst_operand(BufferUsage::QUERY_RESOLVE, 256 + 24);
+        let at = |count| {
+            resolve_check(
+                true,
+                false,
+                operand(facts()),
+                tight,
+                range(0, count, 256),
+                Ok(()),
+            )
+        };
+        assert!(at(3).is_ok());
+        assert!(at(4).is_err());
+    }
+
+    #[test]
+    fn resolve_of_zero_queries_records_nothing_before_the_ledger_check() {
+        let record = |r, ledger| {
+            resolve_check(
+                true,
+                false,
+                operand(facts()),
+                dst_operand(BufferUsage::QUERY_RESOLVE, 1024),
+                r,
+                ledger,
+            )
+        };
+        assert!(record(range(0, 0, 0), Err(invalid("ledger"))) == Ok(None));
+        assert!(record(range(0, 1, 0), Err(invalid("ledger"))) == Err(invalid("ledger")));
+        let made = record(range(1, 2, 256), Ok(())).unwrap().unwrap();
+        assert!(
+            made == ResolveRecord {
+                query_set: RecordedQuerySet {
+                    query_set_id: 1,
+                    generation: 7
+                },
+                first_query: 1,
+                query_count: 2,
+                dst: RecordedBuffer {
+                    buffer_id: 40,
+                    generation: 1
+                },
+                dst_offset: 256,
+            }
+        );
+    }
+
+    fn rec(id: u64) -> RecordedBuffer {
+        RecordedBuffer {
+            buffer_id: id,
+            generation: 1,
+        }
+    }
+
+    fn resolve_rec(dst: u64) -> TransferRecord {
+        TransferRecord::Resolve(ResolveRecord {
+            query_set: RecordedQuerySet {
+                query_set_id: 1,
+                generation: 7,
+            },
+            first_query: 0,
+            query_count: 1,
+            dst: rec(dst),
+            dst_offset: 0,
+        })
+    }
+
+    fn copy_rec(src: u64, dst: u64) -> TransferRecord {
+        TransferRecord::Copy {
+            src: rec(src),
+            src_offset: 0,
+            dst: rec(dst),
+            dst_offset: 0,
+            size: 4,
+        }
+    }
+
+    fn clear_rec(buffer: u64) -> TransferRecord {
+        TransferRecord::Clear {
+            buffer: rec(buffer),
+            offset: 0,
+            size: 4,
+        }
+    }
+
+    fn unconfirmed(dst: u64, sequence: u64) -> ResolveLedger {
+        let mut ledger = ResolveLedger::new();
+        ledger.register_resolve(dst, sequence);
+        ledger
+    }
+
+    #[test]
+    fn unconfirmed_destinations_are_refused_in_every_use() {
+        let ledger = unconfirmed(40, 3);
+        for record in [
+            copy_rec(40, 41),
+            copy_rec(41, 40),
+            clear_rec(40),
+            resolve_rec(40),
+        ] {
+            assert!(check_submission_resolves(&[vec![record]], &ledger).is_err());
+        }
+        assert!(check_submission_resolves(&[vec![copy_rec(41, 42)]], &ledger).is_ok());
+        let before = ledger.clone();
+        let _ = check_submission_resolves(&[vec![clear_rec(40)]], &ledger);
+        assert!(ledger == before);
+    }
+
+    #[test]
+    fn use_after_resolve_in_one_submission_is_refused_but_before_is_not() {
+        let ledger = ResolveLedger::new();
+        let after = [vec![resolve_rec(40), clear_rec(40)]];
+        assert!(check_submission_resolves(&after, &ledger).is_err());
+        let before = [vec![clear_rec(40), resolve_rec(40)]];
+        assert!(check_submission_resolves(&before, &ledger) == Ok(vec![40]));
+        let twice = [vec![resolve_rec(40), resolve_rec(40), resolve_rec(41)]];
+        assert!(check_submission_resolves(&twice, &ledger) == Ok(vec![40, 41]));
+        // 複数の記録先は 1 つの投入として照らす。
+        let many = [vec![resolve_rec(40)], vec![copy_rec(41, 40)]];
+        assert!(check_submission_resolves(&many, &ledger).is_err());
+        let stamps = [vec![TransferRecord::Timestamp(TimestampRecord {
+            query_set: RecordedQuerySet {
+                query_set_id: 1,
+                generation: 7,
+            },
+            index: 0,
+        })]];
+        assert!(check_submission_resolves(&stamps, &unconfirmed(40, 1)) == Ok(Vec::new()));
+    }
+
+    #[test]
+    fn the_ledger_confirms_only_on_the_resolving_submission_completing() {
+        use fandhe_silicon_core::error::CompletionStateEx;
+        let host = |ledger: &ResolveLedger| ledger.check_host_access(40).is_ok();
+        let mut ledger = unconfirmed(40, 3);
+        assert!(!host(&ledger));
+        ledger.observe_poll(4, CompletionState::Complete);
+        ledger.observe_poll(3, CompletionState::Pending);
+        ledger.observe_poll(3, CompletionState::Lost);
+        ledger.observe_poll_ex(3, CompletionStateEx::RuntimeError);
+        ledger.observe_poll_ex(3, CompletionStateEx::Unknown);
+        ledger.observe_completion_result(3, &Err(ContractError::DeviceLost { generation: 1 }));
+        assert!(!host(&ledger));
+        let snapshot = ledger.clone();
+        let _ = check_submission_resolves(&[vec![clear_rec(40)]], &ledger);
+        assert!(ledger == snapshot);
+        ledger.observe_poll(3, CompletionState::Complete);
+        assert!(host(&ledger));
+        assert!(check_submission_resolves(&[vec![clear_rec(40)]], &ledger).is_ok());
+        let mut by_ex = unconfirmed(40, 3);
+        by_ex.observe_poll_ex(3, CompletionStateEx::Complete);
+        assert!(host(&by_ex));
+        let mut by_wait = unconfirmed(40, 3);
+        by_wait.observe_completion_result(3, &Ok(()));
+        assert!(host(&by_wait));
+        by_wait.release(40);
+        assert!(by_wait.state(40).is_none());
+    }
+
+    #[test]
+    fn resolve_commands_barrier_then_copy_with_64_bit_flags_and_no_wait() {
+        use super::super::command_plan;
+        let pool = vk::QueryPool::from_raw(9);
+        let jobs = [
+            TransferJob::Timestamp {
+                query_set: 1,
+                index: 0,
+            },
+            TransferJob::Resolve {
+                query_set: 1,
+                first: 0,
+                count: 2,
+                dst: 40,
+                dst_offset: 256,
+            },
+        ];
+        let plan = command_plan(&jobs, Some, |id| (id == 1).then_some(pool)).unwrap();
+        assert!(
+            plan == vec![
+                TransferCommand::QueryBarrier,
+                TransferCommand::ResetQueries {
+                    pool,
+                    first: 0,
+                    count: 1
+                },
+                TransferCommand::WriteTimestamp { pool, index: 0 },
+                TransferCommand::ResolveBarrier,
+                TransferCommand::CopyQueryResults {
+                    pool,
+                    first: 0,
+                    count: 2,
+                    dst: 40,
+                    dst_offset: 256
+                },
+                TransferCommand::HostBarrier,
+            ]
+        );
+        assert!(
+            command_plan::<u64>(&jobs[1..], Some, |_| None)
+                == Err(invalid("query set handle is not live"))
+        );
+        let flags = copy_query_results_flags();
+        assert_eq!(flags.as_raw(), vk::QueryResultFlags::TYPE_64.as_raw());
+        assert_eq!(copy_query_results_stride(), QUERY_SIZE);
+        let (src_stage, dst_stage, src_access, dst_access) = resolve_barrier_masks();
+        assert_eq!(
+            src_stage.as_raw(),
+            vk::PipelineStageFlags::ALL_COMMANDS.as_raw()
+        );
+        assert_eq!(
+            dst_stage.as_raw(),
+            vk::PipelineStageFlags::TRANSFER.as_raw()
+        );
+        assert_eq!(src_access.as_raw(), vk::AccessFlags::MEMORY_WRITE.as_raw());
+        assert_eq!(
+            dst_access.as_raw(),
+            (vk::AccessFlags::TRANSFER_READ | vk::AccessFlags::TRANSFER_WRITE).as_raw()
+        );
+    }
+
+    #[test]
+    fn plan_transfers_rechecks_resolves_and_resolve_only_submissions_get_heads() {
+        use super::super::plan_transfers;
+        let lookup = |len: u64| move |id: u64| (id == 40).then_some((1, len));
+        let groups = [vec![resolve_rec(40)]];
+        let jobs = plan_transfers(&groups, lookup(1024), 1).unwrap();
+        assert!(
+            jobs == vec![vec![TransferJob::Resolve {
+                query_set: 1,
+                first: 0,
+                count: 1,
+                dst: 40,
+                dst_offset: 0
+            }]]
+        );
+        // 解放した後・世代違い・長さが縮んだ後は拒む。
+        assert!(plan_transfers(&groups, |_| None, 1).is_err());
+        assert!(plan_transfers(&groups, lookup(1024), 2).is_err());
+        assert!(plan_transfers(&groups, lookup(4), 1).is_err());
+        // 解決だけの投入も組を使う。
+        let used = used_query_sets(&jobs);
+        assert!(used == BTreeSet::from([1]));
+        let pool = vk::QueryPool::from_raw(3);
+        let commands = vec![vec![TransferCommand::<u64>::HostBarrier]];
+        let out = prepend_query_heads(commands, !used.is_empty(), &[(pool, 4)]);
+        assert!(out[0][0] == TransferCommand::QueryBarrier);
+        assert!(
+            out[0][1]
+                == TransferCommand::ResetQueries {
+                    pool,
+                    first: 0,
+                    count: 4
+                }
+        );
     }
 }

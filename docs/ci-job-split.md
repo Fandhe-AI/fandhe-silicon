@@ -101,3 +101,12 @@ spec の本文・決定の内容は転記しない（[spec-confidentiality](../.
 | 表の行 | 前の値 → 今の値 | 確かめ方 |
 | ------ | --------------- | -------- |
 | 本リポの CI の現状の `deny` ジョブの「呼んでいるもの」 | 列に `make test-inventory-trace-check`・`make test-texture-format-key-check`・`make test-feature-key-check`・`make test-record-summary`・`make test-wasm-node-check`・`make test-public-api-diff`・`make test-rerun-compare` がある → `deny` ジョブからは外れ、`test-hooks` ジョブ（`ubuntu-latest`）が呼ぶ（依存の取得に頼らない回帰テスト。`test-hooks` は toolchain を入れる）。check 名・`ci-complete` の `needs` は変えていない | `grep -n -E 'run: make test-(inventory-trace-check\|texture-format-key-check\|feature-key-check\|record-summary\|wasm-node-check\|public-api-diff\|rerun-compare)$' .github/workflows/ci.yml`（`test-hooks` ジョブの 7 件だけが返る） |
+
+## 今の値の補い（base b40f25f）
+
+記録時点の表と既存の節は書き換えない。以下は base `b40f25f` に本 PR の変更を当てた今の値。
+
+| 表の行 | 前の値 → 今の値 | 確かめ方 |
+| ------ | --------------- | -------- |
+| `wasm-arm64` ジョブが流す make | `make wasm-verify`・`make wasm-size`・`make wasm-node-check`・`make wasm-web-load-check` の 4 つ → 続けて `make wasm-bundler-load-check` があり 5 つ | `grep -n 'run: make wasm-\|run: npm ci' .github/workflows/ci.yml` |
+| `wasm-arm64` ジョブの npm の step | なし → `make wasm-web-load-check` の後に `npm ci --ignore-scripts --no-audit --no-fund`（`working-directory: wasm/node/bundler`）があり、その次が `make wasm-bundler-load-check` | 同上 |

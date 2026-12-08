@@ -431,3 +431,12 @@ glue の 7 つの export は TASK-2957 の範囲（量の測定の再測定は T
 | 表の行 | 前の値 → 今の値 | 確かめ方 |
 | ------ | --------------- | -------- |
 | check 21 の npm パッケージのファイルの検査 | pathspec に除外なし → `wasm/node/bundler` を除く（同じ置き場は別の 5 行で照らす） | `grep -n '21 no npm package files' scripts/test-wasm-node-check.sh` |
+
+## 今の値の補い（base b40f25f）
+
+記録時点の表と既存の節は書き換えない。以下は base `b40f25f` に本 PR の変更を当てた今の値。
+
+| 表の行 | 前の値 → 今の値 | 確かめ方 |
+| ------ | --------------- | -------- |
+| `wasm-arm64` ジョブが流す make | `make wasm-verify`・`make wasm-size`・`make wasm-node-check`・`make wasm-web-load-check` の 4 つ → 続けて `make wasm-bundler-load-check` があり 5 つ | `grep -n 'run: make wasm-\|run: npm ci' .github/workflows/ci.yml` |
+| `wasm-arm64` ジョブの npm の step | なし → `make wasm-web-load-check` の後に `npm ci --ignore-scripts --no-audit --no-fund`（`working-directory: wasm/node/bundler`）があり、その次が `make wasm-bundler-load-check` | 同上 |

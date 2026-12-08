@@ -1,6 +1,6 @@
 # Metal の背後実装の能力の問合せの probe（TASK-182）の所在と本リポの現状
 
-Metal の背後実装の能力の問合せのうち、3 機能の probe の登録の表と `S3` を返す純粋な規則の所在と、本リポで観測できる事実を置く。
+Metal の背後実装の能力の問合せのうち、3 機能の probe の登録の表・`S3` を返す純粋な規則・device の作成時の probe と接続の所在と、本リポで観測できる事実を置く。
 spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）。能力の表と問合せは [metal-capability-query](metal-capability-query.md) にある。
 
 ## 記録の所在
@@ -14,9 +14,12 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 登録の表 | `crates/contract/src/backend_metal.rs` の `METAL_PROBE_TABLE`（行の型 `MetalProbeRow`・行数 `METAL_PROBE_COUNT`・ソースの定数 `METAL_PROBE_SOURCE_*`） | `grep -n -e 'METAL_PROBE_TABLE' -e 'struct MetalProbeRow' crates/contract/src/backend_metal.rs` |
 | 結果の型 | `MetalProbeSnapshot`（登録の表の行の順に「通ったか」を持つ。`passed(feature)` は登録の無い鍵で `false`） | `grep -n 'struct MetalProbeSnapshot' crates/contract/src/backend_metal.rs` |
 | 規則の関数 | `metal_probe_apply`・`metal_capability_with_probe`・定数 `METAL_PROBE_PASSED_QUERY`。下位の API を呼ばない純粋な関数 | `grep -n -e 'fn metal_probe_apply' -e 'fn metal_capability_with_probe' crates/contract/src/backend_metal.rs` |
-| 試験 | `backend_metal::capability_tests`（置き換えた 1 本）と `backend_metal::probe_rule_tests`。device に触らない | `cargo test -p fandhe-silicon-contract --all-features --lib backend_metal::` |
+| device の欄と probe の流し方 | `MetalDevice` の欄 `probe`（試験専用の `probe_compile_calls`）・`MetalDevice::run_probes`・`compile_probe_row`。`MetalDevice::new` が 1 回だけ流す | `grep -n -e 'fn run_probes' -e 'fn compile_probe_row' crates/contract/src/backend_metal.rs` |
+| 純粋な部品 | `metal_probe_run`（行の順に閉包を 1 回ずつ呼ぶ）・`metal_probe_inject`（差し込みを結果に当てる） | `grep -n -e 'fn metal_probe_run' -e 'fn metal_probe_inject' crates/contract/src/backend_metal.rs` |
+| 差し込みの欄 | `Faults::probe_compile_fails`・`Faults::probe_compile_fails_for`。`request_with` が `MetalDevice::new` の後に当てる | `grep -n 'probe_compile_fails' crates/contract/src/backend_metal.rs` |
+| 試験 | `backend_metal::capability_tests`（置き換えた 1 本）・`backend_metal::probe_rule_tests`・`backend_metal::probe_fault_tests`。device に触らない | `cargo test -p fandhe-silicon-contract --all-features --lib backend_metal::` |
 
-絞った形は `cargo test -p fandhe-silicon-contract --all-features --lib -- backend_metal::capability_tests backend_metal::probe_rule_tests`。
+絞った形は `cargo test -p fandhe-silicon-contract --all-features --lib -- backend_metal::capability_tests backend_metal::probe_rule_tests backend_metal::probe_fault_tests`。
 
 ## 登録の表と S3 を返す規則（1/4）
 
@@ -68,4 +71,59 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 running 15 tests
 ...
 test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 1363 filtered out
+```
+
+## request の中の probe と接続（2/4）
+
+### probe の流し方
+
+`MetalDevice::new` が `capture_capabilities` の後に、登録の表の行の順に 1 回ずつコンパイルして結果を `probe` に保つ。流すのは device を作るときの 1 回だけで、`query`・`query_ex` は保った結果を読むだけで下位の API を呼ばない。
+
+1 行のコンパイルは `compile_probe_row` が行い、次の順に進む。どこかで失敗した行は「通らなかった」になる。
+
+1. `newLibraryWithSource_options_error`（コンパイルの設定は渡さない）
+2. `newFunctionWithName`（行の入口名）
+3. `newComputePipelineStateWithFunction_error`
+
+作った library・function・pipeline は捨てる。パイプラインの表には登録せず、ハンドルも作らない。実行・投入・device のメモリへの書き込みはしない。
+
+### query・query_ex
+
+`query`・`query_ex` は `metal_capability_with_probe(capabilities, probe, feature)` を返す（`query` はその段階）。表の戻りが `S2` で、その機能の行が通ったときだけ `S3`・理由なし・`ProbeCompile`。`S0`・`Unsupported`・`Unlisted` は変わらない。
+
+### 差し込み
+
+`request_with` は `MetalDevice::new` の後に、`apple_family_no_above`・`capability_capture_fails` と同じ場所で `metal_probe_inject` を当てる。
+
+| `Faults` の欄 | 効果 |
+| ------------- | ---- |
+| `probe_compile_fails` | 全行を通らなかったことにする |
+| `probe_compile_fails_for` | その鍵の行だけを通らなかったことにする（登録の無い鍵は何も変えない） |
+
+### 試験（device に触らない）
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `probe_fault_tests::run_calls_the_closure_once_per_row_in_table_order` | 閉包が表の行の順に 1 回ずつ呼ばれ、戻りが結果にそのまま入る |
+| `probe_fault_tests::inject_gives_the_expected_value_for_every_combination` | 入力の結果 4 通り × `fails_all` 2 通り × 鍵 5 通り（なし・登録の 3 鍵・登録の無い鍵）の戻りがリテラルの期待と一致する |
+| `probe_fault_tests::s3_requires_a_table_s2_and_a_row_that_was_not_failed` | 捕捉 5 つ × 差し込み 5 通り × 登録の 3 鍵で、`S3` になるのは表の戻りが `S2` で行が落とされていない組だけ。ほかは `metal_capability_of` と同じ |
+| `probe_fault_tests::injecting_an_unregistered_key_changes_no_key` | 登録の無い鍵の差し込みは結果を変えない |
+
+### device の値の期待の直し（前 → 後）
+
+| 場所 | 前 | 後 |
+| ---- | -- | -- |
+| `backend_metal_capability.rs` の `EXPECTED` の `FEATURE_SHADER_F16` | `S2` | `S3_PROBED`（`S3`・理由なし・`ProbeCompile`） |
+| 同 `FEATURE_SUBGROUP` | `S2` | `S3_PROBED` |
+| 同 `FEATURE_SHADER_FLOAT32_ATOMIC` | `S2` | `S3_PROBED` |
+| `family_no_device_tests::a_no_above_the_ceiling_gives_the_table_values_over_the_device` の期待 | 表の値 `values[c]` | 表の値に全行が通った probe の規則を当てた値 |
+| [metal-capability-query](metal-capability-query.md) の device の値の文 | 表だけから答える・`S3` 以上の分岐は無い | 表と保った probe の結果から答える |
+| [metal-family-answer](metal-family-answer.md) の device の試験の行 | 1/3 の表の値 | 表の値に probe の規則を当てた値 |
+
+### 確かめの出力
+
+```text
+$ cargo test -p fandhe-silicon-contract --all-features --lib -- backend_metal::capability_tests backend_metal::probe_rule_tests backend_metal::probe_fault_tests
+running 19 tests
+test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 1389 filtered out
 ```

@@ -132,6 +132,10 @@ name = "backend_cuda_profiles"
 required-features = ["backend-cuda"]
 
 [[test]]
+name = "backend_cuda_query_set"
+required-features = ["backend-cuda", "fault-injection", "native-blocking-wait"]
+
+[[test]]
 name = "backend_cuda_reach"
 required-features = ["backend-cuda"]
 
@@ -274,6 +278,10 @@ required-features = ["backend-metal", "graphics"]
 [[test]]
 name = "backend_metal_artifact_errors"
 required-features = ["backend-metal", "graphics", "artifact-inspection"]
+
+[[test]]
+name = "backend_metal_profiles"
+required-features = ["backend-metal"]
 
 [[test]]
 name = "backend_metal_artifact_failure_check"
