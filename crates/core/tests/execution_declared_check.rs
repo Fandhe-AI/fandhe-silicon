@@ -42,6 +42,18 @@ fn c1_binding_count_match_is_accepted() {
     assert!(r.is_ok(), "{r:?}");
 }
 
+// ART-93
+/// 宣言 2 件（slot 0・1）に対し `slots` が 1 件だと C1 で拒否され、宣言を 1 件にそろえると通る（TASK-475 のポインタ）。
+#[test]
+fn c1_two_declared_for_one_slot_is_rejected() {
+    let layout = BindingLayout::new(vec![0]);
+    let two = [spec(0, &[4], &[1]), spec(1, &[4], &[1])];
+    let rejected = validate_declared_operands(&two, &layout);
+    assert!(is_rejected_by(&rejected, "C1"), "{rejected:?}");
+    let accepted = validate_declared_operands(&two[..1], &layout);
+    assert!(accepted.is_ok(), "{accepted:?}");
+}
+
 // COMP-98
 /// 宣言 3 件（slot 0・1・2）に対し `slots` が 2 件だと C1 で拒否され、宣言を 2 件にそろえると通る（TASK-771 のポインタ）。
 #[test]
@@ -76,6 +88,17 @@ fn c3_stride_with_more_dimensions_than_shape_is_rejected() {
     let rejected = validate_declared_operands(&[spec(0, &[4], &[1, 1])], &layout);
     assert!(is_rejected_by(&rejected, "C3"), "{rejected:?}");
     let accepted = validate_declared_operands(&[spec(0, &[4, 4], &[1, 1])], &layout);
+    assert!(accepted.is_ok(), "{accepted:?}");
+}
+
+// ART-93
+/// `shape` 2 次元・`stride` 3 次元の宣言は C3 で拒否され、`stride` を 2 次元にそろえると通る（TASK-475 のポインタ）。
+#[test]
+fn c3_three_stride_dimensions_for_two_shape_dimensions_is_rejected() {
+    let layout = BindingLayout::new(vec![0]);
+    let rejected = validate_declared_operands(&[spec(0, &[2, 3], &[3, 1, 1])], &layout);
+    assert!(is_rejected_by(&rejected, "C3"), "{rejected:?}");
+    let accepted = validate_declared_operands(&[spec(0, &[2, 3], &[3, 1])], &layout);
     assert!(accepted.is_ok(), "{accepted:?}");
 }
 
