@@ -14739,10 +14739,21 @@ mod imp {
                 .filter(|(f, _)| matches!(f, TextureFormat::Astc { .. }))
                 .count();
             assert_eq!(astc, 42);
-            let mut values: Vec<_> = mapped.iter().map(|(_, v)| *v).collect();
+            // 既存の別名: Depth24Plus は Depth32Float と同じ MTLPixelFormat に写る。
+            // 別名の 1 組を明示して外し、残り 113 形式の写し先が一意であることを確かめる。
+            let value_of = |f: TextureFormat| mapped.iter().find(|(g, _)| *g == f).map(|(_, v)| *v);
+            assert_eq!(
+                value_of(TextureFormat::Depth24Plus),
+                value_of(TextureFormat::Depth32Float)
+            );
+            let mut values: Vec<_> = mapped
+                .iter()
+                .filter(|(f, _)| *f != TextureFormat::Depth24Plus)
+                .map(|(_, v)| *v)
+                .collect();
             values.sort_unstable();
             values.dedup();
-            assert_eq!(values.len(), 114);
+            assert_eq!(values.len(), 113);
         }
     }
 
