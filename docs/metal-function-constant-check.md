@@ -49,3 +49,38 @@ device の要る試験（`required_constant_precheck`・2 本。どちらも `#[
 | ---- | ---- |
 | `a_required_function_constant_in_a_metallib_is_rejected_before_the_pipeline_state` | 必須の定数 1 個を使う metallib が `ArtifactRejected { kind: "metallib" }`（index 0）で拒まれ、表の件数が変わらない。呼び直しても同じ |
 | `metallibs_without_required_constants_still_build` | 定数なしの metallib と、`is_function_constant_defined` で守った定数だけの metallib は `Ok` で、表の件数が 1 ずつ増える |
+
+## 実行時に受けた GEMM の入口の定数なしの入力の試験（2/3）
+
+実行時に受ける `gemm_simdgroup_tiled`（f32）と `gemm_simdgroup_tiled_f16`（f16）を、function constant を渡さない MSL の入力で `create_pipeline` に渡し、同じプロセスで拒否が返ることを確かめる。
+
+| 項目 | 値 |
+| ---- | -- |
+| module | `metal_g9_device_tests::function_constant_precheck` |
+| cfg | ファイルは `test`・`backend-metal`・`test-support`。device の部分（`on_device`）は macOS と `native-blocking-wait` |
+| 所在の探し方 | `grep -n 'mod function_constant_precheck' crates/contract/src/metal_g9_device_tests.rs` |
+
+device に触らない試験（2 本）。
+
+```text
+cargo test -p fandhe-silicon-contract --features backend-metal,test-support --lib metal_g9_device_tests::function_constant_precheck
+```
+
+| 試験 | 入力と期待 |
+| ---- | ---------- |
+| `unspecialized_inputs_pass_the_g9_entry_names_through` | f32・f16 の起動の形から作った `Msl`・`MslWithOptions`（`Safe`）の入力の入口名が、それぞれの入口名と等しく、ソースがそのまま渡る。`MslSpecialized` の定数は起動の形の並びと同じ |
+| `missing_required_reason_shape_is_recognized` | `required function constant at index N was not provided`（番号が複数でも）は真。別の文と空の文字列は偽 |
+
+device の要る試験（2 本。どちらも `#[ignore = "touches the Metal device; run only in a dedicated device session"]` 付き）。
+
+```text
+FANDHE_SILICON_KERNEL_MANIFEST=<一覧の絶対パス> FANDHE_SILICON_KERNEL_DIR=<ソースのディレクトリ> \
+  cargo test -p fandhe-silicon-contract --features backend-metal,native-blocking-wait,test-support --lib -- --ignored --test-threads=1 metal_g9_device_tests::function_constant_precheck
+```
+
+| 試験 | 期待 |
+| ---- | ---- |
+| `unspecialized_gemm_f32_is_rejected_in_process_then_specialized_builds` | 定数なしの `Msl` が `ArtifactRejected { kind: "msl" }` で拒まれ、reason は `required function constant at index` で始まり `was not provided` で終わる。続けて同じ device で定数を渡した `MslSpecialized` は `Ok`。定数なしの `MslWithOptions`（`Safe`）も同じ拒否 |
+| `unspecialized_gemm_f16_is_rejected_in_process_then_specialized_builds` | f16 の入口で同じ |
+
+環境変数が無いときは `kernel setup failed: manifest: ...` の固定の文で失敗する。
