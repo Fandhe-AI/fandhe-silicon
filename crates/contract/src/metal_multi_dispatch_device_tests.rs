@@ -91,6 +91,102 @@ fn expected_dispatches(count: u32) -> Result<Vec<ExpectedDispatch>, CaseError> {
     Ok((0..count).map(|_| one.clone()).collect())
 }
 
+/// 回数を増やして流す順。
+const COUNTS: [u32; 7] = [1, 8, 64, 512, 4_096, 32_768, 262_144];
+
+/// 一致が必須の回数。流しが失敗しても不一致として扱う。
+const REQUIRED: [u32; 2] = [1, 8];
+
+/// 契約のエラーを写した種類の語（`dispatch_flow::error_kind` の出力）。
+/// 流しの本体が作る固定の語は含めない。ここに無い語は不一致にする。
+const CONTRACT_KINDS: [&str; 21] = [
+    "invalid-combination",
+    "device-unavailable",
+    "device-lost",
+    "device-mismatch",
+    "invalid-argument",
+    "allocation-failed",
+    "artifact-rejected-msl",
+    "artifact-rejected-pipeline",
+    "artifact-rejected-cuda-c",
+    "artifact-rejected-module",
+    "artifact-rejected-function",
+    "artifact-rejected",
+    "validation-failed",
+    "timeout",
+    "unsupported",
+    "capability-insufficient",
+    "device-identity-mismatch",
+    "unsupported-extension-default",
+    "backend-failure",
+    "capacity-exceeded",
+    "other",
+];
+
+/// 1 つの回数の観測。`Failed` は契約のエラーの種類の語を持つ。
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Observed {
+    Match,
+    Mismatch,
+    Failed(String),
+}
+
+/// 結果の行の `outcome` の欄。
+fn outcome(o: &Observed) -> String {
+    match o {
+        Observed::Match => "match".to_string(),
+        Observed::Mismatch => "mismatch".to_string(),
+        Observed::Failed(kind) => format!("failed:{kind}"),
+    }
+}
+
+/// 回数ごとの結果の行。
+fn count_line(n: u32, o: &Observed) -> String {
+    format!("dispatch-count n={n} outcome={}", outcome(o))
+}
+
+/// 出力を参照と比べた観測。
+fn observe_output(n: u32, out: &[f32]) -> Observed {
+    match repeat_verdict(n, out) {
+        Verdict::Match => Observed::Match,
+        _ => Observed::Mismatch,
+    }
+}
+
+/// 流しの失敗の表示（`... kind=<種類>`）から種類の語を取り出す。
+fn run_failure_kind(text: &str) -> Option<&str> {
+    text.rsplit_once("kind=").map(|(_, kind)| kind)
+}
+
+/// 種類の語を観測にする。契約のエラーの語の一覧にある語だけを `Failed` にし、
+/// 種類が取れない・空・一覧に無い語は不一致にする。
+fn failure_observed(kind: Option<&str>) -> Observed {
+    match kind {
+        Some(k) if CONTRACT_KINDS.contains(&k) => Observed::Failed(k.to_string()),
+        _ => Observed::Mismatch,
+    }
+}
+
+/// 回数を順に流して行を出す。不一致、または一致が必須の回数の失敗は `Mismatch`。
+/// それ以外の失敗の行を出したら以降は流さず `Match` で終える。
+fn scan(
+    counts: &[u32],
+    mut run: impl FnMut(u32) -> Observed,
+    mut emit: impl FnMut(&str),
+) -> Verdict {
+    for &n in counts {
+        let o = run(n);
+        emit(&count_line(n, &o));
+        match o {
+            Observed::Match => {}
+            Observed::Mismatch => return Verdict::Mismatch,
+            Observed::Failed(_) if REQUIRED.contains(&n) => return Verdict::Mismatch,
+            Observed::Failed(_) => return Verdict::Match,
+        }
+    }
+    Verdict::Match
+}
+
 /// device に投入して待ち、出力を読む部分と、それを使う `#[ignore]` 付きの試験。
 #[cfg(all(target_os = "macos", feature = "native-blocking-wait"))]
 mod device {
@@ -103,8 +199,8 @@ mod device {
     };
 
     use super::{
-        ADD_ENTRY, MSL_SOURCE, check_count, expected_dispatches, initial, repeat_launch,
-        repeat_verdict, shared_buffers,
+        ADD_ENTRY, COUNTS, MSL_SOURCE, check_count, expected_dispatches, failure_observed, initial,
+        observe_output, repeat_launch, repeat_verdict, run_failure_kind, scan, shared_buffers,
     };
     use crate::backend_metal::MetalDeviceProvider;
     use crate::dispatch_call_probe::CallProbe;
@@ -196,6 +292,34 @@ mod device {
         // 項目 ID のポインタ: CMD-2
         repeat_case("multi_dispatch_n8", "CMD-2", 8);
     }
+
+    #[test]
+    #[ignore = "touches the Metal device; run only in a dedicated device session"]
+    fn dispatch_count_grows_in_one_submit_until_first_failure() {
+        // 項目 ID のポインタ: CMD-2
+        for n in COUNTS {
+            check_count(n).expect("count");
+        }
+        let launch = repeat_launch();
+        let init = initial();
+        judge(&subject("multi_dispatch_scale", "CMD-2"), || {
+            let device = match open_device() {
+                Ok(d) => d,
+                Err(e) => {
+                    println!("{e}");
+                    return Verdict::Mismatch;
+                }
+            };
+            scan(
+                &COUNTS,
+                |n| match run_repeated(device.as_ref(), kernel(&launch), &init, n) {
+                    Ok(out) => observe_output(n, &out),
+                    Err(e) => failure_observed(run_failure_kind(&e.to_string())),
+                },
+                |line| println!("{line}"),
+            )
+        });
+    }
 }
 
 #[cfg(test)]
@@ -272,5 +396,128 @@ mod pure_tests {
     fn msl_source_defines_one_entry() {
         assert_eq!(MSL_SOURCE.matches("kernel void ").count(), 1);
         assert!(MSL_SOURCE.contains(&format!("kernel void {ADD_ENTRY}(")));
+    }
+
+    #[test]
+    fn counts_are_in_order_and_accepted() {
+        assert!(COUNTS.windows(2).all(|w| w[0] < w[1]));
+        for n in COUNTS {
+            assert_eq!(check_count(n), Ok(()));
+        }
+        assert_eq!(REQUIRED, COUNTS[..2]);
+    }
+
+    #[test]
+    fn count_lines_have_the_fixed_shape() {
+        assert_eq!(
+            count_line(1, &Observed::Match),
+            "dispatch-count n=1 outcome=match"
+        );
+        assert_eq!(
+            count_line(64, &Observed::Mismatch),
+            "dispatch-count n=64 outcome=mismatch"
+        );
+        assert_eq!(
+            count_line(4096, &Observed::Failed("timeout".to_string())),
+            "dispatch-count n=4096 outcome=failed:timeout"
+        );
+    }
+
+    #[test]
+    fn run_failure_kind_takes_the_trailing_kind() {
+        assert_eq!(
+            run_failure_kind("run failed: stage=repeat step=dispatch kind=timeout"),
+            Some("timeout")
+        );
+        assert_eq!(run_failure_kind("something else"), None);
+    }
+
+    #[cfg(all(feature = "native-blocking-wait", not(target_arch = "wasm32")))]
+    #[test]
+    fn run_failure_kind_reads_the_real_display() {
+        let e = crate::dispatch_flow::RunError::new("repeat", "submit", "timeout");
+        assert_eq!(run_failure_kind(&e.to_string()), Some("timeout"));
+    }
+
+    #[test]
+    fn flow_kinds_are_mismatch_and_contract_kinds_are_failed() {
+        for k in [
+            "zero-count",
+            "no-compute",
+            "not-complete",
+            "length-mismatch",
+            "size-overflow",
+            "output-count",
+            "",
+            "unknown-new-kind",
+        ] {
+            assert_eq!(failure_observed(Some(k)), Observed::Mismatch);
+        }
+        assert_eq!(failure_observed(None), Observed::Mismatch);
+        for k in ["timeout", "allocation-failed"] {
+            assert_eq!(failure_observed(Some(k)), Observed::Failed(k.to_string()));
+        }
+    }
+
+    fn scripted(fail_at: u32, o: Observed) -> impl Fn(u32) -> Observed {
+        move |n| {
+            if n == fail_at {
+                o.clone()
+            } else {
+                Observed::Match
+            }
+        }
+    }
+
+    #[test]
+    fn scan_stops_after_the_first_failure_and_matches() {
+        let f = scripted(64, Observed::Failed("timeout".to_string()));
+        let (mut lines, mut calls) = (Vec::new(), 0);
+        let v = scan(
+            &COUNTS,
+            |n| {
+                calls += 1;
+                f(n)
+            },
+            |l| lines.push(l.to_string()),
+        );
+        assert_eq!(v, Verdict::Match);
+        assert_eq!(calls, 3);
+        assert_eq!(lines.len(), 3);
+        assert_eq!(lines[2], "dispatch-count n=64 outcome=failed:timeout");
+    }
+
+    #[test]
+    fn scan_mismatch_fails_at_any_count() {
+        let f = scripted(512, Observed::Mismatch);
+        let mut lines = Vec::new();
+        let v = scan(&COUNTS, f, |l| lines.push(l.to_string()));
+        assert_eq!(v, Verdict::Mismatch);
+        assert_eq!(lines.len(), 4);
+    }
+
+    #[test]
+    fn scan_requires_one_and_eight() {
+        for n in [1u32, 8] {
+            let f = scripted(n, Observed::Failed("timeout".to_string()));
+            assert_eq!(scan(&COUNTS, f, |_| {}), Verdict::Mismatch);
+        }
+    }
+
+    #[test]
+    fn scan_all_match() {
+        let mut lines = Vec::new();
+        let v = scan(&COUNTS, |_| Observed::Match, |l| lines.push(l.to_string()));
+        assert_eq!(v, Verdict::Match);
+        assert_eq!(lines.len(), COUNTS.len());
+    }
+
+    #[test]
+    fn observe_output_uses_the_reference() {
+        let want = reference(8).expect("reference");
+        assert_eq!(observe_output(8, &want), Observed::Match);
+        let mut off = want.clone();
+        off[0] += 1.0;
+        assert_eq!(observe_output(8, &off), Observed::Mismatch);
     }
 }
