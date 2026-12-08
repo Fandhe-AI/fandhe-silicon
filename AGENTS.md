@@ -66,7 +66,8 @@ P0 と P1 はいずれも ai-review のレビュージョブを失敗させる�
     `ci-complete` が skipped を許容するのは `pull_request` のときだけ。この形から外れる `if`（main への push で起動しない形を含む）・許容の条件を広げる変更は **P1**
   - `wasm-macos` は `ubuntu-24.04-arm` の `wasm-arm64` に置き換える（2026-11-30。NEON の参照との照合に arm64 が要る）。
     `scripts/ci-frame-check.sh` の `ALLOWED_LABELS` に足してよいのは、このジョブのための `ubuntu-24.04-arm` だけ（ほかのラベルの追加は **P1**）
-  - 省くのは `main` 向けの PR だけ。base が `main` 以外の PR と、`main` への push（`github.base_ref` が空）は全体を実行する。
+  - （変更のパスによる step の省略は）省くのは `main` 向けの PR だけ。base が `main` 以外の PR と、`main` への push（`github.base_ref` が空）は全体を実行する
+    （上の macOS の 2 ジョブは別で、base を問わず PR では起動しない）。
     `main` の失敗は revert を含めて直ちに是正する（`main-red-notify.yml` が Issue で知らせる）
   - 差分を判定できないとき（差分の取得失敗・作業ツリーの汚れ・symlink の変更・不正な glob 等）は `changed-paths` が
     全体実行に倒す。出力が欠けたときも省かない
