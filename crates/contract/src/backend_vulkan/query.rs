@@ -397,9 +397,9 @@ struct ResolveRange {
 
 /// `resolve_query_set` の記録の時点の照らし。device に触らない。
 ///
-/// - 順: 記録先が開いている・ロスト・組のハンドル・解決先のバッファ・解決先の用途・範囲と整列と長さ・確かめていない解決先
+/// - 順: 記録先が開いている・ロスト・組のハンドル・解決先のバッファ・解決先の用途・範囲と整列と長さ・`query_count` が 0（何も記録せず `Ok(None)`）・確かめていない解決先
 /// - `ledger_check` は解決先を台帳に当てた結果で、呼び出し側がバッファの表の錠の中で求める
-/// - 通って `query_count` が 0 なら `Ok(None)`（何も記録しない）
+/// - `query_count` が 0 のときは台帳の照らしの前に `Ok(None)` を返す（台帳の結果は見ない）
 fn check_resolve_record(
     encoder_open: bool,
     ensure_not_lost: impl FnOnce() -> Result<(), ContractError>,
@@ -680,7 +680,7 @@ impl QuerySetOps for VulkanDevice {
     }
 
     /// 記録先・ロスト・組のハンドル・解決先のバッファ・解決先の用途・範囲と整列と長さ・確かめていない解決先の順に照らし、
-    /// 記録先の列の末尾に解決を足す。`query_count` が 0 なら何も足さずに `Ok`。
+    /// 記録先の列の末尾に解決を足す。`query_count` が 0 なら、確かめていない解決先の照らしより前に何も足さずに `Ok`。
     ///
     /// 照らしの失敗は記録先も表も台帳も変えない。書かれていない添字の値は決まらず、待たない。
     fn resolve_query_set(
@@ -1511,7 +1511,7 @@ mod tests {
     }
 
     #[test]
-    fn resolve_of_zero_queries_records_nothing_but_still_checks_the_ledger() {
+    fn resolve_of_zero_queries_records_nothing_before_the_ledger_check() {
         let record = |r, ledger| {
             resolve_check(
                 true,
