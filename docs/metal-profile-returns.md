@@ -12,7 +12,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 項目 | 事実 | 確かめ方 |
 | ---- | ---- | -------- |
 | 実装 | `crates/contract/src/backend_metal.rs` の `request_with` と `metal_capability_of` | `crates/contract/src/backend_metal.rs` |
-| 試験 | `crates/contract/tests/backend_metal_profiles.rs`（device に触らない）と、`backend_metal.rs` の `mod capability_tests` の `ids_outside_the_key_list_are_unlisted` | 下の「確かめ方」 |
+| 試験 | `crates/contract/tests/backend_metal_profiles.rs`（device に触らない試験と、`#[ignore]` 付きの device の要る試験 2 本）と、`backend_metal.rs` の `mod capability_tests` の `ids_outside_the_key_list_are_unlisted` | 下の「確かめ方」 |
 | cfg | 統合試験は feature `backend-metal` かつ `target_os = "macos"`。lib の試験はどの OS でも流れる | `crates/contract/Cargo.toml` |
 | 関連 | device の取得は [metal-device-request.md](./metal-device-request.md)、能力の問合せは [metal-capability-query.md](./metal-capability-query.md) | 各文書 |
 
