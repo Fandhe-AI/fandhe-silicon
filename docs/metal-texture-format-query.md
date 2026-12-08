@@ -730,7 +730,7 @@ cargo test -p fandhe-silicon-contract --features backend-metal,graphics,fault-in
 | `bc_texture_compression` が真（family の有無によらない） | `S2`・理由なし・`RuntimeApi` |
 | `bc_texture_compression` が偽（family の有無によらない） | `Unsupported`・`NotSupported`・`RuntimeApi` |
 
-機能の表 `METAL_FEATURE_TABLE`・`texture_format_features` の値・作成の写しは変わらない。
+機能の表 `METAL_FEATURE_TABLE`・作成の写しは変わらない。`texture_format_features` は実装（既定実装のまま）が表の行を引くので、BC の 14 形式の値は表に足した行の評価値になる。
 
 | 定数（`fandhe_silicon_core::texture_format_key`） | 鍵 |
 | ---- | ---- |
