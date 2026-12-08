@@ -179,3 +179,94 @@ $ grep -n 'run: make wasm-\|run: npm ci\|test-wasm-bundler-load-check' .github/w
 681:        run: npm ci --ignore-scripts --no-audit --no-fund
 685:        run: make wasm-bundler-load-check
 ```
+
+## 完了の条件の確かめ（4/4）
+
+1/4〜3/4 の道具の導入・`bundler` の出力の読み込みの検査・`wasm-arm64` ジョブでの本体の実行を、`main` の push の CI の出力と手元の実行で確かめた。結果の欄は出力をそのまま写している。
+
+手元の実行は `origin/main` の `e000e46d` の上の作業ツリー（`docs/spec` の gitlink は `c4ee3ed818c59c8c453ffd15c8642bbc4910c2cb`）。CI は run `48050744296`（headSha `6dd3161ff28fb30183f734d81f7d4dfa7d93ef1a`、conclusion `success`）。ジョブ `wasm32 build + size + node (ubuntu-24.04-arm)` は job `147423803832`（conclusion `success`）、ジョブ `make deny (cargo-deny)` は job `147423803996`（conclusion `success`）。head は 3/4 のマージの commit `1928182c` を含む。
+
+| 確かめ | コマンド | 結果 |
+| ------ | -------- | ---- |
+| (1) run と job | `gh run view 48050744296 --json status,conclusion,headSha,jobs` と `git merge-base --is-ancestor 1928182c 6dd3161ff2` | 下の (1) のブロック |
+| (2) 本体の `tool:`・`summary:` の行 | `gh run view --job 147423803832 --log` の step `make wasm-bundler-load-check` の行を `tool:`・`summary:` で絞る | 下の (2) のブロック |
+| (3) 行の件数 | 同じ step の行を `init: combo=.*result=ok`・`label=ok`・`label=ng`・`label=not-run` で絞って数える | 下の (3) のブロック |
+| (4) 回帰テスト | `gh run view --job 147423803996 --log` を `test-wasm-bundler-load-check: ` で絞る | 下の (4) のブロック |
+| (5) 本体の step の所在 | `grep -n` で `Makefile`・`scripts/help.sh`・`.github/workflows/ci.yml` を引く（`Makefile`・`scripts/help.sh` は `-o` で行頭の名前だけを出す） | 下の (5) のブロック |
+| (6) 1/4〜3/4 の各コミットでの `crates`・`wasm/crates`・依存の変更 | コミットごとに `git diff --stat <c>^..<c> -- crates wasm/crates wasm/Cargo.toml wasm/Cargo.lock wasm/deps-approved.toml Cargo.lock deps-approved.toml`、続けて `git diff --numstat <c>^..<c> -- wasm/node/bundler/package.json wasm/node/bundler/package-lock.json`（`3b1100f3`・`1f3445be`・`1928182c`） | 下の (6) のブロック |
+
+(1)
+
+```text
+run 48050744296	completed	success	6dd3161ff28fb30183f734d81f7d4dfa7d93ef1a
+147423803832	wasm32 build + size + node (ubuntu-24.04-arm)	completed	success
+147423803996	make deny (cargo-deny)	completed	success
+$ git merge-base --is-ancestor 1928182c8ffa00147ef2ec065923472edf29ca03 6dd3161ff28fb30183f734d81f7d4dfa7d93ef1a && echo ancestor
+ancestor
+```
+
+(2)
+
+```text
+wasm32 build + size + node (ubuntu-24.04-arm)	make wasm-bundler-load-check	2026-12-08T11:37:43.1431514Z tool: bundler=@rspack/core version=2.3.6 node=v24.13.0
+wasm32 build + size + node (ubuntu-24.04-arm)	make wasm-bundler-load-check	2026-12-08T11:37:43.1461711Z summary: combos=4 items=44 ok=44 ng=0 not-run=0
+```
+
+(3)
+
+```text
+# job 147423803832 のログを保存し、step make wasm-bundler-load-check の行だけを step.log に絞って数えた
+$ grep -c 'init: combo=.*result=ok' step.log
+4
+$ grep 'item: combo=' step.log | grep -c 'label=ok'
+44
+$ grep 'item: combo=' step.log | grep -c 'label=ng'
+0
+$ grep 'item: combo=' step.log | grep -c 'label=not-run'
+0
+```
+
+(4)
+
+```text
+make deny (cargo-deny)	make test-wasm-bundler-load-check	2026-12-08T11:41:18.3393903Z test-wasm-bundler-load-check: 243 passed, 0 failed
+```
+
+(5)
+
+```text
+$ grep -n -o '^wasm-bundler-load-check:' Makefile
+95:wasm-bundler-load-check:
+$ grep -n -o '^  wasm-bundler-load-check scripts/wasm-bundler-load-check.sh' scripts/help.sh
+83:  wasm-bundler-load-check scripts/wasm-bundler-load-check.sh
+$ grep -n 'run: npm ci --ignore-scripts\|run: make wasm-bundler-load-check' .github/workflows/ci.yml
+680:        run: npm ci --ignore-scripts --no-audit --no-fund
+684:        run: make wasm-bundler-load-check
+```
+
+(6)
+
+```text
+== 3b1100f3
+== 1f3445be
+== 1928182c
+$ git diff --numstat <c>^..<c> -- wasm/node/bundler/package.json wasm/node/bundler/package-lock.json
+== 3b1100f3
+336	0	wasm/node/bundler/package-lock.json
+8	0	wasm/node/bundler/package.json
+== 1f3445be
+== 1928182c
+```
+
+完了の条件の正は private spec 側の記録に従う（ポインタのみ。`docs/spec/05-tasks.md` の TASK-249）。
+
+## 段（1/4〜4/4）
+
+| 段 | 内容 | Issue |
+| -- | ---- | ----- |
+| 1/4 | bundler の道具の導入と npm の置き場 | #13803 |
+| 2/4 | bundler の出力の読み込みと 11 項目の判定 | #13804 |
+| 3/4 | 本体の wasm-arm64 ジョブへの組み込み | #13805 |
+| 4/4 | 完了の条件の確かめ | #13806 |
+
+親 Issue は #1160。
