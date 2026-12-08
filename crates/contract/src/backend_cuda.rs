@@ -1872,6 +1872,17 @@ impl<G> Submissions<G> {
     }
 }
 
+/// 解決の書き込みを 1 回進めた結果。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WriteStep {
+    /// 書き終えた（書くものが無い場合を含む）。
+    Done,
+    /// 転送が終わっていない。次の観測で続ける。
+    Keep,
+    /// 書けなかった。
+    Failed,
+}
+
 /// 解決の書き込みの決着の 1 件。
 enum HostWriteVerdict {
     /// 完了をまだ観測できていない。
@@ -1891,7 +1902,7 @@ fn settle_host_writes<G>(
     subs: &mut Submissions<G>,
     lost: bool,
     classify: impl Fn(&G) -> GroupState,
-    mut write: impl FnMut(u64, bool) -> bool,
+    mut write: impl FnMut(u64, bool) -> WriteStep,
 ) {
     let due: Vec<u64> = subs.host_writes_due.iter().copied().collect();
     for sequence in due {
@@ -1916,13 +1927,17 @@ fn settle_host_writes<G>(
                 subs.host_writes_due.remove(&sequence);
                 write(sequence, false);
             }
-            HostWriteVerdict::Write => {
-                subs.host_writes_due.remove(&sequence);
-                if !write(sequence, true) {
+            HostWriteVerdict::Write => match write(sequence, true) {
+                WriteStep::Done => {
+                    subs.host_writes_due.remove(&sequence);
+                }
+                WriteStep::Keep => {}
+                WriteStep::Failed => {
+                    subs.host_writes_due.remove(&sequence);
                     subs.pending.remove(&sequence);
                     subs.failed.insert(sequence);
                 }
-            }
+            },
         }
     }
 }
@@ -3206,6 +3221,15 @@ struct Buffers {
     resolves: ResolveLedger,
     /// 投入の通し番号ごとの、ホストが解決先へ書く値の元。完了を最初に観測した呼び出しの中で書いて外す。
     resolve_writes: BTreeMap<u64, Vec<query::ResolveWrite<CudaEvent>>>,
+    /// 投入の通し番号ごとの、積んだが終わりを確かめていない解決の転送。写しは終わるまで持つ。
+    resolve_inflight: BTreeMap<u64, ResolveInflight>,
+}
+
+/// 専用の stream に積んだ解決の転送。`event` は積み終えた後に記録する。
+struct ResolveInflight {
+    stream: Arc<CudaStream>,
+    event: Option<CudaEvent>,
+    stagings: Vec<UploadStaging>,
 }
 
 /// 表から外したが、最後に使った投入の完了を確かめられていないバッファの列。バッファの表の錠の中に置く。
@@ -3877,28 +3901,78 @@ impl CudaDevice {
         subs.state_of(sequence, |e| self.classify_event(e))
     }
 
-    /// 通し番号の投入が捕まえた解決を、記録の順に解決先へ書く。`write` が偽なら捕まえた値を捨てるだけ。書けたら `true`。
+    /// 通し番号の投入が捕まえた解決を、記録の順に解決先へ書く。`write` が偽なら捕まえた値を捨てるだけ。
     ///
-    /// 値は基準の event からの経過（ナノ秒）で、添字の順に連続する区間ごとに転送して同期を確かめる。
+    /// 値は基準の event からの経過（ナノ秒）で、添字の順に連続する区間ごとに専用の stream へ積み、event を 1 つ記録する。
+    /// 積んだ転送と写しは `resolve_inflight` に持ち、転送の完了は待たずに問い合わせる。終わるまでは `Keep`。
     /// 表に無い解決先（解放を遅らせている）と、書かれていない添字は書かず、失敗にしない。
-    fn write_resolves(&self, buffers: &mut Buffers, sequence: u64, write: bool) -> bool {
+    fn write_resolves(&self, buffers: &mut Buffers, sequence: u64, write: bool) -> WriteStep {
+        if buffers.resolve_inflight.contains_key(&sequence) {
+            return self.poll_resolve_inflight(buffers, sequence, write);
+        }
         let Some(writes) = buffers.resolve_writes.remove(&sequence) else {
-            return true;
+            return WriteStep::Done;
         };
         if !write {
-            return true;
+            return WriteStep::Done;
         }
-        // 計算用の stream は同期しない。解決先は完了済みの投入が書いたもので、転送だけ専用の stream で待つ。
-        let Ok(transfer_stream) = self.stream.context().new_stream() else {
-            return false;
+        let Ok(mut inflight) = self.new_resolve_inflight() else {
+            return WriteStep::Failed;
         };
-        writes.iter().all(|resolve| {
+        if self
+            .enqueue_resolves(buffers, &writes, &mut inflight)
+            .is_err()
+        {
+            self.abandon_resolve_inflight(inflight);
+            return WriteStep::Failed;
+        }
+        if inflight.stagings.is_empty() {
+            return WriteStep::Done;
+        }
+        let recorded = guard_memory_panic("record_event", || {
+            self.driver_result("record_event", inflight.stream.record_event(None), |e| {
+                backend_failure("record_event", e)
+            })
+        });
+        match recorded {
+            Ok(event) => inflight.event = Some(event),
+            Err(_) => {
+                self.abandon_resolve_inflight(inflight);
+                return WriteStep::Failed;
+            }
+        }
+        buffers.resolve_inflight.insert(sequence, inflight);
+        self.poll_resolve_inflight(buffers, sequence, true)
+    }
+
+    /// 解決の転送用の stream を作る。失敗と panic は `driver_result` を通し、sticky error ならロストへ移す。
+    fn new_resolve_inflight(&self) -> Result<ResolveInflight, ContractError> {
+        let stream = guard_memory_panic("new_stream", || {
+            self.driver_result("new_stream", self.stream.context().new_stream(), |e| {
+                backend_failure("new_stream", e)
+            })
+        })?;
+        Ok(ResolveInflight {
+            stream,
+            event: None,
+            stagings: Vec::new(),
+        })
+    }
+
+    /// `writes` の値を転送用の stream へ積む。写しは `inflight` に持たせ、積んだ後に待たない。
+    fn enqueue_resolves(
+        &self,
+        buffers: &mut Buffers,
+        writes: &[query::ResolveWrite<CudaEvent>],
+        inflight: &mut ResolveInflight,
+    ) -> Result<(), ContractError> {
+        for resolve in writes {
             let Some(entry) = buffers
                 .map
                 .get_mut(&resolve.dst)
                 .filter(|entry| entry.generation == resolve.dst_generation)
             else {
-                return true;
+                continue;
             };
             let values = query::resolve_values(&resolve.events, |event| {
                 self.driver_result(
@@ -3906,28 +3980,71 @@ impl CudaDevice {
                     query::event_elapsed(&self.base_event, event),
                     |e| backend_failure("event_elapsed", e),
                 )
-            });
-            let Ok(values) = values else {
-                return false;
-            };
-            query::value_runs(resolve.dst_offset, &values)
-                .into_iter()
-                .all(|(offset, bytes)| {
-                    let Ok(from) = usize::try_from(offset) else {
-                        return false;
-                    };
-                    if self.is_lost() {
-                        return false;
-                    }
-                    let Ok(mut staging) = UploadStaging::with_capacity(bytes.len()) else {
-                        return false;
-                    };
-                    staging.fill(&bytes);
-                    let sent =
-                        self.send_resolve_chunk(&transfer_stream, &mut entry.slice, from, &staging);
-                    finish_transfer(sent, staging).is_ok()
+            })?;
+            for (offset, bytes) in query::value_runs(resolve.dst_offset, &values) {
+                let from = usize::try_from(offset)
+                    .map_err(|_| ContractError::InvalidArgument("range exceeds usize".into()))?;
+                if self.is_lost() {
+                    return Err(ContractError::BackendFailure {
+                        op: "memcpy_htod",
+                        backend: BACKEND,
+                        detail: "device is lost".into(),
+                    });
+                }
+                let mut staging = UploadStaging::with_capacity(bytes.len())?;
+                staging.fill(&bytes);
+                inflight.stagings.push(staging);
+                let staging = inflight.stagings.last().expect("pushed just above");
+                self.enqueue_resolve_chunk(&inflight.stream, &mut entry.slice, from, staging)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// 転送中の解決の完了を問い合わせる。`write` が偽なら転送を待ち直して捨てる。完了までは `Keep`。
+    fn poll_resolve_inflight(
+        &self,
+        buffers: &mut Buffers,
+        sequence: u64,
+        write: bool,
+    ) -> WriteStep {
+        let Some(inflight) = buffers.resolve_inflight.remove(&sequence) else {
+            return WriteStep::Done;
+        };
+        if !write {
+            self.abandon_resolve_inflight(inflight);
+            return WriteStep::Done;
+        }
+        let state = inflight
+            .event
+            .as_ref()
+            .map_or(GroupState::Failed, |event| self.classify_event(event));
+        match state {
+            GroupState::Completed => WriteStep::Done,
+            GroupState::Pending => {
+                buffers.resolve_inflight.insert(sequence, inflight);
+                WriteStep::Keep
+            }
+            GroupState::Failed => {
+                self.abandon_resolve_inflight(inflight);
+                WriteStep::Failed
+            }
+        }
+    }
+
+    /// 終わりの分からない解決の転送を待ち直す。確かめられなければ、転送がまだ触りうる写しを落とさずに手放す。
+    fn abandon_resolve_inflight(&self, inflight: ResolveInflight) {
+        let confirmed = confirmed_after_record(
+            || self.take_record("transfer_synchronize"),
+            || {
+                inflight.stream.synchronize().inspect_err(|e| {
+                    let _ = self.enter_lost_if_sticky("transfer_synchronize", e.0);
                 })
-        })
+            },
+        );
+        if !confirmed {
+            std::mem::forget(inflight.stagings);
+        }
     }
     /// 識別子のバッファのうち、読み戻しの窓の中にあるものがあればその識別子を返す。印の錠だけを短く取る。
     fn readback_marked(&self, buffer_ids: &[u64]) -> Option<u64> {
@@ -4510,30 +4627,21 @@ impl CudaDevice {
         )
     }
 
-    /// 解決の値の写し `staging` を専用の `transfer_stream` で `slice` の `from` からの範囲へ転送し、その stream だけを同期する。
-    /// 計算用の stream は待たないので、後ろに積まれた投入や門に左右されない。失敗したら転送の stream を待ち直す。
-    fn send_resolve_chunk(
+    /// 解決の値の写し `staging` を専用の `transfer_stream` で `slice` の `from` からの範囲へ積む。待たない。
+    /// 写しは転送が終わるまで呼ぶ側が持つ。失敗と panic は `BackendFailure`（sticky error ならロスト）。
+    fn enqueue_resolve_chunk(
         &self,
         transfer_stream: &Arc<CudaStream>,
         slice: &mut CudaSlice<u8>,
         from: usize,
         staging: &UploadStaging,
-    ) -> (Result<(), ContractError>, bool) {
+    ) -> Result<(), ContractError> {
         let bytes = &staging.0;
-        transfer_flow(
-            "memcpy_htod",
-            || {
-                let copied = transfer_stream
-                    .memcpy_htod(bytes, &mut slice.slice_mut(from..from + bytes.len()));
-                self.driver_result("memcpy_htod", copied, |e| backend_failure("memcpy_htod", e))
-            },
-            || {
-                self.driver_result("memcpy_htod", transfer_stream.synchronize(), |e| {
-                    backend_failure("memcpy_htod", e)
-                })
-            },
-            || transfer_stream.synchronize().is_ok(),
-        )
+        guard_memory_panic("memcpy_htod", || {
+            let copied =
+                transfer_stream.memcpy_htod(bytes, &mut slice.slice_mut(from..from + bytes.len()));
+            self.driver_result("memcpy_htod", copied, |e| backend_failure("memcpy_htod", e))
+        })
     }
 
     /// `transfer_record` の個数が 0 なら、仕込みを外して失敗の記録を context に残す。0 でなければ個数を 1 つ減らす。
@@ -20297,7 +20405,11 @@ mod resolve_settle_tests {
             |g| *g,
             |sequence, write| {
                 writes.borrow_mut().push((sequence, write));
-                ok || !write
+                if ok || !write {
+                    WriteStep::Done
+                } else {
+                    WriteStep::Failed
+                }
             },
         );
     }
