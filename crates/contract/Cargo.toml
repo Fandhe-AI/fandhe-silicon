@@ -308,6 +308,10 @@ name = "backend_metal_runtime_error"
 required-features = ["backend-metal", "fault-injection", "native-blocking-wait"]
 
 [[test]]
+name = "backend_metal_shared"
+required-features = ["backend-metal"]
+
+[[test]]
 name = "backend_metal_texture"
 required-features = ["backend-metal", "graphics", "fault-injection"]
 
