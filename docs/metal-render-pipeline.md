@@ -38,7 +38,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 - 返す handle の番号は compute のパイプラインと 1 つの源から払い出し、device の識別子は device の値。作ったパイプラインは compute とは別の表に、色の形式・深度の形式・`layout` の写しと一緒に置く。失敗した作成は表を変えない。破棄の口は無く、device を破棄するまで表に残る。
 - 描画のパイプラインの handle を `dispatch_ex` に渡すと、compute の表に無い handle として `InvalidArgument` を返す。
 - `layout` はシェーダーの引数とは突き合わせない。
-- `draw`・`draw_ex`・描画パスの状態を設定する操作・`submit_render`・`copy_target_to_buffer` は `Unsupported` を返すので、作ったパイプラインを走らせる口は無い。
+- `draw`・`draw_ex` は記録先に描画を記録するだけで、描画パスの状態を設定する操作・`submit_render`・`copy_target_to_buffer` は `Unsupported` を返すので、作ったパイプラインを走らせる口は無い。
 - feature `graphics` の無い組には、この節のコードは入らない。
 
 ### 確かめ方

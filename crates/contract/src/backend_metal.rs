@@ -12,7 +12,7 @@
 //! （`create_offscreen_target`・`create_offscreen_target_with_depth`）を持つ（TASK-377 のポインタ）。`ComputeOnly` の device では `None`。
 //! 2 つとも、ロストの後は、幅・高さを照らす前に、呼んだ時点の `generation()` を載せた `DeviceLost` を返し、描画先の表を変えない（TASK-382 のポインタ）。
 //! 同じ口の `create_render_pipeline`・`create_render_pipeline_with_depth` は、頂点とフラグメントの MSL から描画のパイプライン状態を作り、
-//! 色・深度の形式と `layout` の写しと一緒に、compute と番号を分け合う表に置く（TASK-842 のポインタ）。描画の記録の操作と投入は `Unsupported` を返すので、作ったパイプラインは走らない。
+//! 色・深度の形式と `layout` の写しと一緒に、compute と番号を分け合う表に置く（TASK-842 のポインタ）。`draw`・`draw_ex` は開いたままの記録先に描画を記録する（TASK-844 のポインタ）。投入の `submit_render` は `Unsupported` を返すので、作ったパイプラインは走らない。
 //! `create_render_encoder` は、色の描画先を表から引いて照らし、command buffer と render encoder を作って記録先の表に置く（TASK-843 のポインタ）。投入はしない。
 //! `create_render_encoder_with_depth` は、色と深度の描画先を引いて照らし、深度の添え物と depth-stencil 状態を設定した記録先を同じ表に置く。
 //!
@@ -12936,9 +12936,8 @@ mod imp {
 
     /// 描画のパイプラインの表の項目。形式と `layout` は作成の時点の値で、後から変わらない。
     ///
-    /// 描画を記録する操作は `Unsupported` を返すので、欄を読み出すのは device の要る試験だけ。
+    /// 描画の記録（`record_draw`）が状態と形式を読む。`layout` を読むのは device の要る試験だけ。
     #[cfg(feature = "graphics")]
-    #[cfg_attr(not(test), allow(dead_code))]
     struct RenderPipelineEntry {
         /// 描画のパイプライン状態。
         state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
@@ -12947,6 +12946,7 @@ mod imp {
         /// 深度の形式。深度なしの作成では `None`。
         depth_format: Option<DepthFormat>,
         /// 作成時に渡された `BindingLayout` の写し。
+        #[cfg_attr(not(test), allow(dead_code))]
         layout: BindingLayout,
     }
 
@@ -17213,12 +17213,12 @@ mod imp {
 
         fn draw(
             &self,
-            _encoder: &mut RenderEncoder,
-            _pipeline: &PipelineHandle,
-            _vertex_buffer: &BufferHandle,
-            _vertex_count: u32,
+            encoder: &mut RenderEncoder,
+            pipeline: &PipelineHandle,
+            vertex_buffer: &BufferHandle,
+            vertex_count: u32,
         ) -> Result<(), ContractError> {
-            graphics_unsupported("draw")
+            self.record_draw("draw", encoder, pipeline, vertex_buffer, vertex_count, &[])
         }
 
         fn draw_ex(
@@ -22827,27 +22827,12 @@ mod imp {
 
         #[test]
         #[ignore = "touches the Metal device; run only in a dedicated device session"]
-        fn draw_and_submit_render_are_unsupported_on_a_created_recording() {
+        fn submit_render_is_unsupported_on_a_created_recording() {
             let device = new_graphics_device();
             let target = device
                 .create_offscreen_target(64, 64, PixelFormat::Rgba8Unorm)
                 .expect("create color target");
-            let mut encoder = device.create_render_encoder(&target);
-            let pipeline = PipelineHandle::__backend_new(1, device.id);
-            let buffer = BufferHandle::__backend_new(
-                device.current_generation(),
-                1,
-                device.id,
-                16,
-                BufferUsage::VERTEX,
-            );
-            assert_eq!(
-                device.draw(&mut encoder, &pipeline, &buffer, 3),
-                Err(ContractError::Unsupported {
-                    op: "draw",
-                    backend: BACKEND
-                })
-            );
+            let encoder = device.create_render_encoder(&target);
             assert_eq!(
                 device.submit_render(encoder, &[]).err(),
                 Some(ContractError::Unsupported {
