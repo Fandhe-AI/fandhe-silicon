@@ -73,7 +73,7 @@ cargo test -p fandhe-silicon-contract --all-features --test backend_metal_unsafe
 
 ## device の要る試験（4/6・5/6）
 
-どの試験も Metal の device に触るので `#[ignore]` を付けてあり、専用の実機の回でだけ流す。シェーダーは試験のファイルの中の MSL を使う。
+どの試験も Metal の device に触るので `#[ignore]` を付けてあり、専用の device の回でだけ流す。シェーダーは試験のファイルの中の MSL を使う。
 
 `crates/contract/src/backend_metal.rs` の `imp::render_pipeline_device_tests` の 9 本は、表の項目も読む。
 
@@ -110,6 +110,62 @@ cargo test -p fandhe-silicon-contract --features backend-metal,graphics,fault-in
 
 前者は `9 ignored`、後者は `5 ignored` の形で通る。Linux では前者の module はコンパイルされず、後者は `running 0 tests` になる。
 Metal の API の検証の下で流すには、`scripts/metal-session.sh run` の `--validation-layer` を使う（[metal-run-procedure](metal-run-procedure.md)）。
+
+## 完了の条件の確かめ（6/6）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-842。ポインタのみ）。
+
+時点のコミット: `d63f8cae`。
+
+内容の項目を、試験の名前で引く。device の要る試験は名前と `#[ignore]` の数だけを確かめ、`--ignored` は付けていない。
+
+| 内容の項目 | 引く試験 | device |
+| ---------- | -------- | ------ |
+| 頂点関数を変えた 2 回の `create_render_pipeline` が `Ok(PipelineHandle)` | `imp::render_pipeline_device_tests` の `two_vertex_functions_make_two_entries_without_depth`、統合試験の `graphics_device_creates_two_pipelines_from_two_vertex_functions` | 要る（`#[ignore]`） |
+| `create_render_pipeline_with_depth` が `Ok(PipelineHandle)` で、表の項目に `Depth32Float` が残る | `the_depth_entry_point_records_the_depth_format`、統合試験の `graphics_device_creates_a_pipeline_with_depth` | 要る（`#[ignore]`） |
+| 受ける 4 つの入力の 16 組と、受けない言語の拒否 | `render_pipeline_input_tests` の `every_pair_of_msl_inputs_is_accepted`・`other_languages_are_rejected_with_the_stage_and_the_variant`・`wgsl_is_unsupported_with_the_called_operation`、`render_pipeline_device_tests` の `every_pair_of_msl_inputs_makes_a_pipeline` | 前者は要らない、後者は要る |
+| 段と種類の合わない関数を、記述子の前で断る | `render_pipeline_input_tests` の `a_function_of_another_kind_is_an_msl_rejection`、`render_pipeline_device_tests` の `functions_of_another_kind_are_rejected_before_the_pipeline_state` | 前者は要らない、後者は要る |
+| 公開の口だけを呼ぶ契約テスト | `backend_metal_render_pipeline.rs` の 5 本（`graphics_device_creates_two_pipelines_from_two_vertex_functions`・`graphics_device_creates_a_pipeline_with_depth`・`empty_requirements_create_pipelines_through_both_entry_points`・`a_render_pipeline_is_rejected_by_dispatch`・`creation_after_a_simulated_loss_is_device_lost_before_the_input_checks`） | 要る（`#[ignore]`） |
+| 照らす順・エラーの写し | `render_pipeline_input_tests` の `duplicate_slots_and_bad_constants_are_invalid_arguments`・`the_input_language_is_checked_before_slots_and_constants`・`the_vertex_stage_error_is_returned_when_both_stages_are_bad`・`errors_of_the_shared_parts_take_the_operation_and_the_stage` | 要らない |
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| 1 | 試験の宣言 | `render_pipeline_device_tests` と `backend_metal_render_pipeline.rs` を `awk`・`grep -c '^[[:space:]]*#\[test\]'`・`grep -c '^[[:space:]]*#\[ignore'` で数える。名前は下の (1)・(2) の `git grep` | module は `#[test]` が 9、`#[ignore` が 9。統合試験は `#[test]` が 5、`#[ignore` が 5。`git grep` の出力は 12 行と 5 行 |
+| 2 | device に触らない試験 | `cargo test -p fandhe-silicon-contract --features backend-metal,graphics --lib render_pipeline_input_tests` | `test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 350 filtered out` |
+| 3 | device の要る試験を流さずに数える | `cargo test -p fandhe-silicon-contract --features backend-metal,graphics --lib render_pipeline_device_tests`、`cargo test -p fandhe-silicon-contract --features backend-metal,graphics,fault-injection --test backend_metal_render_pipeline`（`--ignored` は付けていない） | 前者は `running 0 tests`・`0 passed; 0 failed; 0 ignored; 0 measured; 358 filtered out`、後者は `running 0 tests`（この環境では module も試験のファイルも対象にならない） |
+| 4 | 型検査 | `cargo clippy --target aarch64-apple-darwin -p fandhe-silicon-contract --all-targets --features backend-metal,graphics -- -D warnings`、`cargo clippy -p fandhe-silicon-contract --all-targets --all-features -- -D warnings` | 2 つとも警告なしで `Finished` |
+| 5 | 依存 | `git diff --stat <sq>^ <sq> -- Cargo.lock deps-approved.toml` を 2 つの段の squash で別々に流す。`git diff <sq>^ <sq> -- crates/contract/Cargo.toml`。`make deps-check` | `Cargo.lock`・`deps-approved.toml` の差は 2 つとも出力なし。`Cargo.toml` の差は、`b3f3a3fe` が feature `graphics` に `objc2-metal?/MTLRenderPipeline` を足したもの、`31705608` が `[[test]] name = "backend_metal_render_pipeline"`（`required-features = ["backend-metal", "graphics", "fault-injection"]`）を足したもの。`make deps-check` は終了コード 0 |
+| 6 | unsafe | `cargo test -p fandhe-silicon-contract --all-features --test backend_metal_unsafe_count --test backend_metal_no_recording`。`git diff -U0 <sq>^ <sq> -- crates` の追加・削除の行のうち `unsafe` を含む行の数 | `test result: ok. 19 passed; 0 failed` と `test result: ok. 1 passed; 0 failed`。`unsafe` を含む行は `b3f3a3fe` が 1、`31705608` が 0 |
+| 7 | main の push の CI | `gh run view 47943204949 --json conclusion,headSha,jobs`。`git merge-base --is-ancestor <sq> <headSha>` | run の conclusion `success`、headSha `0b5ee30be01c88643471565fd45eb814847a0c50`。`make verify (fmt + clippy + test)`・`make verify + build-profiles (macos-latest)`・`make deny (cargo-deny)` が `success`。`b3f3a3fe`・`31705608` はどちらも headSha の祖先（終了コード 0） |
+
+(5)・(6) の `<sq>^` は、各段の squash の 1 つ前のコミット。`b3f3a3fe` は 1/6〜3/6、`31705608` は 4/6・5/6 の squash。
+
+(1) の出力（`git grep -n -e "fn <名前>" d63f8cae -- crates/contract/src/backend_metal.rs`）。
+
+```text
+d63f8cae:crates/contract/src/backend_metal.rs:4162:    fn every_pair_of_msl_inputs_is_accepted() {
+d63f8cae:crates/contract/src/backend_metal.rs:4191:    fn other_languages_are_rejected_with_the_stage_and_the_variant() {
+d63f8cae:crates/contract/src/backend_metal.rs:4247:    fn wgsl_is_unsupported_with_the_called_operation() {
+d63f8cae:crates/contract/src/backend_metal.rs:4268:    fn duplicate_slots_and_bad_constants_are_invalid_arguments() {
+d63f8cae:crates/contract/src/backend_metal.rs:4297:    fn the_input_language_is_checked_before_slots_and_constants() {
+d63f8cae:crates/contract/src/backend_metal.rs:4320:    fn the_vertex_stage_error_is_returned_when_both_stages_are_bad() {
+d63f8cae:crates/contract/src/backend_metal.rs:4358:    fn errors_of_the_shared_parts_take_the_operation_and_the_stage() {
+d63f8cae:crates/contract/src/backend_metal.rs:4394:    fn a_function_of_another_kind_is_an_msl_rejection() {
+d63f8cae:crates/contract/src/backend_metal.rs:19282:        fn two_vertex_functions_make_two_entries_without_depth() {
+d63f8cae:crates/contract/src/backend_metal.rs:19296:        fn the_depth_entry_point_records_the_depth_format() {
+d63f8cae:crates/contract/src/backend_metal.rs:19313:        fn every_pair_of_msl_inputs_makes_a_pipeline() {
+d63f8cae:crates/contract/src/backend_metal.rs:19430:        fn functions_of_another_kind_are_rejected_before_the_pipeline_state() {
+```
+
+(2) の出力（`git grep -n -e "fn <名前>" d63f8cae -- crates/contract/tests/backend_metal_render_pipeline.rs`）。
+
+```text
+d63f8cae:crates/contract/tests/backend_metal_render_pipeline.rs:79:fn graphics_device_creates_two_pipelines_from_two_vertex_functions() {
+d63f8cae:crates/contract/tests/backend_metal_render_pipeline.rs:93:fn graphics_device_creates_a_pipeline_with_depth() {
+d63f8cae:crates/contract/tests/backend_metal_render_pipeline.rs:109:fn empty_requirements_create_pipelines_through_both_entry_points() {
+d63f8cae:crates/contract/tests/backend_metal_render_pipeline.rs:135:fn a_render_pipeline_is_rejected_by_dispatch() {
+d63f8cae:crates/contract/tests/backend_metal_render_pipeline.rs:153:fn creation_after_a_simulated_loss_is_device_lost_before_the_input_checks() {
+```
 
 ## 段
 
