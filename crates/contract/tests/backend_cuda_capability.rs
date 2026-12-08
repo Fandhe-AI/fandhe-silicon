@@ -114,22 +114,7 @@ fn probe_rows_return_s3_when_the_probe_passes() {
     ] {
         assert_eq!(device.query_ex(key), S3_PROBED, "{key:?}");
         assert_eq!(device.query(key), CapabilityLevel::S3, "{key:?}");
-    }
-}
-
-// DEV-91
-#[test]
-#[ignore = "requires a CUDA device"]
-fn probe_keys_return_s3_and_pass_the_common_rules_over_the_device() {
-    let device = new_device();
-    assert!(compute_capability(device.as_ref()) >= (7, 5));
-    for key in [
-        FEATURE_SUBGROUP,
-        FEATURE_SUBGROUP_BARRIER,
-        FEATURE_SHADER_FLOAT32_ATOMIC,
-    ] {
-        assert_eq!(device.query_ex(key), S3_PROBED, "{key:?}");
-        assert_eq!(device.query(key), CapabilityLevel::S3, "{key:?}");
+        // 共通の規則（check_query_ex）を device に当てても同じ値になる。
         let q = check_query_ex(device.as_ref(), key).expect("common rules");
         assert_eq!(q, S3_PROBED, "{key:?}");
     }

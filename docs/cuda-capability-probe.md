@@ -75,7 +75,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 | 試験 | 置き場 | 確かめること |
 | ---- | ------ | ------------ |
-| `probe_keys_return_s3_and_pass_the_common_rules_over_the_device` | `crates/contract/tests/backend_cuda_capability.rs` | 3 鍵の `query_ex` が `S3`・理由なし・`ProbeCompile`、`query` が `S3`、`check_query_ex` が通って同じ値 |
+| `probe_rows_return_s3_when_the_probe_passes` | `crates/contract/tests/backend_cuda_capability.rs` | 3 鍵の `query_ex` が `S3`・理由なし・`ProbeCompile`、`query` が `S3`、`check_query_ex` が通って同じ値 |
 | `unregistered_keys_do_not_return_s3_over_the_device` | 同 | 登録の無い鍵（名指しの 3 鍵と、一覧のうち 3 機能の鍵を除く全鍵）が `S3` でない |
 | `a_device_without_a_usable_nvrtc_keeps_the_probe_keys_at_s2` | `backend_cuda.rs` の `probe_device_tests` | NVRTC の版の照らしが通らない 3 通りで `probe` が `None`・3 鍵が `S2`・`RuntimeApi`・`probe_compile_calls` が 0 |
 | `a_single_failed_probe_row_keeps_only_its_key_at_s2` | 同 | 1 行だけ通らない結果で、その鍵だけが `S2`・`RuntimeApi`、ほかの 2 鍵が `S3` |
