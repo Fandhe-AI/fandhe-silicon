@@ -59,6 +59,28 @@ private spec 側の記録に従う（ポインタのみ）。
 cargo test -p fandhe-silicon-exec --features native-blocking-wait,fault-injection
 ```
 
+## Metal の device の要る試験（3/4）（TASK-1347）
+
+`crates/contract/src/metal_native_probe_device_tests.rs` が、`run_f32_probe` を Metal の device（`Profile::ComputeOnly`）で呼ぶ。`crates/contract/src/lib.rs` の宣言は feature `backend-metal`・`native-blocking-wait` と単体試験のビルドの下にあり、製品のビルドには入らない。
+
+| 項目 | 値 |
+| ---- | ---- |
+| 入力 | 768 要素。ビット列が `(i % 256) + 1` の正の非正規化数 |
+| 要求 | `n = 768`。`SubgroupSumF32` は `m = None`、`AtomicAdd` は `m = Some(3)` |
+| 出力 | 3 要素 |
+
+| 試験 | 流れる場所 | 確かめること |
+| ---- | ---- | ---- |
+| `probe_input_is_768_positive_subnormals` | どの OS でも | 長さ 768・全要素が正の非正規化数・周期 256 |
+| `probe_requests_have_three_outputs` | どの OS でも | 2 操作 × 2 経路の要求の `n`・`m` と出力の長さ 3 |
+| `probe_line_has_the_fixed_form` | どの OS でも | 出力の行の形 |
+| `subgroup_sum_f32_native_probe`・`subgroup_sum_f32_gpu_emulated_probe`・`atomic_add_native_probe`・`atomic_add_gpu_emulated_probe` | macOS（`#[ignore]` 付き） | `Ok` と出力の長さ 3。`probe op=<名前> route=<N または G> bits=<3 つの 16 進>` の 1 行を標準出力へ書く。判定の値は固定しない |
+
+```sh
+cargo test -p fandhe-silicon-contract --features backend-metal,native-blocking-wait --lib metal_native_probe_device_tests
+cargo test -p fandhe-silicon-contract --features backend-metal,native-blocking-wait --lib metal_native_probe_device_tests::device -- --ignored --nocapture
+```
+
 ## 確かめ方
 
 ```sh

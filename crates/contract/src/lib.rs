@@ -152,6 +152,10 @@ mod metal_query_set_device_tests;
 ))]
 mod metal_native_kernel_device_tests;
 
+// f32 の小さな確かめを Metal の device で流す試験とその純粋な部品（TASK-1347 のポインタ）。
+#[cfg(all(test, feature = "backend-metal", feature = "native-blocking-wait"))]
+mod metal_native_probe_device_tests;
+
 // `Ptx` の入力から作ったパイプラインを投入する device の要る試験とその純粋な部品（TASK-524 のポインタ）。
 #[cfg(all(
     test,
