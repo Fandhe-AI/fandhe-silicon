@@ -1627,7 +1627,7 @@ enum TransferCommand<B> {
 
 /// 記録先 1 つの件の列を、command buffer に記録する命令の列へ直す。device に触らない。
 ///
-/// 各件の前に転送どうしのバリアを 1 つ置き、列の最後に host へのバリアを 1 つ置く。件が無ければ何も置かない。
+/// 各件の前に転送どうしのバリア（タイムスタンプの件は全段のバリア）を 1 つ置き、列の最後に host へのバリアを 1 つ置く。件が無ければ何も置かない。
 /// タイムスタンプの件は、書く添字だけのリセットと書き込みの 2 命令になる。
 /// `buffer_of` は識別子から native のバッファを、`pool_of` は組の native の pool を引き、引けなければ `InvalidArgument`。
 fn command_plan<B: Copy>(
@@ -1640,8 +1640,9 @@ fn command_plan<B: Copy>(
     };
     let mut commands = Vec::new();
     for job in jobs {
-        commands.push(TransferCommand::TransferBarrier);
         if let TransferJob::Timestamp { query_set, index } = *job {
+            // 同じ添字への先の書き込み（`BOTTOM_OF_PIPE`）をリセットの前に終わらせるため、転送どうしでなく全段のバリアを置く。
+            commands.push(TransferCommand::QueryBarrier);
             let pool = pool_of(query_set).ok_or_else(|| {
                 ContractError::InvalidArgument("query set handle is not live".into())
             })?;
@@ -1653,6 +1654,7 @@ fn command_plan<B: Copy>(
             commands.push(TransferCommand::WriteTimestamp { pool, index });
             continue;
         }
+        commands.push(TransferCommand::TransferBarrier);
         commands.push(match *job {
             TransferJob::Copy {
                 src,
@@ -6703,6 +6705,29 @@ mod copy_clear_tests {
             ),
             Err(invalid("unknown buffer handle"))
         );
+    }
+
+    #[test]
+    fn command_plan_puts_query_barrier_before_each_timestamp() {
+        let job = TransferJob::Timestamp {
+            query_set: 1,
+            index: 0,
+        };
+        let pool = vk::QueryPool::null();
+        let plan = command_plan::<u64>(&[job, job], |_| None, |_| Some(pool)).unwrap();
+        let one = [
+            TransferCommand::QueryBarrier,
+            TransferCommand::ResetQueries {
+                pool,
+                first: 0,
+                count: 1,
+            },
+            TransferCommand::WriteTimestamp { pool, index: 0 },
+        ];
+        let mut expected = one.to_vec();
+        expected.extend(one);
+        expected.push(TransferCommand::HostBarrier);
+        assert_eq!(plan, expected);
     }
 
     #[test]

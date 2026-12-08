@@ -53,8 +53,9 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 1 | 記録先がこの device で開いていない | `InvalidArgument`（`encoder is not open on this device`） |
 | 2 | ロストの後 | `DeviceLost` |
 | 3 | 別の device の組 | `DeviceMismatch` |
-| 4 | 表に無い・破棄済み・種類や個数が表と合わない | `InvalidArgument`（`query set handle is not live`） |
+| 4 | 表に無い・破棄済み | `InvalidArgument`（`query set handle is not live`） |
 | 5 | 世代違い | `InvalidArgument`（`query set handle generation does not match`） |
+| 5b | 種類や個数が表と合わない | `InvalidArgument`（`query set handle is not live`） |
 | 6 | 種類が `Timestamp` でない・添字が個数以上 | `InvalidArgument`（`timestamp query index is out of range`） |
 | 7 | 捕捉が使えない | `Unsupported`（`op` は `write_timestamp`） |
 
@@ -63,7 +64,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 投入（`submit`・`submit_ex`・`submit_many`）では、次の動きをする。
 
 - 投入の時点に組の生存を表に照らし直す。外れれば `InvalidArgument`（`query set handle is not live`）で、何も投入せず通し番号も消費しない
-- 記録の順に、書く添字だけの `vkCmdResetQueryPool`（1 個）と、段が `BOTTOM_OF_PIPE` の `vkCmdWriteTimestamp` を積む。同じ添字への 2 回目も拒まず、後の値が残る
+- 記録の順に、書く添字だけの `vkCmdResetQueryPool`（1 個）と、段が `BOTTOM_OF_PIPE` の `vkCmdWriteTimestamp` を積む。各タイムスタンプの件の前には全体のメモリバリア（`ALL_COMMANDS` → `ALL_COMMANDS`）を置き、同じ添字への 2 回目も拒まず、先の書き込みを終えてからリセットして後の値が残る
 - 問合せの記録を含む投入では、各 command buffer の先頭に全体のメモリバリア（`ALL_COMMANDS` → `ALL_COMMANDS`）を 1 つ積む
 - 組を初めて使う投入では、最初の command buffer の先頭のバリアの後に、全範囲のリセットを積む
 - 投入が成功したときだけ、組を初期化済みにして、最後に使った投入をその通し番号にする。失敗では変えない
