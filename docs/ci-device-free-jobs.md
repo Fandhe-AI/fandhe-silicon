@@ -261,6 +261,19 @@ python3 が無い場合の終了コード 2 を確かめるケースは無い。
 | `grep -n "run: make " .github/workflows/ci.yml` | 上の対応表と `ci.yml` の突き合わせ |
 | PR の CI の `verify-macos` のログ | `[measure-verify.sh] cargo fmt --all --check (measure/)`・`[measure-verify.sh] cargo clippy (measure/) -D warnings`・`[measure-verify.sh] cargo test (measure/)`・`[measure-verify.sh] deps-check (measure/)` の 4 行が出る |
 
+## `verify-macos` の公開面の WebGPU の名前の検査（TASK-155）
+
+`ci.yml` の `verify-macos` に、`make profile-test-count-check` の後のステップとして `make public-api-webgpu-check` を足している。条件・`continue-on-error` は無く、`timeout-minutes`・check 名・`ci-complete` の `needs` は変えていない。`deny` ジョブの同じステップも残っている。
+
+`verify-macos` は PR では起動せず main への push でだけ起動するので、このステップの結果は main への push の run で読む。
+
+| コマンド | 確かめること |
+| -------- | ------------ |
+| `make ci-frame-check` | 実物の `ci.yml` が F1〜F6 を満たす（終了コード 0） |
+| `make test-ci-frame-check` | 検査自体の回帰テスト（末尾に `passed: <件数>, failed: <件数>`） |
+| `grep -n "run: make " .github/workflows/ci.yml` | `make public-api-webgpu-check` が `deny` と `verify-macos` の 2 か所にある |
+| `make public-api-webgpu-check`（Linux で流した場合） | `ok:` の行が出て終了コード 0 |
+
 ## 関連
 
 - 関連: TASK-18（[ci-job-split](./ci-job-split.md)。`verify-macos` は TASK-18 の記録と TASK-158 のポインタ）、TASK-23（[test-frame](./test-frame.md)）
@@ -302,3 +315,11 @@ python3 が無い場合の終了コード 2 を確かめるケースは無い。
 | `ci.yml` が呼ぶ検査と make ターゲットの対応の `deny` の `make test-inventory-trace-check`・`make test-texture-format-key-check`・`make test-feature-key-check`・`make test-record-summary`・`make test-wasm-node-check`・`make test-public-api-diff`・`make test-rerun-compare` の 7 行 | job の列 `deny` → `test-hooks`（`ubuntu-latest`。`test-hooks-macos` は変えない）。どれも実物の cargo を呼ばないか、呼んでも `--offline` ではなく前の step の取得に頼らない。`if: github.base_ref != 'main' \|\| steps.paths.outputs.run != 'false'` は元のまま。`test-hooks` に toolchain の step（`rust-toolchain.toml`）を足し、`timeout-minutes` を 10 → 20 にした。check 名・`ci-complete` の `needs` は変えていない | `grep -n -E 'run: make test-(inventory-trace-check\|texture-format-key-check\|feature-key-check\|record-summary\|wasm-node-check\|public-api-diff\|rerun-compare)$' .github/workflows/ci.yml`（`test-hooks` ジョブの 7 件だけが返る） |
 | 同じ表の `deny` の `make test-perf-record-check`・`make test-upper-source-check`・`make test-doctest-error-code-check` の行 | 変えない（`deny` のまま）。`test-perf-record-check` は表の「`test-hooks` では流さない」に従う。`test-upper-source-check`・`test-doctest-error-code-check` は検査本体（`make upper-source-check`・`make doctest-error-code-check`）が `deny` で流れるので、本体と同じジョブに置く | `grep -n -E 'run: make test-(perf-record-check\|upper-source-check\|doctest-error-code-check)$' .github/workflows/ci.yml`（`deny` ジョブの 3 件） |
 | 記録の文書（`docs/feature-keys.md`・`docs/limit-downlevel-keys.md`・`docs/texture-format-keys.md`・`docs/public-api-diff.md`・`docs/rerun-frame.md`・`docs/wasm32-node-foundation.md`・`docs/wasm32-native-parity.md`・`docs/cpu-ops-topk-signed-zero.md`）の「`deny` ジョブが呼ぶ」「`make deny (cargo-deny)` ジョブの step」 | 当時の値として書き換えない。上の 7 本は今は `test-hooks` ジョブ（check 名 `hook script tests (ubuntu-latest)`）の同じ名前の step で流れる | `git grep -n 'deny' -- docs/feature-keys.md docs/rerun-frame.md` ほか |
+
+## 今の値の補い（`verify-macos` の `make public-api-webgpu-check`）
+
+記録時点の表と既存の節は書き換えない。上の `verify-macos` の make ターゲットの対応表の行に、`make profile-test-count-check` の後のステップとして `make public-api-webgpu-check`（`scripts/public-api-webgpu-check.sh`）が加わる。`deny` と同じ公開面の WebGPU の名前の検査を macOS で流す（rustdoc の JSON は流した OS の target で作る。回帰テストは流さない）。
+
+| 節 | 記録の値 → 今の値 | 測ったコマンド |
+| -- | ----------------- | -------------- |
+| 上の `verify-macos` の make ターゲットの対応表 | `make public-api-webgpu-check` の行なし → 加わる | `grep -n "run: make public-api-webgpu-check" .github/workflows/ci.yml`（`deny` と `verify-macos` の 2 か所） |

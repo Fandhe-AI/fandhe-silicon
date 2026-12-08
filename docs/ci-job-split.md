@@ -110,3 +110,11 @@ spec の本文・決定の内容は転記しない（[spec-confidentiality](../.
 | ------ | --------------- | -------- |
 | `wasm-arm64` ジョブが流す make | `make wasm-verify`・`make wasm-size`・`make wasm-node-check`・`make wasm-web-load-check` の 4 つ → 続けて `make wasm-bundler-load-check` があり 5 つ | `grep -n 'run: make wasm-\|run: npm ci' .github/workflows/ci.yml` |
 | `wasm-arm64` ジョブの npm の step | なし → `make wasm-web-load-check` の後に `npm ci --ignore-scripts --no-audit --no-fund`（`working-directory: wasm/node/bundler`）があり、その次が `make wasm-bundler-load-check` | 同上 |
+
+## 今の値の補い（`verify-macos` の WebGPU の名前の検査）
+
+記録時点の表と既存の節は書き換えない。以下は本 PR の変更を当てた今の値。
+
+| 表の行 | 前の値 → 今の値 | 確かめ方 |
+| ------ | --------------- | -------- |
+| `verify-macos` の「呼ぶ make」 | 上の補いの列に `make public-api-webgpu-check` が無い → `make profile-test-count-check` の次のステップに `make public-api-webgpu-check` がある（`deny` ジョブの同じステップも残っている。check 名・`ci-complete` の `needs` は変えていない） | `grep -n 'run: make public-api-webgpu-check' .github/workflows/ci.yml`（`deny` ジョブと `verify-macos` ジョブの 2 件が返る） |
