@@ -6229,7 +6229,17 @@ mod probe_rule_tests {
 
     #[test]
     fn apply_keeps_every_base_other_than_s2() {
-        for base in [S0, UNL, UNLISTED_FEATURE_QUERY, S3P] {
+        let s1 = CapabilityQuery {
+            level: CapabilityLevel::S1,
+            unsupported_reason: None,
+            evidence: Some(CapabilityEvidence::RuntimeApi),
+        };
+        let no_api = CapabilityQuery {
+            level: CapabilityLevel::S0,
+            unsupported_reason: Some(UnsupportedReason::NoApi),
+            evidence: None,
+        };
+        for base in [S0, s1, no_api, UNL, S3P] {
             for key in REGISTERED {
                 assert_eq!(metal_probe_apply(base, Some(&ALL_PASSED), key), base);
             }
