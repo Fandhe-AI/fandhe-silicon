@@ -1572,7 +1572,7 @@ mod device {
         .unwrap_or_else(|_| panic!("device request failed"))
     }
 
-    /// 子の役。環境変数の役の binary archive を読み込ませ、観察の行を 1 つ出す。
+    /// 子の役。環境変数の役に応じて binary archive または metallib を読み込ませ、観察の行を 1 つ出す。
     // ART-53
     #[test]
     #[ignore = "touches the Metal device; run only in a dedicated device session"]
