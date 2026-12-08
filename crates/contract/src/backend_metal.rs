@@ -12221,6 +12221,34 @@ mod compile_diagnostics_parts {
         out
     }
 
+    /// 診断行のファイル名が、呼び出し元のソースではないヘッダ（パス付き・ヘッダの拡張子）かを返す。
+    ///
+    /// ヘッダ側の行・列を呼び出し元のソースの位置として付けないために、位置の付与の前に使う。
+    fn is_header_file(file: &str) -> bool {
+        file.contains('/')
+            || file.contains('\\')
+            || [".h", ".hpp", ".hh", ".inc", ".metal_stdlib"]
+                .iter()
+                .any(|ext| file.ends_with(ext))
+            || file == "metal_stdlib"
+    }
+
+    /// `Unsupported { op: "create_pipeline" }` の操作名を `compile_diagnostics` に書き換える。
+    ///
+    /// 計画・オプションの共通の関数が返す拒否を、この口の操作名で通知するために使う。
+    pub(super) fn rename_unsupported_op(err: ContractError) -> ContractError {
+        match err {
+            ContractError::Unsupported {
+                op: "create_pipeline",
+                backend,
+            } => ContractError::Unsupported {
+                op: "compile_diagnostics",
+                backend,
+            },
+            other => other,
+        }
+    }
+
     fn is_digits(s: &str) -> bool {
         !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
     }
@@ -12248,6 +12276,7 @@ mod compile_diagnostics_parts {
         let message = rest.strip_prefix(": ")?;
         let diagnostic = CompileDiagnostic::new(severity, message);
         let located = match (line_no.parse::<u32>(), col_no.parse::<u32>()) {
+            _ if is_header_file(file) => None,
             (Ok(l), Ok(c)) => {
                 offset_of_line_column(source, l, c).map(|off| DiagnosticLocation::new(l, c, off, 0))
             }
@@ -12283,6 +12312,34 @@ mod compile_diagnostics_parts_tests {
         assert_eq!(d[0].severity, DiagnosticSeverity::Error);
         assert_eq!(d[0].message, "expected expression");
         assert_eq!(loc(&d[0]), Some((1, 15, 14, 0)));
+    }
+
+    #[test]
+    fn header_lines_get_no_location() {
+        let d = diagnostics_from_description(
+            SRC,
+            "/sys/include/metal/metal_stdlib.h:1:2: error: in header\nprogram_source:2:11: error: bad\n",
+        );
+        assert_eq!(d.len(), 2);
+        assert_eq!(loc(&d[0]), None);
+        assert_eq!(loc(&d[1]), Some((2, 11, 28, 0)));
+    }
+
+    #[test]
+    fn rename_unsupported_op_only_rewrites_create_pipeline() {
+        let a = ContractError::Unsupported {
+            op: "create_pipeline",
+            backend: BackendKind::Metal,
+        };
+        assert_eq!(
+            rename_unsupported_op(a),
+            ContractError::Unsupported {
+                op: "compile_diagnostics",
+                backend: BackendKind::Metal
+            }
+        );
+        let b = ContractError::InvalidArgument("x".into());
+        assert_eq!(rename_unsupported_op(b.clone()), b);
     }
 
     #[test]
@@ -12485,6 +12542,7 @@ mod imp {
     use super::check_requirements;
     use super::compile_diagnostics_parts::{
         check_entry_point_without_nul, classify_for_diagnostics, diagnostics_from_description,
+        rename_unsupported_op,
     };
     #[cfg(feature = "graphics")]
     use super::merge_requirements;
@@ -15835,8 +15893,8 @@ mod imp {
             let (source, entry_point) = classify_for_diagnostics(&input)?;
             check_entry_point_without_nul(entry_point)?;
             check_unique_slots(&layout.slots)?;
-            let plan = compile_plan(&input)?;
-            let options = compile_options(plan)?;
+            let plan = compile_plan(&input).map_err(rename_unsupported_op)?;
+            let options = compile_options(plan).map_err(rename_unsupported_op)?;
             match self
                 .device
                 .newLibraryWithSource_options_error(&NSString::from_str(source), options.as_deref())
