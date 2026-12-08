@@ -95,6 +95,31 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 - 確かめていない解決先への `upload`・`download_blocking`・`download_async` は、下位の API を呼ばずに `InvalidArgument` を返し、状態を変えない
 - `free` は台帳の項目を消す
 
+## `gpu_timing`（4/6）
+
+`CommandQueue::gpu_timing` は、投入全体の GPU 側の開始・終了の時刻（秒）を返す。
+
+| 部品 | 場所 | 役割 |
+| ---- | ---- | ---- |
+| `SubmissionSpan` | `backend_cuda.rs` | 投入ごとの開始・終了の event の組。完了の判定は終了の event で行う |
+| `bracket_launch` | `backend_cuda.rs` | 開始の event → 積み込み → 終了の event の順に呼ぶ。開始の失敗では積み込みも終了も呼ばず、積み込みの失敗では終了を呼ばない |
+| `Submissions::timing_of` | `backend_cuda.rs` | 表を変えず、回収もせずに 4 値を決める |
+| `Submissions::record_timing`・`complete_wait` | `backend_cuda.rs` | 時刻の表への書き込み。上限は 1,024 件で、超えたら通し番号の最も小さいものから捨てる |
+| `span_seconds` | `backend_cuda.rs` | 経過のミリ秒を秒に直す。負・非有限の値と、終了が開始より前の組は残さない |
+| `gpu_timing_of` | `backend_cuda.rs` | ロスト済みと別 device・世代違いの印を `Unavailable` にし、ほかは `timing_of` |
+
+- 開始の event は、投入の積み込みの前に 1 つ記録する。終了の event は、積み込みの後に 1 つ記録する。どちらも時刻つきで同じ stream に積む。`submit_many` も、つないだ 1 つの投入として開始・終了を 1 つずつ持つ
+- 時刻を残すのは、`wait_blocking(token, None)` が `Ok` を返したときだけ。回収で表から外れる前に開始・終了の組を控えておくので、その呼び出しの中で回収した投入にも時刻を残す。期限つきの待ち・`poll`・`poll_ex`・回収・`on_complete` は残さない
+- 秒は、基準の event からの経過。背後実装どうしの絶対値は比べない
+- 経過の読み出しが失敗したときと、値が外れたときは時刻を残さない（待ちの結果は変えない）
+
+| 返し | 条件 |
+| ---- | ---- |
+| `Available` | 表に時刻がある（回収の後も残る） |
+| `Pending` | 投入済みで未完了、または解決の書き込みが残る |
+| `Reclaimed` | 完了して回収された、時刻を残さずに完了した、または表から捨てられた投入 |
+| `Unavailable` | 失敗した投入、待ちが失敗した投入、ロスト済み、別 device・世代違いの印、払い出していない番号（0 を含む） |
+
 ## 確かめ方
 
 device に触らない試験で、次のコマンドで流す。
@@ -102,4 +127,11 @@ device に触らない試験で、次のコマンドで流す。
 ```sh
 cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda::query
 cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait,fault-injection --lib backend_cuda::resolve_settle_tests
+cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait --lib backend_cuda::gpu_timing_tests
+```
+
+`wait_blocking(token, None)` は、冒頭の回収で投入が表から外れる前に時刻を読む組を控える。解放を保留したバッファと完了済みの投入が同時にあっても、その呼び出しが `Ok` なら `gpu_timing` は時刻を返す。device の要る試験は次のコマンドで流す。
+
+```sh
+cargo test -p fandhe-silicon-contract --features backend-cuda,fault-injection,native-blocking-wait --test backend_cuda_release_backlog gpu_timing -- --ignored
 ```

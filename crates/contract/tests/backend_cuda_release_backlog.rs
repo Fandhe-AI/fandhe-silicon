@@ -10,7 +10,7 @@ use fandhe_silicon_core::device::{
     Device, DeviceOwnership, DeviceProvider, DeviceRequest, Profile,
 };
 use fandhe_silicon_core::error::{CompletionState, CompletionStateEx};
-use fandhe_silicon_core::execution::SubmitToken;
+use fandhe_silicon_core::execution::{GpuTiming, SubmitToken};
 use fandhe_silicon_core::fault::FaultHooks;
 use fandhe_silicon_core::memory::{BufferHandle, BufferUsage, MemoryOps};
 use std::sync::mpsc;
@@ -223,5 +223,39 @@ fn held_buffers_are_released_by_each_of_the_five_calls() {
             }
             memory.free(sync);
         }
+    });
+}
+
+/// 完了済みの投入と解放を保留したバッファが同時にあるとき、`wait_blocking(token, None)` の冒頭の回収で投入が表から外れても、
+/// その呼び出しが `Ok` なら `gpu_timing` は時刻を返す。
+#[test]
+#[ignore = "requires a CUDA device"]
+fn gpu_timing_survives_the_reclaim_at_the_start_of_wait_blocking() {
+    within(|| {
+        let device = new_device();
+        let d = device.as_ref();
+        let memory = d.memory();
+        let queue = d.queue();
+        let buffer = allocate(d);
+        let sync = allocate(d);
+        assert_eq!(hooks(d).arm_gate(), Ok(()));
+        let token = submit_clear(d, &buffer);
+        memory.free(buffer);
+        assert_eq!(held(memory), 1);
+        assert_eq!(hooks(d).open_gate(), Ok(()));
+        // 4 バイトの書き込みは stream を同期するが、保留の回収はしない。
+        assert_eq!(memory.upload(&sync, 0, &[1u8; 4]), Ok(()));
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(held(memory), 1);
+        assert_eq!(queue.wait_blocking(copy_of(&token), None), Ok(()));
+        assert_eq!(held(memory), 0);
+        match queue.gpu_timing(copy_of(&token)) {
+            GpuTiming::Available {
+                start_seconds,
+                end_seconds,
+            } => assert!(end_seconds >= start_seconds),
+            other => panic!("expected Available, got {other:?}"),
+        }
+        memory.free(sync);
     });
 }
