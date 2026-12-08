@@ -13,6 +13,8 @@
 //! `Exec::query_route` は 4 つの入口と同じ選び方で、入口を呼ぶ前に経路の報告を返す。
 //! 下-1 の `memory()` を呼ぶのは 4 つの入口の device の形で経路が `Route::Cpu` のときだけで、
 //! どの入口も下-1 の投入と buffer の確保・解放を呼ばない。
+//! ただし feature `native-blocking-wait` で device が `native_kernels()` を持つときは、f32 の 2 操作の
+//! `Route::Native`・`Route::GpuEmulated` の判定が core の `run_f32_probe` を通して確保・投入・読み出し・解放を行う（TASK-1347）。
 
 use crate::denormal::HeldJudgments;
 use crate::length::{check_host_len, check_lengths};
@@ -31,6 +33,37 @@ use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::feature_key::{
     FEATURE_SHADER_F16, FEATURE_SHADER_FLOAT32_ATOMIC, FEATURE_SUBGROUP,
 };
+
+/// atomic の加算の試しの実行の出力の要素数。
+#[cfg(feature = "native-blocking-wait")]
+const ATOMIC_PROBE_OUTPUTS: u64 = 3;
+
+/// 試しの実行を core の関数へつなぐための要求。f32 の 2 操作の `Native`・`GpuEmulated` 以外は `None`。
+#[cfg(feature = "native-blocking-wait")]
+fn native_probe_request(
+    op: OpId,
+    route: Route,
+) -> Option<fandhe_silicon_core::native_kernel::NativeKernelRequest> {
+    use fandhe_silicon_core::native_kernel::{
+        NativeKernelOp, NativeKernelRequest, NativeKernelRoute,
+    };
+    let route = match route {
+        Route::Native => NativeKernelRoute::Native,
+        Route::GpuEmulated => NativeKernelRoute::GpuEmulated,
+        _ => return None,
+    };
+    let (op, m) = match op {
+        OpId::SubgroupSumF32 => (NativeKernelOp::SubgroupSumF32, None),
+        OpId::AtomicAdd => (NativeKernelOp::AtomicAdd, Some(ATOMIC_PROBE_OUTPUTS)),
+        _ => return None,
+    };
+    Some(NativeKernelRequest {
+        op,
+        route,
+        n: crate::denormal::INPUT_LEN as u64,
+        m,
+    })
+}
 
 /// 操作に対応する機能の問合せの鍵。
 fn feature_of(op: OpId) -> FeatureId {
@@ -148,8 +181,8 @@ impl<'d> Exec<'d> {
     /// 効く印・`query_ex` の 1 回・選び方・報告の組み立てを通す、4 つの入口と `query_route` の共通の処理。
     ///
     /// 経路の選び方が判定を求めたとき、(操作, 経路) の保持があればそれを使い、無ければ試しの実行を
-    /// 1 回流して判定を保持する。(`OpId::SubgroupSumF32`, `Route::Cpu`)・(`OpId::AtomicAdd`, `Route::Cpu`) 以外の組で試しの実行が `Err` を返すときは `name` の `Unsupported` を返し、
-    /// 保持しない。その `Err` は選び方を中断してそのまま返る。
+    /// 1 回流して判定を保持する。(`OpId::SubgroupSumF32`, `Route::Cpu`)・(`OpId::AtomicAdd`, `Route::Cpu`) 以外の組で、runner も `native_kernels()` も無く試しの実行が `Err` を返すときは `name` の `Unsupported` を返す。
+    /// `run_f32_probe` の `Err` はそのまま返す。いずれも保持しない。その `Err` は選び方を中断してそのまま返る。
     fn route_report(
         &self,
         op: OpId,
@@ -191,7 +224,9 @@ impl<'d> Exec<'d> {
     /// 経路が `None` の報告も、経路がある報告も `Ok`。
     /// `OpId::SubgroupSumF32`・`OpId::AtomicAdd` の `Route::Native`・`Route::GpuEmulated` で、差し込みの無い経路に届く呼び出しは
     /// `Err(ContractError::Unsupported { op: "query_route", backend })` を返す
-    /// （`backend` は `Device::backend()` の値）。
+    /// （`backend` は `Device::backend()` の値）。ただし feature `native-blocking-wait` で device が `native_kernels()` を持つときは、
+    /// 判定のために `run_f32_probe` を 1 回呼び、読み戻した値で判定する。その `Err`（`DeviceLost`、`run` の
+    /// `Unsupported { op: <操作名> }` など）はそのまま返り、保持しない。
     /// `OpId::SubgroupSumF32`・`OpId::AtomicAdd` の `Route::Cpu` は判定を CPU で計算し、`f32_denormal` が
     /// `behavior: Preserve`・`basis: Observed` の報告を返す。
     /// `query_ex` を 1 回だけ呼び、下-1 の投入・確保・読み出しを呼ばない。
@@ -204,7 +239,9 @@ impl<'d> Exec<'d> {
     }
 
     /// 試しの実行を 1 回流して 3 つの出力を返す。runner を差した試験のビルドではそれを呼ぶ。
-    /// runner が無ければ、(`OpId::SubgroupSumF32`, `Route::Cpu`) は入力を CPU の経路の f32 の総和の関数で、
+    /// feature `native-blocking-wait` で device が `native_kernels()` を持つとき、f32 の 2 操作の `Native`・`GpuEmulated` は
+    /// `run_f32_probe` の出力を返し、その `Err` はそのまま返す。
+    /// runner も `native_kernels()` も無ければ、(`OpId::SubgroupSumF32`, `Route::Cpu`) は入力を CPU の経路の f32 の総和の関数で、
     /// (`OpId::AtomicAdd`, `Route::Cpu`) は CPU の経路の atomic の加算の関数で
     /// 計算した 3 つの出力を返し、ほかの組は `name` の `Unsupported` を返す。
     fn probe(
@@ -217,6 +254,16 @@ impl<'d> Exec<'d> {
         #[cfg(test)]
         if let Some(runner) = self.runner {
             return runner(op, route, input);
+        }
+        #[cfg(feature = "native-blocking-wait")]
+        if let Some(request) = native_probe_request(op, route)
+            && self.device.native_kernels().is_some()
+        {
+            let values =
+                fandhe_silicon_core::native_kernel::run_f32_probe(self.device, &request, input)?;
+            return <[f32; 3]>::try_from(values.as_slice()).map_err(|_| {
+                ContractError::InvalidArgument("probe output length is not 3".to_string())
+            });
         }
         match (op, route) {
             (OpId::SubgroupSumF32, Route::Cpu) => {
@@ -350,6 +397,7 @@ impl<'d> Exec<'d> {
     /// ほかの経路が決まった呼び出しは `Err(ContractError::Unsupported { .. })` を返す。
     /// 経路の選び方が f32 の非正規化数の判定を求め、`Route::Native`・`Route::GpuEmulated` で差し込みの無い経路に届く呼び出しは
     /// `Err(ContractError::Unsupported { op: "subgroup_sum_f32", .. })` を返し、出力に書かない。
+    /// feature `native-blocking-wait` で device が `native_kernels()` を持つときは、判定で経路が決まっても本体は同じ `Err` を返す。
     /// `Route::Cpu` は判定を CPU で計算して本体に届く。
     ///
     /// device の形（feature `native-blocking-wait`）で経路が `Route::Cpu` のときは、`x` の先頭 `n` × 4 バイトを
@@ -407,6 +455,7 @@ impl<'d> Exec<'d> {
     /// `Err(ContractError::Unsupported { .. })` を返す。
     /// 経路の選び方が f32 の非正規化数の判定を求め、`Route::Native`・`Route::GpuEmulated` で差し込みの無い経路に届く呼び出しは
     /// `Err(ContractError::Unsupported { op: "atomic_add", .. })` を返し、出力に書かない。
+    /// feature `native-blocking-wait` で device が `native_kernels()` を持つときは、判定で経路が決まっても本体は同じ `Err` を返す。
     /// `Route::Cpu` は判定を CPU で計算して本体に届く。
     ///
     /// device の形（feature `native-blocking-wait`）で経路が `Route::Cpu` のときは、`x` の先頭 `n` × 4 バイトを
@@ -1203,6 +1252,37 @@ mod injected_tests {
         assert_eq!(out, [7.0; 1]);
     }
 
+    #[cfg(feature = "native-blocking-wait")]
+    #[test]
+    fn uninjected_gpu_emulated_route_is_judged_on_device() {
+        use fandhe_silicon_core::native_kernel::{
+            NativeKernelOp, NativeKernelRequest, NativeKernelRoute,
+        };
+        for (op, kernel_op, m) in [
+            (OpId::SubgroupSumF32, NativeKernelOp::SubgroupSumF32, None),
+            (OpId::AtomicAdd, NativeKernelOp::AtomicAdd, Some(3)),
+        ] {
+            let dev = stub();
+            let exec =
+                Exec::new(&dev, opt(true, true)).inject_denormal(op, Route::Cpu, Inj::Unknown);
+            let r = exec.query_route(op, None).unwrap();
+            assert_eq!(r.route, Some(Route::GpuEmulated));
+            let j = r.f32_denormal.expect("judgment");
+            assert_eq!(j.behavior, F32DenormalBehavior::FlushToZero);
+            assert_eq!(j.basis, F32DenormalBasis::Observed);
+            assert_eq!(
+                dev.native_kernel_requests(),
+                vec![NativeKernelRequest {
+                    op: kernel_op,
+                    route: NativeKernelRoute::GpuEmulated,
+                    n: 768,
+                    m,
+                }]
+            );
+        }
+    }
+
+    #[cfg(not(feature = "native-blocking-wait"))]
     #[test]
     fn uninjected_route_keeps_unsupported_error() {
         let dev = stub();
