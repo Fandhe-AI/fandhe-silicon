@@ -7,6 +7,8 @@
 //!
 //! どのフローも、段のすべてを 1 つの記録先に続けて記録し、1 回で投入する。段の間は読み戻さず、前の段の出力のバッファを
 //! 次の段に束縛する。束縛は slot 0 から続けて並べ、`offset` は 0。失敗の文言は固定の語で、値とハンドルの識別子を含まない。
+//!
+//! 1 つのカーネルを 1 つのパイプラインで N 回続けて記録し、1 回で投入する `run_repeated` もある（TASK-637 のポインタ）。
 
 use std::fmt;
 use std::time::Duration;
@@ -372,6 +374,104 @@ pub(crate) fn run_scores_topk(
         cand_vals: to_f32(&vals),
         cand_idx: idx.iter().map(|w| u32::from_ne_bytes(*w)).collect(),
     })
+}
+
+/// `run_repeated` の失敗に付ける段の名前。
+const REPEAT: &str = "repeat";
+
+/// 1 つのカーネルを、1 つのパイプラインと 1 つのバッファで `count` 回記録し、1 回で投入して全体を返す。
+///
+/// 束縛は slot 0 に 1 つ（`offset` 0）、定数は `launch` のとおり。`count` が 0 のときは確保の前に断る。
+/// `initial` の長さが起動の形と合うことは照らさない。呼ぶ側が先に確かめる。確保したバッファは成否に関わらず解放する。
+pub(crate) fn run_repeated(
+    device: &dyn Device,
+    kernel: StageKernel<'_>,
+    initial: &[f32],
+    count: u32,
+) -> Result<Vec<f32>, RunError> {
+    if count == 0 {
+        return Err(RunError::new(REPEAT, "check", "zero-count"));
+    }
+    let mut held: Vec<BufferHandle> = Vec::new();
+    let result = run_repeated_held(device, kernel, initial, count, &mut held);
+    for buffer in held {
+        device.memory().free(buffer);
+    }
+    result
+}
+
+/// `run_repeated` の本体。確保したバッファは、失敗したときも `held` に残し、解放は呼ぶ側に任せる。
+fn run_repeated_held(
+    device: &dyn Device,
+    kernel: StageKernel<'_>,
+    initial: &[f32],
+    count: u32,
+    held: &mut Vec<BufferHandle>,
+) -> Result<Vec<f32>, RunError> {
+    let whole = |step, e: &ContractError| RunError::new(WHOLE, step, error_kind(e));
+    let compute = device
+        .compute()
+        .ok_or_else(|| RunError::new(WHOLE, "compute", "no-compute"))?;
+    let StageKernel { input, launch } = kernel;
+    let pipeline = compute
+        .create_pipeline(input, &BindingLayout::new(launch.layout.to_vec()))
+        .map_err(|e| RunError::new(REPEAT, "pipeline", error_kind(&e)))?;
+
+    let memory = device.memory();
+    let usage = BufferUsage::STORAGE | BufferUsage::UPLOAD | BufferUsage::DOWNLOAD;
+    let len = byte_len("allocate", initial.len())?;
+    let handle = memory
+        .allocate(len, usage)
+        .map_err(|e| whole("allocate", &e))?;
+    held.push(handle);
+    let bytes: Vec<u8> = initial.iter().flat_map(|v| v.to_ne_bytes()).collect();
+    memory
+        .upload(&held[0], 0, &bytes)
+        .map_err(|e| whole("upload", &e))?;
+
+    let queue = device.queue();
+    let mut encoder = queue.create_encoder();
+    let bindings = [Binding::new(0, &held[0], 0)];
+    let constants: Vec<ConstantBinding<'_>> = launch
+        .constants
+        .iter()
+        .map(|(slot, bytes)| ConstantBinding::new(*slot, bytes))
+        .collect();
+    let threadgroup_memory: Vec<ThreadgroupMemory> = launch
+        .threadgroup_memory
+        .iter()
+        .map(|&(index, bytes)| ThreadgroupMemory::new(index, bytes))
+        .collect();
+    for _ in 0..count {
+        queue
+            .dispatch_ex(
+                &mut encoder,
+                &pipeline,
+                &bindings,
+                &constants,
+                launch.groups,
+                launch.threads,
+                &threadgroup_memory,
+            )
+            .map_err(|e| RunError::new(REPEAT, "dispatch", error_kind(&e)))?;
+    }
+    let token = queue
+        .submit(encoder, &[])
+        .map_err(|e| whole("submit", &e))?;
+    queue
+        .wait_blocking(token, Some(WAIT))
+        .map_err(|e| whole("wait", &e))?;
+    if queue.poll(token) != CompletionState::Complete {
+        return Err(RunError::new(WHOLE, "poll", "not-complete"));
+    }
+
+    let bytes = memory
+        .download_blocking(&held[0], 0, len)
+        .map_err(|e| whole("download", &e))?;
+    match bytes.as_chunks::<4>() {
+        (words, []) if words.len() == initial.len() => Ok(to_f32(words)),
+        _ => Err(RunError::new(WHOLE, "download", "length-mismatch")),
+    }
 }
 
 #[cfg(test)]
@@ -807,6 +907,72 @@ mod pure_tests {
             RunError::check("scores", CaseError::InvalidK),
             RunError::new("scores", "check", "invalid-k")
         );
+    }
+
+    /// 段の代わりの計算。束縛した列の各要素に 1 を足す。
+    const ADD_ONE: HostStage = |b| vec![b[0].iter().map(|v| v + 1.0).collect()];
+
+    fn repeat_launch() -> (Vec<u32>, Vec<(u32, Vec<u8>)>) {
+        (vec![0, 1], vec![(1, vec![2u8; 4])])
+    }
+
+    #[test]
+    fn the_same_kernel_is_recorded_n_times_in_one_submit() {
+        for n in [1usize, 8] {
+            let (device, state) = HostDevice::new(&vec![ADD_ONE; n]);
+            // 2 回目のパイプラインの作成を失敗させ、作成が 1 回だけであることを確かめる。
+            state.fail.set(Some(("pipeline", 1)));
+            let probe = CallProbe::open(Box::new(device)).expect("open");
+            let one = repeat_launch();
+            let out = run_repeated(&probe, supply(&one), &[0.0, 5.0], n as u32)
+                .unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(out, [n as f32, 5.0 + n as f32]);
+            let want = vec![
+                ExpectedDispatch {
+                    bindings: 1,
+                    constants: one.1.clone(),
+                };
+                n
+            ];
+            assert_eq!(
+                probe.finish(Verdict::Match, n as u32 - 1, &want),
+                Verdict::Match
+            );
+            assert_eq!(state.counts(), (0, n, 1));
+        }
+    }
+
+    #[test]
+    fn the_repeated_run_rejects_zero_and_frees_on_every_failure() {
+        let (device, state) = HostDevice::new(&[ADD_ONE; 8]);
+        let one = repeat_launch();
+        assert_eq!(
+            run_repeated(&device, supply(&one), &[0.0], 0).err(),
+            Some(RunError::new("repeat", "check", "zero-count"))
+        );
+        assert_eq!(state.counts(), (0, 0, 0));
+        let failed = |stage, step| RunError::new(stage, step, "device-mismatch");
+        let short = RunError::new("flow", "download", "length-mismatch");
+        for (step, nth, want) in [
+            ("compute", 0, RunError::new("flow", "compute", "no-compute")),
+            ("pipeline", 0, failed("repeat", "pipeline")),
+            ("allocate", 0, failed("flow", "allocate")),
+            ("upload", 0, failed("flow", "upload")),
+            ("dispatch", 0, failed("repeat", "dispatch")),
+            ("dispatch", 7, failed("repeat", "dispatch")),
+            ("submit", 0, failed("flow", "submit")),
+            ("wait", 0, failed("flow", "wait")),
+            ("poll", 0, RunError::new("flow", "poll", "not-complete")),
+            ("download", 0, failed("flow", "download")),
+            ("cut-byte", 0, short),
+            ("cut-word", 0, short),
+        ] {
+            let (device, state) = HostDevice::new(&[ADD_ONE; 8]);
+            state.fail.set(Some((step, nth)));
+            let got = run_repeated(&device, supply(&one), &[0.0, 1.0], 8).err();
+            assert_eq!(got, Some(want), "{step} {nth}");
+            assert_eq!(state.live.get(), 0, "{step} {nth}");
+        }
     }
 
     /// フローの本体が、背後実装の module・背後実装の種類・条件付きのコンパイルに触れない。
