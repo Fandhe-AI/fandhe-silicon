@@ -67,6 +67,118 @@ cargo test -p fandhe-silicon-contract --test backend_cuda_unsafe_count
 
 device の無い環境では、1 本目は 4 件が `ignored` と数えられる。device のある環境では `-- --ignored` を付けて流す。
 
+## 完了の条件の確かめ（4/4）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-456。ポインタのみ）。
+
+時点のコミット: `0b5ee30b`。1/4 の squash は `9af75249`、2/4・3/4 の squash は `1a249607`（どちらも `0b5ee30b` の祖先）。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| (1) | 試験の宣言 | `0b5ee30b` の `backend_cuda.rs` の `dispatch_handle_device_tests` に `grep -c` を当てる | 出力 (1) |
+| (2) | 試験の名前 | `git grep -n` で 4 個の関数名を引く（行番号は出力のとおりで、名前で引く） | 出力 (2) |
+| (3) | 照らしの所在 | `git grep -n -F` で関数名 2 つと 3 つの字句を引く | 出力 (3) |
+| (4) | 型検査 | `backend-cuda,fault-injection,native-blocking-wait` の clippy の終了コード | 出力 (4) |
+| (5) | 依存 | 1/4 と 2/4・3/4 の squash の、それぞれの親との依存のファイルの差と `make deps-check` の終了コード | 出力 (5) |
+| (6) | unsafe | 個数の試験と、2/4・3/4 の squash の `crates` の差の `unsafe` を含む増減の行の数 | 出力 (6) |
+| (7) | 変えたファイル | 2/4・3/4 の squash と 1/4 の squash の、それぞれの親との差のファイル名 | 出力 (7) |
+| (8) | CI | 2 つの squash を祖先に持つ main の push の run の conclusion と、`dispatch_handle_device_tests` の `ignored` の行 | 出力 (8) |
+
+(4) の `cargo clippy` と (5) の `make deps-check` と (6) の個数の試験の `cargo test` は作業木で流した。1/4 の squash の push の run は後の push で打ち切られたので、(8) は 2 つの squash を祖先に持つ後の main の run を引く。
+
+出力 (1):
+
+```text
+$ git show 0b5ee30b:crates/contract/src/backend_cuda.rs | awk '/^mod dispatch_handle_device_tests \{$/{f=1} f{print} f&&/^}$/{exit}' | grep -c '^[[:space:]]*#\[test\]'
+4
+$ git show 0b5ee30b:crates/contract/src/backend_cuda.rs | awk '/^mod dispatch_handle_device_tests \{$/{f=1} f{print} f&&/^}$/{exit}' | grep -c -F '#[ignore = "requires a CUDA device"]'
+4
+```
+
+出力 (2):
+
+```text
+$ git grep -n -e "fn another_devices_handles_are_rejected_by_dispatch_and_the_same_ids_stay_intact(" -e "fn dispatch_after_a_loss_returns_device_lost_before_checking_the_handles(" -e "fn unknown_and_freed_buffers_are_rejected_by_dispatch_before_recording(" -e "fn submit_rejects_a_bound_buffer_freed_and_reused_after_recording(" 0b5ee30b -- crates/contract/src/backend_cuda.rs
+0b5ee30b:crates/contract/src/backend_cuda.rs:14568:    fn another_devices_handles_are_rejected_by_dispatch_and_the_same_ids_stay_intact() {
+0b5ee30b:crates/contract/src/backend_cuda.rs:14607:    fn dispatch_after_a_loss_returns_device_lost_before_checking_the_handles() {
+0b5ee30b:crates/contract/src/backend_cuda.rs:14648:    fn unknown_and_freed_buffers_are_rejected_by_dispatch_before_recording() {
+0b5ee30b:crates/contract/src/backend_cuda.rs:14682:    fn submit_rejects_a_bound_buffer_freed_and_reused_after_recording() {
+```
+
+出力 (3):
+
+```text
+$ git grep -n -F -e 'fn check_transfer_operand(' -e 'fn plan_transfers(' -e '"dispatch_ex: {msg}"' -e '"unknown buffer handle".into(),' -e '"a bound buffer was freed before submit (binding slot {slot})"' 0b5ee30b -- crates/contract/src/backend_cuda.rs
+0b5ee30b:crates/contract/src/backend_cuda.rs:2039:            "dispatch_ex: {msg}"
+0b5ee30b:crates/contract/src/backend_cuda.rs:2142:            "dispatch_ex: {msg}"
+0b5ee30b:crates/contract/src/backend_cuda.rs:2193:fn check_transfer_operand(operand: TransferOperand) -> Result<TransferEntry, ContractError> {
+0b5ee30b:crates/contract/src/backend_cuda.rs:2204:            "unknown buffer handle".into(),
+0b5ee30b:crates/contract/src/backend_cuda.rs:2592:fn plan_transfers(
+0b5ee30b:crates/contract/src/backend_cuda.rs:2608:                        "a bound buffer was freed before submit (binding slot {slot})"
+0b5ee30b:crates/contract/src/backend_cuda.rs:5356:                                ContractError::InvalidArgument(format!("dispatch_ex: {msg}"))
+```
+
+出力 (4):
+
+```text
+$ cargo clippy -p fandhe-silicon-contract --all-targets --features backend-cuda,fault-injection,native-blocking-wait -- -D warnings > /dev/null 2>&1; echo "exit=$?"
+exit=0
+```
+
+出力 (5):
+
+```text
+$ git diff --stat 9af75249^ 9af75249 -- Cargo.toml Cargo.lock deps-approved.toml crates/contract/Cargo.toml
+$ git diff --stat 1a249607^ 1a249607 -- Cargo.toml Cargo.lock deps-approved.toml crates/contract/Cargo.toml
+$ make deps-check > /dev/null 2>&1; echo "exit=$?"
+exit=0
+```
+
+出力 (6):
+
+```text
+$ cargo test -p fandhe-silicon-contract --test backend_cuda_unsafe_count 2>&1 | grep -E '^(running|test result:)'
+running 1 test
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+$ git diff -U0 1a249607^ 1a249607 -- crates | grep '^[-+]' | grep -v -e '^--- ' -e '^+++ ' | grep -c unsafe
+0
+```
+
+出力 (7):
+
+```text
+$ git diff --name-only 1a249607^ 1a249607
+CLAUDE.md
+README.md
+crates/contract/src/backend_cuda.rs
+docs/cuda-dispatch-handle-check.md
+$ git diff --name-only 9af75249^ 9af75249
+CLAUDE.md
+README.md
+docs/cuda-dispatch-handle-check.md
+```
+
+出力 (8):
+
+```text
+$ git merge-base --is-ancestor 9af75249 0b5ee30b; echo "exit=$?"
+exit=0
+$ git merge-base --is-ancestor 1a249607 0b5ee30b; echo "exit=$?"
+exit=0
+$ gh run view 47943204949 --json conclusion,headSha --jq '.conclusion, .headSha'
+success
+0b5ee30be01c88643471565fd45eb814847a0c50
+$ gh run view 47943204949 --json jobs --jq '.jobs[] | select(.name | test("verify|deny")) | "\(.name)\t\(.conclusion)"'
+make deny (cargo-deny)	success
+make verify (fmt + clippy + test)	success
+make verify + build-profiles (macos-latest)	success
+$ gh run view 47943204949 --job 147062019061 --log | grep -oE 'backend_cuda::dispatch_handle_device_tests::[a-z_0-9]+ \.\.\. ignored, requires a CUDA device' | sort | uniq -c
+      2 backend_cuda::dispatch_handle_device_tests::another_devices_handles_are_rejected_by_dispatch_and_the_same_ids_stay_intact ... ignored, requires a CUDA device
+      2 backend_cuda::dispatch_handle_device_tests::dispatch_after_a_loss_returns_device_lost_before_checking_the_handles ... ignored, requires a CUDA device
+      2 backend_cuda::dispatch_handle_device_tests::submit_rejects_a_bound_buffer_freed_and_reused_after_recording ... ignored, requires a CUDA device
+      2 backend_cuda::dispatch_handle_device_tests::unknown_and_freed_buffers_are_rejected_by_dispatch_before_recording ... ignored, requires a CUDA device
+```
+
 ## 段
 
 | 段 | 内容 | Issue |
@@ -74,3 +186,4 @@ device の無い環境では、1 本目は 4 件が `ignored` と数えられる
 | 1/4 | 前提の実物の所在の節を足す | #4847 |
 | 2/4 | 別の device のハンドルとロストの後のハンドルの device の要る試験を ignore 付きで足す | #4848 |
 | 3/4 | 表に無いバッファと解放の後のバッファの device の要る試験を ignore 付きで足す | #4849 |
+| 4/4 | 完了の条件の確かめ | #4850 |
