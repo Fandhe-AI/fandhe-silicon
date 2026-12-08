@@ -3227,6 +3227,9 @@ struct Buffers {
     resolve_writes: BTreeMap<u64, Vec<query::ResolveWrite<CudaEvent>>>,
     /// 投入の通し番号ごとの、積んだが終わりを確かめていない解決の転送。写しは終わるまで持つ。
     resolve_inflight: BTreeMap<u64, ResolveInflight>,
+    /// 終わりを確かめられないまま手放した解決の転送がある。立てたら下ろさない。
+    /// 転送先のバッファを `Drop` で解放してよいかの判定に使う。
+    unconfirmed_resolve_transfer: bool,
 }
 
 /// 専用の stream に積んだ解決の転送。`event` は積み終えた後に記録する。
@@ -3962,7 +3965,7 @@ impl CudaDevice {
             .enqueue_resolves(buffers, &writes, &mut inflight)
             .is_err()
         {
-            let _ = self.abandon_resolve_inflight(inflight);
+            let _ = self.abandon_resolve_inflight(buffers, inflight);
             return WriteStep::Failed;
         }
         if inflight.stagings.is_empty() {
@@ -3976,7 +3979,7 @@ impl CudaDevice {
         match recorded {
             Ok(event) => inflight.event = Some(event),
             Err(_) => {
-                let _ = self.abandon_resolve_inflight(inflight);
+                let _ = self.abandon_resolve_inflight(buffers, inflight);
                 return WriteStep::Failed;
             }
         }
@@ -4051,7 +4054,7 @@ impl CudaDevice {
             return WriteStep::Done;
         };
         if !write {
-            return if self.abandon_resolve_inflight(inflight) {
+            return if self.abandon_resolve_inflight(buffers, inflight) {
                 WriteStep::Done
             } else {
                 WriteStep::Failed
@@ -4068,7 +4071,7 @@ impl CudaDevice {
                 WriteStep::Keep
             }
             GroupState::Failed => {
-                let _ = self.abandon_resolve_inflight(inflight);
+                let _ = self.abandon_resolve_inflight(buffers, inflight);
                 WriteStep::Failed
             }
         }
@@ -4078,7 +4081,7 @@ impl CudaDevice {
     ///
     /// 確かめられなければ、転送がまだ触りうる写し・stream・event を落とさずに手放す。
     /// 呼び出し側は偽のとき、転送先のバッファを解放しない（番号を失敗の集合に残す・device の資源を手放す）。
-    fn abandon_resolve_inflight(&self, inflight: ResolveInflight) -> bool {
+    fn abandon_resolve_inflight(&self, buffers: &mut Buffers, inflight: ResolveInflight) -> bool {
         let confirmed = confirmed_after_record(
             || self.take_record("transfer_synchronize"),
             || {
@@ -4088,6 +4091,9 @@ impl CudaDevice {
             },
         );
         release_if(confirmed, inflight);
+        if !confirmed {
+            buffers.unconfirmed_resolve_transfer = true;
+        }
         confirmed
     }
 
@@ -4097,9 +4103,9 @@ impl CudaDevice {
         let mut all = true;
         for inflight in std::mem::take(&mut buffers.resolve_inflight).into_values() {
             // 1 件が失敗しても残りは待ち直す（短絡しない）。
-            all &= self.abandon_resolve_inflight(inflight);
+            all &= self.abandon_resolve_inflight(buffers, inflight);
         }
-        all
+        all && !buffers.unconfirmed_resolve_transfer
     }
     /// 識別子のバッファのうち、読み戻しの窓の中にあるものがあればその識別子を返す。印の錠だけを短く取る。
     fn readback_marked(&self, buffer_ids: &[u64]) -> Option<u64> {
@@ -12598,6 +12604,20 @@ mod transfer_confirm_device_tests {
                 }
             }
         }
+    }
+
+    /// 同期を確かめられず手放した解決の転送があると、後の drain は空の一覧でも偽を返す（宛先を解放しない）。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn an_unconfirmed_resolve_transfer_blocks_the_later_drain() {
+        let d = device();
+        let mut buffers = Buffers::default();
+        let inflight = d.new_resolve_inflight().expect("new inflight");
+        d.injection.arm("transfer_synchronize", FAILED);
+        assert!(!d.abandon_resolve_inflight(&mut buffers, inflight));
+        assert!(buffers.unconfirmed_resolve_transfer);
+        assert!(buffers.resolve_inflight.is_empty());
+        assert!(!d.drain_resolve_inflight(&mut buffers));
     }
 
     /// 小分けの境目をまたぐ長さと位置の `upload` が、読み戻しで同じ列になり、範囲の外は変わらない。
