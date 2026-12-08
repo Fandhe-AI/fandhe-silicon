@@ -348,7 +348,8 @@ fn lost_is_returned_unchanged_and_buffers_freed() {
 #[test]
 fn partial_allocation_failure_frees_allocated() {
     let d = CountingDevice::new(Profile::ComputeOnly);
-    let m = (1u64 << 28) / 4 + 1;
+    // スタブの確保の上限を device から取り、f32 の出力が上限を 1 要素超える m にする。
+    let m = d.limits().max_buffer_bytes / 4 + 1;
     let r = req(
         NativeKernelOp::AtomicAdd,
         NativeKernelRoute::GpuEmulated,

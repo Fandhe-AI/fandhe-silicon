@@ -221,6 +221,21 @@ fn zero_bytes(len: u64) -> Result<Vec<u8>, ContractError> {
     Ok(v)
 }
 
+/// f32 の列をリトルエンディアンのバイト列にする。確保の失敗は abort せず `AllocationFailed` で返す。
+fn f32s_to_bytes(input: &[f32]) -> Result<Vec<u8>, ContractError> {
+    let len = (input.len() as u64).saturating_mul(4);
+    let failed = || ContractError::AllocationFailed {
+        requested_bytes: len,
+    };
+    let n = input.len().checked_mul(4).ok_or_else(failed)?;
+    let mut v = Vec::new();
+    v.try_reserve_exact(n).map_err(|_| failed())?;
+    for x in input {
+        v.extend_from_slice(&x.to_le_bytes());
+    }
+    Ok(v)
+}
+
 /// 確保・書き込み・実行・取り出しを行う。確保した buffer は成否によらず `buffers` に残る。
 fn run_with_buffers(
     memory: &dyn MemoryOps,
@@ -238,7 +253,7 @@ fn run_with_buffers(
     let [input_buf, output_buf, marker_buf] = buffers.as_slice() else {
         return Err(invalid("buffers are not allocated"));
     };
-    let bytes: Vec<u8> = input.iter().flat_map(|v| v.to_le_bytes()).collect();
+    let bytes = f32s_to_bytes(input)?;
     memory.upload(input_buf, 0, &bytes)?;
     memory.upload(output_buf, 0, &zero_bytes(out_bytes)?)?;
     memory.upload(marker_buf, 0, &zero_bytes(MARKER_BYTES)?)?;
@@ -248,7 +263,15 @@ fn run_with_buffers(
         return Err(invalid("downloaded byte size does not match the output"));
     }
     let (chunks, _) = out.as_chunks::<4>();
-    Ok(chunks.iter().map(|c| f32::from_le_bytes(*c)).collect())
+    let failed = || ContractError::AllocationFailed {
+        requested_bytes: out_bytes,
+    };
+    let mut values = Vec::new();
+    values
+        .try_reserve_exact(chunks.len())
+        .map_err(|_| failed())?;
+    values.extend(chunks.iter().map(|c| f32::from_le_bytes(*c)));
+    Ok(values)
 }
 
 /// f32 の小さな確かめを device の `native_kernels()` と `memory()` だけで 1 回流し、出力を返す。
