@@ -132,3 +132,82 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection,
 ```
 
 `Graphics` のプロファイルも照らすときは `--features` に `graphics` を足す。
+
+## 完了の条件の確かめ（5/5）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-616。ポインタのみ）。
+
+時点のコミット: `c49da94bb4d9e2bb235e028b667ee235e47733e5`。`docs/spec` の gitlink は `c4ee3ed818c59c8c453ffd15c8642bbc4910c2cb`。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| (1) | 試験の宣言 | `crates/contract/src/backend_vulkan/query.rs` の `#[test]`、`crates/contract/tests/backend_vulkan_query_set.rs` の行頭の `#[test]`・`#[ignore = "requires a Vulkan device"]` を `git grep -c` で数える | 単体 30、統合は `#[test]` 7・`#[ignore` 7 |
+| (2) | 本体と部品の所在 | `git grep -n` で `fn capture(`・`struct QuerySetTable`・`fn release_finished_pools`・`impl QuerySetOps for VulkanDevice`・`mod tests` を `query.rs` に当てる | 下の出力 (2) |
+| (3) | device に触らない試験 | `--lib backend_vulkan::query::tests`（`backend-vulkan`）・`--test backend_vulkan_query_set`（`backend-vulkan,fault-injection,native-blocking-wait`）・`--test backend_vulkan_unsafe_count`（`backend-vulkan`）を流す | 下の出力 (3) |
+| (4) | 依存 0 と `[[test]]` の 1 節 | `dead28cf` から時点のコミットまでの `Cargo.lock`・`deps-approved.toml`・`Cargo.toml` の差分、`crates/contract/Cargo.toml` の `backend_vulkan_query_set` の節、`make deps-check` | 下の出力 (4) |
+| (5) | CI | 時点のコミットの main の push の run のジョブの conclusion と headSha、`verify` のログの 7 本の `ignored` の行 | 下の出力 (5) |
+
+(4) の `dead28cf` は、1/5 の 1 つ前のコミット。unsafe の個数は、(3) の個数の試験が通ることで確かめる。
+
+出力 (2):
+
+```text
+$ git grep -n -E 'fn capture\(|struct QuerySetTable|fn release_finished_pools|impl QuerySetOps for VulkanDevice|^mod tests' c49da94b -- crates/contract/src/backend_vulkan/query.rs
+c49da94b:crates/contract/src/backend_vulkan/query.rs:41:pub(super) fn capture(
+c49da94b:crates/contract/src/backend_vulkan/query.rs:119:pub(super) struct QuerySetTable {
+c49da94b:crates/contract/src/backend_vulkan/query.rs:289:pub(super) fn release_finished_pools(
+c49da94b:crates/contract/src/backend_vulkan/query.rs:627:impl QuerySetOps for VulkanDevice {
+c49da94b:crates/contract/src/backend_vulkan/query.rs:756:mod tests {
+```
+
+出力 (3):
+
+```text
+$ cargo test -p fandhe-silicon-contract --features backend-vulkan --lib backend_vulkan::query::tests
+test result: ok. 30 passed; 0 failed; 0 ignored; 0 measured; 178 filtered out; finished
+$ cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection,native-blocking-wait --test backend_vulkan_query_set
+test result: ok. 0 passed; 0 failed; 7 ignored; 0 measured; 0 filtered out; finished
+$ cargo test -p fandhe-silicon-contract --features backend-vulkan --test backend_vulkan_unsafe_count
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished
+```
+
+出力 (4):
+
+```text
+$ git diff --stat dead28cf..c49da94b -- Cargo.lock deps-approved.toml Cargo.toml
+$ git grep -n -B1 -A1 'backend_vulkan_query_set' c49da94b -- crates/contract/Cargo.toml
+c49da94b:crates/contract/Cargo.toml-434-[[test]]
+c49da94b:crates/contract/Cargo.toml:435:name = "backend_vulkan_query_set"
+c49da94b:crates/contract/Cargo.toml-436-required-features = ["backend-vulkan", "fault-injection", "native-blocking-wait"]
+$ make deps-check
+終了コード 0
+```
+
+出力 (5):
+
+```text
+$ gh run view 48056074422 --json conclusion,headSha,jobs --jq '"\(.conclusion) \(.headSha)", (.jobs[]|select(.name=="make verify (fmt + clippy + test)" or .name=="make verify + build-profiles (macos-latest)" or .name=="make deny (cargo-deny)")|"\(.name) \(.conclusion)")'
+success c49da94bb4d9e2bb235e028b667ee235e47733e5
+make verify (fmt + clippy + test) success
+make deny (cargo-deny) success
+make verify + build-profiles (macos-latest) success
+$ gh run view 48056074422 --job 147454201569 --log | grep -oE 'test (<7 本の試験名>) \.\.\. ignored, requires a Vulkan device' | sort | uniq -c
+      2 test an_unconfirmed_destination_is_rejected_until_confirmed ... ignored, requires a Vulkan device
+      2 test create_reports_type_and_count_and_rejects_other_kinds_and_counts ... ignored, requires a Vulkan device
+      2 test destroying_a_set_used_by_a_pending_submission_still_completes ... ignored, requires a Vulkan device
+      2 test query_sets_is_some_for_each_profile ... ignored, requires a Vulkan device
+      2 test simulated_loss_rejects_create_write_and_period ... ignored, requires a Vulkan device
+      2 test timestamp_period_is_positive_finite_and_stable ... ignored, requires a Vulkan device
+      2 test two_timestamps_resolve_to_nonzero_ascending_ticks ... ignored, requires a Vulkan device
+```
+
+### 出力の見方
+
+`test result: ok. N passed; 0 failed; M ignored; ...` の欄の意味は次のとおり。
+
+- 単体試験（`--lib`）: `passed` が流れた本数。上の 30 は、`query.rs` の `#[test]` の数と同じ。`filtered out` は名前の絞りで外れた別の試験の本数
+- 統合試験（`--test backend_vulkan_query_set`）: 7 本はすべて `#[ignore = "requires a Vulkan device"]` 付きなので、`--ignored` を付けない流しでは `7 ignored`・`0 passed` になり、device に触れない。宣言した 7 本がすべて `ignored` に数えられていることが、確かめる中身になる
+- 個数の試験（`--test backend_vulkan_unsafe_count`）: `1 passed` は、表の `unsafe` の個数が `query.rs` と `backend_vulkan.rs` の実際の個数と一致していること
+- CI のログ: `ignored, requires a Vulkan device` の行は、試験ごとに 2 行ある。7 本の名前がそろえば、宣言が CI でも数えられている
+
+device の要る試験の名前と流し方は、「device の要る試験（4/5）」の節に書いた。ここでは流していない。
