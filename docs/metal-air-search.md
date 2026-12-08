@@ -1,6 +1,6 @@
 # Metal の中間表現の命令の検索の所在（TASK-937）
 
-Metal の中間表現（LLVM IR のテキスト）を関数ごとに分け、命令の名前の呼び出しを数える試験用の純粋関数と、その確かめ方の手順をまとめる。
+Metal の中間表現（LLVM IR のテキスト）を関数ごとに分け、命令の名前の呼び出しを数える試験用の純粋関数と、その確かめ方をまとめる。
 private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks.md` の TASK-937（親の Issue は #1362）。
 
 ## 所在
@@ -9,7 +9,7 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 | ---- | ---- |
 | 関数と型 | `crates/core/src/air_search.rs`。feature `test-support` の裏にだけ公開され、依存は `std` だけ |
 | 試験 | `crates/core/tests/air_search.rs`（`[[test]]` の `required-features = ["test-support"]`）。device には触れない |
-| 手順 | この頁 |
+| 確かめ方 | この頁 |
 
 ## 公開の項目
 
@@ -32,6 +32,8 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 - 識別子が `symbol` と等しいか `symbol.` で始まるとき、そのパターンに 1 件足す（`air.simd_sum.u.i32` は `air.simd_sum` に当たり、`air.fma.f16x` は `air.fma.f16` に当たらない）。
 - `symbol` が同じ 2 つのパターンには、それぞれに 1 件ずつ足す。
 - 別の関数の呼び出しは、その関数の件数に足さない。
+- 識別子に使う字は英数字と `_`・`.`・`$`・`-` だけ。`@"name"` の形（引用符つきの名前）は読めず、その呼び出しは数えない。
+- コメントは最初の `;` で切るので、`;` を含む文字列の中の `@` は数えない。
 
 ### `Err` になる入力
 
@@ -58,9 +60,7 @@ op=<id> route=<N|G> function=<入口名> count=<n> expected=<at-least-1|zero> ok
 
 ## 確かめ方の手順
 
-1. `crates/contract/src/backend_metal/native_kernels.metal` の 8 入口のソースを、数学モード safe でオフラインにコンパイルし、中間表現を逆アセンブルしたテキストを `search` と `judge_routes` に渡して 8 つの数を数える。
-2. 同じソースを実行時の経路（`ArtifactHooks::compile_and_write_binary_archive`）で書き出した binary archive のバイト列を、同じ 4 つの名前で数える。
-3. 2 の 8 つの数から 3 通りに分ける。G のどれかが 1 件以上なら食い違い。そうでなく N のどれかが 0 件なら観測できない。どちらでもなければ一致で、これは検索の結果が一致したことだけを表す。観測できない・食い違いのときは、1 の数を実行時の成果物の裏付けとして扱わない。
+private spec 側の記録に従う（ポインタのみ。`docs/spec/05-tasks.md` の TASK-937）。この頁はコードと試験が示す振る舞いだけを書く。
 
 ## 確かめ方
 

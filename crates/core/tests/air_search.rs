@@ -237,3 +237,12 @@ fn error_text_is_fixed() {
         assert_eq!(e.to_string(), e.as_str());
     }
 }
+
+#[test]
+fn quoted_name_is_not_read() {
+    let text = with_header(
+        "define void @k(ptr %a) #0 {\n  %1 = call half @\"air.fma.f16\"(half %a)\n  ret void\n}\n",
+    );
+    let r = search(&text, &OP_PATTERNS[..1]).unwrap();
+    assert_eq!(r.count("k", OP_PATTERNS[0].id), Some(0));
+}
