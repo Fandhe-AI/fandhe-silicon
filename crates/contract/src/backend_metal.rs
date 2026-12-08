@@ -12311,17 +12311,59 @@ mod compile_diagnostics_parts {
         out
     }
 
+    /// ソースが行番号・ファイル名を付け替える指令を含みうるかを返す（保守的な判定）。
+    ///
+    /// 行の継続（`\` と改行）とブロックコメントを外した本文で、`#` または `%:` の後（空白を挟んでよい）に
+    /// `line` か数字が続く箇所があれば真。文字列・`//` コメントの中の一致も真にする（位置を省く側に倒す）。
+    fn may_contain_line_directive(source: &str) -> bool {
+        let chars: Vec<char> = source.chars().collect();
+        // 行の継続を外す（`\` の後の空白と改行）。
+        let mut joined = String::with_capacity(source.len());
+        let mut i = 0;
+        while i < chars.len() {
+            if chars[i] == '\\' {
+                let mut j = i + 1;
+                while j < chars.len() && (chars[j] == ' ' || chars[j] == '\t' || chars[j] == '\r') {
+                    j += 1;
+                }
+                if j < chars.len() && chars[j] == '\n' {
+                    i = j + 1;
+                    continue;
+                }
+            }
+            joined.push(chars[i]);
+            i += 1;
+        }
+        // ブロックコメントを空白 1 つに置き換える（閉じないものがあれば真を返す）。
+        let mut text = String::with_capacity(joined.len());
+        let mut rest = joined.as_str();
+        while let Some(pos) = rest.find("/*") {
+            text.push_str(&rest[..pos]);
+            text.push(' ');
+            rest = match rest[pos + 2..].find("*/") {
+                Some(end) => &rest[pos + 2 + end + 2..],
+                // 閉じないコメントは、後ろに指令があるか確かめられないので真にする。
+                None => return true,
+            };
+        }
+        text.push_str(rest);
+        let follows_directive = |after: &str| {
+            let t = after.trim_start();
+            t.starts_with("line") || t.starts_with(|c: char| c.is_ascii_digit())
+        };
+        text.match_indices(['#'])
+            .any(|(p, _)| follows_directive(&text[p + 1..]))
+            || text
+                .match_indices("%:")
+                .any(|(p, _)| follows_directive(&text[p + 2..]))
+    }
+
     /// 診断行の位置を呼び出し元のソースへ対応づけてよいかを返す。
     ///
-    /// ファイル名が `program_source` で、ソースに `#line` が無いときだけ対応づける
-    /// （ヘッダ・`#line` による仮想ファイルや行番号の付け替えは元の位置と一致しない）。
+    /// ファイル名が `program_source` で、ソースが行番号・ファイル名の付け替えの指令を含みうる形でないときだけ
+    /// 対応づける（ヘッダ・仮想ファイルや行番号の付け替えは元の位置と一致しない）。
     fn maps_to_source(source: &str, file: &str) -> bool {
-        file == "program_source"
-            && !source.lines().any(|l| {
-                l.trim_start()
-                    .strip_prefix('#')
-                    .is_some_and(|r| r.trim_start().starts_with("line"))
-            })
+        file == "program_source" && !may_contain_line_directive(source)
     }
 
     /// `Unsupported { op: "create_pipeline" }` の操作名を `compile_diagnostics` に書き換える。
@@ -12414,6 +12456,34 @@ mod compile_diagnostics_parts_tests {
         assert_eq!(d.len(), 2);
         assert_eq!(loc(&d[0]), None);
         assert_eq!(loc(&d[1]), Some((2, 11, 28, 0)));
+    }
+
+    #[test]
+    fn possible_line_directive_forms_drop_locations() {
+        let forms = [
+            "# /*comment*/ line 1 \"x\"\nx\n",
+            "/* a\nb */ #line 1 \"x\"\nx\n",
+            "#/* a\nb */line 1\nx\n",
+            "#\\\nline 1\nx\n",
+            "#li\\\nne 1\nx\n",
+            "%:line 1 \"x\"\nx\n",
+            "%: line 1\nx\n",
+            "# 1 \"file.metal\"\nx\n",
+            "#1 \"file.metal\"\nx\n",
+            "#/* never closed\nx\n",
+        ];
+        for src in forms {
+            let d = diagnostics_from_description(src, "program_source:2:1: error: bad\n");
+            assert_eq!(d.len(), 1, "{src:?}");
+            assert_eq!(loc(&d[0]), None, "{src:?}");
+        }
+    }
+
+    #[test]
+    fn ordinary_directives_keep_locations() {
+        let src = "#include <metal_stdlib>\n#define A 1\nx\n";
+        let d = diagnostics_from_description(src, "program_source:3:1: error: bad\n");
+        assert_eq!(loc(&d[0]), Some((3, 1, 36, 0)));
     }
 
     #[test]
