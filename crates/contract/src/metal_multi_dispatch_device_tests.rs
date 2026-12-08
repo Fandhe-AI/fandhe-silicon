@@ -91,6 +91,113 @@ fn expected_dispatches(count: u32) -> Result<Vec<ExpectedDispatch>, CaseError> {
     Ok((0..count).map(|_| one.clone()).collect())
 }
 
+/// device に投入して待ち、出力を読む部分と、それを使う `#[ignore]` 付きの試験。
+#[cfg(all(target_os = "macos", feature = "native-blocking-wait"))]
+mod device {
+    use fandhe_silicon_core::capability::BackendKind;
+    use fandhe_silicon_core::device::Device;
+    use fandhe_silicon_core::execution::PipelineInput;
+    use fandhe_silicon_core::test_frame::{
+        Declaration, Label, MachineCombination, RunResult, RunSetting, Subject, Verdict,
+        judge_and_export,
+    };
+
+    use super::{
+        ADD_ENTRY, MSL_SOURCE, check_count, expected_dispatches, initial, repeat_launch,
+        repeat_verdict, shared_buffers,
+    };
+    use crate::backend_metal::MetalDeviceProvider;
+    use crate::dispatch_call_probe::CallProbe;
+    use crate::dispatch_flow::{
+        self, RunError, StageKernel, StageLaunch, error_kind, run_repeated,
+    };
+    use crate::dispatch_flow_cases::Launch;
+
+    fn open_device() -> Result<Box<dyn Device>, RunError> {
+        dispatch_flow::open_device::<MetalDeviceProvider>(BackendKind::Metal)
+    }
+
+    /// 足し算のカーネルと起動の形を、共通の本体に渡す形にする。
+    fn kernel(launch: &Launch) -> StageKernel<'_> {
+        StageKernel {
+            input: PipelineInput::Msl {
+                source: MSL_SOURCE,
+                entry_point: ADD_ENTRY,
+            },
+            launch: StageLaunch {
+                layout: &launch.layout,
+                constants: &launch.constants,
+                groups: launch.groups,
+                threads: launch.threads,
+                threadgroup_memory: None,
+            },
+        }
+    }
+
+    fn subject(test_id: &str, behavior: &str) -> Subject {
+        Subject::from_parts(test_id, &[behavior], &["t-1"]).expect("subject")
+    }
+
+    /// 試験の枠で判定して書き出し、OK でなければ失敗にする。
+    fn judge(subject: &Subject, body: impl FnOnce() -> Verdict) {
+        let declaration =
+            Declaration::from_parts(&[MachineCombination::MetalMacMini], &[]).expect("declaration");
+        let setting = RunSetting::from_env();
+        let outcome = judge_and_export(subject, &declaration, &setting, |_| {
+            RunResult::Verdict(body())
+        })
+        .expect("export failed");
+        assert_eq!(outcome.label(), &Label::Ok);
+    }
+
+    /// 同じカーネルを `count` 回記録して 1 回で投入し、出力が参照と一致し、
+    /// 控えの照らしが通ったときだけ `Match`。
+    fn repeat_case(test_id: &str, behavior: &str, count: u32) {
+        check_count(count).expect("count");
+        let shared = shared_buffers(count).expect("shared");
+        let want = expected_dispatches(count).expect("dispatches");
+        let launch = repeat_launch();
+        judge(&subject(test_id, behavior), || {
+            let device = match open_device() {
+                Ok(d) => d,
+                Err(e) => {
+                    println!("{e}");
+                    return Verdict::Mismatch;
+                }
+            };
+            let probe = match CallProbe::open(device) {
+                Ok(probe) => probe,
+                Err(e) => {
+                    println!("opening allocation failed: kind={}", error_kind(&e));
+                    return Verdict::Mismatch;
+                }
+            };
+            let verdict = match run_repeated(&probe, kernel(&launch), &initial(), count) {
+                Ok(out) => repeat_verdict(count, &out),
+                Err(e) => {
+                    println!("{e}");
+                    Verdict::Mismatch
+                }
+            };
+            probe.finish(verdict, shared, &want)
+        });
+    }
+
+    #[test]
+    #[ignore = "touches the Metal device; run only in a dedicated device session"]
+    fn one_dispatch_in_one_submit_matches_reference() {
+        // 項目 ID のポインタ: CMD-2
+        repeat_case("multi_dispatch_n1", "CMD-2", 1);
+    }
+
+    #[test]
+    #[ignore = "touches the Metal device; run only in a dedicated device session"]
+    fn eight_dispatches_in_one_submit_match_reference() {
+        // 項目 ID のポインタ: CMD-2
+        repeat_case("multi_dispatch_n8", "CMD-2", 8);
+    }
+}
+
 #[cfg(test)]
 mod pure_tests {
     use super::*;
