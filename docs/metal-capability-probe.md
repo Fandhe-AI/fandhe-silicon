@@ -223,7 +223,7 @@ test result: ok. 0 passed; 0 failed; 5 ignored; 0 measured; 0 filtered out
 | `6dd3161f` | 232 | 5 |
 | `c49da94b` | 232 | 5 |
 
-3/4 で足した device の試験は 9 本で、`backend_metal.rs` が 6 本（`probe_device_tests`）、`backend_metal_capability.rs` が 3 本の増えた分と合う。Linux では `--test backend_metal_capability` は 0 本になる。
+3/4 で足した device の試験は 8 本で、`backend_metal.rs` が 6 本（`probe_device_tests`）、`backend_metal_capability.rs` が 2 本（`probed_features_return_s3_with_probe_compile`・`unprobed_keys_keep_their_values_and_never_report_probe_compile`）。`6dd3161f` の表の +3 本のうち 1 本は別タスク（TASK-155）の試験で、この 8 本には含めない。Linux では `--test backend_metal_capability` は 0 本になる。
 
 (4) unsafe の個数の試験（`unsafe` を含む行の数は `backend_metal.rs` で `e4ef8d10^`・`e4ef8d10`・`a5bac366`・`6dd3161f`・`c49da94b` のすべてで 25）
 
