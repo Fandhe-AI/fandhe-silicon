@@ -89,6 +89,8 @@ metallib は、通常の設定で `valid` が `ok` でなければ全部 `indete
 | `the_child_line_is_read_once_even_after_the_harness_prefix` | 試験の枠の前置きの後の行を読む。0 行・2 行・頼んだ値との食い違いは失敗 |
 | `a_dummy_child_line_is_collected_and_a_failing_or_late_child_fails` | ダミーの子の行の取り込み。失敗の終了と上限超過の失敗 |
 | `scratch_directories_are_distinct_and_removed_on_drop` | 一時ディレクトリは別の名前で、落とすと消える |
+| `the_metallib_parts_are_fixed` | metallib で読み込ませる 6 種の並びと名前（`other-function` を含まない）、ファイルの名前、`xcrun` の 2 つの引数の列 |
+| `the_scratch_path_is_removed_from_the_message` | 失敗の文言の一時ディレクトリのパスを `<scratch>` に置き換える |
 
 ## binary archive の device の要る試験（2/4）
 
@@ -96,7 +98,7 @@ macOS の `device` module にあり、どちらも `#[ignore]` 付き。製品�
 
 | 試験 | 動き |
 | ---- | ---- |
-| `broken_artifact_child` | 子の役。環境変数の役が無ければ何もしない。役の kind が `archive` 以外・値の形が違うときは panic。device を取り、relu の MSL を `Safe` で、`fail_on_miss` を役の値にして読み込ませ、子の行を 1 行出す |
+| `broken_artifact_child` | 子の役。環境変数の役が無ければ何もしない。`archive/<variant>/<true\|false>` の役は、device を取り、relu の MSL を `Safe` で、`fail_on_miss` を役の値にして読み込ませ、子の行を 1 行出す。`metallib/<variant>/none` の役は relu の入口と宣言で `create_pipeline_checked_from_metallib` を呼び、子の行を 1 行出す。値の形が違うときは panic |
 | `broken_binary_archives_are_observed_under_both_settings` | 親の試験。archive を書き、子を 1 つずつ直列に起こし、観察の行と `Reading` の行を出す |
 
 - 子の役は環境変数 `FANDHE_BROKEN_ARTIFACT_ROLE`（`archive/<variant>/<true|false>`）、読み込ませるファイルは `FANDHE_BROKEN_ARTIFACT_PATH`（絶対パス）で渡す。
@@ -120,4 +122,27 @@ cargo test -p fandhe-silicon-contract --lib \
 ```sh
 cargo test -p fandhe-silicon-contract --lib \
   --features backend-metal,test-support,artifact-inspection,native-blocking-wait metal_broken_artifact
+```
+
+## metallib の device の要る試験（3/4）
+
+macOS の `device` module にあり、`#[ignore]` 付き。子の試験は上の `broken_artifact_child` を使う。
+
+| 試験 | 動き |
+| ---- | ---- |
+| `broken_metallibs_are_observed_under_both_settings` | 親の試験。relu の MSL から metallib を作り、壊したファイルを書き、子を 1 つずつ直列に起こし、観察の行と `Reading` の行を出す |
+
+- 子の役は `metallib/<variant>/none`、読み込ませるファイルは `FANDHE_BROKEN_ARTIFACT_PATH`（絶対パス）で渡す。
+- 親は `xcrun -sdk macosx metal -c -fmetal-math-mode=safe -o <air> <metal>` と `xcrun -sdk macosx metallib -o <lib> <air>` で `valid.metallib` を作り、そのバイト列から 5 つの壊し方でファイルを作る（名前は `<variant>.metallib`）。`xcrun` はシェルを通さず引数の列で渡し、失敗の文言からは一時ディレクトリのパスを除く。
+- 読み込ませるのは `valid` と 5 つの壊し方の 6 つ。`other-function` は使わない。親は device を取らない。
+- 子は 6 つのファイル × 設定 2 つ = 12 回。並行にしない。待ちの上限・標準出力の上限・設定の渡し方は binary archive の試験と同じ。
+- 出す行は、観察の行 12 件と、設定ごとの 5 つの壊し方の `Reading` の行 10 件。
+- 試験が照らすのは、子の行がちょうど 1 行で頼んだ `kind`・`variant`・`fail_on_miss`・`validation` と合うこと、設定ごとに 6 件・合計 12 件そろうこと、一時ディレクトリが消えること。観察の値と `Reading` の値は照らさない。
+
+流し方（`--ignored` を付けたときだけ流れる）:
+
+```sh
+cargo test -p fandhe-silicon-contract --lib \
+  --features backend-metal,test-support,artifact-inspection,native-blocking-wait \
+  -- --ignored --nocapture metal_broken_artifact_device_tests::device::broken_metallibs
 ```
