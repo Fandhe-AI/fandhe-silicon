@@ -47,6 +47,57 @@ cargo test -p fandhe-silicon-contract --features backend-metal --lib ids_outside
 
 確かめ方: `cargo test -p fandhe-silicon-contract --features backend-metal --test backend_metal_profiles`（`--features backend-metal,graphics` も同じ）で device の要る 2 本が `ignored` と数えられる。`grep -c '^#\[ignore' crates/contract/tests/backend_metal_profiles.rs` が 2。
 
+## 完了の条件の確かめ（3/3）
+
+時点のコミットは `dcccc3e2`（作業木の HEAD。`make public-api-sdk-check` の `record:` の commit もこの値）。1/3 の squash は `9ea98f9a`、2/3 の squash は `f774f6cd` で、前者は後者の祖先。CI の run は `48050744296`（headSha `6dd3161ff28fb30183f734d81f7d4dfa7d93ef1a`。`f774f6cd` を祖先に持つ main の push）。device の要る 2 本には `--ignored` を付けていない。
+
+| # | 確かめ | コマンド | 結果 |
+| - | ------ | -------- | ---- |
+| 1 | device に触れない試験（`backend-metal`）と `graphics` の有無の 2 組 | CI の job `make verify + build-profiles (macos-latest)` のログ（`Running tests/backend_metal_profiles.rs` の行以降） | `1 passed; 0 failed; 2 ignored`。`cpu_only_is_an_invalid_combination_for_every_ownership ... ok` はログ全体で 14 回 |
+| 2 | lib の試験 | `cargo test -p fandhe-silicon-contract --features backend-metal --lib ids_outside_the_key_list_are_unlisted`（手元の Linux） | `1 passed; 0 failed` |
+| 3 | 既存の `backend_metal_request` | 同じ job のログ | `7 passed; 0 failed; 0 ignored` |
+| 4 | device の要る 2 本が `ignored` と数えられる | 同じ job のログ（2 本の名前を数えた）と `grep -c '^#\[ignore' crates/contract/tests/backend_metal_profiles.rs` | 2 本とも `ignored, touches the Metal device; run only in a dedicated device session` が各 8 回。`grep -c` は 2 |
+| 5 | プロファイルごとのビルド | `make build-profiles`（手元） | 終了コード 0 |
+| 6 | 公開 API の検査 | `make public-api-sdk-check`・`make public-api-check`（手元） | `ok:` の行が出て終了コード 0 |
+| 7 | unsafe の個数の試験 | `cargo test -p fandhe-silicon-contract --features backend-metal --test backend_metal_unsafe_count`（手元） | `1 passed; 0 failed`。1/3・2/3 の squash の差に当該試験のファイルと `common_unsafe_count_samples.rs` の行は無い |
+| 8 | 依存の差 | `git diff --stat <squash>^ <squash> -- Cargo.lock deps-approved.toml crates/core`（2 つの squash のそれぞれ）と `make deps-check` | どちらも差なし。`ok:` の行が出る |
+| 9 | manifest の差 | `git diff <squash>^ <squash> -- crates/contract/Cargo.toml` | 1/3 は `[[test]]` の 1 節（`backend_metal_profiles`・`required-features = ["backend-metal"]`）だけ。2/3 は差なし |
+| 10 | CI の job | `gh run view 48050744296` | `make verify (fmt + clippy + test)`・`make deny (cargo-deny)`・`make verify + build-profiles (macos-latest)` のどれも `success` |
+
+出力（該当の行）。
+
+```text
+# 1・4（macOS の job のログ）
+running 3 tests
+test cpu_only_is_rejected_where_compute_only_opens_a_device ... ignored, touches the Metal device; run only in a dedicated device session
+test unlisted_ids_are_unknown_features_on_a_metal_device ... ignored, touches the Metal device; run only in a dedicated device session
+test cpu_only_is_an_invalid_combination_for_every_ownership ... ok
+test result: ok. 1 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out
+
+# 2（手元）
+test backend_metal::capability_tests::ids_outside_the_key_list_are_unlisted ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 335 filtered out
+
+# 3（macOS の job のログ）
+running 7 tests
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+
+# 6（手元）
+record: commit=dcccc3e2d3c8f7fbac3c6645a0fddc9cc85c144a documents=10 public_items_total=15259 sdk_type_refs_total=0 sdk_other_refs_total=0 common_declared_deps=0 common_chip_deps=0
+ok: 10 public API document(s) checked, common crate dependencies checked, no chip SDK references
+
+# 7（手元）
+running 1 test
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+
+# 9（1/3 の squash）
++[[test]]
++name = "backend_metal_profiles"
++required-features = ["backend-metal"]
+```
+
+`backend_metal_profiles` と `backend_metal_request` の統合試験は `target_os = "macos"` 限りなので、手元の Linux では 0 件になる。上の表の件数はその job のログの値で、手元の結果としては載せていない。
+
 ## 段
 
 | 段 | 内容 | Issue |
