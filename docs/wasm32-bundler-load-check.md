@@ -27,6 +27,9 @@ wasm-bindgen の `--target bundler` の出力を bundler で束ねて Node で�
 | 導入先 | `wasm/node/bundler/` |
 | 導入の手順 | `npm ci --ignore-scripts` |
 | Node | v24.13.0 |
+| 目的 | wasm-bindgen の `--target bundler` の出力を束ねて Node で読み込む検査の道具 |
+| 承認日 | 2026-12-08 |
+| 承認参照 | #21821 |
 
 `package.json` の `dependencies` は上の 1 件だけで、版は `^`・`~`・範囲を使わない完全固定。
 `package-lock.json` は lockfileVersion 3 で、全 package に `resolved`（`https://registry.npmjs.org/` 始まり）と
