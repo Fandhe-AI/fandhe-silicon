@@ -87,3 +87,82 @@ device を使わない確かめ（ignored として数えられ、型検査も�
 
 - `cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda::probe_device_tests`
 - `cargo test -p fandhe-silicon-contract --features backend-cuda,test-support --test backend_cuda_capability`
+
+## 完了の条件の確かめ（TASK-184）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-184。ポインタのみ）。
+
+時点のコミット: `1c083365`（コマンドを流したコミット。CI の run の SHA とは別）。
+
+`docs/spec` の gitlink: `c4ee3ed818c59c8c453ffd15c8642bbc4910c2cb`（`git ls-tree origin/main docs/spec`）。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| 1 | probe の登録の表が 3 行・3 鍵で、`S3` を返す規則が `S2` の行で probe が通ったときだけ | `grep -n CUDA_PROBE_TABLE crates/contract/src/backend_cuda.rs` と `cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda::probe_rule_tests` | 表は `[CudaProbeRow; 3]`（`FEATURE_SHADER_FLOAT32_ATOMIC`・`FEATURE_SUBGROUP`・`FEATURE_SUBGROUP_BARRIER`）。表と規則の試験は `ok` |
+| 2 | 単体試験の結果 | 上の試験を `--features backend-cuda` と `--features backend-cuda,test-support` で流す | 10 passed と 11 passed（`the_probed_values_pass_the_common_rules` は `test-support` のときだけ）。どちらも 0 failed、終了コード 0 |
+| 3 | device の要る試験が ignored として数えられる（`--ignored` は付けていない） | `cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda::probe_device_tests` と `cargo test -p fandhe-silicon-contract --features backend-cuda,test-support --test backend_cuda_capability` | 5 ignored・0 failed と 5 ignored・0 failed |
+| 4 | unsafe の個数テストが変わらない | `cargo test -p fandhe-silicon-contract --test backend_cuda_unsafe_count` と、3 つの squash それぞれの `git diff --stat <sha>^..<sha> -- crates/contract/tests/backend_cuda_unsafe_count.rs crates/contract/tests/common_unsafe_count_samples.rs` | 1 passed。差は 3 つとも空 |
+| 5 | 依存の差が無い | 3 つの squash（`a22d9fa2`・`33230ef9`・`06198945`）それぞれの `git diff --stat <sha>^..<sha> -- Cargo.lock deps-approved.toml Cargo.toml 'crates/*/Cargo.toml'` と `make deps-check` | 差は 3 つとも空。`make deps-check` は終了コード 0 |
+| 6 | device の試験を含む main の push の CI | `gh run view 48084118353 --json conclusion,headSha,jobs` と `git merge-base --is-ancestor 06198945 5076d4ee` | conclusion は `success`、headSha は `5076d4eea94d53f2eb6a607dcd22e819c547dccd`。ジョブは全て `success`（`ci-complete` を含む。`PR title` のみ `skipped`）。`06198945` は headSha の祖先 |
+
+### 1・2・3: 試験の出力
+
+```text
+running 10 tests
+test backend_cuda::probe_rule_tests::a_single_failed_row_keeps_only_its_key_at_s2 ... ok
+test backend_cuda::probe_rule_tests::capture_does_not_probe_without_a_usable_nvrtc ... ok
+test backend_cuda::probe_rule_tests::capture_skips_every_row_below_the_compute_capability_threshold ... ok
+test backend_cuda::probe_rule_tests::capture_tries_each_row_in_table_order_on_an_s2_device ... ok
+test backend_cuda::probe_rule_tests::the_probe_sources_name_their_entry_and_use_the_feature_syntax ... ok
+test backend_cuda::probe_rule_tests::the_probe_table_has_three_distinct_listed_keys_with_threshold_rows ... ok
+test backend_cuda::probe_rule_tests::the_rule_does_not_override_a_non_s2_base ... ok
+test backend_cuda::probe_rule_tests::the_rule_returns_s3_only_for_a_passed_row_on_an_s2_base ... ok
+test backend_cuda::probe_rule_tests::device_query_bodies_follow_the_probe_rule ... ok
+test backend_cuda::probe_rule_tests::unregistered_keys_keep_the_table_value ... ok
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 322 filtered out
+```
+
+```text
+(--features backend-cuda,test-support)
+test backend_cuda::probe_rule_tests::the_probed_values_pass_the_common_rules ... ok
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 360 filtered out
+```
+
+```text
+(probe_device_tests)
+test backend_cuda::probe_device_tests::a_device_without_a_usable_nvrtc_keeps_the_probe_keys_at_s2 ... ignored, requires a CUDA device
+test backend_cuda::probe_device_tests::a_single_failed_probe_row_keeps_only_its_key_at_s2 ... ignored, requires a CUDA device
+test backend_cuda::probe_device_tests::request_probes_each_row_once_and_queries_do_not_probe_again ... ignored, requires a CUDA device
+test backend_cuda::probe_device_tests::request_time_and_probe_key_values_are_printed ... ignored, requires a CUDA device
+test backend_cuda::probe_device_tests::the_probe_leaves_the_create_pipeline_counts_alone ... ignored, requires a CUDA device
+test result: ok. 0 passed; 0 failed; 5 ignored; 0 measured; 327 filtered out
+```
+
+```text
+(--test backend_cuda_capability)
+test every_key_passes_the_common_rules_without_s0 ... ignored, requires a CUDA device
+test probe_rows_return_s3_when_the_probe_passes ... ignored, requires a CUDA device with NVRTC and compute capability 7.5 or later
+test rows_follow_the_compute_capability_and_the_attribute ... ignored, requires a CUDA device
+test unregistered_keys_do_not_return_s3_over_the_device ... ignored, requires a CUDA device
+test webgpu_ports_return_the_unsupported_value_over_the_device ... ignored, requires a CUDA device
+test result: ok. 0 passed; 0 failed; 5 ignored; 0 measured; 0 filtered out
+```
+
+### 4・5: unsafe の個数と依存
+
+```text
+test backend_cuda_unsafe_count_matches_expected ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+[deps-check.sh] ok: all dependency requirements are pinned to =x.y.z and match deps-approved.toml
+```
+
+### 6: main の push の CI
+
+```text
+run 48084118353  conclusion: success  headSha: 5076d4eea94d53f2eb6a607dcd22e819c547dccd
+make check (editorconfig-checker + shellcheck) success
+make verify (fmt + clippy + test) success
+make deny (cargo-deny) success
+make verify + build-profiles (macos-latest) success
+ci-complete success
+```
