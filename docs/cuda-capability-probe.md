@@ -1,0 +1,50 @@
+# CUDA の背後実装の能力の問合せの probe（TASK-184）の所在と本リポの現状
+
+TASK-184 の作業のうち、probe の登録の表と `S3` を返す規則の所在と、本リポで観測できる事実を置く。
+spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）。
+
+## 記録の所在
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-184。ポインタのみ）。内容・理由・経緯は本書に置かない。
+
+## 所在
+
+| 項目 | 事実 | 確かめ方 |
+| ---- | ---- | -------- |
+| 実装 | `crates/contract/src/backend_cuda.rs` の 1 ファイル | `crates/contract/src/backend_cuda.rs` |
+| 部品 | `CUDA_PROBE_TABLE`・`CudaProbeRow`・`CudaProbeSnapshot`・`CUDA_PROBE_PASSED_QUERY`・`cuda_probe_apply`・`cuda_capability_with_probe`・`capture_cuda_probe` | `grep -n 'CUDA_PROBE\|CudaProbe\|cuda_probe_apply\|cuda_capability_with_probe\|capture_cuda_probe' crates/contract/src/backend_cuda.rs` |
+| cfg | feature `backend-cuda` かつ `not(target_arch = "wasm32")` | `crates/contract/src/lib.rs` |
+| 試験 | 同じファイルの `probe_rule_tests` module。device に触らない | `cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda::` |
+
+## 登録の表と S3 を返す規則（1/4）
+
+登録の表 `CUDA_PROBE_TABLE` は 3 行で、各行は機能の鍵・CUDA C のソース・入口名を持つ。ソースは `#include` を持たず、入口は `extern "C" __global__`。
+3 鍵とも能力の表では `MinComputeCapability` の行を持つ。
+
+| 鍵 | 入口名 | 使う構文 |
+| -- | ------ | -------- |
+| `FEATURE_SHADER_FLOAT32_ATOMIC` | `fandhe_probe_float32_atomic` | `atomicAdd` |
+| `FEATURE_SUBGROUP` | `fandhe_probe_subgroup` | `__shfl_sync`・`__ballot_sync` |
+| `FEATURE_SUBGROUP_BARRIER` | `fandhe_probe_subgroup_barrier` | `__syncwarp` |
+
+振る舞い:
+
+- `cuda_probe_apply(base, probe, feature)`: `base` の段階が `S2` で、`probe` が `Some` かつその鍵の行が通っているときだけ、`CUDA_PROBE_PASSED_QUERY`（`S3`・理由なし・根拠 `ProbeCompile`）を返す。ほかは `base` のまま。
+- `cuda_capability_with_probe(snapshot, probe, feature)`: `cuda_capability_of` の値に `cuda_probe_apply` を重ねる。下位の API を呼ばない。
+- `CudaProbeSnapshot::passed(feature)`: 登録の無い鍵は `false`。
+- `capture_cuda_probe(snapshot, nvrtc, try_row)`: `nvrtc_version_gate` が通らなければ `try_row` を呼ばずに `None`。通れば表の行の順に見て、表の戻りが `S2` の行だけ `try_row(行, compute capability)` を呼ぶ。`S2` でない行は通らなかったことになる。
+
+試験（`probe_rule_tests`）:
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `the_probe_table_has_three_distinct_listed_keys_with_threshold_rows` | 3 行・鍵が重ならない・鍵の一覧にある・能力の表の行が `MinComputeCapability` |
+| `the_probe_sources_name_their_entry_and_use_the_feature_syntax` | 入口名・`extern "C"`・`__global__`・`#include` 無し・機能の構文・入口名が重ならない |
+| `the_rule_returns_s3_only_for_a_passed_row_on_an_s2_base` | compute capability 5 通り × probe 3 通り × 3 鍵の期待の表 |
+| `a_single_failed_row_keeps_only_its_key_at_s2` | 1 行だけ通らないとき、その鍵だけが `S2`・`RuntimeApi` |
+| `unregistered_keys_keep_the_table_value` | 登録の無い鍵は全行が通っても `cuda_capability_of` の値 |
+| `the_rule_does_not_override_a_non_s2_base` | `S0`・`S1`・`Unsupported` を上書きしない |
+| `the_probed_values_pass_the_common_rules` | 重ねた値が `check_query` を通る（feature `test-support`） |
+| `capture_does_not_probe_without_a_usable_nvrtc` | NVRTC が使えない 3 通りで `None`・`try_row` の呼び出し 0 回 |
+| `capture_tries_each_row_in_table_order_on_an_s2_device` | 行の順に 3 回・1 行だけ `false` の結果 |
+| `capture_skips_every_row_below_the_compute_capability_threshold` | 7.4 で呼び出し 0 回・全行が通らない |

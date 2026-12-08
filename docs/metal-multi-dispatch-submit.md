@@ -127,3 +127,27 @@ N を増やす device の要る試験の標準出力の行を見るコマンド�
 cargo test --release -p fandhe-silicon-contract --features backend-metal,native-blocking-wait,test-support \
   --lib metal_multi_dispatch_device_tests::device::dispatch_count -- --ignored --nocapture
 ```
+
+## 完了の条件の確かめ（4/4）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-637。ポインタのみ）。
+
+時点のコミット: `1928182c`
+
+| # | 確かめ | コマンド | 結果 |
+| - | ------ | -------- | ---- |
+| 1 | device の要る試験の名前と宣言の数 | `git grep -n 'fn <名前>' 1928182c -- crates/contract/src/metal_multi_dispatch_device_tests.rs`、`grep -cE '^\s*#\[ignore' crates/contract/src/metal_multi_dispatch_device_tests.rs` | `one_dispatch_in_one_submit_matches_reference`・`eight_dispatches_in_one_submit_match_reference`・`dispatch_count_grows_in_one_submit_until_first_failure` の 3 本が引け、行頭の `#[ignore` は 3 件（`--ignored` は付けていない） |
+| 2 | device に触れない試験 | `cargo test -p fandhe-silicon-contract --features backend-metal,native-blocking-wait,test-support --lib -- dispatch_flow metal_multi_dispatch_device_tests::pure_tests` | 48 passed; 0 failed、終了コード 0（`dispatch_flow` の `the_same_kernel_is_recorded_n_times_in_one_submit`・`the_repeated_run_rejects_zero_and_frees_on_every_failure` と `pure_tests` を含む） |
+| 3 | 型検査と lint | `cargo clippy -p fandhe-silicon-contract --all-targets --all-features -- -D warnings`、`cargo clippy -p fandhe-silicon-contract --target aarch64-apple-darwin --features backend-metal,native-blocking-wait,test-support --lib --tests -- -D warnings` | 2 本とも終了コード 0 |
+| 4 | 依存 | `make deps-check`、1/4・2/4・3/4 のマージの各 squash（`7624425e`・`c44ae915`・`b40f25f7`）で `git diff --stat <squash>^ <squash> -- Cargo.lock deps-approved.toml crates/contract/Cargo.toml` | 終了コード 0、3 つとも差分 0 行 |
+| 5 | unsafe | 3 つの squash それぞれで `git diff -U0 <squash>^ <squash> -- crates` の追加・削除行のうち `unsafe` を含む行の数、`cargo test -p fandhe-silicon-contract --all-features --test backend_metal_unsafe_count` | 3 つとも 0 行、試験は 1 passed |
+| 6 | CI | `gh run view 48006170465 --json conclusion,headSha`（3/4 のマージの後の main の push の run）、`git merge-base --is-ancestor b40f25f7 8dfdbf43` | conclusion `success`、headSha `8dfdbf43becb4967b47a23dfb89a11397b9f68cb`、3/4 の squash は祖先 |
+
+(2) と (5) の試験の出力（`running` と `test result:` の行）。
+
+```text
+running 48 tests
+test result: ok. 48 passed; 0 failed; 0 ignored; 0 measured; 446 filtered out; finished in 0.02s
+running 1 test
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+```
