@@ -210,3 +210,15 @@ record: commit=49185a2513f3ac9e2299c3ad9eaa3463b84ba558 documents=10 public_item
 | ------ | --------------- | -------------- |
 | 「能力の表と問合せ（1/4）」の「表は次の 6 行」 | 11 行 → 16 行（`FEATURE_POLYGON_MODE_LINE`・`FEATURE_POLYGON_MODE_POINT`・`FEATURE_CONSERVATIVE_RASTERIZATION`・`FEATURE_DEPTH_CLIP_CONTROL`・`FEATURE_DUAL_SOURCE_BLENDING` の 5 行を足した。規則は `CudaRule::ProvidedByVulkan`、`source` は `CUDA Driver API reference`） | `grep -n 'static CUDA_FEATURE_TABLE' crates/contract/src/backend_cuda.rs` |
 | 同じ節の「表に行の無い鍵」 | 5 つの鍵は行のある鍵になり、理由が `UnknownFeature` → `ProvidedBySameGpu { backend: Vulkan }` | `grep -n 'FEATURE_POLYGON_MODE_LINE' crates/contract/src/backend_cuda.rs` |
+
+## 今の値の補い（base 0619894）
+
+記録時点の表と既存の節は書き換えない。以下は base `0619894` で観測した今の値（実行環境は GPU なしの Linux）。TASK-155・TASK-184 の追加分を含む（[cuda-capability-probe](cuda-capability-probe.md)）。
+
+| 表の行 | 前の値 → 今の値 | 測ったコマンド |
+| ------ | --------------- | -------------- |
+| 「device の要る試験（3/4）」の試験の表と `#[ignore]` の本数 | 3 本 → 5 本（`unregistered_keys_do_not_return_s3_over_the_device`・`webgpu_ports_return_the_unsupported_value_over_the_device` を足した。どちらも `requires a CUDA device`） | `grep -c '^#\[ignore' crates/contract/tests/backend_cuda_capability.rs` |
+| 同じ節の確かめ方の出力 | `0 passed; 0 failed; 3 ignored` → `0 passed; 0 failed; 5 ignored` | `cargo test -p fandhe-silicon-contract --features backend-cuda,test-support --test backend_cuda_capability` |
+| 「完了の条件の確かめ（4/4）」の (5) の出力 | `0 passed; 0 failed; 2 ignored` → `0 passed; 0 failed; 5 ignored` | 同上 |
+| 「完了の条件の確かめ（4/4）」の (1)〜(3) の出力（`--features backend-cuda --lib backend_cuda`） | `running 76 tests`・`57 passed; 0 failed; 19 ignored` → `running 319 tests`・`248 passed; 0 failed; 71 ignored; 0 measured; 13 filtered out`（`probe_device_tests` の `#[ignore]` 5 本を含む） | `cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda` |
+| (4) の行と出力（`--features backend-cuda,test-support --lib backend_cuda`） | `running 77 tests`・`58 passed; 0 failed; 19 ignored` → `running 323 tests`・`252 passed; 0 failed; 71 ignored; 0 measured; 48 filtered out` | `cargo test -p fandhe-silicon-contract --features backend-cuda,test-support --lib backend_cuda` |
