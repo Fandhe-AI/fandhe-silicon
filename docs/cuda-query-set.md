@@ -18,7 +18,11 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 投入の時の組の照らし | 同ファイルの `check_recorded_query_sets`。`backend_cuda.rs` の `plan` が呼ぶ | 同ファイル |
 | 枠への書き込み | 同ファイルの `commit_timestamps`。`backend_cuda.rs` の `issue_event` が呼ぶ | 同ファイル |
 | device の口 | `crates/contract/src/backend_cuda.rs` の `impl Device for CudaDevice` の `query_sets()` が `Some` を返す | 同ファイル |
-| 試験 | `backend_cuda::query::tests` | 下の「確かめ方」 |
+| 解決の記録の照らし | 同ファイルの `check_resolve_record` | 同ファイル |
+| 投入の時の解決先の照らし | 同ファイルの `check_submission_resolves`。`backend_cuda.rs` の `submit`・`submit_many` が呼ぶ | 同ファイル |
+| 値の組み立て | 同ファイルの `capture_events`・`resolve_values`・`value_runs`・`event_elapsed`（FFI を呼ぶ） | 同ファイル |
+| 完了の観測と書き込み | `backend_cuda.rs` の `observe_completions`・`settle_host_writes`・`write_resolves` | 同ファイル |
+| 試験 | `backend_cuda::query::tests`・`backend_cuda::resolve_settle_tests` | 下の「確かめ方」 |
 
 ## 作成・破棄・周期
 
@@ -33,7 +37,6 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | - | 上のどれにも当たらない | 表へ登録して handle を返す |
 
 - 識別子は 1 から払い出し、再利用しない
-- `resolve_query_set` は記録先を変えず `Unsupported` を返す
 - `destroy` は別の device の handle・表に無い handle・世代の違う handle を無視する。ロストの後も表から外す
 - `timestamp_period` は 1.0 を返す。ロストの後は `DeviceLost`
 - 基準の event は device の作成で作成・記録・同期の順に行う。失敗は `BackendFailure`（`op` は `record_event`）
@@ -59,10 +62,44 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 - 組を破棄すると、枠が持つ `Arc` も外れる。枠が唯一の所有者なら event は破棄で解放され、別の所有者が複製した `Arc` を保持している間だけ生き続ける
 - 組の表の錠は、バッファの表と投入済みの表の錠の後に取る葉で、持ったまま別の錠を取らない
 
+## 解決の記録・値の書き込み・確かめていない解決先の拒否（3/6）
+
+`resolve_query_set` は記録先の列の末尾に記録を足し、件数を 1 つ増やす。stream には何も積まない。拒否の後は、記録先も台帳も変えない。
+
+| 順 | 条件 | 返す値 |
+| -- | ---- | ------ |
+| 1 | 記録先がこの device で開いていない | `InvalidArgument` |
+| 2 | ロストの後 | `DeviceLost` |
+| 3 | 組の handle が別の device のもの | `DeviceMismatch` |
+| 4 | 組が表に無い・世代違い・種類や個数が表と合わない | `InvalidArgument` |
+| 5 | 解決先が別の device のもの | `DeviceMismatch` |
+| 6 | 解決先の世代違い・表に無い・大きさが合わない | `InvalidArgument` |
+| 7 | 解決先の用途に `QUERY_RESOLVE` が無い | `InvalidArgument`（`resolve_query_set: ` を前置） |
+| 8 | 範囲・整列・長さ（`validate_query_resolve`） | `InvalidArgument` |
+| 9 | `query_count` が 0 | 何も記録せず `Ok` |
+| 10 | 解決先が、確かめていない解決先 | `InvalidArgument` |
+
+- 投入の積み込みは、範囲の各添字の枠の event を投入に持たせる。同じ投入の中で先に積んだ書き込みがあれば、それを優先する。書かれていない添字は持たない
+- 値は、投入の完了を最初に観測した呼び出し（`poll`・`poll_ex`・`wait_blocking`・`on_complete` の配送・`submit` などの回収）の中で、専用の stream へ非同期に積む。値は基準の event からの経過のナノ秒（`u64`、リトルエンディアン）で、`dst_offset + 添字 × 8` から添字の順に書く。連続する添字は 1 回の転送にまとめる。転送の終わりは event で問い合わせ、終わるまでは `Pending`（`wait_blocking` は転送が終わるまで待つ）を返し、完了を返すのは転送が終わった後だけ。積んだ写しと解決先のバッファは、転送の終わりを確かめるまで解放せず、確かめられなければ手放す（device の破棄で書き終えていない投入は `Lost`）
+- 書かれていない添字と、経過が負・非有限の添字は書かず、失敗にしない。解放を遅らせている解決先には書かない
+- 完了しなかった投入（失敗・ロスト）では書かない。書き込みの失敗はその投入を失敗として扱い（以後の完了の問合せは `Lost`、`wait_blocking` は `BackendFailure`）、確かめた状態にしない
+- 経過の読み出し（`event_elapsed`）は同期しない。完了を確かめた後にだけ呼ぶ
+- 錠は、バッファの表 → 投入済みの表 → 組の表の順に取る。完了を観測する呼び出しは、解決を含まない投入でも、先にバッファの表の錠を取る
+
+確かめていない解決先:
+
+- 解決を含む投入の解決先は、投入に成功した時点で確かめていない解決先になる。確かめた状態になるのは、その投入の印について `poll`・`poll_ex` が `Complete` を返したときと、`wait_blocking` が `Ok` を返したときだけ
+- 回収だけで完了を見たとき、後の投入の印で確かめたとき、`on_complete` の配送だけのとき、`Complete` 以外・`Ok` 以外のときは、確かめた状態にならない。バッファを解放して別のバッファを使う
+- 確かめていない解決先を使う記録（束縛・コピーの両側・クリア・別の解決の解決先）を含む投入は、`submit`・`submit_many` のどちらでも、何も積まず `InvalidArgument` を返す。通し番号は使わない
+- 同じ投入の中で解決より後に、同じ解決先を使う記録があっても拒む。解決より前の使用と、同じ投入の中の別の解決は拒まない。`submit_many` は渡した記録先の順につないだ 1 つの投入として照らす
+- 確かめていない解決先への `upload`・`download_blocking`・`download_async` は、下位の API を呼ばずに `InvalidArgument` を返し、状態を変えない
+- `free` は台帳の項目を消す
+
 ## 確かめ方
 
 device に触らない試験で、次のコマンドで流す。
 
 ```sh
 cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda::query
+cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait,fault-injection --lib backend_cuda::resolve_settle_tests
 ```

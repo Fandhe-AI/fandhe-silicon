@@ -394,7 +394,10 @@ const CUDA_EXTRA: [ExpectedFile; 2] = [
     ExpectedFile {
         path: "src/backend_cuda/query.rs",
         source: include_str!("../src/backend_cuda/query.rs"),
-        expected: UnsafeCounts::ZERO,
+        expected: UnsafeCounts {
+            block: 1,
+            ..UnsafeCounts::ZERO
+        },
     },
     ExpectedFile {
         path: "src/backend_cuda/texture.rs",
