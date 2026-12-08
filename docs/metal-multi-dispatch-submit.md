@@ -66,6 +66,38 @@ module `device` の `#[ignore = "touches the Metal device; run only in a dedicat
 
 投入の数は `finish` の要約の行 `calls … submits=` に出る。失敗の出力は固定の語と種類だけで、値とハンドルの識別子を出さない。受ける環境変数は試験の枠の分だけ（`FANDHE_SILICON_TEST_MACHINE_COMBINATION`・`FANDHE_SILICON_TEST_RECORD_DIR`）。
 
+## N を増やす device の要る試験（3/4）
+
+module `device` の `#[ignore = "touches the Metal device; run only in a dedicated device session"]` 付きの試験 `dispatch_count_grows_in_one_submit_until_first_failure`。feature の組は `backend-metal,native-blocking-wait,test-support`。device を 1 つ作り、定数 `COUNTS`（1・8・64・512・4,096・32,768・262,144）の順に `run_repeated` を流す。待ちの上限は `WAIT` のまま。判定は core の試験の枠（`judge_and_export`）で行う。
+
+N ごとに標準出力へ 1 行出す。`--nocapture` を付けたときだけ見える。
+
+```text
+dispatch-count n=<N> outcome=<match|mismatch|failed:<kind>>
+```
+
+`<kind>` は契約のエラーの `error_kind` の種類の語。値とハンドルの識別子は出さない。判定の規則（部品 `scan`）は次のとおり。
+
+- 出力が参照と一致しない N があれば `Mismatch`
+- 契約のエラーが返った N は、その行を出して以降の N を流さず `Match` で終える
+- N=1・8 は一致が必須で、失敗しても `Mismatch`
+- 流しの本体が契約のエラーを経ずに作る固定の語（`FLOW_KINDS`）の失敗と、種類が取れない失敗は `Mismatch`
+- 全部一致したら `Match`
+
+device に触れない単体試験（`metal_multi_dispatch_device_tests::pure_tests`）。
+
+| 試験 | 断言 |
+| ---- | ---- |
+| `counts_are_in_order_and_accepted` | `COUNTS` が増える順で、すべて `check_count` を通る。`REQUIRED` は先頭の 2 つ |
+| `count_lines_have_the_fixed_shape` | 結果の行の 3 つの形 |
+| `run_failure_kind_takes_the_trailing_kind` / `run_failure_kind_reads_the_real_display` | `RunError` の表示の末尾から種類を取り出す |
+| `flow_kinds_are_mismatch_and_contract_kinds_are_failed` | 固定の語は `Mismatch`、契約の種類は `Failed` |
+| `scan_stops_after_the_first_failure_and_matches` | 失敗の N で止まり `Match`。流した回数と行の数が一致 |
+| `scan_mismatch_fails_at_any_count` | 不一致で止まり `Mismatch` |
+| `scan_requires_one_and_eight` | N=1・8 の失敗は `Mismatch` |
+| `scan_all_match` | 全部一致で行が N の数だけ出て `Match` |
+| `observe_output_uses_the_reference` | 参照との一致・不一致の写し |
+
 ## 確かめ方
 
 Linux でも流れる、device に触れない試験。
@@ -87,4 +119,11 @@ device の要る試験は macOS で、専用の device の回にだけ流す。
 ```bash
 cargo test --release -p fandhe-silicon-contract --features backend-metal,native-blocking-wait,test-support \
   --lib metal_multi_dispatch_device_tests::device -- --ignored
+```
+
+N を増やす device の要る試験の標準出力の行を見るコマンド（device の要る試験の実行）。
+
+```bash
+cargo test --release -p fandhe-silicon-contract --features backend-metal,native-blocking-wait,test-support \
+  --lib metal_multi_dispatch_device_tests::device::dispatch_count -- --ignored --nocapture
 ```
