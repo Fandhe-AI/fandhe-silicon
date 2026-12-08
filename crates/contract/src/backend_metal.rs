@@ -12094,7 +12094,6 @@ mod imp {
         }
     }
 
-    /// device が満たす Apple の GPU family の最も高い世代を問い合わせる。`MetalDevice::new` が 1 回だけ呼ぶ。
     /// probe の 1 行をコンパイルし、パイプラインの作成まで通ったかを返す。コンパイルの設定は渡さない。
     /// 作った library・function・pipeline は捨て、表にもハンドルにも残さない。
     fn compile_probe_row(device: &ProtocolObject<dyn MTLDevice>, row: &MetalProbeRow) -> bool {
@@ -12111,6 +12110,7 @@ mod imp {
             .is_ok()
     }
 
+    /// device が満たす Apple の GPU family の最も高い世代を問い合わせる。`MetalDevice::new` が 1 回だけ呼ぶ。
     fn capture_capabilities(device: &ProtocolObject<dyn MTLDevice>) -> MetalCapabilitySnapshot {
         capture_with_no_above(device, None)
     }
