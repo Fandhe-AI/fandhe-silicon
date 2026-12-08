@@ -12291,10 +12291,12 @@ mod compile_diagnostics_parts {
         source: &str,
         description: &str,
     ) -> Vec<CompileDiagnostic> {
+        // ソースの走査は診断行の数に比例させないよう、1 回だけ行う。
+        let remap_blocked = may_contain_line_directive(source);
         let mut out: Vec<CompileDiagnostic> = description
             .split('\n')
             .map(|l| l.strip_suffix('\r').unwrap_or(l))
-            .filter_map(|l| parse_diagnostic_line(source, l))
+            .filter_map(|l| parse_diagnostic_line(source, remap_blocked, l))
             .collect();
         if !out.iter().any(|d| d.severity == DiagnosticSeverity::Error) {
             let trimmed = description.trim();
@@ -12360,10 +12362,10 @@ mod compile_diagnostics_parts {
 
     /// 診断行の位置を呼び出し元のソースへ対応づけてよいかを返す。
     ///
-    /// ファイル名が `program_source` で、ソースが行番号・ファイル名の付け替えの指令を含みうる形でないときだけ
-    /// 対応づける（ヘッダ・仮想ファイルや行番号の付け替えは元の位置と一致しない）。
-    fn maps_to_source(source: &str, file: &str) -> bool {
-        file == "program_source" && !may_contain_line_directive(source)
+    /// ファイル名が `program_source` で、ソースが付け替えの指令を含みうる形でない（`remap_blocked` が偽）
+    /// ときだけ対応づける（ヘッダ・仮想ファイルや行番号の付け替えは元の位置と一致しない）。
+    fn maps_to_source(remap_blocked: bool, file: &str) -> bool {
+        file == "program_source" && !remap_blocked
     }
 
     /// `Unsupported { op: "create_pipeline" }` の操作名を `compile_diagnostics` に書き換える。
@@ -12386,7 +12388,11 @@ mod compile_diagnostics_parts {
         !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
     }
 
-    fn parse_diagnostic_line(source: &str, line: &str) -> Option<CompileDiagnostic> {
+    fn parse_diagnostic_line(
+        source: &str,
+        remap_blocked: bool,
+        line: &str,
+    ) -> Option<CompileDiagnostic> {
         let (file, rest) = line.split_once(':')?;
         if file.is_empty() || file.chars().any(char::is_whitespace) {
             return None;
@@ -12409,7 +12415,7 @@ mod compile_diagnostics_parts {
         let message = rest.strip_prefix(": ")?;
         let diagnostic = CompileDiagnostic::new(severity, message);
         let located = match (line_no.parse::<u32>(), col_no.parse::<u32>()) {
-            _ if !maps_to_source(source, file) => None,
+            _ if !maps_to_source(remap_blocked, file) => None,
             (Ok(l), Ok(c)) => {
                 offset_of_line_column(source, l, c).map(|off| DiagnosticLocation::new(l, c, off, 0))
             }
