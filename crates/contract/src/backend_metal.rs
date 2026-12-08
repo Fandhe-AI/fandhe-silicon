@@ -3494,6 +3494,8 @@ struct TexturePlan {
 /// `MULTISAMPLE_X4` の有無を持つ。
 /// 16 ビット正規化の 6 形式（`R16Unorm` 等。`required_feature()` を持つ）は機能が前提で、
 /// 機能を有効にした場合の用途（基本 + `STORAGE_BINDING`・描画先にはしない）と `MULTISAMPLE_X4` の有無を持つ。
+/// BC の 14 形式（`required_feature()` を持つ）も wgpu 30.0.1 の値を機能なしで引いた用途を持ち、
+/// 圧縮形式の 3 つめの値は 1 ブロックのバイト数（`Bc1`・`Bc4` が 8、ほかが 16）。
 /// `None` の形式はこの背後実装が作らない。
 #[cfg(feature = "graphics")]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -3536,6 +3538,17 @@ fn texture_format_floor(format: TextureFormat) -> Option<(TextureUsage, bool, u6
         F::Rgba16Unorm | F::Rgba16Snorm => (storage, true, 8),
         F::Depth24PlusStencil8 => (attachment, true, 8),
         F::Rgba32Uint | F::Rgba32Sint | F::Rgba32Float => (all, false, 16),
+        F::Bc1RgbaUnorm | F::Bc1RgbaUnormSrgb | F::Bc4RUnorm | F::Bc4RSnorm => (basic, false, 8),
+        F::Bc2RgbaUnorm
+        | F::Bc2RgbaUnormSrgb
+        | F::Bc3RgbaUnorm
+        | F::Bc3RgbaUnormSrgb
+        | F::Bc5RgUnorm
+        | F::Bc5RgSnorm
+        | F::Bc6hRgbUfloat
+        | F::Bc6hRgbFloat
+        | F::Bc7RgbaUnorm
+        | F::Bc7RgbaUnormSrgb => (basic, false, 16),
         _ => return None,
     };
     Some(row)
@@ -3557,13 +3570,40 @@ fn texture_format_min_family(format: TextureFormat) -> u8 {
     }
 }
 
+/// BC の形式を作ってよいかを返す。BC でない形式は常に真。BC の形式は、捕捉があり
+/// `bc_texture_compression` が真のときだけ真。`create_texture` が計画の後、Metal を呼ぶ前に使う。
+#[cfg(feature = "graphics")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn bc_creatable(format: TextureFormat, snapshot: Option<&MetalCapabilitySnapshot>) -> bool {
+    use TextureFormat as F;
+    let is_bc = matches!(
+        format,
+        F::Bc1RgbaUnorm
+            | F::Bc1RgbaUnormSrgb
+            | F::Bc2RgbaUnorm
+            | F::Bc2RgbaUnormSrgb
+            | F::Bc3RgbaUnorm
+            | F::Bc3RgbaUnormSrgb
+            | F::Bc4RUnorm
+            | F::Bc4RSnorm
+            | F::Bc5RgUnorm
+            | F::Bc5RgSnorm
+            | F::Bc6hRgbUfloat
+            | F::Bc6hRgbFloat
+            | F::Bc7RgbaUnorm
+            | F::Bc7RgbaUnormSrgb
+    );
+    !is_bc || snapshot.is_some_and(|s| s.bc_texture_compression)
+}
+
 /// テクスチャの作成の記述子を、Metal を呼ぶ前に照らして計画にする。device に触らない。
 ///
 /// 共通の crate の作成の検査 `validate_texture_descriptor` を、1 次元・2 次元の上限 `max_texture_size`、
 /// 3 次元の上限 `MAX_TEXTURE_DIMENSION_3D`、層数の上限 `MAX_TEXTURE_ARRAY_LAYERS` で先に通し、そのエラーは値のまま返す。
 /// 続けて、この背後実装が作る範囲の外の記述子を `Unsupported` で返す: Apple の GPU family を捕捉していない device、
 /// `texture_format_floor` に無い形式、捕捉した世代が `texture_format_min_family` に届かない device、その形式の受ける用途の外の用途、2 以上のサンプル数で
-/// `TEXTURE_MULTISAMPLE_COUNT` でないか・形式が受けないか・層数が 2 以上のもの。`create_texture` が使う。
+/// `TEXTURE_MULTISAMPLE_COUNT` でないか・形式が受けないか・層数が 2 以上のもの、圧縮形式の 3 次元。
+/// `requested_bytes` は幅と高さをブロックの大きさで切り上げたブロック数で数える。`create_texture` が使う。
 #[cfg(feature = "graphics")]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn texture_plan(
@@ -3607,6 +3647,9 @@ fn texture_plan(
         TextureDimension::D3 => TextureKind::D3,
         _ => return Err(unsupported()),
     };
+    if desc.format.is_compressed() && kind == TextureKind::D3 {
+        return Err(unsupported());
+    }
     let (depth, array_length) = match kind {
         TextureKind::D3 => (layers, 1),
         TextureKind::D2Array => (1, layers),
@@ -3622,8 +3665,9 @@ fn texture_plan(
     };
     let too_large =
         || ContractError::InvalidArgument("texture size in bytes overflows u64".to_string());
-    let requested_bytes = u64::from(desc.size.width)
-        .checked_mul(u64::from(desc.size.height))
+    let (block_width, block_height) = desc.format.block_dimensions();
+    let requested_bytes = u64::from(desc.size.width.div_ceil(block_width))
+        .checked_mul(u64::from(desc.size.height.div_ceil(block_height)))
         .and_then(|v| v.checked_mul(u64::from(layers)))
         .and_then(|v| v.checked_mul(u64::from(desc.sample_count)))
         .and_then(|v| v.checked_mul(texel_bytes))
@@ -4642,7 +4686,8 @@ mod texture_plan_tests {
             assert_eq!(texture_plan(d, MAX, family), Err(unsupported()), "{d:?}");
         };
         rejected(&d2(TextureFormat::Rgba8Unorm, bind), None);
-        rejected(&d2(TextureFormat::Bc1RgbaUnorm, bind), APPLE9);
+        rejected(&d2(TextureFormat::Etc2Rgb8Unorm, bind), APPLE9);
+        rejected(&d2(TextureFormat::Bc1RgbaUnorm, rt), APPLE9);
         rejected(&d2(TextureFormat::R16Unorm, bind), Some(1));
         rejected(&d2(TextureFormat::R16Unorm, rt), APPLE9);
         rejected(&d2(TextureFormat::Depth32FloatStencil8, rt), APPLE9);
@@ -4723,13 +4768,34 @@ mod texture_plan_tests {
         TextureFormat::Rgba16Snorm,
     ];
 
+    const PROVIDED_BC: [TextureFormat; 14] = [
+        TextureFormat::Bc1RgbaUnorm,
+        TextureFormat::Bc1RgbaUnormSrgb,
+        TextureFormat::Bc2RgbaUnorm,
+        TextureFormat::Bc2RgbaUnormSrgb,
+        TextureFormat::Bc3RgbaUnorm,
+        TextureFormat::Bc3RgbaUnormSrgb,
+        TextureFormat::Bc4RUnorm,
+        TextureFormat::Bc4RSnorm,
+        TextureFormat::Bc5RgUnorm,
+        TextureFormat::Bc5RgSnorm,
+        TextureFormat::Bc6hRgbUfloat,
+        TextureFormat::Bc6hRgbFloat,
+        TextureFormat::Bc7RgbaUnorm,
+        TextureFormat::Bc7RgbaUnormSrgb,
+    ];
+
     #[test]
     fn every_provided_format_takes_the_basic_usages() {
         let basic = TextureUsage::COPY_SRC | TextureUsage::COPY_DST | TextureUsage::TEXTURE_BINDING;
         let expected: Vec<TextureFormat> = TextureFormat::all()
             .iter()
             .copied()
-            .filter(|f| PROVIDED_BASE.contains(f) || PROVIDED_16BIT_NORM.contains(f))
+            .filter(|f| {
+                PROVIDED_BASE.contains(f)
+                    || PROVIDED_16BIT_NORM.contains(f)
+                    || PROVIDED_BC.contains(f)
+            })
             .collect();
         let mut provided = Vec::new();
         for &format in TextureFormat::all() {
@@ -4744,10 +4810,97 @@ mod texture_plan_tests {
             }
         }
         assert_eq!(provided, expected);
-        assert_eq!(provided.len(), 48);
-        assert_eq!(PROVIDED_BASE.len() + PROVIDED_16BIT_NORM.len(), 48);
+        assert_eq!(provided.len(), 62);
+        assert_eq!(
+            PROVIDED_BASE.len() + PROVIDED_16BIT_NORM.len() + PROVIDED_BC.len(),
+            62
+        );
         for format in PROVIDED_BASE {
             assert_eq!(format.required_feature(), None, "{format:?}");
+        }
+    }
+
+    #[test]
+    fn bc_formats_plan_in_blocks() {
+        let bind = TextureUsage::TEXTURE_BINDING;
+        let bytes = [8u64, 8, 16, 16, 16, 16, 8, 8, 16, 16, 16, 16, 16, 16];
+        for (format, bytes) in PROVIDED_BC.into_iter().zip(bytes) {
+            let d = |dim, w, h, l, usage| desc(dim, w, h, l, format, usage);
+            let d2 = d(TextureDimension::D2, 8, 8, 1, bind);
+            assert_eq!(texture_format_min_family(format), 1, "{format:?}");
+            assert_eq!(texture_plan(&d2, MAX, None), Err(unsupported()));
+            for family in [Some(1), APPLE9] {
+                let p = texture_plan(&d2, MAX, family).unwrap();
+                assert_eq!(p.requested_bytes, 2 * 2 * bytes, "{format:?}");
+                assert_eq!(p.kind, TextureKind::D2);
+            }
+            let arr = d(TextureDimension::D2, 8, 8, 3, bind);
+            let p = texture_plan(&arr, MAX, APPLE9).unwrap();
+            assert_eq!(p.requested_bytes, 2 * 2 * 3 * bytes, "{format:?}");
+            assert_eq!(p.kind, TextureKind::D2Array);
+            let d3 = d(TextureDimension::D3, 8, 8, 4, bind);
+            assert_eq!(texture_plan(&d3, MAX, APPLE9), Err(unsupported()));
+            let d1 = d(TextureDimension::D1, 8, 1, 1, bind);
+            assert!(matches!(
+                texture_plan(&d1, MAX, APPLE9),
+                Err(ContractError::InvalidArgument(_))
+            ));
+            let odd = d(TextureDimension::D2, 6, 8, 1, bind);
+            assert!(matches!(
+                texture_plan(&odd, MAX, APPLE9),
+                Err(ContractError::InvalidArgument(_))
+            ));
+            let storage = d(TextureDimension::D2, 8, 8, 1, TextureUsage::STORAGE_BINDING);
+            assert_eq!(texture_plan(&storage, MAX, APPLE9), Err(unsupported()));
+        }
+    }
+
+    #[test]
+    fn bc_block_byte_count_overflow_is_invalid_argument() {
+        let huge = desc(
+            TextureDimension::D2,
+            0xFFFF_FFFC,
+            0xFFFF_FFFC,
+            2048,
+            TextureFormat::Bc7RgbaUnorm,
+            TextureUsage::TEXTURE_BINDING,
+        );
+        assert!(matches!(
+            texture_plan(&huge, u32::MAX, APPLE9),
+            Err(ContractError::InvalidArgument(_))
+        ));
+    }
+
+    #[test]
+    fn bc_creatable_follows_the_captured_property() {
+        let snap = |family, bc| {
+            Some(MetalCapabilitySnapshot {
+                apple_family: family,
+                bc_texture_compression: bc,
+            })
+        };
+        let captures = [
+            (None, false),
+            (snap(None, false), false),
+            (snap(None, true), true),
+            (snap(Some(1), false), false),
+            (snap(Some(1), true), true),
+            (snap(Some(7), false), false),
+            (snap(Some(7), true), true),
+            (snap(Some(9), false), false),
+            (snap(Some(9), true), true),
+        ];
+        for (capture, bc_ok) in captures {
+            for format in PROVIDED_BC {
+                assert_eq!(bc_creatable(format, capture.as_ref()), bc_ok, "{format:?}");
+            }
+            for format in [
+                TextureFormat::Rgba8Unorm,
+                TextureFormat::R16Unorm,
+                TextureFormat::Etc2Rgb8Unorm,
+            ] {
+                assert!(bc_creatable(format, capture.as_ref()), "{format:?}");
+            }
         }
     }
 
@@ -4835,6 +4988,9 @@ mod offscreen_size_plan_tests {
 struct MetalCapabilitySnapshot {
     /// device が満たす Apple の GPU family の最も高い世代（1〜9）。1 つも満たさないときは `None`。
     apple_family: Option<u8>,
+    /// device を作るときに 1 回だけ捕捉する、BC の圧縮形式を受けるかの性質。
+    #[cfg_attr(not(feature = "graphics"), allow(dead_code))]
+    bc_texture_compression: bool,
 }
 
 /// Apple の GPU family の世代を 9 から 1 へ順に `supports` で問い、最初に真を返した世代を返す。
@@ -5492,7 +5648,10 @@ mod capability_tests {
     };
 
     fn snap(g: Option<u8>) -> MetalCapabilitySnapshot {
-        MetalCapabilitySnapshot { apple_family: g }
+        MetalCapabilitySnapshot {
+            apple_family: g,
+            bc_texture_compression: false,
+        }
     }
 
     /// 捕捉の値 5 つ: 捕捉の失敗・Apple の family なし・世代 1・6・9。
@@ -5722,6 +5881,7 @@ mod family_answer_tests {
         for ceiling in 0..=9u8 {
             let snapshot = MetalCapabilitySnapshot {
                 apple_family: highest_apple_family(Some(ceiling), |_| true),
+                bc_texture_compression: false,
             };
             for (feature, values) in EXPECTED {
                 let got = metal_capability_of(Some(&snapshot), feature);
@@ -5776,10 +5936,17 @@ mod vulkan_only_feature_tests {
 
     /// 捕捉の値 11 個: 捕捉の失敗・Apple の family なし・世代 1〜9。
     pub(super) fn captures() -> Vec<Option<MetalCapabilitySnapshot>> {
-        let mut all = vec![None, Some(MetalCapabilitySnapshot { apple_family: None })];
+        let mut all = vec![
+            None,
+            Some(MetalCapabilitySnapshot {
+                apple_family: None,
+                bc_texture_compression: false,
+            }),
+        ];
         all.extend((1..=9).map(|g| {
             Some(MetalCapabilitySnapshot {
                 apple_family: Some(g),
+                bc_texture_compression: false,
             })
         }));
         all
@@ -5951,7 +6118,10 @@ mod texture_format_key_tests {
     }
 
     fn captured(g: Option<u8>) -> Option<MetalCapabilitySnapshot> {
-        Some(MetalCapabilitySnapshot { apple_family: g })
+        Some(MetalCapabilitySnapshot {
+            apple_family: g,
+            bc_texture_compression: false,
+        })
     }
 
     #[test]
@@ -6058,7 +6228,12 @@ mod texture_format_capture_tests {
 
     /// 捕捉の値 5 つと、それぞれで 15 鍵が返す値。
     fn captures() -> [(Option<MetalCapabilitySnapshot>, CapabilityQuery); 5] {
-        let snap = |g| Some(MetalCapabilitySnapshot { apple_family: g });
+        let snap = |g| {
+            Some(MetalCapabilitySnapshot {
+                apple_family: g,
+                bc_texture_compression: false,
+            })
+        };
         let q = |level, reason, evidence| CapabilityQuery {
             level,
             unsupported_reason: reason,
@@ -6211,7 +6386,12 @@ mod texture_format_wide_packed_capture_tests {
 
     /// 捕捉の値 5 つと、それぞれで 13 鍵が返す値。
     fn captures() -> [(Option<MetalCapabilitySnapshot>, CapabilityQuery); 5] {
-        let snap = |g| Some(MetalCapabilitySnapshot { apple_family: g });
+        let snap = |g| {
+            Some(MetalCapabilitySnapshot {
+                apple_family: g,
+                bc_texture_compression: false,
+            })
+        };
         let q = |level, reason, evidence| CapabilityQuery {
             level,
             unsupported_reason: reason,
@@ -6398,7 +6578,12 @@ mod texture_format_sixteen_bit_capture_tests {
 
     /// 捕捉の値 5 つと、それぞれで 15 鍵が返す値。
     fn captures() -> [(Option<MetalCapabilitySnapshot>, CapabilityQuery); 5] {
-        let snap = |g| Some(MetalCapabilitySnapshot { apple_family: g });
+        let snap = |g| {
+            Some(MetalCapabilitySnapshot {
+                apple_family: g,
+                bc_texture_compression: false,
+            })
+        };
         let q = |level, reason, evidence| CapabilityQuery {
             level,
             unsupported_reason: reason,
@@ -6582,7 +6767,10 @@ mod texture_format_sixteen_bit_capture_tests {
                 TextureUsage::TEXTURE_BINDING,
             );
             for g in [None, Some(1), Some(2), Some(9)] {
-                let snap = MetalCapabilitySnapshot { apple_family: g };
+                let snap = MetalCapabilitySnapshot {
+                    apple_family: g,
+                    bc_texture_compression: false,
+                };
                 let plan = texture_plan(&d, 16384, g);
                 let level = metal_capability_of(Some(&snap), key).level;
                 assert_eq!(
@@ -6610,7 +6798,12 @@ mod create_key_tests {
 
     /// 捕捉の値 5 つ: 捕捉の失敗・Apple の family なし・世代 1・6・9。
     fn captures() -> [Option<MetalCapabilitySnapshot>; 5] {
-        let snap = |g| Some(MetalCapabilitySnapshot { apple_family: g });
+        let snap = |g| {
+            Some(MetalCapabilitySnapshot {
+                apple_family: g,
+                bc_texture_compression: false,
+            })
+        };
         [
             None,
             snap(None),
@@ -6626,6 +6819,7 @@ mod create_key_tests {
         for g in [1, 6, 9] {
             let s = Some(MetalCapabilitySnapshot {
                 apple_family: Some(g),
+                bc_texture_compression: false,
             });
             assert_eq!(
                 metal_capability_of(s.as_ref(), API_DEVICE_CREATE_TEXTURE),
@@ -6642,7 +6836,10 @@ mod create_key_tests {
     #[cfg(feature = "graphics")]
     #[test]
     fn create_texture_key_is_unsupported_when_no_apple_family_is_captured() {
-        let s = Some(MetalCapabilitySnapshot { apple_family: None });
+        let s = Some(MetalCapabilitySnapshot {
+            apple_family: None,
+            bc_texture_compression: false,
+        });
         assert_eq!(
             metal_capability_of(s.as_ref(), API_DEVICE_CREATE_TEXTURE),
             CapabilityQuery {
@@ -8588,6 +8785,7 @@ mod native_kernel_tests {
         metal_capability_of(
             Some(&MetalCapabilitySnapshot {
                 apple_family: family,
+                bc_texture_compression: false,
             }),
             f,
         )
@@ -8880,7 +9078,7 @@ mod imp {
     #[cfg(feature = "graphics")]
     use super::{RenderStage, check_render_inputs};
     #[cfg(feature = "graphics")]
-    use super::{TextureKind, TexturePlan, texture_plan};
+    use super::{TextureKind, TexturePlan, bc_creatable, texture_plan};
     use super::{destroy_in_order, run_callbacks};
     use fandhe_silicon_core::capability_requirement::Requirement;
     #[cfg(feature = "graphics")]
@@ -10827,7 +11025,10 @@ mod imp {
                 .get(usize::from(generation).wrapping_sub(1))
                 .is_some_and(|&family| device.supportsFamily(family))
         });
-        MetalCapabilitySnapshot { apple_family }
+        MetalCapabilitySnapshot {
+            apple_family,
+            bc_texture_compression: device.supportsBCTextureCompression(),
+        }
     }
 
     #[cfg(feature = "native-blocking-wait")]
@@ -12718,6 +12919,20 @@ mod imp {
             F::Depth16Unorm => MTLPixelFormat::Depth16Unorm,
             F::Depth24Plus | F::Depth32Float => MTLPixelFormat::Depth32Float,
             F::Depth24PlusStencil8 => MTLPixelFormat::Depth32Float_Stencil8,
+            F::Bc1RgbaUnorm => MTLPixelFormat::BC1_RGBA,
+            F::Bc1RgbaUnormSrgb => MTLPixelFormat::BC1_RGBA_sRGB,
+            F::Bc2RgbaUnorm => MTLPixelFormat::BC2_RGBA,
+            F::Bc2RgbaUnormSrgb => MTLPixelFormat::BC2_RGBA_sRGB,
+            F::Bc3RgbaUnorm => MTLPixelFormat::BC3_RGBA,
+            F::Bc3RgbaUnormSrgb => MTLPixelFormat::BC3_RGBA_sRGB,
+            F::Bc4RUnorm => MTLPixelFormat::BC4_RUnorm,
+            F::Bc4RSnorm => MTLPixelFormat::BC4_RSnorm,
+            F::Bc5RgUnorm => MTLPixelFormat::BC5_RGUnorm,
+            F::Bc5RgSnorm => MTLPixelFormat::BC5_RGSnorm,
+            F::Bc6hRgbUfloat => MTLPixelFormat::BC6H_RGBUfloat,
+            F::Bc6hRgbFloat => MTLPixelFormat::BC6H_RGBFloat,
+            F::Bc7RgbaUnorm => MTLPixelFormat::BC7_RGBAUnorm,
+            F::Bc7RgbaUnormSrgb => MTLPixelFormat::BC7_RGBAUnorm_sRGB,
             _ => return None,
         };
         Some(pixel_format)
@@ -12956,10 +13171,10 @@ mod imp {
     /// テクスチャを作る操作。作成とテクスチャの破棄の口を持ち、view の破棄は何もしない。サンプラーは作らない。
     #[cfg(feature = "graphics")]
     impl TextureOps for MetalDevice {
-        /// ロストの照らし、作成の計画（`texture_plan`）、形式の写しの順に Metal を呼ぶ前に照らし、テクスチャを 1 つ作る。
+        /// ロストの照らし、作成の計画（`texture_plan`）、BC の性質の照らし、形式の写しの順に Metal を呼ぶ前に照らし、テクスチャを 1 つ作る。
         ///
-        /// ロストの後は `DeviceLost`。計画のエラーはそのまま返す。2 以上のサンプル数を device が受けないときと、
-        /// 写し先の無い形式は `Unsupported`。Metal が作れなかった場合と識別子が尽きた場合は
+        /// ロストの後は `DeviceLost`。計画のエラーはそのまま返す。BC の形式を device が受けないとき、
+        /// 2 以上のサンプル数を device が受けないときと、写し先の無い形式は `Unsupported`。Metal が作れなかった場合と識別子が尽きた場合は
         /// `AllocationFailed`（mip 0 の全部の層・サンプルのバイト数）。handle は記述子の値をそのまま持つ。
         fn create_texture(
             &self,
@@ -12973,6 +13188,9 @@ mod imp {
                 op: "create_texture",
                 backend: BACKEND,
             };
+            if !bc_creatable(desc.format, self.capabilities.as_ref()) {
+                return Err(unsupported());
+            }
             if plan.sample_count > 1 && !self.device.supportsTextureSampleCount(plan.sample_count) {
                 return Err(unsupported());
             }
@@ -29775,6 +29993,7 @@ mod compute_requirement_tests {
                 levels: levels.to_vec(),
                 ..Self::new(Some(MetalCapabilitySnapshot {
                     apple_family: Some(9),
+                    bc_texture_compression: false,
                 }))
             }
         }
@@ -29864,6 +30083,7 @@ mod compute_requirement_tests {
     fn input_plan_slot_and_constant_checks_come_before_the_capability_check() {
         let caps = FakeCaps::new(Some(MetalCapabilitySnapshot {
             apple_family: Some(9),
+            bc_texture_compression: false,
         }));
         let declared = [need(FEATURE_VULKAN_EXTERNAL_MEMORY_FD, CapabilityLevel::S1)];
         let cuda_c = PipelineInput::CudaC {
@@ -29922,6 +30142,7 @@ mod compute_requirement_tests {
     fn a_vulkan_only_feature_is_short_with_unsupported() {
         let caps = FakeCaps::new(Some(MetalCapabilitySnapshot {
             apple_family: Some(9),
+            bc_texture_compression: false,
         }));
         let declared = [need(FEATURE_VULKAN_EXTERNAL_MEMORY_FD, CapabilityLevel::S1)];
         assert_eq!(

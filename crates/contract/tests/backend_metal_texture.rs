@@ -25,6 +25,7 @@ use fandhe_silicon_core::texture::{
     TextureDescriptor, TextureDimension, TextureExtent, TextureHandle, TextureOps, TextureUsage,
 };
 use fandhe_silicon_core::texture_format::TextureFormat;
+use objc2_metal::{MTLCreateSystemDefaultDevice, MTLDevice};
 
 /// 指定のプロファイルで device を作る。`Box<dyn Device>` は `Debug` を持たないので `match` で取り出す。
 fn new_device(profile: Profile) -> Box<dyn Device> {
@@ -263,9 +264,34 @@ const PROVIDED_16BIT_NORM: [TextureFormat; 6] = [
     TextureFormat::Rgba16Snorm,
 ];
 
+const PROVIDED_BC: [TextureFormat; 14] = [
+    TextureFormat::Bc1RgbaUnorm,
+    TextureFormat::Bc1RgbaUnormSrgb,
+    TextureFormat::Bc2RgbaUnorm,
+    TextureFormat::Bc2RgbaUnormSrgb,
+    TextureFormat::Bc3RgbaUnorm,
+    TextureFormat::Bc3RgbaUnormSrgb,
+    TextureFormat::Bc4RUnorm,
+    TextureFormat::Bc4RSnorm,
+    TextureFormat::Bc5RgUnorm,
+    TextureFormat::Bc5RgSnorm,
+    TextureFormat::Bc6hRgbUfloat,
+    TextureFormat::Bc6hRgbFloat,
+    TextureFormat::Bc7RgbaUnorm,
+    TextureFormat::Bc7RgbaUnormSrgb,
+];
+
 #[test]
 #[ignore = "touches the Metal device; run only in a dedicated device session"]
 fn every_provided_format_creates_a_2d_texture() {
+    let bc = MTLCreateSystemDefaultDevice()
+        .expect("the default Metal device must exist in this session")
+        .supportsBCTextureCompression();
+    let provided = |f: &TextureFormat| {
+        PROVIDED_BASE.contains(f)
+            || PROVIDED_16BIT_NORM.contains(f)
+            || (bc && PROVIDED_BC.contains(f))
+    };
     let device = new_device(Profile::ComputeOnly);
     let ops = textures(device.as_ref());
     let usage = TextureUsage::TEXTURE_BINDING | TextureUsage::COPY_SRC | TextureUsage::COPY_DST;
@@ -274,7 +300,7 @@ fn every_provided_format_creates_a_2d_texture() {
         let (w, h) = format.block_dimensions();
         let d = desc(TextureDimension::D2, (w * 4, h * 4, 1), 1, 1, format, usage);
         let result = ops.create_texture(&d);
-        if PROVIDED_BASE.contains(&format) || PROVIDED_16BIT_NORM.contains(&format) {
+        if provided(&format) {
             match result {
                 Ok(handle) => {
                     created.push(format);
@@ -298,10 +324,10 @@ fn every_provided_format_creates_a_2d_texture() {
     let expected: Vec<TextureFormat> = TextureFormat::all()
         .iter()
         .copied()
-        .filter(|f| PROVIDED_BASE.contains(f) || PROVIDED_16BIT_NORM.contains(f))
+        .filter(|f| provided(f))
         .collect();
     assert_eq!(created, expected);
-    assert_eq!(created.len(), 48);
+    assert_eq!(created.len(), if bc { 62 } else { 48 });
 }
 
 #[test]

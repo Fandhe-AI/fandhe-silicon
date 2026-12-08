@@ -256,3 +256,15 @@ cargo test -p fandhe-silicon-contract --features backend-metal --lib create_key_
 ```bash
 cargo test -p fandhe-silicon-contract --features backend-metal,graphics --lib texture_plan_tests   # 7 passed
 ```
+
+## BC 14 形式の作成と BC の性質の捕捉（TASK-1319 の 1/4）
+
+- `Bc1RgbaUnorm`・`Bc1RgbaUnormSrgb`・`Bc2RgbaUnorm`・`Bc2RgbaUnormSrgb`・`Bc3RgbaUnorm`・`Bc3RgbaUnormSrgb`・`Bc4RUnorm`・`Bc4RSnorm`・`Bc5RgUnorm`・`Bc5RgSnorm`・`Bc6hRgbUfloat`・`Bc6hRgbFloat`・`Bc7RgbaUnorm`・`Bc7RgbaUnormSrgb` を `texture_format_floor` に足し、`metal_texture_format` で Metal の同名の BC の形式に 1 対 1 で写す。用途は基本の用途、マルチサンプルなし、1 ブロックのバイト数は `Bc1`・`Bc4` が 8、ほかが 16。`texture_format_min_family` は 1 を返す。
+- device を作るときに `MTLDevice` の `supportsBCTextureCompression` を 1 回だけ捕捉し、`MetalCapabilitySnapshot` の欄 `bc_texture_compression` に持つ。`bc_creatable` は、BC でない形式で常に真、BC の形式で「捕捉があり、この欄が真」のときだけ真を返す。`create_texture` は `texture_plan` の後、Metal を呼ぶ前にこれを照らし、偽なら `Unsupported` を返す。
+- `texture_plan` の `requested_bytes` は、幅と高さをブロックの大きさで切り上げたブロック数 × 層 × サンプル数 × 1 ブロックのバイト数を `checked_mul` で数える（非圧縮の形式は 1×1 ブロックで値は変わらない）。あふれは `InvalidArgument`。圧縮形式の 3 次元は `Unsupported`。
+- 提供する形式の期待は、`PROVIDED_BASE`・`PROVIDED_16BIT_NORM`・`PROVIDED_BC` の 3 つの集合の和（62 形式）との完全一致。device の試験は device の BC の性質が偽なら BC の群を除く 48 形式を期待する。
+- lib の試験: `bc_formats_plan_in_blocks`・`bc_block_byte_count_overflow_is_invalid_argument`・`bc_creatable_follows_the_captured_property`・`every_provided_format_takes_the_basic_usages`。
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-metal,graphics --lib texture_plan_tests   # 10 passed
+```
