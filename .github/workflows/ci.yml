@@ -2,8 +2,8 @@
 #
 # ローカル（`make check`）・Git hooks（lefthook.yml）・CI が同じコマンド契約を共有する。
 # CI 側で独自のチェックを定義せず、scripts/ の実体を呼ぶ（make スキルの「入口は複数でも
-# 実処理の定義は一つ」）。Rust の品質ゲートも `make verify` / `make build-profiles` / `make profile-test-count-check` / `make test-profile-test-count-check` / `make deny` / `make deps-check` / `make test-deps-check` / `make test-inventory-trace-check` / `make test-texture-format-key-check` / `make test-feature-key-check` / `make test-session-record-check` / `make test-perf-record-check` / `make test-metal-session` / `make test-record-summary` / `make ci-frame-check` / `make test-ci-frame-check` / `make public-api-check` / `make test-public-api-check` / `make public-name-check` / `make test-public-name-check` / `make public-api-sdk-check` / `make test-public-api-sdk-check` / `make core-deps-check` / `make test-core-deps-check` / `make exec-deps-check` / `make test-exec-deps-check` / `make exec-surface-check` / `make test-exec-surface-check` / `make doctest-error-code-check` / `make test-doctest-error-code-check` / `make public-api-webgpu-check` / `make test-public-api-webgpu-check` / `make test-dep-graph-wgpu-check` / `make baseline-positive-control` / `make test-baseline-positive-control` / `make baseline-verify` / `make upper-layer-check` / `make test-upper-layer-check` / `make upper-source-check` / `make test-upper-source-check` / `make test-rerun-compare` / `make test-spirv-repro-check` / `make test-public-api-diff` / `make measure-verify` / `make wasm-verify` / `make wasm-build-check` / `make test-wasm-size` / `make test-wasm-build-check` / `make wasm-backend-check` / `make test-wasm-backend-check` / `make test-wasm-compile-probe-check` / `make test-wasm-node-check` / `make test-wasm-web-load-check` / `make test-hooks` を呼ぶ。
-# 実物の `make wasm-verify` / `make wasm-size` / `make wasm-node-check` / `make wasm-web-load-check` は Linux arm64 の `wasm-arm64` ジョブでも流す（TASK-22 のポインタ）。
+# 実処理の定義は一つ」）。Rust の品質ゲートも `make verify` / `make build-profiles` / `make profile-test-count-check` / `make test-profile-test-count-check` / `make deny` / `make deps-check` / `make test-deps-check` / `make test-inventory-trace-check` / `make test-texture-format-key-check` / `make test-feature-key-check` / `make test-session-record-check` / `make test-perf-record-check` / `make test-metal-session` / `make test-record-summary` / `make ci-frame-check` / `make test-ci-frame-check` / `make public-api-check` / `make test-public-api-check` / `make public-name-check` / `make test-public-name-check` / `make public-api-sdk-check` / `make test-public-api-sdk-check` / `make core-deps-check` / `make test-core-deps-check` / `make exec-deps-check` / `make test-exec-deps-check` / `make exec-surface-check` / `make test-exec-surface-check` / `make doctest-error-code-check` / `make test-doctest-error-code-check` / `make public-api-webgpu-check` / `make test-public-api-webgpu-check` / `make test-dep-graph-wgpu-check` / `make baseline-positive-control` / `make test-baseline-positive-control` / `make baseline-verify` / `make upper-layer-check` / `make test-upper-layer-check` / `make upper-source-check` / `make test-upper-source-check` / `make test-rerun-compare` / `make test-spirv-repro-check` / `make test-public-api-diff` / `make measure-verify` / `make wasm-verify` / `make wasm-build-check` / `make test-wasm-size` / `make test-wasm-build-check` / `make wasm-backend-check` / `make test-wasm-backend-check` / `make test-wasm-compile-probe-check` / `make test-wasm-node-check` / `make test-wasm-web-load-check` / `make test-wasm-bundler-load-check` / `make test-hooks` を呼ぶ。
+# 実物の `make wasm-verify` / `make wasm-size` / `make wasm-node-check` / `make wasm-web-load-check` / `make wasm-bundler-load-check` は Linux arm64 の `wasm-arm64` ジョブでも流す（TASK-22 のポインタ）。
 # macOS でだけ有効になる Metal の背後実装（feature `backend-metal`）のビルド・lint・device の要らない試験は `verify-macos` ジョブで流す（同じジョブで測定専用の別 workspace の `make measure-verify` と、比較基準の別 workspace の `make baseline-verify` も流す。TASK-158・TASK-18 の記録のポインタ）。
 # ジョブを追加したら必ず ci-complete の needs にも追加すること。
 # main 向けの PR の変更が検査の読まないパス（env の CHANGED_PATHS_SKIP_GLOBS）だけなら、test-hooks・verify・deny・wasm-arm64 の
@@ -354,6 +354,7 @@ jobs:
   # 背後実装の feature を付けた wasm32 の検査（`make wasm-backend-check`。件数が `record:` の行としてジョブのログに残る）とその回帰テスト（`make test-wasm-backend-check`。合成の入力・偽の cargo と一時 workspace の実物の検査）も同様に追加実行する。
   # wasm32 のコンパイル試験の検査（`scripts/wasm-compile-probe-check.sh`。本体は `make wasm-verify` の中で流れる）の回帰テスト（`make test-wasm-compile-probe-check`。合成の `build-profiles.sh` と偽の cargo）も同様に追加実行する。
   # web の出力の Node での読み込みの検査（`scripts/wasm-web-load-check.sh`）の回帰テスト（`make test-wasm-web-load-check`。偽の node・cargo・wasm-bindgen と、本物の node で偽の glue を読む）も同様に追加実行する。本体の `make wasm-web-load-check` は `wasm-arm64` ジョブが流す。
+  # bundler の出力の Rspack での束ねと Node での読み込みの検査（`scripts/wasm-bundler-load-check.sh`）の回帰テスト（`make test-wasm-bundler-load-check`。偽の node・cargo・wasm-bindgen と、本物の node で偽の glue を読む）も同様に追加実行する。本体の `make wasm-bundler-load-check` は `wasm-arm64` ジョブが流す。
   # RUSTC_BOOTSTRAP はスクリプト内の rustdoc 呼び出しだけに限られ、ジョブの env には足さない。
   # 実物の入力の検査（`make inventory-trace-check`）はここでは走らせない（入力が private 側にあるため、本リポの CI には組み込まない）。
   # jq・python3 は runner 同梱のものを使う（導入しない。Python 3.11 未満・欠落は deps-check.sh が失敗にする）。
@@ -473,6 +474,11 @@ jobs:
         if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
         # web の出力の読み込みの検査（scripts/wasm-web-load-check.sh）の回帰テスト。偽の node・wasm-bindgen で差し替える。ジョブを増やさず deny ジョブで流す
         run: make test-wasm-web-load-check
+
+      - name: make test-wasm-bundler-load-check
+        if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
+        # bundler の出力の読み込みの検査（scripts/wasm-bundler-load-check.sh）の回帰テスト。偽の node・wasm-bindgen で差し替える。ジョブを増やさず deny ジョブで流す
+        run: make test-wasm-bundler-load-check
 
       - name: make public-api-check
         run: make public-api-check
@@ -616,8 +622,14 @@ jobs:
           curl -fsSL --retry 6 --retry-delay 20 --retry-all-errors -o "${node_name}.tar.gz" \
             "https://nodejs.org/dist/v${NODE_VERSION}/${node_name}.tar.gz"
           echo "${NODE_SHA256}  ${node_name}.tar.gz" | sha256sum -c -
-          tar -xzf "${node_name}.tar.gz" "${node_name}/bin/node"
+          tar -xzf "${node_name}.tar.gz" "${node_name}/bin/node" "${node_name}/lib/node_modules/npm"
           install -m 0755 "${node_name}/bin/node" "${bin_dir}/node"
+          # npm は同じアーカイブの lib/node_modules/npm を同じ配置で置く（runner 同梱の npm を使わない）
+          npm_root="${RUNNER_TEMP}/wasm-tools/lib/node_modules"
+          mkdir -p "${npm_root}"
+          mv "${node_name}/lib/node_modules/npm" "${npm_root}/npm"
+          [ -f "${npm_root}/npm/bin/npm-cli.js" ] || { echo "::error::npm-cli.js not found in the node archive"; exit 1; }
+          ln -s ../lib/node_modules/npm/bin/npm-cli.js "${bin_dir}/npm"
 
           wb_name="wasm-bindgen-${WASM_BINDGEN_CLI_VERSION}-aarch64-unknown-linux-gnu"
           curl -fsSL --retry 6 --retry-delay 20 --retry-all-errors -o "${wb_name}.tar.gz" \
@@ -636,6 +648,12 @@ jobs:
           actual_wb="$(wasm-bindgen --version)"
           echo "node: ${actual_node}"
           echo "wasm-bindgen: ${actual_wb}"
+          npm_path="$(command -v npm)"
+          case "${npm_path}" in
+            "${RUNNER_TEMP}/wasm-tools/"*) ;;
+            *) echo "::error::npm is not the pinned one: ${npm_path}"; exit 1 ;;
+          esac
+          echo "npm: $(npm --version)"
           jq --version
           python3 --version
           [ "${actual_node}" = "v${NODE_VERSION}" ] || { echo "::error::node ${actual_node} != v${NODE_VERSION}"; exit 1; }
@@ -656,6 +674,15 @@ jobs:
       - name: make wasm-web-load-check
         if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
         run: make wasm-web-load-check
+
+      - name: npm ci (bundler tool)
+        if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
+        working-directory: wasm/node/bundler
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: make wasm-bundler-load-check
+        if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'
+        run: make wasm-bundler-load-check
 
   # macOS でだけ有効になる Metal の背後実装（`backend-metal`）を、ビルド・lint・device の要らない試験で確かめる（TASK-158・TASK-18 の記録のポインタ）。
   # `make verify` の `--all-features` に `backend-metal` が入るので、Linux の `verify` ジョブと同じ make ターゲットを macOS の標準の runner で流す。

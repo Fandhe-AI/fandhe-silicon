@@ -80,8 +80,8 @@ cat <<'EOF'
   test-wasm-node-check scripts/test-wasm-node-check.sh  wasm-node-check 自体の回帰テスト（偽の node・wasm-bindgen・cargo と合成の結果。bash + python3 + node。CI の test-hooks ジョブも実行する）
   wasm-web-load-check scripts/wasm-web-load-check.sh  wasm-bindgen の --target web の出力を Node で読み込み 4 組 × 11 項目の行を出す検査（Node v24.13.0 と wasm-bindgen の CLI が要る実物の実行。CI の wasm-arm64 ジョブが呼ぶ）
   test-wasm-web-load-check scripts/test-wasm-web-load-check.sh  wasm-web-load-check 自体の回帰テスト（偽の node・cargo・wasm-bindgen と、本物の node で偽の glue を読む。bash + python3 + node。CI の deny ジョブも実行する）
-  wasm-bundler-load-check scripts/wasm-bundler-load-check.sh  wasm-bindgen の --target bundler の出力を Rspack で束ねて Node で読み込み 4 組 × 11 項目の行を出す検査（Node v24.13.0 と wasm-bindgen の CLI と wasm/node/bundler の npm ci が要る実物の実行）
-  test-wasm-bundler-load-check scripts/test-wasm-bundler-load-check.sh  wasm-bundler-load-check 自体の回帰テスト（偽の node・cargo・wasm-bindgen と、本物の node で偽の glue を読む。bash + python3 + node）
+  wasm-bundler-load-check scripts/wasm-bundler-load-check.sh  wasm-bindgen の --target bundler の出力を Rspack で束ねて Node で読み込み 4 組 × 11 項目の行を出す検査（Node v24.13.0 と wasm-bindgen の CLI と wasm/node/bundler の npm ci が要る実物の実行。CI の wasm-arm64 ジョブが呼ぶ）
+  test-wasm-bundler-load-check scripts/test-wasm-bundler-load-check.sh  wasm-bundler-load-check 自体の回帰テスト（偽の node・cargo・wasm-bindgen と、本物の node で偽の glue を読む。bash + python3 + node。CI の deny ジョブも実行する）
   test-hooks      scripts/hooks/test-hooks.sh    フックスクリプト自体の回帰テスト（bash + git のみ）
 
 Git hooks（lefthook.yml から呼ばれる。直接実行も可）:

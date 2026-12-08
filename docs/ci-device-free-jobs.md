@@ -70,6 +70,7 @@ CI で動かす、機材（実機・GPU）の要らない検査の枠につい�
 | `wasm-arm64` | `make wasm-size` | `scripts/wasm-size.sh` | glue 込みの量（gzip 後）を 8 組で測って閾値と比べる実物の測定 |
 | `wasm-arm64` | `make wasm-node-check` | `scripts/wasm-node-check.sh` | wasm32 の `.wasm` を glue 越しに Node で呼び参照と照合する実物の実行 |
 | `wasm-arm64` | `make wasm-web-load-check` | `scripts/wasm-web-load-check.sh` | web の出力を Node で読み込み 4 組 × 11 項目を判定する実物の実行（[wasm32-web-load-check](./wasm32-web-load-check.md)） |
+| `wasm-arm64` | `make wasm-bundler-load-check` | `scripts/wasm-bundler-load-check.sh` | bundler の出力を Rspack で束ねて Node で読み込み 4 組 × 11 項目を判定する実物の実行（`wasm/node/bundler` で `npm ci --ignore-scripts` で入れた道具を使う。[wasm32-bundler-load-check](./wasm32-bundler-load-check.md)） |
 | `deny` | `make wasm-backend-check` | `scripts/wasm-backend-check.sh` | 背後実装の feature を付けた wasm32 の cargo check・モジュールの有無・wasm32 の依存グラフのチップの SDK の件数（[wasm32-backend-check.md](./wasm32-backend-check.md)） |
 | `deny` | `make test-wasm-compile-probe-check` | `scripts/test-wasm-compile-probe-check.sh` | wasm32 のコンパイル試験の検査 `scripts/wasm-compile-probe-check.sh` の回帰テスト（合成の `build-profiles.sh` と偽の cargo。実物の cargo は流さない。ネットワーク不要。[wasm32-compile-probe-check](./wasm32-compile-probe-check.md)） |
 | `deny` | `make test-wasm-backend-check` | `scripts/test-wasm-backend-check.sh` | `scripts/wasm-backend-check.sh` の回帰テスト（合成の入力・偽の cargo と一時 workspace の実物の検査。ネットワーク不要） |
@@ -77,6 +78,7 @@ CI で動かす、機材（実機・GPU）の要らない検査の枠につい�
 | `deny` | `make test-wasm-size` | `scripts/test-wasm-size.sh` | glue 込みの量の測定の道具 `scripts/wasm-size.sh` の回帰テスト（合成の入力と偽のコマンド。wasm-bindgen の CLI は要らない） |
 | `deny` | `make test-wasm-node-check` | `scripts/test-wasm-node-check.sh` | Node での照合の土台（`scripts/wasm-node-check.sh`）の回帰テスト（偽の node・wasm-bindgen・cargo と合成の結果） |
 | `deny` | `make test-wasm-web-load-check` | `scripts/test-wasm-web-load-check.sh` | web の出力の Node での読み込みの検査 `scripts/wasm-web-load-check.sh` の回帰テスト（偽の node・cargo・wasm-bindgen と、本物の node で偽の glue を読む。ネットワーク不要。[wasm32-web-load-check](./wasm32-web-load-check.md)） |
+| `deny` | `make test-wasm-bundler-load-check` | `scripts/test-wasm-bundler-load-check.sh` | bundler の出力の Rspack での束ねと Node での読み込みの検査 `scripts/wasm-bundler-load-check.sh` の回帰テスト（偽の node・cargo・wasm-bindgen と、本物の node で偽の glue を読む。ネットワーク不要。[wasm32-bundler-load-check](./wasm32-bundler-load-check.md)） |
 | `deny` | `make deps-check` | `scripts/deps-check.sh` | 依存の `=x.y.z` 固定と承認の記録の一致 |
 | `deny` | `make test-deps-check` | `scripts/test-deps-check.sh` | 上の回帰テスト |
 | `deny` | `make test-inventory-trace-check` | `scripts/test-inventory-trace-check.sh` | 一覧と項目の対応の検査の回帰テスト（合成 fixture） |

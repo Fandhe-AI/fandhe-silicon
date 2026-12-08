@@ -6045,6 +6045,28 @@ mod capability_tests {
         }
     }
 
+    /// 鍵の一覧の外の ID は、どの捕捉の値でも core の `UNLISTED_FEATURE_QUERY` と等しい値を返す。
+    // DEV-99
+    #[test]
+    fn ids_outside_the_key_list_are_unlisted() {
+        for id in [
+            FeatureId("feature:shader_f16"),
+            FeatureId("feature:SHADER_F16 "),
+            FeatureId("feature:SUBGRUOP"),
+            FeatureId("feature:not-a-feature"),
+            FeatureId(""),
+        ] {
+            assert!(!FEATURE_QUERY_KEYS.contains(&id), "{id:?}");
+            for s in captures() {
+                assert_eq!(
+                    metal_capability_of(s.as_ref(), id),
+                    UNLISTED_FEATURE_QUERY,
+                    "{id:?} {s:?}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn three_keys_have_no_row() {
         for f in [

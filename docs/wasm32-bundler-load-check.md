@@ -142,3 +142,40 @@ scripts/wasm-bundler-load-check.sh
 $ make -n test-wasm-bundler-load-check
 scripts/test-wasm-bundler-load-check.sh
 ```
+
+## `wasm-arm64` ジョブでの本体の実行（3/4）
+
+`wasm-arm64` ジョブ（Linux arm64）が本体を流し、`deny` ジョブが回帰テストを流す。
+
+| step の名前 | `if` | `working-directory` | `run` |
+| ----------- | ---- | ------------------- | ----- |
+| `npm ci (bundler tool)` | `github.base_ref != 'main' \|\| steps.paths.outputs.run != 'false'` | `wasm/node/bundler` | `npm ci --ignore-scripts --no-audit --no-fund` |
+| `make wasm-bundler-load-check` | 同上 | なし | `make wasm-bundler-load-check` |
+
+- 流れる順: `make wasm-verify` → `make wasm-size` → `make wasm-node-check` → `make wasm-web-load-check` → `npm ci --ignore-scripts --no-audit --no-fund` → `make wasm-bundler-load-check`
+- 終了コードが 0 以外ならジョブは失敗する（`continue-on-error`・`|| true` なし）。
+- npm の取り出し元は、SHA256 を照らした Node v24.13.0 の linux-arm64 のアーカイブの `lib/node_modules/npm`。`${RUNNER_TEMP}/wasm-tools/lib/node_modules/npm` に置き、`${RUNNER_TEMP}/wasm-tools/bin/npm` を相対の symlink にする。step `Show tool versions` が `command -v npm` が `${RUNNER_TEMP}/wasm-tools/` の下であることを照らし、`npm --version` を出す。
+
+| make ターゲット | CI で呼ぶジョブ |
+| --------------- | --------------- |
+| `make wasm-bundler-load-check` | `wasm-arm64` |
+| `make test-wasm-bundler-load-check` | `deny` |
+
+```text
+$ make -n wasm-bundler-load-check
+scripts/wasm-bundler-load-check.sh
+$ make -n test-wasm-bundler-load-check
+scripts/test-wasm-bundler-load-check.sh
+$ grep -n 'run: make wasm-\|run: npm ci\|test-wasm-bundler-load-check' .github/workflows/ci.yml
+443:        run: make wasm-verify
+448:        run: make wasm-build-check
+478:      - name: make test-wasm-bundler-load-check
+481:        run: make test-wasm-bundler-load-check
+565:        run: make wasm-backend-check
+664:        run: make wasm-verify
+668:        run: make wasm-size
+672:        run: make wasm-node-check
+676:        run: make wasm-web-load-check
+681:        run: npm ci --ignore-scripts --no-audit --no-fund
+685:        run: make wasm-bundler-load-check
+```
