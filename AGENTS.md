@@ -61,11 +61,9 @@ P0 と P1 はいずれも ai-review のレビュージョブを失敗させる�
   ジョブは success で終わり、check 名と `ci-complete` の判定は変わらない。`CHANGED_PATHS_ALWAYS_RUN_GLOBS`
   （`.claude/hooks/**`・`.claude/settings*.json`）は常に全体を検査する。skip-globs を広げる・常に全体を検査するパスを狭める・
   `if` を `== 'true'` 等の出力の欠落で省く側の条件にする・次の条件を外す変更は、この例外に当たらず **P1**。
-  - macOS の 2 ジョブ（`test-hooks-macos`・`verify-macos`）は同じ判定でジョブごと起動を省く（2026-11-30。macOS の runner の待ちを減らすため）。
-    判定は `check` ジョブの `Detect changed paths` の出力 `run` で、job の `if` は
-    `${{ !cancelled() && (github.base_ref != 'main' || needs.check.outputs.run != 'false') }}` の形に限る（`check` の失敗・出力の欠落で起動する）。
-    `ci-complete` が skipped を許容するのは `pull_request` かつ `github.base_ref == 'main'` かつ `needs.check.outputs.run == 'false'` のときだけ。
-    この形から外れる `if`・許容の条件を広げる変更は **P1**
+  - macOS の 2 ジョブ（`test-hooks-macos`・`verify-macos`）は PR ではジョブごと起動せず、main への push でだけ起動する（2026-12-08 の利用者の決定。
+    PR で macOS 固有の検証が 0 になることは受容済み）。job の `if` は `${{ !cancelled() && github.event_name != 'pull_request' }}` の形に限る。
+    `ci-complete` が skipped を許容するのは `pull_request` のときだけ。この形から外れる `if`（main への push で起動しない形を含む）・許容の条件を広げる変更は **P1**
   - `wasm-macos` は `ubuntu-24.04-arm` の `wasm-arm64` に置き換える（2026-11-30。NEON の参照との照合に arm64 が要る）。
     `scripts/ci-frame-check.sh` の `ALLOWED_LABELS` に足してよいのは、このジョブのための `ubuntu-24.04-arm` だけ（ほかのラベルの追加は **P1**）
   - 省くのは `main` 向けの PR だけ。base が `main` 以外の PR と、`main` への push（`github.base_ref` が空）は全体を実行する。
