@@ -61,3 +61,84 @@ $ grep -n '21 bundler' scripts/test-wasm-node-check.sh | cut -c1-80
 ```
 
 最後のコマンドは check 21 の 5 行（追跡するファイルの集合・`node_modules` の無視・依存の完全固定・`overrides` などの禁止・lockfile と `package.json` の整合）を出す。
+
+## `bundler` の出力の読み込みの検査（2/4）
+
+`wasm-bindgen --target bundler` の出力を Rspack で束ね、束ねた出力を Node で流して 7 名の export を固定の入力で 1 回ずつ呼ぶ。
+入力は `web` の検査と同じ固定の値。4 組 × 11 項目の行を出す。
+
+### 所在
+
+| 物 | 所在 |
+| -- | ---- |
+| 本体 | `scripts/wasm-bundler-load-check.sh` |
+| 回帰テスト | `scripts/test-wasm-bundler-load-check.sh` |
+| 名前空間の観測 | `wasm/node/bundler/observe.mjs` |
+| 束ねの入口 | `wasm/node/bundler/entry.mjs` |
+| Rspack の呼び出し | `wasm/node/bundler/build.mjs` |
+
+### 出力の行
+
+| 行 | 形 |
+| -- | -- |
+| `tool:` | `tool: bundler=@rspack/core version=<版> node=<node の版>`（先頭に 1 行） |
+| `init:` | `init: combo=<組> target=bundler result=ok\|ng\|not-run [reason=<理由>]` |
+| `item:` | `item: combo=<組> item=<項目> export=<名> label=ok\|ng\|not-run [reason=<理由>] [value=<値>]` |
+| `summary:` | `summary: combos=4 items=44 ok=<n> ng=<n> not-run=<n>` |
+
+終了コードは 0（4 組とも init が ok で 44 項目とも ok）・1（ng か not-run がある。標準エラーに `FAILED:`）・2（誤用・前提の不足・読めない入力・不正な結果。標準出力は空で、標準エラーに `error:`）。
+
+| 場面 | 行 |
+| ---- | -- |
+| ビルドの失敗 | `init` が `not-run reason=build-failed` |
+| `wasm-bindgen` の失敗 | `init` が `not-run reason=bindgen-failed` |
+| 束ねの失敗（`build.mjs` が非 0、または `bundle.cjs` が無い） | `init` が `not-run reason=bundle-failed`、項目は `not-run reason=bundle-failed` |
+| 流した node が非 0・結果が無い・結果が `{"init":"failed"}` | `init` が `ng`、項目は `not-run reason=init-failed` |
+| export が無い | 項目が `not-run reason=missing-export` |
+
+### 前提の照らし
+
+どれも判定と cargo の前に行い、外れると終了コード 2。ネットワークと npm は使わない。
+
+| 照らす物 | 外れの例 |
+| -------- | -------- |
+| node の版が `v24.13.0` と厳密に一致 | 版違い |
+| `wasm/node/bundler/package.json` の `dependencies` が `@rspack/core` の 1 件で、値が `x.y.z` の完全固定 | 範囲・2 件 |
+| `node_modules/@rspack/core/package.json` の版が `package.json` と一致 | 未導入・版違い |
+| `package-lock.json` の `lockfileVersion` が 3 | 3 以外 |
+| root の依存が `package.json` と同じ 1 件 | 2 件・範囲 |
+| `@rspack/core`・`@rspack/binding-linux-x64-gnu`・`@rspack/binding-linux-arm64-gnu`・`@rspack/binding-darwin-arm64` が同じ版で載る | 欠け・版違い |
+| root 以外の全 package が `https://registry.npmjs.org/` 始まりの `resolved` と `sha512-` 始まりの `integrity` を持つ | 欠け・registry の外 |
+| `wasm/node/bundler/` の `build.mjs`・`entry.mjs`・`observe.mjs` がすべて通常のファイル | 欠け |
+| ビルドの経路は wasm-bindgen の CLI が `wasm/crates/glue/Cargo.toml` の版と一致 | 版違い |
+
+### 11 項目と export
+
+| 項目 | export |
+| ---- | ------ |
+| `gemm-scalar-1`・`gemm-scalar-2` | `gemm_scalar` |
+| `gemm-simd-1`・`gemm-simd-2` | `gemm_simd` |
+| `topk-scalar` | `topk_scalar` |
+| `topk-simd` | `topk_simd` |
+| `elementwise-scalar-relu`・`elementwise-scalar-add` | `elementwise_scalar` |
+| `elementwise-simd-relu`・`elementwise-simd-add` | `elementwise_simd` |
+| `detect-isa-bits` | `detect_isa_bits` |
+
+`ok` は、計算の 10 項目は戻りが 0、`detect-isa-bits` は組の命令に合う値（`-scalar` の組は 0、`-simd128` の組は 1）。
+出力の配列の中身は読まない。
+
+### make ターゲット
+
+| ターゲット | 中身 |
+| ---------- | ---- |
+| `make wasm-bundler-load-check` | 4 組をビルドして bundler の出力を作り、束ねて Node で呼ぶ。`--from-dir <dir>`（置き方は `<dir>/<組>/bundler/` の下の `wasm_glue.js`・`wasm_glue_bg.js`・`wasm_glue_bg.wasm`）なら生成済みの出力だけを読む |
+| `make test-wasm-bundler-load-check` | 偽の node・cargo・rustc・wasm-bindgen と、本物の node で偽の glue を読む回帰テスト。ネットワーク不要 |
+
+### 確かめ
+
+```text
+$ make -n wasm-bundler-load-check
+scripts/wasm-bundler-load-check.sh
+$ make -n test-wasm-bundler-load-check
+scripts/test-wasm-bundler-load-check.sh
+```
