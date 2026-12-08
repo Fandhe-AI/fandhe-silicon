@@ -81,7 +81,7 @@ dispatch-count n=<N> outcome=<match|mismatch|failed:<kind>>
 - 出力が参照と一致しない N があれば `Mismatch`
 - 契約のエラーが返った N は、その行を出して以降の N を流さず `Match` で終える
 - N=1・8 は一致が必須で、失敗しても `Mismatch`
-- 流しの本体が契約のエラーを経ずに作る固定の語（`FLOW_KINDS`）の失敗と、種類が取れない失敗は `Mismatch`
+- 契約のエラーの語の一覧（`CONTRACT_KINDS`）に無い失敗（流しの本体が作る固定の語・空・未知の語）と、種類が取れない失敗は `Mismatch`
 - 全部一致したら `Match`
 
 device に触れない単体試験（`metal_multi_dispatch_device_tests::pure_tests`）。
