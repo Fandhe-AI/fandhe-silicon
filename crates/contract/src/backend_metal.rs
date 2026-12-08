@@ -6146,15 +6146,16 @@ fn metal_probe_inject(
 }
 
 /// 実装台帳の 1 行。機能の鍵と、その実装を確かめる公開テストの名前。
-#[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 struct MetalLedgerRow {
     feature: FeatureId,
+    #[cfg_attr(not(test), allow(dead_code))]
     tests: &'static [&'static str],
 }
 
 /// 実装台帳の表。行の順は `METAL_PROBE_TABLE` と同じ。名前は
 /// `metal_native_kernel_device_tests.rs` の `NativeKernelRoute::Native` の試験を指す。
-#[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 static METAL_LEDGER_TABLE: [MetalLedgerRow; 3] = [
     MetalLedgerRow {
         feature: FEATURE_SHADER_F16,
@@ -6178,7 +6179,7 @@ static METAL_LEDGER_TABLE: [MetalLedgerRow; 3] = [
 ];
 
 /// 台帳の行がある機能に返す値（`S4`・理由なし・根拠 `ImplementationLedger`）。
-#[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const METAL_LEDGER_QUERY: CapabilityQuery = CapabilityQuery {
     level: CapabilityLevel::S4,
     unsupported_reason: None,
@@ -6187,7 +6188,7 @@ const METAL_LEDGER_QUERY: CapabilityQuery = CapabilityQuery {
 
 /// 台帳の規則の下位の関門。`feature` が `METAL_PROBE_TABLE` の鍵なら `base` が
 /// `S3`・根拠 `ProbeCompile`、そうでなければ `base` が `S2` のときに成り立つ。
-#[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn metal_ledger_gate(base: CapabilityQuery, feature: FeatureId) -> bool {
     if METAL_PROBE_TABLE.iter().any(|row| row.feature == feature) {
         base.level == CapabilityLevel::S3 && base.evidence == Some(CapabilityEvidence::ProbeCompile)
@@ -6198,7 +6199,7 @@ fn metal_ledger_gate(base: CapabilityQuery, feature: FeatureId) -> bool {
 
 /// `rows` に `feature` の行があり、関門が成り立つときだけ `METAL_LEDGER_QUERY` を返し、
 /// ほかは `base` をそのまま返す。下位の API は呼ばない。
-#[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn metal_ledger_apply_rows(
     rows: &[MetalLedgerRow],
     base: CapabilityQuery,
@@ -6212,13 +6213,13 @@ fn metal_ledger_apply_rows(
 }
 
 /// `METAL_LEDGER_TABLE` で `metal_ledger_apply_rows` を呼ぶ。
-#[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn metal_ledger_apply(base: CapabilityQuery, feature: FeatureId) -> CapabilityQuery {
     metal_ledger_apply_rows(&METAL_LEDGER_TABLE, base, feature)
 }
 
 /// `metal_capability_with_probe` の値に台帳の規則を重ねた値。
-#[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn metal_capability_with_ledger(
     snapshot: Option<&MetalCapabilitySnapshot>,
     probe: Option<&MetalProbeSnapshot>,
@@ -10909,7 +10910,7 @@ mod imp {
     use super::{InFlightUses, touched_buffer_ids};
     use super::{
         MetalCapabilitySnapshot, MetalProbeRow, MetalProbeSnapshot, highest_apple_family,
-        metal_capability_with_probe, metal_probe_inject, metal_probe_run,
+        metal_capability_with_ledger, metal_probe_inject, metal_probe_run,
     };
     use super::{
         QuerySetEntry, QuerySetFacts, QuerySetOperand, QuerySetProbe, QuerySetSupport,
@@ -13230,7 +13231,7 @@ mod imp {
     }
 
     impl Capabilities for MetalDevice {
-        /// 捕捉した能力の判定の材料と表と、作るときに保った probe の結果から決める。下位の API を呼ばない。
+        /// 捕捉した能力の判定の材料と表と、作るときに保った probe の結果と台帳から決める。下位の API を呼ばない。
         fn query(&self, feature: FeatureId) -> CapabilityLevel {
             self.query_ex(feature).level
         }
@@ -13239,10 +13240,10 @@ mod imp {
             &self.limits
         }
 
-        /// 捕捉した能力の判定の材料と表と、作るときに保った probe の結果から決める。下位の API を呼ばない。
+        /// 捕捉した能力の判定の材料と表と、作るときに保った probe の結果と台帳から決める。下位の API を呼ばない。
         /// 表に行の無い機能 ID は `UNLISTED_FEATURE_QUERY`。
         fn query_ex(&self, feature: FeatureId) -> CapabilityQuery {
-            metal_capability_with_probe(self.capabilities.as_ref(), self.probe.as_ref(), feature)
+            metal_capability_with_ledger(self.capabilities.as_ref(), self.probe.as_ref(), feature)
         }
     }
 
@@ -22400,8 +22401,8 @@ mod imp {
     #[cfg(test)]
     mod probe_device_tests {
         //! probe の値と、通らない probe の device の確かめ（TASK-182 のポインタ）。
+        use super::super::METAL_LEDGER_QUERY;
         use super::super::METAL_PROBE_COUNT;
-        use super::super::METAL_PROBE_PASSED_QUERY;
         use super::*;
         use fandhe_silicon_core::capability::CapabilityEvidence;
         use fandhe_silicon_core::capability_table::UNLISTED_FEATURE_QUERY;
@@ -22502,7 +22503,7 @@ mod imp {
         }
 
         // DEV-91
-        /// 1 鍵だけ probe が通らない device は、その鍵が `S2`、ほかの 2 鍵が `S3`。
+        /// 1 鍵だけ probe が通らない device は、その鍵が `S2`、ほかの 2 鍵が `S4`。
         #[test]
         #[ignore = "touches the Metal device; run only in a dedicated device session"]
         fn probe_compile_fails_for_one_key_keeps_only_that_key_at_s2() {
@@ -22522,12 +22523,12 @@ mod imp {
                     } else {
                         assert_eq!(
                             device.query_ex(key),
-                            METAL_PROBE_PASSED_QUERY,
+                            METAL_LEDGER_QUERY,
                             "{failing:?} {key:?}"
                         );
                         assert_eq!(
                             device.query(key),
-                            CapabilityLevel::S3,
+                            CapabilityLevel::S4,
                             "{failing:?} {key:?}"
                         );
                     }
@@ -22551,7 +22552,7 @@ mod imp {
         }
 
         // DEV-91
-        /// 世代の上限 0 では 3 機能とも表に無い行の値、上限 6 では `SHADER_F16` だけが `S3`。
+        /// 世代の上限 0 では 3 機能とも表に無い行の値、上限 6 では `SHADER_F16` だけが `S4`。
         #[test]
         #[ignore = "touches the Metal device; run only in a dedicated device session"]
         fn family_ceiling_does_not_lift_unlisted_rows() {
@@ -22567,8 +22568,8 @@ mod imp {
                 apple_family_no_above: Some(6),
                 ..Faults::default()
             });
-            assert_eq!(mid.query_ex(FEATURE_SHADER_F16), METAL_PROBE_PASSED_QUERY);
-            assert_eq!(mid.query(FEATURE_SHADER_F16), CapabilityLevel::S3);
+            assert_eq!(mid.query_ex(FEATURE_SHADER_F16), METAL_LEDGER_QUERY);
+            assert_eq!(mid.query(FEATURE_SHADER_F16), CapabilityLevel::S4);
             for key in [FEATURE_SUBGROUP, FEATURE_SHADER_FLOAT32_ATOMIC] {
                 assert_eq!(mid.query_ex(key), UNLISTED_FEATURE_QUERY, "{key:?}");
                 assert_eq!(mid.query(key), UNLISTED_FEATURE_QUERY.level, "{key:?}");
@@ -22622,10 +22623,222 @@ mod imp {
     }
 
     #[cfg(test)]
+    mod ledger_device_tests {
+        //! 台帳の値の device の確かめ（TASK-147 のポインタ）。
+        use super::super::{METAL_LEDGER_QUERY, METAL_PROBE_COUNT};
+        use super::*;
+        use fandhe_silicon_core::capability::CapabilityEvidence;
+        use fandhe_silicon_core::capability_table::UNLISTED_FEATURE_QUERY;
+        use fandhe_silicon_core::feature_key::{
+            FEATURE_QUERY_KEYS, FEATURE_SHADER_F16, FEATURE_SHADER_FLOAT32_ATOMIC, FEATURE_SUBGROUP,
+        };
+
+        /// 台帳に行のある 3 機能。期待は表から作らない。
+        const LEDGERED: [FeatureId; 3] = [
+            FEATURE_SHADER_F16,
+            FEATURE_SUBGROUP,
+            FEATURE_SHADER_FLOAT32_ATOMIC,
+        ];
+
+        /// probe が通らなかった機能の値（表の `S2`）。
+        const S2_RUNTIME: CapabilityQuery = CapabilityQuery {
+            level: CapabilityLevel::S2,
+            unsupported_reason: None,
+            evidence: Some(CapabilityEvidence::RuntimeApi),
+        };
+
+        /// 能力の材料の捕捉が失敗した device の値。
+        const CAPTURE_FAILED: CapabilityQuery = CapabilityQuery {
+            level: CapabilityLevel::S0,
+            unsupported_reason: None,
+            evidence: None,
+        };
+
+        fn compute_request() -> DeviceRequest {
+            DeviceRequest {
+                backend: BackendKind::Metal,
+                profile: Profile::ComputeOnly,
+                ownership: DeviceOwnership::ProductIndependent,
+            }
+        }
+
+        fn request_device(faults: Faults) -> Box<dyn Device> {
+            request_with(compute_request(), faults).expect("request")
+        }
+
+        /// 数の欄を具体型で読むため、`request_with` と同じ本体の `request_concrete` で作る。
+        fn concrete_device(faults: Faults) -> MetalDevice {
+            request_concrete(compute_request(), faults).expect("request")
+        }
+
+        /// 全鍵のうち `query_ex` が `S4` の鍵。
+        fn s4_keys(device: &dyn Device) -> Vec<FeatureId> {
+            FEATURE_QUERY_KEYS
+                .iter()
+                .copied()
+                .filter(|&key| device.query_ex(key).level == CapabilityLevel::S4)
+                .collect()
+        }
+
+        fn sorted(mut keys: Vec<FeatureId>) -> Vec<FeatureId> {
+            keys.sort_by_key(|key| key.0);
+            keys
+        }
+
+        // DEV-92
+        /// 既定の device で `S4` を返すのは台帳の 3 鍵だけで、値は `S4`・理由なし・`ImplementationLedger`。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn only_ledger_keys_return_s4_with_implementation_ledger() {
+            let device = request_device(Faults::default());
+            assert_eq!(sorted(s4_keys(device.as_ref())), sorted(LEDGERED.to_vec()));
+            for key in LEDGERED {
+                assert_eq!(device.query_ex(key), METAL_LEDGER_QUERY, "{key:?}");
+                assert_eq!(device.query(key), CapabilityLevel::S4, "{key:?}");
+            }
+            for &key in FEATURE_QUERY_KEYS {
+                if LEDGERED.contains(&key) {
+                    continue;
+                }
+                let q = device.query_ex(key);
+                assert_ne!(q.level, CapabilityLevel::S4, "{key:?}");
+                assert_ne!(
+                    q.evidence,
+                    Some(CapabilityEvidence::ImplementationLedger),
+                    "{key:?}"
+                );
+            }
+        }
+
+        // DEV-92
+        /// 全行の probe が通らない device は `S4` を返さず、3 機能は表の `S2`。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn probe_compile_fails_gives_no_s4() {
+            let device = request_device(Faults {
+                probe_compile_fails: true,
+                ..Faults::default()
+            });
+            assert!(s4_keys(device.as_ref()).is_empty());
+            for key in LEDGERED {
+                assert_eq!(device.query_ex(key), S2_RUNTIME, "{key:?}");
+                assert_eq!(device.query(key), CapabilityLevel::S2, "{key:?}");
+            }
+        }
+
+        // DEV-92
+        /// 1 鍵だけ probe が通らない device は、その鍵だけを `S4` から外す。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn probe_compile_fails_for_one_key_drops_only_that_key_from_s4() {
+            for failing in LEDGERED {
+                let device = request_device(Faults {
+                    probe_compile_fails_for: Some(failing),
+                    ..Faults::default()
+                });
+                let want: Vec<FeatureId> = LEDGERED
+                    .iter()
+                    .copied()
+                    .filter(|&key| key != failing)
+                    .collect();
+                assert_eq!(
+                    sorted(s4_keys(device.as_ref())),
+                    sorted(want),
+                    "{failing:?}"
+                );
+                assert_eq!(device.query_ex(failing), S2_RUNTIME, "{failing:?}");
+            }
+        }
+
+        // DEV-92
+        /// 捕捉が失敗した device は `S4` を返さず、3 機能は `S0`。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn capture_failure_gives_no_s4() {
+            let device = request_device(Faults {
+                capability_capture_fails: true,
+                ..Faults::default()
+            });
+            assert!(s4_keys(device.as_ref()).is_empty());
+            for key in LEDGERED {
+                assert_eq!(device.query_ex(key), CAPTURE_FAILED, "{key:?}");
+                assert_eq!(device.query(key), CapabilityLevel::S0, "{key:?}");
+            }
+        }
+
+        // DEV-92
+        /// 世代の上限 0 では `S4` が無く、上限 6 では `SHADER_F16` だけが `S4`。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn family_ceiling_limits_s4() {
+            let low = request_device(Faults {
+                apple_family_no_above: Some(0),
+                ..Faults::default()
+            });
+            assert!(s4_keys(low.as_ref()).is_empty());
+            for key in LEDGERED {
+                assert_eq!(low.query_ex(key), UNLISTED_FEATURE_QUERY, "{key:?}");
+            }
+            let mid = request_device(Faults {
+                apple_family_no_above: Some(6),
+                ..Faults::default()
+            });
+            assert_eq!(s4_keys(mid.as_ref()), vec![FEATURE_SHADER_F16]);
+            assert_eq!(mid.query_ex(FEATURE_SHADER_F16), METAL_LEDGER_QUERY);
+        }
+
+        // DEV-92
+        /// コンパイルの試行は `request` の中の 1 行 1 回で、`query`・`query_ex` は増やさない。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn queries_add_no_compile_calls() {
+            let rows = METAL_PROBE_COUNT as u64;
+            let device = concrete_device(Faults::default());
+            let calls = || device.probe_compile_calls.load(Ordering::SeqCst);
+            assert_eq!(calls(), rows, "after request");
+            for _ in 0..2 {
+                for &key in FEATURE_QUERY_KEYS {
+                    device.query(key);
+                    device.query_ex(key);
+                }
+            }
+            assert_eq!(calls(), rows, "after queries");
+        }
+
+        // DEV-92
+        /// 全鍵の `query_ex` が能力の問合せの共通の規則を通る。
+        #[cfg(feature = "test-support")]
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn every_key_passes_the_common_rules() {
+            use fandhe_silicon_core::capability_rule::check_query;
+            let device = request_device(Faults::default());
+            for &key in FEATURE_QUERY_KEYS {
+                check_query(key, device.query_ex(key)).unwrap_or_else(|e| panic!("{key:?}: {e:?}"));
+            }
+        }
+
+        // DEV-92
+        /// 3 機能の値を標準出力に出す。しきい値は置かない。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn ledger_values_are_printed() {
+            let device = request_device(Faults::default());
+            for key in LEDGERED {
+                let q = device.query_ex(key);
+                println!(
+                    "ledger: {} level={:?} reason={:?} evidence={:?}",
+                    key.0, q.level, q.unsupported_reason, q.evidence
+                );
+            }
+        }
+    }
+
+    #[cfg(test)]
     mod family_no_device_tests {
         //! `supportsFamily` の答えを `NO` に差し替えた device の能力の問合せの確かめ（TASK-185 のポインタ）。
         use super::super::family_answer_tests::EXPECTED;
-        use super::super::{METAL_PROBE_COUNT, metal_probe_apply};
+        use super::super::{METAL_PROBE_COUNT, metal_ledger_apply, metal_probe_apply};
         use super::*;
         use fandhe_silicon_core::error::UnsupportedReason;
         use fandhe_silicon_core::feature_key::FEATURE_VULKAN_EXTERNAL_MEMORY_FD;
@@ -22652,7 +22865,7 @@ mod imp {
 
         // DEV-98
         /// 世代が `c`（0〜7）より高い `supportsFamily` に `NO` と答えた device で、family の 7 行の
-        /// `query_ex` が表の値に全行が通った probe の規則を当てた値、`query` が同じ段階。`NoApi` の行は変わらない。
+        /// `query_ex` が表の値に全行が通った probe の規則と台帳の規則を当てた値、`query` が同じ段階。`NoApi` の行は変わらない。
         #[test]
         #[ignore = "touches the Metal device; run only in a dedicated device session"]
         fn a_no_above_the_ceiling_gives_the_table_values_over_the_device() {
@@ -22662,8 +22875,10 @@ mod imp {
             for ceiling in 0..=7u8 {
                 let device = device_answering_no_above(ceiling);
                 for (feature, values) in EXPECTED {
-                    let want =
-                        metal_probe_apply(values[usize::from(ceiling)], Some(&all_passed), feature);
+                    let want = metal_ledger_apply(
+                        metal_probe_apply(values[usize::from(ceiling)], Some(&all_passed), feature),
+                        feature,
+                    );
                     assert_eq!(device.query_ex(feature), want, "{feature:?} {ceiling}");
                     assert_eq!(device.query(feature), want.level, "{feature:?} {ceiling}");
                 }

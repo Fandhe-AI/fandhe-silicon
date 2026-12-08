@@ -89,7 +89,7 @@ test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 1363 filtered out
 
 ### query・query_ex
 
-`query`・`query_ex` は `metal_capability_with_probe(capabilities, probe, feature)` を返す（`query` はその段階）。表の戻りが `S2` で、その機能の行が通ったときだけ `S3`・理由なし・`ProbeCompile`。`S0`・`Unsupported`・`Unlisted` は変わらない。
+device の `query`・`query_ex` は `metal_capability_with_ledger(capabilities, probe, feature)` を返す（`query` はその段階）。probe の規則の値（`metal_capability_with_probe`）に台帳の規則を重ねた値で、`S4` の条件は [metal-capability-ledger](metal-capability-ledger.md) に置く。`metal_capability_with_probe` は表の戻りが `S2` で、その機能の行が通ったときだけ `S3`・理由なし・`ProbeCompile` を返す。`S0`・`Unsupported`・`Unlisted` は変わらない。
 
 ### 差し込み
 
@@ -113,12 +113,12 @@ test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 1363 filtered out
 
 | 場所 | 前 | 後 |
 | ---- | -- | -- |
-| `backend_metal_capability.rs` の `EXPECTED` の `FEATURE_SHADER_F16` | `S2` | `S3_PROBED`（`S3`・理由なし・`ProbeCompile`） |
-| 同 `FEATURE_SUBGROUP` | `S2` | `S3_PROBED` |
-| 同 `FEATURE_SHADER_FLOAT32_ATOMIC` | `S2` | `S3_PROBED` |
-| `family_no_device_tests::a_no_above_the_ceiling_gives_the_table_values_over_the_device` の期待 | 表の値 `values[c]` | 表の値に全行が通った probe の規則を当てた値 |
-| [metal-capability-query](metal-capability-query.md) の device の値の文 | 表だけから答える・`S3` 以上の分岐は無い | 表と保った probe の結果から答える |
-| [metal-family-answer](metal-family-answer.md) の device の試験の行 | 1/3 の表の値 | 表の値に probe の規則を当てた値 |
+| `backend_metal_capability.rs` の `EXPECTED` の `FEATURE_SHADER_F16` | `S2` | `S4_LEDGER`（`S4`・理由なし・`ImplementationLedger`） |
+| 同 `FEATURE_SUBGROUP` | `S2` | `S4_LEDGER` |
+| 同 `FEATURE_SHADER_FLOAT32_ATOMIC` | `S2` | `S4_LEDGER` |
+| `family_no_device_tests::a_no_above_the_ceiling_gives_the_table_values_over_the_device` の期待 | 表の値 `values[c]` | 表の値に全行が通った probe の規則と台帳の規則を当てた値 |
+| [metal-capability-query](metal-capability-query.md) の device の値の文 | 表だけから答える・`S3` 以上の分岐は無い | 表と保った probe の結果と台帳から答える |
+| [metal-family-answer](metal-family-answer.md) の device の試験の行 | 1/3 の表の値 | 表の値に probe の規則と台帳の規則を当てた値 |
 
 ### 確かめの出力
 
@@ -141,12 +141,12 @@ test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 1389 filtered out
 
 | 試験 | 確かめること |
 | ---- | ------------ |
-| `probed_features_return_s3_with_probe_compile` | 3 機能で `query_ex` が `S3`・理由なし・`ProbeCompile`、`query` が `S3`、`check_query_ex` を通る |
-| `unprobed_keys_keep_their_values_and_never_report_probe_compile` | 登録の無い鍵は `EXPECTED` の値のまま。全鍵のうち登録の無い鍵は `S3` でも `ProbeCompile` でもない |
+| `ledgered_features_return_s4_with_implementation_ledger` | 3 機能で `query_ex` が `S4`・理由なし・`ImplementationLedger`、`query` が `S4`、`check_query_ex` を通る |
+| `unprobed_keys_keep_their_values_and_never_report_probe_compile` | 登録の無い鍵は `EXPECTED` の値のまま。全鍵のうち登録の無い鍵は `S3`・`S4` でも `ProbeCompile`・`ImplementationLedger` でもない |
 | `probe_device_tests::probe_compile_fails_keeps_the_table_s2` | 全行が通らない device で 3 機能が `S2`・理由なし・`RuntimeApi` |
-| `probe_device_tests::probe_compile_fails_for_one_key_keeps_only_that_key_at_s2` | 1 鍵だけ通らない device で、その鍵が `S2`・`RuntimeApi`、ほかの 2 鍵が `S3` |
+| `probe_device_tests::probe_compile_fails_for_one_key_keeps_only_that_key_at_s2` | 1 鍵だけ通らない device で、その鍵が `S2`・`RuntimeApi`、ほかの 2 鍵が `S4` |
 | `probe_device_tests::capture_failure_does_not_give_s3` | 捕捉の失敗を差し込んだ device で 3 機能が `S0`（理由・根拠なし） |
-| `probe_device_tests::family_ceiling_does_not_lift_unlisted_rows` | 世代の上限 0 で 3 機能が表に無い行の値。上限 6 で `SHADER_F16` が `S3`、ほか 2 鍵が表に無い行の値 |
+| `probe_device_tests::family_ceiling_does_not_lift_unlisted_rows` | 世代の上限 0 で 3 機能が表に無い行の値。上限 6 で `SHADER_F16` が `S4`、ほか 2 鍵が表に無い行の値 |
 | `probe_device_tests::probe_compiles_once_per_row_in_request_and_queries_add_none` | 差し込みの 8 組で、device を作った後の `probe_compile_calls` が行数（3）で、全鍵の `query`・`query_ex` を 2 回ずつ呼んでも変わらない。具象の device を作る helper は `request_with` と同じ本体 `request_concrete` を呼び、`request_with` の device と 3 機能の値が等しい |
 | `probe_device_tests::request_time_and_probed_values_are_printed` | `request` の経過時間（`request_elapsed_us=`）と、3 機能の `level`・`reason`・`evidence` を標準出力に出す。時間の assert は置かない |
 
