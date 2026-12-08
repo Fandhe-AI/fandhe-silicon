@@ -3389,14 +3389,39 @@ fn check_color_and_depth_targets(
 
 /// 描画の頂点バッファを束縛する頂点ステージの index。オフセットは 0。
 #[cfg(feature = "graphics")]
-#[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const DRAW_VERTEX_BUFFER_INDEX: usize = 0;
+
+/// 1 頂点が頂点バッファから読む最小のバイト数（32 ビットの値 1 つ）。頂点バッファの長さの下限の照らしに使う。
+#[cfg(feature = "graphics")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const DRAW_MIN_VERTEX_BYTES: usize = 4;
+
+/// 頂点数 × `DRAW_MIN_VERTEX_BYTES` が頂点バッファの長さに収まることを照らす（先頭の頂点は 0 固定）。
+/// 積の桁あふれと長さ超過は `InvalidArgument`（文は `{op}: ` で始まる）で返す。
+#[cfg(feature = "graphics")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn check_draw_vertex_range(
+    op: &'static str,
+    vertex_count: u32,
+    buffer_len: usize,
+) -> Result<(), ContractError> {
+    let needed = usize::try_from(vertex_count)
+        .ok()
+        .and_then(|count| count.checked_mul(DRAW_MIN_VERTEX_BYTES));
+    match needed {
+        Some(needed) if needed <= buffer_len => Ok(()),
+        _ => Err(ContractError::InvalidArgument(format!(
+            "{op}: vertex count {vertex_count} exceeds the vertex buffer length {buffer_len}"
+        ))),
+    }
+}
 
 /// 描画に渡す定数の (slot, 長さ) の列を照らす。引数の順に 1 件ずつ、slot が `MAX_DISPATCH_SLOT` を超える、
 /// 頂点バッファの index と同じ、前の件と同じ slot、長さ 0、長さが `MAX_CONSTANT_BYTES` を超える、の順に当て、
 /// 最初に当たった原因だけを `InvalidArgument`（文は `{op}: ` で始まる）で返す。全件の後に合計を照らす。
 #[cfg(feature = "graphics")]
-#[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn check_draw_constants(op: &'static str, constants: &[(u32, usize)]) -> Result<(), ContractError> {
     let mut seen = HashSet::new();
     for &(slot, len) in constants {
@@ -3426,7 +3451,7 @@ fn check_draw_constants(op: &'static str, constants: &[(u32, usize)]) -> Result<
 /// パイプラインと記録先の画素の形式を照らす。色が違う、深度の有無が違う、両方に深度があり形式が違う、の順に当て、
 /// 最初に当たった原因だけを `InvalidArgument`（文は `{op}: ` で始まる）で返す。
 #[cfg(feature = "graphics")]
-#[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn check_attachment_formats<T: PartialEq>(
     op: &'static str,
     pipeline_color: &T,
@@ -3456,7 +3481,7 @@ fn check_attachment_formats<T: PartialEq>(
 /// 識別子の食い違い（`DeviceMismatch`）、`rejected` の複製、`lookup`、`check_values` の順に当て、
 /// 先に当たった拒否の後の関数は呼ばない。
 #[cfg(feature = "graphics")]
-#[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn draw_request<T>(
     own_device_id: u64,
     check_not_lost: impl FnOnce() -> Result<(), ContractError>,
@@ -3659,6 +3684,7 @@ struct TexturePlan {
 /// 機能を有効にした場合の用途（基本 + `STORAGE_BINDING`・描画先にはしない）と `MULTISAMPLE_X4` の有無を持つ。
 /// BC の 14 形式（`required_feature()` を持つ）も wgpu 30.0.1 の値を機能なしで引いた用途を持ち、
 /// 圧縮形式の 3 つめの値は 1 ブロックのバイト数（`Bc1`・`Bc4` が 8、ほかが 16）。
+/// `Depth32FloatStencil8`（`required_feature()` を持つ）は機能が前提で、描画先を含む用途・4 サンプル・1 テクセル 8 バイトを持つ。
 /// ETC2・EAC の 10 形式と ASTC の 42 通りも基本の用途・マルチサンプルなしで、1 ブロックのバイト数は
 /// `Etc2Rgb8*`・`Etc2Rgb8A1*`・`EacR11*` が 8、`Etc2Rgba8*`・`EacRg11*`・ASTC が 16。
 /// `None` の形式はこの背後実装が作らない。
@@ -3702,7 +3728,7 @@ fn texture_format_floor(format: TextureFormat) -> Option<(TextureUsage, bool, u6
         F::R16Unorm | F::R16Snorm => (storage, true, 2),
         F::Rg16Unorm | F::Rg16Snorm => (storage, true, 4),
         F::Rgba16Unorm | F::Rgba16Snorm => (storage, true, 8),
-        F::Depth24PlusStencil8 => (attachment, true, 8),
+        F::Depth24PlusStencil8 | F::Depth32FloatStencil8 => (attachment, true, 8),
         F::Rgba32Uint | F::Rgba32Sint | F::Rgba32Float => (all, false, 16),
         F::Bc1RgbaUnorm | F::Bc1RgbaUnormSrgb | F::Bc4RUnorm | F::Bc4RSnorm => (basic, false, 8),
         F::Bc2RgbaUnorm
@@ -3734,7 +3760,7 @@ fn texture_format_floor(format: TextureFormat) -> Option<(TextureUsage, bool, u6
 }
 
 /// 形式ごとに、`create_texture` が受ける最も低い Apple GPU family の世代を返す。`texture_plan` が使う。
-/// ETC2・EAC と ASTC の LDR（`Unorm`・`UnormSrgb`）は 2、ASTC の `Hdr` は 6。
+/// ETC2・EAC と ASTC の LDR（`Unorm`・`UnormSrgb`）は 2、ASTC の `Hdr` は 6、`Depth32FloatStencil8` は 2。
 #[cfg(feature = "graphics")]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn texture_format_min_family(format: TextureFormat) -> u8 {
@@ -3761,7 +3787,8 @@ fn texture_format_min_family(format: TextureFormat) -> u8 {
         | F::Rg16Unorm
         | F::Rg16Snorm
         | F::Rgba16Unorm
-        | F::Rgba16Snorm => 2,
+        | F::Rgba16Snorm
+        | F::Depth32FloatStencil8 => 2,
         _ => 1,
     }
 }
@@ -3906,6 +3933,14 @@ mod render_draw_tests {
         assert!(check_draw_constants("draw", &[(30, 1)]).is_ok());
         assert!(check_draw_constants("draw", &[(1, 4096)]).is_ok());
         assert!(check_draw_constants("draw", &[(1, 2048), (2, 2048)]).is_ok());
+    }
+
+    #[test]
+    fn vertex_range_accepts_up_to_the_buffer_length_and_rejects_beyond() {
+        assert!(check_draw_vertex_range("draw_ex", 3, 12).is_ok());
+        assert!(check_draw_vertex_range("draw_ex", 0, 0).is_ok());
+        let m = msg(check_draw_vertex_range("draw_ex", 4, 15));
+        assert!(m.starts_with("draw_ex: ") && m.contains("exceeds"), "{m}");
     }
 
     #[test]
@@ -5105,7 +5140,7 @@ mod texture_plan_tests {
         rejected(&d2(TextureFormat::Bc1RgbaUnorm, rt), APPLE9);
         rejected(&d2(TextureFormat::R16Unorm, bind), Some(1));
         rejected(&d2(TextureFormat::R16Unorm, rt), APPLE9);
-        rejected(&d2(TextureFormat::Depth32FloatStencil8, rt), APPLE9);
+        rejected(&d2(TextureFormat::Depth32FloatStencil8, rt), Some(1));
         rejected(&d2(TextureFormat::R8Snorm, rt), APPLE9);
         rejected(
             &d2(TextureFormat::Bgra8Unorm, TextureUsage::STORAGE_BINDING),
@@ -5246,6 +5281,8 @@ mod texture_plan_tests {
         TextureFormat::Bc7RgbaUnormSrgb,
     ];
 
+    const PROVIDED_DEPTH_STENCIL: [TextureFormat; 1] = [TextureFormat::Depth32FloatStencil8];
+
     #[test]
     fn every_provided_format_takes_the_basic_usages() {
         let basic = TextureUsage::COPY_SRC | TextureUsage::COPY_DST | TextureUsage::TEXTURE_BINDING;
@@ -5258,6 +5295,7 @@ mod texture_plan_tests {
                     || PROVIDED_BC.contains(f)
                     || PROVIDED_ETC2_EAC.contains(f)
                     || PROVIDED_ASTC.contains(f)
+                    || PROVIDED_DEPTH_STENCIL.contains(f)
             })
             .collect();
         let mut provided = Vec::new();
@@ -5273,18 +5311,70 @@ mod texture_plan_tests {
             }
         }
         assert_eq!(provided, expected);
-        assert_eq!(provided.len(), 114);
+        assert_eq!(provided.len(), 115);
         assert_eq!(
             PROVIDED_BASE.len()
                 + PROVIDED_16BIT_NORM.len()
                 + PROVIDED_BC.len()
                 + PROVIDED_ETC2_EAC.len()
-                + PROVIDED_ASTC.len(),
-            114
+                + PROVIDED_ASTC.len()
+                + PROVIDED_DEPTH_STENCIL.len(),
+            115
         );
         for format in PROVIDED_BASE {
             assert_eq!(format.required_feature(), None, "{format:?}");
         }
+    }
+
+    #[test]
+    fn depth32float_stencil8_needs_apple_family_two() {
+        let f = TextureFormat::Depth32FloatStencil8;
+        let bind = TextureUsage::TEXTURE_BINDING;
+        let rt = TextureUsage::RENDER_ATTACHMENT;
+        assert_eq!(texture_format_min_family(f), 2);
+        let both = desc(TextureDimension::D2, 8, 8, 1, f, bind | rt);
+        for family in [None, Some(1)] {
+            assert_eq!(texture_plan(&both, MAX, family), Err(unsupported()));
+        }
+        for family in [Some(2), APPLE9] {
+            let p = texture_plan(&both, MAX, family).unwrap();
+            assert_eq!(p.kind, TextureKind::D2);
+            assert_eq!(p.requested_bytes, 8 * 8 * 8);
+            assert!(p.usage.render_target);
+        }
+        let mut ms = desc(TextureDimension::D2, 8, 8, 1, f, rt);
+        ms.sample_count = 4;
+        let p = texture_plan(&ms, MAX, APPLE9).unwrap();
+        assert_eq!(p.kind, TextureKind::D2Multisample);
+        assert_eq!(p.requested_bytes, 8 * 8 * 4 * 8);
+        let transient = desc(
+            TextureDimension::D2,
+            8,
+            8,
+            1,
+            f,
+            rt | TextureUsage::TRANSIENT_ATTACHMENT,
+        );
+        assert!(
+            texture_plan(&transient, MAX, APPLE9)
+                .unwrap()
+                .usage
+                .memoryless
+        );
+        let d3 = desc(TextureDimension::D3, 8, 8, 4, f, bind);
+        assert!(matches!(
+            texture_plan(&d3, MAX, APPLE9),
+            Err(ContractError::InvalidArgument(_))
+        ));
+        let storage = desc(
+            TextureDimension::D2,
+            8,
+            8,
+            1,
+            f,
+            TextureUsage::STORAGE_BINDING,
+        );
+        assert_eq!(texture_plan(&storage, MAX, APPLE9), Err(unsupported()));
     }
 
     #[test]
@@ -12686,8 +12776,8 @@ mod imp {
     #[cfg(feature = "graphics")]
     use objc2_metal::{
         MTLClearColor, MTLCompareFunction, MTLDepthStencilDescriptor, MTLDepthStencilState,
-        MTLLoadAction, MTLRenderPassColorAttachmentDescriptor, MTLRenderPassDescriptor,
-        MTLStoreAction,
+        MTLLoadAction, MTLPrimitiveType, MTLRenderPassColorAttachmentDescriptor,
+        MTLRenderPassDescriptor, MTLStoreAction,
     };
     #[cfg(feature = "fault-injection")]
     use objc2_metal::{MTLEvent, MTLSharedEvent};
@@ -13302,7 +13392,8 @@ mod imp {
         /// 描画先のテクスチャの表（色と深度）。テクスチャを作る間は錠を握らない。
         #[cfg(feature = "graphics")]
         targets: Mutex<TargetTable<TargetEntry>>,
-        /// 作った描画の記録先の表。投入せずに捨てた記録先も、device の破棄まで残る。錠は Metal の呼び出しの間は握らない。
+        /// 作った描画の記録先の表。投入せずに捨てた記録先も、device の破棄まで残る。記録先の作成では Metal の呼び出しの間は
+        /// 錠を握らない。描画の記録（`record_draw`）は、同じ encoder への設定が重ならないよう、錠を持つ間に行う。
         #[cfg(feature = "graphics")]
         render_encoders: Mutex<TargetTable<RenderRecording>>,
         /// `create_texture` が作ったテクスチャの表。テクスチャを作る間は錠を握らない。
@@ -16527,8 +16618,12 @@ mod imp {
                 color,
                 depth: depth.map(|input| input.texture),
                 depth_stencil: depth_state,
+                bound_buffers: Vec::new(),
+                bound_pipelines: Vec::new(),
                 #[cfg(test)]
                 descriptor,
+                #[cfg(test)]
+                drawn: Vec::new(),
             };
             let inserted = self.lock_render_encoders().try_insert(recording);
             match inserted {
@@ -16542,6 +16637,175 @@ mod imp {
                     })
                 }
             }
+        }
+    }
+
+    /// `record_draw` が受け付けの照らしで表から引いた値。
+    #[cfg(feature = "graphics")]
+    struct DrawLookup {
+        color: Retained<ProtocolObject<dyn MTLTexture>>,
+        depth: Option<Retained<ProtocolObject<dyn MTLTexture>>>,
+        state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+        color_format: PixelFormat,
+        depth_format: Option<DepthFormat>,
+        buffer: MetalBuffer,
+        /// 頂点バッファの確保時の論理の長さ。範囲の照らしは `MTLBuffer::length()` でなくこの値を使う。
+        buffer_len: u64,
+    }
+
+    /// 同じ物（ポインタが同じ）が無いときだけ `item` を足す。
+    #[cfg(feature = "graphics")]
+    fn push_unique<T: objc2::Message>(list: &mut Vec<Retained<T>>, item: &Retained<T>) {
+        if !list
+            .iter()
+            .any(|held| std::ptr::eq(Retained::as_ptr(held), Retained::as_ptr(item)))
+        {
+            list.push(item.clone());
+        }
+    }
+
+    #[cfg(feature = "graphics")]
+    impl MetalDevice {
+        /// 開いたままの記録先に、パイプラインの設定・頂点バッファの束縛・定数の束縛・三角形の描画を記録する。
+        ///
+        /// 照らす順は `draw_request` のとおり。拒否したときは何も記録せず、記録先は続けて使える。
+        /// Metal の呼び出しは、記録先の表の錠を持つ間に行い、その間はほかの錠を取らない。
+        fn record_draw(
+            &self,
+            op: &'static str,
+            encoder: &RenderEncoder,
+            pipeline: &PipelineHandle,
+            vertex_buffer: &BufferHandle,
+            vertex_count: u32,
+            constants: &[ConstantBinding<'_>],
+        ) -> Result<(), ContractError> {
+            let missing = |what: &str| {
+                ContractError::InvalidArgument(format!(
+                    "{op}: {what} is not in this device's table"
+                ))
+            };
+            let found = super::draw_request(
+                self.id,
+                || self.check_not_lost(),
+                [
+                    encoder.__backend_device_id(),
+                    pipeline.__backend_device_id(),
+                    vertex_buffer.__backend_device_id(),
+                ],
+                encoder.__backend_rejected(),
+                || {
+                    let (color, depth) = {
+                        let table = self.lock_render_encoders();
+                        let entry = table
+                            .map
+                            .get(&encoder.__backend_id())
+                            .ok_or_else(|| missing("RenderEncoder"))?;
+                        (entry.color.clone(), entry.depth.clone())
+                    };
+                    let (state, color_format, depth_format) = {
+                        let pipelines = self.lock_pipelines();
+                        let entry = pipelines
+                            .render
+                            .get(&pipeline.__backend_id())
+                            .ok_or_else(|| missing("PipelineHandle"))?;
+                        (entry.state.clone(), entry.color_format, entry.depth_format)
+                    };
+                    let (buffer, buffer_len) = {
+                        let buffers = self.lock_buffers();
+                        let entry = buffers
+                            .map
+                            .get(&vertex_buffer.__backend_id())
+                            .ok_or_else(|| missing("BufferHandle"))?;
+                        if vertex_buffer.__backend_generation() != self.current_generation() {
+                            return Err(ContractError::InvalidArgument(format!(
+                                "{op}: BufferHandle generation does not match this device"
+                            )));
+                        }
+                        (entry.buffer.clone(), entry.allocation_len)
+                    };
+                    Ok(DrawLookup {
+                        color,
+                        depth,
+                        state,
+                        color_format,
+                        depth_format,
+                        buffer,
+                        buffer_len,
+                    })
+                },
+                |found| {
+                    let sizes: Vec<(u32, usize)> = constants
+                        .iter()
+                        .map(|constant| (constant.slot, constant.bytes.len()))
+                        .collect();
+                    super::check_draw_constants(op, &sizes)?;
+                    super::check_draw_vertex_range(
+                        op,
+                        vertex_count,
+                        usize::try_from(found.buffer_len).unwrap_or(usize::MAX),
+                    )?;
+                    let pipeline_depth = found
+                        .depth_format
+                        .map(|format| metal_depth_format(format, op))
+                        .transpose()?;
+                    let target_depth = found.depth.as_ref().map(|texture| texture.pixelFormat());
+                    super::check_attachment_formats(
+                        op,
+                        &metal_color_format(found.color_format, op)?,
+                        &found.color.pixelFormat(),
+                        pipeline_depth.as_ref(),
+                        target_depth.as_ref(),
+                    )?;
+                    check_requirements(self, pipeline.__backend_requirements())
+                },
+            )?;
+            let count = to_usize(vertex_count)?;
+            let mut binds: Vec<(usize, &[u8])> = Vec::with_capacity(constants.len());
+            for constant in constants {
+                binds.push((to_usize(constant.slot)?, constant.bytes));
+            }
+            let mut table = self.lock_render_encoders();
+            let entry = table
+                .map
+                .get_mut(&encoder.__backend_id())
+                .ok_or_else(|| missing("RenderEncoder"))?;
+            let objc = &entry.encoder;
+            let index = super::DRAW_VERTEX_BUFFER_INDEX;
+            let triangle = MTLPrimitiveType::Triangle;
+            objc.setRenderPipelineState(&found.state);
+            // SAFETY: `setVertexBuffer_offset_atIndex` に渡すバッファは、この関数が表から複製した生きた `Retained` で、
+            // 下で記録先が保持する欄にも入れる。index は定数 `DRAW_VERTEX_BUFFER_INDEX` の 0 で、頂点バッファの
+            // 範囲 0〜30 に入り、offset は 0 である。encoder への設定は記録先の表の錠を持つ間にだけ行い、
+            // 別のスレッドが同じ encoder に同時に設定しない（表の錠）。記録した描画は commit されず、
+            // GPU がこのバッファを読む実行は無い。
+            unsafe { objc.setVertexBuffer_offset_atIndex(Some(&found.buffer), 0, index) };
+            for (slot, bytes) in &binds {
+                let pointer = NonNull::from(*bytes).cast::<c_void>();
+                // SAFETY: `setVertexBytes_length_atIndex` に渡す `pointer` は、長さ 1〜4096 の呼び出し側のスライスの先頭で、
+                // 呼び出しの間は借用しているので生きている。長さは `bytes.len()` と同じで、記録の前に長さ 1〜4096 と
+                // 合計 4096 以下を確かめた。index は記録の前に 0〜30 で、頂点バッファの index と重ならないことを確かめた。
+                // 値は呼び出しの中でコピーされ、戻った後にポインタは使われない（コピー）。encoder への設定は
+                // 記録先の表の錠を持つ間にだけ行う（表の錠）。
+                unsafe { objc.setVertexBytes_length_atIndex(pointer, bytes.len(), *slot) };
+            }
+            // SAFETY: `drawPrimitives_vertexStart_vertexCount` の先頭の頂点は 0 で、頂点数は記録の前に
+            // `check_draw_vertex_range` で頂点バッファの長さに収まる範囲（検査済みの範囲）と確かめた。
+            // 記録は encode だけで、command buffer は commit されない。`submit_render` は `Unsupported` を返す。
+            // encoder への設定は記録先の表の錠を持つ間にだけ行う（表の錠）。
+            unsafe { objc.drawPrimitives_vertexStart_vertexCount(triangle, 0, count) };
+            push_unique(&mut entry.bound_buffers, &found.buffer);
+            push_unique(&mut entry.bound_pipelines, &found.state);
+            #[cfg(test)]
+            entry.drawn.push(RecordedDraw {
+                vertex_count: count,
+                vertex_buffer_index: index,
+                vertex_buffer_offset: 0,
+                constants: binds
+                    .iter()
+                    .map(|(slot, bytes)| (*slot, bytes.to_vec()))
+                    .collect(),
+            });
+            Ok(())
         }
     }
 
@@ -16574,9 +16838,27 @@ mod imp {
         color: Retained<ProtocolObject<dyn MTLTexture>>,
         depth: Option<Retained<ProtocolObject<dyn MTLTexture>>>,
         depth_stencil: Option<Retained<ProtocolObject<dyn MTLDepthStencilState>>>,
+        /// 描画で束縛したバッファ。同じ物は 1 つだけ保持する。
+        bound_buffers: Vec<MetalBuffer>,
+        /// 描画で設定したパイプライン状態。同じ物は 1 つだけ保持する。
+        bound_pipelines: Vec<Retained<ProtocolObject<dyn MTLRenderPipelineState>>>,
         /// 試験専用。作った描画パスの記述子。製品のビルドには無い。
         #[cfg(test)]
         descriptor: Retained<MTLRenderPassDescriptor>,
+        /// 試験専用。呼んだ描画の引数の記録。製品のビルドには無い。
+        #[cfg(test)]
+        drawn: Vec<RecordedDraw>,
+    }
+
+    /// 試験専用。描画の記録で呼んだ引数。複製した定数は (slot, bytes) の並び。
+    /// 記録するだけで、読んで確かめる device の試験は後続の分で足す（それまで `dead_code` を許す）。
+    #[cfg(all(test, feature = "graphics"))]
+    #[allow(dead_code)]
+    struct RecordedDraw {
+        vertex_count: usize,
+        vertex_buffer_index: usize,
+        vertex_buffer_offset: usize,
+        constants: Vec<(usize, Vec<u8>)>,
     }
 
     /// 深度の添え物と depth-stencil 状態の設定に使う、表から引いた値。
@@ -16731,6 +17013,7 @@ mod imp {
             F::Depth16Unorm => MTLPixelFormat::Depth16Unorm,
             F::Depth24Plus | F::Depth32Float => MTLPixelFormat::Depth32Float,
             F::Depth24PlusStencil8 => MTLPixelFormat::Depth32Float_Stencil8,
+            F::Depth32FloatStencil8 => MTLPixelFormat::Depth32Float_Stencil8,
             F::Bc1RgbaUnorm => MTLPixelFormat::BC1_RGBA,
             F::Bc1RgbaUnormSrgb => MTLPixelFormat::BC1_RGBA_sRGB,
             F::Bc2RgbaUnorm => MTLPixelFormat::BC2_RGBA,
@@ -16808,6 +17091,7 @@ mod imp {
     #[cfg(all(test, feature = "graphics"))]
     mod texture_format_map_tests {
         use super::super::texture_format_floor;
+        use super::MTLPixelFormat;
         use super::metal_texture_format;
         use fandhe_silicon_core::texture_format::TextureFormat;
 
@@ -16824,27 +17108,57 @@ mod imp {
                     mapped.push((format, p.0));
                 }
             }
-            assert_eq!(mapped.len(), 114);
+            assert_eq!(mapped.len(), 115);
             let astc = mapped
                 .iter()
                 .filter(|(f, _)| matches!(f, TextureFormat::Astc { .. }))
                 .count();
             assert_eq!(astc, 42);
-            // 既存の別名: Depth24Plus は Depth32Float と同じ MTLPixelFormat に写る。
-            // 別名の 1 組を明示して外し、残り 113 形式の写し先が一意であることを確かめる。
+            // 別名の 2 組（Depth24Plus と Depth32Float、Depth32FloatStencil8 と Depth24PlusStencil8）を
+            // 明示して外し、残り 113 形式の写し先が一意であることを確かめる。
             let value_of = |f: TextureFormat| mapped.iter().find(|(g, _)| *g == f).map(|(_, v)| *v);
             assert_eq!(
                 value_of(TextureFormat::Depth24Plus),
                 value_of(TextureFormat::Depth32Float)
             );
+            assert_eq!(
+                value_of(TextureFormat::Depth32FloatStencil8),
+                value_of(TextureFormat::Depth24PlusStencil8)
+            );
             let mut values: Vec<_> = mapped
                 .iter()
-                .filter(|(f, _)| *f != TextureFormat::Depth24Plus)
+                .filter(|(f, _)| {
+                    !matches!(
+                        f,
+                        TextureFormat::Depth24Plus | TextureFormat::Depth24PlusStencil8
+                    )
+                })
                 .map(|(_, v)| *v)
                 .collect();
             values.sort_unstable();
             values.dedup();
             assert_eq!(values.len(), 113);
+        }
+
+        #[test]
+        fn depth_stencil_formats_map_to_fixed_pixel_formats() {
+            let pairs = [
+                (TextureFormat::Stencil8, MTLPixelFormat::Stencil8),
+                (TextureFormat::Depth16Unorm, MTLPixelFormat::Depth16Unorm),
+                (TextureFormat::Depth24Plus, MTLPixelFormat::Depth32Float),
+                (
+                    TextureFormat::Depth24PlusStencil8,
+                    MTLPixelFormat::Depth32Float_Stencil8,
+                ),
+                (
+                    TextureFormat::Depth32FloatStencil8,
+                    MTLPixelFormat::Depth32Float_Stencil8,
+                ),
+            ];
+            assert_eq!(pairs.len(), 5);
+            for (format, pixel) in pairs {
+                assert_eq!(metal_texture_format(format), Some(pixel), "{format:?}");
+            }
         }
     }
 
@@ -17321,13 +17635,20 @@ mod imp {
 
         fn draw_ex(
             &self,
-            _encoder: &mut RenderEncoder,
-            _pipeline: &PipelineHandle,
-            _vertex_buffer: &BufferHandle,
-            _vertex_count: u32,
-            _vertex_constants: &[ConstantBinding<'_>],
+            encoder: &mut RenderEncoder,
+            pipeline: &PipelineHandle,
+            vertex_buffer: &BufferHandle,
+            vertex_count: u32,
+            vertex_constants: &[ConstantBinding<'_>],
         ) -> Result<(), ContractError> {
-            graphics_unsupported("draw_ex")
+            self.record_draw(
+                "draw_ex",
+                encoder,
+                pipeline,
+                vertex_buffer,
+                vertex_count,
+                vertex_constants,
+            )
         }
 
         fn set_pipeline(
