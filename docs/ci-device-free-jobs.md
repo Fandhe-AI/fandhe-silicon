@@ -56,7 +56,6 @@ CI で動かす、機材（実機・GPU）の要らない検査の枠につい�
 | `test-hooks` | `make test-spirv-repro-check` | `scripts/test-spirv-repro-check.sh` | SPIR-V の再現を確かめる道具 `scripts/spirv-repro-check.sh` の回帰テスト（偽のコマンドと合成の入力だけ） |
 | `verify` | `make verify` | `scripts/verify.sh` | fmt・clippy・workspace の試験。試験の枠の記録から集計の表をジョブのログに出す（[test-frame](./test-frame.md)） |
 | `verify` | `make build-profiles` | `scripts/build-profiles.sh` | feature の組ごとの build・clippy・test と wasm32 の check、`crates/wasm-abi` の scalar 版・simd128 版の release ビルド（成果物の在りかと wasm の先頭 4 バイトの確かめ）、core の feature なしの clippy・test、core の `test-support` だけの clippy・test |
-| `verify` | `make darwin-clippy` | `scripts/darwin-clippy.sh` | macOS 向け（`aarch64-apple-darwin`）の clippy（`-D warnings`）を Linux で流す型検査。前のステップ `rustup target add aarch64-apple-darwin` で target を入れる。リンク・実行はしない（`verify-macos` は PR では起動しないため、PR でも `backend-metal` の lint を拾う） |
 | `verify` | `make profile-test-count-check` | `scripts/profile-test-count-check.sh` | 契約の crate の試験 `stub_device_profiles` を、`build-profiles.sh` の 3 つのプロファイルの組に `test-support` を足した組で流し、通った本数と `graphics_` の試験の本数を期待と照らす（`record:` の行がログに残る。[profile-switch-check](./profile-switch-check.md)） |
 | `verify` | `make test-profile-test-count-check` | `scripts/test-profile-test-count-check.sh` | 上の回帰テスト（合成の `build-profiles.sh` と偽の cargo）。本体と同じジョブで流す |
 | `verify-macos` | `make verify` | `scripts/verify.sh` | `verify` と同じ fmt・clippy・workspace の試験を macOS で流す（`--all-features` に `backend-metal` が入る。`--ignored` は付けない） |
@@ -327,7 +326,7 @@ python3 が無い場合の終了コード 2 を確かめるケースは無い。
 
 ## 今の値の補い（`verify` の `make darwin-clippy`）
 
-記録時点の表と既存の節は書き換えない。上の make ターゲットの対応表に `verify` の `make darwin-clippy` の行を足した（`make build-profiles` の後、`make profile-test-count-check` の前）。直前に `rustup target add aarch64-apple-darwin` のステップがあり、どちらも `if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'` を持つ。`continue-on-error` は無く、check 名・`ci-complete` の `needs` は変えていない。
+記録時点の表と既存の節は書き換えない。上の make ターゲットの対応表の `verify` の行に、`make build-profiles` の後・`make profile-test-count-check` の前のステップとして `make darwin-clippy`（`scripts/darwin-clippy.sh`。macOS 向け〈`aarch64-apple-darwin`〉の clippy〈`-D warnings`〉を Linux で流す型検査）が加わる。直前に `rustup target add aarch64-apple-darwin` のステップがあり、どちらも `if: github.base_ref != 'main' || steps.paths.outputs.run != 'false'` を持つ。`continue-on-error` は無く、check 名・`ci-complete` の `needs` は変えていない。
 
 | 節 | 記録の値 → 今の値 | 確かめ方 |
 | -- | ----------------- | -------- |
