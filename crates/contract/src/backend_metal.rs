@@ -151,20 +151,22 @@ use fandhe_silicon_core::texture_format_key::{
     TEXFORMAT_BC4_R_SNORM, TEXFORMAT_BC4_R_UNORM, TEXFORMAT_BC5_RG_SNORM, TEXFORMAT_BC5_RG_UNORM,
     TEXFORMAT_BC6H_RGB_FLOAT, TEXFORMAT_BC6H_RGB_UFLOAT, TEXFORMAT_BC7_RGBA_UNORM,
     TEXFORMAT_BC7_RGBA_UNORM_SRGB, TEXFORMAT_BGRA8_UNORM, TEXFORMAT_BGRA8_UNORM_SRGB,
-    TEXFORMAT_EAC_R11_SNORM, TEXFORMAT_EAC_R11_UNORM, TEXFORMAT_EAC_RG11_SNORM,
-    TEXFORMAT_EAC_RG11_UNORM, TEXFORMAT_ETC2_RGB8_A1_UNORM, TEXFORMAT_ETC2_RGB8_A1_UNORM_SRGB,
-    TEXFORMAT_ETC2_RGB8_UNORM, TEXFORMAT_ETC2_RGB8_UNORM_SRGB, TEXFORMAT_ETC2_RGBA8_UNORM,
-    TEXFORMAT_ETC2_RGBA8_UNORM_SRGB, TEXFORMAT_R8_SINT, TEXFORMAT_R8_SNORM, TEXFORMAT_R8_UINT,
-    TEXFORMAT_R8_UNORM, TEXFORMAT_R16_FLOAT, TEXFORMAT_R16_SINT, TEXFORMAT_R16_SNORM,
-    TEXFORMAT_R16_UINT, TEXFORMAT_R16_UNORM, TEXFORMAT_R32_FLOAT, TEXFORMAT_R32_SINT,
-    TEXFORMAT_R32_UINT, TEXFORMAT_RG8_SINT, TEXFORMAT_RG8_SNORM, TEXFORMAT_RG8_UINT,
-    TEXFORMAT_RG8_UNORM, TEXFORMAT_RG11B10_UFLOAT, TEXFORMAT_RG16_FLOAT, TEXFORMAT_RG16_SINT,
-    TEXFORMAT_RG16_SNORM, TEXFORMAT_RG16_UINT, TEXFORMAT_RG16_UNORM, TEXFORMAT_RG32_FLOAT,
-    TEXFORMAT_RG32_SINT, TEXFORMAT_RG32_UINT, TEXFORMAT_RGB9E5_UFLOAT, TEXFORMAT_RGB10A2_UINT,
-    TEXFORMAT_RGB10A2_UNORM, TEXFORMAT_RGBA8_SINT, TEXFORMAT_RGBA8_SNORM, TEXFORMAT_RGBA8_UINT,
-    TEXFORMAT_RGBA8_UNORM, TEXFORMAT_RGBA8_UNORM_SRGB, TEXFORMAT_RGBA16_FLOAT,
-    TEXFORMAT_RGBA16_SINT, TEXFORMAT_RGBA16_SNORM, TEXFORMAT_RGBA16_UINT, TEXFORMAT_RGBA16_UNORM,
-    TEXFORMAT_RGBA32_FLOAT, TEXFORMAT_RGBA32_SINT, TEXFORMAT_RGBA32_UINT,
+    TEXFORMAT_DEPTH16_UNORM, TEXFORMAT_DEPTH24_PLUS, TEXFORMAT_DEPTH24_PLUS_STENCIL8,
+    TEXFORMAT_DEPTH32_FLOAT_STENCIL8, TEXFORMAT_EAC_R11_SNORM, TEXFORMAT_EAC_R11_UNORM,
+    TEXFORMAT_EAC_RG11_SNORM, TEXFORMAT_EAC_RG11_UNORM, TEXFORMAT_ETC2_RGB8_A1_UNORM,
+    TEXFORMAT_ETC2_RGB8_A1_UNORM_SRGB, TEXFORMAT_ETC2_RGB8_UNORM, TEXFORMAT_ETC2_RGB8_UNORM_SRGB,
+    TEXFORMAT_ETC2_RGBA8_UNORM, TEXFORMAT_ETC2_RGBA8_UNORM_SRGB, TEXFORMAT_R8_SINT,
+    TEXFORMAT_R8_SNORM, TEXFORMAT_R8_UINT, TEXFORMAT_R8_UNORM, TEXFORMAT_R16_FLOAT,
+    TEXFORMAT_R16_SINT, TEXFORMAT_R16_SNORM, TEXFORMAT_R16_UINT, TEXFORMAT_R16_UNORM,
+    TEXFORMAT_R32_FLOAT, TEXFORMAT_R32_SINT, TEXFORMAT_R32_UINT, TEXFORMAT_RG8_SINT,
+    TEXFORMAT_RG8_SNORM, TEXFORMAT_RG8_UINT, TEXFORMAT_RG8_UNORM, TEXFORMAT_RG11B10_UFLOAT,
+    TEXFORMAT_RG16_FLOAT, TEXFORMAT_RG16_SINT, TEXFORMAT_RG16_SNORM, TEXFORMAT_RG16_UINT,
+    TEXFORMAT_RG16_UNORM, TEXFORMAT_RG32_FLOAT, TEXFORMAT_RG32_SINT, TEXFORMAT_RG32_UINT,
+    TEXFORMAT_RGB9E5_UFLOAT, TEXFORMAT_RGB10A2_UINT, TEXFORMAT_RGB10A2_UNORM, TEXFORMAT_RGBA8_SINT,
+    TEXFORMAT_RGBA8_SNORM, TEXFORMAT_RGBA8_UINT, TEXFORMAT_RGBA8_UNORM, TEXFORMAT_RGBA8_UNORM_SRGB,
+    TEXFORMAT_RGBA16_FLOAT, TEXFORMAT_RGBA16_SINT, TEXFORMAT_RGBA16_SNORM, TEXFORMAT_RGBA16_UINT,
+    TEXFORMAT_RGBA16_UNORM, TEXFORMAT_RGBA32_FLOAT, TEXFORMAT_RGBA32_SINT, TEXFORMAT_RGBA32_UINT,
+    TEXFORMAT_STENCIL8,
 };
 
 /// 部分範囲 `[offset, offset + len)` を確保長 `allocation_len` に照らし、ホストの `usize` の組にして返す。
@@ -5903,7 +5905,7 @@ const CREATE_TEXTURE_UNCAPTURED_QUERY: CapabilityQuery = CapabilityQuery {
 /// 形式の鍵（`texformat:`）の表。`METAL_FEATURE_TABLE` に行の無い鍵のときに引く。
 /// ここにも行の無い形式の鍵は `UNLISTED_FEATURE_QUERY` になる。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-static METAL_TEXTURE_FORMAT_TABLE: [FeatureRow<MetalRule>; 109] = [
+static METAL_TEXTURE_FORMAT_TABLE: [FeatureRow<MetalRule>; 114] = [
     FeatureRow {
         feature: TEXFORMAT_R8_UNORM,
         rule: MetalRule::AppleFamily {
@@ -6824,6 +6826,51 @@ static METAL_TEXTURE_FORMAT_TABLE: [FeatureRow<MetalRule>; 109] = [
         feature: TEXFORMAT_ASTC_B12X12_HDR,
         rule: MetalRule::AppleFamily {
             min: 6,
+            below: NotMet::NotSupported,
+            without_apple: NotMet::NotSupported,
+        },
+        source: "Metal Feature Set Tables; MTLDevice.supportsFamily",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_STENCIL8,
+        rule: MetalRule::AppleFamily {
+            min: 2,
+            below: NotMet::NotSupported,
+            without_apple: NotMet::NotSupported,
+        },
+        source: "Metal Feature Set Tables; MTLDevice.supportsFamily",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_DEPTH16_UNORM,
+        rule: MetalRule::AppleFamily {
+            min: 2,
+            below: NotMet::NotSupported,
+            without_apple: NotMet::NotSupported,
+        },
+        source: "Metal Feature Set Tables; MTLDevice.supportsFamily",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_DEPTH24_PLUS,
+        rule: MetalRule::AppleFamily {
+            min: 2,
+            below: NotMet::NotSupported,
+            without_apple: NotMet::NotSupported,
+        },
+        source: "Metal Feature Set Tables; MTLDevice.supportsFamily",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_DEPTH24_PLUS_STENCIL8,
+        rule: MetalRule::AppleFamily {
+            min: 2,
+            below: NotMet::NotSupported,
+            without_apple: NotMet::NotSupported,
+        },
+        source: "Metal Feature Set Tables; MTLDevice.supportsFamily",
+    },
+    FeatureRow {
+        feature: TEXFORMAT_DEPTH32_FLOAT_STENCIL8,
+        rule: MetalRule::AppleFamily {
+            min: 2,
             below: NotMet::NotSupported,
             without_apple: NotMet::NotSupported,
         },
@@ -8482,6 +8529,16 @@ mod texture_format_key_tests {
         ]
     }
 
+    fn depth_stencil_keys() -> [FeatureId; 5] {
+        [
+            TEXFORMAT_STENCIL8,
+            TEXFORMAT_DEPTH16_UNORM,
+            TEXFORMAT_DEPTH24_PLUS,
+            TEXFORMAT_DEPTH24_PLUS_STENCIL8,
+            TEXFORMAT_DEPTH32_FLOAT_STENCIL8,
+        ]
+    }
+
     fn is_hdr_key(k: FeatureId) -> bool {
         k.0.ends_with(".Hdr")
     }
@@ -8507,14 +8564,29 @@ mod texture_format_key_tests {
         keys.extend(bc_keys());
         keys.extend(etc2_eac_keys());
         keys.extend(astc_keys());
+        keys.extend(depth_stencil_keys());
         let row_keys: Vec<FeatureId> = METAL_TEXTURE_FORMAT_TABLE
             .iter()
             .map(|r| r.feature)
             .collect();
         assert_eq!(row_keys, keys);
-        assert_eq!(METAL_TEXTURE_FORMAT_TABLE.len(), 109);
+        assert_eq!(METAL_TEXTURE_FORMAT_TABLE.len(), 114);
         let (family_rows, rest) = METAL_TEXTURE_FORMAT_TABLE.split_at(family_keys.len());
-        let (bc_rows, compressed_rows) = rest.split_at(14);
+        let (bc_rows, rest) = rest.split_at(14);
+        let (compressed_rows, depth_rows) = rest.split_at(52);
+        assert_eq!(depth_rows.len(), 5);
+        for row in depth_rows {
+            assert_eq!(
+                row.rule,
+                MetalRule::AppleFamily {
+                    min: 2,
+                    below: NotMet::NotSupported,
+                    without_apple: NotMet::NotSupported,
+                },
+                "{:?}",
+                row.feature
+            );
+        }
         assert_eq!(family_rows.len(), 43);
         assert_eq!(bc_rows.len(), 14);
         assert_eq!(compressed_rows.len(), 52);
@@ -8596,12 +8668,13 @@ mod texture_format_key_tests {
         own.extend(bc_keys());
         own.extend(etc2_eac_keys());
         own.extend(astc_keys());
-        assert_eq!(own.len(), 109);
+        own.extend(depth_stencil_keys());
+        assert_eq!(own.len(), 114);
         let others: Vec<_> = TEXTURE_FORMAT_QUERY_KEYS
             .iter()
             .filter(|k| !own.contains(k))
             .collect();
-        assert_eq!(others.len(), 9);
+        assert_eq!(others.len(), 4);
         for k in others {
             for s in [None, captured(None), captured(Some(1)), captured(Some(9))] {
                 assert_eq!(
@@ -9870,6 +9943,280 @@ mod texture_format_etc2_eac_astc_capture_tests {
                     }
                 }
             }
+        }
+    }
+}
+
+/// depth-stencil 5 形式の鍵の値の device に触らない試験（TASK-1321。どの OS でも流れる）。
+#[cfg(test)]
+mod texture_format_depth_stencil_capture_tests {
+    use super::*;
+    use fandhe_silicon_core::capability::LimitsTable;
+    use fandhe_silicon_core::downlevel_key::DOWNLEVEL_QUERY_KEYS;
+    use fandhe_silicon_core::limit_key::LIMIT_QUERY_KEYS;
+    use fandhe_silicon_core::texture_format_key::{
+        TEXFORMAT_DEPTH32_FLOAT, TEXTURE_FORMAT_QUERY_KEYS, TEXTURE_FORMAT_ROWS,
+    };
+
+    fn keys() -> [FeatureId; 5] {
+        [
+            TEXFORMAT_STENCIL8,
+            TEXFORMAT_DEPTH16_UNORM,
+            TEXFORMAT_DEPTH24_PLUS,
+            TEXFORMAT_DEPTH24_PLUS_STENCIL8,
+            TEXFORMAT_DEPTH32_FLOAT_STENCIL8,
+        ]
+    }
+
+    fn query(level: CapabilityLevel, reason: Option<UnsupportedReason>) -> CapabilityQuery {
+        CapabilityQuery {
+            level,
+            unsupported_reason: reason,
+            evidence: match level {
+                CapabilityLevel::S0 => None,
+                _ => Some(CapabilityEvidence::RuntimeApi),
+            },
+        }
+    }
+
+    fn snap(g: Option<u8>) -> Option<MetalCapabilitySnapshot> {
+        Some(MetalCapabilitySnapshot {
+            apple_family: g,
+            bc_texture_compression: false,
+        })
+    }
+
+    /// 捕捉の値と期待値の組（捕捉の失敗・family なし・世代 1・6・9）。
+    fn captures() -> [(Option<MetalCapabilitySnapshot>, CapabilityQuery); 5] {
+        let unsupported = || {
+            query(
+                CapabilityLevel::Unsupported,
+                Some(UnsupportedReason::NotSupported),
+            )
+        };
+        [
+            (None, query(CapabilityLevel::S0, None)),
+            (snap(None), unsupported()),
+            (snap(Some(1)), unsupported()),
+            (snap(Some(6)), query(CapabilityLevel::S2, None)),
+            (snap(Some(9)), query(CapabilityLevel::S2, None)),
+        ]
+    }
+
+    /// 捕捉の値を固定して `query_ex` を委ねる、device に触らない口。
+    struct Captured(Option<MetalCapabilitySnapshot>);
+
+    static LIMITS: LimitsTable = LimitsTable {
+        max_buffer_bytes: 0,
+        max_dispatch_dims: [0; 3],
+        max_texture_size: 0,
+    };
+
+    impl Capabilities for Captured {
+        fn query(&self, f: FeatureId) -> CapabilityLevel {
+            metal_capability_of(self.0.as_ref(), f).level
+        }
+        fn limits(&self) -> &LimitsTable {
+            &LIMITS
+        }
+        fn query_ex(&self, f: FeatureId) -> CapabilityQuery {
+            metal_capability_of(self.0.as_ref(), f)
+        }
+    }
+
+    #[test]
+    fn depth_stencil_keys_by_five_captures() {
+        let ks = keys();
+        for (i, k) in ks.iter().enumerate() {
+            assert!(!ks[..i].contains(k), "{k:?}");
+        }
+        for k in ks {
+            assert!(TEXTURE_FORMAT_QUERY_KEYS.contains(&k), "{k:?}");
+            let rows: Vec<_> = METAL_TEXTURE_FORMAT_TABLE
+                .iter()
+                .filter(|r| r.feature == k)
+                .collect();
+            assert_eq!(rows.len(), 1, "{k:?}");
+            assert_eq!(
+                rows[0].rule,
+                MetalRule::AppleFamily {
+                    min: 2,
+                    below: NotMet::NotSupported,
+                    without_apple: NotMet::NotSupported,
+                },
+                "{k:?}"
+            );
+            assert!(find_row(&METAL_FEATURE_TABLE, k).is_none(), "{k:?}");
+            assert!(find_row(&METAL_SURFACE_TABLE, k).is_none(), "{k:?}");
+            let s0_at: Vec<usize> = captures()
+                .iter()
+                .enumerate()
+                .filter(|(_, (s, _))| {
+                    metal_capability_of(s.as_ref(), k).level == CapabilityLevel::S0
+                })
+                .map(|(i, _)| i)
+                .collect();
+            assert_eq!(s0_at, [0], "{k:?}");
+            for (s, want) in captures() {
+                assert_eq!(metal_capability_of(s.as_ref(), k), want, "{k:?} {s:?}");
+            }
+            let at = |g| metal_capability_of(snap(Some(g)).as_ref(), k).level;
+            assert_eq!(at(1), CapabilityLevel::Unsupported, "{k:?}");
+            assert_eq!(at(2), CapabilityLevel::S2, "{k:?}");
+        }
+    }
+
+    #[test]
+    fn format_unit_equals_query_ex_of_the_depth_stencil_keys() {
+        let pairs: Vec<_> = TEXTURE_FORMAT_ROWS
+            .iter()
+            .flat_map(|r| r.keys)
+            .filter(|p| keys().contains(&p.key))
+            .collect();
+        assert_eq!(pairs.len(), 5);
+        for (s, want) in captures() {
+            let dev = Captured(s);
+            for p in &pairs {
+                let unit = dev.texture_format_features(p.format).format_query();
+                assert_eq!(unit, dev.query_ex(p.key), "{:?} {s:?}", p.key);
+                assert_eq!(unit, want, "{:?} {s:?}", p.key);
+            }
+        }
+    }
+
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn depth_stencil_rows_pass_the_common_table_checks() {
+        use fandhe_silicon_core::capability_table_check::{check_table_keys, check_table_queries};
+
+        assert_eq!(
+            check_table_keys(&METAL_TEXTURE_FORMAT_TABLE, TEXTURE_FORMAT_QUERY_KEYS),
+            Ok(())
+        );
+        for (s, _) in captures() {
+            assert_eq!(
+                check_table_queries(
+                    &METAL_TEXTURE_FORMAT_TABLE,
+                    TEXTURE_FORMAT_QUERY_KEYS,
+                    |r| { metal_evaluate(r, s.as_ref()) }
+                ),
+                Ok(()),
+                "{s:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn depth_stencil_keys_are_looked_up_by_exact_match() {
+        let mut others: Vec<FeatureId> = [
+            "texformat:depth24plus",
+            "texformat:Depth24",
+            "texformat:Depth24PlusStencil",
+            "texformat:Stencil",
+            "texformat:Depth32FloatStencil",
+            "texformat:Stencil8 ",
+            " texformat:Stencil8",
+            "Depth16Unorm",
+            "",
+            "texformat:",
+        ]
+        .into_iter()
+        .map(FeatureId)
+        .collect();
+        others.extend(LIMIT_QUERY_KEYS.iter().copied());
+        others.extend(DOWNLEVEL_QUERY_KEYS.iter().copied());
+        for k in others {
+            assert!(!TEXTURE_FORMAT_QUERY_KEYS.contains(&k), "{k:?}");
+            assert!(find_row(&METAL_FEATURE_TABLE, k).is_none(), "{k:?}");
+            assert!(find_row(&METAL_TEXTURE_FORMAT_TABLE, k).is_none(), "{k:?}");
+            assert!(find_row(&METAL_SURFACE_TABLE, k).is_none(), "{k:?}");
+            for (s, _) in captures() {
+                assert_eq!(
+                    metal_capability_of(s.as_ref(), k),
+                    UNLISTED_FEATURE_QUERY,
+                    "{k:?} {s:?}"
+                );
+                assert_eq!(Captured(s).query_ex(k), UNLISTED_FEATURE_QUERY, "{k:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn depth32float_key_has_no_row() {
+        assert!(TEXTURE_FORMAT_QUERY_KEYS.contains(&TEXFORMAT_DEPTH32_FLOAT));
+        assert!(find_row(&METAL_TEXTURE_FORMAT_TABLE, TEXFORMAT_DEPTH32_FLOAT).is_none());
+        for (s, _) in captures() {
+            assert_eq!(
+                metal_capability_of(s.as_ref(), TEXFORMAT_DEPTH32_FLOAT),
+                UNLISTED_FEATURE_QUERY,
+                "{s:?}"
+            );
+        }
+    }
+
+    /// 5 形式で、世代 2 以上は計画が `Ok` かつ問合せが `S2`。世代 1 は `Depth32FloatStencil8` だけ両方 `Unsupported`。
+    #[cfg(feature = "graphics")]
+    #[test]
+    fn depth_stencil_plans_match_the_queries() {
+        use fandhe_silicon_core::texture::TextureExtent;
+
+        let unsupported = ContractError::Unsupported {
+            op: "create_texture",
+            backend: BackendKind::Metal,
+        };
+        let pairs: Vec<_> = TEXTURE_FORMAT_ROWS
+            .iter()
+            .flat_map(|r| r.keys)
+            .filter(|p| keys().contains(&p.key))
+            .collect();
+        assert_eq!(pairs.len(), 5);
+        for p in pairs {
+            let (bw, bh) = p.format.block_dimensions();
+            let d = TextureDescriptor::new(
+                TextureDimension::D2,
+                TextureExtent {
+                    width: bw * 4,
+                    height: bh * 4,
+                    depth_or_array_layers: 1,
+                },
+                p.format,
+                TextureUsage::TEXTURE_BINDING,
+            );
+            for g in [2u8, 9] {
+                assert!(texture_plan(&d, 16384, Some(g)).is_ok(), "{:?} {g}", p.key);
+                assert_eq!(
+                    metal_capability_of(snap(Some(g)).as_ref(), p.key).level,
+                    CapabilityLevel::S2,
+                    "{:?} {g}",
+                    p.key
+                );
+            }
+            if p.key == TEXFORMAT_DEPTH32_FLOAT_STENCIL8 {
+                assert_eq!(
+                    texture_plan(&d, 16384, Some(1)).unwrap_err(),
+                    unsupported,
+                    "{:?}",
+                    p.key
+                );
+                assert_eq!(
+                    metal_capability_of(snap(Some(1)).as_ref(), p.key).level,
+                    CapabilityLevel::Unsupported,
+                    "{:?}",
+                    p.key
+                );
+            }
+            assert_eq!(
+                texture_plan(&d, 16384, None).unwrap_err(),
+                unsupported,
+                "{:?}",
+                p.key
+            );
+            assert_eq!(
+                metal_capability_of(snap(None).as_ref(), p.key).level,
+                CapabilityLevel::Unsupported,
+                "{:?}",
+                p.key
+            );
         }
     }
 }
