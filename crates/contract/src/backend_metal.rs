@@ -87,6 +87,7 @@ use std::sync::{Mutex, MutexGuard};
 use fandhe_silicon_core::capability::Capabilities;
 use fandhe_silicon_core::capability::{
     BackendKind, CapabilityEvidence, CapabilityLevel, CapabilityQuery, FeatureId,
+    WEBGPU_DEVICE_PORT, WEBGPU_HANDLE_PORT, WEBGPU_PORT_UNSUPPORTED,
 };
 use fandhe_silicon_core::capability_requirement::{
     Requirement, check_requirements, merge_requirements,
@@ -5719,12 +5720,17 @@ static METAL_SURFACE_TABLE: [FeatureRow<MetalRule>; 1] = [FeatureRow {
 /// 捕捉した値と表から 1 つの機能の値を決める純粋な関数。下位の API を呼ばない。
 /// `MetalDevice` の `query`・`query_ex` から呼ばれる。feature `graphics` のビルドでは、テクスチャを作る操作の
 /// 行の鍵に、表を引かずに捕捉の値で 3 通りの値（Apple の family あり・family なし・捕捉の失敗）を返す。
+/// WebGPU の 2 つの口の鍵（`WEBGPU_DEVICE_PORT`・`WEBGPU_HANDLE_PORT`）は鍵の一覧の外にあり、
+/// 表を引かずに捕捉の値によらず `WEBGPU_PORT_UNSUPPORTED` を返す。
 /// ほかの鍵は機能の表・形式の鍵の表・表示先の表の順に行を探す。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn metal_capability_of(
     snapshot: Option<&MetalCapabilitySnapshot>,
     feature: FeatureId,
 ) -> CapabilityQuery {
+    if feature == WEBGPU_DEVICE_PORT || feature == WEBGPU_HANDLE_PORT {
+        return WEBGPU_PORT_UNSUPPORTED;
+    }
     #[cfg(feature = "graphics")]
     if feature == fandhe_silicon_core::capability::API_DEVICE_CREATE_TEXTURE {
         return match snapshot {
@@ -6661,6 +6667,126 @@ mod vulkan_only_feature_tests {
             assert_eq!(no_api.len(), NO_API_KEYS.len(), "{s:?} {no_api:?}");
             for key in NO_API_KEYS {
                 assert!(no_api.contains(&key), "{key:?} {s:?}");
+            }
+        }
+    }
+}
+
+/// WebGPU の 2 つの口の鍵の値の試験（TASK-155。どの OS でも流れる）。
+#[cfg(test)]
+mod webgpu_port_tests {
+    use super::vulkan_only_feature_tests::captures;
+    use super::*;
+    use fandhe_silicon_core::capability::KeyList;
+
+    const PORTS: [FeatureId; 2] = [WEBGPU_DEVICE_PORT, WEBGPU_HANDLE_PORT];
+
+    /// probe の結果 3 通り: なし・全通過・全不通過。
+    fn probes() -> [Option<MetalProbeSnapshot>; 3] {
+        [
+            None,
+            Some(MetalProbeSnapshot {
+                passed: [true; METAL_PROBE_COUNT],
+            }),
+            Some(MetalProbeSnapshot {
+                passed: [false; METAL_PROBE_COUNT],
+            }),
+        ]
+    }
+
+    /// 捕捉の値は `captures()` の 11 個と、それぞれの BC 圧縮ありの変種。
+    fn all_captures() -> Vec<Option<MetalCapabilitySnapshot>> {
+        let mut all = captures();
+        let variants: Vec<_> = all
+            .iter()
+            .flatten()
+            .map(|s| MetalCapabilitySnapshot {
+                bc_texture_compression: true,
+                ..*s
+            })
+            .map(Some)
+            .collect();
+        all.extend(variants);
+        all
+    }
+
+    // TASK-155 のポインタ。
+    #[test]
+    fn webgpu_ports_return_the_unsupported_value_for_every_capture() {
+        for s in all_captures() {
+            for key in PORTS {
+                assert_eq!(
+                    metal_capability_of(s.as_ref(), key),
+                    WEBGPU_PORT_UNSUPPORTED
+                );
+                for p in probes() {
+                    assert_eq!(
+                        metal_capability_with_probe(s.as_ref(), p.as_ref(), key),
+                        WEBGPU_PORT_UNSUPPORTED,
+                        "{key:?} {s:?} {p:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    // TASK-155 のポインタ。
+    #[test]
+    fn webgpu_ports_are_outside_every_key_list_and_table() {
+        for key in PORTS {
+            for list in [
+                KeyList::Features,
+                KeyList::Downlevel,
+                KeyList::Limits,
+                KeyList::TextureFormats,
+            ] {
+                assert!(!list.keys().contains(&key), "{key:?} {list:?}");
+            }
+            assert!(find_row(&METAL_FEATURE_TABLE, key).is_none(), "{key:?}");
+            assert!(
+                find_row(&METAL_TEXTURE_FORMAT_TABLE, key).is_none(),
+                "{key:?}"
+            );
+            assert!(find_row(&METAL_SURFACE_TABLE, key).is_none(), "{key:?}");
+            assert!(
+                METAL_PROBE_TABLE.iter().all(|row| row.feature != key),
+                "{key:?}"
+            );
+        }
+    }
+
+    // TASK-155 のポインタ。
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn webgpu_ports_pass_the_common_check() {
+        use fandhe_silicon_core::capability::LimitsTable;
+        use fandhe_silicon_core::capability_rule::check_webgpu_ports;
+
+        /// 捕捉の値と probe の結果を固定して `query_ex` を委ねる、device に触らない口。
+        struct Captured(Option<MetalCapabilitySnapshot>, Option<MetalProbeSnapshot>);
+
+        static LIMITS: LimitsTable = LimitsTable {
+            max_buffer_bytes: 0,
+            max_dispatch_dims: [0; 3],
+            max_texture_size: 0,
+        };
+
+        impl Capabilities for Captured {
+            fn query(&self, f: FeatureId) -> CapabilityLevel {
+                self.query_ex(f).level
+            }
+            fn limits(&self) -> &LimitsTable {
+                &LIMITS
+            }
+            fn query_ex(&self, f: FeatureId) -> CapabilityQuery {
+                metal_capability_with_probe(self.0.as_ref(), self.1.as_ref(), f)
+            }
+        }
+
+        for s in all_captures() {
+            for p in probes() {
+                let device = Captured(s, p);
+                assert_eq!(check_webgpu_ports(&device), Ok(()), "{s:?} {p:?}");
             }
         }
     }

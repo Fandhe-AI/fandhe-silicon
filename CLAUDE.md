@@ -110,7 +110,7 @@ fandhe-silicon/
 ├── docs/query-set-types.md   # 問合せの組の型・操作の口・確かめた解決先の台帳の所在・型の動き・台帳・試験用の device の動き・試験（TASK-609）
 ├── docs/native-kernel-port.md  # N・G のカーネルを走らせる口の型と `Device::native_kernels`・試験用の device の答えの所在・型の動き・試験・確かめ方・出力の見方（TASK-933）
 ├── docs/metal-native-kernels.md  # Metal の N・G のカーネル 8 入口と投入の所在・束縛・動き・確かめ方（TASK-933）・出力の形の試験（4/5）・完了の条件の確かめ（5/5）
-├── docs/capability-webgpu-ports.md  # WebGPU の口に当たる能力の問合せの行の所在と現状の事実（TASK-155）
+├── docs/capability-webgpu-ports.md  # WebGPU の口に当たる能力の問合せの行の所在と現状の事実（TASK-155）・Metal の背後実装の返し（1/5）
 ├── docs/capability-query-list.md  # 能力の一覧の問合せと Metal の背後実装の一覧・形式単位・表示先の鍵・上限（TASK-179）の所在と、本リポの現状の事実・鍵の一覧の識別と一覧の問合せ（1/4）・Metal の表示先の鍵の行（2/4）・device の要る試験（3/4）・完了の条件の確かめ（4/4）・今の値の補い（base ebafd36d）・今の値の補い（base ac9dec9b）
 ├── docs/capability-requirements.md  # 能力の要求の宣言・パイプラインが持つ要求・要求を照らす共通の関数の所在と、本リポの現状の事実・要求の型と共通の関数（1/4）・パイプラインが持つ要求と compute の口（2/4）・描画のパイプラインの要求と描画の口（3/4）・完了の条件の確かめ（4/4）・段の表・今の値の補い（base afd723c）・今の値の補い（base 8da468ea）（TASK-2961）
 ├── docs/artifact-cache-check.md  # 成果物キャッシュの照合の所在と、本リポの現状の事実・現状の形（2/8〜4/8）・試験（5/8・6/8）・確かめ（7/8）・完了の条件の確かめ（8/8）・今の値の補い（base 3e32680）（TASK-483）
