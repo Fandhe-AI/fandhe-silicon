@@ -139,4 +139,4 @@ cargo test -p fandhe-silicon-contract --no-default-features --features backend-m
 | `unknown_and_mismatched_targets_are_rejected_with_the_operation_name` | 破棄した描画先・表に無い識別子・組の拒否が `InvalidArgument` で操作の名前を含み、表は不変。その後の作成は通る |
 | `identifiers_count_up_and_rejections_do_not_skip` | 成功は 1・2・3 と進み、拒否の値は 0 で識別子を飛ばさない |
 | `dropping_the_device_with_open_recordings_is_safe` | 記録先を持ったまま device を落としても落ちない |
-| `draw_and_submit_render_are_unsupported_on_a_created_recording` | `draw`・`submit_render` が `Unsupported` |
+| `submit_render_is_unsupported_on_a_created_recording` | `submit_render` が `Unsupported` |

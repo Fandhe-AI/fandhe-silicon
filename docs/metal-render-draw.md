@@ -75,7 +75,7 @@ cargo test -p fandhe-silicon-contract --no-default-features --features backend-m
 
 ## `draw_ex` の記録（2/6）
 
-`crates/contract/src/backend_metal.rs` の `MetalDevice::record_draw` が `draw_ex` の本体で、`draw_ex` は操作の名前 `draw_ex` を渡して呼ぶだけ。`draw` と `submit_render` は `Unsupported` を返す。
+`crates/contract/src/backend_metal.rs` の `MetalDevice::record_draw` が `draw_ex` の本体で、`draw_ex` は操作の名前 `draw_ex` を渡して呼ぶだけ。`submit_render` は `Unsupported` を返す。
 
 照らす順は上の `draw_request` のとおり。表を引くときは、記録先の表・描画のパイプラインの表・バッファの表の順に、値を複製してから錠を放す（2 つの錠を同時に持たない）。表に無いときは、文が `{op}: ` で始まり、`RenderEncoder`・`PipelineHandle`・`BufferHandle` のどれかを含む `InvalidArgument` を返す。compute のパイプラインは描画のパイプラインの表に無いので拒まれる。値の検査は `check_draw_constants`・`check_draw_vertex_range`（頂点数 × 4 バイトが頂点バッファの確保時の長さ `allocation_len` に収まること。超過・桁あふれは `InvalidArgument`）と `check_attachment_formats` を順に当て、続けて描画のパイプラインが持つ能力要求を `check_requirements` で device の能力に照らす。
 
@@ -91,6 +91,18 @@ cargo test -p fandhe-silicon-contract --no-default-features --features backend-m
 確かめ方:
 
 ```text
+cargo test -p fandhe-silicon-contract --test backend_metal_no_recording --test backend_metal_unsafe_count
+cargo clippy -p fandhe-silicon-contract --target aarch64-apple-darwin --all-targets --no-default-features --features backend-metal,graphics -- -D warnings
+```
+
+## `draw` の記録（3/6）
+
+`MetalDevice::draw` は、操作の名前 `draw` と空の定数で `record_draw` を呼ぶだけで、`draw_ex` と同じ本体を通る。照らす順・値の検査（`check_draw_constants`・`check_draw_vertex_range`・`check_attachment_formats`・`check_requirements`）は `draw_ex` と同じで、拒否の文は `draw: ` で始まる。定数を束縛しない以外の記録も `draw_ex` と同じ。記録した描画は commit されず、`submit_render` は `Unsupported` を返す。
+
+確かめ方:
+
+```text
+cargo test -p fandhe-silicon-contract --no-default-features --features backend-metal,graphics --lib render_draw_tests
 cargo test -p fandhe-silicon-contract --test backend_metal_no_recording --test backend_metal_unsafe_count
 cargo clippy -p fandhe-silicon-contract --target aarch64-apple-darwin --all-targets --no-default-features --features backend-metal,graphics -- -D warnings
 ```
