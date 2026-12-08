@@ -1257,7 +1257,7 @@ fn accept_compute_request<'a, C: Capabilities + ?Sized>(
 }
 
 /// 関数が宣言する function constant の（番号, 必須か）の並びと、渡した番号から、足りない必須の番号を
-/// 小さい順に重複なしで返す。Metal に触らない純粋な関数で、`create_pipeline` が特殊化の前に呼ぶ。
+/// 小さい順に重複なしで返す。Metal に触らない純粋な関数で、`check_required_function_constants` が呼ぶ。
 ///
 /// 必須でない宣言は渡されなくてよい。宣言に無い番号を渡しても咎めない（Metal はそれを無視する）。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -1277,7 +1277,7 @@ fn missing_required_constants(declared: &[(usize, bool)], provided: &[u32]) -> V
     missing
 }
 
-/// 足りない必須の番号（空でない）から、`ArtifactRejected { kind: "msl" }` の理由の文を作る。
+/// 足りない必須の番号（空でない）から、`ArtifactRejected`（kind は `msl`・`metallib`）の理由の文を作る。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn missing_required_reason(missing: &[usize]) -> String {
     let list = missing
@@ -1286,6 +1286,27 @@ fn missing_required_reason(missing: &[usize]) -> String {
         .collect::<Vec<_>>()
         .join(", ");
     format!("required function constant at index {list} was not provided")
+}
+
+/// 宣言の（番号, 必須か）の並びと渡した番号から、足りない必須の定数があれば
+/// `ArtifactRejected { kind, reason }` を返す。Metal にも device にも触らない。
+///
+/// 呼び手は `compile_function`（kind は `"msl"`）と `create_pipeline_checked_from_metallib`（kind は `"metallib"`）。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn check_required_function_constants(
+    kind: &'static str,
+    declared: &[(usize, bool)],
+    provided: &[u32],
+) -> Result<(), ContractError> {
+    let missing = missing_required_constants(declared, provided);
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(ContractError::ArtifactRejected {
+            kind,
+            reason: missing_required_reason(&missing),
+        })
+    }
 }
 
 /// 世代の源が尽きて、ロストの世代を取り直せなかったことを表す。状態は変わっていない。
@@ -9185,11 +9206,11 @@ mod imp {
         TransferRecord, check_clear_record, check_copy_record, check_declared_operands,
         check_dispatch_args, check_handle_record, check_layout_matches_declared,
         check_recorded_buffers, check_recorded_transfers, check_reflected_operands,
-        check_token_owner, check_unique_slots, classify_pipeline_input, classify_reflected_buffer,
-        compile_plan, drive_table_with, driven_generation, encode_plan, finish_all, group_state_of,
-        missing_required_constants, missing_required_reason, observe_buffer, precheck_submit,
-        precheck_submit_many, prepare_constants, register_table, remove_issued, retire,
-        split_record_segments, take_next,
+        check_required_function_constants, check_token_owner, check_unique_slots,
+        classify_pipeline_input, classify_reflected_buffer, compile_plan, drive_table_with,
+        driven_generation, encode_plan, finish_all, group_state_of, observe_buffer,
+        precheck_submit, precheck_submit_many, prepare_constants, register_table, remove_issued,
+        retire, split_record_segments, take_next,
     };
     #[cfg(feature = "graphics")]
     use super::{
@@ -11999,6 +12020,19 @@ mod imp {
         error.localizedDescription().to_string()
     }
 
+    /// 関数が宣言する function constant を（番号, 必須か）の並びにする。読み取りだけ。
+    fn declared_function_constants(
+        function: &ProtocolObject<dyn MTLFunction>,
+    ) -> Vec<(usize, bool)> {
+        function
+            .functionConstantsDictionary()
+            .allValues()
+            .to_vec()
+            .iter()
+            .map(|c| (c.index(), c.required()))
+            .collect()
+    }
+
     impl MetalDevice {
         /// `create_pipeline` と同じ入力の分類・検査・コンパイル・特殊化で関数を作る。
         fn compile_function(
@@ -12031,21 +12065,12 @@ mod imp {
                     reason: format!("entry point `{entry_point}` was not found in the MSL source"),
                 }
             })?;
-            let declared: Vec<(usize, bool)> = base
-                .functionConstantsDictionary()
-                .allValues()
-                .to_vec()
-                .iter()
-                .map(|c| (c.index(), c.required()))
-                .collect();
             let provided: Vec<u32> = prepared.iter().map(|(index, _, _)| *index).collect();
-            let missing = missing_required_constants(&declared, &provided);
-            if !missing.is_empty() {
-                return Err(ContractError::ArtifactRejected {
-                    kind: "msl",
-                    reason: missing_required_reason(&missing),
-                });
-            }
+            check_required_function_constants(
+                "msl",
+                &declared_function_constants(&base),
+                &provided,
+            )?;
             let function = if !specialized {
                 base
             } else {
@@ -12392,6 +12417,8 @@ mod imp {
         ///
         /// slot の重複と宣言の次元数の検査、`metallib_path`（絶対パス）の検査は device とファイルに触る前に行う。
         /// MSL のソースからはコンパイルしない。読み込みの失敗と入口の名前が無いときは `ArtifactRejected { kind: "metallib" }`。
+        /// 取り出した関数が必須の function constant を宣言していれば、reflection の前に
+        /// `ArtifactRejected { kind: "metallib" }` で拒み、handle を発行せず表を変えない。
         /// 作った状態の reflection を宣言と照らし、違えば `InvalidArgument` で返して表を変えない。
         /// 模擬のロストの後は、slot と宣言とパスを照らす前に、呼んだ時点の世代を載せた `DeviceLost` を返す（TASK-557）。
         fn create_pipeline_checked_from_metallib(
@@ -12418,6 +12445,11 @@ mod imp {
                     kind: "metallib",
                     reason: format!("entry point `{entry_point}` was not found in the metallib"),
                 })?;
+            check_required_function_constants(
+                "metallib",
+                &declared_function_constants(&function),
+                &[],
+            )?;
             let (state, reflection) = self.reflect_function(&function)?;
             check_reflected_operands(declared, &reflection)?;
             self.register_pipeline(state, &layout)
@@ -14784,6 +14816,80 @@ mod imp {
             }
         }
 
+        /// metallib から取り出した関数の必須の function constant を、reflection の前に拒むことの確認。
+        #[cfg(feature = "artifact-inspection")]
+        mod required_constant_precheck {
+            use super::dispatch::metallib::{ScratchDir, build_metallib};
+            use super::*;
+            use fandhe_silicon_core::execution::DType;
+
+            const REQUIRED_MSL: &str = "#include <metal_stdlib>\n\
+                using namespace metal;\n\
+                constant uint N [[function_constant(0)]];\n\
+                kernel void k(device uint* out [[buffer(0)]]) { out[0] = N; }\n";
+
+            const PLAIN_MSL: &str = "#include <metal_stdlib>\n\
+                using namespace metal;\n\
+                kernel void k(device uint* out [[buffer(0)]]) { out[0] = 7u; }\n";
+
+            const OPTIONAL_MSL: &str = "#include <metal_stdlib>\n\
+                using namespace metal;\n\
+                constant uint N [[function_constant(0)]];\n\
+                constant bool HAS_N = is_function_constant_defined(N);\n\
+                kernel void k(device uint* out [[buffer(0)]]) { out[0] = HAS_N ? N : 7u; }\n";
+
+            fn declared() -> [OperandSpec<'static>; 1] {
+                [OperandSpec {
+                    slot: 0,
+                    dtype: DType::U32,
+                    shape: &[1],
+                    stride: &[1],
+                    alignment: 4,
+                }]
+            }
+
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn a_required_function_constant_in_a_metallib_is_rejected_before_the_pipeline_state() {
+                let device = new_device();
+                let hooks = device.artifact_hooks().expect("artifact hooks");
+                let dir = ScratchDir::new("required-constant");
+                let lib = build_metallib(&dir, "required", REQUIRED_MSL);
+                let declared = declared();
+                let before = device.lock_pipelines().map.len();
+                for _ in 0..2 {
+                    let err = hooks
+                        .create_pipeline_checked_from_metallib(&lib, "k", &declared)
+                        .expect_err("required constant must be rejected");
+                    assert_eq!(
+                        err,
+                        ContractError::ArtifactRejected {
+                            kind: "metallib",
+                            reason: "required function constant at index 0 was not provided"
+                                .to_string(),
+                        }
+                    );
+                    assert_eq!(device.lock_pipelines().map.len(), before);
+                }
+            }
+
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn metallibs_without_required_constants_still_build() {
+                let device = new_device();
+                let hooks = device.artifact_hooks().expect("artifact hooks");
+                let dir = ScratchDir::new("optional-constant");
+                let declared = declared();
+                for (name, source) in [("plain", PLAIN_MSL), ("optional", OPTIONAL_MSL)] {
+                    let lib = build_metallib(&dir, name, source);
+                    let before = device.lock_pipelines().map.len();
+                    let got = hooks.create_pipeline_checked_from_metallib(&lib, "k", &declared);
+                    assert!(got.is_ok(), "{name}: {got:?}");
+                    assert_eq!(device.lock_pipelines().map.len(), before + 1);
+                }
+            }
+        }
+
         /// 一覧が空の状態の確保は、全バイトが 0（MEM-2 のポインタ）。
         #[test]
         #[ignore = "touches the Metal device; run only in a dedicated device session"]
@@ -17104,7 +17210,7 @@ mod imp {
 
             /// TASK-492 のポインタ。事前にコンパイルした metallib と binary archive から作る経路の device の試験。
             #[cfg(feature = "artifact-inspection")]
-            mod metallib {
+            pub(super) mod metallib {
                 use super::*;
                 use fandhe_silicon_core::execution::DType;
                 use std::path::{Path, PathBuf};
@@ -17113,12 +17219,12 @@ mod imp {
                 static NEXT_SCRATCH: AtomicU64 = AtomicU64::new(0);
 
                 /// 試験ごとに新しく作る一時のディレクトリ。`Drop` で中身ごと消す。
-                struct ScratchDir {
+                pub(in super::super) struct ScratchDir {
                     path: PathBuf,
                 }
 
                 impl ScratchDir {
-                    fn new(tag: &str) -> Self {
+                    pub(in super::super) fn new(tag: &str) -> Self {
                         let n = NEXT_SCRATCH.fetch_add(1, Ordering::Relaxed);
                         let path = std::env::temp_dir().join(format!(
                             "fandhe-silicon-{}-{}-{}",
@@ -17130,7 +17236,7 @@ mod imp {
                         Self { path }
                     }
 
-                    fn path(&self) -> &Path {
+                    pub(in super::super) fn path(&self) -> &Path {
                         &self.path
                     }
                 }
@@ -17142,7 +17248,11 @@ mod imp {
                 }
 
                 /// `source` を `.metal` に書いて metallib にし、`.metal` と `.air` を消して metallib のパスを返す。
-                fn build_metallib(dir: &ScratchDir, name: &str, source: &str) -> PathBuf {
+                pub(in super::super) fn build_metallib(
+                    dir: &ScratchDir,
+                    name: &str,
+                    source: &str,
+                ) -> PathBuf {
                     let metal = dir.path().join(format!("{name}.metal"));
                     let air = dir.path().join(format!("{name}.air"));
                     let lib = dir.path().join(format!("{name}.metallib"));
@@ -27398,6 +27508,58 @@ mod precheck_tests {
             missing_required_reason(&[0, 3]),
             "required function constant at index 0, 3 was not provided"
         );
+    }
+
+    // ART-82
+    #[test]
+    fn required_constant_check_rejects_a_missing_required_index_for_msl_and_metallib() {
+        for kind in ["msl", "metallib"] {
+            let got = check_required_function_constants(kind, &[(0, true)], &[]);
+            assert_eq!(
+                got,
+                Err(ContractError::ArtifactRejected {
+                    kind,
+                    reason: missing_required_reason(&[0]),
+                })
+            );
+        }
+    }
+
+    // ART-82
+    #[test]
+    fn required_constant_check_passes_optional_provided_and_empty_declarations() {
+        type Case = (&'static [(usize, bool)], &'static [u32]);
+        let cases: [Case; 6] = [
+            (&[(0, false), (1, false)], &[]),
+            (&[(0, true), (1, true)], &[1, 0]),
+            (&[(0, true)], &[0, 7, 65535]),
+            (&[], &[]),
+            (&[], &[1]),
+            (&[(0, false)], &[0]),
+        ];
+        for kind in ["msl", "metallib"] {
+            for (declared, provided) in cases {
+                assert_eq!(
+                    check_required_function_constants(kind, declared, provided),
+                    Ok(())
+                );
+            }
+        }
+    }
+
+    // ART-82
+    #[test]
+    fn required_constant_check_lists_missing_indexes_once_in_ascending_order() {
+        let declared = [(3, true), (0, true), (1, false), (2, true), (3, true)];
+        for kind in ["msl", "metallib"] {
+            assert_eq!(
+                check_required_function_constants(kind, &declared, &[2]),
+                Err(ContractError::ArtifactRejected {
+                    kind,
+                    reason: "required function constant at index 0, 3 was not provided".to_string(),
+                })
+            );
+        }
     }
 
     #[test]
