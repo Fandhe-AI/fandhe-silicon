@@ -39,7 +39,7 @@ CI で動かす、機材（実機・GPU）の要らない検査の枠につい�
 | make | 1 行の呼び出しで終了コードをそのまま返す。中身の無いターゲットを置かない | [makefile](../.claude/rules/makefile.md) |
 | ステップ | `continue-on-error`・`\|\| true`・`if: always()` を付けない。条件で黙って飛ばさない。ジョブごと飛ばす条件を足すなら、`ci-complete` で明示的に許容する（`pr-title`、`test-hooks-macos`・`verify-macos` の先例） | `ci.yml` の現状。F4〜F6 が確かめる |
 | ジョブ | `ci-complete` の `needs` にあるジョブへ足す | `ci.yml`。F2 が確かめる |
-| 集約 | `ci-complete` は success 以外を失敗にする。skipped を許すのは、`pr-title` が `pull_request` 以外のイベントで skip された場合と、`test-hooks-macos`・`verify-macos` が main 向けの `pull_request` で変更のパスの判定が false の場合だけ | `ci.yml` の `ci-complete` |
+| 集約 | `ci-complete` は success 以外を失敗にする。skipped を許すのは、`pr-title` が `pull_request` 以外のイベントで skip された場合と、`test-hooks-macos`・`verify-macos` が `pull_request` で skip された場合だけ（2026-12-08 から。PR では起動せず main への push でだけ起動する。それまでは main 向けの `pull_request` で変更のパスの判定が false の場合だけ） | `ci.yml` の `ci-complete` |
 | 失敗することの確かめ | 検査ごとに合成 fixture の回帰テストを置き、違反の入力で非 0 終了と文言を確かめる。実物の違反をコミットしない。期待値を緩めない | `scripts/test-*-check.sh` の先例、[unsafe-policy](./unsafe-policy.md) の同じ考え方 |
 | 必須チェック | 登録は本リポの PR では変えない | [github-actions](../.claude/rules/github-actions.md)（「必須チェックと集約ジョブ」） |
 
