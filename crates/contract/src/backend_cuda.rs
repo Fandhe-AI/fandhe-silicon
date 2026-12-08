@@ -3888,6 +3888,10 @@ impl CudaDevice {
         if !write {
             return true;
         }
+        // 計算用の stream は同期しない。解決先は完了済みの投入が書いたもので、転送だけ専用の stream で待つ。
+        let Ok(transfer_stream) = self.stream.context().new_stream() else {
+            return false;
+        };
         writes.iter().all(|resolve| {
             let Some(entry) = buffers
                 .map
@@ -3919,7 +3923,8 @@ impl CudaDevice {
                         return false;
                     };
                     staging.fill(&bytes);
-                    let sent = self.send_upload_chunk(&mut entry.slice, from, &staging);
+                    let sent =
+                        self.send_resolve_chunk(&transfer_stream, &mut entry.slice, from, &staging);
                     finish_transfer(sent, staging).is_ok()
                 })
         })
@@ -4502,6 +4507,32 @@ impl CudaDevice {
                 })
             },
             || self.confirm_transfer(),
+        )
+    }
+
+    /// 解決の値の写し `staging` を専用の `transfer_stream` で `slice` の `from` からの範囲へ転送し、その stream だけを同期する。
+    /// 計算用の stream は待たないので、後ろに積まれた投入や門に左右されない。失敗したら転送の stream を待ち直す。
+    fn send_resolve_chunk(
+        &self,
+        transfer_stream: &Arc<CudaStream>,
+        slice: &mut CudaSlice<u8>,
+        from: usize,
+        staging: &UploadStaging,
+    ) -> (Result<(), ContractError>, bool) {
+        let bytes = &staging.0;
+        transfer_flow(
+            "memcpy_htod",
+            || {
+                let copied = transfer_stream
+                    .memcpy_htod(bytes, &mut slice.slice_mut(from..from + bytes.len()));
+                self.driver_result("memcpy_htod", copied, |e| backend_failure("memcpy_htod", e))
+            },
+            || {
+                self.driver_result("memcpy_htod", transfer_stream.synchronize(), |e| {
+                    backend_failure("memcpy_htod", e)
+                })
+            },
+            || transfer_stream.synchronize().is_ok(),
         )
     }
 

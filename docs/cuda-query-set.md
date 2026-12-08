@@ -20,7 +20,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | device の口 | `crates/contract/src/backend_cuda.rs` の `impl Device for CudaDevice` の `query_sets()` が `Some` を返す | 同ファイル |
 | 解決の記録の照らし | 同ファイルの `check_resolve_record` | 同ファイル |
 | 投入の時の解決先の照らし | 同ファイルの `check_submission_resolves`。`backend_cuda.rs` の `submit`・`submit_many` が呼ぶ | 同ファイル |
-| 値の組み立て | 同ファイルの `capture_events`・`resolve_values`・`value_runs`・`event_elapsed`（`unsafe` はここの 1 か所） | 同ファイル |
+| 値の組み立て | 同ファイルの `capture_events`・`resolve_values`・`value_runs`・`event_elapsed`（FFI を呼ぶ） | 同ファイル |
 | 完了の観測と書き込み | `backend_cuda.rs` の `observe_completions`・`settle_host_writes`・`write_resolves` | 同ファイル |
 | 試験 | `backend_cuda::query::tests`・`backend_cuda::resolve_settle_tests` | 下の「確かめ方」 |
 
