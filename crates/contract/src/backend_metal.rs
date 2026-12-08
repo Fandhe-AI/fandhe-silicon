@@ -5743,6 +5743,127 @@ fn metal_capability_of(
     query_from_table(table, feature, |rule| metal_evaluate(rule, snapshot))
 }
 
+/// probe の登録の行の数。`METAL_PROBE_TABLE` の長さに使う。
+#[cfg_attr(not(all(target_os = "macos", test)), allow(dead_code))]
+const METAL_PROBE_COUNT: usize = 3;
+
+/// probe の登録の 1 行。機能の鍵・コンパイルする MSL のソース・ソースの入口名。
+#[cfg_attr(not(all(target_os = "macos", test)), allow(dead_code))]
+struct MetalProbeRow {
+    feature: FeatureId,
+    source: &'static str,
+    entry: &'static str,
+}
+
+/// `half` の `fma` を使う probe のソース。
+#[cfg_attr(not(all(target_os = "macos", test)), allow(dead_code))]
+const METAL_PROBE_SOURCE_F16: &str = "#include <metal_stdlib>
+using namespace metal;
+kernel void fandhe_probe_f16(
+    device const half* a [[buffer(0)]],
+    device half* out [[buffer(1)]],
+    uint tid [[thread_index_in_threadgroup]]) {
+    out[tid] = fma(a[tid], a[tid], a[tid]);
+}
+";
+
+/// `simd_sum` を使う probe のソース。
+#[cfg_attr(not(all(target_os = "macos", test)), allow(dead_code))]
+const METAL_PROBE_SOURCE_SUBGROUP: &str = "#include <metal_stdlib>
+using namespace metal;
+kernel void fandhe_probe_subgroup(
+    device const uint* a [[buffer(0)]],
+    device uint* out [[buffer(1)]],
+    uint tid [[thread_index_in_threadgroup]]) {
+    out[tid] = simd_sum(a[tid]);
+}
+";
+
+/// `atomic<float>` の store と加算を使う probe のソース。
+#[cfg_attr(not(all(target_os = "macos", test)), allow(dead_code))]
+const METAL_PROBE_SOURCE_FLOAT32_ATOMIC: &str = "#include <metal_stdlib>
+using namespace metal;
+kernel void fandhe_probe_float32_atomic(
+    device const float* x [[buffer(0)]],
+    device atomic<float>* out [[buffer(1)]],
+    uint tid [[thread_index_in_threadgroup]]) {
+    atomic_store_explicit(&out[tid], 0.0f, memory_order_relaxed);
+    atomic_fetch_add_explicit(&out[tid], x[tid], memory_order_relaxed);
+}
+";
+
+/// probe の登録の表。行の順は `MetalProbeSnapshot` の欄の順と同じ。
+#[cfg_attr(not(all(target_os = "macos", test)), allow(dead_code))]
+static METAL_PROBE_TABLE: [MetalProbeRow; METAL_PROBE_COUNT] = [
+    MetalProbeRow {
+        feature: FEATURE_SHADER_F16,
+        source: METAL_PROBE_SOURCE_F16,
+        entry: "fandhe_probe_f16",
+    },
+    MetalProbeRow {
+        feature: FEATURE_SUBGROUP,
+        source: METAL_PROBE_SOURCE_SUBGROUP,
+        entry: "fandhe_probe_subgroup",
+    },
+    MetalProbeRow {
+        feature: FEATURE_SHADER_FLOAT32_ATOMIC,
+        source: METAL_PROBE_SOURCE_FLOAT32_ATOMIC,
+        entry: "fandhe_probe_float32_atomic",
+    },
+];
+
+/// probe の結果。登録の表の行の順に、パイプラインの作成までコンパイルが通ったかを持つ。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(all(target_os = "macos", test)), allow(dead_code))]
+struct MetalProbeSnapshot {
+    passed: [bool; METAL_PROBE_COUNT],
+}
+
+#[cfg_attr(not(all(target_os = "macos", test)), allow(dead_code))]
+impl MetalProbeSnapshot {
+    /// `feature` の行の結果。登録の無い鍵は `false`。
+    fn passed(&self, feature: FeatureId) -> bool {
+        METAL_PROBE_TABLE
+            .iter()
+            .position(|row| row.feature == feature)
+            .is_some_and(|i| self.passed[i])
+    }
+}
+
+/// probe が通った機能に返す値（`S3`・理由なし・根拠 `ProbeCompile`）。
+#[cfg_attr(not(all(target_os = "macos", test)), allow(dead_code))]
+const METAL_PROBE_PASSED_QUERY: CapabilityQuery = CapabilityQuery {
+    level: CapabilityLevel::S3,
+    unsupported_reason: None,
+    evidence: Some(CapabilityEvidence::ProbeCompile),
+};
+
+/// 表の値 `base` と probe の結果から値を決める純粋な関数。`base` が `S2` で、その機能の probe が
+/// 通ったときだけ `METAL_PROBE_PASSED_QUERY` を返し、ほかは `base` をそのまま返す。
+#[cfg_attr(not(all(target_os = "macos", test)), allow(dead_code))]
+fn metal_probe_apply(
+    base: CapabilityQuery,
+    probe: Option<&MetalProbeSnapshot>,
+    feature: FeatureId,
+) -> CapabilityQuery {
+    match probe {
+        Some(p) if base.level == CapabilityLevel::S2 && p.passed(feature) => {
+            METAL_PROBE_PASSED_QUERY
+        }
+        _ => base,
+    }
+}
+
+/// `metal_capability_of` の値に probe の結果を重ねた値。
+#[cfg_attr(not(all(target_os = "macos", test)), allow(dead_code))]
+fn metal_capability_with_probe(
+    snapshot: Option<&MetalCapabilitySnapshot>,
+    probe: Option<&MetalProbeSnapshot>,
+    feature: FeatureId,
+) -> CapabilityQuery {
+    metal_probe_apply(metal_capability_of(snapshot, feature), probe, feature)
+}
+
 #[cfg(test)]
 mod capability_tests {
     //! 能力の表と純粋な関数の確かめ（TASK-173。どの OS でも流れる）。
@@ -5817,20 +5938,61 @@ mod capability_tests {
         }
     }
 
+    /// probe が無い・全行が通らないときは `S0`・`S2`・`Unsupported` のどれか。
+    /// 全行が通ったときは、表の値が `S2` の登録の 3 鍵だけが `S3`・`ProbeCompile` になる。
     #[test]
-    fn no_key_returns_s3_or_above() {
+    fn s3_is_returned_only_for_probed_keys_when_s2_holds() {
+        let none_passed = MetalProbeSnapshot {
+            passed: [false; METAL_PROBE_COUNT],
+        };
+        let all_passed = MetalProbeSnapshot {
+            passed: [true; METAL_PROBE_COUNT],
+        };
+        let registered = [
+            FEATURE_SHADER_F16,
+            FEATURE_SUBGROUP,
+            FEATURE_SHADER_FLOAT32_ATOMIC,
+        ];
         for &key in FEATURE_QUERY_KEYS {
             for s in captures() {
-                let q = metal_capability_of(s.as_ref(), key);
-                assert!(
-                    matches!(
-                        q.level,
-                        CapabilityLevel::S0 | CapabilityLevel::S2 | CapabilityLevel::Unsupported
-                    ),
-                    "{key:?} {s:?}"
-                );
+                for probe in [None, Some(&none_passed)] {
+                    let q = metal_capability_with_probe(s.as_ref(), probe, key);
+                    assert!(
+                        matches!(
+                            q.level,
+                            CapabilityLevel::S0
+                                | CapabilityLevel::S2
+                                | CapabilityLevel::Unsupported
+                        ),
+                        "{key:?} {s:?}"
+                    );
+                }
+                let base = metal_capability_of(s.as_ref(), key);
+                let q = metal_capability_with_probe(s.as_ref(), Some(&all_passed), key);
+                if base.level == CapabilityLevel::S2 && registered.contains(&key) {
+                    assert_eq!(q.level, CapabilityLevel::S3, "{key:?} {s:?}");
+                    assert_eq!(q.unsupported_reason, None);
+                    assert_eq!(q.evidence, Some(CapabilityEvidence::ProbeCompile));
+                    assert_eq!(q, METAL_PROBE_PASSED_QUERY);
+                } else {
+                    assert_eq!(q, base, "{key:?} {s:?}");
+                }
             }
         }
+        let top = snap(Some(9));
+        let s3_keys: Vec<FeatureId> = FEATURE_QUERY_KEYS
+            .iter()
+            .copied()
+            .filter(|&k| {
+                metal_capability_with_probe(Some(&top), Some(&all_passed), k).level
+                    == CapabilityLevel::S3
+            })
+            .collect();
+        let mut want = registered.to_vec();
+        want.sort_by_key(|k| format!("{k:?}"));
+        let mut got = s3_keys;
+        got.sort_by_key(|k| format!("{k:?}"));
+        assert_eq!(got, want);
     }
 
     #[test]
@@ -5896,6 +6058,208 @@ mod capability_tests {
                 let s = g.map(snap);
                 check_query(key, metal_capability_of(s.as_ref(), key))
                     .unwrap_or_else(|e| panic!("{key:?} {g:?}: {e:?}"));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod probe_rule_tests {
+    //! probe の登録の表と `S3` を返す規則の確かめ（TASK-182。device に触れず、どの OS でも流れる）。
+    use super::*;
+    use fandhe_silicon_core::feature_key::FEATURE_QUERY_KEYS;
+
+    const REGISTERED: [FeatureId; 3] = [
+        FEATURE_SHADER_F16,
+        FEATURE_SUBGROUP,
+        FEATURE_SHADER_FLOAT32_ATOMIC,
+    ];
+
+    const S0: CapabilityQuery = CapabilityQuery {
+        level: CapabilityLevel::S0,
+        unsupported_reason: None,
+        evidence: None,
+    };
+    const YES: CapabilityQuery = CapabilityQuery {
+        level: CapabilityLevel::S2,
+        unsupported_reason: None,
+        evidence: Some(CapabilityEvidence::RuntimeApi),
+    };
+    const UNL: CapabilityQuery = UNLISTED_FEATURE_QUERY;
+    const S3P: CapabilityQuery = CapabilityQuery {
+        level: CapabilityLevel::S3,
+        unsupported_reason: None,
+        evidence: Some(CapabilityEvidence::ProbeCompile),
+    };
+
+    fn snap(g: Option<u8>) -> MetalCapabilitySnapshot {
+        MetalCapabilitySnapshot {
+            apple_family: g,
+            bc_texture_compression: false,
+        }
+    }
+
+    /// 捕捉の値 5 つ: 捕捉の失敗・Apple の family なし・世代 1・6・9。
+    fn captures() -> [Option<MetalCapabilitySnapshot>; 5] {
+        [
+            None,
+            Some(snap(None)),
+            Some(snap(Some(1))),
+            Some(snap(Some(6))),
+            Some(snap(Some(9))),
+        ]
+    }
+
+    const NONE_PASSED: MetalProbeSnapshot = MetalProbeSnapshot {
+        passed: [false; METAL_PROBE_COUNT],
+    };
+    const ALL_PASSED: MetalProbeSnapshot = MetalProbeSnapshot {
+        passed: [true; METAL_PROBE_COUNT],
+    };
+
+    #[test]
+    fn table_has_three_distinct_registered_keys_with_family_rows() {
+        assert_eq!(METAL_PROBE_TABLE.len(), 3);
+        for (i, row) in METAL_PROBE_TABLE.iter().enumerate() {
+            assert_eq!(row.feature, REGISTERED[i]);
+            assert!(FEATURE_QUERY_KEYS.contains(&row.feature));
+            assert!(
+                METAL_FEATURE_TABLE
+                    .iter()
+                    .any(|r| r.feature == row.feature
+                        && matches!(r.rule, MetalRule::AppleFamily { .. })),
+                "{:?}",
+                row.feature
+            );
+            for other in &METAL_PROBE_TABLE[i + 1..] {
+                assert_ne!(row.feature, other.feature);
+                assert_ne!(row.entry, other.entry);
+            }
+        }
+    }
+
+    #[test]
+    fn sources_contain_their_entry_and_syntax() {
+        for (row, needles) in METAL_PROBE_TABLE.iter().zip([
+            &["half"][..],
+            &["simd_sum"][..],
+            &["atomic<float>", "atomic_fetch_add_explicit"][..],
+        ]) {
+            assert!(
+                row.source.contains(&format!("kernel void {}(", row.entry)),
+                "{}",
+                row.entry
+            );
+            for n in needles {
+                assert!(row.source.contains(n), "{} {n}", row.entry);
+            }
+        }
+    }
+
+    #[test]
+    fn rule_matches_the_expected_table_for_every_capture_and_probe() {
+        // 行は f16・subgroup・atomic の順。
+        let expect_none: [[CapabilityQuery; 3]; 5] = [
+            [S0, S0, S0],
+            [UNL, UNL, UNL],
+            [YES, UNL, UNL],
+            [YES, UNL, UNL],
+            [YES, YES, YES],
+        ];
+        let expect_all: [[CapabilityQuery; 3]; 5] = [
+            [S0, S0, S0],
+            [UNL, UNL, UNL],
+            [S3P, UNL, UNL],
+            [S3P, UNL, UNL],
+            [S3P, S3P, S3P],
+        ];
+        for (ci, s) in captures().iter().enumerate() {
+            for (ki, key) in REGISTERED.iter().enumerate() {
+                assert_eq!(
+                    metal_capability_with_probe(s.as_ref(), None, *key),
+                    expect_none[ci][ki],
+                    "none {ci} {ki}"
+                );
+                assert_eq!(
+                    metal_capability_with_probe(s.as_ref(), Some(&NONE_PASSED), *key),
+                    expect_none[ci][ki],
+                    "failed {ci} {ki}"
+                );
+                assert_eq!(
+                    metal_capability_with_probe(s.as_ref(), Some(&ALL_PASSED), *key),
+                    expect_all[ci][ki],
+                    "passed {ci} {ki}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn one_failed_row_leaves_only_that_key_at_s2() {
+        let s = snap(Some(9));
+        for failed in 0..METAL_PROBE_COUNT {
+            let mut probe = ALL_PASSED;
+            probe.passed[failed] = false;
+            for (ki, key) in REGISTERED.iter().enumerate() {
+                let want = if ki == failed { YES } else { S3P };
+                assert_eq!(
+                    metal_capability_with_probe(Some(&s), Some(&probe), *key),
+                    want,
+                    "{failed} {ki}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn unregistered_keys_follow_the_table_even_when_all_probes_passed() {
+        let s = snap(Some(9));
+        for &key in FEATURE_QUERY_KEYS {
+            if REGISTERED.contains(&key) {
+                continue;
+            }
+            assert!(!ALL_PASSED.passed(key), "{key:?}");
+            assert_eq!(
+                metal_capability_with_probe(Some(&s), Some(&ALL_PASSED), key),
+                metal_capability_of(Some(&s), key),
+                "{key:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn apply_keeps_every_base_other_than_s2() {
+        let s1 = CapabilityQuery {
+            level: CapabilityLevel::S1,
+            unsupported_reason: None,
+            evidence: Some(CapabilityEvidence::RuntimeApi),
+        };
+        let no_api = CapabilityQuery {
+            level: CapabilityLevel::Unsupported,
+            unsupported_reason: Some(UnsupportedReason::NoApi),
+            evidence: None,
+        };
+        for base in [S0, s1, no_api, UNL, S3P] {
+            for key in REGISTERED {
+                assert_eq!(metal_probe_apply(base, Some(&ALL_PASSED), key), base);
+            }
+        }
+        for key in REGISTERED {
+            assert_eq!(metal_probe_apply(YES, Some(&ALL_PASSED), key), S3P);
+            assert_eq!(metal_probe_apply(YES, None, key), YES);
+        }
+    }
+
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn returned_values_pass_the_common_checks() {
+        use fandhe_silicon_core::capability_rule::check_query;
+        for &key in FEATURE_QUERY_KEYS {
+            for s in captures() {
+                for probe in [None, Some(&NONE_PASSED), Some(&ALL_PASSED)] {
+                    check_query(key, metal_capability_with_probe(s.as_ref(), probe, key))
+                        .unwrap_or_else(|e| panic!("{key:?} {s:?} {probe:?}: {e:?}"));
+                }
             }
         }
     }
