@@ -38,3 +38,11 @@
 
 - builder Agent（core-builder / backend-builder）は依存の追加・更新を行わない。必要と判断した場合は「承認事項」として main へ報告し、main がユーザーに確認する
 - reference-researcher は候補情報の収集までを行い、採否を判断しない
+
+## npm の依存（bundler の道具）
+
+- npm の依存は `wasm/node/bundler/` に限る
+- `package.json` は完全固定にする（`^`・`~`・範囲の禁止）
+- `package-lock.json` を追跡し、CI は `npm ci --ignore-scripts` で入れる
+- 追加・更新・削除は Cargo の依存と同じく承認制で、記録は [docs/wasm32-bundler-load-check.md](../../docs/wasm32-bundler-load-check.md) の道具の表に置く
+- `make deps-check` は npm を見ないので PR のレビューで確かめる（builder は npm の依存を自分で足さない）

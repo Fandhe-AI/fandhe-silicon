@@ -362,7 +362,21 @@ check "20 node version constant form" "$(grep -qE '^NODE_EXPECTED="v[0-9]+\.[0-9
 bad_req="$(grep -oE '(require|import)[ (][^)]*' "${NODE_SCRIPT}" | grep -vE '^require\("node:[a-z/_]+"|^require\(gluePath$' || true)"
 check "21 run-glue requires only node: builtins and the glue" "$([ -z "${bad_req}" ] && echo 0 || echo 1)"
 check "21 no eval / child_process" "$(grep -qE 'eval\(|new Function|child_process' "${NODE_SCRIPT}" && echo 1 || echo 0)"
-check "21 no npm package files" "$(git -C "${ROOT_DIR}" ls-files -- wasm scripts package.json package-lock.json node_modules | grep -qE '(^|/)(package\.json|package-lock\.json|node_modules/)' && echo 1 || echo 0)"
+check "21 no npm package files" "$(git -C "${ROOT_DIR}" ls-files -- wasm scripts package.json package-lock.json node_modules ':(exclude)wasm/node/bundler' | grep -qE '(^|/)(package\.json|package-lock\.json|node_modules/)' && echo 1 || echo 0)"
+# npm の置き場 wasm/node/bundler/ は、決まったファイルだけを追跡し、node_modules を無視し、依存を完全固定にする。
+bundler_files="$(git -C "${ROOT_DIR}" ls-files -- wasm/node/bundler)"
+bundler_stray="$(printf '%s\n' "${bundler_files}" | grep -vE '^wasm/node/bundler/(package\.json|package-lock\.json|[^/]+\.mjs)$' || true)"
+bundler_core="$(printf '%s\n' "${bundler_files}" | grep -cE '^wasm/node/bundler/(package\.json|package-lock\.json)$' || true)"
+check "21 bundler dir tracks only package.json, package-lock.json and *.mjs" "$([ -z "${bundler_stray}" ] && [ "${bundler_core}" -eq 2 ] && echo 0 || echo 1)"
+check "21 bundler node_modules is ignored" "$(git -C "${ROOT_DIR}" check-ignore -q wasm/node/bundler/node_modules/x && echo 0 || echo 1)"
+check "21 bundler dependencies are exact pins only" "$(python3 -I -c '
+import json, re, sys
+d = json.load(open(sys.argv[1]))
+deps = d.get("dependencies", {})
+ok = bool(deps) and all(re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", str(v)) for v in deps.values())
+ok = ok and not any(k in d for k in ("devDependencies", "optionalDependencies", "peerDependencies"))
+print(0 if ok else 1)
+' "${ROOT_DIR}/wasm/node/bundler/package.json" 2>/dev/null || echo 1)"
 
 # 22. 同梱の入力（偽 node が参照どおりの結果を返すと 0）。固定の行と生成の行（TASK-994）の両方を扱う
 # （生成の行が足されても、この項目を直さずに通る）。
