@@ -3616,8 +3616,9 @@ impl MemoryOps for VulkanDevice {
         ))
     }
 
-    /// 照らす順は、ハンドル（別 device は `DeviceMismatch`、世代違い・表に無い識別子は `InvalidArgument`）、記録した用途の
-    /// `UPLOAD`、コピー・クリアで最後に使った投入が終わっていないこと、範囲（いずれも `InvalidArgument`）。通れば永続にマップした
+    /// 照らす順は、ハンドル（別 device は `DeviceMismatch`、世代違い・表に無い識別子は `InvalidArgument`）、問合せの結果の
+    /// 解決先で、解決の投入の完了を確かめていないこと（`ResolveLedger::check_host_access`）、記録した用途の `UPLOAD`、
+    /// コピー・クリアで最後に使った投入が終わっていないこと、範囲（ハンドルの後はいずれも `InvalidArgument`）。通れば永続にマップした
     /// 領域へ写す。拒むときは内容を変えない。
     /// ロスト済みなら、呼んだ時点の世代を載せた `DeviceLost` を返す（`check_not_lost`）。
     fn upload(
