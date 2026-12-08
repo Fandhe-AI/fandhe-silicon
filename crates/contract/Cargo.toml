@@ -240,6 +240,10 @@ name = "backend_metal_hooks"
 required-features = ["backend-metal", "ext-interop", "fault-injection", "artifact-inspection"]
 
 [[test]]
+name = "backend_metal_imported"
+required-features = ["backend-metal"]
+
+[[test]]
 name = "backend_metal_offscreen_checks"
 required-features = ["backend-metal", "graphics"]
 
