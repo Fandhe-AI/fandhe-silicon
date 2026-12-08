@@ -401,6 +401,25 @@ fn c6_constant_longer_than_the_declared_bytes_is_rejected() {
     assert_eq!(run(&declared, &[], &exact, None), Ok(()));
 }
 
+// ART-93
+/// 定数が宣言の必要バイト数（u32 × 1 = 4）より長い 8 バイトなら C6 で拒否され、4 バイトなら通る（TASK-475 のポインタ）。
+#[test]
+fn c6_eight_byte_constant_for_one_u32_is_rejected() {
+    let declared = [spec(0, DType::U32, &[1])];
+    assert_eq!(required_bytes(&declared[0]), Some(4));
+    let long = [OperandConstant {
+        slot: 0,
+        bytes: &[0u8; 8],
+    }];
+    let rejected = run(&declared, &[], &long, None);
+    assert!(is_rejected_by(&rejected, "C6"), "{rejected:?}");
+    let exact = [OperandConstant {
+        slot: 0,
+        bytes: &[0u8; 4],
+    }];
+    assert_eq!(run(&declared, &[], &exact, None), Ok(()));
+}
+
 /// 宣言に無い `slot` の束縛は C7 で拒否され、宣言の `slot` なら通る（TASK-2952・BIND-38 のポインタ）。
 #[test]
 fn c7_undeclared_slot_in_bindings_is_rejected() {
