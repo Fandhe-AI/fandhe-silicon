@@ -192,6 +192,8 @@
 
 feature `fault-injection` の下では、上の表の「入口の返しとの対応」の `SubgroupSumF32`・`AtomicAdd` の行の動きが変わる。`Exec::query_route` の rustdoc（`crates/exec/src/entry.rs:160` 付近）は、`Err(ContractError::Unsupported { op: "query_route", backend })` を返すのを「差し込みの無い経路に届く呼び出し」に限っている。`Exec::inject_denormal` で差し込んだ (操作, 経路) の組に届く呼び出しは、`route_report`（`entry.rs:108`）が差し込みの値を判定として使うので `Ok` の報告を返す。差し込みの無い組は今までどおり `Err` を返す。feature を付けないビルドの動きは変わらない。
 
+feature `native-blocking-wait` で device が `native_kernels()` を持つときは、上の `Err(Unsupported { op: "query_route" })` の返しが次のとおり変わる（TASK-1347）。`GpuEmulated` は `run_f32_probe` の出力で判定した値を返す。`Native` は `run` の返しに従い、`run` の `Err`（`Unsupported { op: <操作名> }`・`DeviceLost` など）はそのまま返って保持しない。`native_kernels()` を持たない device と feature なしのビルドは変わらない。試験は `crates/exec/tests/native_probe_routes.rs`。
+
 確かめ方:
 
 ```text

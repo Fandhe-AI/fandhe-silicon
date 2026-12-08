@@ -47,5 +47,9 @@ required-features = ["fault-injection"]
 name = "length_device"
 required-features = ["native-blocking-wait"]
 
+[[test]]
+name = "native_probe_routes"
+required-features = ["native-blocking-wait"]
+
 [lints]
 workspace = true

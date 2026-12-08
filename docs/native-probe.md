@@ -42,6 +42,23 @@ private spec 側の記録に従う（ポインタのみ）。
 | `lost_is_returned_unchanged_and_buffers_freed` | ロストの後 | `DeviceLost` をそのまま返す。確保と解放が同数 |
 | `partial_allocation_failure_frees_allocated` | 出力が上限を超える | 確保した 1 つだけ解放 |
 
+## `Exec::probe` の配線（TASK-1347）
+
+`crates/exec/src/entry.rs` の `probe` が、feature `native-blocking-wait` のビルドで device が `native_kernels()` を持つとき、f32 の 2 操作の `Native`・`GpuEmulated` を `run_f32_probe` へつなぐ（要求は private な関数が作り、`n = 768`、`m` は `AtomicAdd` が `Some(3)`）。
+
+| feature | `native_kernels()` | 操作・経路 | 走るもの |
+| ---- | ---- | ---- | ---- |
+| あり | あり | f32 の 2 操作の `Native`・`GpuEmulated` | `run_f32_probe`。長さ 3 を照らし、`Err` はそのまま返す |
+| あり | なし | 同上 | `Unsupported`（今まで通り） |
+| なし | - | 同上 | `Unsupported`（今まで通り） |
+| どちらも | - | `Cpu` | host の関数 |
+
+試験は `crates/exec/tests/native_probe_routes.rs`（表は `docs/exec-denormal-judgment.md`）。
+
+```sh
+cargo test -p fandhe-silicon-exec --features native-blocking-wait,fault-injection
+```
+
 ## 確かめ方
 
 ```sh

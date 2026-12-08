@@ -54,6 +54,25 @@
 
 試しの実行の手段を持たない `Exec`（`new`・`deny_by_default` で作った値）で判定を求められた組は、`Err(ContractError::Unsupported { op: <入口の関数名 または "query_route">, .. })` を返し、保持しない。
 
+### `Native`・`GpuEmulated` の試しの実行（TASK-1347）
+
+feature `native-blocking-wait` のビルドで device が `native_kernels()` を持つとき、`SubgroupSumF32`・`AtomicAdd` の `Native`・`GpuEmulated` の試しの実行は core の `run_f32_probe` を 1 回呼び、読み戻した 3 つの出力を判定へ渡す。
+要求は `n = 768`、`m` は `AtomicAdd` が `Some(3)`・`SubgroupSumF32` が `None`。`Err` はそのまま返し、保持しない。
+feature が無いビルドと、`native_kernels()` を持たない device は上の `Unsupported` のまま。
+
+| 試験（`crates/exec/tests/native_probe_routes.rs`） | 確かめること |
+| ---- | ---- |
+| `gpu_emulated_is_judged_through_stub_kernels` | `GpuEmulated` が判定の値を返し、要求が 1 回だけ届く。2 回目は保持で増えない |
+| `native_is_judged_through_recording_kernels` | 記録する口を差すと `Native` が判定の値を返し、要求が 1 回届く |
+| `cpu_is_judged_on_host_without_device_requests` | `Cpu` は device に要求を出さない |
+| `stub_native_run_error_is_returned_unchanged` | 試験用の device の `Native` は `run` の `Unsupported { op: <操作名> }` をそのまま返す |
+| `devices_without_native_kernels_keep_unsupported` | `native_kernels()` が無いと `op` が `"query_route"` の `Unsupported` |
+| `lost_kernels_error_is_not_held` | `DeviceLost` を返し、保持しない |
+
+```sh
+cargo test -p fandhe-silicon-exec --features native-blocking-wait --test native_probe_routes
+```
+
 ### 試験の口
 
 試しの実行を差す口（`Exec` の欄と `with_probe`）は `#[cfg(test)]` だけにあり、公開の面には無い。
