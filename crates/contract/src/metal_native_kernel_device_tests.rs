@@ -434,6 +434,12 @@ mod device {
         };
         let after = read(&output, initial.len());
         let marker_after = read(&marker, 4);
+        drop(inputs);
+        for handle in input_handles {
+            memory.free(handle);
+        }
+        memory.free(output);
+        memory.free(marker);
         match result {
             Ok(()) => check_shape(op, n, m, route, &after, &marker_after)
                 .unwrap_or_else(|e| panic!("shape check failed for {request:?}: {e:?}")),
