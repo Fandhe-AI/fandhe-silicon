@@ -229,7 +229,7 @@ impl<'d> Exec<'d> {
     /// `Unsupported { op: <操作名> }` など）はそのまま返り、保持しない。
     /// `OpId::SubgroupSumF32`・`OpId::AtomicAdd` の `Route::Cpu` は判定を CPU で計算し、`f32_denormal` が
     /// `behavior: Preserve`・`basis: Observed` の報告を返す。
-    /// `query_ex` を 1 回だけ呼び、下-1 の投入・確保・読み出しを呼ばない。
+    /// `query_ex` を 1 回だけ呼ぶ。上の `run_f32_probe` による試しの実行を除き、下-1 の投入・確保・読み出しを呼ばない。
     pub fn query_route(
         &self,
         op: OpId,
