@@ -21,7 +21,7 @@ device に触る試験は `crates/contract/tests/backend_cuda_capability.rs`（f
 ## 能力の表と問合せ（1/4）
 
 device を作る時点（`request`）で、compute capability とホストメモリのマップの可否の属性（`CU_DEVICE_ATTRIBUTE_CAN_MAP_HOST_MEMORY`）を 1 回だけ捕捉する。
-`query`・`query_ex` は捕捉した値と能力の表だけから答え、下位の API を呼ばない。属性の読み取りの失敗は `request` を失敗させない。
+`query`・`query_ex` は捕捉した値・能力の表・`request` の中の probe の結果から答え、下位の API を呼ばない。属性の読み取りの失敗は `request` を失敗させない。
 
 表は次の 6 行:
 
@@ -46,7 +46,7 @@ device を作る時点（`request`）で、compute capability とホストメモ
 | 属性の値が 1・0 以外、または読み取りの失敗 | `S0` | なし | なし |
 | 表に行の無い鍵 | `Unsupported` | `UnknownFeature` | なし（core の `UNLISTED_FEATURE_QUERY`） |
 
-`S3` 以上を返す分岐は無い。
+`cuda_capability_of`（表）には `S3` 以上を返す分岐は無い。device の `query`・`query_ex` は登録の 3 鍵で probe が通ったときだけ `S3` を返す（[cuda-capability-probe](cuda-capability-probe.md)）。
 
 試験（device に触らない）:
 
@@ -79,7 +79,7 @@ device に触らない試験で、同じファイルの `tests` module にある
 
 | 試験 | 確かめること |
 | ---- | ------------ |
-| `rows_follow_the_compute_capability_and_the_attribute` | 閾値の 5 鍵が、`adapter_name` から読んだ compute capability が 7.5 以上なら `S2`、未満なら `Unsupported`。根拠はどれも `RuntimeApi`。`FEATURE_MAPPABLE_PRIMARY_BUFFERS` は「`S2`・理由なし」か「`Unsupported`・`NotSupported`」のどちらかで、根拠は `RuntimeApi`。ホストメモリ属性の取得に失敗した device では、この鍵だけ `S0`（理由・根拠なし）も許容する |
+| `rows_follow_the_compute_capability_and_the_attribute` | 閾値の 5 鍵が、`adapter_name` から読んだ compute capability が 7.5 以上なら、`FEATURE_SUBGROUP`・`FEATURE_SUBGROUP_BARRIER`・`FEATURE_SHADER_FLOAT32_ATOMIC` は `S3`・理由なし・`ProbeCompile`（NVRTC が読める device）、`FEATURE_EXPERIMENTAL_COOPERATIVE_MATRIX`・`FEATURE_SHADER_F16` は `S2`。未満ならどれも `Unsupported`。`S2` と `Unsupported` の根拠は `RuntimeApi`。`FEATURE_MAPPABLE_PRIMARY_BUFFERS` は「`S2`・理由なし」か「`Unsupported`・`NotSupported`」のどちらかで、根拠は `RuntimeApi`。ホストメモリ属性の取得に失敗した device では、この鍵だけ `S0`（理由・根拠なし）も許容する |
 | `every_key_passes_the_common_rules_without_s0` | 鍵の一覧のすべての鍵で `check_query_ex` が通り、`query` と `query_ex` の level が等しく、level が `S0` でない。鍵ごとに 1 行を標準出力に出す |
 
 確かめ方（device を使わない）: `cargo test -p fandhe-silicon-contract --features backend-cuda,test-support --test backend_cuda_capability` が `0 passed; 0 failed; 2 ignored` で終わること。

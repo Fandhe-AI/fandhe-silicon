@@ -27,6 +27,12 @@ fn new_device() -> Box<dyn Device> {
 }
 
 /// `adapter_name` の末尾の ` (cuda compute_capability=<major>.<minor>)` から値を読む。
+const S3_PROBED: CapabilityQuery = CapabilityQuery {
+    level: CapabilityLevel::S3,
+    unsupported_reason: None,
+    evidence: Some(CapabilityEvidence::ProbeCompile),
+};
+
 fn compute_capability(device: &dyn Device) -> (i32, i32) {
     let name = device.diagnostics().adapter_name;
     let tail = name
@@ -43,21 +49,30 @@ fn compute_capability(device: &dyn Device) -> (i32, i32) {
 fn rows_follow_the_compute_capability_and_the_attribute() {
     let device = new_device();
     let cc = compute_capability(device.as_ref());
-    let expected_level = if cc >= (7, 5) {
+    let supported = cc >= (7, 5);
+    let expected_level = if supported {
         CapabilityLevel::S2
     } else {
         CapabilityLevel::Unsupported
     };
+    for key in [FEATURE_EXPERIMENTAL_COOPERATIVE_MATRIX, FEATURE_SHADER_F16] {
+        let q = device.query_ex(key);
+        assert_eq!(q.level, expected_level, "{key:?}");
+        assert_eq!(q.evidence, Some(CapabilityEvidence::RuntimeApi), "{key:?}");
+    }
     for key in [
-        FEATURE_EXPERIMENTAL_COOPERATIVE_MATRIX,
-        FEATURE_SHADER_F16,
         FEATURE_SUBGROUP,
         FEATURE_SUBGROUP_BARRIER,
         FEATURE_SHADER_FLOAT32_ATOMIC,
     ] {
         let q = device.query_ex(key);
-        assert_eq!(q.level, expected_level, "{key:?}");
-        assert_eq!(q.evidence, Some(CapabilityEvidence::RuntimeApi), "{key:?}");
+        if supported {
+            // request の中で通った probe の値
+            assert_eq!(q, S3_PROBED, "{key:?}");
+        } else {
+            assert_eq!(q.level, CapabilityLevel::Unsupported, "{key:?}");
+            assert_eq!(q.evidence, Some(CapabilityEvidence::RuntimeApi), "{key:?}");
+        }
     }
     let m = device.query_ex(FEATURE_MAPPABLE_PRIMARY_BUFFERS);
     assert!(
