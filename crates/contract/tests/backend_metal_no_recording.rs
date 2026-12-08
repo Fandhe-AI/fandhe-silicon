@@ -7,6 +7,7 @@
 //! 間接コマンド・カウンタ・fence など）がコード本体に現れたら落とす。
 //! 描画の記録先の作成（TASK-843 のポインタ）だけは、render encoder の語と `setDepthStencilState` を持つ決まった行（字句・持ち主の関数・個数を固定）と、
 //! `graphics` の転送の中の 3 つの header の feature を許す。
+//! 描画の記録（`record_draw`）の 4 つの呼び出し（パイプラインの設定・頂点バッファと定数の束縛・三角形の描画）は、決まった行にだけ許す。
 //! ただし feature `fault-injection` の試験用の門の待ちを積む 1 行（`encode_gate_wait` の中）だけは除き、
 //! その行がコード本体にちょうど 1 つで、門の関数の中にあることを別の試験で照らす（TASK-319 のポインタ）。
 //! 問合せの組の作成・書き込み・解決（TASK-609 のポインタ）は、決まった行と 2 つの header の feature
@@ -91,6 +92,34 @@ const RENDER_ENCODER_LINES: &[(&str, &str, usize)] = &[
     (
         "type RenderEncoderObject = Retained<ProtocolObject<dyn MTLRenderCommandEncoder>>;",
         "type RenderEncoderObject = Retained<ProtocolObject<dyn MTLRenderCommandEncoder>>;",
+        1,
+    ),
+];
+
+/// 描画の記録の 4 語を持ってよい行（語、前後の空白を除いた行の頭の字句、持ち主、個数）。
+const DRAW_RECORD_LINES: &[(&str, &str, &str, usize)] = &[
+    (
+        "setRenderPipelineState",
+        "objc.setRenderPipelineState(",
+        "fn record_draw(",
+        1,
+    ),
+    (
+        "setVertexBuffer",
+        "unsafe { objc.setVertexBuffer_offset_atIndex(",
+        "fn record_draw(",
+        1,
+    ),
+    (
+        "setVertexBytes",
+        "unsafe { objc.setVertexBytes_length_atIndex(",
+        "fn record_draw(",
+        1,
+    ),
+    (
+        "drawPrimitives",
+        "unsafe { objc.drawPrimitives_vertexStart_vertexCount(",
+        "fn record_draw(",
         1,
     ),
 ];
@@ -182,7 +211,7 @@ fn code_lines() -> impl Iterator<Item = (usize, &'static str)> {
         .filter(|(_, line)| !line.trim_start().starts_with("//"))
 }
 
-const FIX_HINT: &str = "If you are adding operations beyond dispatch, buffer copy/clear recording and the creation of render recorders (or other encoders) to the Metal backend, \
+const FIX_HINT: &str = "If you are adding operations beyond dispatch, buffer copy/clear recording the creation of render recorders and the fixed draw-recording lines of `record_draw` (or other encoders) to the Metal backend, \
 write the synchronization rationale of the `// SAFETY:` comments around `contents()` and of the encoder \
 setters in src/backend_metal.rs (and the module-level comment) first, then update the tables in this test. \
 Also revisit how `free` and `release_finished` hand buffers to the reuse pool (release only when every \
@@ -203,6 +232,12 @@ fn backend_metal_code_has_no_words_beyond_compute_dispatch() {
                 continue;
             }
             if render_line && (*word == "renderCommandEncoder" || *word == "RenderCommandEncoder") {
+                continue;
+            }
+            if DRAW_RECORD_LINES
+                .iter()
+                .any(|(w, text, _, _)| w == word && line.trim().starts_with(text))
+            {
                 continue;
             }
             if *word == "resolveCounters"
@@ -527,6 +562,28 @@ const ENCODER_SAFETY: &[(&str, &[&str])] = &[
     ),
 ];
 
+/// 描画の記録の 3 つの呼び出しの印と、それぞれの `// SAFETY:` が含んでいなければならない語句。
+const DRAW_SAFETY: &[(&str, &[&str])] = &[
+    (
+        "setVertexBuffer_offset_atIndex",
+        &[
+            "Retained",
+            "記録先が保持",
+            "0〜30",
+            "表の錠",
+            "commit されず",
+        ],
+    ),
+    (
+        "setVertexBytes_length_atIndex",
+        &["長さ 1〜4096", "0〜30", "コピー", "表の錠"],
+    ),
+    (
+        "drawPrimitives_vertexStart_vertexCount",
+        &["呼び出し側の約束", "commit されない", "表の錠"],
+    ),
+];
+
 /// 標本の取り先の設定の 3 つの呼び出しの印と、それぞれの `// SAFETY:` が含んでいなければならない語句。
 const SAMPLE_ATTACHMENT_SAFETY: &[(&str, &[&str])] = &[
     (
@@ -583,6 +640,7 @@ fn backend_metal_contents_safety_comments_state_the_completed_submission_rationa
                 && !SAMPLE_ATTACHMENT_SAFETY
                     .iter()
                     .any(|(marker, _)| flat.contains(marker))
+                && !DRAW_SAFETY.iter().any(|(marker, _)| flat.contains(marker))
         })
         .collect();
     assert_eq!(
@@ -1018,6 +1076,77 @@ fn backend_metal_resolve_safety_comment_keeps_its_rationale() {
     assert!(
         misses.is_empty(),
         "the resolve SAFETY comment lost its rationale:\n{}",
+        misses.join("\n")
+    );
+}
+
+/// 描画の記録の 4 語の行は、字句・持ち主・個数が表のとおりで、ほかのコードの行にその語が無い。
+#[test]
+fn draw_record_words_sit_only_on_the_fixed_lines_of_record_draw() {
+    let code: Vec<(usize, &str)> = code_lines().collect();
+    let mut problems = Vec::new();
+    for (word, text, owner, count) in DRAW_RECORD_LINES {
+        let found: Vec<usize> = (0..code.len())
+            .filter(|i| code[*i].1.trim().starts_with(text))
+            .collect();
+        if found.len() != *count {
+            problems.push(format!("`{word}`: {} lines, expected {count}", found.len()));
+        }
+        for i in found {
+            let got = owner_of(&code, i);
+            if got != *owner {
+                problems.push(format!("`{word}` is in `{got}`, expected `{owner}`"));
+            }
+        }
+    }
+    for (no, line) in &code {
+        let lower = line.to_lowercase();
+        for (word, text, _, _) in DRAW_RECORD_LINES {
+            if lower.contains(&word.to_lowercase()) && !line.trim().starts_with(text) {
+                problems.push(format!(
+                    "src/backend_metal.rs:{no}: unexpected `{}`",
+                    line.trim()
+                ));
+            }
+        }
+    }
+    assert!(problems.is_empty(), "{}\n{FIX_HINT}", problems.join("\n"));
+}
+
+#[test]
+fn backend_metal_draw_safety_comments_state_the_validated_preconditions() {
+    let comments = safety_comments();
+    let mut misses = Vec::new();
+    for (marker, phrases) in DRAW_SAFETY {
+        let matching: Vec<_> = comments
+            .iter()
+            .filter(|(_, text)| flatten(text).contains(marker))
+            .collect();
+        if matching.len() != 1 {
+            misses.push(format!(
+                "expected exactly one `// SAFETY:` comment for `{marker}`, found {}",
+                matching.len()
+            ));
+            continue;
+        }
+        let (no, text) = matching[0];
+        let flat = flatten(text);
+        if flat.contains("contents()") {
+            misses.push(format!(
+                "src/backend_metal.rs:{no}: the `{marker}` SAFETY must not mention `contents()`"
+            ));
+        }
+        for phrase in *phrases {
+            if !flat.contains(phrase) {
+                misses.push(format!(
+                    "src/backend_metal.rs:{no}: missing `{phrase}` in the `{marker}` SAFETY comment"
+                ));
+            }
+        }
+    }
+    assert!(
+        misses.is_empty(),
+        "the draw SAFETY comments lost their preconditions:\n{}\n{FIX_HINT}",
         misses.join("\n")
     );
 }

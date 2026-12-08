@@ -1,6 +1,6 @@
 # Metal の背後実装の描画の記録（TASK-844）の所在と本リポの現状
 
-Metal の背後実装が、描画の受け付けで使う照らす順と値の検査の部品を置く。どれも device にも Metal の API にも触れない純粋な関数。
+Metal の背後実装が、描画の受け付けで使う照らす順と値の検査の部品（device にも Metal の API にも触れない純粋な関数）と、`draw_ex` の記録を置く。
 spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）。
 
 ## 記録の所在
@@ -71,3 +71,25 @@ cargo test -p fandhe-silicon-contract --no-default-features --features backend-m
 | `request_returns_the_value_check_error` | `check_values` の `Err` を返す |
 | `request_returns_the_looked_up_value` | 全部通れば `lookup` の値 |
 | `request_checks_lost_before_rejected` | ロストと `rejected` が同時ならロストが先 |
+
+## `draw_ex` の記録（2/6）
+
+`crates/contract/src/backend_metal.rs` の `MetalDevice::record_draw` が `draw_ex` の本体で、`draw_ex` は操作の名前 `draw_ex` を渡して呼ぶだけ。`draw` と `submit_render` は `Unsupported` を返す。
+
+照らす順は上の `draw_request` のとおり。表を引くときは、記録先の表・描画のパイプラインの表・バッファの表の順に、値を複製してから錠を放す（2 つの錠を同時に持たない）。表に無いときは、文が `{op}: ` で始まり、`RenderEncoder`・`PipelineHandle`・`BufferHandle` のどれかを含む `InvalidArgument` を返す。compute のパイプラインは描画のパイプラインの表に無いので拒まれる。値の検査は `check_draw_constants` と `check_attachment_formats` を順に当てる。
+
+通ったら、記録先の表の錠を持つ間に、次を順に記録して `Ok(())` を返す。
+
+1. `setRenderPipelineState`
+2. 頂点バッファを index `DRAW_VERTEX_BUFFER_INDEX`・offset 0 で束縛
+3. 定数ごとに、呼び出しの時点の値を slot の index へ束縛（定数が空なら何もしない）
+4. 三角形・開始頂点 0・頂点数 `vertex_count` の描画 1 回
+
+頂点数は頂点バッファの長さと照らさず、そのまま渡す。拒否した呼び出しは何も記録せず、記録先は続けて使える。記録先は束縛したバッファとパイプライン状態を、同じ物を重ねずに保持する。記録した描画は commit されず、`submit_render` は `Unsupported` を返す。
+
+確かめ方:
+
+```text
+cargo test -p fandhe-silicon-contract --test backend_metal_no_recording --test backend_metal_unsafe_count
+cargo clippy -p fandhe-silicon-contract --target aarch64-apple-darwin --all-targets --no-default-features --features backend-metal,graphics -- -D warnings
+```

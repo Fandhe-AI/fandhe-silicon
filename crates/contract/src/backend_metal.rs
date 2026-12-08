@@ -3387,14 +3387,14 @@ fn check_color_and_depth_targets(
 
 /// 描画の頂点バッファを束縛する頂点ステージの index。オフセットは 0。
 #[cfg(feature = "graphics")]
-#[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const DRAW_VERTEX_BUFFER_INDEX: usize = 0;
 
 /// 描画に渡す定数の (slot, 長さ) の列を照らす。引数の順に 1 件ずつ、slot が `MAX_DISPATCH_SLOT` を超える、
 /// 頂点バッファの index と同じ、前の件と同じ slot、長さ 0、長さが `MAX_CONSTANT_BYTES` を超える、の順に当て、
 /// 最初に当たった原因だけを `InvalidArgument`（文は `{op}: ` で始まる）で返す。全件の後に合計を照らす。
 #[cfg(feature = "graphics")]
-#[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn check_draw_constants(op: &'static str, constants: &[(u32, usize)]) -> Result<(), ContractError> {
     let mut seen = HashSet::new();
     for &(slot, len) in constants {
@@ -3424,7 +3424,7 @@ fn check_draw_constants(op: &'static str, constants: &[(u32, usize)]) -> Result<
 /// パイプラインと記録先の画素の形式を照らす。色が違う、深度の有無が違う、両方に深度があり形式が違う、の順に当て、
 /// 最初に当たった原因だけを `InvalidArgument`（文は `{op}: ` で始まる）で返す。
 #[cfg(feature = "graphics")]
-#[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn check_attachment_formats<T: PartialEq>(
     op: &'static str,
     pipeline_color: &T,
@@ -3454,7 +3454,7 @@ fn check_attachment_formats<T: PartialEq>(
 /// 識別子の食い違い（`DeviceMismatch`）、`rejected` の複製、`lookup`、`check_values` の順に当て、
 /// 先に当たった拒否の後の関数は呼ばない。
 #[cfg(feature = "graphics")]
-#[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn draw_request<T>(
     own_device_id: u64,
     check_not_lost: impl FnOnce() -> Result<(), ContractError>,
@@ -12299,8 +12299,8 @@ mod imp {
     #[cfg(feature = "graphics")]
     use objc2_metal::{
         MTLClearColor, MTLCompareFunction, MTLDepthStencilDescriptor, MTLDepthStencilState,
-        MTLLoadAction, MTLRenderPassColorAttachmentDescriptor, MTLRenderPassDescriptor,
-        MTLStoreAction,
+        MTLLoadAction, MTLPrimitiveType, MTLRenderPassColorAttachmentDescriptor,
+        MTLRenderPassDescriptor, MTLStoreAction,
     };
     #[cfg(feature = "fault-injection")]
     use objc2_metal::{MTLEvent, MTLSharedEvent};
@@ -12915,7 +12915,8 @@ mod imp {
         /// 描画先のテクスチャの表（色と深度）。テクスチャを作る間は錠を握らない。
         #[cfg(feature = "graphics")]
         targets: Mutex<TargetTable<TargetEntry>>,
-        /// 作った描画の記録先の表。投入せずに捨てた記録先も、device の破棄まで残る。錠は Metal の呼び出しの間は握らない。
+        /// 作った描画の記録先の表。投入せずに捨てた記録先も、device の破棄まで残る。記録先の作成では Metal の呼び出しの間は
+        /// 錠を握らない。描画の記録（`record_draw`）は、同じ encoder への設定が重ならないよう、錠を持つ間に行う。
         #[cfg(feature = "graphics")]
         render_encoders: Mutex<TargetTable<RenderRecording>>,
         /// `create_texture` が作ったテクスチャの表。テクスチャを作る間は錠を握らない。
@@ -16115,8 +16116,12 @@ mod imp {
                 color,
                 depth: depth.map(|input| input.texture),
                 depth_stencil: depth_state,
+                bound_buffers: Vec::new(),
+                bound_pipelines: Vec::new(),
                 #[cfg(test)]
                 descriptor,
+                #[cfg(test)]
+                drawn: Vec::new(),
             };
             let inserted = self.lock_render_encoders().try_insert(recording);
             match inserted {
@@ -16133,6 +16138,165 @@ mod imp {
         }
     }
 
+    /// `record_draw` が受け付けの照らしで表から引いた値。
+    #[cfg(feature = "graphics")]
+    struct DrawLookup {
+        color: Retained<ProtocolObject<dyn MTLTexture>>,
+        depth: Option<Retained<ProtocolObject<dyn MTLTexture>>>,
+        state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+        color_format: PixelFormat,
+        depth_format: Option<DepthFormat>,
+        buffer: MetalBuffer,
+    }
+
+    /// 同じ物（ポインタが同じ）が無いときだけ `item` を足す。
+    #[cfg(feature = "graphics")]
+    fn push_unique<T: objc2::Message>(list: &mut Vec<Retained<T>>, item: &Retained<T>) {
+        if !list
+            .iter()
+            .any(|held| std::ptr::eq(Retained::as_ptr(held), Retained::as_ptr(item)))
+        {
+            list.push(item.clone());
+        }
+    }
+
+    #[cfg(feature = "graphics")]
+    impl MetalDevice {
+        /// 開いたままの記録先に、パイプラインの設定・頂点バッファの束縛・定数の束縛・三角形の描画を記録する。
+        ///
+        /// 照らす順は `draw_request` のとおり。拒否したときは何も記録せず、記録先は続けて使える。
+        /// Metal の呼び出しは、記録先の表の錠を持つ間に行い、その間はほかの錠を取らない。
+        fn record_draw(
+            &self,
+            op: &'static str,
+            encoder: &RenderEncoder,
+            pipeline: &PipelineHandle,
+            vertex_buffer: &BufferHandle,
+            vertex_count: u32,
+            constants: &[ConstantBinding<'_>],
+        ) -> Result<(), ContractError> {
+            let missing = |what: &str| {
+                ContractError::InvalidArgument(format!(
+                    "{op}: {what} is not in this device's table"
+                ))
+            };
+            let found = super::draw_request(
+                self.id,
+                || self.check_not_lost(),
+                [
+                    encoder.__backend_device_id(),
+                    pipeline.__backend_device_id(),
+                    vertex_buffer.__backend_device_id(),
+                ],
+                encoder.__backend_rejected(),
+                || {
+                    let (color, depth) = {
+                        let table = self.lock_render_encoders();
+                        let entry = table
+                            .map
+                            .get(&encoder.__backend_id())
+                            .ok_or_else(|| missing("RenderEncoder"))?;
+                        (entry.color.clone(), entry.depth.clone())
+                    };
+                    let (state, color_format, depth_format) = {
+                        let pipelines = self.lock_pipelines();
+                        let entry = pipelines
+                            .render
+                            .get(&pipeline.__backend_id())
+                            .ok_or_else(|| missing("PipelineHandle"))?;
+                        (entry.state.clone(), entry.color_format, entry.depth_format)
+                    };
+                    let buffer = {
+                        let buffers = self.lock_buffers();
+                        let entry = buffers
+                            .map
+                            .get(&vertex_buffer.__backend_id())
+                            .ok_or_else(|| missing("BufferHandle"))?;
+                        if vertex_buffer.__backend_generation() != self.current_generation() {
+                            return Err(ContractError::InvalidArgument(format!(
+                                "{op}: BufferHandle generation does not match this device"
+                            )));
+                        }
+                        entry.buffer.clone()
+                    };
+                    Ok(DrawLookup {
+                        color,
+                        depth,
+                        state,
+                        color_format,
+                        depth_format,
+                        buffer,
+                    })
+                },
+                |found| {
+                    let sizes: Vec<(u32, usize)> = constants
+                        .iter()
+                        .map(|constant| (constant.slot, constant.bytes.len()))
+                        .collect();
+                    super::check_draw_constants(op, &sizes)?;
+                    let pipeline_depth = found
+                        .depth_format
+                        .map(|format| metal_depth_format(format, op))
+                        .transpose()?;
+                    let target_depth = found.depth.as_ref().map(|texture| texture.pixelFormat());
+                    super::check_attachment_formats(
+                        op,
+                        &metal_color_format(found.color_format, op)?,
+                        &found.color.pixelFormat(),
+                        pipeline_depth.as_ref(),
+                        target_depth.as_ref(),
+                    )
+                },
+            )?;
+            let count = to_usize(vertex_count)?;
+            let mut binds: Vec<(usize, &[u8])> = Vec::with_capacity(constants.len());
+            for constant in constants {
+                binds.push((to_usize(constant.slot)?, constant.bytes));
+            }
+            let mut table = self.lock_render_encoders();
+            let entry = table
+                .map
+                .get_mut(&encoder.__backend_id())
+                .ok_or_else(|| missing("RenderEncoder"))?;
+            let objc = &entry.encoder;
+            let index = super::DRAW_VERTEX_BUFFER_INDEX;
+            let triangle = MTLPrimitiveType::Triangle;
+            objc.setRenderPipelineState(&found.state);
+            // SAFETY: `setVertexBuffer_offset_atIndex` に渡すバッファは、この関数が表から複製した生きた `Retained` で、
+            // 下で記録先が保持する欄にも入れる。index は定数 `DRAW_VERTEX_BUFFER_INDEX` の 0 で、頂点バッファの
+            // 範囲 0〜30 に入り、offset は 0 である。encoder への設定は記録先の表の錠を持つ間にだけ行い、
+            // 別のスレッドが同じ encoder に同時に設定しない（表の錠）。記録した描画は commit されず、
+            // GPU がこのバッファを読む実行は無い。
+            unsafe { objc.setVertexBuffer_offset_atIndex(Some(&found.buffer), 0, index) };
+            for (slot, bytes) in &binds {
+                let pointer = NonNull::from(*bytes).cast::<c_void>();
+                // SAFETY: `setVertexBytes_length_atIndex` に渡す `pointer` は、長さ 1〜4096 の呼び出し側のスライスの先頭で、
+                // 呼び出しの間は借用しているので生きている。長さは `bytes.len()` と同じで、記録の前に長さ 1〜4096 と
+                // 合計 4096 以下を確かめた。index は記録の前に 0〜30 で、頂点バッファの index と重ならないことを確かめた。
+                // 値は呼び出しの中でコピーされ、戻った後にポインタは使われない（コピー）。encoder への設定は
+                // 記録先の表の錠を持つ間にだけ行う（表の錠）。
+                unsafe { objc.setVertexBytes_length_atIndex(pointer, bytes.len(), *slot) };
+            }
+            // SAFETY: `drawPrimitives_vertexStart_vertexCount` の頂点数は、呼び出し側がバッファの実容量に合わせる
+            // 呼び出し側の約束で、この関数は頂点バッファの長さと照らさない。記録は encode だけで、command buffer は
+            // commit されない。`submit_render` は `Unsupported` を返すので、記録した描画を実行する経路は無い。
+            // encoder への設定は記録先の表の錠を持つ間にだけ行う（表の錠）。
+            unsafe { objc.drawPrimitives_vertexStart_vertexCount(triangle, 0, count) };
+            push_unique(&mut entry.bound_buffers, &found.buffer);
+            push_unique(&mut entry.bound_pipelines, &found.state);
+            #[cfg(test)]
+            entry.drawn.push(RecordedDraw {
+                vertex_count: count,
+                vertex_buffer_index: index,
+                vertex_buffer_offset: 0,
+                constants: binds
+                    .iter()
+                    .map(|(slot, bytes)| (*slot, bytes.to_vec()))
+                    .collect(),
+            });
+            Ok(())
+        }
+    }
     /// 描画パスの記述子の色の添え物 0 を取る。
     #[cfg(feature = "graphics")]
     fn color_attachment_zero(
@@ -16162,9 +16326,26 @@ mod imp {
         color: Retained<ProtocolObject<dyn MTLTexture>>,
         depth: Option<Retained<ProtocolObject<dyn MTLTexture>>>,
         depth_stencil: Option<Retained<ProtocolObject<dyn MTLDepthStencilState>>>,
+        /// 描画で束縛したバッファ。同じ物は 1 つだけ保持する。
+        bound_buffers: Vec<MetalBuffer>,
+        /// 描画で設定したパイプライン状態。同じ物は 1 つだけ保持する。
+        bound_pipelines: Vec<Retained<ProtocolObject<dyn MTLRenderPipelineState>>>,
         /// 試験専用。作った描画パスの記述子。製品のビルドには無い。
         #[cfg(test)]
         descriptor: Retained<MTLRenderPassDescriptor>,
+        /// 試験専用。呼んだ描画の引数の記録。製品のビルドには無い。
+        #[cfg(test)]
+        drawn: Vec<RecordedDraw>,
+    }
+
+    /// 試験専用。描画の記録で呼んだ引数。複製した定数は (slot, bytes) の並び。
+    #[cfg(all(test, feature = "graphics"))]
+    #[allow(dead_code)]
+    struct RecordedDraw {
+        vertex_count: usize,
+        vertex_buffer_index: usize,
+        vertex_buffer_offset: usize,
+        constants: Vec<(usize, Vec<u8>)>,
     }
 
     /// 深度の添え物と depth-stencil 状態の設定に使う、表から引いた値。
@@ -16909,13 +17090,20 @@ mod imp {
 
         fn draw_ex(
             &self,
-            _encoder: &mut RenderEncoder,
-            _pipeline: &PipelineHandle,
-            _vertex_buffer: &BufferHandle,
-            _vertex_count: u32,
-            _vertex_constants: &[ConstantBinding<'_>],
+            encoder: &mut RenderEncoder,
+            pipeline: &PipelineHandle,
+            vertex_buffer: &BufferHandle,
+            vertex_count: u32,
+            vertex_constants: &[ConstantBinding<'_>],
         ) -> Result<(), ContractError> {
-            graphics_unsupported("draw_ex")
+            self.record_draw(
+                "draw_ex",
+                encoder,
+                pipeline,
+                vertex_buffer,
+                vertex_count,
+                vertex_constants,
+            )
         }
 
         fn set_pipeline(
