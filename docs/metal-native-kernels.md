@@ -11,7 +11,7 @@ feature `native-blocking-wait` のビルドにだけある。
 | MSL のソース（N・G の 8 入口） | `crates/contract/src/backend_metal/native_kernels.metal` |
 | device に触らない部品（入口名・起動の値・params・検査の順） | `crates/contract/src/backend_metal.rs` の `native_run` |
 | `MetalDevice` の `Device::native_kernels`・`NativeKernelOps::run`・パイプラインの表 | 同ファイルの `mod imp` |
-| 試験 | 同ファイルの `native_kernel_tests`（device に触らない）と、`mod imp` の `native_kernel_device_tests`（`#[ignore]` 付き。4 操作の境界長・計算結果・印を device で確かめる） |
+| 試験 | 同ファイルの `native_kernel_tests`（device に触らない）と、`mod imp` の `native_kernel_device_tests`（`#[ignore]` 付き。4 操作の境界長・計算結果・印を device で確かめる）。出力の形の試験は `crates/contract/src/metal_native_kernel_device_tests.rs` |
 
 ## 入口と束縛
 
@@ -51,4 +51,21 @@ feature `native-blocking-wait` のビルドにだけある。
 ```bash
 cargo test -p fandhe-silicon-contract --features backend-metal,native-blocking-wait native_kernel_tests
 make verify
+```
+
+## 出力の形の試験（4/5）
+
+`crates/contract/src/metal_native_kernel_device_tests.rs` は、値を比べず出力の形だけを確かめる。単体試験のビルドにだけ置く。
+
+- 純粋な試験（どの OS でも流れる）:
+    - 長さの表（13 通り）と m の表（3 通り）。
+    - 出力の長さ（総和は 256 要素ごとのブロック、atomic の加算は m）と、ブロックの区切り・atomic の入力の割り振り。
+    - 番兵（`0xA5`）と印の初期値。
+    - 形の判定の関数が、正しい形を通し、番兵のまま・余白の書き換え・印の違い・長さの不足を拒むこと。
+- device の要る試験（macOS。`#[ignore = "requires a Metal device"]`）: 操作 × 経路ごとに、13 通りの長さ（atomic の加算は m ごとにも）で `run` を呼ぶ。
+    - 出力の範囲の全要素が番兵から変わり、余白は `0xA5` のまま、印が経路の値（`0x4E`・`0x47`）になる。
+    - 経路 `Native` が `Unsupported` を返す device では、能力の段階が S2〜S6 でないことを確かめ、出力と印が元のままであることを確かめる。
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-metal,test-support,native-blocking-wait metal_native_kernel_device_tests
 ```
