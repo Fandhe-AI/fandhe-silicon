@@ -161,8 +161,8 @@ use fandhe_silicon_core::error::{CompletionState, ContractError, UnsupportedReas
 use fandhe_silicon_core::execution::{
     __BackendSharedEncoderCloser, __backend_next_encoder_id, Binding, BindingLayout, CacheKey,
     CommandEncoder, CommandQueue, ComputeOps, ConstantBinding, ImportedSemaphoreHandle,
-    OperandSpec, PipelineHandle, PipelineInput, SubmitToken, ThreadgroupMemory, required_bytes,
-    validate_declared_operands,
+    OperandSpec, PipelineHandle, PipelineInput, QUERY_SIZE, SubmitToken, ThreadgroupMemory,
+    required_bytes, validate_declared_operands,
 };
 #[cfg(feature = "fault-injection")]
 use fandhe_silicon_core::fault::FaultHooks;
@@ -183,6 +183,7 @@ use fandhe_silicon_core::memory::{
     BufferHandle, BufferUsage, MemoryOps, UsageRole, validate_allocation_size,
     validate_buffer_range, validate_usage_for_role,
 };
+use fandhe_silicon_core::query_set::ResolveLedger;
 use fandhe_silicon_core::validation::{ValidationCallback, ValidationIntake, ValidationReporter};
 
 /// この provider が受け持つ背後実装。
@@ -1670,6 +1671,8 @@ struct Submissions<G> {
     stalled: Option<u64>,
     /// `wait_blocking` の待ちが失敗した通し番号と、その呼び出しが返した値。
     wait_failures: BTreeMap<u64, ContractError>,
+    /// 解決を含み、完了を観測した呼び出しの中でホストが解決先へ書き終えていない通し番号。完了を返さない。
+    host_writes_due: BTreeSet<u64>,
 }
 
 /// `on_complete` に渡された callback。
@@ -1686,6 +1689,7 @@ impl<G> Submissions<G> {
             callbacks: Vec::new(),
             stalled: None,
             wait_failures: BTreeMap::new(),
+            host_writes_due: BTreeSet::new(),
         }
     }
 
@@ -1700,6 +1704,9 @@ impl<G> Submissions<G> {
     fn state_of(&self, sequence: u64, classify: impl Fn(&G) -> GroupState) -> CompletionState {
         if self.wait_failures.contains_key(&sequence) {
             return CompletionState::Lost;
+        }
+        if self.host_writes_due.contains(&sequence) {
+            return CompletionState::Pending;
         }
         if let Some(group) = self.pending.get(&sequence) {
             if self.stalled == Some(sequence) {
@@ -1718,7 +1725,8 @@ impl<G> Submissions<G> {
         }
     }
 
-    /// 回収してから通し番号の完了状態を返す。`poll` と `on_complete` から呼ぶ。
+    /// 回収してから通し番号の完了状態を返す。単体の試験が使う。
+    #[cfg(test)]
     fn reclaim_and_state_of(
         &mut self,
         sequence: u64,
@@ -1805,6 +1813,7 @@ impl<G> Submissions<G> {
         self.pending.contains_key(&sequence)
             || self.failed.contains(&sequence)
             || self.wait_failures.contains_key(&sequence)
+            || self.host_writes_due.contains(&sequence)
     }
 
     /// `wait_blocking` が待つ前に、通し番号から次の一歩を決める。呼ぶ前に `reclaim` しておく。表を変えない。
@@ -1861,6 +1870,73 @@ impl<G> Submissions<G> {
         }
         None
     }
+}
+
+/// 解決の書き込みの決着の 1 件。
+enum HostWriteVerdict {
+    /// 完了をまだ観測できていない。
+    Keep,
+    /// 書かずに外す（ロスト・失敗した投入）。
+    Skip,
+    /// 完了を観測した。書いてから外す。
+    Write,
+}
+
+/// 書き込み待ちの通し番号を昇順に決着させる。呼ぶ前に `reclaim` しておく。
+///
+/// `write(通し番号, 書くか)` は解決先へ書く（書かないときは捕まえた値を捨てる）。書けたら `true`。
+/// ロスト済み・失敗した投入・完了の問合せが失敗した番号は書かずに外す。完了を観測した番号は書いてから外し、
+/// 書けなければ失敗の集合へ移す（以後は `Lost`）。未完了と、回収が止まった先頭は残す。
+fn settle_host_writes<G>(
+    subs: &mut Submissions<G>,
+    lost: bool,
+    classify: impl Fn(&G) -> GroupState,
+    mut write: impl FnMut(u64, bool) -> bool,
+) {
+    let due: Vec<u64> = subs.host_writes_due.iter().copied().collect();
+    for sequence in due {
+        let abandoned =
+            lost || subs.failed.contains(&sequence) || subs.wait_failures.contains_key(&sequence);
+        let verdict = if abandoned {
+            HostWriteVerdict::Skip
+        } else {
+            match subs.pending.get(&sequence) {
+                None => HostWriteVerdict::Write,
+                Some(_) if subs.stalled == Some(sequence) => HostWriteVerdict::Keep,
+                Some(group) => match classify(group) {
+                    GroupState::Completed => HostWriteVerdict::Write,
+                    GroupState::Pending => HostWriteVerdict::Keep,
+                    GroupState::Failed => HostWriteVerdict::Skip,
+                },
+            }
+        };
+        match verdict {
+            HostWriteVerdict::Keep => {}
+            HostWriteVerdict::Skip => {
+                subs.host_writes_due.remove(&sequence);
+                write(sequence, false);
+            }
+            HostWriteVerdict::Write => {
+                subs.host_writes_due.remove(&sequence);
+                if !write(sequence, true) {
+                    subs.pending.remove(&sequence);
+                    subs.failed.insert(sequence);
+                }
+            }
+        }
+    }
+}
+
+/// 2 つの錠を「バッファの表 → 投入済みの表」の順に取り、`observe` で完了を観測してから返す。
+fn lock_observed<A, B>(
+    first: impl FnOnce() -> A,
+    second: impl FnOnce() -> B,
+    observe: impl FnOnce(&mut A, &mut B),
+) -> (A, B) {
+    let mut a = first();
+    let mut b = second();
+    observe(&mut a, &mut b);
+    (a, b)
 }
 
 /// `wait_blocking` が待つ前に投入済みの表から決める次の一歩。
@@ -1971,6 +2047,14 @@ enum TransferRecord {
         query_set: RecordedQuerySet,
         index: u32,
     },
+    /// `resolve_query_set` が照らしの後に積む解決 1 件。長さ 0 は積まない。
+    Resolve {
+        query_set: RecordedQuerySet,
+        first_query: u32,
+        query_count: u32,
+        dst: RecordedBuffer,
+        dst_offset: u64,
+    },
 }
 
 /// 記録した問合せの組。識別子と払い出しの世代で指し、event は持たない。
@@ -1995,6 +2079,7 @@ impl TransferRecord {
                 })
                 .collect(),
             TransferRecord::Timestamp { .. } => Vec::new(),
+            TransferRecord::Resolve { dst, .. } => vec![*dst],
         }
     }
 }
@@ -2358,6 +2443,15 @@ enum TransferJob {
         generation: u64,
         index: u32,
     },
+    /// 照らしを通った解決 1 件。積む時に範囲の枠の event を捕まえて投入に持たせる。
+    Resolve {
+        query_set_id: u64,
+        generation: u64,
+        first_query: u32,
+        query_count: u32,
+        dst: u64,
+        dst_offset: u64,
+    },
 }
 
 impl TransferJob {
@@ -2375,6 +2469,7 @@ impl TransferJob {
                 })
                 .collect(),
             TransferJob::Timestamp { .. } => Vec::new(),
+            TransferJob::Resolve { dst, .. } => vec![*dst],
         }
     }
 }
@@ -2670,6 +2765,30 @@ fn plan_transfers(
                 generation: query_set.generation,
                 index: *index,
             }),
+            TransferRecord::Resolve {
+                query_set,
+                first_query,
+                query_count,
+                dst,
+                dst_offset,
+            } => {
+                let bytes = u64::from(*query_count)
+                    .checked_mul(QUERY_SIZE)
+                    .ok_or_else(|| {
+                        ContractError::InvalidArgument(
+                            "recorded transfer range exceeds the buffer".into(),
+                        )
+                    })?;
+                transfer_range(*dst_offset, bytes, length_of(dst.buffer_id)?)?;
+                Ok(TransferJob::Resolve {
+                    query_set_id: query_set.query_set_id,
+                    generation: query_set.generation,
+                    first_query: *first_query,
+                    query_count: *query_count,
+                    dst: dst.buffer_id,
+                    dst_offset: *dst_offset,
+                })
+            }
         })
         .collect()
 }
@@ -3083,6 +3202,10 @@ struct Buffers {
     pool: ReusePool<CudaSlice<u8>, CudaEvent>,
     /// 表から外したが、最後に使った投入の完了を確かめられていないバッファ。
     pending: PendingReleases<BufferEntry>,
+    /// 解決先のバッファごとの、解決の投入の完了を確かめたかの台帳。
+    resolves: ResolveLedger,
+    /// 投入の通し番号ごとの、ホストが解決先へ書く値の元。完了を最初に観測した呼び出しの中で書いて外す。
+    resolve_writes: BTreeMap<u64, Vec<query::ResolveWrite<CudaEvent>>>,
 }
 
 /// 表から外したが、最後に使った投入の完了を確かめられていないバッファの列。バッファの表の錠の中に置く。
@@ -3431,6 +3554,8 @@ fn teardown_ready<G>(
     classify: impl Fn(&G) -> GroupState,
 ) -> Vec<(CompletionCallback, CompletionState)> {
     let mut ready = Vec::new();
+    // 破棄では解決先へ書かない。
+    subs.host_writes_due.clear();
     if synced {
         subs.reclaim(&classify);
         ready = subs.take_ready(generation, &classify);
@@ -3689,17 +3814,13 @@ impl CudaDevice {
                         return Err(error);
                     }
                 }
-                self.lock_submissions()
-                    .reclaim_and_state_of(sequence, |e| self.classify_event(e))
+                self.observed_state_of(sequence)
             }
             Some(limit) => {
                 let started = std::time::Instant::now();
                 wait_until_limit(
                     limit,
-                    || {
-                        self.lock_submissions()
-                            .reclaim_and_state_of(sequence, |e| self.classify_event(e))
-                    },
+                    || self.observed_state_of(sequence),
                     || started.elapsed(),
                     std::thread::sleep,
                 )?
@@ -3719,6 +3840,90 @@ impl CudaDevice {
         }
     }
 
+    /// バッファの表 → 投入済みの表の順に錠を取り、完了を観測してから返す。
+    fn lock_observed(
+        &self,
+    ) -> (
+        MutexGuard<'_, Buffers>,
+        MutexGuard<'_, Submissions<Arc<CudaEvent>>>,
+    ) {
+        lock_observed(
+            || self.lock(),
+            || self.lock_submissions(),
+            |buffers, subs| self.observe_completions(buffers, subs),
+        )
+    }
+
+    /// 投入済みの表を回収し、完了した解決の投入の値を解決先へ書く。呼ぶ側が「バッファの表 → 投入済みの表」の順で錠を持つ。
+    ///
+    /// 書き込みの失敗はその投入を失敗として扱い（以後は `Lost`）、確かめた状態にしない。ロストの後は書かない。
+    fn observe_completions(&self, buffers: &mut Buffers, subs: &mut Submissions<Arc<CudaEvent>>) {
+        subs.reclaim(|e| self.classify_event(e));
+        if subs.host_writes_due.is_empty() {
+            return;
+        }
+        let lost = self.is_lost();
+        settle_host_writes(
+            subs,
+            lost,
+            |e| self.classify_event(e),
+            |sequence, write| self.write_resolves(buffers, sequence, write),
+        );
+    }
+
+    /// 回収してから通し番号の完了状態を返す。バッファの表の錠を先に取る。
+    fn observed_state_of(&self, sequence: u64) -> CompletionState {
+        let (_buffers, subs) = self.lock_observed();
+        subs.state_of(sequence, |e| self.classify_event(e))
+    }
+
+    /// 通し番号の投入が捕まえた解決を、記録の順に解決先へ書く。`write` が偽なら捕まえた値を捨てるだけ。書けたら `true`。
+    ///
+    /// 値は基準の event からの経過（ナノ秒）で、添字の順に連続する区間ごとに転送して同期を確かめる。
+    /// 表に無い解決先（解放を遅らせている）と、書かれていない添字は書かず、失敗にしない。
+    fn write_resolves(&self, buffers: &mut Buffers, sequence: u64, write: bool) -> bool {
+        let Some(writes) = buffers.resolve_writes.remove(&sequence) else {
+            return true;
+        };
+        if !write {
+            return true;
+        }
+        writes.iter().all(|resolve| {
+            let Some(entry) = buffers
+                .map
+                .get_mut(&resolve.dst)
+                .filter(|entry| entry.generation == resolve.dst_generation)
+            else {
+                return true;
+            };
+            let values = query::resolve_values(&resolve.events, |event| {
+                self.driver_result(
+                    "event_elapsed",
+                    query::event_elapsed(&self.base_event, event),
+                    |e| backend_failure("event_elapsed", e),
+                )
+            });
+            let Ok(values) = values else {
+                return false;
+            };
+            query::value_runs(resolve.dst_offset, &values)
+                .into_iter()
+                .all(|(offset, bytes)| {
+                    let Ok(from) = usize::try_from(offset) else {
+                        return false;
+                    };
+                    if self.is_lost() {
+                        return false;
+                    }
+                    let Ok(mut staging) = UploadStaging::with_capacity(bytes.len()) else {
+                        return false;
+                    };
+                    staging.fill(&bytes);
+                    let sent = self.send_upload_chunk(&mut entry.slice, from, &staging);
+                    finish_transfer(sent, staging).is_ok()
+                })
+        })
+    }
     /// 識別子のバッファのうち、読み戻しの窓の中にあるものがあればその識別子を返す。印の錠だけを短く取る。
     fn readback_marked(&self, buffer_ids: &[u64]) -> Option<u64> {
         self.readback
@@ -3815,17 +4020,19 @@ impl CudaDevice {
         &self,
         subs: &mut Submissions<Arc<CudaEvent>>,
         generation: u64,
-        map: &mut BTreeMap<u64, BufferEntry>,
+        buffers: &mut Buffers,
         jobs: &[TransferJob],
     ) -> Result<SubmitToken, ContractError> {
+        let map = &mut buffers.map;
         let mut launches = self.prepare_launches(map, jobs)?;
         let mut staged = Vec::new();
+        let mut resolves = Vec::new();
         let sequence = subs.issue(|| {
             #[cfg(feature = "fault-injection")]
             self.gate.attach_with(|latch| {
                 guard_memory_panic("launch_host_function", || self.launch_gate(latch))
             })?;
-            self.launch_transfers(map, jobs, &mut launches, &mut staged)?;
+            self.launch_transfers(map, jobs, &mut launches, &mut staged, &mut resolves)?;
             guard_memory_panic("record_event", || {
                 self.driver_result("record_event", self.stream.record_event(None), |e| {
                     backend_failure("record_event", e)
@@ -3839,6 +4046,13 @@ impl CudaDevice {
             }
         }
         self.commit_timestamps(staged);
+        if !resolves.is_empty() {
+            for write in &resolves {
+                buffers.resolves.register_resolve(write.dst, sequence);
+            }
+            buffers.resolve_writes.insert(sequence, resolves);
+            subs.host_writes_due.insert(sequence);
+        }
         Ok(SubmitToken::__backend_new(generation, sequence, self.id))
     }
 
@@ -3848,12 +4062,14 @@ impl CudaDevice {
     /// driver の失敗と panic は `BackendFailure`（`op` は `memcpy_dtod`・`memset_zeros`・`cuLaunchKernel`。driver の sticky error は `DeviceLost`）で、積んだ分は戻さない。
     /// dispatch の件は `launches` の先頭から順に 1 件ずつ取って起動する。
     /// 書き込みの件は時刻つきの event を記録して `staged` に積む（`BackendFailure` の `op` は `record_event`）。
+    /// 解決の件は stream に何も積まず、範囲の枠の event を `resolves` に捕まえる。
     fn launch_transfers(
         &self,
         map: &mut BTreeMap<u64, BufferEntry>,
         jobs: &[TransferJob],
         launches: &mut std::vec::IntoIter<PreparedLaunch<'_>>,
         staged: &mut Vec<query::StagedTimestamp<CudaEvent>>,
+        resolves: &mut Vec<query::ResolveWrite<CudaEvent>>,
     ) -> Result<(), ContractError> {
         let unknown = || ContractError::InvalidArgument("unknown buffer handle".into());
         for job in jobs {
@@ -3925,6 +4141,28 @@ impl CudaDevice {
                         generation,
                         index,
                         event: Arc::new(event),
+                    });
+                }
+                TransferJob::Resolve {
+                    query_set_id,
+                    generation,
+                    first_query,
+                    query_count,
+                    dst,
+                    dst_offset,
+                } => {
+                    let dst_generation = map.get(&dst).map(|e| e.generation).ok_or_else(unknown)?;
+                    resolves.push(query::ResolveWrite {
+                        dst,
+                        dst_generation,
+                        dst_offset,
+                        events: self.capture_resolve_events(
+                            staged,
+                            query_set_id,
+                            generation,
+                            first_query,
+                            query_count,
+                        ),
                     });
                 }
             }
@@ -4159,9 +4397,7 @@ impl CudaDevice {
             return;
         }
         let finished = catch_unwind(AssertUnwindSafe(|| {
-            let mut buffers = self.lock();
-            let mut subs = self.lock_submissions();
-            subs.reclaim(|e| self.classify_event(e));
+            let (mut buffers, subs) = self.lock_observed();
             let finished = buffers
                 .pending
                 .take_finished(|sequence| subs.is_unfinished(sequence));
@@ -4361,8 +4597,7 @@ impl CudaDevice {
         // ロストへ移した後の通知と古い世代の callback を、終端になった callback より先に呼ぶ（模擬のロストと同じ順）。
         let early_panic = self.deliver_lost();
         let (judged, ready) = {
-            let mut subs = self.lock_submissions();
-            subs.reclaim(|e| self.classify_event(e));
+            let (_buffers, mut subs) = self.lock_observed();
             let judged = self.current_generation();
             (judged, subs.take_ready(judged, |e| self.classify_event(e)))
         };
@@ -4453,6 +4688,7 @@ impl CudaDevice {
             offset,
             len,
         )?;
+        buffers.resolves.check_host_access(src.__backend_id())?;
         // 表の錠より後に宣言するので、戻るときは表の錠より先に印が外れる。
         let _mark = ReadbackMark::new(&self.readback, src.__backend_id());
         // 確保できなければ abort せず `AllocationFailed` で返す。
@@ -4870,6 +5106,7 @@ impl MemoryOps for CudaDevice {
             dst_offset,
             bytes.len() as u64,
         )?;
+        buffers.resolves.check_host_access(dst.__backend_id())?;
         if bytes.is_empty() {
             return Ok(());
         }
@@ -4937,12 +5174,13 @@ impl MemoryOps for CudaDevice {
             let Some(entry) = removed else {
                 return;
             };
+            buffers.resolves.release(buffer.__backend_id());
             match entry.last_submission {
                 // 番号を持つ投入が使っていないバッファは、投入済みの表に触らない。
                 None => Some(entry),
                 Some(sequence) => {
                     let mut subs = self.lock_submissions();
-                    subs.reclaim(|e| self.classify_event(e));
+                    self.observe_completions(&mut buffers, &mut subs);
                     let released = hold_or_release(
                         entry,
                         Some(sequence),
@@ -5180,17 +5418,19 @@ impl CommandQueue for CudaDevice {
             ));
         }
         let result = {
-            let mut buffers = self.lock();
-            let mut subs = self.lock_submissions();
-            subs.reclaim(|e| self.classify_event(e));
+            let (mut buffers, mut subs) = self.lock_observed();
             let generation = self.current_generation();
             self.check_not_lost()
                 .and_then(|()| reject_wait("submit(wait)", wait))
                 .and_then(|()| self.open.claim(&[commands.__backend_id()]))
                 .and_then(|records| self.plan(&buffers.map, &records))
                 .and_then(|jobs| {
+                    query::check_submission_resolves(&jobs, &buffers.resolves)?;
+                    Ok(jobs)
+                })
+                .and_then(|jobs| {
                     commands.__backend_disarm_closer();
-                    self.issue_event(&mut subs, generation, &mut buffers.map, &jobs)
+                    self.issue_event(&mut subs, generation, &mut buffers, &jobs)
                 })
         };
         self.release_finished();
@@ -5229,9 +5469,7 @@ impl CommandQueue for CudaDevice {
             }
         }
         let result = {
-            let mut buffers = self.lock();
-            let mut subs = self.lock_submissions();
-            subs.reclaim(|e| self.classify_event(e));
+            let (mut buffers, mut subs) = self.lock_observed();
             let generation = self.current_generation();
             self.check_not_lost()
                 .and_then(|()| {
@@ -5243,10 +5481,14 @@ impl CommandQueue for CudaDevice {
                 })
                 .and_then(|records| self.plan(&buffers.map, &records))
                 .and_then(|jobs| {
+                    query::check_submission_resolves(&jobs, &buffers.resolves)?;
+                    Ok(jobs)
+                })
+                .and_then(|jobs| {
                     for command in &mut commands {
                         command.__backend_disarm_closer();
                     }
-                    self.issue_event(&mut subs, generation, &mut buffers.map, &jobs)
+                    self.issue_event(&mut subs, generation, &mut buffers, &jobs)
                 })
         };
         self.release_finished();
@@ -5266,14 +5508,12 @@ impl CommandQueue for CudaDevice {
         if check_token_owner(&token, self.id, self.current_generation()).is_err() {
             return CompletionState::Lost;
         }
-        let state = {
-            let mut subs = self.lock_submissions();
-            subs.reclaim_and_state_of(token.sequence, |e| self.classify_event(e))
-        };
+        let state = self.observed_state_of(token.sequence);
         self.drive_callbacks();
         if self.is_lost() {
             return CompletionState::Lost;
         }
+        self.lock().resolves.observe_poll(token.sequence, state);
         state
     }
     /// 終端の状態で `callback` をちょうど 1 回呼ぶ。待たない。
@@ -5287,12 +5527,12 @@ impl CommandQueue for CudaDevice {
             return;
         }
         let terminal = {
-            let mut subs = self.lock_submissions();
+            let (_buffers, mut subs) = self.lock_observed();
             // 世代は表の錠の中で読み直す。
             if token.generation != self.current_generation() {
                 Some((callback, CompletionState::Lost))
             } else {
-                let state = subs.reclaim_and_state_of(token.sequence, |e| self.classify_event(e));
+                let state = subs.state_of(token.sequence, |e| self.classify_event(e));
                 match delivered_state(state, token.generation, self.current_generation()) {
                     CompletionState::Pending => {
                         subs.callbacks
@@ -5337,8 +5577,7 @@ impl CommandQueue for CudaDevice {
         self.release_finished();
         check_wait_token(self.is_lost(), &token, self.id, self.current_generation())?;
         let (step, event) = {
-            let mut subs = self.lock_submissions();
-            subs.reclaim(|e| self.classify_event(e));
+            let (_buffers, subs) = self.lock_observed();
             let step = subs.wait_step(token.sequence);
             let event = match step {
                 WaitStep::Wait => subs.pending.get(&token.sequence).cloned(),
@@ -5357,7 +5596,11 @@ impl CommandQueue for CudaDevice {
         };
         self.release_finished();
         self.drive_callbacks();
-        self.check_not_lost().and(result)
+        let outcome = self.check_not_lost().and(result);
+        self.lock()
+            .resolves
+            .observe_completion_result(token.sequence, &outcome);
+        outcome
     }
     /// dispatch 1 件を、記録の時点に照らしてから記録先に積む。stream へ積むのは投入の時。
     ///
@@ -19990,5 +20233,141 @@ mod raster_blend_feature_device_tests {
     #[ignore = "requires a CUDA device"]
     fn dual_source_blending_is_provided_by_vulkan_over_the_device() {
         assert_provided_by_vulkan_over_the_device(FEATURE_DUAL_SOURCE_BLENDING);
+    }
+}
+/// 解決の書き込みの決着・錠の順・書き込み待ちの間の完了状態（device に触らない）。
+#[cfg(test)]
+mod resolve_settle_tests {
+    use std::cell::RefCell;
+
+    use super::*;
+
+    /// 通し番号 1.. を払い出し、解決の書き込み待ちに入れた表。
+    fn table(states: &[GroupState]) -> Submissions<GroupState> {
+        let mut subs = Submissions::<GroupState>::new();
+        for state in states {
+            let state = *state;
+            let sequence = subs.issue(|| Ok(state)).unwrap();
+            subs.host_writes_due.insert(sequence);
+        }
+        subs
+    }
+
+    fn settle(
+        subs: &mut Submissions<GroupState>,
+        lost: bool,
+        writes: &RefCell<Vec<(u64, bool)>>,
+        ok: bool,
+    ) {
+        subs.reclaim(|g| *g);
+        settle_host_writes(
+            subs,
+            lost,
+            |g| *g,
+            |sequence, write| {
+                writes.borrow_mut().push((sequence, write));
+                ok || !write
+            },
+        );
+    }
+
+    /// 完了した番号は最初の観測で 1 回だけ書き、書くまで完了を返さない。
+    // CMD-51
+    #[test]
+    fn completed_sequence_is_written_once_in_order() {
+        let mut subs = table(&[GroupState::Completed, GroupState::Completed]);
+        assert_eq!(
+            subs.state_of(1, |g| *g),
+            CompletionState::Pending,
+            "no completion before the write"
+        );
+        let writes = RefCell::new(Vec::new());
+        settle(&mut subs, false, &writes, true);
+        assert_eq!(*writes.borrow(), [(1, true), (2, true)]);
+        assert!(subs.host_writes_due.is_empty());
+        assert_eq!(subs.state_of(1, |g| *g), CompletionState::Complete);
+        settle(&mut subs, false, &writes, true);
+        assert_eq!(writes.borrow().len(), 2);
+    }
+
+    /// 未完了の番号と、回収が止まった先頭は書かない。後ろの完了は書く。
+    #[test]
+    fn pending_and_stalled_sequences_are_kept() {
+        let mut subs = table(&[GroupState::Pending, GroupState::Completed]);
+        let writes = RefCell::new(Vec::new());
+        settle(&mut subs, false, &writes, true);
+        assert_eq!(*writes.borrow(), [(2, true)]);
+        assert!(subs.host_writes_due.contains(&1));
+        assert_eq!(
+            subs.state_of(1, |_| GroupState::Completed),
+            CompletionState::Pending
+        );
+        assert!(subs.is_unfinished(1));
+    }
+
+    /// 正常でない完了とロストでは書かずに外し、捕まえた値は捨てる。
+    #[test]
+    fn failed_or_lost_sequences_do_not_write() {
+        let mut subs = table(&[GroupState::Failed, GroupState::Completed]);
+        let writes = RefCell::new(Vec::new());
+        settle(&mut subs, false, &writes, true);
+        assert_eq!(*writes.borrow(), [(1, false), (2, true)]);
+        assert_eq!(subs.state_of(1, |g| *g), CompletionState::Lost);
+
+        let mut subs = table(&[GroupState::Completed]);
+        let writes = RefCell::new(Vec::new());
+        settle(&mut subs, true, &writes, true);
+        assert_eq!(*writes.borrow(), [(1, false)]);
+        assert!(subs.host_writes_due.is_empty());
+
+        let mut subs = table(&[GroupState::Completed]);
+        subs.mark_wait_failure(1, failed_wait_error());
+        let writes = RefCell::new(Vec::new());
+        settle(&mut subs, false, &writes, true);
+        assert_eq!(*writes.borrow(), [(1, false)]);
+    }
+
+    /// 書き込みの失敗は、その投入を失敗の集合へ移し、完了を返さない。
+    #[test]
+    fn a_failed_write_turns_the_submission_into_a_failure() {
+        let mut subs = table(&[GroupState::Completed]);
+        let writes = RefCell::new(Vec::new());
+        settle(&mut subs, false, &writes, false);
+        assert_eq!(*writes.borrow(), [(1, true)]);
+        assert!(subs.failed.contains(&1));
+        assert!(subs.pending.is_empty());
+        assert_eq!(subs.state_of(1, |g| *g), CompletionState::Lost);
+        assert!(subs.is_unfinished(1));
+        assert!(matches!(subs.wait_step(1), WaitStep::Failed(_)));
+    }
+
+    /// 錠は「バッファの表 → 投入済みの表」の順に取り、観測はその後。
+    #[test]
+    fn locks_are_taken_buffers_first() {
+        let order = RefCell::new(Vec::new());
+        let _ = lock_observed(
+            || {
+                order.borrow_mut().push("buffers");
+                1u8
+            },
+            || {
+                order.borrow_mut().push("submissions");
+                2u8
+            },
+            |a, b| {
+                assert_eq!((*a, *b), (1, 2));
+                order.borrow_mut().push("observe");
+            },
+        );
+        assert_eq!(*order.borrow(), ["buffers", "submissions", "observe"]);
+    }
+
+    /// 破棄の回収は解決先へ書かない。
+    #[test]
+    fn teardown_drops_pending_host_writes() {
+        let mut subs = table(&[GroupState::Completed]);
+        let ready = teardown_ready(&mut subs, true, 1, |g| *g);
+        assert!(ready.is_empty());
+        assert!(subs.host_writes_due.is_empty());
     }
 }

@@ -2,7 +2,8 @@
 //!
 //! 組は専用の錠の表の項目で持ち、CUDA の資源は組ごとには確保しない。作る前に、ロスト・個数・種類の順に照らす。
 //! タイムスタンプの書き込みは記録先に積み、投入で時刻つきの event を stream に記録して添字の枠へ入れる。
-//! 結果の解決は `Unsupported` を返す。基準の event は device の作成で 1 つ記録して同期する。
+//! 結果の解決は記録だけを足し、投入で範囲の枠の event を捕まえる。値は投入の完了を最初に観測した呼び出しの中で、ホストが解決先へ書く。
+//! 基準の event は device の作成で 1 つ記録して同期する。
 //!
 //! spec との対応: TASK-623（ポインタ表記。説明は `docs/cuda-query-set.md`）。
 
@@ -10,12 +11,17 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use fandhe_silicon_core::error::ContractError;
-use fandhe_silicon_core::execution::{QUERY_SIZE, validate_query_set_count};
-use fandhe_silicon_core::query_set::{QuerySetDescriptor, QuerySetHandle, QuerySetOps, QueryType};
+use fandhe_silicon_core::execution::{
+    QUERY_SIZE, validate_query_resolve, validate_query_set_count,
+};
+use fandhe_silicon_core::query_set::{
+    QuerySetDescriptor, QuerySetHandle, QuerySetOps, QueryType, RecordedUse, ResolveLedger,
+};
 
 use super::{
-    BACKEND, BufferHandle, CommandEncoder, CudaDevice, CudaEvent, RecordedQuerySet, TransferRecord,
-    backend_failure, remove_issued,
+    BACKEND, BufferHandle, CommandEncoder, CudaDevice, CudaEvent, DriverError, RecordedBuffer,
+    RecordedQuerySet, TransferJob, TransferOperand, TransferRecord, UsageRole, backend_failure,
+    check_transfer_operand, check_transfer_usage, remove_issued,
 };
 
 /// 刻みの周期（ナノ秒 / 刻み）。
@@ -214,6 +220,208 @@ pub(super) fn check_timestamp_record(
     })
 }
 
+/// 解決の記録の範囲の引数。組の中の最初の添字・個数・解決先の offset。
+#[derive(Debug, Clone, Copy)]
+pub(super) struct ResolveRange {
+    pub(super) first_query: u32,
+    pub(super) query_count: u32,
+    pub(super) dst_offset: u64,
+}
+
+/// 記録先・ロスト・組のハンドル（device・表・世代・種類と個数）を、この順に照らして表の事実を返す。device に触らない。
+fn check_query_set_handle(
+    encoder_open: bool,
+    ensure_not_lost: impl FnOnce() -> Result<(), ContractError>,
+    operand: QuerySetOperand,
+) -> Result<QuerySetFacts, ContractError> {
+    if !encoder_open {
+        return Err(ContractError::InvalidArgument(
+            "encoder is not open on this device".into(),
+        ));
+    }
+    ensure_not_lost()?;
+    if !operand.same_device {
+        return Err(ContractError::DeviceMismatch);
+    }
+    let not_live = || ContractError::InvalidArgument("query set handle is not live".into());
+    let entry = operand.entry.ok_or_else(not_live)?;
+    if entry.generation != operand.generation {
+        return Err(ContractError::InvalidArgument(
+            "query set handle generation does not match".into(),
+        ));
+    }
+    if entry.ty != operand.ty || entry.count != operand.count {
+        return Err(not_live());
+    }
+    Ok(entry)
+}
+
+/// `resolve_query_set` の記録の時点の照らし。device に触らない。
+///
+/// - 照らす順: 記録先が開いている・ロスト・組のハンドル・解決先のバッファ（device・世代・表・大きさ）・解決先の用途
+///   （`QUERY_RESOLVE`）・範囲と整列と長さ・確かめていない解決先
+/// - `ledger_check`: 解決先を解決として台帳に当てた結果。呼び出し側が表の錠の中で求める
+/// - 戻り値: 通って `query_count` が 0 なら `Ok(None)`（何も記録しない）。それ以外は記録先に足す記録
+pub(super) fn check_resolve_record(
+    encoder_open: bool,
+    ensure_not_lost: impl FnOnce() -> Result<(), ContractError>,
+    set: QuerySetOperand,
+    dst: TransferOperand,
+    range: ResolveRange,
+    ledger_check: Result<(), ContractError>,
+) -> Result<Option<TransferRecord>, ContractError> {
+    let facts = check_query_set_handle(encoder_open, ensure_not_lost, set)?;
+    let dst_entry = check_transfer_operand(dst)?;
+    check_transfer_usage(
+        "resolve_query_set",
+        dst_entry.usage,
+        UsageRole::QueryResolveDestination,
+    )?;
+    validate_query_resolve(
+        facts.count,
+        QUERY_SIZE,
+        range.first_query,
+        range.query_count,
+        dst_entry.allocation_len,
+        range.dst_offset,
+    )?;
+    if range.query_count == 0 {
+        return Ok(None);
+    }
+    ledger_check?;
+    Ok(Some(TransferRecord::Resolve {
+        query_set: RecordedQuerySet {
+            query_set_id: set.id,
+            generation: set.generation,
+        },
+        first_query: range.first_query,
+        query_count: range.query_count,
+        dst: RecordedBuffer {
+            buffer_id: dst_entry.buffer_id,
+            generation: dst_entry.generation,
+        },
+        dst_offset: range.dst_offset,
+    }))
+}
+
+/// 投入の時の、確かめていない解決先の照らし。`jobs` は渡した記録先の順につないだ 1 列で、1 つの投入として台帳に当てる。
+/// 外れれば `InvalidArgument`。台帳は変えない。
+pub(super) fn check_submission_resolves(
+    jobs: &[TransferJob],
+    ledger: &ResolveLedger,
+) -> Result<(), ContractError> {
+    let ids: Vec<Vec<u64>> = jobs.iter().map(TransferJob::buffer_ids).collect();
+    let uses: Vec<RecordedUse<'_>> = jobs
+        .iter()
+        .zip(&ids)
+        .map(|(job, ids)| match job {
+            TransferJob::Resolve { dst, .. } => RecordedUse::Resolve { destination: *dst },
+            _ => RecordedUse::Buffers(ids),
+        })
+        .collect();
+    ledger.check_submission(&uses)
+}
+
+/// 投入が捕まえた、解決 1 件の値の元。添字ごとの event（書かれていない添字は `None`）と、書き込み先。
+pub(super) struct ResolveWrite<E> {
+    pub(super) dst: u64,
+    pub(super) dst_generation: u64,
+    pub(super) dst_offset: u64,
+    pub(super) events: Vec<Option<Arc<E>>>,
+}
+
+/// 解決の範囲の枠の event を捕まえる。同じ投入の中で先に積んだ書き込み（`staged`。後のものが優先）、無ければ組の表の枠。
+///
+/// 表に無い組・世代の違う組・枠が空の添字は `None`。
+pub(super) fn capture_events<E>(
+    table: &QuerySetTable<E>,
+    staged: &[StagedTimestamp<E>],
+    query_set_id: u64,
+    generation: u64,
+    first_query: u32,
+    query_count: u32,
+) -> Vec<Option<Arc<E>>> {
+    let entry = table
+        .map
+        .get(&query_set_id)
+        .filter(|entry| entry.generation == generation);
+    (first_query..first_query.saturating_add(query_count))
+        .map(|index| {
+            staged
+                .iter()
+                .rev()
+                .find(|item| {
+                    item.query_set_id == query_set_id
+                        && item.generation == generation
+                        && item.index == index
+                })
+                .map(|item| Arc::clone(&item.event))
+                .or_else(|| {
+                    entry
+                        .and_then(|entry| entry.slots.get(index as usize))
+                        .and_then(Option::clone)
+                })
+        })
+        .collect()
+}
+
+/// 経過のミリ秒を、ナノ秒の `u64` に直す（`ms × 1.0e6` を丸める）。負・非有限・`u64` に入らない値は `None`。
+fn nanos_from_millis(ms: f32) -> Option<u64> {
+    let nanos = (f64::from(ms) * 1.0e6).round();
+    // `u64::MAX as f64` は 2^64 に丸まるので、2^64 未満で比べる。
+    (0.0..18_446_744_073_709_551_616.0)
+        .contains(&nanos)
+        .then_some(nanos as u64)
+}
+
+/// 添字の順に、各 event の基準からの経過をナノ秒で返す。`None` の枠は `None`。`elapsed` の失敗はそのまま返す。
+///
+/// 経過が負・非有限の添字も `None`（書かない）。
+pub(super) fn resolve_values<E, X>(
+    events: &[Option<Arc<E>>],
+    mut elapsed: impl FnMut(&E) -> Result<f32, X>,
+) -> Result<Vec<Option<u64>>, X> {
+    events
+        .iter()
+        .map(|event| match event {
+            Some(event) => Ok(nanos_from_millis(elapsed(event)?)),
+            None => Ok(None),
+        })
+        .collect()
+}
+
+/// 値のある添字の連続を 1 区間にまとめ、（解決先の先頭からの位置, リトルエンディアンのバイト列）の列にする。
+///
+/// 位置は `dst_offset + 添字 × QUERY_SIZE`。値の無い添字は区間を切り、書かない。
+pub(super) fn value_runs(dst_offset: u64, values: &[Option<u64>]) -> Vec<(u64, Vec<u8>)> {
+    let mut runs: Vec<(u64, Vec<u8>)> = Vec::new();
+    let mut open = false;
+    for (index, value) in values.iter().enumerate() {
+        match value {
+            Some(value) => {
+                if !open {
+                    runs.push((dst_offset + index as u64 * QUERY_SIZE, Vec::new()));
+                    open = true;
+                }
+                if let Some((_, bytes)) = runs.last_mut() {
+                    bytes.extend_from_slice(&value.to_le_bytes());
+                }
+            }
+            None => open = false,
+        }
+    }
+    runs
+}
+
+/// 基準の event から `end` の event までの経過（ミリ秒）。完了を確かめた後に呼ぶ。同期しない。
+pub(super) fn event_elapsed(start: &CudaEvent, end: &CudaEvent) -> Result<f32, DriverError> {
+    start.context().bind_to_thread()?;
+    // SAFETY: `start`・`end` は呼ぶ側が `Arc` で持つ生きた event で、どちらもこの device の同じ context で作り、
+    // 同じ stream に時刻つきで記録している。context は直前でこのスレッドに結んだ。呼ぶのは投入の完了を確かめた後で、
+    // どちらの event も stream の順で完了している。
+    unsafe { cudarc::driver::result::event::elapsed(start.cu_event(), end.cu_event()) }
+}
+
 /// 投入の時の組の確かめ。記録した組が表に有り、表の世代が記録の世代と同じで、記録の世代が今の世代と同じことを照らす。
 /// 外れれば `InvalidArgument`。副作用は持たない。
 pub(super) fn check_recorded_query_sets(
@@ -222,7 +430,9 @@ pub(super) fn check_recorded_query_sets(
     current_generation: u64,
 ) -> Result<(), ContractError> {
     for record in records {
-        if let TransferRecord::Timestamp { query_set, .. } = record {
+        if let TransferRecord::Timestamp { query_set, .. }
+        | TransferRecord::Resolve { query_set, .. } = record
+        {
             let alive = query_set.generation == current_generation
                 && lookup(query_set.query_set_id) == Some(query_set.generation);
             if !alive {
@@ -280,10 +490,12 @@ impl CudaDevice {
         &self,
         records: &[TransferRecord],
     ) -> Result<(), ContractError> {
-        if !records
-            .iter()
-            .any(|r| matches!(r, TransferRecord::Timestamp { .. }))
-        {
+        if !records.iter().any(|r| {
+            matches!(
+                r,
+                TransferRecord::Timestamp { .. } | TransferRecord::Resolve { .. }
+            )
+        }) {
             return Ok(());
         }
         let table = self.lock_query_sets();
@@ -291,6 +503,25 @@ impl CudaDevice {
             records,
             |id| table.map.get(&id).map(|e| e.generation),
             self.current_generation(),
+        )
+    }
+
+    /// 解決の範囲の枠の event を捕まえる。組の表の錠は葉なので、バッファの表と投入済みの表の錠を持ったまま呼べる。
+    pub(super) fn capture_resolve_events(
+        &self,
+        staged: &[StagedTimestamp<CudaEvent>],
+        query_set_id: u64,
+        generation: u64,
+        first_query: u32,
+        query_count: u32,
+    ) -> Vec<Option<Arc<CudaEvent>>> {
+        capture_events(
+            &self.lock_query_sets(),
+            staged,
+            query_set_id,
+            generation,
+            first_query,
+            query_count,
         )
     }
 
@@ -304,7 +535,7 @@ impl CudaDevice {
     }
 }
 
-/// 問合せの組の作成と破棄と周期と書き込みの記録。解決は `Unsupported`。
+/// 問合せの組の作成と破棄と周期と、書き込み・解決の記録。
 impl QuerySetOps for CudaDevice {
     /// ロスト、個数、種類の順に照らしてから、`Timestamp` の組を表へ登録する。
     ///
@@ -350,22 +581,52 @@ impl QuerySetOps for CudaDevice {
         Ok(())
     }
 
-    /// 記録先を変えずに `Unsupported` を返す。
+    /// 記録の時点に照らしてから、解決の記録を記録先の列の末尾に足す。値は投入の完了を最初に観測した呼び出しの中で書く。
+    ///
+    /// 照らす順は記録先・ロスト・組・解決先・用途・範囲・確かめていない解決先。`query_count` が 0 なら何も記録しない。
+    /// 拒否の後は記録先も台帳も変えない。
     fn resolve_query_set(
         &self,
-        _encoder: &mut CommandEncoder,
-        _query_set: &QuerySetHandle,
-        _first_query: u32,
-        _query_count: u32,
-        _destination: &BufferHandle,
-        _destination_offset: u64,
+        encoder: &mut CommandEncoder,
+        query_set: &QuerySetHandle,
+        first_query: u32,
+        query_count: u32,
+        destination: &BufferHandle,
+        destination_offset: u64,
     ) -> Result<(), ContractError> {
-        Err(ContractError::Unsupported {
-            op: "resolve_query_set",
-            backend: BACKEND,
-        })
+        let _deliver = self.lost_delivery();
+        let set = operand_of(
+            &self.lock_query_sets(),
+            query_set.__backend_device_id() == self.id,
+            query_set,
+        );
+        let (dst, ledger_check) = {
+            let buffers = self.lock();
+            (
+                self.transfer_operand(&buffers, destination),
+                buffers.resolves.check_submission(&[RecordedUse::Resolve {
+                    destination: destination.__backend_id(),
+                }]),
+            )
+        };
+        let record = check_resolve_record(
+            self.open.is_open(encoder.__backend_id()),
+            || self.check_not_lost(),
+            set,
+            dst,
+            ResolveRange {
+                first_query,
+                query_count,
+                dst_offset: destination_offset,
+            },
+            ledger_check,
+        )?;
+        if let Some(record) = record {
+            self.open.record(encoder.__backend_id(), record)?;
+            encoder.__backend_record();
+        }
+        Ok(())
     }
-
     /// この device の表の組を外す。別の device の handle と表に無い handle は何もしない。ロストの後も外す。
     fn destroy(&self, query_set: QuerySetHandle) {
         let _deliver = self.lost_delivery();
@@ -844,5 +1105,390 @@ mod tests {
         drop(taken);
         assert_eq!(Arc::strong_count(&event), 1);
         assert_eq!(*event, 9);
+    }
+
+    use fandhe_silicon_core::error::CompletionState;
+    use fandhe_silicon_core::memory::BufferUsage;
+
+    use super::super::TransferEntry;
+
+    const DST: u64 = 40;
+
+    fn dst_operand(usage: BufferUsage, len: u64) -> TransferOperand {
+        TransferOperand {
+            same_device: true,
+            generation_current: true,
+            entry: Some(TransferEntry {
+                buffer_id: DST,
+                generation: 5,
+                issued_matches: true,
+                size_matches: true,
+                usage,
+                allocation_len: len,
+            }),
+        }
+    }
+
+    fn range(first_query: u32, query_count: u32, dst_offset: u64) -> ResolveRange {
+        ResolveRange {
+            first_query,
+            query_count,
+            dst_offset,
+        }
+    }
+
+    fn resolve(
+        table: &QuerySetTable<u32>,
+        handle: &QuerySetHandle,
+        dst: TransferOperand,
+        r: ResolveRange,
+        ledger_check: Result<(), ContractError>,
+    ) -> Result<Option<TransferRecord>, ContractError> {
+        check_resolve_record(
+            true,
+            || Ok(()),
+            operand(table, true, handle),
+            dst,
+            r,
+            ledger_check,
+        )
+    }
+
+    fn invalid_text(r: Result<Option<TransferRecord>, ContractError>, text: &str) {
+        match r {
+            Err(ContractError::InvalidArgument(m)) => assert_eq!(m, text),
+            other => panic!("expected InvalidArgument({text}), got {other:?}"),
+        }
+    }
+
+    /// 解決の記録の照らしは、記録先・ロスト・device・表・世代・解決先・用途・範囲・台帳の順に拒む。
+    // CMD-51
+    #[test]
+    fn resolve_record_check_order() {
+        let (table, handle) = table_with_set(4);
+        let usage = BufferUsage::QUERY_RESOLVE;
+        let ok = resolve(
+            &table,
+            &handle,
+            dst_operand(usage, 64),
+            range(1, 2, 0),
+            Ok(()),
+        );
+        assert!(matches!(
+            ok,
+            Ok(Some(TransferRecord::Resolve {
+                first_query: 1,
+                query_count: 2,
+                dst_offset: 0,
+                ..
+            }))
+        ));
+        let not_open = check_resolve_record(
+            false,
+            lost,
+            operand(&table, false, &handle),
+            dst_operand(usage, 64),
+            range(0, 1, 0),
+            Ok(()),
+        );
+        invalid_text(not_open, "encoder is not open on this device");
+        let gone = check_resolve_record(
+            true,
+            lost,
+            operand(&table, false, &handle),
+            dst_operand(usage, 64),
+            range(0, 1, 0),
+            Ok(()),
+        );
+        assert!(matches!(gone, Err(ContractError::DeviceLost { .. })));
+        let foreign = check_resolve_record(
+            true,
+            || Ok(()),
+            operand(&table, false, &handle),
+            dst_operand(usage, 64),
+            range(0, 1, 0),
+            Ok(()),
+        );
+        assert!(matches!(foreign, Err(ContractError::DeviceMismatch)));
+        let stale =
+            QuerySetHandle::__backend_new(4, handle.__backend_id(), 10, QueryType::Timestamp, 4);
+        invalid_text(
+            resolve(
+                &table,
+                &stale,
+                dst_operand(usage, 64),
+                range(0, 1, 0),
+                Ok(()),
+            ),
+            "query set handle generation does not match",
+        );
+        // 解決先の device は組の照らしの後。
+        let mut foreign_dst = dst_operand(usage, 64);
+        foreign_dst.same_device = false;
+        assert!(matches!(
+            resolve(&table, &handle, foreign_dst, range(0, 1, 0), Ok(())),
+            Err(ContractError::DeviceMismatch)
+        ));
+        let mut missing_dst = dst_operand(usage, 64);
+        missing_dst.entry = None;
+        assert!(matches!(
+            resolve(&table, &handle, missing_dst, range(0, 1, 0), Ok(())),
+            Err(ContractError::InvalidArgument(_))
+        ));
+        // 用途の無い解決先は、範囲の拒否より先。
+        let no_usage = resolve(
+            &table,
+            &handle,
+            dst_operand(BufferUsage::UPLOAD, 64),
+            range(9, 1, 3),
+            Ok(()),
+        );
+        assert!(
+            matches!(no_usage, Err(ContractError::InvalidArgument(m)) if m.starts_with("resolve_query_set: "))
+        );
+        // 範囲の拒否は台帳より先。
+        let ledger_err = || Err(ContractError::InvalidArgument("unconfirmed".into()));
+        assert!(matches!(
+            resolve(&table, &handle, dst_operand(usage, 64), range(9, 1, 0), ledger_err()),
+            Err(ContractError::InvalidArgument(m)) if m != "unconfirmed"
+        ));
+        invalid_text(
+            resolve(
+                &table,
+                &handle,
+                dst_operand(usage, 64),
+                range(0, 1, 0),
+                ledger_err(),
+            ),
+            "unconfirmed",
+        );
+    }
+
+    /// 範囲の境と整列と個数 0。
+    // CMD-50
+    #[test]
+    fn resolve_range_bounds() {
+        let (table, handle) = table_with_set(4);
+        let usage = BufferUsage::QUERY_RESOLVE;
+        let go = |first, count, offset, len| {
+            resolve(
+                &table,
+                &handle,
+                dst_operand(usage, len),
+                range(first, count, offset),
+                Ok(()),
+            )
+        };
+        assert!(matches!(go(0, 4, 0, 32), Ok(Some(_))));
+        assert!(go(0, 5, 0, 64).is_err());
+        assert!(go(3, 2, 0, 64).is_err());
+        assert!(matches!(go(3, 1, 0, 8), Ok(Some(_))));
+        assert!(go(0, 4, 0, 31).is_err());
+        assert!(matches!(go(0, 1, 256, 264), Ok(Some(_))));
+        assert!(go(0, 1, 256, 263).is_err());
+        assert!(go(0, 1, 8, 64).is_err());
+        assert!(matches!(go(0, 0, 0, 64), Ok(None)));
+        assert!(go(4, 0, 0, 64).is_ok());
+        assert!(go(5, 0, 0, 64).is_err());
+    }
+
+    /// 個数 0 は、確かめていない解決先でも何も記録せず通る。
+    #[test]
+    fn zero_count_resolve_skips_the_ledger() {
+        let (table, handle) = table_with_set(4);
+        let r = resolve(
+            &table,
+            &handle,
+            dst_operand(BufferUsage::QUERY_RESOLVE, 64),
+            range(0, 0, 0),
+            Err(ContractError::InvalidArgument("unconfirmed".into())),
+        );
+        assert!(matches!(r, Ok(None)));
+    }
+
+    fn resolve_job(dst: u64) -> super::super::TransferJob {
+        super::super::TransferJob::Resolve {
+            query_set_id: 1,
+            generation: 5,
+            first_query: 0,
+            query_count: 1,
+            dst,
+            dst_offset: 0,
+        }
+    }
+
+    fn buffers_job(ids: &[u64]) -> super::super::TransferJob {
+        super::super::TransferJob::Clear {
+            buffer: ids[0],
+            range: (0, 4),
+        }
+    }
+
+    /// 投入の照らし: 確かめていない解決先を使う件、解決より後の同じ解決先の使用、確かめた後の使用。
+    // CMD-55
+    #[test]
+    fn submission_check_follows_the_ledger_and_the_record_order() {
+        let mut ledger = ResolveLedger::new();
+        assert!(
+            check_submission_resolves(&[buffers_job(&[DST]), resolve_job(DST)], &ledger).is_ok()
+        );
+        assert!(
+            check_submission_resolves(&[resolve_job(DST), resolve_job(DST + 1)], &ledger).is_ok()
+        );
+        let after = check_submission_resolves(&[resolve_job(DST), buffers_job(&[DST])], &ledger);
+        assert!(matches!(after, Err(ContractError::InvalidArgument(_))));
+        ledger.register_resolve(DST, 3);
+        let before = ledger.clone();
+        for jobs in [
+            vec![buffers_job(&[DST])],
+            vec![resolve_job(DST)],
+            vec![buffers_job(&[7]), buffers_job(&[DST])],
+        ] {
+            assert!(matches!(
+                check_submission_resolves(&jobs, &ledger),
+                Err(ContractError::InvalidArgument(_))
+            ));
+        }
+        assert!(check_submission_resolves(&[buffers_job(&[7])], &ledger).is_ok());
+        assert_eq!(ledger, before);
+        assert!(ledger.check_host_access(DST).is_err());
+        ledger.observe_poll(3, CompletionState::Complete);
+        assert!(check_submission_resolves(&[buffers_job(&[DST])], &ledger).is_ok());
+        assert!(ledger.check_host_access(DST).is_ok());
+    }
+
+    /// 確かめた状態になるのは `poll` の `Complete` と待ちの `Ok` だけ。ほかの結果と後の番号では変わらない。
+    // CMD-55
+    #[test]
+    fn only_complete_and_ok_confirm_the_destination() {
+        use fandhe_silicon_core::error::CompletionStateEx;
+        let fresh = || {
+            let mut ledger = ResolveLedger::new();
+            ledger.register_resolve(DST, 3);
+            ledger
+        };
+        let mut ledger = fresh();
+        ledger.observe_poll(3, CompletionState::Pending);
+        ledger.observe_poll(3, CompletionState::Lost);
+        ledger.observe_poll(4, CompletionState::Complete);
+        ledger.observe_poll_ex(3, CompletionStateEx::RuntimeError);
+        ledger.observe_poll_ex(3, CompletionStateEx::Unknown);
+        ledger.observe_completion_result(3, &Err(ContractError::Timeout));
+        ledger.observe_completion_result(4, &Ok(()));
+        assert!(ledger.check_host_access(DST).is_err());
+        let mut by_poll = fresh();
+        by_poll.observe_poll(3, CompletionState::Complete);
+        assert!(by_poll.check_host_access(DST).is_ok());
+        let mut by_wait = fresh();
+        by_wait.observe_completion_result(3, &Ok(()));
+        assert!(by_wait.check_host_access(DST).is_ok());
+    }
+
+    /// 捕まえる event: 同じ投入の先の書き込み（後のものが優先）、無ければ枠、書かれていない添字と表に無い組は `None`。
+    #[test]
+    fn capture_prefers_the_staged_write_and_leaves_gaps() {
+        let (mut table, handle) = table_with_set(4);
+        let id = handle.__backend_id();
+        let _ = commit_timestamps(&mut table, vec![staged(id, 5, 0, 10), staged(id, 5, 2, 12)]);
+        let staged_now = [
+            staged(id, 5, 0, 20),
+            staged(id, 5, 0, 21),
+            staged(id, 5, 1, 31),
+        ];
+        let got: Vec<Option<u32>> = capture_events(&table, &staged_now, id, 5, 0, 4)
+            .into_iter()
+            .map(|e| e.map(|e| *e))
+            .collect();
+        assert_eq!(got, [Some(21), Some(31), Some(12), None]);
+        // 後に積む書き込みは、前の解決には入らない（範囲の外の添字は見ない）。
+        let narrow = capture_events(&table, &staged_now, id, 5, 2, 1);
+        assert_eq!(narrow.len(), 1);
+        let missing = capture_events(&table, &staged_now, id + 1, 5, 0, 2);
+        assert!(missing.iter().all(Option::is_none));
+        let stale = capture_events(&table, &[], id, 4, 0, 4);
+        assert!(stale.iter().all(Option::is_none));
+    }
+
+    /// ミリ秒からナノ秒へ: 丸める。負・非有限・あふれは書かない。
+    #[test]
+    fn nanos_conversion() {
+        assert_eq!(nanos_from_millis(0.0), Some(0));
+        assert_eq!(nanos_from_millis(1.0), Some(1_000_000));
+        assert_eq!(nanos_from_millis(0.000_000_6), Some(1));
+        assert_eq!(nanos_from_millis(-0.5), None);
+        assert_eq!(nanos_from_millis(f32::NAN), None);
+        assert_eq!(nanos_from_millis(f32::INFINITY), None);
+        assert_eq!(nanos_from_millis(f32::MAX), None);
+    }
+
+    /// 値は添字の順で、`None` の枠は経過を読まない。経過の失敗はそのまま返る。
+    #[test]
+    fn values_follow_the_index_order() {
+        let events = vec![
+            Some(Arc::new(2u32)),
+            None,
+            Some(Arc::new(7u32)),
+            Some(Arc::new(9u32)),
+        ];
+        let seen = RefCell::new(Vec::new());
+        let values = resolve_values(&events, |e| {
+            seen.borrow_mut().push(*e);
+            Ok::<f32, &str>(if *e == 9 { -1.0 } else { *e as f32 })
+        })
+        .unwrap();
+        assert_eq!(values, [Some(2_000_000), None, Some(7_000_000), None]);
+        assert_eq!(*seen.borrow(), [2, 7, 9]);
+        let failed = resolve_values(&events, |e| if *e == 7 { Err("fail") } else { Ok(1.0) });
+        assert_eq!(failed, Err("fail"));
+    }
+
+    /// 連続する値は 1 区間にまとまり、値の無い添字で切れる。位置は offset + 添字 × 8。
+    #[test]
+    fn runs_group_consecutive_values() {
+        let runs = value_runs(256, &[Some(1), Some(2), None, Some(3), None, None, Some(4)]);
+        assert_eq!(runs.len(), 3);
+        assert_eq!(runs[0].0, 256);
+        assert_eq!(runs[0].1.len(), 16);
+        assert_eq!(&runs[0].1[..8], &1u64.to_le_bytes());
+        assert_eq!(&runs[0].1[8..], &2u64.to_le_bytes());
+        assert_eq!(runs[1].0, 256 + 3 * 8);
+        assert_eq!(runs[1].1, 3u64.to_le_bytes());
+        assert_eq!(runs[2].0, 256 + 6 * 8);
+        assert!(value_runs(0, &[None, None]).is_empty());
+        assert!(value_runs(0, &[]).is_empty());
+    }
+
+    /// 解決の記録と件は解決先だけを指し、投入の時の組の照らしが生きていない組を拒む。
+    #[test]
+    fn resolve_records_point_at_the_destination_and_the_set() {
+        let record = TransferRecord::Resolve {
+            query_set: RecordedQuerySet {
+                query_set_id: 1,
+                generation: 5,
+            },
+            first_query: 0,
+            query_count: 2,
+            dst: super::super::RecordedBuffer {
+                buffer_id: 3,
+                generation: 5,
+            },
+            dst_offset: 0,
+        };
+        assert_eq!(record.buffers().len(), 1);
+        let lookup = |id: u64| (id == 3).then_some((5, 16));
+        let jobs = super::super::plan_transfers(std::slice::from_ref(&record), lookup, 5).unwrap();
+        assert_eq!(jobs[0].buffer_ids(), [3]);
+        // 解決先が 16 バイトに満たないと、積む時の範囲の照らしで拒む。
+        let small = |id: u64| (id == 3).then_some((5, 8));
+        assert!(super::super::plan_transfers(std::slice::from_ref(&record), small, 5).is_err());
+        let gone = |_: u64| None;
+        assert!(super::super::plan_transfers(std::slice::from_ref(&record), gone, 5).is_err());
+        let sets = |id: u64| (id == 1).then_some(5);
+        assert!(check_recorded_query_sets(std::slice::from_ref(&record), sets, 5).is_ok());
+        invalid_submit(check_recorded_query_sets(
+            std::slice::from_ref(&record),
+            |_| None,
+            5,
+        ));
     }
 }
