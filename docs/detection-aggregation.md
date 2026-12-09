@@ -267,3 +267,45 @@
 - `cargo test --manifest-path measure/Cargo.toml --locked -p measure-detect --test detect_aggregate_cmd`
 - `cargo run --manifest-path measure/Cargo.toml --locked -p measure-detect --bin detect-aggregate -- --cell metal:c1:9,1,0 --fp 0,20,0`
 - `make measure-verify`
+
+## 完了の条件の確かめ（6/6）
+
+6/6 で記録した。本リポで観測できる事実だけを書く（ポインタ: `docs/spec/05-tasks.md` の TASK-1083）。
+GPU の実機なしで、末尾の base で実行した値。件数は実測。
+
+| 成果物 | 本書の節 | 試験 |
+| ------ | -------- | ---- |
+| `harmless` | 無害な変異体ごとの分類（1/6） | `measure/crates/detect/src/harmless.rs` の単体試験 |
+| `false_positive` | 偽陽性率の下限・上限とラベル（2/6） | `measure/crates/detect/src/false_positive.rs` の単体試験 |
+| `route` | 経路ごとの合算と全経路で未達の読み（3/6） | `measure/crates/detect/src/route.rs` の単体試験 |
+| `aggregate`・`report` | 成功基準の集約と報告の書式（4/6） | `measure/crates/detect/src/aggregate.rs`・`report.rs` の単体試験と `tests/aggregation.rs` |
+| `detect-aggregate` | 集約を出すコマンドと境界の入力の試験（5/6） | `measure/crates/detect/tests/detect_aggregate_cmd.rs` |
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| 1 | 無害な変異体の分類の試験が通る | `cargo test --manifest-path measure/Cargo.toml --locked -p measure-detect --lib harmless::` | 12 passed; 0 failed; 0 ignored |
+| 2 | 偽陽性率の下限・上限とラベルの境界の試験が通る | 同じ形に `--lib false_positive::` | 16 passed; 0 failed; 0 ignored |
+| 3 | 経路ごとの合算と読みの試験が通る | 同じ形に `--lib route::` | 13 passed; 0 failed; 0 ignored |
+| 4 | 集約と報告の書式の試験が通る | 同じ形に `--lib aggregate::`、`--lib report::` | `aggregate::` は 12 passed、`report::` は 6 passed（いずれも 0 failed; 0 ignored） |
+| 5 | 連鎖の試験とコマンドの試験が通り、合成の引数の出力が得られる | 同じ形に `--test aggregation`、`--test detect_aggregate_cmd`、`cargo run --manifest-path measure/Cargo.toml --locked -p measure-detect --bin detect-aggregate -- --cell metal:c1:9,1,0 --fp 0,20,0` | `--test aggregation` は 9 passed、`--test detect_aggregate_cmd` は 13 passed（いずれも 0 failed; 0 ignored）。出力は 1 行の JSON で `"success":"unresolved"`・`"report":"none"`・`"all_routes":"does-not-hit"`・`"false_positive"` の `"label":"ok"`、終了コード 0 |
+| 6 | 閾値が定数で、差し替える口が無い | `grep -n 'pub const FALSE_POSITIVE_THRESHOLD' measure/crates/detect/src/false_positive.rs`、`grep -rn 'env::var\|std::env' measure/crates/detect/src` | 前者は 17 行目。後者のヒットは `src/bin/detect-aggregate.rs` と `src/bin/detect-bounds.rs` の `std::env::args_os()` の各 1 件（計 2 件） |
+| 7 | 依存 0・unsafe 0・lock の差が無い | `measure/crates/detect/Cargo.toml` の `[dependencies]`、`grep -rc unsafe measure/crates/detect`、`make deps-check`、1/6〜5/6 の各 squash の `git diff --name-only <squash>^ <squash> -- measure/Cargo.toml measure/Cargo.lock measure/deps-approved.toml Cargo.toml Cargo.lock deps-approved.toml` | `[dependencies]` は空で `[dev-dependencies]` なし。`unsafe` の件数はすべてのファイルで 0。`make deps-check` の終了コードは 0。5 件の squash とも差のファイルは 0 |
+| 8 | CI で流れる場所 | `make measure-verify`（CI の `deny` ジョブが呼ぶ）、`gh run view 48393579052 --json conclusion,headSha` | `measure-detect` の lib 87 passed、`tests/aggregation.rs` 9 passed、`tests/detect_aggregate_cmd.rs` 13 passed、`tests/counting.rs` 9 passed、`tests/detect_bounds_cmd.rs` 9 passed（いずれも 0 failed; 0 ignored）。終了コードは 0。main の push の CI の run `48393579052` は commit `ef39164b` で `conclusion` が `success` |
+
+### 1/6〜5/6 の対応
+
+| 段 | PR | commit |
+| -- | -- | ------ |
+| 1/6 | #21955 | `cd991422` |
+| 2/6 | #21964 | `caac31f8` |
+| 3/6 | #21970 | `a6308290` |
+| 4/6 | #21977 | `169cce82` |
+| 5/6 | #21980 | `ef39164b` |
+
+### 再実行の契機
+
+- `measure/crates/detect/src/` の各ファイルまたは `measure/crates/detect/tests/` を変えたとき
+- `measure/Cargo.toml` または `measure/Cargo.lock` を変えたとき
+
+確かめた base は `5f7ec618`、`docs/spec` の gitlink は `c4ee3ed`。
+完了の条件の正は private spec 側の記録に従う（ポインタのみ。`docs/spec/05-tasks.md` の TASK-1083）。
