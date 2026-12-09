@@ -826,3 +826,89 @@ fn operand_check_dispatch_inputs_words_match_direct() {
         assert_eq!(run(&dispatch_input_words(i)), (0, want), "{}", i.name);
     }
 }
+const NODE_CASES: &str = include_str!("../../../node/cases.json");
+const SIMD_NAMES: [&str; 4] = ["pos_gemm", "c1_layout_count", "c4_capacity", "order_c8_c7"];
+
+/// `cases.json` の `operand_check_words` の行（id・build・入力・参照・参照の出どころ）。
+struct NodeRow {
+    id: String,
+    export: String,
+    build: String,
+    input: String,
+    reference: String,
+    source: String,
+}
+
+fn quoted(line: &str, key: &str) -> Option<String> {
+    let rest = line.trim().strip_prefix(&format!("\"{key}\": \""))?;
+    Some(rest.trim_end_matches(',').trim_end_matches('"').to_string())
+}
+
+fn list(line: &str, key: &str) -> Option<String> {
+    let rest = line.trim().strip_prefix(&format!("\"{key}\": "))?;
+    rest.starts_with('[')
+        .then(|| rest.trim_end_matches(',').to_string())
+}
+
+/// 1 行 1 鍵の整形のまま走査し、`operand_check_words` の行だけ返す。
+fn node_rows() -> Vec<NodeRow> {
+    let mut all: Vec<NodeRow> = Vec::new();
+    for line in NODE_CASES.lines() {
+        if let Some(id) = quoted(line, "id") {
+            all.push(NodeRow {
+                id,
+                export: String::new(),
+                build: String::new(),
+                input: String::new(),
+                reference: String::new(),
+                source: String::new(),
+            });
+        } else if let Some(row) = all.last_mut() {
+            if let Some(v) = quoted(line, "export") {
+                row.export = v;
+            } else if let Some(v) = quoted(line, "build") {
+                row.build = v;
+            } else if let Some(v) = list(line, "input") {
+                row.input = v;
+            } else if let Some(v) = list(line, "reference") {
+                row.reference = v;
+            } else if let Some(v) = quoted(line, "reference_source") {
+                row.source = v;
+            }
+        }
+    }
+    all.retain(|r| r.export == "operand_check_words");
+    all
+}
+
+fn hex_list(w: &[u32]) -> String {
+    let v: Vec<_> = w.iter().map(|x| format!("\"{x:08x}\"")).collect();
+    format!("[{}]", v.join(", "))
+}
+
+fn row_id(name: &str) -> String {
+    format!("operand-check-{}", name.replace('_', "-"))
+}
+
+// TASK-427・BIND-56 のポインタ: 表の全行が `cases.json` の固定の行と 1 件ずつ対応し、simd128 の行は 4 件だけ。
+#[test]
+fn operand_check_table_rows_match_node_cases() {
+    let rows = node_rows();
+    assert_eq!(rows.len(), ROWS.len() + SIMD_NAMES.len());
+    let check = |id: String, build: &str, r: &Row| {
+        let found: Vec<_> = rows.iter().filter(|n| n.id == id).collect();
+        assert_eq!(found.len(), 1, "{id}");
+        let n = found[0];
+        assert_eq!(n.build, build, "{id}");
+        assert_eq!(n.source, "fixed", "{id}");
+        assert_eq!(n.input, hex_list(&words(r)), "{id}");
+        assert_eq!(n.reference, hex_list(&r.expected), "{id}");
+    };
+    for r in &ROWS {
+        check(row_id(r.name), "scalar", r);
+    }
+    for name in SIMD_NAMES {
+        let r = ROWS.iter().find(|r| r.name == name).unwrap();
+        check(format!("{}-simd128", row_id(name)), "simd128", r);
+    }
+}
