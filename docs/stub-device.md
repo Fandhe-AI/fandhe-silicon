@@ -368,6 +368,7 @@ TASK-156 は次の 5 つの Issue に分けて進める。
 - 関連: 描画パスの状態を設定する操作と、試験用の device のその返しは [render-pass-types.md](render-pass-types.md)（TASK-838）。
 - 関連: mesh shader の描画の操作と、試験用の device のその返しは [draw-ops-types.md](draw-ops-types.md)（TASK-839）。
 - 関連: デバッグ用のマーカーとグループの操作と、試験用の device のその返しは [render-debug-types.md](render-debug-types.md)（TASK-840）。
+- 関連: 描画パスのタイムスタンプの書き込みとパイプライン統計の開始の操作と、試験用の device のその返しは [render-query-ops.md](render-query-ops.md)（TASK-840）。
 
 ## 今の値の補い（base 6b35dd9）
 

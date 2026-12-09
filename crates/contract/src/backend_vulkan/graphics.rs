@@ -939,6 +939,24 @@ impl GraphicsOps for VulkanDevice {
         Err(unsupported("pop_debug_group"))
     }
 
+    fn write_timestamp(
+        &self,
+        _encoder: &mut RenderEncoder,
+        _query_set: &fandhe_silicon_core::query_set::QuerySetHandle,
+        _index: u32,
+    ) -> Result<(), ContractError> {
+        Err(unsupported("write_timestamp"))
+    }
+
+    fn begin_pipeline_statistics_query(
+        &self,
+        _encoder: &mut RenderEncoder,
+        _query_set: &fandhe_silicon_core::query_set::QuerySetHandle,
+        _index: u32,
+    ) -> Result<(), ContractError> {
+        Err(unsupported("begin_pipeline_statistics_query"))
+    }
+
     fn submit_render(
         &self,
         _encoder: RenderEncoder,

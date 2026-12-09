@@ -46,6 +46,8 @@ use crate::execution::{
     validate_query_resolve, validate_query_set_count,
 };
 #[cfg(feature = "graphics")]
+use crate::graphics::check_query_use;
+#[cfg(feature = "graphics")]
 use crate::graphics::{
     DepthConfig, DepthFormat, GraphicsOps, IndexFormat, PixelFormat, RenderEncoder, ScissorRect,
     Viewport, check_debug_label,
@@ -64,6 +66,31 @@ use crate::render_target::{RenderTargetHandle, check_render_target_device};
 use crate::sampler::{SamplerDescriptor, SamplerHandle};
 use crate::texture::{TextureDescriptor, TextureHandle, TextureOps, TextureView};
 use crate::texture_format_key::TEXTURE_FORMAT_QUERY_KEYS;
+
+/// 作って破棄していない組の識別子から種類と個数への表。問合せの組の口と描画の口が共有する。
+type LiveQuerySets = Arc<Mutex<HashMap<u64, (QueryType, u32)>>>;
+
+/// 組の handle を表に照らす。別の device は `DeviceMismatch`、世代・表・種類・個数の違いは `InvalidArgument`。
+fn check_live_query_set(
+    device_id: u64,
+    live: &HashMap<u64, (QueryType, u32)>,
+    set: &QuerySetHandle,
+) -> Result<(), ContractError> {
+    if set.__backend_device_id() != device_id {
+        return Err(ContractError::DeviceMismatch);
+    }
+    if set.__backend_generation() != device_id {
+        return Err(ContractError::InvalidArgument(
+            "query set handle generation does not match".to_string(),
+        ));
+    }
+    match live.get(&set.__backend_id()) {
+        Some(&(ty, count)) if ty == set.ty() && count == set.count() => Ok(()),
+        _ => Err(ContractError::InvalidArgument(
+            "query set handle is not live".to_string(),
+        )),
+    }
+}
 
 /// 試験用の device の上限の表。確保の上限だけ持ち、dispatch・テクスチャは 0。
 const LIMITS: LimitsTable = LimitsTable {
@@ -774,7 +801,7 @@ struct StubQuerySets {
     id: u64,
     next_set: AtomicU64,
     /// 作って破棄していない組の種類と個数。
-    live: Mutex<HashMap<u64, (QueryType, u32)>>,
+    live: LiveQuerySets,
     open: Arc<OpenEncoders>,
     buffers: Arc<Mutex<Buffers>>,
     ledger: Arc<Mutex<ResolveLedger>>,
@@ -792,7 +819,7 @@ impl StubQuerySets {
             backend,
             id,
             next_set: AtomicU64::new(1),
-            live: Mutex::new(HashMap::new()),
+            live: Arc::new(Mutex::new(HashMap::new())),
             open,
             buffers,
             ledger,
@@ -814,16 +841,7 @@ impl StubQuerySets {
 
     /// 組の handle を照らす。別の device は `DeviceMismatch`、世代・表・種類・個数の違いは `InvalidArgument`。
     fn check_set(&self, set: &QuerySetHandle) -> Result<(), ContractError> {
-        if set.__backend_device_id() != self.id {
-            return Err(ContractError::DeviceMismatch);
-        }
-        if set.__backend_generation() != self.id {
-            return Err(Self::invalid("query set handle generation does not match"));
-        }
-        match lock(&self.live).get(&set.__backend_id()) {
-            Some(&(ty, count)) if ty == set.ty() && count == set.count() => Ok(()),
-            _ => Err(Self::invalid("query set handle is not live")),
-        }
+        check_live_query_set(self.id, &lock(&self.live), set)
     }
 
     fn push_record(&self, encoder: &mut CommandEncoder, record: StubQueryRecord) {
@@ -966,6 +984,9 @@ impl QuerySetOps for StubQuerySets {
 /// `draw`・`draw_ex` は上の照らしの後に印の要求の列を当て直し、満たさなければその `CapabilityInsufficient` を返す（TASK-2961 のポインタ）。
 /// 描画パスの状態を設定する 8 操作（`set_pipeline` ほか）は、記録先の照合（`set_pipeline` はパイプラインの device の識別子も）を通ると何もせず `Unsupported` を返す。引数の値は照らさない。
 /// mesh shader の描画の 4 操作（`draw_mesh_tasks` ほか）は、引数を照らさず何もせず `Unsupported` を返す。
+/// `write_timestamp` は記録先、組、種類と添字、同じ（組, 添字）の 2 回目の順に照らし、通れば何も記録せず `Ok` を返す。
+/// `begin_pipeline_statistics_query` は記録先を照らした後に `Unsupported` を返す。
+/// `submit_render` は、記録先が使った組が破棄されていれば印を払い出さず `InvalidArgument` を返す。
 /// `submit_render` の印は `CommandQueue::poll` で `Complete` になる。
 /// 作っていない描画先・破棄した描画先を渡すと `InvalidArgument` を返す（記録先の生成ではその値を持つ記録先を返す）。
 /// 破棄した描画先を使う記録先を `draw`・`draw_ex`・`submit_render` に渡すと `InvalidArgument` を返す。別の device で作った記録先を `draw`・`draw_ex`・`submit_render` に渡すと `DeviceMismatch` を返す。
@@ -981,6 +1002,8 @@ struct StubGraphics {
     targets: Mutex<HashSet<u64>>,
     /// 記録先の識別子から、その記録先が使う描画先の識別子の列。
     recorded: Mutex<HashMap<u64, Vec<u64>>>,
+    /// 問合せの組の表。`with_query_sets` で device の表と共有する。
+    query_sets: LiveQuerySets,
 }
 
 #[cfg(feature = "graphics")]
@@ -993,7 +1016,14 @@ impl StubGraphics {
             sequence,
             targets: Mutex::new(HashSet::new()),
             recorded: Mutex::new(HashMap::new()),
+            query_sets: Arc::new(Mutex::new(HashMap::new())),
         }
+    }
+
+    /// 問合せの組の表を device の表に差し替える。
+    fn with_query_sets(mut self, live: LiveQuerySets) -> Self {
+        self.query_sets = live;
+        self
     }
 
     fn is_live(&self, target: &RenderTargetHandle) -> bool {
@@ -1441,6 +1471,31 @@ impl GraphicsOps for StubGraphics {
         encoder.__backend_pop_group()
     }
 
+    fn write_timestamp(
+        &self,
+        encoder: &mut RenderEncoder,
+        query_set: &QuerySetHandle,
+        index: u32,
+    ) -> Result<(), ContractError> {
+        self.check_encoder(encoder)?;
+        check_live_query_set(self.id, &lock(&self.query_sets), query_set)?;
+        check_query_use(query_set, QueryType::Timestamp, index)?;
+        encoder.__backend_use_query(query_set.__backend_id(), index)
+    }
+
+    fn begin_pipeline_statistics_query(
+        &self,
+        encoder: &mut RenderEncoder,
+        _query_set: &QuerySetHandle,
+        _index: u32,
+    ) -> Result<(), ContractError> {
+        self.check_encoder(encoder)?;
+        Err(ContractError::Unsupported {
+            op: "begin_pipeline_statistics_query",
+            backend: self.backend,
+        })
+    }
+
     fn submit_render(
         &self,
         encoder: RenderEncoder,
@@ -1459,13 +1514,25 @@ impl GraphicsOps for StubGraphics {
                 return Err(Self::not_live());
             }
         }
+        let live_sets = lock(&self.query_sets);
+        if encoder
+            .__backend_used_query_set_ids()
+            .iter()
+            .any(|id| !live_sets.contains_key(id))
+        {
+            return Err(ContractError::InvalidArgument(
+                "a query set used by the encoder was destroyed".to_string(),
+            ));
+        }
         if !wait.is_empty() {
             return Err(ContractError::Unsupported {
                 op: "submit_render(wait)",
                 backend: self.backend,
             });
         }
-        issue_token(&self.sequence, self.backend, self.id, "submit_render")
+        let token = issue_token(&self.sequence, self.backend, self.id, "submit_render");
+        drop(live_sets);
+        token
     }
 
     fn copy_target_to_buffer(
@@ -1595,7 +1662,8 @@ impl StubDevice {
             ledger,
         );
         #[cfg(feature = "graphics")]
-        let graphics = StubGraphics::new(req.backend, id, Arc::clone(&queue.next_sequence));
+        let graphics = StubGraphics::new(req.backend, id, Arc::clone(&queue.next_sequence))
+            .with_query_sets(Arc::clone(&query_sets.live));
         Self {
             backend: req.backend,
             ownership: req.ownership,
@@ -2775,5 +2843,191 @@ mod tests {
     fn stub_device_is_send_and_sync() {
         fn assert_send_sync<T: Send + Sync>() {}
         assert_send_sync::<StubDevice>();
+    }
+
+    /// タイムスタンプの試験の組み立て。device の識別子 5 の描画の口、表に入れた組、生きた記録先。
+    #[cfg(feature = "graphics")]
+    fn query_fixture(count: u32) -> (StubGraphics, QuerySetHandle, RenderEncoder) {
+        let g = StubGraphics::new(BackendKind::Vulkan, 5, Arc::new(AtomicU64::new(1)));
+        lock(&g.query_sets).insert(1, (QueryType::Timestamp, count));
+        let set = QuerySetHandle::__backend_new(5, 1, 5, QueryType::Timestamp, count);
+        let t = g
+            .create_offscreen_target(1, 1, PixelFormat::Rgba8Unorm)
+            .expect("target");
+        let copy = RenderTargetHandle::__backend_new(5, t.__backend_id(), 5);
+        let enc = g.create_render_encoder(&copy);
+        assert_eq!(enc.__backend_rejected(), None);
+        (g, set, enc)
+    }
+
+    #[cfg(feature = "graphics")]
+    #[test]
+    fn write_timestamp_counts_each_set_and_index_once() {
+        let (g, set, mut enc) = query_fixture(4);
+        assert!(g.write_timestamp(&mut enc, &set, 0).is_ok());
+        assert!(is_invalid_argument(g.write_timestamp(&mut enc, &set, 0)));
+        assert!(g.write_timestamp(&mut enc, &set, 1).is_ok());
+        assert!(is_invalid_argument(g.write_timestamp(&mut enc, &set, 4)));
+        assert!(g.write_timestamp(&mut enc, &set, 2).is_ok());
+    }
+
+    #[cfg(feature = "graphics")]
+    #[test]
+    fn write_timestamp_rejects_bad_sets() {
+        let (g, set, mut enc) = query_fixture(4);
+        lock(&g.query_sets).insert(2, (QueryType::Occlusion, 4));
+        let occlusion = QuerySetHandle::__backend_new(5, 2, 5, QueryType::Occlusion, 4);
+        assert!(is_invalid_argument(
+            g.write_timestamp(&mut enc, &occlusion, 0)
+        ));
+        let foreign = QuerySetHandle::__backend_new(6, 1, 6, QueryType::Timestamp, 4);
+        assert!(matches!(
+            g.write_timestamp(&mut enc, &foreign, 0),
+            Err(ContractError::DeviceMismatch)
+        ));
+        let missing = QuerySetHandle::__backend_new(5, 9, 5, QueryType::Timestamp, 4);
+        assert!(is_invalid_argument(
+            g.write_timestamp(&mut enc, &missing, 0)
+        ));
+        let stale = QuerySetHandle::__backend_new(4, 1, 5, QueryType::Timestamp, 4);
+        assert!(is_invalid_argument(g.write_timestamp(&mut enc, &stale, 0)));
+        assert!(g.write_timestamp(&mut enc, &set, 0).is_ok());
+    }
+
+    #[cfg(feature = "graphics")]
+    #[test]
+    fn query_ops_check_the_encoder_first() {
+        let (g, set, _) = query_fixture(4);
+        let bad = QuerySetHandle::__backend_new(5, 9, 5, QueryType::Timestamp, 4);
+        let foreign_target = RenderTargetHandle::__backend_new(9, 1, 9);
+        let mut rejected = g.create_render_encoder(&foreign_target);
+        let expected = rejected.__backend_rejected().cloned();
+        assert!(expected.is_some());
+        assert_eq!(g.write_timestamp(&mut rejected, &set, 0).err(), expected);
+        assert_eq!(
+            g.begin_pipeline_statistics_query(&mut rejected, &set, 0)
+                .err(),
+            expected
+        );
+
+        let other = StubGraphics::new(BackendKind::Vulkan, 6, Arc::new(AtomicU64::new(1)));
+        let ot = other
+            .create_offscreen_target(1, 1, PixelFormat::Rgba8Unorm)
+            .expect("target");
+        let mut foreign = other.create_render_encoder(&RenderTargetHandle::__backend_new(
+            6,
+            ot.__backend_id(),
+            6,
+        ));
+        assert!(matches!(
+            g.write_timestamp(&mut foreign, &set, 0),
+            Err(ContractError::DeviceMismatch)
+        ));
+        assert!(matches!(
+            g.begin_pipeline_statistics_query(&mut foreign, &set, 0),
+            Err(ContractError::DeviceMismatch)
+        ));
+
+        let t = g
+            .create_offscreen_target(1, 1, PixelFormat::Rgba8Unorm)
+            .expect("target");
+        let mut dead =
+            g.create_render_encoder(&RenderTargetHandle::__backend_new(5, t.__backend_id(), 5));
+        g.destroy_offscreen_target(t);
+        let viewport = Viewport {
+            x: 0.0,
+            y: 0.0,
+            width: 1.0,
+            height: 1.0,
+            min_depth: 0.0,
+            max_depth: 1.0,
+        };
+        let same = g.set_viewport(&mut dead, viewport).err();
+        assert!(matches!(same, Some(ContractError::InvalidArgument(_))));
+        assert_eq!(g.write_timestamp(&mut dead, &bad, 0).err(), same);
+        assert_eq!(
+            g.begin_pipeline_statistics_query(&mut dead, &set, 0).err(),
+            same
+        );
+    }
+
+    #[cfg(feature = "graphics")]
+    #[test]
+    fn begin_pipeline_statistics_query_is_unsupported() {
+        let (g, set, mut enc) = query_fixture(4);
+        for index in [0, 3, 99] {
+            assert!(matches!(
+                g.begin_pipeline_statistics_query(&mut enc, &set, index),
+                Err(ContractError::Unsupported {
+                    op: "begin_pipeline_statistics_query",
+                    ..
+                })
+            ));
+        }
+        assert!(g.write_timestamp(&mut enc, &set, 0).is_ok());
+    }
+
+    #[cfg(feature = "graphics")]
+    #[test]
+    fn submit_render_checks_used_sets_are_alive() {
+        let (g, set, mut enc) = query_fixture(4);
+        assert!(g.write_timestamp(&mut enc, &set, 0).is_ok());
+        let first = g.submit_render(enc, &[]).expect("live set");
+
+        let (g2, set2, mut enc2) = query_fixture(4);
+        assert!(g2.write_timestamp(&mut enc2, &set2, 0).is_ok());
+        lock(&g2.query_sets).remove(&1);
+        match g2.submit_render(enc2, &[]) {
+            Err(ContractError::InvalidArgument(m)) => assert!(!m.is_empty()),
+            other => panic!("unexpected: {other:?}"),
+        }
+
+        let (g3, _, plain) = query_fixture(4);
+        assert!(g3.submit_render(plain, &[]).is_ok());
+        assert_eq!(first.sequence, 1);
+    }
+
+    #[cfg(feature = "graphics")]
+    #[test]
+    fn rejected_submit_does_not_issue_a_token() {
+        let (g, set, mut a) = query_fixture(4);
+        let t = g
+            .create_offscreen_target(1, 1, PixelFormat::Rgba8Unorm)
+            .expect("target");
+        let mut b =
+            g.create_render_encoder(&RenderTargetHandle::__backend_new(5, t.__backend_id(), 5));
+        lock(&g.query_sets).insert(2, (QueryType::Timestamp, 4));
+        let set_b = QuerySetHandle::__backend_new(5, 2, 5, QueryType::Timestamp, 4);
+        assert!(g.write_timestamp(&mut a, &set, 0).is_ok());
+        assert!(g.write_timestamp(&mut b, &set_b, 0).is_ok());
+        lock(&g.query_sets).remove(&1);
+        assert!(is_invalid_argument(g.submit_render(a, &[]).map(|_| ())));
+        let ok = g.submit_render(b, &[]).expect("other set is alive");
+        assert_eq!(ok.sequence, 1);
+        let next =
+            g.create_render_encoder(&RenderTargetHandle::__backend_new(5, t.__backend_id(), 5));
+        assert_eq!(g.submit_render(next, &[]).expect("next").sequence, 2);
+    }
+
+    #[cfg(feature = "graphics")]
+    #[test]
+    fn device_shares_query_set_table_with_graphics() {
+        let device = StubDevice::new(DeviceRequest {
+            backend: BackendKind::Vulkan,
+            profile: Profile::Graphics,
+            ownership: DeviceOwnership::Shared,
+        });
+        let sets = device.query_sets().expect("query sets");
+        let g = device.graphics().expect("graphics");
+        let set = sets
+            .create_query_set(&QuerySetDescriptor::new(QueryType::Timestamp, 4))
+            .expect("set");
+        let target = g
+            .create_offscreen_target(1, 1, PixelFormat::Rgba8Unorm)
+            .expect("target");
+        let mut enc = g.create_render_encoder(&target);
+        assert!(g.write_timestamp(&mut enc, &set, 0).is_ok());
+        sets.destroy(set);
+        assert!(is_invalid_argument(g.submit_render(enc, &[]).map(|_| ())));
     }
 }
