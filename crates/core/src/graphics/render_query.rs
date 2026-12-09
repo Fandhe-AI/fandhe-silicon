@@ -119,7 +119,13 @@ mod tests {
             0
         )));
         assert!(rejected(check_query_use(&set, QueryType::Occlusion, 0)));
-        assert!(rejected(check_query_use(&set, QueryType::Occlusion, 99)));
+        // 添字も範囲外でも、種類の食い違いが先に報告される。
+        let Err(ContractError::InvalidArgument(msg)) =
+            check_query_use(&set, QueryType::Occlusion, 99)
+        else {
+            panic!("expected InvalidArgument");
+        };
+        assert!(msg.contains("does not match the expected type"), "{msg}");
     }
 
     #[test]
