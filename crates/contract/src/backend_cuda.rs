@@ -20055,6 +20055,36 @@ mod declared_param_tests {
             "create_pipeline_checked_with_requirements(C2)"
         );
     }
+
+    // COMP-52
+    /// C2 は宣言の型を比べず、大きさだけを比べる。4 バイトの定数の slot の型を同じ大きさの別の型に替えても通り、
+    /// 大きさを替えると拒む（TASK-812）。
+    #[test]
+    fn a_declared_type_is_not_compared_only_the_byte_size() {
+        let base = gemm_declared();
+        assert_eq!(check_declared_params(&base, &gemm_params()), Ok(()));
+        for other in [DType::F32, DType::I32] {
+            let mut swapped = gemm_declared();
+            for s in &mut swapped[3..] {
+                s.dtype = other;
+            }
+            for i in 3..6 {
+                assert_ne!(swapped[i].dtype, base[i].dtype);
+                assert_eq!(required_bytes(&swapped[i]), required_bytes(&base[i]));
+            }
+            assert_eq!(
+                validate_declared_operands(&swapped, &BindingLayout::new((0..6).collect())),
+                Ok(())
+            );
+            assert_eq!(check_declared_params(&swapped, &gemm_params()), Ok(()));
+        }
+        assert_eq!(
+            check_declared_params(&gemm_with_eight_byte_m(), &gemm_params()),
+            c2(
+                "C2: slot 3: kernel parameter 3 takes 4 bytes, which is neither the declared 8 bytes nor the 8 bytes of a buffer"
+            )
+        );
+    }
 }
 
 /// CUDA の device に触る、宣言とカーネルの仮引数の照らしの試験（TASK-458）。device の無い環境では流さない。
@@ -20260,6 +20290,36 @@ mod declared_param_device_tests {
                 })
             );
             assert_eq!((table_len(&d), calls_of(&d)), before);
+        });
+    }
+
+    // COMP-52
+    /// 同じ大きさで型だけが違う宣言でも、`create_pipeline_checked` は成功し、この device のパイプラインを表に 1 つ足す
+    /// （TASK-812）。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn a_declaration_of_another_type_with_the_same_bytes_passes_the_checked_entry() {
+        within(|| {
+            let d = device();
+            for other in [
+                fandhe_silicon_core::execution::DType::F32,
+                fandhe_silicon_core::execution::DType::I32,
+            ] {
+                let mut declared = gemm_declared();
+                for s in &mut declared[3..] {
+                    s.dtype = other;
+                }
+                let before = table_len(&d);
+                let h = d
+                    .create_pipeline_checked(
+                        cuda_c(GEMM_SOURCE, "gemm_main"),
+                        &layout(6),
+                        &declared,
+                    )
+                    .expect("gemm_main");
+                assert_eq!(h.__backend_device_id(), d.id);
+                assert_eq!(table_len(&d), before + 1);
+            }
         });
     }
 
