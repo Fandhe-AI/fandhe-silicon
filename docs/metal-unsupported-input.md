@@ -52,3 +52,73 @@ macOS 以外では 0 件。macOS で device の無い環境では 2 件が `igno
 | 段 | Issue | 内容 |
 | -- | ----- | ---- |
 | 1/2 | `#13797` | 中身の整った入力の拒否を生成の失敗と並べて照らす device の要る試験 |
+| 2/2 | `#13798` | 完了の条件の確かめ |
+
+## 完了の条件の確かめ（2/2）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-244。ポインタのみ）。以下は時点のコミットに ref を付けて流したコマンドと出力。
+
+### 時点のコミット
+
+`40c199be46a327e1a3049bba4e5491c36010321c`（PR `#21979` のマージのコミット）
+
+### 試験の名前
+
+```sh
+git grep -n "fn <名前>" 40c199be -- crates/contract/tests/backend_metal_unsupported_input.rs
+```
+
+```text
+40c199be:crates/contract/tests/backend_metal_unsupported_input.rs:183:fn well_formed_inputs_of_other_languages_are_rejected_as_unsupported_input() {
+40c199be:crates/contract/tests/backend_metal_unsupported_input.rs:217:fn a_failed_generation_is_told_apart_from_an_unsupported_input_by_kind() {
+```
+
+### ignore の数
+
+```sh
+git grep -c '#\[ignore' 40c199be -- crates/contract/tests/backend_metal_unsupported_input.rs
+```
+
+```text
+40c199be:crates/contract/tests/backend_metal_unsupported_input.rs:2
+```
+
+device の無い macOS の CI（main の push の run `48393579052` の `make verify + build-profiles (macos-latest)`）のログでは、この試験のバイナリが次の行で数えられた。
+
+```text
+test result: ok. 0 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 0.00s
+```
+
+### 依存の記録の差と unsafe の追加行
+
+```sh
+git diff --stat 40c199be^ 40c199be -- Cargo.lock deps-approved.toml
+git diff -U0 40c199be^ 40c199be -- crates | grep '^+' | grep -v '^+++' | grep -c unsafe
+```
+
+1 つ目の出力は空、2 つ目の出力は `0`。変更ファイルは次のとおり。
+
+```sh
+git diff --name-only 40c199be^ 40c199be
+```
+
+```text
+CLAUDE.md
+README.md
+crates/contract/Cargo.toml
+crates/contract/tests/backend_metal_unsupported_input.rs
+docs/metal-unsupported-input.md
+```
+
+### CI の run
+
+```sh
+gh run view 48393579052 --json conclusion,headSha
+git merge-base --is-ancestor 40c199be ef39164b
+```
+
+```text
+{"conclusion":"success","headSha":"ef39164b6708d070a692647329b784f7e7796bf9"}
+```
+
+2 つ目のコマンドは終了コード 0（`40c199be` は `ef39164b` の祖先）。
