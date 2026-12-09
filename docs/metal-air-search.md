@@ -9,6 +9,7 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 | ---- | ---- |
 | 関数と型 | `crates/core/src/air_search.rs`。feature `test-support` の裏にだけ公開され、依存は `std` だけ |
 | 試験 | `crates/core/tests/air_search.rs`（`[[test]]` の `required-features = ["test-support"]`）。device には触れない |
+| contract の試験の module | `crates/contract/src/metal_air_search_device_tests.rs`（`cfg(test)`・feature `backend-metal`・`test-support`）。純粋な試験はどの OS でも流れ、device の要る試験は macOS の `device` module にあって `#[ignore]` 付き |
 | 確かめ方 | この頁 |
 
 ## 公開の項目
@@ -68,6 +69,36 @@ op=<id> route=<N|G> function=<入口名> count=<n> expected=<at-least-1|zero> ok
 ## 確かめ方の手順
 
 private spec 側の記録に従う（ポインタのみ。`docs/spec/05-tasks.md` の TASK-937）。この頁はコードと試験が示す振る舞いだけを書く。
+
+## N・G のソースのオフラインのコンパイルと検索の試験
+
+`crates/contract/src/backend_metal/native_kernels.metal` を `include_str!` で取り込み（実行時と同じバイト）、数学モード safe でコンパイルして逆アセンブルし、`search` と `judge_routes` で数える。
+
+入口名の表は 4 操作 × N・G。操作の id は core のパターンの定数の `id` を使う。
+
+| 操作 | N の入口 | G の入口 |
+| ---- | -------- | -------- |
+| f16 の fma | `fandhe_native_f16_fma_n` | `fandhe_native_f16_fma_g` |
+| u32 の総和 | `fandhe_native_subgroup_sum_u32_n` | `fandhe_native_subgroup_sum_u32_g` |
+| f32 の総和 | `fandhe_native_subgroup_sum_f32_n` | `fandhe_native_subgroup_sum_f32_g` |
+| f32 の atomic 加算 | `fandhe_native_atomic_add_f32_n` | `fandhe_native_atomic_add_f32_g` |
+
+使う `xcrun` の引数（`/usr/bin/xcrun`。言語版の旗と関数の精度の旗は付けない）。
+
+```text
+-sdk macosx metal -c -fmetal-math-mode=safe -o <air> <metal>
+-sdk macosx metal-objdump --disassemble <air>
+```
+
+- 純粋な試験: 8 つの入口名が `kernel void <名前>(` としてソースにあること、名前が重ならないこと、表の id が `OP_PATTERNS` の並びと等しいこと、2 つの引数の列が完全に等しいこと、手で書いた IR で 8 行が `route_line` の形で ok になり G の呼び出しが 1 件あると ng になること。
+- device の要る試験は、逆アセンブルの標準出力を `search` から `judge_routes` に通し、`route_line` の 8 行を標準出力に書いて、全行が ok であることを確かめる。道具の呼び出しが失敗したら標準エラーを載せて失敗する。
+
+```text
+cargo test -p fandhe-silicon-contract --features backend-metal,test-support metal_air_search_device_tests
+cargo test -p fandhe-silicon-contract --features backend-metal,test-support metal_air_search_device_tests -- --ignored
+```
+
+2 行目は macOS で Metal のツールチェーンが要る。
 
 ## 確かめ方
 

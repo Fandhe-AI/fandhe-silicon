@@ -156,6 +156,10 @@ mod metal_native_kernel_device_tests;
 #[cfg(all(test, feature = "backend-metal", feature = "native-blocking-wait"))]
 mod metal_native_probe_device_tests;
 
+// N・G のソースをオフラインでコンパイルして中間表現を検索する試験とその純粋な部品（TASK-937 のポインタ）。
+#[cfg(all(test, feature = "backend-metal", feature = "test-support"))]
+mod metal_air_search_device_tests;
+
 // `Ptx` の入力から作ったパイプラインを投入する device の要る試験とその純粋な部品（TASK-524 のポインタ）。
 #[cfg(all(
     test,
