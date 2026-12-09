@@ -69,9 +69,17 @@ fn feature_set(line: &str) -> Result<BTreeSet<String>, String> {
 fn table_feature_additions(text: &str) -> Vec<String> {
     let mut in_features = false;
     let mut out = Vec::new();
+    // 複数行の配列の中にいる間は、`[`・`]` で始まる行をテーブルの見出しとみなさない。
+    let mut depth: i32 = 0;
     for raw in text.lines() {
         let line = strip_comment(raw).trim();
-        if line.starts_with('[') {
+        let is_header = depth == 0 && line.starts_with('[') && line.ends_with(']');
+        let opens = line.matches('[').count() as i32;
+        let closes = line.matches(']').count() as i32;
+        if !is_header {
+            depth = (depth + opens - closes).max(0);
+        }
+        if is_header {
             in_features = line.replace([' ', '\t', '"', '\''], "") == "[features]";
             continue;
         }
@@ -238,4 +246,15 @@ fn a_quoted_features_table_header_is_read_too() {
         assert_ne!(text, REAL);
         assert!(!problems(&text).is_empty(), "{header}");
     }
+}
+
+#[test]
+fn a_multiline_array_does_not_end_the_features_table() {
+    let text = REAL.replacen(
+        "[features]\n",
+        "[features]\ndefault = [\n    \"x\",\n]\nextra = [\"ash/linked\"]\n",
+        1,
+    );
+    assert_ne!(text, REAL);
+    assert!(!problems(&text).is_empty());
 }
