@@ -48,13 +48,14 @@ CI は `cargo check --locked` そのものは流さない。clippy・test の `-
 | `default_features_left_on_is_reported` | `ash`・`cudarc` それぞれの `uses_default_features` を真にした入力 → どちらも問題あり |
 | `unreadable_shapes_are_reported` | 依存が 0 本・2 本・feature の列が読めない・package が無い入力 → どれも問題あり |
 | `a_feature_added_through_the_features_table_is_reported` | `[features]` に `ash/linked`・`ash?/linked`・`cudarc/static-linking`・`cudarc?/static-linking` を足した入力 → どれも問題あり |
+| `a_feature_added_through_a_renamed_dependency_is_reported` | `ash` に別名（`vk`・`ash_alias`）を付け、`[features]` に `<別名>/linked` を足した入力 → どちらも問題あり |
 | `escaped_or_quoted_toml_forms_reach_the_same_check` | 見出しを `["features"]`・`['features']`・`[ features ]` にした一時 manifest と、`\u002f` のエスケープで `ash/linked` を書いた一時 manifest → どれも問題あり |
 
 manifest は cargo が解釈した JSON を読むので、TOML の書き方の違いによる迂回は無い。feature の集合は順序によらない完全一致で比べる。
 
 ### 確かめ方と手元の結果
 
-- `cargo test -p fandhe-silicon-contract --test loader_features`: 7 件通過、0 件失敗
-- 手順の表の 5 コマンド: いずれも終了コード 0。`cargo test` の通過は `backend-vulkan,backend-cuda` が 603 件、`backend-vulkan` が 347 件、`backend-cuda` が 411 件（失敗 0 件）
+- `cargo test -p fandhe-silicon-contract --test loader_features`: 8 件通過、0 件失敗
+- 手順の表の 5 コマンド: いずれも終了コード 0。`cargo test` の通過は `backend-vulkan,backend-cuda` が 604 件、`backend-vulkan` が 348 件、`backend-cuda` が 412 件（失敗 0 件）
 
 確かめた base は `51e1834`。

@@ -252,6 +252,21 @@ fn problems(meta: &Json) -> Vec<String> {
         return vec![format!("expected exactly one package `{PACKAGE}`")];
     }
     let pkg = found_pkgs[0];
+    let deps = pkg
+        .get("dependencies")
+        .and_then(Json::as_arr)
+        .unwrap_or(&[]);
+    // 照合する名前は package 名と、`rename` で付けた別名（`vk = { package = "ash" }` など）。
+    let mut aliases: BTreeSet<&str> = [ASH.0, CUDARC.0].into_iter().collect();
+    for d in deps {
+        let is_target = d
+            .get("name")
+            .and_then(Json::as_str)
+            .is_some_and(|n| n == ASH.0 || n == CUDARC.0);
+        if let (true, Some(alias)) = (is_target, d.get("rename").and_then(Json::as_str)) {
+            aliases.insert(alias);
+        }
+    }
     // `[features]` が依存の feature を追加指定している項目（`ash/x`・`ash?/x` など）。
     match pkg.get("features") {
         Some(Json::Obj(table)) => {
@@ -262,9 +277,9 @@ fn problems(meta: &Json) -> Vec<String> {
                     .iter()
                     .filter_map(Json::as_str)
                 {
-                    if ["ash/", "ash?/", "cudarc/", "cudarc?/"]
-                        .iter()
-                        .any(|p| item.starts_with(p))
+                    let (head, _) = item.split_once('/').unwrap_or((item, ""));
+                    if aliases.contains(head.strip_suffix('?').unwrap_or(head))
+                        && item.contains('/')
                     {
                         out.push(format!(
                             "feature `{feat}` adds a dependency feature: `{item}`"
@@ -275,10 +290,6 @@ fn problems(meta: &Json) -> Vec<String> {
         }
         _ => out.push("no `features` table".into()),
     }
-    let deps = pkg
-        .get("dependencies")
-        .and_then(Json::as_arr)
-        .unwrap_or(&[]);
     for (name, expected) in [ASH, CUDARC] {
         let found: Vec<&Json> = deps
             .iter()
@@ -457,6 +468,21 @@ fn a_feature_added_through_the_features_table_is_reported() {
         "cudarc?/static-linking",
     ] {
         assert!(!problems(&with_feature_item(item)).is_empty(), "{item}");
+    }
+}
+
+#[test]
+fn a_feature_added_through_a_renamed_dependency_is_reported() {
+    for alias in ["vk", "ash_alias"] {
+        let mut meta = with_dep_changed("ash", |kv| {
+            set_key(kv, "rename", Json::Str(alias.into()));
+        });
+        let pkg = package_mut(&mut meta).expect("package");
+        let Some(Json::Obj(table)) = pkg.get_mut("features") else {
+            panic!("features");
+        };
+        table.push(("extra".into(), strs(&[&format!("{alias}/linked")])));
+        assert!(!problems(&meta).is_empty(), "{alias}");
     }
 }
 
