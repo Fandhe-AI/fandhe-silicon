@@ -25387,9 +25387,15 @@ mod imp {
                 Err(ContractError::DeviceMismatch)
             );
             let mut encoder = color_encoder(&device);
+            // 組の照らしは書き込み可否の段より後ろなので、問合せの組が使えない device では Unsupported になる。
+            let expected = if device.query_support.usable() {
+                Err(ContractError::DeviceMismatch)
+            } else {
+                unsupported()
+            };
             assert_eq!(
                 GraphicsOps::write_timestamp(&device, &mut encoder, &foreign_set, 0),
-                Err(ContractError::DeviceMismatch)
+                expected
             );
             assert_still_records(&device, &mut encoder);
         }
