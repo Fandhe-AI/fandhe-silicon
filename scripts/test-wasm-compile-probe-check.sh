@@ -100,6 +100,9 @@ case "${pkg}" in
   wasm-compile-probe-*-gate-open)
     [ "${mode}" = control-row-fails ] && { echo "error: boom" >&2; exit 101; }
     exit 0 ;;
+  wasm-compile-probe-validation-and-hash-backend-cuda)
+    [ "${mode}" = validation-hash-row-fails ] && { echo "error: boom" >&2; exit 101; }
+    exit 0 ;;
 esac
 exit 0
 EOF
@@ -194,6 +197,10 @@ expect "good" 0 \
   "record: probe=encoder_closer_rejects_not_send target=wasm32-unknown-unknown features=aa,bb,cc expect=fail code=E0277 result=ok" \
   "record: probe=shared_closer_rejects_not_sync target=wasm32-unknown-unknown features=aa,bb,cc expect=fail code=E0277 result=ok" \
   "record: probe=command_encoder_send_sync target=wasm32-unknown-unknown features=aa,bb,cc expect=pass code=- result=ok" \
+  "record: probe=validation_and_hash_cpu_only target=wasm32-unknown-unknown features=aa,bb,cc expect=pass code=- result=ok" \
+  "record: probe=validation_and_hash_backend_metal target=wasm32-unknown-unknown features=aa,bb,cc,backend-metal expect=pass code=- result=ok" \
+  "record: probe=validation_and_hash_backend_vulkan target=wasm32-unknown-unknown features=aa,bb,cc,backend-vulkan expect=pass code=- result=ok" \
+  "record: probe=validation_and_hash_backend_cuda target=wasm32-unknown-unknown features=aa,bb,cc,backend-cuda expect=pass code=- result=ok" \
   "wasm-compile-probe-check: all probes passed" "!result=ng"
 expect_log "good-args" \
   "ARGS: check" "--offline" "--target wasm32-unknown-unknown" "--manifest-path" "--target-dir" "!--locked" "!-D"
@@ -204,6 +211,11 @@ expect_log "good-manifest" \
   "MANIFEST wasm-compile-probe-wait-blocking-gate-open: fandhe-silicon-contract" \
   "MANIFEST wasm-compile-probe-nonblocking-readback: fandhe-silicon-core = { path = " \
   "!fandhe-silicon-core = { path = \"${ROOT_DIR}/crates/core\", "
+expect_log "good-manifest-validation-hash" \
+  "MANIFEST wasm-compile-probe-validation-and-hash-cpu-only: fandhe-silicon-contract" \
+  "default-features = false, features = [\"aa\", \"bb\", \"cc\", \"backend-metal\"] }" \
+  "default-features = false, features = [\"aa\", \"bb\", \"cc\", \"backend-vulkan\"] }" \
+  "default-features = false, features = [\"aa\", \"bb\", \"cc\", \"backend-cuda\"] }"
 
 # 環境に置いた RUSTFLAGS・出力先は子に渡らない。
 rc=0
@@ -227,6 +239,8 @@ run_fake bound-other-type --build-profiles "${BP}"
 expect "bound-other-type" 1 "probe=shared_closer_rejects_not_sync target=wasm32-unknown-unknown features=aa,bb,cc expect=fail code=E0277 result=ng" "1 probe(s) failed"
 run_fake bounds-relaxed --build-profiles "${BP}"
 expect "bounds-relaxed" 1 "probe=native_handle_send_sync target" "probe=command_encoder_send_sync target" "5 probe(s) failed" "!all probes passed"
+run_fake validation-hash-row-fails --build-profiles "${BP}"
+expect "validation-hash-row-fails" 1 "probe=validation_and_hash_backend_cuda target=wasm32-unknown-unknown features=aa,bb,cc,backend-cuda expect=pass code=- result=ng" "1 probe(s) failed" "!all probes passed"
 run_fake no-target --build-profiles "${BP}"
 expect "no-target" 2 "target is not installed" "!all probes passed" "!record:"
 

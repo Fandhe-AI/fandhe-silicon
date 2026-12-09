@@ -8,6 +8,8 @@
 # 一時の crate は `mktemp -d` の下に作って終了時に消す。cargo の出力先は `target/wasm-compile-probe` だけで、
 # リポジトリのファイルは変更しない。
 #
+# 検査の関数とハッシュの関数の行は spec TASK-479 のポインタ（親 Issue #1210 の 1/2）。
+#
 # 呼び出し元: `make wasm-compile-probe-check`（回帰テストは `make test-wasm-compile-probe-check`）。
 # `scripts/wasm-verify.sh`（`make wasm-verify`。CI の `deny`・`wasm-arm64` ジョブ）からも引数なしで呼ばれる。
 # 要るもの: bash・cargo・grep・sed・wc・tr・cat・mktemp・wasm32-unknown-unknown の target。
@@ -44,6 +46,10 @@ encoder_closer_send_sync|-|pass|-|-|closer
 encoder_closer_rejects_not_send|-|fail|E0277|Rc<()>|closer_rc
 shared_closer_rejects_not_sync|-|fail|E0277|Cell<u32>|shared_closer_cell
 command_encoder_send_sync|-|pass|-|-|encoder
+validation_and_hash_cpu_only|-|pass|-|-|validation_hash
+validation_and_hash_backend_metal|backend-metal|pass|-|-|validation_hash
+validation_and_hash_backend_vulkan|backend-vulkan|pass|-|-|validation_hash
+validation_and_hash_backend_cuda|backend-cuda|pass|-|-|validation_hash
 TABLE
 }
 
@@ -144,6 +150,30 @@ use fandhe_silicon_core::execution::CommandEncoder;
 fn require_send_sync<T: Send + Sync>() {}
 pub fn probe() {
     require_send_sync::<CommandEncoder>();
+}
+SNIP
+}
+
+# 以下の snippet は spec TASK-479 のポインタ（親 Issue #1210 の 1/2）。
+snippet_validation_hash() {
+  cat <<'SNIP'
+use fandhe_silicon_core::execution::{
+    BindingLayout, DType, OperandBinding, OperandConstant, OperandSpec, validate_declared_operands,
+    validate_dispatch_operands, validate_operands,
+};
+use fandhe_silicon_core::hash::{sha256_bytes, sha256_u64};
+pub fn probe() {
+    let shape = [4u64];
+    let stride = [1i64];
+    let declared = [OperandSpec { slot: 0, dtype: DType::F32, shape: &shape, stride: &stride, alignment: 4 }];
+    let layout = BindingLayout::new(vec![0]);
+    let bindings = [OperandBinding { slot: 0, offset: 0 }];
+    let consts: [OperandConstant<'_>; 0] = [];
+    let _ = validate_declared_operands(&declared, &layout);
+    let _ = validate_dispatch_operands(&declared, &bindings, &consts, |_| None, 1024);
+    let _ = validate_operands(&declared, &layout, &bindings, &consts, |_| None, 1024);
+    let _ = sha256_bytes(b"abc");
+    let _ = sha256_u64(b"abc");
 }
 SNIP
 }

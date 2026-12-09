@@ -429,3 +429,80 @@ test-wasm-compile-probe-check: 25 passed, 0 failed
 | 2/2 | 完了の条件の確かめ | #7737 |
 
 親 Issue は #1166。
+
+## 検査の関数とハッシュの関数の行（TASK-479 の 1/2）
+
+この節の行は、`crates/core` の検査の 3 関数とハッシュの 2 関数を wasm32 の組 4 つで `cargo check` する。
+
+### 5 つの関数の所在
+
+| 関数 | 定義のファイル | 公開のパス |
+| ---- | -------------- | ---------- |
+| `validate_operands` | `crates/core/src/execution/operand_check.rs` | `fandhe_silicon_core::execution` |
+| `validate_declared_operands` | `crates/core/src/execution/declared_check.rs` | `fandhe_silicon_core::execution` |
+| `validate_dispatch_operands` | `crates/core/src/execution/dispatch_check.rs` | `fandhe_silicon_core::execution` |
+| `sha256_bytes` | `crates/core/src/hash.rs` | `fandhe_silicon_core::hash` |
+| `sha256_u64` | `crates/core/src/hash.rs` | `fandhe_silicon_core::hash` |
+
+確かめ方（基準は `11763c52`）:
+
+```sh
+git grep -n -E 'pub fn (validate_operands|validate_declared_operands|validate_dispatch_operands|sha256_bytes|sha256_u64)\b' -- crates/core/src
+git grep -n 'pub use' -- crates/core/src/execution.rs
+```
+
+5 つの関数は cfg・feature の裏に無い。
+
+```sh
+git grep -n 'cfg' -- crates/core/src/hash.rs
+git grep -n 'cfg' -- crates/core/src/execution/operand_check.rs crates/core/src/execution/declared_check.rs crates/core/src/execution/dispatch_check.rs
+git grep -n -B1 -E '^pub mod (execution|hash);' -- crates/core/src/lib.rs
+```
+
+1 つ目は 0 件。2 つ目は各ファイルの末尾の `#[cfg(test)]` の 3 件だけ。3 つ目は `pub mod execution;`・`pub mod hash;` に cfg が付いていない。
+
+### 足した 4 行
+
+| 行 | wasm32 の組に足す feature | 期待 | 確かめ方 |
+| -- | ------------------------- | ---- | -------- |
+| `validation_and_hash_cpu_only` | なし | pass | 5 つの関数を 1 回ずつ呼ぶ snippet（`snippet_validation_hash`）が通る |
+| `validation_and_hash_backend_metal` | `backend-metal` | pass | 同上 |
+| `validation_and_hash_backend_vulkan` | `backend-vulkan` | pass | 同上 |
+| `validation_and_hash_backend_cuda` | `backend-cuda` | pass | 同上 |
+
+試験の表は 15 行になった。TASK-239 の節の「試験の行」の表（5 行）と TASK-553 の節の表は記録時点の値で、この 4 行の表はこの節に置く。
+
+### 回帰テストの場面
+
+| 場面 | 見るもの |
+| ---- | -------- |
+| `good` | 足した 4 行の `record:`（`result=ok`） |
+| `good-manifest-validation-hash` | 一時の Cargo.toml の contract の feature が `backend-metal`・`backend-vulkan`・`backend-cuda` を足した組になる |
+| `validation-hash-row-fails` | 足した行が失敗すると `result=ng` と終了コード 1 になる |
+
+### 確かめ
+
+`make wasm-compile-probe-check`（基準は `11763c52`）の足した 4 行と末尾:
+
+```text
+record: probe=validation_and_hash_cpu_only target=wasm32-unknown-unknown features=contract-core,cpu-isa,cpu-ops expect=pass code=- result=ok
+record: probe=validation_and_hash_backend_metal target=wasm32-unknown-unknown features=contract-core,cpu-isa,cpu-ops,backend-metal expect=pass code=- result=ok
+record: probe=validation_and_hash_backend_vulkan target=wasm32-unknown-unknown features=contract-core,cpu-isa,cpu-ops,backend-vulkan expect=pass code=- result=ok
+record: probe=validation_and_hash_backend_cuda target=wasm32-unknown-unknown features=contract-core,cpu-isa,cpu-ops,backend-cuda expect=pass code=- result=ok
+wasm-compile-probe-check: all probes passed
+```
+
+`make test-wasm-compile-probe-check` の最終行:
+
+```text
+test-wasm-compile-probe-check: 27 passed, 0 failed
+```
+
+### 段
+
+| 段 | 内容 | Issue |
+| -- | ---- | ----- |
+| 1/2 | wasm32 のコンパイル試験に検査の関数とハッシュの関数を呼ぶ行を足す | #13993 |
+| 2/2 | 完了の条件の確かめ | #13994 |
+
+親 Issue は #1210。
