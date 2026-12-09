@@ -99,3 +99,48 @@ make test-wasm-node-check
 ```
 
 観測した結果は `passed: 768, failed: 0`（この節の前は 732）。実物の glue に空の配列を渡す実行は、実物の入力に `gemm-zero` の行が入る節で確かめる。
+
+## 0 次元のケースと行（3/4）
+
+private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks.md` の TASK-2449。親 Issue は #2344、この節（3/4）は #21954。
+
+### 所在
+
+| 項目 | 内容 |
+| ---- | ---- |
+| 書き出し | `wasm/crates/parity-host/src/lib.rs` の `GEMM_ZERO_CASES`・`build_gemm_zero_cases`・`check_gemm_zero_output`。`generate` が manifest に種類 `gemm-zero` で載せる |
+| 照合の入力 | `wasm/node/cases.json` の `rows` と `cases`（`zero-gemm-*`） |
+| 試験 | `wasm/crates/parity-host/tests/gemm_zero.rs`・`tests/gen.rs`・`tests/recount_expected.rs` |
+
+### ケース
+
+ケース名は `zero-gemm-<名前>`。入力は新しい `SplitMix64::new(GEMM_INPUT_SEED)` から `a`、続けて `b` を取る（語数 0 なら空）。
+
+| ケース | (m, k, n) | `.native-scalar.bin` |
+| ------ | --------- | -------------------- |
+| `zero-gemm-m0` | (0, 3, 2) | 長さ 0 |
+| `zero-gemm-n0` | (2, 3, 0) | 長さ 0 |
+| `zero-gemm-k0` | (2, 0, 3) | 24 バイト（全語 `+0.0`） |
+| `zero-gemm-m0-k0` | (0, 0, 2) | 長さ 0 |
+| `zero-gemm-k0-n0` | (2, 0, 0) | 長さ 0 |
+| `zero-gemm-m0-n0` | (0, 3, 0) | 長さ 0 |
+| `zero-gemm-m0-k0-n0` | (0, 0, 0) | 長さ 0 |
+| `zero-gemm-k0-wide` | (5, 0, 7) | 140 バイト（全語 `+0.0`） |
+
+各ケースは `.a.bin`・`.b.bin`・`.native-scalar.bin` を書く（語数 0 なら長さ 0）。aarch64 で `neon` が有効なビルドは `gemm_simd` の出力の `.native-neon.bin` も書き、manifest に `native_neon_file`・`native_neon_sha256` を足す。
+
+参照は、出力を `0x7fc0_beef` で埋めてから呼んだ `gemm_scalar` の出力。書く前に、長さが m×n で全語が `0x0000_0000` であることを字面の期待で照らし、違えば `GenError::ZeroDimsOutputMismatch`（`error: zero-dimension gemm output is not all +0.0`）で止まる。neon のビルドでは `gemm_simd` の出力も同じ期待に照らす。
+
+### 行の数え方
+
+8 ケース × (scalar・simd128 のビルド) × (`gemm_scalar`・`gemm_simd`) = 8 × 4 = 32 行を `rows` に足した。`reference_source` は `native-scalar`。`rows` の `"id"` は 154 から 186 になり、`cases` は 8 要素増えた。`gemm_` で始まる export の生成の行は 25 ケース × 4 組の 100 行と、和の順の 9 行。
+
+### 確かめ方
+
+```sh
+cargo test --manifest-path wasm/Cargo.toml -p wasm-parity-host --test gemm_zero
+make wasm-verify
+make test-wasm-node-check
+```
+
+観測した結果: `gemm_zero` は 7 本通過（neon でないビルド）、`gen` は 72 本・`recount_expected` は 6 本通過、`make wasm-verify` は終了コード 0、`make test-wasm-node-check` は `passed: 768, failed: 0`。neon の cfg 付きの試験は aarch64 のビルドでだけ流れる（型検査と clippy は `--target aarch64-unknown-linux-gnu` で通した）。実物の glue での照合の行は CI の `wasm-arm64` ジョブが流す。
