@@ -167,12 +167,12 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
 | 項目 | 事実 |
 | ---- | ---- |
 | ファイル | `crates/contract/src/backend_metal.rs`（device に触る試験は `imp` の `device_tests::dispatch`、device に触らない部品は末尾の `gemm8_check`） |
-| device の要る試験 | `msl_with_options_gemm_dispatch_matches_reference_for_safe_and_reports_fast`（`#[ignore]` 付き 1 本） |
-| 流れ | 生成の試験と同じ `GEMM_8X8X8` を `Safe`・`Fast` の `MslWithOptions` で作り、`dispatch_ex`（threadgroup 数 `[1,1,1]`・スレッド数 `[8,8,1]`）で 1 回ずつ投入し、完了を待って出力を読む |
-| 判定 | `Safe` は CPU の参照との最大絶対誤差が 1e-3 未満のときだけ合格。`Fast` は誤差を標準出力に出すだけで、判定に使わない |
-| 出す行 | `gemm8 math_mode=<Safe または Fast> max_abs_error=<値>` |
+| device の要る試験 | `msl_with_options_gemm_dispatch_matches_reference_for_safe_and_reports_fast`（`#[ignore]` 付き 1 本）と、既定のオプションの `Msl` の `default_msl_gemm_dispatch_reports_error_against_reference`（`#[ignore]` 付き 1 本。どちらも `device_tests::dispatch`。TASK-487） |
+| 流れ | 生成の試験と同じ `GEMM_8X8X8` を `Safe`・`Fast` の `MslWithOptions` で作り、`dispatch_ex`（threadgroup 数 `[1,1,1]`・スレッド数 `[8,8,1]`）で 1 回ずつ投入し、完了を待って出力を読む。既定のオプションの `Msl` でも同じ形で 1 回投入する |
+| 判定 | `Safe` は CPU の参照との最大絶対誤差が 1e-3 未満のときだけ合格。`Fast` と既定の `Msl` は誤差を標準出力に出すだけで、判定に使わない |
+| 出す行 | `gemm8 math_mode=<Safe・Fast・Default のどれか> max_abs_error=<値>` |
 | CPU の参照 | カーネルと同じ `k` の昇順の `fma`。長さが違う・非有限の要素がある出力は誤差を無限大にして合格にしない |
-| device に触らない試験 | `gemm8_check::tests` の 5 本（入力・参照・誤差・判定の閾値・行の形） |
+| device に触らない試験 | `gemm8_check::tests` の 6 本（入力・参照・誤差・判定の閾値・行の形・既定の行の形） |
 
 ### 腕 `G9` の門の 10 セル
 
@@ -201,10 +201,11 @@ g9 cell=<セル> compared=… exceeded=… non_finite=… bit_mismatches=… max
 
 ```text
 cargo test -p fandhe-silicon-contract --features backend-metal --lib -- --ignored --nocapture msl_with_options_gemm_dispatch_matches_reference_for_safe_and_reports_fast
+cargo test -p fandhe-silicon-contract --features backend-metal --lib -- --ignored --nocapture default_msl_gemm_dispatch_reports_error_against_reference
 FANDHE_SILICON_KERNEL_MANIFEST=<一覧の絶対パス> FANDHE_SILICON_KERNEL_DIR=<ソースのディレクトリ> cargo test -p fandhe-silicon-contract --features backend-metal,native-blocking-wait,test-support --lib -- --ignored --nocapture --test-threads=1 metal_g9_device_tests::device
 ```
 
-`#[ignore]` の行は 8×8×8 の GEMM が 1 本、`G9` が 10 本で、合わせて 11 本増える。
+`#[ignore]` の行は 8×8×8 の GEMM が 2 本、`G9` が 10 本で、合わせて 12 本増える。
 
 ### 確かめ方
 
@@ -213,4 +214,4 @@ $ cargo test -p fandhe-silicon-contract --features backend-metal,test-support --
 $ cargo test -p fandhe-silicon-contract --features backend-metal --lib gemm8_check
 ```
 
-どちらも device に触らない。前者は `16 passed; 0 failed`、後者は `5 passed; 0 failed`。
+どちらも device に触らない。前者は `16 passed; 0 failed`、後者は `6 passed; 0 failed`。
