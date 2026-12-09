@@ -91,6 +91,10 @@ main() {
   log "cargo test (wasm/, host, wasm-glue features operand-check,stub-flow)"
   cargo test --manifest-path wasm/Cargo.toml -p wasm-glue --features operand-check,stub-flow --locked
 
+  # operand-check 単独では core の test-support を引かないこと（stub-flow 経由の有効化に隠れないこと）の確認。
+  log "cargo test (wasm/, host, wasm-glue feature operand-check only)"
+  cargo test --manifest-path wasm/Cargo.toml -p wasm-glue --features operand-check --locked
+
   log "cargo build (wasm/, wasm32-unknown-unknown, profile wasm-size)"
   cargo build --manifest-path wasm/Cargo.toml --workspace --locked \
     --target wasm32-unknown-unknown --profile wasm-size
