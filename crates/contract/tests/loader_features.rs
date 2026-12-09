@@ -15,11 +15,17 @@ const CUDARC: (&str, &[&str]) = (
 );
 const DEFAULT_OFF: &str = "default-features = false";
 
-/// 行頭が `<name> = ` の行を探す。ちょうど 1 本でなければ `Err`。
+/// 行末の TOML のコメントを除く。この manifest の値の文字列に `#` は現れない。
+fn strip_comment(line: &str) -> &str {
+    line.split('#').next().unwrap_or(line)
+}
+
+/// 行頭が `<name> = ` の行を探し、コメントを除いた本体を返す。ちょうど 1 本でなければ `Err`。
 fn find_line<'a>(text: &'a str, name: &str) -> Result<&'a str, String> {
     let prefix = format!("{name} = ");
     let found: Vec<&str> = text
         .lines()
+        .map(strip_comment)
         .filter(|l| l.trim_start().starts_with(&prefix))
         .collect();
     if found.len() == 1 {
@@ -54,9 +60,37 @@ fn feature_set(line: &str) -> Result<BTreeSet<String>, String> {
     Ok(set)
 }
 
+/// `[features]` テーブルが `ash`・`cudarc` の feature を追加指定している項目（`ash/x`・`ash?/x` など）。
+fn table_feature_additions(text: &str) -> Vec<String> {
+    let mut in_features = false;
+    let mut out = Vec::new();
+    for raw in text.lines() {
+        let line = strip_comment(raw).trim();
+        if line.starts_with('[') {
+            in_features = line == "[features]";
+            continue;
+        }
+        if !in_features {
+            continue;
+        }
+        for item in line.split('"').skip(1).step_by(2) {
+            if ["ash/", "ash?/", "cudarc/", "cudarc?/"]
+                .iter()
+                .any(|p| item.starts_with(p))
+            {
+                out.push(item.to_string());
+            }
+        }
+    }
+    out
+}
+
 /// 違反を文字列で返す。空なら宣言は期待どおり。
 fn problems(text: &str) -> Vec<String> {
     let mut out = Vec::new();
+    for item in table_feature_additions(text) {
+        out.push(format!("`[features]` adds a dependency feature: `{item}`"));
+    }
     for (name, expected) in [ASH, CUDARC] {
         let line = match find_line(text, name) {
             Ok(l) => l,
@@ -135,4 +169,35 @@ fn unreadable_shapes_are_reported() {
     assert!(!problems(&twice).is_empty());
     let unclosed = with_line_changed(REAL, "cudarc", |l| l.replace("]", ""));
     assert!(!problems(&unclosed).is_empty());
+}
+
+#[test]
+fn a_commented_default_off_does_not_count() {
+    for name in ["ash", "cudarc"] {
+        let text = with_line_changed(REAL, name, |l| {
+            format!(
+                "{} # default-features = false",
+                l.replace("default-features = false, ", "")
+            )
+        });
+        assert!(!problems(&text).is_empty(), "{name}");
+    }
+}
+
+#[test]
+fn a_feature_added_through_the_features_table_is_reported() {
+    for item in [
+        "ash/linked",
+        "ash?/linked",
+        "cudarc/static-linking",
+        "cudarc?/static-linking",
+    ] {
+        let text = REAL.replacen(
+            "[features]\n",
+            &format!("[features]\nextra = [\"{item}\"]\n"),
+            1,
+        );
+        assert_ne!(text, REAL);
+        assert!(!problems(&text).is_empty(), "{item}");
+    }
 }
