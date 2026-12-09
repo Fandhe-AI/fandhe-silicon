@@ -86,3 +86,130 @@ fn scores_with_identical_bits_from_different_routes_give_identical_results() {
         assert_eq!(bits_of(&from_simd), bits_of(&from_expected));
     }
 }
+
+const SMALL_ROWS: usize = 3;
+const SMALL_DIM: usize = 8;
+
+/// 3 行 8 次元の行列と、すべて 1.0 の列を返す。
+fn small_input() -> (Vec<f32>, Vec<f32>) {
+    let mut a = vec![0.0_f32; SMALL_ROWS * SMALL_DIM];
+    a[..4].copy_from_slice(&[16_777_216.0, 1.0, 1.0, 1.0]);
+    a[SMALL_DIM] = 16_777_218.0;
+    a[2 * SMALL_DIM] = 33_554_432.0;
+    (a, vec![1.0_f32; SMALL_DIM])
+}
+
+/// scalar 版の行列積で小さな入力のスコア列を作る。
+fn small_scalar_scores(a: &[f32], b: &[f32]) -> Vec<f32> {
+    let mut out = vec![0.0_f32; SMALL_ROWS];
+    assert!(
+        DefaultCpuOps
+            .gemm_scalar(a, b, SMALL_ROWS, SMALL_DIM, 1, &mut out)
+            .is_ok()
+    );
+    out
+}
+
+/// simd 版の行列積で小さな入力のスコア列を作る。
+fn small_simd_scores(a: &[f32], b: &[f32]) -> Vec<f32> {
+    let mut out = vec![0.0_f32; SMALL_ROWS];
+    assert!(
+        DefaultCpuOps
+            .gemm_simd(a, b, SMALL_ROWS, SMALL_DIM, 1, &mut out)
+            .is_ok()
+    );
+    out
+}
+
+/// 4 レーンの fma を積んで畳む順で小さな入力のスコア列を作る。
+fn small_four_lane_scores(a: &[f32], b: &[f32]) -> Vec<f32> {
+    a.chunks(SMALL_DIM)
+        .map(|row| {
+            let mut lane = [0.0_f32; 4];
+            for p in (0..SMALL_DIM).step_by(4) {
+                for (q, l) in lane.iter_mut().enumerate() {
+                    *l = row[p + q].mul_add(b[p + q], *l);
+                }
+            }
+            (lane[0] + lane[1]) + (lane[2] + lane[3])
+        })
+        .collect()
+}
+
+// CPU-17
+/// 丸め差が境界の差に届く小さな入力で、k 固定のまま上位集合が変わることを確かめる（TASK-2454）。
+#[test]
+fn rounding_above_the_boundary_gap_changes_the_top_set_at_a_fixed_k() {
+    let (a, b) = small_input();
+    let scalar = small_scalar_scores(&a, &b);
+    let lanes = small_four_lane_scores(&a, &b);
+    let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+    assert_eq!(
+        bits(&scalar),
+        bits(&[16_777_216.0, 16_777_218.0, 33_554_432.0])
+    );
+    assert_eq!(
+        bits(&lanes),
+        bits(&[16_777_218.0, 16_777_218.0, 33_554_432.0])
+    );
+    let differing: Vec<usize> = (0..SMALL_ROWS)
+        .filter(|&i| scalar[i].to_bits() != lanes[i].to_bits())
+        .collect();
+    assert_eq!(differing, [0]);
+
+    let simd = small_simd_scores(&a, &b);
+    if !cfg!(all(target_arch = "wasm32", target_feature = "simd128")) {
+        let expected = if cfg!(all(target_arch = "aarch64", target_feature = "neon")) {
+            &lanes
+        } else {
+            &scalar
+        };
+        assert_eq!(bits(&simd), bits(expected));
+    }
+
+    let slots = |out: &[(u32, f32)]| out.iter().map(|(s, _)| *s).collect::<Vec<_>>();
+    assert_eq!(slots(&top_k_with(Pick::Scalar, &scalar, 1)), [2]);
+    assert_eq!(slots(&top_k_with(Pick::Scalar, &lanes, 1)), [2]);
+    let by_scalar = top_k_with(Pick::Scalar, &scalar, 2);
+    let by_lanes = top_k_with(Pick::Scalar, &lanes, 2);
+    assert_eq!(slots(&by_scalar), [2, 1]);
+    assert_eq!(slots(&by_lanes), [2, 0]);
+    let set = |out: &[(u32, f32)]| {
+        slots(out)
+            .into_iter()
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    assert_eq!(
+        set(&by_scalar)
+            .symmetric_difference(&set(&by_lanes))
+            .count(),
+        2
+    );
+
+    let boundary = top_k_with(Pick::Scalar, &scalar, 3);
+    let gap = boundary[1].1 - boundary[2].1;
+    let max_diff = scalar
+        .iter()
+        .zip(&lanes)
+        .map(|(x, y)| (x - y).abs())
+        .fold(0.0_f32, f32::max);
+    assert_eq!(gap.to_bits(), 2.0_f32.to_bits());
+    assert_eq!(max_diff.to_bits(), 2.0_f32.to_bits());
+    assert!(gap <= max_diff);
+
+    for scores in [&scalar, &lanes] {
+        for k in [1_usize, 2] {
+            let x = top_k_with(Pick::Scalar, scores, k);
+            let y = top_k_with(Pick::Simd, scores, k);
+            assert_eq!(bits_of(&x), bits_of(&y));
+            let reference = reference_topk_f32(scores, k).unwrap();
+            for out in [&x, &y] {
+                assert!(
+                    compare_topk(&reference, &to_entries(out))
+                        .unwrap()
+                        .is_match()
+                );
+            }
+        }
+    }
+}
