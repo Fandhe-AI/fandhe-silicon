@@ -51,6 +51,8 @@
 //! バッファ・投入済みの表・callback には触らない。門は投入の完了を遅らせるだけで、`free` の保留・読み書きの照らし・回収は、
 //! そのバッファを使った投入の完了の状態で決まる。
 //!
+//! `compile_diagnostics`（TASK-504 のポインタ）は MSL のコンパイルの失敗の説明文から診断の一覧を作り、成功のときは空の一覧を返す。
+//!
 //! 製品のビルドでは、記録のある投入は `Unsupported` で拒む（`DISPATCH_EXECUTION_ENABLED`）。カーネルが触る範囲の保証が
 //! 入るまで、safe な経路から任意の MSL を走らせない。積み込みの形は単体試験のビルドだけが確かめる。
 //!
@@ -12602,6 +12604,484 @@ mod native_kernel_tests {
         assert_eq!(&b[28..], &[0u8; 4]);
     }
 }
+/// コンパイルの診断の一覧を返す口（`compile_diagnostics`。TASK-504 のポインタ）の、device に触らない部品。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod compile_diagnostics_parts {
+    use super::classify_pipeline_input;
+    use fandhe_silicon_core::capability::BackendKind;
+    use fandhe_silicon_core::compile_diagnostic::{
+        CompileDiagnostic, DiagnosticLocation, DiagnosticSeverity, offset_of_line_column,
+    };
+    use fandhe_silicon_core::error::ContractError;
+    use fandhe_silicon_core::execution::PipelineInput;
+
+    /// 説明文が空のときに位置なしの `Error` へ載せる固定の文。
+    pub(super) const EMPTY_DESCRIPTION_MESSAGE: &str =
+        "Metal reported a compilation failure without a description";
+
+    /// MSL の入力から `(source, entry_point)` を取り出す。
+    ///
+    /// `Wgsl` と知らない variant は `Unsupported { op: "compile_diagnostics" }`、
+    /// ほかの言語は `create_pipeline` と同じ `ArtifactRejected` を返す。
+    pub(super) fn classify_for_diagnostics<'a>(
+        input: &PipelineInput<'a>,
+    ) -> Result<(&'a str, &'a str), ContractError> {
+        match classify_pipeline_input(input) {
+            Ok((source, entry_point, _, _)) => Ok((source, entry_point)),
+            Err(ContractError::Unsupported {
+                op: "create_pipeline",
+                ..
+            }) => Err(ContractError::Unsupported {
+                op: "compile_diagnostics",
+                backend: BackendKind::Metal,
+            }),
+            Err(other) => Err(other),
+        }
+    }
+
+    /// 入口名が NUL を含むときは `InvalidArgument` を返す。
+    pub(super) fn check_entry_point_without_nul(entry_point: &str) -> Result<(), ContractError> {
+        if entry_point.contains('\0') {
+            return Err(ContractError::InvalidArgument(
+                "entry point must not contain a NUL byte".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// コンパイルの失敗の説明文から診断の一覧を作る。
+    ///
+    /// `<file>:<line>:<col>: <kind>: <message>` の形の行だけを順に拾う。`Error` が 1 件も無いときは、
+    /// 説明文全体を載せた位置なしの `Error` を先頭に足す（失敗を空の一覧にしない）。
+    pub(super) fn diagnostics_from_description(
+        source: &str,
+        description: &str,
+    ) -> Vec<CompileDiagnostic> {
+        // ソースの走査は診断行の数に比例させないよう、1 回だけ行う。
+        let remap_blocked = may_contain_line_directive(source);
+        let mut out: Vec<CompileDiagnostic> = description
+            .split('\n')
+            .map(|l| l.strip_suffix('\r').unwrap_or(l))
+            .filter_map(|l| parse_diagnostic_line(source, remap_blocked, l))
+            .collect();
+        if !out.iter().any(|d| d.severity == DiagnosticSeverity::Error) {
+            let trimmed = description.trim();
+            let message = if trimmed.is_empty() {
+                EMPTY_DESCRIPTION_MESSAGE
+            } else {
+                trimmed
+            };
+            out.insert(
+                0,
+                CompileDiagnostic::new(DiagnosticSeverity::Error, message),
+            );
+        }
+        out
+    }
+
+    /// ソースが行番号・ファイル名を付け替える指令を含みうるかを返す（保守的な判定）。
+    ///
+    /// 行の継続（`\` と改行）とブロックコメントを外した本文で、`#` または `%:` の後（空白を挟んでよい）に
+    /// `line` か数字が続く箇所があれば真。文字列・`//` コメントの中の一致も真にする（位置を省く側に倒す）。
+    fn may_contain_line_directive(source: &str) -> bool {
+        let chars: Vec<char> = source.chars().collect();
+        // 行の継続を外す（`\` の後の空白と改行）。
+        let mut joined = String::with_capacity(source.len());
+        let mut i = 0;
+        while i < chars.len() {
+            if chars[i] == '\\' {
+                let mut j = i + 1;
+                while j < chars.len() && (chars[j] == ' ' || chars[j] == '\t' || chars[j] == '\r') {
+                    j += 1;
+                }
+                if j < chars.len() && chars[j] == '\n' {
+                    i = j + 1;
+                    continue;
+                }
+            }
+            joined.push(chars[i]);
+            i += 1;
+        }
+        // ブロックコメントを空白 1 つに置き換える（閉じないものがあれば真を返す）。
+        let mut text = String::with_capacity(joined.len());
+        let mut rest = joined.as_str();
+        while let Some(pos) = rest.find("/*") {
+            text.push_str(&rest[..pos]);
+            text.push(' ');
+            rest = match rest[pos + 2..].find("*/") {
+                Some(end) => &rest[pos + 2 + end + 2..],
+                // 閉じないコメントは、後ろに指令があるか確かめられないので真にする。
+                None => return true,
+            };
+        }
+        text.push_str(rest);
+        let follows_directive = |after: &str| {
+            let t = after.trim_start();
+            t.starts_with("line") || t.starts_with(|c: char| c.is_ascii_digit())
+        };
+        text.match_indices(['#'])
+            .any(|(p, _)| follows_directive(&text[p + 1..]))
+            || text
+                .match_indices("%:")
+                .any(|(p, _)| follows_directive(&text[p + 2..]))
+    }
+
+    /// 診断行の位置を呼び出し元のソースへ対応づけてよいかを返す。
+    ///
+    /// ファイル名が `program_source` で、ソースが付け替えの指令を含みうる形でない（`remap_blocked` が偽）
+    /// ときだけ対応づける（ヘッダ・仮想ファイルや行番号の付け替えは元の位置と一致しない）。
+    fn maps_to_source(remap_blocked: bool, file: &str) -> bool {
+        file == "program_source" && !remap_blocked
+    }
+
+    /// `Unsupported { op: "create_pipeline" }` の操作名を `compile_diagnostics` に書き換える。
+    ///
+    /// 計画・オプションの共通の関数が返す拒否を、この口の操作名で通知するために使う。
+    pub(super) fn rename_unsupported_op(err: ContractError) -> ContractError {
+        match err {
+            ContractError::Unsupported {
+                op: "create_pipeline",
+                backend,
+            } => ContractError::Unsupported {
+                op: "compile_diagnostics",
+                backend,
+            },
+            other => other,
+        }
+    }
+
+    fn is_digits(s: &str) -> bool {
+        !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
+    }
+
+    fn parse_diagnostic_line(
+        source: &str,
+        remap_blocked: bool,
+        line: &str,
+    ) -> Option<CompileDiagnostic> {
+        let (file, rest) = line.split_once(':')?;
+        if file.is_empty() || file.chars().any(char::is_whitespace) {
+            return None;
+        }
+        let (line_no, rest) = rest.split_once(':')?;
+        let (col_no, rest) = rest.split_once(':')?;
+        if !is_digits(line_no) || !is_digits(col_no) {
+            return None;
+        }
+        let rest = rest.strip_prefix(' ')?;
+        let (severity, rest) = if let Some(r) = rest.strip_prefix("fatal error") {
+            (DiagnosticSeverity::Error, r)
+        } else if let Some(r) = rest.strip_prefix("error") {
+            (DiagnosticSeverity::Error, r)
+        } else if let Some(r) = rest.strip_prefix("warning") {
+            (DiagnosticSeverity::Warning, r)
+        } else {
+            (DiagnosticSeverity::Info, rest.strip_prefix("note")?)
+        };
+        let message = rest.strip_prefix(": ")?;
+        let diagnostic = CompileDiagnostic::new(severity, message);
+        let located = match (line_no.parse::<u32>(), col_no.parse::<u32>()) {
+            _ if !maps_to_source(remap_blocked, file) => None,
+            (Ok(l), Ok(c)) => {
+                offset_of_line_column(source, l, c).map(|off| DiagnosticLocation::new(l, c, off, 0))
+            }
+            _ => None,
+        };
+        Some(match located {
+            Some(loc) => diagnostic.with_location(loc),
+            None => diagnostic,
+        })
+    }
+}
+
+#[cfg(test)]
+mod compile_diagnostics_parts_tests {
+    use super::compile_diagnostics_parts::*;
+    use super::*;
+    use fandhe_silicon_core::compile_diagnostic::{CompileDiagnostic, DiagnosticSeverity};
+    use fandhe_silicon_core::execution::MslMathMode;
+
+    const SRC: &str = "kernel void k() {\n  int x = ;\n}\n";
+
+    fn loc(d: &CompileDiagnostic) -> Option<(u32, u32, u32, u32)> {
+        d.location.map(|l| (l.line, l.column, l.offset, l.length))
+    }
+
+    #[test]
+    fn error_line_becomes_one_error_with_location() {
+        let d = diagnostics_from_description(
+            "kernel void k() {\n",
+            "Compilation failed: \n\nprogram_source:1:15: error: expected expression\nkernel void k() {\n              ^\n",
+        );
+        assert_eq!(d.len(), 1);
+        assert_eq!(d[0].severity, DiagnosticSeverity::Error);
+        assert_eq!(d[0].message, "expected expression");
+        assert_eq!(loc(&d[0]), Some((1, 15, 14, 0)));
+    }
+
+    #[test]
+    fn header_lines_get_no_location() {
+        let d = diagnostics_from_description(
+            SRC,
+            "/sys/include/metal/metal_stdlib.h:1:2: error: in header\nprogram_source:2:11: error: bad\n",
+        );
+        assert_eq!(d.len(), 2);
+        assert_eq!(loc(&d[0]), None);
+        assert_eq!(loc(&d[1]), Some((2, 11, 28, 0)));
+    }
+
+    #[test]
+    fn possible_line_directive_forms_drop_locations() {
+        let forms = [
+            "# /*comment*/ line 1 \"x\"\nx\n",
+            "/* a\nb */ #line 1 \"x\"\nx\n",
+            "#/* a\nb */line 1\nx\n",
+            "#\\\nline 1\nx\n",
+            "#li\\\nne 1\nx\n",
+            "%:line 1 \"x\"\nx\n",
+            "%: line 1\nx\n",
+            "# 1 \"file.metal\"\nx\n",
+            "#1 \"file.metal\"\nx\n",
+            "#/* never closed\nx\n",
+        ];
+        for src in forms {
+            let d = diagnostics_from_description(src, "program_source:2:1: error: bad\n");
+            assert_eq!(d.len(), 1, "{src:?}");
+            assert_eq!(loc(&d[0]), None, "{src:?}");
+        }
+    }
+
+    #[test]
+    fn ordinary_directives_keep_locations() {
+        let src = "#include <metal_stdlib>\n#define A 1\nx\n";
+        let d = diagnostics_from_description(src, "program_source:3:1: error: bad\n");
+        assert_eq!(loc(&d[0]), Some((3, 1, 36, 0)));
+    }
+
+    #[test]
+    fn line_directive_in_source_drops_locations() {
+        let d = diagnostics_from_description(
+            "#line 1 \"generated.metal\"\nx\n",
+            "generated.metal:1:1: error: bad\nprogram_source:2:1: error: bad2\n",
+        );
+        assert_eq!(d.len(), 2);
+        assert_eq!(loc(&d[0]), None);
+        assert_eq!(loc(&d[1]), None);
+    }
+
+    #[test]
+    fn rename_unsupported_op_only_rewrites_create_pipeline() {
+        let a = ContractError::Unsupported {
+            op: "create_pipeline",
+            backend: BackendKind::Metal,
+        };
+        assert_eq!(
+            rename_unsupported_op(a),
+            ContractError::Unsupported {
+                op: "compile_diagnostics",
+                backend: BackendKind::Metal
+            }
+        );
+        let b = ContractError::InvalidArgument("x".into());
+        assert_eq!(rename_unsupported_op(b.clone()), b);
+    }
+
+    #[test]
+    fn error_and_note_lines_map_to_error_and_info() {
+        let d = diagnostics_from_description(
+            SRC,
+            "program_source:2:13: error: bad\nprogram_source:1:1: note: see here\n",
+        );
+        assert_eq!(d.len(), 2);
+        assert_eq!(d[0].severity, DiagnosticSeverity::Error);
+        assert_eq!(d[1].severity, DiagnosticSeverity::Info);
+        assert_eq!(d[1].message, "see here");
+    }
+
+    #[test]
+    fn warning_only_gets_a_leading_error_with_the_whole_description() {
+        let d = diagnostics_from_description(SRC, "program_source:1:1: warning: unused\n");
+        assert_eq!(d.len(), 2);
+        assert_eq!(d[0].severity, DiagnosticSeverity::Error);
+        assert_eq!(d[0].message, "program_source:1:1: warning: unused");
+        assert_eq!(d[0].location, None);
+        assert_eq!(d[1].severity, DiagnosticSeverity::Warning);
+    }
+
+    #[test]
+    fn fatal_error_maps_to_error() {
+        let d = diagnostics_from_description(SRC, "program_source:1:1: fatal error: stop");
+        assert_eq!(d.len(), 1);
+        assert_eq!(d[0].severity, DiagnosticSeverity::Error);
+        assert_eq!(d[0].message, "stop");
+    }
+
+    #[test]
+    fn column_one_past_the_line_end_points_to_the_line_end() {
+        let d = diagnostics_from_description("ab\ncd", "program_source:1:3: error: e");
+        assert_eq!(loc(&d[0]), Some((1, 3, 2, 0)));
+    }
+
+    #[test]
+    fn location_outside_the_source_is_dropped() {
+        for desc in [
+            "program_source:9:1: error: e",
+            "program_source:1:99: error: e",
+            "program_source:0:1: error: e",
+        ] {
+            let d = diagnostics_from_description("ab\ncd", desc);
+            assert_eq!(d.len(), 1, "{desc}");
+            assert_eq!(d[0].message, "e");
+            assert_eq!(d[0].location, None);
+        }
+    }
+
+    #[test]
+    fn numbers_beyond_u32_keep_the_diagnostic_without_location() {
+        let d = diagnostics_from_description(
+            "ab",
+            "program_source:99999999999:1: error: e\nprogram_source:1:99999999999: error: f",
+        );
+        assert_eq!(d.len(), 2);
+        assert!(d.iter().all(|x| x.location.is_none()));
+    }
+
+    #[test]
+    fn description_without_shaped_lines_becomes_one_error() {
+        let d = diagnostics_from_description(SRC, "  something went wrong \n");
+        assert_eq!(d.len(), 1);
+        assert_eq!(d[0].severity, DiagnosticSeverity::Error);
+        assert_eq!(d[0].message, "something went wrong");
+        assert_eq!(d[0].location, None);
+    }
+
+    #[test]
+    fn empty_description_uses_the_fixed_message() {
+        for desc in ["", "  \n "] {
+            let d = diagnostics_from_description(SRC, desc);
+            assert_eq!(d.len(), 1);
+            assert_eq!(d[0].message, EMPTY_DESCRIPTION_MESSAGE);
+        }
+    }
+
+    #[test]
+    fn crlf_lines_are_parsed() {
+        let d = diagnostics_from_description(
+            "ab\r\ncd",
+            "program_source:2:1: error: e\r\nprogram_source:1:1: note: n\r\n",
+        );
+        assert_eq!(d.len(), 2);
+        assert_eq!(d[0].message, "e");
+        assert_eq!(d[1].message, "n");
+    }
+
+    #[test]
+    fn lines_not_matching_the_shape_are_ignored() {
+        let desc = ":1:1: error: a\nbad name:1:1: error: b\nprogram_source:x:1: error: c\nprogram_source:1:y: error: d\nprogram_source:1:1: remark: e\nprogram_source:1:1: error f\n";
+        let d = diagnostics_from_description(SRC, desc);
+        assert_eq!(d.len(), 1);
+        assert_eq!(d[0].location, None);
+        assert_eq!(d[0].severity, DiagnosticSeverity::Error);
+        assert_eq!(d[0].message, desc.trim());
+    }
+
+    #[test]
+    fn multibyte_column_counts_bytes() {
+        let src = "a\u{e9}=b";
+        let d = diagnostics_from_description(src, "program_source:1:4: error: e");
+        assert_eq!(loc(&d[0]), Some((1, 4, 3, 0)));
+        let d = diagnostics_from_description(src, "program_source:1:3: error: e");
+        assert_eq!(d[0].location, None);
+    }
+
+    #[test]
+    fn msl_inputs_are_accepted_for_diagnostics() {
+        let inputs = [
+            PipelineInput::Msl {
+                source: "s",
+                entry_point: "e",
+            },
+            PipelineInput::MslSpecialized {
+                source: "s",
+                entry_point: "e",
+                function_constants: &[],
+            },
+            PipelineInput::MslWithOptions {
+                source: "s",
+                entry_point: "e",
+                math_mode: MslMathMode::Safe,
+            },
+            PipelineInput::MslSpecializedWithOptions {
+                source: "s",
+                entry_point: "e",
+                function_constants: &[],
+                math_mode: MslMathMode::Fast,
+                float_functions: fandhe_silicon_core::execution::MslFloatFunctions::Precise,
+            },
+        ];
+        for input in &inputs {
+            assert_eq!(classify_for_diagnostics(input), Ok(("s", "e")));
+        }
+    }
+
+    #[test]
+    fn wgsl_is_unsupported_for_compile_diagnostics() {
+        let input = PipelineInput::Wgsl {
+            source: "s",
+            entry_point: "e",
+        };
+        assert_eq!(
+            classify_for_diagnostics(&input),
+            Err(ContractError::Unsupported {
+                op: "compile_diagnostics",
+                backend: BackendKind::Metal
+            })
+        );
+    }
+
+    #[test]
+    fn other_languages_keep_the_create_pipeline_rejection() {
+        let words = [0u32; 1];
+        let inputs = [
+            PipelineInput::SpirV {
+                words: &words,
+                entry_point: "e",
+            },
+            PipelineInput::CudaC {
+                source: "s",
+                entry_point: "e",
+            },
+            PipelineInput::Ptx {
+                source: "s",
+                entry_point: "e",
+            },
+            PipelineInput::Dxil {
+                bytes: &[0u8],
+                entry_point: "e",
+            },
+        ];
+        for input in &inputs {
+            let want = classify_pipeline_input(input).map(|_| ());
+            assert_eq!(classify_for_diagnostics(input).map(|_| ()), want);
+            assert!(matches!(
+                want,
+                Err(ContractError::ArtifactRejected {
+                    kind: "unsupported-input",
+                    ..
+                })
+            ));
+        }
+    }
+
+    #[test]
+    fn entry_point_with_nul_is_invalid_argument() {
+        assert!(matches!(
+            check_entry_point_without_nul("a\0b"),
+            Err(ContractError::InvalidArgument(_))
+        ));
+        assert_eq!(check_entry_point_without_nul("ab"), Ok(()));
+    }
+}
 #[cfg(target_os = "macos")]
 mod imp {
     use std::cell::{Cell, RefCell};
@@ -12614,6 +13094,10 @@ mod imp {
 
     use super::accept_compute_request;
     use super::check_requirements;
+    use super::compile_diagnostics_parts::{
+        check_entry_point_without_nul, classify_for_diagnostics, diagnostics_from_description,
+        rename_unsupported_op,
+    };
     #[cfg(feature = "graphics")]
     use super::merge_requirements;
     #[cfg(feature = "native-blocking-wait")]
@@ -12673,6 +13157,7 @@ mod imp {
     use super::{destroy_in_order, run_callbacks};
     use super::{shared_slot, upgrade_unless_lost};
     use fandhe_silicon_core::capability_requirement::Requirement;
+    use fandhe_silicon_core::compile_diagnostic::CompileDiagnostic;
     #[cfg(feature = "graphics")]
     use fandhe_silicon_core::execution::ConstantBinding;
     #[cfg(feature = "graphics")]
@@ -15947,6 +16432,31 @@ mod imp {
                 bounds_checked,
                 cache_key_version(&os_version, &device_name),
             )
+        }
+
+        /// MSL をコンパイルして診断の一覧を返す。パイプラインは作らない。
+        ///
+        /// - 順: ロスト、入力の分類、入口名の NUL、slot の重複、コンパイル
+        /// - 戻り値: 失敗は `Error` を含む一覧、成功は空の一覧
+        /// - エラー: `Wgsl` は `Unsupported`、ほかの言語は `ArtifactRejected`
+        fn compile_diagnostics(
+            &self,
+            input: PipelineInput<'_>,
+            layout: &BindingLayout,
+        ) -> Result<Vec<CompileDiagnostic>, ContractError> {
+            self.check_not_lost()?;
+            let (source, entry_point) = classify_for_diagnostics(&input)?;
+            check_entry_point_without_nul(entry_point)?;
+            check_unique_slots(&layout.slots)?;
+            let plan = compile_plan(&input).map_err(rename_unsupported_op)?;
+            let options = compile_options(plan).map_err(rename_unsupported_op)?;
+            match self
+                .device
+                .newLibraryWithSource_options_error(&NSString::from_str(source), options.as_deref())
+            {
+                Ok(_library) => Ok(Vec::new()),
+                Err(e) => Ok(diagnostics_from_description(source, &describe(&e))),
+            }
         }
     }
 

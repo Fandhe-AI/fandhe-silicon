@@ -58,3 +58,43 @@ feature の条件なしで公開する。外部依存は無い。
 cargo test -p fandhe-silicon-core --test compile_diagnostics
 cargo test -p fandhe-silicon-core --doc
 ```
+
+## Metal の背後実装（`compile_diagnostics` の上書き）
+
+| 所在 | 内容 |
+| ---- | ---- |
+| `crates/contract/src/backend_metal.rs` の `compile_diagnostics_parts` | `classify_for_diagnostics`・`check_entry_point_without_nul`・`diagnostics_from_description`・`rename_unsupported_op`（計画・オプションが返す `Unsupported` の操作名を `compile_diagnostics` に書き換える）（device に触らず、どの OS でも試験が流れる） |
+| 同ファイルの `ComputeOps for MetalDevice` | `compile_diagnostics` の上書き |
+
+### 照らす順と戻り
+
+順は、ロスト、入力の分類、入口名の NUL、slot の重複、コンパイル。パイプラインは作らず、表にも触らない。
+
+device に触らない部品の試験で確かめている戻りは次の表のとおり。
+
+| 入力・状況 | 戻り |
+| ---------- | ---- |
+| `Wgsl`・知らない variant | `Unsupported { op: "compile_diagnostics", backend: Metal }` |
+| `SpirV`・`CudaC`・`Ptx`・`Dxil` | `ArtifactRejected { kind: "unsupported-input" }`（`create_pipeline` と同じ値） |
+| 入口名が NUL を含む | `InvalidArgument` |
+
+ロスト済みの `DeviceLost`、slot の重複の拒否、MSL のコンパイルの失敗・成功での一覧の中身を device で流す `#[ignore]` 付きの試験は、この段では未着手（3/4 以降）。
+
+### 説明文の解析
+
+- 行の形は `<file>:<line>:<col>: <kind>: <message>`。形でない行（見出し・ソースの抜粋・`^` の行・空行）は捨てる
+- 種別は `fatal error`・`error` が `Error`、`warning` が `Warning`、`note` が `Info`。メッセージは加工しない
+- 位置は `offset_of_line_column` が `Some` のときだけ付け、`length` は 0。行・列が `u32` に収まらないとき、ソースの範囲の外のときは位置なし。ファイル名が `program_source` 以外（ヘッダ・仮想ファイル）の行と、ソースが行番号・ファイル名の付け替えの指令を含みうるときの全行も位置なし。含みうるかは保守的に判定する: 行の継続（`\` と改行）とブロックコメントを外した本文で、`#` または `%:` の後（空白を挟んでよい）に `line` か数字が続く箇所があれば含みうると見なす（`#line`・GNU 形式の `# 1 "file"`・コメントや継続を挟んだ形・ダイグラフを含む）。閉じないブロックコメントがあるときも同じ。文字列や `//` コメントの中の一致も含みうると見なす
+- `Error` が 1 件も無いときは、説明文全体（trim 済み）を載せた位置なしの `Error` を先頭に足す。説明文が空なら固定の英語の文を使う
+- 行末の `\r` は 1 つ外す
+
+### 対応するテスト
+
+試験は `compile_diagnostics_parts_tests`。解析は `error_line_becomes_one_error_with_location`・`error_and_note_lines_map_to_error_and_info`・`warning_only_gets_a_leading_error_with_the_whole_description`・`fatal_error_maps_to_error`・`column_one_past_the_line_end_points_to_the_line_end`・`location_outside_the_source_is_dropped`・`numbers_beyond_u32_keep_the_diagnostic_without_location`・`description_without_shaped_lines_becomes_one_error`・`empty_description_uses_the_fixed_message`・`crlf_lines_are_parsed`・`lines_not_matching_the_shape_are_ignored`・`multibyte_column_counts_bytes`・`header_lines_get_no_location`・`line_directive_in_source_drops_locations`・`possible_line_directive_forms_drop_locations`・`ordinary_directives_keep_locations`・`rename_unsupported_op_only_rewrites_create_pipeline`。入力の分類は `msl_inputs_are_accepted_for_diagnostics`・`wgsl_is_unsupported_for_compile_diagnostics`・`other_languages_keep_the_create_pipeline_rejection`、入口名は `entry_point_with_nul_is_invalid_argument`。
+
+### 確かめ方
+
+```sh
+cargo test -p fandhe-silicon-contract --features backend-metal --lib compile_diagnostics_parts_tests
+make darwin-clippy
+```
