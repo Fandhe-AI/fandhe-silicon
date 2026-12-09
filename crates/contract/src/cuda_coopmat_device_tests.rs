@@ -255,7 +255,10 @@ pub(super) fn reference_v2_from_v1(
     }
     let head = reference_gemm_f32(&a_v2_f32[..head_a], b_f32, V2_MIN_ROWS, k, n)
         .map_err(|_| PartError::Reference)?;
-    let mut out = v1_ref.to_vec();
+    let mut out: Vec<f32> = Vec::new();
+    out.try_reserve_exact(v1_ref.len())
+        .map_err(|_| PartError::SizeOverflow)?;
+    out.extend_from_slice(v1_ref);
     out[..head_c].copy_from_slice(&head);
     Ok(out)
 }
@@ -308,10 +311,11 @@ pub(super) fn f32_from_le_bytes(bytes: &[u8]) -> Result<Vec<f32>, PartError> {
     if !rest.is_empty() {
         return Err(PartError::InvalidBytes);
     }
-    Ok(words
-        .iter()
-        .map(|w| f32::from_bits(u32::from_le_bytes(*w)))
-        .collect())
+    let mut out: Vec<f32> = Vec::new();
+    out.try_reserve_exact(words.len())
+        .map_err(|_| PartError::SizeOverflow)?;
+    out.extend(words.iter().map(|w| f32::from_bits(u32::from_le_bytes(*w))));
+    Ok(out)
 }
 
 /// 小文字の 16 進。
@@ -340,9 +344,16 @@ pub(super) fn input_line(
 }
 
 /// 4 つの入力の行（a_f32・b_f32・a_f16・b_f16 の順）。
-pub(super) fn input_lines(shape_index: usize, kind: Kind, inp: &CoopmatInputs) -> Vec<String> {
-    let shape = SHAPES.get(shape_index).map_or("", |s| s.name());
-    vec![
+pub(super) fn input_lines(
+    shape_index: usize,
+    kind: Kind,
+    inp: &CoopmatInputs,
+) -> Result<Vec<String>, PartError> {
+    let shape = SHAPES
+        .get(shape_index)
+        .ok_or(PartError::LengthMismatch)?
+        .name();
+    Ok(vec![
         input_line(
             shape,
             kind,
@@ -371,7 +382,7 @@ pub(super) fn input_lines(shape_index: usize, kind: Kind, inp: &CoopmatInputs) -
             inp.b_f16.len(),
             &u16_le_bytes(&inp.b_f16),
         ),
-    ]
+    ])
 }
 
 /// 出力の行。
@@ -625,7 +636,7 @@ mod pure_tests {
     #[test]
     fn input_and_output_lines_carry_the_shape_kind_name_len_and_sha256() {
         let inp = inputs(ODD, Kind::V2).unwrap();
-        let lines = input_lines(ODD, Kind::V2, &inp);
+        let lines = input_lines(ODD, Kind::V2, &inp).unwrap();
         let names = ["a_f32", "b_f32", "a_f16", "b_f16"];
         let lens = [37 * 53, 53 * 41, 37 * 53, 53 * 41];
         for ((line, name), len) in lines.iter().zip(names).zip(lens) {
