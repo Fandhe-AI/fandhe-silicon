@@ -18,6 +18,7 @@ private spec 側の記録に従う（ポインタのみ）。TASK-198 の 2/7。
 | バッファの取り込みの純粋な部品と試験 | 同ファイルの `check_native_buffer`・`register_native_buffer`・`retire_disposition`・`native_non_null` と `native_buffer_tests`（どの OS でも流れる） |
 | ネイティブのテクスチャを取り込む口（macOS） | 同ファイルの `texture_from_native`（`unsafe fn`。`native-handles` と `graphics` の裏） |
 | 取り込みの純粋な部品と試験 | 同ファイルの `check_native_texture`・`register_native_texture`・`native_non_null` と `native_texture_tests`（どの OS でも流れる） |
+| device の要る試験（macOS・`#[ignore]`） | 同ファイルの `imp` の `native_handles_device_tests`（`native-handles` の裏。テクスチャの試験は `graphics` も要る） |
 
 鍵と値の型・共通の検査は [capability-native-ports](capability-native-ports.md)。
 
@@ -55,6 +56,7 @@ cargo test -p fandhe-silicon-contract --test feature_default_scope
 | 3/7 | device のネイティブの物の取り出し |
 | 4/7 | ネイティブのテクスチャの取り込み |
 | 5/7 | ネイティブのバッファの取り込み |
+| 6/7 | device の要る試験 |
 
 ## device のネイティブの物の取り出し（3/7）
 
@@ -101,4 +103,20 @@ make darwin-clippy
 cargo test -p fandhe-silicon-contract --features backend-metal,native-handles --lib native_buffer_tests
 cargo test -p fandhe-silicon-contract --test backend_metal_unsafe_count
 make darwin-clippy
+```
+
+## device の要る試験（6/7）
+
+3 つの口と 5 つの鍵の値を、Metal の device の上で確かめる。すべて `#[ignore]` 付きで、通常の `cargo test` では流れない。
+
+- 取り出し（`native_objects_match_the_base_device_and_queue`）: 返したポインタが基盤の device・コマンドキューと一致し、`ProductIndependent`・`Shared`・`Imported` のどれでも取れる。`Imported` は渡した device のポインタと一致する。
+- Metal の device でない値（`a_non_metal_device_is_rejected`）: 取り出す口と 2 つの取り込む口が `InvalidCombination`。
+- テクスチャ（`imported_texture_answers_the_descriptor_and_survives_destroy`・`mismatched_textures_are_rejected_without_skipping_ids`）: handle の 9 つの問い合わせが記述子の値を返し、`destroy_texture` の後も元の物の幅・高さを読める。幅・形式・用途の旗が合わない記述子と null は `InvalidArgument` で、拒否の後の `create_texture` の識別子が飛ばない。
+- バッファ（`imported_buffer_round_trips`・`freeing_an_imported_buffer_keeps_its_contents_and_the_pool`・`mismatched_buffers_are_rejected`・`freeing_an_imported_buffer_used_by_a_submission_is_deferred`）: 書き込みと読み戻しが通る。`free` の後も元の内容が 0 にならず、再利用の一覧の件数と確保 API の回数が変わらない。長さが違う物・private の物・null は `InvalidArgument` で表の件数が変わらない。投入に使った後の `free` は完了まで保留される。
+- 鍵（`native_port_keys_return_the_built_values_over_the_device`）: 5 つの鍵が「問合せの値」の表のとおりの値を `query_ex` で返し、`query` が同じ段階を返す。
+
+```text
+make darwin-clippy
+cargo test -p fandhe-silicon-contract --test backend_metal_unsafe_count
+cargo test -p fandhe-silicon-contract --features backend-metal,native-handles,graphics --lib native_handles_device_tests -- --ignored
 ```

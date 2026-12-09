@@ -1033,6 +1033,10 @@ mod pure_tests {
             enclosing_functions(source, "setBytes"),
             vec!["set_constants("]
         );
-        assert_eq!(enclosing_functions(source, "newBuffer"), vec!["allocate("]);
+        // `native_buffer(` は device の要る試験が取り込み用の物を作る部品（製品の経路ではない）。
+        assert_eq!(
+            enclosing_functions(source, "newBuffer"),
+            vec!["native_buffer(", "allocate("]
+        );
     }
 }
