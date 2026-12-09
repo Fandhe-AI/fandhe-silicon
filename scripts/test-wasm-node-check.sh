@@ -414,6 +414,19 @@ def wr(fn, words):
         f.write(data)
     return hashlib.sha256(data).hexdigest()
 for name in sys.argv[2:]:
+    if name.startswith("zero-gemm-"):
+        # 寸法 0 を含む行列積の種類の合成のケース（TASK-2449）: 名前の残りから (m, k, n) を引く。a・b は語数が正なら全語 1.0、0 なら空の
+        # ファイル。参照は m×n 語の +0.0（0 語なら空）。
+        dims = {"m0": (0, 3, 2), "n0": (2, 3, 0), "k0": (2, 0, 3), "m0-k0": (0, 0, 2), "k0-n0": (2, 0, 0),
+                "m0-n0": (0, 3, 0), "m0-k0-n0": (0, 0, 0), "k0-wide": (5, 0, 7)}
+        m_, k_, n_ = dims[name[len("zero-gemm-"):]]
+        cases.append({
+            "name": name, "kind": "gemm-zero", "m": m_, "k": k_, "n": n_,
+            "a_file": name + ".a.bin", "b_file": name + ".b.bin", "native_scalar_file": name + ".native-scalar.bin",
+            "a_sha256": wr(name + ".a.bin", [0x3f800000] * (m_ * k_)), "b_sha256": wr(name + ".b.bin", [0x3f800000] * (k_ * n_)),
+            "native_scalar_sha256": wr(name + ".native-scalar.bin", [0] * (m_ * n_)),
+        })
+        continue
     if name.startswith("order-gemm-"):
         # 和の順の確かめの種類の合成のケース（TASK-2447）: m=2・k=3・n=2（a 6 語・b 6 語・出力 4 語）。参照は 1.0・2.0・3.0・4.0。
         # CPU 参照はネイティブの参照と同じ語で、名前に cpudiff を含めば語 1 だけ 1 ulp 上げる（manifest の照らしで拒まれる入力）。
@@ -679,6 +692,17 @@ for c in ("elementwise-relu", "elementwise-add-scalar"):
 json.dump({"rows": rows}, open(sys.argv[1], "w"))
 PY
 bundled_check elementwise-rows "${fix}/elementwise-rows.json"
+# 寸法 0 を含む行列積の行（TASK-2449）を足した形の合成の入力でも、この回帰テストを直さずに通る
+python3 -I - "${fix}/zero-rows.json" <<'PY'
+import json, sys
+rows = [{"id": "keep-fixed", "export": "roundtrip_f32", "input": ["3f800000"], "reference_source": "fixed", "reference": ["3f800000"]},
+        {"id": "keep-gemm", "export": "gemm_scalar", "build": "scalar", "case": "gemm-a", "reference_source": "native-scalar"}]
+for c in ("zero-gemm-m0", "zero-gemm-k0"):
+    for exp, build in (("scalar", "scalar"), ("simd", "scalar"), ("scalar", "simd128"), ("simd", "simd128")):
+        rows.append({"id": "%s-%s-%s" % (c, exp, build), "export": "gemm_" + exp, "build": build, "case": c, "reference_source": "native-scalar"})
+json.dump({"rows": rows}, open(sys.argv[1], "w"))
+PY
+bundled_check zero-rows "${fix}/zero-rows.json"
 
 # 23. run-glue.cjs 自体（本物の node で偽の glue を読ませる）。引数は 6 つ（TASK-994）
 mkdir -p "${work}/glue"
@@ -3800,6 +3824,238 @@ check "140 real cases hold the four stub_flow_f32 rows" "$(python3 -I -c 'import
 r=[x for x in json.load(open(sys.argv[1]))["rows"] if x["export"]=="stub_flow_f32"]
 ok=[x["id"] for x in r]==["stub-flow-empty","stub-flow-bits","stub-flow-empty-simd128","stub-flow-bits-simd128"] and all(x["reference"]==x["input"] and x["reference_source"]=="fixed" for x in r) and [x["build"] for x in r]==["scalar","scalar","simd128","simd128"] and len(r[1]["input"])==16
 sys.exit(0 if ok else 1)' "${CASES_REAL}" && echo 0 || echo 1)"
+res_ok
+
+# ---- 寸法 0 を含む行列積の種類（TASK-2449 の 2/4） ----
+
+# zg_rows <出力のファイル> <ケース...>: ケースごとに 4 組（scalar・simd × scalar・simd128）の行の入力を書く。id は <ケース>-<export>-<build>。
+zg_rows() {
+  python3 -I - "$@" <<'PY'
+import json, sys
+dst, cs = sys.argv[1], sys.argv[2:]
+rows = []
+for c in cs:
+    for exp, build in (("scalar", "scalar"), ("simd", "scalar"), ("scalar", "simd128"), ("simd", "simd128")):
+        rows.append({"id": "%s-%s-%s" % (c, exp, build), "export": "gemm_" + exp, "build": build, "case": c, "reference_source": "native-scalar"})
+json.dump({"rows": rows}, open(dst, "w"))
+PY
+}
+# zg_edit <manifest のあるディレクトリ> <ケース> <モード> [引数...]: 偽の host 側の道具の出力の manifest を書き換える。
+#   dim <鍵> <JSON の値>: 寸法の値を置き換える / positive: 寸法を (2, 3, 2) にしてファイルも合わせる /
+#   words <ファイルの鍵> <語数>: ファイルを語数の語に書き換え sha256 も合わせる（長さだけが寸法と合わない） /
+#   corrupt <ファイルの鍵>: ファイルに 4 バイトを足し sha256 は変えない
+zg_edit() {
+  python3 -I - "$@" <<'PY'
+import hashlib, json, os, sys
+d, name, mode = sys.argv[1:4]
+args = sys.argv[4:]
+mp = os.path.join(d, "manifest.json")
+m = json.load(open(mp))
+c = next(x for x in m["cases"] if x["name"] == name)
+def wr(fk, hk, words):
+    b = b"\x00\x00\x80\x3f" * words
+    open(os.path.join(d, c[fk]), "wb").write(b)
+    c[hk] = hashlib.sha256(b).hexdigest()
+if mode == "dim":
+    c[args[0]] = json.loads(args[1])
+elif mode == "positive":
+    c.update(m=2, k=3, n=2)
+    wr("a_file", "a_sha256", 6)
+    wr("b_file", "b_sha256", 6)
+    wr("native_scalar_file", "native_scalar_sha256", 4)
+elif mode == "words":
+    wr(args[0], args[0].replace("_file", "_sha256"), int(args[1]))
+elif mode == "corrupt":
+    with open(os.path.join(d, c[args[0]]), "ab") as f:
+        f.write(b"\x00\x00\x00\x00")
+json.dump(m, open(mp, "w"))
+PY
+}
+# zg_exp <出力> <行の入力> <ケース> <種類> <m> <k> <n> [simd 印]: 行の入力に 1 ケースの期待を足した入力を書く。
+zg_exp() {
+  python3 -I - "$@" <<'PY'
+import json, sys
+dst, rows, name, kind, m, k, n = sys.argv[1:8]
+d = json.load(open(rows))
+e = {"name": name, "kind": kind, "dims": {"m": json.loads(m), "k": json.loads(k), "n": json.loads(n)}}
+if len(sys.argv) > 8:
+    e["simd_sum_order_differs"] = True
+d["cases"] = [e]
+json.dump(d, open(dst, "w"))
+PY
+}
+ZG5="zero-gemm-m0 zero-gemm-n0 zero-gemm-m0-k0-n0 zero-gemm-k0 zero-gemm-k0-wide"
+ZG_ROWS="${fix}/zg5.json"
+# shellcheck disable=SC2086
+zg_rows "${ZG_ROWS}" ${ZG5}
+
+# 141. m または n が 0 の行と k が 0 の行は、どちらも全 (export, build) の組で一致し、閾値の行を出さない
+# shellcheck disable=SC2086
+sp_prep "${ZG_ROWS}" ${ZG5}
+newdir out141
+gw --cases "${ZG_ROWS}" --output-dir "${work}/out141"
+expect "141 zero-dimension gemm rows all match" 0 "summary: rows=20 match=20 mismatch=0 not-run=0" "count: zero-gemm-m0-simd-simd128 mismatches=0 n=0" "count: zero-gemm-n0-scalar-scalar mismatches=0 n=0" "count: zero-gemm-m0-k0-n0-simd-scalar mismatches=0 n=0" "count: zero-gemm-k0-simd-simd128 mismatches=0 n=6" "count: zero-gemm-k0-wide-scalar-simd128 mismatches=0 n=35" "sha256: zero-gemm-m0.a e3b0c442" "recount-summary: rows=20 zero=20 nonzero=0 uncompared=0" "!t1:" "!cpu-count:" "!bits-count:"
+check "141 only match rows" "$([ "$(grep -c '^row: .* match$' "${OUT_F}")" = 20 ] && echo 0 || echo 1)"
+reset_gen
+
+# 142. 保存の形に長さ 0 のファイルが入り、数え直しも 0 語の行を比べた行に数える
+check "142 the saved form holds zero-length files" "$([ -n "$(find "${work}/out141" -type f -size 0)" ] && echo 0 || echo 1)"
+w --recount "${work}/out141"
+expect "142 recount of zero-word rows" 0 "recount: zero-gemm-m0-scalar-scalar mismatches=0 n=0" "recount: zero-gemm-k0-wide-simd-simd128 mismatches=0 n=35" "recount-summary: rows=20 zero=20 nonzero=0 uncompared=0" "!recount-uncompared:"
+python3 -I - "${ZG_ROWS}" "${fix}/zg-exp.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+dims = {"zero-gemm-m0": (0, 3, 2), "zero-gemm-n0": (2, 3, 0), "zero-gemm-m0-k0-n0": (0, 0, 0), "zero-gemm-k0": (2, 0, 3), "zero-gemm-k0-wide": (5, 0, 7)}
+d["cases"] = [{"name": n, "kind": "gemm-zero", "dims": {"m": v[0], "k": v[1], "n": v[2]}} for n, v in dims.items()]
+json.dump(d, open(sys.argv[2], "w"))
+PY
+w --recount "${work}/out141" --expect-cases "${fix}/zg-exp.json"
+expect "142 recount with the expected zero-dimension cases" 0 "recount: zero-gemm-m0-scalar-scalar mismatches=0 n=0" "recount-summary: rows=20 zero=20 nonzero=0 uncompared=0" "!recount-uncompared:"
+
+# 143. k が 0 のケースの出力の 1 語が -0.0・番兵・非 0 なら不一致（simd128 の gemm_simd も閾値で比べない）
+zg_rows "${fix}/zg-k0.json" zero-gemm-k0
+for bad in 80000000 7fc0dead 3f800000; do
+  sp_prep "${fix}/zg-k0.json" zero-gemm-k0
+  od_out zero-gemm-k0 zero-gemm-k0-simd-simd128 scalar 2="${bad}"
+  newdir out143
+  gw --cases "${fix}/zg-k0.json" --output-dir "${work}/out143"
+  expect "143 ${bad} in a k=0 output on the simd128 gemm_simd row" 1 "row: zero-gemm-k0-simd-simd128 mismatch (mismatches 1/6)" "row: zero-gemm-k0-scalar-scalar match" "summary: rows=4 match=3 mismatch=1 not-run=0" "recount-summary: rows=4 zero=3 nonzero=1 uncompared=0"
+  reset_gen
+  rm -rf "${fix}/outs"
+done
+sp_prep "${fix}/zg-k0.json" zero-gemm-k0
+od_out zero-gemm-k0 zero-gemm-k0-scalar-scalar scalar 0=80000000
+gw --cases "${fix}/zg-k0.json"
+expect "143 -0.0 in a k=0 output on the scalar gemm_scalar row" 1 "row: zero-gemm-k0-scalar-scalar mismatch (mismatches 1/6)" "row: zero-gemm-k0-simd-simd128 match"
+reset_gen
+rm -rf "${fix}/outs"
+
+# 144. m が 0 のケースが 1 語を書いた出力は長さの不一致
+zg_rows "${fix}/zg-m0.json" zero-gemm-m0
+sp_prep "${fix}/zg-m0.json" zero-gemm-m0
+od_out zero-gemm-m0 zero-gemm-m0-scalar-scalar scalar 0=00000000
+newdir out144
+gw --cases "${fix}/zg-m0.json" --output-dir "${work}/out144"
+expect "144 a word written for an empty output is a length mismatch" 1 "row: zero-gemm-m0-scalar-scalar mismatch (length expected 0 got 1)" "row: zero-gemm-m0-simd-simd128 match"
+reset_gen
+rm -rf "${fix}/outs"
+
+# 145. 寸法が全部正の gemm-zero は manifest でも期待でも終了コード 2 で、Node の本体を起動しない
+sp_prep "${fix}/zg-k0.json" zero-gemm-k0
+zg_edit "${fix}/hf" zero-gemm-k0 positive
+gw --cases "${fix}/zg-k0.json"
+expect "145 all-positive gemm-zero manifest" 2 "manifest case dimension is invalid" "!row:" "!summary:"
+check "145 node body not started" "$(no_node_started)"
+reset_gen
+zg_exp "${fix}/zg-bad.json" "${fix}/zg-k0.json" zero-gemm-k0 gemm-zero 2 3 2
+w --recount "${work}/out141" --expect-cases "${fix}/zg-bad.json"
+expect "145 all-positive gemm-zero expected case" 2 "an expected case dimension is invalid" "!recount-summary:"
+
+# 146. gemm-zero の寸法に負の値・文字列・真偽値は拒否（false は 0 と等しいが整数として受けない）
+for v in -1 '"0"' true false; do
+  sp_prep "${fix}/zg-k0.json" zero-gemm-k0
+  zg_edit "${fix}/hf" zero-gemm-k0 dim k "${v}"
+  gw --cases "${fix}/zg-k0.json"
+  expect "146 manifest dimension ${v}" 2 "manifest case dimension is invalid" "!row:"
+  reset_gen
+  zg_exp "${fix}/zg-bad.json" "${fix}/zg-k0.json" zero-gemm-k0 gemm-zero 2 "${v}" 3
+  w --recount "${work}/out141" --expect-cases "${fix}/zg-bad.json"
+  expect "146 expected dimension ${v}" 2 "an expected case dimension is invalid"
+done
+
+# 147. 既存の種類の寸法 0 は今までどおり拒否される
+sp_rows "${fix}/zg-old.json" zo gemm gemm-a
+sp_prep "${fix}/zg-old.json" gemm-a
+zg_edit "${fix}/hf" gemm-a dim m 0
+gw --cases "${fix}/zg-old.json"
+expect "147 gemm with a zero dimension" 2 "manifest case dimension is invalid" "!row:"
+reset_gen
+sp_rows "${fix}/zg-old.json" zo topk topk-a
+sp_prep "${fix}/zg-old.json" topk-a
+zg_edit "${fix}/hf" topk-a dim n 0
+gw --cases "${fix}/zg-old.json"
+expect "147 topk with a zero dimension" 2 "manifest case dimension is invalid" "!row:"
+reset_gen
+sp_rows "${fix}/zg-old.json" zo elementwise elementwise-a
+sp_prep "${fix}/zg-old.json" elementwise-a
+zg_edit "${fix}/hf" elementwise-a dim n 0
+gw --cases "${fix}/zg-old.json"
+expect "147 elementwise with a zero dimension" 2 "manifest case dimension is invalid" "!row:"
+reset_gen
+zg_exp "${fix}/zg-bad.json" "${fix}/zg-k0.json" gemm-a gemm 0 3 2
+w --recount "${work}/out141" --expect-cases "${fix}/zg-bad.json"
+expect "147 gemm expected case with a zero dimension" 2 "an expected case dimension is invalid"
+python3 -I - "${fix}/zg-k0.json" "${fix}/zg-bad.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+d["cases"] = [{"name": "x", "kind": "topk", "dims": {"n": 0, "k": 2}}]
+json.dump(d, open(sys.argv[2], "w"))
+PY
+w --recount "${work}/out141" --expect-cases "${fix}/zg-bad.json"
+expect "147 topk expected case with a zero dimension" 2 "an expected case dimension is invalid"
+
+# 148. ファイルの長さが寸法と合わない・sha256 が合わない gemm-zero の manifest は終了コード 2
+sp_prep "${fix}/zg-k0.json" zero-gemm-k0
+zg_edit "${fix}/hf" zero-gemm-k0 words native_scalar_file 5
+gw --cases "${fix}/zg-k0.json"
+expect "148 k=0 reference of five words" 2 "manifest file length mismatch" "!row:"
+reset_gen
+sp_prep "${fix}/zg-m0.json" zero-gemm-m0
+zg_edit "${fix}/hf" zero-gemm-m0 words a_file 1
+gw --cases "${fix}/zg-m0.json"
+expect "148 m=0 a of one word" 2 "manifest file length mismatch" "!row:"
+reset_gen
+sp_prep "${fix}/zg-m0.json" zero-gemm-m0
+zg_edit "${fix}/hf" zero-gemm-m0 corrupt a_file
+gw --cases "${fix}/zg-m0.json"
+expect "148 empty a with a changed byte" 2 "manifest sha256 mismatch" "!row:"
+reset_gen
+
+# 149. native-neon の行・export の違い・simd 印
+sp_rows "${fix}/zg-neon.json" zn gemm zero-gemm-k0 native-neon
+sp_prep "${fix}/zg-neon.json" zero-gemm-k0
+add_neon_ref "${fix}/hf" zero-gemm-k0
+gw --cases "${fix}/zg-neon.json"
+expect "149 native-neon rows with a neon reference" 0 "row: zn-simd-simd128 match" "row: zn-scalar-scalar match" "summary: rows=4 match=4"
+reset_gen
+sp_prep "${fix}/zg-neon.json" zero-gemm-k0
+gw --cases "${fix}/zg-neon.json"
+expect "149 native-neon rows without a neon reference" 1 "row: zn-simd-simd128 not-run (reference-unavailable)" "summary: rows=4 match=0 mismatch=0 not-run=4"
+reset_gen
+printf '{"rows": [{"id":"x","export":"topk_scalar","build":"scalar","case":"zero-gemm-k0","reference_source":"native-scalar"}]}\n' >"${fix}/zg-bad.json"
+sp_prep "${fix}/zg-bad.json" zero-gemm-k0
+gw --cases "${fix}/zg-bad.json"
+expect "149 topk export on a gemm-zero case" 2 "row export does not match the case kind" "!summary:"
+reset_gen
+zg_exp "${fix}/zg-bad.json" "${fix}/zg-k0.json" zero-gemm-k0 gemm-zero 2 0 3 flat
+w --recount "${work}/out141" --expect-cases "${fix}/zg-bad.json"
+expect "149 simd flag on a gemm-zero expected case" 2 "an expected case flag is invalid"
+
+# 150. 本物の node で偽の glue を流す: 0 語の入力と出力でも呼べて、長さ 0 の .bin を書く
+mk_host_fixture "${work}/glue/zin" zero-gemm-m0 zero-gemm-k0
+cat >"${work}/glue/zero.js" <<'JS'
+const log = (m, k, n, a, b, out) => require("fs").appendFileSync(process.env.ZG_LOG, [m, k, n, a.length, b.length, out.length].join(",") + "\n");
+exports.gemm_scalar = (a, b, m, k, n, out) => { log(m, k, n, a, b, out); out.fill(0); return 0; };
+exports.gemm_simd = exports.gemm_scalar;
+JS
+cat >"${work}/glue/zero-cases.json" <<'JSON'
+{"rows": [
+  {"id": "z1", "export": "gemm_scalar", "build": "scalar", "case": "zero-gemm-m0", "reference_source": "native-scalar"},
+  {"id": "z2", "export": "gemm_scalar", "build": "scalar", "case": "zero-gemm-k0", "reference_source": "native-scalar"}
+]}
+JSON
+rm -rf "${work}/glue/zout"
+mkdir -p "${work}/glue/zout"
+: >"${work}/glue/zlog"
+rc=0
+ZG_LOG="${work}/glue/zlog" "${REAL_NODE}" "${NODE_SCRIPT}" "${work}/glue/zero.js" "${work}/glue/zero-cases.json" "${work}/glue/rz.jsonl" - "${work}/glue/zin" "${work}/glue/zout" >"${OUT_F}" 2>"${ERR_F}" || rc=$?
+expect "150 run-glue zero-dimension rows" 0
+check "150 zero-dimension rows write the output files and the glue saw empty arrays" "$(python3 -I -c 'import json,os,sys
+rows = {json.loads(l)["id"]: json.loads(l) for l in open(sys.argv[1])}
+ok = rows["z1"] == {"id": "z1", "output_file": "z1.bin"} and rows["z2"] == {"id": "z2", "output_file": "z2.bin"}
+ok = ok and os.path.getsize(sys.argv[2] + "/z1.bin") == 0 and open(sys.argv[2] + "/z2.bin", "rb").read() == bytes(24)
+ok = ok and open(sys.argv[3]).read().split() == ["0,3,2,0,6,0", "2,0,3,0,0,6"]
+sys.exit(0 if ok else 1)' "${work}/glue/rz.jsonl" "${work}/glue/zout" "${work}/glue/zlog" && echo 0 || echo 1)"
 res_ok
 
 echo "passed: ${passed}, failed: ${failed}"
