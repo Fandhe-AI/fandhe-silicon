@@ -434,3 +434,409 @@ mod pure_tests {
         assert_eq!(theirs, normalize(COOPMAT_GEMM_MSL));
     }
 }
+/// 協調行列の GEMM の MSL を `create_pipeline_checked`（`MslWithOptions`・`Safe`）で作り、
+/// `dispatch_checked` で投入して CPU の参照と比べる、`#[ignore]` 付きの試験（TASK-984 のポインタ）。
+#[cfg(all(target_os = "macos", feature = "native-blocking-wait"))]
+mod device {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    use fandhe_silicon_core::capability::BackendKind;
+    use fandhe_silicon_core::device::{
+        Device, DeviceOwnership, DeviceProvider, DeviceRequest, Profile,
+    };
+    use fandhe_silicon_core::error::{CompletionState, ContractError};
+    use fandhe_silicon_core::execution::{
+        Binding, BindingLayout, ConstantBinding, MslMathMode, PipelineInput,
+    };
+    use fandhe_silicon_core::hash::sha256_bytes;
+    use fandhe_silicon_core::memory::{BufferHandle, BufferUsage};
+    use fandhe_silicon_core::parity::binary16::widen_binary16_slice;
+    use fandhe_silicon_core::parity::case_inputs::{OutputClass, classify};
+    use fandhe_silicon_core::parity::cpu_reference::reference_gemm_f32;
+    use fandhe_silicon_core::parity::gemm_inputs::{
+        GemmGateRow, GemmInputDtype, generate_f32, reference_for,
+    };
+    use fandhe_silicon_core::parity::special_values::compare_f32_with_special_values;
+    use fandhe_silicon_core::parity::tolerance::T1;
+
+    use super::{
+        COOPMAT_ENTRY, COOPMAT_GEMM_MSL, Input, PartError, declared, dims_bytes, launch,
+        matched_line, pad_matrix, pad8, result_line, unpad_matrix,
+    };
+    use crate::backend_metal::MetalDeviceProvider;
+
+    /// 各試験の上限。
+    const LIMIT: Duration = Duration::from_secs(900);
+    /// 1 回の投入の完了を待つ上限。
+    const WAIT: Duration = Duration::from_secs(120);
+    /// 最大の出力の行列（4096×4096 の f32）のバイト数。
+    const LARGEST_C_BYTES: u64 = 4096 * 4096 * 4;
+
+    /// `body` を別のスレッドで流し、`LIMIT` を過ぎたら失敗とする。`body` の panic はそのまま送り直す。
+    fn within(body: impl FnOnce() + Send + 'static) {
+        let (sender, receiver) = mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            body();
+            let _ = sender.send(());
+        });
+        match receiver.recv_timeout(LIMIT) {
+            Ok(()) => {
+                let _ = handle.join();
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                if let Err(payload) = handle.join() {
+                    std::panic::resume_unwind(payload);
+                }
+                panic!("the test body ended without reporting");
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                panic!("the test body did not end within {LIMIT:?}")
+            }
+        }
+    }
+
+    /// 失敗した手順と、契約のエラーを写した固定の種類の文字列。
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct RunError {
+        step: &'static str,
+        kind: &'static str,
+    }
+
+    impl std::fmt::Display for RunError {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "run failed: step={} kind={}", self.step, self.kind)
+        }
+    }
+
+    fn err(step: &'static str, kind: &'static str) -> RunError {
+        RunError { step, kind }
+    }
+
+    fn part(step: &'static str, e: PartError) -> RunError {
+        let kind = match e {
+            PartError::SizeOverflow => "size-overflow",
+            PartError::LengthMismatch => "length-mismatch",
+        };
+        err(step, kind)
+    }
+
+    /// 契約のエラーを、値を含まない固定の種類の文字列に写す。
+    fn error_kind(e: &ContractError) -> &'static str {
+        match e {
+            ContractError::InvalidCombination(_) => "invalid-combination",
+            ContractError::DeviceUnavailable(_) => "device-unavailable",
+            ContractError::DeviceLost { .. } => "device-lost",
+            ContractError::DeviceMismatch => "device-mismatch",
+            ContractError::InvalidArgument(_) => "invalid-argument",
+            ContractError::AllocationFailed { .. } => "allocation-failed",
+            ContractError::ArtifactRejected { kind, .. } => match *kind {
+                "msl" => "artifact-rejected-msl",
+                "compute-pipeline" => "artifact-rejected-pipeline",
+                "metallib" => "artifact-rejected-library",
+                _ => "artifact-rejected",
+            },
+            ContractError::ValidationFailed(_) => "validation-failed",
+            ContractError::Timeout => "timeout",
+            ContractError::Unsupported { .. } => "unsupported",
+            ContractError::CapabilityInsufficient { .. } => "capability-insufficient",
+            ContractError::DeviceIdentityMismatch { .. } => "device-identity-mismatch",
+            ContractError::UnsupportedExtensionDefault { .. } => "unsupported-extension-default",
+            ContractError::BackendFailure { .. } => "backend-failure",
+            ContractError::CapacityExceeded { .. } => "capacity-exceeded",
+            _ => "other",
+        }
+    }
+
+    /// Metal の device を 1 つ作る（ComputeOnly・ProductIndependent）。
+    fn open_device() -> Result<Box<dyn Device>, RunError> {
+        MetalDeviceProvider::request(DeviceRequest {
+            backend: BackendKind::Metal,
+            profile: Profile::ComputeOnly,
+            ownership: DeviceOwnership::ProductIndependent,
+        })
+        .map_err(|e| err("request", error_kind(&e)))
+    }
+
+    fn usage() -> BufferUsage {
+        BufferUsage::STORAGE | BufferUsage::UPLOAD | BufferUsage::DOWNLOAD
+    }
+
+    /// f32 の列を native endian のバイト列にする。
+    fn f32_ne_bytes(values: &[f32]) -> Vec<u8> {
+        values.iter().flat_map(|v| v.to_ne_bytes()).collect()
+    }
+
+    /// native endian のバイト列を f32 の列にする。端数があれば `LengthMismatch`。
+    fn f32_from_ne_bytes(bytes: &[u8]) -> Result<Vec<f32>, PartError> {
+        let (chunks, rest) = bytes.as_chunks::<4>();
+        if !rest.is_empty() {
+            return Err(PartError::LengthMismatch);
+        }
+        Ok(chunks.iter().map(|c| f32::from_ne_bytes(*c)).collect())
+    }
+
+    /// 確保する。確保したバッファは `held` に積み、添字を返す。
+    fn alloc(
+        device: &dyn Device,
+        bytes: usize,
+        held: &mut Vec<BufferHandle>,
+    ) -> Result<usize, RunError> {
+        let bytes = u64::try_from(bytes).map_err(|_| err("allocate", "size-overflow"))?;
+        let buf = device
+            .memory()
+            .allocate(bytes, usage())
+            .map_err(|e| err("allocate", error_kind(&e)))?;
+        held.push(buf);
+        Ok(held.len() - 1)
+    }
+
+    /// 確保して、`data` を書き込む。
+    fn alloc_with(
+        device: &dyn Device,
+        data: &[f32],
+        held: &mut Vec<BufferHandle>,
+    ) -> Result<usize, RunError> {
+        let bytes = f32_ne_bytes(data);
+        let id = alloc(device, bytes.len(), held)?;
+        device
+            .memory()
+            .upload(&held[id], 0, &bytes)
+            .map_err(|e| err("upload", error_kind(&e)))?;
+        Ok(id)
+    }
+
+    /// 1 入力の結果。
+    struct InputResult {
+        compared: usize,
+        mismatch: usize,
+        first_mismatch: Option<usize>,
+        digest: [u8; 32],
+        reference_at_first: Option<f32>,
+        actual_at_first: Option<f32>,
+    }
+
+    /// 1 入力を流して参照と比べる。確保したバッファは成否に関わらず解放する。
+    fn run_input(
+        device: &dyn Device,
+        row: GemmGateRow,
+        a: &[f32],
+        b: &[f32],
+        reference: &[f32],
+    ) -> Result<InputResult, RunError> {
+        let mut held: Vec<BufferHandle> = Vec::new();
+        let result = input_body(device, row, a, b, reference, &mut held);
+        for buf in held {
+            device.memory().free(buf);
+        }
+        result
+    }
+
+    fn input_body(
+        device: &dyn Device,
+        row: GemmGateRow,
+        a: &[f32],
+        b: &[f32],
+        reference: &[f32],
+        held: &mut Vec<BufferHandle>,
+    ) -> Result<InputResult, RunError> {
+        let (m, k, n) = (row.m(), row.k(), row.n());
+        let (mp, kp, np) = (
+            pad8(m).map_err(|e| part("shape", e))?,
+            pad8(k).map_err(|e| part("shape", e))?,
+            pad8(n).map_err(|e| part("shape", e))?,
+        );
+        let decl = declared(m, k, n).map_err(|e| part("shape", e))?;
+        let launch = launch(m, k, n).map_err(|e| part("shape", e))?;
+        let dims = dims_bytes(m, k, n).map_err(|e| part("shape", e))?;
+        let c_len = mp
+            .checked_mul(np)
+            .and_then(|len| len.checked_mul(4))
+            .ok_or_else(|| err("shape", "size-overflow"))?;
+
+        let compute = device
+            .compute()
+            .ok_or_else(|| err("compute", "no-compute"))?;
+        let pipeline = compute
+            .create_pipeline_checked(
+                PipelineInput::MslWithOptions {
+                    source: COOPMAT_GEMM_MSL,
+                    entry_point: COOPMAT_ENTRY,
+                    math_mode: MslMathMode::Safe,
+                },
+                &BindingLayout::new(decl.layout()),
+                &decl.specs(),
+            )
+            .map_err(|e| err("pipeline", error_kind(&e)))?;
+
+        let pa = pad_matrix(a, m, k, mp, kp).map_err(|e| part("pad", e))?;
+        let pb = pad_matrix(b, k, n, kp, np).map_err(|e| part("pad", e))?;
+        let ia = alloc_with(device, &pa, held)?;
+        let ib = alloc_with(device, &pb, held)?;
+        let ic = alloc(device, c_len, held)?;
+
+        let bindings = [
+            Binding::new(0, &held[ia], 0),
+            Binding::new(1, &held[ib], 0),
+            Binding::new(2, &held[ic], 0),
+        ];
+        let consts = [ConstantBinding::new(3, &dims)];
+        let queue = device.queue();
+        let mut encoder = queue.create_encoder();
+        queue
+            .dispatch_checked(
+                &mut encoder,
+                &pipeline,
+                &bindings,
+                &consts,
+                &decl.specs(),
+                launch.groups,
+                launch.threads,
+                &[],
+            )
+            .map_err(|e| err("dispatch", error_kind(&e)))?;
+        let token = queue
+            .submit(encoder, &[])
+            .map_err(|e| err("submit", error_kind(&e)))?;
+        queue
+            .wait_blocking(token, Some(WAIT))
+            .map_err(|e| err("wait", error_kind(&e)))?;
+        if queue.poll(token) != CompletionState::Complete {
+            return Err(err("poll", "not-complete"));
+        }
+
+        let c_bytes = u64::try_from(c_len).map_err(|_| err("download", "size-overflow"))?;
+        let raw = device
+            .memory()
+            .download_blocking(&held[ic], 0, c_bytes)
+            .map_err(|e| err("download", error_kind(&e)))?;
+        let padded = f32_from_ne_bytes(&raw).map_err(|e| part("convert", e))?;
+        let actual = unpad_matrix(&padded, m, n, mp, np).map_err(|e| part("convert", e))?;
+        let cmp = compare_f32_with_special_values(reference, &actual, T1)
+            .map_err(|_| err("compare", "compare-failed"))?;
+        let first = cmp.first_mismatch();
+        Ok(InputResult {
+            compared: cmp.compared(),
+            mismatch: cmp.exceeded() + cmp.non_finite_mismatch(),
+            first_mismatch: first,
+            digest: sha256_bytes(&f32_ne_bytes(&actual)),
+            reference_at_first: first.and_then(|i| reference.get(i).copied()),
+            actual_at_first: first.and_then(|i| actual.get(i).copied()),
+        })
+    }
+
+    /// 出力の行を出す。外れた要素が無ければ真。
+    fn report(row: GemmGateRow, input: Input, r: &InputResult) -> bool {
+        println!(
+            "{}",
+            result_line(row, input, r.compared, r.mismatch, &r.digest)
+        );
+        if r.mismatch != 0 {
+            println!(
+                "coopmat case={}/{} first_mismatch={:?} reference={:?} actual={:?}",
+                row.name(),
+                input.name(),
+                r.first_mismatch,
+                r.reference_at_first,
+                r.actual_at_first
+            );
+        }
+        r.mismatch == 0
+    }
+
+    /// 1 入力を流して行を出す。流せなかったら固定の文言を出して失敗にする。
+    fn run_or_fail(
+        row: GemmGateRow,
+        input: Input,
+        device: &dyn Device,
+        a: &[f32],
+        b: &[f32],
+        reference: &[f32],
+    ) -> bool {
+        match run_input(device, row, a, b, reference) {
+            Ok(r) => report(row, input, &r),
+            Err(e) => {
+                println!("coopmat case={}/{} {e}", row.name(), input.name());
+                panic!("coopmat case failed to run");
+            }
+        }
+    }
+
+    /// 1 つの行について、1 つ目の入力と特殊値を置いた入力を流して比べる。
+    fn run_row(row: GemmGateRow) {
+        let device = match open_device() {
+            Ok(d) => d,
+            Err(e) => panic!("{e}"),
+        };
+        let limit = device.limits().max_buffer_bytes;
+        if limit < LARGEST_C_BYTES {
+            println!("max_buffer_bytes={limit} required={LARGEST_C_BYTES}");
+            panic!("the device buffer limit is below the largest output");
+        }
+        let (m, k, n) = (row.m(), row.k(), row.n());
+
+        let inputs = generate_f32(row).expect("inputs");
+        let half = inputs.to_binary16().expect("binary16 inputs");
+        let a = widen_binary16_slice(half.a()).expect("widen a");
+        let b = widen_binary16_slice(half.b()).expect("widen b");
+        let reference = reference_for(row, GemmInputDtype::F16Acc, &inputs).expect("reference");
+        let mut matched = 0usize;
+        if run_or_fail(row, Input::First, &*device, &a, &b, reference.values()) {
+            matched += 1;
+        }
+
+        let mut a2 = a.clone();
+        let specials = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.0, -0.0];
+        for (r, v) in specials.into_iter().enumerate() {
+            *a2.get_mut(r * k).expect("row has a first column") = v;
+        }
+        let reference2 = reference_gemm_f32(&a2, &b, m, k, n).expect("reference");
+        for class in [OutputClass::Nan, OutputClass::PosInf, OutputClass::NegInf] {
+            assert!(
+                reference2.iter().any(|&x| classify(x) == class),
+                "{}: no {class:?} in the reference",
+                row.name()
+            );
+        }
+        if run_or_fail(row, Input::Special, &*device, &a2, &b, &reference2) {
+            matched += 1;
+        }
+        println!("{}", matched_line(matched, 2));
+        assert_eq!(matched, 2, "{}: mismatching elements remain", row.name());
+    }
+
+    // 項目 ID のポインタ: PARITY-32
+    #[test]
+    #[ignore = "touches the Metal device; run only in a dedicated device session"]
+    fn coopmat_gemm_from_msl_with_safe_math_matches_the_cpu_reference_for_sq512() {
+        within(|| run_row(GemmGateRow::Sq512));
+    }
+
+    // 項目 ID のポインタ: PARITY-32
+    #[test]
+    #[ignore = "touches the Metal device; run only in a dedicated device session"]
+    fn coopmat_gemm_from_msl_with_safe_math_matches_the_cpu_reference_for_sq2048() {
+        within(|| run_row(GemmGateRow::Sq2048));
+    }
+
+    // 項目 ID のポインタ: PARITY-32
+    #[test]
+    #[ignore = "touches the Metal device; run only in a dedicated device session"]
+    fn coopmat_gemm_from_msl_with_safe_math_matches_the_cpu_reference_for_sq4096() {
+        within(|| run_row(GemmGateRow::Sq4096));
+    }
+
+    // 項目 ID のポインタ: PARITY-32
+    #[test]
+    #[ignore = "touches the Metal device; run only in a dedicated device session"]
+    fn coopmat_gemm_from_msl_with_safe_math_matches_the_cpu_reference_for_rect4096x1024x4096() {
+        within(|| run_row(GemmGateRow::Rect4096x1024x4096));
+    }
+
+    // 項目 ID のポインタ: PARITY-32
+    #[test]
+    #[ignore = "touches the Metal device; run only in a dedicated device session"]
+    fn coopmat_gemm_from_msl_with_safe_math_matches_the_cpu_reference_for_odd37x41x53() {
+        within(|| run_row(GemmGateRow::Odd37x41x53));
+    }
+}
