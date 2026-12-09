@@ -35,6 +35,9 @@
 # （export は gemm_scalar・gemm_simd・topk_scalar・topk_simd・elementwise_scalar・elementwise_simd。値は host 側の道具 `wasm-parity-host gen` が作る入力と
 # ネイティブの参照で、ケースの種類ごとの単位〔gemm・elementwise は 4 バイトの語・topk は 8 バイトの 1 件〕で完全一致に比べて件数を出す。
 # 種類の表は KINDS。行の export の種類と case の種類が違えば終了コード 2。TASK-996）。
+# 連鎖の種類 chain（TASK-1000）: 擬似 export chain_gemm_simd_topk_simd は gemm_simd（n=1）の出力を topk_simd へ渡し、topk の出力を書く。
+# 行の判定は実行の成功と出力の長さだけ。`chain: <行> slots=<n>/<k> set-diff=<n> score-bits=<n>/<k>` は記録で、判定と終了コードに関わらない
+# （数え直しも `recount-chain:` と同じ `chain:` の行を出す）。
 # KINDS の t1 の組（gemm の gemm_simd・simd128 と、特殊値の入力の 2 種類の 4 組）は完全一致でなく T1 の閾値で語ごとに比べ、`t1: <行> max-abs=… max-rel=… abs-over=… rel-over=…`
 # の行を出す（TASK-995。出すだけで判定には関わらない）。
 # KINDS の cpu の欄（CPU 参照のファイルの鍵）を持つ種類は、wasm の出力を CPU 参照とも T1 の閾値で比べ、不一致があれば行は mismatch
@@ -123,6 +126,7 @@ T1_ABSOLUTE = 1e-5
 # neon_bits: 真の種類は native-neon の参照を native-scalar の参照と語ごとのビットで直に比べ、`neon-count:` の行を出す（TASK-997。gemm は偽）/
 # bits: 語ごとのビットで直に比べる ((export, build), 参照のファイルの鍵) の組の列（TASK-2447。判定は bits_count が引く。t1 に無い組の
 # 参照は native-scalar の参照と sha256 が同じであること、t1 に在る組の参照は違うことを load_manifest が照らす。無ければ ()）/
+# record_only: 真の種類（chain）は行の判定を実行の成功と長さだけにし、参照との 3 指標は `chain:` の行に出すだけ（TASK-1000。chain は top_k が件数、k が内積の次元）。
 # optional: manifest に在るときだけ読む任意の組（(ファイルの鍵, sha256 の鍵, バイト数の式, `sha256:` の接尾辞) の列。2 つの鍵は両方在るか両方無いかのどちらか。無ければ ()。TASK-995）。
 KINDS = {
     "gemm": {
@@ -279,7 +283,43 @@ KINDS = {
         "bits": (),
         "zero_dims": True,
     },
+    "chain": {
+        "keys": ("name", "kind", "m", "k", "top_k", "a_file", "b_file", "native_scalar_file", "a_sha256", "b_sha256", "native_scalar_sha256"),
+        "dims": ("m", "k", "top_k"),
+        "files": (
+            ("a_file", "a_sha256", lambda d: d["m"] * d["k"] * 4, "a"),
+            ("b_file", "b_sha256", lambda d: d["k"] * 4, "b"),
+            ("native_scalar_file", "native_scalar_sha256", lambda d: d["top_k"] * 8, "native-scalar"),
+        ),
+        "unit": 8,
+        "exports": ("chain_gemm_simd_topk_simd",),
+        "nonfinite": None,
+        "fields": (),
+        "special": None,
+        "t1": (),
+        "cpu": None,
+        "optional": (),
+        "neon_bits": False,
+        "bits": (),
+        "zero_dims": False,
+        "record_only": True,
+    },
 }
+
+
+def record_only(kind):
+    # 行の判定を長さだけで決める種類か（TASK-1000）。
+    return KINDS[kind].get("record_only", False)
+
+
+def chain_line(rid, want, data):
+    # 連鎖の記録の行。1 件は slot（u32 LE）と score の 4 バイト。score はビットのまま比べる。判定には使わない。
+    ws = list(struct.iter_unpack("<II", want))
+    ds = list(struct.iter_unpack("<II", data))
+    slots = sum(1 for x, y in zip(ws, ds) if x[0] == y[0])
+    score_bits = sum(1 for x, y in zip(ws, ds) if x[1] == y[1])
+    set_diff = len({x[0] for x in ws} ^ {y[0] for y in ds})
+    return "chain: %s slots=%d/%d set-diff=%d score-bits=%d/%d" % (rid, slots, len(ws), set_diff, score_bits, len(ws))
 
 
 def dims_ok(kind, values):
@@ -924,6 +964,12 @@ def recount_form_inner(d, expect, exp_rows):
             uncompared.add(rid)
             rec_lines.append("recount-uncompared: %s" % rid)
             continue
+        if record_only(cases[r["case"]]["kind"]):
+            compared[rid] = (0, len(want) // unit, None, False, None)
+            rec_lines.append("recount-chain: %s n=%d" % (rid, len(want) // unit))
+            sha_lines.append("sha256: %s %s" % (rid, r["sha"]))
+            sha_lines.append(chain_line(rid, want, data))
+            continue
         t1 = None
         max_abs = None
         if uses_t1(cases[r["case"]]["kind"], r["export"], r["build"]):
@@ -1063,6 +1109,19 @@ def main():
         elif kind == "error":
             state = "mismatch"
             detail = "call error"
+        elif r["gen"] and record_only(cases[r["case"]]["kind"]):
+            with open(cases[r["case"]]["files"][ref_key][0], "rb") as f:
+                want = f.read()
+            if len(val) != len(want):
+                state = "mismatch"
+                detail = "length expected %d got %d" % (len(want) // 8, len(val) // 8)
+            else:
+                state = "match"
+                cmp_lines.append(chain_line(rid, want, val))
+                cmp_lines.append("sha256: %s %s" % (rid, hashlib.sha256(val).hexdigest()))
+                if src == "native-scalar":
+                    j_compared[rid] = (0, len(want) // 8, None, False, None)
+                    j_uncompared.discard(rid)
         elif r["gen"]:
             with open(cases[r["case"]]["files"][ref_key][0], "rb") as f:
                 want = f.read()
@@ -1153,6 +1212,8 @@ def main():
             die("recount disagrees")
         scalar_ids = {rid for rid, _r, _k, _v in form_rows}
         if [ln for ln in rc_res["sha_lines"] if ln.startswith("t1: ")] != [ln for ln in cmp_lines if ln.startswith("t1: ") and ln.split()[1] in scalar_ids]:
+            die("recount disagrees")
+        if [ln for ln in rc_res["sha_lines"] if ln.startswith("chain: ")] != [ln for ln in cmp_lines if ln.startswith("chain: ") and ln.split()[1] in scalar_ids]:
             die("recount disagrees")
         rec_extra = rc_res["rec_lines"] + [rc_res["summary"]]
         if norm_out is not None:
