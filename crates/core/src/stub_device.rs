@@ -29,8 +29,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::capability::{
-    BackendKind, Capabilities, CapabilityLevel, CapabilityQuery, FeatureId, LimitsTable,
-    WEBGPU_DEVICE_PORT, WEBGPU_HANDLE_PORT, WEBGPU_PORT_UNSUPPORTED,
+    API_DEVICE_AS_CUSTOM, API_DEVICE_FROM_CUSTOM, API_INSTANCE_FROM_CORE, BackendKind,
+    CORE_PORT_UNSUPPORTED, CUSTOM_PORT_AVAILABLE, Capabilities, CapabilityLevel, CapabilityQuery,
+    FeatureId, LimitsTable, WEBGPU_DEVICE_PORT, WEBGPU_HANDLE_PORT, WEBGPU_PORT_UNSUPPORTED,
 };
 use crate::capability_requirement::{Requirement, check_requirements, merge_requirements};
 use crate::capability_table::{FeatureRow, query_from_table};
@@ -1541,7 +1542,7 @@ impl NativeKernelOps for StubNativeKernels {
 ///
 /// 要求の `backend` と所有形態をそのまま持つ。
 /// 能力問合せは `query` が `query_ex` と同じ段階を返し、`query_ex` は鍵で返す値が変わる。
-/// WebGPU の口の 2 鍵には `WEBGPU_PORT_UNSUPPORTED`、形式の問合せの鍵には `Unsupported`・理由 `NotSupported`・根拠なし、
+/// WebGPU の口の 2 鍵には `WEBGPU_PORT_UNSUPPORTED`、custom の device の 2 鍵には `CUSTOM_PORT_AVAILABLE`、`API_INSTANCE_FROM_CORE` には `CORE_PORT_UNSUPPORTED`、形式の問合せの鍵には `Unsupported`・理由 `NotSupported`・根拠なし、
 /// それ以外の鍵には `UNLISTED_FEATURE_QUERY` を返す。テクスチャとサンプラーを作る操作の行の 2 つの鍵（`API_DEVICE_CREATE_TEXTURE`・`API_DEVICE_CREATE_SAMPLER`）には、プロファイルによらず段階 `S2`・理由なし・根拠なしを返す。
 /// メモリはホストの `Vec<u8>`、投入は即時に完了済みとして扱う。
 /// `compute()` は要求の `profile` で変わり、`CpuOnly` は `None`、`ComputeOnly`・`Graphics` は `Some` を返す。
@@ -1651,6 +1652,12 @@ impl Capabilities for StubCaps {
         if feature == WEBGPU_DEVICE_PORT || feature == WEBGPU_HANDLE_PORT {
             return WEBGPU_PORT_UNSUPPORTED;
         }
+        if feature == API_DEVICE_AS_CUSTOM || feature == API_DEVICE_FROM_CUSTOM {
+            return CUSTOM_PORT_AVAILABLE;
+        }
+        if feature == API_INSTANCE_FROM_CORE {
+            return CORE_PORT_UNSUPPORTED;
+        }
         if feature == crate::capability::API_DEVICE_CREATE_TEXTURE
             || feature == crate::capability::API_DEVICE_CREATE_SAMPLER
         {
@@ -1670,7 +1677,7 @@ impl Capabilities for StubDevice {
     }
 
     /// WebGPU の口の 2 つの鍵には背後実装と同じ値（`WEBGPU_PORT_UNSUPPORTED`）を返し、
-    /// 共通の検査 `check_webgpu_ports` を通す。形式の問合せの鍵（`TEXTURE_FORMAT_QUERY_KEYS`）には
+    /// 共通の検査 `check_webgpu_ports` を通す。custom の 3 つの鍵には決めた値（`CUSTOM_PORT_AVAILABLE`・`CORE_PORT_UNSUPPORTED`）を返し、`check_custom_ports` を通す。形式の問合せの鍵（`TEXTURE_FORMAT_QUERY_KEYS`）には
     /// `Unsupported`・理由 `NotSupported`・根拠なしを返す。それ以外の鍵には `UNLISTED_FEATURE_QUERY` を返す。テクスチャとサンプラーを作る操作の行の 2 つの鍵にはプロファイルによらず段階 `S2`・理由なし・根拠なしを返す。
     fn query_ex(&self, feature: FeatureId) -> CapabilityQuery {
         StubCaps.query_ex(feature)

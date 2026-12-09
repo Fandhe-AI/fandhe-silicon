@@ -238,3 +238,38 @@ pub const API_DEVICE_CREATE_TEXTURE: FeatureId =
 /// サンプラーを作る操作の行の能力の問合せの鍵（DEV-154。ポインタ）。
 pub const API_DEVICE_CREATE_SAMPLER: FeatureId =
     FeatureId("api:wgpu/src/api/device.rs:create_sampler:489");
+
+/// device を利用者の具体型へ戻す口に当たる行の能力の問合せの鍵（TASK-2929。ポインタ）。
+///
+/// この鍵に `CUSTOM_PORT_AVAILABLE` を求める規則を、`check_custom_ports` が確かめる。鍵の一覧には入れない。
+pub const API_DEVICE_AS_CUSTOM: FeatureId = FeatureId("api:wgpu/src/api/device.rs:as_custom:40");
+
+/// 利用者の device を包む口に当たる行の能力の問合せの鍵（TASK-2929。ポインタ）。
+///
+/// 扱いは `API_DEVICE_AS_CUSTOM` と同じ。
+pub const API_DEVICE_FROM_CUSTOM: FeatureId =
+    FeatureId("api:wgpu/src/api/device.rs:from_custom:46");
+
+/// core の値から instance を作る口に当たる行の能力の問合せの鍵（TASK-2929。ポインタ）。
+///
+/// この鍵に `CORE_PORT_UNSUPPORTED` を求める規則を、`check_custom_ports` が確かめる。鍵の一覧には入れない。
+pub const API_INSTANCE_FROM_CORE: FeatureId =
+    FeatureId("api:wgpu/src/api/instance.rs:from_core:419");
+
+/// device の 2 つの custom の鍵に返す値。段階は `S2`、理由は無し、根拠は `RuntimeApi`。
+///
+/// 2 つの鍵の `query_ex` にこの値を、`query` に同じ段階を求める規則を、`check_custom_ports` が確かめる。
+pub const CUSTOM_PORT_AVAILABLE: CapabilityQuery = CapabilityQuery {
+    level: CapabilityLevel::S2,
+    unsupported_reason: None,
+    evidence: Some(CapabilityEvidence::RuntimeApi),
+};
+
+/// `API_INSTANCE_FROM_CORE` に返す値。段階は `Unsupported`、理由は `NoApi`、根拠は無し。
+///
+/// `query_ex` にこの値を、`query` に同じ段階を求める規則を、`check_custom_ports` が確かめる。
+pub const CORE_PORT_UNSUPPORTED: CapabilityQuery = CapabilityQuery {
+    level: CapabilityLevel::Unsupported,
+    unsupported_reason: Some(UnsupportedReason::NoApi),
+    evidence: None,
+};

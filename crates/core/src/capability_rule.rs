@@ -6,6 +6,7 @@
 //! (3)・(4) は `query_ex` の戻り値 1 件の検査（`check_query`・`check_query_ex`）で、
 //! 背後実装の試験（TASK-173〜TASK-175 のポインタ）から呼ぶ。
 //! `check_webgpu_ports` は WebGPU の 2 つの口の鍵（DEV-35・DEV-36 のポインタ）の値の検査で、同じく背後実装の試験から呼べる。
+//! `check_custom_ports` は custom の 3 つの行の鍵の値の検査（TASK-2929 のポインタ）で、同じく背後実装の試験から呼べる。
 //! 製品の経路からは使わない。ここに出てくる名前は仮で、列挙・device の本物の口が入る段
 //! （TASK-157 のポインタ）で形を合わせる。
 //!
@@ -15,8 +16,9 @@
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::capability::{
-    Capabilities, CapabilityLevel, CapabilityQuery, FeatureId, LimitsTable, WEBGPU_DEVICE_PORT,
-    WEBGPU_HANDLE_PORT, WEBGPU_PORT_UNSUPPORTED,
+    API_DEVICE_AS_CUSTOM, API_DEVICE_FROM_CUSTOM, API_INSTANCE_FROM_CORE, CORE_PORT_UNSUPPORTED,
+    CUSTOM_PORT_AVAILABLE, Capabilities, CapabilityLevel, CapabilityQuery, FeatureId, LimitsTable,
+    WEBGPU_DEVICE_PORT, WEBGPU_HANDLE_PORT, WEBGPU_PORT_UNSUPPORTED,
 };
 use crate::error::ContractError;
 
@@ -209,6 +211,15 @@ pub enum CapabilityRuleViolation {
         /// `query_ex` が返した値。
         query: CapabilityQuery,
     },
+    /// custom の 3 つの行の値が決めた値（`CUSTOM_PORT_AVAILABLE`・`CORE_PORT_UNSUPPORTED`）と違う。
+    CustomPortMismatch {
+        /// 検査した機能。
+        feature: FeatureId,
+        /// `query` が返した段階。
+        level: CapabilityLevel,
+        /// `query_ex` が返した値。
+        query: CapabilityQuery,
+    },
 }
 
 /// 根拠を必ず載せるべき段階か。`S3`〜`S6` が `true`、それ以外は `false`。
@@ -262,6 +273,37 @@ pub fn check_query_ex<D: Capabilities + ?Sized>(
 ) -> Result<CapabilityQuery, Vec<CapabilityRuleViolation>> {
     let query = device.query_ex(feature);
     check_query(feature, query).map(|()| query)
+}
+
+/// custom の 3 つの鍵が、`query` でも `query_ex` でも決めた値を返すことを確かめる。背後実装に依らない共通の検査。
+///
+/// `API_DEVICE_AS_CUSTOM`・`API_DEVICE_FROM_CUSTOM` は `CUSTOM_PORT_AVAILABLE`、
+/// `API_INSTANCE_FROM_CORE` は `CORE_PORT_UNSUPPORTED` を求める。違反は全部集めて返す。
+pub fn check_custom_ports<D: Capabilities + ?Sized>(
+    device: &D,
+) -> Result<(), Vec<CapabilityRuleViolation>> {
+    let rows = [
+        (API_DEVICE_AS_CUSTOM, CUSTOM_PORT_AVAILABLE),
+        (API_DEVICE_FROM_CUSTOM, CUSTOM_PORT_AVAILABLE),
+        (API_INSTANCE_FROM_CORE, CORE_PORT_UNSUPPORTED),
+    ];
+    let mut violations = Vec::new();
+    for (feature, expected) in rows {
+        let level = device.query(feature);
+        let query = device.query_ex(feature);
+        if level != expected.level || query != expected {
+            violations.push(CapabilityRuleViolation::CustomPortMismatch {
+                feature,
+                level,
+                query,
+            });
+        }
+    }
+    if violations.is_empty() {
+        Ok(())
+    } else {
+        Err(violations)
+    }
 }
 
 /// WebGPU の 2 つの口の鍵（`WEBGPU_DEVICE_PORT`・`WEBGPU_HANDLE_PORT`）が、`query` でも `query_ex` でも
