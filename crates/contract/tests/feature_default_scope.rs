@@ -16,7 +16,7 @@ type Features = BTreeMap<String, Vec<String>>;
 
 const PACKAGE: &str = "fandhe-silicon-contract";
 const DEFAULT_EXPECTED: [&str; 3] = ["contract-core", "cpu-isa", "cpu-ops"];
-const OFF_BY_DEFAULT: [&str; 7] = [
+const OFF_BY_DEFAULT: [&str; 8] = [
     "backend-metal",
     "backend-vulkan",
     "backend-cuda",
@@ -24,6 +24,7 @@ const OFF_BY_DEFAULT: [&str; 7] = [
     "ext-interop",
     "native-blocking-wait",
     "vulkan-shader-arith",
+    "native-handles",
 ];
 const TEST_ONLY: [&str; 4] = [
     "test-support",
@@ -365,6 +366,9 @@ fn violations(map: &Features) -> Vec<String> {
         if closure(map, roots, &mut Vec::new()).contains("vulkan-shader-arith") {
             v.push(format!("vulkan-shader-arith is reachable from {label}"));
         }
+        if closure(map, roots, &mut Vec::new()).contains("native-handles") {
+            v.push(format!("native-handles is reachable from {label}"));
+        }
     }
     match map.get("artifact-inspection") {
         Some(l) if l.iter().any(|i| i == "backend-metal") => {}
@@ -620,5 +624,17 @@ fn control_shader_arith_loses_backend_vulkan() {
     assert_caught(
         |m| m.get_mut("vulkan-shader-arith").unwrap().clear(),
         "vulkan-shader-arith emptied",
+    );
+}
+
+#[test]
+fn control_native_handles_implied_by_production_set_member() {
+    assert_caught(
+        |m| {
+            m.get_mut("backend-metal")
+                .unwrap()
+                .push("native-handles".into())
+        },
+        "backend-metal -> native-handles",
     );
 }
