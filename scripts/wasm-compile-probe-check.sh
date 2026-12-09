@@ -269,6 +269,12 @@ while IFS='|' read -r name extra expect code ident snip; do
 
   out="${work}/out.${name}"
   err="${work}/err.${name}"
+  # 写した Cargo.lock の版のまま依存を先に取得する（取得済みでない環境でも --offline の check が通る）。
+  if ! env -u CARGO_BUILD_TARGET cargo fetch --manifest-path "${crate}/Cargo.toml" --target "${TARGET}" >"${out}" 2>"${err}"; then
+    echo "error: cargo fetch failed (probe=${name})" >&2
+    grep -E '^error' "${err}" >&2 || :
+    exit 2
+  fi
   log "cargo check --target ${TARGET} (probe=${name} features=${features})"
   rc=0
   # 利用者の環境の RUSTFLAGS 系・出力先・target は引き継がない。

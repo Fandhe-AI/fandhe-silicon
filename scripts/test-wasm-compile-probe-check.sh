@@ -46,6 +46,7 @@ sed 's/"aa,bb,cc"/"aa;bb"/' "${work}/bp.sh" >"${work}/bp-badchar.sh"
 # 偽の cargo。--manifest-path の Cargo.toml の package 名で行を見分け、FAKE_MODE で場面を切り替える。
 cat >"${work}/bin/cargo" <<'EOF'
 #!/usr/bin/env bash
+[ "$1" = fetch ] && exit 0
 echo "ARGS: $*" >>"${FAKE_LOG}"
 echo "RUSTFLAGS=${RUSTFLAGS-unset}" >>"${FAKE_LOG}"
 echo "CARGO_TARGET_DIR=${CARGO_TARGET_DIR-unset}" >>"${FAKE_LOG}"
