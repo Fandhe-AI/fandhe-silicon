@@ -3480,7 +3480,7 @@ fn check_draw_layout(
             "{op}: slot {slot} is not in the binding layout"
         )));
     }
-    if let Some(slot) = layout_slots.iter().find(|slot| !seen.contains(slot)) {
+    if let Some(slot) = layout_slots.iter().find(|slot| !seen.contains(*slot)) {
         return Err(ContractError::InvalidArgument(format!(
             "{op}: slot {slot} of the binding layout is not used by the draw"
         )));
