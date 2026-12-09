@@ -161,7 +161,7 @@ cargo clippy -p fandhe-silicon-contract --target aarch64-apple-darwin --all-targ
 cargo test -p fandhe-silicon-contract --features backend-metal,graphics,fault-injection --test backend_metal_render_draw
 ```
 
-macOS では 5 本が ignored になり、Linux では `running 0 tests` になる。
+macOS ではどの試験も ignored になり、Linux では `running 0 tests` になる。
 
 ## 完了の条件の確かめ（6/6）
 
@@ -273,6 +273,27 @@ cargo test -p fandhe-silicon-contract --no-default-features --features backend-m
 device の要る試験と契約テストは、呼び出しに合う `slots` のパイプラインで呼ぶ。定数を渡さない `draw`・`draw_ex(.., &[])` は `slots: [0]`（頂点関数 `bare_vertex`、slot 0 の列だけを読む）、定数 slot 1 を渡す `draw_ex` は `slots: [0, 1]`。試験の名前は変えていない。`mismatched_formats_are_rejected` は拒否の文に `format` を含むことを照らし、原因が形式の食い違いであることを見分ける。
 
 確かめ方（`--ignored` は付けない）:
+
+```text
+cargo test -p fandhe-silicon-contract --no-default-features --features backend-metal,graphics --lib render_draw_tests
+cargo test -p fandhe-silicon-contract --test backend_metal_no_recording --test backend_metal_unsafe_count
+make darwin-clippy
+```
+
+## slots の照らしの device の要る試験（TASK-432 の 3/4）
+
+`render_draw_device_tests` に 4 本、契約テストに 2 本を足した。どれも `#[ignore]` 付きで、macOS では ignored になる。拒否の試験は、拒否の後に件数が増えないことと、同じ記録先へ正しい引数で続けて記録できることも照らす（契約テストは公開の口に件数が無いので、続く呼び出しが `Ok(())` であることだけを照らす）。
+
+| 試験 | 入力と断言 |
+| ---- | ---------- |
+| `draw_ex_rejects_a_constant_slot_missing_from_the_layout` | `slots: [0]` に定数 slot 1。文に `slot 1 is not in the binding layout` |
+| `draw_rejects_a_layout_slot_the_draw_does_not_use` | `slots: [0, 1]` に `draw`・`draw_ex(.., &[])`。文に `slot 1 of the binding layout is not used by the draw` |
+| `draw_rejects_a_layout_without_the_vertex_buffer_slot` | `slots: [1]`。文に `slot 0 is not in the binding layout` |
+| `draw_ex_accepts_a_constant_total_of_exactly_the_limit_and_rejects_one_more` | `slots: [0, 1, 2]`。定数の合計 4096 バイトは記録され、4097 バイトは `constants total` の文で拒まれる |
+| `draw_rejects_slots_that_do_not_match_the_layout`（契約テスト） | 上の 3 つの拒否を公開の口から呼ぶ |
+| `draw_ex_accepts_a_constant_total_of_exactly_the_limit_and_rejects_one_more`（契約テスト） | 合計の境を公開の口から呼ぶ |
+
+確かめ方（device は要らない。`--ignored` は付けない）:
 
 ```text
 cargo test -p fandhe-silicon-contract --no-default-features --features backend-metal,graphics --lib render_draw_tests
