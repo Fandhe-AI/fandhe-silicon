@@ -10979,6 +10979,7 @@ mod checked_pipeline_device_tests {
             assert_eq!(table_len(&d), before + 1);
         });
     }
+
     // COMP-93
     /// 要求つきの入口でも、件数が違う宣言は `C1` で返り、パイプラインの表に何も足さない（TASK-812）。
     #[test]
