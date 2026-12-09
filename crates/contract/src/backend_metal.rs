@@ -89,8 +89,9 @@ use std::sync::{Mutex, MutexGuard};
 
 use fandhe_silicon_core::capability::Capabilities;
 use fandhe_silicon_core::capability::{
-    BackendKind, CapabilityEvidence, CapabilityLevel, CapabilityQuery, FeatureId,
-    WEBGPU_DEVICE_PORT, WEBGPU_HANDLE_PORT, WEBGPU_PORT_UNSUPPORTED,
+    API_DEVICE_AS_CUSTOM, API_DEVICE_FROM_CUSTOM, API_INSTANCE_FROM_CORE, BackendKind,
+    CORE_PORT_UNSUPPORTED, CUSTOM_PORT_AVAILABLE, CapabilityEvidence, CapabilityLevel,
+    CapabilityQuery, FeatureId, WEBGPU_DEVICE_PORT, WEBGPU_HANDLE_PORT, WEBGPU_PORT_UNSUPPORTED,
 };
 use fandhe_silicon_core::capability_requirement::{
     Requirement, check_requirements, merge_requirements,
@@ -6931,6 +6932,8 @@ static METAL_SURFACE_TABLE: [FeatureRow<MetalRule>; 1] = [FeatureRow {
 /// 行の鍵に、表を引かずに捕捉の値で 3 通りの値（Apple の family あり・family なし・捕捉の失敗）を返す。
 /// WebGPU の 2 つの口の鍵（`WEBGPU_DEVICE_PORT`・`WEBGPU_HANDLE_PORT`）は鍵の一覧の外にあり、
 /// 表を引かずに捕捉の値によらず `WEBGPU_PORT_UNSUPPORTED` を返す。
+/// custom の 3 つの鍵（TASK-2929）も鍵の一覧の外にあり、device の 2 つの鍵に `CUSTOM_PORT_AVAILABLE`、
+/// `API_INSTANCE_FROM_CORE` に `CORE_PORT_UNSUPPORTED` を、表を引かずに返す。
 /// ほかの鍵は機能の表・形式の鍵の表・表示先の表の順に行を探す。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn metal_capability_of(
@@ -6939,6 +6942,12 @@ fn metal_capability_of(
 ) -> CapabilityQuery {
     if feature == WEBGPU_DEVICE_PORT || feature == WEBGPU_HANDLE_PORT {
         return WEBGPU_PORT_UNSUPPORTED;
+    }
+    if feature == API_DEVICE_AS_CUSTOM || feature == API_DEVICE_FROM_CUSTOM {
+        return CUSTOM_PORT_AVAILABLE;
+    }
+    if feature == API_INSTANCE_FROM_CORE {
+        return CORE_PORT_UNSUPPORTED;
     }
     #[cfg(feature = "graphics")]
     if feature == fandhe_silicon_core::capability::API_DEVICE_CREATE_TEXTURE {
@@ -8396,6 +8405,194 @@ mod webgpu_port_tests {
                 let device = Captured(s, p);
                 assert_eq!(check_webgpu_ports(&device), Ok(()), "{s:?} {p:?}");
             }
+        }
+    }
+}
+
+/// custom の 3 つの行の鍵の値の試験（TASK-2929。どの OS でも流れる）。
+#[cfg(test)]
+mod custom_port_tests {
+    use super::vulkan_only_feature_tests::captures;
+    use super::*;
+    use fandhe_silicon_core::capability::KeyList;
+
+    const ROWS: [(FeatureId, CapabilityQuery); 3] = [
+        (API_DEVICE_AS_CUSTOM, CUSTOM_PORT_AVAILABLE),
+        (API_DEVICE_FROM_CUSTOM, CUSTOM_PORT_AVAILABLE),
+        (API_INSTANCE_FROM_CORE, CORE_PORT_UNSUPPORTED),
+    ];
+
+    /// probe の結果 3 通り: なし・全通過・全不通過。
+    fn probes() -> [Option<MetalProbeSnapshot>; 3] {
+        [
+            None,
+            Some(MetalProbeSnapshot {
+                passed: [true; METAL_PROBE_COUNT],
+            }),
+            Some(MetalProbeSnapshot {
+                passed: [false; METAL_PROBE_COUNT],
+            }),
+        ]
+    }
+
+    /// 捕捉の値は `captures()` の 11 個と、それぞれの BC 圧縮ありの変種。
+    fn all_captures() -> Vec<Option<MetalCapabilitySnapshot>> {
+        let mut all = captures();
+        let variants: Vec<_> = all
+            .iter()
+            .flatten()
+            .map(|s| MetalCapabilitySnapshot {
+                bc_texture_compression: true,
+                ..*s
+            })
+            .map(Some)
+            .collect();
+        all.extend(variants);
+        all
+    }
+
+    // TASK-2929 のポインタ。
+    #[test]
+    fn custom_ports_return_the_fixed_value_for_every_capture_and_probe() {
+        for s in all_captures() {
+            for (key, expected) in ROWS {
+                assert_eq!(metal_capability_of(s.as_ref(), key), expected, "{key:?}");
+                for p in probes() {
+                    assert_eq!(
+                        metal_capability_with_probe(s.as_ref(), p.as_ref(), key),
+                        expected,
+                        "{key:?} {s:?} {p:?}"
+                    );
+                    assert_eq!(
+                        metal_capability_with_ledger(s.as_ref(), p.as_ref(), key),
+                        expected,
+                        "{key:?} {s:?} {p:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    // TASK-2929 のポインタ。
+    #[test]
+    fn custom_ports_are_outside_every_key_list_table_probe_and_ledger() {
+        for (key, _) in ROWS {
+            for list in [
+                KeyList::Features,
+                KeyList::Downlevel,
+                KeyList::Limits,
+                KeyList::TextureFormats,
+            ] {
+                assert!(!list.keys().contains(&key), "{key:?} {list:?}");
+            }
+            assert!(find_row(&METAL_FEATURE_TABLE, key).is_none(), "{key:?}");
+            assert!(
+                find_row(&METAL_TEXTURE_FORMAT_TABLE, key).is_none(),
+                "{key:?}"
+            );
+            assert!(find_row(&METAL_SURFACE_TABLE, key).is_none(), "{key:?}");
+            assert!(
+                METAL_PROBE_TABLE.iter().all(|row| row.feature != key),
+                "{key:?}"
+            );
+            assert!(
+                METAL_LEDGER_TABLE.iter().all(|row| row.feature != key),
+                "{key:?}"
+            );
+        }
+        for (i, (a, _)) in ROWS.iter().enumerate() {
+            assert_ne!(*a, WEBGPU_DEVICE_PORT);
+            assert_ne!(*a, WEBGPU_HANDLE_PORT);
+            for (b, _) in &ROWS[i + 1..] {
+                assert_ne!(a, b);
+            }
+        }
+    }
+
+    // TASK-2929 のポインタ。
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn custom_ports_pass_the_common_check() {
+        use fandhe_silicon_core::capability::LimitsTable;
+        use fandhe_silicon_core::capability_rule::{check_custom_ports, check_query};
+
+        /// 捕捉の値と probe の結果を固定して台帳つきの `query_ex` を返す、device に触らない口。
+        struct Captured(Option<MetalCapabilitySnapshot>, Option<MetalProbeSnapshot>);
+
+        static LIMITS: LimitsTable = LimitsTable {
+            max_buffer_bytes: 0,
+            max_dispatch_dims: [0; 3],
+            max_texture_size: 0,
+        };
+
+        impl Capabilities for Captured {
+            fn query(&self, f: FeatureId) -> CapabilityLevel {
+                self.query_ex(f).level
+            }
+            fn limits(&self) -> &LimitsTable {
+                &LIMITS
+            }
+            fn query_ex(&self, f: FeatureId) -> CapabilityQuery {
+                metal_capability_with_ledger(self.0.as_ref(), self.1.as_ref(), f)
+            }
+        }
+
+        for s in all_captures() {
+            for p in probes() {
+                let device = Captured(s, p);
+                assert_eq!(check_custom_ports(&device), Ok(()), "{s:?} {p:?}");
+                for (key, expected) in ROWS {
+                    assert_eq!(check_query(key, device.query_ex(key)), Ok(()));
+                    assert_eq!(device.query_ex(key), expected);
+                }
+            }
+        }
+    }
+
+    // TASK-2929 のポインタ。
+    #[test]
+    fn other_keys_keep_their_values() {
+        for s in all_captures() {
+            let s = s.as_ref();
+            for key in [WEBGPU_DEVICE_PORT, WEBGPU_HANDLE_PORT] {
+                assert_eq!(metal_capability_of(s, key), WEBGPU_PORT_UNSUPPORTED);
+            }
+            for list in [
+                KeyList::Features,
+                KeyList::Downlevel,
+                KeyList::Limits,
+                KeyList::TextureFormats,
+            ] {
+                for &key in list.keys() {
+                    #[cfg(feature = "graphics")]
+                    if key == fandhe_silicon_core::capability::API_DEVICE_CREATE_TEXTURE {
+                        continue;
+                    }
+                    let table: &[FeatureRow<MetalRule>] =
+                        if find_row(&METAL_FEATURE_TABLE, key).is_some() {
+                            &METAL_FEATURE_TABLE
+                        } else if find_row(&METAL_TEXTURE_FORMAT_TABLE, key).is_some() {
+                            &METAL_TEXTURE_FORMAT_TABLE
+                        } else {
+                            &METAL_SURFACE_TABLE
+                        };
+                    assert_eq!(
+                        metal_capability_of(s, key),
+                        query_from_table(table, key, |r| metal_evaluate(r, s)),
+                        "{key:?} {s:?}"
+                    );
+                }
+            }
+            let create = fandhe_silicon_core::capability::API_DEVICE_CREATE_TEXTURE;
+            #[cfg(feature = "graphics")]
+            let expected = match s {
+                Some(c) if c.apple_family.is_some() => CREATE_TEXTURE_QUERY,
+                Some(_) => metal_runtime_decided(false),
+                None => CREATE_TEXTURE_UNCAPTURED_QUERY,
+            };
+            #[cfg(not(feature = "graphics"))]
+            let expected = UNLISTED_FEATURE_QUERY;
+            assert_eq!(metal_capability_of(s, create), expected, "{s:?}");
         }
     }
 }
