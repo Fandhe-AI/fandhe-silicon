@@ -233,3 +233,88 @@ fn a_failed_generation_is_told_apart_from_an_unsupported_input_by_kind() {
         }
     });
 }
+
+/// `create_pipeline_checked` を呼び、`ArtifactRejected` の `(kind, reason)` を返す。ほかの値は形を付けて panic する。
+fn rejected_checked(
+    device: &dyn Device,
+    name: &str,
+    form: &str,
+    input: PipelineInput<'_>,
+    slots: Vec<u32>,
+    declared: &[fandhe_silicon_core::execution::OperandSpec<'_>],
+) -> (String, String) {
+    let compute = device.compute().expect("compute ops");
+    match compute.create_pipeline_checked(input, &BindingLayout::new(slots), declared) {
+        Err(ContractError::ArtifactRejected { kind, reason }) => (kind.to_string(), reason),
+        Err(other) => panic!("{name} ({form}): expected ArtifactRejected, got {other:?}"),
+        Ok(_) => panic!("{name} ({form}): expected ArtifactRejected, got Ok"),
+    }
+}
+
+// ART-14
+#[test]
+#[ignore = "touches the Metal device; run only in a dedicated device session"]
+fn well_formed_inputs_of_other_languages_are_rejected_by_create_pipeline_checked() {
+    use fandhe_silicon_core::execution::{DType, OperandSpec};
+    within(|| {
+        let device = new_device();
+        let declared = [OperandSpec {
+            slot: 0,
+            dtype: DType::F32,
+            shape: &[1],
+            stride: &[1],
+            alignment: 4,
+        }];
+        for form in ["empty", "declared"] {
+            for (name, input) in well_formed_unsupported_inputs() {
+                let (kind, reason) = if form == "empty" {
+                    rejected_checked(device.as_ref(), name, form, input, vec![], &[])
+                } else {
+                    rejected_checked(device.as_ref(), name, form, input, vec![0], &declared)
+                };
+                assert_eq!(kind, "unsupported-input", "{name} ({form})");
+                assert!(!reason.is_empty(), "{name} ({form}): reason is empty");
+                assert!(has_word(&reason, name), "{name} ({form}): {reason}");
+                for accepted in [
+                    "Msl",
+                    "MslSpecialized",
+                    "MslWithOptions",
+                    "MslSpecializedWithOptions",
+                ] {
+                    assert!(
+                        has_word(&reason, accepted),
+                        "{name} ({form}): {accepted}: {reason}"
+                    );
+                }
+            }
+        }
+        let compute = device.compute().expect("compute ops");
+        let valid = PipelineInput::Msl {
+            source: KERNEL,
+            entry_point: "k",
+        };
+        assert!(
+            compute
+                .create_pipeline(valid, &BindingLayout::new(vec![0]))
+                .is_ok(),
+            "a valid MSL must still be accepted after the rejections"
+        );
+    });
+}
+
+// ART-14
+#[test]
+#[ignore = "touches the Metal device; run only in a dedicated device session"]
+fn create_pipeline_and_create_pipeline_checked_reject_each_input_with_the_same_value() {
+    within(|| {
+        let device = new_device();
+        let plain = well_formed_unsupported_inputs();
+        let checked = well_formed_unsupported_inputs();
+        for ((name, input), (_, input_checked)) in plain.into_iter().zip(checked) {
+            let expected = rejected(device.as_ref(), name, input, vec![]);
+            let actual =
+                rejected_checked(device.as_ref(), name, "empty", input_checked, vec![], &[]);
+            assert_eq!(actual, expected, "{name}");
+        }
+    });
+}

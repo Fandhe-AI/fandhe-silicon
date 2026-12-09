@@ -122,3 +122,41 @@ git merge-base --is-ancestor 40c199be ef39164b
 ```
 
 2 つ目のコマンドは終了コード 0（`40c199be` は `ef39164b` の祖先）。
+
+## `create_pipeline_checked` の拒否（TASK-488 の 1/2）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-488。ポインタのみ）。private spec 側の記録に従う（ポインタのみ）。「記録の所在」は上の節のとおり。
+
+4 つの variant を 2 つの口へ渡したときの返りは、どれも `ArtifactRejected { kind: "unsupported-input", reason }` で、`Unsupported` は返さない。
+
+| variant | `create_pipeline` | `create_pipeline_checked` | 照らす試験 |
+| ------- | ----------------- | ------------------------- | ---------- |
+| `SpirV` | 拒否 | 拒否 | 最小の入力は `backend_metal_error_mapping.rs` の既存の試験。中身の整った入力は同じファイルの既存の 2 本と下の 2 本 |
+| `CudaC` | 拒否 | 拒否 | 同上 |
+| `Ptx` | 拒否 | 拒否 | 同上 |
+| `Dxil` | 拒否 | 拒否 | 同上 |
+
+入力は上の節の中身の整った 4 入力。`create_pipeline_checked` へは、配置が空・宣言が空の形と、配置 `[0]`・宣言 1 件（`slot: 0`・`F32`・`shape: [1]`・`stride: [1]`・`alignment: 4`）の形で渡す。どちらの形も宣言の件数・次元数・配置との照らしを通るので、拒否の原因は入力の言語だけになる。
+
+| 試験 | 呼ぶ口と形 | 照らす値 |
+| ---- | ---------- | -------- |
+| `well_formed_inputs_of_other_languages_are_rejected_by_create_pipeline_checked` | 4 入力で `create_pipeline_checked`（空の形と宣言 1 件の形） | `ArtifactRejected { kind: "unsupported-input" }`。`reason` は空でなく、受けた variant の名前と `Msl`・`MslSpecialized`・`MslWithOptions`・`MslSpecializedWithOptions` を語の境界で含む。拒否の後に有効な MSL の `create_pipeline` が成功する |
+| `create_pipeline_and_create_pipeline_checked_reject_each_input_with_the_same_value` | 4 入力で `create_pipeline` と `create_pipeline_checked`（空の形） | 2 つの口の `(kind, reason)` が等しい |
+
+`reason` の全文は固定しない（全文は `backend_metal_error_mapping.rs` が照らす）。有効な MSL を `create_pipeline_checked` に渡す確かめは、この頁の試験には含めない。
+`create_pipeline_checked` が中で呼ぶライブラリ・compute pipeline の生成の回数を数える公開の口は無いので、試験では数えていない。
+
+### 確かめ方
+
+```sh
+cargo test -p fandhe-silicon-contract --features backend-metal,graphics --test backend_metal_unsupported_input
+```
+
+macOS 以外では 0 件。macOS で device の無い環境では、このファイルの 4 件が `ignored` と数えられる。
+
+### 段
+
+| 段 | Issue | 内容 |
+| -- | ----- | ---- |
+| 1/2 | `#14007` | 中身の整った入力を `create_pipeline_checked` に渡す拒否の device の要る試験 |
+| 2/2 | `#14008` | 完了の条件の確かめ |
