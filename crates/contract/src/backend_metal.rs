@@ -79,6 +79,7 @@
 //! 能力の表の Vulkan 専用の 4 機能（`FEATURE_VULKAN_EXTERNAL_MEMORY_FD`・`FEATURE_VULKAN_EXTERNAL_MEMORY_WIN32`・
 //! `FEATURE_VULKAN_EXTERNAL_MEMORY_DMA_BUF`・`FEATURE_VULKAN_GOOGLE_DISPLAY_TIMING`）の行は、捕捉した値を読まずに
 //! `Unsupported`・`NoApi`・根拠なしを返す（TASK-1226 のポインタ）。
+//! 能力の表の `FEATURE_POLYGON_MODE_LINE` の行は、捕捉した値を読まずに `S1`・理由なし・`StaticVendorTable` を返す（TASK-1189 のポインタ）。
 //! feature `artifact-inspection` のビルドでは `Device::artifact_hooks()` が `ArtifactHooks` の実装（binary archive の書き出しと読み込み、metallib からのパイプラインの生成）を返す（TASK-492 のポインタ）。
 
 use std::cell::RefCell;
@@ -114,9 +115,9 @@ use fandhe_silicon_core::execution::{
 };
 use fandhe_silicon_core::feature_key::{
     FEATURE_CONSERVATIVE_RASTERIZATION, FEATURE_EXPERIMENTAL_COOPERATIVE_MATRIX,
-    FEATURE_MAPPABLE_PRIMARY_BUFFERS, FEATURE_POLYGON_MODE_POINT, FEATURE_SHADER_F16,
-    FEATURE_SHADER_FLOAT32_ATOMIC, FEATURE_SUBGROUP, FEATURE_SUBGROUP_BARRIER, FEATURE_SURFACE,
-    FEATURE_TEXTURE_COMPRESSION_ASTC_HDR, FEATURE_VULKAN_EXTERNAL_MEMORY_DMA_BUF,
+    FEATURE_MAPPABLE_PRIMARY_BUFFERS, FEATURE_POLYGON_MODE_LINE, FEATURE_POLYGON_MODE_POINT,
+    FEATURE_SHADER_F16, FEATURE_SHADER_FLOAT32_ATOMIC, FEATURE_SUBGROUP, FEATURE_SUBGROUP_BARRIER,
+    FEATURE_SURFACE, FEATURE_TEXTURE_COMPRESSION_ASTC_HDR, FEATURE_VULKAN_EXTERNAL_MEMORY_DMA_BUF,
     FEATURE_VULKAN_EXTERNAL_MEMORY_FD, FEATURE_VULKAN_EXTERNAL_MEMORY_WIN32,
     FEATURE_VULKAN_GOOGLE_DISPLAY_TIMING,
 };
@@ -5732,6 +5733,8 @@ enum MetalRule {
     },
     /// `Unsupported`・`NoApi`・根拠なし。捕捉した値を読まない。
     NoApi,
+    /// `S1`・理由なし・`StaticVendorTable`。捕捉した値を読まない（捕捉の失敗でも同じ）。
+    VendorTable,
     /// `Unsupported`・`NotSupported`（根拠は `evidence`）。捕捉した値を読まない。
     NotSupported {
         evidence: Option<CapabilityEvidence>,
@@ -5743,7 +5746,7 @@ enum MetalRule {
 
 /// Metal の能力の表。行の無い鍵は `UNLISTED_FEATURE_QUERY` になる。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-static METAL_FEATURE_TABLE: [FeatureRow<MetalRule>; 13] = [
+static METAL_FEATURE_TABLE: [FeatureRow<MetalRule>; 14] = [
     FeatureRow {
         feature: FEATURE_EXPERIMENTAL_COOPERATIVE_MATRIX,
         rule: MetalRule::AppleFamily {
@@ -5837,7 +5840,20 @@ static METAL_FEATURE_TABLE: [FeatureRow<MetalRule>; 13] = [
         rule: MetalRule::NoApi,
         source: "Metal API reference",
     },
+    FeatureRow {
+        feature: FEATURE_POLYGON_MODE_LINE,
+        rule: MetalRule::VendorTable,
+        source: "Metal API reference objc2-metal 0.3.2: MTLTriangleFillMode",
+    },
 ];
+
+/// 資料だけを根拠にする `S1` の値。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const METAL_VENDOR_TABLE_QUERY: CapabilityQuery = CapabilityQuery {
+    level: CapabilityLevel::S1,
+    unsupported_reason: None,
+    evidence: Some(CapabilityEvidence::StaticVendorTable),
+};
 
 /// 根拠が実行時の問合せで、`S2` か `Unsupported`（`NotSupported`）の値。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -5875,6 +5891,7 @@ fn metal_evaluate(rule: &MetalRule, snapshot: Option<&MetalCapabilitySnapshot>) 
             unsupported_reason: Some(UnsupportedReason::NoApi),
             evidence: None,
         },
+        MetalRule::VendorTable => METAL_VENDOR_TABLE_QUERY,
         MetalRule::NotSupported { evidence } => CapabilityQuery {
             level: CapabilityLevel::Unsupported,
             unsupported_reason: Some(UnsupportedReason::NotSupported),
@@ -7256,7 +7273,7 @@ mod capability_tests {
         }
     }
 
-    /// probe が無い・全行が通らないときは `S0`・`S2`・`Unsupported` のどれか。
+    /// probe が無い・全行が通らないときは、`FEATURE_POLYGON_MODE_LINE` は `S1`、ほかの鍵は `S0`・`S2`・`Unsupported` のどれか。
     /// 全行が通ったときは、表の値が `S2` の登録の 3 鍵だけが `S3`・`ProbeCompile` になる。
     #[test]
     fn s3_is_returned_only_for_probed_keys_when_s2_holds() {
@@ -7275,6 +7292,18 @@ mod capability_tests {
             for s in captures() {
                 for probe in [None, Some(&none_passed)] {
                     let q = metal_capability_with_probe(s.as_ref(), probe, key);
+                    if key == FEATURE_POLYGON_MODE_LINE {
+                        assert_eq!(
+                            q,
+                            CapabilityQuery {
+                                level: CapabilityLevel::S1,
+                                unsupported_reason: None,
+                                evidence: Some(CapabilityEvidence::StaticVendorTable),
+                            },
+                            "{key:?} {s:?}"
+                        );
+                        continue;
+                    }
                     assert!(
                         matches!(
                             q.level,
@@ -8404,6 +8433,120 @@ mod raster_feature_tests {
     #[test]
     fn conservative_rasterization_is_no_api_without_evidence_for_every_capture() {
         assert_one_no_api_row_and_no_api_for_every_capture(FEATURE_CONSERVATIVE_RASTERIZATION);
+    }
+}
+
+/// ポリゴンの線描きの行の試験（TASK-1189。どの OS でも流れる）。
+#[cfg(test)]
+mod polygon_line_feature_tests {
+    use super::vulkan_only_feature_tests::{EXPECTED as NO_API_EXPECTED, captures};
+    use super::*;
+    use fandhe_silicon_core::downlevel_key::DOWNLEVEL_QUERY_KEYS;
+    use fandhe_silicon_core::limit_key::LIMIT_QUERY_KEYS;
+    use fandhe_silicon_core::texture_format_key::TEXTURE_FORMAT_QUERY_KEYS;
+
+    const EXPECTED: CapabilityQuery = CapabilityQuery {
+        level: CapabilityLevel::S1,
+        unsupported_reason: None,
+        evidence: Some(CapabilityEvidence::StaticVendorTable),
+    };
+
+    // TASK-1189 のポインタ（COVF-86）。
+    #[test]
+    fn polygon_mode_line_has_one_vendor_table_row() {
+        let rows: Vec<&FeatureRow<MetalRule>> = METAL_FEATURE_TABLE
+            .iter()
+            .filter(|row| row.feature == FEATURE_POLYGON_MODE_LINE)
+            .collect();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].rule, MetalRule::VendorTable);
+        assert_eq!(
+            rows[0].source,
+            "Metal API reference objc2-metal 0.3.2: MTLTriangleFillMode"
+        );
+        assert!(include_str!("../Cargo.toml").contains("objc2-metal = { version = \"=0.3.2\""));
+        let vendor_rows = METAL_FEATURE_TABLE
+            .iter()
+            .filter(|row| row.rule == MetalRule::VendorTable)
+            .count();
+        assert_eq!(vendor_rows, 1);
+    }
+
+    // TASK-1189 のポインタ（COVF-86）。
+    #[test]
+    fn polygon_mode_line_is_s1_vendor_table_for_every_capture() {
+        let none_passed = MetalProbeSnapshot {
+            passed: [false; METAL_PROBE_COUNT],
+        };
+        let all_passed = MetalProbeSnapshot {
+            passed: [true; METAL_PROBE_COUNT],
+        };
+        for s in captures() {
+            let key = FEATURE_POLYGON_MODE_LINE;
+            assert_eq!(metal_capability_of(s.as_ref(), key), EXPECTED, "{s:?}");
+            for probe in [None, Some(&none_passed), Some(&all_passed)] {
+                assert_eq!(
+                    metal_capability_with_probe(s.as_ref(), probe, key),
+                    EXPECTED,
+                    "{s:?}"
+                );
+                assert_eq!(
+                    metal_capability_with_ledger(s.as_ref(), probe, key),
+                    EXPECTED,
+                    "{s:?}"
+                );
+            }
+        }
+    }
+
+    // TASK-1189 のポインタ（COVF-86）。
+    #[test]
+    fn only_polygon_mode_line_returns_s1_or_vendor_table() {
+        for keys in [
+            fandhe_silicon_core::feature_key::FEATURE_QUERY_KEYS,
+            DOWNLEVEL_QUERY_KEYS,
+            LIMIT_QUERY_KEYS,
+            TEXTURE_FORMAT_QUERY_KEYS,
+        ] {
+            for &key in keys {
+                for s in captures() {
+                    let q = metal_capability_of(s.as_ref(), key);
+                    let hit = q.level == CapabilityLevel::S1
+                        || q.evidence == Some(CapabilityEvidence::StaticVendorTable);
+                    assert_eq!(hit, key == FEATURE_POLYGON_MODE_LINE, "{key:?} {s:?}");
+                }
+            }
+        }
+    }
+
+    // TASK-1189 のポインタ（COVF-86）。
+    #[test]
+    fn other_rows_keep_their_values() {
+        for key in [
+            FEATURE_POLYGON_MODE_POINT,
+            FEATURE_CONSERVATIVE_RASTERIZATION,
+        ] {
+            for s in captures() {
+                assert_eq!(
+                    metal_capability_of(s.as_ref(), key),
+                    NO_API_EXPECTED,
+                    "{key:?} {s:?}"
+                );
+            }
+        }
+        for row in METAL_FEATURE_TABLE
+            .iter()
+            .filter(|row| row.feature != FEATURE_POLYGON_MODE_LINE)
+        {
+            for s in captures() {
+                assert_eq!(
+                    metal_capability_of(s.as_ref(), row.feature),
+                    metal_evaluate(&row.rule, s.as_ref()),
+                    "{:?} {s:?}",
+                    row.feature
+                );
+            }
+        }
     }
 }
 
