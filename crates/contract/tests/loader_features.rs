@@ -72,7 +72,7 @@ fn table_feature_additions(text: &str) -> Vec<String> {
     for raw in text.lines() {
         let line = strip_comment(raw).trim();
         if line.starts_with('[') {
-            in_features = line == "[features]";
+            in_features = line.replace([' ', '\t'], "") == "[features]";
             continue;
         }
         if !in_features {
@@ -214,4 +214,15 @@ fn single_quoted_feature_specs_are_read_too() {
     assert!(!problems(&table).is_empty());
     let array = with_line_changed(REAL, "ash", |l| l.replace("\"std\"", "'std', 'linked'"));
     assert!(!problems(&array).is_empty());
+}
+
+#[test]
+fn a_spaced_features_table_header_is_read_too() {
+    let text = REAL.replacen(
+        "[features]\n",
+        "[ features ]\nextra = [\"ash/linked\"]\n",
+        1,
+    );
+    assert_ne!(text, REAL);
+    assert!(!problems(&text).is_empty());
 }
