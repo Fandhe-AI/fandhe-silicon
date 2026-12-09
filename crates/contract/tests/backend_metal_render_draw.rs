@@ -1,0 +1,297 @@
+//! Metal の背後実装の描画の記録（`draw`・`draw_ex`）を、公開の口だけから確かめる（TASK-844 のポインタ）。
+//!
+//! `Profile::Graphics` の device の `graphics()` と `memory()` だけを呼び、深度なし・深度つきの記録、
+//! 拒否の後の継続、模擬のロストの後の拒否、`submit_render` の返しを確かめる。
+//! 記録の中身と受けない入力ごとの値は `backend_metal` の中の試験が持つ。
+//! どの試験も Metal の device に触るので `#[ignore]` を付け、専用の device の回でだけ流す。
+//! macOS 以外ではこのファイルは 0 件になる。
+
+#![cfg(target_os = "macos")]
+
+use fandhe_silicon_contract::backend_metal::MetalDeviceProvider;
+use fandhe_silicon_core::capability::BackendKind;
+use fandhe_silicon_core::device::{
+    Device, DeviceOwnership, DeviceProvider, DeviceRequest, Profile,
+};
+use fandhe_silicon_core::error::{ContractError, DeviceLostReason};
+use fandhe_silicon_core::execution::{
+    BindingLayout, ConstantBinding, PipelineHandle, PipelineInput,
+};
+use fandhe_silicon_core::fault::{HookFault, inject};
+use fandhe_silicon_core::graphics::{
+    CompareFunction, DepthConfig, DepthFormat, GraphicsOps, PixelFormat, RenderEncoder,
+};
+use fandhe_silicon_core::memory::{BufferHandle, BufferUsage};
+
+/// 頂点の関数 2 つとフラグメントの関数 1 つ。slot 0 が頂点の並び、slot 1 が倍率。
+const SHADERS: &str = "#include <metal_stdlib>\n\
+    using namespace metal;\n\
+    vertex float4 first_vertex(uint id [[vertex_id]], const device float4* points [[buffer(0)]],\n\
+        constant float4& scale [[buffer(1)]]) {\n\
+        return points[id] * scale;\n\
+    }\n\
+    vertex float4 second_vertex(uint id [[vertex_id]], const device float4* points [[buffer(0)]],\n\
+        constant float4& scale [[buffer(1)]]) {\n\
+        return points[id] + scale;\n\
+    }\n\
+    fragment float4 flat_fragment() { return float4(1.0); }\n";
+
+/// 頂点バッファの大きさ。頂点数 3 の呼び出しが収まる。
+const VERTEX_BYTES: u64 = 16 * 8;
+
+/// `Graphics` の device を作る。`Box<dyn Device>` は `Debug` を持たないので `match` で取り出す。
+fn new_device() -> Box<dyn Device> {
+    match MetalDeviceProvider::request(DeviceRequest {
+        backend: BackendKind::Metal,
+        profile: Profile::Graphics,
+        ownership: DeviceOwnership::ProductIndependent,
+    }) {
+        Ok(device) => device,
+        Err(e) => panic!("request must succeed: {e:?}"),
+    }
+}
+
+fn graphics(device: &dyn Device) -> &dyn GraphicsOps {
+    device.graphics().expect("graphics ops")
+}
+
+fn msl(entry_point: &str) -> PipelineInput<'_> {
+    PipelineInput::Msl {
+        source: SHADERS,
+        entry_point,
+    }
+}
+
+fn layout() -> BindingLayout {
+    BindingLayout::new(vec![0, 1])
+}
+
+fn pipeline(device: &dyn Device, vertex: &str) -> PipelineHandle {
+    graphics(device)
+        .create_render_pipeline(msl(vertex), msl("flat_fragment"), &layout())
+        .expect("render pipeline")
+}
+
+fn depth_pipeline(device: &dyn Device) -> PipelineHandle {
+    graphics(device)
+        .create_render_pipeline_with_depth(
+            msl("first_vertex"),
+            msl("flat_fragment"),
+            &layout(),
+            DepthFormat::Depth32Float,
+        )
+        .expect("render pipeline with depth")
+}
+
+fn vertex_buffer(device: &dyn Device) -> BufferHandle {
+    device
+        .memory()
+        .allocate(VERTEX_BYTES, BufferUsage::STORAGE)
+        .expect("allocate")
+}
+
+/// 色だけの記録先を作り、拒否の値を持たないことを照らす。
+fn color_encoder(device: &dyn Device) -> RenderEncoder {
+    let ops = graphics(device);
+    let target = ops
+        .create_offscreen_target(512, 512, PixelFormat::Rgba8Unorm)
+        .expect("target");
+    let encoder = ops.create_render_encoder(&target);
+    assert!(encoder.__backend_rejected().is_none());
+    encoder
+}
+
+/// 深度つきの記録先を作り、拒否の値を持たないことを照らす。
+fn depth_encoder(device: &dyn Device) -> RenderEncoder {
+    let ops = graphics(device);
+    let (color, depth) = ops
+        .create_offscreen_target_with_depth(
+            64,
+            64,
+            PixelFormat::Rgba8Unorm,
+            DepthConfig {
+                format: DepthFormat::Depth32Float,
+                clear_value: 1.0,
+                compare: CompareFunction::Less,
+                write_enabled: true,
+            },
+        )
+        .expect("targets");
+    let encoder = ops.create_render_encoder_with_depth(&color, &depth, [0.0; 4]);
+    assert!(encoder.__backend_rejected().is_none());
+    encoder
+}
+
+/// `BufferHandle` は `Clone` を持たないので、同じ値で作り直した写しを返す。
+fn forged_copy(h: &BufferHandle) -> BufferHandle {
+    BufferHandle::__backend_new(
+        h.__backend_generation(),
+        h.__backend_id(),
+        h.__backend_device_id(),
+        h.size(),
+        h.usage(),
+    )
+}
+
+fn scale() -> [u8; 16] {
+    [0; 16]
+}
+
+// REND-17
+// REND-19
+/// 深度なしの記録先に、2 つのパイプラインで `draw_ex`（定数 1 個）と `draw`（定数なし）が記録できる。
+#[test]
+#[ignore = "touches the Metal device; run only in a dedicated device session"]
+fn draw_ex_and_draw_record_on_a_color_recording() {
+    let device = new_device();
+    let ops = graphics(device.as_ref());
+    let first = pipeline(device.as_ref(), "first_vertex");
+    let second = pipeline(device.as_ref(), "second_vertex");
+    let buffer = vertex_buffer(device.as_ref());
+    let mut encoder = color_encoder(device.as_ref());
+    let bytes = scale();
+    assert_eq!(
+        ops.draw_ex(
+            &mut encoder,
+            &first,
+            &buffer,
+            3,
+            &[ConstantBinding::new(1, &bytes)]
+        ),
+        Ok(())
+    );
+    assert_eq!(ops.draw(&mut encoder, &second, &buffer, 3), Ok(()));
+}
+
+// REND-17
+/// 深度つきの描画先の組・パイプライン・記録先で `draw_ex` が記録できる。
+#[test]
+#[ignore = "touches the Metal device; run only in a dedicated device session"]
+fn draw_ex_records_on_a_depth_recording() {
+    let device = new_device();
+    let ops = graphics(device.as_ref());
+    let pipeline = depth_pipeline(device.as_ref());
+    let buffer = vertex_buffer(device.as_ref());
+    let mut encoder = depth_encoder(device.as_ref());
+    assert_eq!(
+        ops.draw_ex(&mut encoder, &pipeline, &buffer, 3, &[]),
+        Ok(())
+    );
+}
+
+// REND-17
+// REND-19
+/// 別の device の入力・解放したバッファ・slot 0 の定数が拒まれ、拒否の後も同じ記録先に記録できる。
+#[test]
+#[ignore = "touches the Metal device; run only in a dedicated device session"]
+fn rejected_inputs_leave_the_recording_usable() {
+    let device = new_device();
+    let other = new_device();
+    let ops = graphics(device.as_ref());
+    let own_pipeline = pipeline(device.as_ref(), "first_vertex");
+    let own_buffer = vertex_buffer(device.as_ref());
+    let mut encoder = color_encoder(device.as_ref());
+    let foreign_pipeline = pipeline(other.as_ref(), "first_vertex");
+    let foreign_buffer = vertex_buffer(other.as_ref());
+    let mut foreign_encoder = color_encoder(other.as_ref());
+    let bytes = scale();
+
+    assert_eq!(
+        ops.draw_ex(&mut foreign_encoder, &own_pipeline, &own_buffer, 3, &[]),
+        Err(ContractError::DeviceMismatch)
+    );
+    assert_eq!(
+        ops.draw_ex(&mut encoder, &foreign_pipeline, &own_buffer, 3, &[]),
+        Err(ContractError::DeviceMismatch)
+    );
+    assert_eq!(
+        ops.draw_ex(&mut encoder, &own_pipeline, &foreign_buffer, 3, &[]),
+        Err(ContractError::DeviceMismatch)
+    );
+    assert_eq!(
+        ops.draw_ex(&mut encoder, &own_pipeline, &own_buffer, 3, &[]),
+        Ok(())
+    );
+
+    let stale = forged_copy(&own_buffer);
+    device.memory().free(own_buffer);
+    match ops.draw_ex(&mut encoder, &own_pipeline, &stale, 3, &[]) {
+        Err(ContractError::InvalidArgument(message)) => {
+            assert!(message.starts_with("draw_ex: "), "{message}");
+        }
+        other => panic!("expected InvalidArgument, got {other:?}"),
+    }
+
+    let live = vertex_buffer(device.as_ref());
+    match ops.draw_ex(
+        &mut encoder,
+        &own_pipeline,
+        &live,
+        3,
+        &[ConstantBinding::new(0, &bytes)],
+    ) {
+        Err(ContractError::InvalidArgument(message)) => {
+            assert!(message.starts_with("draw_ex: "), "{message}");
+        }
+        other => panic!("expected InvalidArgument, got {other:?}"),
+    }
+    assert_eq!(
+        ops.draw_ex(
+            &mut encoder,
+            &own_pipeline,
+            &live,
+            3,
+            &[ConstantBinding::new(1, &bytes)]
+        ),
+        Ok(())
+    );
+    assert_eq!(ops.draw(&mut encoder, &own_pipeline, &live, 3), Ok(()));
+}
+
+// REND-17
+/// 模擬のロストの後の `draw_ex` は、その時点の世代の `DeviceLost` を返す。
+#[test]
+#[ignore = "touches the Metal device; run only in a dedicated device session"]
+fn draw_ex_after_a_simulated_loss_is_device_lost() {
+    let device = new_device();
+    let ops = graphics(device.as_ref());
+    let pipeline = pipeline(device.as_ref(), "first_vertex");
+    let buffer = vertex_buffer(device.as_ref());
+    let mut encoder = color_encoder(device.as_ref());
+    let before = device.generation();
+    if let Err(e) = inject(
+        device.fault_hooks(),
+        HookFault::DeviceLost(DeviceLostReason::Unknown),
+    ) {
+        panic!("loss must be injected: {e:?}");
+    }
+    let generation = device.generation();
+    assert_ne!(generation, before);
+    assert_eq!(
+        ops.draw_ex(&mut encoder, &pipeline, &buffer, 3, &[]),
+        Err(ContractError::DeviceLost { generation })
+    );
+}
+
+// REND-17
+/// 描画を記録した記録先でも `submit_render` は `Unsupported` を返し、投入しない記録先を持ったまま device を落としてもよい。
+#[test]
+#[ignore = "touches the Metal device; run only in a dedicated device session"]
+fn submit_render_returns_unsupported_after_draws() {
+    let device = new_device();
+    let ops = graphics(device.as_ref());
+    let pipeline = pipeline(device.as_ref(), "first_vertex");
+    let buffer = vertex_buffer(device.as_ref());
+    let mut encoder = color_encoder(device.as_ref());
+    assert_eq!(ops.draw(&mut encoder, &pipeline, &buffer, 3), Ok(()));
+    assert_eq!(
+        ops.submit_render(encoder, &[]).err(),
+        Some(ContractError::Unsupported {
+            op: "submit_render",
+            backend: BackendKind::Metal,
+        })
+    );
+    let held = color_encoder(device.as_ref());
+    drop(device);
+    drop(held);
+}

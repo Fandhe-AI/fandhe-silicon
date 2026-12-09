@@ -141,3 +141,23 @@ cargo test -p fandhe-silicon-contract --no-default-features --features backend-m
 cargo test -p fandhe-silicon-contract --test backend_metal_no_recording --test backend_metal_unsafe_count
 cargo clippy -p fandhe-silicon-contract --target aarch64-apple-darwin --all-targets --no-default-features --features backend-metal,graphics -- -D warnings
 ```
+
+## 公開の口だけから呼ぶ契約テスト（5/6）
+
+`crates/contract/tests/backend_metal_render_draw.rs`（`#![cfg(target_os = "macos")]`、features は `backend-metal,graphics,fault-injection`）は、`MetalDeviceProvider::request`・`Device::graphics()`・`Device::memory()`・`fault_hooks()` と `inject` だけを呼ぶ。`backend_metal` の中の型は使わない。どの試験も `#[ignore]` 付きで、device を使う。
+
+| 試験 | 確かめる動き |
+| ---- | ------------ |
+| `draw_ex_and_draw_record_on_a_color_recording` | 2 つのパイプラインと 1 つの記録先で、`draw_ex`（定数 1 個）と `draw`（定数なし）が `Ok(())` |
+| `draw_ex_records_on_a_depth_recording` | 深度つきの組・パイプライン・記録先で `draw_ex` が `Ok(())` |
+| `rejected_inputs_leave_the_recording_usable` | 別の device の記録先・パイプライン・バッファは `DeviceMismatch`、解放したバッファと slot 0 の定数は `InvalidArgument`（`draw_ex: ` で始まる）。拒否の後の呼び出しは `Ok(())` |
+| `draw_ex_after_a_simulated_loss_is_device_lost` | 模擬のロストの後の `draw_ex` は、その時点の世代の `DeviceLost` |
+| `submit_render_returns_unsupported_after_draws` | 描画を記録した記録先でも `submit_render` は `Unsupported`。投入しない記録先を持ったまま device を落としても落ちない |
+
+確かめ方（`--ignored` は付けない）:
+
+```text
+cargo test -p fandhe-silicon-contract --features backend-metal,graphics,fault-injection --test backend_metal_render_draw
+```
+
+macOS では 5 本が ignored になり、Linux では `running 0 tests` になる。
