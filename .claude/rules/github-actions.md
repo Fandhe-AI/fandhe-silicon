@@ -20,7 +20,7 @@ description: >
   （非 root・sudo なし・docker.sock なし・PAT なし・1 ランナー 1 provider。ラベルは provider 名、local LLM は `llm`）で動く。
   fork PR では reusable workflow 側が fail-closed で実行を拒否する。適用条件・例外が及ばない範囲は
   Fandhe-AI/actions の `ai-review/docs/runner-exception.md` に従い、ここへ書き写さない。
-  例外は review ジョブに閉じる（`preflight`・`post_feedback`・集約の `ai-review-gate` は wrapper の `post-feedback-runner: ubuntu-latest`）。
+  例外は review ジョブに閉じる（`preflight`・`post_feedback`・集約の `ai-review-gate` は wrapper の `post-feedback-runner`・`gate-runner` で org の public 専用・ワークフロー制限付きの軽量のセルフホストランナー `gha-light-public` を明示する（2026-12-09。資格情報に触れず PR のコードを checkout・実行しない。条件は Fandhe-AI/actions の `docs/runner-policy.md` §3））。
   public で self-hosted を使うと fork PR 経由で任意コードが実行されるため、これ以外に self-hosted を追加しない
 
 ## 必須チェックと集約ジョブ
