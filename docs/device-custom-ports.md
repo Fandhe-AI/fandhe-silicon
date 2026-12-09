@@ -88,3 +88,18 @@ cargo test -p fandhe-silicon-core --features test-support --test capability_cust
 ```sh
 cargo test -p fandhe-silicon-contract --features backend-metal,test-support --lib custom_port_tests
 ```
+
+## Metal の device の要る試験（4/6）
+
+`crates/contract/src/backend_metal.rs` の `imp` の中の `custom_port_device_tests` にある（macOS でだけビルドされる）。すべて `#[ignore]` 付きで、`make verify` では流れない。
+
+| 試験 | 開く device | 確かめること | `#[ignore]` |
+| ---- | ----------- | ------------ | ----------- |
+| `custom_ports_return_the_fixed_value_over_the_device` | `ProductIndependent`（`ComputeOnly`、`graphics` 有効なら `Graphics` も） | 3 つの鍵の `query_ex` が決めた値、`query` が同じ段階 | あり |
+| `metal_devices_return_only_to_their_own_type` | `ProductIndependent`・`Shared`（`ComputeOnly`） | `as_custom` が作った型にだけ `Some`、もう一方の Metal の型と利用者の型は `None` | あり |
+| `a_user_device_returns_to_its_own_type` | `ProductIndependent`（`ComputeOnly`） | 利用者が実装した device は自分の型に `Some`（値を保つ）、Metal の型は `None`。Metal の device は利用者の型に `None` | あり |
+| `custom_port_queries_do_not_change_with_device_state` | `ProductIndependent`（`ComputeOnly`） | 確保・書き込み・空の投入の前後で、3 つの鍵の値と `generation()` が同じ | あり |
+
+```sh
+cargo test -p fandhe-silicon-contract --features backend-metal --lib custom_port_device_tests -- --ignored
+```

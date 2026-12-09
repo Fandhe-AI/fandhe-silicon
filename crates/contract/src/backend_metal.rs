@@ -14018,6 +14018,322 @@ mod imp {
         }
     }
 
+    #[cfg(test)]
+    mod custom_port_device_tests {
+        //! custom の 3 つの鍵の値と、具体型へ戻す口の device の要る確かめ（TASK-2929 のポインタ）。
+        use super::*;
+        use fandhe_silicon_core::capability::{
+            API_DEVICE_AS_CUSTOM, API_DEVICE_FROM_CUSTOM, API_INSTANCE_FROM_CORE,
+            CORE_PORT_UNSUPPORTED, CUSTOM_PORT_AVAILABLE,
+        };
+        use fandhe_silicon_core::device::as_custom;
+        use fandhe_silicon_core::execution::{
+            Binding, CommandEncoder, ConstantBinding, ImportedSemaphoreHandle, ThreadgroupMemory,
+        };
+
+        const ROWS: [(FeatureId, CapabilityQuery); 3] = [
+            (API_DEVICE_AS_CUSTOM, CUSTOM_PORT_AVAILABLE),
+            (API_DEVICE_FROM_CUSTOM, CUSTOM_PORT_AVAILABLE),
+            (API_INSTANCE_FROM_CORE, CORE_PORT_UNSUPPORTED),
+        ];
+
+        const LIMITS: LimitsTable = LimitsTable {
+            max_buffer_bytes: 1 << 20,
+            max_dispatch_dims: [64, 64, 64],
+            max_texture_size: 2048,
+        };
+
+        static OWNERSHIP: DeviceOwnership = DeviceOwnership::ProductIndependent;
+
+        /// 記憶域を持たない最小のメモリ操作。
+        struct UserMemory;
+
+        impl MemoryOps for UserMemory {
+            fn copy_buffer_to_buffer(
+                &self,
+                _: &mut CommandEncoder,
+                _: &BufferHandle,
+                _: u64,
+                _: &BufferHandle,
+                _: u64,
+                _: u64,
+            ) -> Result<(), ContractError> {
+                Ok(())
+            }
+
+            fn clear_buffer(
+                &self,
+                _: &mut CommandEncoder,
+                _: &BufferHandle,
+                _: u64,
+                _: u64,
+            ) -> Result<(), ContractError> {
+                Ok(())
+            }
+
+            fn allocate(
+                &self,
+                byte_len: u64,
+                usage: BufferUsage,
+            ) -> Result<BufferHandle, ContractError> {
+                Ok(BufferHandle::__backend_new(0, 1, 1, byte_len, usage))
+            }
+
+            fn upload(&self, _: &BufferHandle, _: u64, _: &[u8]) -> Result<(), ContractError> {
+                Ok(())
+            }
+
+            #[cfg(feature = "native-blocking-wait")]
+            fn download_blocking(
+                &self,
+                _: &BufferHandle,
+                _: u64,
+                _: u64,
+            ) -> Result<Vec<u8>, ContractError> {
+                Ok(Vec::new())
+            }
+
+            fn download_async(
+                &self,
+                _: &BufferHandle,
+                _: u64,
+                _: u64,
+                callback: Box<dyn FnOnce(Result<Vec<u8>, ContractError>) + Send>,
+            ) {
+                callback(Ok(Vec::new()));
+            }
+
+            fn free(&self, _: BufferHandle) {}
+        }
+
+        /// 何も投入しない最小の投入の窓口。
+        struct UserQueue;
+
+        impl CommandQueue for UserQueue {
+            fn dispatch_ex(
+                &self,
+                _: &mut CommandEncoder,
+                _: &PipelineHandle,
+                _: &[Binding<'_>],
+                _: &[ConstantBinding<'_>],
+                _: [u32; 3],
+                _: [u32; 3],
+                _: &[ThreadgroupMemory],
+            ) -> Result<(), ContractError> {
+                Err(ContractError::Unsupported {
+                    op: "dispatch_ex",
+                    backend: BackendKind::Metal,
+                })
+            }
+
+            fn create_encoder(&self) -> CommandEncoder {
+                CommandEncoder::__backend_new(1, None)
+            }
+
+            fn submit(
+                &self,
+                _: CommandEncoder,
+                _: &[ImportedSemaphoreHandle],
+            ) -> Result<SubmitToken, ContractError> {
+                Ok(SubmitToken::__backend_new(1, 1, 1))
+            }
+
+            fn submit_many(
+                &self,
+                _: Vec<CommandEncoder>,
+                _: &[SubmitToken],
+                _: &[ImportedSemaphoreHandle],
+            ) -> Result<SubmitToken, ContractError> {
+                Ok(SubmitToken::__backend_new(1, 1, 1))
+            }
+
+            fn poll(&self, _: SubmitToken) -> CompletionState {
+                CompletionState::Complete
+            }
+
+            fn on_complete(
+                &self,
+                token: SubmitToken,
+                callback: Box<dyn FnOnce(CompletionState) + Send>,
+            ) {
+                callback(self.poll(token));
+            }
+
+            #[cfg(feature = "native-blocking-wait")]
+            fn wait_blocking(
+                &self,
+                _: SubmitToken,
+                _: Option<std::time::Duration>,
+            ) -> Result<(), ContractError> {
+                Ok(())
+            }
+
+            fn max_buffer_bytes(&self) -> u64 {
+                0
+            }
+        }
+
+        /// 利用者が実装した device を模す型。内側に Metal の device を持たない。
+        struct UserDevice {
+            tag: u32,
+            memory: UserMemory,
+            queue: UserQueue,
+        }
+
+        impl Capabilities for UserDevice {
+            fn query(&self, _: FeatureId) -> CapabilityLevel {
+                CapabilityLevel::S1
+            }
+
+            fn limits(&self) -> &LimitsTable {
+                &LIMITS
+            }
+        }
+
+        impl Device for UserDevice {
+            fn backend(&self) -> BackendKind {
+                BackendKind::Metal
+            }
+
+            fn ownership(&self) -> &DeviceOwnership {
+                &OWNERSHIP
+            }
+
+            fn generation(&self) -> u64 {
+                1
+            }
+
+            fn memory(&self) -> &dyn MemoryOps {
+                &self.memory
+            }
+
+            fn queue(&self) -> &dyn CommandQueue {
+                &self.queue
+            }
+
+            fn diagnostics(&self) -> DeviceDiagnostics {
+                DeviceDiagnostics {
+                    adapter_name: "user-adapter".to_string(),
+                    backend_name: "user-backend",
+                }
+            }
+        }
+
+        fn user_device(tag: u32) -> Box<dyn Device> {
+            Box::new(UserDevice {
+                tag,
+                memory: UserMemory,
+                queue: UserQueue,
+            })
+        }
+
+        fn request(profile: Profile, ownership: DeviceOwnership) -> Box<dyn Device> {
+            MetalDeviceProvider::request(DeviceRequest {
+                backend: BackendKind::Metal,
+                profile,
+                ownership,
+            })
+            .expect("request")
+        }
+
+        fn profiles() -> Vec<Profile> {
+            let mut profiles = vec![Profile::ComputeOnly];
+            if cfg!(feature = "graphics") {
+                profiles.push(Profile::Graphics);
+            }
+            profiles
+        }
+
+        // TASK-2929 のポインタ。
+        /// 開いた device の 3 つの鍵が、`query_ex` で決めた値、`query` で同じ段階を返す。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn custom_ports_return_the_fixed_value_over_the_device() {
+            for profile in profiles() {
+                let device = request(profile, DeviceOwnership::ProductIndependent);
+                for (key, expected) in ROWS {
+                    let q = device.query_ex(key);
+                    println!(
+                        "query: profile={profile:?} feature={} level={:?} reason={:?} evidence={:?}",
+                        key.0, q.level, q.unsupported_reason, q.evidence
+                    );
+                    assert_eq!(q, expected, "{profile:?} {key:?}");
+                    assert_eq!(device.query(key), expected.level, "{profile:?} {key:?}");
+                }
+                device.destroy();
+            }
+        }
+
+        // TASK-2929 のポインタ。
+        /// 基盤の Metal の device は、作った型にだけ戻り、利用者の型には戻らない。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn metal_devices_return_only_to_their_own_type() {
+            let owned = request(Profile::ComputeOnly, DeviceOwnership::ProductIndependent);
+            assert!(as_custom::<MetalDevice>(&*owned).is_some());
+            assert!(as_custom::<SharedMetalDevice>(&*owned).is_none());
+            assert!(as_custom::<UserDevice>(&*owned).is_none());
+            owned.destroy();
+
+            let shared = request(Profile::ComputeOnly, DeviceOwnership::Shared);
+            assert!(as_custom::<SharedMetalDevice>(&*shared).is_some());
+            assert!(as_custom::<MetalDevice>(&*shared).is_none());
+            assert!(as_custom::<UserDevice>(&*shared).is_none());
+            shared.destroy();
+        }
+
+        // TASK-2929 のポインタ。
+        /// 利用者が実装した device は利用者の型に戻り、Metal の型には戻らない。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn a_user_device_returns_to_its_own_type() {
+            let metal = request(Profile::ComputeOnly, DeviceOwnership::ProductIndependent);
+            let user = user_device(7);
+            let back = as_custom::<UserDevice>(&*user).expect("user type");
+            assert_eq!(back.tag, 7);
+            assert!(as_custom::<MetalDevice>(&*user).is_none());
+            assert!(as_custom::<SharedMetalDevice>(&*user).is_none());
+            assert!(as_custom::<UserDevice>(&*metal).is_none());
+            metal.destroy();
+        }
+
+        // TASK-2929 のポインタ。
+        /// 確保・書き込み・空の投入の前後で、3 つの鍵の値と世代が変わらない。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn custom_port_queries_do_not_change_with_device_state() {
+            let device = request(Profile::ComputeOnly, DeviceOwnership::ProductIndependent);
+            let before: Vec<_> = ROWS
+                .iter()
+                .map(|(key, _)| (device.query(*key), device.query_ex(*key)))
+                .collect();
+            let generation = device.generation();
+
+            let buffer = device
+                .memory()
+                .allocate(16, BufferUsage::STORAGE)
+                .expect("allocate");
+            device
+                .memory()
+                .upload(&buffer, 0, &[1u8; 16])
+                .expect("upload");
+            let token = device
+                .queue()
+                .submit(device.queue().create_encoder(), &[])
+                .expect("submit");
+            let _ = device.queue().poll(token);
+
+            let after: Vec<_> = ROWS
+                .iter()
+                .map(|(key, _)| (device.query(*key), device.query_ex(*key)))
+                .collect();
+            assert_eq!(before, after);
+            assert_eq!(generation, device.generation());
+            device.memory().free(buffer);
+            device.destroy();
+        }
+    }
+
     /// 既定の device の取得が `None` を返した場合を作る差し込み用の入口。実際の故障ではない。
     ///
     /// 要求の検査は `MetalDeviceProvider` と同じで（`Imported` の合わない中身も同じ `InvalidCombination`）、
