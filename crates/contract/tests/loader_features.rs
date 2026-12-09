@@ -42,6 +42,9 @@ fn find_line<'a>(text: &'a str, name: &str) -> Result<&'a str, String> {
 
 /// 行の `features = [...]` の要素の集合。形が読めなければ `Err`。
 fn feature_set(line: &str) -> Result<BTreeSet<String>, String> {
+    if line.contains('\\') {
+        return Err(format!("unsupported escape in line: {line}"));
+    }
     let rest = unify_quotes(line).replace(DEFAULT_OFF, "");
     let start = rest
         .find("features = [")
@@ -84,6 +87,13 @@ fn table_feature_additions(text: &str) -> Vec<String> {
             continue;
         }
         if !in_features {
+            continue;
+        }
+        // 文字列のエスケープは解析しない。`\` を含む行は未対応の形として問題に積む。
+        if line.contains('\\') {
+            out.push(format!(
+                "`[features]` line uses an unsupported escape: {line}"
+            ));
             continue;
         }
         for item in unify_quotes(line).split('"').skip(1).step_by(2) {
@@ -257,4 +267,17 @@ fn a_multiline_array_does_not_end_the_features_table() {
     );
     assert_ne!(text, REAL);
     assert!(!problems(&text).is_empty());
+}
+
+#[test]
+fn escaped_strings_are_rejected_as_unsupported() {
+    let table = REAL.replacen(
+        "[features]\n",
+        "[features]\nextra = [\"ash\\u002flinked\"]\n",
+        1,
+    );
+    assert_ne!(table, REAL);
+    assert!(!problems(&table).is_empty());
+    let array = with_line_changed(REAL, "ash", |l| l.replace("\"std\"", "\"st\\u0064\""));
+    assert!(!problems(&array).is_empty());
 }

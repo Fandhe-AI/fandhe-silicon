@@ -53,12 +53,13 @@ CI は `cargo check --locked` そのものは流さない。clippy・test の `-
 | `a_spaced_features_table_header_is_read_too` | 見出しを `[ features ]` にして `ash/linked` を足した入力 → 問題あり |
 | `a_quoted_features_table_header_is_read_too` | 見出しを `["features"]`・`['features']`・`[ "features" ]` にして `ash/linked` を足した入力 → どれも問題あり |
 | `a_multiline_array_does_not_end_the_features_table` | `[features]` の中の複数行の配列の後に `ash/linked` を足した入力 → 問題あり |
+| `escaped_strings_are_rejected_as_unsupported` | `[features]` の項目または `ash` の feature の配列に `\u` のエスケープを使った入力 → 未対応の形として問題あり |
 
 feature の集合は順序によらない完全一致で比べる。
 
 ### 確かめ方と手元の結果
 
-- `cargo test -p fandhe-silicon-contract --test loader_features`: 11 件通過、0 件失敗
+- `cargo test -p fandhe-silicon-contract --test loader_features`: 12 件通過、0 件失敗
 - 手順の表の 5 コマンド: いずれも終了コード 0。`cargo test` の通過は `backend-vulkan,backend-cuda` が 596 件、`backend-vulkan` が 340 件、`backend-cuda` が 404 件（失敗 0 件）
 
 確かめた base は `a70b0fa`。
