@@ -956,6 +956,14 @@ fn backend_metal_native_handles_test_safety_comments_stay_in_the_test_module() {
         })
         .expect("native_handles_device_tests")
         + 1;
+    // module は 4 スペースの字下げで置かれ、同じ字下げの `}` だけの行で閉じる。
+    let module_end = SOURCE
+        .lines()
+        .enumerate()
+        .skip(module_start)
+        .find(|(_, line)| *line == "    }")
+        .map(|(index, _)| index + 1)
+        .expect("end of native_handles_device_tests");
     let comments = safety_comments();
     let parts: Vec<_> = comments
         .iter()
@@ -968,7 +976,7 @@ fn backend_metal_native_handles_test_safety_comments_stay_in_the_test_module() {
     );
     let misses: Vec<String> = parts
         .iter()
-        .filter(|(no, _)| *no <= module_start)
+        .filter(|(no, _)| !(module_start..module_end).contains(no))
         .map(|(no, _)| {
             format!("src/backend_metal.rs:{no}: a test part SAFETY comment is outside `native_handles_device_tests`")
         })
