@@ -172,16 +172,16 @@ device の要る試験は `#[ignore]` 付きの名前と入力で引き、`--ign
 
 | # | 確かめる項目 | 方法 | 結果 |
 | - | ------------ | ---- | ---- |
-| 1 | `draw_ex` の記録 | device の要る試験 `draw_ex_records_one_triangle_draw_with_a_vertex_buffer_and_a_constant`（深度なし・512×512 の `Rgba8Unorm`・頂点数 3・slot 1 に 16 バイト）と `draw_ex_with_depth_records_on_a_depth_recording`（64×64 の `Rgba8Unorm` と `Depth32Float`・頂点数 6・slot 1 に 16 バイト）。契約テスト `draw_ex_and_draw_record_on_a_color_recording`・`draw_ex_records_on_a_depth_recording` | 名前は下の (1) の `git grep` で引く。どれも `#[ignore]` 付き |
+| 1 | `draw_ex` の記録 | device の要る試験 `draw_ex_records_one_triangle_draw_with_a_vertex_buffer_and_a_constant`（深度なし・512×512 の `Rgba8Unorm`・頂点数 3・slot 1 に 16 バイト）と `draw_ex_with_depth_records_on_a_depth_recording`（64×64 の `Rgba8Unorm` と `Depth32Float`・頂点数 6・slot 1 に 16 バイト）。契約テスト `draw_ex_and_draw_record_on_a_color_recording`・`draw_ex_records_on_a_depth_recording` | 名前は (1) と (2) の `git grep` で引く。どれも `#[ignore]` 付き |
 | 2 | 頂点バッファの束縛 | 同上の 2 本の期待が頂点バッファの index 0・offset 0。`repeated_draws_are_recorded_in_order`（2 つのパイプラインと 2 つの頂点バッファを交互に 8 回。束縛したバッファとパイプラインがそれぞれ 2 件で重ならない）。頂点数の範囲は device に触れない `vertex_range_accepts_up_to_the_buffer_length_and_rejects_beyond`（頂点数 3 と長さ 12、頂点数 0 と長さ 0 が通り、頂点数 4 と長さ 15 が拒否される） | 名前は (1)。前者は `#[ignore]` 付き、後者は device に触れない |
 | 3 | 定数の複製と束縛 | `constants_are_copied_at_the_call`（slot 1 に 16 バイトの 7 を渡し、呼んだ後に 9 で書き換えても記録は 7 のまま）。device に触れない `constants_accept_boundary_values`（空の列・slot 30・長さ 4096・合計 4096 が通る） | 名前は (1)。前者は `#[ignore]` 付き |
 | 4 | `draw` の委譲と定数なし | `draw_records_with_no_constants`（`draw` の頂点数 3 と、空の定数の `draw_ex` の頂点数 4 が、どちらも定数が空の記録になる）。契約テストは同じ記録先に `draw_ex` と `draw` を続けて呼ぶ。device に触れない `constants_messages_start_with_the_operation_name`（`draw`・`draw_ex` の 2 通り） | 名前は (1)。前者は `#[ignore]` 付き |
-| 5 | 拒否: ロスト | `draws_after_a_loss_return_device_lost`（有効な記録先と拒否の値を持つ記録先に `draw`・`draw_ex`。件数は 1 のまま）。契約テスト `draw_ex_after_a_simulated_loss_is_device_lost`。device に触れない `request_checks_lost_before_rejected` | 名前は (1)。前の 2 本は `#[ignore]` 付き |
-| 6 | 拒否: device の取り違え | `foreign_handles_are_rejected_with_device_mismatch`（別の device の記録先・パイプライン・頂点バッファを 1 つずつ。`DeviceMismatch` の後も記録できる）。契約テスト `rejected_inputs_leave_the_recording_usable` | 名前は (1)。どちらも `#[ignore]` 付き |
+| 5 | 拒否: ロスト | `draws_after_a_loss_return_device_lost`（有効な記録先と拒否の値を持つ記録先に `draw`・`draw_ex`。件数は 1 のまま）。契約テスト `draw_ex_after_a_simulated_loss_is_device_lost`。device に触れない `request_checks_lost_before_rejected` | 名前は (1) と (2)。前の 2 本は `#[ignore]` 付き |
+| 6 | 拒否: device の取り違え | `foreign_handles_are_rejected_with_device_mismatch`（別の device の記録先・パイプライン・頂点バッファを 1 つずつ。`DeviceMismatch` の後も記録できる）。契約テスト `rejected_inputs_leave_the_recording_usable` | 名前は (1) と (2)。どちらも `#[ignore]` 付き |
 | 7 | 拒否: 拒否の値を持つ記録先 | `a_rejected_recording_returns_its_value`（別の device の描画先で作った記録先に `draw`・`draw_ex`。どちらも `DeviceMismatch`、`recorded_draws` は `None`） | 名前は (1)。`#[ignore]` 付き |
 | 8 | 拒否: 表に無い値 | `unknown_handles_are_rejected_with_the_operation_name_and_kind`（解放したバッファ・表に無いパイプライン・compute のパイプライン・表に無い記録先。文が `draw`・`draw_ex` で始まり `BufferHandle`・`PipelineHandle`・`RenderEncoder` を含む） | 名前は (1)。`#[ignore]` 付き |
 | 9 | 拒否: 定数 | `invalid_constants_are_rejected`（slot 0・31・重複・長さ 0・4097 バイト・合計 4097 バイト。件数は増えない）。device に触れない `constants_reject_each_cause` | 名前は (1)。前者は `#[ignore]` 付き |
-| 10 | 形式の照らし | `mismatched_formats_are_rejected`（64×64 の `Bgra8Unorm` の記録先に色なしのパイプライン、深度つきの記録先に深度なしのパイプライン、深度なしの記録先に深度つきのパイプライン。`draw`・`draw_ex` とも `InvalidArgument`）。device に触れない `formats_reject_each_cause` | 名前は (1)。前者は `#[ignore]` 付き |
+| 10 | 形式の照らし | `mismatched_formats_are_rejected`（64×64 の `Bgra8Unorm` の記録先に `Rgba8Unorm`（深度なし）のパイプライン、深度つきの記録先に深度なしのパイプライン、深度なしの記録先に深度つきのパイプライン。`draw`・`draw_ex` とも `InvalidArgument`）。device に触れない `formats_reject_each_cause` | 名前は (1)。前者は `#[ignore]` 付き |
 | 11 | 記録した描画は投入されない | `submit_render_still_returns_unsupported_after_draws`。契約テスト `submit_render_returns_unsupported_after_draws` | 名前は (1) と (2)。どちらも `#[ignore]` 付き |
 | 12 | 試験の宣言 | `render_draw_device_tests` を `awk` で切り出して `grep -c '^[[:space:]]*#\[test\]'`、`grep -c '^[[:space:]]*#\[ignore'`。契約テストのファイルは同じ数え方 | `render_draw_device_tests` は `#[test]` が 12、`#[ignore` が 12。契約テストは `#[test]` が 5、`#[ignore` が 5 |
 | 13 | device に触れない試験 | `cargo test -p fandhe-silicon-contract --no-default-features --features backend-metal,graphics --lib render_draw_tests` と `cargo test -p fandhe-silicon-contract --test backend_metal_no_recording --test backend_metal_unsafe_count` | 下の (3) |
@@ -200,7 +200,7 @@ af40f0ab:crates/contract/src/backend_metal.rs:3945:    fn vertex_range_accepts_u
 af40f0ab:crates/contract/src/backend_metal.rs:3953:    fn constants_reject_each_cause() {
 af40f0ab:crates/contract/src/backend_metal.rs:3977:    fn constants_messages_start_with_the_operation_name() {
 af40f0ab:crates/contract/src/backend_metal.rs:4003:    fn formats_reject_each_cause() {
-af40f0ab:crates/contract/src/backend_metal.rs:4130:    fn request_returns_the_looked_up_value() {
+af40f0ab:crates/contract/src/backend_metal.rs:4138:    fn request_checks_lost_before_rejected() {
 af40f0ab:crates/contract/src/backend_metal.rs:23910:        fn draw_ex_records_one_triangle_draw_with_a_vertex_buffer_and_a_constant() {
 af40f0ab:crates/contract/src/backend_metal.rs:23935:        fn draw_ex_with_depth_records_on_a_depth_recording() {
 af40f0ab:crates/contract/src/backend_metal.rs:23960:        fn draw_records_with_no_constants() {
