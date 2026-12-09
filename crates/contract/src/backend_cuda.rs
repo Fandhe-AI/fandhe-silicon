@@ -13160,6 +13160,7 @@ mod release_backlog_device_tests {
             assert!(buffers.is_empty(), "buffers are left for the window");
         });
     }
+
     // MEM-13
     /// 標本 (1,2,0)・(3,1,5)・(0,0,2) の各件数の最大値は 3・2・5。
     #[test]
