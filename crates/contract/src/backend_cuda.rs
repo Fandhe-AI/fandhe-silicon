@@ -12896,6 +12896,68 @@ mod release_backlog_device_tests {
         d.lock().pool.zeroing.len()
     }
 
+    /// 1 回の標本。解放の保留の数・投入済みの表の件数・ゼロ化の完了を待つバッファの数（TASK-563）。
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    struct RoundSample {
+        held: u64,
+        submitted: u64,
+        zeroing: u64,
+    }
+
+    impl RoundSample {
+        /// `zeroing` は `usize` から写し、`u64` に収まらなければ `u64::MAX` にする。
+        fn new(held: u64, submitted: u64, zeroing: usize) -> Self {
+            Self {
+                held,
+                submitted,
+                zeroing: u64::try_from(zeroing).unwrap_or(u64::MAX),
+            }
+        }
+
+        /// 投入済みの表の件数とゼロ化の完了を待つ数の和。あふれたら `u64::MAX`。
+        fn total(&self) -> u64 {
+            self.submitted.saturating_add(self.zeroing)
+        }
+    }
+
+    /// 標本の各件数の最大値・合計の最大値・`zeroing` が 0 でなかった標本の数・標本の数（TASK-563）。
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    struct Maxima {
+        held: u64,
+        submitted: u64,
+        zeroing: u64,
+        total: u64,
+        zeroing_samples: u64,
+        samples: u64,
+    }
+
+    impl Maxima {
+        /// 標本を 1 つためる。
+        fn record(&mut self, s: RoundSample) {
+            self.held = self.held.max(s.held);
+            self.submitted = self.submitted.max(s.submitted);
+            self.zeroing = self.zeroing.max(s.zeroing);
+            self.total = self.total.max(s.total());
+            if s.zeroing != 0 {
+                self.zeroing_samples = self.zeroing_samples.saturating_add(1);
+            }
+            self.samples = self.samples.saturating_add(1);
+        }
+
+        /// ためた値を 1 行にする。
+        fn line(&self) -> String {
+            format!(
+                "max_pending_release_count={} max_submissions={} max_zeroing={} max_total={} zeroing_samples={} samples={}",
+                self.held,
+                self.submitted,
+                self.zeroing,
+                self.total,
+                self.zeroing_samples,
+                self.samples
+            )
+        }
+    }
+
     /// `poll` を 1 ms 間隔で繰り返し、`Complete` になるまで待つ。10 秒で失敗とする。
     fn poll_until_complete(d: &CudaDevice, t: &SubmitToken) {
         let start = Instant::now();
@@ -13097,6 +13159,46 @@ mod release_backlog_device_tests {
             assert!(window.is_empty(), "tokens are left in the window");
             assert!(buffers.is_empty(), "buffers are left for the window");
         });
+    }
+    // MEM-13
+    /// 標本 (1,2,0)・(3,1,5)・(0,0,2) の各件数の最大値は 3・2・5。
+    #[test]
+    fn maxima_keep_the_largest_value_of_each_count() {
+        let mut m = Maxima::default();
+        m.record(RoundSample::new(1, 2, 0));
+        m.record(RoundSample::new(3, 1, 5));
+        m.record(RoundSample::new(0, 0, 2));
+        assert_eq!((m.held, m.submitted, m.zeroing), (3, 2, 5));
+    }
+
+    // MEM-13
+    /// 合計は 2 つの件数の和で、あふれたら `u64::MAX`。
+    #[test]
+    fn total_is_the_sum_of_the_table_count_and_the_zeroing_count() {
+        assert_eq!(RoundSample::new(1, 2, 3).total(), 5);
+        assert_eq!(RoundSample::new(0, u64::MAX, 1).total(), u64::MAX);
+    }
+
+    // MEM-13
+    /// `zeroing` が 0 でない標本だけを数える。
+    #[test]
+    fn zeroing_samples_count_only_non_zero_zeroing() {
+        let mut m = Maxima::default();
+        for z in [0, 0, 4, 1] {
+            m.record(RoundSample::new(0, 0, z));
+        }
+        assert_eq!((m.zeroing_samples, m.samples), (2, 4));
+        assert!(m.line().ends_with("zeroing_samples=2 samples=4"));
+    }
+
+    // MEM-13
+    /// 空の値の 1 行は固定の形になる。
+    #[test]
+    fn the_line_has_the_fixed_shape() {
+        assert_eq!(
+            Maxima::default().line(),
+            "max_pending_release_count=0 max_submissions=0 max_zeroing=0 max_total=0 zeroing_samples=0 samples=0"
+        );
     }
 }
 
