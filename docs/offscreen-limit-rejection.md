@@ -82,7 +82,7 @@ device の要る試験は `--ignored` を付けない限り流れない。
 
 | # | 確かめる項目 | 方法 | 結果 |
 | - | ------------ | ---- | ---- |
-| 1 | 試験の宣言 | `git grep -n 'fn <名前>(' 5b4554e5 -- <パス>`。各関数の直前の `//` と `#[` の行が続く範囲で `#[test]`・`#[ignore` の行を `awk` で数える | 下の表。device に触らない試験は `#[test]` が 1、`#[ignore` が 0。device の要る 7 本は `#[test]` が 1、`#[ignore` が 1 |
+| 1 | 試験の宣言 | `git grep -n 'fn <名前>(' 5b4554e5 -- <パス>`。各関数の直前の `//` と `#[` の行が続く範囲で `#[test]`・`#[ignore` の行を `awk` で数える | 下の表。device に触らない試験は `#[test]` が 1、`#[ignore` が 0。device の要る 6 本は `#[test]` が 1、`#[ignore` が 1 |
 | 2 | コメントの行だけの差 | `git diff -U0 5b4554e5^ 5b4554e5 -- crates` の足した行・消した行を取り、`//` で始まらない行を数える | 足した行 4、消した行 3、`//` で始まらない行は 0。触ったファイルは `crates/contract/tests/` の 3 つ（`git diff --stat`） |
 | 3 | device に触らない試験 | 「確かめ方」の 5 つのコマンドを作業木の HEAD で流した（時点のコミットとは別）。`--ignored` は付けていない | 5 つとも終了コード 0。`test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 635 filtered out`・`1 passed; … 643 filtered out`・`2 passed; … 238 filtered out`・`9 passed; … 0 filtered out`・`5 passed; … 246 filtered out` |
 | 4 | 依存 0・unsafe 0 | `git diff --stat 5b4554e5^ 5b4554e5 -- Cargo.lock deps-approved.toml`、`git diff -U0 5b4554e5^ 5b4554e5 -- crates` の足した行・消した行のうち `unsafe` を含む行の数、`make deps-check` | 1 つ目は出力なし、2 つ目は 0、`make deps-check` は終了コード 0 |
