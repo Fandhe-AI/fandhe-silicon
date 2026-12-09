@@ -97,6 +97,171 @@ device に触らない試験（`pure_tests`）:
 
 `crates/contract/src/backend_metal.rs` の `parity_coopmat` の MSL の定数は、`msl_matches_the_one_in_the_metallib_route_tests` が本書の定数と同じであることを照らす相手。
 
+## 完了の条件の確かめ（4/4）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-984。ポインタのみ）。
+
+時点のコミット: `f68a48e0`。`ccb4f49b`・`51e1834a`・`f68a48e0` は 1/4・2/4・3/4 の squash のコミット（#21983・#21992・#21993）。`docs/spec` の gitlink は `c4ee3ed8`。
+
+| # | 確かめる項目 | 受ける試験・ファイル | 方法 | 結果 |
+| - | ------------ | -------------------- | ---- | ---- |
+| (1) | 部品と試験の名前 | `crates/contract/src/metal_options_coopmat_device_tests.rs` | `git grep -n` を `f68a48e0` に当てて名前を引く | 出力 (1) |
+| (2) | `mod` の行 | `crates/contract/src/lib.rs` | `git grep -n -F` | 出力 (2) |
+| (3) | 行頭の `#[test]`・`#[ignore` の数と足した分の差 | 同ファイル | `git ls-tree`・`git show` と `grep -c` を 4 点のコミットに当てる | 出力 (3) |
+| (4) | `#[ignore]` の文言 | 同ファイル | `grep -n` と `grep -c -F` | 出力 (4) |
+| (5) | 17 ケースを同じ口で流す既存の 2 本 | `crates/contract/src/metal_options_parity_device_tests.rs` | `git grep -n` | 出力 (5) |
+| (6) | device に触らない試験 | 同ファイルの `pure_tests` | `cargo test` の実行（作業木） | 出力 (6) |
+| (7) | 各段の変更ファイルと依存・`unsafe` の差 | 1/4・2/4・3/4 の squash | `git diff` を各 squash 自身に当てる | 出力 (7) |
+| (8) | CI | 3/4 の squash を head に持つ main の push の run | `git merge-base`・`gh run` | 出力 (8) |
+
+出力 (1):
+
+```text
+$ git grep -n -E 'const (COOPMAT_ENTRY|COOPMAT_GEMM_MSL)|fn (pad8|pad_matrix|unpad_matrix|launch|declared|dims_bytes|result_line|matched_line|pad8_rounds_up_to_multiples_of_eight|pad_then_unpad_restores_each_matrix_and_zero_fills_the_padding|pad_and_unpad_reject_mismatched_lengths_and_inverted_extents|launch_covers_each_row_with_one_simdgroup_per_tile|declared_uses_padded_extents_and_dims_bytes_carry_them|msl_declares_the_entry_once_and_uses_the_matrix_multiply|lines_have_fixed_text|msl_matches_the_one_in_the_metallib_route_tests|coopmat_gemm_from_msl_with_safe_math_matches_the_cpu_reference_for_[a-z0-9]+)\(|(struct Launch|enum (PartError|Input))' f68a48e0 -- crates/contract/src/metal_options_coopmat_device_tests.rs
+f68a48e0:crates/contract/src/metal_options_coopmat_device_tests.rs:13:const COOPMAT_ENTRY: &str = "coopmat_gemm_f32";
+f68a48e0:crates/contract/src/metal_options_coopmat_device_tests.rs:16:const COOPMAT_GEMM_MSL: &str = "#include <metal_stdlib>\n\
+f68a48e0:crates/contract/src/metal_options_coopmat_device_tests.rs:47:pub(crate) enum PartError {
+f68a48e0:crates/contract/src/metal_options_coopmat_device_tests.rs:65:fn pad8(x: usize) -> Result<usize, PartError> {
+f68a48e0:crates/contract/src/metal_options_coopmat_device_tests.rs:72:fn pad_matrix(
+f68a48e0:crates/contract/src/metal_options_coopmat_device_tests.rs:95:fn unpad_matrix(
+f68a48e0:crates/contract/src/metal_options_coopmat_device_tests.rs:115:pub(crate) struct Launch {
+f68a48e0:crates/contract/src/metal_options_coopmat_device_tests.rs:133:fn launch(m: usize, k: usize, n: usize) -> Result<Launch, PartError> {
+f68a48e0:crates/contract/src/metal_options_coopmat_device_tests.rs:192:fn declared(m: usize, k: usize, n: usize) -> Result<Declared, PartError> {
+f68a48e0:crates/contract/src/metal_options_coopmat_device_tests.rs:205:fn dims_bytes(m: usize, k: usize, n: usize) -> Result<Vec<u8>, PartError> {
+f68a48e0:crates/contract/src/metal_options_coopmat_device_tests.rs:212:enum Input {
+f68a48e0:crates/contract/src/metal_options_coopmat_device_tests.rs:231:fn result_line(
+f68a48e0:crates/contract/src/metal_options_coopmat_device_tests.rs:247:fn matched_line(matched: usize, total: usize) -> String {
+f68a48e0:crates/contract/src/metal_options_coopmat_device_tests.rs:267:    fn pad8_rounds_up_to_multiples_of_eight() {
+f68a48e0:crates/contract/src/metal_options_coopmat_device_tests.rs:284:    fn pad_then_unpad_restores_each_matrix_and_zero_fills_the_padding() {
+f68a48e0:crates/contract/src/metal_options_coopmat_device_tests.rs:305:    fn pad_and_unpad_reject_mismatched_lengths_and_inverted_extents() {
+f68a48e0:crates/contract/src/metal_options_coopmat_device_tests.rs:325:    fn launch_covers_each_row_with_one_simdgroup_per_tile() {
+f68a48e0:crates/contract/src/metal_options_coopmat_device_tests.rs:341:    fn declared_uses_padded_extents_and_dims_bytes_carry_them() {
+f68a48e0:crates/contract/src/metal_options_coopmat_device_tests.rs:386:    fn msl_declares_the_entry_once_and_uses_the_matrix_multiply() {
+f68a48e0:crates/contract/src/metal_options_coopmat_device_tests.rs:394:    fn lines_have_fixed_text() {
+f68a48e0:crates/contract/src/metal_options_coopmat_device_tests.rs:425:    fn msl_matches_the_one_in_the_metallib_route_tests() {
+f68a48e0:crates/contract/src/metal_options_coopmat_device_tests.rs:811:    fn coopmat_gemm_from_msl_with_safe_math_matches_the_cpu_reference_for_sq512() {
+f68a48e0:crates/contract/src/metal_options_coopmat_device_tests.rs:818:    fn coopmat_gemm_from_msl_with_safe_math_matches_the_cpu_reference_for_sq2048() {
+f68a48e0:crates/contract/src/metal_options_coopmat_device_tests.rs:825:    fn coopmat_gemm_from_msl_with_safe_math_matches_the_cpu_reference_for_sq4096() {
+f68a48e0:crates/contract/src/metal_options_coopmat_device_tests.rs:832:    fn coopmat_gemm_from_msl_with_safe_math_matches_the_cpu_reference_for_rect4096x1024x4096() {
+f68a48e0:crates/contract/src/metal_options_coopmat_device_tests.rs:839:    fn coopmat_gemm_from_msl_with_safe_math_matches_the_cpu_reference_for_odd37x41x53() {
+```
+
+出力 (2):
+
+```text
+$ git grep -n -F 'mod metal_options_coopmat_device_tests;' f68a48e0 -- crates/contract/src/lib.rs
+f68a48e0:crates/contract/src/lib.rs:107:mod metal_options_coopmat_device_tests;
+```
+
+出力 (3):
+
+```text
+$ git ls-tree ccb4f49b^ crates/contract/src/ | grep -c metal_options_coopmat_device_tests
+0
+$ git show ccb4f49b:crates/contract/src/metal_options_coopmat_device_tests.rs | grep -c '^[[:space:]]*#\[test\]'
+8
+$ git show ccb4f49b:crates/contract/src/metal_options_coopmat_device_tests.rs | grep -c '^[[:space:]]*#\[ignore'
+0
+$ git show 51e1834a:crates/contract/src/metal_options_coopmat_device_tests.rs | grep -c '^[[:space:]]*#\[test\]'
+13
+$ git show 51e1834a:crates/contract/src/metal_options_coopmat_device_tests.rs | grep -c '^[[:space:]]*#\[ignore'
+5
+$ git show f68a48e0:crates/contract/src/metal_options_coopmat_device_tests.rs | grep -c '^[[:space:]]*#\[test\]'
+13
+$ git show f68a48e0:crates/contract/src/metal_options_coopmat_device_tests.rs | grep -c '^[[:space:]]*#\[ignore'
+5
+```
+
+`#[test]` は 0（ファイルなし）→ 8（1/4 の 8 本）→ 13（2/4 の 5 本）→ 13（3/4 は変えない）、`#[ignore` は 0 → 0 → 5 → 5。
+
+出力 (4):
+
+```text
+$ git show f68a48e0:crates/contract/src/metal_options_coopmat_device_tests.rs | grep -n 'ignore = '
+810:    #[ignore = "touches the Metal device; run only in a dedicated device session"]
+817:    #[ignore = "touches the Metal device; run only in a dedicated device session"]
+824:    #[ignore = "touches the Metal device; run only in a dedicated device session"]
+831:    #[ignore = "touches the Metal device; run only in a dedicated device session"]
+838:    #[ignore = "touches the Metal device; run only in a dedicated device session"]
+$ git show f68a48e0:crates/contract/src/metal_options_coopmat_device_tests.rs | grep -c -F '#[ignore = "touches the Metal device; run only in a dedicated device session"]'
+5
+```
+
+出力 (5):
+
+```text
+$ git grep -n -E 'fn (safe_msl_and_the_precompiled_library_give_identical_bits_via_create_pipeline_checked|safe_msl_checked_runs_the_17_cases_with_zero_error)\(|create_pipeline_checked\(' f68a48e0 -- crates/contract/src/metal_options_parity_device_tests.rs crates/contract/src/metal_options_coopmat_device_tests.rs
+f68a48e0:crates/contract/src/metal_options_coopmat_device_tests.rs:661:            .create_pipeline_checked(
+f68a48e0:crates/contract/src/metal_options_parity_device_tests.rs:1128:            Route::Checked => compute.create_pipeline_checked(input, &layout, &plan.specs()),
+f68a48e0:crates/contract/src/metal_options_parity_device_tests.rs:1578:        fn safe_msl_and_the_precompiled_library_give_identical_bits_via_create_pipeline_checked() {
+f68a48e0:crates/contract/src/metal_options_parity_device_tests.rs:1681:        fn safe_msl_checked_runs_the_17_cases_with_zero_error() {
+```
+
+出力 (6):
+
+```text
+$ cargo test -p fandhe-silicon-contract --features backend-metal,test-support --lib metal_options_coopmat_device_tests 2>&1 | grep -E '^(running|test result:)'
+running 8 tests
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 540 filtered out; finished in 1.27s
+```
+
+出力 (7):
+
+```text
+$ git diff --name-only ccb4f49b^ ccb4f49b
+crates/contract/src/lib.rs
+crates/contract/src/metal_options_coopmat_device_tests.rs
+$ git diff --name-only 51e1834a^ 51e1834a
+crates/contract/src/metal_options_coopmat_device_tests.rs
+$ git diff --name-only f68a48e0^ f68a48e0
+CLAUDE.md
+README.md
+docs/metal-options-coopmat-run.md
+$ git diff --stat <各 squash>^ <各 squash> -- Cargo.lock deps-approved.toml   （3 点とも出力なし）
+$ git diff -U0 <各 squash>^ <各 squash> -- crates | grep '^+' | grep -v '^+++' | grep -c unsafe
+0   （ccb4f49b）
+0   （51e1834a）
+0   （f68a48e0）
+```
+
+出力 (8):
+
+```text
+$ git merge-base --is-ancestor f68a48e0 f68a48e0cecc12c819c279a1784aa3eb11d2be8b; echo $?
+0
+$ gh run list --branch main --event push --commit f68a48e0cecc12c819c279a1784aa3eb11d2be8b --workflow ci.yml --json databaseId,number,headSha,conclusion
+[{"conclusion":"success","databaseId":48411495470,"headSha":"f68a48e0cecc12c819c279a1784aa3eb11d2be8b","number":4543}]
+$ gh run view 48411495470 --json conclusion,headSha,jobs --jq '.conclusion, .headSha, (.jobs[]|select(.name|test("^make (verify|deny)"))|"\(.name): \(.conclusion)")'
+success
+f68a48e0cecc12c819c279a1784aa3eb11d2be8b
+make verify (fmt + clippy + test): success
+make deny (cargo-deny): success
+make verify + build-profiles (macos-latest): success
+$ gh run view 48411495470 --job 148689980178 --log | grep -oE 'metal_options_coopmat_device_tests::[a-z_:0-9]+ \.\.\. (ok|ignored)' | sort -u
+metal_options_coopmat_device_tests::pure_tests::declared_uses_padded_extents_and_dims_bytes_carry_them ... ok
+metal_options_coopmat_device_tests::pure_tests::launch_covers_each_row_with_one_simdgroup_per_tile ... ok
+metal_options_coopmat_device_tests::pure_tests::lines_have_fixed_text ... ok
+metal_options_coopmat_device_tests::pure_tests::msl_declares_the_entry_once_and_uses_the_matrix_multiply ... ok
+metal_options_coopmat_device_tests::pure_tests::msl_matches_the_one_in_the_metallib_route_tests ... ok
+metal_options_coopmat_device_tests::pure_tests::pad8_rounds_up_to_multiples_of_eight ... ok
+metal_options_coopmat_device_tests::pure_tests::pad_and_unpad_reject_mismatched_lengths_and_inverted_extents ... ok
+metal_options_coopmat_device_tests::pure_tests::pad_then_unpad_restores_each_matrix_and_zero_fills_the_padding ... ok
+$ gh run view 48411495470 --job 148690313491 --log | grep -oE 'metal_options_coopmat_device_tests::[a-z_:0-9]+ \.\.\. (ok|ignored)' | sort -u | wc -l
+13
+$ gh run view 48411495470 --job 148690313491 --log | grep -oE 'metal_options_coopmat_device_tests::[a-z_:0-9]+ \.\.\. ignored' | sort -u | wc -l
+5
+$ gh run view 48411495470 --job 148690313491 --log | grep -oE 'metal_options_(parity|coopmat)_device_tests::device::[a-z_:0-9]+ \.\.\. (ok|ignored)' | grep -E 'coopmat_gemm_from_msl|safe_msl_and_the_precompiled_library_give_identical_bits_via_create_pipeline_checked|safe_msl_checked_runs_the_17_cases_with_zero_error'
+metal_options_coopmat_device_tests::device::coopmat_gemm_from_msl_with_safe_math_matches_the_cpu_reference_for_odd37x41x53 ... ignored
+metal_options_coopmat_device_tests::device::coopmat_gemm_from_msl_with_safe_math_matches_the_cpu_reference_for_rect4096x1024x4096 ... ignored
+metal_options_coopmat_device_tests::device::coopmat_gemm_from_msl_with_safe_math_matches_the_cpu_reference_for_sq2048 ... ignored
+metal_options_coopmat_device_tests::device::coopmat_gemm_from_msl_with_safe_math_matches_the_cpu_reference_for_sq4096 ... ignored
+metal_options_coopmat_device_tests::device::coopmat_gemm_from_msl_with_safe_math_matches_the_cpu_reference_for_sq512 ... ignored
+metal_options_parity_device_tests::device::checked::safe_msl_checked_runs_the_17_cases_with_zero_error ... ignored
+metal_options_parity_device_tests::device::precompiled::safe_msl_and_the_precompiled_library_give_identical_bits_via_create_pipeline_checked ... ignored
+```
+
+run 48411495470（run number 4543）は 3/4 の squash `f68a48e0` を head に持つ main の push の run。Linux の job には `device` module が入らず 8 本がすべて `ok`、macOS の job では 13 本のうち 5 本が `ignored`、17 ケースの 2 本も `ignored`。device の要る試験は流していない。
+
 ## 確かめ方
 
 ```text
