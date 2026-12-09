@@ -16,7 +16,7 @@ use fandhe_silicon_core::graphics::PixelFormat;
 const SIZE: u32 = 16384;
 const REQUESTED_BYTES: u64 = 1_073_741_824;
 
-// TEX-38
+// TEX-38, COVL-7
 #[test]
 #[ignore = "touches the Metal device and allocates 1 GiB; run alone in a dedicated device session"]
 fn one_target_of_one_gib_is_created_or_reports_its_exact_bytes() {

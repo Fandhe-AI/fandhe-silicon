@@ -53,7 +53,7 @@ fn probe_id(device: &dyn Device) -> u64 {
     id
 }
 
-// TEX-8, TEX-9, TEX-10
+// TEX-8, TEX-9, TEX-10, COVL-7
 /// 0 と上限超えの大きさは 2 つの口とも `InvalidArgument` で、識別子を使わない。
 #[test]
 #[ignore = "requires a Vulkan device"]
@@ -165,7 +165,7 @@ fn limit_outcome<T>(
     }
 }
 
-// TEX-8, TEX-9, TEX-10
+// TEX-8, TEX-9, TEX-10, COVL-7
 /// 上限ちょうどの作成は、作れたか `InvalidArgument` か正確な `AllocationFailed` で、結果を 1 行出す。
 #[test]
 #[ignore = "requires a Vulkan device"]
