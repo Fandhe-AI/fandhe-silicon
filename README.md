@@ -91,7 +91,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/cpu-ops-topk-order.md` | 部分 Top-k の並びの規則を出力に直に当てる試験の所在・並びの規則を出力に直に当てる試験（1/2）・完了の条件の確かめ（2/2）・今の値の補い（base 25d8dc2）・今の値の補い（base e416527）・今の値の補い（base 0f8b01c）・今の値の補い（base 2f35b9e）（TASK-2450） |
 | `docs/cpu-ops-topk-simd-bytes.md` | 部分 Top-k の SIMD 版と scalar 版の出力の一致の試験の所在・SIMD 版と scalar 版の出力をバイトの列で比べる試験（1/2）・完了の条件の確かめ（2/2）・今の値の補い（base 25d8dc2）・今の値の補い（base e416527）・今の値の補い（base 0f8b01c）・今の値の補い（base 2f35b9e）（TASK-2452） |
 | `docs/cpu-ops-topk-signed-zero.md` | 部分 Top-k の -0.0 の扱いの確かめの所在・scalar 版と SIMD 版に -0.0 の入力を当てる試験（1/4）・-0.0 を含む 5 ケースの入力とネイティブの参照（2/4）・照合の 20 行（3/4）・完了の条件の確かめ（4/4）・今の値の補い（base 0f8b01c）・今の値の補い（base 2f35b9e）（TASK-2451） |
-| `docs/cpu-ops-topk-sentinel.md` | 部分 Top-k の番兵の確かめの所在・番兵が現れる入力の試験（1/2）（TASK-2453） |
+| `docs/cpu-ops-topk-sentinel.md` | 部分 Top-k の番兵の確かめの所在・番兵が現れる入力の試験（1/2）・完了の条件の確かめ（2/2）（TASK-2453） |
 | `docs/parity-element-rules.md` | T-1 の要素ごとの規則の確かめ（TASK-975）の所在と、本リポの現状の事実・完了の条件の確かめ（6/6）・今の値の補い（base 3e32680） |
 | `docs/parity-fallback-compare.md` | 代わりの実行の結果の比べ方の所在・振る舞い・対応するテスト・本リポの現状の事実・完了の条件の確かめ（8/8）・今の値の補い（base dbbb5c0）・今の値の補い（base 515bb19）・今の値の補い（base 8e4b99b）・今の値の補い（base 3e32680）（TASK-928） |
 | `docs/gemm-test-inputs.md` | GEMM の試験の入力と参照・母数の表・累積の順の対照・門の run の枠・完了の条件の確かめ（6/6）（TASK-1005）の所在・振る舞い・対応するテスト・本リポの現状の事実・今の値の補い（base 3e32680） |
@@ -198,8 +198,9 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/cpu-ops-gemm-scalar-rules.md` | 行列積の scalar 版の積和の順と特殊値の確かめの所在・積和の順と特殊値の入力の試験（1/2）・完了の条件の確かめ（2/2）（TASK-2445） |
 | `docs/cpu-ops-gemm-wasm-rules.md` | wasm32 の行列積の和の順の確かめの所在・語ごとのビットで比べる参照の種類（1/3）・和の順の参照と 9 行（2/3）・完了の条件の確かめ（3/3）・今の値の補い（base 8a43647a）（TASK-2447） |
 | `docs/cpu-ops-gemm-neon-rules.md` | 行列積の aarch64 の neon 版の和の順と k の端数の確かめの所在・和の順と k の端数の試験（1/2）・完了の条件の確かめ（2/2）・今の値の補い（base 8a43647a）（TASK-2446） |
-| `docs/cpu-ops-gemm-special.md` | 行列積の simd 版に NaN・±Inf・±0 の入力を当てる確かめの所在・NaN・±Inf・±0 の入力を当てる試験（1/2）（TASK-2448） |
+| `docs/cpu-ops-gemm-special.md` | 行列積の simd 版に NaN・±Inf・±0 の入力を当てる確かめの所在・NaN・±Inf・±0 の入力を当てる試験（1/2）・完了の条件の確かめ（2/2）（TASK-2448） |
 | `docs/cpu-ops-gemm-zero-dims.md` | 行列積の m・k・n に 0 を含む入力の確かめの所在・0 を含む入力の試験（1/4）・Node での照合の種類（2/4）（TASK-2449） |
+| `docs/cpu-ops-chain-observation.md` | GEMM から部分 Top-k へ渡す連鎖の観測の試験の所在・連鎖の入力と 2 通りのスコアの 3 指標の試験（1/4）・境界の差を小さくした入力の試験（2/4）（TASK-998） |
 | `docs/wasm32-backend-check.md` | 背後実装の feature を付けた wasm32 の検査（TASK-238 の 1/2）の所在・行の表・回帰テストとの対応・本リポの現状での実行結果・確かめ方・依存グラフの記録と完了の条件の確かめ（2/2）・今の値の補い（base 3e32680） |
 | `docs/wasm32-compile-probe-check.md` | wasm32 のコンパイル試験の検査（TASK-239）の所在と、本リポの現状の事実・wasm32 のコンパイル試験の検査と回帰テスト（1/4）・wasm-verify からの呼び出し（2/4）・CI への組み込み（3/4）・完了の条件の確かめ（4/4）・試験の行と回帰テスト（1/2）・完了の条件の確かめ（2/2）（TASK-553） |
 | `docs/test-frame.md` | 共通の試験の枠の所在と、本リポの現状の事実・置き場と有効になる条件・公開面・振る舞い・振る舞いとテストの対応・入れていないもの・確かめ方（TASK-23） |
