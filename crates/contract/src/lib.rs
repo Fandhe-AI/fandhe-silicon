@@ -102,6 +102,10 @@ mod metal_options_flow_device_tests;
 #[cfg(all(test, feature = "backend-metal", feature = "test-support"))]
 mod metal_options_parity_device_tests;
 
+// 協調行列の GEMM の MSL を `MslWithOptions`（`Safe`）で流す試験の純粋な部品（TASK-984 のポインタ）。
+#[cfg(all(test, feature = "backend-metal", feature = "test-support"))]
+mod metal_options_coopmat_device_tests;
+
 // Metal の binary archive の書き出しの再現の試験の枠と直列の試験（TASK-497 のポインタ）。
 #[cfg(all(
     test,
