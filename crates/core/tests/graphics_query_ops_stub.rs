@@ -73,7 +73,7 @@ fn write_timestamp_accepts_once_per_index() {
 }
 
 #[test]
-fn write_timestamp_rejects_wrong_type_sets() {
+fn stub_device_does_not_create_non_timestamp_sets() {
     let d = device();
     let g = d.graphics().expect("graphics");
     let t = target(d.as_ref());
