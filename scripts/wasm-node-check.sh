@@ -113,7 +113,7 @@ T1_RELATIVE = 1e-3
 T1_ABSOLUTE = 1e-5
 # END t1-thresholds
 # ケースの種類ごとの性質の表（TASK-994・TASK-996）。種類を足すときはこの表に 1 項を足し、新しい export を持つ種類は run-glue.cjs の許可表にも足す。
-# keys: manifest のケースの鍵の完全一致 / dims: 正の整数の寸法の鍵 / files: (ファイルの鍵, sha256 の鍵, バイト数の式, `sha256:` の接尾辞) /
+# keys: manifest のケースの鍵の完全一致 / dims: 寸法の鍵（規則は zero_dims と dims_ok） / zero_dims: 真なら寸法は 0 以上で少なくとも 1 つが 0、偽なら全部が正 / files: (ファイルの鍵, sha256 の鍵, バイト数の式, `sha256:` の接尾辞) /
 # unit: 比べの単位のバイト数 / exports: この種類を呼ぶ生成の行の export /
 # nonfinite: `nonfinite:` の行の数え方（入力の指定, 出力の指定。指定は (ファイルの鍵, 1 件の幅, 語のオフセット)。無ければ None）/
 # fields: 種類に固有の欄の照らし（(鍵, 判定の関数) の組の列。無ければ ()。TASK-997）/
@@ -143,6 +143,7 @@ KINDS = {
         "optional": (("native_neon_file", "native_neon_sha256", lambda d: d["m"] * d["n"] * 4, "native-neon"),),
         "neon_bits": False,
         "bits": (),
+        "zero_dims": False,
     },
     "topk": {
         "keys": ("name", "kind", "n", "k", "scores_file", "native_scalar_file", "scores_sha256", "native_scalar_sha256"),
@@ -161,6 +162,7 @@ KINDS = {
         "optional": (),
         "neon_bits": False,
         "bits": (),
+        "zero_dims": False,
     },
     "elementwise": {
         "keys": ("name", "kind", "n", "op_code", "c_bits", "input_file", "native_scalar_file", "input_sha256", "native_scalar_sha256"),
@@ -182,6 +184,7 @@ KINDS = {
         "optional": (("native_neon_file", "native_neon_sha256", lambda d: d["n"] * 4, "native-neon"),),
         "neon_bits": True,
         "bits": (),
+        "zero_dims": False,
     },
     "gemm-special": {
         "keys": ("name", "kind", "m", "k", "n", "a_file", "b_file", "native_scalar_file", "cpu_reference_file", "a_sha256", "b_sha256", "native_scalar_sha256", "cpu_reference_sha256"),
@@ -202,6 +205,7 @@ KINDS = {
         "optional": (),
         "neon_bits": False,
         "bits": (),
+        "zero_dims": False,
     },
     "elementwise-special": {
         "keys": ("name", "kind", "n", "op_code", "c_bits", "input_file", "native_scalar_file", "cpu_reference_file", "input_sha256", "native_scalar_sha256", "cpu_reference_sha256"),
@@ -224,6 +228,7 @@ KINDS = {
         "optional": (),
         "neon_bits": False,
         "bits": (),
+        "zero_dims": False,
     },
     # 行列積の和の順の確かめの種類（TASK-2447）。simd128 のビルドの gemm_simd は和の順の参照と、scalar のビルドの
     # gemm_simd・gemm_scalar は CPU 参照と、語ごとのビットで直に比べる。
@@ -251,8 +256,40 @@ KINDS = {
             (("gemm_simd", "scalar"), "cpu_reference_file"),
             (("gemm_scalar", "scalar"), "cpu_reference_file"),
         ),
+        "zero_dims": False,
+    },
+    # 寸法 0 を含む行列積の種類（TASK-2449）。出力は空か全語 +0.0 で、全 (export, build) の組を完全一致で比べる。
+    "gemm-zero": {
+        "keys": ("name", "kind", "m", "k", "n", "a_file", "b_file", "native_scalar_file", "a_sha256", "b_sha256", "native_scalar_sha256"),
+        "dims": ("m", "k", "n"),
+        "files": (
+            ("a_file", "a_sha256", lambda d: d["m"] * d["k"] * 4, "a"),
+            ("b_file", "b_sha256", lambda d: d["k"] * d["n"] * 4, "b"),
+            ("native_scalar_file", "native_scalar_sha256", lambda d: d["m"] * d["n"] * 4, "native-scalar"),
+        ),
+        "unit": 4,
+        "exports": ("gemm_scalar", "gemm_simd"),
+        "nonfinite": None,
+        "fields": (),
+        "special": None,
+        "t1": (),
+        "cpu": None,
+        "optional": (("native_neon_file", "native_neon_sha256", lambda d: d["m"] * d["n"] * 4, "native-neon"),),
+        "neon_bits": False,
+        "bits": (),
+        "zero_dims": True,
     },
 }
+
+
+def dims_ok(kind, values):
+    """寸法の値の列が種類の規則に合うか。整数（bool 不可）で、zero_dims の種類は 0 以上かつ少なくとも 1 つが 0、ほかは全部が正。"""
+    vs = list(values)
+    if not all(isinstance(v, int) and not isinstance(v, bool) for v in vs):
+        return False
+    if KINDS[kind]["zero_dims"]:
+        return all(v >= 0 for v in vs) and any(v == 0 for v in vs)
+    return all(v > 0 for v in vs)
 # 生成の行の export（TASK-994）。値は host 側の道具の入力とネイティブの参照。表から作る。
 GEN_EXPORTS = tuple(dict.fromkeys(e for spec in KINDS.values() for e in spec["exports"]))
 BUILDS = ("scalar", "simd128")
@@ -492,7 +529,7 @@ def load_cases(path):
 
 def load_expect(v):
     # 入力の JSON の任意の欄 `cases`（ケースごとの期待）を読む。比べ方と寸法は保存の形や manifest の中の値でなく、ここから決める。
-    # 各項は name・kind・dims（種類の表の寸法の鍵と正の整数）と、任意の simd_sum_order_differs（kind が gemm のときだけ。
+    # 各項は name・kind・dims（種類の表の寸法の鍵と、種類の寸法の規則に合う整数）と、任意の simd_sum_order_differs（kind が gemm のときだけ。
     # simd128 版の gemm_simd が scalar の参照と別の和の順で走ることを期待する印）。
     if not isinstance(v, list) or not v:
         die("cases must be a non-empty list")
@@ -507,9 +544,8 @@ def load_expect(v):
             die("an expected case kind is unknown")
         if not isinstance(dims, dict) or set(dims) != set(KINDS[kind]["dims"]):
             die("an expected case has wrong dimensions")
-        for dv in dims.values():
-            if not isinstance(dv, int) or isinstance(dv, bool) or dv <= 0:
-                die("an expected case dimension is invalid")
+        if not dims_ok(kind, dims.values()):
+            die("an expected case dimension is invalid")
         flat = e.get("simd_sum_order_differs", False)
         if not isinstance(flat, bool) or (flat and kind != "gemm"):
             die("an expected case flag is invalid")
@@ -598,9 +634,11 @@ def load_manifest(dirpath, rows, expect=None):
         dims = {}
         for key in spec["dims"]:
             v = c[key]
-            if not isinstance(v, int) or isinstance(v, bool) or v <= 0:
+            if not isinstance(v, int) or isinstance(v, bool):
                 die("manifest case dimension is invalid")
             dims[key] = v
+        if not dims_ok(kind, dims.values()):
+            die("manifest case dimension is invalid")
         for key, ok in spec["fields"]:
             if not ok(c[key]):
                 die("manifest case field is invalid")

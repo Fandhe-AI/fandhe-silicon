@@ -47,3 +47,55 @@ cargo test -p fandhe-silicon-contract --features test-support --test cpu_ops_gem
 ```
 
 x86_64 のビルドで観測した結果は `5 passed; 0 failed; 0 ignored`（`cfg` を持つ 1 本はコンパイルされない）。
+
+## Node での照合の種類（2/4）
+
+private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks.md` の TASK-2449。親 Issue は #2344、この節（2/4）は #21953。
+
+### 所在
+
+| 項目 | 内容 |
+| ---- | ---- |
+| 照合のスクリプト | `scripts/wasm-node-check.sh`（`KINDS` の種類 `gemm-zero` と、各種類の欄 `zero_dims`。関数 `dims_ok`） |
+| 回帰テスト | `scripts/test-wasm-node-check.sh` の項目 141〜150（合成のケース `zero-gemm-<名前>`。入力の名前は上の表の 8 通り）と、項目 22 の合成の入力 `zero-rows.json` |
+| 関連の頁 | `docs/wasm32-native-parity.md` |
+
+### 種類 `gemm-zero`
+
+| 項目 | 値 |
+| ---- | -- |
+| manifest の鍵 | `name`・`kind`・`m`・`k`・`n`・`a_file`・`b_file`・`native_scalar_file`・`a_sha256`・`b_sha256`・`native_scalar_sha256`（`gemm` と同じ） |
+| ファイル | `a`（m×k 語）・`b`（k×n 語）・`native-scalar`（m×n 語）。1 語 4 バイト。語数 0 のファイルは長さ 0 で、sha256 は空の列の値を照らす |
+| 任意の組 | `native_neon_file`・`native_neon_sha256`（m×n 語。`gemm` と同じ） |
+| export | `gemm_scalar`・`gemm_simd` |
+| 閾値の比べ・CPU 参照の比べ・欄 `bits` | なし。どの (export, build) の組も `native-scalar` と語ごとのビットの完全一致で比べる |
+| 寸法の規則（欄 `zero_dims`） | 真。寸法は 0 以上の整数で、少なくとも 1 つが 0 |
+
+ほかの 6 つの種類は欄 `zero_dims` が偽で、寸法は正の整数だけを受ける。どの種類でも寸法は整数で、真偽値は受けない。規則は manifest の読み込みと期待のケース（`--expect-cases`）の読み込みの両方で `dims_ok` が判定し、外れた入力は `manifest case dimension is invalid`・`an expected case dimension is invalid` で終了コード 2 になる。
+
+語数 0 の出力の行は、`count: <行> mismatches=0 n=0` を出して比べた行に数え、`match` になる。出力の語数が 0 でなければ `mismatch (length expected 0 got <語数>)`。保存の形の数え直しは語数 0 の行を `recount:` の行（`n=0`）として出し、`recount-summary:` の `zero` に数える（`uncompared` には入れない）。
+
+この節の差分は照合側だけで、`wasm-parity-host gen` は種類 `gemm-zero` の manifest を出力せず、`wasm/node/cases.json` にこの種類の行は無い。回帰テストは合成の manifest で流す。
+
+### 回帰テスト
+
+| 項目 | 入力 | 期待 |
+| ---- | ---- | ---- |
+| 141 | m・n が 0 のケースと k が 0 のケース（5 ケース × 4 組）の出力が参照の写し | 20 行とも `match`。`count:` は m・n が 0 なら `n=0`、k が 0 なら `n=6`・`n=35`。空の列の sha256 の行を出し、`t1:`・`cpu-count:`・`bits-count:` の行は無い。`recount-summary: rows=20 zero=20 nonzero=0 uncompared=0` |
+| 142 | 141 の保存の形を `--recount` と `--recount --expect-cases` で数え直す | 長さ 0 のファイルが保存され、どちらも終了コード 0 で `recount-uncompared:` の行は無い |
+| 143 | k が 0 のケースの出力の 1 語を `-0.0`・番兵・非 0 に替える（simd128 の `gemm_simd` の行。scalar の `gemm_scalar` の行も `-0.0` で） | 終了コード 1、`mismatch (mismatches 1/6)`、数え直しで `nonzero=1` |
+| 144 | m が 0 のケースの出力を 1 語にする | `mismatch (length expected 0 got 1)` |
+| 145 | 寸法が全部正の `gemm-zero` の manifest と期待のケース | どちらも終了コード 2。Node の本体を起動しない |
+| 146 | `gemm-zero` の寸法に負の値・文字列・`true`・`false` | manifest・期待のどちらも終了コード 2 |
+| 147 | 既存の `gemm`・`topk`・`elementwise` の manifest の寸法 0、`gemm`・`topk` の期待の寸法 0 | どれも終了コード 2（規則は変わらない） |
+| 148 | ファイルの長さが寸法と合わない・sha256 が合わない | 終了コード 2（`manifest file length mismatch`・`manifest sha256 mismatch`） |
+| 149 | `native-neon` の行（組のファイルあり・なし）、`topk_scalar` の行、`gemm-zero` の期待に付けた `simd_sum_order_differs` | あり `match`、なし `not-run (reference-unavailable)`、export の違いと印は終了コード 2 |
+| 150 | 本物の node で、出力を 0 で埋めて 0 を返す偽の glue に m が 0 と k が 0 のケースを当てる | m が 0 は長さ 0 の `.bin`、k が 0 は全語 0 の `.bin`。glue が受けた `a`・`b` の長さが寸法どおり |
+
+### 確かめ方
+
+```sh
+make test-wasm-node-check
+```
+
+観測した結果は `passed: 768, failed: 0`（この節の前は 732）。実物の glue に空の配列を渡す実行は、実物の入力に `gemm-zero` の行が入る節で確かめる。
