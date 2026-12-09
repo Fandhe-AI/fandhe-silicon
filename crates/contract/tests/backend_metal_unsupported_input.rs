@@ -1,6 +1,6 @@
 //! Metal の背後実装が、他の言語の中身の整った入力を `unsupported-input` で拒み、受け付けた形の入力の生成の失敗と `kind` で区別できることを、公開の口だけから確かめる（TASK-244 のポインタ）。
 //!
-//! `Device::compute` が返す `ComputeOps::create_pipeline` を呼び、返る `ContractError` の値を照らす。
+//! `Device::compute` が返す `ComputeOps::create_pipeline` と `create_pipeline_checked` を呼び、返る `ContractError` の値を照らす。
 //! どの試験も Metal の device に触るので ignore を付け、専用の device の回でだけ流す。
 //! どの試験も本体を別のスレッドで流し、上限の時間を過ぎたら失敗とする。
 //! macOS 以外ではこのファイルは 0 件になる。説明は `docs/metal-unsupported-input.md`。
