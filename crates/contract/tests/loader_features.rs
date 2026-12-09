@@ -1,0 +1,138 @@
+//! `crates/contract/Cargo.toml` の `ash`・`cudarc` の宣言を固定する試験（TASK-230）。
+//!
+//! `ash` を静的リンクの feature（`linked`）にすると Vulkan のローダが無い環境でリンクに失敗するため、
+//! `loaded` で実行時に読み込む。`cudarc` は `fallback-dynamic-loading` で CUDA のドライバを実行時に読み込む。
+//! どちらも `default-features = false` で、feature の集合が期待と完全に一致することを確かめる。
+//! 判定は純粋関数 `problems` に分け、実物の本文の `ash`・`cudarc` の行だけを変えた入力を渡す陽性対照を常設する。
+//! 条件のない試験で、device には触らない。想定外の形は黙って通さず、問題として積んで落とす。
+
+use std::collections::BTreeSet;
+
+const ASH: (&str, &[&str]) = ("ash", &["loaded", "std"]);
+const CUDARC: (&str, &[&str]) = (
+    "cudarc",
+    &["driver", "nvrtc", "fallback-dynamic-loading", "cuda-12060"],
+);
+const DEFAULT_OFF: &str = "default-features = false";
+
+/// 行頭が `<name> = ` の行を探す。ちょうど 1 本でなければ `Err`。
+fn find_line<'a>(text: &'a str, name: &str) -> Result<&'a str, String> {
+    let prefix = format!("{name} = ");
+    let found: Vec<&str> = text
+        .lines()
+        .filter(|l| l.trim_start().starts_with(&prefix))
+        .collect();
+    if found.len() == 1 {
+        Ok(found[0])
+    } else {
+        Err(format!("expected one `{name}` line, found {}", found.len()))
+    }
+}
+
+/// 行の `features = [...]` の要素の集合。形が読めなければ `Err`。
+fn feature_set(line: &str) -> Result<BTreeSet<String>, String> {
+    let rest = line.replace(DEFAULT_OFF, "");
+    let start = rest
+        .find("features = [")
+        .ok_or_else(|| format!("no features array in line: {line}"))?;
+    let body = &rest[start + "features = [".len()..];
+    let end = body
+        .find(']')
+        .ok_or_else(|| format!("unterminated features array in line: {line}"))?;
+    let mut set = BTreeSet::new();
+    for item in body[..end].split(',') {
+        let item = item.trim();
+        if item.is_empty() {
+            continue;
+        }
+        let name = item
+            .strip_prefix('"')
+            .and_then(|s| s.strip_suffix('"'))
+            .ok_or_else(|| format!("unquoted feature `{item}` in line: {line}"))?;
+        set.insert(name.to_string());
+    }
+    Ok(set)
+}
+
+/// 違反を文字列で返す。空なら宣言は期待どおり。
+fn problems(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for (name, expected) in [ASH, CUDARC] {
+        let line = match find_line(text, name) {
+            Ok(l) => l,
+            Err(e) => {
+                out.push(e);
+                continue;
+            }
+        };
+        if !line.contains(DEFAULT_OFF) {
+            out.push(format!("`{name}` does not set `{DEFAULT_OFF}`"));
+        }
+        match feature_set(line) {
+            Ok(set) => {
+                let want: BTreeSet<String> = expected.iter().map(|s| s.to_string()).collect();
+                if set != want {
+                    out.push(format!("`{name}` features are {set:?}, expected {want:?}"));
+                }
+                if name == "ash" && set.contains("linked") {
+                    out.push("`ash` enables the static-linking feature `linked`".to_string());
+                }
+            }
+            Err(e) => out.push(e),
+        }
+    }
+    out
+}
+
+/// `<name> = ` の行 1 本だけに `f` を当てた本文を返す。変更が起きなければ落とす。
+fn with_line_changed(text: &str, name: &str, f: impl Fn(&str) -> String) -> String {
+    let line = find_line(text, name).expect("the line exists");
+    let changed = text.replacen(line, &f(line), 1);
+    assert_ne!(changed, text, "the input must actually change");
+    changed
+}
+
+const REAL: &str = include_str!("../Cargo.toml");
+
+// BUILD-7
+#[test]
+fn the_manifest_declares_the_dynamic_loading_features() {
+    assert_eq!(problems(REAL), Vec::<String>::new());
+    assert!(!find_line(REAL, "ash").unwrap().contains("\"linked\""));
+}
+
+#[test]
+fn a_static_linking_feature_is_reported() {
+    let text = with_line_changed(REAL, "ash", |l| {
+        l.replace("\"loaded\", \"std\"", "\"loaded\", \"std\", \"linked\"")
+    });
+    assert!(!problems(&text).is_empty());
+}
+
+#[test]
+fn a_changed_cudarc_feature_set_is_reported() {
+    let removed = with_line_changed(REAL, "cudarc", |l| l.replace("\"nvrtc\", ", ""));
+    assert!(!problems(&removed).is_empty());
+    let added = with_line_changed(REAL, "cudarc", |l| {
+        l.replace("\"cuda-12060\"", "\"cuda-12060\", \"static-linking\"")
+    });
+    assert!(!problems(&added).is_empty());
+}
+
+#[test]
+fn default_features_left_on_is_reported() {
+    for name in ["ash", "cudarc"] {
+        let text = with_line_changed(REAL, name, |l| l.replace("default-features = false, ", ""));
+        assert!(!problems(&text).is_empty(), "{name}");
+    }
+}
+
+#[test]
+fn unreadable_shapes_are_reported() {
+    let missing = REAL.replace("\nash = ", "\nash_gone = ");
+    assert!(!problems(&missing).is_empty());
+    let twice = format!("{REAL}\nash = {{ version = \"=0.38.0\" }}\n");
+    assert!(!problems(&twice).is_empty());
+    let unclosed = with_line_changed(REAL, "cudarc", |l| l.replace("]", ""));
+    assert!(!problems(&unclosed).is_empty());
+}
