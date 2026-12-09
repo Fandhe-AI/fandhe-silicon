@@ -32,7 +32,7 @@ module は `crates/contract/src/lib.rs` で、単体試験のビルドの `backe
 | バイト列 | f32・u16 とも little endian。4 の倍数でない長さは拒否 |
 | 行の書式 | `input shape=<形> kind=<v1\|v2> name=<a_f32\|b_f32\|a_f16\|b_f16> len=<要素数> sha256=<64 桁>`、`output shape=<形> kind=<v1\|v2> entry=<入口名> len=<要素数> sha256=<64 桁>` |
 
-積・切り上げ・`u32` への変換は checked で、確保は `try_reserve_exact` で行い、失敗は値を含まない固定の文言のエラーで返す。
+積・切り上げ・`u32` への変換は checked で行う。入力・参照・詰め物・語の列の組み立ての確保は `try_reserve_exact` で行い、失敗は値を含まない固定の文言のエラーで返す。バイト列への変換と行の文字列の組み立ての確保は通常の確保で、失敗を返さない。
 
 device に触らない試験（`pure_tests`）:
 
