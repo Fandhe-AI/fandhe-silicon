@@ -17,7 +17,8 @@ use fandhe_silicon_core::parity::gemm_inputs::{
     GEMM_INPUT_SEED, GemmGateRow, SplitMix64, generate_f32,
 };
 use wasm_parity_host::{
-    GEMM_CASES, GEMM_ORDER_CASES, GenError, build_cases, f32_le_bytes, generate, run,
+    GEMM_CASES, GEMM_ORDER_CASES, GEMM_ZERO_CASES, GenError, build_cases, f32_le_bytes, generate,
+    run,
 };
 
 /// 試験ごとの一時ディレクトリ。破棄で消す。
@@ -130,6 +131,7 @@ fn manifest_hashes_match_files() {
             + ELEMENTWISE_SPECIAL_CASES.len()
             + TOPK_E3_CASES.len()
             + TOPK_SENTINEL_CASES.len()
+            + GEMM_ZERO_CASES.len()
             + GEMM_ORDER_CASES.len()
     );
     for (i, case) in cases.iter().enumerate() {
@@ -463,6 +465,7 @@ fn topk_manifest_entries_match_files() {
             + ELEMENTWISE_SPECIAL_CASES.len()
             + TOPK_E3_CASES.len()
             + TOPK_SENTINEL_CASES.len()
+            + GEMM_ZERO_CASES.len()
             + GEMM_ORDER_CASES.len()
     );
     let mut want = [
@@ -663,6 +666,7 @@ fn elementwise_manifest_entries_match_files() {
             + ELEMENTWISE_SPECIAL_CASES.len()
             + TOPK_E3_CASES.len()
             + TOPK_SENTINEL_CASES.len()
+            + GEMM_ZERO_CASES.len()
             + GEMM_ORDER_CASES.len()
     );
     let mut want = vec![
@@ -923,6 +927,7 @@ fn signed_zero_manifest_entries_match_files() {
             + ELEMENTWISE_SPECIAL_CASES.len()
             + TOPK_E3_CASES.len()
             + TOPK_SENTINEL_CASES.len()
+            + GEMM_ZERO_CASES.len()
             + GEMM_ORDER_CASES.len()
     );
     let mut want = [
@@ -1182,6 +1187,7 @@ fn gemm_special_manifest_entries_match_files() {
             + ELEMENTWISE_SPECIAL_CASES.len()
             + TOPK_E3_CASES.len()
             + TOPK_SENTINEL_CASES.len()
+            + GEMM_ZERO_CASES.len()
             + GEMM_ORDER_CASES.len()
     );
     let mut want = [
@@ -1437,6 +1443,7 @@ fn elementwise_special_manifest_entries_match_files() {
             + ELEMENTWISE_SPECIAL_CASES.len()
             + TOPK_E3_CASES.len()
             + TOPK_SENTINEL_CASES.len()
+            + GEMM_ZERO_CASES.len()
             + GEMM_ORDER_CASES.len()
     );
     let mut want = [
@@ -1593,7 +1600,11 @@ fn topk_e3_manifest_entry_matches_files() {
         + ELEMENTWISE_SPECIAL_CASES.len();
     assert_eq!(
         keys.len(),
-        all_before + TOPK_E3_CASES.len() + TOPK_SENTINEL_CASES.len() + GEMM_ORDER_CASES.len()
+        all_before
+            + TOPK_E3_CASES.len()
+            + TOPK_SENTINEL_CASES.len()
+            + GEMM_ZERO_CASES.len()
+            + GEMM_ORDER_CASES.len()
     );
     let mut want = [
         "name",
@@ -1770,8 +1781,9 @@ fn native_neon_reference_is_written() {
     let text = fs::read_to_string(dir.path().join("manifest.json")).unwrap();
     let files = manifest_values(&text, "native_neon_file");
     let hashes = manifest_values(&text, "native_neon_sha256");
-    assert_eq!(files.len(), GEMM_CASES.len() + ELEMENTWISE_CASES.len());
-    assert_eq!(hashes.len(), GEMM_CASES.len() + ELEMENTWISE_CASES.len());
+    let want_len = GEMM_CASES.len() + ELEMENTWISE_CASES.len() + GEMM_ZERO_CASES.len();
+    assert_eq!(files.len(), want_len);
+    assert_eq!(hashes.len(), want_len);
     for (i, case) in build_cases().unwrap().iter().enumerate() {
         assert_eq!(files[i], format!("{}.native-neon.bin", case.name));
         let bytes = fs::read(dir.path().join(&files[i])).unwrap();
@@ -1801,6 +1813,7 @@ fn native_neon_elementwise_reference_is_written() {
         .iter()
         .map(|c| c.name)
         .chain(ELEMENTWISE_CASES.iter().map(|c| c.name))
+        .chain(GEMM_ZERO_CASES.iter().map(|c| c.name))
         .map(|n| format!("{n}.native-neon.bin"))
         .collect();
     assert_eq!(files, want_names);
