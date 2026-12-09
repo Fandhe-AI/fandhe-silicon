@@ -106,33 +106,9 @@ pub fn judge_false_positive(classes: &[HarmlessClass]) -> Result<FalsePositiveRe
             HarmlessClass::NotRun { reason } => inc(not_run.entry(reason.clone()).or_insert(0))?,
         }
     }
-    let not_run: Vec<(String, u64)> = not_run.into_iter().collect();
-    let denominator = f
-        .checked_add(n)
-        .and_then(|v| v.checked_add(u))
-        .ok_or(DetectError::Overflow)?;
-    if denominator == 0 {
-        return Ok(FalsePositiveResult {
-            false_positive: f,
-            negative: n,
-            indeterminate: u,
-            not_run,
-            bounds: None,
-            label: RateLabel::Indeterminate {
-                reason: REASON_EMPTY_DENOMINATOR,
-            },
-        });
-    }
-    let b = bounds(f, n, u)?;
-    let label = false_positive_label(&b)?;
-    Ok(FalsePositiveResult {
-        false_positive: f,
-        negative: n,
-        indeterminate: u,
-        not_run,
-        bounds: Some(b),
-        label,
-    })
+    let mut r = judge_false_positive_counts(f, n, u)?;
+    r.not_run = not_run.into_iter().collect();
+    Ok(r)
 }
 
 /// 誤検出・陰性・判定不能の件数から偽陽性率の下限・上限とラベルを出す。規則は [`judge_false_positive`] と同じ。

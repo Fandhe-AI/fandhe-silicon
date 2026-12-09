@@ -203,7 +203,9 @@ pub fn judge_cell_counts(
     } else {
         match &bounds {
             Some(b) => self::label(b)?,
-            None => return Err(DetectError::ZeroDenominator),
+            None => RateLabel::Indeterminate {
+                reason: REASON_FEWER_THAN_MIN,
+            },
         }
     };
     Ok(CellResult {
