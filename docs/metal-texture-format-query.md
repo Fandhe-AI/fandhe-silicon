@@ -26,6 +26,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 16 ビット系 15 鍵の問合せと作成の device の要る試験（TASK-1316 の 3/4） | `crates/contract/tests/backend_metal_texture_format_query.rs`（feature と cfg は上の 3/4 の行と同じ） | 下の「16 ビット系 15 鍵の問合せと作成の device の要る試験（TASK-1316 の 3/4）」 |
 | BC 14 鍵の問合せと作成の device の要る試験（TASK-1319 の 3/4） | `crates/contract/tests/backend_metal_texture_format_query.rs`（feature と cfg は上の 3/4 の行と同じ） | 下の「BC 14 鍵の問合せと作成の device の要る試験（TASK-1319 の 3/4）」 |
 | ETC2・EAC 10 鍵と ASTC 42 鍵の問合せと作成の device の要る試験（TASK-1320 の 3/4） | `crates/contract/tests/backend_metal_texture_format_query.rs`（feature と cfg は上の 3/4 の行と同じ） | 下の「ETC2・EAC 10 鍵と ASTC 42 鍵の問合せと作成の device の要る試験（TASK-1320 の 3/4）」 |
+| depth-stencil 5 鍵の問合せと作成の device の要る試験（TASK-1321 の 3/4） | `crates/contract/tests/backend_metal_texture_format_query.rs`（feature と cfg は上の 3/4 の行と同じ） | 下の「depth-stencil 5 鍵の問合せと作成の device の要る試験（TASK-1321 の 3/4）」 |
 
 ## 8 ビット系 15 形式の鍵の表（1/4）
 
@@ -1209,6 +1210,27 @@ cargo test -p fandhe-silicon-contract --all-features --lib backend_metal::textur
 ```
 
 それぞれ `4 passed`・`5 passed`・`6 passed`（いずれも `0 failed; 0 ignored`）になる。
+
+## depth-stencil 5 鍵の問合せと作成の device の要る試験（TASK-1321 の 3/4）
+
+どの試験も `#[ignore]` 付きで、`ComputeOnly`・`Graphics` の両プロファイルで流す。macOS 以外では 0 件になる。期待は定数 `DEPTH_STENCIL_EXPECTED`（`S2`・理由なし・`RuntimeApi`）から作り、`query_ex` の結果からは作らない。Apple2 以上の device を前提にする。
+
+| 試験 | 呼ぶ口 | 照らす値 |
+| ---- | ------ | -------- |
+| `depth_stencil_format_keys_pass_the_common_frame` | `check_texture_format_queries`・`check_texture_format_features`（`TEXTURE_FORMAT_ROWS` 全行）・`check_rowless_texture_format_keys`・`texture_format_keys_without_rows`・`query_ex` | 5 組が `TEXTURE_FORMAT_ROWS` の組と 1 回ずつ一致する。4 つの検査が通り、5 鍵とも期待の値で `Unsupported` でない。鍵ごとの level・理由・根拠を 1 行ずつ出す |
+| `depth_stencil_queries_match_2d_texture_creation` | `query_ex`・`TextureOps::create_texture`・`destroy_texture` | 5 鍵とも期待の値。2D・`block_dimensions()` の 4 倍の大きさ・mip 1・sample 1・`TEXTURE_BINDING \| COPY_DST` の作成の可否が問合せの level と一致する。作れたときはテクスチャの問い合わせ 9 つが入力と等しく、作れないときのエラーは `Unsupported`（`create_texture`・Metal） |
+| `depth_stencil_formats_create_render_attachment_textures` | `query_ex`・`TextureOps::create_texture`・`destroy_texture` | 5 鍵とも期待の値。2D・4x4・mip 1・sample 1・`RENDER_ATTACHMENT \| TEXTURE_BINDING` の作成が `Ok` になり、テクスチャの問い合わせ 9 つが入力と等しい |
+
+全形式の作成は `backend_metal_texture` の `every_provided_format_creates_a_2d_texture` が確かめる。
+
+### 確かめ方
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-metal,graphics,test-support --test backend_metal_texture_format_query
+cargo clippy -p fandhe-silicon-contract --target aarch64-apple-darwin --test backend_metal_texture_format_query --features backend-metal,graphics,test-support -- -D warnings
+```
+
+Linux では 1 本目は `running 0 tests` になる。
 
 ## 段
 
