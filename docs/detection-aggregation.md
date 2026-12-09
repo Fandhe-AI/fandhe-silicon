@@ -104,3 +104,44 @@
 
 - `cargo test --manifest-path measure/Cargo.toml --locked -p measure-detect --lib false_positive`
 - `make measure-verify`
+
+## 経路ごとの合算と全経路で未達の読み（3/6）
+
+### 所在
+
+| 物 | パス |
+| -- | ---- |
+| 経路の型・合算・全経路の関数 | `measure/crates/detect/src/route.rs` |
+
+### Route
+
+`Metal`・`Vulkan`・`Cuda` の 3 つ。`Route::ALL` はこの順。
+
+### judge_route
+
+`Route` と `CellResult` の列を受けて `RouteResult` を返す。
+
+| 項目 | 動き |
+| ---- | ---- |
+| 足す欄 | 検出・見逃し・判定不能。セルのラベルに関わらず足す |
+| 足さない欄 | 型で拒否・等価・流していない |
+| 分母が 0 | `Err` にならず、`bounds` は `None`、ラベルは `Indeterminate { reason: REASON_EMPTY_DENOMINATOR }` |
+| 分母が 0 より大きい | `rate::bounds` と `rate::label` を呼ぶ |
+| 件数のあふれ | `Err(Overflow)` |
+
+セルの規則と違い、`MIN_CELL_DENOMINATOR` と未接続の規則は当てない。件数 5 のセル 1 つでも経路のラベルが出る。
+
+### all_routes
+
+3 経路の `RouteResult` を受けて `AllRoutes` を返す。
+
+| 入力 | 返し |
+| ---- | ---- |
+| 3 つすべてのラベルが `Ng` | `Hits` |
+| どれかのラベルが `Ok` | `DoesNotHit` |
+| ほか | `Indeterminate` |
+
+### 確かめ方
+
+- `cargo test --manifest-path measure/Cargo.toml --locked -p measure-detect --lib route`
+- `make measure-verify`

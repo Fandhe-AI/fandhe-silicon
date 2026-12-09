@@ -4,6 +4,7 @@
 //! 変異体 1 件の入力から分類を出す `classify` を持つ。
 //! 無害な変異体 1 件の入力から分類を出す `harmless::classify_harmless` も持つ。
 //! 無害な変異体の分類の列から偽陽性率の下限・上限とラベルを出す `false_positive::judge_false_positive` も持つ。
+//! セルの集計結果を経路ごとに合算して下限・上限とラベルを出す `route::judge_route` と、3 経路のラベルから全経路で未達に当たるかを出す `route::all_routes` も持つ。
 //! 件数から検出率の下限・上限を出す `rate::bounds`・ラベルを出す `rate::label`・セルのラベルを出す `rate::judge_cell` も持つ。
 //! 件数を引数で受けて下限・上限とラベルを 1 行の JSON で出すコマンド `detect-bounds`（`src/bin/`）もある。
 //! 本 crate は device に触れず、ファイルを読まず、時計を使わない。
@@ -14,6 +15,7 @@ pub mod classify;
 pub mod false_positive;
 pub mod harmless;
 pub mod rate;
+pub mod route;
 
 use std::fmt;
 
