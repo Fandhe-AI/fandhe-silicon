@@ -3008,4 +3008,26 @@ mod tests {
             g.create_render_encoder(&RenderTargetHandle::__backend_new(5, t.__backend_id(), 5));
         assert_eq!(g.submit_render(next, &[]).expect("next").sequence, 2);
     }
+
+    #[cfg(feature = "graphics")]
+    #[test]
+    fn device_shares_query_set_table_with_graphics() {
+        let device = StubDevice::new(DeviceRequest {
+            backend: BackendKind::Vulkan,
+            profile: Profile::Graphics,
+            ownership: DeviceOwnership::Shared,
+        });
+        let sets = device.query_sets().expect("query sets");
+        let g = device.graphics().expect("graphics");
+        let set = sets
+            .create_query_set(&QuerySetDescriptor::new(QueryType::Timestamp, 4))
+            .expect("set");
+        let target = g
+            .create_offscreen_target(1, 1, PixelFormat::Rgba8Unorm)
+            .expect("target");
+        let mut enc = g.create_render_encoder(&target);
+        assert!(g.write_timestamp(&mut enc, &set, 0).is_ok());
+        sets.destroy(set);
+        assert!(is_invalid_argument(g.submit_render(enc, &[]).map(|_| ())));
+    }
 }
