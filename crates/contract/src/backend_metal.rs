@@ -23649,48 +23649,59 @@ mod imp {
                 assert_eq!(read_u32s(&device, &dst, 16), expected);
             }
 
+            /// 8×8×8 の GEMM のパイプラインへ `a`・`b` を束縛して 1 回投入し、出力の `f32` の列を返す。
+            fn run_gemm8(
+                device: &MetalDevice,
+                p: &PipelineHandle,
+                a: &[f32],
+                b: &[f32],
+            ) -> Vec<f32> {
+                use crate::backend_metal::gemm8_check::SIDE;
+                let to_words =
+                    |values: &[f32]| -> Vec<u32> { values.iter().map(|v| v.to_bits()).collect() };
+                let a_buf = buffer_of(device, &to_words(a));
+                let b_buf = buffer_of(device, &to_words(b));
+                let c_buf = zeroed(device, (SIDE * SIDE) as u64);
+                let mut enc = device.create_encoder();
+                device
+                    .dispatch_ex(
+                        &mut enc,
+                        p,
+                        &[
+                            Binding::new(0, &a_buf, 0),
+                            Binding::new(1, &b_buf, 0),
+                            Binding::new(2, &c_buf, 0),
+                        ],
+                        &[],
+                        [1, 1, 1],
+                        [SIDE as u32, SIDE as u32, 1],
+                        &[],
+                    )
+                    .expect("dispatch_ex");
+                submit_and_wait(device, enc);
+                read_u32s(device, &c_buf, (SIDE * SIDE) as u64)
+                    .into_iter()
+                    .map(f32::from_bits)
+                    .collect()
+            }
+
             /// TASK-774 のポインタ（COMP-99・ART-13）。`GEMM_8X8X8` を `Safe` と `Fast` の `MslWithOptions` で作って投入し、
             /// 出力を CPU の参照と比べる。`Safe` は最大絶対誤差が 1e-3 未満のときだけ合格で、`Fast` は誤差を標準出力に出すだけ。
             #[test]
             #[ignore = "touches the Metal device; run only in a dedicated device session"]
             fn msl_with_options_gemm_dispatch_matches_reference_for_safe_and_reports_fast() {
                 use crate::backend_metal::gemm8_check::{
-                    SIDE, inputs, max_abs_error, reference, report_line, safe_is_within_tolerance,
+                    inputs, max_abs_error, reference, report_line, safe_is_within_tolerance,
                 };
                 let device = new_device();
                 let (a, b) = inputs();
                 let expected = reference(&a, &b);
-                let to_words =
-                    |values: &[f32]| -> Vec<u32> { values.iter().map(|v| v.to_bits()).collect() };
                 let layout = BindingLayout::new(vec![0, 1, 2]);
                 for (mode, name) in [(MslMathMode::Safe, "Safe"), (MslMathMode::Fast, "Fast")] {
                     let p = device
                         .create_pipeline(msl_with_options(GEMM_8X8X8, mode), &layout)
                         .expect("create_pipeline");
-                    let a_buf = buffer_of(&device, &to_words(&a));
-                    let b_buf = buffer_of(&device, &to_words(&b));
-                    let c_buf = zeroed(&device, (SIDE * SIDE) as u64);
-                    let mut enc = device.create_encoder();
-                    device
-                        .dispatch_ex(
-                            &mut enc,
-                            &p,
-                            &[
-                                Binding::new(0, &a_buf, 0),
-                                Binding::new(1, &b_buf, 0),
-                                Binding::new(2, &c_buf, 0),
-                            ],
-                            &[],
-                            [1, 1, 1],
-                            [SIDE as u32, SIDE as u32, 1],
-                            &[],
-                        )
-                        .expect("dispatch_ex");
-                    submit_and_wait(&device, enc);
-                    let out: Vec<f32> = read_u32s(&device, &c_buf, (SIDE * SIDE) as u64)
-                        .into_iter()
-                        .map(f32::from_bits)
-                        .collect();
+                    let out = run_gemm8(&device, &p, &a, &b);
                     let error = max_abs_error(&expected, &out);
                     println!("{}", report_line(name, error));
                     if mode == MslMathMode::Safe {
@@ -23714,8 +23725,6 @@ mod imp {
                 let device = new_device();
                 let (a, b) = inputs();
                 let expected = reference(&a, &b);
-                let to_words =
-                    |values: &[f32]| -> Vec<u32> { values.iter().map(|v| v.to_bits()).collect() };
                 let p = device
                     .create_pipeline(
                         PipelineInput::Msl {
@@ -23725,30 +23734,7 @@ mod imp {
                         &BindingLayout::new(vec![0, 1, 2]),
                     )
                     .expect("create_pipeline");
-                let a_buf = buffer_of(&device, &to_words(&a));
-                let b_buf = buffer_of(&device, &to_words(&b));
-                let c_buf = zeroed(&device, (SIDE * SIDE) as u64);
-                let mut enc = device.create_encoder();
-                device
-                    .dispatch_ex(
-                        &mut enc,
-                        &p,
-                        &[
-                            Binding::new(0, &a_buf, 0),
-                            Binding::new(1, &b_buf, 0),
-                            Binding::new(2, &c_buf, 0),
-                        ],
-                        &[],
-                        [1, 1, 1],
-                        [SIDE as u32, SIDE as u32, 1],
-                        &[],
-                    )
-                    .expect("dispatch_ex");
-                submit_and_wait(&device, enc);
-                let out: Vec<f32> = read_u32s(&device, &c_buf, (SIDE * SIDE) as u64)
-                    .into_iter()
-                    .map(f32::from_bits)
-                    .collect();
+                let out = run_gemm8(&device, &p, &a, &b);
                 assert_eq!(out.len(), SIDE * SIDE);
                 println!("{}", report_line("Default", max_abs_error(&expected, &out)));
             }
