@@ -210,3 +210,60 @@
 - `cargo test --manifest-path measure/Cargo.toml --locked -p measure-detect --lib aggregate`
 - `cargo test --manifest-path measure/Cargo.toml --locked -p measure-detect --lib report`
 - `make measure-verify`
+
+## 集約を出すコマンドと境界の入力の試験（5/6）
+
+### 所在
+
+| もの | 場所 |
+| ---- | ---- |
+| コマンド | `measure/crates/detect/src/bin/detect-aggregate.rs` |
+| 件数からセルの結果を出す関数 | `measure_detect::rate::judge_cell_counts` |
+| 件数から偽陽性率の結果を出す関数 | `measure_detect::false_positive::judge_false_positive_counts` |
+| 分類から JSON までの連鎖の試験 | `measure/crates/detect/tests/aggregation.rs` |
+| コマンドの起動の試験 | `measure/crates/detect/tests/detect_aggregate_cmd.rs` |
+
+### コマンドの使い方
+
+`detect-aggregate [--cell <route>:<class>:<d>,<m>,<u>]... [--cell-disconnected <route>:<class>]... --fp <f>,<n>,<u>`
+
+`judge_cell_counts`・`judge_false_positive_counts`・`aggregate`・`render_json` を呼び、1 行の JSON を標準出力に出す。閾値を差し替える口はない。
+
+| 引数 | 形式 |
+| ---- | ---- |
+| `route` | `metal`・`vulkan`・`cuda` |
+| `class` | `[A-Za-z0-9_-]` の 1〜32 字 |
+| 件数 | ASCII の数字だけの `u64` |
+| `--cell` | 接続したセル。件数は `,` で 3 つ |
+| `--cell-disconnected` | 未接続のセル。判定不能で出る |
+| `--fp` | ちょうど 1 回。件数は `,` で 3 つ |
+
+### 終了コード
+
+| コード | 当たる入力 |
+| ------ | ---------- |
+| 0 | 出力した（`--help`・`-h` を含む。分母 0 も 0） |
+| 1 | 同じ経路とクラスの重複・件数のあふれ。標準出力は空 |
+| 2 | 形式の誤り・`--fp` が 0 回か 2 回以上・未知のオプション・位置引数。計算より先に判定する |
+
+標準エラーは固定の英語の文言と引数の番号だけで、入力の値は出さない。
+
+### 試験
+
+| 試験 | 入力 | 期待 |
+| ---- | ---- | ---- |
+| `chain_all_routes_shortfall` | 3 経路とも見逃し 10・陰性 20 | `ng`・`all-routes-shortfall`・`hits` |
+| `chain_partial_shortfall_by_cell` | 3 経路に検出 10・Metal に見逃し 10 のセル | `ng`・`partial-shortfall`・`does-not-hit` |
+| `chain_partial_shortfall_by_false_positive` | 検出 10・誤検出 2・陰性 18 | `ng`・`partial-shortfall` |
+| `chain_reading_undetermined` | 2 経路に見逃し 10・CUDA はセル無し | `ng`・`reading-undetermined`・`indeterminate` |
+| `chain_ok` | 3 経路に検出 10・陰性 20 | `ok`・`none` |
+| `chain_unresolved` | 検出 10・陰性 18・判定不能 2 | `unresolved`・`none` |
+| `false_positive_*` | 誤検出 1 に陰性 19 / 18 / 20 | `Ok` / `Ng` / `Ok` |
+| `detect_aggregate_cmd` の各試験 | 上の入力と、未接続・分母 0・重複・あふれ・誤用 | 終了コードと 1 行の JSON・標準エラーに値が出ないこと |
+
+### 確かめ方
+
+- `cargo test --manifest-path measure/Cargo.toml --locked -p measure-detect --test aggregation`
+- `cargo test --manifest-path measure/Cargo.toml --locked -p measure-detect --test detect_aggregate_cmd`
+- `cargo run --manifest-path measure/Cargo.toml --locked -p measure-detect --bin detect-aggregate -- --cell metal:c1:9,1,0 --fp 0,20,0`
+- `make measure-verify`

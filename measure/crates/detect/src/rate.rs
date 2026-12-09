@@ -166,6 +166,23 @@ pub fn judge_cell(classes: &[MutantClass], connected: bool) -> Result<CellResult
         };
         *slot = slot.checked_add(1).ok_or(DetectError::Overflow)?;
     }
+    let mut r = judge_cell_counts(detected, missed, indeterminate, connected)?;
+    r.type_rejected = type_rejected;
+    r.equivalent = equivalent;
+    r.not_run = not_run.into_iter().collect();
+    Ok(r)
+}
+
+/// 検出・見逃し・判定不能の件数からセルのラベルを出す。判定の順と規則は [`judge_cell`] と同じ。
+///
+/// 分母が 0 のときは `Err` にせず、`bounds` を `None` で返す。`connected` が偽なら判定不能。
+/// 型で拒否・等価・流していないの件数は 0・空で返す。分母があふれたら `Overflow` を返す。
+pub fn judge_cell_counts(
+    detected: u64,
+    missed: u64,
+    indeterminate: u64,
+    connected: bool,
+) -> Result<CellResult, DetectError> {
     let denominator = detected
         .checked_add(missed)
         .and_then(|v| v.checked_add(indeterminate))
@@ -186,16 +203,18 @@ pub fn judge_cell(classes: &[MutantClass], connected: bool) -> Result<CellResult
     } else {
         match &bounds {
             Some(b) => self::label(b)?,
-            None => return Err(DetectError::ZeroDenominator),
+            None => RateLabel::Indeterminate {
+                reason: REASON_FEWER_THAN_MIN,
+            },
         }
     };
     Ok(CellResult {
         detected,
         missed,
         indeterminate,
-        type_rejected,
-        equivalent,
-        not_run: not_run.into_iter().collect(),
+        type_rejected: 0,
+        equivalent: 0,
+        not_run: Vec::new(),
         bounds,
         label,
     })
@@ -348,5 +367,64 @@ mod tests {
                 reason: REASON_NOT_CONNECTED
             }
         );
+    }
+
+    #[test]
+    fn counts_boundaries() {
+        assert_eq!(
+            judge_cell_counts(9, 1, 0, true).unwrap().label,
+            RateLabel::Ok
+        );
+        let few = RateLabel::Indeterminate {
+            reason: REASON_FEWER_THAN_MIN,
+        };
+        assert_eq!(judge_cell_counts(9, 0, 0, true).unwrap().label, few);
+        let nc = RateLabel::Indeterminate {
+            reason: REASON_NOT_CONNECTED,
+        };
+        assert_eq!(judge_cell_counts(10, 0, 0, false).unwrap().label, nc);
+    }
+
+    #[test]
+    fn counts_zero_denominator_has_no_bounds() {
+        let r = judge_cell_counts(0, 0, 0, true).unwrap();
+        assert_eq!(r.bounds, None);
+        assert_eq!(
+            r.label,
+            RateLabel::Indeterminate {
+                reason: REASON_FEWER_THAN_MIN
+            }
+        );
+        let r = judge_cell_counts(0, 0, 0, false).unwrap();
+        assert_eq!(r.bounds, None);
+        assert_eq!(
+            r.label,
+            RateLabel::Indeterminate {
+                reason: REASON_NOT_CONNECTED
+            }
+        );
+    }
+
+    #[test]
+    fn counts_overflow() {
+        assert_eq!(
+            judge_cell_counts(u64::MAX, 1, 0, true),
+            Err(DetectError::Overflow)
+        );
+    }
+
+    #[test]
+    fn counts_match_class_list() {
+        for (d, m, u) in [(10, 0, 0), (9, 1, 0), (0, 10, 0), (4, 3, 3), (0, 0, 0)] {
+            let mut v = many(MutantClass::Detected, d);
+            v.extend(many(MutantClass::Missed, m));
+            v.extend(many(MutantClass::Indeterminate, u));
+            for c in [true, false] {
+                assert_eq!(
+                    judge_cell(&v, c),
+                    judge_cell_counts(d as u64, m as u64, u as u64, c)
+                );
+            }
+        }
     }
 }
