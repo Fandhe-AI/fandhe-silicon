@@ -78,7 +78,7 @@ device に触らない部品の試験で確かめている戻りは次の表の�
 | `SpirV`・`CudaC`・`Ptx`・`Dxil` | `ArtifactRejected { kind: "unsupported-input" }`（`create_pipeline` と同じ値） |
 | 入口名が NUL を含む | `InvalidArgument` |
 
-ロスト済みの `DeviceLost`、slot の重複の拒否、MSL のコンパイルの失敗・成功での一覧の中身を device で流す `#[ignore]` 付きの試験は、この段では未着手（3/4 以降）。
+device で流す `#[ignore]` 付きの試験は、下の「device の要る試験（3/4）」の節。
 
 ### 説明文の解析
 
@@ -97,4 +97,29 @@ device に触らない部品の試験で確かめている戻りは次の表の�
 ```sh
 cargo test -p fandhe-silicon-contract --features backend-metal --lib compile_diagnostics_parts_tests
 make darwin-clippy
+```
+
+## device の要る試験（3/4）
+
+| 所在 | 内容 |
+| ---- | ---- |
+| `crates/contract/tests/backend_metal_compile_diagnostics.rs` | 公開の `Device` の `compute()` 越しに `compile_diagnostics` を呼ぶ試験。`required-features = backend-metal, fault-injection`。macOS 以外では 0 件 |
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `uncompilable_msl_returns_error_diagnostics` | 文法の誤り・未宣言の識別子の MSL は `Ok` で、一覧が空でなく `Error` を含み、メッセージが空でない |
+| `valid_msl_returns_an_empty_list` | 正しい MSL は `Ok` の空の一覧 |
+| `entry_point_with_nul_is_invalid_argument` | 入口名に NUL を含むと `InvalidArgument` |
+| `unsupported_inputs_are_rejected_without_a_list` | `SpirV` は `ArtifactRejected { kind: "unsupported-input" }`、`Wgsl` は `Unsupported` |
+| `duplicate_slots_are_invalid_argument` | slot の重複した配置は `InvalidArgument` |
+| `lost_device_returns_device_lost` | ロストの後は正しい MSL でも壊れた MSL でも `DeviceLost`（`generation` は device と等しい） |
+| `diagnostics_leave_no_handle_behind` | 診断を呼んだ後に作るパイプラインの handle の番号が、診断を呼んでいない device と等しい |
+| `outcome_name_maps_each_result_shape`・`diagnostic_line_handles_location_and_multibyte_messages` | 結果を名前にする部品と出力の行の部品（device に触らない） |
+
+出力は `case=<名前> outcome=<名前>` と、診断ごとの 1 行
+`diagnostic=<番号> severity=<Error|Warning|Info> location=<行:列:offset:長さ|none> message=<最初の行の頭 80 字>`。
+
+```sh
+cargo test -p fandhe-silicon-contract --features backend-metal,fault-injection --test backend_metal_compile_diagnostics
+cargo test -p fandhe-silicon-contract --features backend-metal,fault-injection --test backend_metal_compile_diagnostics -- --ignored
 ```

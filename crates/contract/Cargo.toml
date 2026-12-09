@@ -192,6 +192,10 @@ name = "backend_metal_capability_insufficient"
 required-features = ["backend-metal", "fault-injection"]
 
 [[test]]
+name = "backend_metal_compile_diagnostics"
+required-features = ["backend-metal", "fault-injection"]
+
+[[test]]
 name = "backend_metal_completion_failures"
 required-features = ["backend-metal", "fault-injection", "native-blocking-wait"]
 
