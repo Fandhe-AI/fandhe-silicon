@@ -492,6 +492,9 @@ const DESCRIPTOR_SAFETY_MARKER: &str = "texture2DDescriptorWithPixelFormat_width
 /// 記述子を作る呼び出しの `// SAFETY:` が含んでいなければならない、根拠の語句。
 const DESCRIPTOR_SAFETY_RATIONALE: &[&str] = &["幅と高さ", "定数", "この関数の中だけ"];
 
+/// ネイティブのテクスチャの retain に結びつく `// SAFETY:` を見分ける語句（`contents()` の外）。
+const NATIVE_TEXTURE_SAFETY_MARKER: &str = "Retained::retain";
+
 /// `create_texture` の記述子へ値を渡す呼び出しに結びつく `// SAFETY:` を見分ける語句。
 const TEXTURE_PLAN_SAFETY_MARKER: &str = "texture_plan";
 
@@ -628,6 +631,7 @@ fn backend_metal_contents_safety_comments_state_the_completed_submission_rationa
             !flat.contains(CONSTANT_SAFETY_MARKER)
                 && !flat.contains(DESCRIPTOR_SAFETY_MARKER)
                 && !flat.contains(TEXTURE_PLAN_SAFETY_MARKER)
+                && !flat.contains(NATIVE_TEXTURE_SAFETY_MARKER)
                 && !flat.contains(COLOR_ATTACHMENT_SAFETY_MARKER)
                 && !flat.contains(COUNTER_SAMPLE_SAFETY_MARKER)
                 && !flat.contains(RESOLVE_SAFETY.0)

@@ -14,6 +14,8 @@ private spec 側の記録に従う（ポインタのみ）。TASK-198 の 2/7。
 | device のネイティブの物を取り出す口（macOS） | `crates/contract/src/backend_metal.rs` の `native_device_objects`（`unsafe fn`。`native-handles` の裏） |
 | 返す型 | 同ファイルの `NativeDeviceObjects`（どの OS でも公開される。借用の寿命の doctest 付き） |
 | 照らす順の部品と試験 | 同ファイルの `take_native_objects` と `native_objects_tests`（どの OS でも流れる） |
+| ネイティブのテクスチャを取り込む口（macOS） | 同ファイルの `texture_from_native`（`unsafe fn`。`native-handles` と `graphics` の裏） |
+| 取り込みの純粋な部品と試験 | 同ファイルの `check_native_texture`・`register_native_texture`・`native_non_null` と `native_texture_tests`（どの OS でも流れる） |
 
 鍵と値の型・共通の検査は [capability-native-ports](capability-native-ports.md)。
 
@@ -49,6 +51,7 @@ cargo test -p fandhe-silicon-contract --test feature_default_scope
 | -- | ---- |
 | 2/7 | feature と Metal の返し |
 | 3/7 | device のネイティブの物の取り出し |
+| 4/7 | ネイティブのテクスチャの取り込み |
 
 ## device のネイティブの物の取り出し（3/7）
 
@@ -62,6 +65,21 @@ cargo test -p fandhe-silicon-contract --test feature_default_scope
 ```text
 cargo test -p fandhe-silicon-contract --features backend-metal,native-handles --lib native_objects_tests
 RUSTC_BOOTSTRAP=1 cargo test --doc -p fandhe-silicon-contract --all-features
+cargo test -p fandhe-silicon-contract --test backend_metal_unsafe_count
+make darwin-clippy
+```
+
+## ネイティブのテクスチャの取り込み（4/7）
+
+`texture_from_native(&dyn Device, *mut c_void, &TextureDescriptor)` は、呼び出し元が持つ `MTLTexture` を基盤のテクスチャの表に登録し、`TextureHandle` を返す。
+
+- 照らす順: Metal の device か（`InvalidCombination`）、ロスト済みか（`DeviceLost`）、null か（`InvalidArgument`）、`create_texture` と同じ記述子の計画・BC・サンプル数・形式の写しの検査、物の性質と計画の照合（`check_native_texture`）、表への登録（識別子が尽きたら `AllocationFailed`）。
+- 照合する性質は、device・種類・幅・高さ・奥行き・配列の長さ・mip の段数・サンプル数・形式・用途の旗 4 つ・メモリレス。device の違いは `DeviceMismatch`、ほかは性質の名前を載せた `InvalidArgument`。用途は計画が求める旗を物が全部持てばよく、メモリレスは計画と等しいこと。
+- どの `Err` でも表は変わらず、基盤が retain した参照だけを落とす。登録した後の `destroy_texture` と device の破棄も表の参照を落とすだけで、呼び出し元の参照は残る。表の錠は登録の間だけ取り、物の性質は錠の外で読む。
+- `/// # Safety` の約束は、有効な `MTLTexture` を指すこと・基盤の device と handle が使われる間その物を生かし壊さず置き換えないこと・外部の同期を守ること。公開の署名に objc2 系の型は出ない。
+
+```text
+cargo test -p fandhe-silicon-contract --features backend-metal,graphics,native-handles --lib native_texture_tests
 cargo test -p fandhe-silicon-contract --test backend_metal_unsafe_count
 make darwin-clippy
 ```

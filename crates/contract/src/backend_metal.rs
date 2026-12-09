@@ -1,6 +1,6 @@
 //! Metal の背後実装（下-1）。`backend-metal` feature で有効になる。
 //!
-//! この背後実装の `unsafe` / FFI はこのモジュールに閉じ込め、外へは safe な API を出す（例外は feature `native-handles` の下の `unsafe fn` 1 つ）。
+//! この背後実装の `unsafe` / FFI はこのモジュールに閉じ込め、外へは safe な API を出す（例外は feature `native-handles` の下の `unsafe fn`）。
 //! macOS のときだけ、既定の device の取得（`DeviceProvider::request`）・診断・バッファの確保と読み書き・
 //! 投入の窓口（`Device::queue`）・compute の口（`Device::compute()`。`ComputeOps` の `create_pipeline` へ届く）を持つ
 //! （TASK-158・TASK-265・TASK-592 のポインタ）。
@@ -14642,6 +14642,340 @@ mod native_objects_tests {
         assert_eq!(objects.command_queue_ptr(), queue);
     }
 }
+/// ネイティブのテクスチャから読んだ性質。`check_native_texture` が計画と照らす。
+#[cfg(all(feature = "graphics", feature = "native-handles"))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct NativeTextureFacts {
+    /// 物の device が基盤の device と同じか。
+    same_device: bool,
+    /// 物の種類。計画が使う 5 つのほかは `None`。
+    kind: Option<TextureKind>,
+    width: usize,
+    height: usize,
+    depth: usize,
+    array_length: usize,
+    mip_level_count: usize,
+    sample_count: usize,
+    /// 物の形式が記述子の形式の写しと一致するか。
+    format_matches: bool,
+    shader_read: bool,
+    shader_write: bool,
+    render_target: bool,
+    pixel_format_view: bool,
+    /// 物の置き場が `Memoryless` か。
+    memoryless: bool,
+}
+
+/// ネイティブのテクスチャの性質を計画と照らす。device に触らない。
+///
+/// - 順: device → 種類 → 幅 → 高さ → 奥行き → 配列の長さ → mip → サンプル数 → 形式 → 用途の旗 4 つ → メモリレス。最初に外れた性質で返す。
+/// - エラー: device の違いは `DeviceMismatch`、ほかは性質の名前を載せた `InvalidArgument`。
+/// - 用途: 計画が求める旗を物が全部持つこと（余分な旗は許す）。メモリレスは計画と等しいこと。
+#[cfg(all(feature = "graphics", feature = "native-handles"))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn check_native_texture(
+    plan: &TexturePlan,
+    facts: &NativeTextureFacts,
+) -> Result<(), ContractError> {
+    let mismatch = |name: &str| {
+        Err(ContractError::InvalidArgument(format!(
+            "native texture {name} does not match the descriptor"
+        )))
+    };
+    if !facts.same_device {
+        return Err(ContractError::DeviceMismatch);
+    }
+    if facts.kind != Some(plan.kind) {
+        return mismatch("kind");
+    }
+    let sizes = [
+        ("width", facts.width, plan.width),
+        ("height", facts.height, plan.height),
+        ("depth", facts.depth, plan.depth),
+        ("array length", facts.array_length, plan.array_length),
+        (
+            "mip level count",
+            facts.mip_level_count,
+            plan.mip_level_count,
+        ),
+        ("sample count", facts.sample_count, plan.sample_count),
+    ];
+    for (name, actual, wanted) in sizes {
+        if actual != wanted {
+            return mismatch(name);
+        }
+    }
+    if !facts.format_matches {
+        return mismatch("format");
+    }
+    let flags = [
+        (
+            "shader read usage",
+            facts.shader_read,
+            plan.usage.shader_read,
+        ),
+        (
+            "shader write usage",
+            facts.shader_write,
+            plan.usage.shader_write,
+        ),
+        (
+            "render target usage",
+            facts.render_target,
+            plan.usage.render_target,
+        ),
+        (
+            "pixel format view usage",
+            facts.pixel_format_view,
+            plan.usage.pixel_format_view,
+        ),
+    ];
+    for (name, actual, wanted) in flags {
+        if wanted && !actual {
+            return mismatch(name);
+        }
+    }
+    if facts.memoryless != plan.usage.memoryless {
+        return mismatch("memoryless setting");
+    }
+    Ok(())
+}
+
+/// 性質を照らして通った物だけを表に入れる。照らしに外れたときは `insert` を呼ばず、`resource` はここで落ちる。
+///
+/// 識別子が尽きて `insert` が `None` を返したときは `AllocationFailed`。
+#[cfg(all(feature = "graphics", feature = "native-handles"))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn register_native_texture<T>(
+    plan: &TexturePlan,
+    facts: &NativeTextureFacts,
+    resource: T,
+    insert: impl FnOnce(T) -> Option<u64>,
+) -> Result<u64, ContractError> {
+    check_native_texture(plan, facts)?;
+    insert(resource).ok_or(ContractError::AllocationFailed {
+        requested_bytes: plan.requested_bytes,
+    })
+}
+
+/// 受け取ったポインタが null でないことを確かめる。
+#[cfg(all(feature = "graphics", feature = "native-handles"))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn native_non_null(
+    ptr: *mut std::ffi::c_void,
+) -> Result<std::ptr::NonNull<std::ffi::c_void>, ContractError> {
+    std::ptr::NonNull::new(ptr)
+        .ok_or_else(|| ContractError::InvalidArgument("native texture pointer is null".to_string()))
+}
+
+#[cfg(all(test, feature = "graphics", feature = "native-handles"))]
+mod native_texture_tests {
+    use std::cell::Cell;
+
+    use super::*;
+
+    fn plan_for(desc: &TextureDescriptor<'_>) -> TexturePlan {
+        texture_plan(desc, 16384, Some(9)).expect("plan")
+    }
+
+    fn facts_for(plan: &TexturePlan) -> NativeTextureFacts {
+        NativeTextureFacts {
+            same_device: true,
+            kind: Some(plan.kind),
+            width: plan.width,
+            height: plan.height,
+            depth: plan.depth,
+            array_length: plan.array_length,
+            mip_level_count: plan.mip_level_count,
+            sample_count: plan.sample_count,
+            format_matches: true,
+            shader_read: plan.usage.shader_read,
+            shader_write: plan.usage.shader_write,
+            render_target: plan.usage.render_target,
+            pixel_format_view: plan.usage.pixel_format_view,
+            memoryless: plan.usage.memoryless,
+        }
+    }
+
+    fn base_desc(usage: TextureUsage) -> TextureDescriptor<'static> {
+        TextureDescriptor::new(
+            TextureDimension::D2,
+            fandhe_silicon_core::texture::TextureExtent {
+                width: 8,
+                height: 4,
+                depth_or_array_layers: 1,
+            },
+            TextureFormat::Rgba8Unorm,
+            usage,
+        )
+    }
+
+    fn plan_2d() -> TexturePlan {
+        plan_for(&base_desc(
+            TextureUsage::TEXTURE_BINDING | TextureUsage::RENDER_ATTACHMENT,
+        ))
+    }
+
+    fn msg(r: Result<(), ContractError>) -> String {
+        match r {
+            Err(ContractError::InvalidArgument(m)) => m,
+            other => panic!("expected InvalidArgument, got {other:?}"),
+        }
+    }
+
+    // TASK-198 のポインタ。
+    #[test]
+    fn matching_facts_are_accepted_for_each_kind() {
+        let mut d3 = base_desc(TextureUsage::TEXTURE_BINDING);
+        d3.dimension = TextureDimension::D3;
+        d3.size.depth_or_array_layers = 3;
+        let mut arr = base_desc(TextureUsage::TEXTURE_BINDING);
+        arr.size.depth_or_array_layers = 4;
+        let mut ms = base_desc(TextureUsage::RENDER_ATTACHMENT);
+        ms.sample_count = TEXTURE_MULTISAMPLE_COUNT;
+        let transient =
+            base_desc(TextureUsage::RENDER_ATTACHMENT | TextureUsage::TRANSIENT_ATTACHMENT);
+        for desc in [
+            base_desc(TextureUsage::TEXTURE_BINDING),
+            d3,
+            arr,
+            ms,
+            transient,
+        ] {
+            let plan = plan_for(&desc);
+            assert_eq!(check_native_texture(&plan, &facts_for(&plan)), Ok(()));
+        }
+    }
+
+    #[test]
+    fn each_single_mismatch_is_rejected_with_its_name() {
+        let plan = plan_2d();
+        type Mutate = fn(&mut NativeTextureFacts);
+        let cases: [(&str, Mutate); 13] = [
+            ("kind", |f| f.kind = None),
+            ("kind", |f| f.kind = Some(TextureKind::D3)),
+            ("kind", |f| f.kind = Some(TextureKind::D2Array)),
+            ("width", |f| f.width += 1),
+            ("height", |f| f.height += 1),
+            ("depth", |f| f.depth += 1),
+            ("array length", |f| f.array_length += 1),
+            ("mip level count", |f| f.mip_level_count += 1),
+            ("sample count", |f| f.sample_count += 1),
+            ("format", |f| f.format_matches = false),
+            ("shader read", |f| f.shader_read = false),
+            ("render target", |f| f.render_target = false),
+            ("memoryless", |f| f.memoryless = true),
+        ];
+        for (name, mutate) in cases {
+            let mut facts = facts_for(&plan);
+            mutate(&mut facts);
+            let m = msg(check_native_texture(&plan, &facts));
+            assert!(m.contains(name), "{name}: {m}");
+        }
+        let mut facts = facts_for(&plan);
+        facts.same_device = false;
+        assert_eq!(
+            check_native_texture(&plan, &facts),
+            Err(ContractError::DeviceMismatch)
+        );
+    }
+
+    #[test]
+    fn write_and_view_flags_are_required_only_when_the_plan_wants_them() {
+        let mut desc = base_desc(TextureUsage::STORAGE_BINDING);
+        let formats = [TextureFormat::Rgba8UnormSrgb];
+        desc.view_formats = &formats;
+        let plan = plan_for(&desc);
+        assert!(plan.usage.shader_write && plan.usage.pixel_format_view);
+        let mut facts = facts_for(&plan);
+        facts.shader_write = false;
+        assert!(msg(check_native_texture(&plan, &facts)).contains("shader write"));
+        let mut facts = facts_for(&plan);
+        facts.pixel_format_view = false;
+        assert!(msg(check_native_texture(&plan, &facts)).contains("pixel format view"));
+    }
+
+    #[test]
+    fn extra_usage_flags_are_accepted_and_memoryless_must_be_equal() {
+        let plan = plan_2d();
+        let mut facts = facts_for(&plan);
+        facts.shader_write = true;
+        facts.pixel_format_view = true;
+        assert_eq!(check_native_texture(&plan, &facts), Ok(()));
+
+        let transient = plan_for(&base_desc(
+            TextureUsage::RENDER_ATTACHMENT | TextureUsage::TRANSIENT_ATTACHMENT,
+        ));
+        assert!(transient.usage.memoryless);
+        let mut facts = facts_for(&transient);
+        assert_eq!(check_native_texture(&transient, &facts), Ok(()));
+        facts.memoryless = false;
+        assert!(msg(check_native_texture(&transient, &facts)).contains("memoryless"));
+    }
+
+    #[test]
+    fn the_first_mismatch_in_order_decides_the_error() {
+        let plan = plan_2d();
+        let mut facts = facts_for(&plan);
+        facts.same_device = false;
+        facts.width += 1;
+        assert_eq!(
+            check_native_texture(&plan, &facts),
+            Err(ContractError::DeviceMismatch)
+        );
+        let mut facts = facts_for(&plan);
+        facts.width += 1;
+        facts.format_matches = false;
+        assert!(msg(check_native_texture(&plan, &facts)).contains("width"));
+    }
+
+    #[test]
+    fn rejection_leaves_the_table_and_ids_untouched() {
+        let plan = plan_2d();
+        let mut table = TargetTable::<u8>::new();
+        let calls = Cell::new(0u32);
+        let mut bad = facts_for(&plan);
+        bad.width += 1;
+        let result = register_native_texture(&plan, &bad, 7u8, |t| {
+            calls.set(calls.get() + 1);
+            table.insert(t)
+        });
+        assert!(matches!(result, Err(ContractError::InvalidArgument(_))));
+        assert_eq!(calls.get(), 0);
+        assert_eq!((table.next_id, table.map.len()), (1, 0));
+        let good = facts_for(&plan);
+        let id = register_native_texture(&plan, &good, 9u8, |t| table.insert(t));
+        assert_eq!(id, Ok(1));
+        assert_eq!(table.map.get(&1), Some(&9));
+    }
+
+    #[test]
+    fn exhausted_ids_return_allocation_failed_without_changing_the_table() {
+        let plan = plan_2d();
+        let mut table = TargetTable::<u8>::new();
+        table.next_id = u64::MAX;
+        let result = register_native_texture(&plan, &facts_for(&plan), 1u8, |t| table.insert(t));
+        assert_eq!(
+            result,
+            Err(ContractError::AllocationFailed {
+                requested_bytes: plan.requested_bytes
+            })
+        );
+        assert_eq!((table.next_id, table.map.len()), (u64::MAX, 0));
+    }
+
+    #[test]
+    fn null_pointer_is_rejected_and_other_pointers_are_kept() {
+        assert!(matches!(
+            native_non_null(std::ptr::null_mut()),
+            Err(ContractError::InvalidArgument(_))
+        ));
+        let mut x = 0u8;
+        let p = (&raw mut x).cast::<std::ffi::c_void>();
+        assert_eq!(native_non_null(p).map(|n| n.as_ptr()), Ok(p));
+    }
+}
 #[cfg(target_os = "macos")]
 mod imp {
     use std::cell::{Cell, RefCell};
@@ -15113,6 +15447,97 @@ mod imp {
         )
     }
 
+    /// 呼び出し元が持つネイティブの `MTLTexture` を、基盤のテクスチャの表に登録して handle を返す。
+    ///
+    /// 照らす順は、(1) 基盤の Metal の device か（違えば `InvalidCombination`）、(2) ロスト済みか（`DeviceLost`）、
+    /// (3) null か（`InvalidArgument`）、(4) `create_texture` と同じ記述子の計画・BC・サンプル数・形式の写しの検査、
+    /// (5) 物の性質の計画との照合（`DeviceMismatch` か `InvalidArgument`）、(6) 表への登録（識別子が尽きたら `AllocationFailed`）。
+    /// (4) までは物に触れない。どの `Err` でも表は変わらず、基盤が retain した参照だけを落とす。
+    /// 登録した後は、`destroy_texture` と device の破棄が表の参照を落とすだけで、呼び出し元の参照は残る。
+    ///
+    /// # Safety
+    ///
+    /// - `texture` は有効な `MTLTexture` を指すこと。
+    /// - 基盤の device とこの handle が使われる間、その物を生かし、壊さず、置き換えないこと。
+    /// - 基盤の操作と食い違わないよう、外部の同期を守ること。
+    #[cfg(all(feature = "native-handles", feature = "graphics"))]
+    pub unsafe fn texture_from_native(
+        device: &dyn Device,
+        texture: *mut c_void,
+        desc: &TextureDescriptor<'_>,
+    ) -> Result<TextureHandle, ContractError> {
+        use fandhe_silicon_core::device::as_custom;
+
+        let found: Option<&MetalDevice> = match as_custom::<MetalDevice>(device) {
+            Some(metal) => Some(metal),
+            None => as_custom::<SharedMetalDevice>(device).map(|shared| &*shared.inner),
+        };
+        let metal = super::take_native_objects(found, |m| m.check_not_lost(), |m| *m)?;
+        let generation = metal.current_generation();
+        let pointer = super::native_non_null(texture)?;
+        let apple_family = metal.capabilities.as_ref().and_then(|c| c.apple_family);
+        let plan = texture_plan(desc, metal.limits.max_texture_size, apple_family)?;
+        let unsupported = || ContractError::Unsupported {
+            op: "create_texture",
+            backend: BACKEND,
+        };
+        if !bc_creatable(desc.format, metal.capabilities.as_ref()) {
+            return Err(unsupported());
+        }
+        if plan.sample_count > 1 && !metal.device.supportsTextureSampleCount(plan.sample_count) {
+            return Err(unsupported());
+        }
+        let pixel_format = metal_texture_format(desc.format).ok_or_else(unsupported)?;
+        // SAFETY: `pointer` は null でないことを確かめた。有効な `MTLTexture` を指すことは
+        // この関数の `# Safety` の約束で、`Retained::retain` はその物に 1 回だけ行い、対になる release は `Retained` の drop が行う。
+        let retained =
+            unsafe { Retained::retain(pointer.as_ptr().cast::<ProtocolObject<dyn MTLTexture>>()) }
+                .ok_or_else(|| {
+                    ContractError::InvalidArgument("native texture pointer is null".to_string())
+                })?;
+        let facts = metal.native_texture_facts(&retained, pixel_format);
+        let id = super::register_native_texture(&plan, &facts, retained, |t| {
+            metal.lock_textures().insert(t)
+        })?;
+        Ok(TextureHandle::__backend_new(generation, id, metal.id, desc))
+    }
+
+    #[cfg(all(feature = "native-handles", feature = "graphics"))]
+    impl MetalDevice {
+        /// ネイティブのテクスチャから、計画と照らす性質を読む。表の錠は取らない。
+        fn native_texture_facts(
+            &self,
+            texture: &Retained<ProtocolObject<dyn MTLTexture>>,
+            pixel_format: MTLPixelFormat,
+        ) -> super::NativeTextureFacts {
+            use objc2_metal::MTLResource;
+            let kind = match texture.textureType() {
+                MTLTextureType::Type1D => Some(TextureKind::D1),
+                MTLTextureType::Type2D => Some(TextureKind::D2),
+                MTLTextureType::Type2DArray => Some(TextureKind::D2Array),
+                MTLTextureType::Type2DMultisample => Some(TextureKind::D2Multisample),
+                MTLTextureType::Type3D => Some(TextureKind::D3),
+                _ => None,
+            };
+            let usage = texture.usage();
+            super::NativeTextureFacts {
+                same_device: Retained::as_ptr(&texture.device()) == Retained::as_ptr(&self.device),
+                kind,
+                width: texture.width(),
+                height: texture.height(),
+                depth: texture.depth(),
+                array_length: texture.arrayLength(),
+                mip_level_count: texture.mipmapLevelCount(),
+                sample_count: texture.sampleCount(),
+                format_matches: texture.pixelFormat() == pixel_format,
+                shader_read: usage.contains(MTLTextureUsage::ShaderRead),
+                shader_write: usage.contains(MTLTextureUsage::ShaderWrite),
+                render_target: usage.contains(MTLTextureUsage::RenderTarget),
+                pixel_format_view: usage.contains(MTLTextureUsage::PixelFormatView),
+                memoryless: texture.storageMode() == MTLStorageMode::Memoryless,
+            }
+        }
+    }
     /// `Shared` で返す値。同じ `MetalDevice` への参照を持ち、各口を中の device に委ねる。
     ///
     /// 最後の 1 つが落ちたときだけ、`MetalDevice` の `Drop` が解放する。
@@ -32820,6 +33245,8 @@ pub use imp::MetalDeviceProvider;
 
 #[cfg(all(target_os = "macos", feature = "native-handles"))]
 pub use imp::native_device_objects;
+#[cfg(all(target_os = "macos", feature = "native-handles", feature = "graphics"))]
+pub use imp::texture_from_native;
 
 #[cfg(all(target_os = "macos", feature = "fault-injection"))]
 pub use imp::{MetalCommandQueueNoneProvider, MetalDefaultDeviceNoneProvider, request_call_count};
