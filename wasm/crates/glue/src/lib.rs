@@ -157,6 +157,12 @@ mod stub_flow;
 #[cfg(feature = "stub-flow")]
 pub use stub_flow::stub_flow_f32;
 
+// 試験用の feature の下だけの export（TASK-427 のポインタ）。
+#[cfg(feature = "operand-check")]
+mod operand_check;
+#[cfg(feature = "operand-check")]
+pub use operand_check::operand_check_words;
+
 #[cfg(test)]
 mod tests {
     use super::{

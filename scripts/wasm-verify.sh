@@ -7,6 +7,7 @@
 # 製品の `crates/core` と `crates/contract` の試験の wasm32 の型検査（cargo check）、契約の crate の試験の wasm32 の simd128 の構成と simd128 なしの構成の clippy と、wasm32 のコンパイル試験の検査
 # （`wasm-compile-probe-check.sh`。一時の crate を wasm32 の組で cargo check して行ごとの期待と照らす）と、
 # `crates/` の simd128 の cfg の検査（`wasm-build-check.sh --cfg-only`）も流す。
+# glue の試験用の feature（`operand-check`・`stub-flow`）を有効にした host の test も流す。
 # 回帰テストは持たない（検査本体を持たず既存の道具を順に呼ぶ入口のため。measure-verify.sh と同じ）。
 set -euo pipefail
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -85,6 +86,14 @@ main() {
 
   log "cargo test (wasm/, host)"
   cargo test --manifest-path wasm/Cargo.toml --workspace --locked
+
+  # glue の試験用の feature（TASK-427 のポインタ）を有効にした host の試験。
+  log "cargo test (wasm/, host, wasm-glue features operand-check,stub-flow)"
+  cargo test --manifest-path wasm/Cargo.toml -p wasm-glue --features operand-check,stub-flow --locked
+
+  # operand-check 単独では core の test-support を引かないこと（stub-flow 経由の有効化に隠れないこと）の確認。
+  log "cargo test (wasm/, host, wasm-glue feature operand-check only)"
+  cargo test --manifest-path wasm/Cargo.toml -p wasm-glue --features operand-check --locked
 
   log "cargo build (wasm/, wasm32-unknown-unknown, profile wasm-size)"
   cargo build --manifest-path wasm/Cargo.toml --workspace --locked \
