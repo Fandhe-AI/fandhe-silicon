@@ -7,6 +7,7 @@
 //! 背後実装の試験（TASK-173〜TASK-175 のポインタ）から呼ぶ。
 //! `check_webgpu_ports` は WebGPU の 2 つの口の鍵（DEV-35・DEV-36 のポインタ）の値の検査で、同じく背後実装の試験から呼べる。
 //! `check_custom_ports` は custom の 3 つの行の鍵の値の検査（TASK-2929 のポインタ）で、同じく背後実装の試験から呼べる。
+//! `check_native_ports` は鍵と値の組を渡して呼ぶ検査（TASK-198 のポインタ）で、背後実装の試験から行を渡して使う。
 //! 製品の経路からは使わない。ここに出てくる名前は仮で、列挙・device の本物の口が入る段
 //! （TASK-157 のポインタ）で形を合わせる。
 //!
@@ -220,6 +221,15 @@ pub enum CapabilityRuleViolation {
         /// `query_ex` が返した値。
         query: CapabilityQuery,
     },
+    /// ネイティブの物を受け渡す行の値が、渡した値と違う。
+    NativePortMismatch {
+        /// 検査した機能。
+        feature: FeatureId,
+        /// `query` が返した段階。
+        level: CapabilityLevel,
+        /// `query_ex` が返した値。
+        query: CapabilityQuery,
+    },
 }
 
 /// 根拠を必ず載せるべき段階か。`S3`〜`S6` が `true`、それ以外は `false`。
@@ -320,6 +330,32 @@ pub fn check_webgpu_ports<D: Capabilities + ?Sized>(
         let query = device.query_ex(feature);
         if level != WEBGPU_PORT_UNSUPPORTED.level || query != WEBGPU_PORT_UNSUPPORTED {
             violations.push(CapabilityRuleViolation::WebgpuPortMismatch {
+                feature,
+                level,
+                query,
+            });
+        }
+    }
+    if violations.is_empty() {
+        Ok(())
+    } else {
+        Err(violations)
+    }
+}
+
+/// 渡した行ごとに、`query` の段階と `query_ex` の値が渡した値と等しいことを確かめる。
+///
+/// 背後実装の試験から鍵と値の組を渡して呼ぶ。表に行が無い鍵は違反になる。違反は全部集めて返す。
+pub fn check_native_ports<D: Capabilities + ?Sized>(
+    device: &D,
+    rows: &[(FeatureId, CapabilityQuery)],
+) -> Result<(), Vec<CapabilityRuleViolation>> {
+    let mut violations = Vec::new();
+    for &(feature, expected) in rows {
+        let level = device.query(feature);
+        let query = device.query_ex(feature);
+        if level != expected.level || query != expected {
+            violations.push(CapabilityRuleViolation::NativePortMismatch {
                 feature,
                 level,
                 query,

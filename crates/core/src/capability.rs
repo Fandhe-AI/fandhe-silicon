@@ -273,3 +273,51 @@ pub const CORE_PORT_UNSUPPORTED: CapabilityQuery = CapabilityQuery {
     unsupported_reason: Some(UnsupportedReason::NoApi),
     evidence: None,
 };
+
+/// instance を HAL の値から作る口に当たる行の能力の問合せの鍵（TASK-198。ポインタ）。
+///
+/// この鍵に値を求める規則を、`check_native_ports` が確かめる。鍵の一覧には入れない。
+pub const API_INSTANCE_FROM_HAL: FeatureId = FeatureId("api:wgpu/src/api/instance.rs:from_hal:335");
+
+/// instance から HAL の値を取り出す口に当たる行の能力の問合せの鍵（TASK-198。ポインタ）。
+///
+/// 扱いは `API_INSTANCE_FROM_HAL` と同じ。
+pub const API_INSTANCE_AS_HAL: FeatureId = FeatureId("api:wgpu/src/api/instance.rs:as_hal:372");
+
+/// device から HAL の値を取り出す口に当たる行の能力の問合せの鍵（TASK-198。ポインタ）。
+///
+/// 扱いは `API_INSTANCE_FROM_HAL` と同じ。
+pub const API_DEVICE_AS_HAL: FeatureId = FeatureId("api:wgpu/src/api/device.rs:as_hal:668");
+
+/// HAL のテクスチャを取り込む口に当たる行の能力の問合せの鍵（TASK-198。ポインタ）。
+///
+/// 扱いは `API_INSTANCE_FROM_HAL` と同じ。
+pub const API_DEVICE_CREATE_TEXTURE_FROM_HAL: FeatureId =
+    FeatureId("api:wgpu/src/api/device.rs:create_texture_from_hal:341");
+
+/// HAL のバッファを取り込む口に当たる行の能力の問合せの鍵（TASK-198。ポインタ）。
+///
+/// 扱いは `API_INSTANCE_FROM_HAL` と同じ。
+pub const API_DEVICE_CREATE_BUFFER_FROM_HAL: FeatureId =
+    FeatureId("api:wgpu/src/api/device.rs:create_buffer_from_hal:463");
+
+/// ネイティブの物を受け渡す口が使える行の値。段階は `S2`、理由は無し、根拠は `RuntimeApi`。
+pub const NATIVE_PORT_AVAILABLE: CapabilityQuery = CapabilityQuery {
+    level: CapabilityLevel::S2,
+    unsupported_reason: None,
+    evidence: Some(CapabilityEvidence::RuntimeApi),
+};
+
+/// 口が無い行の値。段階は `Unsupported`、理由は `NoApi`、根拠は無し。
+pub const NATIVE_PORT_NO_API: CapabilityQuery = CapabilityQuery {
+    level: CapabilityLevel::Unsupported,
+    unsupported_reason: Some(UnsupportedReason::NoApi),
+    evidence: None,
+};
+
+/// 口がビルドに含まれない行の値。段階は `Unsupported`、理由は `NotSupported`、根拠は無し。
+pub const NATIVE_PORT_NOT_BUILT: CapabilityQuery = CapabilityQuery {
+    level: CapabilityLevel::Unsupported,
+    unsupported_reason: Some(UnsupportedReason::NotSupported),
+    evidence: None,
+};
