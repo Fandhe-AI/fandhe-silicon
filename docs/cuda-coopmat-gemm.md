@@ -12,7 +12,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 項目 | 事実 | 確かめ方 |
 | ---- | ---- | -------- |
 | 部品と試験 | `crates/contract/src/cuda_coopmat_device_tests.rs`（契約の crate の単体試験のビルドの中の module） | 下の「確かめ方」 |
-| 使う共通の部品 | core の `parity` の GEMM の入力・binary16・CPU の参照、`hash` の SHA-256 | [gemm-test-inputs](gemm-test-inputs.md)・[sha256-hash](sha256-hash.md) |
+| 使う共通の部品 | core の `parity` の GEMM の入力・binary16・CPU の参照、`hash` の SHA-256、`ptx_search` の PTX の命令の検索（`MATRIX_MMA_INSTRUCTIONS`・`search`） | [gemm-test-inputs](gemm-test-inputs.md)・[sha256-hash](sha256-hash.md)・[ptx-instruction-search](ptx-instruction-search.md) |
 
 module は `crates/contract/src/lib.rs` で、単体試験のビルドの `backend-cuda`・`native-blocking-wait`・`test-support` の feature の組で有効になる。純粋な部品は device にも NVRTC にも触れない。`device` module は NVRTC（cudarc）を呼び、`#[ignore]` 付き。
 

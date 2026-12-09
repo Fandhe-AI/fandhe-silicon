@@ -574,6 +574,8 @@ pub(super) fn ptx_release(ptx: &str) -> Option<&str> {
     ptx.lines()
         .find_map(|line| line.strip_prefix(RELEASE_PREFIX))
         .and_then(|rest| rest.split(',').next())
+        .map(str::trim)
+        .filter(|v| !v.is_empty() && !v.contains(char::is_whitespace))
 }
 
 /// `kernel entry=… source_sha256=… ptx_sha256=… release=… options=…` の行。options は固定のオプションだけ。
