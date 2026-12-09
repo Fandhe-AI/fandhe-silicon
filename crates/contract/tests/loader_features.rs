@@ -3,175 +3,414 @@
 //! `ash` を静的リンクの feature（`linked`）にすると Vulkan のローダが無い環境でリンクに失敗するため、
 //! `loaded` で実行時に読み込む。`cudarc` は `fallback-dynamic-loading` で CUDA のドライバを実行時に読み込む。
 //! どちらも `default-features = false` で、feature の集合が期待と完全に一致することを確かめる。
-//! 判定は純粋関数 `problems` に分け、実物の本文の `ash`・`cudarc` の行だけを変えた入力を渡す陽性対照を常設する。
-//! 条件のない試験で、device には触らない。想定外の形は黙って通さず、問題として積んで落とす。
+//! manifest は手で字句解析せず、`cargo metadata --no-deps` の JSON（cargo が TOML を解釈した結果）を読む。
+//! 判定は純粋関数 `problems` に分け、実物の JSON の該当の項目だけを変えた入力を渡す陽性対照を常設する。
+//! JSON の読み取りは試験の中の小さな部品で行い、依存は足さない。device には触らない。
+//! 想定外の形は黙って通さず、問題として積んで落とす。
 
 use std::collections::BTreeSet;
+use std::process::Command;
 
+const PACKAGE: &str = "fandhe-silicon-contract";
 const ASH: (&str, &[&str]) = ("ash", &["loaded", "std"]);
 const CUDARC: (&str, &[&str]) = (
     "cudarc",
     &["driver", "nvrtc", "fallback-dynamic-loading", "cuda-12060"],
 );
-const DEFAULT_OFF: &str = "default-features = false";
 
-/// 行末の TOML のコメントを除く。この manifest の値の文字列に `#` は現れない。
-fn strip_comment(line: &str) -> &str {
-    line.split('#').next().unwrap_or(line)
+/// JSON の値。数は文字列のまま持つ（この試験は数を読まない）。
+#[derive(Clone, Debug, PartialEq)]
+enum Json {
+    Null,
+    Bool(bool),
+    Num(String),
+    Str(String),
+    Arr(Vec<Json>),
+    Obj(Vec<(String, Json)>),
 }
 
-/// TOML のリテラル文字列（単一引用符）を二重引用符へ寄せる。この manifest の値の文字列に `'`・`"` は現れない。
-fn unify_quotes(line: &str) -> String {
-    line.replace('\'', "\"")
-}
-
-/// 行頭が `<name> = ` の行を探し、コメントを除いた本体を返す。ちょうど 1 本でなければ `Err`。
-fn find_line<'a>(text: &'a str, name: &str) -> Result<&'a str, String> {
-    let prefix = format!("{name} = ");
-    let found: Vec<&str> = text
-        .lines()
-        .map(strip_comment)
-        .filter(|l| l.trim_start().starts_with(&prefix))
-        .collect();
-    if found.len() == 1 {
-        Ok(found[0])
-    } else {
-        Err(format!("expected one `{name}` line, found {}", found.len()))
+impl Json {
+    fn get(&self, key: &str) -> Option<&Json> {
+        match self {
+            Json::Obj(kv) => kv.iter().find(|(k, _)| k == key).map(|(_, v)| v),
+            _ => None,
+        }
+    }
+    fn get_mut(&mut self, key: &str) -> Option<&mut Json> {
+        match self {
+            Json::Obj(kv) => kv.iter_mut().find(|(k, _)| k == key).map(|(_, v)| v),
+            _ => None,
+        }
+    }
+    fn as_arr(&self) -> Option<&[Json]> {
+        match self {
+            Json::Arr(a) => Some(a),
+            _ => None,
+        }
+    }
+    fn as_str(&self) -> Option<&str> {
+        match self {
+            Json::Str(s) => Some(s),
+            _ => None,
+        }
     }
 }
 
-/// 行の `features = [...]` の要素の集合。形が読めなければ `Err`。
-fn feature_set(line: &str) -> Result<BTreeSet<String>, String> {
-    if line.contains('\\') {
-        return Err(format!("unsupported escape in line: {line}"));
-    }
-    let rest = unify_quotes(line).replace(DEFAULT_OFF, "");
-    let start = rest
-        .find("features = [")
-        .ok_or_else(|| format!("no features array in line: {line}"))?;
-    let body = &rest[start + "features = [".len()..];
-    let end = body
-        .find(']')
-        .ok_or_else(|| format!("unterminated features array in line: {line}"))?;
-    let mut set = BTreeSet::new();
-    for item in body[..end].split(',') {
-        let item = item.trim();
-        if item.is_empty() {
-            continue;
-        }
-        let name = item
-            .strip_prefix('"')
-            .and_then(|s| s.strip_suffix('"'))
-            .ok_or_else(|| format!("unquoted feature `{item}` in line: {line}"))?;
-        set.insert(name.to_string());
-    }
-    Ok(set)
+struct Parser<'a> {
+    b: &'a [u8],
+    i: usize,
 }
 
-/// `[features]` テーブルが `ash`・`cudarc` の feature を追加指定している項目（`ash/x`・`ash?/x` など）。
-fn table_feature_additions(text: &str) -> Vec<String> {
-    let mut in_features = false;
-    let mut out = Vec::new();
-    // 複数行の配列の中にいる間は、`[`・`]` で始まる行をテーブルの見出しとみなさない。
-    let mut depth: i32 = 0;
-    for raw in text.lines() {
-        let line = strip_comment(raw).trim();
-        let is_header = depth == 0 && line.starts_with('[') && line.ends_with(']');
-        let opens = line.matches('[').count() as i32;
-        let closes = line.matches(']').count() as i32;
-        if !is_header {
-            depth = (depth + opens - closes).max(0);
+impl Parser<'_> {
+    fn ws(&mut self) {
+        while self.i < self.b.len() && self.b[self.i].is_ascii_whitespace() {
+            self.i += 1;
         }
-        if is_header {
-            in_features = line.replace([' ', '\t', '"', '\''], "") == "[features]";
-            continue;
+    }
+    fn eat(&mut self, c: u8) -> Result<(), String> {
+        self.ws();
+        if self.b.get(self.i) == Some(&c) {
+            self.i += 1;
+            Ok(())
+        } else {
+            Err(format!("expected `{}` at byte {}", c as char, self.i))
         }
-        if !in_features {
-            continue;
+    }
+    fn lit(&mut self, word: &str, v: Json) -> Result<Json, String> {
+        if self.b[self.i..].starts_with(word.as_bytes()) {
+            self.i += word.len();
+            Ok(v)
+        } else {
+            Err(format!("bad literal at byte {}", self.i))
         }
-        // 文字列のエスケープは解析しない。`\` を含む行は未対応の形として問題に積む。
-        if line.contains('\\') {
-            out.push(format!(
-                "`[features]` line uses an unsupported escape: {line}"
-            ));
-            continue;
+    }
+    fn hex4(&mut self) -> Result<u32, String> {
+        let s = self
+            .b
+            .get(self.i..self.i + 4)
+            .and_then(|h| std::str::from_utf8(h).ok())
+            .ok_or("short \\u escape")?;
+        self.i += 4;
+        u32::from_str_radix(s, 16).map_err(|e| e.to_string())
+    }
+    fn string(&mut self) -> Result<String, String> {
+        self.eat(b'"')?;
+        let mut out: Vec<u8> = Vec::new();
+        loop {
+            let c = *self.b.get(self.i).ok_or("unterminated string")?;
+            self.i += 1;
+            match c {
+                b'"' => break,
+                b'\\' => {
+                    let e = *self.b.get(self.i).ok_or("unterminated escape")?;
+                    self.i += 1;
+                    let ch = match e {
+                        b'"' => '"',
+                        b'\\' => '\\',
+                        b'/' => '/',
+                        b'b' => '\u{8}',
+                        b'f' => '\u{c}',
+                        b'n' => '\n',
+                        b'r' => '\r',
+                        b't' => '\t',
+                        b'u' => {
+                            let mut cp = self.hex4()?;
+                            if (0xD800..0xDC00).contains(&cp) {
+                                if self.b.get(self.i..self.i + 2) != Some(b"\\u") {
+                                    return Err("lone surrogate".into());
+                                }
+                                self.i += 2;
+                                let lo = self.hex4()?;
+                                cp = 0x10000 + ((cp - 0xD800) << 10) + lo.wrapping_sub(0xDC00);
+                            }
+                            char::from_u32(cp).ok_or("bad code point")?
+                        }
+                        _ => return Err("bad escape".into()),
+                    };
+                    let mut buf = [0u8; 4];
+                    out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
+                }
+                _ => out.push(c),
+            }
         }
-        for item in unify_quotes(line).split('"').skip(1).step_by(2) {
-            if ["ash/", "ash?/", "cudarc/", "cudarc?/"]
-                .iter()
-                .any(|p| item.starts_with(p))
-            {
-                out.push(item.to_string());
+        String::from_utf8(out).map_err(|e| e.to_string())
+    }
+    fn value(&mut self) -> Result<Json, String> {
+        self.ws();
+        match self.b.get(self.i).ok_or("unexpected end")? {
+            b'{' => {
+                self.i += 1;
+                let mut kv = Vec::new();
+                self.ws();
+                if self.b.get(self.i) == Some(&b'}') {
+                    self.i += 1;
+                    return Ok(Json::Obj(kv));
+                }
+                loop {
+                    self.ws();
+                    let k = self.string()?;
+                    self.eat(b':')?;
+                    kv.push((k, self.value()?));
+                    self.ws();
+                    match self.b.get(self.i) {
+                        Some(b',') => self.i += 1,
+                        Some(b'}') => {
+                            self.i += 1;
+                            return Ok(Json::Obj(kv));
+                        }
+                        _ => return Err(format!("bad object at byte {}", self.i)),
+                    }
+                }
+            }
+            b'[' => {
+                self.i += 1;
+                let mut a = Vec::new();
+                self.ws();
+                if self.b.get(self.i) == Some(&b']') {
+                    self.i += 1;
+                    return Ok(Json::Arr(a));
+                }
+                loop {
+                    a.push(self.value()?);
+                    self.ws();
+                    match self.b.get(self.i) {
+                        Some(b',') => self.i += 1,
+                        Some(b']') => {
+                            self.i += 1;
+                            return Ok(Json::Arr(a));
+                        }
+                        _ => return Err(format!("bad array at byte {}", self.i)),
+                    }
+                }
+            }
+            b'"' => Ok(Json::Str(self.string()?)),
+            b't' => self.lit("true", Json::Bool(true)),
+            b'f' => self.lit("false", Json::Bool(false)),
+            b'n' => self.lit("null", Json::Null),
+            _ => {
+                let start = self.i;
+                while self.i < self.b.len()
+                    && matches!(
+                        self.b[self.i],
+                        b'-' | b'+' | b'.' | b'e' | b'E' | b'0'..=b'9'
+                    )
+                {
+                    self.i += 1;
+                }
+                if start == self.i {
+                    return Err(format!("unexpected byte at {start}"));
+                }
+                Ok(Json::Num(
+                    String::from_utf8_lossy(&self.b[start..self.i]).into_owned(),
+                ))
             }
         }
     }
-    out
+}
+
+fn parse(text: &str) -> Result<Json, String> {
+    let mut p = Parser {
+        b: text.as_bytes(),
+        i: 0,
+    };
+    let v = p.value()?;
+    p.ws();
+    if p.i == p.b.len() {
+        Ok(v)
+    } else {
+        Err("trailing data".into())
+    }
+}
+
+fn is_contract(p: &Json) -> bool {
+    p.get("name").and_then(Json::as_str) == Some(PACKAGE)
+}
+
+/// 契約の crate の package の項目を返す。ちょうど 1 つでなければ `Err`。
+fn package_mut(meta: &mut Json) -> Result<&mut Json, String> {
+    let Some(Json::Arr(pkgs)) = meta.get_mut("packages") else {
+        return Err("no `packages` array".into());
+    };
+    let mut it = pkgs.iter_mut().filter(|p| is_contract(p));
+    match (it.next(), it.next()) {
+        (Some(p), None) => Ok(p),
+        _ => Err(format!("expected exactly one package `{PACKAGE}`")),
+    }
 }
 
 /// 違反を文字列で返す。空なら宣言は期待どおり。
-fn problems(text: &str) -> Vec<String> {
+fn problems(meta: &Json) -> Vec<String> {
     let mut out = Vec::new();
-    for item in table_feature_additions(text) {
-        out.push(format!("`[features]` adds a dependency feature: `{item}`"));
+    let found_pkgs: Vec<&Json> = meta
+        .get("packages")
+        .and_then(Json::as_arr)
+        .unwrap_or(&[])
+        .iter()
+        .filter(|p| is_contract(p))
+        .collect();
+    if found_pkgs.len() != 1 {
+        return vec![format!("expected exactly one package `{PACKAGE}`")];
     }
-    for (name, expected) in [ASH, CUDARC] {
-        let line = match find_line(text, name) {
-            Ok(l) => l,
-            Err(e) => {
-                out.push(e);
-                continue;
+    let pkg = found_pkgs[0];
+    // `[features]` が依存の feature を追加指定している項目（`ash/x`・`ash?/x` など）。
+    match pkg.get("features") {
+        Some(Json::Obj(table)) => {
+            for (feat, items) in table {
+                for item in items
+                    .as_arr()
+                    .unwrap_or(&[])
+                    .iter()
+                    .filter_map(Json::as_str)
+                {
+                    if ["ash/", "ash?/", "cudarc/", "cudarc?/"]
+                        .iter()
+                        .any(|p| item.starts_with(p))
+                    {
+                        out.push(format!(
+                            "feature `{feat}` adds a dependency feature: `{item}`"
+                        ));
+                    }
+                }
             }
-        };
-        if !line.contains(DEFAULT_OFF) {
-            out.push(format!("`{name}` does not set `{DEFAULT_OFF}`"));
         }
-        match feature_set(line) {
-            Ok(set) => {
-                let want: BTreeSet<String> = expected.iter().map(|s| s.to_string()).collect();
-                if set != want {
-                    out.push(format!("`{name}` features are {set:?}, expected {want:?}"));
-                }
-                if name == "ash" && set.contains("linked") {
-                    out.push("`ash` enables the static-linking feature `linked`".to_string());
-                }
-            }
-            Err(e) => out.push(e),
+        _ => out.push("no `features` table".into()),
+    }
+    let deps = pkg
+        .get("dependencies")
+        .and_then(Json::as_arr)
+        .unwrap_or(&[]);
+    for (name, expected) in [ASH, CUDARC] {
+        let found: Vec<&Json> = deps
+            .iter()
+            .filter(|d| d.get("name").and_then(Json::as_str) == Some(name))
+            .collect();
+        if found.len() != 1 {
+            out.push(format!(
+                "expected one `{name}` dependency, found {}",
+                found.len()
+            ));
+            continue;
+        }
+        let dep = found[0];
+        if dep.get("uses_default_features") != Some(&Json::Bool(false)) {
+            out.push(format!("`{name}` does not set `default-features = false`"));
+        }
+        let Some(list) = dep.get("features").and_then(Json::as_arr) else {
+            out.push(format!("`{name}` has no readable features list"));
+            continue;
+        };
+        let set: BTreeSet<&str> = list.iter().filter_map(Json::as_str).collect();
+        let want: BTreeSet<&str> = expected.iter().copied().collect();
+        if set != want || set.len() != list.len() {
+            out.push(format!("`{name}` features are {set:?}, expected {want:?}"));
+        }
+        if name == "ash" && set.contains("linked") {
+            out.push("`ash` enables the static-linking feature `linked`".to_string());
         }
     }
     out
 }
 
-/// `<name> = ` の行 1 本だけに `f` を当てた本文を返す。変更が起きなければ落とす。
-fn with_line_changed(text: &str, name: &str, f: impl Fn(&str) -> String) -> String {
-    let line = find_line(text, name).expect("the line exists");
-    let changed = text.replacen(line, &f(line), 1);
-    assert_ne!(changed, text, "the input must actually change");
-    changed
+/// 指定の manifest を `cargo metadata --no-deps` で読む。
+fn metadata_of(manifest: &std::path::Path, offline: bool) -> Json {
+    let mut cmd = Command::new(env!("CARGO"));
+    cmd.args(["metadata", "--format-version", "1", "--no-deps"]);
+    if offline {
+        cmd.arg("--offline");
+    }
+    let out = cmd
+        .arg("--manifest-path")
+        .arg(manifest)
+        .output()
+        .expect("cargo metadata starts");
+    assert!(
+        out.status.success(),
+        "cargo metadata failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    parse(std::str::from_utf8(&out.stdout).expect("utf-8")).expect("metadata parses")
 }
 
-const REAL: &str = include_str!("../Cargo.toml");
+/// 実物の契約の crate の manifest の読み取り結果。
+fn real_metadata() -> Json {
+    metadata_of(
+        std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml")),
+        false,
+    )
+}
+
+/// 依存 `name` の項目へ `f` を当てた入力を返す。
+fn with_dep_changed(name: &str, f: impl FnOnce(&mut Vec<(String, Json)>)) -> Json {
+    let mut meta = real_metadata();
+    let pkg = package_mut(&mut meta).expect("package");
+    let Some(Json::Arr(deps)) = pkg.get_mut("dependencies") else {
+        panic!("dependencies");
+    };
+    let dep = deps
+        .iter_mut()
+        .find(|d| d.get("name").and_then(Json::as_str) == Some(name))
+        .expect("dependency");
+    let Json::Obj(kv) = dep else { panic!("object") };
+    f(kv);
+    meta
+}
+
+fn set_key(kv: &mut [(String, Json)], key: &str, v: Json) {
+    kv.iter_mut().find(|(k, _)| k == key).expect("key").1 = v;
+}
+
+fn strs(items: &[&str]) -> Json {
+    Json::Arr(items.iter().map(|s| Json::Str(s.to_string())).collect())
+}
+
+/// `[features]` へ項目を足した入力を返す。
+fn with_feature_item(item: &str) -> Json {
+    let mut meta = real_metadata();
+    let pkg = package_mut(&mut meta).expect("package");
+    let Some(Json::Obj(table)) = pkg.get_mut("features") else {
+        panic!("features");
+    };
+    table.push(("extra".into(), strs(&[item])));
+    meta
+}
 
 // BUILD-7
 #[test]
 fn the_manifest_declares_the_dynamic_loading_features() {
-    assert_eq!(problems(REAL), Vec::<String>::new());
-    assert!(!find_line(REAL, "ash").unwrap().contains("\"linked\""));
+    let meta = real_metadata();
+    assert_eq!(problems(&meta), Vec::<String>::new());
 }
 
 #[test]
 fn a_static_linking_feature_is_reported() {
-    let text = with_line_changed(REAL, "ash", |l| {
-        l.replace("\"loaded\", \"std\"", "\"loaded\", \"std\", \"linked\"")
+    let meta = with_dep_changed("ash", |kv| {
+        set_key(kv, "features", strs(&["loaded", "std", "linked"]));
     });
-    assert!(!problems(&text).is_empty());
+    assert!(!problems(&meta).is_empty());
 }
 
 #[test]
 fn a_changed_cudarc_feature_set_is_reported() {
-    let removed = with_line_changed(REAL, "cudarc", |l| l.replace("\"nvrtc\", ", ""));
+    let removed = with_dep_changed("cudarc", |kv| {
+        set_key(
+            kv,
+            "features",
+            strs(&["driver", "fallback-dynamic-loading", "cuda-12060"]),
+        );
+    });
     assert!(!problems(&removed).is_empty());
-    let added = with_line_changed(REAL, "cudarc", |l| {
-        l.replace("\"cuda-12060\"", "\"cuda-12060\", \"static-linking\"")
+    let added = with_dep_changed("cudarc", |kv| {
+        set_key(
+            kv,
+            "features",
+            strs(&[
+                "driver",
+                "nvrtc",
+                "fallback-dynamic-loading",
+                "cuda-12060",
+                "static-linking",
+            ]),
+        );
     });
     assert!(!problems(&added).is_empty());
 }
@@ -179,32 +418,34 @@ fn a_changed_cudarc_feature_set_is_reported() {
 #[test]
 fn default_features_left_on_is_reported() {
     for name in ["ash", "cudarc"] {
-        let text = with_line_changed(REAL, name, |l| l.replace("default-features = false, ", ""));
-        assert!(!problems(&text).is_empty(), "{name}");
+        let meta = with_dep_changed(name, |kv| {
+            set_key(kv, "uses_default_features", Json::Bool(true))
+        });
+        assert!(!problems(&meta).is_empty(), "{name}");
     }
 }
 
 #[test]
 fn unreadable_shapes_are_reported() {
-    let missing = REAL.replace("\nash = ", "\nash_gone = ");
-    assert!(!problems(&missing).is_empty());
-    let twice = format!("{REAL}\nash = {{ version = \"=0.38.0\" }}\n");
+    let renamed = with_dep_changed("ash", |kv| {
+        set_key(kv, "name", Json::Str("ash_gone".into()))
+    });
+    assert!(!problems(&renamed).is_empty());
+    let mut twice = real_metadata();
+    let pkg = package_mut(&mut twice).expect("package");
+    let Some(Json::Arr(deps)) = pkg.get_mut("dependencies") else {
+        panic!("dependencies");
+    };
+    let copy = deps
+        .iter()
+        .find(|d| d.get("name").and_then(Json::as_str) == Some("ash"))
+        .expect("ash")
+        .clone();
+    deps.push(copy);
     assert!(!problems(&twice).is_empty());
-    let unclosed = with_line_changed(REAL, "cudarc", |l| l.replace("]", ""));
-    assert!(!problems(&unclosed).is_empty());
-}
-
-#[test]
-fn a_commented_default_off_does_not_count() {
-    for name in ["ash", "cudarc"] {
-        let text = with_line_changed(REAL, name, |l| {
-            format!(
-                "{} # default-features = false",
-                l.replace("default-features = false, ", "")
-            )
-        });
-        assert!(!problems(&text).is_empty(), "{name}");
-    }
+    let broken = with_dep_changed("cudarc", |kv| set_key(kv, "features", Json::Null));
+    assert!(!problems(&broken).is_empty());
+    assert!(!problems(&Json::Null).is_empty());
 }
 
 #[test]
@@ -215,69 +456,37 @@ fn a_feature_added_through_the_features_table_is_reported() {
         "cudarc/static-linking",
         "cudarc?/static-linking",
     ] {
-        let text = REAL.replacen(
-            "[features]\n",
-            &format!("[features]\nextra = [\"{item}\"]\n"),
-            1,
-        );
-        assert_ne!(text, REAL);
-        assert!(!problems(&text).is_empty(), "{item}");
+        assert!(!problems(&with_feature_item(item)).is_empty(), "{item}");
     }
 }
 
+/// cargo が見出し・文字列のエスケープを解釈した後の JSON を読むので、
+/// 手書きの解析が見逃す形（`["features"]` の見出し・`/` のエスケープ）も同じ検査に届く。
 #[test]
-fn single_quoted_feature_specs_are_read_too() {
-    let table = REAL.replacen("[features]\n", "[features]\nextra = ['ash/linked']\n", 1);
-    assert_ne!(table, REAL);
-    assert!(!problems(&table).is_empty());
-    let array = with_line_changed(REAL, "ash", |l| l.replace("\"std\"", "'std', 'linked'"));
-    assert!(!problems(&array).is_empty());
-}
-
-#[test]
-fn a_spaced_features_table_header_is_read_too() {
-    let text = REAL.replacen(
-        "[features]\n",
+fn escaped_or_quoted_toml_forms_reach_the_same_check() {
+    let dir = std::env::temp_dir().join(format!("loader_features_{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("src")).expect("mkdir");
+    std::fs::write(dir.join("src/lib.rs"), "").expect("lib");
+    let cases = [
+        "[\"features\"]\nextra = [\"ash/linked\"]\n",
+        "['features']\nextra = ['ash/linked']\n",
         "[ features ]\nextra = [\"ash/linked\"]\n",
-        1,
-    );
-    assert_ne!(text, REAL);
-    assert!(!problems(&text).is_empty());
-}
-
-#[test]
-fn a_quoted_features_table_header_is_read_too() {
-    for header in ["[\"features\"]", "['features']", "[ \"features\" ]"] {
-        let text = REAL.replacen(
-            "[features]\n",
-            &format!("{header}\nextra = [\"ash/linked\"]\n"),
-            1,
-        );
-        assert_ne!(text, REAL);
-        assert!(!problems(&text).is_empty(), "{header}");
-    }
-}
-
-#[test]
-fn a_multiline_array_does_not_end_the_features_table() {
-    let text = REAL.replacen(
-        "[features]\n",
-        "[features]\ndefault = [\n    \"x\",\n]\nextra = [\"ash/linked\"]\n",
-        1,
-    );
-    assert_ne!(text, REAL);
-    assert!(!problems(&text).is_empty());
-}
-
-#[test]
-fn escaped_strings_are_rejected_as_unsupported() {
-    let table = REAL.replacen(
-        "[features]\n",
         "[features]\nextra = [\"ash\\u002flinked\"]\n",
-        1,
+    ];
+    let head = format!(
+        "[package]\nname = \"{PACKAGE}\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n\
+[dependencies]\nash = {{ version = \"=0.38.0\", optional = true, default-features = false, features = [\"loaded\", \"std\"] }}\n\n"
     );
-    assert_ne!(table, REAL);
-    assert!(!problems(&table).is_empty());
-    let array = with_line_changed(REAL, "ash", |l| l.replace("\"std\"", "\"st\\u0064\""));
-    assert!(!problems(&array).is_empty());
+    for body in cases {
+        std::fs::write(dir.join("Cargo.toml"), format!("{head}{body}")).expect("manifest");
+        let meta = metadata_of(&dir.join("Cargo.toml"), true);
+        let found = problems(&meta);
+        assert!(
+            found
+                .iter()
+                .any(|p| p.contains("adds a dependency feature")),
+            "{body}: {found:?}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
