@@ -68,3 +68,17 @@ cargo test -p fandhe-silicon-core --features graphics --doc graphics
 cargo clippy -p fandhe-silicon-contract --all-targets --features backend-vulkan -- -D warnings
 make darwin-clippy
 ```
+
+## 外の crate からの試験（7/8）
+
+公開のパスだけを使う統合テスト 2 本で、2 操作と `check_query_use` の型と返しを外から固定する。
+
+| ファイル | feature | 確かめること |
+| -------- | ------- | ------------ |
+| `crates/core/tests/graphics_query_ops_types.rs` | `graphics` | 2 操作と `check_query_use` の引数と戻りの型、種類違い・添字の境界の入力 |
+| `crates/core/tests/graphics_query_ops_stub.rs` | `test-support`・`graphics` | 書き込みの受理と 2 回目の拒否、別の device の記録先と組の拒否、破棄した組・描画先の拒否、統計の開始の `Unsupported`、破棄した組を使った記録の投入の拒否 |
+
+```bash
+cargo test -p fandhe-silicon-core --features graphics --test graphics_query_ops_types
+cargo test -p fandhe-silicon-core --features test-support,graphics --test graphics_query_ops_stub
+```
