@@ -5,16 +5,19 @@
 //! 無害な変異体 1 件の入力から分類を出す `harmless::classify_harmless` も持つ。
 //! 無害な変異体の分類の列から偽陽性率の下限・上限とラベルを出す `false_positive::judge_false_positive` も持つ。
 //! セルの集計結果を経路ごとに合算して下限・上限とラベルを出す `route::judge_route` と、3 経路のラベルから全経路で未達に当たるかを出す `route::all_routes` も持つ。
+//! セル・経路・偽陽性率の結果から成功基準と報告の種類を出す `aggregate::aggregate` と、それを 1 行の JSON にする `report::render_json` も持つ。
 //! 件数から検出率の下限・上限を出す `rate::bounds`・ラベルを出す `rate::label`・セルのラベルを出す `rate::judge_cell` も持つ。
 //! 件数を引数で受けて下限・上限とラベルを 1 行の JSON で出すコマンド `detect-bounds`（`src/bin/`）もある。
 //! 本 crate は device に触れず、ファイルを読まず、時計を使わない。
 //!
 //! spec との対応: `docs/spec/05-tasks.md` の TASK-1082・TASK-1083（ポインタのみ）。
 
+pub mod aggregate;
 pub mod classify;
 pub mod false_positive;
 pub mod harmless;
 pub mod rate;
+pub mod report;
 pub mod route;
 
 use std::fmt;
@@ -33,6 +36,8 @@ pub enum DetectError {
     UnexpectedResult,
     /// 同じ組の結果が重複している。
     DuplicateResult,
+    /// 同じ経路とクラスのセルが 2 つ以上ある。
+    DuplicateCell,
     /// 分母が 0。
     ZeroDenominator,
     /// 件数または積の計算があふれた。
@@ -47,6 +52,7 @@ impl fmt::Display for DetectError {
             Self::MissingResult => "a counted pair has no result",
             Self::UnexpectedResult => "a result is not in the counted pairs",
             Self::DuplicateResult => "a pair has more than one result",
+            Self::DuplicateCell => "a cell for the same route and class appears more than once",
             Self::ZeroDenominator => "denominator is zero",
             Self::Overflow => "arithmetic overflow",
         };
