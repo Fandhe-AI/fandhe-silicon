@@ -35228,6 +35228,84 @@ mod precheck_tests {
         assert_eq!(subs.state_of(2, classify), CompletionState::Complete);
     }
 
+    // MEM-23
+    #[test]
+    fn two_armed_failures_keep_their_own_description_across_reclaims() {
+        let mut subs = table(&[vec![Done], vec![Done], vec![Done]]);
+        subs.armed.insert(1, "a".into());
+        subs.armed.insert(3, "c".into());
+        let before: Vec<_> = (1..=3)
+            .map(|n| (subs.state_of(n, classify), subs.state_ex_of(n, classify)))
+            .collect();
+        assert_eq!(
+            before,
+            vec![
+                (CompletionState::Lost, CompletionStateEx::RuntimeError),
+                (CompletionState::Complete, CompletionStateEx::Complete),
+                (CompletionState::Lost, CompletionStateEx::RuntimeError),
+            ]
+        );
+        let failure = |detail: &str| ContractError::BackendFailure {
+            op: "wait_blocking",
+            backend: BackendKind::Metal,
+            detail: detail.into(),
+        };
+        for _ in 0..3 {
+            subs.reclaim(classify);
+            let now: Vec<_> = (1..=3)
+                .map(|n| (subs.state_of(n, classify), subs.state_ex_of(n, classify)))
+                .collect();
+            assert_eq!(now, before);
+            assert!(subs.failed.contains(&1) && subs.failed.contains(&3));
+            assert!(!subs.failed.contains(&2));
+            assert_eq!(subs.failure_detail(1), Some("a"));
+            assert_eq!(subs.failure_detail(3), Some("c"));
+            assert_eq!(subs.failure_detail(2), None);
+            assert_eq!(
+                wait_result(CompletionState::Lost, subs.failure_detail(1)),
+                Err(failure("a"))
+            );
+            assert_eq!(
+                wait_result(CompletionState::Lost, subs.failure_detail(3)),
+                Err(failure("c"))
+            );
+            assert_eq!(
+                wait_result(subs.state_of(2, classify), subs.failure_detail(2)),
+                Ok(())
+            );
+        }
+    }
+
+    // MEM-23
+    #[test]
+    fn a_reclaimed_failure_keeps_its_sequence_when_later_submissions_are_added() {
+        let mut subs = table(&[vec![Done], vec![Done]]);
+        subs.armed.insert(1, "a".into());
+        subs.reclaim(classify);
+        assert!(subs.armed.is_empty());
+        assert!(subs.failed.contains(&1));
+        for _ in 0..2 {
+            subs.pending.insert(subs.next_sequence, vec![Done]);
+            subs.next_sequence += 1;
+        }
+        for _ in 0..2 {
+            assert!(subs.failed.contains(&1));
+            assert_eq!(subs.failure_detail(1), Some("a"));
+            assert_eq!(subs.state_of(1, classify), CompletionState::Lost);
+            assert_eq!(
+                subs.state_ex_of(1, classify),
+                CompletionStateEx::RuntimeError
+            );
+            for n in 2..=4 {
+                assert_eq!(subs.state_of(n, classify), CompletionState::Complete);
+                assert_eq!(subs.state_ex_of(n, classify), CompletionStateEx::Complete);
+            }
+            assert!(!subs.failed.contains(&3) && !subs.failed.contains(&4));
+            subs.reclaim(classify);
+            assert_eq!(subs.watermark, 4);
+        }
+    }
+
     #[test]
     fn no_time_is_recorded_for_an_armed_failure() {
         let mut subs = table(&[vec![Done]]);
