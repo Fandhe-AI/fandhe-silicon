@@ -492,6 +492,13 @@ const DESCRIPTOR_SAFETY_MARKER: &str = "texture2DDescriptorWithPixelFormat_width
 /// 記述子を作る呼び出しの `// SAFETY:` が含んでいなければならない、根拠の語句。
 const DESCRIPTOR_SAFETY_RATIONALE: &[&str] = &["幅と高さ", "定数", "この関数の中だけ"];
 
+/// ネイティブのテクスチャの retain に結びつく `// SAFETY:` を見分ける語句（`contents()` の外）。
+const NATIVE_TEXTURE_SAFETY_MARKER: &str = "Retained::retain";
+
+/// ネイティブのテクスチャの retain の `// SAFETY:` が含んでいなければならない、根拠の語句。
+const NATIVE_TEXTURE_SAFETY_RATIONALE: &[&str] =
+    &["null でない", "# Safety", "1 回だけ", "release"];
+
 /// `create_texture` の記述子へ値を渡す呼び出しに結びつく `// SAFETY:` を見分ける語句。
 const TEXTURE_PLAN_SAFETY_MARKER: &str = "texture_plan";
 
@@ -628,6 +635,7 @@ fn backend_metal_contents_safety_comments_state_the_completed_submission_rationa
             !flat.contains(CONSTANT_SAFETY_MARKER)
                 && !flat.contains(DESCRIPTOR_SAFETY_MARKER)
                 && !flat.contains(TEXTURE_PLAN_SAFETY_MARKER)
+                && !flat.contains(NATIVE_TEXTURE_SAFETY_MARKER)
                 && !flat.contains(COLOR_ATTACHMENT_SAFETY_MARKER)
                 && !flat.contains(COUNTER_SAMPLE_SAFETY_MARKER)
                 && !flat.contains(RESOLVE_SAFETY.0)
@@ -813,6 +821,41 @@ fn backend_metal_descriptor_safety_comment_keeps_its_rationale() {
     assert!(
         misses.is_empty(),
         "the descriptor SAFETY comment lost its rationale:\n{}",
+        misses.join("\n")
+    );
+}
+
+#[test]
+fn backend_metal_native_texture_safety_comment_keeps_its_rationale() {
+    let comments = safety_comments();
+    let native: Vec<_> = comments
+        .iter()
+        .filter(|(_, text)| flatten(text).contains(NATIVE_TEXTURE_SAFETY_MARKER))
+        .collect();
+    assert_eq!(
+        native.len(),
+        1,
+        "expected exactly one `// SAFETY:` comment for `{NATIVE_TEXTURE_SAFETY_MARKER}`"
+    );
+    let mut misses = Vec::new();
+    for (no, text) in &native {
+        let flat = flatten(text);
+        if flat.contains("contents()") {
+            misses.push(format!(
+                "src/backend_metal.rs:{no}: the native texture SAFETY must not mention `contents()`"
+            ));
+        }
+        for phrase in NATIVE_TEXTURE_SAFETY_RATIONALE {
+            if !flat.contains(phrase) {
+                misses.push(format!(
+                    "src/backend_metal.rs:{no}: missing `{phrase}` in the native texture SAFETY comment"
+                ));
+            }
+        }
+    }
+    assert!(
+        misses.is_empty(),
+        "the native texture SAFETY comment lost its rationale:\n{}",
         misses.join("\n")
     );
 }
