@@ -2,6 +2,7 @@
 //! （TASK-1317 のポインタ）と 16 ビット系 15 形式（TASK-1316 のポインタ）の鍵の問合せと、2D テクスチャの作成の突き合わせ。
 //! BC 系 14 形式（TASK-1319 のポインタ）も対象に含める。BC の期待は device の `supportsBCTextureCompression` の真偽から決まる。
 //! ETC2・EAC 10 形式と ASTC 42 形式（TASK-1320 のポインタ）も対象に含める。ASTC の `Hdr` の鍵は Apple6 以上の device を前提にする。
+//! depth-stencil 5 形式（TASK-1321 のポインタ）も対象に含める。期待は Apple2 以上の device を前提にする。
 //!
 //! 各鍵で `query_ex` が共通の枠を通ること、問合せの値が `Unsupported` でないこと、問合せの値と
 //! 同じ形式の 2D テクスチャの作成の可否が一致することを確かめる。
@@ -541,6 +542,28 @@ fn assert_etc2_eac_astc_shape() {
     assert_eq!(hdr, 14);
 }
 
+/// depth-stencil 5 形式と形式の鍵の組。
+const DEPTH_STENCIL: [(TextureFormat, FeatureId); 5] = [
+    (TextureFormat::Stencil8, keys::TEXFORMAT_STENCIL8),
+    (TextureFormat::Depth16Unorm, keys::TEXFORMAT_DEPTH16_UNORM),
+    (TextureFormat::Depth24Plus, keys::TEXFORMAT_DEPTH24_PLUS),
+    (
+        TextureFormat::Depth24PlusStencil8,
+        keys::TEXFORMAT_DEPTH24_PLUS_STENCIL8,
+    ),
+    (
+        TextureFormat::Depth32FloatStencil8,
+        keys::TEXFORMAT_DEPTH32_FLOAT_STENCIL8,
+    ),
+];
+
+/// Apple2 以上の device が 5 鍵に返す値（device の結果からは作らない）。
+const DEPTH_STENCIL_EXPECTED: CapabilityQuery = CapabilityQuery {
+    level: CapabilityLevel::S2,
+    unsupported_reason: None,
+    evidence: Some(CapabilityEvidence::RuntimeApi),
+};
+
 /// 指定のプロファイルで device を作る。`Box<dyn Device>` は `Debug` を持たないので `match` で取り出す。
 fn new_device(profile: Profile) -> Box<dyn Device> {
     match MetalDeviceProvider::request(DeviceRequest {
@@ -1036,6 +1059,132 @@ fn etc2_eac_astc_queries_match_2d_texture_creation() {
                     },
                     "{profile:?} {format:?}"
                 ),
+            }
+        }
+    }
+}
+
+// COVT-106
+#[test]
+#[ignore = "touches the Metal device; run only in a dedicated device session"]
+fn depth_stencil_format_keys_pass_the_common_frame() {
+    assert_pairs_match_rows(&DEPTH_STENCIL);
+    let keys: Vec<FeatureId> = DEPTH_STENCIL.iter().map(|&(_, key)| key).collect();
+    for profile in [Profile::ComputeOnly, Profile::Graphics] {
+        let device = new_device(profile);
+        assert_eq!(
+            check_texture_format_queries(device.as_ref(), &keys),
+            Ok(()),
+            "{profile:?}"
+        );
+        assert_eq!(
+            check_texture_format_features(device.as_ref(), TEXTURE_FORMAT_ROWS),
+            Ok(()),
+            "{profile:?}"
+        );
+        assert_eq!(
+            check_rowless_texture_format_keys(device.as_ref()),
+            Ok(()),
+            "{profile:?}"
+        );
+        assert_eq!(
+            texture_format_keys_without_rows(device.as_ref(), &keys),
+            Vec::<FeatureId>::new(),
+            "{profile:?}"
+        );
+        for (format, key) in DEPTH_STENCIL {
+            let q = device.query_ex(key);
+            println!(
+                "{profile:?} {format:?}: level={:?} reason={:?} evidence={:?}",
+                q.level, q.unsupported_reason, q.evidence
+            );
+            assert_ne!(
+                q.level,
+                CapabilityLevel::Unsupported,
+                "{profile:?} {format:?}"
+            );
+            assert_eq!(q, DEPTH_STENCIL_EXPECTED, "{profile:?} {format:?}");
+        }
+    }
+}
+
+// COVT-106
+#[test]
+#[ignore = "touches the Metal device; run only in a dedicated device session"]
+fn depth_stencil_queries_match_2d_texture_creation() {
+    for profile in [Profile::ComputeOnly, Profile::Graphics] {
+        let device = new_device(profile);
+        let ops = textures(device.as_ref());
+        for (format, key) in DEPTH_STENCIL {
+            let q = device.query_ex(key);
+            assert_eq!(q, DEPTH_STENCIL_EXPECTED, "{profile:?} {format:?}");
+            assert_ne!(
+                q.level,
+                CapabilityLevel::Unsupported,
+                "{profile:?} {format:?} {q:?}"
+            );
+            let (block_w, block_h) = format.block_dimensions();
+            let d = TextureDescriptor::new(
+                TextureDimension::D2,
+                TextureExtent {
+                    width: block_w * 4,
+                    height: block_h * 4,
+                    depth_or_array_layers: 1,
+                },
+                format,
+                TextureUsage::TEXTURE_BINDING | TextureUsage::COPY_DST,
+            );
+            let created = ops.create_texture(&d);
+            let expected = !matches!(q.level, CapabilityLevel::S0 | CapabilityLevel::Unsupported);
+            assert_eq!(
+                created.is_ok(),
+                expected,
+                "{profile:?} {format:?} {q:?} {created:?}"
+            );
+            match created {
+                Ok(handle) => {
+                    assert_queries(&handle, &d);
+                    ops.destroy_texture(handle);
+                }
+                Err(e) => assert_eq!(
+                    e,
+                    ContractError::Unsupported {
+                        op: "create_texture",
+                        backend: BackendKind::Metal,
+                    },
+                    "{profile:?} {format:?}"
+                ),
+            }
+        }
+    }
+}
+
+// COVT-106
+#[test]
+#[ignore = "touches the Metal device; run only in a dedicated device session"]
+fn depth_stencil_formats_create_render_attachment_textures() {
+    for profile in [Profile::ComputeOnly, Profile::Graphics] {
+        let device = new_device(profile);
+        let ops = textures(device.as_ref());
+        for (format, key) in DEPTH_STENCIL {
+            let q = device.query_ex(key);
+            assert_eq!(q, DEPTH_STENCIL_EXPECTED, "{profile:?} {format:?}");
+            let d = TextureDescriptor::new(
+                TextureDimension::D2,
+                TextureExtent {
+                    width: 4,
+                    height: 4,
+                    depth_or_array_layers: 1,
+                },
+                format,
+                TextureUsage::RENDER_ATTACHMENT | TextureUsage::TEXTURE_BINDING,
+            );
+            match ops.create_texture(&d) {
+                Ok(handle) => {
+                    assert_queries(&handle, &d);
+                    ops.destroy_texture(handle);
+                }
+                Err(e) => panic!("{profile:?} {format:?} must create: {e:?}"),
             }
         }
     }
