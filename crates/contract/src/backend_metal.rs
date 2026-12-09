@@ -3457,7 +3457,7 @@ fn check_draw_constants(op: &'static str, constants: &[(u32, usize)]) -> Result<
 /// 使わない slot がある、の順に当て、最初に当たった原因だけを `InvalidArgument`（文は `{op}: ` で始まる）で返す。
 /// 副作用は無い。
 #[cfg(feature = "graphics")]
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn check_draw_layout(
     op: &'static str,
     layout_slots: &[u32],
