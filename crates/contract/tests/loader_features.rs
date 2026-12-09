@@ -20,6 +20,11 @@ fn strip_comment(line: &str) -> &str {
     line.split('#').next().unwrap_or(line)
 }
 
+/// TOML のリテラル文字列（単一引用符）を二重引用符へ寄せる。この manifest の値の文字列に `'`・`"` は現れない。
+fn unify_quotes(line: &str) -> String {
+    line.replace('\'', "\"")
+}
+
 /// 行頭が `<name> = ` の行を探し、コメントを除いた本体を返す。ちょうど 1 本でなければ `Err`。
 fn find_line<'a>(text: &'a str, name: &str) -> Result<&'a str, String> {
     let prefix = format!("{name} = ");
@@ -37,7 +42,7 @@ fn find_line<'a>(text: &'a str, name: &str) -> Result<&'a str, String> {
 
 /// 行の `features = [...]` の要素の集合。形が読めなければ `Err`。
 fn feature_set(line: &str) -> Result<BTreeSet<String>, String> {
-    let rest = line.replace(DEFAULT_OFF, "");
+    let rest = unify_quotes(line).replace(DEFAULT_OFF, "");
     let start = rest
         .find("features = [")
         .ok_or_else(|| format!("no features array in line: {line}"))?;
@@ -73,7 +78,7 @@ fn table_feature_additions(text: &str) -> Vec<String> {
         if !in_features {
             continue;
         }
-        for item in line.split('"').skip(1).step_by(2) {
+        for item in unify_quotes(line).split('"').skip(1).step_by(2) {
             if ["ash/", "ash?/", "cudarc/", "cudarc?/"]
                 .iter()
                 .any(|p| item.starts_with(p))
@@ -200,4 +205,13 @@ fn a_feature_added_through_the_features_table_is_reported() {
         assert_ne!(text, REAL);
         assert!(!problems(&text).is_empty(), "{item}");
     }
+}
+
+#[test]
+fn single_quoted_feature_specs_are_read_too() {
+    let table = REAL.replacen("[features]\n", "[features]\nextra = ['ash/linked']\n", 1);
+    assert_ne!(table, REAL);
+    assert!(!problems(&table).is_empty());
+    let array = with_line_changed(REAL, "ash", |l| l.replace("\"std\"", "'std', 'linked'"));
+    assert!(!problems(&array).is_empty());
 }
