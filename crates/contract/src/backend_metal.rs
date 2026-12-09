@@ -14544,7 +14544,7 @@ mod imp {
 
     /// 描画のパイプラインの表の項目。形式と `layout` は作成の時点の値で、後から変わらない。
     ///
-    /// 描画の記録（`record_draw`）が状態と形式を読む。`layout` を読むのは device の要る試験だけ。
+    /// 描画の記録（`record_draw`）が状態・形式と `layout` の `slots` を読む。
     #[cfg(feature = "graphics")]
     struct RenderPipelineEntry {
         /// 描画のパイプライン状態。
@@ -14554,7 +14554,6 @@ mod imp {
         /// 深度の形式。深度なしの作成では `None`。
         depth_format: Option<DepthFormat>,
         /// 作成時に渡された `BindingLayout` の写し。
-        #[cfg_attr(not(test), allow(dead_code))]
         layout: BindingLayout,
     }
 
@@ -17872,6 +17871,8 @@ mod imp {
         buffer: MetalBuffer,
         /// 頂点バッファの確保時の論理の長さ。範囲の照らしは `MTLBuffer::length()` でなくこの値を使う。
         buffer_len: u64,
+        /// パイプラインの表の項目から複製した、作成時の `BindingLayout` の `slots`。
+        layout_slots: Vec<u32>,
     }
 
     /// 同じ物（ポインタが同じ）が無いときだけ `item` を足す。
@@ -17923,13 +17924,18 @@ mod imp {
                             .ok_or_else(|| missing("RenderEncoder"))?;
                         (entry.color.clone(), entry.depth.clone())
                     };
-                    let (state, color_format, depth_format) = {
+                    let (state, color_format, depth_format, layout_slots) = {
                         let pipelines = self.lock_pipelines();
                         let entry = pipelines
                             .render
                             .get(&pipeline.__backend_id())
                             .ok_or_else(|| missing("PipelineHandle"))?;
-                        (entry.state.clone(), entry.color_format, entry.depth_format)
+                        (
+                            entry.state.clone(),
+                            entry.color_format,
+                            entry.depth_format,
+                            entry.layout.slots.clone(),
+                        )
                     };
                     let (buffer, buffer_len) = {
                         let buffers = self.lock_buffers();
@@ -17952,6 +17958,7 @@ mod imp {
                         depth_format,
                         buffer,
                         buffer_len,
+                        layout_slots,
                     })
                 },
                 |found| {
@@ -17960,6 +17967,8 @@ mod imp {
                         .map(|constant| (constant.slot, constant.bytes.len()))
                         .collect();
                     super::check_draw_constants(op, &sizes)?;
+                    let constant_slots: Vec<u32> = sizes.iter().map(|&(slot, _)| slot).collect();
+                    super::check_draw_layout(op, &found.layout_slots, &constant_slots)?;
                     super::check_draw_vertex_range(
                         op,
                         vertex_count,
@@ -24496,9 +24505,12 @@ mod imp {
             CompareFunction, DepthConfig, DepthFormat, GraphicsOps, PixelFormat,
         };
 
-        /// 頂点関数 2 つ（slot 0 が `float4` の列、slot 1 が倍率）・フラグメント関数 1 つ・compute の関数 1 つ。
+        /// 頂点関数 3 つ（`bare_vertex` は slot 0 の `float4` の列だけ、ほかは slot 0 が列・slot 1 が倍率）・フラグメント関数 1 つ・compute の関数 1 つ。
         const SHADERS: &str = "#include <metal_stdlib>\n\
             using namespace metal;\n\
+            vertex float4 bare_vertex(uint id [[vertex_id]], const device float4* points [[buffer(0)]]) {\n\
+                return points[id];\n\
+            }\n\
             vertex float4 plain_vertex(uint id [[vertex_id]], const device float4* points [[buffer(0)]],\n\
                 constant float4& scale [[buffer(1)]]) {\n\
                 return points[id] * scale;\n\
@@ -24543,7 +24555,35 @@ mod imp {
             BindingLayout::new(vec![0, 1])
         }
 
-        /// 深度なしのパイプライン。
+        /// 頂点バッファの slot 0 だけを使う配置。定数を渡さない呼び出しに合う。
+        fn bare_layout() -> BindingLayout {
+            BindingLayout::new(vec![0])
+        }
+
+        /// `slots: [0]` の深度なしのパイプライン。
+        fn bare(device: &MetalDevice) -> PipelineHandle {
+            device
+                .create_render_pipeline(
+                    msl(SHADERS, "bare_vertex"),
+                    msl(SHADERS, "flat_fragment"),
+                    &bare_layout(),
+                )
+                .expect("bare render pipeline")
+        }
+
+        /// `slots: [0]` の深度つきのパイプライン。
+        fn bare_with_depth(device: &MetalDevice) -> PipelineHandle {
+            device
+                .create_render_pipeline_with_depth(
+                    msl(SHADERS, "bare_vertex"),
+                    msl(SHADERS, "flat_fragment"),
+                    &bare_layout(),
+                    DepthFormat::Depth32Float,
+                )
+                .expect("bare render pipeline with depth")
+        }
+
+        /// 深度なしのパイプライン（`slots: [0, 1]`）。
         fn pipeline_with(device: &MetalDevice, vertex: &str) -> PipelineHandle {
             device
                 .create_render_pipeline(
@@ -24716,7 +24756,7 @@ mod imp {
         #[ignore = "touches the Metal device; run only in a dedicated device session"]
         fn draw_records_with_no_constants() {
             let device = new_graphics_device();
-            let pipeline = plain(&device);
+            let pipeline = bare(&device);
             let buffer = vertex_buffer(&device);
             let mut encoder = color_encoder(&device);
             assert_eq!(device.draw(&mut encoder, &pipeline, &buffer, 3), Ok(()));
@@ -24735,7 +24775,7 @@ mod imp {
         fn repeated_draws_are_recorded_in_order() {
             let device = new_graphics_device();
             let first_pipeline = plain(&device);
-            let second_pipeline = pipeline_with(&device, "flipped_vertex");
+            let second_pipeline = bare(&device);
             let first_buffer = vertex_buffer(&device);
             let second_buffer = vertex_buffer(&device);
             let mut encoder = color_encoder(&device);
@@ -24809,7 +24849,7 @@ mod imp {
         fn draws_after_a_loss_return_device_lost() {
             let device = new_graphics_device();
             let other = new_graphics_device();
-            let pipeline = plain(&device);
+            let pipeline = bare(&device);
             let buffer = vertex_buffer(&device);
             let mut encoder = color_encoder(&device);
             let mut rejected = rejected_encoder(&device, &other);
@@ -24839,11 +24879,11 @@ mod imp {
         fn foreign_handles_are_rejected_with_device_mismatch() {
             let device = new_graphics_device();
             let other = new_graphics_device();
-            let pipeline = plain(&device);
+            let pipeline = bare(&device);
             let buffer = vertex_buffer(&device);
             let mut encoder = color_encoder(&device);
             let mut foreign_encoder = color_encoder(&other);
-            let foreign_pipeline = plain(&other);
+            let foreign_pipeline = bare(&other);
             let foreign_buffer = vertex_buffer(&other);
             assert_eq!(device.draw(&mut encoder, &pipeline, &buffer, 3), Ok(()));
             let mismatch = Err(ContractError::DeviceMismatch);
@@ -24870,7 +24910,7 @@ mod imp {
         fn a_rejected_recording_returns_its_value() {
             let device = new_graphics_device();
             let other = new_graphics_device();
-            let pipeline = plain(&device);
+            let pipeline = bare(&device);
             let buffer = vertex_buffer(&device);
             let mut encoder = color_encoder(&device);
             assert_eq!(device.draw(&mut encoder, &pipeline, &buffer, 3), Ok(()));
@@ -24893,7 +24933,7 @@ mod imp {
         #[ignore = "touches the Metal device; run only in a dedicated device session"]
         fn unknown_handles_are_rejected_with_the_operation_name_and_kind() {
             let device = new_graphics_device();
-            let pipeline = plain(&device);
+            let pipeline = bare(&device);
             let buffer = vertex_buffer(&device);
             let mut encoder = color_encoder(&device);
             // 描画に束縛していないバッファを、同じ値の複製を作ってから解放する。
@@ -24949,7 +24989,7 @@ mod imp {
         #[ignore = "touches the Metal device; run only in a dedicated device session"]
         fn invalid_constants_are_rejected() {
             let device = new_graphics_device();
-            let pipeline = plain(&device);
+            let pipeline = bare(&device);
             let buffer = vertex_buffer(&device);
             let mut encoder = color_encoder(&device);
             assert_eq!(device.draw(&mut encoder, &pipeline, &buffer, 3), Ok(()));
@@ -24991,7 +25031,9 @@ mod imp {
         #[ignore = "touches the Metal device; run only in a dedicated device session"]
         fn mismatched_formats_are_rejected() {
             let device = new_graphics_device();
+            let bare_pipeline = bare(&device);
             let plain_pipeline = plain(&device);
+            let bare_depth_pipeline = bare_with_depth(&device);
             let depth_pipeline = with_depth(&device);
             let buffer = vertex_buffer(&device);
             let mut color = color_encoder(&device);
@@ -25003,21 +25045,24 @@ mod imp {
             assert!(bgra.__backend_rejected().is_none(), "{bgra:?}");
             let scale = [1_u8; 16];
             let constants = [ConstantBinding::new(1, &scale)];
-            let cases: [(&mut RenderEncoder, &PipelineHandle); 3] = [
-                (&mut bgra, &plain_pipeline),
-                (&mut depth, &plain_pipeline),
-                (&mut color, &depth_pipeline),
+            // 各組は (記録先, `draw` に使う `slots: [0]` のパイプライン, `draw_ex` に使う `slots: [0, 1]` のパイプライン)。
+            let cases: [(&mut RenderEncoder, &PipelineHandle, &PipelineHandle); 3] = [
+                (&mut bgra, &bare_pipeline, &plain_pipeline),
+                (&mut depth, &bare_pipeline, &plain_pipeline),
+                (&mut color, &bare_depth_pipeline, &depth_pipeline),
             ];
-            for (encoder, pipeline) in cases {
-                assert_invalid(device.draw(encoder, pipeline, &buffer, 3), "draw");
-                assert_invalid(
-                    device.draw_ex(encoder, pipeline, &buffer, 3, &constants),
+            for (encoder, draw_pipeline, draw_ex_pipeline) in cases {
+                let msg = assert_invalid(device.draw(encoder, draw_pipeline, &buffer, 3), "draw");
+                assert!(msg.contains("format"), "{msg}");
+                let msg = assert_invalid(
+                    device.draw_ex(encoder, draw_ex_pipeline, &buffer, 3, &constants),
                     "draw_ex",
                 );
+                assert!(msg.contains("format"), "{msg}");
                 assert!(drawn(&device, encoder).is_empty());
             }
-            assert_still_records(&device, &mut depth, &depth_pipeline, &buffer);
-            assert_still_records(&device, &mut color, &plain_pipeline, &buffer);
+            assert_still_records(&device, &mut depth, &bare_depth_pipeline, &buffer);
+            assert_still_records(&device, &mut color, &bare_pipeline, &buffer);
         }
 
         // REND-17
@@ -25025,7 +25070,7 @@ mod imp {
         #[ignore = "touches the Metal device; run only in a dedicated device session"]
         fn submit_render_still_returns_unsupported_after_draws() {
             let device = new_graphics_device();
-            let pipeline = plain(&device);
+            let pipeline = bare(&device);
             let buffer = vertex_buffer(&device);
             let mut submitted = color_encoder(&device);
             assert_eq!(device.draw(&mut submitted, &pipeline, &buffer, 3), Ok(()));

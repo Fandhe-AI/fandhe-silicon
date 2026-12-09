@@ -23,9 +23,12 @@ use fandhe_silicon_core::graphics::{
 };
 use fandhe_silicon_core::memory::{BufferHandle, BufferUsage};
 
-/// 頂点の関数 2 つとフラグメントの関数 1 つ。slot 0 が頂点の並び、slot 1 が倍率。
+/// 頂点の関数 3 つとフラグメントの関数 1 つ。`bare_vertex` は slot 0 の頂点の並びだけ、ほかは slot 0 が並び・slot 1 が倍率。
 const SHADERS: &str = "#include <metal_stdlib>\n\
     using namespace metal;\n\
+    vertex float4 bare_vertex(uint id [[vertex_id]], const device float4* points [[buffer(0)]]) {\n\
+        return points[id];\n\
+    }\n\
     vertex float4 first_vertex(uint id [[vertex_id]], const device float4* points [[buffer(0)]],\n\
         constant float4& scale [[buffer(1)]]) {\n\
         return points[id] * scale;\n\
@@ -66,21 +69,35 @@ fn layout() -> BindingLayout {
     BindingLayout::new(vec![0, 1])
 }
 
+/// 頂点バッファの slot 0 だけを使う配置。定数を渡さない呼び出しに合う。
+fn bare_layout() -> BindingLayout {
+    BindingLayout::new(vec![0])
+}
+
+/// `slots: [0]` の深度なしのパイプライン。
+fn bare_pipeline(device: &dyn Device) -> PipelineHandle {
+    graphics(device)
+        .create_render_pipeline(msl("bare_vertex"), msl("flat_fragment"), &bare_layout())
+        .expect("bare render pipeline")
+}
+
+/// `slots: [0]` の深度つきのパイプライン。
+fn bare_depth_pipeline(device: &dyn Device) -> PipelineHandle {
+    graphics(device)
+        .create_render_pipeline_with_depth(
+            msl("bare_vertex"),
+            msl("flat_fragment"),
+            &bare_layout(),
+            DepthFormat::Depth32Float,
+        )
+        .expect("bare render pipeline with depth")
+}
+
+/// `slots: [0, 1]` の深度なしのパイプライン。
 fn pipeline(device: &dyn Device, vertex: &str) -> PipelineHandle {
     graphics(device)
         .create_render_pipeline(msl(vertex), msl("flat_fragment"), &layout())
         .expect("render pipeline")
-}
-
-fn depth_pipeline(device: &dyn Device) -> PipelineHandle {
-    graphics(device)
-        .create_render_pipeline_with_depth(
-            msl("first_vertex"),
-            msl("flat_fragment"),
-            &layout(),
-            DepthFormat::Depth32Float,
-        )
-        .expect("render pipeline with depth")
 }
 
 fn vertex_buffer(device: &dyn Device) -> BufferHandle {
@@ -146,7 +163,7 @@ fn draw_ex_and_draw_record_on_a_color_recording() {
     let device = new_device();
     let ops = graphics(device.as_ref());
     let first = pipeline(device.as_ref(), "first_vertex");
-    let second = pipeline(device.as_ref(), "second_vertex");
+    let second = bare_pipeline(device.as_ref());
     let buffer = vertex_buffer(device.as_ref());
     let mut encoder = color_encoder(device.as_ref());
     let bytes = scale();
@@ -170,7 +187,7 @@ fn draw_ex_and_draw_record_on_a_color_recording() {
 fn draw_ex_records_on_a_depth_recording() {
     let device = new_device();
     let ops = graphics(device.as_ref());
-    let pipeline = depth_pipeline(device.as_ref());
+    let pipeline = bare_depth_pipeline(device.as_ref());
     let buffer = vertex_buffer(device.as_ref());
     let mut encoder = depth_encoder(device.as_ref());
     assert_eq!(
@@ -188,7 +205,8 @@ fn rejected_inputs_leave_the_recording_usable() {
     let device = new_device();
     let other = new_device();
     let ops = graphics(device.as_ref());
-    let own_pipeline = pipeline(device.as_ref(), "first_vertex");
+    let own_pipeline = bare_pipeline(device.as_ref());
+    let own_scaled_pipeline = pipeline(device.as_ref(), "first_vertex");
     let own_buffer = vertex_buffer(device.as_ref());
     let mut encoder = color_encoder(device.as_ref());
     let foreign_pipeline = pipeline(other.as_ref(), "first_vertex");
@@ -238,7 +256,7 @@ fn rejected_inputs_leave_the_recording_usable() {
     assert_eq!(
         ops.draw_ex(
             &mut encoder,
-            &own_pipeline,
+            &own_scaled_pipeline,
             &live,
             3,
             &[ConstantBinding::new(1, &bytes)]
@@ -255,7 +273,7 @@ fn rejected_inputs_leave_the_recording_usable() {
 fn draw_ex_after_a_simulated_loss_is_device_lost() {
     let device = new_device();
     let ops = graphics(device.as_ref());
-    let pipeline = pipeline(device.as_ref(), "first_vertex");
+    let pipeline = bare_pipeline(device.as_ref());
     let buffer = vertex_buffer(device.as_ref());
     let mut encoder = color_encoder(device.as_ref());
     let before = device.generation();
@@ -280,7 +298,7 @@ fn draw_ex_after_a_simulated_loss_is_device_lost() {
 fn submit_render_returns_unsupported_after_draws() {
     let device = new_device();
     let ops = graphics(device.as_ref());
-    let pipeline = pipeline(device.as_ref(), "first_vertex");
+    let pipeline = bare_pipeline(device.as_ref());
     let buffer = vertex_buffer(device.as_ref());
     let mut encoder = color_encoder(device.as_ref());
     assert_eq!(ops.draw(&mut encoder, &pipeline, &buffer, 3), Ok(()));
