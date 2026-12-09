@@ -203,7 +203,7 @@ expect "good" 0 \
   "record: probe=validation_and_hash_backend_cuda target=wasm32-unknown-unknown features=aa,bb,cc,backend-cuda expect=pass code=- result=ok" \
   "wasm-compile-probe-check: all probes passed" "!result=ng"
 expect_log "good-args" \
-  "ARGS: check" "!--offline" "--target wasm32-unknown-unknown" "--manifest-path" "--target-dir" "!--locked" "!-D"
+  "ARGS: check" "--offline" "--target wasm32-unknown-unknown" "--manifest-path" "--target-dir" "!--locked" "!-D"
 expect_log "good-manifest" \
   "MANIFEST wasm-compile-probe-download-blocking: fandhe-silicon-contract = { path = " \
   "default-features = false, features = [\"aa\", \"bb\", \"cc\"] }" \

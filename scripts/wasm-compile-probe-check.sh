@@ -264,6 +264,8 @@ while IFS='|' read -r name extra expect code ident snip; do
     echo "[workspace]"
   } >"${crate}/Cargo.toml"
   "snippet_${snip}" >"${crate}/src/lib.rs"
+  # 依存の版はリポジトリの Cargo.lock のまま使う（--offline で registry を引かない）。
+  cp "${ROOT_DIR}/Cargo.lock" "${crate}/Cargo.lock"
 
   out="${work}/out.${name}"
   err="${work}/err.${name}"
@@ -273,7 +275,7 @@ while IFS='|' read -r name extra expect code ident snip; do
   env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS -u CARGO_BUILD_RUSTFLAGS \
     -u CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS -u CARGO_TARGET_DIR \
     -u CARGO_BUILD_TARGET_DIR -u CARGO_BUILD_TARGET \
-    cargo check --manifest-path "${crate}/Cargo.toml" --target "${TARGET}" \
+    cargo check --offline --manifest-path "${crate}/Cargo.toml" --target "${TARGET}" \
     --target-dir "${ROOT_DIR}/target/wasm-compile-probe" >"${out}" 2>"${err}" || rc=$?
 
   # target が無いときは行を判定せず止める（fail の行を合格にしない）。
