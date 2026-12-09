@@ -586,6 +586,7 @@ pub(super) fn kernel_line(entry: &str, source: &str, ptx: &str) -> Result<String
         NVRTC_OPTIONS.join(","),
     ))
 }
+
 #[cfg(test)]
 mod pure_tests {
     use super::*;
