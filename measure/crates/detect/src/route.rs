@@ -100,9 +100,24 @@ pub enum AllRoutes {
 ///
 /// 3 つすべてが `Ng` なら `Hits`、どれかが `Ok` なら `DoesNotHit`、ほかは `Indeterminate`。
 /// 並びの位置は結果に影響しない。
+/// 経路が重複していれば `DuplicateResult`、`Route::ALL` のどれかが欠けていれば `MissingResult` を返す。
 ///
 /// spec との対応: `MAINT-29`（ポインタのみ）。
-pub fn all_routes(results: &[RouteResult; 3]) -> AllRoutes {
+pub fn all_routes(results: &[RouteResult; 3]) -> Result<AllRoutes, DetectError> {
+    for route in Route::ALL {
+        if results.iter().filter(|r| r.route == route).count() > 1 {
+            return Err(DetectError::DuplicateResult);
+        }
+    }
+    for route in Route::ALL {
+        if !results.iter().any(|r| r.route == route) {
+            return Err(DetectError::MissingResult);
+        }
+    }
+    Ok(classify_labels(results))
+}
+
+fn classify_labels(results: &[RouteResult; 3]) -> AllRoutes {
     if results.iter().all(|r| r.label == RateLabel::Ng) {
         AllRoutes::Hits
     } else if results.iter().any(|r| r.label == RateLabel::Ok) {
@@ -280,8 +295,11 @@ mod tests {
         let ok = |r| rr(r, RateLabel::Ok);
         let un = |r| rr(r, between());
         let [m, v, c] = Route::ALL;
-        assert_eq!(all_routes(&[ng(m), ng(v), ng(c)]), AllRoutes::Hits);
-        assert_eq!(all_routes(&[ok(m), ok(v), ok(c)]), AllRoutes::DoesNotHit);
+        assert_eq!(all_routes(&[ng(m), ng(v), ng(c)]), Ok(AllRoutes::Hits));
+        assert_eq!(
+            all_routes(&[ok(m), ok(v), ok(c)]),
+            Ok(AllRoutes::DoesNotHit)
+        );
         for r in [
             [ok(m), ng(v), ng(c)],
             [ng(m), ok(v), ng(c)],
@@ -289,14 +307,49 @@ mod tests {
             [ok(m), un(v), un(c)],
             [un(m), un(v), ok(c)],
         ] {
-            assert_eq!(all_routes(&r), AllRoutes::DoesNotHit);
+            assert_eq!(all_routes(&r), Ok(AllRoutes::DoesNotHit));
         }
         for r in [
             [ng(m), ng(v), un(c)],
             [un(m), ng(v), ng(c)],
             [un(m), un(v), un(c)],
         ] {
-            assert_eq!(all_routes(&r), AllRoutes::Indeterminate);
+            assert_eq!(all_routes(&r), Ok(AllRoutes::Indeterminate));
         }
+    }
+
+    #[test]
+    fn all_routes_rejects_bad_route_sets() {
+        let ng = |r| rr(r, RateLabel::Ng);
+        let [m, v, c] = Route::ALL;
+        assert_eq!(
+            all_routes(&[ng(m), ng(m), ng(m)]),
+            Err(DetectError::DuplicateResult)
+        );
+        assert_eq!(
+            all_routes(&[ng(m), ng(v), ng(v)]),
+            Err(DetectError::DuplicateResult)
+        );
+        let ok_m = rr(m, RateLabel::Ok);
+        assert_eq!(
+            all_routes(&[ok_m, ng(m), ng(v)]),
+            Err(DetectError::DuplicateResult)
+        );
+        // 並びを入れ替えても揃っていれば通る
+        assert_eq!(all_routes(&[ng(c), ng(m), ng(v)]), Ok(AllRoutes::Hits));
+    }
+
+    #[test]
+    fn excluded_columns_do_not_affect_route() {
+        let base = cell(5, 3, 1, RateLabel::Ok);
+        let noisy = CellResult {
+            type_rejected: 7,
+            equivalent: 11,
+            not_run: vec![("x".to_string(), 9)],
+            ..base.clone()
+        };
+        let a = judge_route(Route::Metal, &[base]).unwrap();
+        let b = judge_route(Route::Metal, &[noisy]).unwrap();
+        assert_eq!(a, b);
     }
 }
