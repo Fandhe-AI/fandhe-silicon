@@ -136,3 +136,45 @@ cargo test -p fandhe-silicon-contract --features backend-metal,test-support,arti
 ```text
 cargo test -p fandhe-silicon-core --features test-support --test air_search
 ```
+
+## 完了の条件の確かめ（TASK-937）
+
+4/4（#14654）で、Metal の中間表現の命令の検索について本リポで観測できる事実だけを記録する。コードと試験は変えていない。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| (1) | core の手で書いた入力の試験 | `cargo test -p fandhe-silicon-core --features test-support --test air_search` | `test result: ok. 42 passed; 0 failed; 0 ignored` |
+| (2) | core の module の場所と unsafe の禁止 | `grep -n -B1 'pub mod air_search' crates/core/src/lib.rs`、`grep -n forbid crates/core/src/lib.rs` | 109 行目 `#[cfg(feature = "test-support")]`・110 行目 `pub mod air_search;`。`forbid` は 46 行目 `#![forbid(unsafe_code)]` |
+| (3) | contract の試験の一覧（Linux） | `cargo test -p fandhe-silicon-contract --features backend-metal,test-support,artifact-inspection --lib metal_air_search_device_tests` に `-- --list` を付けたものと、付けないもの | 下の出力のとおり。`device` module は `#[cfg(target_os = "macos")]` なので Linux のビルドには載らず、`pure_tests` の 11 件だけが載る。付けないほうは `11 passed; 0 failed; 0 ignored` |
+| (4) | device の要る試験が `#[ignore]` で数えられる（macOS） | main の push の CI run `48204579320` の macOS のジョブのログを `grep 'metal_air_search_device_tests::device'` で絞る | 下の出力のとおり。`--ignored` は付けていない |
+| (5) | `metal-objdump` を呼ぶ箇所 | `grep -rn 'metal-objdump' crates --include='*.rs'`、`grep -n 'Command::new' crates/contract/src/metal_air_search_device_tests.rs` | `Command::new(XCRUN)` は 357 行目（コンパイル）と 367 行目（逆アセンブル）。`metal-objdump` の行は 66 行目（引数の組み立て）・171 行目（引数の期待）・370 行目（逆アセンブルの呼び出しの `expect`）・373 行目（失敗のメッセージ） |
+| (6) | unsafe | `grep -c unsafe` を `crates/core/src/air_search.rs`・`crates/core/tests/air_search.rs`・`crates/contract/src/metal_air_search_device_tests.rs` に、3 つの squash（`7cd04dcc`・`ebc8a35b`・`af40f0ab`）の `git diff --name-only <c>^ <c> -- crates/contract/tests crates/contract/src/backend_metal.rs crates/contract/src/backend_metal`、`cargo test -p fandhe-silicon-contract --all-features --test backend_metal_unsafe_count --test common_unsafe_count_samples` | 3 ファイルとも 0。差は 3 つとも空。個数の試験は `1 passed` と `16 passed`（どちらも 0 failed） |
+| (7) | 依存の差 | 3 つの squash の `git diff --name-only <c>^ <c> -- Cargo.lock deps-approved.toml Cargo.toml 'crates/*/Cargo.toml'`、`git diff 7cd04dcc^ 7cd04dcc -- crates/core/Cargo.toml`、`make deps-check` | `7cd04dcc` は `crates/core/Cargo.toml` だけで、差は `[[test]] name = "air_search"`・`required-features = ["test-support"]` の 1 節。`ebc8a35b`・`af40f0ab` は空。`make deps-check` は終了コード 0 |
+| (8) | CI | `gh run view 48204579320 --json conclusion,headSha,event,headBranch`、`git merge-base --is-ancestor af40f0ab <時点のコミット>` | run `48204579320`・`headSha` は `af40f0ab1ac970b87192bc0c9e57c12d72e39bf1`・`event` は `push`・`headBranch` は `main`・`conclusion` は `success`。`merge-base` の終了コードは 0 |
+
+(3) の `--list` の出力。
+
+```text
+metal_air_search_device_tests::pure_tests::archive_counts_follow_entry_table_order: test
+metal_air_search_device_tests::pure_tests::archive_counts_missing_entry_is_none: test
+metal_air_search_device_tests::pure_tests::archive_lines_have_fixed_shape: test
+metal_air_search_device_tests::pure_tests::archive_verdicts_follow_counts: test
+metal_air_search_device_tests::pure_tests::call_in_g_entry_is_flagged: test
+metal_air_search_device_tests::pure_tests::compile_args_are_exact: test
+metal_air_search_device_tests::pure_tests::disassemble_args_are_exact: test
+metal_air_search_device_tests::pure_tests::entry_names_are_distinct_and_suffixed: test
+metal_air_search_device_tests::pure_tests::entry_names_exist_in_source: test
+metal_air_search_device_tests::pure_tests::table_ids_follow_op_patterns: test
+metal_air_search_device_tests::pure_tests::wiring_yields_eight_ok_rows: test
+```
+
+(4) の出力（ジョブ `make verify` の行。時刻の欄は除く）。
+
+```text
+test metal_air_search_device_tests::device::archive::runtime_archives_report_name_counts ... ignored, touches the Metal device; run only in a dedicated device session
+test metal_air_search_device_tests::device::offline_compiled_air_has_expected_route_counts ... ignored, touches the Metal toolchain; run only in a dedicated device session
+```
+
+確かめた時点は、main のコミット `f43f41b6` と、`docs/spec` の gitlink `c4ee3ed818c59c8c453ffd15c8642bbc4910c2cb`。
+
+完了の条件の正は private spec 側の記録に従う（ポインタのみ。`docs/spec/05-tasks.md` の TASK-937）。
