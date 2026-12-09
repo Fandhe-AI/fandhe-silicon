@@ -52,6 +52,7 @@ NATIVE_SETS=(
   "contract-core"                                                                  # spec TASK-2457（cpu-ops を含まない組）
   "backend-metal,fault-injection"                                                  # spec TASK-158（graphics を付けない形の Metal の試験。verify-macos の --all-features では流れない）
   "contract-core,cpu-isa,cpu-ops,backend-vulkan,graphics,vulkan-shader-arith"      # spec TASK-220（TASK-942。BUILD-3 の組に vulkan-shader-arith を足した組）
+  "contract-core,cpu-isa,cpu-ops,backend-metal,graphics,native-handles"           # spec TASK-198（Metal の組に graphics と native-handles を足した組）
 )
 
 # wasm32 の組

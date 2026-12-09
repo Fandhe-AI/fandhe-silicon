@@ -7035,6 +7035,10 @@ static METAL_SURFACE_TABLE: [FeatureRow<MetalRule>; 1] = [FeatureRow {
 /// 表を引かずに捕捉の値によらず `WEBGPU_PORT_UNSUPPORTED` を返す。
 /// custom の 3 つの鍵（TASK-2929）も鍵の一覧の外にあり、device の 2 つの鍵に `CUSTOM_PORT_AVAILABLE`、
 /// `API_INSTANCE_FROM_CORE` に `CORE_PORT_UNSUPPORTED` を、表を引かずに返す。
+/// ネイティブの物を受け渡す 5 つの鍵（TASK-198）も鍵の一覧の外にあり、捕捉の値・probe によらない。
+/// instance の 2 つの鍵には `NATIVE_PORT_NO_API`、device の 3 つの鍵には feature `native-handles`
+/// （テクスチャを取り込む鍵は `graphics` も）が有効なら `NATIVE_PORT_AVAILABLE`、でなければ
+/// `NATIVE_PORT_NOT_BUILT` を、表を引かずに返す。
 /// ほかの鍵は機能の表・形式の鍵の表・表示先の表の順に行を探す。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn metal_capability_of(
@@ -7049,6 +7053,27 @@ fn metal_capability_of(
     }
     if feature == API_INSTANCE_FROM_CORE {
         return CORE_PORT_UNSUPPORTED;
+    }
+    if feature == fandhe_silicon_core::capability::API_INSTANCE_FROM_HAL
+        || feature == fandhe_silicon_core::capability::API_INSTANCE_AS_HAL
+    {
+        return fandhe_silicon_core::capability::NATIVE_PORT_NO_API;
+    }
+    if feature == fandhe_silicon_core::capability::API_DEVICE_AS_HAL
+        || feature == fandhe_silicon_core::capability::API_DEVICE_CREATE_BUFFER_FROM_HAL
+    {
+        return if cfg!(feature = "native-handles") {
+            fandhe_silicon_core::capability::NATIVE_PORT_AVAILABLE
+        } else {
+            fandhe_silicon_core::capability::NATIVE_PORT_NOT_BUILT
+        };
+    }
+    if feature == fandhe_silicon_core::capability::API_DEVICE_CREATE_TEXTURE_FROM_HAL {
+        return if cfg!(all(feature = "native-handles", feature = "graphics")) {
+            fandhe_silicon_core::capability::NATIVE_PORT_AVAILABLE
+        } else {
+            fandhe_silicon_core::capability::NATIVE_PORT_NOT_BUILT
+        };
     }
     #[cfg(feature = "graphics")]
     if feature == fandhe_silicon_core::capability::API_DEVICE_CREATE_TEXTURE {
@@ -8694,6 +8719,267 @@ mod custom_port_tests {
             #[cfg(not(feature = "graphics"))]
             let expected = UNLISTED_FEATURE_QUERY;
             assert_eq!(metal_capability_of(s, create), expected, "{s:?}");
+        }
+    }
+}
+
+/// ネイティブの物を受け渡す 5 つの行の鍵の値の試験（TASK-198。どの OS でも流れる）。
+#[cfg(test)]
+mod native_port_tests {
+    use super::vulkan_only_feature_tests::captures;
+    use super::*;
+    use fandhe_silicon_core::capability::{
+        API_DEVICE_AS_HAL, API_DEVICE_CREATE_BUFFER_FROM_HAL, API_DEVICE_CREATE_TEXTURE_FROM_HAL,
+        API_INSTANCE_AS_HAL, API_INSTANCE_FROM_HAL, KeyList, NATIVE_PORT_AVAILABLE,
+        NATIVE_PORT_NO_API, NATIVE_PORT_NOT_BUILT,
+    };
+
+    /// 5 つの鍵と、このビルドの feature の組で期待する値。
+    fn expected() -> [(FeatureId, CapabilityQuery); 5] {
+        let device = if cfg!(feature = "native-handles") {
+            NATIVE_PORT_AVAILABLE
+        } else {
+            NATIVE_PORT_NOT_BUILT
+        };
+        let texture = if cfg!(all(feature = "native-handles", feature = "graphics")) {
+            NATIVE_PORT_AVAILABLE
+        } else {
+            NATIVE_PORT_NOT_BUILT
+        };
+        [
+            (API_INSTANCE_FROM_HAL, NATIVE_PORT_NO_API),
+            (API_INSTANCE_AS_HAL, NATIVE_PORT_NO_API),
+            (API_DEVICE_AS_HAL, device),
+            (API_DEVICE_CREATE_TEXTURE_FROM_HAL, texture),
+            (API_DEVICE_CREATE_BUFFER_FROM_HAL, device),
+        ]
+    }
+
+    /// probe の結果 3 通り: なし・全通過・全不通過。
+    fn probes() -> [Option<MetalProbeSnapshot>; 3] {
+        [
+            None,
+            Some(MetalProbeSnapshot {
+                passed: [true; METAL_PROBE_COUNT],
+            }),
+            Some(MetalProbeSnapshot {
+                passed: [false; METAL_PROBE_COUNT],
+            }),
+        ]
+    }
+
+    /// 捕捉の値は `captures()` の 11 個と、それぞれの BC 圧縮ありの変種。
+    fn all_captures() -> Vec<Option<MetalCapabilitySnapshot>> {
+        let mut all = captures();
+        let variants: Vec<_> = all
+            .iter()
+            .flatten()
+            .map(|s| MetalCapabilitySnapshot {
+                bc_texture_compression: true,
+                ..*s
+            })
+            .map(Some)
+            .collect();
+        all.extend(variants);
+        all
+    }
+
+    // TASK-198 のポインタ。
+    #[test]
+    fn native_ports_return_the_fixed_value_for_every_capture_and_probe() {
+        for s in all_captures() {
+            for (key, want) in expected() {
+                assert_eq!(metal_capability_of(s.as_ref(), key), want, "{key:?}");
+                for p in probes() {
+                    assert_eq!(
+                        metal_capability_with_probe(s.as_ref(), p.as_ref(), key),
+                        want,
+                        "{key:?} {s:?} {p:?}"
+                    );
+                    assert_eq!(
+                        metal_capability_with_ledger(s.as_ref(), p.as_ref(), key),
+                        want,
+                        "{key:?} {s:?} {p:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    // TASK-198 のポインタ。feature の組によらず固定の定数で照らす。
+    #[test]
+    fn instance_ports_have_no_api_in_every_build() {
+        for s in all_captures() {
+            for key in [API_INSTANCE_FROM_HAL, API_INSTANCE_AS_HAL] {
+                assert_eq!(metal_capability_of(s.as_ref(), key), NATIVE_PORT_NO_API);
+            }
+        }
+    }
+
+    // TASK-198 のポインタ。
+    #[cfg(not(feature = "native-handles"))]
+    #[test]
+    fn device_ports_are_not_built_without_the_feature() {
+        for s in all_captures() {
+            for key in [
+                API_DEVICE_AS_HAL,
+                API_DEVICE_CREATE_TEXTURE_FROM_HAL,
+                API_DEVICE_CREATE_BUFFER_FROM_HAL,
+            ] {
+                assert_eq!(metal_capability_of(s.as_ref(), key), NATIVE_PORT_NOT_BUILT);
+            }
+        }
+    }
+
+    // TASK-198 のポインタ。
+    #[cfg(all(feature = "native-handles", not(feature = "graphics")))]
+    #[test]
+    fn texture_port_is_not_built_without_graphics() {
+        for s in all_captures() {
+            let s = s.as_ref();
+            assert_eq!(
+                metal_capability_of(s, API_DEVICE_AS_HAL),
+                NATIVE_PORT_AVAILABLE
+            );
+            assert_eq!(
+                metal_capability_of(s, API_DEVICE_CREATE_BUFFER_FROM_HAL),
+                NATIVE_PORT_AVAILABLE
+            );
+            assert_eq!(
+                metal_capability_of(s, API_DEVICE_CREATE_TEXTURE_FROM_HAL),
+                NATIVE_PORT_NOT_BUILT
+            );
+        }
+    }
+
+    // TASK-198 のポインタ。
+    #[cfg(all(feature = "native-handles", feature = "graphics"))]
+    #[test]
+    fn device_ports_are_available_with_the_feature_and_graphics() {
+        for s in all_captures() {
+            for key in [
+                API_DEVICE_AS_HAL,
+                API_DEVICE_CREATE_TEXTURE_FROM_HAL,
+                API_DEVICE_CREATE_BUFFER_FROM_HAL,
+            ] {
+                assert_eq!(metal_capability_of(s.as_ref(), key), NATIVE_PORT_AVAILABLE);
+            }
+        }
+    }
+
+    // TASK-198 のポインタ。
+    #[test]
+    fn native_ports_are_outside_every_key_list_table_probe_and_ledger() {
+        let rows = expected();
+        for (key, _) in rows {
+            for list in [
+                KeyList::Features,
+                KeyList::Downlevel,
+                KeyList::Limits,
+                KeyList::TextureFormats,
+            ] {
+                assert!(!list.keys().contains(&key), "{key:?} {list:?}");
+            }
+            assert!(find_row(&METAL_FEATURE_TABLE, key).is_none(), "{key:?}");
+            assert!(
+                find_row(&METAL_TEXTURE_FORMAT_TABLE, key).is_none(),
+                "{key:?}"
+            );
+            assert!(find_row(&METAL_SURFACE_TABLE, key).is_none(), "{key:?}");
+            assert!(
+                METAL_PROBE_TABLE.iter().all(|row| row.feature != key),
+                "{key:?}"
+            );
+            assert!(
+                METAL_LEDGER_TABLE.iter().all(|row| row.feature != key),
+                "{key:?}"
+            );
+            for other in [
+                WEBGPU_DEVICE_PORT,
+                WEBGPU_HANDLE_PORT,
+                API_DEVICE_AS_CUSTOM,
+                API_DEVICE_FROM_CUSTOM,
+                API_INSTANCE_FROM_CORE,
+            ] {
+                assert_ne!(key, other);
+            }
+        }
+        for (i, (a, _)) in rows.iter().enumerate() {
+            for (b, _) in &rows[i + 1..] {
+                assert_ne!(a, b);
+            }
+        }
+    }
+
+    // TASK-198 のポインタ。
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn native_ports_pass_the_common_check() {
+        use fandhe_silicon_core::capability::LimitsTable;
+        use fandhe_silicon_core::capability_rule::{check_native_ports, check_query};
+
+        /// 捕捉の値と probe の結果を固定して台帳つきの `query_ex` を返す、device に触らない口。
+        struct Captured(Option<MetalCapabilitySnapshot>, Option<MetalProbeSnapshot>);
+
+        static LIMITS: LimitsTable = LimitsTable {
+            max_buffer_bytes: 0,
+            max_dispatch_dims: [0; 3],
+            max_texture_size: 0,
+        };
+
+        impl Capabilities for Captured {
+            fn query(&self, f: FeatureId) -> CapabilityLevel {
+                self.query_ex(f).level
+            }
+            fn limits(&self) -> &LimitsTable {
+                &LIMITS
+            }
+            fn query_ex(&self, f: FeatureId) -> CapabilityQuery {
+                metal_capability_with_ledger(self.0.as_ref(), self.1.as_ref(), f)
+            }
+        }
+
+        for s in all_captures() {
+            for p in probes() {
+                let device = Captured(s, p);
+                assert_eq!(
+                    check_native_ports(&device, &expected()),
+                    Ok(()),
+                    "{s:?} {p:?}"
+                );
+                for (key, want) in expected() {
+                    assert_eq!(check_query(key, device.query_ex(key)), Ok(()));
+                    assert_eq!(device.query_ex(key), want);
+                }
+            }
+        }
+    }
+
+    // TASK-198 のポインタ。
+    #[test]
+    fn other_keys_keep_their_values_with_native_ports() {
+        for s in all_captures() {
+            let s = s.as_ref();
+            for key in [WEBGPU_DEVICE_PORT, WEBGPU_HANDLE_PORT] {
+                assert_eq!(metal_capability_of(s, key), WEBGPU_PORT_UNSUPPORTED);
+            }
+            for key in [API_DEVICE_AS_CUSTOM, API_DEVICE_FROM_CUSTOM] {
+                assert_eq!(metal_capability_of(s, key), CUSTOM_PORT_AVAILABLE);
+            }
+            assert_eq!(
+                metal_capability_of(s, API_INSTANCE_FROM_CORE),
+                CORE_PORT_UNSUPPORTED
+            );
+            let create = fandhe_silicon_core::capability::API_DEVICE_CREATE_TEXTURE;
+            #[cfg(feature = "graphics")]
+            let want = match s {
+                Some(c) if c.apple_family.is_some() => CREATE_TEXTURE_QUERY,
+                Some(_) => metal_runtime_decided(false),
+                None => CREATE_TEXTURE_UNCAPTURED_QUERY,
+            };
+            #[cfg(not(feature = "graphics"))]
+            let want = UNLISTED_FEATURE_QUERY;
+            assert_eq!(metal_capability_of(s, create), want, "{s:?}");
         }
     }
 }

@@ -16,7 +16,7 @@ type Features = BTreeMap<String, Vec<String>>;
 
 const PACKAGE: &str = "fandhe-silicon-contract";
 const DEFAULT_EXPECTED: [&str; 3] = ["contract-core", "cpu-isa", "cpu-ops"];
-const OFF_BY_DEFAULT: [&str; 7] = [
+const OFF_BY_DEFAULT: [&str; 8] = [
     "backend-metal",
     "backend-vulkan",
     "backend-cuda",
@@ -24,6 +24,7 @@ const OFF_BY_DEFAULT: [&str; 7] = [
     "ext-interop",
     "native-blocking-wait",
     "vulkan-shader-arith",
+    "native-handles",
 ];
 const TEST_ONLY: [&str; 4] = [
     "test-support",
