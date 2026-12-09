@@ -78,3 +78,33 @@ cargo test --manifest-path wasm/Cargo.toml -p wasm-glue --features operand-check
 ```
 
 `make wasm-verify` が同じ feature つきの host の試験を流す。
+
+## 入力の表（2/4）
+
+`wasm/crates/glue/src/operand_check_cases.rs`（`#[cfg(all(test, feature = "operand-check", feature = "stub-flow"))]` の下の host の単体試験）。
+名前つきの入力 43 行を、export を通した結果・型の値のまま 3 つの検査関数を直接呼んだ結果・手で書いた期待の 3 語（`out[0]`〜`out[2]`）と突き合わせる。TASK-427 のポインタ。
+
+| 群 | 件数 | 内容 |
+| -- | ---- | ---- |
+| DISPATCH_INPUTS 由来 | 11 | core の `DISPATCH_INPUTS` の名前と語ごとに一致（dims の 2 件は除く） |
+| `pos_` | 6 | 通過する 6 通り |
+| `order_` | 12 | 違反が複数ある入力と、C1・C3 が C4 より先に止める入力 |
+| `dup_` | 14 | 同じ slot の宣言が複数ある入力 |
+
+- 名前は ASCII の小文字・数字・`_` だけで一意
+- 容量は行ごとに 1 つで、束縛すべてに同じ値を渡す（`None` は容量の有無 0）
+- `order_`・`dup_` の行の配置は宣言の slot をその順に並べ、stride は 1 次元の shape に `[1]`
+- 符号化と判定の ID の写しは export の実装とは別に試験の側で持つ
+
+| 試験 | 照らす値 |
+| ---- | -------- |
+| `operand_check_table_names_and_groups` | 名前の一意と文字種・長さ、群の件数、期待に現れる ID、`out[0]` と `out[1]`・`out[2]` の関係 |
+| `operand_check_table_dispatch_inputs_rows_match_words` | 表の 11 行の語が `DISPATCH_INPUTS` の欄から作った語と一致 |
+| `operand_check_table_dispatch_inputs_expected_follow_expected_check` | 11 行の期待が `ExpectedCheck` と合い、C1・C3 の行の `out[1]` が直接呼びと一致 |
+| `operand_check_table_rows_through_export` | 全行で戻り 0・`out` が期待の 3 語 |
+| `operand_check_table_rows_direct_calls` | 全行で直接呼びの ID が期待の 3 語 |
+| `operand_check_dispatch_inputs_words_match_direct` | 11 入力を語にして流した結果が直接呼びと一致 |
+
+```bash
+cargo test --manifest-path wasm/Cargo.toml -p wasm-glue --features operand-check,stub-flow --locked operand_check_cases
+```
