@@ -87,3 +87,46 @@ cargo test -p fandhe-silicon-contract --features backend-metal,native-blocking-w
 cargo test -p fandhe-silicon-core --features test-support,native-blocking-wait --test native_probe_stub
 make verify
 ```
+
+## 完了の条件の確かめ（4/4）（TASK-1347）
+
+private spec 側の記録に従う（ポインタのみ）。
+
+時点のコミット: `255e7052`。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| ---- | ---- | ---- | ---- |
+| 1 | 2 操作 × 3 経路の呼び出し | 下の表の試験の名前を `git grep` で引く | 6 つの組すべてに対応する試験がある |
+| 2 | Metal の device の要る試験 | 4 つの名前を `git grep` で引き、`#[ignore` で始まる行を数える | 4 つの名前が見つかり、`#[ignore` は 4 行。入力は 768 要素・ビット列 `(i % 256) + 1`。`--ignored` は付けていない |
+| 3 | device に触れない試験 | 下の 3 つのコマンド | `test result: ok. 6 passed; 0 failed`・`ok. 7 passed; 0 failed`・`ok. 3 passed; 0 failed` |
+| 4 | unsafe の差 | 3 段の squash の差（`<c>^` と `<c>`）の `crates` の追加行から、コメント行を除いて `unsafe` を数える | `1c083365`・`d6ad0e9a`・`cf909039` の順に 0・0・0 |
+| 5 | 依存の差 | 3 段の差の `Cargo.lock`・`deps-approved.toml`、各段の `Cargo.toml` の差の行、`make deps-check` | `Cargo.lock`・`deps-approved.toml` の差は無し。`Cargo.toml` の差は 1/4 が `crates/core/Cargo.toml`、2/4 が `crates/exec/Cargo.toml` の `[[test]]` の 1 節だけ、3/4 は無し。`make deps-check` の終了コードは 0 |
+| 6 | main の push の CI | `gh run view 48186801854 --json conclusion,headSha,event,headBranch,jobs` | run `48186801854`・conclusion `success`・event `push`・branch `main`・headSha `cf90903936e0c4ecccd216ce9133323196e2a565`。`make check`・`make verify`・`make verify + build-profiles (macos-latest)`・`make deny`・wasm32・hook の 2 ジョブ・`ci-complete` が `success`。headSha は 3/4 のマージの commit そのもので、祖先の確かめ（`git merge-base --is-ancestor`）の終了コードは 0 |
+
+2 操作 × 3 経路の試験は `crates/exec/tests/native_probe_routes.rs` にあり、各試験が `SubgroupSumF32`・`AtomicAdd` の 2 操作を順に回す。
+
+| 経路 | 試験 | 返る判定 |
+| ---- | ---- | ---- |
+| `GpuEmulated` | `gpu_emulated_is_judged_through_stub_kernels` | 試験用の device の読み戻しが 0 のため `FlushToZero`・根拠 `Observed` |
+| `Native` | `native_is_judged_through_recording_kernels` | 同上（要求を記録する包みの kernels で） |
+| `Cpu` | `cpu_is_judged_on_host_without_device_requests` | `Preserve`。device への要求は 0 |
+
+`git grep` の出力（`255e7052`）。
+
+```text
+crates/exec/tests/native_probe_routes.rs:202:fn gpu_emulated_is_judged_through_stub_kernels() {
+crates/exec/tests/native_probe_routes.rs:224:fn native_is_judged_through_recording_kernels() {
+crates/exec/tests/native_probe_routes.rs:242:fn cpu_is_judged_on_host_without_device_requests() {
+crates/contract/src/metal_native_probe_device_tests.rs:164:    fn subgroup_sum_f32_native_probe() {
+crates/contract/src/metal_native_probe_device_tests.rs:170:    fn subgroup_sum_f32_gpu_emulated_probe() {
+crates/contract/src/metal_native_probe_device_tests.rs:179:    fn atomic_add_native_probe() {
+crates/contract/src/metal_native_probe_device_tests.rs:185:    fn atomic_add_gpu_emulated_probe() {
+```
+
+```sh
+cargo test -p fandhe-silicon-exec --features native-blocking-wait,fault-injection --test native_probe_routes
+cargo test -p fandhe-silicon-core --features test-support,native-blocking-wait --test native_probe_stub
+cargo test -p fandhe-silicon-contract --features backend-metal,native-blocking-wait --lib metal_native_probe_device_tests
+```
+
+3 段の差の `<c>^` は、各段の squash のコミットの 1 つ前のコミット。
