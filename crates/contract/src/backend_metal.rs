@@ -16804,10 +16804,10 @@ mod imp {
         drawn: Vec<RecordedDraw>,
     }
 
-    /// 試験専用。描画の記録で呼んだ引数。複製した定数は (slot, bytes) の並び。
-    /// 記録するだけで、読んで確かめる device の試験は後続の分で足す（それまで `dead_code` を許す）。
+    /// 試験専用。描画の記録で呼んだ引数の写し。複製した定数は (slot, bytes) の並び。
+    /// `recorded_draws` が返す。製品のビルドには無い。
     #[cfg(all(test, feature = "graphics"))]
-    #[allow(dead_code)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
     struct RecordedDraw {
         vertex_count: usize,
         vertex_buffer_index: usize,
@@ -22877,6 +22877,17 @@ mod imp {
                 depth,
             })
         }
+
+        /// 記録先が記録した描画の引数を、呼んだ順に返す。呼んだ引数の記録で、Metal が受けた状態の読み戻しではない。
+        /// 拒否の値を持つ記録先・別の device・表に無い記録先は `None`。
+        fn recorded_draws(&self, encoder: &RenderEncoder) -> Option<Vec<RecordedDraw>> {
+            if encoder.__backend_rejected().is_some() || encoder.__backend_device_id() != self.id {
+                return None;
+            }
+            let table = self.lock_render_encoders();
+            let recording = table.map.get(&encoder.__backend_id())?;
+            Some(recording.drawn.clone())
+        }
     }
 
     /// 描画の記録先の作成の 2 つの口が Metal の device の上で作る描画パスの設定と、拒否の値を確かめる、device に触る試験専用の module
@@ -23209,6 +23220,560 @@ mod imp {
         }
     }
 
+    /// 描画の記録（`draw`・`draw_ex`）が Metal の device の上で記録する引数と、拒否の各行を確かめる、device に触る試験専用の module
+    /// （TASK-844 のポインタ）。
+    #[cfg(all(test, feature = "graphics"))]
+    mod render_draw_device_tests {
+        use super::*;
+        use fandhe_silicon_core::graphics::{
+            CompareFunction, DepthConfig, DepthFormat, GraphicsOps, PixelFormat,
+        };
+
+        /// 頂点関数 2 つ（slot 0 が `float4` の列、slot 1 が倍率）・フラグメント関数 1 つ・compute の関数 1 つ。
+        const SHADERS: &str = "#include <metal_stdlib>\n\
+            using namespace metal;\n\
+            vertex float4 plain_vertex(uint id [[vertex_id]], const device float4* points [[buffer(0)]],\n\
+                constant float4& scale [[buffer(1)]]) {\n\
+                return points[id] * scale;\n\
+            }\n\
+            vertex float4 flipped_vertex(uint id [[vertex_id]], const device float4* points [[buffer(0)]],\n\
+                constant float4& scale [[buffer(1)]]) {\n\
+                return points[id].yxzw * scale;\n\
+            }\n\
+            fragment float4 flat_fragment() { return float4(1.0); }\n\
+            kernel void compute_entry(device uint* out [[buffer(0)]]) { out[0] = 1; }\n";
+
+        /// 試験で使う最大の頂点数。頂点バッファは 1 頂点 16 バイトで確保する。
+        const MAX_VERTICES: u64 = 8;
+
+        fn new_graphics_device() -> MetalDevice {
+            let device = MTLCreateSystemDefaultDevice().expect("default device");
+            let queue = device.newCommandQueue().expect("queue");
+            let mut created = MetalDevice::new(
+                __backend_next_device_id().expect("id"),
+                take_next(&NEXT_GENERATION).expect("generation"),
+                String::new(),
+                LimitsTable {
+                    max_buffer_bytes: 1 << 20,
+                    max_dispatch_dims: [u32::MAX; 3],
+                    max_texture_size: MAX_TEXTURE_SIZE,
+                },
+                device,
+                queue,
+            );
+            created.graphics_enabled = true;
+            created
+        }
+
+        fn msl<'a>(source: &'a str, entry_point: &'a str) -> PipelineInput<'a> {
+            PipelineInput::Msl {
+                source,
+                entry_point,
+            }
+        }
+
+        fn layout() -> BindingLayout {
+            BindingLayout::new(vec![0, 1])
+        }
+
+        /// 深度なしのパイプライン。
+        fn pipeline_with(device: &MetalDevice, vertex: &str) -> PipelineHandle {
+            device
+                .create_render_pipeline(
+                    msl(SHADERS, vertex),
+                    msl(SHADERS, "flat_fragment"),
+                    &layout(),
+                )
+                .expect("render pipeline")
+        }
+
+        fn plain(device: &MetalDevice) -> PipelineHandle {
+            pipeline_with(device, "plain_vertex")
+        }
+
+        fn with_depth(device: &MetalDevice) -> PipelineHandle {
+            device
+                .create_render_pipeline_with_depth(
+                    msl(SHADERS, "plain_vertex"),
+                    msl(SHADERS, "flat_fragment"),
+                    &layout(),
+                    DepthFormat::Depth32Float,
+                )
+                .expect("render pipeline with depth")
+        }
+
+        fn vertex_buffer(device: &MetalDevice) -> BufferHandle {
+            device
+                .allocate(16 * MAX_VERTICES, BufferUsage::STORAGE)
+                .expect("vertex buffer")
+        }
+
+        /// 深度なしの記録先。
+        fn color_encoder(device: &MetalDevice) -> RenderEncoder {
+            let target = device
+                .create_offscreen_target(512, 512, PixelFormat::Rgba8Unorm)
+                .expect("create color target");
+            let encoder = device.create_render_encoder(&target);
+            assert!(encoder.__backend_rejected().is_none(), "{encoder:?}");
+            encoder
+        }
+
+        /// 深度つきの記録先。
+        fn depth_encoder(device: &MetalDevice) -> RenderEncoder {
+            let (color, depth) = device
+                .create_offscreen_target_with_depth(
+                    64,
+                    64,
+                    PixelFormat::Rgba8Unorm,
+                    DepthConfig {
+                        format: DepthFormat::Depth32Float,
+                        clear_value: 1.0,
+                        compare: CompareFunction::Less,
+                        write_enabled: true,
+                    },
+                )
+                .expect("create color and depth targets");
+            let encoder = device.create_render_encoder_with_depth(&color, &depth, [0.0; 4]);
+            assert!(encoder.__backend_rejected().is_none(), "{encoder:?}");
+            encoder
+        }
+
+        /// 別の device の描画先から作った、拒否の値 `DeviceMismatch` を持つ記録先。
+        fn rejected_encoder(device: &MetalDevice, other: &MetalDevice) -> RenderEncoder {
+            let foreign = other
+                .create_offscreen_target(64, 64, PixelFormat::Rgba8Unorm)
+                .expect("foreign target");
+            let encoder = device.create_render_encoder(&foreign);
+            assert_eq!(
+                encoder.__backend_rejected(),
+                Some(&ContractError::DeviceMismatch)
+            );
+            encoder
+        }
+
+        fn drawn(device: &MetalDevice, encoder: &RenderEncoder) -> Vec<RecordedDraw> {
+            device.recorded_draws(encoder).expect("recorded draws")
+        }
+
+        fn expected(vertex_count: usize, constants: Vec<(usize, Vec<u8>)>) -> RecordedDraw {
+            RecordedDraw {
+                vertex_count,
+                vertex_buffer_index: 0,
+                vertex_buffer_offset: 0,
+                constants,
+            }
+        }
+
+        /// 拒否の文言が `op` の完全一致の操作名（直後が `: `）で始まるか。
+        fn reported_by(msg: &str, op: &str) -> bool {
+            msg.strip_prefix(op)
+                .is_some_and(|rest| rest.starts_with(": "))
+        }
+
+        /// `InvalidArgument` で、文が `op` で始まることを照らし、文を返す。
+        fn assert_invalid(result: Result<(), ContractError>, op: &str) -> String {
+            match result {
+                Err(ContractError::InvalidArgument(msg)) => {
+                    assert!(reported_by(&msg, op), "{op}: {msg}");
+                    msg
+                }
+                other => panic!("expected InvalidArgument from {op}, got {other:?}"),
+            }
+        }
+
+        /// 拒否の後も、同じ記録先に正しい引数で記録でき、件数が 1 つ増える。
+        fn assert_still_records(
+            device: &MetalDevice,
+            encoder: &mut RenderEncoder,
+            pipeline: &PipelineHandle,
+            buffer: &BufferHandle,
+        ) {
+            let before = drawn(device, encoder).len();
+            assert_eq!(device.draw(encoder, pipeline, buffer, 3), Ok(()));
+            assert_eq!(drawn(device, encoder).len(), before + 1);
+        }
+
+        // REND-17
+        // REND-19
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn draw_ex_records_one_triangle_draw_with_a_vertex_buffer_and_a_constant() {
+            let device = new_graphics_device();
+            let pipeline = plain(&device);
+            let buffer = vertex_buffer(&device);
+            let mut encoder = color_encoder(&device);
+            let scale = [3_u8; 16];
+            assert_eq!(
+                device.draw_ex(
+                    &mut encoder,
+                    &pipeline,
+                    &buffer,
+                    3,
+                    &[ConstantBinding::new(1, &scale)]
+                ),
+                Ok(())
+            );
+            assert_eq!(
+                drawn(&device, &encoder),
+                vec![expected(3, vec![(1, scale.to_vec())])]
+            );
+        }
+
+        // REND-17
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn draw_ex_with_depth_records_on_a_depth_recording() {
+            let device = new_graphics_device();
+            let pipeline = with_depth(&device);
+            let buffer = vertex_buffer(&device);
+            let mut encoder = depth_encoder(&device);
+            let scale = [5_u8; 16];
+            assert_eq!(
+                device.draw_ex(
+                    &mut encoder,
+                    &pipeline,
+                    &buffer,
+                    6,
+                    &[ConstantBinding::new(1, &scale)]
+                ),
+                Ok(())
+            );
+            assert_eq!(
+                drawn(&device, &encoder),
+                vec![expected(6, vec![(1, scale.to_vec())])]
+            );
+        }
+
+        // REND-17
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn draw_records_with_no_constants() {
+            let device = new_graphics_device();
+            let pipeline = plain(&device);
+            let buffer = vertex_buffer(&device);
+            let mut encoder = color_encoder(&device);
+            assert_eq!(device.draw(&mut encoder, &pipeline, &buffer, 3), Ok(()));
+            assert_eq!(drawn(&device, &encoder), vec![expected(3, Vec::new())]);
+            assert_eq!(
+                device.draw_ex(&mut encoder, &pipeline, &buffer, 4, &[]),
+                Ok(())
+            );
+            assert_eq!(drawn(&device, &encoder)[1], expected(4, Vec::new()));
+        }
+
+        // REND-17
+        // REND-19
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn repeated_draws_are_recorded_in_order() {
+            let device = new_graphics_device();
+            let first_pipeline = plain(&device);
+            let second_pipeline = pipeline_with(&device, "flipped_vertex");
+            let first_buffer = vertex_buffer(&device);
+            let second_buffer = vertex_buffer(&device);
+            let mut encoder = color_encoder(&device);
+            let mut want = Vec::new();
+            for step in 0_u8..8 {
+                let pipeline = if step % 2 == 0 {
+                    &first_pipeline
+                } else {
+                    &second_pipeline
+                };
+                let buffer = if step % 3 == 0 {
+                    &first_buffer
+                } else {
+                    &second_buffer
+                };
+                let count = u32::from(step) + 1;
+                let scale = [step; 16];
+                if step % 2 == 0 {
+                    assert_eq!(
+                        device.draw_ex(
+                            &mut encoder,
+                            pipeline,
+                            buffer,
+                            count,
+                            &[ConstantBinding::new(1, &scale)]
+                        ),
+                        Ok(())
+                    );
+                    want.push(expected(count as usize, vec![(1, scale.to_vec())]));
+                } else {
+                    assert_eq!(device.draw(&mut encoder, pipeline, buffer, count), Ok(()));
+                    want.push(expected(count as usize, Vec::new()));
+                }
+            }
+            assert_eq!(drawn(&device, &encoder), want);
+            let table = device.lock_render_encoders();
+            let entry = table.map.get(&encoder.__backend_id()).expect("entry");
+            assert_eq!(entry.bound_buffers.len(), 2);
+            assert_eq!(entry.bound_pipelines.len(), 2);
+        }
+
+        // REND-19
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn constants_are_copied_at_the_call() {
+            let device = new_graphics_device();
+            let pipeline = plain(&device);
+            let buffer = vertex_buffer(&device);
+            let mut encoder = color_encoder(&device);
+            let mut scale = vec![7_u8; 16];
+            assert_eq!(
+                device.draw_ex(
+                    &mut encoder,
+                    &pipeline,
+                    &buffer,
+                    3,
+                    &[ConstantBinding::new(1, &scale)]
+                ),
+                Ok(())
+            );
+            scale.fill(9);
+            assert_eq!(
+                drawn(&device, &encoder),
+                vec![expected(3, vec![(1, vec![7_u8; 16])])]
+            );
+        }
+
+        // REND-17
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn draws_after_a_loss_return_device_lost() {
+            let device = new_graphics_device();
+            let other = new_graphics_device();
+            let pipeline = plain(&device);
+            let buffer = vertex_buffer(&device);
+            let mut encoder = color_encoder(&device);
+            let mut rejected = rejected_encoder(&device, &other);
+            assert_eq!(device.draw(&mut encoder, &pipeline, &buffer, 3), Ok(()));
+            device
+                .enter_lost(DeviceLostReason::Unknown, "render_draw_device_tests")
+                .expect("enter the lost state");
+            let lost = Err(ContractError::DeviceLost {
+                generation: device.current_generation(),
+            });
+            assert_eq!(device.draw(&mut encoder, &pipeline, &buffer, 3), lost);
+            assert_eq!(
+                device.draw_ex(&mut encoder, &pipeline, &buffer, 3, &[]),
+                lost
+            );
+            assert_eq!(device.draw(&mut rejected, &pipeline, &buffer, 3), lost);
+            assert_eq!(
+                device.draw_ex(&mut rejected, &pipeline, &buffer, 3, &[]),
+                lost
+            );
+            assert_eq!(drawn(&device, &encoder).len(), 1);
+        }
+
+        // REND-17
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn foreign_handles_are_rejected_with_device_mismatch() {
+            let device = new_graphics_device();
+            let other = new_graphics_device();
+            let pipeline = plain(&device);
+            let buffer = vertex_buffer(&device);
+            let mut encoder = color_encoder(&device);
+            let mut foreign_encoder = color_encoder(&other);
+            let foreign_pipeline = plain(&other);
+            let foreign_buffer = vertex_buffer(&other);
+            assert_eq!(device.draw(&mut encoder, &pipeline, &buffer, 3), Ok(()));
+            let mismatch = Err(ContractError::DeviceMismatch);
+            assert_eq!(
+                device.draw(&mut foreign_encoder, &pipeline, &buffer, 3),
+                mismatch
+            );
+            assert_eq!(
+                device.draw(&mut encoder, &foreign_pipeline, &buffer, 3),
+                mismatch
+            );
+            assert_eq!(
+                device.draw_ex(&mut encoder, &pipeline, &foreign_buffer, 3, &[]),
+                mismatch
+            );
+            assert_eq!(drawn(&device, &encoder).len(), 1);
+            assert_eq!(drawn(&other, &foreign_encoder).len(), 0);
+            assert_still_records(&device, &mut encoder, &pipeline, &buffer);
+        }
+
+        // REND-17
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn a_rejected_recording_returns_its_value() {
+            let device = new_graphics_device();
+            let other = new_graphics_device();
+            let pipeline = plain(&device);
+            let buffer = vertex_buffer(&device);
+            let mut encoder = color_encoder(&device);
+            assert_eq!(device.draw(&mut encoder, &pipeline, &buffer, 3), Ok(()));
+            let mut rejected = rejected_encoder(&device, &other);
+            assert_eq!(
+                device.draw(&mut rejected, &pipeline, &buffer, 3),
+                Err(ContractError::DeviceMismatch)
+            );
+            assert_eq!(
+                device.draw_ex(&mut rejected, &pipeline, &buffer, 3, &[]),
+                Err(ContractError::DeviceMismatch)
+            );
+            assert!(device.recorded_draws(&rejected).is_none());
+            assert_eq!(drawn(&device, &encoder).len(), 1);
+            assert_still_records(&device, &mut encoder, &pipeline, &buffer);
+        }
+
+        // REND-17
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn unknown_handles_are_rejected_with_the_operation_name_and_kind() {
+            let device = new_graphics_device();
+            let pipeline = plain(&device);
+            let buffer = vertex_buffer(&device);
+            let mut encoder = color_encoder(&device);
+            // 描画に束縛していないバッファを、同じ値の複製を作ってから解放する。
+            let spare = vertex_buffer(&device);
+            let freed = BufferHandle::__backend_new(
+                spare.__backend_generation(),
+                spare.__backend_id(),
+                spare.__backend_device_id(),
+                16 * MAX_VERTICES,
+                BufferUsage::STORAGE,
+            );
+            device.free(spare);
+            let fake_pipeline = PipelineHandle::__backend_new(u64::MAX, device.id);
+            let compute = device
+                .create_pipeline(msl(SHADERS, "compute_entry"), &BindingLayout::new(vec![0]))
+                .expect("compute pipeline");
+            let mut fake_encoder =
+                RenderEncoder::__backend_new(device.current_generation(), u64::MAX, device.id);
+            assert_eq!(device.draw(&mut encoder, &pipeline, &buffer, 3), Ok(()));
+            let before = drawn(&device, &encoder).len();
+            let msg = assert_invalid(device.draw(&mut encoder, &pipeline, &freed, 3), "draw");
+            assert!(msg.contains("BufferHandle"), "{msg}");
+            let msg = assert_invalid(
+                device.draw_ex(&mut encoder, &pipeline, &freed, 3, &[]),
+                "draw_ex",
+            );
+            assert!(msg.contains("BufferHandle"), "{msg}");
+            for unknown in [&fake_pipeline, &compute] {
+                let msg = assert_invalid(device.draw(&mut encoder, unknown, &buffer, 3), "draw");
+                assert!(msg.contains("PipelineHandle"), "{msg}");
+                let msg = assert_invalid(
+                    device.draw_ex(&mut encoder, unknown, &buffer, 3, &[]),
+                    "draw_ex",
+                );
+                assert!(msg.contains("PipelineHandle"), "{msg}");
+            }
+            let msg = assert_invalid(
+                device.draw(&mut fake_encoder, &pipeline, &buffer, 3),
+                "draw",
+            );
+            assert!(msg.contains("RenderEncoder"), "{msg}");
+            let msg = assert_invalid(
+                device.draw_ex(&mut fake_encoder, &pipeline, &buffer, 3, &[]),
+                "draw_ex",
+            );
+            assert!(msg.contains("RenderEncoder"), "{msg}");
+            assert_eq!(drawn(&device, &encoder).len(), before);
+            assert_still_records(&device, &mut encoder, &pipeline, &buffer);
+        }
+
+        // REND-19
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn invalid_constants_are_rejected() {
+            let device = new_graphics_device();
+            let pipeline = plain(&device);
+            let buffer = vertex_buffer(&device);
+            let mut encoder = color_encoder(&device);
+            assert_eq!(device.draw(&mut encoder, &pipeline, &buffer, 3), Ok(()));
+            let before = drawn(&device, &encoder).len();
+            let small = [1_u8; 16];
+            let half = vec![1_u8; 2049];
+            let other_half = vec![1_u8; 2048];
+            let too_long = vec![1_u8; 4097];
+            let cases: Vec<(&str, Vec<ConstantBinding<'_>>)> = vec![
+                ("slot 0", vec![ConstantBinding::new(0, &small)]),
+                ("slot 31", vec![ConstantBinding::new(31, &small)]),
+                (
+                    "duplicate slot",
+                    vec![
+                        ConstantBinding::new(1, &small),
+                        ConstantBinding::new(1, &small),
+                    ],
+                ),
+                ("empty", vec![ConstantBinding::new(1, &[])]),
+                ("4097 bytes", vec![ConstantBinding::new(1, &too_long)]),
+                (
+                    "total 4097 bytes",
+                    vec![
+                        ConstantBinding::new(1, &half),
+                        ConstantBinding::new(2, &other_half),
+                    ],
+                ),
+            ];
+            for (case, constants) in &cases {
+                let result = device.draw_ex(&mut encoder, &pipeline, &buffer, 3, constants);
+                assert_invalid(result, "draw_ex");
+                assert_eq!(drawn(&device, &encoder).len(), before, "{case}");
+            }
+            assert_still_records(&device, &mut encoder, &pipeline, &buffer);
+        }
+
+        // REND-17
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn mismatched_formats_are_rejected() {
+            let device = new_graphics_device();
+            let plain_pipeline = plain(&device);
+            let depth_pipeline = with_depth(&device);
+            let buffer = vertex_buffer(&device);
+            let mut color = color_encoder(&device);
+            let mut depth = depth_encoder(&device);
+            let bgra_target = device
+                .create_offscreen_target(64, 64, PixelFormat::Bgra8Unorm)
+                .expect("create bgra target");
+            let mut bgra = device.create_render_encoder(&bgra_target);
+            assert!(bgra.__backend_rejected().is_none(), "{bgra:?}");
+            let scale = [1_u8; 16];
+            let constants = [ConstantBinding::new(1, &scale)];
+            let cases: [(&mut RenderEncoder, &PipelineHandle); 3] = [
+                (&mut bgra, &plain_pipeline),
+                (&mut depth, &plain_pipeline),
+                (&mut color, &depth_pipeline),
+            ];
+            for (encoder, pipeline) in cases {
+                assert_invalid(device.draw(encoder, pipeline, &buffer, 3), "draw");
+                assert_invalid(
+                    device.draw_ex(encoder, pipeline, &buffer, 3, &constants),
+                    "draw_ex",
+                );
+                assert!(drawn(&device, encoder).is_empty());
+            }
+            assert_still_records(&device, &mut depth, &depth_pipeline, &buffer);
+            assert_still_records(&device, &mut color, &plain_pipeline, &buffer);
+        }
+
+        // REND-17
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn submit_render_still_returns_unsupported_after_draws() {
+            let device = new_graphics_device();
+            let pipeline = plain(&device);
+            let buffer = vertex_buffer(&device);
+            let mut submitted = color_encoder(&device);
+            assert_eq!(device.draw(&mut submitted, &pipeline, &buffer, 3), Ok(()));
+            assert_eq!(
+                device.submit_render(submitted, &[]).err(),
+                Some(ContractError::Unsupported {
+                    op: "submit_render",
+                    backend: BACKEND
+                })
+            );
+            let mut left_open = color_encoder(&device);
+            assert_eq!(device.draw(&mut left_open, &pipeline, &buffer, 3), Ok(()));
+            drop(device);
+        }
+    }
     /// 描画先の作成の 2 つの口が Metal の device の上で作るテクスチャの形を確かめる、device に触る試験専用の module
     /// （TASK-377 のポインタ）。実機の回でだけ流す。
     #[cfg(all(test, feature = "graphics"))]
