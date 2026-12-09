@@ -73,3 +73,37 @@ cargo test -p fandhe-silicon-core --features graphics --lib target_check_size
 
 結果は順に `9 passed`・`1 passed`・`2 passed`・`9 passed`・`5 passed`（いずれも `0 failed`）。
 device の要る試験は `--ignored` を付けない限り流れない。
+
+## 完了の条件の確かめ（2/2）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-1247。ポインタのみ）。
+
+時点のコミット: `5b4554e5`（1/2 の squash、#21984）。`docs/spec` の gitlink は `c4ee3ed8`。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| 1 | 試験の宣言 | `git grep -n 'fn <名前>(' 5b4554e5 -- <パス>`。各関数の直前の `//` と `#[` の行が続く範囲で `#[test]`・`#[ignore` の行を `awk` で数える | 下の表。device に触らない試験は `#[test]` が 1、`#[ignore` が 0。device の要る 7 本は `#[test]` が 1、`#[ignore` が 1 |
+| 2 | コメントの行だけの差 | `git diff -U0 5b4554e5^ 5b4554e5 -- crates` の足した行・消した行を取り、`//` で始まらない行を数える | 足した行 4、消した行 3、`//` で始まらない行は 0。触ったファイルは `crates/contract/tests/` の 3 つ（`git diff --stat`） |
+| 3 | device に触らない試験 | 「確かめ方」の 5 つのコマンドを作業木の HEAD で流した（時点のコミットとは別）。`--ignored` は付けていない | 5 つとも終了コード 0。`test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 635 filtered out`・`1 passed; … 643 filtered out`・`2 passed; … 238 filtered out`・`9 passed; … 0 filtered out`・`5 passed; … 246 filtered out` |
+| 4 | 依存 0・unsafe 0 | `git diff --stat 5b4554e5^ 5b4554e5 -- Cargo.lock deps-approved.toml`、`git diff -U0 5b4554e5^ 5b4554e5 -- crates` の足した行・消した行のうち `unsafe` を含む行の数、`make deps-check` | 1 つ目は出力なし、2 つ目は 0、`make deps-check` は終了コード 0 |
+| 5 | main の push の CI | `gh run view 48399238299 --json conclusion,headSha,jobs`（run の番号 4523）。`git merge-base --is-ancestor 5b4554e5 <headSha>` | event `push`・branch `main`・conclusion `success`、headSha `5b4554e59e7acc87d061e5bc441ea5ec60ce0fda`。`make verify (fmt + clippy + test)`・`make verify + build-profiles (macos-latest)`・`make deny (cargo-deny)` が `success`。`5b4554e5` は headSha の祖先（終了コード 0） |
+
+(1) の表。所在は `5b4554e5` の時点の行。
+
+| 試験の名前 | 所在 | 行 | `#[test]` | `#[ignore` | `#[ignore]` の文言 |
+| ---------- | ---- | -- | --------- | ---------- | ------------------ |
+| `offscreen_request_tests::rejected_sizes_are_invalid_argument_for_every_format` | `crates/contract/src/backend_metal.rs` | 4610 | 1 | 0 | なし |
+| `offscreen_request_tests::a_lost_device_wins_over_rejected_sizes_without_driving` | 同上 | 4588 | 1 | 0 | なし |
+| `offscreen_target_tests::plan_rejects_zero_and_over_limit_sizes` | 同上 | 4275 | 1 | 0 | なし |
+| `tests::plan_rejects_zero_and_over_limit_sizes` | `crates/contract/src/backend_vulkan/graphics.rs` | 1361 | 1 | 0 | なし |
+| `tests::plan_rejects_a_byte_count_overflow` | 同上 | 1374 | 1 | 0 | なし |
+| `zero_and_over_limit_sizes_are_invalid_argument_through_the_public_device` | `crates/contract/tests/backend_metal_offscreen_checks.rs` | 64 | 1 | 1 | `touches the Metal device; run only in a dedicated device session` |
+| 同名 | `crates/contract/tests/backend_vulkan_offscreen_checks.rs` | 60 | 1 | 1 | `requires a Vulkan device` |
+| `one_target_of_one_gib_is_created_or_reports_its_exact_bytes` | `crates/contract/tests/backend_metal_offscreen_size.rs` | 22 | 1 | 1 | `touches the Metal device and allocates 1 GiB; run alone in a dedicated device session` |
+| `one_target_of_four_gib_is_created_or_reports_its_exact_bytes` | `crates/contract/tests/backend_metal_offscreen_large.rs` | 21 | 1 | 1 | `touches the Metal device and allocates 4 GiB; run alone in a dedicated device session` |
+| `a_target_at_the_size_limit_is_created_or_reports_its_exact_cause` | `crates/contract/tests/backend_vulkan_offscreen_checks.rs` | 172 | 1 | 1 | `requires a Vulkan device` |
+| `device_tests::a_target_at_the_size_limit_is_created_or_reports_its_exact_cause` | `crates/contract/src/backend_vulkan/graphics.rs` | 2407 | 1 | 1 | `requires a Vulkan device` |
+| `zero_width_or_height_is_rejected`・`limit_exact_is_accepted`・`limit_plus_one_is_rejected`・`limit_from_limits_table` | `crates/core/tests/graphics_target_check.rs` | 19・26・33・40 | 各 1 | 各 0 | なし。ファイル全体の `#[test]` は 9 |
+| `target_check_size_*` | `crates/core/src/graphics/target_check.rs` | 213〜240 | 各 1 | 各 0 | なし。本数は 5 |
+
+(4) の `5b4554e5^` は、1/2 の 1 つ前のコミット。
