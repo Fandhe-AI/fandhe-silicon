@@ -331,3 +331,11 @@ python3 が無い場合の終了コード 2 を確かめるケースは無い。
 | 節 | 記録の値 → 今の値 | 確かめ方 |
 | -- | ----------------- | -------- |
 | 対応表の `verify` の行 | `make darwin-clippy` の行なし → 加わる | `grep -n "run: make darwin-clippy" .github/workflows/ci.yml` |
+
+## 今の値の補い（`make darwin-clippy` の `backend-metal` だけの組）
+
+記録時点の表と既存の節は書き換えない。`scripts/darwin-clippy.sh` は、workspace の `--all-features` の clippy の後に、契約の crate の `--features backend-metal` だけの組の clippy（`-D warnings`）も流す。既定で無効の feature の裏にだけ定義があり、無効の組から参照している形は `--all-features` では見えないため。CI のステップ・check 名・`ci-complete` の `needs` は変えていない。
+
+| 節 | 記録の値 → 今の値 | 確かめ方 |
+| -- | ----------------- | -------- |
+| 上の節の `make darwin-clippy` | `--all-features` の 1 回 → `--features backend-metal` の組を足した 2 回 | `grep -n -- "--features backend-metal" scripts/darwin-clippy.sh` |
