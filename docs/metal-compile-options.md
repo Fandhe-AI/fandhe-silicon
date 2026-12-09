@@ -215,3 +215,29 @@ $ cargo test -p fandhe-silicon-contract --features backend-metal --lib gemm8_che
 ```
 
 どちらも device に触らない。前者は `16 passed; 0 failed`、後者は `6 passed; 0 failed`。
+
+## 完了の条件の確かめ（TASK-487 の 2/2）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-487。ポインタのみ）。
+
+時点のコミット: `ccb4f49b`（コマンドを流したコミット。CI の run の SHA とは別）。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| 1 | 既定の `Msl` の試験の所在 | `git grep -n "fn default_msl_gemm_dispatch_reports_error_against_reference"` | `crates/contract/src/backend_metal.rs` の 1 行（下の出力） |
+| 2 | `Safe`・`Fast` の試験の所在 | `git grep -n "fn msl_with_options_gemm_dispatch_matches_reference_for_safe_and_reports_fast"` | 同じファイルの 1 行（下の出力） |
+| 3 | 既定の `Msl` の試験に `#[ignore]` が付いている（`--ignored` は付けていない） | `git grep -n -B3 "fn default_msl_gemm_dispatch" -- crates/contract/src/backend_metal.rs` | `fn` の直前に `#[test]` と `#[ignore = "…"]` |
+| 4 | unsafe と依存の差 | 1/2 の squash（`065ce48f`、PR #21974）に `git diff --stat 065ce48f^..065ce48f -- crates/contract/tests/backend_metal_unsafe_count.rs Cargo.lock deps-approved.toml` | 差は空 |
+| 5 | main の push の CI | `gh run view 48389680715 --json conclusion,headSha` と `git merge-base --is-ancestor 065ce48f 1e4a146d` | conclusion `success`、headSha `1e4a146df34e78c34aca53d77d2712658fcfc342`。`065ce48f` は headSha の祖先 |
+
+```text
+$ git grep -n "fn default_msl_gemm_dispatch_reports_error_against_reference"
+crates/contract/src/backend_metal.rs:23721:            fn default_msl_gemm_dispatch_reports_error_against_reference() {
+$ git grep -n "fn msl_with_options_gemm_dispatch_matches_reference_for_safe_and_reports_fast"
+crates/contract/src/backend_metal.rs:23692:            fn msl_with_options_gemm_dispatch_matches_reference_for_safe_and_reports_fast() {
+$ git grep -n -B3 "fn default_msl_gemm_dispatch" -- crates/contract/src/backend_metal.rs
+crates/contract/src/backend_metal.rs-23718-            /// CPU の参照との最大絶対誤差を標準出力に 1 行出す。誤差は判定に使わない。
+crates/contract/src/backend_metal.rs-23719-            #[test]
+crates/contract/src/backend_metal.rs-23720-            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+crates/contract/src/backend_metal.rs:23721:            fn default_msl_gemm_dispatch_reports_error_against_reference() {
+```
