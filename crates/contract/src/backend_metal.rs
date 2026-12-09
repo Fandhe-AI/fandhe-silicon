@@ -1,10 +1,10 @@
 //! Metal の背後実装（下-1）。`backend-metal` feature で有効になる。
 //!
-//! この背後実装の `unsafe` / FFI はこのモジュールに閉じ込め、外へは safe な API だけを出す。
+//! この背後実装の `unsafe` / FFI はこのモジュールに閉じ込め、外へは safe な API を出す（例外は feature `native-handles` の下の `unsafe fn` 1 つ）。
 //! macOS のときだけ、既定の device の取得（`DeviceProvider::request`）・診断・バッファの確保と読み書き・
 //! 投入の窓口（`Device::queue`）・compute の口（`Device::compute()`。`ComputeOps` の `create_pipeline` へ届く）を持つ
 //! （TASK-158・TASK-265・TASK-592 のポインタ）。
-//! macOS 以外（Linux・wasm32）では、feature を付けても実装は空のままで、公開の項目を持たない
+//! macOS 以外（Linux・wasm32）では、feature を付けても実装は空のままで、公開の項目を持たない（feature `native-handles` の下の返す型 `NativeDeviceObjects` は除く）
 //! （device に触らない純粋な検査の関数だけが、この段の試験のために置かれている）。
 //! Objective-C のバインディングは `objc2` 系の 4 crate（macOS 向けにだけ宣言。承認の記録は `deps-approved.toml`）。
 //!
@@ -14489,6 +14489,159 @@ mod compile_diagnostics_parts_tests {
         assert_eq!(check_entry_point_without_nul("ab"), Ok(()));
     }
 }
+/// `native_device_objects` が返す、ネイティブの device とコマンドキューの生のポインタの組。
+///
+/// 基盤の device の借用 `'d` に寿命を結ぶ。基盤の device を落とす（`'d` が終わる）後は持てない。
+/// ポインタの retain・release はせず、参照のカウントを変えない。ポインタは参照外しされず、
+/// 生のポインタを持つので `Send`・`Sync` ではない。
+///
+/// 借用の寿命の確かめ。基盤の device が生きている間は使える。
+///
+/// ```
+/// use fandhe_silicon_contract::backend_metal::NativeDeviceObjects;
+/// use fandhe_silicon_core::device::Device;
+///
+/// fn hold(
+///     take: impl for<'d> Fn(&'d dyn Device) -> NativeDeviceObjects<'d>,
+///     device: Box<dyn Device>,
+/// ) {
+///     let objects = take(&*device);
+///     let _ = (objects.device_ptr(), objects.command_queue_ptr());
+///     drop(device);
+/// }
+/// ```
+///
+/// 基盤の device を落とした後に使うと、借用が終わっていないのでコンパイルが通らない。
+///
+/// ```compile_fail,E0505
+/// use fandhe_silicon_contract::backend_metal::NativeDeviceObjects;
+/// use fandhe_silicon_core::device::Device;
+///
+/// fn hold(
+///     take: impl for<'d> Fn(&'d dyn Device) -> NativeDeviceObjects<'d>,
+///     device: Box<dyn Device>,
+/// ) {
+///     let objects = take(&*device);
+///     drop(device);
+///     let _ = objects.device_ptr();
+/// }
+/// ```
+#[cfg(feature = "native-handles")]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeDeviceObjects<'d> {
+    device: *mut std::ffi::c_void,
+    command_queue: *mut std::ffi::c_void,
+    _borrow: std::marker::PhantomData<&'d dyn fandhe_silicon_core::device::Device>,
+}
+
+#[cfg(feature = "native-handles")]
+impl NativeDeviceObjects<'_> {
+    /// ネイティブの `MTLDevice` を指す生のポインタ。
+    pub fn device_ptr(&self) -> *mut std::ffi::c_void {
+        self.device
+    }
+
+    /// ネイティブの `MTLCommandQueue` を指す生のポインタ。
+    pub fn command_queue_ptr(&self) -> *mut std::ffi::c_void {
+        self.command_queue
+    }
+
+    /// 2 つのポインタから組を作る。公開しない。
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    fn new(device: *mut std::ffi::c_void, command_queue: *mut std::ffi::c_void) -> Self {
+        Self {
+            device,
+            command_queue,
+            _borrow: std::marker::PhantomData,
+        }
+    }
+}
+
+/// ネイティブの物を取り出す口の照らす順を決める純粋な関数。device に触らない。
+///
+/// `found` が `None`（Metal の device でない値）なら `InvalidCombination` を返し、`check_lost`・`extract` を呼ばない。
+/// `Some` なら `check_lost` を先に呼び、`Err` ならそのまま返して `extract` を呼ばない。
+/// 通れば `extract` を 1 回だけ呼んで返す。
+#[cfg(feature = "native-handles")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn take_native_objects<T, R>(
+    found: Option<T>,
+    check_lost: impl FnOnce(&T) -> Result<(), ContractError>,
+    extract: impl FnOnce(&T) -> R,
+) -> Result<R, ContractError> {
+    let found = found.ok_or_else(|| {
+        ContractError::InvalidCombination("device is not a Metal backend device".to_string())
+    })?;
+    check_lost(&found)?;
+    Ok(extract(&found))
+}
+
+#[cfg(all(test, feature = "native-handles"))]
+mod native_objects_tests {
+    use std::cell::Cell;
+    use std::ffi::c_void;
+
+    use super::{ContractError, NativeDeviceObjects, take_native_objects};
+
+    // TASK-198 のポインタ。
+    #[test]
+    fn non_metal_value_is_rejected_before_lost_check_and_extract() {
+        let lost_calls = Cell::new(0u32);
+        let extract_calls = Cell::new(0u32);
+        let result = take_native_objects(
+            None::<u8>,
+            |_| {
+                lost_calls.set(lost_calls.get() + 1);
+                Ok(())
+            },
+            |_| {
+                extract_calls.set(extract_calls.get() + 1);
+            },
+        );
+        assert!(matches!(result, Err(ContractError::InvalidCombination(_))));
+        assert_eq!((lost_calls.get(), extract_calls.get()), (0, 0));
+    }
+
+    #[test]
+    fn lost_device_returns_its_error_without_extract() {
+        let extract_calls = Cell::new(0u32);
+        let result = take_native_objects(
+            Some(1u8),
+            |_| Err(ContractError::DeviceLost { generation: 7 }),
+            |_| {
+                extract_calls.set(extract_calls.get() + 1);
+            },
+        );
+        assert_eq!(result, Err(ContractError::DeviceLost { generation: 7 }));
+        assert_eq!(extract_calls.get(), 0);
+    }
+
+    #[test]
+    fn live_metal_device_extracts_exactly_once() {
+        let extract_calls = Cell::new(0u32);
+        let result = take_native_objects(
+            Some(5u8),
+            |_| Ok(()),
+            |value| {
+                extract_calls.set(extract_calls.get() + 1);
+                *value + 1
+            },
+        );
+        assert_eq!(result, Ok(6));
+        assert_eq!(extract_calls.get(), 1);
+    }
+
+    #[test]
+    fn accessors_return_the_pointers_given_at_construction() {
+        let mut a = 0u8;
+        let mut b = 0u8;
+        let device = (&raw mut a).cast::<c_void>();
+        let queue = (&raw mut b).cast::<c_void>();
+        let objects = NativeDeviceObjects::new(device, queue);
+        assert_eq!(objects.device_ptr(), device);
+        assert_eq!(objects.command_queue_ptr(), queue);
+    }
+}
 #[cfg(target_os = "macos")]
 mod imp {
     use std::cell::{Cell, RefCell};
@@ -14924,6 +15077,40 @@ mod imp {
         /// `request` を呼んだスレッドごとの `Shared` の表。`profile` の場所ごとの弱い参照を持つ。
         static SHARED_DEVICES: RefCell<[Option<Weak<MetalDevice>>; 2]> =
             const { RefCell::new([None, None]) };
+    }
+
+    /// 基盤の Metal の device から、ネイティブの `MTLDevice` と `MTLCommandQueue` の生のポインタを取り出す。
+    ///
+    /// `ProductIndependent`・`Imported`・`Shared` のどれで作った device でも取り出せる。
+    /// 照らす順は、(1) 基盤の Metal の device か（違えば `InvalidCombination`）、
+    /// (2) ロスト済みか（ロスト済みなら、呼んだ時点の `generation()` を載せた `DeviceLost`）、(3) 取り出し。
+    /// (1)・(2) の拒否はポインタを取り出す前に返す。retain・release はせず、参照のカウントを変えない。
+    ///
+    /// # Safety
+    ///
+    /// - 返す値のポインタは、`device` が生きている間だけ有効である。
+    /// - 取り出した物を壊さず、置き換えず、`device` より長く使わないこと。
+    /// - 基盤の操作と食い違わないよう、外部の同期を守ること。
+    #[cfg(feature = "native-handles")]
+    pub unsafe fn native_device_objects<'d>(
+        device: &'d dyn Device,
+    ) -> Result<super::NativeDeviceObjects<'d>, ContractError> {
+        use fandhe_silicon_core::device::as_custom;
+
+        let found: Option<&'d MetalDevice> = match as_custom::<MetalDevice>(device) {
+            Some(metal) => Some(metal),
+            None => as_custom::<SharedMetalDevice>(device).map(|shared| &*shared.inner),
+        };
+        super::take_native_objects(
+            found,
+            |metal| metal.check_not_lost(),
+            |metal| {
+                super::NativeDeviceObjects::new(
+                    Retained::as_ptr(&metal.device).cast::<c_void>().cast_mut(),
+                    Retained::as_ptr(&metal.queue).cast::<c_void>().cast_mut(),
+                )
+            },
+        )
     }
 
     /// `Shared` で返す値。同じ `MetalDevice` への参照を持ち、各口を中の device に委ねる。
@@ -32630,6 +32817,9 @@ mod imp {
 
 #[cfg(target_os = "macos")]
 pub use imp::MetalDeviceProvider;
+
+#[cfg(all(target_os = "macos", feature = "native-handles"))]
+pub use imp::native_device_objects;
 
 #[cfg(all(target_os = "macos", feature = "fault-injection"))]
 pub use imp::{MetalCommandQueueNoneProvider, MetalDefaultDeviceNoneProvider, request_call_count};

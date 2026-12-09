@@ -13,6 +13,7 @@ const EXPECTED: &[ExpectedFile] = &[ExpectedFile {
     source: include_str!("../src/backend_metal.rs"),
     expected: UnsafeCounts {
         block: 21,
+        func: 1,
         ..UnsafeCounts::ZERO
     },
 }];
