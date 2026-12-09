@@ -7,7 +7,7 @@
 //! 件数を引数で受けて下限・上限とラベルを 1 行の JSON で出すコマンド `detect-bounds`（`src/bin/`）もある。
 //! 本 crate は device に触れず、ファイルを読まず、時計を使わない。
 //!
-//! spec との対応: `docs/spec/05-tasks.md` の TASK-1082（ポインタのみ）。
+//! spec との対応: `docs/spec/05-tasks.md` の TASK-1082・TASK-1083（ポインタのみ）。
 
 pub mod classify;
 pub mod harmless;
