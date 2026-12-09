@@ -112,20 +112,13 @@ impl MutantClass {
     }
 }
 
-/// 入力 1 件を分類する。検査は空 → 数える組の重複 → 結果の余分・重複 → 欠けの順で行う。
+/// 数える組と結果の組の整合を検査する。検査は空 → 数える組の重複 → 結果の余分・重複 → 欠けの順。
 ///
-/// 数える組の外の結果を黙って捨てない。spec との対応: `MAINT-26`（ポインタのみ）。
-pub fn classify(input: &MutantInput) -> Result<MutantClass, DetectError> {
-    let (counted, results) = match input {
-        MutantInput::TypeRejected => return Ok(MutantClass::TypeRejected),
-        MutantInput::Equivalent => return Ok(MutantClass::Equivalent),
-        MutantInput::NotRun { reason } => {
-            return Ok(MutantClass::NotRun {
-                reason: reason.clone(),
-            });
-        }
-        MutantInput::Ran { counted, results } => (counted, results),
-    };
+/// `classify` と無害な変異体の分類が共通で呼ぶ。数える組の外の結果は捨てずに `Err` で返す。
+pub(crate) fn check_pairs(
+    counted: &[Pair],
+    results: &[(Pair, PairResult)],
+) -> Result<(), DetectError> {
     if counted.is_empty() {
         return Err(DetectError::EmptyCounted);
     }
@@ -147,6 +140,24 @@ pub fn classify(input: &MutantInput) -> Result<MutantClass, DetectError> {
     if seen.len() != counted_set.len() {
         return Err(DetectError::MissingResult);
     }
+    Ok(())
+}
+
+/// 入力 1 件を分類する。検査は空 → 数える組の重複 → 結果の余分・重複 → 欠けの順で行う。
+///
+/// 数える組の外の結果を黙って捨てない。spec との対応: `MAINT-26`（ポインタのみ）。
+pub fn classify(input: &MutantInput) -> Result<MutantClass, DetectError> {
+    let (counted, results) = match input {
+        MutantInput::TypeRejected => return Ok(MutantClass::TypeRejected),
+        MutantInput::Equivalent => return Ok(MutantClass::Equivalent),
+        MutantInput::NotRun { reason } => {
+            return Ok(MutantClass::NotRun {
+                reason: reason.clone(),
+            });
+        }
+        MutantInput::Ran { counted, results } => (counted, results),
+    };
+    check_pairs(counted, results)?;
     let any = |want: PairResult| results.iter().any(|(_, r)| *r == want);
     Ok(if any(PairResult::Positive) {
         MutantClass::Detected
