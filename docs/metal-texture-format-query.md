@@ -1232,6 +1232,139 @@ cargo clippy -p fandhe-silicon-contract --target aarch64-apple-darwin --test bac
 
 Linux では 1 本目は `running 0 tests` になる。
 
+## 完了の条件の確かめ（depth-stencil）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-1321。ポインタのみ）。
+時点のコミットは `88e1cb8b`（CI の run の head）。1/4 の squash は `2e60a815`（#21902）、2/4 の squash は `255e7052`（#21905）、3/4 の squash は `88e1cb8b`（#21906）。
+device の要る 4 本は流していない（`--ignored` を付けない）。(3)・(4)・(5)・(6) のコマンドは、`9ccc822c` から切った作業木で流した。行番号の付いた出力は `88e1cb8b` の中身から引いた。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| (1) | depth-stencil 5 鍵の値の表の行 | `METAL_TEXTURE_FORMAT_TABLE` の宣言と、5 個の `TEXFORMAT_*` の `feature:` の行を引き、5 行の範囲の `MetalRule::AppleFamily` と `min: 2` を数える。`TEXFORMAT_DEPTH32_FLOAT` の `feature:` の行を数える | 表は 114 行。5 行は表の中に 1 行ずつ在り、`AppleFamily` は 5 行、`min: 2` は 5 行。`TEXFORMAT_DEPTH32_FLOAT` の `feature:` の行は 0 |
+| (2) | 5 形式と `MTLPixelFormat` の対応 | 作成の写し `metal_texture_format` の 5 形式の行、`texture_format_min_family`、`texture_format_floor` の行と、対応を固定する試験の所在を引く | 下の表。写しは 5 形式とも固定の `MTLPixelFormat` を返し、`Depth32FloatStencil8` の最小の family は 2 |
+| (3) | 単体の試験の `test result:` | `texture_format_depth_stencil_capture_tests`・`texture_format_key_tests` を 3 つの feature の組で、`texture_plan_tests` を 2 つの組で流す | 下の出力。すべて `failed` 0 |
+| (4) | device の要る試験が `ignored` で数えられること | Linux で 2 つの試験ファイルを `--ignored` なしで流す。macOS 向けの型検査を流す。行頭の `#[test]` と `#[ignore` を各 squash の前後で数える。CI のログの試験の行を抜く | Linux では `running 0 tests`。`aarch64-apple-darwin` の clippy は 2 つの試験ファイルとも警告なしで終わる。macOS の job で device の要る 4 本は `ignored`、device に触らない試験は `ok` |
+| (5) | unsafe の個数の試験 | `backend_metal_unsafe_count` を流す。`backend_metal.rs` の `unsafe` を含む行を各 squash の前後で数え、各 squash の差を数える | `1 passed`。`unsafe` を含む行は各 squash の前後とも 28、各 squash の差の `unsafe` を含む行は 0 |
+| (6) | 依存と crates の差 | 各 squash の `Cargo.lock`・`deps-approved.toml`・`Cargo.toml`・`crates/*/Cargo.toml`・`crates/core` の差と、`crates` の差の一覧。`make deps-check` | 依存の差は 3 つとも空。`crates` の差は 1/4 が `backend_metal.rs` と `backend_metal_texture.rs`、2/4 が `backend_metal.rs`、3/4 が `backend_metal_texture_format_query.rs`。`make deps-check` は ok |
+| (7) | CI | 3 つの squash が `88e1cb8b` の祖先であることと、`88e1cb8b` の push の `ci.yml` の run | 3 つの squash はどれも `88e1cb8b` の祖先（3/4 は自身）。run（48192225316）は `completed`・`success`。PR title の job だけ `skipped`、ほかの 8 job（`ci-complete` を含む）は `success` |
+| (8) | 試験の名前と `#[ignore]` | 頁に挙げた試験の関数を `88e1cb8b` で引く | 引いた関数は在り、device の要る 4 本は直前の行に `#[ignore = "touches the Metal device; run only in a dedicated device session"]` |
+
+- (1) 表の行（`88e1cb8b` の `crates/contract/src/backend_metal.rs`）:
+
+```text
+5929:static METAL_TEXTURE_FORMAT_TABLE: [FeatureRow<MetalRule>; 114] = [
+6856:        feature: TEXFORMAT_STENCIL8,
+6865:        feature: TEXFORMAT_DEPTH16_UNORM,
+6874:        feature: TEXFORMAT_DEPTH24_PLUS,
+6883:        feature: TEXFORMAT_DEPTH24_PLUS_STENCIL8,
+6892:        feature: TEXFORMAT_DEPTH32_FLOAT_STENCIL8,
+```
+
+- (2) 5 形式の対応（`88e1cb8b`。`metal_texture_format` は 16966〜16970 行、`texture_format_min_family` は 3766 行で `Depth32FloatStencil8 => 2` は 3795 行、`texture_format_floor` の 8 バイトの行は 3731 行）:
+
+| `TextureFormat` | `MTLPixelFormat` |
+| --------------- | ---------------- |
+| `Stencil8` | `Stencil8` |
+| `Depth16Unorm` | `Depth16Unorm` |
+| `Depth24Plus` | `Depth32Float` |
+| `Depth24PlusStencil8` | `Depth32Float_Stencil8` |
+| `Depth32FloatStencil8` | `Depth32Float_Stencil8` |
+
+対応を固定する試験は `imp::texture_format_map_tests::depth_stencil_formats_map_to_fixed_pixel_formats`（17098 行。macOS の cfg の中）。
+
+- (3) 単体の試験（`--features` の組ごと。`running` の行と `test result:` の行）:
+
+```text
+texture_format_depth_stencil_capture_tests  backend-metal           running 4 tests / 4 passed; 0 failed; 0 ignored
+texture_format_depth_stencil_capture_tests  backend-metal,graphics  running 5 tests / 5 passed; 0 failed; 0 ignored
+texture_format_depth_stencil_capture_tests  --all-features          running 6 tests / 6 passed; 0 failed; 0 ignored
+texture_format_key_tests                    backend-metal           running 3 tests / 3 passed; 0 failed; 0 ignored
+texture_format_key_tests                    backend-metal,graphics  running 3 tests / 3 passed; 0 failed; 0 ignored
+texture_format_key_tests                    --all-features          running 3 tests / 3 passed; 0 failed; 0 ignored
+texture_plan_tests                          backend-metal,graphics  running 15 tests / 15 passed; 0 failed; 0 ignored
+texture_plan_tests                          --all-features          running 15 tests / 15 passed; 0 failed; 0 ignored
+```
+
+- (4) 行頭の `#[test]` と `#[ignore`（各 squash の前 → 後。squash の間にほかの変更が入るので、squash をまたいで足し合わせない）:
+
+```text
+2e60a815  backend_metal.rs                          #[test]    714 → 716
+2e60a815  backend_metal.rs                          #[ignore   242 → 242
+2e60a815  backend_metal_texture.rs                  #[ignore   5 → 5
+255e7052  backend_metal.rs                          #[test]    716 → 722
+255e7052  backend_metal.rs                          #[ignore   242 → 242
+88e1cb8b  backend_metal.rs                          #[test]    722 → 722
+88e1cb8b  backend_metal.rs                          #[ignore   242 → 242
+88e1cb8b  backend_metal_texture_format_query.rs     #[ignore   10 → 13
+```
+
+`88e1cb8b` の push の run（48192225316）の macOS の job（`make verify + build-profiles (macos-latest)`）のログの試験の行を `sort | uniq -c` で数えた。device の要る 4 本は 2 回ずつ `ignored`、device に触らない試験は `ok`。
+
+```text
+      2 test depth_stencil_format_keys_pass_the_common_frame ... ignored, touches the Metal device; run only in a dedicated device session
+      2 test depth_stencil_formats_create_render_attachment_textures ... ignored, touches the Metal device; run only in a dedicated device session
+      2 test depth_stencil_queries_match_2d_texture_creation ... ignored, touches the Metal device; run only in a dedicated device session
+      2 test every_provided_format_creates_a_2d_texture ... ignored, touches the Metal device; run only in a dedicated device session
+      2 test backend_metal::imp::texture_format_map_tests::depth_stencil_formats_map_to_fixed_pixel_formats ... ok
+      2 test backend_metal::texture_plan_tests::depth32float_stencil8_needs_apple_family_two ... ok
+      8 test backend_metal::texture_format_depth_stencil_capture_tests::depth32float_key_has_no_row ... ok
+      8 test backend_metal::texture_format_depth_stencil_capture_tests::depth_stencil_keys_are_looked_up_by_exact_match ... ok
+      8 test backend_metal::texture_format_depth_stencil_capture_tests::depth_stencil_keys_by_five_captures ... ok
+      2 test backend_metal::texture_format_depth_stencil_capture_tests::depth_stencil_plans_match_the_queries ... ok
+      3 test backend_metal::texture_format_depth_stencil_capture_tests::depth_stencil_rows_pass_the_common_table_checks ... ok
+      8 test backend_metal::texture_format_depth_stencil_capture_tests::format_unit_equals_query_ex_of_the_depth_stencil_keys ... ok
+```
+
+- (5)・(6) 各 squash の差:
+
+```text
+2e60a815  crates/contract/src/backend_metal.rs, crates/contract/tests/backend_metal_texture.rs  deps-diff: []  unsafe-diff: 0
+255e7052  crates/contract/src/backend_metal.rs                                                  deps-diff: []  unsafe-diff: 0
+88e1cb8b  crates/contract/tests/backend_metal_texture_format_query.rs                            deps-diff: []  unsafe-diff: 0
+```
+
+- (8) device の要る 4 本の `#[ignore]` の行（`88e1cb8b`）:
+
+```text
+crates/contract/tests/backend_metal_texture_format_query.rs
+1069:#[ignore = "touches the Metal device; run only in a dedicated device session"]
+1070:fn depth_stencil_format_keys_pass_the_common_frame() {
+1113:#[ignore = "touches the Metal device; run only in a dedicated device session"]
+1114:fn depth_stencil_queries_match_2d_texture_creation() {
+1164:#[ignore = "touches the Metal device; run only in a dedicated device session"]
+1165:fn depth_stencil_formats_create_render_attachment_textures() {
+crates/contract/tests/backend_metal_texture.rs
+343:#[ignore = "touches the Metal device; run only in a dedicated device session"]
+344:fn every_provided_format_creates_a_2d_texture() {
+```
+
+lib の試験の `depth32float_stencil8_needs_apple_family_two`（5334 行）・`mod texture_format_depth_stencil_capture_tests`（9973 行）も `88e1cb8b` に在る。
+
+### depth-stencil 5 鍵の device の要る試験の流し方と出力の見方
+
+device の要る試験は 4 本で、どれも `#[ignore]` 付き。
+
+| 試験 | 所在 |
+| ---- | ---- |
+| `depth_stencil_format_keys_pass_the_common_frame` | `crates/contract/tests/backend_metal_texture_format_query.rs` |
+| `depth_stencil_queries_match_2d_texture_creation` | 同上 |
+| `depth_stencil_formats_create_render_attachment_textures` | 同上 |
+| `every_provided_format_creates_a_2d_texture` | `crates/contract/tests/backend_metal_texture.rs` |
+
+device の専用の回の手順は [metal-run-procedure](metal-run-procedure.md) にある。流すコマンドは次のとおり（`required-features` は `crates/contract/Cargo.toml` の `[[test]]` に合わせる）。
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-metal,graphics,test-support --test backend_metal_texture_format_query depth_stencil_ -- --ignored --nocapture
+cargo test -p fandhe-silicon-contract --features backend-metal,graphics,fault-injection --test backend_metal_texture every_provided_format_creates_a_2d_texture -- --ignored
+```
+
+出力の見方は次のとおり。
+
+- macOS 以外では `running 0 tests` で、0 件。
+- macOS で `--ignored` を付けないと、4 本とも `ignored, touches the Metal device; run only in a dedicated device session` と数えられる。
+- `--ignored --nocapture` を付けると、`depth_stencil_format_keys_pass_the_common_frame` が 5 鍵それぞれの level・理由・根拠を 1 行ずつ出す。5 鍵とも Apple2 以上の device を前提にする。
+- `depth_stencil_queries_match_2d_texture_creation` が落ちるときは、問合せの level と 2D テクスチャの作成の可否が食い違っている。`depth_stencil_formats_create_render_attachment_textures` が落ちるときは、`RENDER_ATTACHMENT | TEXTURE_BINDING` の作成が通らないか、テクスチャの問い合わせが入力と食い違っている。`every_provided_format_creates_a_2d_texture` は `query_ex` を呼ばず、提供対象の形式の作成可否や、非提供形式の `Unsupported` の応答が想定と食い違っている。
+
 ## 段
 
 | 段 | 内容 | Issue |
