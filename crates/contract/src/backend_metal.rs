@@ -15452,6 +15452,7 @@ mod imp {
     /// 照らす順は、(1) 基盤の Metal の device か（違えば `InvalidCombination`）、(2) ロスト済みか（`DeviceLost`）、
     /// (3) null か（`InvalidArgument`）、(4) `create_texture` と同じ記述子の計画・BC・サンプル数・形式の写しの検査、
     /// (5) 物の性質の計画との照合（`DeviceMismatch` か `InvalidArgument`）、(6) 表への登録（識別子が尽きたら `AllocationFailed`）。
+    /// 非対応の拒否の `op` は `"texture_from_native"` に揃える。
     /// (4) までは物に触れない。どの `Err` でも表は変わらず、基盤が retain した参照だけを落とす。
     /// 登録した後は、`destroy_texture` と device の破棄が表の参照を落とすだけで、呼び出し元の参照は残る。
     ///
@@ -15476,9 +15477,21 @@ mod imp {
         let generation = metal.current_generation();
         let pointer = super::native_non_null(texture)?;
         let apple_family = metal.capabilities.as_ref().and_then(|c| c.apple_family);
-        let plan = texture_plan(desc, metal.limits.max_texture_size, apple_family)?;
+        // 計画の共通の関数が返す `create_texture` の拒否は、この口の操作名へ写し替える。
+        let rename = |err: ContractError| match err {
+            ContractError::Unsupported {
+                op: "create_texture",
+                backend,
+            } => ContractError::Unsupported {
+                op: "texture_from_native",
+                backend,
+            },
+            other => other,
+        };
+        let plan =
+            texture_plan(desc, metal.limits.max_texture_size, apple_family).map_err(rename)?;
         let unsupported = || ContractError::Unsupported {
-            op: "create_texture",
+            op: "texture_from_native",
             backend: BACKEND,
         };
         if !bc_creatable(desc.format, metal.capabilities.as_ref()) {
