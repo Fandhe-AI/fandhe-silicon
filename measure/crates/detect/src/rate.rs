@@ -42,6 +42,9 @@ pub const REASON_NOT_CONNECTED: &str = "device not connected";
 /// 下限が閾値に届かず上限が閾値以上のときの判定不能の理由。
 pub const REASON_BETWEEN_BOUNDS: &str = "bounds straddle the threshold";
 
+/// 分母に入る変異体が 1 件も無いときの判定不能の理由。
+pub const REASON_EMPTY_DENOMINATOR: &str = "no mutants in the denominator";
+
 /// 検出率の下限と上限。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Bounds {

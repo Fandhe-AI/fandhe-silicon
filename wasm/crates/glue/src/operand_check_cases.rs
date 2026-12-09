@@ -1,0 +1,828 @@
+//! 引数の検査の export `operand_check_words` に流す名前つきの入力の表と、host での照合の試験
+//! （TASK-427 のポインタ）。
+//!
+//! 表の行は、export を通した結果・型の値のまま 3 つの検査関数を直接呼んだ結果・手で書いた期待の
+//! 3 語（`out[0]`: 宣言の検査、`out[1]`: 投入の検査、`out[2]`: 続けて呼ぶ検査）を突き合わせる。
+//! 符号化と判定の ID の写しは export の実装とは別に、試験の側で持つ。
+
+use fandhe_silicon_core::dispatch_inputs::{DISPATCH_INPUTS, DispatchInput, ExpectedCheck};
+use fandhe_silicon_core::error::ContractError;
+use fandhe_silicon_core::execution::{
+    BindingLayout, DType, OperandBinding, OperandConstant, OperandSpec, validate_declared_operands,
+    validate_dispatch_operands, validate_operands,
+};
+
+use crate::operand_check_words;
+
+const SENTINEL: u32 = 0xAAAA_AAAA;
+const ZEROS: [u8; 4096] = [0; 4096];
+
+/// 入力の表の 1 行。容量は束縛すべてに同じ値を渡す（`None` は容量の有無 0）。
+struct Row {
+    name: &'static str,
+    max: u64,
+    layout: &'static [u32],
+    declared: &'static [OperandSpec<'static>],
+    bindings: &'static [OperandBinding],
+    cap: Option<u64>,
+    consts: &'static [(u32, usize)],
+    expected: [u32; 3],
+}
+
+const F: DType = DType::F32;
+const U: DType = DType::U32;
+const MAX: u64 = u64::MAX;
+
+const fn s(
+    slot: u32,
+    dtype: DType,
+    shape: &'static [u64],
+    stride: &'static [i64],
+    alignment: u32,
+) -> OperandSpec<'static> {
+    OperandSpec {
+        slot,
+        dtype,
+        shape,
+        stride,
+        alignment,
+    }
+}
+
+const fn b(slot: u32, offset: u64) -> OperandBinding {
+    OperandBinding { slot, offset }
+}
+
+#[allow(clippy::too_many_arguments)]
+const fn row(
+    name: &'static str,
+    max: u64,
+    layout: &'static [u32],
+    declared: &'static [OperandSpec<'static>],
+    bindings: &'static [OperandBinding],
+    cap: Option<u64>,
+    consts: &'static [(u32, usize)],
+    expected: [u32; 3],
+) -> Row {
+    Row {
+        name,
+        max,
+        layout,
+        declared,
+        bindings,
+        cap,
+        consts,
+        expected,
+    }
+}
+
+const C8_D: &[OperandSpec<'static>] = &[
+    s(2, F, &[0], &[1], 0),
+    s(0, F, &[100], &[1], 16),
+    s(1, U, &[3], &[1], 0),
+];
+const FIXED_D: &[OperandSpec<'static>] = &[
+    s(2, F, &[1], &[1], 0),
+    s(0, F, &[100], &[1], 16),
+    s(1, U, &[3], &[1], 0),
+];
+const DUP_D: &[OperandSpec<'static>] = &[
+    s(0, F, &[1], &[1], 0),
+    s(0, F, &[1], &[1], 0),
+    s(1, F, &[1], &[1], 0),
+];
+const SMALL_LARGE: &[OperandSpec<'static>] = &[s(0, F, &[1], &[1], 0), s(0, F, &[16], &[1], 0)];
+const LARGE_SMALL: &[OperandSpec<'static>] = &[s(0, F, &[16], &[1], 0), s(0, F, &[1], &[1], 0)];
+const GEMM_D: &[OperandSpec<'static>] = &[
+    s(0, F, &[37, 53], &[53, 1], 4),
+    s(1, F, &[53, 41], &[41, 1], 4),
+    s(2, F, &[37, 41], &[41, 1], 4),
+    s(3, U, &[3], &[1], 4),
+];
+
+static ROWS: [Row; 43] = [
+    // 群 1: DISPATCH_INPUTS 由来。
+    row(
+        "pass_base",
+        MAX,
+        &[0],
+        &[s(0, F, &[4], &[1], 4)],
+        &[b(0, 0)],
+        Some(16),
+        &[],
+        [0, 0, 0],
+    ),
+    row(
+        "pass_aligned_offset",
+        MAX,
+        &[0],
+        &[s(0, F, &[4], &[1], 16)],
+        &[b(0, 16)],
+        Some(1024),
+        &[],
+        [0, 0, 0],
+    ),
+    row(
+        "pass_constant_len",
+        MAX,
+        &[3],
+        &[s(3, U, &[3], &[1], 4)],
+        &[],
+        None,
+        &[(3, 12)],
+        [0, 0, 0],
+    ),
+    row(
+        "c1_layout_count",
+        MAX,
+        &[0, 1],
+        &[s(0, F, &[4], &[1], 4)],
+        &[b(0, 0)],
+        Some(16),
+        &[],
+        [1, 0, 1],
+    ),
+    row(
+        "c3_stride_dims",
+        MAX,
+        &[0],
+        &[s(0, F, &[4], &[1, 1], 4)],
+        &[b(0, 0)],
+        Some(16),
+        &[],
+        [3, 0, 3],
+    ),
+    row(
+        "c4_capacity",
+        MAX,
+        &[0],
+        &[s(0, F, &[100], &[1], 4)],
+        &[b(0, 0)],
+        Some(16),
+        &[],
+        [0, 4, 4],
+    ),
+    row(
+        "c4_offset_past_end",
+        MAX,
+        &[0],
+        &[s(0, F, &[100], &[1], 4)],
+        &[b(0, 1000)],
+        Some(4),
+        &[],
+        [0, 4, 4],
+    ),
+    row(
+        "c5_alignment",
+        MAX,
+        &[0],
+        &[s(0, F, &[4], &[1], 16)],
+        &[b(0, 4)],
+        Some(1024),
+        &[],
+        [0, 5, 5],
+    ),
+    row(
+        "c6_constant_len",
+        MAX,
+        &[3],
+        &[s(3, U, &[3], &[1], 4)],
+        &[],
+        None,
+        &[(3, 8)],
+        [0, 6, 6],
+    ),
+    row(
+        "c7_undeclared_slot",
+        MAX,
+        &[0],
+        &[s(0, F, &[4], &[1], 4)],
+        &[b(5, 0)],
+        Some(16),
+        &[],
+        [0, 7, 7],
+    ),
+    row(
+        "c8_zero_length",
+        MAX,
+        &[0],
+        &[s(0, F, &[0], &[1], 4)],
+        &[b(0, 0)],
+        Some(4),
+        &[],
+        [0, 8, 8],
+    ),
+    // 群 2: 陽性 6 通り。
+    row(
+        "pos_matching_counts",
+        MAX,
+        &[0, 1],
+        &[s(0, F, &[4], &[1], 4), s(1, F, &[4], &[1], 4)],
+        &[b(0, 0), b(1, 0)],
+        None,
+        &[],
+        [0, 0, 0],
+    ),
+    row(
+        "pos_exact_capacity",
+        MAX,
+        &[0],
+        &[s(0, F, &[4], &[1], 4)],
+        &[b(0, 0)],
+        Some(16),
+        &[],
+        [0, 0, 0],
+    ),
+    row(
+        "pos_aligned_offset",
+        MAX,
+        &[0],
+        &[s(0, F, &[4], &[1], 16)],
+        &[b(0, 16)],
+        Some(1024),
+        &[],
+        [0, 0, 0],
+    ),
+    row(
+        "pos_constant_length",
+        MAX,
+        &[0],
+        &[s(0, U, &[3], &[1], 4)],
+        &[],
+        None,
+        &[(0, 12)],
+        [0, 0, 0],
+    ),
+    row(
+        "pos_exact_limit",
+        4000,
+        &[0],
+        &[s(0, F, &[1000], &[1], 4)],
+        &[],
+        None,
+        &[],
+        [0, 0, 0],
+    ),
+    row(
+        "pos_gemm",
+        MAX,
+        &[0, 1, 2, 3],
+        GEMM_D,
+        &[b(0, 0), b(1, 0), b(2, 0)],
+        Some(1 << 20),
+        &[(3, 12)],
+        [0, 0, 0],
+    ),
+    // 群 3: 違反の順と C1・C3 の優先。
+    row(
+        "order_c8",
+        MAX,
+        &[2, 0, 1],
+        C8_D,
+        &[b(9, 0), b(0, 4)],
+        Some(16),
+        &[(1, 8)],
+        [0, 8, 8],
+    ),
+    row(
+        "order_c7",
+        MAX,
+        &[2, 0, 1],
+        FIXED_D,
+        &[b(9, 0), b(0, 4)],
+        Some(16),
+        &[(1, 8)],
+        [0, 7, 7],
+    ),
+    row(
+        "order_c4",
+        MAX,
+        &[2, 0, 1],
+        FIXED_D,
+        &[b(0, 4)],
+        Some(16),
+        &[(1, 8)],
+        [0, 4, 4],
+    ),
+    row(
+        "order_c5",
+        MAX,
+        &[2, 0, 1],
+        FIXED_D,
+        &[b(0, 4)],
+        None,
+        &[(1, 8)],
+        [0, 5, 5],
+    ),
+    row(
+        "order_c6",
+        MAX,
+        &[2, 0, 1],
+        FIXED_D,
+        &[b(0, 16)],
+        None,
+        &[(1, 8)],
+        [0, 6, 6],
+    ),
+    row(
+        "order_pass",
+        MAX,
+        &[2, 0, 1],
+        FIXED_D,
+        &[b(0, 16)],
+        None,
+        &[(1, 12)],
+        [0, 0, 0],
+    ),
+    row(
+        "order_c8_c7",
+        MAX,
+        &[0],
+        &[s(0, F, &[0], &[1], 0)],
+        &[b(9, 0)],
+        None,
+        &[],
+        [0, 8, 8],
+    ),
+    row(
+        "order_c7_c4",
+        MAX,
+        &[0],
+        &[s(0, F, &[100], &[1], 0)],
+        &[b(9, 0), b(0, 0)],
+        Some(4),
+        &[],
+        [0, 7, 7],
+    ),
+    row(
+        "order_c4_c5",
+        MAX,
+        &[0],
+        &[s(0, F, &[100], &[1], 16)],
+        &[b(0, 4)],
+        Some(16),
+        &[],
+        [0, 4, 4],
+    ),
+    row(
+        "order_c5_c6",
+        MAX,
+        &[0, 1],
+        &[s(0, F, &[4], &[1], 16), s(1, U, &[3], &[1], 0)],
+        &[b(0, 4)],
+        None,
+        &[(1, 8)],
+        [0, 5, 5],
+    ),
+    row(
+        "order_c1_c4",
+        MAX,
+        &[0, 1],
+        &[s(0, F, &[100], &[1], 4)],
+        &[b(0, 0)],
+        Some(16),
+        &[],
+        [1, 4, 1],
+    ),
+    row(
+        "order_c3_c4",
+        MAX,
+        &[0],
+        &[s(0, F, &[100], &[1, 1], 4)],
+        &[b(0, 0)],
+        Some(16),
+        &[],
+        [3, 4, 3],
+    ),
+    // 群 4: 同じ slot の宣言が複数ある入力。
+    row(
+        "dup_c8_zero_last",
+        MAX,
+        &[0, 0],
+        &[s(0, F, &[1], &[1], 0), s(0, F, &[0], &[1], 0)],
+        &[],
+        None,
+        &[],
+        [0, 8, 8],
+    ),
+    row(
+        "dup_c8_zero_first",
+        MAX,
+        &[0, 0],
+        &[s(0, F, &[0], &[1], 0), s(0, F, &[1], &[1], 0)],
+        &[],
+        None,
+        &[],
+        [0, 8, 8],
+    ),
+    row(
+        "dup_c7_pass",
+        MAX,
+        &[0, 0, 1],
+        DUP_D,
+        &[b(1, 0)],
+        None,
+        &[],
+        [0, 0, 0],
+    ),
+    row(
+        "dup_c7_undeclared",
+        MAX,
+        &[0, 0, 1],
+        DUP_D,
+        &[b(5, 0)],
+        None,
+        &[],
+        [0, 7, 7],
+    ),
+    row(
+        "dup_c7_repeated_binding",
+        MAX,
+        &[0, 0, 1],
+        DUP_D,
+        &[b(0, 0), b(0, 0)],
+        None,
+        &[],
+        [0, 7, 7],
+    ),
+    row(
+        "dup_c4_small_then_large_cap4",
+        MAX,
+        &[0, 0],
+        SMALL_LARGE,
+        &[b(0, 0)],
+        Some(4),
+        &[],
+        [0, 4, 4],
+    ),
+    row(
+        "dup_c4_small_then_large_cap64",
+        MAX,
+        &[0, 0],
+        SMALL_LARGE,
+        &[b(0, 0)],
+        Some(64),
+        &[],
+        [0, 0, 0],
+    ),
+    row(
+        "dup_c4_large_then_small_cap4",
+        MAX,
+        &[0, 0],
+        LARGE_SMALL,
+        &[b(0, 0)],
+        Some(4),
+        &[],
+        [0, 0, 0],
+    ),
+    row(
+        "dup_c5_aligned_first",
+        MAX,
+        &[0, 0],
+        &[s(0, F, &[1], &[1], 16), s(0, F, &[1], &[1], 0)],
+        &[b(0, 4)],
+        None,
+        &[],
+        [0, 5, 5],
+    ),
+    row(
+        "dup_c5_aligned_last",
+        MAX,
+        &[0, 0],
+        &[s(0, F, &[1], &[1], 0), s(0, F, &[1], &[1], 16)],
+        &[b(0, 4)],
+        None,
+        &[],
+        [0, 0, 0],
+    ),
+    row(
+        "dup_c6_small_then_large_const4",
+        MAX,
+        &[0, 0],
+        SMALL_LARGE,
+        &[],
+        None,
+        &[(0, 4)],
+        [0, 0, 0],
+    ),
+    row(
+        "dup_c6_small_then_large_const64",
+        MAX,
+        &[0, 0],
+        SMALL_LARGE,
+        &[],
+        None,
+        &[(0, 64)],
+        [0, 6, 6],
+    ),
+    row(
+        "dup_c6_large_then_small_const64",
+        MAX,
+        &[0, 0],
+        LARGE_SMALL,
+        &[],
+        None,
+        &[(0, 64)],
+        [0, 0, 0],
+    ),
+    row(
+        "dup_c6_large_then_small_const4",
+        MAX,
+        &[0, 0],
+        LARGE_SMALL,
+        &[],
+        None,
+        &[(0, 4)],
+        [0, 6, 6],
+    ),
+];
+
+fn push_u64(v: &mut Vec<u32>, x: u64) {
+    v.push(u32::try_from(x & 0xFFFF_FFFF).unwrap());
+    v.push(u32::try_from(x >> 32).unwrap());
+}
+
+fn len32(n: usize) -> u32 {
+    u32::try_from(n).unwrap()
+}
+
+fn dtype_code(d: DType) -> u32 {
+    match d {
+        DType::F32 => 0,
+        DType::F16 => 1,
+        DType::U32 => 2,
+        DType::I32 => 3,
+        DType::Bool => 4,
+        _ => panic!("unmapped dtype"),
+    }
+}
+
+/// export の語の並びに符号化する。束縛は (slot, offset, 容量)、定数は (slot, バイト数)。
+fn encode(
+    max: u64,
+    layout: &[u32],
+    declared: &[OperandSpec<'_>],
+    bindings: &[(u32, u64, Option<u64>)],
+    consts: &[(u32, usize)],
+) -> Vec<u32> {
+    let mut v = Vec::new();
+    push_u64(&mut v, max);
+    v.push(len32(layout.len()));
+    v.extend_from_slice(layout);
+    v.push(len32(declared.len()));
+    for d in declared {
+        v.push(d.slot);
+        v.push(dtype_code(d.dtype));
+        v.push(len32(d.shape.len()));
+        for &x in d.shape {
+            push_u64(&mut v, x);
+        }
+        v.push(len32(d.stride.len()));
+        for &x in d.stride {
+            push_u64(&mut v, x.cast_unsigned());
+        }
+        v.push(d.alignment);
+    }
+    v.push(len32(bindings.len()));
+    for &(slot, off, cap) in bindings {
+        v.push(slot);
+        push_u64(&mut v, off);
+        v.push(u32::from(cap.is_some()));
+        push_u64(&mut v, cap.unwrap_or(0));
+    }
+    v.push(len32(consts.len()));
+    for &(slot, n) in consts {
+        v.push(slot);
+        v.push(len32(n));
+    }
+    v
+}
+
+fn words(r: &Row) -> Vec<u32> {
+    let bindings: Vec<_> = r
+        .bindings
+        .iter()
+        .map(|x| (x.slot, x.offset, r.cap))
+        .collect();
+    encode(r.max, r.layout, r.declared, &bindings, r.consts)
+}
+
+/// `DispatchInput` の欄から直接符号化する（上限は `u64::MAX`、容量は確保したバイト数）。
+fn dispatch_input_words(i: &DispatchInput) -> Vec<u32> {
+    let bindings: Vec<_> = i
+        .buffers
+        .iter()
+        .map(|x| (x.slot, x.offset, Some(x.byte_len)))
+        .collect();
+    let consts: Vec<_> = i
+        .constants
+        .iter()
+        .map(|c| {
+            assert!(c.bytes.iter().all(|&x| x == 0));
+            (c.slot, c.bytes.len())
+        })
+        .collect();
+    encode(MAX, i.layout_slots, i.declared, &bindings, &consts)
+}
+
+/// 検査の結果を判定の ID に写す（export の実装とは別の写し）。
+fn id(r: &Result<(), ContractError>) -> u32 {
+    const ALL: [ExpectedCheck; 7] = [
+        ExpectedCheck::C1,
+        ExpectedCheck::C3,
+        ExpectedCheck::C4,
+        ExpectedCheck::C5,
+        ExpectedCheck::C6,
+        ExpectedCheck::C7,
+        ExpectedCheck::C8,
+    ];
+    match r {
+        Ok(()) => 0,
+        Err(ContractError::InvalidArgument(m)) => ALL
+            .iter()
+            .find(|c| c.prefix().is_some_and(|p| m.starts_with(p)))
+            .map_or(99, |&c| expected_id(c)),
+        Err(_) => 99,
+    }
+}
+
+fn expected_id(c: ExpectedCheck) -> u32 {
+    match c {
+        ExpectedCheck::Pass => 0,
+        ExpectedCheck::C1 => 1,
+        ExpectedCheck::C3 => 3,
+        ExpectedCheck::C4 => 4,
+        ExpectedCheck::C5 => 5,
+        ExpectedCheck::C6 => 6,
+        ExpectedCheck::C7 => 7,
+        ExpectedCheck::C8 => 8,
+        _ => panic!("not a check input"),
+    }
+}
+
+/// 3 つの検査関数を型の値のまま呼び、判定の ID の 3 語を返す。
+fn direct(
+    declared: &[OperandSpec<'_>],
+    layout: &[u32],
+    bindings: &[OperandBinding],
+    consts: &[(u32, usize)],
+    cap: impl Fn(&OperandBinding) -> Option<u64>,
+    max: u64,
+) -> [u32; 3] {
+    let layout = BindingLayout::new(layout.to_vec());
+    let consts: Vec<_> = consts
+        .iter()
+        .map(|&(slot, n)| OperandConstant {
+            slot,
+            bytes: &ZEROS[..n],
+        })
+        .collect();
+    [
+        id(&validate_declared_operands(declared, &layout)),
+        id(&validate_dispatch_operands(
+            declared, bindings, &consts, &cap, max,
+        )),
+        id(&validate_operands(
+            declared, &layout, bindings, &consts, &cap, max,
+        )),
+    ]
+}
+
+fn run(w: &[u32]) -> (u32, [u32; 3]) {
+    let mut out = [SENTINEL; 3];
+    let r = operand_check_words(w, &mut out);
+    (r, out)
+}
+
+fn is_dispatch_row(r: &Row) -> bool {
+    DISPATCH_INPUTS.iter().any(|i| i.name == r.name)
+}
+
+/// dims の 2 件を除く 11 件。
+fn dispatch_checks() -> impl Iterator<Item = &'static DispatchInput> {
+    DISPATCH_INPUTS.iter().filter(|i| {
+        !matches!(
+            i.expected,
+            ExpectedCheck::ZeroDispatchDims | ExpectedCheck::DispatchDimsOverLimit
+        )
+    })
+}
+
+fn buffer_cap(i: &DispatchInput, b: &OperandBinding) -> Option<u64> {
+    i.buffers
+        .iter()
+        .find(|x| x.slot == b.slot)
+        .map(|x| x.byte_len)
+}
+
+// TASK-427・BIND-56 のポインタ: 表の名前は一意で、群の件数と期待の語の関係が保たれる。
+#[test]
+fn operand_check_table_names_and_groups() {
+    let mut seen = std::collections::HashSet::new();
+    for r in &ROWS {
+        assert!(seen.insert(r.name), "duplicate name {}", r.name);
+        assert!(
+            r.name
+                .bytes()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_'),
+            "bad name {}",
+            r.name
+        );
+        assert!("operand-check-".len() + r.name.len() <= 64, "{}", r.name);
+        let [a, d, c] = r.expected;
+        if a == 1 || a == 3 {
+            assert_eq!(c, a, "{}", r.name);
+        }
+        if a == 0 {
+            assert_eq!(c, d, "{}", r.name);
+        }
+    }
+    let n = |p: &str| ROWS.iter().filter(|r| r.name.starts_with(p)).count();
+    assert_eq!(ROWS.iter().filter(|r| is_dispatch_row(r)).count(), 11);
+    assert_eq!((n("pos_"), n("order_"), n("dup_")), (6, 12, 14));
+    for want in [0, 1, 3, 4, 5, 6, 7, 8] {
+        assert!(
+            ROWS.iter().any(|r| r.expected.contains(&want)),
+            "id {want} missing"
+        );
+    }
+}
+
+// TASK-427・BIND-56 のポインタ: 表の DISPATCH_INPUTS 由来の行は入力の欄から作った語と一致する。
+#[test]
+fn operand_check_table_dispatch_inputs_rows_match_words() {
+    assert_eq!(dispatch_checks().count(), 11);
+    for i in dispatch_checks() {
+        let r = ROWS
+            .iter()
+            .find(|r| r.name == i.name)
+            .unwrap_or_else(|| panic!("row missing: {}", i.name));
+        assert_eq!(words(r), dispatch_input_words(i), "{}", i.name);
+    }
+    for r in ROWS.iter().filter(|r| is_dispatch_row(r)) {
+        assert!(dispatch_checks().any(|i| i.name == r.name), "{}", r.name);
+    }
+}
+
+// TASK-427・BIND-56 のポインタ: 同じ行の期待が `ExpectedCheck` と合い、C1・C3 の行の投入の検査は型の値の直接呼びと合う。
+#[test]
+fn operand_check_table_dispatch_inputs_expected_follow_expected_check() {
+    for i in dispatch_checks() {
+        let r = ROWS.iter().find(|r| r.name == i.name).unwrap();
+        let e = expected_id(i.expected);
+        let [a, d, c] = r.expected;
+        match i.expected {
+            ExpectedCheck::Pass => assert_eq!(r.expected, [0, 0, 0], "{}", i.name),
+            ExpectedCheck::C1 | ExpectedCheck::C3 => {
+                assert_eq!((a, c), (e, e), "{}", i.name);
+                let got = id(&validate_dispatch_operands(
+                    i.declared,
+                    &i.operand_bindings(),
+                    &i.operand_constants(),
+                    |b| buffer_cap(i, b),
+                    MAX,
+                ));
+                assert_eq!(d, got, "{}", i.name);
+            }
+            _ => assert_eq!((a, d, c), (0, e, e), "{}", i.name),
+        }
+    }
+}
+
+// TASK-427・BIND-56 のポインタ: 表の全行を export へ流した結果が期待の 3 語と一致する。
+#[test]
+fn operand_check_table_rows_through_export() {
+    for r in &ROWS {
+        assert_eq!(run(&words(r)), (0, r.expected), "{}", r.name);
+    }
+}
+
+// TASK-427・BIND-56 のポインタ: 表の全行を型の値のまま 3 つの関数へ流した結果が期待の 3 語と一致する。
+#[test]
+fn operand_check_table_rows_direct_calls() {
+    for r in &ROWS {
+        let got = direct(r.declared, r.layout, r.bindings, r.consts, |_| r.cap, r.max);
+        assert_eq!(got, r.expected, "{}", r.name);
+    }
+}
+
+// TASK-427・BIND-56 のポインタ: DISPATCH_INPUTS の各入力を語にして流した結果が、型の値のまま流した結果と同じ。
+#[test]
+fn operand_check_dispatch_inputs_words_match_direct() {
+    for i in dispatch_checks() {
+        let consts: Vec<_> = i
+            .constants
+            .iter()
+            .map(|c| (c.slot, c.bytes.len()))
+            .collect();
+        let want = direct(
+            i.declared,
+            i.layout_slots,
+            &i.operand_bindings(),
+            &consts,
+            |b| buffer_cap(i, b),
+            MAX,
+        );
+        assert_eq!(run(&dispatch_input_words(i)), (0, want), "{}", i.name);
+    }
+}

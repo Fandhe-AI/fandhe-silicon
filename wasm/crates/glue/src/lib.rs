@@ -162,6 +162,9 @@ pub use stub_flow::stub_flow_f32;
 mod operand_check;
 #[cfg(feature = "operand-check")]
 pub use operand_check::operand_check_words;
+// 試験の入力の表（TASK-427 のポインタ）。
+#[cfg(all(test, feature = "operand-check", feature = "stub-flow"))]
+mod operand_check_cases;
 
 #[cfg(test)]
 mod tests {
