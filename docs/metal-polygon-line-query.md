@@ -14,6 +14,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 表の行 | `crates/contract/src/backend_metal.rs` の `METAL_FEATURE_TABLE` の 1 行。規則は `MetalRule::VendorTable`、`source` は `Metal API reference objc2-metal 0.3.2: MTLTriangleFillMode` | `grep -n 'FEATURE_POLYGON_MODE_LINE' crates/contract/src/backend_metal.rs` |
 | 規則の当て方 | 同じファイルの `metal_evaluate`（`metal_capability_of` から呼ばれる）。`MetalRule::VendorTable` は欄を持たず、捕捉した値を読まない | `grep -n 'MetalRule::VendorTable =>' crates/contract/src/backend_metal.rs` |
 | device に触らない試験 | `backend_metal.rs` の `polygon_line_feature_tests` module の 4 本（どの OS でも流れる） | 下の「device に触らない試験」 |
+| device の要る試験 | `backend_metal.rs` の `imp` module の `polygon_line_feature_device_tests` の 1 本（macOS でだけビルドされる） | 下の「device の要る試験（2/3）」 |
 | 既存の試験の直し | `capability_tests::s3_is_returned_only_for_probed_keys_when_s2_holds` の、probe なし・全不通過の期待を、この鍵の分だけ `S1` の完全一致に分けた（ほかの鍵は変えていない） | 同名の試験を読む |
 
 ## 行（1/3）
@@ -45,8 +46,20 @@ cargo test -p fandhe-silicon-contract --all-features --lib backend_metal::polygo
 
 どれも `4 passed; 0 failed; 0 ignored` になる。
 
+## device の要る試験（2/3）
+
+`#[ignore = "touches the Metal device; run only in a dedicated device session"]` が付き、既定では流れない。
+`MetalDeviceProvider::request`（`ComputeOnly`。feature `graphics` のビルドでは `Graphics` も）で開いた device で、`query_ex` が `S1`・理由なし・`StaticVendorTable`、`query` が `S1` であることを照らし、プロファイルごとに `query: profile=<プロファイル> feature=<鍵> level=<段階> reason=<理由> evidence=<根拠>` の 1 行を標準出力に出す。
+
+| 試験 | 鍵 |
+| ---- | -- |
+| `polygon_line_feature_device_tests::polygon_mode_line_is_s1_vendor_table_over_the_device` | `FEATURE_POLYGON_MODE_LINE` |
+
+確かめ方（macOS。device に触らない）: `cargo test -p fandhe-silicon-contract --features backend-metal --lib backend_metal::imp::polygon_line_feature_device_tests`（1 件が `ignored` と数えられる）。
+
 ## 段
 
 | 段 | 内容 | Issue |
 | -- | ---- | ----- |
 | 1/3 | 規則と行 | #6463 |
+| 2/3 | device の要る試験 | #6464 |
