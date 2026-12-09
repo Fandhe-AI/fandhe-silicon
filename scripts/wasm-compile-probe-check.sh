@@ -172,8 +172,8 @@ pub fn probe() {
     let _ = validate_declared_operands(&declared, &layout);
     let _ = validate_dispatch_operands(&declared, &bindings, &consts, |_| None, 1024);
     let _ = validate_operands(&declared, &layout, &bindings, &consts, |_| None, 1024);
-    let _ = sha256_bytes(b"abc");
-    let _ = sha256_u64(b"abc");
+    let _ = sha256_bytes(&b"abc"[..]);
+    let _ = sha256_u64(&b"abc"[..]);
 }
 SNIP
 }
@@ -273,7 +273,7 @@ while IFS='|' read -r name extra expect code ident snip; do
   env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS -u CARGO_BUILD_RUSTFLAGS \
     -u CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS -u CARGO_TARGET_DIR \
     -u CARGO_BUILD_TARGET_DIR -u CARGO_BUILD_TARGET \
-    cargo check --offline --manifest-path "${crate}/Cargo.toml" --target "${TARGET}" \
+    cargo check --manifest-path "${crate}/Cargo.toml" --target "${TARGET}" \
     --target-dir "${ROOT_DIR}/target/wasm-compile-probe" >"${out}" 2>"${err}" || rc=$?
 
   # target が無いときは行を判定せず止める（fail の行を合格にしない）。

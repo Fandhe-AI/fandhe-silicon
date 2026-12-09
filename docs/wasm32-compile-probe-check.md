@@ -41,7 +41,7 @@ wasm32 向けの feature の組で、呼べない呼び出しがコンパイル�
 
 行ごとに `mktemp -d` の下へ一時の crate を作る。依存は `fandhe-silicon-contract`（`default-features = false` と組の feature）と
 `fandhe-silicon-core`（feature なし）を path で指し、空の `[workspace]` を持つ。流すコマンドは
-`cargo check --offline --manifest-path <一時の Cargo.toml> --target wasm32-unknown-unknown --target-dir target/wasm-compile-probe`。
+`cargo check --manifest-path <一時の Cargo.toml> --target wasm32-unknown-unknown --target-dir target/wasm-compile-probe`。
 `RUSTFLAGS` 系・`CARGO_TARGET_DIR`・`CARGO_BUILD_TARGET` は外して呼ぶ。確かめ方: `grep -n 'cargo check' scripts/wasm-compile-probe-check.sh`。
 
 ### 判定
@@ -205,7 +205,7 @@ wasm32 build + size + node (macos-latest)	make wasm-verify	2026-11-02T08:53:09.4
 | 場面 | 期待の終了コード | 見る出力 |
 | ---- | ---------------- | -------- |
 | `good` | 0 | `record:` の 5 行と `all probes passed` |
-| `good-args` / `good-manifest` | - | cargo の引数（`--offline`・`--target`・`--manifest-path`・`--target-dir`、`--locked` なし）と一時の Cargo.toml の依存 |
+| `good-args` / `good-manifest` | - | cargo の引数（`--target`・`--manifest-path`・`--target-dir`、`--locked`・`--offline` なし）と一時の Cargo.toml の依存 |
 | `env-unset` | 0 | `RUSTFLAGS`・`CARGO_TARGET_DIR` が cargo に渡らない |
 | `fail-row-passes` / `fail-row-other-code` / `fail-row-other-ident` | 1 | fail の行が通る・別のコード・別の識別子で `result=ng` |
 | `pass-row-fails` / `control-row-fails` | 1 | pass の行と陽性対照の行が落ちると `result=ng` |
