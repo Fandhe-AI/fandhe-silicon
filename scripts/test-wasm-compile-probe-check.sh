@@ -46,7 +46,14 @@ sed 's/"aa,bb,cc"/"aa;bb"/' "${work}/bp.sh" >"${work}/bp-badchar.sh"
 # 偽の cargo。--manifest-path の Cargo.toml の package 名で行を見分け、FAKE_MODE で場面を切り替える。
 cat >"${work}/bin/cargo" <<'EOF'
 #!/usr/bin/env bash
-[ "$1" = fetch ] && exit 0
+if [ "$1" = fetch ]; then
+  echo "FETCH: $* CARGO_BUILD_TARGET=${CARGO_BUILD_TARGET-unset}" >>"${FAKE_LOG}"
+  if [ "${FAKE_MODE:-good}" = fetch-fails ]; then
+    echo "error: failed to download 'dummy v0.0.0'" >&2
+    exit 101
+  fi
+  exit 0
+fi
 echo "ARGS: $*" >>"${FAKE_LOG}"
 echo "RUSTFLAGS=${RUSTFLAGS-unset}" >>"${FAKE_LOG}"
 echo "CARGO_TARGET_DIR=${CARGO_TARGET_DIR-unset}" >>"${FAKE_LOG}"
@@ -204,7 +211,7 @@ expect "good" 0 \
   "record: probe=validation_and_hash_backend_cuda target=wasm32-unknown-unknown features=aa,bb,cc,backend-cuda expect=pass code=- result=ok" \
   "wasm-compile-probe-check: all probes passed" "!result=ng"
 expect_log "good-args" \
-  "ARGS: check" "--offline" "--target wasm32-unknown-unknown" "--manifest-path" "--target-dir" "!--locked" "!-D"
+  "ARGS: check" "--offline" "--target wasm32-unknown-unknown" "--manifest-path" "--target-dir" "!-D"
 expect_log "good-manifest" \
   "MANIFEST wasm-compile-probe-download-blocking: fandhe-silicon-contract = { path = " \
   "default-features = false, features = [\"aa\", \"bb\", \"cc\"] }" \
@@ -217,6 +224,12 @@ expect_log "good-manifest-validation-hash" \
   "default-features = false, features = [\"aa\", \"bb\", \"cc\", \"backend-metal\"] }" \
   "default-features = false, features = [\"aa\", \"bb\", \"cc\", \"backend-vulkan\"] }" \
   "default-features = false, features = [\"aa\", \"bb\", \"cc\", \"backend-cuda\"] }"
+
+expect_log "good-fetch-once" "FETCH: fetch --locked --manifest-path ${ROOT_DIR}/Cargo.toml CARGO_BUILD_TARGET=unset"
+fetch_ok=0
+if [ "$(grep -c '^FETCH:' "${LOG_F}")" -eq 1 ]; then fetch_ok=1; fi
+record "fetch-count" "${fetch_ok}"
+expect_log "good-no-per-crate-fetch" "!FETCH: fetch --manifest-path"
 
 # 環境に置いた RUSTFLAGS・出力先は子に渡らない。
 rc=0
@@ -242,6 +255,8 @@ run_fake bounds-relaxed --build-profiles "${BP}"
 expect "bounds-relaxed" 1 "probe=native_handle_send_sync target" "probe=command_encoder_send_sync target" "5 probe(s) failed" "!all probes passed"
 run_fake validation-hash-row-fails --build-profiles "${BP}"
 expect "validation-hash-row-fails" 1 "probe=validation_and_hash_backend_cuda target=wasm32-unknown-unknown features=aa,bb,cc,backend-cuda expect=pass code=- result=ng" "1 probe(s) failed" "!all probes passed"
+run_fake fetch-fails --build-profiles "${BP}"
+expect "fetch-fails" 2 "cargo fetch --locked failed" "failed to download" "!all probes passed" "!record:"
 run_fake no-target --build-profiles "${BP}"
 expect "no-target" 2 "target is not installed" "!all probes passed" "!record:"
 

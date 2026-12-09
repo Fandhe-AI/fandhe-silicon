@@ -217,7 +217,7 @@ wasm-backend-check: ## 背後実装の feature を付けた wasm32 向けの契�
 test-wasm-backend-check: ## wasm-backend-check の回帰テスト（合成の rustdoc JSON・tree と偽の cargo、一時 workspace の実物の検査と陽性対照。bash + python3 + cargo + git + wasm32 の target・ネットワーク不要・リポジトリのファイルは変更しない。CI の deny ジョブも実行する）。直接: scripts/test-wasm-backend-check.sh
 	@scripts/test-wasm-backend-check.sh
 
-wasm-compile-probe-check: ## wasm32 の組（build-profiles.sh の注記の行の組）で一時の crate を cargo check し、呼べない呼び出しが期待のエラーコードで落ち、呼べる呼び出しと feature を足した陽性対照が通ることを行ごとに record: で出す（bash + cargo + wasm32 の target。終了コード 0 全行 ok・1 ng あり・2 誤用か前提の不足。ソースは変更しない・ネットワーク不要。make wasm-verify の中でも流れる〔CI の deny・wasm-arm64 ジョブ〕）。直接: scripts/wasm-compile-probe-check.sh
+wasm-compile-probe-check: ## wasm32 の組（build-profiles.sh の注記の行の組）で一時の crate を cargo check し、呼べない呼び出しが期待のエラーコードで落ち、呼べる呼び出しと feature を足した陽性対照が通ることを行ごとに record: で出す（bash + cargo + wasm32 の target。終了コード 0 全行 ok・1 ng あり・2 誤用か前提の不足。ソースは変更しない・依存が取得済みでなければ cargo fetch --locked のネットワークが要る。make wasm-verify の中でも流れる〔CI の deny・wasm-arm64 ジョブ〕）。直接: scripts/wasm-compile-probe-check.sh
 	@scripts/wasm-compile-probe-check.sh
 
 test-wasm-compile-probe-check: ## wasm-compile-probe-check の回帰テスト（合成の build-profiles.sh と偽の cargo。bash のみ・ネットワーク不要・リポジトリのファイルは変更しない。CI の deny ジョブも実行する）。直接: scripts/test-wasm-compile-probe-check.sh

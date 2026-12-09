@@ -40,7 +40,7 @@ wasm32 向けの feature の組で、呼べない呼び出しがコンパイル�
 ### 一時の crate と流し方
 
 行ごとに `mktemp -d` の下へ一時の crate を作る。依存は `fandhe-silicon-contract`（`default-features = false` と組の feature）と
-`fandhe-silicon-core`（feature なし）を path で指し、空の `[workspace]` を持ち、リポジトリの `Cargo.lock` を写して版を固定する。流す前に `cargo fetch --manifest-path <一時の Cargo.toml> --target wasm32-unknown-unknown` で依存を取得する（失敗は終了コード 2）。流すコマンドは
+`fandhe-silicon-core`（feature なし）を path で指し、空の `[workspace]` を持ち、リポジトリの `Cargo.lock` を写して版を固定する。行を流す前に、リポジトリ本体の `Cargo.toml` に対して `cargo fetch --locked` を 1 回だけ流して依存を取得する（取得済みでない環境ではネットワークが要る。失敗は終了コード 2）。一時の crate では取得せず、写した `Cargo.lock` と `--offline` の check だけで流す。流すコマンドは
 `cargo check --offline --manifest-path <一時の Cargo.toml> --target wasm32-unknown-unknown --target-dir target/wasm-compile-probe`。
 `RUSTFLAGS` 系・`CARGO_TARGET_DIR`・`CARGO_BUILD_TARGET` は外して呼ぶ。確かめ方: `grep -n 'cargo check' scripts/wasm-compile-probe-check.sh`。
 

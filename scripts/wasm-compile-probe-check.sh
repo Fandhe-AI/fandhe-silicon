@@ -12,14 +12,15 @@
 #
 # 呼び出し元: `make wasm-compile-probe-check`（回帰テストは `make test-wasm-compile-probe-check`）。
 # `scripts/wasm-verify.sh`（`make wasm-verify`。CI の `deny`・`wasm-arm64` ジョブ）からも引数なしで呼ばれる。
-# 要るもの: bash・cargo・grep・sed・wc・tr・cat・mktemp・wasm32-unknown-unknown の target。
+# 要るもの: bash・cargo・cp・grep・sed・wc・tr・cat・mktemp・wasm32-unknown-unknown の target。
+#   依存の取得（`cargo fetch --locked`）のため、取得済みでない環境ではネットワークが要る。
 #
 # 使い方: scripts/wasm-compile-probe-check.sh [--build-profiles <path>]
 #   --build-profiles: 読む build-profiles.sh の差し替え（回帰テスト用）。
 # 終了コード:
 #   0: 全行 ok
 #   1: どれかの行が ng
-#   2: 誤用・前提の不足（cargo が無い・wasm32 の target が無い）・読めない入力（注記の行が 0 行か 2 行以上・引用符が無い・組の文字が不正）
+#   2: 誤用・前提の不足（cargo が無い・wasm32 の target が無い・`cargo fetch --locked` の失敗）・読めない入力（注記の行が 0 行か 2 行以上・引用符が無い・組の文字が不正）
 # 出力: 行ごとに標準出力へ
 #   `record: probe=<名前> target=wasm32-unknown-unknown features=<組> expect=<pass|fail> code=<コード|-> result=<ok|ng>`、
 #   全行 ok なら最後に `wasm-compile-probe-check: all probes passed`。ng の理由は標準エラー（cargo の `error` の行）。
@@ -242,6 +243,13 @@ cd "${ROOT_DIR}"
 mkdir -p "${ROOT_DIR}/target/wasm-compile-probe"
 probe_table >"${work}/table"
 
+# 依存はリポジトリ本体の Cargo.lock のまま 1 回だけ先に取得する（一時の crate は写した Cargo.lock と --offline の check だけで流す）。
+if ! env -u CARGO_BUILD_TARGET cargo fetch --locked --manifest-path "${ROOT_DIR}/Cargo.toml" >"${work}/fetch.out" 2>"${work}/fetch.err"; then
+  echo "error: cargo fetch --locked failed" >&2
+  grep -E '^error' "${work}/fetch.err" >&2 || :
+  exit 2
+fi
+
 failures=0
 while IFS='|' read -r name extra expect code ident snip; do
   features="${base_set}"
@@ -269,12 +277,6 @@ while IFS='|' read -r name extra expect code ident snip; do
 
   out="${work}/out.${name}"
   err="${work}/err.${name}"
-  # 写した Cargo.lock の版のまま依存を先に取得する（取得済みでない環境でも --offline の check が通る）。
-  if ! env -u CARGO_BUILD_TARGET cargo fetch --manifest-path "${crate}/Cargo.toml" --target "${TARGET}" >"${out}" 2>"${err}"; then
-    echo "error: cargo fetch failed (probe=${name})" >&2
-    grep -E '^error' "${err}" >&2 || :
-    exit 2
-  fi
   log "cargo check --target ${TARGET} (probe=${name} features=${features})"
   rc=0
   # 利用者の環境の RUSTFLAGS 系・出力先・target は引き継がない。
