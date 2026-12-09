@@ -546,6 +546,10 @@ name = "cpu_ops_chain_observation"
 required-features = ["cpu-ops", "test-support"]
 
 [[test]]
+name = "cpu_ops_chain_score_only"
+required-features = ["cpu-ops", "test-support"]
+
+[[test]]
 name = "cpu_ops_public_surface"
 required-features = ["cpu-ops"]
 
