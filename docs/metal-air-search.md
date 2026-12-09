@@ -126,7 +126,7 @@ archive_verdict=<consistent|not-observable|contradicts>
 
 ```text
 cargo test -p fandhe-silicon-core --features test-support --test air_search
-cargo test -p fandhe-silicon-contract --features backend-metal,test-support,artifact-inspection metal_air_search_device_tests -- --ignored
+cargo test -p fandhe-silicon-contract --features backend-metal,test-support,artifact-inspection metal_air_search_device_tests -- --ignored --nocapture
 ```
 
 2 行目は macOS で Metal の device が要る。
