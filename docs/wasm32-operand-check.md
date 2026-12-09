@@ -129,3 +129,61 @@ cargo test --manifest-path wasm/Cargo.toml -p wasm-glue --features operand-check
 make test-wasm-node-check   # 項目 151 と、項目 23・47・140 の追随
 make wasm-node-check        # Node と wasm-bindgen の CLI が要る。CI の wasm-arm64 ジョブが流す
 ```
+
+## 完了の条件の確かめ（4/4）
+
+引数の宣言の検査の判定を返す export・host の試験・Node の照合の行について、本リポで観測できる事実を、コマンドと出力だけで記録する（TASK-427）。
+
+時点のコミット: `1c026b2a`（この変更の土台。1/4〜3/4 を祖先に持つ）。CI の run は `48383955765`（`ci.yml`・`push`・同コミット）。
+
+| # | 確かめ | コマンド | 結果 |
+| - | ------ | -------- | ---- |
+| (1) | 試験の宣言 | `grep -nE '#\[test\]\|#\[ignore' wasm/crates/glue/src/operand_check.rs wasm/crates/glue/src/operand_check_cases.rs` と `grep -n -B1 'mod operand_check' wasm/crates/glue/src/lib.rs` | `#[test]` は `operand_check.rs` が 14、`operand_check_cases.rs` が 7 で、`#[ignore` は 0 件。mod は `cfg(feature = "operand-check")` と `cfg(all(test, feature = "operand-check", feature = "stub-flow"))` の下 |
+| (2) | feature の定義 | `grep -n 'operand-check\|^default' wasm/crates/glue/Cargo.toml` | `operand-check = ["dep:fandhe-silicon-core"]`。`default` の行は無く、既定では無効 |
+| (3) | host の試験の実行 | `cargo test --manifest-path wasm/Cargo.toml -p wasm-glue --features operand-check,stub-flow --locked operand_check` | 21 本とも `... ok`。最終行は `test result: ok. 21 passed; 0 failed; 0 ignored` から始まる |
+| (4) | `cases.json` の行の数 | `grep -c '"export": "operand_check_words"' wasm/node/cases.json` ほか | export の行は 47。id が `operand-check-` で始まる行も 47、うち `-simd128` で終わる行は 4（scalar は 43） |
+| (5) | CI の run の結果 | `gh run view 48383955765 --json status,conclusion,headSha,jobs` と `git merge-base --is-ancestor a70b0fab 1c026b2a` | `status` は `completed`、`conclusion` は `success`、`headSha` は `1c026b2afc49cc43f9dd2b1dd4dba040c45ab9f3`。`ci-complete` を含む全ジョブが `success`（`PR title` だけ `skipped`）。`merge-base` の終了コードは 0 |
+| (6) | `wasm32 build + size + node` ジョブの host の試験 | `gh run view --job 148593892591 --log`（`make wasm-verify` の step） | feature つきの host の `cargo test`（`operand-check,stub-flow`）で `operand_check` の 21 本が `... ok` |
+| (7) | 同ジョブの Node の照合 | 同ログの `make wasm-node-check` の step | `row: operand-check-` の行は 47 行で、すべて `match`。`recount-summary` と `summary` は下のコードブロック |
+| (8) | `hook script tests` ジョブ | `gh run view --job 148593892556 --log`（`make test-wasm-node-check` の step） | `operand_check_words` の行の `ok:` は下のコードブロック。実物の `cases.json` の scalar 43 行・simd128 4 行の数も通る |
+| (9) | `make wasm-size` の量が既定の組のまま | 同ジョブの `make wasm-size` の step と、1/4 の前の push の run `48344235226`（`678b8740`、同名のジョブ `148474285848`）の同じ step の `size:`・`file:` の行の `diff` と `git diff --stat 678b8740 1c026b2a -- scripts/wasm-size.sh` | どちらも 28 行で `diff` は空。`scripts/wasm-size.sh` の差は空 |
+| (10) | feature なしの依存の木 | `cargo tree --manifest-path wasm/Cargo.toml -p wasm-glue --locked` を `ac7a1123` の展開と今の土台で流し、checkout の絶対パスを除いて `diff` | `diff` は空。木は `wasm-glue` → `fandhe-silicon-contract` → `fandhe-silicon-core` と、dev-dependencies の `fandhe-silicon-core` |
+| (11) | unsafe・依存の増減 0 | `git show -U0 --format= a34d6ab8 0dd1cb37 a70b0fab` から追加・削除の行の `unsafe` を数えた結果と、同じ 3 コミットの `git show --stat --format= … -- Cargo.lock deps-approved.toml wasm/Cargo.lock wasm/deps-approved.toml scripts/wasm-size.sh .github crates` | `unsafe` の行は 0 件。`--stat` の出力は空 |
+
+```console
+$ cargo test --manifest-path wasm/Cargo.toml -p wasm-glue --features operand-check,stub-flow --locked operand_check
+test operand_check::tests::valid_input_passes_all_three ... ok
+test operand_check_cases::operand_check_table_rows_through_export ... ok
+test operand_check_cases::operand_check_table_rows_match_node_cases ... ok
+test result: ok. 21 passed; 0 failed; 0 ignored; 0 measured; 15 filtered out
+$ gh run view --job 148593892591 --log   # make wasm-node-check の step
+row: operand-check-pos-gemm match
+row: operand-check-pos-gemm-simd128 match
+recount-summary: rows=171 zero=171 nonzero=0 uncompared=0
+summary: rows=233 match=233 mismatch=0 not-run=0
+$ gh run view --job 148593892556 --log   # make test-wasm-node-check の step
+ok: 140 both cargo builds enable stub-flow and operand-check
+ok: 151 operand_check_words match
+ok: 151 operand_check_words one word differs
+ok: 151 operand_check_words call error
+ok: 151 both cargo builds enable operand-check
+ok: 151 operand_check_words passes Uint32Array and returns three hex words
+ok: 151 operand_check_words nonzero return is a call failure
+ok: 151 operand_check_words unwritten output keeps the fill word
+ok: 151 operand_check_words missing export is a call failure
+ok: 151 real cases hold 43 scalar and 4 simd128 operand_check_words rows
+$ gh run view --job 148593892591 --log   # make wasm-size の step
+size: combo=release-scalar target=web label=ok gzip_bytes=14433 files=2 limit=60000 raw_bytes=40928 exports=7/7
+size: combo=wasm-size-scalar target=web label=ok gzip_bytes=13804 files=2 limit=60000 raw_bytes=37652 exports=7/7
+```
+
+## 段
+
+| 段 | 内容 | Issue |
+| -- | ---- | ----- |
+| 1/4 | glue の試験用の feature と判定を返す export | #13943 |
+| 2/4 | 入力の表と native の試験 | #13944 |
+| 3/4 | Node の照合の行 | #13945 |
+| 4/4 | 完了の条件の確かめ | #13946 |
+
+親 Issue は #1194。
