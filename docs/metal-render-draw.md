@@ -161,3 +161,76 @@ cargo test -p fandhe-silicon-contract --features backend-metal,graphics,fault-in
 ```
 
 macOS では 5 本が ignored になり、Linux では `running 0 tests` になる。
+
+## 完了の条件の確かめ（6/6）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-844。ポインタのみ）。
+
+時点のコミット: `af40f0ab`。
+
+device の要る試験は `#[ignore]` 付きの名前と入力で引き、`--ignored` は付けていない。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| 1 | `draw_ex` の記録 | device の要る試験 `draw_ex_records_one_triangle_draw_with_a_vertex_buffer_and_a_constant`（深度なし・512×512 の `Rgba8Unorm`・頂点数 3・slot 1 に 16 バイト）と `draw_ex_with_depth_records_on_a_depth_recording`（64×64 の `Rgba8Unorm` と `Depth32Float`・頂点数 6・slot 1 に 16 バイト）。契約テスト `draw_ex_and_draw_record_on_a_color_recording`・`draw_ex_records_on_a_depth_recording` | 名前は (1) と (2) の `git grep` で引く。どれも `#[ignore]` 付き |
+| 2 | 頂点バッファの束縛 | 同上の 2 本の期待が頂点バッファの index 0・offset 0。`repeated_draws_are_recorded_in_order`（2 つのパイプラインと 2 つの頂点バッファを交互に 8 回。束縛したバッファとパイプラインがそれぞれ 2 件で重ならない）。頂点数の範囲は device に触れない `vertex_range_accepts_up_to_the_buffer_length_and_rejects_beyond`（頂点数 3 と長さ 12、頂点数 0 と長さ 0 が通り、頂点数 4 と長さ 15 が拒否される） | 名前は (1)。前者は `#[ignore]` 付き、後者は device に触れない |
+| 3 | 定数の複製と束縛 | `constants_are_copied_at_the_call`（slot 1 に 16 バイトの 7 を渡し、呼んだ後に 9 で書き換えても記録は 7 のまま）。device に触れない `constants_accept_boundary_values`（空の列・slot 30・長さ 4096・合計 4096 が通る） | 名前は (1)。前者は `#[ignore]` 付き |
+| 4 | `draw` の委譲と定数なし | `draw_records_with_no_constants`（`draw` の頂点数 3 と、空の定数の `draw_ex` の頂点数 4 が、どちらも定数が空の記録になる）。契約テストは同じ記録先に `draw_ex` と `draw` を続けて呼ぶ。device に触れない `constants_messages_start_with_the_operation_name`（`draw`・`draw_ex` の 2 通り） | 名前は (1)。前者は `#[ignore]` 付き |
+| 5 | 拒否: ロスト | `draws_after_a_loss_return_device_lost`（有効な記録先と拒否の値を持つ記録先に `draw`・`draw_ex`。件数は 1 のまま）。契約テスト `draw_ex_after_a_simulated_loss_is_device_lost`。device に触れない `request_checks_lost_before_rejected` | 名前は (1) と (2)。前の 2 本は `#[ignore]` 付き |
+| 6 | 拒否: device の取り違え | `foreign_handles_are_rejected_with_device_mismatch`（別の device の記録先・パイプライン・頂点バッファを 1 つずつ。`DeviceMismatch` の後も記録できる）。契約テスト `rejected_inputs_leave_the_recording_usable` | 名前は (1) と (2)。どちらも `#[ignore]` 付き |
+| 7 | 拒否: 拒否の値を持つ記録先 | `a_rejected_recording_returns_its_value`（別の device の描画先で作った記録先に `draw`・`draw_ex`。どちらも `DeviceMismatch`、`recorded_draws` は `None`） | 名前は (1)。`#[ignore]` 付き |
+| 8 | 拒否: 表に無い値 | `unknown_handles_are_rejected_with_the_operation_name_and_kind`（解放したバッファ・表に無いパイプライン・compute のパイプライン・表に無い記録先。文が `draw`・`draw_ex` で始まり `BufferHandle`・`PipelineHandle`・`RenderEncoder` を含む） | 名前は (1)。`#[ignore]` 付き |
+| 9 | 拒否: 定数 | `invalid_constants_are_rejected`（slot 0・31・重複・長さ 0・4097 バイト・合計 4097 バイト。件数は増えない）。device に触れない `constants_reject_each_cause` | 名前は (1)。前者は `#[ignore]` 付き |
+| 10 | 形式の照らし | `mismatched_formats_are_rejected`（64×64 の `Bgra8Unorm` の記録先に `Rgba8Unorm`（深度なし）のパイプライン、深度つきの記録先に深度なしのパイプライン、深度なしの記録先に深度つきのパイプライン。`draw`・`draw_ex` とも `InvalidArgument`）。device に触れない `formats_reject_each_cause` | 名前は (1)。前者は `#[ignore]` 付き |
+| 11 | 記録した描画は投入されない | `submit_render_still_returns_unsupported_after_draws`。契約テスト `submit_render_returns_unsupported_after_draws` | 名前は (1) と (2)。どちらも `#[ignore]` 付き |
+| 12 | 試験の宣言 | `render_draw_device_tests` を `awk` で切り出して `grep -c '^[[:space:]]*#\[test\]'`、`grep -c '^[[:space:]]*#\[ignore'`。契約テストのファイルは同じ数え方 | `render_draw_device_tests` は `#[test]` が 12、`#[ignore` が 12。契約テストは `#[test]` が 5、`#[ignore` が 5 |
+| 13 | device に触れない試験 | `cargo test -p fandhe-silicon-contract --no-default-features --features backend-metal,graphics --lib render_draw_tests` と `cargo test -p fandhe-silicon-contract --test backend_metal_no_recording --test backend_metal_unsafe_count` | 下の (3) |
+| 14 | 型検査 | `cargo clippy -p fandhe-silicon-contract --all-targets --no-default-features --features backend-metal,graphics -- -D warnings`、同じコマンドに `--target aarch64-apple-darwin` を付けたもの | 2 組とも終了コード 0 |
+| 15 | unsafe の差 | 各段の squash `<c>` で `git diff -U0 <c>^ <c> -- crates/contract/src/backend_metal.rs` の足した行・消した行から、コメント行を除いて `unsafe` の語を含む行を数える | 2/6 は足した行 3・消した行 0、`backend_metal_unsafe_count.rs` の `block` は 18 から 21。1/6・3/6・4/6・5/6 は足した行・消した行とも 0 |
+| 16 | 依存の差 | 各段の squash で `git diff --stat <c>^ <c> -- Cargo.lock deps-approved.toml crates/core`、5/6 の `git diff -U0 5d60ed02^ 5d60ed02 -- crates/contract/Cargo.toml`、`make deps-check` | 5 段とも `--stat` は出力なし。5/6 の `Cargo.toml` の差は `[[test]]`・`name = "backend_metal_render_draw"`・`required-features` の 3 行と空行 1 行。`make deps-check` は終了コード 0 |
+| 17 | main の push の CI | `gh run view 48200752239 --json conclusion,headSha,jobs`。`git merge-base --is-ancestor 5d60ed02 <headSha>` | run の conclusion `success`、headSha `63adc1154507eec8ecd45a5a666bdb4b0679d334`。`make verify (fmt + clippy + test)`・`make verify + build-profiles (macos-latest)`・`make deny (cargo-deny)`・`ci-complete` が `success`。`5d60ed02` は headSha の祖先（終了コード 0） |
+
+(15)・(16) の `<c>^` は各段の 1 つ前のコミット。5 段は 1/6 が `2283e78f`（#21889）、2/6 が `e269c685`（#21890）、3/6 が `a31885d2`（#21904）、4/6 が `9ccc822c`（#21909）、5/6 が `5d60ed02`（#21913）。5/6 自身の push の run は cancelled で、祖先に持つ後の run の success を (17) に書いた。
+
+(1) の出力（`git grep -n -E "fn (<名前>)\b" af40f0ab -- crates/contract/src/backend_metal.rs`。device に触れない 6 本と device の要る 12 本）。
+
+```text
+af40f0ab:crates/contract/src/backend_metal.rs:3937:    fn constants_accept_boundary_values() {
+af40f0ab:crates/contract/src/backend_metal.rs:3945:    fn vertex_range_accepts_up_to_the_buffer_length_and_rejects_beyond() {
+af40f0ab:crates/contract/src/backend_metal.rs:3953:    fn constants_reject_each_cause() {
+af40f0ab:crates/contract/src/backend_metal.rs:3977:    fn constants_messages_start_with_the_operation_name() {
+af40f0ab:crates/contract/src/backend_metal.rs:4003:    fn formats_reject_each_cause() {
+af40f0ab:crates/contract/src/backend_metal.rs:4138:    fn request_checks_lost_before_rejected() {
+af40f0ab:crates/contract/src/backend_metal.rs:23910:        fn draw_ex_records_one_triangle_draw_with_a_vertex_buffer_and_a_constant() {
+af40f0ab:crates/contract/src/backend_metal.rs:23935:        fn draw_ex_with_depth_records_on_a_depth_recording() {
+af40f0ab:crates/contract/src/backend_metal.rs:23960:        fn draw_records_with_no_constants() {
+af40f0ab:crates/contract/src/backend_metal.rs:23978:        fn repeated_draws_are_recorded_in_order() {
+af40f0ab:crates/contract/src/backend_metal.rs:24026:        fn constants_are_copied_at_the_call() {
+af40f0ab:crates/contract/src/backend_metal.rs:24052:        fn draws_after_a_loss_return_device_lost() {
+af40f0ab:crates/contract/src/backend_metal.rs:24082:        fn foreign_handles_are_rejected_with_device_mismatch() {
+af40f0ab:crates/contract/src/backend_metal.rs:24113:        fn a_rejected_recording_returns_its_value() {
+af40f0ab:crates/contract/src/backend_metal.rs:24137:        fn unknown_handles_are_rejected_with_the_operation_name_and_kind() {
+af40f0ab:crates/contract/src/backend_metal.rs:24193:        fn invalid_constants_are_rejected() {
+af40f0ab:crates/contract/src/backend_metal.rs:24235:        fn mismatched_formats_are_rejected() {
+af40f0ab:crates/contract/src/backend_metal.rs:24269:        fn submit_render_still_returns_unsupported_after_draws() {
+```
+
+(2) の出力（契約テストのファイル `crates/contract/tests/backend_metal_render_draw.rs`）。
+
+```text
+af40f0ab:crates/contract/tests/backend_metal_render_draw.rs:145:fn draw_ex_and_draw_record_on_a_color_recording() {
+af40f0ab:crates/contract/tests/backend_metal_render_draw.rs:170:fn draw_ex_records_on_a_depth_recording() {
+af40f0ab:crates/contract/tests/backend_metal_render_draw.rs:187:fn rejected_inputs_leave_the_recording_usable() {
+af40f0ab:crates/contract/tests/backend_metal_render_draw.rs:255:fn draw_ex_after_a_simulated_loss_is_device_lost() {
+af40f0ab:crates/contract/tests/backend_metal_render_draw.rs:280:fn submit_render_returns_unsupported_after_draws() {
+```
+
+(3) の出力（`test result:` の行。`--ignored` は付けていない）。
+
+```text
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 416 filtered out; finished in 0.00s
+test result: ok. 22 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.21s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.12s
+```
+
+上の 3 行は、`render_draw_tests`、`backend_metal_no_recording`、`backend_metal_unsafe_count` の順。
