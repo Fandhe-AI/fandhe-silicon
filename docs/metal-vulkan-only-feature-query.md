@@ -89,6 +89,14 @@ cargo test -p fandhe-silicon-contract --all-features --lib backend_metal::vulkan
 | ------ | --------------- | -------------- |
 | 「所在」の表の「表の行」の確かめ方の当たり | 4 行 → 6 行（Vulkan 専用の 4 機能の行に、ポリゴンの点の塗りと保守的ラスタライズの 2 行が加わった。Vulkan 専用の 4 機能の行は 4 行のまま。TASK-1190。[metal-raster-feature-query](metal-raster-feature-query.md)） | `grep -c 'rule: MetalRule::NoApi' crates/contract/src/backend_metal.rs` |
 
+## 今の値の補い（base f43f41b6）
+
+記録時点の表と既存の節は書き換えない。以下は base `f43f41b6` の今の値。
+
+| 表の行 | 前の値 → 今の値 | 測ったコマンド |
+| ------ | --------------- | -------------- |
+| 「所在」の表の「表の行」の確かめ方の当たり | 6 行 → 6 行のまま（`FEATURE_POLYGON_MODE_LINE` の行の規則は `MetalRule::VendorTable` で、`NoApi` の行は増えない。TASK-1189。[metal-polygon-line-query](metal-polygon-line-query.md)）。表全体は 13 行 → 14 行 | `grep -c 'rule: MetalRule::NoApi' crates/contract/src/backend_metal.rs` |
+
 ## 完了の条件の確かめ（4/4）
 
 記録の正は private spec 側にある（TASK-1226。ポインタのみ）。
