@@ -123,3 +123,121 @@ make darwin-clippy
 cargo test -p fandhe-silicon-contract --features backend-metal,fault-injection --test backend_metal_compile_diagnostics
 cargo test -p fandhe-silicon-contract --features backend-metal,fault-injection --test backend_metal_compile_diagnostics -- --ignored
 ```
+
+## 完了の条件の確かめ（TASK-504）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-504。ポインタのみ）。
+
+時点のコミット: `f43f41b6`。1/4〜3/4 の squash は `c775cd6e`・`c55608b8`・`c5dfd458`。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| 1 | Metal の純粋な部品の試験の名前 | `cargo test -p fandhe-silicon-contract --features backend-metal --lib compile_diagnostics_parts_tests -- --list` | 下の (1)、終了コード 0 |
+| 2 | Metal の純粋な部品の試験の実行 | 同じコマンドから `-- --list` を外したもの | 下の (2)、終了コード 0 |
+| 3 | core の試験の名前と実行 | `cargo test -p fandhe-silicon-core --test compile_diagnostics -- --list`、`--list` なしの実行 | 下の (3)・(4)、終了コード 0 |
+| 4 | core の doctest | `cargo test -p fandhe-silicon-core --doc compile_diagnostics` | 下の (5)、終了コード 0 |
+| 5 | device の要る試験が `#[ignore]` で数えられること | 試験のファイルの `#[ignore = "touches the Metal device; run only in a dedicated device session"]` の行と関数の名前（コードを読んで確かめる）、CI の macOS のジョブの log | 下の (6)・(7) |
+| 6 | `compile_function`・`create_pipeline` の拒否の値が変わっていないこと | 1/4〜3/4 の squash ごとに `git diff -U0 <squash>^ <squash>` の削除行を `crates/contract/src/backend_metal.rs` と `crates/core/tests`・`crates/contract/tests` で数える（コードを読んで確かめる） | 3 つとも両方 0 行 |
+| 7 | unsafe の個数の試験が変わらないこと | `cargo test -p fandhe-silicon-contract --all-features --test backend_metal_unsafe_count`、squash ごとの `crates` の差の `unsafe` を含む追加・削除行 | 下の (8)、終了コード 0。差の行は 3 つとも 0 行 |
+| 8 | 依存の差が無いこと | squash ごとの `git diff --name-only <squash>^ <squash> -- Cargo.lock deps-approved.toml Cargo.toml 'crates/*/Cargo.toml'`、時点のコミットの `make deps-check` | `c5dfd458` だけが `crates/contract/Cargo.toml` を出す（差は `[[test]] name = "backend_metal_compile_diagnostics"` と `required-features = ["backend-metal", "fault-injection"]` の 1 節）。ほかの 2 つは空。`make deps-check` は終了コード 0 |
+| 9 | CI | `c5dfd458` を祖先に持つ main の push の CI の run | 下の (9) |
+
+(1)
+
+```text
+backend_metal::compile_diagnostics_parts_tests::column_one_past_the_line_end_points_to_the_line_end: test
+backend_metal::compile_diagnostics_parts_tests::crlf_lines_are_parsed: test
+backend_metal::compile_diagnostics_parts_tests::description_without_shaped_lines_becomes_one_error: test
+backend_metal::compile_diagnostics_parts_tests::empty_description_uses_the_fixed_message: test
+backend_metal::compile_diagnostics_parts_tests::entry_point_with_nul_is_invalid_argument: test
+backend_metal::compile_diagnostics_parts_tests::error_and_note_lines_map_to_error_and_info: test
+backend_metal::compile_diagnostics_parts_tests::error_line_becomes_one_error_with_location: test
+backend_metal::compile_diagnostics_parts_tests::fatal_error_maps_to_error: test
+backend_metal::compile_diagnostics_parts_tests::header_lines_get_no_location: test
+backend_metal::compile_diagnostics_parts_tests::line_directive_in_source_drops_locations: test
+backend_metal::compile_diagnostics_parts_tests::lines_not_matching_the_shape_are_ignored: test
+backend_metal::compile_diagnostics_parts_tests::location_outside_the_source_is_dropped: test
+backend_metal::compile_diagnostics_parts_tests::msl_inputs_are_accepted_for_diagnostics: test
+backend_metal::compile_diagnostics_parts_tests::multibyte_column_counts_bytes: test
+backend_metal::compile_diagnostics_parts_tests::numbers_beyond_u32_keep_the_diagnostic_without_location: test
+backend_metal::compile_diagnostics_parts_tests::ordinary_directives_keep_locations: test
+backend_metal::compile_diagnostics_parts_tests::other_languages_keep_the_create_pipeline_rejection: test
+backend_metal::compile_diagnostics_parts_tests::possible_line_directive_forms_drop_locations: test
+backend_metal::compile_diagnostics_parts_tests::rename_unsupported_op_only_rewrites_create_pipeline: test
+backend_metal::compile_diagnostics_parts_tests::warning_only_gets_a_leading_error_with_the_whole_description: test
+backend_metal::compile_diagnostics_parts_tests::wgsl_is_unsupported_for_compile_diagnostics: test
+
+21 tests, 0 benchmarks
+```
+
+(2)
+
+```text
+test result: ok. 21 passed; 0 failed; 0 ignored; 0 measured; 357 filtered out
+```
+
+(3)
+
+```text
+callable_through_dyn: test
+default_body_rejects_without_reading_input: test
+offset_boundaries: test
+override_passes_input_and_returns_values_unchanged: test
+type_shapes: test
+
+5 tests, 0 benchmarks
+```
+
+(4)
+
+```text
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+```
+
+(5)
+
+```text
+test crates/core/src/execution/compute.rs - execution::compute::ComputeOps::compile_diagnostics (line 407) ... ok
+```
+
+(6) `crates/contract/tests/backend_metal_compile_diagnostics.rs` の `#![cfg(target_os = "macos")]` の下で、`#[ignore = "touches the Metal device; run only in a dedicated device session"]` が付く関数の名前（macOS 以外の `--list` は 0 件）:
+
+```text
+uncompilable_msl_returns_error_diagnostics
+valid_msl_returns_an_empty_list
+entry_point_with_nul_is_invalid_argument
+unsupported_inputs_are_rejected_without_a_list
+duplicate_slots_are_invalid_argument
+lost_device_returns_device_lost
+diagnostics_leave_no_handle_behind
+```
+
+(7) 下の (9) の run の macOS のジョブ（`make verify + build-profiles (macos-latest)`、job 147962146619）の `make verify` の log の、この試験のファイルの行（device の要る試験は流していない）:
+
+```text
+test diagnostics_leave_no_handle_behind ... ignored, touches the Metal device; run only in a dedicated device session
+test duplicate_slots_are_invalid_argument ... ignored, touches the Metal device; run only in a dedicated device session
+test entry_point_with_nul_is_invalid_argument ... ignored, touches the Metal device; run only in a dedicated device session
+test lost_device_returns_device_lost ... ignored, touches the Metal device; run only in a dedicated device session
+test uncompilable_msl_returns_error_diagnostics ... ignored, touches the Metal device; run only in a dedicated device session
+test unsupported_inputs_are_rejected_without_a_list ... ignored, touches the Metal device; run only in a dedicated device session
+test valid_msl_returns_an_empty_list ... ignored, touches the Metal device; run only in a dedicated device session
+test diagnostic_line_handles_location_and_multibyte_messages ... ok
+test outcome_name_maps_each_result_shape ... ok
+```
+
+(8)
+
+```text
+test backend_metal_unsafe_count_matches_expected ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+```
+
+(9) `gh run view 48200752239 --json conclusion,headSha`、`git merge-base --is-ancestor c5dfd458 63adc1154507eec8ecd45a5a666bdb4b0679d334`（終了コード 0）:
+
+```text
+run: 48200752239（ci.yml・main への push）
+headSha: 63adc1154507eec8ecd45a5a666bdb4b0679d334
+conclusion: success
+macOS のジョブ（make verify + build-profiles (macos-latest)・hook script tests (macos-latest)）: success
+```
