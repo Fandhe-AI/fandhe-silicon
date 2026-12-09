@@ -313,3 +313,119 @@ fn submit_render_returns_unsupported_after_draws() {
     drop(device);
     drop(held);
 }
+/// 指定の `slots` の深度なしのパイプライン。
+fn pipeline_with_slots(device: &dyn Device, vertex: &str, slots: Vec<u32>) -> PipelineHandle {
+    graphics(device)
+        .create_render_pipeline(
+            msl(vertex),
+            msl("flat_fragment"),
+            &BindingLayout::new(slots),
+        )
+        .expect("render pipeline with slots")
+}
+
+/// `InvalidArgument` で、文が `prefix` で始まり `cause` を含むことを照らす。
+fn assert_rejected(result: Result<(), ContractError>, prefix: &str, cause: &str) {
+    match result {
+        Err(ContractError::InvalidArgument(message)) => {
+            assert!(message.starts_with(prefix), "{message}");
+            assert!(message.contains(cause), "{message}");
+        }
+        other => panic!("expected InvalidArgument, got {other:?}"),
+    }
+}
+
+// BIND-10
+/// `slots` に無い定数の slot・使われない `slots` の slot が拒まれ、拒否の後も同じ記録先に記録できる。
+#[test]
+#[ignore = "touches the Metal device; run only in a dedicated device session"]
+fn draw_rejects_slots_that_do_not_match_the_layout() {
+    let device = new_device();
+    let ops = graphics(device.as_ref());
+    let bare = bare_pipeline(device.as_ref());
+    let both = pipeline(device.as_ref(), "first_vertex");
+    let buffer = vertex_buffer(device.as_ref());
+    let mut encoder = color_encoder(device.as_ref());
+    let bytes = scale();
+
+    assert_rejected(
+        ops.draw_ex(
+            &mut encoder,
+            &bare,
+            &buffer,
+            3,
+            &[ConstantBinding::new(1, &bytes)],
+        ),
+        "draw_ex: ",
+        "slot 1 is not in the binding layout",
+    );
+    let no_vertex_slot = pipeline_with_slots(device.as_ref(), "bare_vertex", vec![1]);
+    assert_rejected(
+        ops.draw_ex(
+            &mut encoder,
+            &no_vertex_slot,
+            &buffer,
+            3,
+            &[ConstantBinding::new(1, &bytes)],
+        ),
+        "draw_ex: ",
+        "slot 0 is not in the binding layout",
+    );
+    assert_rejected(
+        ops.draw(&mut encoder, &both, &buffer, 3),
+        "draw: ",
+        "not used by the draw",
+    );
+    assert_rejected(
+        ops.draw_ex(&mut encoder, &both, &buffer, 3, &[]),
+        "draw_ex: ",
+        "not used by the draw",
+    );
+    assert_eq!(ops.draw(&mut encoder, &bare, &buffer, 3), Ok(()));
+    assert_eq!(
+        ops.draw_ex(
+            &mut encoder,
+            &both,
+            &buffer,
+            3,
+            &[ConstantBinding::new(1, &bytes)]
+        ),
+        Ok(())
+    );
+}
+
+// BIND-31
+/// 定数の合計がちょうど 4096 バイトなら記録され、4097 バイトは拒まれる。拒否の後も記録できる。
+#[test]
+#[ignore = "touches the Metal device; run only in a dedicated device session"]
+fn draw_ex_accepts_a_constant_total_of_exactly_the_limit_and_rejects_one_more() {
+    let device = new_device();
+    let ops = graphics(device.as_ref());
+    let pipeline = pipeline_with_slots(device.as_ref(), "first_vertex", vec![0, 1, 2]);
+    let buffer = vertex_buffer(device.as_ref());
+    let mut encoder = color_encoder(device.as_ref());
+    let a = vec![2_u8; 2048];
+    let b = vec![3_u8; 2048];
+    let c = vec![4_u8; 2049];
+    let exact = [ConstantBinding::new(1, &a), ConstantBinding::new(2, &b)];
+
+    assert_eq!(
+        ops.draw_ex(&mut encoder, &pipeline, &buffer, 3, &exact),
+        Ok(())
+    );
+    assert_rejected(
+        ops.draw_ex(
+            &mut encoder,
+            &pipeline,
+            &buffer,
+            3,
+            &[ConstantBinding::new(1, &a), ConstantBinding::new(2, &c)],
+        ),
+        "draw_ex: ",
+        "constants total",
+    );
+    assert_eq!(
+        ops.draw_ex(&mut encoder, &pipeline, &buffer, 3, &exact),
+        Ok(())
+    );
+}

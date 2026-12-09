@@ -25103,6 +25103,163 @@ mod imp {
             assert_eq!(device.draw(&mut left_open, &pipeline, &buffer, 3), Ok(()));
             drop(device);
         }
+
+        /// 指定の `slots` の深度なしのパイプライン。
+        fn pipeline_with_slots(
+            device: &MetalDevice,
+            vertex: &str,
+            slots: Vec<u32>,
+        ) -> PipelineHandle {
+            device
+                .create_render_pipeline(
+                    msl(SHADERS, vertex),
+                    msl(SHADERS, "flat_fragment"),
+                    &BindingLayout::new(slots),
+                )
+                .expect("render pipeline with slots")
+        }
+
+        // BIND-10
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn draw_ex_rejects_a_constant_slot_missing_from_the_layout() {
+            let device = new_graphics_device();
+            let pipeline = bare(&device);
+            let buffer = vertex_buffer(&device);
+            let mut encoder = color_encoder(&device);
+            let bytes = [1_u8; 16];
+            let msg = assert_invalid(
+                device.draw_ex(
+                    &mut encoder,
+                    &pipeline,
+                    &buffer,
+                    3,
+                    &[ConstantBinding::new(1, &bytes)],
+                ),
+                "draw_ex",
+            );
+            assert!(msg.contains("slot 1 is not in the binding layout"), "{msg}");
+            assert!(drawn(&device, &encoder).is_empty());
+            assert_still_records(&device, &mut encoder, &pipeline, &buffer);
+        }
+
+        // BIND-10
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn draw_rejects_a_layout_slot_the_draw_does_not_use() {
+            let device = new_graphics_device();
+            let pipeline = plain(&device);
+            let buffer = vertex_buffer(&device);
+            let mut encoder = color_encoder(&device);
+            let msg = assert_invalid(device.draw(&mut encoder, &pipeline, &buffer, 3), "draw");
+            assert!(
+                msg.contains("slot 1 of the binding layout is not used by the draw"),
+                "{msg}"
+            );
+            let msg = assert_invalid(
+                device.draw_ex(&mut encoder, &pipeline, &buffer, 3, &[]),
+                "draw_ex",
+            );
+            assert!(
+                msg.contains("slot 1 of the binding layout is not used by the draw"),
+                "{msg}"
+            );
+            assert!(drawn(&device, &encoder).is_empty());
+            let bytes = [1_u8; 16];
+            assert_eq!(
+                device.draw_ex(
+                    &mut encoder,
+                    &pipeline,
+                    &buffer,
+                    3,
+                    &[ConstantBinding::new(1, &bytes)]
+                ),
+                Ok(())
+            );
+            assert_eq!(drawn(&device, &encoder).len(), 1);
+            let other = bare(&device);
+            assert_still_records(&device, &mut encoder, &other, &buffer);
+        }
+
+        // BIND-10
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn draw_rejects_a_layout_without_the_vertex_buffer_slot() {
+            let device = new_graphics_device();
+            let pipeline = pipeline_with_slots(&device, "plain_vertex", vec![1]);
+            let buffer = vertex_buffer(&device);
+            let mut encoder = color_encoder(&device);
+            let bytes = [1_u8; 16];
+            let msg = assert_invalid(
+                device.draw_ex(
+                    &mut encoder,
+                    &pipeline,
+                    &buffer,
+                    3,
+                    &[ConstantBinding::new(1, &bytes)],
+                ),
+                "draw_ex",
+            );
+            assert!(msg.contains("slot 0 is not in the binding layout"), "{msg}");
+            let msg = assert_invalid(device.draw(&mut encoder, &pipeline, &buffer, 3), "draw");
+            assert!(msg.contains("slot 0 is not in the binding layout"), "{msg}");
+            assert!(drawn(&device, &encoder).is_empty());
+            let other = bare(&device);
+            assert_still_records(&device, &mut encoder, &other, &buffer);
+        }
+
+        // BIND-31
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn draw_ex_accepts_a_constant_total_of_exactly_the_limit_and_rejects_one_more() {
+            let device = new_graphics_device();
+            let pipeline = pipeline_with_slots(&device, "plain_vertex", vec![0, 1, 2]);
+            let buffer = vertex_buffer(&device);
+            let mut encoder = color_encoder(&device);
+            let a = vec![2_u8; 2048];
+            let b = vec![3_u8; 2048];
+            let c = vec![4_u8; 2049];
+            assert_eq!(
+                device.draw_ex(
+                    &mut encoder,
+                    &pipeline,
+                    &buffer,
+                    3,
+                    &[ConstantBinding::new(1, &a), ConstantBinding::new(2, &b)]
+                ),
+                Ok(())
+            );
+            assert_eq!(
+                drawn(&device, &encoder),
+                vec![expected(3, vec![(1, a.clone()), (2, b.clone())])]
+            );
+            let msg = assert_invalid(
+                device.draw_ex(
+                    &mut encoder,
+                    &pipeline,
+                    &buffer,
+                    3,
+                    &[ConstantBinding::new(1, &a), ConstantBinding::new(2, &c)],
+                ),
+                "draw_ex",
+            );
+            assert!(
+                msg.contains("constants total") && msg.contains("4096"),
+                "{msg}"
+            );
+            assert_eq!(drawn(&device, &encoder).len(), 1);
+            assert_eq!(
+                device.draw_ex(
+                    &mut encoder,
+                    &pipeline,
+                    &buffer,
+                    3,
+                    &[ConstantBinding::new(1, &a), ConstantBinding::new(2, &b)]
+                ),
+                Ok(())
+            );
+            assert_eq!(drawn(&device, &encoder).len(), 2);
+        }
     }
     /// 描画先の作成の 2 つの口が Metal の device の上で作るテクスチャの形を確かめる、device に触る試験専用の module
     /// （TASK-377 のポインタ）。実機の回でだけ流す。
