@@ -270,7 +270,7 @@ cargo test -p fandhe-silicon-contract --no-default-features --features backend-m
 
 `MetalDevice::record_draw` は、描画のパイプラインの表の項目から作成時の `BindingLayout` の `slots` を複製し（錠は値を取り出す間だけ）、値の検査の中で `check_draw_constants` の直後・`check_draw_vertex_range` の前に `check_draw_layout(op, slots, 渡した定数の slot の列)` を呼ぶ。拒否のときは encoder に何も設定せず、記録先の表・記録・数は変わらない。`RenderPipelineEntry` の `layout` を製品のコードが読む。
 
-device の要る試験と契約テストは、呼び出しに合う `slots` のパイプラインで呼ぶ。定数を渡さない `draw`・`draw_ex(.., &[])` は `slots: [0]`（頂点関数 `bare_vertex`、slot 0 の列だけを読む）、定数 slot 1 を渡す `draw_ex` は `slots: [0, 1]`。試験の名前と断言の数は変えていない。`mismatched_formats_are_rejected` は拒否の文に `format` を含むことを照らし、原因が形式の食い違いであることを見分ける。
+device の要る試験と契約テストは、呼び出しに合う `slots` のパイプラインで呼ぶ。定数を渡さない `draw`・`draw_ex(.., &[])` は `slots: [0]`（頂点関数 `bare_vertex`、slot 0 の列だけを読む）、定数 slot 1 を渡す `draw_ex` は `slots: [0, 1]`。試験の名前は変えていない。`mismatched_formats_are_rejected` は拒否の文に `format` を含むことを照らし、原因が形式の食い違いであることを見分ける。
 
 確かめ方（`--ignored` は付けない）:
 
