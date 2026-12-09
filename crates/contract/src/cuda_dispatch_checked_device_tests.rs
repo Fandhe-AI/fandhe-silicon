@@ -1135,4 +1135,60 @@ mod device {
             });
         });
     }
+
+    // COMP-59
+    /// slot 0 をバッファの途中から束縛すると、C4 は容量から offset を引いた残りで照らす。残りちょうどの宣言は通って `dispatch_ex` が 1 回呼ばれ、1 要素多い宣言は C4 で拒まれて `dispatch_ex` が呼ばれない（TASK-812 のポインタ）。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn operand_c4_counts_the_remaining_capacity_after_the_offset() {
+        within(|| {
+            with_gemm(64, |device, pipeline, buffers| {
+                let counting = CountingQueue::new(device.queue());
+                let bindings = [
+                    Binding::new(0, &buffers[0], 16),
+                    Binding::new(1, &buffers[1], 0),
+                    Binding::new(2, &buffers[2], 0),
+                ];
+                let dims = u32_bytes(&[1, 2, 2]);
+                let constants = [ConstantBinding::new(3, &dims)];
+                let over_shape = [13u64];
+                let mut over = declared(&[1, 2], &[2, 2], &[1, 2]);
+                over[0].shape = &over_shape;
+                over[0].stride = &[1];
+                assert_rejected(
+                    device,
+                    &counting,
+                    pipeline,
+                    &bindings,
+                    &constants,
+                    &over,
+                    "C4: slot 0: required bytes (52) exceed remaining buffer capacity (48)",
+                );
+                let fit_shape = [12u64];
+                let mut fit = declared(&[1, 2], &[2, 2], &[1, 2]);
+                fit[0].shape = &fit_shape;
+                fit[0].stride = &[1];
+                let mut encoder = counting.create_encoder();
+                ok(
+                    "dispatch_checked",
+                    counting.dispatch_checked(
+                        &mut encoder,
+                        pipeline,
+                        &bindings,
+                        &constants,
+                        &fit,
+                        [1, 1, 1],
+                        [16, 16, 1],
+                        &[],
+                    ),
+                );
+                assert_eq!(counting.calls(), 1);
+                let token = ok("submit", counting.submit(encoder, &[]));
+                ok(
+                    "wait_blocking",
+                    counting.wait_blocking(token, Some(Duration::from_secs(10))),
+                );
+            });
+        });
+    }
 }
