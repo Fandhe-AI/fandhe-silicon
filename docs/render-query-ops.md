@@ -82,3 +82,44 @@ make darwin-clippy
 cargo test -p fandhe-silicon-core --features graphics --test graphics_query_ops_types
 cargo test -p fandhe-silicon-core --features test-support,graphics --test graphics_query_ops_stub
 ```
+
+## 完了の条件の確かめ（8/8）
+
+`3ce44dc64ed85ee8222b44cc335a1e3d51fedc0b` の時点で本リポで観測できた事実だけを記録する（ポインタ: `docs/spec/05-tasks.md` の TASK-840）。GPU なしの Linux で実行した。段ごとの squash の commit は 5/8 が `8491eab7`、6/8 が `386cfe43`、7/8 が `cddb39a5`。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| (1) | `check_query_use` の種類と添字の照らし | `cargo test -p fandhe-silicon-core --features graphics --lib graphics::render_query`、`cargo test -p fandhe-silicon-core --features graphics --test graphics_query_ops_types` | `query_use_type_mismatch_is_rejected`・`query_use_index_boundaries` を含む 6 passed。外の crate の `query_use_fn_signature_has_listed_type`・`check_query_use_boundary_inputs` を含む 3 passed |
+| (2) | 記録先の数え（2 回目の拒否・数えの不変・記録先ごとの独立） | 同上、`cargo test -p fandhe-silicon-core --features test-support,graphics --test graphics_query_ops_stub` | `encoder_counts_used_queries`・`encoder_counts_are_independent` が ok。`write_timestamp_accepts_once_per_index`・`query_counts_are_independent_per_encoder` を含む 8 passed |
+| (3) | `GraphicsOps` の 2 操作の署名と既定の本体が無いこと | `cargo test -p fandhe-silicon-core --features graphics --test graphics_query_ops_types`、`cargo test -p fandhe-silicon-core --features graphics --test graphics_ops_doctest_shape --test graphics_types`、`cargo test -p fandhe-silicon-core --features graphics --doc graphics`、`grep -n 'compile_fail,E0046' crates/core/src/graphics.rs`、`make doctest-error-code-check` | `query_op_signatures_have_listed_types` が ok。`each_e0046_example_lacks_exactly_one_operation` が ok で、必須の操作は 28、局所の実装を持つ `compile_fail,E0046` の例は 17 本（`grep` も 17 行）。本節の 6/8 の記述（28・17）と合う。`graphics_types` は 7 passed。doctest は 31 passed の実行が 2 つ。`make doctest-error-code-check` は終了コード 0 |
+| (4) | 試験用の device の `write_timestamp` の照らしの順と `begin_pipeline_statistics_query` | `cargo test -p fandhe-silicon-core --features test-support,graphics --lib stub_device`、同 `--test graphics_query_ops_stub` | `--lib stub_device` は 63 passed で、`write_timestamp_counts_each_set_and_index_once`・`write_timestamp_rejects_bad_sets`・`query_ops_check_the_encoder_first`・`begin_pipeline_statistics_query_is_unsupported`・`device_shares_query_set_table_with_graphics` が ok。外の crate の `write_timestamp_rejects_foreign_and_destroyed_sets`・`query_ops_reject_other_device_encoder`・`query_ops_reject_destroyed_target_encoder`・`stub_device_does_not_create_non_timestamp_sets`・`begin_pipeline_statistics_query_is_unsupported` が ok |
+| (5) | `submit_render` が破棄した組を拒み、印が進まないこと | 同上 | `submit_render_checks_used_sets_are_alive`・`rejected_submit_does_not_issue_a_token`・`write_timestamp_does_not_consume_encoder_and_submit_checks_sets` が ok |
+| (6) | Metal・Vulkan の 2 操作の所在 | `grep -n 'fn write_timestamp\|fn begin_pipeline_statistics_query' crates/contract/src/backend_metal.rs crates/contract/src/backend_vulkan/graphics.rs`、`cargo clippy -p fandhe-silicon-contract --all-targets --features backend-vulkan -- -D warnings` | Vulkan は `graphics.rs` の 942・951 行目、Metal は `backend_metal.rs` の 19014・19023 行目（18503 行目の `write_timestamp` は別の trait の操作）。clippy は終了コード 0 |
+| (7) | 段ごとの依存・manifest・unsafe の差 | `git diff --name-only <squash>^..<squash> -- Cargo.lock deps-approved.toml scripts .github docs/spec 'crates/*/Cargo.toml'`、`git diff -U0 <squash>^..<squash>` の足した行の `unsafe` の数、`git diff --stat 386cfe43^..386cfe43 -- crates/contract`、`grep -n forbid crates/core/src/lib.rs` | `8491eab7`・`386cfe43` は 0 件。`cddb39a5` は `crates/core/Cargo.toml` の 1 件で、差は `[[test]]` 2 節（`graphics_query_ops_types` が `required-features = ["graphics"]`、`graphics_query_ops_stub` が `required-features = ["test-support", "graphics"]`。+8 行）だけ。足した行の `unsafe` は 3 つとも 0 行。`386cfe43` の `crates/contract` の差は `backend_metal.rs` の +18 と `backend_vulkan/graphics.rs` の +18 だけ。`lib.rs:46` に `#![forbid(unsafe_code)]` |
+| (8) | main の push の CI | `gh run view 48232467852 --json status,conclusion,headSha,event,headBranch` | run 48232467852（`CI`、event `push`、branch `main`）が `completed` / `success`。`headSha` は `cddb39a5eb25ded4883f12e14cf7e3f54f49a2e0` で、7/8 のマージの commit そのもの |
+
+品質ゲートの終了コード: `make check`・`make verify`・`make deny`・`make build-profiles`・`make doctest-error-code-check` はいずれも 0。
+
+完了の条件の正は private spec 側の記録に従う（ポインタのみ。`docs/spec/05-tasks.md` の TASK-840）。
+
+### 確かめ方（8/8）
+
+```sh
+cargo test -p fandhe-silicon-core --features graphics --lib graphics::render_query
+cargo test -p fandhe-silicon-core --features test-support,graphics --lib stub_device
+cargo test -p fandhe-silicon-core --features graphics --test graphics_ops_doctest_shape --test graphics_types
+cargo test -p fandhe-silicon-core --features graphics --test graphics_query_ops_types
+cargo test -p fandhe-silicon-core --features test-support,graphics --test graphics_query_ops_stub
+cargo test -p fandhe-silicon-core --features graphics --doc graphics
+grep -n 'compile_fail,E0046' crates/core/src/graphics.rs
+make doctest-error-code-check
+grep -n 'fn write_timestamp\|fn begin_pipeline_statistics_query' crates/core/src/graphics.rs crates/core/src/stub_device.rs crates/contract/src/backend_metal.rs crates/contract/src/backend_vulkan/graphics.rs
+cargo clippy -p fandhe-silicon-contract --all-targets --features backend-vulkan -- -D warnings
+git diff --name-only 8491eab7^..8491eab7 -- Cargo.lock deps-approved.toml scripts .github docs/spec 'crates/*/Cargo.toml'
+git diff --name-only 386cfe43^..386cfe43 -- Cargo.lock deps-approved.toml scripts .github docs/spec 'crates/*/Cargo.toml'
+git diff --name-only cddb39a5^..cddb39a5 -- Cargo.lock deps-approved.toml scripts .github docs/spec 'crates/*/Cargo.toml'
+git diff cddb39a5^..cddb39a5 -- crates/core/Cargo.toml
+git diff --stat 386cfe43^..386cfe43 -- crates/contract
+grep -n forbid crates/core/src/lib.rs
+gh run view 48232467852 --json status,conclusion,headSha,event,headBranch
+```
