@@ -43,12 +43,12 @@ const fn opt(g: bool, c: bool) -> OptIn {
     }
 }
 
-fn stub(profile: Profile) -> StubDevice {
-    StubDevice::new(DeviceRequest {
+fn stub(profile: Profile) -> &'static StubDevice {
+    Box::leak(Box::new(StubDevice::new(DeviceRequest {
         backend: BackendKind::Metal,
         profile,
         ownership: DeviceOwnership::Shared,
-    })
+    })))
 }
 
 /// 要求を検査して記録し、`Ok` を返す口。出力には書かない。
@@ -79,15 +79,15 @@ enum Kernels {
 }
 
 /// どの鍵にも同じ `CapabilityQuery` を返し、`native_kernels()` の返しを選べる device。
-struct ProbeDevice<'a> {
-    inner: &'a StubDevice,
+struct ProbeDevice {
+    inner: &'static StubDevice,
     query: CapabilityQuery,
     kernels: Kernels,
     recording: RecordingKernels,
 }
 
-impl<'a> ProbeDevice<'a> {
-    fn new(inner: &'a StubDevice, query: CapabilityQuery, kernels: Kernels) -> Self {
+impl ProbeDevice {
+    fn new(inner: &'static StubDevice, query: CapabilityQuery, kernels: Kernels) -> Self {
         Self {
             inner,
             query,
@@ -101,7 +101,7 @@ impl<'a> ProbeDevice<'a> {
     }
 }
 
-impl Capabilities for ProbeDevice<'_> {
+impl Capabilities for ProbeDevice {
     fn query(&self, _feature: FeatureId) -> CapabilityLevel {
         self.query.level
     }
@@ -115,7 +115,7 @@ impl Capabilities for ProbeDevice<'_> {
     }
 }
 
-impl Device for ProbeDevice<'_> {
+impl Device for ProbeDevice {
     fn backend(&self) -> BackendKind {
         self.inner.backend()
     }
@@ -202,7 +202,7 @@ fn assert_unsupported(r: Result<impl std::fmt::Debug, ContractError>, op: &str) 
 fn gpu_emulated_is_judged_through_stub_kernels() {
     for op in OPS {
         let inner = stub(Profile::ComputeOnly);
-        let dev = ProbeDevice::new(&inner, S0, Kernels::Forward);
+        let dev = ProbeDevice::new(inner, S0, Kernels::Forward);
         let exec = Exec::new(&dev, opt(true, false));
         for _ in 0..2 {
             let r = exec.query_route(op, None).unwrap();
@@ -224,7 +224,7 @@ fn gpu_emulated_is_judged_through_stub_kernels() {
 fn native_is_judged_through_recording_kernels() {
     for op in OPS {
         let inner = stub(Profile::ComputeOnly);
-        let dev = ProbeDevice::new(&inner, S2, Kernels::Record);
+        let dev = ProbeDevice::new(inner, S2, Kernels::Record);
         let exec = Exec::new(&dev, opt(false, false));
         for _ in 0..2 {
             let r = exec.query_route(op, None).unwrap();
@@ -242,7 +242,7 @@ fn native_is_judged_through_recording_kernels() {
 fn cpu_is_judged_on_host_without_device_requests() {
     for op in OPS {
         let inner = stub(Profile::ComputeOnly);
-        let dev = ProbeDevice::new(&inner, S0, Kernels::Forward);
+        let dev = ProbeDevice::new(inner, S0, Kernels::Forward);
         let exec = Exec::new(&dev, opt(false, true));
         let r = exec.query_route(op, None).unwrap();
         assert_eq!(r.route, Some(Route::Cpu));
@@ -256,7 +256,7 @@ fn cpu_is_judged_on_host_without_device_requests() {
 fn stub_native_run_error_is_returned_unchanged() {
     for op in OPS {
         let inner = stub(Profile::ComputeOnly);
-        let dev = ProbeDevice::new(&inner, S2, Kernels::Forward);
+        let dev = ProbeDevice::new(inner, S2, Kernels::Forward);
         for opt_in in [opt(false, false), opt(true, true)] {
             let exec = Exec::new(&dev, opt_in);
             for _ in 0..2 {
@@ -272,8 +272,8 @@ fn devices_without_native_kernels_keep_unsupported() {
     for op in OPS {
         let cpu_only = stub(Profile::CpuOnly);
         let inner = stub(Profile::ComputeOnly);
-        let without = ProbeDevice::new(&inner, S0, Kernels::Absent);
-        let devices: [&dyn Device; 2] = [&cpu_only, &without];
+        let without = ProbeDevice::new(inner, S0, Kernels::Absent);
+        let devices: [&dyn Device; 2] = [cpu_only, &without];
         for dev in devices {
             let exec = Exec::new(dev, opt(true, false));
             assert_unsupported(exec.query_route(op, None), "query_route");
@@ -288,7 +288,7 @@ fn devices_without_native_kernels_keep_unsupported() {
 fn lost_kernels_error_is_not_held() {
     for op in OPS {
         let inner = stub(Profile::ComputeOnly);
-        let dev = ProbeDevice::new(&inner, S0, Kernels::Forward);
+        let dev = ProbeDevice::new(inner, S0, Kernels::Forward);
         let exec = Exec::new(&dev, opt(true, false));
         inner.simulate_native_kernels_lost();
         for _ in 0..2 {
