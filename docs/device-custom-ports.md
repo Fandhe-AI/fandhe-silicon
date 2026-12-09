@@ -103,3 +103,18 @@ cargo test -p fandhe-silicon-contract --features backend-metal,test-support --li
 ```sh
 cargo test -p fandhe-silicon-contract --features backend-metal --lib custom_port_device_tests -- --ignored
 ```
+
+## 公開の口だけから呼ぶ契約テスト（5/6）
+
+`crates/contract/tests/backend_metal_custom_ports.rs` にある。`required-features` は `backend-metal` と `test-support` で、macOS でだけビルドされる。すべて `#[ignore]` 付きで、`make verify` では流れない。`MetalDeviceProvider::request`・`Device`・`check_custom_ports`・`as_custom` の公開の口だけを使い、`backend_metal` の中の型は使わない。利用者の device は、内側に試験用の device を持つ `UserDevice` で、`Device` の必須のメソッドを内側へ委ねる。
+
+| 試験 | 開く device | 確かめること | `#[ignore]` |
+| ---- | ----------- | ------------ | ----------- |
+| `custom_ports_return_the_fixed_value_over_the_public_api` | `ProductIndependent`（`ComputeOnly`） | 3 つの鍵の `query_ex` が決めた値、`query` が同じ段階、`check_custom_ports` が `Ok` | あり |
+| `metal_device_does_not_return_to_a_user_type` | `ProductIndependent`（`ComputeOnly`） | `as_custom` が利用者の型と試験用の device の型に `None` | あり |
+| `a_user_device_returns_to_its_own_type` | `ProductIndependent`（`ComputeOnly`） | 利用者の device は自分の型に `Some`、Metal の device は利用者の型に `None` | あり |
+| `custom_ports_are_absent_from_every_query_list` | `ProductIndependent`（`ComputeOnly`） | `query_list` の 4 つの識別のどの行にも 3 つの鍵が無い | あり |
+
+```sh
+cargo test -p fandhe-silicon-contract --features backend-metal,test-support --test backend_metal_custom_ports -- --ignored
+```
