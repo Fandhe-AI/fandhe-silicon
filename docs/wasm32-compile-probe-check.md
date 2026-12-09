@@ -495,7 +495,7 @@ wasm-compile-probe-check: all probes passed
 `make test-wasm-compile-probe-check` の最終行:
 
 ```text
-test-wasm-compile-probe-check: 27 passed, 0 failed
+test-wasm-compile-probe-check: 31 passed, 0 failed
 ```
 
 ### 段

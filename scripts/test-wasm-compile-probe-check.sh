@@ -63,6 +63,11 @@ for a in "$@"; do
   [ "${prev}" = "--manifest-path" ] && manifest="${a}"
   prev="${a}"
 done
+# 一時の crate にリポジトリの Cargo.lock が写されていることを、各 check の前に確かめる。
+if ! cmp -s "$(dirname "${manifest}")/Cargo.lock" "${FAKE_LOCK}"; then
+  echo "error: Cargo.lock missing or differs from the repository one" >&2
+  exit 101
+fi
 pkg="$(sed -n 's/^name = "\(.*\)"$/\1/p' "${manifest}")"
 sed -n '/^\[dependencies\]/,/^$/p' "${manifest}" | grep -v '^\[' | grep -v '^$' | sed "s|^|MANIFEST ${pkg}: |" >>"${FAKE_LOG}"
 mode="${FAKE_MODE:-good}"
@@ -122,7 +127,7 @@ run_fake() {
   shift
   rc=0
   : >"${LOG_F}"
-  PATH="${work}/bin:${PATH}" FAKE_LOG="${LOG_F}" FAKE_MODE="${mode}" \
+  PATH="${work}/bin:${PATH}" FAKE_LOG="${LOG_F}" FAKE_MODE="${mode}" FAKE_LOCK="${DIR}/../Cargo.lock" \
     "${TOOL}" "$@" >"${OUT_F}" 2>"${ERR_F}" || rc=$?
 }
 
@@ -234,7 +239,7 @@ expect_log "good-no-per-crate-fetch" "!FETCH: fetch --manifest-path"
 # 環境に置いた RUSTFLAGS・出力先は子に渡らない。
 rc=0
 : >"${LOG_F}"
-RUSTFLAGS="-D warnings" CARGO_TARGET_DIR="${work}/tgt" PATH="${work}/bin:${PATH}" FAKE_LOG="${LOG_F}" FAKE_MODE=good \
+RUSTFLAGS="-D warnings" CARGO_TARGET_DIR="${work}/tgt" PATH="${work}/bin:${PATH}" FAKE_LOG="${LOG_F}" FAKE_MODE=good FAKE_LOCK="${DIR}/../Cargo.lock" \
   "${TOOL}" --build-profiles "${BP}" >"${OUT_F}" 2>"${ERR_F}" || rc=$?
 expect "env-unset" 0 "all probes passed"
 expect_log "env-unset-log" "RUSTFLAGS=unset" "CARGO_TARGET_DIR=unset" "!RUSTFLAGS=-D"
