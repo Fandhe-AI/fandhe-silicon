@@ -50,12 +50,14 @@ CI は `cargo check --locked` そのものは流さない。clippy・test の `-
 | `a_commented_default_off_does_not_count` | `default-features = false` を外して行末のコメントに置いた入力 → どちらも問題あり |
 | `a_feature_added_through_the_features_table_is_reported` | `[features]` に `ash/linked`・`ash?/linked`・`cudarc/static-linking`・`cudarc?/static-linking` を足した入力 → どれも問題あり |
 | `single_quoted_feature_specs_are_read_too` | 単一引用符で `ash/linked` を足した `[features]` の項目・単一引用符の feature の配列 → どちらも問題あり |
+| `a_spaced_features_table_header_is_read_too` | 見出しを `[ features ]` にして `ash/linked` を足した入力 → 問題あり |
+| `a_quoted_features_table_header_is_read_too` | 見出しを `["features"]`・`['features']`・`[ "features" ]` にして `ash/linked` を足した入力 → どれも問題あり |
 
 feature の集合は順序によらない完全一致で比べる。
 
 ### 確かめ方と手元の結果
 
-- `cargo test -p fandhe-silicon-contract --test loader_features`: 8 件通過、0 件失敗
+- `cargo test -p fandhe-silicon-contract --test loader_features`: 10 件通過、0 件失敗
 - 手順の表の 5 コマンド: いずれも終了コード 0。`cargo test` の通過は `backend-vulkan,backend-cuda` が 596 件、`backend-vulkan` が 340 件、`backend-cuda` が 404 件（失敗 0 件）
 
 確かめた base は `a70b0fa`。
