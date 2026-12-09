@@ -13170,6 +13170,22 @@ mod release_backlog_device_tests {
         m.record(RoundSample::new(3, 1, 5));
         m.record(RoundSample::new(0, 0, 2));
         assert_eq!((m.held, m.submitted, m.zeroing), (3, 2, 5));
+        // 合計の最大値は各標本の合計 3・6・2 の最大で、各件数の最大値の和 7 とは違う。
+        assert_eq!(m.total, 6);
+    }
+
+    // MEM-13
+    /// 各件数が互いに違う非 0 の値のとき、1 行は各欄の値をその名前の位置に出す。
+    #[test]
+    fn the_line_shows_each_non_zero_field_in_its_place() {
+        let mut m = Maxima::default();
+        m.record(RoundSample::new(1, 2, 0));
+        m.record(RoundSample::new(3, 1, 5));
+        m.record(RoundSample::new(0, 0, 2));
+        assert_eq!(
+            m.line(),
+            "max_pending_release_count=3 max_submissions=2 max_zeroing=5 max_total=6 zeroing_samples=2 samples=3"
+        );
     }
 
     // MEM-13
