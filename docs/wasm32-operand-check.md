@@ -93,7 +93,7 @@ cargo test --manifest-path wasm/Cargo.toml -p wasm-glue --features operand-check
 
 - 名前は ASCII の小文字・数字・`_` だけで一意
 - 容量は行ごとに 1 つで、束縛すべてに同じ値を渡す（`None` は容量の有無 0）
-- `order_`・`dup_` の行の配置は宣言の slot をその順に並べ、stride は 1 次元の shape に `[1]`
+- `order_`・`dup_` の行の配置は宣言の slot をその順に並べ、stride は 1 次元の shape に `[1]`（ただし `order_c1_c4` は C1 を起こすため配置 `[0, 1]` に対して宣言が slot 0 の 1 件だけ、`order_c3_c4` は C3 を起こすため 1 次元の shape に対して stride が `[1, 1]` で、この 2 行は意図した例外）
 - 符号化と判定の ID の写しは export の実装とは別に試験の側で持つ
 
 | 試験 | 照らす値 |
