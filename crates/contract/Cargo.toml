@@ -518,6 +518,10 @@ name = "cpu_ops_gemm_neon_rules"
 required-features = ["cpu-ops", "test-support"]
 
 [[test]]
+name = "cpu_ops_gemm_special"
+required-features = ["cpu-ops", "test-support"]
+
+[[test]]
 name = "cpu_ops_gemm_zero_dims"
 required-features = ["cpu-ops", "test-support"]
 

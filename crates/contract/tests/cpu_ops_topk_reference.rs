@@ -4,6 +4,7 @@
 //! 期待の出力を CPU 参照から作らず、出力に並びの規則を直に当てる試験も置く。
 //! SIMD 版と scalar 版の出力をバイトの列にして比べ、違うバイトの数を数える試験も置く。
 //! -0.0 と +0.0 を含む入力を、scalar 版と SIMD 版の出力に当てる試験も置く。
+//! 番兵が現れる境界の入力（有限のスコアが k 件に満たない・`out` が k より短い・スコア列が空・k が 0）を、入力から直に組んだ期待と比べる試験も置く。
 
 use fandhe_silicon_contract::cpu_ops::{CpuOps, DefaultCpuOps, ReferenceCpuOps};
 use fandhe_silicon_core::parity::case_inputs::{CaseId, CaseInput};
@@ -617,4 +618,213 @@ fn topk_total_order_compare_detects_divergence() {
     assert_eq!(total_order_mismatches(&base, &slot_only), Some(1));
 
     assert_eq!(total_order_mismatches(&base, &base[..1]), None);
+}
+/// 番兵のスロット番号とスコアのビット。
+const SENTINEL_BITS: (u32, u32) = (u32::MAX, f32::NEG_INFINITY.to_bits());
+
+/// 渡す範囲の後ろに置く見張りの値の件数。
+const TAIL: usize = 3;
+
+/// 番兵の試験の 1 件の入力（名前・スコアの列・k・`out` の長さ）。
+type SentinelCase = (&'static str, Vec<f32>, usize, usize);
+
+/// 入力から直に組んだ期待。先頭 `out_len` 件の（スロット番号、スコアのビット）と、候補を書く件数 n。
+/// 有限のスコアだけを、スコアの全順序の降順・同点はスロット番号の昇順に並べて先頭 n 件を書き、n 件目以降は番兵にする。
+fn expected_partial(scores: &[f32], k: usize, out_len: usize) -> (Vec<(u32, u32)>, usize) {
+    let mut finite: Vec<(u32, f32)> = (0_u32..)
+        .zip(scores)
+        .filter(|(_, v)| v.is_finite())
+        .map(|(s, v)| (s, *v))
+        .collect();
+    finite.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+    let n = k.min(finite.len()).min(out_len);
+    let mut list: Vec<(u32, u32)> = finite[..n].iter().map(|(s, v)| (*s, v.to_bits())).collect();
+    list.resize(out_len, SENTINEL_BITS);
+    (list, n)
+}
+
+/// 2 型 × 2 メソッドに `out_len` 件の範囲を渡し、期待・番兵・見張りの値・メソッド間のバイトの一致を確かめる。
+/// 型ごとに片側の出力のバイト数を 1 回だけ足して返す。
+fn check_sentinel_case(name: &str, scores: &[f32], k: usize, out_len: usize) -> usize {
+    let (expected, n) = expected_partial(scores, k, out_len);
+    let ops_list: [(&str, Box<dyn CpuOps>); 2] = [
+        ("default", Box::new(DefaultCpuOps)),
+        ("reference", Box::new(ReferenceCpuOps)),
+    ];
+    let mut compared = 0usize;
+    for (label, ops) in &ops_list {
+        let mut heads: Vec<Vec<(u32, f32)>> = Vec::new();
+        for method in METHODS {
+            let (fill, mname) = match method {
+                Method::Scalar => (FILL_SCALAR, "scalar"),
+                Method::Simd => (FILL_SIMD, "simd"),
+            };
+            let tag = format!("{name} {label} {mname}");
+            let mut buf = vec![fill; out_len + TAIL];
+            let r = match method {
+                Method::Scalar => ops.topk_partial_scalar(scores, k, &mut buf[..out_len]),
+                Method::Simd => ops.topk_partial_simd(scores, k, &mut buf[..out_len]),
+            };
+            assert!(r.is_ok(), "{tag}");
+            assert_eq!(to_bits(&buf[..out_len]), expected, "{tag} head");
+            for (i, (slot, _)) in buf[..n].iter().enumerate() {
+                assert_ne!(*slot, u32::MAX, "{tag} candidate {i}");
+            }
+            for (i, (slot, score)) in buf[n..out_len].iter().enumerate() {
+                assert_eq!(
+                    (*slot, score.to_bits()),
+                    SENTINEL_BITS,
+                    "{tag} sentinel {i}"
+                );
+            }
+            for (i, (slot, score)) in buf[out_len..].iter().enumerate() {
+                assert_eq!(
+                    (*slot, score.to_bits()),
+                    (fill.0, fill.1.to_bits()),
+                    "{tag} tail {i}"
+                );
+            }
+            heads.push(buf[..out_len].to_vec());
+        }
+        let a = out_bytes(&heads[0]);
+        let b = out_bytes(&heads[1]);
+        assert_eq!(differing_bytes(&a, &b), Some(0), "{name} {label}");
+        compared += a.len();
+    }
+    compared
+}
+
+/// 表の全件を流し、件ごとに `check`（名前・有限の件数・n・k・`out` の長さ）で関係を照らす。
+/// 流したバイト数の合計が `out` の長さの合計に合うことも確かめる。
+fn run_sentinel_table(table: &[SentinelCase], check: impl Fn(&str, usize, usize, usize, usize)) {
+    let mut compared = 0usize;
+    let mut out_total = 0usize;
+    for (name, scores, k, out_len) in table {
+        let finite = scores.iter().filter(|v| v.is_finite()).count();
+        let (_, n) = expected_partial(scores, *k, *out_len);
+        check(name, finite, n, *k, *out_len);
+        compared += check_sentinel_case(name, scores, *k, *out_len);
+        out_total += out_len;
+    }
+    assert_eq!(
+        compared,
+        out_total * 2 * (size_of::<u32>() + size_of::<f32>())
+    );
+}
+
+#[test]
+fn topk_sentinel_when_finite_fewer_than_k() {
+    // CPU-15
+    assert_eq!(
+        (
+            ReferenceCpuOps::SENTINEL.0,
+            ReferenceCpuOps::SENTINEL.1.to_bits()
+        ),
+        SENTINEL_BITS
+    );
+    let nan = f32::NAN;
+    let (inf, ninf) = (f32::INFINITY, f32::NEG_INFINITY);
+    let table: Vec<SentinelCase> = vec![
+        ("all_non_finite", vec![nan, inf, ninf, nan], 4, 4),
+        ("one_finite", vec![nan, 2.5, inf], 3, 3),
+        ("k_minus_one_finite", vec![4.0, 2.0, nan, 3.0], 4, 4),
+        (
+            "ties_and_non_finite",
+            vec![1.0, nan, 1.0, ninf, 3.0, 1.0, inf],
+            6,
+            6,
+        ),
+        ("none_k_one", vec![nan, ninf], 1, 1),
+        ("out_longer_than_finite", vec![5.0, nan, 6.0], 4, 6),
+    ];
+    run_sentinel_table(&table, |name, finite, n, k, out_len| {
+        assert!(finite < k, "{name}");
+        assert!(out_len >= k, "{name}");
+        assert_eq!(n, finite, "{name}");
+    });
+    let (list, n) = expected_partial(&table[3].1, 6, 6);
+    assert_eq!(n, 4);
+    assert_eq!(
+        list[..4].iter().map(|e| e.0).collect::<Vec<_>>(),
+        [4, 0, 2, 5]
+    );
+    assert_eq!(list[4..], [SENTINEL_BITS; 2]);
+    assert_eq!(expected_partial(&table[0].1, 4, 4).1, 0);
+    assert_eq!(expected_partial(&table[4].1, 1, 1).1, 0);
+}
+
+#[test]
+fn topk_short_out_writes_out_len_entries() {
+    // CPU-15
+    let nan = f32::NAN;
+    let (inf, ninf) = (f32::INFINITY, f32::NEG_INFINITY);
+    let mixed = vec![3.0, nan, 1.0, 2.0, inf, 5.0, 4.0, ninf, 6.0];
+    let table: Vec<SentinelCase> = vec![
+        ("batch_1", batch_input(), 64, 1),
+        ("batch_5", batch_input(), 64, 5),
+        ("batch_63", batch_input(), 64, 63),
+        ("ties", ties_input(), 10, 3),
+        ("non_finite", non_finite_input(), 10, 4),
+        ("finite_less_than_out_less_than_k", mixed.clone(), 10, 8),
+        ("out_less_than_finite_less_than_k", mixed, 10, 4),
+        ("empty_out_with_candidates", vec![1.0, 2.0, 3.0], 2, 0),
+    ];
+    run_sentinel_table(&table, |name, finite, n, k, out_len| {
+        assert!(out_len < k, "{name}");
+        assert_eq!(n, out_len.min(finite), "{name}");
+    });
+}
+
+#[test]
+fn topk_empty_scores_and_zero_k_fill_sentinel() {
+    // CPU-15
+    let table: Vec<SentinelCase> = vec![
+        ("empty_scores", vec![], 4, 4),
+        ("empty_scores_out_longer", vec![], 2, 5),
+        ("empty_scores_empty_out", vec![], 4, 0),
+        ("empty_scores_zero_k_empty_out", vec![], 0, 0),
+        ("zero_k_with_candidates", vec![1.0, 2.0, 3.0], 0, 3),
+        ("zero_k_empty_out", vec![1.0, 2.0, 3.0], 0, 0),
+        ("zero_k_batch_input", batch_input(), 0, 8),
+    ];
+    run_sentinel_table(&table, |name, _finite, n, _k, _out_len| {
+        assert_eq!(n, 0, "{name}");
+    });
+}
+
+#[test]
+fn topk_sentinel_expectation_detects_divergence() {
+    // CPU-15
+    let nan = f32::NAN;
+    let scores = [1.0, nan, 1.0, f32::NEG_INFINITY, 3.0, 1.0, f32::INFINITY];
+    let (list, n) = expected_partial(&scores, 6, 6);
+    assert_eq!(n, 4);
+    assert!(list[..n].iter().all(|e| e.0 != u32::MAX));
+    assert!(list[n..].iter().all(|e| *e == SENTINEL_BITS));
+    let as_out = |l: &[(u32, u32)]| -> Vec<(u32, f32)> {
+        l.iter().map(|(s, b)| (*s, f32::from_bits(*b))).collect()
+    };
+    let base = out_bytes(&as_out(&list));
+    assert_eq!(differing_bytes(&base, &base), Some(0), "self");
+
+    let mut wrong_sentinel = list.clone();
+    wrong_sentinel[n] = (7, 0.0_f32.to_bits());
+    let b = out_bytes(&as_out(&wrong_sentinel));
+    assert!(
+        differing_bytes(&base, &b).is_some_and(|d| d > 0),
+        "sentinel"
+    );
+
+    let mut swapped = list.clone();
+    swapped.swap(n - 1, n);
+    let b = out_bytes(&as_out(&swapped));
+    assert!(differing_bytes(&base, &b).is_some_and(|d| d > 0), "swap");
+
+    let mut flipped = list.clone();
+    flipped[n - 1].1 ^= 1;
+    let b = out_bytes(&as_out(&flipped));
+    assert_eq!(differing_bytes(&base, &b), Some(1), "bit");
+
+    let b = out_bytes(&as_out(&list[..list.len() - 1]));
+    assert_eq!(differing_bytes(&base, &b), None, "len");
 }
