@@ -20,8 +20,15 @@ description: >
   （非 root・sudo なし・docker.sock なし・PAT なし・1 ランナー 1 provider。ラベルは provider 名、local LLM は `llm`）で動く。
   fork PR では reusable workflow 側が fail-closed で実行を拒否する。適用条件・例外が及ばない範囲は
   Fandhe-AI/actions の `ai-review/docs/runner-exception.md` に従い、ここへ書き写さない。
-  例外は review ジョブに閉じる（`preflight`・`post_feedback`・集約の `ai-review-gate` は wrapper の `post-feedback-runner: ubuntu-latest`）。
-  public で self-hosted を使うと fork PR 経由で任意コードが実行されるため、これ以外に self-hosted を追加しない
+  この provider 専用 runner の例外は review ジョブに閉じ、`preflight`・`post_feedback`・集約の `ai-review-gate` には及ばない。
+  これらは既定では `ubuntu-latest`（wrapper の `post-feedback-runner` と `gate-runner` を明示しないときの既定値）で動く。
+- 例外（上の review ジョブの例外とは**別枠の限定的な許可**。ユーザー承認済み 2026-12-09）: `ai-review.yml` の `preflight`・`post_feedback`・集約の `ai-review-gate` に限り、
+  資格情報を持たない軽量の self-hosted runner の public 用（ラベル `gha-light-public`、ランナーグループ `light-public`）を使ってよい。
+  wrapper に書く値は `post-feedback-runner: gha-light-public`（`preflight` と `post_feedback`）と `gate-runner: gha-light-public`（`ai-review-gate`）の 2 つだけで、
+  `runs-on`・`runner`・`runner-label` など他の runner 宣言は従来どおり GitHub ホステッドだけ（review ジョブの runner を `gha-light-public` にしない）。
+  条件・範囲・前提は Fandhe-AI/actions の `docs/runner-policy.md` §3（「本 org の public リポジトリでの任意の指定（2026-12-09）」）と
+  `ai-review/docs/runner-exception.md` に従い、ここへ書き写さない。
+- public で self-hosted を使うと fork PR 経由で任意コードが実行されるため、上の 2 件の承認済みの例外以外に self-hosted を追加しない
 
 ## 必須チェックと集約ジョブ
 

@@ -57,6 +57,7 @@ cargo test -p fandhe-silicon-contract --test feature_default_scope
 | 4/7 | ネイティブのテクスチャの取り込み |
 | 5/7 | ネイティブのバッファの取り込み |
 | 6/7 | device の要る試験 |
+| 7/7 | 完了の条件の確かめ |
 
 ## device のネイティブの物の取り出し（3/7）
 
@@ -119,4 +120,38 @@ make darwin-clippy
 make darwin-clippy
 cargo test -p fandhe-silicon-contract --test backend_metal_unsafe_count
 cargo test -p fandhe-silicon-contract --features backend-metal,native-handles,graphics --lib native_handles_device_tests -- --ignored
+```
+
+## 完了の条件の確かめ（7/7）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-198。ポインタのみ）。
+
+時点のコミット: `834a3844`。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| 1 | 試験の宣言 | `backend_metal.rs` の `native_port_tests`・`native_objects_tests`・`native_texture_tests`・`native_buffer_tests`・`native_handles_device_tests` を `awk` で切り出して `grep -c '^[[:space:]]*#\[test\]'`、`grep -c '^[[:space:]]*#\[ignore'`。`capability_native_ports.rs` は `#[test]` を数える。試験の名前は下の (1) の `git grep` | `#[test]` は順に 8・4・7・6・9、`#[ignore` は順に 0・0・0・0・9。`capability_native_ports.rs` の `#[test]` は 11 |
+| 2 | instance の 2 行の値 | `cargo test -p fandhe-silicon-core --features test-support --test capability_native_ports`、`cargo test -p fandhe-silicon-contract --features backend-metal,test-support[,native-handles[,graphics]] --lib native_port_tests`（3 つの組。`--ignored` は付けていない） | core は `test result: ok. 11 passed; 0 failed; 0 ignored`。contract は 3 組とも `test result: ok. 6 passed; 0 failed; 0 ignored` |
+| 3 | device の取り出し | `cargo test -p fandhe-silicon-contract --features backend-metal,native-handles --lib native_objects_tests`、`RUSTC_BOOTSTRAP=1 cargo test --doc -p fandhe-silicon-contract --all-features NativeDeviceObjects` | `test result: ok. 4 passed; 0 failed; 0 ignored`。doctest は 2 つで、借用の例が `ok`、`compile_fail,E0505` の例が `compile fail ... ok` |
+| 4 | テクスチャの取り込み | `cargo test -p fandhe-silicon-contract --features backend-metal,graphics,native-handles --lib native_texture_tests` | `test result: ok. 7 passed; 0 failed; 0 ignored` |
+| 5 | バッファの取り込み | `cargo test -p fandhe-silicon-contract --features backend-metal,native-handles --lib native_buffer_tests` | `test result: ok. 6 passed; 0 failed; 0 ignored` |
+| 6 | 型検査 | `make darwin-clippy`、`cargo clippy -p fandhe-silicon-contract --all-targets --all-features -- -D warnings` | 2 つとも終了コード 0 |
+| 7 | 依存の差 0 | 1/7〜6/7 の squash（`87323650`・`d3b8a855`・`52eace4d`・`216afce6`・`bd7a24a7`・`834a3844`）それぞれに `git diff --stat <c>^ <c> -- Cargo.lock deps-approved.toml crates/core/Cargo.toml crates/exec/Cargo.toml crates/upper/Cargo.toml crates/contract/Cargo.toml`、`make deps-check` | 2/7 の `crates/contract/Cargo.toml` の 2 行（feature の 1 行とコメントの 1 行）のほかは出力なし。`make deps-check` は終了コード 0 |
+| 8 | unsafe の差 | 各 squash の `*.rs` の差の `+` 行（コメント行を除く）に語 `unsafe` を数える。unsafe の許可の属性の `+` 行を数える。`backend_metal_unsafe_count.rs` の期待値の差。`cargo test -p fandhe-silicon-contract --test backend_metal_unsafe_count` | `unsafe` の語は 1/7 が 0、2/7 が 0、3/7 が 1、4/7 が 2、5/7 が 2、6/7 が 5（すべて `backend_metal.rs`）。ほかのファイルは 0。unsafe の許可の属性の `+` 行は 6 段とも 0。期待値は 3/7 で `func` が 1、4/7 で `block` 21 → 22・`func` 1 → 2、5/7 で `block` 22 → 23・`func` 2 → 3、6/7 で `block` 23 → 28。個数の試験は `test result: ok. 1 passed; 0 failed` |
+| 9 | main の push の CI | `gh run view 48318446013 --json conclusion,headSha,jobs` | run の conclusion `success`、headSha `834a3844373cc7335614688c0b6b88eaeee035d9`（時点のコミットそのもの）。`make verify (fmt + clippy + test)`・`make verify + build-profiles (macos-latest)`・`make deny (cargo-deny)`・`ci-complete` が `success` |
+
+(8) の 3/7〜6/7 の数は、各段の PR 本文の unsafe の表と合う。2/7 の PR 本文の「なし」と 0 が合う。1/7 は squash の差で語の数が 0。
+
+(1) の出力（`git grep -n "fn native_objects_match_the_base_device_and_queue\|fn a_non_metal_device_is_rejected\|fn imported_texture_answers_the_descriptor_and_survives_destroy\|fn mismatched_textures_are_rejected_without_skipping_ids\|fn imported_buffer_round_trips\|fn freeing_an_imported_buffer_keeps_its_contents_and_the_pool\|fn mismatched_buffers_are_rejected\|fn freeing_an_imported_buffer_used_by_a_submission_is_deferred\|fn native_port_keys_return_the_built_values_over_the_device" 834a3844 -- crates/contract/src/backend_metal.rs`）。
+
+```text
+834a3844:crates/contract/src/backend_metal.rs:16520:        fn native_objects_match_the_base_device_and_queue() {
+834a3844:crates/contract/src/backend_metal.rs:16576:        fn a_non_metal_device_is_rejected() {
+834a3844:crates/contract/src/backend_metal.rs:16611:        fn imported_texture_answers_the_descriptor_and_survives_destroy() {
+834a3844:crates/contract/src/backend_metal.rs:16643:        fn mismatched_textures_are_rejected_without_skipping_ids() {
+834a3844:crates/contract/src/backend_metal.rs:16679:        fn imported_buffer_round_trips() {
+834a3844:crates/contract/src/backend_metal.rs:16693:        fn freeing_an_imported_buffer_keeps_its_contents_and_the_pool() {
+834a3844:crates/contract/src/backend_metal.rs:16713:        fn mismatched_buffers_are_rejected() {
+834a3844:crates/contract/src/backend_metal.rs:16734:        fn freeing_an_imported_buffer_used_by_a_submission_is_deferred() {
+834a3844:crates/contract/src/backend_metal.rs:16770:        fn native_port_keys_return_the_built_values_over_the_device() {
 ```
