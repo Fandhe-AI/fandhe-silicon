@@ -2,12 +2,12 @@
 //! 決まることを確かめる外の試験（TASK-2454 のポインタ）。
 //! feature `cpu-ops` と `test-support` が有効な組でだけ走る。入力は固定の seed から決定的に作る。
 
-use fandhe_silicon_contract::cpu_ops::{CpuOps, DefaultCpuOps};
-use fandhe_silicon_core::parity::gemm_inputs::{GEMM_INPUT_SEED, GemmGateRow, SplitMix64};
-use fandhe_silicon_core::parity::topk::{TopKEntry, compare_topk, reference_topk_f32};
+mod chain_support;
 
-const N: usize = 20_000;
-const DIM: usize = 128;
+use chain_support::{chain_input, four_lane_scores, scalar_scores, simd_scores, to_entries};
+use fandhe_silicon_contract::cpu_ops::{CpuOps, DefaultCpuOps};
+use fandhe_silicon_core::parity::topk::{compare_topk, reference_topk_f32};
+
 const KS: [usize; 3] = [1, 64, 1000];
 
 /// 部分 Top-k の呼び出し先。
@@ -15,54 +15,6 @@ const KS: [usize; 3] = [1, 64, 1000];
 enum Pick {
     Scalar,
     Simd,
-}
-
-/// 乱数列の読み始めの位置。37x41x53 の行の B の直後。
-fn start() -> u64 {
-    let row = GemmGateRow::Odd37x41x53;
-    row.b_offset() + u64::try_from(row.b_len().unwrap()).unwrap()
-}
-
-/// matrix（N x DIM 件、行優先）と query（DIM 件）を返す。
-fn chain_input() -> (Vec<f32>, Vec<f32>) {
-    assert_eq!(start(), 143_398);
-    let mut rng = SplitMix64::new(GEMM_INPUT_SEED);
-    rng.skip(start());
-    let query: Vec<f32> = (0..DIM).map(|_| rng.next_signed_unit_f32()).collect();
-    let matrix: Vec<f32> = (0..N * DIM).map(|_| rng.next_signed_unit_f32()).collect();
-    (matrix, query)
-}
-
-/// 4 レーンに fma で積み、`(l0 + l1) + (l2 + l3)` で畳む参照。`DIM` は 4 の倍数。
-fn four_lane_scores(matrix: &[f32], query: &[f32]) -> Vec<f32> {
-    matrix
-        .as_chunks::<DIM>()
-        .0
-        .iter()
-        .map(|row| {
-            let mut lane = [0.0_f32; 4];
-            for p in (0..DIM).step_by(4) {
-                for (q, acc) in lane.iter_mut().enumerate() {
-                    *acc = row[p + q].mul_add(query[p + q], *acc);
-                }
-            }
-            (lane[0] + lane[1]) + (lane[2] + lane[3])
-        })
-        .collect()
-}
-
-fn scalar_scores(matrix: &[f32], query: &[f32]) -> Vec<f32> {
-    let mut out = vec![0.0_f32; N];
-    let r = DefaultCpuOps.gemm_scalar(matrix, query, N, DIM, 1, &mut out);
-    assert!(r.is_ok());
-    out
-}
-
-fn simd_scores(matrix: &[f32], query: &[f32]) -> Vec<f32> {
-    let mut out = vec![0.0_f32; N];
-    let r = DefaultCpuOps.gemm_simd(matrix, query, N, DIM, 1, &mut out);
-    assert!(r.is_ok());
-    out
 }
 
 /// 選んだ呼び出し先で上位 `k` 件を求める。
@@ -79,10 +31,6 @@ fn top_k_with(pick: Pick, scores: &[f32], k: usize) -> Vec<(u32, f32)> {
 /// スロットとスコアのビット列の組。
 fn bits_of(out: &[(u32, f32)]) -> Vec<(u32, u32)> {
     out.iter().map(|(s, v)| (*s, v.to_bits())).collect()
-}
-
-fn to_entries(out: &[(u32, f32)]) -> Vec<TopKEntry> {
-    out.iter().map(|(s, v)| TopKEntry::new(*s, *v)).collect()
 }
 
 // CPU-17
