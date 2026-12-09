@@ -100,18 +100,14 @@ pub enum AllRoutes {
 ///
 /// 3 つすべてが `Ng` なら `Hits`、どれかが `Ok` なら `DoesNotHit`、ほかは `Indeterminate`。
 /// 並びの位置は結果に影響しない。
-/// 経路が重複していれば `DuplicateResult`、`Route::ALL` のどれかが欠けていれば `MissingResult` を返す。
+/// 経路が重複していれば `DuplicateResult` を返す。
+/// 引数は 3 要素の固定長で `Route` は 3 通りの閉じた enum なので、重複が無ければ `Route::ALL` は過不足なく揃う。
 ///
 /// spec との対応: `MAINT-29`（ポインタのみ）。
 pub fn all_routes(results: &[RouteResult; 3]) -> Result<AllRoutes, DetectError> {
     for route in Route::ALL {
         if results.iter().filter(|r| r.route == route).count() > 1 {
             return Err(DetectError::DuplicateResult);
-        }
-    }
-    for route in Route::ALL {
-        if !results.iter().any(|r| r.route == route) {
-            return Err(DetectError::MissingResult);
         }
     }
     Ok(classify_labels(results))

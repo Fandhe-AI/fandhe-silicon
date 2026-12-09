@@ -133,13 +133,14 @@
 
 ### all_routes
 
-3 経路の `RouteResult` を受けて `AllRoutes` を返す。
+3 経路の `RouteResult` を受けて `Result<AllRoutes, DetectError>` を返す。
 
 | 入力 | 返し |
 | ---- | ---- |
-| 3 つすべてのラベルが `Ng` | `Hits` |
-| どれかのラベルが `Ok` | `DoesNotHit` |
-| ほか | `Indeterminate` |
+| 同じ経路の結果が重複 | `Err(DuplicateResult)` |
+| 3 つすべてのラベルが `Ng` | `Ok(Hits)` |
+| どれかのラベルが `Ok` | `Ok(DoesNotHit)` |
+| ほか | `Ok(Indeterminate)` |
 
 ### 確かめ方
 
