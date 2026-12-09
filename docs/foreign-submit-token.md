@@ -182,3 +182,27 @@ cargo test -p fandhe-silicon-core --features native-blocking-wait --test submit_
 ```
 
 どちらも `3 passed` になる。
+
+## 完了の条件の確かめ（TASK-2937 の 2/2）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-2937。ポインタのみ）。
+
+時点のコミット: `32b215ee`。`docs/spec` の gitlink は `c4ee3ed818c59c8c453ffd15c8642bbc4910c2cb`。完全な SHA は `32b215ee81a6842e00b2694d43ba412a856f3edd`。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| 1 | 試験の宣言 | `grep -c '#\[test\]'`、`grep -c '^[[:space:]]*#\[ignore'`（どちらも `crates/core/tests/submit_poll_signature.rs`） | `#[test]` は 3、`#[ignore` は 0 |
+| 2 | 試験の名前 | 下の (2) の `git grep` | 下の (2) の出力（3 行） |
+| 3 | 型検査 | `cargo clippy -p fandhe-silicon-core --all-targets --all-features -- -D warnings`、`cargo test -p fandhe-silicon-core --test submit_poll_signature`、`cargo test -p fandhe-silicon-core --features native-blocking-wait --test submit_poll_signature` | clippy は終了コード 0、test 2 つはどちらも `3 passed` |
+| 4 | 依存 0・unsafe 0 | 下の (4) の `git diff --stat`、`git diff -U0 0c8664a7^ 0c8664a7 -- crates` の `unsafe` を含む行の数、`make deps-check` | `git diff --stat` は出力なし、`unsafe` を含む行は 0、`make deps-check` は終了コード 0 |
+| 5 | main の push の CI | `gh run view 48414194255 --json conclusion,headSha,jobs`。`git merge-base --is-ancestor 0c8664a7 3fa8dfdc` | conclusion `success`、headSha `3fa8dfdc020876a8d59cf6535363acec071b84d9`。`git merge-base --is-ancestor` は終了コード 0。`make check (editorconfig-checker + shellcheck)`・`make verify (fmt + clippy + test)`・`make verify + build-profiles (macos-latest)`・`make deny (cargo-deny)`・`ci-complete` が `success` |
+
+(2) の出力（`git grep -n -e "fn poll_and_poll_ex_return_completion_states_not_results" -e "fn on_complete_returns_nothing_and_takes_a_completion_state_callback" -e "fn wait_blocking_returns_a_result_for_contrast" -- crates/core/tests`）。
+
+```text
+crates/core/tests/submit_poll_signature.rs:39:fn poll_and_poll_ex_return_completion_states_not_results() {
+crates/core/tests/submit_poll_signature.rs:45:fn on_complete_returns_nothing_and_takes_a_completion_state_callback() {
+crates/core/tests/submit_poll_signature.rs:51:fn wait_blocking_returns_a_result_for_contrast() {
+```
+
+(4) の `git diff --stat 0c8664a7^ 0c8664a7 -- Cargo.lock deps-approved.toml crates/core/src crates/contract/src` の `0c8664a7`（完全な SHA は `0c8664a73e95072992e2e67ede9094608c5d8a9d`）は、1/2 の squash（#21973）。
