@@ -93,14 +93,9 @@ fn chain_result_is_a_function_of_the_score_bits() {
     let scalar = scalar_scores(&matrix, &query);
     let lanes = four_lane_scores(&matrix, &query);
     for scores in [&scalar, &lanes] {
-        let copy: Vec<f32> = scores.iter().map(|x| f32::from_bits(x.to_bits())).collect();
         for k in KS {
             let by_scalar = top_k_with(Pick::Scalar, scores, k);
             let by_simd = top_k_with(Pick::Simd, scores, k);
-            assert_eq!(
-                bits_of(&top_k_with(Pick::Scalar, &copy, k)),
-                bits_of(&by_scalar)
-            );
             assert_eq!(bits_of(&by_scalar), bits_of(&by_simd));
             let reference = reference_topk_f32(scores, k).unwrap();
             for out in [&by_scalar, &by_simd] {
@@ -118,19 +113,20 @@ fn chain_result_is_a_function_of_the_score_bits() {
 /// ビットまで同じスコア列なら、作った経路が違っても部分 Top-k の結果が同じことを確かめる（TASK-2454）。
 #[test]
 fn scores_with_identical_bits_from_different_routes_give_identical_results() {
-    let (matrix, query) = chain_input();
-    let scalar = scalar_scores(&matrix, &query);
-    let lanes = four_lane_scores(&matrix, &query);
     // wasm32 の simd128 版は別の和の順なので、ここではビット一致を確かめない。
     if cfg!(all(target_arch = "wasm32", target_feature = "simd128")) {
         return;
     }
+    let (matrix, query) = chain_input();
     let simd = simd_scores(&matrix, &query);
+    // neon が有効な aarch64 では 4 レーンの畳み方と一致する。それ以外のビルドでは
+    // `DefaultCpuOps::gemm_simd` が scalar 版と同じ計算をする（`cpu_ops.rs` の `gemm_simd_impl`）。
     let expected = if cfg!(all(target_arch = "aarch64", target_feature = "neon")) {
-        &lanes
+        four_lane_scores(&matrix, &query)
     } else {
-        &scalar
+        scalar_scores(&matrix, &query)
     };
+    let expected = &expected;
     assert!(
         simd.iter()
             .zip(expected)
