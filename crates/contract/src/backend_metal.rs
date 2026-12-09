@@ -11079,6 +11079,81 @@ fn check_timestamp_record(
     })
 }
 
+/// 描画の記録先 1 つについて、呼び出しの時点で値として持てる事実。
+#[cfg(feature = "graphics")]
+#[cfg_attr(not(test), allow(dead_code))]
+#[derive(Debug, Clone, Copy)]
+struct RenderTimestampEncoder<'a> {
+    /// 自 device の識別子。
+    own_device_id: u64,
+    /// 記録先の払い出し元の device の識別子。
+    device_id: u64,
+    /// 記録先が持つ拒否の値。
+    rejected: Option<&'a ContractError>,
+}
+
+/// 描画パスの `write_timestamp` の入口の照らし（TASK-865 のポインタ）。device に触らない。
+///
+/// - 照らす順: ロスト・記録先の device・記録先の拒否の値・記録先の表・書けるか・組の device・
+///   組の表と世代と種類と個数・種類が `Timestamp` と添字・同じ記録先での (組, 添字) の使用済み
+/// - 表を引く事実は `FnOnce` で受け、先に当たった拒否の後では呼ばない
+/// - エラー: ロスト `DeviceLost`・別の device `DeviceMismatch`・記録先の拒否の値の複製・
+///   書けない `Unsupported`・ほかの入力の外れ `InvalidArgument`（文は `write_timestamp: ` で始まる）
+#[cfg(feature = "graphics")]
+#[cfg_attr(not(test), allow(dead_code))]
+fn check_render_timestamp(
+    ensure_not_lost: impl FnOnce() -> Result<(), ContractError>,
+    encoder: RenderTimestampEncoder<'_>,
+    encoder_in_table: impl FnOnce() -> bool,
+    writable: bool,
+    query_set: impl FnOnce() -> QuerySetOperand,
+    index: u32,
+    already_used: impl FnOnce() -> bool,
+) -> Result<(), ContractError> {
+    use fandhe_silicon_core::graphics::check_query_use;
+    use fandhe_silicon_core::query_set::QuerySetHandle;
+
+    let prefix = |e: ContractError| match e {
+        ContractError::InvalidArgument(m) => {
+            ContractError::InvalidArgument(format!("write_timestamp: {m}"))
+        }
+        other => other,
+    };
+    ensure_not_lost()?;
+    if encoder.device_id != encoder.own_device_id {
+        return Err(ContractError::DeviceMismatch);
+    }
+    if let Some(e) = encoder.rejected {
+        return Err(e.clone());
+    }
+    if !encoder_in_table() {
+        return Err(ContractError::InvalidArgument(
+            "write_timestamp: RenderEncoder is not in this device's table".into(),
+        ));
+    }
+    if !writable {
+        return Err(ContractError::Unsupported {
+            op: "write_timestamp",
+            backend: BackendKind::Metal,
+        });
+    }
+    let operand = query_set();
+    let facts = check_query_set_handle(true, || Ok(()), operand).map_err(prefix)?;
+    let handle = QuerySetHandle::__backend_new(
+        operand.generation,
+        operand.id,
+        encoder.own_device_id,
+        facts.ty,
+        facts.count,
+    );
+    check_query_use(&handle, QueryType::Timestamp, index).map_err(prefix)?;
+    if already_used() {
+        return Err(ContractError::InvalidArgument(
+            "write_timestamp: query index is already used in this RenderEncoder".into(),
+        ));
+    }
+    Ok(())
+}
 /// 解決の範囲の引数。組の中の最初の添字・個数・解決先の offset。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[derive(Debug, Clone, Copy)]
@@ -12469,6 +12544,323 @@ mod timestamp_record_tests {
         assert_eq!(Rc::strong_count(&witness), 2);
         drop(table.take_finished(|s| s == 9));
         assert_eq!(Rc::strong_count(&witness), 1);
+    }
+}
+#[cfg(all(test, feature = "graphics"))]
+mod render_timestamp_tests {
+    use super::*;
+    use std::cell::Cell;
+
+    const GEN: u64 = 3;
+    const OWN: u64 = 1;
+
+    fn operand(count: u32) -> QuerySetOperand {
+        QuerySetOperand {
+            same_device: true,
+            id: 7,
+            generation: GEN,
+            ty: QueryType::Timestamp,
+            count,
+            entry: Some(QuerySetFacts {
+                generation: GEN,
+                ty: QueryType::Timestamp,
+                count,
+            }),
+        }
+    }
+
+    fn occlusion_operand() -> QuerySetOperand {
+        QuerySetOperand {
+            ty: QueryType::Occlusion,
+            entry: Some(QuerySetFacts {
+                generation: GEN,
+                ty: QueryType::Occlusion,
+                count: 4,
+            }),
+            ..operand(4)
+        }
+    }
+
+    /// 各クロージャの呼び出しの数（表・組・使用済み）。
+    #[derive(Default)]
+    struct Calls {
+        table: Cell<u32>,
+        set: Cell<u32>,
+        used: Cell<u32>,
+    }
+
+    struct Input<'a> {
+        lost: bool,
+        device_id: u64,
+        rejected: Option<&'a ContractError>,
+        in_table: bool,
+        writable: bool,
+        set: QuerySetOperand,
+        index: u32,
+        used: bool,
+    }
+
+    fn ok_input<'a>() -> Input<'a> {
+        Input {
+            lost: false,
+            device_id: OWN,
+            rejected: None,
+            in_table: true,
+            writable: true,
+            set: operand(4),
+            index: 1,
+            used: false,
+        }
+    }
+
+    fn run(i: &Input<'_>, calls: &Calls) -> Result<(), ContractError> {
+        check_render_timestamp(
+            || lost_result(i.lost, GEN),
+            RenderTimestampEncoder {
+                own_device_id: OWN,
+                device_id: i.device_id,
+                rejected: i.rejected,
+            },
+            || {
+                calls.table.set(calls.table.get() + 1);
+                i.in_table
+            },
+            i.writable,
+            || {
+                calls.set.set(calls.set.get() + 1);
+                i.set
+            },
+            i.index,
+            || {
+                calls.used.set(calls.used.get() + 1);
+                i.used
+            },
+        )
+    }
+
+    fn counts(c: &Calls) -> (u32, u32, u32) {
+        (c.table.get(), c.set.get(), c.used.get())
+    }
+
+    fn invalid_with_prefix(r: Result<(), ContractError>) -> String {
+        match r {
+            Err(ContractError::InvalidArgument(m)) => {
+                assert!(m.starts_with("write_timestamp: "), "{m}");
+                m
+            }
+            other => panic!("expected InvalidArgument, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn passes_when_every_check_passes() {
+        let c = Calls::default();
+        assert_eq!(run(&ok_input(), &c), Ok(()));
+        assert_eq!(counts(&c), (1, 1, 1));
+    }
+
+    #[test]
+    fn index_boundary() {
+        let c = Calls::default();
+        let mut i = ok_input();
+        i.index = 3;
+        assert_eq!(run(&i, &c), Ok(()));
+        i.index = 4;
+        invalid_with_prefix(run(&i, &c));
+    }
+
+    #[test]
+    fn stops_at_lost() {
+        let c = Calls::default();
+        let mut i = ok_input();
+        i.lost = true;
+        assert_eq!(
+            run(&i, &c),
+            Err(ContractError::DeviceLost { generation: GEN })
+        );
+        assert_eq!(counts(&c), (0, 0, 0));
+    }
+
+    #[test]
+    fn stops_at_encoder_device_mismatch() {
+        let c = Calls::default();
+        let mut i = ok_input();
+        i.device_id = OWN + 1;
+        assert_eq!(run(&i, &c), Err(ContractError::DeviceMismatch));
+        assert_eq!(counts(&c), (0, 0, 0));
+    }
+
+    #[test]
+    fn returns_a_copy_of_the_rejected_value() {
+        for rejected in [
+            ContractError::DeviceMismatch,
+            ContractError::InvalidArgument("x".into()),
+        ] {
+            let c = Calls::default();
+            let mut i = ok_input();
+            i.rejected = Some(&rejected);
+            assert_eq!(run(&i, &c), Err(rejected.clone()));
+            assert_eq!(counts(&c), (0, 0, 0));
+        }
+    }
+
+    #[test]
+    fn stops_at_encoder_missing_from_table() {
+        let c = Calls::default();
+        let mut i = ok_input();
+        i.in_table = false;
+        let m = invalid_with_prefix(run(&i, &c));
+        assert!(m.contains("RenderEncoder"), "{m}");
+        assert_eq!(counts(&c), (1, 0, 0));
+    }
+
+    #[test]
+    fn stops_at_not_writable() {
+        let c = Calls::default();
+        let mut i = ok_input();
+        i.writable = false;
+        assert_eq!(
+            run(&i, &c),
+            Err(ContractError::Unsupported {
+                op: "write_timestamp",
+                backend: BackendKind::Metal,
+            })
+        );
+        assert_eq!(counts(&c), (1, 0, 0));
+    }
+
+    #[test]
+    fn query_set_device_mismatch() {
+        let c = Calls::default();
+        let mut i = ok_input();
+        i.set.same_device = false;
+        assert_eq!(run(&i, &c), Err(ContractError::DeviceMismatch));
+        assert_eq!(counts(&c), (1, 1, 0));
+    }
+
+    #[test]
+    fn query_set_missing_stale_or_mismatched() {
+        let mut missing = operand(4);
+        missing.entry = None;
+        let mut stale = operand(4);
+        stale.generation = GEN + 1;
+        let mut other_type = operand(4);
+        other_type.entry = Some(QuerySetFacts {
+            generation: GEN,
+            ty: QueryType::Occlusion,
+            count: 4,
+        });
+        let mut other_count = operand(4);
+        other_count.entry = Some(QuerySetFacts {
+            generation: GEN,
+            ty: QueryType::Timestamp,
+            count: 5,
+        });
+        for set in [missing, stale, other_type, other_count] {
+            let c = Calls::default();
+            let mut i = ok_input();
+            i.set = set;
+            invalid_with_prefix(run(&i, &c));
+            assert_eq!(counts(&c), (1, 1, 0));
+        }
+    }
+
+    #[test]
+    fn wrong_query_type() {
+        let c = Calls::default();
+        let mut i = ok_input();
+        i.set = occlusion_operand();
+        invalid_with_prefix(run(&i, &c));
+        assert_eq!(counts(&c), (1, 1, 0));
+    }
+
+    #[test]
+    fn index_out_of_range() {
+        let c = Calls::default();
+        let mut i = ok_input();
+        i.index = u32::MAX;
+        invalid_with_prefix(run(&i, &c));
+        assert_eq!(counts(&c), (1, 1, 0));
+    }
+
+    #[test]
+    fn rejects_an_already_used_index() {
+        let c = Calls::default();
+        let mut i = ok_input();
+        i.used = true;
+        let m = invalid_with_prefix(run(&i, &c));
+        assert!(m.contains("already used"), "{m}");
+        assert_eq!(counts(&c), (1, 1, 1));
+    }
+
+    #[test]
+    fn reports_the_first_cause_when_several_apply() {
+        let rejected = ContractError::InvalidArgument("rejected".into());
+
+        let mut i = ok_input();
+        i.lost = true;
+        i.device_id = OWN + 1;
+        assert_eq!(
+            run(&i, &Calls::default()),
+            Err(ContractError::DeviceLost { generation: GEN })
+        );
+
+        let mut i = ok_input();
+        i.device_id = OWN + 1;
+        i.rejected = Some(&rejected);
+        assert_eq!(
+            run(&i, &Calls::default()),
+            Err(ContractError::DeviceMismatch)
+        );
+
+        let mut i = ok_input();
+        i.rejected = Some(&rejected);
+        i.in_table = false;
+        assert_eq!(run(&i, &Calls::default()), Err(rejected.clone()));
+
+        let mut i = ok_input();
+        i.in_table = false;
+        i.writable = false;
+        let m = invalid_with_prefix(run(&i, &Calls::default()));
+        assert!(m.contains("RenderEncoder"), "{m}");
+
+        let mut i = ok_input();
+        i.writable = false;
+        i.set.same_device = false;
+        assert!(matches!(
+            run(&i, &Calls::default()),
+            Err(ContractError::Unsupported { .. })
+        ));
+
+        let mut i = ok_input();
+        i.set.same_device = false;
+        i.set.generation = GEN + 1;
+        assert_eq!(
+            run(&i, &Calls::default()),
+            Err(ContractError::DeviceMismatch)
+        );
+
+        let mut i = ok_input();
+        i.set = QuerySetOperand {
+            generation: GEN + 1,
+            ..occlusion_operand()
+        };
+        let m = invalid_with_prefix(run(&i, &Calls::default()));
+        assert!(m.contains("generation"), "{m}");
+
+        let mut i = ok_input();
+        i.set = occlusion_operand();
+        i.index = 99;
+        let m = invalid_with_prefix(run(&i, &Calls::default()));
+        assert!(m.contains("type"), "{m}");
+
+        let mut i = ok_input();
+        i.index = 99;
+        i.used = true;
+        let c = Calls::default();
+        let m = invalid_with_prefix(run(&i, &c));
+        assert!(!m.contains("already used"), "{m}");
+        assert_eq!(counts(&c).2, 0);
     }
 }
 /// N のカーネルを走らせる口の、device に触らない部品（TASK-933）。
