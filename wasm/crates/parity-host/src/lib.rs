@@ -24,6 +24,8 @@
 //! `topk-pad-after-one-finite`（core の `PAD_POSITION_INPUTS` の入力）の `.scores.bin`・`.native-scalar.bin`（部分 Top-k の 3 ケースと同じ形）と、
 //! 行列積の和の順の確かめの 3 ケース（`order-gemm-*`）それぞれの `.a.bin`・`.b.bin`・`.native-scalar.bin`・`.cpu-reference.bin`・
 //! `.simd128-order.bin`（f32 のリトルエンディアン。4 つ目は core の CPU 参照、5 つ目は [`simd128_order`] の出力。spec TASK-2447 のポインタ）と、
+//! 0 次元の GEMM の 8 ケース（`zero-gemm-*`。TASK-2449 のポインタ）それぞれの `.a.bin`・`.b.bin`・`.native-scalar.bin`
+//! （語数 0 のものは長さ 0。aarch64 で `neon` が有効なビルドでは `.native-neon.bin` も書く）と、
 //! 各ファイルの sha256 を持つ `manifest.json`。既存のファイルは上書きしない。
 
 use std::ffi::OsString;
@@ -121,6 +123,8 @@ pub enum GenError {
     NativeElementwiseNeonFailed,
     /// core の CPU 参照を作れなかった（`Err`、または f32 の出力でない）。
     CpuReferenceFailed,
+    /// 0 次元の GEMM の出力が、空または全語 `+0.0` の期待と違う。
+    ZeroDimsOutputMismatch,
 }
 
 impl fmt::Display for GenError {
@@ -138,6 +142,7 @@ impl fmt::Display for GenError {
             GenError::NativeElementwiseFailed => "error: native elementwise_scalar failed",
             GenError::NativeElementwiseNeonFailed => "error: native elementwise_simd failed",
             GenError::CpuReferenceFailed => "error: cpu reference failed",
+            GenError::ZeroDimsOutputMismatch => "error: zero-dimension gemm output is not all +0.0",
         };
         f.write_str(text)
     }
@@ -938,6 +943,145 @@ pub fn topk_record_bytes(records: &[(u32, f32)]) -> Result<Vec<u8>, GenError> {
     Ok(bytes)
 }
 
+/// 0 次元の GEMM のケースの表の 1 行。
+#[derive(Debug, Clone, Copy)]
+pub struct GemmZeroCaseSpec {
+    /// ファイル名の前半になるケース名（`[a-z0-9.-]` だけ）。
+    pub name: &'static str,
+    /// 行数。
+    pub m: usize,
+    /// 内積の長さ。
+    pub k: usize,
+    /// 列数。
+    pub n: usize,
+}
+
+/// 書き出す 0 次元の 8 ケース（TASK-2449 のポインタ）。少なくとも 1 つの寸法が 0。
+pub const GEMM_ZERO_CASES: [GemmZeroCaseSpec; 8] = [
+    GemmZeroCaseSpec {
+        name: "zero-gemm-m0",
+        m: 0,
+        k: 3,
+        n: 2,
+    },
+    GemmZeroCaseSpec {
+        name: "zero-gemm-n0",
+        m: 2,
+        k: 3,
+        n: 0,
+    },
+    GemmZeroCaseSpec {
+        name: "zero-gemm-k0",
+        m: 2,
+        k: 0,
+        n: 3,
+    },
+    GemmZeroCaseSpec {
+        name: "zero-gemm-m0-k0",
+        m: 0,
+        k: 0,
+        n: 2,
+    },
+    GemmZeroCaseSpec {
+        name: "zero-gemm-k0-n0",
+        m: 2,
+        k: 0,
+        n: 0,
+    },
+    GemmZeroCaseSpec {
+        name: "zero-gemm-m0-n0",
+        m: 0,
+        k: 3,
+        n: 0,
+    },
+    GemmZeroCaseSpec {
+        name: "zero-gemm-m0-k0-n0",
+        m: 0,
+        k: 0,
+        n: 0,
+    },
+    GemmZeroCaseSpec {
+        name: "zero-gemm-k0-wide",
+        m: 5,
+        k: 0,
+        n: 7,
+    },
+];
+
+/// 表の 1 行から入力を作る。新しい `SplitMix64::new(GEMM_INPUT_SEED)` から `a`、続けて `b` を取る（語数 0 なら空）。
+pub fn build_gemm_zero_case(spec: &GemmZeroCaseSpec) -> Result<GemmCase, GenError> {
+    let mut rng = SplitMix64::new(GEMM_INPUT_SEED);
+    let a = try_square_values(&mut rng, checked_len(spec.m, spec.k)?)?;
+    let b = try_square_values(&mut rng, checked_len(spec.k, spec.n)?)?;
+    Ok(GemmCase {
+        name: spec.name,
+        m: spec.m,
+        k: spec.k,
+        n: spec.n,
+        a,
+        b,
+    })
+}
+
+/// [`GEMM_ZERO_CASES`] の全ケースの入力を作る。
+pub fn build_gemm_zero_cases() -> Result<Vec<GemmCase>, GenError> {
+    GEMM_ZERO_CASES.iter().map(build_gemm_zero_case).collect()
+}
+
+/// 出力が、長さ m×n で全語が `+0.0` のビット列（`0x0000_0000`）のときだけ `Ok`。
+/// 期待は長さとビットの字面で置き、GEMM や参照の関数を呼んで作らない。
+pub fn check_gemm_zero_output(m: usize, n: usize, out: &[f32]) -> Result<(), GenError> {
+    if out.len() != checked_len(m, n)? || out.iter().any(|v| v.to_bits() != 0x0000_0000) {
+        return Err(GenError::ZeroDimsOutputMismatch);
+    }
+    Ok(())
+}
+
+/// 出力を番兵 `0x7fc0_beef` で埋めて `gemm_simd`（`simd` が真）か `gemm_scalar` を呼び、
+/// 字面の期待と照らして出力を返す。
+fn zero_dims_run(case: &GemmCase, simd: bool) -> Result<Vec<f32>, GenError> {
+    let err = if simd {
+        GenError::NativeNeonFailed
+    } else {
+        GenError::NativeFailed
+    };
+    let mut out = try_filled(
+        f32::from_bits(0x7fc0_beef),
+        checked_len(case.m, case.n)?,
+        err,
+    )?;
+    let result = if simd {
+        DefaultCpuOps.gemm_simd(&case.a, &case.b, case.m, case.k, case.n, &mut out)
+    } else {
+        DefaultCpuOps.gemm_scalar(&case.a, &case.b, case.m, case.k, case.n, &mut out)
+    };
+    result.map_err(|_| err)?;
+    check_gemm_zero_output(case.m, case.n, &out)?;
+    Ok(out)
+}
+
+/// 0 次元のケースの `native-neon` の参照のファイルと manifest の 2 行。
+/// aarch64 で `neon` が有効なビルドでだけ `Some` を返す。
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+fn zero_dims_neon_reference(case: &GemmCase) -> Result<Option<(OutFile, [String; 2])>, GenError> {
+    let bytes = f32_le_bytes(&zero_dims_run(case, true)?)?;
+    let name = format!("{}.native-neon.bin", case.name);
+    let lines = [
+        format!("      \"native_neon_file\": \"{name}\""),
+        format!(
+            "      \"native_neon_sha256\": \"{}\"",
+            hex(&sha256_bytes(&bytes))
+        ),
+    ];
+    Ok(Some((OutFile { name, bytes }, lines)))
+}
+
+/// `native-neon` の参照を持たないビルドでは、ファイルも鍵も書かない。
+#[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
+fn zero_dims_neon_reference(_case: &GemmCase) -> Result<Option<(OutFile, [String; 2])>, GenError> {
+    Ok(None)
+}
+
 /// f32 の列を、添字の順のリトルエンディアンのバイト列にする。
 /// 長さの掛け算が溢れるか確保できなければ `Err(GenError::EncodeFailed)`。
 pub fn f32_le_bytes(values: &[f32]) -> Result<Vec<u8>, GenError> {
@@ -962,14 +1106,28 @@ struct OutFile {
     bytes: Vec<u8>,
 }
 
-/// 1 ケースのファイル（GEMM は 3、要素ごと演算は 2〔どちらも `native-neon` の参照を書くビルドでは 1 つ多い〕、特殊値の GEMM は 4、特殊値の要素ごと演算は 3、部分 Top-k は 2）と、manifest の 1 要素の文字列。
+/// 1 ケースのファイル（GEMM と 0 次元の GEMM は 3、要素ごと演算は 2〔どちらも `native-neon` の参照を書くビルドでは 1 つ多い〕、特殊値の GEMM は 4、特殊値の要素ごと演算は 3、部分 Top-k は 2）と、manifest の 1 要素の文字列。
 struct CaseOutput {
     files: Vec<OutFile>,
     manifest_entry: String,
 }
 
 fn case_output(case: &GemmCase) -> Result<CaseOutput, GenError> {
-    let native = native_scalar(case)?;
+    gemm_output_with(case, "gemm", native_scalar(case)?, neon_reference(case)?)
+}
+
+/// 0 次元の GEMM の 1 ケースの出力。参照は番兵で埋めた出力から作り、字面の期待と照らしてから書く。
+fn gemm_zero_case_output(case: &GemmCase) -> Result<CaseOutput, GenError> {
+    let native = zero_dims_run(case, false)?;
+    gemm_output_with(case, "gemm-zero", native, zero_dims_neon_reference(case)?)
+}
+
+fn gemm_output_with(
+    case: &GemmCase,
+    kind: &str,
+    native: Vec<f32>,
+    neon: Option<(OutFile, [String; 2])>,
+) -> Result<CaseOutput, GenError> {
     let a_file = format!("{}.a.bin", case.name);
     let b_file = format!("{}.b.bin", case.name);
     let n_file = format!("{}.native-scalar.bin", case.name);
@@ -978,7 +1136,7 @@ fn case_output(case: &GemmCase) -> Result<CaseOutput, GenError> {
     let n_bytes = f32_le_bytes(&native)?;
     let mut lines = vec![
         format!("      \"name\": \"{}\"", case.name),
-        "      \"kind\": \"gemm\"".to_string(),
+        format!("      \"kind\": \"{kind}\""),
         format!("      \"m\": {}", case.m),
         format!("      \"k\": {}", case.k),
         format!("      \"n\": {}", case.n),
@@ -986,7 +1144,6 @@ fn case_output(case: &GemmCase) -> Result<CaseOutput, GenError> {
         format!("      \"b_file\": \"{b_file}\""),
         format!("      \"native_scalar_file\": \"{n_file}\""),
     ];
-    let neon = neon_reference(case)?;
     if let Some((_, neon_lines)) = &neon {
         lines.push(neon_lines[0].clone());
     }
@@ -1325,7 +1482,7 @@ fn write_new(path: &Path, bytes: &[u8]) -> Result<(), GenError> {
     file.write_all(bytes).map_err(|_| GenError::WriteFailed)
 }
 
-/// `dir` に GEMM と部分 Top-k の 3 ケースずつ、要素ごと演算の 3 ケース、-0.0 を含む部分 Top-k の 6 ケース、特殊値の GEMM の 14 ケース、特殊値の要素ごと演算の 2 ケース、`topk-e-3` と番兵が出る部分 Top-k の 1 ケース、行列積の和の順の確かめの 3 ケースの入力・参照・`manifest.json` を書く。
+/// `dir` に GEMM と部分 Top-k の 3 ケースずつ、要素ごと演算の 3 ケース、-0.0 を含む部分 Top-k の 6 ケース、特殊値の GEMM の 14 ケース、特殊値の要素ごと演算の 2 ケース、`topk-e-3` と番兵が出る部分 Top-k の 1 ケース、0 次元の GEMM の 8 ケース（`zero-gemm-*`。TASK-2449 のポインタ）、行列積の和の順の確かめの 3 ケースの入力・参照・`manifest.json` を書く。
 ///
 /// 入力と参照を全部作ってから、書く名前の不在を確かめ、`.bin`、最後に `manifest.json` の順に書く。
 pub fn generate(dir: &Path) -> Result<(), GenError> {
@@ -1356,6 +1513,9 @@ pub fn generate(dir: &Path) -> Result<(), GenError> {
     }
     for case in &build_topk_sentinel_cases()? {
         outputs.push(topk_case_output(case)?);
+    }
+    for case in &build_gemm_zero_cases()? {
+        outputs.push(gemm_zero_case_output(case)?);
     }
     for case in &build_order_cases()? {
         outputs.push(gemm_order_case_output(case)?);

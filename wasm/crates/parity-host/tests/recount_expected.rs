@@ -292,3 +292,24 @@ fn order_simd_rows_equal_to_native_reference_fail() {
         assert!(nonzero.iter().any(|l| l.starts_with(&id)), "{case}: {out}");
     }
 }
+
+#[test]
+fn zero_dims_row_with_negative_zero_fails() {
+    // k が 0 の行の出力の 1 語が `-0.0` なら、完全一致の比べで失敗にする（spec TASK-2449 のポインタ）。
+    let (code, out, err) = run("zero-neg", false, |mut r| {
+        let i = r
+            .iter()
+            .position(|(r, _)| r.id == "zero-gemm-k0-simd128-gemm-simd")
+            .unwrap();
+        r[i].1[0..4].copy_from_slice(&0x8000_0000u32.to_le_bytes());
+        r
+    });
+    assert_eq!(code, 1, "{out}{err}");
+    assert!(out.contains("nonzero=1"), "{out}");
+    assert!(
+        out.lines()
+            .any(|l| l.starts_with("recount: zero-gemm-k0-simd128-gemm-simd")
+                && l.contains("mismatches=1")),
+        "{out}"
+    );
+}

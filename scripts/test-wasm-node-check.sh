@@ -620,11 +620,11 @@ bundled_check bundled "${fix}/bundled-real.json"
 check "22 bundled cases table names exactly the cases the generated rows use" "$(python3 -I -c 'import json,sys
 d = json.load(open(sys.argv[1]))
 sys.exit(0 if {c["name"] for c in d["cases"]} == {r["case"] for r in d["rows"] if "case" in r} and len(d["cases"]) == len({c["name"] for c in d["cases"]}) else 1)' "${CASES_REAL}" && echo 0 || echo 1)"
-# 実物の生成の行（export が gemm_ で始まる行）は 17 ケース × 4 組の 68 行と、和の順の確かめの 3 ケース × 3 組の 9 行に
-# ちょうど等しい（ほかの種類の行は数えない）（TASK-999・TASK-2447）
-check "22 bundled generated rows are exactly 17 cases x (scalar gemm_scalar, scalar gemm_simd, simd128 gemm_scalar, simd128 gemm_simd) and 3 order cases x (simd128 gemm_simd, scalar gemm_simd, scalar gemm_scalar)" "$(python3 -I -c 'import json,sys
+# 実物の生成の行（export が gemm_ で始まる行）は 25 ケース × 4 組の 100 行と、和の順の確かめの 3 ケース × 3 組の 9 行に
+# ちょうど等しい（ほかの種類の行は数えない）（TASK-999・TASK-2447・TASK-2449）
+check "22 bundled generated rows are exactly 25 cases x (scalar gemm_scalar, scalar gemm_simd, simd128 gemm_scalar, simd128 gemm_simd) and 3 order cases x (simd128 gemm_simd, scalar gemm_simd, scalar gemm_scalar)" "$(python3 -I -c 'import json,sys
 rows = [r for r in json.load(open(sys.argv[1]))["rows"] if str(r.get("export", "")).startswith("gemm_") and r.get("reference_source") == "native-scalar"]
-want = sorted([(c, e, b) for c in ("gemm-64", "gemm-256", "gemm-37x41x53", "special-gemm-g-01", "special-gemm-g-02", "special-gemm-g-03", "special-gemm-g-04", "special-gemm-g-05", "special-gemm-g-06", "special-gemm-g-07", "special-gemm-g-08", "special-gemm-g-09", "special-gemm-g-10", "special-gemm-g-11", "special-gemm-g-12", "special-gemm-g-13", "special-gemm-e-1") for e, b in (("gemm_scalar", "scalar"), ("gemm_simd", "scalar"), ("gemm_scalar", "simd128"), ("gemm_simd", "simd128"))] + [(c, e, b) for c in ("order-gemm-64", "order-gemm-256", "order-gemm-37x41x53") for e, b in (("gemm_simd", "simd128"), ("gemm_simd", "scalar"), ("gemm_scalar", "scalar"))])
+want = sorted([(c, e, b) for c in ("gemm-64", "gemm-256", "gemm-37x41x53", "special-gemm-g-01", "special-gemm-g-02", "special-gemm-g-03", "special-gemm-g-04", "special-gemm-g-05", "special-gemm-g-06", "special-gemm-g-07", "special-gemm-g-08", "special-gemm-g-09", "special-gemm-g-10", "special-gemm-g-11", "special-gemm-g-12", "special-gemm-g-13", "special-gemm-e-1", "zero-gemm-m0", "zero-gemm-n0", "zero-gemm-k0", "zero-gemm-m0-k0", "zero-gemm-k0-n0", "zero-gemm-m0-n0", "zero-gemm-m0-k0-n0", "zero-gemm-k0-wide") for e, b in (("gemm_scalar", "scalar"), ("gemm_simd", "scalar"), ("gemm_scalar", "simd128"), ("gemm_simd", "simd128"))] + [(c, e, b) for c in ("order-gemm-64", "order-gemm-256", "order-gemm-37x41x53") for e, b in (("gemm_simd", "simd128"), ("gemm_simd", "scalar"), ("gemm_scalar", "scalar"))])
 got = sorted((r.get("case"), r.get("export"), r.get("build")) for r in rows)
 sys.exit(0 if got == want else 1)' "${CASES_REAL}" && echo 0 || echo 1)"
 # 実物の部分 Top-k の行（export が topk_ で始まる行）は 42 組にちょうど等しい（TASK-996・TASK-2451・TASK-999）
