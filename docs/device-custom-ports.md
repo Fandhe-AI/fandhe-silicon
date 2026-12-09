@@ -66,3 +66,25 @@ cargo test -p fandhe-silicon-upper --features native-blocking-wait --test custom
 ```sh
 cargo test -p fandhe-silicon-core --features test-support --test capability_custom_ports
 ```
+
+## Metal の返し（3/6）
+
+`crates/contract/src/backend_metal.rs` の `metal_capability_of` が、WebGPU の口の分岐の直後、表と捕捉の値を引く前に 3 つの鍵を返す。`graphics` の有無・捕捉の値・probe の結果・台帳によらず値は同じで、`query`・`query_ex` はこの関数を通る（`metal_capability_with_probe`・`metal_capability_with_ledger` を経ても変わらない）。
+
+| 鍵 | 返す値 |
+| -- | ------ |
+| `API_DEVICE_AS_CUSTOM`・`API_DEVICE_FROM_CUSTOM` | `CUSTOM_PORT_AVAILABLE` |
+| `API_INSTANCE_FROM_CORE` | `CORE_PORT_UNSUPPORTED` |
+
+試験は `custom_port_tests`（device に触れない。どの OS でも流れる）。
+
+| 試験 | feature | 確かめること |
+| ---- | ------- | ------------ |
+| `custom_ports_return_the_fixed_value_for_every_capture_and_probe` | なし | 全捕捉・全 probe・台帳で値が固定 |
+| `custom_ports_are_outside_every_key_list_table_probe_and_ledger` | なし | 鍵の一覧・3 つの表・probe の登録・台帳のどれにも無い |
+| `custom_ports_pass_the_common_check` | `test-support` | `check_custom_ports` と `check_query` が通る |
+| `other_keys_keep_their_values` | なし・`graphics` | ほかの鍵の値が変わらない |
+
+```sh
+cargo test -p fandhe-silicon-contract --features backend-metal,test-support --lib custom_port_tests
+```
