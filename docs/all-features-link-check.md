@@ -59,3 +59,35 @@ manifest は cargo が解釈した JSON を読むので、TOML の書き方の�
 - 手順の表の 5 コマンド: いずれも終了コード 0。`cargo test` の通過は `backend-vulkan,backend-cuda` が 604 件、`backend-vulkan` が 348 件、`backend-cuda` が 412 件（失敗 0 件）
 
 確かめた base は `51e1834`。
+
+## 完了の条件の確かめ（2/2）（TASK-230）
+
+private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks.md` の TASK-230 を指す。
+
+時点のコミット: `cadead4f`（1/2 の squash、#21976）。`docs/spec` の gitlink は `c4ee3ed8`。
+(2)(3) は作業木（`origin/main` の `af5ecaf1`）で流した結果で、時点のコミットとは別。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| 1 | 試験の宣言 | `git grep -n 'fn <名前>' cadead4f -- crates/contract/tests/loader_features.rs` | 下の表の 8 本 |
+| 2 | 試験の実行 | `cargo test -p fandhe-silicon-contract --test loader_features` | `test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out` |
+| 3 | 全 feature の型検査 | `cargo check --workspace --all-features --locked` | 終了コード 0。末尾の行は `Finished` で始まる `dev` profile の行 |
+| 4 | 依存 0・unsafe 0 | `git diff --stat cadead4f^ cadead4f -- Cargo.lock deps-approved.toml`、`git diff -U0 cadead4f^ cadead4f -- crates` の `unsafe` を含む行の数、`make deps-check` | 1 つ目は出力なし、2 つ目は 0、`make deps-check` は終了コード 0 |
+| 5 | main の push の CI | `gh run view 48419438692 --json conclusion,event,headBranch,headSha`（run の番号 4561）、`git log --format=%h 32b215ee` に `cadead4f` が含まれるか | event `push`・branch `main`・conclusion `success`、headSha `32b215ee81a6842e00b2694d43ba412a856f3edd`。`cadead4f` はその祖先 |
+| 6 | CI のログの試験の行 | `gh run view --job 148720589466 --log`（`make verify (fmt + clippy + test)`）と `gh run view --job 148720930988 --log`（`make verify + build-profiles (macos-latest)`）を (1) の 8 本の名前で grep | どちらも `test <名前> ... ok` の行が 208 行（8 本 × 26 回）。`FAILED` は 0 行。例: `test the_manifest_declares_the_dynamic_loading_features ... ok` |
+
+(1) の表。行は `cadead4f` の時点。
+
+| 試験の名前 | 行 |
+| ---------- | -- |
+| `the_manifest_declares_the_dynamic_loading_features` | 390 |
+| `a_static_linking_feature_is_reported` | 396 |
+| `a_changed_cudarc_feature_set_is_reported` | 404 |
+| `default_features_left_on_is_reported` | 430 |
+| `unreadable_shapes_are_reported` | 440 |
+| `a_feature_added_through_the_features_table_is_reported` | 463 |
+| `a_feature_added_through_a_renamed_dependency_is_reported` | 475 |
+| `escaped_or_quoted_toml_forms_reach_the_same_check` | 492 |
+
+(4) の `cadead4f^` は、1/2 の 1 つ前のコミット。
+(6) の macOS の job は `.github/workflows/ci.yml` の `if: ${{ !cancelled() && github.event_name != 'pull_request' }}` により、PR では走らず push で走る。
