@@ -106,30 +106,43 @@ pub fn judge_false_positive(classes: &[HarmlessClass]) -> Result<FalsePositiveRe
             HarmlessClass::NotRun { reason } => inc(not_run.entry(reason.clone()).or_insert(0))?,
         }
     }
-    let not_run: Vec<(String, u64)> = not_run.into_iter().collect();
-    let denominator = f
-        .checked_add(n)
-        .and_then(|v| v.checked_add(u))
+    let mut r = judge_false_positive_counts(f, n, u)?;
+    r.not_run = not_run.into_iter().collect();
+    Ok(r)
+}
+
+/// 誤検出・陰性・判定不能の件数から偽陽性率の下限・上限とラベルを出す。規則は [`judge_false_positive`] と同じ。
+///
+/// 分母が 0 のときは `Err` にせず、`bounds` を `None`、理由 `REASON_EMPTY_DENOMINATOR` の判定不能で返す。
+/// 流していないは空で返す。分母があふれたら `Overflow` を返す。
+pub fn judge_false_positive_counts(
+    false_positive: u64,
+    negative: u64,
+    indeterminate: u64,
+) -> Result<FalsePositiveResult, DetectError> {
+    let denominator = false_positive
+        .checked_add(negative)
+        .and_then(|v| v.checked_add(indeterminate))
         .ok_or(DetectError::Overflow)?;
     if denominator == 0 {
         return Ok(FalsePositiveResult {
-            false_positive: f,
-            negative: n,
-            indeterminate: u,
-            not_run,
+            false_positive,
+            negative,
+            indeterminate,
+            not_run: Vec::new(),
             bounds: None,
             label: RateLabel::Indeterminate {
                 reason: REASON_EMPTY_DENOMINATOR,
             },
         });
     }
-    let b = bounds(f, n, u)?;
+    let b = bounds(false_positive, negative, indeterminate)?;
     let label = false_positive_label(&b)?;
     Ok(FalsePositiveResult {
-        false_positive: f,
-        negative: n,
-        indeterminate: u,
-        not_run,
+        false_positive,
+        negative,
+        indeterminate,
+        not_run: Vec::new(),
         bounds: Some(b),
         label,
     })
@@ -306,6 +319,35 @@ mod tests {
     fn judge_not_run_only_is_indeterminate_without_bounds() {
         let r = judge_false_positive(&[nr("a"), nr("a")]).unwrap();
         assert_eq!(r.not_run, vec![("a".to_string(), 2)]);
+        assert_eq!(r.bounds, None);
+        assert_eq!(
+            r.label,
+            RateLabel::Indeterminate {
+                reason: REASON_EMPTY_DENOMINATOR
+            }
+        );
+    }
+
+    #[test]
+    fn counts_match_class_list() {
+        for (f, n, u) in [(0, 20, 0), (1, 19, 0), (1, 18, 0), (0, 18, 2), (0, 0, 0)] {
+            let mut v = vec![HarmlessClass::FalsePositive; f];
+            v.extend(vec![HarmlessClass::Negative; n]);
+            v.extend(vec![HarmlessClass::Indeterminate; u]);
+            assert_eq!(
+                judge_false_positive(&v),
+                judge_false_positive_counts(f as u64, n as u64, u as u64)
+            );
+        }
+    }
+
+    #[test]
+    fn counts_overflow_and_empty() {
+        assert_eq!(
+            judge_false_positive_counts(u64::MAX, 1, 0),
+            Err(DetectError::Overflow)
+        );
+        let r = judge_false_positive_counts(0, 0, 0).unwrap();
         assert_eq!(r.bounds, None);
         assert_eq!(
             r.label,
