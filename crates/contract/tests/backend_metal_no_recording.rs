@@ -492,6 +492,10 @@ const DESCRIPTOR_SAFETY_MARKER: &str = "texture2DDescriptorWithPixelFormat_width
 /// 記述子を作る呼び出しの `// SAFETY:` が含んでいなければならない、根拠の語句。
 const DESCRIPTOR_SAFETY_RATIONALE: &[&str] = &["幅と高さ", "定数", "この関数の中だけ"];
 
+/// 取り込み・取り出しの device の要る試験の部品の `// SAFETY:` を見分ける語句。
+/// 試験の部品は `native_handles_device_tests` の中にだけ 5 件あり、本体の `// SAFETY:` の数え上げからは外す。
+const NATIVE_HANDLES_TEST_SAFETY_MARKER: &str = "試験の部品:";
+
 /// ネイティブのテクスチャの retain に結びつく `// SAFETY:` を見分ける語句（`contents()` の外）。
 const NATIVE_TEXTURE_SAFETY_MARKER: &str = "Retained::retain";
 
@@ -636,6 +640,7 @@ fn backend_metal_contents_safety_comments_state_the_completed_submission_rationa
                 && !flat.contains(DESCRIPTOR_SAFETY_MARKER)
                 && !flat.contains(TEXTURE_PLAN_SAFETY_MARKER)
                 && !flat.contains(NATIVE_TEXTURE_SAFETY_MARKER)
+                && !flat.contains(NATIVE_HANDLES_TEST_SAFETY_MARKER)
                 && !flat.contains(COLOR_ATTACHMENT_SAFETY_MARKER)
                 && !flat.contains(COUNTER_SAMPLE_SAFETY_MARKER)
                 && !flat.contains(RESOLVE_SAFETY.0)
@@ -939,6 +944,44 @@ fn backend_metal_submission_is_registered_before_the_commit() {
         pending < uses && uses < commit && commit < end,
         "register before commit: pending {pending}, uses {uses}, commit {commit}, end {end}\n{FIX_HINT}"
     );
+}
+
+#[test]
+fn backend_metal_native_handles_test_safety_comments_stay_in_the_test_module() {
+    let module_start = SOURCE
+        .lines()
+        .position(|line| {
+            line.trim_start()
+                .starts_with("mod native_handles_device_tests")
+        })
+        .expect("native_handles_device_tests")
+        + 1;
+    // module は 4 スペースの字下げで置かれ、同じ字下げの `}` だけの行で閉じる。
+    let module_end = SOURCE
+        .lines()
+        .enumerate()
+        .skip(module_start)
+        .find(|(_, line)| *line == "    }")
+        .map(|(index, _)| index + 1)
+        .expect("end of native_handles_device_tests");
+    let comments = safety_comments();
+    let parts: Vec<_> = comments
+        .iter()
+        .filter(|(_, text)| flatten(text).contains(NATIVE_HANDLES_TEST_SAFETY_MARKER))
+        .collect();
+    assert_eq!(
+        parts.len(),
+        5,
+        "expected exactly five `// SAFETY:` comments for `{NATIVE_HANDLES_TEST_SAFETY_MARKER}`"
+    );
+    let misses: Vec<String> = parts
+        .iter()
+        .filter(|(no, _)| !(module_start..module_end).contains(no))
+        .map(|(no, _)| {
+            format!("src/backend_metal.rs:{no}: a test part SAFETY comment is outside `native_handles_device_tests`")
+        })
+        .collect();
+    assert!(misses.is_empty(), "{}", misses.join("\n"));
 }
 
 #[test]

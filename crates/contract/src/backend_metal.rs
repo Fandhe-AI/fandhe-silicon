@@ -16293,6 +16293,507 @@ mod imp {
         }
     }
 
+    /// ネイティブの物を受け渡す 3 つの口と 5 つの鍵の値の device の要る確かめ（TASK-198 のポインタ）。
+    #[cfg(all(test, feature = "native-handles"))]
+    mod native_handles_device_tests {
+        use super::*;
+        use fandhe_silicon_core::capability::{
+            API_DEVICE_AS_HAL, API_DEVICE_CREATE_BUFFER_FROM_HAL,
+            API_DEVICE_CREATE_TEXTURE_FROM_HAL, API_INSTANCE_AS_HAL, API_INSTANCE_FROM_HAL,
+            NATIVE_PORT_AVAILABLE, NATIVE_PORT_NO_API, NATIVE_PORT_NOT_BUILT,
+        };
+        use fandhe_silicon_core::device::{NativeDeviceHandle, as_custom};
+        #[cfg(feature = "graphics")]
+        use fandhe_silicon_core::texture::{TextureDimension, TextureExtent, TextureUsage};
+        use std::ffi::c_void;
+
+        const LEN: u64 = 64;
+        #[cfg(feature = "graphics")]
+        const W: u32 = 64;
+        #[cfg(feature = "graphics")]
+        const H: u32 = 32;
+
+        type NativeBuffer = Retained<ProtocolObject<dyn MTLBuffer>>;
+        #[cfg(feature = "graphics")]
+        type NativeTexture = Retained<ProtocolObject<dyn MTLTexture>>;
+
+        /// Metal の device を内側に持たない値。取り出す口と取り込む口が `InvalidCombination` で拒むことの確かめに使う。
+        struct NotMetal(Box<dyn Device>);
+
+        impl Capabilities for NotMetal {
+            fn query(&self, key: FeatureId) -> CapabilityLevel {
+                self.0.query(key)
+            }
+
+            fn limits(&self) -> &LimitsTable {
+                self.0.limits()
+            }
+        }
+
+        impl Device for NotMetal {
+            fn backend(&self) -> BackendKind {
+                self.0.backend()
+            }
+
+            fn ownership(&self) -> &DeviceOwnership {
+                self.0.ownership()
+            }
+
+            fn generation(&self) -> u64 {
+                self.0.generation()
+            }
+
+            fn memory(&self) -> &dyn MemoryOps {
+                self.0.memory()
+            }
+
+            fn queue(&self) -> &dyn CommandQueue {
+                self.0.queue()
+            }
+
+            fn diagnostics(&self) -> DeviceDiagnostics {
+                self.0.diagnostics()
+            }
+        }
+
+        /// 試験専用。落とすと溜めたコマンドバッファを必ず確定し、巻き戻りでも device の破棄が待ちで止まらない。
+        struct HeldCommits<'a>(&'a MetalDevice);
+
+        impl Drop for HeldCommits<'_> {
+            fn drop(&mut self) {
+                self.0.release_held_commits();
+            }
+        }
+
+        fn request(profile: Profile, ownership: DeviceOwnership) -> Box<dyn Device> {
+            MetalDeviceProvider::request(DeviceRequest {
+                backend: BackendKind::Metal,
+                profile,
+                ownership,
+            })
+            .expect("request")
+        }
+
+        fn metal_of(device: &dyn Device) -> &MetalDevice {
+            as_custom::<MetalDevice>(device).expect("MetalDevice")
+        }
+
+        fn new_device() -> MetalDevice {
+            let device = MTLCreateSystemDefaultDevice().expect("default device");
+            let queue = device.newCommandQueue().expect("queue");
+            MetalDevice::new(
+                __backend_next_device_id().expect("id"),
+                take_next(&NEXT_GENERATION).expect("generation"),
+                String::new(),
+                LimitsTable {
+                    max_buffer_bytes: 1 << 20,
+                    max_dispatch_dims: [u32::MAX; 3],
+                    max_texture_size: MAX_TEXTURE_SIZE,
+                },
+                device,
+                queue,
+            )
+        }
+
+        fn rw() -> BufferUsage {
+            BufferUsage::STORAGE | BufferUsage::UPLOAD | BufferUsage::DOWNLOAD
+        }
+
+        fn ramp() -> Vec<u8> {
+            (0..LEN as u8).collect()
+        }
+
+        fn read_back(device: &dyn Device, handle: &BufferHandle) -> Vec<u8> {
+            let (tx, rx) = std::sync::mpsc::channel();
+            device.memory().download_async(
+                handle,
+                0,
+                handle.size(),
+                Box::new(move |result| {
+                    let _ = tx.send(result);
+                }),
+            );
+            rx.recv().expect("callback").expect("download")
+        }
+
+        fn objects(
+            device: &dyn Device,
+        ) -> Result<super::super::NativeDeviceObjects<'_>, ContractError> {
+            // SAFETY: 試験の部品: 返す値は試験の中で `device` より長く持たず、ポインタを読み比べるだけで
+            // 物を壊さず置き換えない。試験は 1 スレッドで、基盤の操作と並べない。
+            unsafe { native_device_objects(device) }
+        }
+
+        fn native_buffer(
+            metal: &MetalDevice,
+            len: usize,
+            options: MTLResourceOptions,
+        ) -> NativeBuffer {
+            metal
+                .device
+                .newBufferWithLength_options(len, options)
+                .expect("native buffer")
+        }
+
+        fn native_bytes(buffer: &NativeBuffer, len: usize) -> Vec<u8> {
+            // SAFETY: 試験の部品: `buffer` は shared の物で CPU から読め、`len` は `length()` 以下である。
+            // 読む間にその物を使う投入は無い（完了を待った後か、投入していない）。
+            unsafe { std::slice::from_raw_parts(buffer.contents().as_ptr().cast::<u8>(), len) }
+                .to_vec()
+        }
+
+        fn buffer_ptr(buffer: Option<&NativeBuffer>) -> *mut c_void {
+            buffer.map_or(std::ptr::null_mut(), |b| {
+                Retained::as_ptr(b).cast::<c_void>().cast_mut()
+            })
+        }
+
+        fn import_buffer(
+            device: &dyn Device,
+            buffer: Option<&NativeBuffer>,
+            byte_len: u64,
+        ) -> Result<BufferHandle, ContractError> {
+            // SAFETY: 試験の部品: `Some` は試験が持つ `Retained` の生きた `MTLBuffer` を指し、取り込んだ後も
+            // 試験の終わりまで呼び出し元が参照を持ち壊さず置き換えない。`None` の null は口が物に触れる前に拒む。
+            // 同じ物を 2 度取り込まず、基盤の使用中に CPU で中身を書かない。
+            unsafe { buffer_from_native(device, buffer_ptr(buffer), byte_len, rw()) }
+        }
+
+        fn is_invalid<T>(result: &Result<T, ContractError>) -> bool {
+            matches!(result, Err(ContractError::InvalidArgument(_)))
+        }
+
+        #[cfg(feature = "graphics")]
+        fn texture_desc(
+            width: u32,
+            format: TextureFormat,
+            usage: TextureUsage,
+        ) -> TextureDescriptor<'static> {
+            TextureDescriptor::new(
+                TextureDimension::D2,
+                TextureExtent {
+                    width,
+                    height: H,
+                    depth_or_array_layers: 1,
+                },
+                format,
+                usage,
+            )
+        }
+
+        #[cfg(feature = "graphics")]
+        fn native_texture(metal: &MetalDevice) -> NativeTexture {
+            let format = metal_texture_format(TextureFormat::Rgba8Unorm).expect("format");
+            // SAFETY: 試験の部品: 幅 `W` と高さ `H` は 0 でない定数で、mipmap なしの 2D の記述子を作るだけである。
+            // 作った記述子はこの関数の中だけで使い、外へ渡さない。
+            let descriptor = unsafe {
+                MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(
+                    format, W as usize, H as usize, false,
+                )
+            };
+            descriptor.setStorageMode(MTLStorageMode::Private);
+            descriptor.setUsage(MTLTextureUsage::ShaderRead);
+            metal
+                .device
+                .newTextureWithDescriptor(&descriptor)
+                .expect("native texture")
+        }
+
+        #[cfg(feature = "graphics")]
+        fn import_texture(
+            device: &dyn Device,
+            texture: Option<&NativeTexture>,
+            desc: &TextureDescriptor<'_>,
+        ) -> Result<TextureHandle, ContractError> {
+            let pointer = texture.map_or(std::ptr::null_mut(), |t| {
+                Retained::as_ptr(t).cast::<c_void>().cast_mut()
+            });
+            // SAFETY: 試験の部品: `Some` は試験が持つ `Retained` の生きた `MTLTexture` を指し、取り込んだ後も
+            // 試験の終わりまで呼び出し元が参照を持ち壊さず置き換えない。`None` の null は口が物に触れる前に拒む。
+            unsafe { texture_from_native(device, pointer, desc) }
+        }
+
+        // TASK-198 のポインタ。
+        /// 取り出したポインタが基盤の device・コマンドキューと一致し、3 つの所有形態のどれでも取れる。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn native_objects_match_the_base_device_and_queue() {
+            let mut profiles = vec![Profile::ComputeOnly];
+            if cfg!(feature = "graphics") {
+                profiles.push(Profile::Graphics);
+            }
+            for profile in profiles {
+                let device = request(profile, DeviceOwnership::ProductIndependent);
+                let metal = metal_of(&*device);
+                let got = objects(&*device).expect("objects");
+                assert_eq!(
+                    got.device_ptr(),
+                    Retained::as_ptr(&metal.device).cast::<c_void>().cast_mut()
+                );
+                assert_eq!(
+                    got.command_queue_ptr(),
+                    Retained::as_ptr(&metal.queue).cast::<c_void>().cast_mut()
+                );
+                assert!(!got.device_ptr().is_null() && !got.command_queue_ptr().is_null());
+                device.destroy();
+            }
+
+            let shared = request(Profile::ComputeOnly, DeviceOwnership::Shared);
+            let inner = &as_custom::<SharedMetalDevice>(&*shared)
+                .expect("SharedMetalDevice")
+                .inner;
+            let got = objects(&*shared).expect("objects");
+            assert_eq!(
+                got.device_ptr(),
+                Retained::as_ptr(&inner.device).cast::<c_void>().cast_mut()
+            );
+            assert_eq!(
+                got.command_queue_ptr(),
+                Retained::as_ptr(&inner.queue).cast::<c_void>().cast_mut()
+            );
+            shared.destroy();
+
+            let given = MTLCreateSystemDefaultDevice().expect("default device");
+            let imported = request(
+                Profile::ComputeOnly,
+                DeviceOwnership::Imported {
+                    native: NativeDeviceHandle::new(given.clone()),
+                },
+            );
+            let got = objects(&*imported).expect("objects");
+            assert_eq!(
+                got.device_ptr(),
+                Retained::as_ptr(&given).cast::<c_void>().cast_mut()
+            );
+            assert!(!got.command_queue_ptr().is_null());
+            imported.destroy();
+        }
+
+        // TASK-198 のポインタ。
+        /// Metal の device でない値は、取り出す口と取り込む口のどれも `InvalidCombination` で拒む。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn a_non_metal_device_is_rejected() {
+            let inner = request(Profile::ComputeOnly, DeviceOwnership::ProductIndependent);
+            let other = NotMetal(request(
+                Profile::ComputeOnly,
+                DeviceOwnership::ProductIndependent,
+            ));
+            assert!(matches!(
+                objects(&other),
+                Err(ContractError::InvalidCombination(_))
+            ));
+            let native =
+                native_buffer(metal_of(&*inner), 16, MTLResourceOptions::StorageModeShared);
+            assert!(matches!(
+                import_buffer(&other, Some(&native), 16),
+                Err(ContractError::InvalidCombination(_))
+            ));
+            #[cfg(feature = "graphics")]
+            {
+                let texture = native_texture(metal_of(&*inner));
+                let desc =
+                    texture_desc(W, TextureFormat::Rgba8Unorm, TextureUsage::TEXTURE_BINDING);
+                assert!(matches!(
+                    import_texture(&other, Some(&texture), &desc),
+                    Err(ContractError::InvalidCombination(_))
+                ));
+            }
+            other.0.destroy();
+            inner.destroy();
+        }
+
+        // TASK-198 のポインタ。
+        /// 取り込んだテクスチャの handle が記述子の値を返し、`destroy_texture` の後も元の物を読める。
+        #[cfg(feature = "graphics")]
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn imported_texture_answers_the_descriptor_and_survives_destroy() {
+            let device = request(Profile::Graphics, DeviceOwnership::ProductIndependent);
+            let native = native_texture(metal_of(&*device));
+            let desc = texture_desc(W, TextureFormat::Rgba8Unorm, TextureUsage::TEXTURE_BINDING);
+            let handle = import_texture(&*device, Some(&native), &desc).expect("import");
+            assert_eq!(
+                handle.size(),
+                TextureExtent {
+                    width: W,
+                    height: H,
+                    depth_or_array_layers: 1
+                }
+            );
+            assert_eq!(handle.width(), W);
+            assert_eq!(handle.height(), H);
+            assert_eq!(handle.depth_or_array_layers(), 1);
+            assert_eq!(handle.mip_level_count(), desc.mip_level_count);
+            assert_eq!(handle.sample_count(), desc.sample_count);
+            assert_eq!(handle.dimension(), TextureDimension::D2);
+            assert_eq!(handle.format(), TextureFormat::Rgba8Unorm);
+            assert_eq!(handle.usage(), TextureUsage::TEXTURE_BINDING);
+            device.textures().expect("textures").destroy_texture(handle);
+            assert_eq!(native.width(), W as usize);
+            assert_eq!(native.height(), H as usize);
+            device.destroy();
+        }
+
+        // TASK-198 のポインタ。
+        /// 性質の合わない記述子と null は `InvalidArgument` で拒まれ、拒否の後の識別子が飛ばない。
+        #[cfg(feature = "graphics")]
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn mismatched_textures_are_rejected_without_skipping_ids() {
+            let device = request(Profile::Graphics, DeviceOwnership::ProductIndependent);
+            let native = native_texture(metal_of(&*device));
+            let good = texture_desc(W, TextureFormat::Rgba8Unorm, TextureUsage::TEXTURE_BINDING);
+            let first = import_texture(&*device, Some(&native), &good).expect("import");
+            let next_id = first.__backend_id() + 1;
+            let textures = device.textures().expect("textures");
+            textures.destroy_texture(first);
+
+            let wrong_width = texture_desc(
+                W + 1,
+                TextureFormat::Rgba8Unorm,
+                TextureUsage::TEXTURE_BINDING,
+            );
+            let wrong_format =
+                texture_desc(W, TextureFormat::Bgra8Unorm, TextureUsage::TEXTURE_BINDING);
+            let wrong_usage = texture_desc(
+                W,
+                TextureFormat::Rgba8Unorm,
+                TextureUsage::TEXTURE_BINDING | TextureUsage::STORAGE_BINDING,
+            );
+            for desc in [&wrong_width, &wrong_format, &wrong_usage] {
+                assert!(is_invalid(&import_texture(&*device, Some(&native), desc)));
+            }
+            assert!(is_invalid(&import_texture(&*device, None, &good)));
+
+            let created = textures.create_texture(&good).expect("create_texture");
+            assert_eq!(created.__backend_id(), next_id);
+            textures.destroy_texture(created);
+            device.destroy();
+        }
+
+        // TASK-198 のポインタ。
+        /// 取り込んだ shared のバッファへ書き込み、読み戻せる。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn imported_buffer_round_trips() {
+            let device = new_device();
+            let native =
+                native_buffer(&device, LEN as usize, MTLResourceOptions::StorageModeShared);
+            let handle = import_buffer(&device, Some(&native), LEN).expect("import");
+            device.upload(&handle, 0, &ramp()).expect("upload");
+            assert_eq!(read_back(&device, &handle), ramp());
+            device.free(handle);
+        }
+
+        // TASK-198 のポインタ。
+        /// 取り込んだ物の `free` は、中身を 0 にせず、再利用の一覧にも確保 API の回数にも触れない。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn freeing_an_imported_buffer_keeps_its_contents_and_the_pool() {
+            let device = new_device();
+            let native =
+                native_buffer(&device, LEN as usize, MTLResourceOptions::StorageModeShared);
+            let handle = import_buffer(&device, Some(&native), LEN).expect("import");
+            let sample = vec![0xA5_u8; LEN as usize];
+            device.upload(&handle, 0, &sample).expect("upload");
+            let pool_before = device.test_pool_len();
+            let calls_before = device.test_native_allocation_calls();
+            device.free(handle);
+            assert_eq!(device.test_pending_release_count(), 0);
+            assert_eq!(device.test_pool_len(), pool_before);
+            assert_eq!(device.test_native_allocation_calls(), calls_before);
+            assert_eq!(native_bytes(&native, LEN as usize), sample);
+        }
+
+        // TASK-198 のポインタ。
+        /// 長さの違う物・private の物・null は `InvalidArgument` で拒まれ、表の件数が変わらない。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn mismatched_buffers_are_rejected() {
+            let device = new_device();
+            let shared =
+                native_buffer(&device, LEN as usize, MTLResourceOptions::StorageModeShared);
+            let private = native_buffer(
+                &device,
+                LEN as usize,
+                MTLResourceOptions::StorageModePrivate,
+            );
+            let before = device.lock_buffers().map.len();
+            assert!(is_invalid(&import_buffer(&device, Some(&shared), LEN + 1)));
+            assert!(is_invalid(&import_buffer(&device, Some(&shared), LEN - 1)));
+            assert!(is_invalid(&import_buffer(&device, Some(&private), LEN)));
+            assert!(is_invalid(&import_buffer(&device, None, LEN)));
+            assert_eq!(device.lock_buffers().map.len(), before);
+        }
+
+        // TASK-198 のポインタ。
+        /// 投入に使った取り込みの物の `free` は、投入の完了まで保留され、完了の後も 0 にならず一覧へ回らない。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn freeing_an_imported_buffer_used_by_a_submission_is_deferred() {
+            let device = new_device();
+            let native =
+                native_buffer(&device, LEN as usize, MTLResourceOptions::StorageModeShared);
+            let imported = import_buffer(&device, Some(&native), LEN).expect("import");
+            device.upload(&imported, 0, &ramp()).expect("upload");
+            let dst = device.allocate(LEN, rw()).expect("allocate");
+
+            let held = HeldCommits(&device);
+            device.hold_commits();
+            let mut encoder = device.create_encoder();
+            device
+                .copy_buffer_to_buffer(&mut encoder, &imported, 0, &dst, 0, LEN)
+                .expect("copy");
+            let token = device.submit(encoder, &[]).expect("submit");
+            let pool_before = device.test_pool_len();
+            device.free(imported);
+            assert_eq!(device.test_pending_release_count(), 1);
+            assert_eq!(device.test_pool_len(), pool_before);
+
+            for buffer in device.release_held_commits() {
+                buffer.waitUntilCompleted();
+            }
+            assert_eq!(device.poll(token), CompletionState::Complete);
+            assert_eq!(device.test_pending_release_count(), 0);
+            assert_eq!(device.test_pool_len(), pool_before);
+            assert_eq!(native_bytes(&native, LEN as usize), ramp());
+            assert_eq!(read_back(&device, &dst), ramp());
+            drop(held);
+            device.free(dst);
+        }
+
+        // TASK-198 のポインタ。
+        /// 5 つの鍵が、このビルドで決めた値を `query_ex` で返し、`query` で同じ段階を返す。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn native_port_keys_return_the_built_values_over_the_device() {
+            let texture = if cfg!(feature = "graphics") {
+                NATIVE_PORT_AVAILABLE
+            } else {
+                NATIVE_PORT_NOT_BUILT
+            };
+            let rows = [
+                (API_INSTANCE_FROM_HAL, NATIVE_PORT_NO_API),
+                (API_INSTANCE_AS_HAL, NATIVE_PORT_NO_API),
+                (API_DEVICE_AS_HAL, NATIVE_PORT_AVAILABLE),
+                (API_DEVICE_CREATE_BUFFER_FROM_HAL, NATIVE_PORT_AVAILABLE),
+                (API_DEVICE_CREATE_TEXTURE_FROM_HAL, texture),
+            ];
+            let device = request(Profile::ComputeOnly, DeviceOwnership::ProductIndependent);
+            for (key, expected) in rows {
+                let q = device.query_ex(key);
+                println!(
+                    "query: feature={} level={:?} reason={:?} evidence={:?}",
+                    key.0, q.level, q.unsupported_reason, q.evidence
+                );
+                assert_eq!(q, expected, "{key:?}");
+                assert_eq!(device.query(key), expected.level, "{key:?}");
+            }
+            device.destroy();
+        }
+    }
+
     /// 既定の device の取得が `None` を返した場合を作る差し込み用の入口。実際の故障ではない。
     ///
     /// 要求の検査は `MetalDeviceProvider` と同じで（`Imported` の合わない中身も同じ `InvalidCombination`）、
