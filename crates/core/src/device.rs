@@ -123,8 +123,11 @@ pub struct DeviceDiagnostics {
 /// 上と下-2 は `DeviceProvider::request` で `Box<dyn Device>` を得て、能力の問合せ（`Capabilities`）と
 /// メモリ操作（`memory`）・投入の窓口（`queue`）・compute の口（`compute`。既定は `None`）・描画の口（`graphics`。feature `graphics` の裏・既定は `None`）を呼ぶ。この段の `Device` は、
 /// ロストの通知の method を持たない（TASK-769・TASK-2956 のポインタ）。ここに無い method を前提にしない。
+///
+/// 利用者も実装できる trait で、`core::any::Any` を supertrait に持つので、実装する型は `'static` である（TASK-2929 のポインタ）。
+/// `&dyn Device` から実装した具体型へは `as_custom` で戻せる。
 /// 対応する項目のポインタ: DEV-1・DEV-16。
-pub trait Device: Capabilities {
+pub trait Device: Capabilities + Any {
     /// この device の背後実装の種類。
     fn backend(&self) -> BackendKind;
 
@@ -228,6 +231,49 @@ pub trait Device: Capabilities {
     fn destroy(self: Box<Self>) {
         drop(self);
     }
+}
+
+/// `device` の具体型が `T` なら `Some(&T)`、違えば `None` を返す。
+///
+/// 判定は `core::any::Any` の型の照合だけで行い、`unsafe` を使わない。
+/// `Box<dyn Device>` は `&*boxed` で渡す（TASK-2929 のポインタ）。
+///
+/// ```
+/// use fandhe_silicon_core::capability::{BackendKind, Capabilities, CapabilityLevel, FeatureId, LimitsTable};
+/// use fandhe_silicon_core::device::{as_custom, Device, DeviceDiagnostics, DeviceOwnership};
+/// use fandhe_silicon_core::execution::CommandQueue;
+/// use fandhe_silicon_core::memory::MemoryOps;
+///
+/// macro_rules! wrapper {
+///     ($name:ident) => {
+///         struct $name(Box<dyn Device>);
+///         impl Capabilities for $name {
+///             fn query(&self, f: FeatureId) -> CapabilityLevel { self.0.query(f) }
+///             fn limits(&self) -> &LimitsTable { self.0.limits() }
+///         }
+///         impl Device for $name {
+///             fn backend(&self) -> BackendKind { self.0.backend() }
+///             fn ownership(&self) -> &DeviceOwnership { self.0.ownership() }
+///             fn generation(&self) -> u64 { self.0.generation() }
+///             fn memory(&self) -> &dyn MemoryOps { self.0.memory() }
+///             fn queue(&self) -> &dyn CommandQueue { self.0.queue() }
+///             fn diagnostics(&self) -> DeviceDiagnostics { self.0.diagnostics() }
+///         }
+///     };
+/// }
+/// wrapper!(Mine);
+/// wrapper!(Other);
+///
+/// fn check(inner: Box<dyn Device>) {
+///     let mine = Mine(inner);
+///     let device: &dyn Device = &mine;
+///     assert!(as_custom::<Mine>(device).is_some());
+///     assert!(as_custom::<Other>(device).is_none());
+/// }
+/// ```
+pub fn as_custom<T: Device>(device: &dyn Device) -> Option<&T> {
+    let any: &dyn Any = device;
+    any.downcast_ref::<T>()
 }
 
 /// `DeviceRequest` から device を作る入口。背後実装が実装する。
