@@ -16793,6 +16793,7 @@ mod imp {
             device.destroy();
         }
     }
+
     /// 既定の device の取得が `None` を返した場合を作る差し込み用の入口。実際の故障ではない。
     ///
     /// 要求の検査は `MetalDeviceProvider` と同じで（`Imported` の合わない中身も同じ `InvalidCombination`）、
