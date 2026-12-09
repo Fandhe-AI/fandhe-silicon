@@ -26,6 +26,8 @@
 //! `.simd128-order.bin`（f32 のリトルエンディアン。4 つ目は core の CPU 参照、5 つ目は [`simd128_order`] の出力。spec TASK-2447 のポインタ）と、
 //! 0 次元の GEMM の 8 ケース（`zero-gemm-*`。TASK-2449 のポインタ）それぞれの `.a.bin`・`.b.bin`・`.native-scalar.bin`
 //! （語数 0 のものは長さ 0。aarch64 で `neon` が有効なビルドでは `.native-neon.bin` も書く）と、
+//! 連鎖（行列と query に `gemm_scalar`、続けて `topk_partial_scalar`。`chain-*`。TASK-1000 のポインタ）の `.a.bin`（行列）・`.b.bin`（query）・
+//! `.native-scalar.bin`（部分 Top-k と同じ 8 バイトの記録）と、
 //! 各ファイルの sha256 を持つ `manifest.json`。既存のファイルは上書きしない。
 
 use std::ffi::OsString;
@@ -1082,6 +1084,89 @@ fn zero_dims_neon_reference(_case: &GemmCase) -> Result<Option<(OutFile, [String
     Ok(None)
 }
 
+/// 連鎖のケースの表の 1 行（TASK-1000 のポインタ）。
+#[derive(Debug, Clone, Copy)]
+pub struct ChainCaseSpec {
+    /// ファイル名の前半になるケース名（`chain-` で始まる `[a-z0-9-]` だけ）。
+    pub name: &'static str,
+    /// 行列の行数（スコアの件数）。
+    pub m: usize,
+    /// 内積の次元（query の語数）。
+    pub k: usize,
+    /// 取り出す件数。
+    pub top_k: usize,
+}
+
+/// 書き出す連鎖のケース（行列 20000 × 128 と query の積から上位 64 件）。
+pub const CHAIN_CASES: [ChainCaseSpec; 1] = [ChainCaseSpec {
+    name: "chain-gemm-topk",
+    m: 20_000,
+    k: 128,
+    top_k: 64,
+}];
+
+/// 連鎖の入力の読み始めの位置（37×41×53 の行の B の直後）。
+pub fn chain_input_start() -> Result<u64, GenError> {
+    let row = GemmGateRow::Odd37x41x53;
+    let b_len = row.b_len().map_err(|_| GenError::InputFailed)?;
+    let b_len = u64::try_from(b_len).map_err(|_| GenError::InputFailed)?;
+    row.b_offset()
+        .checked_add(b_len)
+        .ok_or(GenError::InputFailed)
+}
+
+/// 連鎖の 1 ケースの入力。
+#[derive(Debug, Clone)]
+pub struct ChainCase {
+    /// ケース名。
+    pub name: &'static str,
+    /// 行列の行数。
+    pub m: usize,
+    /// 内積の次元。
+    pub k: usize,
+    /// 取り出す件数。
+    pub top_k: usize,
+    /// 行列（`m` × `k`、行優先）。
+    pub matrix: Vec<f32>,
+    /// query（`k` 語）。
+    pub query: Vec<f32>,
+}
+
+/// 表の 1 行から連鎖の入力を作る。生成器を読み始めの位置まで進め、query、続けて行列を取る。
+pub fn build_chain_case(spec: &ChainCaseSpec) -> Result<ChainCase, GenError> {
+    let len = checked_len(spec.m, spec.k)?;
+    let mut rng = SplitMix64::new(GEMM_INPUT_SEED);
+    rng.skip(chain_input_start()?);
+    let query = try_square_values(&mut rng, spec.k)?;
+    let matrix = try_square_values(&mut rng, len)?;
+    Ok(ChainCase {
+        name: spec.name,
+        m: spec.m,
+        k: spec.k,
+        top_k: spec.top_k,
+        matrix,
+        query,
+    })
+}
+
+/// 連鎖のケースの入力を作る。
+pub fn build_chain_cases() -> Result<Vec<ChainCase>, GenError> {
+    CHAIN_CASES.iter().map(build_chain_case).collect()
+}
+
+/// `gemm_scalar`（n=1）の出力を `topk_partial_scalar` へ渡した出力（長さ `top_k` の（スロット番号, スコア））を返す。
+pub fn native_chain(case: &ChainCase) -> Result<Vec<(u32, f32)>, GenError> {
+    let mut scores = try_filled(0.0_f32, case.m, GenError::NativeFailed)?;
+    DefaultCpuOps
+        .gemm_scalar(&case.matrix, &case.query, case.m, case.k, 1, &mut scores)
+        .map_err(|_| GenError::NativeFailed)?;
+    let mut out = try_filled((0_u32, 0.0_f32), case.top_k, GenError::NativeTopkFailed)?;
+    DefaultCpuOps
+        .topk_partial_scalar(&scores, case.top_k, &mut out)
+        .map_err(|_| GenError::NativeTopkFailed)?;
+    Ok(out)
+}
+
 /// f32 の列を、添字の順のリトルエンディアンのバイト列にする。
 /// 長さの掛け算が溢れるか確保できなければ `Err(GenError::EncodeFailed)`。
 pub fn f32_le_bytes(values: &[f32]) -> Result<Vec<u8>, GenError> {
@@ -1355,6 +1440,53 @@ fn topk_case_output(case: &TopkCase) -> Result<CaseOutput, GenError> {
     })
 }
 
+/// 連鎖の 1 ケースの出力（`.a.bin` が行列、`.b.bin` が query、`.native-scalar.bin` が 8 バイトの記録の列）。
+fn chain_case_output(case: &ChainCase) -> Result<CaseOutput, GenError> {
+    let native = native_chain(case)?;
+    let a_file = format!("{}.a.bin", case.name);
+    let b_file = format!("{}.b.bin", case.name);
+    let n_file = format!("{}.native-scalar.bin", case.name);
+    let a_bytes = f32_le_bytes(&case.matrix)?;
+    let b_bytes = f32_le_bytes(&case.query)?;
+    let n_bytes = topk_record_bytes(&native)?;
+    let entry = [
+        "    {".to_string(),
+        format!("      \"name\": \"{}\",", case.name),
+        "      \"kind\": \"chain\",".to_string(),
+        format!("      \"m\": {},", case.m),
+        format!("      \"k\": {},", case.k),
+        format!("      \"top_k\": {},", case.top_k),
+        format!("      \"a_file\": \"{a_file}\","),
+        format!("      \"b_file\": \"{b_file}\","),
+        format!("      \"native_scalar_file\": \"{n_file}\","),
+        format!("      \"a_sha256\": \"{}\",", hex(&sha256_bytes(&a_bytes))),
+        format!("      \"b_sha256\": \"{}\",", hex(&sha256_bytes(&b_bytes))),
+        format!(
+            "      \"native_scalar_sha256\": \"{}\"",
+            hex(&sha256_bytes(&n_bytes))
+        ),
+        "    }".to_string(),
+    ]
+    .join("\n");
+    Ok(CaseOutput {
+        files: vec![
+            OutFile {
+                name: a_file,
+                bytes: a_bytes,
+            },
+            OutFile {
+                name: b_file,
+                bytes: b_bytes,
+            },
+            OutFile {
+                name: n_file,
+                bytes: n_bytes,
+            },
+        ],
+        manifest_entry: entry,
+    })
+}
+
 fn elementwise_case_output(case: &ElementwiseCase) -> Result<CaseOutput, GenError> {
     let native = native_elementwise(case)?;
     let input_file = format!("{}.input.bin", case.name);
@@ -1482,7 +1614,7 @@ fn write_new(path: &Path, bytes: &[u8]) -> Result<(), GenError> {
     file.write_all(bytes).map_err(|_| GenError::WriteFailed)
 }
 
-/// `dir` に GEMM と部分 Top-k の 3 ケースずつ、要素ごと演算の 3 ケース、-0.0 を含む部分 Top-k の 6 ケース、特殊値の GEMM の 14 ケース、特殊値の要素ごと演算の 2 ケース、`topk-e-3` と番兵が出る部分 Top-k の 1 ケース、0 次元の GEMM の 8 ケース（`zero-gemm-*`。TASK-2449 のポインタ）、行列積の和の順の確かめの 3 ケースの入力・参照・`manifest.json` を書く。
+/// `dir` に GEMM と部分 Top-k の 3 ケースずつ、要素ごと演算の 3 ケース、-0.0 を含む部分 Top-k の 6 ケース、特殊値の GEMM の 14 ケース、特殊値の要素ごと演算の 2 ケース、`topk-e-3` と番兵が出る部分 Top-k の 1 ケース、0 次元の GEMM の 8 ケース（`zero-gemm-*`。TASK-2449 のポインタ）、行列積の和の順の確かめの 3 ケース、連鎖の 1 ケース（`chain-*`。TASK-1000 のポインタ）の入力・参照・`manifest.json` を書く。
 ///
 /// 入力と参照を全部作ってから、書く名前の不在を確かめ、`.bin`、最後に `manifest.json` の順に書く。
 pub fn generate(dir: &Path) -> Result<(), GenError> {
@@ -1516,6 +1648,9 @@ pub fn generate(dir: &Path) -> Result<(), GenError> {
     }
     for case in &build_gemm_zero_cases()? {
         outputs.push(gemm_zero_case_output(case)?);
+    }
+    for case in &build_chain_cases()? {
+        outputs.push(chain_case_output(case)?);
     }
     for case in &build_order_cases()? {
         outputs.push(gemm_order_case_output(case)?);
