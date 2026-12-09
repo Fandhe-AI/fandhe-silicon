@@ -182,7 +182,7 @@ fandhe-silicon/
 ├── docs/cpu-ops-gemm-neon-rules.md  # 行列積の aarch64 の neon 版の和の順と k の端数の確かめの所在・和の順と k の端数の試験（1/2）・完了の条件の確かめ（2/2）・今の値の補い（base 8a43647a）（TASK-2446）
 ├── docs/cpu-ops-gemm-special.md  # 行列積の simd 版に NaN・±Inf・±0 の入力を当てる確かめの所在・NaN・±Inf・±0 の入力を当てる試験（1/2）・完了の条件の確かめ（2/2）（TASK-2448）
 ├── docs/cpu-ops-gemm-zero-dims.md  # 行列積の m・k・n に 0 を含む入力の確かめの所在・0 を含む入力の試験（1/4）・Node での照合の種類（2/4）・0 次元のケースと行（3/4）（TASK-2449）
-├── docs/cpu-ops-chain-observation.md  # GEMM から部分 Top-k へ渡す連鎖の観測の試験の所在・連鎖の入力と 2 通りのスコアの 3 指標の試験（1/4）・境界の差を小さくした入力の試験（2/4）（TASK-998）
+├── docs/cpu-ops-chain-observation.md  # GEMM から部分 Top-k へ渡す連鎖の観測の試験の所在・連鎖の入力と 2 通りのスコアの 3 指標の試験（1/4）・境界の差を小さくした入力の試験（2/4）・完了の条件の確かめ（4/4）（TASK-998）
 ├── docs/test-frame.md       # 共通の試験の枠の所在と、本リポの現状の事実・置き場と有効になる条件・公開面・振る舞い・振る舞いとテストの対応・入れていないもの・確かめ方（TASK-23）
 ├── docs/test-frame-device-check.md  # 試験の枠が取った device を照らす口（TASK-2945）の所在と、本リポの現状の事実・照らす順と返す値（1/3）・Metal の宣言の試験（2/3）・食い違いと取れない device の試験（2/3 の続き）・完了の条件の確かめ（3/3）・段の表
 ├── docs/rerun-frame.md      # 流し直しの枠と前の記録と比べる道具の所在・振る舞い・対応するテスト・確かめ方・完了の条件の確かめ（8/8）・今の値の補い（base 5ea11ff）・今の値の補い（base 42731d8）・今の値の補い（base e416527）・今の値の補い（base 0f8b01c）・今の値の補い（base 3e32680）（TASK-29）
@@ -214,7 +214,7 @@ fandhe-silicon/
 ├── docs/metal-device-ownership.md  # Metal の背後実装の device の所有形態の所在と、`Imported` の取り込みと拒否（1/6）、`Shared` の共有（2/6）、`Imported` の device の要る試験（3/6）・`Shared` の device の要る試験（4/6）・背後実装の外から中身を読まないことの検査の試験（5/6）・完了の条件の確かめ（6/6）（TASK-170）
 ├── docs/metal-request-no-fallback.md  # Metal の背後実装の request の組み合わせの検査と失敗の伝播の試験（TASK-277）の所在と、本リポの現状の事実・組み合わせの検査と失敗の伝播の試験（1/2）・完了の条件の確かめ（2/2）・provider の request の呼び出しの数（3/5）・ほかの背後実装の provider の呼び出しが 0 回であることの試験（4/5）・完了の条件の確かめ（5/5）
 ├── docs/metal-profile-returns.md  # Metal の背後実装の `CpuOnly` の要求と鍵の一覧の外の機能 ID の返し（TASK-167）の所在と、本リポの現状の事実・`CpuOnly` の拒否と一覧の外の機能 ID（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）
-├── docs/metal-compile-options.md  # Metal の `create_pipeline` のコンパイルのオプション（TASK-774）の所在と、本リポの現状の事実・オプション付きの入力の生成（1/3）・device の要る生成の試験（2/3）・完了の条件の確かめ（3/3）・今の値の補い（base da4f3d1）・投入と CPU の参照との比べ
+├── docs/metal-compile-options.md  # Metal の `create_pipeline` のコンパイルのオプション（TASK-774）の所在と、本リポの現状の事実・オプション付きの入力の生成（1/3）・device の要る生成の試験（2/3）・完了の条件の確かめ（3/3）・今の値の補い（base da4f3d1）・投入と CPU の参照との比べ・既定の `Msl` の比べ（TASK-487）
 ├── docs/metal-error-mapping.md  # Metal の背後実装の作成・提供しない操作のエラーの写し方（TASK-278）の所在と、本リポの現状の事実・device の要る試験（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）
 ├── docs/metal-ext-accessors.md  # Metal の背後実装の拡張アクセサ（TASK-195）の所在と、本リポの現状の事実・4 つのアクセサの返り・device の要る試験（1/2）・完了の条件の確かめ（2/2）
 ├── docs/metal-artifact-failure-check.md  # Metal の背後実装の MSL のコンパイルの失敗と無い入口名の返し（TASK-489）の所在と、本リポの現状の事実・compute の入口ごとの返しの試験と結果の名前の部品（1/3）・パイプライン状態の作成が失敗しうる入力の候補の試験と出力の行の形（2/3）・完了の条件の確かめ（3/3）
