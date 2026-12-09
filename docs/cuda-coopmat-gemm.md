@@ -1,6 +1,6 @@
 # CUDA の協調行列の GEMM の試験（TASK-88）の所在と本リポの現状
 
-TASK-88 の作業のうち、協調行列の GEMM の入力と CPU の参照を作る純粋な部品の所在と、本リポで観測できる事実を置く。
+TASK-88 の作業のうち、協調行列の GEMM の入力と CPU の参照を作る純粋な部品、カーネルと PTX の検査の部品の所在と、本リポで観測できる事実を置く。
 spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）。
 
 ## 記録の所在
@@ -12,9 +12,9 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 項目 | 事実 | 確かめ方 |
 | ---- | ---- | -------- |
 | 部品と試験 | `crates/contract/src/cuda_coopmat_device_tests.rs`（契約の crate の単体試験のビルドの中の module） | 下の「確かめ方」 |
-| 使う共通の部品 | core の `parity` の GEMM の入力・binary16・CPU の参照、`hash` の SHA-256 | [gemm-test-inputs](gemm-test-inputs.md)・[sha256-hash](sha256-hash.md) |
+| 使う共通の部品 | core の `parity` の GEMM の入力・binary16・CPU の参照、`hash` の SHA-256、`ptx_search` の PTX の命令の検索（`MATRIX_MMA_INSTRUCTIONS`・`search`） | [gemm-test-inputs](gemm-test-inputs.md)・[sha256-hash](sha256-hash.md)・[ptx-instruction-search](ptx-instruction-search.md) |
 
-module は `crates/contract/src/lib.rs` で、単体試験のビルドの `backend-cuda`・`native-blocking-wait`・`test-support` の feature の組で有効になる。device にも cudarc にも触れない。
+module は `crates/contract/src/lib.rs` で、単体試験のビルドの `backend-cuda`・`native-blocking-wait`・`test-support` の feature の組で有効になる。純粋な部品は device にも NVRTC にも触れない。`device` module は NVRTC（cudarc）を呼び、`#[ignore]` 付き。
 
 ## 入力と参照（1/5）
 
@@ -51,10 +51,38 @@ device に触らない試験（`pure_tests`）:
 | `byte_conversions_are_little_endian_and_reject_a_partial_word` | little endian の並びと往復、端数の拒否 |
 | `input_and_output_lines_carry_the_shape_kind_name_len_and_sha256` | 行の欄の並びと 64 桁の小文字の 16 進の sha256 |
 
+## カーネルと PTX の検査（2/5）
+
+| 部品 | 振る舞い |
+| ---- | -------- |
+| 入口名 | `coopmat_gemm_direct`・`coopmat_gemm_chunked` |
+| 引数 | slot 0〜5 は `a`（`__half*`）・`b`（`__half*`）・`c`（`float*`）・`m`・`k`・`n`。`m`・`k`・`n` は 16 の倍数へ詰めた後の寸法 |
+| 配置 | 1 block が 1 warp で 16×16 の出力 tile 1 つ。`blockIdx.x` が列、`blockIdx.y` が行の tile。範囲の外の tile は戻る |
+| 直接の版 | 1 つの accumulator に k の昇順の 16 刻みで `mma_sync` を積み続ける |
+| 小分けの版 | 16 刻みごとに 0 の accumulator へ `mma_sync` した部分和を、要素ごとに累積へ足す |
+| NVRTC のオプション | `--gpu-architecture=compute_121`、`--frandom-seed=0x5eed`。探索先は `include_paths` に 1 つだけ渡す |
+| 探索先 | 環境変数 `FANDHE_CUDA_INCLUDE_DIR`。空・無しは `Missing`、UTF-8 でなければ `NotUnicode`、絶対パスでなければ `NotAbsolute`、ディレクトリでなければ `NotADirectory`、`mma.h` が通常のファイルとして無ければ `HeaderMissing`。エラーの文言に値・パスは入らない |
+| PTX の検査 | 入口名の本文のある `.entry` があり、全関数の `matrix-mma` の命令が 1 件以上。読めない PTX は件数 0 と区別して失敗にする |
+| 行の書式 | `kernel entry=<入口名> source_sha256=<64 桁> ptx_sha256=<64 桁> release=<版> options=<固定のオプションを , でつないだもの>`。探索先は出さない |
+
+追加の試験（`pure_tests`）:
+
+| 試験 | 照らす値 |
+| ---- | -------- |
+| `kernel_sources_declare_one_entry_each_and_include_the_wmma_headers` | 入口の宣言が 1 回、2 つのヘッダが独立の行、積和の呼び方、書き戻しの配置、オプション |
+| `include_dir_value_must_be_a_unicode_absolute_path` | 無し・空・相対・非 UTF-8 の拒否と絶対パスの受理 |
+| `include_dir_must_be_a_directory_with_mma_h` | `mma.h` の有無、ファイルや存在しないパスの拒否 |
+| `compile_options_carry_the_fixed_options_and_one_include_path` | オプションと探索先の組み立て |
+| `ptx_check_accepts_a_named_entry_with_a_matrix_mma_instruction` | `wmma.mma`・`mma.sync` の形、`.func` に置いた命令 |
+| `ptx_check_rejects_a_wrong_entry_no_mma_or_unreadable_text` | 入口名違い、積和なし、コメントだけ、閉じない `{` |
+| `kernel_line_carries_entry_hashes_release_and_options` | 行の欄、sha256 の桁と一致、版の取り出しと欠落の拒否 |
+
+`device` module の `nvrtc_ptx_of_the_two_kernels_carries_the_entry_and_a_matrix_mma_instruction`（`#[ignore]`）は、2 つのカーネルを NVRTC で PTX にして検査し、`kernel` の行と `kernels total=2` を出す。NVRTC の失敗は固定の文言で、ログは出さない。
+
 ## 確かめ方
 
 ```bash
 cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait,test-support --lib cuda_coopmat_device_tests
 ```
 
-12 件が通り、`ignored` は 0 件。
+19 件が通り、`ignored` は 1 件。`#[ignore]` の試験は `FANDHE_CUDA_INCLUDE_DIR` に `mma.h` のあるディレクトリの絶対パスを設定し、同じコマンドに `-- --ignored --nocapture` を付けて流す。
