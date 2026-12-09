@@ -2,7 +2,8 @@
 //!
 //! 契約の crate の単体試験のビルドの中にだけ置く。5 つの形ごとに f16 に丸めた入力と v2 の特殊値、
 //! 16 の倍数への詰め物と取り除き、CPU の参照、起動の形、little endian のバイト列、sha256 の行を作る。
-//! どれも device に触れず、エラーは固定の英語の文言で値を含めない。
+//! 純粋な部品は device にも NVRTC にも触れない。`device` module は NVRTC を呼び、`#[ignore]` 付き。
+//! エラーは固定の英語の文言で、値・パスを含めない。
 
 use std::fmt;
 
@@ -10,6 +11,7 @@ use fandhe_silicon_core::hash::sha256_bytes;
 use fandhe_silicon_core::parity::binary16::{round_slice_to_binary16, widen_binary16_slice};
 use fandhe_silicon_core::parity::cpu_reference::reference_gemm_f32;
 use fandhe_silicon_core::parity::gemm_inputs::{GEMM_INPUT_SEED, GemmGateRow, SplitMix64};
+use fandhe_silicon_core::ptx_search::{MATRIX_MMA_INSTRUCTIONS, PtxSearchError, UnitKind, search};
 
 /// 形の一辺をそろえる単位（協調行列の tile の一辺）。
 const TILE: usize = 16;
@@ -395,6 +397,198 @@ pub(super) fn output_line(shape: &str, kind: Kind, entry: &str, values: &[f32]) 
     )
 }
 
+/// 直接に積む版の入口名。
+pub(super) const DIRECT_ENTRY: &str = "coopmat_gemm_direct";
+/// 16 刻みの部分和を要素ごとに足す版の入口名。
+pub(super) const CHUNKED_ENTRY: &str = "coopmat_gemm_chunked";
+/// NVRTC に渡す固定のオプション。
+pub(super) const NVRTC_OPTIONS: [&str; 2] =
+    ["--gpu-architecture=compute_121", "--frandom-seed=0x5eed"];
+/// ヘッダの探索先を渡す環境変数の名前。
+pub(super) const INCLUDE_DIR_ENV: &str = "FANDHE_CUDA_INCLUDE_DIR";
+/// 探索先に要るヘッダ。
+const REQUIRED_HEADER: &str = "mma.h";
+/// PTX の見出しのうち、ツールキットの版を載せる行の頭。
+const RELEASE_PREFIX: &str = "// Cuda compilation tools, release ";
+
+/// 1 block が 1 warp で 16×16 の出力 tile を受け持ち、同じ accumulator に積み続ける。
+/// 引数の順は slot 0〜5（`m`・`k`・`n` は 16 の倍数へ詰めた後の寸法）。
+pub(super) const DIRECT_SOURCE: &str = concat!(
+    "#include <mma.h>\n",
+    "#include <cuda_fp16.h>\n",
+    "extern \"C\" __global__ void coopmat_gemm_direct(const __half* a, const __half* b, float* c, unsigned int m, unsigned int k, unsigned int n) {\n",
+    "    size_t row = (size_t)blockIdx.y * 16;\n",
+    "    size_t col = (size_t)blockIdx.x * 16;\n",
+    "    if (row >= m || col >= n) { return; }\n",
+    "    nvcuda::wmma::fragment<nvcuda::wmma::matrix_a, 16, 16, 16, __half, nvcuda::wmma::row_major> fa;\n",
+    "    nvcuda::wmma::fragment<nvcuda::wmma::matrix_b, 16, 16, 16, __half, nvcuda::wmma::row_major> fb;\n",
+    "    nvcuda::wmma::fragment<nvcuda::wmma::accumulator, 16, 16, 16, float> acc;\n",
+    "    nvcuda::wmma::fill_fragment(acc, 0.0f);\n",
+    "    for (size_t p = 0; p < k; p += 16) {\n",
+    "        nvcuda::wmma::load_matrix_sync(fa, a + row * k + p, k);\n",
+    "        nvcuda::wmma::load_matrix_sync(fb, b + p * n + col, n);\n",
+    "        nvcuda::wmma::mma_sync(acc, fa, fb, acc);\n",
+    "    }\n",
+    "    nvcuda::wmma::store_matrix_sync(c + row * n + col, acc, n, nvcuda::wmma::mem_row_major);\n",
+    "}\n",
+);
+
+/// 配置と引数は直接の版と同じ。k の昇順の 16 刻みごとに部分和を作り、要素ごとに累積へ足す。
+pub(super) const CHUNKED_SOURCE: &str = concat!(
+    "#include <mma.h>\n",
+    "#include <cuda_fp16.h>\n",
+    "extern \"C\" __global__ void coopmat_gemm_chunked(const __half* a, const __half* b, float* c, unsigned int m, unsigned int k, unsigned int n) {\n",
+    "    size_t row = (size_t)blockIdx.y * 16;\n",
+    "    size_t col = (size_t)blockIdx.x * 16;\n",
+    "    if (row >= m || col >= n) { return; }\n",
+    "    nvcuda::wmma::fragment<nvcuda::wmma::matrix_a, 16, 16, 16, __half, nvcuda::wmma::row_major> fa;\n",
+    "    nvcuda::wmma::fragment<nvcuda::wmma::matrix_b, 16, 16, 16, __half, nvcuda::wmma::row_major> fb;\n",
+    "    nvcuda::wmma::fragment<nvcuda::wmma::accumulator, 16, 16, 16, float> zero;\n",
+    "    nvcuda::wmma::fragment<nvcuda::wmma::accumulator, 16, 16, 16, float> part;\n",
+    "    nvcuda::wmma::fragment<nvcuda::wmma::accumulator, 16, 16, 16, float> total;\n",
+    "    nvcuda::wmma::fill_fragment(zero, 0.0f);\n",
+    "    nvcuda::wmma::fill_fragment(total, 0.0f);\n",
+    "    for (size_t p = 0; p < k; p += 16) {\n",
+    "        nvcuda::wmma::load_matrix_sync(fa, a + row * k + p, k);\n",
+    "        nvcuda::wmma::load_matrix_sync(fb, b + p * n + col, n);\n",
+    "        nvcuda::wmma::mma_sync(part, fa, fb, zero);\n",
+    "        for (int i = 0; i < part.num_elements; ++i) { total.x[i] = total.x[i] + part.x[i]; }\n",
+    "    }\n",
+    "    nvcuda::wmma::store_matrix_sync(c + row * n + col, total, n, nvcuda::wmma::mem_row_major);\n",
+    "}\n",
+);
+
+/// ヘッダの探索先の検査の失敗。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum IncludeDirError {
+    /// 値が無い、または空。
+    Missing,
+    /// UTF-8 でない。
+    NotUnicode,
+    /// 絶対パスでない。
+    NotAbsolute,
+    /// ディレクトリでない。
+    NotADirectory,
+    /// `mma.h` が通常のファイルとして無い。
+    HeaderMissing,
+}
+
+impl fmt::Display for IncludeDirError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Missing => "include directory is not set",
+            Self::NotUnicode => "include directory is not valid unicode",
+            Self::NotAbsolute => "include directory is not an absolute path",
+            Self::NotADirectory => "include directory is not a directory",
+            Self::HeaderMissing => "include directory has no mma.h file",
+        })
+    }
+}
+
+/// 環境変数の値を探索先の文字列にする。ファイルシステムには触れない。
+pub(super) fn include_dir_from_value(
+    value: Option<&std::ffi::OsStr>,
+) -> Result<String, IncludeDirError> {
+    let value = value
+        .filter(|v| !v.is_empty())
+        .ok_or(IncludeDirError::Missing)?;
+    let text = value.to_str().ok_or(IncludeDirError::NotUnicode)?;
+    if !std::path::Path::new(text).is_absolute() {
+        return Err(IncludeDirError::NotAbsolute);
+    }
+    Ok(text.to_string())
+}
+
+/// 探索先がディレクトリで、`mma.h` を通常のファイルとして持つことを確かめる。I/O の失敗は同じ種類に写す。
+pub(super) fn check_include_dir(dir: &str) -> Result<(), IncludeDirError> {
+    let is_dir = std::fs::metadata(dir).map(|m| m.is_dir()).unwrap_or(false);
+    if !is_dir {
+        return Err(IncludeDirError::NotADirectory);
+    }
+    let header = std::path::Path::new(dir).join(REQUIRED_HEADER);
+    let is_file = std::fs::metadata(header)
+        .map(|m| m.is_file())
+        .unwrap_or(false);
+    if is_file {
+        Ok(())
+    } else {
+        Err(IncludeDirError::HeaderMissing)
+    }
+}
+
+/// 固定のオプションと探索先 1 つの NVRTC のオプション。NVRTC は呼ばない。
+pub(super) fn nvrtc_compile_options(include_dir: &str) -> cudarc::nvrtc::CompileOptions {
+    cudarc::nvrtc::CompileOptions {
+        options: NVRTC_OPTIONS.iter().map(|o| (*o).to_string()).collect(),
+        include_paths: vec![include_dir.to_string()],
+        ..cudarc::nvrtc::CompileOptions::default()
+    }
+}
+
+/// PTX の検査の失敗。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PtxCheckError {
+    /// PTX のテキストを読み切れない。
+    Unreadable,
+    /// 入口名の本文のある `.entry` が無い。
+    MissingEntry,
+    /// 行列の積和の命令が 0 件。
+    NoMatrixMma,
+    /// ツールキットの版の行が無い。
+    MissingRelease,
+}
+
+impl fmt::Display for PtxCheckError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Unreadable => "ptx text is unreadable",
+            Self::MissingEntry => "named entry with a body is missing",
+            Self::NoMatrixMma => "no matrix mma instruction",
+            Self::MissingRelease => "toolkit release line is missing",
+        })
+    }
+}
+
+/// PTX に入口名の `.entry` があり、関数の全体で行列の積和の命令が 1 件以上あることを確かめる。
+pub(super) fn check_ptx(ptx: &str, entry: &str) -> Result<(), PtxCheckError> {
+    let report = match search(ptx, &[MATRIX_MMA_INSTRUCTIONS]) {
+        Ok(r) => r,
+        Err(PtxSearchError::NoEntry) => return Err(PtxCheckError::MissingEntry),
+        Err(_) => return Err(PtxCheckError::Unreadable),
+    };
+    if !report
+        .units
+        .iter()
+        .any(|u| u.kind == UnitKind::Entry && u.name == entry)
+    {
+        return Err(PtxCheckError::MissingEntry);
+    }
+    match report.total(MATRIX_MMA_INSTRUCTIONS.id) {
+        Some(n) if n >= 1 => Ok(()),
+        _ => Err(PtxCheckError::NoMatrixMma),
+    }
+}
+
+/// PTX の見出しからツールキットの版を取り出す。
+pub(super) fn ptx_release(ptx: &str) -> Option<&str> {
+    ptx.lines()
+        .find_map(|line| line.strip_prefix(RELEASE_PREFIX))
+        .and_then(|rest| rest.split(',').next())
+        .map(str::trim)
+        .filter(|v| !v.is_empty() && !v.contains(char::is_whitespace))
+}
+
+/// `kernel entry=… source_sha256=… ptx_sha256=… release=… options=…` の行。options は固定のオプションだけ。
+pub(super) fn kernel_line(entry: &str, source: &str, ptx: &str) -> Result<String, PtxCheckError> {
+    let release = ptx_release(ptx).ok_or(PtxCheckError::MissingRelease)?;
+    Ok(format!(
+        "kernel entry={entry} source_sha256={} ptx_sha256={} release={release} options={}",
+        hex(&sha256_bytes(source.as_bytes())),
+        hex(&sha256_bytes(ptx.as_bytes())),
+        NVRTC_OPTIONS.join(","),
+    ))
+}
+
 #[cfg(test)]
 mod pure_tests {
     use super::*;
@@ -661,5 +855,225 @@ mod pure_tests {
         );
         assert_eq!(out, want);
         assert_eq!(hex(&[0x0a, 0xff]), "0aff");
+    }
+
+    const FAKE_PTX: &str = ".version 8.0\n.target sm_90\n// Cuda compilation tools, release 13.0, V13.0.48\n.visible .entry coopmat_gemm_direct(.param .u64 p)\n{\n    wmma.mma.sync.aligned.row.row.m16n16k16.f32.f32 {%f1}, {%r1}, {%r2}, {%f2};\n    ret;\n}\n";
+
+    #[test]
+    fn kernel_sources_declare_one_entry_each_and_include_the_wmma_headers() {
+        for (entry, src) in [
+            (DIRECT_ENTRY, DIRECT_SOURCE),
+            (CHUNKED_ENTRY, CHUNKED_SOURCE),
+        ] {
+            let decl = format!("extern \"C\" __global__ void {entry}(");
+            assert_eq!(src.matches(&decl).count(), 1);
+            assert!(src.lines().any(|l| l == "#include <mma.h>"));
+            assert!(src.lines().any(|l| l == "#include <cuda_fp16.h>"));
+            assert!(src.contains("mem_row_major"));
+        }
+        assert!(DIRECT_SOURCE.contains("mma_sync(acc, fa, fb, acc)"));
+        assert!(CHUNKED_SOURCE.contains("mma_sync(part, fa, fb, zero)"));
+        assert!(CHUNKED_SOURCE.contains("num_elements"));
+        assert_eq!(
+            NVRTC_OPTIONS,
+            ["--gpu-architecture=compute_121", "--frandom-seed=0x5eed"]
+        );
+    }
+
+    #[test]
+    fn include_dir_value_must_be_a_unicode_absolute_path() {
+        use std::ffi::OsStr;
+        assert_eq!(include_dir_from_value(None), Err(IncludeDirError::Missing));
+        assert_eq!(
+            include_dir_from_value(Some(OsStr::new(""))),
+            Err(IncludeDirError::Missing)
+        );
+        assert_eq!(
+            include_dir_from_value(Some(OsStr::new("rel/dir"))),
+            Err(IncludeDirError::NotAbsolute)
+        );
+        let abs = std::env::temp_dir();
+        let abs_text = abs.to_str().unwrap();
+        assert_eq!(
+            include_dir_from_value(Some(abs.as_os_str())),
+            Ok(abs_text.to_string())
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            assert_eq!(
+                include_dir_from_value(Some(OsStr::from_bytes(&[0xff]))),
+                Err(IncludeDirError::NotUnicode)
+            );
+        }
+    }
+
+    #[test]
+    fn include_dir_must_be_a_directory_with_mma_h() {
+        let dir = std::env::temp_dir().join(format!(
+            "fandhe-silicon-coopmat-include-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        let text = dir.to_str().unwrap().to_string();
+        assert_eq!(
+            check_include_dir(&text),
+            Err(IncludeDirError::HeaderMissing)
+        );
+        let header = dir.join(REQUIRED_HEADER);
+        std::fs::write(&header, b"").unwrap();
+        assert_eq!(check_include_dir(&text), Ok(()));
+        let as_file = header.to_str().unwrap().to_string();
+        assert_eq!(
+            check_include_dir(&as_file),
+            Err(IncludeDirError::NotADirectory)
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(
+            check_include_dir(&text),
+            Err(IncludeDirError::NotADirectory)
+        );
+    }
+
+    #[test]
+    fn compile_options_carry_the_fixed_options_and_one_include_path() {
+        let o = nvrtc_compile_options("/x");
+        assert_eq!(o.options, NVRTC_OPTIONS.map(String::from).to_vec());
+        assert_eq!(o.include_paths, vec!["/x".to_string()]);
+    }
+
+    // ART-22
+    #[test]
+    fn ptx_check_accepts_a_named_entry_with_a_matrix_mma_instruction() {
+        assert_eq!(check_ptx(FAKE_PTX, DIRECT_ENTRY), Ok(()));
+        let plain = FAKE_PTX.replace("wmma.mma.sync.aligned.row.row", "mma.sync.aligned");
+        assert_eq!(check_ptx(&plain, DIRECT_ENTRY), Ok(()));
+        let via_func = ".version 8.0\n.func helper()\n{\n    wmma.mma.sync.aligned.row.row.m16n16k16.f32.f32 {%f1}, {%r1}, {%r2}, {%f2};\n    ret;\n}\n.visible .entry coopmat_gemm_direct()\n{\n    call helper, ();\n    ret;\n}\n";
+        assert_eq!(check_ptx(via_func, DIRECT_ENTRY), Ok(()));
+    }
+
+    // ART-22
+    #[test]
+    fn ptx_check_rejects_a_wrong_entry_no_mma_or_unreadable_text() {
+        assert_eq!(
+            check_ptx(FAKE_PTX, CHUNKED_ENTRY),
+            Err(PtxCheckError::MissingEntry)
+        );
+        let none = ".version 8.0\n.visible .entry coopmat_gemm_direct()\n{\n    ret;\n}\n";
+        assert_eq!(
+            check_ptx(none, DIRECT_ENTRY),
+            Err(PtxCheckError::NoMatrixMma)
+        );
+        let commented = ".visible .entry coopmat_gemm_direct()\n{\n    // wmma.mma.sync.aligned.m16n16k16 {%f1};\n    ret;\n}\n";
+        assert_eq!(
+            check_ptx(commented, DIRECT_ENTRY),
+            Err(PtxCheckError::NoMatrixMma)
+        );
+        let open = ".visible .entry coopmat_gemm_direct()\n{\n    ret;\n";
+        assert_eq!(
+            check_ptx(open, DIRECT_ENTRY),
+            Err(PtxCheckError::Unreadable)
+        );
+    }
+
+    #[test]
+    fn kernel_line_carries_entry_hashes_release_and_options() {
+        assert_eq!(ptx_release(FAKE_PTX), Some("13.0"));
+        let line = kernel_line(DIRECT_ENTRY, DIRECT_SOURCE, FAKE_PTX).unwrap();
+        assert!(line.starts_with("kernel entry=coopmat_gemm_direct source_sha256="));
+        let field = |name: &str| -> String {
+            let key = format!(" {name}=");
+            let at = line.find(&key).unwrap() + key.len();
+            line[at..].split(' ').next().unwrap().to_string()
+        };
+        let src = field("source_sha256");
+        let ptx = field("ptx_sha256");
+        for h in [&src, &ptx] {
+            assert_eq!(h.len(), 64);
+            assert!(
+                h.bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            );
+        }
+        assert_eq!(src, hex(&sha256_bytes(DIRECT_SOURCE.as_bytes())));
+        assert_eq!(ptx, hex(&sha256_bytes(FAKE_PTX.as_bytes())));
+        assert!(line.contains(" release=13.0 "));
+        assert!(line.ends_with("options=--gpu-architecture=compute_121,--frandom-seed=0x5eed"));
+        assert_eq!(
+            kernel_line(DIRECT_ENTRY, DIRECT_SOURCE, ".version 8.0\n"),
+            Err(PtxCheckError::MissingRelease)
+        );
+    }
+}
+
+/// NVRTC を呼んで PTX を作る `#[ignore]` 付きの試験。
+mod device {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    use cudarc::nvrtc::{CompileOptions, compile_ptx_with_opts};
+
+    use super::{
+        CHUNKED_ENTRY, CHUNKED_SOURCE, DIRECT_ENTRY, DIRECT_SOURCE, INCLUDE_DIR_ENV,
+        check_include_dir, check_ptx, include_dir_from_value, kernel_line, nvrtc_compile_options,
+    };
+
+    /// 試験の上限。
+    const LIMIT: Duration = Duration::from_secs(120);
+
+    /// `body` を別のスレッドで流し、`LIMIT` を過ぎたら失敗とする。`body` の panic はそのまま送り直す。
+    fn within(body: impl FnOnce() + Send + 'static) {
+        let (sender, receiver) = mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            body();
+            let _ = sender.send(());
+        });
+        match receiver.recv_timeout(LIMIT) {
+            Ok(()) => {
+                let _ = handle.join();
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                if let Err(payload) = handle.join() {
+                    std::panic::resume_unwind(payload);
+                }
+                panic!("the test body ended without reporting");
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                panic!("the test body did not end within {LIMIT:?}")
+            }
+        }
+    }
+
+    /// NVRTC で PTX のテキストにする。失敗は固定の文言で返し、ログは出さない。
+    fn compile(source: &str, options: CompileOptions) -> Result<String, &'static str> {
+        compile_ptx_with_opts(source, options)
+            .map(|p| p.to_src())
+            .map_err(|_| "NVRTC compilation failed")
+    }
+
+    // ART-22
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn nvrtc_ptx_of_the_two_kernels_carries_the_entry_and_a_matrix_mma_instruction() {
+        within(|| {
+            let dir = include_dir_from_value(std::env::var_os(INCLUDE_DIR_ENV).as_deref())
+                .unwrap_or_else(|e| panic!("{e}"));
+            check_include_dir(&dir).unwrap_or_else(|e| panic!("{e}"));
+            for (entry, source) in [
+                (DIRECT_ENTRY, DIRECT_SOURCE),
+                (CHUNKED_ENTRY, CHUNKED_SOURCE),
+            ] {
+                let ptx =
+                    compile(source, nvrtc_compile_options(&dir)).unwrap_or_else(|e| panic!("{e}"));
+                check_ptx(&ptx, entry).unwrap_or_else(|e| panic!("{e}"));
+                let line = kernel_line(entry, source, &ptx).unwrap_or_else(|e| panic!("{e}"));
+                println!("{line}");
+            }
+            println!("kernels total=2");
+        });
     }
 }
