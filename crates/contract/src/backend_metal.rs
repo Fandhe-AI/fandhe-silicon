@@ -14807,7 +14807,6 @@ fn check_native_buffer(byte_len: u64, facts: &NativeBufferFacts) -> Result<(), C
 }
 
 /// バッファを表から外すときの扱い。
-#[cfg(feature = "native-handles")]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RetireDisposition {
@@ -14818,7 +14817,6 @@ enum RetireDisposition {
 }
 
 /// 取り込んだバッファかどうかから、解放のときの扱いを決める。
-#[cfg(feature = "native-handles")]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn retire_disposition(imported: bool) -> RetireDisposition {
     if imported {
