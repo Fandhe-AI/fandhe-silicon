@@ -179,3 +179,71 @@ gh run view 47637065431 --json conclusion,headSha
 ```json
 {"conclusion":"success","headSha":"f414e77eab3509def4d23f34969543c99c11bd2a"}
 ```
+
+## 完了の条件の確かめ（TASK-562 の 2/2）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-562。ポインタのみ）。以下は時点のコミットに ref を付けて流したコマンドと出力。
+
+### 時点のコミット
+
+```text
+5b4554e59e7acc87d061e5bc441ea5ec60ce0fda
+```
+
+### 試験の名前
+
+単体試験 2 本と device の要る試験 1 本。
+
+```sh
+git grep -n -E "fn (two_armed_failures_keep_their_own_description_across_reclaims|a_reclaimed_failure_keeps_its_sequence_when_later_submissions_are_added|each_failed_submission_keeps_its_own_description_after_reclaim)\(" 5b4554e5 -- crates/contract/src/backend_metal.rs crates/contract/tests/backend_metal_runtime_error.rs
+```
+
+```text
+5b4554e5:crates/contract/src/backend_metal.rs:35233:    fn two_armed_failures_keep_their_own_description_across_reclaims() {
+5b4554e5:crates/contract/src/backend_metal.rs:35281:    fn a_reclaimed_failure_keeps_its_sequence_when_later_submissions_are_added() {
+5b4554e5:crates/contract/tests/backend_metal_runtime_error.rs:197:fn each_failed_submission_keeps_its_own_description_after_reclaim() {
+```
+
+### ignore の数
+
+```sh
+git grep -c '#\[ignore' 5b4554e5 -- crates/contract/tests/backend_metal_runtime_error.rs
+```
+
+```text
+5b4554e5:crates/contract/tests/backend_metal_runtime_error.rs:4
+```
+
+### 個数の試験と依存の記録の差
+
+1/2 の squash（`2bc57494`）そのものの差。
+
+```sh
+git diff --stat 2bc57494^ 2bc57494 -- ':(glob)crates/contract/tests/backend_metal_*_count.rs' Cargo.lock deps-approved.toml
+```
+
+出力は空。変更ファイルは次のとおり。
+
+```sh
+git diff --name-only 2bc57494^ 2bc57494
+```
+
+```text
+CLAUDE.md
+README.md
+crates/contract/src/backend_metal.rs
+crates/contract/tests/backend_metal_runtime_error.rs
+docs/metal-runtime-error.md
+```
+
+### CI の run
+
+1/2 のマージ（`2bc57494`）を祖先に持つ main の push の run。
+
+```sh
+gh run view 48399238299 --json conclusion,headSha
+```
+
+```json
+{"conclusion":"success","headSha":"5b4554e59e7acc87d061e5bc441ea5ec60ce0fda"}
+```
