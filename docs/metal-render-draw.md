@@ -106,3 +106,38 @@ cargo test -p fandhe-silicon-contract --no-default-features --features backend-m
 cargo test -p fandhe-silicon-contract --test backend_metal_no_recording --test backend_metal_unsafe_count
 cargo clippy -p fandhe-silicon-contract --target aarch64-apple-darwin --all-targets --no-default-features --features backend-metal,graphics -- -D warnings
 ```
+
+## device の要る試験（4/6）
+
+`backend_metal::render_draw_device_tests` が、`draw`・`draw_ex` の記録を Metal の device の上で確かめる。どの試験も `#[ignore]` 付きで、device の要らない `make verify` では流れない。
+
+### 読み出しの口
+
+`MetalDevice::recorded_draws` は試験専用（`#[cfg(test)]`）で、製品のビルドには無い。記録先が記録した描画の引数（頂点数・頂点バッファの index と offset・呼んだ時点で複製した定数の (slot, bytes)）を、呼んだ順に返す。呼んだ引数の記録で、Metal が受けた状態の読み戻しではない。拒否の値を持つ記録先・別の device の記録先・表に無い記録先では `None` を返す。
+
+### 試験
+
+| 試験 | 内容 |
+| ---- | ---- |
+| `draw_ex_records_one_triangle_draw_with_a_vertex_buffer_and_a_constant` | 深度なしで、頂点数 3・index 0・offset 0・定数 1 件が記録される |
+| `draw_ex_with_depth_records_on_a_depth_recording` | 深度つきのパイプラインと記録先で 1 件記録される |
+| `draw_records_with_no_constants` | `draw` と空の定数の `draw_ex` で、定数が空の記録になる |
+| `repeated_draws_are_recorded_in_order` | 同じ記録先への 8 回が呼んだ順に並び、束縛したバッファとパイプラインが重ならない |
+| `constants_are_copied_at_the_call` | 呼んだ後に呼び出し側の定数を書き換えても記録が変わらない |
+| `draws_after_a_loss_return_device_lost` | ロストの後は有効な記録先も拒否の値を持つ記録先も `DeviceLost`、件数は増えない |
+| `foreign_handles_are_rejected_with_device_mismatch` | 別の device の記録先・パイプライン・頂点バッファが `DeviceMismatch`、その後も記録できる |
+| `a_rejected_recording_returns_its_value` | 拒否の値を持つ記録先は、その値をそのまま返す |
+| `unknown_handles_are_rejected_with_the_operation_name_and_kind` | 解放したバッファ・表に無いパイプライン・compute のパイプライン・表に無い記録先が、操作の名前で始まり種類の名前を含む `InvalidArgument` |
+| `invalid_constants_are_rejected` | slot 0・31・重複・空・4097 バイト・合計 4097 バイトの拒否（`draw_ex: ` で始まる）と、その後の記録 |
+| `mismatched_formats_are_rejected` | 色の形式の違い・深度の有無の違い（2 通り）が `InvalidArgument` で、件数は増えない |
+| `submit_render_still_returns_unsupported_after_draws` | 描画を記録した記録先でも `submit_render` は `Unsupported` |
+
+拒否の試験は、拒否の後に正しい引数で続けて記録できることも照らす（ロストの行を除く）。
+
+確かめ方（device の要らない形）:
+
+```text
+cargo test -p fandhe-silicon-contract --no-default-features --features backend-metal,graphics --lib render_draw_tests
+cargo test -p fandhe-silicon-contract --test backend_metal_no_recording --test backend_metal_unsafe_count
+cargo clippy -p fandhe-silicon-contract --target aarch64-apple-darwin --all-targets --no-default-features --features backend-metal,graphics -- -D warnings
+```
