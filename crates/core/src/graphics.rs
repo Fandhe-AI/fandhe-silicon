@@ -158,7 +158,7 @@ pub struct DepthConfig {
 ///
 /// ```compile_fail,E0451
 /// use fandhe_silicon_core::graphics::RenderEncoder;
-/// let _ = RenderEncoder { generation: 5, id: 3, device_id: 1, rejected: None, open_groups: 0 };
+/// let _ = RenderEncoder { generation: 5, id: 3, device_id: 1, rejected: None, open_groups: 0, used_queries: Default::default() };
 /// ```
 ///
 /// `clone` は呼べない。
@@ -175,6 +175,7 @@ pub struct RenderEncoder {
     device_id: u64,
     rejected: Option<ContractError>,
     open_groups: u64,
+    used_queries: std::collections::BTreeSet<(u64, u32)>,
 }
 
 impl RenderEncoder {
@@ -187,6 +188,7 @@ impl RenderEncoder {
             device_id,
             rejected: None,
             open_groups: 0,
+            used_queries: std::collections::BTreeSet::new(),
         }
     }
 
@@ -204,6 +206,7 @@ impl RenderEncoder {
             device_id,
             rejected: Some(error),
             open_groups: 0,
+            used_queries: std::collections::BTreeSet::new(),
         }
     }
 
@@ -253,6 +256,26 @@ impl RenderEncoder {
             ContractError::InvalidArgument("no open debug group to pop".to_string())
         })?;
         Ok(())
+    }
+
+    /// 背後実装向けの口（使った問合せの（組の識別子, 添字）を 1 つ登録する）。
+    /// 同じ対が既にあるときは拒み、数えは変えない。
+    #[doc(hidden)]
+    pub fn __backend_use_query(&mut self, set_id: u64, index: u32) -> Result<(), ContractError> {
+        if !self.used_queries.insert((set_id, index)) {
+            return Err(ContractError::InvalidArgument(
+                "query index is already used in this encoder".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// 背後実装向けの読み出しの口（使った組の識別子。重ならない形の昇順）。
+    #[doc(hidden)]
+    pub fn __backend_used_query_set_ids(&self) -> Vec<u64> {
+        let mut ids: Vec<u64> = self.used_queries.iter().map(|&(id, _)| id).collect();
+        ids.dedup();
+        ids
     }
 }
 
@@ -1302,7 +1325,7 @@ mod debug_marker;
 pub use debug_marker::check_debug_label;
 
 mod render_query;
-pub use render_query::{check_query_index, occlusion_offset};
+pub use render_query::{check_query_index, check_query_use, occlusion_offset};
 
 mod draw_range;
 pub use draw_range::{
