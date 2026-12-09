@@ -16,6 +16,7 @@ use fandhe_silicon_core::graphics::{
     RenderEncoder, ScissorRect, Viewport,
 };
 use fandhe_silicon_core::memory::{BufferHandle, BufferUsage};
+use fandhe_silicon_core::query_set::QuerySetHandle;
 use fandhe_silicon_core::render_target::RenderTargetHandle;
 
 /// 試験用の局所の実装。固定の値を返す。
@@ -226,6 +227,24 @@ impl GraphicsOps for FixedGraphics {
     }
 
     fn pop_debug_group(&self, _encoder: &mut RenderEncoder) -> Result<(), ContractError> {
+        Ok(())
+    }
+
+    fn write_timestamp(
+        &self,
+        _encoder: &mut RenderEncoder,
+        _query_set: &QuerySetHandle,
+        _index: u32,
+    ) -> Result<(), ContractError> {
+        Ok(())
+    }
+
+    fn begin_pipeline_statistics_query(
+        &self,
+        _encoder: &mut RenderEncoder,
+        _query_set: &QuerySetHandle,
+        _index: u32,
+    ) -> Result<(), ContractError> {
         Ok(())
     }
 

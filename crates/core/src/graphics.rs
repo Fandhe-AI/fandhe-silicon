@@ -14,6 +14,7 @@ use crate::execution::{
     PipelineInput, SubmitToken,
 };
 use crate::memory::BufferHandle;
+use crate::query_set::QuerySetHandle;
 use crate::render_target::RenderTargetHandle;
 use crate::texture_format::TextureFormat;
 
@@ -292,6 +293,7 @@ impl RenderEncoder {
 ///
 /// 描画パスの状態を設定する 8 操作（`set_pipeline`・`set_vertex_buffer`・`set_index_buffer`・`set_immediates`・`set_viewport`・`set_scissor_rect`・`set_blend_constant`・`set_stencil_reference`）に既定の本体は無い。
 /// mesh shader の描画の 4 操作（`draw_mesh_tasks`・`draw_mesh_tasks_indirect`・`multi_draw_mesh_tasks_indirect`・`multi_draw_mesh_tasks_indirect_count`）にも既定の本体は無い。
+/// 描画パスの問合せの 2 操作（`write_timestamp`・`begin_pipeline_statistics_query`）にも既定の本体は無い。
 /// 次の例は、1 操作だけを持たない実装がそれぞれ拒まれることを示す。
 ///
 /// `set_pipeline` だけを持たない実装は拒まれる。
@@ -302,6 +304,7 @@ impl RenderEncoder {
 /// # use fandhe_silicon_core::graphics::{DepthConfig, DepthFormat, GraphicsOps, IndexFormat, PixelFormat, RenderEncoder, ScissorRect, Viewport};
 /// # use fandhe_silicon_core::memory::BufferHandle;
 /// # use fandhe_silicon_core::render_target::RenderTargetHandle;
+/// # use fandhe_silicon_core::query_set::QuerySetHandle;
 /// struct G;
 /// impl GraphicsOps for G {
 ///     fn create_render_pipeline(&self, _vs: PipelineInput<'_>, _fs: PipelineInput<'_>, _layout: &BindingLayout) -> Result<PipelineHandle, ContractError> { Err(ContractError::DeviceMismatch) }
@@ -327,6 +330,8 @@ impl RenderEncoder {
 ///     fn insert_debug_marker(&self, _encoder: &mut RenderEncoder, _label: &str) -> Result<(), ContractError> { Ok(()) }
 ///     fn push_debug_group(&self, _encoder: &mut RenderEncoder, _label: &str) -> Result<(), ContractError> { Ok(()) }
 ///     fn pop_debug_group(&self, _encoder: &mut RenderEncoder) -> Result<(), ContractError> { Ok(()) }
+///     fn write_timestamp(&self, _encoder: &mut RenderEncoder, _query_set: &QuerySetHandle, _index: u32) -> Result<(), ContractError> { Ok(()) }
+///     fn begin_pipeline_statistics_query(&self, _encoder: &mut RenderEncoder, _query_set: &QuerySetHandle, _index: u32) -> Result<(), ContractError> { Ok(()) }
 ///     fn submit_render(&self, _encoder: RenderEncoder, _wait: &[ImportedSemaphoreHandle]) -> Result<SubmitToken, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn copy_target_to_buffer(&self, _encoder: &mut CommandEncoder, _target: &RenderTargetHandle, _dst: &BufferHandle, _dst_offset: u64) -> Result<(), ContractError> { Ok(()) }
 /// }
@@ -340,6 +345,7 @@ impl RenderEncoder {
 /// # use fandhe_silicon_core::graphics::{DepthConfig, DepthFormat, GraphicsOps, IndexFormat, PixelFormat, RenderEncoder, ScissorRect, Viewport};
 /// # use fandhe_silicon_core::memory::BufferHandle;
 /// # use fandhe_silicon_core::render_target::RenderTargetHandle;
+/// # use fandhe_silicon_core::query_set::QuerySetHandle;
 /// struct G;
 /// impl GraphicsOps for G {
 ///     fn create_render_pipeline(&self, _vs: PipelineInput<'_>, _fs: PipelineInput<'_>, _layout: &BindingLayout) -> Result<PipelineHandle, ContractError> { Err(ContractError::DeviceMismatch) }
@@ -365,6 +371,8 @@ impl RenderEncoder {
 ///     fn insert_debug_marker(&self, _encoder: &mut RenderEncoder, _label: &str) -> Result<(), ContractError> { Ok(()) }
 ///     fn push_debug_group(&self, _encoder: &mut RenderEncoder, _label: &str) -> Result<(), ContractError> { Ok(()) }
 ///     fn pop_debug_group(&self, _encoder: &mut RenderEncoder) -> Result<(), ContractError> { Ok(()) }
+///     fn write_timestamp(&self, _encoder: &mut RenderEncoder, _query_set: &QuerySetHandle, _index: u32) -> Result<(), ContractError> { Ok(()) }
+///     fn begin_pipeline_statistics_query(&self, _encoder: &mut RenderEncoder, _query_set: &QuerySetHandle, _index: u32) -> Result<(), ContractError> { Ok(()) }
 ///     fn submit_render(&self, _encoder: RenderEncoder, _wait: &[ImportedSemaphoreHandle]) -> Result<SubmitToken, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn copy_target_to_buffer(&self, _encoder: &mut CommandEncoder, _target: &RenderTargetHandle, _dst: &BufferHandle, _dst_offset: u64) -> Result<(), ContractError> { Ok(()) }
 /// }
@@ -378,6 +386,7 @@ impl RenderEncoder {
 /// # use fandhe_silicon_core::graphics::{DepthConfig, DepthFormat, GraphicsOps, IndexFormat, PixelFormat, RenderEncoder, ScissorRect, Viewport};
 /// # use fandhe_silicon_core::memory::BufferHandle;
 /// # use fandhe_silicon_core::render_target::RenderTargetHandle;
+/// # use fandhe_silicon_core::query_set::QuerySetHandle;
 /// struct G;
 /// impl GraphicsOps for G {
 ///     fn create_render_pipeline(&self, _vs: PipelineInput<'_>, _fs: PipelineInput<'_>, _layout: &BindingLayout) -> Result<PipelineHandle, ContractError> { Err(ContractError::DeviceMismatch) }
@@ -403,6 +412,8 @@ impl RenderEncoder {
 ///     fn insert_debug_marker(&self, _encoder: &mut RenderEncoder, _label: &str) -> Result<(), ContractError> { Ok(()) }
 ///     fn push_debug_group(&self, _encoder: &mut RenderEncoder, _label: &str) -> Result<(), ContractError> { Ok(()) }
 ///     fn pop_debug_group(&self, _encoder: &mut RenderEncoder) -> Result<(), ContractError> { Ok(()) }
+///     fn write_timestamp(&self, _encoder: &mut RenderEncoder, _query_set: &QuerySetHandle, _index: u32) -> Result<(), ContractError> { Ok(()) }
+///     fn begin_pipeline_statistics_query(&self, _encoder: &mut RenderEncoder, _query_set: &QuerySetHandle, _index: u32) -> Result<(), ContractError> { Ok(()) }
 ///     fn submit_render(&self, _encoder: RenderEncoder, _wait: &[ImportedSemaphoreHandle]) -> Result<SubmitToken, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn copy_target_to_buffer(&self, _encoder: &mut CommandEncoder, _target: &RenderTargetHandle, _dst: &BufferHandle, _dst_offset: u64) -> Result<(), ContractError> { Ok(()) }
 /// }
@@ -416,6 +427,7 @@ impl RenderEncoder {
 /// # use fandhe_silicon_core::graphics::{DepthConfig, DepthFormat, GraphicsOps, IndexFormat, PixelFormat, RenderEncoder, ScissorRect, Viewport};
 /// # use fandhe_silicon_core::memory::BufferHandle;
 /// # use fandhe_silicon_core::render_target::RenderTargetHandle;
+/// # use fandhe_silicon_core::query_set::QuerySetHandle;
 /// struct G;
 /// impl GraphicsOps for G {
 ///     fn create_render_pipeline(&self, _vs: PipelineInput<'_>, _fs: PipelineInput<'_>, _layout: &BindingLayout) -> Result<PipelineHandle, ContractError> { Err(ContractError::DeviceMismatch) }
@@ -441,6 +453,8 @@ impl RenderEncoder {
 ///     fn insert_debug_marker(&self, _encoder: &mut RenderEncoder, _label: &str) -> Result<(), ContractError> { Ok(()) }
 ///     fn push_debug_group(&self, _encoder: &mut RenderEncoder, _label: &str) -> Result<(), ContractError> { Ok(()) }
 ///     fn pop_debug_group(&self, _encoder: &mut RenderEncoder) -> Result<(), ContractError> { Ok(()) }
+///     fn write_timestamp(&self, _encoder: &mut RenderEncoder, _query_set: &QuerySetHandle, _index: u32) -> Result<(), ContractError> { Ok(()) }
+///     fn begin_pipeline_statistics_query(&self, _encoder: &mut RenderEncoder, _query_set: &QuerySetHandle, _index: u32) -> Result<(), ContractError> { Ok(()) }
 ///     fn submit_render(&self, _encoder: RenderEncoder, _wait: &[ImportedSemaphoreHandle]) -> Result<SubmitToken, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn copy_target_to_buffer(&self, _encoder: &mut CommandEncoder, _target: &RenderTargetHandle, _dst: &BufferHandle, _dst_offset: u64) -> Result<(), ContractError> { Ok(()) }
 /// }
@@ -454,6 +468,7 @@ impl RenderEncoder {
 /// # use fandhe_silicon_core::graphics::{DepthConfig, DepthFormat, GraphicsOps, IndexFormat, PixelFormat, RenderEncoder, ScissorRect, Viewport};
 /// # use fandhe_silicon_core::memory::BufferHandle;
 /// # use fandhe_silicon_core::render_target::RenderTargetHandle;
+/// # use fandhe_silicon_core::query_set::QuerySetHandle;
 /// struct G;
 /// impl GraphicsOps for G {
 ///     fn create_render_pipeline(&self, _vs: PipelineInput<'_>, _fs: PipelineInput<'_>, _layout: &BindingLayout) -> Result<PipelineHandle, ContractError> { Err(ContractError::DeviceMismatch) }
@@ -479,6 +494,8 @@ impl RenderEncoder {
 ///     fn insert_debug_marker(&self, _encoder: &mut RenderEncoder, _label: &str) -> Result<(), ContractError> { Ok(()) }
 ///     fn push_debug_group(&self, _encoder: &mut RenderEncoder, _label: &str) -> Result<(), ContractError> { Ok(()) }
 ///     fn pop_debug_group(&self, _encoder: &mut RenderEncoder) -> Result<(), ContractError> { Ok(()) }
+///     fn write_timestamp(&self, _encoder: &mut RenderEncoder, _query_set: &QuerySetHandle, _index: u32) -> Result<(), ContractError> { Ok(()) }
+///     fn begin_pipeline_statistics_query(&self, _encoder: &mut RenderEncoder, _query_set: &QuerySetHandle, _index: u32) -> Result<(), ContractError> { Ok(()) }
 ///     fn submit_render(&self, _encoder: RenderEncoder, _wait: &[ImportedSemaphoreHandle]) -> Result<SubmitToken, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn copy_target_to_buffer(&self, _encoder: &mut CommandEncoder, _target: &RenderTargetHandle, _dst: &BufferHandle, _dst_offset: u64) -> Result<(), ContractError> { Ok(()) }
 /// }
@@ -492,6 +509,7 @@ impl RenderEncoder {
 /// # use fandhe_silicon_core::graphics::{DepthConfig, DepthFormat, GraphicsOps, IndexFormat, PixelFormat, RenderEncoder, ScissorRect, Viewport};
 /// # use fandhe_silicon_core::memory::BufferHandle;
 /// # use fandhe_silicon_core::render_target::RenderTargetHandle;
+/// # use fandhe_silicon_core::query_set::QuerySetHandle;
 /// struct G;
 /// impl GraphicsOps for G {
 ///     fn create_render_pipeline(&self, _vs: PipelineInput<'_>, _fs: PipelineInput<'_>, _layout: &BindingLayout) -> Result<PipelineHandle, ContractError> { Err(ContractError::DeviceMismatch) }
@@ -517,6 +535,8 @@ impl RenderEncoder {
 ///     fn insert_debug_marker(&self, _encoder: &mut RenderEncoder, _label: &str) -> Result<(), ContractError> { Ok(()) }
 ///     fn push_debug_group(&self, _encoder: &mut RenderEncoder, _label: &str) -> Result<(), ContractError> { Ok(()) }
 ///     fn pop_debug_group(&self, _encoder: &mut RenderEncoder) -> Result<(), ContractError> { Ok(()) }
+///     fn write_timestamp(&self, _encoder: &mut RenderEncoder, _query_set: &QuerySetHandle, _index: u32) -> Result<(), ContractError> { Ok(()) }
+///     fn begin_pipeline_statistics_query(&self, _encoder: &mut RenderEncoder, _query_set: &QuerySetHandle, _index: u32) -> Result<(), ContractError> { Ok(()) }
 ///     fn submit_render(&self, _encoder: RenderEncoder, _wait: &[ImportedSemaphoreHandle]) -> Result<SubmitToken, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn copy_target_to_buffer(&self, _encoder: &mut CommandEncoder, _target: &RenderTargetHandle, _dst: &BufferHandle, _dst_offset: u64) -> Result<(), ContractError> { Ok(()) }
 /// }
@@ -530,6 +550,7 @@ impl RenderEncoder {
 /// # use fandhe_silicon_core::graphics::{DepthConfig, DepthFormat, GraphicsOps, IndexFormat, PixelFormat, RenderEncoder, ScissorRect, Viewport};
 /// # use fandhe_silicon_core::memory::BufferHandle;
 /// # use fandhe_silicon_core::render_target::RenderTargetHandle;
+/// # use fandhe_silicon_core::query_set::QuerySetHandle;
 /// struct G;
 /// impl GraphicsOps for G {
 ///     fn create_render_pipeline(&self, _vs: PipelineInput<'_>, _fs: PipelineInput<'_>, _layout: &BindingLayout) -> Result<PipelineHandle, ContractError> { Err(ContractError::DeviceMismatch) }
@@ -555,6 +576,8 @@ impl RenderEncoder {
 ///     fn insert_debug_marker(&self, _encoder: &mut RenderEncoder, _label: &str) -> Result<(), ContractError> { Ok(()) }
 ///     fn push_debug_group(&self, _encoder: &mut RenderEncoder, _label: &str) -> Result<(), ContractError> { Ok(()) }
 ///     fn pop_debug_group(&self, _encoder: &mut RenderEncoder) -> Result<(), ContractError> { Ok(()) }
+///     fn write_timestamp(&self, _encoder: &mut RenderEncoder, _query_set: &QuerySetHandle, _index: u32) -> Result<(), ContractError> { Ok(()) }
+///     fn begin_pipeline_statistics_query(&self, _encoder: &mut RenderEncoder, _query_set: &QuerySetHandle, _index: u32) -> Result<(), ContractError> { Ok(()) }
 ///     fn submit_render(&self, _encoder: RenderEncoder, _wait: &[ImportedSemaphoreHandle]) -> Result<SubmitToken, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn copy_target_to_buffer(&self, _encoder: &mut CommandEncoder, _target: &RenderTargetHandle, _dst: &BufferHandle, _dst_offset: u64) -> Result<(), ContractError> { Ok(()) }
 /// }
@@ -568,6 +591,7 @@ impl RenderEncoder {
 /// # use fandhe_silicon_core::graphics::{DepthConfig, DepthFormat, GraphicsOps, IndexFormat, PixelFormat, RenderEncoder, ScissorRect, Viewport};
 /// # use fandhe_silicon_core::memory::BufferHandle;
 /// # use fandhe_silicon_core::render_target::RenderTargetHandle;
+/// # use fandhe_silicon_core::query_set::QuerySetHandle;
 /// struct G;
 /// impl GraphicsOps for G {
 ///     fn create_render_pipeline(&self, _vs: PipelineInput<'_>, _fs: PipelineInput<'_>, _layout: &BindingLayout) -> Result<PipelineHandle, ContractError> { Err(ContractError::DeviceMismatch) }
@@ -593,6 +617,8 @@ impl RenderEncoder {
 ///     fn insert_debug_marker(&self, _encoder: &mut RenderEncoder, _label: &str) -> Result<(), ContractError> { Ok(()) }
 ///     fn push_debug_group(&self, _encoder: &mut RenderEncoder, _label: &str) -> Result<(), ContractError> { Ok(()) }
 ///     fn pop_debug_group(&self, _encoder: &mut RenderEncoder) -> Result<(), ContractError> { Ok(()) }
+///     fn write_timestamp(&self, _encoder: &mut RenderEncoder, _query_set: &QuerySetHandle, _index: u32) -> Result<(), ContractError> { Ok(()) }
+///     fn begin_pipeline_statistics_query(&self, _encoder: &mut RenderEncoder, _query_set: &QuerySetHandle, _index: u32) -> Result<(), ContractError> { Ok(()) }
 ///     fn submit_render(&self, _encoder: RenderEncoder, _wait: &[ImportedSemaphoreHandle]) -> Result<SubmitToken, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn copy_target_to_buffer(&self, _encoder: &mut CommandEncoder, _target: &RenderTargetHandle, _dst: &BufferHandle, _dst_offset: u64) -> Result<(), ContractError> { Ok(()) }
 /// }
@@ -606,6 +632,7 @@ impl RenderEncoder {
 /// # use fandhe_silicon_core::graphics::{DepthConfig, DepthFormat, GraphicsOps, IndexFormat, PixelFormat, RenderEncoder, ScissorRect, Viewport};
 /// # use fandhe_silicon_core::memory::BufferHandle;
 /// # use fandhe_silicon_core::render_target::RenderTargetHandle;
+/// # use fandhe_silicon_core::query_set::QuerySetHandle;
 /// struct G;
 /// impl GraphicsOps for G {
 ///     fn create_render_pipeline(&self, _vs: PipelineInput<'_>, _fs: PipelineInput<'_>, _layout: &BindingLayout) -> Result<PipelineHandle, ContractError> { Err(ContractError::DeviceMismatch) }
@@ -631,6 +658,8 @@ impl RenderEncoder {
 ///     fn insert_debug_marker(&self, _encoder: &mut RenderEncoder, _label: &str) -> Result<(), ContractError> { Ok(()) }
 ///     fn push_debug_group(&self, _encoder: &mut RenderEncoder, _label: &str) -> Result<(), ContractError> { Ok(()) }
 ///     fn pop_debug_group(&self, _encoder: &mut RenderEncoder) -> Result<(), ContractError> { Ok(()) }
+///     fn write_timestamp(&self, _encoder: &mut RenderEncoder, _query_set: &QuerySetHandle, _index: u32) -> Result<(), ContractError> { Ok(()) }
+///     fn begin_pipeline_statistics_query(&self, _encoder: &mut RenderEncoder, _query_set: &QuerySetHandle, _index: u32) -> Result<(), ContractError> { Ok(()) }
 ///     fn submit_render(&self, _encoder: RenderEncoder, _wait: &[ImportedSemaphoreHandle]) -> Result<SubmitToken, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn copy_target_to_buffer(&self, _encoder: &mut CommandEncoder, _target: &RenderTargetHandle, _dst: &BufferHandle, _dst_offset: u64) -> Result<(), ContractError> { Ok(()) }
 /// }
@@ -644,6 +673,7 @@ impl RenderEncoder {
 /// # use fandhe_silicon_core::graphics::{DepthConfig, DepthFormat, GraphicsOps, IndexFormat, PixelFormat, RenderEncoder, ScissorRect, Viewport};
 /// # use fandhe_silicon_core::memory::BufferHandle;
 /// # use fandhe_silicon_core::render_target::RenderTargetHandle;
+/// # use fandhe_silicon_core::query_set::QuerySetHandle;
 /// struct G;
 /// impl GraphicsOps for G {
 ///     fn create_render_pipeline(&self, _vs: PipelineInput<'_>, _fs: PipelineInput<'_>, _layout: &BindingLayout) -> Result<PipelineHandle, ContractError> { Err(ContractError::DeviceMismatch) }
@@ -670,6 +700,8 @@ impl RenderEncoder {
 ///     fn insert_debug_marker(&self, _encoder: &mut RenderEncoder, _label: &str) -> Result<(), ContractError> { Ok(()) }
 ///     fn push_debug_group(&self, _encoder: &mut RenderEncoder, _label: &str) -> Result<(), ContractError> { Ok(()) }
 ///     fn pop_debug_group(&self, _encoder: &mut RenderEncoder) -> Result<(), ContractError> { Ok(()) }
+///     fn write_timestamp(&self, _encoder: &mut RenderEncoder, _query_set: &QuerySetHandle, _index: u32) -> Result<(), ContractError> { Ok(()) }
+///     fn begin_pipeline_statistics_query(&self, _encoder: &mut RenderEncoder, _query_set: &QuerySetHandle, _index: u32) -> Result<(), ContractError> { Ok(()) }
 ///     fn submit_render(&self, _encoder: RenderEncoder, _wait: &[ImportedSemaphoreHandle]) -> Result<SubmitToken, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn copy_target_to_buffer(&self, _encoder: &mut CommandEncoder, _target: &RenderTargetHandle, _dst: &BufferHandle, _dst_offset: u64) -> Result<(), ContractError> { Ok(()) }
 /// }
@@ -683,6 +715,7 @@ impl RenderEncoder {
 /// # use fandhe_silicon_core::graphics::{DepthConfig, DepthFormat, GraphicsOps, IndexFormat, PixelFormat, RenderEncoder, ScissorRect, Viewport};
 /// # use fandhe_silicon_core::memory::BufferHandle;
 /// # use fandhe_silicon_core::render_target::RenderTargetHandle;
+/// # use fandhe_silicon_core::query_set::QuerySetHandle;
 /// struct G;
 /// impl GraphicsOps for G {
 ///     fn create_render_pipeline(&self, _vs: PipelineInput<'_>, _fs: PipelineInput<'_>, _layout: &BindingLayout) -> Result<PipelineHandle, ContractError> { Err(ContractError::DeviceMismatch) }
@@ -708,6 +741,8 @@ impl RenderEncoder {
 ///     fn insert_debug_marker(&self, _encoder: &mut RenderEncoder, _label: &str) -> Result<(), ContractError> { Ok(()) }
 ///     fn push_debug_group(&self, _encoder: &mut RenderEncoder, _label: &str) -> Result<(), ContractError> { Ok(()) }
 ///     fn pop_debug_group(&self, _encoder: &mut RenderEncoder) -> Result<(), ContractError> { Ok(()) }
+///     fn write_timestamp(&self, _encoder: &mut RenderEncoder, _query_set: &QuerySetHandle, _index: u32) -> Result<(), ContractError> { Ok(()) }
+///     fn begin_pipeline_statistics_query(&self, _encoder: &mut RenderEncoder, _query_set: &QuerySetHandle, _index: u32) -> Result<(), ContractError> { Ok(()) }
 ///     fn submit_render(&self, _encoder: RenderEncoder, _wait: &[ImportedSemaphoreHandle]) -> Result<SubmitToken, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn copy_target_to_buffer(&self, _encoder: &mut CommandEncoder, _target: &RenderTargetHandle, _dst: &BufferHandle, _dst_offset: u64) -> Result<(), ContractError> { Ok(()) }
 /// }
@@ -721,6 +756,7 @@ impl RenderEncoder {
 /// # use fandhe_silicon_core::graphics::{DepthConfig, DepthFormat, GraphicsOps, IndexFormat, PixelFormat, RenderEncoder, ScissorRect, Viewport};
 /// # use fandhe_silicon_core::memory::BufferHandle;
 /// # use fandhe_silicon_core::render_target::RenderTargetHandle;
+/// # use fandhe_silicon_core::query_set::QuerySetHandle;
 /// struct G;
 /// impl GraphicsOps for G {
 ///     fn create_render_pipeline(&self, _vs: PipelineInput<'_>, _fs: PipelineInput<'_>, _layout: &BindingLayout) -> Result<PipelineHandle, ContractError> { Err(ContractError::DeviceMismatch) }
@@ -747,6 +783,8 @@ impl RenderEncoder {
 ///     fn insert_debug_marker(&self, _encoder: &mut RenderEncoder, _label: &str) -> Result<(), ContractError> { Ok(()) }
 ///     fn push_debug_group(&self, _encoder: &mut RenderEncoder, _label: &str) -> Result<(), ContractError> { Ok(()) }
 ///     fn pop_debug_group(&self, _encoder: &mut RenderEncoder) -> Result<(), ContractError> { Ok(()) }
+///     fn write_timestamp(&self, _encoder: &mut RenderEncoder, _query_set: &QuerySetHandle, _index: u32) -> Result<(), ContractError> { Ok(()) }
+///     fn begin_pipeline_statistics_query(&self, _encoder: &mut RenderEncoder, _query_set: &QuerySetHandle, _index: u32) -> Result<(), ContractError> { Ok(()) }
 ///     fn submit_render(&self, _encoder: RenderEncoder, _wait: &[ImportedSemaphoreHandle]) -> Result<SubmitToken, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn copy_target_to_buffer(&self, _encoder: &mut CommandEncoder, _target: &RenderTargetHandle, _dst: &BufferHandle, _dst_offset: u64) -> Result<(), ContractError> { Ok(()) }
 /// }
@@ -760,6 +798,7 @@ impl RenderEncoder {
 /// # use fandhe_silicon_core::graphics::{DepthConfig, DepthFormat, GraphicsOps, IndexFormat, PixelFormat, RenderEncoder, ScissorRect, Viewport};
 /// # use fandhe_silicon_core::memory::BufferHandle;
 /// # use fandhe_silicon_core::render_target::RenderTargetHandle;
+/// # use fandhe_silicon_core::query_set::QuerySetHandle;
 /// struct G;
 /// impl GraphicsOps for G {
 ///     fn create_render_pipeline(&self, _vs: PipelineInput<'_>, _fs: PipelineInput<'_>, _layout: &BindingLayout) -> Result<PipelineHandle, ContractError> { Err(ContractError::DeviceMismatch) }
@@ -785,6 +824,8 @@ impl RenderEncoder {
 ///     fn insert_debug_marker(&self, _encoder: &mut RenderEncoder, _label: &str) -> Result<(), ContractError> { Ok(()) }
 ///     fn push_debug_group(&self, _encoder: &mut RenderEncoder, _label: &str) -> Result<(), ContractError> { Ok(()) }
 ///     fn pop_debug_group(&self, _encoder: &mut RenderEncoder) -> Result<(), ContractError> { Ok(()) }
+///     fn write_timestamp(&self, _encoder: &mut RenderEncoder, _query_set: &QuerySetHandle, _index: u32) -> Result<(), ContractError> { Ok(()) }
+///     fn begin_pipeline_statistics_query(&self, _encoder: &mut RenderEncoder, _query_set: &QuerySetHandle, _index: u32) -> Result<(), ContractError> { Ok(()) }
 ///     fn submit_render(&self, _encoder: RenderEncoder, _wait: &[ImportedSemaphoreHandle]) -> Result<SubmitToken, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn copy_target_to_buffer(&self, _encoder: &mut CommandEncoder, _target: &RenderTargetHandle, _dst: &BufferHandle, _dst_offset: u64) -> Result<(), ContractError> { Ok(()) }
 /// }
@@ -798,6 +839,7 @@ impl RenderEncoder {
 /// # use fandhe_silicon_core::graphics::{DepthConfig, DepthFormat, GraphicsOps, IndexFormat, PixelFormat, RenderEncoder, ScissorRect, Viewport};
 /// # use fandhe_silicon_core::memory::BufferHandle;
 /// # use fandhe_silicon_core::render_target::RenderTargetHandle;
+/// # use fandhe_silicon_core::query_set::QuerySetHandle;
 /// struct G;
 /// impl GraphicsOps for G {
 ///     fn create_render_pipeline(&self, _vs: PipelineInput<'_>, _fs: PipelineInput<'_>, _layout: &BindingLayout) -> Result<PipelineHandle, ContractError> { Err(ContractError::DeviceMismatch) }
@@ -824,6 +866,8 @@ impl RenderEncoder {
 ///     fn insert_debug_marker(&self, _encoder: &mut RenderEncoder, _label: &str) -> Result<(), ContractError> { Ok(()) }
 ///     fn push_debug_group(&self, _encoder: &mut RenderEncoder, _label: &str) -> Result<(), ContractError> { Ok(()) }
 ///     fn pop_debug_group(&self, _encoder: &mut RenderEncoder) -> Result<(), ContractError> { Ok(()) }
+///     fn write_timestamp(&self, _encoder: &mut RenderEncoder, _query_set: &QuerySetHandle, _index: u32) -> Result<(), ContractError> { Ok(()) }
+///     fn begin_pipeline_statistics_query(&self, _encoder: &mut RenderEncoder, _query_set: &QuerySetHandle, _index: u32) -> Result<(), ContractError> { Ok(()) }
 ///     fn submit_render(&self, _encoder: RenderEncoder, _wait: &[ImportedSemaphoreHandle]) -> Result<SubmitToken, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn copy_target_to_buffer(&self, _encoder: &mut CommandEncoder, _target: &RenderTargetHandle, _dst: &BufferHandle, _dst_offset: u64) -> Result<(), ContractError> { Ok(()) }
 /// }
@@ -837,6 +881,7 @@ impl RenderEncoder {
 /// # use fandhe_silicon_core::graphics::{DepthConfig, DepthFormat, GraphicsOps, IndexFormat, PixelFormat, RenderEncoder, ScissorRect, Viewport};
 /// # use fandhe_silicon_core::memory::BufferHandle;
 /// # use fandhe_silicon_core::render_target::RenderTargetHandle;
+/// # use fandhe_silicon_core::query_set::QuerySetHandle;
 /// struct G;
 /// impl GraphicsOps for G {
 ///     fn create_render_pipeline(&self, _vs: PipelineInput<'_>, _fs: PipelineInput<'_>, _layout: &BindingLayout) -> Result<PipelineHandle, ContractError> { Err(ContractError::DeviceMismatch) }
@@ -862,6 +907,8 @@ impl RenderEncoder {
 ///     fn insert_debug_marker(&self, _encoder: &mut RenderEncoder, _label: &str) -> Result<(), ContractError> { Ok(()) }
 ///     fn push_debug_group(&self, _encoder: &mut RenderEncoder, _label: &str) -> Result<(), ContractError> { Ok(()) }
 ///     fn pop_debug_group(&self, _encoder: &mut RenderEncoder) -> Result<(), ContractError> { Ok(()) }
+///     fn write_timestamp(&self, _encoder: &mut RenderEncoder, _query_set: &QuerySetHandle, _index: u32) -> Result<(), ContractError> { Ok(()) }
+///     fn begin_pipeline_statistics_query(&self, _encoder: &mut RenderEncoder, _query_set: &QuerySetHandle, _index: u32) -> Result<(), ContractError> { Ok(()) }
 ///     fn submit_render(&self, _encoder: RenderEncoder, _wait: &[ImportedSemaphoreHandle]) -> Result<SubmitToken, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn copy_target_to_buffer(&self, _encoder: &mut CommandEncoder, _target: &RenderTargetHandle, _dst: &BufferHandle, _dst_offset: u64) -> Result<(), ContractError> { Ok(()) }
 /// }
@@ -875,6 +922,7 @@ impl RenderEncoder {
 /// # use fandhe_silicon_core::graphics::{DepthConfig, DepthFormat, GraphicsOps, IndexFormat, PixelFormat, RenderEncoder, ScissorRect, Viewport};
 /// # use fandhe_silicon_core::memory::BufferHandle;
 /// # use fandhe_silicon_core::render_target::RenderTargetHandle;
+/// # use fandhe_silicon_core::query_set::QuerySetHandle;
 /// struct G;
 /// impl GraphicsOps for G {
 ///     fn create_render_pipeline(&self, _vs: PipelineInput<'_>, _fs: PipelineInput<'_>, _layout: &BindingLayout) -> Result<PipelineHandle, ContractError> { Err(ContractError::DeviceMismatch) }
@@ -901,6 +949,8 @@ impl RenderEncoder {
 ///     fn insert_debug_marker(&self, _encoder: &mut RenderEncoder, _label: &str) -> Result<(), ContractError> { Ok(()) }
 ///     fn push_debug_group(&self, _encoder: &mut RenderEncoder, _label: &str) -> Result<(), ContractError> { Ok(()) }
 ///     fn pop_debug_group(&self, _encoder: &mut RenderEncoder) -> Result<(), ContractError> { Ok(()) }
+///     fn write_timestamp(&self, _encoder: &mut RenderEncoder, _query_set: &QuerySetHandle, _index: u32) -> Result<(), ContractError> { Ok(()) }
+///     fn begin_pipeline_statistics_query(&self, _encoder: &mut RenderEncoder, _query_set: &QuerySetHandle, _index: u32) -> Result<(), ContractError> { Ok(()) }
 ///     fn submit_render(&self, _encoder: RenderEncoder, _wait: &[ImportedSemaphoreHandle]) -> Result<SubmitToken, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn copy_target_to_buffer(&self, _encoder: &mut CommandEncoder, _target: &RenderTargetHandle, _dst: &BufferHandle, _dst_offset: u64) -> Result<(), ContractError> { Ok(()) }
 /// }
@@ -914,6 +964,7 @@ impl RenderEncoder {
 /// # use fandhe_silicon_core::graphics::{DepthConfig, DepthFormat, GraphicsOps, IndexFormat, PixelFormat, RenderEncoder, ScissorRect, Viewport};
 /// # use fandhe_silicon_core::memory::BufferHandle;
 /// # use fandhe_silicon_core::render_target::RenderTargetHandle;
+/// # use fandhe_silicon_core::query_set::QuerySetHandle;
 /// struct G;
 /// impl GraphicsOps for G {
 ///     fn create_render_pipeline(&self, _vs: PipelineInput<'_>, _fs: PipelineInput<'_>, _layout: &BindingLayout) -> Result<PipelineHandle, ContractError> { Err(ContractError::DeviceMismatch) }
@@ -939,6 +990,8 @@ impl RenderEncoder {
 ///     fn set_stencil_reference(&self, _encoder: &mut RenderEncoder, _reference: u32) -> Result<(), ContractError> { Ok(()) }
 ///     fn push_debug_group(&self, _encoder: &mut RenderEncoder, _label: &str) -> Result<(), ContractError> { Ok(()) }
 ///     fn pop_debug_group(&self, _encoder: &mut RenderEncoder) -> Result<(), ContractError> { Ok(()) }
+///     fn write_timestamp(&self, _encoder: &mut RenderEncoder, _query_set: &QuerySetHandle, _index: u32) -> Result<(), ContractError> { Ok(()) }
+///     fn begin_pipeline_statistics_query(&self, _encoder: &mut RenderEncoder, _query_set: &QuerySetHandle, _index: u32) -> Result<(), ContractError> { Ok(()) }
 ///     fn submit_render(&self, _encoder: RenderEncoder, _wait: &[ImportedSemaphoreHandle]) -> Result<SubmitToken, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn copy_target_to_buffer(&self, _encoder: &mut CommandEncoder, _target: &RenderTargetHandle, _dst: &BufferHandle, _dst_offset: u64) -> Result<(), ContractError> { Ok(()) }
 /// }
@@ -952,6 +1005,7 @@ impl RenderEncoder {
 /// # use fandhe_silicon_core::graphics::{DepthConfig, DepthFormat, GraphicsOps, IndexFormat, PixelFormat, RenderEncoder, ScissorRect, Viewport};
 /// # use fandhe_silicon_core::memory::BufferHandle;
 /// # use fandhe_silicon_core::render_target::RenderTargetHandle;
+/// # use fandhe_silicon_core::query_set::QuerySetHandle;
 /// struct G;
 /// impl GraphicsOps for G {
 ///     fn create_render_pipeline(&self, _vs: PipelineInput<'_>, _fs: PipelineInput<'_>, _layout: &BindingLayout) -> Result<PipelineHandle, ContractError> { Err(ContractError::DeviceMismatch) }
@@ -977,6 +1031,8 @@ impl RenderEncoder {
 ///     fn set_stencil_reference(&self, _encoder: &mut RenderEncoder, _reference: u32) -> Result<(), ContractError> { Ok(()) }
 ///     fn insert_debug_marker(&self, _encoder: &mut RenderEncoder, _label: &str) -> Result<(), ContractError> { Ok(()) }
 ///     fn pop_debug_group(&self, _encoder: &mut RenderEncoder) -> Result<(), ContractError> { Ok(()) }
+///     fn write_timestamp(&self, _encoder: &mut RenderEncoder, _query_set: &QuerySetHandle, _index: u32) -> Result<(), ContractError> { Ok(()) }
+///     fn begin_pipeline_statistics_query(&self, _encoder: &mut RenderEncoder, _query_set: &QuerySetHandle, _index: u32) -> Result<(), ContractError> { Ok(()) }
 ///     fn submit_render(&self, _encoder: RenderEncoder, _wait: &[ImportedSemaphoreHandle]) -> Result<SubmitToken, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn copy_target_to_buffer(&self, _encoder: &mut CommandEncoder, _target: &RenderTargetHandle, _dst: &BufferHandle, _dst_offset: u64) -> Result<(), ContractError> { Ok(()) }
 /// }
@@ -990,6 +1046,7 @@ impl RenderEncoder {
 /// # use fandhe_silicon_core::graphics::{DepthConfig, DepthFormat, GraphicsOps, IndexFormat, PixelFormat, RenderEncoder, ScissorRect, Viewport};
 /// # use fandhe_silicon_core::memory::BufferHandle;
 /// # use fandhe_silicon_core::render_target::RenderTargetHandle;
+/// # use fandhe_silicon_core::query_set::QuerySetHandle;
 /// struct G;
 /// impl GraphicsOps for G {
 ///     fn create_render_pipeline(&self, _vs: PipelineInput<'_>, _fs: PipelineInput<'_>, _layout: &BindingLayout) -> Result<PipelineHandle, ContractError> { Err(ContractError::DeviceMismatch) }
@@ -1015,6 +1072,90 @@ impl RenderEncoder {
 ///     fn set_stencil_reference(&self, _encoder: &mut RenderEncoder, _reference: u32) -> Result<(), ContractError> { Ok(()) }
 ///     fn insert_debug_marker(&self, _encoder: &mut RenderEncoder, _label: &str) -> Result<(), ContractError> { Ok(()) }
 ///     fn push_debug_group(&self, _encoder: &mut RenderEncoder, _label: &str) -> Result<(), ContractError> { Ok(()) }
+///     fn write_timestamp(&self, _encoder: &mut RenderEncoder, _query_set: &QuerySetHandle, _index: u32) -> Result<(), ContractError> { Ok(()) }
+///     fn begin_pipeline_statistics_query(&self, _encoder: &mut RenderEncoder, _query_set: &QuerySetHandle, _index: u32) -> Result<(), ContractError> { Ok(()) }
+///     fn submit_render(&self, _encoder: RenderEncoder, _wait: &[ImportedSemaphoreHandle]) -> Result<SubmitToken, ContractError> { Err(ContractError::DeviceMismatch) }
+///     fn copy_target_to_buffer(&self, _encoder: &mut CommandEncoder, _target: &RenderTargetHandle, _dst: &BufferHandle, _dst_offset: u64) -> Result<(), ContractError> { Ok(()) }
+/// }
+/// ```
+///
+/// `write_timestamp` だけを持たない実装は拒まれる。
+///
+/// ```compile_fail,E0046
+/// # use fandhe_silicon_core::error::ContractError;
+/// # use fandhe_silicon_core::execution::{BindingLayout, CommandEncoder, ConstantBinding, ImportedSemaphoreHandle, PipelineHandle, PipelineInput, SubmitToken};
+/// # use fandhe_silicon_core::graphics::{DepthConfig, DepthFormat, GraphicsOps, IndexFormat, PixelFormat, RenderEncoder, ScissorRect, Viewport};
+/// # use fandhe_silicon_core::memory::BufferHandle;
+/// # use fandhe_silicon_core::render_target::RenderTargetHandle;
+/// # use fandhe_silicon_core::query_set::QuerySetHandle;
+/// struct G;
+/// impl GraphicsOps for G {
+///     fn create_render_pipeline(&self, _vs: PipelineInput<'_>, _fs: PipelineInput<'_>, _layout: &BindingLayout) -> Result<PipelineHandle, ContractError> { Err(ContractError::DeviceMismatch) }
+///     fn create_render_pipeline_with_depth(&self, _vs: PipelineInput<'_>, _fs: PipelineInput<'_>, _layout: &BindingLayout, _depth_format: DepthFormat) -> Result<PipelineHandle, ContractError> { Err(ContractError::DeviceMismatch) }
+///     fn create_offscreen_target(&self, _width: u32, _height: u32, _format: PixelFormat) -> Result<RenderTargetHandle, ContractError> { Err(ContractError::DeviceMismatch) }
+///     fn create_offscreen_target_with_depth(&self, _width: u32, _height: u32, _color_format: PixelFormat, _depth: DepthConfig) -> Result<(RenderTargetHandle, RenderTargetHandle), ContractError> { Err(ContractError::DeviceMismatch) }
+///     fn destroy_offscreen_target(&self, _target: RenderTargetHandle) {}
+///     fn create_render_encoder(&self, _target: &RenderTargetHandle) -> RenderEncoder { loop {} }
+///     fn create_render_encoder_with_depth(&self, _target: &RenderTargetHandle, _depth_target: &RenderTargetHandle, _clear_color: [f32; 4]) -> RenderEncoder { loop {} }
+///     fn draw(&self, _encoder: &mut RenderEncoder, _pipeline: &PipelineHandle, _vertex_buffer: &BufferHandle, _vertex_count: u32) -> Result<(), ContractError> { Ok(()) }
+///     fn draw_ex(&self, _encoder: &mut RenderEncoder, _pipeline: &PipelineHandle, _vertex_buffer: &BufferHandle, _vertex_count: u32, _vertex_constants: &[ConstantBinding<'_>]) -> Result<(), ContractError> { Ok(()) }
+///     fn set_pipeline(&self, _encoder: &mut RenderEncoder, _pipeline: &PipelineHandle) -> Result<(), ContractError> { Ok(()) }
+///     fn set_vertex_buffer(&self, _encoder: &mut RenderEncoder, _slot: u32, _buffer: &BufferHandle, _offset: u64, _size: Option<u64>) -> Result<(), ContractError> { Ok(()) }
+///     fn set_index_buffer(&self, _encoder: &mut RenderEncoder, _buffer: &BufferHandle, _format: IndexFormat, _offset: u64, _size: Option<u64>) -> Result<(), ContractError> { Ok(()) }
+///     fn set_immediates(&self, _encoder: &mut RenderEncoder, _offset: u32, _data: &[u8]) -> Result<(), ContractError> { Ok(()) }
+///     fn set_viewport(&self, _encoder: &mut RenderEncoder, _viewport: Viewport) -> Result<(), ContractError> { Ok(()) }
+///     fn set_scissor_rect(&self, _encoder: &mut RenderEncoder, _rect: ScissorRect) -> Result<(), ContractError> { Ok(()) }
+///     fn set_blend_constant(&self, _encoder: &mut RenderEncoder, _color: [f32; 4]) -> Result<(), ContractError> { Ok(()) }
+///     fn draw_mesh_tasks(&self, _encoder: &mut RenderEncoder, _group_count: [u32; 3]) -> Result<(), ContractError> { Ok(()) }
+///     fn draw_mesh_tasks_indirect(&self, _encoder: &mut RenderEncoder, _indirect: &BufferHandle, _indirect_offset: u64) -> Result<(), ContractError> { Ok(()) }
+///     fn multi_draw_mesh_tasks_indirect(&self, _encoder: &mut RenderEncoder, _indirect: &BufferHandle, _indirect_offset: u64, _count: u32) -> Result<(), ContractError> { Ok(()) }
+///     fn multi_draw_mesh_tasks_indirect_count(&self, _encoder: &mut RenderEncoder, _indirect: &BufferHandle, _indirect_offset: u64, _count_buffer: &BufferHandle, _count_offset: u64, _max_count: u32) -> Result<(), ContractError> { Ok(()) }
+///     fn set_stencil_reference(&self, _encoder: &mut RenderEncoder, _reference: u32) -> Result<(), ContractError> { Ok(()) }
+///     fn insert_debug_marker(&self, _encoder: &mut RenderEncoder, _label: &str) -> Result<(), ContractError> { Ok(()) }
+///     fn push_debug_group(&self, _encoder: &mut RenderEncoder, _label: &str) -> Result<(), ContractError> { Ok(()) }
+///     fn begin_pipeline_statistics_query(&self, _encoder: &mut RenderEncoder, _query_set: &QuerySetHandle, _index: u32) -> Result<(), ContractError> { Ok(()) }
+///     fn pop_debug_group(&self, _encoder: &mut RenderEncoder) -> Result<(), ContractError> { Ok(()) }
+///     fn submit_render(&self, _encoder: RenderEncoder, _wait: &[ImportedSemaphoreHandle]) -> Result<SubmitToken, ContractError> { Err(ContractError::DeviceMismatch) }
+///     fn copy_target_to_buffer(&self, _encoder: &mut CommandEncoder, _target: &RenderTargetHandle, _dst: &BufferHandle, _dst_offset: u64) -> Result<(), ContractError> { Ok(()) }
+/// }
+/// ```
+///
+/// `begin_pipeline_statistics_query` だけを持たない実装は拒まれる。
+///
+/// ```compile_fail,E0046
+/// # use fandhe_silicon_core::error::ContractError;
+/// # use fandhe_silicon_core::execution::{BindingLayout, CommandEncoder, ConstantBinding, ImportedSemaphoreHandle, PipelineHandle, PipelineInput, SubmitToken};
+/// # use fandhe_silicon_core::graphics::{DepthConfig, DepthFormat, GraphicsOps, IndexFormat, PixelFormat, RenderEncoder, ScissorRect, Viewport};
+/// # use fandhe_silicon_core::memory::BufferHandle;
+/// # use fandhe_silicon_core::render_target::RenderTargetHandle;
+/// # use fandhe_silicon_core::query_set::QuerySetHandle;
+/// struct G;
+/// impl GraphicsOps for G {
+///     fn create_render_pipeline(&self, _vs: PipelineInput<'_>, _fs: PipelineInput<'_>, _layout: &BindingLayout) -> Result<PipelineHandle, ContractError> { Err(ContractError::DeviceMismatch) }
+///     fn create_render_pipeline_with_depth(&self, _vs: PipelineInput<'_>, _fs: PipelineInput<'_>, _layout: &BindingLayout, _depth_format: DepthFormat) -> Result<PipelineHandle, ContractError> { Err(ContractError::DeviceMismatch) }
+///     fn create_offscreen_target(&self, _width: u32, _height: u32, _format: PixelFormat) -> Result<RenderTargetHandle, ContractError> { Err(ContractError::DeviceMismatch) }
+///     fn create_offscreen_target_with_depth(&self, _width: u32, _height: u32, _color_format: PixelFormat, _depth: DepthConfig) -> Result<(RenderTargetHandle, RenderTargetHandle), ContractError> { Err(ContractError::DeviceMismatch) }
+///     fn destroy_offscreen_target(&self, _target: RenderTargetHandle) {}
+///     fn create_render_encoder(&self, _target: &RenderTargetHandle) -> RenderEncoder { loop {} }
+///     fn create_render_encoder_with_depth(&self, _target: &RenderTargetHandle, _depth_target: &RenderTargetHandle, _clear_color: [f32; 4]) -> RenderEncoder { loop {} }
+///     fn draw(&self, _encoder: &mut RenderEncoder, _pipeline: &PipelineHandle, _vertex_buffer: &BufferHandle, _vertex_count: u32) -> Result<(), ContractError> { Ok(()) }
+///     fn draw_ex(&self, _encoder: &mut RenderEncoder, _pipeline: &PipelineHandle, _vertex_buffer: &BufferHandle, _vertex_count: u32, _vertex_constants: &[ConstantBinding<'_>]) -> Result<(), ContractError> { Ok(()) }
+///     fn set_pipeline(&self, _encoder: &mut RenderEncoder, _pipeline: &PipelineHandle) -> Result<(), ContractError> { Ok(()) }
+///     fn set_vertex_buffer(&self, _encoder: &mut RenderEncoder, _slot: u32, _buffer: &BufferHandle, _offset: u64, _size: Option<u64>) -> Result<(), ContractError> { Ok(()) }
+///     fn set_index_buffer(&self, _encoder: &mut RenderEncoder, _buffer: &BufferHandle, _format: IndexFormat, _offset: u64, _size: Option<u64>) -> Result<(), ContractError> { Ok(()) }
+///     fn set_immediates(&self, _encoder: &mut RenderEncoder, _offset: u32, _data: &[u8]) -> Result<(), ContractError> { Ok(()) }
+///     fn set_viewport(&self, _encoder: &mut RenderEncoder, _viewport: Viewport) -> Result<(), ContractError> { Ok(()) }
+///     fn set_scissor_rect(&self, _encoder: &mut RenderEncoder, _rect: ScissorRect) -> Result<(), ContractError> { Ok(()) }
+///     fn set_blend_constant(&self, _encoder: &mut RenderEncoder, _color: [f32; 4]) -> Result<(), ContractError> { Ok(()) }
+///     fn draw_mesh_tasks(&self, _encoder: &mut RenderEncoder, _group_count: [u32; 3]) -> Result<(), ContractError> { Ok(()) }
+///     fn draw_mesh_tasks_indirect(&self, _encoder: &mut RenderEncoder, _indirect: &BufferHandle, _indirect_offset: u64) -> Result<(), ContractError> { Ok(()) }
+///     fn multi_draw_mesh_tasks_indirect(&self, _encoder: &mut RenderEncoder, _indirect: &BufferHandle, _indirect_offset: u64, _count: u32) -> Result<(), ContractError> { Ok(()) }
+///     fn multi_draw_mesh_tasks_indirect_count(&self, _encoder: &mut RenderEncoder, _indirect: &BufferHandle, _indirect_offset: u64, _count_buffer: &BufferHandle, _count_offset: u64, _max_count: u32) -> Result<(), ContractError> { Ok(()) }
+///     fn set_stencil_reference(&self, _encoder: &mut RenderEncoder, _reference: u32) -> Result<(), ContractError> { Ok(()) }
+///     fn insert_debug_marker(&self, _encoder: &mut RenderEncoder, _label: &str) -> Result<(), ContractError> { Ok(()) }
+///     fn push_debug_group(&self, _encoder: &mut RenderEncoder, _label: &str) -> Result<(), ContractError> { Ok(()) }
+///     fn write_timestamp(&self, _encoder: &mut RenderEncoder, _query_set: &QuerySetHandle, _index: u32) -> Result<(), ContractError> { Ok(()) }
+///     fn pop_debug_group(&self, _encoder: &mut RenderEncoder) -> Result<(), ContractError> { Ok(()) }
 ///     fn submit_render(&self, _encoder: RenderEncoder, _wait: &[ImportedSemaphoreHandle]) -> Result<SubmitToken, ContractError> { Err(ContractError::DeviceMismatch) }
 ///     fn copy_target_to_buffer(&self, _encoder: &mut CommandEncoder, _target: &RenderTargetHandle, _dst: &BufferHandle, _dst_offset: u64) -> Result<(), ContractError> { Ok(()) }
 /// }
@@ -1283,6 +1424,22 @@ pub trait GraphicsOps {
 
     /// その記録先で開いているデバッグ用のグループを 1 つ閉じる。開いたグループが無ければ拒む。
     fn pop_debug_group(&self, encoder: &mut RenderEncoder) -> Result<(), ContractError>;
+
+    /// 描画パスの記録先へ、問合せの組の添字にタイムスタンプを書く記録を足す。既定の本体は無い。
+    fn write_timestamp(
+        &self,
+        encoder: &mut RenderEncoder,
+        query_set: &QuerySetHandle,
+        index: u32,
+    ) -> Result<(), ContractError>;
+
+    /// 描画パスの記録先で、問合せの組の添字へパイプライン統計の計測を始める。既定の本体は無い。
+    fn begin_pipeline_statistics_query(
+        &self,
+        encoder: &mut RenderEncoder,
+        query_set: &QuerySetHandle,
+        index: u32,
+    ) -> Result<(), ContractError>;
 
     /// 記録先を値で受けて投入する。受けた記録先は再び使えない。
     ///

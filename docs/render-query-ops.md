@@ -33,3 +33,38 @@ cargo test -p fandhe-silicon-core --features graphics --lib graphics::render_que
 cargo test -p fandhe-silicon-core --features graphics --doc graphics
 make doctest-error-code-check
 ```
+
+## タイムスタンプの書き込みとパイプライン統計の開始の操作（6/8）
+
+### 所在
+
+| 内容 | 場所 |
+| ---- | ---- |
+| 必須の 2 操作 `write_timestamp`・`begin_pipeline_statistics_query`（既定の本体は無い） | `crates/core/src/graphics.rs` の `GraphicsOps` |
+| 試験用の device の返し・`submit_render` の組の生存の照らし | `crates/core/src/stub_device.rs` の `StubGraphics` |
+| Metal・Vulkan の返し | `crates/contract/src/backend_metal.rs`・`crates/contract/src/backend_vulkan/graphics.rs` |
+
+2 操作とも `(&self, &mut RenderEncoder, &QuerySetHandle, u32) -> Result<(), ContractError>`。`QuerySetOps::write_timestamp`（`CommandEncoder` を受ける別の trait の操作）とは別で、互いに数えない。
+
+### 試験用の device
+
+- 問合せの組の表は device の `query_sets()` と描画の口で共有する。`StubGraphics::new` だけで作ったときは自分の空の表を持つ。
+- `write_timestamp` は、記録先（拒否の値・別の device・破棄した描画先）、組（別の device は `DeviceMismatch`、世代・表・種類・個数の違いは `InvalidArgument`）、`check_query_use`（種類は `Timestamp`）、同じ（組, 添字）の 2 回目の順に照らし、通れば何も記録せず `Ok(())` を返す。拒んだ呼び出しは数えを変えない。
+- `begin_pipeline_statistics_query` は記録先を照らした後、組と添字を見ずに `Unsupported` を返す。
+- `submit_render` は、既存の照らしの後に、記録先が使った組が表に無ければ印を払い出さず `InvalidArgument` を返す。表の錠は印の払い出しの後まで持つ。
+
+### Metal・Vulkan
+
+2 操作とも引数を照らさず `Unsupported { op: <操作名>, .. }` を返す。
+
+### 試験
+
+`crates/core/src/stub_device.rs` の `mod tests` が上の照らしの順・数え・拒否で印が進まないことを確かめる。`crates/core/tests/graphics_ops_doctest_shape.rs` が必須の操作の数（28）と `compile_fail,E0046` の例の数（17）を確かめ、`GraphicsOps` の rustdoc に 2 操作それぞれを欠く例がある。
+
+```bash
+cargo test -p fandhe-silicon-core --features test-support,graphics --lib stub_device
+cargo test -p fandhe-silicon-core --features graphics --test graphics_ops_doctest_shape --test graphics_types
+cargo test -p fandhe-silicon-core --features graphics --doc graphics
+cargo clippy -p fandhe-silicon-contract --all-targets --features backend-vulkan -- -D warnings
+make darwin-clippy
+```

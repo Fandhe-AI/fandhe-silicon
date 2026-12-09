@@ -76,3 +76,5 @@ cargo test -p fandhe-silicon-core --features graphics --doc graphics
 make doctest-error-code-check
 cargo clippy -p fandhe-silicon-contract --all-targets --features backend-vulkan -- -D warnings
 ```
+
+- 関連: 描画パスの問合せの操作は [render-query-ops.md](render-query-ops.md)（TASK-840）。
