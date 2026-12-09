@@ -3,6 +3,7 @@
 //! `fandhe-silicon-core` の共通型を入口に、Metal / Vulkan / CUDA の背後実装を
 //! `backend-*` feature で切り替えて提供する。`unsafe` と FFI はこの crate の backend
 //! モジュールに閉じ込め（`unsafe` は `cpu_ops/neon.rs` にも置く）、公開 API は safe なラッパーとして下-2・上へ渡す。
+//! 例外は、既定で無効の feature `native-handles` の裏の、ネイティブの物を受け渡す `unsafe fn` だけ。
 //! CPU の演算は feature `cpu-ops` の `cpu_ops` にある。
 
 // backend と `cpu_ops/neon.rs` の外のモジュールに `unsafe` を書けなくする（一次の守り）。内側の `allow` で外せるのは
