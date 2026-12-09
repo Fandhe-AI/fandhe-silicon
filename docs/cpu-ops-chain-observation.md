@@ -299,3 +299,160 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 ```sh
 cargo test -p fandhe-silicon-contract --features test-support --test cpu_ops_chain_score_only
 ```
+
+## 完了の条件の確かめ（TASK-2454 の 4/4）
+
+private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks.md` の TASK-2454。この節（4/4）は #19775。
+
+時点のコミットは `0d70f3108b747ae8429626340f129ee13f7a62b6`（2/4 の squash のコミット）。CI は、時点のコミットを祖先に持つ main の push の run `48422874499`（headSha `af5ecaf1c4156df2e1bd65d17d9fdc0727b45201`）。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| (1) | 試験の宣言 | `#[test]`・`cfg!(`・`#[ignore` の行数。下のコードブロック (1) | `3`・`4`・`0` |
+| (2) | 試験の名前 | 3 本の `fn` の所在と試験のファイルの所在。下のコードブロック (2) | `39`・`63`・`142` 行目と `crates/contract/tests/cpu_ops_chain_score_only.rs` |
+| (3) | 値の表と試験の固定した値 | 試験（時点のコミット）と頁（3/4 の squash `26be357a8983187f25e07df3d65112d38a32e269`）から値の行を引く。下のコードブロック (3) | 試験は 11・96・97・98・149・153・175・176・196・197 行目、頁は 266・267・289・290・291・294・295 行目 |
+| (4) | CI（ubuntu） | push の run のログ。下のコードブロック (4) | `success`・`3 passed; 0 failed; 0 ignored`（段 `make verify` と段 `make build-profiles`） |
+| (5) | CI（macOS arm64） | push の run のログ。下のコードブロック (5) | `3 passed; 0 failed; 0 ignored`（段 `make verify` と段 `make build-profiles`） |
+| (6) | wasm32 の lint | push の run のログ。下のコードブロック (6) | `simd128`・`scalar` の 2 行 |
+| (7) | ジョブの環境 | `Set up job` の段。下のコードブロック (7) | `runs-on: ubuntu-latest` は `Image: ubuntu-26.04`、`runs-on: macos-latest` は `Image: macos-26-arm64`、`runs-on: ubuntu-24.04-arm` は `Image: ubuntu-24.04-arm` |
+| (8) | 依存の差と `[[test]]` の 1 節 | 1/4 の squash の差分と `make deps-check` の段。下のコードブロック (8) | 差は空・`[[test]]` の 4 行・`[deps-check.sh] ok` の 1 行 |
+| (9) | `crates` の差と `unsafe` の語の数 | 1/4・2/4・3/4 の squash それぞれの差分。下のコードブロック (9) | 差は空が 3 回・`0` が 3 回 |
+
+(1)
+
+```console
+$ git show "0d70f3108b747ae8429626340f129ee13f7a62b6":crates/contract/tests/cpu_ops_chain_score_only.rs | grep -c '^[[:space:]]*#\[test\]'
+3
+$ git show "0d70f3108b747ae8429626340f129ee13f7a62b6":crates/contract/tests/cpu_ops_chain_score_only.rs | grep -c 'cfg!('
+4
+$ git show "0d70f3108b747ae8429626340f129ee13f7a62b6":crates/contract/tests/cpu_ops_chain_score_only.rs | grep -c '#\[ignore'
+0
+```
+
+(2)
+
+```console
+$ git grep -n "fn chain_result_is_a_function_of_the_score_bits" "0d70f3108b747ae8429626340f129ee13f7a62b6" -- crates
+0d70f3108b747ae8429626340f129ee13f7a62b6:crates/contract/tests/cpu_ops_chain_score_only.rs:39:fn chain_result_is_a_function_of_the_score_bits() {
+$ git grep -n "fn scores_with_identical_bits_from_different_routes_give_identical_results" "0d70f3108b747ae8429626340f129ee13f7a62b6" -- crates
+0d70f3108b747ae8429626340f129ee13f7a62b6:crates/contract/tests/cpu_ops_chain_score_only.rs:63:fn scores_with_identical_bits_from_different_routes_give_identical_results() {
+$ git grep -n "fn rounding_above_the_boundary_gap_changes_the_top_set_at_a_fixed_k" "0d70f3108b747ae8429626340f129ee13f7a62b6" -- crates
+0d70f3108b747ae8429626340f129ee13f7a62b6:crates/contract/tests/cpu_ops_chain_score_only.rs:142:fn rounding_above_the_boundary_gap_changes_the_top_set_at_a_fixed_k() {
+$ git ls-tree -r --name-only "0d70f3108b747ae8429626340f129ee13f7a62b6" -- crates/contract/tests/cpu_ops_chain_score_only.rs
+crates/contract/tests/cpu_ops_chain_score_only.rs
+```
+
+(3)
+
+```console
+$ git show "0d70f3108b747ae8429626340f129ee13f7a62b6":crates/contract/tests/cpu_ops_chain_score_only.rs | grep -nE '16_777_216\.0|16_777_218\.0|33_554_432\.0|\[2, 1\]|\[2, 0\]|2\.0_f32|\[1, 64, 1000\]'
+11:const KS: [usize; 3] = [1, 64, 1000];
+96:    a[..4].copy_from_slice(&[16_777_216.0, 1.0, 1.0, 1.0]);
+97:    a[SMALL_DIM] = 16_777_218.0;
+98:    a[2 * SMALL_DIM] = 33_554_432.0;
+149:        bits(&[16_777_216.0, 16_777_218.0, 33_554_432.0])
+153:        bits(&[16_777_218.0, 16_777_218.0, 33_554_432.0])
+175:    assert_eq!(slots(&by_scalar), [2, 1]);
+176:    assert_eq!(slots(&by_lanes), [2, 0]);
+196:    assert_eq!(gap.to_bits(), 2.0_f32.to_bits());
+197:    assert_eq!(max_diff.to_bits(), 2.0_f32.to_bits());
+$ git show "26be357a8983187f25e07df3d65112d38a32e269":docs/cpu-ops-chain-observation.md | grep -nE '16777216\.0|16777218\.0|33554432\.0|\[2, 1\]|\[2, 0\]|`2\.0`|1・64・1000'
+266:| `chain_result_is_a_function_of_the_score_bits` | なし | scalar のスコア列と 4 レーンのスコア列のそれぞれで、k が 1・64・1000 のとき、`topk_partial_scalar` と `topk_partial_simd` の結果がスロットとスコアのビットまで同じ。どちらも `reference_topk_f32` と `compare_topk` で一致する |
+267:| `scores_with_identical_bits_from_different_routes_give_identical_results` | 本体の `cfg!` が 2 つ。`all(target_arch = "wasm32", target_feature = "simd128")` では最初に戻る。`all(target_arch = "aarch64", target_feature = "neon")` が期待を選ぶ | neon が有効な aarch64 では 4 レーンの参照、それ以外では `scalar_scores` を期待に選び、`simd_scores` が 20,000 件すべてでビットまで一致する。k が 1・64・1000 のとき、`simd_scores` と期待の 2 つの列に `topk_partial_scalar` をかけた結果がスロットとスコアのビットまで同じ |
+289:| 入力の行 0・1・2（`b` は全部 1.0） | `[16777216.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0]`・`[16777218.0, 0.0, …]`・`[33554432.0, 0.0, …]` |
+290:| `gemm_scalar` の 3 件 | `[16777216.0, 16777218.0, 33554432.0]`（ビット比べ） |
+291:| 4 レーンの 3 件 | `[16777218.0, 16777218.0, 33554432.0]`（ビット比べ） |
+294:| k=2 のスロット | scalar の列 `[2, 1]`・4 レーンの列 `[2, 0]`。スロットの集合の対称差の件数は 2 |
+295:| 境界の差 | scalar の列の 2 番目と 3 番目のスコアの差が `2.0`。2 つの列の差の最大も `2.0`。境界の差は差の最大以下 |
+```
+
+(4)
+
+```console
+$ gh run list --branch main --event push --commit 0d70f3108b747ae8429626340f129ee13f7a62b6 --workflow ci.yml --json databaseId,conclusion --jq '.[]|"\(.databaseId) \(.conclusion)"'
+48422660559 cancelled
+$ git merge-base --is-ancestor "0d70f3108b747ae8429626340f129ee13f7a62b6" af5ecaf1c4156df2e1bd65d17d9fdc0727b45201 && echo 0
+0
+$ gh run view 48422874499 --json conclusion,headSha,jobs --jq '.conclusion, .headSha, (.jobs[]|select(.name|test("^(make verify|make deny|wasm32 build)"))|"\(.name): \(.conclusion)")'
+success
+af5ecaf1c4156df2e1bd65d17d9fdc0727b45201
+wasm32 build + size + node (ubuntu-24.04-arm): success
+make verify (fmt + clippy + test): success
+make deny (cargo-deny): success
+make verify + build-profiles (macos-latest): success
+$ gh run view 48422874499 --job 148732759584 --log | awk -F'\t' '$2=="make verify"' | grep -oE 'test (chain_result_is_a_function_of_the_score_bits|scores_with_identical_bits_from_different_routes_give_identical_results|rounding_above_the_boundary_gap_changes_the_top_set_at_a_fixed_k) \.\.\. ok' | sort | uniq -c
+      1 test chain_result_is_a_function_of_the_score_bits ... ok
+      1 test rounding_above_the_boundary_gap_changes_the_top_set_at_a_fixed_k ... ok
+      1 test scores_with_identical_bits_from_different_routes_give_identical_results ... ok
+$ gh run view 48422874499 --job 148732759584 --log | awk -F'\t' '$2=="make verify"' | awk '/Running tests\/cpu_ops_chain_score_only\.rs/{k=1} k&&/test result:/{print;exit}' | grep -oE 'test result: [^;]+; [0-9]+ failed; [0-9]+ ignored'
+test result: ok. 3 passed; 0 failed; 0 ignored
+$ gh run view 48422874499 --job 148732759584 --log | awk -F'\t' '$2=="make build-profiles (feature 組ごとの build / clippy / test + wasm32 check + wasm-abi の 2 版の release ビルド)"' | grep -oE 'test (chain_result_is_a_function_of_the_score_bits|scores_with_identical_bits_from_different_routes_give_identical_results|rounding_above_the_boundary_gap_changes_the_top_set_at_a_fixed_k) \.\.\. ok' | sort | uniq -c
+      1 test chain_result_is_a_function_of_the_score_bits ... ok
+      1 test rounding_above_the_boundary_gap_changes_the_top_set_at_a_fixed_k ... ok
+      1 test scores_with_identical_bits_from_different_routes_give_identical_results ... ok
+$ gh run view 48422874499 --job 148732759584 --log | awk -F'\t' '$2=="make build-profiles (feature 組ごとの build / clippy / test + wasm32 check + wasm-abi の 2 版の release ビルド)"' | awk '/Running tests\/cpu_ops_chain_score_only\.rs/{k=1} k&&/test result:/{print;exit}' | grep -oE 'test result: [^;]+; [0-9]+ failed; [0-9]+ ignored'
+test result: ok. 3 passed; 0 failed; 0 ignored
+```
+
+(5)
+
+```console
+$ gh run view 48422874499 --job 148733032237 --log | awk -F'\t' '$2=="make verify"' | grep -oE 'test (chain_result_is_a_function_of_the_score_bits|scores_with_identical_bits_from_different_routes_give_identical_results|rounding_above_the_boundary_gap_changes_the_top_set_at_a_fixed_k) \.\.\. ok' | sort | uniq -c
+      1 test chain_result_is_a_function_of_the_score_bits ... ok
+      1 test rounding_above_the_boundary_gap_changes_the_top_set_at_a_fixed_k ... ok
+      1 test scores_with_identical_bits_from_different_routes_give_identical_results ... ok
+$ gh run view 48422874499 --job 148733032237 --log | awk -F'\t' '$2=="make verify"' | awk '/Running tests\/cpu_ops_chain_score_only\.rs/{k=1} k&&/test result:/{print;exit}' | grep -oE 'test result: [^;]+; [0-9]+ failed; [0-9]+ ignored'
+test result: ok. 3 passed; 0 failed; 0 ignored
+$ gh run view 48422874499 --job 148733032237 --log | awk -F'\t' '$2=="make build-profiles"' | grep -oE 'test (chain_result_is_a_function_of_the_score_bits|scores_with_identical_bits_from_different_routes_give_identical_results|rounding_above_the_boundary_gap_changes_the_top_set_at_a_fixed_k) \.\.\. ok' | sort | uniq -c
+      1 test chain_result_is_a_function_of_the_score_bits ... ok
+      1 test rounding_above_the_boundary_gap_changes_the_top_set_at_a_fixed_k ... ok
+      1 test scores_with_identical_bits_from_different_routes_give_identical_results ... ok
+$ gh run view 48422874499 --job 148733032237 --log | awk -F'\t' '$2=="make build-profiles"' | awk '/Running tests\/cpu_ops_chain_score_only\.rs/{k=1} k&&/test result:/{print;exit}' | grep -oE 'test result: [^;]+; [0-9]+ failed; [0-9]+ ignored'
+test result: ok. 3 passed; 0 failed; 0 ignored
+```
+
+(6)
+
+```console
+$ gh run view 48422874499 --job 148732759476 --log | awk -F'\t' '$2=="make wasm-verify"' | grep -oE '\[wasm-verify\.sh\] cargo clippy \(crates/contract tests, wasm32-unknown-unknown, (simd128|scalar)\) -D warnings'
+[wasm-verify.sh] cargo clippy (crates/contract tests, wasm32-unknown-unknown, simd128) -D warnings
+[wasm-verify.sh] cargo clippy (crates/contract tests, wasm32-unknown-unknown, scalar) -D warnings
+```
+
+(7)
+
+```console
+$ gh run view 48422874499 --job 148732759584 --log | awk -F'\t' '$2=="Set up job"' | grep -oE 'Image: [a-z0-9.-]+'
+Image: ubuntu-26.04
+$ gh run view 48422874499 --job 148733032237 --log | awk -F'\t' '$2=="Set up job"' | grep -oE 'Image: [a-z0-9.-]+'
+Image: macos-26-arm64
+$ gh run view 48422874499 --job 148732759476 --log | awk -F'\t' '$2=="Set up job"' | grep -oE 'Image: [a-z0-9.-]+'
+Image: ubuntu-24.04-arm
+```
+
+(8)
+
+```console
+$ git diff --stat "8b8a66096bf6373328952f9493017adef9188a9e^" "8b8a66096bf6373328952f9493017adef9188a9e" -- Cargo.lock deps-approved.toml
+$ git diff -U0 "8b8a66096bf6373328952f9493017adef9188a9e^" "8b8a66096bf6373328952f9493017adef9188a9e" -- crates/contract/Cargo.toml | grep '^[-+]' | grep -v -e '^+++ ' -e '^--- '
++[[test]]
++name = "cpu_ops_chain_score_only"
++required-features = ["cpu-ops", "test-support"]
++
+$ gh run view 48422874499 --job 148732759626 --log | awk -F'\t' '$2=="make deps-check"' | grep -oE '\[deps-check\.sh\] ok: .*'
+[deps-check.sh] ok: all dependency requirements are pinned to =x.y.z and match deps-approved.toml
+```
+
+(9)
+
+```console
+$ git diff --stat "8b8a66096bf6373328952f9493017adef9188a9e^" "8b8a66096bf6373328952f9493017adef9188a9e" -- crates/contract/src crates/core
+$ git diff --stat "0d70f3108b747ae8429626340f129ee13f7a62b6^" "0d70f3108b747ae8429626340f129ee13f7a62b6" -- crates/contract/src crates/core
+$ git diff --stat "26be357a8983187f25e07df3d65112d38a32e269^" "26be357a8983187f25e07df3d65112d38a32e269" -- crates/contract/src crates/core
+$ git diff -U0 "8b8a66096bf6373328952f9493017adef9188a9e^" "8b8a66096bf6373328952f9493017adef9188a9e" -- crates | grep '^+' | grep -v '^+++ ' | grep -c unsafe
+0
+$ git diff -U0 "0d70f3108b747ae8429626340f129ee13f7a62b6^" "0d70f3108b747ae8429626340f129ee13f7a62b6" -- crates | grep '^+' | grep -v '^+++ ' | grep -c unsafe
+0
+$ git diff -U0 "26be357a8983187f25e07df3d65112d38a32e269^" "26be357a8983187f25e07df3d65112d38a32e269" -- crates | grep '^+' | grep -v '^+++ ' | grep -c unsafe
+0
+```

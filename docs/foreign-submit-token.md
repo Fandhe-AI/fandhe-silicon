@@ -206,3 +206,38 @@ crates/core/tests/submit_poll_signature.rs:51:fn wait_blocking_returns_a_result_
 ```
 
 (4) の `git diff --stat 0c8664a7^ 0c8664a7 -- Cargo.lock deps-approved.toml crates/core/src crates/contract/src` の `0c8664a7`（完全な SHA は `0c8664a73e95072992e2e67ede9094608c5d8a9d`）は、1/2 の squash（#21973）。
+
+## CMD-26 に当たる Vulkan の結果と戻り値の型（TASK-2938）
+
+Vulkan の結果は `crates/contract/tests/backend_vulkan_foreign_token.rs` の 4 本が持つ。戻り値の型は `crates/core/tests/submit_poll_signature.rs` の 3 本が、device に触らずに固定する。
+
+Vulkan の 4 本（照らす値は「Vulkan の試験（2/6）」の表のとおり）。
+
+| 試験 | 照らす値 |
+| ---- | -------- |
+| `poll_and_poll_ex_report_lost_for_a_foreign_token_with_the_same_sequence` | `natural`・`worst` の `poll` は `CompletionState::Lost`、`poll_ex` は `CompletionStateEx::Lost` |
+| `on_complete_reports_lost_in_the_call_for_a_foreign_token` | 戻った直後に、積んだ値がどちらも `[CompletionState::Lost]` |
+| `wait_blocking_rejects_a_foreign_token_with_a_mismatch` | `first` は `Err(ContractError::DeviceMismatch)`、`second` は `Ok(())` |
+| `a_rejected_foreign_token_leaves_the_receiving_device_unchanged` | `first` の `poll(own)` が `Complete`、次の投入の `sequence` が `own.sequence + 1` |
+
+どれにも `#[ignore]`（理由 `requires a Vulkan device`）が付く。
+
+device に触らない単体試験は `crates/contract/src/backend_vulkan.rs` の `the_owner_check_accepts_the_own_token_and_rejects_foreign_and_stale_ones`。持ち主の照らし `check_token_owner` は、自分の印に `Ok(())`、別 device の印に `ContractError::DeviceMismatch`、世代違いの印に `ContractError::DeviceLost { generation: 2 }` を返す。`poll` はこの照らしが通らない印に `CompletionState::Lost` を返し、`poll_ex` は `poll` の値を写すので `CompletionStateEx::Lost` になる。
+
+戻り値の型の 3 本（`Q = dyn CommandQueue` で関数ポインタの型に束ねる）。
+
+| 試験 | 固定する型 |
+| ---- | ---------- |
+| `poll_and_poll_ex_return_completion_states_not_results` | `poll` は `fn(&Q, SubmitToken) -> CompletionState`、`poll_ex` は `fn(&Q, SubmitToken) -> CompletionStateEx` |
+| `on_complete_returns_nothing_and_takes_a_completion_state_callback` | `fn(&Q, SubmitToken, Box<dyn FnOnce(CompletionState) + Send>)`（戻り値は `()`。wasm32 は callback に `Send` が付かない） |
+| `wait_blocking_returns_a_result_for_contrast` | feature `native-blocking-wait` のとき `fn(&Q, SubmitToken, Option<std::time::Duration>) -> Result<(), ContractError>`。feature が無いビルドでは本体が空 |
+
+3 本とも `#[ignore]` は付かず、feature なしで流れる。
+
+```bash
+cargo test -p fandhe-silicon-core --test submit_poll_signature
+cargo test -p fandhe-silicon-contract --features backend-vulkan --lib the_owner_check_accepts_the_own_token_and_rejects_foreign_and_stale_ones
+cargo test -p fandhe-silicon-contract --features backend-vulkan,native-blocking-wait --test backend_vulkan_foreign_token
+```
+
+3 つ目は `--ignored` を付けないと `4 ignored` になる。
