@@ -146,3 +146,67 @@
 
 - `cargo test --manifest-path measure/Cargo.toml --locked -p measure-detect --lib route`
 - `make measure-verify`
+
+## 成功基準の集約と報告の書式（4/6）
+
+所在は次のとおり。
+
+| 項目 | 所在 |
+| ---- | ---- |
+| 集約 | `measure/crates/detect/src/aggregate.rs` の `aggregate` |
+| 1 行の JSON | `measure/crates/detect/src/report.rs` の `render_json` |
+| 失敗の種類 | `measure/crates/detect/src/lib.rs` の `DetectError::DuplicateCell` |
+
+### aggregate
+
+`Vec<CellEntry>`（経路・クラスの名前・`CellResult`）と `FalsePositiveResult` を受けて `Result<Aggregate, DetectError>` を返す。
+`Aggregate` は成功基準・報告の種類・全経路の結果・経路ごとの合算（`Route::ALL` の順）・セル・偽陽性率の結果を持つ。
+セルは経路（`Route::ALL` の順）、クラスの昇順に並べる。入力の順は結果に影響しない。
+
+判定は上の行から最初に当たったものを採る。
+
+| 条件 | 成功基準 | 報告の種類 |
+| ---- | -------- | ---------- |
+| 全経路の結果が `Hits` | `Ng` | `AllRoutesShortfall` |
+| `Ng` のセルがある、または偽陽性率のラベルが `Ng`（全経路の結果が `DoesNotHit`） | `Ng` | `PartialShortfall` |
+| 同上（全経路の結果が `Indeterminate`） | `Ng` | `ReadingUndetermined` |
+| セルが 1 つ以上・全セルと偽陽性率のラベルが `Ok`・3 経路のそれぞれにセルがある | `Ok` | `None` |
+| ほか | `Unresolved` | `None` |
+
+`Err` になる入力は次のとおり。
+
+| 入力 | 返し |
+| ---- | ---- |
+| 同じ経路とクラスのセルが 2 つ以上 | `Err(DuplicateCell)`（経路の判定より先） |
+| 経路の合算があふれる | `Err(Overflow)` |
+
+### 報告の種類の識別子
+
+| 種類 | 識別子 | 出る条件 |
+| ---- | ------ | -------- |
+| `None` | `none` | 上の表の `Ok` と `Unresolved` |
+| `PartialShortfall` | `partial-shortfall` | `Ng` で全経路の結果が `DoesNotHit` |
+| `AllRoutesShortfall` | `all-routes-shortfall` | 全経路の結果が `Hits` |
+| `ReadingUndetermined` | `reading-undetermined` | `Ng` で全経路の結果が `Indeterminate` |
+
+### render_json
+
+`Aggregate` を改行を含まない 1 行の JSON にする。浮動小数は使わず、整数・識別子・文字列だけを出す。
+
+| 場所 | キー（出す順） |
+| ---- | -------------- |
+| トップ | `success`（`ok`・`ng`・`unresolved`）・`report`・`all_routes`（`hits`・`does-not-hit`・`indeterminate`）・`routes`・`cells`・`false_positive` |
+| `routes` の要素 | `route`（`metal`・`vulkan`・`cuda`）・`detected`・`missed`・`indeterminate`・`lower`・`upper`・`label`・`reason` |
+| `cells` の要素 | `route`・`class`・`detected`・`missed`・`indeterminate`・`label`・`reason` |
+| `false_positive` | `false_positive`・`negative`・`indeterminate`・`not_run`（`reason` と `count` の配列）・`lower`・`upper`・`threshold`・`label`・`reason` |
+
+- `lower`・`upper`・`threshold` は `{"numerator":n,"denominator":d}`。下限・上限が無いときは `null`
+- `label` は `ok`・`ng`・`indeterminate`。`reason` は判定不能のときだけ文字列で、ほかは `null`
+- `threshold` は `FALSE_POSITIVE_THRESHOLD` を読んで出す
+- 文字列は `"`・`\`・改行・復帰・タブを短い形で、ほかの 0x20 未満を `\u00XX` でエスケープする
+
+### 確かめ方
+
+- `cargo test --manifest-path measure/Cargo.toml --locked -p measure-detect --lib aggregate`
+- `cargo test --manifest-path measure/Cargo.toml --locked -p measure-detect --lib report`
+- `make measure-verify`
