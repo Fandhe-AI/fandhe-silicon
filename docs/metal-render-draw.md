@@ -300,3 +300,70 @@ cargo test -p fandhe-silicon-contract --no-default-features --features backend-m
 cargo test -p fandhe-silicon-contract --test backend_metal_no_recording --test backend_metal_unsafe_count
 make darwin-clippy
 ```
+
+## 完了の条件の確かめ（slots の照らし）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-432。ポインタのみ）。
+
+時点のコミット: `09645894`。
+
+device の要る試験は `#[ignore]` 付きの名前と入力で引き、`--ignored` は付けていない。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| 1 | 使う slot が `slots` に無い | device に触れない `layout_rejects_a_used_slot_missing_from_the_layout`。`#[ignore]` 付き `draw_ex_rejects_a_constant_slot_missing_from_the_layout`（`slots: [0]` に定数 slot 1）。契約テスト `draw_rejects_slots_that_do_not_match_the_layout` | 名前は (1) と (2) の `git grep` で引く。後ろの 2 本は `#[ignore]` 付き |
+| 2 | `slots` にあって使わない slot | device に触れない `layout_rejects_a_layout_slot_the_draw_does_not_use`。`#[ignore]` 付き `draw_rejects_a_layout_slot_the_draw_does_not_use`（`slots: [0, 1]` に `draw` と `draw_ex(.., &[])`）。契約テストは (1) と同じ | 名前は (1) と (2)。後ろの 2 本は `#[ignore]` 付き |
+| 3 | 頂点バッファの slot 0 が無い | device に触れない `layout_rejects_a_missing_vertex_buffer_slot`。`#[ignore]` 付き `draw_rejects_a_layout_without_the_vertex_buffer_slot`（`slots: [1]`）。契約テストは (1) と同じ | 名前は (1) と (2)。後ろの 2 本は `#[ignore]` 付き |
+| 4 | 使う列の重複 | device に触れない `layout_rejects_a_duplicate_used_slot`（定数どうしの重複と、頂点 slot と定数 slot 0 の重複）。`#[ignore]` 付きの試験は無い | 名前は (1)。device に触れない |
+| 5 | 複数に当たるときの順 | device に触れない `layout_reports_the_first_cause`。`#[ignore]` 付きの試験は無い | 名前は (1)。device に触れない |
+| 6 | 一致する組と文の始まり | device に触れない `layout_accepts_matching_slots`（`[0]`・`[0, 1]` と定数 slot 1・`[0, 1, 5]` と定数 slot 5 と 1）と `layout_messages_start_with_the_operation_name`（`draw`・`draw_ex` で文が操作の名前で始まる） | 名前は (1)。どちらも device に触れない |
+| 7 | 記録への接続 | `record_draw` の値の検査の中で `check_draw_constants` の直後・`check_draw_vertex_range` の前に `check_draw_layout` を呼ぶ | (3) の `git grep` の最後の 1 行（呼び出しは 1 か所） |
+| 8 | 定数の合計の境 | `#[ignore]` 付き `draw_ex_accepts_a_constant_total_of_exactly_the_limit_and_rejects_one_more`（`slots: [0, 1, 2]`。2048 バイト 2 件の合計 4096 は記録され、2048 バイトと 2049 バイトの合計 4097 は `constants total` の文で拒まれる）と、同名の契約テスト | 名前は (1) と (2)。どちらも `#[ignore]` 付き |
+| 9 | 試験の宣言 | `render_draw_device_tests` を行の範囲で切り出して `grep -c '^[[:space:]]*#\[test\]'`、`grep -c '^[[:space:]]*#\[ignore'`。契約テストのファイルは同じ数え方 | `render_draw_device_tests` は `#[test]` が 16、`#[ignore` が 16。契約テストは `#[test]` が 7、`#[ignore` が 7 |
+| 10 | device に触れない試験 | `cargo test -p fandhe-silicon-contract --no-default-features --features backend-metal,graphics --lib render_draw_tests` と `cargo test -p fandhe-silicon-contract --no-default-features --features backend-metal,graphics --test backend_metal_no_recording --test backend_metal_unsafe_count` | 下の (4) |
+| 11 | 型検査 | `cargo clippy -p fandhe-silicon-contract --all-targets --no-default-features --features backend-metal,graphics -- -D warnings`、同じコマンドに `--target aarch64-apple-darwin` を付けたもの | 2 組とも終了コード 0 |
+| 12 | unsafe の差 | 各段の squash `<c>` で `git diff -U0 <c>^ <c> -- crates/contract/src/backend_metal.rs` の足した行・消した行から、コメント行を除いて `unsafe` の語を含む行を数える。`backend_metal_unsafe_count.rs`・`common_unsafe_count_samples.rs`・`backend_metal_no_recording.rs` は `b947d847^` から `3ce44dc6` までの差を `--stat` で見る | 3 段とも 0 行。3 つの試験ファイルの差は出力なし |
+| 13 | 依存の差 | 各段の squash で `git diff --stat <c>^ <c> -- Cargo.lock deps-approved.toml crates/contract/Cargo.toml crates/core`、`make deps-check` | 3 段とも `--stat` は出力なし。`make deps-check` は終了コード 0 |
+| 14 | main の push の CI | `gh run view 48235528535 --json conclusion,headSha,jobs`。`git merge-base --is-ancestor 3ce44dc6 <headSha>` | run の conclusion `success`、headSha `3ce44dc64ed85ee8222b44cc335a1e3d51fedc0b`。`make verify (fmt + clippy + test)`・`make verify + build-profiles (macos-latest)`・`make deny (cargo-deny)`・`make check (editorconfig-checker + shellcheck)`・`ci-complete` が `success`。`3ce44dc6` は headSha と同じコミットで、祖先の確かめは終了コード 0 |
+
+(12)・(13) の `<c>^` は各段の 1 つ前のコミット。3 段は 1/4 が `b947d847`（#21928）、2/4 が `3c9cd0fc`（#21934）、3/4 が `3ce44dc6`（#21936）。
+
+(1) の出力（`git grep -n -E "fn (<名前>)\b" 09645894 -- crates/contract/src/backend_metal.rs`。device に触れない 7 本と `#[ignore]` 付き 4 本）。
+
+```text
+09645894:crates/contract/src/backend_metal.rs:3975:    fn layout_accepts_matching_slots() {
+09645894:crates/contract/src/backend_metal.rs:3982:    fn layout_rejects_a_used_slot_missing_from_the_layout() {
+09645894:crates/contract/src/backend_metal.rs:3990:    fn layout_rejects_a_missing_vertex_buffer_slot() {
+09645894:crates/contract/src/backend_metal.rs:3996:    fn layout_rejects_a_layout_slot_the_draw_does_not_use() {
+09645894:crates/contract/src/backend_metal.rs:4010:    fn layout_rejects_a_duplicate_used_slot() {
+09645894:crates/contract/src/backend_metal.rs:4018:    fn layout_reports_the_first_cause() {
+09645894:crates/contract/src/backend_metal.rs:4027:    fn layout_messages_start_with_the_operation_name() {
+09645894:crates/contract/src/backend_metal.rs:25125:        fn draw_ex_rejects_a_constant_slot_missing_from_the_layout() {
+09645894:crates/contract/src/backend_metal.rs:25149:        fn draw_rejects_a_layout_slot_the_draw_does_not_use() {
+09645894:crates/contract/src/backend_metal.rs:25187:        fn draw_rejects_a_layout_without_the_vertex_buffer_slot() {
+09645894:crates/contract/src/backend_metal.rs:25214:        fn draw_ex_accepts_a_constant_total_of_exactly_the_limit_and_rejects_one_more() {
+```
+
+(2) の出力（契約テストのファイル `crates/contract/tests/backend_metal_render_draw.rs`）。
+
+```text
+09645894:crates/contract/tests/backend_metal_render_draw.rs:342:fn draw_rejects_slots_that_do_not_match_the_layout() {
+09645894:crates/contract/tests/backend_metal_render_draw.rs:401:fn draw_ex_accepts_a_constant_total_of_exactly_the_limit_and_rejects_one_more() {
+```
+
+(3) の出力（`git grep -n 'check_draw_layout(' 09645894 -- crates/contract/src/backend_metal.rs` の関数の定義の行と、製品のコードの呼び出しの行。残りは `render_draw_tests` の中の呼び出し）。
+
+```text
+09645894:crates/contract/src/backend_metal.rs:3461:fn check_draw_layout(
+09645894:crates/contract/src/backend_metal.rs:17971:                    super::check_draw_layout(op, &found.layout_slots, &constant_slots)?;
+```
+
+(4) の出力（`test result:` の行。`--ignored` は付けていない）。
+
+```text
+test result: ok. 22 passed; 0 failed; 0 ignored; 0 measured; 423 filtered out; finished in 0.00s
+test result: ok. 22 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.22s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+```
+
+上の 3 行は、`render_draw_tests`、`backend_metal_no_recording`、`backend_metal_unsafe_count` の順。
