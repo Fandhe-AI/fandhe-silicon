@@ -45,14 +45,28 @@ device に触らない単体試験で確かめている範囲（投入済みの�
 - ignore の属性の理由: `touches the Metal device; run only in a dedicated device session`
 - 本体の上限: 30 秒
 
+## 回収の前後の値と失敗の記録（TASK-562）
+
+失敗にした投入が複数あるときに、回収の前後で投入ごとの `poll`・`poll_ex`・`wait_blocking` の値が変わらず、説明が入れ替わらないことを照らす。
+
+| 観点 | 試験 | ファイル |
+| ---- | ---- | -------- |
+| 回収の前後で `poll`・`poll_ex`・`wait_blocking` が同じ値 | `a_failed_group_is_lost_and_moves_to_the_failed_set`・`an_armed_failure_is_pending_until_its_group_ends_then_fails`・`poll_ex_of_a_reclaimed_group_is_complete_and_of_a_reclaimed_failure_is_runtime_error`・`an_armed_runtime_error_fails_the_next_submission_with_its_description` | `crates/contract/src/backend_metal.rs`・`crates/contract/tests/backend_metal_runtime_error.rs` |
+| 失敗した投入の通し番号と説明が回収の後も残る | `the_detail_stays_readable_after_the_failure_is_reclaimed`・`a_reclaimed_failure_keeps_its_sequence_when_later_submissions_are_added` | `crates/contract/src/backend_metal.rs` |
+| 複数の失敗でも投入ごとに説明が残り入れ替わらない | `two_armed_failures_keep_their_own_description_across_reclaims`・`only_the_armed_sequence_fails_among_three`・`each_failed_submission_keeps_its_own_description_after_reclaim`・`only_the_armed_submission_fails_among_three` | `crates/contract/src/backend_metal.rs`・`crates/contract/tests/backend_metal_runtime_error.rs` |
+
+各名前は `git grep -n "fn <名前>"` で引ける。差し込みで失敗にした投入は、群が完了しても `armed` の表で失敗に寄せるので、実際に `Error` で終わった投入の動きを照らすものではない。
+
 ## 確かめ方
 
 ```text
 cargo test -p fandhe-silicon-contract --features backend-metal,fault-injection,native-blocking-wait --lib armed
+cargo test -p fandhe-silicon-contract --features backend-metal,fault-injection,native-blocking-wait --lib two_armed_failures_keep_their_own_description_across_reclaims
+cargo test -p fandhe-silicon-contract --features backend-metal,fault-injection,native-blocking-wait --lib a_reclaimed_failure_keeps_its_sequence_when_later_submissions_are_added
 cargo test -p fandhe-silicon-contract --features backend-metal,fault-injection,native-blocking-wait --test backend_metal_runtime_error
 ```
 
-macOS で device の無い流しでは 3 件が ignored と数えられ、macOS 以外では 0 件になる。
+macOS で device の無い流しでは 4 件が ignored と数えられ、macOS 以外では 0 件になる。
 
 ## 段
 
@@ -164,4 +178,72 @@ gh run view 47637065431 --json conclusion,headSha
 
 ```json
 {"conclusion":"success","headSha":"f414e77eab3509def4d23f34969543c99c11bd2a"}
+```
+
+## 完了の条件の確かめ（TASK-562 の 2/2）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-562。ポインタのみ）。以下は時点のコミットに ref を付けて流したコマンドと出力。
+
+### 時点のコミット
+
+```text
+5b4554e59e7acc87d061e5bc441ea5ec60ce0fda
+```
+
+### 試験の名前
+
+単体試験 2 本と device の要る試験 1 本。
+
+```sh
+git grep -n -E "fn (two_armed_failures_keep_their_own_description_across_reclaims|a_reclaimed_failure_keeps_its_sequence_when_later_submissions_are_added|each_failed_submission_keeps_its_own_description_after_reclaim)\(" 5b4554e5 -- crates/contract/src/backend_metal.rs crates/contract/tests/backend_metal_runtime_error.rs
+```
+
+```text
+5b4554e5:crates/contract/src/backend_metal.rs:35233:    fn two_armed_failures_keep_their_own_description_across_reclaims() {
+5b4554e5:crates/contract/src/backend_metal.rs:35281:    fn a_reclaimed_failure_keeps_its_sequence_when_later_submissions_are_added() {
+5b4554e5:crates/contract/tests/backend_metal_runtime_error.rs:197:fn each_failed_submission_keeps_its_own_description_after_reclaim() {
+```
+
+### ignore の数
+
+```sh
+git grep -c '#\[ignore' 5b4554e5 -- crates/contract/tests/backend_metal_runtime_error.rs
+```
+
+```text
+5b4554e5:crates/contract/tests/backend_metal_runtime_error.rs:4
+```
+
+### 個数の試験と依存の記録の差
+
+1/2 の squash（`2bc57494`）そのものの差。
+
+```sh
+git diff --stat 2bc57494^ 2bc57494 -- ':(glob)crates/contract/tests/backend_metal_*_count.rs' Cargo.lock deps-approved.toml
+```
+
+出力は空。変更ファイルは次のとおり。
+
+```sh
+git diff --name-only 2bc57494^ 2bc57494
+```
+
+```text
+CLAUDE.md
+README.md
+crates/contract/src/backend_metal.rs
+crates/contract/tests/backend_metal_runtime_error.rs
+docs/metal-runtime-error.md
+```
+
+### CI の run
+
+1/2 のマージ（`2bc57494`）を祖先に持つ main の push の run。
+
+```sh
+gh run view 48399238299 --json conclusion,headSha
+```
+
+```json
+{"conclusion":"success","headSha":"5b4554e59e7acc87d061e5bc441ea5ec60ce0fda"}
 ```
