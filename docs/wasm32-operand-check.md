@@ -108,3 +108,24 @@ cargo test --manifest-path wasm/Cargo.toml -p wasm-glue --features operand-check
 ```bash
 cargo test --manifest-path wasm/Cargo.toml -p wasm-glue --features operand-check,stub-flow --locked operand_check_cases
 ```
+
+## Node での比べ（3/4）
+
+TASK-427 のポインタ。入力の表の全行を、wasm32 にビルドした glue で Node から流し、3 語を `cases.json` の期待と突き合わせる。
+
+| 所在 | 内容 |
+| ---- | ---- |
+| `wasm/node/cases.json` | export `operand_check_words` の固定の行 47 件 |
+| `wasm/node/run-glue.cjs` | 許可表の `operand_check_words`（入力を `Uint32Array`、番兵で埋めた `Uint32Array(3)` を渡し、3 語を 8 桁の 16 進で返す。戻りが 0 でなければ呼び出しの失敗） |
+| `scripts/wasm-node-check.sh` | 固定の行の export の一覧と、cargo でビルドする経路の feature（`stub-flow,operand-check`） |
+| `operand_check_cases.rs` の `operand_check_table_rows_match_node_cases` | 表と `cases.json` の行が 1 件ずつ対応し、`input`・`reference` が一致 |
+
+- scalar の行は表の 43 行。id は `operand-check-` の後に名前の `_` を `-` に替えたもの
+- simd128 の行は 4 件で、id の末尾に `-simd128`。`pos_gemm`・`c1_layout_count`・`c4_capacity`・`order_c8_c7` が、同じ名前の scalar の行と同じ `input`・`reference` を持つ
+- feature なしの `.wasm` を `--wasm`・`--wasm-simd128` で渡すと、この行は呼び出しの失敗として mismatch になる。`make wasm-size`・`make wasm-web-load-check`・`make wasm-bundler-load-check` は feature なしでビルドする
+
+```bash
+cargo test --manifest-path wasm/Cargo.toml -p wasm-glue --features operand-check,stub-flow --locked operand_check_table_rows_match_node_cases
+make test-wasm-node-check   # 項目 151 と、項目 23・47・140 の追随
+make wasm-node-check        # Node と wasm-bindgen の CLI が要る。CI の wasm-arm64 ジョブが流す
+```

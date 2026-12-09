@@ -8,6 +8,7 @@
 // 偽の node で差し替えた回帰テストが判定の全経路を機材なしで確かめられるようにするため。
 // 固定の行の値は Number を経由せず、f32 のビット列（8 桁の 16 進）を Uint32Array と Float32Array の同じ
 // ArrayBuffer のビューで受け渡す。NaN のペイロード・-0.0・±Inf を落とさないため。
+// 固定の行 operand_check_words（TASK-427）は u32 の語の列（8 桁の 16 進）を Uint32Array で受けて 3 語を返す。
 // 生成の行（gemm_*・topk_*・elementwise_*。TASK-996・TASK-997）は入力の .bin を読み、出力を <出力のディレクトリ>/<行の id>.bin にバイト列のまま書く。
 // 使うのは Node の組み込み（node: 付き）と引数で渡された glue だけ。npm パッケージには依存しない。
 "use strict";
@@ -28,6 +29,18 @@ function hexToF32(list) {
     bits[i] = Number.parseInt(list[i], 16) >>> 0;
   }
   return new Float32Array(bits.buffer);
+}
+
+function hexToU32(list) {
+  const words = new Uint32Array(list.length);
+  for (let i = 0; i < list.length; i += 1) {
+    words[i] = Number.parseInt(list[i], 16) >>> 0;
+  }
+  return words;
+}
+
+function u32ToHex(arr) {
+  return Array.from(arr, (w) => w.toString(16).padStart(8, "0"));
 }
 
 function f32ToHex(arr) {
@@ -58,6 +71,17 @@ const EXPORTS = {
         throw new Error("nonzero return");
       }
       return f32ToHex(out);
+    },
+  },
+  operand_check_words: {
+    kind: "fixed",
+    call: (glue, row) => {
+      const input = hexToU32(row.input);
+      const out = new Uint32Array(3).fill(FILL_WORD);
+      if (glue.operand_check_words(input, out) >>> 0 !== 0) {
+        throw new Error("nonzero return");
+      }
+      return u32ToHex(out);
     },
   },
   gemm_scalar: { kind: "gemm", call: (glue, a, b, m, k, n, out) => glue.gemm_scalar(a, b, m, k, n, out) },

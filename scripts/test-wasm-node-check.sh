@@ -710,6 +710,13 @@ echo 'exports.roundtrip_f32 = (a) => a; exports.detect_isa_bits = () => 0; expor
 echo 'exports.roundtrip_f32 = (a) => a.map((x) => x + 1);' >"${work}/glue/inc.js"
 echo 'exports.roundtrip_f32 = () => { throw new Error("boom"); };' >"${work}/glue/throw.js"
 echo 'exports.roundtrip_f32 = (a) => a; exports.detect_isa_bits = () => 1; exports.stub_flow_f32 = (a, out) => { out.set(a); return 0; };' >"${work}/glue/simd.js"
+python3 -I - "${CASES_REAL}" "${work}/glue" <<'PY'
+import json, sys
+t = {",".join(r["input"]): r["reference"] for r in json.load(open(sys.argv[1]))["rows"] if r["export"] == "operand_check_words"}
+js = "const T = %s;\nexports.operand_check_words = (w, out) => { const r = T[Array.from(w, (x) => x.toString(16).padStart(8, \"0\")).join(\",\")]; if (!(w instanceof Uint32Array) || !r) return 1; r.forEach((h, i) => { out[i] = parseInt(h, 16) >>> 0; }); return 0; };\n" % json.dumps(t)
+for n in ("id", "simd"):
+    open("%s/%s.js" % (sys.argv[2], n), "a").write(js)
+PY
 mkdir -p "${work}/glue/out"
 python3 -I - "${CASES_REAL}" "${work}/glue/fixed-cases.json" <<'PY'
 import json, sys
@@ -1402,7 +1409,7 @@ printf '%s\n' '{"id":"isa-a","output":["00000000"]}' '{"id":"isa-b","output":["0
 rm -rf "${FAKE_TARGET}"
 RUSTFLAGS="-C debuginfo=2" CARGO_BUILD_RUSTFLAGS="-C debuginfo=2" w --cases "${fix}/isa.json"
 expect "47 both builds" 0 "summary: rows=2 match=2"
-check "47 two builds with -p wasm-glue and no --workspace" "$([ "$(grep -cE '^cargo build --manifest-path wasm/Cargo.toml -p wasm-glue --locked --features stub-flow --target wasm32-unknown-unknown --profile wasm-size' "${FAKE_LOG}")" = 2 ] && ! grep -q -- '--workspace' "${FAKE_LOG}" && echo 0 || echo 1)"
+check "47 two builds with -p wasm-glue and no --workspace" "$([ "$(grep -cE '^cargo build --manifest-path wasm/Cargo.toml -p wasm-glue --locked --features stub-flow,operand-check --target wasm32-unknown-unknown --profile wasm-size' "${FAKE_LOG}")" = 2 ] && ! grep -q -- '--workspace' "${FAKE_LOG}" && echo 0 || echo 1)"
 check "47 scalar build has an empty encoded rustflags and no RUSTFLAGS" "$(grep -qxF 'env rustflags= RUSTFLAGS=unset' "${FAKE_LOG}" && echo 0 || echo 1)"
 check "47 simd128 build has +simd128 and a separate target dir" "$(grep -qxF 'env rustflags=-C|target-feature=+simd128 RUSTFLAGS=unset' "${FAKE_LOG}" && grep -qE "^cargo build .*--target-dir ${FAKE_TARGET}/node-simd128\$" "${FAKE_LOG}" && echo 0 || echo 1)"
 check "47 wasm-bindgen uses a separate out-dir per build" "$([ "$(grep '^wasm-bindgen ' "${FAKE_LOG}" | grep -o -- '--out-dir [^ ]*' | sort -u | wc -l | tr -d ' ')" = 2 ] && echo 0 || echo 1)"
@@ -3800,7 +3807,7 @@ json.dump({"rows": rows}, open(sys.argv[1], "w"))
 PY2
 res_ok
 w --cases "${fix}/stub-build.json"
-check "140 both cargo builds enable stub-flow" "$([ "$(grep -c '^cargo build .*--features stub-flow ' "${FAKE_LOG}")" = 2 ] && echo 0 || echo 1)"
+check "140 both cargo builds enable stub-flow and operand-check" "$([ "$(grep -c '^cargo build .*--features stub-flow,operand-check ' "${FAKE_LOG}")" = 2 ] && echo 0 || echo 1)"
 # 本物の node と偽の glue
 cat >"${work}/glue/stub-ok.js" <<'JS'
 exports.stub_flow_f32 = (a, out) => { out.set(a); return 0; };
@@ -4056,6 +4063,67 @@ ok = rows["z1"] == {"id": "z1", "output_file": "z1.bin"} and rows["z2"] == {"id"
 ok = ok and os.path.getsize(sys.argv[2] + "/z1.bin") == 0 and open(sys.argv[2] + "/z2.bin", "rb").read() == bytes(24)
 ok = ok and open(sys.argv[3]).read().split() == ["0,3,2,0,6,0", "2,0,3,0,0,6"]
 sys.exit(0 if ok else 1)' "${work}/glue/rz.jsonl" "${work}/glue/zout" "${work}/glue/zlog" && echo 0 || echo 1)"
+res_ok
+
+# 151. operand_check_words（TASK-427 のポインタ）
+# 判定: 参照と一致・1 語違い・error の結果
+python3 -I - "${fix}/oc-rows.json" <<'PY2'
+import json, sys
+json.dump({"rows": [{"id": "oc-a", "export": "operand_check_words", "input": ["ffffffff", "00000001"], "reference_source": "fixed", "reference": ["00000000", "00000001", "00000002"]}]}, open(sys.argv[1], "w"))
+PY2
+printf '%s\n' '{"id":"oc-a","output":["00000000","00000001","00000002"]}' >"${FAKE_RESULTS}"
+w --wasm "${dummy_wasm}" --cases "${fix}/oc-rows.json"
+expect "151 operand_check_words match" 0 "row: oc-a match"
+printf '%s\n' '{"id":"oc-a","output":["00000000","00000001","00000003"]}' >"${FAKE_RESULTS}"
+w --wasm "${dummy_wasm}" --cases "${fix}/oc-rows.json"
+expect "151 operand_check_words one word differs" 1 "row: oc-a mismatch (first difference at index 2)"
+printf '%s\n' '{"id":"oc-a","error":"call failed"}' >"${FAKE_RESULTS}"
+w --wasm "${dummy_wasm}" --cases "${fix}/oc-rows.json"
+expect "151 operand_check_words call error" 1 "row: oc-a mismatch (call error)"
+# cargo の feature（scalar・simd128 の行が 1 件ずつ）
+python3 -I - "${fix}/oc-build.json" <<'PY2'
+import json, sys
+rows = [{"id": "oc-" + b, "export": "operand_check_words", "build": b, "input": ["ffffffff"], "reference_source": "fixed", "reference": ["00000000", "00000000", "00000000"]} for b in ("scalar", "simd128")]
+json.dump({"rows": rows}, open(sys.argv[1], "w"))
+PY2
+printf '%s\n' '{"id":"oc-scalar","output":["00000000","00000000","00000000"]}' '{"id":"oc-simd128","output":["00000000","00000000","00000000"]}' >"${FAKE_RESULTS}"
+w --cases "${fix}/oc-build.json"
+check "151 both cargo builds enable operand-check" "$([ "$(grep -c '^cargo build .*--features stub-flow,operand-check ' "${FAKE_LOG}")" = 2 ] && echo 0 || echo 1)"
+# 本物の node と偽の glue
+cat >"${work}/glue/oc-ok.js" <<'JS'
+exports.operand_check_words = (w, out) => {
+  if (!(w instanceof Uint32Array) || !(out instanceof Uint32Array) || out.length !== 3 || out[0] !== 0x7fc0dead || w.length !== 2) return 9;
+  out[0] = 0; out[1] = 0xffffffff; out[2] = 7;
+  return 0;
+};
+JS
+echo 'exports.operand_check_words = () => 3;' >"${work}/glue/oc-ng.js"
+echo 'exports.operand_check_words = () => 0;' >"${work}/glue/oc-nowrite.js"
+echo 'exports.roundtrip_f32 = (a) => a;' >"${work}/glue/oc-none.js"
+python3 -I - "${fix}/oc-run.json" <<'PY2'
+import json, sys
+json.dump({"rows": [{"id": "oc-run", "export": "operand_check_words", "input": ["80000000", "7fc00001"], "reference_source": "fixed"}]}, open(sys.argv[1], "w"))
+PY2
+for g in ok ng nowrite none; do
+  "${REAL_NODE}" "${NODE_SCRIPT}" "${work}/glue/oc-${g}.js" "${fix}/oc-run.json" "${work}/glue/oc-${g}.jsonl" - - "${work}/glue/out" >"${OUT_F}" 2>"${ERR_F}" || true
+done
+check "151 operand_check_words passes Uint32Array and returns three hex words" "$(grep -qF '"output":["00000000","ffffffff","00000007"]' "${work}/glue/oc-ok.jsonl" && echo 0 || echo 1)"
+check "151 operand_check_words nonzero return is a call failure" "$(grep -qF 'call failed' "${work}/glue/oc-ng.jsonl" && echo 0 || echo 1)"
+check "151 operand_check_words unwritten output keeps the fill word" "$(grep -qF '"output":["7fc0dead","7fc0dead","7fc0dead"]' "${work}/glue/oc-nowrite.jsonl" && echo 0 || echo 1)"
+check "151 operand_check_words missing export is a call failure" "$(grep -qF 'call failed' "${work}/glue/oc-none.jsonl" && echo 0 || echo 1)"
+# 実物の cases.json の行
+check "151 real cases hold 43 scalar and 4 simd128 operand_check_words rows" "$(python3 -I -c 'import json,sys
+r=[x for x in json.load(open(sys.argv[1]))["rows"] if x["export"]=="operand_check_words"]
+sc=[x for x in r if x["build"]=="scalar"]
+sd={x["id"]:x for x in r if x["build"]=="simd128"}
+ok=len(r)==47 and len(sc)==43 and all(x["id"].startswith("operand-check-") and not x["id"].endswith("-simd128") for x in sc)
+ok=ok and sorted(sd)==sorted("operand-check-"+n+"-simd128" for n in ("pos-gemm","c1-layout-count","c4-capacity","order-c8-c7"))
+ok=ok and all(x["reference_source"]=="fixed" and len(x["reference"])==3 for x in r)
+by={x["id"]:x for x in sc}
+for i,x in sd.items():
+    b=by.get(i[:-len("-simd128")])
+    ok=ok and b is not None and b["input"]==x["input"] and b["reference"]==x["reference"]
+sys.exit(0 if ok else 1)' "${CASES_REAL}" && echo 0 || echo 1)"
 res_ok
 
 echo "passed: ${passed}, failed: ${failed}"
