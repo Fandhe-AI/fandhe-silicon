@@ -8445,7 +8445,7 @@ mod polygon_line_feature_tests {
     use fandhe_silicon_core::limit_key::LIMIT_QUERY_KEYS;
     use fandhe_silicon_core::texture_format_key::TEXTURE_FORMAT_QUERY_KEYS;
 
-    const EXPECTED: CapabilityQuery = CapabilityQuery {
+    pub(super) const EXPECTED: CapabilityQuery = CapabilityQuery {
         level: CapabilityLevel::S1,
         unsupported_reason: None,
         evidence: Some(CapabilityEvidence::StaticVendorTable),
@@ -26278,6 +26278,45 @@ mod imp {
         #[ignore = "touches the Metal device; run only in a dedicated device session"]
         fn conservative_rasterization_is_no_api_over_the_device() {
             assert_no_api_over_the_device(FEATURE_CONSERVATIVE_RASTERIZATION);
+        }
+    }
+
+    #[cfg(test)]
+    mod polygon_line_feature_device_tests {
+        //! ポリゴンの線描きの機能の問合せの値の device の要る確かめ（TASK-1189 のポインタ）。
+        use super::super::polygon_line_feature_tests::EXPECTED;
+        use super::*;
+        use fandhe_silicon_core::feature_key::FEATURE_POLYGON_MODE_LINE;
+
+        // TASK-1189 のポインタ（COVF-86）。
+        /// `FEATURE_POLYGON_MODE_LINE` は、開いた device で `query_ex` が `S1`・理由なし・`StaticVendorTable`、`query` が `S1`。
+        /// プロファイルごとに値を 1 行で標準出力に出す。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn polygon_mode_line_is_s1_vendor_table_over_the_device() {
+            let mut profiles = vec![Profile::ComputeOnly];
+            if cfg!(feature = "graphics") {
+                profiles.push(Profile::Graphics);
+            }
+            for profile in profiles {
+                let device = MetalDeviceProvider::request(DeviceRequest {
+                    backend: BackendKind::Metal,
+                    profile,
+                    ownership: DeviceOwnership::ProductIndependent,
+                })
+                .expect("request");
+                let q = device.query_ex(FEATURE_POLYGON_MODE_LINE);
+                println!(
+                    "query: profile={profile:?} feature={} level={:?} reason={:?} evidence={:?}",
+                    FEATURE_POLYGON_MODE_LINE.0, q.level, q.unsupported_reason, q.evidence
+                );
+                assert_eq!(q, EXPECTED, "{profile:?}");
+                assert_eq!(
+                    device.query(FEATURE_POLYGON_MODE_LINE),
+                    CapabilityLevel::S1,
+                    "{profile:?}"
+                );
+            }
         }
     }
 
