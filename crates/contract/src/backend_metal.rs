@@ -14759,14 +14759,93 @@ fn register_native_texture<T>(
     })
 }
 
-/// 受け取ったポインタが null でないことを確かめる。
-#[cfg(all(feature = "graphics", feature = "native-handles"))]
+/// 受け取ったポインタが null でないことを確かめる。`what` は物の名前（エラーの文に載せる）。
+#[cfg(feature = "native-handles")]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn native_non_null(
     ptr: *mut std::ffi::c_void,
+    what: &str,
 ) -> Result<std::ptr::NonNull<std::ffi::c_void>, ContractError> {
     std::ptr::NonNull::new(ptr)
-        .ok_or_else(|| ContractError::InvalidArgument("native texture pointer is null".to_string()))
+        .ok_or_else(|| ContractError::InvalidArgument(format!("native {what} pointer is null")))
+}
+
+/// ネイティブのバッファから読んだ性質。`check_native_buffer` が渡された大きさと照らす。
+#[cfg(feature = "native-handles")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct NativeBufferFacts {
+    /// 物の device が基盤の device と同じか。
+    same_device: bool,
+    /// `MTLBuffer::length()`。`u64` に入らないときは `u64::MAX`。
+    length: u64,
+    /// 保存の形が shared か。
+    shared: bool,
+}
+
+/// ネイティブのバッファの性質を渡された大きさと照らす。device に触らない。
+///
+/// - 順: device → 長さ → 保存の形。最初に外れた性質で返す。
+/// - エラー: device の違いは `DeviceMismatch`、長さの不一致（大きい側も小さい側も）と shared でないものは `InvalidArgument`。
+#[cfg(feature = "native-handles")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn check_native_buffer(byte_len: u64, facts: &NativeBufferFacts) -> Result<(), ContractError> {
+    if !facts.same_device {
+        return Err(ContractError::DeviceMismatch);
+    }
+    if facts.length != byte_len {
+        return Err(ContractError::InvalidArgument(
+            "native buffer length does not match the requested size".to_string(),
+        ));
+    }
+    if !facts.shared {
+        return Err(ContractError::InvalidArgument(
+            "native buffer storage mode is not shared".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// バッファを表から外すときの扱い。
+#[cfg(feature = "native-handles")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RetireDisposition {
+    /// 表の参照を落とすだけ。ゼロ化も再利用の一覧への回しもしない（取り込んだバッファ）。
+    DropReference,
+    /// ゼロ化して再利用の一覧へ回す（基盤が確保したバッファ）。
+    ZeroAndPool,
+}
+
+/// 取り込んだバッファかどうかから、解放のときの扱いを決める。
+#[cfg(feature = "native-handles")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn retire_disposition(imported: bool) -> RetireDisposition {
+    if imported {
+        RetireDisposition::DropReference
+    } else {
+        RetireDisposition::ZeroAndPool
+    }
+}
+
+/// 性質を照らして通った物だけを表に入れる。照らしに外れたときは `insert` を呼ばず、`resource` はここで落ちる。
+///
+/// `insert` が `Err(resource)` で返したとき（識別子が尽きた）は、物を落として `AllocationFailed`。
+#[cfg(feature = "native-handles")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn register_native_buffer<T>(
+    byte_len: u64,
+    facts: &NativeBufferFacts,
+    resource: T,
+    insert: impl FnOnce(T) -> Result<u64, T>,
+) -> Result<u64, ContractError> {
+    check_native_buffer(byte_len, facts)?;
+    insert(resource).map_err(|rejected| {
+        drop(rejected);
+        ContractError::AllocationFailed {
+            requested_bytes: byte_len,
+        }
+    })
 }
 
 #[cfg(all(test, feature = "graphics", feature = "native-handles"))]
@@ -14964,16 +15043,117 @@ mod native_texture_tests {
         );
         assert_eq!((table.next_id, table.map.len()), (u64::MAX, 0));
     }
+}
+#[cfg(all(test, feature = "native-handles"))]
+mod native_buffer_tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
 
+    use super::*;
+
+    fn facts(same_device: bool, length: u64, shared: bool) -> NativeBufferFacts {
+        NativeBufferFacts {
+            same_device,
+            length,
+            shared,
+        }
+    }
+
+    // TASK-198 のポインタ。
+    #[test]
+    fn check_native_buffer_covers_every_combination_in_order() {
+        const LEN: u64 = 4096;
+        for same_device in [true, false] {
+            for length in [LEN, LEN + 1, LEN - 1, u64::MAX] {
+                for shared in [true, false] {
+                    let got = check_native_buffer(LEN, &facts(same_device, length, shared));
+                    if !same_device {
+                        assert_eq!(got, Err(ContractError::DeviceMismatch));
+                    } else if length != LEN {
+                        assert!(
+                            matches!(&got, Err(ContractError::InvalidArgument(m)) if m.contains("length")),
+                            "{got:?}"
+                        );
+                    } else if !shared {
+                        assert!(
+                            matches!(&got, Err(ContractError::InvalidArgument(m)) if m.contains("storage mode")),
+                            "{got:?}"
+                        );
+                    } else {
+                        assert_eq!(got, Ok(()));
+                    }
+                }
+            }
+        }
+    }
+
+    // TASK-198 のポインタ。
+    #[test]
+    fn retire_disposition_follows_the_imported_flag() {
+        assert_eq!(retire_disposition(true), RetireDisposition::DropReference);
+        assert_eq!(retire_disposition(false), RetireDisposition::ZeroAndPool);
+    }
+
+    // TASK-198 のポインタ。
+    #[test]
+    fn register_rejects_without_inserting_and_drops_the_resource() {
+        let resource = Rc::new(());
+        let calls = Cell::new(0);
+        let result =
+            register_native_buffer(64, &facts(true, 65, true), Rc::clone(&resource), |r| {
+                calls.set(calls.get() + 1);
+                Ok::<u64, Rc<()>>(Rc::strong_count(&r) as u64)
+            });
+        assert!(matches!(result, Err(ContractError::InvalidArgument(_))));
+        assert_eq!(calls.get(), 0);
+        assert_eq!(Rc::strong_count(&resource), 1);
+    }
+
+    // TASK-198 のポインタ。
+    #[test]
+    fn register_reports_allocation_failure_and_drops_the_resource() {
+        let resource = Rc::new(());
+        let result = register_native_buffer(64, &facts(true, 64, true), Rc::clone(&resource), Err);
+        assert_eq!(
+            result,
+            Err(ContractError::AllocationFailed {
+                requested_bytes: 64
+            })
+        );
+        assert_eq!(Rc::strong_count(&resource), 1);
+    }
+
+    // TASK-198 のポインタ。
+    #[test]
+    fn register_hands_the_resource_to_the_table_on_success() {
+        let resource = Rc::new(());
+        let kept = Cell::new(None);
+        let result =
+            register_native_buffer(64, &facts(true, 64, true), Rc::clone(&resource), |r| {
+                kept.set(Some(r));
+                Ok(7)
+            });
+        assert_eq!(result, Ok(7));
+        assert_eq!(Rc::strong_count(&resource), 2);
+        drop(kept.take());
+        assert_eq!(Rc::strong_count(&resource), 1);
+    }
+
+    // TASK-198 のポインタ。
     #[test]
     fn null_pointer_is_rejected_and_other_pointers_are_kept() {
-        assert!(matches!(
-            native_non_null(std::ptr::null_mut()),
-            Err(ContractError::InvalidArgument(_))
-        ));
+        for what in ["texture", "buffer"] {
+            let got = native_non_null(std::ptr::null_mut(), what);
+            assert_eq!(
+                got,
+                Err(ContractError::InvalidArgument(format!(
+                    "native {what} pointer is null"
+                )))
+            );
+        }
         let mut x = 0u8;
         let p = (&raw mut x).cast::<std::ffi::c_void>();
-        assert_eq!(native_non_null(p).map(|n| n.as_ptr()), Ok(p));
+        assert_eq!(native_non_null(p, "buffer").map(|n| n.as_ptr()), Ok(p));
     }
 }
 #[cfg(target_os = "macos")]
@@ -15447,6 +15627,95 @@ mod imp {
         )
     }
 
+    /// 呼び出し元が持つネイティブの `MTLBuffer` を、基盤のバッファの表に登録して handle を返す。
+    ///
+    /// 照らす順は、(1) 基盤の Metal の device か（違えば `InvalidCombination`）、(2) ロスト済みか（`DeviceLost`）、
+    /// (3) null か（`InvalidArgument`）、(4) 大きさが 0 でなく上限以下か（`InvalidArgument`）、
+    /// (5) 物の性質の照合（device は `DeviceMismatch`、`length()` が `byte_len` と等しいことと保存の形が shared であることは `InvalidArgument`）、
+    /// (6) 表への登録（識別子か slot が尽きたら `AllocationFailed`）。
+    /// (4) までは物に触れない。どの `Err` でも表は変わらず、基盤が retain した参照だけを落とす。
+    /// 登録した後は、`free`・解放の保留の回収・device の破棄が表の参照を落とすだけで、
+    /// ゼロ化も再利用の一覧への回しもせず、呼び出し元の参照は残る。
+    ///
+    /// # Safety
+    ///
+    /// - `buffer` は有効な `MTLBuffer` を指すこと。
+    /// - 基盤の device とこの handle が使われる間、その物を生かし、壊さず、置き換えないこと。
+    /// - 基盤の操作と食い違わないよう、外部の同期を守ること。基盤がこのバッファを読み書き・投入している間は、
+    ///   呼び出し元が中身を CPU でも GPU でも読み書きしないこと。同じ物を基盤へ 2 度取り込まないこと。
+    #[cfg(feature = "native-handles")]
+    pub unsafe fn buffer_from_native(
+        device: &dyn Device,
+        buffer: *mut c_void,
+        byte_len: u64,
+        usage: BufferUsage,
+    ) -> Result<BufferHandle, ContractError> {
+        use fandhe_silicon_core::device::as_custom;
+
+        let found: Option<&MetalDevice> = match as_custom::<MetalDevice>(device) {
+            Some(metal) => Some(metal),
+            None => as_custom::<SharedMetalDevice>(device).map(|shared| &*shared.inner),
+        };
+        let metal = super::take_native_objects(found, |m| m.check_not_lost(), |m| *m)?;
+        let generation = metal.current_generation();
+        let pointer = super::native_non_null(buffer, "buffer")?;
+        validate_allocation_request(byte_len, metal.limits.max_buffer_bytes)?;
+        // SAFETY: `pointer` は null でないことを確かめた。有効な `MTLBuffer` を指すことは
+        // この関数の `# Safety` の約束で、`Retained::retain` はその物に 1 回だけ行い、対になる release は `Retained` の drop が行う。
+        let retained =
+            unsafe { Retained::retain(pointer.as_ptr().cast::<ProtocolObject<dyn MTLBuffer>>()) }
+                .ok_or_else(|| {
+                ContractError::InvalidArgument("native buffer pointer is null".to_string())
+            })?;
+        let facts = metal.native_buffer_facts(&retained);
+        let id = super::register_native_buffer(byte_len, &facts, retained, |b| {
+            let mut buffers = metal.lock_buffers();
+            // 識別子と slot の両方を先に確かめ、どちらかが尽きたら何も変えない。
+            let (Some(next_id), Some(next_slot)) = (
+                buffers.next_id.checked_add(1),
+                buffers.next_slot.checked_add(1),
+            ) else {
+                return Err(b);
+            };
+            let id = buffers.next_id;
+            let slot = buffers.next_slot;
+            buffers.next_id = next_id;
+            buffers.next_slot = next_slot;
+            buffers.map.insert(
+                id,
+                BufferEntry {
+                    buffer: b,
+                    slot,
+                    generation,
+                    in_flight: InFlightUses::default(),
+                    usage,
+                    allocation_len: byte_len,
+                    imported: true,
+                },
+            );
+            Ok(id)
+        })?;
+        Ok(BufferHandle::__backend_new(
+            generation, id, metal.id, byte_len, usage,
+        ))
+    }
+
+    #[cfg(feature = "native-handles")]
+    impl MetalDevice {
+        /// ネイティブのバッファから、渡された大きさと照らす性質を読む。表の錠は取らない。
+        fn native_buffer_facts(
+            &self,
+            buffer: &Retained<ProtocolObject<dyn MTLBuffer>>,
+        ) -> super::NativeBufferFacts {
+            use objc2_metal::MTLResource;
+            super::NativeBufferFacts {
+                same_device: Retained::as_ptr(&buffer.device()) == Retained::as_ptr(&self.device),
+                length: u64::try_from(buffer.length()).unwrap_or(u64::MAX),
+                shared: buffer.storageMode() == MTLStorageMode::Shared,
+            }
+        }
+    }
+
     /// 呼び出し元が持つネイティブの `MTLTexture` を、基盤のテクスチャの表に登録して handle を返す。
     ///
     /// 照らす順は、(1) 基盤の Metal の device か（違えば `InvalidCombination`）、(2) ロスト済みか（`DeviceLost`）、
@@ -15475,7 +15744,7 @@ mod imp {
         };
         let metal = super::take_native_objects(found, |m| m.check_not_lost(), |m| *m)?;
         let generation = metal.current_generation();
-        let pointer = super::native_non_null(texture)?;
+        let pointer = super::native_non_null(texture, "texture")?;
         let apple_family = metal.capabilities.as_ref().and_then(|c| c.apple_family);
         // 計画の共通の関数が返す `create_texture` の拒否は、この口の操作名へ写し替える。
         let rename = |err: ContractError| match err {
@@ -16091,8 +16360,10 @@ mod imp {
         /// 確保のときに `newBufferWithLength_options` へ渡した長さ（`allocate` が受けた `byte_len`）。
         /// 再利用の一覧は同じ長さの項目だけを返すので、再利用しても値は変わらない。
         /// 用途・範囲・コピーの照らしは `MTLBuffer::length()` を呼ばずにこの値を使う。
-        /// 値は `MTLBuffer::length()` を超えない。`read_range` などの unsafe の範囲の根拠になる。
+        /// 値は `MTLBuffer::length()` を超えない（取り込んだバッファは登録の前に等しいことを照らす）。`read_range` などの unsafe の範囲の根拠になる。
         allocation_len: u64,
+        /// 呼び出し元から取り込んだバッファか。真なら解放でゼロ化も再利用の一覧への回しもせず、表の参照だけを落とす。
+        imported: bool,
     }
 
     /// device のバッファの表。識別子は device ごとに 1 から払い出す。
@@ -17392,8 +17663,14 @@ mod imp {
 
         /// 表から外したバッファを全バイト 0 にしてから再利用の一覧へ回す。受け入れられなかったものは解放する。
         ///
+        /// 取り込んだバッファは参照を落とすだけで、ゼロ化も一覧への回しもしない。
         /// どの錠も持たない所から呼ぶ（一覧の検査と入れる処理が、表の錠を取り直す）。
         fn retire_entry(&self, entry: BufferEntry) {
+            if super::retire_disposition(entry.imported) == super::RetireDisposition::DropReference
+            {
+                drop(entry);
+                return;
+            }
             // 一覧の分類は、ハンドルの申告ではなく Metal のバッファの実際の長さで決める。
             let Ok(byte_len) = u64::try_from(entry.buffer.length()) else {
                 return;
@@ -17412,6 +17689,7 @@ mod imp {
                         in_flight,
                         usage,
                         allocation_len,
+                        imported,
                     } = entry;
                     self.lock_buffers()
                         .pool
@@ -17423,6 +17701,7 @@ mod imp {
                             in_flight,
                             usage,
                             allocation_len,
+                            imported,
                         })
                 },
             );
@@ -17596,7 +17875,9 @@ mod imp {
                     // `host_range`（`validate_buffer_range` を呼ぶ）が `offset + len <= allocation_len` を保証する。
                     // 新規の確保では `allocation_len` は `newBufferWithLength_options` に渡した長さで、
                     // Metal はその長さ以上のバッファを返す。再利用は実際の長さを鍵にして同じ長さの項目だけを
-                    // 返すので、`allocation_len` は `length()` を超えない。よって `offset + len <= length()`。
+                    // 返すので、`allocation_len` は `length()` を超えない。取り込んだバッファは、登録の前に
+                    // `check_native_buffer` が shared であることと `length()` が `allocation_len` と等しいことを照らす。
+                    // よって `offset + len <= length()`。
                     // GPU の書き込みと重ならないことは、
                     // このバッファを使った投入がすべて完了していることを、表の錠と投入の錠の中で
                     // `check_not_in_use` が確かめてからコピーすることに根拠を置く。
@@ -18417,6 +18698,7 @@ mod imp {
             // `buffer.length()` バイトの領域を指し、`entry` が `Retained` を持つので書き込みの間は生きている。
             // `host_range`（`validate_buffer_range` を呼ぶ）が `offset + bytes.len() <= length()` を保証している。
             // `upload` の経路では先に `entry.allocation_len` で範囲を照らし、ここで実長でも照らす（両方で照らす）。
+            // 取り込んだバッファは、登録の前に `check_native_buffer` が shared であることと `length()` の一致を照らしている。
             // `&mut BufferEntry` を受けているので、この領域を CPU 側で読み書きする他の参照は同時に存在しない
             // （表の項目は表の錠の中で、または表から外して単独で所有した状態でしか借りられない）。
             // GPU の読み書きと重ならないことは、このバッファを使った投入がすべて完了していることの確かめに根拠を置く。
@@ -20769,6 +21051,7 @@ mod imp {
                     in_flight: InFlightUses::default(),
                     usage,
                     allocation_len: byte_len,
+                    imported: false,
                 },
             );
             Ok(BufferHandle::__backend_new(
@@ -33256,10 +33539,10 @@ mod imp {
 #[cfg(target_os = "macos")]
 pub use imp::MetalDeviceProvider;
 
-#[cfg(all(target_os = "macos", feature = "native-handles"))]
-pub use imp::native_device_objects;
 #[cfg(all(target_os = "macos", feature = "native-handles", feature = "graphics"))]
 pub use imp::texture_from_native;
+#[cfg(all(target_os = "macos", feature = "native-handles"))]
+pub use imp::{buffer_from_native, native_device_objects};
 
 #[cfg(all(target_os = "macos", feature = "fault-injection"))]
 pub use imp::{MetalCommandQueueNoneProvider, MetalDefaultDeviceNoneProvider, request_call_count};

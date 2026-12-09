@@ -830,12 +830,15 @@ fn backend_metal_native_texture_safety_comment_keeps_its_rationale() {
     let comments = safety_comments();
     let native: Vec<_> = comments
         .iter()
-        .filter(|(_, text)| flatten(text).contains(NATIVE_TEXTURE_SAFETY_MARKER))
+        .filter(|(_, text)| {
+            let flat = flatten(text);
+            flat.contains(NATIVE_TEXTURE_SAFETY_MARKER) && flat.contains("MTLTexture")
+        })
         .collect();
     assert_eq!(
         native.len(),
         1,
-        "expected exactly one `// SAFETY:` comment for `{NATIVE_TEXTURE_SAFETY_MARKER}`"
+        "expected exactly one `// SAFETY:` comment for `{NATIVE_TEXTURE_SAFETY_MARKER}` on `MTLTexture`"
     );
     let mut misses = Vec::new();
     for (no, text) in &native {
@@ -856,6 +859,44 @@ fn backend_metal_native_texture_safety_comment_keeps_its_rationale() {
     assert!(
         misses.is_empty(),
         "the native texture SAFETY comment lost its rationale:\n{}",
+        misses.join("\n")
+    );
+}
+
+#[test]
+fn backend_metal_native_buffer_safety_comment_keeps_its_rationale() {
+    let comments = safety_comments();
+    let native: Vec<_> = comments
+        .iter()
+        .filter(|(_, text)| {
+            let flat = flatten(text);
+            flat.contains(NATIVE_TEXTURE_SAFETY_MARKER) && flat.contains("MTLBuffer")
+        })
+        .collect();
+    assert_eq!(
+        native.len(),
+        1,
+        "expected exactly one `// SAFETY:` comment for `{NATIVE_TEXTURE_SAFETY_MARKER}` on `MTLBuffer`"
+    );
+    let mut misses = Vec::new();
+    for (no, text) in &native {
+        let flat = flatten(text);
+        if flat.contains("contents()") {
+            misses.push(format!(
+                "src/backend_metal.rs:{no}: the native buffer SAFETY must not mention `contents()`"
+            ));
+        }
+        for phrase in ["null でない", "# Safety", "1 回だけ", "release"] {
+            if !flat.contains(phrase) {
+                misses.push(format!(
+                    "src/backend_metal.rs:{no}: missing `{phrase}` in the native buffer SAFETY comment"
+                ));
+            }
+        }
+    }
+    assert!(
+        misses.is_empty(),
+        "the native buffer SAFETY comment lost its rationale:\n{}",
         misses.join("\n")
     );
 }
