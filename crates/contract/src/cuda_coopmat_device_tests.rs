@@ -2,7 +2,8 @@
 //!
 //! 契約の crate の単体試験のビルドの中にだけ置く。5 つの形ごとに f16 に丸めた入力と v2 の特殊値、
 //! 16 の倍数への詰め物と取り除き、CPU の参照、起動の形、little endian のバイト列、sha256 の行を作る。
-//! 純粋な部品は device にも NVRTC にも触れない。`device` module は NVRTC を呼び、`#[ignore]` 付き。
+//! 純粋な部品は device にも NVRTC にも触れない。`device` module は NVRTC で PTX にして `Ptx` のパイプラインで投入し、
+//! 出力をファイルへ書き出す（値は比べない）。`#[ignore]` 付き。
 //! エラーは固定の英語の文言で、値・パスを含めない。
 
 use std::fmt;
@@ -589,6 +590,138 @@ pub(super) fn kernel_line(entry: &str, source: &str, ptx: &str) -> Result<String
     ))
 }
 
+/// 出力先のディレクトリを渡す環境変数の名前。
+pub(super) const OUTPUT_DIR_ENV: &str = "FANDHE_COOPMAT_OUTPUT_DIR";
+
+/// 出力先の検査の失敗。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum OutputDirError {
+    /// 値が無い、または空。
+    Missing,
+    /// UTF-8 でない。
+    NotUnicode,
+    /// 絶対パスでない。
+    NotAbsolute,
+    /// ディレクトリでない。
+    NotADirectory,
+}
+
+impl fmt::Display for OutputDirError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Missing => "output directory is not set",
+            Self::NotUnicode => "output directory is not valid unicode",
+            Self::NotAbsolute => "output directory is not an absolute path",
+            Self::NotADirectory => "output directory is not a directory",
+        })
+    }
+}
+
+/// 環境変数の値を出力先の文字列にする。ファイルシステムには触れない。
+pub(super) fn output_dir_from_value(
+    value: Option<&std::ffi::OsStr>,
+) -> Result<String, OutputDirError> {
+    let value = value
+        .filter(|v| !v.is_empty())
+        .ok_or(OutputDirError::Missing)?;
+    let text = value.to_str().ok_or(OutputDirError::NotUnicode)?;
+    if !std::path::Path::new(text).is_absolute() {
+        return Err(OutputDirError::NotAbsolute);
+    }
+    Ok(text.to_string())
+}
+
+/// 出力先が既存のディレクトリであることを確かめる。I/O の失敗は同じ種類に写す。
+pub(super) fn check_output_dir(dir: &str) -> Result<(), OutputDirError> {
+    if std::fs::metadata(dir).map(|m| m.is_dir()).unwrap_or(false) {
+        Ok(())
+    } else {
+        Err(OutputDirError::NotADirectory)
+    }
+}
+
+/// 出力のファイル名 `<形>-<v1|v2>-<入口名>.f32`。
+pub(super) fn output_file_name(shape: &str, kind: Kind, entry: &str) -> String {
+    format!("{shape}-{}-{entry}.f32", kind.name())
+}
+
+/// 出力の書き出しの失敗。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum WriteError {
+    /// 同じ名前のファイルが既にある。
+    AlreadyExists,
+    /// 名前の拒否、または書き出しの失敗。
+    Io,
+}
+
+impl fmt::Display for WriteError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::AlreadyExists => "output file already exists",
+            Self::Io => "output file write failed",
+        })
+    }
+}
+
+/// `dir` の下に `name` を新しく作って `bytes` を書く。既にあれば上書きせず失敗にする。
+/// 名前が空、または区切り・`..` を含むときは拒む。
+pub(super) fn write_new_file(dir: &str, name: &str, bytes: &[u8]) -> Result<(), WriteError> {
+    use std::io::Write as _;
+    if name.is_empty() || name.contains(['/', '\\']) || name.contains("..") {
+        return Err(WriteError::Io);
+    }
+    let path = std::path::Path::new(dir).join(name);
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|e| {
+            if e.kind() == std::io::ErrorKind::AlreadyExists {
+                WriteError::AlreadyExists
+            } else {
+                WriteError::Io
+            }
+        })?;
+    file.write_all(bytes).map_err(|_| WriteError::Io)?;
+    file.sync_all().map_err(|_| WriteError::Io)
+}
+
+/// 詰めた後の寸法・バイト数・カーネルに渡す定数。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Padded {
+    pub(super) m: usize,
+    pub(super) k: usize,
+    pub(super) n: usize,
+    pub(super) a_bytes: usize,
+    pub(super) b_bytes: usize,
+    pub(super) c_len: usize,
+    pub(super) c_bytes: usize,
+    /// カーネルの定数の slot 3・4・5 に渡す `[m', k', n']`。
+    pub(super) consts: [u32; 3],
+}
+
+/// 形の番号から、16 の倍数へ詰めた後の寸法とバイト数と定数を求める。確保はしない。
+pub(super) fn padded(shape_index: usize) -> Result<Padded, PartError> {
+    let shape = SHAPES.get(shape_index).ok_or(PartError::LengthMismatch)?;
+    let (m, k, n) = (
+        round_up_16(shape.m())?,
+        round_up_16(shape.k())?,
+        round_up_16(shape.n())?,
+    );
+    let mul = |x: usize, y: usize| x.checked_mul(y).ok_or(PartError::SizeOverflow);
+    let to_u32 = |x: usize| u32::try_from(x).map_err(|_| PartError::SizeOverflow);
+    let c_len = mul(m, n)?;
+    Ok(Padded {
+        m,
+        k,
+        n,
+        a_bytes: mul(mul(m, k)?, 2)?,
+        b_bytes: mul(mul(k, n)?, 2)?,
+        c_len,
+        c_bytes: mul(c_len, 4)?,
+        consts: [to_u32(m)?, to_u32(k)?, to_u32(n)?],
+    })
+}
 #[cfg(test)]
 mod pure_tests {
     use super::*;
@@ -1008,31 +1141,172 @@ mod pure_tests {
             Err(PtxCheckError::MissingRelease)
         );
     }
+
+    #[test]
+    fn output_dir_value_must_be_a_unicode_absolute_path() {
+        use std::ffi::OsStr;
+        assert_eq!(output_dir_from_value(None), Err(OutputDirError::Missing));
+        assert_eq!(
+            output_dir_from_value(Some(OsStr::new(""))),
+            Err(OutputDirError::Missing)
+        );
+        assert_eq!(
+            output_dir_from_value(Some(OsStr::new("relative/dir"))),
+            Err(OutputDirError::NotAbsolute)
+        );
+        let abs = std::env::temp_dir();
+        let text = abs.to_str().unwrap();
+        assert_eq!(
+            output_dir_from_value(Some(OsStr::new(text))),
+            Ok(text.to_string())
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            assert_eq!(
+                output_dir_from_value(Some(OsStr::from_bytes(&[0xff]))),
+                Err(OutputDirError::NotUnicode)
+            );
+        }
+    }
+
+    /// 一時ディレクトリを作る。呼び出し側が消す。
+    fn scratch_dir(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "fandhe-silicon-coopmat-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn output_dir_must_be_an_existing_directory() {
+        let dir = scratch_dir("outdir");
+        let text = dir.to_str().unwrap().to_string();
+        assert_eq!(check_output_dir(&text), Ok(()));
+        let file = dir.join("f");
+        std::fs::write(&file, b"").unwrap();
+        assert_eq!(
+            check_output_dir(file.to_str().unwrap()),
+            Err(OutputDirError::NotADirectory)
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(check_output_dir(&text), Err(OutputDirError::NotADirectory));
+    }
+
+    #[test]
+    fn output_file_name_joins_shape_kind_and_entry() {
+        assert_eq!(
+            output_file_name("sq512", Kind::V1, DIRECT_ENTRY),
+            "sq512-v1-coopmat_gemm_direct.f32"
+        );
+        assert_eq!(
+            output_file_name("odd37x41x53", Kind::V2, CHUNKED_ENTRY),
+            "odd37x41x53-v2-coopmat_gemm_chunked.f32"
+        );
+        let mut names = std::collections::BTreeSet::new();
+        for shape in SHAPES {
+            for kind in [Kind::V1, Kind::V2] {
+                for entry in [DIRECT_ENTRY, CHUNKED_ENTRY] {
+                    let name = output_file_name(shape.name(), kind, entry);
+                    assert!(!name.contains('/') && name.ends_with(".f32"));
+                    names.insert(name);
+                }
+            }
+        }
+        assert_eq!(names.len(), 20);
+    }
+
+    #[test]
+    fn write_new_file_creates_the_file_and_refuses_to_overwrite() {
+        let dir = scratch_dir("write");
+        let text = dir.to_str().unwrap().to_string();
+        assert_eq!(write_new_file(&text, "a.f32", &[1, 2, 3, 4]), Ok(()));
+        assert_eq!(std::fs::read(dir.join("a.f32")).unwrap(), vec![1, 2, 3, 4]);
+        assert_eq!(
+            write_new_file(&text, "a.f32", &[9]),
+            Err(WriteError::AlreadyExists)
+        );
+        assert_eq!(std::fs::read(dir.join("a.f32")).unwrap(), vec![1, 2, 3, 4]);
+        for bad in ["../x", "a/b", "a\\b", "..", ""] {
+            assert_eq!(write_new_file(&text, bad, &[0]), Err(WriteError::Io));
+        }
+        let missing = dir.join("none");
+        assert_eq!(
+            write_new_file(missing.to_str().unwrap(), "a.f32", &[0]),
+            Err(WriteError::Io)
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn padded_dims_constants_and_bytes_follow_the_16_multiple_shape() {
+        let odd = padded(ODD).unwrap();
+        assert_eq!((odd.m, odd.k, odd.n), (48, 64, 48));
+        assert_eq!(odd.consts, [48, 64, 48]);
+        assert_eq!((odd.a_bytes, odd.b_bytes), (6144, 6144));
+        assert_eq!((odd.c_len, odd.c_bytes), (2304, 9216));
+        assert_eq!(padded(0).unwrap().consts, [512, 512, 512]);
+        let big = padded(2).unwrap();
+        assert_eq!((big.a_bytes, big.b_bytes), (32 << 20, 32 << 20));
+        assert_eq!(big.c_bytes, 64 << 20);
+        assert_eq!(padded(3).unwrap().consts, [4096, 4096, 1024]);
+        assert_eq!(padded(5), Err(PartError::LengthMismatch));
+    }
 }
 
-/// NVRTC を呼んで PTX を作る `#[ignore]` 付きの試験。
+/// NVRTC で PTX を作り、`Ptx` のパイプラインで投入して出力を書き出す `#[ignore]` 付きの試験。
 mod device {
     use std::sync::mpsc;
     use std::time::Duration;
 
     use cudarc::nvrtc::{CompileOptions, compile_ptx_with_opts};
+    use fandhe_silicon_core::capability::BackendKind;
+    use fandhe_silicon_core::device::{
+        Device, DeviceOwnership, DeviceProvider, DeviceRequest, Profile,
+    };
+    use fandhe_silicon_core::error::{CompletionState, ContractError};
+    use fandhe_silicon_core::execution::{
+        Binding, BindingLayout, ConstantBinding, PipelineHandle, PipelineInput, ThreadgroupMemory,
+    };
+    use fandhe_silicon_core::memory::{BufferHandle, BufferUsage};
 
     use super::{
-        CHUNKED_ENTRY, CHUNKED_SOURCE, DIRECT_ENTRY, DIRECT_SOURCE, INCLUDE_DIR_ENV,
-        check_include_dir, check_ptx, include_dir_from_value, kernel_line, nvrtc_compile_options,
+        CHUNKED_ENTRY, CHUNKED_SOURCE, DIRECT_ENTRY, DIRECT_SOURCE, INCLUDE_DIR_ENV, Kind, Launch,
+        OUTPUT_DIR_ENV, OutputDirError, PartError, SHAPES, WriteError, check_include_dir,
+        check_output_dir, check_ptx, coopmat_launch, f32_from_le_bytes, f32_le_bytes,
+        include_dir_from_value, input_lines, inputs, kernel_line, nvrtc_compile_options,
+        output_dir_from_value, output_file_name, output_line, pad_u16, padded, u16_le_bytes,
+        write_new_file,
     };
+    use crate::backend_cuda::CudaDeviceProvider;
 
-    /// 試験の上限。
+    /// NVRTC だけを呼ぶ試験の上限。
     const LIMIT: Duration = Duration::from_secs(120);
+    /// 形ごとの上限（`SHAPES` の並び）。入力の生成と sha256 の host 側の仕事を含む。
+    const SHAPE_LIMITS: [Duration; 5] = [
+        Duration::from_secs(120),
+        Duration::from_secs(600),
+        Duration::from_secs(1800),
+        Duration::from_secs(1800),
+        Duration::from_secs(120),
+    ];
+    /// 1 回の投入の完了を待つ上限。
+    const WAIT: Duration = Duration::from_secs(120);
 
-    /// `body` を別のスレッドで流し、`LIMIT` を過ぎたら失敗とする。`body` の panic はそのまま送り直す。
-    fn within(body: impl FnOnce() + Send + 'static) {
+    /// `body` を別のスレッドで流し、`limit` を過ぎたら失敗とする。`body` の panic はそのまま送り直す。
+    fn within(limit: Duration, body: impl FnOnce() + Send + 'static) {
         let (sender, receiver) = mpsc::channel();
         let handle = std::thread::spawn(move || {
             body();
             let _ = sender.send(());
         });
-        match receiver.recv_timeout(LIMIT) {
+        match receiver.recv_timeout(limit) {
             Ok(()) => {
                 let _ = handle.join();
             }
@@ -1043,7 +1317,7 @@ mod device {
                 panic!("the test body ended without reporting");
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {
-                panic!("the test body did not end within {LIMIT:?}")
+                panic!("the test body did not end within {limit:?}")
             }
         }
     }
@@ -1055,11 +1329,300 @@ mod device {
             .map_err(|_| "NVRTC compilation failed")
     }
 
+    /// 失敗した手順と、失敗を写した固定の種類の文字列。
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct RunError {
+        step: &'static str,
+        kind: &'static str,
+    }
+
+    impl std::fmt::Display for RunError {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "run failed: step={} kind={}", self.step, self.kind)
+        }
+    }
+
+    fn err(step: &'static str, kind: &'static str) -> RunError {
+        RunError { step, kind }
+    }
+
+    fn part(step: &'static str, e: PartError) -> RunError {
+        let kind = match e {
+            PartError::SizeOverflow => "size-overflow",
+            PartError::LengthMismatch => "length-mismatch",
+            PartError::InvalidBytes => "invalid-bytes",
+            PartError::ShapeTooSmall => "shape-too-small",
+            PartError::Reference => "reference",
+        };
+        err(step, kind)
+    }
+
+    fn write_err(e: WriteError) -> RunError {
+        err(
+            "write",
+            match e {
+                WriteError::AlreadyExists => "already-exists",
+                WriteError::Io => "io",
+            },
+        )
+    }
+
+    /// 契約のエラーを、値を含まない固定の種類の文字列に写す。
+    fn error_kind(e: &ContractError) -> &'static str {
+        match e {
+            ContractError::InvalidCombination(_) => "invalid-combination",
+            ContractError::DeviceUnavailable(_) => "device-unavailable",
+            ContractError::DeviceLost { .. } => "device-lost",
+            ContractError::DeviceMismatch => "device-mismatch",
+            ContractError::InvalidArgument(_) => "invalid-argument",
+            ContractError::AllocationFailed { .. } => "allocation-failed",
+            ContractError::ArtifactRejected { kind, .. } => match *kind {
+                "module" => "artifact-rejected-module",
+                "function" => "artifact-rejected-function",
+                _ => "artifact-rejected",
+            },
+            ContractError::ValidationFailed(_) => "validation-failed",
+            ContractError::Timeout => "timeout",
+            ContractError::Unsupported { .. } => "unsupported",
+            ContractError::CapabilityInsufficient { .. } => "capability-insufficient",
+            ContractError::BackendFailure { .. } => "backend-failure",
+            ContractError::CapacityExceeded { .. } => "capacity-exceeded",
+            _ => "other",
+        }
+    }
+
+    /// CUDA の device を 1 つ作る（ComputeOnly・ProductIndependent）。
+    fn open_device() -> Result<Box<dyn Device>, RunError> {
+        CudaDeviceProvider::request(DeviceRequest {
+            backend: BackendKind::Cuda,
+            profile: Profile::ComputeOnly,
+            ownership: DeviceOwnership::ProductIndependent,
+        })
+        .map_err(|e| err("request", error_kind(&e)))
+    }
+
+    fn usage() -> BufferUsage {
+        BufferUsage::STORAGE | BufferUsage::UPLOAD | BufferUsage::DOWNLOAD
+    }
+
+    /// 確保する。確保したバッファは `held` に積み、添字を返す。
+    fn alloc(
+        device: &dyn Device,
+        bytes: usize,
+        held: &mut Vec<BufferHandle>,
+    ) -> Result<usize, RunError> {
+        let bytes = u64::try_from(bytes).map_err(|_| err("allocate", "size-overflow"))?;
+        let buf = device
+            .memory()
+            .allocate(bytes, usage())
+            .map_err(|e| err("allocate", error_kind(&e)))?;
+        held.push(buf);
+        Ok(held.len() - 1)
+    }
+
+    /// 確保して、`data` を書き込む。
+    fn alloc_with(
+        device: &dyn Device,
+        data: &[u8],
+        held: &mut Vec<BufferHandle>,
+    ) -> Result<usize, RunError> {
+        let id = alloc(device, data.len(), held)?;
+        device
+            .memory()
+            .upload(&held[id], 0, data)
+            .map_err(|e| err("upload", error_kind(&e)))?;
+        Ok(id)
+    }
+
+    /// `Ptx` で、buffer 3 つ（slot 0〜2）と定数 3 つ（slot 3〜5）の配置のパイプラインを作る。
+    fn create_ptx_pipeline(
+        device: &dyn Device,
+        ptx: &str,
+        entry: &str,
+    ) -> Result<PipelineHandle, RunError> {
+        let compute = device
+            .compute()
+            .ok_or_else(|| err("compute", "no-compute"))?;
+        compute
+            .create_pipeline(
+                PipelineInput::Ptx {
+                    source: ptx,
+                    entry_point: entry,
+                },
+                &BindingLayout::new(vec![0, 1, 2, 3, 4, 5]),
+            )
+            .map_err(|e| err("pipeline", error_kind(&e)))
+    }
+
+    /// 1 回投入して完了を待つ。`buffers` は A・B・C、`consts` は `[m', k', n']`。
+    fn dispatch_wait(
+        device: &dyn Device,
+        pipeline: &PipelineHandle,
+        launch: Launch,
+        buffers: [&BufferHandle; 3],
+        consts: [u32; 3],
+    ) -> Result<(), RunError> {
+        let bindings: Vec<Binding<'_>> = buffers
+            .iter()
+            .zip(0u32..)
+            .map(|(buf, slot)| Binding::new(slot, buf, 0))
+            .collect();
+        let constant_bytes: Vec<[u8; 4]> = consts.iter().map(|c| c.to_ne_bytes()).collect();
+        let constants: Vec<ConstantBinding<'_>> = constant_bytes
+            .iter()
+            .zip(3u32..)
+            .map(|(bytes, slot)| ConstantBinding::new(slot, bytes))
+            .collect();
+        let tg: Vec<ThreadgroupMemory> = Vec::new();
+
+        let queue = device.queue();
+        let mut encoder = queue.create_encoder();
+        queue
+            .dispatch_ex(
+                &mut encoder,
+                pipeline,
+                &bindings,
+                &constants,
+                launch.groups,
+                launch.threads,
+                &tg,
+            )
+            .map_err(|e| err("dispatch", error_kind(&e)))?;
+        let token = queue
+            .submit(encoder, &[])
+            .map_err(|e| err("submit", error_kind(&e)))?;
+        queue
+            .wait_blocking(token, Some(WAIT))
+            .map_err(|e| err("wait", error_kind(&e)))?;
+        if queue.poll(token) != CompletionState::Complete {
+            return Err(err("poll", "not-complete"));
+        }
+        Ok(())
+    }
+
+    /// 完了の確認の後にだけ呼ぶ。バッファの先頭から `len` バイトを読む。
+    fn read_bytes(
+        device: &dyn Device,
+        buf: &BufferHandle,
+        len: usize,
+    ) -> Result<Vec<u8>, RunError> {
+        let bytes = u64::try_from(len).map_err(|_| err("download", "size-overflow"))?;
+        device
+            .memory()
+            .download_blocking(buf, 0, bytes)
+            .map_err(|e| err("download", error_kind(&e)))
+    }
+
+    /// 1 つの値の種類を 2 つの入口で流して出力を書き出す。確保したバッファは成否に関わらず解放する。
+    fn run_kind(
+        device: &dyn Device,
+        shape_index: usize,
+        kind: Kind,
+        pipelines: &[(&'static str, PipelineHandle); 2],
+        out_dir: &str,
+    ) -> Result<(), RunError> {
+        let mut held: Vec<BufferHandle> = Vec::new();
+        let result = kind_body(device, shape_index, kind, pipelines, out_dir, &mut held);
+        for buf in held {
+            device.memory().free(buf);
+        }
+        result
+    }
+
+    fn kind_body(
+        device: &dyn Device,
+        shape_index: usize,
+        kind: Kind,
+        pipelines: &[(&'static str, PipelineHandle); 2],
+        out_dir: &str,
+        held: &mut Vec<BufferHandle>,
+    ) -> Result<(), RunError> {
+        let shape = SHAPES
+            .get(shape_index)
+            .ok_or_else(|| err("shape", "length-mismatch"))?;
+        let dims = padded(shape_index).map_err(|e| part("shape", e))?;
+        let launch = coopmat_launch(shape.m(), shape.n()).map_err(|e| part("shape", e))?;
+        let inp = inputs(shape_index, kind).map_err(|e| part("inputs", e))?;
+        for line in input_lines(shape_index, kind, &inp).map_err(|e| part("inputs", e))? {
+            println!("{line}");
+        }
+        let (a, a_rows, a_cols) =
+            pad_u16(&inp.a_f16, shape.m(), shape.k()).map_err(|e| part("pad", e))?;
+        let (b, b_rows, b_cols) =
+            pad_u16(&inp.b_f16, shape.k(), shape.n()).map_err(|e| part("pad", e))?;
+        if (a_rows, a_cols, b_rows, b_cols) != (dims.m, dims.k, dims.k, dims.n) {
+            return Err(err("pad", "length-mismatch"));
+        }
+        let a_id = alloc_with(device, &u16_le_bytes(&a), held)?;
+        let b_id = alloc_with(device, &u16_le_bytes(&b), held)?;
+        for (entry, pipeline) in pipelines {
+            // 入口ごとに別の C を確保し、前の入口の値を残さない。
+            let c_id = alloc(device, dims.c_bytes, held)?;
+            dispatch_wait(
+                device,
+                pipeline,
+                launch,
+                [&held[a_id], &held[b_id], &held[c_id]],
+                dims.consts,
+            )?;
+            let bytes = read_bytes(device, &held[c_id], dims.c_bytes)?;
+            if bytes.len() != dims.c_bytes {
+                return Err(err("download", "length-mismatch"));
+            }
+            let values = f32_from_le_bytes(&bytes).map_err(|e| part("download", e))?;
+            if values.len() != dims.c_len {
+                return Err(err("download", "length-mismatch"));
+            }
+            let name = output_file_name(shape.name(), kind, entry);
+            write_new_file(out_dir, &name, &f32_le_bytes(&values)).map_err(write_err)?;
+            println!("{}", output_line(shape.name(), kind, entry, &values));
+        }
+        Ok(())
+    }
+
+    /// 1 つの形を、2 つの入口と v1・v2 で流す。失敗は固定の文言で panic にする。
+    fn run_shape(shape_index: usize) {
+        let include_dir = include_dir_from_value(std::env::var_os(INCLUDE_DIR_ENV).as_deref())
+            .unwrap_or_else(|e| panic!("{e}"));
+        check_include_dir(&include_dir).unwrap_or_else(|e| panic!("{e}"));
+        let out_dir = output_dir_from_value(std::env::var_os(OUTPUT_DIR_ENV).as_deref())
+            .unwrap_or_else(|e: OutputDirError| panic!("{e}"));
+        check_output_dir(&out_dir).unwrap_or_else(|e| panic!("{e}"));
+
+        let mut ptxs: Vec<(&'static str, String)> = Vec::new();
+        for (entry, source) in [
+            (DIRECT_ENTRY, DIRECT_SOURCE),
+            (CHUNKED_ENTRY, CHUNKED_SOURCE),
+        ] {
+            let ptx = compile(source, nvrtc_compile_options(&include_dir))
+                .unwrap_or_else(|e| panic!("{e}"));
+            check_ptx(&ptx, entry).unwrap_or_else(|e| panic!("{e}"));
+            let line = kernel_line(entry, source, &ptx).unwrap_or_else(|e| panic!("{e}"));
+            println!("{line}");
+            ptxs.push((entry, ptx));
+        }
+
+        let device = open_device().unwrap_or_else(|e| panic!("{e}"));
+        let mut pipelines = Vec::new();
+        for (entry, ptx) in &ptxs {
+            let pipeline =
+                create_ptx_pipeline(device.as_ref(), ptx, entry).unwrap_or_else(|e| panic!("{e}"));
+            pipelines.push((*entry, pipeline));
+        }
+        let pipelines: [(&'static str, PipelineHandle); 2] = pipelines
+            .try_into()
+            .unwrap_or_else(|_| panic!("pipeline count mismatch"));
+        for kind in [Kind::V1, Kind::V2] {
+            run_kind(device.as_ref(), shape_index, kind, &pipelines, &out_dir)
+                .unwrap_or_else(|e| panic!("{e}"));
+        }
+    }
+
     // ART-22
     #[test]
     #[ignore = "requires a CUDA device"]
     fn nvrtc_ptx_of_the_two_kernels_carries_the_entry_and_a_matrix_mma_instruction() {
-        within(|| {
+        within(LIMIT, || {
             let dir = include_dir_from_value(std::env::var_os(INCLUDE_DIR_ENV).as_deref())
                 .unwrap_or_else(|e| panic!("{e}"));
             check_include_dir(&dir).unwrap_or_else(|e| panic!("{e}"));
@@ -1075,5 +1638,40 @@ mod device {
             }
             println!("kernels total=2");
         });
+    }
+
+    // ART-20
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn ptx_pipelines_write_the_outputs_of_sq512() {
+        within(SHAPE_LIMITS[0], || run_shape(0));
+    }
+
+    // ART-20
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn ptx_pipelines_write_the_outputs_of_sq2048() {
+        within(SHAPE_LIMITS[1], || run_shape(1));
+    }
+
+    // ART-20
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn ptx_pipelines_write_the_outputs_of_sq4096() {
+        within(SHAPE_LIMITS[2], || run_shape(2));
+    }
+
+    // ART-20
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn ptx_pipelines_write_the_outputs_of_rect4096x1024x4096() {
+        within(SHAPE_LIMITS[3], || run_shape(3));
+    }
+
+    // ART-20
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn ptx_pipelines_write_the_outputs_of_odd37x41x53() {
+        within(SHAPE_LIMITS[4], || run_shape(4));
     }
 }
