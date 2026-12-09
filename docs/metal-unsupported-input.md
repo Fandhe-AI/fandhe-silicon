@@ -160,3 +160,74 @@ macOS 以外では 0 件。macOS で device の無い環境では、このファ
 | -- | ----- | ---- |
 | 1/2 | `#14007` | 中身の整った入力を `create_pipeline_checked` に渡す拒否の device の要る試験 |
 | 2/2 | `#14008` | 完了の条件の確かめ |
+
+## 完了の条件の確かめ（TASK-488 の 2/2）
+
+記録の正は private spec 側にある（TASK-488。ポインタのみ）。以下は時点のコミットに ref を付けて流したコマンドと出力。
+
+### 時点のコミット
+
+`3fa8dfdc020876a8d59cf6535363acec071b84d9`（PR `#21996` のマージのコミット）
+
+### 試験の名前
+
+```sh
+git grep -n "fn <名前>" 3fa8dfdc -- crates/contract/tests/backend_metal_unsupported_input.rs
+```
+
+```text
+3fa8dfdc:crates/contract/tests/backend_metal_unsupported_input.rs:257:fn well_formed_inputs_of_other_languages_are_rejected_by_create_pipeline_checked() {
+3fa8dfdc:crates/contract/tests/backend_metal_unsupported_input.rs:308:fn create_pipeline_and_create_pipeline_checked_reject_each_input_with_the_same_value() {
+```
+
+### ignore と test の数
+
+```sh
+git grep -c '#\[ignore' 3fa8dfdc -- crates/contract/tests/backend_metal_unsupported_input.rs
+git grep -c '#\[test\]' 3fa8dfdc -- crates/contract/tests/backend_metal_unsupported_input.rs
+```
+
+```text
+3fa8dfdc:crates/contract/tests/backend_metal_unsupported_input.rs:4
+3fa8dfdc:crates/contract/tests/backend_metal_unsupported_input.rs:4
+```
+
+device の無い macOS の CI（main の push の run `48414194255` の `make verify + build-profiles (macos-latest)`）のログでは、この試験のバイナリが `running 4 tests` に続く次の行で数えられた。
+
+```text
+test result: ok. 0 passed; 0 failed; 4 ignored; 0 measured; 0 filtered out; finished in 0.00s
+```
+
+### 依存の記録の差と unsafe の追加行
+
+```sh
+git diff --stat 3fa8dfdc^ 3fa8dfdc -- Cargo.lock deps-approved.toml
+git diff --stat 3fa8dfdc^ 3fa8dfdc -- crates/contract/src
+git diff -U0 3fa8dfdc^ 3fa8dfdc -- crates | grep '^+' | grep -v '^+++' | grep -c unsafe
+```
+
+1 つ目と 2 つ目の出力は空、3 つ目の出力は `0`。変更ファイルは次のとおり。
+
+```sh
+git diff --name-only 3fa8dfdc^ 3fa8dfdc
+```
+
+```text
+CLAUDE.md
+README.md
+crates/contract/tests/backend_metal_unsupported_input.rs
+docs/metal-unsupported-input.md
+```
+
+### CI の run
+
+```sh
+gh run view 48414194255 --json conclusion,headSha
+git merge-base --is-ancestor 3fa8dfdc 3fa8dfdc
+```
+
+```text
+{"conclusion":"success","headSha":"3fa8dfdc020876a8d59cf6535363acec071b84d9"}
+```
+
+2 つ目のコマンドは終了コード 0（run の `headSha` は時点のコミットそのもの）。
