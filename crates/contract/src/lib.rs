@@ -175,6 +175,16 @@ mod metal_air_search_device_tests;
 ))]
 mod cuda_ptx_device_tests;
 
+// 協調行列の GEMM の入力と参照を作る純粋な部品とその試験（TASK-88 のポインタ）。
+#[cfg(all(
+    test,
+    feature = "backend-cuda",
+    feature = "native-blocking-wait",
+    feature = "test-support",
+    not(target_arch = "wasm32")
+))]
+mod cuda_coopmat_device_tests;
+
 // `CudaC` の入力から作ったパイプラインで GEMM→加算→Relu とバッチの積和→部分 Top-k を投入する device の要る試験とその純粋な部品（TASK-525 のポインタ）。
 #[cfg(all(
     test,
