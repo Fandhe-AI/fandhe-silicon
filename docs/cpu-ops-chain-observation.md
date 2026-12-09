@@ -235,3 +235,67 @@ $ git diff -U0 "6299c6396c8e9fed511d31c8750b48edfa78ed72^" "6299c6396c8e9fed511d
 $ git diff -U0 "c83b924b1727dd15c80d8505ed74f671b5086077^" "c83b924b1727dd15c80d8505ed74f671b5086077" -- crates | grep '^+' | grep -v '^+++ ' | grep -c unsafe
 0
 ```
+
+## 結果がスコア列だけで決まることの試験（TASK-2454 の 1/4）
+
+private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks.md` の TASK-2454。親 Issue は #2346。
+
+この節の試験は #19772（PR #21995）。
+
+### 所在
+
+| 項目 | 内容 |
+| ---- | ---- |
+| 試験のファイル | `crates/contract/tests/cpu_ops_chain_score_only.rs`（`Cargo.toml` の `[[test]]` に `required-features = ["cpu-ops", "test-support"]`） |
+| 共有の module | `crates/contract/tests/chain_support/mod.rs`。`chain_input`・`four_lane_scores`・`scalar_scores`・`simd_scores`・`to_entries`・`start` と定数 `N`（20,000）・`DIM`（128）を持つ。`cpu_ops_chain_observation.rs` と共有する |
+| 呼ぶ口 | `CpuOps::gemm_scalar`・`CpuOps::gemm_simd`・`CpuOps::topk_partial_scalar`・`CpuOps::topk_partial_simd`。型は `DefaultCpuOps` |
+| 入力 | 同じ頁の 1/4 の節（TASK-998）の「入力」と同じ列（`chain_support::chain_input`） |
+| 比べ | `reference_topk_f32`・`compare_topk` |
+| 関連の頁 | `docs/cpu-ops-topk-order.md`（TASK-2450）・`docs/cpu-ops-gemm-neon-rules.md`（TASK-2446） |
+
+### 補助の関数
+
+- `KS`: k の列 `[1, 64, 1000]`。
+- `Pick`（`Scalar`・`Simd`）と `top_k_with`: 選んだ方の `topk_partial_*` を呼び、戻りが `Ok` であることを確かめて出力を返す。出力は `(7, 7.0)` で埋めた長さ k の列から始める。
+- `bits_of`: スロットとスコアの `to_bits()` の組の列を返す。
+
+### 試験
+
+| 試験 | cfg | 期待 |
+| ---- | --- | ---- |
+| `chain_result_is_a_function_of_the_score_bits` | なし | scalar のスコア列と 4 レーンのスコア列のそれぞれで、k が 1・64・1000 のとき、`topk_partial_scalar` と `topk_partial_simd` の結果がスロットとスコアのビットまで同じ。どちらも `reference_topk_f32` と `compare_topk` で一致する |
+| `scores_with_identical_bits_from_different_routes_give_identical_results` | 本体の `cfg!` が 2 つ。`all(target_arch = "wasm32", target_feature = "simd128")` では最初に戻る。`all(target_arch = "aarch64", target_feature = "neon")` が期待を選ぶ | neon が有効な aarch64 では 4 レーンの参照、それ以外では `scalar_scores` を期待に選び、`simd_scores` が 20,000 件すべてでビットまで一致する。k が 1・64・1000 のとき、`simd_scores` と期待の 2 つの列に `topk_partial_scalar` をかけた結果がスロットとスコアのビットまで同じ |
+
+## 丸め差が境界の差を上回る小さな入力の試験（TASK-2454 の 2/4）
+
+この節の試験は #19773（PR #21999）。
+
+### 補助の関数
+
+- `small_input`: 3 行 8 次元（`SMALL_ROWS = 3`・`SMALL_DIM = 8`）の行列と、すべて 1.0 の列を返す。
+- `small_scalar_scores`・`small_simd_scores`: それぞれ `gemm_scalar`・`gemm_simd` で 3 件のスコア列を作る。
+- `small_four_lane_scores`: 4 レーンに `mul_add` で積み、`(l0 + l1) + (l2 + l3)` で畳む。
+
+### 試験
+
+| 試験 | cfg | 期待 |
+| ---- | --- | ---- |
+| `rounding_above_the_boundary_gap_changes_the_top_set_at_a_fixed_k` | 本体の `cfg!` が 2 つ。`gemm_simd` の確かめは、wasm32 の simd128 では流さず、neon が有効な aarch64 では 4 レーン、それ以外では scalar とのビット一致を期待に選ぶ | 下の値の表。k=1・2 で、scalar 版と simd 版の Top-k の結果がスロットとスコアのビットまで同じで、どちらも `reference_topk_f32` と `compare_topk` で一致する |
+
+### 値
+
+| 値 | 中身 |
+| -- | ---- |
+| 入力の行 0・1・2（`b` は全部 1.0） | `[16777216.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0]`・`[16777218.0, 0.0, …]`・`[33554432.0, 0.0, …]` |
+| `gemm_scalar` の 3 件 | `[16777216.0, 16777218.0, 33554432.0]`（ビット比べ） |
+| 4 レーンの 3 件 | `[16777218.0, 16777218.0, 33554432.0]`（ビット比べ） |
+| ビットが違う行 | 0 だけ |
+| k=1 のスロット | scalar の列・4 レーンの列とも `[2]` |
+| k=2 のスロット | scalar の列 `[2, 1]`・4 レーンの列 `[2, 0]`。スロットの集合の対称差の件数は 2 |
+| 境界の差 | scalar の列の 2 番目と 3 番目のスコアの差が `2.0`。2 つの列の差の最大も `2.0`。境界の差は差の最大以下 |
+
+### 確かめ方
+
+```sh
+cargo test -p fandhe-silicon-contract --features test-support --test cpu_ops_chain_score_only
+```
