@@ -100,6 +100,37 @@ cargo test -p fandhe-silicon-contract --features backend-metal,test-support meta
 
 2 行目は macOS で Metal のツールチェーンが要る。
 
+## 実行時に書き出した binary archive の検索と判定の試験
+
+`count_bytes(haystack, needle)` は、バイト列の中の `needle` の出現を左から重ならないように数える。`needle` が空、または `haystack` より長いと 0。前後の字の境界は見ない。
+
+`judge_archive` は `(操作の id, 経路, 件数)` の 8 組（`OP_PATTERNS` の 4 操作 × N・G）から `AirArchiveVerdict` を返す。入力の順は問わない。
+
+| 判定 | `as_str()` | 条件（上から順に当てる） |
+| --- | --- | --- |
+| 食い違い | `contradicts` | G のどれかが 1 件以上 |
+| 観測できない | `not-observable` | G がすべて 0 で、N のどれかが 0 |
+| 一致 | `consistent` | N がすべて 1 件以上で、G がすべて 0 |
+
+- id が `OP_PATTERNS` に無いと `UnknownPatternId`、8 組がちょうど 1 回ずつそろわない（欠け・重複・空）と `ArchiveCountsIncomplete`。
+- 件数を数える名前は `OP_PATTERNS` の `symbol` で、入口ごとの archive のバイト列に当てる。
+
+device の要る試験（feature `artifact-inspection`・`#[ignore]`）は、`Device::artifact_hooks()` の `compile_and_write_binary_archive` で 8 入口の archive を数学モード safe で書き出し、返ったバイト列が空でなく書き出したファイルと等しいことを確かめる。続けて次の 9 行を標準出力に書く。
+
+```text
+op=<id> route=<N|G> archive_count=<n>
+archive_verdict=<consistent|not-observable|contradicts>
+```
+
+純粋な試験は、手で書いたバイト列で 8 組の並びと 3 つの判定、行の形を確かめる。
+
+```text
+cargo test -p fandhe-silicon-core --features test-support --test air_search
+cargo test -p fandhe-silicon-contract --features backend-metal,test-support,artifact-inspection metal_air_search_device_tests -- --ignored --nocapture
+```
+
+2 行目は macOS で Metal の device が要る。
+
 ## 確かめ方
 
 ```text

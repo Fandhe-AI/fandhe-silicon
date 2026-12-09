@@ -79,6 +79,8 @@ pub enum AirSearchError {
     FunctionNotFound,
     /// 判定で指した id が報告のパターンに無い。
     UnknownPatternId,
+    /// アーカイブの件数の組が、4 操作 × N・G の 8 組をちょうど 1 回ずつ含まない。
+    ArchiveCountsIncomplete,
 }
 
 impl AirSearchError {
@@ -98,6 +100,7 @@ impl AirSearchError {
             Self::UnparsedCall => "call target is not on the same line",
             Self::FunctionNotFound => "function is not found",
             Self::UnknownPatternId => "pattern id is unknown",
+            Self::ArchiveCountsIncomplete => "archive counts are incomplete",
         }
     }
 }
@@ -561,4 +564,84 @@ pub fn route_line(row: &AirRouteRow) -> String {
         row.expected.as_str(),
         row.ok
     )
+}
+/// `haystack` の中の `needle` の出現を、左から重ならないように数える。
+///
+/// 空の `needle`・`haystack` より長い `needle` は 0。前後の字の境界は見ない。
+pub fn count_bytes(haystack: &[u8], needle: &str) -> u64 {
+    let n = needle.as_bytes();
+    if n.is_empty() || n.len() > haystack.len() {
+        return 0;
+    }
+    let mut count = 0;
+    let mut i = 0;
+    while i + n.len() <= haystack.len() {
+        if &haystack[i..i + n.len()] == n {
+            count += 1;
+            i += n.len();
+        } else {
+            i += 1;
+        }
+    }
+    count
+}
+
+/// [`judge_archive`] の判定。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AirArchiveVerdict {
+    /// G の件数がすべて 0 で、N の件数がすべて 1 以上。
+    Consistent,
+    /// G の件数はすべて 0 だが、N のどれかが 0。
+    NotObservable,
+    /// G のどれかが 1 以上。
+    Contradicts,
+}
+
+impl AirArchiveVerdict {
+    /// 行に出す文字列。
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Consistent => "consistent",
+            Self::NotObservable => "not-observable",
+            Self::Contradicts => "contradicts",
+        }
+    }
+}
+
+/// `(操作の id, 経路, 件数)` の 8 組（[`OP_PATTERNS`] の 4 操作 × N・G）から判定を返す。
+///
+/// - 判定の順: G のどれかが 1 以上なら `Contradicts`、そうでなく N のどれかが 0 なら `NotObservable`、それ以外は `Consistent`。
+/// - 入力の順は問わない。
+/// - エラー: id が [`OP_PATTERNS`] に無ければ `UnknownPatternId`、8 組がちょうど 1 回ずつそろわなければ `ArchiveCountsIncomplete`。
+pub fn judge_archive(
+    counts: &[(&str, AirRoute, u64)],
+) -> Result<AirArchiveVerdict, AirSearchError> {
+    let mut seen: [[Option<u64>; 2]; 4] = [[None; 2]; 4];
+    for (id, route, count) in counts {
+        let op = OP_PATTERNS
+            .iter()
+            .position(|p| p.id == *id)
+            .ok_or(AirSearchError::UnknownPatternId)?;
+        let slot = &mut seen[op][usize::from(*route == AirRoute::G)];
+        if slot.is_some() {
+            return Err(AirSearchError::ArchiveCountsIncomplete);
+        }
+        *slot = Some(*count);
+    }
+    let mut n_zero = false;
+    let mut g_hit = false;
+    for op in seen {
+        let [Some(n), Some(g)] = op else {
+            return Err(AirSearchError::ArchiveCountsIncomplete);
+        };
+        n_zero |= n == 0;
+        g_hit |= g >= 1;
+    }
+    Ok(if g_hit {
+        AirArchiveVerdict::Contradicts
+    } else if n_zero {
+        AirArchiveVerdict::NotObservable
+    } else {
+        AirArchiveVerdict::Consistent
+    })
 }
