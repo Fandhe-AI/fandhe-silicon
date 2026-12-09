@@ -57,3 +57,38 @@ cargo test -p fandhe-silicon-contract --no-default-features --features backend-m
 | `index_out_of_range` | 範囲外の添字の `InvalidArgument` |
 | `rejects_an_already_used_index` | 使用済みの添字の `InvalidArgument` |
 | `reports_the_first_cause_when_several_apply` | 複数に当たるとき、上の段の原因が返る |
+
+## `write_timestamp` へのつなぎ（2/2）
+
+`MetalDevice` の `GraphicsOps::write_timestamp` は、事実を組み立てて照らす関数に渡し、拒否はそのまま返す。照らしを通った入力にも `Unsupported { op: "write_timestamp", backend: Metal }` を返す。Metal の API は呼ばず、記録先の使った添字と各表は変えない。
+
+| 項目 | 事実 | 確かめ方 |
+| ---- | ---- | -------- |
+| つなぎの本体 | `crates/contract/src/backend_metal.rs` の `render_write_timestamp`（記録先は共有参照で受ける） | 下の「確かめ方（2/2）」 |
+| 組の事実の組み立て | 同ファイルの `query_set_operand`（ハンドルと表の事実から `QuerySetOperand` を作る） | 同上 |
+| 入口 | `imp` の中の `MetalDevice` の `GraphicsOps::write_timestamp` | device の要る試験 |
+
+渡す事実の出どころは次のとおり。
+
+- 自 device の識別子と、記録先の device の識別子・拒否の値
+- 記録先の表（記録先の識別子で引けたか）
+- `QuerySetSupport::usable()`（書けるか）
+- 組の表（組の識別子で引いた世代・種類・個数）
+- 使用済みの判定は常に偽
+
+### 確かめ方（2/2）
+
+```sh
+cargo test -p fandhe-silicon-contract --no-default-features --features backend-metal,graphics --lib render_write_timestamp_tests
+```
+
+| 試験 | 内容 |
+| ---- | ---- |
+| `operand_fields_follow_the_handle` | 組の事実の欄がハンドルと引数のとおり |
+| `passing_input_returns_unsupported_and_registers_nothing` | 通る入力は `Unsupported`・使った添字は空のまま |
+| `closures_receive_the_handle_identifiers` | 表を引くクロージャが記録先・組の識別子を受ける |
+| `rejections_are_returned_as_they_are` | 各段の拒否の値がそのまま返る・添字の境界 |
+| `encoder_stays_usable_after_a_rejection` | 拒否の後も同じ記録先で呼べる |
+| `tables_are_not_read_after_an_earlier_rejection` | 先に当たった拒否の後は表を引かない |
+
+device の要る試験は module `render_timestamp_device_tests`（`#[ignore = "requires a Metal device"]` 付き）にあり、ロスト・別の device・解放した組・種類違い・範囲外の添字・通る入力と、拒否の後の `draw_ex` の記録を確かめる。

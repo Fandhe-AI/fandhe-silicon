@@ -11081,7 +11081,7 @@ fn check_timestamp_record(
 
 /// 描画の記録先 1 つについて、呼び出しの時点で値として持てる事実。
 #[cfg(feature = "graphics")]
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[derive(Debug, Clone, Copy)]
 struct RenderTimestampEncoder<'a> {
     /// 自 device の識別子。
@@ -11100,7 +11100,7 @@ struct RenderTimestampEncoder<'a> {
 /// - エラー: ロスト `DeviceLost`・別の device `DeviceMismatch`・記録先の拒否の値の複製・
 ///   書けない `Unsupported`・ほかの入力の外れ `InvalidArgument`（文は `write_timestamp: ` で始まる）
 #[cfg(feature = "graphics")]
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn check_render_timestamp(
     ensure_not_lost: impl FnOnce() -> Result<(), ContractError>,
     encoder: RenderTimestampEncoder<'_>,
@@ -11153,6 +11153,67 @@ fn check_render_timestamp(
         ));
     }
     Ok(())
+}
+
+/// 組のハンドルと表で引いた事実から、照らしに渡す `QuerySetOperand` を組み立てる。
+#[cfg(feature = "graphics")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn query_set_operand(
+    own_device_id: u64,
+    query_set: &fandhe_silicon_core::query_set::QuerySetHandle,
+    entry: Option<QuerySetFacts>,
+) -> QuerySetOperand {
+    QuerySetOperand {
+        same_device: query_set.__backend_device_id() == own_device_id,
+        id: query_set.__backend_id(),
+        generation: query_set.__backend_generation(),
+        ty: query_set.ty(),
+        count: query_set.count(),
+        entry,
+    }
+}
+
+/// 描画パスの `write_timestamp` の入口。記録先と組の事実を組み立てて `check_render_timestamp` に渡す。
+///
+/// - 拒否はそのまま返し、通った入力にも `Unsupported` を返す
+/// - 記録先は共有参照で受け、使った添字を登録しない。表も変えない
+/// - 表を引く事実は照らしの中で必要になった時だけ求める
+#[cfg(feature = "graphics")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[allow(clippy::too_many_arguments)]
+fn render_write_timestamp(
+    own_device_id: u64,
+    ensure_not_lost: impl FnOnce() -> Result<(), ContractError>,
+    encoder: &fandhe_silicon_core::graphics::RenderEncoder,
+    encoder_in_table: impl FnOnce(u64) -> bool,
+    writable: bool,
+    query_set: &fandhe_silicon_core::query_set::QuerySetHandle,
+    query_set_entry: impl FnOnce(u64) -> Option<QuerySetFacts>,
+    index: u32,
+) -> Result<(), ContractError> {
+    check_render_timestamp(
+        ensure_not_lost,
+        RenderTimestampEncoder {
+            own_device_id,
+            device_id: encoder.__backend_device_id(),
+            rejected: encoder.__backend_rejected(),
+        },
+        || encoder_in_table(encoder.__backend_id()),
+        writable,
+        || {
+            query_set_operand(
+                own_device_id,
+                query_set,
+                query_set_entry(query_set.__backend_id()),
+            )
+        },
+        index,
+        || false,
+    )?;
+    Err(ContractError::Unsupported {
+        op: "write_timestamp",
+        backend: BackendKind::Metal,
+    })
 }
 /// 解決の範囲の引数。組の中の最初の添字・個数・解決先の offset。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -12544,6 +12605,233 @@ mod timestamp_record_tests {
         assert_eq!(Rc::strong_count(&witness), 2);
         drop(table.take_finished(|s| s == 9));
         assert_eq!(Rc::strong_count(&witness), 1);
+    }
+}
+#[cfg(all(test, feature = "graphics"))]
+mod render_write_timestamp_tests {
+    use super::*;
+    use fandhe_silicon_core::graphics::RenderEncoder;
+    use fandhe_silicon_core::query_set::QuerySetHandle;
+    use std::cell::{Cell, RefCell};
+
+    const GEN: u64 = 3;
+    const OWN: u64 = 1;
+
+    fn encoder() -> RenderEncoder {
+        RenderEncoder::__backend_new(GEN, 5, OWN)
+    }
+
+    fn set(device_id: u64, ty: QueryType, count: u32) -> QuerySetHandle {
+        QuerySetHandle::__backend_new(GEN, 7, device_id, ty, count)
+    }
+
+    fn facts(ty: QueryType, count: u32) -> Option<QuerySetFacts> {
+        Some(QuerySetFacts {
+            generation: GEN,
+            ty,
+            count,
+        })
+    }
+
+    struct Seen {
+        encoder_ids: RefCell<Vec<u64>>,
+        set_ids: RefCell<Vec<u64>>,
+        calls: Cell<u32>,
+    }
+
+    fn seen() -> Seen {
+        Seen {
+            encoder_ids: RefCell::new(Vec::new()),
+            set_ids: RefCell::new(Vec::new()),
+            calls: Cell::new(0),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run(
+        lost: bool,
+        enc: &RenderEncoder,
+        in_table: bool,
+        writable: bool,
+        handle: &QuerySetHandle,
+        entry: Option<QuerySetFacts>,
+        index: u32,
+        s: &Seen,
+    ) -> Result<(), ContractError> {
+        render_write_timestamp(
+            OWN,
+            || lost_result(lost, GEN),
+            enc,
+            |id| {
+                s.calls.set(s.calls.get() + 1);
+                s.encoder_ids.borrow_mut().push(id);
+                in_table
+            },
+            writable,
+            handle,
+            |id| {
+                s.calls.set(s.calls.get() + 1);
+                s.set_ids.borrow_mut().push(id);
+                entry
+            },
+            index,
+        )
+    }
+
+    fn unsupported() -> Result<(), ContractError> {
+        Err(ContractError::Unsupported {
+            op: "write_timestamp",
+            backend: BackendKind::Metal,
+        })
+    }
+
+    fn invalid(r: Result<(), ContractError>) {
+        match r {
+            Err(ContractError::InvalidArgument(m)) => {
+                assert!(m.starts_with("write_timestamp: "), "{m}")
+            }
+            other => panic!("expected InvalidArgument, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn operand_fields_follow_the_handle() {
+        let h = set(OWN, QueryType::Timestamp, 4);
+        let o = query_set_operand(OWN, &h, facts(QueryType::Timestamp, 4));
+        assert!(o.same_device);
+        assert_eq!(
+            (o.id, o.generation, o.ty, o.count),
+            (7, GEN, QueryType::Timestamp, 4)
+        );
+        assert_eq!(
+            o.entry.map(|e| (e.generation, e.ty, e.count)),
+            Some((GEN, QueryType::Timestamp, 4))
+        );
+        let o = query_set_operand(OWN + 1, &h, None);
+        assert!(!o.same_device);
+        assert!(o.entry.is_none());
+    }
+
+    #[test]
+    fn passing_input_returns_unsupported_and_registers_nothing() {
+        let enc = encoder();
+        let h = set(OWN, QueryType::Timestamp, 4);
+        let s = seen();
+        for _ in 0..2 {
+            let r = run(
+                false,
+                &enc,
+                true,
+                true,
+                &h,
+                facts(QueryType::Timestamp, 4),
+                1,
+                &s,
+            );
+            assert_eq!(r, unsupported());
+        }
+        assert!(enc.__backend_used_query_set_ids().is_empty());
+        assert!(enc.__backend_rejected().is_none());
+    }
+
+    #[test]
+    fn closures_receive_the_handle_identifiers() {
+        let enc = encoder();
+        let h = set(OWN, QueryType::Timestamp, 4);
+        let s = seen();
+        let _ = run(
+            false,
+            &enc,
+            true,
+            true,
+            &h,
+            facts(QueryType::Timestamp, 4),
+            0,
+            &s,
+        );
+        assert_eq!(*s.encoder_ids.borrow(), vec![enc.__backend_id()]);
+        assert_eq!(*s.set_ids.borrow(), vec![h.__backend_id()]);
+    }
+
+    #[test]
+    fn rejections_are_returned_as_they_are() {
+        let h = set(OWN, QueryType::Timestamp, 4);
+        let ok_entry = facts(QueryType::Timestamp, 4);
+        let s = seen();
+        assert_eq!(
+            run(true, &encoder(), true, true, &h, ok_entry, 0, &s),
+            Err(ContractError::DeviceLost { generation: GEN })
+        );
+        let foreign = RenderEncoder::__backend_new(GEN, 5, OWN + 1);
+        assert_eq!(
+            run(false, &foreign, true, true, &h, ok_entry, 0, &s),
+            Err(ContractError::DeviceMismatch)
+        );
+        let bad = ContractError::InvalidArgument("rejected target".into());
+        let rejected = RenderEncoder::__backend_new_rejected(GEN, 5, OWN, bad.clone());
+        assert_eq!(
+            run(false, &rejected, true, true, &h, ok_entry, 0, &s),
+            Err(bad)
+        );
+        invalid(run(false, &encoder(), false, true, &h, ok_entry, 0, &s));
+        assert_eq!(
+            run(false, &encoder(), true, false, &h, ok_entry, 0, &s),
+            unsupported()
+        );
+        let other = set(OWN + 1, QueryType::Timestamp, 4);
+        assert_eq!(
+            run(false, &encoder(), true, true, &other, ok_entry, 0, &s),
+            Err(ContractError::DeviceMismatch)
+        );
+        invalid(run(false, &encoder(), true, true, &h, None, 0, &s));
+        let stale = Some(QuerySetFacts {
+            generation: GEN + 1,
+            ty: QueryType::Timestamp,
+            count: 4,
+        });
+        invalid(run(false, &encoder(), true, true, &h, stale, 0, &s));
+        let occlusion = set(OWN, QueryType::Occlusion, 4);
+        invalid(run(
+            false,
+            &encoder(),
+            true,
+            true,
+            &occlusion,
+            facts(QueryType::Occlusion, 4),
+            0,
+            &s,
+        ));
+        invalid(run(false, &encoder(), true, true, &h, ok_entry, 4, &s));
+        assert_eq!(
+            run(false, &encoder(), true, true, &h, ok_entry, 3, &s),
+            unsupported()
+        );
+    }
+
+    #[test]
+    fn encoder_stays_usable_after_a_rejection() {
+        let enc = encoder();
+        let h = set(OWN, QueryType::Timestamp, 4);
+        let e = facts(QueryType::Timestamp, 4);
+        let s = seen();
+        invalid(run(false, &enc, true, true, &h, e, 9, &s));
+        assert_eq!(run(false, &enc, true, true, &h, e, 0, &s), unsupported());
+        assert!(enc.__backend_rejected().is_none());
+        assert!(enc.__backend_used_query_set_ids().is_empty());
+    }
+
+    #[test]
+    fn tables_are_not_read_after_an_earlier_rejection() {
+        let h = set(OWN, QueryType::Timestamp, 4);
+        let e = facts(QueryType::Timestamp, 4);
+        let s = seen();
+        let _ = run(true, &encoder(), true, true, &h, e, 0, &s);
+        let foreign = RenderEncoder::__backend_new(GEN, 5, OWN + 1);
+        let _ = run(false, &foreign, true, true, &h, e, 0, &s);
+        let bad = ContractError::DeviceMismatch;
+        let rejected = RenderEncoder::__backend_new_rejected(GEN, 5, OWN, bad);
+        let _ = run(false, &rejected, true, true, &h, e, 0, &s);
+        assert_eq!(s.calls.get(), 0);
     }
 }
 #[cfg(all(test, feature = "graphics"))]
@@ -19403,13 +19691,33 @@ mod imp {
             graphics_unsupported("pop_debug_group")
         }
 
+        /// 照らす順は `render_write_timestamp` のとおり。拒否はそのまま返し、通った入力も `Unsupported`。
+        /// 記録先の使った添字と表は変えない。
         fn write_timestamp(
             &self,
-            _encoder: &mut RenderEncoder,
-            _query_set: &QuerySetHandle,
-            _index: u32,
+            encoder: &mut RenderEncoder,
+            query_set: &QuerySetHandle,
+            index: u32,
         ) -> Result<(), ContractError> {
-            graphics_unsupported("write_timestamp")
+            super::render_write_timestamp(
+                self.id,
+                || self.check_not_lost(),
+                encoder,
+                |id| self.lock_render_encoders().map.contains_key(&id),
+                self.query_support.usable(),
+                query_set,
+                |id| {
+                    self.lock_query_sets()
+                        .map
+                        .get(&id)
+                        .map(|entry| QuerySetFacts {
+                            generation: entry.generation,
+                            ty: entry.ty,
+                            count: entry.count,
+                        })
+                },
+                index,
+            )
         }
 
         fn begin_pipeline_statistics_query(
@@ -24903,6 +25211,264 @@ mod imp {
                     backend: BACKEND
                 })
             );
+        }
+    }
+
+    /// 描画パスの `write_timestamp` の入口が Metal の device の上で返す値を確かめる、device に触る試験専用の module（TASK-865 のポインタ）。
+    #[cfg(all(test, feature = "graphics"))]
+    mod render_timestamp_device_tests {
+        use super::*;
+        use fandhe_silicon_core::graphics::{GraphicsOps, PixelFormat};
+        use fandhe_silicon_core::query_set::{QuerySetDescriptor, QuerySetOps, QueryType};
+
+        const SHADERS: &str = "#include <metal_stdlib>\n\
+            using namespace metal;\n\
+            vertex float4 bare_vertex(uint id [[vertex_id]], const device float4* points [[buffer(0)]]) {\n\
+                return points[id];\n\
+            }\n\
+            fragment float4 flat_fragment() { return float4(1.0); }\n";
+
+        fn new_graphics_device() -> MetalDevice {
+            let device = MTLCreateSystemDefaultDevice().expect("default device");
+            let queue = device.newCommandQueue().expect("queue");
+            let mut created = MetalDevice::new(
+                __backend_next_device_id().expect("id"),
+                take_next(&NEXT_GENERATION).expect("generation"),
+                String::new(),
+                LimitsTable {
+                    max_buffer_bytes: 1 << 20,
+                    max_dispatch_dims: [u32::MAX; 3],
+                    max_texture_size: MAX_TEXTURE_SIZE,
+                },
+                device,
+                queue,
+            );
+            created.graphics_enabled = true;
+            created
+        }
+
+        fn color_encoder(device: &MetalDevice) -> RenderEncoder {
+            let target = device
+                .create_offscreen_target(64, 64, PixelFormat::Rgba8Unorm)
+                .expect("create color target");
+            let encoder = device.create_render_encoder(&target);
+            assert!(encoder.__backend_rejected().is_none(), "{encoder:?}");
+            encoder
+        }
+
+        fn rejected_encoder(device: &MetalDevice, other: &MetalDevice) -> RenderEncoder {
+            let foreign = other
+                .create_offscreen_target(64, 64, PixelFormat::Rgba8Unorm)
+                .expect("foreign target");
+            let encoder = device.create_render_encoder(&foreign);
+            assert_eq!(
+                encoder.__backend_rejected(),
+                Some(&ContractError::DeviceMismatch)
+            );
+            encoder
+        }
+
+        /// 組を作る。この device で書けないときは、同じ device の識別子の `Timestamp` の handle を作って返す。
+        fn timestamp_set(device: &MetalDevice, count: u32) -> QuerySetHandle {
+            match device.create_query_set(&QuerySetDescriptor::new(QueryType::Timestamp, count)) {
+                Ok(set) => {
+                    assert!(device.query_support.usable());
+                    set
+                }
+                Err(ContractError::Unsupported { op, .. }) => {
+                    assert_eq!(op, "create_query_set");
+                    assert!(!device.query_support.usable());
+                    QuerySetHandle::__backend_new(
+                        device.current_generation(),
+                        1,
+                        device.id,
+                        QueryType::Timestamp,
+                        count,
+                    )
+                }
+                Err(other) => panic!("unexpected {other:?}"),
+            }
+        }
+
+        fn unsupported() -> Result<(), ContractError> {
+            Err(ContractError::Unsupported {
+                op: "write_timestamp",
+                backend: BackendKind::Metal,
+            })
+        }
+
+        fn invalid(result: Result<(), ContractError>) {
+            match result {
+                Err(ContractError::InvalidArgument(msg)) => {
+                    assert!(msg.starts_with("write_timestamp: "), "{msg}")
+                }
+                other => panic!("expected InvalidArgument, got {other:?}"),
+            }
+        }
+
+        fn assert_still_records(device: &MetalDevice, encoder: &mut RenderEncoder) {
+            let pipeline = device
+                .create_render_pipeline(
+                    PipelineInput::Msl {
+                        source: SHADERS,
+                        entry_point: "bare_vertex",
+                    },
+                    PipelineInput::Msl {
+                        source: SHADERS,
+                        entry_point: "flat_fragment",
+                    },
+                    &BindingLayout::new(vec![0]),
+                )
+                .expect("render pipeline");
+            let buffer = device
+                .allocate(16 * 8, BufferUsage::STORAGE)
+                .expect("vertex buffer");
+            let before = device.recorded_draws(encoder).expect("draws").len();
+            assert_eq!(device.draw_ex(encoder, &pipeline, &buffer, 3, &[]), Ok(()));
+            assert_eq!(
+                device.recorded_draws(encoder).expect("draws").len(),
+                before + 1
+            );
+        }
+
+        #[test]
+        #[ignore = "requires a Metal device"]
+        fn passing_input_returns_unsupported_and_records_nothing() {
+            let device = new_graphics_device();
+            let set = timestamp_set(&device, 4);
+            let mut encoder = color_encoder(&device);
+            let before = device.recorded_draws(&encoder).expect("draws").len();
+            for index in [0, 3] {
+                assert_eq!(
+                    GraphicsOps::write_timestamp(&device, &mut encoder, &set, index),
+                    unsupported()
+                );
+            }
+            assert!(encoder.__backend_used_query_set_ids().is_empty());
+            assert_eq!(
+                device.recorded_draws(&encoder).expect("draws").len(),
+                before
+            );
+            assert_still_records(&device, &mut encoder);
+        }
+
+        #[test]
+        #[ignore = "requires a Metal device"]
+        fn lost_device_returns_device_lost() {
+            let device = new_graphics_device();
+            let set = timestamp_set(&device, 4);
+            let mut encoder = color_encoder(&device);
+            device
+                .enter_lost(DeviceLostReason::Unknown, "render_timestamp_device_tests")
+                .expect("enter lost");
+            assert_eq!(
+                GraphicsOps::write_timestamp(&device, &mut encoder, &set, 0),
+                Err(ContractError::DeviceLost {
+                    generation: device.current_generation()
+                })
+            );
+        }
+
+        #[test]
+        #[ignore = "requires a Metal device"]
+        fn other_device_values_return_device_mismatch() {
+            let device = new_graphics_device();
+            let other = new_graphics_device();
+            let set = timestamp_set(&device, 4);
+            let foreign_set = timestamp_set(&other, 4);
+            let mut foreign_encoder = color_encoder(&other);
+            assert_eq!(
+                GraphicsOps::write_timestamp(&device, &mut foreign_encoder, &set, 0),
+                Err(ContractError::DeviceMismatch)
+            );
+            let mut rejected = rejected_encoder(&device, &other);
+            assert_eq!(
+                GraphicsOps::write_timestamp(&device, &mut rejected, &set, 0),
+                Err(ContractError::DeviceMismatch)
+            );
+            let mut encoder = color_encoder(&device);
+            // 組の照らしは書き込み可否の段より後ろなので、問合せの組が使えない device では Unsupported になる。
+            let expected = if device.query_support.usable() {
+                Err(ContractError::DeviceMismatch)
+            } else {
+                unsupported()
+            };
+            assert_eq!(
+                GraphicsOps::write_timestamp(&device, &mut encoder, &foreign_set, 0),
+                expected
+            );
+            assert_still_records(&device, &mut encoder);
+        }
+
+        #[test]
+        #[ignore = "requires a Metal device"]
+        fn destroyed_set_is_invalid() {
+            let device = new_graphics_device();
+            if !device.query_support.usable() {
+                return;
+            }
+            let set = timestamp_set(&device, 4);
+            let stale = QuerySetHandle::__backend_new(
+                set.__backend_generation(),
+                set.__backend_id(),
+                set.__backend_device_id(),
+                set.ty(),
+                set.count(),
+            );
+            QuerySetOps::destroy(&device, set);
+            let mut encoder = color_encoder(&device);
+            invalid(GraphicsOps::write_timestamp(
+                &device,
+                &mut encoder,
+                &stale,
+                0,
+            ));
+            assert_still_records(&device, &mut encoder);
+        }
+
+        #[test]
+        #[ignore = "requires a Metal device"]
+        fn wrong_type_set_is_invalid() {
+            let device = new_graphics_device();
+            if !device.query_support.usable() {
+                return;
+            }
+            let set = timestamp_set(&device, 4);
+            let wrong = QuerySetHandle::__backend_new(
+                set.__backend_generation(),
+                set.__backend_id(),
+                set.__backend_device_id(),
+                QueryType::Occlusion,
+                set.count(),
+            );
+            let mut encoder = color_encoder(&device);
+            invalid(GraphicsOps::write_timestamp(
+                &device,
+                &mut encoder,
+                &wrong,
+                0,
+            ));
+            assert_still_records(&device, &mut encoder);
+        }
+
+        #[test]
+        #[ignore = "requires a Metal device"]
+        fn out_of_range_index_is_invalid() {
+            let device = new_graphics_device();
+            if !device.query_support.usable() {
+                return;
+            }
+            let set = timestamp_set(&device, 4);
+            let mut encoder = color_encoder(&device);
+            for index in [4, u32::MAX] {
+                invalid(GraphicsOps::write_timestamp(
+                    &device,
+                    &mut encoder,
+                    &set,
+                    index,
+                ));
+            }
+            assert_still_records(&device, &mut encoder);
         }
     }
 
