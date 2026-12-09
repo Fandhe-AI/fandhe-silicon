@@ -1683,6 +1683,13 @@
       "build": "simd128",
       "case": "zero-gemm-k0-wide",
       "reference_source": "native-scalar"
+    },
+    {
+      "id": "chain-gemm-topk-simd128-chain-gemm-simd-topk-simd",
+      "export": "chain_gemm_simd_topk_simd",
+      "build": "simd128",
+      "case": "chain-gemm-topk",
+      "reference_source": "native-scalar"
     }
   ],
   "cases": [
@@ -1729,6 +1736,7 @@
     {"name": "zero-gemm-k0-wide", "kind": "gemm-zero", "dims": {"m": 5, "k": 0, "n": 7}},
     {"name": "order-gemm-64", "kind": "gemm-order", "dims": {"m": 64, "k": 64, "n": 64}},
     {"name": "order-gemm-256", "kind": "gemm-order", "dims": {"m": 256, "k": 256, "n": 256}},
-    {"name": "order-gemm-37x41x53", "kind": "gemm-order", "dims": {"m": 37, "k": 53, "n": 41}}
+    {"name": "order-gemm-37x41x53", "kind": "gemm-order", "dims": {"m": 37, "k": 53, "n": 41}},
+    {"name": "chain-gemm-topk", "kind": "chain", "dims": {"m": 20000, "k": 128, "top_k": 64}}
   ]
 }
