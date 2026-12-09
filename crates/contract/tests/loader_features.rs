@@ -15,11 +15,22 @@ const CUDARC: (&str, &[&str]) = (
 );
 const DEFAULT_OFF: &str = "default-features = false";
 
-/// 行頭が `<name> = ` の行を探す。ちょうど 1 本でなければ `Err`。
+/// 行末の TOML のコメントを除く。この manifest の値の文字列に `#` は現れない。
+fn strip_comment(line: &str) -> &str {
+    line.split('#').next().unwrap_or(line)
+}
+
+/// TOML のリテラル文字列（単一引用符）を二重引用符へ寄せる。この manifest の値の文字列に `'`・`"` は現れない。
+fn unify_quotes(line: &str) -> String {
+    line.replace('\'', "\"")
+}
+
+/// 行頭が `<name> = ` の行を探し、コメントを除いた本体を返す。ちょうど 1 本でなければ `Err`。
 fn find_line<'a>(text: &'a str, name: &str) -> Result<&'a str, String> {
     let prefix = format!("{name} = ");
     let found: Vec<&str> = text
         .lines()
+        .map(strip_comment)
         .filter(|l| l.trim_start().starts_with(&prefix))
         .collect();
     if found.len() == 1 {
@@ -31,7 +42,10 @@ fn find_line<'a>(text: &'a str, name: &str) -> Result<&'a str, String> {
 
 /// 行の `features = [...]` の要素の集合。形が読めなければ `Err`。
 fn feature_set(line: &str) -> Result<BTreeSet<String>, String> {
-    let rest = line.replace(DEFAULT_OFF, "");
+    if line.contains('\\') {
+        return Err(format!("unsupported escape in line: {line}"));
+    }
+    let rest = unify_quotes(line).replace(DEFAULT_OFF, "");
     let start = rest
         .find("features = [")
         .ok_or_else(|| format!("no features array in line: {line}"))?;
@@ -54,9 +68,52 @@ fn feature_set(line: &str) -> Result<BTreeSet<String>, String> {
     Ok(set)
 }
 
+/// `[features]` テーブルが `ash`・`cudarc` の feature を追加指定している項目（`ash/x`・`ash?/x` など）。
+fn table_feature_additions(text: &str) -> Vec<String> {
+    let mut in_features = false;
+    let mut out = Vec::new();
+    // 複数行の配列の中にいる間は、`[`・`]` で始まる行をテーブルの見出しとみなさない。
+    let mut depth: i32 = 0;
+    for raw in text.lines() {
+        let line = strip_comment(raw).trim();
+        let is_header = depth == 0 && line.starts_with('[') && line.ends_with(']');
+        let opens = line.matches('[').count() as i32;
+        let closes = line.matches(']').count() as i32;
+        if !is_header {
+            depth = (depth + opens - closes).max(0);
+        }
+        if is_header {
+            in_features = line.replace([' ', '\t', '"', '\''], "") == "[features]";
+            continue;
+        }
+        if !in_features {
+            continue;
+        }
+        // 文字列のエスケープは解析しない。`\` を含む行は未対応の形として問題に積む。
+        if line.contains('\\') {
+            out.push(format!(
+                "`[features]` line uses an unsupported escape: {line}"
+            ));
+            continue;
+        }
+        for item in unify_quotes(line).split('"').skip(1).step_by(2) {
+            if ["ash/", "ash?/", "cudarc/", "cudarc?/"]
+                .iter()
+                .any(|p| item.starts_with(p))
+            {
+                out.push(item.to_string());
+            }
+        }
+    }
+    out
+}
+
 /// 違反を文字列で返す。空なら宣言は期待どおり。
 fn problems(text: &str) -> Vec<String> {
     let mut out = Vec::new();
+    for item in table_feature_additions(text) {
+        out.push(format!("`[features]` adds a dependency feature: `{item}`"));
+    }
     for (name, expected) in [ASH, CUDARC] {
         let line = match find_line(text, name) {
             Ok(l) => l,
@@ -135,4 +192,92 @@ fn unreadable_shapes_are_reported() {
     assert!(!problems(&twice).is_empty());
     let unclosed = with_line_changed(REAL, "cudarc", |l| l.replace("]", ""));
     assert!(!problems(&unclosed).is_empty());
+}
+
+#[test]
+fn a_commented_default_off_does_not_count() {
+    for name in ["ash", "cudarc"] {
+        let text = with_line_changed(REAL, name, |l| {
+            format!(
+                "{} # default-features = false",
+                l.replace("default-features = false, ", "")
+            )
+        });
+        assert!(!problems(&text).is_empty(), "{name}");
+    }
+}
+
+#[test]
+fn a_feature_added_through_the_features_table_is_reported() {
+    for item in [
+        "ash/linked",
+        "ash?/linked",
+        "cudarc/static-linking",
+        "cudarc?/static-linking",
+    ] {
+        let text = REAL.replacen(
+            "[features]\n",
+            &format!("[features]\nextra = [\"{item}\"]\n"),
+            1,
+        );
+        assert_ne!(text, REAL);
+        assert!(!problems(&text).is_empty(), "{item}");
+    }
+}
+
+#[test]
+fn single_quoted_feature_specs_are_read_too() {
+    let table = REAL.replacen("[features]\n", "[features]\nextra = ['ash/linked']\n", 1);
+    assert_ne!(table, REAL);
+    assert!(!problems(&table).is_empty());
+    let array = with_line_changed(REAL, "ash", |l| l.replace("\"std\"", "'std', 'linked'"));
+    assert!(!problems(&array).is_empty());
+}
+
+#[test]
+fn a_spaced_features_table_header_is_read_too() {
+    let text = REAL.replacen(
+        "[features]\n",
+        "[ features ]\nextra = [\"ash/linked\"]\n",
+        1,
+    );
+    assert_ne!(text, REAL);
+    assert!(!problems(&text).is_empty());
+}
+
+#[test]
+fn a_quoted_features_table_header_is_read_too() {
+    for header in ["[\"features\"]", "['features']", "[ \"features\" ]"] {
+        let text = REAL.replacen(
+            "[features]\n",
+            &format!("{header}\nextra = [\"ash/linked\"]\n"),
+            1,
+        );
+        assert_ne!(text, REAL);
+        assert!(!problems(&text).is_empty(), "{header}");
+    }
+}
+
+#[test]
+fn a_multiline_array_does_not_end_the_features_table() {
+    let text = REAL.replacen(
+        "[features]\n",
+        "[features]\ndefault = [\n    \"x\",\n]\nextra = [\"ash/linked\"]\n",
+        1,
+    );
+    assert_ne!(text, REAL);
+    assert!(!problems(&text).is_empty());
+}
+
+#[test]
+fn escaped_strings_are_rejected_as_unsupported() {
+    let table = REAL.replacen(
+        "[features]\n",
+        "[features]\nextra = [\"ash\\u002flinked\"]\n",
+        1,
+    );
+    assert_ne!(table, REAL);
+    assert!(!problems(&table).is_empty());
+    let array = with_line_changed(REAL, "ash", |l| l.replace("\"std\"", "\"st\\u0064\""));
+    assert!(!problems(&array).is_empty());
 }
