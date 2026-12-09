@@ -10,6 +10,7 @@
 // ArrayBuffer のビューで受け渡す。NaN のペイロード・-0.0・±Inf を落とさないため。
 // 固定の行 operand_check_words（TASK-427）は u32 の語の列（8 桁の 16 進）を Uint32Array で受けて 3 語を返す。
 // 生成の行（gemm_*・topk_*・elementwise_*。TASK-996・TASK-997）は入力の .bin を読み、出力を <出力のディレクトリ>/<行の id>.bin にバイト列のまま書く。
+// 連鎖の行（TASK-1000）は gemm_simd（n=1）の出力を topk_simd へ渡し、topk の出力を書く。
 // 使うのは Node の組み込み（node: 付き）と引数で渡された glue だけ。npm パッケージには依存しない。
 "use strict";
 
@@ -90,6 +91,11 @@ const EXPORTS = {
   topk_simd: { kind: "topk", call: (glue, scores, k, out) => glue.topk_simd(scores, k, out) },
   elementwise_scalar: { kind: "elementwise", call: (glue, opCode, c, a, out) => glue.elementwise_scalar(opCode, c, a, out) },
   elementwise_simd: { kind: "elementwise", call: (glue, opCode, c, a, out) => glue.elementwise_simd(opCode, c, a, out) },
+  chain_gemm_simd_topk_simd: {
+    kind: "chain",
+    gemm: (glue, a, b, m, k, n, out) => glue.gemm_simd(a, b, m, k, n, out),
+    topk: (glue, scores, k, out) => glue.topk_simd(scores, k, out),
+  },
 };
 
 function runGemm(entry, glue, c, id, outputs) {
@@ -138,11 +144,33 @@ function runElementwise(entry, glue, c, id, outputs) {
   return { id, output_file: name };
 }
 
+// 連鎖（TASK-1000）。query（k×1）との GEMM の出力 m 件を、部分 Top-k（top_k 件 × 8 バイト）へ渡す。
+// どちらかの戻りが非 0 なら何も書かず error を返す（GEMM が失敗したら Top-k は呼ばない）。
+function runChain(entry, glue, c, id, outputs) {
+  const a = readF32(nodePath.join(c.inputs, c.a_file));
+  const b = readF32(nodePath.join(c.inputs, c.b_file));
+  const scores = new Float32Array(c.m);
+  new Uint32Array(scores.buffer).fill(FILL_WORD);
+  if (entry.gemm(glue, a, b, c.m, c.k, 1, scores) >>> 0 !== 0) {
+    return { id, error: "nonzero return" };
+  }
+  const buf = new ArrayBuffer(c.top_k * 8);
+  new Uint32Array(buf).fill(FILL_WORD);
+  const out = new Uint8Array(buf);
+  if (entry.topk(glue, scores, c.top_k, out) >>> 0 !== 0) {
+    return { id, error: "nonzero return" };
+  }
+  const name = id + ".bin";
+  fs.writeFileSync(nodePath.join(outputs, name), out);
+  return { id, output_file: name };
+}
+
 // 生成の行の種類 → 実行する関数。入力由来の名前でプロパティを引かないよう Map で引く。
 const RUNNERS = new Map([
   ["gemm", runGemm],
   ["topk", runTopk],
   ["elementwise", runElementwise],
+  ["chain", runChain],
 ]);
 
 function main(argv) {
