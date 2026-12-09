@@ -14,6 +14,8 @@ private spec 側の記録に従う（ポインタのみ）。TASK-198 の 2/7。
 | device のネイティブの物を取り出す口（macOS） | `crates/contract/src/backend_metal.rs` の `native_device_objects`（`unsafe fn`。`native-handles` の裏） |
 | 返す型 | 同ファイルの `NativeDeviceObjects`（どの OS でも公開される。借用の寿命の doctest 付き） |
 | 照らす順の部品と試験 | 同ファイルの `take_native_objects` と `native_objects_tests`（どの OS でも流れる） |
+| ネイティブのバッファを取り込む口（macOS） | 同ファイルの `buffer_from_native`（`unsafe fn`。`native-handles` の裏） |
+| バッファの取り込みの純粋な部品と試験 | 同ファイルの `check_native_buffer`・`register_native_buffer`・`retire_disposition`・`native_non_null` と `native_buffer_tests`（どの OS でも流れる） |
 | ネイティブのテクスチャを取り込む口（macOS） | 同ファイルの `texture_from_native`（`unsafe fn`。`native-handles` と `graphics` の裏） |
 | 取り込みの純粋な部品と試験 | 同ファイルの `check_native_texture`・`register_native_texture`・`native_non_null` と `native_texture_tests`（どの OS でも流れる） |
 
@@ -52,6 +54,7 @@ cargo test -p fandhe-silicon-contract --test feature_default_scope
 | 2/7 | feature と Metal の返し |
 | 3/7 | device のネイティブの物の取り出し |
 | 4/7 | ネイティブのテクスチャの取り込み |
+| 5/7 | ネイティブのバッファの取り込み |
 
 ## device のネイティブの物の取り出し（3/7）
 
@@ -80,6 +83,22 @@ make darwin-clippy
 
 ```text
 cargo test -p fandhe-silicon-contract --features backend-metal,graphics,native-handles --lib native_texture_tests
+cargo test -p fandhe-silicon-contract --test backend_metal_unsafe_count
+make darwin-clippy
+```
+
+## ネイティブのバッファの取り込み（5/7）
+
+`buffer_from_native(&dyn Device, *mut c_void, byte_len, BufferUsage)` は、呼び出し元が持つ `MTLBuffer` を基盤のバッファの表に登録し、`BufferHandle` を返す。`graphics` は要らない。
+
+- 照らす順: Metal の device か（`InvalidCombination`）、ロスト済みか（`DeviceLost`）、null か（`InvalidArgument`）、大きさが 0 でなく上限以下か（`InvalidArgument`）、物の性質の照合（`check_native_buffer`）、表への登録（識別子か slot が尽きたら `AllocationFailed`）。大きさの検査までは物に触れない。
+- 照合する性質は、device（違えば `DeviceMismatch`）・`length()` が `byte_len` と等しいこと・保存の形が shared であること（外れたら `InvalidArgument`）。
+- どの `Err` でも表は変わらず、基盤が retain した参照だけを落とす。表の錠は登録の間だけ取り、物の性質は錠の外で読む。
+- 登録したバッファは表の項目に取り込みの印を持つ。`free`・解放の保留の回収・device の破棄では、表の参照を落とすだけで、ゼロ化も再利用の一覧への回しもしない（判定は `retire_disposition`）。呼び出し元の参照は残る。基盤が確保したバッファの動きは変わらない。
+- `/// # Safety` の約束は、有効な `MTLBuffer` を指すこと・基盤の device と handle が使われる間その物を生かし壊さず置き換えないこと・外部の同期を守ること（基盤の使用中に中身を読み書きしない、同じ物を 2 度取り込まない）。公開の署名に objc2 系の型は出ない。
+
+```text
+cargo test -p fandhe-silicon-contract --features backend-metal,native-handles --lib native_buffer_tests
 cargo test -p fandhe-silicon-contract --test backend_metal_unsafe_count
 make darwin-clippy
 ```
