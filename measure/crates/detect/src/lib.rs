@@ -8,6 +8,7 @@
 //! セル・経路・偽陽性率の結果から成功基準と報告の種類を出す `aggregate::aggregate` と、それを 1 行の JSON にする `report::render_json` も持つ。
 //! 件数から検出率の下限・上限を出す `rate::bounds`・ラベルを出す `rate::label`・セルのラベルを出す `rate::judge_cell` も持つ。
 //! 件数を引数で受けて下限・上限とラベルを 1 行の JSON で出すコマンド `detect-bounds`（`src/bin/`）もある。
+//! 件数を引数で受けて集約を 1 行の JSON で出すコマンド `detect-aggregate`（`src/bin/`）もある。
 //! 本 crate は device に触れず、ファイルを読まず、時計を使わない。
 //!
 //! spec との対応: `docs/spec/05-tasks.md` の TASK-1082・TASK-1083（ポインタのみ）。
