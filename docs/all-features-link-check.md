@@ -60,6 +60,6 @@ feature の集合は順序によらない完全一致で比べる。
 ### 確かめ方と手元の結果
 
 - `cargo test -p fandhe-silicon-contract --test loader_features`: 12 件通過、0 件失敗
-- 手順の表の 5 コマンド: いずれも終了コード 0。`cargo test` の通過は `backend-vulkan,backend-cuda` が 596 件、`backend-vulkan` が 340 件、`backend-cuda` が 404 件（失敗 0 件）
+- 手順の表の 5 コマンド: いずれも終了コード 0。`cargo test` の通過は `backend-vulkan,backend-cuda` が 603 件、`backend-vulkan` が 347 件、`backend-cuda` が 411 件（失敗 0 件）
 
-確かめた base は `a70b0fa`。
+確かめた base は `51e1834`。
