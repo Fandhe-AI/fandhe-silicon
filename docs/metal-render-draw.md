@@ -14,6 +14,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 頂点バッファの index | `crates/contract/src/backend_metal.rs` の `DRAW_VERTEX_BUFFER_INDEX`（値は 0） | 同ファイル |
 | 定数の検査 | 同ファイルの `check_draw_constants(op, &[(slot, 長さ)])` | 下の「確かめ方」 |
 | 頂点数の範囲の照らし | 同ファイルの `check_draw_vertex_range(op, 頂点数, 確保時の長さ)` | 試験 `vertex_range_accepts_up_to_the_buffer_length_and_rejects_beyond` |
+| slots と使う slot の照らし | 同ファイルの `check_draw_layout(op, slots, 定数の slot の列)` | 下の「描画の slots の照らしの部品」 |
 | 画素の形式の照らし | 同ファイルの `check_attachment_formats` | 下の「確かめ方」 |
 | 照らす順 | 同ファイルの `draw_request` | 下の「確かめ方」 |
 | 試験の module | `backend_metal::render_draw_tests`（device に触らない） | 下の「確かめ方」 |
@@ -234,3 +235,33 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 ```
 
 上の 3 行は、`render_draw_tests`、`backend_metal_no_recording`、`backend_metal_unsafe_count` の順。
+
+## 描画の slots の照らしの部品（TASK-432 の 1/4）
+
+`check_draw_layout(op, layout_slots, constant_slots)` は device にも Metal の API にも触れず、副作用が無い。
+
+使う slot の列は、頂点バッファの slot（`DRAW_VERTEX_BUFFER_INDEX` の 0）の後に、渡した定数の slot を引数の順に並べたもの。次の順に当て、最初に当たった原因だけを `InvalidArgument` で返す。文は `{op}: ` で始まる。
+
+| 順 | 原因 | 文 |
+| -- | ---- | -- |
+| 1 | 使う列に同じ番号が 2 回ある（2 回目に出た番号） | `{op}: duplicate slot in draw: {slot}` |
+| 2 | 使う slot が `layout_slots` に無い（使う列の順で最初） | `{op}: slot {slot} is not in the binding layout` |
+| 3 | `layout_slots` にあって使わない slot（`layout_slots` の順で最初） | `{op}: slot {slot} of the binding layout is not used by the draw` |
+
+定数の slot の範囲・長さ・合計は `check_draw_constants` が照らし、この関数は見ない。
+
+確かめ方（device は要らず、Linux でも流れる）。
+
+```text
+cargo test -p fandhe-silicon-contract --no-default-features --features backend-metal,graphics --lib render_draw_tests
+```
+
+| 試験 | 内容 |
+| ---- | ---- |
+| `layout_accepts_matching_slots` | 一致する 3 通りが通る |
+| `layout_rejects_a_used_slot_missing_from_the_layout` | 配置に無い slot と、使う列の順の最初 |
+| `layout_rejects_a_missing_vertex_buffer_slot` | 配置に slot 0 が無い |
+| `layout_rejects_a_layout_slot_the_draw_does_not_use` | 使わない slot と、`slots` の順の最初 |
+| `layout_rejects_a_duplicate_used_slot` | 定数どうし、頂点 slot と定数 0 の重複 |
+| `layout_reports_the_first_cause` | 複数に当たるとき上の順の最初の原因 |
+| `layout_messages_start_with_the_operation_name` | `draw`・`draw_ex` で文が `{op}: ` で始まる |

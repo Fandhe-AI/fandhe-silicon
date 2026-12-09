@@ -3452,6 +3452,42 @@ fn check_draw_constants(op: &'static str, constants: &[(u32, usize)]) -> Result<
     }
 }
 
+/// 描画が使う slot の列とバインディング配置の slot の列を照らす。使う列は頂点バッファの slot（0）、続けて
+/// 渡した定数の slot を引数の順に並べたもの。使う列に同じ番号がある、使う slot が配置に無い、配置にあって
+/// 使わない slot がある、の順に当て、最初に当たった原因だけを `InvalidArgument`（文は `{op}: ` で始まる）で返す。
+/// 副作用は無い。
+#[cfg(feature = "graphics")]
+#[cfg_attr(not(test), allow(dead_code))]
+fn check_draw_layout(
+    op: &'static str,
+    layout_slots: &[u32],
+    constant_slots: &[u32],
+) -> Result<(), ContractError> {
+    const VERTEX_SLOT: u32 = DRAW_VERTEX_BUFFER_INDEX as u32;
+    let used: Vec<u32> = std::iter::once(VERTEX_SLOT)
+        .chain(constant_slots.iter().copied())
+        .collect();
+    let mut seen = HashSet::new();
+    for &slot in &used {
+        if !seen.insert(slot) {
+            return Err(ContractError::InvalidArgument(format!(
+                "{op}: duplicate slot in draw: {slot}"
+            )));
+        }
+    }
+    if let Some(slot) = used.iter().find(|slot| !layout_slots.contains(slot)) {
+        return Err(ContractError::InvalidArgument(format!(
+            "{op}: slot {slot} is not in the binding layout"
+        )));
+    }
+    if let Some(slot) = layout_slots.iter().find(|slot| !seen.contains(*slot)) {
+        return Err(ContractError::InvalidArgument(format!(
+            "{op}: slot {slot} of the binding layout is not used by the draw"
+        )));
+    }
+    Ok(())
+}
+
 /// パイプラインと記録先の画素の形式を照らす。色が違う、深度の有無が違う、両方に深度があり形式が違う、の順に当て、
 /// 最初に当たった原因だけを `InvalidArgument`（文は `{op}: ` で始まる）で返す。
 #[cfg(feature = "graphics")]
@@ -3921,7 +3957,7 @@ fn texture_plan(
     })
 }
 
-/// 描画の受け付けの部品（`check_draw_constants`・`check_attachment_formats`・`draw_request`）の単体試験。device に触らない。
+/// 描画の受け付けの部品（`check_draw_constants`・`check_draw_layout`・`check_attachment_formats`・`draw_request`）の単体試験。device に触らない。
 #[cfg(all(test, feature = "graphics"))]
 mod render_draw_tests {
     use std::cell::RefCell;
@@ -3933,6 +3969,71 @@ mod render_draw_tests {
             Err(ContractError::InvalidArgument(m)) => m,
             other => panic!("expected InvalidArgument, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn layout_accepts_matching_slots() {
+        assert!(check_draw_layout("draw", &[0], &[]).is_ok());
+        assert!(check_draw_layout("draw", &[0, 1], &[1]).is_ok());
+        assert!(check_draw_layout("draw", &[0, 1, 5], &[5, 1]).is_ok());
+    }
+
+    #[test]
+    fn layout_rejects_a_used_slot_missing_from_the_layout() {
+        let m = msg(check_draw_layout("draw", &[0], &[1]));
+        assert!(m.contains("slot 1 is not in the binding layout"), "{m}");
+        let m = msg(check_draw_layout("draw", &[0], &[5, 1]));
+        assert!(m.contains("slot 5 is not in the binding layout"), "{m}");
+    }
+
+    #[test]
+    fn layout_rejects_a_missing_vertex_buffer_slot() {
+        let m = msg(check_draw_layout("draw", &[1], &[1]));
+        assert!(m.contains("slot 0 is not in the binding layout"), "{m}");
+    }
+
+    #[test]
+    fn layout_rejects_a_layout_slot_the_draw_does_not_use() {
+        let m = msg(check_draw_layout("draw", &[0, 1], &[]));
+        assert!(
+            m.contains("slot 1 of the binding layout is not used by the draw"),
+            "{m}"
+        );
+        let m = msg(check_draw_layout("draw", &[0, 3, 2], &[]));
+        assert!(
+            m.contains("slot 3 of the binding layout is not used by the draw"),
+            "{m}"
+        );
+    }
+
+    #[test]
+    fn layout_rejects_a_duplicate_used_slot() {
+        let m = msg(check_draw_layout("draw", &[0, 1], &[1, 1]));
+        assert!(m.contains("duplicate slot in draw: 1"), "{m}");
+        let m = msg(check_draw_layout("draw", &[0], &[0]));
+        assert!(m.contains("duplicate slot in draw: 0"), "{m}");
+    }
+
+    #[test]
+    fn layout_reports_the_first_cause() {
+        let m = msg(check_draw_layout("draw", &[2], &[1, 1]));
+        assert!(m.contains("duplicate slot in draw: 1"), "{m}");
+        let m = msg(check_draw_layout("draw", &[0, 2], &[1]));
+        assert!(m.contains("slot 1 is not in the binding layout"), "{m}");
+        assert!(!m.contains("not used"), "{m}");
+    }
+
+    #[test]
+    fn layout_messages_start_with_the_operation_name() {
+        let inputs: [(&[u32], &[u32]); 3] = [(&[0], &[1]), (&[0, 1], &[]), (&[0], &[0])];
+        for (layout, constants) in inputs {
+            for op in ["draw", "draw_ex"] {
+                let m = msg(check_draw_layout(op, layout, constants));
+                assert!(m.starts_with(&format!("{op}: ")), "{m}");
+            }
+        }
+        let m = msg(check_draw_layout("draw_ex", &[0], &[1]));
+        assert!(!m.starts_with("draw: "), "{m}");
     }
 
     #[test]
