@@ -23703,9 +23703,8 @@ mod imp {
                 }
             }
 
-            /// TASK-487 のポインタ。`GEMM_8X8X8` を既定のオプションの `Msl` で作って投入し、
+            /// TASK-487 のポインタ（ART-13）。`GEMM_8X8X8` を既定のオプションの `Msl` で作って投入し、
             /// CPU の参照との最大絶対誤差を標準出力に 1 行出す。誤差は判定に使わない。
-            // ART-13
             #[test]
             #[ignore = "touches the Metal device; run only in a dedicated device session"]
             fn default_msl_gemm_dispatch_reports_error_against_reference() {
