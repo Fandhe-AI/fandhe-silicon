@@ -164,3 +164,7 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 ## 今の値の補い（base ac9dec9b）
 
 「Metal の表示先の鍵の行（2/4）」の「8 行の表」`METAL_FEATURE_TABLE` は 13 行になった（上の補いの 11 行に、ポリゴンの点の塗りと保守的ラスタライズの 2 行を足した。TASK-1190。[metal-raster-feature-query](metal-raster-feature-query.md)）。`FEATURE_QUERY_KEYS` の鍵のうち、この 2 行で値が変わったのは `FEATURE_POLYGON_MODE_POINT`・`FEATURE_CONSERVATIVE_RASTERIZATION` の 2 つだけで、理由が `UnknownFeature` から `NoApi` に変わった（段階は `Unsupported`、根拠なしのまま）。`feature:SURFACE` の値と、表を引く順は変わらない。
+
+## 今の値の補い（base f43f41b6）
+
+「Metal の表示先の鍵の行（2/4）」の「8 行の表」`METAL_FEATURE_TABLE` は 14 行になった（上の補いの 13 行に、`FEATURE_POLYGON_MODE_LINE` の 1 行を足した。TASK-1189。[metal-polygon-line-query](metal-polygon-line-query.md)）。`FEATURE_QUERY_KEYS` の鍵のうち、この行で値が変わったのは `FEATURE_POLYGON_MODE_LINE` だけで、`Unsupported`・`UnknownFeature` から `S1`・理由なし・根拠 `StaticVendorTable` に変わった。`feature:SURFACE` の値と、表を引く順は変わらない。
