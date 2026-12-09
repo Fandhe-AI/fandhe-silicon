@@ -167,3 +167,12 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
 | 表の行 | 前の値 → 今の値 | 測ったコマンド |
 | ------ | --------------- | -------------- |
 | 「所在」の表と「能力の表と問合せ（1/3）」の表の行数 | 11 行 → 13 行（`FEATURE_POLYGON_MODE_POINT`・`FEATURE_CONSERVATIVE_RASTERIZATION` の 2 行を足した。規則は `MetalRule::NoApi`・根拠なし。TASK-1190。[metal-raster-feature-query](metal-raster-feature-query.md)） | `grep -n 'static METAL_FEATURE_TABLE' crates/contract/src/backend_metal.rs` |
+
+## 今の値の補い（base f43f41b6）
+
+記録時点の表と既存の節は書き換えない。以下は base `f43f41b6` の今の値。
+
+| 表の行 | 前の値 → 今の値 | 測ったコマンド |
+| ------ | --------------- | -------------- |
+| 「所在」の表と「能力の表と問合せ（1/3）」の表の行数 | 13 行 → 14 行（`FEATURE_POLYGON_MODE_LINE` の 1 行を足した。規則は `MetalRule::VendorTable` で、捕捉した値を読まない。TASK-1189。[metal-polygon-line-query](metal-polygon-line-query.md)） | `grep -n 'static METAL_FEATURE_TABLE' crates/contract/src/backend_metal.rs` |
+| `capability_tests::s3_is_returned_only_for_probed_keys_when_s2_holds` の、probe なし・全不通過の期待 | この鍵だけ `S1`・`StaticVendorTable` の完全一致に分かれた（ほかの鍵は変わらない） | `grep -n -A 12 'fn s3_is_returned_only_for_probed_keys_when_s2_holds' crates/contract/src/backend_metal.rs` |
