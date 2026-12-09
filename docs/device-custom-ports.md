@@ -118,3 +118,57 @@ cargo test -p fandhe-silicon-contract --features backend-metal --lib custom_port
 ```sh
 cargo test -p fandhe-silicon-contract --features backend-metal,test-support --test backend_metal_custom_ports -- --ignored
 ```
+
+## 完了の条件の確かめ（6/6）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-2929。ポインタのみ）。
+
+時点のコミット: `b947d847`。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| 1 | 3 つの鍵の値（core） | `cargo test -p fandhe-silicon-core --features test-support --test capability_custom_ports`。名前は `keys_and_values_are_decided`・`keys_are_distinct_and_outside_key_lists`・`values_pass_the_common_capability_rules`・`check_accepts_the_stub_device_for_every_profile_and_ownership`・`check_rejects_a_wrong_reason_on_from_core` ほか | `test result: ok. 11 passed; 0 failed; 0 ignored` |
+| 2 | 3 つの鍵の値（Metal の分岐） | `cargo test -p fandhe-silicon-contract --features backend-metal,test-support --lib custom_port_tests`、同じ形に `graphics` を足した組。名前は `custom_ports_return_the_fixed_value_for_every_capture_and_probe`・`custom_ports_are_outside_every_key_list_table_probe_and_ledger`・`custom_ports_pass_the_common_check`・`other_keys_keep_their_values` | 2 組とも `test result: ok. 4 passed; 0 failed` |
+| 3 | device の `as_custom` | `cargo test -p fandhe-silicon-core --test device_as_custom`、`--features test-support,fault-injection,native-blocking-wait` を足した組。名前は `matching_type_returns_some_and_other_type_returns_none`・`boxed_device_gives_the_same_result`・`two_values_of_the_same_type_both_return_some`・`stub_device_is_returned_as_its_own_type_only` | 1 組目は `3 passed; 0 failed`、2 組目は `6 passed; 0 failed` |
+| 4 | device の `from_custom` | `cargo test -p fandhe-silicon-upper --test custom_device_ports`、`--features native-blocking-wait` を足した組。名前は `custom_device_is_accepted_by_the_upper_layer`・`buffer_from_the_custom_device_can_be_wrapped`・`custom_device_is_returned_as_its_own_type_only`・`wait_blocking_passes_through_the_custom_device` | 1 組目は `3 passed; 0 failed`、2 組目は `4 passed; 0 failed` |
+| 5 | 拡張の口を上書きしない型の返し | 3 の 2 組目の中の `device_without_fault_hooks_gets_the_default_error`・`device_without_native_kernels_gets_unsupported_from_the_probe` | 2 つとも `ok`（`6 passed` の内数） |
+| 6 | core の `from_core` | 1・2 の `check_rejects_a_wrong_reason_on_from_core`・`keys_and_values_are_decided`・`custom_ports_return_the_fixed_value_for_every_capture_and_probe`。device の要る側は `custom_ports_return_the_fixed_value_over_the_device`（4/6）・`custom_ports_return_the_fixed_value_over_the_public_api`・`custom_ports_are_absent_from_every_query_list`（5/6） | 1・2 の分は `ok`。device の要る 3 つの名前と入力は (7) の `git grep`（`--ignored` は付けていない） |
+| 7 | `#[ignore]` 付きの試験の宣言 | `backend_metal.rs` の `custom_port_device_tests` の範囲と `crates/contract/tests/backend_metal_custom_ports.rs` で `grep -c '^[[:space:]]*#\[test\]'`、`grep -c '^[[:space:]]*#\[ignore'`。名前は下の `git grep` | どちらも `#[test]` は 4、`#[ignore` は 4 |
+| 8 | 型検査 | `make darwin-clippy`、`cargo clippy -p fandhe-silicon-contract --all-targets --features backend-metal,test-support -- -D warnings` | どちらも終了コード 0 |
+| 9 | unsafe の差 0 | 5 つの squash それぞれで `git diff -U0 <c>^ <c> -- '*.rs'` からコメント行を除き `unsafe` を数える。`cargo test -p fandhe-silicon-contract --features backend-metal --test backend_metal_unsafe_count` | 5 つとも 0。個数の試験は `1 passed; 0 failed` |
+| 10 | 依存の差 0 | 5 つの squash で `git diff --stat <c>^ <c> -- Cargo.lock deps-approved.toml crates/core/Cargo.toml crates/exec/Cargo.toml crates/upper/Cargo.toml`。`crates/contract/Cargo.toml` の足した行。`make deps-check` | 出力なし。`crates/contract/Cargo.toml` は 5/6 の `[[test]]` の 1 節（`backend_metal_custom_ports`、`required-features = ["backend-metal", "test-support"]`）だけ。`make deps-check` は終了コード 0 |
+| 11 | main の push の CI | `gh run view 48223321967 --json conclusion,headSha,jobs`。`e79eaeae` は headSha | run 48223321967 の conclusion `success`、headSha `e79eaeaeaf7ca414ede5bdcd4547748ccd9b6f95`。`make verify (fmt + clippy + test)`・`make verify + build-profiles (macos-latest)`・`make deny (cargo-deny)`・`make check`・`ci-complete` が `success` |
+
+(9)(10) の `<c>` は 1/6〜5/6 の squash（`8cdbadc4`・`740e86fe`・`8969b9a0`・`43c24a1a`・`e79eaeae`）。
+
+(6)(7) の出力（`git grep -n "fn <名前>…" b947d847 -- crates/core/tests/device_as_custom.rs crates/core/tests/capability_custom_ports.rs crates/upper/tests/custom_device_ports.rs crates/contract/src/backend_metal.rs crates/contract/tests/backend_metal_custom_ports.rs`。上の表の名前をすべて並べた）。
+
+```text
+b947d847:crates/contract/src/backend_metal.rs:8557:    fn custom_ports_return_the_fixed_value_for_every_capture_and_probe() {
+b947d847:crates/contract/src/backend_metal.rs:8579:    fn custom_ports_are_outside_every_key_list_table_probe_and_ledger() {
+b947d847:crates/contract/src/backend_metal.rs:8616:    fn custom_ports_pass_the_common_check() {
+b947d847:crates/contract/src/backend_metal.rs:8655:    fn other_keys_keep_their_values() {
+b947d847:crates/contract/src/backend_metal.rs:14352:        fn custom_ports_return_the_fixed_value_over_the_device() {
+b947d847:crates/contract/src/backend_metal.rs:14372:        fn metal_devices_return_only_to_their_own_type() {
+b947d847:crates/contract/src/backend_metal.rs:14390:        fn a_user_device_returns_to_its_own_type() {
+b947d847:crates/contract/src/backend_metal.rs:14405:        fn custom_port_queries_do_not_change_with_device_state() {
+b947d847:crates/contract/tests/backend_metal_custom_ports.rs:85:fn custom_ports_return_the_fixed_value_over_the_public_api() {
+b947d847:crates/contract/tests/backend_metal_custom_ports.rs:97:fn metal_device_does_not_return_to_a_user_type() {
+b947d847:crates/contract/tests/backend_metal_custom_ports.rs:106:fn a_user_device_returns_to_its_own_type() {
+b947d847:crates/contract/tests/backend_metal_custom_ports.rs:118:fn custom_ports_are_absent_from_every_query_list() {
+b947d847:crates/core/tests/capability_custom_ports.rs:47:fn keys_and_values_are_decided() {
+b947d847:crates/core/tests/capability_custom_ports.rs:79:fn keys_are_distinct_and_outside_key_lists() {
+b947d847:crates/core/tests/capability_custom_ports.rs:92:fn values_pass_the_common_capability_rules() {
+b947d847:crates/core/tests/capability_custom_ports.rs:113:fn check_accepts_the_stub_device_for_every_profile_and_ownership() {
+b947d847:crates/core/tests/capability_custom_ports.rs:145:fn check_rejects_a_wrong_reason_on_from_core() {
+b947d847:crates/core/tests/device_as_custom.rs:238:fn matching_type_returns_some_and_other_type_returns_none() {
+b947d847:crates/core/tests/device_as_custom.rs:251:fn boxed_device_gives_the_same_result() {
+b947d847:crates/core/tests/device_as_custom.rs:258:fn two_values_of_the_same_type_both_return_some() {
+b947d847:crates/core/tests/device_as_custom.rs:266:fn stub_device_is_returned_as_its_own_type_only() {
+b947d847:crates/core/tests/device_as_custom.rs:282:fn device_without_fault_hooks_gets_the_default_error() {
+b947d847:crates/core/tests/device_as_custom.rs:294:fn device_without_native_kernels_gets_unsupported_from_the_probe() {
+b947d847:crates/upper/tests/custom_device_ports.rs:70:fn custom_device_is_accepted_by_the_upper_layer() {
+b947d847:crates/upper/tests/custom_device_ports.rs:82:fn buffer_from_the_custom_device_can_be_wrapped() {
+b947d847:crates/upper/tests/custom_device_ports.rs:93:fn custom_device_is_returned_as_its_own_type_only() {
+b947d847:crates/upper/tests/custom_device_ports.rs:101:fn wait_blocking_passes_through_the_custom_device() {
+```
