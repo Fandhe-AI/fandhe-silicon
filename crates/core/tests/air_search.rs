@@ -473,3 +473,111 @@ fn unknown_token_in_call_is_rejected() {
         AirSearchError::UnparsedCall
     );
 }
+// 実行時に書き出した archive の件数と判定。
+use fandhe_silicon_core::air_search::{AirArchiveVerdict, count_bytes, judge_archive};
+
+#[test]
+fn count_bytes_boundaries() {
+    assert_eq!(count_bytes(b"abc", ""), 0);
+    assert_eq!(count_bytes(b"", "a"), 0);
+    assert_eq!(count_bytes(b"ab", "abc"), 0);
+    assert_eq!(count_bytes(b"aaaa", "aa"), 2);
+    assert_eq!(count_bytes(b"aaa", "aa"), 1);
+    assert_eq!(count_bytes(b"xair.fma.f16\0yair.fma.f16", "air.fma.f16"), 2);
+    assert_eq!(count_bytes(b"air.fma.f16x", "air.fma.f16"), 1);
+}
+
+fn archive_counts(n: [u64; 4], g: [u64; 4]) -> Vec<(&'static str, AirRoute, u64)> {
+    let mut v = Vec::new();
+    for (i, p) in OP_PATTERNS.iter().enumerate() {
+        v.push((p.id, AirRoute::N, n[i]));
+        v.push((p.id, AirRoute::G, g[i]));
+    }
+    v
+}
+
+#[test]
+fn archive_verdict_consistent() {
+    let v = judge_archive(&archive_counts([1, 2, 3, 4], [0; 4]));
+    assert_eq!(v, Ok(AirArchiveVerdict::Consistent));
+}
+
+#[test]
+fn archive_verdict_contradicts_on_any_g() {
+    for i in 0..4 {
+        let mut g = [0; 4];
+        g[i] = 1;
+        assert_eq!(
+            judge_archive(&archive_counts([1; 4], g)),
+            Ok(AirArchiveVerdict::Contradicts)
+        );
+    }
+}
+
+#[test]
+fn archive_verdict_not_observable_on_any_n_zero() {
+    for i in 0..4 {
+        let mut n = [1; 4];
+        n[i] = 0;
+        assert_eq!(
+            judge_archive(&archive_counts(n, [0; 4])),
+            Ok(AirArchiveVerdict::NotObservable)
+        );
+    }
+}
+
+#[test]
+fn archive_verdict_contradicts_before_not_observable() {
+    assert_eq!(
+        judge_archive(&archive_counts([0; 4], [1, 0, 0, 0])),
+        Ok(AirArchiveVerdict::Contradicts)
+    );
+}
+
+#[test]
+fn archive_verdict_ignores_input_order() {
+    let mut v = archive_counts([1, 2, 3, 4], [0; 4]);
+    v.reverse();
+    assert_eq!(judge_archive(&v), Ok(AirArchiveVerdict::Consistent));
+}
+
+#[test]
+fn archive_counts_must_be_complete() {
+    let full = archive_counts([1; 4], [0; 4]);
+    assert_eq!(
+        judge_archive(&[]),
+        Err(AirSearchError::ArchiveCountsIncomplete)
+    );
+    assert_eq!(
+        judge_archive(&full[..7]),
+        Err(AirSearchError::ArchiveCountsIncomplete)
+    );
+    let mut dup = full.clone();
+    dup.push(full[0]);
+    assert_eq!(
+        judge_archive(&dup),
+        Err(AirSearchError::ArchiveCountsIncomplete)
+    );
+    let mut swapped = full[..7].to_vec();
+    swapped.push(full[0]);
+    assert_eq!(
+        judge_archive(&swapped),
+        Err(AirSearchError::ArchiveCountsIncomplete)
+    );
+    let mut unknown = full.clone();
+    unknown[0].0 = "no-such-op";
+    assert_eq!(
+        judge_archive(&unknown),
+        Err(AirSearchError::UnknownPatternId)
+    );
+}
+
+#[test]
+fn archive_texts_are_fixed() {
+    assert_eq!(AirArchiveVerdict::Consistent.as_str(), "consistent");
+    assert_eq!(AirArchiveVerdict::NotObservable.as_str(), "not-observable");
+    assert_eq!(AirArchiveVerdict::Contradicts.as_str(), "contradicts");
+    let e = AirSearchError::ArchiveCountsIncomplete;
+    assert_eq!(e.to_string(), e.as_str());
+    assert_eq!(e.as_str(), "archive counts are incomplete");
+}

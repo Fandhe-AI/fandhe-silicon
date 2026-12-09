@@ -10,6 +10,8 @@ use fandhe_silicon_core::air_search::{
     ATOMIC_ADD_PATTERN, F16_FMA_PATTERN, SUBGROUP_SUM_F32_PATTERN, SUBGROUP_SUM_U32_PATTERN,
 };
 
+use fandhe_silicon_core::air_search::{AirArchiveVerdict, AirRoute, OP_PATTERNS, count_bytes};
+
 /// 実行時と同じバイトの N・G のカーネルのソース。
 const NATIVE_KERNELS_SOURCE: &str = include_str!("backend_metal/native_kernels.metal");
 
@@ -69,12 +71,41 @@ fn disassemble_args(air: &Path) -> Vec<OsString> {
     args
 }
 
+/// archive のバイト列から、4 操作 × N・G の件数を `ENTRY_TABLE` の順に数える。
+///
+/// `archives` は `(入口名, バイト列)`。8 入口のどれかが無ければ `None`。
+fn archive_counts(archives: &[(&str, &[u8])]) -> Option<Vec<(&'static str, AirRoute, u64)>> {
+    let mut out = Vec::with_capacity(ENTRY_TABLE.len() * 2);
+    for (id, n_entry, g_entry) in ENTRY_TABLE {
+        let symbol = OP_PATTERNS.iter().find(|p| p.id == id)?.symbol;
+        for (route, entry) in [(AirRoute::N, n_entry), (AirRoute::G, g_entry)] {
+            let bytes = archives.iter().find(|(name, _)| *name == entry)?.1;
+            out.push((id, route, count_bytes(bytes, symbol)));
+        }
+    }
+    Some(out)
+}
+
+/// 件数の 1 行。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn archive_count_line(op: &str, route: AirRoute, count: u64) -> String {
+    format!("op={op} route={} archive_count={count}", route.as_str())
+}
+
+/// 判定の 1 行。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn archive_verdict_line(verdict: AirArchiveVerdict) -> String {
+    format!("archive_verdict={}", verdict.as_str())
+}
+
 #[cfg(test)]
 mod pure_tests {
     use std::collections::HashSet;
     use std::path::Path;
 
-    use fandhe_silicon_core::air_search::{OP_PATTERNS, judge_routes, route_line, search};
+    use fandhe_silicon_core::air_search::{
+        OP_PATTERNS, judge_archive, judge_routes, route_line, search,
+    };
 
     use super::*;
 
@@ -145,6 +176,88 @@ mod pure_tests {
         .map(OsString::from)
         .collect();
         assert_eq!(args, expected);
+    }
+
+    /// 合成の archive。N の入口には symbol を埋め、`broken_g` / `blank_n` の添字で G に埋める・N から外す。
+    fn synthetic_archives(
+        broken_g: Option<usize>,
+        blank_n: Option<usize>,
+    ) -> Vec<(&'static str, Vec<u8>)> {
+        let mut out = Vec::new();
+        for (i, (_, n, g)) in ENTRY_TABLE.iter().enumerate() {
+            let symbol = OP_PATTERNS[i].symbol;
+            let n_bytes = if blank_n == Some(i) {
+                b"\0\0".to_vec()
+            } else {
+                format!("\0{symbol}\0").into_bytes()
+            };
+            let g_bytes = if broken_g == Some(i) {
+                format!("\0{symbol}\0").into_bytes()
+            } else {
+                b"\0\0".to_vec()
+            };
+            out.push((*n, n_bytes));
+            out.push((*g, g_bytes));
+        }
+        out
+    }
+
+    fn verdict_of(archives: &[(&'static str, Vec<u8>)]) -> AirArchiveVerdict {
+        let refs: Vec<(&str, &[u8])> = archives.iter().map(|(n, b)| (*n, b.as_slice())).collect();
+        let counts = archive_counts(&refs).expect("counts");
+        assert_eq!(counts.len(), 8);
+        judge_archive(&counts).expect("judge")
+    }
+
+    #[test]
+    fn archive_counts_follow_entry_table_order() {
+        let archives = synthetic_archives(None, None);
+        let refs: Vec<(&str, &[u8])> = archives.iter().map(|(n, b)| (*n, b.as_slice())).collect();
+        let counts = archive_counts(&refs).expect("counts");
+        for (i, (id, _, _)) in ENTRY_TABLE.iter().enumerate() {
+            assert_eq!(counts[2 * i], (*id, AirRoute::N, 1));
+            assert_eq!(counts[2 * i + 1], (*id, AirRoute::G, 0));
+        }
+        assert_eq!(verdict_of(&archives), AirArchiveVerdict::Consistent);
+    }
+
+    #[test]
+    fn archive_verdicts_follow_counts() {
+        assert_eq!(
+            verdict_of(&synthetic_archives(Some(2), None)),
+            AirArchiveVerdict::Contradicts
+        );
+        assert_eq!(
+            verdict_of(&synthetic_archives(None, Some(3))),
+            AirArchiveVerdict::NotObservable
+        );
+    }
+
+    #[test]
+    fn archive_counts_missing_entry_is_none() {
+        let archives = synthetic_archives(None, None);
+        let refs: Vec<(&str, &[u8])> = archives
+            .iter()
+            .take(7)
+            .map(|(n, b)| (*n, b.as_slice()))
+            .collect();
+        assert!(archive_counts(&refs).is_none());
+    }
+
+    #[test]
+    fn archive_lines_have_fixed_shape() {
+        assert_eq!(
+            archive_count_line("f16-fma", AirRoute::N, 3),
+            "op=f16-fma route=N archive_count=3"
+        );
+        assert_eq!(
+            archive_count_line("atomic-add", AirRoute::G, 0),
+            "op=atomic-add route=G archive_count=0"
+        );
+        assert_eq!(
+            archive_verdict_line(AirArchiveVerdict::NotObservable),
+            "archive_verdict=not-observable"
+        );
     }
 
     /// 最小の IR。N には呼び出しを置き、`broken_g` の添字の G にも呼び出しを置く。
@@ -276,6 +389,67 @@ mod device {
         assert_eq!(rows.len(), 8);
         for row in &rows {
             assert!(row.ok, "{}", route_line(row));
+        }
+    }
+
+    #[cfg(feature = "artifact-inspection")]
+    mod archive {
+        use fandhe_silicon_core::air_search::judge_archive;
+        use fandhe_silicon_core::capability::BackendKind;
+        use fandhe_silicon_core::device::{
+            DeviceOwnership, DeviceProvider, DeviceRequest, Profile,
+        };
+        use fandhe_silicon_core::execution::MslMathMode;
+
+        use super::*;
+        use crate::backend_metal::MetalDeviceProvider;
+
+        // FB-20
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn runtime_archives_report_name_counts() {
+            let device = match MetalDeviceProvider::request(DeviceRequest {
+                backend: BackendKind::Metal,
+                profile: Profile::ComputeOnly,
+                ownership: DeviceOwnership::ProductIndependent,
+            }) {
+                Ok(d) => d,
+                Err(e) => panic!("request failed: {e:?}"),
+            };
+            let hooks = device.artifact_hooks().expect("artifact hooks");
+            let dir = ScratchDir::new();
+            let mut archives: Vec<(&str, Vec<u8>)> = Vec::new();
+            for (_, n, g) in ENTRY_TABLE {
+                for entry in [n, g] {
+                    let path = dir.0.join(format!("{entry}.archive"));
+                    let bytes = match hooks.compile_and_write_binary_archive(
+                        NATIVE_KERNELS_SOURCE,
+                        entry,
+                        MslMathMode::Safe,
+                        &path,
+                    ) {
+                        Ok(b) => b,
+                        Err(e) => panic!("archive failed for {entry}: {e:?}"),
+                    };
+                    assert!(!bytes.is_empty(), "{entry}");
+                    assert_eq!(
+                        bytes,
+                        std::fs::read(&path).expect("read archive"),
+                        "{entry}"
+                    );
+                    archives.push((entry, bytes));
+                }
+            }
+            let refs: Vec<(&str, &[u8])> =
+                archives.iter().map(|(n, b)| (*n, b.as_slice())).collect();
+            let counts = archive_counts(&refs).expect("all entries present");
+            for (op, route, count) in &counts {
+                println!("{}", archive_count_line(op, *route, *count));
+            }
+            match judge_archive(&counts) {
+                Ok(v) => println!("{}", archive_verdict_line(v)),
+                Err(e) => panic!("judge failed: {}", e.as_str()),
+            }
         }
     }
 }
