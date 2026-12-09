@@ -183,3 +183,82 @@ fn three_indices_detect_a_swap_and_a_replacement() {
     replaced[K - 1].0 = u32::MAX;
     assert_eq!(three_indices(&base, &replaced).1, 2);
 }
+
+/// 上位の件数 `k` を受ける部分 Top-k。
+fn top_k_of(scores: &[f32], k: usize) -> Vec<(u32, f32)> {
+    let mut out = vec![(7u32, 7.0f32); k];
+    let r = DefaultCpuOps.topk_partial_scalar(scores, k, &mut out);
+    assert!(r.is_ok());
+    out
+}
+
+/// スコアの降順、同点はスロット番号の昇順に並べたスロット番号の列。
+fn slot_order(scores: &[f32]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..scores.len()).collect();
+    order.sort_by(|&i, &j| scores[j].total_cmp(&scores[i]).then(i.cmp(&j)));
+    order
+}
+
+/// 2 つのスコア列の先頭 `k` 件のスロットの集合が違う `k` を、昇順に集める。
+fn sets_differ_at(a: &[f32], b: &[f32]) -> Vec<usize> {
+    let order_a = slot_order(a);
+    let order_b = slot_order(b);
+    let mut in_a = vec![false; a.len()];
+    let mut in_b = vec![false; a.len()];
+    let mut diff = 0_usize;
+    let mut ks = Vec::new();
+    for (i, (&x, &y)) in order_a.iter().zip(&order_b).enumerate() {
+        in_a[x] = true;
+        if in_b[x] {
+            diff -= 1;
+        } else {
+            diff += 1;
+        }
+        in_b[y] = true;
+        if in_a[y] {
+            diff -= 1;
+        } else {
+            diff += 1;
+        }
+        if diff > 0 {
+            ks.push(i + 1);
+        }
+    }
+    ks
+}
+
+// PARITY-24
+/// 同じ 2 つのスコア列で `k` を動かし、境界の差が丸め差より小さい `k` で上位の集合が変わることを確かめる（TASK-998）。
+#[test]
+fn boundary_gap_below_rounding_changes_the_top_set() {
+    let (matrix, query) = chain_input();
+    let scalar = scalar_scores(&matrix, &query);
+    let lanes = four_lane_scores(&matrix, &query);
+    assert_eq!(
+        sets_differ_at(&scalar, &lanes),
+        vec![
+            2177, 2286, 3196, 3399, 3745, 7106, 12740, 13794, 14864, 16123, 18945
+        ]
+    );
+
+    let k = 2177;
+    let top_scalar = top_k_of(&scalar, k);
+    let top_lanes = top_k_of(&lanes, k);
+    assert_eq!(three_indices(&top_scalar, &top_lanes), (2176, 2, 403));
+    let set_s: BTreeSet<u32> = top_scalar.iter().map(|e| e.0).collect();
+    let set_l: BTreeSet<u32> = top_lanes.iter().map(|e| e.0).collect();
+    assert_eq!(set_s.difference(&set_l).copied().collect::<Vec<_>>(), [39]);
+    assert_eq!(
+        set_l.difference(&set_s).copied().collect::<Vec<_>>(),
+        [15994]
+    );
+
+    let mut sorted = scalar.clone();
+    sorted.sort_by(|a, b| b.total_cmp(a));
+    let gap = sorted[k - 1] - sorted[k];
+    assert_eq!(gap, 9.536743e-7_f32);
+    assert!(gap < 1.0e-6_f32);
+    assert!(gap < max_abs_diff(&scalar, &lanes));
+
+    assert_eq!(three_indices(&top_k(&scalar), &top_k(&lanes)).1, 0);
+}
