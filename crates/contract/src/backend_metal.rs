@@ -23703,6 +23703,57 @@ mod imp {
                 }
             }
 
+            /// TASK-487 のポインタ。`GEMM_8X8X8` を既定のオプションの `Msl` で作って投入し、
+            /// CPU の参照との最大絶対誤差を標準出力に 1 行出す。誤差は判定に使わない。
+            // ART-13
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn default_msl_gemm_dispatch_reports_error_against_reference() {
+                use crate::backend_metal::gemm8_check::{
+                    SIDE, inputs, max_abs_error, reference, report_line,
+                };
+                let device = new_device();
+                let (a, b) = inputs();
+                let expected = reference(&a, &b);
+                let to_words =
+                    |values: &[f32]| -> Vec<u32> { values.iter().map(|v| v.to_bits()).collect() };
+                let p = device
+                    .create_pipeline(
+                        PipelineInput::Msl {
+                            source: GEMM_8X8X8,
+                            entry_point: "gemm8",
+                        },
+                        &BindingLayout::new(vec![0, 1, 2]),
+                    )
+                    .expect("create_pipeline");
+                let a_buf = buffer_of(&device, &to_words(&a));
+                let b_buf = buffer_of(&device, &to_words(&b));
+                let c_buf = zeroed(&device, (SIDE * SIDE) as u64);
+                let mut enc = device.create_encoder();
+                device
+                    .dispatch_ex(
+                        &mut enc,
+                        &p,
+                        &[
+                            Binding::new(0, &a_buf, 0),
+                            Binding::new(1, &b_buf, 0),
+                            Binding::new(2, &c_buf, 0),
+                        ],
+                        &[],
+                        [1, 1, 1],
+                        [SIDE as u32, SIDE as u32, 1],
+                        &[],
+                    )
+                    .expect("dispatch_ex");
+                submit_and_wait(&device, enc);
+                let out: Vec<f32> = read_u32s(&device, &c_buf, (SIDE * SIDE) as u64)
+                    .into_iter()
+                    .map(f32::from_bits)
+                    .collect();
+                assert_eq!(out.len(), SIDE * SIDE);
+                println!("{}", report_line("Default", max_abs_error(&expected, &out)));
+            }
+
             /// COMP-5・COMP-27 のポインタ。定数の slot が配置に含まれ、カーネルがその値を読む。
             #[test]
             #[ignore = "touches the Metal device; run only in a dedicated device session"]
@@ -39449,7 +39500,7 @@ mod gemm8_check {
         error < SAFE_MAX_ABS_ERROR
     }
 
-    /// 誤差の 1 行。
+    /// 誤差の 1 行。`mode` は `Safe`・`Fast`・`Default`（既定のオプションの `Msl`）のどれか。
     pub(super) fn report_line(mode: &str, error: f32) -> String {
         format!("gemm8 math_mode={mode} max_abs_error={error:e}")
     }
@@ -39505,6 +39556,14 @@ mod gemm8_check {
             assert!(!safe_is_within_tolerance(1.1e-3));
             assert!(!safe_is_within_tolerance(f32::INFINITY));
             assert!(!safe_is_within_tolerance(f32::NAN));
+        }
+
+        #[test]
+        fn report_line_names_the_default_msl() {
+            assert_eq!(
+                report_line("Default", 0.0),
+                "gemm8 math_mode=Default max_abs_error=0e0"
+            );
         }
 
         #[test]
