@@ -290,7 +290,7 @@ make darwin-clippy
 | `draw_rejects_a_layout_slot_the_draw_does_not_use` | `slots: [0, 1]` に `draw`・`draw_ex(.., &[])`。文に `slot 1 of the binding layout is not used by the draw` |
 | `draw_rejects_a_layout_without_the_vertex_buffer_slot` | `slots: [1]`。文に `slot 0 is not in the binding layout` |
 | `draw_ex_accepts_a_constant_total_of_exactly_the_limit_and_rejects_one_more` | `slots: [0, 1, 2]`。定数の合計 4096 バイトは記録され、4097 バイトは `constants total` の文で拒まれる |
-| `draw_rejects_slots_that_do_not_match_the_layout`（契約テスト） | 上の 3 つの拒否を公開の口から呼ぶ |
+| `draw_rejects_slots_that_do_not_match_the_layout`（契約テスト） | 上の 3 つの拒否を公開の口から呼ぶ（`slots: [1]` の頂点バッファ slot の欠落を含む） |
 | `draw_ex_accepts_a_constant_total_of_exactly_the_limit_and_rejects_one_more`（契約テスト） | 合計の境を公開の口から呼ぶ |
 
 確かめ方（device は要らない。`--ignored` は付けない）:

@@ -25248,6 +25248,17 @@ mod imp {
                 "{msg}"
             );
             assert_eq!(drawn(&device, &encoder).len(), 1);
+            assert_eq!(
+                device.draw_ex(
+                    &mut encoder,
+                    &pipeline,
+                    &buffer,
+                    3,
+                    &[ConstantBinding::new(1, &a), ConstantBinding::new(2, &b)]
+                ),
+                Ok(())
+            );
+            assert_eq!(drawn(&device, &encoder).len(), 2);
         }
     }
     /// 描画先の作成の 2 つの口が Metal の device の上で作るテクスチャの形を確かめる、device に触る試験専用の module

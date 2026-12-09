@@ -359,6 +359,18 @@ fn draw_rejects_slots_that_do_not_match_the_layout() {
         "draw_ex: ",
         "slot 1 is not in the binding layout",
     );
+    let no_vertex_slot = pipeline_with_slots(device.as_ref(), "bare_vertex", vec![1]);
+    assert_rejected(
+        ops.draw_ex(
+            &mut encoder,
+            &no_vertex_slot,
+            &buffer,
+            3,
+            &[ConstantBinding::new(1, &bytes)],
+        ),
+        "draw_ex: ",
+        "slot 0 is not in the binding layout",
+    );
     assert_rejected(
         ops.draw(&mut encoder, &both, &buffer, 3),
         "draw: ",
