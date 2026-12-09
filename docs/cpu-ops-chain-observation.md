@@ -25,9 +25,6 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
     - (ii) スロットの集合の対称差の件数（`BTreeSet` の `symmetric_difference`）
     - (iii) スコアの `to_bits()` の位置ごとの一致の件数
 - `max_abs_diff`: 2 つの列の差の絶対値の最大を返す。
-- `top_k_of`: 上位の件数 `k` を受けて `topk_partial_scalar` を呼ぶ。
-- `slot_order`: スロット番号を、スコアの降順（`total_cmp`）、同点はスロット番号の昇順に並べる。
-- `sets_differ_at`: 2 つの列の先頭 `k` 件のスロットの集合が違う `k` を、昇順に集める。
 
 ### 試験
 
@@ -49,6 +46,14 @@ private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks
 ## 境界の差を小さくした入力の試験（2/4）
 
 この節の試験は #14736（PR #21962）。
+
+### 補助の関数
+
+この節の試験だけが使う。
+
+- `top_k_of`: 上位の件数 `k` を受けて `topk_partial_scalar` を呼ぶ。
+- `slot_order`: スロット番号を、スコアの降順（`total_cmp`）、同点はスロット番号の昇順に並べる。
+- `sets_differ_at`: 2 つの列の先頭 `k` 件のスロットの集合が違う `k` を、昇順に集める。
 
 ### 試験
 
