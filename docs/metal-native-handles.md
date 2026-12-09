@@ -36,6 +36,7 @@ private spec 側の記録に従う（ポインタのみ）。TASK-198 の 2/7。
 ```text
 cargo test -p fandhe-silicon-contract --features backend-metal,test-support --lib native_port_tests
 cargo test -p fandhe-silicon-contract --features backend-metal,test-support,native-handles,graphics --lib native_port_tests
+cargo test -p fandhe-silicon-contract --features backend-metal,test-support,native-handles --lib native_port_tests
 cargo test -p fandhe-silicon-contract --test feature_default_scope
 ```
 
