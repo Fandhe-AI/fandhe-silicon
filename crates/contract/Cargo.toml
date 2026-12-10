@@ -565,5 +565,9 @@ required-features = ["cpu-ops", "test-support"]
 name = "cpu_ops_public_surface"
 required-features = ["cpu-ops"]
 
+[[test]]
+name = "error_scope_contract"
+required-features = ["fault-injection"]
+
 [lints]
 workspace = true

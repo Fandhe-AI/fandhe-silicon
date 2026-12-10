@@ -473,3 +473,7 @@ required-features = ["test-support", "native-blocking-wait"]
 [[test]]
 name = "native_kernel_device_default"
 required-features = ["native-blocking-wait"]
+
+[[test]]
+name = "error_scope_rows"
+required-features = ["fault-injection"]

@@ -104,3 +104,43 @@ TASK-140 の 3/5。`crates/core/src/fault/stub.rs` の `FaultStub`（feature `fa
 cargo test -p fandhe-silicon-core --features fault-injection --lib fault::stub
 cargo test -p fandhe-silicon-core --all-features --test validation_intake --test fault_validation_report
 ```
+
+## 共通の crate と契約の crate の項目ごとの試験（4/5）
+
+TASK-140 の 4/5。公開のパスだけで、捕捉されなかったエラーの口・範囲・見本の配送の順を試験で確かめる。項目のポインタは試験のコメントにだけ置く。
+
+### 共通の crate（`crates/core/tests/error_scope_rows.rs`）
+
+| 試験 | 入力 | 期待 |
+| ---- | ---- | ---- |
+| `uncaptured_report_reaches_the_callback` | 範囲なし・検証の口なし・捕捉されなかったエラーの口あり | `ValidationFailed` が 1 回届く |
+| `uncaptured_report_is_retained_without_callback` | 未登録で 67 件報告 | 先頭 64 件を古い順に読め、超えた 3 件は件数になる。2 回目の取り出しは空 |
+| `validation_callback_takes_precedence_over_uncaptured` | 検証の口と捕捉されなかったエラーの口の両方を登録 | 検証の口だけへ届く |
+| `open_scope_captures_before_both_callbacks` | `Validation` の範囲を開いて報告 | `pop` で返り、2 つの口へは届かない |
+| `mismatched_scope_is_skipped` | `OutOfMemory`・`Internal` の範囲だけ | 範囲は捕捉せず口へ届く |
+| `returned_error_is_copied_into_matching_scope` | `ErrorRouter` の `record_returned` | `pop` で返り、口・保持へは行かない |
+| `pop_is_synchronous_and_returns_none_when_empty` | 空の範囲の `pop` | `Ok(None)` |
+| `pop_out_of_order_is_rejected` | 最も内側でない `pop` | `InvalidArgument`。内側はその後も使える |
+| `dropped_scope_moves_value_outward` | 内側を `pop` せず `drop` | 外側へ移る。外側なしは未登録なら保持、登録済みなら次の `FaultHooks` の呼び出しで届く |
+| `scope_values_are_contract_errors` | 範囲が返す値 | `ContractError` として比べられる |
+| `user_provider_reports_failure_as_device_unavailable` | 利用者の `DeviceProvider` の失敗 | `DeviceUnavailable` で受けられる |
+| `scopes_are_per_thread` | 別スレッドで開いた範囲 | このスレッドの報告を捕捉しない（wasm32 では対象外） |
+| `device_lost_is_not_routed` | `simulate_device_lost` | 範囲・口・保持のどれにも値が入らない |
+
+### 契約の crate（`crates/contract/tests/error_scope_contract.rs`）
+
+feature `fault-injection` の転送で、同じ公開のパスから 4 本を確かめる。
+
+| 試験 | 期待 |
+| ---- | ---- |
+| `uncaptured_report_reaches_the_callback` | 口へ届く |
+| `open_scope_captures_before_both_callbacks` | 範囲が先に捕捉する |
+| `pop_out_of_order_is_rejected` | `InvalidArgument`。内側はその後も使える |
+| `user_provider_reports_failure_as_device_unavailable` | `DeviceUnavailable` を受けられる |
+
+### 確かめ方
+
+```sh
+cargo test -p fandhe-silicon-core --features fault-injection --test error_scope_rows
+cargo test -p fandhe-silicon-contract --features fault-injection --test error_scope_contract
+```
