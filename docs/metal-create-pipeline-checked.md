@@ -136,3 +136,36 @@ test backend_metal::imp::device_tests::dispatch::metallib::a_dtype_only_mismatch
 test backend_metal::imp::device_tests::dispatch::metallib::c1_and_c3_are_rejected_before_compilation_through_the_msl_entry ... ignored, touches the Metal device; run only in a dedicated device session
 test backend_metal::imp::device_tests::dispatch::metallib::gemm_relu_and_topk_pass_c2_through_both_checked_entries ... ignored, touches the Metal device; run only in a dedicated device session
 ```
+
+## コンパイルの数えと dtype の対応の全組の試験（TASK-570 の 1/4）
+
+記録の正は private spec 側（TASK-570。ポインタのみ）。
+
+### 所在
+
+| 項目 | 所在 | 確かめ方 |
+| ---- | ---- | -------- |
+| 数えの欄 | `MetalDevice` の `compile_function_calls`（`#[cfg(test)]`）。`compile_function` が `newLibraryWithSource_options_error` を呼ぶ直前に 1 つ増やす | `grep -n compile_function_calls crates/contract/src/backend_metal.rs` |
+| device の要る試験 | `backend_metal::imp::device_tests::compile_count`（`#[ignore]` 付き） | `grep -n "mod compile_count" crates/contract/src/backend_metal.rs` |
+| device に触らない試験 | `backend_metal::reflected_dtype_pair_tests` | `grep -n "mod reflected_dtype_pair_tests" crates/contract/src/backend_metal.rs` |
+
+数えは試験のビルドにだけ存在し、製品のビルドと公開面には何も足していない。
+
+### 試験
+
+| 試験 | 入力 | 確かめる値 |
+| ---- | ---- | ---------- |
+| `c1_and_c3_rejections_never_compile_and_a_matching_declaration_compiles_once` | MSL の入口。宣言が少ない・多い（C1）、次元数が違う（C3）、整った宣言 | 拒否 3 通りでは `C1:`・`C3:` の `InvalidArgument` で、コンパイルの回数と表の件数が変わらない。整った宣言ではどちらも 1 増える |
+| `every_dtype_and_reflected_type_pair_passes_only_when_they_correspond` | 宣言の `DType` 5 値と reflection の要素の型 5 値の 25 組を、バイト長が `Bytes` と `Unchecked` の 2 通りで | 対応する組だけが通り、ほかは `C2:` の `InvalidArgument`。`expected_data_type` も同じ対を返す |
+| `struct_reflection_passes_every_dtype` | reflection の型が `Struct`、宣言の `DType` 5 値 | バイト長が `Bytes`（要素の大きさ）でも `Unchecked` でも通る |
+
+型の対応は `F32`→`Float`・`F16`→`Half`・`U32`→`UInt`・`I32`→`Int`・`Bool`→`Bool`。`Struct` は型を比べずバイト長だけを比べ、`Unchecked` はバイト長を比べない。
+
+### 確かめ方
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-metal --lib backend_metal::reflected_dtype_pair_tests
+cargo test -p fandhe-silicon-contract --features backend-metal --lib backend_metal::imp::device_tests::compile_count
+```
+
+2 本目は macOS 以外では対象が無く、macOS では `--ignored` を付けない限り ignored になる。
