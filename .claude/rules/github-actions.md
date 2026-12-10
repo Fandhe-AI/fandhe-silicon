@@ -2,7 +2,7 @@
 paths:
   - ".github/workflows/**"
 description: >
-  GitHub Actions ワークフローを編集する際の方針。runner 方針（public は GitHub ホステッド）、必須チェックと
+  GitHub Actions ワークフローを編集する際の方針。runner 方針（public は GitHub ホステッド。軽量の job は `gha-light-public` 可）、必須チェックと
   集約ジョブ、発火条件、ジョブ追加チェックリスト、既存ジョブへ検査を足すときの枠、キャッシュ方針（保存は main のみ・キー設計・容量）、
   所要時間の計測方法を規定する。
 ---
@@ -11,7 +11,7 @@ description: >
 
 ## runner 方針
 
-- 本リポは **public**。runner は GitHub ホステッド（`ubuntu-latest`）を使う
+- 本リポは **public**。runner は GitHub ホステッド（`ubuntu-latest`）を使う（軽量の job は下の `gha-light-public` の例外）
 - 例外: `ci.yml` の `test-hooks-macos`（check 名 `hook script tests (macos-latest)`）は macOS の BSD 系挙動と標準 bash 3.2 を検証するため `macos-latest` の単独ジョブにする。ubuntu 側の `test-hooks` も matrix から外し、`runs-on: ubuntu-latest` と `name: "hook script tests (ubuntu-latest)"` のリテラルの単独ジョブにする（check 名は 2 件とも不変。job 単位の `if` で skip するジョブは matrix にしない。「発火条件」）
 - 例外: `ci.yml` の `wasm-arm64`（check 名 `wasm32 build + size + node (ubuntu-24.04-arm)`）は、wasm32 のビルド・glue 込みの量・Node での照合を、版固定の Node と wasm-bindgen の CLI を入れた arm64 の `ubuntu-24.04-arm`（public リポの標準の GitHub ホステッド runner）で流す。`wasm/node/cases.json` に wasm の出力をネイティブの NEON の参照と比べる行があり、その参照は aarch64 のビルドでだけ作られるため（Apple 固有の検証ではない）。キャッシュは使わない。macOS の runner の待ちを減らすため macOS から移した（2026-11-30。旧ジョブ `wasm-macos`・check 名 `wasm32 build + size + node (macos-latest)`）。`ubuntu-24.04-arm` は `scripts/ci-frame-check.sh` の `ALLOWED_LABELS`（runner のラベルの単一宣言点）と `scripts/test-ci-frame-check.sh` の fixture に足す（足すのはこの 1 件だけで、このジョブのため）。版固定の Node と wasm-bindgen の CLI の SHA256 は linux-arm64（`aarch64-unknown-linux-gnu`）の資産で取り直す（版と SHA256 の検証は省かない）
 - 例外: `ci.yml` の `verify-macos`（check 名 `make verify + build-profiles (macos-latest)`）は、macOS でだけ有効になる Metal の背後実装をビルド・lint・device の要らない試験で確かめる。PR では job 単位の `if` で起動せず、main への push でだけ起動する（「発火条件」。2026-12-08）。PR で macOS 向けの lint を失わないよう、`verify` ジョブが `rustup target add aarch64-apple-darwin` の後に `make darwin-clippy`（型検査だけ）を流す。device の要る試験は流さない。`make profile-test-count-check`・`make public-api-webgpu-check`・`make measure-verify` も流す。標準の `macos-latest` だけを使い（larger runner のラベルは書かない）、キャッシュは使わない。`ci-complete` の `needs` に入れており、ruleset の必須チェックにも登録している
@@ -22,13 +22,18 @@ description: >
   Fandhe-AI/actions の `ai-review/docs/runner-exception.md` に従い、ここへ書き写さない。
   この provider 専用 runner の例外は review ジョブに閉じ、`preflight`・`post_feedback`・集約の `ai-review-gate` には及ばない。
   これらは既定では `ubuntu-latest`（wrapper の `post-feedback-runner` と `gate-runner` を明示しないときの既定値）で動く。
-- 例外（上の review ジョブの例外とは**別枠の限定的な許可**。ユーザー承認済み 2026-12-09）: `ai-review.yml` の `preflight`・`post_feedback`・集約の `ai-review-gate` に限り、
-  資格情報を持たない軽量の self-hosted runner の public 用（ラベル `gha-light-public`、ランナーグループ `light-public`）を使ってよい。
-  wrapper に書く値は `post-feedback-runner: gha-light-public`（`preflight` と `post_feedback`）と `gate-runner: gha-light-public`（`ai-review-gate`）の 2 つだけで、
-  `runs-on`・`runner`・`runner-label` など他の runner 宣言は従来どおり GitHub ホステッドだけ（review ジョブの runner を `gha-light-public` にしない）。
-  条件・範囲・前提は Fandhe-AI/actions の `docs/runner-policy.md` §3（「本 org の public リポジトリでの任意の指定（2026-12-09）」）と
+- 例外（上の review ジョブの例外とは**別枠の限定的な許可**。ユーザー承認済み: ai-review の `preflight`・`post_feedback`・`ai-review-gate` は 2026-12-09、軽量の job は 2026-12-10）:
+  資格情報を持たない軽量の self-hosted runner の public 用（ラベル `gha-light-public`、ランナーグループ `light-public`）を、次の 2 つに限って使ってよい。
+  - `ai-review.yml` の `preflight`・`post_feedback`・集約の `ai-review-gate`。wrapper に書く値は `post-feedback-runner: gha-light-public`（`preflight` と `post_feedback`）と
+    `gate-runner: gha-light-public`（`ai-review-gate`）の 2 つだけで、`runs-on`・`runner`・`runner-label` など他の runner 宣言は従来どおり GitHub ホステッドだけ
+    （review ジョブの runner を `gha-light-public` にしない）。
+  - 軽量の job の `runs-on: gha-light-public`（GitHub ホステッドの同時実行の枠を空けるため。ビルド・テスト・Docker・sudo・`GITHUB_TOKEN` 以外の secrets を使わない job に限る。
+    `ci.yml` では `check`・`ci-complete`・`pr-title`、`main-red-notify.yml` では `notify`）。`runs-on` は**単独のラベル**で書き、`self-hosted` や配列
+    （`[self-hosted, gha-light-public]`）は使わない（割り当たらない）。`ci-frame-check` の F3 が、この 3 つの job の `ci.yml` だけに許し、ほかの job・matrix の要素には許さない。ビルド・テストを回す job は GitHub ホステッドのままにする。
+  条件・範囲・前提は Fandhe-AI/actions の `docs/runner-policy.md` §3（「本 org の public リポジトリでの任意の指定」）と
   `ai-review/docs/runner-exception.md` に従い、ここへ書き写さない。
-- public で self-hosted を使うと fork PR 経由で任意コードが実行されるため、上の 2 件の承認済みの例外以外に self-hosted を追加しない
+- public で self-hosted を使うと fork PR 経由で任意コードが実行されるため、上の承認済みの例外（review ジョブの provider 専用 runner・`gha-light-public`）以外に self-hosted を追加しない。
+  `self-hosted` ラベルの直書きや、`gha-light-public` 以外のセルフホストのラベルは使わない
 
 ## 必須チェックと集約ジョブ
 
