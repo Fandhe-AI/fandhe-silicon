@@ -14,7 +14,7 @@ spec の本文・決定の内容は転記しない（[spec-confidentiality](../.
 
 | ジョブ ID | 表示名（check 名） | runner | 呼んでいるもの |
 | --------- | ------------------ | ------ | -------------- |
-| `check` | `make check (editorconfig-checker + shellcheck)` | `gha-light-public` | `make check` |
+| `check` | `make check (editorconfig-checker + shellcheck)` | `ubuntu-latest` | `make check` |
 | `test-hooks` | `hook script tests (ubuntu-latest)` | `ubuntu-latest` | `make test-hooks`、`make test-session-record-check`、`make test-metal-session`、`make test-spirv-repro-check` |
 | `test-hooks-macos` | `hook script tests (macos-latest)` | `macos-latest` | `make test-hooks`、macOS の標準 bash 3.2 での `scripts/hooks/test-hooks.sh`・`scripts/test-session-record-check.sh`・`scripts/test-metal-session.sh`、`make test-session-record-check`、`make test-metal-session`、macOS の標準 bash 3.2 での `scripts/test-record-summary.sh` |
 | `verify` | `make verify (fmt + clippy + test)` | `ubuntu-latest` | `make verify`、`make build-profiles`、`make profile-test-count-check`、`make test-profile-test-count-check` |
@@ -28,7 +28,7 @@ spec の本文・決定の内容は転記しない（[spec-confidentiality](../.
 
 | 事実 | 確かめ方 |
 | ---- | -------- |
-| `ci.yml` の `runs-on` は GitHub ホステッドの `ubuntu-latest` と、`wasm-arm64` の `ubuntu-24.04-arm`、`test-hooks-macos`・`verify-macos` の `macos-latest`、軽量の job（`check`・`pr-title`・`ci-complete`）の単独の `gha-light-public` だけ。`self-hosted` の指定は無い | `grep -n -E "runs-on|self-hosted" .github/workflows/ci.yml` |
+| `ci.yml` の `runs-on` は GitHub ホステッドの `ubuntu-latest` と、`wasm-arm64` の `ubuntu-24.04-arm`、`test-hooks-macos`・`verify-macos` の `macos-latest`、軽量の job（`pr-title`・`ci-complete`）の単独の `gha-light-public` だけ。`self-hosted` の指定は無い | `grep -n -E "runs-on|self-hosted" .github/workflows/ci.yml` |
 | `verify-macos` は ruleset の必須チェックに登録している（`ci-complete` の `needs` にも入っている） | `sed -n '/^  ci-complete:/,$p' .github/workflows/ci.yml` |
 | GPU・実機を要るジョブは `ci.yml` に無い | `grep -n -i gpu .github/workflows/ci.yml`（0 件） |
 | `ci-complete` は集約ジョブで、`needs` の結果が success でなければ失敗にする（`pr-title` は `pull_request` 以外でだけ skipped を許す） | `sed -n '/^  ci-complete:/,$p' .github/workflows/ci.yml` |

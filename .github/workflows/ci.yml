@@ -13,9 +13,10 @@
 # PR では起動せず main への push でだけ起動する（利用者の決定 2026-12-08。PR の macOS の待ちでマージが止まるため。skipped は ci-complete が PR のときだけ許容する）。
 #
 # runner: public リポジトリのため GitHub ホステッド（ubuntu-latest。wasm-arm64 は ubuntu-24.04-arm、test-hooks-macos・verify-macos は macos-latest）を使う。
-# 例外: 軽量の job（check・ci-complete・pr-title）は org の public 用の軽量ランナー（gha-light-public）で動かす（ホステッドの同時実行の枠を空けるため。
+# 例外: 軽量の job（ci-complete・pr-title）は org の public 用の軽量ランナー（gha-light-public）で動かす（ホステッドの同時実行の枠を空けるため。
 # 承認済み 2026-12-10。条件は Fandhe-AI/actions の docs/runner-policy.md §3。ビルド・テスト・Docker・sudo・GITHUB_TOKEN 以外の secrets を使わない job に限る。
-# ホステッドへ戻すときは runs-on を ubuntu-latest にする）。
+# ホステッドへ戻すときは runs-on を ubuntu-latest にする）。check は shellcheck を全 scripts/*.sh に対して実行し、軽量ランナーの 1 ジョブ 384 MiB で
+# OOM（signal 9）になるため ubuntu-latest のままにする（2026-12-10 に run で確認）。
 name: CI
 
 on:
@@ -84,7 +85,7 @@ jobs:
   # この出力は起動の条件にも ci-complete の許容にも使っていない（判定の仕組みは残す）。
   check:
     name: "make check (editorconfig-checker + shellcheck)"
-    runs-on: gha-light-public
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
       run: ${{ steps.paths.outputs.run }}
@@ -108,8 +109,8 @@ jobs:
 
       - name: Install pinned lint tools
         # バージョン固定 + SHA256 検証済みのプリビルトバイナリを導入する。
-        # 実行環境に別版の shellcheck が入っていても pin 版を使うため、導入先を
-        # GITHUB_PATH の先頭へ追加して pin 版を優先させる（軽量ランナーには shellcheck は無い）。
+        # ubuntu-latest にはプリインストールの shellcheck があるため、導入先を
+        # GITHUB_PATH の先頭へ追加して pin 版を優先させる。
         # editorconfig-checker の配布物は bin/ec-linux-amd64 のため、scripts/check.sh が
         # 呼ぶコマンド名 editorconfig-checker へリネームして配置する。
         run: |
@@ -140,8 +141,7 @@ jobs:
         # pin 版が PATH 上で優先されていることを確認する（不一致は失敗させる）
         run: |
           set -euo pipefail
-          # head -n1 は 1 行で読み終えて閉じるため、make の出力の書き込みが SIGPIPE で失敗し pipefail で落ちることがある（軽量ランナーで発生）。sed で最後まで読む
-          make --version | sed -n 1p
+          make --version | head -n1
           editorconfig-checker --version
           shellcheck --version
           # リリースバイナリは `v3.6.1` のように v 接頭辞付きで出力する（Homebrew 版は付かない）

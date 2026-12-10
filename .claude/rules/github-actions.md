@@ -28,7 +28,7 @@ description: >
     `gate-runner: gha-light-public`（`ai-review-gate`）の 2 つだけで、`runs-on`・`runner`・`runner-label` など他の runner 宣言は従来どおり GitHub ホステッドだけ
     （review ジョブの runner を `gha-light-public` にしない）。
   - 軽量の job の `runs-on: gha-light-public`（GitHub ホステッドの同時実行の枠を空けるため。ビルド・テスト・Docker・sudo・`GITHUB_TOKEN` 以外の secrets を使わない job に限る。
-    `ci.yml` では `check`・`ci-complete`・`pr-title`、`main-red-notify.yml` では `notify`）。`runs-on` は**単独のラベル**で書き、`self-hosted` や配列
+    `ci.yml` では `ci-complete`・`pr-title`、`main-red-notify.yml` では `notify`。`check` は shellcheck が軽量ランナーのメモリ上限で落ちるため GitHub ホステッドのまま）。`runs-on` は**単独のラベル**で書き、`self-hosted` や配列
     （`[self-hosted, gha-light-public]`）は使わない（割り当たらない）。`ci-frame-check` の F3 が、この 3 つの job の `ci.yml` だけに許し、ほかの job・matrix の要素には許さない。ビルド・テストを回す job は GitHub ホステッドのままにする。
   条件・範囲・前提は Fandhe-AI/actions の `docs/runner-policy.md` §3（「本 org の public リポジトリでの任意の指定」）と
   `ai-review/docs/runner-exception.md` に従い、ここへ書き写さない。
