@@ -90,5 +90,5 @@ cargo test -p fandhe-silicon-contract --features backend-cuda,fault-injection --
 5 本が通り、4 件が `ignored` と数えられる（module 全体の数。device の要る試験の 1 本を含む）。device の要る試験を流すコマンドは次のとおり。
 
 ```bash
-cargo test -p fandhe-silicon-contract --features backend-cuda,fault-injection --lib release_backlog_device_tests -- --ignored --nocapture zeroing_is_read_at_two_points_over_ten_thousand_rounds
+cargo test -p fandhe-silicon-contract --features backend-cuda,fault-injection --lib release_backlog_device_tests::zeroing_is_read_at_two_points_over_ten_thousand_rounds -- --ignored --nocapture
 ```
