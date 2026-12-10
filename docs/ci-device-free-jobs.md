@@ -7,7 +7,7 @@ CI で動かす、機材（実機・GPU）の要らない検査の枠につい�
 ## 枠の対象
 
 - GitHub ホステッドの runner の上で完結する検査。入力は本リポの追跡ファイルと合成 fixture で、ソースを変更しない
-- `ci.yml` の `runs-on` は `ubuntu-latest` と、`wasm-arm64`（GitHub ホステッドの `ubuntu-24.04-arm`）、`test-hooks-macos`・`verify-macos`（`macos-latest`）だけ。self-hosted の指定は無い
+- `ci.yml` の `runs-on` は `ubuntu-latest` と、`wasm-arm64`（GitHub ホステッドの `ubuntu-24.04-arm`）、`test-hooks-macos`・`verify-macos`（`macos-latest`）、軽量の job（`check`・`pr-title`・`ci-complete`）の単独の `gha-light-public` だけ。`self-hosted` の指定は無い
 
 ## 分類（どのジョブに足すか）
 
