@@ -332,6 +332,10 @@ fn objc2_metal_features_do_not_include_other_encoder_headers() {
             "`{feature}` is forwarded\n{FIX_HINT}"
         );
     }
+    assert!(
+        !MANIFEST.contains("MTLBlitPass"),
+        "`MTLBlitPass` in the manifest\n{FIX_HINT}"
+    );
 }
 
 /// `setFragment` の例外の行は、コード本体にちょうど 1 つで、`new_render_pipeline` の中にある。
