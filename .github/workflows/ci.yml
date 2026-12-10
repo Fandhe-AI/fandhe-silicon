@@ -140,7 +140,8 @@ jobs:
         # pin 版が PATH 上で優先されていることを確認する（不一致は失敗させる）
         run: |
           set -euo pipefail
-          make --version | head -n1
+          # head -n1 は 1 行で読み終えて閉じるため、make の出力の書き込みが SIGPIPE で失敗し pipefail で落ちることがある（軽量ランナーで発生）。sed で最後まで読む
+          make --version | sed -n 1p
           editorconfig-checker --version
           shellcheck --version
           # リリースバイナリは `v3.6.1` のように v 接頭辞付きで出力する（Homebrew 版は付かない）
