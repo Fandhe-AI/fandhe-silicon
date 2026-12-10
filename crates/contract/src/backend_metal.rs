@@ -11646,15 +11646,15 @@ fn check_submission_resolves(
         .collect())
 }
 
-/// 標本の取り先を持つ空の blit encoder を作る下位の呼び出し。実物は `MetalSamplePass`、試験は偽の値を使う。
+/// 標本の取り先を持つ blit encoder を作る下位の呼び出し。実物は `MetalSamplePass`、試験は偽の値を使う。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 trait TimestampSamplePass {
     /// 標本の入れ物。
     type SampleBuffer;
     /// 開いた encoder。
     type Encoder;
-    /// 標本の取り先（開始の添字だけ、終了は取らない）を設定する。
-    fn attach(&self, sample_buffer: &Self::SampleBuffer, start_index: usize);
+    /// 標本の取り先（標本の添字は encoder の終わりに付け、開始は取らない）を設定する。
+    fn attach(&self, sample_buffer: &Self::SampleBuffer, sample_index: usize);
     /// 設定した取り先を持つ encoder を開く。開けなければ失敗した呼び出しの名前を返す。
     fn open(&self) -> Result<Self::Encoder, &'static str>;
     /// 標本を書かせる小さな仕事を積んで閉じる。
@@ -12806,10 +12806,10 @@ mod timestamp_record_tests {
     impl TimestampSamplePass for FakePass {
         type SampleBuffer = &'static str;
         type Encoder = u8;
-        fn attach(&self, sample_buffer: &&'static str, start_index: usize) {
+        fn attach(&self, sample_buffer: &&'static str, sample_index: usize) {
             self.calls
                 .borrow_mut()
-                .push(format!("attach {sample_buffer} {start_index}"));
+                .push(format!("attach {sample_buffer} {sample_index}"));
         }
         fn open(&self) -> Result<u8, &'static str> {
             self.calls.borrow_mut().push("open".into());
@@ -17199,6 +17199,8 @@ mod imp {
             buffer: MetalBuffer,
             offset: usize,
             size: usize,
+            /// 埋める 1 バイトの値。利用者のクリアは 0、標本の宛先は `SAMPLE_FILL_VALUE`。
+            value: u8,
         },
         Resolve {
             sample_buffer: MetalSampleBuffer,
@@ -17211,8 +17213,9 @@ mod imp {
 
     /// 標本の取り先を持つ blit encoder を、command buffer に開いて閉じる実物。
     ///
-    /// 何も積まない encoder は Apple GPU が標本を書かないことがあるので、4 バイトの 0 埋めを 1 つ積む。
-    /// 0 埋めの宛先は encoder が参照するので、command buffer が完了まで保つ。この型は開いてから閉じるまでだけ持つ。
+    /// 標本は encoder の終わりの添字で取り、開始の添字は取らない。blit encoder は blit の操作が 1 つも無いと標本を書かず、
+    /// 開始の添字では値が得られないことがあるので、4 バイトの 0 でない値の埋めを 1 つ積んで encoder を閉じる。
+    /// 埋めの宛先は encoder が参照するので、command buffer が完了まで保つ。この型は開いてから閉じるまでだけ持つ。
     struct MetalSamplePass<'a> {
         buffer: &'a CommandBuffer,
         descriptor: RefCell<Option<Retained<MTLBlitPassDescriptor>>>,
@@ -17229,30 +17232,34 @@ mod imp {
         }
     }
 
-    /// 標本を書かせる 0 埋めの宛先を作る。device の buffer の表には載せない、1 つの command buffer の中だけの 4 バイト。
+    /// 標本を書かせる埋めの宛先を作る。device の buffer の表には載せない、1 つの command buffer の中だけの 4 バイトの Shared の buffer。
+    /// 書き込みが最適化で消えないよう、Private ではなく Shared にする。
     ///
     /// 利用者の buffer の確保（`allocate`）とは別で、command buffer が完了まで参照を保つ。
     fn new_sample_scratch(buffer: &CommandBuffer) -> Option<MetalBuffer> {
         buffer
             .device()
-            .newBufferWithLength_options(4, MTLResourceOptions::StorageModePrivate)
+            .newBufferWithLength_options(4, MTLResourceOptions::StorageModeShared)
     }
+
+    /// 標本の宛先に埋める値。0 でない値にして、書き込みが省かれないようにする。
+    const SAMPLE_FILL_VALUE: u8 = 255;
 
     impl TimestampSamplePass for MetalSamplePass<'_> {
         type SampleBuffer = MetalSampleBuffer;
         type Encoder = Retained<ProtocolObject<dyn MTLBlitCommandEncoder>>;
 
-        fn attach(&self, sample_buffer: &MetalSampleBuffer, start_index: usize) {
+        fn attach(&self, sample_buffer: &MetalSampleBuffer, sample_index: usize) {
             let descriptor = MTLBlitPassDescriptor::new();
             let attachment = MTLBlitPassSampleBufferAttachmentDescriptor::new();
             attachment.setSampleBuffer(Some(sample_buffer));
-            // SAFETY: `setStartOfEncoderSampleIndex` に渡す `start_index` は、書き込みの記録の時点に組の個数より小さいことを
+            // SAFETY: `setStartOfEncoderSampleIndex` に渡すのは `MTLCounterDontSample` の定数で、開始の標本は取らない。
+            unsafe { attachment.setStartOfEncoderSampleIndex(MTLCounterDontSample) };
+            // SAFETY: `setEndOfEncoderSampleIndex` に渡す `sample_index` は、書き込みの記録の時点に組の個数より小さいことを
             // 確かめた添字で、投入の時に識別子と世代で同じ組であることを確かめた。標本の入れ物は、その投入が終わるまで
             // 組の表か手放しの一覧（`in_flight`・`PendingReleases`）が保つ。段の境界の標本に対応する device でだけ組を作る。
             // 記述子はこの関数の中で作り、1 つの encoder にだけ渡す。
-            unsafe { attachment.setStartOfEncoderSampleIndex(start_index) };
-            // SAFETY: `setEndOfEncoderSampleIndex` に渡すのは `MTLCounterDontSample` の定数で、終了の標本は取らない。
-            unsafe { attachment.setEndOfEncoderSampleIndex(MTLCounterDontSample) };
+            unsafe { attachment.setEndOfEncoderSampleIndex(sample_index) };
             // SAFETY: `setObject_atIndexedSubscript` の添字は定数の 0 で、blit の標本の取り先の数の範囲に入る。
             // `attachment` はこの呼び出しの間生きており、配列が保持する。
             unsafe {
@@ -17288,6 +17295,7 @@ mod imp {
                         buffer,
                         offset: 0,
                         size: 4,
+                        value: SAMPLE_FILL_VALUE,
                     }]
                 })
                 .unwrap_or_default();
@@ -17299,7 +17307,7 @@ mod imp {
     enum Step {
         Compute(Vec<Vec<(PreparedDispatch, bool)>>),
         Blit(Vec<PreparedTransfer>),
-        /// 標本の入れ物と開始の添字。
+        /// 標本の入れ物と標本の添字。
         Sample(MetalSampleBuffer, usize),
     }
 
@@ -17419,6 +17427,7 @@ mod imp {
                     buffer: get(buffer)?,
                     offset: to_usize(offset)?,
                     size: to_usize(size)?,
+                    value: 0,
                 },
                 TransferRecord::Resolve {
                     query_set,
@@ -17460,7 +17469,8 @@ mod imp {
                     buffer,
                     offset,
                     size,
-                } => encoder.fillBuffer_range_value(&buffer, NSRange::new(offset, size), 0),
+                    value,
+                } => encoder.fillBuffer_range_value(&buffer, NSRange::new(offset, size), value),
                 PreparedTransfer::Copy {
                     src,
                     src_offset,
@@ -20840,6 +20850,28 @@ mod imp {
                 assert_eq!(metal_texture_format(format), Some(pixel), "{format:?}");
             }
         }
+    }
+
+    /// 既定の device が 5 つの標本の取り先の境界ごとに標本の取得に対応するかを、1 行の文字列にする診断。
+    ///
+    /// 対応の有無を `MTLDevice` に問うだけで、device の状態は変えない。取れなければ `None`。
+    #[cfg(all(
+        test,
+        target_os = "macos",
+        feature = "native-blocking-wait",
+        feature = "test-support"
+    ))]
+    pub(crate) fn counter_sampling_support_line() -> Option<String> {
+        let device = MTLCreateSystemDefaultDevice()?;
+        let supports = |point| device.supportsCounterSampling(point);
+        Some(format!(
+            "counter-sampling stage={} draw={} blit={} dispatch={} tile_dispatch={}",
+            supports(MTLCounterSamplingPoint::AtStageBoundary),
+            supports(MTLCounterSamplingPoint::AtDrawBoundary),
+            supports(MTLCounterSamplingPoint::AtBlitBoundary),
+            supports(MTLCounterSamplingPoint::AtDispatchBoundary),
+            supports(MTLCounterSamplingPoint::AtTileDispatchBoundary),
+        ))
     }
 
     /// 問合せの組の使えるかを `MTLDevice` に問う実物。
@@ -34362,6 +34394,14 @@ mod imp {
 
 #[cfg(target_os = "macos")]
 pub use imp::MetalDeviceProvider;
+
+#[cfg(all(
+    test,
+    target_os = "macos",
+    feature = "native-blocking-wait",
+    feature = "test-support"
+))]
+pub(crate) use imp::counter_sampling_support_line;
 
 #[cfg(all(target_os = "macos", feature = "native-handles", feature = "graphics"))]
 pub use imp::texture_from_native;
