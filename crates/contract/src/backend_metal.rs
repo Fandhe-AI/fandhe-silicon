@@ -11654,7 +11654,7 @@ trait TimestampSamplePass {
     /// 開いた encoder。
     type Encoder;
     /// 標本の取り先（標本の添字は encoder の終わりに付け、開始は取らない）を設定する。
-    fn attach(&self, sample_buffer: &Self::SampleBuffer, start_index: usize);
+    fn attach(&self, sample_buffer: &Self::SampleBuffer, sample_index: usize);
     /// 設定した取り先を持つ encoder を開く。開けなければ失敗した呼び出しの名前を返す。
     fn open(&self) -> Result<Self::Encoder, &'static str>;
     /// 標本を書かせる小さな仕事を積んで閉じる。
@@ -12806,10 +12806,10 @@ mod timestamp_record_tests {
     impl TimestampSamplePass for FakePass {
         type SampleBuffer = &'static str;
         type Encoder = u8;
-        fn attach(&self, sample_buffer: &&'static str, start_index: usize) {
+        fn attach(&self, sample_buffer: &&'static str, sample_index: usize) {
             self.calls
                 .borrow_mut()
-                .push(format!("attach {sample_buffer} {start_index}"));
+                .push(format!("attach {sample_buffer} {sample_index}"));
         }
         fn open(&self) -> Result<u8, &'static str> {
             self.calls.borrow_mut().push("open".into());
@@ -17249,17 +17249,17 @@ mod imp {
         type SampleBuffer = MetalSampleBuffer;
         type Encoder = Retained<ProtocolObject<dyn MTLBlitCommandEncoder>>;
 
-        fn attach(&self, sample_buffer: &MetalSampleBuffer, start_index: usize) {
+        fn attach(&self, sample_buffer: &MetalSampleBuffer, sample_index: usize) {
             let descriptor = MTLBlitPassDescriptor::new();
             let attachment = MTLBlitPassSampleBufferAttachmentDescriptor::new();
             attachment.setSampleBuffer(Some(sample_buffer));
             // SAFETY: `setStartOfEncoderSampleIndex` に渡すのは `MTLCounterDontSample` の定数で、開始の標本は取らない。
             unsafe { attachment.setStartOfEncoderSampleIndex(MTLCounterDontSample) };
-            // SAFETY: `setEndOfEncoderSampleIndex` に渡す `start_index` は、書き込みの記録の時点に組の個数より小さいことを
+            // SAFETY: `setEndOfEncoderSampleIndex` に渡す `sample_index` は、書き込みの記録の時点に組の個数より小さいことを
             // 確かめた添字で、投入の時に識別子と世代で同じ組であることを確かめた。標本の入れ物は、その投入が終わるまで
             // 組の表か手放しの一覧（`in_flight`・`PendingReleases`）が保つ。段の境界の標本に対応する device でだけ組を作る。
             // 記述子はこの関数の中で作り、1 つの encoder にだけ渡す。
-            unsafe { attachment.setEndOfEncoderSampleIndex(start_index) };
+            unsafe { attachment.setEndOfEncoderSampleIndex(sample_index) };
             // SAFETY: `setObject_atIndexedSubscript` の添字は定数の 0 で、blit の標本の取り先の数の範囲に入る。
             // `attachment` はこの呼び出しの間生きており、配列が保持する。
             unsafe {
