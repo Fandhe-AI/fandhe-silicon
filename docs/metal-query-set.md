@@ -16,7 +16,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 欄 | `imp` の中の `MetalDevice` の `query_support`・`timestamp_counter_set`・`query_sets`。確かめていない解決先の台帳は `Buffers::resolves`（バッファの表の錠の下） | 同ファイル |
 | 標本の入れ物の作成 | `imp` の中の `MetalDevice::new_counter_sample_buffer` | 同ファイル |
 | 操作 | `imp` の中の `impl QuerySetOps for MetalDevice` | 同ファイル |
-| 標本の取り先 | `imp` の中の `MetalSamplePass`（空の blit encoder に標本の取り先を付けて開き、何も積まずに閉じる） | 同ファイル |
+| 標本の取り先 | `imp` の中の `MetalSamplePass`（終わりの添字を標本の添字にした blit encoder を開き、Shared の 4 バイトの宛先に 0 でない値の埋めを 1 つ積んで閉じる） | 同ファイル |
 | 試験の module | `backend_metal::query_set_tests`・`backend_metal::timestamp_record_tests`・`backend_metal::resolve_record_tests`（`#[cfg(test)]`。device に触らない） | 下の「確かめ方」 |
 | 範囲の守り | `crates/contract/tests/backend_metal_no_recording.rs` | 同ファイル |
 | `unsafe` の個数 | `crates/contract/tests/backend_metal_unsafe_count.rs` の `EXPECTED` | 同ファイル |
@@ -42,7 +42,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
     4. 種類が `Timestamp` でない・添字が表の個数以上は `InvalidArgument`。
     5. 使えない device は `Unsupported { op: "write_timestamp", backend: Metal }`。
 - 拒否は記録先と表を変えない。同じ添字への 2 回目も拒まず、記録は 2 件になる。
-- 投入（`commit_records`）は、記録の順に積む。書き込み 1 件ごとに、前のコマンドの encoder を閉じてから、標本の取り先（開始の添字がその書き込みの添字、終了は取らない）を持つ空の blit encoder を開き、すぐ閉じる。投入の時にも識別子と世代で組が今も表にあることを照らし、外れれば `InvalidArgument` で command buffer も通し番号も作らない。
+- 投入（`commit_records`）は、記録の順に積む。書き込み 1 件ごとに、前のコマンドの encoder を閉じてから、標本の取り先（終わりの添字がその書き込みの添字、開始は取らない）を持つ blit encoder を開き、Shared の 4 バイトの宛先に 0 でない値の埋めを 1 つ積んで閉じる。投入の時にも識別子と世代で組が今も表にあることを照らし、外れれば `InvalidArgument` で command buffer も通し番号も作らない。
 - 投入が使った組は、その投入の通し番号を確定の前に項目へ足し、`destroy` の手放しを投入が終わるまで遅らせる。錠の順はバッファの表、組の表、パイプラインの表、投入済みの表。
 - 製品のビルドでは記録を含む投入は `Unsupported { op: "submit" }` のままで、投入の本体は単体試験のビルドの中の差し替えで確かめる。
 - `resolve_query_set(encoder, set, first_query, query_count, dst, dst_offset)` は、次の順に照らしてから記録先の列の末尾に積む:

@@ -599,16 +599,16 @@ const DRAW_SAFETY: &[(&str, &[&str])] = &[
 const SAMPLE_ATTACHMENT_SAFETY: &[(&str, &[&str])] = &[
     (
         "setStartOfEncoderSampleIndex",
+        &["MTLCounterDontSample", "定数"],
+    ),
+    (
+        "setEndOfEncoderSampleIndex",
         &[
             "組の個数より小さい",
             "識別子と世代",
             "in_flight",
             "この関数の中で",
         ],
-    ),
-    (
-        "setEndOfEncoderSampleIndex",
-        &["MTLCounterDontSample", "定数"],
     ),
     ("setObject_atIndexedSubscript", &["定数の 0", "範囲に入る"]),
 ];
