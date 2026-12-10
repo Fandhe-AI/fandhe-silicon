@@ -11647,7 +11647,7 @@ trait TimestampSamplePass {
     fn attach(&self, sample_buffer: &Self::SampleBuffer, start_index: usize);
     /// 設定した取り先を持つ encoder を開く。
     fn open(&self) -> Option<Self::Encoder>;
-    /// 何も積まずに閉じる。
+    /// 標本を書かせる小さな仕事を積んで閉じる。
     fn close(&self, encoder: Self::Encoder);
 }
 
@@ -17201,10 +17201,14 @@ mod imp {
         },
     }
 
-    /// 標本の取り先を持つ空の blit encoder を、command buffer に開いて閉じる実物。
+    /// 標本の取り先を持つ blit encoder を、command buffer に開いて閉じる実物。
+    ///
+    /// 何も積まない encoder は Apple GPU が標本を書かないことがあるので、4 バイトの 0 埋めを 1 つ積む。
+    /// 0 埋めの宛先は encoder が参照するので、command buffer が完了まで保つ。この型は開いてから閉じるまでだけ持つ。
     struct MetalSamplePass<'a> {
         buffer: &'a CommandBuffer,
         descriptor: RefCell<Option<Retained<MTLBlitPassDescriptor>>>,
+        scratch: RefCell<Option<MetalBuffer>>,
     }
 
     impl<'a> MetalSamplePass<'a> {
@@ -17212,6 +17216,7 @@ mod imp {
             Self {
                 buffer,
                 descriptor: RefCell::new(None),
+                scratch: RefCell::new(None),
             }
         }
     }
@@ -17243,11 +17248,28 @@ mod imp {
 
         fn open(&self) -> Option<Self::Encoder> {
             let descriptor = self.descriptor.borrow_mut().take()?;
-            self.buffer.blitCommandEncoderWithDescriptor(&descriptor)
+            // 確保できなければ encoder を開かず、呼び出し側が `BackendFailure` にする。
+            let scratch = self
+                .buffer
+                .device()
+                .newBufferWithLength_options(4, MTLResourceOptions::StorageModePrivate)?;
+            let encoder = self.buffer.blitCommandEncoderWithDescriptor(&descriptor)?;
+            *self.scratch.borrow_mut() = Some(scratch);
+            Some(encoder)
         }
 
         fn close(&self, encoder: Self::Encoder) {
-            encode_transfers(&encoder, Vec::new());
+            let scratch = self.scratch.borrow_mut().take();
+            let transfers = scratch
+                .map(|buffer| {
+                    vec![PreparedTransfer::Clear {
+                        buffer,
+                        offset: 0,
+                        size: 4,
+                    }]
+                })
+                .unwrap_or_default();
+            encode_transfers(&encoder, transfers);
         }
     }
 
