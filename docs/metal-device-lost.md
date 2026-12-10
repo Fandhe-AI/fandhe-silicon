@@ -212,7 +212,7 @@ grep -n 'self.release_finished();' crates/contract/src/backend_metal.rs
 | 投入の直後の破棄 | `destroying_right_after_submit_waits_for_the_submission` | `imp::teardown_device_tests` | [metal-device-drop](metal-device-drop.md) |
 | 登録の直後の破棄 | `destroying_right_after_on_complete_calls_it_once`（callback は `Lost` で 1 回） | `imp::teardown_device_tests` | [metal-device-drop](metal-device-drop.md) |
 | 破棄と通知 | `destroy_notifies_destroyed_once`・`destroy_after_a_simulated_loss_does_not_notify_again`・`drop_does_not_notify` | `imp::teardown_device_tests::lost_notify` | [metal-device-drop](metal-device-drop.md) |
-| 理由ごとの通知 | `each_reason_reaches_the_callback_once_and_the_generation_moves_once` | `imp::device_tests::lost`（`fault-injection`） | 本頁 |
+| 理由ごとの通知 | `each_reason_reaches_the_callback_once_and_the_generation_moves_once` | `imp::device_tests::lost`（`fault-injection`） | [contract-fault-injection](contract-fault-injection.md) |
 | 別の device の印 | `on_complete_reports_lost_in_the_call_for_a_foreign_token` | `crates/contract/tests/backend_metal_foreign_token.rs`（`backend-metal`・`native-blocking-wait`） | [foreign-submit-token](foreign-submit-token.md) |
 | 払い出していない印 | `on_complete_with_a_foreign_or_unissued_token_calls_back_lost_once` | `crates/contract/tests/backend_metal_device.rs`（同じ feature） | [metal-device-request](metal-device-request.md) |
 | 偽造のハンドル | `freeing_a_forged_or_unknown_handle_is_ignored_and_keeps_own_buffers` | `crates/contract/tests/backend_metal_device.rs` | [metal-device-request](metal-device-request.md) |
