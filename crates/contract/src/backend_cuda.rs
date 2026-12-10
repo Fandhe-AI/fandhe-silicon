@@ -13217,6 +13217,62 @@ mod release_backlog_device_tests {
             "max_pending_release_count=0 max_submissions=0 max_zeroing=0 max_total=0 zeroing_samples=0 samples=0"
         );
     }
+
+    // MEM-13
+    /// 未完了の投入を 8 件までに保ち、確保・0 埋めの投入・`free` を 10,000 回くり返す。各回に 0 埋めの投入の直後と
+    /// `free` の直後の 2 つの点で、解放の保留の数・投入済みの表の件数・ゼロ化の完了を待つバッファの数を読み、
+    /// 各件数の最大値を 1 行に出す。`free` の直後の解放の保留の数と投入済みの表の件数は 9 以下。
+    /// 全部の印を待ち最後の印にもう 1 回 `poll` を呼ぶと、この 2 つは 0。待った後のゼロ化の数も出す（TASK-563）。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn zeroing_is_read_at_two_points_over_ten_thousand_rounds() {
+        within(ROUNDS_LIMIT, || {
+            let start = Instant::now();
+            let d = device();
+            let mut window = VecDeque::with_capacity(WINDOW + 1);
+            let mut maxima = Maxima::default();
+            for round in 0..ROUNDS {
+                assert!(
+                    start.elapsed() < ROUNDS_LIMIT,
+                    "round {round} started after {ROUNDS_LIMIT:?}"
+                );
+                if window.len() == WINDOW
+                    && let Some(oldest) = window.pop_front()
+                {
+                    poll_until_complete(&d, &oldest);
+                }
+                let buffer = d.allocate(LEN, usage()).expect("allocate");
+                let token = submit_clear(&d, &buffer);
+                maxima.record(RoundSample::new(held(&d), submitted(&d), zeroing(&d)));
+                d.free(buffer);
+                window.push_back(token);
+                let after_free = RoundSample::new(held(&d), submitted(&d), zeroing(&d));
+                assert!(
+                    after_free.held <= BOUND,
+                    "round {round}: pending_release_count={}",
+                    after_free.held
+                );
+                assert!(
+                    after_free.submitted <= BOUND,
+                    "round {round}: submissions={}",
+                    after_free.submitted
+                );
+                maxima.record(after_free);
+            }
+            println!("{}", maxima.line());
+            let last = match window.back() {
+                Some(t) => copy_of(t),
+                None => panic!("no token is left in the window"),
+            };
+            for token in window.drain(..) {
+                poll_until_complete(&d, &token);
+            }
+            println!("final_zeroing={}", zeroing(&d));
+            assert_eq!(d.poll(last), CompletionState::Complete);
+            assert_eq!(d.pending_release_count(), Some(0));
+            assert_eq!(submitted(&d), 0);
+        });
+    }
 }
 
 /// 完了を確かめられなかった投入のバッファの保留の、CUDA の device に触る試験。device の無い環境では流さない（TASK-606 のポインタ）。
