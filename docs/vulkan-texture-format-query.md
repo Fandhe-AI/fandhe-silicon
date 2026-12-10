@@ -50,7 +50,7 @@ optimal tiling の形式特性を `FormatSnapshot` に入れる。実効の版�
 | `table_keys_are_the_eight_and_sixteen_bit_formats` | 表の鍵が 8 ビット系 15 形式と 16 ビット系 15 形式の鍵の集合と一致し、重複しない |
 | `table_formats_match_the_creation_table` | 表の `vk::Format` が、テクスチャの作成の表 `FORMATS` の同じ形式の行と等しい。作成の表に行の無い形式は、試験の中の対応と等しく、その集合が 16 ビット正規化の 6 形式と一致する |
 | `only_the_read_format_is_s2_when_a_single_format_has_the_bit` | 1 形式だけが `SAMPLED_IMAGE` を返すと、その鍵だけが `S2`、ほかの鍵は `Unsupported` |
-| `bits_other_than_sampled_image_are_unsupported_for_every_key` | `SAMPLED_IMAGE` 以外の bit だけでは 表の鍵はどれも `Unsupported` |
+| `bits_other_than_sampled_image_are_unsupported_for_every_key` | `SAMPLED_IMAGE` 以外の bit だけでは表の鍵はどれも `Unsupported` |
 | `narrowing_does_not_change_the_answers` | 全 bit の捕捉と `SAMPLED_IMAGE` だけの捕捉が等しく、値も変わらない |
 | `capture_gate_covers_versions_and_reads_each_format_once_in_table_order` | 1.1 未満は `read` を呼ばず、1.1 以上は各形式を表の順に 1 回だけ読む |
 | `common_table_checks_pass_for_every_capture_state` | 共通の表の検査が、捕捉なし・あり・なしの 3 状態で通る（feature `test-support`） |
@@ -99,6 +99,8 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics,test-su
 
 表の `vk::Format` は鍵の名前と同じ対応で、値の規則は上の「値」の捕捉の状態の表と同じ。`Unorm`・`Snorm` の 6 形式も、捕捉した形式特性に従う。
 捕捉の門（実効の版 1.1 以上・形式ごとに 1 回）は「捕捉」と同じ。
+
+注意: 作成の表 `FORMATS` に行の無い 16 ビット正規化の 6 形式（`R16Unorm`・`R16Snorm`・`Rg16Unorm`・`Rg16Snorm`・`Rgba16Unorm`・`Rgba16Snorm`）は、問合せが `SAMPLED_IMAGE` を持つ device で `S2` を返しても、`create_texture` は `Unsupported` を返す。作成の行は TASK-1323 の後続の段で足す（ポインタのみ）。それまで「`S2` なら作れる」とは読めない。
 
 | 鍵 | `vk::Format` |
 | -- | ------------ |

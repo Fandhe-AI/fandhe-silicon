@@ -234,9 +234,9 @@ mod tests {
 
     #[test]
     fn keys_without_a_row_return_none() {
+        use fandhe_silicon_core::texture_format_key::TEXTURE_FORMAT_QUERY_KEYS;
         let s = capture(vk::FormatFeatureFlags::SAMPLED_IMAGE);
         assert!(format_query_of(Some(&s), FEATURE_SUBGROUP).is_none());
-        use fandhe_silicon_core::texture_format_key::TEXTURE_FORMAT_QUERY_KEYS;
         let missing = TEXTURE_FORMAT_QUERY_KEYS
             .iter()
             .copied()
