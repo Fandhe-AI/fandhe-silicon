@@ -347,21 +347,25 @@ pub struct ErrorScope<'a> {
 impl ErrorScope<'_> {
     /// 範囲を閉じ、最初に捕捉した値を返す（無ければ `Ok(None)`）。
     ///
-    /// 呼んだスレッドの積みの最も内側でなければ `InvalidArgument` を返し、積みは変えない。
+    /// 呼んだスレッドの積みの最も内側でなければ `InvalidArgument` を返す。
+    /// このとき `self` は消費され、`pop` せずに落とした場合と同じく範囲を外して値を退避する。
     pub fn pop(self) -> Result<Option<ContractError>, ContractError> {
-        let this = ManuallyDrop::new(self);
-        let mut st = this.router.lock();
-        let stack = st.scopes.get_mut(&this.thread);
-        let innermost = stack
-            .as_ref()
+        let st = self.router.lock();
+        let innermost = st
+            .scopes
+            .get(&self.thread)
             .and_then(|s| s.last())
-            .is_some_and(|e| e.id == this.id);
+            .is_some_and(|e| e.id == self.id);
         if !innermost {
+            // ロックを放してから通常の `Drop`（外側か口への退避）に任せる。
+            drop(st);
             return Err(ContractError::InvalidArgument(
                 "error scope is not the innermost open scope on this thread".into(),
             ));
         }
-        let Some(stack) = stack else {
+        let this = ManuallyDrop::new(self);
+        let mut st = st;
+        let Some(stack) = st.scopes.get_mut(&this.thread) else {
             return Ok(None);
         };
         let entry = stack.pop();
@@ -695,6 +699,22 @@ mod tests {
         ));
         scoped(&r, Validation, "a");
         assert_eq!(inner.pop().unwrap(), Some(err("a")));
+        // 拒まれた範囲は外れており、後のエラーは吸われず口へ届く。
+        assert_eq!(
+            r.capture_unreturned(Some(Validation), err("b")),
+            Some(err("b"))
+        );
+    }
+
+    #[test]
+    fn rejected_pop_moves_value_out_like_drop() {
+        let r = ErrorRouter::new();
+        let outer = r.push_error_scope(Validation);
+        let inner = r.push_error_scope(Validation);
+        scoped(&r, Validation, "a");
+        assert!(outer.pop().is_err());
+        assert_eq!(inner.pop().unwrap(), Some(err("a")));
+        assert_eq!(r.take_uncaptured_errors(), (vec![], 0));
     }
 
     #[test]
