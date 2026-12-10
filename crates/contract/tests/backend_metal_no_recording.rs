@@ -11,7 +11,7 @@
 //! ただし feature `fault-injection` の試験用の門の待ちを積む 1 行（`encode_gate_wait` の中）だけは除き、
 //! その行がコード本体にちょうど 1 つで、門の関数の中にあることを別の試験で照らす（TASK-319 のポインタ）。
 //! 問合せの組の作成・書き込み・解決（TASK-609 のポインタ）は、決まった行と 2 つの header の feature
-//! （`MTLCounters`・`MTLBlitPass`・`MTLComputePass`）だけで許す。標本の取り先の設定の 3 つの `// SAFETY:` は別に数える。
+//! （`MTLCounters`・`MTLComputePass`）だけで許す。標本の取り先の設定の 3 つの `// SAFETY:` は別に数える。
 //! `contents()` 越しの `copy_nonoverlapping` による読み書きの 2 つの `// SAFETY:` は、そのバッファを使った投入が
 //! すべて完了していることの確かめに根拠を置く。compute encoder へ設定する 3 つの `unsafe` ブロックと、blit encoder へ
 //! バッファ間のコピーを積む 1 つの `// SAFETY:` は、呼ぶメソッドごとに 1 つずつあり、CPU 側で確かめた前提の語句を保つ。
@@ -180,7 +180,7 @@ const FORBIDDEN_FEATURES: &[&str] = &[
 ];
 
 /// 問合せの組のために、依存の行へちょうど 1 回ずつ置く objc2-metal の header の feature。
-const QUERY_OBJC2_FEATURES: &[&str] = &["MTLCounters", "MTLBlitPass", "MTLComputePass"];
+const QUERY_OBJC2_FEATURES: &[&str] = &["MTLCounters", "MTLComputePass"];
 
 /// `graphics` の転送の中に、この集合ちょうどで置く objc2-metal の header の feature。
 const GRAPHICS_OBJC2_FEATURES: &[&str] = &[
