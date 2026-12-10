@@ -124,7 +124,7 @@ cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wa
 | (5) | unsafe | 3 つの squash それぞれの差で `unsafe` を含む追加・削除行の数と、`backend_cuda_unsafe_count` の試験 | 出力 (5) |
 | (6) | CI | 3/4 の squash を祖先に持つ main の push の run | 出力 (6) |
 
-1/4・2/4・3/4 の squash は `9aa43b05`・`cbb51cc6`・`bc574693`。(2)(3)(4) の `cargo` と `make` は作業木で流した。device の要る試験は名前と `#[ignore` の数だけを数え、`--ignored` は付けていない。
+1/4・2/4・3/4 の squash は `9aa43b05`・`cbb51cc6`・`bc574693`。(2)(3)(4)(5) の `cargo` と `make` は作業木で流した。device の要る試験は名前と `#[ignore` の数だけを数え、`--ignored` は付けていない。
 
 出力 (1):
 
