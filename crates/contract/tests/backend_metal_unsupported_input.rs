@@ -13,7 +13,7 @@ use fandhe_silicon_core::device::{
     Device, DeviceOwnership, DeviceProvider, DeviceRequest, Profile,
 };
 use fandhe_silicon_core::error::ContractError;
-use fandhe_silicon_core::execution::{BindingLayout, PipelineInput};
+use fandhe_silicon_core::execution::{BindingLayout, CudaCOptions, PipelineInput};
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -62,6 +62,9 @@ const SPIRV_WORDS: [u32; 34] = [
     0x0001_00FD, // OpReturn
     0x0001_0038, // OpFunctionEnd
 ];
+
+/// `CudaCWithOptions` の入力に渡す置き場所の並び。
+const INCLUDE_PATHS: [&str; 1] = ["include"];
 
 /// 引数の無い CUDA C の kernel `k`。
 const CUDA_C: &str = "extern \"C\" __global__ void k() {}";
@@ -135,6 +138,17 @@ fn well_formed_unsupported_inputs() -> Vec<(&'static str, PipelineInput<'static>
             PipelineInput::CudaC {
                 source: CUDA_C,
                 entry_point: "k",
+            },
+        ),
+        (
+            "CudaCWithOptions",
+            PipelineInput::CudaCWithOptions {
+                source: CUDA_C,
+                entry_point: "k",
+                options: CudaCOptions::new()
+                    .with_include_paths(&INCLUDE_PATHS)
+                    .with_fmad(false)
+                    .with_seed(7),
             },
         ),
         (

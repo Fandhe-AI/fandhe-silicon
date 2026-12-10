@@ -292,6 +292,7 @@ fn classify_pipeline_input<'a>(
         PipelineInput::CudaC { .. } => Err(rejected("CudaC")),
         PipelineInput::Ptx { .. } => Err(rejected("Ptx")),
         PipelineInput::Dxil { .. } => Err(rejected("Dxil")),
+        PipelineInput::CudaCWithOptions { .. } => Err(rejected("CudaCWithOptions")),
         _ => Err(unsupported()),
     }
 }
@@ -4818,6 +4819,14 @@ mod render_pipeline_input_tests {
                     entry_point: "main_fn",
                 },
                 "Dxil",
+            ),
+            (
+                PipelineInput::CudaCWithOptions {
+                    source: "s",
+                    entry_point: "main_fn",
+                    options: fandhe_silicon_core::execution::CudaCOptions::new(),
+                },
+                "CudaCWithOptions",
             ),
         ];
         let good = msl("s");
@@ -14465,6 +14474,11 @@ mod compile_diagnostics_parts_tests {
             PipelineInput::Dxil {
                 bytes: &[0u8],
                 entry_point: "e",
+            },
+            PipelineInput::CudaCWithOptions {
+                source: "s",
+                entry_point: "e",
+                options: fandhe_silicon_core::execution::CudaCOptions::new(),
             },
         ];
         for input in &inputs {
@@ -36899,6 +36913,25 @@ mod precheck_tests {
                 },
                 "Dxil",
             ),
+            (
+                PipelineInput::CudaCWithOptions {
+                    source: "s",
+                    entry_point: "k",
+                    options: fandhe_silicon_core::execution::CudaCOptions::new(),
+                },
+                "CudaCWithOptions",
+            ),
+            (
+                PipelineInput::CudaCWithOptions {
+                    source: "s",
+                    entry_point: "k",
+                    options: fandhe_silicon_core::execution::CudaCOptions::new()
+                        .with_include_paths(&["include"])
+                        .with_fmad(false)
+                        .with_seed(7),
+                },
+                "CudaCWithOptions",
+            ),
         ];
         for (input, name) in &cases {
             match classify_pipeline_input(input) {
@@ -37303,6 +37336,11 @@ mod precheck_tests {
             PipelineInput::Dxil {
                 bytes: &[],
                 entry_point: "k",
+            },
+            PipelineInput::CudaCWithOptions {
+                source: "",
+                entry_point: "k",
+                options: fandhe_silicon_core::execution::CudaCOptions::new(),
             },
             PipelineInput::Wgsl {
                 source: "",

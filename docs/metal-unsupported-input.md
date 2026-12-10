@@ -22,13 +22,14 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | ------- | ---- |
 | `SpirV` | 34 語の GLCompute の module・入口 `k` |
 | `CudaC` | 引数の無い `extern "C" __global__` の関数 `k` |
+| `CudaCWithOptions` | `CudaC` と同じ関数 `k`・置き場所 1 件・`fmad` 無効・seed 7 の `CudaCOptions` |
 | `Ptx` | `.version 7.0`・`.target sm_52`・`.address_size 64`・`.visible .entry k()` |
 | `Dxil` | 32 バイトの DXBC の container の見出し（先頭 `DXBC`・digest 0・版 1・長さの欄 32・部の数 0） |
 
 | 試験 | 呼ぶ口 | 照らす値 |
 | ---- | ------ | -------- |
-| `well_formed_inputs_of_other_languages_are_rejected_as_unsupported_input` | 4 入力で `create_pipeline` | `ArtifactRejected { kind: "unsupported-input" }`。`reason` は空でなく、受けた variant の名前と `Msl`・`MslSpecialized`・`MslWithOptions`・`MslSpecializedWithOptions` を語の境界で含む。拒否の後に有効な MSL の `create_pipeline` が成功する |
-| `a_failed_generation_is_told_apart_from_an_unsupported_input_by_kind` | 無い入口名の MSL と 4 入力で `create_pipeline` | 無い入口名は `ArtifactRejected` で `kind` が `msl`（`msl`・`render-pipeline`・`metallib`・`binary-archive`・`compute-pipeline` の一覧に入る）。4 入力の `kind` は `unsupported-input` で、その一覧のどれとも、無い入口名の `kind` とも異なる |
+| `well_formed_inputs_of_other_languages_are_rejected_as_unsupported_input` | 5 入力で `create_pipeline` | `ArtifactRejected { kind: "unsupported-input" }`。`reason` は空でなく、受けた variant の名前と `Msl`・`MslSpecialized`・`MslWithOptions`・`MslSpecializedWithOptions` を語の境界で含む。拒否の後に有効な MSL の `create_pipeline` が成功する |
+| `a_failed_generation_is_told_apart_from_an_unsupported_input_by_kind` | 無い入口名の MSL と 5 入力で `create_pipeline` | 無い入口名は `ArtifactRejected` で `kind` が `msl`（`msl`・`render-pipeline`・`metallib`・`binary-archive`・`compute-pipeline` の一覧に入る）。5 入力の `kind` は `unsupported-input` で、その一覧のどれとも、無い入口名の `kind` とも異なる |
 
 `create_pipeline` が中で呼ぶライブラリ・compute pipeline の生成の回数を数える公開の口は無いので、試験では数えていない。
 
@@ -127,21 +128,22 @@ git merge-base --is-ancestor 40c199be ef39164b
 
 記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-488。ポインタのみ）。private spec 側の記録に従う（ポインタのみ）。「記録の所在」は上の節のとおり。
 
-4 つの variant を 2 つの口へ渡したときの返りは、どれも `ArtifactRejected { kind: "unsupported-input", reason }` で、`Unsupported` は返さない。
+5 つの variant を 2 つの口へ渡したときの返りは、どれも `ArtifactRejected { kind: "unsupported-input", reason }` で、`Unsupported` は返さない。
 
 | variant | `create_pipeline` | `create_pipeline_checked` | 照らす試験 |
 | ------- | ----------------- | ------------------------- | ---------- |
 | `SpirV` | 拒否 | 拒否 | 最小の入力は `backend_metal_error_mapping.rs` の既存の試験。中身の整った入力は同じファイルの既存の 2 本と下の 2 本 |
 | `CudaC` | 拒否 | 拒否 | 同上 |
+| `CudaCWithOptions` | 拒否 | 拒否 | 同上 |
 | `Ptx` | 拒否 | 拒否 | 同上 |
 | `Dxil` | 拒否 | 拒否 | 同上 |
 
-入力は上の節の中身の整った 4 入力。`create_pipeline_checked` へは、配置が空・宣言が空の形と、配置 `[0]`・宣言 1 件（`slot: 0`・`F32`・`shape: [1]`・`stride: [1]`・`alignment: 4`）の形で渡す。どちらの形も宣言の件数・次元数・配置との照らしを通るので、拒否の原因は入力の言語だけになる。
+入力は上の節の中身の整った 5 入力。`create_pipeline_checked` へは、配置が空・宣言が空の形と、配置 `[0]`・宣言 1 件（`slot: 0`・`F32`・`shape: [1]`・`stride: [1]`・`alignment: 4`）の形で渡す。どちらの形も宣言の件数・次元数・配置との照らしを通るので、拒否の原因は入力の言語だけになる。
 
 | 試験 | 呼ぶ口と形 | 照らす値 |
 | ---- | ---------- | -------- |
-| `well_formed_inputs_of_other_languages_are_rejected_by_create_pipeline_checked` | 4 入力で `create_pipeline_checked`（空の形と宣言 1 件の形） | `ArtifactRejected { kind: "unsupported-input" }`。`reason` は空でなく、受けた variant の名前と `Msl`・`MslSpecialized`・`MslWithOptions`・`MslSpecializedWithOptions` を語の境界で含む。拒否の後に有効な MSL の `create_pipeline` が成功する |
-| `create_pipeline_and_create_pipeline_checked_reject_each_input_with_the_same_value` | 4 入力で `create_pipeline` と `create_pipeline_checked`（空の形） | 2 つの口の `(kind, reason)` が等しい |
+| `well_formed_inputs_of_other_languages_are_rejected_by_create_pipeline_checked` | 5 入力で `create_pipeline_checked`（空の形と宣言 1 件の形） | `ArtifactRejected { kind: "unsupported-input" }`。`reason` は空でなく、受けた variant の名前と `Msl`・`MslSpecialized`・`MslWithOptions`・`MslSpecializedWithOptions` を語の境界で含む。拒否の後に有効な MSL の `create_pipeline` が成功する |
+| `create_pipeline_and_create_pipeline_checked_reject_each_input_with_the_same_value` | 5 入力で `create_pipeline` と `create_pipeline_checked`（空の形） | 2 つの口の `(kind, reason)` が等しい |
 
 `reason` の全文は固定しない（全文は `backend_metal_error_mapping.rs` が照らす）。有効な MSL を `create_pipeline_checked` に渡す確かめは、この頁の試験には含めない。
 `create_pipeline_checked` が中で呼ぶライブラリ・compute pipeline の生成の回数を数える公開の口は無いので、試験では数えていない。
