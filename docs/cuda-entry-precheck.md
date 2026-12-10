@@ -84,6 +84,197 @@ cargo clippy -p fandhe-silicon-contract --all-targets --features backend-cuda --
 
 件数は、1 つ目が 16 件の passed、2 つ目が 7 件の passed、3 つ目が 1 件の ignored。device の要る試験を流すには CUDA の device のある環境で `-- --ignored` を付ける。
 
+## 完了の条件の確かめ（4/4）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-530。ポインタのみ）。
+
+時点のコミット: `71957d4a`。`docs/spec` の gitlink は `6a4fd29baf9b8beb4baac5799b0f5e1ba9b050b0`。
+
+各段の squash は、子の Issue を閉じた PR の mergeCommit で取った。
+
+| 段 | Issue | PR | squash |
+| -- | ----- | -- | ------ |
+| 1/4 | #14104 | #22049 | `f161133a` |
+| 2/4 | #14105 | #22053 | `3daa3919` |
+| 3/4 | #14106 | #22055 | `63d81c11` |
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| (1) | 試験の名前（1/4） | `git grep -n` で `ptx_entries::tests` の試験を名前で引く | 出力 (1) |
+| (2) | 試験の名前（2/4） | `git grep -n` で `entry_precheck_tests` の試験を名前で引く | 出力 (2) |
+| (3) | 試験の名前と `#[ignore]` の理由（3/4 と、2/4 で期待を変えた既存の 1 本） | `git show` の出力から属性の行と関数の行を並べる | 出力 (3) |
+| (4) | 各段で足した関数 | 各 squash の差から足した `fn` の行を出す | 出力 (4) |
+| (5) | 依存の差 | 各 squash の差のファイル名、manifest・lock・承認の記録・`deny.toml` の差、`make deps-check` | 出力 (5) |
+| (6) | unsafe の差 | 各 squash の差の `unsafe` を含む行を数える | 出力 (6) |
+| (7) | CI | 3 つの squash を祖先に持つ main の push の run | 出力 (7) |
+
+(5) の `make deps-check` は作業木で流した。
+
+出力 (1):
+
+```text
+$ git grep -n -e "fn visible_entry_is_present(" -e "fn plain_and_weak_entries_are_present(" ... 71957d4a -- crates/contract/src/backend_cuda/ptx_entries.rs
+71957d4a:crates/contract/src/backend_cuda/ptx_entries.rs:188:    fn visible_entry_is_present
+71957d4a:crates/contract/src/backend_cuda/ptx_entries.rs:195:    fn plain_and_weak_entries_are_present
+71957d4a:crates/contract/src/backend_cuda/ptx_entries.rs:203:    fn newlines_around_the_name_are_read
+71957d4a:crates/contract/src/backend_cuda/ptx_entries.rs:210:    fn entries_inside_comments_are_ignored
+71957d4a:crates/contract/src/backend_cuda/ptx_entries.rs:219:    fn match_is_exact_not_prefix
+71957d4a:crates/contract/src/backend_cuda/ptx_entries.rs:228:    fn no_entry_declaration_gives_an_empty_set
+71957d4a:crates/contract/src/backend_cuda/ptx_entries.rs:236:    fn missing_version_or_target_is_undetermined
+71957d4a:crates/contract/src/backend_cuda/ptx_entries.rs:248:    fn entry_without_a_name_is_undetermined
+71957d4a:crates/contract/src/backend_cuda/ptx_entries.rs:256:    fn unterminated_block_comment_is_undetermined
+71957d4a:crates/contract/src/backend_cuda/ptx_entries.rs:263:    fn unterminated_string_is_undetermined
+71957d4a:crates/contract/src/backend_cuda/ptx_entries.rs:270:    fn longer_directive_is_not_an_entry
+71957d4a:crates/contract/src/backend_cuda/ptx_entries.rs:279:    fn name_followed_by_a_foreign_character_is_undetermined
+71957d4a:crates/contract/src/backend_cuda/ptx_entries.rs:286:    fn string_contents_are_not_read
+71957d4a:crates/contract/src/backend_cuda/ptx_entries.rs:294:    fn multiple_entries_and_symbol_characters_are_collected
+71957d4a:crates/contract/src/backend_cuda/ptx_entries.rs:306:    fn empty_input_is_undetermined
+71957d4a:crates/contract/src/backend_cuda/ptx_entries.rs:313:    fn non_ascii_text_does_not_panic
+```
+
+出力 (2):
+
+```text
+$ git grep -n -e "fn absent_entry_is_rejected_before_load_function(" -e "fn declared_entry_reaches_load_function_and_then_the_check(" ... 71957d4a -- crates/contract/src/backend_cuda.rs
+71957d4a:crates/contract/src/backend_cuda.rs:15381:    fn absent_entry_is_rejected_before_load_function
+71957d4a:crates/contract/src/backend_cuda.rs:15394:    fn declared_entry_reaches_load_function_and_then_the_check
+71957d4a:crates/contract/src/backend_cuda.rs:15401:    fn undetermined_or_missing_text_falls_through_to_load_function
+71957d4a:crates/contract/src/backend_cuda.rs:15412:    fn module_failure_is_returned_before_the_entry_check
+71957d4a:crates/contract/src/backend_cuda.rs:15422:    fn declared_check_runs_only_after_load_function
+71957d4a:crates/contract/src/backend_cuda.rs:15438:    fn function_failure_skips_the_check
+71957d4a:crates/contract/src/backend_cuda.rs:15445:    fn ptx_text_reads_source_text_and_gives_none_for_binary
+```
+
+出力 (3) の 1 本目 `artifact_failures_name_the_failed_call_and_add_no_pipeline` は、2/4 が期待を変えた既存の試験である（同じ段で `docs/cuda-error-mapping.md` の該当の行も変えた）。2 本目が 3/4 の試験である。
+
+出力 (3):
+
+```text
+$ git show 71957d4a:crates/contract/src/backend_cuda.rs | grep -n -B1 -e 'fn failing_inputs_return_the_value_of_the_stage_that_rejects_them(' -e 'fn artifact_failures_name_the_failed_call_and_add_no_pipeline('
+15264-    #[ignore = "requires a CUDA device"]
+15265:    fn artifact_failures_name_the_failed_call_and_add_no_pipeline() {
+--
+15554-    #[ignore = "requires a CUDA device"]
+15555:    fn failing_inputs_return_the_value_of_the_stage_that_rejects_them() {
+```
+
+出力 (4):
+
+```text
+$ git diff -U0 f161133a^..f161133a -- crates | grep -E '^\+[[:space:]]*fn [a-z_0-9]+\('
++fn is_ident_tail
++fn is_token_char
++fn strip
++fn directives
++fn read_ident
++    fn ptx
++    fn names
++    fn visible_entry_is_present
++    fn plain_and_weak_entries_are_present
++    fn newlines_around_the_name_are_read
++    fn entries_inside_comments_are_ignored
++    fn match_is_exact_not_prefix
++    fn no_entry_declaration_gives_an_empty_set
++    fn missing_version_or_target_is_undetermined
++    fn entry_without_a_name_is_undetermined
++    fn unterminated_block_comment_is_undetermined
++    fn unterminated_string_is_undetermined
++    fn longer_directive_is_not_an_entry
++    fn name_followed_by_a_foreign_character_is_undetermined
++    fn string_contents_are_not_read
++    fn multiple_entries_and_symbol_characters_are_collected
++    fn empty_input_is_undetermined
++    fn non_ascii_text_does_not_panic
+$ git diff -U0 3daa3919^..3daa3919 -- crates | grep -E '^\+[[:space:]]*fn [a-z_0-9]+\('
++fn ptx_text
++fn reject_undeclared_entry
++    fn failure
++    fn run
++    fn absent_entry_is_rejected_before_load_function
++    fn declared_entry_reaches_load_function_and_then_the_check
++    fn undetermined_or_missing_text_falls_through_to_load_function
++    fn module_failure_is_returned_before_the_entry_check
++    fn declared_check_runs_only_after_load_function
++    fn function_failure_skips_the_check
++    fn ptx_text_reads_source_text_and_gives_none_for_binary
+$ git diff -U0 63d81c11^..63d81c11 -- crates | grep -E '^\+[[:space:]]*fn [a-z_0-9]+\('
++    fn within
++    fn device
++    fn table_len
++    fn nvrtc_calls
++    fn driver_calls
++    fn own_header
++    fn ptx
++    fn rejection
++    fn failing_inputs_return_the_value_of_the_stage_that_rejects_them
+```
+
+（各行は `(` より前だけを載せた。）
+
+出力 (5):
+
+```text
+$ git diff --name-only f161133a^..f161133a
+crates/contract/src/backend_cuda.rs
+crates/contract/src/backend_cuda/ptx_entries.rs
+crates/contract/tests/backend_cuda_unsafe_count.rs
+crates/contract/tests/common_unsafe_count_samples.rs
+$ git diff --name-only 3daa3919^..3daa3919
+crates/contract/src/backend_cuda.rs
+docs/cuda-error-mapping.md
+$ git diff --name-only 63d81c11^..63d81c11
+CLAUDE.md
+README.md
+crates/contract/src/backend_cuda.rs
+docs/cuda-entry-precheck.md
+$ （3 つの squash それぞれに）git diff --stat <squash>^..<squash> -- Cargo.toml Cargo.lock deps-approved.toml deny.toml 'crates/*/Cargo.toml'
+（3 つとも出力なし）
+$ make deps-check 2>&1 | tail -1
+[deps-check.sh] ok: all dependency requirements are pinned to =x.y.z and match deps-approved.toml
+```
+
+出力 (6):
+
+```text
+$ git diff -U0 <squash>^..<squash> | grep '^[-+]' | grep -v -e '^--- ' -e '^+++ ' | grep -c unsafe || true
+（f161133a・3daa3919・63d81c11 のどれも）
+0
+```
+
+出力 (7):
+
+```text
+$ gh run view 48516759859 --json conclusion,headSha,jobs --jq '{conclusion,headSha,jobs:[.jobs[]|select(.name|test("verify|deny"))|{name,conclusion}]}'
+{"conclusion":"success","headSha":"63d81c11e651edb6fa164dbbc519cff7f6e693c3","jobs":[{"conclusion":"success","name":"make deny (cargo-deny)"},{"conclusion":"success","name":"make verify (fmt + clippy + test)"},{"conclusion":"success","name":"make verify + build-profiles (macos-latest)"}]}
+$ git merge-base --is-ancestor 63d81c11 71957d4a && echo yes
+yes
+$ gh run view 48516759859 --job 149048752594 --log | grep -oE 'test [a-z_:0-9]*(ptx_entries|entry_precheck)[a-z_:0-9]* \.\.\. (ok|ignored, requires a CUDA device)' | sort -u
+test backend_cuda::entry_precheck_device_tests::failing_inputs_return_the_value_of_the_stage_that_rejects_them ... ignored, requires a CUDA device
+test backend_cuda::entry_precheck_tests::absent_entry_is_rejected_before_load_function ... ok
+test backend_cuda::entry_precheck_tests::declared_check_runs_only_after_load_function ... ok
+test backend_cuda::entry_precheck_tests::declared_entry_reaches_load_function_and_then_the_check ... ok
+test backend_cuda::entry_precheck_tests::function_failure_skips_the_check ... ok
+test backend_cuda::entry_precheck_tests::module_failure_is_returned_before_the_entry_check ... ok
+test backend_cuda::entry_precheck_tests::ptx_text_reads_source_text_and_gives_none_for_binary ... ok
+test backend_cuda::entry_precheck_tests::undetermined_or_missing_text_falls_through_to_load_function ... ok
+test backend_cuda::ptx_entries::tests::empty_input_is_undetermined ... ok
+test backend_cuda::ptx_entries::tests::entries_inside_comments_are_ignored ... ok
+test backend_cuda::ptx_entries::tests::entry_without_a_name_is_undetermined ... ok
+test backend_cuda::ptx_entries::tests::longer_directive_is_not_an_entry ... ok
+test backend_cuda::ptx_entries::tests::match_is_exact_not_prefix ... ok
+test backend_cuda::ptx_entries::tests::missing_version_or_target_is_undetermined ... ok
+test backend_cuda::ptx_entries::tests::multiple_entries_and_symbol_characters_are_collected ... ok
+test backend_cuda::ptx_entries::tests::name_followed_by_a_foreign_character_is_undetermined ... ok
+test backend_cuda::ptx_entries::tests::newlines_around_the_name_are_read ... ok
+test backend_cuda::ptx_entries::tests::no_entry_declaration_gives_an_empty_set ... ok
+test backend_cuda::ptx_entries::tests::non_ascii_text_does_not_panic ... ok
+test backend_cuda::ptx_entries::tests::plain_and_weak_entries_are_present ... ok
+test backend_cuda::ptx_entries::tests::string_contents_are_not_read ... ok
+test backend_cuda::ptx_entries::tests::unterminated_block_comment_is_undetermined ... ok
+test backend_cuda::ptx_entries::tests::unterminated_string_is_undetermined ... ok
+test backend_cuda::ptx_entries::tests::visible_entry_is_present ... ok
+```
+
 ## 段
 
 | 段 | 内容 | Issue |
