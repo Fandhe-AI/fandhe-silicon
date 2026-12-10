@@ -1045,14 +1045,9 @@ mod pure_tests {
             vec!["set_constants("]
         );
         // `native_buffer(` は device の要る試験が取り込み用の物を作る部品（製品の経路ではない）。
-        // `new_sample_scratch(` は標本を書かせる 4 バイトの宛先で、buffer の表に載せず 1 つの command buffer の中だけで使う。
         assert_eq!(
             enclosing_functions(source, "newBuffer"),
-            vec![
-                "native_buffer(",
-                "new_sample_scratch(buffer: &CommandBuffer) -> Option<MetalBuffer> {",
-                "allocate("
-            ]
+            vec!["native_buffer(", "allocate("]
         );
     }
 }

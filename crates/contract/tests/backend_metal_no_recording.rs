@@ -11,7 +11,7 @@
 //! ただし feature `fault-injection` の試験用の門の待ちを積む 1 行（`encode_gate_wait` の中）だけは除き、
 //! その行がコード本体にちょうど 1 つで、門の関数の中にあることを別の試験で照らす（TASK-319 のポインタ）。
 //! 問合せの組の作成・書き込み・解決（TASK-609 のポインタ）は、決まった行と 2 つの header の feature
-//! （`MTLCounters`・`MTLBlitPass`）だけで許す。標本の取り先の設定の 3 つの `// SAFETY:` は別に数える。
+//! （`MTLCounters`・`MTLBlitPass`・`MTLComputePass`）だけで許す。標本の取り先の設定の 3 つの `// SAFETY:` は別に数える。
 //! `contents()` 越しの `copy_nonoverlapping` による読み書きの 2 つの `// SAFETY:` は、そのバッファを使った投入が
 //! すべて完了していることの確かめに根拠を置く。compute encoder へ設定する 3 つの `unsafe` ブロックと、blit encoder へ
 //! バッファ間のコピーを積む 1 つの `// SAFETY:` は、呼ぶメソッドごとに 1 つずつあり、CPU 側で確かめた前提の語句を保つ。
@@ -142,6 +142,8 @@ const RESOLVE_COUNTERS_LINES: &[(&str, &str, usize)] = &[(
 const END_ENCODING_OWNERS: &[(&str, usize)] = &[
     ("fn encode_transfers(", 1),
     ("fn encode_run(", 1),
+    // 標本を取る空の compute pass を閉じる（`MetalSamplePass::close`）。
+    ("fn close(", 1),
     ("fn new_render_recording(", 1),
     ("impl Drop for MetalDevice::fn drop(", 1),
 ];
@@ -178,7 +180,7 @@ const FORBIDDEN_FEATURES: &[&str] = &[
 ];
 
 /// 問合せの組のために、依存の行へちょうど 1 回ずつ置く objc2-metal の header の feature。
-const QUERY_OBJC2_FEATURES: &[&str] = &["MTLCounters", "MTLBlitPass"];
+const QUERY_OBJC2_FEATURES: &[&str] = &["MTLCounters", "MTLBlitPass", "MTLComputePass"];
 
 /// `graphics` の転送の中に、この集合ちょうどで置く objc2-metal の header の feature。
 const GRAPHICS_OBJC2_FEATURES: &[&str] = &[
@@ -330,10 +332,6 @@ fn objc2_metal_features_do_not_include_other_encoder_headers() {
             "`{feature}` is forwarded\n{FIX_HINT}"
         );
     }
-    assert!(
-        !MANIFEST.contains("MTLComputePass"),
-        "`MTLComputePass` in the manifest\n{FIX_HINT}"
-    );
 }
 
 /// `setFragment` の例外の行は、コード本体にちょうど 1 つで、`new_render_pipeline` の中にある。
@@ -599,16 +597,16 @@ const DRAW_SAFETY: &[(&str, &[&str])] = &[
 const SAMPLE_ATTACHMENT_SAFETY: &[(&str, &[&str])] = &[
     (
         "setStartOfEncoderSampleIndex",
-        &["MTLCounterDontSample", "定数"],
-    ),
-    (
-        "setEndOfEncoderSampleIndex",
         &[
             "組の個数より小さい",
             "識別子と世代",
             "in_flight",
             "この関数の中で",
         ],
+    ),
+    (
+        "setEndOfEncoderSampleIndex",
+        &["MTLCounterDontSample", "定数"],
     ),
     ("setObject_atIndexedSubscript", &["定数の 0", "範囲に入る"]),
 ];
