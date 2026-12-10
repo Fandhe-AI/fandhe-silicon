@@ -733,9 +733,20 @@ fn skip_space_and_comments(src: &str, mut k: usize) -> usize {
         if src[k..].starts_with("//") {
             k = src[k..].find('\n').map_or(bytes.len(), |n| k + n);
         } else if src[k..].starts_with("/*") {
-            k = src[k + 2..]
-                .find("*/")
-                .map_or(bytes.len(), |n| k + 2 + n + 2);
+            // Rust のブロックコメントは入れ子にできるので深さを数える。
+            let mut depth = 1;
+            k += 2;
+            while depth > 0 && k < bytes.len() {
+                if src[k..].starts_with("/*") {
+                    depth += 1;
+                    k += 2;
+                } else if src[k..].starts_with("*/") {
+                    depth -= 1;
+                    k += 2;
+                } else {
+                    k += 1;
+                }
+            }
         } else {
             return k;
         }
@@ -754,7 +765,15 @@ fn call_names(src: &str) -> Vec<String> {
             i += 1;
             continue;
         }
-        let start = skip_space_and_comments(src, i + 1);
+        let mut start = skip_space_and_comments(src, i + 1);
+        // raw 識別子 `r#名前` は接頭辞を除いた名前で数える。
+        if src[start..].starts_with("r#")
+            && bytes
+                .get(start + 2)
+                .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_')
+        {
+            start += 2;
+        }
         let starts_name = bytes
             .get(start)
             .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_');
@@ -901,6 +920,8 @@ fn an_added_call_after_dot_whitespace_or_comment_counts_once() {
         "x.vendor_extension /* c */ ()",
         "x.vendor_extension // c\n ()",
         "x.vendor_extension /* c */ ::<u8>()",
+        "x. /* outer /* inner */ outer */ vendor_extension()",
+        "x.r#vendor_extension()",
     ] {
         let src = format!("{FLOW_SOURCE}\n{tail};\n");
         assert_eq!(unlisted_call_count(&src), 1, "{tail}");
