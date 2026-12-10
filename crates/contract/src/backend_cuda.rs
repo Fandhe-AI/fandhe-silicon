@@ -10979,6 +10979,72 @@ mod checked_pipeline_device_tests {
             assert_eq!(table_len(&d), before + 1);
         });
     }
+
+    // COMP-93
+    /// 要求つきの入口でも、件数が違う宣言は `C1` で返り、パイプラインの表に何も足さない（TASK-812）。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn with_requirements_declared_count_mismatch_is_rejected_and_adds_no_pipeline() {
+        within(|| {
+            let d = device();
+            let layout = BindingLayout::new(vec![0, 1, 2]);
+            let declared = [spec(0, DType::F32, &[4], &[1])];
+            let before = table_len(&d);
+            let r = d.create_pipeline_checked_with_requirements(add_one(), &layout, &declared, &[]);
+            assert!(matches!(&r, Err(ContractError::InvalidArgument(m)) if m.starts_with("C1")));
+            assert_eq!(
+                r.map(|_| ()),
+                validate_declared_operands(&declared, &layout)
+            );
+            assert_eq!(table_len(&d), before);
+        });
+    }
+
+    // COMP-93
+    /// 要求つきの入口でも、次元数が違う宣言は `C3` で返り、パイプラインの表に何も足さない（TASK-812）。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn with_requirements_dimension_mismatch_is_rejected_and_adds_no_pipeline() {
+        within(|| {
+            let d = device();
+            let layout = BindingLayout::new(vec![0, 1, 2]);
+            let declared = [
+                spec(0, DType::F32, &[4, 4], &[1]),
+                spec(1, DType::F32, &[4], &[1]),
+                spec(2, DType::U32, &[1], &[1]),
+            ];
+            let before = table_len(&d);
+            let r = d.create_pipeline_checked_with_requirements(add_one(), &layout, &declared, &[]);
+            assert!(matches!(&r, Err(ContractError::InvalidArgument(m)) if m.starts_with("C3")));
+            assert_eq!(
+                r.map(|_| ()),
+                validate_declared_operands(&declared, &layout)
+            );
+            assert_eq!(table_len(&d), before);
+        });
+    }
+
+    // COMP-93
+    /// 要求つきの入口でも、合う宣言と空の要求はこの device のパイプラインを 1 つ作って表に足す（TASK-812）。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn with_requirements_matching_declaration_creates_a_pipeline_of_this_device() {
+        within(|| {
+            let d = device();
+            let layout = BindingLayout::new(vec![0, 1, 2]);
+            let declared = [
+                spec(0, DType::F32, &[4], &[1]),
+                spec(1, DType::F32, &[4], &[1]),
+                spec(2, DType::U32, &[1], &[1]),
+            ];
+            let before = table_len(&d);
+            let h = d
+                .create_pipeline_checked_with_requirements(add_one(), &layout, &declared, &[])
+                .expect("pipeline");
+            assert_eq!(h.__backend_device_id(), d.id);
+            assert_eq!(table_len(&d), before + 1);
+        });
+    }
 }
 
 /// CUDA の device に触る、`on_complete` と検証の報告の受け口の試験（TASK-607 のポインタ）。
