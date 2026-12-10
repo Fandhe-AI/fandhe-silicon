@@ -112,6 +112,9 @@ fn available_span(timing: GpuTiming) -> (f64, f64) {
 }
 
 /// `wait_blocking(None)` の後は `Available` で、取得を繰り返しても同じ値を返す。
+///
+/// 時刻を残せるのは、待ちの冒頭で投入が投入済みの表に残っているときだけ。空の投入は直ちに完了し、
+/// `submit` の末尾の回収で表から外れうるので、門で止めた投入を開けてから待つ（開けた後の待ちの前に回収は走らない）。
 // CMD-49
 #[test]
 #[ignore = "requires a CUDA device"]
@@ -119,7 +122,9 @@ fn available_after_wait_blocking_is_read_only() {
     within(|| {
         let device = new_device();
         let d = device.as_ref();
+        assert_eq!(hooks(d).arm_gate(), Ok(()));
         let token = submit_empty(d);
+        assert_eq!(hooks(d).open_gate(), Ok(()));
         wait(d, &token);
         let first = d.queue().gpu_timing(copy_of(&token));
         let (start, end) = available_span(first);
@@ -129,7 +134,9 @@ fn available_after_wait_blocking_is_read_only() {
     });
 }
 
-/// 投入の後に少し待ってから `wait_blocking(None)` を呼んでも `Available`。
+/// 門を開けて投入を完了させ、少し待ってから `wait_blocking(None)` を呼んでも `Available`。
+///
+/// 待つ前に完了している経路を通す。開けてから待つまでの間に回収は走らないので、時刻は残る。
 // CMD-49
 #[test]
 #[ignore = "requires a CUDA device"]
@@ -137,7 +144,9 @@ fn available_after_a_sleep_then_wait_blocking() {
     within(|| {
         let device = new_device();
         let d = device.as_ref();
+        assert_eq!(hooks(d).arm_gate(), Ok(()));
         let token = submit_empty(d);
+        assert_eq!(hooks(d).open_gate(), Ok(()));
         std::thread::sleep(Duration::from_millis(50));
         wait(d, &token);
         available_span(d.queue().gpu_timing(copy_of(&token)));
