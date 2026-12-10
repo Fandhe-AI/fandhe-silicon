@@ -723,6 +723,25 @@ fn is_word_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
 }
 
+/// 空白と `//`・`/* */` のコメントを飛ばした次の位置。
+fn skip_space_and_comments(src: &str, mut k: usize) -> usize {
+    let bytes = src.as_bytes();
+    loop {
+        while k < bytes.len() && bytes[k].is_ascii_whitespace() {
+            k += 1;
+        }
+        if src[k..].starts_with("//") {
+            k = src[k..].find('\n').map_or(bytes.len(), |n| k + n);
+        } else if src[k..].starts_with("/*") {
+            k = src[k + 2..]
+                .find("*/")
+                .map_or(bytes.len(), |n| k + 2 + n + 2);
+        } else {
+            return k;
+        }
+    }
+}
+
 /// `.名前(` と `.名前::<` の形のメソッド呼び出しの名前を出現の順に集める。
 /// `Foo::new(` のような関連関数・自由関数の呼び出しは対象外（別の試験で語句を固定する）。
 fn call_names(src: &str) -> Vec<String> {
@@ -731,15 +750,18 @@ fn call_names(src: &str) -> Vec<String> {
     let mut i = 0;
     while i < bytes.len() {
         let after_dot = bytes[i] == b'.' && (i == 0 || bytes[i - 1] != b'.');
-        let starts_name = after_dot
-            && bytes
-                .get(i + 1)
-                .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_');
+        if !after_dot {
+            i += 1;
+            continue;
+        }
+        let start = skip_space_and_comments(src, i + 1);
+        let starts_name = bytes
+            .get(start)
+            .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_');
         if !starts_name {
             i += 1;
             continue;
         }
-        let start = i + 1;
         let mut end = start;
         while end < bytes.len() && is_word_byte(bytes[end]) {
             end += 1;
@@ -788,16 +810,24 @@ fn normalize(s: &str) -> String {
         .collect()
 }
 
-/// 固定の語句・`[words]`・`[names]` のどれかに当たる行の数。
+/// 固定の語句・`[words]`・`[names]`・`[calls]` のどれかに当たる行の数。
 fn backend_term_line_count(src: &str, conf: &str) -> usize {
     let names: Vec<String> = conf_section(conf, "names")
         .into_iter()
         .map(normalize)
         .collect();
     let words = conf_section(conf, "words");
+    let calls: Vec<String> = conf_section(conf, "calls")
+        .into_iter()
+        .map(str::to_ascii_lowercase)
+        .collect();
     src.lines()
         .filter(|line| {
             if BACKEND_TERMS.iter().any(|t| line.contains(t)) {
+                return true;
+            }
+            let lower = line.to_ascii_lowercase();
+            if calls.iter().any(|c| lower.contains(c.as_str())) {
                 return true;
             }
             line.split(|c: char| !is_word_byte(c as u8) || !c.is_ascii())
@@ -816,27 +846,8 @@ fn backend_term_line_count(src: &str, conf: &str) -> usize {
 fn the_flow_source_calls_only_the_listed_contract_operations() {
     assert_eq!(unlisted_call_count(FLOW_SOURCE), 0);
     let seen: std::collections::BTreeSet<String> = call_names(FLOW_SOURCE).into_iter().collect();
-    let want: std::collections::BTreeSet<String> = [
-        "allocate",
-        "create_encoder",
-        "create_offscreen_target",
-        "create_render_encoder",
-        "create_render_pipeline",
-        "draw",
-        "export_memory",
-        "export_semaphore",
-        "graphics",
-        "import_memory",
-        "import_semaphore",
-        "memory",
-        "ok_or_else",
-        "queue",
-        "submit",
-        "submit_render",
-    ]
-    .iter()
-    .map(|s| s.to_string())
-    .collect();
+    let want: std::collections::BTreeSet<String> =
+        CONTRACT_CALLS.iter().map(|s| s.to_string()).collect();
     assert_eq!(seen, want);
 }
 
@@ -846,6 +857,7 @@ fn the_flow_source_has_no_backend_names_or_listed_words() {
     assert_eq!(backend_term_line_count(FLOW_SOURCE, NAME_CHECK_CONF), 0);
     assert!(!conf_section(NAME_CHECK_CONF, "names").is_empty());
     assert!(!conf_section(NAME_CHECK_CONF, "words").is_empty());
+    assert!(!conf_section(NAME_CHECK_CONF, "calls").is_empty());
 }
 
 // 一覧に無い呼び出しを 1 つ足すと件数が 1 になる。
@@ -871,4 +883,26 @@ fn an_added_conf_word_counts_once() {
     let name = conf_section(NAME_CHECK_CONF, "names")[0];
     let src = format!("{FLOW_SOURCE}\nlet my_{name}_value = 0;\n");
     assert_eq!(backend_term_line_count(&src, NAME_CHECK_CONF), 1);
+}
+
+// 設定の `[calls]` の形の行を 1 つ足すと件数が 1 になる。
+#[test]
+fn an_added_conf_call_counts_once() {
+    let call = conf_section(NAME_CHECK_CONF, "calls")[0];
+    let src = format!("{FLOW_SOURCE}\nx.{call});\n");
+    assert_eq!(backend_term_line_count(&src, NAME_CHECK_CONF), 1);
+}
+
+// ドットの後の空白・コメントを挟んだ呼び出しも数える。
+#[test]
+fn an_added_call_after_dot_whitespace_or_comment_counts_once() {
+    for tail in [
+        "x. vendor_extension()",
+        "x.\n    vendor_extension()",
+        "x. /* c */ vendor_extension()",
+        "x. // c\n vendor_extension()",
+    ] {
+        let src = format!("{FLOW_SOURCE}\n{tail};\n");
+        assert_eq!(unlisted_call_count(&src), 1, "{tail}");
+    }
 }
