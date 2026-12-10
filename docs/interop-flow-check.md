@@ -92,7 +92,7 @@ cargo clippy -p fandhe-silicon-core --all-targets --features ext-interop,graphic
 | # | 確かめる項目 | 方法 | 結果 |
 | - | ------------ | ---- | ---- |
 | 1 | 試験の宣言 | `grep -c '#\[test\]'`、`grep -c '^[[:space:]]*#\[ignore'`（どちらも `crates/core/tests/interop_cuda_to_vulkan_flow.rs`） | `#[test]` は 17、`#[ignore` は 0 |
-| 2 | 4 段の対応 | 下の (2) の `git grep` | 段 1〜4 の操作が `flow.rs` の 47〜84 行に並ぶ（15 行）。4 段の試験は 5 本 |
+| 2 | 4 段の対応 | 下の (2) の `git grep` | 段 1〜4 の操作が `flow.rs` の 47〜84 行に並ぶ（13 行）。4 段の試験は 5 本 |
 | 3 | 走査の 2 つの件数 | `cargo test -p fandhe-silicon-core --features ext-interop,graphics,test-support --test interop_cuda_to_vulkan_flow` | `17 passed; 0 failed; 0 ignored`。実物の `unlisted_call_count`・`backend_term_line_count` はどちらも 0。陽性対照 4 本、字句の扱いの試験 6 本も通る |
 | 4 | 語の検査 | `make public-name-check`（時点のコミットで流す） | 終了コード 0。`name_hits_total=0`・`source_hits_total=0` |
 | 5 | 依存 0・unsafe 0 | 1/4・2/4・3/4 の各 squash（`12dfc30d`・`b150a3fd`・`360b4926`）で `git diff --stat <s>^ <s> -- Cargo.lock deps-approved.toml`、`git diff -U0 <s>^ <s> -- crates` の足した行の `unsafe` の数 | stat は出力なし、`unsafe` は 3 つとも 0 |
