@@ -113,7 +113,8 @@ const CUDA_C: &str = "extern \"C\" __global__ void k() {}";
 const PTX: &str =
     ".version 7.0\n.target sm_52\n.address_size 64\n.visible .entry k()\n{\n\tret;\n}\n";
 
-/// 部を 1 つ（`DXIL`）持つ DXBC のコンテナの 76 バイト。
+/// 部を 1 つ（`DXIL`）持つ DXBC のコンテナの形の 76 バイト。実際に生成した DXIL ではなく、bitcode は印と `k` だけ。
+/// 背後実装は variant だけで拒み中身を読まない。
 /// 見出し 32 バイト（`DXBC`・0 の digest・版 1.0・全体の長さ 76・部の数 1）・部の offset 36・
 /// 部の見出し（`DXIL`・長さ 32）・プログラムの見出し 24 バイト（版・語数 8・`DXIL`・版 0x100・
 /// bitcode の offset 16・長さ 8）・bitcode の 8 バイト（`BC` の印と入口名 `k`）。

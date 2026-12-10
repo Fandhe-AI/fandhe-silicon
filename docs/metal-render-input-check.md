@@ -30,7 +30,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | `Ptx` | 拒否 | 同上 |
 | `Dxil` | 拒否 | 同上 |
 
-入力の中身はどれも入口名 `k`。
+入力の入口名はどれも `k`。`Dxil` だけは実際に生成した DXIL ではなく、container の形を持つ最小の入力（下の表）。
 
 | variant | 中身 |
 | ------- | ---- |
@@ -39,7 +39,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | `CudaC` | 引数の無い `extern "C" __global__` の関数 `k` |
 | `CudaCWithOptions` | `CudaC` と同じ関数 `k`・置き場所 `include`・`fmad` 無効・seed 7 |
 | `Ptx` | `.version 7.0`・`.target sm_52`・`.address_size 64`・`.visible .entry k()` |
-| `Dxil` | 部 `DXIL` を 1 つ持つ 76 バイトの DXBC の container（プログラムの見出しと入口名 `k` を含む bitcode の 8 バイト） |
+| `Dxil` | 部 `DXIL` を 1 つ持つ 76 バイトの DXBC の container。bitcode は印と文字 `k` だけの 8 バイトで、関数定義や入口のメタデータを持つ実際に生成した DXIL ではない。Metal の背後実装は variant だけで拒み中身を読まないので、container の形の入力で拒否の判定を照らす |
 
 | 試験 | 入力 | 照らす値 |
 | ---- | ---- | -------- |
