@@ -225,3 +225,108 @@ grep -n 'mod lost_notify' crates/contract/src/backend_metal.rs
 cargo test -p fandhe-silicon-contract --features backend-metal,fault-injection --lib teardown_device_tests::lost_notify
 cargo clippy -p fandhe-silicon-contract --target aarch64-apple-darwin --all-targets --features backend-metal,fault-injection -- -D warnings
 ```
+
+## 完了の条件の確かめ（TASK-281 の 3/4）
+
+記録の正は private spec 側の記録に従う（ポインタのみ。TASK-281）。以下は時点のコミットに ref を付けて流したコマンドと出力。device の要る試験は流していない（`#[ignore]` のまま。macOS の CI でも ignored と出る）。
+
+### squash と祖先
+
+1 つ目の試験の PR は #22013、2 つ目の所在の節の PR は #22022。
+
+```sh
+gh pr view 22013 --json mergeCommit --jq .mergeCommit.oid
+gh pr view 22022 --json mergeCommit --jq .mergeCommit.oid
+git merge-base --is-ancestor cc874ec8 6e6a090e
+git merge-base --is-ancestor 6e6a090e dd27fc19
+```
+
+```text
+cc874ec825d96c670d17b28e36c38ae5d47426d5
+6e6a090e65931ca28b24012c9675ac92c49d14fe
+```
+
+後ろの 2 つは終了コード 0（`cc874ec8` は `6e6a090e` の祖先で、`6e6a090e` は `dd27fc19` の祖先）。
+
+### 変更したファイル
+
+```sh
+git diff --name-only cc874ec8^ cc874ec8
+git diff --name-only 6e6a090e^ 6e6a090e
+git diff --stat cc874ec8^ cc874ec8 -- Cargo.lock deps-approved.toml
+git diff -U0 cc874ec8^ cc874ec8 -- crates | grep '^+[^+]' | grep unsafe
+```
+
+```text
+crates/contract/src/backend_metal.rs
+CLAUDE.md
+README.md
+docs/metal-device-lost.md
+```
+
+後ろの 2 つのコマンドは出力が空（依存の記録と `Cargo.lock` に差が無く、足した行に `unsafe` が無い）。
+
+### main の push の CI
+
+`6e6a090e` 自身の push の run は、後の push で `cancelled` になった。そのため後の push の成功の run を使う（`dd27fc19` は `6e6a090e` の子孫）。
+
+```sh
+gh run view 48447760961 --json conclusion,headSha,event,headBranch
+gh run view 48447760961 --json jobs --jq '.jobs[]|"\(.name) \(.conclusion)"'
+gh run view 48447760961 --json jobs --jq '.jobs[].steps[]|select(.name|test("darwin-clippy"))|"\(.name) \(.conclusion)"'
+```
+
+```text
+{"conclusion":"success","event":"push","headBranch":"main","headSha":"dd27fc194b1a61ba73c056d9c87fbb8c665b35ea"}
+make check (editorconfig-checker + shellcheck) success
+make verify (fmt + clippy + test) success
+hook script tests (ubuntu-latest) success
+wasm32 build + size + node (ubuntu-24.04-arm) success
+make deny (cargo-deny) success
+PR title (Conventional Commits) skipped
+make verify + build-profiles (macos-latest) success
+hook script tests (macos-latest) success
+ci-complete success
+make darwin-clippy success
+```
+
+### 試験の所在（時点のコミット）
+
+```sh
+git grep -n -B2 -E 'fn destroy_with_a_gated_submission_calls_completion_lost_and_notifies_once' dd27fc19 -- crates/contract/src/backend_metal.rs
+git grep -n -E 'mod lost_notify' dd27fc19 -- crates/contract/src/backend_metal.rs
+```
+
+```text
+dd27fc19:crates/contract/src/backend_metal.rs-29208-            #[test]
+dd27fc19:crates/contract/src/backend_metal.rs-29209-            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+dd27fc19:crates/contract/src/backend_metal.rs:29210:            fn destroy_with_a_gated_submission_calls_completion_lost_and_notifies_once() {
+dd27fc19:crates/contract/src/backend_metal.rs:29159:        mod lost_notify {
+```
+
+対応の表の既存の試験の所在:
+
+```sh
+git grep -n -E 'fn (destroying_right_after_submit_waits_for_the_submission|destroying_right_after_on_complete_calls_it_once|destroy_notifies_destroyed_once|destroy_after_a_simulated_loss_does_not_notify_again|drop_does_not_notify|each_reason_reaches_the_callback_once_and_the_generation_moves_once)\b' dd27fc19 -- crates/contract/src/backend_metal.rs
+```
+
+```text
+dd27fc19:crates/contract/src/backend_metal.rs:26527:            fn each_reason_reaches_the_callback_once_and_the_generation_moves_once() {
+dd27fc19:crates/contract/src/backend_metal.rs:29135:        fn destroying_right_after_submit_waits_for_the_submission() {
+dd27fc19:crates/contract/src/backend_metal.rs:29146:        fn destroying_right_after_on_complete_calls_it_once() {
+dd27fc19:crates/contract/src/backend_metal.rs:29175:            fn destroy_notifies_destroyed_once() {
+dd27fc19:crates/contract/src/backend_metal.rs:29184:            fn destroy_after_a_simulated_loss_does_not_notify_again() {
+dd27fc19:crates/contract/src/backend_metal.rs:29198:            fn drop_does_not_notify() {
+```
+
+### macOS の CI のログ
+
+run `48447760961` の macOS のジョブの `make verify` と `make build-profiles` の step のログに、次の行が出る（行頭のタイムスタンプとジョブ名の列は落とした）。device の要る試験は走らず ignored になる。
+
+```sh
+gh run view 48447760961 --log --job 148816277191 | grep destroy_with_a_gated_submission
+```
+
+```text
+test backend_metal::imp::teardown_device_tests::lost_notify::destroy_with_a_gated_submission_calls_completion_lost_and_notifies_once ... ignored, touches the Metal device; run only in a dedicated device session
+```
