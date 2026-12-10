@@ -514,4 +514,178 @@ mod tests {
             assert!(result.is_ok());
         }
     }
+
+    fn sixteen_bit_keys() -> Vec<FeatureId> {
+        sixteen_bit_formats().iter().map(|(_, k)| *k).collect()
+    }
+
+    /// 作成の表に行のある 16 ビット系 9 形式。
+    fn created_sixteen_bit_formats() -> [CoreFormat; 9] {
+        use CoreFormat as F;
+        [
+            F::R16Uint,
+            F::R16Sint,
+            F::R16Float,
+            F::Rg16Uint,
+            F::Rg16Sint,
+            F::Rg16Float,
+            F::Rgba16Uint,
+            F::Rgba16Sint,
+            F::Rgba16Float,
+        ]
+    }
+
+    #[test]
+    fn sixteen_bit_keys_are_the_fifteen_constants() {
+        use fandhe_silicon_core::texture_format_key::{self as k, TEXTURE_FORMAT_QUERY_KEYS};
+        use std::collections::HashSet;
+        let expected_pairs = [
+            (k::TEXFORMAT_R16_UINT, vk::Format::R16_UINT),
+            (k::TEXFORMAT_R16_SINT, vk::Format::R16_SINT),
+            (k::TEXFORMAT_R16_UNORM, vk::Format::R16_UNORM),
+            (k::TEXFORMAT_R16_SNORM, vk::Format::R16_SNORM),
+            (k::TEXFORMAT_R16_FLOAT, vk::Format::R16_SFLOAT),
+            (k::TEXFORMAT_RG16_UINT, vk::Format::R16G16_UINT),
+            (k::TEXFORMAT_RG16_SINT, vk::Format::R16G16_SINT),
+            (k::TEXFORMAT_RG16_UNORM, vk::Format::R16G16_UNORM),
+            (k::TEXFORMAT_RG16_SNORM, vk::Format::R16G16_SNORM),
+            (k::TEXFORMAT_RG16_FLOAT, vk::Format::R16G16_SFLOAT),
+            (k::TEXFORMAT_RGBA16_UINT, vk::Format::R16G16B16A16_UINT),
+            (k::TEXFORMAT_RGBA16_SINT, vk::Format::R16G16B16A16_SINT),
+            (k::TEXFORMAT_RGBA16_UNORM, vk::Format::R16G16B16A16_UNORM),
+            (k::TEXFORMAT_RGBA16_SNORM, vk::Format::R16G16B16A16_SNORM),
+            (k::TEXFORMAT_RGBA16_FLOAT, vk::Format::R16G16B16A16_SFLOAT),
+        ];
+        let keys: HashSet<FeatureId> = sixteen_bit_keys().into_iter().collect();
+        let expected: HashSet<FeatureId> = expected_pairs.iter().map(|(key, _)| *key).collect();
+        assert_eq!(keys.len(), 15);
+        assert!(keys == expected);
+        for (key, format) in expected_pairs {
+            assert!(TEXTURE_FORMAT_QUERY_KEYS.contains(&key), "{key:?}");
+            let rows: Vec<_> = TEXTURE_FORMAT_TABLE
+                .iter()
+                .filter(|r| r.feature == key)
+                .collect();
+            assert_eq!(rows.len(), 1, "{key:?}");
+            let FormatRule::SampledImage { format: got } = rows[0].rule;
+            assert_eq!(got.as_raw(), format.as_raw(), "{key:?}");
+        }
+    }
+
+    #[test]
+    fn sixteen_bit_values_follow_the_capture_state() {
+        let with = capture(vk::FormatFeatureFlags::SAMPLED_IMAGE);
+        let empty = capture(vk::FormatFeatureFlags::empty());
+        let other_bits = capture(without_sampled_image());
+        let blit_only = capture(vk::FormatFeatureFlags::BLIT_SRC);
+        assert_ne!(s0(), unsupported());
+        assert_ne!(s0().level, unsupported().level);
+        assert_ne!(s0().unsupported_reason, unsupported().unsupported_reason);
+        assert_ne!(s0().evidence, unsupported().evidence);
+        for key in sixteen_bit_keys() {
+            assert_eq!(format_query_of(None, key), Some(s0()), "{key:?}");
+            assert_eq!(format_query_of(Some(&with), key), Some(s2()), "{key:?}");
+            for state in [&empty, &other_bits, &blit_only] {
+                assert_eq!(
+                    format_query_of(Some(state), key),
+                    Some(unsupported()),
+                    "{key:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn sixteen_bit_values_are_s0_below_1_1() {
+        let calls = Cell::new(0);
+        let read = |_| {
+            calls.set(calls.get() + 1);
+            vk::FormatFeatureFlags::SAMPLED_IMAGE
+        };
+        for (i, p) in [(V1_0, V1_1), (V1_1, V1_0), (V1_1 | (1 << 29), V1_1)] {
+            let snapshot = capture_format_features(i, p, table_formats(), read);
+            assert!(snapshot.is_none());
+            for key in sixteen_bit_keys() {
+                assert_eq!(format_query_of(snapshot.as_ref(), key), Some(s0()));
+            }
+        }
+        assert_eq!(calls.get(), 0);
+    }
+
+    #[test]
+    fn each_sixteen_bit_format_follows_its_own_capture() {
+        let keys = sixteen_bit_keys();
+        for target_key in &keys {
+            let row = TEXTURE_FORMAT_TABLE
+                .iter()
+                .find(|r| r.feature == *target_key)
+                .expect("row");
+            let FormatRule::SampledImage { format: target } = row.rule;
+            let snapshot = capture_format_features(V1_1, V1_1, table_formats(), |f| {
+                if f == target {
+                    vk::FormatFeatureFlags::SAMPLED_IMAGE
+                } else {
+                    vk::FormatFeatureFlags::empty()
+                }
+            })
+            .expect("captured");
+            for key in &keys {
+                let expected = if key == target_key {
+                    s2()
+                } else {
+                    unsupported()
+                };
+                assert_eq!(format_query_of(Some(&snapshot), *key), Some(expected));
+            }
+        }
+    }
+
+    #[test]
+    fn created_sixteen_bit_formats_are_the_nine_with_a_creation_row() {
+        use super::super::texture::FORMATS;
+        let created = created_sixteen_bit_formats();
+        for (format, _) in sixteen_bit_formats() {
+            let has_row = FORMATS.iter().any(|(f, _, _)| *f == format);
+            assert_eq!(has_row, created.contains(&format), "{format:?}");
+        }
+        assert_eq!(created.len(), 9);
+        assert_eq!(
+            sixteen_bit_formats()
+                .iter()
+                .filter(|(f, _)| !created.contains(f))
+                .count(),
+            6
+        );
+    }
+
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn sixteen_bit_keys_pass_the_common_table_checks() {
+        use fandhe_silicon_core::capability_table_check::{check_table_keys, check_table_queries};
+        use fandhe_silicon_core::texture_format_key::TEXTURE_FORMAT_QUERY_KEYS;
+        let keys = sixteen_bit_keys();
+        let rows: Vec<FeatureRow<FormatRule>> = TEXTURE_FORMAT_TABLE
+            .iter()
+            .filter(|r| keys.contains(&r.feature))
+            .copied()
+            .collect();
+        assert_eq!(rows.len(), 15);
+        assert!(check_table_keys(&rows, TEXTURE_FORMAT_QUERY_KEYS).is_ok());
+        let states = [
+            None,
+            Some(capture(vk::FormatFeatureFlags::SAMPLED_IMAGE)),
+            Some(capture(vk::FormatFeatureFlags::BLIT_SRC)),
+            Some(capture(without_sampled_image())),
+        ];
+        for state in &states {
+            let result = check_table_queries(&TEXTURE_FORMAT_TABLE, &keys, |rule: &FormatRule| {
+                let row = TEXTURE_FORMAT_TABLE
+                    .iter()
+                    .find(|r| r.rule == *rule)
+                    .expect("row of the rule");
+                format_query_of(state.as_ref(), row.feature).expect("row")
+            });
+            assert!(result.is_ok());
+        }
+    }
 }
