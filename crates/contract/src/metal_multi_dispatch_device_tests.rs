@@ -326,6 +326,63 @@ mod device {
 mod pure_tests {
     use super::*;
 
+    /// `CONTRACT_KINDS` が `dispatch_flow::error_kind` の出力と過不足なく一致する。
+    #[test]
+    fn contract_kinds_match_error_kind_outputs() {
+        use crate::dispatch_flow::error_kind;
+        use fandhe_silicon_core::capability::{BackendKind, CapabilityLevel, FeatureId};
+        use fandhe_silicon_core::error::{ContractError as E, IdentityMismatchReason};
+        let art = |kind| E::ArtifactRejected {
+            kind,
+            reason: String::new(),
+        };
+        let errors = [
+            E::InvalidCombination(String::new()),
+            E::DeviceUnavailable(String::new()),
+            E::DeviceLost { generation: 0 },
+            E::DeviceMismatch,
+            E::InvalidArgument(String::new()),
+            E::AllocationFailed { requested_bytes: 0 },
+            art("msl"),
+            art("compute-pipeline"),
+            art("cuda-c"),
+            art("module"),
+            art("function"),
+            art("other-kind"),
+            E::ValidationFailed(String::new()),
+            E::Timeout,
+            E::Unsupported {
+                op: "op",
+                backend: BackendKind::Cuda,
+            },
+            E::CapabilityInsufficient {
+                feature: FeatureId("f"),
+                required: CapabilityLevel::S3,
+                actual: CapabilityLevel::S0,
+            },
+            E::DeviceIdentityMismatch {
+                reason: IdentityMismatchReason::Mismatch,
+            },
+            E::UnsupportedExtensionDefault { op: "op" },
+            E::BackendFailure {
+                op: "op",
+                backend: BackendKind::Cuda,
+                detail: String::new(),
+            },
+            E::CapacityExceeded {
+                op: "op",
+                backend: BackendKind::Cuda,
+                capacity: 0,
+            },
+        ];
+        let mut got: Vec<&str> = errors.iter().map(error_kind).collect();
+        got.push("other");
+        let mut want = CONTRACT_KINDS.to_vec();
+        got.sort_unstable();
+        want.sort_unstable();
+        assert_eq!(got, want);
+    }
+
     #[test]
     fn reference_adds_the_count_to_every_element() {
         for n in [1u32, 8] {
