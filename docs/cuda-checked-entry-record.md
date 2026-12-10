@@ -23,7 +23,7 @@ CUDA の背後実装で宣言を照らす入口は 3 つある。この頁は、
 | ---- | -- |
 | 流す口 | `CudaDevice::create_pipeline_checked`。device に触らない行は、入口が中で使う `check_declared_params`・`c2_gate`・`validate_declared_operands` を直接呼ぶ |
 | 試験のファイル | `crates/contract/src/backend_cuda.rs` の `checked_pipeline_device_tests`・`declared_param_tests`・`declared_param_device_tests` |
-| feature | `backend-cuda`・`native-blocking-wait`・`test-support` |
+| feature | 必須は `backend-cuda` だけ（3 つの module は `#[cfg(test)]` のみ）。下の実行例は `native-blocking-wait`・`test-support` も付ける |
 | `#[ignore]` | device の要る試験（`checked_pipeline_device_tests`・`declared_param_device_tests`）は `requires a CUDA device`。`declared_param_tests` は device に触らず、ignore が無い |
 
 ### device の要る試験（`checked_pipeline_device_tests`）
@@ -86,7 +86,7 @@ CUDA の背後実装で宣言を照らす入口は 3 つある。この頁は、
 | ---- | -- |
 | 流す口 | `CudaDevice::create_pipeline_checked_with_requirements`。device に触らない行は `c2_gate` を直接呼ぶ |
 | 試験のファイル | `crates/contract/src/backend_cuda.rs` の `checked_pipeline_device_tests`・`declared_param_device_tests`・`declared_param_tests` |
-| feature | `backend-cuda`・`native-blocking-wait`・`test-support` |
+| feature | 必須は `backend-cuda` だけ（3 つの module は `#[cfg(test)]` のみ）。下の実行例は `native-blocking-wait`・`test-support` も付ける |
 | `#[ignore]` | device の要る試験は `requires a CUDA device`。`declared_param_tests` は device に触らず、ignore が無い |
 
 | 入力 | ファイル | 試験 | 期待 |
@@ -120,12 +120,12 @@ CUDA の背後実装で宣言を照らす入口は 3 つある。この頁は、
 
 ### device の要る試験（`device` module）
 
-`CudaC` の `gemm_main` を、slot 0〜2 が `F32` の行列（`stride` が `[2, 1]`・alignment 4）、slot 3 が `U32` の `[3]` の宣言で作る。束縛は slot 0〜2 のバッファと slot 3 の定数 12 バイト（3 要素）。slot 0 のバッファの大きさは各行に書く。拒否の行は、包み越しの `dispatch_checked` の戻りが期待の全文と等しく、`dispatch_ex` の数が 0 で、包まない queue の戻りが包み越しと等しいことを見る。
+`CudaC` の `gemm_tiled` を、slot 0〜2 が `F32` の行列（`stride` が `[2, 1]`・alignment 4）、slot 3 が `U32` の `[3]` の宣言で作る。束縛は slot 0〜2 のバッファと slot 3 の定数 12 バイト（3 要素）。slot 0 のバッファの大きさは各行に書く。拒否の行は、包み越しの `dispatch_checked` の戻りが期待の全文と等しく、`dispatch_ex` の数が 0 で、包まない queue の戻りが包み越しと等しいことを見る。
 
 | 入力 | ファイル | 試験 | 期待 |
 | ---- | -------- | ---- | ---- |
-| slot 0 と slot 2 の `shape` を `[0, 2]`・定数を `[0, 2, 2]` にする | `cuda_dispatch_checked_device_tests.rs` | `a_gemm_declared_with_a_zero_row_count_is_rejected_by_c8_without_calling_dispatch_ex` | 先頭 `C8` で拒否 |
-| 行数 1 の宣言と定数（同じ試験の対照） | `cuda_dispatch_checked_device_tests.rs` | `a_gemm_declared_with_a_zero_row_count_is_rejected_by_c8_without_calling_dispatch_ex` | 受理 |
+| slot 0 と slot 2 の `shape` を `[0, 2]`・定数を `[0, 2, 2]` にする | `cuda_dispatch_checked_device_tests.rs` | `a_gemm_declared_with_a_zero_row_count_is_rejected_by_c8_without_calling_dispatch_ex` | 先頭 `C8` で拒否（バッファは 8 バイト） |
+| 行数 1 の宣言と定数（同じ試験の対照） | `cuda_dispatch_checked_device_tests.rs` | `a_gemm_declared_with_a_zero_row_count_is_rejected_by_c8_without_calling_dispatch_ex` | 受理（バッファは 8 バイト） |
 | slot 0 の offset が 4・alignment が 16（バッファは 64 バイト） | `cuda_dispatch_checked_device_tests.rs` | `c5_rejects_an_offset_that_is_not_a_multiple_of_the_declared_alignment` | 先頭 `C5` で拒否 |
 | 有効な宣言（同じ試験の対照） | `cuda_dispatch_checked_device_tests.rs` | `c5_rejects_an_offset_that_is_not_a_multiple_of_the_declared_alignment` | 受理 |
 | 定数が 8 バイトと 16 バイト（宣言から求めた大きさは 12 バイト）・バッファは 64 バイト | `cuda_dispatch_checked_device_tests.rs` | `c6_rejects_a_constant_whose_length_differs_from_the_declaration` | 先頭 `C6` で拒否（2 回） |
