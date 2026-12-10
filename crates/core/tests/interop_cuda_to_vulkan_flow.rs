@@ -684,3 +684,194 @@ fn a_semaphore_export_failure_does_not_import_or_submit() {
         "submit_render must not be called"
     );
 }
+// 4 段のソースの走査（TASK-991 の 2/4）。
+
+const FLOW_SOURCE: &str = include_str!("interop_cuda_to_vulkan_flow/flow.rs");
+const NAME_CHECK_CONF: &str = include_str!("../../../public-name-check.conf");
+
+/// 4 段のソースが呼んでよい契約の操作の名前。
+const CONTRACT_CALLS: &[&str] = &[
+    "export_memory",
+    "import_memory",
+    "export_semaphore",
+    "import_semaphore",
+    "export_image",
+    "import_image",
+    "export_semaphore_timeline",
+    "import_semaphore_timeline",
+    "allocate",
+    "create_encoder",
+    "submit",
+    "poll",
+    "create_offscreen_target",
+    "create_render_pipeline",
+    "create_render_encoder",
+    "draw",
+    "submit_render",
+    "memory",
+    "queue",
+    "graphics",
+    "ok_or_else",
+];
+
+/// 背後実装を指す固定の語句（行への部分一致）。
+const BACKEND_TERMS: &[&str] = &[
+    "fandhe_silicon_contract",
+    "backend_cuda",
+    "backend_vulkan",
+    "backend_metal",
+    "BackendKind",
+];
+
+fn is_word_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+/// `.名前(` と `.名前::<` の形の呼び出しの名前を出現の順に集める。
+fn call_names(src: &str) -> Vec<String> {
+    let bytes = src.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        let after_dot = bytes[i] == b'.' && (i == 0 || bytes[i - 1] != b'.');
+        let starts_name = after_dot
+            && bytes
+                .get(i + 1)
+                .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_');
+        if !starts_name {
+            i += 1;
+            continue;
+        }
+        let start = i + 1;
+        let mut end = start;
+        while end < bytes.len() && is_word_byte(bytes[end]) {
+            end += 1;
+        }
+        let mut k = end;
+        while k < bytes.len() && bytes[k].is_ascii_whitespace() {
+            k += 1;
+        }
+        if bytes.get(k) == Some(&b'(') || src[k..].starts_with("::<") {
+            out.push(src[start..end].to_string());
+        }
+        i = end;
+    }
+    out
+}
+
+/// 一覧に無い名前の呼び出しの出現の数。
+fn unlisted_call_count(src: &str) -> usize {
+    call_names(src)
+        .iter()
+        .filter(|n| !CONTRACT_CALLS.contains(&n.as_str()))
+        .count()
+}
+
+/// 設定の指定の節の語を集める（空行と `#` の行は飛ばす）。
+fn conf_section<'a>(conf: &'a str, section: &str) -> Vec<&'a str> {
+    let mut current = "";
+    let mut out = Vec::new();
+    for line in conf.lines().map(str::trim) {
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+            current = name;
+        } else if current == section {
+            out.push(line);
+        }
+    }
+    out
+}
+
+fn normalize(s: &str) -> String {
+    s.chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+/// 固定の語句・`[words]`・`[names]` のどれかに当たる行の数。
+fn backend_term_line_count(src: &str, conf: &str) -> usize {
+    let names: Vec<String> = conf_section(conf, "names")
+        .into_iter()
+        .map(normalize)
+        .collect();
+    let words = conf_section(conf, "words");
+    src.lines()
+        .filter(|line| {
+            if BACKEND_TERMS.iter().any(|t| line.contains(t)) {
+                return true;
+            }
+            line.split(|c: char| !is_word_byte(c as u8) || !c.is_ascii())
+                .filter(|w| !w.is_empty())
+                .any(|w| {
+                    let n = normalize(w);
+                    words.iter().any(|x| x.eq_ignore_ascii_case(w))
+                        || names.iter().any(|x| n.contains(x.as_str()))
+                })
+        })
+        .count()
+}
+
+// 4 段のソースが呼ぶのは契約の操作だけで、一覧に無い呼び出しは 0 件。
+#[test]
+fn the_flow_source_calls_only_the_listed_contract_operations() {
+    assert_eq!(unlisted_call_count(FLOW_SOURCE), 0);
+    let seen: std::collections::BTreeSet<String> = call_names(FLOW_SOURCE).into_iter().collect();
+    let want: std::collections::BTreeSet<String> = [
+        "allocate",
+        "create_encoder",
+        "create_offscreen_target",
+        "create_render_encoder",
+        "create_render_pipeline",
+        "draw",
+        "export_memory",
+        "export_semaphore",
+        "graphics",
+        "import_memory",
+        "import_semaphore",
+        "memory",
+        "ok_or_else",
+        "queue",
+        "submit",
+        "submit_render",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    assert_eq!(seen, want);
+}
+
+// 4 段のソースに背後実装の名前・設定の語を含む行は 0 行。
+#[test]
+fn the_flow_source_has_no_backend_names_or_listed_words() {
+    assert_eq!(backend_term_line_count(FLOW_SOURCE, NAME_CHECK_CONF), 0);
+    assert!(!conf_section(NAME_CHECK_CONF, "names").is_empty());
+    assert!(!conf_section(NAME_CHECK_CONF, "words").is_empty());
+}
+
+// 一覧に無い呼び出しを 1 つ足すと件数が 1 になる。
+#[test]
+fn an_added_unlisted_call_counts_once() {
+    let src = format!("{FLOW_SOURCE}\nx.export_semaphore_vendor_ext(\n");
+    assert_eq!(unlisted_call_count(&src), 1);
+}
+
+// 背後実装の種別の行を 1 つ足すと件数が 1 になる。
+#[test]
+fn an_added_backend_kind_counts_once() {
+    let src = format!("{FLOW_SOURCE}\nBackendKind::Cuda\n");
+    assert_eq!(backend_term_line_count(&src, NAME_CHECK_CONF), 1);
+}
+
+// 設定の語と名前の部分一致をそれぞれ 1 行足すと件数が 1 になる。
+#[test]
+fn an_added_conf_word_counts_once() {
+    let word = conf_section(NAME_CHECK_CONF, "words")[0];
+    let src = format!("{FLOW_SOURCE}\n// {word}\n");
+    assert_eq!(backend_term_line_count(&src, NAME_CHECK_CONF), 1);
+    let name = conf_section(NAME_CHECK_CONF, "names")[0];
+    let src = format!("{FLOW_SOURCE}\nlet my_{name}_value = 0;\n");
+    assert_eq!(backend_term_line_count(&src, NAME_CHECK_CONF), 1);
+}
