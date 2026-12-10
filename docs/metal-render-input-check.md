@@ -39,7 +39,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | `CudaC` | 引数の無い `extern "C" __global__` の関数 `k` |
 | `CudaCWithOptions` | `CudaC` と同じ関数 `k`・置き場所 `include`・`fmad` 無効・seed 7 |
 | `Ptx` | `.version 7.0`・`.target sm_52`・`.address_size 64`・`.visible .entry k()` |
-| `Dxil` | 32 バイトの DXBC の container の見出し |
+| `Dxil` | 部 `DXIL` を 1 つ持つ 76 バイトの DXBC の container（プログラムの見出しと入口名 `k` を含む bitcode の 8 バイト） |
 
 | 試験 | 入力 | 照らす値 |
 | ---- | ---- | -------- |
