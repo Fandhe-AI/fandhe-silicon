@@ -14511,6 +14511,161 @@ mod cuda_c_options_input_tests {
         assert_eq!(o.fmad, d.fmad);
         assert_eq!(o.arch, d.arch);
     }
+
+    /// 公開の入力から分類と変換へ、`create_pipeline_requiring` と同じ順に通す。
+    fn through_pipeline_input(
+        input: PipelineInput<'_>,
+        capability: (i32, i32),
+        compile: impl FnOnce(&str, Option<Vec<String>>) -> Result<Ptx, ContractError>,
+    ) -> Result<(Ptx, String), ContractError> {
+        let accepted = classify_pipeline_input(&input)?;
+        module_input(accepted, capability, compile).map(|(ptx, e)| (ptx, e.to_string()))
+    }
+
+    fn options_input<'a>(
+        source: &'a str,
+        entry_point: &'a str,
+        paths: &'a [&'a str],
+        fmad: bool,
+        seed: Option<u64>,
+    ) -> PipelineInput<'a> {
+        let mut options = CudaCOptions::new()
+            .with_include_paths(paths)
+            .with_fmad(fmad);
+        if let Some(seed) = seed {
+            options = options.with_seed(seed);
+        }
+        PipelineInput::CudaCWithOptions {
+            source,
+            entry_point,
+            options,
+        }
+    }
+
+    // ART-10
+    /// 不正な置き場所の理由は添字だけを載せ、パスの文字列は載せない。呼び出し口は呼ばない。
+    #[test]
+    fn include_path_rejections_name_only_the_index_and_skip_the_compiler() {
+        let cases: [(&[&str], &str); 7] = [
+            (&[""], "include path 0 is empty"),
+            (&["\0"], "include path 0 contains a NUL byte"),
+            (&["a\0b"], "include path 0 contains a NUL byte"),
+            (&["/a", ""], "include path 1 is empty"),
+            (&["/a", "/b\0"], "include path 1 contains a NUL byte"),
+            (&["", "\0"], "include path 0 is empty"),
+            (&["\0", ""], "include path 0 contains a NUL byte"),
+        ];
+        for (paths, reason) in cases {
+            for (fmad, seed) in [(true, None), (false, Some(7))] {
+                let seen = RefCell::new(Vec::new());
+                let r = through_pipeline_input(
+                    options_input("src", "e", paths, fmad, seed),
+                    (12, 1),
+                    recording(&seen, Ok("compiled")),
+                );
+                let expected = ContractError::InvalidArgument(reason.to_string());
+                assert_eq!(r.map(|(p, e)| (p.to_src(), e)), Err(expected));
+                for p in paths.iter().filter(|p| !p.is_empty() && !p.contains('\0')) {
+                    assert!(!reason.contains(p), "{reason}");
+                }
+                assert_eq!(seen.borrow().len(), 0, "{paths:?}");
+            }
+        }
+    }
+
+    // ART-10
+    /// ソースと入口名の NUL は、置き場所の検査より先に拒否する。
+    #[test]
+    fn nul_in_source_or_entry_point_is_reported_before_include_paths() {
+        let cases = [
+            (
+                "s\0",
+                "e",
+                &[""][..],
+                "cuda-c",
+                "CUDA C source contains a NUL byte",
+            ),
+            (
+                "src",
+                "e\0",
+                &["\0"][..],
+                "function",
+                "entry point contains a NUL byte",
+            ),
+            (
+                "s\0",
+                "e\0",
+                &[""][..],
+                "cuda-c",
+                "CUDA C source contains a NUL byte",
+            ),
+        ];
+        for (source, entry, paths, kind, reason) in cases {
+            let seen = RefCell::new(Vec::new());
+            let r = through_pipeline_input(
+                options_input(source, entry, paths, true, None),
+                (12, 1),
+                recording(&seen, Ok("compiled")),
+            );
+            let expected = ContractError::ArtifactRejected {
+                kind,
+                reason: reason.into(),
+            };
+            assert_eq!(r.map(|(p, e)| (p.to_src(), e)), Err(expected));
+            assert_eq!(seen.borrow().len(), 0);
+        }
+    }
+
+    // ART-36
+    /// NVRTC の失敗は、1 回の呼び出しの結果のまま返り、列は組み立てたものと同じで置き場所を足した再試行はしない。
+    #[test]
+    fn nvrtc_failure_is_returned_unchanged_after_one_call() {
+        use cudarc::nvrtc::result::NvrtcError;
+        use cudarc::nvrtc::sys::nvrtcResult;
+        let compile = CompileError::CompileError {
+            nvrtc: NvrtcError(nvrtcResult::NVRTC_ERROR_COMPILATION),
+            options: vec![],
+            log: std::ffi::CString::new("log").unwrap(),
+        };
+        let failures = [
+            nvrtc_failure(compile),
+            nvrtc_failure(CompileError::CreationError(NvrtcError(
+                nvrtcResult::NVRTC_ERROR_OUT_OF_MEMORY,
+            ))),
+            ContractError::Unsupported {
+                op: "create_pipeline",
+                backend: BACKEND,
+            },
+        ];
+        let path_sets: [&[&str]; 3] = [&[], &["/a"], &["/a", "/b"]];
+        for failure in failures {
+            for paths in path_sets {
+                for (fmad, seed) in [(true, None), (false, Some(7))] {
+                    let seen = RefCell::new(Vec::new());
+                    let input = options_input("src", "e", paths, fmad, seed);
+                    let options = match &input {
+                        PipelineInput::CudaCWithOptions { options, .. } => options.clone(),
+                        _ => unreachable!(),
+                    };
+                    let r = through_pipeline_input(
+                        input,
+                        (12, 1),
+                        recording(&seen, Err(failure.clone())),
+                    );
+                    assert_eq!(r.map(|(p, e)| (p.to_src(), e)), Err(failure.clone()));
+                    let seen = seen.borrow();
+                    assert_eq!(seen.len(), 1);
+                    let list = seen[0].1.clone().expect("list");
+                    assert_eq!(Ok(list.clone()), nvrtc_options((12, 1), &options));
+                    let count = list
+                        .iter()
+                        .filter(|o| o.starts_with("--include-path="))
+                        .count();
+                    assert_eq!(count, paths.len());
+                }
+            }
+        }
+    }
 }
 
 /// `Ptx` の入力のパイプラインの生成と、device の NVRTC の呼び出し口に入った回数の、CUDA の device に触る試験。
