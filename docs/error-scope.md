@@ -74,3 +74,33 @@ TASK-140 のポインタ。`ErrorScopes::push_error_scope` で範囲を開き、
 cargo test -p fandhe-silicon-core --lib error_scope
 cargo test -p fandhe-silicon-core --doc error_scope
 ```
+
+## 故障の差し込みの見本への配線と配送の順（3/5）
+
+TASK-140 の 3/5。`crates/core/src/fault/stub.rs` の `FaultStub`（feature `fault-injection`）が部品 `ErrorRouter` を持ち、`ErrorScopes` と `UncapturedErrorNotify` を部品へ委ねて実装する。検証の口へ届いたかを知るため、`crates/core/src/validation.rs` の `ValidationReporter` に `try_report` を足した。
+
+### `simulate_validation_report` の配送の順
+
+| `Validation` の範囲（呼んだスレッド） | 検証の口 | 捕捉されなかったエラーの口 | 行き先 |
+| ------------------------------------ | -------- | -------------------------- | ------ |
+| あり | 問わない | 問わない | 範囲（`pop` で返る） |
+| なし | 登録あり | 問わない | 検証の口 |
+| なし | 登録なし | 登録あり | 捕捉されなかったエラーの口 |
+| なし | 登録なし | 登録なし | 持っておく列 |
+
+- 検証の口の関数の実行中は「登録なし」と同じに扱う（再入せず、次の口へ回る）
+- 戻りは `Ok(())`。ロストには移さない
+- 種類の合わない範囲（`OutOfMemory`・`Internal`）だけが開いているときは範囲なしと同じ
+
+### 入口と `try_report`
+
+- `FaultHooks` の 4 つの method（`simulate_device_lost`・`simulate_validation_report`・`arm_gate`・`open_gate`）は入口で `deliver_pending` を呼び、次の呼び出しで渡す列を関数へ渡す
+- 模擬のロストの通知は範囲・捕捉されなかったエラーの口・持っておく列へ入らない
+- `ValidationReporter::try_report`: 登録済みで実行中でなければ 1 回呼び `delivered_count` に数えて `Ok(())`。未登録か実行中なら呼ばず `Err(ValidationFailed(detail))` を返し、`undelivered_count` は増やさない
+
+### 確かめ方
+
+```sh
+cargo test -p fandhe-silicon-core --features fault-injection --lib fault::stub
+cargo test -p fandhe-silicon-core --all-features --test validation_intake --test fault_validation_report
+```

@@ -93,6 +93,33 @@ impl ValidationReporter {
         err
     }
 
+    /// 関数が登録済みで実行中でなければ `ValidationFailed(detail)` で 1 回呼び、`Ok(())` を返す。
+    ///
+    /// 未登録か関数の実行中なら呼ばず、同じ値を `Err` で返す（`undelivered_count` は増やさない）。
+    /// 呼び手は返った値を別の口へ回せる。関数は lock の外で呼ぶ。
+    pub fn try_report(&self, detail: impl Into<String>) -> Result<(), ContractError> {
+        let err = ContractError::ValidationFailed(detail.into());
+        let (cb, generation) = {
+            let mut st = self.lock();
+            match st.callback.take() {
+                Some(cb) => {
+                    st.delivered += 1;
+                    (cb, st.generation)
+                }
+                None => return Err(err),
+            }
+        };
+        let mut guard = RestoreGuard {
+            reporter: self,
+            generation,
+            cb: Some(cb),
+        };
+        if let Some(cb) = guard.cb.as_mut() {
+            cb(err);
+        }
+        Ok(())
+    }
+
     /// 関数へ届けた報告の数。
     pub fn delivered_count(&self) -> u64 {
         self.lock().delivered

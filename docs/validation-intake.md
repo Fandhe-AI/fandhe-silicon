@@ -55,3 +55,5 @@ TASK-554 の作業の所在と、本リポの現状の事実を置く。spec の
 | 2 | 失敗の種類の入口 | `error_failure_class.rs` の `every_contract_error_value_has_the_expected_class`・`every_completion_state_ex_value_has_the_expected_class`・`match_based_discrimination_agrees_with_the_entry` | 通った |
 | 3 | 拡張性の 8 型 | `error_non_exhaustive_eight.rs` の `eight_types_accept_wildcard_match` | 通った |
 | 4 | 制約 | 依存は足していない（`make deps-check`）。`core` は `#![forbid(unsafe_code)]` | 通った |
+
+- 関連: 範囲と捕捉されなかったエラーの口への配送の順は [error-scope](error-scope.md)
