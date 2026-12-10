@@ -189,3 +189,31 @@ $ cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics,test-
 $ gh run view 47977151879 --json conclusion,headSha,event,headBranch
 {"conclusion":"success","event":"push","headBranch":"main","headSha":"d5b4faf0f357be70d358642e91eca5766ff85596"}
 ```
+
+## 完了の条件の確かめ（4/4）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-1323。ポインタのみ）。
+
+時点のコミット: `f2bbdc29`
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| 1 | 表の 16 ビット系 15 鍵の行 | `grep -cE 'row!\(TEXFORMAT_(R\|RG\|RGBA)16_' crates/contract/src/backend_vulkan/format_query.rs`（表の全体は `grep -c 'row!(TEXFORMAT_' …`） | `15`（表の全体は `30`） |
+| 2 | device に触らない単体試験 | `cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --lib -- format_query capability_of_` | `22 passed; 0 failed; 0 ignored` |
+| 3 | 16 ビット系 15 鍵の device の要る試験 | `cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --test backend_vulkan_texture_format_query`・`--features backend-vulkan,graphics,test-support` の同じ試験 | どちらも `0 passed; 0 failed; 5 ignored` |
+| 4 | unsafe の個数の試験 | `cargo test -p fandhe-silicon-contract --test backend_vulkan_unsafe_count` | `1 passed; 0 failed` |
+| 5 | 依存の差と承認の記録 | `git diff --stat a97c5a38^ f2bbdc29 -- Cargo.lock deps-approved.toml Cargo.toml`・`make deps-check` | 差は空・終了コード 0 |
+| 6 | 16 ビット系の試験を含む main の push の CI | `gh run view 48624463317 --json conclusion,headSha,event,headBranch`・`git merge-base --is-ancestor 553c599d <headSha>` | `success`・headSha `553c599dad81ae784a70b106c534d83830fed426`・event `push`・headBranch `main`・祖先の確かめは終了コード 0 |
+
+device の要る試験は `--ignored` を付けずに流したので、`ignored` と数えられるだけで走っていない。`test result:` の `passed` は走って通った本数、`ignored` は走っていない本数を表す。
+
+```text
+$ grep -cE 'row!\(TEXFORMAT_(R|RG|RGBA)16_' crates/contract/src/backend_vulkan/format_query.rs
+15
+$ grep -c 'row!(TEXFORMAT_' crates/contract/src/backend_vulkan/format_query.rs
+30
+$ cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --test backend_vulkan_texture_format_query 2>&1 | grep -oE '^test [a-z0-9_:]+ \.\.\. ignored' | wc -l
+5
+$ gh run view 48624463317 --json conclusion,headSha,event,headBranch
+{"conclusion":"success","event":"push","headBranch":"main","headSha":"553c599dad81ae784a70b106c534d83830fed426"}
+```
