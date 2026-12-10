@@ -21,12 +21,12 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 | 入力 | `reason` |
 | ---- | -------- |
-| `Msl` | `pipeline input Msl is not accepted by the CUDA backend; accepted inputs are CudaC and Ptx` |
-| `MslSpecialized` | `pipeline input MslSpecialized is not accepted by the CUDA backend; accepted inputs are CudaC and Ptx` |
-| `MslWithOptions` | `pipeline input MslWithOptions is not accepted by the CUDA backend; accepted inputs are CudaC and Ptx` |
-| `MslSpecializedWithOptions` | `pipeline input MslSpecializedWithOptions is Metal-only and is not accepted by the CUDA backend; accepted inputs are CudaC and Ptx` |
-| `SpirV` | `pipeline input SpirV is not accepted by the CUDA backend; accepted inputs are CudaC and Ptx` |
-| `Dxil` | `pipeline input Dxil is not accepted by the CUDA backend; accepted inputs are CudaC and Ptx` |
+| `Msl` | `pipeline input Msl is not accepted by the CUDA backend; accepted inputs are CudaC, CudaCWithOptions and Ptx` |
+| `MslSpecialized` | `pipeline input MslSpecialized is not accepted by the CUDA backend; accepted inputs are CudaC, CudaCWithOptions and Ptx` |
+| `MslWithOptions` | `pipeline input MslWithOptions is not accepted by the CUDA backend; accepted inputs are CudaC, CudaCWithOptions and Ptx` |
+| `MslSpecializedWithOptions` | `pipeline input MslSpecializedWithOptions is Metal-only and is not accepted by the CUDA backend; accepted inputs are CudaC, CudaCWithOptions and Ptx` |
+| `SpirV` | `pipeline input SpirV is not accepted by the CUDA backend; accepted inputs are CudaC, CudaCWithOptions and Ptx` |
+| `Dxil` | `pipeline input Dxil is not accepted by the CUDA backend; accepted inputs are CudaC, CudaCWithOptions and Ptx` |
 
 失敗を写す関数が返す値と試験:
 
