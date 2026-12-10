@@ -240,6 +240,15 @@ impl CallProbe {
         }
     }
 
+    /// ここまでに通った投入の数。
+    pub(crate) fn submit_count(&self) -> usize {
+        self.calls
+            .borrow()
+            .iter()
+            .filter(|call| **call == Call::Submit)
+            .count()
+    }
+
     /// 内側が受けたかに関わらず、dispatch の記録を 1 件控える。
     fn recorded(
         &self,
@@ -828,6 +837,8 @@ mod pure_tests {
         }
         let token = queue.submit(encoder, &[]).expect("submit");
         assert_eq!(queue.poll(token), CompletionState::Complete);
+        // 最初の submit だけで投入の数が 1 になる。
+        assert_eq!(probe.submit_count(), 1);
         queue
             .submit_many(vec![queue.create_encoder()], &[], &[])
             .expect("submit_many");
