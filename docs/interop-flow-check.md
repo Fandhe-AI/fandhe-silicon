@@ -82,3 +82,81 @@ cargo clippy -p fandhe-silicon-core --all-targets --features ext-interop,graphic
 ```
 
 期待は `17 passed; 0 failed; 0 ignored`（流した結果と一致）。
+
+## 完了の条件の確かめ（4/4）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-991。ポインタのみ）。
+
+時点のコミット: `360b4926`。`docs/spec` の gitlink は `6a4fd29baf9b8beb4baac5799b0f5e1ba9b050b0`。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| 1 | 試験の宣言 | `grep -c '#\[test\]'`、`grep -c '^[[:space:]]*#\[ignore'`（どちらも `crates/core/tests/interop_cuda_to_vulkan_flow.rs`） | `#[test]` は 17、`#[ignore` は 0 |
+| 2 | 4 段の対応 | 下の (2) の `git grep` | 段 1〜4 の操作が `flow.rs` の 47〜84 行に並ぶ（15 行）。4 段の試験は 5 本 |
+| 3 | 走査の 2 つの件数 | `cargo test -p fandhe-silicon-core --features ext-interop,graphics,test-support --test interop_cuda_to_vulkan_flow` | `17 passed; 0 failed; 0 ignored`。実物の `unlisted_call_count`・`backend_term_line_count` はどちらも 0。陽性対照 4 本、字句の扱いの試験 6 本も通る |
+| 4 | 語の検査 | `make public-name-check`（時点のコミットで流す） | 終了コード 0。`name_hits_total=0`・`source_hits_total=0` |
+| 5 | 依存 0・unsafe 0 | 1/4・2/4・3/4 の各 squash（`12dfc30d`・`b150a3fd`・`360b4926`）で `git diff --stat <s>^ <s> -- Cargo.lock deps-approved.toml`、`git diff -U0 <s>^ <s> -- crates` の足した行の `unsafe` の数 | stat は出力なし、`unsafe` は 3 つとも 0 |
+| 6 | main の push の CI | `gh run view 48495691035 --json conclusion,headSha,number,jobs`。`360b4926` は headSha の祖先 | run 番号 4701、conclusion `success`、headSha `db3dc9e9c9814649497fefa4c498a27166be7b32`。`make verify (fmt + clippy + test)`・`make deny (cargo-deny)`・`make verify + build-profiles (macos-latest)`・`ci-complete` が `success` |
+
+(2) の段と試験の対応。
+
+| 段 | 操作（`flow.rs` の行） | 照らす試験 |
+| -- | ---------------------- | ---------- |
+| 1 | `memory`・`allocate`（78） | `the_four_stages_call_the_contract_operations_in_order` |
+| 2 | `export_memory`・`import_memory`（79・80） | `the_imported_values_are_the_exported_values`、`an_import_failure_stops_before_the_semaphore_stage` |
+| 3 | `queue`・`create_encoder`・`submit`・`export_semaphore`・`import_semaphore`（81〜84） | `a_semaphore_export_failure_does_not_import_or_submit` |
+| 4 | `graphics`・`create_offscreen_target`・`create_render_pipeline`・`create_render_encoder`・`draw`・`submit_render`（47・52・53・64・65・66） | `the_imported_semaphore_reaches_submit_render_as_a_wait` |
+
+(2) の出力（`git grep -n -e '\.memory(' -e '\.allocate(' -e '\.export_memory(' -e '\.import_memory(' -e '\.queue(' -e '\.create_encoder(' -e '\.submit(' -e '\.export_semaphore(' -e '\.import_semaphore(' -e '\.graphics(' -e '\.create_offscreen_target(' -e '\.create_render_pipeline(' -e '\.create_render_encoder(' -e '\.draw(' -e '\.submit_render(' 360b4926 -- crates/core/tests/interop_cuda_to_vulkan_flow/flow.rs`）。
+
+```text
+360b4926:crates/core/tests/interop_cuda_to_vulkan_flow/flow.rs:47:    let g = consumer.graphics().ok_or_else(|| {
+360b4926:crates/core/tests/interop_cuda_to_vulkan_flow/flow.rs:52:    let target = g.create_offscreen_target(16, 16, PixelFormat::Rgba8Unorm)?;
+360b4926:crates/core/tests/interop_cuda_to_vulkan_flow/flow.rs:53:    let pipeline = g.create_render_pipeline(
+360b4926:crates/core/tests/interop_cuda_to_vulkan_flow/flow.rs:64:    let mut enc = g.create_render_encoder(&target);
+360b4926:crates/core/tests/interop_cuda_to_vulkan_flow/flow.rs:65:    let draw = g.draw(&mut enc, &pipeline, vertices, VERTEX_COUNT);
+360b4926:crates/core/tests/interop_cuda_to_vulkan_flow/flow.rs:66:    let submit = g.submit_render(enc, wait);
+360b4926:crates/core/tests/interop_cuda_to_vulkan_flow/flow.rs:78:    let vertices = producer.memory().allocate(VERTEX_BYTES, compute_usage())?;
+360b4926:crates/core/tests/interop_cuda_to_vulkan_flow/flow.rs:79:    let external = exporter.export_memory(&vertices)?;
+360b4926:crates/core/tests/interop_cuda_to_vulkan_flow/flow.rs:80:    let imported = importer.import_memory(external, VERTEX_BYTES, import_usage())?;
+360b4926:crates/core/tests/interop_cuda_to_vulkan_flow/flow.rs:81:    let queue = producer.queue();
+360b4926:crates/core/tests/interop_cuda_to_vulkan_flow/flow.rs:82:    let compute_token = queue.submit(queue.create_encoder(), &[])?;
+360b4926:crates/core/tests/interop_cuda_to_vulkan_flow/flow.rs:83:    let sem = exporter.export_semaphore(compute_token)?;
+360b4926:crates/core/tests/interop_cuda_to_vulkan_flow/flow.rs:84:    let wait = importer.import_semaphore(sem)?;
+```
+
+(3) の出力（上のコマンドの末尾の部分）。
+
+```text
+running 17 tests
+test a_semaphore_export_failure_does_not_import_or_submit ... ok
+test escaped_char_literals_do_not_hide_or_open_strings ... ok
+test an_added_backend_kind_counts_once ... ok
+test an_added_unlisted_call_counts_once ... ok
+test an_added_non_ascii_call_counts_once ... ok
+test prefixed_raw_strings_are_blanked_and_following_calls_counted ... ok
+test an_import_failure_stops_before_the_semaphore_stage ... ok
+test calls_inside_comments_and_strings_are_not_counted ... ok
+test an_added_conf_call_counts_once ... ok
+test the_four_stages_call_the_contract_operations_in_order ... ok
+test the_imported_values_are_the_exported_values ... ok
+test the_imported_semaphore_reaches_submit_render_as_a_wait ... ok
+test non_ascii_in_code_fails_closed_but_not_in_comments_or_strings ... ok
+test an_added_conf_word_counts_once ... ok
+test the_flow_source_has_no_backend_names_or_listed_words ... ok
+test the_flow_source_calls_only_the_listed_contract_operations ... ok
+test an_added_call_after_dot_whitespace_or_comment_counts_once ... ok
+
+test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+```
+
+(4) の出力（`make public-name-check` の `crates/core` の行と末尾の 2 行）。
+
+```text
+scanned: crate=fandhe_silicon_core features=production format_version=61 public_items=4220 named_items=1715 name_hits=0
+scanned: crate=fandhe_silicon_core features=all-features format_version=61 public_items=9229 named_items=3494 name_hits=0
+record: commit=360b4926c4c1fad632699b79cb01c67390c01a0c documents=10 public_items_total=15830 name_hits_total=0 sources=1 source_hits_total=0 field_specs=1 field_hits_total=0
+ok: 10 public API document(s) and 1 source file(s) checked, no listed words
+```
+
+この節の「例外 API の件数 0」は、上の走査の 2 つの件数と語の検査の結果を指し、例外 API を機械で数える一般の定義ではない。
