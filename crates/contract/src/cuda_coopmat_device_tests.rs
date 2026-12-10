@@ -4,6 +4,8 @@
 //! 16 の倍数への詰め物と取り除き、CPU の参照、起動の形、little endian のバイト列、sha256 の行を作る。
 //! 純粋な部品は device にも NVRTC にも触れない。`device` module は NVRTC で PTX にして `Ptx` のパイプラインで投入し、
 //! 出力をファイルへ書き出す（値は比べない）。`#[ignore]` 付き。
+//! `compare` module は書き出した出力を読み、詰め物を除いた M×N を CPU の参照と T1 で比べて行を出す
+//! （device にも NVRTC にも触れない）。`#[ignore]` 付き。
 //! エラーは固定の英語の文言で、値・パスを含めない。
 
 use std::fmt;
@@ -1673,5 +1675,431 @@ mod device {
     #[ignore = "requires a CUDA device"]
     fn ptx_pipelines_write_the_outputs_of_odd37x41x53() {
         within(SHAPE_LIMITS[4], || run_shape(4));
+    }
+}
+/// 書き出した出力を読み、詰め物を除いた M×N を CPU の参照と T1 で比べて行を出す。
+/// device にも NVRTC にも触れない。`#[ignore]` 付きの試験は出力のファイルを読む。
+mod compare {
+    use std::fmt;
+    use std::io::Read as _;
+
+    use fandhe_silicon_core::hash::sha256_bytes;
+    use fandhe_silicon_core::parity::special_values::{
+        SpecialComparison, compare_f32_with_special_values,
+    };
+    use fandhe_silicon_core::parity::tolerance::T1;
+
+    use super::{
+        CHUNKED_ENTRY, DIRECT_ENTRY, Kind, OUTPUT_DIR_ENV, PartError, SHAPES, check_output_dir,
+        f32_from_le_bytes, f32_le_bytes, hex, inputs, output_dir_from_value, output_file_name,
+        padded, reference_v1, reference_v2_from_v1, unpad_f32,
+    };
+
+    /// 出力ファイルの読み取りの失敗。
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum ReadError {
+        /// ファイルが無い。
+        Missing,
+        /// 通常のファイルでない。
+        NotAFile,
+        /// 大きさが期待と違う。
+        LengthMismatch,
+        /// 名前の拒否、または読み取りの失敗。
+        Io,
+    }
+
+    impl fmt::Display for ReadError {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str(match self {
+                Self::Missing => "output file is missing",
+                Self::NotAFile => "output path is not a regular file",
+                Self::LengthMismatch => "output file length mismatch",
+                Self::Io => "output file read failed",
+            })
+        }
+    }
+
+    /// 比べの失敗。
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum CompareFailure {
+        Read(ReadError),
+        Part(PartError),
+        /// 共通の比べの道具が失敗した（長さ違い・空）。
+        Compare,
+    }
+
+    impl fmt::Display for CompareFailure {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            match self {
+                Self::Read(e) => e.fmt(f),
+                Self::Part(e) => e.fmt(f),
+                Self::Compare => f.write_str("comparison failed"),
+            }
+        }
+    }
+
+    impl From<ReadError> for CompareFailure {
+        fn from(e: ReadError) -> Self {
+            Self::Read(e)
+        }
+    }
+
+    impl From<PartError> for CompareFailure {
+        fn from(e: PartError) -> Self {
+            Self::Part(e)
+        }
+    }
+
+    /// `dir` の下の `name` を、大きさが `expected_bytes` のときだけ読む。
+    /// 名前が空、または区切り・`..` を含むときは拒む。期待より多くは読まない。
+    fn read_output(dir: &str, name: &str, expected_bytes: usize) -> Result<Vec<u8>, ReadError> {
+        if name.is_empty() || name.contains(['/', '\\']) || name.contains("..") {
+            return Err(ReadError::Io);
+        }
+        let path = std::path::Path::new(dir).join(name);
+        let meta = std::fs::metadata(&path).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                ReadError::Missing
+            } else {
+                ReadError::Io
+            }
+        })?;
+        if !meta.is_file() {
+            return Err(ReadError::NotAFile);
+        }
+        if usize::try_from(meta.len()).ok() != Some(expected_bytes) {
+            return Err(ReadError::LengthMismatch);
+        }
+        let limit = u64::try_from(expected_bytes)
+            .ok()
+            .and_then(|n| n.checked_add(1))
+            .ok_or(ReadError::Io)?;
+        let file = std::fs::File::open(&path).map_err(|_| ReadError::Io)?;
+        let mut bytes: Vec<u8> = Vec::new();
+        bytes
+            .try_reserve_exact(expected_bytes)
+            .map_err(|_| ReadError::Io)?;
+        file.take(limit)
+            .read_to_end(&mut bytes)
+            .map_err(|_| ReadError::Io)?;
+        if bytes.len() != expected_bytes {
+            return Err(ReadError::LengthMismatch);
+        }
+        Ok(bytes)
+    }
+
+    /// 詰めた M'×N' の出力のバイト列から左上の M×N を取り出し、参照と T1 で比べる。
+    fn compare_output(
+        reference: &[f32],
+        output_bytes: &[u8],
+        m: usize,
+        n: usize,
+    ) -> Result<SpecialComparison, CompareFailure> {
+        let padded_values = f32_from_le_bytes(output_bytes)?;
+        let actual = unpad_f32(&padded_values, m, n)?;
+        compare_f32_with_special_values(reference, &actual, T1).map_err(|_| CompareFailure::Compare)
+    }
+
+    /// 比べの結果のラベル。
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Label {
+        Ok,
+        Ng,
+    }
+
+    impl Label {
+        fn name(self) -> &'static str {
+            match self {
+                Self::Ok => "OK",
+                Self::Ng => "NG",
+            }
+        }
+    }
+
+    /// 外れた要素も有限でない値の食い違いも無いときだけ `Ok`。
+    fn label(cmp: &SpecialComparison) -> Label {
+        if cmp.is_match() { Label::Ok } else { Label::Ng }
+    }
+
+    /// 比べの行。`output_sha256` は M'×N' 全体のファイルのバイト列、`reference_sha256` は M×N の参照。
+    fn compare_line(
+        shape: &str,
+        kind: Kind,
+        entry: &str,
+        cmp: &SpecialComparison,
+        reference: &[f32],
+        output_bytes: &[u8],
+    ) -> String {
+        format!(
+            "compare shape={shape} kind={} entry={entry} compared={} exceeded={} non_finite_mismatch={} label={} reference_sha256={} output_sha256={}",
+            kind.name(),
+            cmp.compared(),
+            cmp.exceeded(),
+            cmp.non_finite_mismatch(),
+            label(cmp).name(),
+            hex(&sha256_bytes(&f32_le_bytes(reference))),
+            hex(&sha256_bytes(output_bytes)),
+        )
+    }
+
+    /// 形の v1・v2 の参照（M×N）。v1 の参照は 1 回だけ作る。
+    fn shape_references(shape_index: usize) -> Result<(Vec<f32>, Vec<f32>), PartError> {
+        let shape = *SHAPES.get(shape_index).ok_or(PartError::LengthMismatch)?;
+        let (m, k, n) = (shape.m(), shape.k(), shape.n());
+        let v1 = inputs(shape_index, Kind::V1)?;
+        let v1_ref = reference_v1(&v1.a_f32, &v1.b_f32, m, k, n)?;
+        let v2 = inputs(shape_index, Kind::V2)?;
+        let v2_ref = reference_v2_from_v1(&v1_ref, &v2.a_f32, &v2.b_f32, m, k, n)?;
+        Ok((v1_ref, v2_ref))
+    }
+
+    /// 1 つの形の v1・v2 × 2 つの入口の出力を読んで比べ、(行, ラベル) を v1 direct・v1 chunked・
+    /// v2 direct・v2 chunked の順に返す。読み取りの失敗はその場で返す。
+    fn compare_shape(
+        shape_index: usize,
+        dir: &str,
+        refs: &(Vec<f32>, Vec<f32>),
+    ) -> Result<Vec<(String, Label)>, CompareFailure> {
+        let shape = *SHAPES.get(shape_index).ok_or(PartError::LengthMismatch)?;
+        let c_bytes = padded(shape_index)?.c_bytes;
+        let mut rows = Vec::new();
+        for (kind, reference) in [(Kind::V1, &refs.0), (Kind::V2, &refs.1)] {
+            for entry in [DIRECT_ENTRY, CHUNKED_ENTRY] {
+                let name = output_file_name(shape.name(), kind, entry);
+                let bytes = read_output(dir, &name, c_bytes)?;
+                let cmp = compare_output(reference, &bytes, shape.m(), shape.n())?;
+                let line = compare_line(shape.name(), kind, entry, &cmp, reference, &bytes);
+                rows.push((line, label(&cmp)));
+            }
+        }
+        Ok(rows)
+    }
+
+    /// 出力先のファイルを読んで 1 つの形を比べる。全部の行を出してから、`NG` が 1 つでもあれば失敗にする。
+    fn run_compare(shape_index: usize) {
+        let dir = output_dir_from_value(std::env::var_os(OUTPUT_DIR_ENV).as_deref())
+            .unwrap_or_else(|e| panic!("{e}"));
+        check_output_dir(&dir).unwrap_or_else(|e| panic!("{e}"));
+        let refs = shape_references(shape_index).unwrap_or_else(|e| panic!("{e}"));
+        let rows = compare_shape(shape_index, &dir, &refs).unwrap_or_else(|e| panic!("{e}"));
+        for (line, _) in &rows {
+            println!("{line}");
+        }
+        assert!(
+            rows.iter().all(|(_, l)| *l == Label::Ok),
+            "compare label NG"
+        );
+    }
+
+    // ART-20
+    #[test]
+    #[ignore = "reads output files; run with --release"]
+    fn written_outputs_of_sq512_match_the_reference() {
+        run_compare(0);
+    }
+
+    // ART-20
+    #[test]
+    #[ignore = "reads output files; run with --release"]
+    fn written_outputs_of_sq2048_match_the_reference() {
+        run_compare(1);
+    }
+
+    // ART-20
+    #[test]
+    #[ignore = "reads output files; run with --release"]
+    fn written_outputs_of_sq4096_match_the_reference() {
+        run_compare(2);
+    }
+
+    // ART-20
+    #[test]
+    #[ignore = "reads output files; run with --release"]
+    fn written_outputs_of_rect4096x1024x4096_match_the_reference() {
+        run_compare(3);
+    }
+
+    // ART-20
+    #[test]
+    #[ignore = "reads output files; run with --release"]
+    fn written_outputs_of_odd37x41x53_match_the_reference() {
+        run_compare(4);
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use crate::cuda_coopmat_device_tests::round_up_16;
+
+        const ODD: usize = 4;
+
+        /// 一時ディレクトリを作る。呼び出し側が消す。
+        fn scratch_dir(tag: &str) -> std::path::PathBuf {
+            let dir = std::env::temp_dir().join(format!(
+                "fandhe-silicon-coopmat-compare-{tag}-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0)
+            ));
+            std::fs::create_dir(&dir).unwrap();
+            dir
+        }
+
+        /// M×N の値を M'×N' の左上へ置き、詰め物の位置を `fill` で埋めたバイト列にする。
+        fn padded_bytes(values: &[f32], m: usize, n: usize, fill: f32) -> Vec<u8> {
+            let (pm, pn) = (round_up_16(m).unwrap(), round_up_16(n).unwrap());
+            let mut out = vec![fill; pm * pn];
+            for r in 0..m {
+                out[r * pn..r * pn + n].copy_from_slice(&values[r * n..(r + 1) * n]);
+            }
+            f32_le_bytes(&out)
+        }
+
+        fn odd_dims() -> (usize, usize) {
+            (SHAPES[ODD].m(), SHAPES[ODD].n())
+        }
+
+        #[test]
+        fn compare_line_carries_counts_label_and_the_two_sha256() {
+            let (m, n) = odd_dims();
+            let refs = shape_references(ODD).unwrap();
+            let good = padded_bytes(&refs.0, m, n, 0.0);
+            let cmp = compare_output(&refs.0, &good, m, n).unwrap();
+            let line = compare_line("odd37x41x53", Kind::V1, DIRECT_ENTRY, &cmp, &refs.0, &good);
+            let ref_hex = hex(&sha256_bytes(&f32_le_bytes(&refs.0)));
+            let out_hex = hex(&sha256_bytes(&good));
+            let expected = format!(
+                "compare shape=odd37x41x53 kind=v1 entry={DIRECT_ENTRY} compared={} exceeded=0 non_finite_mismatch=0 label=OK reference_sha256={ref_hex} output_sha256={out_hex}",
+                m * n
+            );
+            assert_eq!(line, expected);
+            for h in [&ref_hex, &out_hex] {
+                assert_eq!(h.len(), 64);
+                assert!(
+                    h.bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                );
+            }
+            let mut bad_values = refs.0.clone();
+            let finite = bad_values.iter().position(|v| v.is_finite()).unwrap();
+            bad_values[finite] += 1.0e3;
+            let bad = padded_bytes(&bad_values, m, n, 0.0);
+            let cmp = compare_output(&refs.0, &bad, m, n).unwrap();
+            let line = compare_line("odd37x41x53", Kind::V1, CHUNKED_ENTRY, &cmp, &refs.0, &bad);
+            assert!(line.contains("exceeded=1 non_finite_mismatch=0 label=NG "));
+            assert!(line.contains(&format!("entry={CHUNKED_ENTRY} ")));
+            assert!(line.contains(&hex(&sha256_bytes(&bad))));
+        }
+
+        #[test]
+        fn read_output_rejects_a_missing_file_a_directory_and_a_wrong_length() {
+            let dir = scratch_dir("read");
+            let text = dir.to_str().unwrap().to_string();
+            std::fs::write(dir.join("ok.f32"), [7u8; 16]).unwrap();
+            std::fs::write(dir.join("short.f32"), [7u8; 12]).unwrap();
+            std::fs::write(dir.join("long.f32"), [7u8; 20]).unwrap();
+            std::fs::write(dir.join("odd.f32"), [7u8; 18]).unwrap();
+            std::fs::create_dir(dir.join("sub")).unwrap();
+            assert_eq!(read_output(&text, "ok.f32", 16), Ok(vec![7u8; 16]));
+            assert_eq!(read_output(&text, "none.f32", 16), Err(ReadError::Missing));
+            assert_eq!(read_output(&text, "sub", 16), Err(ReadError::NotAFile));
+            for name in ["short.f32", "long.f32", "odd.f32"] {
+                assert_eq!(
+                    read_output(&text, name, 16),
+                    Err(ReadError::LengthMismatch),
+                    "{name}"
+                );
+            }
+            for name in ["../x", "a/b", "", "a\\b"] {
+                assert_eq!(read_output(&text, name, 16), Err(ReadError::Io), "{name:?}");
+            }
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+
+        #[test]
+        fn padded_output_matches_the_reference_and_one_element_off_is_ng() {
+            let (m, n) = odd_dims();
+            let refs = shape_references(ODD).unwrap();
+            for reference in [&refs.0, &refs.1] {
+                for fill in [f32::NAN, 1.0e30] {
+                    let ok = padded_bytes(reference, m, n, fill);
+                    let cmp = compare_output(reference, &ok, m, n).unwrap();
+                    assert_eq!(cmp.compared(), m * n);
+                    assert_eq!(label(&cmp), Label::Ok);
+                }
+
+                let finite = reference.iter().position(|v| v.is_finite()).unwrap();
+                let mut off = reference.clone();
+                off[finite] += 1.0e3;
+                let cmp = compare_output(reference, &padded_bytes(&off, m, n, 0.0), m, n).unwrap();
+                assert_eq!((cmp.exceeded(), label(&cmp)), (1, Label::Ng));
+
+                let mut nan = reference.clone();
+                nan[finite] = f32::NAN;
+                let cmp = compare_output(reference, &padded_bytes(&nan, m, n, 0.0), m, n).unwrap();
+                assert_eq!((cmp.non_finite_mismatch(), label(&cmp)), (1, Label::Ng));
+            }
+            assert_eq!(
+                compare_output(&refs.0, &[0u8; 6], m, n).map(|_| ()),
+                Err(CompareFailure::Part(PartError::InvalidBytes))
+            );
+            assert_eq!(
+                compare_output(&refs.0, &[0u8; 8], m, n).map(|_| ()),
+                Err(CompareFailure::Part(PartError::LengthMismatch))
+            );
+        }
+
+        #[test]
+        fn shape_compare_writes_four_rows_and_fails_on_a_missing_file() {
+            let (m, n) = odd_dims();
+            let refs = shape_references(ODD).unwrap();
+            let dir = scratch_dir("shape");
+            let text = dir.to_str().unwrap().to_string();
+            let name_of = |kind: Kind, entry: &str| output_file_name("odd37x41x53", kind, entry);
+            let write = |kind: Kind, entry: &str, values: &[f32]| {
+                std::fs::write(
+                    dir.join(name_of(kind, entry)),
+                    padded_bytes(values, m, n, 0.0),
+                )
+                .unwrap();
+            };
+            for entry in [DIRECT_ENTRY, CHUNKED_ENTRY] {
+                write(Kind::V1, entry, &refs.0);
+                write(Kind::V2, entry, &refs.1);
+            }
+            let rows = compare_shape(ODD, &text, &refs).unwrap();
+            assert_eq!(rows.len(), 4);
+            assert!(rows.iter().all(|(_, l)| *l == Label::Ok));
+            let order = [
+                ("v1", DIRECT_ENTRY),
+                ("v1", CHUNKED_ENTRY),
+                ("v2", DIRECT_ENTRY),
+                ("v2", CHUNKED_ENTRY),
+            ];
+            for ((line, _), (kind, entry)) in rows.iter().zip(order) {
+                assert!(
+                    line.contains(&format!("kind={kind} entry={entry} ")),
+                    "{line}"
+                );
+            }
+
+            let mut off = refs.1.clone();
+            let finite = off.iter().position(|v| v.is_finite()).unwrap();
+            off[finite] += 1.0e3;
+            write(Kind::V2, CHUNKED_ENTRY, &off);
+            let rows = compare_shape(ODD, &text, &refs).unwrap();
+            assert_eq!(rows.len(), 4);
+            let labels: Vec<Label> = rows.iter().map(|(_, l)| *l).collect();
+            assert_eq!(labels, [Label::Ok, Label::Ok, Label::Ok, Label::Ng]);
+
+            std::fs::remove_file(dir.join(name_of(Kind::V1, CHUNKED_ENTRY))).unwrap();
+            assert_eq!(
+                compare_shape(ODD, &text, &refs).map(|_| ()),
+                Err(CompareFailure::Read(ReadError::Missing))
+            );
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
     }
 }
