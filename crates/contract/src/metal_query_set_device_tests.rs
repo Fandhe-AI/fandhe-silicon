@@ -360,9 +360,13 @@ mod device {
                 ticks(&bytes)
             );
 
+            // 書き込みの無い問合せの組を作り直し、前の投入の標本が混ざらないようにする。
+            let Some(fresh) = create_or_none(ops, 4) else {
+                return;
+            };
             let dst = prefilled();
             let mut encoder = queue.create_encoder();
-            let resolved = ops.resolve_query_set(&mut encoder, &set, 0, 4, &dst, 0);
+            let resolved = ops.resolve_query_set(&mut encoder, &fresh, 0, 4, &dst, 0);
             println!(
                 "timestamp-diagnosis prefill=ff writes=0 resolve_recorded={}",
                 resolved.is_ok()
