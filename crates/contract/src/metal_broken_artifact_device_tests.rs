@@ -638,6 +638,14 @@ enum RunError {
     },
 }
 
+/// 出力の最後の空でない行。末尾の空行・空白だけの行は飛ばす。
+fn last_nonblank_line(text: &str) -> Option<String> {
+    text.lines()
+        .rev()
+        .find(|l| !l.trim().is_empty())
+        .map(str::to_owned)
+}
+
 /// 終了の状態からシグナルの番号を読む。unix 以外では持たない。
 #[cfg(unix)]
 fn exit_signal(status: &std::process::ExitStatus) -> Option<i32> {
@@ -668,12 +676,7 @@ fn run_child(command: Command, limit: Duration) -> Result<String, RunError> {
         return Err(RunError::Failed {
             code: status.code(),
             signal: exit_signal(&status),
-            last_stdout_line: text.as_deref().and_then(|t| {
-                t.lines()
-                    .rev()
-                    .find(|l| !l.trim().is_empty())
-                    .map(str::to_owned)
-            }),
+            last_stdout_line: text.as_deref().and_then(last_nonblank_line),
         });
     }
     text.ok_or(RunError::Wait)
@@ -1524,6 +1527,15 @@ mod pure_tests {
         assert!(
             child_line_from("broken-child kind=archive\n", &role, Setting::Validation).is_err()
         );
+    }
+
+    #[test]
+    fn the_last_nonblank_line_skips_trailing_blank_lines() {
+        assert_eq!(last_nonblank_line("a\nb\n"), Some("b".to_owned()));
+        assert_eq!(last_nonblank_line("a\nb\n\n  \n\t\n"), Some("b".to_owned()));
+        assert_eq!(last_nonblank_line("only"), Some("only".to_owned()));
+        assert_eq!(last_nonblank_line(""), None);
+        assert_eq!(last_nonblank_line("\n \n"), None);
     }
 
     #[test]
