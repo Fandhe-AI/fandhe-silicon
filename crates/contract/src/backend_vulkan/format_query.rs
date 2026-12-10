@@ -3,7 +3,7 @@
 //! 形式の鍵は機能の鍵の一覧と別の一覧なので、別の表 `TEXTURE_FORMAT_TABLE` で答える。値は `request` の中で 1 回だけ捕捉した
 //! optimal tiling の形式特性と表だけから決め、`query` は下位の API を呼ばない。
 //!
-//! spec との対応: TASK-1322・TASK-1323（ポインタ表記。説明は `docs/vulkan-texture-format-query.md`）。
+//! spec との対応: TASK-1322・TASK-1323・TASK-1324（ポインタ表記。説明は `docs/vulkan-texture-format-query.md`）。
 
 use ash::vk;
 use fandhe_silicon_core::capability::{
@@ -14,12 +14,15 @@ use fandhe_silicon_core::error::UnsupportedReason;
 use fandhe_silicon_core::texture_format_key::{
     TEXFORMAT_BGRA8_UNORM, TEXFORMAT_BGRA8_UNORM_SRGB, TEXFORMAT_R8_SINT, TEXFORMAT_R8_SNORM,
     TEXFORMAT_R8_UINT, TEXFORMAT_R8_UNORM, TEXFORMAT_R16_FLOAT, TEXFORMAT_R16_SINT,
-    TEXFORMAT_R16_SNORM, TEXFORMAT_R16_UINT, TEXFORMAT_R16_UNORM, TEXFORMAT_RG8_SINT,
-    TEXFORMAT_RG8_SNORM, TEXFORMAT_RG8_UINT, TEXFORMAT_RG8_UNORM, TEXFORMAT_RG16_FLOAT,
+    TEXFORMAT_R16_SNORM, TEXFORMAT_R16_UINT, TEXFORMAT_R16_UNORM, TEXFORMAT_R32_FLOAT,
+    TEXFORMAT_R32_SINT, TEXFORMAT_R32_UINT, TEXFORMAT_RG8_SINT, TEXFORMAT_RG8_SNORM,
+    TEXFORMAT_RG8_UINT, TEXFORMAT_RG8_UNORM, TEXFORMAT_RG11B10_UFLOAT, TEXFORMAT_RG16_FLOAT,
     TEXFORMAT_RG16_SINT, TEXFORMAT_RG16_SNORM, TEXFORMAT_RG16_UINT, TEXFORMAT_RG16_UNORM,
-    TEXFORMAT_RGBA8_SINT, TEXFORMAT_RGBA8_SNORM, TEXFORMAT_RGBA8_UINT, TEXFORMAT_RGBA8_UNORM,
-    TEXFORMAT_RGBA8_UNORM_SRGB, TEXFORMAT_RGBA16_FLOAT, TEXFORMAT_RGBA16_SINT,
-    TEXFORMAT_RGBA16_SNORM, TEXFORMAT_RGBA16_UINT, TEXFORMAT_RGBA16_UNORM,
+    TEXFORMAT_RG32_FLOAT, TEXFORMAT_RG32_SINT, TEXFORMAT_RG32_UINT, TEXFORMAT_RGB9E5_UFLOAT,
+    TEXFORMAT_RGB10A2_UINT, TEXFORMAT_RGB10A2_UNORM, TEXFORMAT_RGBA8_SINT, TEXFORMAT_RGBA8_SNORM,
+    TEXFORMAT_RGBA8_UINT, TEXFORMAT_RGBA8_UNORM, TEXFORMAT_RGBA8_UNORM_SRGB,
+    TEXFORMAT_RGBA16_FLOAT, TEXFORMAT_RGBA16_SINT, TEXFORMAT_RGBA16_SNORM, TEXFORMAT_RGBA16_UINT,
+    TEXFORMAT_RGBA16_UNORM, TEXFORMAT_RGBA32_FLOAT, TEXFORMAT_RGBA32_SINT, TEXFORMAT_RGBA32_UINT,
 };
 
 use super::{api_version_at_least_1_1, effective_api_version};
@@ -49,8 +52,8 @@ macro_rules! row {
     };
 }
 
-/// 8 ビット系 15 形式と 16 ビット系 15 形式の行。
-pub(super) static TEXTURE_FORMAT_TABLE: [FeatureRow<FormatRule>; 30] = [
+/// 8 ビット系 15 形式・16 ビット系 15 形式・32 ビット系 9 形式・詰め形式 4 形式の行。
+pub(super) static TEXTURE_FORMAT_TABLE: [FeatureRow<FormatRule>; 43] = [
     row!(TEXFORMAT_R8_UNORM, vk::Format::R8_UNORM),
     row!(TEXFORMAT_R8_SNORM, vk::Format::R8_SNORM),
     row!(TEXFORMAT_R8_UINT, vk::Format::R8_UINT),
@@ -81,6 +84,25 @@ pub(super) static TEXTURE_FORMAT_TABLE: [FeatureRow<FormatRule>; 30] = [
     row!(TEXFORMAT_RGBA16_UNORM, vk::Format::R16G16B16A16_UNORM),
     row!(TEXFORMAT_RGBA16_SNORM, vk::Format::R16G16B16A16_SNORM),
     row!(TEXFORMAT_RGBA16_FLOAT, vk::Format::R16G16B16A16_SFLOAT),
+    row!(TEXFORMAT_R32_UINT, vk::Format::R32_UINT),
+    row!(TEXFORMAT_R32_SINT, vk::Format::R32_SINT),
+    row!(TEXFORMAT_R32_FLOAT, vk::Format::R32_SFLOAT),
+    row!(TEXFORMAT_RG32_UINT, vk::Format::R32G32_UINT),
+    row!(TEXFORMAT_RG32_SINT, vk::Format::R32G32_SINT),
+    row!(TEXFORMAT_RG32_FLOAT, vk::Format::R32G32_SFLOAT),
+    row!(TEXFORMAT_RGBA32_UINT, vk::Format::R32G32B32A32_UINT),
+    row!(TEXFORMAT_RGBA32_SINT, vk::Format::R32G32B32A32_SINT),
+    row!(TEXFORMAT_RGBA32_FLOAT, vk::Format::R32G32B32A32_SFLOAT),
+    row!(TEXFORMAT_RGB9E5_UFLOAT, vk::Format::E5B9G9R9_UFLOAT_PACK32),
+    row!(TEXFORMAT_RGB10A2_UINT, vk::Format::A2B10G10R10_UINT_PACK32),
+    row!(
+        TEXFORMAT_RGB10A2_UNORM,
+        vk::Format::A2B10G10R10_UNORM_PACK32
+    ),
+    row!(
+        TEXFORMAT_RG11B10_UFLOAT,
+        vk::Format::B10G11R11_UFLOAT_PACK32
+    ),
 ];
 
 /// 保持できる形式の数。表の行数と同じ。
@@ -308,9 +330,30 @@ mod tests {
         ])
     }
 
+    /// 32 ビット系 9 形式と詰め形式 4 形式。
+    fn thirty_two_bit_and_packed_formats() -> Vec<(CoreFormat, FeatureId)> {
+        use CoreFormat as F;
+        keys_of(&[
+            F::R32Uint,
+            F::R32Sint,
+            F::R32Float,
+            F::Rg32Uint,
+            F::Rg32Sint,
+            F::Rg32Float,
+            F::Rgba32Uint,
+            F::Rgba32Sint,
+            F::Rgba32Float,
+            F::Rgb9e5Ufloat,
+            F::Rgb10a2Uint,
+            F::Rgb10a2Unorm,
+            F::Rg11b10Ufloat,
+        ])
+    }
+
     fn table_core_formats() -> Vec<(CoreFormat, FeatureId)> {
         let mut all = eight_bit_formats();
         all.extend(sixteen_bit_formats());
+        all.extend(thirty_two_bit_and_packed_formats());
         all
     }
 
@@ -339,16 +382,21 @@ mod tests {
     }
 
     #[test]
-    fn table_keys_are_the_eight_and_sixteen_bit_formats() {
+    fn table_keys_are_the_listed_formats() {
         use std::collections::HashSet;
         let sixteen: HashSet<FeatureId> = sixteen_bit_formats().iter().map(|(_, k)| *k).collect();
+        let wide: HashSet<FeatureId> = thirty_two_bit_and_packed_formats()
+            .iter()
+            .map(|(_, k)| *k)
+            .collect();
         let expected: HashSet<FeatureId> = table_core_formats().iter().map(|(_, k)| *k).collect();
         let listed: HashSet<FeatureId> = TEXTURE_FORMAT_TABLE.iter().map(|r| r.feature).collect();
-        assert_eq!(TEXTURE_FORMAT_TABLE.len(), 30);
+        assert_eq!(TEXTURE_FORMAT_TABLE.len(), 43);
         assert_eq!(sixteen.len(), 15);
-        assert_eq!(expected.len(), 30);
+        assert_eq!(wide.len(), 13);
+        assert_eq!(expected.len(), 43);
         assert!(listed == expected);
-        for key in &sixteen {
+        for key in sixteen.iter().chain(wide.iter()) {
             let count = TEXTURE_FORMAT_TABLE
                 .iter()
                 .filter(|r| r.feature == *key)
