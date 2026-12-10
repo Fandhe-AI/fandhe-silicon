@@ -79,6 +79,79 @@ cargo test -p fandhe-silicon-contract --features backend-metal,graphics --test b
 
 macOS 以外では 0 件。macOS で device の無い環境では 3 件が `ignored` と数えられ、device のある環境では `-- --ignored` を付けて流す。
 
+## 完了の条件の確かめ（TASK-850 の 2/2）
+
+記録の正は private spec 側にある（TASK-850。ポインタのみ）。以下は時点のコミットに ref を付けて流したコマンドと出力。
+
+### 時点のコミット
+
+`cf0c10735a0528f0ef6d1218412a003c988ee16c`（PR `#22059` のマージのコミット）
+
+### 試験の名前
+
+```sh
+git grep -n "fn <名前>" cf0c1073 -- crates/contract/tests/backend_metal_render_unsupported_input.rs
+```
+
+```text
+cf0c1073:crates/contract/tests/backend_metal_render_unsupported_input.rs:317:fn well_formed_inputs_of_other_languages_are_rejected_by_every_render_entry() {
+cf0c1073:crates/contract/tests/backend_metal_render_unsupported_input.rs:365:fn every_render_entry_returns_the_same_value_for_each_input() {
+cf0c1073:crates/contract/tests/backend_metal_render_unsupported_input.rs:387:fn the_unsupported_input_kind_is_told_apart_from_the_generation_failure_kinds() {
+```
+
+### ignore と test の数
+
+```sh
+git grep -c '#\[ignore' cf0c1073 -- crates/contract/tests/backend_metal_render_unsupported_input.rs
+git grep -c '#\[test\]' cf0c1073 -- crates/contract/tests/backend_metal_render_unsupported_input.rs
+```
+
+```text
+cf0c1073:crates/contract/tests/backend_metal_render_unsupported_input.rs:3
+cf0c1073:crates/contract/tests/backend_metal_render_unsupported_input.rs:3
+```
+
+device の無い macOS の CI（main の push の run `48536159007` の `make verify + build-profiles (macos-latest)`）の `make verify` のログでは、この試験のバイナリが `running 3 tests` に続く次の行で数えられた。
+
+```text
+test result: ok. 0 passed; 0 failed; 3 ignored; 0 measured; 0 filtered out; finished in 0.00s
+```
+
+### 依存の記録の差と unsafe の追加行
+
+```sh
+git diff --stat cf0c1073^ cf0c1073 -- Cargo.lock deps-approved.toml
+git diff --stat cf0c1073^ cf0c1073 -- crates/contract/src
+git diff -U0 cf0c1073^ cf0c1073 -- crates | grep '^+' | grep -v '^+++' | grep -c unsafe
+```
+
+1 つ目と 2 つ目の出力は空、3 つ目の出力は `0`。`crates/contract/Cargo.toml` の差は `[[test]]` の 1 節（追加 4 行）だけ。変更ファイルは次のとおり。
+
+```sh
+git diff --name-only cf0c1073^ cf0c1073
+```
+
+```text
+CLAUDE.md
+README.md
+crates/contract/Cargo.toml
+crates/contract/tests/backend_metal_render_unsupported_input.rs
+docs/metal-render-input-check.md
+```
+
+### CI の run
+
+```sh
+gh run view 48536159007 --json conclusion,headSha
+git merge-base --is-ancestor cf0c1073 cf0c1073
+```
+
+```text
+{"conclusion":"success","headSha":"cf0c10735a0528f0ef6d1218412a003c988ee16c"}
+```
+
+2 つ目のコマンドは終了コード 0（run の `headSha` は時点のコミットそのもの）。
+
 ## 段
 
 | 段 | Issue | 内容 |
