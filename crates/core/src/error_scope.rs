@@ -2,10 +2,14 @@
 //!
 //! 戻り値の経路が無いエラーは、`UncapturedErrorNotify` で登録した関数へ `ContractError` として渡す。
 //! 関数が未登録のあいだは `ErrorRouter` が上限つきで値を持ち、`take_uncaptured_errors` で読める。
+//! エラーの範囲の開始と終了は `ErrorScopes`・`ErrorScope` が受け持ち、積みは呼んだスレッドごとに持つ。
 //! 背後実装の API は呼ばない。名前は仮。
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
+use std::marker::PhantomData;
+use std::mem::ManuallyDrop;
 use std::sync::{Mutex, MutexGuard};
+use std::thread::{self, ThreadId};
 
 use crate::error::ContractError;
 
@@ -55,9 +59,44 @@ struct State {
     pending: VecDeque<ContractError>,
     /// 上限を超えて値を持たずに数えた件数。
     overflow: u64,
+    /// 呼んだスレッドごとの、開いている範囲の積み（末尾が最も内側）。
+    scopes: HashMap<ThreadId, Vec<ScopeEntry>>,
+    /// 次に払い出す範囲の識別の値。
+    next_scope_id: u64,
+}
+
+/// 開いている範囲 1 つ分。値は最初の 1 件だけ持ち、2 件目以降は件数だけ数える。
+struct ScopeEntry {
+    id: u64,
+    filter: ErrorFilter,
+    first: Option<ContractError>,
+    extra: u64,
+}
+
+impl ScopeEntry {
+    fn absorb(&mut self, error: ContractError) {
+        if self.first.is_none() {
+            self.first = Some(error);
+        } else {
+            self.extra = self.extra.saturating_add(1);
+        }
+    }
 }
 
 impl State {
+    fn has_callback(&self) -> bool {
+        self.callback.is_some() || self.in_call
+    }
+
+    /// `thread` の積みの、種類が合う最も内側の範囲。
+    fn innermost_mut(&mut self, thread: ThreadId, kind: ErrorFilter) -> Option<&mut ScopeEntry> {
+        self.scopes
+            .get_mut(&thread)?
+            .iter_mut()
+            .rev()
+            .find(|e| e.filter == kind)
+    }
+
     fn is_full(&self) -> bool {
         self.retained.len() + self.pending.len() >= UNCAPTURED_RETENTION_LIMIT
     }
@@ -145,6 +184,43 @@ impl ErrorRouter {
         self.run(cb, generation, queue);
     }
 
+    /// 戻り値で返したエラーを、呼んだスレッドの種類が合う最も内側の範囲へ写す。
+    ///
+    /// `kind` が `None`・合う範囲なし・`DeviceLost` なら何もしない。口・保持の列へは流さない。
+    pub fn record_returned(&self, kind: Option<ErrorFilter>, error: &ContractError) {
+        let Some(kind) = kind else { return };
+        if matches!(error, ContractError::DeviceLost { .. }) {
+            return;
+        }
+        let mut st = self.lock();
+        if let Some(entry) = st.innermost_mut(thread::current().id(), kind) {
+            entry.absorb(error.clone());
+        }
+    }
+
+    /// 戻り値の経路が無いエラーを、合う範囲があれば積んで `None` を返す。
+    ///
+    /// `DeviceLost` は積まず `None`。`kind` が `None` か合う範囲が無ければ `Some(error)` を返し、
+    /// 口へ流すかどうかは呼び出し側が決める。
+    pub fn capture_unreturned(
+        &self,
+        kind: Option<ErrorFilter>,
+        error: ContractError,
+    ) -> Option<ContractError> {
+        if matches!(error, ContractError::DeviceLost { .. }) {
+            return None;
+        }
+        let Some(kind) = kind else { return Some(error) };
+        let mut st = self.lock();
+        match st.innermost_mut(thread::current().id(), kind) {
+            Some(entry) => {
+                entry.absorb(error);
+                None
+            }
+            None => Some(error),
+        }
+    }
+
     /// 取り出した関数で列を古い順に呼ぶ。抜けるとき（panic の巻き戻しを含む）は guard が状態を戻す。
     fn run(&self, cb: UncapturedErrorCallback, generation: u64, queue: VecDeque<ContractError>) {
         let mut guard = RestoreGuard {
@@ -213,6 +289,123 @@ impl UncapturedErrorNotify for ErrorRouter {
         let values = std::mem::take(&mut st.retained).into_iter().collect();
         let count = std::mem::take(&mut st.overflow);
         (values, count)
+    }
+}
+
+/// エラーの範囲を開く側が実装するトレイト。`dyn` で使える。
+pub trait ErrorScopes {
+    /// 呼んだスレッドの積みの最も内側に範囲を開く。失敗しない。
+    fn push_error_scope(&self, filter: ErrorFilter) -> ErrorScope<'_>;
+}
+
+impl ErrorScopes for ErrorRouter {
+    fn push_error_scope(&self, filter: ErrorFilter) -> ErrorScope<'_> {
+        let thread = thread::current().id();
+        let mut st = self.lock();
+        let id = st.next_scope_id;
+        st.next_scope_id = id.wrapping_add(1);
+        st.scopes.entry(thread).or_default().push(ScopeEntry {
+            id,
+            filter,
+            first: None,
+            extra: 0,
+        });
+        ErrorScope {
+            router: self,
+            id,
+            thread,
+            _not_send: PhantomData,
+        }
+    }
+}
+
+/// 開いている範囲。`pop` で閉じ、閉じずに落とすと外側の同じ種類の範囲か口へ値を退避する。
+///
+/// 開いたスレッドの積みに属するので `Send`・`Sync` を持たない。
+///
+/// ```compile_fail,E0277
+/// use fandhe_silicon_core::error_scope::{ErrorFilter, ErrorRouter, ErrorScopes};
+/// fn require_send<T: Send>(_: T) {}
+/// let r = ErrorRouter::new();
+/// require_send(r.push_error_scope(ErrorFilter::Validation));
+/// ```
+///
+/// ```
+/// use fandhe_silicon_core::error_scope::{ErrorFilter, ErrorRouter, ErrorScopes};
+/// let r = ErrorRouter::new();
+/// let scope = r.push_error_scope(ErrorFilter::Validation);
+/// assert_eq!(scope.pop().unwrap(), None);
+/// ```
+#[must_use]
+pub struct ErrorScope<'a> {
+    router: &'a ErrorRouter,
+    id: u64,
+    thread: ThreadId,
+    _not_send: PhantomData<*const ()>,
+}
+
+impl ErrorScope<'_> {
+    /// 範囲を閉じ、最初に捕捉した値を返す（無ければ `Ok(None)`）。
+    ///
+    /// 呼んだスレッドの積みの最も内側でなければ `InvalidArgument` を返し、積みは変えない。
+    pub fn pop(self) -> Result<Option<ContractError>, ContractError> {
+        let this = ManuallyDrop::new(self);
+        let mut st = this.router.lock();
+        let stack = st.scopes.get_mut(&this.thread);
+        let innermost = stack
+            .as_ref()
+            .and_then(|s| s.last())
+            .is_some_and(|e| e.id == this.id);
+        if !innermost {
+            return Err(ContractError::InvalidArgument(
+                "error scope is not the innermost open scope on this thread".into(),
+            ));
+        }
+        let Some(stack) = stack else {
+            return Ok(None);
+        };
+        let entry = stack.pop();
+        if stack.is_empty() {
+            st.scopes.remove(&this.thread);
+        }
+        Ok(entry.and_then(|e| e.first))
+    }
+}
+
+impl Drop for ErrorScope<'_> {
+    fn drop(&mut self) {
+        let mut st = self.router.lock();
+        let Some(stack) = st.scopes.get_mut(&self.thread) else {
+            return;
+        };
+        let Some(pos) = stack.iter().position(|e| e.id == self.id) else {
+            return;
+        };
+        let entry = stack.remove(pos);
+        let outer = stack[..pos]
+            .iter_mut()
+            .rev()
+            .find(|e| e.filter == entry.filter);
+        let leftover = match outer {
+            Some(outer) => {
+                if let Some(first) = entry.first {
+                    outer.absorb(first);
+                }
+                outer.extra = outer.extra.saturating_add(entry.extra);
+                None
+            }
+            None => Some(entry),
+        };
+        if stack.is_empty() {
+            st.scopes.remove(&self.thread);
+        }
+        if let Some(entry) = leftover {
+            if let Some(first) = entry.first {
+                let to_pending = st.has_callback();
+                st.push_bounded(to_pending, first);
+            }
+            st.overflow = st.overflow.saturating_add(entry.extra);
+        }
     }
 }
 
@@ -429,6 +622,157 @@ mod tests {
         assert_eq!(*log.lock().unwrap(), vec![err("outer")]);
         r.deliver_pending();
         assert_eq!(*log.lock().unwrap(), vec![err("outer"), err("inner")]);
+    }
+
+    fn scoped(r: &ErrorRouter, k: ErrorFilter, s: &str) -> Option<ContractError> {
+        r.capture_unreturned(Some(k), err(s))
+    }
+
+    use ErrorFilter::{Internal, OutOfMemory, Validation};
+
+    #[test]
+    fn empty_scope_pops_none() {
+        let r = ErrorRouter::new();
+        assert_eq!(r.push_error_scope(Validation).pop().unwrap(), None);
+    }
+
+    #[test]
+    fn captured_value_returns_from_pop_not_to_callback() {
+        let r = ErrorRouter::new();
+        let (log, cb) = recorder();
+        r.set_uncaptured_error_callback(cb);
+        let s = r.push_error_scope(Validation);
+        assert_eq!(scoped(&r, Validation, "a"), None);
+        assert_eq!(scoped(&r, Validation, "b"), None);
+        assert_eq!(s.pop().unwrap(), Some(err("a")));
+        assert!(log.lock().unwrap().is_empty());
+        assert_eq!(r.take_uncaptured_errors(), (vec![], 0));
+    }
+
+    #[test]
+    fn mismatched_kind_is_skipped_and_none_or_no_scope_returns_value() {
+        let r = ErrorRouter::new();
+        assert_eq!(scoped(&r, Validation, "x"), Some(err("x")));
+        let outer = r.push_error_scope(Validation);
+        let inner = r.push_error_scope(OutOfMemory);
+        assert_eq!(scoped(&r, Validation, "a"), None);
+        assert_eq!(r.capture_unreturned(None, err("n")), Some(err("n")));
+        assert_eq!(inner.pop().unwrap(), None);
+        assert_eq!(outer.pop().unwrap(), Some(err("a")));
+    }
+
+    #[test]
+    fn nested_scopes_capture_innermost() {
+        let r = ErrorRouter::new();
+        let outer = r.push_error_scope(Validation);
+        let inner = r.push_error_scope(Validation);
+        scoped(&r, Validation, "a");
+        assert_eq!(inner.pop().unwrap(), Some(err("a")));
+        assert_eq!(outer.pop().unwrap(), None);
+    }
+
+    #[test]
+    fn record_returned_maps_to_scope_and_ignores_without() {
+        let r = ErrorRouter::new();
+        r.record_returned(Some(Validation), &err("a"));
+        assert_eq!(r.take_uncaptured_errors(), (vec![], 0));
+        let s = r.push_error_scope(Validation);
+        r.record_returned(Some(Validation), &err("a"));
+        r.record_returned(Some(Validation), &err("b"));
+        r.record_returned(None, &err("c"));
+        r.record_returned(Some(Internal), &err("d"));
+        assert_eq!(s.pop().unwrap(), Some(err("a")));
+    }
+
+    #[test]
+    fn non_innermost_pop_is_rejected_and_inner_keeps_working() {
+        let r = ErrorRouter::new();
+        let outer = r.push_error_scope(Validation);
+        let inner = r.push_error_scope(Validation);
+        assert!(matches!(
+            outer.pop(),
+            Err(ContractError::InvalidArgument(_))
+        ));
+        scoped(&r, Validation, "a");
+        assert_eq!(inner.pop().unwrap(), Some(err("a")));
+    }
+
+    #[test]
+    fn dropped_inner_value_moves_to_outer_same_kind() {
+        let r = ErrorRouter::new();
+        let outer = r.push_error_scope(Validation);
+        let mid = r.push_error_scope(Internal);
+        let inner = r.push_error_scope(Validation);
+        scoped(&r, Validation, "a");
+        drop(inner);
+        drop(mid);
+        assert_eq!(outer.pop().unwrap(), Some(err("a")));
+        assert_eq!(r.take_uncaptured_errors(), (vec![], 0));
+    }
+
+    #[test]
+    fn dropped_scope_without_outer_goes_to_retained_when_unregistered() {
+        let r = ErrorRouter::new();
+        let s = r.push_error_scope(Validation);
+        scoped(&r, Validation, "a");
+        scoped(&r, Validation, "b");
+        drop(s);
+        assert_eq!(r.take_uncaptured_errors(), (vec![err("a")], 1));
+    }
+
+    #[test]
+    fn dropped_scope_without_outer_goes_to_pending_when_registered() {
+        let r = ErrorRouter::new();
+        let (log, cb) = recorder();
+        r.set_uncaptured_error_callback(cb);
+        let s = r.push_error_scope(Validation);
+        scoped(&r, Validation, "a");
+        drop(s);
+        assert!(log.lock().unwrap().is_empty());
+        assert_eq!(r.take_uncaptured_errors(), (vec![], 0));
+        r.deliver_pending();
+        assert_eq!(*log.lock().unwrap(), vec![err("a")]);
+    }
+
+    #[test]
+    fn dropping_non_innermost_removes_only_that_scope() {
+        let r = ErrorRouter::new();
+        let outer = r.push_error_scope(Validation);
+        let inner = r.push_error_scope(OutOfMemory);
+        drop(outer);
+        scoped(&r, OutOfMemory, "a");
+        assert_eq!(inner.pop().unwrap(), Some(err("a")));
+    }
+
+    #[test]
+    fn device_lost_never_enters_a_scope() {
+        let r = ErrorRouter::new();
+        let s = r.push_error_scope(Validation);
+        let lost = ContractError::DeviceLost { generation: 1 };
+        assert_eq!(r.capture_unreturned(Some(Validation), lost.clone()), None);
+        r.record_returned(Some(Validation), &lost);
+        assert_eq!(s.pop().unwrap(), None);
+        assert_eq!(r.take_uncaptured_errors(), (vec![], 0));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn scopes_are_per_thread() {
+        let r = ErrorRouter::new();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (tx2, rx2) = std::sync::mpsc::channel::<()>();
+        let rr = &r;
+        std::thread::scope(|sc| {
+            sc.spawn(move || {
+                let s = rr.push_error_scope(Validation);
+                tx.send(()).unwrap();
+                rx2.recv().unwrap();
+                assert_eq!(s.pop().unwrap(), None);
+            });
+            rx.recv().unwrap();
+            assert_eq!(scoped(&r, Validation, "a"), Some(err("a")));
+            tx2.send(()).unwrap();
+        });
     }
 
     #[cfg(not(target_arch = "wasm32"))]

@@ -47,3 +47,30 @@ TASK-140 の作業の所在と、本リポの現状の事実を置く。spec の
 ```sh
 cargo test -p fandhe-silicon-core --lib error_scope
 ```
+
+## 範囲の開始と終了（2/5）
+
+TASK-140 のポインタ。`ErrorScopes::push_error_scope` で範囲を開き、返る `ErrorScope` を `pop` で閉じる。
+積みは呼んだスレッドごとに持ち、基盤はスレッドを作らない。`ErrorScope` は `Send`・`Sync` を持たない。
+
+| 操作 | 入力・状態 | 動き |
+| ---- | ---------- | ---- |
+| `push_error_scope` | 常に | 呼んだスレッドの積みの最も内側に開く。失敗しない |
+| `pop` | 最も内側の範囲 | 最初に捕捉した値を `Ok(Some(..))`、無ければ `Ok(None)` で返して閉じる |
+| `pop` | 最も内側でない | `Err(InvalidArgument)`。積みは変えない |
+| `Drop`（`pop` せずに落ちた） | 外側に同じ種類の範囲がある | その範囲だけを外し、値と件数を最も内側のその範囲へ移す（空なら値を持ち、あれば件数に足す） |
+| `Drop` | 外側に同じ種類の範囲が無い | 関数が登録済みなら次の呼び出しで渡す列へ、未登録なら持っておく列へ積む。件数は上限を超えた分に足す。関数は呼ばない |
+| `record_returned` | 種類が合う範囲がある | 最も内側のその範囲へ写す。口へは流さない |
+| `record_returned` | 種類なし・合う範囲なし・`DeviceLost` | 何もしない |
+| `capture_unreturned` | 種類が合う範囲がある | 積んで `None` |
+| `capture_unreturned` | 種類なし・合う範囲なし | `Some(error)` を返す |
+| `capture_unreturned` | `DeviceLost` | 積まず `None` |
+
+- 範囲ごとに持つ値は最初の 1 件だけで、2 件目以降は件数だけ数える
+
+### 確かめ方
+
+```sh
+cargo test -p fandhe-silicon-core --lib error_scope
+cargo test -p fandhe-silicon-core --doc error_scope
+```
