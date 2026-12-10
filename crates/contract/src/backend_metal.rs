@@ -16995,6 +16995,10 @@ mod imp {
         /// 製品のビルドには存在しない。
         #[cfg(test)]
         probe_compile_calls: AtomicU64,
+        /// 試験専用。`compile_function` が MSL のライブラリのコンパイル（`newLibraryWithSource_options_error`）を
+        /// 呼んだ回数の通算。呼ぶ直前に 1 つ増やす。製品のビルドには存在しない。
+        #[cfg(test)]
+        compile_function_calls: AtomicU64,
         /// 試験専用。描画先のテクスチャの作成（`newTextureWithDescriptor`）の回数と差し込み（TASK-382 のポインタ）。
         /// 製品のビルドには存在しない。
         #[cfg(all(test, feature = "graphics"))]
@@ -17893,6 +17897,8 @@ mod imp {
                 probe: None,
                 #[cfg(test)]
                 probe_compile_calls: AtomicU64::new(0),
+                #[cfg(test)]
+                compile_function_calls: AtomicU64::new(0),
                 #[cfg(all(test, feature = "graphics"))]
                 target_creation: TargetCreationProbe::default(),
                 #[cfg(feature = "fault-injection")]
@@ -19352,6 +19358,8 @@ mod imp {
                     reason: format!("{what}: {}", describe(error)),
                 }
             };
+            #[cfg(test)]
+            self.compile_function_calls.fetch_add(1, Ordering::SeqCst);
             let library = self
                 .device
                 .newLibraryWithSource_options_error(&NSString::from_str(source), options.as_deref())
@@ -22211,6 +22219,85 @@ mod imp {
                 device,
                 queue,
             )
+        }
+
+        /// コンパイル呼び出しの数え（TASK-570 のポインタ）。
+        mod compile_count {
+            use super::*;
+            use fandhe_silicon_core::execution::{DType, OperandSpec};
+
+            const COUNT_MSL: &str = "#include <metal_stdlib>\n\
+                        using namespace metal;\n\
+                        kernel void relu_f32(device const float* x [[buffer(0)]],\n\
+                                            device float* y [[buffer(1)]],\n\
+                                            constant uint& len [[buffer(2)]],\n\
+                                            uint gid [[thread_position_in_grid]]) {\n\
+                            if (gid >= len) { return; }\n\
+                            y[gid] = x[gid] > 0.0f ? x[gid] : 0.0f;\n\
+                        }\n";
+
+            fn spec<'a>(
+                slot: u32,
+                dtype: DType,
+                shape: &'a [u64],
+                stride: &'a [i64],
+            ) -> OperandSpec<'a> {
+                OperandSpec {
+                    slot,
+                    dtype,
+                    shape,
+                    stride,
+                    alignment: 4,
+                }
+            }
+
+            // BIND-60
+            /// TASK-570 のポインタ。C1・C3 の拒否ではコンパイルの呼び出しが増えず、整った宣言では 1 回増える。
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn c1_and_c3_rejections_never_compile_and_a_matching_declaration_compiles_once() {
+                let device = new_device();
+                let calls = || device.compile_function_calls.load(Ordering::SeqCst);
+                let table = || device.lock_pipelines().map.len();
+                let (before_calls, before_table) = (calls(), table());
+                assert_eq!(before_calls, 0);
+                let input = || PipelineInput::Msl {
+                    source: COUNT_MSL,
+                    entry_point: "relu_f32",
+                };
+                let layout3 = BindingLayout::new(vec![0, 1, 2]);
+                let matching = [
+                    spec(0, DType::F32, &[8], &[1]),
+                    spec(1, DType::F32, &[8], &[1]),
+                    spec(2, DType::U32, &[1], &[1]),
+                ];
+                let bad_dims = [
+                    spec(0, DType::F32, &[4, 4], &[1]),
+                    spec(1, DType::F32, &[8], &[1]),
+                    spec(2, DType::U32, &[1], &[1]),
+                ];
+                let layout2 = BindingLayout::new(vec![0, 1]);
+                let cases: [(&BindingLayout, &[OperandSpec<'_>], &str); 3] = [
+                    (&layout3, &matching[..2], "C1:"),
+                    (&layout2, &matching[..], "C1:"),
+                    (&layout3, &bad_dims[..], "C3:"),
+                ];
+                for (layout, declared, prefix) in cases {
+                    match device.create_pipeline_checked(input(), layout, declared) {
+                        Err(ContractError::InvalidArgument(m)) => {
+                            assert!(m.starts_with(prefix), "{m}");
+                        }
+                        other => panic!("unexpected: {:?}", other.map(|_| ())),
+                    }
+                    assert_eq!(calls(), before_calls);
+                    assert_eq!(table(), before_table);
+                }
+                device
+                    .create_pipeline_checked(input(), &layout3, &matching)
+                    .expect("matching declaration builds");
+                assert_eq!(calls(), before_calls + 1);
+                assert_eq!(table(), before_table + 1);
+            }
         }
 
         /// reflection 付きの生成が表を変えずに値を返すことの確認（ART-89 のポインタ）。
@@ -38683,6 +38770,84 @@ mod reflection_value_tests {
         assert_eq!(reflection.argument_count, 3);
         assert_eq!(reflection.buffers, buffers);
         assert_eq!(reflection.buffers.len(), 2);
+    }
+}
+
+#[cfg(test)]
+mod reflected_dtype_pair_tests {
+    use super::*;
+
+    const PAIRS: [(DType, ReflectedDataType); 5] = [
+        (DType::F32, ReflectedDataType::Float),
+        (DType::F16, ReflectedDataType::Half),
+        (DType::U32, ReflectedDataType::UInt),
+        (DType::I32, ReflectedDataType::Int),
+        (DType::Bool, ReflectedDataType::Bool),
+    ];
+
+    fn refl(size: ReflectedSize, data_type: ReflectedDataType) -> PipelineReflection {
+        PipelineReflection {
+            argument_count: 1,
+            buffers: vec![ReflectedBuffer {
+                slot: 0,
+                size,
+                data_type,
+            }],
+        }
+    }
+
+    fn declared(dtype: DType) -> OperandSpec<'static> {
+        OperandSpec {
+            slot: 0,
+            dtype,
+            shape: &[1],
+            stride: &[],
+            alignment: 4,
+        }
+    }
+
+    /// TASK-570 のポインタ。宣言の型 5 値と reflection の型 5 値の 25 組は、対応する組だけが通り、ほかは `C2:` で拒まれる。
+    #[test]
+    fn every_dtype_and_reflected_type_pair_passes_only_when_they_correspond() {
+        for (i, (dtype, _)) in PAIRS.iter().enumerate() {
+            for (j, (_, reflected)) in PAIRS.iter().enumerate() {
+                for size in [
+                    ReflectedSize::Bytes(dtype.byte_size()),
+                    ReflectedSize::Unchecked,
+                ] {
+                    let r = check_reflected_operands(&[declared(*dtype)], &refl(size, *reflected));
+                    let label = format!("{dtype:?} {reflected:?} {size:?}");
+                    if i == j {
+                        assert!(r.is_ok(), "{label}");
+                    } else {
+                        assert!(
+                            matches!(r, Err(ContractError::InvalidArgument(ref m)) if m.starts_with("C2:")),
+                            "{label}"
+                        );
+                    }
+                }
+            }
+        }
+        for (dtype, reflected) in PAIRS {
+            assert_eq!(expected_data_type(dtype), Some(reflected), "{dtype:?}");
+        }
+    }
+
+    /// TASK-570 のポインタ。`Struct` は型を比べず、どの宣言の型でも通る（バイト長は `Bytes` なら比べ、`Unchecked` なら比べない）。
+    #[test]
+    fn struct_reflection_passes_every_dtype() {
+        for (dtype, _) in PAIRS {
+            for size in [
+                ReflectedSize::Bytes(dtype.byte_size()),
+                ReflectedSize::Unchecked,
+            ] {
+                let r = check_reflected_operands(
+                    &[declared(dtype)],
+                    &refl(size, ReflectedDataType::Struct),
+                );
+                assert!(r.is_ok(), "{dtype:?} {size:?}");
+            }
+        }
     }
 }
 
