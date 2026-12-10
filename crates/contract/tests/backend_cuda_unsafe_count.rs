@@ -24,6 +24,11 @@ const EXPECTED: &[ExpectedFile] = &[
         expected: UnsafeCounts::ZERO,
     },
     ExpectedFile {
+        path: "src/backend_cuda/ptx_entries.rs",
+        source: include_str!("../src/backend_cuda/ptx_entries.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
+    ExpectedFile {
         path: "src/backend_cuda/query.rs",
         source: include_str!("../src/backend_cuda/query.rs"),
         expected: UnsafeCounts {
