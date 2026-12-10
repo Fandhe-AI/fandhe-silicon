@@ -194,8 +194,8 @@ mod device {
     };
 
     use super::{
-        ADD_ENTRY, ADD_SOURCE, check_count, expected_dispatches, initial, repeat_launch,
-        repeat_verdict, shared_buffers,
+        ADD_ENTRY, ADD_SOURCE, COUNTS, check_count, expected_dispatches, failure_observed, initial,
+        observe_output, repeat_launch, repeat_verdict, run_failure_kind, scan, shared_buffers,
     };
     use crate::backend_cuda::CudaDeviceProvider;
     use crate::dispatch_call_probe::CallProbe;
@@ -206,14 +206,17 @@ mod device {
 
     const LIMIT: Duration = Duration::from_secs(60);
 
-    /// `body` を別のスレッドで流し、`LIMIT` を過ぎたら失敗とする。`body` の panic はそのまま送り直す。
-    fn within(body: impl FnOnce() + Send + 'static) {
+    /// N を増やす試験だけの上限。
+    const SCALE_LIMIT: Duration = Duration::from_secs(600);
+
+    /// `body` を別のスレッドで流し、`limit` を過ぎたら失敗とする。`body` の panic はそのまま送り直す。
+    fn within(limit: Duration, body: impl FnOnce() + Send + 'static) {
         let (sender, receiver) = mpsc::channel();
         let handle = std::thread::spawn(move || {
             body();
             let _ = sender.send(());
         });
-        match receiver.recv_timeout(LIMIT) {
+        match receiver.recv_timeout(limit) {
             Ok(()) => {
                 let _ = handle.join();
             }
@@ -224,7 +227,7 @@ mod device {
                 panic!("the test body ended without reporting");
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {
-                panic!("the test body did not end within {LIMIT:?}")
+                panic!("the test body did not end within {limit:?}")
             }
         }
     }
@@ -274,7 +277,7 @@ mod device {
         let want = expected_dispatches(count).expect("dispatches");
         let launch = repeat_launch();
         let init = initial();
-        within(move || {
+        within(LIMIT, move || {
             judge(&subject(test_id, behavior), || {
                 let device = match open_device() {
                     Ok(d) => d,
@@ -321,6 +324,36 @@ mod device {
     #[ignore = "requires a CUDA device"]
     fn cuda_eight_dispatches_in_one_submit_match_reference() {
         repeat_case("cuda_multi_dispatch_n8", "CMD-2", 8);
+    }
+
+    // 項目 ID のポインタ: CMD-2
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn cuda_dispatch_count_grows_in_one_submit_until_first_failure() {
+        for n in COUNTS {
+            check_count(n).expect("count");
+        }
+        let launch = repeat_launch();
+        let init = initial();
+        within(SCALE_LIMIT, move || {
+            judge(&subject("cuda_multi_dispatch_scale", "CMD-2"), || {
+                let device = match open_device() {
+                    Ok(d) => d,
+                    Err(e) => {
+                        println!("{e}");
+                        return Verdict::Mismatch;
+                    }
+                };
+                scan(
+                    &COUNTS,
+                    |n| match run_repeated(device.as_ref(), kernel(&launch), &init, n) {
+                        Ok(out) => observe_output(n, &out),
+                        Err(e) => failure_observed(run_failure_kind(&e.to_string())),
+                    },
+                    |line| println!("{line}"),
+                )
+            });
+        });
     }
 }
 #[cfg(test)]
