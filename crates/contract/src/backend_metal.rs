@@ -29125,7 +29125,6 @@ mod imp {
             /// 門で止めた未完了の投入に完了の callback とロストの通知先を登録したまま明示に破棄すると、
             /// callback は `Lost` で 1 回、通知は `Destroyed` で 1 回呼ばれ、通知の時点で世代の源が進んでいて、
             /// 門の上限の半分より短い間に戻る（TASK-281 のポインタ）。
-            #[cfg(feature = "native-blocking-wait")]
             #[test]
             #[ignore = "touches the Metal device; run only in a dedicated device session"]
             fn destroy_with_a_gated_submission_calls_completion_lost_and_notifies_once() {
@@ -29136,7 +29135,8 @@ mod imp {
                 let device = new_device();
                 let started = Instant::now();
                 assert_eq!(inject(device.fault_hooks(), HookFault::ArmGate), Ok(()));
-                let (token, _buffers) = submit_one(&device);
+                let token = device.submit(device.create_encoder(), &[]).expect("submit");
+                assert_eq!(device.poll(token), CompletionState::Pending);
                 let completions = on_complete_recorder(&device, token);
                 let notices: Arc<Mutex<Vec<(DeviceLostReason, u64)>>> = Arc::default();
                 let sink = Arc::clone(&notices);
