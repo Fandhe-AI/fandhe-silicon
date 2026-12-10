@@ -11646,18 +11646,18 @@ fn check_submission_resolves(
         .collect())
 }
 
-/// 標本の取り先を持つ blit encoder を作る下位の呼び出し。実物は `MetalSamplePass`、試験は偽の値を使う。
+/// 標本の取り先を持つ空の compute encoder を作る下位の呼び出し。実物は `MetalSamplePass`、試験は偽の値を使う。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 trait TimestampSamplePass {
     /// 標本の入れ物。
     type SampleBuffer;
     /// 開いた encoder。
     type Encoder;
-    /// 標本の取り先（標本の添字は encoder の終わりに付け、開始は取らない）を設定する。
+    /// 標本の取り先（標本の添字は encoder の開始に付け、終わりは取らない）を設定する。
     fn attach(&self, sample_buffer: &Self::SampleBuffer, sample_index: usize);
     /// 設定した取り先を持つ encoder を開く。開けなければ失敗した呼び出しの名前を返す。
     fn open(&self) -> Result<Self::Encoder, &'static str>;
-    /// 標本を書かせる小さな仕事を積んで閉じる。
+    /// 何も積まずに閉じる。
     fn close(&self, encoder: Self::Encoder);
 }
 
@@ -15326,16 +15326,16 @@ mod imp {
         MTLFunctionConstantValues, MTLGPUFamily, MTLLibrary, MTLMathFloatingPointFunctions,
         MTLMathMode, MTLPipelineOption, MTLResourceOptions, MTLSize,
     };
-    use objc2_metal::{
-        MTLBlitPassDescriptor, MTLBlitPassSampleBufferAttachmentDescriptor, MTLCounterDontSample,
-        MTLCounterSampleBuffer, MTLCounterSampleBufferDescriptor, MTLCounterSamplingPoint,
-        MTLCounterSet, MTLStorageMode,
-    };
     #[cfg(feature = "graphics")]
     use objc2_metal::{
         MTLClearColor, MTLCompareFunction, MTLDepthStencilDescriptor, MTLDepthStencilState,
         MTLLoadAction, MTLPrimitiveType, MTLRenderPassColorAttachmentDescriptor,
         MTLRenderPassDescriptor, MTLStoreAction,
+    };
+    use objc2_metal::{
+        MTLComputePassDescriptor, MTLComputePassSampleBufferAttachmentDescriptor,
+        MTLCounterDontSample, MTLCounterSampleBuffer, MTLCounterSampleBufferDescriptor,
+        MTLCounterSamplingPoint, MTLCounterSet, MTLStorageMode,
     };
     #[cfg(feature = "fault-injection")]
     use objc2_metal::{MTLEvent, MTLSharedEvent};
@@ -17199,8 +17199,6 @@ mod imp {
             buffer: MetalBuffer,
             offset: usize,
             size: usize,
-            /// 埋める 1 バイトの値。利用者のクリアは 0、標本の宛先は `SAMPLE_FILL_VALUE`。
-            value: u8,
         },
         Resolve {
             sample_buffer: MetalSampleBuffer,
@@ -17211,15 +17209,13 @@ mod imp {
         },
     }
 
-    /// 標本の取り先を持つ blit encoder を、command buffer に開いて閉じる実物。
+    /// 標本の取り先を持つ空の compute pass を、command buffer に開いて閉じる実物。
     ///
-    /// 標本は encoder の終わりの添字で取り、開始の添字は取らない。blit encoder は blit の操作が 1 つも無いと標本を書かず、
-    /// 開始の添字では値が得られないことがあるので、4 バイトの 0 でない値の埋めを 1 つ積んで encoder を閉じる。
-    /// 埋めの宛先は encoder が参照するので、command buffer が完了まで保つ。この型は開いてから閉じるまでだけ持つ。
+    /// 標本は pass の開始の添字で取り、終わりの添字は取らない。この device の標本の境界は stage で、blit pass の標本は
+    /// 書かれないため、compute pass の sample buffer attachment を使う。pass には dispatch を積まず、開いてすぐ閉じる。
     struct MetalSamplePass<'a> {
         buffer: &'a CommandBuffer,
-        descriptor: RefCell<Option<Retained<MTLBlitPassDescriptor>>>,
-        scratch: RefCell<Option<MetalBuffer>>,
+        descriptor: RefCell<Option<Retained<MTLComputePassDescriptor>>>,
     }
 
     impl<'a> MetalSamplePass<'a> {
@@ -17227,40 +17223,26 @@ mod imp {
             Self {
                 buffer,
                 descriptor: RefCell::new(None),
-                scratch: RefCell::new(None),
             }
         }
     }
 
-    /// 標本を書かせる埋めの宛先を作る。device の buffer の表には載せない、1 つの command buffer の中だけの 4 バイトの Shared の buffer。
-    /// 書き込みが最適化で消えないよう、Private ではなく Shared にする。
-    ///
-    /// 利用者の buffer の確保（`allocate`）とは別で、command buffer が完了まで参照を保つ。
-    fn new_sample_scratch(buffer: &CommandBuffer) -> Option<MetalBuffer> {
-        buffer
-            .device()
-            .newBufferWithLength_options(4, MTLResourceOptions::StorageModeShared)
-    }
-
-    /// 標本の宛先に埋める値。0 でない値にして、書き込みが省かれないようにする。
-    const SAMPLE_FILL_VALUE: u8 = 255;
-
     impl TimestampSamplePass for MetalSamplePass<'_> {
         type SampleBuffer = MetalSampleBuffer;
-        type Encoder = Retained<ProtocolObject<dyn MTLBlitCommandEncoder>>;
+        type Encoder = Retained<ProtocolObject<dyn MTLComputeCommandEncoder>>;
 
         fn attach(&self, sample_buffer: &MetalSampleBuffer, sample_index: usize) {
-            let descriptor = MTLBlitPassDescriptor::new();
-            let attachment = MTLBlitPassSampleBufferAttachmentDescriptor::new();
+            let descriptor = MTLComputePassDescriptor::new();
+            let attachment = MTLComputePassSampleBufferAttachmentDescriptor::new();
             attachment.setSampleBuffer(Some(sample_buffer));
-            // SAFETY: `setStartOfEncoderSampleIndex` に渡すのは `MTLCounterDontSample` の定数で、開始の標本は取らない。
-            unsafe { attachment.setStartOfEncoderSampleIndex(MTLCounterDontSample) };
-            // SAFETY: `setEndOfEncoderSampleIndex` に渡す `sample_index` は、書き込みの記録の時点に組の個数より小さいことを
+            // SAFETY: `setStartOfEncoderSampleIndex` に渡す `sample_index` は、書き込みの記録の時点に組の個数より小さいことを
             // 確かめた添字で、投入の時に識別子と世代で同じ組であることを確かめた。標本の入れ物は、その投入が終わるまで
             // 組の表か手放しの一覧（`in_flight`・`PendingReleases`）が保つ。段の境界の標本に対応する device でだけ組を作る。
             // 記述子はこの関数の中で作り、1 つの encoder にだけ渡す。
-            unsafe { attachment.setEndOfEncoderSampleIndex(sample_index) };
-            // SAFETY: `setObject_atIndexedSubscript` の添字は定数の 0 で、blit の標本の取り先の数の範囲に入る。
+            unsafe { attachment.setStartOfEncoderSampleIndex(sample_index) };
+            // SAFETY: `setEndOfEncoderSampleIndex` に渡すのは `MTLCounterDontSample` の定数で、終わりの標本は取らない。
+            unsafe { attachment.setEndOfEncoderSampleIndex(MTLCounterDontSample) };
+            // SAFETY: `setObject_atIndexedSubscript` の添字は定数の 0 で、compute の標本の取り先の数の範囲に入る。
             // `attachment` はこの呼び出しの間生きており、配列が保持する。
             unsafe {
                 descriptor
@@ -17275,31 +17257,14 @@ mod imp {
                 .descriptor
                 .borrow_mut()
                 .take()
-                .ok_or("blitCommandEncoderWithDescriptor (attach is missing)")?;
-            // 確保できなければ encoder を開かず、呼び出し側が `BackendFailure` にする。
-            let scratch =
-                new_sample_scratch(self.buffer).ok_or("sample scratch buffer allocation")?;
-            let encoder = self
-                .buffer
-                .blitCommandEncoderWithDescriptor(&descriptor)
-                .ok_or("blitCommandEncoderWithDescriptor")?;
-            *self.scratch.borrow_mut() = Some(scratch);
-            Ok(encoder)
+                .ok_or("computeCommandEncoderWithDescriptor (attach is missing)")?;
+            self.buffer
+                .computeCommandEncoderWithDescriptor(&descriptor)
+                .ok_or("computeCommandEncoderWithDescriptor")
         }
 
         fn close(&self, encoder: Self::Encoder) {
-            let scratch = self.scratch.borrow_mut().take();
-            let transfers = scratch
-                .map(|buffer| {
-                    vec![PreparedTransfer::Clear {
-                        buffer,
-                        offset: 0,
-                        size: 4,
-                        value: SAMPLE_FILL_VALUE,
-                    }]
-                })
-                .unwrap_or_default();
-            encode_transfers(&encoder, transfers);
+            encoder.endEncoding();
         }
     }
 
@@ -17427,7 +17392,6 @@ mod imp {
                     buffer: get(buffer)?,
                     offset: to_usize(offset)?,
                     size: to_usize(size)?,
-                    value: 0,
                 },
                 TransferRecord::Resolve {
                     query_set,
@@ -17469,8 +17433,7 @@ mod imp {
                     buffer,
                     offset,
                     size,
-                    value,
-                } => encoder.fillBuffer_range_value(&buffer, NSRange::new(offset, size), value),
+                } => encoder.fillBuffer_range_value(&buffer, NSRange::new(offset, size), 0),
                 PreparedTransfer::Copy {
                     src,
                     src_offset,
