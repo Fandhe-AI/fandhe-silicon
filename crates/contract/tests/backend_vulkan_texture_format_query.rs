@@ -6,6 +6,7 @@
 //! 2 本目は実効の版が 1.3 未満の device では `textures()` が `None` になり落ちる。
 //! 16 ビット系 15 形式（TASK-1323 のポインタ）も同じ枠で照らす。作成と突き合わせるのは作成の表に行のある 9 形式で、
 //! 正規化の 6 形式は値の形だけを照らして各値を出す。作成の試験は実効の版が 1.3 未満の device では落ちる。
+//! 32 ビット系・詰め形式 13 形式（TASK-1324 のポインタ）も同じ枠で照らし、13 形式とも 2D テクスチャの作成と突き合わせる。
 //! `Profile::Graphics` は feature `graphics` を足したときだけ流す。
 #![cfg(not(target_arch = "wasm32"))]
 
@@ -81,6 +82,23 @@ fn sixteen_bit() -> Vec<(TextureFormat, FeatureId)> {
     all.extend(SIXTEEN_BIT_NORMALIZED);
     all
 }
+
+/// 32 ビット系 9 形式と詰め形式 4 形式、計 13 形式と形式の鍵の組。
+const THIRTY_TWO_BIT_AND_PACKED: [(TextureFormat, FeatureId); 13] = [
+    (TextureFormat::R32Uint, keys::TEXFORMAT_R32_UINT),
+    (TextureFormat::R32Sint, keys::TEXFORMAT_R32_SINT),
+    (TextureFormat::R32Float, keys::TEXFORMAT_R32_FLOAT),
+    (TextureFormat::Rg32Uint, keys::TEXFORMAT_RG32_UINT),
+    (TextureFormat::Rg32Sint, keys::TEXFORMAT_RG32_SINT),
+    (TextureFormat::Rg32Float, keys::TEXFORMAT_RG32_FLOAT),
+    (TextureFormat::Rgba32Uint, keys::TEXFORMAT_RGBA32_UINT),
+    (TextureFormat::Rgba32Sint, keys::TEXFORMAT_RGBA32_SINT),
+    (TextureFormat::Rgba32Float, keys::TEXFORMAT_RGBA32_FLOAT),
+    (TextureFormat::Rgb9e5Ufloat, keys::TEXFORMAT_RGB9E5_UFLOAT),
+    (TextureFormat::Rgb10a2Uint, keys::TEXFORMAT_RGB10A2_UINT),
+    (TextureFormat::Rgb10a2Unorm, keys::TEXFORMAT_RGB10A2_UNORM),
+    (TextureFormat::Rg11b10Ufloat, keys::TEXFORMAT_RG11B10_UFLOAT),
+];
 
 /// 流すプロファイル。`Graphics` は feature `graphics` があるときだけ。
 fn profiles() -> Vec<Profile> {
@@ -342,6 +360,90 @@ fn sixteen_bit_normalized_values_follow_the_rule() {
             let q = device.query_ex(key);
             print_and_check_shape(profile, format, q);
             assert_eq!(device.query(key), q.level, "{profile:?} {format:?}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires a Vulkan device"]
+fn thirty_two_bit_and_packed_format_keys_pass_the_common_frame() {
+    assert_pairs_match_rows(&THIRTY_TWO_BIT_AND_PACKED);
+    let keys: Vec<FeatureId> = THIRTY_TWO_BIT_AND_PACKED
+        .iter()
+        .map(|&(_, key)| key)
+        .collect();
+    for profile in profiles() {
+        let device = new_device(profile);
+        assert_eq!(
+            check_texture_format_queries(device.as_ref(), &keys),
+            Ok(()),
+            "{profile:?}"
+        );
+        assert_eq!(
+            check_texture_format_features(device.as_ref(), TEXTURE_FORMAT_ROWS),
+            Ok(()),
+            "{profile:?}"
+        );
+        assert_eq!(
+            check_rowless_texture_format_keys(device.as_ref()),
+            Ok(()),
+            "{profile:?}"
+        );
+        assert_eq!(
+            texture_format_keys_without_rows(device.as_ref(), &keys),
+            Vec::<FeatureId>::new(),
+            "{profile:?}"
+        );
+        for (format, key) in THIRTY_TWO_BIT_AND_PACKED {
+            let q = device.query_ex(key);
+            print_and_check_shape(profile, format, q);
+            assert_eq!(device.query(key), q.level, "{profile:?} {format:?}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires a Vulkan device"]
+fn thirty_two_bit_and_packed_queries_match_2d_texture_creation() {
+    for profile in profiles() {
+        let device = new_device(profile);
+        let ops = textures(device.as_ref());
+        for (format, key) in THIRTY_TWO_BIT_AND_PACKED {
+            let q = device.query_ex(key);
+            print_and_check_shape(profile, format, q);
+            let d = TextureDescriptor::new(
+                TextureDimension::D2,
+                TextureExtent {
+                    width: 4,
+                    height: 4,
+                    depth_or_array_layers: 1,
+                },
+                format,
+                TextureUsage::TEXTURE_BINDING | TextureUsage::COPY_DST,
+            );
+            let created = ops.create_texture(&d);
+            match q.level {
+                CapabilityLevel::S2 => match created {
+                    Ok(handle) => {
+                        assert_eq!(handle.format(), format, "{profile:?}");
+                        assert_eq!(handle.dimension(), TextureDimension::D2, "{profile:?}");
+                        ops.destroy_texture(handle);
+                    }
+                    Err(e) => panic!("{profile:?} {format:?} {q:?} {e:?}"),
+                },
+                CapabilityLevel::Unsupported => {
+                    assert_eq!(created.err(), unsupported(), "{profile:?} {format:?} {q:?}");
+                }
+                _ => panic!(
+                    "{profile:?} {format:?} {q:?} created_ok={}",
+                    created.is_ok()
+                ),
+            }
+            assert_ne!(
+                q.level,
+                CapabilityLevel::Unsupported,
+                "{profile:?} {format:?} {q:?}"
+            );
         }
     }
 }
