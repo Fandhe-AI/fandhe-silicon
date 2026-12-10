@@ -161,9 +161,9 @@ use fandhe_silicon_core::error::DeviceLostReason;
 use fandhe_silicon_core::error::{CompletionState, ContractError, UnsupportedReason};
 use fandhe_silicon_core::execution::{
     __BackendSharedEncoderCloser, __backend_next_encoder_id, Binding, BindingLayout, CacheKey,
-    CommandEncoder, CommandQueue, ComputeOps, ConstantBinding, GpuTiming, ImportedSemaphoreHandle,
-    OperandSpec, PipelineHandle, PipelineInput, QUERY_SIZE, SubmitToken, ThreadgroupMemory,
-    required_bytes, validate_declared_operands,
+    CommandEncoder, CommandQueue, ComputeOps, ConstantBinding, CudaCOptions, GpuTiming,
+    ImportedSemaphoreHandle, OperandSpec, PipelineHandle, PipelineInput, QUERY_SIZE, SubmitToken,
+    ThreadgroupMemory, required_bytes, validate_declared_operands,
 };
 #[cfg(feature = "fault-injection")]
 use fandhe_silicon_core::fault::FaultHooks;
@@ -186,6 +186,7 @@ use fandhe_silicon_core::memory::{
 };
 use fandhe_silicon_core::query_set::ResolveLedger;
 use fandhe_silicon_core::validation::{ValidationCallback, ValidationIntake, ValidationReporter};
+use nvrtc_options::nvrtc_options;
 
 /// この provider が受け持つ背後実装。
 const BACKEND: BackendKind = BackendKind::Cuda;
@@ -1371,6 +1372,15 @@ enum AcceptedInput<'a> {
         source: &'a str,
         entry_point: &'a str,
     },
+    /// NVRTC で PTX にする、コンパイルの選択つきの CUDA C のソースと入口名。
+    /// `CudaCOptions` の欄をそのまま写す。欄が増えたら、ここと `module_input` の組み直しを合わせて直す。
+    CudaCWithOptions {
+        source: &'a str,
+        entry_point: &'a str,
+        include_paths: &'a [&'a str],
+        fmad: bool,
+        seed: Option<u64>,
+    },
     /// NVRTC に渡さずにそのまま読み込む PTX のテキストと入口名。
     Ptx {
         source: &'a str,
@@ -1378,10 +1388,10 @@ enum AcceptedInput<'a> {
     },
 }
 
-/// `create_pipeline` の入力を分類し、受け付ける `CudaC`・`Ptx` の入力を返す。
+/// `create_pipeline` の入力を分類し、受け付ける `CudaC`・`CudaCWithOptions`・`Ptx` の入力を返す。
 /// device にも下位の API にも触らない。`ComputeOps::create_pipeline` から最初に呼ばれる。
 /// `Msl` 系・`SpirV`・`Dxil` は `ArtifactRejected { kind: "unsupported-input" }` で、理由に受け取った variant と
-/// 受け付ける `CudaC`・`Ptx` を載せる（`MslSpecializedWithOptions` は Metal 専用であることも載せる）。
+/// 受け付ける `CudaC`・`CudaCWithOptions`・`Ptx` を載せる（`MslSpecializedWithOptions` は Metal 専用であることも載せる）。
 fn classify_pipeline_input<'a>(
     input: &PipelineInput<'a>,
 ) -> Result<AcceptedInput<'a>, ContractError> {
@@ -1393,6 +1403,19 @@ fn classify_pipeline_input<'a>(
             return Ok(AcceptedInput::CudaC {
                 source,
                 entry_point,
+            });
+        }
+        PipelineInput::CudaCWithOptions {
+            source,
+            entry_point,
+            options,
+        } => {
+            return Ok(AcceptedInput::CudaCWithOptions {
+                source,
+                entry_point,
+                include_paths: options.include_paths,
+                fmad: options.fmad,
+                seed: options.seed,
             });
         }
         PipelineInput::Ptx {
@@ -1428,7 +1451,7 @@ fn classify_pipeline_input<'a>(
     Err(ContractError::ArtifactRejected {
         kind: "unsupported-input",
         reason: format!(
-            "pipeline input {variant}{note} is not accepted by the CUDA backend; accepted inputs are CudaC and Ptx"
+            "pipeline input {variant}{note} is not accepted by the CUDA backend; accepted inputs are CudaC, CudaCWithOptions and Ptx"
         ),
     })
 }
@@ -1727,7 +1750,24 @@ fn guard_pipeline_panic<T>(
 /// CUDA C のソースを NVRTC で PTX にする。NVRTC を呼ぶのはこの関数だけ。
 /// ライブラリが無ければ `Unsupported`。`CudaDevice::compile_with_nvrtc` と `CudaDevice::try_probe_row` から呼ばれる。
 fn compile_cuda_c(source: &str, capability: (i32, i32)) -> Result<Ptx, ContractError> {
-    let options = compile_options(capability)?;
+    run_nvrtc(source, compile_options(capability)?)
+}
+
+/// 組み立て済みの引数の列（`--gpu-architecture` を含む）で CUDA C を PTX にする。`compile_with_nvrtc` から呼ばれる。
+fn compile_cuda_c_with_options(source: &str, list: Vec<String>) -> Result<Ptx, ContractError> {
+    run_nvrtc(source, options_only(list))
+}
+
+/// 引数の列だけを持つ `CompileOptions`。型つきの欄は既定のままにして、列の順をそのまま NVRTC に渡す。
+fn options_only(list: Vec<String>) -> CompileOptions {
+    CompileOptions {
+        options: list,
+        ..CompileOptions::default()
+    }
+}
+
+/// `compile_ptx_with_opts` を呼ぶ唯一の箇所。ライブラリが無ければ `Unsupported`。
+fn run_nvrtc(source: &str, options: CompileOptions) -> Result<Ptx, ContractError> {
     if !nvrtc_library_present() {
         return Err(ContractError::Unsupported {
             op: "create_pipeline",
@@ -1740,11 +1780,13 @@ fn compile_cuda_c(source: &str, capability: (i32, i32)) -> Result<Ptx, ContractE
 }
 
 /// 受け付けた入力から、読み込む PTX と入口名を作る。`CudaC` はソースと入口名の NUL のバイトを照らしてから
-/// `compile` を 1 回呼ぶ。`Ptx` はテキストと入口名の NUL のバイトを照らし、`compile` を呼ばずにテキストを
+/// `compile(source, None)` を 1 回呼ぶ。`CudaCWithOptions` は同じ NUL の照らしの後に `nvrtc_options` で列を作り、
+/// `compile(source, Some(列))` を 1 回だけ呼ぶ（失敗は再試行せずそのまま返す）。`Ptx` はテキストと入口名の NUL のバイトを照らし、`compile` を呼ばずにテキストを
 /// そのまま PTX にする。`ComputeOps::create_pipeline` が device の NVRTC の呼び出し口を `compile` に渡して呼ぶ。
 fn module_input<'a>(
     accepted: AcceptedInput<'a>,
-    compile: impl FnOnce(&str) -> Result<Ptx, ContractError>,
+    capability: (i32, i32),
+    compile: impl FnOnce(&str, Option<Vec<String>>) -> Result<Ptx, ContractError>,
 ) -> Result<(Ptx, &'a str), ContractError> {
     match accepted {
         AcceptedInput::CudaC {
@@ -1752,7 +1794,24 @@ fn module_input<'a>(
             entry_point,
         } => {
             check_no_nul(source, entry_point)?;
-            Ok((compile(source)?, entry_point))
+            Ok((compile(source, None)?, entry_point))
+        }
+        AcceptedInput::CudaCWithOptions {
+            source,
+            entry_point,
+            include_paths,
+            fmad,
+            seed,
+        } => {
+            check_no_nul(source, entry_point)?;
+            let mut options = CudaCOptions::new()
+                .with_include_paths(include_paths)
+                .with_fmad(fmad);
+            if let Some(seed) = seed {
+                options = options.with_seed(seed);
+            }
+            let list = nvrtc_options(capability, &options)?;
+            Ok((compile(source, Some(list))?, entry_point))
         }
         AcceptedInput::Ptx {
             source,
@@ -3994,12 +4053,20 @@ impl CudaDevice {
 
     /// この device の NVRTC の呼び出し口。試験のビルドでは入った回数を 1 足し、保持した NVRTC の版の問合せの結果を
     /// `nvrtc_version_gate` で照らしてから `compile_cuda_c` を呼ぶ。
-    /// `create_pipeline` が `CudaC` の入力のときだけ `module_input` を通して呼ぶ。
-    fn compile_with_nvrtc(&self, source: &str) -> Result<Ptx, ContractError> {
+    /// `options` が `None` なら device の capability だけの列、`Some` なら渡された列で NVRTC を呼ぶ。
+    /// `create_pipeline` が CUDA C の入力のときだけ `module_input` を通して呼ぶ。
+    fn compile_with_nvrtc(
+        &self,
+        source: &str,
+        options: Option<Vec<String>>,
+    ) -> Result<Ptx, ContractError> {
         #[cfg(test)]
         self.nvrtc_calls.fetch_add(1, Ordering::SeqCst);
         nvrtc_version_gate(self.nvrtc_version)?;
-        let ptx = compile_cuda_c(source, self.compute_capability)?;
+        let ptx = match options {
+            None => compile_cuda_c(source, self.compute_capability)?,
+            Some(list) => compile_cuda_c_with_options(source, list)?,
+        };
         #[cfg(test)]
         self.nvrtc_ptx_hashes
             .lock()
@@ -5831,7 +5898,10 @@ impl CudaDevice {
         if let Some((op, _)) = c2 {
             c2_gate(op, self.driver_version)?;
         }
-        let (ptx, entry_point) = module_input(accepted, |source| self.compile_with_nvrtc(source))?;
+        let (ptx, entry_point) =
+            module_input(accepted, self.compute_capability, |source, options| {
+                self.compile_with_nvrtc(source, options)
+            })?;
         let ctx = self.stream.context();
         let (module, function) = guard_pipeline_panic(|| {
             #[cfg(test)]
@@ -8042,7 +8112,7 @@ mod tests {
         };
         assert_eq!(
             reason,
-            "pipeline input Msl is not accepted by the CUDA backend; accepted inputs are CudaC and Ptx"
+            "pipeline input Msl is not accepted by the CUDA backend; accepted inputs are CudaC, CudaCWithOptions and Ptx"
         );
         let Err(ContractError::ArtifactRejected { reason, .. }) =
             classify_pipeline_input(&PipelineInput::MslSpecializedWithOptions {
@@ -8057,7 +8127,7 @@ mod tests {
         };
         assert_eq!(
             reason,
-            "pipeline input MslSpecializedWithOptions is Metal-only and is not accepted by the CUDA backend; accepted inputs are CudaC and Ptx"
+            "pipeline input MslSpecializedWithOptions is Metal-only and is not accepted by the CUDA backend; accepted inputs are CudaC, CudaCWithOptions and Ptx"
         );
     }
 
@@ -13889,8 +13959,8 @@ mod ptx_input_tests {
     fn recording<'s>(
         seen: &'s RefCell<Vec<String>>,
         result: Result<&'static str, ContractError>,
-    ) -> impl FnOnce(&str) -> Result<Ptx, ContractError> + 's {
-        move |source| {
+    ) -> impl FnOnce(&str, Option<Vec<String>>) -> Result<Ptx, ContractError> + 's {
+        move |source, _options| {
             seen.borrow_mut().push(source.to_string());
             result.map(Ptx::from_src)
         }
@@ -13908,6 +13978,7 @@ mod ptx_input_tests {
                 source: text,
                 entry_point: "k",
             },
+            (12, 1),
             recording(&seen, Ok("compiled")),
         )
         .expect("ptx");
@@ -13925,6 +13996,7 @@ mod ptx_input_tests {
                 source: "s",
                 entry_point: "e",
             },
+            (12, 1),
             recording(&seen, Ok("compiled")),
         )
         .expect("cuda c");
@@ -13942,6 +14014,7 @@ mod ptx_input_tests {
                 source: "s",
                 entry_point: "e",
             },
+            (12, 1),
             recording(&seen, Err(failure.clone())),
         );
         assert_eq!(r.map(|(ptx, e)| (ptx.to_src(), e)), Err(failure));
@@ -13991,13 +14064,169 @@ mod ptx_input_tests {
         ];
         for (input, expected) in cases {
             let seen = RefCell::new(Vec::new());
-            let r = module_input(input, recording(&seen, Ok("compiled")));
+            let r = module_input(input, (12, 1), recording(&seen, Ok("compiled")));
             assert!(
                 matches!(&r, Err(ContractError::ArtifactRejected { kind, .. }) if *kind == expected),
                 "{input:?}"
             );
             assert_eq!(seen.borrow().len(), 0, "{input:?}");
         }
+    }
+}
+
+/// `CudaCWithOptions` の入力の分類と、NVRTC の呼び出し口が受ける列の、device に触らない試験（TASK-526）。
+#[cfg(test)]
+mod cuda_c_options_input_tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    type Seen = RefCell<Vec<(String, Option<Vec<String>>)>>;
+
+    /// 受けたソースと列を `seen` に積み、`result` を返す呼び出し口の代わり。
+    fn recording<'s>(
+        seen: &'s Seen,
+        result: Result<&'static str, ContractError>,
+    ) -> impl FnOnce(&str, Option<Vec<String>>) -> Result<Ptx, ContractError> + 's {
+        move |source, options| {
+            seen.borrow_mut().push((source.to_string(), options));
+            result.map(Ptx::from_src)
+        }
+    }
+
+    fn with_options<'a>(paths: &'a [&'a str], fmad: bool, seed: Option<u64>) -> AcceptedInput<'a> {
+        AcceptedInput::CudaCWithOptions {
+            source: "src",
+            entry_point: "e",
+            include_paths: paths,
+            fmad,
+            seed,
+        }
+    }
+
+    // ART-9
+    /// 分類は `CudaCOptions` の欄をそのまま写す。
+    #[test]
+    fn classify_copies_every_option_field() {
+        let paths = ["/a", "/b"];
+        let default = PipelineInput::CudaCWithOptions {
+            source: "src",
+            entry_point: "e",
+            options: CudaCOptions::new(),
+        };
+        assert_eq!(
+            classify_pipeline_input(&default),
+            Ok(with_options(&[], true, None))
+        );
+        let custom = PipelineInput::CudaCWithOptions {
+            source: "src",
+            entry_point: "e",
+            options: CudaCOptions::new()
+                .with_include_paths(&paths)
+                .with_fmad(false)
+                .with_seed(42),
+        };
+        assert_eq!(
+            classify_pipeline_input(&custom),
+            Ok(with_options(&paths, false, Some(42)))
+        );
+    }
+
+    // ART-10
+    /// 呼び出し口は 1 回だけ呼ばれ、組み立てた列を受ける。
+    #[test]
+    fn compiler_receives_the_assembled_list_once() {
+        let paths = ["/a", "/b"];
+        let seen = RefCell::new(Vec::new());
+        let (ptx, entry_point) = module_input(
+            with_options(&paths, false, Some(42)),
+            (12, 1),
+            recording(&seen, Ok("compiled")),
+        )
+        .expect("options");
+        assert_eq!(ptx.to_src(), "compiled");
+        assert_eq!(entry_point, "e");
+        let expected = vec![
+            "--gpu-architecture=compute_121".to_string(),
+            "--include-path=/a".to_string(),
+            "--include-path=/b".to_string(),
+            "--fmad=false".to_string(),
+            "--frandom-seed=42".to_string(),
+        ];
+        assert_eq!(*seen.borrow(), vec![("src".to_string(), Some(expected))]);
+    }
+
+    // ART-10
+    /// 既定の選択の列は `CudaC` の列と同じで、`CudaC` の入力は列を渡さない。
+    #[test]
+    fn default_options_match_the_cuda_c_list() {
+        let seen = RefCell::new(Vec::new());
+        module_input(
+            with_options(&[], true, None),
+            (8, 6),
+            recording(&seen, Ok("compiled")),
+        )
+        .expect("options");
+        let cuda_c_list = compile_options((8, 6)).expect("options").options;
+        assert_eq!(*seen.borrow(), vec![("src".to_string(), Some(cuda_c_list))]);
+
+        let seen = RefCell::new(Vec::new());
+        module_input(
+            AcceptedInput::CudaC {
+                source: "src",
+                entry_point: "e",
+            },
+            (8, 6),
+            recording(&seen, Ok("compiled")),
+        )
+        .expect("cuda c");
+        assert_eq!(*seen.borrow(), vec![("src".to_string(), None)]);
+    }
+
+    // ART-36
+    /// 呼び出し口の失敗は 1 回の結果のまま返り、置き場所を足した再試行はしない。
+    #[test]
+    fn compiler_failure_is_returned_after_one_call() {
+        let paths = ["/a"];
+        for failure in [
+            ContractError::ArtifactRejected {
+                kind: "cuda-c",
+                reason: "x".into(),
+            },
+            ContractError::Unsupported {
+                op: "create_pipeline",
+                backend: BACKEND,
+            },
+        ] {
+            let seen = RefCell::new(Vec::new());
+            let r = module_input(
+                with_options(&paths, true, None),
+                (12, 1),
+                recording(&seen, Err(failure.clone())),
+            );
+            assert_eq!(r.map(|(ptx, e)| (ptx.to_src(), e)), Err(failure));
+            let seen = seen.borrow();
+            assert_eq!(seen.len(), 1);
+            let list = seen[0].1.as_ref().expect("list");
+            assert_eq!(
+                list.iter()
+                    .filter(|o| o.starts_with("--include-path"))
+                    .count(),
+                1
+            );
+        }
+    }
+
+    // ART-10
+    /// NVRTC に渡す `CompileOptions` は列だけを持ち、型つきの欄は既定のまま。
+    #[test]
+    fn options_only_keeps_typed_fields_default() {
+        let list = vec!["--gpu-architecture=compute_80".to_string()];
+        let o = options_only(list.clone());
+        let d = CompileOptions::default();
+        assert_eq!(o.options, list);
+        assert_eq!(o.include_paths, d.include_paths);
+        assert_eq!(o.fmad, d.fmad);
+        assert_eq!(o.arch, d.arch);
     }
 }
 
@@ -14210,7 +14439,7 @@ mod pipeline_error_tests {
                     source: SOURCE,
                     entry_point: "k",
                 },
-                "pipeline input Msl is not accepted by the CUDA backend; accepted inputs are CudaC and Ptx",
+                "pipeline input Msl is not accepted by the CUDA backend; accepted inputs are CudaC, CudaCWithOptions and Ptx",
             ),
             (
                 PipelineInput::MslSpecialized {
@@ -14218,7 +14447,7 @@ mod pipeline_error_tests {
                     entry_point: "k",
                     function_constants: &constants,
                 },
-                "pipeline input MslSpecialized is not accepted by the CUDA backend; accepted inputs are CudaC and Ptx",
+                "pipeline input MslSpecialized is not accepted by the CUDA backend; accepted inputs are CudaC, CudaCWithOptions and Ptx",
             ),
             (
                 PipelineInput::MslWithOptions {
@@ -14226,7 +14455,7 @@ mod pipeline_error_tests {
                     entry_point: "k",
                     math_mode: MslMathMode::Safe,
                 },
-                "pipeline input MslWithOptions is not accepted by the CUDA backend; accepted inputs are CudaC and Ptx",
+                "pipeline input MslWithOptions is not accepted by the CUDA backend; accepted inputs are CudaC, CudaCWithOptions and Ptx",
             ),
             (
                 PipelineInput::MslSpecializedWithOptions {
@@ -14236,21 +14465,21 @@ mod pipeline_error_tests {
                     math_mode: MslMathMode::Safe,
                     float_functions: MslFloatFunctions::Precise,
                 },
-                "pipeline input MslSpecializedWithOptions is Metal-only and is not accepted by the CUDA backend; accepted inputs are CudaC and Ptx",
+                "pipeline input MslSpecializedWithOptions is Metal-only and is not accepted by the CUDA backend; accepted inputs are CudaC, CudaCWithOptions and Ptx",
             ),
             (
                 PipelineInput::SpirV {
                     words: &words,
                     entry_point: "k",
                 },
-                "pipeline input SpirV is not accepted by the CUDA backend; accepted inputs are CudaC and Ptx",
+                "pipeline input SpirV is not accepted by the CUDA backend; accepted inputs are CudaC, CudaCWithOptions and Ptx",
             ),
             (
                 PipelineInput::Dxil {
                     bytes: &bytes,
                     entry_point: "k",
                 },
-                "pipeline input Dxil is not accepted by the CUDA backend; accepted inputs are CudaC and Ptx",
+                "pipeline input Dxil is not accepted by the CUDA backend; accepted inputs are CudaC, CudaCWithOptions and Ptx",
             ),
         ];
         for (input, expected) in &cases {
@@ -21345,7 +21574,7 @@ mod recovery_device_tests {
                 first,
                 Err(ContractError::ArtifactRejected {
                     kind: "unsupported-input",
-                    reason: "pipeline input Msl is not accepted by the CUDA backend; accepted inputs are CudaC and Ptx"
+                    reason: "pipeline input Msl is not accepted by the CUDA backend; accepted inputs are CudaC, CudaCWithOptions and Ptx"
                         .into()
                 })
             );
