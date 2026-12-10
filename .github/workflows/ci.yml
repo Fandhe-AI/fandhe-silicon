@@ -13,6 +13,10 @@
 # PR では起動せず main への push でだけ起動する（利用者の決定 2026-12-08。PR の macOS の待ちでマージが止まるため。skipped は ci-complete が PR のときだけ許容する）。
 #
 # runner: public リポジトリのため GitHub ホステッド（ubuntu-latest。wasm-arm64 は ubuntu-24.04-arm、test-hooks-macos・verify-macos は macos-latest）を使う。
+# 例外: 軽量の job（ci-complete・pr-title）は org の public 用の軽量ランナー（gha-light-public）で動かす（ホステッドの同時実行の枠を空けるため。
+# 承認済み 2026-12-10。条件は Fandhe-AI/actions の docs/runner-policy.md §3。ビルド・テスト・Docker・sudo・GITHUB_TOKEN 以外の secrets を使わない job に限る。
+# ホステッドへ戻すときは runs-on を ubuntu-latest にする）。check は shellcheck を全 scripts/*.sh に対して実行し、軽量ランナーの 1 ジョブ 384 MiB で
+# OOM（signal 9）になるため ubuntu-latest のままにする（2026-12-10 に run で確認）。
 name: CI
 
 on:
@@ -756,7 +760,7 @@ jobs:
   pr-title:
     name: "PR title (Conventional Commits)"
     if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
+    runs-on: gha-light-public
     timeout-minutes: 5
     steps:
       - name: Checkout
@@ -784,7 +788,7 @@ jobs:
     name: ci-complete
     if: always()
     permissions: {}
-    runs-on: ubuntu-latest
+    runs-on: gha-light-public
     timeout-minutes: 5
     needs:
       - check
