@@ -756,7 +756,30 @@ fn skip_space_and_comments(src: &str, mut k: usize) -> usize {
     }
 }
 
+/// 位置 `i` が raw 文字列（`r`・`br`・`cr` の接頭辞と 0 個以上の `#` と `"`）の始まりなら、
+/// 接頭辞の文字数を返す。直前が識別子の文字なら始まりではない。
+fn raw_prefix_len(c: &[char], i: usize) -> Option<usize> {
+    if i > 0 && is_ident_continue(c[i - 1]) {
+        return None;
+    }
+    let p = match (c.get(i), c.get(i + 1)) {
+        (Some('r'), _) => 1,
+        (Some('b' | 'c'), Some('r')) => 2,
+        _ => return None,
+    };
+    let mut j = i + p;
+    while c.get(j) == Some(&'#') {
+        j += 1;
+    }
+    (c.get(j) == Some(&'"')).then_some(p)
+}
+
 /// コメントと文字列・文字リテラルの中身を空白に置き換えた写し（改行は残す）。
+///
+/// 対応する字句: `//`・入れ子の `/* */`・`"..."`（`b`・`c` の接頭辞付きを含む）・
+/// raw 文字列（`r`・`br`・`cr`）・エスケープ付きを含む文字リテラルとバイト文字。
+/// ライフタイムは文字リテラルと区別する。コメントと文字列の外に非 ASCII の文字が
+/// 現れる入力は対応の範囲外で、`non_ascii_code_count` が数えて試験を落とす。
 fn blank_comments_and_literals(src: &str) -> String {
     let c: Vec<char> = src.chars().collect();
     let mut out = String::with_capacity(src.len());
@@ -789,17 +812,13 @@ fn blank_comments_and_literals(src: &str) -> String {
                     i += 1;
                 }
             }
-        } else if c[i] == 'r' && (i == 0 || !is_ident_continue(c[i - 1])) && {
-            let mut j = i + 1;
-            while c.get(j) == Some(&'#') {
-                j += 1;
-            }
-            c.get(j) == Some(&'"')
-        } {
-            // raw 文字列 `r#"..."#`。
+        } else if raw_prefix_len(&c, i).is_some() {
+            // raw 文字列 `r#"..."#`・`br#"..."#`・`cr#"..."#`。
             let mut hashes = 0;
-            out.push('r');
-            i += 1;
+            for _ in 0..raw_prefix_len(&c, i).unwrap_or(1) {
+                out.push(c[i]);
+                i += 1;
+            }
             while c.get(i) == Some(&'#') {
                 hashes += 1;
                 out.push('#');
@@ -833,15 +852,16 @@ fn blank_comments_and_literals(src: &str) -> String {
                 i += 1;
             }
         } else if c[i] == '\'' && at(i, 1) == Some('\\') {
-            // エスケープ付きの文字リテラル（`'\''` を含む）。
-            out.push_str("' ");
-            i += 2;
+            // エスケープ付きの文字リテラル（`'\\'`・`'\''`・`'\u{..}'` を含む）。
+            // `\` の直後の 1 文字は閉じの `'` と見なさず必ず消費してから、閉じの `'` まで進む。
+            out.push_str("'  ");
+            i += 3;
             while i < c.len() && c[i] != '\'' {
-                out.push(' ');
-                if c[i] == '\\' && i + 1 < c.len() {
-                    out.push(' ');
-                    i += 1;
-                }
+                out.push(blank(c[i]));
+                i += 1;
+            }
+            if i < c.len() {
+                out.push('\'');
                 i += 1;
             }
         } else if c[i] == '\'' && at(i, 2) == Some('\'') {
@@ -856,18 +876,34 @@ fn blank_comments_and_literals(src: &str) -> String {
     out
 }
 
-/// 識別子の先頭になれる文字（Unicode の識別子と `_`）。
+/// 識別子の先頭になれる文字（ASCII の英字と `_`。非 ASCII は範囲外で別に数える）。
 fn is_ident_start(c: char) -> bool {
-    c == '_' || c.is_alphabetic()
+    c == '_' || c.is_ascii_alphabetic()
 }
 
-/// 識別子の続きになれる文字。
+/// 識別子の続きになれる文字（ASCII の英数字と `_`）。
 fn is_ident_continue(c: char) -> bool {
-    c == '_' || c.is_alphanumeric()
+    c == '_' || c.is_ascii_alphanumeric()
+}
+
+/// コメントと文字列・文字リテラルの外にある、連続した非 ASCII の文字の塊の数。
+/// 走査が識別子として読み違えうる入力なので、1 塊ごとに違反として数える（fail-closed）。
+fn non_ascii_code_count(raw: &str) -> usize {
+    let mut runs = 0;
+    let mut prev_non_ascii = false;
+    for ch in blank_comments_and_literals(raw).chars() {
+        let non_ascii = !ch.is_ascii();
+        if non_ascii && !prev_non_ascii {
+            runs += 1;
+        }
+        prev_non_ascii = non_ascii;
+    }
+    runs
 }
 
 /// `.名前(` と `.名前::<` の形のメソッド呼び出しの名前を出現の順に集める。
-/// コメントと文字列の中は数えない。名前は Unicode の識別子も認識する。
+/// コメントと文字列の中は数えない。名前は ASCII の識別子だけ認識し、
+/// 非 ASCII の識別子は `non_ascii_code_count` が違反として数える。
 /// `Foo::new(` のような関連関数・自由関数の呼び出しは対象外（別の試験で語句を固定する）。
 fn call_names(raw: &str) -> Vec<String> {
     let blanked = blank_comments_and_literals(raw);
@@ -909,12 +945,13 @@ fn call_names(raw: &str) -> Vec<String> {
     out
 }
 
-/// 一覧に無い名前の呼び出しの出現の数。
+/// 一覧に無い名前の呼び出しの出現の数。コード中の非 ASCII の文字の塊も 1 件ずつ足す。
 fn unlisted_call_count(src: &str) -> usize {
     call_names(src)
         .iter()
         .filter(|n| !CONTRACT_CALLS.contains(&n.as_str()))
         .count()
+        + non_ascii_code_count(src)
 }
 
 /// 設定の指定の節の語を集める（空行と `#` の行は飛ばす）。
@@ -1003,6 +1040,40 @@ fn an_added_unlisted_call_counts_once() {
 fn an_added_non_ascii_call_counts_once() {
     let src = format!("{FLOW_SOURCE}\nx.追加操作();\ny.r#café_op();\n");
     assert_eq!(unlisted_call_count(&src), 2);
+}
+
+// 結合文字を含む識別子など、コードの中の非 ASCII は読み違えを避けて違反として数える。
+#[test]
+fn non_ascii_in_code_fails_closed_but_not_in_comments_or_strings() {
+    let bad = format!("{FLOW_SOURCE}\nx.cafe\u{301}_op();\n");
+    assert_eq!(unlisted_call_count(&bad), 1);
+    let ok = format!("{FLOW_SOURCE}\n// 注釈\nlet s = \"é\"; let c = 'é'; /* ü */\n");
+    assert_eq!(unlisted_call_count(&ok), 0);
+}
+
+// `b`・`c` の接頭辞の raw 文字列の中は消し、後続の呼び出しは数える。
+#[test]
+fn prefixed_raw_strings_are_blanked_and_following_calls_counted() {
+    let src = "let a = br#\"q.vendor_ext()\"#; x.one();\nlet b = cr##\"q.vendor_ext()\"#\"##; y.two();\nlet c = b\"w.vendor_ext()\"; z.three(); let d = rb.four();\n";
+    assert_eq!(call_names(src), ["one", "two", "three", "four"]);
+}
+
+// エスケープ付きの文字リテラルの後の呼び出しを見逃さず、後続の `"` を文字列の開始と誤らない。
+#[test]
+fn escaped_char_literals_do_not_hide_or_open_strings() {
+    for lit in [
+        "'\\\\'",
+        "'\\''",
+        "'\\n'",
+        "'\\u{1F600}'",
+        "b'\\\\'",
+        "'\\\"'",
+    ] {
+        let src = format!("let c = {lit}; a.one(); let s = \"p.vendor_ext()\"; b.two();\n");
+        assert_eq!(call_names(&src), ["one", "two"], "{lit}");
+    }
+    let src = "fn f<'a>(x: &'a str) { x.one(); } let q = 'z'; y.two();";
+    assert_eq!(call_names(src), ["one", "two"]);
 }
 
 // コメントと文字列の中の呼び出しは数えない。
