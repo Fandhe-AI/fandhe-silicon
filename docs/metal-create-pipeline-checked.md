@@ -169,3 +169,39 @@ cargo test -p fandhe-silicon-contract --features backend-metal --lib backend_met
 ```
 
 2 本目は macOS 以外では対象が無く、macOS では `--ignored` を付けない限り ignored になる。
+
+## `MslWithOptions` の入力での C2 の試験（TASK-570 の 2/4）
+
+記録の正は private spec 側（TASK-570。ポインタのみ）。
+
+### 所在
+
+| 項目 | 所在 | 確かめ方 |
+| ---- | ---- | -------- |
+| device の要る試験 | `backend_metal::imp::device_tests::checked_with_options`（`#[ignore]` 付き）。入口は `MetalDevice` の `create_pipeline_checked`、入力は `PipelineInput::MslWithOptions`（`MslMathMode::Safe`） | `grep -n "mod checked_with_options" crates/contract/src/backend_metal.rs` |
+
+### 試験
+
+| 試験 | 入力 | 確かめる値 |
+| ---- | ---- | ---------- |
+| `msl_with_options_safe_passes_matching_and_rejects_dtype_mismatch_by_c2` | ReLU のカーネルに合う宣言、slot 0 だけ `U32`、slot 2 だけ `I32` と宣言（要素のバイト長は同じ） | 合う宣言は `Ok` で、表の件数とコンパイルの回数が 1 ずつ増える。dtype だけ違う 2 通りは先頭が `C2:` の `InvalidArgument` で、表の件数は変わらない（C2 はコンパイルの後の段なので回数は 1 ずつ増える）。文言は先頭の `C2:` だけを照らす |
+
+### 17 ケースの `Safe` の run との対応
+
+同じ入力の経路で 17 ケースを流す試験が既にあるので、ここでは足さない。
+
+| 経路 | 所在 |
+| ---- | ---- |
+| `create_pipeline_checked`（`MslWithOptions`・`Safe`） | `crates/contract/src/metal_options_parity_device_tests.rs` の `device::checked::safe_msl_checked_runs_the_17_cases_with_zero_error`（`Route::Checked`。`artifact-inspection` と `native-blocking-wait` の下） |
+| `create_pipeline`（`MslWithOptions`・`Safe`） | 同ファイルの `device::safe_msl_runs_the_17_cases_and_matches_the_reference`（`Route::Plain`） |
+
+確かめ方: `grep -n "fn safe_msl_checked_runs_the_17_cases_with_zero_error\|fn safe_msl_runs_the_17_cases_and_matches_the_reference" crates/contract/src/metal_options_parity_device_tests.rs`
+
+### 確かめ方
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-metal --lib backend_metal::imp::device_tests::checked_with_options
+cargo clippy -p fandhe-silicon-contract --target aarch64-apple-darwin --all-targets --no-default-features --features backend-metal -- -D warnings
+```
+
+1 本目は macOS 以外では対象が無く、macOS では `--ignored` を付けない限り ignored になる。

@@ -2873,3 +2873,192 @@ $ grep -rn unsafe wasm/crates/parity-host
 | `wasm-parity-host` の `tests/gen.rs` の `test result:`（`:2770`） | `68 passed` → x86_64 の Linux で `71 passed`。`tests/recount_expected.rs` は `4 passed` のまま | `cargo test --manifest-path wasm/Cargo.toml --workspace --locked 2>&1 \| grep '^test result:'` |
 | `summary:` の行（`:2771`） | `rows=135` → `summary: rows=141 match=141 mismatch=0 not-run=0` | CI のログの `summary:` の行 |
 | `recount-summary:` の行（`:2772`） | `rows=130` のまま。`recount-summary: rows=130 zero=130 nonzero=0 uncompared=0`（`cases.json` の 141 行から `detect_isa_bits` 2 行・`roundtrip_f32` 3 行・`native-neon` の 6 行を除く） | CI のログの `recount-summary:` の行 |
+
+## 連鎖の比べ（TASK-1000）
+
+### 記録の所在
+
+記録の正は private spec 側（`docs/spec/05-tasks.md` の TASK-1000。ポインタのみ）。本文は転記しない
+（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）。
+
+### 種類と入力
+
+`scripts/wasm-node-check.sh` の `KINDS` に種類 `chain` を、`wasm/node/run-glue.cjs` に擬似 export `chain_gemm_simd_topk_simd` と `runChain` を置く。glue の export は増やさず、既存の `gemm_simd`・`topk_simd` を順に呼ぶ。
+
+#### 種類の表
+
+| 種類 | manifest の鍵 | ファイル | 比べの単位 | `sha256:` の接尾辞 | `export` |
+| ---- | ------------- | -------- | ---------- | ------------------ | -------- |
+| `chain` | `name`・`kind`・`m`・`k`・`top_k`・`a_file`・`b_file`・`native_scalar_file`・`a_sha256`・`b_sha256`・`native_scalar_sha256` | `a_file`（m×k×4 バイト）・`b_file`（k×4）・`native_scalar_file`（top_k×8） | 8 バイト | `.a`・`.b`・`.native-scalar` | `chain_gemm_simd_topk_simd` |
+
+#### `run-glue.cjs` の呼び方
+
+`runChain` は `gemm_simd` を n=1 で呼び、長さ m の出力（全語を `0x7fc0dead` で埋めて渡す）を `topk_simd` に渡す。top_k×8 バイトの出力（同じ埋め方）を `<outputs>/<行の id>.bin` に書き `{id, output_file}` を返す。どちらかの戻りが 0 以外なら何も書かず `{id, error: "nonzero return"}` を返す。
+
+#### host 側の道具が書く入力
+
+- `chain_input_start()` は 143,398。生成器をこの位置まで進め、query を 128 件、続けて 20,000×128 件の行列を取る。
+- ネイティブの参照 `native_chain` は `gemm_scalar`（n=1）の出力を `topk_partial_scalar`（top_k=64）へ渡した 64 件。
+- ケース名は `chain-gemm-topk`（m=20000・k=128・top_k=64）。
+
+| 行の id | build | export | case | 参照 |
+| ------- | ----- | ------ | ---- | ---- |
+| `chain-gemm-topk-simd128-chain-gemm-simd-topk-simd` | `simd128` | `chain_gemm_simd_topk_simd` | `chain-gemm-topk` | `native-scalar` |
+
+### 判定と記録の行
+
+- 行の判定は実行の成功と出力の長さだけで決まる。長さが合えば `match`、違えば `mismatch (length expected <件数> got <件数>)`、呼び出しが失敗すれば `mismatch (call error)`、参照が使えなければ `not-run`。出力の長さが 8 の倍数でなければ終了コード 2。
+- `chain: <行> slots=<n>/<件数> set-diff=<n> score-bits=<n>/<件数>` は記録で、判定と終了コードに関わらない。`slots` は位置ごとの slot の一致、`set-diff` は slot の集合の対称差の件数、`score-bits` は位置ごとの score のビットの一致の数。
+- `--output-dir` の保存の形から数え直す `--recount` は `recount-chain: <行> n=<件数>` と同じ値の `chain:` の行を出す。
+
+### 試験
+
+`scripts/test-wasm-node-check.sh` の項目 152〜159。
+
+| 項目 | 確かめること |
+| ---- | ------------ |
+| 152 | 参照の写しの出力で全行一致・`chain:`・`sha256:` 4 行・`recount-chain:` の行 |
+| 153 | 出力の入れ替え・slot・ビット・-0.0・埋めの変更は `chain:` の値だけが変わり、終了コードは 0 |
+| 154 | 短い出力・長い出力・呼び出しの失敗は `mismatch`、8 の倍数でない長さは終了コード 2 |
+| 155 | `native-neon` を参照にした行は `not-run (reference-unavailable)` |
+| 156 | `--output-dir` の保存の形の名前・`--recount`・変えた出力で `chain:` だけが変わること・`--expect-cases` |
+| 157 | 数え直しの `chain:` の行を差し替えた変異体は `recount disagrees` で止まり、何も書かない |
+| 158 | `chain_gemm_simd_topk_simd` を `gemm` のケースに、`gemm_simd`・`topk_simd` を `chain` のケースに当てると終了コード 2 |
+| 159 | manifest の不正（鍵の欠け・余分な鍵・top_k が 0・b の長さ・sha256）と期待の入力の次元・順の旗の不正は終了コード 2 で、Node の本体を起動しない |
+
+`wasm/crates/parity-host` の試験。
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `chain_input_follows_fresh_generator` | 入力の位置 143,398 と、新しい生成器から読んだ query・行列とのビットの一致 |
+| `native_chain_matches_default_cpu_ops_and_file` | 参照が `DefaultCpuOps` の呼び出しと書いたファイルに一致 |
+| `chain_manifest_entry_matches_files` | manifest の鍵の順・値・ファイルの長さと sha256 |
+| `gen_refuses_existing_chain_file` | 既存のファイルがあれば書かずに拒否 |
+| `chain_row_is_recorded_only` | 連鎖の行が記録だけで、入れ替えても終了コードが 0 |
+| `chain_row_is_in_expected_input` | 期待の入力に連鎖の行が 1 行（`simd128`・`chain-gemm-topk`） |
+
+### 完了の条件の確かめ（3/3）
+
+本リポで観測できる事実を、コマンドと出力だけで記録する（TASK-1000）。
+
+時点のコミット: `6c40218`（2/3 の squash、#22000）。(1)〜(6) は、この main への push で流れた CI の run `48426211189` から取る（event `push`・conclusion `success`・headSha は `6c40218a7bdf9272532d178b9ad6fb8a41d351a9`）。
+
+| # | 確かめ | コマンド | 結果 |
+| - | ------ | -------- | ---- |
+| (1) | 連鎖の行 | `gh run view 48426211189 --job 148744581307 --log` の `make wasm-node-check` の段 | ジョブ `wasm32 build + size + node (ubuntu-24.04-arm)` は `success`。`row:` は `match`、`summary:` は 234 行すべて一致 |
+| (2) | 連鎖の記録と出力の sha256 | 同じ段 | `chain:` 1 行と `sha256:` 4 行（出力 1・ケースのファイル 3） |
+| (3) | 保存した出力からの数え直し | 同じ段 | `recount-chain:` 1 行と `recount-summary:` |
+| (4) | ジョブの環境の行 | 同じジョブの `Set up job`・`Install pinned Node and wasm-bindgen CLI`・`Show tool versions` の段 | 下のコードブロック |
+| (5) | 連鎖の試験 6 本 | 同じジョブの `make wasm-verify` の段 | 6 本とも `ok` |
+| (6) | 回帰テスト | `gh run view 48426211189 --job 148744581194 --log` の `make test-wasm-node-check` の段 | ジョブ `hook script tests (ubuntu-latest)` は `success`。項目 152〜159 の `ok:` 33 行と最終行 `passed: 818, failed: 0` |
+| (7) | unsafe・依存の差 0 | `git show`（下のコードブロック） | stat は空、`unsafe` を含む足した行は 0 |
+
+(1)〜(3) の出力。
+
+```console
+$ gh run view 48426211189 -R Fandhe-AI/fandhe-silicon --job 148744581307 --log | awk -F'\t' '$2=="make wasm-node-check"' | sed -E 's/^[^\t]*\t[^\t]*\t[^ ]+ //' | grep -E '^(node|wasm-bindgen|summary|recount-summary): |chain'
+node: v24.13.0
+wasm-bindgen: 0.2.128
+row: chain-gemm-topk-simd128-chain-gemm-simd-topk-simd match
+chain: chain-gemm-topk-simd128-chain-gemm-simd-topk-simd slots=64/64 set-diff=0 score-bits=9/64
+sha256: chain-gemm-topk-simd128-chain-gemm-simd-topk-simd 529de8fa99d87ee79925e45b8b0e350d52998d8d6a36f42a8cbcf10f0aee5777
+sha256: chain-gemm-topk.a 991fc9463b8887c1b6f8edd18dd71a12a645b46f59da2865ea2e3a40e3c9ad79
+sha256: chain-gemm-topk.b b1cdf29b2b4132462aed4774557dc7a5ee189880e1f4260abfdbbade07ee9a26
+sha256: chain-gemm-topk.native-scalar 612e197e6741c65b32b39e322c000e1d1bff381dcb8164eade00531e22e02c6b
+recount-chain: chain-gemm-topk-simd128-chain-gemm-simd-topk-simd n=64
+recount-summary: rows=172 zero=172 nonzero=0 uncompared=0
+summary: rows=234 match=234 mismatch=0 not-run=0
+```
+
+連鎖の行の記録は slot 64/64・集合の差 0・score のビット 9/64。ネイティブで scalar のスコア列と 4 レーンのスコア列を比べた値は 64/64・0・11/64（[cpu-ops-chain-observation.md](cpu-ops-chain-observation.md) の「値」の表の k=64 の行。試験は `chain_three_indices_at_k64`）。出力の sha256 は参照の sha256 と異なり、行の判定は長さだけで `match`。
+
+(4) の出力。`Set up job` の段は `Operating System` と `Runner Image` の group の行、`Install pinned Node and wasm-bindgen CLI` の段は Node の tar の行、`Show tool versions` の段は末尾の 4 行。
+
+```console
+##[group]Operating System
+Ubuntu
+24.04.5
+LTS
+##[endgroup]
+##[group]Runner Image
+Image: ubuntu-24.04-arm
+Version: 20261129.199.1
+Included Software: https://github.com/actions/runner-images/blob/ubuntu24-arm64/20261129.199/images/ubuntu/Ubuntu2404-Arm64-Readme.md
+Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu24-arm64%2F20261129.199
+##[endgroup]
+node-v24.13.0-linux-arm64.tar.gz: OK
+node: v24.13.0
+wasm-bindgen: wasm-bindgen 0.2.128
+npm: 11.6.2
+jq-1.7
+Python 3.12.3
+```
+
+(5) の出力。
+
+```console
+$ gh run view 48426211189 -R Fandhe-AI/fandhe-silicon --job 148744581307 --log | awk -F'\t' '$2=="make wasm-verify"' | sed -E 's/^[^\t]*\t[^\t]*\t[^ ]+ //' | grep -E '^test (chain_|gen_refuses_existing_chain_file|native_chain_)'
+test chain_input_follows_fresh_generator ... ok
+test chain_manifest_entry_matches_files ... ok
+test gen_refuses_existing_chain_file ... ok
+test native_chain_matches_default_cpu_ops_and_file ... ok
+test chain_row_is_in_expected_input ... ok
+test chain_row_is_recorded_only ... ok
+```
+
+(6) の出力。
+
+```console
+$ gh run view 48426211189 -R Fandhe-AI/fandhe-silicon --job 148744581194 --log | awk -F'\t' '$2=="make test-wasm-node-check"' | sed -E 's/^[^\t]*\t[^\t]*\t[^ ]+ //' | grep -E '^ok: 15[2-9]'
+ok: 152 chain row matches
+ok: 153 chain swap is recorded only
+ok: 153 chain slot is recorded only
+ok: 153 chain bit is recorded only
+ok: 153 chain neg-zero is recorded only
+ok: 153 chain fill is recorded only
+ok: 154 chain short output is a mismatch
+ok: 154 chain long output is a mismatch
+ok: 154 chain output that is not a multiple of 8 is a usage error
+ok: 154 chain call error is a mismatch
+ok: 155 chain native-neon row is not-run
+ok: 156 chain --output-dir
+ok: 156 chain saved form names
+ok: 156 chain --recount
+ok: 156 chain --recount of a changed output only changes the chain line
+ok: 156 chain --recount --expect-cases
+ok: 157 a disagreeing chain recount stops the run
+ok: 157 nothing is written
+ok: 158 chain_gemm_simd_topk_simd:gemm-a does not match the case kind
+ok: 158 gemm_simd:chain-a does not match the case kind
+ok: 158 topk_simd:chain-a does not match the case kind
+ok: 159 chain manifest drop-top-k
+ok: 159 chain manifest drop-top-k starts no node
+ok: 159 chain manifest extra-n
+ok: 159 chain manifest extra-n starts no node
+ok: 159 chain manifest zero-top-k
+ok: 159 chain manifest zero-top-k starts no node
+ok: 159 chain manifest b-long
+ok: 159 chain manifest b-long starts no node
+ok: 159 chain manifest sha
+ok: 159 chain manifest sha starts no node
+ok: 159 chain expectation with wrong dimensions
+ok: 159 chain expectation with the order flag
+$ gh run view 48426211189 -R Fandhe-AI/fandhe-silicon --job 148744581194 --log | awk -F'\t' '$2=="make test-wasm-node-check"' | sed -E 's/^[^\t]*\t[^\t]*\t[^ ]+ //' | tail -n 1
+passed: 818, failed: 0
+```
+
+(7) の出力。1/3 の squash は `32b215ee`。
+
+```console
+$ git show --stat --format= 32b215ee 6c40218a -- crates .github Cargo.toml Cargo.lock deps-approved.toml wasm/Cargo.toml wasm/Cargo.lock wasm/deps-approved.toml Makefile
+$ git show --format= 32b215ee 6c40218a | grep '^+' | grep -v '^+++' | grep -c unsafe
+0
+```
+
+### 段
+
+| 段 | 内容 | Issue |
+| -- | ---- | ----- |
+| 1/3 | Node での照合に連鎖の種類と擬似 export を足す | #14739 |
+| 2/3 | 連鎖の入力とネイティブの参照を host 側の道具に足し、期待の入力に 1 行足す | #14740 |
+| 3/3 | 完了の条件の確かめ | #14742 |
