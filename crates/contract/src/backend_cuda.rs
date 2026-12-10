@@ -1747,7 +1747,7 @@ fn guard_pipeline_panic<T>(
     })
 }
 
-/// CUDA C のソースを NVRTC で PTX にする。NVRTC を呼ぶのはこの関数だけ。
+/// CUDA C のソースを、既定の capability の引数（`compile_options`）だけで `run_nvrtc` 経由で PTX にする。
 /// ライブラリが無ければ `Unsupported`。`CudaDevice::compile_with_nvrtc` と `CudaDevice::try_probe_row` から呼ばれる。
 fn compile_cuda_c(source: &str, capability: (i32, i32)) -> Result<Ptx, ContractError> {
     run_nvrtc(source, compile_options(capability)?)
@@ -14213,6 +14213,44 @@ mod cuda_c_options_input_tests {
                     .count(),
                 1
             );
+        }
+    }
+
+    // ART-10
+    /// NUL のバイトと不正な置き場所は、呼び出し口を 1 度も呼ばずに拒否する。
+    #[test]
+    fn invalid_input_is_rejected_without_calling_the_compiler() {
+        let nul_source = AcceptedInput::CudaCWithOptions {
+            source: "s\0",
+            entry_point: "e",
+            include_paths: &[],
+            fmad: true,
+            seed: None,
+        };
+        let nul_entry = AcceptedInput::CudaCWithOptions {
+            source: "src",
+            entry_point: "e\0",
+            include_paths: &[],
+            fmad: true,
+            seed: None,
+        };
+        let empty_path = ["/a", ""];
+        let nul_path = ["/a\0"];
+        let cases = [
+            (nul_source, "cuda-c"),
+            (nul_entry, "function"),
+            (with_options(&empty_path, true, None), "invalid"),
+            (with_options(&nul_path, true, None), "invalid"),
+        ];
+        for (input, expected) in cases {
+            let seen = RefCell::new(Vec::new());
+            let r = module_input(input, (12, 1), recording(&seen, Ok("compiled")));
+            match (&r, expected) {
+                (Err(ContractError::ArtifactRejected { kind, .. }), k) if *kind == k => {}
+                (Err(ContractError::InvalidArgument(_)), "invalid") => {}
+                _ => panic!("unexpected: {r:?}"),
+            }
+            assert_eq!(seen.borrow().len(), 0);
         }
     }
 
