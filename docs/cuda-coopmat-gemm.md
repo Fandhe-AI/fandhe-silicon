@@ -1,6 +1,6 @@
 # CUDA の協調行列の GEMM の試験（TASK-88）の所在と本リポの現状
 
-TASK-88 の作業のうち、協調行列の GEMM の入力と CPU の参照を作る純粋な部品、カーネルと PTX の検査の部品、`Ptx` の入力での投入と出力の書き出しの所在と、本リポで観測できる事実を置く。
+TASK-88 の作業のうち、協調行列の GEMM の入力と CPU の参照を作る純粋な部品、カーネルと PTX の検査の部品、`Ptx` の入力での投入と出力の書き出し、書き出した出力の参照との比べの所在と、本リポで観測できる事実を置く。
 spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）。
 
 ## 記録の所在
@@ -12,9 +12,9 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 項目 | 事実 | 確かめ方 |
 | ---- | ---- | -------- |
 | 部品と試験 | `crates/contract/src/cuda_coopmat_device_tests.rs`（契約の crate の単体試験のビルドの中の module） | 下の「確かめ方」 |
-| 使う共通の部品 | core の `parity` の GEMM の入力・binary16・CPU の参照、`hash` の SHA-256、`ptx_search` の PTX の命令の検索（`MATRIX_MMA_INSTRUCTIONS`・`search`） | [gemm-test-inputs](gemm-test-inputs.md)・[sha256-hash](sha256-hash.md)・[ptx-instruction-search](ptx-instruction-search.md) |
+| 使う共通の部品 | core の `parity` の GEMM の入力・binary16・CPU の参照、`hash` の SHA-256、`ptx_search` の PTX の命令の検索（`MATRIX_MMA_INSTRUCTIONS`・`search`）、`parity` の `special_values`（`compare_f32_with_special_values`）と `tolerance` の `T1` | [gemm-test-inputs](gemm-test-inputs.md)・[sha256-hash](sha256-hash.md)・[ptx-instruction-search](ptx-instruction-search.md) |
 
-module は `crates/contract/src/lib.rs` で、単体試験のビルドの `backend-cuda`・`native-blocking-wait`・`test-support` の feature の組で有効になる。純粋な部品は device にも NVRTC にも触れない。`device` module は NVRTC（cudarc）を呼び、`Ptx` のパイプラインで投入して出力を書き出す。`#[ignore]` 付き。
+module は `crates/contract/src/lib.rs` で、単体試験のビルドの `backend-cuda`・`native-blocking-wait`・`test-support` の feature の組で有効になる。純粋な部品は device にも NVRTC にも触れない。`device` module は NVRTC（cudarc）を呼び、`Ptx` のパイプラインで投入して出力を書き出す。`compare` module は書き出した出力を読んで参照と比べ、device にも NVRTC にも触れない。`#[ignore]` 付き。
 
 ## 入力と参照（1/5）
 
@@ -107,10 +107,45 @@ device に触らない試験（`pure_tests`）:
 
 `device` module の `#[ignore = "requires a CUDA device"]` の試験は形ごとに 1 本で、`ptx_pipelines_write_the_outputs_of_sq512`・`..._sq2048`・`..._sq4096`・`..._rect4096x1024x4096`・`..._odd37x41x53`。
 
+## 出力の比べ（4/5）
+
+3/5 が書き出したファイルを `compare` module が読み、元の M×N だけを CPU の参照と比べて 1 行ずつ出す。
+
+| 部品 | 振る舞い |
+| ---- | -------- |
+| 読む場所 | 環境変数 `FANDHE_COOPMAT_OUTPUT_DIR`（検査は 3/5 と同じ）の下の `<形>-<v1\|v2>-<入口名>.f32` |
+| 読み方 | 大きさを M'×N'×4 バイトと先に照らし、期待より多くは読まない。無い（`Missing`）・通常のファイルでない（`NotAFile`）・大きさ違い（`LengthMismatch`）・名前の拒否や読めない（`Io`）はどれも失敗で、`NG` にしない。エラーの文言に値・パスは入らない |
+| 比べる範囲 | M'×N' の左上の M×N。詰め物の位置は比べない |
+| 参照 | v1 は `reference_gemm_f32`。v2 は v1 の参照の先頭 5 行を差し替えたもの。形ごとに v1 の参照は 1 回だけ作る |
+| 比べ方 | `compare_f32_with_special_values` と `T1` |
+| ラベル | 外れた要素と有限でない値の食い違いがともに 0 なら `OK`、それ以外は `NG` |
+| 行の書式 | `compare shape=<形> kind=<v1\|v2> entry=<入口名> compared=<数> exceeded=<数> non_finite_mismatch=<数> label=<OK\|NG> reference_sha256=<64 桁> output_sha256=<64 桁>`。`output_sha256` はファイルの全バイト（3/5 の `output` の行と同じ値）、`reference_sha256` は M×N の参照の little endian のバイト列 |
+
+流れ: 形ごとに参照を 1 回作り、v1・v2 × 2 入口（v1 direct・v1 chunked・v2 direct・v2 chunked の順）の 4 行をすべて出してから、`NG` が 1 つでもあれば失敗にする。
+
+追加の試験（`compare::tests`）:
+
+| 試験 | 照らす値 |
+| ---- | -------- |
+| `compare_line_carries_counts_label_and_the_two_sha256` | 欄の並び、`OK`・`NG`、2 つの sha256 を計算し直した値との一致 |
+| `read_output_rejects_a_missing_file_a_directory_and_a_wrong_length` | 無い・ディレクトリ・短い・長い・端数・不正な名前の拒否、長さの合う中身の一致 |
+| `padded_output_matches_the_reference_and_one_element_off_is_ng` | 詰め物の値によらない `OK`、1 要素のずれと NaN の `NG`、端数・長さ違いの失敗 |
+| `shape_compare_writes_four_rows_and_fails_on_a_missing_file` | 4 行の順と `OK`、1 要素のずれの `NG`、欠けたファイルの失敗 |
+
+`#[ignore = "reads output files; run with --release"]` の試験は形ごとに 1 本で、`written_outputs_of_sq512_match_the_reference`・`..._sq2048_...`・`..._sq4096_...`・`..._rect4096x1024x4096_...`・`..._odd37x41x53_...`。
+
 ## 確かめ方
 
 ```bash
 cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait,test-support --lib cuda_coopmat_device_tests
 ```
 
-24 件が通り、`ignored` は 6 件。`#[ignore]` の試験は `FANDHE_CUDA_INCLUDE_DIR` に `mma.h` のあるディレクトリの絶対パス、`FANDHE_COOPMAT_OUTPUT_DIR` に既存のディレクトリの絶対パスを設定し、同じコマンドに `-- --ignored --nocapture --test-threads=1` を付けて流す（6 件を 1 本ずつ直列に流し、出力の行を混ぜず、大きな形の資源の消費を重ねない）。
+28 件が通り、`ignored` は 11 件。device の要る試験は `FANDHE_CUDA_INCLUDE_DIR` に `mma.h` のあるディレクトリの絶対パス、`FANDHE_COOPMAT_OUTPUT_DIR` に既存のディレクトリの絶対パスを設定し、フィルタを `cuda_coopmat_device_tests::device` にして `-- --ignored --nocapture --test-threads=1` を付けて流す（1 本ずつ直列に流し、出力の行を混ぜず、大きな形の資源の消費を重ねない）。
+
+出力を読む比べの試験は、device も `FANDHE_CUDA_INCLUDE_DIR` も要らない。
+
+```bash
+cargo test --release -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait,test-support --lib cuda_coopmat_device_tests::compare -- --ignored --nocapture --test-threads=1
+```
+
+`FANDHE_COOPMAT_OUTPUT_DIR` には、3/5 が書き出したファイルのあるディレクトリの絶対パスを設定する。
