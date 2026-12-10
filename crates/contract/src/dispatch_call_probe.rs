@@ -240,6 +240,15 @@ impl CallProbe {
         }
     }
 
+    /// ここまでに通った投入の数。
+    pub(crate) fn submit_count(&self) -> usize {
+        self.calls
+            .borrow()
+            .iter()
+            .filter(|call| **call == Call::Submit)
+            .count()
+    }
+
     /// 内側が受けたかに関わらず、dispatch の記録を 1 件控える。
     fn recorded(
         &self,

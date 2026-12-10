@@ -297,6 +297,13 @@ mod device {
                         Verdict::Mismatch
                     }
                 };
+                let submits = probe.submit_count();
+                let verdict = if verdict == Verdict::Match && submits != 1 {
+                    println!("submit count check failed: submits={submits} expected=1");
+                    Verdict::Mismatch
+                } else {
+                    verdict
+                };
                 probe.finish(verdict, shared, &want)
             });
         });
