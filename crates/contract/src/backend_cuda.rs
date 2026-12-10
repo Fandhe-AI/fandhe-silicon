@@ -22089,3 +22089,179 @@ mod gpu_timing_tests {
         assert_eq!(subs.next_sequence, 1);
     }
 }
+
+/// CUDA の device に触る、sticky error の差し込みの後のバッファの操作の試験（TASK-564）。
+/// device の無い環境では流さない。
+#[cfg(all(test, feature = "fault-injection", feature = "native-blocking-wait"))]
+mod sticky_buffer_device_tests {
+    use super::*;
+    use cudarc::driver::sys::CUresult as R;
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    /// 各試験の上限。
+    const LIMIT: Duration = Duration::from_secs(60);
+
+    /// `body` を別のスレッドで流し、`LIMIT` を過ぎたら失敗とする。`body` の panic はそのまま送り直す。
+    fn within(body: impl FnOnce() + Send + 'static) {
+        let (sender, receiver) = mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            body();
+            let _ = sender.send(());
+        });
+        match receiver.recv_timeout(LIMIT) {
+            Ok(()) => {
+                let _ = handle.join();
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                if let Err(payload) = handle.join() {
+                    std::panic::resume_unwind(payload);
+                }
+                panic!("the test body ended without reporting");
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                panic!("the test body did not end within {LIMIT:?}")
+            }
+        }
+    }
+
+    fn request() -> DeviceRequest {
+        DeviceRequest {
+            backend: BACKEND,
+            profile: Profile::ComputeOnly,
+            ownership: DeviceOwnership::ProductIndependent,
+        }
+    }
+
+    fn device() -> CudaDevice {
+        open_device(request()).expect("CUDA device")
+    }
+
+    fn rw() -> BufferUsage {
+        BufferUsage::STORAGE | BufferUsage::UPLOAD | BufferUsage::DOWNLOAD
+    }
+
+    /// 印の写しを返す。
+    fn copy_of(t: &SubmitToken) -> SubmitToken {
+        SubmitToken::__backend_new(t.generation, t.sequence, t.__backend_device_id())
+    }
+
+    /// ロストの通知が受けた理由の列。
+    fn notices(d: &CudaDevice) -> Arc<Mutex<Vec<DeviceLostReason>>> {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&seen);
+        d.set_lost_callback(Box::new(move |reason| {
+            sink.lock().expect("notices").push(reason);
+        }));
+        seen
+    }
+
+    /// `record_event` に sticky error を差し込み、空の投入で device をロストへ移す。移した後の世代を返す。
+    fn lose(d: &CudaDevice) -> u64 {
+        d.injection
+            .arm("record_event", R::CUDA_ERROR_ILLEGAL_ADDRESS);
+        let lost = d.submit(d.create_encoder(), &[]);
+        let generation = d.generation();
+        assert_eq!(lost, Err(ContractError::DeviceLost { generation }));
+        generation
+    }
+
+    /// 64 バイトを確保して決まった並びを書き、読み戻して同じことを確かめる。
+    fn round_trip(d: &dyn Device) {
+        let memory = d.memory();
+        let h = memory.allocate(64, rw()).expect("allocate");
+        let bytes: Vec<u8> = (0..64u8)
+            .map(|i| i.wrapping_mul(7).wrapping_add(3))
+            .collect();
+        memory.upload(&h, 0, &bytes).expect("upload");
+        assert_eq!(
+            memory.download_blocking(&h, 0, 64).expect("download"),
+            bytes
+        );
+    }
+
+    // MEM-32
+    /// 差し込みでロストした後の `free`（TASK-564）。完了を確かめていない投入が使ったバッファは解放が保留され、
+    /// 投入に使っていないバッファは保留に入らない。門を開けた後の `poll` で保留が回収される。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn a_buffer_freed_after_a_sticky_error_is_held_until_its_submission_is_confirmed() {
+        within(|| {
+            let d = device();
+            let seen = notices(&d);
+            let a = d.allocate(64, rw()).expect("allocate a");
+            let b = d.allocate(64, rw()).expect("allocate b");
+            let unused = d.allocate(64, rw()).expect("allocate unused");
+            d.upload(&a, 0, &[0x5A; 64]).expect("upload");
+            assert_eq!(d.arm_gate(), Ok(()));
+            let mut e = d.create_encoder();
+            d.copy_buffer_to_buffer(&mut e, &a, 0, &b, 0, 64)
+                .expect("copy");
+            let t = d.submit(e, &[]).expect("submit");
+            let before = d.generation();
+            let generation = lose(&d);
+            assert!(generation > before);
+            assert_eq!(d.pending_release_count(), Some(0));
+            d.free(unused);
+            assert_eq!(d.pending_release_count(), Some(0));
+            d.free(a);
+            d.free(b);
+            assert_eq!(d.pending_release_count(), Some(2));
+            assert_eq!(d.poll(copy_of(&t)), CompletionState::Lost);
+            assert_eq!(d.pending_release_count(), Some(2));
+            assert_eq!(d.open_gate(), Ok(()));
+            let started = Instant::now();
+            loop {
+                let state = d.poll(copy_of(&t));
+                assert_eq!(state, CompletionState::Lost);
+                if d.pending_release_count() == Some(0) {
+                    break;
+                }
+                assert!(
+                    started.elapsed() < Duration::from_secs(10),
+                    "held buffers were not released in time"
+                );
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert_eq!(
+                *seen.lock().expect("notices"),
+                vec![sticky_lost_reason(R::CUDA_ERROR_ILLEGAL_ADDRESS).expect("sticky")]
+            );
+        });
+    }
+
+    // MEM-32
+    /// 差し込みでロストした後に `request` で作った device は、確保・`upload`・`download_blocking` の往復が通る（TASK-564）。
+    /// 1 つ目を残した場合と、破棄した後の場合を流す。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn a_device_requested_after_a_sticky_error_round_trips_a_buffer() {
+        within(|| {
+            let d = device();
+            let seen = notices(&d);
+            let generation = lose(&d);
+
+            let fresh = CudaDeviceProvider::request(request()).expect("request");
+            let created = fresh.generation();
+            assert!(created > generation);
+            round_trip(fresh.as_ref());
+            assert_eq!(fresh.generation(), created);
+            assert_eq!(
+                d.allocate(64, rw()).map(|_| ()),
+                Err(ContractError::DeviceLost { generation })
+            );
+            assert_eq!(d.generation(), generation);
+            assert_eq!(seen.lock().expect("notices").len(), 1);
+            drop(fresh);
+
+            let again = device();
+            let lost_generation = lose(&again);
+            drop(again);
+            let fresh = CudaDeviceProvider::request(request()).expect("request");
+            let created = fresh.generation();
+            assert!(created > lost_generation);
+            round_trip(fresh.as_ref());
+            assert_eq!(fresh.generation(), created);
+        });
+    }
+}
