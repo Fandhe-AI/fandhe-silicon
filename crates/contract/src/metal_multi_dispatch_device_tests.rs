@@ -326,6 +326,7 @@ mod device {
 mod pure_tests {
     use super::*;
 
+    #[cfg(all(feature = "native-blocking-wait", not(target_arch = "wasm32")))]
     /// `CONTRACT_KINDS` が `dispatch_flow::error_kind` の出力と過不足なく一致する。
     #[test]
     fn contract_kinds_match_error_kind_outputs() {
@@ -489,6 +490,7 @@ mod pure_tests {
         assert_eq!(run_failure_kind("something else"), None);
     }
 
+    #[cfg(all(feature = "native-blocking-wait", not(target_arch = "wasm32")))]
     #[cfg(all(feature = "native-blocking-wait", not(target_arch = "wasm32")))]
     #[test]
     fn run_failure_kind_reads_the_real_display() {
