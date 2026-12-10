@@ -10,8 +10,9 @@
 # 検査する規則（許可ラベルの定数はこのファイルの 1 か所だけ）:
 #   F1 集約ジョブ ci-complete があり、ジョブ単位の if が always() である
 #   F2 ci-complete の needs が、ci-complete 以外の全ジョブ ID と過不足なく一致する
-#   F3 各ジョブの runs-on が許可ラベル（GitHub ホステッドのみ）か、リテラルの並びの matrix 参照である
-#      （matrix に include / exclude があれば読み切れないとして違反）
+#   F3 各ジョブの runs-on が許可ラベル（GitHub ホステッド）か、単独の gha-light-public（軽量の job 用）か、リテラルの並びの matrix 参照である
+#      （matrix の要素は GitHub ホステッドの許可ラベルだけ。matrix に include / exclude があれば読み切れないとして違反。
+#      self-hosted・配列・他のセルフホストのラベルは違反）
 #   F4 continue-on-error のキーがどこにも無い（値・引用符・フロー形式の中でも問わない）
 #   F5 コメント行以外に「|| true」「|| :」の綴りが無い
 #   F6 always() が F1 の 1 か所以外に現れない
@@ -42,6 +43,9 @@ if sys.version_info < (3, 8):
 # 実行場所として許す runs-on のラベル（GitHub ホステッド）。ubuntu-24.04-arm は wasm-arm64 ジョブのためだけに足した
 # （ネイティブの NEON の参照との照合に arm64 が要る。ほかのラベルは足さない）。
 ALLOWED_LABELS = ("ubuntu-latest", "macos-latest", "ubuntu-24.04-arm")
+# 軽量の job の runs-on にだけ、単独の文字列として許すセルフホストのラベル（org の public 用の軽量ランナー。Fandhe-AI/actions の
+# docs/runner-policy.md §3）。self-hosted・配列・式・matrix の要素としては許さない。
+LIGHT_PUBLIC_LABEL = "gha-light-public"
 AGGREGATE = "ci-complete"
 
 root = sys.argv[1]
@@ -227,7 +231,7 @@ for jid in ids:
         i, no, val = keys["runs-on"]
         v = unquote(strip_comment(val))
         m = re.match(r"^\$\{\{\s*matrix\.([A-Za-z0-9_-]+)\s*\}\}$", v)
-        if v in ALLOWED_LABELS:
+        if v in ALLOWED_LABELS or v == LIGHT_PUBLIC_LABEL:
             pass
         elif m:
             vals = matrix_values(rows, m.group(1))
