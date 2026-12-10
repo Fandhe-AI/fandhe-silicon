@@ -68,3 +68,43 @@ device に触れずに一覧だけ確かめる。
 ```bash
 cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait,test-support --lib cuda_multi_dispatch_device_tests -- --list
 ```
+
+## N を増やす device の要る試験（3/4）
+
+module `device` の `cuda_dispatch_count_grows_in_one_submit_until_first_failure`（`#[ignore = "requires a CUDA device"]` 付き）。feature の組は `backend-cuda,native-blocking-wait,test-support`。device を 1 つ作り、`COUNTS`（1・8・64・512・4,096・32,768・262,144）の順に `run_repeated` を流す。N ごとに作り直さない。1 回の投入の完了は 10 秒まで待つ。device の部分は別のスレッドで流して 600 秒で打ち切る（N=1・8 の試験の 60 秒とは別）。判定は core の試験の枠（`judge_and_export`。宣言は `CudaNodeB`）で行う。
+
+N ごとに標準出力へ 1 行出す。`--nocapture` を付けたときだけ見える。
+
+```text
+dispatch-count n=<N> outcome=<match|mismatch|failed:<種類>>
+```
+
+判定は `scan` の規則に従う。
+
+- 不一致の N があれば `Mismatch`
+- 契約のエラーが返った N はその行を出し、以降の N を流さず `Match`
+- N=1・8 の失敗は `Mismatch`
+- `CONTRACT_KINDS` に無い語や、種類が取れない失敗は `Mismatch`
+- 全部一致なら `Match`
+
+出力は固定の語と種類だけで、値とハンドルの識別子を出さない。
+
+device に触れない単体試験（module `pure_tests`）との対応。
+
+| 試験 | 断言 |
+| ---- | ---- |
+| `counts_are_in_order_and_accepted` | `COUNTS` が順に並び、検査を通る |
+| `count_lines_have_the_fixed_shape` | 行の形が固定 |
+| `run_failure_kind_takes_the_trailing_kind`・`run_failure_kind_reads_the_real_display` | 失敗の表示の末尾から種類を取る |
+| `flow_kinds_are_mismatch_and_contract_kinds_are_failed` | 流しの固定の語は不一致、契約のエラーの語は失敗 |
+| `scan_stops_after_the_first_failure_and_matches` | 失敗の行を出したら以降を流さず `Match` |
+| `scan_mismatch_fails_at_any_count` | どの N でも不一致なら `Mismatch` |
+| `scan_requires_one_and_eight` | N=1・8 の失敗は `Mismatch` |
+| `scan_all_match` | 全部一致なら `Match` |
+| `observe_output_uses_the_reference` | 出力を参照と比べて観測にする |
+
+device に触れずに一覧だけ確かめる。
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait,test-support --lib cuda_multi_dispatch_device_tests -- --list
+```
