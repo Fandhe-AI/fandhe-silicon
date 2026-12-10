@@ -38,8 +38,9 @@ jobs:
       github.event.workflow_run.event == 'push' &&
       github.event.workflow_run.head_branch == 'main' &&
       github.event.workflow_run.head_repository.full_name == github.repository
-    # 監視する ci.yml の push と同じ GitHub ホステッド（public のため self-hosted は使わない）
-    runs-on: ubuntu-latest
+    # org の public 用の軽量ランナー（GitHub ホステッドの同時実行の枠を空けるため。承認済み 2026-12-10。条件は Fandhe-AI/actions の
+    # docs/runner-policy.md §3。checkout せず secrets も使わず、github.token だけで Issue を操作する軽量の job に限る）
+    runs-on: gha-light-public
     timeout-minutes: 5
     # Issue の起票・更新・close に必要な最小権限。actions: read は CI の run の取得、contents: read は
     # 監視するブランチの ref の読み取り（同名タグが無いことの確認）、issues: write は Issue とラベルの操作。
