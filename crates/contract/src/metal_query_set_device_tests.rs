@@ -323,4 +323,59 @@ mod device {
             }
         });
     }
+
+    /// 解決先を 0 以外で埋めて、解決が何を書いたかを見る診断の試験。
+    /// - 書き込み 2 つと解決を投入した後と、書き込み無しで解決だけを投入した後の 4 要素を 1 行ずつ出す。
+    /// - 値の期待は置かず、読めたことだけを確かめる。
+    #[test]
+    #[ignore = "requires a Metal device"]
+    fn timestamp_resolve_diagnosis_prefilled_destination() {
+        within(|| {
+            let device = open(Profile::ComputeOnly);
+            let ops = device.query_sets().expect("query_sets");
+            let Some(set) = create_or_none(ops, 4) else {
+                return;
+            };
+            let memory = device.memory();
+            let queue = device.queue();
+            let prefilled = || {
+                let dst = memory
+                    .allocate(
+                        DST_BYTES,
+                        BufferUsage::QUERY_RESOLVE | BufferUsage::DOWNLOAD | BufferUsage::UPLOAD,
+                    )
+                    .expect("allocate dst");
+                memory
+                    .upload(&dst, 0, &[0xFFu8; DST_BYTES as usize])
+                    .expect("upload dst");
+                dst
+            };
+
+            let dst = prefilled();
+            let token = submit_two_writes_and_resolve(device.as_ref(), ops, &set, &dst);
+            queue.wait_blocking(token, None).expect("wait_blocking");
+            let bytes = memory.download_blocking(&dst, 0, 32).expect("download");
+            println!(
+                "timestamp-diagnosis prefill=ff writes=2 ticks={:?}",
+                ticks(&bytes)
+            );
+
+            let dst = prefilled();
+            let mut encoder = queue.create_encoder();
+            let resolved = ops.resolve_query_set(&mut encoder, &set, 0, 4, &dst, 0);
+            println!(
+                "timestamp-diagnosis prefill=ff writes=0 resolve_recorded={}",
+                resolved.is_ok()
+            );
+            if resolved.is_ok() {
+                let token = queue.submit(encoder, &[]).expect("submit");
+                queue.wait_blocking(token, None).expect("wait_blocking");
+                let bytes = memory.download_blocking(&dst, 0, 32).expect("download");
+                println!(
+                    "timestamp-diagnosis prefill=ff writes=0 ticks={:?}",
+                    ticks(&bytes)
+                );
+            }
+        });
+    }
 }
