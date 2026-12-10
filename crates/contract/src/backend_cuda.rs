@@ -15286,6 +15286,204 @@ mod entry_precheck_tests {
     }
 }
 
+/// 入口名の事前検査を含む `create_pipeline` の失敗の入力ごとの値の、CUDA の device に触る試験。
+/// device の無い環境では流さない（TASK-530）。
+#[cfg(test)]
+mod entry_precheck_device_tests {
+    use super::*;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    /// 各試験の上限。
+    const LIMIT: Duration = Duration::from_secs(30);
+
+    /// 要素に 1 を足す小さなカーネル。
+    const ADD_ONE: &str = "extern \"C\" __global__ void add_one(float* out, const float* inp, unsigned int n) { unsigned int i = blockIdx.x * blockDim.x + threadIdx.x; if (i < n) { out[i] = inp[i] + 1.0f; } }";
+
+    /// `body` を別のスレッドで流し、`LIMIT` を過ぎたら失敗とする。`body` の panic はそのまま送り直す。
+    fn within(body: impl FnOnce() + Send + 'static) {
+        let (sender, receiver) = mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            body();
+            let _ = sender.send(());
+        });
+        match receiver.recv_timeout(LIMIT) {
+            Ok(()) => {
+                let _ = handle.join();
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                if let Err(payload) = handle.join() {
+                    std::panic::resume_unwind(payload);
+                }
+                panic!("the test body ended without reporting");
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                panic!("the test body did not end within {LIMIT:?}")
+            }
+        }
+    }
+
+    fn device() -> CudaDevice {
+        open_device(DeviceRequest {
+            backend: BACKEND,
+            profile: Profile::ComputeOnly,
+            ownership: DeviceOwnership::ProductIndependent,
+        })
+        .expect("CUDA device")
+    }
+
+    fn table_len(d: &CudaDevice) -> usize {
+        d.pipelines
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .map
+            .len()
+    }
+
+    /// device の NVRTC の呼び出し口に入った回数。
+    fn nvrtc_calls(d: &CudaDevice) -> u64 {
+        d.nvrtc_calls.load(Ordering::SeqCst)
+    }
+
+    /// `create_pipeline` が下位の呼び出しの前に数えた回数。
+    fn driver_calls(d: &CudaDevice) -> u64 {
+        d.pipeline_driver_calls.load(Ordering::SeqCst)
+    }
+
+    /// 空のカーネルを device の NVRTC の PTX にし、`.version ` の行と `.target ` の行を 1 つずつ返す。
+    /// device の NVRTC の呼び出し口を通らない。
+    fn own_header(d: &CudaDevice) -> (String, String) {
+        let mut options = compile_options(d.compute_capability).expect("options");
+        options.options.push("--frandom-seed=0x5eed".to_string());
+        let text = cudarc::nvrtc::compile_ptx_with_opts(
+            "extern \"C\" __global__ void probe() {}",
+            options,
+        )
+        .expect("NVRTC")
+        .to_src();
+        let line_of = |prefix: &str| {
+            text.lines()
+                .find(|line| line.starts_with(prefix))
+                .unwrap_or_else(|| panic!("no line starting with {prefix:?}"))
+                .to_string()
+        };
+        (line_of(".version "), line_of(".target "))
+    }
+
+    /// `body` を 1 つだけ持つ空のカーネル `probe` の PTX。
+    fn ptx(version_line: &str, target_line: &str, body: &str) -> String {
+        format!(
+            "{version_line}\n{target_line}\n.address_size 64\n.visible .entry probe()\n{{\n\t{body}\n\tret;\n}}\n"
+        )
+    }
+
+    /// 入力を流して失敗の値を返す。
+    fn rejection(d: &CudaDevice, input: PipelineInput<'_>) -> (&'static str, String) {
+        match d.create_pipeline(input, &BindingLayout::new(vec![])) {
+            Err(ContractError::ArtifactRejected { kind, reason }) => (kind, reason),
+            other => panic!("expected ArtifactRejected: {:?}", other.map(|_| ())),
+        }
+    }
+
+    // ART-75
+    /// 失敗する 5 つの入力は、拒んだ段の値を返し、表に足さない。解釈できない PTX は事前検査の値を出さず、
+    /// 下位の API の失敗の値になる。同じ PTX で入口名が宣言にあれば生成できる。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn failing_inputs_return_the_value_of_the_stage_that_rejects_them() {
+        within(|| {
+            let d = device();
+            let (version, target) = own_header(&d);
+            let declared = ptx(&version, &target, "");
+            let garbage = ptx(&version, &target, "this_is_not_an_instruction;");
+            let no_version = declared.replacen(&version, "", 1);
+            assert_eq!(lookup_entry(&declared, "absent"), EntryLookup::Absent);
+            assert_eq!(lookup_entry(&declared, "probe"), EntryLookup::Present);
+            assert_eq!(lookup_entry(&garbage, "absent"), EntryLookup::Absent);
+            assert_eq!(
+                lookup_entry(&no_version, "absent"),
+                EntryLookup::Undetermined
+            );
+            let absent = "entry point \"absent\" is not declared in the PTX";
+            let before = table_len(&d);
+
+            let (kind, reason) = rejection(
+                &d,
+                PipelineInput::CudaC {
+                    source: "this is not CUDA C",
+                    entry_point: "add_one",
+                },
+            );
+            assert_eq!(kind, "cuda-c");
+            assert!(reason.starts_with("nvrtcCompileProgram: "), "{reason}");
+            assert_eq!((nvrtc_calls(&d), driver_calls(&d)), (1, 0));
+            assert_eq!(table_len(&d), before);
+
+            let (kind, reason) = rejection(
+                &d,
+                PipelineInput::CudaC {
+                    source: ADD_ONE,
+                    entry_point: "absent",
+                },
+            );
+            assert_eq!((kind, reason.as_str()), ("function", absent));
+            assert_eq!((nvrtc_calls(&d), driver_calls(&d)), (2, 2));
+            assert_eq!(table_len(&d), before);
+
+            let (kind, reason) = rejection(
+                &d,
+                PipelineInput::Ptx {
+                    source: &declared,
+                    entry_point: "absent",
+                },
+            );
+            assert_eq!((kind, reason.as_str()), ("function", absent));
+            assert_eq!((nvrtc_calls(&d), driver_calls(&d)), (2, 4));
+            assert_eq!(table_len(&d), before);
+
+            let (kind, reason) = rejection(
+                &d,
+                PipelineInput::Ptx {
+                    source: "this is not PTX",
+                    entry_point: "probe",
+                },
+            );
+            assert_eq!(kind, "module");
+            assert!(reason.starts_with("cuModuleLoadData: "), "{reason}");
+            assert_eq!((nvrtc_calls(&d), driver_calls(&d)), (2, 6));
+            assert_eq!(table_len(&d), before);
+
+            let mut driver = 6;
+            for source in [&garbage, &no_version] {
+                let (kind, reason) = rejection(
+                    &d,
+                    PipelineInput::Ptx {
+                        source,
+                        entry_point: "absent",
+                    },
+                );
+                assert_eq!(kind, "module");
+                assert!(reason.starts_with("cuModuleLoadData: "), "{reason}");
+                assert!(!reason.contains("is not declared"), "{reason}");
+                driver += 2;
+                assert_eq!((nvrtc_calls(&d), driver_calls(&d)), (2, driver));
+                assert_eq!(table_len(&d), before);
+            }
+
+            d.create_pipeline(
+                PipelineInput::Ptx {
+                    source: &declared,
+                    entry_point: "probe",
+                },
+                &BindingLayout::new(vec![]),
+            )
+            .expect("declared entry point");
+            assert_eq!((nvrtc_calls(&d), driver_calls(&d)), (2, 13));
+            assert_eq!(table_len(&d), before + 1);
+        });
+    }
+}
+
 #[cfg(test)]
 mod dispatch_record_tests {
     use super::*;
