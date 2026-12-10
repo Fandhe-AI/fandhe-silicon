@@ -126,6 +126,7 @@
 //! device の作成で時刻の基準の event を 1 つ記録して同期する（TASK-623）。
 
 mod nvrtc_options;
+mod ptx_entries;
 mod query;
 mod texture;
 
