@@ -491,7 +491,6 @@ mod pure_tests {
     }
 
     #[cfg(all(feature = "native-blocking-wait", not(target_arch = "wasm32")))]
-    #[cfg(all(feature = "native-blocking-wait", not(target_arch = "wasm32")))]
     #[test]
     fn run_failure_kind_reads_the_real_display() {
         let e = crate::dispatch_flow::RunError::new("repeat", "submit", "timeout");
