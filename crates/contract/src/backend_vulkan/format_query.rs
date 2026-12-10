@@ -3,7 +3,7 @@
 //! 形式の鍵は機能の鍵の一覧と別の一覧なので、別の表 `TEXTURE_FORMAT_TABLE` で答える。値は `request` の中で 1 回だけ捕捉した
 //! optimal tiling の形式特性と表だけから決め、`query` は下位の API を呼ばない。
 //!
-//! spec との対応: TASK-1322（ポインタ表記。説明は `docs/vulkan-texture-format-query.md`）。
+//! spec との対応: TASK-1322・TASK-1323（ポインタ表記。説明は `docs/vulkan-texture-format-query.md`）。
 
 use ash::vk;
 use fandhe_silicon_core::capability::{
@@ -13,9 +13,13 @@ use fandhe_silicon_core::capability_table::{FeatureRow, find_row};
 use fandhe_silicon_core::error::UnsupportedReason;
 use fandhe_silicon_core::texture_format_key::{
     TEXFORMAT_BGRA8_UNORM, TEXFORMAT_BGRA8_UNORM_SRGB, TEXFORMAT_R8_SINT, TEXFORMAT_R8_SNORM,
-    TEXFORMAT_R8_UINT, TEXFORMAT_R8_UNORM, TEXFORMAT_RG8_SINT, TEXFORMAT_RG8_SNORM,
-    TEXFORMAT_RG8_UINT, TEXFORMAT_RG8_UNORM, TEXFORMAT_RGBA8_SINT, TEXFORMAT_RGBA8_SNORM,
-    TEXFORMAT_RGBA8_UINT, TEXFORMAT_RGBA8_UNORM, TEXFORMAT_RGBA8_UNORM_SRGB,
+    TEXFORMAT_R8_UINT, TEXFORMAT_R8_UNORM, TEXFORMAT_R16_FLOAT, TEXFORMAT_R16_SINT,
+    TEXFORMAT_R16_SNORM, TEXFORMAT_R16_UINT, TEXFORMAT_R16_UNORM, TEXFORMAT_RG8_SINT,
+    TEXFORMAT_RG8_SNORM, TEXFORMAT_RG8_UINT, TEXFORMAT_RG8_UNORM, TEXFORMAT_RG16_FLOAT,
+    TEXFORMAT_RG16_SINT, TEXFORMAT_RG16_SNORM, TEXFORMAT_RG16_UINT, TEXFORMAT_RG16_UNORM,
+    TEXFORMAT_RGBA8_SINT, TEXFORMAT_RGBA8_SNORM, TEXFORMAT_RGBA8_UINT, TEXFORMAT_RGBA8_UNORM,
+    TEXFORMAT_RGBA8_UNORM_SRGB, TEXFORMAT_RGBA16_FLOAT, TEXFORMAT_RGBA16_SINT,
+    TEXFORMAT_RGBA16_SNORM, TEXFORMAT_RGBA16_UINT, TEXFORMAT_RGBA16_UNORM,
 };
 
 use super::{api_version_at_least_1_1, effective_api_version};
@@ -45,8 +49,8 @@ macro_rules! row {
     };
 }
 
-/// 8 ビット系 15 形式の行。
-pub(super) static TEXTURE_FORMAT_TABLE: [FeatureRow<FormatRule>; 15] = [
+/// 8 ビット系 15 形式と 16 ビット系 15 形式の行。
+pub(super) static TEXTURE_FORMAT_TABLE: [FeatureRow<FormatRule>; 30] = [
     row!(TEXFORMAT_R8_UNORM, vk::Format::R8_UNORM),
     row!(TEXFORMAT_R8_SNORM, vk::Format::R8_SNORM),
     row!(TEXFORMAT_R8_UINT, vk::Format::R8_UINT),
@@ -62,6 +66,21 @@ pub(super) static TEXTURE_FORMAT_TABLE: [FeatureRow<FormatRule>; 15] = [
     row!(TEXFORMAT_RGBA8_SINT, vk::Format::R8G8B8A8_SINT),
     row!(TEXFORMAT_BGRA8_UNORM, vk::Format::B8G8R8A8_UNORM),
     row!(TEXFORMAT_BGRA8_UNORM_SRGB, vk::Format::B8G8R8A8_SRGB),
+    row!(TEXFORMAT_R16_UINT, vk::Format::R16_UINT),
+    row!(TEXFORMAT_R16_SINT, vk::Format::R16_SINT),
+    row!(TEXFORMAT_R16_UNORM, vk::Format::R16_UNORM),
+    row!(TEXFORMAT_R16_SNORM, vk::Format::R16_SNORM),
+    row!(TEXFORMAT_R16_FLOAT, vk::Format::R16_SFLOAT),
+    row!(TEXFORMAT_RG16_UINT, vk::Format::R16G16_UINT),
+    row!(TEXFORMAT_RG16_SINT, vk::Format::R16G16_SINT),
+    row!(TEXFORMAT_RG16_UNORM, vk::Format::R16G16_UNORM),
+    row!(TEXFORMAT_RG16_SNORM, vk::Format::R16G16_SNORM),
+    row!(TEXFORMAT_RG16_FLOAT, vk::Format::R16G16_SFLOAT),
+    row!(TEXFORMAT_RGBA16_UINT, vk::Format::R16G16B16A16_UINT),
+    row!(TEXFORMAT_RGBA16_SINT, vk::Format::R16G16B16A16_SINT),
+    row!(TEXFORMAT_RGBA16_UNORM, vk::Format::R16G16B16A16_UNORM),
+    row!(TEXFORMAT_RGBA16_SNORM, vk::Format::R16G16B16A16_SNORM),
+    row!(TEXFORMAT_RGBA16_FLOAT, vk::Format::R16G16B16A16_SFLOAT),
 ];
 
 /// 保持できる形式の数。表の行数と同じ。
@@ -153,10 +172,8 @@ pub(super) fn format_query_of(
 mod tests {
     use std::cell::Cell;
 
-    use fandhe_silicon_core::feature_key::FEATURE_SUBGROUP;
-    use fandhe_silicon_core::texture_format_key::TEXFORMAT_R16_UINT;
-
     use super::*;
+    use fandhe_silicon_core::feature_key::FEATURE_SUBGROUP;
 
     const V1_0: u32 = 1 << 22;
     const V1_1: u32 = (1 << 22) | (1 << 12);
@@ -217,19 +234,40 @@ mod tests {
 
     #[test]
     fn keys_without_a_row_return_none() {
+        use fandhe_silicon_core::texture_format_key::TEXTURE_FORMAT_QUERY_KEYS;
         let s = capture(vk::FormatFeatureFlags::SAMPLED_IMAGE);
         assert!(format_query_of(Some(&s), FEATURE_SUBGROUP).is_none());
-        assert!(format_query_of(Some(&s), TEXFORMAT_R16_UINT).is_none());
+        let missing = TEXTURE_FORMAT_QUERY_KEYS
+            .iter()
+            .copied()
+            .find(|k| find_row(&TEXTURE_FORMAT_TABLE, *k).is_none())
+            .expect("a key without a row");
+        assert!(format_query_of(Some(&s), missing).is_none());
     }
 
-    /// 8 ビット系 15 形式。鍵は `TextureFormat::all()` と `TEXTURE_FORMAT_QUERY_KEYS` を同じ順に突き合わせて引く。
-    fn eight_bit_formats() -> Vec<(
-        fandhe_silicon_core::texture_format::TextureFormat,
-        FeatureId,
-    )> {
-        use fandhe_silicon_core::texture_format::TextureFormat as F;
+    type CoreFormat = fandhe_silicon_core::texture_format::TextureFormat;
+
+    /// 鍵は `TextureFormat::all()` と `TEXTURE_FORMAT_QUERY_KEYS` を同じ順に突き合わせて引く。
+    fn keys_of(wanted: &[CoreFormat]) -> Vec<(CoreFormat, FeatureId)> {
         use fandhe_silicon_core::texture_format_key::TEXTURE_FORMAT_QUERY_KEYS;
-        let wanted = [
+        let pairs: Vec<_> = CoreFormat::all()
+            .iter()
+            .copied()
+            .zip(TEXTURE_FORMAT_QUERY_KEYS.iter().copied())
+            .collect();
+        wanted
+            .iter()
+            .map(|f| {
+                let (_, key) = pairs.iter().find(|(g, _)| g == f).expect("format key");
+                (*f, *key)
+            })
+            .collect()
+    }
+
+    /// 8 ビット系 15 形式。
+    fn eight_bit_formats() -> Vec<(CoreFormat, FeatureId)> {
+        use CoreFormat as F;
+        keys_of(&[
             F::R8Unorm,
             F::R8Snorm,
             F::R8Uint,
@@ -245,19 +283,35 @@ mod tests {
             F::Rgba8Sint,
             F::Bgra8Unorm,
             F::Bgra8UnormSrgb,
-        ];
-        let pairs: Vec<_> = F::all()
-            .iter()
-            .copied()
-            .zip(TEXTURE_FORMAT_QUERY_KEYS.iter().copied())
-            .collect();
-        wanted
-            .iter()
-            .map(|f| {
-                let (_, key) = pairs.iter().find(|(g, _)| g == f).expect("format key");
-                (*f, *key)
-            })
-            .collect()
+        ])
+    }
+
+    /// 16 ビット系 15 形式。
+    fn sixteen_bit_formats() -> Vec<(CoreFormat, FeatureId)> {
+        use CoreFormat as F;
+        keys_of(&[
+            F::R16Uint,
+            F::R16Sint,
+            F::R16Unorm,
+            F::R16Snorm,
+            F::R16Float,
+            F::Rg16Uint,
+            F::Rg16Sint,
+            F::Rg16Unorm,
+            F::Rg16Snorm,
+            F::Rg16Float,
+            F::Rgba16Uint,
+            F::Rgba16Sint,
+            F::Rgba16Unorm,
+            F::Rgba16Snorm,
+            F::Rgba16Float,
+        ])
+    }
+
+    fn table_core_formats() -> Vec<(CoreFormat, FeatureId)> {
+        let mut all = eight_bit_formats();
+        all.extend(sixteen_bit_formats());
+        all
     }
 
     fn s0() -> CapabilityQuery {
@@ -285,30 +339,61 @@ mod tests {
     }
 
     #[test]
-    fn table_keys_are_the_fifteen_eight_bit_formats() {
+    fn table_keys_are_the_eight_and_sixteen_bit_formats() {
         use std::collections::HashSet;
-        let expected: HashSet<FeatureId> = eight_bit_formats().iter().map(|(_, k)| *k).collect();
+        let sixteen: HashSet<FeatureId> = sixteen_bit_formats().iter().map(|(_, k)| *k).collect();
+        let expected: HashSet<FeatureId> = table_core_formats().iter().map(|(_, k)| *k).collect();
         let listed: HashSet<FeatureId> = TEXTURE_FORMAT_TABLE.iter().map(|r| r.feature).collect();
-        assert_eq!(TEXTURE_FORMAT_TABLE.len(), 15);
-        assert_eq!(expected.len(), 15);
+        assert_eq!(TEXTURE_FORMAT_TABLE.len(), 30);
+        assert_eq!(sixteen.len(), 15);
+        assert_eq!(expected.len(), 30);
         assert!(listed == expected);
+        for key in &sixteen {
+            let count = TEXTURE_FORMAT_TABLE
+                .iter()
+                .filter(|r| r.feature == *key)
+                .count();
+            assert_eq!(count, 1);
+        }
     }
 
     #[test]
     fn table_formats_match_the_creation_table() {
         use super::super::texture::FORMATS;
-        let by_key = eight_bit_formats();
+        // `FORMATS` に行の無い 16 ビット正規化 6 形式の期待の対応。
+        let not_created = [
+            (CoreFormat::R16Unorm, vk::Format::R16_UNORM),
+            (CoreFormat::R16Snorm, vk::Format::R16_SNORM),
+            (CoreFormat::Rg16Unorm, vk::Format::R16G16_UNORM),
+            (CoreFormat::Rg16Snorm, vk::Format::R16G16_SNORM),
+            (CoreFormat::Rgba16Unorm, vk::Format::R16G16B16A16_UNORM),
+            (CoreFormat::Rgba16Snorm, vk::Format::R16G16B16A16_SNORM),
+        ];
+        let by_key = table_core_formats();
+        let mut without_creation_row = Vec::new();
         for row in &TEXTURE_FORMAT_TABLE {
             let FormatRule::SampledImage { format } = row.rule;
             let (core_format, _) = by_key
                 .iter()
                 .find(|(_, k)| *k == row.feature)
                 .expect("key of the row");
-            let (_, created, _) = FORMATS
-                .iter()
-                .find(|(f, _, _)| f == core_format)
-                .unwrap_or_else(|| panic!("no creation row for {core_format:?}"));
-            assert_eq!(created.as_raw(), format.as_raw(), "{core_format:?}");
+            match FORMATS.iter().find(|(f, _, _)| f == core_format) {
+                Some((_, created, _)) => {
+                    assert_eq!(created.as_raw(), format.as_raw(), "{core_format:?}");
+                }
+                None => {
+                    let (_, expected) = not_created
+                        .iter()
+                        .find(|(f, _)| f == core_format)
+                        .unwrap_or_else(|| panic!("no expected format for {core_format:?}"));
+                    assert_eq!(expected.as_raw(), format.as_raw(), "{core_format:?}");
+                    without_creation_row.push(*core_format);
+                }
+            }
+        }
+        assert_eq!(without_creation_row.len(), not_created.len());
+        for (f, _) in &not_created {
+            assert!(without_creation_row.contains(f), "{f:?}");
         }
     }
 

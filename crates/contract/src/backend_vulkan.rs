@@ -4950,7 +4950,9 @@ mod tests {
     /// `vulkan_capability_of` が形式の鍵を表へ回す分岐と、表に無い鍵の既存の扱いへの戻りを確かめる。
     #[test]
     fn capability_of_routes_format_keys() {
-        use fandhe_silicon_core::texture_format_key::{TEXFORMAT_R8_UNORM, TEXFORMAT_R16_UINT};
+        use fandhe_silicon_core::texture_format_key::{
+            TEXFORMAT_R8_UNORM, TEXTURE_FORMAT_QUERY_KEYS,
+        };
         let v1_1 = (1 << 22) | (1 << 12);
         let with_formats = |flags| CapabilitySnapshot {
             formats: format_query::capture_format_features(
@@ -4980,8 +4982,19 @@ mod tests {
             CapabilityLevel::S0
         );
         // 表に無い形式の鍵は形式の分岐を通らず、捕捉の有無によらず同じ（既存の未登録の扱い）。
-        let miss = vulkan_capability_of(None, TEXFORMAT_R16_UINT);
-        let miss_yes = vulkan_capability_of(Some(&yes), TEXFORMAT_R16_UINT);
+        let missing = TEXTURE_FORMAT_QUERY_KEYS
+            .iter()
+            .copied()
+            .find(|k| {
+                fandhe_silicon_core::capability_table::find_row(
+                    &format_query::TEXTURE_FORMAT_TABLE,
+                    *k,
+                )
+                .is_none()
+            })
+            .expect("a key without a row");
+        let miss = vulkan_capability_of(None, missing);
+        let miss_yes = vulkan_capability_of(Some(&yes), missing);
         assert_eq!(miss.level, miss_yes.level);
         assert_eq!(miss.evidence, miss_yes.evidence);
         assert_eq!(miss.unsupported_reason, miss_yes.unsupported_reason);
@@ -5015,7 +5028,7 @@ mod tests {
         (q.level, q.unsupported_reason, q.evidence)
     }
 
-    /// 形式の捕捉の 3 状態（なし・`SAMPLED_IMAGE` あり・なし）ごとに、表の 15 鍵の値が `vulkan_capability_of` 越しに決まる。
+    /// 形式の捕捉の 3 状態（なし・`SAMPLED_IMAGE` あり・なし）ごとに、表の鍵の値が `vulkan_capability_of` 越しに決まる。
     #[test]
     fn capability_of_returns_the_value_table_for_every_format_key() {
         let s0: QueryTriple = (CapabilityLevel::S0, None, None);
