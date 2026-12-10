@@ -26,7 +26,7 @@ optimal tiling の形式特性を `FormatSnapshot` に入れる。実効の版�
 
 ## 値
 
-表は 8 ビット系の 15 形式と、16 ビット系の 15 形式（後ろの節）を持つ。
+表は 8 ビット系の 15 形式と、16 ビット系の 15 形式・32 ビット系の 9 形式・詰め形式の 4 形式（後ろの節）を持つ。
 
 | 鍵 | `vk::Format` |
 | -- | ------------ |
@@ -47,7 +47,7 @@ optimal tiling の形式特性を `FormatSnapshot` に入れる。実効の版�
 
 | 試験 | 確かめること |
 | ---- | ------------ |
-| `table_keys_are_the_eight_and_sixteen_bit_formats` | 表の鍵が 8 ビット系 15 形式と 16 ビット系 15 形式の鍵の集合と一致し、重複しない |
+| `table_keys_are_the_listed_formats` | 表の鍵が表に載る形式の鍵の集合と一致し、重複しない |
 | `table_formats_match_the_creation_table` | 表の `vk::Format` が、テクスチャの作成の表 `FORMATS` の同じ形式の行と等しい。作成の表に行の無い形式は、試験の中の対応と等しく、その集合が 16 ビット正規化の 6 形式と一致する |
 | `only_the_read_format_is_s2_when_a_single_format_has_the_bit` | 1 形式だけが `SAMPLED_IMAGE` を返すと、その鍵だけが `S2`、ほかの鍵は `Unsupported` |
 | `bits_other_than_sampled_image_are_unsupported_for_every_key` | `SAMPLED_IMAGE` 以外の bit だけでは表の鍵はどれも `Unsupported` |
@@ -112,7 +112,7 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics,test-su
 
 | 試験 | 確かめること |
 | ---- | ------------ |
-| `table_keys_are_the_eight_and_sixteen_bit_formats` | 16 ビット系 15 鍵が集合として 15 個で、表に 1 回ずつ現れ、表の長さが 30 |
+| `table_keys_are_the_listed_formats` | 16 ビット系 15 鍵が集合として 15 個で、表に 1 回ずつ現れる |
 | `table_formats_match_the_creation_table` | 作成の表に行のある 9 形式は `vk::Format` が等しく、行の無い 6 形式は試験の中の対応と等しい |
 | `keys_without_a_row_return_none` | 表に行の無い形式の鍵は値を返さない |
 | `capability_of_routes_format_keys` | 表に行の無い形式の鍵は、捕捉の有無によらず同じ値を返す |
@@ -124,7 +124,7 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --l
 cargo test -p fandhe-silicon-contract --test backend_vulkan_unsafe_count
 ```
 
-表の行数は `grep -c 'row!(TEXFORMAT_' crates/contract/src/backend_vulkan/format_query.rs` で数え、8 ビット系 15 と 16 ビット系 15 で `30` になる（下の「完了の条件の確かめ（6/6）」は TASK-1322 の時点の記録で、表の行は `15`）。
+表の行数は `grep -c 'row!(TEXFORMAT_' crates/contract/src/backend_vulkan/format_query.rs` で数え、8 ビット系 15 と 16 ビット系 15 で `30` になる（TASK-1323 の 1/4 の時点の値。今の行数は「32 ビット系・詰め形式 13 形式の行」の節。下の「完了の条件の確かめ（6/6）」は TASK-1322 の時点の記録で、表の行は `15`）。
 
 ## 16 ビット系 15 鍵の値の試験（TASK-1323 の 2/4）
 
@@ -160,6 +160,30 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics,test-su
 ```
 
 device の試験のファイルは、どちらの feature の組でも `0 passed; 0 failed; 5 ignored` と数えられる。`--ignored` は付けない。
+
+## 32 ビット系・詰め形式 13 形式の行（TASK-1324 の 2/6）
+
+表に 13 行を足した。値の規則と捕捉の門は上の「値」「捕捉」の節と同じで、13 形式とも作成の表 `FORMATS` に行がある。
+
+| 鍵の形式 | `vk::Format` |
+| -------- | ------------ |
+| `R32Uint`・`R32Sint`・`R32Float` | `R32_UINT`・`R32_SINT`・`R32_SFLOAT` |
+| `Rg32Uint`・`Rg32Sint`・`Rg32Float`・`Rgba32Uint`・`Rgba32Sint`・`Rgba32Float` | `R32G32_UINT`・`R32G32_SINT`・`R32G32_SFLOAT`・`R32G32B32A32_UINT`・`R32G32B32A32_SINT`・`R32G32B32A32_SFLOAT` |
+| `Rgb9e5Ufloat`・`Rgb10a2Uint`・`Rgb10a2Unorm`・`Rg11b10Ufloat` | `E5B9G9R9_UFLOAT_PACK32`・`A2B10G10R10_UINT_PACK32`・`A2B10G10R10_UNORM_PACK32`・`B10G11R11_UFLOAT_PACK32` |
+
+device に触らない試験:
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `table_keys_are_the_listed_formats` | 表の長さが 43 で、13 鍵が集合として 13 個、表に 1 回ずつ現れる |
+| `table_formats_match_the_creation_table` | 13 形式の `vk::Format` が `FORMATS` の行と等しい |
+| `only_the_read_format_is_s2_when_a_single_format_has_the_bit`・`bits_other_than_sampled_image_are_unsupported_for_every_key`・`narrowing_does_not_change_the_answers`・`capture_gate_covers_versions_and_reads_each_format_once_in_table_order`・`common_table_checks_pass_for_every_capture_state`・`capability_of_returns_the_value_table_for_every_format_key` | 表の全行を回すので 13 鍵も含めて通る |
+
+確かめ方:
+
+- `cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --lib -- format_query capability_of_`
+- `cargo test -p fandhe-silicon-contract --test backend_vulkan_unsafe_count`
+- `grep -cE '^    row!\(' crates/contract/src/backend_vulkan/format_query.rs` が `43`
 
 ## 完了の条件の確かめ（6/6）
 
