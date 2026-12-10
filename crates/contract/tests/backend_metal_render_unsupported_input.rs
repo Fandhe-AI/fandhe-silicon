@@ -13,7 +13,7 @@ use fandhe_silicon_core::device::{
     Device, DeviceOwnership, DeviceProvider, DeviceRequest, Profile,
 };
 use fandhe_silicon_core::error::ContractError;
-use fandhe_silicon_core::execution::{BindingLayout, PipelineHandle, PipelineInput};
+use fandhe_silicon_core::execution::{BindingLayout, CudaCOptions, PipelineHandle, PipelineInput};
 use fandhe_silicon_core::graphics::DepthFormat;
 use std::sync::mpsc;
 use std::time::Duration;
@@ -103,6 +103,9 @@ const SPIRV_FRAGMENT: [u32; 31] = [
     0x0001_0038, // OpFunctionEnd
 ];
 
+/// `CudaCWithOptions` の入力に渡す置き場所の並び。
+const INCLUDE_PATHS: [&str; 1] = ["include"];
+
 /// 引数の無い CUDA C の kernel `k`。
 const CUDA_C: &str = "extern \"C\" __global__ void k() {}";
 
@@ -137,7 +140,7 @@ const ENTRIES: [&str; 4] = [
 const STAGES: [&str; 2] = ["vertex", "fragment"];
 
 /// 拒否の対象の variant の名前。
-const VARIANTS: [&str; 4] = ["SpirV", "CudaC", "Ptx", "Dxil"];
+const VARIANTS: [&str; 5] = ["SpirV", "CudaC", "CudaCWithOptions", "Ptx", "Dxil"];
 
 /// 受け付ける入力の variant の名前。
 const ACCEPTED: [&str; 4] = [
@@ -204,6 +207,14 @@ fn well_formed(variant: &str, stage: &str) -> PipelineInput<'static> {
         "CudaC" => PipelineInput::CudaC {
             source: CUDA_C,
             entry_point: "k",
+        },
+        "CudaCWithOptions" => PipelineInput::CudaCWithOptions {
+            source: CUDA_C,
+            entry_point: "k",
+            options: CudaCOptions::new()
+                .with_include_paths(&INCLUDE_PATHS)
+                .with_fmad(false)
+                .with_seed(7),
         },
         "Ptx" => PipelineInput::Ptx {
             source: PTX,
