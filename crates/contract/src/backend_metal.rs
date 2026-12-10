@@ -1340,6 +1340,16 @@ fn check_required_function_constants(
     }
 }
 
+/// 関数を `newFunctionWithName:constantValues:error:` で特殊化して作り直す必要があるかを返す。
+///
+/// function constant を 1 つでも宣言する関数は、必須でなくても、`newFunctionWithName:` で得たままでは
+/// パイプライン状態を作れない（Metal の検証が拒む）。宣言が無い関数は、`requested`（特殊化の入力）が
+/// 真のときだけ特殊化する。TASK-490 のポインタ。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn needs_specialization(requested: bool, declared: &[(usize, bool)]) -> bool {
+    requested || !declared.is_empty()
+}
+
 /// 世代の源が尽きて、ロストの世代を取り直せなかったことを表す。状態は変わっていない。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -15208,9 +15218,9 @@ mod imp {
         check_recorded_buffers, check_recorded_transfers, check_reflected_operands,
         check_required_function_constants, check_token_owner, check_unique_slots,
         classify_pipeline_input, classify_reflected_buffer, compile_plan, drive_table_with,
-        driven_generation, encode_plan, finish_all, group_state_of, observe_buffer,
-        precheck_submit, precheck_submit_many, prepare_constants, register_table, remove_issued,
-        retire, split_record_segments, take_next,
+        driven_generation, encode_plan, finish_all, group_state_of, needs_specialization,
+        observe_buffer, precheck_submit, precheck_submit_many, prepare_constants, register_table,
+        remove_issued, retire, split_record_segments, take_next,
     };
     #[cfg(feature = "graphics")]
     use super::{
@@ -19388,12 +19398,10 @@ mod imp {
                 }
             })?;
             let provided: Vec<u32> = prepared.iter().map(|(index, _, _)| *index).collect();
-            check_required_function_constants(
-                "msl",
-                &declared_function_constants(&base),
-                &provided,
-            )?;
-            let function = if !specialized {
+            let declared_constants = declared_function_constants(&base);
+            check_required_function_constants("msl", &declared_constants, &provided)?;
+            // 省略可能な定数だけを宣言する関数も、特殊化した関数でないとパイプライン状態を作れない。
+            let function = if !needs_specialization(specialized, &declared_constants) {
                 base
             } else {
                 let values = MTLFunctionConstantValues::new();
@@ -19792,11 +19800,25 @@ mod imp {
                     kind: "metallib",
                     reason: format!("entry point `{entry_point}` was not found in the metallib"),
                 })?;
-            check_required_function_constants(
-                "metallib",
-                &declared_function_constants(&function),
-                &[],
-            )?;
+            let declared_constants = declared_function_constants(&function);
+            check_required_function_constants("metallib", &declared_constants, &[])?;
+            // 宣言があれば（省略可能だけでも）空の値で特殊化した関数でないとパイプライン状態を作れない。
+            let function = if needs_specialization(false, &declared_constants) {
+                library
+                    .newFunctionWithName_constantValues_error(
+                        &NSString::from_str(entry_point),
+                        &MTLFunctionConstantValues::new(),
+                    )
+                    .map_err(|e| ContractError::ArtifactRejected {
+                        kind: "metallib",
+                        reason: format!(
+                            "metallib function specialization failed: {}",
+                            describe(&e)
+                        ),
+                    })?
+            } else {
+                function
+            };
             let (state, reflection) = self.reflect_function(&function)?;
             check_reflected_operands(declared, &reflection)?;
             self.register_pipeline(state, &layout)
@@ -36746,6 +36768,16 @@ mod precheck_tests {
             ("s2", "e2", 1, true)
         );
         assert_eq!(constants[0].index, 2);
+    }
+
+    /// 定数の宣言が省略可能なものだけでも、特殊化した関数を使う（TASK-490 のポインタ）。
+    #[test]
+    fn needs_specialization_follows_declarations_and_request() {
+        assert!(!needs_specialization(false, &[]));
+        assert!(needs_specialization(true, &[]));
+        assert!(needs_specialization(false, &[(0, false)]));
+        assert!(needs_specialization(false, &[(0, true), (1, false)]));
+        assert!(needs_specialization(true, &[(2, false)]));
     }
 
     /// 定数が空の `MslSpecialized` は、`Msl` と区別できる（特殊化の API へ進む印が立つ）。
