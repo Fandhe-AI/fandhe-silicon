@@ -709,11 +709,14 @@ mod tests {
     #[test]
     fn rejected_pop_moves_value_out_like_drop() {
         let r = ErrorRouter::new();
+        let top = r.push_error_scope(Validation);
         let outer = r.push_error_scope(Validation);
-        let inner = r.push_error_scope(Validation);
+        // inner を開く前に outer へエラーを捕捉させ、拒まれた pop が退避する値を持たせる。
         scoped(&r, Validation, "a");
+        let inner = r.push_error_scope(Validation);
         assert!(outer.pop().is_err());
-        assert_eq!(inner.pop().unwrap(), Some(err("a")));
+        assert_eq!(inner.pop().unwrap(), None);
+        assert_eq!(top.pop().unwrap(), Some(err("a")));
         assert_eq!(r.take_uncaptured_errors(), (vec![], 0));
     }
 
