@@ -26,7 +26,7 @@ optimal tiling の形式特性を `FormatSnapshot` に入れる。実効の版�
 
 ## 値
 
-表は 8 ビット系の 15 形式を持つ。
+表は 8 ビット系の 15 形式と、16 ビット系の 15 形式（後ろの節）を持つ。
 
 | 鍵 | `vk::Format` |
 | -- | ------------ |
@@ -47,14 +47,14 @@ optimal tiling の形式特性を `FormatSnapshot` に入れる。実効の版�
 
 | 試験 | 確かめること |
 | ---- | ------------ |
-| `table_keys_are_the_fifteen_eight_bit_formats` | 表の鍵が 8 ビット系 15 形式の鍵の集合と一致し、重複しない |
-| `table_formats_match_the_creation_table` | 表の `vk::Format` が、テクスチャの作成の表 `FORMATS` の同じ形式の行と等しい |
-| `only_the_read_format_is_s2_when_a_single_format_has_the_bit` | 1 形式だけが `SAMPLED_IMAGE` を返すと、その鍵だけが `S2`、ほかの 14 鍵は `Unsupported` |
-| `bits_other_than_sampled_image_are_unsupported_for_every_key` | `SAMPLED_IMAGE` 以外の bit だけでは 15 鍵とも `Unsupported` |
+| `table_keys_are_the_eight_and_sixteen_bit_formats` | 表の鍵が 8 ビット系 15 形式と 16 ビット系 15 形式の鍵の集合と一致し、重複しない |
+| `table_formats_match_the_creation_table` | 表の `vk::Format` が、テクスチャの作成の表 `FORMATS` の同じ形式の行と等しい。作成の表に行の無い形式は、試験の中の対応と等しく、その集合が 16 ビット正規化の 6 形式と一致する |
+| `only_the_read_format_is_s2_when_a_single_format_has_the_bit` | 1 形式だけが `SAMPLED_IMAGE` を返すと、その鍵だけが `S2`、ほかの鍵は `Unsupported` |
+| `bits_other_than_sampled_image_are_unsupported_for_every_key` | `SAMPLED_IMAGE` 以外の bit だけでは 表の鍵はどれも `Unsupported` |
 | `narrowing_does_not_change_the_answers` | 全 bit の捕捉と `SAMPLED_IMAGE` だけの捕捉が等しく、値も変わらない |
 | `capture_gate_covers_versions_and_reads_each_format_once_in_table_order` | 1.1 未満は `read` を呼ばず、1.1 以上は各形式を表の順に 1 回だけ読む |
 | `common_table_checks_pass_for_every_capture_state` | 共通の表の検査が、捕捉なし・あり・なしの 3 状態で通る（feature `test-support`） |
-| `capability_of_returns_the_value_table_for_every_format_key` | `vulkan_capability_of` が 15 鍵に、捕捉の 3 状態に応じた値を返す |
+| `capability_of_returns_the_value_table_for_every_format_key` | `vulkan_capability_of` が表の鍵に、捕捉の 3 状態に応じた値を返す |
 | `capability_of_leaves_keys_without_a_format_row_unchanged` | 表に行の無い鍵と機能の鍵の値が、形式の捕捉の有無で変わらない |
 
 ## 確かめ方
@@ -95,6 +95,33 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics,test-su
 
 どちらも `0 passed; 0 failed; 2 ignored` で数えられる。`--ignored` は付けない。
 
+## 16 ビット系 15 形式の行（TASK-1323 の 1/4）
+
+表の `vk::Format` は鍵の名前と同じ対応で、値の規則は上の「値」の捕捉の状態の表と同じ。`Unorm`・`Snorm` の 6 形式も、捕捉した形式特性に従う。
+捕捉の門（実効の版 1.1 以上・形式ごとに 1 回）は「捕捉」と同じ。
+
+| 鍵 | `vk::Format` |
+| -- | ------------ |
+| `texformat:R16Uint`・`R16Sint`・`R16Unorm`・`R16Snorm`・`R16Float` | `R16_UINT`・`R16_SINT`・`R16_UNORM`・`R16_SNORM`・`R16_SFLOAT` |
+| `texformat:Rg16Uint`・`Rg16Sint`・`Rg16Unorm`・`Rg16Snorm`・`Rg16Float` | `R16G16_UINT`・`R16G16_SINT`・`R16G16_UNORM`・`R16G16_SNORM`・`R16G16_SFLOAT` |
+| `texformat:Rgba16Uint`・`Rgba16Sint`・`Rgba16Unorm`・`Rgba16Snorm`・`Rgba16Float` | `R16G16B16A16_UINT`・`R16G16B16A16_SINT`・`R16G16B16A16_UNORM`・`R16G16B16A16_SNORM`・`R16G16B16A16_SFLOAT` |
+
+### device に触らない試験
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `table_keys_are_the_eight_and_sixteen_bit_formats` | 16 ビット系 15 鍵が集合として 15 個で、表に 1 回ずつ現れ、表の長さが 30 |
+| `table_formats_match_the_creation_table` | 作成の表に行のある 9 形式は `vk::Format` が等しく、行の無い 6 形式は試験の中の対応と等しい |
+| `keys_without_a_row_return_none` | 表に行の無い形式の鍵は値を返さない |
+| `capability_of_routes_format_keys` | 表に行の無い形式の鍵は、捕捉の有無によらず同じ値を返す |
+
+### 確かめ方
+
+```text
+cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --lib -- format_query capability_of_
+cargo test -p fandhe-silicon-contract --test backend_vulkan_unsafe_count
+```
+
 ## 完了の条件の確かめ（6/6）
 
 記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-1322。ポインタのみ）。
@@ -103,7 +130,7 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics,test-su
 
 | # | 確かめる項目 | 方法 | 結果 |
 | - | ------------ | ---- | ---- |
-| 1 | 表の 15 鍵の行 | `grep -c 'row!(TEXFORMAT_' crates/contract/src/backend_vulkan/format_query.rs` | `15`（試験 `table_keys_are_the_fifteen_eight_bit_formats` は下の 2 に含まれ通る） |
+| 1 | 表の 15 鍵の行 | `grep -c 'row!(TEXFORMAT_' crates/contract/src/backend_vulkan/format_query.rs` | `15`（試験 `table_keys_are_the_eight_and_sixteen_bit_formats` は下の 2 に含まれ通る） |
 | 2 | device に触らない単体試験 | `cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --lib -- format_query capability_of_` | `16 passed; 0 failed; 0 ignored` |
 | 3 | 8 ビット系 15 鍵の device の要る試験 | `cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --test backend_vulkan_texture_format_query`・`--features backend-vulkan,graphics,test-support` の同じ試験 | どちらも `0 passed; 0 failed; 2 ignored` |
 | 4 | 既存の描画先の試験 | `cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics --test backend_vulkan_offscreen_target`・`--features backend-vulkan,graphics,test-support --lib a_bgra8_color_target_is_a_b8g8r8a8_image_in_device_local_memory` | `0 passed; 0 failed; 4 ignored`・`0 passed; 0 failed; 1 ignored` |
