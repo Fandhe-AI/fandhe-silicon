@@ -224,13 +224,30 @@ pass "pass: ubuntu-24.04-arm"
 sub "${BASE}" "${IN_F}" '/^  a:$/,/^  m:$/s/runs-on: ubuntu-latest/runs-on: ubuntu-22.04-arm/'
 bad "F3: other arm label outside the allowed set" 1 "F3" "job a" "runs-on is not an allowed label"
 
-# gha-light-public は軽量の job の runs-on にだけ、単独の文字列で許す（org の public 用の軽量ランナー）。
-# self-hosted との配列・他のセルフホストのラベル・式・matrix の要素は許さない
-sub "${BASE}" "${IN_F}" '/^  a:$/,/^  m:$/s/runs-on: ubuntu-latest/runs-on: gha-light-public/'
-pass "pass: gha-light-public"
+# gha-light-public は軽量の job（check・ci-complete・pr-title）の runs-on にだけ、単独の文字列で許す（org の public 用の軽量ランナー）。
+# それ以外の job・self-hosted との配列・他のセルフホストのラベル・式・matrix の要素は許さない
+sub "${BASE}" "${IN_F}" '/^  ci-complete:$/,$s/runs-on: ubuntu-latest/runs-on: gha-light-public/'
+pass "pass: gha-light-public on ci-complete"
 
-sub "${BASE}" "${IN_F}" "/^  a:\$/,/^  m:\$/s/runs-on: ubuntu-latest/runs-on: 'gha-light-public'/"
-pass "pass: gha-light-public in single quotes"
+sub "${BASE}" "${IN_F}" "/^  ci-complete:\$/,\$s/runs-on: ubuntu-latest/runs-on: 'gha-light-public'/"
+pass "pass: gha-light-public in single quotes on ci-complete"
+
+sub "${REAL}" "${IN_F}" '/^  check:$/,/^  test-hooks:$/s/runs-on: ubuntu-latest/runs-on: gha-light-public/'
+run_check --workflow "${IN_F}"
+judge "pass: gha-light-public on real check job" 0 "ok: ci workflow frame (9 jobs, rules F1-F6)" "!violation"
+
+sub "${REAL}" "${IN_F}" '/^  pr-title:$/,/^  ci-complete:$/s/runs-on: ubuntu-latest/runs-on: gha-light-public/'
+run_check --workflow "${IN_F}"
+judge "pass: gha-light-public on real pr-title job" 0 "ok: ci workflow frame (9 jobs, rules F1-F6)" "!violation"
+
+sub "${BASE}" "${IN_F}" '/^  a:$/,/^  m:$/s/runs-on: ubuntu-latest/runs-on: gha-light-public/'
+bad "F3: gha-light-public on a job outside the lightweight set" 1 "F3" "job a" "runs-on is not an allowed label"
+
+sub "${REAL}" "${IN_F}" '/^  verify:$/,/^  deny:$/s/runs-on: ubuntu-latest/runs-on: gha-light-public/'
+bad "F3: gha-light-public on real verify job" 1 "F3" "job verify" "runs-on is not an allowed label"
+
+sub "${REAL}" "${IN_F}" '/^  wasm-arm64:$/,/^  verify-macos:$/s/runs-on: ubuntu-24.04-arm/runs-on: gha-light-public/'
+bad "F3: gha-light-public on real wasm-arm64 job" 1 "F3" "job wasm-arm64" "runs-on is not an allowed label"
 
 sub "${BASE}" "${IN_F}" '/^  a:$/,/^  m:$/s/runs-on: ubuntu-latest/runs-on: [gha-light-public]/'
 bad "F3: gha-light-public as array" 1 "F3" "job a" "runs-on is not an allowed label"
