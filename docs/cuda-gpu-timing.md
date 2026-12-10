@@ -23,13 +23,13 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 | 返し | 条件 | 照らす試験 |
 | ---- | ---- | ---------- |
-| `Available` | 表に時刻がある | `available_after_wait_blocking_is_read_only`・`available_after_a_sleep_then_wait_blocking`・`pending_while_gated_is_not_changed_by_reading`（門を開けた後の待ち）。`backend_cuda_query_set.rs` の `gpu_timing_follows_how_the_submission_was_waited` |
+| `Available` | 表に時刻がある | `available_after_wait_blocking_is_read_only`・`available_after_a_sleep_then_wait_blocking`・`pending_while_gated_is_not_changed_by_reading`（どれも門で止めた投入を、門を開けた後に待つ）。`backend_cuda_query_set.rs` の `gpu_timing_follows_how_the_submission_was_waited` |
 | `Pending` | 投入して完了していない、または解決の書き込みが残る | `pending_while_gated_is_not_changed_by_reading`。`backend_cuda_query_set.rs` の `gpu_timing_follows_how_the_submission_was_waited` |
 | `Reclaimed` | 完了して回収された、時刻を残さずに完了した、または表から捨てられた投入 | `a_token_reclaimed_by_poll_stays_reclaimed`・`reclaimed_after_on_complete_delivery`。`backend_cuda_query_set.rs` の `the_oldest_of_1025_timed_submissions_is_reclaimed` |
 | `Unavailable` | ロスト済み、別 device・世代違いの印、払い出していない番号（0 を含む） | `foreign_and_unissued_tokens_are_unavailable`。`backend_cuda_query_set.rs` の `simulated_loss_rejects_create_write_and_timing` |
 
 - `gpu_timing` の呼び出しは表を変えず、回収もしない。`available_after_wait_blocking_is_read_only` は取得を繰り返しても同じ値が返ることを、`pending_while_gated_is_not_changed_by_reading` は取得を挟んでも後の待ちで時刻が残ることを照らす
-- 時刻を残すのは `wait_blocking(token, None)` が `Ok` を返したときだけ。`poll` が回収した投入と、`on_complete` の callback が `Complete` を受けた投入は `Reclaimed` のまま
+- 時刻を残すのは `wait_blocking(token, None)` が `Ok` を返し、待ちの冒頭で投入が投入済みの表に残っていたときだけ。門を閉じずに投入した空の記録先は直ちに完了し、`submit` の末尾の回収で表から外れうるので、その後の待ちでは時刻が残らず `Reclaimed` になる。`poll` が回収した投入と、`on_complete` の callback が `Complete` を受けた投入は `Reclaimed` のまま
 
 ## Metal の試験との対応
 
