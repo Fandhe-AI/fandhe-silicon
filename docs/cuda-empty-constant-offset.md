@@ -58,3 +58,113 @@ cargo clippy -p fandhe-silicon-contract --all-targets --features backend-cuda,na
 ```
 
 device の無い環境では、device の要る試験は `ignored` と数えられる。device のある環境では `-- --ignored` を付けて流す。
+
+## 完了の条件の確かめ（3/3）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-813。ポインタのみ）。
+
+時点のコミット: `35f94fd2`。`docs/spec` の gitlink は `c4ee3ed818c59c8c453ffd15c8642bbc4910c2cb`。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| (1) | 試験の宣言 | `35f94fd2` の `crates/contract/src/backend_cuda.rs` の `dispatch_record_tests`・`dispatch_device_tests`・`dispatch_extent_tests`・`dispatch_extent_device_tests` に `grep -c` を当てる | 出力 (1) |
+| (2) | 試験の名前 | `git grep -n` で 4 本の名前を引く | 出力 (2) |
+| (3) | 頁の行 | `git grep -n -c` で上の対応の表の 4 本の名前を含む行を数える | 出力 (3) |
+| (4) | device に触らない試験と unsafe の個数テスト | `cargo test -p fandhe-silicon-contract` の 4 つの実行 | 出力 (4) |
+| (5) | 依存と unsafe の差 | `ac4829fe^ ac4829fe` と `0cd1423c^ 0cd1423c` の差、unsafe の行の数、`make deps-check` | 出力 (5) |
+| (6) | CI | 2/3 のマージを祖先に持つ main の push の run | 出力 (6) |
+
+`ac4829fe` は 1/3 の squash、`0cd1423c` は 2/3 の squash。(4) の `cargo test` と (5) の `make deps-check` は作業木（`c776606b`）で流した。
+
+出力 (1):
+
+```text
+$ git show 35f94fd2:crates/contract/src/backend_cuda.rs | awk '/^mod dispatch_record_tests \{$/{f=1} f{print} f&&/^}$/{f=0}' | grep -c '^[[:space:]]*#\[test\]'
+10
+$ （同じ module に '^[[:space:]]*#\[ignore' を当てる）
+0
+$ （dispatch_device_tests に '#\[test\]' を当てる）
+11
+$ （dispatch_device_tests に '#\[ignore' を当てる）
+11
+$ （dispatch_extent_tests に '#\[test\]' を当てる）
+4
+$ （dispatch_extent_tests に '#\[ignore' を当てる）
+0
+$ （dispatch_extent_device_tests に '#\[test\]' を当てる）
+4
+$ （dispatch_extent_device_tests に '#\[ignore' を当てる）
+4
+```
+
+出力 (2):
+
+```text
+$ git grep -n -e "fn record_names_the_first_empty_constant_when_several_are_empty(" -e "fn a_rejected_empty_constant_leaves_the_record_target_usable(" -e "fn an_offset_up_to_the_buffer_length_passes_and_one_more_is_rejected_with_its_slot(" -e "fn an_offset_past_the_buffer_is_rejected_before_recording(" 35f94fd2 -- crates/contract/src/backend_cuda.rs
+35f94fd2:crates/contract/src/backend_cuda.rs:14750:    fn record_names_the_first_empty_constant_when_several_are_empty() {
+35f94fd2:crates/contract/src/backend_cuda.rs:15353:    fn a_rejected_empty_constant_leaves_the_record_target_usable() {
+35f94fd2:crates/contract/src/backend_cuda.rs:15695:    fn an_offset_up_to_the_buffer_length_passes_and_one_more_is_rejected_with_its_slot() {
+35f94fd2:crates/contract/src/backend_cuda.rs:16550:    fn an_offset_past_the_buffer_is_rejected_before_recording() {
+```
+
+出力 (3):
+
+```text
+$ git grep -n -c -e "dispatch_record_tests::record_names_the_first_empty_constant_when_several_are_empty" -e "dispatch_device_tests::a_rejected_empty_constant_leaves_the_record_target_usable" -e "dispatch_extent_tests::an_offset_up_to_the_buffer_length_passes_and_one_more_is_rejected_with_its_slot" -e "dispatch_extent_device_tests::an_offset_past_the_buffer_is_rejected_before_recording" 35f94fd2 -- docs/cuda-empty-constant-offset.md
+35f94fd2:docs/cuda-empty-constant-offset.md:4
+```
+
+出力 (4):
+
+```text
+$ cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda::dispatch_record_tests 2>&1 | grep -E '^test result:|\.\.\. ignored, requires a CUDA device$'
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 328 filtered out; finished in 0.00s
+$ cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda::dispatch_extent_tests 2>&1 | grep -E '^test result:|\.\.\. ignored, requires a CUDA device$'
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 334 filtered out; finished in 0.00s
+$ cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait --lib -- backend_cuda::dispatch_device_tests backend_cuda::dispatch_extent_device_tests 2>&1 | grep -E '^test result:|\.\.\. ignored, requires a CUDA device$'
+（出力は 15 件の ignored の行と結果の行。次は足した 2 本の行と結果の行だけ）
+test backend_cuda::dispatch_device_tests::a_rejected_empty_constant_leaves_the_record_target_usable ... ignored, requires a CUDA device
+test backend_cuda::dispatch_extent_device_tests::an_offset_past_the_buffer_is_rejected_before_recording ... ignored, requires a CUDA device
+test result: ok. 0 passed; 0 failed; 15 ignored; 0 measured; 365 filtered out; finished in 0.00s
+$ cargo test -p fandhe-silicon-contract --features backend-cuda --test backend_cuda_unsafe_count 2>&1 | grep -E '^test result:'
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
+```
+
+出力 (5):
+
+```text
+$ git diff --stat ac4829fe^ ac4829fe -- Cargo.lock deps-approved.toml Cargo.toml crates/core crates/contract/Cargo.toml
+$ git diff --stat 0cd1423c^ 0cd1423c -- Cargo.lock deps-approved.toml Cargo.toml crates/core crates/contract/Cargo.toml
+$ git diff -U0 ac4829fe^ ac4829fe -- crates | grep '^[-+]' | grep -v -e '^--- ' -e '^+++ ' | grep -c 'unsafe' || true
+0
+$ git diff -U0 0cd1423c^ 0cd1423c -- crates | grep '^[-+]' | grep -v -e '^--- ' -e '^+++ ' | grep -c 'unsafe' || true
+0
+$ make deps-check 2>&1 | tail -1
+[deps-check.sh] ok: all dependency requirements are pinned to =x.y.z and match deps-approved.toml
+```
+
+出力 (6):
+
+```text
+$ gh run list --branch main --event push --commit 35f94fd2bc1602de3b32359b22a7af940f9af923 --workflow ci.yml --json databaseId --jq '.[].databaseId'
+48459782749
+$ gh run view 48459782749 --json conclusion,headSha,jobs --jq '.conclusion, .headSha, (.jobs[]|select(.name|test("^make (verify|deny)"))|"\(.name): \(.conclusion)")'
+success
+35f94fd2bc1602de3b32359b22a7af940f9af923
+make deny (cargo-deny): success
+make verify (fmt + clippy + test): success
+make verify + build-profiles (macos-latest): success
+$ gh run view 48459782749 --job 148857203418 --log | grep -oE 'test backend_cuda::dispatch_(record|device|extent|extent_device)_tests::(…4 本の名前…) \.\.\. (ok|ignored, requires a CUDA device)' | sort | uniq -c
+      2 test backend_cuda::dispatch_device_tests::a_rejected_empty_constant_leaves_the_record_target_usable ... ignored, requires a CUDA device
+      2 test backend_cuda::dispatch_extent_device_tests::an_offset_past_the_buffer_is_rejected_before_recording ... ignored, requires a CUDA device
+      6 test backend_cuda::dispatch_extent_tests::an_offset_up_to_the_buffer_length_passes_and_one_more_is_rejected_with_its_slot ... ok
+      6 test backend_cuda::dispatch_record_tests::record_names_the_first_empty_constant_when_several_are_empty ... ok
+```
+
+## 段
+
+| 段 | 内容 | Issue |
+| -- | ---- | ----- |
+| 1/3 | 空の定数と `offset` の拒否の試験を足す | #14593 |
+| 2/3 | 試験と入力の対応の頁を足す | #14594 |
+| 3/3 | 完了の条件の確かめ | #14595 |
