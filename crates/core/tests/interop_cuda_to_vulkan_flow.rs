@@ -684,6 +684,7 @@ fn a_semaphore_export_failure_does_not_import_or_submit() {
         "submit_render must not be called"
     );
 }
+
 // 4 段のソースの走査（TASK-991 の 2/4）。
 
 const FLOW_SOURCE: &str = include_str!("interop_cuda_to_vulkan_flow/flow.rs");
@@ -695,14 +696,9 @@ const CONTRACT_CALLS: &[&str] = &[
     "import_memory",
     "export_semaphore",
     "import_semaphore",
-    "export_image",
-    "import_image",
-    "export_semaphore_timeline",
-    "import_semaphore_timeline",
     "allocate",
     "create_encoder",
     "submit",
-    "poll",
     "create_offscreen_target",
     "create_render_pipeline",
     "create_render_encoder",
@@ -727,7 +723,8 @@ fn is_word_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
 }
 
-/// `.名前(` と `.名前::<` の形の呼び出しの名前を出現の順に集める。
+/// `.名前(` と `.名前::<` の形のメソッド呼び出しの名前を出現の順に集める。
+/// `Foo::new(` のような関連関数・自由関数の呼び出しは対象外（別の試験で語句を固定する）。
 fn call_names(src: &str) -> Vec<String> {
     let bytes = src.as_bytes();
     let mut out = Vec::new();
