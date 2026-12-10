@@ -1,6 +1,6 @@
 # CUDA の協調行列の GEMM の試験（TASK-88）の所在と本リポの現状
 
-TASK-88 の作業のうち、協調行列の GEMM の入力と CPU の参照を作る純粋な部品、カーネルと PTX の検査の部品の所在と、本リポで観測できる事実を置く。
+TASK-88 の作業のうち、協調行列の GEMM の入力と CPU の参照を作る純粋な部品、カーネルと PTX の検査の部品、`Ptx` の入力での投入と出力の書き出しの所在と、本リポで観測できる事実を置く。
 spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）。
 
 ## 記録の所在
@@ -14,7 +14,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 部品と試験 | `crates/contract/src/cuda_coopmat_device_tests.rs`（契約の crate の単体試験のビルドの中の module） | 下の「確かめ方」 |
 | 使う共通の部品 | core の `parity` の GEMM の入力・binary16・CPU の参照、`hash` の SHA-256、`ptx_search` の PTX の命令の検索（`MATRIX_MMA_INSTRUCTIONS`・`search`） | [gemm-test-inputs](gemm-test-inputs.md)・[sha256-hash](sha256-hash.md)・[ptx-instruction-search](ptx-instruction-search.md) |
 
-module は `crates/contract/src/lib.rs` で、単体試験のビルドの `backend-cuda`・`native-blocking-wait`・`test-support` の feature の組で有効になる。純粋な部品は device にも NVRTC にも触れない。`device` module は NVRTC（cudarc）を呼び、`#[ignore]` 付き。
+module は `crates/contract/src/lib.rs` で、単体試験のビルドの `backend-cuda`・`native-blocking-wait`・`test-support` の feature の組で有効になる。純粋な部品は device にも NVRTC にも触れない。`device` module は NVRTC（cudarc）を呼び、`Ptx` のパイプラインで投入して出力を書き出す。`#[ignore]` 付き。
 
 ## 入力と参照（1/5）
 
@@ -79,10 +79,38 @@ device に触らない試験（`pure_tests`）:
 
 `device` module の `nvrtc_ptx_of_the_two_kernels_carries_the_entry_and_a_matrix_mma_instruction`（`#[ignore]`）は、2 つのカーネルを NVRTC で PTX にして検査し、`kernel` の行と `kernels total=2` を出す。NVRTC の失敗は固定の文言で、ログは出さない。
 
+## 投入と出力の書き出し（3/5）
+
+| 部品 | 振る舞い |
+| ---- | -------- |
+| 出力先 | 環境変数 `FANDHE_COOPMAT_OUTPUT_DIR`。空・無しは `Missing`、UTF-8 でなければ `NotUnicode`、絶対パスでなければ `NotAbsolute`、既存のディレクトリでなければ `NotADirectory`。エラーの文言に値・パスは入らない |
+| ファイル名 | `<形>-<v1\|v2>-<入口名>.f32`（例 `sq512-v1-coopmat_gemm_direct.f32`） |
+| 書き出し | `create_new` で開く。既にあれば `AlreadyExists` で失敗し、上書きしない。名前が空、または `/`・`\`・`..` を含むときは `Io`。書いた後に `sync_all` |
+| 詰めた後の寸法 | `[m', k', n']` はカーネルの定数 slot 3〜5 に渡す。A は m'×k'×2、B は k'×n'×2、C は m'×n'×4 バイト。積と `u32` への変換は checked |
+| パイプライン | `Ptx` の入力で入口ごとに 1 つ。配置は slot 0〜2 が buffer（A・B・C）、slot 3〜5 が定数。v1・v2 で使い回す |
+| 投入 | `dispatch_ex` に起動の形を渡し、`submit`・`wait_blocking`・`poll` で完了を確かめてから C を `download_blocking` で読む。入口ごとに C を別に確保する |
+| 出力 | 読んだ M'×N' 全体の f32 を little endian でファイルに書き、同じバイト列の `output` の行を出す。値は比べない |
+
+流れ: 探索先と出力先の検査、2 つのカーネルの NVRTC と PTX の検査と `kernel` の行、device の取得、パイプライン 2 つ、v1・v2 それぞれで `input` の 4 行、A・B の upload、入口ごとの投入・書き出し・`output` の行、確保したバッファの解放（成否に関わらず）。
+
+形ごとの打ち切りの上限は、`sq512`・`odd37x41x53` が 120 秒、`sq2048` が 600 秒、`sq4096`・`rect4096x1024x4096` が 1800 秒。1 回の投入の完了待ちは 120 秒。
+
+追加の試験（`pure_tests`）:
+
+| 試験 | 照らす値 |
+| ---- | -------- |
+| `output_dir_value_must_be_a_unicode_absolute_path` | 無し・空・相対・非 UTF-8 の拒否と絶対パスの受理 |
+| `output_dir_must_be_an_existing_directory` | ディレクトリの受理、ファイルや消した後のパスの拒否 |
+| `output_file_name_joins_shape_kind_and_entry` | 名前の字句、20 個がすべて異なること |
+| `write_new_file_creates_the_file_and_refuses_to_overwrite` | 内容の一致、2 回目の拒否と内容の不変、不正な名前・無いディレクトリの拒否 |
+| `padded_dims_constants_and_bytes_follow_the_16_multiple_shape` | 詰めた後の寸法・定数・バイト数、形の番号の外の拒否 |
+
+`device` module の `#[ignore = "requires a CUDA device"]` の試験は形ごとに 1 本で、`ptx_pipelines_write_the_outputs_of_sq512`・`..._sq2048`・`..._sq4096`・`..._rect4096x1024x4096`・`..._odd37x41x53`。
+
 ## 確かめ方
 
 ```bash
 cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait,test-support --lib cuda_coopmat_device_tests
 ```
 
-19 件が通り、`ignored` は 1 件。`#[ignore]` の試験は `FANDHE_CUDA_INCLUDE_DIR` に `mma.h` のあるディレクトリの絶対パスを設定し、同じコマンドに `-- --ignored --nocapture` を付けて流す。
+24 件が通り、`ignored` は 6 件。`#[ignore]` の試験は `FANDHE_CUDA_INCLUDE_DIR` に `mma.h` のあるディレクトリの絶対パス、`FANDHE_COOPMAT_OUTPUT_DIR` に既存のディレクトリの絶対パスを設定し、同じコマンドに `-- --ignored --nocapture --test-threads=1` を付けて流す（6 件を 1 本ずつ直列に流し、出力の行を混ぜず、大きな形の資源の消費を重ねない）。
