@@ -766,10 +766,7 @@ fn call_names(src: &str) -> Vec<String> {
         while end < bytes.len() && is_word_byte(bytes[end]) {
             end += 1;
         }
-        let mut k = end;
-        while k < bytes.len() && bytes[k].is_ascii_whitespace() {
-            k += 1;
-        }
+        let k = skip_space_and_comments(src, end);
         if bytes.get(k) == Some(&b'(') || src[k..].starts_with("::<") {
             out.push(src[start..end].to_string());
         }
@@ -893,7 +890,7 @@ fn an_added_conf_call_counts_once() {
     assert_eq!(backend_term_line_count(&src, NAME_CHECK_CONF), 1);
 }
 
-// ドットの後の空白・コメントを挟んだ呼び出しも数える。
+// ドットの後・名前の後の空白・コメントを挟んだ呼び出しも数える。
 #[test]
 fn an_added_call_after_dot_whitespace_or_comment_counts_once() {
     for tail in [
@@ -901,6 +898,9 @@ fn an_added_call_after_dot_whitespace_or_comment_counts_once() {
         "x.\n    vendor_extension()",
         "x. /* c */ vendor_extension()",
         "x. // c\n vendor_extension()",
+        "x.vendor_extension /* c */ ()",
+        "x.vendor_extension // c\n ()",
+        "x.vendor_extension /* c */ ::<u8>()",
     ] {
         let src = format!("{FLOW_SOURCE}\n{tail};\n");
         assert_eq!(unlisted_call_count(&src), 1, "{tail}");
