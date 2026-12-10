@@ -3,7 +3,8 @@
 //! feature なしで動く。`#[non_exhaustive]` の型の `match` には `_` の腕が要る。
 
 use fandhe_silicon_core::execution::{
-    FunctionConstant, FunctionConstantValue, MslFloatFunctions, MslMathMode, PipelineInput,
+    CudaCOptions, FunctionConstant, FunctionConstantValue, MslFloatFunctions, MslMathMode,
+    PipelineInput,
 };
 
 /// variant ごとに入口名を取り出す（外の crate からの見え方の確認）。
@@ -17,7 +18,8 @@ fn entry_of<'a>(input: &PipelineInput<'a>) -> &'a str {
         | PipelineInput::Wgsl { entry_point, .. }
         | PipelineInput::MslSpecialized { entry_point, .. }
         | PipelineInput::MslWithOptions { entry_point, .. }
-        | PipelineInput::MslSpecializedWithOptions { entry_point, .. } => entry_point,
+        | PipelineInput::MslSpecializedWithOptions { entry_point, .. }
+        | PipelineInput::CudaCWithOptions { entry_point, .. } => entry_point,
         _ => "",
     }
 }
@@ -50,6 +52,11 @@ fn execution_source_variants_keep_fields() {
         PipelineInput::Wgsl {
             source: "w",
             entry_point: "e5",
+        },
+        PipelineInput::CudaCWithOptions {
+            source: "o",
+            entry_point: "e6",
+            options: CudaCOptions::new(),
         },
     ];
     for (i, input) in inputs.iter().enumerate() {
@@ -155,6 +162,44 @@ fn execution_msl_option_variants_keep_fields() {
             assert_eq!(function_constants.len(), 1);
             assert_eq!(math_mode, MslMathMode::Safe);
             assert_eq!(float_functions, MslFloatFunctions::Precise);
+        }
+        _ => panic!("unexpected variant"),
+    }
+}
+
+#[test]
+fn execution_cuda_c_options_defaults_and_setters() {
+    let d = CudaCOptions::new();
+    let e = CudaCOptions::default();
+    assert!(d.include_paths.is_empty() && e.include_paths.is_empty());
+    assert!(d.fmad && e.fmad);
+    assert_eq!((d.seed, e.seed), (None, None));
+
+    let paths = ["a", "b"];
+    let o = CudaCOptions::new()
+        .with_include_paths(&paths)
+        .with_fmad(false)
+        .with_seed(7);
+    assert_eq!(o.include_paths, &["a", "b"]);
+    assert!(!o.fmad);
+    assert_eq!(o.seed, Some(7));
+
+    let input = PipelineInput::CudaCWithOptions {
+        source: "src",
+        entry_point: "main",
+        options: o,
+    };
+    match &input {
+        PipelineInput::CudaCWithOptions {
+            source,
+            entry_point,
+            options,
+        } => {
+            assert_eq!(*source, "src");
+            assert_eq!(*entry_point, "main");
+            assert_eq!(options.include_paths, &["a", "b"]);
+            assert!(!options.fmad);
+            assert_eq!(options.seed, Some(7));
         }
         _ => panic!("unexpected variant"),
     }

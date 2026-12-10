@@ -102,6 +102,86 @@ pub struct FunctionConstant {
     pub value: FunctionConstantValue,
 }
 
+/// CUDA C のコンパイルの選択を持つ値。
+///
+/// include の探索先の並び・fmad の真偽・seed を保持するだけで、値の検査はしない。
+/// 既定は探索先が空・fmad が `true`・seed が `None`。`#[non_exhaustive]` なので、
+/// 外の crate は構造体式で作れず、[`CudaCOptions::new`]（または `Default`）と `with_*` で作る。
+///
+/// ```
+/// use fandhe_silicon_core::execution::CudaCOptions;
+///
+/// let d = CudaCOptions::new();
+/// assert!(d.include_paths.is_empty());
+/// assert!(d.fmad);
+/// assert_eq!(d.seed, None);
+///
+/// let o = CudaCOptions::new()
+///     .with_include_paths(&["inc"])
+///     .with_fmad(false)
+///     .with_seed(7);
+/// assert_eq!(o.include_paths, &["inc"]);
+/// assert!(!o.fmad);
+/// assert_eq!(o.seed, Some(7));
+/// ```
+///
+/// 外の crate からの構造体式は拒まれる。
+///
+/// ```compile_fail,E0639
+/// use fandhe_silicon_core::execution::CudaCOptions;
+///
+/// let _ = CudaCOptions { include_paths: &[], fmad: true, seed: None };
+/// ```
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct CudaCOptions<'a> {
+    /// include の探索先の並び。
+    pub include_paths: &'a [&'a str],
+    /// fmad（積和の融合）を許すか。
+    pub fmad: bool,
+    /// seed の値。指定が無ければ `None`。
+    pub seed: Option<u64>,
+}
+
+impl<'a> CudaCOptions<'a> {
+    /// 既定の値（探索先が空・fmad が `true`・seed が `None`）を作る。
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            include_paths: &[],
+            fmad: true,
+            seed: None,
+        }
+    }
+
+    /// include の探索先の並びを置き換えた値を返す。
+    #[must_use]
+    pub const fn with_include_paths(mut self, include_paths: &'a [&'a str]) -> Self {
+        self.include_paths = include_paths;
+        self
+    }
+
+    /// fmad の真偽を置き換えた値を返す。
+    #[must_use]
+    pub const fn with_fmad(mut self, fmad: bool) -> Self {
+        self.fmad = fmad;
+        self
+    }
+
+    /// seed を `Some(seed)` にした値を返す。
+    #[must_use]
+    pub const fn with_seed(mut self, seed: u64) -> Self {
+        self.seed = Some(seed);
+        self
+    }
+}
+
+impl Default for CudaCOptions<'_> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// パイプライン生成に渡す成果物と入口名の組。
 ///
 /// 各 variant は受け取る成果物の種類を表す。成果物と入口名は借用で、
@@ -182,6 +262,15 @@ pub enum PipelineInput<'a> {
         math_mode: MslMathMode,
         /// 浮動小数点関数の精度の選択。
         float_functions: MslFloatFunctions,
+    },
+    /// コンパイルの選択を伴う CUDA C のソース。
+    CudaCWithOptions {
+        /// CUDA C のソース文字列。
+        source: &'a str,
+        /// 入口の関数名。
+        entry_point: &'a str,
+        /// コンパイルの選択。
+        options: CudaCOptions<'a>,
     },
 }
 
@@ -276,11 +365,12 @@ mod tests {
             PipelineInput::MslSpecialized { .. } => 6,
             PipelineInput::MslWithOptions { .. } => 7,
             PipelineInput::MslSpecializedWithOptions { .. } => 8,
+            PipelineInput::CudaCWithOptions { .. } => 9,
         }
     }
 
     #[test]
-    fn execution_pipeline_input_has_nine_variants() {
+    fn execution_pipeline_input_has_ten_variants() {
         let e = "main";
         let fc: &[FunctionConstant] = &[];
         let inputs = [
@@ -325,13 +415,18 @@ mod tests {
                 math_mode: MslMathMode::Fast,
                 float_functions: MslFloatFunctions::Precise,
             },
+            PipelineInput::CudaCWithOptions {
+                source: "",
+                entry_point: e,
+                options: CudaCOptions::new(),
+            },
         ];
-        let mut seen = [false; 9];
+        let mut seen = [false; 10];
         for input in &inputs {
             seen[pipeline_index(input)] = true;
         }
         assert!(seen.iter().all(|s| *s));
-        assert_eq!(inputs.len(), 9);
+        assert_eq!(inputs.len(), 10);
     }
 
     #[test]
