@@ -4539,11 +4539,7 @@ impl CudaDevice {
     fn abandon_resolve_inflight(&self, buffers: &mut Buffers, inflight: ResolveInflight) -> bool {
         let confirmed = confirmed_after_record(
             || self.take_record("transfer_synchronize"),
-            || {
-                inflight.stream.synchronize().inspect_err(|e| {
-                    let _ = self.enter_lost_if_sticky("transfer_synchronize", e.0);
-                })
-            },
+            || self.synchronize_stream_observed(&inflight.stream, "transfer_synchronize"),
         );
         release_if(confirmed, inflight);
         if !confirmed {
@@ -5196,9 +5192,20 @@ impl CudaDevice {
         })
     }
 
-    /// stream を同期する。失敗が sticky error なら device をロストへ移す。試験のビルドでは `op` の名前の差し替えを当てる。
+    /// device の stream を同期する。`synchronize_stream_observed` の `self.stream` 版。
     fn synchronize_observed(&self, op: &'static str) -> Result<(), DriverError> {
-        let synced = self.stream.synchronize();
+        self.synchronize_stream_observed(&self.stream, op)
+    }
+
+    /// `stream` を同期する。失敗が sticky error なら device をロストへ移す。試験のビルドでは `op` の名前の差し替えを当てる。
+    ///
+    /// 解決の転送用の stream など `self.stream` 以外にも、同じ名前の差し替えを同じ形で当てるために stream を引数に取る。
+    fn synchronize_stream_observed(
+        &self,
+        stream: &CudaStream,
+        op: &'static str,
+    ) -> Result<(), DriverError> {
+        let synced = stream.synchronize();
         #[cfg(test)]
         let synced = self.injection.apply(op, synced);
         synced.inspect_err(|e| {
