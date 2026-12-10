@@ -35,6 +35,7 @@ pub const UNCAPTURED_RETENTION_LIMIT: usize = 64;
 /// 捕捉されなかったエラーの口を持つ側が実装するトレイト。`dyn` で使える。
 pub trait UncapturedErrorNotify {
     /// 捕捉されなかったエラーを受ける関数を登録する。登録済みなら置き換える。
+    /// 旧関数の実行中に置き換えても、実行中の呼びは旧関数で自分の列を最後まで渡す。
     fn set_uncaptured_error_callback(&self, callback: UncapturedErrorCallback);
 
     /// 持っていた値を古い順に返し、上限を超えて数えただけの件数を返す。どちらも空にする。
