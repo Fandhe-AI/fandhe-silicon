@@ -61,7 +61,7 @@ TASK-271 の作業を進めるにあたり、記録の所在と本リポの現�
 
 型・メソッド・種類の名前は仮。コードと公開テストが示す事実だけを置く。
 
-- `fault::stub::FaultStub`: 背後実装を持たない試験用のスタブ。`FaultHooks` を実装し、`Send + Sync`。`simulate_device_lost` は 1 回目だけ理由を記録し、登録済みのコールバックを lock の外で 1 回呼ぶ。2 回目以降は `Ok` を返すだけで、理由も回数も変えない。コールバックが未登録のとき `lost_callback_count` は 0 のまま。`arm_gate`・`open_gate` は門の状態の記録だけで、何度呼んでも `Ok`。`simulate_runtime_error` は既定の実装のまま。`ValidationIntake` も実装し、`simulate_validation_report` は登録された関数へ `ValidationFailed` を届ける（device はロストしない）。届けた数は `validation_delivered_count` で読める
+- `fault::stub::FaultStub`: 背後実装を持たない試験用のスタブ。`FaultHooks` を実装し、`Send + Sync`。`simulate_device_lost` は 1 回目だけ理由を記録し、登録済みのコールバックを lock の外で 1 回呼ぶ。2 回目以降は `Ok` を返すだけで、理由も回数も変えない。コールバックが未登録のとき `lost_callback_count` は 0 のまま。`arm_gate`・`open_gate` は門の状態の記録だけで、何度呼んでも `Ok`。`simulate_runtime_error` は既定の実装のまま。`ValidationIntake` も実装し、`simulate_validation_report` は `ValidationFailed` を、呼んだスレッドの `Validation` の範囲、登録済みの検証の口、捕捉されなかったエラーの口（未登録なら保持）の順で、最初に受けるところへ届ける（device はロストしない）。範囲が受けたときは登録した関数を呼ばず、`validation_delivered_count` も増えない（`crates/core/src/fault/stub.rs` の `mod tests` の `open_validation_scope_captures_before_both_callbacks`・`mismatched_scopes_fall_through_to_validation_callback`）。検証の口が受けた数は `validation_delivered_count` で読める
 - `fault::decorator::FaultInjecting<D>` と `FaultScript`（`non_exhaustive`。`PassThrough`・`CompletionUnknown`）: 包む型は型引数 `D` で、`Device` の実装に限らない。内側の呼び出しはクロージャで受ける。`wait_blocking_with` は `CompletionUnknown` で内側を呼ばず `Err(ContractError::Timeout)`、`poll_ex_with` は内側を呼ばず `CompletionStateEx::Unknown` を返す。`PassThrough` は内側の値をそのまま返す。`FaultHooks` の 4 つの口は内側へそのまま渡す
 - 試験: `crates/core/tests/fault_stub_lost.rs`・`fault_decorator_completion_unknown.rs`
 - 確かめ方: `cargo test -p fandhe-silicon-core --features fault-injection`

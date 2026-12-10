@@ -208,6 +208,7 @@ mod tests {
         assert!(is_validation(&got, "a"));
         assert!(vlog.lock().unwrap().is_empty());
         assert!(ulog.lock().unwrap().is_empty());
+        assert_eq!(stub.validation_delivered_count(), 0);
         assert_eq!(stub.take_uncaptured_errors(), (vec![], 0));
     }
 
