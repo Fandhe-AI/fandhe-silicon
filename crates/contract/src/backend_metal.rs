@@ -11655,9 +11655,9 @@ trait TimestampSamplePass {
     type Encoder;
     /// 標本の取り先（開始の添字だけ、終了は取らない）を設定する。
     fn attach(&self, sample_buffer: &Self::SampleBuffer, start_index: usize);
-    /// 設定した取り先を持つ encoder を開く。
-    fn open(&self) -> Option<Self::Encoder>;
-    /// 何も積まずに閉じる。
+    /// 設定した取り先を持つ encoder を開く。開けなければ失敗した呼び出しの名前を返す。
+    fn open(&self) -> Result<Self::Encoder, &'static str>;
+    /// 標本を書かせる小さな仕事を積んで閉じる。
     fn close(&self, encoder: Self::Encoder);
 }
 
@@ -11669,13 +11669,11 @@ fn encode_timestamp_sample<P: TimestampSamplePass>(
     index: usize,
 ) -> Result<(), ContractError> {
     pass.attach(sample_buffer, index);
-    let Some(encoder) = pass.open() else {
-        return Err(ContractError::BackendFailure {
-            op: "submit",
-            backend: BackendKind::Metal,
-            detail: "blitCommandEncoderWithDescriptor returned None".into(),
-        });
-    };
+    let encoder = pass.open().map_err(|call| ContractError::BackendFailure {
+        op: "submit",
+        backend: BackendKind::Metal,
+        detail: format!("{call} returned None"),
+    })?;
     pass.close(encoder);
     Ok(())
 }
@@ -12813,9 +12811,9 @@ mod timestamp_record_tests {
                 .borrow_mut()
                 .push(format!("attach {sample_buffer} {start_index}"));
         }
-        fn open(&self) -> Option<u8> {
+        fn open(&self) -> Result<u8, &'static str> {
             self.calls.borrow_mut().push("open".into());
-            self.can_open.then_some(1)
+            self.can_open.then_some(1).ok_or("fakeOpen")
         }
         fn close(&self, _encoder: u8) {
             self.calls.borrow_mut().push("close".into());
@@ -12844,7 +12842,7 @@ mod timestamp_record_tests {
             Err(ContractError::BackendFailure {
                 op: "submit",
                 backend: BackendKind::Metal,
-                detail: "blitCommandEncoderWithDescriptor returned None".into(),
+                detail: "fakeOpen returned None".into(),
             })
         );
         assert_eq!(*pass.calls.borrow(), ["attach set 0", "open"]);
@@ -17211,10 +17209,14 @@ mod imp {
         },
     }
 
-    /// 標本の取り先を持つ空の blit encoder を、command buffer に開いて閉じる実物。
+    /// 標本の取り先を持つ blit encoder を、command buffer に開いて閉じる実物。
+    ///
+    /// 何も積まない encoder は Apple GPU が標本を書かないことがあるので、4 バイトの 0 埋めを 1 つ積む。
+    /// 0 埋めの宛先は encoder が参照するので、command buffer が完了まで保つ。この型は開いてから閉じるまでだけ持つ。
     struct MetalSamplePass<'a> {
         buffer: &'a CommandBuffer,
         descriptor: RefCell<Option<Retained<MTLBlitPassDescriptor>>>,
+        scratch: RefCell<Option<MetalBuffer>>,
     }
 
     impl<'a> MetalSamplePass<'a> {
@@ -17222,8 +17224,18 @@ mod imp {
             Self {
                 buffer,
                 descriptor: RefCell::new(None),
+                scratch: RefCell::new(None),
             }
         }
+    }
+
+    /// 標本を書かせる 0 埋めの宛先を作る。device の buffer の表には載せない、1 つの command buffer の中だけの 4 バイト。
+    ///
+    /// 利用者の buffer の確保（`allocate`）とは別で、command buffer が完了まで参照を保つ。
+    fn new_sample_scratch(buffer: &CommandBuffer) -> Option<MetalBuffer> {
+        buffer
+            .device()
+            .newBufferWithLength_options(4, MTLResourceOptions::StorageModePrivate)
     }
 
     impl TimestampSamplePass for MetalSamplePass<'_> {
@@ -17251,13 +17263,35 @@ mod imp {
             *self.descriptor.borrow_mut() = Some(descriptor);
         }
 
-        fn open(&self) -> Option<Self::Encoder> {
-            let descriptor = self.descriptor.borrow_mut().take()?;
-            self.buffer.blitCommandEncoderWithDescriptor(&descriptor)
+        fn open(&self) -> Result<Self::Encoder, &'static str> {
+            let descriptor = self
+                .descriptor
+                .borrow_mut()
+                .take()
+                .ok_or("blitCommandEncoderWithDescriptor (attach is missing)")?;
+            // 確保できなければ encoder を開かず、呼び出し側が `BackendFailure` にする。
+            let scratch =
+                new_sample_scratch(self.buffer).ok_or("sample scratch buffer allocation")?;
+            let encoder = self
+                .buffer
+                .blitCommandEncoderWithDescriptor(&descriptor)
+                .ok_or("blitCommandEncoderWithDescriptor")?;
+            *self.scratch.borrow_mut() = Some(scratch);
+            Ok(encoder)
         }
 
         fn close(&self, encoder: Self::Encoder) {
-            encode_transfers(&encoder, Vec::new());
+            let scratch = self.scratch.borrow_mut().take();
+            let transfers = scratch
+                .map(|buffer| {
+                    vec![PreparedTransfer::Clear {
+                        buffer,
+                        offset: 0,
+                        size: 4,
+                    }]
+                })
+                .unwrap_or_default();
+            encode_transfers(&encoder, transfers);
         }
     }
 
