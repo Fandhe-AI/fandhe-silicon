@@ -12,7 +12,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 項目 | 事実 | 確かめ方 |
 | ---- | ---- | -------- |
 | 流しの本体 | `crates/contract/src/dispatch_flow.rs` の `run_repeated`（単体試験のビルドの中だけ。背後実装に依らない） | `git grep -n "fn run_repeated" -- crates/contract/src/dispatch_flow.rs` |
-| 純粋な部品と単体試験 | `crates/contract/src/cuda_multi_dispatch_device_tests.rs` | `git grep -n "fn " -- crates/contract/src/cuda_multi_dispatch_device_tests.rs` |
+| 純粋な部品と単体試験 | 背後実装によらない部品と単体試験は `crates/contract/src/multi_dispatch_test_shared.rs`（Metal の試験と共有）、CUDA C のカーネルと入口の単体試験は `crates/contract/src/cuda_multi_dispatch_device_tests.rs` | `git grep -n "fn " -- crates/contract/src/multi_dispatch_test_shared.rs crates/contract/src/cuda_multi_dispatch_device_tests.rs` |
 | mod の条件 | `lib.rs` の `#[cfg(all(test, feature = "backend-cuda", feature = "native-blocking-wait", feature = "test-support", not(target_arch = "wasm32")))]` | `git grep -n -B8 "mod cuda_multi_dispatch_device_tests" -- crates/contract/src/lib.rs` |
 | device の要る試験 | 同ファイルの `device` module（`#[ignore = "requires a CUDA device"]`） | `git grep -n "ignore = \"requires a CUDA device\"" -- crates/contract/src/cuda_multi_dispatch_device_tests.rs` |
 | 関連 | [cuda-dispatch-record](cuda-dispatch-record.md)・[cuda-command-submit](cuda-command-submit.md)・[cuda-wait-blocking](cuda-wait-blocking.md)・[metal-multi-dispatch-submit](metal-multi-dispatch-submit.md) | 同左 |
@@ -89,7 +89,7 @@ dispatch-count n=<N> outcome=<match|mismatch|failed:<種類>>
 
 出力は固定の語と種類だけで、値とハンドルの識別子を出さない。
 
-device に触れない単体試験（module `pure_tests`）との対応。
+device に触れない単体試験（`multi_dispatch_test_shared::pure_tests` と `cuda_multi_dispatch_device_tests::pure_tests`）との対応。以下の確かめの記録は、共通の module へ切り出す前の `71957d4a` の時点のもの。
 
 | 試験 | 断言 |
 | ---- | ---- |

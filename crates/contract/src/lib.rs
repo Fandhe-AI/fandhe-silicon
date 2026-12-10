@@ -90,6 +90,21 @@ mod metal_gpu_timing_dispatch_device_tests;
 #[cfg(all(test, feature = "backend-metal", feature = "test-support"))]
 mod metal_batch_topk_device_tests;
 
+// Metal と CUDA の多段投入の試験が共有する、背後実装によらない純粋な部品とその単体試験（TASK-637・TASK-639 のポインタ）。
+#[cfg(all(
+    test,
+    feature = "test-support",
+    any(
+        feature = "backend-metal",
+        all(
+            feature = "backend-cuda",
+            feature = "native-blocking-wait",
+            not(target_arch = "wasm32")
+        )
+    )
+))]
+mod multi_dispatch_test_shared;
+
 // 同じカーネルを同じ記録先に N 回記録して 1 回で投入する試験とその純粋な部品（TASK-637 のポインタ）。
 #[cfg(all(test, feature = "backend-metal", feature = "test-support"))]
 mod metal_multi_dispatch_device_tests;
