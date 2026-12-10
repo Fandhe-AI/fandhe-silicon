@@ -181,7 +181,7 @@ mod tests {
 
     type Log = Arc<Mutex<Vec<ContractError>>>;
 
-    fn recorder() -> (Log, Box<dyn FnMut(ContractError) + Send>) {
+    fn recorder() -> (Log, ValidationCallback) {
         let log: Log = Arc::default();
         let l = Arc::clone(&log);
         (log, Box::new(move |e| l.lock().unwrap().push(e)))
