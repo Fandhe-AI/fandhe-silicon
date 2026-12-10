@@ -12,7 +12,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 項目 | 事実 | 確かめ方 |
 | ---- | ---- | -------- |
 | 流しの本体 | `crates/contract/src/dispatch_flow.rs` の `run_repeated`（単体試験のビルドの中だけ） | `git grep -n "fn run_repeated" -- crates/contract/src/dispatch_flow.rs` |
-| 純粋な部品と単体試験 | `crates/contract/src/metal_multi_dispatch_device_tests.rs` | `git grep -n "fn " -- crates/contract/src/metal_multi_dispatch_device_tests.rs` |
+| 純粋な部品と単体試験 | 背後実装によらない部品と単体試験は `crates/contract/src/multi_dispatch_test_shared.rs`（CUDA の試験と共有）、MSL と入口の単体試験は `crates/contract/src/metal_multi_dispatch_device_tests.rs` | `git grep -n "fn " -- crates/contract/src/multi_dispatch_test_shared.rs crates/contract/src/metal_multi_dispatch_device_tests.rs` |
 | mod の条件 | `lib.rs` の `#[cfg(all(test, feature = "backend-metal", feature = "test-support"))]` | `git grep -n -B1 "mod metal_multi_dispatch_device_tests" -- crates/contract/src/lib.rs` |
 | device の要る試験 | 同ファイルの module `device`（`#[cfg(all(target_os = "macos", feature = "native-blocking-wait"))]`） | `git grep -n -A1 "ignore = \"touches the Metal device" -- crates/contract/src/metal_multi_dispatch_device_tests.rs` |
 | 共通の控えと照らし | [metal-dispatch-bindings](metal-dispatch-bindings.md) | 同左 |
@@ -47,7 +47,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | ---- | ---- |
 | `dispatch_flow::pure_tests::the_same_kernel_is_recorded_n_times_in_one_submit` | N = 1・8 で出力が各要素 + N、`CallProbe::finish` が `Match`、解放していないバッファ 0・dispatch N・投入 1。2 回目のパイプラインの作成を失敗させても成功する |
 | `dispatch_flow::pure_tests::the_repeated_run_rejects_zero_and_frees_on_every_failure` | 0 回は確保の前に断る。手順ごとの失敗で上の語が返り、解放していないバッファは 0 |
-| `metal_multi_dispatch_device_tests::pure_tests` | 参照・回数の検査・判定・期待する記録の列・使い回す数・起動の形・MSL の入口が 1 つ |
+| `multi_dispatch_test_shared::pure_tests`・`metal_multi_dispatch_device_tests::pure_tests` | 参照・回数の検査・判定・期待する記録の列・使い回す数・起動の形（共通の module）と、MSL の入口が 1 つ（Metal の module） |
 
 ## N=1 と N=8 の device の要る試験（2/4）
 
@@ -84,7 +84,7 @@ dispatch-count n=<N> outcome=<match|mismatch|failed:<kind>>
 - 契約のエラーの語の一覧（`CONTRACT_KINDS`）に無い失敗（流しの本体が作る固定の語・空・未知の語）と、種類が取れない失敗は `Mismatch`
 - 全部一致したら `Match`
 
-device に触れない単体試験（`metal_multi_dispatch_device_tests::pure_tests`）。
+device に触れない単体試験（`multi_dispatch_test_shared::pure_tests` と `metal_multi_dispatch_device_tests::pure_tests`）。
 
 | 試験 | 断言 |
 | ---- | ---- |
@@ -104,7 +104,7 @@ Linux でも流れる、device に触れない試験。
 
 ```bash
 cargo test -p fandhe-silicon-contract --features backend-metal,native-blocking-wait,test-support \
-  --lib -- dispatch_flow metal_multi_dispatch_device_tests::pure_tests
+  --lib -- dispatch_flow multi_dispatch_test_shared::pure_tests metal_multi_dispatch_device_tests::pure_tests
 ```
 
 macOS 向けの型検査。
@@ -137,7 +137,7 @@ cargo test --release -p fandhe-silicon-contract --features backend-metal,native-
 | # | 確かめ | コマンド | 結果 |
 | - | ------ | -------- | ---- |
 | 1 | device の要る試験の名前と宣言の数 | `git grep -n 'fn <名前>' 1928182c -- crates/contract/src/metal_multi_dispatch_device_tests.rs`、`grep -cE '^\s*#\[ignore' crates/contract/src/metal_multi_dispatch_device_tests.rs` | `one_dispatch_in_one_submit_matches_reference`・`eight_dispatches_in_one_submit_match_reference`・`dispatch_count_grows_in_one_submit_until_first_failure` の 3 本が引け、行頭の `#[ignore` は 3 件（`--ignored` は付けていない） |
-| 2 | device に触れない試験 | `cargo test -p fandhe-silicon-contract --features backend-metal,native-blocking-wait,test-support --lib -- dispatch_flow metal_multi_dispatch_device_tests::pure_tests` | 48 passed; 0 failed、終了コード 0（`dispatch_flow` の `the_same_kernel_is_recorded_n_times_in_one_submit`・`the_repeated_run_rejects_zero_and_frees_on_every_failure` と `pure_tests` を含む） |
+| 2 | device に触れない試験 | `cargo test -p fandhe-silicon-contract --features backend-metal,native-blocking-wait,test-support --lib -- dispatch_flow multi_dispatch_test_shared::pure_tests metal_multi_dispatch_device_tests::pure_tests` | 48 passed; 0 failed、終了コード 0（`dispatch_flow` の `the_same_kernel_is_recorded_n_times_in_one_submit`・`the_repeated_run_rejects_zero_and_frees_on_every_failure` と `pure_tests` を含む） |
 | 3 | 型検査と lint | `cargo clippy -p fandhe-silicon-contract --all-targets --all-features -- -D warnings`、`cargo clippy -p fandhe-silicon-contract --target aarch64-apple-darwin --features backend-metal,native-blocking-wait,test-support --lib --tests -- -D warnings` | 2 本とも終了コード 0 |
 | 4 | 依存 | `make deps-check`、1/4・2/4・3/4 のマージの各 squash（`7624425e`・`c44ae915`・`b40f25f7`）で `git diff --stat <squash>^ <squash> -- Cargo.lock deps-approved.toml crates/contract/Cargo.toml` | 終了コード 0、3 つとも差分 0 行 |
 | 5 | unsafe | 3 つの squash それぞれで `git diff -U0 <squash>^ <squash> -- crates` の追加・削除行のうち `unsafe` を含む行の数、`cargo test -p fandhe-silicon-contract --all-features --test backend_metal_unsafe_count` | 3 つとも 0 行、試験は 1 passed |
