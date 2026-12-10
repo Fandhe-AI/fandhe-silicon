@@ -113,4 +113,4 @@ device に触らない試験（`pure_tests`）:
 cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait,test-support --lib cuda_coopmat_device_tests
 ```
 
-24 件が通り、`ignored` は 6 件。`#[ignore]` の試験は `FANDHE_CUDA_INCLUDE_DIR` に `mma.h` のあるディレクトリの絶対パス、`FANDHE_COOPMAT_OUTPUT_DIR` に既存のディレクトリの絶対パスを設定し、同じコマンドに `-- --ignored --nocapture` を付けて流す。
+24 件が通り、`ignored` は 6 件。`#[ignore]` の試験は `FANDHE_CUDA_INCLUDE_DIR` に `mma.h` のあるディレクトリの絶対パス、`FANDHE_COOPMAT_OUTPUT_DIR` に既存のディレクトリの絶対パスを設定し、同じコマンドに `-- --ignored --nocapture --test-threads=1` を付けて流す（6 件を 1 本ずつ直列に流し、出力の行を混ぜず、大きな形の資源の消費を重ねない）。
