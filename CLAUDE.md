@@ -226,7 +226,7 @@ fandhe-silicon/
 ├── docs/metal-artifact-hooks.md  # Metal の成果物の検査の口（`artifact-inspection` の裏の `ArtifactHooks`）の所在と、本リポの現状の事実・共通の crate の口（1/8）・パスとファイルの部品（2/8）・Metal の上書き（3/8）・device の要る試験（3/8〜7/8）・完了の条件の確かめ（8/8）・段の表（TASK-492）・宣言つきで archive から作る口（TASK-497 の 1/6）
 ├── docs/metal-dispatch-record.md  # Metal の dispatch の記録（TASK-775）の所在と、本リポの現状の事実・記録の前の検査（1/5）・最後に使った投入と解放の保留（2/5）・記録と積み（3/5）・device の要る試験（4/5）・完了の条件の確かめ（5/5）・段の表・今の値の補い（base f433877）・今の値の補い（base 2847d3c）・今の値の補い（base 075fb6da）・今の値の補い（base 36d319c8）・今の値の補い（base 420345fa）
 ├── docs/metal-dispatch-checked.md  # Metal の投入の前の検査の上書き（TASK-436）の所在と、本リポの現状の事実・上書きの振る舞い（1/5）・宣言の照らしの関数の試験（2/5）・device の要る試験（3/5・4/5）・完了の条件の確かめ（5/5）・段の表・今の値の補い（base 2847d3c）
-├── docs/metal-create-pipeline-checked.md  # Metal の背後実装の宣言とカーネル引数を突き合わせてからのパイプラインの生成（TASK-435）の所在と、本リポの現状の事実・2 つの入口の順・比べ・device に触らない試験・device の要る試験・完了の条件の確かめ（5/5）・コンパイルの数えと dtype の対応の全組の試験（TASK-570 の 1/4）
+├── docs/metal-create-pipeline-checked.md  # Metal の背後実装の宣言とカーネル引数を突き合わせてからのパイプラインの生成（TASK-435）の所在と、本リポの現状の事実・2 つの入口の順・比べ・device に触らない試験・device の要る試験・完了の条件の確かめ（5/5）・コンパイルの数えと dtype の対応の全組の試験（TASK-570 の 1/4）・`MslWithOptions` の入力での C2 の試験（TASK-570 の 2/4）
 ├── docs/metal-constant-total.md  # Metal の定数の上限と合計の検査（TASK-431）の所在と、本リポの現状の事実・振る舞い・試験
 ├── docs/metal-function-constant-check.md  # Metal の必須の function constant の検査（TASK-490）の所在と、本リポの現状の事実・振る舞い・試験・実行時に受けた GEMM の入口の定数なしの入力の試験（2/3）・完了の条件の確かめ（3/3）
 ├── docs/metal-dispatch-check.md  # Metal の背後実装の dispatch の記録時の照らし（TASK-776）の所在と、本リポの現状の事実・dispatch_dims の 0 と上限の照らし（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）
@@ -274,7 +274,7 @@ fandhe-silicon/
 ├── docs/metal-buffer-copy-clear.md  # バッファのコピーとクリアの記録の操作と Metal の背後実装（TASK-610）の所在と、本リポの現状の事実・記録の操作の口（1/4）・Metal の記録と投入（2/4）・device の要る試験（3/4）・用途で拒むときの下位の API の呼び出し・完了の条件の確かめ（4/4）・今の値の補い（base 925c4f7）・今の値の補い（base 5b71dda）・今の値の補い（base fc164b7）・今の値の補い（base 420345fa）
 ├── docs/metal-cache-key-fields.md  # Metal のキャッシュキーの function constant の値と版の欄の試験（TASK-502）の所在と、本リポの現状の事実・キャッシュキーの function constant の値と版の欄の試験（1/2）・完了の条件の確かめ（2/2）
 ├── docs/metal-metallib-repro.md  # Metal の metallib の作成の再現の試験（TASK-498）の所在・部品と直列の試験（1/4）・並行の試験（2/4）
-├── docs/metal-device-lost.md  # Metal の背後実装の模擬のロストの後の操作の拒否と作り直し（TASK-186）の所在と、本リポの現状の事実・ロストの後の操作の拒否（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）・今の値の補い（base c1cf679）・今の値の補い（base 3ae802a0）・今の値の補い（base 78b65718）・ロストの後の解放の保留の回収（TASK-322）
+├── docs/metal-device-lost.md  # Metal の背後実装の模擬のロストの後の操作の拒否と作り直し（TASK-186）の所在と、本リポの現状の事実・ロストの後の操作の拒否（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）・今の値の補い（base c1cf679）・今の値の補い（base 3ae802a0）・今の値の補い（base 78b65718）・ロストの後の解放の保留の回収（TASK-322）・門で止めた投入と完了の callback を残した明示の破棄（TASK-281）
 ├── docs/metal-on-complete.md  # Metal の背後実装の完了の通知と検証の報告の受け口（TASK-595）の所在と、本リポの現状の事実・検証の報告の受け口の登録（1/3）・ロストの後の on_complete の device の要る試験（2/3）・完了の条件の確かめ（3/3）
 ├── docs/metal-runtime-error.md  # Metal の背後実装の `simulate_runtime_error`（TASK-280）の所在と、本リポの現状の事実・device の要る試験（2/3）・完了の条件の確かめ（3/3）・回収の前後の値と失敗の記録（TASK-562）・完了の条件の確かめ（TASK-562 の 2/2）
 ├── docs/metal-fault-gate.md  # Metal の背後実装の試験用の門と遅延解放の試験（TASK-319）の所在と、本リポの現状の事実・門の仕込みと開け（1/4）・device の要る試験（2/4）・遅延解放の device の要る試験（3/4）・完了の条件の確かめ（4/4）・今の値の補い（base 6e269d6b）
@@ -348,6 +348,7 @@ fandhe-silicon/
 ├── docs/cuda-texture-create.md  # CUDA の背後実装のテクスチャの作成（TASK-409）の所在と、本リポの現状の事実・テクスチャの作成と破棄と作成の鍵（1/3）
 ├── docs/cuda-dispatch-checked.md  # CUDA の背後実装の `dispatch_checked` の宣言の照らしと `dispatch_ex` の呼び出しの数の試験（TASK-533）の所在と、本リポの現状の事実・`dispatch_ex` を数える包みと GEMM の M=0 の宣言の試験（1/2）・C5・C6・C7・C8 のあふれの違反の試験（2/2）
 ├── docs/cuda-dispatch-operand-check.md  # CUDA の背後実装の dispatch の宣言の照らしの device の要る試験（TASK-459）の所在と、本リポの現状の事実・容量不足の C4 と上限の C8 の試験（1/3）・存在しないハンドルを束縛した M=0 と C5〜C8 のあふれの試験（2/3）・完了の条件の確かめ（3/3）
+├── docs/cuda-checked-entry-record.md  # CUDA の `create_pipeline_checked`・`create_pipeline_checked_with_requirements`・`dispatch_checked` の入口の入力と試験の対応（TASK-812）の所在・入口ごとの入力と試験の対応（4/6）
 ├── docs/vulkan-device-request.md  # Vulkan の背後実装の device の取得・診断（TASK-159）の所在と、本リポの現状の事実・request の検査（1/5）・device の取得と診断（2/5）・初期化の失敗の差し込み（3/5）・device の要る試験（4/5）・完了の条件の確かめ（5/5）・今の値の補い（base 048a922c）・今の値の補い（base 6c0ebb63）・今の値の補い（base b57d039）・今の値の補い（base 9f0e958）・今の値の補い（base 652158d）・今の値の補い（base 3fa3b4d）・今の値の補い（base a39582f）・今の値の補い（base 370c0e4）・今の値の補い（base fc164b7）・今の値の補い（base 420345fa）・今の値の補い（base 5ac58233）
 ├── docs/vulkan-command-submit.md  # Vulkan の背後実装の投入（TASK-598）の所在と、本リポの現状の事実・記録先の集合と submit（1/5）・投入の完了の問い合わせ（2/5）・複数の記録先の一括投入（3/5）・投入の device の要る試験（4/5）・完了の条件の確かめ（5/5）・段・今の値の補い（base 3fa3b4d）・今の値の補い（base 370c0e4）・今の値の補い（base fc164b7）・今の値の補い（base 8da468ea）・今の値の補い（base 5ac58233）
 ├── docs/vulkan-request-no-fallback.md  # Vulkan の背後実装の request の組み合わせの検査と、ほかの背後実装の provider を呼ばないことの試験（TASK-284）の所在と、本リポの現状の事実・組み合わせの検査の試験（1/3）・ほかの背後実装の provider を呼ばないことの試験（2/3）・完了の条件の確かめ（3/3）・今の値の補い（base 420345fa）

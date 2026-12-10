@@ -22300,6 +22300,86 @@ mod imp {
             }
         }
 
+        /// `MslWithOptions` の入力での C2 の照らし（TASK-570 のポインタ）。
+        mod checked_with_options {
+            use super::*;
+            use fandhe_silicon_core::execution::{DType, OperandSpec};
+
+            const RELU_MSL: &str = "#include <metal_stdlib>\n\
+                        using namespace metal;\n\
+                        kernel void relu_f32(device const float* x [[buffer(0)]],\n\
+                                            device float* y [[buffer(1)]],\n\
+                                            constant uint& len [[buffer(2)]],\n\
+                                            uint gid [[thread_position_in_grid]]) {\n\
+                            if (gid >= len) { return; }\n\
+                            y[gid] = x[gid] > 0.0f ? x[gid] : 0.0f;\n\
+                        }\n";
+
+            fn spec<'a>(
+                slot: u32,
+                dtype: DType,
+                shape: &'a [u64],
+                stride: &'a [i64],
+            ) -> OperandSpec<'a> {
+                OperandSpec {
+                    slot,
+                    dtype,
+                    shape,
+                    stride,
+                    alignment: 4,
+                }
+            }
+
+            // BIND-46
+            /// TASK-570 のポインタ。数学モード Safe の入力で、合う宣言は通り、dtype だけ違う宣言は C2 で拒否され表が変わらない。
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn msl_with_options_safe_passes_matching_and_rejects_dtype_mismatch_by_c2() {
+                let device = new_device();
+                let calls = || device.compile_function_calls.load(Ordering::SeqCst);
+                let table = || device.lock_pipelines().map.len();
+                let input = || PipelineInput::MslWithOptions {
+                    source: RELU_MSL,
+                    entry_point: "relu_f32",
+                    math_mode: MslMathMode::Safe,
+                };
+                let layout = BindingLayout::new(vec![0, 1, 2]);
+                let matching = [
+                    spec(0, DType::F32, &[8], &[1]),
+                    spec(1, DType::F32, &[8], &[1]),
+                    spec(2, DType::U32, &[1], &[1]),
+                ];
+                let (calls0, table0) = (calls(), table());
+                device
+                    .create_pipeline_checked(input(), &layout, &matching)
+                    .expect("matching declaration builds");
+                assert_eq!(calls(), calls0 + 1);
+                assert_eq!(table(), table0 + 1);
+
+                let slot0_u32 = [
+                    spec(0, DType::U32, &[8], &[1]),
+                    spec(1, DType::F32, &[8], &[1]),
+                    spec(2, DType::U32, &[1], &[1]),
+                ];
+                let slot2_i32 = [
+                    spec(0, DType::F32, &[8], &[1]),
+                    spec(1, DType::F32, &[8], &[1]),
+                    spec(2, DType::I32, &[1], &[1]),
+                ];
+                for declared in [&slot0_u32, &slot2_i32] {
+                    let (calls1, table1) = (calls(), table());
+                    match device.create_pipeline_checked(input(), &layout, declared) {
+                        Err(ContractError::InvalidArgument(m)) => {
+                            assert!(m.starts_with("C2:"), "{m}");
+                        }
+                        other => panic!("unexpected: {:?}", other.map(|_| ())),
+                    }
+                    assert_eq!(calls(), calls1 + 1);
+                    assert_eq!(table(), table1);
+                }
+            }
+        }
+
         /// reflection 付きの生成が表を変えずに値を返すことの確認（ART-89 のポインタ）。
         mod reflection {
             use super::*;
