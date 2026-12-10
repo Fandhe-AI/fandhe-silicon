@@ -92,3 +92,132 @@ cargo test -p fandhe-silicon-contract --features backend-cuda,fault-injection --
 ```bash
 cargo test -p fandhe-silicon-contract --features backend-cuda,fault-injection --lib release_backlog_device_tests::zeroing_is_read_at_two_points_over_ten_thousand_rounds -- --ignored --nocapture
 ```
+
+## 完了の条件の確かめ（4/4）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-563。ポインタのみ）。
+
+時点のコミット: `82d6a5b0`。`docs/spec` の gitlink は `c4ee3ed818c59c8c453ffd15c8642bbc4910c2cb`。
+
+1/4・2/4・3/4 の squash は、それぞれ `01b2e9c7`・`a4374dbe`・`dd27fc19`。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| (1) | 試験の宣言の数 | module `release_backlog_device_tests` の行頭の `#[test]`・`#[ignore` を module の終わりまでで `grep -c` で数える | 下の出力 (1) |
+| (2) | 補助と試験の宣言 | 補助の型・関数と 6 本の試験を `git grep -n` で 1 つずつ引く。module の中の関数は module を切り出した出力に `grep -n` を当てる | 下の出力 (2) |
+| (3) | 足した宣言の数 | 1/4・2/4 の squash の差分の `+` 行の `#[test]`・`#[ignore`・補助の宣言を数える | 下の出力 (3) |
+| (4) | device に触らない試験 | `--lib release_backlog_device_tests` を流す | 下の出力 (4) |
+| (5) | 依存の差 | 3 つの squash のそれぞれの `Cargo.lock`・`deps-approved.toml`・`Cargo.toml` の差分 | 下の出力 (5) |
+| (6) | unsafe の差 | 3 つの squash のそれぞれの差分の `+`・`-` 行の `unsafe` を数える | 下の出力 (6) |
+| (7) | CI | `dd27fc19` を祖先に持つ main の push の run のジョブの conclusion と headSha、`verify` のログの `ignored` の行 | 下の出力 (7) |
+
+出力 (1):
+
+```text
+$ awk '/^mod release_backlog_device_tests \{$/{f=1} f{print} f&&/^}$/{exit}' crates/contract/src/backend_cuda.rs | grep -c '^[[:space:]]*#\[test\]'
+9
+$ awk '/^mod release_backlog_device_tests \{$/{f=1} f{print} f&&/^}$/{exit}' crates/contract/src/backend_cuda.rs | grep -c '^[[:space:]]*#\[ignore'
+4
+```
+
+出力 (2):
+
+```text
+$ git grep -n "fn submitted(d" -- crates
+crates/contract/src/backend_cuda.rs:12956:    fn submitted(d: &CudaDevice) -> u64 {
+crates/contract/src/backend_vulkan.rs:9180:    fn submitted(d: &VulkanDevice) -> u64 {
+$ git grep -n "fn zeroing(d" -- crates
+crates/contract/src/backend_cuda.rs:12961:    fn zeroing(d: &CudaDevice) -> usize {
+$ git grep -n "struct RoundSample" -- crates
+crates/contract/src/backend_cuda.rs:12967:    struct RoundSample {
+$ git grep -n "struct Maxima" -- crates
+crates/contract/src/backend_cuda.rs:12991:    struct Maxima {
+$ (module の中の行) grep -n -E 'fn held\(|fn new\(|fn total\(|fn record\(|fn line\(|^    impl '
+66:    fn held(d: &CudaDevice) -> u64 {
+91:    impl RoundSample {
+93:        fn new(held: u64, submitted: u64, zeroing: usize) -> Self {
+102:        fn total(&self) -> u64 {
+118:    impl Maxima {
+120:        fn record(&mut self, s: RoundSample) {
+132:        fn line(&self) -> String {
+$ git grep -n "fn maxima_keep_the_largest_value_of_each_count" -- crates
+crates/contract/src/backend_cuda.rs:13233:    fn maxima_keep_the_largest_value_of_each_count() {
+$ git grep -n "fn the_line_shows_each_non_zero_field_in_its_place" -- crates
+crates/contract/src/backend_cuda.rs:13246:    fn the_line_shows_each_non_zero_field_in_its_place() {
+$ git grep -n "fn total_is_the_sum_of_the_table_count_and_the_zeroing_count" -- crates
+crates/contract/src/backend_cuda.rs:13260:    fn total_is_the_sum_of_the_table_count_and_the_zeroing_count() {
+$ git grep -n "fn zeroing_samples_count_only_non_zero_zeroing" -- crates
+crates/contract/src/backend_cuda.rs:13268:    fn zeroing_samples_count_only_non_zero_zeroing() {
+$ git grep -n "fn the_line_has_the_fixed_shape" -- crates
+crates/contract/src/backend_cuda.rs:13280:    fn the_line_has_the_fixed_shape() {
+$ git grep -n "fn zeroing_is_read_at_two_points_over_ten_thousand_rounds" -- crates
+crates/contract/src/backend_cuda.rs:13294:    fn zeroing_is_read_at_two_points_over_ten_thousand_rounds() {
+```
+
+出力 (3):
+
+```text
+$ git diff -U0 01b2e9c7^..01b2e9c7 -- crates | grep -c '^+[[:space:]]*#\[test\]'
+5
+$ git diff -U0 01b2e9c7^..01b2e9c7 -- crates | grep -c '^+[[:space:]]*#\[ignore'
+0
+$ git diff -U0 a4374dbe^..a4374dbe -- crates | grep -c '^+[[:space:]]*#\[test\]'
+1
+$ git diff -U0 a4374dbe^..a4374dbe -- crates | grep -c '^+[[:space:]]*#\[ignore'
+1
+$ git diff -U0 01b2e9c7^..01b2e9c7 -- crates | grep -E '^\+[[:space:]]*(fn|struct|impl) '
++    struct RoundSample {
++    impl RoundSample {
++        fn new(held: u64, submitted: u64, zeroing: usize) -> Self {
++        fn total(&self) -> u64 {
++    struct Maxima {
++    impl Maxima {
++        fn record(&mut self, s: RoundSample) {
++        fn line(&self) -> String {
++    fn maxima_keep_the_largest_value_of_each_count() {
++    fn the_line_shows_each_non_zero_field_in_its_place() {
++    fn total_is_the_sum_of_the_table_count_and_the_zeroing_count() {
++    fn zeroing_samples_count_only_non_zero_zeroing() {
++    fn the_line_has_the_fixed_shape() {
+```
+
+出力 (4):
+
+```text
+$ cargo test -p fandhe-silicon-contract --features backend-cuda,fault-injection --lib release_backlog_device_tests
+running 9 tests
+test result: ok. 5 passed; 0 failed; 4 ignored; 0 measured; 385 filtered out; finished in 0.00s
+```
+
+出力 (5):
+
+```text
+$ git diff --stat 01b2e9c7^..01b2e9c7 -- Cargo.lock deps-approved.toml Cargo.toml '**/Cargo.toml'
+$ git diff --stat a4374dbe^..a4374dbe -- Cargo.lock deps-approved.toml Cargo.toml '**/Cargo.toml'
+$ git diff --stat dd27fc19^..dd27fc19 -- Cargo.lock deps-approved.toml Cargo.toml '**/Cargo.toml'
+```
+
+出力 (6):
+
+```text
+$ git diff -U0 01b2e9c7^..01b2e9c7 | grep '^[-+]' | grep -v -e '^--- ' -e '^+++ ' | grep -c unsafe
+0
+$ git diff -U0 a4374dbe^..a4374dbe | grep '^[-+]' | grep -v -e '^--- ' -e '^+++ ' | grep -c unsafe
+0
+$ git diff -U0 dd27fc19^..dd27fc19 | grep '^[-+]' | grep -v -e '^--- ' -e '^+++ ' | grep -c unsafe
+0
+```
+
+出力 (7):
+
+```text
+$ gh run view 48447760961 --json conclusion,headSha,jobs --jq '"\(.conclusion) \(.headSha)", (.jobs[]|select(.name|test("verify|deny"))|"\(.name) \(.conclusion)")'
+success dd27fc194b1a61ba73c056d9c87fbb8c665b35ea
+make verify (fmt + clippy + test) success
+make deny (cargo-deny) success
+make verify + build-profiles (macos-latest) success
+$ git merge-base --is-ancestor dd27fc19 dd27fc194b1a61ba73c056d9c87fbb8c665b35ea && echo yes
+yes
+$ gh run view 48447760961 --job 148815862582 --log | grep -oE 'test backend_cuda::release_backlog_device_tests::zeroing_is_read_at_two_points_over_ten_thousand_rounds \.\.\. ignored, requires a CUDA device' | sort | uniq -c
+      2 test backend_cuda::release_backlog_device_tests::zeroing_is_read_at_two_points_over_ten_thousand_rounds ... ignored, requires a CUDA device
+```
