@@ -756,9 +756,122 @@ fn skip_space_and_comments(src: &str, mut k: usize) -> usize {
     }
 }
 
+/// コメントと文字列・文字リテラルの中身を空白に置き換えた写し（改行は残す）。
+fn blank_comments_and_literals(src: &str) -> String {
+    let c: Vec<char> = src.chars().collect();
+    let mut out = String::with_capacity(src.len());
+    let blank = |ch: char| if ch == '\n' { '\n' } else { ' ' };
+    let mut i = 0;
+    while i < c.len() {
+        let at = |k: usize, n: usize| c.get(k + n).copied();
+        if c[i] == '/' && at(i, 1) == Some('/') {
+            while i < c.len() && c[i] != '\n' {
+                out.push(' ');
+                i += 1;
+            }
+        } else if c[i] == '/' && at(i, 1) == Some('*') {
+            // ブロックコメントは入れ子にできるので深さを数える。
+            let mut depth = 0;
+            while i < c.len() {
+                if c[i] == '/' && at(i, 1) == Some('*') {
+                    depth += 1;
+                    out.push_str("  ");
+                    i += 2;
+                } else if c[i] == '*' && at(i, 1) == Some('/') {
+                    depth -= 1;
+                    out.push_str("  ");
+                    i += 2;
+                    if depth == 0 {
+                        break;
+                    }
+                } else {
+                    out.push(blank(c[i]));
+                    i += 1;
+                }
+            }
+        } else if c[i] == 'r' && (i == 0 || !is_ident_continue(c[i - 1])) && {
+            let mut j = i + 1;
+            while c.get(j) == Some(&'#') {
+                j += 1;
+            }
+            c.get(j) == Some(&'"')
+        } {
+            // raw 文字列 `r#"..."#`。
+            let mut hashes = 0;
+            out.push('r');
+            i += 1;
+            while c.get(i) == Some(&'#') {
+                hashes += 1;
+                out.push('#');
+                i += 1;
+            }
+            out.push('"');
+            i += 1;
+            while i < c.len() {
+                if c[i] == '"' && (1..=hashes).all(|n| c.get(i + n) == Some(&'#')) {
+                    out.push('"');
+                    out.extend(std::iter::repeat_n('#', hashes));
+                    i += 1 + hashes;
+                    break;
+                }
+                out.push(blank(c[i]));
+                i += 1;
+            }
+        } else if c[i] == '"' {
+            out.push('"');
+            i += 1;
+            while i < c.len() && c[i] != '"' {
+                if c[i] == '\\' && i + 1 < c.len() {
+                    out.push(' ');
+                    i += 1;
+                }
+                out.push(blank(c[i]));
+                i += 1;
+            }
+            if i < c.len() {
+                out.push('"');
+                i += 1;
+            }
+        } else if c[i] == '\'' && at(i, 1) == Some('\\') {
+            // エスケープ付きの文字リテラル（`'\''` を含む）。
+            out.push_str("' ");
+            i += 2;
+            while i < c.len() && c[i] != '\'' {
+                out.push(' ');
+                if c[i] == '\\' && i + 1 < c.len() {
+                    out.push(' ');
+                    i += 1;
+                }
+                i += 1;
+            }
+        } else if c[i] == '\'' && at(i, 2) == Some('\'') {
+            // 1 文字の文字リテラル（ライフタイムは当たらない）。
+            out.push_str("' '");
+            i += 3;
+        } else {
+            out.push(c[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
+/// 識別子の先頭になれる文字（Unicode の識別子と `_`）。
+fn is_ident_start(c: char) -> bool {
+    c == '_' || c.is_alphabetic()
+}
+
+/// 識別子の続きになれる文字。
+fn is_ident_continue(c: char) -> bool {
+    c == '_' || c.is_alphanumeric()
+}
+
 /// `.名前(` と `.名前::<` の形のメソッド呼び出しの名前を出現の順に集める。
+/// コメントと文字列の中は数えない。名前は Unicode の識別子も認識する。
 /// `Foo::new(` のような関連関数・自由関数の呼び出しは対象外（別の試験で語句を固定する）。
-fn call_names(src: &str) -> Vec<String> {
+fn call_names(raw: &str) -> Vec<String> {
+    let blanked = blank_comments_and_literals(raw);
+    let src = blanked.as_str();
     let bytes = src.as_bytes();
     let mut out = Vec::new();
     let mut i = 0;
@@ -771,23 +884,19 @@ fn call_names(src: &str) -> Vec<String> {
         let mut start = skip_space_and_comments(src, i + 1);
         // raw 識別子 `r#名前` は接頭辞を除いた名前で数える。
         if src[start..].starts_with("r#")
-            && bytes
-                .get(start + 2)
-                .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_')
+            && src[start + 2..].chars().next().is_some_and(is_ident_start)
         {
             start += 2;
         }
-        let starts_name = bytes
-            .get(start)
-            .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_');
-        if !starts_name {
+        if !src[start..].chars().next().is_some_and(is_ident_start) {
             i += 1;
             continue;
         }
-        let mut end = start;
-        while end < bytes.len() && is_word_byte(bytes[end]) {
-            end += 1;
-        }
+        let end = start
+            + src[start..]
+                .char_indices()
+                .find(|(_, ch)| !is_ident_continue(*ch))
+                .map_or(src.len() - start, |(n, _)| n);
         let k = skip_space_and_comments(src, end);
         // `::` と `<` の間の空白・コメントも読み飛ばす。
         let is_turbofish = bytes[k..].starts_with(b"::")
@@ -887,6 +996,20 @@ fn the_flow_source_has_no_backend_names_or_listed_words() {
 fn an_added_unlisted_call_counts_once() {
     let src = format!("{FLOW_SOURCE}\nx.export_semaphore_vendor_ext(\n");
     assert_eq!(unlisted_call_count(&src), 1);
+}
+
+// 非 ASCII の名前の呼び出しも一覧外として数える。
+#[test]
+fn an_added_non_ascii_call_counts_once() {
+    let src = format!("{FLOW_SOURCE}\nx.追加操作();\ny.r#café_op();\n");
+    assert_eq!(unlisted_call_count(&src), 2);
+}
+
+// コメントと文字列の中の呼び出しは数えない。
+#[test]
+fn calls_inside_comments_and_strings_are_not_counted() {
+    let src = "// x.vendor_ext()\n/* y.vendor_ext() /* z.a() */ */\nlet s = \"w.vendor_ext()\";\nlet r = r#\"q.vendor_ext()\"#;\nlet c = '\"'; a.submit();\n";
+    assert_eq!(call_names(src), vec!["submit".to_string()]);
 }
 
 // 背後実装の種別の行を 1 つ足すと件数が 1 になる。
