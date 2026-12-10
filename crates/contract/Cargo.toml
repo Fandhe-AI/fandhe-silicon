@@ -170,6 +170,10 @@ name = "backend_cuda_submit"
 required-features = ["backend-cuda"]
 
 [[test]]
+name = "backend_cuda_texture"
+required-features = ["backend-cuda", "fault-injection"]
+
+[[test]]
 name = "backend_cuda_wait_blocking"
 required-features = ["backend-cuda", "fault-injection", "native-blocking-wait"]
 
