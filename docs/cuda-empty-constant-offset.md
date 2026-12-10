@@ -26,7 +26,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | `requirement_dispatch_device_tests` | `#[cfg(all(test, feature = "fault-injection"))]` | `backend-cuda,fault-injection` |
 | `cuda_dispatch_checked_device_tests` の `device` | `lib.rs` 側が `#[cfg(all(test, feature = "backend-cuda", feature = "native-blocking-wait", feature = "test-support", not(target_arch = "wasm32")))]` | `backend-cuda,native-blocking-wait,test-support` |
 
-device の要る試験には `#[ignore = "requires a CUDA device"]` が付き、本体を別のスレッドで流して 30 秒以内に終わらなければ失敗とする。
+device の要る試験には `#[ignore = "requires a CUDA device"]` が付き、本体を別のスレッドで流して 一定の時間以内に終わらなければ失敗とする。時間の上限は `backend_cuda.rs` の試験では 30 秒、`cuda_dispatch_checked_device_tests.rs` の `device` では 60 秒。
 
 ## 試験と入力の対応
 
@@ -53,6 +53,7 @@ cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda
 cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda::dispatch_extent_tests
 cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait --lib -- backend_cuda::dispatch_device_tests backend_cuda::dispatch_extent_device_tests
 cargo test -p fandhe-silicon-contract --features backend-cuda,fault-injection --lib backend_cuda::requirement_dispatch_device_tests
+cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait,test-support --lib cuda_dispatch_checked_device_tests
 cargo clippy -p fandhe-silicon-contract --all-targets --features backend-cuda,native-blocking-wait,fault-injection,test-support -- -D warnings
 ```
 
