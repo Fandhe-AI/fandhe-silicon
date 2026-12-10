@@ -177,3 +177,124 @@ cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wa
 ```
 
 device に触らない試験は通り、`#[ignore]` の試験は ignored になる。device の要る試験は、ここでは流さない。
+
+## 完了の条件の確かめ（6/6）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-812。ポインタのみ）。
+
+時点のコミットは `b36097cf70aeebfcdd1315af99c8e9640e525304`（4/6 のマージ。親は `fde92323f1b2a2c9e5dc36d796ea49fa774cff0f`）。
+1/6 のマージは `7c94aa7316d7584437f7aac9531b2607348a3092`（親は `e7fb188cecd7da763aa5a9774971bb39a47bc517`）、2/6 のマージは `e7fb188cecd7da763aa5a9774971bb39a47bc517`（親は `c9cb6ec53c19bee62fc69d1b162e6e0438621376`）、3/6 のマージは `996e74a6d28c52b28e546982a5aa6da67a728a9a`（親は `01b2e9c70ef8aa0233d0ae46dbe22984920e8f27`）。
+4/6 の commit の main の push の CI（run `48442139784`）は全体が `success` で、Linux のジョブ（`make verify (fmt + clippy + test)`、job `148797374812`）の `make verify` の段が (3) の出力を持つ。macOS のジョブ（`make verify + build-profiles (macos-latest)`、job `148800033593`）も `success`。この run は 1/6 から 4/6 までの試験と頁を含む。
+試験の名前と件数は `git grep` で `b36097cf` から、差は `git show` で commit ごとに引いた。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| 1 | 試験の名前 | この頁の表の試験の名前を重複なしで並べ、`git grep -n -e "fn <名前>(" … b36097cf -- crates/contract/src/backend_cuda.rs crates/contract/src/cuda_dispatch_checked_device_tests.rs` で引く | 名前 44 本に対し 44 行。`backend_cuda.rs` が 28 行、`cuda_dispatch_checked_device_tests.rs` が 16 行 |
+| 2 | `#[ignore = "requires a CUDA device"]` の行 | 上の 44 行それぞれの `fn` の行の直前の行を `git show b36097cf:<ファイル>` で見る | 直前の行に付くのは 30 本。残る 14 本は `declared_param_tests` の 12 本と `pure_tests` の 2 本で、device に触らない |
+| 3 | device の無い環境の実行 | 上の run の Linux のジョブの `make verify` の段のうち、44 本の名前の行 | `ok` が 14 本（`declared_param_tests` の 12 本・`pure_tests` の 2 本）、`ignored, requires a CUDA device` が 30 本 |
+| 4 | unsafe | 1/6〜3/6 の commit ごとに `git show -U0 --format= <commit> -- crates` の `+`・`-` の行で `unsafe` を含むものを数える。`git show --stat --format= <commit> -- crates/contract/tests/backend_cuda_unsafe_count.rs` | 3 commit とも 0 行。個数の試験のファイルの差は出力なし |
+| 5 | 依存の記録 | `git show --stat --format= <commit> -- Cargo.toml Cargo.lock deps-approved.toml crates/*/Cargo.toml` | 1/6〜3/6 とも出力なし |
+| 6 | 変えたファイル | `git show --stat --format= <commit>` | 1/6 は `crates/contract/src/backend_cuda.rs` に 60 行の追加、2/6 は `crates/contract/src/cuda_dispatch_checked_device_tests.rs` に 56 行の追加、3/6 は `backend_cuda.rs` に 66 行の追加。消した行は 0。4/6 は `CLAUDE.md`・`README.md`・この頁の 3 ファイルだけ |
+| 7 | main の push の CI | `gh run view 48442139784 --json conclusion,headSha,jobs` | `conclusion` は `success`、`headSha` は `b36097cf70aeebfcdd1315af99c8e9640e525304`。`PR title (Conventional Commits)` の `skipped` 以外のジョブは `success` |
+
+device の要る試験は `--ignored` を付けていない。
+
+(1) の出力（`fn` の行だけ）。
+
+```text
+b36097cf:crates/contract/src/backend_cuda.rs:10861:    fn declared_count_mismatch_is_rejected_and_adds_no_pipeline() {
+b36097cf:crates/contract/src/backend_cuda.rs:10874:    fn dimension_mismatch_is_rejected_and_adds_no_pipeline() {
+b36097cf:crates/contract/src/backend_cuda.rs:10891:    fn rejection_comes_before_the_input_is_classified() {
+b36097cf:crates/contract/src/backend_cuda.rs:10908:    fn matching_declaration_creates_a_pipeline_of_this_device() {
+b36097cf:crates/contract/src/backend_cuda.rs:10960:    fn matching_declaration_with_ptx_input_creates_a_pipeline_of_this_device() {
+b36097cf:crates/contract/src/backend_cuda.rs:10987:    fn with_requirements_declared_count_mismatch_is_rejected_and_adds_no_pipeline() {
+b36097cf:crates/contract/src/backend_cuda.rs:11007:    fn with_requirements_dimension_mismatch_is_rejected_and_adds_no_pipeline() {
+b36097cf:crates/contract/src/backend_cuda.rs:11031:    fn with_requirements_matching_declaration_creates_a_pipeline_of_this_device() {
+b36097cf:crates/contract/src/backend_cuda.rs:20123:    fn a_buffer_param_is_eight_bytes() {
+b36097cf:crates/contract/src/backend_cuda.rs:20129:    fn the_three_kernels_match_their_declarations() {
+b36097cf:crates/contract/src/backend_cuda.rs:20147:    fn the_entry_test_declarations_pass_c1_and_c3() {
+b36097cf:crates/contract/src/backend_cuda.rs:20165:    fn param_offsets_are_not_compared() {
+b36097cf:crates/contract/src/backend_cuda.rs:20172:    fn an_eight_byte_m_is_rejected() {
+b36097cf:crates/contract/src/backend_cuda.rs:20183:    fn a_count_mismatch_is_rejected() {
+b36097cf:crates/contract/src/backend_cuda.rs:20208:    fn declarations_are_ordered_by_slot() {
+b36097cf:crates/contract/src/backend_cuda.rs:20230:    fn duplicate_slots_keep_the_given_order() {
+b36097cf:crates/contract/src/backend_cuda.rs:20245:    fn a_constant_matches_its_declared_bytes() {
+b36097cf:crates/contract/src/backend_cuda.rs:20268:    fn an_overflowing_declaration_matches_only_a_buffer() {
+b36097cf:crates/contract/src/backend_cuda.rs:20281:    fn the_c2_gate_names_the_entry() {
+b36097cf:crates/contract/src/backend_cuda.rs:20304:    fn a_declared_type_is_not_compared_only_the_byte_size() {
+b36097cf:crates/contract/src/backend_cuda.rs:20419:    fn the_three_kernels_pass_the_checked_entry() {
+b36097cf:crates/contract/src/backend_cuda.rs:20447:    fn an_eight_byte_m_is_rejected_and_adds_no_pipeline() {
+b36097cf:crates/contract/src/backend_cuda.rs:20464:    fn the_entry_with_requirements_also_rejects_an_eight_byte_m() {
+b36097cf:crates/contract/src/backend_cuda.rs:20486:    fn a_declaration_shorter_than_the_kernel_is_rejected() {
+b36097cf:crates/contract/src/backend_cuda.rs:20510:    fn an_old_driver_is_unsupported_before_compiling() {
+b36097cf:crates/contract/src/backend_cuda.rs:20542:    fn a_declaration_of_another_type_with_the_same_bytes_passes_the_checked_entry() {
+b36097cf:crates/contract/src/backend_cuda.rs:20586:    fn a_ptx_input_with_a_count_mismatch_is_rejected_before_loading() {
+b36097cf:crates/contract/src/backend_cuda.rs:20609:    fn a_ptx_input_with_a_dimension_mismatch_is_rejected_before_loading() {
+b36097cf:crates/contract/src/cuda_dispatch_checked_device_tests.rs:260:    fn counting_queue_counts_dispatch_ex_reached_through_the_default_body() {
+b36097cf:crates/contract/src/cuda_dispatch_checked_device_tests.rs:285:    fn the_cuda_backend_does_not_override_dispatch_checked() {
+b36097cf:crates/contract/src/cuda_dispatch_checked_device_tests.rs:376:    fn a_gemm_declared_with_a_zero_row_count_is_rejected_by_c8_without_calling_dispatch_ex() {
+b36097cf:crates/contract/src/cuda_dispatch_checked_device_tests.rs:588:    fn c5_rejects_an_offset_that_is_not_a_multiple_of_the_declared_alignment() {
+b36097cf:crates/contract/src/cuda_dispatch_checked_device_tests.rs:623:    fn c6_rejects_a_constant_whose_length_differs_from_the_declaration() {
+b36097cf:crates/contract/src/cuda_dispatch_checked_device_tests.rs:666:    fn c7_rejects_undeclared_and_repeated_slots() {
+b36097cf:crates/contract/src/cuda_dispatch_checked_device_tests.rs:738:    fn c8_rejects_a_required_size_that_overflows_u64() {
+b36097cf:crates/contract/src/cuda_dispatch_checked_device_tests.rs:772:    fn operand_c4_rejects_a_binding_smaller_than_the_declared_bytes() {
+b36097cf:crates/contract/src/cuda_dispatch_checked_device_tests.rs:804:    fn operand_c8_rejects_a_declaration_one_byte_over_max_buffer_bytes() {
+b36097cf:crates/contract/src/cuda_dispatch_checked_device_tests.rs:845:    fn operand_c8_accepts_a_declaration_of_exactly_max_buffer_bytes_and_c4_stops_it() {
+b36097cf:crates/contract/src/cuda_dispatch_checked_device_tests.rs:940:    fn operand_c8_rejects_a_zero_row_declaration_bound_to_a_missing_buffer_handle() {
+b36097cf:crates/contract/src/cuda_dispatch_checked_device_tests.rs:971:    fn operand_c5_rejects_a_misaligned_offset_bound_to_a_missing_buffer_handle() {
+b36097cf:crates/contract/src/cuda_dispatch_checked_device_tests.rs:1003:    fn operand_c6_rejects_a_constant_length_mismatch_with_a_missing_buffer_handle() {
+b36097cf:crates/contract/src/cuda_dispatch_checked_device_tests.rs:1043:    fn operand_c7_rejects_undeclared_and_repeated_slots_with_a_missing_buffer_handle() {
+b36097cf:crates/contract/src/cuda_dispatch_checked_device_tests.rs:1112:    fn operand_c8_rejects_an_overflowing_size_bound_to_a_missing_buffer_handle() {
+b36097cf:crates/contract/src/cuda_dispatch_checked_device_tests.rs:1143:    fn operand_c4_counts_the_remaining_capacity_after_the_offset() {
+```
+
+(3) の出力（CI のログの時刻とジョブ名の前置きを省き、44 本の名前の行を名前の順に並べた）。
+
+```text
+test backend_cuda::checked_pipeline_device_tests::declared_count_mismatch_is_rejected_and_adds_no_pipeline ... ignored, requires a CUDA device
+test backend_cuda::checked_pipeline_device_tests::dimension_mismatch_is_rejected_and_adds_no_pipeline ... ignored, requires a CUDA device
+test backend_cuda::checked_pipeline_device_tests::matching_declaration_creates_a_pipeline_of_this_device ... ignored, requires a CUDA device
+test backend_cuda::checked_pipeline_device_tests::matching_declaration_with_ptx_input_creates_a_pipeline_of_this_device ... ignored, requires a CUDA device
+test backend_cuda::checked_pipeline_device_tests::rejection_comes_before_the_input_is_classified ... ignored, requires a CUDA device
+test backend_cuda::checked_pipeline_device_tests::with_requirements_declared_count_mismatch_is_rejected_and_adds_no_pipeline ... ignored, requires a CUDA device
+test backend_cuda::checked_pipeline_device_tests::with_requirements_dimension_mismatch_is_rejected_and_adds_no_pipeline ... ignored, requires a CUDA device
+test backend_cuda::checked_pipeline_device_tests::with_requirements_matching_declaration_creates_a_pipeline_of_this_device ... ignored, requires a CUDA device
+test backend_cuda::declared_param_device_tests::a_declaration_of_another_type_with_the_same_bytes_passes_the_checked_entry ... ignored, requires a CUDA device
+test backend_cuda::declared_param_device_tests::a_declaration_shorter_than_the_kernel_is_rejected ... ignored, requires a CUDA device
+test backend_cuda::declared_param_device_tests::a_ptx_input_with_a_count_mismatch_is_rejected_before_loading ... ignored, requires a CUDA device
+test backend_cuda::declared_param_device_tests::a_ptx_input_with_a_dimension_mismatch_is_rejected_before_loading ... ignored, requires a CUDA device
+test backend_cuda::declared_param_device_tests::an_eight_byte_m_is_rejected_and_adds_no_pipeline ... ignored, requires a CUDA device
+test backend_cuda::declared_param_device_tests::an_old_driver_is_unsupported_before_compiling ... ignored, requires a CUDA device
+test backend_cuda::declared_param_device_tests::the_entry_with_requirements_also_rejects_an_eight_byte_m ... ignored, requires a CUDA device
+test backend_cuda::declared_param_device_tests::the_three_kernels_pass_the_checked_entry ... ignored, requires a CUDA device
+test backend_cuda::declared_param_tests::a_buffer_param_is_eight_bytes ... ok
+test backend_cuda::declared_param_tests::a_constant_matches_its_declared_bytes ... ok
+test backend_cuda::declared_param_tests::a_count_mismatch_is_rejected ... ok
+test backend_cuda::declared_param_tests::a_declared_type_is_not_compared_only_the_byte_size ... ok
+test backend_cuda::declared_param_tests::an_eight_byte_m_is_rejected ... ok
+test backend_cuda::declared_param_tests::an_overflowing_declaration_matches_only_a_buffer ... ok
+test backend_cuda::declared_param_tests::declarations_are_ordered_by_slot ... ok
+test backend_cuda::declared_param_tests::duplicate_slots_keep_the_given_order ... ok
+test backend_cuda::declared_param_tests::param_offsets_are_not_compared ... ok
+test backend_cuda::declared_param_tests::the_c2_gate_names_the_entry ... ok
+test backend_cuda::declared_param_tests::the_entry_test_declarations_pass_c1_and_c3 ... ok
+test backend_cuda::declared_param_tests::the_three_kernels_match_their_declarations ... ok
+test cuda_dispatch_checked_device_tests::device::a_gemm_declared_with_a_zero_row_count_is_rejected_by_c8_without_calling_dispatch_ex ... ignored, requires a CUDA device
+test cuda_dispatch_checked_device_tests::device::c5_rejects_an_offset_that_is_not_a_multiple_of_the_declared_alignment ... ignored, requires a CUDA device
+test cuda_dispatch_checked_device_tests::device::c6_rejects_a_constant_whose_length_differs_from_the_declaration ... ignored, requires a CUDA device
+test cuda_dispatch_checked_device_tests::device::c7_rejects_undeclared_and_repeated_slots ... ignored, requires a CUDA device
+test cuda_dispatch_checked_device_tests::device::c8_rejects_a_required_size_that_overflows_u64 ... ignored, requires a CUDA device
+test cuda_dispatch_checked_device_tests::device::operand_c4_counts_the_remaining_capacity_after_the_offset ... ignored, requires a CUDA device
+test cuda_dispatch_checked_device_tests::device::operand_c4_rejects_a_binding_smaller_than_the_declared_bytes ... ignored, requires a CUDA device
+test cuda_dispatch_checked_device_tests::device::operand_c5_rejects_a_misaligned_offset_bound_to_a_missing_buffer_handle ... ignored, requires a CUDA device
+test cuda_dispatch_checked_device_tests::device::operand_c6_rejects_a_constant_length_mismatch_with_a_missing_buffer_handle ... ignored, requires a CUDA device
+test cuda_dispatch_checked_device_tests::device::operand_c7_rejects_undeclared_and_repeated_slots_with_a_missing_buffer_handle ... ignored, requires a CUDA device
+test cuda_dispatch_checked_device_tests::device::operand_c8_accepts_a_declaration_of_exactly_max_buffer_bytes_and_c4_stops_it ... ignored, requires a CUDA device
+test cuda_dispatch_checked_device_tests::device::operand_c8_rejects_a_declaration_one_byte_over_max_buffer_bytes ... ignored, requires a CUDA device
+test cuda_dispatch_checked_device_tests::device::operand_c8_rejects_a_zero_row_declaration_bound_to_a_missing_buffer_handle ... ignored, requires a CUDA device
+test cuda_dispatch_checked_device_tests::device::operand_c8_rejects_an_overflowing_size_bound_to_a_missing_buffer_handle ... ignored, requires a CUDA device
+test cuda_dispatch_checked_device_tests::pure_tests::counting_queue_counts_dispatch_ex_reached_through_the_default_body ... ok
+test cuda_dispatch_checked_device_tests::pure_tests::the_cuda_backend_does_not_override_dispatch_checked ... ok
+```
+
+(4)・(5) の出力はどれも空。(6) の出力は上の表のファイルの行だけ。

@@ -205,3 +205,48 @@ cargo clippy -p fandhe-silicon-contract --target aarch64-apple-darwin --all-targ
 ```
 
 1 本目は macOS 以外では対象が無く、macOS では `--ignored` を付けない限り ignored になる。
+
+## 完了の条件の確かめ（TASK-570 の 3/4）
+
+記録の正は private spec 側（TASK-570。ポインタのみ）。
+
+確かめた時点の `origin/main` は `12dfc30d`、`docs/spec` の gitlink は `c4ee3ed8`。
+1/4 と 2/4 の squash は、PR 番号の mergeCommit から探した（件名の一致では探していない）。
+
+| 対象 | PR | squash |
+| ---- | -- | ------ |
+| 1/4 | #22014 | `796d6e017cf532fba54d587da0630f3316a4f382` |
+| 2/4 | #22020 | `fde92323f1b2a2c9e5dc36d796ea49fa774cff0f` |
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| 1 | 2 つの squash の祖先の関係 | `gh pr view 22014 --json mergeCommit`・`gh pr view 22020 --json mergeCommit`、`git merge-base --is-ancestor 796d6e01 fde92323` | 真（2/4 の squash は 1/4 の squash を祖先に持つ） |
+| 2 | main の push の CI | `gh run list --workflow ci.yml --branch main --event push`、`gh run view 48442139784 --json conclusion,headSha,event,jobs`、`git merge-base --is-ancestor fde92323 b36097cf` | `fde92323` 自身の push の run は `cancelled`（後の push が取り消した）。後の push の run `48442139784` は `success`（headSha `b36097cf70aeebfcdd1315af99c8e9640e525304`、`fde92323` を祖先に持つ）。ジョブは `PR title (Conventional Commits)` だけ `skipped`、ほかは `success` |
+| 3 | macOS のジョブの試験の行 | `gh run view 48442139784 --log --job 148800033593` を試験名で grep | device の要る 2 本は `ignored`、device に触らない 2 本は `ok` |
+| 4 | device の要る試験は流していない | `--ignored` を付けて流していない | `#[ignore]` 付きのまま |
+| 5 | unsafe と依存 | 2 つの squash それぞれの `git show --stat --format= <sha>`、`git show -U0 --format= <sha> -- crates` の追加・削除行の `unsafe`、`Cargo.lock`・`deps-approved.toml`・`Cargo.toml`・`crates/*/Cargo.toml` の差 | `unsafe` の行は無い。依存まわりの差は空 |
+
+(2) の run の要約:
+
+```text
+run 48442139784  event push  branch main  conclusion success
+headSha b36097cf70aeebfcdd1315af99c8e9640e525304
+make check (editorconfig-checker + shellcheck)         success
+make verify (fmt + clippy + test)                       success
+make deny (cargo-deny)                                  success
+make verify + build-profiles (macos-latest)             success
+wasm32 build + size + node (ubuntu-24.04-arm)           success
+hook script tests (ubuntu-latest)                       success
+hook script tests (macos-latest)                        success
+PR title (Conventional Commits)                         skipped
+ci-complete                                             success
+```
+
+(3) の試験の行（重複を除く）:
+
+```text
+test backend_metal::imp::device_tests::checked_with_options::msl_with_options_safe_passes_matching_and_rejects_dtype_mismatch_by_c2 ... ignored, touches the Metal device; run only in a dedicated device session
+test backend_metal::imp::device_tests::compile_count::c1_and_c3_rejections_never_compile_and_a_matching_declaration_compiles_once ... ignored, touches the Metal device; run only in a dedicated device session
+test backend_metal::reflected_dtype_pair_tests::every_dtype_and_reflected_type_pair_passes_only_when_they_correspond ... ok
+test backend_metal::reflected_dtype_pair_tests::struct_reflection_passes_every_dtype ... ok
+```
