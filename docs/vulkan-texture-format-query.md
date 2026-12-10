@@ -124,6 +124,8 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --l
 cargo test -p fandhe-silicon-contract --test backend_vulkan_unsafe_count
 ```
 
+表の行数は `grep -c 'row!(TEXFORMAT_' crates/contract/src/backend_vulkan/format_query.rs` で数え、8 ビット系 15 と 16 ビット系 15 で `30` になる（下の「完了の条件の確かめ（6/6）」は TASK-1322 の時点の記録で、表の行は `15`）。
+
 ## 完了の条件の確かめ（6/6）
 
 記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-1322。ポインタのみ）。
@@ -132,7 +134,7 @@ cargo test -p fandhe-silicon-contract --test backend_vulkan_unsafe_count
 
 | # | 確かめる項目 | 方法 | 結果 |
 | - | ------------ | ---- | ---- |
-| 1 | 表の 30 鍵の行 | `grep -c 'row!(TEXFORMAT_' crates/contract/src/backend_vulkan/format_query.rs` | `30`（8 ビット系 15 と 16 ビット系 15。試験 `table_keys_are_the_eight_and_sixteen_bit_formats` は下の 2 に含まれ通る） |
+| 1 | 表の 15 鍵の行 | `grep -c 'row!(TEXFORMAT_' crates/contract/src/backend_vulkan/format_query.rs` | `15`（試験 `table_keys_are_the_fifteen_eight_bit_formats` は下の 2 に含まれ通る） |
 | 2 | device に触らない単体試験 | `cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --lib -- format_query capability_of_` | `16 passed; 0 failed; 0 ignored` |
 | 3 | 8 ビット系 15 鍵の device の要る試験 | `cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --test backend_vulkan_texture_format_query`・`--features backend-vulkan,graphics,test-support` の同じ試験 | どちらも `0 passed; 0 failed; 2 ignored` |
 | 4 | 既存の描画先の試験 | `cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics --test backend_vulkan_offscreen_target`・`--features backend-vulkan,graphics,test-support --lib a_bgra8_color_target_is_a_b8g8r8a8_image_in_device_local_memory` | `0 passed; 0 failed; 4 ignored`・`0 passed; 0 failed; 1 ignored` |
