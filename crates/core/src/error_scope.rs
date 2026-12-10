@@ -348,7 +348,7 @@ impl ErrorScope<'_> {
     /// 範囲を閉じ、最初に捕捉した値を返す（無ければ `Ok(None)`）。
     ///
     /// 呼んだスレッドの積みの最も内側でなければ `InvalidArgument` を返す。
-    /// このとき `self` は消費され、`pop` せずに落とした場合と同じく範囲を外して値を退避する。
+    /// このとき積みの状態は変わらず、`Drop` の退避も走らない（値は外側の範囲にも口にも移らない）。
     pub fn pop(self) -> Result<Option<ContractError>, ContractError> {
         let st = self.router.lock();
         let innermost = st
@@ -357,8 +357,9 @@ impl ErrorScope<'_> {
             .and_then(|s| s.last())
             .is_some_and(|e| e.id == self.id);
         if !innermost {
-            // ロックを放してから通常の `Drop`（外側か口への退避）に任せる。
+            // `Drop` の退避を走らせず積みを変えないため、ロックを放してから `self` を捨てずに忘れる。
             drop(st);
+            let _ = ManuallyDrop::new(self);
             return Err(ContractError::InvalidArgument(
                 "error scope is not the innermost open scope on this thread".into(),
             ));
@@ -699,24 +700,20 @@ mod tests {
         ));
         scoped(&r, Validation, "a");
         assert_eq!(inner.pop().unwrap(), Some(err("a")));
-        // 拒まれた範囲は外れており、後のエラーは吸われず口へ届く。
-        assert_eq!(
-            r.capture_unreturned(Some(Validation), err("b")),
-            Some(err("b"))
-        );
     }
 
     #[test]
-    fn rejected_pop_moves_value_out_like_drop() {
+    fn rejected_pop_does_not_move_value_out() {
         let r = ErrorRouter::new();
         let top = r.push_error_scope(Validation);
         let outer = r.push_error_scope(Validation);
-        // inner を開く前に outer へエラーを捕捉させ、拒まれた pop が退避する値を持たせる。
         scoped(&r, Validation, "a");
         let inner = r.push_error_scope(Validation);
         assert!(outer.pop().is_err());
+        // 値は外側の範囲にも保持にも移らず、内側は空のまま。
+        assert_eq!(r.take_uncaptured_errors(), (vec![], 0));
         assert_eq!(inner.pop().unwrap(), None);
-        assert_eq!(top.pop().unwrap(), Some(err("a")));
+        assert_eq!(top.pop().ok(), None);
         assert_eq!(r.take_uncaptured_errors(), (vec![], 0));
     }
 

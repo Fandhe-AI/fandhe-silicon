@@ -157,6 +157,26 @@ fn pop_out_of_order_is_rejected() {
 
 // DEV-175
 #[test]
+fn pop_out_of_order_leaves_stack_and_values_untouched() {
+    let stub = FaultStub::new();
+    let log = uncaptured_into(&stub);
+    let outer = stub.push_error_scope(ErrorFilter::Validation);
+    report(&stub, "o");
+    let inner = stub.push_error_scope(ErrorFilter::Validation);
+    assert!(matches!(
+        outer.pop(),
+        Err(ContractError::InvalidArgument(_))
+    ));
+    // 値は口にも保持にも移らず、内側の範囲も空のまま。
+    assert_eq!(log_len(&log), 0);
+    assert_eq!(stub.take_uncaptured_errors(), (vec![], 0));
+    assert_eq!(stub.arm_gate(), Ok(()));
+    assert_eq!(log_len(&log), 0);
+    assert_eq!(inner.pop(), Ok(None));
+}
+
+// DEV-175
+#[test]
 fn dropped_scope_moves_value_outward() {
     // 外側に同じ種類の範囲がある。
     let stub = FaultStub::new();
