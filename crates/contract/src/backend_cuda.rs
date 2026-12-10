@@ -1621,7 +1621,7 @@ fn nvrtc_version_gate(version: NvrtcVersion) -> Result<(i32, i32), ContractError
 ///
 /// `CudaC`・`CudaCWithOptions`・`Ptx` で `Some` を返し、ほかの入力は `None`。`CudaC` は `nvrtc` が `Known` でないとき、または
 /// `compile_options` が失敗するときも `None`。`CudaCWithOptions` は `nvrtc` が `Known` でないとき、または `nvrtc_options` が
-/// 失敗するとき（負の compute capability・空または NUL を含む置き場所）も `None`。`source_hash` はソースのバイト列の `sha256_u64`、`target` は `"cuda-ptx"`、
+/// 失敗するとき（負の compute capability・空または NUL を含む置き場所）と、改行を含む置き場所のときも `None`。`source_hash` はソースのバイト列の `sha256_u64`、`target` は `"cuda-ptx"`、
 /// `specialization_hash` は `entry=<入口名>` の `sha256_u64`、`bounds_checked` は引数の値、`driver_version` は
 /// `driver_version` の 10 進の文字列の `sha256_u64` の `Some`。`CudaC` は `compiler_id` が `"nvrtc"`、`compiler_version` が
 /// `nvrtc <major>.<minor>` の `sha256_u64`、`options_hash` が `compile_options` の列を改行でつないだ文字列の `sha256_u64`。
@@ -1662,7 +1662,12 @@ fn cuda_cache_key(
             let NvrtcVersion::Known { major, minor } = nvrtc else {
                 return None;
             };
-            let options = nvrtc_options(capability, options).ok()?.join("\n");
+            let options = nvrtc_options(capability, options).ok()?;
+            // 列を改行でつなぐので、改行を含む要素は別の列と同じ文字列になりうる。境界を復元できない入力はキーを返さない。
+            if options.iter().any(|o| o.contains('\n')) {
+                return None;
+            }
+            let options = options.join("\n");
             (
                 *source,
                 *entry_point,
@@ -8017,7 +8022,13 @@ mod tests {
             with_options_key(CudaCOptions::new(), (-1, 0), NVRTC_13_0),
             None
         );
-        for paths in [&[""][..], &["ok", ""][..], &["a\0b"][..]] {
+        for paths in [
+            &[""][..],
+            &["ok", ""][..],
+            &["a\0b"][..],
+            &["a\nb"][..],
+            &["a", "b\n--fmad=false"][..],
+        ] {
             assert_eq!(
                 with_options_key(
                     CudaCOptions::new().with_include_paths(paths),
