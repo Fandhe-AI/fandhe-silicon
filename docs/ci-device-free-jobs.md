@@ -29,7 +29,7 @@ CI で動かす、機材（実機・GPU）の要らない検査の枠につい�
 ## 実行場所
 
 - `runs-on` は既存のラベルのまま（[github-actions](../.claude/rules/github-actions.md) の「runner 方針」）
-- 許可ラベルは `ubuntu-latest`・`macos-latest` と、`wasm-arm64` のためだけの `ubuntu-24.04-arm`。`ci-frame-check` の F3 が確かめる
+- 許可ラベルは `ubuntu-latest`・`macos-latest` と、`wasm-arm64` のためだけの `ubuntu-24.04-arm`。加えて、軽量の job（`check`・`ci-complete`・`pr-title` の 3 つ。`LIGHT_PUBLIC_JOBS`）の `runs-on` にだけ、単独の `gha-light-public`（org の public 用の軽量ランナー。承認済み 2026-12-10。条件は Fandhe-AI/actions の `docs/runner-policy.md` §3）を許す。ほかのジョブ・`self-hosted`・配列・matrix の要素には許さない。`ci-frame-check` の F3 が確かめる
 
 ## 失敗したときの扱い
 
@@ -173,7 +173,7 @@ CI で動かす、機材（実機・GPU）の要らない検査の枠につい�
 | ---- | ---- |
 | F1 | 集約ジョブ `ci-complete` があり、ジョブ単位の `if` が `always()` である |
 | F2 | `ci-complete` の `needs` が、それ以外の全ジョブ ID と過不足なく一致する |
-| F3 | 各ジョブの `runs-on` が許可ラベル（`ubuntu-latest`・`macos-latest`・`ubuntu-24.04-arm`）か、リテラルの並びの matrix 参照である（matrix に `include` / `exclude` があれば読み切れないとして違反） |
+| F3 | 各ジョブの `runs-on` が許可ラベル（`ubuntu-latest`・`macos-latest`・`ubuntu-24.04-arm`）か、軽量の job 3 つに限った単独の `gha-light-public` か、リテラルの並びの matrix 参照である（matrix の要素は許可ラベルだけ。matrix に `include` / `exclude` があれば読み切れないとして違反。`self-hosted`・配列・他のセルフホストのラベルも違反） |
 | F4 | `continue-on-error` のキーがどこにも無い（値・引用符・フロー形式の中でも問わない） |
 | F5 | コメント行以外に `\|\| true`・`\|\| :` の綴りが無い |
 | F6 | `always()` が F1 の 1 か所以外に現れない |
@@ -193,7 +193,7 @@ CI で動かす、機材（実機・GPU）の要らない検査の枠につい�
 | 合格 | `pass: real ci.yml (no arguments)`、`pass: synthetic base`、`pass: needs in flow form`、`pass: needs in flow form with trailing comment`、`pass: '\|\| { ...; exit 1; }' form`、`pass: spellings only in comment lines`、`pass: indented comment line` |
 | F1 | `F1: ci-complete without if`、`F1: ci-complete with other condition`、`F1: always() with extra condition`、`F1: ci-complete missing` |
 | F2 | `F2: needs lacks a job`、`F2: needs names unknown job and lacks one`、`F2: needs scalar covers only one job`、`F2: needs in unsupported form`、`F2: needs missing`、`F2: real ci.yml copy without one needs line` |
-| F3 | `F3: self-hosted`、`F3: runs-on as array`、`F3: label outside the allowed set`、`F3: matrix element outside the allowed set`、`F3: other expression`、`F3: matrix key not found`、`F3: job without runs-on`、`F3: matrix from an expression`、`F3: matrix include is rejected`、`F3: matrix exclude is rejected` |
+| F3 | `F3: self-hosted`、`F3: runs-on as array`、`F3: label outside the allowed set`、`F3: matrix element outside the allowed set`、`F3: other expression`、`F3: matrix key not found`、`F3: job without runs-on`、`F3: matrix from an expression`、`F3: matrix include is rejected`、`F3: matrix exclude is rejected`、`pass: gha-light-public on ci-complete`、`pass: gha-light-public in single quotes on ci-complete`、`pass: gha-light-public on real check job`、`pass: gha-light-public on real pr-title job`、`F3: gha-light-public on a job outside the lightweight set`、`F3: gha-light-public on real verify job`、`F3: gha-light-public on real wasm-arm64 job`、`F3: gha-light-public as array`、`F3: self-hosted with gha-light-public`、`F3: private label gha-light`、`F3: label that only starts with gha-light-public`、`F3: template expression is not accepted`、`F3: matrix element gha-light-public` |
 | F4 | `F4: step-level continue-on-error`、`F4: job-level continue-on-error with false`、`F4: single-quoted continue-on-error key`、`F4: double-quoted continue-on-error key` |
 | F5 | `F5: '\|\| true'`、`F5: '\|\| :'`、`F5: spelling in a trailing comment is still a violation` |
 | F6 | `F6: step-level always() in another job`、`F6: job-level always() in another job` |
