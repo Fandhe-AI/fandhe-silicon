@@ -13333,8 +13333,8 @@ mod release_backlog_device_tests {
             for token in window.drain(..) {
                 poll_until_complete(&d, &token);
             }
-            println!("final_zeroing={}", zeroing(&d));
             assert_eq!(d.poll(last), CompletionState::Complete);
+            println!("final_zeroing={}", zeroing(&d));
             assert_eq!(d.pending_release_count(), Some(0));
             assert_eq!(submitted(&d), 0);
         });
