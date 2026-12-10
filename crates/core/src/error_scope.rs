@@ -368,6 +368,69 @@ mod tests {
         assert_eq!(*log.lock().unwrap(), vec![err("x"), err("y")]);
     }
 
+    #[test]
+    fn replacing_callback_during_call_finishes_old_queue_then_uses_new() {
+        let r = Arc::new(ErrorRouter::new());
+        let old_log: Log = Arc::default();
+        let (new_log, new_cb) = recorder();
+        let new_cb = Arc::new(Mutex::new(Some(new_cb)));
+        let (rc, l) = (Arc::clone(&r), Arc::clone(&old_log));
+        r.set_uncaptured_error_callback(Box::new(move |e| {
+            l.lock().unwrap().push(e);
+            if let Some(cb) = new_cb.lock().unwrap().take() {
+                rc.set_uncaptured_error_callback(cb);
+            }
+        }));
+        // 次の呼び出しで渡す列に 2 件積んでから、旧関数で 3 件をまとめて渡す。
+        r.lock().in_call = true;
+        r.deliver_uncaptured(err("p1"));
+        r.deliver_uncaptured(err("p2"));
+        r.lock().in_call = false;
+        r.deliver_uncaptured(err("a"));
+        assert_eq!(
+            *old_log.lock().unwrap(),
+            vec![err("p1"), err("p2"), err("a")]
+        );
+        assert!(new_log.lock().unwrap().is_empty());
+        r.deliver_uncaptured(err("z"));
+        assert_eq!(old_log.lock().unwrap().len(), 3);
+        assert_eq!(*new_log.lock().unwrap(), vec![err("z")]);
+    }
+
+    #[test]
+    fn pending_values_are_delivered_before_a_new_report() {
+        let r = ErrorRouter::new();
+        r.lock().in_call = true;
+        r.deliver_uncaptured(err("p1"));
+        r.deliver_uncaptured(err("p2"));
+        r.lock().in_call = false;
+        let (log, cb) = recorder();
+        r.set_uncaptured_error_callback(cb);
+        r.deliver_uncaptured(err("n"));
+        assert_eq!(*log.lock().unwrap(), vec![err("p1"), err("p2"), err("n")]);
+        assert!(r.lock().pending.is_empty());
+    }
+
+    #[test]
+    fn deliver_pending_inside_callback_does_nothing() {
+        let r = Arc::new(ErrorRouter::new());
+        let log: Log = Arc::default();
+        let (rc, l) = (Arc::clone(&r), Arc::clone(&log));
+        r.set_uncaptured_error_callback(Box::new(move |e| {
+            let first = l.lock().unwrap().is_empty();
+            l.lock().unwrap().push(e);
+            if first {
+                rc.deliver_uncaptured(err("inner"));
+                rc.deliver_pending();
+                assert_eq!(l.lock().unwrap().len(), 1);
+            }
+        }));
+        r.deliver_uncaptured(err("outer"));
+        assert_eq!(*log.lock().unwrap(), vec![err("outer")]);
+        r.deliver_pending();
+        assert_eq!(*log.lock().unwrap(), vec![err("outer"), err("inner")]);
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn router_is_send_and_sync() {
