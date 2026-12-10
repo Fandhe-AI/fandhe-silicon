@@ -506,3 +506,106 @@ test-wasm-compile-probe-check: 31 passed, 0 failed
 | 2/2 | 完了の条件の確かめ | #13994 |
 
 親 Issue は #1210。
+
+## 完了の条件の確かめ（TASK-479 の 2/2）
+
+private spec 側の記録に従う（ポインタ: `docs/spec` の TASK-479）。この節は #13994 の確かめで、1/2 の試験の行を CI の出力から引いた。
+
+時点のコミットは 1/2 の squash の `170e6d558a92a9ff28af7d0710ce96f2ca529fb6`（PR #21994）。CI は、これを祖先に持つ main の push の run `48430554474`（`ci.yml`、headSha `c9cb6ec53c19bee62fc69d1b162e6e0438621376`、conclusion `success`）。ジョブは `make deny (cargo-deny)`（job `148758804500`）と `wasm32 build + size + node (ubuntu-24.04-arm)`（job `148758804710`）。以下の `S` は時点のコミット。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| (1) | 5 つの関数の所在と `hash.rs` の `cfg` | `git grep -n` | 5 行・`cfg` は 0 件 |
+| (2) | 足した 4 行の宣言 | `probe_table` の行を `grep -n` | 4 行（50〜53 行目） |
+| (3) | CI の `make wasm-verify` の段の 4 行と末尾 | 2 ジョブのログを段で絞る | 各ジョブで 4 行とも `result=ok`・末尾 `all probes passed`。`record: probe=` は 15 行、`result=ng` は 0 行 |
+| (4) | 回帰テスト | `make deny` のジョブの段 `make test-wasm-compile-probe-check` の最終行 | `31 passed, 0 failed` |
+| (5) | 依存・製品のコード・CI の定義の差と `unsafe` | `git diff --stat` と `git diff -U0` | 差は出力なし・`unsafe` は 0 |
+| (6) | ジョブの環境 | `Set up job` の段の `Image:` の行と `runs-on:` | deny は `ubuntu-latest`（`ubuntu-26.04`）、wasm32 は `ubuntu-24.04-arm`（`ubuntu-24.04-arm`） |
+
+`wasm-arm64` のジョブでは `make test-wasm-compile-probe-check` の段は流れない。(4) は deny のジョブだけの値。
+
+### (1) 5 つの関数の所在
+
+```console
+$ git grep -n -E "pub fn (validate_operands|validate_declared_operands|validate_dispatch_operands|sha256_bytes|sha256_u64)" "$S" -- crates/core/src
+170e6d558a92a9ff28af7d0710ce96f2ca529fb6:crates/core/src/execution/declared_check.rs:23:pub fn validate_declared_operands(
+170e6d558a92a9ff28af7d0710ce96f2ca529fb6:crates/core/src/execution/dispatch_check.rs:66:pub fn validate_dispatch_operands<F>(
+170e6d558a92a9ff28af7d0710ce96f2ca529fb6:crates/core/src/execution/operand_check.rs:23:pub fn validate_operands<F>(
+170e6d558a92a9ff28af7d0710ce96f2ca529fb6:crates/core/src/hash.rs:77:pub fn sha256_bytes(data: &[u8]) -> [u8; 32] {
+170e6d558a92a9ff28af7d0710ce96f2ca529fb6:crates/core/src/hash.rs:107:pub fn sha256_u64(data: &[u8]) -> u64 {
+$ git grep -n cfg "$S" -- crates/core/src/hash.rs | wc -l
+0
+```
+
+### (2) 足した 4 行の宣言
+
+```console
+$ git show "${S}:scripts/wasm-compile-probe-check.sh" | grep -n 'validation_and_hash'
+50:validation_and_hash_cpu_only|-|pass|-|-|validation_hash
+51:validation_and_hash_backend_metal|backend-metal|pass|-|-|validation_hash
+52:validation_and_hash_backend_vulkan|backend-vulkan|pass|-|-|validation_hash
+53:validation_and_hash_backend_cuda|backend-cuda|pass|-|-|validation_hash
+```
+
+### (3) CI の `make wasm-verify` の段
+
+ログの行頭の時刻を除いて写している。
+
+```console
+$ gh run view 48430554474 --job 148758804500 --log | awk -F'\t' '$2=="make wasm-verify"' | grep -E 'record: probe=validation_and_hash|wasm-compile-probe-check: all probes passed' | cut -f3
+== make deny (cargo-deny)（job 148758804500）
+record: probe=validation_and_hash_cpu_only target=wasm32-unknown-unknown features=contract-core,cpu-isa,cpu-ops expect=pass code=- result=ok
+record: probe=validation_and_hash_backend_metal target=wasm32-unknown-unknown features=contract-core,cpu-isa,cpu-ops,backend-metal expect=pass code=- result=ok
+record: probe=validation_and_hash_backend_vulkan target=wasm32-unknown-unknown features=contract-core,cpu-isa,cpu-ops,backend-vulkan expect=pass code=- result=ok
+record: probe=validation_and_hash_backend_cuda target=wasm32-unknown-unknown features=contract-core,cpu-isa,cpu-ops,backend-cuda expect=pass code=- result=ok
+wasm-compile-probe-check: all probes passed
+$ gh run view 48430554474 --job 148758804710 --log | awk -F'\t' '$2=="make wasm-verify"' | grep -E 'record: probe=validation_and_hash|wasm-compile-probe-check: all probes passed' | cut -f3
+== wasm32 build + size + node (ubuntu-24.04-arm)（job 148758804710）
+record: probe=validation_and_hash_cpu_only target=wasm32-unknown-unknown features=contract-core,cpu-isa,cpu-ops expect=pass code=- result=ok
+record: probe=validation_and_hash_backend_metal target=wasm32-unknown-unknown features=contract-core,cpu-isa,cpu-ops,backend-metal expect=pass code=- result=ok
+record: probe=validation_and_hash_backend_vulkan target=wasm32-unknown-unknown features=contract-core,cpu-isa,cpu-ops,backend-vulkan expect=pass code=- result=ok
+record: probe=validation_and_hash_backend_cuda target=wasm32-unknown-unknown features=contract-core,cpu-isa,cpu-ops,backend-cuda expect=pass code=- result=ok
+wasm-compile-probe-check: all probes passed
+```
+
+`==` の行は見出しで、ログの行ではない。同じ段の件数（各ジョブ）:
+
+```console
+$ ... | grep -c 'record: probe='
+15
+$ ... | grep -c 'result=ng'
+0
+```
+
+### (4) 回帰テスト
+
+```console
+$ gh run view 48430554474 --job 148758804500 --log | awk -F'\t' '$2=="make test-wasm-compile-probe-check"' | tail -1 | cut -f3
+test-wasm-compile-probe-check: 31 passed, 0 failed
+```
+
+### (5) 依存・製品のコード・CI の定義の差
+
+```console
+$ git diff --stat "${S}^" "$S" -- Cargo.lock deps-approved.toml crates wasm .github scripts/wasm-verify.sh scripts/build-profiles.sh
+$ git diff -U0 "${S}^" "$S" | grep '^+' | grep -v '^+++ ' | grep -c unsafe
+0
+```
+
+### (6) ジョブの環境
+
+```console
+$ git show "${S}:.github/workflows/ci.yml" | grep -n 'runs-on:'
+84:    runs-on: ubuntu-latest
+164:    runs-on: ubuntu-latest
+250:    runs-on: macos-latest
+289:    runs-on: ubuntu-latest
+374:    runs-on: ubuntu-latest
+594:    runs-on: ubuntu-24.04-arm
+709:    runs-on: macos-latest
+759:    runs-on: ubuntu-latest
+787:    runs-on: ubuntu-latest
+$ gh run view 48430554474 --job <job> --log | awk -F'\t' '$2=="Set up job"' | grep 'Image:' | cut -f3
+Image: ubuntu-26.04          # job 148758804500
+Image: ubuntu-24.04-arm      # job 148758804710
+```
