@@ -194,6 +194,14 @@ mod device {
         });
     }
 
+    /// 標本の取り先の境界ごとの対応を 1 行で出す診断。device を取れることだけを照らす。
+    #[test]
+    #[ignore = "requires a Metal device"]
+    fn counter_sampling_support_is_reported() {
+        let line = crate::backend_metal::counter_sampling_support_line().expect("default device");
+        println!("{line}");
+    }
+
     #[test]
     #[ignore = "requires a Metal device"]
     fn unconfirmed_resolve_destination_is_rejected_until_confirmed() {
