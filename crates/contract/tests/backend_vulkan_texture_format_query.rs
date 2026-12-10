@@ -4,6 +4,8 @@
 //! 値ごとに決まっていること、`S2` なら 2D テクスチャが作れて `Unsupported` なら作れないことを公開の口だけで確かめる。
 //! どの試験も device に触るので `#[ignore]` を付け、`--ignored` のときだけ走る。
 //! 2 本目は実効の版が 1.3 未満の device では `textures()` が `None` になり落ちる。
+//! 16 ビット系 15 形式（TASK-1323 のポインタ）も同じ枠で照らす。作成と突き合わせるのは作成の表に行のある 9 形式で、
+//! 正規化の 6 形式は値の形だけを照らして各値を出す。作成の試験は実効の版が 1.3 未満の device では落ちる。
 //! `Profile::Graphics` は feature `graphics` を足したときだけ流す。
 #![cfg(not(target_arch = "wasm32"))]
 
@@ -49,6 +51,36 @@ const EIGHT_BIT: [(TextureFormat, FeatureId); 15] = [
         keys::TEXFORMAT_BGRA8_UNORM_SRGB,
     ),
 ];
+
+/// 16 ビット系のうち 2D テクスチャの作成の表に行のある 9 形式と形式の鍵の組。
+const SIXTEEN_BIT_CREATED: [(TextureFormat, FeatureId); 9] = [
+    (TextureFormat::R16Uint, keys::TEXFORMAT_R16_UINT),
+    (TextureFormat::R16Sint, keys::TEXFORMAT_R16_SINT),
+    (TextureFormat::R16Float, keys::TEXFORMAT_R16_FLOAT),
+    (TextureFormat::Rg16Uint, keys::TEXFORMAT_RG16_UINT),
+    (TextureFormat::Rg16Sint, keys::TEXFORMAT_RG16_SINT),
+    (TextureFormat::Rg16Float, keys::TEXFORMAT_RG16_FLOAT),
+    (TextureFormat::Rgba16Uint, keys::TEXFORMAT_RGBA16_UINT),
+    (TextureFormat::Rgba16Sint, keys::TEXFORMAT_RGBA16_SINT),
+    (TextureFormat::Rgba16Float, keys::TEXFORMAT_RGBA16_FLOAT),
+];
+
+/// 16 ビット系のうち作成の表に行の無い正規化の 6 形式と形式の鍵の組。
+const SIXTEEN_BIT_NORMALIZED: [(TextureFormat, FeatureId); 6] = [
+    (TextureFormat::R16Unorm, keys::TEXFORMAT_R16_UNORM),
+    (TextureFormat::R16Snorm, keys::TEXFORMAT_R16_SNORM),
+    (TextureFormat::Rg16Unorm, keys::TEXFORMAT_RG16_UNORM),
+    (TextureFormat::Rg16Snorm, keys::TEXFORMAT_RG16_SNORM),
+    (TextureFormat::Rgba16Unorm, keys::TEXFORMAT_RGBA16_UNORM),
+    (TextureFormat::Rgba16Snorm, keys::TEXFORMAT_RGBA16_SNORM),
+];
+
+/// 16 ビット系 15 形式。
+fn sixteen_bit() -> Vec<(TextureFormat, FeatureId)> {
+    let mut all = SIXTEEN_BIT_CREATED.to_vec();
+    all.extend(SIXTEEN_BIT_NORMALIZED);
+    all
+}
 
 /// 流すプロファイル。`Graphics` は feature `graphics` があるときだけ。
 fn profiles() -> Vec<Profile> {
@@ -193,6 +225,123 @@ fn eight_bit_queries_match_2d_texture_creation() {
                 CapabilityLevel::Unsupported,
                 "{profile:?} {format:?} {q:?}"
             );
+        }
+    }
+}
+
+/// 値を 1 行で出し、理由と根拠が値ごとに決まった形であることを照らす。
+fn print_and_check_shape(
+    profile: Profile,
+    format: TextureFormat,
+    q: fandhe_silicon_core::capability::CapabilityQuery,
+) {
+    println!(
+        "{profile:?} {format:?}: level={:?} reason={:?} evidence={:?}",
+        q.level, q.unsupported_reason, q.evidence
+    );
+    match (q.level, q.unsupported_reason, q.evidence) {
+        (CapabilityLevel::S0, None, None) => {}
+        (CapabilityLevel::S2, None, Some(CapabilityEvidence::RuntimeApi)) => {}
+        (
+            CapabilityLevel::Unsupported,
+            Some(UnsupportedReason::NotSupported),
+            Some(CapabilityEvidence::RuntimeApi),
+        ) => {}
+        _ => panic!("{profile:?} {format:?} {q:?}"),
+    }
+}
+
+#[test]
+#[ignore = "requires a Vulkan device"]
+fn sixteen_bit_format_keys_pass_the_common_frame() {
+    let pairs = sixteen_bit();
+    assert_pairs_match_rows(&pairs);
+    let keys: Vec<FeatureId> = pairs.iter().map(|&(_, key)| key).collect();
+    for profile in profiles() {
+        let device = new_device(profile);
+        assert_eq!(
+            check_texture_format_queries(device.as_ref(), &keys),
+            Ok(()),
+            "{profile:?}"
+        );
+        assert_eq!(
+            check_texture_format_features(device.as_ref(), TEXTURE_FORMAT_ROWS),
+            Ok(()),
+            "{profile:?}"
+        );
+        assert_eq!(
+            check_rowless_texture_format_keys(device.as_ref()),
+            Ok(()),
+            "{profile:?}"
+        );
+        assert_eq!(
+            texture_format_keys_without_rows(device.as_ref(), &keys),
+            Vec::<FeatureId>::new(),
+            "{profile:?}"
+        );
+        for &(format, key) in &pairs {
+            let q = device.query_ex(key);
+            print_and_check_shape(profile, format, q);
+            assert_eq!(device.query(key), q.level, "{profile:?} {format:?}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires a Vulkan device"]
+fn sixteen_bit_created_formats_match_2d_texture_creation() {
+    for profile in profiles() {
+        let device = new_device(profile);
+        let ops = textures(device.as_ref());
+        for (format, key) in SIXTEEN_BIT_CREATED {
+            let q = device.query_ex(key);
+            print_and_check_shape(profile, format, q);
+            let d = TextureDescriptor::new(
+                TextureDimension::D2,
+                TextureExtent {
+                    width: 4,
+                    height: 4,
+                    depth_or_array_layers: 1,
+                },
+                format,
+                TextureUsage::TEXTURE_BINDING | TextureUsage::COPY_DST,
+            );
+            let created = ops.create_texture(&d);
+            match q.level {
+                CapabilityLevel::S2 => match created {
+                    Ok(handle) => {
+                        assert_eq!(handle.format(), format, "{profile:?}");
+                        assert_eq!(handle.dimension(), TextureDimension::D2, "{profile:?}");
+                        ops.destroy_texture(handle);
+                    }
+                    Err(e) => panic!("{profile:?} {format:?} {q:?} {e:?}"),
+                },
+                CapabilityLevel::Unsupported => {
+                    assert_eq!(created.err(), unsupported(), "{profile:?} {format:?} {q:?}");
+                }
+                _ => panic!(
+                    "{profile:?} {format:?} {q:?} created_ok={}",
+                    created.is_ok()
+                ),
+            }
+            assert_ne!(
+                q.level,
+                CapabilityLevel::Unsupported,
+                "{profile:?} {format:?} {q:?}"
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires a Vulkan device"]
+fn sixteen_bit_normalized_values_follow_the_rule() {
+    for profile in profiles() {
+        let device = new_device(profile);
+        for (format, key) in SIXTEEN_BIT_NORMALIZED {
+            let q = device.query_ex(key);
+            print_and_check_shape(profile, format, q);
+            assert_eq!(device.query(key), q.level, "{profile:?} {format:?}");
         }
     }
 }
