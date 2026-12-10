@@ -185,6 +185,16 @@ mod cuda_ptx_device_tests;
 ))]
 mod cuda_coopmat_device_tests;
 
+// ヘッダを読む CUDA C を、include の探索先を渡した入力と渡さない入力で create_pipeline に渡す device の要る試験（TASK-526 のポインタ）。
+#[cfg(all(
+    test,
+    feature = "backend-cuda",
+    feature = "native-blocking-wait",
+    feature = "test-support",
+    not(target_arch = "wasm32")
+))]
+mod cuda_cudac_options_device_tests;
+
 // `CudaC` の入力から作ったパイプラインで GEMM→加算→Relu とバッチの積和→部分 Top-k を投入する device の要る試験とその純粋な部品（TASK-525 のポインタ）。
 #[cfg(all(
     test,
