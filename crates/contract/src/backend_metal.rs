@@ -17764,10 +17764,12 @@ mod imp {
         ) -> Result<SubmitToken, ContractError> {
             // 標本を取る記録があるときだけ、最小のカーネルのパイプラインを、ほかの錠を取る前に 1 回だけ用意する
             // （初回は MSL のコンパイルが走るので、表の錠を握ったまま走らせない）。投入の中の標本の pass はこれを使い回す。
-            let anchor = if records
-                .iter()
-                .flatten()
-                .any(|record| matches!(record, EncoderRecord::Timestamp(_)))
+            // 記録を含む投入を `Unsupported` で拒むビルド（`DISPATCH_EXECUTION_ENABLED` が偽）では、拒否の値の順を変えないよう用意しない。
+            let anchor = if DISPATCH_EXECUTION_ENABLED
+                && records
+                    .iter()
+                    .flatten()
+                    .any(|record| matches!(record, EncoderRecord::Timestamp(_)))
             {
                 Some(self.sample_anchor_state()?)
             } else {
@@ -17904,7 +17906,7 @@ mod imp {
                     }
                     Step::Sample(sample_buffer, index) => {
                         let Some(anchor) = anchor.clone() else {
-                            // 標本のステップがあれば anchor は必ず用意してある。
+                            // 標本のステップは、記録を拒まないビルドでだけ積まれ、そのとき anchor は必ず用意してある。
                             return Err(ContractError::BackendFailure {
                                 op: "submit",
                                 backend: BACKEND,
