@@ -621,14 +621,40 @@ impl Drop for ChildGuard {
 }
 
 /// 1 つの子の実行の失敗。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum RunError {
     Spawn,
     Wait,
     /// 打ち切りを過ぎた。子は止めて wait してある。
     TimedOut,
-    /// 終了コードが成功でない。
-    Failed,
+    /// 終了コードが成功でない。原因の切り分けに、終了コード・止めたシグナル・標準出力の最後の行を持つ。
+    Failed {
+        /// 終了コード。シグナルで止まったときは `None`。
+        code: Option<i32>,
+        /// 子を止めたシグナルの番号（unix のみ。それ以外と通常の終了は `None`）。
+        signal: Option<i32>,
+        /// 標準出力の最後の空でない行（読めなければ `None`）。
+        last_stdout_line: Option<String>,
+    },
+}
+
+/// 出力の最後の空でない行。末尾の空行・空白だけの行は飛ばす。
+fn last_nonblank_line(text: &str) -> Option<String> {
+    text.lines()
+        .rev()
+        .find(|l| !l.trim().is_empty())
+        .map(str::to_owned)
+}
+
+/// 終了の状態からシグナルの番号を読む。unix 以外では持たない。
+#[cfg(unix)]
+fn exit_signal(status: &std::process::ExitStatus) -> Option<i32> {
+    std::os::unix::process::ExitStatusExt::signal(status)
+}
+
+#[cfg(not(unix))]
+fn exit_signal(_status: &std::process::ExitStatus) -> Option<i32> {
+    None
 }
 
 /// 子を 1 つ起こして終わるまで待ち、標準出力を返す。`limit` を過ぎたら kill して wait してから失敗を返す。
@@ -644,14 +670,16 @@ fn run_child(command: Command, limit: Duration) -> Result<String, RunError> {
         }
     };
     guard.done = true;
+    // 子は終わっているので読み取りは閉じている。失敗のときも出力を読み、最後の行を原因の材料にする。
+    let text = guard.reader.take().and_then(|r| r.join().ok());
     if !status.success() {
-        return Err(RunError::Failed);
+        return Err(RunError::Failed {
+            code: status.code(),
+            signal: exit_signal(&status),
+            last_stdout_line: text.as_deref().and_then(last_nonblank_line),
+        });
     }
-    guard
-        .reader
-        .take()
-        .and_then(|r| r.join().ok())
-        .ok_or(RunError::Wait)
+    text.ok_or(RunError::Wait)
 }
 
 /// 照らしの失敗。
@@ -1502,16 +1530,29 @@ mod pure_tests {
     }
 
     #[test]
+    fn the_last_nonblank_line_skips_trailing_blank_lines() {
+        assert_eq!(last_nonblank_line("a\nb\n"), Some("b".to_owned()));
+        assert_eq!(last_nonblank_line("a\nb\n\n  \n\t\n"), Some("b".to_owned()));
+        assert_eq!(last_nonblank_line("only"), Some("only".to_owned()));
+        assert_eq!(last_nonblank_line(""), None);
+        assert_eq!(last_nonblank_line("\n \n"), None);
+    }
+
+    #[test]
     fn a_dummy_child_line_is_collected_and_a_failing_or_late_child_fails() {
         let role = archive_role(Variant::Valid, true);
         let text = run_child(dummy("print-line", Setting::Normal), CHILD_LIMIT).expect("run");
         assert_eq!(child_line_from(&text, &role, Setting::Normal), Ok(Loaded));
         let text = run_child(dummy("print-two", Setting::Normal), CHILD_LIMIT).expect("run");
         assert!(child_line_from(&text, &role, Setting::Normal).is_err());
-        assert_eq!(
+        assert!(matches!(
             run_child(dummy("fail", Setting::Normal), CHILD_LIMIT),
-            Err(RunError::Failed)
-        );
+            Err(RunError::Failed {
+                code: Some(3),
+                signal: None,
+                ..
+            })
+        ));
         let started = Instant::now();
         assert_eq!(
             run_child(dummy("sleep", Setting::Normal), Duration::from_millis(200)),
