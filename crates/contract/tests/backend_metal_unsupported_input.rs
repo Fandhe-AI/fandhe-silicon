@@ -63,9 +63,10 @@ const SPIRV_WORDS: [u32; 34] = [
     0x0001_0038, // OpFunctionEnd
 ];
 
-/// 引数の無い CUDA C の kernel `k`。
 /// `CudaCWithOptions` の入力に渡す置き場所の並び。
 const INCLUDE_PATHS: [&str; 1] = ["include"];
+
+/// 引数の無い CUDA C の kernel `k`。
 const CUDA_C: &str = "extern \"C\" __global__ void k() {}";
 
 /// 引数の無い PTX の入口 `k`。
