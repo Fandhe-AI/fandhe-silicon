@@ -70,14 +70,20 @@ device に触らない試験は `module_input` に代わりの呼び出し口を
 | `nul_in_source_or_entry_point_is_reported_before_include_paths` | 同上 | 検査の順 |
 | `nvrtc_failure_is_returned_unchanged_after_one_call` | 同上 | 失敗をそのまま返し、呼び出しは 1 回 |
 | キーの試験（`include_paths_give_no_key` ほか） | 同上 | キーの欄 |
-| `crates/contract/tests/backend_metal_unsupported_input.rs` | Metal の分類の拒否 | |
-| `header_kernels_create_pipelines_with_the_include_dir_option`・`header_kernels_without_the_include_dir_are_rejected_as_cuda_c` | `cuda_cudac_options_device_tests.rs` | device の要る試験（`#[ignore = "requires a CUDA device"]`） |
+| Metal の分類の拒否 | `crates/contract/tests/backend_metal_unsupported_input.rs` | `CudaCWithOptions` を Metal が `unsupported-input` で拒む |
+| `header_kernels_create_pipelines_with_the_include_dir_option`・`header_kernels_without_the_include_dir_are_rejected_as_cuda_c` | `cuda_cudac_options_device_tests.rs` | device の要る試験（`#[ignore = "requires a CUDA device"]`）。feature は `backend-cuda`・`native-blocking-wait`・`test-support` の組 |
 
 ## 確かめ方
 
 ```sh
 cargo test -p fandhe-silicon-contract --features backend-cuda --lib cuda_c_options_input_tests
 cargo test -p fandhe-silicon-contract --features backend-cuda --lib nvrtc_options
+```
+
+device の要る試験は次の feature の組で流す。
+
+```sh
+cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait,test-support --lib cuda_cudac_options_device_tests -- --ignored
 ```
 
 ## 段
