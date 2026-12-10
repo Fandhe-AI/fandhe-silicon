@@ -249,20 +249,20 @@ bad "F3: gha-light-public on real verify job" 1 "F3" "job verify" "runs-on is no
 sub "${REAL}" "${IN_F}" '/^  wasm-arm64:$/,/^  verify-macos:$/s/runs-on: ubuntu-24.04-arm/runs-on: gha-light-public/'
 bad "F3: gha-light-public on real wasm-arm64 job" 1 "F3" "job wasm-arm64" "runs-on is not an allowed label"
 
-sub "${BASE}" "${IN_F}" '/^  a:$/,/^  m:$/s/runs-on: ubuntu-latest/runs-on: [gha-light-public]/'
-bad "F3: gha-light-public as array" 1 "F3" "job a" "runs-on is not an allowed label"
+sub "${BASE}" "${IN_F}" '/^  ci-complete:$/,$s/runs-on: ubuntu-latest/runs-on: [gha-light-public]/'
+bad "F3: gha-light-public as array" 1 "F3" "job ci-complete" "runs-on is not an allowed label"
 
-sub "${BASE}" "${IN_F}" '/^  a:$/,/^  m:$/s/runs-on: ubuntu-latest/runs-on: [self-hosted, gha-light-public]/'
-bad "F3: self-hosted with gha-light-public" 1 "F3" "job a" "runs-on is not an allowed label"
+sub "${BASE}" "${IN_F}" '/^  ci-complete:$/,$s/runs-on: ubuntu-latest/runs-on: [self-hosted, gha-light-public]/'
+bad "F3: self-hosted with gha-light-public" 1 "F3" "job ci-complete" "runs-on is not an allowed label"
 
-sub "${BASE}" "${IN_F}" '/^  a:$/,/^  m:$/s/runs-on: ubuntu-latest/runs-on: gha-light/'
-bad "F3: private label gha-light" 1 "F3" "job a" "runs-on is not an allowed label"
+sub "${BASE}" "${IN_F}" '/^  ci-complete:$/,$s/runs-on: ubuntu-latest/runs-on: gha-light/'
+bad "F3: private label gha-light" 1 "F3" "job ci-complete" "runs-on is not an allowed label"
 
-sub "${BASE}" "${IN_F}" '/^  a:$/,/^  m:$/s/runs-on: ubuntu-latest/runs-on: gha-light-public-2/'
-bad "F3: label that only starts with gha-light-public" 1 "F3" "job a" "runs-on is not an allowed label"
+sub "${BASE}" "${IN_F}" '/^  ci-complete:$/,$s/runs-on: ubuntu-latest/runs-on: gha-light-public-2/'
+bad "F3: label that only starts with gha-light-public" 1 "F3" "job ci-complete" "runs-on is not an allowed label"
 
-sub "${BASE}" "${IN_F}" '/^  a:$/,/^  m:$/s/runs-on: ubuntu-latest/runs-on: ${{ github.event.repository.private \&\& '"'"'gha-light'"'"' || '"'"'gha-light-public'"'"' }}/'
-bad "F3: template expression is not accepted" 1 "F3" "job a" "runs-on is not an allowed label"
+sub "${BASE}" "${IN_F}" '/^  ci-complete:$/,$s/runs-on: ubuntu-latest/runs-on: ${{ github.event.repository.private \&\& '"'"'gha-light'"'"' || '"'"'gha-light-public'"'"' }}/'
+bad "F3: template expression is not accepted" 1 "F3" "job ci-complete" "runs-on is not an allowed label"
 
 sub "${BASE}" "${IN_F}" 's/\[ubuntu-latest, macos-latest\]/[ubuntu-latest, gha-light-public]/'
 bad "F3: matrix element gha-light-public" 1 "F3" "job m" "disallowed or empty label"
