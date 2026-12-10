@@ -730,17 +730,20 @@ fn skip_space_and_comments(src: &str, mut k: usize) -> usize {
         while k < bytes.len() && bytes[k].is_ascii_whitespace() {
             k += 1;
         }
-        if src[k..].starts_with("//") {
-            k = src[k..].find('\n').map_or(bytes.len(), |n| k + n);
-        } else if src[k..].starts_with("/*") {
+        if bytes[k..].starts_with(b"//") {
+            k = bytes[k..]
+                .iter()
+                .position(|b| *b == b'\n')
+                .map_or(bytes.len(), |n| k + n);
+        } else if bytes[k..].starts_with(b"/*") {
             // Rust のブロックコメントは入れ子にできるので深さを数える。
             let mut depth = 1;
             k += 2;
             while depth > 0 && k < bytes.len() {
-                if src[k..].starts_with("/*") {
+                if bytes[k..].starts_with(b"/*") {
                     depth += 1;
                     k += 2;
-                } else if src[k..].starts_with("*/") {
+                } else if bytes[k..].starts_with(b"*/") {
                     depth -= 1;
                     k += 2;
                 } else {
@@ -786,7 +789,10 @@ fn call_names(src: &str) -> Vec<String> {
             end += 1;
         }
         let k = skip_space_and_comments(src, end);
-        if bytes.get(k) == Some(&b'(') || src[k..].starts_with("::<") {
+        // `::` と `<` の間の空白・コメントも読み飛ばす。
+        let is_turbofish = bytes[k..].starts_with(b"::")
+            && bytes.get(skip_space_and_comments(src, k + 2)) == Some(&b'<');
+        if bytes.get(k) == Some(&b'(') || is_turbofish {
             out.push(src[start..end].to_string());
         }
         i = end;
@@ -922,6 +928,10 @@ fn an_added_call_after_dot_whitespace_or_comment_counts_once() {
         "x.vendor_extension /* c */ ::<u8>()",
         "x. /* outer /* inner */ outer */ vendor_extension()",
         "x.r#vendor_extension()",
+        "x.vendor_extension:: <u8>()",
+        "x.vendor_extension::/* c */<u8>()",
+        "x. /* 注釈 */ vendor_extension()",
+        "x.vendor_extension // 注釈\n ()",
     ] {
         let src = format!("{FLOW_SOURCE}\n{tail};\n");
         assert_eq!(unlisted_call_count(&src), 1, "{tail}");
