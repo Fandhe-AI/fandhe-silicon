@@ -255,7 +255,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/metal-unsupported-input.md` | Metal の対応しない入力の拒否の確かめ（TASK-244）の所在と、本リポの現状の事実・中身の整った入力の拒否（1/2）・確かめ方・完了の条件の確かめ（2/2）・`create_pipeline_checked` の拒否（TASK-488）・完了の条件の確かめ（TASK-488 の 2/2） |
 | `docs/metal-ext-accessors.md` | Metal の背後実装の拡張アクセサ（TASK-195）の所在と、本リポの現状の事実・4 つのアクセサの返り・device の要る試験（1/2）・完了の条件の確かめ（2/2） |
 | `docs/metal-artifact-failure-check.md` | Metal の背後実装の MSL のコンパイルの失敗と無い入口名の返し（TASK-489）の所在と、本リポの現状の事実・compute の入口ごとの返しの試験と結果の名前の部品（1/3）・パイプライン状態の作成が失敗しうる入力の候補の試験と出力の行の形（2/3）・完了の条件の確かめ（3/3） |
-| `docs/metal-create-pipeline-checked.md` | Metal の背後実装の宣言とカーネル引数を突き合わせてからのパイプラインの生成（TASK-435）の所在と、本リポの現状の事実・コンパイルの数えと dtype の対応の全組の試験（TASK-570 の 1/4） |
+| `docs/metal-create-pipeline-checked.md` | Metal の背後実装の宣言とカーネル引数を突き合わせてからのパイプラインの生成（TASK-435）の所在と、本リポの現状の事実・コンパイルの数えと dtype の対応の全組の試験（TASK-570 の 1/4）・`MslWithOptions` の入力での C2 の試験（TASK-570 の 2/4） |
 | `docs/metal-pipeline-reflection.md` | Metal のパイプラインの reflection の取り出し（TASK-493）の所在と、本リポの現状の事実・値の型と対応表（1/4）・reflection の取り出し（2/4）・device の要る試験（2/4・3/4）・完了の条件の確かめ（4/4）・段の表・今の値の補い（base 3cd4a0c） |
 | `docs/metal-artifact-hooks.md` | Metal の成果物の検査の口（`artifact-inspection` の裏の `ArtifactHooks`、TASK-492）の所在と、本リポの現状の事実・共通の crate の口（1/8）・パスとファイルの部品（2/8）・Metal の上書き（3/8）・device の要る試験（3/8〜7/8）・完了の条件の確かめ（8/8）・段の表・宣言つきで archive から作る口（TASK-497 の 1/6） |
 | `docs/metal-dispatch-record.md` | Metal の dispatch の記録（TASK-775）の所在と、本リポの現状の事実・記録の前の検査（1/5）・最後に使った投入と解放の保留（2/5）・記録と積み（3/5）・device の要る試験（4/5）・完了の条件の確かめ（5/5）・段の表・今の値の補い（base f433877）・今の値の補い（base 2847d3c）・今の値の補い（base 075fb6da）・今の値の補い（base 36d319c8）・今の値の補い（base 420345fa） |
