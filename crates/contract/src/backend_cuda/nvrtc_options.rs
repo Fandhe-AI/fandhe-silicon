@@ -13,7 +13,6 @@ use super::BACKEND;
 ///
 /// 置き場所が空の文字列か NUL を含むときは `InvalidArgument`（理由には添字だけを入れる）。
 /// capability に負の値があるときは `BackendFailure`。置き場所を先に検査する。
-#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn nvrtc_options(
     capability: (i32, i32),
     options: &CudaCOptions<'_>,
