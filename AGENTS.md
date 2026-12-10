@@ -66,7 +66,7 @@ P0 と P1 はいずれも ai-review のレビュージョブを失敗させる�
     `ci-complete` が skipped を許容するのは `pull_request` のときだけ。この形から外れる `if`（main への push で起動しない形を含む）・許容の条件を広げる変更は **P1**
   - `wasm-macos` は `ubuntu-24.04-arm` の `wasm-arm64` に置き換える（2026-11-30。NEON の参照との照合に arm64 が要る）。
     `scripts/ci-frame-check.sh` の `ALLOWED_LABELS` に足してよいのは、このジョブのための `ubuntu-24.04-arm` だけ（ほかのラベルの追加は **P1**）。
-    別枠として、軽量の job（`ci.yml` の `check`・`ci-complete`・`pr-title`）の `runs-on` にだけ、単独の `gha-light-public` を `LIGHT_PUBLIC_LABEL` / `LIGHT_PUBLIC_JOBS` で許す
+    別枠として、軽量の job（`ci.yml` の `check`・`ci-complete`・`pr-title` と、`main-red-notify.yml` の `notify`）の `runs-on` にだけ、単独の `gha-light-public` を許す（`ci.yml` の 3 つは `LIGHT_PUBLIC_LABEL` / `LIGHT_PUBLIC_JOBS` で検査する。`main-red-notify.yml` は検査の対象外）
     （org の public 用の軽量ランナー。承認済み 2026-12-10。条件は Fandhe-AI/actions の `docs/runner-policy.md` §3。`ALLOWED_LABELS` には足さない）。
     対象の job を広げる・`self-hosted` や配列・matrix の要素を許す・ほかのセルフホストのラベルを足す変更は **P1**
   - （変更のパスによる step の省略は）省くのは `main` 向けの PR だけ。base が `main` 以外の PR と、`main` への push（`github.base_ref` が空）は全体を実行する
