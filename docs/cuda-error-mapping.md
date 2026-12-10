@@ -38,11 +38,13 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | `artifact_failure(kind, call, false, "detail")`（同じ 2 組） | `BackendFailure { op: <call>, backend: Cuda, detail: "\"detail\"" }` | 同上 |
 | `nvrtc_failure` の `nvrtcCompileProgram` の `NVRTC_ERROR_COMPILATION` | `ArtifactRejected { kind: "cuda-c", reason: "nvrtcCompileProgram: <失敗の Debug の文字列>" }` | 同上 |
 | `nvrtc_failure` の `nvrtcCreateProgram` の `NVRTC_ERROR_OUT_OF_MEMORY` | `BackendFailure { op: "nvrtcCreateProgram", backend: Cuda, detail: <失敗の Debug の文字列> }` | 同上 |
+| `reject_undeclared_entry(Some(<PTX>), "absent")`（宣言に無い入口名） | `ArtifactRejected { kind: "function", reason: "entry point \"absent\" is not declared in the PTX" }`（関数の取り出しの前） | `entry_precheck_tests` の `absent_entry_is_rejected_before_load_function` |
 
 ## 確かめ方
 
 ```sh
 cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda::pipeline_error_tests
+cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda::entry_precheck_tests
 cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda::tests::cuda_c_and_ptx_are_accepted_and_other_inputs_are_classified
 ```
 
@@ -55,7 +57,7 @@ device に触る試験は `crates/contract/src/backend_cuda.rs` の `pipeline_er
 | 試験 | 呼ぶ口 | 照らす値 |
 | ---- | ------ | -------- |
 | `unsupported_inputs_are_rejected_without_entering_nvrtc_or_the_driver` | `Msl`・`MslSpecialized`・`MslWithOptions`・`MslSpecializedWithOptions`・`SpirV`・`Dxil` の入力で `create_pipeline` を 1 回ずつ、続けて `CudaC` の入力で 1 回 | 6 つとも `ArtifactRejected { kind: "unsupported-input" }` で、理由は受けた variant の名前と `CudaC`・`Ptx` を含み、`Metal` の語は `MslSpecializedWithOptions` の理由だけが含む。6 つの後も表の件数は増えず、2 つの回数は 0。`CudaC` の 1 回の後は `compile_with_nvrtc` に入った回数が 1、もう 1 つの回数が 3 で、表の件数が 1 増える |
-| `artifact_failures_name_the_failed_call_and_add_no_pipeline` | コンパイルできない `CudaC`・無い入口名の `CudaC`・読めないテキストの `Ptx` の入力で `create_pipeline` を 1 回ずつ | 順に `ArtifactRejected` の `cuda-c`・`function`・`module` で、理由は `nvrtcCompileProgram: `・`cuModuleGetFunction: `・`cuModuleLoadData: ` で始まる。表の件数は増えない。`compile_with_nvrtc` に入った回数は順に 1・2・2、もう 1 つの回数は順に 0・3・5 |
+| `artifact_failures_name_the_failed_call_and_add_no_pipeline` | コンパイルできない `CudaC`・無い入口名の `CudaC`・読めないテキストの `Ptx` の入力で `create_pipeline` を 1 回ずつ | 順に `ArtifactRejected` の `cuda-c`・`function`・`module` で、理由は `nvrtcCompileProgram: ` で始まる・`entry point "absent" is not declared in the PTX` と全文が同じ・`cuModuleLoadData: ` で始まる。表の件数は増えない。`compile_with_nvrtc` に入った回数は順に 1・2・2、もう 1 つの回数は順に 0・2・4（無い入口名は関数の取り出しの前に拒む） |
 
 `Msl` 系の入力のソースは Metal の背後実装の試験の `KERNEL`・`SPECIALIZED_KERNEL` と同じ文字列で、`SpirV` の入力は何もしない compute の入口 `k` の語の列、`Dxil` の入力は DXBC のコンテナの見出しだけの 32 バイト。
 

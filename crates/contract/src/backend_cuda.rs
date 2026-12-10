@@ -130,6 +130,7 @@ mod ptx_entries;
 mod query;
 mod texture;
 
+use self::ptx_entries::{EntryLookup, lookup_entry};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::c_void;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -1849,6 +1850,46 @@ fn module_input<'a>(
             Ok((Ptx::from_src(source), entry_point))
         }
     }
+}
+
+/// 読み込む PTX のテキスト。NVRTC の出力は最初の NUL までを UTF-8 として読み、`from_src` のテキストはそのまま返す。
+/// テキストにできないとき（UTF-8 でない・CUBIN など）は `None`。`create_pipeline_requiring` が読み込みの前に呼ぶ（TASK-530）。
+fn ptx_text(ptx: &Ptx) -> Option<String> {
+    match ptx.as_bytes() {
+        Some(bytes) => {
+            let end = bytes.iter().position(|b| *b == 0).unwrap_or(bytes.len());
+            std::str::from_utf8(&bytes[..end]).ok().map(str::to_owned)
+        }
+        None => catch_unwind(AssertUnwindSafe(|| ptx.to_src())).ok(),
+    }
+}
+
+/// `ptx_text` の中に `entry_point` の宣言が無いと確定したときだけ `ArtifactRejected { kind: "function" }` を返す。
+/// 宣言がある・判定できない・テキストが無いときは `Ok(())`（下位の API の判定に委ねる）。
+fn reject_undeclared_entry(ptx_text: Option<&str>, entry_point: &str) -> Result<(), ContractError> {
+    match ptx_text.map(|text| lookup_entry(text, entry_point)) {
+        Some(EntryLookup::Absent) => Err(ContractError::ArtifactRejected {
+            kind: "function",
+            reason: format!("entry point {entry_point:?} is not declared in the PTX"),
+        }),
+        _ => Ok(()),
+    }
+}
+
+/// モジュールの読み込み、入口名の判定、関数の取り出し、取り出した関数の照らし、の順に呼ぶ。
+/// 失敗したらその値を返して後ろを呼ばない。`create_pipeline_requiring` から呼ばれる。
+fn load_entry_in_order<M, F>(
+    ptx_text: Option<&str>,
+    entry_point: &str,
+    load_module: impl FnOnce() -> Result<M, ContractError>,
+    load_function: impl FnOnce(&M) -> Result<F, ContractError>,
+    check_function: impl FnOnce(&F) -> Result<(), ContractError>,
+) -> Result<(M, F), ContractError> {
+    let module = load_module()?;
+    reject_undeclared_entry(ptx_text, entry_point)?;
+    let function = load_function(&module)?;
+    check_function(&function)?;
+    Ok((module, function))
 }
 
 /// 投入済みの表の 1 件の状態。
@@ -5913,7 +5954,8 @@ impl CudaDevice {
     /// `create_pipeline`・`create_pipeline_with_requirements`・`create_pipeline_checked`・
     /// `create_pipeline_checked_with_requirements` の共通の本体。`requirements` が空なら能力を問い合わせない。
     /// `c2` が `Some((op, declared))` なら、能力の後・NVRTC の前に `c2_gate`、関数の取得の後・表への登録の前に
-    /// `check_declared_params` を照らす。
+    /// `check_declared_params` を照らす。モジュールの読み込みの後、関数の取り出しの前に入口名を判定し、
+    /// 宣言に無いと確定したら `kind: "function"` で拒む（`load_entry_in_order`）。
     fn create_pipeline_requiring(
         &self,
         input: PipelineInput<'_>,
@@ -5931,39 +5973,52 @@ impl CudaDevice {
             module_input(accepted, self.compute_capability, |source, options| {
                 self.compile_with_nvrtc(source, options)
             })?;
+        let text = ptx_text(&ptx);
         let ctx = self.stream.context();
-        let (module, function) = guard_pipeline_panic(|| {
-            #[cfg(test)]
-            self.pipeline_driver_calls.fetch_add(1, Ordering::SeqCst);
-            self.driver_result("bind_to_thread", ctx.bind_to_thread(), |e| {
-                backend_failure("bind_to_thread", e)
-            })?;
-            #[cfg(test)]
-            self.pipeline_driver_calls.fetch_add(1, Ordering::SeqCst);
-            let module = self.driver_result("cuModuleLoadData", ctx.load_module(ptx), |e| {
-                artifact_failure(
-                    "module",
-                    "cuModuleLoadData",
-                    driver_error_is_artifact_cause(&e),
-                    e,
-                )
-            })?;
-            #[cfg(test)]
-            self.pipeline_driver_calls.fetch_add(1, Ordering::SeqCst);
-            let loaded = module.load_function(entry_point);
-            let function = self.driver_result("cuModuleGetFunction", loaded, |e| {
-                artifact_failure(
-                    "function",
-                    "cuModuleGetFunction",
-                    driver_error_is_artifact_cause(&e),
-                    e,
-                )
-            })?;
-            Ok((module, function))
-        })?;
-        if let Some((_, declared)) = c2 {
-            check_declared_params(declared, &self.kernel_params(&function)?)?;
-        }
+        let (module, function) = load_entry_in_order(
+            text.as_deref(),
+            entry_point,
+            || {
+                guard_pipeline_panic(|| {
+                    #[cfg(test)]
+                    self.pipeline_driver_calls.fetch_add(1, Ordering::SeqCst);
+                    self.driver_result("bind_to_thread", ctx.bind_to_thread(), |e| {
+                        backend_failure("bind_to_thread", e)
+                    })?;
+                    #[cfg(test)]
+                    self.pipeline_driver_calls.fetch_add(1, Ordering::SeqCst);
+                    self.driver_result("cuModuleLoadData", ctx.load_module(ptx), |e| {
+                        artifact_failure(
+                            "module",
+                            "cuModuleLoadData",
+                            driver_error_is_artifact_cause(&e),
+                            e,
+                        )
+                    })
+                })
+            },
+            |module| {
+                guard_pipeline_panic(|| {
+                    #[cfg(test)]
+                    self.pipeline_driver_calls.fetch_add(1, Ordering::SeqCst);
+                    let loaded = module.load_function(entry_point);
+                    self.driver_result("cuModuleGetFunction", loaded, |e| {
+                        artifact_failure(
+                            "function",
+                            "cuModuleGetFunction",
+                            driver_error_is_artifact_cause(&e),
+                            e,
+                        )
+                    })
+                })
+            },
+            |function| match c2 {
+                Some((_, declared)) => {
+                    check_declared_params(declared, &self.kernel_params(function)?)
+                }
+                None => Ok(()),
+            },
+        )?;
         let mut pipelines = self
             .pipelines
             .lock()
@@ -15040,9 +15095,9 @@ mod pipeline_error_device_tests {
     }
 
     // ERR-63
-    /// コンパイルできない `CudaC` は `cuda-c`、無い入口名は `function`、読み込めない `Ptx` は `module` で、
-    /// 理由は失敗した呼び出しの名前で始まる。どれも表に足さない。NVRTC の呼び出し口と下位の API に入った回数は、
-    /// 失敗した呼び出しまでの分だけ増える。
+    /// コンパイルできない `CudaC` は `cuda-c`、宣言に無い入口名は `function`、読み込めない `Ptx` は `module` で、
+    /// 理由は失敗した呼び出しの名前で始まる（入口名は関数の取り出しの前に拒み、理由に入口名を載せる）。
+    /// どれも表に足さない。NVRTC の呼び出し口と下位の API に入った回数は、失敗した呼び出しまでの分だけ増える。
     #[test]
     #[ignore = "requires a CUDA device"]
     fn artifact_failures_name_the_failed_call_and_add_no_pipeline() {
@@ -15058,6 +15113,7 @@ mod pipeline_error_device_tests {
                     },
                     "cuda-c",
                     "nvrtcCompileProgram: ",
+                    false,
                     1,
                     0,
                 ),
@@ -15067,9 +15123,10 @@ mod pipeline_error_device_tests {
                         entry_point: "absent",
                     },
                     "function",
-                    "cuModuleGetFunction: ",
+                    "entry point \"absent\" is not declared in the PTX",
+                    true,
                     2,
-                    3,
+                    2,
                 ),
                 (
                     PipelineInput::Ptx {
@@ -15078,23 +15135,154 @@ mod pipeline_error_device_tests {
                     },
                     "module",
                     "cuModuleLoadData: ",
+                    false,
                     2,
-                    5,
+                    4,
                 ),
             ];
-            for (input, expected_kind, call, nvrtc, driver) in cases {
+            for (input, expected_kind, expected, exact, nvrtc, driver) in cases {
                 match d.create_pipeline(input, &layout) {
                     Err(ContractError::ArtifactRejected { kind, reason }) => {
-                        assert_eq!(kind, expected_kind, "{call}");
-                        assert!(reason.starts_with(call), "{call}: {reason}");
+                        assert_eq!(kind, expected_kind, "{expected}");
+                        if exact {
+                            assert_eq!(reason, expected);
+                        } else {
+                            assert!(reason.starts_with(expected), "{expected}: {reason}");
+                        }
                     }
-                    other => panic!("{call}: {other:?}"),
+                    other => panic!("{expected}: {other:?}"),
                 }
-                assert_eq!(table_len(&d), before, "{call}");
-                assert_eq!(nvrtc_calls(&d), nvrtc, "{call}");
-                assert_eq!(driver_calls(&d), driver, "{call}");
+                assert_eq!(table_len(&d), before, "{expected}");
+                assert_eq!(nvrtc_calls(&d), nvrtc, "{expected}");
+                assert_eq!(driver_calls(&d), driver, "{expected}");
             }
         });
+    }
+}
+
+/// 入口名の判定の順（モジュールの読み込みの後・関数の取り出しの前）を、呼び出しを数える偽の閉包で確かめる。device に触らない。
+#[cfg(test)]
+mod entry_precheck_tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    const PTX: &str = ".version 7.0\n.target sm_80\n.address_size 64\n.visible .entry k(\n.param .u64 p\n)\n{\nret;\n}\n";
+
+    fn failure(op: &'static str) -> ContractError {
+        ContractError::InvalidArgument(op.into())
+    }
+
+    /// 呼び出しの記録つきで `load_entry_in_order` を流す。
+    fn run(
+        text: Option<&str>,
+        name: &str,
+        module_fails: bool,
+        function_fails: bool,
+        check_fails: bool,
+    ) -> (Result<(u8, u8), ContractError>, Vec<&'static str>) {
+        let log = RefCell::new(Vec::new());
+        let result = load_entry_in_order(
+            text,
+            name,
+            || {
+                log.borrow_mut().push("module");
+                if module_fails {
+                    Err(ContractError::ArtifactRejected {
+                        kind: "module",
+                        reason: "m".into(),
+                    })
+                } else {
+                    Ok(1u8)
+                }
+            },
+            |_| {
+                log.borrow_mut().push("function");
+                if function_fails {
+                    Err(failure("function"))
+                } else {
+                    Ok(2u8)
+                }
+            },
+            |_| {
+                log.borrow_mut().push("check");
+                if check_fails {
+                    Err(failure("check"))
+                } else {
+                    Ok(())
+                }
+            },
+        );
+        (result, log.into_inner())
+    }
+
+    #[test]
+    fn absent_entry_is_rejected_before_load_function() {
+        let (result, log) = run(Some(PTX), "absent", false, false, false);
+        match result {
+            Err(ContractError::ArtifactRejected { kind, reason }) => {
+                assert_eq!(kind, "function");
+                assert_eq!(reason, "entry point \"absent\" is not declared in the PTX");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(log, ["module"]);
+    }
+
+    #[test]
+    fn declared_entry_reaches_load_function_and_then_the_check() {
+        let (result, log) = run(Some(PTX), "k", false, false, false);
+        assert_eq!(result.expect("ok"), (1, 2));
+        assert_eq!(log, ["module", "function", "check"]);
+    }
+
+    #[test]
+    fn undetermined_or_missing_text_falls_through_to_load_function() {
+        for text in [Some("this is not PTX"), Some(".target sm_80\n"), None] {
+            let (result, log) = run(text, "absent", false, true, false);
+            assert!(
+                matches!(result, Err(ContractError::InvalidArgument(ref m)) if m == "function")
+            );
+            assert_eq!(log, ["module", "function"]);
+        }
+    }
+
+    #[test]
+    fn module_failure_is_returned_before_the_entry_check() {
+        let (result, log) = run(Some(PTX), "absent", true, false, false);
+        assert!(matches!(
+            result,
+            Err(ContractError::ArtifactRejected { kind: "module", .. })
+        ));
+        assert_eq!(log, ["module"]);
+    }
+
+    #[test]
+    fn declared_check_runs_only_after_load_function() {
+        let (result, log) = run(Some(PTX), "absent", false, false, true);
+        assert!(matches!(
+            result,
+            Err(ContractError::ArtifactRejected {
+                kind: "function",
+                ..
+            })
+        ));
+        assert_eq!(log, ["module"]);
+        let (result, log) = run(Some(PTX), "k", false, false, true);
+        assert!(matches!(result, Err(ContractError::InvalidArgument(ref m)) if m == "check"));
+        assert_eq!(log, ["module", "function", "check"]);
+    }
+
+    #[test]
+    fn function_failure_skips_the_check() {
+        let (result, log) = run(Some(PTX), "k", false, true, true);
+        assert!(matches!(result, Err(ContractError::InvalidArgument(ref m)) if m == "function"));
+        assert_eq!(log, ["module", "function"]);
+    }
+
+    #[test]
+    fn ptx_text_reads_source_text_and_gives_none_for_binary() {
+        assert_eq!(ptx_text(&Ptx::from_src("abc")).as_deref(), Some("abc"));
+        assert_eq!(ptx_text(&Ptx::from_binary(vec![1, 2, 3])), None);
     }
 }
 
