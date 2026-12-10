@@ -144,3 +144,32 @@ feature `fault-injection` の転送で、同じ公開のパスから 4 本を確
 cargo test -p fandhe-silicon-core --features fault-injection --test error_scope_rows
 cargo test -p fandhe-silicon-contract --features fault-injection --test error_scope_contract
 ```
+
+## 完了の条件の確かめ（5/5）
+
+5/5（#7765）で、本リポで観測できる事実だけを記録した（ポインタ: `docs/spec/05-tasks.md` の TASK-140）。GPU の実機なしの Linux で実行し、件数は実測。コードと試験は変えていない。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| (1) | 型と部品が共通の crate に条件なしで公開されている | `grep -n 'pub mod error_scope' crates/core/src/lib.rs` と前後の行、`cargo check -p fandhe-silicon-core`（feature なし） | `lib.rs` の 122 行目。直前は空行で、その前の `graphics` の行の後に置かれ、自身に `#[cfg` は付かない。終了コード 0 |
+| (2) | 捕捉されなかったエラーの口・保持・取り出し | `cargo test -p fandhe-silicon-core --features fault-injection --test error_scope_rows` の `uncaptured_report_reaches_the_callback`・`uncaptured_report_is_retained_without_callback`・`validation_callback_takes_precedence_over_uncaptured` | 3 本とも `ok` |
+| (3) | 範囲の開始・終了・不整合・`Drop`・スレッドごと | 同上の `open_scope_captures_before_both_callbacks`・`mismatched_scope_is_skipped`・`returned_error_is_copied_into_matching_scope`・`pop_is_synchronous_and_returns_none_when_empty`・`pop_out_of_order_is_rejected`・`dropped_scope_moves_value_outward`・`scopes_are_per_thread` | 7 本とも `ok` |
+| (4) | 範囲が運ぶ値と利用者の provider の失敗の値 | 同上の `scope_values_are_contract_errors`・`user_provider_reports_failure_as_device_unavailable` | 2 本とも `ok`（`--test error_scope_rows` 全体で 13 passed） |
+| (5) | 契約の crate の側の試験 | `cargo test -p fandhe-silicon-contract --features fault-injection --test error_scope_contract` の `uncaptured_report_reaches_the_callback`・`open_scope_captures_before_both_callbacks`・`pop_out_of_order_is_rejected`・`user_provider_reports_failure_as_device_unavailable` | 4 本とも `ok`（4 passed） |
+| (6) | 背後実装を変えていない | `git show --stat <sha> -- crates/contract/src crates/core/src/device.rs crates/core/src/error.rs crates/core/src/stub_device.rs`（`51652e0a`・`f2bbdc29`・`f66afa5c`・`fb82db82` のそれぞれ） | 4 コミットとも差分 0 |
+| (7) | 依存 0・unsafe 0 | 4 コミットそれぞれで `git show --stat <sha> -- Cargo.lock deps-approved.toml`、`git show --stat <sha> -- crates/core/Cargo.toml crates/contract/Cargo.toml`、`grep -c unsafe crates/core/src/error_scope.rs`、`grep -n forbid crates/core/src/lib.rs` | `Cargo.lock`・`deps-approved.toml` は 4 コミットとも差分 0、`Cargo.toml` は `fb82db82` の 2 ファイル（各 4 行の追加）だけで残りの 3 コミットは差分 0、`unsafe` は 0 件、46 行目に `#![forbid(unsafe_code)]` |
+| (8) | CI で流れる場所 | `make verify`（`cargo test --workspace --all-features`）の `error_scope_rows`・`error_scope_contract` の `test result:` の行、`make wasm-verify` | `make verify` は終了コード 0 で、13 passed と 4 passed。`make wasm-verify` の型検査の段に `crates/core tests, wasm32-unknown-unknown, all features` が含まれる（試験は実行せず型検査のみ）。この環境では `make wasm-verify` が終了コード 2（`wasm-parity-host` の `gemm_zero` の試験が `WriteFailed`） |
+
+完了の条件の正は private spec 側の記録に従う（ポインタのみ。`docs/spec/05-tasks.md` の TASK-140）。確かめた base は `fb82db82035b57d3ccc71b645baec5300d4d91fd`。
+
+追加で流したコマンド。
+
+```text
+cargo check -p fandhe-silicon-core
+make verify
+make wasm-verify
+```
+
+### 再実行の契機
+
+`crates/core/src/error_scope.rs`・`crates/core/src/fault/stub.rs`・`crates/core/tests/error_scope_rows.rs`・`crates/contract/tests/error_scope_contract.rs` を変えたとき。
