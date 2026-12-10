@@ -736,4 +736,177 @@ mod tests {
             assert!(result.is_ok());
         }
     }
+
+    fn thirty_two_bit_and_packed_keys() -> Vec<FeatureId> {
+        thirty_two_bit_and_packed_formats()
+            .iter()
+            .map(|(_, k)| *k)
+            .collect()
+    }
+
+    #[test]
+    fn thirty_two_bit_and_packed_keys_are_the_thirteen_constants() {
+        use fandhe_silicon_core::texture_format_key::{self as k, TEXTURE_FORMAT_QUERY_KEYS};
+        use std::collections::HashSet;
+        let expected_pairs = [
+            (k::TEXFORMAT_R32_UINT, vk::Format::R32_UINT),
+            (k::TEXFORMAT_R32_SINT, vk::Format::R32_SINT),
+            (k::TEXFORMAT_R32_FLOAT, vk::Format::R32_SFLOAT),
+            (k::TEXFORMAT_RG32_UINT, vk::Format::R32G32_UINT),
+            (k::TEXFORMAT_RG32_SINT, vk::Format::R32G32_SINT),
+            (k::TEXFORMAT_RG32_FLOAT, vk::Format::R32G32_SFLOAT),
+            (k::TEXFORMAT_RGBA32_UINT, vk::Format::R32G32B32A32_UINT),
+            (k::TEXFORMAT_RGBA32_SINT, vk::Format::R32G32B32A32_SINT),
+            (k::TEXFORMAT_RGBA32_FLOAT, vk::Format::R32G32B32A32_SFLOAT),
+            (
+                k::TEXFORMAT_RGB9E5_UFLOAT,
+                vk::Format::E5B9G9R9_UFLOAT_PACK32,
+            ),
+            (
+                k::TEXFORMAT_RGB10A2_UINT,
+                vk::Format::A2B10G10R10_UINT_PACK32,
+            ),
+            (
+                k::TEXFORMAT_RGB10A2_UNORM,
+                vk::Format::A2B10G10R10_UNORM_PACK32,
+            ),
+            (
+                k::TEXFORMAT_RG11B10_UFLOAT,
+                vk::Format::B10G11R11_UFLOAT_PACK32,
+            ),
+        ];
+        let keys: HashSet<FeatureId> = thirty_two_bit_and_packed_keys().into_iter().collect();
+        let expected: HashSet<FeatureId> = expected_pairs.iter().map(|(key, _)| *key).collect();
+        assert_eq!(keys.len(), 13);
+        assert!(keys == expected);
+        for (key, format) in expected_pairs {
+            assert!(TEXTURE_FORMAT_QUERY_KEYS.contains(&key), "{key:?}");
+            let rows: Vec<_> = TEXTURE_FORMAT_TABLE
+                .iter()
+                .filter(|r| r.feature == key)
+                .collect();
+            assert_eq!(rows.len(), 1, "{key:?}");
+            let FormatRule::SampledImage { format: got } = rows[0].rule;
+            assert_eq!(got.as_raw(), format.as_raw(), "{key:?}");
+        }
+    }
+
+    #[test]
+    fn thirty_two_bit_and_packed_values_follow_the_capture_state() {
+        let with = capture(vk::FormatFeatureFlags::SAMPLED_IMAGE);
+        let empty = capture(vk::FormatFeatureFlags::empty());
+        let other_bits = capture(without_sampled_image());
+        let blit_only = capture(vk::FormatFeatureFlags::BLIT_SRC);
+        assert_ne!(s0(), unsupported());
+        assert_ne!(s0().level, unsupported().level);
+        assert_ne!(s0().unsupported_reason, unsupported().unsupported_reason);
+        assert_ne!(s0().evidence, unsupported().evidence);
+        for key in thirty_two_bit_and_packed_keys() {
+            assert_eq!(format_query_of(None, key), Some(s0()), "{key:?}");
+            assert_eq!(format_query_of(Some(&with), key), Some(s2()), "{key:?}");
+            for state in [&empty, &other_bits, &blit_only] {
+                assert_eq!(
+                    format_query_of(Some(state), key),
+                    Some(unsupported()),
+                    "{key:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn thirty_two_bit_and_packed_values_are_s0_below_1_1() {
+        let calls = Cell::new(0);
+        let read = |_| {
+            calls.set(calls.get() + 1);
+            vk::FormatFeatureFlags::SAMPLED_IMAGE
+        };
+        for (i, p) in [(V1_0, V1_1), (V1_1, V1_0), (V1_1 | (1 << 29), V1_1)] {
+            let snapshot = capture_format_features(i, p, table_formats(), read);
+            assert!(snapshot.is_none());
+            for key in thirty_two_bit_and_packed_keys() {
+                assert_eq!(format_query_of(snapshot.as_ref(), key), Some(s0()));
+            }
+        }
+        assert_eq!(calls.get(), 0);
+    }
+
+    #[test]
+    fn each_thirty_two_bit_and_packed_format_follows_its_own_capture() {
+        let keys = thirty_two_bit_and_packed_keys();
+        for target_key in &keys {
+            let row = TEXTURE_FORMAT_TABLE
+                .iter()
+                .find(|r| r.feature == *target_key)
+                .expect("row");
+            let FormatRule::SampledImage { format: target } = row.rule;
+            let snapshot = capture_format_features(V1_1, V1_1, table_formats(), |f| {
+                if f == target {
+                    vk::FormatFeatureFlags::SAMPLED_IMAGE
+                } else {
+                    vk::FormatFeatureFlags::empty()
+                }
+            })
+            .expect("captured");
+            for key in &keys {
+                let expected = if key == target_key {
+                    s2()
+                } else {
+                    unsupported()
+                };
+                assert_eq!(format_query_of(Some(&snapshot), *key), Some(expected));
+            }
+        }
+    }
+
+    #[test]
+    fn thirty_two_bit_and_packed_formats_match_the_creation_table() {
+        use super::super::texture::FORMATS;
+        let mut matched = 0;
+        for (format, key) in thirty_two_bit_and_packed_formats() {
+            let created = FORMATS
+                .iter()
+                .find(|(f, _, _)| *f == format)
+                .expect("creation row");
+            let row = TEXTURE_FORMAT_TABLE
+                .iter()
+                .find(|r| r.feature == key)
+                .expect("query row");
+            let FormatRule::SampledImage { format: queried } = row.rule;
+            assert_eq!(queried.as_raw(), created.1.as_raw(), "{format:?}");
+            matched += 1;
+        }
+        assert_eq!(matched, 13);
+    }
+
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn thirty_two_bit_and_packed_keys_pass_the_common_table_checks() {
+        use fandhe_silicon_core::capability_table_check::{check_table_keys, check_table_queries};
+        use fandhe_silicon_core::texture_format_key::TEXTURE_FORMAT_QUERY_KEYS;
+        let keys = thirty_two_bit_and_packed_keys();
+        let rows: Vec<FeatureRow<FormatRule>> = TEXTURE_FORMAT_TABLE
+            .iter()
+            .filter(|r| keys.contains(&r.feature))
+            .copied()
+            .collect();
+        assert_eq!(rows.len(), 13);
+        assert!(check_table_keys(&rows, TEXTURE_FORMAT_QUERY_KEYS).is_ok());
+        let states = [
+            None,
+            Some(capture(vk::FormatFeatureFlags::SAMPLED_IMAGE)),
+            Some(capture(vk::FormatFeatureFlags::BLIT_SRC)),
+            Some(capture(without_sampled_image())),
+        ];
+        for state in &states {
+            let result = check_table_queries(&TEXTURE_FORMAT_TABLE, &keys, |rule: &FormatRule| {
+                let row = TEXTURE_FORMAT_TABLE
+                    .iter()
+                    .find(|r| r.rule == *rule)
+                    .expect("row of the rule");
+                format_query_of(state.as_ref(), row.feature).expect("row")
+            });
+            assert!(result.is_ok());
+        }
+    }
 }

@@ -185,6 +185,32 @@ device に触らない試験:
 - `cargo test -p fandhe-silicon-contract --test backend_vulkan_unsafe_count`
 - `grep -cE '^    row!\(' crates/contract/src/backend_vulkan/format_query.rs` が `43`
 
+## 32 ビット系・詰め形式 13 鍵の値の device に触らない試験（TASK-1324 の 3/6）
+
+`crates/contract/src/backend_vulkan/format_query.rs` の単体試験。
+
+捕捉の状態ごとの値:
+
+| 捕捉の状態 | level | 理由 | 根拠 |
+| ---------- | ----- | ---- | ---- |
+| なし・実効の版が 1.1 未満 | `S0` | なし | なし |
+| `SAMPLED_IMAGE` あり | `S2` | なし | `RuntimeApi` |
+| 空・`SAMPLED_IMAGE` 以外の bit だけ・`BLIT_SRC` だけ | `Unsupported` | `NotSupported` | `RuntimeApi` |
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `thirty_two_bit_and_packed_keys_are_the_thirteen_constants` | 13 鍵が `TEXFORMAT_R32_UINT` から `TEXFORMAT_RG11B10_UFLOAT` までの 13 定数と一致し、鍵の一覧と表に 1 回ずつあり、表の `vk::Format` が同名の対応と等しい |
+| `thirty_two_bit_and_packed_values_follow_the_capture_state` | 上の表の値を 13 鍵で返す。`S0` と `Unsupported` は level・理由・根拠のどれでも異なる |
+| `thirty_two_bit_and_packed_values_are_s0_below_1_1` | 実効の版が 1.1 未満の組では形式特性を読まず、13 鍵とも `S0` |
+| `each_thirty_two_bit_and_packed_format_follows_its_own_capture` | 1 形式だけが `SAMPLED_IMAGE` を返す捕捉で、その鍵だけが `S2`、ほかの 12 鍵は `Unsupported` |
+| `thirty_two_bit_and_packed_formats_match_the_creation_table` | 13 形式すべてに `FORMATS` の行があり、表の `vk::Format` が等しい（13 件） |
+| `thirty_two_bit_and_packed_keys_pass_the_common_table_checks` | 13 鍵の行が `check_table_keys` を通り、4 つの捕捉の状態で `check_table_queries` を通る（feature `test-support`） |
+
+確かめ方:
+
+- `cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --lib -- format_query capability_of_`
+- `cargo test -p fandhe-silicon-contract --test backend_vulkan_unsafe_count`
+
 ## 完了の条件の確かめ（6/6）
 
 記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-1322。ポインタのみ）。
