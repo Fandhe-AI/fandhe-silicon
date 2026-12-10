@@ -13226,7 +13226,7 @@ mod release_backlog_device_tests {
     #[test]
     #[ignore = "requires a CUDA device"]
     fn zeroing_is_read_at_two_points_over_ten_thousand_rounds() {
-        within(ROUNDS_LIMIT, || {
+        within(WITHIN_LIMIT, || {
             let start = Instant::now();
             let d = device();
             let mut window = VecDeque::with_capacity(WINDOW + 1);
