@@ -81,9 +81,49 @@ texture object・surface object は作らない。作成時に内容は埋めな
 cargo test -p fandhe-silicon-contract --features backend-cuda,fault-injection --test backend_cuda_texture
 ```
 
-## 確かめ方
+## 完了の条件の確かめ（3/3）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-409。ポインタのみ）。
+
+### device に触らない試験
 
 ```sh
 cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda::texture
+cargo test -p fandhe-silicon-contract --features backend-cuda,graphics --lib backend_cuda::texture
 cargo test -p fandhe-silicon-contract --test backend_cuda_unsafe_count
+```
+
+通るときの出力で見るところ:
+
+- 先の 2 本は `test result: ok.` の行で `failed` が 0、`passed` が 11（`backend_cuda::texture::tests` の `#[test]` の数）。フィルタは部分一致なので、試験の名前がすべて `backend_cuda::texture::tests::` で始まることも見る
+- 後の 1 本は `test result: ok. 1 passed; 0 failed`（この試験は `required-features` を持たない）
+
+### device の要る試験の件数
+
+```sh
+cargo test -p fandhe-silicon-contract --features backend-cuda,fault-injection --test backend_cuda_texture
+```
+
+通るときの出力は `0 passed; 0 failed; 5 ignored`。
+
+### device の要る 5 本
+
+どれも `#[ignore = "requires a CUDA device"]` で、`--ignored` を付けたときだけ走る。先頭の 1 本の `graphics()` が `None` の照らしは feature `graphics` を足したビルドでだけ入るので、流すコマンドには `graphics` を足す。
+
+5 本をまとめて流す。
+
+```sh
+cargo test -p fandhe-silicon-contract --features backend-cuda,fault-injection,graphics --test backend_cuda_texture -- --ignored
+```
+
+通るときの出力は `5 passed; 0 failed`。
+
+1 本ずつ流す。通るときの出力は `1 passed`。
+
+```sh
+cargo test -p fandhe-silicon-contract --features backend-cuda,fault-injection,graphics --test backend_cuda_texture -- --ignored --exact compute_only_device_has_textures_and_answers_the_create_texture_key
+cargo test -p fandhe-silicon-contract --features backend-cuda,fault-injection,graphics --test backend_cuda_texture -- --ignored --exact creation_after_a_simulated_loss_is_device_lost
+cargo test -p fandhe-silicon-contract --features backend-cuda,fault-injection,graphics --test backend_cuda_texture -- --ignored --exact the_thirty_formats_create_a_2d_texture_and_answer_the_queries
+cargo test -p fandhe-silicon-contract --features backend-cuda,fault-injection,graphics --test backend_cuda_texture -- --ignored --exact queries_return_the_creation_values_for_each_dimension
+cargo test -p fandhe-silicon-contract --features backend-cuda,fault-injection,graphics --test backend_cuda_texture -- --ignored --exact shapes_that_are_not_created_are_rejected_without_using_an_identifier
 ```
