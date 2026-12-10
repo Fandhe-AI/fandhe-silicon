@@ -14,7 +14,8 @@
 
 | 型 | 形 |
 | -- | -- |
-| `PipelineInput<'a>` | `#[non_exhaustive]` の enum。variant は 9 つ（`Msl`・`SpirV`・`CudaC`・`Ptx`・`Dxil`・`Wgsl`・`MslSpecialized`・`MslWithOptions`・`MslSpecializedWithOptions`）。成果物と入口名は借用で持つ |
+| `PipelineInput<'a>` | `#[non_exhaustive]` の enum。variant は 10 個（`Msl`・`SpirV`・`CudaC`・`Ptx`・`Dxil`・`Wgsl`・`MslSpecialized`・`MslWithOptions`・`MslSpecializedWithOptions`・`CudaCWithOptions`）。成果物と入口名は借用で持つ |
+| `CudaCOptions<'a>` | `#[non_exhaustive]` の struct。公開フィールド `include_paths: &[&str]`・`fmad: bool`・`seed: Option<u64>`。`Clone`・`Default`。`new`（探索先が空・fmad が `true`・seed が `None`）と `with_include_paths`・`with_fmad`・`with_seed` で作る。`PipelineInput::CudaCWithOptions { source, entry_point, options }` が持つ |
 | `MslMathMode` | `#[non_exhaustive]` の enum（`Safe`・`Fast`）。`Copy`・`PartialEq`・`Eq` |
 | `MslFloatFunctions` | `#[non_exhaustive]` の enum（`Fast`・`Precise`）。`Copy`・`PartialEq`・`Eq` |
 | `FunctionConstant` | 公開フィールド `index: u32`・`value: FunctionConstantValue` の struct。`Copy` |
@@ -23,13 +24,14 @@
 | `OperandSpec<'a>` | 公開フィールド `slot: u32`・`dtype: DType`・`shape: &[u64]`・`stride: &[i64]`・`alignment: u32` の struct。`Copy`。形と stride は借用 |
 | `CacheKey` | 公開フィールド 8 つ（`source_hash: u64`・`compiler_id: &'static str`・`compiler_version: u64`・`target: &'static str`・`options_hash: u64`・`bounds_checked: bool`・`specialization_hash: u64`・`driver_version: Option<u64>`）の struct。`Copy`・`PartialEq`・`Eq`・`Hash`。`#[non_exhaustive]` ではない |
 
-振る舞いを持つ関数は `DType::byte_size`（1 要素のバイト数を返す）だけ。必要バイト数の計算と宣言の C4〜C8 の検査は同じ `execution` の別の関数にあり、[dispatch-operand-check.md](dispatch-operand-check.md) に書く。
+振る舞いを持つ関数は `DType::byte_size`（1 要素のバイト数を返す）と `CudaCOptions` の組み立ての関数（`new`・`with_*`）だけ。必要バイト数の計算と宣言の C4〜C8 の検査は同じ `execution` の別の関数にあり、[dispatch-operand-check.md](dispatch-operand-check.md) に書く。
 
 ## 対応するテスト
 
 | 振る舞い | テスト |
 | -------- | ------ |
 | 各 variant を外の crate から組み立て、渡した値が読み出せる | `crates/core/tests/execution_pipeline_input.rs` の `execution_source_variants_keep_fields`・`execution_msl_option_variants_keep_fields` |
+| `CudaCOptions` の既定値と `with_*` の置き換え、`CudaCWithOptions` の保持 | 同 `execution_cuda_c_options_defaults_and_setters` |
 | `MslMathMode`・`MslFloatFunctions` の `Copy`・等価比較 | 同 `execution_mode_enums_are_copy_and_eq` |
 | function constant の件数と中身が保たれる | 同 `execution_function_constants_keep_count_and_values` |
 | `DType::byte_size` の値、`OperandSpec` の組み立てと読み出し・`Copy` | `crates/core/tests/execution_operand_spec.rs` の `execution_dtype_byte_sizes`・`execution_dtype_is_copy_and_eq`・`execution_operand_spec_keeps_fields`・`execution_operand_spec_accepts_empty_dims` |
@@ -74,7 +76,7 @@ GPU の実機なしで、末尾の base で実行した値。件数は実測。
 | - | ------------ | ---- | ---- |
 | A1 | 列挙型の網羅（`_` なしの match） | `cargo test -p fandhe-silicon-core --lib execution` | 3 passed; 0 failed; 0 ignored（`execution_pipeline_input_has_ten_variants`・`execution_small_enums_have_expected_variants`・`execution_dtype_has_five_variants`） |
 | A2 | `#[non_exhaustive]` の保持と struct のフィールドの集合 | 同 `--test execution_type_coverage` | 3 passed; 0 failed; 0 ignored |
-| A3 | 各 variant の組み立てと読み出し | 同 `--test execution_pipeline_input` | 4 passed; 0 failed; 0 ignored |
+| A3 | 各 variant の組み立てと読み出し | 同 `--test execution_pipeline_input` | 5 passed; 0 failed; 0 ignored |
 | A4 | `DType` のバイト数 | 同 `--test execution_operand_spec` | 4 passed; 0 failed; 0 ignored |
 | A5 | `CacheKey` の等価比較とハッシュ | 同 `--test execution_cache_key` | 4 passed; 0 failed; 0 ignored |
 | A6 | feature なしでの試験 | `cargo test -p fandhe-silicon-core`・`make build-profiles` | 型の試験 4 本と単体がすべて ok、`build-profiles` は終了コード 0 |
@@ -90,5 +92,7 @@ GPU の実機なしで、末尾の base で実行した値。件数は実測。
 - 上の 4 本の試験ファイルを変えたとき
 - `scripts/public-api-check.sh`・`scripts/build-profiles.sh` を変えたとき
 - `docs/spec` の gitlink を進めたとき
+
+A1・A3 は TASK-526 の 1/8 の変更（`CudaCWithOptions` の追加）を含む tree で再実行した値で、ほかの行と下の base は 6/6 時点の記録のまま。
 
 確かめた base は `a8e36ad13b12ef9998d8d4ca6ed6215d1207764f`、`docs/spec` の gitlink は `86641485a76d52552027eada422e38a5a9ca411d`。
