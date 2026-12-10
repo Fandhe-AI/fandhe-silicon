@@ -11646,7 +11646,7 @@ fn check_submission_resolves(
         .collect())
 }
 
-/// 標本の取り先を持つ空の compute encoder を作る下位の呼び出し。実物は `MetalSamplePass`、試験は偽の値を使う。
+/// 標本の取り先を持つ compute encoder を作る下位の呼び出し。実物は `MetalSamplePass`、試験は偽の値を使う。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 trait TimestampSamplePass {
     /// 標本の入れ物。
@@ -11657,11 +11657,13 @@ trait TimestampSamplePass {
     fn attach(&self, sample_buffer: &Self::SampleBuffer, sample_index: usize);
     /// 設定した取り先を持つ encoder を開く。開けなければ失敗した呼び出しの名前を返す。
     fn open(&self) -> Result<Self::Encoder, &'static str>;
-    /// 何も積まずに閉じる。
+    /// 標本を取る pass に、何も書かない最小の dispatch（1 スレッドグループ・1 スレッド）を 1 つ積む。
+    fn dispatch_minimal(&self, encoder: &Self::Encoder);
+    /// 閉じる。
     fn close(&self, encoder: Self::Encoder);
 }
 
-/// 取り先の設定・encoder を開く・閉じる、を順に行う。開けなければ `BackendFailure` で、閉じる呼び出しはしない。
+/// 取り先の設定・encoder を開く・最小の dispatch を積む・閉じる、を順に行う。開けなければ `BackendFailure` で、閉じる呼び出しはしない。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn encode_timestamp_sample<P: TimestampSamplePass>(
     pass: &P,
@@ -11674,6 +11676,7 @@ fn encode_timestamp_sample<P: TimestampSamplePass>(
         backend: BackendKind::Metal,
         detail: format!("{call} returned None"),
     })?;
+    pass.dispatch_minimal(&encoder);
     pass.close(encoder);
     Ok(())
 }
@@ -12815,6 +12818,9 @@ mod timestamp_record_tests {
             self.calls.borrow_mut().push("open".into());
             self.can_open.then_some(1).ok_or("fakeOpen")
         }
+        fn dispatch_minimal(&self, _encoder: &u8) {
+            self.calls.borrow_mut().push("dispatch".into());
+        }
         fn close(&self, _encoder: u8) {
             self.calls.borrow_mut().push("close".into());
         }
@@ -12827,7 +12833,10 @@ mod timestamp_record_tests {
             can_open: true,
         };
         encode_timestamp_sample(&pass, &"set", 2).unwrap();
-        assert_eq!(*pass.calls.borrow(), ["attach set 2", "open", "close"]);
+        assert_eq!(
+            *pass.calls.borrow(),
+            ["attach set 2", "open", "dispatch", "close"]
+        );
     }
 
     #[test]
@@ -12879,9 +12888,11 @@ mod timestamp_record_tests {
             [
                 "attach set 0",
                 "open",
+                "dispatch",
                 "close",
                 "attach set 0",
                 "open",
+                "dispatch",
                 "close"
             ]
         );
@@ -16981,6 +16992,9 @@ mod imp {
         submissions: Mutex<Submissions<Vec<CommandBuffer>>>,
         /// 作るときに捕捉した、問合せの組の使えるかと刻みの周期。
         query_support: QuerySetSupport,
+        /// 標本を取る pass が積む最小のカーネルのパイプライン。初めて標本を取るときに作り、device ごとに 1 回だけ作って使い回す。
+        /// この錠は葉で、持つ間にほかの錠を取らない。
+        sample_anchor: Mutex<Option<Retained<ProtocolObject<dyn MTLComputePipelineState>>>>,
         /// 名前が timestamp の counter set。標本の入れ物を作るときに使う。
         timestamp_counter_set: Option<Retained<ProtocolObject<dyn MTLCounterSet>>>,
         /// 問合せの組の表。錠の順は、バッファの表の錠、この表の錠、投入済みの表の錠。Metal の呼び出しの間は握らない
@@ -17209,19 +17223,31 @@ mod imp {
         },
     }
 
-    /// 標本の取り先を持つ空の compute pass を、command buffer に開いて閉じる実物。
+    /// 標本を取る pass が積む最小の dispatch のカーネル。何も読み書きしない。
+    const SAMPLE_ANCHOR_MSL: &str = "#include <metal_stdlib>\nkernel void sample_anchor() {}\n";
+    /// `SAMPLE_ANCHOR_MSL` の入口名。
+    const SAMPLE_ANCHOR_ENTRY: &str = "sample_anchor";
+
+    /// 標本を取る compute pass を、command buffer に開いて閉じる実物。
     ///
     /// 標本は pass の開始の添字で取り、終わりの添字は取らない。この device の標本の境界は stage で、blit pass の標本は
-    /// 書かれないため、compute pass の sample buffer attachment を使う。pass には dispatch を積まず、開いてすぐ閉じる。
+    /// 書かれないため、compute pass の sample buffer attachment を使う。dispatch を 1 つも持たない encoder は
+    /// driver に省かれて標本が書かれないことがあるので、何も書かない最小の dispatch（1 スレッドグループ・
+    /// 1 スレッド）を 1 つ積んでから閉じる。
     struct MetalSamplePass<'a> {
         buffer: &'a CommandBuffer,
+        anchor: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
         descriptor: RefCell<Option<Retained<MTLComputePassDescriptor>>>,
     }
 
     impl<'a> MetalSamplePass<'a> {
-        fn new(buffer: &'a CommandBuffer) -> Self {
+        fn new(
+            buffer: &'a CommandBuffer,
+            anchor: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
+        ) -> Self {
             Self {
                 buffer,
+                anchor,
                 descriptor: RefCell::new(None),
             }
         }
@@ -17261,6 +17287,16 @@ mod imp {
             self.buffer
                 .computeCommandEncoderWithDescriptor(&descriptor)
                 .ok_or("computeCommandEncoderWithDescriptor")
+        }
+
+        fn dispatch_minimal(&self, encoder: &Self::Encoder) {
+            encoder.setComputePipelineState(&self.anchor);
+            let one = MTLSize {
+                width: 1,
+                height: 1,
+                depth: 1,
+            };
+            encoder.dispatchThreadgroups_threadsPerThreadgroup(one, one);
         }
 
         fn close(&self, encoder: Self::Encoder) {
@@ -17650,6 +17686,34 @@ mod imp {
             self.buffers.lock().unwrap_or_else(|e| e.into_inner())
         }
 
+        /// 標本を取る pass の最小のカーネルのパイプライン。無ければ作って持つ。作れなければ `BackendFailure`。
+        fn sample_anchor_state(
+            &self,
+        ) -> Result<Retained<ProtocolObject<dyn MTLComputePipelineState>>, ContractError> {
+            let mut slot = self.sample_anchor.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(state) = slot.as_ref() {
+                return Ok(state.clone());
+            }
+            let failure = |call: &str| ContractError::BackendFailure {
+                op: "submit",
+                backend: BACKEND,
+                detail: format!("{call} failed for the sample anchor kernel"),
+            };
+            let library = self
+                .device
+                .newLibraryWithSource_options_error(&NSString::from_str(SAMPLE_ANCHOR_MSL), None)
+                .map_err(|_| failure("newLibraryWithSource"))?;
+            let function = library
+                .newFunctionWithName(&NSString::from_str(SAMPLE_ANCHOR_ENTRY))
+                .ok_or_else(|| failure("newFunctionWithName"))?;
+            let state = self
+                .device
+                .newComputePipelineStateWithFunction_error(&function)
+                .map_err(|_| failure("newComputePipelineStateWithFunction"))?;
+            *slot = Some(state.clone());
+            Ok(state)
+        }
+
         /// パイプラインの表の錠を取る。表は壊れない更新だけなので、汚れていても中身を使う。
         fn lock_pipelines(&self) -> MutexGuard<'_, Pipelines> {
             self.pipelines.lock().unwrap_or_else(|e| e.into_inner())
@@ -17688,6 +17752,7 @@ mod imp {
         /// 記録の順に、続く dispatch は compute encoder、続くコピー・クリアは blit encoder を 1 つ開いて積んで閉じ、確定し、
         /// 使う各バッファの使っている投入の組には、払い出した通し番号を確定の前に足す。記録がまったく無いときは encoder を開かず、
         /// 空の command buffer を確定する。
+        /// 標本を取る記録があれば、どの錠よりも前に `sample_anchor` の錠（葉）で最小のカーネルのパイプラインを 1 回だけ用意する。
         /// 錠の順は バッファの表 -> 問合せの組の表 -> パイプラインの表 -> 投入済みの表 -> 門（`fault-injection`）-> `commit_hold`。
         /// 錠の中の `commandBuffer()` は、キューの未完了の上限に当たると確定済みの仕事の進みを待つだけで戻る。
         /// 製品の経路では、確定していないコマンドバッファを錠の中で溜めない（溜めると戻らなくなる）。
@@ -17697,6 +17762,19 @@ mod imp {
             generation: u64,
             records: Vec<Vec<EncoderRecord>>,
         ) -> Result<SubmitToken, ContractError> {
+            // 標本を取る記録があるときだけ、最小のカーネルのパイプラインを、ほかの錠を取る前に 1 回だけ用意する
+            // （初回は MSL のコンパイルが走るので、表の錠を握ったまま走らせない）。投入の中の標本の pass はこれを使い回す。
+            // 記録を含む投入を `Unsupported` で拒むビルド（`DISPATCH_EXECUTION_ENABLED` が偽）では、拒否の値の順を変えないよう用意しない。
+            let anchor = if DISPATCH_EXECUTION_ENABLED
+                && records
+                    .iter()
+                    .flatten()
+                    .any(|record| matches!(record, EncoderRecord::Timestamp(_)))
+            {
+                Some(self.sample_anchor_state()?)
+            } else {
+                None
+            };
             let mut buffers = self.lock_buffers();
             let mut sets = self.lock_query_sets();
             let records: Vec<Vec<RecordSegment>> =
@@ -17827,7 +17905,15 @@ mod imp {
                         encode_transfers(&encoder, transfers);
                     }
                     Step::Sample(sample_buffer, index) => {
-                        let pass = MetalSamplePass::new(&buffer);
+                        let Some(anchor) = anchor.clone() else {
+                            // 標本のステップは、記録を拒まないビルドでだけ積まれ、そのとき anchor は必ず用意してある。
+                            return Err(ContractError::BackendFailure {
+                                op: "submit",
+                                backend: BACKEND,
+                                detail: "sample anchor kernel is missing".into(),
+                            });
+                        };
+                        let pass = MetalSamplePass::new(&buffer, anchor);
                         encode_timestamp_sample(&pass, &sample_buffer, index)?;
                     }
                 }
@@ -17900,6 +17986,7 @@ mod imp {
                     pending: PendingReleases::new(),
                     resolves: ResolveLedger::new(),
                 }),
+                sample_anchor: Mutex::new(None),
                 pipelines: Mutex::new(Pipelines {
                     next_id: AtomicU64::new(1),
                     map: HashMap::new(),

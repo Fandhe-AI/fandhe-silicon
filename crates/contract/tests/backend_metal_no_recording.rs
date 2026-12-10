@@ -142,7 +142,7 @@ const RESOLVE_COUNTERS_LINES: &[(&str, &str, usize)] = &[(
 const END_ENCODING_OWNERS: &[(&str, usize)] = &[
     ("fn encode_transfers(", 1),
     ("fn encode_run(", 1),
-    // 標本を取る空の compute pass を閉じる（`MetalSamplePass::close`）。
+    // 標本を取る compute pass を閉じる（`MetalSamplePass::close`）。
     ("fn close(", 1),
     ("fn new_render_recording(", 1),
     ("impl Drop for MetalDevice::fn drop(", 1),
