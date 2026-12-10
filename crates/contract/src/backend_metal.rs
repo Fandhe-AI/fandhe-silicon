@@ -17752,6 +17752,7 @@ mod imp {
         /// 記録の順に、続く dispatch は compute encoder、続くコピー・クリアは blit encoder を 1 つ開いて積んで閉じ、確定し、
         /// 使う各バッファの使っている投入の組には、払い出した通し番号を確定の前に足す。記録がまったく無いときは encoder を開かず、
         /// 空の command buffer を確定する。
+        /// 標本を取る記録があれば、どの錠よりも前に `sample_anchor` の錠（葉）で最小のカーネルのパイプラインを 1 回だけ用意する。
         /// 錠の順は バッファの表 -> 問合せの組の表 -> パイプラインの表 -> 投入済みの表 -> 門（`fault-injection`）-> `commit_hold`。
         /// 錠の中の `commandBuffer()` は、キューの未完了の上限に当たると確定済みの仕事の進みを待つだけで戻る。
         /// 製品の経路では、確定していないコマンドバッファを錠の中で溜めない（溜めると戻らなくなる）。
@@ -17761,6 +17762,17 @@ mod imp {
             generation: u64,
             records: Vec<Vec<EncoderRecord>>,
         ) -> Result<SubmitToken, ContractError> {
+            // 標本を取る記録があるときだけ、最小のカーネルのパイプラインを、ほかの錠を取る前に 1 回だけ用意する
+            // （初回は MSL のコンパイルが走るので、表の錠を握ったまま走らせない）。投入の中の標本の pass はこれを使い回す。
+            let anchor = if records
+                .iter()
+                .flatten()
+                .any(|record| matches!(record, EncoderRecord::Timestamp(_)))
+            {
+                Some(self.sample_anchor_state()?)
+            } else {
+                None
+            };
             let mut buffers = self.lock_buffers();
             let mut sets = self.lock_query_sets();
             let records: Vec<Vec<RecordSegment>> =
@@ -17891,7 +17903,14 @@ mod imp {
                         encode_transfers(&encoder, transfers);
                     }
                     Step::Sample(sample_buffer, index) => {
-                        let anchor = self.sample_anchor_state()?;
+                        let Some(anchor) = anchor.clone() else {
+                            // 標本のステップがあれば anchor は必ず用意してある。
+                            return Err(ContractError::BackendFailure {
+                                op: "submit",
+                                backend: BACKEND,
+                                detail: "sample anchor kernel is missing".into(),
+                            });
+                        };
                         let pass = MetalSamplePass::new(&buffer, anchor);
                         encode_timestamp_sample(&pass, &sample_buffer, index)?;
                     }
