@@ -19,7 +19,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | テクスチャの表 | 同じファイルの `TextureTable`。`CudaDevice` の欄 `textures` に、バッファの表とは別の錠で置く | `grep -n 'textures:' crates/contract/src/backend_cuda.rs` |
 | `textures()` | `crates/contract/src/backend_cuda.rs` の `impl Device for CudaDevice` | 同ファイル |
 | 作成の鍵 | 同ファイルの `cuda_capability_of` の先頭と、`texture::create_texture_query` | 同ファイル |
-| 試験 | `backend_cuda::texture::tests`。device に触らない | 下の「確かめ方」 |
+| 試験 | `backend_cuda::texture::tests`。device に触らない | 下の「完了の条件の確かめ（3/3）」 |
 | unsafe の個数 | `crates/contract/tests/backend_cuda_unsafe_count.rs` の `src/backend_cuda/texture.rs` の行 | `cargo test -p fandhe-silicon-contract --test backend_cuda_unsafe_count` |
 
 ## テクスチャの作成と作成の鍵（1/3）
