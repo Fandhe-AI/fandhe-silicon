@@ -16284,7 +16284,7 @@ mod imp {
 
             let buffer = device
                 .memory()
-                .allocate(16, BufferUsage::STORAGE)
+                .allocate(16, BufferUsage::STORAGE | BufferUsage::UPLOAD)
                 .expect("allocate");
             device
                 .memory()
