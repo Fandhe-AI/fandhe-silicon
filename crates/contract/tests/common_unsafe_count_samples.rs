@@ -390,10 +390,15 @@ fn compare_counts_fails_when_only_kinds_differ() {
 }
 
 /// CUDA の背後実装の持ち場にある、ずらさない行（実ファイルの個数のまま）。
-const CUDA_EXTRA: [ExpectedFile; 3] = [
+const CUDA_EXTRA: [ExpectedFile; 4] = [
     ExpectedFile {
         path: "src/backend_cuda/nvrtc_options.rs",
         source: include_str!("../src/backend_cuda/nvrtc_options.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
+    ExpectedFile {
+        path: "src/backend_cuda/ptx_entries.rs",
+        source: include_str!("../src/backend_cuda/ptx_entries.rs"),
         expected: UnsafeCounts::ZERO,
     },
     ExpectedFile {
