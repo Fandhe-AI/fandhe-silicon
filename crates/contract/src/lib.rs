@@ -102,6 +102,10 @@ mod metal_options_flow_device_tests;
 #[cfg(all(test, feature = "backend-metal", feature = "test-support"))]
 mod metal_options_parity_device_tests;
 
+// 協調行列の GEMM の MSL を `MslWithOptions`（`Safe`）で流す試験の純粋な部品（TASK-984 のポインタ）。
+#[cfg(all(test, feature = "backend-metal", feature = "test-support"))]
+mod metal_options_coopmat_device_tests;
+
 // Metal の binary archive の書き出しの再現の試験の枠と直列の試験（TASK-497 のポインタ）。
 #[cfg(all(
     test,
@@ -170,6 +174,16 @@ mod metal_air_search_device_tests;
     not(target_arch = "wasm32")
 ))]
 mod cuda_ptx_device_tests;
+
+// 協調行列の GEMM の入力と参照を作る純粋な部品とその試験（TASK-88 のポインタ）。
+#[cfg(all(
+    test,
+    feature = "backend-cuda",
+    feature = "native-blocking-wait",
+    feature = "test-support",
+    not(target_arch = "wasm32")
+))]
+mod cuda_coopmat_device_tests;
 
 // `CudaC` の入力から作ったパイプラインで GEMM→加算→Relu とバッチの積和→部分 Top-k を投入する device の要る試験とその純粋な部品（TASK-525 のポインタ）。
 #[cfg(all(

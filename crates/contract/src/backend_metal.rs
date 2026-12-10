@@ -16995,6 +16995,10 @@ mod imp {
         /// 製品のビルドには存在しない。
         #[cfg(test)]
         probe_compile_calls: AtomicU64,
+        /// 試験専用。`compile_function` が MSL のライブラリのコンパイル（`newLibraryWithSource_options_error`）を
+        /// 呼んだ回数の通算。呼ぶ直前に 1 つ増やす。製品のビルドには存在しない。
+        #[cfg(test)]
+        compile_function_calls: AtomicU64,
         /// 試験専用。描画先のテクスチャの作成（`newTextureWithDescriptor`）の回数と差し込み（TASK-382 のポインタ）。
         /// 製品のビルドには存在しない。
         #[cfg(all(test, feature = "graphics"))]
@@ -17893,6 +17897,8 @@ mod imp {
                 probe: None,
                 #[cfg(test)]
                 probe_compile_calls: AtomicU64::new(0),
+                #[cfg(test)]
+                compile_function_calls: AtomicU64::new(0),
                 #[cfg(all(test, feature = "graphics"))]
                 target_creation: TargetCreationProbe::default(),
                 #[cfg(feature = "fault-injection")]
@@ -19352,6 +19358,8 @@ mod imp {
                     reason: format!("{what}: {}", describe(error)),
                 }
             };
+            #[cfg(test)]
+            self.compile_function_calls.fetch_add(1, Ordering::SeqCst);
             let library = self
                 .device
                 .newLibraryWithSource_options_error(&NSString::from_str(source), options.as_deref())
@@ -22213,6 +22221,85 @@ mod imp {
             )
         }
 
+        /// コンパイル呼び出しの数え（TASK-570 のポインタ）。
+        mod compile_count {
+            use super::*;
+            use fandhe_silicon_core::execution::{DType, OperandSpec};
+
+            const COUNT_MSL: &str = "#include <metal_stdlib>\n\
+                        using namespace metal;\n\
+                        kernel void relu_f32(device const float* x [[buffer(0)]],\n\
+                                            device float* y [[buffer(1)]],\n\
+                                            constant uint& len [[buffer(2)]],\n\
+                                            uint gid [[thread_position_in_grid]]) {\n\
+                            if (gid >= len) { return; }\n\
+                            y[gid] = x[gid] > 0.0f ? x[gid] : 0.0f;\n\
+                        }\n";
+
+            fn spec<'a>(
+                slot: u32,
+                dtype: DType,
+                shape: &'a [u64],
+                stride: &'a [i64],
+            ) -> OperandSpec<'a> {
+                OperandSpec {
+                    slot,
+                    dtype,
+                    shape,
+                    stride,
+                    alignment: 4,
+                }
+            }
+
+            // BIND-60
+            /// TASK-570 のポインタ。C1・C3 の拒否ではコンパイルの呼び出しが増えず、整った宣言では 1 回増える。
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn c1_and_c3_rejections_never_compile_and_a_matching_declaration_compiles_once() {
+                let device = new_device();
+                let calls = || device.compile_function_calls.load(Ordering::SeqCst);
+                let table = || device.lock_pipelines().map.len();
+                let (before_calls, before_table) = (calls(), table());
+                assert_eq!(before_calls, 0);
+                let input = || PipelineInput::Msl {
+                    source: COUNT_MSL,
+                    entry_point: "relu_f32",
+                };
+                let layout3 = BindingLayout::new(vec![0, 1, 2]);
+                let matching = [
+                    spec(0, DType::F32, &[8], &[1]),
+                    spec(1, DType::F32, &[8], &[1]),
+                    spec(2, DType::U32, &[1], &[1]),
+                ];
+                let bad_dims = [
+                    spec(0, DType::F32, &[4, 4], &[1]),
+                    spec(1, DType::F32, &[8], &[1]),
+                    spec(2, DType::U32, &[1], &[1]),
+                ];
+                let layout2 = BindingLayout::new(vec![0, 1]);
+                let cases: [(&BindingLayout, &[OperandSpec<'_>], &str); 3] = [
+                    (&layout3, &matching[..2], "C1:"),
+                    (&layout2, &matching[..], "C1:"),
+                    (&layout3, &bad_dims[..], "C3:"),
+                ];
+                for (layout, declared, prefix) in cases {
+                    match device.create_pipeline_checked(input(), layout, declared) {
+                        Err(ContractError::InvalidArgument(m)) => {
+                            assert!(m.starts_with(prefix), "{m}");
+                        }
+                        other => panic!("unexpected: {:?}", other.map(|_| ())),
+                    }
+                    assert_eq!(calls(), before_calls);
+                    assert_eq!(table(), before_table);
+                }
+                device
+                    .create_pipeline_checked(input(), &layout3, &matching)
+                    .expect("matching declaration builds");
+                assert_eq!(calls(), before_calls + 1);
+                assert_eq!(table(), before_table + 1);
+            }
+        }
+
         /// reflection 付きの生成が表を変えずに値を返すことの確認（ART-89 のポインタ）。
         mod reflection {
             use super::*;
@@ -23649,48 +23736,59 @@ mod imp {
                 assert_eq!(read_u32s(&device, &dst, 16), expected);
             }
 
+            /// 8×8×8 の GEMM のパイプラインへ `a`・`b` を束縛して 1 回投入し、出力の `f32` の列を返す。
+            fn run_gemm8(
+                device: &MetalDevice,
+                p: &PipelineHandle,
+                a: &[f32],
+                b: &[f32],
+            ) -> Vec<f32> {
+                use crate::backend_metal::gemm8_check::SIDE;
+                let to_words =
+                    |values: &[f32]| -> Vec<u32> { values.iter().map(|v| v.to_bits()).collect() };
+                let a_buf = buffer_of(device, &to_words(a));
+                let b_buf = buffer_of(device, &to_words(b));
+                let c_buf = zeroed(device, (SIDE * SIDE) as u64);
+                let mut enc = device.create_encoder();
+                device
+                    .dispatch_ex(
+                        &mut enc,
+                        p,
+                        &[
+                            Binding::new(0, &a_buf, 0),
+                            Binding::new(1, &b_buf, 0),
+                            Binding::new(2, &c_buf, 0),
+                        ],
+                        &[],
+                        [1, 1, 1],
+                        [SIDE as u32, SIDE as u32, 1],
+                        &[],
+                    )
+                    .expect("dispatch_ex");
+                submit_and_wait(device, enc);
+                read_u32s(device, &c_buf, (SIDE * SIDE) as u64)
+                    .into_iter()
+                    .map(f32::from_bits)
+                    .collect()
+            }
+
             /// TASK-774 のポインタ（COMP-99・ART-13）。`GEMM_8X8X8` を `Safe` と `Fast` の `MslWithOptions` で作って投入し、
             /// 出力を CPU の参照と比べる。`Safe` は最大絶対誤差が 1e-3 未満のときだけ合格で、`Fast` は誤差を標準出力に出すだけ。
             #[test]
             #[ignore = "touches the Metal device; run only in a dedicated device session"]
             fn msl_with_options_gemm_dispatch_matches_reference_for_safe_and_reports_fast() {
                 use crate::backend_metal::gemm8_check::{
-                    SIDE, inputs, max_abs_error, reference, report_line, safe_is_within_tolerance,
+                    inputs, max_abs_error, reference, report_line, safe_is_within_tolerance,
                 };
                 let device = new_device();
                 let (a, b) = inputs();
                 let expected = reference(&a, &b);
-                let to_words =
-                    |values: &[f32]| -> Vec<u32> { values.iter().map(|v| v.to_bits()).collect() };
                 let layout = BindingLayout::new(vec![0, 1, 2]);
                 for (mode, name) in [(MslMathMode::Safe, "Safe"), (MslMathMode::Fast, "Fast")] {
                     let p = device
                         .create_pipeline(msl_with_options(GEMM_8X8X8, mode), &layout)
                         .expect("create_pipeline");
-                    let a_buf = buffer_of(&device, &to_words(&a));
-                    let b_buf = buffer_of(&device, &to_words(&b));
-                    let c_buf = zeroed(&device, (SIDE * SIDE) as u64);
-                    let mut enc = device.create_encoder();
-                    device
-                        .dispatch_ex(
-                            &mut enc,
-                            &p,
-                            &[
-                                Binding::new(0, &a_buf, 0),
-                                Binding::new(1, &b_buf, 0),
-                                Binding::new(2, &c_buf, 0),
-                            ],
-                            &[],
-                            [1, 1, 1],
-                            [SIDE as u32, SIDE as u32, 1],
-                            &[],
-                        )
-                        .expect("dispatch_ex");
-                    submit_and_wait(&device, enc);
-                    let out: Vec<f32> = read_u32s(&device, &c_buf, (SIDE * SIDE) as u64)
-                        .into_iter()
-                        .map(f32::from_bits)
-                        .collect();
+                    let out = run_gemm8(&device, &p, &a, &b);
                     let error = max_abs_error(&expected, &out);
                     println!("{}", report_line(name, error));
                     if mode == MslMathMode::Safe {
@@ -23701,6 +23799,31 @@ mod imp {
                         );
                     }
                 }
+            }
+
+            /// TASK-487 のポインタ（ART-13）。`GEMM_8X8X8` を既定のオプションの `Msl` で作って投入し、
+            /// CPU の参照との最大絶対誤差を標準出力に 1 行出す。誤差は判定に使わない。
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn default_msl_gemm_dispatch_reports_error_against_reference() {
+                use crate::backend_metal::gemm8_check::{
+                    SIDE, inputs, max_abs_error, reference, report_line,
+                };
+                let device = new_device();
+                let (a, b) = inputs();
+                let expected = reference(&a, &b);
+                let p = device
+                    .create_pipeline(
+                        PipelineInput::Msl {
+                            source: GEMM_8X8X8,
+                            entry_point: "gemm8",
+                        },
+                        &BindingLayout::new(vec![0, 1, 2]),
+                    )
+                    .expect("create_pipeline");
+                let out = run_gemm8(&device, &p, &a, &b);
+                assert_eq!(out.len(), SIDE * SIDE);
+                println!("{}", report_line("Default", max_abs_error(&expected, &out)));
             }
 
             /// COMP-5・COMP-27 のポインタ。定数の slot が配置に含まれ、カーネルがその値を読む。
@@ -28997,6 +29120,58 @@ mod imp {
                 let seen = notified(&device);
                 drop(device);
                 assert!(seen.lock().unwrap().is_empty());
+            }
+
+            /// 門で止めた未完了の投入に完了の callback とロストの通知先を登録したまま明示に破棄すると、
+            /// callback は `Lost` で 1 回、通知は `Destroyed` で 1 回呼ばれ、通知の時点で世代の源が進んでいて、
+            /// 門の上限の半分より短い間に戻る（TASK-281 のポインタ）。
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn destroy_with_a_gated_submission_calls_completion_lost_and_notifies_once() {
+                use super::super::super::GATE_EXPIRY;
+                use std::sync::atomic::Ordering;
+                use std::time::Instant;
+
+                let device = new_device();
+                let started = Instant::now();
+                assert_eq!(inject(device.fault_hooks(), HookFault::ArmGate), Ok(()));
+                let token = device.submit(device.create_encoder(), &[]).expect("submit");
+                assert_eq!(device.poll(token), CompletionState::Pending);
+                let completions = on_complete_recorder(&device, token);
+                let notices: Arc<Mutex<Vec<(DeviceLostReason, u64)>>> = Arc::default();
+                let sink = Arc::clone(&notices);
+                DeviceLostNotify::set_lost_callback(
+                    &device,
+                    Box::new(move |reason| {
+                        sink.lock()
+                            .unwrap()
+                            .push((reason, NEXT_GENERATION.load(Ordering::SeqCst)));
+                    }),
+                );
+                assert!(
+                    completions.lock().unwrap().is_empty(),
+                    "called before the destroy"
+                );
+                assert!(
+                    notices.lock().unwrap().is_empty(),
+                    "notified before the destroy"
+                );
+                let before = device.current_generation();
+                let source_before = NEXT_GENERATION.load(Ordering::SeqCst);
+                assert!(before < source_before);
+
+                (Box::new(device) as Box<dyn Device>).destroy();
+
+                assert!(started.elapsed() < GATE_EXPIRY / 2);
+                assert_eq!(*completions.lock().unwrap(), [CompletionState::Lost]);
+                let notices = notices.lock().unwrap();
+                assert_eq!(notices.len(), 1);
+                assert_eq!(notices[0].0, DeviceLostReason::Destroyed);
+                assert!(
+                    notices[0].1 > source_before,
+                    "{source_before} -> {}",
+                    notices[0].1
+                );
             }
         }
     }
@@ -35192,6 +35367,84 @@ mod precheck_tests {
         assert_eq!(subs.state_of(2, classify), CompletionState::Complete);
     }
 
+    // MEM-23
+    #[test]
+    fn two_armed_failures_keep_their_own_description_across_reclaims() {
+        let mut subs = table(&[vec![Done], vec![Done], vec![Done]]);
+        subs.armed.insert(1, "a".into());
+        subs.armed.insert(3, "c".into());
+        let before: Vec<_> = (1..=3)
+            .map(|n| (subs.state_of(n, classify), subs.state_ex_of(n, classify)))
+            .collect();
+        assert_eq!(
+            before,
+            vec![
+                (CompletionState::Lost, CompletionStateEx::RuntimeError),
+                (CompletionState::Complete, CompletionStateEx::Complete),
+                (CompletionState::Lost, CompletionStateEx::RuntimeError),
+            ]
+        );
+        let failure = |detail: &str| ContractError::BackendFailure {
+            op: "wait_blocking",
+            backend: BackendKind::Metal,
+            detail: detail.into(),
+        };
+        for _ in 0..3 {
+            subs.reclaim(classify);
+            let now: Vec<_> = (1..=3)
+                .map(|n| (subs.state_of(n, classify), subs.state_ex_of(n, classify)))
+                .collect();
+            assert_eq!(now, before);
+            assert!(subs.failed.contains(&1) && subs.failed.contains(&3));
+            assert!(!subs.failed.contains(&2));
+            assert_eq!(subs.failure_detail(1), Some("a"));
+            assert_eq!(subs.failure_detail(3), Some("c"));
+            assert_eq!(subs.failure_detail(2), None);
+            assert_eq!(
+                wait_result(CompletionState::Lost, subs.failure_detail(1)),
+                Err(failure("a"))
+            );
+            assert_eq!(
+                wait_result(CompletionState::Lost, subs.failure_detail(3)),
+                Err(failure("c"))
+            );
+            assert_eq!(
+                wait_result(subs.state_of(2, classify), subs.failure_detail(2)),
+                Ok(())
+            );
+        }
+    }
+
+    // MEM-23
+    #[test]
+    fn a_reclaimed_failure_keeps_its_sequence_when_later_submissions_are_added() {
+        let mut subs = table(&[vec![Done], vec![Done]]);
+        subs.armed.insert(1, "a".into());
+        subs.reclaim(classify);
+        assert!(subs.armed.is_empty());
+        assert!(subs.failed.contains(&1));
+        for _ in 0..2 {
+            subs.pending.insert(subs.next_sequence, vec![Done]);
+            subs.next_sequence += 1;
+        }
+        for _ in 0..2 {
+            assert!(subs.failed.contains(&1));
+            assert_eq!(subs.failure_detail(1), Some("a"));
+            assert_eq!(subs.state_of(1, classify), CompletionState::Lost);
+            assert_eq!(
+                subs.state_ex_of(1, classify),
+                CompletionStateEx::RuntimeError
+            );
+            for n in 2..=4 {
+                assert_eq!(subs.state_of(n, classify), CompletionState::Complete);
+                assert_eq!(subs.state_ex_of(n, classify), CompletionStateEx::Complete);
+            }
+            assert!(!subs.failed.contains(&3) && !subs.failed.contains(&4));
+            subs.reclaim(classify);
+            assert_eq!(subs.watermark, 4);
+        }
+    }
+
     #[test]
     fn no_time_is_recorded_for_an_armed_failure() {
         let mut subs = table(&[vec![Done]]);
@@ -38521,6 +38774,84 @@ mod reflection_value_tests {
 }
 
 #[cfg(test)]
+mod reflected_dtype_pair_tests {
+    use super::*;
+
+    const PAIRS: [(DType, ReflectedDataType); 5] = [
+        (DType::F32, ReflectedDataType::Float),
+        (DType::F16, ReflectedDataType::Half),
+        (DType::U32, ReflectedDataType::UInt),
+        (DType::I32, ReflectedDataType::Int),
+        (DType::Bool, ReflectedDataType::Bool),
+    ];
+
+    fn refl(size: ReflectedSize, data_type: ReflectedDataType) -> PipelineReflection {
+        PipelineReflection {
+            argument_count: 1,
+            buffers: vec![ReflectedBuffer {
+                slot: 0,
+                size,
+                data_type,
+            }],
+        }
+    }
+
+    fn declared(dtype: DType) -> OperandSpec<'static> {
+        OperandSpec {
+            slot: 0,
+            dtype,
+            shape: &[1],
+            stride: &[],
+            alignment: 4,
+        }
+    }
+
+    /// TASK-570 のポインタ。宣言の型 5 値と reflection の型 5 値の 25 組は、対応する組だけが通り、ほかは `C2:` で拒まれる。
+    #[test]
+    fn every_dtype_and_reflected_type_pair_passes_only_when_they_correspond() {
+        for (i, (dtype, _)) in PAIRS.iter().enumerate() {
+            for (j, (_, reflected)) in PAIRS.iter().enumerate() {
+                for size in [
+                    ReflectedSize::Bytes(dtype.byte_size()),
+                    ReflectedSize::Unchecked,
+                ] {
+                    let r = check_reflected_operands(&[declared(*dtype)], &refl(size, *reflected));
+                    let label = format!("{dtype:?} {reflected:?} {size:?}");
+                    if i == j {
+                        assert!(r.is_ok(), "{label}");
+                    } else {
+                        assert!(
+                            matches!(r, Err(ContractError::InvalidArgument(ref m)) if m.starts_with("C2:")),
+                            "{label}"
+                        );
+                    }
+                }
+            }
+        }
+        for (dtype, reflected) in PAIRS {
+            assert_eq!(expected_data_type(dtype), Some(reflected), "{dtype:?}");
+        }
+    }
+
+    /// TASK-570 のポインタ。`Struct` は型を比べず、どの宣言の型でも通る（バイト長は `Bytes` なら比べ、`Unchecked` なら比べない）。
+    #[test]
+    fn struct_reflection_passes_every_dtype() {
+        for (dtype, _) in PAIRS {
+            for size in [
+                ReflectedSize::Bytes(dtype.byte_size()),
+                ReflectedSize::Unchecked,
+            ] {
+                let r = check_reflected_operands(
+                    &[declared(dtype)],
+                    &refl(size, ReflectedDataType::Struct),
+                );
+                assert!(r.is_ok(), "{dtype:?} {size:?}");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
 mod reflected_operand_check_tests {
     use super::*;
 
@@ -39449,7 +39780,7 @@ mod gemm8_check {
         error < SAFE_MAX_ABS_ERROR
     }
 
-    /// 誤差の 1 行。
+    /// 誤差の 1 行。`mode` は `Safe`・`Fast`・`Default`（既定のオプションの `Msl`）のどれか。
     pub(super) fn report_line(mode: &str, error: f32) -> String {
         format!("gemm8 math_mode={mode} max_abs_error={error:e}")
     }
@@ -39505,6 +39836,14 @@ mod gemm8_check {
             assert!(!safe_is_within_tolerance(1.1e-3));
             assert!(!safe_is_within_tolerance(f32::INFINITY));
             assert!(!safe_is_within_tolerance(f32::NAN));
+        }
+
+        #[test]
+        fn report_line_names_the_default_msl() {
+            assert_eq!(
+                report_line("Default", 0.0),
+                "gemm8 math_mode=Default max_abs_error=0e0"
+            );
         }
 
         #[test]

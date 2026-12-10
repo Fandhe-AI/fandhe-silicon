@@ -479,6 +479,15 @@ for name in sys.argv[2:]:
                 "cpu_reference_sha256": wr(name + ".cpu-reference.bin", cpu),
             })
         continue
+    if name.startswith("chain-"):
+        # 連鎖の合成のケース（TASK-1000）: m=6・k=2・top_k=3。a は 12 語・b は 2 語の 1.0。参照は 3 件 (5, 4.0)・(2, 3.0)・(0, 1.0)。
+        cases.append({
+            "name": name, "kind": "chain", "m": 6, "k": 2, "top_k": 3,
+            "a_file": name + ".a.bin", "b_file": name + ".b.bin", "native_scalar_file": name + ".native-scalar.bin",
+            "a_sha256": wr(name + ".a.bin", [0x3f800000] * 12), "b_sha256": wr(name + ".b.bin", [0x3f800000] * 2),
+            "native_scalar_sha256": wr(name + ".native-scalar.bin", [5, 0x40800000, 2, 0x40400000, 0, 0x3f800000]),
+        })
+        continue
     if name.startswith("topk-"):
         # 部分 Top-k の合成のケース（TASK-996）: n=6・k=2。スコアは非有限が 4 語（NaN 2・+Inf・-Inf）と有限が 2 語。
         # 参照は有限の 2 件。badscore の名前は参照のスコアに非有限を持ち、スロット番号にも指数部が全部 1 の語を置く。
@@ -620,11 +629,11 @@ bundled_check bundled "${fix}/bundled-real.json"
 check "22 bundled cases table names exactly the cases the generated rows use" "$(python3 -I -c 'import json,sys
 d = json.load(open(sys.argv[1]))
 sys.exit(0 if {c["name"] for c in d["cases"]} == {r["case"] for r in d["rows"] if "case" in r} and len(d["cases"]) == len({c["name"] for c in d["cases"]}) else 1)' "${CASES_REAL}" && echo 0 || echo 1)"
-# 実物の生成の行（export が gemm_ で始まる行）は 17 ケース × 4 組の 68 行と、和の順の確かめの 3 ケース × 3 組の 9 行に
-# ちょうど等しい（ほかの種類の行は数えない）（TASK-999・TASK-2447）
-check "22 bundled generated rows are exactly 17 cases x (scalar gemm_scalar, scalar gemm_simd, simd128 gemm_scalar, simd128 gemm_simd) and 3 order cases x (simd128 gemm_simd, scalar gemm_simd, scalar gemm_scalar)" "$(python3 -I -c 'import json,sys
+# 実物の生成の行（export が gemm_ で始まる行）は 25 ケース × 4 組の 100 行と、和の順の確かめの 3 ケース × 3 組の 9 行に
+# ちょうど等しい（ほかの種類の行は数えない）（TASK-999・TASK-2447・TASK-2449）
+check "22 bundled generated rows are exactly 25 cases x (scalar gemm_scalar, scalar gemm_simd, simd128 gemm_scalar, simd128 gemm_simd) and 3 order cases x (simd128 gemm_simd, scalar gemm_simd, scalar gemm_scalar)" "$(python3 -I -c 'import json,sys
 rows = [r for r in json.load(open(sys.argv[1]))["rows"] if str(r.get("export", "")).startswith("gemm_") and r.get("reference_source") == "native-scalar"]
-want = sorted([(c, e, b) for c in ("gemm-64", "gemm-256", "gemm-37x41x53", "special-gemm-g-01", "special-gemm-g-02", "special-gemm-g-03", "special-gemm-g-04", "special-gemm-g-05", "special-gemm-g-06", "special-gemm-g-07", "special-gemm-g-08", "special-gemm-g-09", "special-gemm-g-10", "special-gemm-g-11", "special-gemm-g-12", "special-gemm-g-13", "special-gemm-e-1") for e, b in (("gemm_scalar", "scalar"), ("gemm_simd", "scalar"), ("gemm_scalar", "simd128"), ("gemm_simd", "simd128"))] + [(c, e, b) for c in ("order-gemm-64", "order-gemm-256", "order-gemm-37x41x53") for e, b in (("gemm_simd", "simd128"), ("gemm_simd", "scalar"), ("gemm_scalar", "scalar"))])
+want = sorted([(c, e, b) for c in ("gemm-64", "gemm-256", "gemm-37x41x53", "special-gemm-g-01", "special-gemm-g-02", "special-gemm-g-03", "special-gemm-g-04", "special-gemm-g-05", "special-gemm-g-06", "special-gemm-g-07", "special-gemm-g-08", "special-gemm-g-09", "special-gemm-g-10", "special-gemm-g-11", "special-gemm-g-12", "special-gemm-g-13", "special-gemm-e-1", "zero-gemm-m0", "zero-gemm-n0", "zero-gemm-k0", "zero-gemm-m0-k0", "zero-gemm-k0-n0", "zero-gemm-m0-n0", "zero-gemm-m0-k0-n0", "zero-gemm-k0-wide") for e, b in (("gemm_scalar", "scalar"), ("gemm_simd", "scalar"), ("gemm_scalar", "simd128"), ("gemm_simd", "simd128"))] + [(c, e, b) for c in ("order-gemm-64", "order-gemm-256", "order-gemm-37x41x53") for e, b in (("gemm_simd", "simd128"), ("gemm_simd", "scalar"), ("gemm_scalar", "scalar"))])
 got = sorted((r.get("case"), r.get("export"), r.get("build")) for r in rows)
 sys.exit(0 if got == want else 1)' "${CASES_REAL}" && echo 0 || echo 1)"
 # 実物の部分 Top-k の行（export が topk_ で始まる行）は 42 組にちょうど等しい（TASK-996・TASK-2451・TASK-999）
@@ -4125,6 +4134,290 @@ for i,x in sd.items():
     ok=ok and b is not None and b["input"]==x["input"] and b["reference"]==x["reference"]
 sys.exit(0 if ok else 1)' "${CASES_REAL}" && echo 0 || echo 1)"
 res_ok
+
+# ---- 連鎖の種類（TASK-1000 の 1/3） ----
+
+cat >"${fix}/ch.json" <<'JSON'
+{"rows": [
+  {"id": "c-simd", "export": "chain_gemm_simd_topk_simd", "build": "simd128", "case": "chain-a", "reference_source": "native-scalar"}
+]}
+JSON
+CH_SAVED_NAMES="c-simd.bin chain-a.a.bin chain-a.b.bin chain-a.native-scalar.bin manifest.json outputs.json"
+ch_setup() {
+  rm -rf "${fix}/hf" "${fix}/outs"
+  mk_host_fixture "${fix}/hf" chain-a
+  printf '%s\n' 'c-simd chain-a' >"${fix}/gen-rowmap"
+  printf '%s\n' '{"id":"c-simd","output_file":"c-simd.bin"}' >"${FAKE_RESULTS}"
+  export FAKE_HOST_FIXTURE="${fix}/hf" FAKE_ROW_MAP="${fix}/gen-rowmap"
+}
+# ch_out <モード> <出力のファイル>: chain-a の参照の写しを崩した出力を ${fix}/outs に書く（8 バイトが 1 件）。
+ch_out() {
+  mkdir -p "${fix}/outs"
+  python3 -I - "$1" "${fix}/hf/chain-a.native-scalar.bin" "${fix}/outs/$2" <<'PY'
+import struct, sys
+mode, src, dst = sys.argv[1:4]
+w = list(struct.unpack("<6I", open(src, "rb").read()))
+if mode == "swap":
+    w[0:2], w[2:4] = w[2:4], w[0:2]
+elif mode == "slot":
+    w[0] = 9
+elif mode == "bit":
+    w[1] ^= 1
+elif mode == "neg-zero":
+    w[5] = 0x80000000
+elif mode == "fill":
+    w = [0x7fc0dead] * 6
+elif mode == "short":
+    w = w[:4]
+elif mode == "long":
+    w = w + [1, 2]
+elif mode == "odd":
+    w = w[:5]
+open(dst, "wb").write(b"".join(struct.pack("<I", x) for x in w))
+PY
+}
+
+# 152. 全行一致
+ch_setup
+gw --cases "${fix}/ch.json"
+expect "152 chain row matches" 0 "row: c-simd match" "chain: c-simd slots=3/3 set-diff=0 score-bits=3/3" "sha256: c-simd " "sha256: chain-a.a " "sha256: chain-a.b " "sha256: chain-a.native-scalar " "recount-chain: c-simd n=3" "recount-summary: rows=1 zero=1 nonzero=0 uncompared=0" "summary: rows=1 match=1" "!count: c-simd" "!t1:" "!nonfinite:"
+
+# 153. 3 指標は記録だけ: 長さが同じなら中身が違っても match・終了コード 0
+for spec in "swap:slots=1/3 set-diff=0 score-bits=1/3" "slot:slots=2/3 set-diff=2 score-bits=3/3" "bit:slots=3/3 set-diff=0 score-bits=2/3" "neg-zero:slots=3/3 set-diff=0 score-bits=2/3" "fill:slots=0/3 set-diff=4 score-bits=0/3"; do
+  ch_setup
+  ch_out "${spec%%:*}" c-simd.bin
+  export FAKE_OUTPUTS="${fix}/outs"
+  gw --cases "${fix}/ch.json"
+  expect "153 chain ${spec%%:*} is recorded only" 0 "row: c-simd match" "chain: c-simd ${spec#*:}" "nonzero=0" "!mismatch ("
+  reset_gen
+done
+
+# 154. 長さの違いと呼び出しの失敗
+for spec in "short:got 2" "long:got 4"; do
+  ch_setup
+  ch_out "${spec%%:*}" c-simd.bin
+  export FAKE_OUTPUTS="${fix}/outs"
+  gw --cases "${fix}/ch.json"
+  expect "154 chain ${spec%%:*} output is a mismatch" 1 "row: c-simd mismatch (length expected 3 ${spec#*:})" "!chain:" "!sha256: c-simd"
+  reset_gen
+done
+ch_setup
+ch_out odd c-simd.bin
+export FAKE_OUTPUTS="${fix}/outs"
+gw --cases "${fix}/ch.json"
+expect "154 chain output that is not a multiple of 8 is a usage error" 2 "not a multiple of 8" "!summary:"
+reset_gen
+ch_setup
+printf '%s\n' '{"id":"c-simd","error":"nonzero return"}' >"${FAKE_RESULTS}"
+gw --cases "${fix}/ch.json"
+expect "154 chain call error is a mismatch" 1 "row: c-simd mismatch (call error)" "!chain:"
+reset_gen
+
+# 155. 出どころが native-neon の行は not-run
+cat >"${fix}/ch-neon.json" <<'JSON'
+{"rows": [
+  {"id": "c-simd", "export": "chain_gemm_simd_topk_simd", "build": "simd128", "case": "chain-a", "reference_source": "native-neon"}
+]}
+JSON
+ch_setup
+gw --cases "${fix}/ch-neon.json"
+expect "155 chain native-neon row is not-run" 1 "row: c-simd not-run (reference-unavailable)" "!chain:" "!sha256:"
+reset_gen
+
+# 156. 保存と数え直し
+ch_setup
+newdir out156
+gw --cases "${fix}/ch.json" --output-dir "${work}/out156"
+expect "156 chain --output-dir" 0 "summary: rows=1 match=1"
+check "156 chain saved form names" "$(dir_names_ok "${work}/out156" "${CH_SAVED_NAMES}")"
+w --recount "${work}/out156"
+expect "156 chain --recount" 0 "chain: c-simd slots=3/3 set-diff=0 score-bits=3/3" "recount-chain: c-simd n=3" "recount-summary: rows=1 zero=1 nonzero=0 uncompared=0"
+cp -R "${work}/out156" "${work}/out156b"
+python3 -I - "${work}/out156b" <<'PY'
+import hashlib, json, os, sys
+d = sys.argv[1]
+b = bytearray(open(os.path.join(d, "c-simd.bin"), "rb").read())
+b[4] ^= 1
+open(os.path.join(d, "c-simd.bin"), "wb").write(bytes(b))
+op = os.path.join(d, "outputs.json")
+o = json.load(open(op))
+o["rows"][0]["output_sha256"] = hashlib.sha256(bytes(b)).hexdigest()
+json.dump(o, open(op, "w"))
+PY
+w --recount "${work}/out156b"
+expect "156 chain --recount of a changed output only changes the chain line" 0 "chain: c-simd slots=3/3 set-diff=0 score-bits=2/3" "recount-summary: rows=1 zero=1 nonzero=0 uncompared=0"
+cat >"${fix}/ch-exp.json" <<'JSON'
+{"rows": [
+  {"id": "c-simd", "export": "chain_gemm_simd_topk_simd", "build": "simd128", "case": "chain-a", "reference_source": "native-scalar"}
+], "cases": [{"name": "chain-a", "kind": "chain", "dims": {"m": 6, "k": 2, "top_k": 3}}]}
+JSON
+w --recount "${work}/out156" --expect-cases "${fix}/ch-exp.json"
+expect "156 chain --recount --expect-cases" 0 "recount-chain: c-simd n=3"
+reset_gen
+
+# 157. 数え直しが判定と食い違う変異体
+rm -rf "${work}/mut"
+mkdir -p "${work}/mut/scripts" "${work}/mut/wasm/crates/glue"
+cp "${DIR}/lib.sh" "${work}/mut/scripts/lib.sh"
+cp "${GLUE_MANIFEST}" "${work}/mut/wasm/crates/glue/Cargo.toml"
+python3 -I - "${WNC}" "${work}/mut/scripts/wasm-node-check.sh" <<'PY'
+import sys
+s = open(sys.argv[1]).read()
+old = "sha_lines.append(chain_line(rid, want, data))"
+assert s.count(old) == 1
+open(sys.argv[2], "w").write(s.replace(old, "sha_lines.append(chain_line(rid, want, want))"))
+PY
+ch_setup
+ch_out swap c-simd.bin
+export FAKE_OUTPUTS="${fix}/outs"
+rc=0
+newdir out157
+"${BASH}" "${work}/mut/scripts/wasm-node-check.sh" --wasm "${DW}" --wasm-simd128 "${DW}" --cases "${fix}/ch.json" --output-dir "${work}/out157" >"${OUT_F}" 2>"${ERR_F}" </dev/null || rc=$?
+expect "157 a disagreeing chain recount stops the run" 2 "error: recount disagrees" "!row:" "!summary:"
+check "157 nothing is written" "$({ [ ! -e "${work}/out157" ] || [ -z "$(ls -A "${work}/out157")" ]; } && echo 0 || echo 1)"
+reset_gen
+
+# 158. export と種類の照らし
+for spec in "chain_gemm_simd_topk_simd:gemm-a" "gemm_simd:chain-a" "topk_simd:chain-a"; do
+  rm -rf "${fix}/hf"
+  mk_host_fixture "${fix}/hf" chain-a gemm-a
+  export FAKE_HOST_FIXTURE="${fix}/hf"
+  python3 -I - "${fix}/ch158.json" "${spec%%:*}" "${spec#*:}" <<'PY'
+import json, sys
+json.dump({"rows": [{"id": "x1", "export": sys.argv[2], "build": "simd128", "case": sys.argv[3], "reference_source": "native-scalar"}]}, open(sys.argv[1], "w"))
+PY
+  gw --cases "${fix}/ch158.json"
+  expect "158 ${spec} does not match the case kind" 2 "does not match the case kind"
+  reset_gen
+done
+
+# 159. manifest と期待の不正
+for mode in drop-top-k extra-n zero-top-k b-long sha; do
+  ch_setup
+  python3 -I - "${fix}/hf" "${mode}" <<'PY'
+import hashlib, json, os, sys
+d, mode = sys.argv[1:3]
+mp = os.path.join(d, "manifest.json")
+m = json.load(open(mp))
+c = m["cases"][0]
+if mode == "drop-top-k":
+    del c["top_k"]
+elif mode == "extra-n":
+    c["n"] = 1
+elif mode == "zero-top-k":
+    c["top_k"] = 0
+elif mode == "b-long":
+    b = b"\x00\x00\x80\x3f" * 3
+    open(os.path.join(d, c["b_file"]), "wb").write(b)
+    c["b_sha256"] = hashlib.sha256(b).hexdigest()
+elif mode == "sha":
+    c["a_sha256"] = "0" * 64
+json.dump(m, open(mp, "w"))
+PY
+  gw --cases "${fix}/ch.json"
+  expect "159 chain manifest ${mode}" 2 "!row:" "!summary:" "!${fix}"
+  check "159 chain manifest ${mode} starts no node" "$(no_node_started)"
+  reset_gen
+done
+ch_setup
+python3 -I - "${fix}/ch-exp.json" "${fix}/ch-exp-bad.json" "${fix}/ch-exp-flag.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+d["cases"][0]["dims"] = {"m": 6, "k": 2, "n": 3}
+json.dump(d, open(sys.argv[2], "w"))
+d["cases"][0]["dims"] = {"m": 6, "k": 2, "top_k": 3}
+d["cases"][0]["simd_sum_order_differs"] = True
+json.dump(d, open(sys.argv[3], "w"))
+PY
+w --recount "${work}/out156" --expect-cases "${fix}/ch-exp-bad.json"
+expect "159 chain expectation with wrong dimensions" 2 "wrong dimensions"
+w --recount "${work}/out156" --expect-cases "${fix}/ch-exp-flag.json"
+expect "159 chain expectation with the order flag" 2 "flag is invalid"
+reset_gen
+
+# 160. 種類の混在
+rm -rf "${fix}/hf" "${fix}/outs"
+mk_host_fixture "${fix}/hf" gemm-a topk-a chain-a
+cat >"${fix}/mix.json" <<'JSON'
+{"rows": [
+  {"id": "g-scalar", "export": "gemm_scalar", "build": "scalar", "case": "gemm-a", "reference_source": "native-scalar"},
+  {"id": "t-scalar", "export": "topk_scalar", "build": "scalar", "case": "topk-a", "reference_source": "native-scalar"},
+  {"id": "c-simd", "export": "chain_gemm_simd_topk_simd", "build": "simd128", "case": "chain-a", "reference_source": "native-scalar"}
+]}
+JSON
+printf '%s\n' 'g-scalar gemm-a' 't-scalar topk-a' 'c-simd chain-a' >"${fix}/gen-rowmap"
+printf '%s\n' '{"id":"g-scalar","output_file":"g-scalar.bin"}' '{"id":"t-scalar","output_file":"t-scalar.bin"}' '{"id":"c-simd","output_file":"c-simd.bin"}' >"${FAKE_RESULTS}"
+export FAKE_HOST_FIXTURE="${fix}/hf" FAKE_ROW_MAP="${fix}/gen-rowmap"
+newdir out160
+gw --cases "${fix}/mix.json" --output-dir "${work}/out160"
+expect "160 mixed kinds" 0 "count: g-scalar mismatches=0 n=4" "count: t-scalar mismatches=0 n=2" "nonfinite: topk-a" "chain: c-simd slots=3/3" "!count: c-simd" "summary: rows=3 match=3"
+w --recount "${work}/out160"
+expect "160 mixed kinds recount" 0 "recount-chain: c-simd n=3" "recount-summary: rows=3 zero=3 nonzero=0 uncompared=0"
+reset_gen
+python3 -I - "${fix}/chain-rows.json" <<'PY'
+import json, sys
+rows = [{"id": "keep-fixed", "export": "roundtrip_f32", "input": ["3f800000"], "reference_source": "fixed", "reference": ["3f800000"]},
+        {"id": "keep-gemm", "export": "gemm_scalar", "build": "scalar", "case": "gemm-a", "reference_source": "native-scalar"},
+        {"id": "chain-x", "export": "chain_gemm_simd_topk_simd", "build": "simd128", "case": "chain-a", "reference_source": "native-scalar"}]
+json.dump({"rows": rows}, open(sys.argv[1], "w"))
+PY
+bundled_check chain-rows "${fix}/chain-rows.json"
+
+# 161. run-glue.cjs を本物の node と偽の glue で流す
+mk_host_fixture "${work}/glue/cin" chain-a
+cat >"${work}/glue/chain.js" <<'JS'
+exports.gemm_simd = (a, b, m, k, n, out) => {
+  if (!(a instanceof Float32Array) || a.length !== 12 || !(b instanceof Float32Array) || b.length !== 2) return 9;
+  if (m !== 6 || k !== 2 || n !== 1 || !(out instanceof Float32Array) || out.length !== 6) return 8;
+  const u = new Uint32Array(out.buffer, out.byteOffset, 6);
+  for (let i = 0; i < 6; i += 1) if (u[i] !== 0x7fc0dead) return 7;
+  u.set([0x7fc00001, 0x80000000, 0x3f800000, 0x40000000, 0x7f800000, 0x00000001]);
+  return 0;
+};
+exports.topk_simd = (scores, k, out) => {
+  const u = new Uint32Array(scores.buffer, scores.byteOffset, 6);
+  if (k !== 3 || u[0] !== 0x7fc00001 || u[1] !== 0x80000000 || u[5] !== 1) return 9;
+  if (!(out instanceof Uint8Array) || out.length !== 24) return 8;
+  const w = new Uint32Array(out.buffer, out.byteOffset, 6);
+  for (let i = 0; i < 6; i += 1) if (w[i] !== 0x7fc0dead) return 7;
+  out[0] = 1;
+  return 0;
+};
+JS
+cat >"${work}/glue/chain-gemm-ng.js" <<'JS'
+exports.gemm_simd = () => 1;
+exports.topk_simd = () => { throw new Error("topk must not be called"); };
+JS
+cat >"${work}/glue/chain-topk-ng.js" <<'JS'
+exports.gemm_simd = () => 0;
+exports.topk_simd = () => 2;
+JS
+cat >"${work}/glue/chain-throw.js" <<'JS'
+exports.gemm_simd = () => { throw new Error("boom"); };
+JS
+echo 'exports.gemm_simd = () => 0;' >"${work}/glue/chain-notopk.js"
+cat >"${work}/glue/chain-cases.json" <<'JSON'
+{"rows": [
+  {"id": "k1", "export": "chain_gemm_simd_topk_simd", "build": "simd128", "case": "chain-a", "reference_source": "native-scalar"},
+  {"id": "k2", "export": "chain_gemm_simd_topk_simd", "build": "simd128", "case": "no-such-case", "reference_source": "native-scalar"}
+]}
+JSON
+for g in chain chain-gemm-ng chain-topk-ng chain-throw chain-notopk; do
+  rm -rf "${work}/glue/cout-${g}"
+  mkdir -p "${work}/glue/cout-${g}"
+  "${REAL_NODE}" "${NODE_SCRIPT}" "${work}/glue/${g}.js" "${work}/glue/chain-cases.json" "${work}/glue/crt-${g}.jsonl" "${work}/glue/${g}.js" "${work}/glue/cin" "${work}/glue/cout-${g}" >"${OUT_F}" 2>"${ERR_F}" || true
+done
+check "161 chain: a zero return writes the topk out bytes as they are" "$(python3 -I -c 'import sys
+data = open(sys.argv[1], "rb").read()
+sys.exit(0 if data == bytes([1, 0xde, 0xc0, 0x7f]) + bytes([0xad, 0xde, 0xc0, 0x7f]) * 5 else 1)' "${work}/glue/cout-chain/k1.bin" && echo 0 || echo 1)"
+for g in chain-gemm-ng chain-topk-ng chain-throw chain-notopk; do
+  want="nonzero return"
+  case "${g}" in chain-throw | chain-notopk) want="call failed" ;; esac
+  check "161 chain ${g} is an error row and writes nothing" "$(python3 -I -c 'import json,os,sys
+rows = {json.loads(l)["id"]: json.loads(l) for l in open(sys.argv[1])}
+ok = rows["k1"] == {"id": "k1", "error": sys.argv[3]} and rows["k2"] == {"id": "k2", "error": "call failed"} and os.listdir(sys.argv[2]) == []
+sys.exit(0 if ok else 1)' "${work}/glue/crt-${g}.jsonl" "${work}/glue/cout-${g}" "${want}" && echo 0 || echo 1)"
+done
 
 echo "passed: ${passed}, failed: ${failed}"
 if [ "${failed}" -ne 0 ]; then

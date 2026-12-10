@@ -167,12 +167,12 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
 | 項目 | 事実 |
 | ---- | ---- |
 | ファイル | `crates/contract/src/backend_metal.rs`（device に触る試験は `imp` の `device_tests::dispatch`、device に触らない部品は末尾の `gemm8_check`） |
-| device の要る試験 | `msl_with_options_gemm_dispatch_matches_reference_for_safe_and_reports_fast`（`#[ignore]` 付き 1 本） |
-| 流れ | 生成の試験と同じ `GEMM_8X8X8` を `Safe`・`Fast` の `MslWithOptions` で作り、`dispatch_ex`（threadgroup 数 `[1,1,1]`・スレッド数 `[8,8,1]`）で 1 回ずつ投入し、完了を待って出力を読む |
-| 判定 | `Safe` は CPU の参照との最大絶対誤差が 1e-3 未満のときだけ合格。`Fast` は誤差を標準出力に出すだけで、判定に使わない |
-| 出す行 | `gemm8 math_mode=<Safe または Fast> max_abs_error=<値>` |
+| device の要る試験 | `msl_with_options_gemm_dispatch_matches_reference_for_safe_and_reports_fast`（`#[ignore]` 付き 1 本）と、既定のオプションの `Msl` の `default_msl_gemm_dispatch_reports_error_against_reference`（`#[ignore]` 付き 1 本。どちらも `device_tests::dispatch`。TASK-487） |
+| 流れ | 生成の試験と同じ `GEMM_8X8X8` を `Safe`・`Fast` の `MslWithOptions` で作り、`dispatch_ex`（threadgroup 数 `[1,1,1]`・スレッド数 `[8,8,1]`）で 1 回ずつ投入し、完了を待って出力を読む。既定のオプションの `Msl` でも同じ形で 1 回投入する |
+| 判定 | `Safe` は CPU の参照との最大絶対誤差が 1e-3 未満のときだけ合格。`Fast` と既定の `Msl` は誤差を標準出力に出すだけで、判定に使わない |
+| 出す行 | `gemm8 math_mode=<Safe・Fast・Default のどれか> max_abs_error=<値>` |
 | CPU の参照 | カーネルと同じ `k` の昇順の `fma`。長さが違う・非有限の要素がある出力は誤差を無限大にして合格にしない |
-| device に触らない試験 | `gemm8_check::tests` の 5 本（入力・参照・誤差・判定の閾値・行の形） |
+| device に触らない試験 | `gemm8_check::tests` の 6 本（入力・参照・誤差・判定の閾値・行の形・既定の行の形） |
 
 ### 腕 `G9` の門の 10 セル
 
@@ -201,10 +201,11 @@ g9 cell=<セル> compared=… exceeded=… non_finite=… bit_mismatches=… max
 
 ```text
 cargo test -p fandhe-silicon-contract --features backend-metal --lib -- --ignored --nocapture msl_with_options_gemm_dispatch_matches_reference_for_safe_and_reports_fast
+cargo test -p fandhe-silicon-contract --features backend-metal --lib -- --ignored --nocapture default_msl_gemm_dispatch_reports_error_against_reference
 FANDHE_SILICON_KERNEL_MANIFEST=<一覧の絶対パス> FANDHE_SILICON_KERNEL_DIR=<ソースのディレクトリ> cargo test -p fandhe-silicon-contract --features backend-metal,native-blocking-wait,test-support --lib -- --ignored --nocapture --test-threads=1 metal_g9_device_tests::device
 ```
 
-`#[ignore]` の行は 8×8×8 の GEMM が 1 本、`G9` が 10 本で、合わせて 11 本増える。
+`#[ignore]` の行は 8×8×8 の GEMM が 2 本、`G9` が 10 本で、合わせて 12 本増える。
 
 ### 確かめ方
 
@@ -213,4 +214,30 @@ $ cargo test -p fandhe-silicon-contract --features backend-metal,test-support --
 $ cargo test -p fandhe-silicon-contract --features backend-metal --lib gemm8_check
 ```
 
-どちらも device に触らない。前者は `16 passed; 0 failed`、後者は `5 passed; 0 failed`。
+どちらも device に触らない。前者は `16 passed; 0 failed`、後者は `6 passed; 0 failed`。
+
+## 完了の条件の確かめ（TASK-487 の 2/2）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-487。ポインタのみ）。
+
+時点のコミット: `ccb4f49b`（コマンドを流したコミット。CI の run の SHA とは別）。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| 1 | 既定の `Msl` の試験の所在 | `git grep -n "fn default_msl_gemm_dispatch_reports_error_against_reference"` | `crates/contract/src/backend_metal.rs` の 1 行（下の出力） |
+| 2 | `Safe`・`Fast` の試験の所在 | `git grep -n "fn msl_with_options_gemm_dispatch_matches_reference_for_safe_and_reports_fast"` | 同じファイルの 1 行（下の出力） |
+| 3 | 既定の `Msl` の試験に `#[ignore]` が付いている（`--ignored` は付けていない） | `git grep -n -B3 "fn default_msl_gemm_dispatch" -- crates/contract/src/backend_metal.rs` | `fn` の直前に `#[test]` と `#[ignore = "…"]` |
+| 4 | unsafe と依存の差 | 1/2 の squash（`065ce48f`、PR #21974）に `git diff --stat 065ce48f^..065ce48f -- crates/contract/tests/backend_metal_unsafe_count.rs Cargo.lock deps-approved.toml` | 差は空 |
+| 5 | main の push の CI | `gh run view 48389680715 --json conclusion,headSha` と `git merge-base --is-ancestor 065ce48f 1e4a146d` | conclusion `success`、headSha `1e4a146df34e78c34aca53d77d2712658fcfc342`。`065ce48f` は headSha の祖先 |
+
+```text
+$ git grep -n "fn default_msl_gemm_dispatch_reports_error_against_reference"
+crates/contract/src/backend_metal.rs:23721:            fn default_msl_gemm_dispatch_reports_error_against_reference() {
+$ git grep -n "fn msl_with_options_gemm_dispatch_matches_reference_for_safe_and_reports_fast"
+crates/contract/src/backend_metal.rs:23692:            fn msl_with_options_gemm_dispatch_matches_reference_for_safe_and_reports_fast() {
+$ git grep -n -B3 "fn default_msl_gemm_dispatch" -- crates/contract/src/backend_metal.rs
+crates/contract/src/backend_metal.rs-23718-            /// CPU の参照との最大絶対誤差を標準出力に 1 行出す。誤差は判定に使わない。
+crates/contract/src/backend_metal.rs-23719-            #[test]
+crates/contract/src/backend_metal.rs-23720-            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+crates/contract/src/backend_metal.rs:23721:            fn default_msl_gemm_dispatch_reports_error_against_reference() {
+```

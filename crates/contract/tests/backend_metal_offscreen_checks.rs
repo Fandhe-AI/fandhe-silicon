@@ -57,6 +57,7 @@ fn probe_id(device: &dyn Device) -> u64 {
     id
 }
 
+// COVL-7
 /// 0 と `limits().max_texture_size` 超えは、2 つの口とも `InvalidArgument` で、描画先の識別子を使わない。
 #[test]
 #[ignore = "touches the Metal device; run only in a dedicated device session"]

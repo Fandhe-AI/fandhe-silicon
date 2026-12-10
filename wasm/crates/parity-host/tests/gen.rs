@@ -17,7 +17,8 @@ use fandhe_silicon_core::parity::gemm_inputs::{
     GEMM_INPUT_SEED, GemmGateRow, SplitMix64, generate_f32,
 };
 use wasm_parity_host::{
-    GEMM_CASES, GEMM_ORDER_CASES, GenError, build_cases, f32_le_bytes, generate, run,
+    CHAIN_CASES, GEMM_CASES, GEMM_ORDER_CASES, GEMM_ZERO_CASES, GenError, build_cases,
+    f32_le_bytes, generate, run,
 };
 
 /// 試験ごとの一時ディレクトリ。破棄で消す。
@@ -130,7 +131,9 @@ fn manifest_hashes_match_files() {
             + ELEMENTWISE_SPECIAL_CASES.len()
             + TOPK_E3_CASES.len()
             + TOPK_SENTINEL_CASES.len()
+            + GEMM_ZERO_CASES.len()
             + GEMM_ORDER_CASES.len()
+            + CHAIN_CASES.len()
     );
     for (i, case) in cases.iter().enumerate() {
         assert_eq!(names[i], case.name);
@@ -463,7 +466,9 @@ fn topk_manifest_entries_match_files() {
             + ELEMENTWISE_SPECIAL_CASES.len()
             + TOPK_E3_CASES.len()
             + TOPK_SENTINEL_CASES.len()
+            + GEMM_ZERO_CASES.len()
             + GEMM_ORDER_CASES.len()
+            + CHAIN_CASES.len()
     );
     let mut want = [
         "name",
@@ -663,7 +668,9 @@ fn elementwise_manifest_entries_match_files() {
             + ELEMENTWISE_SPECIAL_CASES.len()
             + TOPK_E3_CASES.len()
             + TOPK_SENTINEL_CASES.len()
+            + GEMM_ZERO_CASES.len()
             + GEMM_ORDER_CASES.len()
+            + CHAIN_CASES.len()
     );
     let mut want = vec![
         "name",
@@ -923,7 +930,9 @@ fn signed_zero_manifest_entries_match_files() {
             + ELEMENTWISE_SPECIAL_CASES.len()
             + TOPK_E3_CASES.len()
             + TOPK_SENTINEL_CASES.len()
+            + GEMM_ZERO_CASES.len()
             + GEMM_ORDER_CASES.len()
+            + CHAIN_CASES.len()
     );
     let mut want = [
         "name",
@@ -1182,7 +1191,9 @@ fn gemm_special_manifest_entries_match_files() {
             + ELEMENTWISE_SPECIAL_CASES.len()
             + TOPK_E3_CASES.len()
             + TOPK_SENTINEL_CASES.len()
+            + GEMM_ZERO_CASES.len()
             + GEMM_ORDER_CASES.len()
+            + CHAIN_CASES.len()
     );
     let mut want = [
         "name",
@@ -1437,7 +1448,9 @@ fn elementwise_special_manifest_entries_match_files() {
             + ELEMENTWISE_SPECIAL_CASES.len()
             + TOPK_E3_CASES.len()
             + TOPK_SENTINEL_CASES.len()
+            + GEMM_ZERO_CASES.len()
             + GEMM_ORDER_CASES.len()
+            + CHAIN_CASES.len()
     );
     let mut want = [
         "name",
@@ -1593,7 +1606,12 @@ fn topk_e3_manifest_entry_matches_files() {
         + ELEMENTWISE_SPECIAL_CASES.len();
     assert_eq!(
         keys.len(),
-        all_before + TOPK_E3_CASES.len() + TOPK_SENTINEL_CASES.len() + GEMM_ORDER_CASES.len()
+        all_before
+            + TOPK_E3_CASES.len()
+            + TOPK_SENTINEL_CASES.len()
+            + GEMM_ZERO_CASES.len()
+            + GEMM_ORDER_CASES.len()
+            + CHAIN_CASES.len()
     );
     let mut want = [
         "name",
@@ -1770,8 +1788,9 @@ fn native_neon_reference_is_written() {
     let text = fs::read_to_string(dir.path().join("manifest.json")).unwrap();
     let files = manifest_values(&text, "native_neon_file");
     let hashes = manifest_values(&text, "native_neon_sha256");
-    assert_eq!(files.len(), GEMM_CASES.len() + ELEMENTWISE_CASES.len());
-    assert_eq!(hashes.len(), GEMM_CASES.len() + ELEMENTWISE_CASES.len());
+    let want_len = GEMM_CASES.len() + ELEMENTWISE_CASES.len() + GEMM_ZERO_CASES.len();
+    assert_eq!(files.len(), want_len);
+    assert_eq!(hashes.len(), want_len);
     for (i, case) in build_cases().unwrap().iter().enumerate() {
         assert_eq!(files[i], format!("{}.native-neon.bin", case.name));
         let bytes = fs::read(dir.path().join(&files[i])).unwrap();
@@ -1801,6 +1820,7 @@ fn native_neon_elementwise_reference_is_written() {
         .iter()
         .map(|c| c.name)
         .chain(ELEMENTWISE_CASES.iter().map(|c| c.name))
+        .chain(GEMM_ZERO_CASES.iter().map(|c| c.name))
         .map(|n| format!("{n}.native-neon.bin"))
         .collect();
     assert_eq!(files, want_names);
@@ -1859,4 +1879,108 @@ fn native_elementwise_neon_error_text() {
         GenError::NativeElementwiseNeonFailed.to_string(),
         "error: native elementwise_simd failed"
     );
+}
+// ---- 連鎖（spec TASK-1000 のポインタ） ----
+
+use wasm_parity_host::{build_chain_cases, chain_input_start, native_chain};
+
+#[test]
+fn chain_input_follows_fresh_generator() {
+    assert_eq!(chain_input_start().unwrap(), 143_398);
+    let cases = build_chain_cases().unwrap();
+    assert_eq!(cases.len(), CHAIN_CASES.len());
+    let case = &cases[0];
+    assert_eq!((case.m, case.k, case.top_k), (20_000, 128, 64));
+    assert_eq!(case.query.len(), 128);
+    assert_eq!(case.matrix.len(), 20_000 * 128);
+    let mut rng = SplitMix64::new(GEMM_INPUT_SEED);
+    rng.skip(143_398);
+    let query: Vec<f32> = (0..128).map(|_| rng.next_signed_unit_f32()).collect();
+    let matrix: Vec<f32> = (0..20_000 * 128)
+        .map(|_| rng.next_signed_unit_f32())
+        .collect();
+    assert_eq!(bits(&case.query), bits(&query));
+    assert_eq!(bits(&case.matrix), bits(&matrix));
+    assert!(case.query.iter().chain(&case.matrix).all(|v| v.is_finite()));
+}
+
+#[test]
+fn native_chain_matches_default_cpu_ops_and_file() {
+    let case = &build_chain_cases().unwrap()[0];
+    let mut scores = vec![0.0_f32; case.m];
+    DefaultCpuOps
+        .gemm_scalar(&case.matrix, &case.query, case.m, case.k, 1, &mut scores)
+        .unwrap();
+    let mut expected = vec![(0_u32, 0.0_f32); case.top_k];
+    DefaultCpuOps
+        .topk_partial_scalar(&scores, case.top_k, &mut expected)
+        .unwrap();
+    let native = native_chain(case).unwrap();
+    assert_eq!(native.len(), 64);
+    for (a, b) in native.iter().zip(&expected) {
+        assert_eq!((a.0, a.1.to_bits()), (b.0, b.1.to_bits()));
+    }
+    let dir = TempDir::new("chain-native");
+    generate(dir.path()).unwrap();
+    let file = fs::read(dir.path().join(format!("{}.native-scalar.bin", case.name))).unwrap();
+    assert_eq!(file.len(), 64 * 8);
+    assert_eq!(file, topk_record_bytes(&expected).unwrap());
+    // 同じスコア列に core の参照を当てても一致する。
+    let reference = reference_topk_f32(&scores, case.top_k).unwrap();
+    let cmp = compare_topk(&reference, &pairs_to_entries(&native)).unwrap();
+    assert!(cmp.is_match());
+}
+
+#[test]
+fn chain_manifest_entry_matches_files() {
+    let dir = TempDir::new("chain-manifest");
+    generate(dir.path()).unwrap();
+    let text = fs::read_to_string(dir.path().join("manifest.json")).unwrap();
+    let blocks: Vec<&str> = text
+        .split("\n    {\n")
+        .filter(|b| b.contains("\"kind\": \"chain\""))
+        .collect();
+    assert_eq!(blocks.len(), CHAIN_CASES.len());
+    let block = format!("    {{\n{}", blocks[0]);
+    let keys = manifest_entry_keys(&format!("{block}\n"));
+    assert_eq!(
+        keys[0].as_slice(),
+        [
+            "name",
+            "kind",
+            "m",
+            "k",
+            "top_k",
+            "a_file",
+            "b_file",
+            "native_scalar_file",
+            "a_sha256",
+            "b_sha256",
+            "native_scalar_sha256"
+        ]
+    );
+    let value = |key: &str| manifest_values(&block, key).remove(0);
+    assert_eq!(value("name"), "chain-gemm-topk");
+    assert_eq!(value("m"), "20000");
+    assert_eq!(value("k"), "128");
+    assert_eq!(value("top_k"), "64");
+    for (file_key, sha_key, len) in [
+        ("a_file", "a_sha256", 20_000 * 128 * 4),
+        ("b_file", "b_sha256", 128 * 4),
+        ("native_scalar_file", "native_scalar_sha256", 64 * 8),
+    ] {
+        let bytes = fs::read(dir.path().join(value(file_key))).unwrap();
+        assert_eq!(bytes.len(), len, "{file_key}");
+        assert_eq!(hex(&sha256_bytes(&bytes)), value(sha_key), "{file_key}");
+    }
+}
+
+#[test]
+fn gen_refuses_existing_chain_file() {
+    let dir = TempDir::new("chain-refuse");
+    let path = dir.path().join("chain-gemm-topk.b.bin");
+    fs::write(&path, b"keep").unwrap();
+    assert_eq!(generate(dir.path()), Err(GenError::FileExists));
+    assert_eq!(fs::read(&path).unwrap(), b"keep");
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
 }

@@ -292,3 +292,61 @@ fn order_simd_rows_equal_to_native_reference_fail() {
         assert!(nonzero.iter().any(|l| l.starts_with(&id)), "{case}: {out}");
     }
 }
+
+#[test]
+fn zero_dims_row_with_negative_zero_fails() {
+    // k が 0 の行の出力の 1 語が `-0.0` なら、完全一致の比べで失敗にする（spec TASK-2449 のポインタ）。
+    let (code, out, err) = run("zero-neg", false, |mut r| {
+        let i = r
+            .iter()
+            .position(|(r, _)| r.id == "zero-gemm-k0-simd128-gemm-simd")
+            .unwrap();
+        r[i].1[0..4].copy_from_slice(&0x8000_0000u32.to_le_bytes());
+        r
+    });
+    assert_eq!(code, 1, "{out}{err}");
+    assert!(out.contains("nonzero=1"), "{out}");
+    assert!(
+        out.lines()
+            .any(|l| l.starts_with("recount: zero-gemm-k0-simd128-gemm-simd")
+                && l.contains("mismatches=1")),
+        "{out}"
+    );
+}
+#[test]
+fn chain_row_is_recorded_only() {
+    // 連鎖の行は参照の写しなら 64/64 を記録し、記録の入れ替えでも終了コードは変わらない（spec TASK-1000 のポインタ）。
+    let id = "chain-gemm-topk-simd128-chain-gemm-simd-topk-simd";
+    let (code, out, err) = run("chain-pass", false, |r| r);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(out.contains(&format!("recount-chain: {id} n=64")), "{out}");
+    assert!(
+        out.contains(&format!(
+            "chain: {id} slots=64/64 set-diff=0 score-bits=64/64"
+        )),
+        "{out}"
+    );
+    let (code, out, err) = run("chain-swap", false, |mut r| {
+        let i = r.iter().position(|(r, _)| r.id == id).unwrap();
+        let (a, b) = r[i].1.split_at_mut(8);
+        a.swap_with_slice(&mut b[..8]);
+        r
+    });
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(
+        out.lines()
+            .any(|l| l.starts_with(&format!("chain: {id} slots=62/64"))),
+        "{out}"
+    );
+}
+
+#[test]
+fn chain_row_is_in_expected_input() {
+    let rows: Vec<Row> = expected_rows()
+        .into_iter()
+        .filter(|r| r.export == "chain_gemm_simd_topk_simd")
+        .collect();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].build, "simd128");
+    assert_eq!(rows[0].case, "chain-gemm-topk");
+}

@@ -10979,6 +10979,72 @@ mod checked_pipeline_device_tests {
             assert_eq!(table_len(&d), before + 1);
         });
     }
+
+    // COMP-93
+    /// 要求つきの入口でも、件数が違う宣言は `C1` で返り、パイプラインの表に何も足さない（TASK-812）。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn with_requirements_declared_count_mismatch_is_rejected_and_adds_no_pipeline() {
+        within(|| {
+            let d = device();
+            let layout = BindingLayout::new(vec![0, 1, 2]);
+            let declared = [spec(0, DType::F32, &[4], &[1])];
+            let before = table_len(&d);
+            let r = d.create_pipeline_checked_with_requirements(add_one(), &layout, &declared, &[]);
+            assert!(matches!(&r, Err(ContractError::InvalidArgument(m)) if m.starts_with("C1")));
+            assert_eq!(
+                r.map(|_| ()),
+                validate_declared_operands(&declared, &layout)
+            );
+            assert_eq!(table_len(&d), before);
+        });
+    }
+
+    // COMP-93
+    /// 要求つきの入口でも、次元数が違う宣言は `C3` で返り、パイプラインの表に何も足さない（TASK-812）。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn with_requirements_dimension_mismatch_is_rejected_and_adds_no_pipeline() {
+        within(|| {
+            let d = device();
+            let layout = BindingLayout::new(vec![0, 1, 2]);
+            let declared = [
+                spec(0, DType::F32, &[4, 4], &[1]),
+                spec(1, DType::F32, &[4], &[1]),
+                spec(2, DType::U32, &[1], &[1]),
+            ];
+            let before = table_len(&d);
+            let r = d.create_pipeline_checked_with_requirements(add_one(), &layout, &declared, &[]);
+            assert!(matches!(&r, Err(ContractError::InvalidArgument(m)) if m.starts_with("C3")));
+            assert_eq!(
+                r.map(|_| ()),
+                validate_declared_operands(&declared, &layout)
+            );
+            assert_eq!(table_len(&d), before);
+        });
+    }
+
+    // COMP-93
+    /// 要求つきの入口でも、合う宣言と空の要求はこの device のパイプラインを 1 つ作って表に足す（TASK-812）。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn with_requirements_matching_declaration_creates_a_pipeline_of_this_device() {
+        within(|| {
+            let d = device();
+            let layout = BindingLayout::new(vec![0, 1, 2]);
+            let declared = [
+                spec(0, DType::F32, &[4], &[1]),
+                spec(1, DType::F32, &[4], &[1]),
+                spec(2, DType::U32, &[1], &[1]),
+            ];
+            let before = table_len(&d);
+            let h = d
+                .create_pipeline_checked_with_requirements(add_one(), &layout, &declared, &[])
+                .expect("pipeline");
+            assert_eq!(h.__backend_device_id(), d.id);
+            assert_eq!(table_len(&d), before + 1);
+        });
+    }
 }
 
 /// CUDA の device に触る、`on_complete` と検証の報告の受け口の試験（TASK-607 のポインタ）。
@@ -12896,6 +12962,68 @@ mod release_backlog_device_tests {
         d.lock().pool.zeroing.len()
     }
 
+    /// 1 回の標本。解放の保留の数・投入済みの表の件数・ゼロ化の完了を待つバッファの数（TASK-563）。
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    struct RoundSample {
+        held: u64,
+        submitted: u64,
+        zeroing: u64,
+    }
+
+    impl RoundSample {
+        /// `zeroing` は `usize` から写し、`u64` に収まらなければ `u64::MAX` にする。
+        fn new(held: u64, submitted: u64, zeroing: usize) -> Self {
+            Self {
+                held,
+                submitted,
+                zeroing: u64::try_from(zeroing).unwrap_or(u64::MAX),
+            }
+        }
+
+        /// 投入済みの表の件数とゼロ化の完了を待つ数の和。あふれたら `u64::MAX`。
+        fn total(&self) -> u64 {
+            self.submitted.saturating_add(self.zeroing)
+        }
+    }
+
+    /// 標本の各件数の最大値・合計の最大値・`zeroing` が 0 でなかった標本の数・標本の数（TASK-563）。
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    struct Maxima {
+        held: u64,
+        submitted: u64,
+        zeroing: u64,
+        total: u64,
+        zeroing_samples: u64,
+        samples: u64,
+    }
+
+    impl Maxima {
+        /// 標本を 1 つためる。
+        fn record(&mut self, s: RoundSample) {
+            self.held = self.held.max(s.held);
+            self.submitted = self.submitted.max(s.submitted);
+            self.zeroing = self.zeroing.max(s.zeroing);
+            self.total = self.total.max(s.total());
+            if s.zeroing != 0 {
+                self.zeroing_samples = self.zeroing_samples.saturating_add(1);
+            }
+            self.samples = self.samples.saturating_add(1);
+        }
+
+        /// ためた値を 1 行にする。
+        fn line(&self) -> String {
+            format!(
+                "max_pending_release_count={} max_submissions={} max_zeroing={} max_total={} zeroing_samples={} samples={}",
+                self.held,
+                self.submitted,
+                self.zeroing,
+                self.total,
+                self.zeroing_samples,
+                self.samples
+            )
+        }
+    }
+
     /// `poll` を 1 ms 間隔で繰り返し、`Complete` になるまで待つ。10 秒で失敗とする。
     fn poll_until_complete(d: &CudaDevice, t: &SubmitToken) {
         let start = Instant::now();
@@ -13096,6 +13224,119 @@ mod release_backlog_device_tests {
             assert_eq!((max_held, max_submitted), (full, full));
             assert!(window.is_empty(), "tokens are left in the window");
             assert!(buffers.is_empty(), "buffers are left for the window");
+        });
+    }
+
+    // MEM-13
+    /// 標本 (1,2,0)・(3,1,5)・(0,0,2) の各件数の最大値は 3・2・5。
+    #[test]
+    fn maxima_keep_the_largest_value_of_each_count() {
+        let mut m = Maxima::default();
+        m.record(RoundSample::new(1, 2, 0));
+        m.record(RoundSample::new(3, 1, 5));
+        m.record(RoundSample::new(0, 0, 2));
+        assert_eq!((m.held, m.submitted, m.zeroing), (3, 2, 5));
+        // 合計の最大値は各標本の合計 3・6・2 の最大で、各件数の最大値の和 7 とは違う。
+        assert_eq!(m.total, 6);
+    }
+
+    // MEM-13
+    /// 各件数が互いに違う非 0 の値のとき、1 行は各欄の値をその名前の位置に出す。
+    #[test]
+    fn the_line_shows_each_non_zero_field_in_its_place() {
+        let mut m = Maxima::default();
+        m.record(RoundSample::new(1, 2, 0));
+        m.record(RoundSample::new(3, 1, 5));
+        m.record(RoundSample::new(0, 0, 2));
+        assert_eq!(
+            m.line(),
+            "max_pending_release_count=3 max_submissions=2 max_zeroing=5 max_total=6 zeroing_samples=2 samples=3"
+        );
+    }
+
+    // MEM-13
+    /// 合計は 2 つの件数の和で、あふれたら `u64::MAX`。
+    #[test]
+    fn total_is_the_sum_of_the_table_count_and_the_zeroing_count() {
+        assert_eq!(RoundSample::new(1, 2, 3).total(), 5);
+        assert_eq!(RoundSample::new(0, u64::MAX, 1).total(), u64::MAX);
+    }
+
+    // MEM-13
+    /// `zeroing` が 0 でない標本だけを数える。
+    #[test]
+    fn zeroing_samples_count_only_non_zero_zeroing() {
+        let mut m = Maxima::default();
+        for z in [0, 0, 4, 1] {
+            m.record(RoundSample::new(0, 0, z));
+        }
+        assert_eq!((m.zeroing_samples, m.samples), (2, 4));
+        assert!(m.line().ends_with("zeroing_samples=2 samples=4"));
+    }
+
+    // MEM-13
+    /// 空の値の 1 行は固定の形になる。
+    #[test]
+    fn the_line_has_the_fixed_shape() {
+        assert_eq!(
+            Maxima::default().line(),
+            "max_pending_release_count=0 max_submissions=0 max_zeroing=0 max_total=0 zeroing_samples=0 samples=0"
+        );
+    }
+
+    // MEM-13
+    /// 未完了の投入を 8 件までに保ち、確保・0 埋めの投入・`free` を 10,000 回くり返す。各回に 0 埋めの投入の直後と
+    /// `free` の直後の 2 つの点で、解放の保留の数・投入済みの表の件数・ゼロ化の完了を待つバッファの数を読み、
+    /// 各件数の最大値を 1 行に出す。`free` の直後の解放の保留の数と投入済みの表の件数は 9 以下。
+    /// 全部の印を待ち最後の印にもう 1 回 `poll` を呼ぶと、この 2 つは 0。待った後のゼロ化の数も出す（TASK-563）。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn zeroing_is_read_at_two_points_over_ten_thousand_rounds() {
+        within(WITHIN_LIMIT, || {
+            let start = Instant::now();
+            let d = device();
+            let mut window = VecDeque::with_capacity(WINDOW + 1);
+            let mut maxima = Maxima::default();
+            for round in 0..ROUNDS {
+                assert!(
+                    start.elapsed() < ROUNDS_LIMIT,
+                    "round {round} started after {ROUNDS_LIMIT:?}"
+                );
+                if window.len() == WINDOW
+                    && let Some(oldest) = window.pop_front()
+                {
+                    poll_until_complete(&d, &oldest);
+                }
+                let buffer = d.allocate(LEN, usage()).expect("allocate");
+                let token = submit_clear(&d, &buffer);
+                maxima.record(RoundSample::new(held(&d), submitted(&d), zeroing(&d)));
+                d.free(buffer);
+                window.push_back(token);
+                let after_free = RoundSample::new(held(&d), submitted(&d), zeroing(&d));
+                assert!(
+                    after_free.held <= BOUND,
+                    "round {round}: pending_release_count={}",
+                    after_free.held
+                );
+                assert!(
+                    after_free.submitted <= BOUND,
+                    "round {round}: submissions={}",
+                    after_free.submitted
+                );
+                maxima.record(after_free);
+            }
+            println!("{}", maxima.line());
+            let last = match window.back() {
+                Some(t) => copy_of(t),
+                None => panic!("no token is left in the window"),
+            };
+            for token in window.drain(..) {
+                poll_until_complete(&d, &token);
+            }
+            assert_eq!(d.poll(last), CompletionState::Complete);
+            println!("final_zeroing={}", zeroing(&d));
+            assert_eq!(d.pending_release_count(), Some(0));
+            assert_eq!(submitted(&d), 0);
         });
     }
 }
@@ -20055,6 +20296,36 @@ mod declared_param_tests {
             "create_pipeline_checked_with_requirements(C2)"
         );
     }
+
+    // COMP-52
+    /// C2 は宣言の型を比べず、大きさだけを比べる。4 バイトの定数の slot の型を同じ大きさの別の型に替えても通り、
+    /// 大きさを替えると拒む（TASK-812）。
+    #[test]
+    fn a_declared_type_is_not_compared_only_the_byte_size() {
+        let base = gemm_declared();
+        assert_eq!(check_declared_params(&base, &gemm_params()), Ok(()));
+        for other in [DType::F32, DType::I32] {
+            let mut swapped = gemm_declared();
+            for s in &mut swapped[3..] {
+                s.dtype = other;
+            }
+            for i in 3..6 {
+                assert_ne!(swapped[i].dtype, base[i].dtype);
+                assert_eq!(required_bytes(&swapped[i]), required_bytes(&base[i]));
+            }
+            assert_eq!(
+                validate_declared_operands(&swapped, &BindingLayout::new((0..6).collect())),
+                Ok(())
+            );
+            assert_eq!(check_declared_params(&swapped, &gemm_params()), Ok(()));
+        }
+        assert_eq!(
+            check_declared_params(&gemm_with_eight_byte_m(), &gemm_params()),
+            c2(
+                "C2: slot 3: kernel parameter 3 takes 4 bytes, which is neither the declared 8 bytes nor the 8 bytes of a buffer"
+            )
+        );
+    }
 }
 
 /// CUDA の device に触る、宣言とカーネルの仮引数の照らしの試験（TASK-458）。device の無い環境では流さない。
@@ -20260,6 +20531,36 @@ mod declared_param_device_tests {
                 })
             );
             assert_eq!((table_len(&d), calls_of(&d)), before);
+        });
+    }
+
+    // COMP-52
+    /// 同じ大きさで型だけが違う宣言でも、`create_pipeline_checked` は成功し、この device のパイプラインを表に 1 つ足す
+    /// （TASK-812）。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn a_declaration_of_another_type_with_the_same_bytes_passes_the_checked_entry() {
+        within(|| {
+            let d = device();
+            for other in [
+                fandhe_silicon_core::execution::DType::F32,
+                fandhe_silicon_core::execution::DType::I32,
+            ] {
+                let mut declared = gemm_declared();
+                for s in &mut declared[3..] {
+                    s.dtype = other;
+                }
+                let before = table_len(&d);
+                let h = d
+                    .create_pipeline_checked(
+                        cuda_c(GEMM_SOURCE, "gemm_main"),
+                        &layout(6),
+                        &declared,
+                    )
+                    .expect("gemm_main");
+                assert_eq!(h.__backend_device_id(), d.id);
+                assert_eq!(table_len(&d), before + 1);
+            }
         });
     }
 

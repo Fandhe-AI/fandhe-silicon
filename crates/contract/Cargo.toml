@@ -290,7 +290,15 @@ name = "backend_metal_render_draw"
 required-features = ["backend-metal", "graphics", "fault-injection"]
 
 [[test]]
+name = "backend_metal_foreign_target"
+required-features = ["backend-metal", "graphics"]
+
+[[test]]
 name = "backend_metal_error_mapping"
+required-features = ["backend-metal", "graphics"]
+
+[[test]]
+name = "backend_metal_unsupported_input"
 required-features = ["backend-metal", "graphics"]
 
 [[test]]
@@ -535,6 +543,10 @@ required-features = ["cpu-ops", "test-support"]
 
 [[test]]
 name = "cpu_ops_chain_observation"
+required-features = ["cpu-ops", "test-support"]
+
+[[test]]
+name = "cpu_ops_chain_score_only"
 required-features = ["cpu-ops", "test-support"]
 
 [[test]]
