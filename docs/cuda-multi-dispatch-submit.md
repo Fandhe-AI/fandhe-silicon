@@ -108,3 +108,128 @@ device に触れずに一覧だけ確かめる。
 ```bash
 cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait,test-support --lib cuda_multi_dispatch_device_tests -- --list
 ```
+
+## 完了の条件の確かめ（4/4）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-639。ポインタのみ）。
+
+時点のコミット: `71957d4a`。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| (1) | 試験の名前 | `71957d4a` の試験のファイルに `git grep -n` で 21 個の関数名を 1 つずつ当て、`#[ignore` と `#[test]` の行を数え、`lib.rs` の登録を引く | 出力 (1) |
+| (2) | device に触れない試験 | `cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait,test-support --lib cuda_multi_dispatch_device_tests` | 出力 (2) |
+| (3) | 型検査 | `cargo clippy -p fandhe-silicon-contract --all-targets --features backend-cuda,native-blocking-wait,test-support -- -D warnings` の終了コード | 出力 (3) |
+| (4) | 依存 | 1/4・2/4・3/4 の各 squash の差と `make deps-check` | 出力 (4) |
+| (5) | unsafe | 3 つの squash それぞれの差で `unsafe` を含む追加・削除行の数と、`backend_cuda_unsafe_count` の試験 | 出力 (5) |
+| (6) | CI | 3/4 の squash を祖先に持つ main の push の run | 出力 (6) |
+
+1/4・2/4・3/4 の squash は `9aa43b05`・`cbb51cc6`・`bc574693`。(2)(3)(4)(5) の `cargo` と `make` は作業木で流した。device の要る試験は名前と `#[ignore` の数だけを数え、`--ignored` は付けていない。
+
+出力 (1):
+
+```text
+$ git grep -n "fn cuda_one_dispatch_in_one_submit_matches_reference(" 71957d4a -- crates/contract/src/cuda_multi_dispatch_device_tests.rs
+71957d4a:crates/contract/src/cuda_multi_dispatch_device_tests.rs:318:    fn cuda_one_dispatch_in_one_submit_matches_reference() {
+$ git grep -n "fn cuda_eight_dispatches_in_one_submit_match_reference(" 71957d4a -- crates/contract/src/cuda_multi_dispatch_device_tests.rs
+71957d4a:crates/contract/src/cuda_multi_dispatch_device_tests.rs:325:    fn cuda_eight_dispatches_in_one_submit_match_reference() {
+$ git grep -n "fn cuda_dispatch_count_grows_in_one_submit_until_first_failure(" 71957d4a -- crates/contract/src/cuda_multi_dispatch_device_tests.rs
+71957d4a:crates/contract/src/cuda_multi_dispatch_device_tests.rs:332:    fn cuda_dispatch_count_grows_in_one_submit_until_first_failure() {
+$ git grep -n "fn contract_kinds_match_error_kind_outputs(" 71957d4a -- crates/contract/src/cuda_multi_dispatch_device_tests.rs
+71957d4a:crates/contract/src/cuda_multi_dispatch_device_tests.rs:365:    fn contract_kinds_match_error_kind_outputs() {
+$ git grep -n "fn reference_adds_the_count_to_every_element(" 71957d4a -- crates/contract/src/cuda_multi_dispatch_device_tests.rs
+71957d4a:crates/contract/src/cuda_multi_dispatch_device_tests.rs:421:    fn reference_adds_the_count_to_every_element() {
+$ git grep -n "fn count_check_rejects_zero_and_oversized(" 71957d4a -- crates/contract/src/cuda_multi_dispatch_device_tests.rs
+71957d4a:crates/contract/src/cuda_multi_dispatch_device_tests.rs:433:    fn count_check_rejects_zero_and_oversized() {
+$ git grep -n "fn verdict_matches_only_the_reference(" 71957d4a -- crates/contract/src/cuda_multi_dispatch_device_tests.rs
+71957d4a:crates/contract/src/cuda_multi_dispatch_device_tests.rs:444:    fn verdict_matches_only_the_reference() {
+$ git grep -n "fn expected_dispatches_pass_one_binding_and_one_constant_each(" 71957d4a -- crates/contract/src/cuda_multi_dispatch_device_tests.rs
+71957d4a:crates/contract/src/cuda_multi_dispatch_device_tests.rs:455:    fn expected_dispatches_pass_one_binding_and_one_constant_each() {
+$ git grep -n "fn one_buffer_is_shared_by_every_dispatch(" 71957d4a -- crates/contract/src/cuda_multi_dispatch_device_tests.rs
+71957d4a:crates/contract/src/cuda_multi_dispatch_device_tests.rs:471:    fn one_buffer_is_shared_by_every_dispatch() {
+$ git grep -n "fn launch_is_one_block_over_the_elements(" 71957d4a -- crates/contract/src/cuda_multi_dispatch_device_tests.rs
+71957d4a:crates/contract/src/cuda_multi_dispatch_device_tests.rs:478:    fn launch_is_one_block_over_the_elements() {
+$ git grep -n "fn cuda_source_defines_one_entry_without_headers(" 71957d4a -- crates/contract/src/cuda_multi_dispatch_device_tests.rs
+71957d4a:crates/contract/src/cuda_multi_dispatch_device_tests.rs:486:    fn cuda_source_defines_one_entry_without_headers() {
+$ git grep -n "fn counts_are_in_order_and_accepted(" 71957d4a -- crates/contract/src/cuda_multi_dispatch_device_tests.rs
+71957d4a:crates/contract/src/cuda_multi_dispatch_device_tests.rs:493:    fn counts_are_in_order_and_accepted() {
+$ git grep -n "fn count_lines_have_the_fixed_shape(" 71957d4a -- crates/contract/src/cuda_multi_dispatch_device_tests.rs
+71957d4a:crates/contract/src/cuda_multi_dispatch_device_tests.rs:502:    fn count_lines_have_the_fixed_shape() {
+$ git grep -n "fn run_failure_kind_takes_the_trailing_kind(" 71957d4a -- crates/contract/src/cuda_multi_dispatch_device_tests.rs
+71957d4a:crates/contract/src/cuda_multi_dispatch_device_tests.rs:518:    fn run_failure_kind_takes_the_trailing_kind() {
+$ git grep -n "fn run_failure_kind_reads_the_real_display(" 71957d4a -- crates/contract/src/cuda_multi_dispatch_device_tests.rs
+71957d4a:crates/contract/src/cuda_multi_dispatch_device_tests.rs:527:    fn run_failure_kind_reads_the_real_display() {
+$ git grep -n "fn flow_kinds_are_mismatch_and_contract_kinds_are_failed(" 71957d4a -- crates/contract/src/cuda_multi_dispatch_device_tests.rs
+71957d4a:crates/contract/src/cuda_multi_dispatch_device_tests.rs:533:    fn flow_kinds_are_mismatch_and_contract_kinds_are_failed() {
+$ git grep -n "fn scan_stops_after_the_first_failure_and_matches(" 71957d4a -- crates/contract/src/cuda_multi_dispatch_device_tests.rs
+71957d4a:crates/contract/src/cuda_multi_dispatch_device_tests.rs:563:    fn scan_stops_after_the_first_failure_and_matches() {
+$ git grep -n "fn scan_mismatch_fails_at_any_count(" 71957d4a -- crates/contract/src/cuda_multi_dispatch_device_tests.rs
+71957d4a:crates/contract/src/cuda_multi_dispatch_device_tests.rs:581:    fn scan_mismatch_fails_at_any_count() {
+$ git grep -n "fn scan_requires_one_and_eight(" 71957d4a -- crates/contract/src/cuda_multi_dispatch_device_tests.rs
+71957d4a:crates/contract/src/cuda_multi_dispatch_device_tests.rs:590:    fn scan_requires_one_and_eight() {
+$ git grep -n "fn scan_all_match(" 71957d4a -- crates/contract/src/cuda_multi_dispatch_device_tests.rs
+71957d4a:crates/contract/src/cuda_multi_dispatch_device_tests.rs:598:    fn scan_all_match() {
+$ git grep -n "fn observe_output_uses_the_reference(" 71957d4a -- crates/contract/src/cuda_multi_dispatch_device_tests.rs
+71957d4a:crates/contract/src/cuda_multi_dispatch_device_tests.rs:606:    fn observe_output_uses_the_reference() {
+$ git show 71957d4a:crates/contract/src/cuda_multi_dispatch_device_tests.rs | grep -cE '^\s*#\[ignore'
+3
+$ git show 71957d4a:crates/contract/src/cuda_multi_dispatch_device_tests.rs | grep -cE '^\s*#\[test\]'
+21
+$ git grep -n -F 'mod cuda_multi_dispatch_device_tests;' 71957d4a -- crates/contract/src/lib.rs
+71957d4a:crates/contract/src/lib.rs:216:mod cuda_multi_dispatch_device_tests;
+```
+
+出力 (2):
+
+```text
+$ cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait,test-support --lib cuda_multi_dispatch_device_tests 2>&1 | grep -E '^(running|test result:)|\.\.\. ignored, requires a CUDA device$'
+running 21 tests
+test cuda_multi_dispatch_device_tests::device::cuda_dispatch_count_grows_in_one_submit_until_first_failure ... ignored, requires a CUDA device
+test cuda_multi_dispatch_device_tests::device::cuda_eight_dispatches_in_one_submit_match_reference ... ignored, requires a CUDA device
+test cuda_multi_dispatch_device_tests::device::cuda_one_dispatch_in_one_submit_matches_reference ... ignored, requires a CUDA device
+test result: ok. 18 passed; 0 failed; 3 ignored; 0 measured; 581 filtered out; finished in 0.01s
+```
+
+出力 (3):
+
+```text
+$ cargo clippy -p fandhe-silicon-contract --all-targets --features backend-cuda,native-blocking-wait,test-support -- -D warnings >/dev/null 2>&1; echo exit=$?
+exit=0
+```
+
+出力 (4):
+
+```text
+$ git diff --stat 9aa43b05^ 9aa43b05 -- Cargo.lock deps-approved.toml crates/contract/Cargo.toml
+$ git diff --stat cbb51cc6^ cbb51cc6 -- Cargo.lock deps-approved.toml crates/contract/Cargo.toml
+$ git diff --stat bc574693^ bc574693 -- Cargo.lock deps-approved.toml crates/contract/Cargo.toml
+$ make deps-check >/dev/null 2>&1; echo exit=$?
+exit=0
+```
+
+出力 (5):
+
+```text
+$ git diff -U0 9aa43b05^ 9aa43b05 -- crates | grep '^[-+]' | grep -v -e '^--- ' -e '^+++ ' | grep -c unsafe
+0
+$ git diff -U0 cbb51cc6^ cbb51cc6 -- crates | grep '^[-+]' | grep -v -e '^--- ' -e '^+++ ' | grep -c unsafe
+0
+$ git diff -U0 bc574693^ bc574693 -- crates | grep '^[-+]' | grep -v -e '^--- ' -e '^+++ ' | grep -c unsafe
+0
+$ cargo test -p fandhe-silicon-contract --features backend-cuda --test backend_cuda_unsafe_count 2>&1 | grep -E '^(running|test result:)'
+running 1 test
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
+```
+
+出力 (6):
+
+```text
+$ git merge-base --is-ancestor bc574693 71957d4a && echo ancestor=0
+ancestor=0
+$ gh run view 48571062926 --json conclusion,headSha,jobs --jq '.conclusion, .headSha, (.jobs[]|select(.name|test("^make (verify|deny)"))|"\(.name): \(.conclusion)")'
+success
+71957d4a492d431b8940342e273bd7fb9871ea9c
+make verify (fmt + clippy + test): success
+make deny (cargo-deny): success
+make verify + build-profiles (macos-latest): success
+```
