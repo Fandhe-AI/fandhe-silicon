@@ -14745,6 +14745,42 @@ mod dispatch_record_tests {
     }
 
     // COMP-29
+    /// 空の定数が複数あるときは、渡した順で最初の空の定数の slot を含む `InvalidArgument`（TASK-813）。
+    #[test]
+    fn record_names_the_first_empty_constant_when_several_are_empty() {
+        let empty: &[u8] = &[];
+        let four = [0_u8; 4];
+        assert_invalid(
+            check_dispatch_record(
+                1,
+                &[3, 4, 5],
+                &[],
+                &[(5, empty), (3, empty), (4, &four[..])],
+                [1, 1, 1],
+                [1, 1, 1],
+                &[],
+            ),
+            "dispatch_ex: constant slot 5 is empty",
+        );
+        assert_invalid(
+            check_dispatch_record(
+                1,
+                &[3, 4, 5],
+                &[],
+                &[(3, empty), (5, empty), (4, &four[..])],
+                [1, 1, 1],
+                [1, 1, 1],
+                &[],
+            ),
+            "dispatch_ex: constant slot 3 is empty",
+        );
+        assert_invalid(
+            check_dispatch_record(1, &[0], &[], &[(0, empty)], [1, 1, 1], [1, 1, 1], &[]),
+            "dispatch_ex: constant slot 0 is empty",
+        );
+    }
+
+    // COMP-29
     /// 空の定数は、slot を含む `InvalidArgument`。配置にあって渡されない slot は、空の定数より先に当たる。
     #[test]
     fn record_rejects_an_empty_constant_with_its_slot() {
@@ -15310,6 +15346,67 @@ mod dispatch_device_tests {
         });
     }
 
+    // COMP-29
+    /// 空の定数を拒んだ記録先は、続けて空でない定数の `dispatch_ex` を記録して投入でき、結果が host の計算と一致する（TASK-813）。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn a_rejected_empty_constant_leaves_the_record_target_usable() {
+        within(|| {
+            let d = device();
+            let p = pipeline(&d, SCALE, "scale", vec![0, 1, 2, 3, 4]);
+            let input: Vec<f32> = (0..32).map(|i| i as f32).collect();
+            let inp = floats(&d, &input);
+            let out = floats(&d, &[0.0; 32]);
+            let (k, bias, n) = (
+                3.0_f32.to_ne_bytes(),
+                0.5_f32.to_ne_bytes(),
+                32_u32.to_ne_bytes(),
+            );
+            let mut e = d.create_encoder();
+            let result = d.dispatch_ex(
+                &mut e,
+                &p,
+                &[Binding::new(0, &out, 0), Binding::new(1, &inp, 0)],
+                &[
+                    ConstantBinding::new(2, &k),
+                    ConstantBinding::new(3, &[]),
+                    ConstantBinding::new(4, &n),
+                ],
+                [1, 1, 1],
+                [32, 1, 1],
+                &[],
+            );
+            match result {
+                Err(ContractError::InvalidArgument(msg)) => {
+                    assert_eq!(msg, "dispatch_ex: constant slot 3 is empty")
+                }
+                other => panic!("unexpected: {other:?}"),
+            }
+            assert_eq!(records_of(&d, &e), 0);
+            d.dispatch_ex(
+                &mut e,
+                &p,
+                &[Binding::new(0, &out, 0), Binding::new(1, &inp, 0)],
+                &[
+                    ConstantBinding::new(2, &k),
+                    ConstantBinding::new(3, &bias),
+                    ConstantBinding::new(4, &n),
+                ],
+                [1, 1, 1],
+                [32, 1, 1],
+                &[],
+            )
+            .expect("dispatch_ex");
+            assert_eq!(records_of(&d, &e), 1);
+            let token = d.submit(e, &[]).expect("submit");
+            d.wait_blocking(token, None).expect("wait_blocking");
+            for (i, got) in read_floats(&d, &out).iter().enumerate() {
+                let expected = input[i] * 3.0 + 0.5;
+                assert_eq!(got.to_bits(), expected.to_bits(), "element {i}");
+            }
+        });
+    }
+
     // COMP-35
     /// 配置にある slot を省いた dispatch は、記録の時点で欠けた slot を含む `InvalidArgument` で、記録先に何も足さない。
     #[test]
@@ -15592,6 +15689,7 @@ mod dispatch_extent_tests {
     }
 
     // BIND-28
+    // COMP-88
     /// 長さちょうどまでの `offset` は通り、1 でも超えれば最初に超えた束縛の slot を含む文で拒む。
     #[test]
     fn an_offset_up_to_the_buffer_length_passes_and_one_more_is_rejected_with_its_slot() {
@@ -16444,6 +16542,7 @@ mod dispatch_extent_device_tests {
     }
 
     // BIND-28
+    // COMP-88
     /// 確保の長さを超える `offset` は記録の時点で slot を含む `InvalidArgument` で、記録先に何も足さない。
     /// 長さちょうどの `offset` は記録して投入できる。
     #[test]
