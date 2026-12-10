@@ -61,6 +61,30 @@ device の要る側は、次のコマンドで流す。`Available` の値は `--
 cargo test -p fandhe-silicon-contract --features backend-cuda,fault-injection,native-blocking-wait --test backend_cuda_gpu_timing -- --ignored --show-output
 ```
 
+## 完了の条件の確かめ（2/2）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-608。ポインタのみ）。
+
+確かめの時点のコミットは `71957d4a492d431b8940342e273bd7fb9871ea9c`。1/2 の squash `3c46894c` と、`Available` の試験を直した `cc56148c` はその祖先にある。
+
+| # | 確かめる項目 | 方法 | 見るところ |
+| - | ------------ | ---- | ---------- |
+| 1 | device に触らない試験 | `cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait --lib backend_cuda::gpu_timing_tests` | `test result: ok.` で `0 failed` |
+| 2 | device の要る試験の宣言 | `cargo test -p fandhe-silicon-contract --features backend-cuda,fault-injection,native-blocking-wait --test backend_cuda_gpu_timing`（`--ignored` を付けない） | 足した全本が `ignored, requires a CUDA device` と数えられ、`0 failed`。device に触らない。`Cargo.toml` の `[[test]]` の `required-features` は `backend-cuda`・`fault-injection`・`native-blocking-wait` |
+| 3 | CI | 時点のコミットの push の `ci.yml` の run `48571062926` | 結論が `success`、`headSha` が時点のコミットと一致。verify のジョブのログで次を引くと `backend_cuda::gpu_timing_tests` の `ok` と `requires a CUDA device` の行が出る |
+
+```sh
+gh run view 48571062926 --json conclusion,headSha
+gh run view 48571062926 --log | grep -e 'backend_cuda::gpu_timing_tests' -e 'backend_cuda_gpu_timing' -e 'requires a CUDA device'
+```
+
+出力の読み方:
+
+- 通ったかは `test result: ok.` と `0 failed` で読む。`ignored` は流していないことを示し、通ったことを示さない
+- `backend_cuda_gpu_timing` は `--ignored` を付けない限り全本が `ignored` で、通常の `cargo test` と CI はこの試験の本体を流さない
+
+device の要る試験は「確かめ方」の節のコマンドで流す。値も見るときは `-- --ignored --show-output` を付ける。
+
 ## 段
 
 | 段 | 内容 | Issue |
