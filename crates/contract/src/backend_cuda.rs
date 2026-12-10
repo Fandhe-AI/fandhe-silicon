@@ -78,9 +78,10 @@
 //! `None` は投入の event を同期し、`Some` は期限まで event の完了を確かめ直す。戻る前に `submit` と同じく、解放を保留した
 //! バッファを回し、終端になった登録済みの callback を呼ぶ（TASK-606）。
 //!
-//! `pipeline_cache_key` は `CudaC`・`Ptx` でキーを返す。device の作成で `cuDriverGetVersion` を問い合わせ（失敗は
+//! `pipeline_cache_key` は `CudaC`・`CudaCWithOptions`・`Ptx` でキーを返す。`CudaCWithOptions` は置き場所（`include_paths`）が
+//! 1 件でもあるときはキーを返さない（置き場所の先のヘッダの内容がキーに入らないため）。device の作成で `cuDriverGetVersion` を問い合わせ（失敗は
 //! `DeviceUnavailable`）、NVRTC のライブラリが読めるときだけ `nvrtcVersion` を問い合わせて結果を保持する（device の作成は
-//! 失敗させない）。NVRTC の版を保持していない device では `CudaC` のキーが
+//! 失敗させない）。NVRTC の版を保持していない device では `CudaC`・`CudaCWithOptions` のキーが
 //! `None` で、`CudaC` の `create_pipeline` はライブラリが無ければ `Unsupported`、問合せの失敗は `BackendFailure` を返す（TASK-538）。
 //!
 //! `create_pipeline` は `Ptx` の入力を NVRTC に渡さず、テキストをそのままモジュールとして読み込む。`CudaC` の入力だけを
@@ -1619,11 +1620,15 @@ fn nvrtc_version_gate(version: NvrtcVersion) -> Result<(i32, i32), ContractError
 
 /// `pipeline_cache_key` のキーを組み立てる。device にも CUDA の API にも触らない。
 ///
-/// `CudaC`・`Ptx` で `Some` を返し、ほかの入力は `None`。`CudaC` は `nvrtc` が `Known` でないとき、または
-/// `compile_options` が失敗するときも `None`。`source_hash` はソースのバイト列の `sha256_u64`、`target` は `"cuda-ptx"`、
+/// `CudaC`・`CudaCWithOptions`・`Ptx` で `Some` を返し、ほかの入力は `None`。`CudaC` は `nvrtc` が `Known` でないとき、または
+/// `compile_options` が失敗するときも `None`。`CudaCWithOptions` は `nvrtc` が `Known` でないとき、または `nvrtc_options` が
+/// 失敗するとき（負の compute capability・空または NUL を含む置き場所）と、置き場所が 1 件でもあるとき（改行を含む置き場所も同じ）も `None`
+/// （置き場所の先のヘッダの内容はキーに入らないため、ヘッダを更新しても同じキーのままになることを避ける）。`source_hash` はソースのバイト列の `sha256_u64`、`target` は `"cuda-ptx"`、
 /// `specialization_hash` は `entry=<入口名>` の `sha256_u64`、`bounds_checked` は引数の値、`driver_version` は
 /// `driver_version` の 10 進の文字列の `sha256_u64` の `Some`。`CudaC` は `compiler_id` が `"nvrtc"`、`compiler_version` が
 /// `nvrtc <major>.<minor>` の `sha256_u64`、`options_hash` が `compile_options` の列を改行でつないだ文字列の `sha256_u64`。
+/// `CudaCWithOptions` は `compiler_id`・`compiler_version` が `CudaC` と同じで、`options_hash` が `nvrtc_options` の列を
+/// 改行でつないだ文字列の `sha256_u64`。
 /// `Ptx` は `compiler_id` が `"cuda-driver-jit"`、`compiler_version` が `driver_version` の欄と同じ値、`options_hash` が
 /// compute capability の `sm=<major>.<minor>` の `sha256_u64`。
 fn cuda_cache_key(
@@ -1643,6 +1648,28 @@ fn cuda_cache_key(
                 return None;
             };
             let options = compile_options(capability).ok()?.options.join("\n");
+            (
+                *source,
+                *entry_point,
+                "nvrtc",
+                sha256_u64(format!("nvrtc {major}.{minor}").as_bytes()),
+                options,
+            )
+        }
+        PipelineInput::CudaCWithOptions {
+            source,
+            entry_point,
+            options,
+        } => {
+            let NvrtcVersion::Known { major, minor } = nvrtc else {
+                return None;
+            };
+            // 置き場所の先のヘッダの内容はキーに入らず、ヘッダを更新しても同じキーのままになる。置き場所を使う入力はキーを返さない。
+            // 置き場所が空のときは、列に改行を含む要素が無いので、改行でつないでも列の境界は一意に決まる。
+            if !options.include_paths.is_empty() {
+                return None;
+            }
+            let options = nvrtc_options(capability, options).ok()?.join("\n");
             (
                 *source,
                 *entry_point,
@@ -5862,9 +5889,10 @@ impl ComputeOps for CudaDevice {
         )
     }
 
-    /// `CudaC`・`Ptx` でキーを返し、ほかの入力は `None`。device の作成で保持した compute capability と版の値を
+    /// `CudaC`・`CudaCWithOptions`・`Ptx` でキーを返し、ほかの入力は `None`。device の作成で保持した compute capability と版の値を
     /// `cuda_cache_key` に渡す。パイプラインは作らない。
-    /// NVRTC の版を保持していない device の `CudaC` は `None` で、同じ device の `CudaC` の `create_pipeline` も失敗を返す。
+    /// NVRTC の版を保持していない device の `CudaC`・`CudaCWithOptions` は `None` で、同じ device の `CudaC` の `create_pipeline` も失敗を返す。
+    /// `CudaCWithOptions` は置き場所（`include_paths`）が 1 件でもあるときも `None`（ヘッダの内容がキーに入らないため）。
     fn pipeline_cache_key(
         &self,
         input: &PipelineInput<'_>,
@@ -7584,6 +7612,28 @@ mod tests {
     const H_SRC: u64 = 0x25a6_6342_63c1_b1f6;
     /// `ptx` の `sha256_u64`。
     const H_PTX: u64 = 0xd965_7e50_116f_295e;
+    /// `--gpu-architecture=compute_121`・`--fmad=false`・`--frandom-seed=42` を
+    /// 改行でつないだ文字列の `sha256_u64`。
+    const H_OPTIONS_CUSTOM: u64 = 0x75d4_305d_cc28_226e;
+
+    /// 試験の既定の材料で `CudaCWithOptions` の入力のキーを組み立てる。
+    fn with_options_key(
+        options: CudaCOptions<'_>,
+        capability: (i32, i32),
+        nvrtc: NvrtcVersion,
+    ) -> Option<CacheKey> {
+        cuda_cache_key(
+            &PipelineInput::CudaCWithOptions {
+                source: "src",
+                entry_point: "main",
+                options,
+            },
+            false,
+            capability,
+            13000,
+            nvrtc,
+        )
+    }
 
     // ART-40
     /// `CudaC` のキーの各フィールドが、保持した材料の `sha256_u64` の値（16 進の定数）になる。
@@ -7825,6 +7875,145 @@ mod tests {
         ] {
             assert_eq!(
                 cuda_cache_key(&input, false, (12, 1), 13000, NVRTC_13_0),
+                None
+            );
+        }
+    }
+
+    // ART-40
+    /// 既定の指定の `CudaCWithOptions` は `CudaC` とキーが等しい。
+    #[test]
+    fn cuda_c_with_default_options_has_the_cuda_c_key() {
+        for capability in [(12, 1), (8, 6)] {
+            for nvrtc in [
+                NVRTC_13_0,
+                NvrtcVersion::Known {
+                    major: 12,
+                    minor: 9,
+                },
+            ] {
+                for bounds_checked in [true, false] {
+                    for driver in [13000, 12090] {
+                        let expected =
+                            cuda_c_key("src", "main", capability, driver, nvrtc, bounds_checked);
+                        assert!(expected.is_some());
+                        for options in [
+                            CudaCOptions::new(),
+                            CudaCOptions::default(),
+                            CudaCOptions::new().with_include_paths(&[]).with_fmad(true),
+                        ] {
+                            let key = cuda_cache_key(
+                                &PipelineInput::CudaCWithOptions {
+                                    source: "src",
+                                    entry_point: "main",
+                                    options,
+                                },
+                                bounds_checked,
+                                capability,
+                                driver,
+                                nvrtc,
+                            );
+                            assert_eq!(key, expected);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ART-40
+    /// `CudaCWithOptions` のキーの `options_hash` は、オプションの列を改行でつないだ文字列の `sha256_u64`（16 進の定数）になる。
+    #[test]
+    fn cuda_c_with_options_key_is_built_from_the_options_list() {
+        let options = CudaCOptions::new().with_fmad(false).with_seed(42);
+        assert_eq!(
+            with_options_key(options, (12, 1), NVRTC_13_0),
+            Some(CacheKey {
+                source_hash: H_SRC,
+                compiler_id: "nvrtc",
+                compiler_version: H_NVRTC_13_0,
+                target: "cuda-ptx",
+                options_hash: H_OPTIONS_CUSTOM,
+                bounds_checked: false,
+                specialization_hash: H_ENTRY_MAIN,
+                driver_version: Some(H_DRIVER_13000),
+            })
+        );
+    }
+
+    // ART-40
+    /// fmad・seed のどちらか 1 つを変えると、`options_hash` だけが変わる。
+    #[test]
+    fn changing_one_option_changes_only_the_options_hash() {
+        let key = |fmad: bool, seed: Option<u64>| {
+            let mut options = CudaCOptions::new().with_fmad(fmad);
+            if let Some(seed) = seed {
+                options = options.with_seed(seed);
+            }
+            with_options_key(options, (12, 1), NVRTC_13_0).unwrap()
+        };
+        let base = key(true, Some(1));
+        for v in [key(false, Some(1)), key(true, None), key(true, Some(2))] {
+            assert_ne!(v.options_hash, base.options_hash);
+            assert_eq!(
+                CacheKey {
+                    options_hash: base.options_hash,
+                    ..v
+                },
+                base
+            );
+        }
+        let default = cuda_c_key("src", "main", (12, 1), 13000, NVRTC_13_0, false).unwrap();
+        for v in [key(false, None), key(true, Some(0))] {
+            assert_ne!(v.options_hash, default.options_hash);
+        }
+    }
+
+    // ART-40
+    /// 置き場所が 1 件でもあるときは `None`（並びを入れ替えても同じ。ヘッダの内容がキーに入らないため）。
+    #[test]
+    fn include_paths_give_no_key() {
+        for paths in [&["/a"][..], &["/a", "/b"][..], &["/b", "/a"][..]] {
+            assert_eq!(
+                with_options_key(
+                    CudaCOptions::new().with_include_paths(paths),
+                    (12, 1),
+                    NVRTC_13_0
+                ),
+                None
+            );
+        }
+    }
+
+    // ART-40
+    /// NVRTC の版を保持していないとき・capability が負のとき・置き場所が空・NUL を含む・改行を含む・1 件でもあるときの `CudaCWithOptions` は `None`。
+    #[test]
+    fn cuda_c_with_options_key_is_none_without_the_materials() {
+        for nvrtc in [
+            NvrtcVersion::LibraryMissing,
+            NvrtcVersion::QueryFailed(cudarc::nvrtc::sys::nvrtcResult::NVRTC_ERROR_INTERNAL_ERROR),
+            NvrtcVersion::QueryPanicked,
+        ] {
+            assert_eq!(with_options_key(CudaCOptions::new(), (12, 1), nvrtc), None);
+        }
+        assert_eq!(
+            with_options_key(CudaCOptions::new(), (-1, 0), NVRTC_13_0),
+            None
+        );
+        for paths in [
+            &[""][..],
+            &["ok", ""][..],
+            &["a\0b"][..],
+            &["a\nb"][..],
+            &["a", "b\n--fmad=false"][..],
+            &["/a"][..],
+        ] {
+            assert_eq!(
+                with_options_key(
+                    CudaCOptions::new().with_include_paths(paths),
+                    (12, 1),
+                    NVRTC_13_0
+                ),
                 None
             );
         }
