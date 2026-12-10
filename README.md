@@ -368,7 +368,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/cuda-ptx-signed-zero-run.md` | CUDA の `Ptx` の経路の -0.0 の追加入力（TASK-981）の所在と本リポの現状・試験（1/2）・完了の条件の確かめ（2/2） |
 | `docs/cuda-submission-state.md` | CUDA の背後実装の投入状態と資源の寿命（TASK-347）の所在と、本リポの現状の事実・投入状態と資源の寿命の device の要る試験（1/2）・完了の条件の確かめ（2/2） |
 | `docs/cuda-cudac-flow.md` | CUDA の背後実装の `CudaC` の入力のフローの投入（TASK-525）の所在と、本リポの現状の事実・`CudaC` の入力のフローの device の要る試験（1/2）・完了の条件の確かめ（2/2） |
-| `docs/cuda-multi-dispatch-submit.md` | CUDA で同じカーネルを N 回記録して 1 回で投入する試験（TASK-639）の所在と、本リポの現状の事実・CUDA C のカーネルと CPU の参照（1/4） |
+| `docs/cuda-multi-dispatch-submit.md` | CUDA で同じカーネルを N 回記録して 1 回で投入する試験（TASK-639）の所在と、本リポの現状の事実・CUDA C のカーネルと CPU の参照（1/4）・N=1 と N=8 の device の要る試験（2/4） |
 | `docs/cuda-lost-reason.md` | CUDA の背後実装の明示の破棄と模擬のロストの通知の理由（TASK-293）の所在と、本リポの現状の事実・通知の理由の device の要る試験（1/2）・完了の条件の確かめ（2/2） |
 | `docs/cuda-pipeline-cache-key.md` | CUDA の背後実装のパイプラインのキャッシュキー（TASK-538）の所在と、本リポの現状の事実・版の問合せの保持とキーの組み立て（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）・`Ptx` の `options_hash`（4/4） |
 | `docs/cuda-kernel-params.md` | CUDA の背後実装のカーネルの仮引数の位置と大きさの取り出し（TASK-532）の所在と、本リポの現状の事実・仮引数の位置と大きさの取り出し（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3） |

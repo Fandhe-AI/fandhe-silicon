@@ -14,6 +14,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 流しの本体 | `crates/contract/src/dispatch_flow.rs` の `run_repeated`（単体試験のビルドの中だけ。背後実装に依らない） | `git grep -n "fn run_repeated" -- crates/contract/src/dispatch_flow.rs` |
 | 純粋な部品と単体試験 | `crates/contract/src/cuda_multi_dispatch_device_tests.rs` | `git grep -n "fn " -- crates/contract/src/cuda_multi_dispatch_device_tests.rs` |
 | mod の条件 | `lib.rs` の `#[cfg(all(test, feature = "backend-cuda", feature = "native-blocking-wait", feature = "test-support", not(target_arch = "wasm32")))]` | `git grep -n -B8 "mod cuda_multi_dispatch_device_tests" -- crates/contract/src/lib.rs` |
+| device の要る試験 | 同ファイルの `device` module（`#[ignore = "requires a CUDA device"]`） | `git grep -n "ignore = \"requires a CUDA device\"" -- crates/contract/src/cuda_multi_dispatch_device_tests.rs` |
 | 関連 | [cuda-dispatch-record](cuda-dispatch-record.md)・[cuda-command-submit](cuda-command-submit.md)・[cuda-wait-blocking](cuda-wait-blocking.md)・[metal-multi-dispatch-submit](metal-multi-dispatch-submit.md) | 同左 |
 
 ## CUDA C のカーネルと CPU の参照（1/4）
@@ -43,4 +44,27 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 ```bash
 cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait,test-support --lib cuda_multi_dispatch_device_tests
 cargo clippy -p fandhe-silicon-contract --all-targets --features backend-cuda,native-blocking-wait,test-support -- -D warnings
+```
+
+## N=1 と N=8 の device の要る試験（2/4）
+
+module `device` の `#[ignore = "requires a CUDA device"]` 付きの試験 2 本。feature の組は `backend-cuda,native-blocking-wait,test-support`。`CallProbe` で包んだ device に `run_repeated` を流し、判定は core の試験の枠（`judge_and_export`。宣言は `CudaNodeB`）で行う。device の部分は別のスレッドで流して 60 秒で打ち切り、1 回の投入の完了は 10 秒まで待つ。
+
+| 試験 | N | 断言 |
+| ---- | -- | ---- |
+| `cuda_one_dispatch_in_one_submit_matches_reference` | 1 | 出力が参照 `i + N` と一致（`stage_verdict`）。`CallProbe::finish` が `Match` |
+| `cuda_eight_dispatches_in_one_submit_match_reference` | 8 | 同上 |
+
+`CallProbe::finish` が照らすもの。
+
+- dispatch が N 件で、各件の束縛は 1 つ・定数は slot 1 に要素数
+- どの記録もその後に投入がある。記録と投入の間に確保が無い
+- 確保は 1 件（使い回す数は N − 1）で、ほかに確保が無い
+
+投入の数は `finish` の要約の行 `calls … submits=` に出る。失敗の出力は固定の語と種類だけで、値とハンドルの識別子を出さない。受ける環境変数は試験の枠の分だけ。
+
+device に触れずに一覧だけ確かめる。
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait,test-support --lib cuda_multi_dispatch_device_tests -- --list
 ```

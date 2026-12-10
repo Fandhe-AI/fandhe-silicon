@@ -2,7 +2,7 @@
 //!
 //! 契約の crate の単体試験のビルドの中にだけ置く。足し算 1 本の CUDA C のカーネル（ヘッダを読まない）・入力・
 //! CPU の参照・判定・期待する記録の列を持つ。比べは `dispatch_flow_cases` の `stage_verdict` を使う。
-//! エラーは固定の英語の文言で、値を含めない。
+//! device の部分は `device` module にあり、`#[ignore]` 付き。エラーは固定の英語の文言で、値を含めない。
 
 use crate::dispatch_call_probe::ExpectedDispatch;
 use crate::dispatch_flow_cases::{CaseError, Launch, stage_verdict, u32_ne_bytes};
@@ -179,6 +179,143 @@ fn scan(
     Verdict::Match
 }
 
+/// device に投入して待ち、出力を読む部分と、それを使う `#[ignore]` 付きの試験。
+#[cfg(feature = "native-blocking-wait")]
+mod device {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    use fandhe_silicon_core::capability::BackendKind;
+    use fandhe_silicon_core::device::Device;
+    use fandhe_silicon_core::execution::PipelineInput;
+    use fandhe_silicon_core::test_frame::{
+        Declaration, Label, MachineCombination, RunResult, RunSetting, Subject, Verdict,
+        judge_and_export,
+    };
+
+    use super::{
+        ADD_ENTRY, ADD_SOURCE, check_count, expected_dispatches, initial, repeat_launch,
+        repeat_verdict, shared_buffers,
+    };
+    use crate::backend_cuda::CudaDeviceProvider;
+    use crate::dispatch_call_probe::CallProbe;
+    use crate::dispatch_flow::{
+        self, RunError, StageKernel, StageLaunch, error_kind, run_repeated,
+    };
+    use crate::dispatch_flow_cases::Launch;
+
+    const LIMIT: Duration = Duration::from_secs(60);
+
+    /// `body` を別のスレッドで流し、`LIMIT` を過ぎたら失敗とする。`body` の panic はそのまま送り直す。
+    fn within(body: impl FnOnce() + Send + 'static) {
+        let (sender, receiver) = mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            body();
+            let _ = sender.send(());
+        });
+        match receiver.recv_timeout(LIMIT) {
+            Ok(()) => {
+                let _ = handle.join();
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                if let Err(payload) = handle.join() {
+                    std::panic::resume_unwind(payload);
+                }
+                panic!("the test body ended without reporting");
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                panic!("the test body did not end within {LIMIT:?}")
+            }
+        }
+    }
+
+    fn open_device() -> Result<Box<dyn Device>, RunError> {
+        dispatch_flow::open_device::<CudaDeviceProvider>(BackendKind::Cuda)
+    }
+
+    /// 足し算のカーネルと起動の形を、共通の本体に渡す形にする。
+    fn kernel(launch: &Launch) -> StageKernel<'_> {
+        StageKernel {
+            input: PipelineInput::CudaC {
+                source: ADD_SOURCE,
+                entry_point: ADD_ENTRY,
+            },
+            launch: StageLaunch {
+                layout: &launch.layout,
+                constants: &launch.constants,
+                groups: launch.groups,
+                threads: launch.threads,
+                threadgroup_memory: None,
+            },
+        }
+    }
+
+    fn subject(test_id: &str, behavior: &str) -> Subject {
+        Subject::from_parts(test_id, &[behavior], &["t-1"]).expect("subject")
+    }
+
+    /// 試験の枠で判定して書き出し、OK でなければ失敗にする。
+    fn judge(subject: &Subject, body: impl FnOnce() -> Verdict) {
+        let declaration =
+            Declaration::from_parts(&[MachineCombination::CudaNodeB], &[]).expect("declaration");
+        let setting = RunSetting::from_env();
+        let outcome = judge_and_export(subject, &declaration, &setting, |_| {
+            RunResult::Verdict(body())
+        })
+        .expect("export failed");
+        assert_eq!(outcome.label(), &Label::Ok);
+    }
+
+    /// 同じカーネルを `count` 回記録して 1 回で投入し、出力が参照と一致し、
+    /// 控えの照らしが通ったときだけ `Match`。
+    fn repeat_case(test_id: &'static str, behavior: &'static str, count: u32) {
+        check_count(count).expect("count");
+        let shared = shared_buffers(count).expect("shared");
+        let want = expected_dispatches(count).expect("dispatches");
+        let launch = repeat_launch();
+        let init = initial();
+        within(move || {
+            judge(&subject(test_id, behavior), || {
+                let device = match open_device() {
+                    Ok(d) => d,
+                    Err(e) => {
+                        println!("{e}");
+                        return Verdict::Mismatch;
+                    }
+                };
+                let probe = match CallProbe::open(device) {
+                    Ok(probe) => probe,
+                    Err(e) => {
+                        println!("opening allocation failed: kind={}", error_kind(&e));
+                        return Verdict::Mismatch;
+                    }
+                };
+                let verdict = match run_repeated(&probe, kernel(&launch), &init, count) {
+                    Ok(out) => repeat_verdict(count, &out),
+                    Err(e) => {
+                        println!("{e}");
+                        Verdict::Mismatch
+                    }
+                };
+                probe.finish(verdict, shared, &want)
+            });
+        });
+    }
+
+    // 項目 ID のポインタ: CMD-2
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn cuda_one_dispatch_in_one_submit_matches_reference() {
+        repeat_case("cuda_multi_dispatch_n1", "CMD-2", 1);
+    }
+
+    // 項目 ID のポインタ: CMD-2
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn cuda_eight_dispatches_in_one_submit_match_reference() {
+        repeat_case("cuda_multi_dispatch_n8", "CMD-2", 8);
+    }
+}
 #[cfg(test)]
 mod pure_tests {
     use super::*;
