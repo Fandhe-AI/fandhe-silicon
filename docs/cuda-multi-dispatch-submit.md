@@ -52,7 +52,7 @@ module `device` の `#[ignore = "requires a CUDA device"]` 付きの試験 2 本
 
 | 試験 | N | 断言 |
 | ---- | -- | ---- |
-| `cuda_one_dispatch_in_one_submit_matches_reference` | 1 | 出力が参照 `i + N` と一致（`stage_verdict`）。`CallProbe::finish` が `Match` |
+| `cuda_one_dispatch_in_one_submit_matches_reference` | 1 | 出力が参照 `i + N` と一致（`stage_verdict`）。`CallProbe::finish` が `Match`。投入がちょうど 1 回でなければ `Mismatch` |
 | `cuda_eight_dispatches_in_one_submit_match_reference` | 8 | 同上 |
 
 `CallProbe::finish` が照らすもの。
@@ -61,7 +61,7 @@ module `device` の `#[ignore = "requires a CUDA device"]` 付きの試験 2 本
 - どの記録もその後に投入がある。記録と投入の間に確保が無い
 - 確保は 1 件（使い回す数は N − 1）で、ほかに確保が無い
 
-投入の数は `finish` の要約の行 `calls … submits=` に出る。失敗の出力は固定の語と種類だけで、値とハンドルの識別子を出さない。受ける環境変数は試験の枠の分だけ。
+投入の数は `finish` の要約の行 `calls … submits=` に出る。投入が 1 回でないときは失敗の出力にその数が出て、`Mismatch` になる。失敗の出力は固定の語と種類だけで、値とハンドルの識別子を出さない。受ける環境変数は試験の枠の分だけ。
 
 device に触れずに一覧だけ確かめる。
 

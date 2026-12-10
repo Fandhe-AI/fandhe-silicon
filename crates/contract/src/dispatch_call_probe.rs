@@ -837,6 +837,8 @@ mod pure_tests {
         }
         let token = queue.submit(encoder, &[]).expect("submit");
         assert_eq!(queue.poll(token), CompletionState::Complete);
+        // 最初の submit だけで投入の数が 1 になる。
+        assert_eq!(probe.submit_count(), 1);
         queue
             .submit_many(vec![queue.create_encoder()], &[], &[])
             .expect("submit_many");
