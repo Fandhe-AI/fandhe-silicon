@@ -13,7 +13,9 @@ use fandhe_silicon_core::device::{
     Device, DeviceOwnership, DeviceProvider, DeviceRequest, Profile,
 };
 use fandhe_silicon_core::error::{ContractError, FailureClass};
-use fandhe_silicon_core::execution::{BindingLayout, ImportedSemaphoreHandle, PipelineInput};
+use fandhe_silicon_core::execution::{
+    BindingLayout, CudaCOptions, ImportedSemaphoreHandle, PipelineInput,
+};
 use fandhe_silicon_core::graphics::DepthFormat;
 use fandhe_silicon_core::memory::BufferUsage;
 use fandhe_silicon_core::sampler::SamplerDescriptor;
@@ -108,6 +110,14 @@ fn unsupported_inputs() -> Vec<(&'static str, PipelineInput<'static>)> {
             PipelineInput::CudaC {
                 source: "s",
                 entry_point: "k",
+            },
+        ),
+        (
+            "CudaCWithOptions",
+            PipelineInput::CudaCWithOptions {
+                source: "s",
+                entry_point: "k",
+                options: CudaCOptions::new(),
             },
         ),
         (
