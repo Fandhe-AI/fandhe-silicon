@@ -185,3 +185,43 @@ grep -n 'fn poll_ex_reclaims_the_backlog_after_the_loss_and_still_returns_lost' 
 grep -n 'fn a_buffer_freed_after_the_loss_stays_held_until_the_gated_copy_completes' crates/contract/src/backend_metal.rs
 grep -n 'self.release_finished();' crates/contract/src/backend_metal.rs
 ```
+
+## 門で止めた投入と完了の callback を残した明示の破棄（TASK-281）
+
+記録時点の表と既存の節は書き換えない。記録の正は private spec 側の記録に従う（ポインタのみ）。
+
+- 所在:
+
+| 項目 | 事実 |
+| ---- | ---- |
+| 実装のファイル | `crates/contract/src/backend_metal.rs` |
+| 試験の置き場 | `imp::teardown_device_tests::lost_notify`（`imp` は `target_os = "macos"`、`teardown_device_tests` は `#[cfg(test)]`、`lost_notify` は feature `fault-injection` の下。macOS 以外では組まれない） |
+| 要る feature | `backend-metal` と `fault-injection`（`native-blocking-wait` は要らない） |
+| 使う補助 | `new_device`・`on_complete_recorder`・`inject` と `HookFault::ArmGate`・`DeviceLostNotify::set_lost_callback`・`GATE_EXPIRY`・`NEXT_GENERATION` |
+
+- device の要る試験（`#[ignore]` 付きで、通常の確認では走らず `ignored` になる）:
+
+| 試験 | 入力 | 照らす値 |
+| ---- | ---- | -------- |
+| `destroy_with_a_gated_submission_calls_completion_lost_and_notifies_once` | 具体型の `MetalDevice` を作って経過の計測を始め、`HookFault::ArmGate` で門を仕込む。空の記録先を `submit` して `poll` が `Pending` であることを照らし、`on_complete` の callback とロストの通知先（受けた理由と、その時点の `NEXT_GENERATION` を積む）を登録する。破棄の前は、どちらの列も空で、`current_generation()` が `NEXT_GENERATION` より小さい。門を開けずに `Device::destroy` を呼ぶ | 戻りまでの経過が `GATE_EXPIRY` の半分より短い。callback が受けた列は `[CompletionState::Lost]`。通知は 1 件で理由は `DeviceLostReason::Destroyed`、通知の時点の `NEXT_GENERATION` は破棄の前の値より大きい |
+
+- 同じ口の既存の試験との対応（新しい試験は足さず、対応づけだけ）:
+
+| 観点 | 試験 | 置き場 | 所在の頁 |
+| ---- | ---- | ------ | -------- |
+| 投入の直後の破棄 | `destroying_right_after_submit_waits_for_the_submission` | `imp::teardown_device_tests` | [metal-device-drop](metal-device-drop.md) |
+| 登録の直後の破棄 | `destroying_right_after_on_complete_calls_it_once`（callback は `Lost` で 1 回） | `imp::teardown_device_tests` | [metal-device-drop](metal-device-drop.md) |
+| 破棄と通知 | `destroy_notifies_destroyed_once`・`destroy_after_a_simulated_loss_does_not_notify_again`・`drop_does_not_notify` | `imp::teardown_device_tests::lost_notify` | [metal-device-drop](metal-device-drop.md) |
+| 理由ごとの通知 | `each_reason_reaches_the_callback_once_and_the_generation_moves_once` | `imp::device_tests::lost`（`fault-injection`） | 本頁 |
+| 別の device の印 | `on_complete_reports_lost_in_the_call_for_a_foreign_token` | `crates/contract/tests/backend_metal_foreign_token.rs`（`backend-metal`・`native-blocking-wait`） | [foreign-submit-token](foreign-submit-token.md) |
+| 払い出していない印 | `on_complete_with_a_foreign_or_unissued_token_calls_back_lost_once` | `crates/contract/tests/backend_metal_device.rs`（同じ feature） | [metal-device-request](metal-device-request.md) |
+| 偽造のハンドル | `freeing_a_forged_or_unknown_handle_is_ignored_and_keeps_own_buffers` | `crates/contract/tests/backend_metal_device.rs` | [metal-device-request](metal-device-request.md) |
+
+- 確かめ方（対応の表の試験も `grep -n 'fn <名前>'` で引ける。専用の device の回では `-- --ignored` を付けて流す。Linux では `imp` が組まれないので、`--lib` の絞り込みは 0 件になる）:
+
+```bash
+grep -n 'fn destroy_with_a_gated_submission_calls_completion_lost_and_notifies_once' crates/contract/src/backend_metal.rs
+grep -n 'mod lost_notify' crates/contract/src/backend_metal.rs
+cargo test -p fandhe-silicon-contract --features backend-metal,fault-injection --lib teardown_device_tests::lost_notify
+cargo clippy -p fandhe-silicon-contract --target aarch64-apple-darwin --all-targets --features backend-metal,fault-injection -- -D warnings
+```
