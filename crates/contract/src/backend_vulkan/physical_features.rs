@@ -1,7 +1,7 @@
 //! 物理 device の拡張の一覧と `vkGetPhysicalDeviceFeatures2` の鎖の読み。
 //!
 //! 下位の呼び出しは、拡張の一覧の取得 1 か所と、機能の構造体の鎖の読み 1 か所だけにまとめる。
-//! 呼び出し側（timeline semaphore の門・`shader_arith`・ASTC の HDR の捕捉）は、読む範囲を渡して結果の値だけを受ける。
+//! 呼び出し側（timeline semaphore の門・`shader_arith`・ASTC の HDR・64 ビット整数の image atomic・ycbcr 変換の捕捉）は、読む範囲を渡して結果の値だけを受ける。
 
 use std::ffi::CStr;
 
@@ -52,6 +52,8 @@ pub(super) struct Features2Plan {
     pub(super) astc_hdr: bool,
     /// `VkPhysicalDeviceShaderImageAtomicInt64FeaturesEXT`。拡張の一覧で確かめた後にだけ立てる。
     pub(super) image_int64_atomic: bool,
+    /// `VkPhysicalDeviceSamplerYcbcrConversionFeatures`（1.1 core。実効の版が 1.1 以上のときだけ読む）。
+    pub(super) sampler_ycbcr_conversion: bool,
 }
 
 impl Features2Plan {
@@ -68,6 +70,7 @@ impl Features2Plan {
             atomic_float: false,
             astc_hdr: true,
             image_int64_atomic: false,
+            sampler_ycbcr_conversion: false,
         }
     }
 
@@ -92,6 +95,15 @@ impl Features2Plan {
             atomic_float: false,
             astc_hdr: false,
             image_int64_atomic: false,
+            sampler_ycbcr_conversion: false,
+        }
+    }
+
+    /// ycbcr 変換の機能の構造体だけを読む範囲。
+    pub(super) fn sampler_ycbcr_conversion_only() -> Self {
+        Self {
+            sampler_ycbcr_conversion: true,
+            ..Self::default()
         }
     }
 }
@@ -109,11 +121,13 @@ pub(super) struct Features2Read {
     pub(super) shader_buffer_float32_atomic_add: bool,
     pub(super) texture_compression_astc_hdr: bool,
     pub(super) shader_image_int64_atomics: bool,
+    pub(super) sampler_ycbcr_conversion: bool,
 }
 
 /// `plan` で立てた項目を 1 回の `vkGetPhysicalDeviceFeatures2` で読む。
 /// 実効の版が 1.1 未満なら何も呼ばず、1.2 core の項目は版が 1.2 未満なら落とす。
 /// 拡張に属する項目（`atomic_float`・`astc_hdr`・`image_int64_atomic`）は、呼び出し側が門を通したときだけ立てる。
+/// 1.1 core の項目（`sampler_ycbcr_conversion`）は、実効の版が 1.1 以上の門の後に拡張なしで読む。
 /// 読む項目が無ければ呼ばない。
 pub(super) fn read_features2(
     instance: &ash::Instance,
@@ -167,12 +181,18 @@ pub(super) fn read_features2(
         features2 = features2.push_next(&mut int64);
         any = true;
     }
+    let mut ycbcr = vk::PhysicalDeviceSamplerYcbcrConversionFeatures::default();
+    if plan.sampler_ycbcr_conversion {
+        features2 = features2.push_next(&mut ycbcr);
+        any = true;
+    }
     if !any {
         return read;
     }
     // SAFETY: `instance` は生きている instance、`physical` はその instance が列挙した物理 device。
     // 実効の版が 1.1 以上であることを上で確かめたので、1.1 core の関数を拡張なしで使える。1.2 core の構造体は
     // 版が 1.2 以上のときだけ、拡張・1.3 に属する構造体は呼び出し側が確かめた後にだけ `pNext` へつなぐ。
+    // 1.1 core の構造体は上の版の門の後に拡張なしでつなぐ。
     // `features2` と鎖の構造体は呼び出しの間だけ生きる局所の値で、鎖は `features2` から始まる 1 本だけ
     // （つなげる型は ash の `push_next` が型で縛る）。書き込む先は `features2` とつないだ構造体だけ。
     unsafe { instance.get_physical_device_features2(physical, &mut features2) };
@@ -193,6 +213,8 @@ pub(super) fn read_features2(
         plan.astc_hdr && hdr.texture_compression_astc_hdr == vk::TRUE;
     read.shader_image_int64_atomics =
         plan.image_int64_atomic && int64.shader_image_int64_atomics == vk::TRUE;
+    read.sampler_ycbcr_conversion =
+        plan.sampler_ycbcr_conversion && ycbcr.sampler_ycbcr_conversion == vk::TRUE;
     read
 }
 
@@ -215,6 +237,18 @@ mod tests {
         assert!(!none.image_int64_atomic && !none.astc_hdr);
         assert!(!Features2Plan::astc_hdr_only().image_int64_atomic);
         assert!(!Features2Read::default().shader_image_int64_atomics);
+    }
+
+    #[test]
+    fn sampler_ycbcr_conversion_only_sets_just_its_own_item() {
+        let plan = Features2Plan::sampler_ycbcr_conversion_only();
+        assert!(plan.sampler_ycbcr_conversion);
+        assert!(!plan.astc_hdr && !plan.image_int64_atomic);
+        let none = Features2Plan::default();
+        assert!(!none.sampler_ycbcr_conversion);
+        assert!(!Features2Plan::astc_hdr_only().sampler_ycbcr_conversion);
+        assert!(!Features2Plan::image_int64_atomic_only().sampler_ycbcr_conversion);
+        assert!(!Features2Read::default().sampler_ycbcr_conversion);
     }
 
     #[test]

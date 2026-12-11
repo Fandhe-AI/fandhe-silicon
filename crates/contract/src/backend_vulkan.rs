@@ -3303,11 +3303,26 @@ fn open_device(req: &DeviceRequest) -> Result<VulkanDevice, ContractError> {
             .shader_image_int64_atomics
         },
     )?;
+    // ycbcr 変換の機能。1.1 core なので拡張の一覧は取らない。
+    let ycbcr = format_query::capture_sampler_ycbcr_conversion(
+        instance_version,
+        properties.api_version,
+        || {
+            physical_features::read_features2(
+                &native.instance,
+                physical,
+                effective_api_version(instance_version, properties.api_version),
+                physical_features::Features2Plan::sampler_ycbcr_conversion_only(),
+            )
+            .sampler_ycbcr_conversion
+        },
+    );
     let capabilities = capabilities.map(|captured| CapabilitySnapshot {
         compression: Some(format_query::compression_features_of(
             &supported,
             hdr.supported,
             int64,
+            ycbcr,
         )),
         ..captured
     });
@@ -3366,6 +3381,9 @@ fn open_device(req: &DeviceRequest) -> Result<VulkanDevice, ContractError> {
     // 64 ビット整数の image atomic の機能を有効にする構造体（拡張を持ち機能が真のときだけつなぐ）。
     let mut int64_features = vk::PhysicalDeviceShaderImageAtomicInt64FeaturesEXT::default()
         .shader_image_int64_atomics(true);
+    // ycbcr 変換の機能を有効にする構造体（1.1 core。機能が真と読めたときだけつなぐ。拡張は要らない）。
+    let mut ycbcr_features =
+        vk::PhysicalDeviceSamplerYcbcrConversionFeatures::default().sampler_ycbcr_conversion(true);
     let extension_names = device_extension_names(
         atomic_float_extension,
         hdr.needs_extension,
@@ -3373,6 +3391,11 @@ fn open_device(req: &DeviceRequest) -> Result<VulkanDevice, ContractError> {
     );
     let device_info = if int64 == Some(true) {
         device_info.push_next(&mut int64_features)
+    } else {
+        device_info
+    };
+    let device_info = if ycbcr == Some(true) {
+        device_info.push_next(&mut ycbcr_features)
     } else {
         device_info
     };
@@ -3395,6 +3418,9 @@ fn open_device(req: &DeviceRequest) -> Result<VulkanDevice, ContractError> {
     // `vkGetPhysicalDeviceFeatures2` で真と読めたときだけつなぐ局所の値で、型の重複は無い。
     // `pNext` に入る `VkPhysicalDeviceShaderImageAtomicInt64FeaturesEXT` も同じで、同じ物理 device で拡張が一覧にあり
     // `shaderImageInt64Atomics` が真と読めたときだけつなぐ局所の値で、型の重複は無い。
+    // `pNext` に入る `VkPhysicalDeviceSamplerYcbcrConversionFeatures`（1.1 core）も同じで、同じ物理 device の
+    // `vkGetPhysicalDeviceFeatures2` で真と読めたときだけつなぐ局所の値。実効の版が 1.1 以上のときだけ読むので拡張は要らず、
+    // 鎖に `VkPhysicalDeviceVulkan11Features` は無く、型の重複は無い。
     // 拡張は、float の atomic の加算を有効にするとき（feature `vulkan-shader-arith` のビルド）と、版が 1.3 未満で
     // HDR の機能を有効にするとき、64 ビット整数の image atomic を有効にするときだけで、いずれも拡張の一覧で確かめた静的な名前。名前の列は局所の 1 本で、`device_info` が指す間だけ生きる。
     // feature `fault-injection` のビルドで門を張れる device（実効の版が 1.2 以上で機能がある）では、`pNext` に
@@ -5230,6 +5256,7 @@ mod tests {
             astc_ldr: on,
             astc_hdr: Some(on),
             image_int64_atomic: Some(on),
+            sampler_ycbcr_conversion: Some(on),
         }
     }
 
@@ -5255,6 +5282,7 @@ mod tests {
                 bc: false,
                 astc_hdr: Some(true),
                 image_int64_atomic: Some(true),
+                sampler_ycbcr_conversion: Some(true),
                 etc2: mask & 1 != 0,
                 astc_ldr: mask & 2 != 0,
             });
@@ -5338,6 +5366,7 @@ mod tests {
                         astc_ldr: true,
                         astc_hdr,
                         image_int64_atomic: Some(true),
+                        sampler_ycbcr_conversion: Some(true),
                     }),
                     ..s
                 };
@@ -5394,6 +5423,7 @@ mod tests {
             ),
             compression: Some(format_query::CompressionFeatures {
                 image_int64_atomic: int64,
+                sampler_ycbcr_conversion: Some(true),
                 ..all_compression(true)
             }),
             ..snapshot(v1_1, None)
@@ -5423,6 +5453,79 @@ mod tests {
         let bare = snapshot(v1_1, None);
         assert_eq!(want(&bare), s0);
         assert_eq!(triple(vulkan_capability_of(None, TEXFORMAT_R64_UINT)), s0);
+    }
+
+    /// `NV12`・`P010` の行は、捕捉の有無・機能の真偽・形式特性の 3 つの bit で値が決まる。
+    #[test]
+    fn capability_of_returns_nv12_p010_values_from_the_capture() {
+        use fandhe_silicon_core::texture_format_key::{TEXFORMAT_NV12, TEXFORMAT_P010};
+        let v1_1 = (1 << 22) | (1 << 12);
+        let s0: QueryTriple = (CapabilityLevel::S0, None, None);
+        let s2: QueryTriple = (
+            CapabilityLevel::S2,
+            None,
+            Some(CapabilityEvidence::RuntimeApi),
+        );
+        let no: QueryTriple = (
+            CapabilityLevel::Unsupported,
+            Some(UnsupportedReason::NotSupported),
+            Some(CapabilityEvidence::RuntimeApi),
+        );
+        let three = vk::FormatFeatureFlags::SAMPLED_IMAGE
+            | vk::FormatFeatureFlags::TRANSFER_SRC
+            | vk::FormatFeatureFlags::TRANSFER_DST;
+        let with = |flags, ycbcr| CapabilitySnapshot {
+            formats: format_query::capture_format_features(
+                v1_1,
+                v1_1,
+                format_query::table_formats(),
+                |_| flags,
+            ),
+            compression: Some(format_query::CompressionFeatures {
+                sampler_ycbcr_conversion: ycbcr,
+                ..all_compression(true)
+            }),
+            ..snapshot(v1_1, None)
+        };
+        for key in [TEXFORMAT_NV12, TEXFORMAT_P010] {
+            let want = |snap: &CapabilitySnapshot| triple(vulkan_capability_of(Some(snap), key));
+            assert_eq!(want(&with(three, Some(true))), s2);
+            for missing in [
+                vk::FormatFeatureFlags::SAMPLED_IMAGE,
+                vk::FormatFeatureFlags::TRANSFER_SRC,
+                vk::FormatFeatureFlags::TRANSFER_DST,
+            ] {
+                let partial = vk::FormatFeatureFlags::from_raw(three.as_raw() & !missing.as_raw());
+                assert_eq!(want(&with(partial, Some(true))), no);
+            }
+            assert_eq!(want(&with(three, Some(false))), no);
+            assert_eq!(want(&with(three, None)), s0);
+            let none = CapabilitySnapshot {
+                formats: None,
+                ..with(three, Some(true))
+            };
+            assert_eq!(want(&none), s0);
+            assert_eq!(want(&snapshot(v1_1, None)), s0);
+            assert_eq!(triple(vulkan_capability_of(None, key)), s0);
+        }
+    }
+
+    /// ycbcr 変換の機能は実効の版が 1.1 以上のときだけ捕捉し、拡張名の列には入らない。
+    #[test]
+    fn ycbcr_feature_is_captured_only_from_1_1() {
+        for (minor, i_variant) in [(0u32, 0u32), (1, 0), (2, 0), (3, 0), (1, 1)] {
+            let version = vk::make_api_version(i_variant, 1, minor, 0);
+            for feature in [false, true] {
+                let got =
+                    format_query::capture_sampler_ycbcr_conversion(version, version, || feature);
+                let expected = (i_variant == 0 && minor >= 1).then_some(feature);
+                assert_eq!(got, expected, "1.{minor} variant {i_variant}");
+            }
+        }
+        for mask in 0..8u8 {
+            let names = device_extension_names(mask & 1 != 0, mask & 2 != 0, mask & 4 != 0);
+            assert_eq!(names.len(), mask.count_ones() as usize);
+        }
     }
 
     /// 64 ビット整数の image atomic の拡張名は、機能が真と読めたときだけ有効にする拡張の列に入る。
