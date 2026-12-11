@@ -13,6 +13,9 @@
 //! 別の群は `CudaCWithOptions` の口で作る device の要る試験（`#[ignore]` 付き）で流す。
 //! 1 回目は探索先なしで、外れたときだけ探索先を 1 つ足して 1 回だけ作り直し、結果は固定の語の行で出す。
 //!
+//! 組み立てに依るカーネルは実施しない。一覧に現れる読み取り元のファイルごとの印（`format!`・`concat!`・`render_` で始まる識別子の呼び出し）の
+//! 出現数と、別の群の名前の出現数（定義の 1 回を除く）を数え、固定の行で出す（TASK-527 のポインタ）。
+//!
 //! 4 本の入口名でリテラルを引き、PTX のパイプラインで GEMM→加算→Relu を投入して CPU の参照と比べる
 //! device の要る試験（`#[ignore]` 付き）と、その起動の形を作る純粋な部品も置く（TASK-527 のポインタ）。
 
@@ -55,6 +58,22 @@ fn skip_ws(s: &[u8], mut i: usize) -> usize {
         i += 1;
     }
     i
+}
+
+/// `i` から ASCII の空白と、行コメント・ブロックコメントを読み飛ばした位置を返す。
+fn skip_ws_and_comments(s: &[u8], mut i: usize) -> usize {
+    loop {
+        i = skip_ws(s, i);
+        if s.get(i) == Some(&b'/') && s.get(i + 1) == Some(&b'/') {
+            while i < s.len() && s[i] != b'\n' {
+                i += 1;
+            }
+        } else if s.get(i) == Some(&b'/') && s.get(i + 1) == Some(&b'*') {
+            i = skip_block_comment(s, i);
+        } else {
+            return i;
+        }
+    }
 }
 
 /// `i` が `#` の `n` 個と `"` で始まるとき、`#` の数 `n` と中身の先頭の位置を返す。
@@ -1185,6 +1204,262 @@ fn select_kernels(
         pick(2, EW_ADD_ENTRY)?,
         pick(3, EW_RELU_ENTRY)?,
     ])
+}
+
+/// 組み立ての印の出現数。コメント・文字列・文字・raw 文字列の中は数えない。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct AssemblyMarks {
+    /// `format!` の呼び出し。
+    format: usize,
+    /// `concat!` の呼び出し。
+    concat: usize,
+    /// 識別子が `render_` で始まる関数・メソッドの呼び出し（`fn` の定義は数えない）。
+    render: usize,
+}
+
+/// `i` が `::` で始まり、`<`〜対応する `>` の型引数を読み飛ばした先（空白・コメントは飛ばす）が `(` か。
+/// `::` の中の 2 つの `:` の間は詰める。型引数が閉じない、または `(` が続かない関数参照は偽。
+fn is_turbofish_call(s: &[u8], i: usize) -> bool {
+    if s.get(i) != Some(&b':') || s.get(i + 1) != Some(&b':') {
+        return false;
+    }
+    let mut p = skip_ws_and_comments(s, i + 2);
+    if s.get(p) != Some(&b'<') {
+        return false;
+    }
+    // 型引数の中でも外側の走査と同じ部品でコメント・文字列・文字・raw 文字列を読み飛ばし、
+    // `{ .. }`（const 式）の中の `<`・`>`・`<<`・`>>` は区切りに数えない。
+    let mut angle = 0usize;
+    let mut brace = 0usize;
+    while p < s.len() {
+        let b = s[p];
+        if b == b'/' && s.get(p + 1) == Some(&b'/') {
+            while p < s.len() && s[p] != b'\n' {
+                p += 1;
+            }
+        } else if b == b'/' && s.get(p + 1) == Some(&b'*') {
+            p = skip_block_comment(s, p);
+        } else if b == b'"' {
+            p = skip_string(s, p);
+        } else if b == b'\'' {
+            p = skip_quote(s, p);
+        } else if is_ident_start(b) {
+            let e = word_end(s, p);
+            let raw = if matches!(&s[p..e], b"r" | b"br" | b"cr") {
+                raw_open(s, e)
+            } else {
+                None
+            };
+            p = match raw {
+                Some((n, start)) => match raw_close(s, start, n) {
+                    Some(q) => q + 1 + n,
+                    None => s.len(),
+                },
+                None => e,
+            };
+        } else {
+            match b {
+                b'{' => brace += 1,
+                b'}' => brace = brace.saturating_sub(1),
+                b'<' if brace == 0 => angle += 1,
+                // `->` の `>` は閉じではない。
+                b'>' if brace == 0 && p > 0 && s[p - 1] != b'-' => {
+                    angle = angle.saturating_sub(1);
+                    if angle == 0 {
+                        return s.get(skip_ws_and_comments(s, p + 1)) == Some(&b'(');
+                    }
+                }
+                _ => {}
+            }
+            p += 1;
+        }
+    }
+    false
+}
+
+/// ソースのバイト列で 3 種の印を数える。panic しない。
+/// `format`・`concat` は識別子のあとに（空白をはさんで）`!` が続き、その次が `=` でないとき。
+/// `render_` で始まる識別子は、あとに `(` か `::<..>(`（`::` と `<` の間と型引数の閉じの後の空白・コメントは読み飛ばす。`(` が続かない関数参照は数えない）が続き、直前の語が `fn` でないとき。
+fn count_assembly_marks(source: &[u8]) -> AssemblyMarks {
+    let s = source;
+    let mut marks = AssemblyMarks::default();
+    let mut after_fn = false;
+    let mut i = 0usize;
+    while i < s.len() {
+        let b = s[i];
+        if b == b'/' && s.get(i + 1) == Some(&b'/') {
+            while i < s.len() && s[i] != b'\n' {
+                i += 1;
+            }
+        } else if b == b'/' && s.get(i + 1) == Some(&b'*') {
+            i = skip_block_comment(s, i);
+        } else if b == b'"' {
+            after_fn = false;
+            i = skip_string(s, i);
+        } else if b == b'\'' {
+            after_fn = false;
+            i = skip_quote(s, i);
+        } else if is_ident_start(b) {
+            let e = word_end(s, i);
+            let word = &s[i..e];
+            let raw = if matches!(word, b"r" | b"br" | b"cr") {
+                raw_open(s, e)
+            } else {
+                None
+            };
+            if let Some((n, content_start)) = raw {
+                after_fn = false;
+                i = match raw_close(s, content_start, n) {
+                    Some(q) => q + 1 + n,
+                    None => s.len(),
+                };
+                continue;
+            }
+            // raw 識別子 `r#name` は `r#` を読み飛ばし、`name` を 1 語として次の周回で扱う（直前の語の状態を保つ）。
+            if word == b"r"
+                && s.get(e) == Some(&b'#')
+                && s.get(e + 1).is_some_and(|c| is_ident_start(*c))
+            {
+                i = e + 1;
+                continue;
+            }
+            let next = skip_ws_and_comments(s, e);
+            let bang = s.get(next) == Some(&b'!') && s.get(next + 1) != Some(&b'=');
+            if word == b"format" && bang {
+                marks.format += 1;
+            } else if word == b"concat" && bang {
+                marks.concat += 1;
+            } else if word.starts_with(b"render_")
+                && !after_fn
+                && (s.get(next) == Some(&b'(') || is_turbofish_call(s, next))
+            {
+                marks.render += 1;
+            }
+            after_fn = word == b"fn";
+            i = e;
+        } else {
+            if !b.is_ascii_whitespace() {
+                after_fn = false;
+            }
+            i += 1;
+        }
+    }
+    marks
+}
+
+/// 全ソースの全バイトの中の `name` の出現数から、定義の 1 回を引いた数。
+/// 前後が識別子の文字でない一致だけを数え、コメントと文字列の中も数える。
+/// 同じ名前が別のファイルにもあれば、その定義も数に入る。空の名前は 0。
+fn count_name_refs(sources: &[&[u8]], name: &str) -> usize {
+    let n = name.as_bytes();
+    if n.is_empty() {
+        return 0;
+    }
+    let mut total = 0usize;
+    for s in sources {
+        let mut from = 0usize;
+        while let Some(rest) = s.get(from..) {
+            let Some(pos) = rest.windows(n.len()).position(|w| w == n) else {
+                break;
+            };
+            let start = from + pos;
+            let end = start + n.len();
+            let before_ok = start == 0 || !is_ident_char(s[start - 1]);
+            let after_ok = s.get(end).is_none_or(|b| !is_ident_char(*b));
+            if before_ok && after_ok {
+                total += 1;
+            }
+            from = start + 1;
+        }
+    }
+    total.saturating_sub(1)
+}
+
+/// 読み取り元から数えた報告。
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AssemblyReport {
+    /// 一覧に初めて現れたパスの順のファイルごとの印の数。
+    files: Vec<AssemblyMarks>,
+    /// 別の群の件ごとの `(通し番号, 定義を除いた出現数)`。通し番号は一覧の順の 1 始まり。
+    refs: Vec<(usize, usize)>,
+}
+
+/// 一覧に現れるパスだけを読み、印の数と別の群の名前の出現数を数える。
+fn assembly_report(dir: &Path, matched: &[MatchedLiteral]) -> Result<AssemblyReport, MatchError> {
+    let mut paths: Vec<&str> = Vec::new();
+    let mut sources: Vec<Vec<u8>> = Vec::new();
+    for m in matched {
+        if paths.contains(&m.path.as_str()) {
+            continue;
+        }
+        let line = m.line;
+        let bytes =
+            read_source_file(dir, &m.path).map_err(|error| MatchError::Source { line, error })?;
+        paths.push(m.path.as_str());
+        sources.push(bytes);
+    }
+    let files = sources.iter().map(|s| count_assembly_marks(s)).collect();
+    let slices: Vec<&[u8]> = sources.iter().map(Vec::as_slice).collect();
+    let refs = matched
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| m.group == LiteralGroup::Other)
+        .map(|(i, m)| (i + 1, count_name_refs(&slices, &m.name)))
+        .collect();
+    Ok(AssemblyReport { files, refs })
+}
+
+/// 実施しない旨の固定の行。
+const ASSEMBLY_NOT_RUN_LINE: &str = "assembly-kernels run=no reason=not-mechanically-reproducible";
+
+/// ファイルごとの行の書式: `assembly-file <番号> format=<n> concat=<n> render=<n>`。
+fn format_assembly_file_line(serial: usize, marks: &AssemblyMarks) -> String {
+    format!(
+        "assembly-file {serial} format={} concat={} render={}",
+        marks.format, marks.concat, marks.render
+    )
+}
+
+/// `format_assembly_file_line` の逆。
+fn parse_assembly_file_line(text: &str) -> Option<(usize, AssemblyMarks)> {
+    let mut tokens = text.split(' ');
+    if tokens.next()? != "assembly-file" {
+        return None;
+    }
+    let serial = parse_count(tokens.next()?).filter(|n| *n >= 1)?;
+    let format = parse_count(field(tokens.next(), "format")?)?;
+    let concat = parse_count(field(tokens.next(), "concat")?)?;
+    let render = parse_count(field(tokens.next(), "render")?)?;
+    if tokens.next().is_some() {
+        return None;
+    }
+    Some((
+        serial,
+        AssemblyMarks {
+            format,
+            concat,
+            render,
+        },
+    ))
+}
+
+/// 別の群の件ごとの行の書式: `assembly-ref <番号> refs=<n>`。
+fn format_assembly_ref_line(serial: usize, refs: usize) -> String {
+    format!("assembly-ref {serial} refs={refs}")
+}
+
+/// `format_assembly_ref_line` の逆。
+fn parse_assembly_ref_line(text: &str) -> Option<(usize, usize)> {
+    let mut tokens = text.split(' ');
+    if tokens.next()? != "assembly-ref" {
+        return None;
+    }
+    let serial = parse_count(tokens.next()?).filter(|n| *n >= 1)?;
+    let refs = parse_count(field(tokens.next(), "refs")?)?;
+    if tokens.next().is_some() {
+        return None;
+    }
+    Some((serial, refs))
 }
 
 #[cfg(test)]
@@ -2412,12 +2687,298 @@ const C: &str = r"c";
             );
         }
     }
+
+    fn marks(f: usize, c: usize, r: usize) -> AssemblyMarks {
+        AssemblyMarks {
+            format: f,
+            concat: c,
+            render: r,
+        }
+    }
+
+    // 組み立ての印の数え上げ（TASK-527）。
+    #[test]
+    fn marks_count_the_three_kinds() {
+        let src = b"let a = std::format!(\"x\"); let b = concat!(\"a\", \"b\"); let c = format !(\"y\");\n\
+                    let d = render_x(1); let e = obj.render_y(2); let f = render_z::<T>(3);";
+        assert_eq!(count_assembly_marks(src), marks(2, 1, 3));
+    }
+
+    #[test]
+    fn marks_see_through_comments_before_the_next_token() {
+        let src = b"let a = format /* c */!(\"x\"); let b = concat // c\n!(\"y\");\n\
+                    let c = render_x /* c */(1); let d = render_y /* c */::<T>(2);\
+                    let e = render_p:: <T>(3); let f = render_q::/* c */<T>(4);";
+        assert_eq!(count_assembly_marks(src), marks(1, 1, 4));
+    }
+
+    #[test]
+    fn marks_skip_definitions_and_other_names() {
+        let src = b"fn render_x(a: u8) {} pub fn  render_y<T>() {}\n\
+                    if format != 1 {} let g = format_args!(\"z\"); let h = concatcp!(a, b); write!(f, \"\");\n\
+                    let p = render_value; let q = other_render_x(1);";
+        assert_eq!(count_assembly_marks(src), AssemblyMarks::default());
+    }
+
+    #[test]
+    fn marks_count_turbofish_only_when_called() {
+        let src = b"let f = render_x::<T>; let g = render_y::<Vec<T>> /* c */ (1); let h = render_z::<fn() -> u8>();";
+        assert_eq!(count_assembly_marks(src), marks(0, 0, 2));
+    }
+
+    #[test]
+    fn marks_turbofish_skips_comments_inside_type_args() {
+        let src = b"render_x::<T /* > */>(); render_y::<T // >\n>();";
+        assert_eq!(count_assembly_marks(src), marks(0, 0, 2));
+    }
+
+    #[test]
+    fn marks_turbofish_skips_string_and_char_literals() {
+        let src =
+            b"render_x::<{ \">\" .len() }>(); render_y::<{ '<' as usize }>(); render_z::<\"<\">();";
+        assert_eq!(count_assembly_marks(src), marks(0, 0, 3));
+        // 閉じない型引数に `>` が文字列の中にしか無ければ数えない。
+        assert_eq!(
+            count_assembly_marks(b"render_x::<\">\" ;"),
+            AssemblyMarks::default()
+        );
+    }
+
+    #[test]
+    fn marks_turbofish_skips_raw_strings() {
+        let src = b"render_x::<{ r#\"a\" > b\"#.len() }>();";
+        assert_eq!(count_assembly_marks(src), marks(0, 0, 1));
+    }
+
+    #[test]
+    fn marks_turbofish_ignores_operators_inside_braces() {
+        let src = b"render_x::<{ 1 << 2 }>(); render_y::<{ 8 >> 1 }>(); render_z::<{ 1 < 2 }>(); render_w::<Vec<{ 1 << 2 }>>();";
+        assert_eq!(count_assembly_marks(src), marks(0, 0, 4));
+        // 波括弧の演算子を深さに数えて閉じを取り違えない: 関数参照は数えない。
+        assert_eq!(
+            count_assembly_marks(b"let f = render_x::<{ 1 << 2 }>; g(1);"),
+            AssemblyMarks::default()
+        );
+    }
+
+    #[test]
+    fn marks_treat_raw_identifiers_as_one_token() {
+        let defs = b"fn r#render_x() {} pub fn r#render_y<T>() {}";
+        assert_eq!(count_assembly_marks(defs), AssemblyMarks::default());
+        let calls = b"let a = r#render_x(1); let b = r#render_y::<T>(2);";
+        assert_eq!(count_assembly_marks(calls), marks(0, 0, 2));
+    }
+
+    #[test]
+    fn marks_skip_comments_strings_and_raw_strings() {
+        let src = b"// format!(a)\n/* concat!(b) */ let a = \"format!(c) render_a(1)\";\n\
+                    let b = r#\"render_a( format!(d) \"#; let c = b\"concat!(e)\"; let d = '\"'; let e = format!(f);";
+        assert_eq!(count_assembly_marks(src), marks(1, 0, 0));
+    }
+
+    #[test]
+    fn marks_do_not_panic_on_empty_or_truncated_input() {
+        assert_eq!(count_assembly_marks(b""), AssemblyMarks::default());
+        for src in [
+            &b"format"[..],
+            b"format!",
+            b"concat !",
+            b"render_a",
+            b"render_a:",
+            b"render_a::",
+            b"\"format!(",
+            b"r#\"render_a(",
+            b"/* format!(",
+            b"'",
+        ] {
+            let _ = count_assembly_marks(src);
+        }
+        assert_eq!(count_assembly_marks(b"render_a("), marks(0, 0, 1));
+        assert_eq!(
+            count_assembly_marks(b"render_a::<"),
+            AssemblyMarks::default()
+        );
+        assert_eq!(
+            count_assembly_marks(b"render_a::<T>"),
+            AssemblyMarks::default()
+        );
+    }
+
+    // 名前の出現数の数え上げ。
+    #[test]
+    fn name_refs_exclude_the_definition_only() {
+        let def: &[u8] = b"const X_BODY: &str = r\"a\";";
+        assert_eq!(count_name_refs(&[def], "X_BODY"), 0);
+        let more: &[u8] = b"const X_BODY: &str = r\"a\"; let t = X_BODY; // X_BODY";
+        assert_eq!(count_name_refs(&[more], "X_BODY"), 2);
+        let tpl: &[u8] = b"const U: &str = \"{X_BODY}\";";
+        assert_eq!(count_name_refs(&[def, tpl], "X_BODY"), 1);
+        let same: &[u8] = b"const X_BODY: &str = r\"b\";";
+        assert_eq!(count_name_refs(&[def, same], "X_BODY"), 1);
+    }
+
+    #[test]
+    fn name_refs_need_word_boundaries() {
+        let src: &[u8] =
+            b"const X_BODY: &str = r\"a\"; const AX_BODY: u8 = 0; const X_BODY_2: u8 = 1;";
+        assert_eq!(count_name_refs(&[src], "X_BODY"), 0);
+        assert_eq!(count_name_refs(&[b"X_BODY"], "X_BODY"), 0);
+        assert_eq!(count_name_refs(&[b"{X_BODY}(X_BODY)"], "X_BODY"), 1);
+    }
+
+    #[test]
+    fn name_refs_of_an_empty_name_or_input_are_zero() {
+        assert_eq!(count_name_refs(&[b"abc"], ""), 0);
+        assert_eq!(count_name_refs(&[], "A"), 0);
+        assert_eq!(count_name_refs(&[b""], "A"), 0);
+    }
+
+    fn matched_for(tmp: &Tmp, files: &[(&str, &str)]) -> Vec<MatchedLiteral> {
+        let mut text = String::new();
+        for (path, src) in files {
+            tmp.write(path, src.as_bytes());
+        }
+        for (path, src) in files {
+            for lit in extract_raw_str_literals(src.as_bytes()) {
+                let entry = if lit.name.ends_with("_BODY") {
+                    "-"
+                } else {
+                    "k"
+                };
+                text.push_str(&line(path, lit.name, lit.content, entry));
+                text.push('\n');
+            }
+        }
+        let entries = parse(&text).expect("list");
+        verify_literals(&tmp.0, &entries).expect("verify")
+    }
+
+    #[test]
+    fn report_counts_files_in_order_and_refs_by_serial() {
+        let tmp = Tmp::new("report");
+        let a = "const K1: &str = r\"x\";\nconst A_BODY: &str = r\"y\";\nfn f() { let _ = format!(\"{}\", A_BODY); }\n";
+        let b = "const B_BODY: &str = r\"z\";\nfn g() { render_a(1); concat!(\"a\"); }\n";
+        let matched = matched_for(&tmp, &[("p/a.rs", a), ("p/b.rs", b)]);
+        assert_eq!(matched.len(), 3);
+        let report = assembly_report(&tmp.0, &matched).expect("report");
+        assert_eq!(report.files, vec![marks(1, 0, 0), marks(0, 1, 1)]);
+        assert_eq!(report.refs, vec![(2, 1), (3, 0)]);
+    }
+
+    #[test]
+    fn report_fails_on_an_unreadable_path_with_its_first_line() {
+        let tmp = Tmp::new("report-missing");
+        let matched = matched_for(&tmp, &[("a.rs", "const K: &str = r\"x\";")]);
+        let mut broken = matched.clone();
+        let mut gone = matched[0].clone();
+        gone.path = "gone.rs".to_owned();
+        gone.line = 7;
+        broken.push(gone.clone());
+        gone.line = 9;
+        broken.push(gone);
+        assert_eq!(
+            assembly_report(&tmp.0, &broken),
+            Err(MatchError::Source {
+                line: 7,
+                error: SourceError::Unreadable
+            })
+        );
+    }
+
+    // 出力の行の書式。
+    fn is_closed_charset(text: &str) -> bool {
+        text.bytes()
+            .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b' ' | b'=' | b'-'))
+    }
+
+    #[test]
+    fn assembly_lines_round_trip() {
+        for m in [marks(0, 0, 0), marks(3, 12, 405)] {
+            let text = format_assembly_file_line(2, &m);
+            assert_eq!(parse_assembly_file_line(&text), Some((2, m)));
+        }
+        for refs in [0, 1, 99] {
+            let text = format_assembly_ref_line(5, refs);
+            assert_eq!(parse_assembly_ref_line(&text), Some((5, refs)));
+        }
+    }
+
+    #[test]
+    fn assembly_lines_have_a_fixed_shape() {
+        assert_eq!(
+            format_assembly_file_line(1, &marks(2, 3, 4)),
+            "assembly-file 1 format=2 concat=3 render=4"
+        );
+        assert_eq!(format_assembly_ref_line(7, 0), "assembly-ref 7 refs=0");
+        assert_eq!(
+            ASSEMBLY_NOT_RUN_LINE,
+            "assembly-kernels run=no reason=not-mechanically-reproducible"
+        );
+        assert!(ASSEMBLY_NOT_RUN_LINE.contains("not-mechanically-reproducible"));
+        for text in [
+            ASSEMBLY_NOT_RUN_LINE.to_owned(),
+            format_assembly_file_line(10, &marks(1, 2, 3)),
+            format_assembly_ref_line(10, 4),
+        ] {
+            assert!(is_closed_charset(&text), "{text}");
+        }
+    }
+
+    #[test]
+    fn assembly_lines_reject_malformed_input() {
+        for bad in [
+            "",
+            "assembly-file",
+            "assembly-file 0 format=0 concat=0 render=0",
+            "assembly-file 01 format=0 concat=0 render=0",
+            "assembly-file 1 format=00 concat=0 render=0",
+            "assembly-file 1 format=+1 concat=0 render=0",
+            "assembly-file 1 format=-1 concat=0 render=0",
+            "assembly-file 1 format=0 concat=0",
+            "assembly-file 1 concat=0 format=0 render=0",
+            "assembly-file 1 format=0 concat=0 render=0 x=1",
+            "assembly-file 1  format=0 concat=0 render=0",
+            "assembly-file 1 format=0 concat=0 render=0 ",
+        ] {
+            assert_eq!(parse_assembly_file_line(bad), None, "{bad}");
+        }
+        for bad in [
+            "",
+            "assembly-ref",
+            "assembly-ref 0 refs=1",
+            "assembly-ref 1 refs=01",
+            "assembly-ref 1 refs=-1",
+            "assembly-ref 1",
+            "assembly-ref 1 refs=1 x=1",
+            "assembly-ref 1 count=1",
+        ] {
+            assert_eq!(parse_assembly_ref_line(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn assembly_lines_are_not_accepted_by_the_other_parsers() {
+        let lines = [
+            ASSEMBLY_NOT_RUN_LINE.to_owned(),
+            format_assembly_file_line(1, &marks(1, 2, 3)),
+            format_assembly_ref_line(1, 2),
+        ];
+        for text in &lines {
+            assert!(parse_literal_line(text).is_none(), "{text}");
+            assert!(parse_other_line(text).is_none(), "{text}");
+            assert!(parse_output_line(text).is_none(), "{text}");
+            assert!(parse_group_counts(text).is_none(), "{text}");
+            assert!(parse_assembly_file_line(text).is_some() == text.starts_with("assembly-file"));
+            assert!(parse_assembly_ref_line(text).is_some() == text.starts_with("assembly-ref"));
+        }
+    }
 }
 
 /// 主の群を NVRTC で PTX にして `Ptx` のパイプラインを作る試験と、別の群を `CudaCWithOptions` で作る試験（device の要る試験）。
 #[cfg(all(feature = "backend-cuda", feature = "native-blocking-wait"))]
 mod device {
     use std::ffi::OsStr;
+    use std::path::PathBuf;
     use std::sync::mpsc;
     use std::time::Duration;
 
@@ -2429,10 +2990,11 @@ mod device {
     use fandhe_silicon_core::execution::{BindingLayout, CudaCOptions, PipelineInput};
 
     use super::{
-        CompileOutcome, DIR_ENV, EW_ADD_ENTRY, EW_RELU_ENTRY, EnvValueError, GEMM_NAIVE_ENTRY,
-        GEMM_TILED_ENTRY, InputError, KernelLaunch, LIST_ENV, LineGroup, LiteralGroup, LiteralLine,
-        MatchedLiteral, PipelineOutcome, RetryOutcome, attempt_other, count_groups,
-        elementwise_launch, format_group_counts, format_literal_line, format_other_line,
+        ASSEMBLY_NOT_RUN_LINE, CompileOutcome, DIR_ENV, EW_ADD_ENTRY, EW_RELU_ENTRY, EnvValueError,
+        GEMM_NAIVE_ENTRY, GEMM_TILED_ENTRY, InputError, KernelLaunch, LIST_ENV, LineGroup,
+        LiteralGroup, LiteralLine, MatchedLiteral, PipelineOutcome, RetryOutcome, assembly_report,
+        attempt_other, count_groups, elementwise_launch, format_assembly_file_line,
+        format_assembly_ref_line, format_group_counts, format_literal_line, format_other_line,
         gemm_naive_launch, gemm_tiled_launch, literal_inputs_from_values, pipeline_outcome,
         read_literal_list, select_kernels, verify_literals,
     };
@@ -2553,6 +3115,48 @@ mod device {
         let dir = search_dir(std::env::var_os(INCLUDE_DIR_ENV).as_deref())
             .unwrap_or_else(|e| panic!("include dir: {e:?}"));
         (matched, dir)
+    }
+
+    /// 環境変数の 2 つの入力を検査し、一覧と読み取り元を照らした結果と読み取り元のディレクトリを返す。
+    /// 失敗は device を作る前の panic で、文言は `load_inputs` と同じ固定の語。
+    fn load_matched() -> (Vec<MatchedLiteral>, PathBuf) {
+        let inputs = literal_inputs_from_values(
+            std::env::var_os(LIST_ENV).as_deref(),
+            std::env::var_os(DIR_ENV).as_deref(),
+        )
+        .unwrap_or_else(|e| {
+            let (which, why) = match e {
+                InputError::List(w) => ("list", w),
+                InputError::Dir(w) => ("dir", w),
+            };
+            let why = match why {
+                EnvValueError::Missing => "missing",
+                EnvValueError::Empty => "empty",
+                EnvValueError::NotAbsolute => "not-absolute",
+            };
+            panic!("literal input: {which} {why}")
+        });
+        let entries = read_literal_list(&inputs.list).unwrap_or_else(|e| panic!("{e}"));
+        let matched = verify_literals(&inputs.dir, &entries).unwrap_or_else(|e| panic!("{e}"));
+        (matched, inputs.dir)
+    }
+
+    // 組み立てに依るカーネルは実施せず、印と名前の出現数を固定の行で出す。device は開かない。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn assembly_built_literals_are_not_run_and_marks_are_counted() {
+        within(LIMIT, || {
+            let (matched, dir) = load_matched();
+            let report = assembly_report(&dir, &matched).unwrap_or_else(|e| panic!("{e}"));
+            println!("{ASSEMBLY_NOT_RUN_LINE}");
+            for (index, marks) in report.files.iter().enumerate() {
+                println!("{}", format_assembly_file_line(index + 1, marks));
+            }
+            for (serial, refs) in &report.refs {
+                println!("{}", format_assembly_ref_line(*serial, *refs));
+            }
+            println!("{}", format_group_counts(&count_groups(&matched)));
+        });
     }
 
     /// CUDA の device を 1 つ作る（ComputeOnly・ProductIndependent）。
