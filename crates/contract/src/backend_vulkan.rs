@@ -3295,7 +3295,8 @@ fn open_device(req: &DeviceRequest) -> Result<VulkanDevice, ContractError> {
     let device_info = shader_arith_chain.attach(device_info);
     // SAFETY: `device_info` と、それが指す `queue_infos`・`priorities`・`features` は呼び出しの間だけ
     // 生きる局所の値。`features` の立てる欄（`drawIndirectFirstInstance`・`textureCompressionBC`）は、
-    // 同じ物理 device の `vkGetPhysicalDeviceFeatures` の結果で真の欄に限る（物理 device が対応する機能の部分集合）。`family` は上の読み取りで得た添字で、その家族の queue 数は 1 以上。層は無い。
+    // 同じ物理 device の `vkGetPhysicalDeviceFeatures` の結果で真の欄に限る（物理 device が対応する機能の部分集合）。
+    // `family` は上の読み取りで得た添字で、その家族の queue 数は 1 以上。層は無い。
     // 拡張は、feature `vulkan-shader-arith` のビルドで float の atomic の加算を有効にするときだけ、静的な名前 1 つ（局所の列）。
     // feature `fault-injection` のビルドで門を張れる device（実効の版が 1.2 以上で機能がある）では、`pNext` に
     // `VkPhysicalDeviceTimelineSemaphoreFeatures`（1.2 core）が入り、これも呼び出しの間だけ生きる局所の値。
