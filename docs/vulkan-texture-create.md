@@ -86,9 +86,9 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | ---- | ------------ |
 | `both_profiles_have_textures_and_answer_s2_for_the_create_texture_key` | 2 つのプロファイルで `textures()` が `Some`、作成の鍵とサンプラーの作成の鍵がどちらも S2（理由・根拠なし） |
 | `creation_after_a_simulated_loss_is_device_lost` | 模擬のロストの後の作成が `DeviceLost`（世代は device の値）、ロストの前の handle の問い合わせは記述子のまま、ロストの後も破棄できる |
-| `formats_in_the_table_create_a_2d_texture_and_others_are_unsupported` | 形式の表の 39 形式は作れるか `Unsupported`、表に無い形式は `Unsupported`、`Rgba8Unorm` は作れる |
+| `formats_in_the_table_create_a_2d_texture_and_others_are_unsupported` | 形式の表の 39 形式は作れるか `Unsupported`、表に無い形式は `Unsupported`、`Rgba8Unorm` は作れる。`Stencil8`・`Depth24Plus`・`Depth24PlusStencil8` は形式の鍵の問合せが `S2` なら作れて問い合わせが一致し、`Unsupported` なら `Unsupported` |
 | `queries_return_the_creation_values_for_every_kind` | 次元・層・mip・サンプル数の 6 種類で 9 つの問い合わせが記述子と等しく、識別子が 1 から続き、device の識別子と世代がバッファと等しい |
-| `rejected_descriptors_do_not_use_an_identifier` | 作らない形は `Unsupported`、不正な記述子は `InvalidArgument`、拒んだ作成で識別子が飛ばない |
+| `rejected_descriptors_do_not_use_an_identifier` | 作らない形は `Unsupported`（選びの記録に形式が無い深度・ステンシルの 3 形式を含む）、不正な記述子は `InvalidArgument`、拒んだ作成で識別子が飛ばない |
 
 前提: 実効の版が 1.3 以上の device（1.3 未満では `textures()` が `None` で試験は落ちる）。`Profile::Graphics` を使う試験は feature `graphics` を足して流す（無いと request が `InvalidCombination`）。
 
