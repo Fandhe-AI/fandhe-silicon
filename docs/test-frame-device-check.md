@@ -102,6 +102,47 @@ FANDHE_SILICON_TEST_RECORD_DIR=<絶対パスの空のディレクトリ> \
 scripts/record-summary.sh <同じディレクトリ>
 ```
 
+## CUDA の宣言の試験と写しの規則（TASK-2946）
+
+所在は `crates/contract/tests/test_support_test_frame.rs` の 1 か所。`cuda_test_declares_on_the_frame`（feature `backend-cuda`）が CUDA の組み合わせを宣言し、枠が走らせると決めた経路でだけ `CudaDeviceProvider::request` で device を取り、`round_trip`（Metal と同じ本体）を呼ぶ。wasm32 のビルドの取る関数は `DeviceUnavailable` を返す。走らせない経路は device に触らず、宣言した組み合わせごとに部品を 1 件書く。`#[ignore]` は付いていない。
+
+### 写しの規則
+
+`cuda_machine`（表 `MACHINE_TABLE`・`machine_by_table`）は、次をすべて満たすときだけ `Machine` に写す。
+
+- `backend_name` が `cuda` に完全一致する
+- `adapter_name` が区切り ` (cuda compute_capability=` を含み、最初の区切りの前の部分が表の値に完全一致する
+
+trim・大文字小文字の読み替え・前方一致・部分一致はしない。区切りの後（版）は見ない。どれにも当たらなければ `None` で、`on_acquired_device` は `DeviceMismatch` を返す。表の値の字句は本書に書かない。
+
+Vulkan の背後実装は `download_async` が `Unsupported` を返すので、Vulkan の宣言の試験（`vulkan_test_declares_on_the_frame`）は往復を持たず、走らせない経路の部品だけを書く。`a_run_path_writes_no_record_and_a_not_run_path_writes_one_per_declared_combination` の背後実装の列は Vulkan だけ、`the_device_path_does_not_acquire_when_the_frame_does_not_run` の列は Metal・Vulkan・CUDA の 3 つである。上の節の同じ話題の記述より、本節が今の値。
+
+### 試験
+
+| 試験 | feature・ビルド | 入力 | 結果 |
+| ---- | --------------- | ---- | ---- |
+| `cuda_test_declares_on_the_frame` | `backend-cuda` | 組み合わせの指定は環境変数に従う | 部品を 1 件書き、`fails_test` が偽 |
+| `the_cuda_machine_map_accepts_only_an_exact_table_row` | `backend-cuda` | 表の行・大文字小文字・空白・区切りの欠け・別の背後実装の名前 | 完全一致だけ `Some`、ほかは `None` |
+| `the_cuda_machine_map_ignores_the_version_and_rejects_other_separators_and_rows` | `backend-cuda` | 版だけが違う値、Vulkan の区切り、語の足し引き、タブや改行、背後実装の名前違い、表に無い値 | 版が違っても同じ `Some`、ほかは `None` |
+| `the_cuda_device_path_writes_one_indeterminate_part_when_mismatched_or_unreachable` | `backend-cuda`・wasm32 以外 | 試験用の device、`DeviceUnavailable` | `device-mismatch`・`machine-unreachable` の部品 1 件 |
+| `the_cuda_device_path_is_device_mismatch_on_the_stub_device_for_each_cuda_combination` | `backend-cuda`・wasm32 以外 | CUDA の全組み合わせ、試験用の device | ラベルは `DeviceMismatch`、`ran_on` は指定の組み合わせ、部品 1 件 |
+| `the_cuda_device_path_is_machine_unreachable_without_calling_the_map_or_the_body` | `backend-cuda` | CUDA の全組み合わせ、取る関数が `Err`、写しと本体は呼ばれたら落ちる | ラベルは `MachineUnreachable`、部品 1 件 |
+
+どの試験も記録のディレクトリの環境変数を読まず、自分の一時ディレクトリにだけ書く。
+
+```sh
+cargo test -p fandhe-silicon-contract --no-default-features --features test-support,backend-cuda --test test_support_test_frame
+```
+
+組み合わせの指定と記録のディレクトリを渡して流し、集計の表を出す形は次のとおり（組み合わせの名前は `MachineCombination::name`）。
+
+```sh
+FANDHE_SILICON_TEST_MACHINE_COMBINATION=<組み合わせの名前> \
+FANDHE_SILICON_TEST_RECORD_DIR=<絶対パスの空のディレクトリ> \
+  cargo test -p fandhe-silicon-contract --no-default-features --features test-support,backend-cuda --test test_support_test_frame
+scripts/record-summary.sh <同じディレクトリ>
+```
+
 ## 段の表
 
 | 段 | 内容 | Issue |
@@ -109,3 +150,6 @@ scripts/record-summary.sh <同じディレクトリ>
 | 1/3 | 試験の枠に取った device を走らせる組み合わせと照らす口 | #7097 |
 | 2/3 | Metal の宣言の試験を取った device に触る試験にし、判定不能の試験を足す | #7098 |
 | 3/3 | 完了の条件の確かめ | #7099 |
+| TASK-2946 の 1/3 | CUDA の宣言の試験を取った device に触る試験にする | #7106 |
+| TASK-2946 の 2/3 | 写しの規則・食い違い・届かない経路の試験を足す | #7107 |
+| TASK-2946 の 3/3 | 完了の条件の確かめ | #7109 |

@@ -600,6 +600,141 @@ fn the_cuda_device_path_writes_one_indeterminate_part_when_mismatched_or_unreach
     }
 }
 
+/// 写しは区切りの後（版）を見ず、前方一致・部分一致・空白の読み替え・別の区切りをしない（device には触らない）。
+/// Vulkan の背後実装は `download_async` が `Unsupported` を返し、Vulkan の宣言の試験は往復を持たないので、写しの表にも試験にも Vulkan の行を置かない。
+#[cfg(feature = "backend-cuda")]
+#[test]
+fn the_cuda_machine_map_ignores_the_version_and_rejects_other_separators_and_rows() {
+    let diag = |adapter: &str, backend: &'static str| DeviceDiagnostics {
+        adapter_name: adapter.into(),
+        backend_name: backend,
+    };
+    for version in ["9.0", "8.6", "12.1", "0.0"] {
+        assert_eq!(
+            cuda_machine(&diag(
+                &format!("NVIDIA GB10 (cuda compute_capability={version})"),
+                "cuda"
+            )),
+            Some(Machine::NodeB),
+            "{version}"
+        );
+    }
+    let vulkan_sep = "NVIDIA GB10 (vulkan api=1.3.0 driver_version=0x00000001)";
+    for (adapter, backend) in [
+        (vulkan_sep, "cuda"),
+        (vulkan_sep, "vulkan"),
+        ("NVIDIA GB10 Max (cuda compute_capability=12.1)", "cuda"),
+        ("Foo NVIDIA GB10 (cuda compute_capability=12.1)", "cuda"),
+        ("NVIDIA (cuda compute_capability=12.1)", "cuda"),
+        ("NVIDIA GB10\t(cuda compute_capability=12.1)", "cuda"),
+        ("NVIDIA GB10\n(cuda compute_capability=12.1)", "cuda"),
+        ("NVIDIA GB10 (cuda compute_capability=12.1)", "vulkan"),
+        ("NVIDIA GB10 (cuda compute_capability=12.1)", "stub"),
+        ("NVIDIA GB10 (cuda compute_capability=12.1)", ""),
+        ("NVIDIA GB10 (cuda compute_capability=12.1)", "CUDA"),
+        (
+            "NVIDIA GeForce RTX 3060 (cuda compute_capability=8.6)",
+            "cuda",
+        ),
+        ("AMD Radeon RX 7900 (cuda compute_capability=1.0)", "cuda"),
+        ("Intel Arc A770 (cuda compute_capability=1.0)", "cuda"),
+        ("stub (cuda compute_capability=1.0)", "cuda"),
+        ("stub", "stub"),
+    ] {
+        assert_eq!(
+            cuda_machine(&diag(adapter, backend)),
+            None,
+            "{adapter:?} {backend}"
+        );
+    }
+}
+
+/// CUDA の全組み合わせで、試験用の device は写しの表の外なので `device-mismatch` で 1 件書かれる。
+#[cfg(all(feature = "backend-cuda", not(target_arch = "wasm32")))]
+#[test]
+fn the_cuda_device_path_is_device_mismatch_on_the_stub_device_for_each_cuda_combination() {
+    use fandhe_silicon_core::device::DeviceProvider;
+    use fandhe_silicon_core::stub_device::StubDeviceProvider;
+    use fandhe_silicon_core::test_frame::{IndeterminateReason, Label};
+    let stub = StubDeviceProvider::request(compute_request(BackendKind::Cuda)).unwrap();
+    assert_eq!(cuda_machine(&stub.diagnostics()), None);
+    for c in MachineCombination::ALL
+        .into_iter()
+        .filter(|c| c.backend() == Backend::Cuda)
+    {
+        let st =
+            RunSetting::from_lookup(|n| (n == COMBINATION_ENV).then(|| OsString::from(c.name())));
+        let dir = temp_dir(&format!("cuda-mismatch-{}", c.name()));
+        let dir_value = OsString::from(dir.as_os_str());
+        let o = export_with_device(
+            |n| (n == RECORD_DIR_ENV).then(|| dir_value.clone()),
+            "cuda_mismatch_check",
+            Backend::Cuda,
+            &st,
+            |_| StubDeviceProvider::request(compute_request(BackendKind::Cuda)),
+            cuda_machine,
+            |_, _| unreachable!("the body must not run on a device that does not match"),
+        )
+        .unwrap();
+        assert_eq!(o.ran_on(), Some(c));
+        assert_eq!(
+            o.label(),
+            &Label::Indeterminate(IndeterminateReason::DeviceMismatch)
+        );
+        assert_eq!(file_count(&dir), 1);
+        let json =
+            std::fs::read_to_string(dir.join(format!("cuda_mismatch_check.{}.json", c.name())))
+                .unwrap();
+        assert!(json.contains(r#""label":"indeterminate""#), "{json}");
+        assert!(
+            json.contains(r#""label_reason":"device-mismatch""#),
+            "{json}"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+/// CUDA の全組み合わせで、device が取れなければ写しも本体も呼ばず `machine-unreachable` で 1 件書かれる。
+#[cfg(feature = "backend-cuda")]
+#[test]
+fn the_cuda_device_path_is_machine_unreachable_without_calling_the_map_or_the_body() {
+    use fandhe_silicon_core::test_frame::{IndeterminateReason, Label};
+    for c in MachineCombination::ALL
+        .into_iter()
+        .filter(|c| c.backend() == Backend::Cuda)
+    {
+        let st =
+            RunSetting::from_lookup(|n| (n == COMBINATION_ENV).then(|| OsString::from(c.name())));
+        let dir = temp_dir(&format!("cuda-unreachable-{}", c.name()));
+        let dir_value = OsString::from(dir.as_os_str());
+        let o = export_with_device(
+            |n| (n == RECORD_DIR_ENV).then(|| dir_value.clone()),
+            "cuda_unreachable_check",
+            Backend::Cuda,
+            &st,
+            |_| Err(ContractError::DeviceUnavailable("none".into())),
+            |_| unreachable!("the map must not run when no device is acquired"),
+            |_, _| unreachable!("the body must not run when no device is acquired"),
+        )
+        .unwrap();
+        assert_eq!(o.ran_on(), Some(c));
+        assert_eq!(
+            o.label(),
+            &Label::Indeterminate(IndeterminateReason::MachineUnreachable)
+        );
+        assert_eq!(file_count(&dir), 1);
+        let json =
+            std::fs::read_to_string(dir.join(format!("cuda_unreachable_check.{}.json", c.name())))
+                .unwrap();
+        assert!(json.contains(r#""label":"indeterminate""#), "{json}");
+        assert!(
+            json.contains(r#""label_reason":"machine-unreachable""#),
+            "{json}"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
 #[test]
 fn export_test_ids_are_distinct() {
     let ids = [METAL_EXPORT_ID, VULKAN_EXPORT_ID, CUDA_EXPORT_ID];
