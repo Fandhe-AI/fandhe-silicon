@@ -10,6 +10,7 @@
 use std::collections::BTreeMap;
 
 use ash::vk;
+use fandhe_silicon_core::capability::FeatureId;
 use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::sampler::{SamplerDescriptor, SamplerHandle};
 use fandhe_silicon_core::texture::{
@@ -17,7 +18,11 @@ use fandhe_silicon_core::texture::{
     validate_texture_descriptor,
 };
 use fandhe_silicon_core::texture_format::TextureFormat;
+use fandhe_silicon_core::texture_format_key::{
+    TEXFORMAT_DEPTH24_PLUS, TEXFORMAT_DEPTH24_PLUS_STENCIL8, TEXFORMAT_STENCIL8,
+};
 
+use super::format_query::{self, DepthStencilChoices};
 use super::{BACKEND, Buffers, MemoryTable, VulkanDevice, remove_issued, unsupported};
 use checked::CheckedTexture;
 
@@ -28,6 +33,8 @@ const OP: &str = "create_texture";
 pub(super) struct TextureContext {
     /// device を作った物理 device。形式ごとの上限の問合せに使う。
     pub(super) physical: vk::PhysicalDevice,
+    /// `open_device` が捕捉した深度・ステンシルの選び。捕捉が無いときは `None`。作成は選び直さない。
+    pub(super) depth_stencil: Option<DepthStencilChoices>,
     /// 実効の版が 1.3 以上か。偽なら `textures()` は口を出さず、`create_texture` は `Unsupported`。
     pub(super) version_supported: bool,
 }
@@ -131,6 +138,31 @@ pub(super) const FORMATS: [(TextureFormat, vk::Format, u64); 39] = [
     ),
 ];
 
+/// 形式の表に無く、device の記録から形式を引く 3 形式と、その記録の鍵。
+const SUBSTITUTED: [(TextureFormat, FeatureId); 3] = [
+    (TextureFormat::Stencil8, TEXFORMAT_STENCIL8),
+    (TextureFormat::Depth24Plus, TEXFORMAT_DEPTH24_PLUS),
+    (
+        TextureFormat::Depth24PlusStencil8,
+        TEXFORMAT_DEPTH24_PLUS_STENCIL8,
+    ),
+];
+
+/// 作る形式の `VkFormat` と 1 テクセルのバイト数。順は `FORMATS`、3 形式の記録、バイト数の表。
+/// どれも引けない形式（記録に形式が無い・`Depth32FloatStencil8` を含む）は `None`。
+fn texture_format_of(
+    format: TextureFormat,
+    depth_stencil: Option<&DepthStencilChoices>,
+) -> Option<(vk::Format, u64)> {
+    if let Some((_, vk_format, bytes)) = FORMATS.iter().find(|(f, _, _)| *f == format) {
+        return Some((*vk_format, *bytes));
+    }
+    let (_, key) = SUBSTITUTED.iter().find(|(f, _)| *f == format)?;
+    let selected = depth_stencil?.selected_format(*key)?;
+    let bytes = format_query::depth_stencil_texel_bytes(selected)?;
+    Some((selected, bytes))
+}
+
 /// 作る image の内容。`plan_texture` が作る。
 #[derive(Clone, Copy)]
 struct TextureSpec {
@@ -228,15 +260,16 @@ fn image_usage(usage: TextureUsage, depth: bool) -> Option<vk::ImageUsageFlags> 
 
 /// 記述子から作る image の内容を決める純粋関数。下位の API を呼ばない。
 ///
-/// 作らない形（形式の表に無い形式・`TRANSIENT_ATTACHMENT` か `STORAGE_ATOMIC` の用途・元の形式と違う `view_formats`・
+/// 作らない形（形式の表に無く device の記録にも形式が無い形式・`TRANSIENT_ATTACHMENT` か `STORAGE_ATOMIC` の用途・元の形式と違う `view_formats`・
 /// サンプル数が 1 と 4 以外・サンプル数 4 で層数が 2 以上）は `Unsupported`。
-fn plan_texture(desc: &TextureDescriptor<'_>) -> Result<TextureSpec, ContractError> {
-    let (_, format, texel_bytes) = *FORMATS
-        .iter()
-        .find(|(f, _, _)| *f == desc.format)
+fn plan_texture(
+    desc: &TextureDescriptor<'_>,
+    depth_stencil: Option<&DepthStencilChoices>,
+) -> Result<TextureSpec, ContractError> {
+    let (format, texel_bytes) =
+        texture_format_of(desc.format, depth_stencil).ok_or_else(|| unsupported(OP))?;
+    let usage = image_usage(desc.usage, desc.format.is_depth_stencil_format())
         .ok_or_else(|| unsupported(OP))?;
-    let usage =
-        image_usage(desc.usage, desc.format.has_depth_aspect()).ok_or_else(|| unsupported(OP))?;
     if desc.view_formats.iter().any(|f| *f != desc.format) {
         return Err(unsupported(OP));
     }
@@ -448,6 +481,7 @@ fn check_texture_request<'a, C: TextureCalls>(
     calls: Option<&'a C>,
     max_texture_size: u32,
     desc: &TextureDescriptor<'_>,
+    depth_stencil: Option<&DepthStencilChoices>,
     ensure_not_lost: impl FnOnce() -> Result<(), ContractError>,
 ) -> Result<(&'a C, CheckedTexture, u64), ContractError> {
     ensure_not_lost()?;
@@ -458,7 +492,7 @@ fn check_texture_request<'a, C: TextureCalls>(
         max_texture_size,
         u32::MAX,
     )?;
-    let spec = plan_texture(desc)?;
+    let spec = plan_texture(desc, depth_stencil)?;
     let calls = calls
         .ok_or_else(|| ContractError::DeviceUnavailable(format!("{OP}: device is not open")))?;
     let checked = CheckedTexture::new(calls, spec)?;
@@ -546,8 +580,8 @@ impl TextureCalls for VulkanTextureCalls<'_> {
         &self,
         spec: &TextureSpec,
     ) -> Result<vk::ImageFormatProperties, vk::Result> {
-        // SAFETY: `instance` は生きている instance、`physical` はその instance が列挙した物理 device。形式・種類・用途は
-        // `plan_texture` が表と記述子から作った 1.0 core の値で、用途は空でなく、作成の旗は無い。出力は ash が用意する局所の値で、
+        // SAFETY: `instance` は生きている instance、`physical` はその instance が列挙した物理 device。形式は `FORMATS` の値か、`open_device` が device の表に記録した深度・ステンシルの形式で、
+        // 種類・用途は `plan_texture` が記述子から作った 1.0 core の値で、用途は空でなく、作成の旗は無い。出力は ash が用意する局所の値で、
         // 失敗のときは読まれない。
         unsafe {
             self.instance.get_physical_device_image_format_properties(
@@ -564,7 +598,7 @@ impl TextureCalls for VulkanTextureCalls<'_> {
     fn create_image(&self, checked: &CheckedTexture) -> Result<vk::Image, vk::Result> {
         let info = image_create_info(checked.spec());
         // SAFETY: `device` は生きている device。`info` は呼び出しの間だけ生きる局所の値で、`pNext` は無い。値は
-        // `CheckedTexture` を通ったもので、`format_properties` が同じ形式・種類・並べ方・用途・旗で問い合わせた組の答えの
+        // `CheckedTexture` を通ったもの（形式は `FORMATS` か device の記録から来る）で、`format_properties` が同じ形式・種類・並べ方・用途・旗で問い合わせた組の答えの
         // 中（各軸・層数・mip の段数が上限以下で、要るサンプル数が `sampleCounts` にある）にある。共有は `EXCLUSIVE`、
         // 初めの配置は `UNDEFINED`。
         unsafe { self.device.create_image(&info, None) }
@@ -657,12 +691,17 @@ impl TextureOps for VulkanDevice {
             return Err(unsupported(OP));
         }
         let calls = self.texture_calls();
-        let (calls, checked, bytes) =
-            check_texture_request(calls.as_ref(), self.limits.max_texture_size, desc, || {
+        let (calls, checked, bytes) = check_texture_request(
+            calls.as_ref(),
+            self.limits.max_texture_size,
+            desc,
+            self.texture.depth_stencil.as_ref(),
+            || {
                 self.check_not_lost()?;
                 self.release_finished();
                 Ok(())
-            })?;
+            },
+        )?;
         let mut buffers = self.lock();
         let generation = self.current_generation();
         let id = create_and_register(
@@ -735,6 +774,7 @@ mod tests {
     /// 呼ばれた下位の呼び出しの名前を記録し、指定の呼び出しに結果コードを差し込む。
     struct Recorder {
         calls: RefCell<Vec<&'static str>>,
+        formats: RefCell<Vec<vk::Format>>,
         properties: Result<vk::ImageFormatProperties, vk::Result>,
         fail: Option<(&'static str, vk::Result)>,
         requirements: vk::MemoryRequirements,
@@ -759,6 +799,7 @@ mod tests {
         fn new() -> Self {
             Self {
                 calls: RefCell::default(),
+                formats: RefCell::default(),
                 properties: Ok(big_properties()),
                 fail: None,
                 requirements: vk::MemoryRequirements {
@@ -799,12 +840,14 @@ mod tests {
     impl TextureCalls for Recorder {
         fn format_properties(
             &self,
-            _spec: &TextureSpec,
+            spec: &TextureSpec,
         ) -> Result<vk::ImageFormatProperties, vk::Result> {
+            self.formats.borrow_mut().push(spec.format);
             self.calls.borrow_mut().push("format_properties");
             self.properties
         }
-        fn create_image(&self, _checked: &CheckedTexture) -> Result<vk::Image, vk::Result> {
+        fn create_image(&self, checked: &CheckedTexture) -> Result<vk::Image, vk::Result> {
+            self.formats.borrow_mut().push(checked.spec().format);
             self.note("create_image")?;
             Ok(vk::Image::from_raw(self.fresh()))
         }
@@ -876,7 +919,45 @@ mod tests {
         calls: &Recorder,
         d: &TextureDescriptor<'_>,
     ) -> Result<(CheckedTexture, u64), ContractError> {
-        check_texture_request(Some(calls), MAX, d, || Ok(())).map(|(_, c, b)| (c, b))
+        request_with(calls, d, None)
+    }
+
+    fn request_with(
+        calls: &Recorder,
+        d: &TextureDescriptor<'_>,
+        depth_stencil: Option<&DepthStencilChoices>,
+    ) -> Result<(CheckedTexture, u64), ContractError> {
+        check_texture_request(Some(calls), MAX, d, depth_stencil, || Ok(())).map(|(_, c, b)| (c, b))
+    }
+
+    /// `holders` の形式だけが `DEPTH_STENCIL_ATTACHMENT` を持つと捕捉した記録。
+    fn choices(holders: &[vk::Format]) -> DepthStencilChoices {
+        format_query::capture_format_features(
+            vk::API_VERSION_1_1,
+            vk::API_VERSION_1_1,
+            format_query::captured_formats(),
+            |f| {
+                if holders.contains(&f) {
+                    vk::FormatFeatureFlags::DEPTH_STENCIL_ATTACHMENT
+                } else {
+                    vk::FormatFeatureFlags::empty()
+                }
+            },
+        )
+        .expect("captured")
+        .depth_stencil()
+    }
+
+    /// 深度・ステンシルの候補を捕捉していない記録。
+    fn not_captured() -> DepthStencilChoices {
+        format_query::capture_format_features(
+            vk::API_VERSION_1_1,
+            vk::API_VERSION_1_1,
+            format_query::table_formats(),
+            |_| vk::FormatFeatureFlags::empty(),
+        )
+        .expect("captured")
+        .depth_stencil()
     }
 
     fn assert_unsupported(err: ContractError) {
@@ -941,38 +1022,192 @@ mod tests {
             TextureFormat::R16Unorm,
         ] {
             assert_unsupported(
-                plan_texture(&d2(format, TextureUsage::COPY_DST)).expect_err("outside the table"),
+                plan_texture(&d2(format, TextureUsage::COPY_DST), None)
+                    .expect_err("outside the table"),
             );
         }
         assert_unsupported(
-            plan_texture(&d2(
-                TextureFormat::Rgba8Unorm,
-                TextureUsage::TRANSIENT_ATTACHMENT | TextureUsage::RENDER_ATTACHMENT,
-            ))
+            plan_texture(
+                &d2(
+                    TextureFormat::Rgba8Unorm,
+                    TextureUsage::TRANSIENT_ATTACHMENT | TextureUsage::RENDER_ATTACHMENT,
+                ),
+                None,
+            )
             .expect_err("transient"),
         );
         assert_unsupported(
-            plan_texture(&d2(TextureFormat::R32Uint, TextureUsage::STORAGE_ATOMIC))
-                .expect_err("atomic"),
+            plan_texture(
+                &d2(TextureFormat::R32Uint, TextureUsage::STORAGE_ATOMIC),
+                None,
+            )
+            .expect_err("atomic"),
         );
         let mut views = d2(TextureFormat::Rgba8Unorm, TextureUsage::TEXTURE_BINDING);
         let srgb = [TextureFormat::Rgba8UnormSrgb];
         views.view_formats = &srgb;
-        assert_unsupported(plan_texture(&views).expect_err("view formats"));
+        assert_unsupported(plan_texture(&views, None).expect_err("view formats"));
         for count in [2, 8] {
             let mut d = d2(TextureFormat::Rgba8Unorm, TextureUsage::RENDER_ATTACHMENT);
             d.sample_count = count;
-            assert_unsupported(plan_texture(&d).expect_err("sample count"));
+            assert_unsupported(plan_texture(&d, None).expect_err("sample count"));
         }
         let mut d = d2(TextureFormat::Rgba8Unorm, TextureUsage::RENDER_ATTACHMENT);
         d.sample_count = 4;
         d.size.depth_or_array_layers = 2;
-        assert_unsupported(plan_texture(&d).expect_err("layered multisample"));
+        assert_unsupported(plan_texture(&d, None).expect_err("layered multisample"));
         d.size.depth_or_array_layers = 1;
         assert_eq!(
-            plan_texture(&d).unwrap().samples,
+            plan_texture(&d, None).unwrap().samples,
             vk::SampleCountFlags::TYPE_4
         );
+    }
+
+    const SUBSTITUTED_FORMATS: [TextureFormat; 3] = [
+        TextureFormat::Stencil8,
+        TextureFormat::Depth24Plus,
+        TextureFormat::Depth24PlusStencil8,
+    ];
+
+    #[test]
+    fn substituted_formats_use_the_recorded_format() {
+        // TEX-21
+        let cases = [
+            (TextureFormat::Stencil8, vk::Format::S8_UINT, 1),
+            (TextureFormat::Stencil8, vk::Format::D24_UNORM_S8_UINT, 4),
+            (TextureFormat::Stencil8, vk::Format::D32_SFLOAT_S8_UINT, 8),
+            (
+                TextureFormat::Depth24Plus,
+                vk::Format::X8_D24_UNORM_PACK32,
+                4,
+            ),
+            (TextureFormat::Depth24Plus, vk::Format::D32_SFLOAT, 4),
+            (
+                TextureFormat::Depth24PlusStencil8,
+                vk::Format::D24_UNORM_S8_UINT,
+                4,
+            ),
+            (
+                TextureFormat::Depth24PlusStencil8,
+                vk::Format::D32_SFLOAT_S8_UINT,
+                8,
+            ),
+        ];
+        for (format, holder, bytes) in cases {
+            let recorded = choices(&[holder]);
+            let calls = Recorder::new();
+            let d = d2(format, TextureUsage::COPY_DST);
+            let (checked, requested) = request_with(&calls, &d, Some(&recorded)).unwrap();
+            assert_eq!(requested, 8 * 8 * bytes);
+            assert_eq!(checked.spec().texel_bytes, bytes);
+            let memory = memory();
+            let mut buffers = Buffers::default();
+            create_and_register(&calls, memory, &checked, requested, &mut buffers, 1, |_| {
+                true
+            })
+            .unwrap();
+            assert_eq!(calls.formats.borrow().clone(), vec![holder, holder]);
+        }
+    }
+
+    #[test]
+    fn substituted_formats_without_a_record_are_unsupported_and_call_nothing() {
+        // TEX-21
+        let records = [None, Some(choices(&[])), Some(not_captured())];
+        for record in &records {
+            for format in SUBSTITUTED_FORMATS {
+                let calls = Recorder::new();
+                let d = d2(format, TextureUsage::COPY_DST);
+                assert_unsupported(request_with(&calls, &d, record.as_ref()).err().unwrap());
+                assert!(calls.names().is_empty(), "{:?}", calls.names());
+            }
+        }
+    }
+
+    #[test]
+    fn depth32_float_stencil8_stays_unsupported() {
+        // TEX-21
+        let recorded = choices(&[vk::Format::D32_SFLOAT_S8_UINT]);
+        let calls = Recorder::new();
+        let d = d2(TextureFormat::Depth32FloatStencil8, TextureUsage::COPY_DST);
+        assert_unsupported(request_with(&calls, &d, Some(&recorded)).err().unwrap());
+        assert!(calls.names().is_empty());
+    }
+
+    #[test]
+    fn table_formats_ignore_the_record() {
+        // TEX-22
+        let all: Vec<vk::Format> = format_query::captured_formats().collect();
+        let records = [None, Some(choices(&[])), Some(choices(&all))];
+        for (format, vk_format, bytes) in FORMATS {
+            for record in &records {
+                assert_eq!(
+                    texture_format_of(format, record.as_ref()),
+                    Some((vk_format, bytes))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn substituted_bytes_follow_the_selected_format_and_reject_overflow() {
+        // TEX-23
+        let recorded = choices(&[vk::Format::D32_SFLOAT_S8_UINT]);
+        let mut d = d2(TextureFormat::Stencil8, TextureUsage::COPY_DST);
+        let mut spec = plan_texture(&d, Some(&recorded)).unwrap();
+        assert_eq!(spec.texel_bytes, 8);
+        spec.extent.width = u32::MAX;
+        spec.extent.height = u32::MAX;
+        spec.extent.depth = u32::MAX;
+        spec.array_layers = u32::MAX;
+        spec.samples = vk::SampleCountFlags::TYPE_4;
+        assert!(matches!(
+            spec.requested_bytes(),
+            Err(ContractError::InvalidArgument(_))
+        ));
+        d.format = TextureFormat::Depth24Plus;
+        let recorded = choices(&[vk::Format::D32_SFLOAT]);
+        let plan = plan_texture(&d, Some(&recorded)).unwrap();
+        assert_eq!(plan.format, vk::Format::D32_SFLOAT);
+        assert_eq!(plan.texel_bytes, 4);
+    }
+
+    #[test]
+    fn depth_stencil_render_attachment_maps_to_depth_stencil_usage() {
+        // TEX-21
+        let all: Vec<vk::Format> = format_query::captured_formats().collect();
+        let recorded = choices(&all);
+        for format in [
+            TextureFormat::Stencil8,
+            TextureFormat::Depth24Plus,
+            TextureFormat::Depth24PlusStencil8,
+            TextureFormat::Depth16Unorm,
+        ] {
+            let d = d2(format, TextureUsage::RENDER_ATTACHMENT);
+            let usage = plan_texture(&d, Some(&recorded)).unwrap().usage;
+            assert_eq!(usage, vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT);
+        }
+        let d = d2(TextureFormat::Rgba8Unorm, TextureUsage::RENDER_ATTACHMENT);
+        let usage = plan_texture(&d, Some(&recorded)).unwrap().usage;
+        assert_eq!(usage, vk::ImageUsageFlags::COLOR_ATTACHMENT);
+    }
+
+    #[test]
+    fn table_formats_render_attachment_usage_follows_depth_aspect() {
+        // TEX-21: 表の全形式で、深度の面を持つことと深度・ステンシルの形式であることが一致する
+        let all: Vec<vk::Format> = format_query::captured_formats().collect();
+        let recorded = choices(&all);
+        for (format, _, _) in FORMATS {
+            assert_eq!(format.is_depth_stencil_format(), format.has_depth_aspect());
+            let d = d2(format, TextureUsage::RENDER_ATTACHMENT);
+            let usage = plan_texture(&d, Some(&recorded)).unwrap().usage;
+            let expected = if format.has_depth_aspect() {
+                vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT
+            } else {
+                vk::ImageUsageFlags::COLOR_ATTACHMENT
+            };
+            assert_eq!(usage, expected);
+        }
     }
 
     #[test]
@@ -999,7 +1234,7 @@ mod tests {
         let calls = Recorder::new();
         let d = d2(TextureFormat::Rgba8Unorm, TextureUsage::COPY_DST);
         let lost = || Err(ContractError::DeviceLost { generation: 3 });
-        let err = check_texture_request(Some(&calls), MAX, &d, lost)
+        let err = check_texture_request(Some(&calls), MAX, &d, None, lost)
             .err()
             .unwrap();
         assert!(matches!(err, ContractError::DeviceLost { generation: 3 }));
@@ -1009,7 +1244,7 @@ mod tests {
     #[test]
     fn missing_device_is_unavailable_before_the_query() {
         let d = d2(TextureFormat::Rgba8Unorm, TextureUsage::COPY_DST);
-        let err = check_texture_request::<Recorder>(None, MAX, &d, || Ok(()))
+        let err = check_texture_request::<Recorder>(None, MAX, &d, None, || Ok(()))
             .err()
             .unwrap();
         assert!(matches!(err, ContractError::DeviceUnavailable(_)));
@@ -1210,21 +1445,17 @@ mod tests {
             usage,
         );
         d.mip_level_count = 2;
-        let s = plan_texture(&d).unwrap();
+        let s = plan_texture(&d, None).unwrap();
         assert_eq!(s.image_type, vk::ImageType::TYPE_1D);
         assert_eq!(
             (s.extent.width, s.extent.height, s.extent.depth),
             (16, 1, 1)
         );
         assert_eq!((s.array_layers, s.mip_levels), (3, 2));
-        let s = plan_texture(&desc(
-            TextureDimension::D2,
-            4,
-            5,
-            6,
-            TextureFormat::R8Unorm,
-            usage,
-        ))
+        let s = plan_texture(
+            &desc(TextureDimension::D2, 4, 5, 6, TextureFormat::R8Unorm, usage),
+            None,
+        )
         .unwrap();
         assert_eq!(s.image_type, vk::ImageType::TYPE_2D);
         assert_eq!((s.extent.width, s.extent.height, s.extent.depth), (4, 5, 1));
@@ -1232,14 +1463,10 @@ mod tests {
             (s.array_layers, s.samples),
             (6, vk::SampleCountFlags::TYPE_1)
         );
-        let s = plan_texture(&desc(
-            TextureDimension::D3,
-            4,
-            5,
-            6,
-            TextureFormat::R8Unorm,
-            usage,
-        ))
+        let s = plan_texture(
+            &desc(TextureDimension::D3, 4, 5, 6, TextureFormat::R8Unorm, usage),
+            None,
+        )
         .unwrap();
         assert_eq!(s.image_type, vk::ImageType::TYPE_3D);
         assert_eq!((s.extent.width, s.extent.height, s.extent.depth), (4, 5, 6));
@@ -1264,16 +1491,16 @@ mod tests {
         );
         d.sample_count = 1;
         assert_eq!(
-            plan_texture(&d).unwrap().requested_bytes().unwrap(),
+            plan_texture(&d, None).unwrap().requested_bytes().unwrap(),
             16 * 4 * 3 * 5
         );
         let mut ms = d2(TextureFormat::Rgba8Unorm, TextureUsage::RENDER_ATTACHMENT);
         ms.sample_count = 4;
         assert_eq!(
-            plan_texture(&ms).unwrap().requested_bytes().unwrap(),
+            plan_texture(&ms, None).unwrap().requested_bytes().unwrap(),
             4 * 8 * 8 * 4
         );
-        let mut spec = plan_texture(&d).unwrap();
+        let mut spec = plan_texture(&d, None).unwrap();
         spec.extent.width = u32::MAX;
         spec.extent.height = u32::MAX;
         spec.extent.depth = u32::MAX;

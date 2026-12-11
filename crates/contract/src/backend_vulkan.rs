@@ -3442,6 +3442,10 @@ fn open_device(req: &DeviceRequest) -> Result<VulkanDevice, ContractError> {
 
     let id = __backend_next_device_id().ok_or_else(exhausted)?;
     let generation = take_next(&NEXT_GENERATION).ok_or_else(exhausted)?;
+    // `query` が見る捕捉と同じ記録の写し。作成は選び直さない。
+    let depth_stencil = capabilities
+        .and_then(|captured| captured.formats)
+        .map(|formats| formats.depth_stencil());
     Ok(VulkanDevice {
         id,
         generation: AtomicU64::new(generation),
@@ -3466,6 +3470,7 @@ fn open_device(req: &DeviceRequest) -> Result<VulkanDevice, ContractError> {
         query,
         texture: texture::TextureContext {
             physical,
+            depth_stencil,
             version_supported: api_version_at_least_1_3(effective_api_version(
                 instance_version,
                 properties.api_version,

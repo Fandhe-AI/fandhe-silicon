@@ -261,7 +261,6 @@ const DEPTH_STENCIL_CANDIDATES: [(vk::Format, u64); 6] = [
 ];
 
 /// 候補の形式の 1 テクセルのバイト数。候補でない形式は `None`。
-#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn depth_stencil_texel_bytes(format: vk::Format) -> Option<u64> {
     DEPTH_STENCIL_CANDIDATES
         .iter()
@@ -541,6 +540,11 @@ pub(super) struct FormatSnapshot {
 }
 
 impl FormatSnapshot {
+    /// `capture_format_features` が 1 回だけ作った深度・ステンシルの選びの記録。作成はこの値を写して使い、選び直さない。
+    pub(super) fn depth_stencil(&self) -> DepthStencilChoices {
+        self.depth_stencil
+    }
+
     fn features_of(&self, format: vk::Format) -> Option<vk::FormatFeatureFlags> {
         self.entries[..self.len]
             .iter()
@@ -605,7 +609,6 @@ impl DepthStencilChoices {
     }
 
     /// 選んだ形式。選べていない鍵は `None`。
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn selected_format(&self, feature: FeatureId) -> Option<vk::Format> {
         match self.choice_of(feature)? {
             DepthStencilChoice::Selected(format) => Some(format),

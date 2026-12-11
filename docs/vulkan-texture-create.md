@@ -52,7 +52,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 次の記述子は `Unsupported` で、下位の API を呼ばない。
 
-- 形式が表 `FORMATS` に無いもの。表は 39 形式で、`Stencil8`・`Depth24Plus`・`Depth24PlusStencil8` と、機能を要する形式は含まない
+- 形式が表 `FORMATS` に無いもの。表は 39 形式で、機能を要する形式は含まない。`Stencil8`・`Depth24Plus`・`Depth24PlusStencil8` は device の記録に形式が無いときだけここに入る（[選んだ形式でのテクスチャの作成](vulkan-texture-format-query.md)）。`Depth32FloatStencil8` は常に入る
 - 用途に `TRANSIENT_ATTACHMENT` か `STORAGE_ATOMIC` を含むもの
 - `view_formats` に元の形式と違う形式を含むもの
 - サンプル数が 1 と 4 以外のもの、サンプル数が 4 で層数が 2 以上のもの
@@ -61,7 +61,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 | 項目 | 内容 |
 | ---- | ---- |
-| 形式 | 表 `FORMATS` の 1 対 1 の写し（例: `Rgb9e5Ufloat` は `E5B9G9R9_UFLOAT_PACK32`、`Depth32Float` は `D32_SFLOAT`）。`VkFormat` は公開しない |
+| 形式 | 表 `FORMATS` の 1 対 1 の写し（例: `Rgb9e5Ufloat` は `E5B9G9R9_UFLOAT_PACK32`、`Depth32Float` は `D32_SFLOAT`）。ただし `Stencil8`・`Depth24Plus`・`Depth24PlusStencil8` の `VkFormat` は表 `FORMATS` ではなく、device の記録に残した選んだ形式から来る。`VkFormat` は公開しない |
 | 用途 | `COPY_SRC`→`TRANSFER_SRC`、`COPY_DST`→`TRANSFER_DST`、`TEXTURE_BINDING`→`SAMPLED`、`STORAGE_BINDING`→`STORAGE`、`RENDER_ATTACHMENT`→色は `COLOR_ATTACHMENT`・深度は `DEPTH_STENCIL_ATTACHMENT` |
 | image | 種類は次元のとおり、奥行きは 3 次元で奥行き（ほかは 1）、層数は 1 次元・2 次元で層数（3 次元は 1）、mip の段数とサンプル数は記述子のとおり。`OPTIMAL`・`EXCLUSIVE`・初めの配置は `UNDEFINED`・作成の旗は無し |
 | メモリ | `DEVICE_LOCAL` の型に image 1 つ分を確保して結び付ける。作成の時に内容は埋めない |

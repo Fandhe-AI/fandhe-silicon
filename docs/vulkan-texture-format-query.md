@@ -774,6 +774,44 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --l
 cargo test -p fandhe-silicon-contract --features backend-vulkan --test backend_vulkan_unsafe_count
 ```
 
+## 選んだ形式でのテクスチャの作成（TASK-1328 の 3/6）
+
+`Stencil8`・`Depth24Plus`・`Depth24PlusStencil8` の `create_texture` は、`open_device` が捕捉した深度・ステンシルの選びの記録（`TextureContext::depth_stencil`）から image の形式を引く。作成は選び直さない。
+
+### 形式の引き方
+
+`texture_format_of` が次の順で `VkFormat` と 1 テクセルのバイト数を返す。
+
+1. 表 `FORMATS` にある形式は、その行の値。記録は見ない（`Depth16Unorm` は `D16_UNORM`・2 バイト）
+2. 3 形式のどれかなら、その鍵の選んだ形式を記録から引く
+3. 選んだ形式のバイト数を候補の表から引く
+
+どこかで引けないとき（記録が無い・どの候補も持たない・捕捉に候補が無い）と、`Depth32FloatStencil8` は `Unsupported` で、下位の API を呼ばない。バイト数の計算は従来どおり `checked_mul` で、あふれは `InvalidArgument`。
+
+用途は `is_depth_stencil_format()` が真の形式（`Stencil8` を含む）の `RENDER_ATTACHMENT` を `DEPTH_STENCIL_ATTACHMENT` に写す。それ以外の形式は `COLOR_ATTACHMENT`。
+
+記録から来る形式は `format_properties` の問合せと `create_image` に渡る。`unsafe` の個数は変わらず、`texture.rs` の 2 か所の `// SAFETY:` の文だけが形式の出どころに合わせて変わる。
+
+### 試験
+
+device に触らない `texture.rs` の単体試験。
+
+| 試験 | 照らす値 |
+| ---- | -------- |
+| `substituted_formats_use_the_recorded_format` | 3 形式で、候補ごとに「その候補だけを持つ」記録から作った image の形式とバイト数が記録のとおり |
+| `substituted_formats_without_a_record_are_unsupported_and_call_nothing` | 記録なし・`NoCandidate`・`NotCaptured` で 3 形式とも `Unsupported`、下位の呼び出しは 0 件 |
+| `depth32_float_stencil8_stays_unsupported` | 候補を持つ記録でも `Unsupported`、呼び出し 0 件 |
+| `table_formats_ignore_the_record` | `FORMATS` の 39 形式は記録によらず行の値 |
+| `substituted_bytes_follow_the_selected_format_and_reject_overflow` | 選んだ形式ごとのバイト数と、あふれの `InvalidArgument` |
+| `depth_stencil_render_attachment_maps_to_depth_stencil_usage` | 深度・ステンシルの形式は `DEPTH_STENCIL_ATTACHMENT`、色の形式は `COLOR_ATTACHMENT` |
+
+確かめ方:
+
+```text
+cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --lib -- texture format_query capability_of_
+cargo test -p fandhe-silicon-contract --features backend-vulkan --test backend_vulkan_unsafe_count
+```
+
 ## `R64Uint`・`NV12`・`P010` の値の試験（TASK-1325 の 4/6）
 
 `R64Uint`・`NV12`・`P010` の 3 鍵の値を、device に触らない単体試験と、公開の口だけを呼ぶ device の要る試験で確かめる。
