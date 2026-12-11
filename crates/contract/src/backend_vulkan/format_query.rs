@@ -11,8 +11,11 @@
 //! `NV12`・`P010` の行は、`samplerYcbcrConversion` が真であることと、2 平面の形式の形式特性が `SAMPLED_IMAGE`・
 //! `TRANSFER_SRC`・`TRANSFER_DST` を含むことがそろうとき `S2`、捕捉が成り立ってどれかが欠ければ `Unsupported` とし、
 //! 捕捉が成り立たないとき（版が 1.1 未満）に `S0` を返す。chroma の位置の bit は読まない。
+//! 深度・ステンシルの 5 行は、候補の形式を順に見て、optimal tiling の形式特性が `DEPTH_STENCIL_ATTACHMENT` を含む最初の形式を
+//! `request` で 1 回だけ選んで記録する（`select_depth_stencil`）。選べたら `S2`、どの候補も含まなければ `Unsupported`、
+//! 捕捉が成り立たないとき（版が 1.1 未満）に `S0` を返す。値は記録だけから決め、`query` のたびに選び直さない。
 //!
-//! spec との対応: TASK-1322・TASK-1323・TASK-1324・TASK-1325・TASK-1326・TASK-1327（ポインタ表記。説明は `docs/vulkan-texture-format-query.md`）。
+//! spec との対応: TASK-1322・TASK-1323・TASK-1324・TASK-1325・TASK-1326・TASK-1327・TASK-1328（ポインタ表記。説明は `docs/vulkan-texture-format-query.md`）。
 
 use ash::vk;
 use fandhe_silicon_core::capability::{
@@ -40,21 +43,22 @@ use fandhe_silicon_core::texture_format_key::{
     TEXFORMAT_BC4_R_SNORM, TEXFORMAT_BC4_R_UNORM, TEXFORMAT_BC5_RG_SNORM, TEXFORMAT_BC5_RG_UNORM,
     TEXFORMAT_BC6H_RGB_FLOAT, TEXFORMAT_BC6H_RGB_UFLOAT, TEXFORMAT_BC7_RGBA_UNORM,
     TEXFORMAT_BC7_RGBA_UNORM_SRGB, TEXFORMAT_BGRA8_UNORM, TEXFORMAT_BGRA8_UNORM_SRGB,
-    TEXFORMAT_EAC_R11_SNORM, TEXFORMAT_EAC_R11_UNORM, TEXFORMAT_EAC_RG11_SNORM,
-    TEXFORMAT_EAC_RG11_UNORM, TEXFORMAT_ETC2_RGB8_A1_UNORM, TEXFORMAT_ETC2_RGB8_A1_UNORM_SRGB,
-    TEXFORMAT_ETC2_RGB8_UNORM, TEXFORMAT_ETC2_RGB8_UNORM_SRGB, TEXFORMAT_ETC2_RGBA8_UNORM,
-    TEXFORMAT_ETC2_RGBA8_UNORM_SRGB, TEXFORMAT_NV12, TEXFORMAT_P010, TEXFORMAT_R8_SINT,
-    TEXFORMAT_R8_SNORM, TEXFORMAT_R8_UINT, TEXFORMAT_R8_UNORM, TEXFORMAT_R16_FLOAT,
-    TEXFORMAT_R16_SINT, TEXFORMAT_R16_SNORM, TEXFORMAT_R16_UINT, TEXFORMAT_R16_UNORM,
-    TEXFORMAT_R32_FLOAT, TEXFORMAT_R32_SINT, TEXFORMAT_R32_UINT, TEXFORMAT_R64_UINT,
-    TEXFORMAT_RG8_SINT, TEXFORMAT_RG8_SNORM, TEXFORMAT_RG8_UINT, TEXFORMAT_RG8_UNORM,
-    TEXFORMAT_RG11B10_UFLOAT, TEXFORMAT_RG16_FLOAT, TEXFORMAT_RG16_SINT, TEXFORMAT_RG16_SNORM,
-    TEXFORMAT_RG16_UINT, TEXFORMAT_RG16_UNORM, TEXFORMAT_RG32_FLOAT, TEXFORMAT_RG32_SINT,
-    TEXFORMAT_RG32_UINT, TEXFORMAT_RGB9E5_UFLOAT, TEXFORMAT_RGB10A2_UINT, TEXFORMAT_RGB10A2_UNORM,
-    TEXFORMAT_RGBA8_SINT, TEXFORMAT_RGBA8_SNORM, TEXFORMAT_RGBA8_UINT, TEXFORMAT_RGBA8_UNORM,
-    TEXFORMAT_RGBA8_UNORM_SRGB, TEXFORMAT_RGBA16_FLOAT, TEXFORMAT_RGBA16_SINT,
-    TEXFORMAT_RGBA16_SNORM, TEXFORMAT_RGBA16_UINT, TEXFORMAT_RGBA16_UNORM, TEXFORMAT_RGBA32_FLOAT,
-    TEXFORMAT_RGBA32_SINT, TEXFORMAT_RGBA32_UINT,
+    TEXFORMAT_DEPTH16_UNORM, TEXFORMAT_DEPTH24_PLUS, TEXFORMAT_DEPTH24_PLUS_STENCIL8,
+    TEXFORMAT_DEPTH32_FLOAT_STENCIL8, TEXFORMAT_EAC_R11_SNORM, TEXFORMAT_EAC_R11_UNORM,
+    TEXFORMAT_EAC_RG11_SNORM, TEXFORMAT_EAC_RG11_UNORM, TEXFORMAT_ETC2_RGB8_A1_UNORM,
+    TEXFORMAT_ETC2_RGB8_A1_UNORM_SRGB, TEXFORMAT_ETC2_RGB8_UNORM, TEXFORMAT_ETC2_RGB8_UNORM_SRGB,
+    TEXFORMAT_ETC2_RGBA8_UNORM, TEXFORMAT_ETC2_RGBA8_UNORM_SRGB, TEXFORMAT_NV12, TEXFORMAT_P010,
+    TEXFORMAT_R8_SINT, TEXFORMAT_R8_SNORM, TEXFORMAT_R8_UINT, TEXFORMAT_R8_UNORM,
+    TEXFORMAT_R16_FLOAT, TEXFORMAT_R16_SINT, TEXFORMAT_R16_SNORM, TEXFORMAT_R16_UINT,
+    TEXFORMAT_R16_UNORM, TEXFORMAT_R32_FLOAT, TEXFORMAT_R32_SINT, TEXFORMAT_R32_UINT,
+    TEXFORMAT_R64_UINT, TEXFORMAT_RG8_SINT, TEXFORMAT_RG8_SNORM, TEXFORMAT_RG8_UINT,
+    TEXFORMAT_RG8_UNORM, TEXFORMAT_RG11B10_UFLOAT, TEXFORMAT_RG16_FLOAT, TEXFORMAT_RG16_SINT,
+    TEXFORMAT_RG16_SNORM, TEXFORMAT_RG16_UINT, TEXFORMAT_RG16_UNORM, TEXFORMAT_RG32_FLOAT,
+    TEXFORMAT_RG32_SINT, TEXFORMAT_RG32_UINT, TEXFORMAT_RGB9E5_UFLOAT, TEXFORMAT_RGB10A2_UINT,
+    TEXFORMAT_RGB10A2_UNORM, TEXFORMAT_RGBA8_SINT, TEXFORMAT_RGBA8_SNORM, TEXFORMAT_RGBA8_UINT,
+    TEXFORMAT_RGBA8_UNORM, TEXFORMAT_RGBA8_UNORM_SRGB, TEXFORMAT_RGBA16_FLOAT,
+    TEXFORMAT_RGBA16_SINT, TEXFORMAT_RGBA16_SNORM, TEXFORMAT_RGBA16_UINT, TEXFORMAT_RGBA16_UNORM,
+    TEXFORMAT_RGBA32_FLOAT, TEXFORMAT_RGBA32_SINT, TEXFORMAT_RGBA32_UINT, TEXFORMAT_STENCIL8,
 };
 
 use super::{
@@ -75,6 +79,9 @@ pub(super) enum FormatRule {
     /// 2 平面の ycbcr 形式。物理 device の `samplerYcbcrConversion` が真で、形式特性が `SAMPLED_IMAGE`・`TRANSFER_SRC`・
     /// `TRANSFER_DST` をすべて含むとき `S2`、捕捉が成り立ってどれかが欠ければ `Unsupported`。機能か形式特性の捕捉が無ければ `S0`。
     YcbcrSampled { format: vk::Format },
+    /// 深度・ステンシルの形式。`candidates` の順に、形式特性が `DEPTH_STENCIL_ATTACHMENT` を含む最初の形式を `request` で選ぶ。
+    /// 選べれば `S2`、どの候補も含まなければ `Unsupported`、選びの記録が無ければ `S0`。
+    DepthStencil { candidates: &'static [vk::Format] },
 }
 
 /// 物理 device の機能の真偽（圧縮形式の行・`R64Uint`・`NV12`・`P010` の行が読む）。`CapabilitySnapshot` の `Copy`・`Eq` を保つ。
@@ -221,6 +228,9 @@ const YCBCR_SAMPLED_BITS: vk::FormatFeatureFlags = vk::FormatFeatureFlags::from_
         | vk::FormatFeatureFlags::TRANSFER_DST.as_raw(),
 );
 
+/// `DepthStencil` の行が読む bit。
+const DEPTH_STENCIL_BITS: vk::FormatFeatureFlags = vk::FormatFeatureFlags::DEPTH_STENCIL_ATTACHMENT;
+
 /// `format` の行が読む bit。表に無い形式は `SAMPLED_IMAGE`。捕捉した値はこの bit だけに絞ってから保持する。
 fn bits_read_for(format: vk::Format) -> vk::FormatFeatureFlags {
     let int64 = TEXTURE_FORMAT_TABLE
@@ -229,13 +239,34 @@ fn bits_read_for(format: vk::Format) -> vk::FormatFeatureFlags {
     let ycbcr = TEXTURE_FORMAT_TABLE
         .iter()
         .any(|row| matches!(row.rule, FormatRule::YcbcrSampled { format: f } if f == format));
-    if int64 {
+    if depth_stencil_texel_bytes(format).is_some() {
+        DEPTH_STENCIL_BITS
+    } else if int64 {
         INT64_IMAGE_ATOMIC_BITS
     } else if ycbcr {
         YCBCR_SAMPLED_BITS
     } else {
         FORMAT_FEATURE_BITS
     }
+}
+
+/// 深度・ステンシルの候補の形式と 1 テクセルのバイト数。
+const DEPTH_STENCIL_CANDIDATES: [(vk::Format, u64); 6] = [
+    (vk::Format::S8_UINT, 1),
+    (vk::Format::D16_UNORM, 2),
+    (vk::Format::X8_D24_UNORM_PACK32, 4),
+    (vk::Format::D32_SFLOAT, 4),
+    (vk::Format::D24_UNORM_S8_UINT, 4),
+    (vk::Format::D32_SFLOAT_S8_UINT, 8),
+];
+
+/// 候補の形式の 1 テクセルのバイト数。候補でない形式は `None`。
+#[cfg_attr(not(test), allow(dead_code))]
+pub(super) fn depth_stencil_texel_bytes(format: vk::Format) -> Option<u64> {
+    DEPTH_STENCIL_CANDIDATES
+        .iter()
+        .find(|(f, _)| *f == format)
+        .map(|(_, bytes)| *bytes)
 }
 
 /// 形式の鍵の別の表。行の `source` は一次資料の出どころ。
@@ -256,6 +287,10 @@ const ASTC_HDR_SOURCE: &str = "Vulkan: vkGetPhysicalDeviceFeatures2 (textureComp
 
 /// `R64Uint` の行の `source`。
 const INT64_IMAGE_ATOMIC_SOURCE: &str = "Vulkan: VK_EXT_shader_image_atomic_int64 (shaderImageInt64Atomics) + vkGetPhysicalDeviceFormatProperties2 (optimalTilingFeatures STORAGE_IMAGE | STORAGE_IMAGE_ATOMIC)";
+
+/// 深度・ステンシルの行の `source`。
+const DEPTH_STENCIL_SOURCE: &str =
+    "Vulkan: vkGetPhysicalDeviceFormatProperties2 (optimalTilingFeatures DEPTH_STENCIL_ATTACHMENT)";
 
 /// `NV12`・`P010` の行の `source`。
 const YCBCR_SAMPLED_SOURCE: &str = "Vulkan: vkGetPhysicalDeviceFeatures2 (samplerYcbcrConversion) + vkGetPhysicalDeviceFormatProperties2 (optimalTilingFeatures SAMPLED_IMAGE | TRANSFER_SRC | TRANSFER_DST)";
@@ -310,8 +345,8 @@ macro_rules! row {
     };
 }
 
-/// 8 ビット系 15 形式・16 ビット系 15 形式・32 ビット系 9 形式・詰め形式 4 形式・BC 系 14 形式・ETC2・EAC 10 形式・ASTC の `Unorm`・`UnormSrgb` 28 鍵・`Hdr` 14 鍵・`R64Uint` 1 鍵・`NV12`・`P010` 2 鍵の行。
-pub(super) static TEXTURE_FORMAT_TABLE: [FeatureRow<FormatRule>; 112] = [
+/// 8 ビット系 15 形式・16 ビット系 15 形式・32 ビット系 9 形式・詰め形式 4 形式・BC 系 14 形式・ETC2・EAC 10 形式・ASTC の `Unorm`・`UnormSrgb` 28 鍵・`Hdr` 14 鍵・`R64Uint` 1 鍵・`NV12`・`P010` 2 鍵・深度・ステンシル 5 鍵の行。
+pub(super) static TEXTURE_FORMAT_TABLE: [FeatureRow<FormatRule>; 117] = [
     row!(TEXFORMAT_R8_UNORM, vk::Format::R8_UNORM),
     row!(TEXFORMAT_R8_SNORM, vk::Format::R8_SNORM),
     row!(TEXFORMAT_R8_UINT, vk::Format::R8_UINT),
@@ -448,10 +483,52 @@ pub(super) static TEXTURE_FORMAT_TABLE: [FeatureRow<FormatRule>; 112] = [
         },
         source: YCBCR_SAMPLED_SOURCE,
     },
+    FeatureRow {
+        feature: TEXFORMAT_STENCIL8,
+        rule: FormatRule::DepthStencil {
+            candidates: &[
+                vk::Format::S8_UINT,
+                vk::Format::D24_UNORM_S8_UINT,
+                vk::Format::D32_SFLOAT_S8_UINT,
+            ],
+        },
+        source: DEPTH_STENCIL_SOURCE,
+    },
+    FeatureRow {
+        feature: TEXFORMAT_DEPTH16_UNORM,
+        rule: FormatRule::DepthStencil {
+            candidates: &[vk::Format::D16_UNORM],
+        },
+        source: DEPTH_STENCIL_SOURCE,
+    },
+    FeatureRow {
+        feature: TEXFORMAT_DEPTH24_PLUS,
+        rule: FormatRule::DepthStencil {
+            candidates: &[vk::Format::X8_D24_UNORM_PACK32, vk::Format::D32_SFLOAT],
+        },
+        source: DEPTH_STENCIL_SOURCE,
+    },
+    FeatureRow {
+        feature: TEXFORMAT_DEPTH24_PLUS_STENCIL8,
+        rule: FormatRule::DepthStencil {
+            candidates: &[
+                vk::Format::D24_UNORM_S8_UINT,
+                vk::Format::D32_SFLOAT_S8_UINT,
+            ],
+        },
+        source: DEPTH_STENCIL_SOURCE,
+    },
+    FeatureRow {
+        feature: TEXFORMAT_DEPTH32_FLOAT_STENCIL8,
+        rule: FormatRule::DepthStencil {
+            candidates: &[vk::Format::D32_SFLOAT_S8_UINT],
+        },
+        source: DEPTH_STENCIL_SOURCE,
+    },
 ];
 
-/// 保持できる形式の数の上限。表の行数と同じ。
-const FORMAT_SLOTS: usize = TEXTURE_FORMAT_TABLE.len();
+/// 保持できる形式の数の上限。形式特性を読む行の形式と深度・ステンシルの候補を重ならない数まで入れられる大きさ。
+const FORMAT_SLOTS: usize = TEXTURE_FORMAT_TABLE.len() + DEPTH_STENCIL_CANDIDATES.len();
 
 /// 形式ごとの形式特性（その形式の行が読む bit に絞った値）。`CapabilitySnapshot` の `Copy`・`Eq` を保つため固定長で持つ。
 /// `ash` の flag の型は `Debug` を持たないので、`Debug` を導出しない。
@@ -459,6 +536,8 @@ const FORMAT_SLOTS: usize = TEXTURE_FORMAT_TABLE.len();
 pub(super) struct FormatSnapshot {
     entries: [(vk::Format, vk::FormatFeatureFlags); FORMAT_SLOTS],
     len: usize,
+    /// 深度・ステンシルの 5 鍵の選び。捕捉を作るときに 1 回だけ作り、値と作成が同じ記録を使う。
+    depth_stencil: DepthStencilChoices,
 }
 
 impl FormatSnapshot {
@@ -478,8 +557,95 @@ pub(super) fn table_formats() -> impl Iterator<Item = vk::Format> {
             FormatRule::SampledImage { format }
             | FormatRule::Int64ImageAtomic { format }
             | FormatRule::YcbcrSampled { format } => Some(format),
-            FormatRule::Compression(_) => None,
+            FormatRule::Compression(_) | FormatRule::DepthStencil { .. } => None,
         })
+}
+
+/// 深度・ステンシルの候補の形式を、重複なしで決まった順に出す。
+fn depth_stencil_candidate_formats() -> impl Iterator<Item = vk::Format> {
+    DEPTH_STENCIL_CANDIDATES.iter().map(|(format, _)| *format)
+}
+
+/// `open_device` が捕捉する形式の一覧。形式特性を読む行の形式のあとに深度・ステンシルの候補が続く。
+pub(super) fn captured_formats() -> impl Iterator<Item = vk::Format> {
+    table_formats().chain(depth_stencil_candidate_formats())
+}
+
+/// 深度・ステンシルの 1 行の選び。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum DepthStencilChoice {
+    /// 候補の順に見て最初に `DEPTH_STENCIL_ATTACHMENT` を含んだ形式。
+    Selected(vk::Format),
+    /// どの候補も `DEPTH_STENCIL_ATTACHMENT` を含まない。
+    NoCandidate,
+    /// 形式特性の捕捉に候補が無い。
+    NotCaptured,
+}
+
+/// 深度・ステンシルの 5 鍵ごとの選びの記録。`capture_format_features` が 1 回だけ作り、値と作成が同じ記録を使う。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct DepthStencilChoices {
+    entries: [(FeatureId, DepthStencilChoice); 5],
+}
+
+impl DepthStencilChoices {
+    /// どの鍵も記録が無い状態。
+    fn unselected() -> Self {
+        DepthStencilChoices {
+            entries: [(TEXFORMAT_STENCIL8, DepthStencilChoice::NotCaptured); 5],
+        }
+    }
+
+    /// `feature` の選び。深度・ステンシルの 5 鍵以外は `None`。
+    pub(super) fn choice_of(&self, feature: FeatureId) -> Option<DepthStencilChoice> {
+        self.entries
+            .iter()
+            .find(|(key, _)| *key == feature)
+            .map(|(_, choice)| *choice)
+    }
+
+    /// 選んだ形式。選べていない鍵は `None`。
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(super) fn selected_format(&self, feature: FeatureId) -> Option<vk::Format> {
+        match self.choice_of(feature)? {
+            DepthStencilChoice::Selected(format) => Some(format),
+            DepthStencilChoice::NoCandidate | DepthStencilChoice::NotCaptured => None,
+        }
+    }
+}
+
+/// 捕捉した形式特性から、深度・ステンシルの行ごとに候補の順で最初の形式を選ぶ純粋な関数。下位の API を呼ばない。
+fn select_depth_stencil(formats: &FormatSnapshot) -> DepthStencilChoices {
+    let mut chosen = DepthStencilChoices::unselected();
+    let mut next = 0;
+    for row in &TEXTURE_FORMAT_TABLE {
+        let FormatRule::DepthStencil { candidates } = row.rule else {
+            continue;
+        };
+        // 候補のどれかが未捕捉なら、選びを確定せず NotCaptured にする。
+        let mut choice = if candidates
+            .iter()
+            .all(|format| formats.features_of(*format).is_some())
+        {
+            DepthStencilChoice::NoCandidate
+        } else {
+            DepthStencilChoice::NotCaptured
+        };
+        if choice == DepthStencilChoice::NoCandidate {
+            for format in candidates {
+                if formats
+                    .features_of(*format)
+                    .is_some_and(|features| features.contains(DEPTH_STENCIL_BITS))
+                {
+                    choice = DepthStencilChoice::Selected(*format);
+                    break;
+                }
+            }
+        }
+        chosen.entries[next] = (row.feature, choice);
+        next += 1;
+    }
+    chosen
 }
 
 /// 形式特性の捕捉を作る純粋な部分。実効の版が 1.1 以上のときだけ、同じ `vk::Format` ごとに 1 回 `read` を呼び、
@@ -497,6 +663,7 @@ pub(super) fn capture_format_features(
     let mut snapshot = FormatSnapshot {
         entries: [(vk::Format::UNDEFINED, vk::FormatFeatureFlags::empty()); FORMAT_SLOTS],
         len: 0,
+        depth_stencil: DepthStencilChoices::unselected(),
     };
     for format in formats {
         if snapshot.features_of(format).is_some() || snapshot.len == FORMAT_SLOTS {
@@ -505,6 +672,7 @@ pub(super) fn capture_format_features(
         snapshot.entries[snapshot.len] = (format, read(format) & bits_read_for(format));
         snapshot.len += 1;
     }
+    snapshot.depth_stencil = select_depth_stencil(&snapshot);
     Some(snapshot)
 }
 
@@ -536,7 +704,7 @@ fn not_captured() -> CapabilityQuery {
 
 /// 形式の鍵の値。表に行の無い鍵は `None`。形式特性の行は、捕捉が無い、または捕捉にその形式が無ければ `S0`。
 /// 圧縮形式の行は、機能の捕捉が無ければ `S0`。`R64Uint` の行は、機能と形式特性の両方の捕捉があるときだけ `S2` か `Unsupported`、
-/// どちらかが無ければ `S0`。`NV12`・`P010` の行も同じ形で、機能は `samplerYcbcrConversion`。同じ機能に結んだ鍵は同じ値を返す。`vulkan_capability_of` から呼ばれる。下位の API を呼ばない。
+/// どちらかが無ければ `S0`。`NV12`・`P010` の行も同じ形で、機能は `samplerYcbcrConversion`。深度・ステンシルの行は選びの記録だけから決める。同じ機能に結んだ鍵は同じ値を返す。`vulkan_capability_of` から呼ばれる。下位の API を呼ばない。
 pub(super) fn format_query_of(
     formats: Option<&FormatSnapshot>,
     compression: Option<CompressionFeatures>,
@@ -566,6 +734,13 @@ pub(super) fn format_query_of(
                     runtime_value(feature && bits.contains(YCBCR_SAMPLED_BITS))
                 }
                 _ => not_captured(),
+            }
+        }
+        FormatRule::DepthStencil { .. } => {
+            match formats.and_then(|s| s.depth_stencil.choice_of(feature)) {
+                Some(DepthStencilChoice::Selected(_)) => runtime_value(true),
+                Some(DepthStencilChoice::NoCandidate) => runtime_value(false),
+                Some(DepthStencilChoice::NotCaptured) | None => not_captured(),
             }
         }
         FormatRule::Compression(kind) => match compression {
@@ -908,11 +1083,12 @@ mod tests {
         expected.insert(fandhe_silicon_core::texture_format_key::TEXFORMAT_R64_UINT);
         expected.insert(fandhe_silicon_core::texture_format_key::TEXFORMAT_NV12);
         expected.insert(fandhe_silicon_core::texture_format_key::TEXFORMAT_P010);
+        expected.extend(depth_keys());
         let listed: HashSet<FeatureId> = TEXTURE_FORMAT_TABLE.iter().map(|r| r.feature).collect();
-        assert_eq!(TEXTURE_FORMAT_TABLE.len(), 112);
+        assert_eq!(TEXTURE_FORMAT_TABLE.len(), 117);
         assert_eq!(sixteen.len(), 15);
         assert_eq!(wide.len(), 13);
-        assert_eq!(expected.len(), 112);
+        assert_eq!(expected.len(), 117);
         assert!(listed == expected);
         for key in sixteen.iter().chain(wide.iter()) {
             let count = TEXTURE_FORMAT_TABLE
@@ -1321,6 +1497,10 @@ mod tests {
             None,
             Some(capture(vk::FormatFeatureFlags::SAMPLED_IMAGE)),
             Some(capture(vk::FormatFeatureFlags::BLIT_SRC)),
+            Some(capture_all(
+                vk::FormatFeatureFlags::DEPTH_STENCIL_ATTACHMENT,
+            )),
+            Some(capture_all(vk::FormatFeatureFlags::empty())),
         ];
         let compressions = [None, Some(all_features(true)), Some(all_features(false))];
         for state in &states {
@@ -2386,6 +2566,266 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    /// 表の形式と深度・ステンシルの候補をすべて捕捉した記録。
+    fn capture_all(flags: vk::FormatFeatureFlags) -> FormatSnapshot {
+        capture_format_features(V1_1, V1_1, captured_formats(), |_| flags).expect("captured")
+    }
+
+    fn depth_keys() -> [FeatureId; 5] {
+        [
+            TEXFORMAT_STENCIL8,
+            TEXFORMAT_DEPTH16_UNORM,
+            TEXFORMAT_DEPTH24_PLUS,
+            TEXFORMAT_DEPTH24_PLUS_STENCIL8,
+            TEXFORMAT_DEPTH32_FLOAT_STENCIL8,
+        ]
+    }
+
+    fn candidates_of(key: FeatureId) -> &'static [vk::Format] {
+        let rows: Vec<_> = TEXTURE_FORMAT_TABLE
+            .iter()
+            .filter(|r| r.feature == key)
+            .collect();
+        assert_eq!(rows.len(), 1);
+        let FormatRule::DepthStencil { candidates } = rows[0].rule else {
+            panic!("not a depth-stencil row");
+        };
+        candidates
+    }
+
+    /// `holders` の形式だけが `DEPTH_STENCIL_ATTACHMENT` を持つ記録。
+    fn capture_holding(holders: &[vk::Format]) -> FormatSnapshot {
+        capture_format_features(V1_1, V1_1, captured_formats(), |f| {
+            if holders.contains(&f) {
+                vk::FormatFeatureFlags::DEPTH_STENCIL_ATTACHMENT
+            } else {
+                vk::FormatFeatureFlags::empty()
+            }
+        })
+        .expect("captured")
+    }
+
+    fn value_of(snapshot: Option<&FormatSnapshot>, key: FeatureId) -> CapabilityQuery {
+        format_query_of(snapshot, None, key).expect("row")
+    }
+
+    #[test]
+    fn depth_stencil_rows_are_five_with_the_listed_candidates() {
+        use vk::Format as F;
+        let want: [(FeatureId, &[vk::Format]); 5] = [
+            (
+                TEXFORMAT_STENCIL8,
+                &[F::S8_UINT, F::D24_UNORM_S8_UINT, F::D32_SFLOAT_S8_UINT],
+            ),
+            (TEXFORMAT_DEPTH16_UNORM, &[F::D16_UNORM]),
+            (
+                TEXFORMAT_DEPTH24_PLUS,
+                &[F::X8_D24_UNORM_PACK32, F::D32_SFLOAT],
+            ),
+            (
+                TEXFORMAT_DEPTH24_PLUS_STENCIL8,
+                &[F::D24_UNORM_S8_UINT, F::D32_SFLOAT_S8_UINT],
+            ),
+            (TEXFORMAT_DEPTH32_FLOAT_STENCIL8, &[F::D32_SFLOAT_S8_UINT]),
+        ];
+        for (key, candidates) in want {
+            assert!(candidates_of(key) == candidates, "{key:?}");
+        }
+        let rows = TEXTURE_FORMAT_TABLE
+            .iter()
+            .filter(|r| matches!(r.rule, FormatRule::DepthStencil { .. }))
+            .count();
+        assert_eq!(rows, 5);
+        assert!(
+            TEXTURE_FORMAT_TABLE
+                .iter()
+                .all(|r| r.feature
+                    != fandhe_silicon_core::texture_format_key::TEXFORMAT_DEPTH32_FLOAT)
+        );
+    }
+
+    #[test]
+    fn selection_follows_candidate_order() {
+        for key in [
+            TEXFORMAT_STENCIL8,
+            TEXFORMAT_DEPTH24_PLUS,
+            TEXFORMAT_DEPTH24_PLUS_STENCIL8,
+        ] {
+            let candidates = candidates_of(key);
+            // 先頭だけが持つ・先頭だけが持たない・どれも持たない・1 つずつ持つ。
+            for (i, expected) in candidates.iter().enumerate() {
+                let snapshot = capture_holding(&candidates[i..]);
+                let choices = snapshot.depth_stencil;
+                assert!(
+                    choices.selected_format(key) == Some(*expected),
+                    "{key:?} #{i}"
+                );
+                assert_eq!(value_of(Some(&snapshot), key), s2());
+            }
+            let only_last = capture_holding(&candidates[candidates.len() - 1..]);
+            assert!(
+                only_last.depth_stencil.selected_format(key) == candidates.last().copied(),
+                "{key:?}"
+            );
+            let none = capture_holding(&[]);
+            assert!(none.depth_stencil.choice_of(key) == Some(DepthStencilChoice::NoCandidate));
+            assert_eq!(value_of(Some(&none), key), unsupported());
+        }
+    }
+
+    #[test]
+    fn single_candidate_rows_do_not_substitute() {
+        use vk::Format as F;
+        let others = capture_holding(&[
+            F::S8_UINT,
+            F::D24_UNORM_S8_UINT,
+            F::X8_D24_UNORM_PACK32,
+            F::D32_SFLOAT,
+        ]);
+        assert_eq!(
+            value_of(Some(&others), TEXFORMAT_DEPTH16_UNORM),
+            unsupported()
+        );
+        assert_eq!(
+            value_of(Some(&others), TEXFORMAT_DEPTH32_FLOAT_STENCIL8),
+            unsupported()
+        );
+        let own = capture_holding(&[F::D16_UNORM, F::D32_SFLOAT_S8_UINT]);
+        assert_eq!(value_of(Some(&own), TEXFORMAT_DEPTH16_UNORM), s2());
+        assert_eq!(value_of(Some(&own), TEXFORMAT_DEPTH32_FLOAT_STENCIL8), s2());
+        assert!(own.depth_stencil.selected_format(TEXFORMAT_DEPTH16_UNORM) == Some(F::D16_UNORM));
+    }
+
+    #[test]
+    fn depth_stencil_values_are_s0_without_capture() {
+        for key in depth_keys() {
+            assert_eq!(value_of(None, key), s0());
+        }
+        // 候補を捕捉していない記録でも S0 になる。
+        let table_only = capture(vk::FormatFeatureFlags::DEPTH_STENCIL_ATTACHMENT);
+        for key in depth_keys() {
+            assert_eq!(value_of(Some(&table_only), key), s0());
+        }
+        for (i, p) in [(V1_0, V1_1), (V1_1, V1_0), (V1_1, V1_1 | (1 << 29))] {
+            assert!(
+                capture_format_features(i, p, captured_formats(), |_| {
+                    vk::FormatFeatureFlags::empty()
+                })
+                .is_none()
+            );
+        }
+    }
+
+    #[test]
+    fn values_follow_the_recorded_choice() {
+        use vk::Format as F;
+        let mut snapshot = capture_holding(&[F::D24_UNORM_S8_UINT]);
+        let again = capture_holding(&[F::D24_UNORM_S8_UINT]);
+        assert!(snapshot.depth_stencil == again.depth_stencil);
+        let before: Vec<_> = depth_keys()
+            .iter()
+            .map(|k| value_of(Some(&snapshot), *k))
+            .collect();
+        // 保持した bit が食い違っても、値は記録に従う。
+        for entry in &mut snapshot.entries[..snapshot.len] {
+            entry.1 = vk::FormatFeatureFlags::empty();
+        }
+        let after: Vec<_> = depth_keys()
+            .iter()
+            .map(|k| value_of(Some(&snapshot), *k))
+            .collect();
+        assert!(before == after);
+        assert_eq!(value_of(Some(&snapshot), TEXFORMAT_STENCIL8), s2());
+        assert!(
+            snapshot.depth_stencil.selected_format(TEXFORMAT_STENCIL8)
+                == Some(F::D24_UNORM_S8_UINT)
+        );
+    }
+
+    #[test]
+    fn depth_candidates_keep_only_their_bit_and_do_not_move_other_rows() {
+        let all = capture_all(vk::FormatFeatureFlags::from_raw(u32::MAX));
+        for (format, _) in DEPTH_STENCIL_CANDIDATES {
+            assert!(
+                all.features_of(format) == Some(vk::FormatFeatureFlags::DEPTH_STENCIL_ATTACHMENT)
+            );
+        }
+        let depth_only = capture_all(vk::FormatFeatureFlags::DEPTH_STENCIL_ATTACHMENT);
+        for row in sampled_rows() {
+            assert_eq!(value_of(Some(&depth_only), row.feature), unsupported());
+        }
+        let sampled = capture_all(vk::FormatFeatureFlags::SAMPLED_IMAGE);
+        for row in sampled_rows() {
+            assert_eq!(value_of(Some(&sampled), row.feature), s2());
+        }
+        for key in depth_keys() {
+            assert_eq!(value_of(Some(&sampled), key), unsupported());
+        }
+    }
+
+    #[test]
+    fn captured_formats_hold_each_candidate_once_within_the_slots() {
+        let formats: Vec<vk::Format> = captured_formats().collect();
+        for (format, _) in DEPTH_STENCIL_CANDIDATES {
+            assert_eq!(formats.iter().filter(|f| **f == format).count(), 1);
+        }
+        let mut unique = formats.clone();
+        unique.sort_by_key(|f| f.as_raw());
+        unique.dedup();
+        assert_eq!(unique.len(), formats.len());
+        assert!(unique.len() <= FORMAT_SLOTS);
+        let calls = Cell::new(0usize);
+        let read = |_| {
+            calls.set(calls.get() + 1);
+            vk::FormatFeatureFlags::empty()
+        };
+        let doubled = captured_formats().chain(captured_formats());
+        let snapshot = capture_format_features(V1_1, V1_1, doubled, read).expect("captured");
+        assert_eq!(calls.get(), formats.len());
+        assert_eq!(snapshot.len, formats.len());
+    }
+
+    #[test]
+    fn depth_stencil_texel_bytes_are_the_listed_values() {
+        use vk::Format as F;
+        let want = [
+            (F::S8_UINT, 1),
+            (F::D16_UNORM, 2),
+            (F::X8_D24_UNORM_PACK32, 4),
+            (F::D32_SFLOAT, 4),
+            (F::D24_UNORM_S8_UINT, 4),
+            (F::D32_SFLOAT_S8_UINT, 8),
+        ];
+        for (format, bytes) in want {
+            assert_eq!(depth_stencil_texel_bytes(format), Some(bytes));
+        }
+        assert_eq!(depth_stencil_texel_bytes(F::R8G8B8A8_UNORM), None);
+        assert_eq!(depth_stencil_texel_bytes(F::UNDEFINED), None);
+    }
+
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn depth_stencil_keys_pass_the_common_table_checks() {
+        use fandhe_silicon_core::capability_table_check::check_table_queries;
+        let keys = depth_keys();
+        for snapshot in [
+            None,
+            Some(capture_all(
+                vk::FormatFeatureFlags::DEPTH_STENCIL_ATTACHMENT,
+            )),
+            Some(capture_all(vk::FormatFeatureFlags::empty())),
+        ] {
+            let result = check_table_queries(&TEXTURE_FORMAT_TABLE, &keys, |rule: &FormatRule| {
+                let row = TEXTURE_FORMAT_TABLE
+                    .iter()
+                    .find(|r| r.rule == *rule)
+                    .expect("row of the rule");
+                value_of(snapshot.as_ref(), row.feature)
+            });
+            assert!(result.is_ok());
         }
     }
 

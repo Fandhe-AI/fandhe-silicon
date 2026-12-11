@@ -717,6 +717,63 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --l
 cargo test -p fandhe-silicon-contract --features backend-vulkan --test backend_vulkan_unsafe_count
 ```
 
+## 深度・ステンシル 5 形式の行と形式の選び（TASK-1328 の 2/6）
+
+`TEXTURE_FORMAT_TABLE` に 5 行（`Stencil8`・`Depth16Unorm`・`Depth24Plus`・`Depth24PlusStencil8`・`Depth32FloatStencil8`）を足し、表は 117 行になる。規則は `FormatRule::DepthStencil { candidates }`。`Depth32Float` の行は無い。
+
+### 値の決め方
+
+行ごとに、候補の形式を順に見て、optimal tiling の形式特性が `DEPTH_STENCIL_ATTACHMENT` を含む最初の形式を選ぶ。値は選びの記録だけから決める。
+
+| 鍵 | 候補（この順） |
+| -- | -------------- |
+| `Stencil8` | `S8_UINT`・`D24_UNORM_S8_UINT`・`D32_SFLOAT_S8_UINT` |
+| `Depth16Unorm` | `D16_UNORM` |
+| `Depth24Plus` | `X8_D24_UNORM_PACK32`・`D32_SFLOAT` |
+| `Depth24PlusStencil8` | `D24_UNORM_S8_UINT`・`D32_SFLOAT_S8_UINT` |
+| `Depth32FloatStencil8` | `D32_SFLOAT_S8_UINT` |
+
+| 状態 | 水準 | 理由 | 根拠 |
+| ---- | ---- | ---- | ---- |
+| 捕捉が無い（実効の版が 1.1 未満を含む）・その行の候補が捕捉に無い | `S0` | なし | なし |
+| 候補のどれかが bit を含み、選べた | `S2` | なし | `RuntimeApi` |
+| 捕捉が成り立ち、どの候補も bit を含まない | `Unsupported` | `NotSupported` | `RuntimeApi` |
+
+候補が 1 つの行（`Depth16Unorm`・`Depth32FloatStencil8`）は、ほかの形式が bit を持っていても選ばない。
+
+### 選びと記録
+
+`format_query::select_depth_stencil` が、捕捉した `FormatSnapshot` から 5 鍵の選び（`Selected(形式)`・`NoCandidate`・`NotCaptured`）を作る純粋な関数で、下位の API を呼ばない。`capture_format_features` が捕捉の最後に 1 回だけ呼び、結果を `FormatSnapshot` の欄に持つ。`query`・`query_ex` は `format_query_of` を通してこの記録だけを見て値を返し、選び直さない。形式は `pub(super)` の型で、公開の型には出ない。
+
+候補の 1 テクセルのバイト数は静的な表 `DEPTH_STENCIL_CANDIDATES`（`S8_UINT` 1・`D16_UNORM` 2・`X8_D24_UNORM_PACK32` 4・`D32_SFLOAT` 4・`D24_UNORM_S8_UINT` 4・`D32_SFLOAT_S8_UINT` 8）にあり、`depth_stencil_texel_bytes` で引く。
+
+### 捕捉
+
+`open_device` が渡す形式の一覧は `captured_formats()`（形式特性を読む行の形式のあとに、6 つの候補が決まった順で続く）。下位の呼び出しは既存の閉包 1 か所のままで、`unsafe` は増えない。保持する bit は、候補の形式では `DEPTH_STENCIL_ATTACHMENT` だけに絞る。保持の枠 `FORMAT_SLOTS` は表の行数に候補の数を足した大きさ。
+
+### device に触らない試験
+
+| 試験 | 確かめる内容 |
+| ---- | ------------ |
+| `depth_stencil_rows_are_five_with_the_listed_candidates` | 5 行の規則と候補の順、`Depth32Float` の行が無いこと |
+| `selection_follows_candidate_order` | 3 つの代替する行で、先頭が持つ・先頭が無く後ろが持つ・どれも持たない場合の選び |
+| `single_candidate_rows_do_not_substitute` | 候補が 1 つの 2 行が、ほかの形式の bit に影響されないこと |
+| `depth_stencil_values_are_s0_without_capture` | 捕捉が無い・候補を捕捉していない・版が 1.1 未満のときの `S0` |
+| `values_follow_the_recorded_choice` | 保持した bit が食い違っても値が記録に従うこと、同じ入力で同じ記録になること |
+| `depth_candidates_keep_only_their_bit_and_do_not_move_other_rows` | bit の絞りと、ほかの行の値が変わらないこと |
+| `captured_formats_hold_each_candidate_once_within_the_slots` | 候補が 1 回ずつで、枠に収まり、重ねて渡しても形式ごとに 1 回しか読まないこと |
+| `depth_stencil_texel_bytes_are_the_listed_values` | バイト数の表 |
+| `depth_stencil_keys_pass_the_common_table_checks` | 共通の表の検査が通ること |
+| `table_keys_are_the_listed_formats`・`common_table_checks_pass_for_every_capture_state` | 117 行の鍵の一致と、深度の記録の状態を足した共通の検査 |
+| `capability_of_routes_depth_stencil_keys` | `vulkan_capability_of` 越しの 5 鍵の値と、繰り返しても同じこと |
+
+確かめ方:
+
+```text
+cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --lib -- format_query capability_of_
+cargo test -p fandhe-silicon-contract --features backend-vulkan --test backend_vulkan_unsafe_count
+```
+
 ## `R64Uint`・`NV12`・`P010` の値の試験（TASK-1325 の 4/6）
 
 `R64Uint`・`NV12`・`P010` の 3 鍵の値を、device に触らない単体試験と、公開の口だけを呼ぶ device の要る試験で確かめる。
