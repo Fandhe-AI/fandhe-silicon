@@ -518,6 +518,7 @@ const CPU_RESOLVE_SAFETY: (&str, &[&str]) = (
         "sampleCount()",
         "settled_state",
         "settle_unsettled_resolves",
+        "resolve_dependency_sequences",
     ],
 );
 

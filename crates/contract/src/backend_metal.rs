@@ -11352,12 +11352,16 @@ struct ResolveSlot<B, R> {
     /// 項目の鍵になっている command buffer。持っている間は鍵が指す物が生きている。
     buffer: B,
     state: ResolveState<R>,
+    /// 確定の時点で、この解決が使う解決先か標本の入れ物を使っていた、先に確定した投入の command buffer。
+    /// 全部が GPU で終わるまで、解決（標本の読みと解決先への書き込み）は行わず、完了とも答えない。
+    deps: Vec<B>,
 }
 
 /// 列の分類 `observed` を、CPU の解決を済ませてから返す分類にする。
 ///
 /// 完了（`Completed`）のときだけ、その列の項目の予定を `run` に渡して 1 回だけ行う。`run` が `true` なら項目を外して `Completed`、
 /// `false` なら項目を失敗として残して `Failed`（以後も `Failed`）。失敗で終わった列の項目は書かずに外す。
+/// 完了でも、項目の `deps` が `deps_finished` で全部終わっていないうちは、書かずに `Pending` を返す（項目はそのまま残す）。
 /// 未完了ならそのまま返す。呼び出しは錠の中で行い、`run` が終わるまで同じ列を分類する別の呼び出しは待つので、
 /// `Completed` を返した後に、予定の書き込みが残ることは無い。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -11365,6 +11369,7 @@ fn settle_slot<K: std::hash::Hash + Eq, B, R>(
     slots: &mut HashMap<K, ResolveSlot<B, R>>,
     key: &K,
     observed: GroupState,
+    deps_finished: impl Fn(&[B]) -> bool,
     run: impl FnOnce(Vec<R>) -> bool,
 ) -> GroupState {
     match observed {
@@ -11377,6 +11382,9 @@ fn settle_slot<K: std::hash::Hash + Eq, B, R>(
             let Some(slot) = slots.get_mut(key) else {
                 return observed;
             };
+            if matches!(slot.state, ResolveState::Pending(_)) && !deps_finished(&slot.deps) {
+                return GroupState::Pending;
+            }
             match std::mem::replace(&mut slot.state, ResolveState::Failed) {
                 ResolveState::Failed => GroupState::Failed,
                 ResolveState::Pending(resolves) => {
@@ -11392,37 +11400,110 @@ fn settle_slot<K: std::hash::Hash + Eq, B, R>(
     }
 }
 
-/// まだ書いていない項目のうち、予定のどれかが `touches` に当たるものの command buffer を返す
-/// （投入の確定の前に、同じ標本の入れ物を使う前の投入だけ、完了を待って書かせるため）。
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn unsettled_buffers<K, B: Clone, R>(
-    slots: &HashMap<K, ResolveSlot<B, R>>,
-    touches: impl Fn(&R) -> bool,
-) -> Vec<B> {
-    slots
-        .values()
-        .filter(|slot| match &slot.state {
-            ResolveState::Pending(resolves) => resolves.iter().any(&touches),
-            ResolveState::Failed => false,
-        })
-        .map(|slot| slot.buffer.clone())
-        .collect()
-}
-
-/// `unsettled_buffers` のうち、完了を待てるもの（`waitable` が真）だけ。
+/// まだ書いていない項目のうち、予定のどれかが `touches` に当たり、完了を待てるものについて、待つ command buffer を返す。
 ///
-/// 確定していない（試験の保留中の）command buffer は完了が来ないので、待つ側（`settle_unsettled_resolves`）と
-/// 再試行の判定（`has_unsettled_resolves`）の両方が、この 1 つの関数で同じ条件を使う。
+/// 項目の command buffer と、その項目の `deps` のうち `finished` でないものを返す。項目の command buffer か、終わっていない
+/// 依存のどれかが待てない（`waitable` が偽。確定していない）項目は、完了が来ないので丸ごと外す。待つ側
+/// （`settle_unsettled_resolves`）と再試行の判定（`has_unsettled_resolves`）の両方が、この 1 つの関数で同じ条件を使う。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn waitable_unsettled_buffers<K, B: Clone, R>(
     slots: &HashMap<K, ResolveSlot<B, R>>,
     touches: impl Fn(&R) -> bool,
     waitable: impl Fn(&B) -> bool,
+    finished: impl Fn(&B) -> bool,
 ) -> Vec<B> {
-    unsettled_buffers(slots, touches)
-        .into_iter()
-        .filter(|buffer| waitable(buffer))
-        .collect()
+    let mut waiting = Vec::new();
+    for slot in slots.values() {
+        let ResolveState::Pending(resolves) = &slot.state else {
+            continue;
+        };
+        if !resolves.iter().any(&touches) {
+            continue;
+        }
+        let unfinished: Vec<&B> = slot.deps.iter().filter(|dep| !finished(dep)).collect();
+        if waitable(&slot.buffer) && unfinished.iter().all(|dep| waitable(dep)) {
+            waiting.push(slot.buffer.clone());
+            waiting.extend(unfinished.into_iter().cloned());
+        }
+    }
+    waiting
+}
+
+/// 鍵の項目がまだ書いていないとき、その項目の終わっていない依存のうち、完了を待てるものを返す。
+///
+/// 項目が無い・書き終えた・失敗した場合と、終わっていない依存に待てないもの（確定していない）が 1 つでもある場合は空
+/// （待てない依存は完了が来ないので、待たずに保留のままにする）。`wait_blocking` が、列の完了を待った後に呼ぶ。
+#[cfg_attr(
+    not(all(target_os = "macos", feature = "native-blocking-wait")),
+    allow(dead_code)
+)]
+fn pending_deps_to_wait<K: std::hash::Hash + Eq, B: Clone, R>(
+    slots: &HashMap<K, ResolveSlot<B, R>>,
+    key: &K,
+    finished: impl Fn(&B) -> bool,
+    waitable: impl Fn(&B) -> bool,
+) -> Vec<B> {
+    let Some(slot) = slots.get(key) else {
+        return Vec::new();
+    };
+    if !matches!(slot.state, ResolveState::Pending(_)) {
+        return Vec::new();
+    }
+    let unfinished: Vec<&B> = slot.deps.iter().filter(|dep| !finished(dep)).collect();
+    if unfinished.iter().all(|dep| waitable(dep)) {
+        unfinished.into_iter().cloned().collect()
+    } else {
+        Vec::new()
+    }
+}
+
+/// 解決が頼る、使っている投入の組の持ち主。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DepTarget {
+    /// 標本の入れ物を持つ問合せの組（識別子）。この組へ書く投入が先にあれば、その完了より前に標本を読めない。
+    QuerySet(u64),
+    /// 解決先のバッファ（識別子）。このバッファを GPU が読み書きする投入が先にあれば、その完了より前に書けない。
+    Buffer(u64),
+}
+
+/// 解決を含む投入が確定の時点で依存する、先の投入の通し番号を、小さい順に 1 回ずつ返す。
+///
+/// 依存になるのは、`targets` のどれかを使っている（`in_flight` が番号を返す）投入のうち、`is_finished` が偽のもの。
+/// この投入自身の番号 `own` は入れない。`targets` に無い持ち主だけを使う投入は依存にならない。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn resolve_dependency_sequences(
+    targets: &[DepTarget],
+    own: u64,
+    in_flight: impl Fn(DepTarget) -> Vec<u64>,
+    is_finished: impl Fn(u64) -> bool,
+) -> Vec<u64> {
+    let mut sequences: Vec<u64> = targets
+        .iter()
+        .flat_map(|target| in_flight(*target))
+        .filter(|sequence| *sequence != own && !is_finished(*sequence))
+        .collect();
+    sequences.sort_unstable();
+    sequences.dedup();
+    sequences
+}
+
+/// 新しい投入が使う標本の入れ物と、バッファの番地。前の投入の解決が済むのを待つ相手の判定に使う。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+struct ResolveTouch {
+    samples: Vec<usize>,
+    buffers: Vec<usize>,
+}
+
+impl ResolveTouch {
+    /// 前の投入の解決（標本の入れ物 `sample`・解決先 `dst`）が、新しい投入と競合するか。
+    ///
+    /// 同じ標本の入れ物へ書く投入と、解決先を GPU で読み書きする投入は、前の解決が済むまで確定しない。
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    fn conflicts(&self, sample: usize, dst: usize) -> bool {
+        self.samples.contains(&sample) || self.buffers.contains(&dst)
+    }
 }
 
 /// 書こうとして失敗した項目の鍵。`Drop` が callback を呼ぶ前に集め、その列を失敗として分類するのに使う。
@@ -12427,7 +12508,7 @@ mod query_set_tests {
 
     type Slots = HashMap<u32, ResolveSlot<u32, &'static str>>;
 
-    fn slots_with(sequence: u64) -> Slots {
+    fn slots_with_deps(sequence: u64, deps: Vec<u32>) -> Slots {
         let mut slots = Slots::new();
         slots.insert(
             1,
@@ -12435,23 +12516,38 @@ mod query_set_tests {
                 sequence,
                 buffer: 11,
                 state: ResolveState::Pending(vec!["a", "b"]),
+                deps,
             },
         );
         slots
+    }
+
+    fn slots_with(sequence: u64) -> Slots {
+        slots_with_deps(sequence, Vec::new())
+    }
+
+    fn all_finished(_: &[u32]) -> bool {
+        true
     }
 
     #[test]
     fn a_completed_group_runs_its_plan_once_before_reporting_completed() {
         let mut slots = slots_with(3);
         let mut seen = Vec::new();
-        let state = settle_slot(&mut slots, &1, GroupState::Completed, |plan| {
-            seen = plan;
-            true
-        });
+        let state = settle_slot(
+            &mut slots,
+            &1,
+            GroupState::Completed,
+            all_finished,
+            |plan| {
+                seen = plan;
+                true
+            },
+        );
         assert_eq!(state, GroupState::Completed);
         assert_eq!(seen, vec!["a", "b"]);
         assert!(slots.is_empty());
-        let again = settle_slot(&mut slots, &1, GroupState::Completed, |_| {
+        let again = settle_slot(&mut slots, &1, GroupState::Completed, all_finished, |_| {
             panic!("a settled group must not run again")
         });
         assert_eq!(again, GroupState::Completed);
@@ -12461,33 +12557,166 @@ mod query_set_tests {
     fn unsettled_buffers_that_cannot_be_waited_on_are_left_out() {
         // 確定していない（待てない）command buffer は、待つ側にも再試行の判定にも入らない。
         let slots = slots_with(3);
-        assert!(waitable_unsettled_buffers(&slots, |_| true, |_| false).is_empty());
+        let finished = |_: &u32| true;
+        assert!(waitable_unsettled_buffers(&slots, |_| true, |_| false, finished).is_empty());
         assert_eq!(
-            waitable_unsettled_buffers(&slots, |_| true, |b| *b == 11),
+            waitable_unsettled_buffers(&slots, |_| true, |b| *b == 11, finished),
             vec![11]
         );
-        assert!(waitable_unsettled_buffers(&slots, |r| *r == "c", |_| true).is_empty());
+        assert!(waitable_unsettled_buffers(&slots, |r| *r == "c", |_| true, finished).is_empty());
+    }
+
+    #[test]
+    fn a_completed_group_stays_pending_until_every_dependency_is_finished() {
+        // 依存（先に確定した別の投入）が GPU で終わるまで、書かず、完了とも答えない。項目は残る。
+        let mut slots = slots_with_deps(3, vec![21, 22]);
+        let state = settle_slot(
+            &mut slots,
+            &1,
+            GroupState::Completed,
+            |deps| deps.iter().all(|dep| *dep == 21),
+            |_| panic!("a group with an unfinished dependency must not run"),
+        );
+        assert_eq!(state, GroupState::Pending);
+        assert!(slots.contains_key(&1), "the plan is kept");
+        let mut seen = Vec::new();
+        let state = settle_slot(
+            &mut slots,
+            &1,
+            GroupState::Completed,
+            all_finished,
+            |plan| {
+                seen = plan;
+                true
+            },
+        );
+        assert_eq!(state, GroupState::Completed);
+        assert_eq!(seen, vec!["a", "b"]);
+    }
+
+    #[test]
+    fn a_failed_group_does_not_wait_for_its_dependencies() {
+        let mut slots = slots_with_deps(3, vec![21]);
+        let state = settle_slot(
+            &mut slots,
+            &1,
+            GroupState::Failed,
+            |_| false,
+            |_| panic!("a failed group must not run"),
+        );
+        assert_eq!(state, GroupState::Failed);
+        assert!(slots.is_empty());
+    }
+
+    #[test]
+    fn unfinished_dependencies_are_waited_for_with_the_group_itself() {
+        let slots = slots_with_deps(3, vec![21, 22]);
+        let finished = |b: &u32| *b == 21;
+        assert_eq!(
+            waitable_unsettled_buffers(&slots, |_| true, |_| true, finished),
+            vec![11, 22],
+            "the finished dependency is not waited for"
+        );
+        assert_eq!(
+            pending_deps_to_wait(&slots, &1, finished, |_| true),
+            vec![22]
+        );
+        assert!(pending_deps_to_wait(&slots, &2, finished, |_| true).is_empty());
+    }
+
+    #[test]
+    fn a_dependency_that_is_not_enqueued_is_never_waited_for_and_the_group_stays_pending() {
+        // 確定していない依存は完了が来ない。待たず（待ちの一覧にも再試行の判定にも入れず）、項目は保留のまま残る。
+        let slots = slots_with_deps(3, vec![21, 22]);
+        let finished = |_: &u32| false;
+        let waitable = |b: &u32| *b != 22;
+        assert!(waitable_unsettled_buffers(&slots, |_| true, waitable, finished).is_empty());
+        assert!(pending_deps_to_wait(&slots, &1, finished, waitable).is_empty());
+        let mut slots = slots;
+        let state = settle_slot(
+            &mut slots,
+            &1,
+            GroupState::Completed,
+            |_| false,
+            |_| panic!("must not run"),
+        );
+        assert_eq!(state, GroupState::Pending);
+        assert!(slots.contains_key(&1));
+    }
+
+    #[test]
+    fn dependencies_are_the_unfinished_earlier_users_of_the_set_and_the_destination() {
+        let in_flight = |target: DepTarget| match target {
+            DepTarget::QuerySet(1) => vec![3, 4],
+            DepTarget::Buffer(7) => vec![4, 5, 9],
+            // 解決が使わない組とバッファを使う投入。
+            DepTarget::QuerySet(2) => vec![6],
+            DepTarget::Buffer(8) => vec![2],
+            _ => Vec::new(),
+        };
+        let targets = [DepTarget::QuerySet(1), DepTarget::Buffer(7)];
+        // 同じ組を使う前の投入（3・4）と、同じ解決先を使う前の投入（4・5・9）の和。重なりは 1 つ。自分（9）と別の持ち主（6・2）は入らない。
+        assert_eq!(
+            resolve_dependency_sequences(&targets, 9, in_flight, |_| false),
+            vec![3, 4, 5]
+        );
+        // 終わっている投入は依存にならない。
+        assert_eq!(
+            resolve_dependency_sequences(&targets, 9, in_flight, |used| used == 4),
+            vec![3, 5]
+        );
+        // 関係しない持ち主だけを使う投入は依存にならない。
+        assert!(
+            resolve_dependency_sequences(
+                &[DepTarget::QuerySet(3), DepTarget::Buffer(10)],
+                9,
+                in_flight,
+                |_| false
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_later_submission_waits_for_an_unsettled_resolve_on_a_shared_set_or_destination() {
+        let touch = ResolveTouch {
+            samples: vec![100],
+            buffers: vec![200],
+        };
+        // 同じ標本の入れ物へ書く投入と、解決先を GPU で使う投入は待つ。
+        assert!(touch.conflicts(100, 999));
+        assert!(touch.conflicts(999, 200));
+        // どちらも使わない投入は待たない。
+        assert!(!touch.conflicts(999, 998));
+        assert!(!ResolveTouch::default().conflicts(100, 200));
     }
 
     #[test]
     fn a_pending_group_writes_nothing_and_keeps_its_plan() {
         let mut slots = slots_with(3);
-        let state = settle_slot(&mut slots, &1, GroupState::Pending, |_| {
+        let state = settle_slot(&mut slots, &1, GroupState::Pending, all_finished, |_| {
             panic!("a pending group must not run")
         });
         assert_eq!(state, GroupState::Pending);
-        assert_eq!(unsettled_buffers(&slots, |_| true), vec![11]);
+        let finished = |_: &u32| true;
+        assert_eq!(
+            waitable_unsettled_buffers(&slots, |_| true, |_| true, finished),
+            vec![11]
+        );
         assert!(
-            unsettled_buffers(&slots, |r| *r == "c").is_empty(),
+            waitable_unsettled_buffers(&slots, |r| *r == "c", |_| true, finished).is_empty(),
             "only the touched sets"
         );
-        assert_eq!(unsettled_buffers(&slots, |r| *r == "b"), vec![11]);
+        assert_eq!(
+            waitable_unsettled_buffers(&slots, |r| *r == "b", |_| true, finished),
+            vec![11]
+        );
     }
 
     #[test]
     fn a_failed_group_drops_its_plan_without_running_it() {
         let mut slots = slots_with(3);
-        let state = settle_slot(&mut slots, &1, GroupState::Failed, |_| {
+        let state = settle_slot(&mut slots, &1, GroupState::Failed, all_finished, |_| {
             panic!("a failed group must not run")
         });
         assert_eq!(state, GroupState::Failed);
@@ -12497,17 +12726,19 @@ mod query_set_tests {
     #[test]
     fn a_failed_write_turns_the_group_into_failed_and_stays_failed() {
         let mut slots = slots_with(3);
-        let state = settle_slot(&mut slots, &1, GroupState::Completed, |_| false);
+        let state = settle_slot(&mut slots, &1, GroupState::Completed, all_finished, |_| {
+            false
+        });
         assert_eq!(state, GroupState::Failed);
         assert!(
-            unsettled_buffers(&slots, |_| true).is_empty(),
+            waitable_unsettled_buffers(&slots, |_| true, |_| true, |_| true).is_empty(),
             "no retry, no wait"
         );
         assert_eq!(
             failed_slot_keys(&slots),
             std::collections::HashSet::from([1])
         );
-        let again = settle_slot(&mut slots, &1, GroupState::Completed, |_| {
+        let again = settle_slot(&mut slots, &1, GroupState::Completed, all_finished, |_| {
             panic!("a failed write is not retried")
         });
         assert_eq!(again, GroupState::Failed);
@@ -15820,6 +16051,8 @@ mod imp {
         precheck_native_run,
     };
     #[cfg(feature = "native-blocking-wait")]
+    use super::pending_deps_to_wait;
+    #[cfg(feature = "native-blocking-wait")]
     use super::span_of;
     use super::sweep_stale_table;
     #[cfg(feature = "native-blocking-wait")]
@@ -15841,14 +16074,15 @@ mod imp {
         remove_issued, retire, split_record_segments, take_next,
     };
     use super::{
-        CpuResolveStep, QuerySetEntry, QuerySetFacts, QuerySetOperand, QuerySetProbe,
+        CpuResolveStep, DepTarget, QuerySetEntry, QuerySetFacts, QuerySetOperand, QuerySetProbe,
         QuerySetSupport, QuerySetTable, ResolveRange, ResolveSlot, ResolveSpan, ResolveState,
-        SampleBufferFailure, TimestampSamplePass, WrittenIndices, capture_query_support,
-        check_no_write_after_resolve, check_recorded_query_sets, check_recorded_resolve_sets,
-        check_resolve_record, check_submission_resolves, check_timestamp_record,
-        create_query_set_with, decode_ticks, encode_ticks, encode_timestamp_sample, fail_if_listed,
-        failed_slot_keys, plan_cpu_resolve, prune_slots, query_period, settle_slot,
-        touched_query_set_ids, waitable_unsettled_buffers,
+        ResolveTouch, SampleBufferFailure, TimestampSamplePass, WrittenIndices,
+        capture_query_support, check_no_write_after_resolve, check_recorded_query_sets,
+        check_recorded_resolve_sets, check_resolve_record, check_submission_resolves,
+        check_timestamp_record, create_query_set_with, decode_ticks, encode_ticks,
+        encode_timestamp_sample, fail_if_listed, failed_slot_keys, plan_cpu_resolve, prune_slots,
+        query_period, resolve_dependency_sequences, settle_slot, touched_query_set_ids,
+        waitable_unsettled_buffers,
     };
     #[cfg(feature = "graphics")]
     use super::{
@@ -17843,6 +18077,10 @@ mod imp {
         /// 区間と解決先の位置。範囲の添字の順。
         steps: Vec<CpuResolveStep>,
         dst: MetalBuffer,
+        /// 解決先のバッファの識別子。確定の時点で、解決先を使っていた先の投入を依存にするのに使う。
+        dst_id: u64,
+        /// 標本の入れ物を持つ問合せの組の識別子。確定の時点で、同じ組へ書いていた先の投入を依存にするのに使う。
+        query_set_id: u64,
         /// 投入を払い出したときの device の世代。今の世代と違う（ロストを挟んだ）投入の解決は書かない。
         generation: u64,
     }
@@ -17855,14 +18093,34 @@ mod imp {
         Retained::as_ptr(buffer) as usize
     }
 
+    /// バッファの鍵。参照の指す先の番地で、前の投入の解決先と新しい投入が使うバッファが同じ物かの照合に使う。
+    /// 解決の予定が `Retained` を持つので、予定がある間は別のバッファに再利用されない。
+    fn buffer_key(buffer: &MetalBuffer) -> usize {
+        Retained::as_ptr(buffer) as usize
+    }
+
     /// 標本の入れ物の鍵。参照の指す先の番地で、組の表と解決の予定が同じ入れ物を持つかの照合に使う。
     fn sample_key(sample_buffer: &MetalSampleBuffer) -> usize {
         Retained::as_ptr(sample_buffer) as usize
     }
 
+    /// command buffer が GPU で終わっている（完了かエラー）か。終わっていれば、その投入の GPU の読み書きは済んでいる。
+    fn dep_finished(buffer: &CommandBuffer) -> bool {
+        matches!(
+            buffer.status(),
+            MTLCommandBufferStatus::Completed | MTLCommandBufferStatus::Error
+        )
+    }
+
+    /// command buffer の完了を待てるか。確定していない（`NotEnqueued`。試験で保留した）ものは完了が来ないので待たない。
+    fn dep_waitable(buffer: &CommandBuffer) -> bool {
+        buffer.status() != MTLCommandBufferStatus::NotEnqueued
+    }
+
     /// 標本の入れ物の `first..first + count` を CPU から読み、標本 1 つ 8 バイトの並びのまま返す。読めなければ `None`。
     ///
-    /// 標本を書いた投入が完了と確かめられた後にだけ呼ぶ（`MetalDevice::settled_state`）。
+    /// 標本を書いた投入が完了と確かめられ、さらに、その解決を含む投入が確定の時点で依存した先の投入（同じ標本の入れ物へ書く投入と、
+    /// 解決先を使う投入）が全部 GPU で終わった後にだけ呼ぶ（`MetalDevice::settled_state` が `deps` を確かめる）。
     fn read_sample_range(
         sample_buffer: &MetalSampleBuffer,
         first: usize,
@@ -17876,7 +18134,10 @@ mod imp {
         // 標本の入れ物の個数以内と、この関数の中で確かめた。記録の時点にも `validate_query_resolve` が組の個数以内を確かめている。
         // 標本の入れ物は引数の `Retained` が保ち、呼び出しの間は生きている。読むのは、標本を書いた投入が完了と確かめられた後に限る。
         // 呼び出しは `settled_state` が列の分類で完了を見てから行い、診断の試験は `wait_blocking` で完了まで待った後に行うので、
-        // GPU が書き終えている。同じ入れ物へ書く後の投入は、確定の前に `settle_unsettled_resolves` が読み終わるまで待たせる。
+        // GPU が書き終えている。加えて `settled_state` は、解決を含む投入が確定の時点で依存した先の投入（同じ標本の入れ物へ書く
+        // 投入と解決先を使う投入。`resolve_dependency_sequences` が選ぶ）が全部 GPU で終わるまで、この読みを行わず完了と答えない。
+        // 先に確定した別の投入が標本の入れ物へ書いている間に読むことは無い。同じ入れ物へ書く後の投入は、確定の前に
+        // `settle_unsettled_resolves` が読み終わるまで待たせる。
         // 戻り値の `NSData` は呼び出しが複製した値で、標本の入れ物の中身を指さない。
         let data = unsafe { sample_buffer.resolveCounterRange(NSRange::new(first, count)) }?;
         Some(data.to_vec())
@@ -18193,6 +18454,8 @@ mod imp {
                         sample_buffer: set.sample_buffer.clone(),
                         steps,
                         dst: get(dst)?,
+                        dst_id: dst.buffer_id,
+                        query_set_id: id,
                         generation,
                     });
                 }
@@ -18372,9 +18635,14 @@ mod imp {
             }
             // ロストを挟んだ投入は、利用者には `Lost` が返る。完了と見えても書かない。
             let now = self.current_generation();
-            settle_slot(&mut slots, &resolve_key(first), observed, |resolves| {
-                write_cpu_resolves(&resolves, now).is_some()
-            })
+            // 解決を含む投入の command buffer が完了でも、依存の投入が GPU で終わるまでは書かず、`Pending` を返す。
+            settle_slot(
+                &mut slots,
+                &resolve_key(first),
+                observed,
+                |deps| deps.iter().all(dep_finished),
+                |resolves| write_cpu_resolves(&resolves, now).is_some(),
+            )
         }
 
         /// 解決の表の錠を取る。表は壊れない更新だけなので、汚れていても中身を使う。錠の順では葉。
@@ -18384,57 +18652,76 @@ mod imp {
 
         /// 解決の予定を持つ前の投入のうち、CPU の解決が済んでいないものの完了を待って、解決を済ませる。
         ///
-        /// `sample_ptrs` が `Some` のときは、その標本の入れ物（`sample_key`）を使う予定を持つ投入だけを待つ。`None` は全部。
-        /// 標本の入れ物は投入をまたいで共有するので、前の投入の値を読む前に、新しい投入が同じ入れ物へ書いてはならない。
-        /// そのため新しい command buffer を確定する前に、錠を取る前に呼ぶ（確定の前の直列化）。別の入れ物だけを使う投入は待たない。
-        /// 確定していない（試験の保留中の）command buffer は待たない。
-        fn settle_unsettled_resolves(&self, sample_ptrs: Option<&[usize]>) {
+        /// `touch` が `Some` のときは、その標本の入れ物を使う予定を持つ投入と、その `buffers`（解決先）を使う予定を持つ投入だけを
+        /// 待つ。`None` は全部。標本の入れ物は投入をまたいで共有するので、前の投入の値を読む前に、新しい投入が同じ入れ物へ
+        /// 書いてはならない。前の解決先も、CPU が書く前に新しい投入が GPU で読み書きしてはならない（書いた値を CPU の書き込みが
+        /// 上書きしうる）。そのため新しい command buffer を確定する前に、錠を取る前に呼ぶ（確定の前の直列化）。
+        /// 待つのは項目の command buffer と、その項目が確定の時点で依存した先の投入のうち終わっていないもの。
+        /// 確定していない（試験の保留中の）command buffer は、項目のも依存のも待たない（項目は保留のまま残る）。
+        fn settle_unsettled_resolves(&self, touch: Option<&ResolveTouch>) {
             loop {
                 let waiting = self.waitable_unsettled(|resolve| {
-                    sample_ptrs
-                        .is_none_or(|ptrs| ptrs.contains(&sample_key(&resolve.sample_buffer)))
+                    touch.is_none_or(|touch| {
+                        touch
+                            .conflicts(sample_key(&resolve.sample_buffer), buffer_key(&resolve.dst))
+                    })
                 });
-                let mut waited = false;
-                for buffer in waiting {
-                    buffer.waitUntilCompleted();
-                    waited = true;
-                    self.observe_group(&[buffer]);
-                }
-                if !waited {
+                if waiting.is_empty() {
                     return;
+                }
+                for buffer in &waiting {
+                    buffer.waitUntilCompleted();
+                }
+                for buffer in &waiting {
+                    self.observe_group(std::slice::from_ref(buffer));
                 }
             }
         }
 
-        /// 錠の中で呼ぶ確認。`sample_ptrs` の標本の入れ物を使う、まだ書いていない前の投入が残っているか。待たない。
-        fn has_unsettled_resolves(&self, sample_ptrs: &[usize]) -> bool {
+        /// 錠の中で呼ぶ確認。`touch` と競合する、まだ書いていない前の投入が残っているか。待たない。
+        fn has_unsettled_resolves(&self, touch: &ResolveTouch) -> bool {
             !self
                 .waitable_unsettled(|resolve| {
-                    sample_ptrs.contains(&sample_key(&resolve.sample_buffer))
+                    touch.conflicts(sample_key(&resolve.sample_buffer), buffer_key(&resolve.dst))
                 })
                 .is_empty()
         }
 
-        /// 完了を待てる（確定済みの）まだ書いていない項目の command buffer。待つ側と再試行の判定が同じ条件を使う。
+        /// 完了を待てる（確定済みの）まだ書いていない項目の command buffer と、その依存。待つ側と再試行の判定が同じ条件を使う。
         fn waitable_unsettled(
             &self,
             touches: impl Fn(&CpuResolve) -> bool,
         ) -> Vec<Retained<ProtocolObject<dyn MTLCommandBuffer>>> {
-            waitable_unsettled_buffers(&self.lock_cpu_resolves(), touches, |buffer| {
-                buffer.status() != MTLCommandBufferStatus::NotEnqueued
-            })
+            waitable_unsettled_buffers(
+                &self.lock_cpu_resolves(),
+                touches,
+                dep_waitable,
+                dep_finished,
+            )
         }
 
-        /// 投入が触れる組の標本の入れ物の鍵を並べる。表に無い組は無視する（投入の本体が拒む）。組の表の錠は一時的に取る。
-        fn touched_sample_keys(&self, records: &[Vec<EncoderRecord>]) -> Vec<usize> {
+        /// 投入が触れる標本の入れ物と、バッファ（解決先を含む）の鍵を並べる。表に無いものは無視する（投入の本体が拒む）。
+        /// バッファの表の錠と組の表の錠は、順に一時的に取る。
+        fn touched_resolve_keys(&self, records: &[Vec<EncoderRecord>]) -> ResolveTouch {
             let segments: Vec<Vec<RecordSegment>> =
                 records.iter().cloned().map(split_record_segments).collect();
+            let buffer_ids = touched_buffer_ids(&segments);
+            let buffers = {
+                let table = self.lock_buffers();
+                buffer_ids
+                    .iter()
+                    .filter_map(|id| table.map.get(id))
+                    .map(|entry| buffer_key(&entry.buffer))
+                    .collect()
+            };
             let ids = touched_query_set_ids(&segments);
             let sets = self.lock_query_sets();
-            ids.iter()
+            let samples = ids
+                .iter()
                 .filter_map(|id| sets.map.get(id))
                 .map(|entry| sample_key(&entry.sample_buffer))
-                .collect()
+                .collect();
+            ResolveTouch { samples, buffers }
         }
 
         /// 確定する投入の解決の予定を、その command buffer の項目として登録する。確定の前に呼ぶ。
@@ -18444,6 +18731,7 @@ mod imp {
             sequence: u64,
             watermark: u64,
             resolves: Vec<CpuResolve>,
+            deps: Vec<CommandBuffer>,
         ) {
             let mut slots = self.lock_cpu_resolves();
             prune_slots(&mut slots, watermark);
@@ -18453,6 +18741,7 @@ mod imp {
                     sequence,
                     buffer: buffer.clone(),
                     state: ResolveState::Pending(resolves),
+                    deps,
                 },
             );
         }
@@ -18596,14 +18885,13 @@ mod imp {
         ) -> Result<SubmitToken, ContractError> {
             // 前の投入の CPU の解決が済んでいないまま、新しい command buffer を確定しない（確定の前の直列化）。
             // 錠を取る前に済ませる。ほかのスレッドが挟まる分は、`commit_records_inner` が錠の中でもう一度済ませる。
-            // 待つのは、この投入が使う組と同じ標本の入れ物の解決だけ。確定した後に別のスレッドが挟まった分は、
+            // 待つのは、この投入が使う組と同じ標本の入れ物の解決と、この投入が使うバッファを解決先にする解決だけ。確定した後に別のスレッドが挟まった分は、
             // `commit_records_inner` が錠の中で確かめ、残っていれば錠を放して、ここから待ち直す。
-            let sample_ptrs = self.touched_sample_keys(&records);
+            let touch = self.touched_resolve_keys(&records);
             loop {
-                self.settle_unsettled_resolves(Some(&sample_ptrs));
+                self.settle_unsettled_resolves(Some(&touch));
                 let retry = std::cell::Cell::new(false);
-                let result =
-                    self.commit_records_inner(generation, records.clone(), &sample_ptrs, &retry);
+                let result = self.commit_records_inner(generation, records.clone(), &touch, &retry);
                 if !retry.get() {
                     return result;
                 }
@@ -18615,7 +18903,7 @@ mod imp {
             &self,
             generation: u64,
             records: Vec<Vec<EncoderRecord>>,
-            sample_ptrs: &[usize],
+            touch: &ResolveTouch,
             retry: &std::cell::Cell<bool>,
         ) -> Result<SubmitToken, ContractError> {
             // 標本を取る記録があるときだけ、最小のカーネルのパイプラインを、ほかの錠を取る前に 1 回だけ用意する
@@ -18725,7 +19013,7 @@ mod imp {
             }
 
             // 別のスレッドが確定した、同じ標本の入れ物の解決が残っていれば、錠の中では待たずに、何も確定せず返して待ち直させる。
-            if self.has_unsettled_resolves(sample_ptrs) {
+            if self.has_unsettled_resolves(touch) {
                 retry.set(true);
                 return Err(ContractError::BackendFailure {
                     op: "submit",
@@ -18823,13 +19111,49 @@ mod imp {
             // 失敗しうる処理はここまで。確定の前に、投入済みの表と、使う各バッファの使っている投入の組へ登録する。
             // ここより前で戻ったときは何も確定しておらず、登録も通し番号も進めていない。確定していない列は
             // 終わっていないとして扱われるので、登録と確定の間に「使っていない」と答えることは無い。
+            // 解決の完了の観測が待つ先の投入。解決先と標本の入れ物を、これまでに使っていた終わっていない投入（確定の前の登録の前の組）。
+            let deps = if cpu_resolves.is_empty() {
+                Vec::new()
+            } else {
+                let targets: Vec<DepTarget> = cpu_resolves
+                    .iter()
+                    .flat_map(|resolve| {
+                        [
+                            DepTarget::QuerySet(resolve.query_set_id),
+                            DepTarget::Buffer(resolve.dst_id),
+                        ]
+                    })
+                    .collect();
+                resolve_dependency_sequences(
+                    &targets,
+                    sequence,
+                    |target| match target {
+                        DepTarget::QuerySet(id) => sets
+                            .map
+                            .get(&id)
+                            .map(|entry| entry.in_flight.sequences.clone())
+                            .unwrap_or_default(),
+                        DepTarget::Buffer(id) => buffers
+                            .map
+                            .get(&id)
+                            .map(|entry| entry.in_flight.sequences.clone())
+                            .unwrap_or_default(),
+                    },
+                    |used| subs.is_finished(used, |group| self.group_state_settled(group)),
+                )
+                .into_iter()
+                .filter_map(|used| subs.pending.get(&used))
+                .flatten()
+                .cloned()
+                .collect()
+            };
             subs.next_sequence = next;
             subs.pending.insert(sequence, vec![buffer.clone()]);
             subs.attach_armed_failure(sequence);
             // 失敗にする仕込みを取った投入は、完了と見えても失敗として扱うので、解決は書かない。
             if !cpu_resolves.is_empty() && !subs.armed.contains_key(&sequence) {
                 // 確定の前に登録する。完了と見える列は、この項目を済ませてからでないと利用者に返らない。
-                self.register_cpu_resolves(&buffer, sequence, subs.watermark, cpu_resolves);
+                self.register_cpu_resolves(&buffer, sequence, subs.watermark, cpu_resolves, deps);
             }
             for id in touched_ids {
                 if let Some(entry) = buffers.map.get_mut(&id) {
@@ -19128,6 +19452,19 @@ mod imp {
             if let Some(group) = &group {
                 for buffer in group {
                     buffer.waitUntilCompleted();
+                }
+                // 解決を含む投入は、依存の投入が GPU で終わるまで完了と答えないので、それも待つ（確定していない依存は待たない）。
+                let deps = match group.first() {
+                    Some(first) => pending_deps_to_wait(
+                        &self.lock_cpu_resolves(),
+                        &resolve_key(first),
+                        dep_finished,
+                        dep_waitable,
+                    ),
+                    None => Vec::new(),
+                };
+                for dep in &deps {
+                    dep.waitUntilCompleted();
                 }
             }
             // 時刻を書くのは `wait_blocking(None)` だけ（書くかどうかは `complete_wait` が決める）。
@@ -20263,9 +20600,13 @@ mod imp {
             // `upload` は `&mut BufferEntry` を表の錠の中で借り、表の錠と投入の錠の中で `check_not_in_use` が確かめてから書く。
             // ゼロ化は、`free` と `release_finished` が同じ判定（`InFlightUses::in_use`）で確かめてから、
             // 表から外して単独で所有した項目に対して行う。投入の完了の後の CPU の解決は、解決を含む投入が完了と確かめられた
-            // 分類（`settled_state`）の中で、解決の表の錠を握ったまま書く。その投入が解決先を使った投入として解決先の
-            // `in_flight` に載っているので、解決先を読み書きする経路（`check_not_in_use`・`free`・`release_finished`・
-            // 後の投入の確定）は、同じ分類を通って書き終わるまで待つか、書き終わる前は使用中として拒む。
+            // 分類（`settled_state`）の中で、解決の表の錠を握ったまま書く。その分類は、解決を含む投入の command buffer の完了に加えて、
+            // 確定の時点で解決先か同じ標本の入れ物を使っていた先の投入（`resolve_dependency_sequences` が選び、項目の `deps` に持つ）が
+            // 全部 GPU で終わるまで書かず `Pending` を返す。先に確定した別の投入の GPU の読み書きと、この書き込みは重ならない。
+            // 逆に、書き終わっていない解決の解決先を GPU で使う後の投入は、確定の前に `settle_unsettled_resolves` が
+            // 書き終わるまで待たせ、確定の錠の中の `has_unsettled_resolves` が残りを見つければ確定せず待ち直させる。
+            // 解決先を読み書きするそのほかの経路（`check_not_in_use`・`free`・`release_finished`）は、同じ分類を通って書き終わるまで
+            // 待つか、書き終わる前は使用中として拒む。
             // `bytes` は呼び出し側の借用した領域で、Metal の領域とは重ならない。
             unsafe {
                 core::ptr::copy_nonoverlapping(bytes.as_ptr(), base.add(offset), bytes.len());
