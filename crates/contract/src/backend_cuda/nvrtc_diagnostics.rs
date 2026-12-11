@@ -1,8 +1,6 @@
 //! NVRTC のコンパイルのログから診断の一覧を作る純粋な部品（TASK-541）。
 //! device にも NVRTC にも触れず、文字列だけを解析する。
 
-#![cfg_attr(not(test), allow(dead_code))]
-
 use fandhe_silicon_core::compile_diagnostic::{CompileDiagnostic, DiagnosticSeverity};
 
 /// ログに `Error` の行が無いときの、ログが空のメッセージ。
