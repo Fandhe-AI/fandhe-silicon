@@ -1230,6 +1230,19 @@ fn is_turbofish_call(s: &[u8], i: usize) -> bool {
     let mut depth = 0usize;
     while p < s.len() {
         match s[p] {
+            // 型引数の中のコメント・文字列・文字の `<`・`>` は数えない。
+            b'/' if matches!(s.get(p + 1), Some(b'/' | b'*')) => {
+                p = skip_ws_and_comments(s, p);
+                continue;
+            }
+            b'"' => {
+                p = skip_string(s, p);
+                continue;
+            }
+            b'\'' => {
+                p = skip_quote(s, p);
+                continue;
+            }
             b'<' => depth += 1,
             // `->` の `>` は閉じではない。
             b'>' if p > 0 && s[p - 1] != b'-' => {
@@ -2692,6 +2705,12 @@ const C: &str = r"c";
     fn marks_count_turbofish_only_when_called() {
         let src = b"let f = render_x::<T>; let g = render_y::<Vec<T>> /* c */ (1); let h = render_z::<fn() -> u8>();";
         assert_eq!(count_assembly_marks(src), marks(0, 0, 2));
+    }
+
+    #[test]
+    fn marks_count_turbofish_with_symbols_in_comments_and_literals() {
+        let src = b"render_a::<T /* > */>(); render_b::<T // >\n>(); render_c::<[u8; { b'>' as usize }]>(); render_d::<Foo<\">\">>();";
+        assert_eq!(count_assembly_marks(src), marks(0, 0, 4));
     }
 
     #[test]
