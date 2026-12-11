@@ -50,9 +50,34 @@ cargo clippy -p fandhe-silicon-contract --all-targets --features backend-vulkan,
 
 確かめ方は上の「確かめ方」と同じコマンドで、device に触らない 2 件が通り、ignored が 4 件になる（`--ignored` は付けない）。
 
+## 存在しないハンドルを束縛した M=0 の拒否と C5〜C8 のあふれ（3/4）
+
+GEMM の宣言（`m=1`・`k=n=2`）を共通の入力にする。slot 0〜2 は `F32`（stride `[2, 1]`・alignment 4）で shape は `[1, 2]`・`[2, 2]`・`[1, 2]`、slot 3 は `U32`・shape `[3]`・stride `[1]`・alignment 0。パイプラインは `PipelineHandle::__backend_new(1, 1)` の値。slot 0 のハンドルは、64 バイトのバッファの世代・device の識別子・大きさ・用途を継ぎ、識別子だけを `u64::MAX` にして `BufferHandle::__backend_new` で作った存在しないハンドル。slot 1・2 は実のバッファ。定数は slot 3 に 12 バイト（`[1, 2, 2]` のネイティブ順）、dispatch の次元は `[1, 1, 1]`、スレッドは `[16, 16, 1]`。
+
+違反の呼び出しは包み越しで、戻りの全文・包みの数 0・包まない queue の戻りとの一致を照らす。いずれも device の要る試験で、ignore 属性付き。
+
+| 試験 | 入力 | 照らす値 |
+| ---- | ---- | -------- |
+| `operand_c8_rejects_a_zero_row_declaration_bound_to_a_missing_buffer_handle` | slot 0・2 の shape を `[0, 2]`、定数 `[0, 2, 2]` | `C8: slot 0: shape contains a zero-length dimension` |
+| `operand_c5_rejects_a_misaligned_offset_bound_to_a_missing_buffer_handle` | slot 0 の束縛の offset 4、宣言の alignment 16 | `C5: slot 0: offset (4) is not a multiple of alignment (16)` |
+| `operand_c6_rejects_a_constant_length_mismatch_with_a_missing_buffer_handle` | slot 3 の定数が 8 バイト・16 バイト（別々の呼び出し） | `C6: slot 3: constant byte length (8) differs from expected bytes (12)`・`(16)` の同形 |
+| `operand_c7_rejects_undeclared_and_repeated_slots_with_a_missing_buffer_handle` | 宣言に無い slot 5 の束縛・slot 0 の束縛の重なり・宣言に無い slot 6 の定数・slot 3 の定数の重なり | `C7: slot 5: binding slot is not declared`・`C7: slot 0: binding slot is passed more than once`・`C7: slot 6: constant slot is not declared`・`C7: slot 3: constant slot is passed more than once` |
+| `operand_c8_rejects_an_overflowing_size_bound_to_a_missing_buffer_handle` | slot 0 の shape `[u64::MAX, 2]` | `C8: slot 0: required byte size overflows u64` |
+
+陽性対照として、各試験の最後に同じ存在しないハンドルを slot 0 に束縛した `m=1` の宣言を通す。共通の層の検査を通って包みの数が 1 になり、戻りは先頭 `C` と数字の `InvalidArgument` ではない（内側の `dispatch_ex` の戻りの文言は固定しない）。
+
+出力の行は、試験ごとに次の形で標準出力へ出る。
+
+```text
+dispatch-checked op=<gemm-m0|c5|c6|c7|c8-overflow> code=<C5|C6|C7|C8> dispatch_ex_calls=0
+```
+
+確かめ方は上の「確かめ方」と同じコマンドで、device に触らない 2 件が通り、ignored が 9 件になる（`--ignored` は付けない）。
+
 ## 段
 
 | 段 | Issue | 内容 |
 | -- | ----- | ---- |
 | 1/4 | #4830 | 数える包み・device に触らない試験・device の要る陽性対照 |
 | 2/4 | #4831 | 容量不足の束縛の C4・上限を 1 バイト超える宣言の C8・上限ちょうどの宣言 |
+| 3/4 | #4832 | 存在しないハンドルを束縛した M=0 の C8・C5・C6・C7・あふれの C8 と陽性対照 |
