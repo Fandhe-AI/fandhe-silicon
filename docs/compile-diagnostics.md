@@ -298,3 +298,30 @@ CUDA C の入力を NVRTC でコンパイルし、診断の一覧を返す。パ
 cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda::compile_diagnostics_tests
 cargo clippy -p fandhe-silicon-contract --all-targets --features backend-cuda -- -D warnings
 ```
+
+## CUDA の device の要る試験（TASK-541 の 3/4）
+
+| 所在 | 内容 |
+| ---- | ---- |
+| `crates/contract/tests/backend_cuda_compile_diagnostics.rs` | 公開の `Device` の `compute()` 越しに `compile_diagnostics` を呼ぶ試験。`required-features = backend-cuda, fault-injection` |
+
+| 試験 | 確かめること |
+| ---- | ------------ |
+| `uncompilable_cuda_c_returns_error_diagnostics` | 文法の誤り・未宣言の識別子の CUDA C は `Ok` で、一覧が空でなく `Error` を含み、メッセージが空でない |
+| `missing_header_returns_error_diagnostics` | 探索先なしの `CudaC` で見つからないヘッダを include すると `Ok` で `Error` を含む |
+| `valid_cuda_c_returns_an_empty_list` | 正しい CUDA C は `Ok` の空の一覧 |
+| `header_with_include_path_returns_an_empty_list` | 環境変数 `FANDHE_CUDA_INCLUDE_DIR` の探索先を `CudaCWithOptions` で渡すと、ヘッダを読む CUDA C は `Ok` の空の一覧（環境変数が無いときは panic する） |
+| `nul_bytes_are_invalid_argument` | 入口名・ソースに NUL を含むと `InvalidArgument` |
+| `unsupported_inputs_are_rejected_without_a_list` | `Ptx`・`Wgsl` は `Unsupported { op: "compile_diagnostics" }`、`SpirV` は `ArtifactRejected { kind: "unsupported-input" }` |
+| `duplicate_slots_are_invalid_argument` | slot の重複した配置は `InvalidArgument` |
+| `lost_device_returns_device_lost` | ロストの後は正しい CUDA C でも壊れた CUDA C でも `DeviceLost`（`generation` は device と等しい） |
+| `diagnostics_leave_no_handle_behind` | 診断を呼んだ後に作るパイプラインの handle の番号が、診断を呼んでいない device と等しい |
+| `outcome_name_maps_each_result_shape`・`diagnostic_line_handles_location_and_multibyte_messages` | 結果を名前にする部品と出力の行の部品（device に触らない） |
+
+出力は `case=<名前> outcome=<名前>` と、診断ごとの 1 行
+`diagnostic=<番号> severity=<Error|Warning|Info> location=<行:列:offset:長さ|none> message=<最初の行の頭 80 字>`。
+
+```sh
+cargo test -p fandhe-silicon-contract --features backend-cuda,fault-injection --test backend_cuda_compile_diagnostics
+cargo test -p fandhe-silicon-contract --features backend-cuda,fault-injection --test backend_cuda_compile_diagnostics -- --ignored
+```
