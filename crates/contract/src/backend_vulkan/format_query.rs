@@ -1733,4 +1733,239 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn etc2_and_eac_keys_are_the_ten_constants() {
+        use CoreFormat as F;
+        use fandhe_silicon_core::texture_format_key::{self as k, TEXTURE_FORMAT_QUERY_KEYS};
+        let expected = [
+            (F::Etc2Rgb8Unorm, k::TEXFORMAT_ETC2_RGB8_UNORM),
+            (F::Etc2Rgb8UnormSrgb, k::TEXFORMAT_ETC2_RGB8_UNORM_SRGB),
+            (F::Etc2Rgb8A1Unorm, k::TEXFORMAT_ETC2_RGB8_A1_UNORM),
+            (F::Etc2Rgb8A1UnormSrgb, k::TEXFORMAT_ETC2_RGB8_A1_UNORM_SRGB),
+            (F::Etc2Rgba8Unorm, k::TEXFORMAT_ETC2_RGBA8_UNORM),
+            (F::Etc2Rgba8UnormSrgb, k::TEXFORMAT_ETC2_RGBA8_UNORM_SRGB),
+            (F::EacR11Unorm, k::TEXFORMAT_EAC_R11_UNORM),
+            (F::EacR11Snorm, k::TEXFORMAT_EAC_R11_SNORM),
+            (F::EacRg11Unorm, k::TEXFORMAT_EAC_RG11_UNORM),
+            (F::EacRg11Snorm, k::TEXFORMAT_EAC_RG11_SNORM),
+        ];
+        let formats: Vec<CoreFormat> = expected.iter().map(|(f, _)| *f).collect();
+        assert_eq!(keys_of(&formats), expected.to_vec());
+        assert_eq!(etc2_keys(), expected.map(|(_, key)| key).to_vec());
+        for (_, key) in expected {
+            assert!(TEXTURE_FORMAT_QUERY_KEYS.contains(&key), "{key:?}");
+            let rows: Vec<_> = TEXTURE_FORMAT_TABLE
+                .iter()
+                .filter(|r| r.feature == key)
+                .collect();
+            assert_eq!(rows.len(), 1, "{key:?}");
+            assert!(rows[0].rule == FormatRule::Compression(CompressionKind::Etc2));
+        }
+    }
+
+    #[test]
+    fn astc_keys_are_the_forty_two_core_constants_split_by_channel() {
+        use fandhe_silicon_core::texture_format::{AstcBlock, AstcChannel};
+        use fandhe_silicon_core::texture_format_key::{
+            TEXTURE_FORMAT_QUERY_KEYS, TEXTURE_FORMAT_ROWS,
+        };
+        use std::collections::HashSet;
+        let listed: Vec<_> = TEXTURE_FORMAT_ROWS
+            .iter()
+            .filter(|r| r.row == "Astc")
+            .flat_map(|r| r.keys.iter())
+            .collect();
+        assert_eq!(listed.len(), 42);
+        let ldr: HashSet<FeatureId> = astc_ldr_keys().into_iter().collect();
+        let hdr: HashSet<FeatureId> = astc_hdr_keys().into_iter().collect();
+        assert_eq!((ldr.len(), hdr.len()), (28, 14));
+        assert!(ldr.is_disjoint(&hdr));
+        let all: HashSet<FeatureId> = listed.iter().map(|k| k.key).collect();
+        assert!(all == ldr.union(&hdr).copied().collect::<HashSet<_>>());
+        for &block in AstcBlock::all() {
+            for &channel in AstcChannel::all() {
+                let format = CoreFormat::Astc { block, channel };
+                let found: Vec<_> = listed.iter().filter(|k| k.format == format).collect();
+                assert_eq!(found.len(), 1, "{format:?}");
+                let key = found[0].key;
+                assert!(TEXTURE_FORMAT_QUERY_KEYS.contains(&key), "{key:?}");
+                let rows: Vec<_> = TEXTURE_FORMAT_TABLE
+                    .iter()
+                    .filter(|r| r.feature == key)
+                    .collect();
+                assert_eq!(rows.len(), 1, "{key:?}");
+                let kind = if channel == AstcChannel::Hdr {
+                    CompressionKind::AstcHdr
+                } else {
+                    CompressionKind::AstcLdr
+                };
+                assert!(rows[0].rule == FormatRule::Compression(kind), "{key:?}");
+            }
+        }
+    }
+
+    #[test]
+    // Hdr の 14 鍵の値は欄 astc_hdr だけで決まり、ほかの欄・形式の捕捉に影響されない。
+    fn astc_hdr_values_match_the_astc_hdr_field_in_every_state() {
+        let snapshots = [
+            None,
+            Some(capture(vk::FormatFeatureFlags::SAMPLED_IMAGE)),
+            Some(capture(vk::FormatFeatureFlags::empty())),
+            Some(capture(without_sampled_image())),
+        ];
+        for mask in 0..8u8 {
+            for (astc_hdr, expected) in [
+                (None, s0()),
+                (Some(false), unsupported()),
+                (Some(true), s2()),
+            ] {
+                let c = Some(CompressionFeatures {
+                    bc: mask & 1 != 0,
+                    etc2: mask & 2 != 0,
+                    astc_ldr: mask & 4 != 0,
+                    astc_hdr,
+                });
+                for formats in &snapshots {
+                    for key in astc_hdr_keys() {
+                        assert_eq!(
+                            format_query_of(formats.as_ref(), c, key),
+                            Some(expected),
+                            "{key:?}"
+                        );
+                        assert_eq!(format_query_of(formats.as_ref(), None, key), Some(s0()));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    // 版の門から取り出した捕捉を通しで当て、Hdr の値だけが門に従い、ETC2・LDR は物理 device の機能に従う。
+    fn version_gates_reach_the_hdr_values() {
+        const V1_2: u32 = (1 << 22) | (2 << 12);
+        const V1_3: u32 = (1 << 22) | (3 << 12);
+        let physical = vk::PhysicalDeviceFeatures {
+            texture_compression_etc2: vk::TRUE,
+            texture_compression_astc_ldr: vk::FALSE,
+            ..Default::default()
+        };
+        for (version, ext, feature, expected) in [
+            (V1_0, true, true, s0()),
+            (V1_1, false, true, unsupported()),
+            (V1_2, false, true, unsupported()),
+            (V1_1, true, true, s2()),
+            (V1_2, true, false, unsupported()),
+            (V1_3, false, true, s2()),
+            (V1_3, true, false, unsupported()),
+        ] {
+            let (cap, _, _) = capture_hdr(version, version, Ok(ext), feature);
+            let cap = cap.expect("capture");
+            let c = Some(compression_features_of(&physical, cap.supported));
+            for key in astc_hdr_keys() {
+                assert_eq!(format_query_of(None, c, key), Some(expected), "{key:?}");
+            }
+            for key in etc2_keys() {
+                assert_eq!(format_query_of(None, c, key), Some(s2()), "{key:?}");
+            }
+            for key in astc_ldr_keys() {
+                assert_eq!(
+                    format_query_of(None, c, key),
+                    Some(unsupported()),
+                    "{key:?}"
+                );
+            }
+        }
+    }
+
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn etc2_eac_astc_keys_pass_the_common_table_checks() {
+        use fandhe_silicon_core::capability_table_check::{check_table_keys, check_table_queries};
+        use fandhe_silicon_core::texture_format_key::TEXTURE_FORMAT_QUERY_KEYS;
+        let mut keys = etc2_keys();
+        keys.extend(astc_ldr_keys());
+        keys.extend(astc_hdr_keys());
+        let rows: Vec<FeatureRow<FormatRule>> = TEXTURE_FORMAT_TABLE
+            .iter()
+            .filter(|r| keys.contains(&r.feature))
+            .copied()
+            .collect();
+        assert_eq!(rows.len(), 52);
+        assert!(check_table_keys(&rows, TEXTURE_FORMAT_QUERY_KEYS).is_ok());
+        let formats = [
+            None,
+            Some(capture(vk::FormatFeatureFlags::SAMPLED_IMAGE)),
+            Some(capture(vk::FormatFeatureFlags::BLIT_SRC)),
+        ];
+        let mut compressions = vec![None];
+        for mask in 0..16u8 {
+            for hdr in [Some(mask & 8 != 0), None] {
+                compressions.push(Some(CompressionFeatures {
+                    bc: mask & 1 != 0,
+                    etc2: mask & 2 != 0,
+                    astc_ldr: mask & 4 != 0,
+                    astc_hdr: hdr,
+                }));
+            }
+        }
+        for compression in compressions {
+            for state in &formats {
+                let result =
+                    check_table_queries(&TEXTURE_FORMAT_TABLE, &keys, |rule: &FormatRule| {
+                        let row = TEXTURE_FORMAT_TABLE
+                            .iter()
+                            .find(|r| r.rule == *rule)
+                            .expect("row of the rule");
+                        format_query_of(state.as_ref(), compression, row.feature).expect("row")
+                    });
+                assert!(result.is_ok());
+            }
+        }
+    }
+
+    #[test]
+    // 形式特性の 43 行は圧縮の状態に影響されず、BC は bc だけに従い、行の無い鍵は None。
+    fn existing_rows_keep_their_values_for_every_etc2_and_astc_state() {
+        let snapshots = [
+            None,
+            Some(capture(vk::FormatFeatureFlags::SAMPLED_IMAGE)),
+            Some(capture(vk::FormatFeatureFlags::empty())),
+            Some(capture(without_sampled_image())),
+        ];
+        let unlisted: Vec<FeatureId> =
+            fandhe_silicon_core::texture_format_key::TEXTURE_FORMAT_QUERY_KEYS
+                .iter()
+                .copied()
+                .filter(|key| !TEXTURE_FORMAT_TABLE.iter().any(|r| r.feature == *key))
+                .collect();
+        for mask in 0..8u8 {
+            for astc_hdr in [None, Some(false), Some(true)] {
+                let c = Some(CompressionFeatures {
+                    bc: mask & 1 != 0,
+                    etc2: mask & 2 != 0,
+                    astc_ldr: mask & 4 != 0,
+                    astc_hdr,
+                });
+                for formats in &snapshots {
+                    let formats = formats.as_ref();
+                    for row in sampled_rows() {
+                        assert_eq!(
+                            format_query_of(formats, c, row.feature),
+                            format_query_of(formats, None, row.feature),
+                            "{:?}",
+                            row.feature
+                        );
+                    }
+                    let bc = if mask & 1 != 0 { s2() } else { unsupported() };
+                    for key in bc_keys() {
+                        assert_eq!(format_query_of(formats, c, key), Some(bc), "{key:?}");
+                    }
+                    for &key in &unlisted {
+                        assert_eq!(format_query_of(formats, c, key), None, "{key:?}");
+                    }
+                }
+            }
+        }
+    }
 }

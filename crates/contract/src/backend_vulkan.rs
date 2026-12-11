@@ -5259,6 +5259,124 @@ mod tests {
         }
     }
 
+    /// ASTC の Hdr の行は欄 `astc_hdr` だけで決まり、ETC2・LDR の行は影響を受けない。
+    #[test]
+    fn capability_of_returns_astc_hdr_values_from_the_capture() {
+        use format_query::CompressionKind as K;
+        let s0: QueryTriple = (CapabilityLevel::S0, None, None);
+        let s2: QueryTriple = (
+            CapabilityLevel::S2,
+            None,
+            Some(CapabilityEvidence::RuntimeApi),
+        );
+        let no: QueryTriple = (
+            CapabilityLevel::Unsupported,
+            Some(UnsupportedReason::NotSupported),
+            Some(CapabilityEvidence::RuntimeApi),
+        );
+        for s in snapshots().into_iter().flatten() {
+            let mut hdr_rows = 0;
+            for (astc_hdr, expected) in [(None, s0), (Some(false), no), (Some(true), s2)] {
+                let snap = CapabilitySnapshot {
+                    compression: Some(format_query::CompressionFeatures {
+                        bc: true,
+                        etc2: true,
+                        astc_ldr: true,
+                        astc_hdr,
+                    }),
+                    ..s
+                };
+                hdr_rows = 0;
+                for row in &format_query::TEXTURE_FORMAT_TABLE {
+                    let want = match row.rule {
+                        format_query::FormatRule::Compression(K::AstcHdr) => {
+                            hdr_rows += 1;
+                            expected
+                        }
+                        format_query::FormatRule::Compression(K::Etc2 | K::AstcLdr) => s2,
+                        _ => continue,
+                    };
+                    assert_eq!(triple(vulkan_capability_of(Some(&snap), row.feature)), want);
+                }
+            }
+            assert_eq!(hdr_rows, 14);
+            let none = CapabilitySnapshot {
+                compression: None,
+                ..s
+            };
+            for row in &format_query::TEXTURE_FORMAT_TABLE {
+                if matches!(row.rule, format_query::FormatRule::Compression(K::AstcHdr)) {
+                    assert_eq!(triple(vulkan_capability_of(Some(&none), row.feature)), s0);
+                }
+            }
+        }
+    }
+
+    /// 拡張名は、捕捉が拡張を要るとしたときだけ有効にする拡張の列に入る。
+    #[test]
+    fn hdr_extension_is_named_only_when_the_capture_needs_it() {
+        let hdr = vk::EXT_TEXTURE_COMPRESSION_ASTC_HDR_NAME.as_ptr();
+        let atomic = vk::EXT_SHADER_ATOMIC_FLOAT_NAME.as_ptr();
+        for minor in 0..=3u32 {
+            let version = vk::make_api_version(0, 1, minor, 0);
+            for listed in [false, true] {
+                for feature in [false, true] {
+                    let cap =
+                        format_query::capture_astc_hdr(version, version, || Ok(listed), || feature)
+                            .expect("capture");
+                    if cap.needs_extension {
+                        assert_eq!(cap.supported, Some(true));
+                        assert!(minor < 3);
+                    }
+                    if minor == 0 || minor == 3 {
+                        assert!(!cap.needs_extension);
+                    }
+                    let names = device_extension_names(false, cap.needs_extension);
+                    assert_eq!(names.contains(&hdr), cap.needs_extension);
+                    let names = device_extension_names(true, cap.needs_extension);
+                    assert_eq!(names[0], atomic);
+                    assert_eq!(names.contains(&hdr), cap.needs_extension);
+                }
+            }
+        }
+    }
+
+    /// 圧縮の 3 つの機能と `draw_indirect_first_instance` の 16 通りで、有効にする欄が物理 device の同じ欄だけに従う。
+    #[test]
+    fn enabled_features_follow_each_compression_field_independently() {
+        for mask in 0..16u8 {
+            let on = |bit: u8| mask & bit != 0;
+            let supported = vk::PhysicalDeviceFeatures {
+                draw_indirect_first_instance: vk::Bool32::from(on(1)),
+                texture_compression_bc: vk::Bool32::from(on(2)),
+                texture_compression_etc2: vk::Bool32::from(on(4)),
+                texture_compression_astc_ldr: vk::Bool32::from(on(8)),
+                robust_buffer_access: vk::TRUE,
+                geometry_shader: vk::TRUE,
+                ..Default::default()
+            };
+            let enabled = enabled_features(&supported);
+            assert_eq!(enabled.draw_indirect_first_instance, on(1));
+            assert_eq!(enabled.texture_compression_bc, on(2));
+            assert_eq!(enabled.texture_compression_etc2, on(4));
+            assert_eq!(enabled.texture_compression_astc_ldr, on(8));
+            let written = to_vk_features(enabled);
+            assert_eq!(
+                written.draw_indirect_first_instance,
+                vk::Bool32::from(on(1))
+            );
+            assert_eq!(written.texture_compression_bc, vk::Bool32::from(on(2)));
+            assert_eq!(written.texture_compression_etc2, vk::Bool32::from(on(4)));
+            assert_eq!(
+                written.texture_compression_astc_ldr,
+                vk::Bool32::from(on(8))
+            );
+            assert_eq!(written.robust_buffer_access, vk::FALSE);
+            assert_eq!(written.geometry_shader, vk::FALSE);
+            assert_eq!(written.shader_float64, vk::FALSE);
+        }
+    }
+
     /// BC 系の行は物理 device の機能の真偽だけで決まり、形式の捕捉に影響されない。
     #[test]
     fn capability_of_returns_the_bc_values_from_the_compression_feature() {
