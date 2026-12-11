@@ -50,6 +50,8 @@ pub(super) struct Features2Plan {
     pub(super) atomic_float: bool,
     /// `VkPhysicalDeviceTextureCompressionASTCHDRFeatures`。版が 1.3 以上、または拡張の一覧で確かめた後にだけ立てる。
     pub(super) astc_hdr: bool,
+    /// `VkPhysicalDeviceShaderImageAtomicInt64FeaturesEXT`。拡張の一覧で確かめた後にだけ立てる。
+    pub(super) image_int64_atomic: bool,
 }
 
 impl Features2Plan {
@@ -65,6 +67,15 @@ impl Features2Plan {
             #[cfg(feature = "vulkan-shader-arith")]
             atomic_float: false,
             astc_hdr: true,
+            image_int64_atomic: false,
+        }
+    }
+
+    /// 64 ビット整数の image atomic の構造体だけを読む範囲。
+    pub(super) fn image_int64_atomic_only() -> Self {
+        Self {
+            image_int64_atomic: true,
+            ..Self::default()
         }
     }
 
@@ -80,6 +91,7 @@ impl Features2Plan {
             #[cfg(feature = "vulkan-shader-arith")]
             atomic_float: false,
             astc_hdr: false,
+            image_int64_atomic: false,
         }
     }
 }
@@ -96,11 +108,12 @@ pub(super) struct Features2Read {
     #[cfg(feature = "vulkan-shader-arith")]
     pub(super) shader_buffer_float32_atomic_add: bool,
     pub(super) texture_compression_astc_hdr: bool,
+    pub(super) shader_image_int64_atomics: bool,
 }
 
 /// `plan` で立てた項目を 1 回の `vkGetPhysicalDeviceFeatures2` で読む。
 /// 実効の版が 1.1 未満なら何も呼ばず、1.2 core の項目は版が 1.2 未満なら落とす。
-/// 拡張に属する項目（`atomic_float`・`astc_hdr`）は、呼び出し側が門を通したときだけ立てる。
+/// 拡張に属する項目（`atomic_float`・`astc_hdr`・`image_int64_atomic`）は、呼び出し側が門を通したときだけ立てる。
 /// 読む項目が無ければ呼ばない。
 pub(super) fn read_features2(
     instance: &ash::Instance,
@@ -149,6 +162,11 @@ pub(super) fn read_features2(
         features2 = features2.push_next(&mut hdr);
         any = true;
     }
+    let mut int64 = vk::PhysicalDeviceShaderImageAtomicInt64FeaturesEXT::default();
+    if plan.image_int64_atomic {
+        features2 = features2.push_next(&mut int64);
+        any = true;
+    }
     if !any {
         return read;
     }
@@ -173,6 +191,8 @@ pub(super) fn read_features2(
     }
     read.texture_compression_astc_hdr =
         plan.astc_hdr && hdr.texture_compression_astc_hdr == vk::TRUE;
+    read.shader_image_int64_atomics =
+        plan.image_int64_atomic && int64.shader_image_int64_atomics == vk::TRUE;
     read
 }
 
@@ -184,6 +204,17 @@ mod tests {
         vk::ExtensionProperties::default()
             .extension_name(n)
             .expect("short name")
+    }
+
+    #[test]
+    fn image_int64_atomic_only_sets_just_its_own_item() {
+        let plan = Features2Plan::image_int64_atomic_only();
+        assert!(plan.image_int64_atomic);
+        assert!(!plan.astc_hdr);
+        let none = Features2Plan::default();
+        assert!(!none.image_int64_atomic && !none.astc_hdr);
+        assert!(!Features2Plan::astc_hdr_only().image_int64_atomic);
+        assert!(!Features2Read::default().shader_image_int64_atomics);
     }
 
     #[test]

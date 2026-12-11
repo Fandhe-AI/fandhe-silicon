@@ -613,3 +613,54 @@ $ cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support -
 $ gh run view 48772303586 --json conclusion,headSha,event,headBranch
 {"conclusion":"success","event":"push","headBranch":"main","headSha":"51e7684edff517b16c96d69298eda1d65caf2d67"}
 ```
+
+## `R64Uint` の行と機能の有効化（TASK-1325 の 2/6）
+
+`R64Uint` の 1 鍵（`texformat:R64Uint`）の行を、別の表 `TEXTURE_FORMAT_TABLE` に足した（規則 `FormatRule::Int64ImageAtomic`。表は 110 行）。
+
+### 値の決め方
+
+値は 3 つの捕捉が全部そろうかで決める。拡張 `VK_EXT_shader_image_atomic_int64` を物理 device が持つこと、機能 `shaderImageInt64Atomics` が真であること、`VK_FORMAT_R64_UINT` の optimal tiling の形式特性が `STORAGE_IMAGE` と `STORAGE_IMAGE_ATOMIC` の両方を含むこと。
+
+| 状態 | 水準 | 理由 | 根拠 |
+| ---- | ---- | ---- | ---- |
+| 形式特性の捕捉が無い・機能の捕捉が無い（実効の版が 1.1 未満を含む） | `S0` | なし | なし |
+| 3 つがそろう | `S2` | なし | `RuntimeApi` |
+| 捕捉が成り立ち、拡張が無い・機能が偽・どちらかの bit が無い | `Unsupported` | `NotSupported` | `RuntimeApi` |
+
+### 捕捉
+
+`format_query::capture_image_int64_atomic` が、実効の版と 2 つの閉包から `Option<bool>` を作り、`CompressionFeatures` の欄 `image_int64_atomic` に入れる。
+
+| 実効の版 | 動き |
+| -------- | ---- |
+| 1.1 未満（variant が 0 以外を含む） | どちらの閉包も呼ばず `None` |
+| 1.1 以上 | 拡張の一覧を 1 回取る。拡張があるときだけ機能を 1 回読み、無ければ `Some(false)`。一覧の取得の失敗は `vk_failure` で写した `Err` |
+
+形式特性の捕捉は、既存の `capture_format_features` の形式の一覧に `R64_UINT` を足して行う。保持する bit は形式の行が読む bit だけに絞る（`SampledImage` の行は `SAMPLED_IMAGE`、`R64Uint` の行は `STORAGE_IMAGE | STORAGE_IMAGE_ATOMIC`）。
+
+下位の呼び出しは `physical_features.rs` の `device_extensions` と `read_features2` の 1 か所ずつを通る。`Features2Plan` の欄 `image_int64_atomic` を立てると、`VkPhysicalDeviceShaderImageAtomicInt64FeaturesEXT` が鎖につながれ、読んだ値が `Features2Read` の `shader_image_int64_atomics` に入る。
+
+### 機能の有効化
+
+`open_device` は、拡張が一覧にあり機能が真と読めた device でだけ、`VkPhysicalDeviceShaderImageAtomicInt64FeaturesEXT` を `create_device` の `pNext` につなぎ、拡張名を `device_extension_names` の列に入れる。それ以外では構造体も拡張名も渡さない。`create_device` の `// SAFETY:` の文はこの組に合わせて直した。
+
+### device に触らない試験
+
+| 試験 | 確かめる内容 |
+| ---- | ------------ |
+| `r64_uint_row_follows_extension_feature_and_both_storage_bits` | 5 状態の値と、どちらかの捕捉が無いときの `S0` |
+| `r64_uint_row_ignores_bits_it_does_not_read` | 読まない bit が立っても値が変わらず、`SampledImage` の行が storage の bit に影響されない |
+| `table_formats_include_r64_uint_once` | 形式特性の捕捉の一覧に `R64_UINT` が 1 回だけ入る |
+| `image_int64_atomic_capture_gates_on_version_and_extension` | 版ごとの閉包の呼ばれ方・拡張が無いときに機能を読まないこと・一覧の失敗の `Err` |
+| `capability_of_returns_r64_uint_values_from_the_capture` | `vulkan_capability_of` 越しの `R64Uint` の値 |
+| `int64_image_atomic_extension_is_named_only_when_the_feature_is_read_true` | 拡張名が機能の真と読めたときだけ列に入ること |
+| `device_extension_names_covers_eight_combinations` | 拡張名の列の 8 通りの組 |
+| `image_int64_atomic_only_sets_just_its_own_item` | 読む範囲が自分の欄だけを立てること |
+
+確かめ方:
+
+```text
+cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --lib -- format_query capability_of_ device_extension_names int64 physical_features
+cargo test -p fandhe-silicon-contract --features backend-vulkan --test backend_vulkan_unsafe_count
+```
