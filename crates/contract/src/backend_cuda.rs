@@ -154,6 +154,7 @@ use fandhe_silicon_core::capability_requirement::{
     Requirement, check_requirements, merge_requirements,
 };
 use fandhe_silicon_core::capability_table::{FeatureRow, query_from_table};
+use fandhe_silicon_core::compile_diagnostic::CompileDiagnostic;
 use fandhe_silicon_core::device::{
     __backend_next_device_id, Device, DeviceDiagnostics, DeviceOwnership, DeviceProvider,
     DeviceRequest, Profile,
@@ -1796,7 +1797,7 @@ fn options_only(list: Vec<String>) -> CompileOptions {
     }
 }
 
-/// `compile_ptx_with_opts` を呼ぶ唯一の箇所。ライブラリが無ければ `Unsupported`。
+/// PTX を作る `compile_ptx_with_opts` の呼び出し口。ライブラリが無ければ `Unsupported`。
 fn run_nvrtc(source: &str, options: CompileOptions) -> Result<Ptx, ContractError> {
     if !nvrtc_library_present() {
         return Err(ContractError::Unsupported {
@@ -1806,6 +1807,118 @@ fn run_nvrtc(source: &str, options: CompileOptions) -> Result<Ptx, ContractError
     }
     guard_pipeline_panic(|| {
         cudarc::nvrtc::compile_ptx_with_opts(source, options).map_err(nvrtc_failure)
+    })
+}
+
+/// `create_pipeline` の `Unsupported` の操作名を `compile_diagnostics` に直す。ほかの値はそのまま返す。
+fn rename_unsupported_for_diagnostics(err: ContractError) -> ContractError {
+    match err {
+        ContractError::Unsupported {
+            op: "create_pipeline",
+            backend,
+        } => ContractError::Unsupported {
+            op: "compile_diagnostics",
+            backend,
+        },
+        other => other,
+    }
+}
+
+/// NVRTC の結果からコンパイルのログを取り出す。成功は `None`、`CompileError::CompileError` は
+/// `nvrtc` のコードが入力に原因のあるもの（`nvrtc_code_is_artifact_cause`）ならログ（UTF-8 でないバイトは置き換える）、
+/// メモリ不足・内部エラーなどの実行の障害とほかの失敗は `nvrtc_failure` の値の `Err`。
+fn nvrtc_log_outcome(result: Result<Ptx, CompileError>) -> Result<Option<String>, ContractError> {
+    match result {
+        Ok(_) => Ok(None),
+        Err(CompileError::CompileError { nvrtc, log, .. })
+            if nvrtc_code_is_artifact_cause(nvrtc.0) =>
+        {
+            Ok(Some(log.to_string_lossy().into_owned()))
+        }
+        Err(e) => Err(nvrtc_failure(e)),
+    }
+}
+
+/// コンパイルのログを取り出す NVRTC の呼び出し口。ライブラリが無ければ `Unsupported { op: "compile_diagnostics" }`、
+/// 呼び出しの panic は `BackendFailure`。
+fn run_nvrtc_log(source: &str, options: CompileOptions) -> Result<Option<String>, ContractError> {
+    if !nvrtc_library_present() {
+        return Err(ContractError::Unsupported {
+            op: "compile_diagnostics",
+            backend: BACKEND,
+        });
+    }
+    guard_pipeline_panic(|| {
+        nvrtc_log_outcome(cudarc::nvrtc::compile_ptx_with_opts(source, options))
+    })
+}
+
+/// `CudaCWithOptions` の欄から `CudaCOptions` を組み直す。`module_input` と `diagnostics_for_input` が共用する。
+fn cuda_c_options<'a>(
+    include_paths: &'a [&'a str],
+    fmad: bool,
+    seed: Option<u64>,
+) -> CudaCOptions<'a> {
+    let mut options = CudaCOptions::new()
+        .with_include_paths(include_paths)
+        .with_fmad(fmad);
+    if let Some(seed) = seed {
+        options = options.with_seed(seed);
+    }
+    options
+}
+
+/// `compile_diagnostics` の本体。device に触れず、NVRTC の呼び出し口を `compile` で受ける。
+/// 入力の分類、ソースと入口名の NUL、`slots` の重複、`CudaCWithOptions` の列の組み立ての順に照らし、
+/// 通れば `compile` を 1 回だけ呼ぶ。`compile` が `None`（成功）なら空の一覧、`Some(ログ)` なら `diagnostics_from_log` の一覧。
+/// `Ptx` の入力は `Unsupported { op: "compile_diagnostics" }`。
+fn diagnostics_for_input(
+    input: &PipelineInput<'_>,
+    layout: &BindingLayout,
+    capability: (i32, i32),
+    compile: impl FnOnce(&str, Option<Vec<String>>) -> Result<Option<String>, ContractError>,
+) -> Result<Vec<CompileDiagnostic>, ContractError> {
+    let accepted = classify_pipeline_input(input).map_err(rename_unsupported_for_diagnostics)?;
+    let (source, entry_point, options) = match accepted {
+        AcceptedInput::CudaC {
+            source,
+            entry_point,
+        } => (source, entry_point, None),
+        AcceptedInput::CudaCWithOptions {
+            source,
+            entry_point,
+            include_paths,
+            fmad,
+            seed,
+        } => (source, entry_point, Some((include_paths, fmad, seed))),
+        AcceptedInput::Ptx { .. } => {
+            return Err(ContractError::Unsupported {
+                op: "compile_diagnostics",
+                backend: BACKEND,
+            });
+        }
+    };
+    if source.contains('\0') {
+        return Err(ContractError::InvalidArgument(
+            "CUDA C source must not contain a NUL byte".to_string(),
+        ));
+    }
+    if entry_point.contains('\0') {
+        return Err(ContractError::InvalidArgument(
+            "entry point must not contain a NUL byte".to_string(),
+        ));
+    }
+    check_unique_slots(&layout.slots)?;
+    let list = match options {
+        None => None,
+        Some((include_paths, fmad, seed)) => Some(nvrtc_options(
+            capability,
+            &cuda_c_options(include_paths, fmad, seed),
+        )?),
+    };
+    Ok(match compile(source, list)? {
+        None => Vec::new(),
+        Some(log) => nvrtc_diagnostics::diagnostics_from_log(&log),
     })
 }
 
@@ -1834,12 +1947,7 @@ fn module_input<'a>(
             seed,
         } => {
             check_no_nul(source, entry_point)?;
-            let mut options = CudaCOptions::new()
-                .with_include_paths(include_paths)
-                .with_fmad(fmad);
-            if let Some(seed) = seed {
-                options = options.with_seed(seed);
-            }
+            let options = cuda_c_options(include_paths, fmad, seed);
             let list = nvrtc_options(capability, &options)?;
             Ok((compile(source, Some(list))?, entry_point))
         }
@@ -4147,6 +4255,24 @@ impl CudaDevice {
         Ok(ptx)
     }
 
+    /// コンパイルのログを取り出す NVRTC の呼び出し口。試験のビルドでは入った回数を 1 足し、保持した NVRTC の版を
+    /// `nvrtc_version_gate` で照らしてから呼ぶ。`options` が `None` なら device の capability だけの列、`Some` なら渡された列。
+    /// PTX は記録しない。`compile_diagnostics` が `diagnostics_for_input` を通して呼ぶ。
+    fn compile_log_with_nvrtc(
+        &self,
+        source: &str,
+        options: Option<Vec<String>>,
+    ) -> Result<Option<String>, ContractError> {
+        #[cfg(test)]
+        self.nvrtc_calls.fetch_add(1, Ordering::SeqCst);
+        nvrtc_version_gate(self.nvrtc_version).map_err(rename_unsupported_for_diagnostics)?;
+        let options = match options {
+            None => compile_options(self.compute_capability)?,
+            Some(list) => options_only(list),
+        };
+        run_nvrtc_log(source, options)
+    }
+
     /// probe の 1 行を試す。ソースを PTX にし、module を読み込み、入口の関数を取り出せれば真。
     /// module と function はその場で捨てる。`driver_result` を通さず、`compile_with_nvrtc` を呼ばない。
     fn try_probe_row(&self, row: &CudaProbeRow, capability: (i32, i32)) -> bool {
@@ -5892,6 +6018,27 @@ impl ComputeOps for CudaDevice {
         layout: &BindingLayout,
     ) -> Result<PipelineHandle, ContractError> {
         self.create_pipeline_requiring(input, layout, &[], None)
+    }
+
+    /// CUDA C をコンパイルして診断の一覧を返す。パイプラインは作らない。
+    ///
+    /// - 順: ロスト、入力の分類、ソースと入口名の NUL、slot の重複、`CudaCWithOptions` の列、NVRTC
+    /// - 戻り値: NVRTC のコンパイルの失敗は `Error` を含む一覧、成功は空の一覧
+    /// - エラー: `Ptx`・`Wgsl` は `Unsupported`、`Msl` 系・`SpirV`・`Dxil` は `ArtifactRejected`、NUL・slot の重複は
+    ///   `InvalidArgument`。NVRTC のコンパイルの失敗以外の失敗は `create_pipeline` と同じ値
+    fn compile_diagnostics(
+        &self,
+        input: PipelineInput<'_>,
+        layout: &BindingLayout,
+    ) -> Result<Vec<CompileDiagnostic>, ContractError> {
+        let _deliver = self.lost_delivery();
+        self.check_not_lost()?;
+        diagnostics_for_input(
+            &input,
+            layout,
+            self.compute_capability,
+            |source, options| self.compile_log_with_nvrtc(source, options),
+        )
     }
 
     /// 照らす順は、ロスト、宣言の誤り、入力の分類、`slots` の重複、能力、NUL のバイトと NVRTC。
@@ -14673,6 +14820,300 @@ mod cuda_c_options_input_tests {
                 }
             }
         }
+    }
+}
+
+/// `compile_diagnostics` の本体と NVRTC のログの取り出しの試験。device にも NVRTC にも触れない。
+#[cfg(test)]
+mod compile_diagnostics_tests {
+    use super::*;
+    use cudarc::nvrtc::result::NvrtcError;
+    use cudarc::nvrtc::sys::nvrtcResult;
+    use fandhe_silicon_core::compile_diagnostic::DiagnosticSeverity;
+    use fandhe_silicon_core::execution::{MslFloatFunctions, MslMathMode};
+    use std::cell::RefCell;
+
+    type Seen = RefCell<Vec<(String, Option<Vec<String>>)>>;
+
+    /// 受けたソースと列を `seen` に積み、`result` を返す呼び出し口の代わり。
+    fn recording<'s>(
+        seen: &'s Seen,
+        result: Result<Option<&'static str>, ContractError>,
+    ) -> impl FnOnce(&str, Option<Vec<String>>) -> Result<Option<String>, ContractError> + 's {
+        move |source, options| {
+            seen.borrow_mut().push((source.to_string(), options));
+            result.map(|log| log.map(str::to_string))
+        }
+    }
+
+    fn run(
+        input: &PipelineInput<'_>,
+        layout: &BindingLayout,
+        result: Result<Option<&'static str>, ContractError>,
+    ) -> (Result<Vec<CompileDiagnostic>, ContractError>, usize) {
+        let seen = RefCell::new(Vec::new());
+        let r = diagnostics_for_input(input, layout, (12, 1), recording(&seen, result));
+        let calls = seen.borrow().len();
+        (r, calls)
+    }
+
+    fn cuda_c<'a>(source: &'a str, entry_point: &'a str) -> PipelineInput<'a> {
+        PipelineInput::CudaC {
+            source,
+            entry_point,
+        }
+    }
+
+    fn with_options<'a>(
+        source: &'a str,
+        entry_point: &'a str,
+        options: CudaCOptions<'a>,
+    ) -> PipelineInput<'a> {
+        PipelineInput::CudaCWithOptions {
+            source,
+            entry_point,
+            options,
+        }
+    }
+
+    const LOG: &str = "k.cu(3): error: x\n1 error detected in the compilation of \"k.cu\".";
+
+    #[test]
+    fn cuda_c_calls_the_compiler_once_without_a_list() {
+        let seen = RefCell::new(Vec::new());
+        let layout = BindingLayout::new(vec![0]);
+        let r = diagnostics_for_input(
+            &cuda_c("src", "e"),
+            &layout,
+            (12, 1),
+            recording(&seen, Ok(None)),
+        );
+        assert_eq!(r, Ok(Vec::new()));
+        assert_eq!(*seen.borrow(), vec![("src".to_string(), None)]);
+    }
+
+    #[test]
+    fn options_input_calls_the_compiler_once_with_the_assembled_list() {
+        let paths = ["/a", "/b"];
+        let options = CudaCOptions::new()
+            .with_include_paths(&paths)
+            .with_fmad(false)
+            .with_seed(42);
+        let expected = nvrtc_options((12, 1), &options).expect("list");
+        let seen = RefCell::new(Vec::new());
+        let r = diagnostics_for_input(
+            &with_options("src", "e", options),
+            &BindingLayout::new(vec![0, 1]),
+            (12, 1),
+            recording(&seen, Ok(None)),
+        );
+        assert_eq!(r, Ok(Vec::new()));
+        assert_eq!(*seen.borrow(), vec![("src".to_string(), Some(expected))]);
+    }
+
+    #[test]
+    fn a_log_becomes_the_parsed_diagnostics() {
+        let layout = BindingLayout::new(vec![0]);
+        let (r, calls) = run(&cuda_c("src", "e"), &layout, Ok(Some(LOG)));
+        let list = r.expect("diagnostics");
+        assert_eq!(calls, 1);
+        assert_eq!(list, nvrtc_diagnostics::diagnostics_from_log(LOG));
+        assert!(list.iter().any(|d| d.severity == DiagnosticSeverity::Error));
+    }
+
+    #[test]
+    fn a_compiler_failure_is_returned_after_one_call() {
+        let layout = BindingLayout::new(vec![0]);
+        let failure = nvrtc_failure(CompileError::CreationError(NvrtcError(
+            nvrtcResult::NVRTC_ERROR_OUT_OF_MEMORY,
+        )));
+        let (r, calls) = run(&cuda_c("src", "e"), &layout, Err(failure.clone()));
+        assert_eq!(r, Err(failure));
+        assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn ptx_and_wgsl_are_unsupported_without_a_call() {
+        let layout = BindingLayout::new(vec![0]);
+        let expected = ContractError::Unsupported {
+            op: "compile_diagnostics",
+            backend: BACKEND,
+        };
+        for input in [
+            PipelineInput::Ptx {
+                source: "p",
+                entry_point: "e",
+            },
+            PipelineInput::Wgsl {
+                source: "w",
+                entry_point: "e",
+            },
+        ] {
+            let (r, calls) = run(&input, &layout, Ok(None));
+            assert_eq!(r, Err(expected.clone()));
+            assert_eq!(calls, 0);
+        }
+    }
+
+    #[test]
+    fn other_languages_are_rejected_without_a_call() {
+        let layout = BindingLayout::new(vec![0]);
+        for input in [
+            PipelineInput::Msl {
+                source: "m",
+                entry_point: "e",
+            },
+            PipelineInput::SpirV {
+                words: &[],
+                entry_point: "e",
+            },
+            PipelineInput::Dxil {
+                bytes: &[],
+                entry_point: "e",
+            },
+            PipelineInput::MslSpecialized {
+                source: "m",
+                entry_point: "e",
+                function_constants: &[],
+            },
+            PipelineInput::MslWithOptions {
+                source: "m",
+                entry_point: "e",
+                math_mode: MslMathMode::Fast,
+            },
+            PipelineInput::MslSpecializedWithOptions {
+                source: "m",
+                entry_point: "e",
+                function_constants: &[],
+                math_mode: MslMathMode::Fast,
+                float_functions: MslFloatFunctions::Precise,
+            },
+        ] {
+            let (r, calls) = run(&input, &layout, Ok(None));
+            assert!(matches!(
+                r,
+                Err(ContractError::ArtifactRejected {
+                    kind: "unsupported-input",
+                    ..
+                })
+            ));
+            assert_eq!(calls, 0);
+        }
+    }
+
+    #[test]
+    fn nul_bytes_are_rejected_source_first_without_a_call() {
+        let layout = BindingLayout::new(vec![0]);
+        let source_nul = "CUDA C source must not contain a NUL byte";
+        let entry_nul = "entry point must not contain a NUL byte";
+        let cases = [
+            ("s\0", "e", source_nul),
+            ("s", "e\0", entry_nul),
+            ("s\0", "e\0", source_nul),
+        ];
+        for (source, entry, message) in cases {
+            for input in [
+                cuda_c(source, entry),
+                with_options(source, entry, CudaCOptions::new()),
+            ] {
+                let (r, calls) = run(&input, &layout, Ok(None));
+                assert_eq!(r, Err(ContractError::InvalidArgument(message.to_string())));
+                assert_eq!(calls, 0);
+            }
+        }
+    }
+
+    #[test]
+    fn duplicate_slots_are_rejected_after_nul_without_a_call() {
+        let dup = BindingLayout::new(vec![0, 0]);
+        let (r, calls) = run(&cuda_c("src", "e"), &dup, Ok(None));
+        assert_eq!(
+            r,
+            Err(ContractError::InvalidArgument(
+                "duplicate slot in binding layout: 0".to_string()
+            ))
+        );
+        assert_eq!(calls, 0);
+        let (r, _) = run(&cuda_c("s\0", "e"), &dup, Ok(None));
+        assert_eq!(
+            r,
+            Err(ContractError::InvalidArgument(
+                "CUDA C source must not contain a NUL byte".to_string()
+            ))
+        );
+    }
+
+    #[test]
+    fn bad_include_paths_are_rejected_without_a_call() {
+        let layout = BindingLayout::new(vec![0]);
+        for paths in [&[""][..], &["a\0"][..]] {
+            let options = CudaCOptions::new().with_include_paths(paths);
+            let expected = nvrtc_options((12, 1), &options).expect_err("rejected");
+            let (r, calls) = run(&with_options("src", "e", options), &layout, Ok(None));
+            assert_eq!(r, Err(expected));
+            assert_eq!(calls, 0);
+        }
+    }
+
+    fn compile_error(code: nvrtcResult) -> CompileError {
+        CompileError::CompileError {
+            nvrtc: NvrtcError(code),
+            options: vec![],
+            log: std::ffi::CString::new("log").unwrap(),
+        }
+    }
+
+    #[test]
+    fn log_outcome_maps_each_nvrtc_result() {
+        assert_eq!(nvrtc_log_outcome(Ok(Ptx::from_src("p"))), Ok(None));
+        for code in [
+            nvrtcResult::NVRTC_ERROR_COMPILATION,
+            nvrtcResult::NVRTC_ERROR_INVALID_OPTION,
+        ] {
+            assert_eq!(
+                nvrtc_log_outcome(Err(compile_error(code))),
+                Ok(Some("log".to_string()))
+            );
+        }
+        for code in [
+            nvrtcResult::NVRTC_ERROR_OUT_OF_MEMORY,
+            nvrtcResult::NVRTC_ERROR_INTERNAL_ERROR,
+        ] {
+            assert_eq!(
+                nvrtc_log_outcome(Err(compile_error(code))),
+                Err(nvrtc_failure(compile_error(code)))
+            );
+        }
+        let other = CompileError::CreationError(NvrtcError(nvrtcResult::NVRTC_ERROR_OUT_OF_MEMORY));
+        assert_eq!(
+            nvrtc_log_outcome(Err(other)),
+            Err(nvrtc_failure(CompileError::CreationError(NvrtcError(
+                nvrtcResult::NVRTC_ERROR_OUT_OF_MEMORY
+            ))))
+        );
+    }
+
+    #[test]
+    fn only_the_create_pipeline_unsupported_is_renamed() {
+        let renamed = |op| ContractError::Unsupported {
+            op,
+            backend: BACKEND,
+        };
+        assert_eq!(
+            rename_unsupported_for_diagnostics(renamed("create_pipeline")),
+            renamed("compile_diagnostics")
+        );
+        assert_eq!(
+            rename_unsupported_for_diagnostics(renamed("other")),
+            renamed("other")
+        );
+        let invalid = ContractError::InvalidArgument("x".into());
+        assert_eq!(rename_unsupported_for_diagnostics(invalid.clone()), invalid);
+        assert_eq!(
+            nvrtc_version_gate(NvrtcVersion::LibraryMissing)
+                .map_err(rename_unsupported_for_diagnostics),
+            Err(renamed("compile_diagnostics"))
+        );
     }
 }
 

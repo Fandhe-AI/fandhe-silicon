@@ -266,3 +266,35 @@ NVRTC のコンパイルのログ（文字列）から診断の一覧を作る�
 cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda::nvrtc_diagnostics
 cargo test -p fandhe-silicon-contract --test common_unsafe_count_samples --test backend_cuda_unsafe_count
 ```
+
+## CUDA の背後実装（`compile_diagnostics` の上書き）（TASK-541 の 2/4）
+
+CUDA C の入力を NVRTC でコンパイルし、診断の一覧を返す。パイプライン・module・関数・handle は作らない。
+
+| 項目 | 場所 |
+| ---- | ---- |
+| 上書き | `crates/contract/src/backend_cuda.rs` の `impl ComputeOps for CudaDevice` の `compile_diagnostics` |
+| device に触れない本体 | 同ファイルの `diagnostics_for_input`（NVRTC の呼び出し口を引数で受ける） |
+| NVRTC のログの口 | 同ファイルの `run_nvrtc_log`・`nvrtc_log_outcome`・`CudaDevice::compile_log_with_nvrtc` |
+
+照らす順: ロスト、入力の分類、ソースと入口名の NUL（`InvalidArgument`・ソースが先）、`slots` の重複（`InvalidArgument`）、`CudaCWithOptions` の列の組み立て（置き場所の拒否は `create_pipeline` と同じ値）、NVRTC の版の照らし、NVRTC の呼び出し 1 回。拒否のときは NVRTC を呼ばない。
+
+入力ごとの戻り:
+
+| 入力 | 戻り |
+| ---- | ---- |
+| `CudaC`・`CudaCWithOptions`、NVRTC が成功 | `Ok` の空の一覧 |
+| 同、`CompileError::CompileError` で `nvrtc` のコードが入力に原因のあるもの（コンパイルの失敗・不正なプログラム・不正なオプション・不正な入力） | `Ok(diagnostics_from_log(ログ))` |
+| 同、ほかの NVRTC の失敗（`CompileError::CompileError` でメモリ不足・内部エラーなどのコードのものを含む） | `create_pipeline` と同じ値の `Err` |
+| `Ptx`・`Wgsl` | `Unsupported { op: "compile_diagnostics" }` |
+| `Msl` 系・`SpirV`・`Dxil` | `ArtifactRejected { kind: "unsupported-input" }` |
+| NVRTC のライブラリが無い | `Unsupported { op: "compile_diagnostics" }` |
+
+対応する試験（`backend_cuda::compile_diagnostics_tests`）: `cuda_c_calls_the_compiler_once_without_a_list`・`options_input_calls_the_compiler_once_with_the_assembled_list`・`a_log_becomes_the_parsed_diagnostics`・`a_compiler_failure_is_returned_after_one_call`・`ptx_and_wgsl_are_unsupported_without_a_call`・`other_languages_are_rejected_without_a_call`・`nul_bytes_are_rejected_source_first_without_a_call`・`duplicate_slots_are_rejected_after_nul_without_a_call`・`bad_include_paths_are_rejected_without_a_call`・`log_outcome_maps_each_nvrtc_result`・`only_the_create_pipeline_unsupported_is_renamed`。
+
+確かめ方:
+
+```sh
+cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda::compile_diagnostics_tests
+cargo clippy -p fandhe-silicon-contract --all-targets --features backend-cuda -- -D warnings
+```
