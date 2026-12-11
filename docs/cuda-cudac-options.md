@@ -37,8 +37,8 @@ feature は `backend-cuda`。
 
 `cuda_cache_key` は `CudaCWithOptions` について次のとおり動く。
 
-- 置き場所が 1 件でもあると `None`。
-- 置き場所が空なら、`options_hash` は列を `"\n"` でつないだ文字列の `sha256_u64`。
+- 置き場所があっても `Some`。置き場所の文字列は NVRTC に渡す列の一部として入り、ヘッダの中身は読まずキーにも入らない。改行を含む置き場所だけ `None`。
+- `options_hash` は列を `"\n"` でつないだ文字列の `sha256_u64`。
 - `compiler_id`・`target`・`specialization_hash` は `CudaC` と同じ。
 - NVRTC の版を保持していないとき、または列の組み立てが失敗したときは `None`。
 
@@ -69,7 +69,7 @@ device に触らない試験は `module_input` に代わりの呼び出し口を
 | `include_path_rejections_name_only_the_index_and_skip_the_compiler` | 同上 | 理由が添字だけで、呼び出し口は 0 回 |
 | `nul_in_source_or_entry_point_is_reported_before_include_paths` | 同上 | 検査の順 |
 | `nvrtc_failure_is_returned_unchanged_after_one_call` | 同上 | 失敗をそのまま返し、呼び出しは 1 回 |
-| キーの試験（`include_paths_give_no_key` ほか） | 同上 | キーの欄 |
+| キーの試験（`include_paths_give_a_key_from_the_options_list` ほか） | 同上 | キーの欄 |
 | Metal の分類の拒否 | `crates/contract/tests/backend_metal_unsupported_input.rs` | `CudaCWithOptions` を Metal が `unsupported-input` で拒む |
 | `header_kernels_create_pipelines_with_the_include_dir_option`・`header_kernels_without_the_include_dir_are_rejected_as_cuda_c` | `cuda_cudac_options_device_tests.rs` | device の要る試験（`#[ignore = "requires a CUDA device"]`）。feature は `backend-cuda`・`native-blocking-wait`・`test-support` の組 |
 
@@ -129,18 +129,18 @@ cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wa
 | 1/8 | `execution_pipeline_input_has_ten_variants`・`execution_cuda_c_options_defaults_and_setters`・`execution_source_variants_keep_fields`・`execution_pipeline_input_stays_non_exhaustive` | `crates/core/src/execution.rs`・`crates/core/tests/execution_pipeline_input.rs`・`crates/core/tests/execution_type_coverage.rs` | なし |
 | 2/8 | `nvrtc_options` の `tests` の 9 関数 | `crates/contract/src/backend_cuda/nvrtc_options.rs` | なし |
 | 3/8・7/8 | `cuda_c_options_input_tests` の 9 関数 | `crates/contract/src/backend_cuda.rs` | なし |
-| 4/8 | `cuda_c_with_default_options_has_the_cuda_c_key`・`cuda_c_with_options_key_is_built_from_the_options_list`・`changing_one_option_changes_only_the_options_hash`・`include_paths_give_no_key`・`cuda_c_with_options_key_is_none_without_the_materials` | `crates/contract/src/backend_cuda.rs` | なし |
+| 4/8 | `cuda_c_with_default_options_has_the_cuda_c_key`・`cuda_c_with_options_key_is_built_from_the_options_list`・`changing_one_option_changes_only_the_options_hash`・`include_paths_give_a_key_from_the_options_list`・`cuda_c_with_options_key_is_none_without_the_materials` | `crates/contract/src/backend_cuda.rs` | なし |
 | 5/8 | Metal の分類の拒否の入力を足した単体試験 4 関数と、`unsupported_inputs()`・`well_formed_unsupported_inputs()` を使う統合試験 | `crates/contract/src/backend_metal.rs`・`crates/contract/tests/backend_metal_error_mapping.rs`・`crates/contract/tests/backend_metal_unsupported_input.rs` | 単体試験はなし。統合試験は `#[ignore = "touches the Metal device; run only in a dedicated device session"]`（2 ファイルとも `#![cfg(target_os = "macos")]`） |
 | 6/8 | `header_kernels_create_pipelines_with_the_include_dir_option`・`header_kernels_without_the_include_dir_are_rejected_as_cuda_c` | `crates/contract/src/cuda_cudac_options_device_tests.rs` | `#[ignore = "requires a CUDA device"]` |
 
 出力 (1):
 
 ```text
-$ git grep -n -E 'fn (execution_pipeline_input_has_ten_variants|execution_cuda_c_options_defaults_and_setters|cuda_c_with_default_options_has_the_cuda_c_key|cuda_c_with_options_key_is_built_from_the_options_list|changing_one_option_changes_only_the_options_hash|include_paths_give_no_key|cuda_c_with_options_key_is_none_without_the_materials)\(' -- crates
+$ git grep -n -E 'fn (execution_pipeline_input_has_ten_variants|execution_cuda_c_options_defaults_and_setters|cuda_c_with_default_options_has_the_cuda_c_key|cuda_c_with_options_key_is_built_from_the_options_list|changing_one_option_changes_only_the_options_hash|include_paths_give_a_key_from_the_options_list|cuda_c_with_options_key_is_none_without_the_materials)\(' -- crates
 crates/contract/src/backend_cuda.rs:7949:    fn cuda_c_with_default_options_has_the_cuda_c_key() {
 crates/contract/src/backend_cuda.rs:7990:    fn cuda_c_with_options_key_is_built_from_the_options_list() {
 crates/contract/src/backend_cuda.rs:8010:    fn changing_one_option_changes_only_the_options_hash() {
-crates/contract/src/backend_cuda.rs:8038:    fn include_paths_give_no_key() {
+crates/contract/src/backend_cuda.rs:8038:    fn include_paths_give_a_key_from_the_options_list() {
 crates/contract/src/backend_cuda.rs:8054:    fn cuda_c_with_options_key_is_none_without_the_materials() {
 crates/core/src/execution.rs:373:    fn execution_pipeline_input_has_ten_variants() {
 crates/core/tests/execution_pipeline_input.rs:171:fn execution_cuda_c_options_defaults_and_setters() {
