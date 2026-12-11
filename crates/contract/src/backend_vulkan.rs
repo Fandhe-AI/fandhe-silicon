@@ -3190,7 +3190,7 @@ fn open_device(req: &DeviceRequest) -> Result<VulkanDevice, ContractError> {
         formats: format_query::capture_format_features(
             instance_version,
             properties.api_version,
-            format_query::table_formats(),
+            format_query::captured_formats(),
             |format| {
                 let mut props = vk::FormatProperties2::default();
                 // SAFETY: `native.instance` は生きている instance、`physical` はその instance が列挙した物理 device
@@ -5128,6 +5128,50 @@ mod tests {
             subgroup,
             formats: None,
             compression: None,
+        }
+    }
+
+    /// 深度・ステンシルの鍵が、捕捉の記録に従って `vulkan_capability_of` から返ることを確かめる。
+    #[test]
+    fn capability_of_routes_depth_stencil_keys() {
+        use fandhe_silicon_core::texture_format_key::{
+            TEXFORMAT_DEPTH16_UNORM, TEXFORMAT_DEPTH24_PLUS, TEXFORMAT_STENCIL8,
+        };
+        let v1_1 = (1 << 22) | (1 << 12);
+        let with = |holder: Option<vk::Format>| CapabilitySnapshot {
+            formats: format_query::capture_format_features(
+                v1_1,
+                v1_1,
+                format_query::captured_formats(),
+                |f| {
+                    if Some(f) == holder {
+                        vk::FormatFeatureFlags::DEPTH_STENCIL_ATTACHMENT
+                    } else {
+                        vk::FormatFeatureFlags::empty()
+                    }
+                },
+            ),
+            ..snapshot(v1_1, None)
+        };
+        let holding = with(Some(vk::Format::D24_UNORM_S8_UINT));
+        let lacking = with(None);
+        for _ in 0..2 {
+            let q = vulkan_capability_of(Some(&holding), TEXFORMAT_STENCIL8);
+            assert_eq!(q.level, CapabilityLevel::S2);
+            assert_eq!(q.evidence, Some(CapabilityEvidence::RuntimeApi));
+            let q = vulkan_capability_of(Some(&holding), TEXFORMAT_DEPTH16_UNORM);
+            assert_eq!(q.level, CapabilityLevel::Unsupported);
+            assert_eq!(q.unsupported_reason, Some(UnsupportedReason::NotSupported));
+            let q = vulkan_capability_of(Some(&lacking), TEXFORMAT_DEPTH24_PLUS);
+            assert_eq!(q.level, CapabilityLevel::Unsupported);
+        }
+        let none_formats = snapshot(v1_1, None);
+        for key in [TEXFORMAT_STENCIL8, TEXFORMAT_DEPTH16_UNORM] {
+            assert_eq!(
+                vulkan_capability_of(Some(&none_formats), key).level,
+                CapabilityLevel::S0
+            );
+            assert_eq!(vulkan_capability_of(None, key).level, CapabilityLevel::S0);
         }
     }
 
