@@ -36,8 +36,23 @@ cargo clippy -p fandhe-silicon-contract --all-targets --features backend-vulkan,
 
 `--ignored` は付けない。device に触らない 2 件が通り、1 件が ignored になる。
 
+## 容量不足の束縛の C4 と上限を超える宣言の C8（2/4）
+
+16 バイトのバッファを slot 0 に束縛し、包み越しの `dispatch_checked` が `InvalidArgument` を全文で返し、包みの数が 0 のままであることを照らす。包まない queue で同じ引数を呼んだ戻りとも一致する。続けて `F32` の `[4]`（stride `[1]`・alignment 4）を通し、包みの数が 1 になる。いずれも device の要る試験で、ignore 属性付き。
+
+| 試験 | 入力 | 照らす値 |
+| ---- | ---- | -------- |
+| `operand_c4_rejects_a_binding_smaller_than_the_declared_bytes` | `F32`・shape `[100]`・stride `[1]`・alignment 4 | `C4: slot 0: required bytes (400) exceed remaining buffer capacity (16)` |
+| `operand_c8_rejects_a_declaration_one_byte_over_max_buffer_bytes` | `Bool`・shape `[max_buffer_bytes + 1]`・stride `[1]`・alignment 0 | `C8: slot 0: required bytes (<max+1>) exceed max_buffer_bytes (<max>)` |
+| `operand_c8_accepts_a_declaration_of_exactly_max_buffer_bytes_and_c4_stops_it` | `Bool`・shape `[max_buffer_bytes]`・stride `[1]`・alignment 0 | C8 を通り、容量 16 バイトの束縛に対して先頭 `C4` で拒まれる（`C4: slot 0: required bytes (<max>) exceed remaining buffer capacity (16)`） |
+
+`max_buffer_bytes` は包み越しの値で、包まない queue の値と等しいことも照らす。
+
+確かめ方は上の「確かめ方」と同じコマンドで、device に触らない 2 件が通り、ignored が 4 件になる（`--ignored` は付けない）。
+
 ## 段
 
 | 段 | Issue | 内容 |
 | -- | ----- | ---- |
 | 1/4 | #4830 | 数える包み・device に触らない試験・device の要る陽性対照 |
+| 2/4 | #4831 | 容量不足の束縛の C4・上限を 1 バイト超える宣言の C8・上限ちょうどの宣言 |

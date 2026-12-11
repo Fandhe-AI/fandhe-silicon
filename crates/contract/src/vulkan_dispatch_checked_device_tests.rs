@@ -366,4 +366,209 @@ mod device {
             memory.free(buffer);
         });
     }
+
+    /// 拒否される宣言が、包み越しでも包まない queue でも同じ `InvalidArgument` で返り、包みの数が 0 のままであることを照らす。
+    fn assert_rejected(
+        device: &dyn Device,
+        counting: &CountingQueue<'_>,
+        pipeline: &PipelineHandle,
+        bindings: &[Binding<'_>],
+        constants: &[ConstantBinding<'_>],
+        declared: &[OperandSpec<'_>],
+        expected: &str,
+    ) {
+        let mut encoder = counting.create_encoder();
+        let result = counting.dispatch_checked(
+            &mut encoder,
+            pipeline,
+            bindings,
+            constants,
+            declared,
+            [1, 1, 1],
+            [16, 16, 1],
+            &[],
+        );
+        assert_eq!(result, Err(ContractError::InvalidArgument(expected.into())));
+        assert_eq!(counting.calls(), 0);
+        let plain = device.queue();
+        let mut plain_encoder = plain.create_encoder();
+        let plain_result = plain.dispatch_checked(
+            &mut plain_encoder,
+            pipeline,
+            bindings,
+            constants,
+            declared,
+            [1, 1, 1],
+            [16, 16, 1],
+            &[],
+        );
+        assert_eq!(plain_result, result);
+        drop(plain_encoder);
+        drop(encoder);
+    }
+
+    /// 検査を通る宣言が包み越しに `dispatch_ex` へ 1 回届き、検査の拒否にならないことを照らす。
+    fn pass_once(
+        counting: &CountingQueue<'_>,
+        pipeline: &PipelineHandle,
+        bindings: &[Binding<'_>],
+        constants: &[ConstantBinding<'_>],
+        declared: &[OperandSpec<'_>],
+    ) {
+        let mut encoder = counting.create_encoder();
+        let result = counting.dispatch_checked(
+            &mut encoder,
+            pipeline,
+            bindings,
+            constants,
+            declared,
+            [1, 1, 1],
+            [16, 16, 1],
+            &[],
+        );
+        assert_eq!(counting.calls(), 1);
+        assert!(!is_check_rejection(&result));
+        drop(encoder);
+    }
+
+    /// 16 バイトのバッファを slot 0 に束縛して `body` を呼び、最後にバッファを解放する。
+    fn with_small_buffer(
+        body: impl FnOnce(&dyn Device, &CountingQueue<'_>, &PipelineHandle, &[Binding<'_>]),
+    ) {
+        let device = open_device();
+        let memory = device.memory();
+        let usage = BufferUsage::STORAGE | BufferUsage::UPLOAD | BufferUsage::DOWNLOAD;
+        let buffer = memory
+            .allocate(16, usage)
+            .unwrap_or_else(|_| panic!("allocate failed"));
+        let pipeline = PipelineHandle::__backend_new(1, 1);
+        let counting = CountingQueue::new(device.queue());
+        {
+            let bindings = [Binding::new(0, &buffer, 0)];
+            body(&*device, &counting, &pipeline, &bindings);
+        }
+        memory.free(buffer);
+    }
+
+    /// 容量 16 バイトの束縛に 400 バイトの宣言を当てると C4 で拒まれる。
+    // TASK-449・BIND-53
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn operand_c4_rejects_a_binding_smaller_than_the_declared_bytes() {
+        within(|| {
+            with_small_buffer(|device, counting, pipeline, bindings| {
+                let declared = [OperandSpec {
+                    slot: 0,
+                    dtype: DType::F32,
+                    shape: &[100],
+                    stride: &[1],
+                    alignment: 4,
+                }];
+                assert_rejected(
+                    device,
+                    counting,
+                    pipeline,
+                    bindings,
+                    &[],
+                    &declared,
+                    "C4: slot 0: required bytes (400) exceed remaining buffer capacity (16)",
+                );
+                println!("dispatch-checked op=operand code=C4 dispatch_ex_calls=0");
+                let valid = [OperandSpec {
+                    slot: 0,
+                    dtype: DType::F32,
+                    shape: &[4],
+                    stride: &[1],
+                    alignment: 4,
+                }];
+                pass_once(counting, pipeline, bindings, &[], &valid);
+            });
+        });
+    }
+
+    /// 必要バイト数が `max_buffer_bytes` を 1 バイト超える宣言は C8 で拒まれる。
+    // TASK-449・BIND-53
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn operand_c8_rejects_a_declaration_one_byte_over_max_buffer_bytes() {
+        within(|| {
+            with_small_buffer(|device, counting, pipeline, bindings| {
+                let max = counting.max_buffer_bytes();
+                assert_eq!(max, device.queue().max_buffer_bytes());
+                let over = [max
+                    .checked_add(1)
+                    .expect("max_buffer_bytes + 1 fits in u64")];
+                let declared = [OperandSpec {
+                    slot: 0,
+                    dtype: DType::Bool,
+                    shape: &over,
+                    stride: &[1],
+                    alignment: 0,
+                }];
+                let expected = format!(
+                    "C8: slot 0: required bytes ({}) exceed max_buffer_bytes ({max})",
+                    over[0]
+                );
+                assert_rejected(
+                    device,
+                    counting,
+                    pipeline,
+                    bindings,
+                    &[],
+                    &declared,
+                    &expected,
+                );
+                println!("dispatch-checked op=operand code=C8 dispatch_ex_calls=0");
+                let valid = [OperandSpec {
+                    slot: 0,
+                    dtype: DType::F32,
+                    shape: &[4],
+                    stride: &[1],
+                    alignment: 4,
+                }];
+                pass_once(counting, pipeline, bindings, &[], &valid);
+            });
+        });
+    }
+
+    /// 必要バイト数がちょうど `max_buffer_bytes` の宣言は C8 を通り、容量 16 バイトの束縛に対して C4 で拒まれる。
+    // TASK-449・BIND-53
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn operand_c8_accepts_a_declaration_of_exactly_max_buffer_bytes_and_c4_stops_it() {
+        within(|| {
+            with_small_buffer(|device, counting, pipeline, bindings| {
+                let max = counting.max_buffer_bytes();
+                let exact = [max];
+                let declared = [OperandSpec {
+                    slot: 0,
+                    dtype: DType::Bool,
+                    shape: &exact,
+                    stride: &[1],
+                    alignment: 0,
+                }];
+                let expected = format!(
+                    "C4: slot 0: required bytes ({max}) exceed remaining buffer capacity (16)"
+                );
+                assert_rejected(
+                    device,
+                    counting,
+                    pipeline,
+                    bindings,
+                    &[],
+                    &declared,
+                    &expected,
+                );
+                println!("dispatch-checked op=operand code=C4-at-max dispatch_ex_calls=0");
+                let valid = [OperandSpec {
+                    slot: 0,
+                    dtype: DType::F32,
+                    shape: &[4],
+                    stride: &[1],
+                    alignment: 4,
+                }];
+                pass_once(counting, pipeline, bindings, &[], &valid);
+            });
+        });
+    }
 }
