@@ -121,14 +121,14 @@ Vulkan の背後実装は `download_async` が `Unsupported` を返すので、V
 
 | 試験 | feature・ビルド | 入力 | 結果 |
 | ---- | --------------- | ---- | ---- |
-| `cuda_test_declares_on_the_frame` | `backend-cuda` | 組み合わせの指定は環境変数に従う | 部品を 1 件書き、`fails_test` が偽 |
+| `cuda_test_declares_on_the_frame` | `backend-cuda` | 組み合わせの指定は環境変数に従う | `fails_test` が偽。走らせる経路は部品を 1 件、走らせない経路は宣言した CUDA の組み合わせごとに 1 件（今は 2 件）書く。記録のディレクトリが未設定なら書き出さない |
 | `the_cuda_machine_map_accepts_only_an_exact_table_row` | `backend-cuda` | 表の行・大文字小文字・空白・区切りの欠け・別の背後実装の名前 | 完全一致だけ `Some`、ほかは `None` |
 | `the_cuda_machine_map_ignores_the_version_and_rejects_other_separators_and_rows` | `backend-cuda` | 版だけが違う値、Vulkan の区切り、語の足し引き、タブや改行、背後実装の名前違い、表に無い値 | 版が違っても同じ `Some`、ほかは `None` |
 | `the_cuda_device_path_writes_one_indeterminate_part_when_mismatched_or_unreachable` | `backend-cuda`・wasm32 以外 | 試験用の device、`DeviceUnavailable` | `device-mismatch`・`machine-unreachable` の部品 1 件 |
 | `the_cuda_device_path_is_device_mismatch_on_the_stub_device_for_each_cuda_combination` | `backend-cuda`・wasm32 以外 | CUDA の全組み合わせ、試験用の device | ラベルは `DeviceMismatch`、`ran_on` は指定の組み合わせ、部品 1 件 |
 | `the_cuda_device_path_is_machine_unreachable_without_calling_the_map_or_the_body` | `backend-cuda` | CUDA の全組み合わせ、取る関数が `Err`、写しと本体は呼ばれたら落ちる | ラベルは `MachineUnreachable`、部品 1 件 |
 
-どの試験も記録のディレクトリの環境変数を読まず、自分の一時ディレクトリにだけ書く。
+`cuda_test_declares_on_the_frame` は記録のディレクトリの環境変数を読む。写しの 2 本（`the_cuda_machine_map_*`）は書き出さない。残りの 3 本は環境変数を読まず、自分の一時ディレクトリにだけ書く。
 
 ```sh
 cargo test -p fandhe-silicon-contract --no-default-features --features test-support,backend-cuda --test test_support_test_frame
