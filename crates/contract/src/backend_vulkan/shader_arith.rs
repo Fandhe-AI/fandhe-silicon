@@ -4,8 +4,6 @@
 //! 物理 device の対応を request ごとに 1 回だけ読み、対応する機能だけを互いに独立に有効にする。
 //! 対応しない機能があっても作成は失敗させない。有効にする組は個別の構造体を `pNext` へつないで渡す。
 
-use std::ffi::c_char;
-
 use ash::vk;
 
 use super::physical_features::{
@@ -156,13 +154,12 @@ pub(super) fn select_for(
     )
 }
 
-/// device の作成の `pNext` の鎖と拡張名の列を持つ局所の値。`create_device` の呼び出しの間だけ生かす。
+/// device の作成の `pNext` の鎖を持つ局所の値。拡張名の列は持たず、`open_device` の `device_extension_names` が 1 か所で組む。`create_device` の呼び出しの間だけ生かす。
 /// 有効にする欄だけを真にし、ほかの欄は既定の値（偽）のままにする。
 pub(super) struct CreateChain {
     storage_16bit: Option<vk::PhysicalDevice16BitStorageFeatures<'static>>,
     float16: Option<vk::PhysicalDeviceShaderFloat16Int8Features<'static>>,
     atomic_float: Option<vk::PhysicalDeviceShaderAtomicFloatFeaturesEXT<'static>>,
-    extension_names: Vec<*const c_char>,
 }
 
 impl CreateChain {
@@ -179,15 +176,10 @@ impl CreateChain {
                 vk::PhysicalDeviceShaderAtomicFloatFeaturesEXT::default()
                     .shader_buffer_float32_atomic_add(true)
             }),
-            extension_names: if enabled.shader_buffer_float32_atomic_add {
-                vec![vk::EXT_SHADER_ATOMIC_FLOAT_NAME.as_ptr()]
-            } else {
-                Vec::new()
-            },
         }
     }
 
-    /// 持っている構造体だけを `info` の `pNext` へつなぐ。拡張名は atomic の加算を有効にするときだけ設定する。
+    /// 持っている構造体だけを `info` の `pNext` へつなぐ。拡張名は設定しない。
     pub(super) fn attach<'a>(
         &'a mut self,
         mut info: vk::DeviceCreateInfo<'a>,
@@ -196,7 +188,6 @@ impl CreateChain {
             storage_16bit,
             float16,
             atomic_float,
-            extension_names,
         } = self;
         if let Some(s) = storage_16bit {
             info = info.push_next(s);
@@ -205,7 +196,7 @@ impl CreateChain {
             info = info.push_next(s);
         }
         if let Some(s) = atomic_float {
-            info = info.push_next(s).enabled_extension_names(extension_names);
+            info = info.push_next(s);
         }
         info
     }
@@ -407,10 +398,9 @@ mod tests {
             let features = vk::PhysicalDeviceFeatures::default();
             let features_ptr = std::ptr::from_ref(&features);
             let info = chain.attach(vk::DeviceCreateInfo::default().enabled_features(&features));
-            let (root, count, names, pef) = (
+            let (root, count, pef) = (
                 info.p_next,
                 info.enabled_extension_count,
-                info.pp_enabled_extension_names,
                 info.p_enabled_features,
             );
             let mut want = Vec::new();
@@ -426,17 +416,8 @@ mod tests {
             assert_eq!(walk(root, &chain, None), want, "{enabled:?}");
             assert_eq!(root.is_null(), want.is_empty());
             assert_eq!(pef, features_ptr);
-            if enabled.shader_buffer_float32_atomic_add {
-                assert_eq!(count, 1);
-                assert_eq!(names, chain.extension_names.as_ptr());
-                assert_eq!(
-                    chain.extension_names[0],
-                    vk::EXT_SHADER_ATOMIC_FLOAT_NAME.as_ptr()
-                );
-            } else {
-                assert_eq!(count, 0);
-                assert!(chain.extension_names.is_empty());
-            }
+            // 拡張名は `open_device` の `device_extension_names` が組むので、鎖は設定しない。
+            assert_eq!(count, 0);
             if let Some(s) = &chain.storage_16bit {
                 assert!(s.s_type == vk::StructureType::PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES);
             }

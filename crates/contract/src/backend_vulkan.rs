@@ -4813,6 +4813,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn device_extension_names_covers_four_combinations() {
+        let atomic = vk::EXT_SHADER_ATOMIC_FLOAT_NAME.as_ptr();
+        let hdr = vk::EXT_TEXTURE_COMPRESSION_ASTC_HDR_NAME.as_ptr();
+        assert!(device_extension_names(false, false).is_empty());
+        assert_eq!(device_extension_names(true, false), vec![atomic]);
+        assert_eq!(device_extension_names(false, true), vec![hdr]);
+        assert_eq!(device_extension_names(true, true), vec![atomic, hdr]);
+    }
+
+    #[test]
     fn group_state_of_classifies_fence_status() {
         assert_eq!(group_state_of(Ok(true)), GroupState::Completed);
         assert_eq!(group_state_of(Ok(false)), GroupState::Pending);

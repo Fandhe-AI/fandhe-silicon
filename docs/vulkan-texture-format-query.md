@@ -523,7 +523,7 @@ ASTC の 14 ブロックそれぞれの `Hdr` の 14 鍵（`texformat:Astc.B4x4.
 
 ### 機能の有効化
 
-`open_device` は、`textureCompressionASTC_HDR` が真と読めた device でだけ、`VkPhysicalDeviceTextureCompressionASTCHDRFeatures` を `create_device` の `pNext` につなぐ。版が 1.3 未満のときは、拡張名を有効にする拡張の列（`device_extension_names`）に入れる。拡張の列は float の atomic の加算の拡張と合わせて局所の 1 本にする。`create_device` の `// SAFETY:` の文はこの組に合わせて直した。
+`open_device` は、`textureCompressionASTC_HDR` が真と読めた device でだけ、`VkPhysicalDeviceTextureCompressionASTCHDRFeatures` を `create_device` の `pNext` につなぐ。版が 1.3 未満のときは、拡張名を有効にする拡張の列（`device_extension_names`）に入れる。拡張の列は float の atomic の加算の拡張と合わせて局所の 1 本にし、組み立ては `device_extension_names` の 1 か所だけで行う（`shader_arith` の作成の鎖は拡張名を設定しない）。ASTC の HDR の拡張は Vulkan 1.3 でコアに入ったので、門は 1.3 以上で、1.3 未満は拡張の一覧で確かめる。`create_device` の `// SAFETY:` の文はこの組に合わせて直した。
 
 ### device に触らない試験
 

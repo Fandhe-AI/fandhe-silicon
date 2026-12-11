@@ -128,6 +128,8 @@ pub(super) fn capture_astc_hdr(
             needs_extension: false,
         });
     }
+    // `VK_EXT_texture_compression_astc_hdr` は Vulkan 1.3 でコアに入った（1.2 の機能の束には無い）。
+    // 1.2 以下は拡張の一覧で確かめる。
     let core = {
         let (_, major, minor, _) = version_parts(version);
         (major, minor) >= (1, 3)
