@@ -8,6 +8,9 @@
 //! `R64Uint` の行は、拡張 `VK_EXT_shader_image_atomic_int64` を持つこと・`shaderImageInt64Atomics` が真であること・
 //! `R64_UINT` の形式特性が `STORAGE_IMAGE` と `STORAGE_IMAGE_ATOMIC` を含むことのすべてがそろうとき `S2`、
 //! 捕捉が成り立ってどれかが欠ければ `Unsupported` とし、捕捉が成り立たないとき（版が 1.1 未満）に `S0` を返す。
+//! `NV12`・`P010` の行は、`samplerYcbcrConversion` が真であることと、2 平面の形式の形式特性が `SAMPLED_IMAGE`・
+//! `TRANSFER_SRC`・`TRANSFER_DST` を含むことがそろうとき `S2`、捕捉が成り立ってどれかが欠ければ `Unsupported` とし、
+//! 捕捉が成り立たないとき（版が 1.1 未満）に `S0` を返す。chroma の位置の bit は読まない。
 //!
 //! spec との対応: TASK-1322・TASK-1323・TASK-1324・TASK-1325・TASK-1326・TASK-1327（ポインタ表記。説明は `docs/vulkan-texture-format-query.md`）。
 
@@ -40,17 +43,18 @@ use fandhe_silicon_core::texture_format_key::{
     TEXFORMAT_EAC_R11_SNORM, TEXFORMAT_EAC_R11_UNORM, TEXFORMAT_EAC_RG11_SNORM,
     TEXFORMAT_EAC_RG11_UNORM, TEXFORMAT_ETC2_RGB8_A1_UNORM, TEXFORMAT_ETC2_RGB8_A1_UNORM_SRGB,
     TEXFORMAT_ETC2_RGB8_UNORM, TEXFORMAT_ETC2_RGB8_UNORM_SRGB, TEXFORMAT_ETC2_RGBA8_UNORM,
-    TEXFORMAT_ETC2_RGBA8_UNORM_SRGB, TEXFORMAT_R8_SINT, TEXFORMAT_R8_SNORM, TEXFORMAT_R8_UINT,
-    TEXFORMAT_R8_UNORM, TEXFORMAT_R16_FLOAT, TEXFORMAT_R16_SINT, TEXFORMAT_R16_SNORM,
-    TEXFORMAT_R16_UINT, TEXFORMAT_R16_UNORM, TEXFORMAT_R32_FLOAT, TEXFORMAT_R32_SINT,
-    TEXFORMAT_R32_UINT, TEXFORMAT_R64_UINT, TEXFORMAT_RG8_SINT, TEXFORMAT_RG8_SNORM,
-    TEXFORMAT_RG8_UINT, TEXFORMAT_RG8_UNORM, TEXFORMAT_RG11B10_UFLOAT, TEXFORMAT_RG16_FLOAT,
-    TEXFORMAT_RG16_SINT, TEXFORMAT_RG16_SNORM, TEXFORMAT_RG16_UINT, TEXFORMAT_RG16_UNORM,
-    TEXFORMAT_RG32_FLOAT, TEXFORMAT_RG32_SINT, TEXFORMAT_RG32_UINT, TEXFORMAT_RGB9E5_UFLOAT,
-    TEXFORMAT_RGB10A2_UINT, TEXFORMAT_RGB10A2_UNORM, TEXFORMAT_RGBA8_SINT, TEXFORMAT_RGBA8_SNORM,
-    TEXFORMAT_RGBA8_UINT, TEXFORMAT_RGBA8_UNORM, TEXFORMAT_RGBA8_UNORM_SRGB,
-    TEXFORMAT_RGBA16_FLOAT, TEXFORMAT_RGBA16_SINT, TEXFORMAT_RGBA16_SNORM, TEXFORMAT_RGBA16_UINT,
-    TEXFORMAT_RGBA16_UNORM, TEXFORMAT_RGBA32_FLOAT, TEXFORMAT_RGBA32_SINT, TEXFORMAT_RGBA32_UINT,
+    TEXFORMAT_ETC2_RGBA8_UNORM_SRGB, TEXFORMAT_NV12, TEXFORMAT_P010, TEXFORMAT_R8_SINT,
+    TEXFORMAT_R8_SNORM, TEXFORMAT_R8_UINT, TEXFORMAT_R8_UNORM, TEXFORMAT_R16_FLOAT,
+    TEXFORMAT_R16_SINT, TEXFORMAT_R16_SNORM, TEXFORMAT_R16_UINT, TEXFORMAT_R16_UNORM,
+    TEXFORMAT_R32_FLOAT, TEXFORMAT_R32_SINT, TEXFORMAT_R32_UINT, TEXFORMAT_R64_UINT,
+    TEXFORMAT_RG8_SINT, TEXFORMAT_RG8_SNORM, TEXFORMAT_RG8_UINT, TEXFORMAT_RG8_UNORM,
+    TEXFORMAT_RG11B10_UFLOAT, TEXFORMAT_RG16_FLOAT, TEXFORMAT_RG16_SINT, TEXFORMAT_RG16_SNORM,
+    TEXFORMAT_RG16_UINT, TEXFORMAT_RG16_UNORM, TEXFORMAT_RG32_FLOAT, TEXFORMAT_RG32_SINT,
+    TEXFORMAT_RG32_UINT, TEXFORMAT_RGB9E5_UFLOAT, TEXFORMAT_RGB10A2_UINT, TEXFORMAT_RGB10A2_UNORM,
+    TEXFORMAT_RGBA8_SINT, TEXFORMAT_RGBA8_SNORM, TEXFORMAT_RGBA8_UINT, TEXFORMAT_RGBA8_UNORM,
+    TEXFORMAT_RGBA8_UNORM_SRGB, TEXFORMAT_RGBA16_FLOAT, TEXFORMAT_RGBA16_SINT,
+    TEXFORMAT_RGBA16_SNORM, TEXFORMAT_RGBA16_UINT, TEXFORMAT_RGBA16_UNORM, TEXFORMAT_RGBA32_FLOAT,
+    TEXFORMAT_RGBA32_SINT, TEXFORMAT_RGBA32_UINT,
 };
 
 use super::{
@@ -68,9 +72,12 @@ pub(super) enum FormatRule {
     /// 形式特性が `STORAGE_IMAGE` と `STORAGE_IMAGE_ATOMIC` の両方を含むとき `S2`、捕捉が成り立ってどれかが欠ければ
     /// `Unsupported`。機能か形式特性の捕捉が無ければ `S0`。
     Int64ImageAtomic { format: vk::Format },
+    /// 2 平面の ycbcr 形式。物理 device の `samplerYcbcrConversion` が真で、形式特性が `SAMPLED_IMAGE`・`TRANSFER_SRC`・
+    /// `TRANSFER_DST` をすべて含むとき `S2`、捕捉が成り立ってどれかが欠ければ `Unsupported`。機能か形式特性の捕捉が無ければ `S0`。
+    YcbcrSampled { format: vk::Format },
 }
 
-/// 物理 device の機能の真偽（圧縮形式の行と `R64Uint` の行が読む）。`CapabilitySnapshot` の `Copy`・`Eq` を保つ。
+/// 物理 device の機能の真偽（圧縮形式の行・`R64Uint`・`NV12`・`P010` の行が読む）。`CapabilitySnapshot` の `Copy`・`Eq` を保つ。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct CompressionFeatures {
     /// `textureCompressionBC`。
@@ -84,6 +91,8 @@ pub(super) struct CompressionFeatures {
     /// 拡張 `VK_EXT_shader_image_atomic_int64` を持ち、`shaderImageInt64Atomics` が真か（`R64Uint` の行が読む）。
     /// `None` は捕捉が成り立たないこと（版が 1.1 未満）。
     pub(super) image_int64_atomic: Option<bool>,
+    /// `samplerYcbcrConversion` が真か（`NV12`・`P010` の行が読む）。`None` は捕捉が成り立たないこと（版が 1.1 未満）。
+    pub(super) sampler_ycbcr_conversion: Option<bool>,
 }
 
 /// 圧縮形式の行が読む機能の種類。
@@ -100,11 +109,13 @@ pub(super) enum CompressionKind {
 }
 
 /// 物理 device の機能から圧縮形式の機能の真偽を作る純粋な関数。`open_device` から呼ばれる。
-/// `astc_hdr` は [`capture_astc_hdr`]、`image_int64_atomic` は [`capture_image_int64_atomic`] の結果（捕捉が成り立たなければ `None`）。
+/// `astc_hdr` は [`capture_astc_hdr`]、`image_int64_atomic` は [`capture_image_int64_atomic`]、`sampler_ycbcr_conversion` は
+/// [`capture_sampler_ycbcr_conversion`] の結果（捕捉が成り立たなければ `None`）。
 pub(super) fn compression_features_of(
     supported: &vk::PhysicalDeviceFeatures,
     astc_hdr: Option<bool>,
     image_int64_atomic: Option<bool>,
+    sampler_ycbcr_conversion: Option<bool>,
 ) -> CompressionFeatures {
     CompressionFeatures {
         bc: supported.texture_compression_bc == vk::TRUE,
@@ -112,6 +123,7 @@ pub(super) fn compression_features_of(
         astc_ldr: supported.texture_compression_astc_ldr == vk::TRUE,
         astc_hdr,
         image_int64_atomic,
+        sampler_ycbcr_conversion,
     }
 }
 
@@ -178,8 +190,21 @@ pub(super) fn capture_image_int64_atomic(
     Ok(Some(listed && read_feature()))
 }
 
+/// `samplerYcbcrConversion` の捕捉。実効の版が 1.1 未満なら呼ばず `None`。1.1 以上は 1.1 core の機能なので
+/// `read_feature` を 1 回だけ呼ぶ。`open_device` から呼ばれ、下位の呼び出しは閉包が担う。
+pub(super) fn capture_sampler_ycbcr_conversion(
+    instance_version: u32,
+    physical_version: u32,
+    read_feature: impl FnOnce() -> bool,
+) -> Option<bool> {
+    if !api_version_at_least_1_1(effective_api_version(instance_version, physical_version)) {
+        return None;
+    }
+    Some(read_feature())
+}
+
 /// 形式特性で決める行が読む bit。`SampledImage` の行は `SAMPLED_IMAGE`、`Int64ImageAtomic` の行は
-/// `STORAGE_IMAGE` と `STORAGE_IMAGE_ATOMIC`。
+/// `STORAGE_IMAGE` と `STORAGE_IMAGE_ATOMIC`、`YcbcrSampled` の行は `SAMPLED_IMAGE`・`TRANSFER_SRC`・`TRANSFER_DST`。
 pub(super) const FORMAT_FEATURE_BITS: vk::FormatFeatureFlags =
     vk::FormatFeatureFlags::SAMPLED_IMAGE;
 
@@ -189,13 +214,25 @@ const INT64_IMAGE_ATOMIC_BITS: vk::FormatFeatureFlags = vk::FormatFeatureFlags::
         | vk::FormatFeatureFlags::STORAGE_IMAGE_ATOMIC.as_raw(),
 );
 
+/// `YcbcrSampled` の行が読む bit。
+const YCBCR_SAMPLED_BITS: vk::FormatFeatureFlags = vk::FormatFeatureFlags::from_raw(
+    vk::FormatFeatureFlags::SAMPLED_IMAGE.as_raw()
+        | vk::FormatFeatureFlags::TRANSFER_SRC.as_raw()
+        | vk::FormatFeatureFlags::TRANSFER_DST.as_raw(),
+);
+
 /// `format` の行が読む bit。表に無い形式は `SAMPLED_IMAGE`。捕捉した値はこの bit だけに絞ってから保持する。
 fn bits_read_for(format: vk::Format) -> vk::FormatFeatureFlags {
     let int64 = TEXTURE_FORMAT_TABLE
         .iter()
         .any(|row| matches!(row.rule, FormatRule::Int64ImageAtomic { format: f } if f == format));
+    let ycbcr = TEXTURE_FORMAT_TABLE
+        .iter()
+        .any(|row| matches!(row.rule, FormatRule::YcbcrSampled { format: f } if f == format));
     if int64 {
         INT64_IMAGE_ATOMIC_BITS
+    } else if ycbcr {
+        YCBCR_SAMPLED_BITS
     } else {
         FORMAT_FEATURE_BITS
     }
@@ -219,6 +256,9 @@ const ASTC_HDR_SOURCE: &str = "Vulkan: vkGetPhysicalDeviceFeatures2 (textureComp
 
 /// `R64Uint` の行の `source`。
 const INT64_IMAGE_ATOMIC_SOURCE: &str = "Vulkan: VK_EXT_shader_image_atomic_int64 (shaderImageInt64Atomics) + vkGetPhysicalDeviceFormatProperties2 (optimalTilingFeatures STORAGE_IMAGE | STORAGE_IMAGE_ATOMIC)";
+
+/// `NV12`・`P010` の行の `source`。
+const YCBCR_SAMPLED_SOURCE: &str = "Vulkan: vkGetPhysicalDeviceFeatures2 (samplerYcbcrConversion) + vkGetPhysicalDeviceFormatProperties2 (optimalTilingFeatures SAMPLED_IMAGE | TRANSFER_SRC | TRANSFER_DST)";
 
 macro_rules! bc_row {
     ($key:expr) => {
@@ -270,8 +310,8 @@ macro_rules! row {
     };
 }
 
-/// 8 ビット系 15 形式・16 ビット系 15 形式・32 ビット系 9 形式・詰め形式 4 形式・BC 系 14 形式・ETC2・EAC 10 形式・ASTC の `Unorm`・`UnormSrgb` 28 鍵・`Hdr` 14 鍵・`R64Uint` 1 鍵の行。
-pub(super) static TEXTURE_FORMAT_TABLE: [FeatureRow<FormatRule>; 110] = [
+/// 8 ビット系 15 形式・16 ビット系 15 形式・32 ビット系 9 形式・詰め形式 4 形式・BC 系 14 形式・ETC2・EAC 10 形式・ASTC の `Unorm`・`UnormSrgb` 28 鍵・`Hdr` 14 鍵・`R64Uint` 1 鍵・`NV12`・`P010` 2 鍵の行。
+pub(super) static TEXTURE_FORMAT_TABLE: [FeatureRow<FormatRule>; 112] = [
     row!(TEXFORMAT_R8_UNORM, vk::Format::R8_UNORM),
     row!(TEXFORMAT_R8_SNORM, vk::Format::R8_SNORM),
     row!(TEXFORMAT_R8_UINT, vk::Format::R8_UINT),
@@ -394,6 +434,20 @@ pub(super) static TEXTURE_FORMAT_TABLE: [FeatureRow<FormatRule>; 110] = [
         },
         source: INT64_IMAGE_ATOMIC_SOURCE,
     },
+    FeatureRow {
+        feature: TEXFORMAT_NV12,
+        rule: FormatRule::YcbcrSampled {
+            format: vk::Format::G8_B8R8_2PLANE_420_UNORM,
+        },
+        source: YCBCR_SAMPLED_SOURCE,
+    },
+    FeatureRow {
+        feature: TEXFORMAT_P010,
+        rule: FormatRule::YcbcrSampled {
+            format: vk::Format::G10X6_B10X6R10X6_2PLANE_420_UNORM_3PACK16,
+        },
+        source: YCBCR_SAMPLED_SOURCE,
+    },
 ];
 
 /// 保持できる形式の数の上限。表の行数と同じ。
@@ -421,9 +475,9 @@ pub(super) fn table_formats() -> impl Iterator<Item = vk::Format> {
     TEXTURE_FORMAT_TABLE
         .iter()
         .filter_map(|row| match row.rule {
-            FormatRule::SampledImage { format } | FormatRule::Int64ImageAtomic { format } => {
-                Some(format)
-            }
+            FormatRule::SampledImage { format }
+            | FormatRule::Int64ImageAtomic { format }
+            | FormatRule::YcbcrSampled { format } => Some(format),
             FormatRule::Compression(_) => None,
         })
 }
@@ -482,7 +536,7 @@ fn not_captured() -> CapabilityQuery {
 
 /// 形式の鍵の値。表に行の無い鍵は `None`。形式特性の行は、捕捉が無い、または捕捉にその形式が無ければ `S0`。
 /// 圧縮形式の行は、機能の捕捉が無ければ `S0`。`R64Uint` の行は、機能と形式特性の両方の捕捉があるときだけ `S2` か `Unsupported`、
-/// どちらかが無ければ `S0`。同じ機能に結んだ鍵は同じ値を返す。`vulkan_capability_of` から呼ばれる。下位の API を呼ばない。
+/// どちらかが無ければ `S0`。`NV12`・`P010` の行も同じ形で、機能は `samplerYcbcrConversion`。同じ機能に結んだ鍵は同じ値を返す。`vulkan_capability_of` から呼ばれる。下位の API を呼ばない。
 pub(super) fn format_query_of(
     formats: Option<&FormatSnapshot>,
     compression: Option<CompressionFeatures>,
@@ -501,6 +555,15 @@ pub(super) fn format_query_of(
             match (bits, compression.and_then(|c| c.image_int64_atomic)) {
                 (Some(bits), Some(feature)) => {
                     runtime_value(feature && bits.contains(INT64_IMAGE_ATOMIC_BITS))
+                }
+                _ => not_captured(),
+            }
+        }
+        FormatRule::YcbcrSampled { format } => {
+            let bits = formats.and_then(|s| s.features_of(format));
+            match (bits, compression.and_then(|c| c.sampler_ycbcr_conversion)) {
+                (Some(bits), Some(feature)) => {
+                    runtime_value(feature && bits.contains(YCBCR_SAMPLED_BITS))
                 }
                 _ => not_captured(),
             }
@@ -721,6 +784,7 @@ mod tests {
             astc_ldr: on,
             astc_hdr: Some(on),
             image_int64_atomic: Some(on),
+            sampler_ycbcr_conversion: Some(on),
         }
     }
 
@@ -842,11 +906,13 @@ mod tests {
         expected.extend(astc_ldr_keys());
         expected.extend(astc_hdr_keys());
         expected.insert(fandhe_silicon_core::texture_format_key::TEXFORMAT_R64_UINT);
+        expected.insert(fandhe_silicon_core::texture_format_key::TEXFORMAT_NV12);
+        expected.insert(fandhe_silicon_core::texture_format_key::TEXFORMAT_P010);
         let listed: HashSet<FeatureId> = TEXTURE_FORMAT_TABLE.iter().map(|r| r.feature).collect();
-        assert_eq!(TEXTURE_FORMAT_TABLE.len(), 110);
+        assert_eq!(TEXTURE_FORMAT_TABLE.len(), 112);
         assert_eq!(sixteen.len(), 15);
         assert_eq!(wide.len(), 13);
-        assert_eq!(expected.len(), 110);
+        assert_eq!(expected.len(), 112);
         assert!(listed == expected);
         for key in sixteen.iter().chain(wide.iter()) {
             let count = TEXTURE_FORMAT_TABLE
@@ -944,7 +1010,9 @@ mod tests {
     fn narrowing_does_not_change_the_answers() {
         let read_bits = vk::FormatFeatureFlags::SAMPLED_IMAGE
             | vk::FormatFeatureFlags::STORAGE_IMAGE
-            | vk::FormatFeatureFlags::STORAGE_IMAGE_ATOMIC;
+            | vk::FormatFeatureFlags::STORAGE_IMAGE_ATOMIC
+            | vk::FormatFeatureFlags::TRANSFER_SRC
+            | vk::FormatFeatureFlags::TRANSFER_DST;
         let all = capture(vk::FormatFeatureFlags::from_raw(!0));
         let only = capture(read_bits);
         assert!(all == only);
@@ -967,6 +1035,7 @@ mod tests {
     fn compression_with(int64: Option<bool>) -> Option<CompressionFeatures> {
         Some(CompressionFeatures {
             image_int64_atomic: int64,
+            sampler_ycbcr_conversion: Some(true),
             ..all_features(true)
         })
     }
@@ -1032,6 +1101,119 @@ mod tests {
             .filter(|f| f.as_raw() == vk::Format::R64_UINT.as_raw())
             .count();
         assert_eq!(count, 1);
+    }
+
+    fn ycbcr_keys() -> [FeatureId; 2] {
+        use fandhe_silicon_core::texture_format_key::{TEXFORMAT_NV12, TEXFORMAT_P010};
+        [TEXFORMAT_NV12, TEXFORMAT_P010]
+    }
+
+    fn ycbcr_compression(feature: Option<bool>) -> Option<CompressionFeatures> {
+        Some(CompressionFeatures {
+            sampler_ycbcr_conversion: feature,
+            ..all_features(true)
+        })
+    }
+
+    const YCBCR_BITS: [vk::FormatFeatureFlags; 3] = [
+        vk::FormatFeatureFlags::SAMPLED_IMAGE,
+        vk::FormatFeatureFlags::TRANSFER_SRC,
+        vk::FormatFeatureFlags::TRANSFER_DST,
+    ];
+
+    #[test]
+    fn ycbcr_rows_follow_the_feature_and_three_bits() {
+        let all = YCBCR_BITS[0] | YCBCR_BITS[1] | YCBCR_BITS[2];
+        for key in ycbcr_keys() {
+            let get = |flags, feature| {
+                format_query_of(Some(&capture(flags)), ycbcr_compression(feature), key)
+            };
+            assert_eq!(get(all, Some(true)), Some(s2()));
+            for missing in YCBCR_BITS {
+                let partial = vk::FormatFeatureFlags::from_raw(all.as_raw() & !missing.as_raw());
+                assert_eq!(get(partial, Some(true)), Some(unsupported()));
+            }
+            assert_eq!(get(all, Some(false)), Some(unsupported()));
+            assert_eq!(
+                get(vk::FormatFeatureFlags::empty(), Some(true)),
+                Some(unsupported())
+            );
+            assert_eq!(get(all, None), Some(s0()));
+            assert_eq!(
+                format_query_of(None, ycbcr_compression(Some(true)), key),
+                Some(s0())
+            );
+            assert_eq!(format_query_of(None, None, key), Some(s0()));
+        }
+    }
+
+    #[test]
+    fn ycbcr_rows_ignore_bits_they_do_not_read() {
+        let three = YCBCR_BITS[0] | YCBCR_BITS[1] | YCBCR_BITS[2];
+        let noisy = three
+            | vk::FormatFeatureFlags::MIDPOINT_CHROMA_SAMPLES
+            | vk::FormatFeatureFlags::COSITED_CHROMA_SAMPLES
+            | vk::FormatFeatureFlags::BLIT_SRC;
+        assert!(capture(noisy) == capture(three));
+        for key in ycbcr_keys() {
+            assert_eq!(
+                format_query_of(Some(&capture(noisy)), ycbcr_compression(Some(true)), key),
+                Some(s2())
+            );
+        }
+        let transfer = vk::FormatFeatureFlags::TRANSFER_SRC | vk::FormatFeatureFlags::TRANSFER_DST;
+        let sampled = capture(vk::FormatFeatureFlags::SAMPLED_IMAGE | transfer);
+        let plain = capture(vk::FormatFeatureFlags::SAMPLED_IMAGE);
+        for row in sampled_rows() {
+            assert_eq!(
+                format_query_of(Some(&sampled), None, row.feature),
+                format_query_of(Some(&plain), None, row.feature)
+            );
+        }
+    }
+
+    #[test]
+    fn table_formats_include_ycbcr_formats_once() {
+        for format in [
+            vk::Format::G8_B8R8_2PLANE_420_UNORM,
+            vk::Format::G10X6_B10X6R10X6_2PLANE_420_UNORM_3PACK16,
+        ] {
+            assert_eq!(table_formats().filter(|f| *f == format).count(), 1);
+        }
+    }
+
+    #[test]
+    fn sampler_ycbcr_capture_gates_on_version() {
+        for (i, p) in [
+            (V1_0, V1_0),
+            (V1_0, V1_1),
+            (V1_1, V1_0),
+            (V1_1 | (1 << 29), V1_1),
+            (V1_1, V1_1 | (1 << 29)),
+        ] {
+            let calls = Cell::new(0);
+            let got = capture_sampler_ycbcr_conversion(i, p, || {
+                calls.set(calls.get() + 1);
+                true
+            });
+            assert_eq!(got, None);
+            assert_eq!(calls.get(), 0);
+        }
+        for version in [
+            V1_1,
+            vk::make_api_version(0, 1, 2, 0),
+            vk::make_api_version(0, 1, 3, 0),
+        ] {
+            for feature in [false, true] {
+                let calls = Cell::new(0);
+                let got = capture_sampler_ycbcr_conversion(version, version, || {
+                    calls.set(calls.get() + 1);
+                    feature
+                });
+                assert_eq!(got, Some(feature));
+                assert_eq!(calls.get(), 1);
+            }
+        }
     }
 
     #[test]
@@ -1574,7 +1756,7 @@ mod tests {
     #[test]
     fn bc_rows_do_not_add_format_properties_reads() {
         assert_eq!(sampled_rows().count(), 43);
-        assert_eq!(table_formats().count(), 44);
+        assert_eq!(table_formats().count(), 46);
         let bc_rows = TEXTURE_FORMAT_TABLE
             .iter()
             .filter(|r| r.rule == FormatRule::Compression(CompressionKind::Bc))
@@ -1599,16 +1781,24 @@ mod tests {
             };
             for astc_hdr in [None, Some(false), Some(true)] {
                 for image_int64_atomic in [None, Some(false), Some(true)] {
-                    assert_eq!(
-                        compression_features_of(&physical, astc_hdr, image_int64_atomic),
-                        CompressionFeatures {
-                            bc,
-                            etc2,
-                            astc_ldr,
-                            astc_hdr,
-                            image_int64_atomic
-                        }
-                    );
+                    for sampler_ycbcr_conversion in [None, Some(false), Some(true)] {
+                        assert_eq!(
+                            compression_features_of(
+                                &physical,
+                                astc_hdr,
+                                image_int64_atomic,
+                                sampler_ycbcr_conversion
+                            ),
+                            CompressionFeatures {
+                                bc,
+                                etc2,
+                                astc_ldr,
+                                astc_hdr,
+                                image_int64_atomic,
+                                sampler_ycbcr_conversion
+                            }
+                        );
+                    }
                 }
             }
         }
@@ -1819,6 +2009,7 @@ mod tests {
             astc_ldr: true,
             astc_hdr,
             image_int64_atomic: Some(true),
+            sampler_ycbcr_conversion: Some(true),
         };
         for (astc_hdr, expected) in [
             (Some(true), s2()),
@@ -1926,6 +2117,7 @@ mod tests {
                 astc_ldr: mask & 4 != 0,
                 astc_hdr: Some(mask & 8 != 0),
                 image_int64_atomic: Some(true),
+                sampler_ycbcr_conversion: Some(true),
             };
             for (kind, keys) in &groups {
                 let on = match kind {
@@ -2041,6 +2233,7 @@ mod tests {
                     astc_ldr: mask & 4 != 0,
                     astc_hdr,
                     image_int64_atomic: Some(true),
+                    sampler_ycbcr_conversion: Some(true),
                 });
                 for formats in &snapshots {
                     for key in astc_hdr_keys() {
@@ -2080,6 +2273,7 @@ mod tests {
             let c = Some(compression_features_of(
                 &physical,
                 cap.supported,
+                Some(true),
                 Some(true),
             ));
             for key in astc_hdr_keys() {
@@ -2128,6 +2322,7 @@ mod tests {
                         astc_ldr: mask & 4 != 0,
                         astc_hdr: hdr,
                         image_int64_atomic: int64,
+                        sampler_ycbcr_conversion: Some(true),
                     }));
                 }
             }
@@ -2170,6 +2365,7 @@ mod tests {
                     astc_ldr: mask & 4 != 0,
                     astc_hdr,
                     image_int64_atomic: Some(true),
+                    sampler_ycbcr_conversion: Some(true),
                 });
                 for formats in &snapshots {
                     let formats = formats.as_ref();

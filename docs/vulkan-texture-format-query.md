@@ -664,3 +664,55 @@ $ gh run view 48772303586 --json conclusion,headSha,event,headBranch
 cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --lib -- format_query capability_of_ device_extension_names int64 physical_features
 cargo test -p fandhe-silicon-contract --features backend-vulkan --test backend_vulkan_unsafe_count
 ```
+
+## `NV12`・`P010` の行と機能の有効化（TASK-1325 の 3/6）
+
+`NV12`・`P010` の 2 鍵（`texformat:NV12`・`texformat:P010`）の行を、別の表 `TEXTURE_FORMAT_TABLE` に足した（規則 `FormatRule::YcbcrSampled`。表は 112 行）。形式は `NV12` が `G8_B8R8_2PLANE_420_UNORM`、`P010` が `G10X6_B10X6R10X6_2PLANE_420_UNORM_3PACK16`。
+
+### 値の決め方
+
+値は 2 つの捕捉がそろうかで決める。機能 `samplerYcbcrConversion` が真であること、形式の optimal tiling の形式特性が `SAMPLED_IMAGE`・`TRANSFER_SRC`・`TRANSFER_DST` の 3 つを含むこと。
+
+| 状態 | 水準 | 理由 | 根拠 |
+| ---- | ---- | ---- | ---- |
+| 形式特性の捕捉が無い・機能の捕捉が無い（実効の版が 1.1 未満を含む） | `S0` | なし | なし |
+| 機能が真で、3 つの bit がそろう | `S2` | なし | `RuntimeApi` |
+| 捕捉が成り立ち、機能が偽・どれかの bit が無い | `Unsupported` | `NotSupported` | `RuntimeApi` |
+
+chroma の位置の bit は判定に使わず、保持もしない。
+
+### 捕捉
+
+`format_query::capture_sampler_ycbcr_conversion` が、実効の版と閉包から `Option<bool>` を作り、`CompressionFeatures` の欄 `sampler_ycbcr_conversion` に入れる。
+
+| 実効の版 | 動き |
+| -------- | ---- |
+| 1.1 未満（variant が 0 以外を含む） | 閉包を呼ばず `None` |
+| 1.1 以上 | 1.1 core の機能なので拡張の一覧は取らず、機能を 1 回読んで `Some(値)` |
+
+形式特性の捕捉は、既存の `capture_format_features` の形式の一覧に 2 つの形式を足して行う。保持する bit は形式の行が読む bit だけに絞る。
+
+下位の呼び出しは `physical_features.rs` の `read_features2` の 1 か所を通る。`Features2Plan` の欄 `sampler_ycbcr_conversion` を立てると、`VkPhysicalDeviceSamplerYcbcrConversionFeatures` が鎖につながれ、読んだ値が `Features2Read` の同名の欄に入る。
+
+### 機能の有効化
+
+`open_device` は、機能が真と読めた device でだけ、`VkPhysicalDeviceSamplerYcbcrConversionFeatures` を `create_device` の `pNext` につなぐ。拡張名は足さない。真と読めない device では構造体を渡さない。`create_device` の `// SAFETY:` の文はこの組に合わせて直した。
+
+### device に触らない試験
+
+| 試験 | 確かめる内容 |
+| ---- | ------------ |
+| `ycbcr_rows_follow_the_feature_and_three_bits` | 2 鍵の `S2`・bit 欠け 3 通り・機能偽の `Unsupported`、捕捉が無いときの `S0` |
+| `ycbcr_rows_ignore_bits_they_do_not_read` | 読まない bit が立っても捕捉と値が変わらず、ほかの行が transfer の bit に影響されない |
+| `table_formats_include_ycbcr_formats_once` | 形式特性の捕捉の一覧に 2 つの形式が 1 回ずつ入る |
+| `sampler_ycbcr_capture_gates_on_version` | 版ごとの閉包の呼ばれ方 |
+| `capability_of_returns_nv12_p010_values_from_the_capture` | `vulkan_capability_of` 越しの 2 鍵の値 |
+| `ycbcr_feature_is_captured_only_from_1_1` | 捕捉が 1.1 以上だけであることと、拡張名の列が変わらないこと |
+| `sampler_ycbcr_conversion_only_sets_just_its_own_item` | 読む範囲が自分の欄だけを立てること |
+
+確かめ方:
+
+```text
+cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --lib -- format_query capability_of_ device_extension_names ycbcr physical_features
+cargo test -p fandhe-silicon-contract --features backend-vulkan --test backend_vulkan_unsafe_count
+```
