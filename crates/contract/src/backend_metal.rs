@@ -112,7 +112,7 @@ use fandhe_silicon_core::execution::{
     validate_dispatch_operands,
 };
 use fandhe_silicon_core::execution::{
-    QUERY_RESOLVE_BUFFER_ALIGNMENT, QUERY_SIZE, validate_query_resolve, validate_query_set_count,
+    QUERY_SIZE, validate_query_resolve, validate_query_set_count,
 };
 use fandhe_silicon_core::feature_key::{
     FEATURE_CONSERVATIVE_RASTERIZATION, FEATURE_EXPERIMENTAL_COOPERATIVE_MATRIX,
@@ -746,9 +746,6 @@ enum TransferRecord {
         query_count: u32,
         dst: RecordedBuffer,
         dst_offset: u64,
-        /// 解決先の位置が 256 の倍数でない区間を経由させる内部の一時バッファ。`allocate` の経路で作り、利用者に見せない。
-        /// 投入の後（または投入せずに破棄した後）に、投入の完了を待って `free` の経路で手放す。要らない範囲は `None`。
-        staging: Option<RecordedBuffer>,
     },
 }
 
@@ -759,9 +756,7 @@ impl TransferRecord {
         match self {
             TransferRecord::Copy { src, dst, .. } => vec![*src, *dst],
             TransferRecord::Clear { buffer, .. } => vec![*buffer],
-            TransferRecord::Resolve { dst, staging, .. } => {
-                std::iter::once(*dst).chain(*staging).collect()
-            }
+            TransferRecord::Resolve { dst, .. } => vec![*dst],
         }
     }
 
@@ -2119,24 +2114,6 @@ impl<G, C> Submissions<G, C> {
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 struct OpenEncoders {
     ids: Mutex<HashMap<u64, Vec<EncoderRecord>>>,
-    /// 投入されずに破棄された記録先が持っていた、解決の一時バッファ。device が回収の点で `free` の経路に回す。
-    orphans: Mutex<Vec<RecordedBuffer>>,
-}
-
-/// 解決の一時バッファの用途。利用者のバッファの用途には出ない内部の値。
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-const STAGING_USAGE: BufferUsage = BufferUsage::QUERY_RESOLVE;
-
-/// 記録の列が持つ解決の一時バッファを並びの順に返す。
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn staging_buffers(records: &[EncoderRecord]) -> Vec<RecordedBuffer> {
-    records
-        .iter()
-        .filter_map(|record| match record {
-            EncoderRecord::Transfer(TransferRecord::Resolve { staging, .. }) => *staging,
-            _ => None,
-        })
-        .collect()
 }
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -2144,13 +2121,7 @@ impl OpenEncoders {
     fn new() -> Self {
         Self {
             ids: Mutex::new(HashMap::new()),
-            orphans: Mutex::new(Vec::new()),
         }
-    }
-
-    /// 投入されずに破棄された記録先の一時バッファを取り出す。取り出した分は表から消える。
-    fn take_orphans(&self) -> Vec<RecordedBuffer> {
-        std::mem::take(&mut *self.orphans.lock().unwrap_or_else(|e| e.into_inner()))
     }
 
     /// 表の錠を取る。更新は挿入・積み・削除だけなので、汚れていても中身を使う。
@@ -2210,15 +2181,7 @@ impl __BackendSharedEncoderCloser for OpenEncoders {
     /// 投入されずに破棄された記録先を、積んだ記録ごと表から外す。無ければ何もしない。
     fn close(&self, id: u64) {
         let removed = self.lock().remove(&id);
-        if let Some(records) = removed {
-            let stagings = staging_buffers(&records);
-            if !stagings.is_empty() {
-                self.orphans
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .extend(stagings);
-            }
-        }
+        drop(removed);
     }
 }
 
@@ -11244,7 +11207,7 @@ struct QuerySetEntry<S> {
     count: u32,
     /// この組を使っている投入。
     in_flight: InFlightUses,
-    /// 確定した投入で標本を取った添字。解決は、この添字の区間だけを `resolveCounters` に渡す。
+    /// 確定した投入で標本を取った添字。解決は、この添字の区間だけを標本の入れ物から読む。
     written: WrittenIndices,
 }
 
@@ -11274,9 +11237,9 @@ impl WrittenIndices {
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ResolveSpan {
-    /// 標本を取った添字の連続した区間。`resolveCounters` で解決する。
+    /// 標本を取った添字の連続した区間。投入の完了の後に、標本の入れ物から読んだ値を解決先へ置く。
     Resolve { first: u32, count: u32 },
-    /// 標本を取っていない添字の連続した区間。解決先の対応する区間を 0 で埋める。
+    /// 標本を取っていない添字の連続した区間。投入の完了の後に、解決先の対応する区間へ 0 を置く。
     Zero { first: u32, count: u32 },
 }
 
@@ -11305,76 +11268,273 @@ fn plan_resolve_spans(written: impl Fn(u32) -> bool, first: u32, count: u32) -> 
     spans
 }
 
-/// 標本を取った区間の解決の経路。
+/// 解決の範囲の 1 区間と、その区間の解決先の位置。完了の後に CPU が書く 1 件の予定。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ResolveRoute {
-    /// 解決先の位置が 256 の倍数なので、解決先へ直接 `resolveCounters` で解決する。
-    Direct,
-    /// 解決先の位置が 256 の倍数でないので、内部の一時バッファの先頭（位置 0）へ解決し、同じ blit encoder で解決先へ写す。
-    /// Metal の `resolveCounters` の解決先の位置に、Apple の文書は整列を課していないが、ほかの実装が 256 の倍数を課しているため、
-    /// 整列が確かな位置だけを直接渡す。
-    Staged,
+struct CpuResolveStep {
+    /// 標本を取った区間（値を読んで置く）か、取っていない区間（0 を置く）か。
+    span: ResolveSpan,
+    /// 区間の先頭の解決先の位置（バイト）。範囲の先頭の位置に、添字の差 × `QUERY_SIZE` を足した値。
+    dst_offset: u64,
 }
 
-/// 範囲の先頭の解決先の位置 `dst_offset` から、区間の先頭の添字 `span_first` の解決先の位置と経路を決める。
+/// 範囲の先頭の解決先の位置 `dst_offset` から、区間の先頭の添字 `span_first` の解決先の位置を求める。
 ///
 /// 位置は `dst_offset + (span_first - first_query) × QUERY_SIZE`。あふれるときと、`span_first` が範囲の先頭より前のときは `None`。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn resolve_span_route(
-    dst_offset: u64,
-    first_query: u32,
-    span_first: u32,
-) -> Option<(u64, ResolveRoute)> {
+fn span_dst_offset(dst_offset: u64, first_query: u32, span_first: u32) -> Option<u64> {
     let delta = u64::from(span_first.checked_sub(first_query)?).checked_mul(QUERY_SIZE)?;
-    let offset = dst_offset.checked_add(delta)?;
-    let route = if offset % QUERY_RESOLVE_BUFFER_ALIGNMENT == 0 {
-        ResolveRoute::Direct
-    } else {
-        ResolveRoute::Staged
-    };
-    Some((offset, route))
+    dst_offset.checked_add(delta)
 }
 
-/// 経由の区間の一時バッファの 1 区間分の枠の大きさ。`bytes` を解決先の位置の整列（256）に切り上げた値。
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn staging_slot_bytes(bytes: u64) -> Option<u64> {
-    bytes
-        .checked_next_multiple_of(QUERY_RESOLVE_BUFFER_ALIGNMENT)
-        .filter(|slot| *slot > 0)
-}
-
-/// 範囲の解決に要りうる一時バッファの大きさの上限（バイト）。経由の区間が無い範囲は 0。
+/// 範囲 `first_query..first_query + query_count` を区間に分け、区間ごとの解決先の位置を付けた予定を、添字の順に返す。
 ///
-/// 範囲の添字が 1 つで解決先の位置が 256 の倍数なら要らない。それ以外は、標本を取った区間が経由になりうる。
-/// 取った区間は取っていない区間をはさんで並ぶので、取った区間は最大 `ceil(count / 2)` 個で、
-/// 各区間の枠は `8 × 長さ` を 256 に切り上げた値（`8 × 長さ + 248` 以下）。
+/// 位置の計算があふれるときは `None`。区間の終端（位置 + 長さ × `QUERY_SIZE`）が解決先の長さに収まることは、
+/// 記録の時点の検査（`validate_query_resolve`）が確かめている。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn resolve_staging_bytes(dst_offset: u64, count: u32) -> u64 {
-    if count == 0 || (count == 1 && dst_offset.is_multiple_of(QUERY_RESOLVE_BUFFER_ALIGNMENT)) {
-        return 0;
+fn plan_cpu_resolve(
+    written: impl Fn(u32) -> bool,
+    first_query: u32,
+    query_count: u32,
+    dst_offset: u64,
+) -> Option<Vec<CpuResolveStep>> {
+    plan_resolve_spans(written, first_query, query_count)
+        .into_iter()
+        .map(|span| {
+            let first = match span {
+                ResolveSpan::Resolve { first, .. } | ResolveSpan::Zero { first, .. } => first,
+            };
+            Some(CpuResolveStep {
+                span,
+                dst_offset: span_dst_offset(dst_offset, first_query, first)?,
+            })
+        })
+        .collect()
+}
+
+/// `resolveCounterRange` が返したバイト列を、標本 `count` 個分の `u64`（刻み）の列にする。
+///
+/// 標本 1 つは 8 バイト（little-endian の `u64`）。長さが `count × 8` と違うときは `None`（黙って切り詰めも 0 埋めもしない）。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn decode_ticks(data: &[u8], count: usize) -> Option<Vec<u64>> {
+    if u64::try_from(data.len()).ok()? != u64::try_from(count).ok()?.checked_mul(QUERY_SIZE)? {
+        return None;
     }
-    let count = u64::from(count);
-    count * QUERY_SIZE + (QUERY_RESOLVE_BUFFER_ALIGNMENT - QUERY_SIZE) * count.div_ceil(2)
+    Some(
+        data.as_chunks::<8>()
+            .0
+            .iter()
+            .map(|chunk| u64::from_le_bytes(*chunk))
+            .collect(),
+    )
 }
 
-/// 取った区間の長さ（バイト）と経路の並びから、経由の区間の一時バッファの中の位置（256 の倍数）と、必要な合計を決める。
-///
-/// 直接の区間は `None`。あふれたら `None` を返す。
+/// 刻みの列を、解決先へそのまま置くバイト列（標本 1 つにつき little-endian の 8 バイト）にする。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn plan_staging_slots(spans: &[(u64, ResolveRoute)]) -> Option<(Vec<Option<u64>>, u64)> {
-    let mut total = 0u64;
-    let mut slots = Vec::with_capacity(spans.len());
-    for (bytes, route) in spans {
-        match route {
-            ResolveRoute::Direct => slots.push(None),
-            ResolveRoute::Staged => {
-                slots.push(Some(total));
-                total = total.checked_add(staging_slot_bytes(*bytes)?)?;
+fn encode_ticks(ticks: &[u64]) -> Vec<u8> {
+    ticks.iter().flat_map(|tick| tick.to_le_bytes()).collect()
+}
+
+/// 投入が持つ、完了の後に CPU が行う解決の状態。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+enum ResolveState<R> {
+    /// まだ書いていない。
+    Pending(Vec<R>),
+    /// 書こうとして失敗した。投入は失敗として扱う。
+    Failed,
+}
+
+/// 投入ごとの、完了の後に CPU が行う解決。`B` は投入の command buffer、`R` は 1 件の解決の予定。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+struct ResolveSlot<B, R> {
+    /// 投入の通し番号。回収で表から外れた番号の項目を捨てるのに使う。
+    sequence: u64,
+    /// 項目の鍵になっている command buffer。持っている間は鍵が指す物が生きている。
+    buffer: B,
+    state: ResolveState<R>,
+    /// 確定の時点で、この解決が使う解決先か標本の入れ物を使っていた、先に確定した投入の command buffer。
+    /// 全部が GPU で終わるまで、解決（標本の読みと解決先への書き込み）は行わず、完了とも答えない。
+    deps: Vec<B>,
+}
+
+/// 列の分類 `observed` を、CPU の解決を済ませてから返す分類にする。
+///
+/// 完了（`Completed`）のときだけ、その列の項目の予定を `run` に渡して 1 回だけ行う。`run` が `true` なら項目を外して `Completed`、
+/// `false` なら項目を失敗として残して `Failed`（以後も `Failed`）。失敗で終わった列の項目は書かずに外す。
+/// 完了でも、項目の `deps` が `deps_finished` で全部終わっていないうちは、書かずに `Pending` を返す（項目はそのまま残す）。
+/// 未完了ならそのまま返す。呼び出しは錠の中で行い、`run` が終わるまで同じ列を分類する別の呼び出しは待つので、
+/// `Completed` を返した後に、予定の書き込みが残ることは無い。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn settle_slot<K: std::hash::Hash + Eq, B, R>(
+    slots: &mut HashMap<K, ResolveSlot<B, R>>,
+    key: &K,
+    observed: GroupState,
+    deps_finished: impl Fn(&[B]) -> bool,
+    run: impl FnOnce(Vec<R>) -> bool,
+) -> GroupState {
+    match observed {
+        GroupState::Pending => observed,
+        GroupState::Failed => {
+            slots.remove(key);
+            observed
+        }
+        GroupState::Completed => {
+            let Some(slot) = slots.get_mut(key) else {
+                return observed;
+            };
+            if matches!(slot.state, ResolveState::Pending(_)) && !deps_finished(&slot.deps) {
+                return GroupState::Pending;
+            }
+            match std::mem::replace(&mut slot.state, ResolveState::Failed) {
+                ResolveState::Failed => GroupState::Failed,
+                ResolveState::Pending(resolves) => {
+                    if run(resolves) {
+                        slots.remove(key);
+                        GroupState::Completed
+                    } else {
+                        GroupState::Failed
+                    }
+                }
             }
         }
     }
-    Some((slots, total))
+}
+
+/// まだ書いていない項目のうち、予定のどれかが `touches` に当たり、完了を待てるものについて、待つ command buffer を返す。
+///
+/// 項目の command buffer と、その項目の `deps` のうち `finished` でないものを返す。項目の command buffer か、終わっていない
+/// 依存のどれかが待てない（`waitable` が偽。確定していない）項目は、完了が来ないので丸ごと外す。待つ側
+/// （`settle_unsettled_resolves`）と再試行の判定（`has_unsettled_resolves`）の両方が、この 1 つの関数で同じ条件を使う。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn waitable_unsettled_buffers<K, B: Clone, R>(
+    slots: &HashMap<K, ResolveSlot<B, R>>,
+    touches: impl Fn(&R) -> bool,
+    waitable: impl Fn(&B) -> bool,
+    finished: impl Fn(&B) -> bool,
+) -> Vec<B> {
+    let mut waiting = Vec::new();
+    for slot in slots.values() {
+        let ResolveState::Pending(resolves) = &slot.state else {
+            continue;
+        };
+        if !resolves.iter().any(&touches) {
+            continue;
+        }
+        let unfinished: Vec<&B> = slot.deps.iter().filter(|dep| !finished(dep)).collect();
+        if waitable(&slot.buffer) && unfinished.iter().all(|dep| waitable(dep)) {
+            waiting.push(slot.buffer.clone());
+            waiting.extend(unfinished.into_iter().cloned());
+        }
+    }
+    waiting
+}
+
+/// 鍵の項目がまだ書いていないとき、その項目の終わっていない依存のうち、完了を待てるものを返す。
+///
+/// 項目が無い・書き終えた・失敗した場合と、終わっていない依存に待てないもの（確定していない）が 1 つでもある場合は空
+/// （待てない依存は完了が来ないので、待たずに保留のままにする）。`wait_blocking` が、列の完了を待った後に呼ぶ。
+#[cfg_attr(
+    not(all(target_os = "macos", feature = "native-blocking-wait")),
+    allow(dead_code)
+)]
+fn pending_deps_to_wait<K: std::hash::Hash + Eq, B: Clone, R>(
+    slots: &HashMap<K, ResolveSlot<B, R>>,
+    key: &K,
+    finished: impl Fn(&B) -> bool,
+    waitable: impl Fn(&B) -> bool,
+) -> Vec<B> {
+    let Some(slot) = slots.get(key) else {
+        return Vec::new();
+    };
+    if !matches!(slot.state, ResolveState::Pending(_)) {
+        return Vec::new();
+    }
+    let unfinished: Vec<&B> = slot.deps.iter().filter(|dep| !finished(dep)).collect();
+    if unfinished.iter().all(|dep| waitable(dep)) {
+        unfinished.into_iter().cloned().collect()
+    } else {
+        Vec::new()
+    }
+}
+
+/// 解決が頼る、使っている投入の組の持ち主。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DepTarget {
+    /// 標本の入れ物を持つ問合せの組（識別子）。この組へ書く投入が先にあれば、その完了より前に標本を読めない。
+    QuerySet(u64),
+    /// 解決先のバッファ（識別子）。このバッファを GPU が読み書きする投入が先にあれば、その完了より前に書けない。
+    Buffer(u64),
+}
+
+/// 解決を含む投入が確定の時点で依存する、先の投入の通し番号を、小さい順に 1 回ずつ返す。
+///
+/// 依存になるのは、`targets` のどれかを使っている（`in_flight` が番号を返す）投入のうち、`is_finished` が偽のもの。
+/// この投入自身の番号 `own` は入れない。`targets` に無い持ち主だけを使う投入は依存にならない。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn resolve_dependency_sequences(
+    targets: &[DepTarget],
+    own: u64,
+    in_flight: impl Fn(DepTarget) -> Vec<u64>,
+    is_finished: impl Fn(u64) -> bool,
+) -> Vec<u64> {
+    let mut sequences: Vec<u64> = targets
+        .iter()
+        .flat_map(|target| in_flight(*target))
+        .filter(|sequence| *sequence != own && !is_finished(*sequence))
+        .collect();
+    sequences.sort_unstable();
+    sequences.dedup();
+    sequences
+}
+
+/// 新しい投入が使う標本の入れ物と、バッファの番地。前の投入の解決が済むのを待つ相手の判定に使う。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+struct ResolveTouch {
+    samples: Vec<usize>,
+    buffers: Vec<usize>,
+}
+
+impl ResolveTouch {
+    /// 前の投入の解決（標本の入れ物 `sample`・解決先 `dst`）が、新しい投入と競合するか。
+    ///
+    /// 同じ標本の入れ物へ書く投入と、解決先を GPU で読み書きする投入は、前の解決が済むまで確定しない。
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    fn conflicts(&self, sample: usize, dst: usize) -> bool {
+        self.samples.contains(&sample) || self.buffers.contains(&dst)
+    }
+}
+
+/// 書こうとして失敗した項目の鍵。`Drop` が callback を呼ぶ前に集め、その列を失敗として分類するのに使う。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn failed_slot_keys<K: Clone + std::hash::Hash + Eq, B, R>(
+    slots: &HashMap<K, ResolveSlot<B, R>>,
+) -> std::collections::HashSet<K> {
+    slots
+        .iter()
+        .filter(|(_, slot)| matches!(slot.state, ResolveState::Failed))
+        .map(|(key, _)| key.clone())
+        .collect()
+}
+
+/// 完了と見えた列でも、解決の書き込みに失敗した列（`failed` に鍵がある列）は失敗にする。それ以外は `observed` のまま。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn fail_if_listed<K: std::hash::Hash + Eq>(
+    failed: &std::collections::HashSet<K>,
+    key: Option<K>,
+    observed: GroupState,
+) -> GroupState {
+    match (observed, key) {
+        (GroupState::Completed, Some(key)) if failed.contains(&key) => GroupState::Failed,
+        _ => observed,
+    }
+}
+
+/// 回収済みの通し番号（`watermark` 以下）の項目を捨てる。回収した列は二度と分類されない。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn prune_slots<K, B, R>(slots: &mut HashMap<K, ResolveSlot<B, R>>, watermark: u64) {
+    slots.retain(|_, slot| slot.sequence > watermark);
 }
 
 /// 問合せの組の表。識別子を 1 から払い出して再利用せず、使用中に破棄された組は手放しを遅らせる。
@@ -11753,7 +11913,6 @@ fn check_resolve_record(
             generation: dst_entry.generation,
         },
         dst_offset,
-        staging: None,
     }))
 }
 
@@ -11814,6 +11973,52 @@ fn check_submission_resolves(
             _ => None,
         })
         .collect())
+}
+
+/// 1 つの投入の中で、ある組のある添字の範囲を解決する記録より後に、同じ組のその範囲の添字へ標本を書く記録があれば拒む。
+///
+/// 解決は投入の完了の後に CPU が標本の入れ物から読むので、解決より後の書き込みがあると、先の解決に後の値が入る。
+/// 標本を書く経路は `RecordSegment::Timestamp` だけ。`groups` は `submit_many` で 1 つの投入にまとめる記録先の順の列。
+/// 解決より前の書き込み・別の組・解決の範囲に入らない添字は通す。何も変えない。外れれば `InvalidArgument`。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn check_no_write_after_resolve(groups: &[Vec<RecordSegment>]) -> Result<(), ContractError> {
+    // (組の識別子, 解決の最初の添字, 解決の終わりの添字（含まない）)
+    let mut resolved: Vec<(u64, u64, u64)> = Vec::new();
+    for segment in groups.iter().flatten() {
+        match segment {
+            RecordSegment::Transfer(transfers) => {
+                for record in transfers {
+                    if let TransferRecord::Resolve {
+                        query_set,
+                        first_query,
+                        query_count,
+                        ..
+                    } = record
+                    {
+                        let first = u64::from(*first_query);
+                        resolved.push((
+                            query_set.query_set_id,
+                            first,
+                            first + u64::from(*query_count),
+                        ));
+                    }
+                }
+            }
+            RecordSegment::Timestamp(record) => {
+                let index = u64::from(record.index);
+                if resolved.iter().any(|&(id, first, end)| {
+                    id == record.query_set.query_set_id && (first..end).contains(&index)
+                }) {
+                    return Err(ContractError::InvalidArgument(
+                        "write_timestamp after resolve_query_set of the same query index in one submission"
+                            .into(),
+                    ));
+                }
+            }
+            RecordSegment::Compute(_) => {}
+        }
+    }
+    Ok(())
 }
 
 /// 標本の取り先を持つ compute encoder を作る下位の呼び出し。実物は `MetalSamplePass`、試験は偽の値を使う。
@@ -12236,158 +12441,336 @@ mod query_set_tests {
         assert!(spans(&[0, 1], 1, 0).is_empty());
     }
 
-    #[test]
-    fn spans_at_a_multiple_of_256_resolve_directly() {
-        // 範囲の先頭の位置が 256 の倍数で、先頭の区間は直接。32 添字（256 バイト）離れた区間も直接。
-        assert_eq!(
-            resolve_span_route(512, 0, 0),
-            Some((512, ResolveRoute::Direct))
-        );
-        assert_eq!(
-            resolve_span_route(512, 0, 32),
-            Some((768, ResolveRoute::Direct))
-        );
+    fn steps(written: &[u32], first: u32, count: u32, dst_offset: u64) -> Vec<CpuResolveStep> {
+        plan_cpu_resolve(|i| written.contains(&i), first, count, dst_offset).unwrap()
+    }
+
+    fn step(span: ResolveSpan, dst_offset: u64) -> CpuResolveStep {
+        CpuResolveStep { span, dst_offset }
     }
 
     #[test]
-    fn spans_at_a_multiple_of_8_only_go_through_a_staging_buffer() {
-        assert_eq!(
-            resolve_span_route(256, 0, 1),
-            Some((264, ResolveRoute::Staged))
-        );
-        assert_eq!(
-            resolve_span_route(0, 4, 3),
-            None,
-            "a span before the range start has no position"
-        );
-        // 範囲の先頭が 2 添字目から始まるとき、先頭の区間は直接で、3 つ目の区間は経由。
-        assert_eq!(
-            resolve_span_route(256, 2, 2),
-            Some((256, ResolveRoute::Direct))
-        );
-        assert_eq!(
-            resolve_span_route(256, 2, 5),
-            Some((280, ResolveRoute::Staged))
-        );
+    fn a_span_is_placed_at_the_range_start_plus_its_index_distance() {
+        assert_eq!(span_dst_offset(512, 0, 0), Some(512));
+        assert_eq!(span_dst_offset(512, 0, 32), Some(768));
+        assert_eq!(span_dst_offset(256, 2, 5), Some(280));
+        assert_eq!(span_dst_offset(0, 4, 3), None, "before the range start");
+        assert_eq!(span_dst_offset(u64::MAX, 0, 1), None, "overflow");
     }
 
     #[test]
-    fn a_written_span_after_an_unwritten_index_is_staged_in_an_aligned_range() {
-        // device の試験と同じ入力: 範囲 0..4 の解決先は 256 の倍数の 0、書いた添字は 1・2。
-        let plan = spans(&[1, 2], 0, 4);
+    fn a_plan_keeps_every_span_at_any_position_without_alignment() {
+        // 解決先の位置の整列は要らない。書いた添字 1・2 の区間は位置 8（256 の倍数でない）にそのまま置く。
         assert_eq!(
-            plan,
+            steps(&[1, 2], 0, 4, 0),
             vec![
-                ResolveSpan::Zero { first: 0, count: 1 },
-                ResolveSpan::Resolve { first: 1, count: 2 },
-                ResolveSpan::Zero { first: 3, count: 1 },
+                step(zero(0, 1), 0),
+                step(resolve(1, 2), 8),
+                step(zero(3, 1), 24),
             ]
         );
-        assert_eq!(resolve_span_route(0, 0, 1), Some((8, ResolveRoute::Staged)));
-    }
-
-    #[test]
-    fn a_plan_mixes_direct_and_staged_spans() {
-        let plan = spans(&[0, 1, 5, 6, 7], 0, 8);
-        let routes: Vec<_> = plan
-            .iter()
-            .filter_map(|span| match span {
-                ResolveSpan::Resolve { first, .. } => {
-                    Some(resolve_span_route(256, 0, *first).unwrap().1)
-                }
-                ResolveSpan::Zero { .. } => None,
-            })
-            .collect();
-        assert_eq!(routes, vec![ResolveRoute::Direct, ResolveRoute::Staged]);
-    }
-
-    #[test]
-    fn staging_slots_are_256_aligned_and_only_for_staged_spans() {
-        let (slots, total) = plan_staging_slots(&[
-            (16, ResolveRoute::Staged),
-            (0, ResolveRoute::Direct),
-            (264, ResolveRoute::Staged),
-            (8, ResolveRoute::Staged),
-        ])
-        .unwrap();
-        assert_eq!(slots, vec![Some(0), None, Some(256), Some(768)]);
-        assert_eq!(total, 1024);
         assert_eq!(
-            plan_staging_slots(&[(8, ResolveRoute::Direct)]).unwrap().1,
-            0
+            steps(&[0, 1, 5, 6, 7], 0, 8, 256),
+            vec![
+                step(resolve(0, 2), 256),
+                step(zero(2, 3), 272),
+                step(resolve(5, 3), 296),
+            ]
         );
-        assert!(plan_staging_slots(&[(u64::MAX, ResolveRoute::Staged)]).is_none());
     }
 
     #[test]
-    fn staging_is_not_needed_only_for_one_aligned_index() {
-        assert_eq!(resolve_staging_bytes(0, 0), 0);
-        assert_eq!(resolve_staging_bytes(256, 1), 0);
-        assert_eq!(resolve_staging_bytes(8, 1), 256);
-        assert!(resolve_staging_bytes(256, 2) >= 16);
+    fn a_plan_of_an_empty_range_is_empty_and_overflow_is_none() {
+        assert!(steps(&[0], 0, 0, 0).is_empty());
+        assert_eq!(plan_cpu_resolve(|i| i == 0, 0, 2, u64::MAX), None);
     }
 
     #[test]
-    fn the_staging_bound_covers_every_written_pattern() {
-        // 添字 10 個以内の、標本を取った添字の全部の並びと、解決先の位置の数通りで、割り当てた合計が上限以下。
-        for dst_offset in [0u64, 8, 248, 256, 264, 504] {
-            for count in 1..=10u32 {
-                let bound = resolve_staging_bytes(dst_offset, count);
-                for mask in 0u32..(1 << count) {
-                    let plan = plan_resolve_spans(|i| mask & (1 << i) != 0, 0, count);
-                    let routes: Vec<_> = plan
-                        .iter()
-                        .filter_map(|span| match span {
-                            ResolveSpan::Resolve { first, count } => Some((
-                                u64::from(*count) * 8,
-                                resolve_span_route(dst_offset, 0, *first).unwrap().1,
-                            )),
-                            ResolveSpan::Zero { .. } => None,
-                        })
-                        .collect();
-                    let (_, total) = plan_staging_slots(&routes).unwrap();
-                    assert!(total <= bound, "{dst_offset} {count} {mask:b}");
-                }
-            }
+    fn ticks_decode_only_from_exactly_eight_bytes_per_sample() {
+        let bytes = encode_ticks(&[7, u64::MAX, 0]);
+        assert_eq!(bytes.len(), 24);
+        assert_eq!(decode_ticks(&bytes, 3), Some(vec![7, u64::MAX, 0]));
+        assert_eq!(decode_ticks(&bytes, 2), None, "longer than expected");
+        assert_eq!(decode_ticks(&bytes, 4), None, "shorter than expected");
+        assert_eq!(decode_ticks(&bytes[..23], 3), None, "not a multiple of 8");
+        assert_eq!(decode_ticks(&[], 0), Some(Vec::new()));
+        assert_eq!(decode_ticks(&[], usize::MAX), None, "no overflow");
+    }
+
+    #[test]
+    fn ticks_are_laid_out_little_endian_in_index_order() {
+        assert_eq!(
+            encode_ticks(&[0x0102_0304_0506_0708, 1]),
+            vec![8, 7, 6, 5, 4, 3, 2, 1, 1, 0, 0, 0, 0, 0, 0, 0]
+        );
+        assert!(encode_ticks(&[]).is_empty());
+    }
+
+    type Slots = HashMap<u32, ResolveSlot<u32, &'static str>>;
+
+    fn slots_with_deps(sequence: u64, deps: Vec<u32>) -> Slots {
+        let mut slots = Slots::new();
+        slots.insert(
+            1,
+            ResolveSlot {
+                sequence,
+                buffer: 11,
+                state: ResolveState::Pending(vec!["a", "b"]),
+                deps,
+            },
+        );
+        slots
+    }
+
+    fn slots_with(sequence: u64) -> Slots {
+        slots_with_deps(sequence, Vec::new())
+    }
+
+    fn all_finished(_: &[u32]) -> bool {
+        true
+    }
+
+    #[test]
+    fn a_completed_group_runs_its_plan_once_before_reporting_completed() {
+        let mut slots = slots_with(3);
+        let mut seen = Vec::new();
+        let state = settle_slot(
+            &mut slots,
+            &1,
+            GroupState::Completed,
+            all_finished,
+            |plan| {
+                seen = plan;
+                true
+            },
+        );
+        assert_eq!(state, GroupState::Completed);
+        assert_eq!(seen, vec!["a", "b"]);
+        assert!(slots.is_empty());
+        let again = settle_slot(&mut slots, &1, GroupState::Completed, all_finished, |_| {
+            panic!("a settled group must not run again")
+        });
+        assert_eq!(again, GroupState::Completed);
+    }
+
+    #[test]
+    fn unsettled_buffers_that_cannot_be_waited_on_are_left_out() {
+        // 確定していない（待てない）command buffer は、待つ側にも再試行の判定にも入らない。
+        let slots = slots_with(3);
+        let finished = |_: &u32| true;
+        assert!(waitable_unsettled_buffers(&slots, |_| true, |_| false, finished).is_empty());
+        assert_eq!(
+            waitable_unsettled_buffers(&slots, |_| true, |b| *b == 11, finished),
+            vec![11]
+        );
+        assert!(waitable_unsettled_buffers(&slots, |r| *r == "c", |_| true, finished).is_empty());
+    }
+
+    #[test]
+    fn a_completed_group_stays_pending_until_every_dependency_is_finished() {
+        // 依存（先に確定した別の投入）が GPU で終わるまで、書かず、完了とも答えない。項目は残る。
+        let mut slots = slots_with_deps(3, vec![21, 22]);
+        let state = settle_slot(
+            &mut slots,
+            &1,
+            GroupState::Completed,
+            |deps| deps.iter().all(|dep| *dep == 21),
+            |_| panic!("a group with an unfinished dependency must not run"),
+        );
+        assert_eq!(state, GroupState::Pending);
+        assert!(slots.contains_key(&1), "the plan is kept");
+        let mut seen = Vec::new();
+        let state = settle_slot(
+            &mut slots,
+            &1,
+            GroupState::Completed,
+            all_finished,
+            |plan| {
+                seen = plan;
+                true
+            },
+        );
+        assert_eq!(state, GroupState::Completed);
+        assert_eq!(seen, vec!["a", "b"]);
+    }
+
+    #[test]
+    fn a_failed_group_does_not_wait_for_its_dependencies() {
+        let mut slots = slots_with_deps(3, vec![21]);
+        let state = settle_slot(
+            &mut slots,
+            &1,
+            GroupState::Failed,
+            |_| false,
+            |_| panic!("a failed group must not run"),
+        );
+        assert_eq!(state, GroupState::Failed);
+        assert!(slots.is_empty());
+    }
+
+    #[test]
+    fn unfinished_dependencies_are_waited_for_with_the_group_itself() {
+        let slots = slots_with_deps(3, vec![21, 22]);
+        let finished = |b: &u32| *b == 21;
+        assert_eq!(
+            waitable_unsettled_buffers(&slots, |_| true, |_| true, finished),
+            vec![11, 22],
+            "the finished dependency is not waited for"
+        );
+        assert_eq!(
+            pending_deps_to_wait(&slots, &1, finished, |_| true),
+            vec![22]
+        );
+        assert!(pending_deps_to_wait(&slots, &2, finished, |_| true).is_empty());
+    }
+
+    #[test]
+    fn a_dependency_that_is_not_enqueued_is_never_waited_for_and_the_group_stays_pending() {
+        // 確定していない依存は完了が来ない。待たず（待ちの一覧にも再試行の判定にも入れず）、項目は保留のまま残る。
+        let slots = slots_with_deps(3, vec![21, 22]);
+        let finished = |_: &u32| false;
+        let waitable = |b: &u32| *b != 22;
+        assert!(waitable_unsettled_buffers(&slots, |_| true, waitable, finished).is_empty());
+        assert!(pending_deps_to_wait(&slots, &1, finished, waitable).is_empty());
+        let mut slots = slots;
+        let state = settle_slot(
+            &mut slots,
+            &1,
+            GroupState::Completed,
+            |_| false,
+            |_| panic!("must not run"),
+        );
+        assert_eq!(state, GroupState::Pending);
+        assert!(slots.contains_key(&1));
+    }
+
+    #[test]
+    fn dependencies_are_the_unfinished_earlier_users_of_the_set_and_the_destination() {
+        let in_flight = |target: DepTarget| match target {
+            DepTarget::QuerySet(1) => vec![3, 4],
+            DepTarget::Buffer(7) => vec![4, 5, 9],
+            // 解決が使わない組とバッファを使う投入。
+            DepTarget::QuerySet(2) => vec![6],
+            DepTarget::Buffer(8) => vec![2],
+            _ => Vec::new(),
+        };
+        let targets = [DepTarget::QuerySet(1), DepTarget::Buffer(7)];
+        // 同じ組を使う前の投入（3・4）と、同じ解決先を使う前の投入（4・5・9）の和。重なりは 1 つ。自分（9）と別の持ち主（6・2）は入らない。
+        assert_eq!(
+            resolve_dependency_sequences(&targets, 9, in_flight, |_| false),
+            vec![3, 4, 5]
+        );
+        // 終わっている投入は依存にならない。
+        assert_eq!(
+            resolve_dependency_sequences(&targets, 9, in_flight, |used| used == 4),
+            vec![3, 5]
+        );
+        // 関係しない持ち主だけを使う投入は依存にならない。
+        assert!(
+            resolve_dependency_sequences(
+                &[DepTarget::QuerySet(3), DepTarget::Buffer(10)],
+                9,
+                in_flight,
+                |_| false
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_later_submission_waits_for_an_unsettled_resolve_on_a_shared_set_or_destination() {
+        let touch = ResolveTouch {
+            samples: vec![100],
+            buffers: vec![200],
+        };
+        // 同じ標本の入れ物へ書く投入と、解決先を GPU で使う投入は待つ。
+        assert!(touch.conflicts(100, 999));
+        assert!(touch.conflicts(999, 200));
+        // どちらも使わない投入は待たない。
+        assert!(!touch.conflicts(999, 998));
+        assert!(!ResolveTouch::default().conflicts(100, 200));
+    }
+
+    #[test]
+    fn a_pending_group_writes_nothing_and_keeps_its_plan() {
+        let mut slots = slots_with(3);
+        let state = settle_slot(&mut slots, &1, GroupState::Pending, all_finished, |_| {
+            panic!("a pending group must not run")
+        });
+        assert_eq!(state, GroupState::Pending);
+        let finished = |_: &u32| true;
+        assert_eq!(
+            waitable_unsettled_buffers(&slots, |_| true, |_| true, finished),
+            vec![11]
+        );
+        assert!(
+            waitable_unsettled_buffers(&slots, |r| *r == "c", |_| true, finished).is_empty(),
+            "only the touched sets"
+        );
+        assert_eq!(
+            waitable_unsettled_buffers(&slots, |r| *r == "b", |_| true, finished),
+            vec![11]
+        );
+    }
+
+    #[test]
+    fn a_failed_group_drops_its_plan_without_running_it() {
+        let mut slots = slots_with(3);
+        let state = settle_slot(&mut slots, &1, GroupState::Failed, all_finished, |_| {
+            panic!("a failed group must not run")
+        });
+        assert_eq!(state, GroupState::Failed);
+        assert!(slots.is_empty());
+    }
+
+    #[test]
+    fn a_failed_write_turns_the_group_into_failed_and_stays_failed() {
+        let mut slots = slots_with(3);
+        let state = settle_slot(&mut slots, &1, GroupState::Completed, all_finished, |_| {
+            false
+        });
+        assert_eq!(state, GroupState::Failed);
+        assert!(
+            waitable_unsettled_buffers(&slots, |_| true, |_| true, |_| true).is_empty(),
+            "no retry, no wait"
+        );
+        assert_eq!(
+            failed_slot_keys(&slots),
+            std::collections::HashSet::from([1])
+        );
+        let again = settle_slot(&mut slots, &1, GroupState::Completed, all_finished, |_| {
+            panic!("a failed write is not retried")
+        });
+        assert_eq!(again, GroupState::Failed);
+    }
+
+    #[test]
+    fn a_group_with_a_failed_write_is_failed_even_when_the_status_says_completed() {
+        let failed = std::collections::HashSet::from([1u32]);
+        assert_eq!(
+            fail_if_listed(&failed, Some(1), GroupState::Completed),
+            GroupState::Failed
+        );
+        for observed in [GroupState::Pending, GroupState::Failed] {
+            assert_eq!(fail_if_listed(&failed, Some(1), observed), observed);
         }
-    }
-
-    #[test]
-    fn a_dropped_encoder_hands_its_staging_buffers_to_the_orphan_list() {
-        let open = OpenEncoders::new();
-        open.lock().insert(
-            5,
-            vec![EncoderRecord::Transfer(TransferRecord::Resolve {
-                query_set: RecordedQuerySet {
-                    query_set_id: 1,
-                    generation: 1,
-                },
-                first_query: 0,
-                query_count: 2,
-                dst: RecordedBuffer {
-                    buffer_id: 2,
-                    generation: 1,
-                },
-                dst_offset: 0,
-                staging: Some(RecordedBuffer {
-                    buffer_id: 9,
-                    generation: 1,
-                }),
-            })],
+        assert_eq!(
+            fail_if_listed(&failed, Some(2), GroupState::Completed),
+            GroupState::Completed
         );
-        open.lock().insert(6, vec![]);
-        open.close(6);
-        assert!(open.take_orphans().is_empty());
-        open.close(5);
-        let orphans = open.take_orphans();
-        assert_eq!(orphans.len(), 1);
-        assert_eq!(orphans[0].buffer_id, 9);
-        assert!(open.take_orphans().is_empty(), "taken once");
+        assert_eq!(
+            fail_if_listed(&failed, None, GroupState::Completed),
+            GroupState::Completed
+        );
     }
 
     #[test]
-    fn route_overflow_is_none() {
-        assert_eq!(resolve_span_route(u64::MAX, 0, 1), None);
+    fn slots_of_reclaimed_sequences_are_pruned() {
+        let mut slots = slots_with(3);
+        prune_slots(&mut slots, 2);
+        assert_eq!(slots.len(), 1);
+        prune_slots(&mut slots, 3);
+        assert!(slots.is_empty());
     }
 
     #[test]
@@ -12473,7 +12856,6 @@ mod resolve_record_tests {
             query_count: 2,
             dst: buffer(dst),
             dst_offset: 0,
-            staging: None,
         }
     }
 
@@ -12547,7 +12929,6 @@ mod resolve_record_tests {
                 query_count: 2,
                 dst: buffer(DST),
                 dst_offset: 256,
-                staging: None,
             }
         );
         assert_eq!(record.buffers(), vec![buffer(DST)]);
@@ -12761,6 +13142,59 @@ mod resolve_record_tests {
 
     fn group(segments: Vec<RecordSegment>) -> Vec<Vec<RecordSegment>> {
         vec![segments]
+    }
+
+    fn resolve_seg(dst: u64) -> RecordSegment {
+        RecordSegment::Transfer(vec![resolve_record(dst)])
+    }
+
+    #[test]
+    fn a_write_after_a_resolve_of_the_same_index_is_rejected() {
+        // 書く → 解決（0..2）→ 同じ添字へ書く。
+        let again = group(vec![
+            RecordSegment::Timestamp(stamp(7, 0)),
+            resolve_seg(DST),
+            RecordSegment::Timestamp(stamp(7, 0)),
+        ]);
+        assert!(matches!(
+            check_no_write_after_resolve(&again),
+            Err(ContractError::InvalidArgument(_))
+        ));
+        // 解決の範囲の最後の添字でも拒む。
+        let last = group(vec![
+            resolve_seg(DST),
+            RecordSegment::Timestamp(stamp(7, 1)),
+        ]);
+        assert!(check_no_write_after_resolve(&last).is_err());
+        // 記録先をまたぐ（submit_many）形。
+        let across = vec![
+            vec![resolve_seg(DST)],
+            vec![RecordSegment::Timestamp(stamp(7, 1))],
+        ];
+        assert!(check_no_write_after_resolve(&across).is_err());
+    }
+
+    #[test]
+    fn writes_before_a_resolve_other_sets_and_outside_indices_pass() {
+        // 解決より前の書き込み。
+        let before = group(vec![
+            RecordSegment::Timestamp(stamp(7, 0)),
+            resolve_seg(DST),
+        ]);
+        assert_eq!(check_no_write_after_resolve(&before), Ok(()));
+        // 記録先をまたいでも、書き込みが先なら通る。
+        let across = vec![
+            vec![RecordSegment::Timestamp(stamp(7, 0))],
+            vec![resolve_seg(DST)],
+        ];
+        assert_eq!(check_no_write_after_resolve(&across), Ok(()));
+        // 別の組・解決の範囲（0..2）の外の添字。
+        let others = group(vec![
+            resolve_seg(DST),
+            RecordSegment::Timestamp(stamp(8, 0)),
+            RecordSegment::Timestamp(stamp(7, 2)),
+        ]);
+        assert_eq!(check_no_write_after_resolve(&others), Ok(()));
     }
 
     #[test]
@@ -15617,6 +16051,8 @@ mod imp {
         precheck_native_run,
     };
     #[cfg(feature = "native-blocking-wait")]
+    use super::pending_deps_to_wait;
+    #[cfg(feature = "native-blocking-wait")]
     use super::span_of;
     use super::sweep_stale_table;
     #[cfg(feature = "native-blocking-wait")]
@@ -15637,6 +16073,17 @@ mod imp {
         observe_buffer, precheck_submit, precheck_submit_many, prepare_constants, register_table,
         remove_issued, retire, split_record_segments, take_next,
     };
+    use super::{
+        CpuResolveStep, DepTarget, QuerySetEntry, QuerySetFacts, QuerySetOperand, QuerySetProbe,
+        QuerySetSupport, QuerySetTable, ResolveRange, ResolveSlot, ResolveSpan, ResolveState,
+        ResolveTouch, SampleBufferFailure, TimestampSamplePass, WrittenIndices,
+        capture_query_support, check_no_write_after_resolve, check_recorded_query_sets,
+        check_recorded_resolve_sets, check_resolve_record, check_submission_resolves,
+        check_timestamp_record, create_query_set_with, decode_ticks, encode_ticks,
+        encode_timestamp_sample, fail_if_listed, failed_slot_keys, plan_cpu_resolve, prune_slots,
+        query_period, resolve_dependency_sequences, settle_slot, touched_query_set_ids,
+        waitable_unsettled_buffers,
+    };
     #[cfg(feature = "graphics")]
     use super::{
         DEFAULT_CLEAR_COLOR, TargetFacts, TargetRole, TargetTable, check_color_and_depth_targets,
@@ -15653,15 +16100,6 @@ mod imp {
     use super::{
         MetalCapabilitySnapshot, MetalProbeRow, MetalProbeSnapshot, highest_apple_family,
         metal_capability_with_ledger, metal_probe_inject, metal_probe_run,
-    };
-    use super::{
-        QUERY_SIZE, QuerySetEntry, QuerySetFacts, QuerySetOperand, QuerySetProbe, QuerySetSupport,
-        QuerySetTable, ResolveRange, ResolveRoute, ResolveSpan, STAGING_USAGE, SampleBufferFailure,
-        TimestampSamplePass, WrittenIndices, capture_query_support, check_recorded_query_sets,
-        check_recorded_resolve_sets, check_resolve_record, check_submission_resolves,
-        check_timestamp_record, create_query_set_with, encode_timestamp_sample, plan_resolve_spans,
-        plan_staging_slots, query_period, resolve_span_route, resolve_staging_bytes,
-        staging_buffers, touched_query_set_ids,
     };
     #[cfg(feature = "graphics")]
     use super::{RenderStage, check_render_inputs};
@@ -17397,6 +17835,9 @@ mod imp {
         open: Arc<OpenEncoders>,
         /// 投入済みの表。Objective-C の型を持つので、この錠の中だけに置く。
         submissions: Mutex<Submissions<Vec<CommandBuffer>>>,
+        /// 投入ごとの、完了の後に CPU が行う問合せの結果の解決。投入済みの表の錠の中から取る葉の錠で、持つ間にほかの錠を取らない
+        /// （Metal の読み出しと解決先への書き込みはこの錠を握ったまま行い、書き終わるまで同じ列の分類を待たせる）。
+        cpu_resolves: Mutex<CpuResolves>,
         /// 作るときに捕捉した、問合せの組の使えるかと刻みの周期。
         query_support: QuerySetSupport,
         /// 標本を取る pass が積む最小のカーネルのパイプライン。初めて標本を取るときに作り、device ごとに 1 回だけ作って使い回す。
@@ -17625,30 +18066,121 @@ mod imp {
             offset: usize,
             size: usize,
         },
-        /// 問合せの結果の解決。範囲は標本を取った添字の区間と取っていない添字の区間に分けてある。
-        Resolve {
-            sample_buffer: MetalSampleBuffer,
-            spans: Vec<PreparedResolveSpan>,
-            dst: MetalBuffer,
-            /// 経由の区間の一時バッファ。device のバッファの表の項目で、`allocate` の経路で作った。
-            staging: Option<MetalBuffer>,
-        },
     }
 
-    /// 解決の範囲の 1 区間。解決先の位置は、範囲の先頭の `dst_offset` に添字の差 × `QUERY_SIZE` を足した値。
-    enum PreparedResolveSpan {
-        /// 標本を取った添字の区間を、解決先の `dst_offset` へ解決する。
-        ///
-        /// `stage_offset` が `Some` のときは、解決先の位置が 256 の倍数でないので、一時バッファのその位置（256 の倍数）へ解決して
-        /// `dst_offset` へ写す。一時バッファは `PreparedTransfer::Resolve::staging`。
-        Resolve {
-            first: usize,
-            count: usize,
-            dst_offset: usize,
-            stage_offset: Option<usize>,
-        },
-        /// 標本を取っていない添字の区間に当たる解決先の `size` バイトを 0 で埋める。
-        Zero { dst_offset: usize, size: usize },
+    /// 投入の完了の後に CPU が行う、問合せの結果の解決 1 件。解決の記録 1 つの範囲を、標本を取った区間と取っていない区間に分けた全部。
+    ///
+    /// GPU には何も積まない。投入が完了と確かめられた点（`MetalDevice::settled_state`）で、標本の入れ物から読んだ値を
+    /// 解決先の位置へ置き、標本を取っていない区間には 0 を置く。
+    struct CpuResolve {
+        sample_buffer: MetalSampleBuffer,
+        /// 区間と解決先の位置。範囲の添字の順。
+        steps: Vec<CpuResolveStep>,
+        dst: MetalBuffer,
+        /// 解決先のバッファの識別子。確定の時点で、解決先を使っていた先の投入を依存にするのに使う。
+        dst_id: u64,
+        /// 標本の入れ物を持つ問合せの組の識別子。確定の時点で、同じ組へ書いていた先の投入を依存にするのに使う。
+        query_set_id: u64,
+        /// 投入を払い出したときの device の世代。今の世代と違う（ロストを挟んだ）投入の解決は書かない。
+        generation: u64,
+    }
+
+    /// 投入ごとの CPU の解決の表。鍵は投入の command buffer（`resolve_key`）。
+    type CpuResolves = HashMap<usize, ResolveSlot<CommandBuffer, CpuResolve>>;
+
+    /// 表の鍵。command buffer の参照の指す先の番地。項目が command buffer を持つので、項目がある間は別の物に再利用されない。
+    fn resolve_key(buffer: &CommandBuffer) -> usize {
+        Retained::as_ptr(buffer) as usize
+    }
+
+    /// バッファの鍵。参照の指す先の番地で、前の投入の解決先と新しい投入が使うバッファが同じ物かの照合に使う。
+    /// 解決の予定が `Retained` を持つので、予定がある間は別のバッファに再利用されない。
+    fn buffer_key(buffer: &MetalBuffer) -> usize {
+        Retained::as_ptr(buffer) as usize
+    }
+
+    /// 標本の入れ物の鍵。参照の指す先の番地で、組の表と解決の予定が同じ入れ物を持つかの照合に使う。
+    fn sample_key(sample_buffer: &MetalSampleBuffer) -> usize {
+        Retained::as_ptr(sample_buffer) as usize
+    }
+
+    /// command buffer が GPU で終わっている（完了かエラー）か。終わっていれば、その投入の GPU の読み書きは済んでいる。
+    fn dep_finished(buffer: &CommandBuffer) -> bool {
+        matches!(
+            buffer.status(),
+            MTLCommandBufferStatus::Completed | MTLCommandBufferStatus::Error
+        )
+    }
+
+    /// command buffer の完了を待てるか。確定していない（`NotEnqueued`。試験で保留した）ものは完了が来ないので待たない。
+    fn dep_waitable(buffer: &CommandBuffer) -> bool {
+        buffer.status() != MTLCommandBufferStatus::NotEnqueued
+    }
+
+    /// 標本の入れ物の `first..first + count` を CPU から読み、標本 1 つ 8 バイトの並びのまま返す。読めなければ `None`。
+    ///
+    /// 標本を書いた投入が完了と確かめられ、さらに、その解決を含む投入が確定の時点で依存した先の投入（同じ標本の入れ物へ書く投入と、
+    /// 解決先を使う投入）が全部 GPU で終わった後にだけ呼ぶ（`MetalDevice::settled_state` が `deps` を確かめる）。
+    fn read_sample_range(
+        sample_buffer: &MetalSampleBuffer,
+        first: usize,
+        count: usize,
+    ) -> Option<Vec<u8>> {
+        // 範囲の終端が標本の入れ物の個数（`sampleCount()`）を超える読みは、下の呼び出しへ進めない。
+        if first.checked_add(count)? > sample_buffer.sampleCount() {
+            return None;
+        }
+        // SAFETY: `resolveCounterRange` に渡す範囲 `first..first + count` は、直前の `checked_add` と `sampleCount()` の比べで
+        // 標本の入れ物の個数以内と、この関数の中で確かめた。記録の時点にも `validate_query_resolve` が組の個数以内を確かめている。
+        // 標本の入れ物は引数の `Retained` が保ち、呼び出しの間は生きている。読むのは、標本を書いた投入が完了と確かめられた後に限る。
+        // 呼び出しは `settled_state` が列の分類で完了を見てから行い、診断の試験は `wait_blocking` で完了まで待った後に行うので、
+        // GPU が書き終えている。加えて `settled_state` は、解決を含む投入が確定の時点で依存した先の投入（同じ標本の入れ物へ書く
+        // 投入と解決先を使う投入。`resolve_dependency_sequences` が選ぶ）が全部 GPU で終わるまで、この読みを行わず完了と答えない。
+        // 先に確定した別の投入が標本の入れ物へ書いている間に読むことは無い。同じ入れ物へ書く後の投入は、確定の前に
+        // `settle_unsettled_resolves` が読み終わるまで待たせる。
+        // 戻り値の `NSData` は呼び出しが複製した値で、標本の入れ物の中身を指さない。
+        let data = unsafe { sample_buffer.resolveCounterRange(NSRange::new(first, count)) }?;
+        Some(data.to_vec())
+    }
+
+    /// 解決 1 件の全区間の値を先に読み、解決先の位置とバイト列の並びにする。標本を取った区間は標本の入れ物から読んだ値、
+    /// 取っていない区間は 0。読めない・長さが標本の個数 × 8 と合わないときは `None`（黙って 0 にはしない）。何も書かない。
+    fn read_cpu_resolve(resolve: &CpuResolve) -> Option<Vec<(u64, Vec<u8>)>> {
+        resolve
+            .steps
+            .iter()
+            .map(|step| {
+                let ticks = match step.span {
+                    ResolveSpan::Resolve { first, count } => {
+                        let count = usize::try_from(count).ok()?;
+                        let bytes = read_sample_range(
+                            &resolve.sample_buffer,
+                            usize::try_from(first).ok()?,
+                            count,
+                        )?;
+                        decode_ticks(&bytes, count)?
+                    }
+                    ResolveSpan::Zero { count, .. } => vec![0; usize::try_from(count).ok()?],
+                };
+                Some((step.dst_offset, encode_ticks(&ticks)))
+            })
+            .collect()
+    }
+
+    /// 投入 1 つの全部の解決を、全区間を読めてから解決先へ書く。読みが 1 つでも失敗したら何も書かず `None`。
+    ///
+    /// 世代が `now` と違う解決（ロストを挟んだ投入）は書かない。
+    fn write_cpu_resolves(resolves: &[CpuResolve], now: u64) -> Option<()> {
+        let mut writes = Vec::new();
+        for resolve in resolves.iter().filter(|r| r.generation == now) {
+            for (offset, bytes) in read_cpu_resolve(resolve)? {
+                writes.push((&resolve.dst, offset, bytes));
+            }
+        }
+        for (dst, offset, bytes) in writes {
+            write_buffer_bytes(dst, offset, &bytes).ok()?;
+        }
+        Some(())
     }
 
     /// 標本を取る pass が積む最小の dispatch のカーネル。何も読み書きしない。
@@ -17844,15 +18376,17 @@ mod imp {
         Ok(groups)
     }
 
-    /// コピー・クリアの記録を `PreparedTransfer` にする。バッファは表から `Retained` を写す。
+    /// コピー・クリアの記録を `PreparedTransfer` に、解決の記録を `CpuResolve` にする。バッファは表から `Retained` を写す。
     ///
+    /// 解決は GPU に積まないので、`PreparedTransfer` には入らず、2 つ目の値（記録の順）に入る。
     /// 表に無いもの・`usize` に収まらない値は `InvalidArgument`（積み始める前に返る）。
     fn prepare_transfers(
         buffers: &Buffers,
         sets: &QuerySetTable<MetalSampleBuffer>,
         written_in_submission: &HashSet<(u64, u32)>,
+        generation: u64,
         records: Vec<TransferRecord>,
-    ) -> Result<Vec<PreparedTransfer>, ContractError> {
+    ) -> Result<(Vec<PreparedTransfer>, Vec<CpuResolve>), ContractError> {
         let get = |buffer: RecordedBuffer| -> Result<MetalBuffer, ContractError> {
             buffers
                 .map
@@ -17865,37 +18399,37 @@ mod imp {
                 })
         };
         let mut prepared = Vec::with_capacity(records.len());
+        let mut resolves = Vec::new();
         for record in records {
-            prepared.push(match record {
+            match record {
                 TransferRecord::Copy {
                     src,
                     src_offset,
                     dst,
                     dst_offset,
                     size,
-                } => PreparedTransfer::Copy {
+                } => prepared.push(PreparedTransfer::Copy {
                     src: get(src)?,
                     src_offset: to_usize(src_offset)?,
                     dst: get(dst)?,
                     dst_offset: to_usize(dst_offset)?,
                     size: to_usize(size)?,
-                },
+                }),
                 TransferRecord::Clear {
                     buffer,
                     offset,
                     size,
-                } => PreparedTransfer::Clear {
+                } => prepared.push(PreparedTransfer::Clear {
                     buffer: get(buffer)?,
                     offset: to_usize(offset)?,
                     size: to_usize(size)?,
-                },
+                }),
                 TransferRecord::Resolve {
                     query_set,
                     first_query,
                     query_count,
                     dst,
                     dst_offset,
-                    staging,
                 } => {
                     let Some(set) = sets.map.get(&query_set.query_set_id) else {
                         return Err(ContractError::InvalidArgument(
@@ -17904,82 +18438,30 @@ mod imp {
                     };
                     // 標本を取った添字は、前に確定した投入で取ったものと、この投入の中でこの解決より前に積んだものの和。
                     let id = query_set.query_set_id;
-                    let spans = plan_resolve_spans(
+                    let steps = plan_cpu_resolve(
                         |index| {
                             set.written.contains(index)
                                 || written_in_submission.contains(&(id, index))
                         },
                         first_query,
                         query_count,
-                    );
-                    let overflow =
-                        || ContractError::InvalidArgument("value does not fit usize".into());
-                    let at = |index: u32| {
-                        resolve_span_route(dst_offset, first_query, index).ok_or_else(overflow)
-                    };
-                    // 取った区間ごとに、解決先の位置と経路を決め、経由の区間には一時バッファの中の位置を割り当てる。
-                    let mut located = Vec::with_capacity(spans.len());
-                    let mut routes = Vec::with_capacity(spans.len());
-                    for span in &spans {
-                        match *span {
-                            ResolveSpan::Resolve { first, count } => {
-                                let (offset, route) = at(first)?;
-                                routes.push((u64::from(count) * QUERY_SIZE, route));
-                                located.push(offset);
-                            }
-                            ResolveSpan::Zero { first, .. } => {
-                                routes.push((0, ResolveRoute::Direct));
-                                located.push(at(first)?.0);
-                            }
-                        }
-                    }
-                    let (slots, staging_total) =
-                        plan_staging_slots(&routes).ok_or_else(overflow)?;
-                    // 記録の時点に確保した一時バッファの大きさは `resolve_staging_bytes`。足りなければ積まずに拒む。
-                    let missing = || {
-                        ContractError::InvalidArgument(
-                            "resolve staging buffer is missing or too small".into(),
-                        )
-                    };
-                    let staging_buffer = match staging {
-                        Some(recorded) => {
-                            let len = buffers
-                                .map
-                                .get(&recorded.buffer_id)
-                                .map(|entry| entry.allocation_len);
-                            if len.is_none_or(|len| staging_total > len) {
-                                return Err(missing());
-                            }
-                            Some(get(recorded)?)
-                        }
-                        None if staging_total == 0 => None,
-                        None => return Err(missing()),
-                    };
-                    let mut prepared_spans = Vec::with_capacity(spans.len());
-                    for ((span, offset), slot) in spans.into_iter().zip(located).zip(slots) {
-                        prepared_spans.push(match span {
-                            ResolveSpan::Resolve { first, count } => PreparedResolveSpan::Resolve {
-                                first: to_usize(first)?,
-                                count: to_usize(count)?,
-                                dst_offset: to_usize(offset)?,
-                                stage_offset: slot.map(to_usize).transpose()?,
-                            },
-                            ResolveSpan::Zero { count, .. } => PreparedResolveSpan::Zero {
-                                dst_offset: to_usize(offset)?,
-                                size: to_usize(u64::from(count) * QUERY_SIZE)?,
-                            },
-                        });
-                    }
-                    PreparedTransfer::Resolve {
+                        dst_offset,
+                    )
+                    .ok_or_else(|| {
+                        ContractError::InvalidArgument("value does not fit usize".into())
+                    })?;
+                    resolves.push(CpuResolve {
                         sample_buffer: set.sample_buffer.clone(),
-                        spans: prepared_spans,
-                        staging: staging_buffer,
+                        steps,
                         dst: get(dst)?,
-                    }
+                        dst_id: dst.buffer_id,
+                        query_set_id: id,
+                        generation,
+                    });
                 }
-            });
+            }
         }
-        Ok(prepared)
+        Ok((prepared, resolves))
     }
 
     /// 開いた blit encoder 1 つに、コピー・クリアを順に積んで閉じる。失敗しうる処理を持たない。
@@ -18018,72 +18500,6 @@ mod imp {
                             &src, src_offset, &dst, dst_offset, size,
                         )
                     };
-                }
-                PreparedTransfer::Resolve {
-                    sample_buffer,
-                    spans,
-                    dst,
-                    staging,
-                } => {
-                    for span in spans {
-                        match span {
-                            // 標本を取っていない添字の区間は、解決せずに解決先の対応する区間を 0 で埋める。
-                            // 前提は上の 0 埋めと同じで、`dst` は生きた `Retained`、区間は記録の時点に確かめた解決先の範囲の中、
-                            // 位置と長さは `QUERY_SIZE`（8）の倍数で 4 の倍数、`size` は 0 でない。
-                            PreparedResolveSpan::Zero { dst_offset, size } => encoder
-                                .fillBuffer_range_value(&dst, NSRange::new(dst_offset, size), 0),
-                            PreparedResolveSpan::Resolve {
-                                first,
-                                count,
-                                dst_offset,
-                                stage_offset,
-                            } => {
-                                // 経由の区間は、一時バッファの割り当てた位置（256 の倍数）へ解決して `dst_offset` へ写す。
-                                // 直接の区間は `dst` へ解決する。`staging` は経由の区間があるときだけ `Some`（`prepare_transfers` が確かめた）。
-                                let staged = stage_offset.zip(staging.as_ref());
-                                let (target, target_offset) = match staged {
-                                    Some((offset, stage)) => (stage, offset),
-                                    None => (&dst, dst_offset),
-                                };
-                                // SAFETY: `resolveCounters_inRange_destinationBuffer_destinationOffset` に渡す範囲 `first..first + count` は、
-                                // 記録の時点に `validate_query_resolve` で組の個数以内であることを確かめた範囲を、標本を取った添字の
-                                // 連続した区間に分けた 1 つで、範囲の中に収まる。投入の時に識別子と世代で同じ組であることも確かめた。
-                                // 解決の先 `target` は、直接のときは `dst` と `dst_offset`（範囲の先頭の解決先の位置に、区間の先頭までの
-                                // 添字の数 × `QUERY_SIZE` を足した値で、256 の倍数）、経由のときは一時バッファの `stage_offset`
-                                // （`plan_staging_slots` が割り当てた 256 の倍数で、枠は区間の標本の数 × `QUERY_SIZE` を 256 に切り上げた大きさ）。
-                                // どちらも `target_offset + count * QUERY_SIZE` は `target` の長さ以下
-                                // （解決先は記録の時点に確かめた長さ。一時バッファは、準備の時点に枠の合計が確保した長さ以下であることを確かめた）。
-                                // 経由のときの一時バッファから解決先へのコピーは、元が一時バッファの
-                                // `stage_offset` から `count * QUERY_SIZE` バイトで枠に収まり、先が `dst` の `dst_offset` から同じバイト数で、
-                                // `dst_offset + count * QUERY_SIZE` は記録の時点に確かめた解決先の長さ以下。`dst_offset` と長さは 8 の倍数で
-                                // コピーの 4 の倍数の要件を満たし、元と先は別のバッファ（一時バッファは内部で確保した別の識別子）。
-                                // コピーは同じ blit encoder で解決の後に積むので、解決の結果を写す。
-                                // 標本の入れ物・`dst`・一時バッファは `Retained` で、積み込みの間はこの値が持ち、積んだ後は
-                                // command buffer が完了まで参照を保つ。標本の入れ物は、その投入が終わるまで組の表か手放しの一覧
-                                // （`in_flight`・`PendingReleases`）も保つ。`dst` と一時バッファは、バッファの表の `in_flight` に
-                                // この投入の通し番号を足し、`free` が完了まで手放しを遅らせる。
-                                // `dst` を使う投入が終わるまで CPU は読み書きせず、ゼロ化も再利用の一覧への回しもしない
-                                // （`in_flight`・`check_not_in_use`・確かめていない解決先の拒否が守る）。
-                                unsafe {
-                                    encoder.resolveCounters_inRange_destinationBuffer_destinationOffset(
-                                        &sample_buffer,
-                                        NSRange::new(first, count),
-                                        target,
-                                        target_offset,
-                                    );
-                                    if let Some((offset, stage)) = staged {
-                                        encoder.copyFromBuffer_sourceOffset_toBuffer_destinationOffset_size(
-                                            stage,
-                                            offset,
-                                            &dst,
-                                            dst_offset,
-                                            count * QUERY_SIZE as usize,
-                                        );
-                                    }
-                                }
-                            }
-                        }
-                    }
                 }
             }
         }
@@ -18193,7 +18609,141 @@ mod imp {
                     state
                 })
                 .collect();
-            group_state_of(states)
+            self.settled_state(group, group_state_of(states))
+        }
+
+        /// 列の状態を、完了のときは CPU の解決を済ませてから返す。ロストの印は立てない（`group_state` と同じ読み方）。
+        ///
+        /// 投入済みの表の錠の中から呼ばれる。完了と見えた列を、解決を済ませずに利用者へ返す経路を作らないため、
+        /// 解決の予定を持ちうる列の分類は、`group_state` ではなくこの関数か `observe_group` を通す。
+        fn group_state_settled(&self, group: &Vec<CommandBuffer>) -> GroupState {
+            self.settled_state(group, group_state(group))
+        }
+
+        /// 列の分類 `observed` が完了なら、その列の CPU の解決（標本の入れ物から読んだ値を解決先へ置く）を 1 回だけ済ませる。
+        ///
+        /// 書けなかったときは `Failed`（利用者には失敗した投入として見え、完了は返さない）。解決の予定が無い列と、
+        /// 完了でない列は `observed` のまま。取る錠は解決の表の錠（葉）だけで、書き終わるまで握る。
+        /// 同じ列を同時に分類する別のスレッドは、その間待つので、`Completed` を見た側は必ず書き終わった後を見る。
+        fn settled_state(&self, group: &[CommandBuffer], observed: GroupState) -> GroupState {
+            let Some(first) = group.first() else {
+                return observed;
+            };
+            let mut slots = self.lock_cpu_resolves();
+            if slots.is_empty() {
+                return observed;
+            }
+            // ロストを挟んだ投入は、利用者には `Lost` が返る。完了と見えても書かない。
+            let now = self.current_generation();
+            // 解決を含む投入の command buffer が完了でも、依存の投入が GPU で終わるまでは書かず、`Pending` を返す。
+            settle_slot(
+                &mut slots,
+                &resolve_key(first),
+                observed,
+                |deps| deps.iter().all(dep_finished),
+                |resolves| write_cpu_resolves(&resolves, now).is_some(),
+            )
+        }
+
+        /// 解決の表の錠を取る。表は壊れない更新だけなので、汚れていても中身を使う。錠の順では葉。
+        fn lock_cpu_resolves(&self) -> MutexGuard<'_, CpuResolves> {
+            self.cpu_resolves.lock().unwrap_or_else(|e| e.into_inner())
+        }
+
+        /// 解決の予定を持つ前の投入のうち、CPU の解決が済んでいないものの完了を待って、解決を済ませる。
+        ///
+        /// `touch` が `Some` のときは、その標本の入れ物を使う予定を持つ投入と、その `buffers`（解決先）を使う予定を持つ投入だけを
+        /// 待つ。`None` は全部。標本の入れ物は投入をまたいで共有するので、前の投入の値を読む前に、新しい投入が同じ入れ物へ
+        /// 書いてはならない。前の解決先も、CPU が書く前に新しい投入が GPU で読み書きしてはならない（書いた値を CPU の書き込みが
+        /// 上書きしうる）。そのため新しい command buffer を確定する前に、錠を取る前に呼ぶ（確定の前の直列化）。
+        /// 待つのは項目の command buffer と、その項目が確定の時点で依存した先の投入のうち終わっていないもの。
+        /// 確定していない（試験の保留中の）command buffer は、項目のも依存のも待たない（項目は保留のまま残る）。
+        fn settle_unsettled_resolves(&self, touch: Option<&ResolveTouch>) {
+            loop {
+                let waiting = self.waitable_unsettled(|resolve| {
+                    touch.is_none_or(|touch| {
+                        touch
+                            .conflicts(sample_key(&resolve.sample_buffer), buffer_key(&resolve.dst))
+                    })
+                });
+                if waiting.is_empty() {
+                    return;
+                }
+                for buffer in &waiting {
+                    buffer.waitUntilCompleted();
+                }
+                for buffer in &waiting {
+                    self.observe_group(std::slice::from_ref(buffer));
+                }
+            }
+        }
+
+        /// 錠の中で呼ぶ確認。`touch` と競合する、まだ書いていない前の投入が残っているか。待たない。
+        fn has_unsettled_resolves(&self, touch: &ResolveTouch) -> bool {
+            !self
+                .waitable_unsettled(|resolve| {
+                    touch.conflicts(sample_key(&resolve.sample_buffer), buffer_key(&resolve.dst))
+                })
+                .is_empty()
+        }
+
+        /// 完了を待てる（確定済みの）まだ書いていない項目の command buffer と、その依存。待つ側と再試行の判定が同じ条件を使う。
+        fn waitable_unsettled(
+            &self,
+            touches: impl Fn(&CpuResolve) -> bool,
+        ) -> Vec<Retained<ProtocolObject<dyn MTLCommandBuffer>>> {
+            waitable_unsettled_buffers(
+                &self.lock_cpu_resolves(),
+                touches,
+                dep_waitable,
+                dep_finished,
+            )
+        }
+
+        /// 投入が触れる標本の入れ物と、バッファ（解決先を含む）の鍵を並べる。表に無いものは無視する（投入の本体が拒む）。
+        /// バッファの表の錠と組の表の錠は、順に一時的に取る。
+        fn touched_resolve_keys(&self, records: &[Vec<EncoderRecord>]) -> ResolveTouch {
+            let segments: Vec<Vec<RecordSegment>> =
+                records.iter().cloned().map(split_record_segments).collect();
+            let buffer_ids = touched_buffer_ids(&segments);
+            let buffers = {
+                let table = self.lock_buffers();
+                buffer_ids
+                    .iter()
+                    .filter_map(|id| table.map.get(id))
+                    .map(|entry| buffer_key(&entry.buffer))
+                    .collect()
+            };
+            let ids = touched_query_set_ids(&segments);
+            let sets = self.lock_query_sets();
+            let samples = ids
+                .iter()
+                .filter_map(|id| sets.map.get(id))
+                .map(|entry| sample_key(&entry.sample_buffer))
+                .collect();
+            ResolveTouch { samples, buffers }
+        }
+
+        /// 確定する投入の解決の予定を、その command buffer の項目として登録する。確定の前に呼ぶ。
+        fn register_cpu_resolves(
+            &self,
+            buffer: &CommandBuffer,
+            sequence: u64,
+            watermark: u64,
+            resolves: Vec<CpuResolve>,
+            deps: Vec<CommandBuffer>,
+        ) {
+            let mut slots = self.lock_cpu_resolves();
+            prune_slots(&mut slots, watermark);
+            slots.insert(
+                resolve_key(buffer),
+                ResolveSlot {
+                    sequence,
+                    buffer: buffer.clone(),
+                    state: ResolveState::Pending(resolves),
+                    deps,
+                },
+            );
         }
 
         /// 投入済みの表の未回収の列を全部 `observe_group` で分類する。回収はしない。`check_not_lost` が呼ぶ。
@@ -18333,24 +18883,28 @@ mod imp {
             generation: u64,
             records: Vec<Vec<EncoderRecord>>,
         ) -> Result<SubmitToken, ContractError> {
-            // 解決の一時バッファは、成否にかかわらずこの呼び出しの後で `free` の経路に回す。成功したときは、確定の前に足した
-            // 通し番号で、投入が終わるまで手放しが遅れる。失敗したときは、使った投入が無いのでその場で解放される。
-            let stagings: Vec<RecordedBuffer> = records
-                .iter()
-                .flat_map(|group| staging_buffers(group))
-                .collect();
-            let result = self.commit_records_inner(generation, records);
-            for staging in stagings {
-                self.free_staging(staging);
+            // 前の投入の CPU の解決が済んでいないまま、新しい command buffer を確定しない（確定の前の直列化）。
+            // 錠を取る前に済ませる。ほかのスレッドが挟まる分は、`commit_records_inner` が錠の中でもう一度済ませる。
+            // 待つのは、この投入が使う組と同じ標本の入れ物の解決と、この投入が使うバッファを解決先にする解決だけ。確定した後に別のスレッドが挟まった分は、
+            // `commit_records_inner` が錠の中で確かめ、残っていれば錠を放して、ここから待ち直す。
+            let touch = self.touched_resolve_keys(&records);
+            loop {
+                self.settle_unsettled_resolves(Some(&touch));
+                let retry = std::cell::Cell::new(false);
+                let result = self.commit_records_inner(generation, records.clone(), &touch, &retry);
+                if !retry.get() {
+                    return result;
+                }
             }
-            result
         }
 
-        /// 一時バッファの `free` を `commit_records` が呼ぶ。投入の本体。
+        /// 投入の本体。`commit_records` が呼ぶ。
         fn commit_records_inner(
             &self,
             generation: u64,
             records: Vec<Vec<EncoderRecord>>,
+            touch: &ResolveTouch,
+            retry: &std::cell::Cell<bool>,
         ) -> Result<SubmitToken, ContractError> {
             // 標本を取る記録があるときだけ、最小のカーネルのパイプラインを、ほかの錠を取る前に 1 回だけ用意する
             // （初回は MSL のコンパイルが走るので、表の錠を握ったまま走らせない）。投入の中の標本の pass はこれを使い回す。
@@ -18397,6 +18951,8 @@ mod imp {
             }
             // 確かめていない解決先を使う記録を、通し番号も command buffer も作る前に拒む。
             let resolve_dsts = check_submission_resolves(&records, &buffers.resolves)?;
+            // 解決より後に、その解決の範囲の添字へ標本を書く記録は、完了の後に読む CPU の解決が後の値を読むので拒む。
+            check_no_write_after_resolve(&records)?;
             // 任意の MSL がカーネルのアクセス範囲を保証されないまま走るのを防ぐ。記録を含む投入は、
             // 範囲の保証が入るまで製品のビルドでは何も積まず確定せずに拒む（fail-closed）。
             if !DISPATCH_EXECUTION_ENABLED && records.iter().any(|group| !group.is_empty()) {
@@ -18411,6 +18967,8 @@ mod imp {
             let mut steps: Vec<Step> = Vec::new();
             // この投入の中で、積んだ順に標本を取る添字。後の解決が、取った添字の区間だけを解決するのに使う。
             let mut written_in_submission: HashSet<(u64, u32)> = HashSet::new();
+            // この投入の完了の後に CPU が行う解決。記録の順。
+            let mut cpu_resolves: Vec<CpuResolve> = Vec::new();
             {
                 let pipelines = self.lock_pipelines();
                 for segment in records.into_iter().flatten() {
@@ -18424,12 +18982,18 @@ mod imp {
                             )));
                         }
                         RecordSegment::Transfer(transfers) => {
-                            steps.push(Step::Blit(prepare_transfers(
+                            let (transfers, resolves) = prepare_transfers(
                                 &buffers,
                                 &sets,
                                 &written_in_submission,
+                                generation,
                                 transfers,
-                            )?));
+                            )?;
+                            // 解決だけの区切りは GPU に積むものが無いので、blit encoder を開かない。
+                            if !transfers.is_empty() {
+                                steps.push(Step::Blit(transfers));
+                            }
+                            cpu_resolves.extend(resolves);
                         }
                         RecordSegment::Timestamp(record) => {
                             let Some(entry) = sets.map.get(&record.query_set.query_set_id) else {
@@ -18448,6 +19012,15 @@ mod imp {
                 }
             }
 
+            // 別のスレッドが確定した、同じ標本の入れ物の解決が残っていれば、錠の中では待たずに、何も確定せず返して待ち直させる。
+            if self.has_unsettled_resolves(touch) {
+                retry.set(true);
+                return Err(ContractError::BackendFailure {
+                    op: "submit",
+                    backend: BACKEND,
+                    detail: "an earlier resolve is not settled yet".into(),
+                });
+            }
             let mut subs = self.lock_submissions();
             subs.reclaim(|group| self.observe_group(group));
             // 回収で見つけたロストも照らす。
@@ -18538,18 +19111,61 @@ mod imp {
             // 失敗しうる処理はここまで。確定の前に、投入済みの表と、使う各バッファの使っている投入の組へ登録する。
             // ここより前で戻ったときは何も確定しておらず、登録も通し番号も進めていない。確定していない列は
             // 終わっていないとして扱われるので、登録と確定の間に「使っていない」と答えることは無い。
+            // 解決の完了の観測が待つ先の投入。解決先と標本の入れ物を、これまでに使っていた終わっていない投入（確定の前の登録の前の組）。
+            let deps = if cpu_resolves.is_empty() {
+                Vec::new()
+            } else {
+                let targets: Vec<DepTarget> = cpu_resolves
+                    .iter()
+                    .flat_map(|resolve| {
+                        [
+                            DepTarget::QuerySet(resolve.query_set_id),
+                            DepTarget::Buffer(resolve.dst_id),
+                        ]
+                    })
+                    .collect();
+                resolve_dependency_sequences(
+                    &targets,
+                    sequence,
+                    |target| match target {
+                        DepTarget::QuerySet(id) => sets
+                            .map
+                            .get(&id)
+                            .map(|entry| entry.in_flight.sequences.clone())
+                            .unwrap_or_default(),
+                        DepTarget::Buffer(id) => buffers
+                            .map
+                            .get(&id)
+                            .map(|entry| entry.in_flight.sequences.clone())
+                            .unwrap_or_default(),
+                    },
+                    |used| subs.is_finished(used, |group| self.group_state_settled(group)),
+                )
+                .into_iter()
+                .filter_map(|used| subs.pending.get(&used))
+                .flatten()
+                .cloned()
+                .collect()
+            };
             subs.next_sequence = next;
             subs.pending.insert(sequence, vec![buffer.clone()]);
             subs.attach_armed_failure(sequence);
+            // 失敗にする仕込みを取った投入は、完了と見えても失敗として扱うので、解決は書かない。
+            if !cpu_resolves.is_empty() && !subs.armed.contains_key(&sequence) {
+                // 確定の前に登録する。完了と見える列は、この項目を済ませてからでないと利用者に返らない。
+                self.register_cpu_resolves(&buffer, sequence, subs.watermark, cpu_resolves, deps);
+            }
             for id in touched_ids {
                 if let Some(entry) = buffers.map.get_mut(&id) {
-                    entry
-                        .in_flight
-                        .add(sequence, |used| subs.is_finished(used, group_state));
+                    entry.in_flight.add(sequence, |used| {
+                        subs.is_finished(used, |group| self.group_state_settled(group))
+                    });
                 }
             }
             for id in touched_set_ids {
-                sets.add_use(id, sequence, |used| subs.is_finished(used, group_state));
+                sets.add_use(id, sequence, |used| {
+                    subs.is_finished(used, |group| self.group_state_settled(group))
+                });
             }
             // 確定した投入で標本を取った添字を、組の表に残す。後の投入の解決が、この添字を解決する。
             for (id, index) in written_in_submission {
@@ -18613,6 +19229,7 @@ mod imp {
                 }),
                 open: Arc::new(OpenEncoders::new()),
                 submissions: Mutex::new(Submissions::new()),
+                cpu_resolves: Mutex::new(HashMap::new()),
                 query_support,
                 timestamp_counter_set,
                 query_sets: Mutex::new(QuerySetTable::new()),
@@ -18836,11 +19453,24 @@ mod imp {
                 for buffer in group {
                     buffer.waitUntilCompleted();
                 }
+                // 解決を含む投入は、依存の投入が GPU で終わるまで完了と答えないので、それも待つ（確定していない依存は待たない）。
+                let deps = match group.first() {
+                    Some(first) => pending_deps_to_wait(
+                        &self.lock_cpu_resolves(),
+                        &resolve_key(first),
+                        dep_finished,
+                        dep_waitable,
+                    ),
+                    None => Vec::new(),
+                };
+                for dep in &deps {
+                    dep.waitUntilCompleted();
+                }
             }
             // 時刻を書くのは `wait_blocking(None)` だけ（書くかどうかは `complete_wait` が決める）。
             let span = group
                 .as_ref()
-                .filter(|group| group_state(group) == GroupState::Completed)
+                .filter(|group| self.group_state_settled(group) == GroupState::Completed)
                 .and_then(|group| {
                     span_of(
                         group
@@ -18952,32 +19582,17 @@ mod imp {
             drop(rejected);
         }
 
-        /// 解決の一時バッファを `free` の経路で手放す。`free` は handle の `size` と `usage` を見ないので、払い出した値の形だけ合わせる。
-        fn free_staging(&self, staging: RecordedBuffer) {
-            self.free(BufferHandle::__backend_new(
-                staging.generation,
-                staging.buffer_id,
-                self.id,
-                0,
-                STAGING_USAGE,
-            ));
-        }
-
         /// 解放の保留の一覧から、使った投入が全部終わったバッファを外し、ゼロ化して再利用の一覧へ回す。
         ///
         /// 駆動する呼び出し（`submit`・`submit_many`・`allocate`・`poll`・`poll_ex`）が呼ぶ。`poll`・`poll_ex` は先頭で呼び、ロストの後も回収する。`wait_blocking` は
         /// どの経路も最後に `poll` を通るので、そこで回収される。投入済みの表の錠を持った所からは呼ばない。
         fn release_finished(&self) {
-            // 投入されずに破棄された記録先の一時バッファを、`free` の経路で手放す（使った投入が無いので、その場で解放される）。
-            for staging in self.open.take_orphans() {
-                self.free_staging(staging);
-            }
             let finished = {
                 let mut buffers = self.lock_buffers();
                 let subs = self.lock_submissions();
-                buffers
-                    .pending
-                    .take_finished(|sequence| subs.is_finished(sequence, group_state))
+                buffers.pending.take_finished(|sequence| {
+                    subs.is_finished(sequence, |group| self.group_state_settled(group))
+                })
             };
             for entry in finished {
                 self.retire_entry(entry);
@@ -18985,7 +19600,9 @@ mod imp {
             let released = {
                 let mut sets = self.lock_query_sets();
                 let subs = self.lock_submissions();
-                sets.take_finished(|sequence| subs.is_finished(sequence, group_state))
+                sets.take_finished(|sequence| {
+                    subs.is_finished(sequence, |group| self.group_state_settled(group))
+                })
             };
             drop(released);
         }
@@ -18997,7 +19614,7 @@ mod imp {
             let subs = self.lock_submissions();
             if entry
                 .in_flight
-                .in_use(|used| subs.is_finished(used, group_state))
+                .in_use(|used| subs.is_finished(used, |group| self.group_state_settled(group)))
             {
                 return Err(ContractError::InvalidArgument(
                     "buffer is in use by an unfinished submission".into(),
@@ -19177,6 +19794,15 @@ mod imp {
                 }
             }
             self.open.discard_all();
+            // 待ちの callback が完了を受ける前に、完了した投入の解決を済ませる（取り込んだバッファは device の後も読める）。
+            self.settle_unsettled_resolves(None);
+            // 書き込みに失敗した列は、状態が完了でも、待ちの callback に完了を渡さない。
+            let failed = failed_slot_keys(
+                self.cpu_resolves
+                    .get_mut()
+                    .unwrap_or_else(|e| e.into_inner()),
+            );
+            let failed = &failed;
             let generation = self.generation.load(Ordering::Acquire);
             let subs = self
                 .submissions
@@ -19190,7 +19816,9 @@ mod imp {
                         buffer.waitUntilCompleted();
                     }
                 },
-                group_state,
+                |group: &Vec<CommandBuffer>| {
+                    fail_if_listed(failed, group.first().map(resolve_key), group_state(group))
+                },
                 |callback: Callback, state| callback(state),
             );
         }
@@ -19680,7 +20308,7 @@ mod imp {
                 token.generation,
                 || self.current_generation(),
                 callback,
-                group_state,
+                |group| self.group_state_settled(group),
                 call,
             );
         }
@@ -19719,7 +20347,7 @@ mod imp {
                 return GpuTiming::Unavailable;
             }
             self.lock_submissions()
-                .timing_of(token.sequence, group_state)
+                .timing_of(token.sequence, |group| self.group_state_settled(group))
         }
 
         // dispatch の記録は TASK-775 のポインタ。
@@ -19938,13 +20566,23 @@ mod imp {
     ///
     /// 検査に当たると、バッファの内容を変えずに `InvalidArgument` を返す。
     /// 書き込みの排他は `&mut BufferEntry` が型で示す。`upload` は表の錠の中の `get_mut` で借りた項目を、
-    /// ゼロ化は表から外して所有している項目を渡す。共有参照からは書けない。非公開。
+    /// ゼロ化は表から外して所有している項目を渡す。共有参照からは書けない。非公開。書く本体は `write_buffer_bytes`。
     fn write_range(
         entry: &mut BufferEntry,
         offset: u64,
         bytes: &[u8],
     ) -> Result<(), ContractError> {
-        let buffer = &entry.buffer;
+        write_buffer_bytes(&entry.buffer, offset, bytes)
+    }
+
+    /// 範囲を検査してから、`bytes` を `buffer` の `offset` から書き込む。`write_range` と、投入の完了の後の CPU の解決が共有する。
+    ///
+    /// 検査に当たると、バッファの内容を変えずに `InvalidArgument` を返す。非公開。
+    fn write_buffer_bytes(
+        buffer: &MetalBuffer,
+        offset: u64,
+        bytes: &[u8],
+    ) -> Result<(), ContractError> {
         let len = u64::try_from(bytes.len())
             .map_err(|_| ContractError::InvalidArgument("data length does not fit u64".into()))?;
         let allocation_len = u64::try_from(buffer.length())
@@ -19953,17 +20591,23 @@ mod imp {
         if !bytes.is_empty() {
             let base = buffer.contents().as_ptr().cast::<u8>();
             // SAFETY: バッファは shared の storage なので `contents()` は CPU から書ける
-            // `buffer.length()` バイトの領域を指し、`entry` が `Retained` を持つので書き込みの間は生きている。
+            // `buffer.length()` バイトの領域を指し、`buffer` は `Retained` で、書き込みの間は生きている。
             // `host_range`（`validate_buffer_range` を呼ぶ）が `offset + bytes.len() <= length()` を保証している。
             // `upload` の経路では先に `entry.allocation_len` で範囲を照らし、ここで実長でも照らす（両方で照らす）。
             // 取り込んだバッファは、登録の前に `check_native_buffer` が shared であることと `length()` の一致を照らしている。
-            // `&mut BufferEntry` を受けているので、この領域を CPU 側で読み書きする他の参照は同時に存在しない
-            // （表の項目は表の錠の中で、または表から外して単独で所有した状態でしか借りられない）。
-            // GPU の読み書きと重ならないことは、このバッファを使った投入がすべて完了していることの確かめに根拠を置く。
-            // `upload` は表の錠と投入の錠の中で `check_not_in_use` が確かめてから書く。ゼロ化は、
-            // `free` と `release_finished` が同じ判定（`InFlightUses::in_use`）で確かめてから
-            // 表の外で単独で所有した項目に対して行う。`bytes` は呼び出し側の借用した領域で、
-            // Metal の領域とは重ならない。
+            // 呼び出し元は 3 つで、どれも、この領域を CPU 側で読み書きする他の参照が同時に存在しないことと、
+            // GPU の読み書きと重ならないことを、このバッファを使った投入がすべて完了していることの確かめに根拠を置く。
+            // `upload` は `&mut BufferEntry` を表の錠の中で借り、表の錠と投入の錠の中で `check_not_in_use` が確かめてから書く。
+            // ゼロ化は、`free` と `release_finished` が同じ判定（`InFlightUses::in_use`）で確かめてから、
+            // 表から外して単独で所有した項目に対して行う。投入の完了の後の CPU の解決は、解決を含む投入が完了と確かめられた
+            // 分類（`settled_state`）の中で、解決の表の錠を握ったまま書く。その分類は、解決を含む投入の command buffer の完了に加えて、
+            // 確定の時点で解決先か同じ標本の入れ物を使っていた先の投入（`resolve_dependency_sequences` が選び、項目の `deps` に持つ）が
+            // 全部 GPU で終わるまで書かず `Pending` を返す。先に確定した別の投入の GPU の読み書きと、この書き込みは重ならない。
+            // 逆に、書き終わっていない解決の解決先を GPU で使う後の投入は、確定の前に `settle_unsettled_resolves` が
+            // 書き終わるまで待たせ、確定の錠の中の `has_unsettled_resolves` が残りを見つければ確定せず待ち直させる。
+            // 解決先を読み書きするそのほかの経路（`check_not_in_use`・`free`・`release_finished`）は、同じ分類を通って書き終わるまで
+            // 待つか、書き終わる前は使用中として拒む。
+            // `bytes` は呼び出し側の借用した領域で、Metal の領域とは重ならない。
             unsafe {
                 core::ptr::copy_nonoverlapping(bytes.as_ptr(), base.add(offset), bytes.len());
             }
@@ -21630,7 +22274,8 @@ mod imp {
     }
 
     /// 診断。標本を 2 つ取る投入を完了まで待った後、同じ標本の入れ物を CPU から読んだ値（範囲 0..2 と 0..4）と、
-    /// 同じ投入の blit の解決の値を、1 行ずつの文字列にする。値の期待は置かない。組を作れない device では 1 行だけ返す。
+    /// 同じ投入の解決先の値（投入の完了の後に CPU が書いた値）を、1 行ずつの文字列にする。値の期待は置かない。
+    /// 組を作れない device では 1 行だけ返す。
     #[cfg(all(test, feature = "native-blocking-wait", feature = "test-support"))]
     pub(crate) fn timestamp_cpu_resolve_diagnosis_lines() -> Vec<String> {
         let device = diagnosis_device();
@@ -21654,20 +22299,16 @@ mod imp {
             .map(|entry| entry.sample_buffer.clone())
             .expect("the query set entry");
         let mut lines = vec![format!(
-            "timestamp-diagnosis-cpu-resolve blit_resolved ticks={:?}",
+            "timestamp-diagnosis-cpu-resolve resolved_destination ticks={:?}",
             diagnosis_ticks(&blit)
         )];
         for count in [2usize, 4] {
-            // SAFETY: `resolveCounterRange` に渡す範囲 `0..count` は、定数 2 と 4 で、組を作ったときの標本の個数 4 以内である。
-            // 標本の入れ物は `sample_buffer` の `Retained` が保ち、この関数の間は生きている。読むのは、標本を取る投入を
-            // `wait_blocking` で完了まで待った後で、GPU が書き終わっているので、書き込みと重ならない。戻り値の `NSData` は
-            // 呼び出しが複製した値で、標本の入れ物の中身を指さない。
-            let data = unsafe { sample_buffer.resolveCounterRange(NSRange::new(0, count)) };
+            let data = read_sample_range(&sample_buffer, 0, count);
             lines.push(match data {
                 Some(data) => format!(
                     "timestamp-diagnosis-cpu-resolve range=0..{count} present=true len={} ticks={:?}",
                     data.len(),
-                    diagnosis_ticks(&data.to_vec())
+                    diagnosis_ticks(&data)
                 ),
                 None => format!("timestamp-diagnosis-cpu-resolve range=0..{count} present=false"),
             });
@@ -21892,11 +22533,16 @@ mod imp {
             Ok(())
         }
 
-        /// 記録先に問合せの結果の解決を積む。投入が、blit encoder に `resolveCounters` を記録の順で積む。
+        /// 記録先に問合せの結果の解決を積む。解決は GPU に積まず、投入が完了と確かめられた点で、CPU が標本の入れ物を読んで
+        /// 解決先へ書く。標本を書いた添字の区間はその値、書いていない添字の区間は 0 になり、解決先のほかの範囲は変えない。
+        ///
+        /// 解決先に値が入るのは、その投入の `Complete` を `poll`・`poll_ex`・`wait_blocking`・`on_complete` で受けた時で、
+        /// 同じ投入の中で解決の後に続く GPU の命令からは、解決した値は見えない。後の投入が解決先を使うには、先に完了を確かめる
+        /// （確かめていない解決先は拒む）。
         ///
         /// 照らす順は、記録先・ロスト・組のハンドル・解決先のバッファ（device・表・世代・大きさ）・解決先の用途・
-        /// 範囲と整列と長さ・確かめていない解決先。`query_count` が 0 なら何も積まずに `Ok`。拒否は記録先・表を変えない。
-        /// 書かれていない添字の値は不定で、待たず、解決先のほかの範囲を変えない。
+        /// 範囲と整列と長さ・確かめていない解決先・解決先の CPU からの書き込み（shared の storage であること）。
+        /// `query_count` が 0 なら何も積まずに `Ok`。拒否は記録先・表を変えない。
         fn resolve_query_set(
             &self,
             encoder: &mut CommandEncoder,
@@ -21925,13 +22571,23 @@ mod imp {
                 entry: set_entry,
             };
             // 表の錠の中では、ロストの照らし（通知を呼びうる）を呼ばない。表の事実と台帳の答えだけをここで求める。
-            let (dst, ledger_check) = {
+            let (dst, ledger_check, destination_cpu_writable) = {
                 let buffers = self.lock_buffers();
+                // `allocate` は shared の storage だけで作り、取り込みも shared を照らす。CPU から書ける storage だけを通す。
+                let cpu_writable =
+                    buffers
+                        .map
+                        .get(&destination.__backend_id())
+                        .is_some_and(|entry| {
+                            objc2_metal::MTLResource::storageMode(&*entry.buffer)
+                                == MTLStorageMode::Shared
+                        });
                 (
                     self.transfer_operand(&buffers, destination),
                     buffers.resolves.check_submission(&[RecordedUse::Resolve {
                         destination: destination.__backend_id(),
                     }]),
+                    cpu_writable,
                 )
             };
             let record = check_resolve_record(
@@ -21946,28 +22602,14 @@ mod imp {
                 },
                 ledger_check,
             )?;
-            if let Some(mut record) = record {
-                // 解決先の位置が 256 の倍数でない区間は一時バッファを経由する。標本を取った添字は投入で決まるので、
-                // 記録の時点に、要りうる大きさを `allocate` の経路で確保する（上限・確保の失敗は `allocate` と同じ値）。
-                // 記録できなかったら、確保した分を `free` の経路で戻し、記録先には何も積まない。
-                let staging_bytes = resolve_staging_bytes(destination_offset, query_count);
-                let mut staging_handle = None;
-                if staging_bytes > 0 {
-                    let handle = self.allocate(staging_bytes, STAGING_USAGE)?;
-                    if let TransferRecord::Resolve { staging, .. } = &mut record {
-                        *staging = Some(RecordedBuffer {
-                            buffer_id: handle.__backend_id(),
-                            generation: handle.__backend_generation(),
-                        });
-                    }
-                    staging_handle = Some(handle);
+            if let Some(record) = record {
+                // 値は完了の後に CPU が解決先へ書くので、書けない storage のバッファは記録の時点で拒む。
+                if !destination_cpu_writable {
+                    return Err(ContractError::InvalidArgument(
+                        "resolve_query_set: destination buffer is not CPU-writable".into(),
+                    ));
                 }
-                if let Err(error) = self.open.record(encoder.__backend_id(), record) {
-                    if let Some(handle) = staging_handle {
-                        self.free(handle);
-                    }
-                    return Err(error);
-                }
+                self.open.record(encoder.__backend_id(), record)?;
                 encoder.__backend_record();
             }
             Ok(())
@@ -21985,7 +22627,11 @@ mod imp {
                 sets.destroy(
                     query_set.__backend_id(),
                     query_set.__backend_generation(),
-                    |uses| uses.in_use(|sequence| subs.is_finished(sequence, group_state)),
+                    |uses| {
+                        uses.in_use(|sequence| {
+                            subs.is_finished(sequence, |group| self.group_state_settled(group))
+                        })
+                    },
                 )
             };
             drop(released);
@@ -22649,9 +23295,9 @@ mod imp {
                 // 錠の順は表 → 投入済みの表。
                 let in_use = {
                     let subs = self.lock_submissions();
-                    entry
-                        .in_flight
-                        .in_use(|used| subs.is_finished(used, group_state))
+                    entry.in_flight.in_use(|used| {
+                        subs.is_finished(used, |group| self.group_state_settled(group))
+                    })
                 };
                 if in_use {
                     let uses = std::mem::take(&mut entry.in_flight);
