@@ -2498,10 +2498,12 @@ mod tests {
                 );
             }
         }
-        assert_eq!(
-            format_query_of(Some(&capture(all_bits)), None, three_keys()[0]),
-            Some(s0())
-        );
+        for key in three_keys() {
+            assert_eq!(
+                format_query_of(Some(&capture(all_bits)), None, key),
+                Some(s0())
+            );
+        }
     }
 
     #[test]
