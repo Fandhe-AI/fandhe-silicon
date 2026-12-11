@@ -34493,6 +34493,41 @@ mod imp {
             }
         }
 
+        // ERR-6
+        /// `MTLCommandBufferError::OutOfMemory` の値で失敗にした投入は、ロストへ移さない。`poll_ex` は
+        /// `RuntimeError`、`poll` は `Lost`、`wait_blocking` は種類が `Runtime` の `BackendFailure`
+        /// （`AllocationFailed` ではない）で、世代は変わらず通知は呼ばれず、その後の確保と投入の待ちは通る
+        /// （TASK-282 のポインタ）。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn the_out_of_memory_code_is_a_runtime_failure_and_keeps_the_device_usable() {
+            use fandhe_silicon_core::error::FailureClass;
+            let code = isize::try_from(MTLCommandBufferError::OutOfMemory.0).expect("fits isize");
+            assert!(!DEVICE_LOSS_CODES.contains(&code));
+            let (device, log, buffer, token, before) = prepared(code);
+            assert_eq!(device.poll_ex(token), CompletionStateEx::RuntimeError);
+            assert_eq!(device.poll(token), CompletionState::Lost);
+            let error = device
+                .wait_blocking(token, None)
+                .expect_err("the failed submission is an error");
+            assert!(
+                matches!(error, ContractError::BackendFailure { .. }),
+                "{error:?}"
+            );
+            assert!(
+                !matches!(error, ContractError::AllocationFailed { .. }),
+                "{error:?}"
+            );
+            assert_eq!(error.failure_class(), FailureClass::Runtime);
+            assert_eq!(device.generation(), before);
+            assert!(entries(&log).is_empty());
+            let other = device.allocate(LEN, rw()).expect("allocate");
+            let next = submit_empty(&device);
+            assert_eq!(device.wait_blocking(next, None), Ok(()));
+            device.free(other);
+            device.free(buffer);
+        }
+
         /// 検出でロストへ移すと、ロストの通知が先に呼ばれ、その後に、呼ばれていない完了の callback が `Lost` で
         /// 1 回呼ばれる。門を開けて完了させても、callback は重ねて呼ばれない。
         #[test]
