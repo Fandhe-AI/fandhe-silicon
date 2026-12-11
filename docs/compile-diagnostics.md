@@ -241,3 +241,28 @@ headSha: 63adc1154507eec8ecd45a5a666bdb4b0679d334
 conclusion: success
 macOS のジョブ（make verify + build-profiles (macos-latest)・hook script tests (macos-latest)）: success
 ```
+
+## CUDA の NVRTC のログの解析（TASK-541 の 1/4）
+
+NVRTC のコンパイルのログ（文字列）から診断の一覧を作る純粋な関数の所在と規則。device にも NVRTC にも触れない。
+
+| 項目 | 場所 |
+| ---- | ---- |
+| 関数 | `crates/contract/src/backend_cuda/nvrtc_diagnostics.rs` の `diagnostics_from_log`（feature `backend-cuda` の下） |
+
+規則（各項目を `nvrtc_diagnostics::tests` の試験が確かめる）:
+
+- ログを `\n` で行に分け、行末の `\r` を 1 つ外す。
+- 診断にする行は、`<名前>(<行>): <種別>: …`、空白を含まない 1 語の前置きの形（例 `nvrtc: error: …`）、種別で始まる形。要約・空行・ソースの抜粋・`^` の行は捨てる。
+- 種別は `error`・`catastrophic error` が `Error`、`warning` が `Warning`、`remark`・`note` が `Info`。種別の後ろの ` #<数字>`・` #<数字>-D` は外して照らす。
+- メッセージは前後の空白を除いた原文の 1 行。位置は付けない（`location` は `None`）。順はログの順。
+- `Error` が 1 件も無いときは、ログ全体の前後の空白を除いた文字列（空なら `NVRTC reported a compilation failure without a log`）を載せた `Error` を先頭に足す。
+
+対応する試験: `single_error_line_becomes_one_error`・`error_and_warning_keep_the_log_order`・`catastrophic_error_maps_to_error`・`numbered_error_maps_to_error`・`numbered_warning_with_d_suffix_maps_to_warning`・`remark_and_note_map_to_info`・`prefix_word_without_name_is_parsed`・`summary_and_other_lines_are_dropped`・`crlf_lines_are_parsed`・`warning_only_log_gets_a_leading_error_with_the_whole_log`・`summary_only_log_becomes_one_error`・`empty_log_uses_the_fixed_message`・`multibyte_line_keeps_the_message`・`leading_and_trailing_spaces_are_trimmed`。
+
+確かめ方:
+
+```sh
+cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda::nvrtc_diagnostics
+cargo test -p fandhe-silicon-contract --test common_unsafe_count_samples --test backend_cuda_unsafe_count
+```
