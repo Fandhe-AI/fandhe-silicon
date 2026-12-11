@@ -580,3 +580,36 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics,test-su
 ```
 
 device の試験のファイルは、どちらの feature の組でも `0 passed; 0 failed; 9 ignored` と数えられる。
+
+## 完了の条件の確かめ（ETC2・EAC・ASTC）
+
+記録の正は private spec 側にある（TASK-1327。ポインタのみ）。
+
+時点のコミット: `51e7684e`
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| 1 | 表の ETC2・EAC 10 鍵・ASTC の LDR 28 鍵・Hdr 14 鍵の行（合わせて 52） | 下の `grep -c`（表の全体は `grep -cE '^    ([a-z0-9_]+_)?row!\(' …`） | `10`・`28`・`14`（表の全体は `109`） |
+| 2 | device に触らない単体試験 | `cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --lib -- format_query capability_of_ enabled_features device_extension_names hdr_extension` | `59 passed; 0 failed; 0 ignored` |
+| 3 | 同じ試験の `backend-vulkan` だけの組と、物理 device の機能の読み出しの試験 | `--features backend-vulkan --lib -- format_query`・`--features backend-vulkan,test-support --lib -- physical_features` | `41 passed; 0 failed`・`1 passed; 0 failed` |
+| 4 | 52 鍵の device の要る試験 | `cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --test backend_vulkan_texture_format_query`・`--features backend-vulkan,graphics,test-support` の同じ試験 | どちらも `0 passed; 0 failed; 9 ignored` |
+| 5 | unsafe の個数の試験 | `cargo test -p fandhe-silicon-contract --features backend-vulkan --test backend_vulkan_unsafe_count` | `1 passed; 0 failed` |
+| 6 | 依存の差と `deps-approved.toml` | `git diff --stat d7df3207^ 51e7684e -- Cargo.lock deps-approved.toml Cargo.toml crates/contract/Cargo.toml`・`make deps-check` | 差は空・終了コード 0 |
+| 7 | 4/6 の試験を含む main の push の CI | `gh run view 48772303586 --json conclusion,headSha,event,headBranch`・`git merge-base --is-ancestor 51e7684e <headSha>` | `success`・headSha `51e7684edff517b16c96d69298eda1d65caf2d67`・event `push`・headBranch `main`・祖先の確かめは終了コード 0 |
+
+device の要る試験は `--ignored` を付けずに流したので、`ignored` と数えられるだけで走っていない。`test result:` の `passed` は走って通った本数、`ignored` は走っていない本数を表す。
+
+```text
+$ grep -c 'etc2_row!(TEXFORMAT_' crates/contract/src/backend_vulkan/format_query.rs
+10
+$ grep -c 'astc_ldr_row!(TEXFORMAT_ASTC' crates/contract/src/backend_vulkan/format_query.rs
+28
+$ grep -c 'astc_hdr_row!(TEXFORMAT_ASTC' crates/contract/src/backend_vulkan/format_query.rs
+14
+$ grep -cE '^    ([a-z0-9_]+_)?row!\(' crates/contract/src/backend_vulkan/format_query.rs
+109
+$ cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --test backend_vulkan_texture_format_query 2>&1 | grep -oE '^test [a-z0-9_:]+ \.\.\. ignored' | wc -l
+9
+$ gh run view 48772303586 --json conclusion,headSha,event,headBranch
+{"conclusion":"success","event":"push","headBranch":"main","headSha":"51e7684edff517b16c96d69298eda1d65caf2d67"}
+```
