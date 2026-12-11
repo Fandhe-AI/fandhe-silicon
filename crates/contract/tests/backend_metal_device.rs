@@ -1426,15 +1426,15 @@ fn record_time_rejections_through_the_public_device() {
     let foreign_pipeline = copy_pipeline(other.as_ref());
     let src = device
         .memory()
-        .allocate(16, BufferUsage::empty())
+        .allocate(16, BufferUsage::STORAGE)
         .expect("allocate src");
     let dst = device
         .memory()
-        .allocate(16, BufferUsage::empty())
+        .allocate(16, BufferUsage::STORAGE)
         .expect("allocate dst");
     let foreign_buffer = other
         .memory()
-        .allocate(16, BufferUsage::empty())
+        .allocate(16, BufferUsage::STORAGE)
         .expect("allocate foreign");
     let ok = [Binding::new(0, &src, 0), Binding::new(1, &dst, 0)];
 
