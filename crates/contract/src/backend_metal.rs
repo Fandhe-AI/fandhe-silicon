@@ -11392,14 +11392,46 @@ fn settle_slot<K: std::hash::Hash + Eq, B, R>(
     }
 }
 
-/// まだ書いていない項目の command buffer を返す（投入の確定の前に、完了を待って書かせるため）。
+/// まだ書いていない項目のうち、予定のどれかが `touches` に当たるものの command buffer を返す
+/// （投入の確定の前に、同じ標本の入れ物を使う前の投入だけ、完了を待って書かせるため）。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn unsettled_buffers<K, B: Clone, R>(slots: &HashMap<K, ResolveSlot<B, R>>) -> Vec<B> {
+fn unsettled_buffers<K, B: Clone, R>(
+    slots: &HashMap<K, ResolveSlot<B, R>>,
+    touches: impl Fn(&R) -> bool,
+) -> Vec<B> {
     slots
         .values()
-        .filter(|slot| matches!(slot.state, ResolveState::Pending(_)))
+        .filter(|slot| match &slot.state {
+            ResolveState::Pending(resolves) => resolves.iter().any(&touches),
+            ResolveState::Failed => false,
+        })
         .map(|slot| slot.buffer.clone())
         .collect()
+}
+
+/// 書こうとして失敗した項目の鍵。`Drop` が callback を呼ぶ前に集め、その列を失敗として分類するのに使う。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn failed_slot_keys<K: Clone + std::hash::Hash + Eq, B, R>(
+    slots: &HashMap<K, ResolveSlot<B, R>>,
+) -> std::collections::HashSet<K> {
+    slots
+        .iter()
+        .filter(|(_, slot)| matches!(slot.state, ResolveState::Failed))
+        .map(|(key, _)| key.clone())
+        .collect()
+}
+
+/// 完了と見えた列でも、解決の書き込みに失敗した列（`failed` に鍵がある列）は失敗にする。それ以外は `observed` のまま。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn fail_if_listed<K: std::hash::Hash + Eq>(
+    failed: &std::collections::HashSet<K>,
+    key: Option<K>,
+    observed: GroupState,
+) -> GroupState {
+    match (observed, key) {
+        (GroupState::Completed, Some(key)) if failed.contains(&key) => GroupState::Failed,
+        _ => observed,
+    }
 }
 
 /// 回収済みの通し番号（`watermark` 以下）の項目を捨てる。回収した列は二度と分類されない。
@@ -12370,7 +12402,12 @@ mod query_set_tests {
             panic!("a pending group must not run")
         });
         assert_eq!(state, GroupState::Pending);
-        assert_eq!(unsettled_buffers(&slots), vec![11]);
+        assert_eq!(unsettled_buffers(&slots, |_| true), vec![11]);
+        assert!(
+            unsettled_buffers(&slots, |r| *r == "c").is_empty(),
+            "only the touched sets"
+        );
+        assert_eq!(unsettled_buffers(&slots, |r| *r == "b"), vec![11]);
     }
 
     #[test]
@@ -12388,11 +12425,38 @@ mod query_set_tests {
         let mut slots = slots_with(3);
         let state = settle_slot(&mut slots, &1, GroupState::Completed, |_| false);
         assert_eq!(state, GroupState::Failed);
-        assert!(unsettled_buffers(&slots).is_empty(), "no retry, no wait");
+        assert!(
+            unsettled_buffers(&slots, |_| true).is_empty(),
+            "no retry, no wait"
+        );
+        assert_eq!(
+            failed_slot_keys(&slots),
+            std::collections::HashSet::from([1])
+        );
         let again = settle_slot(&mut slots, &1, GroupState::Completed, |_| {
             panic!("a failed write is not retried")
         });
         assert_eq!(again, GroupState::Failed);
+    }
+
+    #[test]
+    fn a_group_with_a_failed_write_is_failed_even_when_the_status_says_completed() {
+        let failed = std::collections::HashSet::from([1u32]);
+        assert_eq!(
+            fail_if_listed(&failed, Some(1), GroupState::Completed),
+            GroupState::Failed
+        );
+        for observed in [GroupState::Pending, GroupState::Failed] {
+            assert_eq!(fail_if_listed(&failed, Some(1), observed), observed);
+        }
+        assert_eq!(
+            fail_if_listed(&failed, Some(2), GroupState::Completed),
+            GroupState::Completed
+        );
+        assert_eq!(
+            fail_if_listed(&failed, None, GroupState::Completed),
+            GroupState::Completed
+        );
     }
 
     #[test]
@@ -15655,8 +15719,8 @@ mod imp {
         SampleBufferFailure, TimestampSamplePass, WrittenIndices, capture_query_support,
         check_recorded_query_sets, check_recorded_resolve_sets, check_resolve_record,
         check_submission_resolves, check_timestamp_record, create_query_set_with, decode_ticks,
-        encode_ticks, encode_timestamp_sample, plan_cpu_resolve, prune_slots, query_period,
-        settle_slot, touched_query_set_ids, unsettled_buffers,
+        encode_ticks, encode_timestamp_sample, fail_if_listed, failed_slot_keys, plan_cpu_resolve,
+        prune_slots, query_period, settle_slot, touched_query_set_ids, unsettled_buffers,
     };
     #[cfg(feature = "graphics")]
     use super::{
@@ -17663,6 +17727,11 @@ mod imp {
         Retained::as_ptr(buffer) as usize
     }
 
+    /// 標本の入れ物の鍵。参照の指す先の番地で、組の表と解決の予定が同じ入れ物を持つかの照合に使う。
+    fn sample_key(sample_buffer: &MetalSampleBuffer) -> usize {
+        Retained::as_ptr(sample_buffer) as usize
+    }
+
     /// 標本の入れ物の `first..first + count` を CPU から読み、標本 1 つ 8 バイトの並びのまま返す。読めなければ `None`。
     ///
     /// 標本を書いた投入が完了と確かめられた後にだけ呼ぶ（`MetalDevice::settled_state`）。
@@ -17671,8 +17740,12 @@ mod imp {
         first: usize,
         count: usize,
     ) -> Option<Vec<u8>> {
-        // SAFETY: `resolveCounterRange` に渡す範囲 `first..first + count` は、記録の時点に `validate_query_resolve` が
-        // 組の個数以内であることを確かめた範囲を区間に分けた 1 つで、組の標本の個数以内（診断の試験では標本の個数 4 以内の `0..2` と `0..4`）。
+        // 範囲の終端が標本の入れ物の個数（`sampleCount()`）を超える読みは、下の呼び出しへ進めない。
+        if first.checked_add(count)? > sample_buffer.sampleCount() {
+            return None;
+        }
+        // SAFETY: `resolveCounterRange` に渡す範囲 `first..first + count` は、直前の `checked_add` と `sampleCount()` の比べで
+        // 標本の入れ物の個数以内と、この関数の中で確かめた。記録の時点にも `validate_query_resolve` が組の個数以内を確かめている。
         // 標本の入れ物は引数の `Retained` が保ち、呼び出しの間は生きている。読むのは、標本を書いた投入が完了と確かめられた後に限る。
         // 呼び出しは `settled_state` が列の分類で完了を見てから行い、診断の試験は `wait_blocking` で完了まで待った後に行うので、
         // GPU が書き終えている。同じ入れ物へ書く後の投入は、確定の前に `settle_unsettled_resolves` が読み終わるまで待たせる。
@@ -17681,24 +17754,42 @@ mod imp {
         Some(data.to_vec())
     }
 
-    /// 解決 1 件を、解決先へ置く。標本を取った区間は標本の入れ物から読んだ値を、取っていない区間は 0 を、区間の位置へ置く。
+    /// 解決 1 件の全区間の値を先に読み、解決先の位置とバイト列の並びにする。標本を取った区間は標本の入れ物から読んだ値、
+    /// 取っていない区間は 0。読めない・長さが標本の個数 × 8 と合わないときは `None`（黙って 0 にはしない）。何も書かない。
+    fn read_cpu_resolve(resolve: &CpuResolve) -> Option<Vec<(u64, Vec<u8>)>> {
+        resolve
+            .steps
+            .iter()
+            .map(|step| {
+                let ticks = match step.span {
+                    ResolveSpan::Resolve { first, count } => {
+                        let count = usize::try_from(count).ok()?;
+                        let bytes = read_sample_range(
+                            &resolve.sample_buffer,
+                            usize::try_from(first).ok()?,
+                            count,
+                        )?;
+                        decode_ticks(&bytes, count)?
+                    }
+                    ResolveSpan::Zero { count, .. } => vec![0; usize::try_from(count).ok()?],
+                };
+                Some((step.dst_offset, encode_ticks(&ticks)))
+            })
+            .collect()
+    }
+
+    /// 投入 1 つの全部の解決を、全区間を読めてから解決先へ書く。読みが 1 つでも失敗したら何も書かず `None`。
     ///
-    /// 読めない・長さが標本の個数 × 8 と合わない・位置が範囲外のときは `None`。黙って 0 にはしない。
-    fn write_cpu_resolve(resolve: &CpuResolve) -> Option<()> {
-        for step in &resolve.steps {
-            let ticks = match step.span {
-                ResolveSpan::Resolve { first, count } => {
-                    let count = usize::try_from(count).ok()?;
-                    let bytes = read_sample_range(
-                        &resolve.sample_buffer,
-                        usize::try_from(first).ok()?,
-                        count,
-                    )?;
-                    decode_ticks(&bytes, count)?
-                }
-                ResolveSpan::Zero { count, .. } => vec![0; usize::try_from(count).ok()?],
-            };
-            write_buffer_bytes(&resolve.dst, step.dst_offset, &encode_ticks(&ticks)).ok()?;
+    /// 世代が `now` と違う解決（ロストを挟んだ投入）は書かない。
+    fn write_cpu_resolves(resolves: &[CpuResolve], now: u64) -> Option<()> {
+        let mut writes = Vec::new();
+        for resolve in resolves.iter().filter(|r| r.generation == now) {
+            for (offset, bytes) in read_cpu_resolve(resolve)? {
+                writes.push((&resolve.dst, offset, bytes));
+            }
+        }
+        for (dst, offset, bytes) in writes {
+            write_buffer_bytes(dst, offset, &bytes).ok()?;
         }
         Some(())
     }
@@ -18154,9 +18245,7 @@ mod imp {
             // ロストを挟んだ投入は、利用者には `Lost` が返る。完了と見えても書かない。
             let now = self.current_generation();
             settle_slot(&mut slots, &resolve_key(first), observed, |resolves| {
-                resolves.iter().all(|resolve| {
-                    resolve.generation != now || write_cpu_resolve(resolve).is_some()
-                })
+                write_cpu_resolves(&resolves, now).is_some()
             })
         }
 
@@ -18167,12 +18256,16 @@ mod imp {
 
         /// 解決の予定を持つ前の投入のうち、CPU の解決が済んでいないものの完了を待って、解決を済ませる。
         ///
+        /// `sample_ptrs` が `Some` のときは、その標本の入れ物（`sample_key`）を使う予定を持つ投入だけを待つ。`None` は全部。
         /// 標本の入れ物は投入をまたいで共有するので、前の投入の値を読む前に、新しい投入が同じ入れ物へ書いてはならない。
-        /// そのため新しい command buffer を確定する前に呼ぶ（確定の前の直列化）。待ちのあいだ取る錠は解決の表の錠だけで、
-        /// 錠を持ったまま呼んでよい。確定していない（試験の保留中の）command buffer は待たない。
-        fn settle_unsettled_resolves(&self) {
+        /// そのため新しい command buffer を確定する前に、錠を取る前に呼ぶ（確定の前の直列化）。別の入れ物だけを使う投入は待たない。
+        /// 確定していない（試験の保留中の）command buffer は待たない。
+        fn settle_unsettled_resolves(&self, sample_ptrs: Option<&[usize]>) {
             loop {
-                let waiting = unsettled_buffers(&self.lock_cpu_resolves());
+                let waiting = unsettled_buffers(&self.lock_cpu_resolves(), |resolve| {
+                    sample_ptrs
+                        .is_none_or(|ptrs| ptrs.contains(&sample_key(&resolve.sample_buffer)))
+                });
                 let mut waited = false;
                 for buffer in waiting {
                     if buffer.status() == MTLCommandBufferStatus::NotEnqueued {
@@ -18186,6 +18279,26 @@ mod imp {
                     return;
                 }
             }
+        }
+
+        /// 錠の中で呼ぶ確認。`sample_ptrs` の標本の入れ物を使う、まだ書いていない前の投入が残っているか。待たない。
+        fn has_unsettled_resolves(&self, sample_ptrs: &[usize]) -> bool {
+            !unsettled_buffers(&self.lock_cpu_resolves(), |resolve| {
+                sample_ptrs.contains(&sample_key(&resolve.sample_buffer))
+            })
+            .is_empty()
+        }
+
+        /// 投入が触れる組の標本の入れ物の鍵を並べる。表に無い組は無視する（投入の本体が拒む）。組の表の錠は一時的に取る。
+        fn touched_sample_keys(&self, records: &[Vec<EncoderRecord>]) -> Vec<usize> {
+            let segments: Vec<Vec<RecordSegment>> =
+                records.iter().cloned().map(split_record_segments).collect();
+            let ids = touched_query_set_ids(&segments);
+            let sets = self.lock_query_sets();
+            ids.iter()
+                .filter_map(|id| sets.map.get(id))
+                .map(|entry| sample_key(&entry.sample_buffer))
+                .collect()
         }
 
         /// 確定する投入の解決の予定を、その command buffer の項目として登録する。確定の前に呼ぶ。
@@ -18347,8 +18460,18 @@ mod imp {
         ) -> Result<SubmitToken, ContractError> {
             // 前の投入の CPU の解決が済んでいないまま、新しい command buffer を確定しない（確定の前の直列化）。
             // 錠を取る前に済ませる。ほかのスレッドが挟まる分は、`commit_records_inner` が錠の中でもう一度済ませる。
-            self.settle_unsettled_resolves();
-            self.commit_records_inner(generation, records)
+            // 待つのは、この投入が使う組と同じ標本の入れ物の解決だけ。確定した後に別のスレッドが挟まった分は、
+            // `commit_records_inner` が錠の中で確かめ、残っていれば錠を放して、ここから待ち直す。
+            let sample_ptrs = self.touched_sample_keys(&records);
+            loop {
+                self.settle_unsettled_resolves(Some(&sample_ptrs));
+                let retry = std::cell::Cell::new(false);
+                let result =
+                    self.commit_records_inner(generation, records.clone(), &sample_ptrs, &retry);
+                if !retry.get() {
+                    return result;
+                }
+            }
         }
 
         /// 投入の本体。`commit_records` が呼ぶ。
@@ -18356,6 +18479,8 @@ mod imp {
             &self,
             generation: u64,
             records: Vec<Vec<EncoderRecord>>,
+            sample_ptrs: &[usize],
+            retry: &std::cell::Cell<bool>,
         ) -> Result<SubmitToken, ContractError> {
             // 標本を取る記録があるときだけ、最小のカーネルのパイプラインを、ほかの錠を取る前に 1 回だけ用意する
             // （初回は MSL のコンパイルが走るので、表の錠を握ったまま走らせない）。投入の中の標本の pass はこれを使い回す。
@@ -18461,8 +18586,15 @@ mod imp {
                 }
             }
 
-            // 別のスレッドが確定した投入の解決が残っていれば、錠の中でも済ませる（解決の表の錠だけを取る）。
-            self.settle_unsettled_resolves();
+            // 別のスレッドが確定した、同じ標本の入れ物の解決が残っていれば、錠の中では待たずに、何も確定せず返して待ち直させる。
+            if self.has_unsettled_resolves(sample_ptrs) {
+                retry.set(true);
+                return Err(ContractError::BackendFailure {
+                    op: "submit",
+                    backend: BACKEND,
+                    detail: "an earlier resolve is not settled yet".into(),
+                });
+            }
             let mut subs = self.lock_submissions();
             subs.reclaim(|group| self.observe_group(group));
             // 回収で見つけたロストも照らす。
@@ -18863,7 +18995,7 @@ mod imp {
             // 時刻を書くのは `wait_blocking(None)` だけ（書くかどうかは `complete_wait` が決める）。
             let span = group
                 .as_ref()
-                .filter(|group| group_state(group) == GroupState::Completed)
+                .filter(|group| self.group_state_settled(group) == GroupState::Completed)
                 .and_then(|group| {
                     span_of(
                         group
@@ -19188,7 +19320,14 @@ mod imp {
             }
             self.open.discard_all();
             // 待ちの callback が完了を受ける前に、完了した投入の解決を済ませる（取り込んだバッファは device の後も読める）。
-            self.settle_unsettled_resolves();
+            self.settle_unsettled_resolves(None);
+            // 書き込みに失敗した列は、状態が完了でも、待ちの callback に完了を渡さない。
+            let failed = failed_slot_keys(
+                self.cpu_resolves
+                    .get_mut()
+                    .unwrap_or_else(|e| e.into_inner()),
+            );
+            let failed = &failed;
             let generation = self.generation.load(Ordering::Acquire);
             let subs = self
                 .submissions
@@ -19202,7 +19341,9 @@ mod imp {
                         buffer.waitUntilCompleted();
                     }
                 },
-                group_state,
+                |group: &Vec<CommandBuffer>| {
+                    fail_if_listed(failed, group.first().map(resolve_key), group_state(group))
+                },
                 |callback: Callback, state| callback(state),
             );
         }

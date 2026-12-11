@@ -510,10 +510,15 @@ const COUNTER_SAMPLE_SAFETY_MARKER: &str = "MTLCounterSampleBufferDescriptor";
 const COUNTER_SAMPLE_SAFETY_RATIONALE: &[&str] =
     &["validate_query_set_count", "1 以上", "この関数の中だけ"];
 
-/// 診断の試験が標本の入れ物を CPU から読む呼び出しに結びつく `// SAFETY:` を見分ける語句と、含んでいなければならない根拠の語句。
+/// 投入の完了の後に標本の入れ物を CPU から読む呼び出しに結びつく `// SAFETY:` を見分ける語句と、含んでいなければならない根拠の語句。
 const CPU_RESOLVE_SAFETY: (&str, &[&str]) = (
     "resolveCounterRange",
-    &["標本の個数 4 以内", "wait_blocking", "完了まで待った後"],
+    &[
+        "validate_query_resolve",
+        "sampleCount()",
+        "settled_state",
+        "settle_unsettled_resolves",
+    ],
 );
 
 /// 描画のパイプラインの記述子から色の添え物を取る呼び出しに結びつく `// SAFETY:` を見分ける語句。
