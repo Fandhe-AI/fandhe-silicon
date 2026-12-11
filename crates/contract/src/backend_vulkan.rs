@@ -1200,6 +1200,52 @@ fn destroy_raw_buffer(device: &ash::Device, buffer: vk::Buffer, memory: Option<v
     }
 }
 
+/// 表から外したバッファの手放しの行き先。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReleaseTo {
+    /// 全バイトを 0 にして再利用の一覧へ回す。
+    Pool,
+    /// ゼロ化も再利用の一覧もなしで、native の資源として手放す。
+    Native,
+}
+
+/// 表から外したバッファを、呼び出しの中で手放すか、最後に使った投入の後まで遅らせるか。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReleaseStep {
+    Now,
+    After(u64),
+}
+
+/// 最後に使った投入が無いか終わっていれば `Now`、終わっていなければ `After(その通し番号)`。
+///
+/// `unfinished` は、投入が無い場合は呼ばない。
+fn plan_release(last_submission: Option<u64>, unfinished: impl FnOnce(u64) -> bool) -> ReleaseStep {
+    match last_submission {
+        Some(sequence) if unfinished(sequence) => ReleaseStep::After(sequence),
+        _ => ReleaseStep::Now,
+    }
+}
+
+/// 別 device のハンドル・表に無い識別子・世代の違うハンドルは何もせず `None`。
+/// それ以外は表から外して解決先の台帳も更新し、外した項目を返す。
+fn take_issued_buffer(
+    buffers: &mut Buffers,
+    device_id: u64,
+    buffer: &BufferHandle,
+) -> Option<BufferEntry> {
+    if buffer.__backend_device_id() != device_id {
+        return None;
+    }
+    let entry = remove_issued(
+        &mut buffers.map,
+        buffer.__backend_id(),
+        buffer.__backend_generation(),
+        |entry| entry.generation,
+    )?;
+    buffers.resolves.release(buffer.__backend_id());
+    Some(entry)
+}
+
 /// バッファの表の 1 件。
 struct BufferEntry {
     raw: RawBuffer,
@@ -1211,6 +1257,8 @@ struct BufferEntry {
     generation: u64,
     /// コピー・クリアで最後に使った投入の通し番号。使っていなければ `None`。
     last_submission: Option<u64>,
+    /// 表から外した後の手放しの行き先。表にある間は `Pool`。
+    release_to: ReleaseTo,
 }
 
 /// device が持つバッファの表と再利用の一覧と解放の保留。ハンドルの id から `BufferEntry` を引く。
@@ -3758,6 +3806,7 @@ impl MemoryOps for VulkanDevice {
                 usage,
                 generation,
                 last_submission: None,
+                release_to: ReleaseTo::Pool,
             },
         );
         Ok(BufferHandle::__backend_new(
@@ -3845,36 +3894,61 @@ impl MemoryOps for VulkanDevice {
     /// の中で、その投入が終わった後に回す。終わっていれば、確保の長さの全バイトを 0 にしてから再利用の一覧へ回す。一覧の上限を超えるなら
     /// native の資源を解放する。
     fn free(&self, buffer: BufferHandle) {
-        if buffer.__backend_device_id() != self.id {
-            return;
-        }
         let mut buffers = self.lock();
-        let Some(entry) = remove_issued(
-            &mut buffers.map,
-            buffer.__backend_id(),
-            buffer.__backend_generation(),
-            |entry| entry.generation,
-        ) else {
+        let Some(entry) = take_issued_buffer(&mut buffers, self.id, &buffer) else {
             return;
         };
-        buffers.resolves.release(buffer.__backend_id());
-        match entry.last_submission {
-            Some(sequence) if self.submission_unfinished(sequence) => {
-                buffers.pending.push(sequence, entry);
-            }
-            _ => self.retire(&mut buffers, entry),
+        match plan_release(entry.last_submission, |sequence| {
+            self.submission_unfinished(sequence)
+        }) {
+            ReleaseStep::After(sequence) => buffers.pending.push(sequence, entry),
+            ReleaseStep::Now => self.retire(&mut buffers, entry),
         }
     }
 
     /// 解放を保留しているバッファの数を返す。
     ///
     /// 数えるのは `free` が保留したバッファで、回収の点で保留から外れるまで数える。呼ぶだけでは回収しない（TASK-332）。
+    /// `destroy_buffer` が手放しを遅らせたバッファも、同じ列に積むので合わせて数える（TASK-337）。
     fn pending_release_count(&self) -> Option<u64> {
         Some(u64::try_from(self.lock().pending.len()).unwrap_or(u64::MAX))
     }
 }
 
 impl VulkanDevice {
+    /// バッファを明示に破棄する内部の入口。`free` と違い、ゼロ化も再利用の一覧への回しもせず native の資源として手放す。
+    ///
+    /// 別 device・表に無い識別子・世代違いのハンドルは何もしない。最後に使った投入が終わっていなければ待たず拒まず、
+    /// `free` と同じ保留の列に積み、既存の回収の点で手放す（TASK-337）。
+    // 契約の口（`MemoryOps`）からは呼ばない。この module の試験だけが呼ぶ。
+    #[allow(dead_code)]
+    fn destroy_buffer(&self, buffer: BufferHandle) {
+        let mut buffers = self.lock();
+        let Some(mut entry) = take_issued_buffer(&mut buffers, self.id, &buffer) else {
+            return;
+        };
+        entry.release_to = ReleaseTo::Native;
+        match plan_release(entry.last_submission, |sequence| {
+            self.submission_unfinished(sequence)
+        }) {
+            ReleaseStep::After(sequence) => buffers.pending.push(sequence, entry),
+            ReleaseStep::Now => self.release_entry(&mut buffers, entry),
+        }
+    }
+
+    /// 表から外したバッファを、項目の行き先に従って手放す。バッファの表の錠の中で、最後に使った投入が終わったか
+    /// 使っていないバッファにだけ呼ぶ。
+    fn release_entry(&self, buffers: &mut Buffers, entry: BufferEntry) {
+        match entry.release_to {
+            ReleaseTo::Pool => self.retire(buffers, entry),
+            ReleaseTo::Native => {
+                if let Some(device) = &self.native.device {
+                    destroy_raw_buffer(device, entry.raw.buffer, Some(entry.raw.memory));
+                }
+            }
+        }
+    }
+
     /// 終端になった登録を投入済みの表から外し、錠を放してから呼ぶ。回収はしない。最初の panic の中身を返す。
     ///
     /// 外した後、錠を放してからロストの印を確定する（`settle_observed_loss`）。駆動の中の `classify` が観測したロストは、
@@ -4107,7 +4181,7 @@ impl VulkanDevice {
             .pending
             .take_finished(|sequence| state.submissions.is_unfinished(sequence));
         for entry in finished {
-            self.retire(buffers, entry);
+            self.release_entry(buffers, entry);
         }
     }
 
@@ -7837,6 +7911,77 @@ mod copy_clear_tests {
         assert_eq!(pending.take_finished(|_| true), Vec::<&str>::new());
         assert_eq!(pending.drain(), vec!["a", "c"]);
         assert!(pending.is_empty());
+    }
+
+    fn fake_entry(slot: u64, generation: u64, release_to: ReleaseTo) -> BufferEntry {
+        BufferEntry {
+            raw: RawBuffer {
+                buffer: vk::Buffer::null(),
+                memory: vk::DeviceMemory::null(),
+                mapped: NonNull::dangling(),
+                len: 0,
+            },
+            slot,
+            byte_len: 0,
+            usage: BufferUsage::UPLOAD,
+            generation,
+            last_submission: None,
+            release_to,
+        }
+    }
+
+    #[test]
+    fn plan_release_decides_now_or_after_from_the_last_submission() {
+        assert_eq!(
+            plan_release(None, |_| panic!("no submission to ask about")),
+            ReleaseStep::Now
+        );
+        assert_eq!(plan_release(Some(4), |_| false), ReleaseStep::Now);
+        assert_eq!(plan_release(Some(4), |s| s == 4), ReleaseStep::After(4));
+    }
+
+    #[test]
+    fn pending_releases_keep_order_and_release_to() {
+        let mut pending = PendingReleases::default();
+        pending.push(1, fake_entry(10, 0, ReleaseTo::Pool));
+        pending.push(2, fake_entry(11, 0, ReleaseTo::Native));
+        pending.push(1, fake_entry(12, 0, ReleaseTo::Native));
+        pending.push(1, fake_entry(13, 0, ReleaseTo::Pool));
+        let finished = pending.take_finished(|sequence| sequence == 2);
+        let got: Vec<(u64, ReleaseTo)> = finished.iter().map(|e| (e.slot, e.release_to)).collect();
+        assert_eq!(
+            got,
+            vec![
+                (10, ReleaseTo::Pool),
+                (12, ReleaseTo::Native),
+                (13, ReleaseTo::Pool)
+            ]
+        );
+        assert_eq!(pending.len(), 1);
+    }
+
+    #[test]
+    fn pending_len_counts_entries_from_both_paths() {
+        let mut buffers = Buffers::default();
+        buffers.pending.push(1, fake_entry(1, 0, ReleaseTo::Pool));
+        buffers.pending.push(1, fake_entry(2, 0, ReleaseTo::Pool));
+        buffers.pending.push(2, fake_entry(3, 0, ReleaseTo::Native));
+        assert_eq!(buffers.pending.len(), 3);
+    }
+
+    #[test]
+    fn take_issued_buffer_ignores_foreign_unknown_and_stale_handles() {
+        let mut buffers = Buffers::default();
+        buffers.map.insert(1, fake_entry(1, 0, ReleaseTo::Pool));
+        let usage = BufferUsage::UPLOAD;
+        let handle =
+            |generation, id, device| BufferHandle::__backend_new(generation, id, device, 0, usage);
+        assert!(take_issued_buffer(&mut buffers, 7, &handle(0, 1, 8)).is_none());
+        assert!(take_issued_buffer(&mut buffers, 7, &handle(0, 2, 7)).is_none());
+        assert!(take_issued_buffer(&mut buffers, 7, &handle(1, 1, 7)).is_none());
+        assert_eq!(buffers.map.len(), 1);
+        assert!(take_issued_buffer(&mut buffers, 7, &handle(0, 1, 7)).is_some());
+        assert!(buffers.map.is_empty());
     }
 
     #[derive(Debug)]
