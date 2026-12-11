@@ -10,6 +10,7 @@
 //! BC 系 14 形式（TASK-1326 のポインタ）も同じ枠で照らし、14 鍵が 1 つの値を返すことを確かめる。作成とは突き合わせない。
 //! ETC2・EAC 10 形式と ASTC 42 鍵（TASK-1327 のポインタ）も同じ枠で照らし、同じ機能に結んだ鍵が 1 つの値を返すことを確かめる。作成とは突き合わせない。
 //! `R64Uint`・`NV12`・`P010` の 3 鍵（TASK-1325 のポインタ）も同じ枠で照らし、値を出す。作成とは突き合わせない。
+//! 深度・ステンシル 5 鍵（TASK-1328 のポインタ）も同じ枠で照らし、`Depth32FloatStencil8` を除く 4 形式を用途 `RENDER_ATTACHMENT` の 2D テクスチャの作成と突き合わせる。
 //! `Profile::Graphics` は feature `graphics` を足したときだけ流す。
 #![cfg(not(target_arch = "wasm32"))]
 
@@ -694,6 +695,143 @@ fn r64_uint_nv12_p010_format_keys_pass_the_common_frame() {
             let q = device.query_ex(key);
             assert_eq!(device.query(key), q.level, "{profile:?} {format:?}");
             print_and_check_shape(profile, format, q);
+        }
+    }
+}
+
+/// 深度・ステンシル 5 形式と形式の鍵の組。
+const DEPTH_STENCIL: [(TextureFormat, FeatureId); 5] = [
+    (TextureFormat::Stencil8, keys::TEXFORMAT_STENCIL8),
+    (TextureFormat::Depth16Unorm, keys::TEXFORMAT_DEPTH16_UNORM),
+    (TextureFormat::Depth24Plus, keys::TEXFORMAT_DEPTH24_PLUS),
+    (
+        TextureFormat::Depth24PlusStencil8,
+        keys::TEXFORMAT_DEPTH24_PLUS_STENCIL8,
+    ),
+    (
+        TextureFormat::Depth32FloatStencil8,
+        keys::TEXFORMAT_DEPTH32_FLOAT_STENCIL8,
+    ),
+];
+
+/// 深度・ステンシルのうち作成と突き合わせる 4 形式（`Depth32FloatStencil8` を除く）。
+fn depth_stencil_created() -> Vec<(TextureFormat, FeatureId)> {
+    DEPTH_STENCIL
+        .iter()
+        .copied()
+        .filter(|&(format, _)| format != TextureFormat::Depth32FloatStencil8)
+        .collect()
+}
+
+/// 用途 `RENDER_ATTACHMENT` の 4x4・1 mip・1 層・1 サンプルの 2D 記述子。
+fn depth_stencil_descriptor(format: TextureFormat) -> TextureDescriptor<'static> {
+    TextureDescriptor::new(
+        TextureDimension::D2,
+        TextureExtent {
+            width: 4,
+            height: 4,
+            depth_or_array_layers: 1,
+        },
+        format,
+        TextureUsage::RENDER_ATTACHMENT,
+    )
+}
+
+#[test]
+#[ignore = "requires a Vulkan device"]
+fn depth_stencil_format_keys_pass_the_common_frame() {
+    assert_pairs_match_rows(&DEPTH_STENCIL);
+    let keys: Vec<FeatureId> = DEPTH_STENCIL.iter().map(|&(_, key)| key).collect();
+    for profile in profiles() {
+        let device = new_device(profile);
+        assert_eq!(
+            check_texture_format_queries(device.as_ref(), &keys),
+            Ok(()),
+            "{profile:?}"
+        );
+        assert_eq!(
+            check_texture_format_features(device.as_ref(), TEXTURE_FORMAT_ROWS),
+            Ok(()),
+            "{profile:?}"
+        );
+        assert_eq!(
+            check_rowless_texture_format_keys(device.as_ref()),
+            Ok(()),
+            "{profile:?}"
+        );
+        assert_eq!(
+            texture_format_keys_without_rows(device.as_ref(), &keys),
+            Vec::<FeatureId>::new(),
+            "{profile:?}"
+        );
+        for &(format, key) in &DEPTH_STENCIL {
+            let q = device.query_ex(key);
+            assert_eq!(device.query(key), q.level, "{profile:?} {format:?}");
+            print_and_check_shape(profile, format, q);
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires a Vulkan device"]
+fn depth_stencil_queries_match_2d_texture_creation() {
+    for profile in profiles() {
+        let device = new_device(profile);
+        let ops = textures(device.as_ref());
+        for (format, key) in depth_stencil_created() {
+            let q = device.query_ex(key);
+            print_and_check_shape(profile, format, q);
+            let created = ops.create_texture(&depth_stencil_descriptor(format));
+            match q.level {
+                CapabilityLevel::S2 => match created {
+                    Ok(handle) => {
+                        assert_eq!(handle.format(), format, "{profile:?}");
+                        assert_eq!(handle.dimension(), TextureDimension::D2, "{profile:?}");
+                        ops.destroy_texture(handle);
+                    }
+                    Err(e) => panic!("{profile:?} {format:?} {q:?} {e:?}"),
+                },
+                CapabilityLevel::Unsupported => {
+                    assert_eq!(created.err(), unsupported(), "{profile:?} {format:?} {q:?}");
+                }
+                _ => panic!(
+                    "{profile:?} {format:?} {q:?} created_ok={}",
+                    created.is_ok()
+                ),
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires a Vulkan device"]
+fn depth_stencil_values_do_not_change_across_queries_and_creation() {
+    for profile in profiles() {
+        let device = new_device(profile);
+        let ops = textures(device.as_ref());
+        let first: Vec<_> = DEPTH_STENCIL
+            .iter()
+            .map(|&(_, key)| device.query_ex(key))
+            .collect();
+        for (&(format, key), before) in DEPTH_STENCIL.iter().zip(&first) {
+            assert_eq!(device.query_ex(key), *before, "{profile:?} {format:?}");
+        }
+        for (format, _) in depth_stencil_created() {
+            let d = depth_stencil_descriptor(format);
+            let mut outcomes = Vec::new();
+            for _ in 0..2 {
+                let created = ops.create_texture(&d);
+                outcomes.push(created.is_ok());
+                if let Ok(handle) = created {
+                    ops.destroy_texture(handle);
+                }
+            }
+            assert_eq!(outcomes[0], outcomes[1], "{profile:?} {format:?}");
+        }
+        for (&(format, key), before) in DEPTH_STENCIL.iter().zip(&first) {
+            let q = device.query_ex(key);
+            assert_eq!(q, *before, "{profile:?} {format:?}");
+            assert_eq!(device.query(key), before.level, "{profile:?} {format:?}");
         }
     }
 }
