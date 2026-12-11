@@ -1,7 +1,8 @@
 # Metal の binary archive の書き出しの再現の試験（TASK-497）の所在と本リポの現状
 
-`ArtifactHooks::compile_and_write_binary_archive` で書き出した binary archive が、別プロセス・別の一時ディレクトリで直列に 2 回書いても同じバイト列になるかを確かめる試験の枠と、その試験の所在を置く。
-既定の数学モード（`Fast`）の archive は、直列に 2 回書いた SHA-256 を行に出すだけで、同じかどうかを合否にしない。
+`ArtifactHooks::compile_and_write_binary_archive` で書き出した binary archive が、別プロセス・別の一時ディレクトリで直列に 2 回書いた 2 つの archive から作ったパイプラインが、同じ出力を返すかを確かめる試験の枠と、その試験の所在を置く。
+バイト列が同じかどうかは行に出すだけで、合否にしない。
+既定の数学モード（`Fast`）の archive も、直列に 2 回書いた SHA-256 を行に出すだけで、同じかどうかを合否にしない。
 spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）。
 
 ## 記録の所在
@@ -69,14 +70,15 @@ device の要る試験（`device`。`#[ignore]`）:
 | 試験 | 照らす値 |
 | ---- | -------- |
 | `archive_child_writes_one_archive_for_its_role` | 子の役。archive を 1 つ書き、行を 1 つ出す |
-| `serial_archives_of_the_three_kernels_are_identical` | 3 演算を `Safe` で別プロセスに 2 回ずつ書かせ、2 つのバイト列が演算ごとに一致 |
+| `serial_archives_of_the_three_kernels_match_in_their_outputs` | 3 演算を `Safe` で別プロセスに 2 回ずつ書かせ、2 つの archive から作ったパイプラインの全ケースの出力が演算ごとに一致。バイト列は行に出すだけ |
 
 標準出力へ出す行（パス・PID・環境変数の中身は含めない）:
 
 | 行 | 内容 |
 | -- | ---- |
 | `repro child op=<演算> mode=<モード> len=<長さ> sha256=<64 桁>` | 子が書き出した archive |
-| `repro serial op=<演算> sha256=<64 桁> same=<true\|false>` | 直列 2 回の比べ |
+| `repro serial op=<演算> sha256=<64 桁> same=<true\|false>` | 直列 2 回のバイト列が同じかどうか（`assert` しない） |
+| `repro serial-output op=<演算> cases=<件数> output_differing=<件数>` | 直列 2 回の archive から作ったパイプラインの出力の比べ（7/7） |
 
 ## 並行の試験（3/6）
 
@@ -164,6 +166,25 @@ device の要る試験の追加（`#[ignore]`）:
 
 追加の行: `repro observe op=<演算> mode=fast sha256_a=<64 桁> sha256_b=<64 桁> same=<true|false>`。
 
+## 出力の一致で判定する形（7/7）
+
+直列の試験は、演算ごとに `Safe` の archive を別プロセス・別の一時ディレクトリで 2 回書かせる。
+親は 1 つの device で、2 つの archive それぞれから `fail_on_archive_miss=true` でパイプラインを作り、その演算の全ケース（GEMM 14・Relu 1・Top-k 2）を `dispatch_checked` で流す。
+出力のバイト列が全ケースで同じであること（違うケースの数が 0）を `assert` する。
+2 つの archive のバイト列が同じかどうかは `repro serial` の行に出すだけで、`assert` しない。
+ケースごとの比べは、並行・スレッド並列の試験と同じ関数 `differing_cases` で、片方にしかないケースも違いとして数える。
+`MTL_SHADER_VALIDATION` を親の環境が持てば失敗にする点は変えない。
+
+device に触らない試験の追加:
+
+| 試験 | 照らす値 |
+| ---- | -------- |
+| `the_serial_output_line_has_a_fixed_shape_and_reads_back` | `repro serial-output` の書式の往復。ほかの行と読み合わない |
+| `malformed_serial_output_lines_are_not_read` | 欄の違い・符号・欄の順・余分な欄・欠けを読まない |
+| `differing_cases_lists_each_case_whose_output_bytes_differ` | 同じ・1 件違い・複数・長さの違い・空 |
+
+追加の行: `repro serial-output op=<演算> cases=<件数> output_differing=<件数>`。
+
 ## device の要る試験の一覧
 
 macOS の `device` module の `#[ignore]` 付きの 5 本。`#[ignore]` の理由はどれも `touches the Metal device; run only in a dedicated device session`。
@@ -171,7 +192,7 @@ macOS の `device` module の `#[ignore]` 付きの 5 本。`#[ignore]` の理�
 | 試験 | 照らす値 |
 | ---- | -------- |
 | `archive_child_writes_one_archive_for_its_role` | 子の役。archive を 1 つ書き、行を 1 つ出す |
-| `serial_archives_of_the_three_kernels_are_identical` | `Safe` の直列 2 回のバイト列が演算ごとに一致 |
+| `serial_archives_of_the_three_kernels_match_in_their_outputs` | `Safe` の直列 2 回の archive から作ったパイプラインの出力が演算ごとに一致。バイト列は行に出すだけ |
 | `concurrent_archives_match_the_serial_baseline_in_their_outputs` | 22 件の archive の出力が基準と一致 |
 | `threaded_archives_match_the_serial_baseline_in_their_outputs` | スレッド並列の 22 件の出力が基準と一致 |
 | `default_math_mode_archives_are_observed_without_a_verdict` | `Fast` の書き出しと SHA-256 の行 |
@@ -182,6 +203,7 @@ macOS の `device` module の `#[ignore]` 付きの 5 本。`#[ignore]` の理�
 | -- | -------- |
 | `repro child` | 子の役 |
 | `repro serial` | 直列 |
+| `repro serial-output` | 直列 |
 | `repro concurrent` | 並行 |
 | `repro diff` | 並行・スレッド並列 |
 | `repro threaded` | スレッド並列 |
@@ -207,7 +229,7 @@ device の要る試験は `#[ignore]` で数えられ、`--ignored` を付けた
 この環境（Linux）では `device` module が入らないので、上のコマンドは次の件数で通る。
 
 ```text
-test result: ok. 34 passed; 0 failed; 0 ignored; 0 measured; 353 filtered out
+test result: ok. 37 passed; 0 failed; 0 ignored; 0 measured; 653 filtered out
 ```
 
 macOS の `device` module の `#[ignore]` 付きの試験は、次のコマンドの出力で数えられる。

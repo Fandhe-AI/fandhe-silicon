@@ -278,7 +278,7 @@ wgpu 系（`wgpu`・`wgpu-core`・`wgpu-hal`・`wgpu-types`）と `naga` は `de
 | `docs/metal-checked-parity-run.md` | Metal の `create_pipeline_checked` の経路の 17 ケースと -0.0 の追加入力（TASK-978）の所在と、本リポの現状・純粋な部品（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3） |
 | `docs/metal-options-coopmat-run.md` | Metal の協調行列の GEMM の MSL を `MslWithOptions`（`Safe`）の公開の口で流す試験（TASK-984）の所在と、本リポの現状・純粋な部品（1/4）・device の要る試験（2/4）・完了の条件の確かめ（4/4） |
 | `docs/metal-metallib-parity-run.md` | Metal の metallib の経路の 17 ケース（TASK-979）の所在と、本リポの現状・試験・完了の条件の確かめ |
-| `docs/metal-archive-repro.md` | Metal の binary archive の書き出しの再現の試験（TASK-497）の所在・部品と直列の試験（2/6）・4 プロセス同時 5 ラウンドの並行の試験（3/6）・差の位置の行とスレッド並列の試験（4/6）・既定の数学モードの観察（5/6） |
+| `docs/metal-archive-repro.md` | Metal の binary archive の書き出しの再現の試験（TASK-497）の所在・部品と直列の試験（2/6）・4 プロセス同時 5 ラウンドの並行の試験（3/6）・差の位置の行とスレッド並列の試験（4/6）・既定の数学モードの観察（5/6）・出力の一致で判定する形（7/7） |
 | `docs/metal-pvrtc-create-check.md` | Metal の device で PVRTC の形式のテクスチャの作成を試みる試験の所在と、本リポの現状の事実・試験の振る舞い・確かめ（2/2）（TASK-1380） |
 | `docs/metal-offscreen-target.md` | Metal の背後実装の描画先の作成（TASK-377）の所在と、本リポの現状の事実・描画先の作成と描画の口（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）・今の値の補い（base 1f797625）・今の値の補い（base 78b65718） |
 | `docs/metal-offscreen-target-formats.md` | Metal の背後実装の `Bgra8Unorm`・`Rgba32Float` の描画先の作成の試験（TASK-380）の所在と、本リポの現状の事実・`Bgra8Unorm`・`Rgba32Float` の描画先の作成の試験（1/2）・完了の条件の確かめ（2/2） |

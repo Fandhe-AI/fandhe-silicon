@@ -162,6 +162,61 @@ fn serial_line(op: Op, sha256: &str, same: bool) -> String {
     format!("repro serial op={} sha256={sha256} same={same}", op.name())
 }
 
+/// 直列 2 件の archive から作ったパイプラインの出力の比べの行。
+fn serial_output_line(op: Op, cases: usize, output_differing: usize) -> String {
+    format!(
+        "repro serial-output op={} cases={cases} output_differing={output_differing}",
+        op.name()
+    )
+}
+
+/// `serial_output_line` の書式の内容。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SerialOutputLine {
+    op: Op,
+    cases: usize,
+    output_differing: usize,
+}
+
+/// 10 進の数字だけの欄を数にする。空・符号・英字は `None`。
+fn parse_count(text: &str) -> Option<usize> {
+    if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    text.parse().ok()
+}
+
+/// `text` の 1 行から `serial_output_line` の書式の内容を読む。行の途中に `repro serial-output ` があれば
+/// そこから読む。形が違えば `None`。
+fn parse_serial_output_line(text: &str) -> Option<SerialOutputLine> {
+    let rest = &text[text.find("repro serial-output ")?..];
+    let mut tokens = rest.split_whitespace();
+    if tokens.next()? != "repro" || tokens.next()? != "serial-output" {
+        return None;
+    }
+    let mut value =
+        |key: &str| -> Option<&str> { tokens.next()?.strip_prefix(key)?.strip_prefix('=') };
+    let op = Op::from_name(value("op")?)?;
+    let cases = parse_count(value("cases")?)?;
+    let output_differing = parse_count(value("output_differing")?)?;
+    if tokens.next().is_some() {
+        return None;
+    }
+    Some(SerialOutputLine {
+        op,
+        cases,
+        output_differing,
+    })
+}
+
+/// 2 つのケースごとの出力（ケースの順）のうち、バイト列が違うケースの添字を昇順で返す。
+/// 片方にしか無い添字も違いとして数える。同じなら空。
+fn differing_cases(base: &[Vec<u8>], got: &[Vec<u8>]) -> Vec<usize> {
+    (0..base.len().max(got.len()))
+        .filter(|&i| base.get(i) != got.get(i))
+        .collect()
+}
+
 /// `text` の 1 行から `child_line` の書式の内容を読む。行の途中に `repro child ` があればそこから読む
 /// （単独で流した試験の枠は行頭に試験の名前を出すため）。形が違えば `None`。
 fn parse_child_line(text: &str) -> Option<ChildLine> {
@@ -667,6 +722,7 @@ mod pure_tests {
         require_no_shader_validation, role_value, run_round, serial_line, wait_for_gate,
     };
     use super::{CONCURRENT_TOTAL, CaseId, ROUNDS, cases_of, concurrent_line, run_gated_round};
+    use super::{SerialOutputLine, differing_cases, parse_serial_output_line, serial_output_line};
     use crate::metal_options_parity_device_tests::hex;
     use fandhe_silicon_core::hash::sha256_bytes;
 
@@ -831,6 +887,80 @@ mod pure_tests {
             serial_line(Op::Gemm, &sha('b'), false),
             format!("repro serial op=gemm sha256={} same=false", sha('b'))
         );
+    }
+
+    #[test]
+    fn the_serial_output_line_has_a_fixed_shape_and_reads_back() {
+        for (op, name) in [(Op::Gemm, "gemm"), (Op::Relu, "relu"), (Op::Topk, "topk")] {
+            let text = serial_output_line(op, 14, 0);
+            assert_eq!(
+                text,
+                format!("repro serial-output op={name} cases=14 output_differing=0")
+            );
+            let expected = SerialOutputLine {
+                op,
+                cases: 14,
+                output_differing: 0,
+            };
+            assert_eq!(parse_serial_output_line(&text), Some(expected));
+            let glued = format!("test metal_archive_repro_device_tests::device::x ... {text}");
+            assert_eq!(parse_serial_output_line(&glued), Some(expected));
+        }
+        assert_eq!(
+            parse_serial_output_line(&serial_output_line(Op::Topk, 2, 1)),
+            Some(SerialOutputLine {
+                op: Op::Topk,
+                cases: 2,
+                output_differing: 1,
+            })
+        );
+        let child = child_line(Op::Gemm, Mode::Safe, 3, &sha('1'));
+        assert_eq!(parse_child_line(&serial_output_line(Op::Gemm, 14, 0)), None);
+        assert_eq!(parse_serial_output_line(&child), None);
+        assert_eq!(
+            parse_serial_output_line(&serial_line(Op::Gemm, &sha('1'), true)),
+            None
+        );
+    }
+
+    #[test]
+    fn malformed_serial_output_lines_are_not_read() {
+        for bad in [
+            "",
+            "running 1 test",
+            "repro serial op=gemm sha256=x same=true",
+            "repro serial-output op=other cases=14 output_differing=0",
+            "repro serial-output op=gemm cases=x output_differing=0",
+            "repro serial-output op=gemm cases= output_differing=0",
+            "repro serial-output op=gemm cases=14 output_differing=-1",
+            "repro serial-output cases=14 op=gemm output_differing=0",
+            "repro serial-output op=gemm cases=14 output_differing=0 extra=1",
+            "repro serial-output op=gemm cases=14",
+        ] {
+            assert_eq!(parse_serial_output_line(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn differing_cases_lists_each_case_whose_output_bytes_differ() {
+        let a = vec![vec![1u8, 2], vec![3], vec![4, 5]];
+        assert!(differing_cases(&a, &a.clone()).is_empty());
+        assert!(differing_cases(&[], &[]).is_empty());
+        let mut one = a.clone();
+        one[1] = vec![9];
+        assert_eq!(differing_cases(&a, &one), vec![1]);
+        let mut many = a.clone();
+        many[2] = vec![4, 6];
+        many[0] = vec![0, 2];
+        assert_eq!(differing_cases(&a, &many), vec![0, 2]);
+        let mut longer = a.clone();
+        longer.push(vec![7]);
+        longer.push(vec![]);
+        assert_eq!(differing_cases(&a, &longer), vec![3, 4]);
+        assert_eq!(differing_cases(&longer, &a), vec![3, 4]);
+        let mut shorter_item = a.clone();
+        shorter_item[2] = vec![4];
+        assert_eq!(differing_cases(&a, &shorter_item), vec![2]);
     }
 
     #[test]
@@ -1314,7 +1444,10 @@ mod device {
         wait_for_gate,
     };
     use super::{CONCURRENT_TOTAL, ROUNDS, cases_of, concurrent_line, run_gated_round};
-    use super::{ChildLine, byte_diff, diff_line, run_threaded_round, slot_of, threaded_line};
+    use super::{
+        ChildLine, byte_diff, diff_line, differing_cases, run_threaded_round, serial_output_line,
+        slot_of, threaded_line,
+    };
     use crate::backend_metal::MetalDeviceProvider;
     use crate::metal_options_parity_device_tests::{
         Plan, f32_from_ne_bytes, f32_ne_bytes, output_bytes, plan, u32_from_ne_bytes,
@@ -1387,32 +1520,47 @@ mod device {
         bytes
     }
 
-    /// 3 演算を Safe で別プロセスに 2 回ずつ書かせ、2 つのバイト列が演算ごとに一致する。
+    /// 3 演算を Safe で別プロセスに 2 回ずつ書かせ、親の device で 2 つの archive それぞれから
+    /// パイプラインを作って全ケースを流し、出力が演算ごとに一致する。バイト列の一致は行に出すだけ。
     // ART-31・ART-32
     #[test]
     #[ignore = "touches the Metal device; run only in a dedicated device session"]
-    fn serial_archives_of_the_three_kernels_are_identical() {
+    fn serial_archives_of_the_three_kernels_match_in_their_outputs() {
         if let Err(message) =
             require_no_shader_validation(std::env::var_os(SHADER_VALIDATION_ENV).as_deref())
         {
             panic!("{message}");
         }
         let exe = std::env::current_exe().expect("current exe");
-        let mut results = Vec::new();
+        let device = open_device();
+        let mut failures = Vec::new();
         for op in OPS {
-            let runs: Vec<Vec<u8>> = (0..SERIAL_RUNS)
-                .map(|_| write_in_child(&exe, op, Mode::Safe))
+            let runs: Vec<Written> = (0..SERIAL_RUNS)
+                .map(|_| write_serial_in_child(&exe, op, Mode::Safe))
                 .collect();
-            let a = hex(&sha256_bytes(&runs[0]));
-            let b = hex(&sha256_bytes(&runs[1]));
-            println!("{}", serial_line(op, &a, runs[0] == runs[1]));
-            results.push((op, a, b));
+            println!(
+                "{}",
+                serial_line(
+                    op,
+                    &hex(&sha256_bytes(&runs[0].bytes)),
+                    runs[0].bytes == runs[1].bytes
+                )
+            );
+            let base = outputs_from_archive(device.as_ref(), op, &runs[0].path);
+            let got = outputs_from_archive(device.as_ref(), op, &runs[1].path);
+            let differing = differing_cases(&base, &got);
+            println!("{}", serial_output_line(op, base.len(), differing.len()));
+            let names = cases_of(op);
+            let differing_names: Vec<&str> = differing
+                .iter()
+                .map(|&i| names.get(i).map_or("(extra)", |id| id.name()))
+                .collect();
+            failures.push((op, differing_names));
         }
-        for (op, a, b) in results {
-            assert_eq!(
-                a,
-                b,
-                "serial archives differ: op={} sha256_a={a} sha256_b={b}",
+        for (op, differing_names) in failures {
+            assert!(
+                differing_names.is_empty(),
+                "serial archive outputs differ: op={} cases={differing_names:?}",
                 op.name()
             );
         }
@@ -1720,7 +1868,7 @@ mod device {
             let mut first_bad = None;
             for (label, w) in &archives[1..] {
                 let got = outputs_from_archive(device.as_ref(), op, &w.path);
-                if let Some(at) = got.iter().zip(&base_outputs).position(|(a, b)| a != b) {
+                if let Some(&at) = differing_cases(&base_outputs, &got).first() {
                     output_differing += 1;
                     first_bad.get_or_insert((label.clone(), names[at].name()));
                 }
@@ -1824,7 +1972,7 @@ mod device {
             let mut first_bad = None;
             for (label, w) in &archives[1..] {
                 let got = outputs_from_archive(device.as_ref(), op, &w.path);
-                if let Some(at) = got.iter().zip(&base_outputs).position(|(a, b)| a != b) {
+                if let Some(&at) = differing_cases(&base_outputs, &got).first() {
                     output_differing += 1;
                     first_bad.get_or_insert((label.clone(), names[at].name()));
                 }
