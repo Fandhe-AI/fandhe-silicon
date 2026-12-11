@@ -329,3 +329,52 @@ $ cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics,test-
 $ gh run view 48650703976 --json conclusion,headSha,event,headBranch
 {"conclusion":"success","event":"push","headBranch":"main","headSha":"87f00645878ad23bf9f79fddc2b62207a7363940"}
 ```
+
+## BC 系 14 形式の行と機能の有効化（TASK-1326 の 1/4）
+
+BC 系 14 形式の鍵（`texformat:Bc1RgbaUnorm`・`Bc1RgbaUnormSrgb`・`Bc2RgbaUnorm`・`Bc2RgbaUnormSrgb`・`Bc3RgbaUnorm`・`Bc3RgbaUnormSrgb`・`Bc4RUnorm`・`Bc4RSnorm`・`Bc5RgUnorm`・`Bc5RgSnorm`・`Bc6hRgbUfloat`・`Bc6hRgbFloat`・`Bc7RgbaUnorm`・`Bc7RgbaUnormSrgb`）の行を、別の表 `TEXTURE_FORMAT_TABLE`（57 行）に足した。
+
+### 値の決め方
+
+値は物理 device の機能 `textureCompressionBC` の真偽だけで決める。形式特性は読まず、`FormatSnapshot` にも入らない。機能の値は `open_device` が既に呼ぶ `vkGetPhysicalDeviceFeatures` の結果から取るので、下位の呼び出しは増えない。`query` は下位の API を呼ばない。
+
+| 状態 | 水準 | 理由 | 根拠 |
+| ---- | ---- | ---- | ---- |
+| 捕捉が無い | `S0` | なし | なし |
+| 機能が真 | `S2` | なし | `RuntimeApi` |
+| 機能が偽 | `Unsupported` | `NotSupported` | `RuntimeApi` |
+
+14 鍵は同じ捕捉から同じ値を返す。
+
+### 部品
+
+| 部品 | 役割 |
+| ---- | ---- |
+| `CompressionFeatures`（欄 `bc`） | 物理 device の圧縮形式の機能の真偽。`CapabilitySnapshot` の欄 `compression` に入る |
+| `CompressionKind`（`Bc`） | 圧縮形式の行が読む機能の種類 |
+| `FormatRule::Compression` | 圧縮形式の行の規則 |
+| `compression_features_of` | 物理 device の機能の組から `CompressionFeatures` を作る純粋な関数 |
+
+### 機能の有効化
+
+`EnabledFeatures`・`enabled_features`・`to_vk_features` は、物理 device が `textureCompressionBC` に対応するときだけこの機能を立てて `create_device` に渡す。対応しない物理 device では立てない。立てる欄は物理 device が対応すると答えた欄の部分集合で、`create_device` の `// SAFETY:` にその旨を書いた。unsafe の個数は変わらない。
+
+### device に触らない試験
+
+| 試験 | 確かめる内容 |
+| ---- | ------------ |
+| `bc_rows_are_the_fourteen_keys` | 圧縮形式の行の鍵が 14 形式の鍵と一致し、鍵ごとに行が 1 つ |
+| `bc_values_follow_the_feature_only` | 14 鍵が捕捉なしで `S0`、機能が真で `S2`、偽で `Unsupported`。形式特性の捕捉に影響されない |
+| `bc_rows_do_not_add_format_properties_reads` | 形式特性を読む形式は 43 のまま |
+| `compression_features_follow_the_physical_feature` | `compression_features_of` が機能の真偽を `bc` に写す |
+| `capability_of_returns_the_bc_values_from_the_compression_feature` | `vulkan_capability_of` 越しの 14 鍵の値 |
+| `enabled_features_follow_the_physical_support` | `texture_compression_bc` の有効化 |
+
+直した試験: 形式特性の行だけを回すように絞った試験（`table_keys_are_the_listed_formats` の行数 57 を含む）と `common_table_checks_pass_for_every_capture_state`（機能の 3 状態を加えた）。
+
+確かめ方:
+
+```text
+cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --lib -- format_query capability_of_ enabled_features
+cargo test -p fandhe-silicon-contract --test backend_vulkan_unsafe_count
+```

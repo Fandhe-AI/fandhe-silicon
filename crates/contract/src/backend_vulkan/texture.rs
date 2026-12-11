@@ -1487,6 +1487,7 @@ mod tests {
             api_version: vk::API_VERSION_1_3,
             subgroup: None,
             formats: None,
+            compression: None,
         };
         for (snapshot, level) in [
             (Some(&captured), CapabilityLevel::S2),
