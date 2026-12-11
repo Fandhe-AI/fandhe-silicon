@@ -8,9 +8,10 @@ use std::ffi::c_char;
 
 use ash::vk;
 
-use super::{
-    ContractError, api_version_at_least_1_1, effective_api_version, version_parts, vk_failure,
+use super::physical_features::{
+    Features2Plan, api_version_at_least_1_2, device_extensions, has_extension, read_features2,
 };
+use super::{ContractError, api_version_at_least_1_1, effective_api_version, vk_failure};
 
 /// 有効にする機能の組。3 つはそれぞれ独立に決まる。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -82,18 +83,9 @@ pub(super) struct ShaderArithSelection {
     pub(super) enabled: ShaderArithFeatures,
 }
 
-/// 版が 1.2 以上か。variant が 0 以外は偽。
-fn api_version_at_least_1_2(v: u32) -> bool {
-    let (variant, major, minor, _) = version_parts(v);
-    variant == 0 && (major, minor) >= (1, 2)
-}
-
 /// 拡張の一覧に `VK_EXT_shader_atomic_float` があるか。NUL で終わらない名前の項目は無いものとして扱う。
 fn lists_atomic_float(props: &[vk::ExtensionProperties]) -> bool {
-    props.iter().any(|p| {
-        p.extension_name_as_c_str()
-            .is_ok_and(|name| name == vk::EXT_SHADER_ATOMIC_FLOAT_NAME)
-    })
+    has_extension(props, vk::EXT_SHADER_ATOMIC_FLOAT_NAME)
 }
 
 /// 有効にする組を選ぶ純粋な部分。`list_extensions` は実効の版が 1.1 以上のときだけ 1 回呼び、
@@ -141,35 +133,24 @@ pub(super) fn select_for(
     select(
         instance_version,
         physical_version,
-        || {
-            // SAFETY: `instance` は生きている instance、`physical` はその instance が列挙した物理 device。
-            // 層の指定は無い（null）ので、拡張の一覧は device 全体のものを返す。実効の版が 1.1 以上のときだけ呼ぶ。
-            let props = unsafe { instance.enumerate_device_extension_properties(physical) }?;
-            Ok(lists_atomic_float(&props))
-        },
+        || Ok(lists_atomic_float(&device_extensions(instance, physical)?)),
         |plan| {
-            let mut f16 = vk::PhysicalDeviceShaderFloat16Int8Features::default();
-            let mut storage = vk::PhysicalDevice16BitStorageFeatures::default();
-            let mut atomic = vk::PhysicalDeviceShaderAtomicFloatFeaturesEXT::default();
-            let mut features2 = vk::PhysicalDeviceFeatures2::default();
-            if plan.f16 {
-                features2 = features2.push_next(&mut f16).push_next(&mut storage);
-            }
-            if plan.atomic {
-                features2 = features2.push_next(&mut atomic);
-            }
-            // SAFETY: `instance` は生きている instance、`physical` はその instance が列挙した物理 device。
-            // 実効の版が 1.1 以上のときだけ呼ぶので、1.1 core の関数を拡張なしで使える。1.2 core の 2 つの構造体は
-            // 実効の版が 1.2 以上のとき、拡張の構造体は一覧で拡張を確かめた後にだけ `pNext` へつなぐ。
-            // `features2` と鎖の構造体は呼び出しの間だけ生きる局所の値で、つなげる型は ash の `push_next` が型で縛る。
-            // 書き込む先は `features2` とつないだ構造体だけ。
-            unsafe { instance.get_physical_device_features2(physical, &mut features2) };
+            let version = effective_api_version(instance_version, physical_version);
+            let read = read_features2(
+                instance,
+                physical,
+                version,
+                Features2Plan {
+                    float16_int8: plan.f16,
+                    storage_16bit: plan.f16,
+                    atomic_float: plan.atomic,
+                    ..Features2Plan::default()
+                },
+            );
             SupportSnapshot {
-                shader_float16: plan.f16 && f16.shader_float16 == vk::TRUE,
-                storage_buffer_16bit_access: plan.f16
-                    && storage.storage_buffer16_bit_access == vk::TRUE,
-                shader_buffer_float32_atomic_add: plan.atomic
-                    && atomic.shader_buffer_float32_atomic_add == vk::TRUE,
+                shader_float16: read.shader_float16,
+                storage_buffer_16bit_access: read.storage_buffer_16bit_access,
+                shader_buffer_float32_atomic_add: read.shader_buffer_float32_atomic_add,
             }
         },
     )

@@ -13,7 +13,7 @@ const EXPECTED: &[ExpectedFile] = &[
         path: "src/backend_vulkan.rs",
         source: include_str!("../src/backend_vulkan.rs"),
         expected: UnsafeCounts {
-            block: 50,
+            block: 49,
             ..UnsafeCounts::ZERO
         },
     },
@@ -57,6 +57,11 @@ const EXPECTED: &[ExpectedFile] = &[
     ExpectedFile {
         path: "src/backend_vulkan/shader_arith.rs",
         source: include_str!("../src/backend_vulkan/shader_arith.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
+    ExpectedFile {
+        path: "src/backend_vulkan/physical_features.rs",
+        source: include_str!("../src/backend_vulkan/physical_features.rs"),
         expected: UnsafeCounts {
             block: 2,
             ..UnsafeCounts::ZERO

@@ -420,7 +420,7 @@ const CUDA_EXTRA: [ExpectedFile; 4] = [
 ];
 
 /// 同じ背後実装の持ち場にある、ずらさない行（実ファイルの個数のまま）。
-const VULKAN_EXTRA: [ExpectedFile; 7] = [
+const VULKAN_EXTRA: [ExpectedFile; 8] = [
     ExpectedFile {
         path: "src/backend_vulkan/format_query.rs",
         source: include_str!("../src/backend_vulkan/format_query.rs"),
@@ -461,6 +461,11 @@ const VULKAN_EXTRA: [ExpectedFile; 7] = [
     ExpectedFile {
         path: "src/backend_vulkan/shader_arith.rs",
         source: include_str!("../src/backend_vulkan/shader_arith.rs"),
+        expected: UnsafeCounts::ZERO,
+    },
+    ExpectedFile {
+        path: "src/backend_vulkan/physical_features.rs",
+        source: include_str!("../src/backend_vulkan/physical_features.rs"),
         expected: UnsafeCounts {
             block: 2,
             ..UnsafeCounts::ZERO

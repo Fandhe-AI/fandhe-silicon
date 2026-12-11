@@ -59,6 +59,7 @@
 mod format_query;
 #[cfg(feature = "graphics")]
 mod graphics;
+mod physical_features;
 mod query;
 mod sampler;
 #[cfg(feature = "vulkan-shader-arith")]
@@ -68,6 +69,7 @@ pub mod spirv_operands;
 mod texture;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::c_char;
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::ptr::NonNull;
@@ -3089,6 +3091,18 @@ impl fmt::Debug for VulkanDevice {
     }
 }
 
+/// device の作成で有効にする拡張名の列。有効にしない拡張は入れない。
+fn device_extension_names(atomic_float: bool, astc_hdr: bool) -> Vec<*const c_char> {
+    let mut names = Vec::new();
+    if atomic_float {
+        names.push(vk::EXT_SHADER_ATOMIC_FLOAT_NAME.as_ptr());
+    }
+    if astc_hdr {
+        names.push(vk::EXT_TEXTURE_COMPRESSION_ASTC_HDR_NAME.as_ptr());
+    }
+    names
+}
+
 /// 要求どおりの device を作る。`VulkanDeviceProvider::request` から検査の後に呼ばれる。
 ///
 /// 呼び出しの順は、ローダ → instance の版の問合せ → instance → 物理 device の列挙 → 性質・subgroup の性質・
@@ -3244,8 +3258,30 @@ fn open_device(req: &DeviceRequest) -> Result<VulkanDevice, ContractError> {
     // SAFETY: `physical` はこの instance の物理 device。
     let supported = unsafe { native.instance.get_physical_device_features(physical) };
     let features = to_vk_features(enabled_features(&supported));
+    // ASTC の HDR の機能。版が 1.3 未満では拡張の一覧に拡張があるときだけ構造体を読む。
+    let hdr = format_query::capture_astc_hdr(
+        instance_version,
+        properties.api_version,
+        || {
+            physical_features::device_extensions(&native.instance, physical).map(|props| {
+                physical_features::has_extension(&props, vk::EXT_TEXTURE_COMPRESSION_ASTC_HDR_NAME)
+            })
+        },
+        || {
+            physical_features::read_features2(
+                &native.instance,
+                physical,
+                effective_api_version(instance_version, properties.api_version),
+                physical_features::Features2Plan::astc_hdr_only(),
+            )
+            .texture_compression_astc_hdr
+        },
+    )?;
     let capabilities = capabilities.map(|captured| CapabilitySnapshot {
-        compression: Some(format_query::compression_features_of(&supported)),
+        compression: Some(format_query::compression_features_of(
+            &supported,
+            hdr.supported,
+        )),
         ..captured
     });
 
@@ -3257,24 +3293,17 @@ fn open_device(req: &DeviceRequest) -> Result<VulkanDevice, ContractError> {
     #[cfg(feature = "fault-injection")]
     let gate_usable = {
         let version = effective_api_version(instance_version, properties.api_version);
-        if gate_available(version, true) {
-            let mut timeline = vk::PhysicalDeviceTimelineSemaphoreFeatures::default();
-            {
-                let mut features2 = vk::PhysicalDeviceFeatures2::default().push_next(&mut timeline);
-                // SAFETY: `native.instance` は生きている instance、`physical` はその instance が列挙した物理 device。
-                // 実効の版が 1.2 以上のときだけ呼ぶので、1.1 core の関数と 1.2 core の
-                // `VkPhysicalDeviceTimelineSemaphoreFeatures` を拡張なしで使える。`features2` と `pNext` の鎖は
-                // 呼び出しの間だけ生きる局所の値で、鎖は `features2` から `timeline` の 1 本だけ（ash の `push_next` が型で縛る）。
-                unsafe {
-                    native
-                        .instance
-                        .get_physical_device_features2(physical, &mut features2)
-                };
-            }
-            gate_available(version, timeline.timeline_semaphore == vk::TRUE)
-        } else {
-            false
-        }
+        gate_available(version, true)
+            && gate_available(
+                version,
+                physical_features::read_features2(
+                    &native.instance,
+                    physical,
+                    version,
+                    physical_features::Features2Plan::timeline_semaphore_only(),
+                )
+                .timeline_semaphore,
+            )
     };
     #[cfg(feature = "fault-injection")]
     let mut timeline_features =
@@ -3299,12 +3328,34 @@ fn open_device(req: &DeviceRequest) -> Result<VulkanDevice, ContractError> {
     };
     #[cfg(feature = "vulkan-shader-arith")]
     let device_info = shader_arith_chain.attach(device_info);
+    // HDR の機能を有効にする構造体（対応するときだけ）。拡張名は、float の atomic の加算と HDR の拡張（版が 1.3 未満のとき）を
+    // 1 本の局所の列にまとめて、ほかの構造体をつないだ後に 1 回だけ設定する。
+    let mut hdr_features = vk::PhysicalDeviceTextureCompressionASTCHDRFeatures::default()
+        .texture_compression_astc_hdr(true);
+    #[cfg(feature = "vulkan-shader-arith")]
+    let atomic_float_extension = shader_arith.enabled.shader_buffer_float32_atomic_add;
+    #[cfg(not(feature = "vulkan-shader-arith"))]
+    let atomic_float_extension = false;
+    let extension_names = device_extension_names(atomic_float_extension, hdr.needs_extension);
+    let device_info = if hdr.supported == Some(true) {
+        device_info.push_next(&mut hdr_features)
+    } else {
+        device_info
+    };
+    let device_info = if extension_names.is_empty() {
+        device_info
+    } else {
+        device_info.enabled_extension_names(&extension_names)
+    };
     // SAFETY: `device_info` と、それが指す `queue_infos`・`priorities`・`features` は呼び出しの間だけ
     // 生きる局所の値。`features` の立てる欄（`drawIndirectFirstInstance`・`textureCompressionBC`・`textureCompressionETC2`・
     // `textureCompressionASTC_LDR`）は、
     // 同じ物理 device の `vkGetPhysicalDeviceFeatures` の結果で真の欄に限る（物理 device が対応する機能の部分集合）。
     // `family` は上の読み取りで得た添字で、その家族の queue 数は 1 以上。層は無い。
-    // 拡張は、feature `vulkan-shader-arith` のビルドで float の atomic の加算を有効にするときだけ、静的な名前 1 つ（局所の列）。
+    // `pNext` に入る `VkPhysicalDeviceTextureCompressionASTCHDRFeatures` は、同じ物理 device の
+    // `vkGetPhysicalDeviceFeatures2` で真と読めたときだけつなぐ局所の値で、型の重複は無い。
+    // 拡張は、float の atomic の加算を有効にするとき（feature `vulkan-shader-arith` のビルド）と、版が 1.3 未満で
+    // HDR の機能を有効にするときだけで、どちらも拡張の一覧で確かめた静的な名前。名前の列は局所の 1 本で、`device_info` が指す間だけ生きる。
     // feature `fault-injection` のビルドで門を張れる device（実効の版が 1.2 以上で機能がある）では、`pNext` に
     // `VkPhysicalDeviceTimelineSemaphoreFeatures`（1.2 core）が入り、これも呼び出しの間だけ生きる局所の値。
     // feature `vulkan-shader-arith` のビルドでは、有効にする個別の構造体だけが `pNext` に入り、どれも呼び出しの間だけ生きる局所の値。
@@ -5115,6 +5166,7 @@ mod tests {
             bc: on,
             etc2: on,
             astc_ldr: on,
+            astc_hdr: Some(on),
         }
     }
 
@@ -5138,6 +5190,7 @@ mod tests {
         for mask in 0..4u8 {
             let compression = Some(format_query::CompressionFeatures {
                 bc: false,
+                astc_hdr: Some(true),
                 etc2: mask & 1 != 0,
                 astc_ldr: mask & 2 != 0,
             });

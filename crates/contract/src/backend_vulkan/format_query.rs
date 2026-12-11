@@ -2,8 +2,9 @@
 //!
 //! 形式の鍵は機能の鍵の一覧と別の一覧なので、別の表 `TEXTURE_FORMAT_TABLE` で答える。値は `request` の中で 1 回だけ捕捉した
 //! optimal tiling の形式特性と表だけから決め、`query` は下位の API を呼ばない。
-//! BC・ETC2・EAC・ASTC（`Unorm`・`UnormSrgb`）の行は形式特性を読まず、物理 device の機能
-//! `textureCompressionBC`・`textureCompressionETC2`・`textureCompressionASTC_LDR` の真偽から決める。
+//! BC・ETC2・EAC・ASTC の行は形式特性を読まず、物理 device の機能
+//! `textureCompressionBC`・`textureCompressionETC2`・`textureCompressionASTC_LDR`（`Unorm`・`UnormSrgb`）・
+//! `textureCompressionASTC_HDR`（`Hdr`）の真偽から決める。`Hdr` は捕捉が成り立たないとき（版が 1.1 未満）に `S0` を返す。
 //!
 //! spec との対応: TASK-1322・TASK-1323・TASK-1324・TASK-1326・TASK-1327（ポインタ表記。説明は `docs/vulkan-texture-format-query.md`）。
 
@@ -14,38 +15,44 @@ use fandhe_silicon_core::capability::{
 use fandhe_silicon_core::capability_table::{FeatureRow, find_row};
 use fandhe_silicon_core::error::UnsupportedReason;
 use fandhe_silicon_core::texture_format_key::{
-    TEXFORMAT_ASTC_B4X4_UNORM, TEXFORMAT_ASTC_B4X4_UNORM_SRGB, TEXFORMAT_ASTC_B5X4_UNORM,
-    TEXFORMAT_ASTC_B5X4_UNORM_SRGB, TEXFORMAT_ASTC_B5X5_UNORM, TEXFORMAT_ASTC_B5X5_UNORM_SRGB,
-    TEXFORMAT_ASTC_B6X5_UNORM, TEXFORMAT_ASTC_B6X5_UNORM_SRGB, TEXFORMAT_ASTC_B6X6_UNORM,
-    TEXFORMAT_ASTC_B6X6_UNORM_SRGB, TEXFORMAT_ASTC_B8X5_UNORM, TEXFORMAT_ASTC_B8X5_UNORM_SRGB,
-    TEXFORMAT_ASTC_B8X6_UNORM, TEXFORMAT_ASTC_B8X6_UNORM_SRGB, TEXFORMAT_ASTC_B8X8_UNORM,
-    TEXFORMAT_ASTC_B8X8_UNORM_SRGB, TEXFORMAT_ASTC_B10X5_UNORM, TEXFORMAT_ASTC_B10X5_UNORM_SRGB,
-    TEXFORMAT_ASTC_B10X6_UNORM, TEXFORMAT_ASTC_B10X6_UNORM_SRGB, TEXFORMAT_ASTC_B10X8_UNORM,
-    TEXFORMAT_ASTC_B10X8_UNORM_SRGB, TEXFORMAT_ASTC_B10X10_UNORM, TEXFORMAT_ASTC_B10X10_UNORM_SRGB,
-    TEXFORMAT_ASTC_B12X10_UNORM, TEXFORMAT_ASTC_B12X10_UNORM_SRGB, TEXFORMAT_ASTC_B12X12_UNORM,
-    TEXFORMAT_ASTC_B12X12_UNORM_SRGB, TEXFORMAT_BC1_RGBA_UNORM, TEXFORMAT_BC1_RGBA_UNORM_SRGB,
-    TEXFORMAT_BC2_RGBA_UNORM, TEXFORMAT_BC2_RGBA_UNORM_SRGB, TEXFORMAT_BC3_RGBA_UNORM,
-    TEXFORMAT_BC3_RGBA_UNORM_SRGB, TEXFORMAT_BC4_R_SNORM, TEXFORMAT_BC4_R_UNORM,
-    TEXFORMAT_BC5_RG_SNORM, TEXFORMAT_BC5_RG_UNORM, TEXFORMAT_BC6H_RGB_FLOAT,
-    TEXFORMAT_BC6H_RGB_UFLOAT, TEXFORMAT_BC7_RGBA_UNORM, TEXFORMAT_BC7_RGBA_UNORM_SRGB,
-    TEXFORMAT_BGRA8_UNORM, TEXFORMAT_BGRA8_UNORM_SRGB, TEXFORMAT_EAC_R11_SNORM,
-    TEXFORMAT_EAC_R11_UNORM, TEXFORMAT_EAC_RG11_SNORM, TEXFORMAT_EAC_RG11_UNORM,
-    TEXFORMAT_ETC2_RGB8_A1_UNORM, TEXFORMAT_ETC2_RGB8_A1_UNORM_SRGB, TEXFORMAT_ETC2_RGB8_UNORM,
-    TEXFORMAT_ETC2_RGB8_UNORM_SRGB, TEXFORMAT_ETC2_RGBA8_UNORM, TEXFORMAT_ETC2_RGBA8_UNORM_SRGB,
-    TEXFORMAT_R8_SINT, TEXFORMAT_R8_SNORM, TEXFORMAT_R8_UINT, TEXFORMAT_R8_UNORM,
-    TEXFORMAT_R16_FLOAT, TEXFORMAT_R16_SINT, TEXFORMAT_R16_SNORM, TEXFORMAT_R16_UINT,
-    TEXFORMAT_R16_UNORM, TEXFORMAT_R32_FLOAT, TEXFORMAT_R32_SINT, TEXFORMAT_R32_UINT,
-    TEXFORMAT_RG8_SINT, TEXFORMAT_RG8_SNORM, TEXFORMAT_RG8_UINT, TEXFORMAT_RG8_UNORM,
-    TEXFORMAT_RG11B10_UFLOAT, TEXFORMAT_RG16_FLOAT, TEXFORMAT_RG16_SINT, TEXFORMAT_RG16_SNORM,
-    TEXFORMAT_RG16_UINT, TEXFORMAT_RG16_UNORM, TEXFORMAT_RG32_FLOAT, TEXFORMAT_RG32_SINT,
-    TEXFORMAT_RG32_UINT, TEXFORMAT_RGB9E5_UFLOAT, TEXFORMAT_RGB10A2_UINT, TEXFORMAT_RGB10A2_UNORM,
-    TEXFORMAT_RGBA8_SINT, TEXFORMAT_RGBA8_SNORM, TEXFORMAT_RGBA8_UINT, TEXFORMAT_RGBA8_UNORM,
-    TEXFORMAT_RGBA8_UNORM_SRGB, TEXFORMAT_RGBA16_FLOAT, TEXFORMAT_RGBA16_SINT,
-    TEXFORMAT_RGBA16_SNORM, TEXFORMAT_RGBA16_UINT, TEXFORMAT_RGBA16_UNORM, TEXFORMAT_RGBA32_FLOAT,
-    TEXFORMAT_RGBA32_SINT, TEXFORMAT_RGBA32_UINT,
+    TEXFORMAT_ASTC_B4X4_HDR, TEXFORMAT_ASTC_B4X4_UNORM, TEXFORMAT_ASTC_B4X4_UNORM_SRGB,
+    TEXFORMAT_ASTC_B5X4_HDR, TEXFORMAT_ASTC_B5X4_UNORM, TEXFORMAT_ASTC_B5X4_UNORM_SRGB,
+    TEXFORMAT_ASTC_B5X5_HDR, TEXFORMAT_ASTC_B5X5_UNORM, TEXFORMAT_ASTC_B5X5_UNORM_SRGB,
+    TEXFORMAT_ASTC_B6X5_HDR, TEXFORMAT_ASTC_B6X5_UNORM, TEXFORMAT_ASTC_B6X5_UNORM_SRGB,
+    TEXFORMAT_ASTC_B6X6_HDR, TEXFORMAT_ASTC_B6X6_UNORM, TEXFORMAT_ASTC_B6X6_UNORM_SRGB,
+    TEXFORMAT_ASTC_B8X5_HDR, TEXFORMAT_ASTC_B8X5_UNORM, TEXFORMAT_ASTC_B8X5_UNORM_SRGB,
+    TEXFORMAT_ASTC_B8X6_HDR, TEXFORMAT_ASTC_B8X6_UNORM, TEXFORMAT_ASTC_B8X6_UNORM_SRGB,
+    TEXFORMAT_ASTC_B8X8_HDR, TEXFORMAT_ASTC_B8X8_UNORM, TEXFORMAT_ASTC_B8X8_UNORM_SRGB,
+    TEXFORMAT_ASTC_B10X5_HDR, TEXFORMAT_ASTC_B10X5_UNORM, TEXFORMAT_ASTC_B10X5_UNORM_SRGB,
+    TEXFORMAT_ASTC_B10X6_HDR, TEXFORMAT_ASTC_B10X6_UNORM, TEXFORMAT_ASTC_B10X6_UNORM_SRGB,
+    TEXFORMAT_ASTC_B10X8_HDR, TEXFORMAT_ASTC_B10X8_UNORM, TEXFORMAT_ASTC_B10X8_UNORM_SRGB,
+    TEXFORMAT_ASTC_B10X10_HDR, TEXFORMAT_ASTC_B10X10_UNORM, TEXFORMAT_ASTC_B10X10_UNORM_SRGB,
+    TEXFORMAT_ASTC_B12X10_HDR, TEXFORMAT_ASTC_B12X10_UNORM, TEXFORMAT_ASTC_B12X10_UNORM_SRGB,
+    TEXFORMAT_ASTC_B12X12_HDR, TEXFORMAT_ASTC_B12X12_UNORM, TEXFORMAT_ASTC_B12X12_UNORM_SRGB,
+    TEXFORMAT_BC1_RGBA_UNORM, TEXFORMAT_BC1_RGBA_UNORM_SRGB, TEXFORMAT_BC2_RGBA_UNORM,
+    TEXFORMAT_BC2_RGBA_UNORM_SRGB, TEXFORMAT_BC3_RGBA_UNORM, TEXFORMAT_BC3_RGBA_UNORM_SRGB,
+    TEXFORMAT_BC4_R_SNORM, TEXFORMAT_BC4_R_UNORM, TEXFORMAT_BC5_RG_SNORM, TEXFORMAT_BC5_RG_UNORM,
+    TEXFORMAT_BC6H_RGB_FLOAT, TEXFORMAT_BC6H_RGB_UFLOAT, TEXFORMAT_BC7_RGBA_UNORM,
+    TEXFORMAT_BC7_RGBA_UNORM_SRGB, TEXFORMAT_BGRA8_UNORM, TEXFORMAT_BGRA8_UNORM_SRGB,
+    TEXFORMAT_EAC_R11_SNORM, TEXFORMAT_EAC_R11_UNORM, TEXFORMAT_EAC_RG11_SNORM,
+    TEXFORMAT_EAC_RG11_UNORM, TEXFORMAT_ETC2_RGB8_A1_UNORM, TEXFORMAT_ETC2_RGB8_A1_UNORM_SRGB,
+    TEXFORMAT_ETC2_RGB8_UNORM, TEXFORMAT_ETC2_RGB8_UNORM_SRGB, TEXFORMAT_ETC2_RGBA8_UNORM,
+    TEXFORMAT_ETC2_RGBA8_UNORM_SRGB, TEXFORMAT_R8_SINT, TEXFORMAT_R8_SNORM, TEXFORMAT_R8_UINT,
+    TEXFORMAT_R8_UNORM, TEXFORMAT_R16_FLOAT, TEXFORMAT_R16_SINT, TEXFORMAT_R16_SNORM,
+    TEXFORMAT_R16_UINT, TEXFORMAT_R16_UNORM, TEXFORMAT_R32_FLOAT, TEXFORMAT_R32_SINT,
+    TEXFORMAT_R32_UINT, TEXFORMAT_RG8_SINT, TEXFORMAT_RG8_SNORM, TEXFORMAT_RG8_UINT,
+    TEXFORMAT_RG8_UNORM, TEXFORMAT_RG11B10_UFLOAT, TEXFORMAT_RG16_FLOAT, TEXFORMAT_RG16_SINT,
+    TEXFORMAT_RG16_SNORM, TEXFORMAT_RG16_UINT, TEXFORMAT_RG16_UNORM, TEXFORMAT_RG32_FLOAT,
+    TEXFORMAT_RG32_SINT, TEXFORMAT_RG32_UINT, TEXFORMAT_RGB9E5_UFLOAT, TEXFORMAT_RGB10A2_UINT,
+    TEXFORMAT_RGB10A2_UNORM, TEXFORMAT_RGBA8_SINT, TEXFORMAT_RGBA8_SNORM, TEXFORMAT_RGBA8_UINT,
+    TEXFORMAT_RGBA8_UNORM, TEXFORMAT_RGBA8_UNORM_SRGB, TEXFORMAT_RGBA16_FLOAT,
+    TEXFORMAT_RGBA16_SINT, TEXFORMAT_RGBA16_SNORM, TEXFORMAT_RGBA16_UINT, TEXFORMAT_RGBA16_UNORM,
+    TEXFORMAT_RGBA32_FLOAT, TEXFORMAT_RGBA32_SINT, TEXFORMAT_RGBA32_UINT,
 };
 
-use super::{api_version_at_least_1_1, effective_api_version};
+use super::{
+    ContractError, api_version_at_least_1_1, effective_api_version, version_parts, vk_failure,
+};
 
 /// 形式の鍵の行の規則。`ash` の `vk::Format` は `Debug` を持たないので、`Debug` を導出しない。
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -65,6 +72,8 @@ pub(super) struct CompressionFeatures {
     pub(super) etc2: bool,
     /// `textureCompressionASTC_LDR`（ASTC の `Unorm`・`UnormSrgb` の行が読む）。
     pub(super) astc_ldr: bool,
+    /// `textureCompressionASTC_HDR`（ASTC の `Hdr` の行が読む）。`None` は捕捉が成り立たないこと（版が 1.1 未満）。
+    pub(super) astc_hdr: Option<bool>,
 }
 
 /// 圧縮形式の行が読む機能の種類。
@@ -76,17 +85,66 @@ pub(super) enum CompressionKind {
     Etc2,
     /// `textureCompressionASTC_LDR`。
     AstcLdr,
+    /// `textureCompressionASTC_HDR`。
+    AstcHdr,
 }
 
 /// 物理 device の機能から圧縮形式の機能の真偽を作る純粋な関数。`open_device` から呼ばれる。
+/// `astc_hdr` は [`capture_astc_hdr`] の結果（捕捉が成り立たなければ `None`）。
 pub(super) fn compression_features_of(
     supported: &vk::PhysicalDeviceFeatures,
+    astc_hdr: Option<bool>,
 ) -> CompressionFeatures {
     CompressionFeatures {
         bc: supported.texture_compression_bc == vk::TRUE,
         etc2: supported.texture_compression_etc2 == vk::TRUE,
         astc_ldr: supported.texture_compression_astc_ldr == vk::TRUE,
+        astc_hdr,
     }
+}
+
+/// ASTC の HDR の機能の捕捉。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct AstcHdrCapture {
+    /// 機能の真偽。捕捉が成り立たなければ `None`。
+    pub(super) supported: Option<bool>,
+    /// 機能を有効にするとき、拡張 `VK_EXT_texture_compression_astc_hdr` の名前も有効にする（版が 1.3 未満で機能が真）。
+    pub(super) needs_extension: bool,
+}
+
+/// ASTC の HDR の機能を捕捉する純粋な部分。実効の版が 1.1 未満なら何も呼ばず `None`。1.3 以上はコアなので
+/// `read_feature` だけを 1 回呼ぶ。1.1 以上 1.3 未満は `list_extension` を 1 回呼び、拡張があるときだけ `read_feature` を呼ぶ
+/// （無ければ偽）。一覧の取得の失敗は `Err`。`open_device` から呼ばれ、下位の呼び出しは閉包が担う。
+pub(super) fn capture_astc_hdr(
+    instance_version: u32,
+    physical_version: u32,
+    list_extension: impl FnOnce() -> Result<bool, vk::Result>,
+    read_feature: impl FnOnce() -> bool,
+) -> Result<AstcHdrCapture, ContractError> {
+    let version = effective_api_version(instance_version, physical_version);
+    if !api_version_at_least_1_1(version) {
+        return Ok(AstcHdrCapture {
+            supported: None,
+            needs_extension: false,
+        });
+    }
+    let core = {
+        let (_, major, minor, _) = version_parts(version);
+        (major, minor) >= (1, 3)
+    };
+    if core {
+        return Ok(AstcHdrCapture {
+            supported: Some(read_feature()),
+            needs_extension: false,
+        });
+    }
+    let listed =
+        list_extension().map_err(|e| vk_failure("enumerate_device_extension_properties", e))?;
+    let supported = listed && read_feature();
+    Ok(AstcHdrCapture {
+        supported: Some(supported),
+        needs_extension: supported,
+    })
 }
 
 /// 判定が読む形式特性の bit。捕捉した値はこの bit だけに絞ってから保持する。
@@ -105,6 +163,9 @@ const ETC2_SOURCE: &str = "Vulkan: vkGetPhysicalDeviceFeatures (textureCompressi
 
 /// ASTC の LDR の行の `source`。
 const ASTC_LDR_SOURCE: &str = "Vulkan: vkGetPhysicalDeviceFeatures (textureCompressionASTC_LDR)";
+
+/// ASTC の HDR の行の `source`。
+const ASTC_HDR_SOURCE: &str = "Vulkan: vkGetPhysicalDeviceFeatures2 (textureCompressionASTC_HDR)";
 
 macro_rules! bc_row {
     ($key:expr) => {
@@ -136,6 +197,16 @@ macro_rules! astc_ldr_row {
     };
 }
 
+macro_rules! astc_hdr_row {
+    ($key:expr) => {
+        FeatureRow {
+            feature: $key,
+            rule: FormatRule::Compression(CompressionKind::AstcHdr),
+            source: ASTC_HDR_SOURCE,
+        }
+    };
+}
+
 macro_rules! row {
     ($key:expr, $format:expr) => {
         FeatureRow {
@@ -146,8 +217,8 @@ macro_rules! row {
     };
 }
 
-/// 8 ビット系 15 形式・16 ビット系 15 形式・32 ビット系 9 形式・詰め形式 4 形式・BC 系 14 形式・ETC2・EAC 10 形式・ASTC の `Unorm`・`UnormSrgb` 28 鍵の行。
-pub(super) static TEXTURE_FORMAT_TABLE: [FeatureRow<FormatRule>; 95] = [
+/// 8 ビット系 15 形式・16 ビット系 15 形式・32 ビット系 9 形式・詰め形式 4 形式・BC 系 14 形式・ETC2・EAC 10 形式・ASTC の `Unorm`・`UnormSrgb` 28 鍵・`Hdr` 14 鍵の行。
+pub(super) static TEXTURE_FORMAT_TABLE: [FeatureRow<FormatRule>; 109] = [
     row!(TEXFORMAT_R8_UNORM, vk::Format::R8_UNORM),
     row!(TEXFORMAT_R8_SNORM, vk::Format::R8_SNORM),
     row!(TEXFORMAT_R8_UINT, vk::Format::R8_UINT),
@@ -249,6 +320,20 @@ pub(super) static TEXTURE_FORMAT_TABLE: [FeatureRow<FormatRule>; 95] = [
     astc_ldr_row!(TEXFORMAT_ASTC_B12X10_UNORM_SRGB),
     astc_ldr_row!(TEXFORMAT_ASTC_B12X12_UNORM),
     astc_ldr_row!(TEXFORMAT_ASTC_B12X12_UNORM_SRGB),
+    astc_hdr_row!(TEXFORMAT_ASTC_B4X4_HDR),
+    astc_hdr_row!(TEXFORMAT_ASTC_B5X4_HDR),
+    astc_hdr_row!(TEXFORMAT_ASTC_B5X5_HDR),
+    astc_hdr_row!(TEXFORMAT_ASTC_B6X5_HDR),
+    astc_hdr_row!(TEXFORMAT_ASTC_B6X6_HDR),
+    astc_hdr_row!(TEXFORMAT_ASTC_B8X5_HDR),
+    astc_hdr_row!(TEXFORMAT_ASTC_B8X6_HDR),
+    astc_hdr_row!(TEXFORMAT_ASTC_B8X8_HDR),
+    astc_hdr_row!(TEXFORMAT_ASTC_B10X5_HDR),
+    astc_hdr_row!(TEXFORMAT_ASTC_B10X6_HDR),
+    astc_hdr_row!(TEXFORMAT_ASTC_B10X8_HDR),
+    astc_hdr_row!(TEXFORMAT_ASTC_B10X10_HDR),
+    astc_hdr_row!(TEXFORMAT_ASTC_B12X10_HDR),
+    astc_hdr_row!(TEXFORMAT_ASTC_B12X12_HDR),
 ];
 
 /// 保持できる形式の数の上限。表の行数と同じ。
@@ -349,11 +434,12 @@ pub(super) fn format_query_of(
             None => not_captured(),
         },
         FormatRule::Compression(kind) => match compression {
-            Some(c) => runtime_value(match kind {
-                CompressionKind::Bc => c.bc,
-                CompressionKind::Etc2 => c.etc2,
-                CompressionKind::AstcLdr => c.astc_ldr,
-            }),
+            Some(c) => match kind {
+                CompressionKind::Bc => runtime_value(c.bc),
+                CompressionKind::Etc2 => runtime_value(c.etc2),
+                CompressionKind::AstcLdr => runtime_value(c.astc_ldr),
+                CompressionKind::AstcHdr => c.astc_hdr.map_or_else(not_captured, runtime_value),
+            },
             None => not_captured(),
         },
     })
@@ -561,6 +647,7 @@ mod tests {
             bc: on,
             etc2: on,
             astc_ldr: on,
+            astc_hdr: Some(on),
         }
     }
 
@@ -642,6 +729,28 @@ mod tests {
         .to_vec()
     }
 
+    /// ASTC の `Hdr` の 14 鍵。
+    fn astc_hdr_keys() -> Vec<FeatureId> {
+        use fandhe_silicon_core::texture_format_key as k;
+        [
+            k::TEXFORMAT_ASTC_B4X4_HDR,
+            k::TEXFORMAT_ASTC_B5X4_HDR,
+            k::TEXFORMAT_ASTC_B5X5_HDR,
+            k::TEXFORMAT_ASTC_B6X5_HDR,
+            k::TEXFORMAT_ASTC_B6X6_HDR,
+            k::TEXFORMAT_ASTC_B8X5_HDR,
+            k::TEXFORMAT_ASTC_B8X6_HDR,
+            k::TEXFORMAT_ASTC_B8X8_HDR,
+            k::TEXFORMAT_ASTC_B10X5_HDR,
+            k::TEXFORMAT_ASTC_B10X6_HDR,
+            k::TEXFORMAT_ASTC_B10X8_HDR,
+            k::TEXFORMAT_ASTC_B10X10_HDR,
+            k::TEXFORMAT_ASTC_B12X10_HDR,
+            k::TEXFORMAT_ASTC_B12X12_HDR,
+        ]
+        .to_vec()
+    }
+
     #[test]
     fn table_keys_are_the_listed_formats() {
         use std::collections::HashSet;
@@ -658,11 +767,12 @@ mod tests {
         expected.extend(bc);
         expected.extend(etc2_keys());
         expected.extend(astc_ldr_keys());
+        expected.extend(astc_hdr_keys());
         let listed: HashSet<FeatureId> = TEXTURE_FORMAT_TABLE.iter().map(|r| r.feature).collect();
-        assert_eq!(TEXTURE_FORMAT_TABLE.len(), 95);
+        assert_eq!(TEXTURE_FORMAT_TABLE.len(), 109);
         assert_eq!(sixteen.len(), 15);
         assert_eq!(wide.len(), 13);
-        assert_eq!(expected.len(), 95);
+        assert_eq!(expected.len(), 109);
         assert!(listed == expected);
         for key in sixteen.iter().chain(wide.iter()) {
             let count = TEXTURE_FORMAT_TABLE
@@ -1275,10 +1385,17 @@ mod tests {
                 texture_compression_astc_ldr: vk::Bool32::from(astc_ldr),
                 ..Default::default()
             };
-            assert_eq!(
-                compression_features_of(&physical),
-                CompressionFeatures { bc, etc2, astc_ldr }
-            );
+            for astc_hdr in [None, Some(false), Some(true)] {
+                assert_eq!(
+                    compression_features_of(&physical, astc_hdr),
+                    CompressionFeatures {
+                        bc,
+                        etc2,
+                        astc_ldr,
+                        astc_hdr
+                    }
+                );
+            }
         }
     }
 
@@ -1456,7 +1573,124 @@ mod tests {
         for key in keys {
             assert!(TEXTURE_FORMAT_QUERY_KEYS.contains(&key), "{key:?}");
         }
-        assert!(find_row(&TEXTURE_FORMAT_TABLE, k::TEXFORMAT_ASTC_B4X4_HDR).is_none());
+        assert!(find_row(&TEXTURE_FORMAT_TABLE, k::TEXFORMAT_ASTC_B4X4_HDR).is_some());
+    }
+
+    #[test]
+    fn astc_hdr_rows_are_the_fourteen_keys() {
+        use fandhe_silicon_core::texture_format_key::TEXTURE_FORMAT_QUERY_KEYS;
+        use std::collections::HashSet;
+        let keys = astc_hdr_keys();
+        let set: HashSet<FeatureId> = keys.iter().copied().collect();
+        assert_eq!(set.len(), 14);
+        let rows: Vec<FeatureId> = TEXTURE_FORMAT_TABLE
+            .iter()
+            .filter(|r| r.rule == FormatRule::Compression(CompressionKind::AstcHdr))
+            .map(|r| r.feature)
+            .collect();
+        assert_eq!(rows.len(), 14);
+        assert!(rows.iter().copied().collect::<HashSet<_>>() == set);
+        for key in keys {
+            assert!(TEXTURE_FORMAT_QUERY_KEYS.contains(&key), "{key:?}");
+        }
+    }
+
+    #[test]
+    // 捕捉が成り立たない（None）ときだけ Hdr の 14 鍵は S0 で、ほかの圧縮形式の鍵は影響を受けない。
+    fn astc_hdr_values_follow_the_capture() {
+        let features = |astc_hdr| CompressionFeatures {
+            bc: true,
+            etc2: true,
+            astc_ldr: true,
+            astc_hdr,
+        };
+        for (astc_hdr, expected) in [
+            (Some(true), s2()),
+            (Some(false), unsupported()),
+            (None, s0()),
+        ] {
+            let c = Some(features(astc_hdr));
+            for key in astc_hdr_keys() {
+                assert_eq!(format_query_of(None, c, key), Some(expected), "{key:?}");
+            }
+            for key in astc_ldr_keys().into_iter().chain(bc_keys()) {
+                assert_eq!(format_query_of(None, c, key), Some(s2()), "{key:?}");
+            }
+        }
+    }
+
+    fn capture_hdr(
+        instance: u32,
+        physical: u32,
+        ext: Result<bool, vk::Result>,
+        feature: bool,
+    ) -> (Result<AstcHdrCapture, ContractError>, u32, u32) {
+        let lists = Cell::new(0u32);
+        let reads = Cell::new(0u32);
+        let result = capture_astc_hdr(
+            instance,
+            physical,
+            || {
+                lists.set(lists.get() + 1);
+                ext
+            },
+            || {
+                reads.set(reads.get() + 1);
+                feature
+            },
+        );
+        (result, lists.get(), reads.get())
+    }
+
+    #[test]
+    // 1.1 未満は閉包を呼ばず None。1.3 以上は一覧を取らず読むだけ。1.1 以上 1.3 未満は拡張があるときだけ読む。
+    fn astc_hdr_capture_follows_the_version_gates() {
+        const V1_2: u32 = (1 << 22) | (2 << 12);
+        const V1_3: u32 = (1 << 22) | (3 << 12);
+        let foreign = (1 << 29) | V1_3;
+        let none = AstcHdrCapture {
+            supported: None,
+            needs_extension: false,
+        };
+        for (iv, pv) in [(V1_0, V1_0), (foreign, V1_3), (V1_3, foreign), (V1_0, V1_3)] {
+            assert_eq!(capture_hdr(iv, pv, Ok(true), true), (Ok(none), 0, 0));
+        }
+        for feature in [false, true] {
+            let want = AstcHdrCapture {
+                supported: Some(feature),
+                needs_extension: false,
+            };
+            assert_eq!(
+                capture_hdr(V1_3, V1_3, Ok(false), feature),
+                (Ok(want), 0, 1)
+            );
+        }
+        for (iv, pv) in [(V1_1, V1_1), (V1_2, V1_2), (V1_3, V1_2), (V1_1, V1_3)] {
+            for feature in [false, true] {
+                let with = AstcHdrCapture {
+                    supported: Some(feature),
+                    needs_extension: feature,
+                };
+                assert_eq!(capture_hdr(iv, pv, Ok(true), feature), (Ok(with), 1, 1));
+            }
+            let without = AstcHdrCapture {
+                supported: Some(false),
+                needs_extension: false,
+            };
+            assert_eq!(capture_hdr(iv, pv, Ok(false), true), (Ok(without), 1, 0));
+        }
+    }
+
+    #[test]
+    // 拡張の一覧の取得の失敗は Err で伝わり、機能は読まない。
+    fn astc_hdr_capture_propagates_the_list_failure() {
+        let e = vk::Result::ERROR_OUT_OF_HOST_MEMORY;
+        let (result, lists, reads) = capture_hdr(V1_1, V1_1, Err(e), true);
+        assert_eq!(
+            result,
+            Err(vk_failure("enumerate_device_extension_properties", e))
+        );
+        assert_eq!((lists, reads), (1, 0));
     }
 
     #[test]
@@ -1467,18 +1701,21 @@ mod tests {
             (CompressionKind::Bc, bc_keys()),
             (CompressionKind::Etc2, etc2_keys()),
             (CompressionKind::AstcLdr, astc_ldr_keys()),
+            (CompressionKind::AstcHdr, astc_hdr_keys()),
         ];
-        for mask in 0..8u8 {
+        for mask in 0..16u8 {
             let c = CompressionFeatures {
                 bc: mask & 1 != 0,
                 etc2: mask & 2 != 0,
                 astc_ldr: mask & 4 != 0,
+                astc_hdr: Some(mask & 8 != 0),
             };
             for (kind, keys) in &groups {
                 let on = match kind {
                     CompressionKind::Bc => c.bc,
                     CompressionKind::Etc2 => c.etc2,
                     CompressionKind::AstcLdr => c.astc_ldr,
+                    CompressionKind::AstcHdr => c.astc_hdr == Some(true),
                 };
                 let expected = if on { s2() } else { unsupported() };
                 for &key in keys {

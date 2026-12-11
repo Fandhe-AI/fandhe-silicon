@@ -440,7 +440,7 @@ $ gh run view 48745941146 --json conclusion,headSha,event,headBranch
 
 ## ETC2・EAC 10 形式と ASTC の LDR 28 鍵の行と機能の有効化（TASK-1327 の 2/6）
 
-ETC2・EAC の 10 鍵（`texformat:Etc2Rgb8Unorm`・`Etc2Rgb8UnormSrgb`・`Etc2Rgb8A1Unorm`・`Etc2Rgb8A1UnormSrgb`・`Etc2Rgba8Unorm`・`Etc2Rgba8UnormSrgb`・`EacR11Unorm`・`EacR11Snorm`・`EacRg11Unorm`・`EacRg11Snorm`）と、ASTC の 14 ブロックそれぞれの `Unorm`・`UnormSrgb` の 28 鍵（`texformat:Astc.B4x4.Unorm` から `Astc.B12x12.UnormSrgb`）の行を、別の表 `TEXTURE_FORMAT_TABLE`（95 行）に足した。
+ETC2・EAC の 10 鍵（`texformat:Etc2Rgb8Unorm`・`Etc2Rgb8UnormSrgb`・`Etc2Rgb8A1Unorm`・`Etc2Rgb8A1UnormSrgb`・`Etc2Rgba8Unorm`・`Etc2Rgba8UnormSrgb`・`EacR11Unorm`・`EacR11Snorm`・`EacRg11Unorm`・`EacRg11Snorm`）と、ASTC の 14 ブロックそれぞれの `Unorm`・`UnormSrgb` の 28 鍵（`texformat:Astc.B4x4.Unorm` から `Astc.B12x12.UnormSrgb`）の行を、別の表 `TEXTURE_FORMAT_TABLE` に足した。
 
 ### 値の決め方
 
@@ -476,17 +476,70 @@ ETC2・EAC の 10 鍵（`texformat:Etc2Rgb8Unorm`・`Etc2Rgb8UnormSrgb`・`Etc2R
 | 試験 | 確かめる内容 |
 | ---- | ------------ |
 | `etc2_and_eac_rows_are_the_ten_keys` | 規則が `Etc2` の行の鍵が 10 鍵と一致し、鍵の一覧にある |
-| `astc_ldr_rows_are_the_twenty_eight_keys` | 規則が `AstcLdr` の行の鍵が 28 鍵と一致し、`Hdr` の鍵は表に行を持たない |
+| `astc_ldr_rows_are_the_twenty_eight_keys` | 規則が `AstcLdr` の行の鍵が 28 鍵と一致し、`Hdr` の鍵の行は規則 `AstcHdr` で、`AstcLdr` の行に混ざらない |
 | `etc2_and_astc_ldr_values_follow_their_own_feature` | 3 つの機能の 8 通りで、各鍵が自分の機能だけに従い、捕捉なしで `S0` |
 | `compression_features_follow_the_physical_feature` | 3 つの機能が独立に写る |
 | `capability_of_returns_etc2_and_astc_ldr_values_from_their_features` | `vulkan_capability_of` 越しの 38 鍵の値 |
 | `enabled_features_follow_etc2_and_astc_ldr_support` | 2 機能の対応 4 通りでの有効化と、ほかの欄を立てないこと |
 
-直した試験: `table_keys_are_the_listed_formats`（行数 95）・`bc_rows_do_not_add_format_properties_reads`（規則が `Bc` の行に絞った）・`capability_of_returns_the_bc_values_from_the_compression_feature`（同）・`enabled_features_cover_the_four_support_combinations`（ETC2・ASTC の LDR の欄が物理 device の値で立つ）。
+直した試験: `table_keys_are_the_listed_formats`（行数と鍵の集合に `Hdr` の 14 鍵を含む）・`bc_rows_do_not_add_format_properties_reads`（規則が `Bc` の行に絞った）・`capability_of_returns_the_bc_values_from_the_compression_feature`（同）・`enabled_features_cover_the_four_support_combinations`（ETC2・ASTC の LDR の欄が物理 device の値で立つ）。
 
 確かめ方:
 
 ```text
 cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --lib -- format_query capability_of_ enabled_features
+cargo test -p fandhe-silicon-contract --features backend-vulkan --test backend_vulkan_unsafe_count
+```
+
+## ASTC の Hdr 14 鍵の行と機能の有効化（TASK-1327 の 3/6）
+
+ASTC の 14 ブロックそれぞれの `Hdr` の 14 鍵（`texformat:Astc.B4x4.Hdr` から `Astc.B12x12.Hdr`）の行を、別の表 `TEXTURE_FORMAT_TABLE` に足した。
+
+### 値の決め方
+
+値は物理 device の機能 `textureCompressionASTC_HDR` だけで決め、14 鍵は同じ捕捉から同じ値を返す。
+
+| 状態 | 水準 | 理由 | 根拠 |
+| ---- | ---- | ---- | ---- |
+| 捕捉が成り立たない（実効の版が 1.1 未満）・`compression` の捕捉が無い | `S0` | なし | なし |
+| 機能が真 | `S2` | なし | `RuntimeApi` |
+| 機能が偽 | `Unsupported` | `NotSupported` | `RuntimeApi` |
+
+### 捕捉
+
+`format_query::capture_astc_hdr` が、実効の版と 2 つの閉包から `AstcHdrCapture`（欄 `supported`・`needs_extension`）を作る。
+
+| 実効の版 | 動き |
+| -------- | ---- |
+| 1.1 未満（variant が 0 以外を含む） | どちらの閉包も呼ばず `supported` は `None` |
+| 1.3 以上 | 拡張の一覧を取らず、機能の読みの閉包を 1 回呼ぶ。`needs_extension` は偽 |
+| 1.1 以上 1.3 未満 | 拡張 `VK_EXT_texture_compression_astc_hdr` が一覧にあるときだけ機能を読む。無ければ偽。機能が真なら `needs_extension` が真。一覧の取得の失敗は `vk_failure` で写した `Err` |
+
+結果は `CompressionFeatures` の欄 `astc_hdr`（`Option<bool>`）に入り、`CompressionKind::AstcHdr` の行が読む。
+
+### 下位の呼び出しの置き場
+
+物理 device の拡張の一覧の取得と `vkGetPhysicalDeviceFeatures2` の鎖の読みは、`backend_vulkan/physical_features.rs` の関数 `device_extensions`・`read_features2` に 1 か所ずつまとめた。`open_device` の timeline semaphore の読み・`shader_arith` の読み・この捕捉の読みは、どれも読む範囲 `Features2Plan` を渡してこの関数を呼ぶ。拡張名の完全一致の判定は `has_extension`。
+
+### 機能の有効化
+
+`open_device` は、`textureCompressionASTC_HDR` が真と読めた device でだけ、`VkPhysicalDeviceTextureCompressionASTCHDRFeatures` を `create_device` の `pNext` につなぐ。版が 1.3 未満のときは、拡張名を有効にする拡張の列（`device_extension_names`）に入れる。拡張の列は float の atomic の加算の拡張と合わせて局所の 1 本にする。`create_device` の `// SAFETY:` の文はこの組に合わせて直した。
+
+### device に触らない試験
+
+| 試験 | 確かめる内容 |
+| ---- | ------------ |
+| `astc_hdr_rows_are_the_fourteen_keys` | 規則が `AstcHdr` の行の鍵が 14 鍵と一致し、鍵の一覧にある |
+| `astc_hdr_values_follow_the_capture` | 真・偽・捕捉なしで 14 鍵が同じ値を返し、ほかの圧縮形式の鍵は影響を受けない |
+| `astc_hdr_capture_follows_the_version_gates` | 版ごとの閉包の呼ばれ方と `supported`・`needs_extension` |
+| `astc_hdr_capture_propagates_the_list_failure` | 一覧の取得の失敗が `Err` で伝わり、機能を読まない |
+| `etc2_and_astc_ldr_values_follow_their_own_feature` | 4 つの機能の 16 通りで、各鍵が自分の機能だけに従う |
+| `extension_lookup_is_exact` | 拡張名の完全一致と、NUL で終わらない名前を無いものとして扱うこと |
+
+確かめ方:
+
+```text
+cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --lib -- format_query physical_features
+cargo test -p fandhe-silicon-contract --features backend-vulkan,vulkan-shader-arith,fault-injection,test-support --lib -- shader_arith
 cargo test -p fandhe-silicon-contract --features backend-vulkan --test backend_vulkan_unsafe_count
 ```
