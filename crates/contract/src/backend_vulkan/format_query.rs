@@ -2,8 +2,9 @@
 //!
 //! 形式の鍵は機能の鍵の一覧と別の一覧なので、別の表 `TEXTURE_FORMAT_TABLE` で答える。値は `request` の中で 1 回だけ捕捉した
 //! optimal tiling の形式特性と表だけから決め、`query` は下位の API を呼ばない。
+//! BC 系の行は形式特性を読まず、物理 device の機能 `textureCompressionBC` の真偽から決める。
 //!
-//! spec との対応: TASK-1322・TASK-1323・TASK-1324（ポインタ表記。説明は `docs/vulkan-texture-format-query.md`）。
+//! spec との対応: TASK-1322・TASK-1323・TASK-1324・TASK-1326（ポインタ表記。説明は `docs/vulkan-texture-format-query.md`）。
 
 use ash::vk;
 use fandhe_silicon_core::capability::{
@@ -12,17 +13,22 @@ use fandhe_silicon_core::capability::{
 use fandhe_silicon_core::capability_table::{FeatureRow, find_row};
 use fandhe_silicon_core::error::UnsupportedReason;
 use fandhe_silicon_core::texture_format_key::{
-    TEXFORMAT_BGRA8_UNORM, TEXFORMAT_BGRA8_UNORM_SRGB, TEXFORMAT_R8_SINT, TEXFORMAT_R8_SNORM,
-    TEXFORMAT_R8_UINT, TEXFORMAT_R8_UNORM, TEXFORMAT_R16_FLOAT, TEXFORMAT_R16_SINT,
-    TEXFORMAT_R16_SNORM, TEXFORMAT_R16_UINT, TEXFORMAT_R16_UNORM, TEXFORMAT_R32_FLOAT,
-    TEXFORMAT_R32_SINT, TEXFORMAT_R32_UINT, TEXFORMAT_RG8_SINT, TEXFORMAT_RG8_SNORM,
-    TEXFORMAT_RG8_UINT, TEXFORMAT_RG8_UNORM, TEXFORMAT_RG11B10_UFLOAT, TEXFORMAT_RG16_FLOAT,
-    TEXFORMAT_RG16_SINT, TEXFORMAT_RG16_SNORM, TEXFORMAT_RG16_UINT, TEXFORMAT_RG16_UNORM,
-    TEXFORMAT_RG32_FLOAT, TEXFORMAT_RG32_SINT, TEXFORMAT_RG32_UINT, TEXFORMAT_RGB9E5_UFLOAT,
-    TEXFORMAT_RGB10A2_UINT, TEXFORMAT_RGB10A2_UNORM, TEXFORMAT_RGBA8_SINT, TEXFORMAT_RGBA8_SNORM,
-    TEXFORMAT_RGBA8_UINT, TEXFORMAT_RGBA8_UNORM, TEXFORMAT_RGBA8_UNORM_SRGB,
-    TEXFORMAT_RGBA16_FLOAT, TEXFORMAT_RGBA16_SINT, TEXFORMAT_RGBA16_SNORM, TEXFORMAT_RGBA16_UINT,
-    TEXFORMAT_RGBA16_UNORM, TEXFORMAT_RGBA32_FLOAT, TEXFORMAT_RGBA32_SINT, TEXFORMAT_RGBA32_UINT,
+    TEXFORMAT_BC1_RGBA_UNORM, TEXFORMAT_BC1_RGBA_UNORM_SRGB, TEXFORMAT_BC2_RGBA_UNORM,
+    TEXFORMAT_BC2_RGBA_UNORM_SRGB, TEXFORMAT_BC3_RGBA_UNORM, TEXFORMAT_BC3_RGBA_UNORM_SRGB,
+    TEXFORMAT_BC4_R_SNORM, TEXFORMAT_BC4_R_UNORM, TEXFORMAT_BC5_RG_SNORM, TEXFORMAT_BC5_RG_UNORM,
+    TEXFORMAT_BC6H_RGB_FLOAT, TEXFORMAT_BC6H_RGB_UFLOAT, TEXFORMAT_BC7_RGBA_UNORM,
+    TEXFORMAT_BC7_RGBA_UNORM_SRGB, TEXFORMAT_BGRA8_UNORM, TEXFORMAT_BGRA8_UNORM_SRGB,
+    TEXFORMAT_R8_SINT, TEXFORMAT_R8_SNORM, TEXFORMAT_R8_UINT, TEXFORMAT_R8_UNORM,
+    TEXFORMAT_R16_FLOAT, TEXFORMAT_R16_SINT, TEXFORMAT_R16_SNORM, TEXFORMAT_R16_UINT,
+    TEXFORMAT_R16_UNORM, TEXFORMAT_R32_FLOAT, TEXFORMAT_R32_SINT, TEXFORMAT_R32_UINT,
+    TEXFORMAT_RG8_SINT, TEXFORMAT_RG8_SNORM, TEXFORMAT_RG8_UINT, TEXFORMAT_RG8_UNORM,
+    TEXFORMAT_RG11B10_UFLOAT, TEXFORMAT_RG16_FLOAT, TEXFORMAT_RG16_SINT, TEXFORMAT_RG16_SNORM,
+    TEXFORMAT_RG16_UINT, TEXFORMAT_RG16_UNORM, TEXFORMAT_RG32_FLOAT, TEXFORMAT_RG32_SINT,
+    TEXFORMAT_RG32_UINT, TEXFORMAT_RGB9E5_UFLOAT, TEXFORMAT_RGB10A2_UINT, TEXFORMAT_RGB10A2_UNORM,
+    TEXFORMAT_RGBA8_SINT, TEXFORMAT_RGBA8_SNORM, TEXFORMAT_RGBA8_UINT, TEXFORMAT_RGBA8_UNORM,
+    TEXFORMAT_RGBA8_UNORM_SRGB, TEXFORMAT_RGBA16_FLOAT, TEXFORMAT_RGBA16_SINT,
+    TEXFORMAT_RGBA16_SNORM, TEXFORMAT_RGBA16_UINT, TEXFORMAT_RGBA16_UNORM, TEXFORMAT_RGBA32_FLOAT,
+    TEXFORMAT_RGBA32_SINT, TEXFORMAT_RGBA32_UINT,
 };
 
 use super::{api_version_at_least_1_1, effective_api_version};
@@ -32,6 +38,31 @@ use super::{api_version_at_least_1_1, effective_api_version};
 pub(super) enum FormatRule {
     /// optimal tiling の形式特性が `SAMPLED_IMAGE` を含むとき `S2`、含まなければ `Unsupported`。
     SampledImage { format: vk::Format },
+    /// 物理 device の圧縮形式の機能が真のとき `S2`、偽なら `Unsupported`。形式特性は読まない。
+    Compression(CompressionKind),
+}
+
+/// 物理 device の圧縮形式の機能の真偽。`CapabilitySnapshot` の `Copy`・`Eq` を保つ。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct CompressionFeatures {
+    /// `textureCompressionBC`。
+    pub(super) bc: bool,
+}
+
+/// 圧縮形式の行が読む機能の種類。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum CompressionKind {
+    /// `textureCompressionBC`。
+    Bc,
+}
+
+/// 物理 device の機能から圧縮形式の機能の真偽を作る純粋な関数。`open_device` から呼ばれる。
+pub(super) fn compression_features_of(
+    supported: &vk::PhysicalDeviceFeatures,
+) -> CompressionFeatures {
+    CompressionFeatures {
+        bc: supported.texture_compression_bc == vk::TRUE,
+    }
 }
 
 /// 判定が読む形式特性の bit。捕捉した値はこの bit だけに絞ってから保持する。
@@ -41,6 +72,19 @@ pub(super) const FORMAT_FEATURE_BITS: vk::FormatFeatureFlags =
 /// 形式の鍵の別の表。行の `source` は一次資料の出どころ。
 const SOURCE: &str =
     "Vulkan: vkGetPhysicalDeviceFormatProperties2 (optimalTilingFeatures SAMPLED_IMAGE)";
+
+/// BC 系の行の `source`。
+const BC_SOURCE: &str = "Vulkan: vkGetPhysicalDeviceFeatures (textureCompressionBC)";
+
+macro_rules! bc_row {
+    ($key:expr) => {
+        FeatureRow {
+            feature: $key,
+            rule: FormatRule::Compression(CompressionKind::Bc),
+            source: BC_SOURCE,
+        }
+    };
+}
 
 macro_rules! row {
     ($key:expr, $format:expr) => {
@@ -52,8 +96,8 @@ macro_rules! row {
     };
 }
 
-/// 8 ビット系 15 形式・16 ビット系 15 形式・32 ビット系 9 形式・詰め形式 4 形式の行。
-pub(super) static TEXTURE_FORMAT_TABLE: [FeatureRow<FormatRule>; 43] = [
+/// 8 ビット系 15 形式・16 ビット系 15 形式・32 ビット系 9 形式・詰め形式 4 形式・BC 系 14 形式の行。
+pub(super) static TEXTURE_FORMAT_TABLE: [FeatureRow<FormatRule>; 57] = [
     row!(TEXFORMAT_R8_UNORM, vk::Format::R8_UNORM),
     row!(TEXFORMAT_R8_SNORM, vk::Format::R8_SNORM),
     row!(TEXFORMAT_R8_UINT, vk::Format::R8_UINT),
@@ -103,9 +147,23 @@ pub(super) static TEXTURE_FORMAT_TABLE: [FeatureRow<FormatRule>; 43] = [
         TEXFORMAT_RG11B10_UFLOAT,
         vk::Format::B10G11R11_UFLOAT_PACK32
     ),
+    bc_row!(TEXFORMAT_BC1_RGBA_UNORM),
+    bc_row!(TEXFORMAT_BC1_RGBA_UNORM_SRGB),
+    bc_row!(TEXFORMAT_BC2_RGBA_UNORM),
+    bc_row!(TEXFORMAT_BC2_RGBA_UNORM_SRGB),
+    bc_row!(TEXFORMAT_BC3_RGBA_UNORM),
+    bc_row!(TEXFORMAT_BC3_RGBA_UNORM_SRGB),
+    bc_row!(TEXFORMAT_BC4_R_UNORM),
+    bc_row!(TEXFORMAT_BC4_R_SNORM),
+    bc_row!(TEXFORMAT_BC5_RG_UNORM),
+    bc_row!(TEXFORMAT_BC5_RG_SNORM),
+    bc_row!(TEXFORMAT_BC6H_RGB_UFLOAT),
+    bc_row!(TEXFORMAT_BC6H_RGB_FLOAT),
+    bc_row!(TEXFORMAT_BC7_RGBA_UNORM),
+    bc_row!(TEXFORMAT_BC7_RGBA_UNORM_SRGB),
 ];
 
-/// 保持できる形式の数。表の行数と同じ。
+/// 保持できる形式の数の上限。表の行数と同じ。
 const FORMAT_SLOTS: usize = TEXTURE_FORMAT_TABLE.len();
 
 /// 形式ごとの形式特性（`FORMAT_FEATURE_BITS` に絞った値）。`CapabilitySnapshot` の `Copy`・`Eq` を保つため固定長で持つ。
@@ -125,11 +183,14 @@ impl FormatSnapshot {
     }
 }
 
-/// 表の規則が指す `vk::Format` を順に出す。`open_device` が捕捉する形式の一覧に使う。
+/// 形式特性で決める行の `vk::Format` を順に出す。`open_device` が捕捉する形式の一覧に使う。
 pub(super) fn table_formats() -> impl Iterator<Item = vk::Format> {
-    TEXTURE_FORMAT_TABLE.iter().map(|row| match row.rule {
-        FormatRule::SampledImage { format } => format,
-    })
+    TEXTURE_FORMAT_TABLE
+        .iter()
+        .filter_map(|row| match row.rule {
+            FormatRule::SampledImage { format } => Some(format),
+            FormatRule::Compression(_) => None,
+        })
 }
 
 /// 形式特性の捕捉を作る純粋な部分。実効の版が 1.1 以上のときだけ、同じ `vk::Format` ごとに 1 回 `read` を呼び、
@@ -158,36 +219,52 @@ pub(super) fn capture_format_features(
     Some(snapshot)
 }
 
-/// 形式の鍵の値。表に行の無い鍵は `None`。捕捉が無い、または捕捉にその形式が無ければ `S0`（理由・根拠なし）。
-/// `vulkan_capability_of` から呼ばれる。下位の API を呼ばない。
+/// 実際に読んだ値から決めた答え。真なら `S2`、偽なら `Unsupported`。
+fn runtime_value(supported: bool) -> CapabilityQuery {
+    if supported {
+        CapabilityQuery {
+            level: CapabilityLevel::S2,
+            unsupported_reason: None,
+            evidence: Some(CapabilityEvidence::RuntimeApi),
+        }
+    } else {
+        CapabilityQuery {
+            level: CapabilityLevel::Unsupported,
+            unsupported_reason: Some(UnsupportedReason::NotSupported),
+            evidence: Some(CapabilityEvidence::RuntimeApi),
+        }
+    }
+}
+
+/// 捕捉が無いときの答え。`S0`（理由・根拠なし）。
+fn not_captured() -> CapabilityQuery {
+    CapabilityQuery {
+        level: CapabilityLevel::S0,
+        unsupported_reason: None,
+        evidence: None,
+    }
+}
+
+/// 形式の鍵の値。表に行の無い鍵は `None`。形式特性の行は、捕捉が無い、または捕捉にその形式が無ければ `S0`。
+/// 圧縮形式の行は、機能の捕捉が無ければ `S0`。`vulkan_capability_of` から呼ばれる。下位の API を呼ばない。
 pub(super) fn format_query_of(
     formats: Option<&FormatSnapshot>,
+    compression: Option<CompressionFeatures>,
     feature: FeatureId,
 ) -> Option<CapabilityQuery> {
     let row = find_row(&TEXTURE_FORMAT_TABLE, feature)?;
-    let FormatRule::SampledImage { format } = row.rule;
-    let Some(features) = formats.and_then(|s| s.features_of(format)) else {
-        return Some(CapabilityQuery {
-            level: CapabilityLevel::S0,
-            unsupported_reason: None,
-            evidence: None,
-        });
-    };
-    Some(
-        if features.contains(vk::FormatFeatureFlags::SAMPLED_IMAGE) {
-            CapabilityQuery {
-                level: CapabilityLevel::S2,
-                unsupported_reason: None,
-                evidence: Some(CapabilityEvidence::RuntimeApi),
+    Some(match row.rule {
+        FormatRule::SampledImage { format } => match formats.and_then(|s| s.features_of(format)) {
+            Some(features) => {
+                runtime_value(features.contains(vk::FormatFeatureFlags::SAMPLED_IMAGE))
             }
-        } else {
-            CapabilityQuery {
-                level: CapabilityLevel::Unsupported,
-                unsupported_reason: Some(UnsupportedReason::NotSupported),
-                evidence: Some(CapabilityEvidence::RuntimeApi),
-            }
+            None => not_captured(),
         },
-    )
+        FormatRule::Compression(CompressionKind::Bc) => match compression {
+            Some(c) => runtime_value(c.bc),
+            None => not_captured(),
+        },
+    })
 }
 
 #[cfg(test)]
@@ -207,7 +284,7 @@ mod tests {
     #[test]
     fn without_capture_every_row_is_s0() {
         for row in &TEXTURE_FORMAT_TABLE {
-            let q = format_query_of(None, row.feature).expect("row");
+            let q = format_query_of(None, None, row.feature).expect("row");
             assert_eq!(q.level, CapabilityLevel::S0);
             assert_eq!(q.unsupported_reason, None);
             assert_eq!(q.evidence, None);
@@ -218,12 +295,12 @@ mod tests {
     fn sampled_image_is_s2_and_its_absence_is_unsupported() {
         let yes = capture(vk::FormatFeatureFlags::SAMPLED_IMAGE);
         let no = capture(vk::FormatFeatureFlags::BLIT_SRC);
-        for row in &TEXTURE_FORMAT_TABLE {
-            let q = format_query_of(Some(&yes), row.feature).expect("row");
+        for row in sampled_rows() {
+            let q = format_query_of(Some(&yes), None, row.feature).expect("row");
             assert_eq!(q.level, CapabilityLevel::S2);
             assert_eq!(q.unsupported_reason, None);
             assert_eq!(q.evidence, Some(CapabilityEvidence::RuntimeApi));
-            let q = format_query_of(Some(&no), row.feature).expect("row");
+            let q = format_query_of(Some(&no), None, row.feature).expect("row");
             assert_eq!(q.level, CapabilityLevel::Unsupported);
             assert_eq!(q.unsupported_reason, Some(UnsupportedReason::NotSupported));
             assert_eq!(q.evidence, Some(CapabilityEvidence::RuntimeApi));
@@ -251,20 +328,20 @@ mod tests {
         assert_eq!(calls.get(), 0);
         let doubled = table_formats().chain(table_formats());
         assert!(capture_format_features(V1_1, V1_1, doubled, read).is_some());
-        assert_eq!(calls.get(), FORMAT_SLOTS);
+        assert_eq!(calls.get(), table_formats().count());
     }
 
     #[test]
     fn keys_without_a_row_return_none() {
         use fandhe_silicon_core::texture_format_key::TEXTURE_FORMAT_QUERY_KEYS;
         let s = capture(vk::FormatFeatureFlags::SAMPLED_IMAGE);
-        assert!(format_query_of(Some(&s), FEATURE_SUBGROUP).is_none());
+        assert!(format_query_of(Some(&s), None, FEATURE_SUBGROUP).is_none());
         let missing = TEXTURE_FORMAT_QUERY_KEYS
             .iter()
             .copied()
             .find(|k| find_row(&TEXTURE_FORMAT_TABLE, *k).is_none())
             .expect("a key without a row");
-        assert!(format_query_of(Some(&s), missing).is_none());
+        assert!(format_query_of(Some(&s), None, missing).is_none());
     }
 
     type CoreFormat = fandhe_silicon_core::texture_format::TextureFormat;
@@ -350,6 +427,35 @@ mod tests {
         ])
     }
 
+    /// BC 系 14 形式。
+    fn bc_formats() -> Vec<(CoreFormat, FeatureId)> {
+        use CoreFormat as F;
+        keys_of(&[
+            F::Bc1RgbaUnorm,
+            F::Bc1RgbaUnormSrgb,
+            F::Bc2RgbaUnorm,
+            F::Bc2RgbaUnormSrgb,
+            F::Bc3RgbaUnorm,
+            F::Bc3RgbaUnormSrgb,
+            F::Bc4RUnorm,
+            F::Bc4RSnorm,
+            F::Bc5RgUnorm,
+            F::Bc5RgSnorm,
+            F::Bc6hRgbUfloat,
+            F::Bc6hRgbFloat,
+            F::Bc7RgbaUnorm,
+            F::Bc7RgbaUnormSrgb,
+        ])
+    }
+
+    /// 形式特性で決める行だけ。
+    fn sampled_rows() -> impl Iterator<Item = &'static FeatureRow<FormatRule>> {
+        TEXTURE_FORMAT_TABLE
+            .iter()
+            .filter(|r| matches!(r.rule, FormatRule::SampledImage { .. }))
+    }
+
+    /// 形式特性で決める行の形式の組（作成の表と突き合わせる 43 形式）。
     fn table_core_formats() -> Vec<(CoreFormat, FeatureId)> {
         let mut all = eight_bit_formats();
         all.extend(sixteen_bit_formats());
@@ -389,12 +495,17 @@ mod tests {
             .iter()
             .map(|(_, k)| *k)
             .collect();
-        let expected: HashSet<FeatureId> = table_core_formats().iter().map(|(_, k)| *k).collect();
+        let bc: HashSet<FeatureId> = bc_formats().iter().map(|(_, k)| *k).collect();
+        let mut expected: HashSet<FeatureId> =
+            table_core_formats().iter().map(|(_, k)| *k).collect();
+        assert_eq!(expected.len(), 43);
+        assert_eq!(bc.len(), 14);
+        expected.extend(bc);
         let listed: HashSet<FeatureId> = TEXTURE_FORMAT_TABLE.iter().map(|r| r.feature).collect();
-        assert_eq!(TEXTURE_FORMAT_TABLE.len(), 43);
+        assert_eq!(TEXTURE_FORMAT_TABLE.len(), 57);
         assert_eq!(sixteen.len(), 15);
         assert_eq!(wide.len(), 13);
-        assert_eq!(expected.len(), 43);
+        assert_eq!(expected.len(), 57);
         assert!(listed == expected);
         for key in sixteen.iter().chain(wide.iter()) {
             let count = TEXTURE_FORMAT_TABLE
@@ -419,8 +530,10 @@ mod tests {
         ];
         let by_key = table_core_formats();
         let mut without_creation_row = Vec::new();
-        for row in &TEXTURE_FORMAT_TABLE {
-            let FormatRule::SampledImage { format } = row.rule;
+        for row in sampled_rows() {
+            let FormatRule::SampledImage { format } = row.rule else {
+                unreachable!()
+            };
             let (core_format, _) = by_key
                 .iter()
                 .find(|(_, k)| *k == row.feature)
@@ -447,8 +560,10 @@ mod tests {
 
     #[test]
     fn only_the_read_format_is_s2_when_a_single_format_has_the_bit() {
-        for row in &TEXTURE_FORMAT_TABLE {
-            let FormatRule::SampledImage { format: target } = row.rule;
+        for row in sampled_rows() {
+            let FormatRule::SampledImage { format: target } = row.rule else {
+                unreachable!()
+            };
             let snapshot = capture_format_features(V1_1, V1_1, table_formats(), |f| {
                 if f == target {
                     vk::FormatFeatureFlags::SAMPLED_IMAGE
@@ -457,13 +572,13 @@ mod tests {
                 }
             })
             .expect("captured");
-            for other in &TEXTURE_FORMAT_TABLE {
+            for other in sampled_rows() {
                 let expected = if other.feature == row.feature {
                     s2()
                 } else {
                     unsupported()
                 };
-                let q = format_query_of(Some(&snapshot), other.feature).expect("row");
+                let q = format_query_of(Some(&snapshot), None, other.feature).expect("row");
                 assert_eq!(q, expected);
             }
         }
@@ -476,9 +591,9 @@ mod tests {
     #[test]
     fn bits_other_than_sampled_image_are_unsupported_for_every_key() {
         let snapshot = capture(without_sampled_image());
-        for row in &TEXTURE_FORMAT_TABLE {
+        for row in sampled_rows() {
             assert_eq!(
-                format_query_of(Some(&snapshot), row.feature),
+                format_query_of(Some(&snapshot), None, row.feature),
                 Some(unsupported())
             );
         }
@@ -491,13 +606,13 @@ mod tests {
         assert!(all == only);
         let others = capture(without_sampled_image());
         assert!(others == capture(vk::FormatFeatureFlags::empty()));
-        for row in &TEXTURE_FORMAT_TABLE {
-            assert_eq!(format_query_of(Some(&all), row.feature), Some(s2()));
+        for row in sampled_rows() {
+            assert_eq!(format_query_of(Some(&all), None, row.feature), Some(s2()));
             assert_eq!(
-                format_query_of(Some(&others), row.feature),
+                format_query_of(Some(&others), None, row.feature),
                 Some(unsupported())
             );
-            assert_eq!(format_query_of(None, row.feature), Some(s0()));
+            assert_eq!(format_query_of(None, None, row.feature), Some(s0()));
         }
     }
 
@@ -547,19 +662,26 @@ mod tests {
             Some(capture(vk::FormatFeatureFlags::SAMPLED_IMAGE)),
             Some(capture(vk::FormatFeatureFlags::BLIT_SRC)),
         ];
+        let compressions = [
+            None,
+            Some(CompressionFeatures { bc: true }),
+            Some(CompressionFeatures { bc: false }),
+        ];
         for state in &states {
-            let result = check_table_queries(
-                &TEXTURE_FORMAT_TABLE,
-                TEXTURE_FORMAT_QUERY_KEYS,
-                |rule: &FormatRule| {
-                    let row = TEXTURE_FORMAT_TABLE
-                        .iter()
-                        .find(|r| r.rule == *rule)
-                        .expect("row of the rule");
-                    format_query_of(state.as_ref(), row.feature).expect("row")
-                },
-            );
-            assert!(result.is_ok());
+            for compression in compressions {
+                let result = check_table_queries(
+                    &TEXTURE_FORMAT_TABLE,
+                    TEXTURE_FORMAT_QUERY_KEYS,
+                    |rule: &FormatRule| {
+                        let row = TEXTURE_FORMAT_TABLE
+                            .iter()
+                            .find(|r| r.rule == *rule)
+                            .expect("row of the rule");
+                        format_query_of(state.as_ref(), compression, row.feature).expect("row")
+                    },
+                );
+                assert!(result.is_ok());
+            }
         }
     }
 
@@ -615,7 +737,9 @@ mod tests {
                 .filter(|r| r.feature == key)
                 .collect();
             assert_eq!(rows.len(), 1, "{key:?}");
-            let FormatRule::SampledImage { format: got } = rows[0].rule;
+            let FormatRule::SampledImage { format: got } = rows[0].rule else {
+                unreachable!()
+            };
             assert_eq!(got.as_raw(), format.as_raw(), "{key:?}");
         }
     }
@@ -631,11 +755,15 @@ mod tests {
         assert_ne!(s0().unsupported_reason, unsupported().unsupported_reason);
         assert_ne!(s0().evidence, unsupported().evidence);
         for key in sixteen_bit_keys() {
-            assert_eq!(format_query_of(None, key), Some(s0()), "{key:?}");
-            assert_eq!(format_query_of(Some(&with), key), Some(s2()), "{key:?}");
+            assert_eq!(format_query_of(None, None, key), Some(s0()), "{key:?}");
+            assert_eq!(
+                format_query_of(Some(&with), None, key),
+                Some(s2()),
+                "{key:?}"
+            );
             for state in [&empty, &other_bits, &blit_only] {
                 assert_eq!(
-                    format_query_of(Some(state), key),
+                    format_query_of(Some(state), None, key),
                     Some(unsupported()),
                     "{key:?}"
                 );
@@ -654,7 +782,7 @@ mod tests {
             let snapshot = capture_format_features(i, p, table_formats(), read);
             assert!(snapshot.is_none());
             for key in sixteen_bit_keys() {
-                assert_eq!(format_query_of(snapshot.as_ref(), key), Some(s0()));
+                assert_eq!(format_query_of(snapshot.as_ref(), None, key), Some(s0()));
             }
         }
         assert_eq!(calls.get(), 0);
@@ -668,7 +796,9 @@ mod tests {
                 .iter()
                 .find(|r| r.feature == *target_key)
                 .expect("row");
-            let FormatRule::SampledImage { format: target } = row.rule;
+            let FormatRule::SampledImage { format: target } = row.rule else {
+                unreachable!()
+            };
             let snapshot = capture_format_features(V1_1, V1_1, table_formats(), |f| {
                 if f == target {
                     vk::FormatFeatureFlags::SAMPLED_IMAGE
@@ -683,7 +813,7 @@ mod tests {
                 } else {
                     unsupported()
                 };
-                assert_eq!(format_query_of(Some(&snapshot), *key), Some(expected));
+                assert_eq!(format_query_of(Some(&snapshot), None, *key), Some(expected));
             }
         }
     }
@@ -731,7 +861,7 @@ mod tests {
                     .iter()
                     .find(|r| r.rule == *rule)
                     .expect("row of the rule");
-                format_query_of(state.as_ref(), row.feature).expect("row")
+                format_query_of(state.as_ref(), None, row.feature).expect("row")
             });
             assert!(result.is_ok());
         }
@@ -786,7 +916,9 @@ mod tests {
                 .filter(|r| r.feature == key)
                 .collect();
             assert_eq!(rows.len(), 1, "{key:?}");
-            let FormatRule::SampledImage { format: got } = rows[0].rule;
+            let FormatRule::SampledImage { format: got } = rows[0].rule else {
+                unreachable!()
+            };
             assert_eq!(got.as_raw(), format.as_raw(), "{key:?}");
         }
     }
@@ -802,11 +934,15 @@ mod tests {
         assert_ne!(s0().unsupported_reason, unsupported().unsupported_reason);
         assert_ne!(s0().evidence, unsupported().evidence);
         for key in thirty_two_bit_and_packed_keys() {
-            assert_eq!(format_query_of(None, key), Some(s0()), "{key:?}");
-            assert_eq!(format_query_of(Some(&with), key), Some(s2()), "{key:?}");
+            assert_eq!(format_query_of(None, None, key), Some(s0()), "{key:?}");
+            assert_eq!(
+                format_query_of(Some(&with), None, key),
+                Some(s2()),
+                "{key:?}"
+            );
             for state in [&empty, &other_bits, &blit_only] {
                 assert_eq!(
-                    format_query_of(Some(state), key),
+                    format_query_of(Some(state), None, key),
                     Some(unsupported()),
                     "{key:?}"
                 );
@@ -825,7 +961,7 @@ mod tests {
             let snapshot = capture_format_features(i, p, table_formats(), read);
             assert!(snapshot.is_none());
             for key in thirty_two_bit_and_packed_keys() {
-                assert_eq!(format_query_of(snapshot.as_ref(), key), Some(s0()));
+                assert_eq!(format_query_of(snapshot.as_ref(), None, key), Some(s0()));
             }
         }
         assert_eq!(calls.get(), 0);
@@ -839,7 +975,9 @@ mod tests {
                 .iter()
                 .find(|r| r.feature == *target_key)
                 .expect("row");
-            let FormatRule::SampledImage { format: target } = row.rule;
+            let FormatRule::SampledImage { format: target } = row.rule else {
+                unreachable!()
+            };
             let snapshot = capture_format_features(V1_1, V1_1, table_formats(), |f| {
                 if f == target {
                     vk::FormatFeatureFlags::SAMPLED_IMAGE
@@ -854,7 +992,7 @@ mod tests {
                 } else {
                     unsupported()
                 };
-                assert_eq!(format_query_of(Some(&snapshot), *key), Some(expected));
+                assert_eq!(format_query_of(Some(&snapshot), None, *key), Some(expected));
             }
         }
     }
@@ -872,7 +1010,9 @@ mod tests {
                 .iter()
                 .find(|r| r.feature == key)
                 .expect("query row");
-            let FormatRule::SampledImage { format: queried } = row.rule;
+            let FormatRule::SampledImage { format: queried } = row.rule else {
+                unreachable!()
+            };
             assert_eq!(queried.as_raw(), created.1.as_raw(), "{format:?}");
             matched += 1;
         }
@@ -904,9 +1044,83 @@ mod tests {
                     .iter()
                     .find(|r| r.rule == *rule)
                     .expect("row of the rule");
-                format_query_of(state.as_ref(), row.feature).expect("row")
+                format_query_of(state.as_ref(), None, row.feature).expect("row")
             });
             assert!(result.is_ok());
         }
+    }
+
+    fn bc_keys() -> Vec<FeatureId> {
+        bc_formats().iter().map(|(_, k)| *k).collect()
+    }
+
+    #[test]
+    fn bc_rows_are_the_fourteen_keys() {
+        use fandhe_silicon_core::texture_format_key::TEXTURE_FORMAT_QUERY_KEYS;
+        use std::collections::HashSet;
+        let keys = bc_keys();
+        let set: HashSet<FeatureId> = keys.iter().copied().collect();
+        assert_eq!(keys.len(), 14);
+        assert_eq!(set.len(), 14);
+        let rows: HashSet<FeatureId> = TEXTURE_FORMAT_TABLE
+            .iter()
+            .filter(|r| r.rule == FormatRule::Compression(CompressionKind::Bc))
+            .map(|r| r.feature)
+            .collect();
+        assert!(rows == set);
+        for key in keys {
+            assert!(TEXTURE_FORMAT_QUERY_KEYS.contains(&key), "{key:?}");
+            let count = TEXTURE_FORMAT_TABLE
+                .iter()
+                .filter(|r| r.feature == key)
+                .count();
+            assert_eq!(count, 1, "{key:?}");
+        }
+    }
+
+    #[test]
+    fn bc_values_follow_the_feature_only() {
+        let yes = Some(CompressionFeatures { bc: true });
+        let no = Some(CompressionFeatures { bc: false });
+        let with = capture(vk::FormatFeatureFlags::SAMPLED_IMAGE);
+        let without = capture(vk::FormatFeatureFlags::empty());
+        for key in bc_keys() {
+            for formats in [None, Some(&with), Some(&without)] {
+                assert_eq!(format_query_of(formats, None, key), Some(s0()), "{key:?}");
+                assert_eq!(format_query_of(formats, yes, key), Some(s2()), "{key:?}");
+                assert_eq!(
+                    format_query_of(formats, no, key),
+                    Some(unsupported()),
+                    "{key:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn bc_rows_do_not_add_format_properties_reads() {
+        assert_eq!(table_formats().count(), 43);
+        let bc_rows = TEXTURE_FORMAT_TABLE
+            .iter()
+            .filter(|r| matches!(r.rule, FormatRule::Compression(_)))
+            .count();
+        assert_eq!(bc_rows, 14);
+    }
+
+    #[test]
+    fn compression_features_follow_the_physical_feature() {
+        let on = vk::PhysicalDeviceFeatures {
+            texture_compression_bc: vk::TRUE,
+            ..Default::default()
+        };
+        let off = vk::PhysicalDeviceFeatures::default();
+        assert_eq!(
+            compression_features_of(&on),
+            CompressionFeatures { bc: true }
+        );
+        assert_eq!(
+            compression_features_of(&off),
+            CompressionFeatures { bc: false }
+        );
     }
 }
