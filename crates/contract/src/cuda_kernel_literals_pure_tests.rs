@@ -1227,21 +1227,52 @@ fn is_turbofish_call(s: &[u8], i: usize) -> bool {
     if s.get(p) != Some(&b'<') {
         return false;
     }
-    // 保証しない限界: 型引数の中のコメント・リテラル・const 式の演算子の `<`・`>` は区切りと見なす（PR 本文に記載）。
-    let mut depth = 0usize;
+    // 型引数の中でも外側の走査と同じ部品でコメント・文字列・文字・raw 文字列を読み飛ばし、
+    // `{ .. }`（const 式）の中の `<`・`>`・`<<`・`>>` は区切りに数えない。
+    let mut angle = 0usize;
+    let mut brace = 0usize;
     while p < s.len() {
-        match s[p] {
-            b'<' => depth += 1,
-            // `->` の `>` は閉じではない。
-            b'>' if p > 0 && s[p - 1] != b'-' => {
-                depth -= 1;
-                if depth == 0 {
-                    return s.get(skip_ws_and_comments(s, p + 1)) == Some(&b'(');
-                }
+        let b = s[p];
+        if b == b'/' && s.get(p + 1) == Some(&b'/') {
+            while p < s.len() && s[p] != b'\n' {
+                p += 1;
             }
-            _ => {}
+        } else if b == b'/' && s.get(p + 1) == Some(&b'*') {
+            p = skip_block_comment(s, p);
+        } else if b == b'"' {
+            p = skip_string(s, p);
+        } else if b == b'\'' {
+            p = skip_quote(s, p);
+        } else if is_ident_start(b) {
+            let e = word_end(s, p);
+            let raw = if matches!(&s[p..e], b"r" | b"br" | b"cr") {
+                raw_open(s, e)
+            } else {
+                None
+            };
+            p = match raw {
+                Some((n, start)) => match raw_close(s, start, n) {
+                    Some(q) => q + 1 + n,
+                    None => s.len(),
+                },
+                None => e,
+            };
+        } else {
+            match b {
+                b'{' => brace += 1,
+                b'}' => brace = brace.saturating_sub(1),
+                b'<' if brace == 0 => angle += 1,
+                // `->` の `>` は閉じではない。
+                b'>' if brace == 0 && p > 0 && s[p - 1] != b'-' => {
+                    angle = angle.saturating_sub(1);
+                    if angle == 0 {
+                        return s.get(skip_ws_and_comments(s, p + 1)) == Some(&b'(');
+                    }
+                }
+                _ => {}
+            }
+            p += 1;
         }
-        p += 1;
     }
     false
 }
@@ -2693,6 +2724,41 @@ const C: &str = r"c";
     fn marks_count_turbofish_only_when_called() {
         let src = b"let f = render_x::<T>; let g = render_y::<Vec<T>> /* c */ (1); let h = render_z::<fn() -> u8>();";
         assert_eq!(count_assembly_marks(src), marks(0, 0, 2));
+    }
+
+    #[test]
+    fn marks_turbofish_skips_comments_inside_type_args() {
+        let src = b"render_x::<T /* > */>(); render_y::<T // >\n>();";
+        assert_eq!(count_assembly_marks(src), marks(0, 0, 2));
+    }
+
+    #[test]
+    fn marks_turbofish_skips_string_and_char_literals() {
+        let src =
+            b"render_x::<{ \">\" .len() }>(); render_y::<{ '<' as usize }>(); render_z::<\"<\">();";
+        assert_eq!(count_assembly_marks(src), marks(0, 0, 3));
+        // 閉じない型引数に `>` が文字列の中にしか無ければ数えない。
+        assert_eq!(
+            count_assembly_marks(b"render_x::<\">\" ;"),
+            AssemblyMarks::default()
+        );
+    }
+
+    #[test]
+    fn marks_turbofish_skips_raw_strings() {
+        let src = b"render_x::<{ r#\"a\" > b\"#.len() }>();";
+        assert_eq!(count_assembly_marks(src), marks(0, 0, 1));
+    }
+
+    #[test]
+    fn marks_turbofish_ignores_operators_inside_braces() {
+        let src = b"render_x::<{ 1 << 2 }>(); render_y::<{ 8 >> 1 }>(); render_z::<{ 1 < 2 }>(); render_w::<Vec<{ 1 << 2 }>>();";
+        assert_eq!(count_assembly_marks(src), marks(0, 0, 4));
+        // 波括弧の演算子を深さに数えて閉じを取り違えない: 関数参照は数えない。
+        assert_eq!(
+            count_assembly_marks(b"let f = render_x::<{ 1 << 2 }>; g(1);"),
+            AssemblyMarks::default()
+        );
     }
 
     #[test]
