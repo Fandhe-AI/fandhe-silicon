@@ -7,6 +7,7 @@
 //! 16 ビット系 15 形式（TASK-1323 のポインタ）も同じ枠で照らす。作成と突き合わせるのは作成の表に行のある 9 形式で、
 //! 正規化の 6 形式は値の形だけを照らして各値を出す。作成の試験は実効の版が 1.3 未満の device では落ちる。
 //! 32 ビット系・詰め形式 13 形式（TASK-1324 のポインタ）も同じ枠で照らし、13 形式とも 2D テクスチャの作成と突き合わせる。
+//! BC 系 14 形式（TASK-1326 のポインタ）も同じ枠で照らし、14 鍵が 1 つの値を返すことを確かめる。作成とは突き合わせない。
 //! `Profile::Graphics` は feature `graphics` を足したときだけ流す。
 #![cfg(not(target_arch = "wasm32"))]
 
@@ -98,6 +99,39 @@ const THIRTY_TWO_BIT_AND_PACKED: [(TextureFormat, FeatureId); 13] = [
     (TextureFormat::Rgb10a2Uint, keys::TEXFORMAT_RGB10A2_UINT),
     (TextureFormat::Rgb10a2Unorm, keys::TEXFORMAT_RGB10A2_UNORM),
     (TextureFormat::Rg11b10Ufloat, keys::TEXFORMAT_RG11B10_UFLOAT),
+];
+
+/// BC 系 14 形式と形式の鍵の組。
+const BC: [(TextureFormat, FeatureId); 14] = [
+    (TextureFormat::Bc1RgbaUnorm, keys::TEXFORMAT_BC1_RGBA_UNORM),
+    (
+        TextureFormat::Bc1RgbaUnormSrgb,
+        keys::TEXFORMAT_BC1_RGBA_UNORM_SRGB,
+    ),
+    (TextureFormat::Bc2RgbaUnorm, keys::TEXFORMAT_BC2_RGBA_UNORM),
+    (
+        TextureFormat::Bc2RgbaUnormSrgb,
+        keys::TEXFORMAT_BC2_RGBA_UNORM_SRGB,
+    ),
+    (TextureFormat::Bc3RgbaUnorm, keys::TEXFORMAT_BC3_RGBA_UNORM),
+    (
+        TextureFormat::Bc3RgbaUnormSrgb,
+        keys::TEXFORMAT_BC3_RGBA_UNORM_SRGB,
+    ),
+    (TextureFormat::Bc4RUnorm, keys::TEXFORMAT_BC4_R_UNORM),
+    (TextureFormat::Bc4RSnorm, keys::TEXFORMAT_BC4_R_SNORM),
+    (TextureFormat::Bc5RgUnorm, keys::TEXFORMAT_BC5_RG_UNORM),
+    (TextureFormat::Bc5RgSnorm, keys::TEXFORMAT_BC5_RG_SNORM),
+    (
+        TextureFormat::Bc6hRgbUfloat,
+        keys::TEXFORMAT_BC6H_RGB_UFLOAT,
+    ),
+    (TextureFormat::Bc6hRgbFloat, keys::TEXFORMAT_BC6H_RGB_FLOAT),
+    (TextureFormat::Bc7RgbaUnorm, keys::TEXFORMAT_BC7_RGBA_UNORM),
+    (
+        TextureFormat::Bc7RgbaUnormSrgb,
+        keys::TEXFORMAT_BC7_RGBA_UNORM_SRGB,
+    ),
 ];
 
 /// 流すプロファイル。`Graphics` は feature `graphics` があるときだけ。
@@ -444,6 +478,59 @@ fn thirty_two_bit_and_packed_queries_match_2d_texture_creation() {
                 CapabilityLevel::Unsupported,
                 "{profile:?} {format:?} {q:?}"
             );
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires a Vulkan device"]
+fn bc_format_keys_answer_one_runtime_value() {
+    assert_pairs_match_rows(&BC);
+    let keys: Vec<FeatureId> = BC.iter().map(|&(_, key)| key).collect();
+    for profile in profiles() {
+        let device = new_device(profile);
+        assert_eq!(
+            check_texture_format_queries(device.as_ref(), &keys),
+            Ok(()),
+            "{profile:?}"
+        );
+        assert_eq!(
+            check_texture_format_features(device.as_ref(), TEXTURE_FORMAT_ROWS),
+            Ok(()),
+            "{profile:?}"
+        );
+        assert_eq!(
+            check_rowless_texture_format_keys(device.as_ref()),
+            Ok(()),
+            "{profile:?}"
+        );
+        assert_eq!(
+            texture_format_keys_without_rows(device.as_ref(), &keys),
+            Vec::<FeatureId>::new(),
+            "{profile:?}"
+        );
+        let mut values = Vec::new();
+        for &(format, key) in &BC {
+            let q = device.query_ex(key);
+            assert_eq!(device.query(key), q.level, "{profile:?} {format:?}");
+            values.push((format, q));
+        }
+        let first = values[0].1;
+        for &(format, q) in &values {
+            assert_eq!(q, first, "{profile:?} {format:?}");
+        }
+        println!(
+            "{profile:?} bc: level={:?} reason={:?} evidence={:?}",
+            first.level, first.unsupported_reason, first.evidence
+        );
+        match (first.level, first.unsupported_reason, first.evidence) {
+            (CapabilityLevel::S2, None, Some(CapabilityEvidence::RuntimeApi)) => {}
+            (
+                CapabilityLevel::Unsupported,
+                Some(UnsupportedReason::NotSupported),
+                Some(CapabilityEvidence::RuntimeApi),
+            ) => {}
+            _ => panic!("{profile:?} {first:?}"),
         }
     }
 }
