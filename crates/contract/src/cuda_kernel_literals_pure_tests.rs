@@ -5,7 +5,7 @@
 //! コメント・普通の文字列・文字リテラルの中は走査しない。取り出しの入力は引数のバイト列だけで、panic しない。
 //!
 //! 外から渡す一覧（1 行 4 欄: 相対パス・名前・sha256・入口名）の検査、読み取り元のファイルから取り出した
-//! 中身の sha256 との照合、名前の規則による群の分けも置く。環境変数の値は `Option<&OsStr>` で受け、
+//! 中身の sha256 との照らし、名前の規則による群の分けも置く。環境変数の値は `Option<&OsStr>` で受け、
 //! 失敗は固定の文言と行の番号だけで、パス・名前・値を含めない。期待の値はこのファイルに持たない。
 //!
 //! 主の群を NVRTC で PTX にして `Ptx` のパイプラインを作る device の要る試験（`#[ignore]` 付き）と、
@@ -523,7 +523,7 @@ fn read_source_file(dir: &Path, rel: &str) -> Result<Vec<u8>, SourceError> {
         .ok_or(SourceError::TooLarge)
 }
 
-/// 照合の失敗。行の番号のほかに値を持たない。
+/// 照らしの失敗。行の番号のほかに値を持たない。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MatchError {
     Source { line: usize, error: SourceError },
@@ -558,7 +558,7 @@ enum LiteralGroup {
     Main,
     /// `_BODY`・`_PREFIX` で終わる名前と `TP_SK_FIXUP_KERNEL`。
     Other,
-    /// 入口名が `-` で、sha256 の照合だけの群。
+    /// 入口名が `-` で、sha256 の照らすだけの群。
     HashOnly,
 }
 
@@ -573,7 +573,7 @@ fn literal_group(name: &str, entry: Option<&str>) -> LiteralGroup {
     }
 }
 
-/// 照合を通した 1 件。
+/// 照らしを通った 1 件。
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct MatchedLiteral {
     line: usize,
@@ -776,7 +776,7 @@ impl LineGroup {
     }
 }
 
-/// 群から出力の行の群へ写す。照合だけの群は `None`。
+/// 群から出力の行の群へ写す。照らすだけの群は `None`。
 fn line_group(group: LiteralGroup) -> Option<LineGroup> {
     match group {
         LiteralGroup::Main => Some(LineGroup::Main),
@@ -1038,7 +1038,7 @@ struct GroupCounts {
     hash_only: usize,
 }
 
-/// 照合を通した件を群ごとに数える。
+/// 照らしを通った件を群ごとに数える。
 fn count_groups(matched: &[MatchedLiteral]) -> GroupCounts {
     let count = |g: LiteralGroup| matched.iter().filter(|m| m.group == g).count();
     GroupCounts {
@@ -1641,7 +1641,7 @@ const C: &str = r"c";
         assert!(names(b"'\\").is_empty());
     }
 
-    // ---- 外から渡す一覧の検査と照合（TASK-527 の 2/8） ----
+    // ---- 外から渡す一覧の検査と照らし（TASK-527 の 2/8） ----
 
     use fandhe_silicon_core::hash::sha256_bytes;
     use std::sync::atomic::{AtomicUsize, Ordering};
