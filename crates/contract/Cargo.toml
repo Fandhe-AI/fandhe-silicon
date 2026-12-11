@@ -390,6 +390,10 @@ name = "backend_vulkan_request_no_other_provider"
 required-features = ["backend-vulkan", "backend-cuda", "fault-injection"]
 
 [[test]]
+name = "backend_vulkan_profiles"
+required-features = ["backend-vulkan"]
+
+[[test]]
 name = "backend_vulkan_fault"
 required-features = ["backend-vulkan", "fault-injection"]
 
@@ -408,6 +412,10 @@ required-features = ["backend-vulkan", "graphics"]
 [[test]]
 name = "backend_vulkan_offscreen_checks"
 required-features = ["backend-vulkan", "graphics"]
+
+[[test]]
+name = "backend_vulkan_offscreen_lost"
+required-features = ["backend-vulkan", "graphics", "fault-injection"]
 
 [[test]]
 name = "backend_vulkan_texture"
