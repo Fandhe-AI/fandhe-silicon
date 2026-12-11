@@ -392,7 +392,7 @@ fandhe-silicon/
 ├── docs/vulkan-texture-create.md  # Vulkan の背後実装のテクスチャの作成（TASK-400）の所在と、本リポの現状の事実・テクスチャの作成と作成の鍵（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）
 ├── docs/vulkan-shader-arith.md  # Vulkan の背後実装の f16・16bit storage・float の atomic の加算の有効化（TASK-942）の所在と、本リポの現状の事実・feature と有効にする機能の選び方（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）
 ├── docs/vulkan-offscreen-target-formats.md  # Vulkan の背後実装の `Bgra8Unorm`・`Rgba32Float` の描画先の作成の試験（TASK-395）の所在と、本リポの現状の事実・`Bgra8Unorm` の描画先の作成の試験（2/4）・`Rgba32Float` の描画先の作成の試験と公開の口の 2 形式の試験（3/4）・確かめ方・段
-├── docs/vulkan-dispatch-checked.md  # Vulkan の背後実装の `dispatch_checked` の宣言の照らしと `dispatch_ex` の呼び出しの数の試験（TASK-449）の所在と、本リポの現状の事実・`dispatch_ex` を数える包みと device に触る陽性対照の試験（1/4）・容量不足の束縛の C4 と上限を超える宣言の C8 の device の要る試験（2/4）
+├── docs/vulkan-dispatch-checked.md  # Vulkan の背後実装の `dispatch_checked` の宣言の照らしと `dispatch_ex` の呼び出しの数の試験（TASK-449）の所在と、本リポの現状の事実・`dispatch_ex` を数える包みと device に触る陽性対照の試験（1/4）・容量不足の束縛の C4 と上限を超える宣言の C8 の device の要る試験（2/4）・存在しない BufferHandle を束縛した M=0 の拒否と C5〜C8 のあふれの device の要る試験（3/4）
 ├── docs/metal-run-procedure.md  # Metal の実機での試験の実行手順と、手順のスクリプト（metal-session.sh）の振る舞い・回帰テストとの対応（TASK-19）
 ├── docs/session-record.example.json  # 回ごとの記録のダミーの記入例（session-record-check の回帰テストが合格を確かめる）
 ├── docs/run-record.example.json  # run ごとの記録のダミーの記入例（書き出しの実物とバイト一致。perf-record-check の回帰テストが合格を確かめる）

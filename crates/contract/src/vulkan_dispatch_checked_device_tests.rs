@@ -274,6 +274,7 @@ mod device {
 
     use super::*;
     use crate::backend_vulkan::VulkanDeviceProvider;
+    use fandhe_silicon_core::memory::BufferHandle;
 
     /// device の部分（device の作成から最後の解放まで）の上限。
     const LIMIT: Duration = Duration::from_secs(60);
@@ -568,6 +569,294 @@ mod device {
                     alignment: 4,
                 }];
                 pass_once(counting, pipeline, bindings, &[], &valid);
+            });
+        });
+    }
+
+    /// ネイティブ順のバイト列にした `u32` の並び。
+    fn u32_bytes(values: &[u32]) -> Vec<u8> {
+        values.iter().flat_map(|v| v.to_ne_bytes()).collect()
+    }
+
+    /// GEMM の宣言。slot 0〜2 は `F32` の行列（stride `[2, 1]`・alignment 4）、slot 3 は `U32` の `[3]`。
+    fn declared<'a>(
+        a_shape: &'a [u64],
+        b_shape: &'a [u64],
+        c_shape: &'a [u64],
+    ) -> [OperandSpec<'a>; 4] {
+        let matrix = |slot, shape| OperandSpec {
+            slot,
+            dtype: DType::F32,
+            shape,
+            stride: &[2, 1],
+            alignment: 4,
+        };
+        [
+            matrix(0, a_shape),
+            matrix(1, b_shape),
+            matrix(2, c_shape),
+            OperandSpec {
+                slot: 3,
+                dtype: DType::U32,
+                shape: &[3],
+                stride: &[1],
+                alignment: 0,
+            },
+        ]
+    }
+
+    /// `h` の世代・device・大きさ・用途を継ぎ、識別子だけを表に無い値にしたハンドル。
+    fn missing_handle(h: &BufferHandle) -> BufferHandle {
+        BufferHandle::__backend_new(
+            h.__backend_generation(),
+            u64::MAX,
+            h.__backend_device_id(),
+            h.size(),
+            h.usage(),
+        )
+    }
+
+    /// 64 バイトのバッファを 3 つ確保して `body` を呼び、最後に解放する。
+    fn with_gemm(
+        body: impl FnOnce(&dyn Device, &CountingQueue<'_>, &PipelineHandle, &[BufferHandle; 3]),
+    ) {
+        let device = open_device();
+        let memory = device.memory();
+        let usage = BufferUsage::STORAGE | BufferUsage::UPLOAD | BufferUsage::DOWNLOAD;
+        let alloc = || {
+            memory
+                .allocate(64, usage)
+                .unwrap_or_else(|_| panic!("allocate failed"))
+        };
+        let buffers = [alloc(), alloc(), alloc()];
+        let pipeline = PipelineHandle::__backend_new(1, 1);
+        {
+            let counting = CountingQueue::new(device.queue());
+            body(&*device, &counting, &pipeline, &buffers);
+        }
+        for buffer in buffers {
+            memory.free(buffer);
+        }
+    }
+
+    /// 陽性対照: 同じ存在しないハンドルを slot 0 に束縛した M=1 の宣言は共通の層を通って `dispatch_ex` が 1 回呼ばれ、
+    /// 検査の拒否にならない。
+    fn reach_inner_once(
+        counting: &CountingQueue<'_>,
+        pipeline: &PipelineHandle,
+        missing: &BufferHandle,
+        buffers: &[BufferHandle; 3],
+    ) {
+        let bindings = [
+            Binding::new(0, missing, 0),
+            Binding::new(1, &buffers[1], 0),
+            Binding::new(2, &buffers[2], 0),
+        ];
+        let dims = u32_bytes(&[1, 2, 2]);
+        let constants = [ConstantBinding::new(3, &dims)];
+        let decl = declared(&[1, 2], &[2, 2], &[1, 2]);
+        pass_once(counting, pipeline, &bindings, &constants, &decl);
+    }
+
+    /// 存在しないハンドルを束縛した行数 0 の宣言は C8 で拒まれ、`dispatch_ex` が呼ばれない。
+    // TASK-449・BIND-51
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn operand_c8_rejects_a_zero_row_declaration_bound_to_a_missing_buffer_handle() {
+        within(|| {
+            with_gemm(|device, counting, pipeline, buffers| {
+                let m = missing_handle(&buffers[0]);
+                let bindings = [
+                    Binding::new(0, &m, 0),
+                    Binding::new(1, &buffers[1], 0),
+                    Binding::new(2, &buffers[2], 0),
+                ];
+                let dims = u32_bytes(&[0, 2, 2]);
+                let constants = [ConstantBinding::new(3, &dims)];
+                let decl = declared(&[0, 2], &[2, 2], &[0, 2]);
+                assert_rejected(
+                    device,
+                    counting,
+                    pipeline,
+                    &bindings,
+                    &constants,
+                    &decl,
+                    "C8: slot 0: shape contains a zero-length dimension",
+                );
+                println!("dispatch-checked op=gemm-m0 code=C8 dispatch_ex_calls=0");
+                reach_inner_once(counting, pipeline, &m, buffers);
+            });
+        });
+    }
+
+    /// 存在しないハンドルを束縛した offset が alignment の倍数でない宣言は C5 で拒まれ、`dispatch_ex` が呼ばれない。
+    // TASK-449・BIND-53
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn operand_c5_rejects_a_misaligned_offset_bound_to_a_missing_buffer_handle() {
+        within(|| {
+            with_gemm(|device, counting, pipeline, buffers| {
+                let m = missing_handle(&buffers[0]);
+                let bindings = [
+                    Binding::new(0, &m, 4),
+                    Binding::new(1, &buffers[1], 0),
+                    Binding::new(2, &buffers[2], 0),
+                ];
+                let dims = u32_bytes(&[1, 2, 2]);
+                let constants = [ConstantBinding::new(3, &dims)];
+                let mut decl = declared(&[1, 2], &[2, 2], &[1, 2]);
+                decl[0].alignment = 16;
+                assert_rejected(
+                    device,
+                    counting,
+                    pipeline,
+                    &bindings,
+                    &constants,
+                    &decl,
+                    "C5: slot 0: offset (4) is not a multiple of alignment (16)",
+                );
+                println!("dispatch-checked op=c5 code=C5 dispatch_ex_calls=0");
+                reach_inner_once(counting, pipeline, &m, buffers);
+            });
+        });
+    }
+
+    /// 存在しないハンドルを束縛しても、定数の長さが宣言と違えば C6 で拒まれ、`dispatch_ex` が呼ばれない。
+    // TASK-449・BIND-53
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn operand_c6_rejects_a_constant_length_mismatch_with_a_missing_buffer_handle() {
+        within(|| {
+            with_gemm(|device, counting, pipeline, buffers| {
+                let m = missing_handle(&buffers[0]);
+                let bindings = [
+                    Binding::new(0, &m, 0),
+                    Binding::new(1, &buffers[1], 0),
+                    Binding::new(2, &buffers[2], 0),
+                ];
+                let decl = declared(&[1, 2], &[2, 2], &[1, 2]);
+                let short = u32_bytes(&[1, 2]);
+                let long = u32_bytes(&[1, 2, 2, 2]);
+                assert_rejected(
+                    device,
+                    counting,
+                    pipeline,
+                    &bindings,
+                    &[ConstantBinding::new(3, &short)],
+                    &decl,
+                    "C6: slot 3: constant byte length (8) differs from expected bytes (12)",
+                );
+                assert_rejected(
+                    device,
+                    counting,
+                    pipeline,
+                    &bindings,
+                    &[ConstantBinding::new(3, &long)],
+                    &decl,
+                    "C6: slot 3: constant byte length (16) differs from expected bytes (12)",
+                );
+                println!("dispatch-checked op=c6 code=C6 dispatch_ex_calls=0");
+                reach_inner_once(counting, pipeline, &m, buffers);
+            });
+        });
+    }
+
+    /// 存在しないハンドルを束縛しても、宣言に無い slot や重ねての受け渡しは C7 で拒まれ、`dispatch_ex` が呼ばれない。
+    // TASK-449・BIND-53
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn operand_c7_rejects_undeclared_and_repeated_slots_with_a_missing_buffer_handle() {
+        within(|| {
+            with_gemm(|device, counting, pipeline, buffers| {
+                let m = missing_handle(&buffers[0]);
+                let decl = declared(&[1, 2], &[2, 2], &[1, 2]);
+                let dims = u32_bytes(&[1, 2, 2]);
+                let base = [
+                    Binding::new(0, &m, 0),
+                    Binding::new(1, &buffers[1], 0),
+                    Binding::new(2, &buffers[2], 0),
+                ];
+                fn with_extra<'a>(base: &[Binding<'a>], extra: Binding<'a>) -> Vec<Binding<'a>> {
+                    let mut v = base.to_vec();
+                    v.push(extra);
+                    v
+                }
+                let one = [ConstantBinding::new(3, &dims)];
+                assert_rejected(
+                    device,
+                    counting,
+                    pipeline,
+                    &with_extra(&base, Binding::new(5, &m, 0)),
+                    &one,
+                    &decl,
+                    "C7: slot 5: binding slot is not declared",
+                );
+                assert_rejected(
+                    device,
+                    counting,
+                    pipeline,
+                    &with_extra(&base, Binding::new(0, &m, 0)),
+                    &one,
+                    &decl,
+                    "C7: slot 0: binding slot is passed more than once",
+                );
+                assert_rejected(
+                    device,
+                    counting,
+                    pipeline,
+                    &base,
+                    &[
+                        ConstantBinding::new(3, &dims),
+                        ConstantBinding::new(6, &dims),
+                    ],
+                    &decl,
+                    "C7: slot 6: constant slot is not declared",
+                );
+                assert_rejected(
+                    device,
+                    counting,
+                    pipeline,
+                    &base,
+                    &[
+                        ConstantBinding::new(3, &dims),
+                        ConstantBinding::new(3, &dims),
+                    ],
+                    &decl,
+                    "C7: slot 3: constant slot is passed more than once",
+                );
+                println!("dispatch-checked op=c7 code=C7 dispatch_ex_calls=0");
+                reach_inner_once(counting, pipeline, &m, buffers);
+            });
+        });
+    }
+
+    /// 存在しないハンドルを束縛しても、必要バイト数が `u64` であふれる宣言は C8 で拒まれ、`dispatch_ex` が呼ばれない。
+    // TASK-449・BIND-53
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn operand_c8_rejects_an_overflowing_size_bound_to_a_missing_buffer_handle() {
+        within(|| {
+            with_gemm(|device, counting, pipeline, buffers| {
+                let m = missing_handle(&buffers[0]);
+                let bindings = [
+                    Binding::new(0, &m, 0),
+                    Binding::new(1, &buffers[1], 0),
+                    Binding::new(2, &buffers[2], 0),
+                ];
+                let dims = u32_bytes(&[1, 2, 2]);
+                let constants = [ConstantBinding::new(3, &dims)];
+                let decl = declared(&[u64::MAX, 2], &[2, 2], &[1, 2]);
+                assert_rejected(
+                    device,
+                    counting,
+                    pipeline,
+                    &bindings,
+                    &constants,
+                    &decl,
+                    "C8: slot 0: required byte size overflows u64",
+                );
+                println!("dispatch-checked op=c8-overflow code=C8 dispatch_ex_calls=0");
+                reach_inner_once(counting, pipeline, &m, buffers);
             });
         });
     }
