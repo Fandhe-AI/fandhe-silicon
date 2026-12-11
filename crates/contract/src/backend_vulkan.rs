@@ -7354,6 +7354,68 @@ mod tests {
             })
         );
     }
+
+    /// 3 鍵の値が `S2` になる捕捉では、device の作成で有効にする側の判定も立つ。逆向きも同じ。
+    #[test]
+    fn three_rows_reach_s2_only_when_creation_enables_their_feature() {
+        use fandhe_silicon_core::texture_format_key::{
+            TEXFORMAT_NV12, TEXFORMAT_P010, TEXFORMAT_R64_UINT,
+        };
+        let int64_name = vk::EXT_SHADER_IMAGE_ATOMIC_INT64_NAME.as_ptr();
+        let ycbcr_name = vk::KHR_SAMPLER_YCBCR_CONVERSION_NAME.as_ptr();
+        let all_bits = vk::FormatFeatureFlags::STORAGE_IMAGE
+            | vk::FormatFeatureFlags::STORAGE_IMAGE_ATOMIC
+            | vk::FormatFeatureFlags::SAMPLED_IMAGE
+            | vk::FormatFeatureFlags::TRANSFER_SRC
+            | vk::FormatFeatureFlags::TRANSFER_DST;
+        let s2 = |q: CapabilityQuery| q.level == CapabilityLevel::S2;
+        for (variant, minor) in [(0u32, 0u32), (0, 1), (0, 2), (0, 3), (1, 1)] {
+            let version = vk::make_api_version(variant, 1, minor, 0);
+            for listed in [false, true] {
+                for feature in [false, true] {
+                    let int64 = format_query::capture_image_int64_atomic(
+                        version,
+                        version,
+                        || Ok(listed),
+                        || feature,
+                    )
+                    .expect("capture");
+                    let ycbcr =
+                        format_query::capture_sampler_ycbcr_conversion(version, version, || {
+                            feature
+                        });
+                    let enable_int64 = int64 == Some(true);
+                    let enable_ycbcr = ycbcr == Some(true);
+                    let names = device_extension_names(false, false, enable_int64);
+                    assert_eq!(names.contains(&int64_name), enable_int64);
+                    assert!(!names.contains(&ycbcr_name));
+                    assert_eq!(names.len(), usize::from(enable_int64));
+                    let snap = CapabilitySnapshot {
+                        formats: format_query::capture_format_features(
+                            version,
+                            version,
+                            format_query::table_formats(),
+                            |_| all_bits,
+                        ),
+                        compression: Some(format_query::compression_features_of(
+                            &vk::PhysicalDeviceFeatures::default(),
+                            None,
+                            int64,
+                            ycbcr,
+                        )),
+                        ..snapshot(version, None)
+                    };
+                    let value = |key| vulkan_capability_of(Some(&snap), key);
+                    assert_eq!(s2(value(TEXFORMAT_R64_UINT)), enable_int64);
+                    assert_eq!(s2(value(TEXFORMAT_NV12)), enable_ycbcr);
+                    assert_eq!(s2(value(TEXFORMAT_P010)), enable_ycbcr);
+                    if s2(value(TEXFORMAT_R64_UINT)) {
+                        assert!(minor >= 1 && variant == 0 && listed && feature);
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// コピー・クリアの記録の照らし・投入の組み立て・解放の保留の判定を、device に触らずに照らす試験（TASK-618 のポインタ）。
