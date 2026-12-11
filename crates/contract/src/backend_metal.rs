@@ -33819,6 +33819,174 @@ mod imp {
         }
     }
 
+    /// `request` の誤りと同一 GPU の判定不能の後の継続の device の要る試験（TASK-282 の 2/6）。生きた device を
+    /// 1 つ持ったまま、同じ引数で 2 回呼ぶと同じ値の `Err` になり、既存の device の数と世代が変わらず、
+    /// その後に既存の device で確保・書き込み・読み戻し・解放の往復が通る。
+    #[cfg(all(test, feature = "native-blocking-wait", feature = "fault-injection"))]
+    mod request_error_recovery_device_tests {
+        use super::*;
+
+        const LEN: u64 = 16;
+
+        fn new_device() -> MetalDevice {
+            let device = MTLCreateSystemDefaultDevice().expect("default device");
+            let queue = device.newCommandQueue().expect("queue");
+            MetalDevice::new(
+                __backend_next_device_id().expect("id"),
+                take_next(&NEXT_GENERATION).expect("generation"),
+                String::new(),
+                LimitsTable {
+                    max_buffer_bytes: 1 << 20,
+                    max_dispatch_dims: [u32::MAX; 3],
+                    max_texture_size: MAX_TEXTURE_SIZE,
+                },
+                device,
+                queue,
+            )
+        }
+
+        fn rw() -> BufferUsage {
+            BufferUsage::STORAGE | BufferUsage::UPLOAD | BufferUsage::DOWNLOAD
+        }
+
+        fn ramp() -> Vec<u8> {
+            (0..LEN as u8).collect()
+        }
+
+        /// (遅延解放の件数, 再利用の一覧から取り出した回数, 再利用の一覧の件数, 確保 API の呼び出しの回数, 世代)。
+        fn state(device: &MetalDevice) -> (usize, u64, usize, u64, u64) {
+            (
+                device.test_pending_release_count(),
+                device.test_pool_reuse_count(),
+                device.test_pool_len(),
+                device.test_native_allocation_calls(),
+                device.generation(),
+            )
+        }
+
+        /// 再利用の一覧を空でない状態にする。
+        fn seed_pool(device: &MetalDevice) {
+            let seed = device.allocate(LEN, rw()).expect("seed allocate");
+            device.free(seed);
+            assert_ne!(device.test_pool_len(), 0);
+        }
+
+        /// `call` を 2 回呼び、どちらも同じ値の `Err` で、前後の数が同じことを照らして、その値を返す。
+        fn rejected_twice(
+            device: &MetalDevice,
+            call: impl Fn() -> Option<ContractError>,
+        ) -> ContractError {
+            let before = state(device);
+            let first = call().expect("first call is rejected");
+            assert_eq!(state(device), before);
+            let second = call().expect("second call is rejected");
+            assert_eq!(second, first);
+            assert_eq!(state(device), before);
+            first
+        }
+
+        /// 確保・書き込み・読み戻し・解放の往復が値を保って通る。
+        fn round_trip(device: &MetalDevice) {
+            let buffer = device.allocate(LEN, rw()).expect("allocate");
+            device.upload(&buffer, 0, &ramp()).expect("upload");
+            assert_eq!(
+                device.download_blocking(&buffer, 0, LEN).expect("download"),
+                ramp()
+            );
+            device.free(buffer);
+        }
+
+        fn request_err(backend: BackendKind, profile: Profile) -> Option<ContractError> {
+            let req = DeviceRequest {
+                backend,
+                profile,
+                ownership: DeviceOwnership::ProductIndependent,
+            };
+            request_concrete(req, Faults::default()).err()
+        }
+
+        // ERR-38
+        /// 対応しない組の `request` は、2 回とも同じ `InvalidCombination` を返し、既存の device は変わらない。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn an_invalid_request_repeats_and_leaves_the_live_device_untouched() {
+            let device = new_device();
+            seed_pool(&device);
+
+            let profile = rejected_twice(&device, || request_err(BACKEND, Profile::CpuOnly));
+            assert_eq!(
+                profile,
+                ContractError::InvalidCombination(format!(
+                    "backend {BACKEND:?} does not serve profile {:?}",
+                    Profile::CpuOnly
+                ))
+            );
+            let backend = rejected_twice(&device, || {
+                request_err(BackendKind::Vulkan, Profile::ComputeOnly)
+            });
+            assert_eq!(
+                backend,
+                ContractError::InvalidCombination(format!(
+                    "Metal provider cannot serve backend {:?}",
+                    BackendKind::Vulkan
+                ))
+            );
+            round_trip(&device);
+            let after_round_trip = state(&device);
+
+            let other = request_concrete(
+                DeviceRequest {
+                    backend: BACKEND,
+                    profile: Profile::ComputeOnly,
+                    ownership: DeviceOwnership::ProductIndependent,
+                },
+                Faults::default(),
+            )
+            .expect("request");
+            round_trip(&other);
+            assert_eq!(state(&device), after_round_trip);
+        }
+
+        // ERR-38
+        /// 識別子が取れない側がある同一 GPU の判定は、2 回とも同じ `DeviceIdentityMismatch` を返し、既存の device は変わらない。
+        #[cfg(feature = "ext-interop")]
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn an_undeterminable_same_gpu_check_repeats_and_leaves_the_live_device_untouched() {
+            use fandhe_silicon_core::error::IdentityMismatchReason;
+            use fandhe_silicon_core::interop::{PhysicalGpuId, check_same_physical_gpu};
+
+            let device = new_device();
+            seed_pool(&device);
+            let own = device.physical_gpu_id();
+            assert!(own.is_none());
+            let other = PhysicalGpuId {
+                device_uuid: [7; 16],
+                driver_uuid: Some([9; 16]),
+            };
+            let expected = ContractError::DeviceIdentityMismatch {
+                reason: IdentityMismatchReason::Undeterminable,
+            };
+            let own_ref = own.as_ref();
+            let other_ref = Some(&other);
+            assert_eq!(
+                rejected_twice(&device, || check_same_physical_gpu(own_ref, other_ref)
+                    .err()),
+                expected
+            );
+            assert_eq!(
+                rejected_twice(&device, || check_same_physical_gpu(other_ref, own_ref)
+                    .err()),
+                expected
+            );
+            assert_eq!(
+                rejected_twice(&device, || check_same_physical_gpu(own_ref, own_ref).err()),
+                expected
+            );
+            round_trip(&device);
+        }
+    }
+
     /// 実際のロストとして扱う値の表が Metal の定数と同じ値であることの固定（TASK-192。device に触らない）。
     #[cfg(test)]
     mod loss_code_constant_tests {

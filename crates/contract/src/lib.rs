@@ -260,6 +260,10 @@ mod cuda_ptx_reproduce_device_tests;
 ))]
 mod cuda_dispatch_checked_device_tests;
 
+// Rust のソースから `&str` の raw 文字列リテラルを取り出す純粋な関数の単体試験（TASK-527 のポインタ）。
+#[cfg(all(test, feature = "test-support", not(target_arch = "wasm32")))]
+mod cuda_kernel_literals_pure_tests;
+
 // 試験用の device で submit から poll と CPU の参照の一致までを流す単体試験（TASK-642 のポインタ）。
 #[cfg(all(test, feature = "test-support"))]
 mod stub_flow_tests;
