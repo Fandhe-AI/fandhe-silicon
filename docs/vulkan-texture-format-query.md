@@ -899,3 +899,37 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics,test-su
 ```
 
 device の試験のファイルは、どちらの feature の組でも `0 passed; 0 failed; 13 ignored` と数えられる。
+
+## 完了の条件の確かめ（TASK-1328 の 6/6）
+
+記録の正は private spec 側にある（TASK-1328。ポインタのみ）。
+
+時点のコミット: `ba7b6253`
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| 1 | 表の深度・ステンシル 5 鍵の行 | 下の `grep -cE`（表の全体は、マクロの行と `FeatureRow { … }` の直書きの行の和） | `5`（表の全体は `109` + `8` = `117`） |
+| 2 | 5 行の候補と形式の選びの単体試験 | `cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --lib -- depth_stencil selection_follows single_candidate` | `8 passed; 0 failed; 0 ignored` |
+| 3 | device に触らない単体試験 | `cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --lib -- format_query capability_of_ texture` | `103 passed; 0 failed; 0 ignored` |
+| 4 | `backend-vulkan` だけの組の単体試験 | `cargo test -p fandhe-silicon-contract --features backend-vulkan --lib -- format_query texture` | `86 passed; 0 failed; 0 ignored` |
+| 5 | 5 鍵の device の要る試験 | `cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --test backend_vulkan_texture_format_query`・`--features backend-vulkan,graphics,test-support` の同じ試験 | どちらも `0 passed; 0 failed; 13 ignored` |
+| 6 | unsafe の個数の試験 | `cargo test -p fandhe-silicon-contract --features backend-vulkan --test backend_vulkan_unsafe_count` | `1 passed; 0 failed` |
+| 7 | 依存の差と `deps-approved.toml` | `git diff --stat b806d398^ ba7b6253 -- Cargo.lock deps-approved.toml Cargo.toml crates/contract/Cargo.toml`・`make deps-check` | 差は空・終了コード 0 |
+| 8 | 4/6 の試験を含む main の push の CI | `gh run view 48821555201 --json conclusion,headSha,event,headBranch`・`git merge-base --is-ancestor ba7b6253 <headSha>` | `success`・headSha `ba7b6253a2fbedef4c7b73b09ef1b1e109b42115`・event `push`・headBranch `main`・祖先の確かめは終了コード 0 |
+
+device の要る試験は `--ignored` を付けずに流したので、`ignored` と数えられるだけで走っていない。`test result:` の `passed` は走って通った本数、`ignored` は走っていない本数を表す。
+
+```text
+$ grep -cE 'feature: TEXFORMAT_(STENCIL8|DEPTH16_UNORM|DEPTH24_PLUS|DEPTH24_PLUS_STENCIL8|DEPTH32_FLOAT_STENCIL8),' crates/contract/src/backend_vulkan/format_query.rs
+5
+$ grep -cE '^    ([a-z0-9_]+_)?row!\(' crates/contract/src/backend_vulkan/format_query.rs
+109
+$ grep -cE '^    FeatureRow \{$' crates/contract/src/backend_vulkan/format_query.rs
+8
+$ cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --test backend_vulkan_texture_format_query 2>&1 | grep -oE '^test [a-z0-9_:]+ \.\.\. ignored' | wc -l
+13
+$ cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics,test-support --test backend_vulkan_texture_format_query 2>&1 | grep -oE '^test [a-z0-9_:]+ \.\.\. ignored' | wc -l
+13
+$ gh run view 48821555201 --json conclusion,headSha,event,headBranch
+{"conclusion":"success","event":"push","headBranch":"main","headSha":"ba7b6253a2fbedef4c7b73b09ef1b1e109b42115"}
+```
