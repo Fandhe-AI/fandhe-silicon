@@ -2,9 +2,10 @@
 //!
 //! 形式の鍵は機能の鍵の一覧と別の一覧なので、別の表 `TEXTURE_FORMAT_TABLE` で答える。値は `request` の中で 1 回だけ捕捉した
 //! optimal tiling の形式特性と表だけから決め、`query` は下位の API を呼ばない。
-//! BC 系の行は形式特性を読まず、物理 device の機能 `textureCompressionBC` の真偽から決める。
+//! BC・ETC2・EAC・ASTC（`Unorm`・`UnormSrgb`）の行は形式特性を読まず、物理 device の機能
+//! `textureCompressionBC`・`textureCompressionETC2`・`textureCompressionASTC_LDR` の真偽から決める。
 //!
-//! spec との対応: TASK-1322・TASK-1323・TASK-1324・TASK-1326（ポインタ表記。説明は `docs/vulkan-texture-format-query.md`）。
+//! spec との対応: TASK-1322・TASK-1323・TASK-1324・TASK-1326・TASK-1327（ポインタ表記。説明は `docs/vulkan-texture-format-query.md`）。
 
 use ash::vk;
 use fandhe_silicon_core::capability::{
@@ -13,11 +14,24 @@ use fandhe_silicon_core::capability::{
 use fandhe_silicon_core::capability_table::{FeatureRow, find_row};
 use fandhe_silicon_core::error::UnsupportedReason;
 use fandhe_silicon_core::texture_format_key::{
-    TEXFORMAT_BC1_RGBA_UNORM, TEXFORMAT_BC1_RGBA_UNORM_SRGB, TEXFORMAT_BC2_RGBA_UNORM,
-    TEXFORMAT_BC2_RGBA_UNORM_SRGB, TEXFORMAT_BC3_RGBA_UNORM, TEXFORMAT_BC3_RGBA_UNORM_SRGB,
-    TEXFORMAT_BC4_R_SNORM, TEXFORMAT_BC4_R_UNORM, TEXFORMAT_BC5_RG_SNORM, TEXFORMAT_BC5_RG_UNORM,
-    TEXFORMAT_BC6H_RGB_FLOAT, TEXFORMAT_BC6H_RGB_UFLOAT, TEXFORMAT_BC7_RGBA_UNORM,
-    TEXFORMAT_BC7_RGBA_UNORM_SRGB, TEXFORMAT_BGRA8_UNORM, TEXFORMAT_BGRA8_UNORM_SRGB,
+    TEXFORMAT_ASTC_B4X4_UNORM, TEXFORMAT_ASTC_B4X4_UNORM_SRGB, TEXFORMAT_ASTC_B5X4_UNORM,
+    TEXFORMAT_ASTC_B5X4_UNORM_SRGB, TEXFORMAT_ASTC_B5X5_UNORM, TEXFORMAT_ASTC_B5X5_UNORM_SRGB,
+    TEXFORMAT_ASTC_B6X5_UNORM, TEXFORMAT_ASTC_B6X5_UNORM_SRGB, TEXFORMAT_ASTC_B6X6_UNORM,
+    TEXFORMAT_ASTC_B6X6_UNORM_SRGB, TEXFORMAT_ASTC_B8X5_UNORM, TEXFORMAT_ASTC_B8X5_UNORM_SRGB,
+    TEXFORMAT_ASTC_B8X6_UNORM, TEXFORMAT_ASTC_B8X6_UNORM_SRGB, TEXFORMAT_ASTC_B8X8_UNORM,
+    TEXFORMAT_ASTC_B8X8_UNORM_SRGB, TEXFORMAT_ASTC_B10X5_UNORM, TEXFORMAT_ASTC_B10X5_UNORM_SRGB,
+    TEXFORMAT_ASTC_B10X6_UNORM, TEXFORMAT_ASTC_B10X6_UNORM_SRGB, TEXFORMAT_ASTC_B10X8_UNORM,
+    TEXFORMAT_ASTC_B10X8_UNORM_SRGB, TEXFORMAT_ASTC_B10X10_UNORM, TEXFORMAT_ASTC_B10X10_UNORM_SRGB,
+    TEXFORMAT_ASTC_B12X10_UNORM, TEXFORMAT_ASTC_B12X10_UNORM_SRGB, TEXFORMAT_ASTC_B12X12_UNORM,
+    TEXFORMAT_ASTC_B12X12_UNORM_SRGB, TEXFORMAT_BC1_RGBA_UNORM, TEXFORMAT_BC1_RGBA_UNORM_SRGB,
+    TEXFORMAT_BC2_RGBA_UNORM, TEXFORMAT_BC2_RGBA_UNORM_SRGB, TEXFORMAT_BC3_RGBA_UNORM,
+    TEXFORMAT_BC3_RGBA_UNORM_SRGB, TEXFORMAT_BC4_R_SNORM, TEXFORMAT_BC4_R_UNORM,
+    TEXFORMAT_BC5_RG_SNORM, TEXFORMAT_BC5_RG_UNORM, TEXFORMAT_BC6H_RGB_FLOAT,
+    TEXFORMAT_BC6H_RGB_UFLOAT, TEXFORMAT_BC7_RGBA_UNORM, TEXFORMAT_BC7_RGBA_UNORM_SRGB,
+    TEXFORMAT_BGRA8_UNORM, TEXFORMAT_BGRA8_UNORM_SRGB, TEXFORMAT_EAC_R11_SNORM,
+    TEXFORMAT_EAC_R11_UNORM, TEXFORMAT_EAC_RG11_SNORM, TEXFORMAT_EAC_RG11_UNORM,
+    TEXFORMAT_ETC2_RGB8_A1_UNORM, TEXFORMAT_ETC2_RGB8_A1_UNORM_SRGB, TEXFORMAT_ETC2_RGB8_UNORM,
+    TEXFORMAT_ETC2_RGB8_UNORM_SRGB, TEXFORMAT_ETC2_RGBA8_UNORM, TEXFORMAT_ETC2_RGBA8_UNORM_SRGB,
     TEXFORMAT_R8_SINT, TEXFORMAT_R8_SNORM, TEXFORMAT_R8_UINT, TEXFORMAT_R8_UNORM,
     TEXFORMAT_R16_FLOAT, TEXFORMAT_R16_SINT, TEXFORMAT_R16_SNORM, TEXFORMAT_R16_UINT,
     TEXFORMAT_R16_UNORM, TEXFORMAT_R32_FLOAT, TEXFORMAT_R32_SINT, TEXFORMAT_R32_UINT,
@@ -47,6 +61,10 @@ pub(super) enum FormatRule {
 pub(super) struct CompressionFeatures {
     /// `textureCompressionBC`。
     pub(super) bc: bool,
+    /// `textureCompressionETC2`（ETC2・EAC の行が読む）。
+    pub(super) etc2: bool,
+    /// `textureCompressionASTC_LDR`（ASTC の `Unorm`・`UnormSrgb` の行が読む）。
+    pub(super) astc_ldr: bool,
 }
 
 /// 圧縮形式の行が読む機能の種類。
@@ -54,6 +72,10 @@ pub(super) struct CompressionFeatures {
 pub(super) enum CompressionKind {
     /// `textureCompressionBC`。
     Bc,
+    /// `textureCompressionETC2`。
+    Etc2,
+    /// `textureCompressionASTC_LDR`。
+    AstcLdr,
 }
 
 /// 物理 device の機能から圧縮形式の機能の真偽を作る純粋な関数。`open_device` から呼ばれる。
@@ -62,6 +84,8 @@ pub(super) fn compression_features_of(
 ) -> CompressionFeatures {
     CompressionFeatures {
         bc: supported.texture_compression_bc == vk::TRUE,
+        etc2: supported.texture_compression_etc2 == vk::TRUE,
+        astc_ldr: supported.texture_compression_astc_ldr == vk::TRUE,
     }
 }
 
@@ -76,12 +100,38 @@ const SOURCE: &str =
 /// BC 系の行の `source`。
 const BC_SOURCE: &str = "Vulkan: vkGetPhysicalDeviceFeatures (textureCompressionBC)";
 
+/// ETC2・EAC の行の `source`。
+const ETC2_SOURCE: &str = "Vulkan: vkGetPhysicalDeviceFeatures (textureCompressionETC2)";
+
+/// ASTC の LDR の行の `source`。
+const ASTC_LDR_SOURCE: &str = "Vulkan: vkGetPhysicalDeviceFeatures (textureCompressionASTC_LDR)";
+
 macro_rules! bc_row {
     ($key:expr) => {
         FeatureRow {
             feature: $key,
             rule: FormatRule::Compression(CompressionKind::Bc),
             source: BC_SOURCE,
+        }
+    };
+}
+
+macro_rules! etc2_row {
+    ($key:expr) => {
+        FeatureRow {
+            feature: $key,
+            rule: FormatRule::Compression(CompressionKind::Etc2),
+            source: ETC2_SOURCE,
+        }
+    };
+}
+
+macro_rules! astc_ldr_row {
+    ($key:expr) => {
+        FeatureRow {
+            feature: $key,
+            rule: FormatRule::Compression(CompressionKind::AstcLdr),
+            source: ASTC_LDR_SOURCE,
         }
     };
 }
@@ -96,8 +146,8 @@ macro_rules! row {
     };
 }
 
-/// 8 ビット系 15 形式・16 ビット系 15 形式・32 ビット系 9 形式・詰め形式 4 形式・BC 系 14 形式の行。
-pub(super) static TEXTURE_FORMAT_TABLE: [FeatureRow<FormatRule>; 57] = [
+/// 8 ビット系 15 形式・16 ビット系 15 形式・32 ビット系 9 形式・詰め形式 4 形式・BC 系 14 形式・ETC2・EAC 10 形式・ASTC の `Unorm`・`UnormSrgb` 28 鍵の行。
+pub(super) static TEXTURE_FORMAT_TABLE: [FeatureRow<FormatRule>; 95] = [
     row!(TEXFORMAT_R8_UNORM, vk::Format::R8_UNORM),
     row!(TEXFORMAT_R8_SNORM, vk::Format::R8_SNORM),
     row!(TEXFORMAT_R8_UINT, vk::Format::R8_UINT),
@@ -161,6 +211,44 @@ pub(super) static TEXTURE_FORMAT_TABLE: [FeatureRow<FormatRule>; 57] = [
     bc_row!(TEXFORMAT_BC6H_RGB_FLOAT),
     bc_row!(TEXFORMAT_BC7_RGBA_UNORM),
     bc_row!(TEXFORMAT_BC7_RGBA_UNORM_SRGB),
+    etc2_row!(TEXFORMAT_ETC2_RGB8_UNORM),
+    etc2_row!(TEXFORMAT_ETC2_RGB8_UNORM_SRGB),
+    etc2_row!(TEXFORMAT_ETC2_RGB8_A1_UNORM),
+    etc2_row!(TEXFORMAT_ETC2_RGB8_A1_UNORM_SRGB),
+    etc2_row!(TEXFORMAT_ETC2_RGBA8_UNORM),
+    etc2_row!(TEXFORMAT_ETC2_RGBA8_UNORM_SRGB),
+    etc2_row!(TEXFORMAT_EAC_R11_UNORM),
+    etc2_row!(TEXFORMAT_EAC_R11_SNORM),
+    etc2_row!(TEXFORMAT_EAC_RG11_UNORM),
+    etc2_row!(TEXFORMAT_EAC_RG11_SNORM),
+    astc_ldr_row!(TEXFORMAT_ASTC_B4X4_UNORM),
+    astc_ldr_row!(TEXFORMAT_ASTC_B4X4_UNORM_SRGB),
+    astc_ldr_row!(TEXFORMAT_ASTC_B5X4_UNORM),
+    astc_ldr_row!(TEXFORMAT_ASTC_B5X4_UNORM_SRGB),
+    astc_ldr_row!(TEXFORMAT_ASTC_B5X5_UNORM),
+    astc_ldr_row!(TEXFORMAT_ASTC_B5X5_UNORM_SRGB),
+    astc_ldr_row!(TEXFORMAT_ASTC_B6X5_UNORM),
+    astc_ldr_row!(TEXFORMAT_ASTC_B6X5_UNORM_SRGB),
+    astc_ldr_row!(TEXFORMAT_ASTC_B6X6_UNORM),
+    astc_ldr_row!(TEXFORMAT_ASTC_B6X6_UNORM_SRGB),
+    astc_ldr_row!(TEXFORMAT_ASTC_B8X5_UNORM),
+    astc_ldr_row!(TEXFORMAT_ASTC_B8X5_UNORM_SRGB),
+    astc_ldr_row!(TEXFORMAT_ASTC_B8X6_UNORM),
+    astc_ldr_row!(TEXFORMAT_ASTC_B8X6_UNORM_SRGB),
+    astc_ldr_row!(TEXFORMAT_ASTC_B8X8_UNORM),
+    astc_ldr_row!(TEXFORMAT_ASTC_B8X8_UNORM_SRGB),
+    astc_ldr_row!(TEXFORMAT_ASTC_B10X5_UNORM),
+    astc_ldr_row!(TEXFORMAT_ASTC_B10X5_UNORM_SRGB),
+    astc_ldr_row!(TEXFORMAT_ASTC_B10X6_UNORM),
+    astc_ldr_row!(TEXFORMAT_ASTC_B10X6_UNORM_SRGB),
+    astc_ldr_row!(TEXFORMAT_ASTC_B10X8_UNORM),
+    astc_ldr_row!(TEXFORMAT_ASTC_B10X8_UNORM_SRGB),
+    astc_ldr_row!(TEXFORMAT_ASTC_B10X10_UNORM),
+    astc_ldr_row!(TEXFORMAT_ASTC_B10X10_UNORM_SRGB),
+    astc_ldr_row!(TEXFORMAT_ASTC_B12X10_UNORM),
+    astc_ldr_row!(TEXFORMAT_ASTC_B12X10_UNORM_SRGB),
+    astc_ldr_row!(TEXFORMAT_ASTC_B12X12_UNORM),
+    astc_ldr_row!(TEXFORMAT_ASTC_B12X12_UNORM_SRGB),
 ];
 
 /// 保持できる形式の数の上限。表の行数と同じ。
@@ -246,7 +334,7 @@ fn not_captured() -> CapabilityQuery {
 }
 
 /// 形式の鍵の値。表に行の無い鍵は `None`。形式特性の行は、捕捉が無い、または捕捉にその形式が無ければ `S0`。
-/// 圧縮形式の行は、機能の捕捉が無ければ `S0`。`vulkan_capability_of` から呼ばれる。下位の API を呼ばない。
+/// 圧縮形式の行は、機能の捕捉が無ければ `S0`。同じ機能に結んだ鍵は同じ値を返す。`vulkan_capability_of` から呼ばれる。下位の API を呼ばない。
 pub(super) fn format_query_of(
     formats: Option<&FormatSnapshot>,
     compression: Option<CompressionFeatures>,
@@ -260,8 +348,12 @@ pub(super) fn format_query_of(
             }
             None => not_captured(),
         },
-        FormatRule::Compression(CompressionKind::Bc) => match compression {
-            Some(c) => runtime_value(c.bc),
+        FormatRule::Compression(kind) => match compression {
+            Some(c) => runtime_value(match kind {
+                CompressionKind::Bc => c.bc,
+                CompressionKind::Etc2 => c.etc2,
+                CompressionKind::AstcLdr => c.astc_ldr,
+            }),
             None => not_captured(),
         },
     })
@@ -463,6 +555,15 @@ mod tests {
         all
     }
 
+    /// 3 つの機能を同じ値にした組。
+    fn all_features(on: bool) -> CompressionFeatures {
+        CompressionFeatures {
+            bc: on,
+            etc2: on,
+            astc_ldr: on,
+        }
+    }
+
     fn s0() -> CapabilityQuery {
         CapabilityQuery {
             level: CapabilityLevel::S0,
@@ -487,6 +588,60 @@ mod tests {
         }
     }
 
+    /// ETC2・EAC の 10 鍵。
+    fn etc2_keys() -> Vec<FeatureId> {
+        use fandhe_silicon_core::texture_format_key as k;
+        [
+            k::TEXFORMAT_ETC2_RGB8_UNORM,
+            k::TEXFORMAT_ETC2_RGB8_UNORM_SRGB,
+            k::TEXFORMAT_ETC2_RGB8_A1_UNORM,
+            k::TEXFORMAT_ETC2_RGB8_A1_UNORM_SRGB,
+            k::TEXFORMAT_ETC2_RGBA8_UNORM,
+            k::TEXFORMAT_ETC2_RGBA8_UNORM_SRGB,
+            k::TEXFORMAT_EAC_R11_UNORM,
+            k::TEXFORMAT_EAC_R11_SNORM,
+            k::TEXFORMAT_EAC_RG11_UNORM,
+            k::TEXFORMAT_EAC_RG11_SNORM,
+        ]
+        .to_vec()
+    }
+
+    /// ASTC の `Unorm`・`UnormSrgb` の 28 鍵。
+    fn astc_ldr_keys() -> Vec<FeatureId> {
+        use fandhe_silicon_core::texture_format_key as k;
+        [
+            k::TEXFORMAT_ASTC_B4X4_UNORM,
+            k::TEXFORMAT_ASTC_B4X4_UNORM_SRGB,
+            k::TEXFORMAT_ASTC_B5X4_UNORM,
+            k::TEXFORMAT_ASTC_B5X4_UNORM_SRGB,
+            k::TEXFORMAT_ASTC_B5X5_UNORM,
+            k::TEXFORMAT_ASTC_B5X5_UNORM_SRGB,
+            k::TEXFORMAT_ASTC_B6X5_UNORM,
+            k::TEXFORMAT_ASTC_B6X5_UNORM_SRGB,
+            k::TEXFORMAT_ASTC_B6X6_UNORM,
+            k::TEXFORMAT_ASTC_B6X6_UNORM_SRGB,
+            k::TEXFORMAT_ASTC_B8X5_UNORM,
+            k::TEXFORMAT_ASTC_B8X5_UNORM_SRGB,
+            k::TEXFORMAT_ASTC_B8X6_UNORM,
+            k::TEXFORMAT_ASTC_B8X6_UNORM_SRGB,
+            k::TEXFORMAT_ASTC_B8X8_UNORM,
+            k::TEXFORMAT_ASTC_B8X8_UNORM_SRGB,
+            k::TEXFORMAT_ASTC_B10X5_UNORM,
+            k::TEXFORMAT_ASTC_B10X5_UNORM_SRGB,
+            k::TEXFORMAT_ASTC_B10X6_UNORM,
+            k::TEXFORMAT_ASTC_B10X6_UNORM_SRGB,
+            k::TEXFORMAT_ASTC_B10X8_UNORM,
+            k::TEXFORMAT_ASTC_B10X8_UNORM_SRGB,
+            k::TEXFORMAT_ASTC_B10X10_UNORM,
+            k::TEXFORMAT_ASTC_B10X10_UNORM_SRGB,
+            k::TEXFORMAT_ASTC_B12X10_UNORM,
+            k::TEXFORMAT_ASTC_B12X10_UNORM_SRGB,
+            k::TEXFORMAT_ASTC_B12X12_UNORM,
+            k::TEXFORMAT_ASTC_B12X12_UNORM_SRGB,
+        ]
+        .to_vec()
+    }
+
     #[test]
     fn table_keys_are_the_listed_formats() {
         use std::collections::HashSet;
@@ -501,11 +656,13 @@ mod tests {
         assert_eq!(expected.len(), 43);
         assert_eq!(bc.len(), 14);
         expected.extend(bc);
+        expected.extend(etc2_keys());
+        expected.extend(astc_ldr_keys());
         let listed: HashSet<FeatureId> = TEXTURE_FORMAT_TABLE.iter().map(|r| r.feature).collect();
-        assert_eq!(TEXTURE_FORMAT_TABLE.len(), 57);
+        assert_eq!(TEXTURE_FORMAT_TABLE.len(), 95);
         assert_eq!(sixteen.len(), 15);
         assert_eq!(wide.len(), 13);
-        assert_eq!(expected.len(), 57);
+        assert_eq!(expected.len(), 95);
         assert!(listed == expected);
         for key in sixteen.iter().chain(wide.iter()) {
             let count = TEXTURE_FORMAT_TABLE
@@ -662,11 +819,7 @@ mod tests {
             Some(capture(vk::FormatFeatureFlags::SAMPLED_IMAGE)),
             Some(capture(vk::FormatFeatureFlags::BLIT_SRC)),
         ];
-        let compressions = [
-            None,
-            Some(CompressionFeatures { bc: true }),
-            Some(CompressionFeatures { bc: false }),
-        ];
+        let compressions = [None, Some(all_features(true)), Some(all_features(false))];
         for state in &states {
             for compression in compressions {
                 let result = check_table_queries(
@@ -1080,8 +1233,8 @@ mod tests {
 
     #[test]
     fn bc_values_follow_the_feature_only() {
-        let yes = Some(CompressionFeatures { bc: true });
-        let no = Some(CompressionFeatures { bc: false });
+        let yes = Some(all_features(true));
+        let no = Some(all_features(false));
         let with = capture(vk::FormatFeatureFlags::SAMPLED_IMAGE);
         let without = capture(vk::FormatFeatureFlags::empty());
         for key in bc_keys() {
@@ -1102,26 +1255,31 @@ mod tests {
         assert_eq!(table_formats().count(), 43);
         let bc_rows = TEXTURE_FORMAT_TABLE
             .iter()
-            .filter(|r| matches!(r.rule, FormatRule::Compression(_)))
+            .filter(|r| r.rule == FormatRule::Compression(CompressionKind::Bc))
             .count();
         assert_eq!(bc_rows, 14);
     }
 
     #[test]
     fn compression_features_follow_the_physical_feature() {
-        let on = vk::PhysicalDeviceFeatures {
-            texture_compression_bc: vk::TRUE,
-            ..Default::default()
-        };
-        let off = vk::PhysicalDeviceFeatures::default();
-        assert_eq!(
-            compression_features_of(&on),
-            CompressionFeatures { bc: true }
-        );
-        assert_eq!(
-            compression_features_of(&off),
-            CompressionFeatures { bc: false }
-        );
+        for (bc, etc2, astc_ldr) in [
+            (false, false, false),
+            (true, false, false),
+            (false, true, false),
+            (false, false, true),
+            (true, true, true),
+        ] {
+            let physical = vk::PhysicalDeviceFeatures {
+                texture_compression_bc: vk::Bool32::from(bc),
+                texture_compression_etc2: vk::Bool32::from(etc2),
+                texture_compression_astc_ldr: vk::Bool32::from(astc_ldr),
+                ..Default::default()
+            };
+            assert_eq!(
+                compression_features_of(&physical),
+                CompressionFeatures { bc, etc2, astc_ldr }
+            );
+        }
     }
 
     #[test]
@@ -1176,8 +1334,8 @@ mod tests {
         let keys = bc_keys();
         for (compression, expected) in [
             (None, s0()),
-            (Some(CompressionFeatures { bc: true }), s2()),
-            (Some(CompressionFeatures { bc: false }), unsupported()),
+            (Some(all_features(true)), s2()),
+            (Some(all_features(false)), unsupported()),
         ] {
             for formats in &snapshots {
                 let first = format_query_of(formats.as_ref(), compression, keys[0]);
@@ -1211,11 +1369,7 @@ mod tests {
             Some(capture(vk::FormatFeatureFlags::SAMPLED_IMAGE)),
             Some(capture(vk::FormatFeatureFlags::BLIT_SRC)),
         ];
-        let compressions = [
-            None,
-            Some(CompressionFeatures { bc: true }),
-            Some(CompressionFeatures { bc: false }),
-        ];
+        let compressions = [None, Some(all_features(true)), Some(all_features(false))];
         for compression in compressions {
             for state in &formats {
                 let result =
@@ -1247,10 +1401,7 @@ mod tests {
             .collect();
         for formats in &snapshots {
             let formats = formats.as_ref();
-            for compression in [
-                Some(CompressionFeatures { bc: true }),
-                Some(CompressionFeatures { bc: false }),
-            ] {
+            for compression in [Some(all_features(true)), Some(all_features(false))] {
                 let mut sampled = 0;
                 for row in sampled_rows() {
                     assert_eq!(
@@ -1264,6 +1415,81 @@ mod tests {
                 assert_eq!(sampled, 43);
                 for &key in unlisted.iter().chain([&FEATURE_SUBGROUP]) {
                     assert_eq!(format_query_of(formats, compression, key), None, "{key:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn etc2_and_eac_rows_are_the_ten_keys() {
+        use fandhe_silicon_core::texture_format_key::TEXTURE_FORMAT_QUERY_KEYS;
+        use std::collections::HashSet;
+        let keys = etc2_keys();
+        let set: HashSet<FeatureId> = keys.iter().copied().collect();
+        assert_eq!(set.len(), 10);
+        let rows: Vec<FeatureId> = TEXTURE_FORMAT_TABLE
+            .iter()
+            .filter(|r| r.rule == FormatRule::Compression(CompressionKind::Etc2))
+            .map(|r| r.feature)
+            .collect();
+        assert_eq!(rows.len(), 10);
+        assert!(rows.iter().copied().collect::<HashSet<_>>() == set);
+        for key in keys {
+            assert!(TEXTURE_FORMAT_QUERY_KEYS.contains(&key), "{key:?}");
+        }
+    }
+
+    #[test]
+    fn astc_ldr_rows_are_the_twenty_eight_keys() {
+        use fandhe_silicon_core::texture_format_key::{self as k, TEXTURE_FORMAT_QUERY_KEYS};
+        use std::collections::HashSet;
+        let keys = astc_ldr_keys();
+        let set: HashSet<FeatureId> = keys.iter().copied().collect();
+        assert_eq!(set.len(), 28);
+        let rows: Vec<FeatureId> = TEXTURE_FORMAT_TABLE
+            .iter()
+            .filter(|r| r.rule == FormatRule::Compression(CompressionKind::AstcLdr))
+            .map(|r| r.feature)
+            .collect();
+        assert_eq!(rows.len(), 28);
+        assert!(rows.iter().copied().collect::<HashSet<_>>() == set);
+        for key in keys {
+            assert!(TEXTURE_FORMAT_QUERY_KEYS.contains(&key), "{key:?}");
+        }
+        assert!(find_row(&TEXTURE_FORMAT_TABLE, k::TEXFORMAT_ASTC_B4X4_HDR).is_none());
+    }
+
+    #[test]
+    fn etc2_and_astc_ldr_values_follow_their_own_feature() {
+        let with = capture(vk::FormatFeatureFlags::SAMPLED_IMAGE);
+        let without = capture(vk::FormatFeatureFlags::empty());
+        let groups = [
+            (CompressionKind::Bc, bc_keys()),
+            (CompressionKind::Etc2, etc2_keys()),
+            (CompressionKind::AstcLdr, astc_ldr_keys()),
+        ];
+        for mask in 0..8u8 {
+            let c = CompressionFeatures {
+                bc: mask & 1 != 0,
+                etc2: mask & 2 != 0,
+                astc_ldr: mask & 4 != 0,
+            };
+            for (kind, keys) in &groups {
+                let on = match kind {
+                    CompressionKind::Bc => c.bc,
+                    CompressionKind::Etc2 => c.etc2,
+                    CompressionKind::AstcLdr => c.astc_ldr,
+                };
+                let expected = if on { s2() } else { unsupported() };
+                for &key in keys {
+                    for formats in [None, Some(&with), Some(&without)] {
+                        assert_eq!(
+                            format_query_of(formats, Some(c), key),
+                            Some(expected),
+                            "{key:?}"
+                        );
+                        assert_eq!(format_query_of(formats, None, key), Some(s0()), "{key:?}");
+                    }
                 }
             }
         }

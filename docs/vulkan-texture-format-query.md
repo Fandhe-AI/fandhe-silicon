@@ -437,3 +437,56 @@ $ cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support -
 $ gh run view 48745941146 --json conclusion,headSha,event,headBranch
 {"conclusion":"success","event":"push","headBranch":"main","headSha":"de398c2e7fc9f25cd99b9e1a8ff6b58c35558f7f"}
 ```
+
+## ETC2・EAC 10 形式と ASTC の LDR 28 鍵の行と機能の有効化（TASK-1327 の 2/6）
+
+ETC2・EAC の 10 鍵（`texformat:Etc2Rgb8Unorm`・`Etc2Rgb8UnormSrgb`・`Etc2Rgb8A1Unorm`・`Etc2Rgb8A1UnormSrgb`・`Etc2Rgba8Unorm`・`Etc2Rgba8UnormSrgb`・`EacR11Unorm`・`EacR11Snorm`・`EacRg11Unorm`・`EacRg11Snorm`）と、ASTC の 14 ブロックそれぞれの `Unorm`・`UnormSrgb` の 28 鍵（`texformat:Astc.B4x4.Unorm` から `Astc.B12x12.UnormSrgb`）の行を、別の表 `TEXTURE_FORMAT_TABLE`（95 行）に足した。
+
+### 値の決め方
+
+値は物理 device の機能だけで決め、形式特性は読まない。機能の値は `open_device` が既に呼ぶ `vkGetPhysicalDeviceFeatures` の結果から取るので、下位の呼び出しは増えない。
+
+| 鍵 | 読む機能 |
+| -- | -------- |
+| ETC2 の 6 鍵・EAC の 4 鍵 | `textureCompressionETC2` |
+| ASTC の `Unorm`・`UnormSrgb` の 28 鍵 | `textureCompressionASTC_LDR` |
+
+| 状態 | 水準 | 理由 | 根拠 |
+| ---- | ---- | ---- | ---- |
+| 捕捉が無い | `S0` | なし | なし |
+| 機能が真 | `S2` | なし | `RuntimeApi` |
+| 機能が偽 | `Unsupported` | `NotSupported` | `RuntimeApi` |
+
+同じ機能に結んだ鍵は、同じ捕捉から同じ値を返す。
+
+### 部品
+
+| 部品 | 役割 |
+| ---- | ---- |
+| `CompressionFeatures`（欄 `etc2`・`astc_ldr`） | `bc` に並ぶ機能の真偽 |
+| `CompressionKind`（`Etc2`・`AstcLdr`） | 行が読む機能の種類 |
+| `compression_features_of` | 3 つの機能の真偽を物理 device の機能の組から写す |
+
+### 機能の有効化
+
+`EnabledFeatures`・`enabled_features`・`to_vk_features` は、物理 device が `textureCompressionETC2`・`textureCompressionASTC_LDR` に対応するときだけ、それぞれの機能を立てて `create_device` に渡す。立てる欄は物理 device が対応すると答えた欄の部分集合で、`create_device` の `// SAFETY:` の列挙を 4 欄に直した。unsafe の個数は変わらない。
+
+### device に触らない試験
+
+| 試験 | 確かめる内容 |
+| ---- | ------------ |
+| `etc2_and_eac_rows_are_the_ten_keys` | 規則が `Etc2` の行の鍵が 10 鍵と一致し、鍵の一覧にある |
+| `astc_ldr_rows_are_the_twenty_eight_keys` | 規則が `AstcLdr` の行の鍵が 28 鍵と一致し、`Hdr` の鍵は表に行を持たない |
+| `etc2_and_astc_ldr_values_follow_their_own_feature` | 3 つの機能の 8 通りで、各鍵が自分の機能だけに従い、捕捉なしで `S0` |
+| `compression_features_follow_the_physical_feature` | 3 つの機能が独立に写る |
+| `capability_of_returns_etc2_and_astc_ldr_values_from_their_features` | `vulkan_capability_of` 越しの 38 鍵の値 |
+| `enabled_features_follow_etc2_and_astc_ldr_support` | 2 機能の対応 4 通りでの有効化と、ほかの欄を立てないこと |
+
+直した試験: `table_keys_are_the_listed_formats`（行数 95）・`bc_rows_do_not_add_format_properties_reads`（規則が `Bc` の行に絞った）・`capability_of_returns_the_bc_values_from_the_compression_feature`（同）・`enabled_features_cover_the_four_support_combinations`（ETC2・ASTC の LDR の欄が物理 device の値で立つ）。
+
+確かめ方:
+
+```text
+cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --lib -- format_query capability_of_ enabled_features
+cargo test -p fandhe-silicon-contract --features backend-vulkan --test backend_vulkan_unsafe_count
+```
