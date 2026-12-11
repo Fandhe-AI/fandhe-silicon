@@ -1217,16 +1217,37 @@ struct AssemblyMarks {
     render: usize,
 }
 
-/// `i` が `::` で始まり、そのあと空白とコメントをはさんで `<` が続くか。`::` の中の 2 つの `:` の間は詰める。
-fn is_turbofish(s: &[u8], i: usize) -> bool {
-    s.get(i) == Some(&b':')
-        && s.get(i + 1) == Some(&b':')
-        && s.get(skip_ws_and_comments(s, i + 2)) == Some(&b'<')
+/// `i` が `::` で始まり、`<`〜対応する `>` の型引数を読み飛ばした先（空白・コメントは飛ばす）が `(` か。
+/// `::` の中の 2 つの `:` の間は詰める。型引数が閉じない、または `(` が続かない関数参照は偽。
+fn is_turbofish_call(s: &[u8], i: usize) -> bool {
+    if s.get(i) != Some(&b':') || s.get(i + 1) != Some(&b':') {
+        return false;
+    }
+    let mut p = skip_ws_and_comments(s, i + 2);
+    if s.get(p) != Some(&b'<') {
+        return false;
+    }
+    let mut depth = 0usize;
+    while p < s.len() {
+        match s[p] {
+            b'<' => depth += 1,
+            // `->` の `>` は閉じではない。
+            b'>' if p > 0 && s[p - 1] != b'-' => {
+                depth -= 1;
+                if depth == 0 {
+                    return s.get(skip_ws_and_comments(s, p + 1)) == Some(&b'(');
+                }
+            }
+            _ => {}
+        }
+        p += 1;
+    }
+    false
 }
 
 /// ソースのバイト列で 3 種の印を数える。panic しない。
 /// `format`・`concat` は識別子のあとに（空白をはさんで）`!` が続き、その次が `=` でないとき。
-/// `render_` で始まる識別子は、あとに `(` か `::<`（`::` と `<` の間の空白・コメントは読み飛ばす）が続き、直前の語が `fn` でないとき。
+/// `render_` で始まる識別子は、あとに `(` か `::<..>(`（`::` と `<` の間と型引数の閉じの後の空白・コメントは読み飛ばす。`(` が続かない関数参照は数えない）が続き、直前の語が `fn` でないとき。
 fn count_assembly_marks(source: &[u8]) -> AssemblyMarks {
     let s = source;
     let mut marks = AssemblyMarks::default();
@@ -1278,7 +1299,7 @@ fn count_assembly_marks(source: &[u8]) -> AssemblyMarks {
                 marks.concat += 1;
             } else if word.starts_with(b"render_")
                 && !after_fn
-                && (s.get(next) == Some(&b'(') || is_turbofish(s, next))
+                && (s.get(next) == Some(&b'(') || is_turbofish_call(s, next))
             {
                 marks.render += 1;
             }
@@ -2668,6 +2689,12 @@ const C: &str = r"c";
     }
 
     #[test]
+    fn marks_count_turbofish_only_when_called() {
+        let src = b"let f = render_x::<T>; let g = render_y::<Vec<T>> /* c */ (1); let h = render_z::<fn() -> u8>();";
+        assert_eq!(count_assembly_marks(src), marks(0, 0, 2));
+    }
+
+    #[test]
     fn marks_treat_raw_identifiers_as_one_token() {
         let defs = b"fn r#render_x() {} pub fn r#render_y<T>() {}";
         assert_eq!(count_assembly_marks(defs), AssemblyMarks::default());
@@ -2700,7 +2727,14 @@ const C: &str = r"c";
             let _ = count_assembly_marks(src);
         }
         assert_eq!(count_assembly_marks(b"render_a("), marks(0, 0, 1));
-        assert_eq!(count_assembly_marks(b"render_a::<"), marks(0, 0, 1));
+        assert_eq!(
+            count_assembly_marks(b"render_a::<"),
+            AssemblyMarks::default()
+        );
+        assert_eq!(
+            count_assembly_marks(b"render_a::<T>"),
+            AssemblyMarks::default()
+        );
     }
 
     // 名前の出現数の数え上げ。
