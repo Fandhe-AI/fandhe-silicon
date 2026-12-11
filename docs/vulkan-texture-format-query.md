@@ -543,3 +543,40 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --l
 cargo test -p fandhe-silicon-contract --features backend-vulkan,vulkan-shader-arith,fault-injection,test-support --lib -- shader_arith
 cargo test -p fandhe-silicon-contract --features backend-vulkan --test backend_vulkan_unsafe_count
 ```
+
+## ETC2・EAC・ASTC の値の試験（TASK-1327 の 4/6）
+
+ETC2・EAC 10 鍵と ASTC 42 鍵（LDR 28・Hdr 14）の値を、device に触らない単体試験と、公開の口だけを呼ぶ device の要る試験で確かめる。
+
+### device に触らない試験
+
+| 試験 | 確かめる内容 |
+| ---- | ------------ |
+| `etc2_and_eac_keys_are_the_ten_constants` | 10 形式と core の鍵の組が一致し、表に 1 行ずつで規則が `Etc2` |
+| `astc_keys_are_the_forty_two_core_constants_split_by_channel` | 42 鍵の集合が LDR 28 と Hdr 14 の和で重ならず、各組が 1 回ずつ現れ、channel と規則が対応する |
+| `astc_hdr_values_match_the_astc_hdr_field_in_every_state` | Hdr の 14 鍵の値が欄 `astc_hdr` だけで決まる |
+| `version_gates_reach_the_hdr_values` | 版の門と拡張の有無から取り出した捕捉を通しで当て、Hdr は門に、ETC2・LDR は物理 device の機能に従う |
+| `etc2_eac_astc_keys_pass_the_common_table_checks` | 52 行が `check_table_keys`・`check_table_queries` を圧縮の状態の全組で通る |
+| `existing_rows_keep_their_values_for_every_etc2_and_astc_state` | 形式特性の 43 行・BC・行の無い鍵の値が圧縮の状態で変わらない |
+| `capability_of_returns_astc_hdr_values_from_the_capture` | `vulkan_capability_of` 越しの Hdr の行の値 |
+| `hdr_extension_is_named_only_when_the_capture_needs_it` | 拡張名は捕捉が拡張を要るときだけ拡張の列に入る |
+| `enabled_features_follow_each_compression_field_independently` | 有効にする機能の欄が物理 device の同じ欄だけに従う |
+
+### device の要る試験
+
+| 試験 | 呼ぶ口 | 照らす値 |
+| ---- | ------ | -------- |
+| `etc2_eac_astc_format_keys_answer_one_value_per_feature`（`tests/backend_vulkan_texture_format_query.rs`） | `query`・`query_ex`・共通の枠の検査 | 52 鍵を機能ごとの 3 組に分け、組ごとに 1 つの値。ETC2・LDR は `S2` か `Unsupported`、Hdr は `S0` も加えた 3 通り。値は標準出力に出す |
+
+`#[ignore = "requires a Vulkan device"]` を付けてあり、device の無い環境では数えるだけで走らせない。テクスチャの作成は呼ばない。
+
+確かめ方:
+
+```text
+cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --lib -- format_query capability_of_ enabled_features device_extension_names hdr_extension
+cargo test -p fandhe-silicon-contract --features backend-vulkan --lib -- format_query
+cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --test backend_vulkan_texture_format_query
+cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics,test-support --test backend_vulkan_texture_format_query
+```
+
+device の試験のファイルは、どちらの feature の組でも `0 passed; 0 failed; 9 ignored` と数えられる。

@@ -8,6 +8,7 @@
 //! 正規化の 6 形式は値の形だけを照らして各値を出す。作成の試験は実効の版が 1.3 未満の device では落ちる。
 //! 32 ビット系・詰め形式 13 形式（TASK-1324 のポインタ）も同じ枠で照らし、13 形式とも 2D テクスチャの作成と突き合わせる。
 //! BC 系 14 形式（TASK-1326 のポインタ）も同じ枠で照らし、14 鍵が 1 つの値を返すことを確かめる。作成とは突き合わせない。
+//! ETC2・EAC 10 形式と ASTC 42 鍵（TASK-1327 のポインタ）も同じ枠で照らし、同じ機能に結んだ鍵が 1 つの値を返すことを確かめる。作成とは突き合わせない。
 //! `Profile::Graphics` は feature `graphics` を足したときだけ流す。
 #![cfg(not(target_arch = "wasm32"))]
 
@@ -22,7 +23,7 @@ use fandhe_silicon_core::error::{ContractError, UnsupportedReason};
 use fandhe_silicon_core::texture::{
     TextureDescriptor, TextureDimension, TextureExtent, TextureOps, TextureUsage,
 };
-use fandhe_silicon_core::texture_format::TextureFormat;
+use fandhe_silicon_core::texture_format::{AstcBlock, AstcChannel, TextureFormat};
 use fandhe_silicon_core::texture_format_key::{self as keys, TEXTURE_FORMAT_ROWS};
 use fandhe_silicon_core::texture_format_query_check::{
     check_rowless_texture_format_keys, check_texture_format_features, check_texture_format_queries,
@@ -531,6 +532,125 @@ fn bc_format_keys_answer_one_runtime_value() {
                 Some(CapabilityEvidence::RuntimeApi),
             ) => {}
             _ => panic!("{profile:?} {first:?}"),
+        }
+    }
+}
+
+/// ETC2・EAC 10 形式と形式の鍵の組。
+const ETC2_EAC: [(TextureFormat, FeatureId); 10] = [
+    (
+        TextureFormat::Etc2Rgb8Unorm,
+        keys::TEXFORMAT_ETC2_RGB8_UNORM,
+    ),
+    (
+        TextureFormat::Etc2Rgb8UnormSrgb,
+        keys::TEXFORMAT_ETC2_RGB8_UNORM_SRGB,
+    ),
+    (
+        TextureFormat::Etc2Rgb8A1Unorm,
+        keys::TEXFORMAT_ETC2_RGB8_A1_UNORM,
+    ),
+    (
+        TextureFormat::Etc2Rgb8A1UnormSrgb,
+        keys::TEXFORMAT_ETC2_RGB8_A1_UNORM_SRGB,
+    ),
+    (
+        TextureFormat::Etc2Rgba8Unorm,
+        keys::TEXFORMAT_ETC2_RGBA8_UNORM,
+    ),
+    (
+        TextureFormat::Etc2Rgba8UnormSrgb,
+        keys::TEXFORMAT_ETC2_RGBA8_UNORM_SRGB,
+    ),
+    (TextureFormat::EacR11Unorm, keys::TEXFORMAT_EAC_R11_UNORM),
+    (TextureFormat::EacR11Snorm, keys::TEXFORMAT_EAC_R11_SNORM),
+    (TextureFormat::EacRg11Unorm, keys::TEXFORMAT_EAC_RG11_UNORM),
+    (TextureFormat::EacRg11Snorm, keys::TEXFORMAT_EAC_RG11_SNORM),
+];
+
+/// ASTC のブロックと指定の channel の組の形式と鍵。鍵は機能一覧の行から引く。
+fn astc_pairs(channels: &[AstcChannel]) -> Vec<(TextureFormat, FeatureId)> {
+    let mut pairs = Vec::new();
+    for &block in AstcBlock::all() {
+        for &channel in channels {
+            let format = TextureFormat::Astc { block, channel };
+            let key = TEXTURE_FORMAT_ROWS
+                .iter()
+                .flat_map(|row| row.keys.iter())
+                .find(|k| k.format == format)
+                .unwrap_or_else(|| panic!("no key for {format:?}"))
+                .key;
+            pairs.push((format, key));
+        }
+    }
+    pairs
+}
+
+#[test]
+#[ignore = "requires a Vulkan device"]
+fn etc2_eac_astc_format_keys_answer_one_value_per_feature() {
+    let ldr = astc_pairs(&[AstcChannel::Unorm, AstcChannel::UnormSrgb]);
+    let hdr = astc_pairs(&[AstcChannel::Hdr]);
+    assert_eq!((ETC2_EAC.len(), ldr.len(), hdr.len()), (10, 28, 14));
+    for pairs in [&ETC2_EAC[..], &ldr[..], &hdr[..]] {
+        assert_pairs_match_rows(pairs);
+    }
+    let groups = [
+        ("etc2", &ETC2_EAC[..]),
+        ("astc-ldr", &ldr[..]),
+        ("astc-hdr", &hdr[..]),
+    ];
+    let all: Vec<FeatureId> = groups
+        .iter()
+        .flat_map(|(_, pairs)| pairs.iter().map(|&(_, key)| key))
+        .collect();
+    for profile in profiles() {
+        let device = new_device(profile);
+        assert_eq!(
+            check_texture_format_queries(device.as_ref(), &all),
+            Ok(()),
+            "{profile:?}"
+        );
+        assert_eq!(
+            check_texture_format_features(device.as_ref(), TEXTURE_FORMAT_ROWS),
+            Ok(()),
+            "{profile:?}"
+        );
+        assert_eq!(
+            check_rowless_texture_format_keys(device.as_ref()),
+            Ok(()),
+            "{profile:?}"
+        );
+        assert_eq!(
+            texture_format_keys_without_rows(device.as_ref(), &all),
+            Vec::<FeatureId>::new(),
+            "{profile:?}"
+        );
+        for (name, pairs) in groups {
+            let mut values = Vec::new();
+            for &(format, key) in pairs {
+                let q = device.query_ex(key);
+                assert_eq!(device.query(key), q.level, "{profile:?} {format:?}");
+                values.push((format, q));
+            }
+            let first = values[0].1;
+            for &(format, q) in &values {
+                assert_eq!(q, first, "{profile:?} {format:?}");
+            }
+            println!(
+                "{profile:?} {name}: level={:?} reason={:?} evidence={:?}",
+                first.level, first.unsupported_reason, first.evidence
+            );
+            match (first.level, first.unsupported_reason, first.evidence) {
+                (CapabilityLevel::S2, None, Some(CapabilityEvidence::RuntimeApi)) => {}
+                (
+                    CapabilityLevel::Unsupported,
+                    Some(UnsupportedReason::NotSupported),
+                    Some(CapabilityEvidence::RuntimeApi),
+                ) => {}
+                (CapabilityLevel::S0, None, None) if name == "astc-hdr" => {}
+                _ => panic!("{profile:?} {name} {first:?}"),
+            }
         }
     }
 }
