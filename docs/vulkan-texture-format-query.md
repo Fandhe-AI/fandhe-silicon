@@ -878,3 +878,24 @@ $ cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics,test-
 $ gh run view 48803201313 --json conclusion,headSha,event,headBranch
 {"conclusion":"success","event":"push","headBranch":"main","headSha":"2e113228c5ce82beba9bfd3a255e25ee4a3d43bf"}
 ```
+
+## 深度・ステンシルの問合せと作成の試験（TASK-1328 の 4/6）
+
+深度・ステンシル 5 鍵の値を、公開の口だけを呼ぶ device の要る試験で確かめる。試験は `tests/backend_vulkan_texture_format_query.rs` にあり、`ComputeOnly` と、feature `graphics` を足したときの `Graphics` の各プロファイルで流す。
+
+| 試験 | 呼ぶ口 | 照らす値 |
+| ---- | ------ | -------- |
+| `depth_stencil_format_keys_pass_the_common_frame` | `query`・`query_ex`・共通の枠の検査 | 5 鍵（`Stencil8`・`Depth16Unorm`・`Depth24Plus`・`Depth24PlusStencil8`・`Depth32FloatStencil8`）とも `S0`・`S2`・`Unsupported` のどれかで、理由と根拠が値ごとに決まった形。`query` の値は `query_ex` の値と同じ。値は標準出力に出す |
+| `depth_stencil_queries_match_2d_texture_creation` | `query_ex`・`create_texture`・`destroy_texture` | `Depth32FloatStencil8` を除く 4 形式で、用途 `RENDER_ATTACHMENT` の 4x4・1 mip・1 層・1 サンプルの 2D テクスチャを作る。値が `S2` なら作れて形式と次元が要求のとおりで、`Unsupported` なら `create_texture` の `Unsupported` を返す |
+| `depth_stencil_values_do_not_change_across_queries_and_creation` | `query_ex`・`query`・`create_texture`・`destroy_texture` | 同じ device で問合せを繰り返しても、作成を挟んでも、5 鍵の値が変わらない。同じ記述子の作成の成否は 2 回で同じ |
+
+`#[ignore = "requires a Vulkan device"]` を付けてあり、device の無い環境では数えるだけで走らせない。作ったテクスチャは `destroy_texture` で破棄する。
+
+確かめ方:
+
+```text
+cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --test backend_vulkan_texture_format_query
+cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics,test-support --test backend_vulkan_texture_format_query
+```
+
+device の試験のファイルは、どちらの feature の組でも `0 passed; 0 failed; 13 ignored` と数えられる。
