@@ -7,6 +7,9 @@
 //! 外から渡す一覧（1 行 4 欄: 相対パス・名前・sha256・入口名）の検査、読み取り元のファイルから取り出した
 //! 中身の sha256 との照合、名前の規則による群の分けも置く。環境変数の値は `Option<&OsStr>` で受け、
 //! 失敗は固定の文言と行の番号だけで、パス・名前・値を含めない。期待の値はこのファイルに持たない。
+//!
+//! 主の群を NVRTC で PTX にして `Ptx` のパイプラインを作る device の要る試験（`#[ignore]` 付き）と、
+//! その結果を 1 件 1 行の固定の語で出す部品・群ごとの件数の行も置く（TASK-527 のポインタ）。
 
 use std::ffi::OsStr;
 use std::io::Read;
@@ -609,6 +612,290 @@ fn verify_literals(dir: &Path, entries: &[ListEntry]) -> Result<Vec<MatchedLiter
         });
     }
     Ok(matched)
+}
+
+/// NVRTC の呼び出しの結果の種類。ログ・オプションは運ばない。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CompileOutcome {
+    Ok,
+    CompileError,
+    NotUtf8,
+    NulByte,
+    Other,
+}
+
+impl CompileOutcome {
+    const ALL: [Self; 5] = [
+        Self::Ok,
+        Self::CompileError,
+        Self::NotUtf8,
+        Self::NulByte,
+        Self::Other,
+    ];
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::CompileError => "compile-error",
+            Self::NotUtf8 => "not-utf8",
+            Self::NulByte => "nul-byte",
+            Self::Other => "other",
+        }
+    }
+}
+
+/// 再試行の結果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RetryOutcome {
+    /// 1 回目が通ったので再試行しなかった。
+    None,
+    /// 探索先が無く再試行できなかった。
+    Unavailable,
+    /// 再試行した結果。
+    Ran(CompileOutcome),
+}
+
+impl RetryOutcome {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Unavailable => "unavailable",
+            Self::Ran(outcome) => outcome.as_str(),
+        }
+    }
+}
+
+/// パイプラインの作成の結果の種類。理由の文は見ない。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PipelineOutcome {
+    Ok,
+    /// PTX が得られず作成を試みなかった。
+    NotAttempted,
+    RejectedModule,
+    RejectedFunction,
+    RejectedCudaC,
+    RejectedOther,
+    Unsupported,
+    InvalidArgument,
+    BackendFailure,
+    DeviceLost,
+    DeviceUnavailable,
+    Other,
+}
+
+impl PipelineOutcome {
+    const ALL: [Self; 12] = [
+        Self::Ok,
+        Self::NotAttempted,
+        Self::RejectedModule,
+        Self::RejectedFunction,
+        Self::RejectedCudaC,
+        Self::RejectedOther,
+        Self::Unsupported,
+        Self::InvalidArgument,
+        Self::BackendFailure,
+        Self::DeviceLost,
+        Self::DeviceUnavailable,
+        Self::Other,
+    ];
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::NotAttempted => "not-attempted",
+            Self::RejectedModule => "artifact-rejected:module",
+            Self::RejectedFunction => "artifact-rejected:function",
+            Self::RejectedCudaC => "artifact-rejected:cuda-c",
+            Self::RejectedOther => "artifact-rejected:other",
+            Self::Unsupported => "unsupported",
+            Self::InvalidArgument => "invalid-argument",
+            Self::BackendFailure => "backend-failure",
+            Self::DeviceLost => "device-lost",
+            Self::DeviceUnavailable => "device-unavailable",
+            Self::Other => "other",
+        }
+    }
+}
+
+/// 契約のエラーを固定の種類に写す。理由の文・詳細は見ない。
+fn pipeline_outcome(error: &fandhe_silicon_core::error::ContractError) -> PipelineOutcome {
+    use fandhe_silicon_core::error::ContractError;
+    match error {
+        ContractError::ArtifactRejected { kind, .. } => match *kind {
+            "module" => PipelineOutcome::RejectedModule,
+            "function" => PipelineOutcome::RejectedFunction,
+            "cuda-c" => PipelineOutcome::RejectedCudaC,
+            _ => PipelineOutcome::RejectedOther,
+        },
+        ContractError::Unsupported { .. } => PipelineOutcome::Unsupported,
+        ContractError::InvalidArgument(_) => PipelineOutcome::InvalidArgument,
+        ContractError::BackendFailure { .. } => PipelineOutcome::BackendFailure,
+        ContractError::DeviceLost { .. } => PipelineOutcome::DeviceLost,
+        ContractError::DeviceUnavailable(_) => PipelineOutcome::DeviceUnavailable,
+        _ => PipelineOutcome::Other,
+    }
+}
+
+/// 出力の行に出る群（NVRTC にかける 2 つの群）。入口名の無い群は行を出さない。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LineGroup {
+    Main,
+    Other,
+}
+
+impl LineGroup {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Main => "main",
+            Self::Other => "other",
+        }
+    }
+}
+
+/// 群から出力の行の群へ写す。照合だけの群は `None`。
+fn line_group(group: LiteralGroup) -> Option<LineGroup> {
+    match group {
+        LiteralGroup::Main => Some(LineGroup::Main),
+        LiteralGroup::Other => Some(LineGroup::Other),
+        LiteralGroup::HashOnly => None,
+    }
+}
+
+/// 1 リテラルの結果の行。名前・パス・ソース・ログの欄を持たない。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LiteralLine {
+    /// 一覧の行の順での 1 始まりの位置（群をまたいで共通）。
+    serial: usize,
+    group: LineGroup,
+    first: CompileOutcome,
+    retry: RetryOutcome,
+    pipeline: PipelineOutcome,
+}
+
+impl LiteralLine {
+    /// 欄どうしが矛盾しない。再試行は 1 回目が外れたときだけで、PTX が得られたときだけパイプラインを試みる。
+    fn is_consistent(&self) -> bool {
+        let retry_ok = match (self.first, self.retry) {
+            (CompileOutcome::Ok, RetryOutcome::None) => true,
+            (CompileOutcome::Ok, _) => false,
+            (_, RetryOutcome::None) => false,
+            _ => true,
+        };
+        let has_ptx =
+            self.first == CompileOutcome::Ok || self.retry == RetryOutcome::Ran(CompileOutcome::Ok);
+        retry_ok && has_ptx == (self.pipeline != PipelineOutcome::NotAttempted)
+    }
+}
+
+/// 結果の行の書式: `literal <番号> group=<群> first=<種類> retry=<種類> pipeline=<種類>`。
+fn format_literal_line(line: &LiteralLine) -> String {
+    format!(
+        "literal {} group={} first={} retry={} pipeline={}",
+        line.serial,
+        line.group.as_str(),
+        line.first.as_str(),
+        line.retry.as_str(),
+        line.pipeline.as_str()
+    )
+}
+
+/// 欄の頭 `key=` を外して値を返す。
+fn field<'a>(token: Option<&'a str>, key: &str) -> Option<&'a str> {
+    token?.strip_prefix(key)?.strip_prefix('=')
+}
+
+/// 先頭の 0 や符号のない 10 進の数だけを受ける。
+fn parse_count(s: &str) -> Option<usize> {
+    let n: usize = s.parse().ok()?;
+    (n.to_string() == s).then_some(n)
+}
+
+/// `format_literal_line` の逆。書式・語彙・欄の矛盾のどれかが外れたら `None`。
+fn parse_literal_line(text: &str) -> Option<LiteralLine> {
+    let mut tokens = text.split(' ');
+    if tokens.next()? != "literal" {
+        return None;
+    }
+    let serial = parse_count(tokens.next()?).filter(|n| *n >= 1)?;
+    let group = match field(tokens.next(), "group")? {
+        "main" => LineGroup::Main,
+        "other" => LineGroup::Other,
+        _ => return None,
+    };
+    let first_word = field(tokens.next(), "first")?;
+    let first = CompileOutcome::ALL
+        .into_iter()
+        .find(|o| o.as_str() == first_word)?;
+    let retry_word = field(tokens.next(), "retry")?;
+    let retry = match retry_word {
+        "none" => RetryOutcome::None,
+        "unavailable" => RetryOutcome::Unavailable,
+        word => RetryOutcome::Ran(
+            CompileOutcome::ALL
+                .into_iter()
+                .find(|o| o.as_str() == word)?,
+        ),
+    };
+    let pipeline_word = field(tokens.next(), "pipeline")?;
+    let pipeline = PipelineOutcome::ALL
+        .into_iter()
+        .find(|o| o.as_str() == pipeline_word)?;
+    if tokens.next().is_some() {
+        return None;
+    }
+    let line = LiteralLine {
+        serial,
+        group,
+        first,
+        retry,
+        pipeline,
+    };
+    line.is_consistent().then_some(line)
+}
+
+/// 群ごとの件数。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct GroupCounts {
+    main: usize,
+    other: usize,
+    hash_only: usize,
+}
+
+/// 照合を通した件を群ごとに数える。
+fn count_groups(matched: &[MatchedLiteral]) -> GroupCounts {
+    let count = |g: LiteralGroup| matched.iter().filter(|m| m.group == g).count();
+    GroupCounts {
+        main: count(LiteralGroup::Main),
+        other: count(LiteralGroup::Other),
+        hash_only: count(LiteralGroup::HashOnly),
+    }
+}
+
+/// 件数の行の書式: `literal-groups main=<n> other=<n> hash-only=<n>`。
+fn format_group_counts(counts: &GroupCounts) -> String {
+    format!(
+        "literal-groups main={} other={} hash-only={}",
+        counts.main, counts.other, counts.hash_only
+    )
+}
+
+/// `format_group_counts` の逆。
+fn parse_group_counts(text: &str) -> Option<GroupCounts> {
+    let mut tokens = text.split(' ');
+    if tokens.next()? != "literal-groups" {
+        return None;
+    }
+    let main = parse_count(field(tokens.next(), "main")?)?;
+    let other = parse_count(field(tokens.next(), "other")?)?;
+    let hash_only = parse_count(field(tokens.next(), "hash-only")?)?;
+    if tokens.next().is_some() {
+        return None;
+    }
+    Some(GroupCounts {
+        main,
+        other,
+        hash_only,
+    })
 }
 
 #[cfg(test)]
@@ -1311,5 +1598,482 @@ const C: &str = r"c";
         assert_eq!(literal_group("KERN", Some("k")), LiteralGroup::Main);
         assert_eq!(literal_group("KERN", None), LiteralGroup::HashOnly);
         assert_eq!(literal_group("X_BODY_X", None), LiteralGroup::HashOnly);
+    }
+
+    // ---- 出力の行（TASK-527 の 3/8） ----
+
+    fn all_lines() -> Vec<LiteralLine> {
+        let mut lines = Vec::new();
+        let retries = std::iter::once(RetryOutcome::None)
+            .chain(std::iter::once(RetryOutcome::Unavailable))
+            .chain(CompileOutcome::ALL.into_iter().map(RetryOutcome::Ran));
+        let retries: Vec<RetryOutcome> = retries.collect();
+        for group in [LineGroup::Main, LineGroup::Other] {
+            for first in CompileOutcome::ALL {
+                for retry in &retries {
+                    for pipeline in PipelineOutcome::ALL {
+                        lines.push(LiteralLine {
+                            serial: 7,
+                            group,
+                            first,
+                            retry: *retry,
+                            pipeline,
+                        });
+                    }
+                }
+            }
+        }
+        lines
+    }
+
+    #[test]
+    fn literal_line_round_trips_for_consistent_combinations() {
+        let mut consistent = 0;
+        for line in all_lines() {
+            let text = format_literal_line(&line);
+            if line.is_consistent() {
+                consistent += 1;
+                assert_eq!(parse_literal_line(&text), Some(line), "{text}");
+            } else {
+                assert_eq!(parse_literal_line(&text), None, "{text}");
+            }
+        }
+        assert!(consistent > 0);
+    }
+
+    #[test]
+    fn literal_line_has_the_fixed_shape_and_only_closed_characters() {
+        let line = LiteralLine {
+            serial: 12,
+            group: LineGroup::Main,
+            first: CompileOutcome::CompileError,
+            retry: RetryOutcome::Ran(CompileOutcome::Ok),
+            pipeline: PipelineOutcome::RejectedModule,
+        };
+        assert_eq!(
+            format_literal_line(&line),
+            "literal 12 group=main first=compile-error retry=ok pipeline=artifact-rejected:module"
+        );
+        for l in all_lines() {
+            let text = format_literal_line(&l);
+            assert!(
+                text.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b" =:-".contains(&b)),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn literal_line_parse_rejects_malformed_text() {
+        let good = "literal 3 group=other first=ok retry=none pipeline=ok";
+        assert!(parse_literal_line(good).is_some());
+        for bad in [
+            "",
+            "literal",
+            "literal 0 group=other first=ok retry=none pipeline=ok",
+            "literal 03 group=other first=ok retry=none pipeline=ok",
+            "literal +3 group=other first=ok retry=none pipeline=ok",
+            "literal x group=other first=ok retry=none pipeline=ok",
+            "literal 3 group=hash-only first=ok retry=none pipeline=ok",
+            "literal 3 group=other first=fine retry=none pipeline=ok",
+            "literal 3 group=other first=ok retry=later pipeline=ok",
+            "literal 3 group=other first=ok retry=none pipeline=good",
+            "literal 3 group=other first=ok retry=none",
+            "literal 3 group=other first=ok retry=none pipeline=ok extra=1",
+            "literal 3 first=ok group=other retry=none pipeline=ok",
+            "literal 3 group=other first=ok retry=none pipeline=ok ",
+            "literal  3 group=other first=ok retry=none pipeline=ok",
+            "literal 3 group=other first=ok retry=ok pipeline=ok",
+            "literal 3 group=other first=compile-error retry=none pipeline=not-attempted",
+            "literal 3 group=other first=compile-error retry=unavailable pipeline=ok",
+            "literal 3 group=other first=ok retry=none pipeline=not-attempted",
+        ] {
+            assert_eq!(parse_literal_line(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn pipeline_outcome_maps_kinds_and_ignores_reason_text() {
+        use fandhe_silicon_core::capability::BackendKind;
+        use fandhe_silicon_core::error::ContractError;
+        let rejected = |kind: &'static str, reason: &str| ContractError::ArtifactRejected {
+            kind,
+            reason: reason.to_string(),
+        };
+        for reason in ["", "a", "/some/path error log"] {
+            assert_eq!(
+                pipeline_outcome(&rejected("module", reason)),
+                PipelineOutcome::RejectedModule
+            );
+            assert_eq!(
+                pipeline_outcome(&rejected("function", reason)),
+                PipelineOutcome::RejectedFunction
+            );
+            assert_eq!(
+                pipeline_outcome(&rejected("cuda-c", reason)),
+                PipelineOutcome::RejectedCudaC
+            );
+            assert_eq!(
+                pipeline_outcome(&rejected("else", reason)),
+                PipelineOutcome::RejectedOther
+            );
+            assert_eq!(
+                pipeline_outcome(&ContractError::InvalidArgument(reason.to_string())),
+                PipelineOutcome::InvalidArgument
+            );
+            assert_eq!(
+                pipeline_outcome(&ContractError::DeviceUnavailable(reason.to_string())),
+                PipelineOutcome::DeviceUnavailable
+            );
+        }
+        assert_eq!(
+            pipeline_outcome(&ContractError::Unsupported {
+                op: "x",
+                backend: BackendKind::Cuda
+            }),
+            PipelineOutcome::Unsupported
+        );
+        assert_eq!(
+            pipeline_outcome(&ContractError::BackendFailure {
+                op: "x",
+                backend: BackendKind::Cuda,
+                detail: "d".to_string()
+            }),
+            PipelineOutcome::BackendFailure
+        );
+        assert_eq!(
+            pipeline_outcome(&ContractError::DeviceLost { generation: 1 }),
+            PipelineOutcome::DeviceLost
+        );
+        assert_eq!(
+            pipeline_outcome(&ContractError::Timeout),
+            PipelineOutcome::Other
+        );
+    }
+
+    #[test]
+    fn line_group_skips_hash_only() {
+        assert_eq!(line_group(LiteralGroup::Main), Some(LineGroup::Main));
+        assert_eq!(line_group(LiteralGroup::Other), Some(LineGroup::Other));
+        assert_eq!(line_group(LiteralGroup::HashOnly), None);
+    }
+
+    fn matched(group: LiteralGroup) -> MatchedLiteral {
+        MatchedLiteral {
+            line: 1,
+            path: "p".to_string(),
+            name: "n".to_string(),
+            entry: None,
+            content: Vec::new(),
+            group,
+        }
+    }
+
+    #[test]
+    fn group_counts_count_and_round_trip() {
+        let list = [
+            matched(LiteralGroup::Main),
+            matched(LiteralGroup::HashOnly),
+            matched(LiteralGroup::Main),
+            matched(LiteralGroup::Other),
+            matched(LiteralGroup::Main),
+        ];
+        let counts = count_groups(&list);
+        assert_eq!(
+            counts,
+            GroupCounts {
+                main: 3,
+                other: 1,
+                hash_only: 1
+            }
+        );
+        let text = format_group_counts(&counts);
+        assert_eq!(text, "literal-groups main=3 other=1 hash-only=1");
+        assert_eq!(parse_group_counts(&text), Some(counts));
+        assert_eq!(
+            count_groups(&[]),
+            GroupCounts {
+                main: 0,
+                other: 0,
+                hash_only: 0
+            }
+        );
+        for bad in [
+            "",
+            "literal-groups",
+            "literal-groups main=1 other=1",
+            "literal-groups main=01 other=1 hash-only=1",
+            "literal-groups main=1 other=1 hash-only=-1",
+            "literal-groups other=1 main=1 hash-only=1",
+            "literal-groups main=1 other=1 hash-only=1 extra=1",
+            "literal-groups main=1 other=1 hash-only=1 ",
+        ] {
+            assert_eq!(parse_group_counts(bad), None, "{bad:?}");
+        }
+    }
+}
+
+/// NVRTC で主の群を PTX にして `Ptx` のパイプラインを作る device の要る試験。
+#[cfg(all(feature = "backend-cuda", feature = "native-blocking-wait"))]
+mod device {
+    use std::ffi::OsStr;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    use cudarc::nvrtc::{CompileOptions, compile_ptx_with_opts};
+    use fandhe_silicon_core::capability::BackendKind;
+    use fandhe_silicon_core::device::{
+        Device, DeviceOwnership, DeviceProvider, DeviceRequest, Profile,
+    };
+    use fandhe_silicon_core::execution::{BindingLayout, PipelineInput};
+
+    use super::{
+        CompileOutcome, DIR_ENV, EnvValueError, InputError, LIST_ENV, LineGroup, LiteralGroup,
+        LiteralLine, PipelineOutcome, RetryOutcome, count_groups, format_group_counts,
+        format_literal_line, literal_inputs_from_values, pipeline_outcome, read_literal_list,
+        verify_literals,
+    };
+    use crate::backend_cuda::CudaDeviceProvider;
+    use crate::cuda_coopmat_device_tests::{
+        INCLUDE_DIR_ENV, IncludeDirError, include_dir_from_value,
+    };
+    use crate::cuda_ptx_device_tests::NVRTC_OPTIONS;
+
+    /// 試験の本体の上限。件数が多く、1 件で最大 2 回コンパイルする。
+    const LIMIT: Duration = Duration::from_secs(1800);
+
+    /// `body` を別のスレッドで流し、`limit` を過ぎたら失敗とする。`body` の panic はそのまま送り直す。
+    fn within(limit: Duration, body: impl FnOnce() + Send + 'static) {
+        let (sender, receiver) = mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            body();
+            let _ = sender.send(());
+        });
+        match receiver.recv_timeout(limit) {
+            Ok(()) => {
+                let _ = handle.join();
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                if let Err(payload) = handle.join() {
+                    std::panic::resume_unwind(payload);
+                }
+                panic!("the test body ended without reporting");
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                panic!("the test body did not end within {limit:?}")
+            }
+        }
+    }
+
+    /// 1 回目のオプション。アーキテクチャの指定の 1 要素だけ。
+    fn arch_options() -> Vec<String> {
+        NVRTC_OPTIONS
+            .iter()
+            .filter(|o| o.starts_with("--gpu-architecture="))
+            .map(|o| (*o).to_string())
+            .collect()
+    }
+
+    fn first_options() -> CompileOptions {
+        CompileOptions {
+            options: arch_options(),
+            ..CompileOptions::default()
+        }
+    }
+
+    fn retry_options(dir: &str) -> CompileOptions {
+        CompileOptions {
+            include_paths: vec![dir.to_string()],
+            ..first_options()
+        }
+    }
+
+    /// 中身を NVRTC で PTX にする。失敗は種類だけを返し、ログ・オプションは捨てる。
+    fn compile(content: &[u8], options: CompileOptions) -> Result<String, CompileOutcome> {
+        let Ok(text) = std::str::from_utf8(content) else {
+            return Err(CompileOutcome::NotUtf8);
+        };
+        // NVRTC の入口は NUL を含む入力で panic するので、呼ぶ前に照らす。
+        if content.contains(&0) {
+            return Err(CompileOutcome::NulByte);
+        }
+        match compile_ptx_with_opts(text, options) {
+            Ok(ptx) => Ok(ptx.to_src()),
+            Err(cudarc::nvrtc::CompileError::CompileError { .. }) => {
+                Err(CompileOutcome::CompileError)
+            }
+            Err(_) => Err(CompileOutcome::Other),
+        }
+    }
+
+    /// 探索先の値の検査の失敗。値は持たない。
+    #[derive(Debug, PartialEq, Eq)]
+    enum SearchDirError {
+        Invalid,
+        NotADirectory,
+    }
+
+    /// 環境変数の値から再試行の探索先を決める。無い・空は `None`、あって不正なら失敗。
+    fn search_dir(value: Option<&OsStr>) -> Result<Option<String>, SearchDirError> {
+        match include_dir_from_value(value) {
+            Ok(dir) if std::fs::metadata(&dir).is_ok_and(|m| m.is_dir()) => Ok(Some(dir)),
+            Ok(_) => Err(SearchDirError::NotADirectory),
+            Err(IncludeDirError::Missing) => Ok(None),
+            Err(_) => Err(SearchDirError::Invalid),
+        }
+    }
+
+    /// CUDA の device を 1 つ作る（ComputeOnly・ProductIndependent）。
+    fn open_device() -> Box<dyn Device> {
+        match CudaDeviceProvider::request(DeviceRequest {
+            backend: BackendKind::Cuda,
+            profile: Profile::ComputeOnly,
+            ownership: DeviceOwnership::ProductIndependent,
+        }) {
+            Ok(device) => device,
+            Err(e) => panic!(
+                "device request failed: kind={}",
+                pipeline_outcome(&e).as_str()
+            ),
+        }
+    }
+
+    // 1 回目のオプションは、アーキテクチャの指定の 1 要素だけ。
+    #[test]
+    fn first_options_hold_only_the_architecture() {
+        let options = arch_options();
+        assert_eq!(options.len(), 1);
+        assert!(options[0].starts_with("--gpu-architecture="));
+        let first = first_options();
+        assert_eq!(first.options, options);
+        assert!(first.include_paths.is_empty());
+        assert_eq!(first.use_fast_math, None);
+        assert_eq!(first.fmad, None);
+        assert_eq!(retry_options("/x").include_paths, vec!["/x".to_string()]);
+        assert_eq!(retry_options("/x").options, options);
+    }
+
+    // 探索先の値は、無い・空は再試行なし、不正は失敗、ディレクトリは採る。
+    #[test]
+    fn search_dir_follows_the_value() {
+        assert_eq!(search_dir(None), Ok(None));
+        assert_eq!(search_dir(Some(OsStr::new(""))), Ok(None));
+        assert_eq!(
+            search_dir(Some(OsStr::new("relative"))),
+            Err(SearchDirError::Invalid)
+        );
+        assert_eq!(search_dir(Some(OsStr::new("/"))), Ok(Some("/".to_string())));
+        assert_eq!(
+            search_dir(Some(OsStr::new("/nonexistent-literal-search-dir"))),
+            Err(SearchDirError::NotADirectory)
+        );
+    }
+
+    // NUL と UTF-8 でない入力は NVRTC を呼ぶ前に種類で返る。
+    #[test]
+    fn compile_rejects_bad_bytes_before_calling_nvrtc() {
+        assert_eq!(
+            compile(b"a\0b", first_options()),
+            Err(CompileOutcome::NulByte)
+        );
+        assert_eq!(
+            compile(&[0xff, 0xfe], first_options()),
+            Err(CompileOutcome::NotUtf8)
+        );
+    }
+
+    // 主の群の全件が、1 回目か再試行で PTX になり、`Ptx` のパイプラインを作れる。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn main_group_literals_create_ptx_pipelines() {
+        within(LIMIT, || {
+            let inputs = literal_inputs_from_values(
+                std::env::var_os(LIST_ENV).as_deref(),
+                std::env::var_os(DIR_ENV).as_deref(),
+            )
+            .unwrap_or_else(|e| {
+                let (which, why) = match e {
+                    InputError::List(w) => ("list", w),
+                    InputError::Dir(w) => ("dir", w),
+                };
+                let why = match why {
+                    EnvValueError::Missing => "missing",
+                    EnvValueError::Empty => "empty",
+                    EnvValueError::NotAbsolute => "not-absolute",
+                };
+                panic!("literal input: {which} {why}")
+            });
+            let entries = read_literal_list(&inputs.list).unwrap_or_else(|e| panic!("{e}"));
+            let matched = verify_literals(&inputs.dir, &entries).unwrap_or_else(|e| panic!("{e}"));
+            let dir = search_dir(std::env::var_os(INCLUDE_DIR_ENV).as_deref())
+                .unwrap_or_else(|e| panic!("include dir: {e:?}"));
+
+            let device = open_device();
+            let Some(compute) = device.compute() else {
+                panic!("the device has no compute port");
+            };
+            let mut failed: Vec<&str> = Vec::new();
+            for (index, m) in matched.iter().enumerate() {
+                if m.group != LiteralGroup::Main {
+                    continue;
+                }
+                let Some(entry) = m.entry.as_deref() else {
+                    panic!("a main-group literal has no entry name");
+                };
+                let mut ptx = None;
+                let first = match compile(&m.content, first_options()) {
+                    Ok(p) => {
+                        ptx = Some(p);
+                        CompileOutcome::Ok
+                    }
+                    Err(outcome) => outcome,
+                };
+                let retry = if first == CompileOutcome::Ok {
+                    RetryOutcome::None
+                } else if let Some(dir) = dir.as_deref() {
+                    match compile(&m.content, retry_options(dir)) {
+                        Ok(p) => {
+                            ptx = Some(p);
+                            RetryOutcome::Ran(CompileOutcome::Ok)
+                        }
+                        Err(outcome) => RetryOutcome::Ran(outcome),
+                    }
+                } else {
+                    RetryOutcome::Unavailable
+                };
+                let pipeline = match &ptx {
+                    None => PipelineOutcome::NotAttempted,
+                    Some(source) => match compute.create_pipeline(
+                        PipelineInput::Ptx {
+                            source,
+                            entry_point: entry,
+                        },
+                        &BindingLayout::new(vec![]),
+                    ) {
+                        Ok(_) => PipelineOutcome::Ok,
+                        Err(e) => pipeline_outcome(&e),
+                    },
+                };
+                let line = LiteralLine {
+                    serial: index + 1,
+                    group: LineGroup::Main,
+                    first,
+                    retry,
+                    pipeline,
+                };
+                println!("{}", format_literal_line(&line));
+                if pipeline != PipelineOutcome::Ok {
+                    failed.push(m.name.as_str());
+                }
+            }
+            println!("{}", format_group_counts(&count_groups(&matched)));
+            assert!(
+                failed.is_empty(),
+                "main-group literals without a PTX pipeline: count={} names={}",
+                failed.len(),
+                failed.join(",")
+            );
+        });
     }
 }
