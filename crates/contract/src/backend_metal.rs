@@ -20986,18 +20986,32 @@ mod imp {
 
     /// 診断の試験が使う、標本を 2 つ取って 0..4 を解決先へ解決する投入を出して完了まで待つ。投入した device と組を返す。
     ///
-    /// 組を作れない device では `None`。解決先は 0xFF で埋めてから解決する。
+    /// 組を作れなかったときは、行に付ける `query_set=…` の文字列を `Err` で返す。`Unsupported` は `query_set=unsupported`、
+    /// それ以外のエラーは `query_set=error kind=<種別>`（panic にはしない）。解決先は 0xFF で埋めてから解決する。
     #[cfg(all(test, feature = "native-blocking-wait", feature = "test-support"))]
     fn diagnosis_submit_two_writes(
         device: &MetalDevice,
         dst: &BufferHandle,
-    ) -> Option<QuerySetHandle> {
+    ) -> Result<QuerySetHandle, String> {
         let set = device
             .create_query_set(&QuerySetDescriptor::new(
                 fandhe_silicon_core::query_set::QueryType::Timestamp,
                 4,
             ))
-            .ok()?;
+            .map_err(|error| match error {
+                ContractError::Unsupported {
+                    op: "create_query_set",
+                    ..
+                } => "query_set=unsupported".to_string(),
+                other => {
+                    let debug = format!("{other:?}");
+                    let kind = debug
+                        .split(|c: char| !c.is_alphanumeric() && c != '_')
+                        .next()
+                        .unwrap_or_default();
+                    format!("query_set=error kind={kind}")
+                }
+            })?;
         device
             .upload(dst, 0, &[0xFFu8; 256])
             .expect("upload the resolve destination");
@@ -21012,7 +21026,7 @@ mod imp {
         device
             .wait_blocking(token, Some(std::time::Duration::from_secs(10)))
             .expect("wait_blocking");
-        Some(set)
+        Ok(set)
     }
 
     /// 診断の試験が使う、既定の device を具体型で作る。
@@ -21040,8 +21054,9 @@ mod imp {
                 BufferUsage::QUERY_RESOLVE | BufferUsage::DOWNLOAD | BufferUsage::UPLOAD,
             )
             .expect("allocate dst");
-        let Some(set) = diagnosis_submit_two_writes(&device, &dst) else {
-            return vec!["timestamp-diagnosis-cpu-resolve query_set=unsupported".into()];
+        let set = match diagnosis_submit_two_writes(&device, &dst) {
+            Ok(set) => set,
+            Err(reason) => return vec![format!("timestamp-diagnosis-cpu-resolve {reason}")],
         };
         let blit = device
             .download_blocking(&dst, 0, 32)
@@ -21129,8 +21144,8 @@ mod imp {
             state,
             target: metal_target,
         });
-        if diagnosis_submit_two_writes(&device, &dst).is_none() {
-            return "timestamp-diagnosis-writing-kernel query_set=unsupported".into();
+        if let Err(reason) = diagnosis_submit_two_writes(&device, &dst) {
+            return format!("timestamp-diagnosis-writing-kernel {reason}");
         }
         // 書き先は投入の使用の記録に入れていないので、`wait_blocking` で完了を待ってから読む。
         let written = device
