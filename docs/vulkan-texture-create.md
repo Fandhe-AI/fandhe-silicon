@@ -52,7 +52,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 次の記述子は `Unsupported` で、下位の API を呼ばない。
 
-- 形式が表 `FORMATS` に無いもの。表は 39 形式で、`Stencil8`・`Depth24Plus`・`Depth24PlusStencil8` と、機能を要する形式は含まない
+- 形式が表 `FORMATS` に無いもの。表は 39 形式で、機能を要する形式は含まない。`Stencil8`・`Depth24Plus`・`Depth24PlusStencil8` は device の記録に形式が無いときだけここに入る（[選んだ形式でのテクスチャの作成](vulkan-texture-format-query.md)）。`Depth32FloatStencil8` は常に入る
 - 用途に `TRANSIENT_ATTACHMENT` か `STORAGE_ATOMIC` を含むもの
 - `view_formats` に元の形式と違う形式を含むもの
 - サンプル数が 1 と 4 以外のもの、サンプル数が 4 で層数が 2 以上のもの
