@@ -194,6 +194,66 @@ mod device {
         });
     }
 
+    /// 解決先の位置が 256 の倍数でない区間は、一時バッファを経由して解決先の位置へ届く。
+    #[test]
+    #[ignore = "requires a Metal device"]
+    fn resolve_to_an_unaligned_destination_offset_goes_through_staging() {
+        within(|| {
+            let device = open(Profile::ComputeOnly);
+            let ops = device.query_sets().expect("query_sets");
+            let Some(set) = create_or_none(ops, 4) else {
+                return;
+            };
+            let dst = resolve_destination(device.as_ref());
+            let queue = device.queue();
+            let mut encoder = queue.create_encoder();
+            ops.write_timestamp(&mut encoder, &set, 1).expect("write 1");
+            ops.write_timestamp(&mut encoder, &set, 2).expect("write 2");
+            // 添字 1・2 が書かれ、解決先の位置は 8 + 8 = 16 と 24（256 の倍数でない）。0 と 3 の解決先は 0 のまま。
+            ops.resolve_query_set(&mut encoder, &set, 0, 4, &dst, 8)
+                .expect("resolve");
+            let token = queue.submit(encoder, &[]).expect("submit");
+            queue.wait_blocking(token, None).expect("wait_blocking");
+            let bytes = device
+                .memory()
+                .download_blocking(&dst, 0, 48)
+                .expect("download");
+            let t = ticks(&bytes);
+            assert_eq!(t[0], 0, "{t:?}");
+            assert_eq!(t[1], 0, "{t:?}");
+            assert!(t[2] != 0 && t[3] != 0, "{t:?}");
+            assert!(t[3] >= t[2], "{t:?}");
+            assert_eq!(t[4], 0, "{t:?}");
+            assert_eq!(device.memory().pending_release_count(), Some(0));
+        });
+    }
+
+    /// 投入せずに捨てた記録先の解決の一時バッファは、次の確保の点で手放される。
+    #[test]
+    #[ignore = "requires a Metal device"]
+    fn staging_of_a_dropped_encoder_is_released() {
+        within(|| {
+            let device = open(Profile::ComputeOnly);
+            let ops = device.query_sets().expect("query_sets");
+            let Some(set) = create_or_none(ops, 4) else {
+                return;
+            };
+            let dst = resolve_destination(device.as_ref());
+            let queue = device.queue();
+            let mut encoder = queue.create_encoder();
+            ops.resolve_query_set(&mut encoder, &set, 0, 4, &dst, 8)
+                .expect("resolve");
+            drop(encoder);
+            // 次の確保が回収の点で、捨てた記録先の一時バッファを手放す。
+            let probe = device
+                .memory()
+                .allocate(16, BufferUsage::UPLOAD)
+                .expect("allocate");
+            device.memory().free(probe);
+            assert_eq!(device.memory().pending_release_count(), Some(0));
+        });
+    }
+
     /// 標本の取り先の境界ごとの対応を 1 行で出す診断。device を取れることだけを照らす。
     #[test]
     #[ignore = "requires a Metal device"]

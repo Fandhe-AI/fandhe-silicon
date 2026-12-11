@@ -112,7 +112,7 @@ use fandhe_silicon_core::execution::{
     validate_dispatch_operands,
 };
 use fandhe_silicon_core::execution::{
-    QUERY_SIZE, validate_query_resolve, validate_query_set_count,
+    QUERY_RESOLVE_BUFFER_ALIGNMENT, QUERY_SIZE, validate_query_resolve, validate_query_set_count,
 };
 use fandhe_silicon_core::feature_key::{
     FEATURE_CONSERVATIVE_RASTERIZATION, FEATURE_EXPERIMENTAL_COOPERATIVE_MATRIX,
@@ -746,6 +746,9 @@ enum TransferRecord {
         query_count: u32,
         dst: RecordedBuffer,
         dst_offset: u64,
+        /// 解決先の位置が 256 の倍数でない区間を経由させる内部の一時バッファ。`allocate` の経路で作り、利用者に見せない。
+        /// 投入の後（または投入せずに破棄した後）に、投入の完了を待って `free` の経路で手放す。要らない範囲は `None`。
+        staging: Option<RecordedBuffer>,
     },
 }
 
@@ -756,7 +759,9 @@ impl TransferRecord {
         match self {
             TransferRecord::Copy { src, dst, .. } => vec![*src, *dst],
             TransferRecord::Clear { buffer, .. } => vec![*buffer],
-            TransferRecord::Resolve { dst, .. } => vec![*dst],
+            TransferRecord::Resolve { dst, staging, .. } => {
+                std::iter::once(*dst).chain(*staging).collect()
+            }
         }
     }
 
@@ -2114,6 +2119,24 @@ impl<G, C> Submissions<G, C> {
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 struct OpenEncoders {
     ids: Mutex<HashMap<u64, Vec<EncoderRecord>>>,
+    /// 投入されずに破棄された記録先が持っていた、解決の一時バッファ。device が回収の点で `free` の経路に回す。
+    orphans: Mutex<Vec<RecordedBuffer>>,
+}
+
+/// 解決の一時バッファの用途。利用者のバッファの用途には出ない内部の値。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const STAGING_USAGE: BufferUsage = BufferUsage::QUERY_RESOLVE;
+
+/// 記録の列が持つ解決の一時バッファを並びの順に返す。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn staging_buffers(records: &[EncoderRecord]) -> Vec<RecordedBuffer> {
+    records
+        .iter()
+        .filter_map(|record| match record {
+            EncoderRecord::Transfer(TransferRecord::Resolve { staging, .. }) => *staging,
+            _ => None,
+        })
+        .collect()
 }
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -2121,7 +2144,13 @@ impl OpenEncoders {
     fn new() -> Self {
         Self {
             ids: Mutex::new(HashMap::new()),
+            orphans: Mutex::new(Vec::new()),
         }
+    }
+
+    /// 投入されずに破棄された記録先の一時バッファを取り出す。取り出した分は表から消える。
+    fn take_orphans(&self) -> Vec<RecordedBuffer> {
+        std::mem::take(&mut *self.orphans.lock().unwrap_or_else(|e| e.into_inner()))
     }
 
     /// 表の錠を取る。更新は挿入・積み・削除だけなので、汚れていても中身を使う。
@@ -2180,7 +2209,16 @@ impl OpenEncoders {
 impl __BackendSharedEncoderCloser for OpenEncoders {
     /// 投入されずに破棄された記録先を、積んだ記録ごと表から外す。無ければ何もしない。
     fn close(&self, id: u64) {
-        self.lock().remove(&id);
+        let removed = self.lock().remove(&id);
+        if let Some(records) = removed {
+            let stagings = staging_buffers(&records);
+            if !stagings.is_empty() {
+                self.orphans
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .extend(stagings);
+            }
+        }
     }
 }
 
@@ -11267,6 +11305,78 @@ fn plan_resolve_spans(written: impl Fn(u32) -> bool, first: u32, count: u32) -> 
     spans
 }
 
+/// 標本を取った区間の解決の経路。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ResolveRoute {
+    /// 解決先の位置が 256 の倍数なので、解決先へ直接 `resolveCounters` で解決する。
+    Direct,
+    /// 解決先の位置が 256 の倍数でないので、内部の一時バッファの先頭（位置 0）へ解決し、同じ blit encoder で解決先へ写す。
+    /// Metal の `resolveCounters` の解決先の位置に、Apple の文書は整列を課していないが、ほかの実装が 256 の倍数を課しているため、
+    /// 整列が確かな位置だけを直接渡す。
+    Staged,
+}
+
+/// 範囲の先頭の解決先の位置 `dst_offset` から、区間の先頭の添字 `span_first` の解決先の位置と経路を決める。
+///
+/// 位置は `dst_offset + (span_first - first_query) × QUERY_SIZE`。あふれるときと、`span_first` が範囲の先頭より前のときは `None`。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn resolve_span_route(
+    dst_offset: u64,
+    first_query: u32,
+    span_first: u32,
+) -> Option<(u64, ResolveRoute)> {
+    let delta = u64::from(span_first.checked_sub(first_query)?).checked_mul(QUERY_SIZE)?;
+    let offset = dst_offset.checked_add(delta)?;
+    let route = if offset % QUERY_RESOLVE_BUFFER_ALIGNMENT == 0 {
+        ResolveRoute::Direct
+    } else {
+        ResolveRoute::Staged
+    };
+    Some((offset, route))
+}
+
+/// 経由の区間の一時バッファの 1 区間分の枠の大きさ。`bytes` を解決先の位置の整列（256）に切り上げた値。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn staging_slot_bytes(bytes: u64) -> Option<u64> {
+    bytes
+        .checked_next_multiple_of(QUERY_RESOLVE_BUFFER_ALIGNMENT)
+        .filter(|slot| *slot > 0)
+}
+
+/// 範囲の解決に要りうる一時バッファの大きさの上限（バイト）。経由の区間が無い範囲は 0。
+///
+/// 範囲の添字が 1 つで解決先の位置が 256 の倍数なら要らない。それ以外は、標本を取った区間が経由になりうる。
+/// 取った区間は取っていない区間をはさんで並ぶので、取った区間は最大 `ceil(count / 2)` 個で、
+/// 各区間の枠は `8 × 長さ` を 256 に切り上げた値（`8 × 長さ + 248` 以下）。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn resolve_staging_bytes(dst_offset: u64, count: u32) -> u64 {
+    if count == 0 || (count == 1 && dst_offset.is_multiple_of(QUERY_RESOLVE_BUFFER_ALIGNMENT)) {
+        return 0;
+    }
+    let count = u64::from(count);
+    count * QUERY_SIZE + (QUERY_RESOLVE_BUFFER_ALIGNMENT - QUERY_SIZE) * count.div_ceil(2)
+}
+
+/// 取った区間の長さ（バイト）と経路の並びから、経由の区間の一時バッファの中の位置（256 の倍数）と、必要な合計を決める。
+///
+/// 直接の区間は `None`。あふれたら `None` を返す。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn plan_staging_slots(spans: &[(u64, ResolveRoute)]) -> Option<(Vec<Option<u64>>, u64)> {
+    let mut total = 0u64;
+    let mut slots = Vec::with_capacity(spans.len());
+    for (bytes, route) in spans {
+        match route {
+            ResolveRoute::Direct => slots.push(None),
+            ResolveRoute::Staged => {
+                slots.push(Some(total));
+                total = total.checked_add(staging_slot_bytes(*bytes)?)?;
+            }
+        }
+    }
+    Some((slots, total))
+}
+
 /// 問合せの組の表。識別子を 1 から払い出して再利用せず、使用中に破棄された組は手放しを遅らせる。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 struct QuerySetTable<S> {
@@ -11643,6 +11753,7 @@ fn check_resolve_record(
             generation: dst_entry.generation,
         },
         dst_offset,
+        staging: None,
     }))
 }
 
@@ -12126,6 +12237,145 @@ mod query_set_tests {
     }
 
     #[test]
+    fn spans_at_a_multiple_of_256_resolve_directly() {
+        // 範囲の先頭の位置が 256 の倍数で、先頭の区間は直接。32 添字（256 バイト）離れた区間も直接。
+        assert_eq!(
+            resolve_span_route(512, 0, 0),
+            Some((512, ResolveRoute::Direct))
+        );
+        assert_eq!(
+            resolve_span_route(512, 0, 32),
+            Some((768, ResolveRoute::Direct))
+        );
+    }
+
+    #[test]
+    fn spans_at_a_multiple_of_8_only_go_through_a_staging_buffer() {
+        assert_eq!(
+            resolve_span_route(256, 0, 1),
+            Some((264, ResolveRoute::Staged))
+        );
+        assert_eq!(
+            resolve_span_route(0, 4, 3),
+            None,
+            "a span before the range start has no position"
+        );
+        // 範囲の先頭が 2 添字目から始まるとき、先頭の区間は直接で、3 つ目の区間は経由。
+        assert_eq!(
+            resolve_span_route(256, 2, 2),
+            Some((256, ResolveRoute::Direct))
+        );
+        assert_eq!(
+            resolve_span_route(256, 2, 5),
+            Some((280, ResolveRoute::Staged))
+        );
+    }
+
+    #[test]
+    fn a_plan_mixes_direct_and_staged_spans() {
+        let plan = spans(&[0, 1, 5, 6, 7], 0, 8);
+        let routes: Vec<_> = plan
+            .iter()
+            .filter_map(|span| match span {
+                ResolveSpan::Resolve { first, .. } => {
+                    Some(resolve_span_route(256, 0, *first).unwrap().1)
+                }
+                ResolveSpan::Zero { .. } => None,
+            })
+            .collect();
+        assert_eq!(routes, vec![ResolveRoute::Direct, ResolveRoute::Staged]);
+    }
+
+    #[test]
+    fn staging_slots_are_256_aligned_and_only_for_staged_spans() {
+        let (slots, total) = plan_staging_slots(&[
+            (16, ResolveRoute::Staged),
+            (0, ResolveRoute::Direct),
+            (264, ResolveRoute::Staged),
+            (8, ResolveRoute::Staged),
+        ])
+        .unwrap();
+        assert_eq!(slots, vec![Some(0), None, Some(256), Some(768)]);
+        assert_eq!(total, 1024);
+        assert_eq!(
+            plan_staging_slots(&[(8, ResolveRoute::Direct)]).unwrap().1,
+            0
+        );
+        assert!(plan_staging_slots(&[(u64::MAX, ResolveRoute::Staged)]).is_none());
+    }
+
+    #[test]
+    fn staging_is_not_needed_only_for_one_aligned_index() {
+        assert_eq!(resolve_staging_bytes(0, 0), 0);
+        assert_eq!(resolve_staging_bytes(256, 1), 0);
+        assert_eq!(resolve_staging_bytes(8, 1), 256);
+        assert!(resolve_staging_bytes(256, 2) >= 16);
+    }
+
+    #[test]
+    fn the_staging_bound_covers_every_written_pattern() {
+        // 添字 10 個以内の、標本を取った添字の全部の並びと、解決先の位置の数通りで、割り当てた合計が上限以下。
+        for dst_offset in [0u64, 8, 248, 256, 264, 504] {
+            for count in 1..=10u32 {
+                let bound = resolve_staging_bytes(dst_offset, count);
+                for mask in 0u32..(1 << count) {
+                    let plan = plan_resolve_spans(|i| mask & (1 << i) != 0, 0, count);
+                    let routes: Vec<_> = plan
+                        .iter()
+                        .filter_map(|span| match span {
+                            ResolveSpan::Resolve { first, count } => Some((
+                                u64::from(*count) * 8,
+                                resolve_span_route(dst_offset, 0, *first).unwrap().1,
+                            )),
+                            ResolveSpan::Zero { .. } => None,
+                        })
+                        .collect();
+                    let (_, total) = plan_staging_slots(&routes).unwrap();
+                    assert!(total <= bound, "{dst_offset} {count} {mask:b}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_dropped_encoder_hands_its_staging_buffers_to_the_orphan_list() {
+        let open = OpenEncoders::new();
+        open.lock().insert(
+            5,
+            vec![EncoderRecord::Transfer(TransferRecord::Resolve {
+                query_set: RecordedQuerySet {
+                    query_set_id: 1,
+                    generation: 1,
+                },
+                first_query: 0,
+                query_count: 2,
+                dst: RecordedBuffer {
+                    buffer_id: 2,
+                    generation: 1,
+                },
+                dst_offset: 0,
+                staging: Some(RecordedBuffer {
+                    buffer_id: 9,
+                    generation: 1,
+                }),
+            })],
+        );
+        open.lock().insert(6, vec![]);
+        open.close(6);
+        assert!(open.take_orphans().is_empty());
+        open.close(5);
+        let orphans = open.take_orphans();
+        assert_eq!(orphans.len(), 1);
+        assert_eq!(orphans[0].buffer_id, 9);
+        assert!(open.take_orphans().is_empty(), "taken once");
+    }
+
+    #[test]
+    fn route_overflow_is_none() {
+        assert_eq!(resolve_span_route(u64::MAX, 0, 1), None);
+    }
+
+    #[test]
     fn written_indices_report_only_marked_ones() {
         let mut written = WrittenIndices::default();
         assert!(!written.contains(0));
@@ -12208,6 +12458,7 @@ mod resolve_record_tests {
             query_count: 2,
             dst: buffer(dst),
             dst_offset: 0,
+            staging: None,
         }
     }
 
@@ -12281,6 +12532,7 @@ mod resolve_record_tests {
                 query_count: 2,
                 dst: buffer(DST),
                 dst_offset: 256,
+                staging: None,
             }
         );
         assert_eq!(record.buffers(), vec![buffer(DST)]);
@@ -15389,11 +15641,12 @@ mod imp {
     };
     use super::{
         QUERY_SIZE, QuerySetEntry, QuerySetFacts, QuerySetOperand, QuerySetProbe, QuerySetSupport,
-        QuerySetTable, ResolveRange, ResolveSpan, SampleBufferFailure, TimestampSamplePass,
-        WrittenIndices, capture_query_support, check_recorded_query_sets,
+        QuerySetTable, ResolveRange, ResolveRoute, ResolveSpan, STAGING_USAGE, SampleBufferFailure,
+        TimestampSamplePass, WrittenIndices, capture_query_support, check_recorded_query_sets,
         check_recorded_resolve_sets, check_resolve_record, check_submission_resolves,
         check_timestamp_record, create_query_set_with, encode_timestamp_sample, plan_resolve_spans,
-        query_period, touched_query_set_ids,
+        plan_staging_slots, query_period, resolve_span_route, resolve_staging_bytes,
+        staging_buffers, touched_query_set_ids,
     };
     #[cfg(feature = "graphics")]
     use super::{RenderStage, check_render_inputs};
@@ -17362,16 +17615,22 @@ mod imp {
             sample_buffer: MetalSampleBuffer,
             spans: Vec<PreparedResolveSpan>,
             dst: MetalBuffer,
+            /// 経由の区間の一時バッファ。device のバッファの表の項目で、`allocate` の経路で作った。
+            staging: Option<MetalBuffer>,
         },
     }
 
     /// 解決の範囲の 1 区間。解決先の位置は、範囲の先頭の `dst_offset` に添字の差 × `QUERY_SIZE` を足した値。
     enum PreparedResolveSpan {
         /// 標本を取った添字の区間を、解決先の `dst_offset` へ解決する。
+        ///
+        /// `stage_offset` が `Some` のときは、解決先の位置が 256 の倍数でないので、一時バッファのその位置（256 の倍数）へ解決して
+        /// `dst_offset` へ写す。一時バッファは `PreparedTransfer::Resolve::staging`。
         Resolve {
             first: usize,
             count: usize,
             dst_offset: usize,
+            stage_offset: Option<usize>,
         },
         /// 標本を取っていない添字の区間に当たる解決先の `size` バイトを 0 で埋める。
         Zero { dst_offset: usize, size: usize },
@@ -17621,6 +17880,7 @@ mod imp {
                     query_count,
                     dst,
                     dst_offset,
+                    staging,
                 } => {
                     let Some(set) = sets.map.get(&query_set.query_set_id) else {
                         return Err(ContractError::InvalidArgument(
@@ -17637,27 +17897,60 @@ mod imp {
                         first_query,
                         query_count,
                     );
-                    let base = to_usize(dst_offset)?;
-                    let at = |index: u32| -> Result<usize, ContractError> {
-                        let delta = u64::from(index - first_query)
-                            .checked_mul(QUERY_SIZE)
-                            .ok_or_else(|| {
-                                ContractError::InvalidArgument("value does not fit usize".into())
-                            })?;
-                        base.checked_add(to_usize(delta)?).ok_or_else(|| {
-                            ContractError::InvalidArgument("value does not fit usize".into())
-                        })
+                    let overflow =
+                        || ContractError::InvalidArgument("value does not fit usize".into());
+                    let at = |index: u32| {
+                        resolve_span_route(dst_offset, first_query, index).ok_or_else(overflow)
+                    };
+                    // 取った区間ごとに、解決先の位置と経路を決め、経由の区間には一時バッファの中の位置を割り当てる。
+                    let mut located = Vec::with_capacity(spans.len());
+                    let mut routes = Vec::with_capacity(spans.len());
+                    for span in &spans {
+                        match *span {
+                            ResolveSpan::Resolve { first, count } => {
+                                let (offset, route) = at(first)?;
+                                routes.push((u64::from(count) * QUERY_SIZE, route));
+                                located.push(offset);
+                            }
+                            ResolveSpan::Zero { first, .. } => {
+                                routes.push((0, ResolveRoute::Direct));
+                                located.push(at(first)?.0);
+                            }
+                        }
+                    }
+                    let (slots, staging_total) =
+                        plan_staging_slots(&routes).ok_or_else(overflow)?;
+                    // 記録の時点に確保した一時バッファの大きさは `resolve_staging_bytes`。足りなければ積まずに拒む。
+                    let missing = || {
+                        ContractError::InvalidArgument(
+                            "resolve staging buffer is missing or too small".into(),
+                        )
+                    };
+                    let staging_buffer = match staging {
+                        Some(recorded) => {
+                            let len = buffers
+                                .map
+                                .get(&recorded.buffer_id)
+                                .map(|entry| entry.allocation_len);
+                            if len.is_none_or(|len| staging_total > len) {
+                                return Err(missing());
+                            }
+                            Some(get(recorded)?)
+                        }
+                        None if staging_total == 0 => None,
+                        None => return Err(missing()),
                     };
                     let mut prepared_spans = Vec::with_capacity(spans.len());
-                    for span in spans {
+                    for ((span, offset), slot) in spans.into_iter().zip(located).zip(slots) {
                         prepared_spans.push(match span {
                             ResolveSpan::Resolve { first, count } => PreparedResolveSpan::Resolve {
                                 first: to_usize(first)?,
                                 count: to_usize(count)?,
-                                dst_offset: at(first)?,
+                                dst_offset: to_usize(offset)?,
+                                stage_offset: slot.map(to_usize).transpose()?,
                             },
-                            ResolveSpan::Zero { first, count } => PreparedResolveSpan::Zero {
-                                dst_offset: at(first)?,
+                            ResolveSpan::Zero { count, .. } => PreparedResolveSpan::Zero {
+                                dst_offset: to_usize(offset)?,
                                 size: to_usize(u64::from(count) * QUERY_SIZE)?,
                             },
                         });
@@ -17665,6 +17958,7 @@ mod imp {
                     PreparedTransfer::Resolve {
                         sample_buffer: set.sample_buffer.clone(),
                         spans: prepared_spans,
+                        staging: staging_buffer,
                         dst: get(dst)?,
                     }
                 }
@@ -17714,6 +18008,7 @@ mod imp {
                     sample_buffer,
                     spans,
                     dst,
+                    staging,
                 } => {
                     for span in spans {
                         match span {
@@ -17726,24 +18021,51 @@ mod imp {
                                 first,
                                 count,
                                 dst_offset,
+                                stage_offset,
                             } => {
+                                // 経由の区間は、一時バッファの割り当てた位置（256 の倍数）へ解決して `dst_offset` へ写す。
+                                // 直接の区間は `dst` へ解決する。`staging` は経由の区間があるときだけ `Some`（`prepare_transfers` が確かめた）。
+                                let staged = stage_offset.zip(staging.as_ref());
+                                let (target, target_offset) = match staged {
+                                    Some((offset, stage)) => (stage, offset),
+                                    None => (&dst, dst_offset),
+                                };
                                 // SAFETY: `resolveCounters_inRange_destinationBuffer_destinationOffset` に渡す範囲 `first..first + count` は、
                                 // 記録の時点に `validate_query_resolve` で組の個数以内であることを確かめた範囲を、標本を取った添字の
                                 // 連続した区間に分けた 1 つで、範囲の中に収まる。投入の時に識別子と世代で同じ組であることも確かめた。
-                                // `dst_offset` は範囲の先頭の解決先の位置に、区間の先頭までの添字の数 × `QUERY_SIZE` を足した値で、
-                                // `dst_offset + count * QUERY_SIZE` は同じ関数で確かめた解決先の長さ以下（終端はあふれない）。
-                                // 標本の入れ物と `dst` は投入の時に表から写した `Retained` で、その投入が終わるまで組の表か
-                                // 手放しの一覧（`in_flight`・`PendingReleases`）が保ち、command buffer も参照を保つ。
+                                // 解決の先 `target` は、直接のときは `dst` と `dst_offset`（範囲の先頭の解決先の位置に、区間の先頭までの
+                                // 添字の数 × `QUERY_SIZE` を足した値で、256 の倍数）、経由のときは一時バッファの `stage_offset`
+                                // （`plan_staging_slots` が割り当てた 256 の倍数で、枠は区間の標本の数 × `QUERY_SIZE` を 256 に切り上げた大きさ）。
+                                // どちらも `target_offset + count * QUERY_SIZE` は `target` の長さ以下
+                                // （解決先は記録の時点に確かめた長さ。一時バッファは、準備の時点に枠の合計が確保した長さ以下であることを確かめた）。
+                                // 経由のときの一時バッファから解決先へのコピーは、元が一時バッファの
+                                // `stage_offset` から `count * QUERY_SIZE` バイトで枠に収まり、先が `dst` の `dst_offset` から同じバイト数で、
+                                // `dst_offset + count * QUERY_SIZE` は記録の時点に確かめた解決先の長さ以下。`dst_offset` と長さは 8 の倍数で
+                                // コピーの 4 の倍数の要件を満たし、元と先は別のバッファ（一時バッファは内部で確保した別の識別子）。
+                                // コピーは同じ blit encoder で解決の後に積むので、解決の結果を写す。
+                                // 標本の入れ物・`dst`・一時バッファは `Retained` で、積み込みの間はこの値が持ち、積んだ後は
+                                // command buffer が完了まで参照を保つ。標本の入れ物は、その投入が終わるまで組の表か手放しの一覧
+                                // （`in_flight`・`PendingReleases`）も保つ。`dst` と一時バッファは、バッファの表の `in_flight` に
+                                // この投入の通し番号を足し、`free` が完了まで手放しを遅らせる。
                                 // `dst` を使う投入が終わるまで CPU は読み書きせず、ゼロ化も再利用の一覧への回しもしない
                                 // （`in_flight`・`check_not_in_use`・確かめていない解決先の拒否が守る）。
                                 unsafe {
                                     encoder.resolveCounters_inRange_destinationBuffer_destinationOffset(
                                         &sample_buffer,
                                         NSRange::new(first, count),
-                                        &dst,
-                                        dst_offset,
-                                    )
-                                };
+                                        target,
+                                        target_offset,
+                                    );
+                                    if let Some((offset, stage)) = staged {
+                                        encoder.copyFromBuffer_sourceOffset_toBuffer_destinationOffset_size(
+                                            stage,
+                                            offset,
+                                            &dst,
+                                            dst_offset,
+                                            count * QUERY_SIZE as usize,
+                                        );
+                                    }
+                                }
                             }
                         }
                     }
@@ -17992,6 +18314,25 @@ mod imp {
         /// 製品の経路では、確定していないコマンドバッファを錠の中で溜めない（溜めると戻らなくなる）。
         /// 試験ビルドだけ、`commit_or_hold` で確定を遅らせて溜めることがある（数個まで。上限には届かない）。
         fn commit_records(
+            &self,
+            generation: u64,
+            records: Vec<Vec<EncoderRecord>>,
+        ) -> Result<SubmitToken, ContractError> {
+            // 解決の一時バッファは、成否にかかわらずこの呼び出しの後で `free` の経路に回す。成功したときは、確定の前に足した
+            // 通し番号で、投入が終わるまで手放しが遅れる。失敗したときは、使った投入が無いのでその場で解放される。
+            let stagings: Vec<RecordedBuffer> = records
+                .iter()
+                .flat_map(|group| staging_buffers(group))
+                .collect();
+            let result = self.commit_records_inner(generation, records);
+            for staging in stagings {
+                self.free_staging(staging);
+            }
+            result
+        }
+
+        /// 一時バッファの `free` を `commit_records` が呼ぶ。投入の本体。
+        fn commit_records_inner(
             &self,
             generation: u64,
             records: Vec<Vec<EncoderRecord>>,
@@ -18600,7 +18941,22 @@ mod imp {
         ///
         /// 駆動する呼び出し（`submit`・`submit_many`・`allocate`・`poll`・`poll_ex`）が呼ぶ。`poll`・`poll_ex` は先頭で呼び、ロストの後も回収する。`wait_blocking` は
         /// どの経路も最後に `poll` を通るので、そこで回収される。投入済みの表の錠を持った所からは呼ばない。
+        /// 解決の一時バッファを `free` の経路で手放す。`free` は handle の `size` と `usage` を見ないので、払い出した値の形だけ合わせる。
+        fn free_staging(&self, staging: RecordedBuffer) {
+            self.free(BufferHandle::__backend_new(
+                staging.generation,
+                staging.buffer_id,
+                self.id,
+                0,
+                STAGING_USAGE,
+            ));
+        }
+
         fn release_finished(&self) {
+            // 投入されずに破棄された記録先の一時バッファを、`free` の経路で手放す（使った投入が無いので、その場で解放される）。
+            for staging in self.open.take_orphans() {
+                self.free_staging(staging);
+            }
             let finished = {
                 let mut buffers = self.lock_buffers();
                 let subs = self.lock_submissions();
@@ -21575,8 +21931,28 @@ mod imp {
                 },
                 ledger_check,
             )?;
-            if let Some(record) = record {
-                self.open.record(encoder.__backend_id(), record)?;
+            if let Some(mut record) = record {
+                // 解決先の位置が 256 の倍数でない区間は一時バッファを経由する。標本を取った添字は投入で決まるので、
+                // 記録の時点に、要りうる大きさを `allocate` の経路で確保する（上限・確保の失敗は `allocate` と同じ値）。
+                // 記録できなかったら、確保した分を `free` の経路で戻し、記録先には何も積まない。
+                let staging_bytes = resolve_staging_bytes(destination_offset, query_count);
+                let mut staging_handle = None;
+                if staging_bytes > 0 {
+                    let handle = self.allocate(staging_bytes, STAGING_USAGE)?;
+                    if let TransferRecord::Resolve { staging, .. } = &mut record {
+                        *staging = Some(RecordedBuffer {
+                            buffer_id: handle.__backend_id(),
+                            generation: handle.__backend_generation(),
+                        });
+                    }
+                    staging_handle = Some(handle);
+                }
+                if let Err(error) = self.open.record(encoder.__backend_id(), record) {
+                    if let Some(handle) = staging_handle {
+                        self.free(handle);
+                    }
+                    return Err(error);
+                }
                 encoder.__backend_record();
             }
             Ok(())
