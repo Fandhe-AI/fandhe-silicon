@@ -10,7 +10,7 @@
 use fandhe_silicon_contract::backend_vulkan::VulkanDeviceProvider;
 use fandhe_silicon_core::capability::{
     API_DEVICE_CREATE_SAMPLER, API_DEVICE_CREATE_TEXTURE, BackendKind, CapabilityLevel,
-    CapabilityQuery,
+    CapabilityQuery, FeatureId,
 };
 use fandhe_silicon_core::device::{
     Device, DeviceOwnership, DeviceProvider, DeviceRequest, Profile,
@@ -22,6 +22,7 @@ use fandhe_silicon_core::texture::{
     TextureDescriptor, TextureDimension, TextureExtent, TextureHandle, TextureOps, TextureUsage,
 };
 use fandhe_silicon_core::texture_format::TextureFormat;
+use fandhe_silicon_core::texture_format_key as keys;
 
 /// 指定のプロファイルで device を作る。`Box<dyn Device>` は `Debug` を持たないので `match` で取り出す。
 fn new_device(profile: Profile) -> Box<dyn Device> {
@@ -49,6 +50,31 @@ fn unsupported() -> Option<ContractError> {
         op: "create_texture",
         backend: BackendKind::Vulkan,
     })
+}
+
+/// 深度・ステンシルの 3 形式（`Stencil8`・`Depth24Plus`・`Depth24PlusStencil8`）と形式の鍵の組。
+/// どれも device が `open_device` で選んだ形式があるときだけ作れる。
+const SELECTABLE_DEPTH: [(TextureFormat, FeatureId); 3] = [
+    (TextureFormat::Stencil8, keys::TEXFORMAT_STENCIL8),
+    (TextureFormat::Depth24Plus, keys::TEXFORMAT_DEPTH24_PLUS),
+    (
+        TextureFormat::Depth24PlusStencil8,
+        keys::TEXFORMAT_DEPTH24_PLUS_STENCIL8,
+    ),
+];
+
+/// 形式の鍵の問合せが `S2` なら作れる（`true`）、`Unsupported` なら作れない（`false`）。
+/// どちらでもない値は、選びの記録と問合せの読みが食い違っているので落とす。
+fn depth_is_selected(device: &dyn Device, format: TextureFormat) -> bool {
+    let key = match SELECTABLE_DEPTH.iter().find(|&&(f, _)| f == format) {
+        Some(&(_, key)) => key,
+        None => panic!("{format:?} is not a selectable depth-stencil format"),
+    };
+    match device.query_ex(key).level {
+        CapabilityLevel::S2 => true,
+        CapabilityLevel::Unsupported => false,
+        other => panic!("{format:?} unexpected level {other:?}"),
+    }
 }
 
 /// 記述子を作る。mip の段数・サンプル数は引数の値にする。
@@ -167,23 +193,37 @@ fn creation_after_a_simulated_loss_is_device_lost() {
 }
 
 /// 形式の表にある形式は 2 次元で作れるか `Unsupported`、表に無い形式は `Unsupported`。
+/// 深度・ステンシルの 3 形式は形式の鍵の問合せ（`S2` か `Unsupported`）と作成の結果が一致する。
 #[test]
 #[ignore = "requires a Vulkan device"]
 fn formats_in_the_table_create_a_2d_texture_and_others_are_unsupported() {
     let device = new_device(Profile::ComputeOnly);
     let ops = textures(device.as_ref());
     let usage = TextureUsage::TEXTURE_BINDING | TextureUsage::COPY_SRC | TextureUsage::COPY_DST;
-    let outside = [
-        TextureFormat::Stencil8,
-        TextureFormat::Depth24Plus,
-        TextureFormat::Depth24PlusStencil8,
-    ];
+    let selectable: Vec<TextureFormat> = SELECTABLE_DEPTH.iter().map(|&(f, _)| f).collect();
     let (mut inside, mut created) = (0, 0);
     for &format in TextureFormat::all() {
+        if selectable.contains(&format) {
+            // 選びの記録にあれば作れて問い合わせが一致し、無ければ下位を呼ばずに `Unsupported`。
+            let d = d2((4, 4, 1), format, TextureUsage::RENDER_ATTACHMENT);
+            let result = ops.create_texture(&d);
+            if depth_is_selected(device.as_ref(), format) {
+                match result {
+                    Ok(handle) => {
+                        assert_queries(&handle, &d);
+                        ops.destroy_texture(handle);
+                    }
+                    Err(e) => panic!("{format:?} is selected but not created: {e:?}"),
+                }
+            } else {
+                assert_eq!(result.err(), unsupported(), "{format:?}");
+            }
+            continue;
+        }
         let (w, h) = format.block_dimensions();
         let d = d2((w * 4, h * 4, 1), format, usage);
         let result = ops.create_texture(&d);
-        if format.required_feature().is_none() && !outside.contains(&format) {
+        if format.required_feature().is_none() {
             inside += 1;
             match result {
                 Ok(handle) => {
@@ -294,17 +334,6 @@ fn rejected_descriptors_do_not_use_an_identifier() {
     let mut srgb_view = d2((8, 8, 1), rgba, bind);
     srgb_view.view_formats = &srgb;
     for d in [
-        d2((8, 8, 1), TextureFormat::Stencil8, TextureUsage::COPY_DST),
-        d2(
-            (8, 8, 1),
-            TextureFormat::Depth24Plus,
-            TextureUsage::COPY_DST,
-        ),
-        d2(
-            (8, 8, 1),
-            TextureFormat::Depth24PlusStencil8,
-            TextureUsage::COPY_DST,
-        ),
         d2((8, 8, 1), rgba, TextureUsage::TRANSIENT_ATTACHMENT | rt),
         d2(
             (8, 8, 1),
@@ -316,6 +345,13 @@ fn rejected_descriptors_do_not_use_an_identifier() {
         sampled((8, 8, 2), 4),
     ] {
         assert_eq!(ops.create_texture(&d).err(), unsupported(), "{d:?}");
+    }
+    // 選びの記録に形式が無い深度・ステンシルの形式は拒まれる。あるときの作成は形式の表の試験が確かめる。
+    for &(format, _) in &SELECTABLE_DEPTH {
+        if !depth_is_selected(device.as_ref(), format) {
+            let d = d2((8, 8, 1), format, TextureUsage::RENDER_ATTACHMENT);
+            assert_eq!(ops.create_texture(&d).err(), unsupported(), "{d:?}");
+        }
     }
     let too_wide = match device.limits().max_texture_size.checked_add(1) {
         Some(w) => w,
