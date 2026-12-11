@@ -716,3 +716,37 @@ chroma の位置の bit は判定に使わず、保持もしない。
 cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --lib -- format_query capability_of_ device_extension_names ycbcr physical_features
 cargo test -p fandhe-silicon-contract --features backend-vulkan --test backend_vulkan_unsafe_count
 ```
+
+## `R64Uint`・`NV12`・`P010` の値の試験（TASK-1325 の 4/6）
+
+`R64Uint`・`NV12`・`P010` の 3 鍵の値を、device に触らない単体試験と、公開の口だけを呼ぶ device の要る試験で確かめる。
+
+### device に触らない試験
+
+| 試験 | 確かめる内容 |
+| ---- | ------------ |
+| `r64_uint_nv12_p010_values_follow_the_capture_end_to_end` | 版・拡張の有無・機能の真偽・形式特性の bit の全部分集合から捕捉を組み、3 鍵の値が `S0`・`S2`・`Unsupported` のどれになるか。1.1 未満（variant が 0 以外を含む）は 3 鍵とも `S0` |
+| `three_rows_are_s0_only_when_a_capture_is_missing` | 1.1 以上の捕捉では 3 形式がそろい、読み取った bit が何であっても、機能の欄が `Some` なら値は `S0` にならない。`S0` は形式特性の捕捉か機能の欄が無いときだけ |
+| `int64_and_ycbcr_fields_do_not_reach_other_rows` | 2 つの機能の欄を `None`・`Some(false)`・`Some(true)` の 9 通りに振り、`R64Uint` は 64 ビット整数の欄だけ、`NV12`・`P010` は ycbcr の欄だけに従い、ほかの全行の値は変わらない |
+| `each_unread_bit_leaves_the_three_values_unchanged` | 行が読まない bit を 1 つずつ足しても、保持する値と 3 鍵の値が変わらない |
+| `common_table_checks_pass_when_the_three_rows_are_s2` | 3 行が `S2` に届く捕捉でも `check_table_queries` が通る（feature `test-support`） |
+| `three_rows_reach_s2_only_when_creation_enables_their_feature` | 捕捉から求めた有効にする側の判定が真のときだけ、64 ビット整数の拡張名が拡張の列に入り、3 鍵が `vulkan_capability_of` で `S2` になる。ycbcr の拡張名は列に入らない |
+
+### device の要る試験
+
+| 試験 | 呼ぶ口 | 照らす値 |
+| ---- | ------ | -------- |
+| `r64_uint_nv12_p010_format_keys_pass_the_common_frame`（`tests/backend_vulkan_texture_format_query.rs`） | `query`・`query_ex`・共通の枠の検査 | 3 鍵とも `S0`・`S2`・`Unsupported` のどれかで、理由と根拠が値ごとに決まった形。値は標準出力に出す |
+
+`#[ignore = "requires a Vulkan device"]` を付けてあり、device の無い環境では数えるだけで走らせない。テクスチャの作成は呼ばない。
+
+確かめ方:
+
+```text
+cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --lib -- format_query capability_of_ device_extension_names three_rows ycbcr int64
+cargo test -p fandhe-silicon-contract --features backend-vulkan --lib -- format_query
+cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --test backend_vulkan_texture_format_query
+cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics,test-support --test backend_vulkan_texture_format_query
+```
+
+device の試験のファイルは、どちらの feature の組でも `0 passed; 0 failed; 10 ignored` と数えられる。

@@ -9,6 +9,7 @@
 //! 32 ビット系・詰め形式 13 形式（TASK-1324 のポインタ）も同じ枠で照らし、13 形式とも 2D テクスチャの作成と突き合わせる。
 //! BC 系 14 形式（TASK-1326 のポインタ）も同じ枠で照らし、14 鍵が 1 つの値を返すことを確かめる。作成とは突き合わせない。
 //! ETC2・EAC 10 形式と ASTC 42 鍵（TASK-1327 のポインタ）も同じ枠で照らし、同じ機能に結んだ鍵が 1 つの値を返すことを確かめる。作成とは突き合わせない。
+//! `R64Uint`・`NV12`・`P010` の 3 鍵（TASK-1325 のポインタ）も同じ枠で照らし、値を出す。作成とは突き合わせない。
 //! `Profile::Graphics` は feature `graphics` を足したときだけ流す。
 #![cfg(not(target_arch = "wasm32"))]
 
@@ -651,6 +652,48 @@ fn etc2_eac_astc_format_keys_answer_one_value_per_feature() {
                 (CapabilityLevel::S0, None, None) if name == "astc-hdr" => {}
                 _ => panic!("{profile:?} {name} {first:?}"),
             }
+        }
+    }
+}
+
+/// `R64Uint`・`NV12`・`P010` と形式の鍵の組。
+const R64_NV12_P010: [(TextureFormat, FeatureId); 3] = [
+    (TextureFormat::R64Uint, keys::TEXFORMAT_R64_UINT),
+    (TextureFormat::NV12, keys::TEXFORMAT_NV12),
+    (TextureFormat::P010, keys::TEXFORMAT_P010),
+];
+
+#[test]
+#[ignore = "requires a Vulkan device"]
+fn r64_uint_nv12_p010_format_keys_pass_the_common_frame() {
+    assert_pairs_match_rows(&R64_NV12_P010);
+    let keys: Vec<FeatureId> = R64_NV12_P010.iter().map(|&(_, key)| key).collect();
+    for profile in profiles() {
+        let device = new_device(profile);
+        assert_eq!(
+            check_texture_format_queries(device.as_ref(), &keys),
+            Ok(()),
+            "{profile:?}"
+        );
+        assert_eq!(
+            check_texture_format_features(device.as_ref(), TEXTURE_FORMAT_ROWS),
+            Ok(()),
+            "{profile:?}"
+        );
+        assert_eq!(
+            check_rowless_texture_format_keys(device.as_ref()),
+            Ok(()),
+            "{profile:?}"
+        );
+        assert_eq!(
+            texture_format_keys_without_rows(device.as_ref(), &keys),
+            Vec::<FeatureId>::new(),
+            "{profile:?}"
+        );
+        for &(format, key) in &R64_NV12_P010 {
+            let q = device.query_ex(key);
+            assert_eq!(device.query(key), q.level, "{profile:?} {format:?}");
+            print_and_check_shape(profile, format, q);
         }
     }
 }
