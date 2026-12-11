@@ -194,7 +194,9 @@ mod device {
         });
     }
 
-    /// 範囲全体の解決先は 256 の倍数でも、標本を書いた添字 1・2 の区間の解決先は 0 + 8 で 256 の倍数でなく、一時バッファを経由して届く。
+    /// 範囲全体の解決先は 256 の倍数でも、標本を書いた添字 1・2 の区間の解決先は 0 + 8 で 256 の倍数でない。
+    /// 解決は投入の完了の後に CPU が解決先へ直接書くので、整列しない位置にも、書いた区間の値だけが届く。
+    /// 名前の `staging` は、GPU の解決が一時バッファを経由していた時の名残で、今は経由しない。
     #[test]
     #[ignore = "requires a Metal device"]
     fn written_span_at_an_unaligned_position_goes_through_staging() {
@@ -227,7 +229,8 @@ mod device {
         });
     }
 
-    /// 投入せずに捨てた記録先の解決の一時バッファは、次の確保の点で手放される。
+    /// 投入せずに捨てた記録先の解決は、何も確保せず、何も残さない。解決は一時バッファを使わないので、次の確保の点で手放す物が無い。
+    /// 名前の `staging` は、GPU の解決が一時バッファを経由していた時の名残。
     #[test]
     #[ignore = "requires a Metal device"]
     fn staging_of_a_dropped_encoder_is_released() {
@@ -240,12 +243,12 @@ mod device {
             let dst = resolve_destination(device.as_ref());
             let queue = device.queue();
             let mut encoder = queue.create_encoder();
-            // 添字 1 の区間の解決先は 0 + 8 で整列しないので、一時バッファが確保される。
+            // 添字 1 の区間の解決先は 0 + 8 で整列しない位置（以前は一時バッファを確保した形）。
             ops.write_timestamp(&mut encoder, &set, 1).expect("write 1");
             ops.resolve_query_set(&mut encoder, &set, 0, 4, &dst, 0)
                 .expect("resolve");
             drop(encoder);
-            // 次の確保が回収の点で、捨てた記録先の一時バッファを手放す。
+            // 次の確保が回収の点を通っても、手放す物は無い。
             let probe = device
                 .memory()
                 .allocate(16, BufferUsage::UPLOAD)
@@ -393,6 +396,39 @@ mod device {
         });
     }
 
+    /// 解決した値は、完了を確かめた後の投入から見える。
+    /// - 標本を添字 0・1 に書いて 0..4 を解決する投入 1 を出し、完了を確かめる（確かめるまで解決先は後の投入に使えない）。
+    /// - 投入 2 で解決先の先頭 32 バイトを別のバッファへコピーし、投入 2 の完了を待って読む。
+    /// - 期待: 添字 0・1 は 0 でない昇順、書いていない添字 2・3 は 0。
+    #[test]
+    #[ignore = "requires a Metal device"]
+    fn resolved_values_are_visible_to_a_later_submission() {
+        within(|| {
+            let device = open(Profile::ComputeOnly);
+            let ops = device.query_sets().expect("query_sets");
+            let Some(set) = create_or_none(ops, 4) else {
+                return;
+            };
+            let memory = device.memory();
+            let queue = device.queue();
+            let dst = resolve_destination(device.as_ref());
+            let copy = memory
+                .allocate(DST_BYTES, BufferUsage::UPLOAD | BufferUsage::DOWNLOAD)
+                .expect("allocate copy");
+            let first = submit_two_writes_and_resolve(device.as_ref(), ops, &set, &dst);
+            queue.wait_blocking(first, None).expect("wait first");
+            let mut encoder = queue.create_encoder();
+            memory
+                .copy_buffer_to_buffer(&mut encoder, &dst, 0, &copy, 0, 32)
+                .expect("record copy");
+            let second = queue.submit(encoder, &[]).expect("submit copy");
+            queue.wait_blocking(second, None).expect("wait second");
+            let t = ticks(&memory.download_blocking(&copy, 0, 32).expect("download"));
+            assert!(t[0] != 0 && t[1] != 0 && t[1] >= t[0], "{t:?}");
+            assert_eq!((t[2], t[3]), (0, 0), "{t:?}");
+        });
+    }
+
     /// 解決先を 0 以外で埋めて、解決が何を書いたかを見る診断の試験。
     /// - 書き込み 2 つと解決を投入した後と、書き込み無しで解決だけを投入した後の 4 要素を 1 行ずつ出す。
     /// - 値の期待は置かず、読めたことだけを確かめる。
@@ -491,7 +527,7 @@ mod device {
     }
 
     /// 診断だけの試験。標本を取る投入の後に、標本の入れ物を CPU から読んだ値（範囲 0..2 と 0..4）を、
-    /// 同じ投入の blit の解決の値と並べて出す。値では落ちない。
+    /// 同じ投入の解決先の値（完了の後に CPU が書いた値）と並べて出す。値では落ちない。
     #[test]
     #[ignore = "requires a Metal device"]
     fn timestamp_cpu_resolve_diagnosis() {

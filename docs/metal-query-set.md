@@ -11,7 +11,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 | 項目 | 事実 | 確かめ方 |
 | ---- | ---- | -------- |
-| 純粋な部品 | `crates/contract/src/backend_metal.rs` の `QuerySetProbe`・`QuerySetSupport`・`capture_query_support`・`query_period`・`SampleBufferFailure`・`QuerySetTable`・`create_query_set_with`（`imp` の外）。書き込みの部品は `TimestampRecord`・`check_timestamp_record`・`check_recorded_query_sets`・`touched_query_set_ids`・`TimestampSamplePass`・`encode_timestamp_sample`。解決の部品は `ResolveSpan`・`ResolveRoute`・`resolve_span_route`・`plan_resolve_spans`・`resolve_staging_bytes`・`plan_staging_slots`・`WrittenIndices`・`TransferRecord::Resolve`・`ResolveRange`・`check_query_set_handle`・`check_resolve_record`・`check_recorded_resolve_sets`・`check_submission_resolves` | 同ファイル |
+| 純粋な部品 | `crates/contract/src/backend_metal.rs` の `QuerySetProbe`・`QuerySetSupport`・`capture_query_support`・`query_period`・`SampleBufferFailure`・`QuerySetTable`・`create_query_set_with`（`imp` の外）。書き込みの部品は `TimestampRecord`・`check_timestamp_record`・`check_recorded_query_sets`・`touched_query_set_ids`・`TimestampSamplePass`・`encode_timestamp_sample`。解決の部品は `ResolveSpan`・`plan_resolve_spans`・`CpuResolveStep`・`plan_cpu_resolve`・`span_dst_offset`・`decode_ticks`・`encode_ticks`・`settle_slot`・`unsettled_buffers`・`prune_slots`・`WrittenIndices`・`TransferRecord::Resolve`・`ResolveRange`・`check_query_set_handle`・`check_resolve_record`・`check_recorded_resolve_sets`・`check_submission_resolves` | 同ファイル |
 | 下位への問い | `imp` の中の `MetalQueryProbe` | 同ファイル |
 | 欄 | `imp` の中の `MetalDevice` の `query_support`・`timestamp_counter_set`・`query_sets`。確かめていない解決先の台帳は `Buffers::resolves`（バッファの表の錠の下） | 同ファイル |
 | 標本の入れ物の作成 | `imp` の中の `MetalDevice::new_counter_sample_buffer` | 同ファイル |
@@ -51,8 +51,12 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
     3. 解決先の用途に `QUERY_RESOLVE` が無ければ `InvalidArgument`（文は `resolve_query_set: ` で始まる）。
     4. 範囲・整列・長さは `validate_query_resolve`。`query_count` が 0 なら、何も積まずに `Ok`。
     5. 確かめていない解決先なら `InvalidArgument`。
-- 解決は blit の経路で、コピー・クリアと同じ blit encoder に記録の順で `resolveCounters` を積む。解決先は、その投入が使うバッファとして `free` の手放しの遅らせと `upload`・`download_*` の拒否の対象になる。値は刻みの数のまま。待たず、解決先のほかの範囲を変えない。
-- 解決は、範囲 `first_query..first_query + query_count` を、標本を取った添字の連続した区間と取っていない添字の連続した区間に分けて積む（`plan_resolve_spans`）。取った添字の区間は、解決先の位置（`dst_offset` に範囲の先頭からの添字の差 × 8 を足した値。`resolve_span_route`）が 256 の倍数なら、区間ごとに `resolveCounters` で解決先へ直接解決する。256 の倍数でない区間は、内部の一時バッファの 256 の倍数の位置（区間ごとの枠。`plan_staging_slots`）へ `resolveCounters` で解決し、同じ blit encoder で解決先の位置へ `copyFromBuffer` で写す。一時バッファは利用者に見えない。`resolve_query_set` の記録の時点に、要りうる大きさの上限（`resolve_staging_bytes`。範囲が 1 添字で解決先の位置が 256 の倍数なら 0）を `allocate` の経路で確保するので、上限・確保の失敗は `allocate` と同じ値で返り、記録先には何も積まない。記録に失敗したときは確保した分を `free` で戻す。投入の後は成否にかかわらず `free` の経路に回す（成功した投入は、バッファの表の使用中の組に通し番号が入るので、完了まで手放しが遅れる）。投入せずに破棄した記録先の分は、次の回収の点（`release_finished`）で手放す。取っていない添字の区間に当たる解決先は、`fillBuffer` で 0 に埋める。取った添字は、確定した投入で標本を取った添字を組の表の項目に持ち、解決を積む時点では、その集合と、同じ投入の中で解決より前に積んだ書き込みの添字の和で決める。投入が失敗して確定しなかったときは、その投入の書き込みは集合に入らない。
+- 解決は GPU に積まない。投入ごとに「CPU で解決する予定」（標本の入れ物・区間・解決先のバッファと位置）を持ち、その投入の完了が確かめられた点で、CPU が標本の入れ物を `resolveCounterRange:` で読んで解決先へ書く。解決先は、その投入が使うバッファとして `free` の手放しの遅らせと `upload`・`download_*` の拒否の対象になる。値は刻みの数のまま。解決先のほかの範囲は変えない。
+- 範囲 `first_query..first_query + query_count` は、標本を取った添字の連続した区間と取っていない添字の連続した区間に分ける（`plan_resolve_spans`）。区間の解決先の位置は、`dst_offset` に範囲の先頭からの添字の差 × 8 を足した値（`plan_cpu_resolve`。あふれは `None`）で、整列は要らない。取った区間は読んだ値を、取っていない区間は 0 を、完了の後に区間の位置へ置く（同じ書き込みの経路。値は little-endian の 8 バイトずつ）。取った添字は、確定した投入で標本を取った添字を組の表の項目に持ち、解決を積む時点では、その集合と、同じ投入の中で解決より前に積んだ書き込みの添字の和で決める。投入が失敗して確定しなかったときは、その投入の書き込みは集合に入らない。
+- 書く点は、完了と分類する点そのもの。投入済みの列の分類（回収・`poll`・`poll_ex`・`wait_blocking`・`on_complete` の駆動・`gpu_timing`・バッファの使用中の判定）は、完了と見えた列の解決の予定を 1 回だけ済ませてから `Complete` を返す。同じ列を同時に分類する別のスレッドは、書き終わるまで待つ。書けなかったとき（読めない・長さが標本の個数 × 8 と合わない）は、その列を失敗として扱い（`poll` は `Lost`、`wait_blocking` は失敗）、黙って 0 にはしない。失敗した投入では書かない。失敗にする仕込み（`fault-injection`）を取った投入は登録せず、ロストで世代が変わった投入は完了と見えても書かずに外す。device の破棄は、待ちの callback が完了を受ける前に、完了した投入の解決を済ませる。
+- 同じ投入の中で解決の後に続く GPU の命令からは、解決した値は見えない（値は完了の後に書くため）。後の投入が解決先を使うには、先に投入の完了を確かめる必要があり、確かめていない解決先は上のとおり拒む。
+- 標本の入れ物は投入をまたいで共有するので、新しい command buffer を確定する前に、前の投入のまだ書いていない解決の完了を待って書かせる（確定の前の直列化。取る錠は解決の表の錠だけ）。確定していない（試験で保留した）command buffer は待たない。
+- 解決先は CPU から書ける storage（shared）でなければならない。`allocate` は shared だけで作り、取り込みも shared を照らすので、書けない storage の解決先は記録の時点に `InvalidArgument`（文は `resolve_query_set: ` で始まる）で拒む。
 - 投入の口のどれでも（`submit`・`submit_ex`・`submit_many` など）、投入の時に `check_submission_resolves` が記録の順に照らす。確かめていない解決先を使う記録（束縛・コピーの両側・クリア・別の解決の解決先）と、同じ投入の中で解決より後にその解決先を使う記録は `InvalidArgument` で、command buffer も通し番号も作らず、台帳を変えない。`submit_many` は渡した記録先をつないだ 1 つの投入として照らす。解決より前の使用と、同じ投入の中の別の解決は拒まない。
 - 解決を含む投入は、通った後で解決先を確かめていない状態にする（commit の前）。確かめた状態になるのは、その投入のトークンそのものについて `poll`・`poll_ex` が `Complete` を、または `wait_blocking` が `Ok` を、呼び出し側へ返したときだけ。基盤の回収・別の投入のトークン・`RuntimeError`・`Unknown`・`Ok` 以外の待ちの結果では確かめた状態にならない。
 - 確かめていない解決先への `upload`・`download_blocking`・`download_async` は、`with_host_buffer` が、device・表・世代の後、用途・使用中・範囲の照らしより前に `InvalidArgument` で返す。下位は呼ばず、状態は変えない。`free` は台帳の項目を消す。
@@ -71,19 +75,19 @@ device の要らない試験（Linux でも流れる）:
 cargo test -p fandhe-silicon-contract --features backend-metal --lib query_set_tests
 ```
 
-この試験は通る。書き込みの部品は次で、`13 passed` の形で通る:
+この試験は通る。書き込みの部品は次で通る:
 
 ```bash
 cargo test -p fandhe-silicon-contract --features backend-metal --lib timestamp_record_tests
 ```
 
-解決の部品は次で、`15 passed` の形で通る:
+解決の記録の部品は次で通る:
 
 ```bash
 cargo test -p fandhe-silicon-contract --features backend-metal --lib resolve_record_tests
 ```
 
-解決の区間の分け方（`plan_resolve_spans`）・解決先の位置ごとの経路（`resolve_span_route`）と標本を取った添字の集合は、上の `query_set_tests` の試験で確かめる（device に触らない）。
+解決の区間の分け方（`plan_resolve_spans`）・区間ごとの解決先の位置（`plan_cpu_resolve`）・値の並べ方（`decode_ticks`・`encode_ticks`）・完了で 1 回だけ書く状態（`settle_slot`）と標本を取った添字の集合は、上の `query_set_tests` の試験で確かめる（device に触らない）。
 
 macOS の型検査と守りの試験:
 
@@ -108,11 +112,16 @@ cargo test -p fandhe-silicon-contract --all-features --test backend_metal_unsafe
 | `query_sets_is_some_for_both_profiles` | 両プロファイルで `query_sets()` が `Some` |
 | `timestamp_period_is_positive_finite_and_stable` | 周期が正の有限値で 2 回とも同じ。口が無ければ 2 回とも `Unsupported` |
 | `create_reports_type_and_count_and_rejects_others` | 種類・個数を返す。`Occlusion`・`PipelineStatistics` は `Unsupported`、個数 0・4097 は `InvalidArgument` |
+| `counter_sampling_support_is_reported` | 標本の取り先の境界ごとの対応を 1 行で出す診断（device を取れることだけを照らす） |
 | `two_timestamps_resolve_to_nonzero_ascending_ticks` | 2 つの添字に書いて解決し、待った後の値が 0 でなく後が前以上。書かれていない添字を含む範囲でも完了する |
 | `unconfirmed_resolve_destination_is_rejected_until_confirmed` | 確かめる前は解決先を使う投入・`upload`・`download_blocking` が `InvalidArgument`、確かめた後は通る |
 | `lost_device_rejects_create_and_write` | 模擬のロストの後の作成・書き込みが `DeviceLost`（`fault-injection`） |
 | `destroying_a_set_used_by_a_pending_submission_still_completes` | 未完了の投入が使う組を `destroy` しても投入が完了する（`fault-injection`） |
 | `resolved_ticks_and_gpu_timing_have_consistent_structure` | 解決した刻みと `gpu_timing` の構造だけ照らし、2 つの秒の値を標準出力に出す。許容の値は断言しない |
+| `written_span_at_an_unaligned_position_goes_through_staging` | 書いた添字 1・2 の区間の解決先が 8（整列しない位置）でも、待った後にその区間だけ 0 でない昇順の値、書いていない添字は 0（名前は一時バッファを経由した時の名残） |
+| `staging_of_a_dropped_encoder_is_released` | 投入せずに捨てた記録先の解決が、何も残さない（名前は一時バッファの時の名残） |
+| `resolved_values_are_visible_to_a_later_submission` | 解決した値が、完了を確かめた後の投入（解決先から別のバッファへのコピー）から見える。コピーの先の添字 0・1 は 0 でない昇順、添字 2・3 は 0 |
+| `timestamp_resolve_diagnosis_prefilled_destination`・`timestamp_resolve_diagnosis_sampled_range_only`・`timestamp_cpu_resolve_diagnosis`・`timestamp_writing_kernel_diagnosis` | 値を出すだけの診断。値では落ちない |
 
 統合の試験は、口が `Some`・作成・破棄・種類・個数・周期、書き込みと解決を含む投入の `Unsupported { op: "submit" }` と状態が変わらないこと、ロストの後の拒否を照らす。
 
