@@ -409,3 +409,31 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics,test-su
 ```
 
 device の試験のファイルは、どちらの feature の組でも `0 passed; 0 failed; 8 ignored` と数えられる。
+
+## 完了の条件の確かめ（BC 系）
+
+記録の正は private spec 側にある（TASK-1326。ポインタのみ）。
+
+時点のコミット: `50fba4d5`
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| 1 | 表の BC 系 14 鍵の行 | 下の `grep -c`（表の全体は `grep -cE '^    (bc_)?row!\(' …`） | `14`（表の全体は `57`） |
+| 2 | device に触らない単体試験 | `cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --lib -- format_query capability_of_ enabled_features` | `40 passed; 0 failed; 0 ignored` |
+| 3 | 14 鍵の device の要る試験 | `cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --test backend_vulkan_texture_format_query`・`--features backend-vulkan,graphics,test-support` の同じ試験 | どちらも `0 passed; 0 failed; 8 ignored` |
+| 4 | unsafe の個数の試験 | `cargo test -p fandhe-silicon-contract --test backend_vulkan_unsafe_count` | `1 passed; 0 failed` |
+| 5 | 依存の差と承認の記録 | `git diff --stat 511bc022^ 50fba4d5 -- Cargo.lock deps-approved.toml Cargo.toml`・`make deps-check` | 差は空・終了コード 0 |
+| 6 | 2/4 の試験を含む main の push の CI | `gh run view 48745941146 --json conclusion,headSha,event,headBranch`・`git merge-base --is-ancestor de398c2e <headSha>` | `success`・headSha `de398c2e7fc9f25cd99b9e1a8ff6b58c35558f7f`・event `push`・headBranch `main`・祖先の確かめは終了コード 0 |
+
+device の要る試験は `--ignored` を付けずに流したので、`ignored` と数えられるだけで走っていない。`test result:` の `passed` は走って通った本数、`ignored` は走っていない本数を表す。
+
+```text
+$ grep -c 'bc_row!(TEXFORMAT_BC' crates/contract/src/backend_vulkan/format_query.rs
+14
+$ grep -cE '^    (bc_)?row!\(' crates/contract/src/backend_vulkan/format_query.rs
+57
+$ cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --test backend_vulkan_texture_format_query 2>&1 | grep -oE '^test [a-z0-9_:]+ \.\.\. ignored' | wc -l
+8
+$ gh run view 48745941146 --json conclusion,headSha,event,headBranch
+{"conclusion":"success","event":"push","headBranch":"main","headSha":"de398c2e7fc9f25cd99b9e1a8ff6b58c35558f7f"}
+```
