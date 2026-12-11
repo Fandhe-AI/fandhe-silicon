@@ -5,8 +5,11 @@
 //! BC・ETC2・EAC・ASTC の行は形式特性を読まず、物理 device の機能
 //! `textureCompressionBC`・`textureCompressionETC2`・`textureCompressionASTC_LDR`（`Unorm`・`UnormSrgb`）・
 //! `textureCompressionASTC_HDR`（`Hdr`）の真偽から決める。`Hdr` は捕捉が成り立たないとき（版が 1.1 未満）に `S0` を返す。
+//! `R64Uint` の行は、拡張 `VK_EXT_shader_image_atomic_int64` を持つこと・`shaderImageInt64Atomics` が真であること・
+//! `R64_UINT` の形式特性が `STORAGE_IMAGE` と `STORAGE_IMAGE_ATOMIC` を含むことのすべてがそろうとき `S2`、
+//! 捕捉が成り立ってどれかが欠ければ `Unsupported` とし、捕捉が成り立たないとき（版が 1.1 未満）に `S0` を返す。
 //!
-//! spec との対応: TASK-1322・TASK-1323・TASK-1324・TASK-1326・TASK-1327（ポインタ表記。説明は `docs/vulkan-texture-format-query.md`）。
+//! spec との対応: TASK-1322・TASK-1323・TASK-1324・TASK-1325・TASK-1326・TASK-1327（ポインタ表記。説明は `docs/vulkan-texture-format-query.md`）。
 
 use ash::vk;
 use fandhe_silicon_core::capability::{
@@ -40,14 +43,14 @@ use fandhe_silicon_core::texture_format_key::{
     TEXFORMAT_ETC2_RGBA8_UNORM_SRGB, TEXFORMAT_R8_SINT, TEXFORMAT_R8_SNORM, TEXFORMAT_R8_UINT,
     TEXFORMAT_R8_UNORM, TEXFORMAT_R16_FLOAT, TEXFORMAT_R16_SINT, TEXFORMAT_R16_SNORM,
     TEXFORMAT_R16_UINT, TEXFORMAT_R16_UNORM, TEXFORMAT_R32_FLOAT, TEXFORMAT_R32_SINT,
-    TEXFORMAT_R32_UINT, TEXFORMAT_RG8_SINT, TEXFORMAT_RG8_SNORM, TEXFORMAT_RG8_UINT,
-    TEXFORMAT_RG8_UNORM, TEXFORMAT_RG11B10_UFLOAT, TEXFORMAT_RG16_FLOAT, TEXFORMAT_RG16_SINT,
-    TEXFORMAT_RG16_SNORM, TEXFORMAT_RG16_UINT, TEXFORMAT_RG16_UNORM, TEXFORMAT_RG32_FLOAT,
-    TEXFORMAT_RG32_SINT, TEXFORMAT_RG32_UINT, TEXFORMAT_RGB9E5_UFLOAT, TEXFORMAT_RGB10A2_UINT,
-    TEXFORMAT_RGB10A2_UNORM, TEXFORMAT_RGBA8_SINT, TEXFORMAT_RGBA8_SNORM, TEXFORMAT_RGBA8_UINT,
-    TEXFORMAT_RGBA8_UNORM, TEXFORMAT_RGBA8_UNORM_SRGB, TEXFORMAT_RGBA16_FLOAT,
-    TEXFORMAT_RGBA16_SINT, TEXFORMAT_RGBA16_SNORM, TEXFORMAT_RGBA16_UINT, TEXFORMAT_RGBA16_UNORM,
-    TEXFORMAT_RGBA32_FLOAT, TEXFORMAT_RGBA32_SINT, TEXFORMAT_RGBA32_UINT,
+    TEXFORMAT_R32_UINT, TEXFORMAT_R64_UINT, TEXFORMAT_RG8_SINT, TEXFORMAT_RG8_SNORM,
+    TEXFORMAT_RG8_UINT, TEXFORMAT_RG8_UNORM, TEXFORMAT_RG11B10_UFLOAT, TEXFORMAT_RG16_FLOAT,
+    TEXFORMAT_RG16_SINT, TEXFORMAT_RG16_SNORM, TEXFORMAT_RG16_UINT, TEXFORMAT_RG16_UNORM,
+    TEXFORMAT_RG32_FLOAT, TEXFORMAT_RG32_SINT, TEXFORMAT_RG32_UINT, TEXFORMAT_RGB9E5_UFLOAT,
+    TEXFORMAT_RGB10A2_UINT, TEXFORMAT_RGB10A2_UNORM, TEXFORMAT_RGBA8_SINT, TEXFORMAT_RGBA8_SNORM,
+    TEXFORMAT_RGBA8_UINT, TEXFORMAT_RGBA8_UNORM, TEXFORMAT_RGBA8_UNORM_SRGB,
+    TEXFORMAT_RGBA16_FLOAT, TEXFORMAT_RGBA16_SINT, TEXFORMAT_RGBA16_SNORM, TEXFORMAT_RGBA16_UINT,
+    TEXFORMAT_RGBA16_UNORM, TEXFORMAT_RGBA32_FLOAT, TEXFORMAT_RGBA32_SINT, TEXFORMAT_RGBA32_UINT,
 };
 
 use super::{
@@ -61,9 +64,13 @@ pub(super) enum FormatRule {
     SampledImage { format: vk::Format },
     /// 物理 device の圧縮形式の機能が真のとき `S2`、偽なら `Unsupported`。形式特性は読まない。
     Compression(CompressionKind),
+    /// 64 ビット整数の image atomic。物理 device が拡張 `VK_EXT_shader_image_atomic_int64` を持ち、`shaderImageInt64Atomics` が真で、
+    /// 形式特性が `STORAGE_IMAGE` と `STORAGE_IMAGE_ATOMIC` の両方を含むとき `S2`、捕捉が成り立ってどれかが欠ければ
+    /// `Unsupported`。機能か形式特性の捕捉が無ければ `S0`。
+    Int64ImageAtomic { format: vk::Format },
 }
 
-/// 物理 device の圧縮形式の機能の真偽。`CapabilitySnapshot` の `Copy`・`Eq` を保つ。
+/// 物理 device の機能の真偽（圧縮形式の行と `R64Uint` の行が読む）。`CapabilitySnapshot` の `Copy`・`Eq` を保つ。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct CompressionFeatures {
     /// `textureCompressionBC`。
@@ -74,6 +81,9 @@ pub(super) struct CompressionFeatures {
     pub(super) astc_ldr: bool,
     /// `textureCompressionASTC_HDR`（ASTC の `Hdr` の行が読む）。`None` は捕捉が成り立たないこと（版が 1.1 未満）。
     pub(super) astc_hdr: Option<bool>,
+    /// 拡張 `VK_EXT_shader_image_atomic_int64` を持ち、`shaderImageInt64Atomics` が真か（`R64Uint` の行が読む）。
+    /// `None` は捕捉が成り立たないこと（版が 1.1 未満）。
+    pub(super) image_int64_atomic: Option<bool>,
 }
 
 /// 圧縮形式の行が読む機能の種類。
@@ -90,16 +100,18 @@ pub(super) enum CompressionKind {
 }
 
 /// 物理 device の機能から圧縮形式の機能の真偽を作る純粋な関数。`open_device` から呼ばれる。
-/// `astc_hdr` は [`capture_astc_hdr`] の結果（捕捉が成り立たなければ `None`）。
+/// `astc_hdr` は [`capture_astc_hdr`]、`image_int64_atomic` は [`capture_image_int64_atomic`] の結果（捕捉が成り立たなければ `None`）。
 pub(super) fn compression_features_of(
     supported: &vk::PhysicalDeviceFeatures,
     astc_hdr: Option<bool>,
+    image_int64_atomic: Option<bool>,
 ) -> CompressionFeatures {
     CompressionFeatures {
         bc: supported.texture_compression_bc == vk::TRUE,
         etc2: supported.texture_compression_etc2 == vk::TRUE,
         astc_ldr: supported.texture_compression_astc_ldr == vk::TRUE,
         astc_hdr,
+        image_int64_atomic,
     }
 }
 
@@ -149,9 +161,45 @@ pub(super) fn capture_astc_hdr(
     })
 }
 
-/// 判定が読む形式特性の bit。捕捉した値はこの bit だけに絞ってから保持する。
+/// 64 ビット整数の image atomic の捕捉。実効の版が 1.1 未満なら何も呼ばず `None`。1.1 以上は `list_extension` を 1 回呼び、
+/// 拡張があるときだけ `read_feature` を 1 回呼ぶ（無ければ `Some(false)`）。一覧の取得の失敗は `Err`。
+/// `open_device` から呼ばれ、下位の呼び出しは閉包が担う。
+pub(super) fn capture_image_int64_atomic(
+    instance_version: u32,
+    physical_version: u32,
+    list_extension: impl FnOnce() -> Result<bool, vk::Result>,
+    read_feature: impl FnOnce() -> bool,
+) -> Result<Option<bool>, ContractError> {
+    if !api_version_at_least_1_1(effective_api_version(instance_version, physical_version)) {
+        return Ok(None);
+    }
+    let listed =
+        list_extension().map_err(|e| vk_failure("enumerate_device_extension_properties", e))?;
+    Ok(Some(listed && read_feature()))
+}
+
+/// 形式特性で決める行が読む bit。`SampledImage` の行は `SAMPLED_IMAGE`、`Int64ImageAtomic` の行は
+/// `STORAGE_IMAGE` と `STORAGE_IMAGE_ATOMIC`。
 pub(super) const FORMAT_FEATURE_BITS: vk::FormatFeatureFlags =
     vk::FormatFeatureFlags::SAMPLED_IMAGE;
+
+/// `Int64ImageAtomic` の行が読む bit。
+const INT64_IMAGE_ATOMIC_BITS: vk::FormatFeatureFlags = vk::FormatFeatureFlags::from_raw(
+    vk::FormatFeatureFlags::STORAGE_IMAGE.as_raw()
+        | vk::FormatFeatureFlags::STORAGE_IMAGE_ATOMIC.as_raw(),
+);
+
+/// `format` の行が読む bit。表に無い形式は `SAMPLED_IMAGE`。捕捉した値はこの bit だけに絞ってから保持する。
+fn bits_read_for(format: vk::Format) -> vk::FormatFeatureFlags {
+    let int64 = TEXTURE_FORMAT_TABLE
+        .iter()
+        .any(|row| matches!(row.rule, FormatRule::Int64ImageAtomic { format: f } if f == format));
+    if int64 {
+        INT64_IMAGE_ATOMIC_BITS
+    } else {
+        FORMAT_FEATURE_BITS
+    }
+}
 
 /// 形式の鍵の別の表。行の `source` は一次資料の出どころ。
 const SOURCE: &str =
@@ -168,6 +216,9 @@ const ASTC_LDR_SOURCE: &str = "Vulkan: vkGetPhysicalDeviceFeatures (textureCompr
 
 /// ASTC の HDR の行の `source`。
 const ASTC_HDR_SOURCE: &str = "Vulkan: vkGetPhysicalDeviceFeatures2 (textureCompressionASTC_HDR)";
+
+/// `R64Uint` の行の `source`。
+const INT64_IMAGE_ATOMIC_SOURCE: &str = "Vulkan: VK_EXT_shader_image_atomic_int64 (shaderImageInt64Atomics) + vkGetPhysicalDeviceFormatProperties2 (optimalTilingFeatures STORAGE_IMAGE | STORAGE_IMAGE_ATOMIC)";
 
 macro_rules! bc_row {
     ($key:expr) => {
@@ -219,8 +270,8 @@ macro_rules! row {
     };
 }
 
-/// 8 ビット系 15 形式・16 ビット系 15 形式・32 ビット系 9 形式・詰め形式 4 形式・BC 系 14 形式・ETC2・EAC 10 形式・ASTC の `Unorm`・`UnormSrgb` 28 鍵・`Hdr` 14 鍵の行。
-pub(super) static TEXTURE_FORMAT_TABLE: [FeatureRow<FormatRule>; 109] = [
+/// 8 ビット系 15 形式・16 ビット系 15 形式・32 ビット系 9 形式・詰め形式 4 形式・BC 系 14 形式・ETC2・EAC 10 形式・ASTC の `Unorm`・`UnormSrgb` 28 鍵・`Hdr` 14 鍵・`R64Uint` 1 鍵の行。
+pub(super) static TEXTURE_FORMAT_TABLE: [FeatureRow<FormatRule>; 110] = [
     row!(TEXFORMAT_R8_UNORM, vk::Format::R8_UNORM),
     row!(TEXFORMAT_R8_SNORM, vk::Format::R8_SNORM),
     row!(TEXFORMAT_R8_UINT, vk::Format::R8_UINT),
@@ -336,12 +387,19 @@ pub(super) static TEXTURE_FORMAT_TABLE: [FeatureRow<FormatRule>; 109] = [
     astc_hdr_row!(TEXFORMAT_ASTC_B10X10_HDR),
     astc_hdr_row!(TEXFORMAT_ASTC_B12X10_HDR),
     astc_hdr_row!(TEXFORMAT_ASTC_B12X12_HDR),
+    FeatureRow {
+        feature: TEXFORMAT_R64_UINT,
+        rule: FormatRule::Int64ImageAtomic {
+            format: vk::Format::R64_UINT,
+        },
+        source: INT64_IMAGE_ATOMIC_SOURCE,
+    },
 ];
 
 /// 保持できる形式の数の上限。表の行数と同じ。
 const FORMAT_SLOTS: usize = TEXTURE_FORMAT_TABLE.len();
 
-/// 形式ごとの形式特性（`FORMAT_FEATURE_BITS` に絞った値）。`CapabilitySnapshot` の `Copy`・`Eq` を保つため固定長で持つ。
+/// 形式ごとの形式特性（その形式の行が読む bit に絞った値）。`CapabilitySnapshot` の `Copy`・`Eq` を保つため固定長で持つ。
 /// `ash` の flag の型は `Debug` を持たないので、`Debug` を導出しない。
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct FormatSnapshot {
@@ -358,18 +416,20 @@ impl FormatSnapshot {
     }
 }
 
-/// 形式特性で決める行の `vk::Format` を順に出す。`open_device` が捕捉する形式の一覧に使う。
+/// 形式特性を読む行の `vk::Format` を順に出す。`open_device` が捕捉する形式の一覧に使う。
 pub(super) fn table_formats() -> impl Iterator<Item = vk::Format> {
     TEXTURE_FORMAT_TABLE
         .iter()
         .filter_map(|row| match row.rule {
-            FormatRule::SampledImage { format } => Some(format),
+            FormatRule::SampledImage { format } | FormatRule::Int64ImageAtomic { format } => {
+                Some(format)
+            }
             FormatRule::Compression(_) => None,
         })
 }
 
 /// 形式特性の捕捉を作る純粋な部分。実効の版が 1.1 以上のときだけ、同じ `vk::Format` ごとに 1 回 `read` を呼び、
-/// 1.1 未満（variant が 0 以外を含む）では呼ばずに `None` を返す。読んだ値は `FORMAT_FEATURE_BITS` に絞って保持する。
+/// 1.1 未満（variant が 0 以外を含む）では呼ばずに `None` を返す。読んだ値はその形式の行が読む bit に絞って保持する。
 /// `open_device` から呼ばれ、下位の呼び出しは `read` が担う。
 pub(super) fn capture_format_features(
     instance_version: u32,
@@ -388,7 +448,7 @@ pub(super) fn capture_format_features(
         if snapshot.features_of(format).is_some() || snapshot.len == FORMAT_SLOTS {
             continue;
         }
-        snapshot.entries[snapshot.len] = (format, read(format) & FORMAT_FEATURE_BITS);
+        snapshot.entries[snapshot.len] = (format, read(format) & bits_read_for(format));
         snapshot.len += 1;
     }
     Some(snapshot)
@@ -421,7 +481,8 @@ fn not_captured() -> CapabilityQuery {
 }
 
 /// 形式の鍵の値。表に行の無い鍵は `None`。形式特性の行は、捕捉が無い、または捕捉にその形式が無ければ `S0`。
-/// 圧縮形式の行は、機能の捕捉が無ければ `S0`。同じ機能に結んだ鍵は同じ値を返す。`vulkan_capability_of` から呼ばれる。下位の API を呼ばない。
+/// 圧縮形式の行は、機能の捕捉が無ければ `S0`。`R64Uint` の行は、機能と形式特性の両方の捕捉があるときだけ `S2` か `Unsupported`、
+/// どちらかが無ければ `S0`。同じ機能に結んだ鍵は同じ値を返す。`vulkan_capability_of` から呼ばれる。下位の API を呼ばない。
 pub(super) fn format_query_of(
     formats: Option<&FormatSnapshot>,
     compression: Option<CompressionFeatures>,
@@ -435,6 +496,15 @@ pub(super) fn format_query_of(
             }
             None => not_captured(),
         },
+        FormatRule::Int64ImageAtomic { format } => {
+            let bits = formats.and_then(|s| s.features_of(format));
+            match (bits, compression.and_then(|c| c.image_int64_atomic)) {
+                (Some(bits), Some(feature)) => {
+                    runtime_value(feature && bits.contains(INT64_IMAGE_ATOMIC_BITS))
+                }
+                _ => not_captured(),
+            }
+        }
         FormatRule::Compression(kind) => match compression {
             Some(c) => match kind {
                 CompressionKind::Bc => runtime_value(c.bc),
@@ -650,6 +720,7 @@ mod tests {
             etc2: on,
             astc_ldr: on,
             astc_hdr: Some(on),
+            image_int64_atomic: Some(on),
         }
     }
 
@@ -770,11 +841,12 @@ mod tests {
         expected.extend(etc2_keys());
         expected.extend(astc_ldr_keys());
         expected.extend(astc_hdr_keys());
+        expected.insert(fandhe_silicon_core::texture_format_key::TEXFORMAT_R64_UINT);
         let listed: HashSet<FeatureId> = TEXTURE_FORMAT_TABLE.iter().map(|r| r.feature).collect();
-        assert_eq!(TEXTURE_FORMAT_TABLE.len(), 109);
+        assert_eq!(TEXTURE_FORMAT_TABLE.len(), 110);
         assert_eq!(sixteen.len(), 15);
         assert_eq!(wide.len(), 13);
-        assert_eq!(expected.len(), 109);
+        assert_eq!(expected.len(), 110);
         assert!(listed == expected);
         for key in sixteen.iter().chain(wide.iter()) {
             let count = TEXTURE_FORMAT_TABLE
@@ -870,10 +942,13 @@ mod tests {
 
     #[test]
     fn narrowing_does_not_change_the_answers() {
+        let read_bits = vk::FormatFeatureFlags::SAMPLED_IMAGE
+            | vk::FormatFeatureFlags::STORAGE_IMAGE
+            | vk::FormatFeatureFlags::STORAGE_IMAGE_ATOMIC;
         let all = capture(vk::FormatFeatureFlags::from_raw(!0));
-        let only = capture(vk::FormatFeatureFlags::SAMPLED_IMAGE);
+        let only = capture(read_bits);
         assert!(all == only);
-        let others = capture(without_sampled_image());
+        let others = capture(vk::FormatFeatureFlags::from_raw(!read_bits.as_raw()));
         assert!(others == capture(vk::FormatFeatureFlags::empty()));
         for row in sampled_rows() {
             assert_eq!(format_query_of(Some(&all), None, row.feature), Some(s2()));
@@ -883,6 +958,140 @@ mod tests {
             );
             assert_eq!(format_query_of(None, None, row.feature), Some(s0()));
         }
+    }
+
+    fn storage_bits() -> vk::FormatFeatureFlags {
+        vk::FormatFeatureFlags::STORAGE_IMAGE | vk::FormatFeatureFlags::STORAGE_IMAGE_ATOMIC
+    }
+
+    fn compression_with(int64: Option<bool>) -> Option<CompressionFeatures> {
+        Some(CompressionFeatures {
+            image_int64_atomic: int64,
+            ..all_features(true)
+        })
+    }
+
+    #[test]
+    fn r64_uint_row_follows_extension_feature_and_both_storage_bits() {
+        use fandhe_silicon_core::texture_format_key::TEXFORMAT_R64_UINT;
+        let key = TEXFORMAT_R64_UINT;
+        let both = capture(storage_bits());
+        let one = capture(vk::FormatFeatureFlags::STORAGE_IMAGE);
+        let other = capture(vk::FormatFeatureFlags::STORAGE_IMAGE_ATOMIC);
+        let none = capture(vk::FormatFeatureFlags::SAMPLED_IMAGE);
+        let on = compression_with(Some(true));
+        let off = compression_with(Some(false));
+        assert_eq!(format_query_of(Some(&both), on, key), Some(s2()));
+        for snapshot in [&one, &other, &none] {
+            assert_eq!(
+                format_query_of(Some(snapshot), on, key),
+                Some(unsupported())
+            );
+        }
+        for snapshot in [&both, &one, &none] {
+            assert_eq!(
+                format_query_of(Some(snapshot), off, key),
+                Some(unsupported())
+            );
+        }
+        assert_eq!(format_query_of(None, on, key), Some(s0()));
+        assert_eq!(format_query_of(Some(&both), None, key), Some(s0()));
+        assert_eq!(
+            format_query_of(Some(&both), compression_with(None), key),
+            Some(s0())
+        );
+        assert_eq!(format_query_of(None, None, key), Some(s0()));
+    }
+
+    #[test]
+    fn r64_uint_row_ignores_bits_it_does_not_read() {
+        use fandhe_silicon_core::texture_format_key::TEXFORMAT_R64_UINT;
+        let noisy = capture(
+            storage_bits()
+                | vk::FormatFeatureFlags::SAMPLED_IMAGE
+                | vk::FormatFeatureFlags::BLIT_SRC,
+        );
+        let on = compression_with(Some(true));
+        assert_eq!(
+            format_query_of(Some(&noisy), on, TEXFORMAT_R64_UINT),
+            Some(s2())
+        );
+        // 保持する bit は形式ごとに絞られ、sampled の行は storage の bit に影響されない。
+        let storage_only = capture(storage_bits());
+        for row in sampled_rows() {
+            assert_eq!(
+                format_query_of(Some(&storage_only), None, row.feature),
+                Some(unsupported())
+            );
+        }
+    }
+
+    #[test]
+    fn table_formats_include_r64_uint_once() {
+        let count = table_formats()
+            .filter(|f| f.as_raw() == vk::Format::R64_UINT.as_raw())
+            .count();
+        assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn image_int64_atomic_capture_gates_on_version_and_extension() {
+        let low = [
+            (V1_0, V1_0),
+            (V1_0, V1_1),
+            (V1_1, V1_0),
+            (V1_1 | (1 << 29), V1_1),
+            (V1_1, V1_1 | (1 << 29)),
+        ];
+        for (i, p) in low {
+            let calls = Cell::new(0);
+            let got = capture_image_int64_atomic(
+                i,
+                p,
+                || {
+                    calls.set(calls.get() + 1);
+                    Ok(true)
+                },
+                || {
+                    calls.set(calls.get() + 1);
+                    true
+                },
+            )
+            .expect("capture");
+            assert_eq!(got, None);
+            assert_eq!(calls.get(), 0);
+        }
+        for (listed, feature, expected) in [
+            (false, true, Some(false)),
+            (true, false, Some(false)),
+            (true, true, Some(true)),
+        ] {
+            let lists = Cell::new(0);
+            let reads = Cell::new(0);
+            let got = capture_image_int64_atomic(
+                V1_1,
+                V1_1,
+                || {
+                    lists.set(lists.get() + 1);
+                    Ok(listed)
+                },
+                || {
+                    reads.set(reads.get() + 1);
+                    feature
+                },
+            )
+            .expect("capture");
+            assert_eq!(got, expected);
+            assert_eq!(lists.get(), 1);
+            assert_eq!(reads.get(), u32::from(listed));
+        }
+        let failed = capture_image_int64_atomic(
+            V1_1,
+            V1_1,
+            || Err(vk::Result::ERROR_OUT_OF_HOST_MEMORY),
+            || true,
+        );
+        assert!(failed.is_err());
     }
 
     #[test]
@@ -1364,7 +1573,8 @@ mod tests {
 
     #[test]
     fn bc_rows_do_not_add_format_properties_reads() {
-        assert_eq!(table_formats().count(), 43);
+        assert_eq!(sampled_rows().count(), 43);
+        assert_eq!(table_formats().count(), 44);
         let bc_rows = TEXTURE_FORMAT_TABLE
             .iter()
             .filter(|r| r.rule == FormatRule::Compression(CompressionKind::Bc))
@@ -1388,15 +1598,18 @@ mod tests {
                 ..Default::default()
             };
             for astc_hdr in [None, Some(false), Some(true)] {
-                assert_eq!(
-                    compression_features_of(&physical, astc_hdr),
-                    CompressionFeatures {
-                        bc,
-                        etc2,
-                        astc_ldr,
-                        astc_hdr
-                    }
-                );
+                for image_int64_atomic in [None, Some(false), Some(true)] {
+                    assert_eq!(
+                        compression_features_of(&physical, astc_hdr, image_int64_atomic),
+                        CompressionFeatures {
+                            bc,
+                            etc2,
+                            astc_ldr,
+                            astc_hdr,
+                            image_int64_atomic
+                        }
+                    );
+                }
             }
         }
     }
@@ -1605,6 +1818,7 @@ mod tests {
             etc2: true,
             astc_ldr: true,
             astc_hdr,
+            image_int64_atomic: Some(true),
         };
         for (astc_hdr, expected) in [
             (Some(true), s2()),
@@ -1711,6 +1925,7 @@ mod tests {
                 etc2: mask & 2 != 0,
                 astc_ldr: mask & 4 != 0,
                 astc_hdr: Some(mask & 8 != 0),
+                image_int64_atomic: Some(true),
             };
             for (kind, keys) in &groups {
                 let on = match kind {
@@ -1825,6 +2040,7 @@ mod tests {
                     etc2: mask & 2 != 0,
                     astc_ldr: mask & 4 != 0,
                     astc_hdr,
+                    image_int64_atomic: Some(true),
                 });
                 for formats in &snapshots {
                     for key in astc_hdr_keys() {
@@ -1861,7 +2077,11 @@ mod tests {
         ] {
             let (cap, _, _) = capture_hdr(version, version, Ok(ext), feature);
             let cap = cap.expect("capture");
-            let c = Some(compression_features_of(&physical, cap.supported));
+            let c = Some(compression_features_of(
+                &physical,
+                cap.supported,
+                Some(true),
+            ));
             for key in astc_hdr_keys() {
                 assert_eq!(format_query_of(None, c, key), Some(expected), "{key:?}");
             }
@@ -1901,12 +2121,15 @@ mod tests {
         let mut compressions = vec![None];
         for mask in 0..16u8 {
             for hdr in [Some(mask & 8 != 0), None] {
-                compressions.push(Some(CompressionFeatures {
-                    bc: mask & 1 != 0,
-                    etc2: mask & 2 != 0,
-                    astc_ldr: mask & 4 != 0,
-                    astc_hdr: hdr,
-                }));
+                for int64 in [Some(mask & 1 != 0), None] {
+                    compressions.push(Some(CompressionFeatures {
+                        bc: mask & 1 != 0,
+                        etc2: mask & 2 != 0,
+                        astc_ldr: mask & 4 != 0,
+                        astc_hdr: hdr,
+                        image_int64_atomic: int64,
+                    }));
+                }
             }
         }
         for compression in compressions {
@@ -1946,6 +2169,7 @@ mod tests {
                     etc2: mask & 2 != 0,
                     astc_ldr: mask & 4 != 0,
                     astc_hdr,
+                    image_int64_atomic: Some(true),
                 });
                 for formats in &snapshots {
                     let formats = formats.as_ref();

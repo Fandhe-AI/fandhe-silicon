@@ -3092,13 +3092,20 @@ impl fmt::Debug for VulkanDevice {
 }
 
 /// device の作成で有効にする拡張名の列。有効にしない拡張は入れない。
-fn device_extension_names(atomic_float: bool, astc_hdr: bool) -> Vec<*const c_char> {
+fn device_extension_names(
+    atomic_float: bool,
+    astc_hdr: bool,
+    image_int64_atomic: bool,
+) -> Vec<*const c_char> {
     let mut names = Vec::new();
     if atomic_float {
         names.push(vk::EXT_SHADER_ATOMIC_FLOAT_NAME.as_ptr());
     }
     if astc_hdr {
         names.push(vk::EXT_TEXTURE_COMPRESSION_ASTC_HDR_NAME.as_ptr());
+    }
+    if image_int64_atomic {
+        names.push(vk::EXT_SHADER_IMAGE_ATOMIC_INT64_NAME.as_ptr());
     }
     names
 }
@@ -3277,10 +3284,30 @@ fn open_device(req: &DeviceRequest) -> Result<VulkanDevice, ContractError> {
             .texture_compression_astc_hdr
         },
     )?;
+    // 64 ビット整数の image atomic の機能。拡張の一覧に拡張があるときだけ構造体を読む。
+    let int64 = format_query::capture_image_int64_atomic(
+        instance_version,
+        properties.api_version,
+        || {
+            physical_features::device_extensions(&native.instance, physical).map(|props| {
+                physical_features::has_extension(&props, vk::EXT_SHADER_IMAGE_ATOMIC_INT64_NAME)
+            })
+        },
+        || {
+            physical_features::read_features2(
+                &native.instance,
+                physical,
+                effective_api_version(instance_version, properties.api_version),
+                physical_features::Features2Plan::image_int64_atomic_only(),
+            )
+            .shader_image_int64_atomics
+        },
+    )?;
     let capabilities = capabilities.map(|captured| CapabilitySnapshot {
         compression: Some(format_query::compression_features_of(
             &supported,
             hdr.supported,
+            int64,
         )),
         ..captured
     });
@@ -3336,7 +3363,19 @@ fn open_device(req: &DeviceRequest) -> Result<VulkanDevice, ContractError> {
     let atomic_float_extension = shader_arith.enabled.shader_buffer_float32_atomic_add;
     #[cfg(not(feature = "vulkan-shader-arith"))]
     let atomic_float_extension = false;
-    let extension_names = device_extension_names(atomic_float_extension, hdr.needs_extension);
+    // 64 ビット整数の image atomic の機能を有効にする構造体（拡張を持ち機能が真のときだけつなぐ）。
+    let mut int64_features = vk::PhysicalDeviceShaderImageAtomicInt64FeaturesEXT::default()
+        .shader_image_int64_atomics(true);
+    let extension_names = device_extension_names(
+        atomic_float_extension,
+        hdr.needs_extension,
+        int64 == Some(true),
+    );
+    let device_info = if int64 == Some(true) {
+        device_info.push_next(&mut int64_features)
+    } else {
+        device_info
+    };
     let device_info = if hdr.supported == Some(true) {
         device_info.push_next(&mut hdr_features)
     } else {
@@ -3354,8 +3393,10 @@ fn open_device(req: &DeviceRequest) -> Result<VulkanDevice, ContractError> {
     // `family` は上の読み取りで得た添字で、その家族の queue 数は 1 以上。層は無い。
     // `pNext` に入る `VkPhysicalDeviceTextureCompressionASTCHDRFeatures` は、同じ物理 device の
     // `vkGetPhysicalDeviceFeatures2` で真と読めたときだけつなぐ局所の値で、型の重複は無い。
+    // `pNext` に入る `VkPhysicalDeviceShaderImageAtomicInt64FeaturesEXT` も同じで、同じ物理 device で拡張が一覧にあり
+    // `shaderImageInt64Atomics` が真と読めたときだけつなぐ局所の値で、型の重複は無い。
     // 拡張は、float の atomic の加算を有効にするとき（feature `vulkan-shader-arith` のビルド）と、版が 1.3 未満で
-    // HDR の機能を有効にするときだけで、どちらも拡張の一覧で確かめた静的な名前。名前の列は局所の 1 本で、`device_info` が指す間だけ生きる。
+    // HDR の機能を有効にするとき、64 ビット整数の image atomic を有効にするときだけで、いずれも拡張の一覧で確かめた静的な名前。名前の列は局所の 1 本で、`device_info` が指す間だけ生きる。
     // feature `fault-injection` のビルドで門を張れる device（実効の版が 1.2 以上で機能がある）では、`pNext` に
     // `VkPhysicalDeviceTimelineSemaphoreFeatures`（1.2 core）が入り、これも呼び出しの間だけ生きる局所の値。
     // feature `vulkan-shader-arith` のビルドでは、有効にする個別の構造体だけが `pNext` に入り、どれも呼び出しの間だけ生きる局所の値。
@@ -4813,13 +4854,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn device_extension_names_covers_four_combinations() {
+    fn device_extension_names_covers_eight_combinations() {
         let atomic = vk::EXT_SHADER_ATOMIC_FLOAT_NAME.as_ptr();
         let hdr = vk::EXT_TEXTURE_COMPRESSION_ASTC_HDR_NAME.as_ptr();
-        assert!(device_extension_names(false, false).is_empty());
-        assert_eq!(device_extension_names(true, false), vec![atomic]);
-        assert_eq!(device_extension_names(false, true), vec![hdr]);
-        assert_eq!(device_extension_names(true, true), vec![atomic, hdr]);
+        let int64 = vk::EXT_SHADER_IMAGE_ATOMIC_INT64_NAME.as_ptr();
+        for mask in 0..8u8 {
+            let (a, h, i) = (mask & 1 != 0, mask & 2 != 0, mask & 4 != 0);
+            let mut expected = Vec::new();
+            if a {
+                expected.push(atomic);
+            }
+            if h {
+                expected.push(hdr);
+            }
+            if i {
+                expected.push(int64);
+            }
+            assert_eq!(device_extension_names(a, h, i), expected);
+        }
     }
 
     #[test]
@@ -5177,6 +5229,7 @@ mod tests {
             etc2: on,
             astc_ldr: on,
             astc_hdr: Some(on),
+            image_int64_atomic: Some(on),
         }
     }
 
@@ -5201,6 +5254,7 @@ mod tests {
             let compression = Some(format_query::CompressionFeatures {
                 bc: false,
                 astc_hdr: Some(true),
+                image_int64_atomic: Some(true),
                 etc2: mask & 1 != 0,
                 astc_ldr: mask & 2 != 0,
             });
@@ -5283,6 +5337,7 @@ mod tests {
                         etc2: true,
                         astc_ldr: true,
                         astc_hdr,
+                        image_int64_atomic: Some(true),
                     }),
                     ..s
                 };
@@ -5312,6 +5367,88 @@ mod tests {
         }
     }
 
+    /// `R64Uint` の行は、捕捉の有無・拡張と機能の真偽・形式特性の bit で値が決まる。
+    #[test]
+    fn capability_of_returns_r64_uint_values_from_the_capture() {
+        use fandhe_silicon_core::texture_format_key::TEXFORMAT_R64_UINT;
+        let v1_1 = (1 << 22) | (1 << 12);
+        let s0: QueryTriple = (CapabilityLevel::S0, None, None);
+        let s2: QueryTriple = (
+            CapabilityLevel::S2,
+            None,
+            Some(CapabilityEvidence::RuntimeApi),
+        );
+        let no: QueryTriple = (
+            CapabilityLevel::Unsupported,
+            Some(UnsupportedReason::NotSupported),
+            Some(CapabilityEvidence::RuntimeApi),
+        );
+        let storage =
+            vk::FormatFeatureFlags::STORAGE_IMAGE | vk::FormatFeatureFlags::STORAGE_IMAGE_ATOMIC;
+        let with = |flags, int64| CapabilitySnapshot {
+            formats: format_query::capture_format_features(
+                v1_1,
+                v1_1,
+                format_query::table_formats(),
+                |_| flags,
+            ),
+            compression: Some(format_query::CompressionFeatures {
+                image_int64_atomic: int64,
+                ..all_compression(true)
+            }),
+            ..snapshot(v1_1, None)
+        };
+        let want = |snap: &CapabilitySnapshot| {
+            triple(vulkan_capability_of(Some(snap), TEXFORMAT_R64_UINT))
+        };
+        assert_eq!(want(&with(storage, Some(true))), s2);
+        assert_eq!(
+            want(&with(vk::FormatFeatureFlags::STORAGE_IMAGE, Some(true))),
+            no
+        );
+        assert_eq!(
+            want(&with(
+                vk::FormatFeatureFlags::STORAGE_IMAGE_ATOMIC,
+                Some(true)
+            )),
+            no
+        );
+        assert_eq!(want(&with(storage, Some(false))), no);
+        assert_eq!(want(&with(storage, None)), s0);
+        let none = CapabilitySnapshot {
+            formats: None,
+            ..with(storage, Some(true))
+        };
+        assert_eq!(want(&none), s0);
+        let bare = snapshot(v1_1, None);
+        assert_eq!(want(&bare), s0);
+        assert_eq!(triple(vulkan_capability_of(None, TEXFORMAT_R64_UINT)), s0);
+    }
+
+    /// 64 ビット整数の image atomic の拡張名は、機能が真と読めたときだけ有効にする拡張の列に入る。
+    #[test]
+    fn int64_image_atomic_extension_is_named_only_when_the_feature_is_read_true() {
+        let int64 = vk::EXT_SHADER_IMAGE_ATOMIC_INT64_NAME.as_ptr();
+        for minor in 0..=3u32 {
+            let version = vk::make_api_version(0, 1, minor, 0);
+            for listed in [false, true] {
+                for feature in [false, true] {
+                    let got = format_query::capture_image_int64_atomic(
+                        version,
+                        version,
+                        || Ok(listed),
+                        || feature,
+                    )
+                    .expect("capture");
+                    let enabled = got == Some(true);
+                    assert_eq!(enabled, minor >= 1 && listed && feature);
+                    let names = device_extension_names(false, false, enabled);
+                    assert_eq!(names.contains(&int64), enabled);
+                }
+            }
+        }
+    }
+
     /// 拡張名は、捕捉が拡張を要るとしたときだけ有効にする拡張の列に入る。
     #[test]
     fn hdr_extension_is_named_only_when_the_capture_needs_it() {
@@ -5331,9 +5468,9 @@ mod tests {
                     if minor == 0 || minor == 3 {
                         assert!(!cap.needs_extension);
                     }
-                    let names = device_extension_names(false, cap.needs_extension);
+                    let names = device_extension_names(false, cap.needs_extension, false);
                     assert_eq!(names.contains(&hdr), cap.needs_extension);
-                    let names = device_extension_names(true, cap.needs_extension);
+                    let names = device_extension_names(true, cap.needs_extension, false);
                     assert_eq!(names[0], atomic);
                     assert_eq!(names.contains(&hdr), cap.needs_extension);
                 }
