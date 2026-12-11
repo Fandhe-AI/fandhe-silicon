@@ -168,3 +168,168 @@ cargo test -p fandhe-silicon-contract --features backend-metal,fault-injection,n
 cargo test -p fandhe-silicon-contract --features backend-metal,fault-injection,native-blocking-wait --test backend_metal_runtime_error -- --ignored
 cargo test -p fandhe-silicon-contract --features backend-metal,fault-injection,native-blocking-wait --test backend_metal_device_lost -- --ignored
 ```
+
+## 完了の条件の確かめ（TASK-282 の 5/6）
+
+記録の正は private spec 側の記録に従う（ポインタのみ。TASK-282）。以下は時点のコミットに ref を付けて流したコマンドと出力。device の要る試験は流していない（`#[ignore]` のまま。macOS の CI でも ignored と出る）。
+
+### squash と祖先
+
+試験を足した 3 つの PR は #22121・#22124・#22126、この頁を足した PR は #22128。
+
+```sh
+gh pr view 22121 --json mergeCommit --jq .mergeCommit.oid
+gh pr view 22124 --json mergeCommit --jq .mergeCommit.oid
+gh pr view 22126 --json mergeCommit --jq .mergeCommit.oid
+gh pr view 22128 --json mergeCommit --jq .mergeCommit.oid
+git merge-base --is-ancestor 034a03b3 3e6cf2aa
+git merge-base --is-ancestor 3e6cf2aa cea318e2
+git merge-base --is-ancestor cea318e2 c4f4da42
+git merge-base --is-ancestor c4f4da42 9f76bf6f
+```
+
+```text
+034a03b328cedeb6e8613f093395eaa625108093
+3e6cf2aa4687e0550c2e8aaf816e6fea09f50430
+cea318e21063ea062ee4ce6df8cbe0b616393c35
+c4f4da42bc612283a3a8844828f5ee704be27c83
+```
+
+後ろの 4 つは終了コード 0（前の squash は次の squash の祖先で、`c4f4da42` は CI の run の `9f76bf6f` の祖先）。
+
+### 変更したファイル
+
+```sh
+git diff --name-only 034a03b3^ 034a03b3
+git diff --name-only 3e6cf2aa^ 3e6cf2aa
+git diff --name-only cea318e2^ cea318e2
+git diff --name-only c4f4da42^ c4f4da42
+```
+
+```text
+crates/contract/src/backend_metal.rs
+crates/contract/src/backend_metal.rs
+crates/contract/src/backend_metal.rs
+CLAUDE.md
+README.md
+docs/metal-recovery-record.md
+```
+
+### 依存と unsafe
+
+試験を足した 3 つの squash それぞれについて、次を流した。
+
+```sh
+git diff --stat <squash>^ <squash> -- Cargo.toml Cargo.lock deps-approved.toml crates/contract/Cargo.toml crates/contract/tests/backend_metal_unsafe_count.rs
+git diff -U0 <squash>^ <squash> -- crates | grep '^+[^+]' | grep unsafe
+```
+
+`<squash>` は `034a03b3`・`3e6cf2aa`・`cea318e2`。6 回とも出力が空（依存の記録・manifest・`unsafe` の個数の試験に差が無く、足した行に `unsafe` が無い）。
+
+### `#[ignore` を足した行の数
+
+```sh
+git diff -U0 <squash>^ <squash> -- crates | grep -c '^+[[:space:]]*#\[ignore'
+```
+
+```text
+034a03b3 7
+3e6cf2aa 2
+cea318e2 1
+```
+
+### 試験の所在（時点のコミット）
+
+試験を足した 3 つの PR の 10 本と module（時点のコミット `702b0356`）:
+
+```sh
+git grep -n -E 'fn (invalid_arguments_repeat_and_leave_the_counts_and_the_device_usable|a_device_mismatch_repeats_and_leaves_the_counts_and_the_device_usable|an_unsupported_input_rejection_repeats_and_leaves_the_counts_and_the_device_usable|unsupported_operations_repeat_and_leave_the_counts_and_the_device_usable|a_capability_shortage_repeats_and_leaves_the_counts_and_the_device_usable|the_default_validation_report_hook_repeats_and_leaves_the_counts_and_the_device_usable|the_six_rejections_keep_the_one_held_release_and_the_device_usable)\b|mod call_error_recovery_device_tests\b' 702b0356 -- crates/contract/src/backend_metal.rs
+git grep -n -E 'fn (an_invalid_request_repeats_and_leaves_the_live_device_untouched|an_undeterminable_same_gpu_check_repeats_and_leaves_the_live_device_untouched)\b|mod request_error_recovery_device_tests\b' 702b0356 -- crates/contract/src/backend_metal.rs
+git grep -n -E 'fn the_out_of_memory_code_is_a_runtime_failure_and_keeps_the_device_usable\b|mod loss_detection_device_tests\b' 702b0356 -- crates/contract/src/backend_metal.rs
+```
+
+```text
+702b0356:crates/contract/src/backend_metal.rs:33432:    mod call_error_recovery_device_tests {
+702b0356:crates/contract/src/backend_metal.rs:33721:        fn invalid_arguments_repeat_and_leave_the_counts_and_the_device_usable() {
+702b0356:crates/contract/src/backend_metal.rs:33735:        fn a_device_mismatch_repeats_and_leaves_the_counts_and_the_device_usable() {
+702b0356:crates/contract/src/backend_metal.rs:33750:        fn an_unsupported_input_rejection_repeats_and_leaves_the_counts_and_the_device_usable() {
+702b0356:crates/contract/src/backend_metal.rs:33762:        fn unsupported_operations_repeat_and_leave_the_counts_and_the_device_usable() {
+702b0356:crates/contract/src/backend_metal.rs:33774:        fn a_capability_shortage_repeats_and_leaves_the_counts_and_the_device_usable() {
+702b0356:crates/contract/src/backend_metal.rs:33786:        fn the_default_validation_report_hook_repeats_and_leaves_the_counts_and_the_device_usable()
+702b0356:crates/contract/src/backend_metal.rs:33799:        fn the_six_rejections_keep_the_one_held_release_and_the_device_usable() {
+702b0356:crates/contract/src/backend_metal.rs:33826:    mod request_error_recovery_device_tests {
+702b0356:crates/contract/src/backend_metal.rs:33912:        fn an_invalid_request_repeats_and_leaves_the_live_device_untouched() {
+702b0356:crates/contract/src/backend_metal.rs:33955:        fn an_undeterminable_same_gpu_check_repeats_and_leaves_the_live_device_untouched() {
+702b0356:crates/contract/src/backend_metal.rs:34310:    mod loss_detection_device_tests {
+702b0356:crates/contract/src/backend_metal.rs:34503:        fn the_out_of_memory_code_is_a_runtime_failure_and_keeps_the_device_usable() {
+```
+
+頁の表にある既存の試験の所在:
+
+```sh
+git grep -n -E 'fn (one_byte_over_the_limit_is_rejected_before_the_native_call|one_byte_over_the_native_limit_is_rejected_before_the_native_call|an_allocation_at_the_limit_succeeds_with_one_native_call|a_rejected_allocation_leaves_the_next_one_at_the_limit_working|the_third_allocation_fails_and_the_device_keeps_working|a_gated_copy_times_out_and_completes_after_the_gate_opens|a_timeout_keeps_the_freed_source_of_a_gated_copy_held|a_new_request_after_the_loss_runs_a_dispatch_and_reads_back|a_code_that_is_not_a_loss_keeps_the_device_usable|the_other_metal_constants_are_not_loss_codes)\b' 702b0356 -- crates/contract/src/backend_metal.rs
+git grep -n -E 'fn (plain_submit_over_unknown_completion_is_not_retried)\b' 702b0356 -- crates/contract/tests/backend_metal_fault.rs
+git grep -n -E 'fn (a_completion_unknown_wait_is_distinct_from_the_other_failures_over_the_metal_device|a_completion_unknown_poll_ex_stays_unknown_after_the_wait_limit_over_the_metal_device)\b' 702b0356 -- crates/contract/tests/backend_metal_completion_failures.rs
+git grep -n -E 'fn (plain_submit_is_not_retried_after_completion_is_unknown|submit_ex_not_idempotent_is_not_retried_after_completion_is_unknown|submit_ex_idempotent_safe_is_not_retried_after_completion_is_unknown)\b' 702b0356 -- crates/core/tests/fault_no_auto_retry.rs
+git grep -n -E 'fn a_new_request_after_the_loss_round_trips_through_an_empty_submit\b' 702b0356 -- crates/contract/tests/backend_metal_device_lost.rs
+git grep -n -E 'fn (an_armed_runtime_error_fails_the_next_submission_with_its_description|the_device_keeps_working_after_the_injected_failure)\b' 702b0356 -- crates/contract/tests/backend_metal_runtime_error.rs
+```
+
+```text
+702b0356:crates/contract/src/backend_metal.rs:32878:        fn a_timeout_keeps_the_freed_source_of_a_gated_copy_held() {
+702b0356:crates/contract/src/backend_metal.rs:33053:        fn a_gated_copy_times_out_and_completes_after_the_gate_opens() {
+702b0356:crates/contract/src/backend_metal.rs:33244:        fn one_byte_over_the_limit_is_rejected_before_the_native_call() {
+702b0356:crates/contract/src/backend_metal.rs:33260:        fn an_allocation_at_the_limit_succeeds_with_one_native_call() {
+702b0356:crates/contract/src/backend_metal.rs:33271:        fn a_rejected_allocation_leaves_the_next_one_at_the_limit_working() {
+702b0356:crates/contract/src/backend_metal.rs:33292:        fn one_byte_over_the_native_limit_is_rejected_before_the_native_call() {
+702b0356:crates/contract/src/backend_metal.rs:33378:        fn the_third_allocation_fails_and_the_device_keeps_working() {
+702b0356:crates/contract/src/backend_metal.rs:34014:        fn the_other_metal_constants_are_not_loss_codes() {
+702b0356:crates/contract/src/backend_metal.rs:34260:        fn a_new_request_after_the_loss_runs_a_dispatch_and_reads_back() {
+702b0356:crates/contract/src/backend_metal.rs:34470:        fn a_code_that_is_not_a_loss_keeps_the_device_usable() {
+702b0356:crates/contract/tests/backend_metal_fault.rs:238:fn plain_submit_over_unknown_completion_is_not_retried() {
+702b0356:crates/contract/tests/backend_metal_completion_failures.rs:113:fn a_completion_unknown_wait_is_distinct_from_the_other_failures_over_the_metal_device() {
+702b0356:crates/contract/tests/backend_metal_completion_failures.rs:233:fn a_completion_unknown_poll_ex_stays_unknown_after_the_wait_limit_over_the_metal_device() {
+702b0356:crates/core/tests/fault_no_auto_retry.rs:123:fn plain_submit_is_not_retried_after_completion_is_unknown() {
+702b0356:crates/core/tests/fault_no_auto_retry.rs:131:fn submit_ex_not_idempotent_is_not_retried_after_completion_is_unknown() {
+702b0356:crates/core/tests/fault_no_auto_retry.rs:141:fn submit_ex_idempotent_safe_is_not_retried_after_completion_is_unknown() {
+702b0356:crates/contract/tests/backend_metal_device_lost.rs:190:fn a_new_request_after_the_loss_round_trips_through_an_empty_submit() {
+702b0356:crates/contract/tests/backend_metal_runtime_error.rs:102:fn an_armed_runtime_error_fails_the_next_submission_with_its_description() {
+702b0356:crates/contract/tests/backend_metal_runtime_error.rs:134:fn the_device_keeps_working_after_the_injected_failure() {
+```
+
+### main の push の CI
+
+`c4f4da42` 自身の push の run は、後の push で `cancelled` になった。そのため後の push の成功の run を使う（`9f76bf6f` は `c4f4da42` の子孫）。
+
+```sh
+gh run view 48851428974 --json conclusion,headSha,event,headBranch
+gh run view 48851428974 --json jobs --jq '.jobs[]|"\(.name) \(.conclusion)"'
+gh run view 48851428974 --json jobs --jq '.jobs[].steps[]|select(.name|test("darwin-clippy"))|"\(.name) \(.conclusion)"'
+```
+
+```text
+{"conclusion":"success","event":"push","headBranch":"main","headSha":"9f76bf6fedd807fc21dca0d2ba2a51edaf7c9d9f"}
+wasm32 build + size + node (ubuntu-24.04-arm) success
+hook script tests (ubuntu-latest) success
+make verify (fmt + clippy + test) success
+make deny (cargo-deny) success
+make check (editorconfig-checker + shellcheck) success
+PR title (Conventional Commits) skipped
+hook script tests (macos-latest) success
+make verify + build-profiles (macos-latest) success
+ci-complete success
+make darwin-clippy success
+```
+
+### macOS の CI のログ
+
+run `48851428974` の macOS のジョブ（`make verify + build-profiles (macos-latest)`）のログに、次の行が出る（行頭のタイムスタンプとジョブ名の列は落とした）。device の要る試験は走らず ignored になる。
+
+```sh
+gh run view 48851428974 --log --job 150220246317 | grep -E 'the_six_rejections_keep_the_one_held_release_and_the_device_usable|the_out_of_memory_code_is_a_runtime_failure_and_keeps_the_device_usable'
+```
+
+```text
+test backend_metal::imp::call_error_recovery_device_tests::the_six_rejections_keep_the_one_held_release_and_the_device_usable ... ignored, touches the Metal device; run only in a dedicated device session
+test backend_metal::imp::loss_detection_device_tests::the_out_of_memory_code_is_a_runtime_failure_and_keeps_the_device_usable ... ignored, touches the Metal device; run only in a dedicated device session
+```
