@@ -612,7 +612,7 @@ const SAMPLE_ATTACHMENT_SAFETY: &[(&str, &[&str])] = &[
         "setEndOfEncoderSampleIndex",
         &["MTLCounterDontSample", "定数"],
     ),
-    ("setObject_atIndexedSubscript", &["定数の 0", "範囲に入る"]),
+    ("標本の取り先の添字 0", &["定数", "範囲に入る"]),
 ];
 
 /// 描画先のテクスチャの記述子へ幅と高さを渡す 2 つの呼び出しの印と、それぞれの `// SAFETY:` が含んでいなければならない語句。
@@ -643,7 +643,8 @@ fn backend_metal_contents_safety_comments_state_the_completed_submission_rationa
                 && !flat.contains(TEXTURE_PLAN_SAFETY_MARKER)
                 && !flat.contains(NATIVE_TEXTURE_SAFETY_MARKER)
                 && !flat.contains(NATIVE_HANDLES_TEST_SAFETY_MARKER)
-                && !flat.contains(COLOR_ATTACHMENT_SAFETY_MARKER)
+                && !(flat.contains(COLOR_ATTACHMENT_SAFETY_MARKER)
+                    && !flat.contains("標本の取り先の添字 0"))
                 && !flat.contains(COUNTER_SAMPLE_SAFETY_MARKER)
                 && !flat.contains(RESOLVE_SAFETY.0)
                 && !ENCODER_SAFETY
@@ -1026,7 +1027,10 @@ fn backend_metal_color_attachment_safety_comment_keeps_its_rationale() {
     let comments = safety_comments();
     let color: Vec<_> = comments
         .iter()
-        .filter(|(_, text)| flatten(text).contains(COLOR_ATTACHMENT_SAFETY_MARKER))
+        .filter(|(_, text)| {
+            let flat = flatten(text);
+            flat.contains(COLOR_ATTACHMENT_SAFETY_MARKER) && !flat.contains("標本の取り先の添字 0")
+        })
         .collect();
     assert_eq!(
         color.len(),

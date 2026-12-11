@@ -15344,9 +15344,8 @@ mod imp {
         MTLRenderPassDescriptor, MTLStoreAction,
     };
     use objc2_metal::{
-        MTLComputePassDescriptor, MTLComputePassSampleBufferAttachmentDescriptor,
-        MTLCounterDontSample, MTLCounterSampleBuffer, MTLCounterSampleBufferDescriptor,
-        MTLCounterSamplingPoint, MTLCounterSet, MTLStorageMode,
+        MTLComputePassDescriptor, MTLCounterDontSample, MTLCounterSampleBuffer,
+        MTLCounterSampleBufferDescriptor, MTLCounterSamplingPoint, MTLCounterSet, MTLStorageMode,
     };
     #[cfg(feature = "fault-injection")]
     use objc2_metal::{MTLEvent, MTLSharedEvent};
@@ -17259,7 +17258,13 @@ mod imp {
 
         fn attach(&self, sample_buffer: &MetalSampleBuffer, sample_index: usize) {
             let descriptor = MTLComputePassDescriptor::new();
-            let attachment = MTLComputePassSampleBufferAttachmentDescriptor::new();
+            // SAFETY: compute の標本の取り先の添字 0 は定数で、取り先の数の範囲に入る（`objectAtIndexedSubscript` に渡す）。
+            // 返る記述子は `descriptor` が持つ配列の要素そのもので、以降の設定がそのまま encoder に渡る。
+            let attachment = unsafe {
+                descriptor
+                    .sampleBufferAttachments()
+                    .objectAtIndexedSubscript(0)
+            };
             attachment.setSampleBuffer(Some(sample_buffer));
             // SAFETY: `setStartOfEncoderSampleIndex` に渡す `sample_index` は、書き込みの記録の時点に組の個数より小さいことを
             // 確かめた添字で、投入の時に識別子と世代で同じ組であることを確かめた。標本の入れ物は、その投入が終わるまで
@@ -17268,13 +17273,6 @@ mod imp {
             unsafe { attachment.setStartOfEncoderSampleIndex(sample_index) };
             // SAFETY: `setEndOfEncoderSampleIndex` に渡すのは `MTLCounterDontSample` の定数で、終わりの標本は取らない。
             unsafe { attachment.setEndOfEncoderSampleIndex(MTLCounterDontSample) };
-            // SAFETY: `setObject_atIndexedSubscript` の添字は定数の 0 で、compute の標本の取り先の数の範囲に入る。
-            // `attachment` はこの呼び出しの間生きており、配列が保持する。
-            unsafe {
-                descriptor
-                    .sampleBufferAttachments()
-                    .setObject_atIndexedSubscript(Some(&attachment), 0)
-            };
             *self.descriptor.borrow_mut() = Some(descriptor);
         }
 
