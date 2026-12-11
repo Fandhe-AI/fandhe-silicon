@@ -2388,4 +2388,240 @@ mod tests {
             }
         }
     }
+
+    const THREE_FORMATS: [vk::Format; 3] = [
+        vk::Format::R64_UINT,
+        vk::Format::G8_B8R8_2PLANE_420_UNORM,
+        vk::Format::G10X6_B10X6R10X6_2PLANE_420_UNORM_3PACK16,
+    ];
+
+    fn three_keys() -> [FeatureId; 3] {
+        use fandhe_silicon_core::texture_format_key::{
+            TEXFORMAT_NV12, TEXFORMAT_P010, TEXFORMAT_R64_UINT,
+        };
+        [TEXFORMAT_R64_UINT, TEXFORMAT_NV12, TEXFORMAT_P010]
+    }
+
+    fn subsets(bits: &[vk::FormatFeatureFlags]) -> Vec<vk::FormatFeatureFlags> {
+        (0..1u32 << bits.len())
+            .map(|mask| {
+                bits.iter()
+                    .enumerate()
+                    .filter(|(i, _)| mask & (1 << i) != 0)
+                    .fold(vk::FormatFeatureFlags::empty(), |acc, (_, b)| acc | *b)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn r64_uint_nv12_p010_values_follow_the_capture_end_to_end() {
+        let versions = [
+            (V1_0, false),
+            (V1_1, true),
+            (vk::make_api_version(0, 1, 2, 0), true),
+            (vk::make_api_version(0, 1, 3, 0), true),
+            (V1_1 | (1 << 29), false),
+        ];
+        let int64_bits = [
+            vk::FormatFeatureFlags::STORAGE_IMAGE,
+            vk::FormatFeatureFlags::STORAGE_IMAGE_ATOMIC,
+        ];
+        for (version, from_1_1) in versions {
+            for listed in [false, true] {
+                for feature in [false, true] {
+                    for flags in subsets(&int64_bits).into_iter().chain(subsets(&YCBCR_BITS)) {
+                        let int64 =
+                            capture_image_int64_atomic(version, version, || Ok(listed), || feature)
+                                .expect("capture");
+                        let ycbcr = capture_sampler_ycbcr_conversion(version, version, || feature);
+                        let formats =
+                            capture_format_features(version, version, table_formats(), |_| flags);
+                        let compression = compression_features_of(
+                            &vk::PhysicalDeviceFeatures::default(),
+                            None,
+                            int64,
+                            ycbcr,
+                        );
+                        let [r64, nv12, p010] = three_keys();
+                        let got = |key| format_query_of(formats.as_ref(), Some(compression), key);
+                        if !from_1_1 {
+                            for key in three_keys() {
+                                assert_eq!(got(key), Some(s0()));
+                            }
+                            continue;
+                        }
+                        let r64_ok = listed && feature && flags.contains(storage_bits());
+                        let ycbcr_ok = feature
+                            && flags.contains(YCBCR_BITS[0] | YCBCR_BITS[1] | YCBCR_BITS[2]);
+                        let pick = |ok| if ok { s2() } else { unsupported() };
+                        assert_eq!(got(r64), Some(pick(r64_ok)));
+                        assert_eq!(got(nv12), Some(pick(ycbcr_ok)));
+                        assert_eq!(got(p010), Some(pick(ycbcr_ok)));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn three_rows_are_s0_only_when_a_capture_is_missing() {
+        let all_bits = storage_bits() | YCBCR_BITS[0] | YCBCR_BITS[1] | YCBCR_BITS[2];
+        for flags in subsets(&[
+            vk::FormatFeatureFlags::STORAGE_IMAGE,
+            vk::FormatFeatureFlags::STORAGE_IMAGE_ATOMIC,
+            vk::FormatFeatureFlags::SAMPLED_IMAGE,
+            vk::FormatFeatureFlags::TRANSFER_SRC,
+            vk::FormatFeatureFlags::TRANSFER_DST,
+        ])
+        .into_iter()
+        .chain([all_bits])
+        {
+            let snapshot = capture(flags);
+            for format in THREE_FORMATS {
+                assert!(snapshot.features_of(format).is_some());
+            }
+            for compression in [Some(true), Some(false)] {
+                let c = Some(CompressionFeatures {
+                    image_int64_atomic: compression,
+                    sampler_ycbcr_conversion: compression,
+                    ..all_features(true)
+                });
+                for key in three_keys() {
+                    let got = format_query_of(Some(&snapshot), c, key).expect("row");
+                    assert!(got.level != CapabilityLevel::S0);
+                }
+            }
+            for key in three_keys() {
+                assert_eq!(
+                    format_query_of(None, Some(all_features(true)), key),
+                    Some(s0())
+                );
+            }
+        }
+        for key in three_keys() {
+            assert_eq!(
+                format_query_of(Some(&capture(all_bits)), None, key),
+                Some(s0())
+            );
+        }
+    }
+
+    #[test]
+    fn int64_and_ycbcr_fields_do_not_reach_other_rows() {
+        let snapshot = capture(storage_bits() | YCBCR_BITS[0] | YCBCR_BITS[1] | YCBCR_BITS[2]);
+        let fields = [None, Some(false), Some(true)];
+        let three = three_keys();
+        let others: Vec<FeatureId> = TEXTURE_FORMAT_TABLE
+            .iter()
+            .map(|r| r.feature)
+            .filter(|k| !three.contains(k))
+            .collect();
+        assert!(!others.is_empty());
+        let make = |int64, ycbcr| {
+            Some(CompressionFeatures {
+                image_int64_atomic: int64,
+                sampler_ycbcr_conversion: ycbcr,
+                ..all_features(true)
+            })
+        };
+        let base: Vec<_> = others
+            .iter()
+            .map(|k| {
+                let q = format_query_of(Some(&snapshot), make(Some(true), Some(true)), *k);
+                (*k, q)
+            })
+            .collect();
+        for int64 in fields {
+            for ycbcr in fields {
+                let c = make(int64, ycbcr);
+                let get = |key| format_query_of(Some(&snapshot), c, key).expect("row");
+                let expect = |field: Option<bool>| match field {
+                    None => s0(),
+                    Some(true) => s2(),
+                    Some(false) => unsupported(),
+                };
+                assert_eq!(get(three[0]), expect(int64));
+                assert_eq!(get(three[1]), expect(ycbcr));
+                assert_eq!(get(three[2]), expect(ycbcr));
+                for (key, q) in &base {
+                    assert_eq!(get(*key), q.expect("row"));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn each_unread_bit_leaves_the_three_values_unchanged() {
+        let unread = [
+            vk::FormatFeatureFlags::VERTEX_BUFFER,
+            vk::FormatFeatureFlags::COLOR_ATTACHMENT,
+            vk::FormatFeatureFlags::BLIT_SRC,
+            vk::FormatFeatureFlags::BLIT_DST,
+            vk::FormatFeatureFlags::SAMPLED_IMAGE_FILTER_LINEAR,
+            vk::FormatFeatureFlags::MIDPOINT_CHROMA_SAMPLES,
+            vk::FormatFeatureFlags::COSITED_CHROMA_SAMPLES,
+            vk::FormatFeatureFlags::UNIFORM_TEXEL_BUFFER,
+            vk::FormatFeatureFlags::STORAGE_TEXEL_BUFFER,
+        ];
+        let read = [
+            (THREE_FORMATS[0], INT64_IMAGE_ATOMIC_BITS),
+            (THREE_FORMATS[1], YCBCR_SAMPLED_BITS),
+            (THREE_FORMATS[2], YCBCR_SAMPLED_BITS),
+        ];
+        let compression = Some(all_features(true));
+        for base in subsets(&[
+            vk::FormatFeatureFlags::STORAGE_IMAGE,
+            vk::FormatFeatureFlags::STORAGE_IMAGE_ATOMIC,
+            vk::FormatFeatureFlags::SAMPLED_IMAGE,
+            vk::FormatFeatureFlags::TRANSFER_SRC,
+            vk::FormatFeatureFlags::TRANSFER_DST,
+        ]) {
+            let plain = capture(base);
+            for extra in unread {
+                let noisy = capture(base | extra);
+                for (format, bits) in read {
+                    let kept = noisy.features_of(format).expect("captured");
+                    assert!(kept == base & bits);
+                    assert!(kept == plain.features_of(format).expect("captured"));
+                }
+                for key in three_keys() {
+                    assert_eq!(
+                        format_query_of(Some(&noisy), compression, key),
+                        format_query_of(Some(&plain), compression, key)
+                    );
+                }
+            }
+        }
+    }
+
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn common_table_checks_pass_when_the_three_rows_are_s2() {
+        use fandhe_silicon_core::capability_table_check::check_table_queries;
+        use fandhe_silicon_core::texture_format_key::TEXTURE_FORMAT_QUERY_KEYS;
+        let flags = storage_bits()
+            | vk::FormatFeatureFlags::SAMPLED_IMAGE
+            | vk::FormatFeatureFlags::TRANSFER_SRC
+            | vk::FormatFeatureFlags::TRANSFER_DST;
+        let state = capture(flags);
+        for field in [Some(true), Some(false), None] {
+            let compression = Some(CompressionFeatures {
+                image_int64_atomic: field,
+                sampler_ycbcr_conversion: field,
+                ..all_features(true)
+            });
+            let result = check_table_queries(
+                &TEXTURE_FORMAT_TABLE,
+                TEXTURE_FORMAT_QUERY_KEYS,
+                |rule: &FormatRule| {
+                    let row = TEXTURE_FORMAT_TABLE
+                        .iter()
+                        .find(|r| r.rule == *rule)
+                        .expect("row of the rule");
+                    format_query_of(Some(&state), compression, row.feature).expect("row")
+                },
+            );
+            assert!(result.is_ok());
+        }
+    }
 }
