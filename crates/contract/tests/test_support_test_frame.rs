@@ -512,6 +512,94 @@ fn cuda_test_declares_on_the_frame() {
     assert!(!o.label().fails_test(), "{:?}", o.label());
 }
 
+/// 写しの表は、背後実装の名前と区切りの前の部分の完全一致だけを写す（device には触らない）。
+#[cfg(feature = "backend-cuda")]
+#[test]
+fn the_cuda_machine_map_accepts_only_an_exact_table_row() {
+    let diag = |adapter: &str, backend: &'static str| DeviceDiagnostics {
+        adapter_name: adapter.into(),
+        backend_name: backend,
+    };
+    assert_eq!(
+        cuda_machine(&diag("NVIDIA GB10 (cuda compute_capability=12.1)", "cuda")),
+        Some(Machine::NodeB)
+    );
+    // 区切りの後は見ない。
+    assert_eq!(
+        cuda_machine(&diag("NVIDIA GB10 (cuda compute_capability=", "cuda")),
+        Some(Machine::NodeB)
+    );
+    for (adapter, backend) in [
+        ("nvidia gb10 (cuda compute_capability=12.1)", "cuda"),
+        (" NVIDIA GB10 (cuda compute_capability=12.1)", "cuda"),
+        ("NVIDIA GB10  (cuda compute_capability=12.1)", "cuda"),
+        ("NVIDIA GB10 (CUDA compute_capability=12.1)", "cuda"),
+        ("NVIDIA GB10 (cuda compute_capability", "cuda"),
+        ("NVIDIA GB10", "cuda"),
+        ("NVIDIA GB100 (cuda compute_capability=12.1)", "cuda"),
+        ("NVIDIA GB10 (cuda compute_capability=12.1)", "metal"),
+    ] {
+        assert_eq!(
+            cuda_machine(&diag(adapter, backend)),
+            None,
+            "{adapter:?} {backend}"
+        );
+    }
+    // 表の背後実装の名前と引数の名前が違えば当たらない。
+    assert_eq!(
+        machine_by_table(
+            "vulkan",
+            &diag("NVIDIA GB10 (cuda compute_capability=12.1)", "cuda")
+        ),
+        None
+    );
+}
+
+/// 本物の CUDA の写しに、試験用の device と取れない device を通す（device には触らない）。
+#[cfg(feature = "backend-cuda")]
+#[test]
+fn the_cuda_device_path_writes_one_indeterminate_part_when_mismatched_or_unreachable() {
+    use fandhe_silicon_core::device::DeviceProvider;
+    use fandhe_silicon_core::stub_device::StubDeviceProvider;
+    let st =
+        RunSetting::from_lookup(|n| (n == COMBINATION_ENV).then(|| OsString::from("cuda-node-b")));
+    type Acq = fn(MachineCombination) -> Result<Box<dyn Device>, ContractError>;
+    let cases: [(Acq, &str); 2] = [
+        (
+            |_| StubDeviceProvider::request(compute_request(BackendKind::Cuda)),
+            "device-mismatch",
+        ),
+        (
+            |_| Err(ContractError::DeviceUnavailable("none".into())),
+            "machine-unreachable",
+        ),
+    ];
+    for (i, (acquire, reason)) in cases.into_iter().enumerate() {
+        let dir = temp_dir(&format!("cuda-device-{i}"));
+        let dir_value = OsString::from(dir.as_os_str());
+        let o = export_with_device(
+            |n| (n == RECORD_DIR_ENV).then(|| dir_value.clone()),
+            "cuda_device_path_check",
+            Backend::Cuda,
+            &st,
+            acquire,
+            cuda_machine,
+            |_, _| unreachable!("the body must not run on a device that does not match"),
+        )
+        .unwrap();
+        assert_eq!(o.ran_on(), Some(MachineCombination::CudaNodeB));
+        assert_eq!(file_count(&dir), 1);
+        let json =
+            std::fs::read_to_string(dir.join("cuda_device_path_check.cuda-node-b.json")).unwrap();
+        assert!(json.contains(r#""label":"indeterminate""#), "{json}");
+        assert!(
+            json.contains(&format!(r#""label_reason":"{reason}""#)),
+            "{json}"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
 #[test]
 fn export_test_ids_are_distinct() {
     let ids = [METAL_EXPORT_ID, VULKAN_EXPORT_ID, CUDA_EXPORT_ID];
