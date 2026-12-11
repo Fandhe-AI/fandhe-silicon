@@ -270,6 +270,10 @@ name = "backend_metal_offscreen_checks"
 required-features = ["backend-metal", "graphics"]
 
 [[test]]
+name = "backend_metal_offscreen_lost"
+required-features = ["backend-metal", "graphics", "fault-injection"]
+
+[[test]]
 name = "backend_metal_offscreen_formats"
 required-features = ["backend-metal", "graphics"]
 
