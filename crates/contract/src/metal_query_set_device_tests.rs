@@ -428,4 +428,29 @@ mod device {
             }
         });
     }
+
+    /// 診断だけの試験。標本を取る投入の後に、標本の入れ物を CPU から読んだ値（範囲 0..2 と 0..4）を、
+    /// 同じ投入の blit の解決の値と並べて出す。値では落ちない。
+    #[test]
+    #[ignore = "requires a Metal device"]
+    fn timestamp_cpu_resolve_diagnosis() {
+        within(|| {
+            for line in crate::backend_metal::timestamp_cpu_resolve_diagnosis_lines() {
+                println!("{line}");
+            }
+        });
+    }
+
+    /// 診断だけの試験。標本を取る pass が、何もしないカーネルの代わりに書き込みのカーネルを dispatch する形で標本を取り、
+    /// 解決した値とカーネルが書いた値を出す。値では落ちない。
+    #[test]
+    #[ignore = "requires a Metal device"]
+    fn timestamp_writing_kernel_diagnosis() {
+        within(|| {
+            println!(
+                "{}",
+                crate::backend_metal::timestamp_writing_kernel_diagnosis_line()
+            );
+        });
+    }
 }

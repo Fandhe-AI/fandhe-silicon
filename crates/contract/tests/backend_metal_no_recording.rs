@@ -534,6 +534,12 @@ const RESOLVE_SAFETY: (&str, &[&str]) = (
     ],
 );
 
+/// 診断の試験が標本の入れ物を CPU から読む呼び出しに結びつく `// SAFETY:` を見分ける語句と、含んでいなければならない根拠の語句。
+const CPU_RESOLVE_SAFETY: (&str, &[&str]) = (
+    "resolveCounterRange",
+    &["標本の個数 4 以内", "wait_blocking", "完了まで待った後"],
+);
+
 /// 描画のパイプラインの記述子から色の添え物を取る呼び出しに結びつく `// SAFETY:` を見分ける語句。
 const COLOR_ATTACHMENT_SAFETY_MARKER: &str = "objectAtIndexedSubscript";
 
@@ -647,6 +653,7 @@ fn backend_metal_contents_safety_comments_state_the_completed_submission_rationa
                     && !flat.contains("標本の取り先の添字 0"))
                 && !flat.contains(COUNTER_SAMPLE_SAFETY_MARKER)
                 && !flat.contains(RESOLVE_SAFETY.0)
+                && !flat.contains(CPU_RESOLVE_SAFETY.0)
                 && !ENCODER_SAFETY
                     .iter()
                     .any(|(marker, _)| flat.contains(marker))
@@ -759,6 +766,43 @@ fn backend_metal_target_descriptor_safety_comments_state_the_validated_size() {
     assert!(
         misses.is_empty(),
         "the target descriptor SAFETY comments lost their preconditions:\n{}",
+        misses.join("\n")
+    );
+}
+
+/// 標本の入れ物を CPU から読む呼び出しの `// SAFETY:` は 1 つだけで、読む前に投入の完了を待つ根拠を保つ。
+#[test]
+fn backend_metal_cpu_resolve_safety_comment_keeps_its_rationale() {
+    let (marker, phrases) = CPU_RESOLVE_SAFETY;
+    let comments = safety_comments();
+    let found: Vec<_> = comments
+        .iter()
+        .filter(|(_, text)| flatten(text).contains(marker))
+        .collect();
+    assert_eq!(
+        found.len(),
+        1,
+        "expected exactly one `// SAFETY:` comment for `{marker}`"
+    );
+    let mut misses = Vec::new();
+    for (no, text) in &found {
+        let flat = flatten(text);
+        if flat.contains("contents()") {
+            misses.push(format!(
+                "src/backend_metal.rs:{no}: the `{marker}` SAFETY must not mention `contents()`"
+            ));
+        }
+        for phrase in phrases {
+            if !flat.contains(phrase) {
+                misses.push(format!(
+                    "src/backend_metal.rs:{no}: missing `{phrase}` in the `{marker}` SAFETY comment"
+                ));
+            }
+        }
+    }
+    assert!(
+        misses.is_empty(),
+        "the CPU resolve SAFETY comment lost its rationale:\n{}",
         misses.join("\n")
     );
 }
