@@ -1123,4 +1123,149 @@ mod tests {
             CompressionFeatures { bc: false }
         );
     }
+
+    #[test]
+    fn bc_keys_are_the_fourteen_constants() {
+        use CoreFormat as F;
+        use fandhe_silicon_core::texture_format_key::{self as k, TEXTURE_FORMAT_QUERY_KEYS};
+        use std::collections::HashSet;
+        let expected_pairs = [
+            (k::TEXFORMAT_BC1_RGBA_UNORM, F::Bc1RgbaUnorm),
+            (k::TEXFORMAT_BC1_RGBA_UNORM_SRGB, F::Bc1RgbaUnormSrgb),
+            (k::TEXFORMAT_BC2_RGBA_UNORM, F::Bc2RgbaUnorm),
+            (k::TEXFORMAT_BC2_RGBA_UNORM_SRGB, F::Bc2RgbaUnormSrgb),
+            (k::TEXFORMAT_BC3_RGBA_UNORM, F::Bc3RgbaUnorm),
+            (k::TEXFORMAT_BC3_RGBA_UNORM_SRGB, F::Bc3RgbaUnormSrgb),
+            (k::TEXFORMAT_BC4_R_UNORM, F::Bc4RUnorm),
+            (k::TEXFORMAT_BC4_R_SNORM, F::Bc4RSnorm),
+            (k::TEXFORMAT_BC5_RG_UNORM, F::Bc5RgUnorm),
+            (k::TEXFORMAT_BC5_RG_SNORM, F::Bc5RgSnorm),
+            (k::TEXFORMAT_BC6H_RGB_UFLOAT, F::Bc6hRgbUfloat),
+            (k::TEXFORMAT_BC6H_RGB_FLOAT, F::Bc6hRgbFloat),
+            (k::TEXFORMAT_BC7_RGBA_UNORM, F::Bc7RgbaUnorm),
+            (k::TEXFORMAT_BC7_RGBA_UNORM_SRGB, F::Bc7RgbaUnormSrgb),
+        ];
+        let keys: HashSet<FeatureId> = bc_keys().into_iter().collect();
+        let expected: HashSet<FeatureId> = expected_pairs.iter().map(|(key, _)| *key).collect();
+        assert_eq!(keys.len(), 14);
+        assert!(keys == expected);
+        let formats = bc_formats();
+        for (key, format) in expected_pairs {
+            assert!(TEXTURE_FORMAT_QUERY_KEYS.contains(&key), "{key:?}");
+            assert!(formats.contains(&(format, key)), "{key:?}");
+            let rows: Vec<_> = TEXTURE_FORMAT_TABLE
+                .iter()
+                .filter(|r| r.feature == key)
+                .collect();
+            assert_eq!(rows.len(), 1, "{key:?}");
+            assert!(rows[0].rule == FormatRule::Compression(CompressionKind::Bc));
+        }
+    }
+
+    #[test]
+    fn bc_keys_answer_the_same_value_in_every_state() {
+        assert_ne!(s0(), s2());
+        assert_ne!(s0(), unsupported());
+        assert_ne!(s2(), unsupported());
+        let snapshots = [
+            None,
+            Some(capture(vk::FormatFeatureFlags::SAMPLED_IMAGE)),
+            Some(capture(vk::FormatFeatureFlags::empty())),
+            Some(capture(without_sampled_image())),
+        ];
+        let keys = bc_keys();
+        for (compression, expected) in [
+            (None, s0()),
+            (Some(CompressionFeatures { bc: true }), s2()),
+            (Some(CompressionFeatures { bc: false }), unsupported()),
+        ] {
+            for formats in &snapshots {
+                let first = format_query_of(formats.as_ref(), compression, keys[0]);
+                assert_eq!(first, Some(expected));
+                for &key in &keys {
+                    assert_eq!(
+                        format_query_of(formats.as_ref(), compression, key),
+                        first,
+                        "{key:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn bc_keys_pass_the_common_table_checks() {
+        use fandhe_silicon_core::capability_table_check::{check_table_keys, check_table_queries};
+        use fandhe_silicon_core::texture_format_key::TEXTURE_FORMAT_QUERY_KEYS;
+        let keys = bc_keys();
+        let rows: Vec<FeatureRow<FormatRule>> = TEXTURE_FORMAT_TABLE
+            .iter()
+            .filter(|r| keys.contains(&r.feature))
+            .copied()
+            .collect();
+        assert_eq!(rows.len(), 14);
+        assert!(check_table_keys(&rows, TEXTURE_FORMAT_QUERY_KEYS).is_ok());
+        let formats = [
+            None,
+            Some(capture(vk::FormatFeatureFlags::SAMPLED_IMAGE)),
+            Some(capture(vk::FormatFeatureFlags::BLIT_SRC)),
+        ];
+        let compressions = [
+            None,
+            Some(CompressionFeatures { bc: true }),
+            Some(CompressionFeatures { bc: false }),
+        ];
+        for compression in compressions {
+            for state in &formats {
+                let result =
+                    check_table_queries(&TEXTURE_FORMAT_TABLE, &keys, |rule: &FormatRule| {
+                        let row = TEXTURE_FORMAT_TABLE
+                            .iter()
+                            .find(|r| r.rule == *rule)
+                            .expect("row of the rule");
+                        format_query_of(state.as_ref(), compression, row.feature).expect("row")
+                    });
+                assert!(result.is_ok());
+            }
+        }
+    }
+
+    #[test]
+    fn compression_state_does_not_change_the_sampled_rows() {
+        use fandhe_silicon_core::texture_format_key::TEXTURE_FORMAT_QUERY_KEYS;
+        let snapshots = [
+            None,
+            Some(capture(vk::FormatFeatureFlags::SAMPLED_IMAGE)),
+            Some(capture(vk::FormatFeatureFlags::BLIT_SRC)),
+            Some(capture(without_sampled_image())),
+        ];
+        let unlisted: Vec<FeatureId> = TEXTURE_FORMAT_QUERY_KEYS
+            .iter()
+            .copied()
+            .filter(|key| !TEXTURE_FORMAT_TABLE.iter().any(|r| r.feature == *key))
+            .collect();
+        for formats in &snapshots {
+            let formats = formats.as_ref();
+            for compression in [
+                Some(CompressionFeatures { bc: true }),
+                Some(CompressionFeatures { bc: false }),
+            ] {
+                let mut sampled = 0;
+                for row in sampled_rows() {
+                    assert_eq!(
+                        format_query_of(formats, compression, row.feature),
+                        format_query_of(formats, None, row.feature),
+                        "{:?}",
+                        row.feature
+                    );
+                    sampled += 1;
+                }
+                assert_eq!(sampled, 43);
+                for &key in unlisted.iter().chain([&FEATURE_SUBGROUP]) {
+                    assert_eq!(format_query_of(formats, compression, key), None, "{key:?}");
+                }
+            }
+        }
+    }
 }

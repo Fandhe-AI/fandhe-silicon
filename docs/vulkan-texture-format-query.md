@@ -378,3 +378,34 @@ BC 系 14 形式の鍵（`texformat:Bc1RgbaUnorm`・`Bc1RgbaUnormSrgb`・`Bc2Rgb
 cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --lib -- format_query capability_of_ enabled_features
 cargo test -p fandhe-silicon-contract --test backend_vulkan_unsafe_count
 ```
+
+## BC 系 14 鍵の値の試験（TASK-1326 の 2/4）
+
+### device に触らない試験
+
+| 試験 | 確かめる内容 |
+| ---- | ------------ |
+| `bc_keys_are_the_fourteen_constants` | 14 鍵が定数 14 個と一致し、鍵の一覧にあり、表に 1 行だけで規則が BC。形式との組も一致する |
+| `bc_keys_answer_the_same_value_in_every_state` | 形式特性の捕捉 4 状態と機能の 3 状態の各組で 14 鍵が同じ値を返し、値は機能だけで決まる |
+| `bc_keys_pass_the_common_table_checks` | 14 行が共通の表の検査（鍵・問合せ）を機能 3 状態と捕捉 3 状態で通る（feature `test-support`） |
+| `compression_state_does_not_change_the_sampled_rows` | 機能の状態を変えても、形式特性の 43 行と表に行の無い鍵の値は変わらない |
+| `capability_of_keeps_existing_values_for_every_compression_state` | `vulkan_capability_of` 越しに、BC 以外の鍵の値が機能の状態に影響されない |
+| `enabled_features_cover_the_four_support_combinations` | 2 つの機能の対応の有無 4 通りで、有効にする欄が物理 device の値に従い、ほかの欄は立てない |
+
+### device の要る試験
+
+| 試験 | 呼ぶ口 | 照らす値 |
+| ---- | ------ | -------- |
+| `bc_format_keys_answer_one_runtime_value` | 公開の `query`・`query_ex` と共通の検査の関数 | 14 鍵が 1 つの値を返し、その値が `S2` か `Unsupported`（`RuntimeApi`）。テクスチャの作成は呼ばない |
+
+この試験は `#[ignore]` 付きで、device の無い環境では数えるだけ。
+
+### 確かめ方
+
+```text
+cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --lib -- format_query capability_of_ enabled_features
+cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --test backend_vulkan_texture_format_query
+cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics,test-support --test backend_vulkan_texture_format_query
+```
+
+device の試験のファイルは、どちらの feature の組でも `0 passed; 0 failed; 8 ignored` と数えられる。

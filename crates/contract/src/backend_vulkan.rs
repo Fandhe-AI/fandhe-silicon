@@ -5175,6 +5175,91 @@ mod tests {
         }
     }
 
+    /// 圧縮の機能の状態を変えても、BC 系以外の鍵の値は変わらない。
+    #[test]
+    fn capability_of_keeps_existing_values_for_every_compression_state() {
+        use fandhe_silicon_core::feature_key::{FEATURE_QUERY_KEYS, FEATURE_SURFACE};
+        use fandhe_silicon_core::texture_format_key::TEXTURE_FORMAT_QUERY_KEYS;
+        let is_listed = |key: FeatureId| {
+            format_query::TEXTURE_FORMAT_TABLE
+                .iter()
+                .any(|r| r.feature == key)
+        };
+        let mut compared = 0;
+        for s in snapshots().into_iter().flatten() {
+            for flags in [
+                None,
+                Some(vk::FormatFeatureFlags::SAMPLED_IMAGE),
+                Some(vk::FormatFeatureFlags::BLIT_SRC),
+            ] {
+                let base = with_format_capture(&s, flags);
+                let plain = CapabilitySnapshot {
+                    compression: None,
+                    ..base
+                };
+                for compression in [
+                    None,
+                    Some(format_query::CompressionFeatures { bc: true }),
+                    Some(format_query::CompressionFeatures { bc: false }),
+                ] {
+                    let snap = CapabilitySnapshot {
+                        compression,
+                        ..base
+                    };
+                    let sampled = format_query::TEXTURE_FORMAT_TABLE
+                        .iter()
+                        .filter(|r| matches!(r.rule, format_query::FormatRule::SampledImage { .. }))
+                        .map(|r| r.feature);
+                    let unlisted = TEXTURE_FORMAT_QUERY_KEYS
+                        .iter()
+                        .copied()
+                        .filter(|&key| !is_listed(key));
+                    let others = FEATURE_QUERY_KEYS.iter().copied().chain([FEATURE_SURFACE]);
+                    for key in sampled.chain(unlisted).chain(others) {
+                        assert_eq!(
+                            triple(vulkan_capability_of(Some(&snap), key)),
+                            triple(vulkan_capability_of(Some(&plain), key)),
+                            "{key:?} {compression:?}"
+                        );
+                        compared += 1;
+                    }
+                }
+            }
+        }
+        assert!(compared > 0);
+    }
+
+    /// 対応の有無の 4 通りで、有効にする欄は物理 device の値に従い、ほかの欄は立てない。
+    #[test]
+    fn enabled_features_cover_the_four_support_combinations() {
+        for first_instance in [false, true] {
+            for bc in [false, true] {
+                let supported = vk::PhysicalDeviceFeatures {
+                    draw_indirect_first_instance: vk::Bool32::from(first_instance),
+                    texture_compression_bc: vk::Bool32::from(bc),
+                    texture_compression_etc2: vk::TRUE,
+                    texture_compression_astc_ldr: vk::TRUE,
+                    robust_buffer_access: vk::TRUE,
+                    geometry_shader: vk::TRUE,
+                    ..Default::default()
+                };
+                let enabled = enabled_features(&supported);
+                assert_eq!(enabled.draw_indirect_first_instance, first_instance);
+                assert_eq!(enabled.texture_compression_bc, bc);
+                let written = to_vk_features(enabled);
+                assert_eq!(
+                    written.draw_indirect_first_instance,
+                    vk::Bool32::from(first_instance)
+                );
+                assert_eq!(written.texture_compression_bc, vk::Bool32::from(bc));
+                assert_eq!(written.texture_compression_etc2, vk::FALSE);
+                assert_eq!(written.texture_compression_astc_ldr, vk::FALSE);
+                assert_eq!(written.robust_buffer_access, vk::FALSE);
+                assert_eq!(written.geometry_shader, vk::FALSE);
+            }
+        }
+    }
+
     const ROWS: [FeatureId; 5] = [
         FEATURE_SUBGROUP,
         FEATURE_SUBGROUP_BARRIER,
