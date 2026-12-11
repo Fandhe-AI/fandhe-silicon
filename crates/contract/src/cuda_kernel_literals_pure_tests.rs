@@ -12,6 +12,9 @@
 //! その結果を 1 件 1 行の固定の語で出す部品・群ごとの件数の行も置く（TASK-527 のポインタ）。
 //! 別の群は `CudaCWithOptions` の口で作る device の要る試験（`#[ignore]` 付き）で流す。
 //! 1 回目は探索先なしで、外れたときだけ探索先を 1 つ足して 1 回だけ作り直し、結果は固定の語の行で出す。
+//!
+//! 4 本の入口名でリテラルを引き、PTX のパイプラインで GEMM→加算→Relu を投入して CPU の参照と比べる
+//! device の要る試験（`#[ignore]` 付き）と、その起動の形を作る純粋な部品も置く（TASK-527 のポインタ）。
 
 use std::ffi::OsStr;
 use std::io::Read;
@@ -1051,6 +1054,137 @@ fn parse_group_counts(text: &str) -> Option<GroupCounts> {
         other,
         hash_only,
     })
+}
+
+/// 4 本のカーネルの入口名。
+const GEMM_NAIVE_ENTRY: &str = "gemm_naive_f32";
+const GEMM_TILED_ENTRY: &str = "gemm_tiled_f32";
+const EW_ADD_ENTRY: &str = "ew_add_f32";
+const EW_RELU_ENTRY: &str = "ew_relu_f32";
+
+/// GEMM の block の一辺。
+const GEMM_BLOCK_EDGE: usize = 16;
+/// tiled の GEMM の 1 block が持つ出力の一辺。
+const TILED_OUTPUT_EDGE: usize = 64;
+/// 要素ごとの演算の block のスレッド数。
+const EW_THREADS: usize = 256;
+
+/// 1 段の起動の形。仮引数は slot の昇順で、定数は 4 バイトの `i32`。
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct KernelLaunch {
+    groups: [u32; 3],
+    threads: [u32; 3],
+    layout: Vec<u32>,
+    constants: Vec<(u32, Vec<u8>)>,
+}
+
+/// 起動の形を作れない入力。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LaunchError {
+    SizeOverflow,
+    ZeroGrid,
+}
+
+impl std::fmt::Display for LaunchError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::SizeOverflow => "a launch value is too large for the kernel parameter type",
+            Self::ZeroGrid => "a launch has an empty grid",
+        })
+    }
+}
+
+fn i32_bytes(x: usize) -> Result<Vec<u8>, LaunchError> {
+    let v = i32::try_from(x).map_err(|_| LaunchError::SizeOverflow)?;
+    Ok(v.to_ne_bytes().to_vec())
+}
+
+fn grid_dim(extent: usize, per_block: usize) -> Result<u32, LaunchError> {
+    u32::try_from(extent.div_ceil(per_block)).map_err(|_| LaunchError::SizeOverflow)
+}
+
+/// GEMM の起動の形。束縛は slot 0〜2、定数は slot 3・4・5 に `m`・`n`・`k` の順。x が列（`n`）、y が行（`m`）。
+fn gemm_launch(
+    m: usize,
+    k: usize,
+    n: usize,
+    per_block: usize,
+) -> Result<KernelLaunch, LaunchError> {
+    let constants = vec![(3, i32_bytes(m)?), (4, i32_bytes(n)?), (5, i32_bytes(k)?)];
+    if m == 0 || n == 0 {
+        return Err(LaunchError::ZeroGrid);
+    }
+    let edge = GEMM_BLOCK_EDGE as u32;
+    Ok(KernelLaunch {
+        groups: [grid_dim(n, per_block)?, grid_dim(m, per_block)?, 1],
+        threads: [edge, edge, 1],
+        layout: vec![0, 1, 2, 3, 4, 5],
+        constants,
+    })
+}
+
+fn gemm_naive_launch(m: usize, k: usize, n: usize) -> Result<KernelLaunch, LaunchError> {
+    gemm_launch(m, k, n, GEMM_BLOCK_EDGE)
+}
+
+fn gemm_tiled_launch(m: usize, k: usize, n: usize) -> Result<KernelLaunch, LaunchError> {
+    gemm_launch(m, k, n, TILED_OUTPUT_EDGE)
+}
+
+/// 要素ごとの演算の起動の形。束縛は slot `0..bindings`、要素数の定数は slot `bindings`。
+fn elementwise_launch(numel: usize, bindings: u32) -> Result<KernelLaunch, LaunchError> {
+    let constant = i32_bytes(numel)?;
+    if numel == 0 {
+        return Err(LaunchError::ZeroGrid);
+    }
+    Ok(KernelLaunch {
+        groups: [grid_dim(numel, EW_THREADS)?, 1, 1],
+        threads: [EW_THREADS as u32, 1, 1],
+        layout: (0..=bindings).collect(),
+        constants: vec![(bindings, constant)],
+    })
+}
+
+/// 入口名での引きの失敗。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EntryLookupError {
+    Missing,
+    Ambiguous,
+}
+
+impl std::fmt::Display for EntryLookupError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Missing => "an entry name is missing from the list",
+            Self::Ambiguous => "an entry name appears more than once in the list",
+        })
+    }
+}
+
+/// 入口名が `entry` に等しい件を 1 件だけ返す。0 件・2 件以上は失敗。
+fn find_by_entry<'a>(
+    matched: &'a [MatchedLiteral],
+    entry: &str,
+) -> Result<&'a MatchedLiteral, EntryLookupError> {
+    let mut found = matched.iter().filter(|m| m.entry.as_deref() == Some(entry));
+    match (found.next(), found.next()) {
+        (Some(m), None) => Ok(m),
+        (None, _) => Err(EntryLookupError::Missing),
+        _ => Err(EntryLookupError::Ambiguous),
+    }
+}
+
+/// 4 本を naive・tiled・add・relu の順に引く。失敗は並びの中の番号と種類。
+fn select_kernels(
+    matched: &[MatchedLiteral],
+) -> Result<[&MatchedLiteral; 4], (usize, EntryLookupError)> {
+    let pick = |i: usize, entry: &str| find_by_entry(matched, entry).map_err(|e| (i, e));
+    Ok([
+        pick(0, GEMM_NAIVE_ENTRY)?,
+        pick(1, GEMM_TILED_ENTRY)?,
+        pick(2, EW_ADD_ENTRY)?,
+        pick(3, EW_RELU_ENTRY)?,
+    ])
 }
 
 #[cfg(test)]
@@ -2129,6 +2263,155 @@ const C: &str = r"c";
         assert_eq!(line.pipeline, PipelineOutcome::Unsupported);
         assert!(line.is_consistent());
     }
+
+    fn lit(name: &str, entry: Option<&str>) -> MatchedLiteral {
+        MatchedLiteral {
+            line: 1,
+            path: "p".into(),
+            name: name.into(),
+            entry: entry.map(String::from),
+            content: Vec::new(),
+            group: LiteralGroup::Main,
+        }
+    }
+
+    fn i32s(x: i32) -> Vec<u8> {
+        x.to_ne_bytes().to_vec()
+    }
+
+    #[test]
+    fn kernel_entry_names_are_fixed() {
+        assert_eq!(GEMM_NAIVE_ENTRY, "gemm_naive_f32");
+        assert_eq!(GEMM_TILED_ENTRY, "gemm_tiled_f32");
+        assert_eq!(EW_ADD_ENTRY, "ew_add_f32");
+        assert_eq!(EW_RELU_ENTRY, "ew_relu_f32");
+    }
+
+    #[test]
+    fn naive_gemm_launch_shape() {
+        let l = gemm_naive_launch(37, 53, 41).expect("launch");
+        assert_eq!(l.groups, [3, 3, 1]);
+        assert_eq!(l.threads, [16, 16, 1]);
+        assert_eq!(l.layout, vec![0, 1, 2, 3, 4, 5]);
+        assert_eq!(
+            l.constants,
+            vec![(3, i32s(37)), (4, i32s(41)), (5, i32s(53))]
+        );
+        assert_eq!(
+            gemm_naive_launch(512, 512, 512).unwrap().groups,
+            [32, 32, 1]
+        );
+        // x が列（n）、y が行（m）。
+        assert_eq!(gemm_naive_launch(16, 1, 17).unwrap().groups, [2, 1, 1]);
+    }
+
+    #[test]
+    fn tiled_gemm_launch_shape() {
+        let l = gemm_tiled_launch(37, 53, 41).expect("launch");
+        assert_eq!(l.groups, [1, 1, 1]);
+        assert_eq!(l.threads, [16, 16, 1]);
+        assert_eq!(
+            l.constants,
+            gemm_naive_launch(37, 53, 41).unwrap().constants
+        );
+        assert_eq!(gemm_tiled_launch(512, 512, 512).unwrap().groups, [8, 8, 1]);
+        assert_eq!(gemm_tiled_launch(64, 1, 65).unwrap().groups, [2, 1, 1]);
+        assert_eq!(gemm_tiled_launch(65, 1, 64).unwrap().groups, [1, 2, 1]);
+    }
+
+    #[test]
+    fn elementwise_launch_shape() {
+        let add = elementwise_launch(1517, 3).expect("launch");
+        assert_eq!(add.groups, [6, 1, 1]);
+        assert_eq!(add.threads, [256, 1, 1]);
+        assert_eq!(add.layout, vec![0, 1, 2, 3]);
+        assert_eq!(add.constants, vec![(3, i32s(1517))]);
+        let relu = elementwise_launch(1517, 2).expect("launch");
+        assert_eq!(relu.layout, vec![0, 1, 2]);
+        assert_eq!(relu.constants, vec![(2, i32s(1517))]);
+        assert_eq!(elementwise_launch(256, 3).unwrap().groups, [1, 1, 1]);
+        assert_eq!(elementwise_launch(257, 3).unwrap().groups, [2, 1, 1]);
+    }
+
+    #[test]
+    fn launch_rejects_overflow_and_empty_grids() {
+        let big = i32::MAX as usize + 1;
+        for r in [
+            gemm_naive_launch(big, 1, 1),
+            gemm_naive_launch(1, big, 1),
+            gemm_naive_launch(1, 1, big),
+            gemm_tiled_launch(big, 1, 1),
+            gemm_tiled_launch(1, big, 1),
+            gemm_tiled_launch(1, 1, big),
+            elementwise_launch(big, 3),
+        ] {
+            assert_eq!(r, Err(LaunchError::SizeOverflow));
+        }
+        assert!(gemm_naive_launch(i32::MAX as usize, 1, 1).is_ok());
+        assert!(elementwise_launch(i32::MAX as usize, 3).is_ok());
+        assert_eq!(gemm_naive_launch(0, 1, 1), Err(LaunchError::ZeroGrid));
+        assert_eq!(gemm_tiled_launch(1, 1, 0), Err(LaunchError::ZeroGrid));
+        assert_eq!(elementwise_launch(0, 2), Err(LaunchError::ZeroGrid));
+        assert!(gemm_naive_launch(1, 0, 1).is_ok());
+    }
+
+    #[test]
+    fn launch_constants_are_four_bytes() {
+        for l in [
+            gemm_naive_launch(3, 4, 5).unwrap(),
+            gemm_tiled_launch(3, 4, 5).unwrap(),
+            elementwise_launch(9, 3).unwrap(),
+            elementwise_launch(9, 2).unwrap(),
+        ] {
+            assert!(l.constants.iter().all(|(_, b)| b.len() == 4));
+        }
+    }
+
+    #[test]
+    fn lookup_errors_have_fixed_messages() {
+        for text in [
+            LaunchError::SizeOverflow.to_string(),
+            LaunchError::ZeroGrid.to_string(),
+            EntryLookupError::Missing.to_string(),
+            EntryLookupError::Ambiguous.to_string(),
+        ] {
+            assert!(!text.is_empty());
+            assert!(!text.chars().any(|c| c.is_ascii_digit()));
+        }
+    }
+
+    #[test]
+    fn find_by_entry_uses_the_entry_only() {
+        let list = [
+            lit("A", Some("k1")),
+            lit("k2", Some("other")),
+            lit("k2", None),
+        ];
+        assert_eq!(find_by_entry(&list, "k1").unwrap().name, "A");
+        assert_eq!(find_by_entry(&list, "k2"), Err(EntryLookupError::Missing));
+        let dup = [lit("A", Some("k1")), lit("B", Some("k1"))];
+        assert_eq!(find_by_entry(&dup, "k1"), Err(EntryLookupError::Ambiguous));
+    }
+
+    #[test]
+    fn select_kernels_reports_the_missing_position() {
+        let full = [
+            lit("a", Some(GEMM_NAIVE_ENTRY)),
+            lit("b", Some(GEMM_TILED_ENTRY)),
+            lit("c", Some(EW_ADD_ENTRY)),
+            lit("d", Some(EW_RELU_ENTRY)),
+        ];
+        let picked = select_kernels(&full).expect("all four");
+        assert_eq!(picked.map(|m| m.name.as_str()), ["a", "b", "c", "d"]);
+        for missing in 0..4 {
+            let mut list = full.to_vec();
+            list.remove(missing);
+            assert_eq!(
+                select_kernels(&list).err(),
+                Some((missing, EntryLookupError::Missing))
+            );
+        }
+    }
 }
 
 /// 主の群を NVRTC で PTX にして `Ptx` のパイプラインを作る試験と、別の群を `CudaCWithOptions` で作る試験（device の要る試験）。
@@ -2146,16 +2429,22 @@ mod device {
     use fandhe_silicon_core::execution::{BindingLayout, CudaCOptions, PipelineInput};
 
     use super::{
-        CompileOutcome, DIR_ENV, EnvValueError, InputError, LIST_ENV, LineGroup, LiteralGroup,
-        LiteralLine, MatchedLiteral, PipelineOutcome, RetryOutcome, attempt_other, count_groups,
-        format_group_counts, format_literal_line, format_other_line, literal_inputs_from_values,
-        pipeline_outcome, read_literal_list, verify_literals,
+        CompileOutcome, DIR_ENV, EW_ADD_ENTRY, EW_RELU_ENTRY, EnvValueError, GEMM_NAIVE_ENTRY,
+        GEMM_TILED_ENTRY, InputError, KernelLaunch, LIST_ENV, LineGroup, LiteralGroup, LiteralLine,
+        MatchedLiteral, PipelineOutcome, RetryOutcome, attempt_other, count_groups,
+        elementwise_launch, format_group_counts, format_literal_line, format_other_line,
+        gemm_naive_launch, gemm_tiled_launch, literal_inputs_from_values, pipeline_outcome,
+        read_literal_list, select_kernels, verify_literals,
     };
     use crate::backend_cuda::CudaDeviceProvider;
     use crate::cuda_coopmat_device_tests::{
         INCLUDE_DIR_ENV, IncludeDirError, include_dir_from_value,
     };
     use crate::cuda_ptx_device_tests::NVRTC_OPTIONS;
+    use crate::dispatch_flow::{StageKernel, StageLaunch, run_gemm_add_relu};
+    use crate::dispatch_flow_cases::{addend, flow_reference, flow_verdict};
+    use fandhe_silicon_core::parity::gemm_inputs::{GemmGateRow, GemmInputsF32, generate_f32};
+    use fandhe_silicon_core::test_frame::Verdict;
 
     /// 試験の本体の上限。件数が多く、1 件で最大 2 回コンパイルする。
     const LIMIT: Duration = Duration::from_secs(1800);
@@ -2445,5 +2734,122 @@ mod device {
             }
             println!("{}", format_group_counts(&count_groups(&matched)));
         });
+    }
+
+    /// 1 本の入口を PTX にする。1 回目で外れたときだけ、探索先があれば 1 回再試行する。
+    fn compile_kernel(index: usize, m: &MatchedLiteral, dir: Option<&str>) -> String {
+        let outcome = match compile(&m.content, first_options()) {
+            Ok(ptx) => return ptx,
+            Err(first) => match dir {
+                Some(dir) => match compile(&m.content, retry_options(dir)) {
+                    Ok(ptx) => return ptx,
+                    Err(retry) => retry,
+                },
+                None => first,
+            },
+        };
+        panic!("kernel {index} did not compile: kind={}", outcome.as_str())
+    }
+
+    fn stage<'a>(ptx: &'a str, entry: &'a str, launch: &'a KernelLaunch) -> StageKernel<'a> {
+        StageKernel {
+            input: PipelineInput::Ptx {
+                source: ptx,
+                entry_point: entry,
+            },
+            launch: StageLaunch {
+                layout: &launch.layout,
+                constants: &launch.constants,
+                groups: launch.groups,
+                threads: launch.threads,
+                threadgroup_memory: None,
+            },
+        }
+    }
+
+    /// 一覧から 4 本を引き、GEMM の 1 本と加算・Relu を PTX で投入して CPU の参照と比べる。
+    fn run_flow_case(tiled: bool) {
+        let (matched, dir) = load_inputs();
+        let kernels = select_kernels(&matched)
+            .unwrap_or_else(|(i, e)| panic!("kernel {i} lookup failed: {e}"));
+        let gemm_index = usize::from(tiled);
+        let gemm_entry = if tiled {
+            GEMM_TILED_ENTRY
+        } else {
+            GEMM_NAIVE_ENTRY
+        };
+        let gemm_ptx = compile_kernel(gemm_index, kernels[gemm_index], dir.as_deref());
+        let add_ptx = compile_kernel(2, kernels[2], dir.as_deref());
+        let relu_ptx = compile_kernel(3, kernels[3], dir.as_deref());
+
+        struct Prepared {
+            name: &'static str,
+            inputs: GemmInputsF32,
+            second: Vec<f32>,
+            expected: crate::dispatch_flow_cases::FlowOutputs,
+            gemm: KernelLaunch,
+            add: KernelLaunch,
+            relu: KernelLaunch,
+        }
+        let mut rows = Vec::new();
+        for row in [GemmGateRow::Odd37x41x53, GemmGateRow::Sq512] {
+            let (m, k, n) = (row.m(), row.k(), row.n());
+            let inputs = generate_f32(row).expect("inputs");
+            let numel = m.checked_mul(n).expect("numel");
+            let second = addend(numel).expect("addend");
+            let expected =
+                flow_reference(inputs.a(), inputs.b(), m, k, n, &second).expect("reference");
+            let gemm = if tiled {
+                gemm_tiled_launch(m, k, n)
+            } else {
+                gemm_naive_launch(m, k, n)
+            }
+            .unwrap_or_else(|e| panic!("launch: {e}"));
+            rows.push(Prepared {
+                name: row.name(),
+                inputs,
+                second,
+                expected,
+                gemm,
+                add: elementwise_launch(numel, 3).unwrap_or_else(|e| panic!("launch: {e}")),
+                relu: elementwise_launch(numel, 2).unwrap_or_else(|e| panic!("launch: {e}")),
+            });
+        }
+
+        let device = open_device();
+        for r in &rows {
+            let got = run_gemm_add_relu(
+                &*device,
+                [
+                    stage(&gemm_ptx, gemm_entry, &r.gemm),
+                    stage(&add_ptx, EW_ADD_ENTRY, &r.add),
+                    stage(&relu_ptx, EW_RELU_ENTRY, &r.relu),
+                ],
+                r.inputs.a(),
+                r.inputs.b(),
+                &r.second,
+            )
+            .unwrap_or_else(|e| panic!("flow failed: {e}"));
+            let shape = format!("{}-{}", r.name, if tiled { "tiled" } else { "naive" });
+            assert_eq!(
+                flow_verdict(&shape, &r.expected, &got),
+                Verdict::Match,
+                "output differs from the CPU reference: shape={shape}"
+            );
+        }
+    }
+
+    // naive の GEMM・加算・Relu の 3 本を PTX で投入して CPU の参照と比べる（TASK-527）。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn naive_gemm_add_relu_literals_match_the_cpu_reference() {
+        within(LIMIT, || run_flow_case(false));
+    }
+
+    // tiled の GEMM・加算・Relu の 3 本を PTX で投入して CPU の参照と比べる。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn tiled_gemm_add_relu_literals_match_the_cpu_reference() {
+        within(LIMIT, || run_flow_case(true));
     }
 }
