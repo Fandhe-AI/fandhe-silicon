@@ -253,7 +253,7 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics,test-su
 | 3 | 8 ビット系 15 鍵の device の要る試験 | `cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --test backend_vulkan_texture_format_query`・`--features backend-vulkan,graphics,test-support` の同じ試験 | どちらも `0 passed; 0 failed; 2 ignored` |
 | 4 | 既存の描画先の試験 | `cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics --test backend_vulkan_offscreen_target`・`--features backend-vulkan,graphics,test-support --lib a_bgra8_color_target_is_a_b8g8r8a8_image_in_device_local_memory` | `0 passed; 0 failed; 4 ignored`・`0 passed; 0 failed; 1 ignored` |
 | 5 | unsafe の個数の試験 | `cargo test -p fandhe-silicon-contract --test backend_vulkan_unsafe_count` | `1 passed; 0 failed` |
-| 6 | 依存の差と承認の記録 | `git diff --stat f5c17609^ d5b4faf0 -- Cargo.lock deps-approved.toml Cargo.toml`・`make deps-check` | 差は空・終了コード 0 |
+| 6 | 依存の差と `deps-approved.toml` | `git diff --stat f5c17609^ d5b4faf0 -- Cargo.lock deps-approved.toml Cargo.toml`・`make deps-check` | 差は空・終了コード 0 |
 | 7 | 8 ビット系の device の要る試験を含む main の push の CI | `gh run view 47977151879 --json conclusion,headSha,event,headBranch`・`git merge-base --is-ancestor 54101e58 <headSha>` | `success`・headSha `d5b4faf0f357be70d358642e91eca5766ff85596`・event `push`・headBranch `main`・祖先の確かめは終了コード 0 |
 
 device の要る試験は `--ignored` を付けずに流したので、`ignored` と数えられるだけで走っていない。`test result:` の `passed` は走って通った本数、`ignored` は走っていない本数を表す。
@@ -281,7 +281,7 @@ $ gh run view 47977151879 --json conclusion,headSha,event,headBranch
 | 2 | device に触らない単体試験 | `cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --lib -- format_query capability_of_` | `22 passed; 0 failed; 0 ignored` |
 | 3 | 16 ビット系 15 鍵の device の要る試験 | `cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --test backend_vulkan_texture_format_query`・`--features backend-vulkan,graphics,test-support` の同じ試験 | どちらも `0 passed; 0 failed; 5 ignored` |
 | 4 | unsafe の個数の試験 | `cargo test -p fandhe-silicon-contract --test backend_vulkan_unsafe_count` | `1 passed; 0 failed` |
-| 5 | 依存の差と承認の記録 | `git diff --stat a97c5a38^ f2bbdc29 -- Cargo.lock deps-approved.toml Cargo.toml`・`make deps-check` | 差は空・終了コード 0 |
+| 5 | 依存の差と `deps-approved.toml` | `git diff --stat a97c5a38^ f2bbdc29 -- Cargo.lock deps-approved.toml Cargo.toml`・`make deps-check` | 差は空・終了コード 0 |
 | 6 | 16 ビット系の試験を含む main の push の CI | `gh run view 48624463317 --json conclusion,headSha,event,headBranch`・`git merge-base --is-ancestor 553c599d <headSha>` | `success`・headSha `553c599dad81ae784a70b106c534d83830fed426`・event `push`・headBranch `main`・祖先の確かめは終了コード 0 |
 
 device の要る試験は `--ignored` を付けずに流したので、`ignored` と数えられるだけで走っていない。`test result:` の `passed` は走って通った本数、`ignored` は走っていない本数を表す。
@@ -310,7 +310,7 @@ $ gh run view 48624463317 --json conclusion,headSha,event,headBranch
 | 3 | 13 鍵の device の要る試験 | `cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --test backend_vulkan_texture_format_query`・`--features backend-vulkan,graphics,test-support` の同じ試験 | どちらも `0 passed; 0 failed; 7 ignored` |
 | 4 | `Rgba32Float` の描画先の既存の試験 | `--features backend-vulkan,graphics --test backend_vulkan_offscreen_target`・`--features backend-vulkan,graphics,test-support --lib a_color_target_in_rgba32float_is_an_r32g32b32a32_sfloat_image` | `ignored` と数えられた本数は `4`・`1` |
 | 5 | unsafe の個数の試験 | `cargo test -p fandhe-silicon-contract --test backend_vulkan_unsafe_count` | `1 passed; 0 failed` |
-| 6 | 依存の差と承認の記録 | `git diff --stat c74a9cab^ 1c7a4751 -- Cargo.lock deps-approved.toml Cargo.toml`・`make deps-check` | 差は空・終了コード 0 |
+| 6 | 依存の差と `deps-approved.toml` | `git diff --stat c74a9cab^ 1c7a4751 -- Cargo.lock deps-approved.toml Cargo.toml`・`make deps-check` | 差は空・終了コード 0 |
 | 7 | 4/6 の試験を含む main の push の CI | `gh run view 48650703976 --json conclusion,headSha,event,headBranch`・`git merge-base --is-ancestor 87f00645 <headSha>` | `success`・headSha `87f00645878ad23bf9f79fddc2b62207a7363940`・event `push`・headBranch `main`・祖先の確かめは終了コード 0 |
 
 device の要る試験は `--ignored` を付けずに流したので、`ignored` と数えられるだけで走っていない。`test result:` の `passed` は走って通った本数、`ignored` は走っていない本数を表す。
@@ -422,7 +422,7 @@ device の試験のファイルは、どちらの feature の組でも `0 passed
 | 2 | device に触らない単体試験 | `cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --lib -- format_query capability_of_ enabled_features` | `40 passed; 0 failed; 0 ignored` |
 | 3 | 14 鍵の device の要る試験 | `cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --test backend_vulkan_texture_format_query`・`--features backend-vulkan,graphics,test-support` の同じ試験 | どちらも `0 passed; 0 failed; 8 ignored` |
 | 4 | unsafe の個数の試験 | `cargo test -p fandhe-silicon-contract --test backend_vulkan_unsafe_count` | `1 passed; 0 failed` |
-| 5 | 依存の差と承認の記録 | `git diff --stat 511bc022^ 50fba4d5 -- Cargo.lock deps-approved.toml Cargo.toml`・`make deps-check` | 差は空・終了コード 0 |
+| 5 | 依存の差と `deps-approved.toml` | `git diff --stat 511bc022^ 50fba4d5 -- Cargo.lock deps-approved.toml Cargo.toml`・`make deps-check` | 差は空・終了コード 0 |
 | 6 | 2/4 の試験を含む main の push の CI | `gh run view 48745941146 --json conclusion,headSha,event,headBranch`・`git merge-base --is-ancestor de398c2e <headSha>` | `success`・headSha `de398c2e7fc9f25cd99b9e1a8ff6b58c35558f7f`・event `push`・headBranch `main`・祖先の確かめは終了コード 0 |
 
 device の要る試験は `--ignored` を付けずに流したので、`ignored` と数えられるだけで走っていない。`test result:` の `passed` は走って通った本数、`ignored` は走っていない本数を表す。
@@ -845,3 +845,36 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics,test-su
 ```
 
 device の試験のファイルは、どちらの feature の組でも `0 passed; 0 failed; 10 ignored` と数えられる。
+
+## 完了の条件の確かめ（TASK-1325 の 6/6）
+
+記録の正は private spec 側にある（TASK-1325。ポインタのみ）。
+
+時点のコミット: `b806d398`
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| 1 | 表の `R64Uint`・`NV12`・`P010` の 3 鍵の行 | 下の `grep -cE`（表の全体は、マクロの行と `FeatureRow { … }` の直書きの行の和） | `3`（表の全体は `109` + `8` = `117`） |
+| 2 | device に触らない単体試験 | `cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --lib -- format_query capability_of_ device_extension_names three_rows ycbcr int64 physical_features` | `85 passed; 0 failed; 0 ignored` |
+| 3 | `backend-vulkan` だけの組の単体試験 | `cargo test -p fandhe-silicon-contract --features backend-vulkan --lib -- format_query` | `61 passed; 0 failed; 0 ignored` |
+| 4 | 3 鍵の device の要る試験 | `cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --test backend_vulkan_texture_format_query`・`--features backend-vulkan,graphics,test-support` の同じ試験 | どちらも `0 passed; 0 failed; 10 ignored` |
+| 5 | unsafe の個数の試験 | `cargo test -p fandhe-silicon-contract --features backend-vulkan --test backend_vulkan_unsafe_count` | `1 passed; 0 failed` |
+| 6 | 依存の差と `deps-approved.toml` | `git diff --stat 530c6f8f^ 2e113228 -- Cargo.lock deps-approved.toml Cargo.toml crates/contract/Cargo.toml`・`make deps-check` | 差は空・終了コード 0 |
+| 7 | 4/6 の試験を含む main の push の CI | `gh run view 48803201313 --json conclusion,headSha,event,headBranch`・`git merge-base --is-ancestor 2e113228 <headSha>` | `success`・headSha `2e113228c5ce82beba9bfd3a255e25ee4a3d43bf`・event `push`・headBranch `main`・祖先の確かめは終了コード 0 |
+
+device の要る試験は `--ignored` を付けずに流したので、`ignored` と数えられるだけで走っていない。`test result:` の `passed` は走って通った本数、`ignored` は走っていない本数を表す。
+
+```text
+$ grep -cE 'feature: TEXFORMAT_(R64_UINT|NV12|P010),' crates/contract/src/backend_vulkan/format_query.rs
+3
+$ grep -cE '^    ([a-z0-9_]+_)?row!\(' crates/contract/src/backend_vulkan/format_query.rs
+109
+$ grep -cE '^    FeatureRow \{$' crates/contract/src/backend_vulkan/format_query.rs
+8
+$ cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --test backend_vulkan_texture_format_query 2>&1 | grep -oE '^test [a-z0-9_:]+ \.\.\. ignored' | wc -l
+10
+$ cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics,test-support --test backend_vulkan_texture_format_query 2>&1 | grep -oE '^test [a-z0-9_:]+ \.\.\. ignored' | wc -l
+10
+$ gh run view 48803201313 --json conclusion,headSha,event,headBranch
+{"conclusion":"success","event":"push","headBranch":"main","headSha":"2e113228c5ce82beba9bfd3a255e25ee4a3d43bf"}
+```

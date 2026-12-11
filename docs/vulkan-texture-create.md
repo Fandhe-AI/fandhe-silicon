@@ -61,7 +61,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 | 項目 | 内容 |
 | ---- | ---- |
-| 形式 | 表 `FORMATS` の 1 対 1 の写し（例: `Rgb9e5Ufloat` は `E5B9G9R9_UFLOAT_PACK32`、`Depth32Float` は `D32_SFLOAT`）。`VkFormat` は公開しない |
+| 形式 | 表 `FORMATS` の 1 対 1 の写し（例: `Rgb9e5Ufloat` は `E5B9G9R9_UFLOAT_PACK32`、`Depth32Float` は `D32_SFLOAT`）。ただし `Stencil8`・`Depth24Plus`・`Depth24PlusStencil8` の `VkFormat` は表 `FORMATS` ではなく、device の記録に残した選んだ形式から来る。`VkFormat` は公開しない |
 | 用途 | `COPY_SRC`→`TRANSFER_SRC`、`COPY_DST`→`TRANSFER_DST`、`TEXTURE_BINDING`→`SAMPLED`、`STORAGE_BINDING`→`STORAGE`、`RENDER_ATTACHMENT`→色は `COLOR_ATTACHMENT`・深度は `DEPTH_STENCIL_ATTACHMENT` |
 | image | 種類は次元のとおり、奥行きは 3 次元で奥行き（ほかは 1）、層数は 1 次元・2 次元で層数（3 次元は 1）、mip の段数とサンプル数は記述子のとおり。`OPTIMAL`・`EXCLUSIVE`・初めの配置は `UNDEFINED`・作成の旗は無し |
 | メモリ | `DEVICE_LOCAL` の型に image 1 つ分を確保して結び付ける。作成の時に内容は埋めない |

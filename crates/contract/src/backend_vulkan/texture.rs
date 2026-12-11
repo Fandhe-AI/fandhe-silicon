@@ -1193,6 +1193,24 @@ mod tests {
     }
 
     #[test]
+    fn table_formats_render_attachment_usage_follows_depth_aspect() {
+        // TEX-21: 表の全形式で、深度の面を持つことと深度・ステンシルの形式であることが一致する
+        let all: Vec<vk::Format> = format_query::captured_formats().collect();
+        let recorded = choices(&all);
+        for (format, _, _) in FORMATS {
+            assert_eq!(format.is_depth_stencil_format(), format.has_depth_aspect());
+            let d = d2(format, TextureUsage::RENDER_ATTACHMENT);
+            let usage = plan_texture(&d, Some(&recorded)).unwrap().usage;
+            let expected = if format.has_depth_aspect() {
+                vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT
+            } else {
+                vk::ImageUsageFlags::COLOR_ATTACHMENT
+            };
+            assert_eq!(usage, expected);
+        }
+    }
+
+    #[test]
     fn core_validation_errors_pass_through_without_calls() {
         let calls = Recorder::new();
         let empty = d2(TextureFormat::Rgba8Unorm, TextureUsage::empty());
