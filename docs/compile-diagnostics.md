@@ -284,8 +284,8 @@ CUDA C の入力を NVRTC でコンパイルし、診断の一覧を返す。パ
 | 入力 | 戻り |
 | ---- | ---- |
 | `CudaC`・`CudaCWithOptions`、NVRTC が成功 | `Ok` の空の一覧 |
-| 同、`CompileError::CompileError`（`nvrtc` のコードによらない） | `Ok(diagnostics_from_log(ログ))` |
-| 同、ほかの NVRTC の失敗 | `create_pipeline` と同じ値の `Err` |
+| 同、`CompileError::CompileError` で `nvrtc` のコードが入力に原因のあるもの（コンパイルの失敗・不正なプログラム・不正なオプション・不正な入力） | `Ok(diagnostics_from_log(ログ))` |
+| 同、ほかの NVRTC の失敗（`CompileError::CompileError` でメモリ不足・内部エラーなどのコードのものを含む） | `create_pipeline` と同じ値の `Err` |
 | `Ptx`・`Wgsl` | `Unsupported { op: "compile_diagnostics" }` |
 | `Msl` 系・`SpirV`・`Dxil` | `ArtifactRejected { kind: "unsupported-input" }` |
 | NVRTC のライブラリが無い | `Unsupported { op: "compile_diagnostics" }` |

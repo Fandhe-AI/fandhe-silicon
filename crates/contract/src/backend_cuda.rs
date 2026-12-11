@@ -1825,11 +1825,16 @@ fn rename_unsupported_for_diagnostics(err: ContractError) -> ContractError {
 }
 
 /// NVRTC の結果からコンパイルのログを取り出す。成功は `None`、`CompileError::CompileError` は
-/// `nvrtc` のコードによらずログ（UTF-8 でないバイトは置き換える）、ほかの失敗は `nvrtc_failure` の値の `Err`。
+/// `nvrtc` のコードが入力に原因のあるもの（`nvrtc_code_is_artifact_cause`）ならログ（UTF-8 でないバイトは置き換える）、
+/// メモリ不足・内部エラーなどの実行の障害とほかの失敗は `nvrtc_failure` の値の `Err`。
 fn nvrtc_log_outcome(result: Result<Ptx, CompileError>) -> Result<Option<String>, ContractError> {
     match result {
         Ok(_) => Ok(None),
-        Err(CompileError::CompileError { log, .. }) => Ok(Some(log.to_string_lossy().into_owned())),
+        Err(CompileError::CompileError { nvrtc, log, .. })
+            if nvrtc_code_is_artifact_cause(nvrtc.0) =>
+        {
+            Ok(Some(log.to_string_lossy().into_owned()))
+        }
         Err(e) => Err(nvrtc_failure(e)),
     }
 }
@@ -15068,6 +15073,15 @@ mod compile_diagnostics_tests {
             assert_eq!(
                 nvrtc_log_outcome(Err(compile_error(code))),
                 Ok(Some("log".to_string()))
+            );
+        }
+        for code in [
+            nvrtcResult::NVRTC_ERROR_OUT_OF_MEMORY,
+            nvrtcResult::NVRTC_ERROR_INTERNAL_ERROR,
+        ] {
+            assert_eq!(
+                nvrtc_log_outcome(Err(compile_error(code))),
+                Err(nvrtc_failure(compile_error(code)))
             );
         }
         let other = CompileError::CreationError(NvrtcError(nvrtcResult::NVRTC_ERROR_OUT_OF_MEMORY));
