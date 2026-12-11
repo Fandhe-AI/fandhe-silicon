@@ -11409,6 +11409,22 @@ fn unsettled_buffers<K, B: Clone, R>(
         .collect()
 }
 
+/// `unsettled_buffers` のうち、完了を待てるもの（`waitable` が真）だけ。
+///
+/// 確定していない（試験の保留中の）command buffer は完了が来ないので、待つ側（`settle_unsettled_resolves`）と
+/// 再試行の判定（`has_unsettled_resolves`）の両方が、この 1 つの関数で同じ条件を使う。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn waitable_unsettled_buffers<K, B: Clone, R>(
+    slots: &HashMap<K, ResolveSlot<B, R>>,
+    touches: impl Fn(&R) -> bool,
+    waitable: impl Fn(&B) -> bool,
+) -> Vec<B> {
+    unsettled_buffers(slots, touches)
+        .into_iter()
+        .filter(|buffer| waitable(buffer))
+        .collect()
+}
+
 /// 書こうとして失敗した項目の鍵。`Drop` が callback を呼ぶ前に集め、その列を失敗として分類するのに使う。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn failed_slot_keys<K: Clone + std::hash::Hash + Eq, B, R>(
@@ -11876,6 +11892,52 @@ fn check_submission_resolves(
             _ => None,
         })
         .collect())
+}
+
+/// 1 つの投入の中で、ある組のある添字の範囲を解決する記録より後に、同じ組のその範囲の添字へ標本を書く記録があれば拒む。
+///
+/// 解決は投入の完了の後に CPU が標本の入れ物から読むので、解決より後の書き込みがあると、先の解決に後の値が入る。
+/// 標本を書く経路は `RecordSegment::Timestamp` だけ。`groups` は `submit_many` で 1 つの投入にまとめる記録先の順の列。
+/// 解決より前の書き込み・別の組・解決の範囲に入らない添字は通す。何も変えない。外れれば `InvalidArgument`。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn check_no_write_after_resolve(groups: &[Vec<RecordSegment>]) -> Result<(), ContractError> {
+    // (組の識別子, 解決の最初の添字, 解決の終わりの添字（含まない）)
+    let mut resolved: Vec<(u64, u64, u64)> = Vec::new();
+    for segment in groups.iter().flatten() {
+        match segment {
+            RecordSegment::Transfer(transfers) => {
+                for record in transfers {
+                    if let TransferRecord::Resolve {
+                        query_set,
+                        first_query,
+                        query_count,
+                        ..
+                    } = record
+                    {
+                        let first = u64::from(*first_query);
+                        resolved.push((
+                            query_set.query_set_id,
+                            first,
+                            first + u64::from(*query_count),
+                        ));
+                    }
+                }
+            }
+            RecordSegment::Timestamp(record) => {
+                let index = u64::from(record.index);
+                if resolved.iter().any(|&(id, first, end)| {
+                    id == record.query_set.query_set_id && (first..end).contains(&index)
+                }) {
+                    return Err(ContractError::InvalidArgument(
+                        "write_timestamp after resolve_query_set of the same query index in one submission"
+                            .into(),
+                    ));
+                }
+            }
+            RecordSegment::Compute(_) => {}
+        }
+    }
+    Ok(())
 }
 
 /// 標本の取り先を持つ compute encoder を作る下位の呼び出し。実物は `MetalSamplePass`、試験は偽の値を使う。
@@ -12396,6 +12458,18 @@ mod query_set_tests {
     }
 
     #[test]
+    fn unsettled_buffers_that_cannot_be_waited_on_are_left_out() {
+        // 確定していない（待てない）command buffer は、待つ側にも再試行の判定にも入らない。
+        let slots = slots_with(3);
+        assert!(waitable_unsettled_buffers(&slots, |_| true, |_| false).is_empty());
+        assert_eq!(
+            waitable_unsettled_buffers(&slots, |_| true, |b| *b == 11),
+            vec![11]
+        );
+        assert!(waitable_unsettled_buffers(&slots, |r| *r == "c", |_| true).is_empty());
+    }
+
+    #[test]
     fn a_pending_group_writes_nothing_and_keeps_its_plan() {
         let mut slots = slots_with(3);
         let state = settle_slot(&mut slots, &1, GroupState::Pending, |_| {
@@ -12837,6 +12911,59 @@ mod resolve_record_tests {
 
     fn group(segments: Vec<RecordSegment>) -> Vec<Vec<RecordSegment>> {
         vec![segments]
+    }
+
+    fn resolve_seg(dst: u64) -> RecordSegment {
+        RecordSegment::Transfer(vec![resolve_record(dst)])
+    }
+
+    #[test]
+    fn a_write_after_a_resolve_of_the_same_index_is_rejected() {
+        // 書く → 解決（0..2）→ 同じ添字へ書く。
+        let again = group(vec![
+            RecordSegment::Timestamp(stamp(7, 0)),
+            resolve_seg(DST),
+            RecordSegment::Timestamp(stamp(7, 0)),
+        ]);
+        assert!(matches!(
+            check_no_write_after_resolve(&again),
+            Err(ContractError::InvalidArgument(_))
+        ));
+        // 解決の範囲の最後の添字でも拒む。
+        let last = group(vec![
+            resolve_seg(DST),
+            RecordSegment::Timestamp(stamp(7, 1)),
+        ]);
+        assert!(check_no_write_after_resolve(&last).is_err());
+        // 記録先をまたぐ（submit_many）形。
+        let across = vec![
+            vec![resolve_seg(DST)],
+            vec![RecordSegment::Timestamp(stamp(7, 1))],
+        ];
+        assert!(check_no_write_after_resolve(&across).is_err());
+    }
+
+    #[test]
+    fn writes_before_a_resolve_other_sets_and_outside_indices_pass() {
+        // 解決より前の書き込み。
+        let before = group(vec![
+            RecordSegment::Timestamp(stamp(7, 0)),
+            resolve_seg(DST),
+        ]);
+        assert_eq!(check_no_write_after_resolve(&before), Ok(()));
+        // 記録先をまたいでも、書き込みが先なら通る。
+        let across = vec![
+            vec![RecordSegment::Timestamp(stamp(7, 0))],
+            vec![resolve_seg(DST)],
+        ];
+        assert_eq!(check_no_write_after_resolve(&across), Ok(()));
+        // 別の組・解決の範囲（0..2）の外の添字。
+        let others = group(vec![
+            resolve_seg(DST),
+            RecordSegment::Timestamp(stamp(8, 0)),
+            RecordSegment::Timestamp(stamp(7, 2)),
+        ]);
+        assert_eq!(check_no_write_after_resolve(&others), Ok(()));
     }
 
     #[test]
@@ -15717,10 +15844,11 @@ mod imp {
         CpuResolveStep, QuerySetEntry, QuerySetFacts, QuerySetOperand, QuerySetProbe,
         QuerySetSupport, QuerySetTable, ResolveRange, ResolveSlot, ResolveSpan, ResolveState,
         SampleBufferFailure, TimestampSamplePass, WrittenIndices, capture_query_support,
-        check_recorded_query_sets, check_recorded_resolve_sets, check_resolve_record,
-        check_submission_resolves, check_timestamp_record, create_query_set_with, decode_ticks,
-        encode_ticks, encode_timestamp_sample, fail_if_listed, failed_slot_keys, plan_cpu_resolve,
-        prune_slots, query_period, settle_slot, touched_query_set_ids, unsettled_buffers,
+        check_no_write_after_resolve, check_recorded_query_sets, check_recorded_resolve_sets,
+        check_resolve_record, check_submission_resolves, check_timestamp_record,
+        create_query_set_with, decode_ticks, encode_ticks, encode_timestamp_sample, fail_if_listed,
+        failed_slot_keys, plan_cpu_resolve, prune_slots, query_period, settle_slot,
+        touched_query_set_ids, waitable_unsettled_buffers,
     };
     #[cfg(feature = "graphics")]
     use super::{
@@ -18262,15 +18390,12 @@ mod imp {
         /// 確定していない（試験の保留中の）command buffer は待たない。
         fn settle_unsettled_resolves(&self, sample_ptrs: Option<&[usize]>) {
             loop {
-                let waiting = unsettled_buffers(&self.lock_cpu_resolves(), |resolve| {
+                let waiting = self.waitable_unsettled(|resolve| {
                     sample_ptrs
                         .is_none_or(|ptrs| ptrs.contains(&sample_key(&resolve.sample_buffer)))
                 });
                 let mut waited = false;
                 for buffer in waiting {
-                    if buffer.status() == MTLCommandBufferStatus::NotEnqueued {
-                        continue;
-                    }
                     buffer.waitUntilCompleted();
                     waited = true;
                     self.observe_group(&[buffer]);
@@ -18283,10 +18408,21 @@ mod imp {
 
         /// 錠の中で呼ぶ確認。`sample_ptrs` の標本の入れ物を使う、まだ書いていない前の投入が残っているか。待たない。
         fn has_unsettled_resolves(&self, sample_ptrs: &[usize]) -> bool {
-            !unsettled_buffers(&self.lock_cpu_resolves(), |resolve| {
-                sample_ptrs.contains(&sample_key(&resolve.sample_buffer))
+            !self
+                .waitable_unsettled(|resolve| {
+                    sample_ptrs.contains(&sample_key(&resolve.sample_buffer))
+                })
+                .is_empty()
+        }
+
+        /// 完了を待てる（確定済みの）まだ書いていない項目の command buffer。待つ側と再試行の判定が同じ条件を使う。
+        fn waitable_unsettled(
+            &self,
+            touches: impl Fn(&CpuResolve) -> bool,
+        ) -> Vec<Retained<ProtocolObject<dyn MTLCommandBuffer>>> {
+            waitable_unsettled_buffers(&self.lock_cpu_resolves(), touches, |buffer| {
+                buffer.status() != MTLCommandBufferStatus::NotEnqueued
             })
-            .is_empty()
         }
 
         /// 投入が触れる組の標本の入れ物の鍵を並べる。表に無い組は無視する（投入の本体が拒む）。組の表の錠は一時的に取る。
@@ -18527,6 +18663,8 @@ mod imp {
             }
             // 確かめていない解決先を使う記録を、通し番号も command buffer も作る前に拒む。
             let resolve_dsts = check_submission_resolves(&records, &buffers.resolves)?;
+            // 解決より後に、その解決の範囲の添字へ標本を書く記録は、完了の後に読む CPU の解決が後の値を読むので拒む。
+            check_no_write_after_resolve(&records)?;
             // 任意の MSL がカーネルのアクセス範囲を保証されないまま走るのを防ぐ。記録を含む投入は、
             // 範囲の保証が入るまで製品のビルドでは何も積まず確定せずに拒む（fail-closed）。
             if !DISPATCH_EXECUTION_ENABLED && records.iter().any(|group| !group.is_empty()) {
