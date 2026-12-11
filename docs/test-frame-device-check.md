@@ -104,7 +104,7 @@ scripts/record-summary.sh <同じディレクトリ>
 
 ## CUDA の宣言の試験と写しの規則（TASK-2946）
 
-所在は `crates/contract/tests/test_support_test_frame.rs` の 1 か所。`cuda_test_declares_on_the_frame`（feature `backend-cuda`）が CUDA の組み合わせを宣言し、枠が走らせると決めた経路でだけ `CudaDeviceProvider::request` で device を取り、`round_trip`（Metal と同じ本体）を呼ぶ。wasm32 のビルドの取る関数は `DeviceUnavailable` を返す。走らせない経路は device に触らず、宣言した組み合わせごとに部品を 1 件書く。`#[ignore]` は付いていない。
+所在は `crates/contract/tests/test_support_test_frame.rs` の 1 か所。`cuda_test_declares_on_the_frame`（feature `backend-cuda`）が CUDA の組み合わせを宣言し、枠が走らせると決めた経路でだけ `CudaDeviceProvider::request` で device を取り、`round_trip`（Metal と同じ本体）を呼ぶ。wasm32 のビルドの取る関数は `DeviceUnavailable` を返す。走らせない経路は device に触らず、宣言した組み合わせごとに部品を 1 件書く。無視の属性は付いていない。
 
 ### 写しの規則
 
