@@ -3,11 +3,15 @@
 //! 別 crate からのマクロ・端から端の表・背後実装の feature ごとの宣言も確かめる。
 //! 置き場・feature の説明は docs/test-frame.md の「置き場と有効になる条件」。
 //! Metal の宣言の試験は、枠が走らせると決めた経路で device を取って照らし、記録の部品を 1 件書き出す（TASK-2945）。
-//! Vulkan・CUDA の宣言の試験は、走らせない経路でだけ記録の部品を書き出す（走らせる経路では device に触れないので書かない）。
+//! CUDA の宣言の試験も同じ形で、走らせる経路で device を取って照らし、記録の部品を 1 件書き出す（TASK-2946）。
+//! Vulkan の宣言の試験は、走らせない経路でだけ記録の部品を書き出す（走らせる経路では device に触れないので書かない）。
 //! 環境変数 `FANDHE_SILICON_TEST_RECORD_DIR` が未設定なら何も書かず、設定されていれば（`make verify` が渡す）、
 //! 機材の無い環境では宣言した組み合わせごとの「未実施」の部品が書かれる。
 
-#[cfg(feature = "backend-metal")]
+#[cfg(any(
+    feature = "backend-metal",
+    all(feature = "backend-cuda", not(target_arch = "wasm32"))
+))]
 use fandhe_silicon_core::capability::BackendKind;
 use fandhe_silicon_core::device::{Device, DeviceDiagnostics};
 use fandhe_silicon_core::error::ContractError;
@@ -206,9 +210,9 @@ where
     .map(Some)
 }
 
-/// 背後実装の feature を持つ組でだけ使う補助。プロセスの環境で `export_when_not_run` を呼ぶ。
+/// Vulkan の組でだけ使う補助。プロセスの環境で `export_when_not_run` を呼ぶ。
 /// 書き出しの失敗は握りつぶさず試験の失敗にする。
-#[cfg(any(feature = "backend-vulkan", feature = "backend-cuda"))]
+#[cfg(feature = "backend-vulkan")]
 fn declares_and_exports(test_id: &str, backend: Backend) {
     export_when_not_run(
         |n| std::env::var_os(n),
@@ -248,7 +252,7 @@ where
 }
 
 /// 取った device でバッファを確保し、書いたバイト列を読み戻して比べる本体。
-#[cfg(feature = "backend-metal")]
+#[cfg(any(feature = "backend-metal", feature = "backend-cuda"))]
 fn round_trip(_: MachineCombination, device: &dyn Device) -> RunResult {
     use fandhe_silicon_core::memory::BufferUsage;
     use fandhe_silicon_core::test_frame::Verdict;
@@ -292,6 +296,53 @@ fn acquire_metal(_: MachineCombination) -> Result<Box<dyn Device>, ContractError
     ))
 }
 
+/// CUDA の provider で device を取る。
+#[cfg(all(feature = "backend-cuda", not(target_arch = "wasm32")))]
+fn acquire_cuda(_: MachineCombination) -> Result<Box<dyn Device>, ContractError> {
+    use fandhe_silicon_contract::backend_cuda::CudaDeviceProvider;
+    use fandhe_silicon_core::device::DeviceProvider;
+    CudaDeviceProvider::request(compute_request(BackendKind::Cuda))
+}
+
+/// wasm32 のビルドには CUDA の provider が無いので、device は取れない。
+#[cfg(all(feature = "backend-cuda", target_arch = "wasm32"))]
+fn acquire_cuda(_: MachineCombination) -> Result<Box<dyn Device>, ContractError> {
+    Err(ContractError::DeviceUnavailable(
+        "cuda is not built for this target".into(),
+    ))
+}
+
+/// 写しの表の行（背後実装の名前・区切りの字句・区切りの前の部分・写す先）。
+#[cfg(feature = "backend-cuda")]
+const MACHINE_TABLE: &[(&str, &str, &str, Machine)] = &[(
+    "cuda",
+    " (cuda compute_capability=",
+    "NVIDIA GB10",
+    Machine::NodeB,
+)];
+
+/// 背後実装の名前と、adapter の名前の最初の区切りの前の部分が、表の行に完全一致するときだけ `Machine` に写す。
+/// 大文字小文字・空白・前方一致は読み替えず、区切りの後は見ない。当たる行が無ければ `None`。
+#[cfg(feature = "backend-cuda")]
+fn machine_by_table(backend: &str, d: &DeviceDiagnostics) -> Option<Machine> {
+    MACHINE_TABLE
+        .iter()
+        .find(|(b, sep, head, _)| {
+            *b == backend
+                && d.backend_name == *b
+                && d.adapter_name
+                    .split_once(sep)
+                    .is_some_and(|(h, _)| h == *head)
+        })
+        .map(|row| row.3)
+}
+
+/// CUDA の device の診断の値を `Machine` に写す。
+#[cfg(feature = "backend-cuda")]
+fn cuda_machine(d: &DeviceDiagnostics) -> Option<Machine> {
+    machine_by_table("cuda", d)
+}
+
 /// Metal の device の診断の値を機材の呼び名に写す。
 /// 背後実装の名前と adapter の名前の完全一致だけを写し、ほかの値はどれも `None`（device の食い違い）にする。
 #[cfg(feature = "backend-metal")]
@@ -303,7 +354,10 @@ fn metal_machine(d: &DeviceDiagnostics) -> Option<Machine> {
 #[cfg(feature = "backend-metal")]
 type Acquire = fn(MachineCombination) -> Result<Box<dyn Device>, ContractError>;
 
-#[cfg(feature = "backend-metal")]
+#[cfg(any(
+    feature = "backend-metal",
+    all(feature = "backend-cuda", not(target_arch = "wasm32"))
+))]
 fn compute_request(backend: BackendKind) -> fandhe_silicon_core::device::DeviceRequest {
     use fandhe_silicon_core::device::{DeviceOwnership, DeviceRequest, Profile};
     DeviceRequest {
@@ -378,27 +432,29 @@ fn the_device_path_writes_one_indeterminate_part_when_the_device_does_not_match_
 
 #[test]
 fn the_device_path_does_not_acquire_when_the_frame_does_not_run() {
-    let dir = temp_dir("device-not-run");
-    let dir_value = OsString::from(dir.as_os_str());
-    let o = export_with_device(
-        |n| (n == RECORD_DIR_ENV).then(|| dir_value.clone()),
-        "device_path_not_run",
-        Backend::Metal,
-        &RunSetting::from_lookup(|_| None),
-        |_| unreachable!("acquire must not run when the frame decided not to run"),
-        |_| unreachable!("the map must not run when the frame decided not to run"),
-        |_, _| unreachable!("the body must not run when the frame decided not to run"),
-    )
-    .unwrap();
-    assert_eq!(o.ran_on(), None);
-    assert_eq!(
-        file_count(&dir),
-        MachineCombination::ALL
-            .into_iter()
-            .filter(|c| c.backend() == Backend::Metal)
-            .count()
-    );
-    std::fs::remove_dir_all(&dir).unwrap();
+    for backend in [Backend::Metal, Backend::Vulkan, Backend::Cuda] {
+        let dir = temp_dir(&format!("device-not-run-{}", backend_tag(backend)));
+        let dir_value = OsString::from(dir.as_os_str());
+        let o = export_with_device(
+            |n| (n == RECORD_DIR_ENV).then(|| dir_value.clone()),
+            "device_path_not_run",
+            backend,
+            &RunSetting::from_lookup(|_| None),
+            |_| unreachable!("acquire must not run when the frame decided not to run"),
+            |_| unreachable!("the map must not run when the frame decided not to run"),
+            |_, _| unreachable!("the body must not run when the frame decided not to run"),
+        )
+        .unwrap();
+        assert_eq!(o.ran_on(), None);
+        assert_eq!(
+            file_count(&dir),
+            MachineCombination::ALL
+                .into_iter()
+                .filter(|c| c.backend() == backend)
+                .count()
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
 
 /// 初期化の失敗を差し込む Metal の provider を通すと、機材に届かない判定不能になる（device には触らない）。
@@ -431,6 +487,7 @@ fn an_injected_metal_request_failure_is_machine_unreachable() {
     );
 }
 
+/// Vulkan の背後実装の `download_async` は `Unsupported` を返すので、往復の本体は置かず、走らせない経路の部品だけを書く。
 #[cfg(feature = "backend-vulkan")]
 #[test]
 fn vulkan_test_declares_on_the_frame() {
@@ -442,7 +499,105 @@ fn vulkan_test_declares_on_the_frame() {
 #[test]
 fn cuda_test_declares_on_the_frame() {
     declares_and_runs_only_on(Backend::Cuda);
-    declares_and_exports(CUDA_EXPORT_ID, Backend::Cuda);
+    let o = export_with_device(
+        |n| std::env::var_os(n),
+        CUDA_EXPORT_ID,
+        Backend::Cuda,
+        &RunSetting::from_env(),
+        acquire_cuda,
+        cuda_machine,
+        round_trip,
+    )
+    .expect("exporting the record parts must succeed");
+    assert!(!o.label().fails_test(), "{:?}", o.label());
+}
+
+/// 写しの表は、背後実装の名前と区切りの前の部分の完全一致だけを写す（device には触らない）。
+#[cfg(feature = "backend-cuda")]
+#[test]
+fn the_cuda_machine_map_accepts_only_an_exact_table_row() {
+    let diag = |adapter: &str, backend: &'static str| DeviceDiagnostics {
+        adapter_name: adapter.into(),
+        backend_name: backend,
+    };
+    assert_eq!(
+        cuda_machine(&diag("NVIDIA GB10 (cuda compute_capability=12.1)", "cuda")),
+        Some(Machine::NodeB)
+    );
+    // 区切りの後は見ない。
+    assert_eq!(
+        cuda_machine(&diag("NVIDIA GB10 (cuda compute_capability=", "cuda")),
+        Some(Machine::NodeB)
+    );
+    for (adapter, backend) in [
+        ("nvidia gb10 (cuda compute_capability=12.1)", "cuda"),
+        (" NVIDIA GB10 (cuda compute_capability=12.1)", "cuda"),
+        ("NVIDIA GB10  (cuda compute_capability=12.1)", "cuda"),
+        ("NVIDIA GB10 (CUDA compute_capability=12.1)", "cuda"),
+        ("NVIDIA GB10 (cuda compute_capability", "cuda"),
+        ("NVIDIA GB10", "cuda"),
+        ("NVIDIA GB100 (cuda compute_capability=12.1)", "cuda"),
+        ("NVIDIA GB10 (cuda compute_capability=12.1)", "metal"),
+    ] {
+        assert_eq!(
+            cuda_machine(&diag(adapter, backend)),
+            None,
+            "{adapter:?} {backend}"
+        );
+    }
+    // 表の背後実装の名前と引数の名前が違えば当たらない。
+    assert_eq!(
+        machine_by_table(
+            "vulkan",
+            &diag("NVIDIA GB10 (cuda compute_capability=12.1)", "cuda")
+        ),
+        None
+    );
+}
+
+/// 本物の CUDA の写しに、試験用の device と取れない device を通す（device には触らない）。
+#[cfg(all(feature = "backend-cuda", not(target_arch = "wasm32")))]
+#[test]
+fn the_cuda_device_path_writes_one_indeterminate_part_when_mismatched_or_unreachable() {
+    use fandhe_silicon_core::device::DeviceProvider;
+    use fandhe_silicon_core::stub_device::StubDeviceProvider;
+    let st =
+        RunSetting::from_lookup(|n| (n == COMBINATION_ENV).then(|| OsString::from("cuda-node-b")));
+    type Acq = fn(MachineCombination) -> Result<Box<dyn Device>, ContractError>;
+    let cases: [(Acq, &str); 2] = [
+        (
+            |_| StubDeviceProvider::request(compute_request(BackendKind::Cuda)),
+            "device-mismatch",
+        ),
+        (
+            |_| Err(ContractError::DeviceUnavailable("none".into())),
+            "machine-unreachable",
+        ),
+    ];
+    for (i, (acquire, reason)) in cases.into_iter().enumerate() {
+        let dir = temp_dir(&format!("cuda-device-{i}"));
+        let dir_value = OsString::from(dir.as_os_str());
+        let o = export_with_device(
+            |n| (n == RECORD_DIR_ENV).then(|| dir_value.clone()),
+            "cuda_device_path_check",
+            Backend::Cuda,
+            &st,
+            acquire,
+            cuda_machine,
+            |_, _| unreachable!("the body must not run on a device that does not match"),
+        )
+        .unwrap();
+        assert_eq!(o.ran_on(), Some(MachineCombination::CudaNodeB));
+        assert_eq!(file_count(&dir), 1);
+        let json =
+            std::fs::read_to_string(dir.join("cuda_device_path_check.cuda-node-b.json")).unwrap();
+        assert!(json.contains(r#""label":"indeterminate""#), "{json}");
+        assert!(
+            json.contains(&format!(r#""label_reason":"{reason}""#)),
+            "{json}"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
 
 #[test]
@@ -503,7 +658,7 @@ fn backend_tag(b: Backend) -> &'static str {
 
 #[test]
 fn a_run_path_writes_no_record_and_a_not_run_path_writes_one_per_declared_combination() {
-    for backend in [Backend::Vulkan, Backend::Cuda] {
+    for backend in [Backend::Vulkan] {
         let declared = MachineCombination::ALL
             .into_iter()
             .filter(|c| c.backend() == backend)
@@ -542,6 +697,16 @@ fn an_unset_record_directory_is_not_an_error_on_the_not_run_path() {
     let st = RunSetting::from_lookup(|_| None);
     let out = export_when_not_run(|_| None, "export_path_unset", Backend::Vulkan, &st).unwrap();
     assert!(out.is_some());
+    let out = export_with_device(
+        |_| None,
+        "export_path_unset",
+        Backend::Cuda,
+        &st,
+        |_| unreachable!("acquire must not run when the frame decided not to run"),
+        |_| unreachable!("the map must not run when the frame decided not to run"),
+        |_, _| unreachable!("the body must not run when the frame decided not to run"),
+    );
+    assert!(out.is_ok());
 }
 
 #[test]
@@ -550,11 +715,29 @@ fn an_export_failure_on_the_not_run_path_is_returned() {
     let dir_value = OsString::from(dir.as_os_str());
     let st = RunSetting::from_lookup(|_| None);
     let lookup = |n: &str| (n == RECORD_DIR_ENV).then(|| dir_value.clone());
-    assert!(export_when_not_run(lookup, "export_path_twice", Backend::Cuda, &st).is_ok());
+    assert!(export_when_not_run(lookup, "export_path_twice", Backend::Vulkan, &st).is_ok());
     // 同じ試験の ID と組み合わせの部品は上書きされず、2 回目は失敗として返る。
     assert_eq!(
-        export_when_not_run(lookup, "export_path_twice", Backend::Cuda, &st).unwrap_err(),
+        export_when_not_run(lookup, "export_path_twice", Backend::Vulkan, &st).unwrap_err(),
         ExportError::AlreadyExists
     );
+    std::fs::remove_dir_all(&dir).unwrap();
+    // 検査の口を通す CUDA の組も同じ。
+    let dir = temp_dir("failure-device");
+    let dir_value = OsString::from(dir.as_os_str());
+    let lookup = |n: &str| (n == RECORD_DIR_ENV).then(|| dir_value.clone());
+    let call = || {
+        export_with_device(
+            lookup,
+            "export_path_twice",
+            Backend::Cuda,
+            &st,
+            |_| unreachable!("acquire must not run when the frame decided not to run"),
+            |_| unreachable!("the map must not run when the frame decided not to run"),
+            |_, _| unreachable!("the body must not run when the frame decided not to run"),
+        )
+    };
+    assert!(call().is_ok());
+    assert_eq!(call().unwrap_err(), ExportError::AlreadyExists);
     std::fs::remove_dir_all(&dir).unwrap();
 }
