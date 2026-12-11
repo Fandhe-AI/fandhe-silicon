@@ -116,7 +116,7 @@ fn utf8_len(b: u8) -> usize {
 /// `'` の位置 `i` から、文字リテラルなら閉じの次の位置を返す。ライフタイムなら `i + 1`。
 fn skip_quote(s: &[u8], i: usize) -> usize {
     match s.get(i + 1) {
-        Some(b'\\') => {
+        Some(&b'\\') => {
             let mut p = i + 3;
             while let Some(&b) = s.get(p) {
                 p += 1;
