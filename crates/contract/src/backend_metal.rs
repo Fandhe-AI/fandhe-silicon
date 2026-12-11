@@ -12272,6 +12272,21 @@ mod query_set_tests {
     }
 
     #[test]
+    fn a_written_span_after_an_unwritten_index_is_staged_in_an_aligned_range() {
+        // device の試験と同じ入力: 範囲 0..4 の解決先は 256 の倍数の 0、書いた添字は 1・2。
+        let plan = spans(&[1, 2], 0, 4);
+        assert_eq!(
+            plan,
+            vec![
+                ResolveSpan::Zero { first: 0, count: 1 },
+                ResolveSpan::Resolve { first: 1, count: 2 },
+                ResolveSpan::Zero { first: 3, count: 1 },
+            ]
+        );
+        assert_eq!(resolve_span_route(0, 0, 1), Some((8, ResolveRoute::Staged)));
+    }
+
+    #[test]
     fn a_plan_mixes_direct_and_staged_spans() {
         let plan = spans(&[0, 1, 5, 6, 7], 0, 8);
         let routes: Vec<_> = plan
@@ -18937,10 +18952,6 @@ mod imp {
             drop(rejected);
         }
 
-        /// 解放の保留の一覧から、使った投入が全部終わったバッファを外し、ゼロ化して再利用の一覧へ回す。
-        ///
-        /// 駆動する呼び出し（`submit`・`submit_many`・`allocate`・`poll`・`poll_ex`）が呼ぶ。`poll`・`poll_ex` は先頭で呼び、ロストの後も回収する。`wait_blocking` は
-        /// どの経路も最後に `poll` を通るので、そこで回収される。投入済みの表の錠を持った所からは呼ばない。
         /// 解決の一時バッファを `free` の経路で手放す。`free` は handle の `size` と `usage` を見ないので、払い出した値の形だけ合わせる。
         fn free_staging(&self, staging: RecordedBuffer) {
             self.free(BufferHandle::__backend_new(
@@ -18952,6 +18963,10 @@ mod imp {
             ));
         }
 
+        /// 解放の保留の一覧から、使った投入が全部終わったバッファを外し、ゼロ化して再利用の一覧へ回す。
+        ///
+        /// 駆動する呼び出し（`submit`・`submit_many`・`allocate`・`poll`・`poll_ex`）が呼ぶ。`poll`・`poll_ex` は先頭で呼び、ロストの後も回収する。`wait_blocking` は
+        /// どの経路も最後に `poll` を通るので、そこで回収される。投入済みの表の錠を持った所からは呼ばない。
         fn release_finished(&self) {
             // 投入されずに破棄された記録先の一時バッファを、`free` の経路で手放す（使った投入が無いので、その場で解放される）。
             for staging in self.open.take_orphans() {

@@ -71,7 +71,7 @@ device の要らない試験（Linux でも流れる）:
 cargo test -p fandhe-silicon-contract --features backend-metal --lib query_set_tests
 ```
 
-`10 passed` の形で通る。書き込みの部品は次で、`13 passed` の形で通る:
+この試験は通る。書き込みの部品は次で、`13 passed` の形で通る:
 
 ```bash
 cargo test -p fandhe-silicon-contract --features backend-metal --lib timestamp_record_tests
@@ -83,11 +83,7 @@ cargo test -p fandhe-silicon-contract --features backend-metal --lib timestamp_r
 cargo test -p fandhe-silicon-contract --features backend-metal --lib resolve_record_tests
 ```
 
-解決の区間の分け方（`plan_resolve_spans`）と標本を取った添字の集合は、device に触らない次の試験で確かめる（Linux でも流れる）:
-
-```bash
-cargo test -p fandhe-silicon-contract --features backend-metal --lib query_set_tests
-```
+解決の区間の分け方（`plan_resolve_spans`）・解決先の位置ごとの経路（`resolve_span_route`）と標本を取った添字の集合は、上の `query_set_tests` の試験で確かめる（device に触らない）。
 
 macOS の型検査と守りの試験:
 
