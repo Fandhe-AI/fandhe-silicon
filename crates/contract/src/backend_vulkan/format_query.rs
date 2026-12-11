@@ -345,7 +345,7 @@ macro_rules! row {
     };
 }
 
-/// 8 ビット系 15 形式・16 ビット系 15 形式・32 ビット系 9 形式・詰め形式 4 形式・BC 系 14 形式・ETC2・EAC 10 形式・ASTC の `Unorm`・`UnormSrgb` 28 鍵・`Hdr` 14 鍵・`R64Uint` 1 鍵・`NV12`・`P010` 2 鍵の行。
+/// 8 ビット系 15 形式・16 ビット系 15 形式・32 ビット系 9 形式・詰め形式 4 形式・BC 系 14 形式・ETC2・EAC 10 形式・ASTC の `Unorm`・`UnormSrgb` 28 鍵・`Hdr` 14 鍵・`R64Uint` 1 鍵・`NV12`・`P010` 2 鍵・深度・ステンシル 5 鍵の行。
 pub(super) static TEXTURE_FORMAT_TABLE: [FeatureRow<FormatRule>; 117] = [
     row!(TEXFORMAT_R8_UNORM, vk::Format::R8_UNORM),
     row!(TEXFORMAT_R8_SNORM, vk::Format::R8_SNORM),
@@ -622,20 +622,25 @@ fn select_depth_stencil(formats: &FormatSnapshot) -> DepthStencilChoices {
         let FormatRule::DepthStencil { candidates } = row.rule else {
             continue;
         };
-        let mut seen = false;
-        let mut choice = DepthStencilChoice::NoCandidate;
-        for format in candidates {
-            let Some(features) = formats.features_of(*format) else {
-                continue;
-            };
-            seen = true;
-            if features.contains(DEPTH_STENCIL_BITS) {
-                choice = DepthStencilChoice::Selected(*format);
-                break;
+        // 候補のどれかが未捕捉なら、選びを確定せず NotCaptured にする。
+        let mut choice = if candidates
+            .iter()
+            .all(|format| formats.features_of(*format).is_some())
+        {
+            DepthStencilChoice::NoCandidate
+        } else {
+            DepthStencilChoice::NotCaptured
+        };
+        if choice == DepthStencilChoice::NoCandidate {
+            for format in candidates {
+                if formats
+                    .features_of(*format)
+                    .is_some_and(|features| features.contains(DEPTH_STENCIL_BITS))
+                {
+                    choice = DepthStencilChoice::Selected(*format);
+                    break;
+                }
             }
-        }
-        if !seen {
-            choice = DepthStencilChoice::NotCaptured;
         }
         chosen.entries[next] = (row.feature, choice);
         next += 1;
