@@ -296,3 +296,36 @@ $ cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support -
 $ gh run view 48624463317 --json conclusion,headSha,event,headBranch
 {"conclusion":"success","event":"push","headBranch":"main","headSha":"553c599dad81ae784a70b106c534d83830fed426"}
 ```
+
+## 完了の条件の確かめ（TASK-1324 の 6/6）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-1324。ポインタのみ）。
+
+時点のコミット: `1c7a4751`
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| 1 | 表の 32 ビット系・詰め形式 13 鍵の行 | 下の `grep -cE`（表の全体は `grep -cE '^    row!\(' …`。2 行は rustfmt で複数行に折れている） | `13`（表の全体は `43`） |
+| 2 | device に触らない単体試験 | `cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --lib -- format_query capability_of_` | `28 passed; 0 failed; 0 ignored` |
+| 3 | 13 鍵の device の要る試験 | `cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --test backend_vulkan_texture_format_query`・`--features backend-vulkan,graphics,test-support` の同じ試験 | どちらも `0 passed; 0 failed; 7 ignored` |
+| 4 | `Rgba32Float` の描画先の既存の試験 | `--features backend-vulkan,graphics --test backend_vulkan_offscreen_target`・`--features backend-vulkan,graphics,test-support --lib a_color_target_in_rgba32float_is_an_r32g32b32a32_sfloat_image` | `ignored` と数えられた本数は `4`・`1` |
+| 5 | unsafe の個数の試験 | `cargo test -p fandhe-silicon-contract --test backend_vulkan_unsafe_count` | `1 passed; 0 failed` |
+| 6 | 依存の差と承認の記録 | `git diff --stat c74a9cab^ 1c7a4751 -- Cargo.lock deps-approved.toml Cargo.toml`・`make deps-check` | 差は空・終了コード 0 |
+| 7 | 4/6 の試験を含む main の push の CI | `gh run view 48650703976 --json conclusion,headSha,event,headBranch`・`git merge-base --is-ancestor 87f00645 <headSha>` | `success`・headSha `87f00645878ad23bf9f79fddc2b62207a7363940`・event `push`・headBranch `main`・祖先の確かめは終了コード 0 |
+
+device の要る試験は `--ignored` を付けずに流したので、`ignored` と数えられるだけで走っていない。`test result:` の `passed` は走って通った本数、`ignored` は走っていない本数を表す。
+
+```text
+$ grep -cE '^ +(row!\()?TEXFORMAT_(R32|RG32|RGBA32|RGB9E5|RGB10A2|RG11B10)_[A-Z]+,( vk::.*)?$' crates/contract/src/backend_vulkan/format_query.rs
+13
+$ grep -cE '^    row!\(' crates/contract/src/backend_vulkan/format_query.rs
+43
+$ cargo test -p fandhe-silicon-contract --features backend-vulkan,test-support --test backend_vulkan_texture_format_query 2>&1 | grep -oE '^test [a-z0-9_:]+ \.\.\. ignored' | wc -l
+7
+$ cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics --test backend_vulkan_offscreen_target 2>&1 | grep -oE '^test [a-z0-9_:]+ \.\.\. ignored' | wc -l
+4
+$ cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics,test-support --lib a_color_target_in_rgba32float_is_an_r32g32b32a32_sfloat_image 2>&1 | grep -oE '^test [a-z0-9_:]+ \.\.\. ignored' | wc -l
+1
+$ gh run view 48650703976 --json conclusion,headSha,event,headBranch
+{"conclusion":"success","event":"push","headBranch":"main","headSha":"87f00645878ad23bf9f79fddc2b62207a7363940"}
+```
