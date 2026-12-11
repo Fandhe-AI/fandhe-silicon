@@ -17020,6 +17020,10 @@ mod imp {
         /// 製品のビルドには存在しない。
         #[cfg(test)]
         commit_hold: Mutex<Option<Vec<CommandBuffer>>>,
+        /// 試験専用。`Some` の間は、標本を取る pass が最小のカーネルの代わりにこの書き込みのカーネルを dispatch する。
+        /// `commit_records` が、どの錠よりも前に読む（錠は葉で、持つ間にほかの錠を取らない）。製品のビルドには存在しない。
+        #[cfg(all(test, feature = "native-blocking-wait", feature = "test-support"))]
+        sample_writer: Mutex<Option<SampleWriter>>,
         /// 試験専用。`allocate` が Metal の確保 API（`newBufferWithLength_options`）を呼んだ回数の通算。
         /// 呼ぶ直前に 1 つ増やす。製品のビルドには存在しない。
         #[cfg(test)]
@@ -17237,6 +17241,18 @@ mod imp {
         buffer: &'a CommandBuffer,
         anchor: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
         descriptor: RefCell<Option<Retained<MTLComputePassDescriptor>>>,
+        /// 試験専用。`Some` の間は、最小のカーネルの代わりに、バッファへ値を書くカーネルを dispatch する。
+        #[cfg(all(test, feature = "native-blocking-wait", feature = "test-support"))]
+        writer: Option<SampleWriter>,
+    }
+
+    /// 試験専用。標本を取る pass の dispatch に使う、バッファへ値を書くカーネルのパイプラインと書き先。
+    /// 書き先は、device の確保で作ったバッファの Metal のバッファで、試験が投入の完了を待ってから読む。
+    #[cfg(all(test, feature = "native-blocking-wait", feature = "test-support"))]
+    #[derive(Clone)]
+    struct SampleWriter {
+        state: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
+        target: MetalBuffer,
     }
 
     impl<'a> MetalSamplePass<'a> {
@@ -17248,7 +17264,16 @@ mod imp {
                 buffer,
                 anchor,
                 descriptor: RefCell::new(None),
+                #[cfg(all(test, feature = "native-blocking-wait", feature = "test-support"))]
+                writer: None,
             }
+        }
+
+        /// 試験専用。最小のカーネルの代わりに使う書き込みのカーネルを設定する。`None` なら既定の形のまま。
+        #[cfg(all(test, feature = "native-blocking-wait", feature = "test-support"))]
+        fn with_writer(mut self, writer: Option<SampleWriter>) -> Self {
+            self.writer = writer;
+            self
         }
     }
 
@@ -17288,7 +17313,18 @@ mod imp {
         }
 
         fn dispatch_minimal(&self, encoder: &Self::Encoder) {
-            encoder.setComputePipelineState(&self.anchor);
+            #[cfg(all(test, feature = "native-blocking-wait", feature = "test-support"))]
+            let writer = self.writer.as_ref();
+            #[cfg(all(test, feature = "native-blocking-wait", feature = "test-support"))]
+            let state = writer.map_or(&self.anchor, |writer| &writer.state);
+            #[cfg(not(all(test, feature = "native-blocking-wait", feature = "test-support")))]
+            let state = &self.anchor;
+            encoder.setComputePipelineState(state);
+            // 書き先は、dispatch の束縛と同じ設定の関数で束縛する（書き先を使う投入が終わるまで試験が読まない）。
+            #[cfg(all(test, feature = "native-blocking-wait", feature = "test-support"))]
+            if let Some(writer) = writer {
+                set_bindings(encoder, &[(writer.target.clone(), 0, 0)]);
+            }
             let one = MTLSize {
                 width: 1,
                 height: 1,
@@ -17773,6 +17809,13 @@ mod imp {
             } else {
                 None
             };
+            // 試験専用の書き込みのカーネルも、同じくほかの錠を取る前に読む（`sample_writer` の錠は葉）。
+            #[cfg(all(test, feature = "native-blocking-wait", feature = "test-support"))]
+            let sample_writer = self
+                .sample_writer
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
             let mut buffers = self.lock_buffers();
             let mut sets = self.lock_query_sets();
             let records: Vec<Vec<RecordSegment>> =
@@ -17912,6 +17955,12 @@ mod imp {
                             });
                         };
                         let pass = MetalSamplePass::new(&buffer, anchor);
+                        #[cfg(all(
+                            test,
+                            feature = "native-blocking-wait",
+                            feature = "test-support"
+                        ))]
+                        let pass = pass.with_writer(sample_writer.clone());
                         encode_timestamp_sample(&pass, &sample_buffer, index)?;
                     }
                 }
@@ -18008,6 +18057,8 @@ mod imp {
                 textures: Mutex::new(TargetTable::new()),
                 #[cfg(test)]
                 commit_hold: Mutex::new(None),
+                #[cfg(all(test, feature = "native-blocking-wait", feature = "test-support"))]
+                sample_writer: Mutex::new(None),
                 #[cfg(test)]
                 native_allocation_calls: AtomicU64::new(0),
                 probe: None,
@@ -20920,6 +20971,194 @@ mod imp {
             supports(MTLCounterSamplingPoint::AtDispatchBoundary),
             supports(MTLCounterSamplingPoint::AtTileDispatchBoundary),
         ))
+    }
+
+    /// 診断の試験が解決先の bytes を読む、little-endian の `u64` の列。
+    #[cfg(all(test, feature = "native-blocking-wait", feature = "test-support"))]
+    fn diagnosis_ticks(bytes: &[u8]) -> Vec<u64> {
+        bytes
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .map(|chunk| u64::from_le_bytes(*chunk))
+            .collect()
+    }
+
+    /// 診断の試験が使う、標本を 2 つ取って 0..4 を解決先へ解決する投入を出して完了まで待つ。投入した device と組を返す。
+    ///
+    /// 組を作れなかったときは、行に付ける `query_set=…` の文字列を `Err` で返す。`Unsupported` は `query_set=unsupported`、
+    /// それ以外のエラーは `query_set=error kind=<種別>`（panic にはしない）。解決先は 0xFF で埋めてから解決する。
+    #[cfg(all(test, feature = "native-blocking-wait", feature = "test-support"))]
+    fn diagnosis_submit_two_writes(
+        device: &MetalDevice,
+        dst: &BufferHandle,
+    ) -> Result<QuerySetHandle, String> {
+        let set = device
+            .create_query_set(&QuerySetDescriptor::new(
+                fandhe_silicon_core::query_set::QueryType::Timestamp,
+                4,
+            ))
+            .map_err(|error| match error {
+                ContractError::Unsupported {
+                    op: "create_query_set",
+                    ..
+                } => "query_set=unsupported".to_string(),
+                other => {
+                    let debug = format!("{other:?}");
+                    let kind = debug
+                        .split(|c: char| !c.is_alphanumeric() && c != '_')
+                        .next()
+                        .unwrap_or_default();
+                    format!("query_set=error kind={kind}")
+                }
+            })?;
+        device
+            .upload(dst, 0, &[0xFFu8; 256])
+            .expect("upload the resolve destination");
+        let mut encoder = device.create_encoder();
+        // `graphics` を有効にした組では描画の口にも同名の操作があるので、問合せの組の口を名指しで呼ぶ。
+        QuerySetOps::write_timestamp(device, &mut encoder, &set, 0).expect("write 0");
+        QuerySetOps::write_timestamp(device, &mut encoder, &set, 1).expect("write 1");
+        device
+            .resolve_query_set(&mut encoder, &set, 0, 4, dst, 0)
+            .expect("resolve");
+        let token = device.submit(encoder, &[]).expect("submit");
+        device
+            .wait_blocking(token, Some(std::time::Duration::from_secs(10)))
+            .expect("wait_blocking");
+        Ok(set)
+    }
+
+    /// 診断の試験が使う、既定の device を具体型で作る。
+    #[cfg(all(test, feature = "native-blocking-wait", feature = "test-support"))]
+    fn diagnosis_device() -> MetalDevice {
+        request_concrete(
+            DeviceRequest {
+                backend: BackendKind::Metal,
+                profile: Profile::ComputeOnly,
+                ownership: DeviceOwnership::ProductIndependent,
+            },
+            Faults::default(),
+        )
+        .expect("request")
+    }
+
+    /// 診断。標本を 2 つ取る投入を完了まで待った後、同じ標本の入れ物を CPU から読んだ値（範囲 0..2 と 0..4）と、
+    /// 同じ投入の blit の解決の値を、1 行ずつの文字列にする。値の期待は置かない。組を作れない device では 1 行だけ返す。
+    #[cfg(all(test, feature = "native-blocking-wait", feature = "test-support"))]
+    pub(crate) fn timestamp_cpu_resolve_diagnosis_lines() -> Vec<String> {
+        let device = diagnosis_device();
+        let dst = device
+            .allocate(
+                256,
+                BufferUsage::QUERY_RESOLVE | BufferUsage::DOWNLOAD | BufferUsage::UPLOAD,
+            )
+            .expect("allocate dst");
+        let set = match diagnosis_submit_two_writes(&device, &dst) {
+            Ok(set) => set,
+            Err(reason) => return vec![format!("timestamp-diagnosis-cpu-resolve {reason}")],
+        };
+        let blit = device
+            .download_blocking(&dst, 0, 32)
+            .expect("download the resolved ticks");
+        let sample_buffer = device
+            .lock_query_sets()
+            .map
+            .get(&set.__backend_id())
+            .map(|entry| entry.sample_buffer.clone())
+            .expect("the query set entry");
+        let mut lines = vec![format!(
+            "timestamp-diagnosis-cpu-resolve blit_resolved ticks={:?}",
+            diagnosis_ticks(&blit)
+        )];
+        for count in [2usize, 4] {
+            // SAFETY: `resolveCounterRange` に渡す範囲 `0..count` は、定数 2 と 4 で、組を作ったときの標本の個数 4 以内である。
+            // 標本の入れ物は `sample_buffer` の `Retained` が保ち、この関数の間は生きている。読むのは、標本を取る投入を
+            // `wait_blocking` で完了まで待った後で、GPU が書き終わっているので、書き込みと重ならない。戻り値の `NSData` は
+            // 呼び出しが複製した値で、標本の入れ物の中身を指さない。
+            let data = unsafe { sample_buffer.resolveCounterRange(NSRange::new(0, count)) };
+            lines.push(match data {
+                Some(data) => format!(
+                    "timestamp-diagnosis-cpu-resolve range=0..{count} present=true len={} ticks={:?}",
+                    data.len(),
+                    diagnosis_ticks(&data.to_vec())
+                ),
+                None => format!("timestamp-diagnosis-cpu-resolve range=0..{count} present=false"),
+            });
+        }
+        lines
+    }
+
+    /// 書き込みのカーネルが書く値。
+    #[cfg(all(test, feature = "native-blocking-wait", feature = "test-support"))]
+    const SAMPLE_WRITER_VALUE: u32 = 0xA5A5_A5A5;
+
+    /// 標本を取る pass で dispatch する、バッファの先頭に `SAMPLE_WRITER_VALUE` を書くカーネル。
+    #[cfg(all(test, feature = "native-blocking-wait", feature = "test-support"))]
+    const SAMPLE_WRITER_MSL: &str = "#include <metal_stdlib>\nkernel void sample_writer(device uint *out [[buffer(0)]]) { out[0] = 0xA5A5A5A5u; }\n";
+
+    /// 診断。標本を取る pass が、何もしないカーネルの代わりに書き込みのカーネルを dispatch する形で標本を取り、
+    /// 解決した値と、カーネルが書いた値（書かれたことの確かめ）を 1 行の文字列にする。値の期待は置かない。
+    #[cfg(all(test, feature = "native-blocking-wait", feature = "test-support"))]
+    pub(crate) fn timestamp_writing_kernel_diagnosis_line() -> String {
+        let device = diagnosis_device();
+        let compile = || -> Option<Retained<ProtocolObject<dyn MTLComputePipelineState>>> {
+            let library = device
+                .device
+                .newLibraryWithSource_options_error(&NSString::from_str(SAMPLE_WRITER_MSL), None)
+                .ok()?;
+            let function = library.newFunctionWithName(&NSString::from_str("sample_writer"))?;
+            device
+                .device
+                .newComputePipelineStateWithFunction_error(&function)
+                .ok()
+        };
+        let Some(state) = compile() else {
+            return "timestamp-diagnosis-writing-kernel compile=failed".into();
+        };
+        let target = device
+            .allocate(
+                256,
+                BufferUsage::STORAGE | BufferUsage::UPLOAD | BufferUsage::DOWNLOAD,
+            )
+            .expect("allocate the written buffer");
+        device
+            .upload(&target, 0, &[0u8; 256])
+            .expect("zero the written buffer");
+        let dst = device
+            .allocate(
+                256,
+                BufferUsage::QUERY_RESOLVE | BufferUsage::DOWNLOAD | BufferUsage::UPLOAD,
+            )
+            .expect("allocate dst");
+        let metal_target = device
+            .lock_buffers()
+            .map
+            .get(&target.__backend_id())
+            .map(|entry| entry.buffer.clone())
+            .expect("the written buffer entry");
+        *device
+            .sample_writer
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(SampleWriter {
+            state,
+            target: metal_target,
+        });
+        if let Err(reason) = diagnosis_submit_two_writes(&device, &dst) {
+            return format!("timestamp-diagnosis-writing-kernel {reason}");
+        }
+        // 書き先は投入の使用の記録に入れていないので、`wait_blocking` で完了を待ってから読む。
+        let written = device
+            .download_blocking(&target, 0, 4)
+            .expect("download the written buffer");
+        let ticks = device
+            .download_blocking(&dst, 0, 32)
+            .expect("download the resolved ticks");
+        let wrote = u32::from_le_bytes([written[0], written[1], written[2], written[3]]);
+        format!(
+            "timestamp-diagnosis-writing-kernel wrote={wrote:#x} expected={SAMPLE_WRITER_VALUE:#x} ticks={:?}",
+            diagnosis_ticks(&ticks)
+        )
     }
 
     /// 問合せの組の使えるかを `MTLDevice` に問う実物。
@@ -34450,6 +34689,16 @@ pub use imp::MetalDeviceProvider;
     feature = "test-support"
 ))]
 pub(crate) use imp::counter_sampling_support_line;
+
+#[cfg(all(
+    test,
+    target_os = "macos",
+    feature = "native-blocking-wait",
+    feature = "test-support"
+))]
+pub(crate) use imp::{
+    timestamp_cpu_resolve_diagnosis_lines, timestamp_writing_kernel_diagnosis_line,
+};
 
 #[cfg(all(target_os = "macos", feature = "native-handles", feature = "graphics"))]
 pub use imp::texture_from_native;
