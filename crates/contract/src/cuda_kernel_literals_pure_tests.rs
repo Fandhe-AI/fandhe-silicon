@@ -60,6 +60,22 @@ fn skip_ws(s: &[u8], mut i: usize) -> usize {
     i
 }
 
+/// `i` から ASCII の空白と、行コメント・ブロックコメントを読み飛ばした位置を返す。
+fn skip_ws_and_comments(s: &[u8], mut i: usize) -> usize {
+    loop {
+        i = skip_ws(s, i);
+        if s.get(i) == Some(&b'/') && s.get(i + 1) == Some(&b'/') {
+            while i < s.len() && s[i] != b'\n' {
+                i += 1;
+            }
+        } else if s.get(i) == Some(&b'/') && s.get(i + 1) == Some(&b'*') {
+            i = skip_block_comment(s, i);
+        } else {
+            return i;
+        }
+    }
+}
+
 /// `i` が `#` の `n` 個と `"` で始まるとき、`#` の数 `n` と中身の先頭の位置を返す。
 fn raw_open(s: &[u8], i: usize) -> Option<(usize, usize)> {
     let mut p = i;
@@ -1239,7 +1255,7 @@ fn count_assembly_marks(source: &[u8]) -> AssemblyMarks {
                 };
                 continue;
             }
-            let next = skip_ws(s, e);
+            let next = skip_ws_and_comments(s, e);
             let bang = s.get(next) == Some(&b'!') && s.get(next + 1) != Some(&b'=');
             if word == b"format" && bang {
                 marks.format += 1;
@@ -2618,6 +2634,13 @@ const C: &str = r"c";
         let src = b"let a = std::format!(\"x\"); let b = concat!(\"a\", \"b\"); let c = format !(\"y\");\n\
                     let d = render_x(1); let e = obj.render_y(2); let f = render_z::<T>(3);";
         assert_eq!(count_assembly_marks(src), marks(2, 1, 3));
+    }
+
+    #[test]
+    fn marks_see_through_comments_before_the_next_token() {
+        let src = b"let a = format /* c */!(\"x\"); let b = concat // c\n!(\"y\");\n\
+                    let c = render_x /* c */(1); let d = render_y /* c */::<T>(2);";
+        assert_eq!(count_assembly_marks(src), marks(1, 1, 2));
     }
 
     #[test]
