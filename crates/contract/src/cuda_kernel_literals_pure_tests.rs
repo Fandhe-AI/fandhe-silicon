@@ -2,7 +2,15 @@
 //!
 //! 契約の crate の単体試験のビルドの中にだけ置く。`extract_raw_str_literals` は名前と中身（区切りの内側のバイト）を出現の順に返す。
 //! raw 文字列でない・型が `&str` でない・終わりの区切りと `;` が揃わない宣言は返さない。
-//! コメント・普通の文字列・文字リテラルの中は走査しない。入力は引数のバイト列だけで、panic しない。
+//! コメント・普通の文字列・文字リテラルの中は走査しない。取り出しの入力は引数のバイト列だけで、panic しない。
+//!
+//! 外から渡す一覧（1 行 4 欄: 相対パス・名前・sha256・入口名）の検査、読み取り元のファイルから取り出した
+//! 中身の sha256 との照合、名前の規則による群の分けも置く。環境変数の値は `Option<&OsStr>` で受け、
+//! 失敗は固定の文言と行の番号だけで、パス・名前・値を含めない。期待の値はこのファイルに持たない。
+
+use std::ffi::OsStr;
+use std::io::Read;
+use std::path::{Path, PathBuf};
 
 /// 取り出した 1 つの宣言。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -228,6 +236,372 @@ fn extract_raw_str_literals(source: &[u8]) -> Vec<RawStrLiteral<'_>> {
     found
 }
 
+/// 外から受ける一覧のファイルの絶対パスを入れる環境変数の名前。
+const LIST_ENV: &str = "FANDHE_SILICON_LITERAL_LIST";
+/// 外から受ける読み取り元のディレクトリの絶対パスを入れる環境変数の名前。
+const DIR_ENV: &str = "FANDHE_SILICON_LITERAL_DIR";
+
+/// 一覧のファイルの大きさの上限（バイト）。
+const LIST_MAX_BYTES: usize = 64 * 1024;
+/// 一覧の行の数の上限。
+const LIST_MAX_LINES: usize = 1024;
+/// 読み取り元の 1 ファイルの大きさの上限（バイト）。
+const SOURCE_MAX_BYTES: usize = 1024 * 1024;
+const PATH_MAX_BYTES: usize = 256;
+const NAME_MAX_BYTES: usize = 128;
+const ENTRY_MAX_BYTES: usize = 64;
+
+/// 環境変数の値の検査の失敗。値そのものは持たない。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EnvValueError {
+    Missing,
+    Empty,
+    NotAbsolute,
+}
+
+/// 2 つの環境変数のどちらで失敗したか。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InputError {
+    List(EnvValueError),
+    Dir(EnvValueError),
+}
+
+/// 検査を通した外からの入力。
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LiteralInputs {
+    list: PathBuf,
+    dir: PathBuf,
+}
+
+/// 環境変数の値を絶対パスとして検査する。ファイルシステムには触れない。
+fn abs_path_from_value(value: Option<&OsStr>) -> Result<PathBuf, EnvValueError> {
+    let v = value.ok_or(EnvValueError::Missing)?;
+    if v.is_empty() {
+        return Err(EnvValueError::Empty);
+    }
+    let p = PathBuf::from(v);
+    if p.is_absolute() {
+        Ok(p)
+    } else {
+        Err(EnvValueError::NotAbsolute)
+    }
+}
+
+/// 一覧のファイルと読み取り元のディレクトリの 2 つの値を検査する。
+fn literal_inputs_from_values(
+    list: Option<&OsStr>,
+    dir: Option<&OsStr>,
+) -> Result<LiteralInputs, InputError> {
+    let list = abs_path_from_value(list).map_err(InputError::List)?;
+    let dir = abs_path_from_value(dir).map_err(InputError::Dir)?;
+    Ok(LiteralInputs { list, dir })
+}
+
+/// 一覧の 1 行。
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ListEntry {
+    /// 1 から数えた行の番号。
+    line: usize,
+    path: String,
+    name: String,
+    sha256: [u8; 32],
+    /// 入口名。`-` のときは `None`。
+    entry: Option<String>,
+}
+
+/// 一覧の失敗。行の番号のほかに値を持たない。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ListError {
+    Unreadable,
+    NotRegular,
+    TooLarge,
+    Empty,
+    TooManyLines { line: usize },
+    NotUtf8 { line: usize },
+    FieldCount { line: usize },
+    BadPath { line: usize },
+    BadName { line: usize },
+    BadHash { line: usize },
+    BadEntry { line: usize },
+    Duplicate { line: usize },
+}
+
+impl std::fmt::Display for ListError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match *self {
+            Self::Unreadable => write!(f, "literal list unreadable"),
+            Self::NotRegular => write!(f, "literal list is not a regular file"),
+            Self::TooLarge => write!(f, "literal list too large"),
+            Self::Empty => write!(f, "literal list has no entries"),
+            Self::TooManyLines { line } => write!(f, "literal list line {line}: too many lines"),
+            Self::NotUtf8 { line } => write!(f, "literal list line {line}: not utf-8"),
+            Self::FieldCount { line } => write!(f, "literal list line {line}: wrong field count"),
+            Self::BadPath { line } => write!(f, "literal list line {line}: bad path"),
+            Self::BadName { line } => write!(f, "literal list line {line}: bad name"),
+            Self::BadHash { line } => write!(f, "literal list line {line}: bad digest"),
+            Self::BadEntry { line } => write!(f, "literal list line {line}: bad entry"),
+            Self::Duplicate { line } => write!(f, "literal list line {line}: duplicate entry"),
+        }
+    }
+}
+
+/// 識別子の形（ASCII。`_` 単独は不可）かつ `max` バイト以下か。
+fn is_identifier(s: &str, max: usize) -> bool {
+    let b = s.as_bytes();
+    !b.is_empty()
+        && b.len() <= max
+        && b != b"_"
+        && is_ident_start(b[0])
+        && b.iter().copied().all(is_ident_char)
+}
+
+/// 相対パスの形（`/` 区切り・空・`.`・`..` の成分なし・制御文字と空白なし）か。
+fn is_relative_path(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= PATH_MAX_BYTES
+        && !s.chars().any(|c| c.is_control() || c.is_whitespace())
+        && s.split('/').all(|c| !matches!(c, "" | "." | ".."))
+}
+
+/// 小文字の 16 進ちょうど 64 桁を 32 バイトへ変換する。
+fn decode_sha256(s: &str) -> Option<[u8; 32]> {
+    let b = s.as_bytes();
+    if b.len() != 64 {
+        return None;
+    }
+    let nibble = |c: u8| match c {
+        b'0'..=b'9' => Some(c - b'0'),
+        b'a'..=b'f' => Some(c - b'a' + 10),
+        _ => None,
+    };
+    let mut out = [0u8; 32];
+    let (pairs, _) = b.as_chunks::<2>();
+    for (o, pair) in out.iter_mut().zip(pairs) {
+        *o = (nibble(pair[0])? << 4) | nibble(pair[1])?;
+    }
+    Some(out)
+}
+
+/// 一覧のバイト列を 1 行 4 欄（相対パス・名前・sha256・入口名）として解析する。
+fn parse_literal_list(bytes: &[u8]) -> Result<Vec<ListEntry>, ListError> {
+    if bytes.len() > LIST_MAX_BYTES {
+        return Err(ListError::TooLarge);
+    }
+    let body = bytes.strip_suffix(b"\n").unwrap_or(bytes);
+    if body.is_empty() {
+        return Err(ListError::Empty);
+    }
+    let lines: Vec<&[u8]> = body.split(|&b| b == b'\n').collect();
+    if lines.len() > LIST_MAX_LINES {
+        return Err(ListError::TooManyLines {
+            line: LIST_MAX_LINES + 1,
+        });
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut entries = Vec::with_capacity(lines.len());
+    for (i, raw) in lines.into_iter().enumerate() {
+        let line = i + 1;
+        let text = std::str::from_utf8(raw).map_err(|_| ListError::NotUtf8 { line })?;
+        let fields: Vec<&str> = text.split(' ').collect();
+        let [path, name, digest, entry] = fields[..] else {
+            return Err(ListError::FieldCount { line });
+        };
+        if !is_relative_path(path) {
+            return Err(ListError::BadPath { line });
+        }
+        if !is_identifier(name, NAME_MAX_BYTES) {
+            return Err(ListError::BadName { line });
+        }
+        let sha256 = decode_sha256(digest).ok_or(ListError::BadHash { line })?;
+        let entry = if entry == "-" {
+            None
+        } else if is_identifier(entry, ENTRY_MAX_BYTES) {
+            Some(entry.to_owned())
+        } else {
+            return Err(ListError::BadEntry { line });
+        };
+        if !seen.insert((path, name)) {
+            return Err(ListError::Duplicate { line });
+        }
+        entries.push(ListEntry {
+            line,
+            path: path.to_owned(),
+            name: name.to_owned(),
+            sha256,
+            entry,
+        });
+    }
+    Ok(entries)
+}
+
+/// 上限 `max` までファイルを読む。超えたら `None`。
+fn read_limited(file: std::fs::File, max: usize) -> std::io::Result<Option<Vec<u8>>> {
+    let mut buf = Vec::new();
+    file.take(max as u64 + 1).read_to_end(&mut buf)?;
+    Ok((buf.len() <= max).then_some(buf))
+}
+
+/// 一覧のファイル（シンボリックリンクでない通常のファイル）を読んで解析する。
+fn read_literal_list(path: &Path) -> Result<Vec<ListEntry>, ListError> {
+    let md = std::fs::symlink_metadata(path).map_err(|_| ListError::Unreadable)?;
+    if !md.is_file() {
+        return Err(ListError::NotRegular);
+    }
+    let file = std::fs::File::open(path).map_err(|_| ListError::Unreadable)?;
+    let bytes = read_limited(file, LIST_MAX_BYTES)
+        .map_err(|_| ListError::Unreadable)?
+        .ok_or(ListError::TooLarge)?;
+    parse_literal_list(&bytes)
+}
+
+/// 読み取り元のファイルの読み込みの失敗。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SourceError {
+    Unreadable,
+    UnsafePath,
+    NotRegular,
+    TooLarge,
+}
+
+/// `dir` の下の相対パス `rel` のファイルを読む。成分ごとにシンボリックリンクを拒む。
+fn read_source_file(dir: &Path, rel: &str) -> Result<Vec<u8>, SourceError> {
+    let comps: Vec<&str> = rel.split('/').collect();
+    if comps.iter().any(|c| matches!(*c, "" | "." | "..")) {
+        return Err(SourceError::UnsafePath);
+    }
+    let mut cur = dir.to_path_buf();
+    for (i, comp) in comps.iter().enumerate() {
+        cur.push(comp);
+        let md = std::fs::symlink_metadata(&cur).map_err(|_| SourceError::Unreadable)?;
+        if md.file_type().is_symlink() {
+            return Err(SourceError::UnsafePath);
+        }
+        let last = i + 1 == comps.len();
+        if (last && !md.is_file()) || (!last && !md.is_dir()) {
+            return Err(SourceError::NotRegular);
+        }
+    }
+    let file = std::fs::File::open(&cur).map_err(|_| SourceError::Unreadable)?;
+    read_limited(file, SOURCE_MAX_BYTES)
+        .map_err(|_| SourceError::Unreadable)?
+        .ok_or(SourceError::TooLarge)
+}
+
+/// 照合の失敗。行の番号のほかに値を持たない。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MatchError {
+    Source { line: usize, error: SourceError },
+    DuplicateExtracted { line: usize },
+    Missing { line: usize },
+    Unlisted { line: usize },
+    HashMismatch { line: usize },
+}
+
+impl std::fmt::Display for MatchError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match *self {
+            Self::Source { line, error } => {
+                write!(f, "literal list line {line}: source file {error:?}")
+            }
+            Self::DuplicateExtracted { line } => {
+                write!(f, "literal list line {line}: duplicate extracted name")
+            }
+            Self::Missing { line } => write!(f, "literal list line {line}: not extracted"),
+            Self::Unlisted { line } => {
+                write!(f, "literal list line {line}: extracted but not listed")
+            }
+            Self::HashMismatch { line } => write!(f, "literal list line {line}: digest mismatch"),
+        }
+    }
+}
+
+/// 名前の規則による群。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LiteralGroup {
+    /// 入口名を持つ主の群。
+    Main,
+    /// `_BODY`・`_PREFIX` で終わる名前と `TP_SK_FIXUP_KERNEL`。
+    Other,
+    /// 入口名が `-` で、sha256 の照合だけの群。
+    HashOnly,
+}
+
+/// 名前の規則を先に当て、残りを入口名の有無で分ける。
+fn literal_group(name: &str, entry: Option<&str>) -> LiteralGroup {
+    if name.ends_with("_BODY") || name.ends_with("_PREFIX") || name == "TP_SK_FIXUP_KERNEL" {
+        LiteralGroup::Other
+    } else if entry.is_some() {
+        LiteralGroup::Main
+    } else {
+        LiteralGroup::HashOnly
+    }
+}
+
+/// 照合を通した 1 件。
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct MatchedLiteral {
+    line: usize,
+    path: String,
+    name: String,
+    entry: Option<String>,
+    content: Vec<u8>,
+    group: LiteralGroup,
+}
+
+/// 一覧の全行を読み取り元から取り出した結果と照らす。1 件でも食い違えば失敗。
+/// 成功のときは一覧の行の順に返す。
+fn verify_literals(dir: &Path, entries: &[ListEntry]) -> Result<Vec<MatchedLiteral>, MatchError> {
+    use std::collections::HashMap;
+    type Extracted = HashMap<String, ([u8; 32], Vec<u8>)>;
+    let mut per_file: HashMap<&str, Extracted> = HashMap::new();
+    for first in entries {
+        let path = first.path.as_str();
+        if per_file.contains_key(path) {
+            continue;
+        }
+        let line = first.line;
+        let source =
+            read_source_file(dir, path).map_err(|error| MatchError::Source { line, error })?;
+        let mut found = Extracted::new();
+        for lit in extract_raw_str_literals(&source) {
+            let sha = fandhe_silicon_core::hash::sha256_bytes(lit.content);
+            if found
+                .insert(lit.name.to_owned(), (sha, lit.content.to_vec()))
+                .is_some()
+            {
+                return Err(MatchError::DuplicateExtracted { line });
+            }
+        }
+        if found
+            .keys()
+            .any(|n| !entries.iter().any(|e| e.path == path && e.name == *n))
+        {
+            return Err(MatchError::Unlisted { line });
+        }
+        per_file.insert(path, found);
+    }
+    let mut matched = Vec::with_capacity(entries.len());
+    for e in entries {
+        let line = e.line;
+        let (sha, content) = per_file
+            .get(e.path.as_str())
+            .and_then(|m| m.get(&e.name))
+            .ok_or(MatchError::Missing { line })?;
+        if *sha != e.sha256 {
+            return Err(MatchError::HashMismatch { line });
+        }
+        matched.push(MatchedLiteral {
+            line,
+            path: e.path.clone(),
+            name: e.name.clone(),
+            entry: e.entry.clone(),
+            content: content.clone(),
+            group: literal_group(&e.name, e.entry.as_deref()),
+        });
+    }
+    Ok(matched)
+}
+
 #[cfg(test)]
 mod pure_tests {
     use super::*;
@@ -405,5 +779,526 @@ const C: &str = r"c";
         assert!(names(b"/*").is_empty());
         assert!(names(b"\"\\").is_empty());
         assert!(names(b"'\\").is_empty());
+    }
+
+    // ---- 外から渡す一覧の検査と照合（TASK-527 の 2/8） ----
+
+    use fandhe_silicon_core::hash::sha256_bytes;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn hex(h: &[u8; 32]) -> String {
+        h.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    fn sha_hex(content: &[u8]) -> String {
+        hex(&sha256_bytes(content))
+    }
+
+    /// 試験ごとに一意な一時ディレクトリ。落とすときに消す。
+    struct Tmp(PathBuf);
+
+    impl Tmp {
+        fn new(tag: &str) -> Self {
+            static N: AtomicUsize = AtomicUsize::new(0);
+            let p = std::env::temp_dir().join(format!(
+                "fandhe-silicon-kernel-literals-{tag}-{}-{}",
+                std::process::id(),
+                N.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::create_dir_all(&p).expect("create temp dir");
+            Self(p)
+        }
+
+        fn write(&self, rel: &str, bytes: &[u8]) {
+            let p = self.0.join(rel);
+            std::fs::create_dir_all(p.parent().expect("parent")).expect("mkdir");
+            std::fs::write(p, bytes).expect("write");
+        }
+    }
+
+    impl Drop for Tmp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn line(path: &str, name: &str, content: &[u8], entry: &str) -> String {
+        format!("{path} {name} {} {entry}", sha_hex(content))
+    }
+
+    fn parse(text: &str) -> Result<Vec<ListEntry>, ListError> {
+        parse_literal_list(text.as_bytes())
+    }
+
+    #[test]
+    fn env_names_are_fixed() {
+        assert_eq!(LIST_ENV, "FANDHE_SILICON_LITERAL_LIST");
+        assert_eq!(DIR_ENV, "FANDHE_SILICON_LITERAL_DIR");
+    }
+
+    #[test]
+    fn env_value_checks() {
+        assert_eq!(abs_path_from_value(None), Err(EnvValueError::Missing));
+        assert_eq!(
+            abs_path_from_value(Some(OsStr::new(""))),
+            Err(EnvValueError::Empty)
+        );
+        assert_eq!(
+            abs_path_from_value(Some(OsStr::new("a/b"))),
+            Err(EnvValueError::NotAbsolute)
+        );
+        let abs = std::env::temp_dir();
+        assert_eq!(abs_path_from_value(Some(abs.as_os_str())), Ok(abs.clone()));
+    }
+
+    #[test]
+    fn env_pair_tells_which_variable_failed() {
+        let abs = std::env::temp_dir();
+        let a = abs.as_os_str();
+        assert_eq!(
+            literal_inputs_from_values(None, Some(a)),
+            Err(InputError::List(EnvValueError::Missing))
+        );
+        assert_eq!(
+            literal_inputs_from_values(Some(a), Some(OsStr::new("x"))),
+            Err(InputError::Dir(EnvValueError::NotAbsolute))
+        );
+        assert_eq!(
+            literal_inputs_from_values(Some(OsStr::new("")), None),
+            Err(InputError::List(EnvValueError::Empty))
+        );
+        let ok = literal_inputs_from_values(Some(a), Some(a)).expect("both absolute");
+        assert_eq!(ok.list, abs);
+        assert_eq!(ok.dir, abs);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn env_value_non_utf8_absolute_is_accepted() {
+        use std::os::unix::ffi::OsStrExt;
+        let v = OsStr::from_bytes(b"/tmp/\xff");
+        assert_eq!(abs_path_from_value(Some(v)), Ok(PathBuf::from(v)));
+    }
+
+    #[test]
+    fn list_accepts_valid_lines_with_and_without_final_lf() {
+        let l1 = line("a/b.rs", "KERNEL_A", b"x", "kern_a");
+        let l2 = line("c.rs", "_PRE_BODY", b"y", "-");
+        let text = format!("{l1}\n{l2}");
+        for t in [text.clone(), format!("{text}\n")] {
+            let v = parse(&t).expect("valid");
+            assert_eq!(v.len(), 2);
+            assert_eq!((v[0].line, v[0].path.as_str()), (1, "a/b.rs"));
+            assert_eq!(v[0].name, "KERNEL_A");
+            assert_eq!(v[0].sha256, sha256_bytes(b"x"));
+            assert_eq!(v[0].entry.as_deref(), Some("kern_a"));
+            assert_eq!((v[1].line, v[1].entry.clone()), (2, None));
+            assert_eq!(v[1].sha256, sha256_bytes(b"y"));
+        }
+    }
+
+    #[test]
+    fn list_rejects_wrong_field_counts() {
+        let ok = line("a.rs", "A", b"x", "-");
+        let d = sha_hex(b"x");
+        let cases = [
+            format!("a.rs A {d}"),
+            format!("{ok} extra"),
+            format!("a.rs A  {d} -"),
+            format!(" {ok}"),
+            format!("{ok} "),
+            String::new(),
+        ];
+        for c in cases {
+            let text = format!("{ok}\n{c}\n");
+            assert_eq!(
+                parse(&text),
+                Err(ListError::FieldCount { line: 2 }),
+                "{c:?}"
+            );
+        }
+        // 空行は 2 行目に当たる（最後の LF 1 つだけは区切りとして除く）。
+        assert_eq!(
+            parse(&format!("{ok}\n\n{ok}")),
+            Err(ListError::FieldCount { line: 2 })
+        );
+    }
+
+    #[test]
+    fn list_rejects_bad_digests() {
+        let good = sha_hex(b"x");
+        let bad = [
+            good[..63].to_owned(),
+            format!("{good}0"),
+            good.to_uppercase(),
+            format!("g{}", &good[1..]),
+            String::new(),
+        ];
+        for d in bad {
+            let text = format!("a.rs A {d} -");
+            assert_eq!(parse(&text), Err(ListError::BadHash { line: 1 }));
+        }
+    }
+
+    #[test]
+    fn list_rejects_bad_paths() {
+        let d = sha_hex(b"x");
+        let long = "a".repeat(PATH_MAX_BYTES + 1);
+        let max = "a".repeat(PATH_MAX_BYTES);
+        let bad = [
+            "/abs.rs",
+            ".",
+            "./a.rs",
+            "a/../b.rs",
+            "a//b.rs",
+            "a/",
+            "..",
+            long.as_str(),
+            "a\tb.rs",
+            "a\rb.rs",
+            "a\u{7f}b.rs",
+        ];
+        for p in bad {
+            let text = format!("{p} A {d} -");
+            assert_eq!(parse(&text), Err(ListError::BadPath { line: 1 }), "{p:?}");
+        }
+        assert!(parse(&format!("{max} A {d} -")).is_ok());
+    }
+
+    #[test]
+    fn list_rejects_bad_names() {
+        let d = sha_hex(b"x");
+        let long = "A".repeat(NAME_MAX_BYTES + 1);
+        for n in ["1A", "_", "A-B", "名前", long.as_str()] {
+            let text = format!("a.rs {n} {d} -");
+            assert_eq!(parse(&text), Err(ListError::BadName { line: 1 }), "{n:?}");
+        }
+        let max = "A".repeat(NAME_MAX_BYTES);
+        assert!(parse(&format!("a.rs {max} {d} -")).is_ok());
+        assert!(parse(&format!("a.rs _x {d} -")).is_ok());
+    }
+
+    #[test]
+    fn list_rejects_bad_entries() {
+        let d = sha_hex(b"x");
+        let long = "k".repeat(ENTRY_MAX_BYTES + 1);
+        for e in ["1k", "k-k", "--", long.as_str()] {
+            let text = format!("a.rs A {d} {e}");
+            assert_eq!(parse(&text), Err(ListError::BadEntry { line: 1 }), "{e:?}");
+        }
+        let max = "k".repeat(ENTRY_MAX_BYTES);
+        assert!(parse(&format!("a.rs A {d} {max}")).is_ok());
+        // CRLF の行は CR が入口名に入るので失敗する。
+        assert_eq!(
+            parse(&format!("a.rs A {d} k\r\n")),
+            Err(ListError::BadEntry { line: 1 })
+        );
+    }
+
+    #[test]
+    fn list_rejects_duplicates_at_second_line() {
+        let a = line("a.rs", "A", b"x", "-");
+        let b = line("a.rs", "B", b"x", "-");
+        let a2 = line("a.rs", "A", b"y", "k");
+        assert_eq!(
+            parse(&format!("{a}\n{b}\n{a2}")),
+            Err(ListError::Duplicate { line: 3 })
+        );
+        // パスが違えば同じ名前でよい。
+        let a3 = line("b.rs", "A", b"x", "-");
+        assert!(parse(&format!("{a}\n{a3}")).is_ok());
+    }
+
+    #[test]
+    fn list_rejects_non_utf8_line() {
+        let ok = line("a.rs", "A", b"x", "-");
+        let mut bytes = format!("{ok}\n").into_bytes();
+        bytes.extend_from_slice(b"a.rs B \xff -");
+        assert_eq!(
+            parse_literal_list(&bytes),
+            Err(ListError::NotUtf8 { line: 2 })
+        );
+    }
+
+    #[test]
+    fn list_size_and_line_limits() {
+        assert_eq!(parse(""), Err(ListError::Empty));
+        assert_eq!(parse("\n"), Err(ListError::Empty));
+        let at_limit = vec![b'a'; LIST_MAX_BYTES];
+        assert_eq!(
+            parse_literal_list(&at_limit),
+            Err(ListError::FieldCount { line: 1 })
+        );
+        let over = vec![b'a'; LIST_MAX_BYTES + 1];
+        assert_eq!(parse_literal_list(&over), Err(ListError::TooLarge));
+        let n = LIST_MAX_LINES;
+        assert_eq!(
+            parse(&"x\n".repeat(n)),
+            Err(ListError::FieldCount { line: 1 })
+        );
+        assert_eq!(
+            parse(&"x\n".repeat(n + 1)),
+            Err(ListError::TooManyLines { line: n + 1 })
+        );
+    }
+
+    #[test]
+    fn list_errors_display_fixed_text_without_values() {
+        let d = sha_hex(b"secret-content");
+        let cases = [
+            format!("SECRET_PATH A {d} -\nSECRET_PATH A {d} -"),
+            format!("SECRET_PATH SECRET_NAME {d}0 -"),
+            format!("SECRET_PATH SECRET_NAME {d} 1SECRET_ENTRY"),
+            "SECRET_PATH SECRET_NAME".to_owned(),
+        ];
+        for c in cases {
+            let msg = parse(&c).unwrap_err().to_string();
+            assert!(msg.starts_with("literal list line "), "{msg}");
+            for v in ["SECRET", &d] {
+                assert!(!msg.contains(v), "{msg}");
+            }
+            assert!(!format!("{:?}", parse(&c).unwrap_err()).contains("SECRET"));
+        }
+    }
+
+    const SRC: &str = "const A_BODY: &str = r#\"alpha\"#;\nstatic KERN: &str = r\"beta\";\n";
+
+    fn list_for(pairs: &[(&str, &str, &[u8], &str)]) -> Vec<ListEntry> {
+        let text: Vec<String> = pairs.iter().map(|(p, n, c, e)| line(p, n, c, e)).collect();
+        parse(&text.join("\n")).expect("valid list")
+    }
+
+    #[test]
+    fn verify_accepts_exact_match_in_list_order() {
+        let t = Tmp::new("ok");
+        t.write("src/k.rs", SRC.as_bytes());
+        let entries = list_for(&[
+            ("src/k.rs", "KERN", b"beta", "kern"),
+            ("src/k.rs", "A_BODY", b"alpha", "-"),
+        ]);
+        let m = verify_literals(&t.0, &entries).expect("match");
+        assert_eq!(m.len(), 2);
+        assert_eq!((m[0].line, m[0].name.as_str()), (1, "KERN"));
+        assert_eq!(m[0].path, "src/k.rs");
+        assert_eq!(m[0].content, b"beta");
+        assert_eq!(m[0].entry.as_deref(), Some("kern"));
+        assert_eq!(m[0].group, LiteralGroup::Main);
+        assert_eq!((m[1].line, m[1].content.clone()), (2, b"alpha".to_vec()));
+        assert_eq!(
+            (m[1].entry.clone(), m[1].group),
+            (None, LiteralGroup::Other)
+        );
+    }
+
+    #[test]
+    fn verify_spans_several_files() {
+        let t = Tmp::new("multi");
+        t.write("a.rs", b"const X: &str = r\"1\";");
+        t.write("d/b.rs", b"const X: &str = r\"2\"; const Y: &str = r\"3\";");
+        let entries = list_for(&[
+            ("a.rs", "X", b"1", "-"),
+            ("d/b.rs", "X", b"2", "-"),
+            ("d/b.rs", "Y", b"3", "ky"),
+        ]);
+        let m = verify_literals(&t.0, &entries).expect("match");
+        let got: Vec<_> = m
+            .iter()
+            .map(|l| (l.path.as_str(), l.name.as_str()))
+            .collect();
+        assert_eq!(got, [("a.rs", "X"), ("d/b.rs", "X"), ("d/b.rs", "Y")]);
+        assert_eq!(m[2].group, LiteralGroup::Main);
+        assert_eq!(m[0].group, LiteralGroup::HashOnly);
+    }
+
+    #[test]
+    fn verify_rejects_listed_but_not_extracted() {
+        let t = Tmp::new("missing");
+        t.write("k.rs", SRC.as_bytes());
+        let entries = list_for(&[
+            ("k.rs", "KERN", b"beta", "-"),
+            ("k.rs", "A_BODY", b"alpha", "-"),
+            ("k.rs", "NOPE", b"z", "-"),
+        ]);
+        assert_eq!(
+            verify_literals(&t.0, &entries),
+            Err(MatchError::Missing { line: 3 })
+        );
+    }
+
+    #[test]
+    fn verify_rejects_extracted_but_not_listed() {
+        let t = Tmp::new("unlisted");
+        t.write("k.rs", SRC.as_bytes());
+        let entries = list_for(&[("k.rs", "KERN", b"beta", "-")]);
+        assert_eq!(
+            verify_literals(&t.0, &entries),
+            Err(MatchError::Unlisted { line: 1 })
+        );
+    }
+
+    #[test]
+    fn verify_rejects_a_single_changed_digest() {
+        let t = Tmp::new("hash");
+        t.write("k.rs", SRC.as_bytes());
+        let entries = list_for(&[
+            ("k.rs", "KERN", b"beta", "-"),
+            ("k.rs", "A_BODY", b"alphA", "-"),
+        ]);
+        assert_eq!(
+            verify_literals(&t.0, &entries),
+            Err(MatchError::HashMismatch { line: 2 })
+        );
+    }
+
+    #[test]
+    fn verify_rejects_duplicate_extracted_names() {
+        let t = Tmp::new("dupx");
+        t.write("k.rs", b"const A: &str = r\"1\"; static A: &str = r\"2\";");
+        let entries = list_for(&[("k.rs", "A", b"1", "-")]);
+        assert_eq!(
+            verify_literals(&t.0, &entries),
+            Err(MatchError::DuplicateExtracted { line: 1 })
+        );
+    }
+
+    #[test]
+    fn verify_reports_source_failures_by_line() {
+        let t = Tmp::new("src");
+        t.write("ok.rs", b"const A: &str = r\"1\";");
+        let entries = list_for(&[("ok.rs", "A", b"1", "-"), ("gone.rs", "B", b"2", "-")]);
+        assert_eq!(
+            verify_literals(&t.0, &entries),
+            Err(MatchError::Source {
+                line: 2,
+                error: SourceError::Unreadable
+            })
+        );
+    }
+
+    #[test]
+    fn match_errors_display_fixed_text() {
+        let all = [
+            MatchError::Source {
+                line: 4,
+                error: SourceError::TooLarge,
+            },
+            MatchError::DuplicateExtracted { line: 4 },
+            MatchError::Missing { line: 4 },
+            MatchError::Unlisted { line: 4 },
+            MatchError::HashMismatch { line: 4 },
+        ];
+        for e in all {
+            let m = e.to_string();
+            assert!(m.starts_with("literal list line 4: "), "{m}");
+        }
+    }
+
+    #[test]
+    fn source_file_size_and_kind_checks() {
+        let t = Tmp::new("size");
+        t.write("max.rs", &vec![b'a'; SOURCE_MAX_BYTES]);
+        t.write("over.rs", &vec![b'a'; SOURCE_MAX_BYTES + 1]);
+        t.write("d/x.rs", b"x");
+        assert_eq!(
+            read_source_file(&t.0, "max.rs").map(|v| v.len()),
+            Ok(SOURCE_MAX_BYTES)
+        );
+        assert_eq!(
+            read_source_file(&t.0, "over.rs"),
+            Err(SourceError::TooLarge)
+        );
+        assert_eq!(
+            read_source_file(&t.0, "none.rs"),
+            Err(SourceError::Unreadable)
+        );
+        assert_eq!(read_source_file(&t.0, "d"), Err(SourceError::NotRegular));
+        assert_eq!(
+            read_source_file(&t.0, "d/x.rs/y"),
+            Err(SourceError::NotRegular)
+        );
+        for bad in ["", "../x", "a//b", "./a", "d/.."] {
+            assert_eq!(
+                read_source_file(&t.0, bad),
+                Err(SourceError::UnsafePath),
+                "{bad:?}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn source_symlinks_are_rejected() {
+        use std::os::unix::fs::symlink;
+        let outside = Tmp::new("outside");
+        outside.write("secret.rs", b"const A: &str = r\"1\";");
+        let t = Tmp::new("link");
+        t.write("real.rs", b"const A: &str = r\"1\";");
+        symlink(outside.0.join("secret.rs"), t.0.join("leaf.rs")).expect("symlink");
+        symlink(t.0.join("real.rs"), t.0.join("inner.rs")).expect("symlink");
+        symlink(&outside.0, t.0.join("sub")).expect("symlink");
+        assert_eq!(
+            read_source_file(&t.0, "leaf.rs"),
+            Err(SourceError::UnsafePath)
+        );
+        assert_eq!(
+            read_source_file(&t.0, "inner.rs"),
+            Err(SourceError::UnsafePath)
+        );
+        assert_eq!(
+            read_source_file(&t.0, "sub/secret.rs"),
+            Err(SourceError::UnsafePath)
+        );
+        assert!(read_source_file(&t.0, "real.rs").is_ok());
+    }
+
+    #[test]
+    fn list_file_reading() {
+        let t = Tmp::new("listfile");
+        let l = line("a.rs", "A", b"x", "-");
+        t.write("list.txt", l.as_bytes());
+        let v = read_literal_list(&t.0.join("list.txt")).expect("read");
+        assert_eq!(v.len(), 1);
+        t.write("big.txt", &vec![b'a'; LIST_MAX_BYTES + 1]);
+        assert_eq!(
+            read_literal_list(&t.0.join("big.txt")),
+            Err(ListError::TooLarge)
+        );
+        assert_eq!(
+            read_literal_list(&t.0.join("none.txt")),
+            Err(ListError::Unreadable)
+        );
+        assert_eq!(read_literal_list(&t.0), Err(ListError::NotRegular));
+        t.write("empty.txt", b"");
+        assert_eq!(
+            read_literal_list(&t.0.join("empty.txt")),
+            Err(ListError::Empty)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn list_file_symlink_is_rejected() {
+        let t = Tmp::new("listlink");
+        t.write("list.txt", line("a.rs", "A", b"x", "-").as_bytes());
+        std::os::unix::fs::symlink(t.0.join("list.txt"), t.0.join("link.txt")).expect("symlink");
+        assert_eq!(
+            read_literal_list(&t.0.join("link.txt")),
+            Err(ListError::NotRegular)
+        );
+    }
+
+    #[test]
+    fn groups_follow_name_rules_first() {
+        for e in [None, Some("k")] {
+            assert_eq!(literal_group("X_BODY", e), LiteralGroup::Other);
+            assert_eq!(literal_group("X_PREFIX", e), LiteralGroup::Other);
+            assert_eq!(literal_group("TP_SK_FIXUP_KERNEL", e), LiteralGroup::Other);
+            assert_ne!(literal_group("X_BODY_X", e), LiteralGroup::Other);
+            assert_ne!(literal_group("X_PREFIX2", e), LiteralGroup::Other);
+            assert_ne!(literal_group("TP_SK_FIXUP_KERNEL2", e), LiteralGroup::Other);
+        }
+        assert_eq!(literal_group("KERN", Some("k")), LiteralGroup::Main);
+        assert_eq!(literal_group("KERN", None), LiteralGroup::HashOnly);
+        assert_eq!(literal_group("X_BODY_X", None), LiteralGroup::HashOnly);
     }
 }
