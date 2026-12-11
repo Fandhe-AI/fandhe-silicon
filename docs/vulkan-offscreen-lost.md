@@ -19,7 +19,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 ## ロストの後の作成の返す値
 
-統合試験は `VulkanDeviceProvider::request`（`Profile::Graphics`）で得た device の `generation()` を読み、`HookFault::DeviceLost` を差し込み、もう一度 `generation()` を読む。ロストの後の値はロストの前の値より大きい。ロストの前に描画先は作らない。成功側の値は `.map(|_| ())` で `()` に写してから比べる。
+統合試験は `VulkanDeviceProvider::request`（`Profile::Graphics`）で得た device の `generation()` を読んでから `HookFault::DeviceLost` を差し込み、もう一度 `generation()` を読む。ロストの後の値はロストの前の値より大きい。ロストの前に描画先は作らない。成功側の値は `.map(|_| ())` で `()` に写してから比べる。
 
 | 入口 | 入力 | 返す値 |
 | ---- | ---- | ------ |
