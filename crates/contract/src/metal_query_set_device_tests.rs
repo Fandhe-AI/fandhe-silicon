@@ -390,4 +390,42 @@ mod device {
             }
         });
     }
+
+    /// 診断だけの試験。標本を取った添字だけ（0..2）で解決した値を、0..4 で解決した値と並べて出す。値では落ちない。
+    #[test]
+    #[ignore = "requires a Metal device"]
+    fn timestamp_resolve_diagnosis_sampled_range_only() {
+        within(|| {
+            let device = open(Profile::ComputeOnly);
+            let ops = device.query_sets().expect("query_sets");
+            let memory = device.memory();
+            let queue = device.queue();
+            for (label, count) in [("range0to2", 2u32), ("range0to4", 4u32)] {
+                let Some(set) = create_or_none(ops, 4) else {
+                    return;
+                };
+                let dst = memory
+                    .allocate(
+                        DST_BYTES,
+                        BufferUsage::QUERY_RESOLVE | BufferUsage::DOWNLOAD | BufferUsage::UPLOAD,
+                    )
+                    .expect("allocate dst");
+                memory
+                    .upload(&dst, 0, &[0xFFu8; DST_BYTES as usize])
+                    .expect("upload dst");
+                let mut encoder = queue.create_encoder();
+                ops.write_timestamp(&mut encoder, &set, 0).expect("write 0");
+                ops.write_timestamp(&mut encoder, &set, 1).expect("write 1");
+                ops.resolve_query_set(&mut encoder, &set, 0, count, &dst, 0)
+                    .expect("resolve");
+                let token = queue.submit(encoder, &[]).expect("submit");
+                queue.wait_blocking(token, None).expect("wait_blocking");
+                let bytes = memory.download_blocking(&dst, 0, 32).expect("download");
+                println!(
+                    "timestamp-diagnosis-{label} resolved={count} ticks={:?}",
+                    ticks(&bytes)
+                );
+            }
+        });
+    }
 }
