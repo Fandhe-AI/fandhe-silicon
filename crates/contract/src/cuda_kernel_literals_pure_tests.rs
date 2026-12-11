@@ -1262,6 +1262,14 @@ fn count_assembly_marks(source: &[u8]) -> AssemblyMarks {
                 };
                 continue;
             }
+            // raw 識別子 `r#name` は `r#` を読み飛ばし、`name` を 1 語として次の周回で扱う（直前の語の状態を保つ）。
+            if word == b"r"
+                && s.get(e) == Some(&b'#')
+                && s.get(e + 1).is_some_and(|c| is_ident_start(*c))
+            {
+                i = e + 1;
+                continue;
+            }
             let next = skip_ws_and_comments(s, e);
             let bang = s.get(next) == Some(&b'!') && s.get(next + 1) != Some(&b'=');
             if word == b"format" && bang {
@@ -2657,6 +2665,14 @@ const C: &str = r"c";
                     if format != 1 {} let g = format_args!(\"z\"); let h = concatcp!(a, b); write!(f, \"\");\n\
                     let p = render_value; let q = other_render_x(1);";
         assert_eq!(count_assembly_marks(src), AssemblyMarks::default());
+    }
+
+    #[test]
+    fn marks_treat_raw_identifiers_as_one_token() {
+        let defs = b"fn r#render_x() {} pub fn r#render_y<T>() {}";
+        assert_eq!(count_assembly_marks(defs), AssemblyMarks::default());
+        let calls = b"let a = r#render_x(1); let b = r#render_y::<T>(2);";
+        assert_eq!(count_assembly_marks(calls), marks(0, 0, 2));
     }
 
     #[test]
