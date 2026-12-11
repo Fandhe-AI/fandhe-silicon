@@ -10,7 +10,7 @@
 
 use std::ffi::OsStr;
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 /// 取り出した 1 つの宣言。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -360,7 +360,16 @@ fn is_relative_path(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= PATH_MAX_BYTES
         && !s.chars().any(|c| c.is_control() || c.is_whitespace())
-        && s.split('/').all(|c| !matches!(c, "" | "." | ".."))
+        && s.split('/').all(is_normal_component)
+}
+
+/// 成分がバックスラッシュ・ドライブ接頭辞・`..` などを含まず、単一の通常の成分か。
+fn is_normal_component(c: &str) -> bool {
+    !c.contains(['\\', ':'])
+        && matches!(
+            Path::new(c).components().collect::<Vec<_>>().as_slice(),
+            [Component::Normal(_)]
+        )
 }
 
 /// 小文字の 16 進ちょうど 64 桁を 32 バイトへ変換する。
@@ -466,7 +475,7 @@ enum SourceError {
 /// `dir` の下の相対パス `rel` のファイルを読む。成分ごとにシンボリックリンクを拒む。
 fn read_source_file(dir: &Path, rel: &str) -> Result<Vec<u8>, SourceError> {
     let comps: Vec<&str> = rel.split('/').collect();
-    if comps.iter().any(|c| matches!(*c, "" | "." | "..")) {
+    if !comps.iter().all(|c| is_normal_component(c)) {
         return Err(SourceError::UnsafePath);
     }
     let mut cur = dir.to_path_buf();
@@ -1216,7 +1225,9 @@ const C: &str = r"c";
             read_source_file(&t.0, "d/x.rs/y"),
             Err(SourceError::NotRegular)
         );
-        for bad in ["", "../x", "a//b", "./a", "d/.."] {
+        for bad in [
+            "", "../x", "a//b", "./a", "d/..", "a\\b", "C:/x", "C:x", "a:b",
+        ] {
             assert_eq!(
                 read_source_file(&t.0, bad),
                 Err(SourceError::UnsafePath),
