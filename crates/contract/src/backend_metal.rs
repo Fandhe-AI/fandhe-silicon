@@ -33425,6 +33425,400 @@ mod imp {
         }
     }
 
+    /// 呼び出しの誤り 6 種の後の継続と不変の device の要る試験（TASK-282 の 1/6）。同じ引数で 2 回呼ぶと同じ値の
+    /// `Err` になり、拒否の前後で遅延解放の件数・再利用の件数・確保 API の回数・世代が変わらず、
+    /// その後に同じ device で確保・書き込み・読み戻し・解放の往復が通る。
+    #[cfg(all(test, feature = "native-blocking-wait", feature = "fault-injection"))]
+    mod call_error_recovery_device_tests {
+        use super::*;
+        use fandhe_silicon_core::fault::decorator::{FaultInjecting, FaultScript};
+        use fandhe_silicon_core::fault::{HookFault, inject};
+        use fandhe_silicon_core::feature_key::{
+            FEATURE_SHADER_FLOAT32_ATOMIC, FEATURE_VULKAN_EXTERNAL_MEMORY_FD,
+        };
+        use std::time::Duration;
+
+        const LEN: u64 = 16;
+        const WAIT_LIMIT: Duration = Duration::from_secs(5);
+        const SMALL_LIMIT: u64 = 1 << 20;
+
+        const COPY_KERNEL: &str = "#include <metal_stdlib>\n\
+            using namespace metal;\n\
+            kernel void copy_u32(device const uint* src [[buffer(0)]],\n\
+                                    device uint* dst [[buffer(1)]],\n\
+                                    uint gid [[thread_position_in_grid]]) {\n\
+                dst[gid] = src[gid];\n\
+            }\n";
+
+        fn new_device() -> MetalDevice {
+            let device = MTLCreateSystemDefaultDevice().expect("default device");
+            let queue = device.newCommandQueue().expect("queue");
+            MetalDevice::new(
+                __backend_next_device_id().expect("id"),
+                take_next(&NEXT_GENERATION).expect("generation"),
+                String::new(),
+                LimitsTable {
+                    max_buffer_bytes: SMALL_LIMIT,
+                    max_dispatch_dims: [u32::MAX; 3],
+                    max_texture_size: MAX_TEXTURE_SIZE,
+                },
+                device,
+                queue,
+            )
+        }
+
+        fn rw() -> BufferUsage {
+            BufferUsage::STORAGE | BufferUsage::UPLOAD | BufferUsage::DOWNLOAD
+        }
+
+        fn ramp() -> Vec<u8> {
+            (0..LEN as u8).collect()
+        }
+
+        fn copy_input() -> PipelineInput<'static> {
+            PipelineInput::Msl {
+                source: COPY_KERNEL,
+                entry_point: "copy_u32",
+            }
+        }
+
+        /// (遅延解放の件数, 再利用の一覧から取り出した回数, 再利用の一覧の件数, 確保 API の呼び出しの回数, 世代)。
+        fn state(device: &MetalDevice) -> (usize, u64, usize, u64, u64) {
+            (
+                device.test_pending_release_count(),
+                device.test_pool_reuse_count(),
+                device.test_pool_len(),
+                device.test_native_allocation_calls(),
+                device.generation(),
+            )
+        }
+
+        /// 再利用の一覧を空でない状態にする。投入が無いので解放はすぐ一覧へ回る。
+        fn seed_pool(device: &MetalDevice) {
+            let seed = device.allocate(LEN, rw()).expect("seed allocate");
+            device.free(seed);
+            assert_ne!(device.test_pool_len(), 0);
+        }
+
+        /// `call` を 2 回呼び、どちらも同じ値の `Err` で、前後の数が同じことを照らして、その値を返す。
+        fn rejected_twice(
+            device: &MetalDevice,
+            call: impl Fn() -> Option<ContractError>,
+        ) -> ContractError {
+            let before = state(device);
+            let first = call().expect("first call is rejected");
+            assert_eq!(state(device), before);
+            let second = call().expect("second call is rejected");
+            assert_eq!(second, first);
+            assert_eq!(state(device), before);
+            first
+        }
+
+        /// 確保・書き込み・読み戻し・解放の往復が値を保って通る。
+        fn round_trip(device: &MetalDevice) {
+            let buffer = device.allocate(LEN, rw()).expect("allocate");
+            device.upload(&buffer, 0, &ramp()).expect("upload");
+            assert_eq!(
+                device.download_blocking(&buffer, 0, LEN).expect("download"),
+                ramp()
+            );
+            device.free(buffer);
+        }
+
+        /// 終わらない投入を 1 件持たせ、遅延解放の件数が 1 の状態にする。
+        fn hold_one(device: &MetalDevice) -> SubmitToken {
+            let buffer = device.allocate(LEN, rw()).expect("allocate");
+            device.hold_commits();
+            let mut enc = device.create_encoder();
+            device
+                .clear_buffer(&mut enc, &buffer, 0, LEN)
+                .expect("record");
+            let held = device.submit(enc, &[]).expect("submit");
+            assert_eq!(device.poll(held), CompletionState::Pending);
+            device.free(buffer);
+            assert_eq!(device.test_pending_release_count(), 1);
+            held
+        }
+
+        fn no_upload_buffer(device: &MetalDevice) -> BufferHandle {
+            device
+                .allocate(LEN, BufferUsage::STORAGE | BufferUsage::DOWNLOAD)
+                .expect("allocate without UPLOAD")
+        }
+
+        fn invalid_argument_rejections(device: &MetalDevice, no_upload: &BufferHandle) {
+            let zero = rejected_twice(device, || device.allocate(0, rw()).err());
+            assert_eq!(
+                zero,
+                ContractError::InvalidArgument("allocation size must be greater than zero".into())
+            );
+            let over = rejected_twice(device, || device.allocate(SMALL_LIMIT + 1, rw()).err());
+            assert!(matches!(over, ContractError::InvalidArgument(_)));
+            let upload = rejected_twice(device, || device.upload(no_upload, 0, &ramp()).err());
+            assert!(matches!(upload, ContractError::InvalidArgument(_)));
+        }
+
+        fn device_mismatch_rejections(device: &MetalDevice, foreign: &BufferHandle) {
+            let upload = rejected_twice(device, || device.upload(foreign, 0, &ramp()).err());
+            assert!(matches!(upload, ContractError::DeviceMismatch));
+            let download =
+                rejected_twice(device, || device.download_blocking(foreign, 0, LEN).err());
+            assert!(matches!(download, ContractError::DeviceMismatch));
+        }
+
+        fn unsupported_inputs() -> Vec<(&'static str, PipelineInput<'static>)> {
+            vec![
+                (
+                    "SpirV",
+                    PipelineInput::SpirV {
+                        words: &[0x0723_0203],
+                        entry_point: "k",
+                    },
+                ),
+                (
+                    "CudaC",
+                    PipelineInput::CudaC {
+                        source: "extern \"C\" __global__ void k() {}",
+                        entry_point: "k",
+                    },
+                ),
+                (
+                    "Ptx",
+                    PipelineInput::Ptx {
+                        source: ".version 7.0\n",
+                        entry_point: "k",
+                    },
+                ),
+                (
+                    "Dxil",
+                    PipelineInput::Dxil {
+                        bytes: &[0x44, 0x58, 0x42, 0x43],
+                        entry_point: "k",
+                    },
+                ),
+            ]
+        }
+
+        fn artifact_rejected_rejections(device: &MetalDevice) {
+            let layout = BindingLayout::new(vec![0]);
+            for (index, (name, _)) in unsupported_inputs().into_iter().enumerate() {
+                let error = rejected_twice(device, || {
+                    let (_, input) = unsupported_inputs().remove(index);
+                    device.create_pipeline(input, &layout).err()
+                });
+                match error {
+                    ContractError::ArtifactRejected { kind, reason } => {
+                        assert_eq!(kind, "unsupported-input", "{name}");
+                        assert!(reason.contains(name), "{name}: {reason}");
+                    }
+                    other => panic!("{name}: {other:?}"),
+                }
+            }
+        }
+
+        fn unsupported_error(op: &'static str) -> ContractError {
+            ContractError::Unsupported {
+                op,
+                backend: BackendKind::Metal,
+            }
+        }
+
+        fn unsupported_rejections(device: &MetalDevice) {
+            let wgsl = || PipelineInput::Wgsl {
+                source: "s",
+                entry_point: "k",
+            };
+            let layout = BindingLayout::new(vec![0]);
+            let plain = rejected_twice(device, || device.create_pipeline(wgsl(), &layout).err());
+            assert_eq!(plain, unsupported_error("create_pipeline"));
+            let empty = BindingLayout::new(vec![]);
+            let checked = rejected_twice(device, || {
+                device.create_pipeline_checked(wgsl(), &empty, &[]).err()
+            });
+            assert_eq!(checked, unsupported_error("create_pipeline"));
+            let wait = rejected_twice(device, || {
+                let enc = device.create_encoder();
+                device
+                    .submit(enc, &[ImportedSemaphoreHandle::__backend_new(1)])
+                    .err()
+            });
+            assert!(matches!(
+                wait,
+                ContractError::Unsupported {
+                    op: "submit(wait)",
+                    ..
+                }
+            ));
+        }
+
+        fn capability_insufficient_rejections(device: &MetalDevice) {
+            let layout = BindingLayout::new(vec![0, 1]);
+            let inner_calls = Cell::new(0_u32);
+            let shortage = FaultInjecting::new(
+                device,
+                FaultScript::CapabilityInsufficient {
+                    feature: FEATURE_SHADER_FLOAT32_ATOMIC,
+                    required: CapabilityLevel::S2,
+                },
+            );
+            let simulated = rejected_twice(device, || {
+                shortage
+                    .create_pipeline_with(|d| {
+                        inner_calls.set(inner_calls.get() + 1);
+                        d.create_pipeline(copy_input(), &layout).map(|_| ())
+                    })
+                    .err()
+            });
+            assert_eq!(
+                simulated,
+                ContractError::CapabilityInsufficient {
+                    feature: FEATURE_SHADER_FLOAT32_ATOMIC,
+                    required: CapabilityLevel::S2,
+                    actual: CapabilityLevel::Unsupported,
+                }
+            );
+            assert_eq!(inner_calls.get(), 0);
+            let requirements = [Requirement {
+                feature: FEATURE_VULKAN_EXTERNAL_MEMORY_FD,
+                required: CapabilityLevel::S1,
+            }];
+            let declared = rejected_twice(device, || {
+                device
+                    .create_pipeline_with_requirements(copy_input(), &layout, &requirements)
+                    .err()
+            });
+            assert_eq!(
+                declared,
+                ContractError::CapabilityInsufficient {
+                    feature: FEATURE_VULKAN_EXTERNAL_MEMORY_FD,
+                    required: CapabilityLevel::S1,
+                    actual: CapabilityLevel::Unsupported,
+                }
+            );
+        }
+
+        fn extension_default_rejections(device: &MetalDevice) {
+            let error = rejected_twice(device, || {
+                inject(
+                    device.fault_hooks(),
+                    HookFault::ValidationReport("injected".into()),
+                )
+                .err()
+            });
+            assert_eq!(
+                error,
+                ContractError::UnsupportedExtensionDefault {
+                    op: "simulate_validation_report"
+                }
+            );
+        }
+
+        // ERR-38
+        /// 長さ 0 と上限超えの確保、`UPLOAD` を持たないバッファへの書き込みは、2 回とも同じ `InvalidArgument` で、
+        /// 前後の数は変わらず、その後の往復が通る。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn invalid_arguments_repeat_and_leave_the_counts_and_the_device_usable() {
+            let device = new_device();
+            seed_pool(&device);
+            let no_upload = no_upload_buffer(&device);
+            invalid_argument_rejections(&device, &no_upload);
+            round_trip(&device);
+            device.free(no_upload);
+        }
+
+        // ERR-38
+        /// 別の device のバッファへの書き込みと読み戻しは、2 回とも `DeviceMismatch` で、前後の数は変わらず、
+        /// その後の往復が通る。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn a_device_mismatch_repeats_and_leaves_the_counts_and_the_device_usable() {
+            let device = new_device();
+            let other = new_device();
+            seed_pool(&device);
+            let foreign = other.allocate(LEN, rw()).expect("foreign allocate");
+            device_mismatch_rejections(&device, &foreign);
+            round_trip(&device);
+            other.free(foreign);
+        }
+
+        // ERR-38
+        /// 対応しない言語の入力の `create_pipeline` は、2 回とも `unsupported-input` の `ArtifactRejected` で、
+        /// 前後の数は変わらず、その後の往復が通る。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn an_unsupported_input_rejection_repeats_and_leaves_the_counts_and_the_device_usable() {
+            let device = new_device();
+            seed_pool(&device);
+            artifact_rejected_rejections(&device);
+            round_trip(&device);
+        }
+
+        // ERR-38
+        /// `Wgsl` の入力と空でない `wait` の投入は、2 回とも操作の名前つきの `Unsupported` で、前後の数は変わらず、
+        /// その後の往復が通る。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn unsupported_operations_repeat_and_leave_the_counts_and_the_device_usable() {
+            let device = new_device();
+            seed_pool(&device);
+            unsupported_rejections(&device);
+            round_trip(&device);
+        }
+
+        // ERR-38
+        /// 能力不足の差し込みと機能の宣言は、2 回とも同じ `CapabilityInsufficient` で、差し込みでは内側を呼ばず、
+        /// 前後の数は変わらず、その後の往復が通る。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn a_capability_shortage_repeats_and_leaves_the_counts_and_the_device_usable() {
+            let device = new_device();
+            seed_pool(&device);
+            capability_insufficient_rejections(&device);
+            round_trip(&device);
+        }
+
+        // ERR-38
+        /// 検証の報告の差し込みは、既定のままの device では 2 回とも同じ `UnsupportedExtensionDefault` で、
+        /// 前後の数は変わらず、その後の往復が通る。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn the_default_validation_report_hook_repeats_and_leaves_the_counts_and_the_device_usable()
+        {
+            let device = new_device();
+            seed_pool(&device);
+            extension_default_rejections(&device);
+            round_trip(&device);
+        }
+
+        // ERR-38
+        /// 終わらない投入を 1 件持たせた状態で 6 種の拒否を呼んでも、遅延解放の件数は 1 のまま変わらず、
+        /// 門を開けた後に投入が終わり、その後の往復が通る。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn the_six_rejections_keep_the_one_held_release_and_the_device_usable() {
+            let device = new_device();
+            let other = new_device();
+            seed_pool(&device);
+            let no_upload = no_upload_buffer(&device);
+            let foreign = other.allocate(LEN, rw()).expect("foreign allocate");
+            let held = hold_one(&device);
+            invalid_argument_rejections(&device, &no_upload);
+            device_mismatch_rejections(&device, &foreign);
+            artifact_rejected_rejections(&device);
+            unsupported_rejections(&device);
+            capability_insufficient_rejections(&device);
+            extension_default_rejections(&device);
+            assert_eq!(device.test_pending_release_count(), 1);
+            device.release_held_commits();
+            assert_eq!(device.wait_blocking(held, Some(WAIT_LIMIT)), Ok(()));
+            assert_eq!(device.poll(held), CompletionState::Complete);
+            round_trip(&device);
+            device.free(no_upload);
+            other.free(foreign);
+        }
+    }
+
     /// 実際のロストとして扱う値の表が Metal の定数と同じ値であることの固定（TASK-192。device に触らない）。
     #[cfg(test)]
     mod loss_code_constant_tests {
