@@ -11,7 +11,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 | 項目 | 事実 | 確かめ方 |
 | ---- | ---- | -------- |
-| 純粋な部品 | `crates/contract/src/backend_metal.rs` の `QuerySetProbe`・`QuerySetSupport`・`capture_query_support`・`query_period`・`SampleBufferFailure`・`QuerySetTable`・`create_query_set_with`（`imp` の外）。書き込みの部品は `TimestampRecord`・`check_timestamp_record`・`check_recorded_query_sets`・`touched_query_set_ids`・`TimestampSamplePass`・`encode_timestamp_sample`。解決の部品は `TransferRecord::Resolve`・`ResolveRange`・`check_query_set_handle`・`check_resolve_record`・`check_recorded_resolve_sets`・`check_submission_resolves` | 同ファイル |
+| 純粋な部品 | `crates/contract/src/backend_metal.rs` の `QuerySetProbe`・`QuerySetSupport`・`capture_query_support`・`query_period`・`SampleBufferFailure`・`QuerySetTable`・`create_query_set_with`（`imp` の外）。書き込みの部品は `TimestampRecord`・`check_timestamp_record`・`check_recorded_query_sets`・`touched_query_set_ids`・`TimestampSamplePass`・`encode_timestamp_sample`。解決の部品は `ResolveSpan`・`plan_resolve_spans`・`WrittenIndices`・`TransferRecord::Resolve`・`ResolveRange`・`check_query_set_handle`・`check_resolve_record`・`check_recorded_resolve_sets`・`check_submission_resolves` | 同ファイル |
 | 下位への問い | `imp` の中の `MetalQueryProbe` | 同ファイル |
 | 欄 | `imp` の中の `MetalDevice` の `query_support`・`timestamp_counter_set`・`query_sets`。確かめていない解決先の台帳は `Buffers::resolves`（バッファの表の錠の下） | 同ファイル |
 | 標本の入れ物の作成 | `imp` の中の `MetalDevice::new_counter_sample_buffer` | 同ファイル |
@@ -51,7 +51,8 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
     3. 解決先の用途に `QUERY_RESOLVE` が無ければ `InvalidArgument`（文は `resolve_query_set: ` で始まる）。
     4. 範囲・整列・長さは `validate_query_resolve`。`query_count` が 0 なら、何も積まずに `Ok`。
     5. 確かめていない解決先なら `InvalidArgument`。
-- 解決は blit の経路で、コピー・クリアと同じ blit encoder に記録の順で `resolveCounters` を積む。解決先は、その投入が使うバッファとして `free` の手放しの遅らせと `upload`・`download_*` の拒否の対象になる。書かれていない添字の値は不定で、待たず、解決先のほかの範囲を変えない。値は刻みの数のまま。
+- 解決は blit の経路で、コピー・クリアと同じ blit encoder に記録の順で `resolveCounters` を積む。解決先は、その投入が使うバッファとして `free` の手放しの遅らせと `upload`・`download_*` の拒否の対象になる。値は刻みの数のまま。待たず、解決先のほかの範囲を変えない。
+- 解決は、範囲 `first_query..first_query + query_count` を、標本を取った添字の連続した区間と取っていない添字の連続した区間に分けて積む（`plan_resolve_spans`）。取った添字の区間は、区間ごとに `resolveCounters` で、解決先の `dst_offset` に範囲の先頭からの添字の差 × 8 を足した位置へ解決する。取っていない添字の区間に当たる解決先は、`fillBuffer` で 0 に埋める。取った添字は、確定した投入で標本を取った添字を組の表の項目に持ち、解決を積む時点では、その集合と、同じ投入の中で解決より前に積んだ書き込みの添字の和で決める。投入が失敗して確定しなかったときは、その投入の書き込みは集合に入らない。
 - 投入の口のどれでも（`submit`・`submit_ex`・`submit_many` など）、投入の時に `check_submission_resolves` が記録の順に照らす。確かめていない解決先を使う記録（束縛・コピーの両側・クリア・別の解決の解決先）と、同じ投入の中で解決より後にその解決先を使う記録は `InvalidArgument` で、command buffer も通し番号も作らず、台帳を変えない。`submit_many` は渡した記録先をつないだ 1 つの投入として照らす。解決より前の使用と、同じ投入の中の別の解決は拒まない。
 - 解決を含む投入は、通った後で解決先を確かめていない状態にする（commit の前）。確かめた状態になるのは、その投入のトークンそのものについて `poll`・`poll_ex` が `Complete` を、または `wait_blocking` が `Ok` を、呼び出し側へ返したときだけ。基盤の回収・別の投入のトークン・`RuntimeError`・`Unknown`・`Ok` 以外の待ちの結果では確かめた状態にならない。
 - 確かめていない解決先への `upload`・`download_blocking`・`download_async` は、`with_host_buffer` が、device・表・世代の後、用途・使用中・範囲の照らしより前に `InvalidArgument` で返す。下位は呼ばず、状態は変えない。`free` は台帳の項目を消す。
@@ -80,6 +81,12 @@ cargo test -p fandhe-silicon-contract --features backend-metal --lib timestamp_r
 
 ```bash
 cargo test -p fandhe-silicon-contract --features backend-metal --lib resolve_record_tests
+```
+
+解決の区間の分け方（`plan_resolve_spans`）と標本を取った添字の集合は、device に触らない次の試験で確かめる（Linux でも流れる）:
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-metal --lib query_set_tests
 ```
 
 macOS の型検査と守りの試験:

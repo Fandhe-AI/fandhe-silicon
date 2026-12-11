@@ -11206,6 +11206,65 @@ struct QuerySetEntry<S> {
     count: u32,
     /// この組を使っている投入。
     in_flight: InFlightUses,
+    /// 確定した投入で標本を取った添字。解決は、この添字の区間だけを `resolveCounters` に渡す。
+    written: WrittenIndices,
+}
+
+/// 標本を取った添字の集合。添字は組の個数より小さい。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[derive(Debug, Clone, Default)]
+struct WrittenIndices(Vec<bool>);
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+impl WrittenIndices {
+    fn mark(&mut self, index: u32) {
+        let index = index as usize;
+        if self.0.len() <= index {
+            self.0.resize(index + 1, false);
+        }
+        self.0[index] = true;
+    }
+
+    fn contains(&self, index: u32) -> bool {
+        self.0.get(index as usize).copied().unwrap_or(false)
+    }
+}
+
+/// 解決の範囲を、標本を取った添字の区間と取っていない添字の区間に、順に分けた 1 区間。
+///
+/// `first` は組の中の添字で、解決先の位置は範囲の先頭からの添字の差 × `QUERY_SIZE` で決まる。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ResolveSpan {
+    /// 標本を取った添字の連続した区間。`resolveCounters` で解決する。
+    Resolve { first: u32, count: u32 },
+    /// 標本を取っていない添字の連続した区間。解決先の対応する区間を 0 で埋める。
+    Zero { first: u32, count: u32 },
+}
+
+/// 範囲 `first..first + count` を、`written` が真の添字の連続した区間と偽の連続した区間に、添字の順で分ける。
+///
+/// 区間は重ならず隙間なく範囲を覆い、隣り合う区間の種類は違う。`count` が 0 なら空。
+/// 範囲の終端が `u32` に収まることは呼び出し側が確かめている（`validate_query_resolve`）。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn plan_resolve_spans(written: impl Fn(u32) -> bool, first: u32, count: u32) -> Vec<ResolveSpan> {
+    let mut spans: Vec<ResolveSpan> = Vec::new();
+    for index in first..first.saturating_add(count) {
+        let hit = written(index);
+        match spans.last_mut() {
+            Some(ResolveSpan::Resolve { count, .. }) if hit => *count += 1,
+            Some(ResolveSpan::Zero { count, .. }) if !hit => *count += 1,
+            _ if hit => spans.push(ResolveSpan::Resolve {
+                first: index,
+                count: 1,
+            }),
+            _ => spans.push(ResolveSpan::Zero {
+                first: index,
+                count: 1,
+            }),
+        }
+    }
+    spans
 }
 
 /// 問合せの組の表。識別子を 1 から払い出して再利用せず、使用中に破棄された組は手放しを遅らせる。
@@ -11757,6 +11816,7 @@ mod query_set_tests {
                         ty: d.ty,
                         count: d.count,
                         in_flight: InFlightUses::default(),
+                        written: WrittenIndices::default(),
                     })
                     .map_err(|e| e.sample_buffer)
             },
@@ -11899,6 +11959,7 @@ mod query_set_tests {
                         ty: QueryType::Timestamp,
                         count: 5,
                         in_flight: InFlightUses::default(),
+                        written: WrittenIndices::default(),
                     })
                     .map_err(|e| e.sample_buffer)
             },
@@ -11983,6 +12044,7 @@ mod query_set_tests {
                 ty: QueryType::Timestamp,
                 count: 2,
                 in_flight: uses,
+                written: WrittenIndices::default(),
             })
             .unwrap_or_else(|_| unreachable!());
         let kept = table.destroy(id, 3, |u| u.in_use(|_| false));
@@ -11995,6 +12057,82 @@ mod query_set_tests {
         assert_eq!(finished.len(), 1);
         drop(finished);
         assert_eq!(Rc::strong_count(&witness), 1);
+    }
+
+    fn spans(written: &[u32], first: u32, count: u32) -> Vec<ResolveSpan> {
+        plan_resolve_spans(|i| written.contains(&i), first, count)
+    }
+
+    fn resolve(first: u32, count: u32) -> ResolveSpan {
+        ResolveSpan::Resolve { first, count }
+    }
+
+    fn zero(first: u32, count: u32) -> ResolveSpan {
+        ResolveSpan::Zero { first, count }
+    }
+
+    #[test]
+    fn a_fully_written_range_is_one_resolve_span() {
+        assert_eq!(spans(&[0, 1, 2, 3], 0, 4), vec![resolve(0, 4)]);
+    }
+
+    #[test]
+    fn nothing_written_is_one_zero_span() {
+        assert_eq!(spans(&[], 0, 4), vec![zero(0, 4)]);
+    }
+
+    #[test]
+    fn a_written_prefix_resolves_and_the_rest_is_zeroed() {
+        assert_eq!(spans(&[0, 1], 0, 4), vec![resolve(0, 2), zero(2, 2)]);
+    }
+
+    #[test]
+    fn scattered_indices_make_alternating_spans_in_index_order() {
+        assert_eq!(
+            spans(&[1, 2, 5], 0, 7),
+            vec![
+                zero(0, 1),
+                resolve(1, 2),
+                zero(3, 2),
+                resolve(5, 1),
+                zero(6, 1)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_range_not_starting_at_zero_ignores_indices_outside_it() {
+        assert_eq!(spans(&[0, 1, 4], 1, 3), vec![resolve(1, 1), zero(2, 2)]);
+        assert_eq!(spans(&[2, 3], 2, 2), vec![resolve(2, 2)]);
+    }
+
+    #[test]
+    fn range_ends_are_covered_without_gaps_or_overlap() {
+        let written = [0, 3];
+        let plan = spans(&written, 0, 4);
+        assert_eq!(plan, vec![resolve(0, 1), zero(1, 2), resolve(3, 1)]);
+        let covered: u32 = plan
+            .iter()
+            .map(|span| match span {
+                ResolveSpan::Resolve { count, .. } | ResolveSpan::Zero { count, .. } => *count,
+            })
+            .sum();
+        assert_eq!(covered, 4);
+    }
+
+    #[test]
+    fn an_empty_range_has_no_span() {
+        assert!(spans(&[0, 1], 1, 0).is_empty());
+    }
+
+    #[test]
+    fn written_indices_report_only_marked_ones() {
+        let mut written = WrittenIndices::default();
+        assert!(!written.contains(0));
+        written.mark(2);
+        assert!(written.contains(2));
+        assert!(!written.contains(0));
+        assert!(!written.contains(3));
     }
 }
 #[cfg(test)]
@@ -12909,6 +13047,7 @@ mod timestamp_record_tests {
                 ty: QueryType::Timestamp,
                 count: 2,
                 in_flight: InFlightUses::default(),
+                written: WrittenIndices::default(),
             })
             .unwrap_or_else(|_| unreachable!());
         table.add_use(id, 9, |_| false);
@@ -15190,7 +15329,7 @@ mod native_buffer_tests {
 #[cfg(target_os = "macos")]
 mod imp {
     use std::cell::{Cell, RefCell};
-    use std::collections::HashMap;
+    use std::collections::{HashMap, HashSet};
     use std::ffi::c_void;
     use std::ptr::NonNull;
     use std::rc::{Rc, Weak};
@@ -15249,11 +15388,12 @@ mod imp {
         metal_capability_with_ledger, metal_probe_inject, metal_probe_run,
     };
     use super::{
-        QuerySetEntry, QuerySetFacts, QuerySetOperand, QuerySetProbe, QuerySetSupport,
-        QuerySetTable, ResolveRange, SampleBufferFailure, TimestampSamplePass,
-        capture_query_support, check_recorded_query_sets, check_recorded_resolve_sets,
-        check_resolve_record, check_submission_resolves, check_timestamp_record,
-        create_query_set_with, encode_timestamp_sample, query_period, touched_query_set_ids,
+        QUERY_SIZE, QuerySetEntry, QuerySetFacts, QuerySetOperand, QuerySetProbe, QuerySetSupport,
+        QuerySetTable, ResolveRange, ResolveSpan, SampleBufferFailure, TimestampSamplePass,
+        WrittenIndices, capture_query_support, check_recorded_query_sets,
+        check_recorded_resolve_sets, check_resolve_record, check_submission_resolves,
+        check_timestamp_record, create_query_set_with, encode_timestamp_sample, plan_resolve_spans,
+        query_period, touched_query_set_ids,
     };
     #[cfg(feature = "graphics")]
     use super::{RenderStage, check_render_inputs};
@@ -17217,13 +17357,24 @@ mod imp {
             offset: usize,
             size: usize,
         },
+        /// 問合せの結果の解決。範囲は標本を取った添字の区間と取っていない添字の区間に分けてある。
         Resolve {
             sample_buffer: MetalSampleBuffer,
+            spans: Vec<PreparedResolveSpan>,
+            dst: MetalBuffer,
+        },
+    }
+
+    /// 解決の範囲の 1 区間。解決先の位置は、範囲の先頭の `dst_offset` に添字の差 × `QUERY_SIZE` を足した値。
+    enum PreparedResolveSpan {
+        /// 標本を取った添字の区間を、解決先の `dst_offset` へ解決する。
+        Resolve {
             first: usize,
             count: usize,
-            dst: MetalBuffer,
             dst_offset: usize,
         },
+        /// 標本を取っていない添字の区間に当たる解決先の `size` バイトを 0 で埋める。
+        Zero { dst_offset: usize, size: usize },
     }
 
     /// 標本を取る pass が積む最小の dispatch のカーネル。何も読み書きしない。
@@ -17425,6 +17576,7 @@ mod imp {
     fn prepare_transfers(
         buffers: &Buffers,
         sets: &QuerySetTable<MetalSampleBuffer>,
+        written_in_submission: &HashSet<(u64, u32)>,
         records: Vec<TransferRecord>,
     ) -> Result<Vec<PreparedTransfer>, ContractError> {
         let get = |buffer: RecordedBuffer| -> Result<MetalBuffer, ContractError> {
@@ -17475,12 +17627,45 @@ mod imp {
                             "query set handle is not live".into(),
                         ));
                     };
+                    // 標本を取った添字は、前に確定した投入で取ったものと、この投入の中でこの解決より前に積んだものの和。
+                    let id = query_set.query_set_id;
+                    let spans = plan_resolve_spans(
+                        |index| {
+                            set.written.contains(index)
+                                || written_in_submission.contains(&(id, index))
+                        },
+                        first_query,
+                        query_count,
+                    );
+                    let base = to_usize(dst_offset)?;
+                    let at = |index: u32| -> Result<usize, ContractError> {
+                        let delta = u64::from(index - first_query)
+                            .checked_mul(QUERY_SIZE)
+                            .ok_or_else(|| {
+                                ContractError::InvalidArgument("value does not fit usize".into())
+                            })?;
+                        base.checked_add(to_usize(delta)?).ok_or_else(|| {
+                            ContractError::InvalidArgument("value does not fit usize".into())
+                        })
+                    };
+                    let mut prepared_spans = Vec::with_capacity(spans.len());
+                    for span in spans {
+                        prepared_spans.push(match span {
+                            ResolveSpan::Resolve { first, count } => PreparedResolveSpan::Resolve {
+                                first: to_usize(first)?,
+                                count: to_usize(count)?,
+                                dst_offset: at(first)?,
+                            },
+                            ResolveSpan::Zero { first, count } => PreparedResolveSpan::Zero {
+                                dst_offset: at(first)?,
+                                size: to_usize(u64::from(count) * QUERY_SIZE)?,
+                            },
+                        });
+                    }
                     PreparedTransfer::Resolve {
                         sample_buffer: set.sample_buffer.clone(),
-                        first: to_usize(first_query)?,
-                        count: to_usize(query_count)?,
+                        spans: prepared_spans,
                         dst: get(dst)?,
-                        dst_offset: to_usize(dst_offset)?,
                     }
                 }
             });
@@ -17527,26 +17712,41 @@ mod imp {
                 }
                 PreparedTransfer::Resolve {
                     sample_buffer,
-                    first,
-                    count,
+                    spans,
                     dst,
-                    dst_offset,
                 } => {
-                    // SAFETY: `resolveCounters_inRange_destinationBuffer_destinationOffset` に渡す範囲 `first..first + count` は、
-                    // 記録の時点に `validate_query_resolve` で組の個数以内であることを確かめ、投入の時に識別子と世代で
-                    // 同じ組であることを確かめた。`dst_offset + count * 8` は解決先の長さ以下で `dst_offset` は 256 の倍数であることも
-                    // 同じ関数で確かめた（終端はあふれない）。標本の入れ物と `dst` は投入の時に表から写した `Retained` で、
-                    // その投入が終わるまで組の表か手放しの一覧（`in_flight`・`PendingReleases`）が保ち、command buffer も参照を保つ。
-                    // `dst` を使う投入が終わるまで CPU は読み書きせず、ゼロ化も再利用の一覧への回しもしない
-                    // （`in_flight`・`check_not_in_use`・確かめていない解決先の拒否が守る）。
-                    unsafe {
-                        encoder.resolveCounters_inRange_destinationBuffer_destinationOffset(
-                            &sample_buffer,
-                            NSRange::new(first, count),
-                            &dst,
-                            dst_offset,
-                        )
-                    };
+                    for span in spans {
+                        match span {
+                            // 標本を取っていない添字の区間は、解決せずに解決先の対応する区間を 0 で埋める。
+                            // 前提は上の 0 埋めと同じで、`dst` は生きた `Retained`、区間は記録の時点に確かめた解決先の範囲の中、
+                            // 位置と長さは `QUERY_SIZE`（8）の倍数で 4 の倍数、`size` は 0 でない。
+                            PreparedResolveSpan::Zero { dst_offset, size } => encoder
+                                .fillBuffer_range_value(&dst, NSRange::new(dst_offset, size), 0),
+                            PreparedResolveSpan::Resolve {
+                                first,
+                                count,
+                                dst_offset,
+                            } => {
+                                // SAFETY: `resolveCounters_inRange_destinationBuffer_destinationOffset` に渡す範囲 `first..first + count` は、
+                                // 記録の時点に `validate_query_resolve` で組の個数以内であることを確かめた範囲を、標本を取った添字の
+                                // 連続した区間に分けた 1 つで、範囲の中に収まる。投入の時に識別子と世代で同じ組であることも確かめた。
+                                // `dst_offset` は範囲の先頭の解決先の位置に、区間の先頭までの添字の数 × `QUERY_SIZE` を足した値で、
+                                // `dst_offset + count * QUERY_SIZE` は同じ関数で確かめた解決先の長さ以下（終端はあふれない）。
+                                // 標本の入れ物と `dst` は投入の時に表から写した `Retained` で、その投入が終わるまで組の表か
+                                // 手放しの一覧（`in_flight`・`PendingReleases`）が保ち、command buffer も参照を保つ。
+                                // `dst` を使う投入が終わるまで CPU は読み書きせず、ゼロ化も再利用の一覧への回しもしない
+                                // （`in_flight`・`check_not_in_use`・確かめていない解決先の拒否が守る）。
+                                unsafe {
+                                    encoder.resolveCounters_inRange_destinationBuffer_destinationOffset(
+                                        &sample_buffer,
+                                        NSRange::new(first, count),
+                                        &dst,
+                                        dst_offset,
+                                    )
+                                };
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -17853,6 +18053,8 @@ mod imp {
             let touched_set_ids = touched_query_set_ids(&records);
             // encoder を開く前に、失敗しうる変換と表の引き直しを済ませる。
             let mut steps: Vec<Step> = Vec::new();
+            // この投入の中で、積んだ順に標本を取る添字。後の解決が、取った添字の区間だけを解決するのに使う。
+            let mut written_in_submission: HashSet<(u64, u32)> = HashSet::new();
             {
                 let pipelines = self.lock_pipelines();
                 for segment in records.into_iter().flatten() {
@@ -17866,7 +18068,12 @@ mod imp {
                             )));
                         }
                         RecordSegment::Transfer(transfers) => {
-                            steps.push(Step::Blit(prepare_transfers(&buffers, &sets, transfers)?));
+                            steps.push(Step::Blit(prepare_transfers(
+                                &buffers,
+                                &sets,
+                                &written_in_submission,
+                                transfers,
+                            )?));
                         }
                         RecordSegment::Timestamp(record) => {
                             let Some(entry) = sets.map.get(&record.query_set.query_set_id) else {
@@ -17878,6 +18085,8 @@ mod imp {
                                 entry.sample_buffer.clone(),
                                 to_usize(record.index)?,
                             ));
+                            written_in_submission
+                                .insert((record.query_set.query_set_id, record.index));
                         }
                     }
                 }
@@ -17985,6 +18194,12 @@ mod imp {
             }
             for id in touched_set_ids {
                 sets.add_use(id, sequence, |used| subs.is_finished(used, group_state));
+            }
+            // 確定した投入で標本を取った添字を、組の表に残す。後の投入の解決が、この添字を解決する。
+            for (id, index) in written_in_submission {
+                if let Some(entry) = sets.map.get_mut(&id) {
+                    entry.written.mark(index);
+                }
             }
             for id in resolve_dsts {
                 buffers.resolves.register_resolve(id, sequence);
@@ -21252,6 +21467,7 @@ mod imp {
                             ty: desc.ty,
                             count: desc.count,
                             in_flight: InFlightUses::default(),
+                            written: WrittenIndices::default(),
                         })
                         .map_err(|entry| entry.sample_buffer)
                 },
