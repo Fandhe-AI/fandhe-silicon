@@ -556,7 +556,7 @@ fn the_cuda_machine_map_accepts_only_an_exact_table_row() {
 }
 
 /// 本物の CUDA の写しに、試験用の device と取れない device を通す（device には触らない）。
-#[cfg(feature = "backend-cuda")]
+#[cfg(all(feature = "backend-cuda", not(target_arch = "wasm32")))]
 #[test]
 fn the_cuda_device_path_writes_one_indeterminate_part_when_mismatched_or_unreachable() {
     use fandhe_silicon_core::device::DeviceProvider;
