@@ -1053,6 +1053,21 @@ fn check_clear_record(
     }))
 }
 
+/// `dispatch_ex` の束縛のバッファの用途の照らし。device に触らない。
+///
+/// 確保のときの用途の記録に `STORAGE` が無ければ `InvalidArgument`（文言に `dispatch_ex` と足りない用途の名前を含む）。
+/// 契約の束縛はすべて storage の束縛として扱う（TASK-1806 のポインタ）。
+#[cfg(any(target_os = "macos", test))]
+fn check_binding_usage(usage: BufferUsage) -> Result<(), ContractError> {
+    match validate_usage_for_role(usage, UsageRole::StorageBinding) {
+        Ok(()) => Ok(()),
+        Err(ContractError::InvalidArgument(msg)) => Err(ContractError::InvalidArgument(format!(
+            "dispatch_ex: {msg}"
+        ))),
+        Err(other) => Err(other),
+    }
+}
+
 /// 投入の時のタイムスタンプの書き込みの組の確かめ。識別子が表に有り、表の世代が記録の世代と同じで、
 /// 記録の世代が今の世代と同じことを照らす。外れれば `InvalidArgument`。副作用は持たない。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -20355,7 +20370,8 @@ mod imp {
         ///
         /// 照らす順は、記録先（この device の開いている表にあるか。表から外さない）、パイプライン
         /// （別の device は `DeviceMismatch`、表に無ければ `InvalidArgument`）、束縛のバッファ（並びの順。
-        /// 別の device は `DeviceMismatch`、表に無い・世代違いは `InvalidArgument`）、その後に引数の値の検査。
+        /// 別の device は `DeviceMismatch`、表に無い・世代違いは `InvalidArgument`）、全部の束縛の照らしの後に並びの順で
+        /// 確保のときの用途の記録に `STORAGE` が無ければ `InvalidArgument`、その後に引数の値の検査。
         /// 引数の値の検査の後に、パイプラインの handle が持つ能力の要求の列を能力の問合せに当て直し、
         /// 最初の不足 1 件を `CapabilityInsufficient` で返す（TASK-176 のポインタ）。列が空なら問い合わせない。
         /// 拒否は記録先の表・device の状態を変えない。通ったら記録を積んで `Ok(())` を返す。
@@ -20402,6 +20418,10 @@ mod imp {
                     offset: binding.offset,
                     buffer_len,
                 });
+            }
+            for binding in bindings {
+                let usage = self.with_buffer(binding.buffer, |entry| Ok(entry.usage))?;
+                super::check_binding_usage(usage)?;
             }
             let constant_args: Vec<ConstantArg> = consts
                 .iter()
@@ -26643,7 +26663,7 @@ mod imp {
                     let shape = [len];
                     let declared = [decl(0, DType::Bool, &shape, 0)];
                     let fresh = device
-                        .allocate(len, BufferUsage::empty())
+                        .allocate(len, BufferUsage::STORAGE)
                         .expect("allocate");
                     {
                         let mut enc = device.create_encoder();
@@ -26662,7 +26682,7 @@ mod imp {
                     device.free(fresh);
                     let before = device.test_pool_reuse_count();
                     let reused = device
-                        .allocate(len, BufferUsage::empty())
+                        .allocate(len, BufferUsage::STORAGE)
                         .expect("allocate");
                     assert_eq!(device.test_pool_reuse_count(), before + 1, "len {len}");
                     let mut enc = device.create_encoder();
@@ -39621,6 +39641,79 @@ mod precheck_tests {
             cache_key_version("os", "gpu2")
         );
         assert_ne!(cache_key_version("a", "bc"), cache_key_version("ab", "c"));
+    }
+
+    /// 用途の 13 値（`STORAGE` が添字 0）。
+    const ALL_USAGES: [BufferUsage; 13] = [
+        BufferUsage::STORAGE,
+        BufferUsage::UPLOAD,
+        BufferUsage::DOWNLOAD,
+        BufferUsage::VERTEX,
+        BufferUsage::INDEX,
+        BufferUsage::UNIFORM,
+        BufferUsage::EXPORTABLE,
+        BufferUsage::MAP_READ,
+        BufferUsage::MAP_WRITE,
+        BufferUsage::INDIRECT,
+        BufferUsage::QUERY_RESOLVE,
+        BufferUsage::BLAS_INPUT,
+        BufferUsage::TLAS_INPUT,
+    ];
+
+    /// `STORAGE` を含まない用途は、操作の名前と足りない用途の名前を含む `InvalidArgument` で拒む。
+    #[test]
+    fn binding_usage_without_storage_is_rejected_with_the_operation_and_usage_names() {
+        let mut cases = vec![
+            BufferUsage::empty(),
+            BufferUsage::UPLOAD | BufferUsage::DOWNLOAD | BufferUsage::UNIFORM,
+        ];
+        cases.extend(ALL_USAGES[1..].iter().copied());
+        for usage in cases {
+            match check_binding_usage(usage) {
+                Err(ContractError::InvalidArgument(msg)) => {
+                    assert!(msg.contains("dispatch_ex"), "{msg}");
+                    assert!(msg.contains("STORAGE"), "{msg}");
+                }
+                other => panic!("expected InvalidArgument, got {other:?}"),
+            }
+        }
+    }
+
+    /// `STORAGE` を含む用途は通る。
+    #[test]
+    fn binding_usage_with_storage_passes() {
+        let all = ALL_USAGES
+            .iter()
+            .fold(BufferUsage::empty(), |acc, u| acc | *u);
+        for usage in [
+            BufferUsage::STORAGE,
+            BufferUsage::STORAGE | BufferUsage::UPLOAD | BufferUsage::DOWNLOAD,
+            all,
+        ] {
+            assert!(check_binding_usage(usage).is_ok());
+        }
+    }
+
+    /// 13 値の全部分集合で、通るのは `STORAGE` を含むときだけ（期待はビット 0 の有無で独立に書く）。
+    #[test]
+    fn binding_usage_passes_exactly_for_subsets_containing_storage() {
+        for mask in 0u32..(1 << 13) {
+            let usage = ALL_USAGES
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| mask & (1 << i) != 0)
+                .fold(BufferUsage::empty(), |acc, (_, u)| acc | *u);
+            let has_storage = mask & 1 != 0;
+            let result = check_binding_usage(usage);
+            if has_storage {
+                assert!(result.is_ok(), "mask {mask:#x}");
+            } else {
+                assert!(
+                    matches!(result, Err(ContractError::InvalidArgument(_))),
+                    "mask {mask:#x}"
+                );
+            }
+        }
     }
 }
 
