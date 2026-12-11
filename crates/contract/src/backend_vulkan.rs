@@ -505,6 +505,8 @@ fn select_queue_family(
 struct EnabledFeatures {
     draw_indirect_first_instance: bool,
     texture_compression_bc: bool,
+    texture_compression_etc2: bool,
+    texture_compression_astc_ldr: bool,
 }
 
 /// 物理 device が対応する機能のうち、作成で有効にするものを選ぶ。
@@ -512,6 +514,8 @@ fn enabled_features(supported: &vk::PhysicalDeviceFeatures) -> EnabledFeatures {
     EnabledFeatures {
         draw_indirect_first_instance: supported.draw_indirect_first_instance == vk::TRUE,
         texture_compression_bc: supported.texture_compression_bc == vk::TRUE,
+        texture_compression_etc2: supported.texture_compression_etc2 == vk::TRUE,
+        texture_compression_astc_ldr: supported.texture_compression_astc_ldr == vk::TRUE,
     }
 }
 
@@ -520,6 +524,8 @@ fn to_vk_features(enabled: EnabledFeatures) -> vk::PhysicalDeviceFeatures {
     vk::PhysicalDeviceFeatures {
         draw_indirect_first_instance: vk::Bool32::from(enabled.draw_indirect_first_instance),
         texture_compression_bc: vk::Bool32::from(enabled.texture_compression_bc),
+        texture_compression_etc2: vk::Bool32::from(enabled.texture_compression_etc2),
+        texture_compression_astc_ldr: vk::Bool32::from(enabled.texture_compression_astc_ldr),
         ..Default::default()
     }
 }
@@ -3294,7 +3300,8 @@ fn open_device(req: &DeviceRequest) -> Result<VulkanDevice, ContractError> {
     #[cfg(feature = "vulkan-shader-arith")]
     let device_info = shader_arith_chain.attach(device_info);
     // SAFETY: `device_info` と、それが指す `queue_infos`・`priorities`・`features` は呼び出しの間だけ
-    // 生きる局所の値。`features` の立てる欄（`drawIndirectFirstInstance`・`textureCompressionBC`）は、
+    // 生きる局所の値。`features` の立てる欄（`drawIndirectFirstInstance`・`textureCompressionBC`・`textureCompressionETC2`・
+    // `textureCompressionASTC_LDR`）は、
     // 同じ物理 device の `vkGetPhysicalDeviceFeatures` の結果で真の欄に限る（物理 device が対応する機能の部分集合）。
     // `family` は上の読み取りで得た添字で、その家族の queue 数は 1 以上。層は無い。
     // 拡張は、feature `vulkan-shader-arith` のビルドで float の atomic の加算を有効にするときだけ、静的な名前 1 つ（局所の列）。
@@ -4849,11 +4856,17 @@ mod tests {
         assert!(!enabled_features(&off).draw_indirect_first_instance);
         assert!(!enabled_features(&on).texture_compression_bc);
         assert!(!enabled_features(&off).texture_compression_bc);
+        assert!(!enabled_features(&on).texture_compression_etc2);
+        assert!(!enabled_features(&on).texture_compression_astc_ldr);
+        assert!(!enabled_features(&off).texture_compression_etc2);
+        assert!(!enabled_features(&off).texture_compression_astc_ldr);
         let bc_on = vk::PhysicalDeviceFeatures {
             texture_compression_bc: vk::TRUE,
             ..Default::default()
         };
         assert!(enabled_features(&bc_on).texture_compression_bc);
+        assert!(!enabled_features(&bc_on).texture_compression_etc2);
+        assert!(!enabled_features(&bc_on).texture_compression_astc_ldr);
         assert!(!enabled_features(&bc_on).draw_indirect_first_instance);
         assert_eq!(
             to_vk_features(enabled_features(&bc_on)).texture_compression_bc,
@@ -5096,6 +5109,93 @@ mod tests {
         }
     }
 
+    /// 3 つの圧縮形式の機能を同じ値にした組。
+    fn all_compression(on: bool) -> format_query::CompressionFeatures {
+        format_query::CompressionFeatures {
+            bc: on,
+            etc2: on,
+            astc_ldr: on,
+        }
+    }
+
+    /// ETC2・EAC の行と ASTC の LDR の行は、それぞれ自分の機能の真偽だけで決まる。
+    #[test]
+    fn capability_of_returns_etc2_and_astc_ldr_values_from_their_features() {
+        use format_query::CompressionKind as K;
+        let s2: QueryTriple = (
+            CapabilityLevel::S2,
+            None,
+            Some(CapabilityEvidence::RuntimeApi),
+        );
+        let no: QueryTriple = (
+            CapabilityLevel::Unsupported,
+            Some(UnsupportedReason::NotSupported),
+            Some(CapabilityEvidence::RuntimeApi),
+        );
+        let s0: QueryTriple = (CapabilityLevel::S0, None, None);
+        let s = snapshots().into_iter().flatten().next().expect("snapshot");
+        let (mut etc2_rows, mut astc_rows) = (0, 0);
+        for mask in 0..4u8 {
+            let compression = Some(format_query::CompressionFeatures {
+                bc: false,
+                etc2: mask & 1 != 0,
+                astc_ldr: mask & 2 != 0,
+            });
+            let snap = CapabilitySnapshot { compression, ..s };
+            let none = CapabilitySnapshot {
+                compression: None,
+                ..s
+            };
+            for row in &format_query::TEXTURE_FORMAT_TABLE {
+                let on = match row.rule {
+                    format_query::FormatRule::Compression(K::Etc2) => mask & 1 != 0,
+                    format_query::FormatRule::Compression(K::AstcLdr) => mask & 2 != 0,
+                    _ => continue,
+                };
+                assert_eq!(
+                    triple(vulkan_capability_of(Some(&snap), row.feature)),
+                    if on { s2 } else { no }
+                );
+                assert_eq!(triple(vulkan_capability_of(Some(&none), row.feature)), s0);
+                if mask == 0 {
+                    match row.rule {
+                        format_query::FormatRule::Compression(K::Etc2) => etc2_rows += 1,
+                        _ => astc_rows += 1,
+                    }
+                }
+            }
+        }
+        assert_eq!((etc2_rows, astc_rows), (10, 28));
+    }
+
+    /// 物理 device の ETC2・ASTC の LDR の機能の 4 通りで、有効にする欄が物理 device の値に従う。
+    #[test]
+    fn enabled_features_follow_etc2_and_astc_ldr_support() {
+        for etc2 in [false, true] {
+            for astc_ldr in [false, true] {
+                let supported = vk::PhysicalDeviceFeatures {
+                    texture_compression_etc2: vk::Bool32::from(etc2),
+                    texture_compression_astc_ldr: vk::Bool32::from(astc_ldr),
+                    ..Default::default()
+                };
+                let enabled = enabled_features(&supported);
+                assert_eq!(enabled.texture_compression_etc2, etc2);
+                assert_eq!(enabled.texture_compression_astc_ldr, astc_ldr);
+                assert!(!enabled.texture_compression_bc);
+                assert!(!enabled.draw_indirect_first_instance);
+                let written = to_vk_features(enabled);
+                assert_eq!(written.texture_compression_etc2, vk::Bool32::from(etc2));
+                assert_eq!(
+                    written.texture_compression_astc_ldr,
+                    vk::Bool32::from(astc_ldr)
+                );
+                assert_eq!(written.texture_compression_bc, vk::FALSE);
+                assert_eq!(written.draw_indirect_first_instance, vk::FALSE);
+                assert_eq!(written.robust_buffer_access, vk::FALSE);
+            }
+        }
+    }
+
     /// BC 系の行は物理 device の機能の真偽だけで決まり、形式の捕捉に影響されない。
     #[test]
     fn capability_of_returns_the_bc_values_from_the_compression_feature() {
@@ -5116,15 +5216,19 @@ mod tests {
                 let base = with_format_capture(&s, flags);
                 for (compression, expected) in [
                     (None, s0),
-                    (Some(format_query::CompressionFeatures { bc: true }), s2),
-                    (Some(format_query::CompressionFeatures { bc: false }), no),
+                    (Some(all_compression(true)), s2),
+                    (Some(all_compression(false)), no),
                 ] {
                     let snap = CapabilitySnapshot {
                         compression,
                         ..base
                     };
                     for row in &format_query::TEXTURE_FORMAT_TABLE {
-                        if matches!(row.rule, format_query::FormatRule::Compression(_)) {
+                        if row.rule
+                            == format_query::FormatRule::Compression(
+                                format_query::CompressionKind::Bc,
+                            )
+                        {
                             assert_eq!(
                                 triple(vulkan_capability_of(Some(&snap), row.feature)),
                                 expected
@@ -5199,8 +5303,8 @@ mod tests {
                 };
                 for compression in [
                     None,
-                    Some(format_query::CompressionFeatures { bc: true }),
-                    Some(format_query::CompressionFeatures { bc: false }),
+                    Some(all_compression(true)),
+                    Some(all_compression(false)),
                 ] {
                     let snap = CapabilitySnapshot {
                         compression,
@@ -5252,8 +5356,8 @@ mod tests {
                     vk::Bool32::from(first_instance)
                 );
                 assert_eq!(written.texture_compression_bc, vk::Bool32::from(bc));
-                assert_eq!(written.texture_compression_etc2, vk::FALSE);
-                assert_eq!(written.texture_compression_astc_ldr, vk::FALSE);
+                assert_eq!(written.texture_compression_etc2, vk::TRUE);
+                assert_eq!(written.texture_compression_astc_ldr, vk::TRUE);
                 assert_eq!(written.robust_buffer_access, vk::FALSE);
                 assert_eq!(written.geometry_shader, vk::FALSE);
             }
