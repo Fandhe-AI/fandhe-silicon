@@ -56,9 +56,71 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics --test 
 
 device に触らない 1 本が通り、device の要る 2 本が `ignored` で数えられる（観測: どちらも `1 passed; 0 failed; 2 ignored`）。device の要る 2 本を流すときは `-- --ignored` を付ける。
 
+## 完了の条件の確かめ（3/3）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-168。ポインタのみ）。
+
+時点のコミット: `931025d1`（`docs/spec` の gitlink は `c668517fef0b495bb417db26c37e8dff1aaa0556`）
+
+| # | 確かめ | コマンド | 結果 |
+| - | ------ | -------- | ---- |
+| 1 | 拒否の試験 | `cargo test -p fandhe-silicon-contract --features backend-vulkan --test backend_vulkan_profiles` | `running 3 tests`、`1 passed; 0 failed; 2 ignored` |
+| 2 | `graphics` を付けたビルド | `cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics --test backend_vulkan_profiles` | (1) と同じ |
+| 3 | 一覧の外の ID | `cargo test -p fandhe-silicon-contract --features backend-vulkan --lib ids_outside_the_key_list_are_unlisted` | `1 passed; 0 failed; 0 ignored` |
+| 4 | 既存の request の試験 | `cargo test -p fandhe-silicon-contract --features backend-vulkan --test backend_vulkan_request` | `5 passed; 0 failed; 0 ignored` |
+| 5 | device の要る試験の宣言 | (1) の `ignored` の件数、`grep -c '^#\[ignore' crates/contract/tests/backend_vulkan_profiles.rs` | どちらも 2。`--ignored` は付けていない |
+| 6 | 組のビルド | `make build-profiles` | 終了コード 0 |
+| 7 | 公開 API | `make public-api-sdk-check`、`make public-api-check` | `sdk_type_refs_total=0` を含む `record:` の行と `ok:` の行が出る。`make public-api-check` は終了コード 0 |
+| 8 | unsafe・依存 | `cargo test -p fandhe-silicon-contract --test backend_vulkan_unsafe_count`、`make deps-check`、1/3 の squash `45ab6046` と 2/3 の squash `47a4ace2` それぞれの `Cargo.lock`・`deps-approved.toml`・`crates/contract/tests/backend_vulkan_unsafe_count.rs` の差 | `1 passed; 0 failed`。`[deps-check.sh] ok: ...` の行が出る。差はどちらも空。`crates/contract/Cargo.toml` の差は `45ab6046` が `[[test]]` の `backend_vulkan_profiles` の 1 節だけ、`47a4ace2` は空 |
+| 9 | CI | `gh run view 48893432845 --json status,conclusion,headSha,jobs` | conclusion は `success`。headSha は `fbd4212b2e278884e69863095a32aaf33dd0b792` で、2/3 の squash `47a4ace2` を祖先に持つ（`git merge-base --is-ancestor`）。`make verify (fmt + clippy + test)`・`make verify + build-profiles (macos-latest)`・`make deny (cargo-deny)` の conclusion は `success` |
+
+(1) の出力（該当の行）。
+
+```text
+running 3 tests
+test result: ok. 1 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 0.00s
+```
+
+(2) の出力（該当の行）。
+
+```text
+running 3 tests
+test result: ok. 1 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 0.00s
+```
+
+(3) の出力（該当の行）。
+
+```text
+running 1 test
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 281 filtered out; finished in 0.00s
+```
+
+(4) の出力（該当の行）。
+
+```text
+running 5 tests
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+```
+
+(7) の出力（該当の行）。
+
+```text
+record: commit=931025d16fe58e305f34a8acdb3d6bfc3ff06f68 documents=10 public_items_total=16009 sdk_type_refs_total=0 sdk_other_refs_total=0 common_declared_deps=0 common_chip_deps=0
+ok: 10 public API document(s) checked, common crate dependencies checked, no chip SDK references
+```
+
+(8) の出力（該当の行）。
+
+```text
+running 1 test
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+[deps-check.sh] ok: all dependency requirements are pinned to =x.y.z and match deps-approved.toml
+```
+
 ## 段
 
 | 段 | 内容 | Issue |
 | -- | ---- | ----- |
 | 1/3 | `CpuOnly` の所有形態ごとの拒否の試験と頁を足す | #13641 |
 | 2/3 | device の要る試験を ignore 付きで足す | #13643 |
+| 3/3 | 完了の条件の確かめ | #13644 |
