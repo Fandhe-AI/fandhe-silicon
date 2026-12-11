@@ -1217,9 +1217,16 @@ struct AssemblyMarks {
     render: usize,
 }
 
+/// `i` が `::` で始まり、そのあと空白とコメントをはさんで `<` が続くか。`::` の中の 2 つの `:` の間は詰める。
+fn is_turbofish(s: &[u8], i: usize) -> bool {
+    s.get(i) == Some(&b':')
+        && s.get(i + 1) == Some(&b':')
+        && s.get(skip_ws_and_comments(s, i + 2)) == Some(&b'<')
+}
+
 /// ソースのバイト列で 3 種の印を数える。panic しない。
 /// `format`・`concat` は識別子のあとに（空白をはさんで）`!` が続き、その次が `=` でないとき。
-/// `render_` で始まる識別子は、あとに `(` か `::<` が続き、直前の語が `fn` でないとき。
+/// `render_` で始まる識別子は、あとに `(` か `::<`（`::` と `<` の間の空白・コメントは読み飛ばす）が続き、直前の語が `fn` でないとき。
 fn count_assembly_marks(source: &[u8]) -> AssemblyMarks {
     let s = source;
     let mut marks = AssemblyMarks::default();
@@ -1263,7 +1270,7 @@ fn count_assembly_marks(source: &[u8]) -> AssemblyMarks {
                 marks.concat += 1;
             } else if word.starts_with(b"render_")
                 && !after_fn
-                && (s.get(next) == Some(&b'(') || s[next.min(s.len())..].starts_with(b"::<"))
+                && (s.get(next) == Some(&b'(') || is_turbofish(s, next))
             {
                 marks.render += 1;
             }
@@ -2639,8 +2646,9 @@ const C: &str = r"c";
     #[test]
     fn marks_see_through_comments_before_the_next_token() {
         let src = b"let a = format /* c */!(\"x\"); let b = concat // c\n!(\"y\");\n\
-                    let c = render_x /* c */(1); let d = render_y /* c */::<T>(2);";
-        assert_eq!(count_assembly_marks(src), marks(1, 1, 2));
+                    let c = render_x /* c */(1); let d = render_y /* c */::<T>(2);\
+                    let e = render_p:: <T>(3); let f = render_q::/* c */<T>(4);";
+        assert_eq!(count_assembly_marks(src), marks(1, 1, 4));
     }
 
     #[test]
