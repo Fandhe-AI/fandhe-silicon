@@ -504,12 +504,14 @@ fn select_queue_family(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct EnabledFeatures {
     draw_indirect_first_instance: bool,
+    texture_compression_bc: bool,
 }
 
 /// 物理 device が対応する機能のうち、作成で有効にするものを選ぶ。
 fn enabled_features(supported: &vk::PhysicalDeviceFeatures) -> EnabledFeatures {
     EnabledFeatures {
         draw_indirect_first_instance: supported.draw_indirect_first_instance == vk::TRUE,
+        texture_compression_bc: supported.texture_compression_bc == vk::TRUE,
     }
 }
 
@@ -517,6 +519,7 @@ fn enabled_features(supported: &vk::PhysicalDeviceFeatures) -> EnabledFeatures {
 fn to_vk_features(enabled: EnabledFeatures) -> vk::PhysicalDeviceFeatures {
     vk::PhysicalDeviceFeatures {
         draw_indirect_first_instance: vk::Bool32::from(enabled.draw_indirect_first_instance),
+        texture_compression_bc: vk::Bool32::from(enabled.texture_compression_bc),
         ..Default::default()
     }
 }
@@ -622,6 +625,8 @@ struct CapabilitySnapshot {
     subgroup: Option<SubgroupSnapshot>,
     /// 形式特性。版が 1.1 未満で読まなかったときは `None`。
     formats: Option<format_query::FormatSnapshot>,
+    /// 物理 device の圧縮形式の機能。`request` で `vkGetPhysicalDeviceFeatures` の結果から入れる。
+    compression: Option<format_query::CompressionFeatures>,
 }
 
 /// 能力の捕捉を作る純粋な部分。`instance_version` は `instance_api_version` の結果。
@@ -637,6 +642,7 @@ fn capture_capabilities(
         api_version,
         subgroup: api_version_at_least_1_1(api_version).then(read_subgroup),
         formats: None,
+        compression: None,
     }
 }
 
@@ -775,9 +781,11 @@ fn vulkan_capability_of(
             snapshot.is_some_and(|s| api_version_at_least_1_3(s.api_version)),
         );
     }
-    if let Some(q) =
-        format_query::format_query_of(snapshot.and_then(|s| s.formats.as_ref()), feature)
-    {
+    if let Some(q) = format_query::format_query_of(
+        snapshot.and_then(|s| s.formats.as_ref()),
+        snapshot.and_then(|s| s.compression),
+        feature,
+    ) {
         return q;
     }
     let table: &[FeatureRow<VulkanRule>] = if find_row(&VULKAN_FEATURE_TABLE, feature).is_some() {
@@ -3230,6 +3238,10 @@ fn open_device(req: &DeviceRequest) -> Result<VulkanDevice, ContractError> {
     // SAFETY: `physical` はこの instance の物理 device。
     let supported = unsafe { native.instance.get_physical_device_features(physical) };
     let features = to_vk_features(enabled_features(&supported));
+    let capabilities = capabilities.map(|captured| CapabilitySnapshot {
+        compression: Some(format_query::compression_features_of(&supported)),
+        ..captured
+    });
 
     let priorities = [1.0_f32];
     let queue_infos = [vk::DeviceQueueCreateInfo::default()
@@ -3282,7 +3294,9 @@ fn open_device(req: &DeviceRequest) -> Result<VulkanDevice, ContractError> {
     #[cfg(feature = "vulkan-shader-arith")]
     let device_info = shader_arith_chain.attach(device_info);
     // SAFETY: `device_info` と、それが指す `queue_infos`・`priorities`・`features` は呼び出しの間だけ
-    // 生きる局所の値。`family` は上の読み取りで得た添字で、その家族の queue 数は 1 以上。層は無い。
+    // 生きる局所の値。`features` の立てる欄（`drawIndirectFirstInstance`・`textureCompressionBC`）は、
+    // 同じ物理 device の `vkGetPhysicalDeviceFeatures` の結果で真の欄に限る（物理 device が対応する機能の部分集合）。
+    // `family` は上の読み取りで得た添字で、その家族の queue 数は 1 以上。層は無い。
     // 拡張は、feature `vulkan-shader-arith` のビルドで float の atomic の加算を有効にするときだけ、静的な名前 1 つ（局所の列）。
     // feature `fault-injection` のビルドで門を張れる device（実効の版が 1.2 以上で機能がある）では、`pNext` に
     // `VkPhysicalDeviceTimelineSemaphoreFeatures`（1.2 core）が入り、これも呼び出しの間だけ生きる局所の値。
@@ -4833,6 +4847,22 @@ mod tests {
         let off = vk::PhysicalDeviceFeatures::default();
         assert!(enabled_features(&on).draw_indirect_first_instance);
         assert!(!enabled_features(&off).draw_indirect_first_instance);
+        assert!(!enabled_features(&on).texture_compression_bc);
+        assert!(!enabled_features(&off).texture_compression_bc);
+        let bc_on = vk::PhysicalDeviceFeatures {
+            texture_compression_bc: vk::TRUE,
+            ..Default::default()
+        };
+        assert!(enabled_features(&bc_on).texture_compression_bc);
+        assert!(!enabled_features(&bc_on).draw_indirect_first_instance);
+        assert_eq!(
+            to_vk_features(enabled_features(&bc_on)).texture_compression_bc,
+            vk::TRUE
+        );
+        assert_eq!(
+            to_vk_features(enabled_features(&bc_on)).draw_indirect_first_instance,
+            vk::FALSE
+        );
 
         let written = to_vk_features(enabled_features(&on));
         assert_eq!(written.draw_indirect_first_instance, vk::TRUE);
@@ -4841,6 +4871,7 @@ mod tests {
         assert_eq!(written.shader_float64, vk::FALSE);
         let none = to_vk_features(enabled_features(&off));
         assert_eq!(none.draw_indirect_first_instance, vk::FALSE);
+        assert_eq!(none.texture_compression_bc, vk::FALSE);
     }
 
     #[test]
@@ -4944,6 +4975,7 @@ mod tests {
             api_version,
             subgroup,
             formats: None,
+            compression: None,
         }
     }
 
@@ -5051,6 +5083,9 @@ mod tests {
             for (flags, expected) in states {
                 let snap = with_format_capture(&s, flags);
                 for row in &format_query::TEXTURE_FORMAT_TABLE {
+                    if !matches!(row.rule, format_query::FormatRule::SampledImage { .. }) {
+                        continue;
+                    }
                     assert_eq!(
                         triple(vulkan_capability_of(Some(&snap), row.feature)),
                         expected
@@ -5058,6 +5093,52 @@ mod tests {
                     assert_eq!(triple(vulkan_capability_of(None, row.feature)), s0);
                 }
             }
+        }
+    }
+
+    /// BC 系の行は物理 device の機能の真偽だけで決まり、形式の捕捉に影響されない。
+    #[test]
+    fn capability_of_returns_the_bc_values_from_the_compression_feature() {
+        let s0: QueryTriple = (CapabilityLevel::S0, None, None);
+        let s2: QueryTriple = (
+            CapabilityLevel::S2,
+            None,
+            Some(CapabilityEvidence::RuntimeApi),
+        );
+        let no: QueryTriple = (
+            CapabilityLevel::Unsupported,
+            Some(UnsupportedReason::NotSupported),
+            Some(CapabilityEvidence::RuntimeApi),
+        );
+        let mut checked = 0;
+        for s in snapshots().into_iter().flatten() {
+            for flags in [None, Some(vk::FormatFeatureFlags::SAMPLED_IMAGE)] {
+                let base = with_format_capture(&s, flags);
+                for (compression, expected) in [
+                    (None, s0),
+                    (Some(format_query::CompressionFeatures { bc: true }), s2),
+                    (Some(format_query::CompressionFeatures { bc: false }), no),
+                ] {
+                    let snap = CapabilitySnapshot {
+                        compression,
+                        ..base
+                    };
+                    for row in &format_query::TEXTURE_FORMAT_TABLE {
+                        if matches!(row.rule, format_query::FormatRule::Compression(_)) {
+                            assert_eq!(
+                                triple(vulkan_capability_of(Some(&snap), row.feature)),
+                                expected
+                            );
+                            checked += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(checked % 14, 0);
+        assert!(checked > 0);
+        for row in &format_query::TEXTURE_FORMAT_TABLE {
+            assert_eq!(triple(vulkan_capability_of(None, row.feature)), s0);
         }
     }
 
@@ -5726,13 +5807,14 @@ mod tests {
                 "{key:?}"
             );
             assert!(
-                format_query::format_query_of(None, key).is_none(),
+                format_query::format_query_of(None, None, key).is_none(),
                 "{key:?}"
             );
             for (i, s) in webgpu_port_captures().iter().enumerate() {
                 let formats = s.as_ref().and_then(|s| s.formats.as_ref());
+                let compression = s.as_ref().and_then(|s| s.compression);
                 assert!(
-                    format_query::format_query_of(formats, key).is_none(),
+                    format_query::format_query_of(formats, compression, key).is_none(),
                     "{key:?} #{i}"
                 );
             }
