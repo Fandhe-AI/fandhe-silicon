@@ -2013,7 +2013,7 @@ mod device {
             let Some(compute) = device.compute() else {
                 panic!("the device has no compute port");
             };
-            let mut failed: Vec<&str> = Vec::new();
+            let mut failed: Vec<usize> = Vec::new();
             for (index, m) in matched.iter().enumerate() {
                 if m.group != LiteralGroup::Main {
                     continue;
@@ -2064,15 +2064,19 @@ mod device {
                 };
                 println!("{}", format_literal_line(&line));
                 if pipeline != PipelineOutcome::Ok {
-                    failed.push(m.name.as_str());
+                    failed.push(index + 1);
                 }
             }
             println!("{}", format_group_counts(&count_groups(&matched)));
             assert!(
                 failed.is_empty(),
-                "main-group literals without a PTX pipeline: count={} names={}",
+                "main-group literals without a PTX pipeline: count={} serials={}",
                 failed.len(),
-                failed.join(",")
+                failed
+                    .iter()
+                    .map(usize::to_string)
+                    .collect::<Vec<_>>()
+                    .join(",")
             );
         });
     }
