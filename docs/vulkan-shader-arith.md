@@ -13,7 +13,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | ---- | ---- | -------- |
 | feature | `crates/contract/Cargo.toml` の `vulkan-shader-arith = ["backend-vulkan"]` | `feature_default_scope.rs` |
 | 選び方 | `crates/contract/src/backend_vulkan/shader_arith.rs` の `select`（純粋な関数）。有効にする項目の表は同ファイルの `ITEMS` | 同ファイルの試験 |
-| 下位の呼び出し | 同ファイルの `select_for`。`unsafe` はこの中の 2 ブロックだけ | `cargo test -p fandhe-silicon-contract --test backend_vulkan_unsafe_count` |
+| 下位の呼び出し | 同ファイルの `select_for`。拡張の一覧と機能の鎖の読みは `backend_vulkan/physical_features.rs` の関数を呼ぶ（`unsafe` はそちらにある） | `cargo test -p fandhe-silicon-contract --test backend_vulkan_unsafe_count` |
 | 作成の鎖 | 同ファイルの `CreateChain`（`new`・`attach`） | 同ファイルの試験 |
 | 組み込み | `backend_vulkan.rs` の `open_device`。feature の裏だけ | 同ファイル |
 | 試験用の欄 | `VulkanDevice` の `shader_arith`（試験のビルドと feature の下だけ。公開の口は無い） | 同ファイル |

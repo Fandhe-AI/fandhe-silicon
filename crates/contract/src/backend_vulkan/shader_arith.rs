@@ -4,13 +4,12 @@
 //! 物理 device の対応を request ごとに 1 回だけ読み、対応する機能だけを互いに独立に有効にする。
 //! 対応しない機能があっても作成は失敗させない。有効にする組は個別の構造体を `pNext` へつないで渡す。
 
-use std::ffi::c_char;
-
 use ash::vk;
 
-use super::{
-    ContractError, api_version_at_least_1_1, effective_api_version, version_parts, vk_failure,
+use super::physical_features::{
+    Features2Plan, api_version_at_least_1_2, device_extensions, has_extension, read_features2,
 };
+use super::{ContractError, api_version_at_least_1_1, effective_api_version, vk_failure};
 
 /// 有効にする機能の組。3 つはそれぞれ独立に決まる。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -82,18 +81,9 @@ pub(super) struct ShaderArithSelection {
     pub(super) enabled: ShaderArithFeatures,
 }
 
-/// 版が 1.2 以上か。variant が 0 以外は偽。
-fn api_version_at_least_1_2(v: u32) -> bool {
-    let (variant, major, minor, _) = version_parts(v);
-    variant == 0 && (major, minor) >= (1, 2)
-}
-
 /// 拡張の一覧に `VK_EXT_shader_atomic_float` があるか。NUL で終わらない名前の項目は無いものとして扱う。
 fn lists_atomic_float(props: &[vk::ExtensionProperties]) -> bool {
-    props.iter().any(|p| {
-        p.extension_name_as_c_str()
-            .is_ok_and(|name| name == vk::EXT_SHADER_ATOMIC_FLOAT_NAME)
-    })
+    has_extension(props, vk::EXT_SHADER_ATOMIC_FLOAT_NAME)
 }
 
 /// 有効にする組を選ぶ純粋な部分。`list_extensions` は実効の版が 1.1 以上のときだけ 1 回呼び、
@@ -141,47 +131,35 @@ pub(super) fn select_for(
     select(
         instance_version,
         physical_version,
-        || {
-            // SAFETY: `instance` は生きている instance、`physical` はその instance が列挙した物理 device。
-            // 層の指定は無い（null）ので、拡張の一覧は device 全体のものを返す。実効の版が 1.1 以上のときだけ呼ぶ。
-            let props = unsafe { instance.enumerate_device_extension_properties(physical) }?;
-            Ok(lists_atomic_float(&props))
-        },
+        || Ok(lists_atomic_float(&device_extensions(instance, physical)?)),
         |plan| {
-            let mut f16 = vk::PhysicalDeviceShaderFloat16Int8Features::default();
-            let mut storage = vk::PhysicalDevice16BitStorageFeatures::default();
-            let mut atomic = vk::PhysicalDeviceShaderAtomicFloatFeaturesEXT::default();
-            let mut features2 = vk::PhysicalDeviceFeatures2::default();
-            if plan.f16 {
-                features2 = features2.push_next(&mut f16).push_next(&mut storage);
-            }
-            if plan.atomic {
-                features2 = features2.push_next(&mut atomic);
-            }
-            // SAFETY: `instance` は生きている instance、`physical` はその instance が列挙した物理 device。
-            // 実効の版が 1.1 以上のときだけ呼ぶので、1.1 core の関数を拡張なしで使える。1.2 core の 2 つの構造体は
-            // 実効の版が 1.2 以上のとき、拡張の構造体は一覧で拡張を確かめた後にだけ `pNext` へつなぐ。
-            // `features2` と鎖の構造体は呼び出しの間だけ生きる局所の値で、つなげる型は ash の `push_next` が型で縛る。
-            // 書き込む先は `features2` とつないだ構造体だけ。
-            unsafe { instance.get_physical_device_features2(physical, &mut features2) };
+            let version = effective_api_version(instance_version, physical_version);
+            let read = read_features2(
+                instance,
+                physical,
+                version,
+                Features2Plan {
+                    float16_int8: plan.f16,
+                    storage_16bit: plan.f16,
+                    atomic_float: plan.atomic,
+                    ..Features2Plan::default()
+                },
+            );
             SupportSnapshot {
-                shader_float16: plan.f16 && f16.shader_float16 == vk::TRUE,
-                storage_buffer_16bit_access: plan.f16
-                    && storage.storage_buffer16_bit_access == vk::TRUE,
-                shader_buffer_float32_atomic_add: plan.atomic
-                    && atomic.shader_buffer_float32_atomic_add == vk::TRUE,
+                shader_float16: read.shader_float16,
+                storage_buffer_16bit_access: read.storage_buffer_16bit_access,
+                shader_buffer_float32_atomic_add: read.shader_buffer_float32_atomic_add,
             }
         },
     )
 }
 
-/// device の作成の `pNext` の鎖と拡張名の列を持つ局所の値。`create_device` の呼び出しの間だけ生かす。
+/// device の作成の `pNext` の鎖を持つ局所の値。拡張名の列は持たず、`open_device` の `device_extension_names` が 1 か所で組む。`create_device` の呼び出しの間だけ生かす。
 /// 有効にする欄だけを真にし、ほかの欄は既定の値（偽）のままにする。
 pub(super) struct CreateChain {
     storage_16bit: Option<vk::PhysicalDevice16BitStorageFeatures<'static>>,
     float16: Option<vk::PhysicalDeviceShaderFloat16Int8Features<'static>>,
     atomic_float: Option<vk::PhysicalDeviceShaderAtomicFloatFeaturesEXT<'static>>,
-    extension_names: Vec<*const c_char>,
 }
 
 impl CreateChain {
@@ -198,15 +176,10 @@ impl CreateChain {
                 vk::PhysicalDeviceShaderAtomicFloatFeaturesEXT::default()
                     .shader_buffer_float32_atomic_add(true)
             }),
-            extension_names: if enabled.shader_buffer_float32_atomic_add {
-                vec![vk::EXT_SHADER_ATOMIC_FLOAT_NAME.as_ptr()]
-            } else {
-                Vec::new()
-            },
         }
     }
 
-    /// 持っている構造体だけを `info` の `pNext` へつなぐ。拡張名は atomic の加算を有効にするときだけ設定する。
+    /// 持っている構造体だけを `info` の `pNext` へつなぐ。拡張名は設定しない。
     pub(super) fn attach<'a>(
         &'a mut self,
         mut info: vk::DeviceCreateInfo<'a>,
@@ -215,7 +188,6 @@ impl CreateChain {
             storage_16bit,
             float16,
             atomic_float,
-            extension_names,
         } = self;
         if let Some(s) = storage_16bit {
             info = info.push_next(s);
@@ -224,7 +196,7 @@ impl CreateChain {
             info = info.push_next(s);
         }
         if let Some(s) = atomic_float {
-            info = info.push_next(s).enabled_extension_names(extension_names);
+            info = info.push_next(s);
         }
         info
     }
@@ -426,10 +398,9 @@ mod tests {
             let features = vk::PhysicalDeviceFeatures::default();
             let features_ptr = std::ptr::from_ref(&features);
             let info = chain.attach(vk::DeviceCreateInfo::default().enabled_features(&features));
-            let (root, count, names, pef) = (
+            let (root, count, pef) = (
                 info.p_next,
                 info.enabled_extension_count,
-                info.pp_enabled_extension_names,
                 info.p_enabled_features,
             );
             let mut want = Vec::new();
@@ -445,17 +416,8 @@ mod tests {
             assert_eq!(walk(root, &chain, None), want, "{enabled:?}");
             assert_eq!(root.is_null(), want.is_empty());
             assert_eq!(pef, features_ptr);
-            if enabled.shader_buffer_float32_atomic_add {
-                assert_eq!(count, 1);
-                assert_eq!(names, chain.extension_names.as_ptr());
-                assert_eq!(
-                    chain.extension_names[0],
-                    vk::EXT_SHADER_ATOMIC_FLOAT_NAME.as_ptr()
-                );
-            } else {
-                assert_eq!(count, 0);
-                assert!(chain.extension_names.is_empty());
-            }
+            // 拡張名は `open_device` の `device_extension_names` が組むので、鎖は設定しない。
+            assert_eq!(count, 0);
             if let Some(s) = &chain.storage_16bit {
                 assert!(s.s_type == vk::StructureType::PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES);
             }

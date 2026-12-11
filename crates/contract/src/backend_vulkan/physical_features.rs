@@ -1,0 +1,207 @@
+//! 物理 device の拡張の一覧と `vkGetPhysicalDeviceFeatures2` の鎖の読み。
+//!
+//! 下位の呼び出しは、拡張の一覧の取得 1 か所と、機能の構造体の鎖の読み 1 か所だけにまとめる。
+//! 呼び出し側（timeline semaphore の門・`shader_arith`・ASTC の HDR の捕捉）は、読む範囲を渡して結果の値だけを受ける。
+
+use std::ffi::CStr;
+
+use ash::vk;
+
+use super::api_version_at_least_1_1;
+
+/// 版が 1.2 以上か。variant が 0 以外は偽。
+#[cfg(any(feature = "fault-injection", feature = "vulkan-shader-arith"))]
+pub(super) fn api_version_at_least_1_2(v: u32) -> bool {
+    let (variant, major, minor, _) = super::version_parts(v);
+    variant == 0 && (major, minor) >= (1, 2)
+}
+
+/// 拡張の一覧に `name` があるか。名前は完全一致で比べ、NUL で終わらない名前の項目は無いものとして扱う。
+pub(super) fn has_extension(props: &[vk::ExtensionProperties], name: &CStr) -> bool {
+    props
+        .iter()
+        .any(|p| p.extension_name_as_c_str().is_ok_and(|n| n == name))
+}
+
+/// 物理 device の拡張の一覧を取る。実効の版が 1.1 以上の門を通した後にだけ呼ぶ。
+pub(super) fn device_extensions(
+    instance: &ash::Instance,
+    physical: vk::PhysicalDevice,
+) -> Result<Vec<vk::ExtensionProperties>, vk::Result> {
+    // SAFETY: `instance` は生きている instance、`physical` はその instance が列挙した物理 device。
+    // 層の指定は無い（null）ので、拡張の一覧は device 全体のものを返す。呼び出し側が版の門を通した後だけ呼ぶ。
+    unsafe { instance.enumerate_device_extension_properties(physical) }
+}
+
+/// 読む範囲。立てた項目の構造体だけを鎖につなぐ。
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct Features2Plan {
+    /// `VkPhysicalDeviceTimelineSemaphoreFeatures`（実効の版が 1.2 以上のときだけ読む）。
+    #[cfg(feature = "fault-injection")]
+    pub(super) timeline_semaphore: bool,
+    /// `VkPhysicalDeviceShaderFloat16Int8Features`（実効の版が 1.2 以上のときだけ読む）。
+    #[cfg(feature = "vulkan-shader-arith")]
+    pub(super) float16_int8: bool,
+    /// `VkPhysicalDevice16BitStorageFeatures`（実効の版が 1.2 以上のときだけ読む）。
+    #[cfg(feature = "vulkan-shader-arith")]
+    pub(super) storage_16bit: bool,
+    /// `VkPhysicalDeviceShaderAtomicFloatFeaturesEXT`。拡張の一覧で確かめた後にだけ立てる。
+    #[cfg(feature = "vulkan-shader-arith")]
+    pub(super) atomic_float: bool,
+    /// `VkPhysicalDeviceTextureCompressionASTCHDRFeatures`。版が 1.3 以上、または拡張の一覧で確かめた後にだけ立てる。
+    pub(super) astc_hdr: bool,
+}
+
+impl Features2Plan {
+    /// ASTC の HDR の構造体だけを読む範囲。
+    pub(super) fn astc_hdr_only() -> Self {
+        Self {
+            #[cfg(feature = "fault-injection")]
+            timeline_semaphore: false,
+            #[cfg(feature = "vulkan-shader-arith")]
+            float16_int8: false,
+            #[cfg(feature = "vulkan-shader-arith")]
+            storage_16bit: false,
+            #[cfg(feature = "vulkan-shader-arith")]
+            atomic_float: false,
+            astc_hdr: true,
+        }
+    }
+
+    /// timeline semaphore の構造体だけを読む範囲。
+    #[cfg(feature = "fault-injection")]
+    pub(super) fn timeline_semaphore_only() -> Self {
+        Self {
+            timeline_semaphore: true,
+            #[cfg(feature = "vulkan-shader-arith")]
+            float16_int8: false,
+            #[cfg(feature = "vulkan-shader-arith")]
+            storage_16bit: false,
+            #[cfg(feature = "vulkan-shader-arith")]
+            atomic_float: false,
+            astc_hdr: false,
+        }
+    }
+}
+
+/// 読んだ値。読まなかった項目は偽。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct Features2Read {
+    #[cfg(feature = "fault-injection")]
+    pub(super) timeline_semaphore: bool,
+    #[cfg(feature = "vulkan-shader-arith")]
+    pub(super) shader_float16: bool,
+    #[cfg(feature = "vulkan-shader-arith")]
+    pub(super) storage_buffer_16bit_access: bool,
+    #[cfg(feature = "vulkan-shader-arith")]
+    pub(super) shader_buffer_float32_atomic_add: bool,
+    pub(super) texture_compression_astc_hdr: bool,
+}
+
+/// `plan` で立てた項目を 1 回の `vkGetPhysicalDeviceFeatures2` で読む。
+/// 実効の版が 1.1 未満なら何も呼ばず、1.2 core の項目は版が 1.2 未満なら落とす。
+/// 拡張に属する項目（`atomic_float`・`astc_hdr`）は、呼び出し側が門を通したときだけ立てる。
+/// 読む項目が無ければ呼ばない。
+pub(super) fn read_features2(
+    instance: &ash::Instance,
+    physical: vk::PhysicalDevice,
+    effective_version: u32,
+    plan: Features2Plan,
+) -> Features2Read {
+    let mut read = Features2Read::default();
+    if !api_version_at_least_1_1(effective_version) {
+        return read;
+    }
+    #[cfg(any(feature = "fault-injection", feature = "vulkan-shader-arith"))]
+    let core12 = api_version_at_least_1_2(effective_version);
+    let mut any = false;
+    let mut features2 = vk::PhysicalDeviceFeatures2::default();
+    #[cfg(feature = "fault-injection")]
+    let mut timeline = vk::PhysicalDeviceTimelineSemaphoreFeatures::default();
+    #[cfg(feature = "fault-injection")]
+    if plan.timeline_semaphore && core12 {
+        features2 = features2.push_next(&mut timeline);
+        any = true;
+    }
+    #[cfg(feature = "vulkan-shader-arith")]
+    let mut f16 = vk::PhysicalDeviceShaderFloat16Int8Features::default();
+    #[cfg(feature = "vulkan-shader-arith")]
+    let mut storage = vk::PhysicalDevice16BitStorageFeatures::default();
+    #[cfg(feature = "vulkan-shader-arith")]
+    let mut atomic = vk::PhysicalDeviceShaderAtomicFloatFeaturesEXT::default();
+    #[cfg(feature = "vulkan-shader-arith")]
+    {
+        if plan.float16_int8 && core12 {
+            features2 = features2.push_next(&mut f16);
+            any = true;
+        }
+        if plan.storage_16bit && core12 {
+            features2 = features2.push_next(&mut storage);
+            any = true;
+        }
+        if plan.atomic_float {
+            features2 = features2.push_next(&mut atomic);
+            any = true;
+        }
+    }
+    let mut hdr = vk::PhysicalDeviceTextureCompressionASTCHDRFeatures::default();
+    if plan.astc_hdr {
+        features2 = features2.push_next(&mut hdr);
+        any = true;
+    }
+    if !any {
+        return read;
+    }
+    // SAFETY: `instance` は生きている instance、`physical` はその instance が列挙した物理 device。
+    // 実効の版が 1.1 以上であることを上で確かめたので、1.1 core の関数を拡張なしで使える。1.2 core の構造体は
+    // 版が 1.2 以上のときだけ、拡張・1.3 に属する構造体は呼び出し側が確かめた後にだけ `pNext` へつなぐ。
+    // `features2` と鎖の構造体は呼び出しの間だけ生きる局所の値で、鎖は `features2` から始まる 1 本だけ
+    // （つなげる型は ash の `push_next` が型で縛る）。書き込む先は `features2` とつないだ構造体だけ。
+    unsafe { instance.get_physical_device_features2(physical, &mut features2) };
+    #[cfg(feature = "fault-injection")]
+    {
+        read.timeline_semaphore =
+            plan.timeline_semaphore && core12 && timeline.timeline_semaphore == vk::TRUE;
+    }
+    #[cfg(feature = "vulkan-shader-arith")]
+    {
+        read.shader_float16 = plan.float16_int8 && core12 && f16.shader_float16 == vk::TRUE;
+        read.storage_buffer_16bit_access =
+            plan.storage_16bit && core12 && storage.storage_buffer16_bit_access == vk::TRUE;
+        read.shader_buffer_float32_atomic_add =
+            plan.atomic_float && atomic.shader_buffer_float32_atomic_add == vk::TRUE;
+    }
+    read.texture_compression_astc_hdr =
+        plan.astc_hdr && hdr.texture_compression_astc_hdr == vk::TRUE;
+    read
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn named(n: &CStr) -> vk::ExtensionProperties {
+        vk::ExtensionProperties::default()
+            .extension_name(n)
+            .expect("short name")
+    }
+
+    #[test]
+    fn extension_lookup_is_exact() {
+        let name = c"VK_EXT_texture_compression_astc_hdr";
+        assert!(has_extension(
+            &[named(c"VK_KHR_swapchain"), named(name)],
+            name
+        ));
+        assert!(!has_extension(
+            &[named(c"VK_EXT_texture_compression_astc_hdr2")],
+            name
+        ));
+        assert!(!has_extension(&[], name));
+        let unterminated = vk::ExtensionProperties {
+            extension_name: [1; vk::MAX_EXTENSION_NAME_SIZE],
+            ..Default::default()
+        };
+        assert!(!has_extension(&[unterminated], name));
+    }
+}
