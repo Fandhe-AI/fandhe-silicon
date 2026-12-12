@@ -66,3 +66,58 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 - 一覧: `cargo test -p fandhe-silicon-contract --lib --features backend-metal,graphics texture_copy_device_tests -- --list`
 - Linux: `make darwin-clippy`
+
+## 完了の条件の確かめ（4/4）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-388。ポインタのみ）。
+
+時点のコミット: `7f7d488a`
+
+| # | 確かめ | コマンド | 結果 |
+| - | ------ | -------- | ---- |
+| 1 | 型と関数の所在 | `grep -n -E 'struct MetalCopyLocation\|fn texture_copy_location\|fn resolve_texture_copy\|mod texture_copy_(location\|resolve\|device)_tests' crates/contract/src/backend_metal.rs` | 下の (1) |
+| 2 | device に触らない試験（`backend-metal,graphics`） | `cargo test -p fandhe-silicon-contract --lib --features backend-metal,graphics texture_copy_resolve_tests` | 下の (2)、終了コード 0 |
+| 3 | 同（`--all-features`） | `cargo test -p fandhe-silicon-contract --lib --all-features texture_copy_resolve_tests` | 下の (3)、終了コード 0 |
+| 4 | macOS 向けの型検査（`texture_copy_location_tests` を含む） | `cargo clippy -p fandhe-silicon-contract --target aarch64-apple-darwin --all-targets --features backend-metal,graphics -- -D warnings`、`make darwin-clippy` | 2 つとも終了コード 0 |
+| 5 | device の要る試験の宣言の数 | module `texture_copy_device_tests` の範囲の `grep -cE '^\s*#\[ignore'` | 6（うち 1 本は feature `fault-injection` の下） |
+| 6 | unsafe の個数の試験 | `cargo test -p fandhe-silicon-contract --all-features --test backend_metal_unsafe_count` | 下の (6)、終了コード 0。`EXPECTED` は変えていない |
+| 7 | 依存と crates の差 | 1/4〜3/4 の変更ごとの `git diff --name-only <commit>^ <commit> -- Cargo.lock deps-approved.toml Cargo.toml 'crates/*/Cargo.toml'`、`make deps-check` | 差は 3 つとも 0 件、`make deps-check` は終了コード 0 |
+| 8 | CI | main の push の CI（run `48916557751`、headSha `57f57a6550a479e4d7dafebd31aa032fff46eb7a`。1/4〜3/4 の変更を祖先に持つ） | 全ジョブ success（`make verify + build-profiles (macos-latest)`・`hook script tests (macos-latest)` を含む） |
+
+(1)
+
+```text
+3394:fn resolve_texture_copy(
+4017:struct MetalCopyLocation {
+4033:fn texture_copy_location(
+5881:mod texture_copy_location_tests {
+6042:mod texture_copy_resolve_tests {
+32001:    mod texture_copy_device_tests {
+```
+
+(2)
+
+```text
+running 4 tests
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 519 filtered out
+```
+
+(3)
+
+```text
+running 4 tests
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 1994 filtered out
+```
+
+(6)
+
+```text
+running 1 test
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+```
+
+### 出力の読み方
+
+- `passed` は流した試験の数、`filtered out` は名前の絞りに合わなかった試験の数。
+- `texture_copy_location_tests`（8 本）は `target_os = "macos"` の中にあり、Linux では組まれない。macOS 向けの型検査（#4）で試験を含めて検査する。一覧は 1/4 の「試験」の行。
+- `texture_copy_device_tests` は `imp` の中の module で、`#[ignore` の数（#5）は宣言の数であり、実行の結果ではない。名前と流し方は 3/4 の節。
