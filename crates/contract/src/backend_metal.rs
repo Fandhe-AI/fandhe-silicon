@@ -133,6 +133,8 @@ use fandhe_silicon_core::render_target::RenderTargetHandle;
 use fandhe_silicon_core::texture::{
     TextureDescriptor, TextureDimension, TextureUsage, validate_texture_descriptor,
 };
+#[cfg(all(target_os = "macos", feature = "graphics"))]
+use fandhe_silicon_core::texture::{TextureHandle, TextureOrigin};
 #[cfg(feature = "graphics")]
 use fandhe_silicon_core::texture_format::TextureFormat;
 use fandhe_silicon_core::texture_format_key::{
@@ -172,6 +174,8 @@ use fandhe_silicon_core::texture_format_key::{
     TEXFORMAT_RGBA16_UNORM, TEXFORMAT_RGBA32_FLOAT, TEXFORMAT_RGBA32_SINT, TEXFORMAT_RGBA32_UINT,
     TEXFORMAT_STENCIL8,
 };
+#[cfg(all(target_os = "macos", feature = "graphics"))]
+use objc2_metal::MTLOrigin;
 
 /// 部分範囲 `[offset, offset + len)` を確保長 `allocation_len` に照らし、ホストの `usize` の組にして返す。
 ///
@@ -3984,6 +3988,76 @@ fn texture_plan(
     })
 }
 
+/// コピーの指定を Metal の値へ写した結果（TASK-388）。`texture_copy_location` が作る。
+#[cfg(all(target_os = "macos", feature = "graphics"))]
+#[cfg_attr(not(test), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct MetalCopyLocation {
+    /// mip の段。
+    level: usize,
+    /// 層（1 次元・2 次元は原点の z、3 次元は 0）。
+    slice: usize,
+    /// 原点（3 次元だけ z に原点の z を持つ。ほかは z が 0）。
+    origin: MTLOrigin,
+}
+
+/// コピーの指定（mip の段・原点）を Metal の level・slice・`MTLOrigin` へ写す（TASK-388）。device に触らない。
+/// 1 次元・2 次元は原点の z を slice に、3 次元は `MTLOrigin.z` に写す。
+/// 検査の順は mip の段・z・x・y。mip の段が段数以上、または原点が mip の段の大きさ
+/// （`max(1, v >> mip)`。1 次元の高さは 1、層は段によらない）以上なら `InvalidArgument` を返す。
+/// `u32::MAX` の欄でも panic せず、`usize` に収まらない値は切り詰めずに拒む。
+#[cfg(all(target_os = "macos", feature = "graphics"))]
+#[cfg_attr(not(test), allow(dead_code))]
+fn texture_copy_location(
+    texture: &TextureHandle,
+    mip_level: u32,
+    origin: TextureOrigin,
+) -> Result<MetalCopyLocation, ContractError> {
+    let invalid =
+        |msg: String| ContractError::InvalidArgument(format!("texture_copy_location: {msg}"));
+    let mips = texture.mip_level_count();
+    if mip_level >= mips {
+        return Err(invalid(format!(
+            "mip_level {mip_level} is not below mip_level_count {mips}"
+        )));
+    }
+    let extent = |v: u32| v.checked_shr(mip_level).unwrap_or(0).max(1);
+    let is_3d = texture.dimension() == TextureDimension::D3;
+    let is_1d = texture.dimension() == TextureDimension::D1;
+    let z_limit = if is_3d {
+        extent(texture.depth_or_array_layers())
+    } else {
+        texture.depth_or_array_layers()
+    };
+    let y_limit = if is_1d { 1 } else { extent(texture.height()) };
+    for (name, value, limit) in [
+        ("origin.z", origin.z, z_limit),
+        ("origin.x", origin.x, extent(texture.width())),
+        ("origin.y", origin.y, y_limit),
+    ] {
+        if value >= limit {
+            return Err(invalid(format!("{name} {value} is not below {limit}")));
+        }
+    }
+    let to_usize = |name: &str, v: u32| {
+        usize::try_from(v).map_err(|_| invalid(format!("{name} does not fit in usize: {v}")))
+    };
+    let (slice, z) = if is_3d {
+        (0, to_usize("origin.z", origin.z)?)
+    } else {
+        (to_usize("origin.z", origin.z)?, 0)
+    };
+    Ok(MetalCopyLocation {
+        level: to_usize("mip_level", mip_level)?,
+        slice,
+        origin: MTLOrigin {
+            x: to_usize("origin.x", origin.x)?,
+            y: to_usize("origin.y", origin.y)?,
+            z,
+        },
+    })
+}
+
 /// 描画の受け付けの部品（`check_draw_constants`・`check_draw_layout`・`check_attachment_formats`・`draw_request`）の単体試験。device に触らない。
 #[cfg(all(test, feature = "graphics"))]
 mod render_draw_tests {
@@ -5777,6 +5851,167 @@ mod texture_plan_tests {
             assert_eq!(texture_format_min_family(format), 1, "{format:?}");
             assert!(plan(format, bind, Some(1)).is_ok(), "{format:?}");
         }
+    }
+}
+
+/// コピーの指定の写し（`texture_copy_location`）の単体試験（TASK-388）。device に触らない。
+#[cfg(all(test, target_os = "macos", feature = "graphics"))]
+mod texture_copy_location_tests {
+    use super::*;
+    use fandhe_silicon_core::texture::{TextureCopySpec, TextureExtent};
+
+    fn handle(
+        dimension: TextureDimension,
+        w: u32,
+        h: u32,
+        layers: u32,
+        mips: u32,
+    ) -> TextureHandle {
+        let mut desc = TextureDescriptor::new(
+            dimension,
+            TextureExtent {
+                width: w,
+                height: h,
+                depth_or_array_layers: layers,
+            },
+            TextureFormat::Rgba8Unorm,
+            TextureUsage::empty(),
+        );
+        desc.mip_level_count = mips;
+        TextureHandle::__backend_new(1, 1, 1, &desc)
+    }
+
+    fn org(x: u32, y: u32, z: u32) -> TextureOrigin {
+        TextureOrigin { x, y, z }
+    }
+
+    fn loc(level: usize, slice: usize, x: usize, y: usize, z: usize) -> MetalCopyLocation {
+        MetalCopyLocation {
+            level,
+            slice,
+            origin: MTLOrigin { x, y, z },
+        }
+    }
+
+    fn rejected(r: Result<MetalCopyLocation, ContractError>, field: &str) {
+        match r {
+            Err(ContractError::InvalidArgument(m)) => {
+                assert!(m.starts_with("texture_copy_location:"), "{m}");
+                assert!(m.contains(field), "{m}");
+            }
+            other => panic!("expected InvalidArgument: {other:?}"),
+        }
+    }
+
+    // TEX-20
+    #[test]
+    fn whole_maps_to_level_zero_slice_zero_origin_zero() {
+        let h = handle(TextureDimension::D2, 8, 8, 1, 1);
+        let s = TextureCopySpec::whole(&h);
+        assert_eq!(
+            texture_copy_location(&h, s.mip_level, s.origin),
+            Ok(loc(0, 0, 0, 0, 0))
+        );
+    }
+
+    // TEX-20
+    #[test]
+    fn d2_mip_and_origin_map_to_level_and_origin() {
+        let h = handle(TextureDimension::D2, 8, 8, 1, 4);
+        assert_eq!(
+            texture_copy_location(&h, 1, org(3, 2, 0)),
+            Ok(loc(1, 0, 3, 2, 0))
+        );
+    }
+
+    // TEX-20
+    #[test]
+    fn d2_array_origin_z_maps_to_slice() {
+        let h = handle(TextureDimension::D2, 8, 8, 4, 1);
+        assert_eq!(
+            texture_copy_location(&h, 0, org(0, 0, 3)),
+            Ok(loc(0, 3, 0, 0, 0))
+        );
+    }
+
+    // TEX-20
+    #[test]
+    fn d3_origin_z_maps_to_origin_z() {
+        let h = handle(TextureDimension::D3, 8, 8, 8, 4);
+        assert_eq!(
+            texture_copy_location(&h, 1, org(1, 2, 3)),
+            Ok(loc(1, 0, 1, 2, 3))
+        );
+    }
+
+    // TEX-20
+    #[test]
+    fn d1_maps_x_and_z_and_rejects_nonzero_y() {
+        let h = handle(TextureDimension::D1, 8, 1, 2, 1);
+        assert_eq!(
+            texture_copy_location(&h, 0, org(5, 0, 1)),
+            Ok(loc(0, 1, 5, 0, 0))
+        );
+        rejected(texture_copy_location(&h, 0, org(0, 1, 0)), "origin.y");
+    }
+
+    // TEX-20
+    #[test]
+    fn out_of_range_fields_are_rejected_at_the_boundary() {
+        let h = handle(TextureDimension::D2, 8, 8, 4, 4);
+        assert!(texture_copy_location(&h, 3, org(0, 0, 0)).is_ok());
+        rejected(texture_copy_location(&h, 4, org(0, 0, 0)), "mip_level");
+        assert!(texture_copy_location(&h, 0, org(0, 0, 3)).is_ok());
+        rejected(texture_copy_location(&h, 0, org(0, 0, 4)), "origin.z");
+        // mip 1 の大きさは 4×4。
+        assert!(texture_copy_location(&h, 1, org(3, 3, 0)).is_ok());
+        rejected(texture_copy_location(&h, 1, org(4, 0, 0)), "origin.x");
+        rejected(texture_copy_location(&h, 1, org(0, 4, 0)), "origin.y");
+        let d3 = handle(TextureDimension::D3, 8, 8, 8, 4);
+        assert!(texture_copy_location(&d3, 1, org(0, 0, 3)).is_ok());
+        rejected(texture_copy_location(&d3, 1, org(0, 0, 4)), "origin.z");
+    }
+
+    // TEX-20
+    #[test]
+    fn u32_max_fields_do_not_panic() {
+        let max = u32::MAX;
+        for h in [
+            handle(TextureDimension::D2, 8, 8, 4, 4),
+            handle(TextureDimension::D3, 8, 8, 8, 4),
+        ] {
+            rejected(texture_copy_location(&h, max, org(0, 0, 0)), "mip_level");
+            rejected(texture_copy_location(&h, 0, org(max, 0, 0)), "origin.x");
+            rejected(texture_copy_location(&h, 0, org(0, max, 0)), "origin.y");
+            rejected(texture_copy_location(&h, 0, org(0, 0, max)), "origin.z");
+            assert!(texture_copy_location(&h, max, org(max, max, max)).is_err());
+        }
+        let many = handle(TextureDimension::D2, 8, 8, 1, max);
+        rejected(texture_copy_location(&many, 40, org(1, 0, 0)), "origin.x");
+    }
+
+    // TEX-20
+    #[test]
+    fn same_descriptor_gives_same_location() {
+        let a = handle(TextureDimension::D3, 8, 8, 8, 4);
+        let b = handle(TextureDimension::D3, 8, 8, 8, 4);
+        let first = texture_copy_location(&a, 1, org(1, 2, 3));
+        assert_eq!(first, texture_copy_location(&a, 1, org(1, 2, 3)));
+        assert_eq!(first, texture_copy_location(&b, 1, org(1, 2, 3)));
+        let desc = TextureDescriptor::new(
+            TextureDimension::D3,
+            TextureExtent {
+                width: 8,
+                height: 8,
+                depth_or_array_layers: 8,
+            },
+            TextureFormat::Rgba8Unorm,
+            TextureUsage::empty(),
+        );
+        let mut desc = desc;
+        desc.mip_level_count = 4;
+        let other = TextureHandle::__backend_new(7, 9, 5, &desc);
+        assert_eq!(first, texture_copy_location(&other, 1, org(1, 2, 3)));
     }
 }
 
