@@ -876,8 +876,8 @@ impl VulkanDevice {
     ///
     /// 照らす順は、ロスト（`DeviceLost`）、別の device（`DeviceMismatch`）、表に無い・世代違い
     /// （`InvalidArgument`）、`texture_copy_location` の範囲の照らし。表は変えない。ロスト確認（未回収の投入があれば `vkGetFenceStatus`）のほかに Vulkan の関数は呼ばない。
-    // 記録の操作と device の要る試験から呼ぶ口。今のビルドには呼ぶ側が無い。
-    #[allow(dead_code)]
+    // 記録の操作から呼ぶ口。非試験のビルドには呼ぶ側が無い。
+    #[cfg_attr(not(test), allow(dead_code))]
     fn texture_copy_location(
         &self,
         spec: &TextureCopySpec<&TextureHandle>,
@@ -2115,5 +2115,228 @@ mod texture_copy_resolve_tests {
     fn mismatch_comes_before_lookup() {
         let r = resolve_texture_copy(2, 1, 99, |_| false);
         assert!(matches!(r, Err(ContractError::DeviceMismatch)));
+    }
+}
+
+#[cfg(test)]
+mod texture_copy_device_tests {
+    use super::super::open_device;
+    use super::*;
+    use fandhe_silicon_core::capability::BackendKind;
+    #[cfg(feature = "fault-injection")]
+    use fandhe_silicon_core::device::Device;
+    use fandhe_silicon_core::device::{DeviceOwnership, DeviceRequest, Profile};
+    #[cfg(feature = "fault-injection")]
+    use fandhe_silicon_core::error::DeviceLostReason;
+    #[cfg(feature = "fault-injection")]
+    use fandhe_silicon_core::fault::{HookFault, inject};
+    use fandhe_silicon_core::texture::TextureExtent;
+
+    fn open() -> VulkanDevice {
+        open_device(&DeviceRequest {
+            backend: BackendKind::Vulkan,
+            profile: Profile::ComputeOnly,
+            ownership: DeviceOwnership::ProductIndependent,
+        })
+        .expect("open_device")
+    }
+
+    fn desc(
+        dimension: TextureDimension,
+        (w, h, d): (u32, u32, u32),
+        mips: u32,
+    ) -> TextureDescriptor<'static> {
+        let mut desc = TextureDescriptor::new(
+            dimension,
+            TextureExtent {
+                width: w,
+                height: h,
+                depth_or_array_layers: d,
+            },
+            TextureFormat::Rgba8Unorm,
+            TextureUsage::COPY_SRC | TextureUsage::COPY_DST | TextureUsage::TEXTURE_BINDING,
+        );
+        desc.mip_level_count = mips;
+        desc
+    }
+
+    /// 作れたら記述子と handle の問い合わせの一致を確かめて返す。`Unsupported` なら `None`。
+    fn create(d: &VulkanDevice, desc: &TextureDescriptor) -> Option<TextureHandle> {
+        match d.create_texture(desc) {
+            Ok(h) => {
+                assert_eq!(h.dimension(), desc.dimension);
+                assert_eq!(h.width(), desc.size.width);
+                assert_eq!(h.height(), desc.size.height);
+                assert_eq!(h.depth_or_array_layers(), desc.size.depth_or_array_layers);
+                assert_eq!(h.mip_level_count(), desc.mip_level_count);
+                Some(h)
+            }
+            Err(ContractError::Unsupported {
+                op: "create_texture",
+                backend: BackendKind::Vulkan,
+            }) => None,
+            Err(e) => panic!("create_texture failed: {e:?}"),
+        }
+    }
+
+    fn at(x: u32, y: u32, z: u32) -> TextureOrigin {
+        TextureOrigin { x, y, z }
+    }
+
+    fn parts(l: VulkanCopyLocation) -> (u32, u32, (i32, i32, i32)) {
+        (
+            l.mip_level,
+            l.base_array_layer,
+            (l.offset.x, l.offset.y, l.offset.z),
+        )
+    }
+
+    fn locate(
+        d: &VulkanDevice,
+        h: &TextureHandle,
+        mip: u32,
+        o: TextureOrigin,
+    ) -> Result<VulkanCopyLocation, ContractError> {
+        d.texture_copy_location(&TextureCopySpec::new(h, mip, o))
+    }
+
+    fn ok(
+        d: &VulkanDevice,
+        h: &TextureHandle,
+        mip: u32,
+        o: TextureOrigin,
+    ) -> (u32, u32, (i32, i32, i32)) {
+        parts(locate(d, h, mip, o).expect("texture_copy_location"))
+    }
+
+    fn invalid(r: Result<VulkanCopyLocation, ContractError>) {
+        match r {
+            Err(ContractError::InvalidArgument(m)) => {
+                assert!(m.contains("texture_copy_location"), "{m}");
+            }
+            other => panic!("expected InvalidArgument, got {other:?}"),
+        }
+    }
+
+    // TEX-20
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn d2_mip_levels_map_to_level() {
+        let d = open();
+        let Some(h) = create(&d, &desc(TextureDimension::D2, (8, 8, 1), 4)) else {
+            return;
+        };
+        for mip in 0..h.mip_level_count() {
+            assert_eq!(ok(&d, &h, mip, at(0, 0, 0)), (mip, 0, (0, 0, 0)));
+        }
+        assert_eq!(ok(&d, &h, 1, at(3, 2, 0)), (1, 0, (3, 2, 0)));
+        invalid(locate(&d, &h, h.mip_level_count(), at(0, 0, 0)));
+        invalid(locate(&d, &h, 3, at(1, 0, 0)));
+        d.destroy_texture(h);
+    }
+
+    // TEX-20
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn d2_array_layers_map_to_base_array_layer() {
+        let d = open();
+        let Some(h) = create(&d, &desc(TextureDimension::D2, (8, 8, 4), 1)) else {
+            return;
+        };
+        for z in 0..h.depth_or_array_layers() {
+            assert_eq!(ok(&d, &h, 0, at(0, 0, z)), (0, z, (0, 0, 0)));
+        }
+        invalid(locate(&d, &h, 0, at(0, 0, h.depth_or_array_layers())));
+        d.destroy_texture(h);
+    }
+
+    // TEX-20
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn d3_origin_z_maps_to_offset_z() {
+        let d = open();
+        let Some(h) = create(&d, &desc(TextureDimension::D3, (4, 4, 4), 3)) else {
+            return;
+        };
+        for z in 0..h.depth_or_array_layers() {
+            let z32 = i32::try_from(z).unwrap();
+            assert_eq!(ok(&d, &h, 0, at(0, 0, z)), (0, 0, (0, 0, z32)));
+        }
+        invalid(locate(&d, &h, 0, at(0, 0, h.depth_or_array_layers())));
+        assert_eq!(ok(&d, &h, 1, at(0, 0, 1)), (1, 0, (0, 0, 1)));
+        invalid(locate(&d, &h, 1, at(0, 0, 2)));
+        assert_eq!(ok(&d, &h, 2, at(0, 0, 0)), (2, 0, (0, 0, 0)));
+        invalid(locate(&d, &h, 2, at(0, 0, 1)));
+        d.destroy_texture(h);
+    }
+
+    // TEX-20
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn d1_origin_x_maps_to_offset_x() {
+        let d = open();
+        let Some(h) = create(&d, &desc(TextureDimension::D1, (8, 1, 1), 1)) else {
+            return;
+        };
+        for x in 0..h.width() {
+            let x32 = i32::try_from(x).unwrap();
+            assert_eq!(ok(&d, &h, 0, at(x, 0, 0)), (0, 0, (x32, 0, 0)));
+        }
+        invalid(locate(&d, &h, 0, at(h.width(), 0, 0)));
+        invalid(locate(&d, &h, 0, at(0, 1, 0)));
+        d.destroy_texture(h);
+    }
+
+    // TEX-20
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn destroyed_or_foreign_texture_is_rejected() {
+        let a = open();
+        let b = open();
+        let desc = desc(TextureDimension::D2, (8, 8, 1), 1);
+        let Some(h) = create(&a, &desc) else {
+            return;
+        };
+        // `TextureHandle` は Clone を持たず破棄は所有を取るので、同じ値の写しを先に作る。
+        let copy = TextureHandle::__backend_new(
+            h.__backend_generation(),
+            h.__backend_id(),
+            h.__backend_device_id(),
+            &desc,
+        );
+        assert!(locate(&a, &copy, 0, at(0, 0, 0)).is_ok());
+        assert!(matches!(
+            locate(&b, &h, 0, at(0, 0, 0)),
+            Err(ContractError::DeviceMismatch)
+        ));
+        a.destroy_texture(h);
+        invalid(locate(&a, &copy, 0, at(0, 0, 0)));
+    }
+
+    // TEX-20
+    #[cfg(feature = "fault-injection")]
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn lost_device_is_device_lost() {
+        let d = open();
+        let Some(h) = create(&d, &desc(TextureDimension::D2, (8, 8, 1), 1)) else {
+            return;
+        };
+        assert_eq!(
+            inject(
+                d.fault_hooks(),
+                HookFault::DeviceLost(DeviceLostReason::Unknown)
+            ),
+            Ok(())
+        );
+        assert!(matches!(
+            locate(&d, &h, 0, at(0, 0, 0)),
+            Err(ContractError::DeviceLost { .. })
+        ));
+        assert!(matches!(
+            locate(&d, &h, 99, at(0, 0, 0)),
+            Err(ContractError::DeviceLost { .. })
+        ));
+        d.destroy_texture(h);
     }
 }
