@@ -9,6 +9,7 @@
 //! 件数から検出率の下限・上限を出す `rate::bounds`・ラベルを出す `rate::label`・セルのラベルを出す `rate::judge_cell` も持つ。
 //! 件数を引数で受けて下限・上限とラベルを 1 行の JSON で出すコマンド `detect-bounds`（`src/bin/`）もある。
 //! 件数を引数で受けて集約を 1 行の JSON で出すコマンド `detect-aggregate`（`src/bin/`）もある。
+//! 経路と列の組ごとにセルの状態を持つ一覧表 `means_table::MeansTable` と、それを 1 行の JSON にする `MeansTable::render_json` も持つ。
 //! `cargo test` の標準出力から試験ごとの結果を読む `testout::parse_tests`・標準エラーから signal の番号を読む `testout::signal_reports` と、基準と変異体の run から判定を返す `d1::judge`（Unix のみ）も持つ。
 //! 作業ツリーで `supervise` を通して `cargo` のビルドと試験を流す `d1::run_tree`・`d1::run_d1`（Unix のみ）と、型で拒否を作り直しの対象とする `d1::is_rebuild_target` も持つ。
 //! 本 crate は device に触れない。`supervise`・`d1`（どちらも Unix のみ）を除く module は、ファイルを読まず、時計を使わない。
@@ -22,6 +23,7 @@ pub mod classify;
 pub mod d1;
 pub mod false_positive;
 pub mod harmless;
+pub mod means_table;
 pub mod rate;
 pub mod report;
 pub mod route;
