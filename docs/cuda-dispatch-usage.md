@@ -74,9 +74,25 @@ cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wa
 
 device が無い環境では 6 件が `ignored` と数えられる。
 
+## `UNIFORM` を申告したバッファをカーネルの引数で渡す device の要る試験（3/4）
+
+`crates/contract/src/cuda_uniform_arg_device_tests.rs`。`lib.rs` で cfg つきの `mod` として宣言し、契約の crate の単体試験のビルドの中にだけ入る。このビルドでは記録を含む投入が走る。どれも `#[ignore = "requires a CUDA device"]` を付ける。
+
+| 試験 | 入力 | 期待 |
+| ---- | ---- | ---- |
+| `a_uniform_declared_buffer_passed_as_a_kernel_argument_matches_the_cpu_reference` | `STORAGE \| UNIFORM \| UPLOAD \| DOWNLOAD` の入力（slot 0）と `STORAGE \| UPLOAD \| DOWNLOAD` の出力（slot 1）、`out[i] = in[i] + 1` の CUDA C、要素数 64 | 出力が CPU の参照とビットで一致し、入力は変わらない |
+| `a_storage_binding_without_storage_is_rejected_before_any_kernel_runs` | `UNIFORM \| UPLOAD \| DOWNLOAD` の入力を slot 0 に束縛した dispatch | `dispatch` が `InvalidArgument`、記録先の `submit` は `Ok`、出力はゼロのままで入力も変わらない |
+
+```sh
+cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait,test-support --lib cuda_uniform_arg_device_tests
+```
+
+device が無い環境では 2 件が `ignored` と数えられる。
+
 ## 段
 
 | 段 | 内容 | Issue |
 | -- | ---- | ----- |
 | 1/4 | dispatch の束縛に storage の用途の検査を呼ぶ | #16782 |
 | 2/4 | 用途の申告と申告のない操作の拒否の device の要る試験 | #16783 |
+| 3/4 | `UNIFORM` を申告したバッファをカーネルの引数で渡す device の要る試験 | #16786 |
