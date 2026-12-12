@@ -173,6 +173,8 @@ fn detach_wait(mut child: Child) {
 
 /// 子プロセスを新しいプロセスグループで起動し、終わり方と出力を返す。
 /// - 標準入力は閉じ、標準出力・標準エラーは名前を消した一時ファイルへ向け（孫が離れて握っても読み取りのスレッドを残さない）、別々に最大 `max_capture` バイトまで取り込む。上限を超えた分は捨てて `truncated` を真にする。
+/// - 取り込み先が上限の `DISK_FACTOR` 倍を超えたらグループ全体を止めて回収し、`D1Error::OutputLimit` を返す。
+/// - 直接の子が終わったときも、残ったプロセスグループ全体（孫）を止める。
 /// - `timeout` を過ぎたらプロセスグループ全体（孫を含む）を止めて回収し、`Ended::TimedOut` を返す。
 /// - 終了は終了コードがあれば `Exited`、無ければ signal 番号の `Signaled`。
 /// - 起動・待ち・出力の読み取りの失敗は `Err`（MAINT-6）。
@@ -196,11 +198,11 @@ pub fn supervise(
     drop(cmd);
     let pgid = child.id();
     let disk_limit = (max_capture as u64).saturating_mul(DISK_FACTOR);
-    let mut flooded = false;
-
     let ended = loop {
         match child.try_wait() {
             Ok(Some(status)) => {
+                // 直接の子が終わっても、残った孫が書き続けないようグループを止める。
+                let _ = kill_group(pgid);
                 if let Some(c) = status.code() {
                     break Ended::Exited(c);
                 }
@@ -217,12 +219,12 @@ pub fn supervise(
                 return Err(D1Error::Wait);
             }
         }
-        if !flooded {
-            let over = |f: &File| f.metadata().is_ok_and(|m| m.len() > disk_limit);
-            if over(&out_view) || over(&err_view) {
-                flooded = true;
-                let _ = kill_group(pgid);
+        let over = |f: &File| f.metadata().is_ok_and(|m| m.len() > disk_limit);
+        if over(&out_view) || over(&err_view) {
+            if !stop_and_reap(&mut child, pgid) {
+                detach_wait(child);
             }
+            return Err(D1Error::OutputLimit);
         }
         let now = Instant::now();
         if now >= deadline {
@@ -242,7 +244,7 @@ pub fn supervise(
         ended,
         stdout,
         stderr,
-        truncated: to || te || flooded,
+        truncated: to || te,
     })
 }
 
@@ -327,6 +329,18 @@ mod tests {
         assert_eq!(r.ended, Ended::Exited(0));
         assert!(r.truncated);
         assert_eq!(r.stdout.len(), max);
+    }
+
+    #[test]
+    fn flooding_output_is_output_limit() {
+        let r = supervise(sh("yes"), LIMIT, 1024);
+        assert_eq!(r.err(), Some(D1Error::OutputLimit));
+    }
+
+    #[test]
+    fn flooding_grandchild_is_stopped_after_exit() {
+        let r = supervise(sh("yes >&2 & exit 0"), LIMIT, 1024);
+        assert!(matches!(r, Ok(_) | Err(D1Error::OutputLimit)));
     }
 
     #[test]
