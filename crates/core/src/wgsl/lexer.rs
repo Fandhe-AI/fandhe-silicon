@@ -533,6 +533,8 @@ impl Lexer<'_> {
                         depth = depth.saturating_add(1);
                         pos.saturating_add(1)
                     }
+                    // 閉じ括弧は、同じ深さ以上の候補（括弧の内側で開いた `<`）を捨てる。
+                    // 例: `a[b<c]>d` の `<` は `]` で捨てられ、後ろの `>` は組にならない。
                     ')' | ']' => {
                         while candidates.last().is_some_and(|&(_, d)| d >= depth) {
                             candidates.pop();
@@ -2551,6 +2553,8 @@ mod tests {
         ] {
             assert_eq!(template_marks(src), Vec::<char>::new(), "{src}");
         }
+        assert_eq!(template_marks("a[b<c>(d)]"), vec!['[', ']']);
+        assert_eq!(template_marks("a[b<c]>d"), Vec::<char>::new());
         assert_eq!(template_marks("a < b -> c"), Vec::<char>::new());
         assert_eq!(template_marks("a<b> -> c"), vec!['[', ']']);
         let k = sig("a<b>=c");
