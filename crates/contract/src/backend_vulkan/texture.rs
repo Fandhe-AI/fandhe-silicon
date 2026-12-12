@@ -14,8 +14,8 @@ use fandhe_silicon_core::capability::FeatureId;
 use fandhe_silicon_core::error::ContractError;
 use fandhe_silicon_core::sampler::{SamplerDescriptor, SamplerHandle};
 use fandhe_silicon_core::texture::{
-    TextureDescriptor, TextureDimension, TextureHandle, TextureOps, TextureOrigin, TextureUsage,
-    TextureView, validate_texture_descriptor,
+    TextureCopySpec, TextureDescriptor, TextureDimension, TextureHandle, TextureOps, TextureOrigin,
+    TextureUsage, TextureView, validate_texture_descriptor,
 };
 use fandhe_silicon_core::texture_format::TextureFormat;
 use fandhe_silicon_core::texture_format_key::{
@@ -63,6 +63,14 @@ impl TextureTable {
     /// 表にあるテクスチャの数。1 件に 1 つの `VkDeviceMemory` を持つ。
     pub(super) fn len(&self) -> usize {
         self.map.len()
+    }
+
+    /// 識別子と払い出しの世代が表の項目と一致するか。表は変えない。
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn contains_issued(&self, id: u64, generation: u64) -> bool {
+        self.map
+            .get(&id)
+            .is_some_and(|e| e.generation == generation)
     }
 
     /// 次に払い出す識別子。尽きていたら `None`。表は変えない。
@@ -844,6 +852,55 @@ fn texture_copy_location(
     })
 }
 
+/// コピーの指定のハンドルを照らす。別の device は表を引かずに `DeviceMismatch`、表に無いものは `InvalidArgument`。
+#[cfg_attr(not(test), allow(dead_code))]
+fn resolve_texture_copy(
+    handle_device_id: u64,
+    own_device_id: u64,
+    id: u64,
+    contains: impl FnOnce(u64) -> bool,
+) -> Result<(), ContractError> {
+    if handle_device_id != own_device_id {
+        return Err(ContractError::DeviceMismatch);
+    }
+    if !contains(id) {
+        return Err(ContractError::InvalidArgument(format!(
+            "{COPY_OP}: texture {id} is not in the device table"
+        )));
+    }
+    Ok(())
+}
+
+impl VulkanDevice {
+    /// コピーの指定を照らして Vulkan の mip・層・offset へ写す。
+    ///
+    /// 照らす順は、ロスト（`DeviceLost`）、別の device（`DeviceMismatch`）、表に無い・世代違い
+    /// （`InvalidArgument`）、`texture_copy_location` の範囲の照らし。表は変えない。ロスト確認（未回収の投入があれば `vkGetFenceStatus`）のほかに Vulkan の関数は呼ばない。
+    // 記録の操作と device の要る試験から呼ぶ口。今のビルドには呼ぶ側が無い。
+    #[allow(dead_code)]
+    fn texture_copy_location(
+        &self,
+        spec: &TextureCopySpec<&TextureHandle>,
+    ) -> Result<VulkanCopyLocation, ContractError> {
+        self.check_not_lost()?;
+        let texture = spec.texture;
+        {
+            let buffers = self.lock();
+            resolve_texture_copy(
+                texture.__backend_device_id(),
+                self.id,
+                texture.__backend_id(),
+                |id| {
+                    buffers
+                        .textures
+                        .contains_issued(id, texture.__backend_generation())
+                },
+            )?;
+        }
+        texture_copy_location(texture, spec.mip_level, spec.origin)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::{Cell, RefCell};
@@ -863,7 +920,7 @@ mod tests {
     }
 
     /// 呼ばれた下位の呼び出しの名前を記録し、指定の呼び出しに結果コードを差し込む。
-    struct Recorder {
+    pub(super) struct Recorder {
         calls: RefCell<Vec<&'static str>>,
         formats: RefCell<Vec<vk::Format>>,
         properties: Result<vk::ImageFormatProperties, vk::Result>,
@@ -887,7 +944,7 @@ mod tests {
     }
 
     impl Recorder {
-        fn new() -> Self {
+        pub(super) fn new() -> Self {
             Self {
                 calls: RefCell::default(),
                 formats: RefCell::default(),
@@ -972,7 +1029,7 @@ mod tests {
     }];
     const HEAPS: [u64; 1] = [1 << 30];
 
-    fn memory() -> MemoryTable<'static> {
+    pub(super) fn memory() -> MemoryTable<'static> {
         MemoryTable {
             types: &TYPES,
             heap_sizes: &HEAPS,
@@ -1002,11 +1059,11 @@ mod tests {
         )
     }
 
-    fn d2(format: TextureFormat, usage: TextureUsage) -> TextureDescriptor<'static> {
+    pub(super) fn d2(format: TextureFormat, usage: TextureUsage) -> TextureDescriptor<'static> {
         desc(TextureDimension::D2, 8, 8, 1, format, usage)
     }
 
-    fn request(
+    pub(super) fn request(
         calls: &Recorder,
         d: &TextureDescriptor<'_>,
     ) -> Result<(CheckedTexture, u64), ContractError> {
@@ -1601,7 +1658,7 @@ mod tests {
         ));
     }
 
-    fn checked_and_bytes(calls: &Recorder) -> (CheckedTexture, u64) {
+    pub(super) fn checked_and_bytes(calls: &Recorder) -> (CheckedTexture, u64) {
         let d = d2(TextureFormat::Rgba8Unorm, TextureUsage::COPY_DST);
         let r = request(calls, &d).unwrap();
         calls.calls.borrow_mut().clear();
@@ -1991,5 +2048,72 @@ mod texture_copy_location_tests {
         let first = texture_copy_location(&a, 2, at(1, 1, 3)).unwrap();
         assert_eq!(first, texture_copy_location(&a, 2, at(1, 1, 3)).unwrap());
         assert_eq!(first, texture_copy_location(&b, 2, at(1, 1, 3)).unwrap());
+    }
+}
+
+#[cfg(test)]
+mod texture_copy_resolve_tests {
+    use super::tests::{Recorder, checked_and_bytes, memory};
+    use super::*;
+    use std::cell::Cell;
+
+    fn table() -> (Buffers, u64) {
+        let calls = Recorder::new();
+        let (checked, bytes) = checked_and_bytes(&calls);
+        let mut buffers = Buffers::default();
+        let id = create_and_register(&calls, memory(), &checked, bytes, &mut buffers, 7, |_| true)
+            .unwrap();
+        (buffers, id)
+    }
+
+    // TEX-20
+    #[test]
+    fn foreign_device_is_mismatch_without_lookup() {
+        let looked_up = Cell::new(false);
+        let r = resolve_texture_copy(2, 1, 1, |_| {
+            looked_up.set(true);
+            true
+        });
+        assert!(matches!(r, Err(ContractError::DeviceMismatch)));
+        assert!(!looked_up.get());
+    }
+
+    // TEX-20
+    #[test]
+    fn missing_texture_is_invalid_argument() {
+        let r = resolve_texture_copy(1, 1, 5, |_| false);
+        let Err(ContractError::InvalidArgument(msg)) = r else {
+            panic!("expected InvalidArgument");
+        };
+        assert!(msg.contains("texture_copy_location"));
+    }
+
+    // TEX-20
+    #[test]
+    fn stale_generation_is_invalid_argument() {
+        let (buffers, id) = table();
+        let t = &buffers.textures;
+        for (gen_, probe) in [(8, id), (7, id + 1)] {
+            let r = resolve_texture_copy(1, 1, probe, |i| t.contains_issued(i, gen_));
+            assert!(matches!(r, Err(ContractError::InvalidArgument(_))));
+        }
+        assert_eq!(t.len(), 1);
+    }
+
+    // TEX-20
+    #[test]
+    fn issued_texture_resolves() {
+        let (buffers, id) = table();
+        let t = &buffers.textures;
+        assert!(resolve_texture_copy(1, 1, id, |i| t.contains_issued(i, 7)).is_ok());
+        assert!(t.contains_issued(id, 7));
+        assert_eq!(t.len(), 1);
+    }
+
+    // TEX-20
+    #[test]
+    fn mismatch_comes_before_lookup() {
+        let r = resolve_texture_copy(2, 1, 99, |_| false);
+        assert!(matches!(r, Err(ContractError::DeviceMismatch)));
     }
 }
