@@ -97,7 +97,7 @@ const RENDER_ENCODER_LINES: &[(&str, &str, usize)] = &[
     ),
 ];
 
-/// 描画の記録の 4 語を持ってよい行（語、前後の空白を除いた行の頭の字句、持ち主、個数）。
+/// 描画の記録の 4 語と、ビューポート・シザー矩形の設定の 2 語を持ってよい行（語、前後の空白を除いた行の頭の字句、持ち主、個数）。
 const DRAW_RECORD_LINES: &[(&str, &str, &str, usize)] = &[
     (
         "setRenderPipelineState",
@@ -121,6 +121,18 @@ const DRAW_RECORD_LINES: &[(&str, &str, &str, usize)] = &[
         "drawPrimitives",
         "unsafe { objc.drawPrimitives_vertexStart_vertexCount(triangle, 0, count) };",
         "fn record_draw(",
+        1,
+    ),
+    (
+        "setViewport",
+        "entry.encoder.setViewport(objc2_metal::MTLViewport {",
+        "fn set_viewport(",
+        1,
+    ),
+    (
+        "setScissorRect",
+        "entry.encoder.setScissorRect(objc2_metal::MTLScissorRect {",
+        "fn set_scissor_rect(",
         1,
     ),
 ];
