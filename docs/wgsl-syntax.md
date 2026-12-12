@@ -137,6 +137,26 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 写し | `wgsl::artifact_rejected(&CompileDiagnostic) -> ContractError` は `ArtifactRejected { kind: "wgsl", reason }`（定数 `REJECTION_KIND`）を返す。`reason` は位置があれば `<行>:<列>: <文言>`、無ければ文言だけ。失敗の種類は `FailureClass::Initialization` | 試験 `mapping_shape`・`mapping_without_location` |
 | 対応する試験 | `parser.rs`・`entry.rs` の `#[cfg(test)]`（固定の種の入力を `parse_source` に通す `pseudo_random_statements` を含む）と doctest | `cargo test -p fandhe-silicon-core --features wgsl --lib wgsl::` と `cargo test -p fandhe-silicon-core --features wgsl --doc wgsl` |
 
+## 字句解析の入力ごとの試験（7/12）
+
+`crates/core/tests/wgsl_lexer.rs` は字句解析 `wgsl::lexer::tokenize` を外の crate から公開のパスだけで確かめる統合テストで、`crates/core/Cargo.toml` の `[[test]]`（`required-features = ["wgsl"]`）で宣言する。機材は要らない。
+
+| 項目 | 事実 | 確かめ方 |
+| ---- | ---- | -------- |
+| 空白 | 11 文字（U+0020・U+0009〜U+000D・U+0085・U+200E・U+200F・U+2028・U+2029）は単独で `Blankspace`、並びは 1 つにまとまる。U+00A0・U+3000・U+2003・U+FEFF・U+200B は `unexpected character` で、範囲はその 1 文字 | 試験 `blankspace_characters` |
+| 行コメント | 7 種の改行の手前で閉じ、改行は含めない。ファイルの終わりでも閉じる。中の `/*` はブロックコメントを開かない | 試験 `line_comments` |
+| ブロックコメント | 入れ子を数えて外側の閉じまでが 1 つの字句。5 万段の入れ子でも 1 つの `BlockComment` になる。閉じないものは先頭の `/*` の 2 バイトを `unterminated block comment` で指す | 試験 `block_comments_nest`・`unterminated_block_comment` |
+| 識別子 | ASCII・全角・結合文字を含む綴りは 1 つの `Identifier`、キーワードの綴りも同じ。`_` 単独は `Underscore`。`__` で始まるものは識別子の全体を指して拒否する。識別子でない文字は `unexpected character` | 試験 `identifiers`・`double_underscore_prefix` |
+| 整数 | 10 進・16 進と接尾辞 `i`・`u` の種類。値は評価しない | 試験 `integer_literals` |
+| 浮動小数点 | 10 進・16 進の指数・小数点・接尾辞 `f`・`h` の種類。16 進の末尾の `f` は桁として読む | 試験 `float_literals` |
+| 不正な数値 | 先頭の 0・接尾辞の食い違い・桁や指数の欠け・下線・余分な小数点などは、塊の全体を `invalid numeric literal` で指す | 試験 `invalid_numeric_literals` |
+| 数値と記号 | `1-2`・`1e-2`・`arr[0]`・`v.xyzw` などの切り方。16 進の `+` は指数 `p` の後でだけ数に含める | 試験 `numbers_next_to_symbols` |
+| 記号 | 単体の 46 個が単独で 1 つの `Symbol` になり、隣り合う記号は最長一致で切る | 試験 `symbols_longest_match`・`unexpected_characters` |
+| テンプレート引数の印 | `ptr<function, i32>`・`f<T>(x)`・`a < b > (c)` などで開始・終了の印が付き、`>>` は長さ 1 の終了 2 つになる。比較・シフトの `<`・`>` は印にならない | 試験 `template_argument_marks` |
+| 隙間の無さ | 空白・コメントを含む字句の範囲が先頭から終わりまで隙間なく並び、綴りをつなぐとソースに戻る | 試験 `tokens_tile_source` |
+| 位置 | 行・列は 1 始まり、列と offset は UTF-8 のバイト。複数行・全角・絵文字・`\r\n` を含むソースで確かめる。`\r` だけでは行を分けない | 試験 `positions_multiline_wide_and_emoji` |
+| 入口との一致 | 字句の誤りは `parse_source` を通っても同じ位置・文言で、`to_contract_error()` は `ArtifactRejected { kind: "wgsl", reason }` になる | 試験 `lexical_errors_through_parse_source` |
+
 ## 確かめ方
 
 ```sh
@@ -152,4 +172,5 @@ grep -n "pub " crates/core/src/wgsl/lexer.rs crates/core/src/wgsl/error.rs
 grep -n "pub " crates/core/src/wgsl/ast.rs crates/core/src/wgsl/parser.rs crates/core/src/wgsl/entry.rs
 cargo test -p fandhe-silicon-core --features wgsl --lib wgsl::
 cargo test -p fandhe-silicon-core --features wgsl --doc wgsl
+cargo test -p fandhe-silicon-core --features wgsl --test wgsl_lexer
 ```

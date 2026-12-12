@@ -479,3 +479,7 @@ required-features = ["native-blocking-wait"]
 [[test]]
 name = "error_scope_rows"
 required-features = ["fault-injection"]
+
+[[test]]
+name = "wgsl_lexer"
+required-features = ["wgsl"]
