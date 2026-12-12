@@ -3,6 +3,7 @@
 //! 呼び手は [`MeansTable::new`] で表を作り、[`MeansTable::set`] で組ごとの状態を入れ、
 //! [`MeansTable::render_json`] で 1 行の JSON を得る。この module は件数を数えず、ラベルを付けない。
 //! [`Ledger`] は一覧表を追記だけで並べ、[`Ledger::applied_columns`] で経路ごとに当てた列を返す。
+//! [`check_expectations`] は組ごとの種類と理由の期待と表を照らし、食い違いを返す。
 //!
 //! spec との対応: `docs/spec/05-tasks.md` の TASK-1084（ポインタのみ）。
 
@@ -172,6 +173,10 @@ pub enum TableError {
     ZeroCount,
     /// 台帳に同じ ID の表が既にある。
     DuplicateMeasurement,
+    /// 流していない以外の種類の期待に理由を付けた。
+    ReasonNotAllowed,
+    /// 同じ組の期待が 2 つ以上ある。
+    DuplicateExpectation,
 }
 
 impl fmt::Display for TableError {
@@ -181,6 +186,8 @@ impl fmt::Display for TableError {
             Self::InvalidReason => "reason is invalid",
             Self::ZeroCount => "mutant count is zero",
             Self::DuplicateMeasurement => "measurement id already exists in the ledger",
+            Self::ReasonNotAllowed => "reason is only allowed for not-run",
+            Self::DuplicateExpectation => "expectation for the same pair appears more than once",
         };
         f.write_str(msg)
     }
@@ -369,6 +376,94 @@ impl Ledger {
         let parts: Vec<String> = self.tables.iter().map(MeansTable::render_json).collect();
         format!("{{\"measurements\":[{}]}}", parts.join(","))
     }
+}
+
+/// 組ごとの期待（状態の種類と、流していないときの理由）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Expectation {
+    route: TableRoute,
+    column: Column,
+    kind: StateKind,
+    reason: Option<String>,
+}
+
+impl Expectation {
+    /// 期待を作る。理由は `NotRun` のときだけ付けられ、`[a-z0-9-]` の 1〜40 字でなければならない。
+    pub fn new(
+        route: TableRoute,
+        column: Column,
+        kind: StateKind,
+        reason: Option<&str>,
+    ) -> Result<Self, TableError> {
+        if let Some(r) = reason {
+            if kind != StateKind::NotRun {
+                return Err(TableError::ReasonNotAllowed);
+            }
+            if !valid_reason(r) {
+                return Err(TableError::InvalidReason);
+            }
+        }
+        Ok(Self {
+            route,
+            column,
+            kind,
+            reason: reason.map(str::to_owned),
+        })
+    }
+}
+
+/// 期待と表の食い違い 1 組。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Mismatch {
+    /// 経路。
+    pub route: TableRoute,
+    /// 列。
+    pub column: Column,
+    /// 期待した種類。
+    pub expected: StateKind,
+    /// 表の種類。
+    pub actual: StateKind,
+    /// 種類は同じ `NotRun` で、理由だけが違うとき真。
+    pub reason_differs: bool,
+}
+
+/// 表を期待と照らし、食い違いを期待の入力の順に返す。
+///
+/// 期待に無い組は見ない。期待の理由が `None` なら理由は見ない。
+/// 同じ組の期待が 2 つ以上あれば `DuplicateExpectation` を返す。
+pub fn check_expectations(
+    table: &MeansTable,
+    expected: &[Expectation],
+) -> Result<Vec<Mismatch>, TableError> {
+    for (i, e) in expected.iter().enumerate() {
+        if expected[..i]
+            .iter()
+            .any(|p| p.route == e.route && p.column == e.column)
+        {
+            return Err(TableError::DuplicateExpectation);
+        }
+    }
+    let mut out = Vec::new();
+    for e in expected {
+        let state = table.get(e.route, e.column);
+        let actual = state.kind();
+        let reason_differs = match (state, &e.reason) {
+            (CellState::NotRun { reason, .. }, Some(want)) if e.kind == StateKind::NotRun => {
+                reason != want
+            }
+            _ => false,
+        };
+        if actual != e.kind || reason_differs {
+            out.push(Mismatch {
+                route: e.route,
+                column: e.column,
+                expected: e.kind,
+                actual,
+                reason_differs,
+            });
+        }
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -755,6 +850,129 @@ mod tests {
         assert_eq!(
             TableError::DuplicateMeasurement.to_string(),
             "measurement id already exists in the ledger"
+        );
+    }
+
+    fn exp(r: TableRoute, c: usize, k: StateKind, reason: Option<&str>) -> Expectation {
+        Expectation::new(r, d(c), k, reason).unwrap()
+    }
+
+    fn not_run(reason: &str, n: u64) -> CellState {
+        CellState::NotRun {
+            reason: reason.to_owned(),
+            mutants: n,
+        }
+    }
+
+    #[test]
+    fn check_matches_all_four_kinds() {
+        let mut t = table();
+        t.set(TableRoute::Metal, d(0), applied(2)).unwrap();
+        t.set(TableRoute::Vulkan, d(1), CellState::NotApplicable)
+            .unwrap();
+        t.set(TableRoute::Cuda, d(5), not_run("r-x", 3)).unwrap();
+        let e = [
+            exp(TableRoute::Metal, 0, StateKind::Applied, None),
+            exp(TableRoute::Vulkan, 1, StateKind::NotApplicable, None),
+            exp(TableRoute::Cuda, 5, StateKind::NotRun, Some("r-x")),
+            exp(TableRoute::Interop, 0, StateKind::NotApplied, None),
+        ];
+        assert_eq!(check_expectations(&t, &e), Ok(vec![]));
+    }
+
+    #[test]
+    fn check_reports_kind_mismatch() {
+        let mut t = table();
+        t.set(TableRoute::Metal, d(0), applied(2)).unwrap();
+        let e = [exp(TableRoute::Metal, 0, StateKind::NotRun, None)];
+        let got = check_expectations(&t, &e).unwrap();
+        assert_eq!(
+            got,
+            vec![Mismatch {
+                route: TableRoute::Metal,
+                column: d(0),
+                expected: StateKind::NotRun,
+                actual: StateKind::Applied,
+                reason_differs: false,
+            }]
+        );
+    }
+
+    #[test]
+    fn check_not_run_reason_cases() {
+        let mut t = table();
+        t.set(TableRoute::Cuda, d(0), not_run("r-x", 1)).unwrap();
+        let same = [exp(TableRoute::Cuda, 0, StateKind::NotRun, Some("r-x"))];
+        assert_eq!(check_expectations(&t, &same), Ok(vec![]));
+        let none = [exp(TableRoute::Cuda, 0, StateKind::NotRun, None)];
+        assert_eq!(check_expectations(&t, &none), Ok(vec![]));
+        let diff = [exp(TableRoute::Cuda, 0, StateKind::NotRun, Some("r-y"))];
+        let got = check_expectations(&t, &diff).unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].expected, StateKind::NotRun);
+        assert_eq!(got[0].actual, StateKind::NotRun);
+        assert!(got[0].reason_differs);
+    }
+
+    #[test]
+    fn expectation_new_rejects_bad_reason() {
+        let (r, c) = (TableRoute::Metal, d(0));
+        for k in [
+            StateKind::Applied,
+            StateKind::NotApplicable,
+            StateKind::NotApplied,
+        ] {
+            assert_eq!(
+                Expectation::new(r, c, k, Some("r-x")),
+                Err(TableError::ReasonNotAllowed)
+            );
+        }
+        for bad in ["", &"a".repeat(41), "R-x", "r x"] {
+            assert_eq!(
+                Expectation::new(r, c, StateKind::NotRun, Some(bad)),
+                Err(TableError::InvalidReason)
+            );
+        }
+        assert!(Expectation::new(r, c, StateKind::NotRun, Some(&"a".repeat(40))).is_ok());
+    }
+
+    #[test]
+    fn check_rejects_duplicate_expectation() {
+        let t = table();
+        let e = [
+            exp(TableRoute::Metal, 0, StateKind::NotApplied, None),
+            exp(TableRoute::Metal, 0, StateKind::NotApplied, None),
+        ];
+        assert_eq!(
+            check_expectations(&t, &e),
+            Err(TableError::DuplicateExpectation)
+        );
+    }
+
+    #[test]
+    fn check_empty_unlisted_and_order() {
+        let mut t = table();
+        t.set(TableRoute::Cuda, d(1), applied(1)).unwrap();
+        assert_eq!(check_expectations(&t, &[]), Ok(vec![]));
+        let e = [
+            exp(TableRoute::Interop, 1, StateKind::Applied, None),
+            exp(TableRoute::Metal, 0, StateKind::Applied, None),
+        ];
+        let got = check_expectations(&t, &e).unwrap();
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0].route, TableRoute::Interop);
+        assert_eq!(got[1].route, TableRoute::Metal);
+    }
+
+    #[test]
+    fn new_error_display_is_fixed() {
+        assert_eq!(
+            TableError::ReasonNotAllowed.to_string(),
+            "reason is only allowed for not-run"
+        );
+        assert_eq!(
+            TableError::DuplicateExpectation.to_string(),
+            "expectation for the same pair appears more than once"
         );
     }
 }
