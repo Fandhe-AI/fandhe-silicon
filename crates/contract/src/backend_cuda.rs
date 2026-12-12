@@ -40,6 +40,9 @@
 //! 背後実装が受け持つことを表す値（`ProvidedBySameGpu`）を返す（TASK-1227）。
 //! ポリゴンの線・点の塗り・保守的ラスタライズ・深度クリップの制御・2 つ目の出力のブレンドの 5 機能の行も同じ値を返す（TASK-1193）。
 //!
+//! 表示先の鍵 `FEATURE_SURFACE` は、捕捉した値を読まずに `Unsupported`・同じ GPU の Vulkan の背後実装が受け持つことを表す値
+//! （`ProvidedBySameGpu`）・根拠なしを返す（TASK-203。説明は `docs/cuda-surface-query.md`）。
+//!
 //! 能力の表の `FEATURE_IMMEDIATES` の行は、実行時の問合せではなく資料を根拠にし、compute capability が 7.5 以上なら
 //! `S1`・`StaticVendorTable` を返す。資料を根拠にする行は資料の名前・版・節を持ち、どれかが空ならコンパイルできない（TASK-146）。
 //!
@@ -1090,12 +1093,16 @@ fn evaluate(rule: &CudaRule, snapshot: &CapabilitySnapshot) -> CapabilityQuery {
 /// 捕捉した値と表から 1 つの機能の値を決める純粋な関数。下位の API を呼ばない。
 /// `cuda_capability_with_probe` と `capture_cuda_probe` から呼ばれる。
 /// WebGPU の 2 つの口の鍵は鍵の一覧の外にあり、表を引かず捕捉の値によらず `WEBGPU_PORT_UNSUPPORTED` を返す。
+/// 表示先の鍵は鍵の一覧の外にあり、表を引かず捕捉の値によらず `PROVIDED_BY_VULKAN_QUERY` を返す（TASK-203）。
 fn cuda_capability_of(snapshot: &CapabilitySnapshot, feature: FeatureId) -> CapabilityQuery {
     if feature == WEBGPU_DEVICE_PORT || feature == WEBGPU_HANDLE_PORT {
         return WEBGPU_PORT_UNSUPPORTED;
     }
     if feature == fandhe_silicon_core::capability::API_DEVICE_CREATE_TEXTURE {
         return texture::create_texture_query(true);
+    }
+    if feature == fandhe_silicon_core::feature_key::FEATURE_SURFACE {
+        return PROVIDED_BY_VULKAN_QUERY;
     }
     query_from_table(&CUDA_FEATURE_TABLE, feature, |rule| {
         evaluate(rule, snapshot)
@@ -23193,6 +23200,153 @@ mod raster_blend_feature_device_tests {
     #[ignore = "requires a CUDA device"]
     fn dual_source_blending_is_provided_by_vulkan_over_the_device() {
         assert_provided_by_vulkan_over_the_device(FEATURE_DUAL_SOURCE_BLENDING);
+    }
+}
+/// 表示先の鍵の値の、device に触らない試験（TASK-203）。
+#[cfg(test)]
+mod surface_query_tests {
+    use super::*;
+    use fandhe_silicon_core::feature_key::FEATURE_SURFACE;
+
+    const EXPECTED: CapabilityQuery = CapabilityQuery {
+        level: CapabilityLevel::Unsupported,
+        unsupported_reason: Some(UnsupportedReason::ProvidedBySameGpu {
+            backend: BackendKind::Vulkan,
+        }),
+        evidence: None,
+    };
+
+    /// どの compute capability・属性の捕捉でも `Unsupported`・`ProvidedBySameGpu`（`Vulkan`）・根拠なし。
+    // DEV-11・DEV-12
+    #[test]
+    fn surface_is_unsupported_and_provided_by_a_vulkan_device_on_the_same_gpu_for_every_snapshot() {
+        for cc in [(1, 0), (5, 3), (7, 4), (7, 5), (9, 0), (99, 9)] {
+            for map in [None, Some(false), Some(true)] {
+                let snapshot = CapabilitySnapshot {
+                    compute_capability: cc,
+                    can_map_host_memory: map,
+                };
+                assert_eq!(
+                    cuda_capability_of(&snapshot, FEATURE_SURFACE),
+                    EXPECTED,
+                    "{cc:?} {map:?}"
+                );
+            }
+        }
+    }
+
+    /// 理由は `NoApi`・`NotSupported`・`UnknownFeature` と区別され、行の無い鍵の値とも異なる。
+    // DEV-11・DEV-12
+    #[test]
+    fn the_surface_answer_is_told_apart_from_the_other_unsupported_reasons() {
+        let snapshot = CapabilitySnapshot {
+            compute_capability: (9, 0),
+            can_map_host_memory: Some(true),
+        };
+        let answer = cuda_capability_of(&snapshot, FEATURE_SURFACE);
+        assert_ne!(answer.unsupported_reason, Some(UnsupportedReason::NoApi));
+        assert_ne!(
+            answer.unsupported_reason,
+            Some(UnsupportedReason::NotSupported)
+        );
+        assert_ne!(
+            answer.unsupported_reason,
+            Some(UnsupportedReason::UnknownFeature)
+        );
+        assert_ne!(
+            answer,
+            fandhe_silicon_core::capability_table::UNLISTED_FEATURE_QUERY
+        );
+    }
+
+    /// probe の結果（なし・全部通る・全部通らない）によらず同じ値。
+    // DEV-11・DEV-12
+    #[test]
+    fn the_surface_answer_ignores_the_probe_result() {
+        let snapshot = CapabilitySnapshot {
+            compute_capability: (7, 5),
+            can_map_host_memory: Some(true),
+        };
+        let all_passed = CudaProbeSnapshot::from_passed([true; CUDA_PROBE_TABLE.len()]);
+        let none_passed = CudaProbeSnapshot::from_passed([false; CUDA_PROBE_TABLE.len()]);
+        for probe in [None, Some(&all_passed), Some(&none_passed)] {
+            assert_eq!(
+                cuda_capability_with_probe(&snapshot, probe, FEATURE_SURFACE),
+                EXPECTED
+            );
+        }
+    }
+
+    /// 名前の近い ID には分岐が広がらず、行の無い鍵の値のまま。
+    // DEV-11・DEV-12
+    #[test]
+    fn keys_next_to_the_surface_key_stay_unlisted() {
+        let snapshot = CapabilitySnapshot {
+            compute_capability: (9, 0),
+            can_map_host_memory: Some(true),
+        };
+        for id in ["feature:surface", "feature:SURFACE ", "feature:SURFACES"] {
+            assert_eq!(
+                cuda_capability_of(&snapshot, FeatureId(id)),
+                fandhe_silicon_core::capability_table::UNLISTED_FEATURE_QUERY,
+                "{id:?}"
+            );
+        }
+    }
+}
+
+/// 表示先の鍵の値の、device の要る試験（TASK-203）。device の無い環境では流さない。
+#[cfg(test)]
+mod surface_query_device_tests {
+    use super::*;
+    use fandhe_silicon_core::feature_key::FEATURE_SURFACE;
+
+    fn device() -> Box<dyn Device> {
+        CudaDeviceProvider::request(DeviceRequest {
+            backend: BackendKind::Cuda,
+            profile: Profile::ComputeOnly,
+            ownership: DeviceOwnership::ProductIndependent,
+        })
+        .expect("request")
+    }
+
+    /// 開いた device の `query_ex` が `Unsupported`・`ProvidedBySameGpu`（`Vulkan`）・根拠なしで、`query` が `Unsupported`。
+    // DEV-11・DEV-12
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn surface_is_provided_by_a_vulkan_device_on_the_same_gpu_over_the_device() {
+        let d = device();
+        let q = d.query_ex(FEATURE_SURFACE);
+        assert_eq!(
+            q,
+            CapabilityQuery {
+                level: CapabilityLevel::Unsupported,
+                unsupported_reason: Some(UnsupportedReason::ProvidedBySameGpu {
+                    backend: BackendKind::Vulkan,
+                }),
+                evidence: None,
+            }
+        );
+        assert_eq!(d.query(FEATURE_SURFACE), CapabilityLevel::Unsupported);
+        println!(
+            "surface: level={:?} reason={:?} evidence={:?}",
+            q.level, q.unsupported_reason, q.evidence
+        );
+    }
+
+    /// 表示先の鍵の理由は、行の無い鍵の `UnknownFeature` と異なる。
+    // DEV-11・DEV-12
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn the_surface_answer_differs_from_an_unlisted_key_over_the_device() {
+        let d = device();
+        let surface = d.query_ex(FEATURE_SURFACE);
+        let unlisted = d.query_ex(FeatureId("feature:any"));
+        assert_ne!(surface.unsupported_reason, unlisted.unsupported_reason);
+        assert_eq!(
+            unlisted.unsupported_reason,
+            Some(UnsupportedReason::UnknownFeature)
+        );
     }
 }
 /// 解決の書き込みの決着・錠の順・書き込み待ちの間の完了状態（device に触らない）。
