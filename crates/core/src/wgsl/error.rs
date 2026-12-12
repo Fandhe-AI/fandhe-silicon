@@ -21,6 +21,14 @@ pub struct SyntaxError {
     span: Span,
 }
 
+impl std::fmt::Display for SyntaxError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.message)
+    }
+}
+
+impl std::error::Error for SyntaxError {}
+
 impl SyntaxError {
     /// 文言と位置から作る。文言は 128 バイト以下の固定の句にする。
     pub(crate) fn new(message: &'static str, span: Span) -> Self {
