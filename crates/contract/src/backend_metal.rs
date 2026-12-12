@@ -122,6 +122,8 @@ use fandhe_silicon_core::feature_key::{
     FEATURE_VULKAN_EXTERNAL_MEMORY_FD, FEATURE_VULKAN_EXTERNAL_MEMORY_WIN32,
     FEATURE_VULKAN_GOOGLE_DISPLAY_TIMING,
 };
+#[cfg(feature = "graphics")]
+use fandhe_silicon_core::graphics::{ScissorRect, Viewport};
 use fandhe_silicon_core::hash::sha256_u64;
 use fandhe_silicon_core::memory::{
     BufferUsage, UsageRole, validate_buffer_range, validate_usage_for_role,
@@ -3595,6 +3597,138 @@ fn draw_request<T>(
     Ok(found)
 }
 
+/// Metal の `MTLViewport` へ渡す値。欄は `f64` に広げて持つ。
+#[cfg(feature = "graphics")]
+#[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct MetalViewport {
+    origin_x: f64,
+    origin_y: f64,
+    width: f64,
+    height: f64,
+    z_near: f64,
+    z_far: f64,
+}
+
+/// Metal の `MTLScissorRect` へ渡す値。
+#[cfg(feature = "graphics")]
+#[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct MetalScissorRect {
+    x: usize,
+    y: usize,
+    width: usize,
+    height: usize,
+}
+
+/// ビューポートの値を Metal へ渡す前に照らす。順は有限でない値、負の幅・高さ、幅・高さの上限、
+/// 位置の範囲、深度で、最初に当たった原因だけを `InvalidArgument` で返す。
+#[cfg(feature = "graphics")]
+#[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
+fn check_viewport(
+    op: &'static str,
+    viewport: &Viewport,
+    max_texture_size: u32,
+) -> Result<MetalViewport, ContractError> {
+    let reject = |cause: String| Err(ContractError::InvalidArgument(format!("{op}: {cause}")));
+    let v = MetalViewport {
+        origin_x: f64::from(viewport.x),
+        origin_y: f64::from(viewport.y),
+        width: f64::from(viewport.width),
+        height: f64::from(viewport.height),
+        z_near: f64::from(viewport.min_depth),
+        z_far: f64::from(viewport.max_depth),
+    };
+    let fields = [
+        ("x", v.origin_x),
+        ("y", v.origin_y),
+        ("width", v.width),
+        ("height", v.height),
+        ("min_depth", v.z_near),
+        ("max_depth", v.z_far),
+    ];
+    if let Some((name, value)) = fields.iter().find(|(_, f)| !f.is_finite()) {
+        return reject(format!("viewport {name} must be finite, got {value}"));
+    }
+    for (name, value) in [("width", v.width), ("height", v.height)] {
+        if value < 0.0 {
+            return reject(format!("viewport {name} must not be negative, got {value}"));
+        }
+    }
+    let max = f64::from(max_texture_size);
+    for (name, value) in [("width", v.width), ("height", v.height)] {
+        if value > max {
+            return reject(format!(
+                "viewport {name} {value} exceeds the maximum texture size {max_texture_size}"
+            ));
+        }
+    }
+    let (low, high) = (-2.0 * max, 2.0 * max - 1.0);
+    for (name, value) in [
+        ("x", v.origin_x),
+        ("y", v.origin_y),
+        ("x + width", v.origin_x + v.width),
+        ("y + height", v.origin_y + v.height),
+    ] {
+        if !(low..=high).contains(&value) {
+            return reject(format!(
+                "viewport {name} {value} is outside the range {low} to {high}"
+            ));
+        }
+    }
+    for (name, value) in [("min_depth", v.z_near), ("max_depth", v.z_far)] {
+        if !(0.0..=1.0).contains(&value) {
+            return reject(format!("viewport {name} {value} is outside 0 to 1"));
+        }
+    }
+    if v.z_near > v.z_far {
+        return reject(format!(
+            "viewport min_depth {} is greater than max_depth {}",
+            v.z_near, v.z_far
+        ));
+    }
+    Ok(v)
+}
+
+/// シザー矩形の値を Metal へ渡す前に照らす。`x + width`・`y + height` を `checked_add` で数え、
+/// あふれるか描画先の幅・高さを超えるときは `InvalidArgument`。幅・高さ 0 は受け付ける。
+#[cfg(feature = "graphics")]
+#[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
+fn check_scissor_rect(
+    op: &'static str,
+    rect: &ScissorRect,
+    target: (u32, u32),
+) -> Result<MetalScissorRect, ContractError> {
+    let reject = |cause: String| Err(ContractError::InvalidArgument(format!("{op}: {cause}")));
+    for (name, origin, extent, limit) in [
+        ("x + width", rect.x, rect.width, target.0),
+        ("y + height", rect.y, rect.height, target.1),
+    ] {
+        match origin.checked_add(extent) {
+            None => return reject(format!("scissor {name} overflows u32")),
+            Some(end) if end > limit => {
+                return reject(format!(
+                    "scissor {name} {end} exceeds the target size {limit}"
+                ));
+            }
+            Some(_) => {}
+        }
+    }
+    let to_usize = |name: &str, value: u32| {
+        usize::try_from(value).map_err(|_| {
+            ContractError::InvalidArgument(format!(
+                "{op}: scissor {name} {value} does not fit usize"
+            ))
+        })
+    };
+    Ok(MetalScissorRect {
+        x: to_usize("x", rect.x)?,
+        y: to_usize("y", rect.y)?,
+        width: to_usize("width", rect.width)?,
+        height: to_usize("height", rect.height)?,
+    })
+}
+
 /// `create_render_encoder` が使う消去の色。
 #[cfg(feature = "graphics")]
 #[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
@@ -4367,6 +4501,320 @@ mod render_draw_tests {
         let r = p.run(Some(lost_err()), [7, 7, 7], Some(&rej), Ok(1), Ok(()));
         assert_eq!(r, Err(lost_err()));
         assert_eq!(*p.calls.borrow(), vec!["lost"]);
+    }
+}
+
+/// ビューポートとシザー矩形の値の検査（`check_viewport`・`check_scissor_rect`）の単体試験。device に触らない。
+#[cfg(all(test, feature = "graphics"))]
+mod fixed_state_check_tests {
+    use super::*;
+
+    const MAX: u32 = 16384;
+
+    fn vp(x: f32, y: f32, w: f32, h: f32, n: f32, f: f32) -> Viewport {
+        Viewport {
+            x,
+            y,
+            width: w,
+            height: h,
+            min_depth: n,
+            max_depth: f,
+        }
+    }
+
+    fn full() -> Viewport {
+        vp(0.0, 0.0, 640.0, 480.0, 0.0, 1.0)
+    }
+
+    fn msg<T: std::fmt::Debug>(r: Result<T, ContractError>) -> String {
+        match r {
+            Err(ContractError::InvalidArgument(m)) => m,
+            other => panic!("expected InvalidArgument, got {other:?}"),
+        }
+    }
+
+    // REND-57
+    #[test]
+    fn viewport_covering_the_target_widens_to_f64() {
+        let v = check_viewport("set_viewport", &full(), MAX).unwrap();
+        assert_eq!(
+            v,
+            MetalViewport {
+                origin_x: 0.0,
+                origin_y: 0.0,
+                width: 640.0,
+                height: 480.0,
+                z_near: 0.0,
+                z_far: 1.0,
+            }
+        );
+        let v = check_viewport("set_viewport", &vp(0.5, 0.25, 1.5, 2.0, 0.25, 0.75), MAX).unwrap();
+        assert_eq!(
+            (v.origin_x, v.origin_y, v.z_near, v.z_far),
+            (0.5, 0.25, 0.25, 0.75)
+        );
+    }
+
+    // REND-57
+    #[test]
+    fn viewport_accepts_negative_origin_zero_size_and_negative_zero_width() {
+        assert!(check_viewport("set_viewport", &vp(-10.0, -20.0, 0.0, 0.0, 0.0, 1.0), MAX).is_ok());
+        assert!(check_viewport("set_viewport", &vp(0.0, 0.0, -0.0, -0.0, 0.0, 1.0), MAX).is_ok());
+    }
+
+    // REND-57
+    #[test]
+    fn viewport_non_finite_values_are_rejected_with_the_field_name() {
+        let names = ["x", "y", "width", "height", "min_depth", "max_depth"];
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            for (i, name) in names.iter().enumerate() {
+                let mut a = [0.0, 0.0, 10.0, 10.0, 0.0, 1.0];
+                a[i] = bad;
+                let m = msg(check_viewport(
+                    "set_viewport",
+                    &vp(a[0], a[1], a[2], a[3], a[4], a[5]),
+                    MAX,
+                ));
+                assert!(
+                    m.contains(&format!("viewport {name} must be finite")),
+                    "{m}"
+                );
+            }
+        }
+    }
+
+    // REND-57
+    #[test]
+    fn viewport_negative_width_or_height_is_rejected() {
+        let m = msg(check_viewport(
+            "set_viewport",
+            &vp(0.0, 0.0, -1.0, 4.0, 0.0, 1.0),
+            MAX,
+        ));
+        assert!(m.contains("viewport width must not be negative"), "{m}");
+        let m = msg(check_viewport(
+            "set_viewport",
+            &vp(0.0, 0.0, 4.0, -1.0, 0.0, 1.0),
+            MAX,
+        ));
+        assert!(m.contains("viewport height must not be negative"), "{m}");
+    }
+
+    // REND-57
+    #[test]
+    fn viewport_size_limit_is_inclusive() {
+        let m = MAX as f32;
+        assert!(check_viewport("set_viewport", &vp(0.0, 0.0, m, m, 0.0, 1.0), MAX).is_ok());
+        let e = msg(check_viewport(
+            "set_viewport",
+            &vp(0.0, 0.0, m + 1.0, 1.0, 0.0, 1.0),
+            MAX,
+        ));
+        assert!(e.contains("viewport width"), "{e}");
+        let e = msg(check_viewport(
+            "set_viewport",
+            &vp(0.0, 0.0, 1.0, m + 1.0, 0.0, 1.0),
+            MAX,
+        ));
+        assert!(e.contains("viewport height"), "{e}");
+    }
+
+    // REND-57
+    #[test]
+    fn viewport_position_range_is_checked_on_origin_and_far_edge() {
+        let m = MAX as f32;
+        assert!(
+            check_viewport(
+                "set_viewport",
+                &vp(-2.0 * m, -2.0 * m, 1.0, 1.0, 0.0, 1.0),
+                MAX
+            )
+            .is_ok()
+        );
+        let e = msg(check_viewport(
+            "set_viewport",
+            &vp(-2.0 * m - 1.0, 0.0, 1.0, 1.0, 0.0, 1.0),
+            MAX,
+        ));
+        assert!(e.contains("viewport x "), "{e}");
+        let e = msg(check_viewport(
+            "set_viewport",
+            &vp(0.0, -2.0 * m - 1.0, 1.0, 1.0, 0.0, 1.0),
+            MAX,
+        ));
+        assert!(e.contains("viewport y "), "{e}");
+        let top = 2.0 * m - 1.0;
+        assert!(check_viewport("set_viewport", &vp(top - m, top - m, m, m, 0.0, 1.0), MAX).is_ok());
+        let e = msg(check_viewport(
+            "set_viewport",
+            &vp(top - m + 1.0, 0.0, m, 1.0, 0.0, 1.0),
+            MAX,
+        ));
+        assert!(e.contains("viewport x + width"), "{e}");
+        let e = msg(check_viewport(
+            "set_viewport",
+            &vp(0.0, top - m + 1.0, 1.0, m, 0.0, 1.0),
+            MAX,
+        ));
+        assert!(e.contains("viewport y + height"), "{e}");
+    }
+
+    // REND-57
+    #[test]
+    fn viewport_depth_range_and_order_are_checked() {
+        let e = msg(check_viewport(
+            "set_viewport",
+            &vp(0.0, 0.0, 1.0, 1.0, -0.5, 1.0),
+            MAX,
+        ));
+        assert!(e.contains("viewport min_depth"), "{e}");
+        let e = msg(check_viewport(
+            "set_viewport",
+            &vp(0.0, 0.0, 1.0, 1.0, 0.0, 1.5),
+            MAX,
+        ));
+        assert!(e.contains("viewport max_depth"), "{e}");
+        let e = msg(check_viewport(
+            "set_viewport",
+            &vp(0.0, 0.0, 1.0, 1.0, 0.75, 0.25),
+            MAX,
+        ));
+        assert!(
+            e.contains("min_depth") && e.contains("greater than max_depth"),
+            "{e}"
+        );
+        assert!(check_viewport("set_viewport", &vp(0.0, 0.0, 1.0, 1.0, 0.5, 0.5), MAX).is_ok());
+    }
+
+    // REND-57
+    #[test]
+    fn viewport_reports_the_first_cause_and_survives_extreme_values() {
+        let e = msg(check_viewport(
+            "set_viewport",
+            &vp(0.0, 0.0, f32::NAN, -1.0, 0.0, 1.0),
+            MAX,
+        ));
+        assert!(e.contains("viewport width must be finite"), "{e}");
+        let e = msg(check_viewport(
+            "set_viewport",
+            &vp(0.0, 0.0, 1.0, -1.0, 2.0, 1.0),
+            MAX,
+        ));
+        assert!(e.contains("viewport height must not be negative"), "{e}");
+        for extreme in [f32::MAX, f32::MIN] {
+            let r = check_viewport(
+                "set_viewport",
+                &vp(extreme, extreme, extreme, extreme, extreme, extreme),
+                MAX,
+            );
+            assert!(r.is_err());
+        }
+        let e = msg(check_viewport(
+            "set_viewport",
+            &vp(f32::MAX, 0.0, f32::MAX, 1.0, 0.0, 1.0),
+            u32::MAX,
+        ));
+        assert!(e.contains("viewport"), "{e}");
+    }
+
+    // REND-57
+    #[test]
+    fn viewport_messages_start_with_the_operation_name() {
+        let m = msg(check_viewport(
+            "set_viewport",
+            &vp(f32::NAN, 0.0, 1.0, 1.0, 0.0, 1.0),
+            MAX,
+        ));
+        assert!(m.starts_with(&format!("{}: ", "set_viewport")), "{m}");
+        assert!(!m.starts_with("set_viewport_ex: "), "{m}");
+        let m = msg(check_viewport(
+            "set_viewport_ex",
+            &vp(f32::NAN, 0.0, 1.0, 1.0, 0.0, 1.0),
+            MAX,
+        ));
+        assert!(m.starts_with("set_viewport_ex: "), "{m}");
+        assert!(!m.starts_with("set_viewport: "), "{m}");
+    }
+
+    fn sc(x: u32, y: u32, w: u32, h: u32) -> ScissorRect {
+        ScissorRect {
+            x,
+            y,
+            width: w,
+            height: h,
+        }
+    }
+
+    // REND-56
+    #[test]
+    fn scissor_covering_the_target_and_zero_size_at_the_edge_pass() {
+        let r = check_scissor_rect("set_scissor_rect", &sc(0, 0, 64, 48), (64, 48)).unwrap();
+        assert_eq!(
+            r,
+            MetalScissorRect {
+                x: 0,
+                y: 0,
+                width: 64,
+                height: 48
+            }
+        );
+        let r = check_scissor_rect("set_scissor_rect", &sc(64, 48, 0, 0), (64, 48)).unwrap();
+        assert_eq!((r.x, r.y, r.width, r.height), (64, 48, 0, 0));
+    }
+
+    // REND-56
+    #[test]
+    fn scissor_far_edge_is_inclusive_and_one_more_is_rejected() {
+        assert!(check_scissor_rect("set_scissor_rect", &sc(60, 40, 4, 8), (64, 48)).is_ok());
+        let m = msg(check_scissor_rect(
+            "set_scissor_rect",
+            &sc(60, 0, 5, 1),
+            (64, 48),
+        ));
+        assert!(
+            m.contains("scissor x + width 65 exceeds the target size 64"),
+            "{m}"
+        );
+        let m = msg(check_scissor_rect(
+            "set_scissor_rect",
+            &sc(0, 40, 1, 9),
+            (64, 48),
+        ));
+        assert!(
+            m.contains("scissor y + height 49 exceeds the target size 48"),
+            "{m}"
+        );
+    }
+
+    // REND-56
+    #[test]
+    fn scissor_rect_overflow_is_rejected_without_panic() {
+        let m = msg(check_scissor_rect(
+            "set_scissor_rect",
+            &sc(u32::MAX, 0, 1, 1),
+            (64, 48),
+        ));
+        assert!(
+            m.starts_with("set_scissor_rect: ") && m.contains("overflows"),
+            "{m}"
+        );
+        let m = msg(check_scissor_rect(
+            "set_scissor_rect",
+            &sc(0, u32::MAX, 1, u32::MAX),
+            (64, 48),
+        ));
+        assert!(m.contains("scissor y + height overflows"), "{m}");
+        assert!(
+            check_scissor_rect(
+                "set_scissor_rect",
+                &sc(u32::MAX, u32::MAX, u32::MAX, u32::MAX),
+                (u32::MAX, u32::MAX)
+            )
+            .is_err()
+        );
+        assert!(
+            check_scissor_rect("set_scissor_rect", &sc(u32::MAX, 0, 0, 0), (u32::MAX, 1)).is_ok()
+        );
     }
 }
 
@@ -30645,6 +31093,84 @@ mod imp {
             let usable = device.create_render_encoder(&kept);
             assert!(usable.__backend_rejected().is_none());
             assert!(device.lock_targets().map.contains_key(&kept.__backend_id()));
+        }
+
+        /// 次に払い出す識別子。guard はこの関数の中で落とす。
+        fn target_next_id(device: &MetalDevice) -> u64 {
+            device.lock_targets().next_id
+        }
+
+        // TEX-13
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn foreign_target_handle_changes_nothing() {
+            let a = new_graphics_device();
+            let b = new_graphics_device();
+            let a_target = a
+                .create_offscreen_target(64, 64, PixelFormat::Rgba8Unorm)
+                .expect("create target");
+            let b_target = b
+                .create_offscreen_target(64, 64, PixelFormat::Rgba8Unorm)
+                .expect("create target");
+            assert_eq!(a_target.__backend_id(), b_target.__backend_id());
+            assert_ne!(a.id, b.id);
+            let id = b_target.__backend_id();
+            let a_len = target_count(&a);
+            let b_len = target_count(&b);
+            let a_texture = target_texture(&a, a_target.__backend_id());
+            let b_texture = target_texture(&b, id);
+            let a_before = a_texture.retainCount();
+            let b_before = b_texture.retainCount();
+
+            let foreign =
+                RenderTargetHandle::__backend_new(b_target.__backend_generation(), id, b.id);
+            a.destroy_offscreen_target(foreign);
+
+            assert_eq!(target_count(&a), a_len);
+            assert_eq!(target_count(&b), b_len);
+            assert!(a.lock_targets().map.contains_key(&a_target.__backend_id()));
+            assert!(b.lock_targets().map.contains_key(&id));
+            assert_eq!(a_texture.retainCount(), a_before);
+            assert_eq!(b_texture.retainCount(), b_before);
+
+            let usable = b.create_render_encoder(&b_target);
+            assert!(usable.__backend_rejected().is_none());
+        }
+
+        // TEX-13
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn unknown_and_repeated_destroy_changes_nothing() {
+            let device = new_graphics_device();
+            let first = device
+                .create_offscreen_target(64, 64, PixelFormat::Rgba8Unorm)
+                .expect("create target");
+            let generation = first.__backend_generation();
+            let first_id = first.__backend_id();
+            device.destroy_offscreen_target(first);
+            let later = device
+                .create_offscreen_target(64, 64, PixelFormat::Rgba8Unorm)
+                .expect("create target");
+            let later_id = later.__backend_id();
+            assert!(later_id > first_id);
+            let later_texture = target_texture(&device, later_id);
+            let later_before = later_texture.retainCount();
+
+            for id in [u64::MAX, 0, first_id] {
+                let len = target_count(&device);
+                let next = target_next_id(&device);
+                let fake = RenderTargetHandle::__backend_new(generation, id, device.id);
+
+                device.destroy_offscreen_target(fake);
+
+                assert_eq!(target_count(&device), len);
+                assert_eq!(target_next_id(&device), next);
+            }
+
+            assert!(device.lock_targets().map.contains_key(&later_id));
+            assert_eq!(later_texture.retainCount(), later_before);
+            let usable = device.create_render_encoder(&later);
+            assert!(usable.__backend_rejected().is_none());
         }
     }
 

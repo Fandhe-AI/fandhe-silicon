@@ -259,6 +259,7 @@ fandhe-silicon/
 ├── docs/metal-render-draw.md  # Metal の背後実装の描画の記録（TASK-844）の所在と、本リポの現状の事実・照らす順と値の検査の部品（1/6）・`draw_ex` の記録（2/6）・`draw` の記録（3/6）・device の要る試験（4/6）・公開の口だけから呼ぶ契約テスト（5/6）・完了の条件の確かめ（6/6）・描画の slots の照らしの部品（TASK-432 の 1/4）・描画の記録への slots の照らしの接続（TASK-432 の 2/4）・slots の照らしの device の要る試験（TASK-432 の 3/4）・完了の条件の確かめ（slots の照らし）（TASK-432 の 4/4）
 ├── docs/metal-foreign-target.md  # Metal の別の device の描画先の拒否（TASK-384）の所在と、本リポの現状の事実・記録先の作成の拒否（1/3）
 ├── docs/metal-render-timestamp.md  # Metal の背後実装の描画パスのタイムスタンプの書き込みの照らす部品（TASK-865）の所在と、本リポの現状の事実・照らす順・確かめ方
+├── docs/metal-render-fixed-state.md  # Metal の背後実装の描画パスの固定機能の状態（TASK-858）の所在と、本リポの現状の事実・ビューポートとシザー矩形の値の検査（1/4）
 ├── docs/metal-capability-query.md  # Metal の背後実装の能力の問合せ（TASK-173）の所在と、本リポの現状の事実・能力の表と問合せ（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）・今の値の補い（base c5c2151）・今の値の補い（base ebafd36d）・今の値の補い（base ac9dec9b）・今の値の補い（base f43f41b6）
 ├── docs/metal-family-answer.md  # Metal の背後実装の GPU family の問いの答えと能力の表の値（TASK-185）の所在と、本リポの現状の事実・問いの答えと能力の表の値（1/3）・答えを差し替えた device の試験（2/3）・完了の条件の確かめ（3/3）・今の値の補い（base ebafd36d）
 ├── docs/metal-capability-probe.md  # Metal の背後実装の能力の問合せの probe（TASK-182）の所在と、本リポの現状の事実・登録の表と S3 を返す規則（1/4）・request の中の probe と接続（2/4）・device の試験（3/4）・完了の条件の確かめ（4/4）
@@ -291,7 +292,7 @@ fandhe-silicon/
 ├── docs/metal-device-loss-detection.md  # Metal の背後実装の実際のデバイスロストの検出（TASK-192）の所在と、本リポの現状の事実・検出の判定と移し（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）・段
 ├── docs/metal-lost-pipeline.md  # Metal の背後実装のロストの後のパイプラインの生成とロストの理由（TASK-557）の所在と、本リポの現状の事実・ロストの後のパイプラインの生成と device の要る試験（1/2）・完了の条件の確かめ（2/2）
 ├── docs/metal-texture-create.md  # Metal の背後実装のテクスチャの作成と問い合わせ（TASK-385）の所在と、本リポの現状の事実・テクスチャの作成と作成の鍵（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）・Apple の family の無い device の作成の鍵（4/4）・16 ビット正規化 6 形式の作成と提供する形式の集合（TASK-1316 の 1/4）・BC 14 形式の作成と BC の性質の捕捉（TASK-1319 の 1/4）・ETC2・EAC 10 形式と ASTC 42 通りの作成（TASK-1320 の 1/4）・`Depth32FloatStencil8` の作成と depth-stencil 5 形式の写し（TASK-1321 の 1/4）
-├── docs/metal-texture-destroy.md  # Metal の背後実装の描画先の破棄（TASK-387）の所在と、本リポの現状の事実・描画先の破棄の試験（1/5）
+├── docs/metal-texture-destroy.md  # Metal の背後実装の描画先の破棄（TASK-387）の所在と、本リポの現状の事実・描画先の破棄の試験（1/5）・受け付けない handle の破棄の試験（2/5）
 ├── docs/metal-texture-copy-spec.md  # Metal の背後実装のコピーの指定の写し（TASK-388）の所在と、本リポの現状の事実・コピーの指定の写し（1/4）・device の表を引く照らし（2/4）・device の要る試験（3/4）・完了の条件の確かめ（4/4）
 ├── docs/metal-texture-format-query.md  # Metal の背後実装の形式の鍵の問合せの値（TASK-1315）の所在と、本リポの現状の事実・8 ビット系 15 形式の鍵の表（1/4）・15 鍵の値の device に触らない試験（2/4）・15 鍵の問合せと作成の device の要る試験（3/4）・完了の条件の確かめ（4/4）・段・32 ビット系・詰め形式 13 形式の鍵の表（TASK-1317 の 1/4）・32 ビット系・詰め形式 13 鍵の値の device に触らない試験（TASK-1317 の 2/4）・32 ビット系・詰め形式 13 鍵の問合せと作成の device の要る試験（TASK-1317 の 3/4）・完了の条件の確かめ（TASK-1317 の 4/4）・16 ビット系 15 形式の鍵の表と値の device に触らない試験（TASK-1316 の 2/4）・16 ビット系 15 鍵の問合せと作成の device の要る試験（TASK-1316 の 3/4）・完了の条件の確かめ（TASK-1316 の 4/4）・BC 14 形式の鍵の表と値の device に触らない試験（TASK-1319 の 2/4）・BC 14 鍵の問合せと作成の device の要る試験（TASK-1319 の 3/4）・完了の条件の確かめ（BC 系）・ETC2・EAC 10 形式と ASTC 42 組の鍵の表と値の device に触らない試験（TASK-1320 の 2/4）・ETC2・EAC 10 鍵と ASTC 42 鍵の問合せと作成の device の要る試験（TASK-1320 の 3/4）・完了の条件の確かめ（ETC2・EAC・ASTC）・depth-stencil 5 形式の鍵の表と値の device に触らない試験（TASK-1321 の 2/4）・depth-stencil 5 鍵の問合せと作成の device の要る試験（TASK-1321 の 3/4）・完了の条件の確かめ（depth-stencil）
 ├── docs/metal-query-set.md  # Metal の背後実装の問合せの組の作成・破棄・周期（TASK-609）の所在と、本リポの現状の事実・動き・作らない形・確かめ方・タイムスタンプの書き込みと投入での標本（3/6）・問合せの結果の解決と確かめていない解決先の拒否（4/6）・device の要る試験（5/6）・完了の条件の確かめ（6/6）
@@ -323,7 +324,7 @@ fandhe-silicon/
 ├── docs/cuda-wait-blocking.md  # CUDA の背後実装の `wait_blocking`（TASK-606）の所在と、本リポの現状の事実・待つ前の照らしと待ちの部品（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）・完了を確かめられなかった投入のバッファの保留（4/5）・完了の条件の確かめ（5/5）
 ├── docs/cuda-poll.md  # CUDA の背後実装の `poll`・`poll_ex`（TASK-605）の所在と、本リポの現状の事実・device の要る試験（1/2）・完了の条件の確かめ（2/2）
 ├── docs/cuda-release-backlog.md  # CUDA の背後実装の解放の保留の数・ゼロ化の完了待ち・回収の点（TASK-346）の所在と、本リポの現状の事実・device の要る試験（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）・門で止めた投入の device の要る試験（4/4）
-├── docs/cuda-buffer-destroy.md  # CUDA の背後実装のバッファの明示の破棄の内部の入口（TASK-350）の所在と、本リポの現状の事実・手放しの行き先と次の一歩
+├── docs/cuda-buffer-destroy.md  # CUDA の背後実装のバッファの明示の破棄の内部の入口（TASK-350）の所在と、本リポの現状の事実・手放しの行き先と次の一歩・破棄したバッファの扱いの device の要る試験（2/4）
 ├── docs/cuda-zeroing-observation.md  # CUDA のゼロ化の完了待ちの数を読む試験（TASK-563）の所在と、本リポの現状の事実・所在・数える量・数える点・出力の行・device に触らない試験・device の要る試験・確かめ方
 ├── docs/cuda-handle-check.md  # CUDA の背後実装のハンドルの検証と `free` の無視（TASK-343）の所在と、本リポの現状の事実・device の要る試験（1/2）・完了の条件の確かめ（2/2）
 ├── docs/cuda-create-pipeline-ptx.md  # CUDA の背後実装の PTX の入力のパイプラインの生成（TASK-804）の所在と、本リポの現状の事実・PTX の入力の受け付けと NVRTC の呼び出し口（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）・今の値の補い（base 3dd568de）
@@ -332,7 +333,7 @@ fandhe-silicon/
 ├── docs/cuda-error-values.md  # CUDA の背後実装の能力の取得の失敗と確認済みの非対応の区別（TASK-560）の所在と、本リポの現状の事実・device の要る試験（3/4）・段
 ├── docs/cuda-dispatch-record.md  # CUDA の背後実装の dispatch の記録と投入（TASK-805）の所在と、本リポの現状の事実・記録の時点の照らしと投入の門（1/4）・カーネルの起動と仮引数の照らし（2/4）・device の要る試験（3/4）・完了の条件の確かめ（4/4）・今の値の補い（base e57d795）
 ├── docs/cuda-dispatch-check.md  # CUDA の背後実装の dispatch の記録時の照らし（TASK-806）の所在と、本リポの現状の事実・dispatch_dims の 0 と上限の照らし（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）・今の値の補い（base e57d795）
-├── docs/cuda-dispatch-usage.md  # CUDA の dispatch の束縛の用途の検査（TASK-1812）の所在と、本リポの現状の事実・束縛の用途の照らし（1/4）・段・用途の申告と申告のない操作の拒否の device の要る試験（2/4）・`UNIFORM` を申告したバッファをカーネルの引数で渡す device の要る試験（3/4）
+├── docs/cuda-dispatch-usage.md  # CUDA の dispatch の束縛の用途の検査（TASK-1812）の所在と、本リポの現状の事実・束縛の用途の照らし（1/4）・段・用途の申告と申告のない操作の拒否の device の要る試験（2/4）・`UNIFORM` を申告したバッファをカーネルの引数で渡す device の要る試験（3/4）・完了の条件の確かめ（4/4）
 ├── docs/cuda-dispatch-handle-check.md  # CUDA の背後実装の dispatch に渡すハンドルの拒否の試験（TASK-456）の所在と、本リポの現状の事実・現状と前提の確認（1/4）・device の要る試験（2/4・3/4）・完了の条件の確かめ（4/4）・段
 ├── docs/cuda-compute-rejections.md  # CUDA の背後実装のロスト・能力不足・取り違えの後の compute の操作の試験の対応（TASK-814）の所在・試験と入力の対応・確かめ方・完了の条件の確かめ（2/2）
 ├── docs/cuda-device-lost.md  # CUDA の背後実装の模擬のロストの後の操作の拒否と作り直し（TASK-188）の所在と、本リポの現状の事実・ロストの後の操作の拒否（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）・device の要る試験の強め（4/5）・完了の条件の確かめ（5/5）・今の値の補い（base 931ba492）

@@ -13356,6 +13356,323 @@ mod copy_clear_gate_device_tests {
     }
 }
 
+/// バッファの明示の破棄の内部の入口の、CUDA の device に触る試験。device の無い環境では流さない（TASK-350 のポインタ）。
+#[cfg(all(test, feature = "fault-injection"))]
+mod destroy_buffer_device_tests {
+    use super::*;
+    use fandhe_silicon_core::fault::{HookFault, inject};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    /// 各試験の上限。
+    const LIMIT: Duration = Duration::from_secs(30);
+
+    const LEN: u64 = 64;
+
+    /// 各スレッドが `out[0]` に 1 を足す。`out` の先頭の 1 語だけを使う。
+    const COUNT: &str =
+        "extern \"C\" __global__ void count(unsigned int* out) { atomicAdd(out, 1u); }";
+
+    /// `body` を別のスレッドで流し、`LIMIT` を過ぎたら失敗とする。`body` の panic はそのまま送り直す。
+    fn within(body: impl FnOnce() + Send + 'static) {
+        let (sender, receiver) = mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            body();
+            let _ = sender.send(());
+        });
+        match receiver.recv_timeout(LIMIT) {
+            Ok(()) => {
+                let _ = handle.join();
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                if let Err(payload) = handle.join() {
+                    std::panic::resume_unwind(payload);
+                }
+                panic!("the test body ended without reporting");
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                panic!("the test body did not end within {LIMIT:?}")
+            }
+        }
+    }
+
+    fn device() -> CudaDevice {
+        open_device(DeviceRequest {
+            backend: BACKEND,
+            profile: Profile::ComputeOnly,
+            ownership: DeviceOwnership::ProductIndependent,
+        })
+        .expect("CUDA device")
+    }
+
+    /// 読み書きの両方を許す用途。
+    fn both() -> BufferUsage {
+        BufferUsage::UPLOAD | BufferUsage::DOWNLOAD
+    }
+
+    /// dispatch の束縛に使える用途。
+    fn usage() -> BufferUsage {
+        BufferUsage::STORAGE | BufferUsage::UPLOAD | BufferUsage::DOWNLOAD
+    }
+
+    /// `h` と同じ欄を持つ写し。
+    fn copy_of(h: &BufferHandle) -> BufferHandle {
+        forged(
+            h,
+            h.__backend_generation(),
+            h.__backend_id(),
+            h.__backend_device_id(),
+        )
+    }
+
+    /// `h` の世代・識別子・device の識別子だけを差し替えた写し。
+    fn forged(h: &BufferHandle, generation: u64, id: u64, device_id: u64) -> BufferHandle {
+        BufferHandle::__backend_new(generation, id, device_id, h.size(), h.usage())
+    }
+
+    /// 再利用の一覧の件数。
+    fn pool_len(d: &CudaDevice) -> usize {
+        d.lock().pool.entries
+    }
+
+    /// 解放の保留の数。
+    fn held(d: &CudaDevice) -> u64 {
+        d.pending_release_count().expect("pending count")
+    }
+
+    /// 手放した数と、手放せず漏らした数。
+    fn released(d: &CudaDevice) -> (u64, u64) {
+        (
+            d.returned_buffers.load(Ordering::SeqCst),
+            d.leaked_buffers.load(Ordering::SeqCst),
+        )
+    }
+
+    /// 識別子 `id` のバッファが表にあるか。
+    fn in_map(d: &CudaDevice, id: u64) -> bool {
+        d.lock().map.contains_key(&id)
+    }
+
+    /// 開いている記録先の記録の数。集合に無い記録先は `None`。
+    fn records_of(d: &CudaDevice, encoder: &CommandEncoder) -> Option<usize> {
+        d.open.lock().get(&encoder.__backend_id()).map(Vec::len)
+    }
+
+    /// 投入済みの表の件数。
+    fn submitted_table(d: &CudaDevice) -> usize {
+        d.lock_submissions().pending.len()
+    }
+
+    /// `COUNT` のパイプライン。配置は slot 0 だけ。
+    fn count_pipeline(d: &CudaDevice) -> PipelineHandle {
+        d.create_pipeline(
+            PipelineInput::CudaC {
+                source: COUNT,
+                entry_point: "count",
+            },
+            &BindingLayout::new(vec![0]),
+        )
+        .expect("pipeline")
+    }
+
+    // MEM-43
+    /// 使用中でないバッファの破棄は、表から外して手放す。解放の保留の数は 0 のままで、再利用の一覧は増えない。
+    /// 同じ手順の `free` は一覧の件数が 1 増え、手放した数は変わらない。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn destroying_an_unused_buffer_hands_it_back_without_the_pool() {
+        within(|| {
+            let d = device();
+            let h = d.allocate(LEN, both()).expect("allocate");
+            d.upload(&h, 0, &[3u8; LEN as usize]).expect("upload");
+            let id = h.__backend_id();
+            let (pool, (returned, leaked)) = (pool_len(&d), released(&d));
+            d.destroy_buffer(h);
+            assert!(!in_map(&d, id));
+            assert_eq!(held(&d), 0);
+            assert_eq!(pool_len(&d), pool);
+            assert_eq!(released(&d), (returned + 1, leaked));
+
+            let control = d.allocate(LEN, both()).expect("allocate");
+            d.upload(&control, 0, &[3u8; LEN as usize]).expect("upload");
+            d.free(control);
+            assert_eq!(held(&d), 0);
+            assert_eq!(pool_len(&d), pool + 1);
+            assert_eq!(released(&d), (returned + 1, leaked));
+        });
+    }
+
+    // MEM-43
+    /// 別の device・表に無い識別子・世代の違うハンドル・`free` 済みと破棄済みの写しの破棄は何も変えない。
+    /// 自 device の同じ識別子のバッファは残り、後で破棄できる。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn destroying_foreign_unknown_or_stale_handles_changes_nothing() {
+        within(|| {
+            let d = device();
+            let other = device();
+            let own = d.allocate(LEN, both()).expect("allocate");
+            let theirs = other.allocate(LEN, both()).expect("allocate");
+            let freed = d.allocate(LEN, both()).expect("allocate");
+            let freed_copy = copy_of(&freed);
+            d.free(freed);
+            let gone = d.allocate(LEN, both()).expect("allocate");
+            let gone_copy = copy_of(&gone);
+            d.destroy_buffer(gone);
+
+            let (own_id, device_id) = (own.__backend_id(), own.__backend_device_id());
+            let generation = own.__backend_generation();
+            let map_len = d.lock().map.len();
+            let before = (map_len, pool_len(&d), held(&d), released(&d));
+            let candidates = [
+                copy_of(&theirs),
+                forged(&own, generation, own_id, device_id ^ u64::MAX),
+                forged(&own, generation, 0, device_id),
+                forged(&own, generation, u64::MAX, device_id),
+                forged(&own, generation + 1, own_id, device_id),
+                freed_copy,
+                gone_copy,
+            ];
+            for candidate in candidates {
+                d.destroy_buffer(candidate);
+                let map_len = d.lock().map.len();
+                let now = (map_len, pool_len(&d), held(&d), released(&d));
+                assert_eq!(now, before);
+            }
+            assert!(in_map(&d, own_id));
+            assert!(in_map(&other, theirs.__backend_id()));
+            assert_eq!(d.upload(&own, 0, &[1u8; 4]), Ok(()));
+
+            let returned = released(&d).0;
+            d.destroy_buffer(own);
+            assert!(!in_map(&d, own_id));
+            assert_eq!(released(&d).0, returned + 1);
+            let theirs_id = theirs.__backend_id();
+            other.destroy_buffer(theirs);
+            assert!(!in_map(&other, theirs_id));
+        });
+    }
+
+    // MEM-43
+    /// 破棄したバッファを使うコピーとクリアの記録は `InvalidArgument`。破棄の前に記録したコピーを含む投入も
+    /// `InvalidArgument` で、投入の数も投入済みの表の件数も増えない。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn a_destroyed_buffer_is_rejected_by_later_records_and_by_the_submit() {
+        within(|| {
+            let d = device();
+            let a = d.allocate(LEN, both()).expect("allocate");
+            let b = d.allocate(LEN, both()).expect("allocate");
+            let stale = copy_of(&a);
+            d.destroy_buffer(a);
+            let mut enc = d.create_encoder();
+            let copied = d.copy_buffer_to_buffer(&mut enc, &stale, 0, &b, 0, LEN);
+            assert!(
+                matches!(copied, Err(ContractError::InvalidArgument(_))),
+                "{copied:?}"
+            );
+            let cleared = d.clear_buffer(&mut enc, &stale, 0, LEN);
+            assert!(
+                matches!(cleared, Err(ContractError::InvalidArgument(_))),
+                "{cleared:?}"
+            );
+
+            let src = d.allocate(LEN, both()).expect("allocate");
+            let mut enc = d.create_encoder();
+            assert_eq!(
+                d.copy_buffer_to_buffer(&mut enc, &src, 0, &b, 0, LEN),
+                Ok(())
+            );
+            d.destroy_buffer(src);
+            let (count, table) = (d.test_submitted_count(), submitted_table(&d));
+            let rejected = d.submit(enc, &[]);
+            assert!(
+                matches!(rejected, Err(ContractError::InvalidArgument(_))),
+                "{rejected:?}"
+            );
+            assert_eq!(d.test_submitted_count(), count);
+            assert_eq!(submitted_table(&d), table);
+            let next = d.submit(d.create_encoder(), &[]).expect("submit");
+            assert_eq!(next.sequence, count + 1);
+        });
+    }
+
+    // MEM-43
+    /// 破棄したバッファを束縛する `dispatch` と `dispatch_ex` は `unknown buffer handle` で、記録先の記録を変えない。
+    /// 束縛を記録してから束縛したバッファを破棄すると、投入は slot を含む `InvalidArgument` で、投入の数は進まない。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn a_destroyed_bound_buffer_is_rejected_by_dispatch_and_by_the_submit() {
+        within(|| {
+            let d = device();
+            let p = count_pipeline(&d);
+            let kept = d.allocate(4, usage()).expect("allocate");
+            let doomed = d.allocate(4, usage()).expect("allocate");
+            let stale = copy_of(&doomed);
+            let dims = [4, 1, 1];
+            let mut e = d.create_encoder();
+            d.dispatch(&mut e, &p, &[Binding::new(0, &kept, 0)], dims)
+                .expect("dispatch");
+            d.dispatch(&mut e, &p, &[Binding::new(0, &doomed, 0)], dims)
+                .expect("dispatch");
+            d.destroy_buffer(doomed);
+            let (count, table) = (d.test_submitted_count(), submitted_table(&d));
+            assert_eq!(
+                d.submit(e, &[]).map(|_| ()),
+                Err(ContractError::InvalidArgument(
+                    "a bound buffer was freed before submit (binding slot 0)".into()
+                ))
+            );
+            assert_eq!(d.test_submitted_count(), count);
+            assert_eq!(submitted_table(&d), table);
+
+            let mut e = d.create_encoder();
+            d.dispatch(&mut e, &p, &[Binding::new(0, &kept, 0)], dims)
+                .expect("dispatch");
+            let bindings = [Binding::new(0, &stale, 0)];
+            let rejected = [
+                d.dispatch(&mut e, &p, &bindings, dims),
+                d.dispatch_ex(&mut e, &p, &bindings, &[], dims, [1, 1, 1], &[]),
+            ];
+            for result in rejected {
+                assert_eq!(
+                    result,
+                    Err(ContractError::InvalidArgument(
+                        "dispatch_ex: unknown buffer handle".into()
+                    ))
+                );
+            }
+            assert_eq!(records_of(&d, &e), Some(1));
+        });
+    }
+
+    // MEM-43
+    /// 模擬のロストの後に破棄しても panic せず、表から外れる。写しの破棄は何も変えない。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn destroying_after_a_simulated_loss_removes_the_entry_without_panicking() {
+        within(|| {
+            let d = device();
+            let h = d.allocate(LEN, both()).expect("allocate");
+            let again = copy_of(&h);
+            inject(
+                d.fault_hooks(),
+                HookFault::DeviceLost(DeviceLostReason::Unknown),
+            )
+            .expect("loss");
+            assert_eq!(d.lock().map.len(), 1);
+            let (returned, leaked) = released(&d);
+            d.destroy_buffer(h);
+            assert_eq!(d.lock().map.len(), 0);
+            let (returned_now, leaked_now) = released(&d);
+            assert_eq!(returned_now + leaked_now, returned + leaked + 1);
+            d.destroy_buffer(again);
+            assert_eq!(d.lock().map.len(), 0);
+            assert_eq!(released(&d), (returned_now, leaked_now));
+        });
+    }
+}
+
 /// 解放の保留の数の数え方の、device に触らない試験（TASK-345 のポインタ）。
 #[cfg(test)]
 mod pending_release_count_tests {
