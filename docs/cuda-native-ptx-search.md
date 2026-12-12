@@ -33,7 +33,7 @@ CUDA の N・G のカーネル 8 入口（[cuda-native-kernels.md](cuda-native-k
 | -- | ---- |
 | `Ok` | 期待どおり |
 | `Missing` | 本文のある同名の `.entry` が無い（同名の `.func` だけのときも含む） |
-| `Duplicate` | 同名の `.entry` が 2 つ以上ある |
+| `Duplicate` | 同名の `.entry` が 2 つ以上ある。`search` が同名の本文つき関数を `Err(DuplicateFunctionName)` で拒むため、現状は `SearchFailed` になり、この値は返らない防御の分岐 |
 | `NativeNotFound` | N の件数が 0 |
 | `EmulatedFound` | G の件数が 1 以上 |
 | `SearchFailed` | `search` が `Err` を返した。8 入口すべてに同じ値が付き、件数 0 の `Ok` とは区別する |
