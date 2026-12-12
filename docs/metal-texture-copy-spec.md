@@ -55,3 +55,14 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 - どこでも: `cargo test -p fandhe-silicon-contract --lib --features backend-metal,graphics texture_copy_resolve_tests`
 - Linux: `make darwin-clippy`
+
+## device の要る試験（3/4）
+
+- module `backend_metal::imp::texture_copy_device_tests`。すべて `#[ignore]` 付きで、device の要る専用の回でだけ流す。
+- 2 次元（mip あり）・2 次元の配列・3 次元・1 次元のテクスチャを device で作り、`MetalDevice::texture_copy_location` の値を、1/4 の写しの規則から組んだ期待と比べる。あわせて、表の Metal のテクスチャの `mipmapLevelCount()`・`arrayLength()`・`depth()`・`width()` が handle の値と合うこと、範囲の外が `InvalidArgument` になることを確かめる。
+- 試験: `d2_mip_levels_map_to_level`・`d2_array_layers_map_to_slice`・`d3_origin_z_maps_to_origin_z`・`d1_origin_x_maps_to_x`・`destroyed_texture_is_invalid_argument`（破棄の後は表に無いとして `InvalidArgument`）・`lost_device_is_device_lost`（feature `fault-injection` の下。ロストの後は範囲の外の指定でも `DeviceLost` が先）。
+
+### 確かめ方
+
+- 一覧: `cargo test -p fandhe-silicon-contract --lib --features backend-metal,graphics texture_copy_device_tests -- --list`
+- Linux: `make darwin-clippy`
