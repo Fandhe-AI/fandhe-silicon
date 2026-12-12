@@ -16894,6 +16894,47 @@ mod dispatch_device_tests {
         });
     }
 
+    /// `UPLOAD` の無い対象へのクリアは拒み、同じ記録先の投入の後も、カーネルが書いた非ゼロの内容が残る。
+    /// 公開の口からは `UPLOAD` の無いバッファへ書けないので、dispatch で非ゼロを置く（dispatch の投入は単体の試験のビルドだけで通る）。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn a_rejected_clear_keeps_the_nonzero_contents_written_by_a_kernel() {
+        within(|| {
+            let d = device();
+            let p = pipeline(&d, SHAPE, "shape", vec![0]);
+            let target = d
+                .allocate(16, BufferUsage::STORAGE | BufferUsage::DOWNLOAD)
+                .expect("allocate");
+            let mut e = d.create_encoder();
+            d.dispatch_ex(
+                &mut e,
+                &p,
+                &[Binding::new(0, &target, 0)],
+                &[],
+                [1, 1, 1],
+                [2, 1, 1],
+                &[],
+            )
+            .expect("dispatch_ex");
+            let rejected = d.clear_buffer(&mut e, &target, 0, 16);
+            assert!(
+                matches!(rejected, Err(ContractError::InvalidArgument(_))),
+                "{rejected:?}"
+            );
+            assert_eq!(records_of(&d, &e), 1);
+            d.submit(e, &[]).expect("submit");
+            let expected: Vec<u8> = [0_u32, 2, 0, 2]
+                .iter()
+                .flat_map(|v| v.to_ne_bytes())
+                .collect();
+            assert_eq!(
+                d.download_blocking(&target, 0, 16).expect("download"),
+                expected
+            );
+            d.free(target);
+        });
+    }
+
     // COMP-33
     /// `ThreadgroupMemory` の `bytes` の合計を動的な共有メモリとして起動し、`index` は使わない。
     #[test]
