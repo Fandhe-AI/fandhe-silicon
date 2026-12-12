@@ -3927,7 +3927,7 @@ struct CudaDevice {
     #[cfg(test)]
     native_allocation_calls: AtomicU64,
     pipelines: Mutex<Pipelines>,
-    /// N のカーネルのパイプライン。(操作, 経路) ごとに初回の  で作る。
+    /// N のカーネルのパイプライン。(操作, 経路) ごとに初回の `native_pipeline` で作る。
     #[cfg(feature = "native-blocking-wait")]
     native_pipelines: Mutex<
         std::collections::HashMap<
