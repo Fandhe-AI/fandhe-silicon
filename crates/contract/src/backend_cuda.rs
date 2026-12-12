@@ -3927,7 +3927,7 @@ struct CudaDevice {
     #[cfg(test)]
     native_allocation_calls: AtomicU64,
     pipelines: Mutex<Pipelines>,
-    /// N のカーネルのパイプライン。(操作, 経路) ごとに初回の `native_pipeline` で作る。
+    /// N・G のカーネルのパイプライン。(操作, 経路) ごとに初回の `native_pipeline` で作る。
     #[cfg(feature = "native-blocking-wait")]
     native_pipelines: Mutex<
         std::collections::HashMap<
@@ -5703,7 +5703,7 @@ impl Device for CudaDevice {
     fn compute(&self) -> Option<&dyn ComputeOps> {
         Some(self)
     }
-    /// N のカーネルを走らせる口（この型自身）を返す（TASK-952）。
+    /// N・G のカーネルを走らせる口（この型自身）を返す（TASK-952）。
     #[cfg(feature = "native-blocking-wait")]
     fn native_kernels(&self) -> Option<&dyn fandhe_silicon_core::native_kernel::NativeKernelOps> {
         Some(self)
@@ -6712,7 +6712,7 @@ impl CommandQueue for CudaDevice {
     }
 }
 
-/// N のカーネルを走らせる口の、device に触らない部品（TASK-952）。
+/// N・G のカーネルを走らせる口の、device に触らない部品（TASK-952）。
 ///
 /// 入口名・起動の値・params の配置・検査の順を持つ。`CudaDevice` の `NativeKernelOps::run` が使う。
 #[cfg(feature = "native-blocking-wait")]
@@ -6724,14 +6724,14 @@ mod native_run {
         NativeKernelOp, NativeKernelRequest, NativeKernelRoute,
     };
 
-    /// N の 4 入口を持つ CUDA C のソース。
+    /// N・G の 8 入口を持つ CUDA C のソース。
     pub(super) const NATIVE_KERNELS_CU: &str = include_str!("backend_cuda/native_kernels.cu");
     /// 1 block の thread 数。CUDA C の `FANDHE_NATIVE_BLOCK` と同じ。
     pub(super) const NATIVE_THREADS_PER_BLOCK: u32 = 256;
     /// params 定数のバイト数。
     pub(super) const NATIVE_PARAMS_BYTES: usize = 32;
 
-    /// 経路に合う入口名。`Native` の 4 操作以外は `None`。
+    /// 経路に合う入口名。`Native` と `GpuEmulated` の 4 操作ずつ。ほかは `None`。
     pub(super) fn kernel_entry(
         op: NativeKernelOp,
         route: NativeKernelRoute,
@@ -6746,6 +6746,18 @@ mod native_run {
             }
             (NativeKernelRoute::Native, NativeKernelOp::AtomicAdd) => {
                 Some("fandhe_native_atomic_add_f32_n")
+            }
+            (NativeKernelRoute::GpuEmulated, NativeKernelOp::F16Fma) => {
+                Some("fandhe_native_f16_fma_g")
+            }
+            (NativeKernelRoute::GpuEmulated, NativeKernelOp::SubgroupSumU32) => {
+                Some("fandhe_native_subgroup_sum_u32_g")
+            }
+            (NativeKernelRoute::GpuEmulated, NativeKernelOp::SubgroupSumF32) => {
+                Some("fandhe_native_subgroup_sum_f32_g")
+            }
+            (NativeKernelRoute::GpuEmulated, NativeKernelOp::AtomicAdd) => {
+                Some("fandhe_native_atomic_add_f32_g")
             }
             _ => None,
         }
@@ -6772,7 +6784,7 @@ mod native_run {
 
     /// 検査の順は、ロスト、値、別の device のバッファ、走らせられない経路。device に触らず、投入しない。
     ///
-    /// `Native` は能力の段階が走らせられるときだけ通る。ほかの経路は `Unsupported`。
+    /// `Native` は能力の段階が走らせられるときだけ通り、`GpuEmulated` は能力の問合せを見ずに通る。ほかの経路は `Unsupported`。
     pub(super) fn precheck_native_run(
         lost: Result<(), ContractError>,
         request: &NativeKernelRequest,
@@ -6805,6 +6817,7 @@ mod native_run {
         }
         match request.route {
             NativeKernelRoute::Native if level_runs(level_of(request.op.feature())) => Ok(()),
+            NativeKernelRoute::GpuEmulated => Ok(()),
             _ => Err(ContractError::Unsupported {
                 op: request.op.name(),
                 backend: BackendKind::Cuda,
@@ -6914,9 +6927,9 @@ impl CudaDevice {
     }
 }
 
-/// N のカーネルを投入し、完了を待って戻る。
+/// N・G のカーネルを投入し、完了を待って戻る。
 ///
-/// 照らす順は `precheck_native_run`。経路 `GpuEmulated` は `Unsupported`。
+/// 照らす順は `precheck_native_run`。経路 `GpuEmulated` は能力の問合せを見ずに投入する。
 /// 製品のビルドでは投入の門で `Unsupported { op: "submit" }` になる。
 #[cfg(feature = "native-blocking-wait")]
 impl fandhe_silicon_core::native_kernel::NativeKernelOps for CudaDevice {
@@ -18274,16 +18287,19 @@ mod native_kernel_tests {
     }
 
     #[test]
-    fn entry_names_cover_the_native_route_only() {
+    fn entry_names_cover_both_routes() {
         let mut names = Vec::new();
         for op in OPS {
-            names.push(kernel_entry(op, NativeKernelRoute::Native).unwrap());
-            assert_eq!(kernel_entry(op, NativeKernelRoute::GpuEmulated), None);
+            let n = kernel_entry(op, NativeKernelRoute::Native).unwrap();
+            let g = kernel_entry(op, NativeKernelRoute::GpuEmulated).unwrap();
+            assert!(n.ends_with("_n"), "{n}");
+            assert!(g.ends_with("_g"), "{g}");
+            names.push(n);
+            names.push(g);
         }
         names.sort_unstable();
         names.dedup();
-        assert_eq!(names.len(), 4);
-        assert!(names.iter().all(|n| n.ends_with("_n")));
+        assert_eq!(names.len(), 8);
     }
 
     #[test]
@@ -18455,20 +18471,41 @@ mod native_kernel_tests {
             assert!(level_runs(level((7, 5), op.feature())));
             assert!(!level_runs(level((7, 0), op.feature())));
             let g = request(op, NativeKernelRoute::GpuEmulated, 4, 4);
-            let got = precheck_native_run(
-                Ok(()),
-                &g,
-                &NativeOperands {
-                    inputs: &refs,
-                    output: &out,
-                    marker: &mark,
-                },
-                DEVICE,
-                1 << 30,
-                |f| level((9, 0), f),
-            );
-            assert_eq!(got, Err(unsupported(op)));
+            for cc in [(7, 0), (7, 5), (8, 6), (9, 0)] {
+                let got = precheck_native_run(
+                    Ok(()),
+                    &g,
+                    &NativeOperands {
+                        inputs: &refs,
+                        output: &out,
+                        marker: &mark,
+                    },
+                    DEVICE,
+                    1 << 30,
+                    |f| level(cc, f),
+                );
+                assert_eq!(got, Ok(()), "{op:?} {cc:?}");
+            }
         }
+    }
+
+    #[test]
+    fn cuda_source_declares_the_emulated_entries_without_shuffle_or_float_atomic_add() {
+        const DECL: &str = "extern \"C\" __global__ void";
+        for op in OPS {
+            let name = kernel_entry(op, NativeKernelRoute::GpuEmulated).unwrap();
+            let decl = format!("{DECL} {name}(");
+            assert_eq!(NATIVE_KERNELS_CU.matches(&decl).count(), 1, "{name}");
+            let start = NATIVE_KERNELS_CU.find(&decl).unwrap();
+            let rest = &NATIVE_KERNELS_CU[start + decl.len()..];
+            let body = &rest[..rest.find(DECL).unwrap_or(rest.len())];
+            assert!(!body.contains("atomicAdd"), "{name}");
+            assert!(!body.contains("__shfl"), "{name}");
+        }
+        assert_eq!(NATIVE_KERNELS_CU.matches(DECL).count(), 8);
+        assert!(!NATIVE_KERNELS_CU.contains("#include"));
+        assert!(NATIVE_KERNELS_CU.contains("0x47"));
+        assert_eq!(NativeKernelRoute::GpuEmulated.marker(), 0x47);
     }
 
     #[test]
@@ -18584,6 +18621,31 @@ mod native_kernel_device_tests {
             d.free(h);
         }
         (result, out_read, marker_read)
+    }
+
+    fn emulated(op: NativeKernelOp, n: u64, m: u64) -> NativeKernelRequest {
+        NativeKernelRequest {
+            route: NativeKernelRoute::GpuEmulated,
+            ..request(op, n, m)
+        }
+    }
+
+    /// G の 4 操作を境界の長さで流し、出力の範囲が番兵から変わり、印が `0x47` になる。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn emulated_route_changes_the_output_range_and_writes_the_marker() {
+        within(|| {
+            let d = device();
+            for op in OPS {
+                for n in [1_u64, 256, 257] {
+                    let req = emulated(op, n, 5);
+                    let (result, out, marker) = call(&d, &req);
+                    result.unwrap_or_else(|e| panic!("{op:?} n={n}: {e:?}"));
+                    assert!(out.iter().all(|b| *b != SENTINEL), "{op:?} n={n}");
+                    assert_eq!(marker, 0x47_u32.to_le_bytes(), "{op:?} n={n}");
+                }
+            }
+        });
     }
 
     /// N の 4 操作を境界の長さで流し、出力の範囲が番兵から変わり、印が `0x4E` になる。
