@@ -1,0 +1,47 @@
+# Metal の背後実装の描画先の破棄（TASK-387）の所在と本リポの現状
+
+Metal の背後実装の `destroy_offscreen_target` が、描画先を device の表から外して資源を手放す動きの、所在と本リポで観測できる事実を置く。
+spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）。
+
+## 記録の所在
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-387。ポインタのみ）。内容・理由・経緯は本書に置かない。
+
+## 所在
+
+| 項目 | 事実 | 確かめ方 |
+| ---- | ---- | -------- |
+| 破棄の実装 | `crates/contract/src/backend_metal.rs` の `imp` の中の `impl GraphicsOps for MetalDevice` の `destroy_offscreen_target` | 同ファイル |
+| 描画先の表 | 同ファイルの `TargetTable`（識別子から項目への表と、次に払い出す識別子）。device の `lock_targets` で引く | 同ファイル |
+| device の要る試験 | `imp::texture_destroy_device_tests`（`#[cfg(all(test, feature = "graphics"))]`。各試験は `#[ignore]` 付き） | 下の「確かめ方」 |
+
+## 描画先の破棄の試験（1/5）
+
+`destroy_offscreen_target` は、handle の device の識別子を自分のものと照らし、一致したときだけ自分の表から識別子の項目を外して落とす。
+識別子は再利用しない。表の項目はテクスチャを 1 つ持つので、項目を落とすとその参照が 1 つ減る。
+
+観測は次の 2 つで行う。
+
+- 表の件数と、識別子の有無（`map.len()`・`contains_key`）
+- 破棄の前に表の項目のテクスチャを `clone()` で取り、破棄の前後の `retainCount()` の差（絶対値は見ない）
+
+| 試験 | 確かめる動き |
+| ---- | ------------ |
+| `destroyed_target_leaves_the_table_and_releases_the_texture` | 64×64・`Rgba8Unorm` の描画先を破棄すると、表の件数が 1 減り、識別子が表から消え、テクスチャの参照が 1 減る |
+| `destroyed_target_is_rejected_and_others_stay_usable` | 破棄した描画先の handle で `create_render_encoder` を呼ぶと、`create_render_encoder: ` で始まる文言の `InvalidArgument` で拒まれ、識別子は 0、記録先の表の件数は変わらない。残した描画先では通る |
+
+## 確かめ方
+
+device の要る試験は device に触る。宣言の一覧は device を使わずに出せる。
+
+```sh
+cargo test -p fandhe-silicon-contract --features backend-metal,graphics --lib texture_destroy_device_tests -- --list --ignored
+```
+
+device の要る試験を流すコマンド（device の要る試験の流し方に従う回でだけ流す）。
+
+```sh
+cargo test -p fandhe-silicon-contract --features backend-metal,graphics --lib texture_destroy_device_tests -- --ignored
+```
+
+Linux では `imp` が cfg で外れるので、新しい module の型検査は `make darwin-clippy` で行う。
