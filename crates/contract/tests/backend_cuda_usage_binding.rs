@@ -21,6 +21,9 @@ const LIMIT: Duration = Duration::from_secs(30);
 const TOUCH: &str = "extern \"C\" __global__ void touch(unsigned int* a) {}";
 const TOUCH2: &str = "extern \"C\" __global__ void touch2(unsigned int* a, unsigned int* b) {}";
 
+/// 先頭の 4 語へ非ゼロの値を書くカーネル。UPLOAD を持たないバッファへ非ゼロの内容を置くのに使う。
+const FILL: &str = "extern \"C\" __global__ void fill(unsigned int* a) { for (int i = 0; i < 4; ++i) { a[i] = 0xA5A5A5A5u; } }";
+
 const LEN: u64 = 16;
 
 /// `body` を別のスレッドで流し、`LIMIT` を過ぎたら失敗とする。`body` の panic はそのまま送り直す。
@@ -223,6 +226,20 @@ fn copy_and_clear_without_the_needed_usage_are_rejected_and_keep_the_contents() 
         let clear_no_upload = memory
             .allocate(LEN, BufferUsage::DOWNLOAD | BufferUsage::STORAGE)
             .expect("allocate");
+        // clear の拒否後も内容が残ることを確かめられるよう、先に非ゼロの内容を置く。
+        let fill = pipeline(device.as_ref(), FILL, "fill", vec![0]);
+        let mut enc = queue.create_encoder();
+        queue
+            .dispatch(
+                &mut enc,
+                &fill,
+                &[Binding::new(0, &clear_no_upload, 0)],
+                [1, 1, 1],
+            )
+            .expect("dispatch");
+        flush(device.as_ref(), enc);
+        let seeded = read(device.as_ref(), &clear_no_upload);
+        assert_eq!(seeded, vec![0xA5; LEN as usize]);
         memory.upload(&src_no_download, 0, &a).expect("upload");
         memory.upload(&dst_ok, 0, &b).expect("upload");
         memory.upload(&src_ok, 0, &a).expect("upload");
@@ -243,10 +260,7 @@ fn copy_and_clear_without_the_needed_usage_are_rejected_and_keep_the_contents() 
         flush(device.as_ref(), enc);
         assert_eq!(read(device.as_ref(), &dst_ok), b);
         assert_eq!(read(device.as_ref(), &dst_no_upload), vec![0; LEN as usize]);
-        assert_eq!(
-            read(device.as_ref(), &clear_no_upload),
-            vec![0; LEN as usize]
-        );
+        assert_eq!(read(device.as_ref(), &clear_no_upload), seeded);
 
         let copy_dst = memory.allocate(LEN, ud()).expect("allocate");
         let clear_target = memory.allocate(LEN, ud()).expect("allocate");
