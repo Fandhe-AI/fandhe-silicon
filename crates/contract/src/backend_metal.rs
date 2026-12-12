@@ -31777,6 +31777,8 @@ mod imp {
     mod texture_destroy_device_tests {
         use super::*;
         use fandhe_silicon_core::graphics::{GraphicsOps, PixelFormat};
+        use fandhe_silicon_core::texture::{TextureDimension, TextureExtent, TextureUsage};
+        use fandhe_silicon_core::texture_format::TextureFormat;
 
         /// `Graphics` の device を具体型で作る。具体型の表を引くため、`request_with` を通さず同じ手順で作る。
         fn new_graphics_device() -> MetalDevice {
@@ -32033,6 +32035,134 @@ mod imp {
             assert!(second_id > first_id);
             assert!(!device.lock_targets().map.contains_key(&first_id));
             assert!(device.lock_targets().map.contains_key(&second_id));
+        }
+
+        /// 8×8・`Rgba8Unorm` の 2 次元テクスチャの記述子。
+        fn texture_desc() -> TextureDescriptor<'static> {
+            TextureDescriptor::new(
+                TextureDimension::D2,
+                TextureExtent {
+                    width: 8,
+                    height: 8,
+                    depth_or_array_layers: 1,
+                },
+                TextureFormat::Rgba8Unorm,
+                TextureUsage::TEXTURE_BINDING,
+            )
+        }
+
+        /// テクスチャの表の件数。guard はこの関数の中で落とす。
+        fn texture_count(device: &MetalDevice) -> usize {
+            device.lock_textures().map.len()
+        }
+
+        /// テクスチャの表の次に払い出す識別子。
+        fn texture_next_id(device: &MetalDevice) -> u64 {
+            device.lock_textures().next_id
+        }
+
+        /// 表の項目のテクスチャの参照を 1 つ増やして返す。guard は返す前に落とす。
+        fn table_texture(
+            device: &MetalDevice,
+            id: u64,
+        ) -> Retained<ProtocolObject<dyn MTLTexture>> {
+            let textures = device.lock_textures();
+            textures.map.get(&id).expect("texture entry").clone()
+        }
+
+        // TEX-19
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn destroyed_texture_leaves_the_table_and_releases_the_texture() {
+            let device = new_graphics_device();
+            let handle = device
+                .create_texture(&texture_desc())
+                .expect("create texture");
+            let id = handle.__backend_id();
+            let before_len = texture_count(&device);
+            let texture = table_texture(&device, id);
+            let before = texture.retainCount();
+
+            device.destroy_texture(handle);
+
+            assert_eq!(texture_count(&device), before_len - 1);
+            assert!(!device.lock_textures().map.contains_key(&id));
+            let after = texture.retainCount();
+            assert_eq!(before - after, 1);
+        }
+
+        // TEX-19
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn foreign_unknown_and_repeated_texture_destroy_changes_nothing() {
+            let a = new_graphics_device();
+            let b = new_graphics_device();
+            let d = texture_desc();
+            let ha = a.create_texture(&d).expect("create texture");
+            let hb = b.create_texture(&d).expect("create texture");
+            assert_eq!(ha.__backend_id(), hb.__backend_id());
+            assert_ne!(a.id, b.id);
+            let id = ha.__backend_id();
+            let b_generation = hb.__backend_generation();
+            let gone = a.create_texture(&d).expect("create texture");
+            let gone_generation = gone.__backend_generation();
+            let gone_id = gone.__backend_id();
+            a.destroy_texture(gone);
+
+            let held_a = table_texture(&a, id);
+            let held_b = table_texture(&b, id);
+            let (rc_a, rc_b) = (held_a.retainCount(), held_b.retainCount());
+            let counts = |a: &MetalDevice, b: &MetalDevice| {
+                (
+                    texture_count(a),
+                    texture_count(b),
+                    texture_next_id(a),
+                    texture_next_id(b),
+                )
+            };
+            let state = counts(&a, &b);
+
+            a.destroy_texture(TextureHandle::__backend_new(b_generation, id, b.id, &d));
+            assert_eq!(counts(&a, &b), state);
+            for fake_id in [u64::MAX, 0, gone_id] {
+                a.destroy_texture(TextureHandle::__backend_new(
+                    gone_generation,
+                    fake_id,
+                    a.id,
+                    &d,
+                ));
+                assert_eq!(counts(&a, &b), state);
+            }
+
+            assert!(a.lock_textures().map.contains_key(&id));
+            assert!(b.lock_textures().map.contains_key(&id));
+            assert_eq!(held_a.retainCount(), rc_a);
+            assert_eq!(held_b.retainCount(), rc_b);
+            b.destroy_texture(hb);
+            assert_eq!(texture_count(&b), state.1 - 1);
+        }
+
+        // TEX-19
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn texture_ids_are_not_reused_after_destroy() {
+            let device = new_graphics_device();
+            let first = device
+                .create_texture(&texture_desc())
+                .expect("create texture");
+            let first_id = first.__backend_id();
+            let next_before = texture_next_id(&device);
+
+            device.destroy_texture(first);
+
+            assert_eq!(texture_next_id(&device), next_before);
+            let second = device
+                .create_texture(&texture_desc())
+                .expect("create texture");
+            let second_id = second.__backend_id();
+            assert!(second_id > first_id);
+            assert!(!device.lock_textures().map.contains_key(&first_id));
+            assert!(device.lock_textures().map.contains_key(&second_id));
         }
     }
 
