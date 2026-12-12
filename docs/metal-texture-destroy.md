@@ -48,6 +48,19 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | `color_and_depth_pair_are_destroyed_one_by_one` | 色を破棄すると件数が 1 減って深度は残り、テクスチャの参照は色だけ 1 減る。破棄した色の handle と深度で `create_render_encoder_with_depth` を呼ぶと、`create_render_encoder_with_depth: ` で始まる文言の `InvalidArgument` で拒まれ、識別子は 0、記録先の表の件数は変わらない。深度を破棄するとさらに 1 減り、深度の参照も 1 減る |
 | `target_ids_are_not_reused_after_destroy` | 破棄の前後で次に払い出す識別子は変わらず、後から作った描画先の識別子は前のものより大きい |
 
+## テクスチャの破棄の試験（4/5）
+
+`impl TextureOps for MetalDevice` の `destroy_texture` は、handle の device の識別子を自分のものと照らし、一致したときだけ device の `lock_textures` の表から識別子の項目を外して落とす。
+識別子は再利用しない。表の項目はテクスチャそのものなので、項目を落とすとその参照が 1 つ減る。
+
+観測は、件数・`contains_key`・次に払い出す識別子（`next_id`）と、破棄の前に `clone()` で取ったテクスチャの `retainCount()` の差で行う。テクスチャは 8×8・`Rgba8Unorm`・`TEXTURE_BINDING` の 2 次元で作る。
+
+| 試験 | 確かめる動き |
+| ---- | ------------ |
+| `destroyed_texture_leaves_the_table_and_releases_the_texture` | 破棄すると、表の件数が 1 減り、識別子が表から消え、テクスチャの参照が 1 減る |
+| `foreign_unknown_and_repeated_texture_destroy_changes_nothing` | 識別子が同じ 2 つの device で、別の device の handle、識別子 `u64::MAX`・0、破棄済みの識別子の handle を破棄しても、件数と次に払い出す識別子・項目・参照の数は変わらず panic しない。元の device の本物の handle は破棄できる |
+| `texture_ids_are_not_reused_after_destroy` | 破棄の前後で次に払い出す識別子は変わらず、後から作ったテクスチャの識別子は前のものより大きい |
+
 ## 確かめ方
 
 device の要る試験は device に触る。宣言の一覧は device を使わずに出せる。
