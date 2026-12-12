@@ -875,7 +875,7 @@ impl VulkanDevice {
     /// コピーの指定を照らして Vulkan の mip・層・offset へ写す。
     ///
     /// 照らす順は、ロスト（`DeviceLost`）、別の device（`DeviceMismatch`）、表に無い・世代違い
-    /// （`InvalidArgument`）、`texture_copy_location` の範囲の照らし。表は変えず、Vulkan の関数は呼ばない。
+    /// （`InvalidArgument`）、`texture_copy_location` の範囲の照らし。表は変えない。ロスト確認（未回収の投入があれば `vkGetFenceStatus`）のほかに Vulkan の関数は呼ばない。
     // 記録の操作と device の要る試験から呼ぶ口。今のビルドには呼ぶ側が無い。
     #[allow(dead_code)]
     fn texture_copy_location(

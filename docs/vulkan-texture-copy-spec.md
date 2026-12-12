@@ -81,7 +81,7 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan --test backend_v
 | 3 | 表に無い識別子、または払い出しの世代が違う | `InvalidArgument`（文面に `texture_copy_location`） |
 | 4 | 上を通った | 1/4 の写しの関数の結果 |
 
-表は変えず、Vulkan の関数は呼ばない。
+表は変えない。ロスト確認（未回収の投入があれば `vkGetFenceStatus`）のほかに Vulkan の関数は呼ばない。
 
 ### 試験
 
