@@ -53,6 +53,37 @@ fn is_summary_line(line: &str) -> bool {
         && line.contains("finished in ")
 }
 
+/// `running N test(s)` の行の N。
+fn declared_count(line: &str) -> usize {
+    line.strip_prefix("running ")
+        .and_then(|r| r.split_whitespace().next())
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(0)
+}
+
+/// 集計行の `N passed; M failed; K ignored; L measured` の合計。
+fn summary_total(line: &str) -> usize {
+    line.split(';')
+        .filter_map(|seg| {
+            let seg = seg.trim();
+            let seg = seg.rsplit_once(". ").map_or(seg, |(_, r)| r);
+            let (n, word) = seg.split_once(' ')?;
+            matches!(word, "passed" | "failed" | "ignored" | "measured")
+                .then(|| n.parse::<usize>().ok())
+                .flatten()
+        })
+        .sum()
+}
+
+/// 詳細の末尾の名前の一覧の進み具合（見出し → 字下げの名前 → 空行）。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tail {
+    None,
+    Header,
+    List,
+    Blank,
+}
+
 fn status_of(word: &str) -> Option<TestStatus> {
     match word.trim_end_matches(',') {
         "ok" => Some(TestStatus::Ok),
@@ -67,22 +98,30 @@ fn status_of(word: &str) -> Option<TestStatus> {
 /// 同じ鍵が 2 回出たとき、先に `Failed` があればそれを残し、ほかは後の行で上書きする。
 /// 塊の中で `failures:`・`successes:` の行を見た後は、ハーネス末尾の集計行まで試験の行を読まない
 /// （詳細の本文にある `test result:` や `running` の行では塊を閉じも開きもしない）。
+/// 詳細の中で塊を閉じるのは、末尾の名前の一覧（見出し・字下げの名前・空行）の直後にあり、
+/// 件数の合計が `running` の行の件数と合う集計行だけ。
 pub fn parse_tests(stdout: &str) -> ParsedTests {
     let mut out = ParsedTests::default();
     let mut open = false;
     let mut in_detail = false;
+    let mut tail = Tail::None;
+    let mut declared = 0usize;
     for raw in stdout.lines() {
         let line = raw.trim_end_matches('\r');
         if !in_detail && is_running_line(line) {
             out.complete.push(false);
             open = true;
             in_detail = false;
+            tail = Tail::None;
+            declared = declared_count(line);
             continue;
         }
         if !open {
             continue;
         }
-        if line.starts_with("test result:") && (!in_detail || is_summary_line(line)) {
+        let closes = !in_detail
+            || (tail == Tail::Blank && is_summary_line(line) && summary_total(line) == declared);
+        if line.starts_with("test result:") && closes {
             if let Some(last) = out.complete.last_mut() {
                 *last = true;
             }
@@ -92,9 +131,15 @@ pub fn parse_tests(stdout: &str) -> ParsedTests {
         }
         if line.starts_with("failures:") || line.starts_with("successes:") {
             in_detail = true;
+            tail = Tail::Header;
             continue;
         }
         if in_detail {
+            tail = match (tail, line) {
+                (Tail::Header | Tail::List, l) if l.starts_with("    ") => Tail::List,
+                (Tail::List, "") => Tail::Blank,
+                _ => Tail::None,
+            };
             continue;
         }
         let Some(rest) = line.strip_prefix("test ") else {
@@ -192,6 +237,14 @@ mod tests {
         let p = parse_tests(s);
         assert_eq!(p.complete, vec![true]);
         assert_eq!(p.tests.len(), 1);
+        assert_eq!(p.tests[&key(0, "t1")], TestStatus::Ok);
+    }
+
+    #[test]
+    fn full_summary_line_inside_detail_does_not_close_block() {
+        let s = "running 1 test\ntest t1 ... ok\n\nsuccesses:\n\n---- t1 stdout ----\ntest result: ok. 1 passed; 0 failed; finished in 0.00s\nrunning 1 test\n\nsuccesses:\n    t1\n\ntest result: ok. 1 passed; 0 failed; finished in 0.00s\n";
+        let p = parse_tests(s);
+        assert_eq!(p.complete, vec![true]);
         assert_eq!(p.tests[&key(0, "t1")], TestStatus::Ok);
     }
 
