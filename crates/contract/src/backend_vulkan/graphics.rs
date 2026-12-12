@@ -2433,3 +2433,150 @@ mod device_tests {
         );
     }
 }
+
+/// 模擬のロストの後の描画先の破棄を Vulkan の device で照らす試験（TASK-402 のポインタ）。`--ignored` を付けたときだけ走る。
+#[cfg(all(test, feature = "graphics", feature = "fault-injection"))]
+mod target_destroy_lost_device_tests {
+    use fandhe_silicon_core::capability::BackendKind;
+    use fandhe_silicon_core::device::{Device, DeviceOwnership, DeviceRequest, Profile};
+    use fandhe_silicon_core::error::DeviceLostReason;
+    use fandhe_silicon_core::fault::{HookFault, inject};
+    use fandhe_silicon_core::graphics::CompareFunction;
+
+    use super::super::open_device;
+    use super::*;
+
+    fn open() -> VulkanDevice {
+        open_device(&DeviceRequest {
+            backend: BackendKind::Vulkan,
+            profile: Profile::Graphics,
+            ownership: DeviceOwnership::ProductIndependent,
+        })
+        .expect("open_device")
+    }
+
+    fn lose(device: &VulkanDevice) {
+        assert_eq!(
+            inject(
+                device.fault_hooks(),
+                HookFault::DeviceLost(DeviceLostReason::Unknown)
+            ),
+            Ok(())
+        );
+    }
+
+    /// 色の描画先を作る。作れない device（`Unsupported`）では `None`。
+    fn color(device: &VulkanDevice) -> Option<RenderTargetHandle> {
+        match device.create_offscreen_target(64, 64, PixelFormat::Rgba8Unorm) {
+            Ok(target) => Some(target),
+            Err(ContractError::Unsupported {
+                op: "create_offscreen_target",
+                backend: BackendKind::Vulkan,
+            }) => None,
+            Err(other) => panic!("{other:?}"),
+        }
+    }
+
+    /// 色と深度の組を作る。作れない device（`Unsupported`）では `None`。
+    fn pair(device: &VulkanDevice) -> Option<(RenderTargetHandle, RenderTargetHandle)> {
+        match device.create_offscreen_target_with_depth(
+            64,
+            64,
+            PixelFormat::Rgba8Unorm,
+            DepthConfig {
+                format: DepthFormat::Depth32Float,
+                clear_value: 1.0,
+                compare: CompareFunction::Less,
+                write_enabled: true,
+            },
+        ) {
+            Ok(both) => Some(both),
+            Err(ContractError::Unsupported {
+                op: "create_offscreen_target_with_depth",
+                ..
+            }) => None,
+            Err(other) => panic!("{other:?}"),
+        }
+    }
+
+    /// 同じ値の handle をもう 1 つ作る。
+    fn again(target: &RenderTargetHandle) -> RenderTargetHandle {
+        RenderTargetHandle::__backend_new(
+            target.__backend_generation(),
+            target.__backend_id(),
+            target.__backend_device_id(),
+        )
+    }
+
+    fn table_len(device: &VulkanDevice) -> usize {
+        device.lock().targets.len()
+    }
+
+    fn in_table(device: &VulkanDevice, id: u64) -> bool {
+        device.lock().targets.map.contains_key(&id)
+    }
+
+    fn allocations(device: &VulkanDevice) -> usize {
+        device.lock().in_use_allocations()
+    }
+
+    /// 表の件数と確保の数。
+    fn state(device: &VulkanDevice) -> (usize, usize) {
+        (table_len(device), allocations(device))
+    }
+
+    // TEX-13
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn target_made_before_the_loss_is_released_by_destroy_after_it() {
+        let device = open();
+        let (len0, allocs0) = state(&device);
+        let Some(target) = color(&device) else {
+            return;
+        };
+        let id = target.__backend_id();
+        assert_eq!(state(&device), (len0 + 1, allocs0 + 1));
+        assert!(in_table(&device, id));
+        lose(&device);
+        assert!(target.__backend_generation() < device.generation());
+        assert_eq!(state(&device), (len0 + 1, allocs0 + 1));
+
+        device.destroy_offscreen_target(target);
+
+        assert_eq!(state(&device), (len0, allocs0));
+        assert!(!in_table(&device, id));
+    }
+
+    // TEX-13
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn destroying_after_the_loss_twice_changes_nothing() {
+        let device = open();
+        let (len0, allocs0) = state(&device);
+        let Some(target) = color(&device) else {
+            return;
+        };
+        let Some((pair_color, pair_depth)) = pair(&device) else {
+            device.destroy_offscreen_target(target);
+            return;
+        };
+        let (color_id, depth_id) = (pair_color.__backend_id(), pair_depth.__backend_id());
+        assert_eq!(state(&device), (len0 + 3, allocs0 + 3));
+        lose(&device);
+
+        let copy = again(&target);
+        device.destroy_offscreen_target(target);
+        let after_first = state(&device);
+        assert_eq!(after_first, (len0 + 2, allocs0 + 2));
+        device.destroy_offscreen_target(copy);
+        assert_eq!(state(&device), after_first);
+
+        device.destroy_offscreen_target(pair_color);
+        assert_eq!(state(&device), (len0 + 1, allocs0 + 1));
+        assert!(!in_table(&device, color_id));
+        assert!(in_table(&device, depth_id));
+        device.destroy_offscreen_target(pair_depth);
+        assert_eq!(state(&device), (len0, allocs0));
+        assert!(!in_table(&device, depth_id));
+    }
+}
