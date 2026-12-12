@@ -2960,6 +2960,9 @@ struct VulkanDevice {
     /// 試験のビルドだけにある確保の回数の計数（`test_native_allocation_calls` が読む）。製品のビルドには存在しない。
     #[cfg(test)]
     native_allocation_calls: AtomicU64,
+    /// 試験のビルドだけにある、行き先が `Native` の項目を native の資源として手放した回数の計数。
+    #[cfg(all(test, feature = "fault-injection", feature = "native-blocking-wait"))]
+    native_destroy_calls: AtomicU64,
     /// 1 回の `vkAllocateMemory` の上限。`open_device` が `limits` と一緒に捕捉する。
     max_memory_allocation_size: u64,
     /// 同時に生きる `VkDeviceMemory` の数の上限（`maxMemoryAllocationCount`）。`open_device` が捕捉する。
@@ -3526,6 +3529,8 @@ fn open_device(req: &DeviceRequest) -> Result<VulkanDevice, ContractError> {
         shader_arith,
         #[cfg(test)]
         native_allocation_calls: AtomicU64::new(0),
+        #[cfg(all(test, feature = "fault-injection", feature = "native-blocking-wait"))]
+        native_destroy_calls: AtomicU64::new(0),
         max_memory_allocation_size: buffer_limits.max_memory_allocation_size,
         max_memory_allocation_count: properties.limits.max_memory_allocation_count,
         max_sampler_allocation_count: properties.limits.max_sampler_allocation_count,
@@ -3964,6 +3969,12 @@ impl VulkanDevice {
                 // 永続マップは `free_memory` が暗黙に解く（Vulkan は、マップ中のメモリを解放すると暗黙にアンマップする）ので、
                 // ここで `unmap_memory` は呼ばない。`destroy_raw_buffer` の呼び出し条件は `bytes_mut` の借用が残らないこと。
                 if let Some(device) = &self.native.device {
+                    #[cfg(all(
+                        test,
+                        feature = "fault-injection",
+                        feature = "native-blocking-wait"
+                    ))]
+                    self.native_destroy_calls.fetch_add(1, Ordering::SeqCst);
                     destroy_raw_buffer(device, entry.raw.buffer, Some(entry.raw.memory));
                 }
             }
@@ -10591,6 +10602,151 @@ mod buffer_destroy_device_tests {
             d.destroy_buffer(again);
             assert_eq!(table_len(&d), 0);
             assert_eq!(pool_len(&d), 0);
+        });
+    }
+
+    /// 手放しを native の資源として行った回数。
+    #[cfg(all(feature = "fault-injection", feature = "native-blocking-wait"))]
+    fn destroy_calls(d: &VulkanDevice) -> u64 {
+        d.native_destroy_calls.load(Ordering::SeqCst)
+    }
+
+    /// 0 でない並び。
+    #[cfg(all(feature = "fault-injection", feature = "native-blocking-wait"))]
+    fn pattern() -> Vec<u8> {
+        (0..LEN).map(|i| i as u8 ^ 0xA5).collect()
+    }
+
+    /// 10 秒の期限つきで待ち、`Ok` を求める。待った後に回収の点を 1 回通る。
+    #[cfg(all(feature = "fault-injection", feature = "native-blocking-wait"))]
+    fn wait_ok(d: &VulkanDevice, t: SubmitToken) {
+        assert_eq!(d.wait_blocking(t, Some(Duration::from_secs(10))), Ok(()));
+    }
+
+    /// 門を張って `buffers` 全体の 0 埋めを 1 回の投入で記録する。
+    #[cfg(all(feature = "fault-injection", feature = "native-blocking-wait"))]
+    fn gated_clear(d: &VulkanDevice, buffers: &[&BufferHandle]) -> SubmitToken {
+        let mut enc = d.create_encoder();
+        for b in buffers {
+            assert_eq!(d.clear_buffer(&mut enc, b, 0, LEN), Ok(()));
+        }
+        assert_eq!(d.arm_gate(), Ok(()));
+        d.submit(enc, &[]).expect("submit")
+    }
+
+    /// 門を張らずに `buffers` 全体の 0 埋めを投入して完了まで待つ。
+    #[cfg(all(feature = "fault-injection", feature = "native-blocking-wait"))]
+    fn plain_clear_and_wait(d: &VulkanDevice, buffers: &[&BufferHandle]) {
+        let mut enc = d.create_encoder();
+        for b in buffers {
+            assert_eq!(d.clear_buffer(&mut enc, b, 0, LEN), Ok(()));
+        }
+        let t = d.submit(enc, &[]).expect("submit");
+        wait_ok(d, t);
+    }
+
+    // MEM-43
+    /// 門で止めたコピーの元の破棄は、完了の前は手放さず、完了の後の回収の点で 1 回手放す。コピー先の内容は変わらない。
+    #[cfg(all(feature = "fault-injection", feature = "native-blocking-wait"))]
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn destroying_a_source_of_a_gated_copy_waits_for_completion_and_keeps_the_copy() {
+        within(|| {
+            let d = open();
+            let src = alloc(&d);
+            let dst = alloc(&d);
+            assert_eq!(d.upload(&src, 0, &pattern()), Ok(()));
+            let mut enc = d.create_encoder();
+            assert_eq!(
+                d.copy_buffer_to_buffer(&mut enc, &src, 0, &dst, 0, LEN),
+                Ok(())
+            );
+            let start = Instant::now();
+            assert_eq!(d.arm_gate(), Ok(()));
+            let token = d.submit(enc, &[]).expect("submit");
+            d.destroy_buffer(src);
+            assert_eq!(held(&d), Some(1));
+            assert_eq!(submitted(&d), 1);
+            assert_eq!(d.poll(token), CompletionState::Pending);
+            assert_eq!(destroy_calls(&d), 0);
+            assert_eq!(pool_len(&d), 0);
+            assert!(start.elapsed() < GATE_EXPIRY / 2, "the gate expired");
+            assert_eq!(d.open_gate(), Ok(()));
+            assert_eq!(held(&d), Some(1));
+            assert_eq!(destroy_calls(&d), 0);
+            wait_ok(&d, token);
+            assert_eq!(held(&d), Some(0));
+            assert_eq!(submitted(&d), 0);
+            assert_eq!(destroy_calls(&d), 1);
+            assert_eq!(pool_len(&d), 0);
+            assert_eq!(d.download_blocking(&dst, 0, LEN), Ok(pattern()));
+        });
+    }
+
+    // MEM-43
+    /// 期限つきの待ちが `Timeout` を返した後も手放さず、門を開けて完了を待った後に手放す。
+    #[cfg(all(feature = "fault-injection", feature = "native-blocking-wait"))]
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn destroying_a_buffer_keeps_it_while_a_timed_wait_returns_timeout() {
+        within(|| {
+            let d = open();
+            let a = alloc(&d);
+            let start = Instant::now();
+            let token = gated_clear(&d, &[&a]);
+            d.destroy_buffer(a);
+            assert_eq!(
+                d.wait_blocking(token, Some(Duration::from_millis(20))),
+                Err(ContractError::Timeout)
+            );
+            assert_eq!(held(&d), Some(1));
+            assert_eq!(destroy_calls(&d), 0);
+            assert_eq!(submitted(&d), 1);
+            assert_eq!(d.poll(token), CompletionState::Pending);
+            assert!(start.elapsed() < GATE_EXPIRY / 2, "the gate expired");
+            assert_eq!(d.open_gate(), Ok(()));
+            wait_ok(&d, token);
+            assert_eq!(held(&d), Some(0));
+            assert_eq!(destroy_calls(&d), 1);
+            assert_eq!(submitted(&d), 0);
+        });
+    }
+
+    // MEM-43
+    /// `free` は再利用の一覧の長さを 1 増やし、破棄は増やさず手放す。使用中に呼んだ場合も、完了の後に同じ差が出る。
+    #[cfg(all(feature = "fault-injection", feature = "native-blocking-wait"))]
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn free_returns_a_used_buffer_to_the_reuse_pool_but_destroy_does_not() {
+        within(|| {
+            let d = open();
+            let a = alloc(&d);
+            let b = alloc(&d);
+            let c = alloc(&d);
+            let e = alloc(&d);
+            plain_clear_and_wait(&d, &[&a, &b]);
+            d.free(a);
+            assert_eq!(pool_len(&d), 1);
+            assert_eq!(destroy_calls(&d), 0);
+            assert_eq!(held(&d), Some(0));
+            d.destroy_buffer(b);
+            assert_eq!(pool_len(&d), 1);
+            assert_eq!(destroy_calls(&d), 1);
+            assert_eq!(held(&d), Some(0));
+
+            let start = Instant::now();
+            let token = gated_clear(&d, &[&c, &e]);
+            d.free(c);
+            d.destroy_buffer(e);
+            assert_eq!(held(&d), Some(2));
+            assert_eq!(pool_len(&d), 1);
+            assert_eq!(destroy_calls(&d), 1);
+            assert!(start.elapsed() < GATE_EXPIRY / 2, "the gate expired");
+            assert_eq!(d.open_gate(), Ok(()));
+            wait_ok(&d, token);
+            assert_eq!(held(&d), Some(0));
+            assert_eq!(pool_len(&d), 2);
+            assert_eq!(destroy_calls(&d), 2);
         });
     }
 }

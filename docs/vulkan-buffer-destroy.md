@@ -55,3 +55,21 @@ cargo test -p fandhe-silicon-contract --test backend_vulkan_unsafe_count
 ```sh
 cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection --lib buffer_destroy_device_tests -- --list --ignored
 ```
+
+## 試験（使用中のバッファの破棄・device の要る）
+
+同じ module `buffer_destroy_device_tests` の中で、feature `fault-injection` と `native-blocking-wait` の下にある。どの試験も `#[ignore = "requires a Vulkan device"]` 付きで、30 秒で打ち切る。
+行き先が `Native` の項目を `release_entry` が native の資源として手放した回数を数える欄 `native_destroy_calls` は、試験のビルドだけにある（製品のビルドには存在しない）。
+回収の点を 1 回通す呼び出しには、期限つきの `wait_blocking` を使う。
+
+| 試験 | 照らす値 |
+| ---- | -------- |
+| `destroying_a_source_of_a_gated_copy_waits_for_completion_and_keeps_the_copy` | 門で止めたコピーの元を破棄した直後は、解放の保留の数が `Some(1)`・投入済みの表の件数が 1・`poll` が `Pending`・手放しの回数が 0。門を開けただけでも変わらない。`wait_blocking` が `Ok` を返した後は、解放の保留の数が `Some(0)`・表の件数が 0・手放しの回数が 1・再利用の一覧の長さが 0。コピー先の読み戻しは元の内容と一致する |
+| `destroying_a_buffer_keeps_it_while_a_timed_wait_returns_timeout` | 門を開けずに期限つきの `wait_blocking` が `Timeout` を返した後も、解放の保留の数が `Some(1)`・手放しの回数が 0・表の件数が 1・`poll` が `Pending`。門を開けて完了を待つと、解放の保留の数が `Some(0)`・手放しの回数が 1・表の件数が 0 |
+| `free_returns_a_used_buffer_to_the_reuse_pool_but_destroy_does_not` | 使用中でなくなったバッファは、`free` で再利用の一覧の長さが 1 になり、破棄では増えず手放しの回数が 1 になる。使用中に呼んだ `free` と破棄は、合わせて解放の保留の数が `Some(2)`。完了の後は解放の保留の数が `Some(0)`・一覧の長さが 2（`free` の分）・手放しの回数が 2（破棄の分） |
+
+一覧の確かめ方（device は要らない）:
+
+```sh
+cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection,native-blocking-wait --lib buffer_destroy_device_tests -- --list --ignored
+```
