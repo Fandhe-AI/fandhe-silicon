@@ -94,12 +94,28 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 指示 | 先頭に並ぶ `enable`・`requires`（識別子を `,` で区切り、末尾の `,` は可）と `diagnostic(重大度, 規則[.名前][,]);`。`Directive::Enable`・`Requires`・`Diagnostic`。宣言の後に指示の語が来ると誤り | 試験 `enable_and_requires`・`diagnostic_directive`・`directive_after_declaration_and_misplaced_attributes` |
 | 宣言 | `var`（`var<...>` のテンプレート引数つき）・`override`・`const`・`alias`・`struct`・`fn`・`const_assert`。宣言の間の空の `;` は読み飛ばし、木に持たない。`struct` と `fn` の後に `;` は要らない | 試験 `variables_and_overrides`・`const_alias_struct_assert`・`attribute_kinds_on_functions` |
 | 属性 | `@` に続く名前と、任意の括弧つきの引数の並び。名前の意味と引数の数は検査しない（`@diagnostic(off, a.b)` も同じ形）。括弧なしは `arguments` が `None`、`()` は空の列。`var`・`override`・`fn`・仮引数・`struct` のメンバー・戻り値の型・関数の本体の前に置ける。`const`・`alias`・`struct`・`const_assert` の前に置くと誤り | 試験 `attribute_without_and_with_empty_arguments`・`attribute_arguments_hold_expressions` |
-| 範囲だけを持つノード | 式（`Expression`）と関数の本体（`Block`）は字句の範囲として切り出し、中を木にしない。式は括弧の外の `,`・`;`・`)`・`]`・`}`・`{`・`=`・`:`・`@`・`->`・複合代入・`++`・`--`・テンプレート引数の終わりで止まる。ブロックは `{` から対応する `}` まで。括弧の種類の対応は照らす。括弧の内側の `,`・`:` は式の一部として読む（`;`・`{`・`}` などは誤り）。綴りは各型の `text(source)` | 試験 `body_range_follows_braces_and_attributes`・`mismatched_brackets_are_errors` |
+| 範囲だけを持つノード | 関数の本体（`Block`）は字句の範囲として切り出し、中を木にしない。ブロックは `{` から対応する `}` まで。括弧の種類の対応は照らす。式は「型と式（5/12）」の節で木にする。綴りは各型の `text(source)` | 試験 `body_range_follows_braces_and_attributes`・`mismatched_brackets_are_errors` |
 | 名前 | 宣言・仮引数・メンバーの名前は識別子の字句であれば受け付け、キーワード・予約語とは照らさない | 試験 `const_alias_struct_assert` |
-| 入れ子の深さ | `MAX_NESTING_DEPTH` は 128。式とブロックの中の括弧・テンプレート引数・ブロックの開きを `Vec` で数え、超えた開きの字句で `nesting too deep`。再帰を使わない。上限ちょうどの深さは受理する | 試験 `nesting_limit_in_expressions`・`nesting_limit_in_blocks` |
-| 誤りの文言と範囲 | 範囲は誤りの見つかった字句。ソースの終わりでは長さ 0。文言は `expected ';'`・`expected identifier`・`expected ':'`・`expected ','`・`expected '='`・`expected '('`・`expected ')'`・`expected '{'`・`expected '}'`・`expected expression`・`expected type`・`expected declaration`・`unexpected token`・`unexpected end of source`・`nesting too deep`・`attributes are not allowed here`・`directive after declaration`。字句の誤りはそのまま返る | 試験 `error_positions_and_messages`・`lexical_errors_pass_through` |
+| 入れ子の深さ | `MAX_NESTING_DEPTH` は 128。関数の本体の中の括弧・テンプレート引数・ブロックの開きを `Vec` で数え、超えた開きの字句で `nesting too deep`。再帰を使わない。上限ちょうどの深さは受理する。式の深さは次の節 | 試験 `nesting_limit_in_expressions`・`nesting_limit_in_blocks` |
+| 誤りの文言と範囲 | 範囲は誤りの見つかった字句。ソースの終わりでは長さ 0。文言は `expected ';'`・`expected identifier`・`expected ':'`・`expected ','`・`expected '='`・`expected '('`・`expected ')'`・`expected ']'`・`expected '{'`・`expected '}'`・`expected expression`・`expected type`・`expected declaration`・`unexpected token`・`unexpected end of source`・`nesting too deep`・`attributes are not allowed here`・`directive after declaration`。字句の誤りはそのまま返る | 試験 `error_positions_and_messages`・`lexical_errors_pass_through` |
 | 文言の固定 | 文言は固定の句で 128 バイト以下。入力の識別子・数値の綴りを載せない | 試験 `messages_never_echo_input`・`pseudo_random_inputs_hold_invariants` |
 | 対応する試験 | `parser.rs` の `#[cfg(test)]` と `parse` の doctest | `cargo test -p fandhe-silicon-core --features wgsl --lib wgsl::` と `cargo test -p fandhe-silicon-core --features wgsl --doc wgsl` |
+
+## 型と式（5/12）
+
+式と型のテンプレート引数、属性の引数、`var`・`override`・`const` の初期値、`const_assert` の式は木になる。`parse` の入口は同じ。
+
+| 項目 | 事実 | 確かめ方 |
+| ---- | ---- | -------- |
+| 所在 | `ast.rs` の `Expression { kind, span }` と `ExpressionKind`（`Literal`・`Identifier`・`Call`・`Paren`・`Unary`・`Postfix`・`Binary`）。`parser.rs` の `expression` 以下 | `grep -n "pub " crates/core/src/wgsl/ast.rs` |
+| 鎖の形 | 括弧のない鎖は 1 つのノードの `Vec` に並べる。`BinaryExpression { first, rest }`（意味は左結合）・`UnaryExpression { operators, operand }`・`PostfixExpression { base, accessors }`・`CallExpression` の引数。木の深さは括弧・呼び出し・添字・テンプレート引数の入れ子だけで増える | 試験 `precedence_and_associativity`・`unary_and_postfix_sequences`・`long_chains_do_not_overflow_the_stack` |
+| 優先順位 | 前置（`-`・`!`・`~`・`*`・`&`）と後置（`[式]`・`.名前`）が最も強く、続いて `*`・`/`・`%`、`+`・`-`、比較、`&&`・`\|\|` の順。`<<`・`>>` は両辺が前置・後置までの式で、`+` などと混ぜるには括弧が要る（`a + b << c`・`a << b * c` は拒否）。演算子のない段ではノードを包まない | 試験 `precedence_and_associativity` |
+| 組み合わせの制限 | `&`・`\|`・`^` は同じ演算子の鎖だけで、他の演算とは括弧なしで混ぜられない。`&&` と `\|\|` も混ぜられない。比較と shift は 1 回まで。制限に反した所では式がそこで終わり、呼び出し元の期待（`expected ';'` など）の誤りがその字句で出る | 試験 `combination_restrictions` |
+| 呼び出しとリテラル | 呼ぶ先は識別子（テンプレート引数つき可）だけ。引数の末尾の `,` は可。`true`・`false` は `Literal::Bool`、数値は `Literal::Number(NumberKind)`（値は評価しない） | 試験 `calls`・`literals` |
+| テンプレート引数 | 字句解析が決めた `TemplateArgsStart` が来たらテンプレート引数の並びとして読み、`LessThan` は比較として読む。戻り読みはしない | 試験 `template_arguments_versus_comparison`・`types_hold_expression_trees` |
+| 入れ子の深さ | `(`・`[`・テンプレート引数・呼び出しの `(` に入る前に深さを `MAX_NESTING_DEPTH` と照らし、超える開きの字句で `nesting too deep`。属性の引数の `(` は数えない。上限ちょうどは受理する | 試験 `nesting_limit_per_construct`・`nesting_limit_in_expressions` |
+| 誤り | 最初の 1 件で止まる。文言は既存の句に `expected ']'` を足したものだけで、入力の断片を含まない | 試験 `expression_error_positions`・`expression_messages_never_echo_input`・`pseudo_random_expressions_hold_invariants` |
+| 対応する試験 | `parser.rs` の `#[cfg(test)]` と `ExpressionKind` の doctest | `cargo test -p fandhe-silicon-core --features wgsl --lib wgsl::` と `cargo test -p fandhe-silicon-core --features wgsl --doc wgsl` |
 
 ## 確かめ方
 
