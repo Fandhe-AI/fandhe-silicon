@@ -49,8 +49,30 @@ cargo test -p fandhe-silicon-contract --features backend-metal --lib backend_met
 
 3 件が通る。
 
+## 用途の申告と申告のない操作の拒否の device の要る試験（2/3）
+
+`crates/contract/tests/backend_metal_usage_binding.rs` にある。公開の口 `MetalDeviceProvider::request`・`Device::memory()`・`queue()`・`compute()` だけを呼び、どれも `#[ignore]` 付き。
+
+| 試験 | 入力 | 照らす値 |
+| ---- | ---- | -------- |
+| `a_dispatch_binding_without_storage_is_rejected_and_records_nothing` | `UPLOAD \| DOWNLOAD` のバッファを束縛した `dispatch`。続けて `STORAGE` を持つバッファの `dispatch` | 前者は `InvalidArgument`（文言に `dispatch_ex` と `STORAGE`）で、記録 0 件の `submit` は `Ok`・内容は変わらない。後者は `Ok` で、記録のある `submit` は `Unsupported` |
+| `a_storage_binding_is_accepted_with_any_other_usages_declared` | `STORAGE`・`STORAGE \| UNIFORM`・`STORAGE \| UPLOAD \| DOWNLOAD \| UNIFORM` | どれも `dispatch` が `Ok` |
+| `binding_handle_checks_come_before_the_usage_check` | 1 つめは用途の足りないバッファ、2 つめは別の device のバッファ | `DeviceMismatch` |
+| `copy_and_clear_without_the_needed_usage_are_rejected_and_keep_the_contents` | 元が `DOWNLOAD` を欠く・先が `UPLOAD` を欠く・クリアの対象が `UPLOAD` を欠く組と、必要な用途を持つ組 | 欠く組は `InvalidArgument`（文言に操作の名前と欠く用途の名前）で内容は変わらない。持つ組は `Ok` |
+| `a_copy_length_that_is_not_a_multiple_of_four_is_rejected` | 長さ 6・元の位置 2 のコピーと、位置 4・長さ 8 のコピー | 前 2 つは `InvalidArgument`、最後は `Ok` |
+| `declared_uniform_and_storage_usages_are_accepted_and_the_query_returns_them` | `UNIFORM`・`STORAGE`・`UNIFORM \| STORAGE` の確保 | `Ok` で、`usage()` は渡した値 |
+
+### 確かめ方
+
+```sh
+cargo test -p fandhe-silicon-contract --features backend-metal,native-blocking-wait --test backend_metal_usage_binding
+```
+
+macOS 以外では 0 件になる。device の無い macOS では `#[ignore]` の 6 件が `ignored` と数えられる。
+
 ## 段
 
 | 段 | 内容 | Issue |
 | -- | ---- | ----- |
 | 1/3 | `dispatch_ex` の束縛に用途の照らしを呼ぶ・device に触らない試験・本頁 | #16746 |
+| 2/3 | 用途の申告と申告のない操作の拒否の device の要る試験 | #16747 |
