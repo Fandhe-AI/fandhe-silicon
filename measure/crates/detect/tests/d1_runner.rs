@@ -157,10 +157,13 @@ fn fake_call_shapes() {
     let calls = fs::read_to_string(&log).unwrap();
     let lines: Vec<&str> = calls.lines().collect();
     assert_eq!(lines.len(), 2);
-    assert_eq!(lines[0], "build --locked --no-run --workspace --features x");
+    assert_eq!(
+        lines[0],
+        "build --locked --target-dir target --no-run --workspace --features x"
+    );
     assert_eq!(
         lines[1],
-        "test --locked --no-fail-fast --workspace --features x color=never target="
+        "test --locked --target-dir target --no-fail-fast --workspace --features x color=never target="
     );
 }
 
