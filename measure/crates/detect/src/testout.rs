@@ -46,49 +46,6 @@ fn is_running_line(line: &str) -> bool {
     }
 }
 
-/// ハーネス末尾の集計行（`test result: ok. N passed; ...; finished in Ts`）の形か。
-fn is_summary_line(line: &str) -> bool {
-    (line.starts_with("test result: ok. ") || line.starts_with("test result: FAILED. "))
-        && line.contains(" passed; ")
-        && line.contains("finished in ")
-}
-
-/// `running N test(s)` の行の N。
-fn declared_count(line: &str) -> usize {
-    line.strip_prefix("running ")
-        .and_then(|r| r.split_whitespace().next())
-        .and_then(|n| n.parse().ok())
-        .unwrap_or(0)
-}
-
-/// 集計行の `N passed; M failed; K ignored; L measured` の合計。桁あふれする行は読めない行として `None`。
-fn summary_total(line: &str) -> Option<usize> {
-    let mut total = 0usize;
-    for seg in line.split(';') {
-        let seg = seg.trim();
-        let seg = seg.rsplit_once(". ").map_or(seg, |(_, r)| r);
-        let Some((n, word)) = seg.split_once(' ') else {
-            continue;
-        };
-        if !matches!(word, "passed" | "failed" | "ignored" | "measured") {
-            continue;
-        }
-        if let Ok(n) = n.parse::<usize>() {
-            total = total.checked_add(n)?;
-        }
-    }
-    Some(total)
-}
-
-/// 詳細の末尾の名前の一覧の進み具合（見出し → 字下げの名前 → 空行）。
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Tail {
-    None,
-    Header,
-    List,
-    Blank,
-}
-
 fn status_of(word: &str) -> Option<TestStatus> {
     match word.trim_end_matches(',') {
         "ok" => Some(TestStatus::Ok),
@@ -98,71 +55,60 @@ fn status_of(word: &str) -> Option<TestStatus> {
     }
 }
 
+/// 標準出力を読む位置。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    /// 塊の外。`running N test(s)` の行だけを見る。
+    Outside,
+    /// 塊の中で、試験ごとの行を読む。
+    Results,
+    /// `failures:`・`successes:` の後。`test result:` の行までの行は全部読み捨てる。
+    Detail,
+}
+
 /// `cargo test` の標準出力から試験ごとの結果と塊の終わりを読む。
 ///
+/// 1 行ずつ `Outside`・`Results`・`Detail` の状態を遷移する。
+/// `Results` では試験の行を記録し、`failures:`・`successes:` の行で `Detail` へ移り、
+/// `test result:` で始まる行で塊を完走として閉じる。
+/// `Detail` では `test result:` で始まる行でだけ塊を閉じ、ほかの行（取り込まれた試験の出力、
+/// `running` の行を含む）は読み捨てる。
+/// `Results` で `test result:` の無いまま `running` の行が来たとき、また出力の終わりで
+/// 閉じていない塊は、完走していない塊として残す。
 /// 同じ鍵が 2 回出たとき、先に `Failed` があればそれを残し、ほかは後の行で上書きする。
-/// 塊の中で `failures:`・`successes:` の行を見た後は、ハーネス末尾の集計行まで試験の行を読まない
-/// （詳細の本文にある `test result:` や `running` の行では塊を閉じも開きもしない）。
-/// 詳細の中で塊を閉じるのは、末尾の名前の一覧（見出し・字下げの名前・空行）の直後にあり、
-/// 件数の合計が `running` の行の件数と合い、後ろに同じ件数の同形の集計行が無い集計行だけ。
-/// 本文が構造ごと似せた出力では、最後の同形の集計行を本物とみなす（次の塊が同じ件数の
-/// 詳細つきの塊だと、その塊と合わさって読まれる限界がある）。
 pub fn parse_tests(stdout: &str) -> ParsedTests {
     let mut out = ParsedTests::default();
-    let mut open = false;
-    let mut in_detail = false;
-    let mut tail = Tail::None;
-    let mut declared = 0usize;
-    let lines: Vec<&str> = stdout.lines().map(|l| l.trim_end_matches('\r')).collect();
-    // 末尾の名前の一覧の直後に続く、形の整った集計行の位置と件数の合計。
-    let shaped: Vec<Option<usize>> = (0..lines.len())
-        .map(|j| {
-            (j >= 2
-                && is_summary_line(lines[j])
-                && lines[j - 1].is_empty()
-                && lines[j - 2].starts_with("    "))
-            .then(|| summary_total(lines[j]))
-            .flatten()
-        })
-        .collect();
-    for (i, &line) in lines.iter().enumerate() {
-        if !in_detail && is_running_line(line) {
-            out.complete.push(false);
-            open = true;
-            in_detail = false;
-            tail = Tail::None;
-            declared = declared_count(line);
-            continue;
-        }
-        if !open {
-            continue;
-        }
-        // 詳細の中では、後ろに同じ件数の形の整った集計行がもう無いときだけ閉じる
-        // （本文が似せた行より、最後の行を本物とみなす）。
-        let closes = !in_detail
-            || (tail == Tail::Blank
-                && is_summary_line(line)
-                && summary_total(line) == Some(declared)
-                && !shaped[i + 1..].contains(&Some(declared)));
-        if line.starts_with("test result:") && closes {
-            if let Some(last) = out.complete.last_mut() {
-                *last = true;
+    let mut phase = Phase::Outside;
+    for line in stdout.lines().map(|l| l.trim_end_matches('\r')) {
+        match phase {
+            Phase::Outside => {
+                if is_running_line(line) {
+                    out.complete.push(false);
+                    phase = Phase::Results;
+                }
+                continue;
             }
-            open = false;
-            in_detail = false;
+            Phase::Detail => {
+                if line.starts_with("test result:") {
+                    close_block(&mut out);
+                    phase = Phase::Outside;
+                }
+                continue;
+            }
+            Phase::Results => {}
+        }
+        if is_running_line(line) {
+            // 前の塊は `test result:` が無いまま終わった。完走していない塊のまま新しい塊を始める。
+            out.complete.push(false);
+            continue;
+        }
+        if line.starts_with("test result:") {
+            close_block(&mut out);
+            phase = Phase::Outside;
             continue;
         }
         if line.starts_with("failures:") || line.starts_with("successes:") {
-            in_detail = true;
-            tail = Tail::Header;
-            continue;
-        }
-        if in_detail {
-            tail = match (tail, line) {
-                (Tail::Header | Tail::List, l) if l.starts_with("    ") => Tail::List,
-                (Tail::List, "") => Tail::Blank,
-                _ => Tail::None,
-            };
+            phase = Phase::Detail;
             continue;
         }
         let Some(rest) = line.strip_prefix("test ") else {
@@ -185,6 +131,13 @@ pub fn parse_tests(stdout: &str) -> ParsedTests {
         out.tests.insert(key, st);
     }
     out
+}
+
+/// いまの塊を完走として記録する。
+fn close_block(out: &mut ParsedTests) {
+    if let Some(last) = out.complete.last_mut() {
+        *last = true;
+    }
 }
 
 /// `cargo test` の標準エラーから、signal で終わった報告の signal の番号を出た順に読む。
@@ -250,15 +203,7 @@ mod tests {
 
     #[test]
     fn running_line_inside_detail_does_not_open_block() {
-        let s = "running 1 test\ntest t1 ... ok\n\nsuccesses:\n\n---- t1 stdout ----\nrunning 1 test\n\nsuccesses:\n    t1\n\ntest result: ok. 1 passed; 0 failed; finished in 0.00s\n";
-        let p = parse_tests(s);
-        assert_eq!(p.complete, vec![true]);
-        assert_eq!(p.tests[&key(0, "t1")], TestStatus::Ok);
-    }
-
-    #[test]
-    fn result_line_inside_detail_does_not_close_block() {
-        let s = "running 1 test\ntest t1 ... ok\n\nsuccesses:\n\n---- t1 stdout ----\ntest result: ok. fake\nrunning 1 test\ntest fake ... ok\n\nsuccesses:\n    t1\n\ntest result: ok. 1 passed; 0 failed; finished in 0.00s\n";
+        let s = "running 1 test\ntest t1 ... ok\n\nsuccesses:\n\n---- t1 stdout ----\nrunning 1 test\ntest y ... ok\n\nsuccesses:\n    t1\n\ntest result: ok. 1 passed; 0 failed; finished in 0.00s\n";
         let p = parse_tests(s);
         assert_eq!(p.complete, vec![true]);
         assert_eq!(p.tests.len(), 1);
@@ -266,34 +211,56 @@ mod tests {
     }
 
     #[test]
-    fn full_summary_line_inside_detail_does_not_close_block() {
-        let s = "running 1 test\ntest t1 ... ok\n\nsuccesses:\n\n---- t1 stdout ----\ntest result: ok. 1 passed; 0 failed; finished in 0.00s\nrunning 1 test\n\nsuccesses:\n    t1\n\ntest result: ok. 1 passed; 0 failed; finished in 0.00s\n";
-        let p = parse_tests(s);
-        assert_eq!(p.complete, vec![true]);
-        assert_eq!(p.tests[&key(0, "t1")], TestStatus::Ok);
+    fn two_single_test_blocks_with_show_output_both_complete() {
+        let one = |n: &str| {
+            format!(
+                "running 1 test\ntest {n} ... ok\n\nsuccesses:\n\n---- {n} stdout ----\nout\n\nsuccesses:\n    {n}\n\ntest result: ok. 1 passed; 0 failed; finished in 0.00s\n\n"
+            )
+        };
+        let p = parse_tests(&(one("a") + &one("b")));
+        assert_eq!(p.complete, vec![true, true]);
+        assert_eq!(p.tests.len(), 2);
+        assert_eq!(p.tests[&key(0, "a")], TestStatus::Ok);
+        assert_eq!(p.tests[&key(1, "b")], TestStatus::Ok);
     }
 
     #[test]
-    fn names_and_summary_inside_detail_do_not_close_block() {
-        let s = "running 1 test\ntest t1 ... ok\n\nsuccesses:\n\n---- t1 stdout ----\nsuccesses:\n    t1\n\ntest result: ok. 1 passed; 0 failed; finished in 0.00s\nrunning 1 test\n\nsuccesses:\n    t1\n\ntest result: ok. 1 passed; 0 failed; finished in 0.00s\n";
-        let p = parse_tests(s);
-        assert_eq!(p.complete, vec![true]);
-        assert_eq!(p.tests[&key(0, "t1")], TestStatus::Ok);
+    fn two_failing_blocks_with_same_count_both_complete() {
+        let one = |n: &str| {
+            format!(
+                "running 1 test\ntest {n} ... FAILED\n\nfailures:\n\n---- {n} stdout ----\nboom\n\nfailures:\n    {n}\n\ntest result: FAILED. 0 passed; 1 failed; finished in 0.00s\n\n"
+            )
+        };
+        let p = parse_tests(&(one("x") + &one("y")));
+        assert_eq!(p.complete, vec![true, true]);
+        assert_eq!(p.tests[&key(0, "x")], TestStatus::Failed);
+        assert_eq!(p.tests[&key(1, "y")], TestStatus::Failed);
     }
 
     #[test]
-    fn overflowing_summary_is_rejected_without_panic() {
-        let s = "running 1 test\ntest t1 ... ok\n\nsuccesses:\n\n---- t1 stdout ----\nx\n\nsuccesses:\n    t1\n\ntest result: ok. 18446744073709551615 passed; 2 failed; finished in 0.00s\n";
+    fn detail_lines_that_look_like_tests_are_ignored() {
+        let s = "running 1 test\ntest t1 ... ok\n\nsuccesses:\n\n---- t1 stdout ----\nrunning 1 test\ntest y ... ok\n\nsuccesses:\n    t1\n\ntest result: ok. 1 passed; 0 failed; finished in 0.00s\n";
         let p = parse_tests(s);
-        assert_eq!(p.complete, vec![false]);
-        assert_eq!(
-            summary_total("test result: ok. 18446744073709551615 passed; 2 failed"),
-            None
-        );
-        assert_eq!(
-            summary_total("test result: ok. 1 passed; 2 failed"),
-            Some(3)
-        );
+        assert_eq!(p.complete, vec![true]);
+        assert!(!p.tests.contains_key(&key(0, "y")));
+        assert!(!p.tests.contains_key(&key(1, "y")));
+    }
+
+    #[test]
+    fn block_without_result_before_next_running_is_incomplete() {
+        let s = "running 1 test\ntest a ... ok\nrunning 1 test\ntest b ... ok\ntest result: ok.\n";
+        let p = parse_tests(s);
+        assert_eq!(p.complete, vec![false, true]);
+        assert_eq!(p.tests[&key(0, "a")], TestStatus::Ok);
+        assert_eq!(p.tests[&key(1, "b")], TestStatus::Ok);
+    }
+
+    #[test]
+    fn block_open_at_end_of_output_is_incomplete() {
+        let in_results = "running 1 test\ntest a ... ok\n";
+        assert_eq!(parse_tests(in_results).complete, vec![false]);
+        let in_detail = "running 1 test\ntest a ... ok\n\nsuccesses:\n\n---- a stdout ----\nx\n";
+        assert_eq!(parse_tests(in_detail).complete, vec![false]);
     }
 
     #[test]

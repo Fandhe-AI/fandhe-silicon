@@ -82,8 +82,9 @@ make measure-verify
 - `parse_tests`: 標準出力を読む。`running N tests`（1 件は `running 1 test`）の行で塊を始め、`test result:` の行で塊を閉じる。
     - 試験の鍵は塊の番号（0 から）と名前の組。同じ名前でも塊が違えば別の鍵になる。名前は最後の ` ... ` で分ける。
     - 状態の語は `ok`・`FAILED`・`ignored`（`ignored, …` を含む）。ほかの語や状態の無い行は飛ばす。
-    - 塊の中の `failures:`・`successes:` の行から `test result:` まで、試験の行は読まない。
-    - 詳細の中で塊を閉じるのは、名前の一覧の直後にあり、件数の合計が `running` の件数と合い、後ろに同じ件数の同形の集計行が無い集計行だけ。件数の合計が桁あふれする集計行は閉じる行として読まない。
+    - 1 行ずつ「塊の外・試験の行・詳細」の状態を遷移する。塊の外は `running` の行だけを見る。
+    - 試験の行の状態で `failures:`・`successes:` の行が来たら詳細へ移る。詳細では、`test result:` で始まる行でだけ塊を閉じ、ほかの行（取り込まれた試験の出力、`running` の行を含む）は読み捨てる。同じ件数の対象が続いても、後ろの行は見ない。
+    - 試験の行の状態で `test result:` の無いまま `running` の行が来たとき、また出力の終わりで閉じていない塊は、閉じていない塊として残す。
     - 同じ鍵が 2 回出たとき、先に `FAILED` があればそれを残す。
     - `complete` は塊ごとに `test result:` で閉じたかを持つ。
 - `signal_reports`: 標準エラーの `process didn't exit successfully` を含む行から、`(signal: N` の番号を出た順に返す。番号が `i32` に読めない行は数えず捨てる。`(exit status: N)` の行は取らない。
