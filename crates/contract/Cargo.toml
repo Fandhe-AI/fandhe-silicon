@@ -52,6 +52,8 @@ backend-dx12-compute = ["contract-core"]
 vulkan-shader-arith = ["backend-vulkan"]
 # 既定で無効・空。Metal の背後実装の能力の問合せで、ネイティブの物を受け渡す device の 3 つの行の値を選ぶ（説明は docs/metal-native-handles.md）。
 native-handles = []
+# 共通の crate の同名の feature へ転送する（説明は docs/wgsl-syntax.md）。
+wgsl = ["fandhe-silicon-core/wgsl"]
 # テスト・診断専用（本番ビルドに含めない）
 # test-support は core の同名 feature（検証用の道具）へ転送する（説明は docs/parity-tool.md の「所在」）。
 test-support = ["fandhe-silicon-core/test-support"]

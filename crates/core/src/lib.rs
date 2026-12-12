@@ -43,6 +43,8 @@
 //! feature `graphics` を有効にしたときだけ、描画の公開の型と操作の trait（`graphics` モジュール）が公開される。描画先の大きさとバイト数、描画先からバッファへの写しの書き込み先の検査に関わる純粋関数も同じモジュールにある。描画先を破棄する操作も trait にある。表示先の設定の大きさを照らす純粋関数も同じモジュールにある。表示先から取得した結果の値の型も同じモジュールにある。描画パスの状態の値の型と、範囲つきの描画の範囲の型と検査の純粋関数も同じモジュールにある。描画パスの状態を設定する操作も trait にある。mesh shader の描画の操作も trait にある。デバッグ用のマーカーとグループの操作も trait にあり、名前の検査の純粋関数も同じモジュールにある。
 //!
 //! 描画パスの問合せの添字と組の種類を照らす純粋関数と、記録先が使った問合せの数えの口と、遮蔽の問合せの結果の offset を数える純粋関数も `graphics` モジュールにある。
+//!
+//! feature `wgsl` を有効にしたときだけ、WGSL のソース上の範囲の型と、offset から行・列を求める部品・診断の位置を作る部品（`wgsl` モジュール）が公開される。
 #![forbid(unsafe_code)]
 
 pub mod artifact_cache;
@@ -118,5 +120,8 @@ pub mod artifact;
 
 #[cfg(feature = "graphics")]
 pub mod graphics;
+
+#[cfg(feature = "wgsl")]
+pub mod wgsl;
 
 pub mod error_scope;
