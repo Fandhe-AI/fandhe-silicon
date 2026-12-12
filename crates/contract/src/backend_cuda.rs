@@ -19127,6 +19127,104 @@ mod native_kernel_device_tests {
     }
 }
 
+/// N・G の 8 入口の CUDA C を製品の NVRTC の経路で PTX にし、入口ごとの検索の件数を期待に照らす試験（TASK-956）。
+/// GPU には何も投入しない。
+#[cfg(all(test, feature = "native-blocking-wait", feature = "test-support"))]
+mod native_ptx_search_device_tests {
+    use super::native_run::{NATIVE_KERNELS_CU, kernel_entry};
+    use super::*;
+    use crate::cuda_native_ptx_search_tests::{NATIVE_PTX_ENTRIES, check_ptx, result_lines};
+    use fandhe_silicon_core::native_kernel::{NativeKernelOp, NativeKernelRoute};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    /// 各試験の上限。
+    const LIMIT: Duration = Duration::from_secs(60);
+
+    /// `body` を別のスレッドで流し、`LIMIT` を過ぎたら失敗とする。`body` の panic はそのまま送り直す。
+    fn within(body: impl FnOnce() + Send + 'static) {
+        let (sender, receiver) = mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            body();
+            let _ = sender.send(());
+        });
+        match receiver.recv_timeout(LIMIT) {
+            Ok(()) => {
+                let _ = handle.join();
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                if let Err(payload) = handle.join() {
+                    std::panic::resume_unwind(payload);
+                }
+                panic!("the test body ended without reporting");
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                panic!("the test body did not end within {LIMIT:?}")
+            }
+        }
+    }
+
+    fn device() -> CudaDevice {
+        open_device(DeviceRequest {
+            backend: BACKEND,
+            profile: Profile::ComputeOnly,
+            ownership: DeviceOwnership::ProductIndependent,
+        })
+        .expect("CUDA device")
+    }
+
+    /// 対応表の入口名が `kernel_entry` の 8 つの値と過不足なく一致する。
+    #[test]
+    fn the_entry_table_matches_the_kernel_entry_names() {
+        for e in &NATIVE_PTX_ENTRIES {
+            assert_eq!(kernel_entry(e.op, e.route), Some(e.name), "{}", e.name);
+        }
+        let mut from_fn = Vec::new();
+        for route in [NativeKernelRoute::Native, NativeKernelRoute::GpuEmulated] {
+            for op in [
+                NativeKernelOp::F16Fma,
+                NativeKernelOp::SubgroupSumU32,
+                NativeKernelOp::SubgroupSumF32,
+                NativeKernelOp::AtomicAdd,
+            ] {
+                from_fn.push(kernel_entry(op, route).expect("entry name"));
+            }
+        }
+        let mut from_table: Vec<&str> = NATIVE_PTX_ENTRIES.iter().map(|e| e.name).collect();
+        from_fn.sort_unstable();
+        from_table.sort_unstable();
+        assert_eq!(from_fn.len(), 8);
+        assert_eq!(from_fn, from_table);
+    }
+
+    // FB-21
+    /// NVRTC が出した PTX の 8 入口が期待の件数に当たる。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn nvrtc_ptx_of_the_eight_entries_meets_the_expected_counts() {
+        within(|| {
+            let d = device();
+            let ptx = match compile_cuda_c(NATIVE_KERNELS_CU, d.compute_capability) {
+                Ok(ptx) => ptx,
+                Err(ContractError::Unsupported { .. }) => {
+                    panic!("NVRTC library is not available")
+                }
+                Err(e) => panic!("NVRTC failed: {e:?}"),
+            };
+            let text = ptx_text(&ptx).expect("PTX text");
+            let checks = check_ptx(&text);
+            let lines = result_lines(&text, &checks);
+            for line in &lines {
+                println!("{line}");
+            }
+            assert_eq!(checks.len(), 8);
+            for (check, line) in checks.iter().zip(lines.iter().skip(1)) {
+                assert!(check.is_ok(), "{line}");
+            }
+        });
+    }
+}
+
 #[cfg(test)]
 mod dispatch_check_tests {
     use super::*;
