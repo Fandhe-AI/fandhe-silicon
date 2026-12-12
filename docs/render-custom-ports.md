@@ -90,3 +90,49 @@ cargo test -p fandhe-silicon-contract --features backend-metal,test-support,grap
 ```sh
 cargo test -p fandhe-silicon-contract --features backend-metal,test-support,graphics --test backend_metal_render_custom_ports -- --ignored
 ```
+
+## 完了の条件の確かめ（4/4）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-867。ポインタのみ）。
+
+時点のコミット: `6b49a59f`。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| 1 | 2 つの鍵の値（core） | `cargo test -p fandhe-silicon-core --features test-support --test capability_render_custom_ports`。名前は `keys_and_values_are_decided`・`keys_are_distinct_and_outside_key_lists`・`values_pass_the_common_capability_rules`・`check_accepts_the_stub_device_for_every_profile_and_ownership`・`check_rejects_a_missing_row_that_returns_s0`・`check_rejects_query_and_query_ex_disagreeing` ほか | `test result: ok. 12 passed; 0 failed; 0 ignored` |
+| 2 | 2 つの鍵の値（Metal の分岐） | `cargo test -p fandhe-silicon-contract --features backend-metal,test-support --lib render_custom_port_tests`、同じ形に `graphics` を足した組。名前は `render_custom_ports_return_the_fixed_value_for_every_capture_and_probe`・`render_custom_ports_are_outside_every_key_list_table_probe_and_ledger`・`render_custom_ports_pass_the_common_check`・`other_keys_keep_their_values` | 1 組目は `5 passed; 0 failed`、2 組目は `6 passed; 0 failed` |
+| 3 | 描画パイプラインの行 | 利用者の表の引きは `user_device_finds_its_pipeline_by_handle_ids`（2 の両方の組）。Metal が作った handle が利用者の表から引けず、Metal の device が利用者の型に `None` を返す側は `#[ignore]` 付きの `metal_pipeline_handles_are_not_found_in_a_user_table`（入力は `ProductIndependent`・`Graphics`）と `metal_pipeline_handles_are_not_found_in_a_user_table_over_the_public_api` | 利用者の表の引きは 2 の組で `ok`。device の要る 2 つの名前と入力は (6) の `git grep`（`--ignored` は付けていない） |
+| 4 | 描画パスの行 | 利用者の表の引きは `user_device_finds_its_render_pass_by_encoder_ids`（`graphics` の組）。device の要る側は `#[ignore]` 付きの `metal_render_encoders_are_not_found_in_a_user_table`（入力は `ProductIndependent`・`Graphics`）と `metal_render_encoders_are_not_found_in_a_user_table_over_the_public_api` | 利用者の表の引きは 2 の 2 組目で `ok`。device の要る 2 つの名前と入力は (6) の `git grep`（`--ignored` は付けていない） |
+| 5 | device の要る側の値の試験 | `render_custom_ports_return_the_fixed_value_over_the_device`・`render_custom_ports_return_the_fixed_value_over_the_public_api`（入力は `ComputeOnly`・`Graphics`）、状態の前後の `render_custom_port_queries_do_not_change_with_device_state`・`…_over_the_public_api` | 名前と入力は (6) の `git grep`（`--ignored` は付けていない） |
+| 6 | `#[ignore]` 付きの試験の宣言 | `backend_metal.rs` の `render_custom_port_device_tests` の範囲と `crates/contract/tests/backend_metal_render_custom_ports.rs` で `grep -c '^[[:space:]]*#\[test\]'`、`grep -c '^[[:space:]]*#\[ignore'`。名前は下の `git grep` | どちらも `#[test]` は 4、`#[ignore` は 4（理由は 8 つとも `touches the Metal device; run only in a dedicated device session`） |
+| 7 | 型検査 | `make darwin-clippy`、`cargo clippy -p fandhe-silicon-contract --all-targets --features backend-metal,test-support,graphics -- -D warnings` | どちらも終了コード 0 |
+| 8 | unsafe の差 0 | 3 つの squash それぞれで `git diff -U0 <c>^ <c> -- '*.rs'` からコメント行を除き `unsafe` を数える。`cargo test -p fandhe-silicon-contract --features backend-metal --test backend_metal_unsafe_count` | 3 つとも 0。個数の試験は `1 passed; 0 failed` |
+| 9 | 依存の差 0 | 3 つの squash で `git diff --stat <c>^ <c> -- Cargo.lock deps-approved.toml crates/core/Cargo.toml crates/exec/Cargo.toml crates/upper/Cargo.toml`。`crates/contract/Cargo.toml` の足した行。`make deps-check` | 出力なし。`crates/contract/Cargo.toml` は 3/4 の `[[test]]` の 1 節（`backend_metal_render_custom_ports`、`required-features = ["backend-metal", "test-support", "graphics"]`）だけ。`make deps-check` は終了コード 0 |
+| 10 | main の push の CI | `gh run view 48938675913 --json conclusion,headSha,jobs`。`git merge-base --is-ancestor 901d6d7b 88f875980bf53bbb757f101d7adbb6d607401801` | run 48938675913 の conclusion `success`、headSha `88f875980bf53bbb757f101d7adbb6d607401801`。`make verify (fmt + clippy + test)`・`make verify + build-profiles (macos-latest)`・`make deny (cargo-deny)`・`make check (editorconfig-checker + shellcheck)`・`ci-complete` が `success`。`901d6d7b` はその headSha の祖先（終了コード 0） |
+
+(8)(9) の `<c>` は 1/4〜3/4 の squash（`bbb70565`・`e9f6927f`・`901d6d7b`）。
+
+(1)〜(6) の出力（`git grep -n -E "fn (<名前>)\(" 6b49a59f -- crates/core/tests/capability_render_custom_ports.rs crates/contract/src/backend_metal.rs crates/contract/tests/backend_metal_render_custom_ports.rs`。上の表の名前をすべて並べた）。
+
+```text
+6b49a59f:crates/contract/src/backend_metal.rs:9740:    fn render_custom_ports_return_the_fixed_value_for_every_capture_and_probe(
+6b49a59f:crates/contract/src/backend_metal.rs:9762:    fn render_custom_ports_are_outside_every_key_list_table_probe_and_ledger(
+6b49a59f:crates/contract/src/backend_metal.rs:9802:    fn render_custom_ports_pass_the_common_check(
+6b49a59f:crates/contract/src/backend_metal.rs:9837:    fn other_keys_keep_their_values(
+6b49a59f:crates/contract/src/backend_metal.rs:10098:    fn user_device_finds_its_pipeline_by_handle_ids(
+6b49a59f:crates/contract/src/backend_metal.rs:10119:    fn user_device_finds_its_render_pass_by_encoder_ids(
+6b49a59f:crates/contract/src/backend_metal.rs:18694:        fn render_custom_ports_return_the_fixed_value_over_the_device(
+6b49a59f:crates/contract/src/backend_metal.rs:18714:        fn metal_pipeline_handles_are_not_found_in_a_user_table(
+6b49a59f:crates/contract/src/backend_metal.rs:18745:        fn metal_render_encoders_are_not_found_in_a_user_table(
+6b49a59f:crates/contract/src/backend_metal.rs:18774:        fn render_custom_port_queries_do_not_change_with_device_state(
+6b49a59f:crates/contract/tests/backend_metal_render_custom_ports.rs:140:fn render_custom_ports_return_the_fixed_value_over_the_public_api(
+6b49a59f:crates/contract/tests/backend_metal_render_custom_ports.rs:160:fn metal_pipeline_handles_are_not_found_in_a_user_table_over_the_public_api(
+6b49a59f:crates/contract/tests/backend_metal_render_custom_ports.rs:189:fn metal_render_encoders_are_not_found_in_a_user_table_over_the_public_api(
+6b49a59f:crates/contract/tests/backend_metal_render_custom_ports.rs:216:fn render_custom_port_queries_do_not_change_with_device_state_over_the_public_api(
+6b49a59f:crates/core/tests/capability_render_custom_ports.rs:43:fn keys_and_values_are_decided(
+6b49a59f:crates/core/tests/capability_render_custom_ports.rs:63:fn keys_are_distinct_and_outside_key_lists(
+6b49a59f:crates/core/tests/capability_render_custom_ports.rs:76:fn values_pass_the_common_capability_rules(
+6b49a59f:crates/core/tests/capability_render_custom_ports.rs:93:fn check_accepts_the_stub_device_for_every_profile_and_ownership(
+6b49a59f:crates/core/tests/capability_render_custom_ports.rs:128:fn check_rejects_a_missing_row_that_returns_s0(
+6b49a59f:crates/core/tests/capability_render_custom_ports.rs:190:fn check_rejects_query_and_query_ex_disagreeing(
+```
