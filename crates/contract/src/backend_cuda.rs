@@ -18619,7 +18619,7 @@ mod native_kernel_tests {
     }
 
     /// 非負の有限な f16 のビット（0 以上 0x7BFF 以下）の値を f64 で返す（f64 では正確）。
-    fn half_value(bits: u16) -> f64 {
+    pub(super) fn half_value(bits: u16) -> f64 {
         let ex = (bits >> 10) as i32;
         let man = (bits & 0x3FF) as f64;
         if ex == 0 {
@@ -18630,7 +18630,7 @@ mod native_kernel_tests {
     }
 
     /// 厳密な値の比べで f32 を f16 のビットへ丸める参照（最近の値・中間は偶数・65520 以上は無限大）。
-    fn reference_f32_to_bits16(f: u32) -> u16 {
+    pub(super) fn reference_f32_to_bits16(f: u32) -> u16 {
         let sign = ((f >> 16) & 0x8000) as u16;
         let v = f32::from_bits(f);
         if v.is_nan() {
@@ -19004,6 +19004,99 @@ mod native_kernel_device_tests {
                         }
                     }
                 }
+            }
+        });
+    }
+
+    /// 3 つの列を G の `f16_fma` へ渡し、出力の f16 のビットの列を返す。
+    fn run_f16_emulated(d: &CudaDevice, cols: [&[u16]; 3]) -> Vec<u16> {
+        let n = cols[0].len() as u64;
+        let req = emulated(NativeKernelOp::F16Fma, n, 0);
+        let inputs: Vec<BufferHandle> = cols
+            .iter()
+            .map(|c| {
+                let bytes: Vec<u8> = c.iter().flat_map(|v| v.to_le_bytes()).collect();
+                let h = filled(d, bytes.len() as u64, 0);
+                d.upload(&h, 0, &bytes).expect("upload");
+                h
+            })
+            .collect();
+        let refs: Vec<&BufferHandle> = inputs.iter().collect();
+        let out = filled(d, n * 2, SENTINEL);
+        let marker = filled(d, 4, 0);
+        NativeKernelOps::run(d, &req, &refs, &out, &marker).expect("run");
+        let read = d.download_blocking(&out, 0, n * 2).expect("output");
+        for h in inputs.into_iter().chain([out, marker]) {
+            d.free(h);
+        }
+        read.as_chunks::<2>()
+            .0
+            .iter()
+            .map(|b| u16::from_le_bytes(*b))
+            .collect()
+    }
+
+    /// f16 のビットの値を符号つきの f32 で返す（有限の値だけ。f16 は f32 で正確に表せる）。
+    fn signed_half(bits: u16) -> f32 {
+        let mag = super::native_kernel_tests::half_value(bits & 0x7FFF) as f32;
+        if bits & 0x8000 != 0 { -mag } else { mag }
+    }
+
+    /// G の `f16_fma` が使う実際の補助関数を、全 65536 通りの入力と境界の積和で厳密な参照と比べる。
+    /// 積は f32 で正確なので、`mul_add` の結果は device の `fmaf` と同じになり、違いは変換だけに出る。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn emulated_f16_fma_matches_the_exact_reference_on_boundaries() {
+        within(|| {
+            let d = device();
+            let finite = |h: u16| (h >> 10) & 0x1F != 0x1F;
+            let mut a: Vec<u16> = (0..=u16::MAX).collect();
+            let mut b: Vec<u16> = vec![0x3C00; a.len()];
+            let mut c: Vec<u16> = vec![0; a.len()];
+            // 中間点・桁上がり・非正規化数・オーバーフローを突く積と和の入力。
+            let edges: [u16; 14] = [
+                0x0000, 0x8000, 0x0001, 0x03FF, 0x0400, 0x3C00, 0x3C01, 0x3BFF, 0x7BFF, 0xFBFF,
+                0x0200, 0x4000, 0x5640, 0x7800,
+            ];
+            for &x in &edges {
+                for &y in &edges {
+                    for &z in &edges {
+                        a.push(x);
+                        b.push(y);
+                        c.push(z);
+                    }
+                }
+            }
+            let mut s = 0x2468_ace1_u32;
+            for _ in 0..20000 {
+                s = s.wrapping_mul(1664525).wrapping_add(1013904223);
+                a.push((s >> 16) as u16);
+                s = s.wrapping_mul(1664525).wrapping_add(1013904223);
+                b.push((s >> 16) as u16);
+                s = s.wrapping_mul(1664525).wrapping_add(1013904223);
+                c.push((s >> 16) as u16);
+            }
+            let out = run_f16_emulated(&d, [&a, &b, &c]);
+            for i in 0..a.len() {
+                if !(finite(a[i]) && finite(b[i]) && finite(c[i])) {
+                    // 全通りの部分（b が 1・c が 0）の無限大と NaN だけを確かめる。
+                    if !finite(a[i]) && b[i] == 0x3C00 && c[i] == 0 {
+                        if a[i] & 0x3FF == 0 {
+                            assert_eq!(out[i], a[i], "inf {:#06x}", a[i]);
+                        } else {
+                            let nan = out[i] & 0x7C00 == 0x7C00 && out[i] & 0x3FF != 0;
+                            assert!(nan, "nan {:#06x}", a[i]);
+                        }
+                    }
+                    continue;
+                }
+                let v = signed_half(a[i]).mul_add(signed_half(b[i]), signed_half(c[i]));
+                let expect = super::native_kernel_tests::reference_f32_to_bits16(v.to_bits());
+                assert_eq!(
+                    out[i], expect,
+                    "i={i} a={:#06x} b={:#06x} c={:#06x}",
+                    a[i], b[i], c[i]
+                );
             }
         });
     }
