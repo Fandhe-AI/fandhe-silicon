@@ -56,7 +56,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 項目 | 事実 | 確かめ方 |
 | ---- | ---- | -------- |
 | feature `wgsl` | core は `wgsl = []`、契約の crate は `wgsl = ["fandhe-silicon-core/wgsl"]`。どちらも既定で無効で、`backend-*` や `default` には入らない | `grep -n wgsl crates/core/Cargo.toml crates/contract/Cargo.toml` |
-| module の所在 | `crates/core/src/wgsl/mod.rs`（`pub mod error;`・`pub mod lexer;`・`pub mod span;`）と `span.rs`。`lib.rs` で `#[cfg(feature = "wgsl")] pub mod wgsl;` | `grep -n wgsl crates/core/src/lib.rs` |
+| module の所在 | `crates/core/src/wgsl/mod.rs`（`pub mod ast;`・`pub mod error;`・`pub mod lexer;`・`pub mod parser;`・`pub mod span;`）と `span.rs`。`lib.rs` で `#[cfg(feature = "wgsl")] pub mod wgsl;` | `grep -n wgsl crates/core/src/lib.rs` |
 | 公開面 | `wgsl::span::Span`（`new`・`end`・`end_of_source`・`location`）と関数 `wgsl::span::line_column_of_offset`。`Span` は `#[non_exhaustive]`。字句解析の公開面（`wgsl::lexer` と `wgsl::error`）は下の「字句解析（3/12）」の節 | `grep -n "pub " crates/core/src/wgsl/span.rs` |
 | 位置の基準 | [compile-diagnostics](compile-diagnostics.md) と同じ（行・列 1 始まり、offset 0 始まり、列・offset・長さは UTF-8 のバイト、`\r` は行の一部）。有効な offset では `offset_of_line_column` の逆になる | 下の試験 |
 | `None` を返す入力 | `line_column_of_offset`: offset がソースの長さを超える・文字の途中・結果が `u32` に収まらない。`Span::location`: 終わりがあふれる・ソースの外・先頭か終わりが文字の途中。`Span::end_of_source`: 長さが `u32` に収まらない | 下の試験 |
@@ -84,6 +84,23 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | パニックの無さ | 走査は `char_indices` 相当の取り出しと `str::get`・`checked_*`・`try_from` で行い、添字・範囲のスライス・`unwrap` を解析の経路に置かない。固定の種で作った入力 4000 件で、`Ok` の字句が隙間なく並ぶことと `Err` の範囲・文言を確かめる | 試験 `pseudo_random_inputs_hold_invariants` |
 | 対応する試験 | `lexer.rs` の `#[cfg(test)]` と、`error.rs`・`lexer.rs` の doctest | `cargo test -p fandhe-silicon-core --features wgsl --lib wgsl::` と `cargo test -p fandhe-silicon-core --features wgsl --doc wgsl` |
 
+## 宣言・属性・指示（4/12）
+
+`wgsl::parser::parse(source: &str) -> Result<TranslationUnit, SyntaxError>` は純粋関数で、字句解析の結果から空白とコメントを外した列を読む。最初の誤りで `Err` を返す。
+
+| 項目 | 事実 | 確かめ方 |
+| ---- | ---- | -------- |
+| 所在 | `crates/core/src/wgsl/ast.rs`（構文木の型）と `parser.rs`（`parse`・`MAX_NESTING_DEPTH`） | `grep -n "pub " crates/core/src/wgsl/ast.rs crates/core/src/wgsl/parser.rs` |
+| 指示 | 先頭に並ぶ `enable`・`requires`（識別子を `,` で区切り、末尾の `,` は可）と `diagnostic(重大度, 規則[.名前][,]);`。`Directive::Enable`・`Requires`・`Diagnostic`。宣言の後に指示の語が来ると誤り | 試験 `enable_and_requires`・`diagnostic_directive`・`directive_after_declaration_and_misplaced_attributes` |
+| 宣言 | `var`（`var<...>` のテンプレート引数つき）・`override`・`const`・`alias`・`struct`・`fn`・`const_assert`。宣言の間の空の `;` は読み飛ばし、木に持たない。`struct` と `fn` の後に `;` は要らない | 試験 `variables_and_overrides`・`const_alias_struct_assert`・`attribute_kinds_on_functions` |
+| 属性 | `@` に続く名前と、任意の括弧つきの引数の並び。名前の意味と引数の数は検査しない（`@diagnostic(off, a.b)` も同じ形）。括弧なしは `arguments` が `None`、`()` は空の列。`var`・`override`・`fn`・仮引数・`struct` のメンバー・戻り値の型・関数の本体の前に置ける。`const`・`alias`・`struct`・`const_assert` の前に置くと誤り | 試験 `attribute_without_and_with_empty_arguments`・`attribute_arguments_hold_expressions` |
+| 範囲だけを持つノード | 式（`Expression`）と関数の本体（`Block`）は字句の範囲として切り出し、中を木にしない。式は括弧の外の `,`・`;`・`)`・`]`・`}`・`{`・`=`・`:`・`@`・`->`・複合代入・`++`・`--`・テンプレート引数の終わりで止まる。ブロックは `{` から対応する `}` まで。括弧の種類の対応は照らす。綴りは各型の `text(source)` | 試験 `body_range_follows_braces_and_attributes`・`mismatched_brackets_are_errors` |
+| 名前 | 宣言・仮引数・メンバーの名前は識別子の字句であれば受け付け、キーワード・予約語とは照らさない | 試験 `const_alias_struct_assert` |
+| 入れ子の深さ | `MAX_NESTING_DEPTH` は 128。式とブロックの中の括弧・テンプレート引数・ブロックの開きを `Vec` で数え、超えた開きの字句で `nesting too deep`。再帰を使わない。上限ちょうどの深さは受理する | 試験 `nesting_limit_in_expressions`・`nesting_limit_in_blocks` |
+| 誤りの文言と範囲 | 範囲は誤りの見つかった字句。ソースの終わりでは長さ 0。文言は `expected ';'`・`expected identifier`・`expected ':'`・`expected '='`・`expected '('`・`expected ')'`・`expected '{'`・`expected '}'`・`expected expression`・`expected type`・`expected declaration`・`unexpected token`・`unexpected end of source`・`nesting too deep`・`attributes are not allowed here`・`directive after declaration`。字句の誤りはそのまま返る | 試験 `error_positions_and_messages`・`lexical_errors_pass_through` |
+| 文言の固定 | 文言は固定の句で 128 バイト以下。入力の識別子・数値の綴りを載せない | 試験 `messages_never_echo_input`・`pseudo_random_inputs_hold_invariants` |
+| 対応する試験 | `parser.rs` の `#[cfg(test)]` と `parse` の doctest | `cargo test -p fandhe-silicon-core --features wgsl --lib wgsl::` と `cargo test -p fandhe-silicon-core --features wgsl --doc wgsl` |
+
 ## 確かめ方
 
 ```sh
@@ -96,6 +113,7 @@ git grep -n Wgsl -- crates/contract crates/upper crates/exec
 grep -n "fandhe-silicon-core/" crates/contract/Cargo.toml
 grep -n wgsl crates/core/Cargo.toml crates/contract/Cargo.toml
 grep -n "pub " crates/core/src/wgsl/lexer.rs crates/core/src/wgsl/error.rs
+grep -n "pub " crates/core/src/wgsl/ast.rs crates/core/src/wgsl/parser.rs
 cargo test -p fandhe-silicon-core --features wgsl --lib wgsl::
 cargo test -p fandhe-silicon-core --features wgsl --doc wgsl
 ```
