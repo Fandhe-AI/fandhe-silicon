@@ -13522,7 +13522,8 @@ mod destroy_buffer_device_tests {
 
             let (own_id, device_id) = (own.__backend_id(), own.__backend_device_id());
             let generation = own.__backend_generation();
-            let before = (d.lock().map.len(), pool_len(&d), held(&d), released(&d));
+            let map_len = d.lock().map.len();
+            let before = (map_len, pool_len(&d), held(&d), released(&d));
             let candidates = [
                 copy_of(&theirs),
                 forged(&own, generation, own_id, device_id ^ u64::MAX),
@@ -13534,7 +13535,8 @@ mod destroy_buffer_device_tests {
             ];
             for candidate in candidates {
                 d.destroy_buffer(candidate);
-                let now = (d.lock().map.len(), pool_len(&d), held(&d), released(&d));
+                let map_len = d.lock().map.len();
+                let now = (map_len, pool_len(&d), held(&d), released(&d));
                 assert_eq!(now, before);
             }
             assert!(in_map(&d, own_id));
