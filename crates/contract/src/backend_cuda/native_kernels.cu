@@ -105,6 +105,9 @@ extern "C" __global__ void fandhe_native_atomic_add_f32_n(
   if (g == 0 && threadIdx.x == 0) {
     marker[0] = 0x4E;
   }
+  if (p.m == 0) {
+    return;
+  }
   if (i < p.n) {
     atomicAdd(&out[i % p.m], x[i]);
   }

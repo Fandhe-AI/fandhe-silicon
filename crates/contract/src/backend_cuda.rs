@@ -6788,6 +6788,12 @@ mod native_run {
             operands.marker,
             max_buffer_bytes,
         )?;
+        // atomic の加算は `m` 個の出力へ `i % m` で足すため、`m` が無い・0 の要求は device へ渡さない。
+        if request.op == NativeKernelOp::AtomicAdd && request.m.unwrap_or(0) == 0 {
+            return Err(ContractError::InvalidArgument(
+                "atomic add requires m > 0".into(),
+            ));
+        }
         let foreign = operands
             .inputs
             .iter()
@@ -18385,6 +18391,38 @@ mod native_kernel_tests {
             run((Ok(()), &ok, &own_mark, (7, 0))),
             Err(e) if e == unsupported(NativeKernelOp::F16Fma)
         ));
+    }
+
+    #[test]
+    fn precheck_rejects_atomic_add_without_a_positive_m() {
+        let op = NativeKernelOp::AtomicAdd;
+        let inputs = [buf(64, DEVICE)];
+        let refs: Vec<&BufferHandle> = inputs.iter().collect();
+        let (out, mark) = (buf(64, DEVICE), buf(4, DEVICE));
+        for m in [None, Some(0)] {
+            let req = NativeKernelRequest {
+                op,
+                route: NativeKernelRoute::Native,
+                n: 4,
+                m,
+            };
+            let got = precheck_native_run(
+                Ok(()),
+                &req,
+                &NativeOperands {
+                    inputs: &refs,
+                    output: &out,
+                    marker: &mark,
+                },
+                DEVICE,
+                1 << 30,
+                |f| level((8, 6), f),
+            );
+            assert!(
+                matches!(got, Err(ContractError::InvalidArgument(_))),
+                "{m:?}"
+            );
+        }
     }
 
     #[test]
