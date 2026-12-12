@@ -132,3 +132,62 @@ cargo test --manifest-path measure/Cargo.toml --locked -p measure-detect --lib t
 cargo test --manifest-path measure/Cargo.toml --locked -p measure-detect --lib d1
 make measure-verify
 ```
+
+## ビルドと試験の実行器と型で拒否の扱い（3/5）
+
+### 所在
+
+- 実装: `measure/crates/detect/src/d1.rs`（`D1Config`・`run_tree`・`run_d1`・`is_rebuild_target`。Unix のみ）
+- 試験: `d1.rs` の単体試験と `measure/crates/detect/tests/d1_runner.rs`
+
+### `D1Config`
+
+| 欄 | 既定 |
+| -- | ---- |
+| `timeout` | `D1_TIMEOUT_SECS`（300 秒） |
+| `build_timeout` | `BUILD_TIMEOUT_SECS`（1800 秒） |
+| `test_args` | 空。`cargo test` の後ろへそのまま並べる |
+| `cargo` | 環境変数 `CARGO` があればそれ、無ければ `cargo` |
+
+### 流す 2 つの `cargo`
+
+| 順 | 引数 | 打ち切り |
+| -- | ---- | -------- |
+| ビルド | `test --locked --no-run` + `test_args` | `build_timeout` |
+| 試験 | `test --locked --no-fail-fast` + `test_args` | `timeout` |
+
+どちらも作業ツリーを作業ディレクトリにし、`CARGO_TARGET_DIR`・`CARGO_BUILD_TARGET_DIR` を環境から外し、`CARGO_TERM_COLOR=never` を付ける。シェルを経由せず、引数は配列で渡す。
+
+### `run_tree` の返し
+
+| 場面 | 返し |
+| ---- | ---- |
+| `test_args` が出力の取り込みを壊す形 | 何も起動せず `Err(UnsupportedTestOutput)` |
+| ビルドの出力が上限を超えた | `Err(OutputLimit)` |
+| ビルドが `Exited(0)` | 試験へ進む |
+| ビルドが `Exited(0)` 以外 | `Ok(D1Run::TypeRejected)` |
+| ビルドが `Signaled(_)` | `Err(BuildAbnormal)` |
+| ビルドが `TimedOut` | `Err(BuildTimedOut)` |
+| 試験を流し終えた | `Ok(D1Run::Ran(_))`（出力が上限を超えていれば `Err(OutputLimit)`） |
+
+### `run_d1` の返し
+
+| 場面 | 返し |
+| ---- | ---- |
+| 基準の作業ツリーが `TypeRejected` | `Err(BaselineNotCompleted)` |
+| 基準が `Ran` | 変異体を `run_tree` で流し、`judge` の返し |
+
+### `is_rebuild_target`
+
+| 判定 | 返し |
+| ---- | ---- |
+| `TypeRejected` | `true`（`to_pair_result` は `None`、`classify` では分母に入らない） |
+| 上以外 | `false` |
+
+### 確かめ方
+
+```bash
+cargo test --manifest-path measure/Cargo.toml --locked -p measure-detect --lib d1
+cargo test --manifest-path measure/Cargo.toml --locked -p measure-detect --test d1_runner
+make measure-verify
+```

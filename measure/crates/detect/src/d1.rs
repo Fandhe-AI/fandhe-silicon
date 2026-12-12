@@ -2,8 +2,15 @@
 //!
 //! `cargo test` の出力の読み取りは `testout`、プロセスの取り込みは `supervise` が持つ。
 
+use std::path::Path;
+use std::process::Command;
+use std::time::Duration;
+
 use crate::classify::PairResult;
-use crate::supervise::{Captured, D1Error, Ended};
+use crate::supervise::{
+    Captured, D1_TIMEOUT_SECS, D1Error, Ended, MAX_CAPTURE_BYTES, check_test_command, supervise,
+    supervise_tests,
+};
 use crate::testout::{ParsedTests, TestStatus, parse_tests, signal_reports};
 
 /// 1 回の run から読んだ内容。
@@ -130,6 +137,90 @@ pub fn to_pair_result(v: &D1Verdict) -> Option<PairResult> {
         D1Verdict::NotCompleted(_) => Some(PairResult::NotCompleted),
         D1Verdict::TypeRejected => None,
     }
+}
+
+/// ビルドの打ち切りの既定（秒）。
+pub const BUILD_TIMEOUT_SECS: u64 = 1800;
+
+/// 実行器の設定。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct D1Config {
+    /// 試験の run の打ち切り。
+    pub timeout: Duration,
+    /// ビルドの打ち切り。
+    pub build_timeout: Duration,
+    /// `cargo test` に続けて渡す引数。そのまま並べる。
+    pub test_args: Vec<String>,
+    /// 起動する `cargo` の実行ファイル。
+    pub cargo: std::ffi::OsString,
+}
+
+impl Default for D1Config {
+    /// `cargo` は環境変数 `CARGO` があればそれ、無ければ `cargo`。
+    fn default() -> Self {
+        Self {
+            timeout: Duration::from_secs(D1_TIMEOUT_SECS),
+            build_timeout: Duration::from_secs(BUILD_TIMEOUT_SECS),
+            test_args: Vec::new(),
+            cargo: std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()),
+        }
+    }
+}
+
+fn cargo_cmd(tree: &Path, cfg: &D1Config, fixed: &[&str]) -> Command {
+    let mut cmd = Command::new(&cfg.cargo);
+    cmd.args(["test", "--locked"])
+        .args(fixed)
+        .args(&cfg.test_args)
+        .current_dir(tree)
+        .env_remove("CARGO_TARGET_DIR")
+        .env_remove("CARGO_BUILD_TARGET_DIR")
+        .env("CARGO_TERM_COLOR", "never");
+    cmd
+}
+
+/// 作業ツリーで `cargo test` のビルドと試験を流し、判定の入力を返す。
+/// - 試験の引数が出力の取り込みを壊す形なら、何も起動せず `UnsupportedTestOutput`。
+/// - ビルド（`--no-run`）が終了コード 0 でなければ `D1Run::TypeRejected`。
+/// - ビルドの打ち切り・signal・出力の上限超えは `Err`（型で拒否にしない）。
+/// - ビルドが通れば `--no-fail-fast` で試験を流し、`D1Run::Ran` を返す。
+///
+/// 作業ツリーごとに別の `target/` を使う（`MAINT-6`）。
+pub fn run_tree(tree: &Path, cfg: &D1Config) -> Result<D1Run, D1Error> {
+    let test_cmd = cargo_cmd(tree, cfg, &["--no-fail-fast"]);
+    check_test_command(&test_cmd)?;
+    let built = supervise(
+        cargo_cmd(tree, cfg, &["--no-run"]),
+        cfg.build_timeout,
+        MAX_CAPTURE_BYTES,
+    )?;
+    if built.truncated {
+        return Err(D1Error::OutputLimit);
+    }
+    match built.ended {
+        Ended::Exited(0) => {}
+        Ended::Exited(_) => return Ok(D1Run::TypeRejected),
+        Ended::Signaled(_) => return Err(D1Error::BuildAbnormal),
+        Ended::TimedOut => return Err(D1Error::BuildTimedOut),
+    }
+    let captured = supervise_tests(test_cmd, cfg.timeout, MAX_CAPTURE_BYTES)?;
+    Ok(D1Run::Ran(report_from(&captured)?))
+}
+
+/// 基準の作業ツリーと変異体の作業ツリーを `run_tree` で流し、判定を返す。
+/// 基準が型で拒否されたときは `D1Error::BaselineNotCompleted`。
+/// 基準の結果を使い回すときは、呼び手が `run_tree` と `judge` を直に呼ぶ。
+pub fn run_d1(baseline: &Path, mutant: &Path, cfg: &D1Config) -> Result<D1Verdict, D1Error> {
+    let b = match run_tree(baseline, cfg)? {
+        D1Run::Ran(b) => b,
+        D1Run::TypeRejected => return Err(D1Error::BaselineNotCompleted),
+    };
+    judge(&b, &run_tree(mutant, cfg)?)
+}
+
+/// 型で拒否だけが真。分母に入れず作り直す対象。
+pub fn is_rebuild_target(v: &D1Verdict) -> bool {
+    matches!(v, D1Verdict::TypeRejected)
 }
 
 #[cfg(test)]
@@ -359,5 +450,58 @@ mod tests {
         let c = classify(&MutantInput::TypeRejected).unwrap();
         assert_eq!(c, MutantClass::TypeRejected);
         assert!(!c.in_denominator());
+    }
+
+    #[test]
+    fn config_default() {
+        let c = D1Config::default();
+        assert_eq!(c.timeout, Duration::from_secs(300));
+        assert_eq!(c.build_timeout, Duration::from_secs(BUILD_TIMEOUT_SECS));
+        assert!(c.test_args.is_empty());
+    }
+
+    #[test]
+    fn rebuild_target_matches_classify() {
+        let all = [
+            D1Verdict::Positive(PositiveReason::TestFailed),
+            D1Verdict::Positive(PositiveReason::Signal),
+            D1Verdict::Positive(PositiveReason::TimedOut),
+            D1Verdict::Positive(PositiveReason::Incomplete),
+            D1Verdict::Negative,
+            D1Verdict::NotCompleted(NotCompletedReason::ExitedWithoutFailure),
+            D1Verdict::TypeRejected,
+        ];
+        for v in &all {
+            let rebuild = is_rebuild_target(v);
+            assert_eq!(rebuild, *v == D1Verdict::TypeRejected);
+            assert_eq!(rebuild, to_pair_result(v).is_none());
+        }
+        let c = classify(&MutantInput::TypeRejected).unwrap();
+        assert_eq!(c, MutantClass::TypeRejected);
+        assert!(!c.in_denominator());
+    }
+
+    #[test]
+    fn unsupported_args_rejected_before_spawn() {
+        for a in ["--nocapture", "--show-output", "--no-capture"] {
+            let cfg = D1Config {
+                cargo: "/nonexistent/cargo".into(),
+                test_args: vec![a.to_string()],
+                ..D1Config::default()
+            };
+            assert_eq!(
+                run_tree(Path::new("."), &cfg),
+                Err(D1Error::UnsupportedTestOutput)
+            );
+        }
+    }
+
+    #[test]
+    fn missing_tree_is_spawn_error() {
+        let cfg = D1Config::default();
+        assert_eq!(
+            run_tree(Path::new("/nonexistent/d1-tree"), &cfg),
+            Err(D1Error::Spawn)
+        );
     }
 }

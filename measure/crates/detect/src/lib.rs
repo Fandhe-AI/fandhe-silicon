@@ -10,6 +10,7 @@
 //! 件数を引数で受けて下限・上限とラベルを 1 行の JSON で出すコマンド `detect-bounds`（`src/bin/`）もある。
 //! 件数を引数で受けて集約を 1 行の JSON で出すコマンド `detect-aggregate`（`src/bin/`）もある。
 //! `cargo test` の標準出力から試験ごとの結果を読む `testout::parse_tests`・標準エラーから signal の番号を読む `testout::signal_reports` と、基準と変異体の run から判定を返す `d1::judge`（Unix のみ）も持つ。
+//! 作業ツリーで `supervise` を通して `cargo` のビルドと試験を流す `d1::run_tree`・`d1::run_d1`（Unix のみ）と、型で拒否を作り直しの対象とする `d1::is_rebuild_target` も持つ。
 //! 本 crate は device に触れない。`supervise`（Unix のみ）を除く module は、ファイルを読まず、時計を使わない。
 //! `supervise` は子プロセスを起動し、打ち切りの待ちに時計を使う。
 //!
