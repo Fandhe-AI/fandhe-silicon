@@ -70,9 +70,65 @@ cargo test -p fandhe-silicon-contract --features backend-metal,native-blocking-w
 
 macOS 以外では 0 件になる。device の無い macOS では `#[ignore]` の 6 件が `ignored` と数えられる。
 
+## 完了の条件の確かめ（3/3）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-1806。ポインタのみ）。
+
+時点のコミット: 1/3 は `44b5acf4`（#22148）、2/3 は `fed09857`（#22152）、確かめを流したときの main の HEAD は `a827eb9c`。`docs/spec` の gitlink は `c668517fef0b495bb417db26c37e8dff1aaa0556`。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| 1 | 純粋関数と device に触らない試験の名前と行 | 下の (1) の `git grep` | 下の (1) の出力（4 行） |
+| 2 | device の要る試験の名前と行 | 下の (2) の `git grep` | 下の (2) の出力（6 行） |
+| 3 | 試験の宣言の数 | `git grep -c '^#\[test\]'`、`git grep -c '^[[:space:]]*#\[ignore'`（どちらも `fed09857` の `crates/contract/tests/backend_metal_usage_binding.rs`） | `#[test]` は 6、行頭の `#[ignore` は 6（行頭に限らない数え方では 7 で、差は 4 行目の `//!` の説明文の 1 件） |
+| 4 | 依存の差 | `git diff --name-only <squash>^..<squash> -- Cargo.lock deps-approved.toml crates/core .github scripts`（`44b5acf4`・`fed09857` それぞれ）、`git diff <squash>^..<squash> -- crates/contract/Cargo.toml` | どちらも出力なし。`crates/contract/Cargo.toml` の差は 2/3 の `[[test]]` の 1 節（`backend_metal_usage_binding`、`required-features = ["backend-metal", "native-blocking-wait"]`）だけで、`[dependencies]` の差は無い |
+| 5 | unsafe の差 | `git diff -U0 <squash>^..<squash> -- crates \| grep '^[-+]' \| grep -v -e '^--- ' -e '^+++ ' \| grep -c unsafe`（`44b5acf4`・`fed09857` それぞれ） | どちらも 0 |
+| 6 | CI の macOS の試験の数え | `gh run view 48906616179 --log --job 150414447542`（`make verify + build-profiles (macos-latest)`）の `backend_metal_usage_binding` の部分 | `make verify` と `make build-profiles` の 2 か所で `test result: ok. 0 passed; 0 failed; 6 ignored`。ubuntu の `make verify (fmt + clippy + test)`（job 150414285154）では 0 件 |
+| 7 | CI | `gh run view 48906616179 --json conclusion,headSha,jobs`。`git merge-base --is-ancestor fed09857 5da73a44` | run は `5da73a442f924d7556f536a96f2931056a252a4c` の main の push で、`fed09857` を祖先に持つ。conclusion `success`。`make deny (cargo-deny)`・`make check (editorconfig-checker + shellcheck)`・`make verify (fmt + clippy + test)`・`make verify + build-profiles (macos-latest)`・`ci-complete` が `success` |
+| 8 | 束縛の種類 | `git grep -n -A8 "pub struct Binding<" origin/main -- crates/core/src/execution/compute.rs` | 欄は `slot`・`buffer`・`offset` の 3 つで、契約の `Binding` は束縛の種類を持たない |
+
+(4)・(5) の比べの元は、各段の squash の 1 つ前のコミット。(3) の `#[ignore` の 6 件は、2/3 の 6 試験の各 1 件。
+
+(1) の出力（`git grep -n -e "fn check_binding_usage(" -e "fn binding_usage_without_storage_is_rejected_with_the_operation_and_usage_names" -e "fn binding_usage_with_storage_passes" -e "fn binding_usage_passes_exactly_for_subsets_containing_storage" fed09857 -- crates/contract/src/backend_metal.rs`。行頭の `fed09857:` は省く）。
+
+```text
+crates/contract/src/backend_metal.rs:1061:fn check_binding_usage(usage: BufferUsage) -> Result<(), ContractError> {
+crates/contract/src/backend_metal.rs:39665:    fn binding_usage_without_storage_is_rejected_with_the_operation_and_usage_names() {
+crates/contract/src/backend_metal.rs:39684:    fn binding_usage_with_storage_passes() {
+crates/contract/src/backend_metal.rs:39699:    fn binding_usage_passes_exactly_for_subsets_containing_storage() {
+```
+
+(2) の出力（`git grep -n -e "fn a_dispatch_binding_without_storage" -e "fn a_storage_binding_is_accepted" -e "fn binding_handle_checks_come_before" -e "fn copy_and_clear_without" -e "fn a_copy_length_that" -e "fn declared_uniform_and_storage" fed09857 -- crates/contract/tests/backend_metal_usage_binding.rs`。行頭の `fed09857:` は省く）。
+
+```text
+crates/contract/tests/backend_metal_usage_binding.rs:70:fn a_dispatch_binding_without_storage_is_rejected_and_records_nothing() {
+crates/contract/tests/backend_metal_usage_binding.rs:114:fn a_storage_binding_is_accepted_with_any_other_usages_declared() {
+crates/contract/tests/backend_metal_usage_binding.rs:137:fn binding_handle_checks_come_before_the_usage_check() {
+crates/contract/tests/backend_metal_usage_binding.rs:164:fn copy_and_clear_without_the_needed_usage_are_rejected_and_keep_the_contents() {
+crates/contract/tests/backend_metal_usage_binding.rs:237:fn a_copy_length_that_is_not_a_multiple_of_four_is_rejected() {
+crates/contract/tests/backend_metal_usage_binding.rs:259:fn declared_uniform_and_storage_usages_are_accepted_and_the_query_returns_them() {
+```
+
+(6) の出力（`make verify` の中の分）。
+
+```text
+Running tests/backend_metal_usage_binding.rs (target/debug/build/fandhe-silicon-contract/03d8ff72a81414a2/out/backend_metal_usage_binding-03d8ff72a81414a2)
+
+running 6 tests
+test a_copy_length_that_is_not_a_multiple_of_four_is_rejected ... ignored, touches the Metal device; run only in a dedicated device session
+test a_dispatch_binding_without_storage_is_rejected_and_records_nothing ... ignored, touches the Metal device; run only in a dedicated device session
+test a_storage_binding_is_accepted_with_any_other_usages_declared ... ignored, touches the Metal device; run only in a dedicated device session
+test binding_handle_checks_come_before_the_usage_check ... ignored, touches the Metal device; run only in a dedicated device session
+test copy_and_clear_without_the_needed_usage_are_rejected_and_keep_the_contents ... ignored, touches the Metal device; run only in a dedicated device session
+test declared_uniform_and_storage_usages_are_accepted_and_the_query_returns_them ... ignored, touches the Metal device; run only in a dedicated device session
+
+test result: ok. 0 passed; 0 failed; 6 ignored; 0 measured; 0 filtered out; finished in 0.00s
+```
+
 ## 段
 
 | 段 | 内容 | Issue |
 | -- | ---- | ----- |
 | 1/3 | `dispatch_ex` の束縛に用途の照らしを呼ぶ・device に触らない試験・本頁 | #16746 |
 | 2/3 | 用途の申告と申告のない操作の拒否の device の要る試験 | #16747 |
+| 3/3 | 完了の条件の確かめ | #16748 |
