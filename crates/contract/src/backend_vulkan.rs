@@ -1209,6 +1209,23 @@ enum ReleaseTo {
     Native,
 }
 
+/// `ReleaseTo` に対する手放しの手順。device に触らずに行き先の振り分けを確かめるための値。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReleaseAction {
+    /// `retire`（ゼロ化して再利用の一覧へ）。
+    Retire,
+    /// `destroy_raw_buffer` で native の資源として手放す。
+    DestroyNative,
+}
+
+/// 項目の行き先から手放しの手順を決める。
+fn release_action(release_to: ReleaseTo) -> ReleaseAction {
+    match release_to {
+        ReleaseTo::Pool => ReleaseAction::Retire,
+        ReleaseTo::Native => ReleaseAction::DestroyNative,
+    }
+}
+
 /// 表から外したバッファを、呼び出しの中で手放すか、最後に使った投入の後まで遅らせるか。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ReleaseStep {
@@ -3889,6 +3906,8 @@ impl MemoryOps for VulkanDevice {
     }
 
     /// 別 device のハンドル、表に無い識別子、世代の違うハンドルは何もしない。自 device のバッファは表から外す。
+    /// 項目の行き先（`release_to`）は `Pool`。`destroy_buffer` は `Native` にして同じ保留の列へ積み、
+    /// 回収の点（`retire` ではなく `release_entry`）が行き先で振り分ける。
     /// コピー・クリアで最後に使った投入が終わっていなければ、ゼロ化も再利用の一覧への回しもせずに保留し、
     /// `submit`・`submit_many`・`poll`・`wait_blocking`（feature `native-blocking-wait` の下）・`allocate`・描画先の作成（feature `graphics` の下）
     /// の中で、その投入が終わった後に回す。終わっていれば、確保の長さの全バイトを 0 にしてから再利用の一覧へ回す。一覧の上限を超えるなら
@@ -3939,9 +3958,11 @@ impl VulkanDevice {
     /// 表から外したバッファを、項目の行き先に従って手放す。バッファの表の錠の中で、最後に使った投入が終わったか
     /// 使っていないバッファにだけ呼ぶ。
     fn release_entry(&self, buffers: &mut Buffers, entry: BufferEntry) {
-        match entry.release_to {
-            ReleaseTo::Pool => self.retire(buffers, entry),
-            ReleaseTo::Native => {
+        match release_action(entry.release_to) {
+            ReleaseAction::Retire => self.retire(buffers, entry),
+            ReleaseAction::DestroyNative => {
+                // 永続マップは `free_memory` が暗黙に解く（Vulkan は、マップ中のメモリを解放すると暗黙にアンマップする）ので、
+                // ここで `unmap_memory` は呼ばない。`destroy_raw_buffer` の呼び出し条件は `bytes_mut` の借用が残らないこと。
                 if let Some(device) = &self.native.device {
                     destroy_raw_buffer(device, entry.raw.buffer, Some(entry.raw.memory));
                 }
@@ -7938,6 +7959,15 @@ mod copy_clear_tests {
         );
         assert_eq!(plan_release(Some(4), |_| false), ReleaseStep::Now);
         assert_eq!(plan_release(Some(4), |s| s == 4), ReleaseStep::After(4));
+    }
+
+    #[test]
+    fn release_action_follows_release_to() {
+        assert_eq!(release_action(ReleaseTo::Pool), ReleaseAction::Retire);
+        assert_eq!(
+            release_action(ReleaseTo::Native),
+            ReleaseAction::DestroyNative
+        );
     }
 
     #[test]
