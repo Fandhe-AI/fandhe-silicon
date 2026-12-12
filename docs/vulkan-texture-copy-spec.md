@@ -123,3 +123,101 @@ module `backend_vulkan::texture::texture_copy_device_tests`。すべて `#[ignor
 cargo test -p fandhe-silicon-contract --features backend-vulkan --lib texture_copy_device_tests -- --list
 cargo test -p fandhe-silicon-contract --all-features --lib texture_copy_device_tests -- --list
 ```
+
+## 完了の条件の確かめ（4/4）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-403。ポインタのみ）。
+
+時点のコミット: `8c0e075c`
+
+1/4・2/4・3/4 はそれぞれ squash `3d480d44`・`adc5a356`・`da7e9143`。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| 1 | 写しの値・関数の所在 | 出力 (1) の `git grep` | `VulkanCopyLocation`・`texture_copy_location`（自由関数と `VulkanDevice` の口）・`resolve_texture_copy`・`TextureTable::contains_issued` が `crates/contract/src/backend_vulkan/texture.rs` にある。`pub` は付かない |
+| 2 | device に触らない試験 | 出力 (2) の `--list` と `test result:` | `texture_copy_location_tests` は 9 本、`texture_copy_resolve_tests` は 5 本。`backend-vulkan` と `--all-features` のどちらも全て通る |
+| 3 | device の要る試験が数えられること | 出力 (3)。`--ignored` は付けていない | `texture_copy_device_tests` は `backend-vulkan` だけで 5 本、`--all-features` で 6 本が ignored。差の 1 本は `lost_device_is_device_lost` で、`fault-injection` の下にある |
+| 4 | unsafe の個数の試験 | 出力 (4) | `backend_vulkan_unsafe_count` が通る。期待の個数は前の段と同じ |
+| 5 | 依存と manifest の差 | 出力 (5) | 3 つの squash のどれも、`Cargo.lock`・`deps-approved.toml`・`Cargo.toml`・`crates/*/Cargo.toml` の差が空。差の `unsafe` を含む行は 0。時点のコミットで `make deps-check` が通る |
+| 6 | CI | 出力 (6) | 3/4 の squash を祖先に持つ main の push の run が success |
+
+### 確かめ方と出力の見方
+
+- 所在は `git grep -n -F` の行で見る。
+- device に触らない試験は `running N tests` の N と `test result:` の `passed` の欄で見る。試験の module の名前は metal の背後実装にも同じ名前（`backend_metal::texture_copy_resolve_tests`）があり、`--all-features` では名前だけの絞りに両方が当たる。`backend_vulkan::texture::` を付けた絞りで Vulkan の分だけに絞る。
+- device の要る試験は `#[ignore = "requires a Vulkan device"]` 付きで、`--ignored` を付けない実行では `test result:` の `ignored` の欄に数えられるだけで、`passed` は 0。`lost_device_is_device_lost` は feature `fault-injection` の下にあるので、`backend-vulkan` だけの組では ignored が 1 本少ない。
+- 依存の差の確かめは、出力が空であることを見る。
+
+出力 (1):
+
+```text
+$ git grep -n -F -e 'struct VulkanCopyLocation' -e 'fn texture_copy_location(' -e 'fn resolve_texture_copy(' -e 'fn contains_issued(' 8c0e075c -- crates/contract/src/backend_vulkan/texture.rs
+8c0e075c:crates/contract/src/backend_vulkan/texture.rs:70:    fn contains_issued(&self, id: u64, generation: u64) -> bool {
+8c0e075c:crates/contract/src/backend_vulkan/texture.rs:768:pub(super) struct VulkanCopyLocation {
+8c0e075c:crates/contract/src/backend_vulkan/texture.rs:801:fn texture_copy_location(
+8c0e075c:crates/contract/src/backend_vulkan/texture.rs:857:fn resolve_texture_copy(
+8c0e075c:crates/contract/src/backend_vulkan/texture.rs:881:    fn texture_copy_location(
+```
+
+出力 (2):
+
+```text
+$ cargo test -p fandhe-silicon-contract --features backend-vulkan --lib backend_vulkan::texture::texture_copy_location_tests
+running 9 tests
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 302 filtered out; finished in 0.00s
+$ cargo test -p fandhe-silicon-contract --all-features --lib backend_vulkan::texture::texture_copy_location_tests
+running 9 tests
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 2081 filtered out; finished in 0.00s
+$ cargo test -p fandhe-silicon-contract --features backend-vulkan --lib backend_vulkan::texture::texture_copy_resolve_tests
+running 5 tests
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 306 filtered out; finished in 0.00s
+$ cargo test -p fandhe-silicon-contract --all-features --lib backend_vulkan::texture::texture_copy_resolve_tests
+running 5 tests
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 2085 filtered out; finished in 0.00s
+```
+
+出力 (3):
+
+```text
+$ cargo test -p fandhe-silicon-contract --features backend-vulkan --lib backend_vulkan::texture::texture_copy_device_tests
+running 5 tests
+test result: ok. 0 passed; 0 failed; 5 ignored; 0 measured; 306 filtered out; finished in 0.00s
+$ cargo test -p fandhe-silicon-contract --all-features --lib backend_vulkan::texture::texture_copy_device_tests
+running 6 tests
+test result: ok. 0 passed; 0 failed; 6 ignored; 0 measured; 2084 filtered out; finished in 0.00s
+$ git show 8c0e075c:crates/contract/src/backend_vulkan/texture.rs | awk '/^mod texture_copy_device_tests \{$/{f=1} f{print} f&&/^}$/{f=0}' | grep -c '^[[:space:]]*#\[ignore = "requires a Vulkan device"\]'
+6
+```
+
+出力 (4):
+
+```text
+$ cargo test -p fandhe-silicon-contract --features backend-vulkan --test backend_vulkan_unsafe_count
+running 1 test
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
+```
+
+出力 (5):
+
+```text
+$ git diff --name-only 3d480d44^ 3d480d44 -- Cargo.lock deps-approved.toml Cargo.toml 'crates/*/Cargo.toml'
+$ git diff --name-only adc5a356^ adc5a356 -- Cargo.lock deps-approved.toml Cargo.toml 'crates/*/Cargo.toml'
+$ git diff --name-only da7e9143^ da7e9143 -- Cargo.lock deps-approved.toml Cargo.toml 'crates/*/Cargo.toml'
+$ git diff -U0 3d480d44^ 3d480d44 -- crates | grep '^[-+]' | grep -v -e '^--- ' -e '^+++ ' | grep -c unsafe || true
+0
+$ git diff -U0 adc5a356^ adc5a356 -- crates | grep '^[-+]' | grep -v -e '^--- ' -e '^+++ ' | grep -c unsafe || true
+0
+$ git diff -U0 da7e9143^ da7e9143 -- crates | grep '^[-+]' | grep -v -e '^--- ' -e '^+++ ' | grep -c unsafe || true
+0
+$ make deps-check 2>&1 | tail -1
+[deps-check.sh] ok: all dependency requirements are pinned to =x.y.z and match deps-approved.toml
+```
+
+出力 (6):
+
+```text
+$ gh run view 48933897880 --json conclusion,headSha,event,headBranch
+{"conclusion":"success","event":"push","headBranch":"main","headSha":"e9f6927f001827e28b9a2e4d614218e26047543d"}
+$ git merge-base --is-ancestor da7e9143 e9f6927f001827e28b9a2e4d614218e26047543d; echo $?
+0
+```
