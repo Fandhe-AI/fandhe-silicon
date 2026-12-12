@@ -76,3 +76,42 @@ cargo test -p fandhe-silicon-contract --features backend-metal,graphics --lib te
 ```
 
 Linux では `imp` が cfg で外れるので、新しい module の型検査は `make darwin-clippy` で行う。
+
+## 完了の条件の確かめ（5/5）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-387。ポインタのみ）。
+
+時点のコミット: `adc5a356`
+
+| # | 確かめ | コマンド | 結果 |
+| - | ------ | -------- | ---- |
+| 1 | 試験の所在と宣言の数 | module `texture_destroy_device_tests` の範囲（`^    mod texture_destroy_device_tests {` から、その後で最初の `^    }$` まで）の `grep -cE '^\s*#\[ignore'`、`#[test]` の直後の `fn` の数、`cargo test -p fandhe-silicon-contract --features backend-metal,graphics --lib texture_destroy_device_tests -- --list --ignored` | 範囲は 31777〜32167 行、`#[ignore` は 9、`#[test]` の `fn` は 9。`--list` は下の (1)、終了コード 0 |
+| 2 | 実装の変更ファイル | 1/5〜4/5 の変更（`7f7d488a`・`f792c026`・`194c4b1d`・`741a8455`）ごとの `git diff --name-only <commit>^ <commit>` | 4 つとも `CLAUDE.md`・`README.md`・`crates/contract/src/backend_metal.rs`・`docs/metal-texture-destroy.md` だけ |
+| 3 | `backend_metal.rs` の差 | 変更ごとの `git diff -U0 <commit>^ <commit> -- crates/contract/src/backend_metal.rs` | 削除の行は 0。追加の hunk は、その変更の時点の module の範囲に収まる（module の範囲は変更ごとに `git show <commit>:crates/contract/src/backend_metal.rs` から取り直す）。下の (3) |
+| 4 | unsafe の個数の試験 | `cargo test -p fandhe-silicon-contract --all-features --test backend_metal_unsafe_count` | 1 本通過、終了コード 0。4 つの変更は `crates/contract/tests/` を触っていない |
+| 5 | 依存と crates の差 | 変更ごとの `git diff --name-only <commit>^ <commit> -- Cargo.lock deps-approved.toml Cargo.toml 'crates/*/Cargo.toml'`、`make deps-check` | 差は 4 つとも 0 件、`make deps-check` は終了コード 0 |
+| 6 | macOS 向けの型検査 | `make darwin-clippy` | 終了コード 0 |
+| 7 | CI | main の push の CI（run `48929083736`、headSha `ec07416ea2df90ef236e055b44529cf9eb8848ba`。4 つの変更を祖先に持つ） | 全ジョブ success（`make verify + build-profiles (macos-latest)`・`hook script tests (macos-latest)` を含む。`PR title` は skipped） |
+
+(1)
+
+```text
+0 tests, 0 benchmarks
+```
+
+(3)
+
+```text
+7f7d488a  @@ -30547,0 +30548,103 @@   module 30551-30649
+f792c026  @@ -31096,0 +31097,78 @@    module 30999-31175
+194c4b1d  @@ -31508,0 +31509,84 @@    module 31333-31593
+741a8455  @@ -31779,0 +31780,2 @@, @@ -32036,0 +32039,128 @@   module 31777-32167
+```
+
+### 出力の見方
+
+- `--list --ignored` の `0 tests` は、Linux では `imp` が macOS だけで組まれ、module が cfg で外れるため。宣言の数は (1) の行で数える。
+- `#[ignore` の数は宣言の数で、実行の結果ではない。
+- `passed` は通った本数、`filtered out` は名前の絞りや `--ignored` の有無で今回は流さなかった本数。
+- 1/5 の hunk は module の直前の doc コメントと `#[cfg]`、直後の空行を含む。
+- 試験の名前と流し方は、各段の節と「確かめ方」の節にある。device の要る試験を流すコマンドは「確かめ方」の節の `-- --ignored` の形で、ここでは流していない。
