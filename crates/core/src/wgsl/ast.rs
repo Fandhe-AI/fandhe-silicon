@@ -1,8 +1,10 @@
 //! 翻訳単位の構文木（TASK-1617）。
 //!
-//! 名前・型・式・ブロックはソース上の範囲だけを持ち、綴りは `text(source)` で引く。
-//! 式とブロックの中身は字句の範囲として持つ（中を木にしない）。
+//! 名前・式・型・ブロックはソース上の範囲を持ち、綴りは `text(source)` で引く。
+//! 式と型のテンプレート引数は木にする。ブロックの中身は字句の範囲として持つ。
+//! 括弧のない鎖（二項演算・前置・後置）は 1 つのノードの `Vec` に並べ、木の深さを式の長さに比例させない。
 
+use super::lexer::NumberKind;
 use super::span::Span;
 
 /// 範囲の綴りを引く。範囲がソースの外か文字の途中なら `None`。
@@ -35,10 +37,12 @@ impl Ident {
     }
 }
 
-/// 式の字句の範囲。中身は木にしない。
+/// 式。範囲と、式の種類ごとの木を持つ。
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Expression {
+    /// 式の木。
+    pub kind: ExpressionKind,
     /// 式の範囲。
     pub span: Span,
 }
@@ -50,11 +54,200 @@ impl Expression {
     }
 }
 
+/// 式の種類。
+///
+/// ```
+/// use fandhe_silicon_core::wgsl::ast::{Declaration, ExpressionKind};
+/// use fandhe_silicon_core::wgsl::parser::parse;
+/// let unit = parse("const a = 1 + 2;").unwrap();
+/// let Declaration::Const(c) = &unit.declarations[0] else { panic!() };
+/// assert!(matches!(c.initializer.kind, ExpressionKind::Binary(_)));
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ExpressionKind {
+    /// リテラル。
+    Literal(Literal),
+    /// テンプレート引数を持ちうる識別子。
+    Identifier(TemplateElaboratedIdent),
+    /// 呼び出し。
+    Call(CallExpression),
+    /// 括弧で包んだ式。
+    Paren(Box<Expression>),
+    /// 前置の演算子つきの式。
+    Unary(UnaryExpression),
+    /// 添字・メンバーの並びが続く式。
+    Postfix(PostfixExpression),
+    /// 二項演算の鎖。
+    Binary(BinaryExpression),
+}
+
+/// リテラル。値は評価しない。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Literal {
+    /// `true` か `false`。
+    Bool(bool),
+    /// 数値（種類だけ。値は綴りで引く）。
+    Number(NumberKind),
+}
+
+/// 識別子と任意のテンプレート引数。
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct TemplateElaboratedIdent {
+    /// 名前。
+    pub name: Ident,
+    /// テンプレート引数。
+    pub template_list: Option<TemplateList>,
+    /// 名前からテンプレート引数の終わりまでの範囲。
+    pub span: Span,
+}
+
+/// 呼び出し。呼ぶ先は識別子だけ。
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct CallExpression {
+    /// 呼ぶ先。
+    pub callee: TemplateElaboratedIdent,
+    /// 引数。
+    pub arguments: Vec<Expression>,
+    /// 呼ぶ先の先頭から `)` までの範囲。
+    pub span: Span,
+}
+
+/// 前置の演算子。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum UnaryOperator {
+    /// `-`
+    Negation,
+    /// `!`
+    LogicalNot,
+    /// `~`
+    Complement,
+    /// `*`
+    Indirection,
+    /// `&`
+    AddressOf,
+}
+
+/// 前置の演算子 1 つとその範囲。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct UnaryOperation {
+    /// 演算子。
+    pub operator: UnaryOperator,
+    /// 演算子の範囲。
+    pub span: Span,
+}
+
+/// 前置の演算子の並びと被演算子。
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct UnaryExpression {
+    /// ソースの順の演算子（1 個以上）。最後のものが被演算子に先に掛かる。
+    pub operators: Vec<UnaryOperation>,
+    /// 被演算子。
+    pub operand: Box<Expression>,
+}
+
+/// 添字かメンバーの指定。
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Accessor {
+    /// `[式]`。
+    Index {
+        /// 添字の式。
+        index: Expression,
+        /// `[` から `]` までの範囲。
+        span: Span,
+    },
+    /// `.名前`。
+    Member(Ident),
+}
+
+/// 添字・メンバーの並びが続く式。
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct PostfixExpression {
+    /// 土台の式。
+    pub base: Box<Expression>,
+    /// ソースの順の指定（1 個以上）。
+    pub accessors: Vec<Accessor>,
+}
+
+/// 二項演算子。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum BinaryOperator {
+    /// `||`
+    ShortCircuitOr,
+    /// `&&`
+    ShortCircuitAnd,
+    /// `|`
+    Or,
+    /// `&`
+    And,
+    /// `^`
+    Xor,
+    /// `==`
+    Equal,
+    /// `!=`
+    NotEqual,
+    /// `<`
+    LessThan,
+    /// `<=`
+    LessThanEqual,
+    /// `>`
+    GreaterThan,
+    /// `>=`
+    GreaterThanEqual,
+    /// `<<`
+    ShiftLeft,
+    /// `>>`
+    ShiftRight,
+    /// `+`
+    Add,
+    /// `-`
+    Subtract,
+    /// `*`
+    Multiply,
+    /// `/`
+    Divide,
+    /// `%`
+    Modulo,
+}
+
+/// 二項演算の右側の 1 項。
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct BinaryOperand {
+    /// 演算子。
+    pub operator: BinaryOperator,
+    /// 演算子の範囲。
+    pub operator_span: Span,
+    /// 右の被演算子。
+    pub operand: Expression,
+}
+
+/// 同じ段の二項演算の鎖。意味は左結合（`((first op1 e1) op2 e2) …`）。
+///
+/// 比較と shift の鎖は右の項が 1 つだけ。
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct BinaryExpression {
+    /// 最初の被演算子。
+    pub first: Box<Expression>,
+    /// 演算子と右の項の並び（1 個以上）。
+    pub rest: Vec<BinaryOperand>,
+}
+
 /// テンプレート引数の並び（`<` から `>` まで）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct TemplateList {
-    /// 引数（式の範囲）。
+    /// 引数。
     pub arguments: Vec<Expression>,
     /// `<` から `>` までの範囲。
     pub span: Span,
