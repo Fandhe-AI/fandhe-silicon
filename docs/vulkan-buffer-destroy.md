@@ -37,3 +37,21 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 cargo test -p fandhe-silicon-contract --features backend-vulkan --lib -- plan_release pending_ take_issued
 cargo test -p fandhe-silicon-contract --test backend_vulkan_unsafe_count
 ```
+
+## 試験（device の要る）
+
+`crates/contract/src/backend_vulkan.rs` の module `buffer_destroy_device_tests`。どの試験も `#[ignore = "requires a Vulkan device"]` 付きで、本体を別のスレッドで流して 30 秒で打ち切る。
+束縛を使う dispatch の試験は置いていない（Vulkan の `dispatch_ex` は `unsupported` を返す）。
+
+| 試験 | 照らす値 |
+| ---- | -------- |
+| `destroying_an_unused_buffer_releases_it_without_the_reuse_pool` | 使っていないバッファの破棄の後、解放の保留の数は `Some(0)`・再利用の一覧の長さは 0・表の件数は 0。同じ手順の `free` は一覧の長さが 1 になる |
+| `destroying_foreign_unknown_or_stale_handles_is_ignored` | 識別子 0・`u64::MAX`・破棄済み・世代違い・別の device の識別子のハンドルの破棄は何も変えず、自分のバッファは表に残って `upload` が通り、後で破棄できる。2 つの device の同じ識別子のバッファは、一方の device の破棄でもう一方が外れない |
+| `a_destroyed_buffer_is_rejected_by_later_records_and_submissions` | 破棄したバッファを使うコピーの記録は `InvalidArgument("unknown buffer handle")`。記録の後に元を破棄したコピーの投入は `InvalidArgument` で、投入済みの表の件数は変わらず、次の投入の通し番号は 1 進む |
+| `destroying_after_a_simulated_loss_removes_the_buffer_once`（feature `fault-injection`） | 模擬のロストの後の破棄は panic せず表の件数が 0 になる。同じ写しの 2 回目の破棄でも 0 のままで、再利用の一覧の長さは 0 |
+
+一覧の確かめ方（device は要らない）:
+
+```sh
+cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection --lib buffer_destroy_device_tests -- --list --ignored
+```
