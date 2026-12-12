@@ -217,7 +217,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 ## 契約の crate の feature 越しの試験（11/12）
 
-`crates/contract/tests/wgsl_front.rs` は、契約の crate の feature `wgsl` を有効にしたビルドから core の入口 `parse_source` と写し（`artifact_rejected`・`SyntaxFailure::to_contract_error`）を呼ぶ統合テストで、`crates/contract/Cargo.toml` の `[[test]]`（`required-features = ["wgsl"]`）で宣言する。背後実装の feature の分岐を書かず、device・背後実装・`create_pipeline` を呼ばない。値はすべてリテラルで、背後実装の feature の組を変えた実行が同じリテラルで通ることが結果の一致の証になる。
+`crates/contract/tests/wgsl_front.rs` は、契約の crate の feature `wgsl` を有効にしたビルドから core の入口 `parse_source` と写し（`artifact_rejected`・`SyntaxFailure::to_contract_error`）を呼ぶ統合テストで、`crates/contract/Cargo.toml` の `[[test]]`（`required-features = ["wgsl"]`）で宣言する。判定には背後実装の feature の分岐を使わず（組の名前は表示のためにだけ読み）、device・背後実装・`create_pipeline` を呼ばない。値はすべてリテラルで、背後実装の feature の組を変えた実行が同じリテラルで通ることが結果の一致の証になる。
 
 | 項目 | 事実 | 確かめ方 |
 | ---- | ---- | -------- |
