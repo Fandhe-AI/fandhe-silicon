@@ -56,3 +56,32 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan --lib texture_de
 cargo test -p fandhe-silicon-contract --features backend-vulkan --lib texture_destroy_device_tests -- --list --ignored
 cargo test -p fandhe-silicon-contract --features backend-vulkan --test backend_vulkan_unsafe_count
 ```
+
+## 受け付けない handle の破棄と識別子の再利用の device の要る試験（2/4）
+
+### 受け付けない handle の動き
+
+`destroy_texture` は、次のどれでも表も確保の数も変えず、panic しない。
+
+| handle | 外れる照らし |
+| ------ | ------------ |
+| 別の device の handle | device の識別子の照らし |
+| 表に無い識別子（`u64::MAX`・0） | 世代と識別子の照らし |
+| 払い出しの世代と違う世代 | 世代と識別子の照らし |
+| 破棄した後の同じ識別子 | 世代と識別子の照らし（表に項目が無い） |
+
+識別子は表の `last_id` から 1 ずつ払い出し、破棄しても再利用しない。このため、破棄した識別子の偽の handle は、後から作ったテクスチャの項目に当たらない。
+
+### 試験
+
+どの試験も `#[ignore = "requires a Vulkan device"]` 付き。偽の handle は破棄の前に取り出した世代・識別子・device の識別子から `__backend_new` で作る。
+
+| 試験 | 照らす値 |
+| ---- | -------- |
+| `foreign_and_unknown_texture_destroy_changes_nothing` | 2 つの device に 1 つずつ作る（識別子は同じで device の識別子が違う）。一方に他方の handle・表に無い識別子・世代違いの handle を渡しても、両方の表の件数と確保の数が変わらない。後始末で作る前に戻る |
+| `repeated_texture_destroy_changes_nothing` | 破棄した識別子の偽の handle での再度の破棄で、表と確保の数が変わらない。破棄の後に作った別のテクスチャは識別子が違い、同じ偽の handle の破棄の後も表に残る |
+| `texture_ids_are_not_reused_after_destroy` | 作る → 破棄 → 作るで、2 つ目の識別子が 1 つ目より大きい |
+
+### 確かめ方
+
+1/4 の確かめ方と同じコマンドで、`-- --list --ignored` が module の 5 本を数える。
