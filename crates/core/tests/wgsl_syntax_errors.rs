@@ -382,7 +382,7 @@ fn messages_never_echo_input() {
 
 fn open_only(open: &str, n: usize) -> (String, u32) {
     let prefix = "const x = ";
-    let at = prefix.len() + open.len() * n - 1;
+    let at = prefix.len() + open.len() * (n + 1) - 1;
     (format!("{prefix}{}", open.repeat(n + 1)), at as u32)
 }
 
@@ -391,9 +391,8 @@ fn open_only(open: &str, n: usize) -> (String, u32) {
 fn nesting_limit_points_at_the_opening_token() {
     let n = MAX_NESTING_DEPTH;
     for (open, tok_len) in [("(", 1u32), ("f(", 1), ("a[", 1)] {
-        let (src, _) = open_only(open, n);
+        let (src, want) = open_only(open, n);
         let (m, _, _, off, len) = check(&src);
-        let want = 10 + (open.len() * n) as u32 + (open.len() as u32 - 1);
         assert_eq!((m, off, len), ("nesting too deep", want, tok_len), "{open}");
         let huge = format!("const x = {}", open.repeat(100_000));
         assert_eq!(check(&huge).0, "nesting too deep", "{open}");
