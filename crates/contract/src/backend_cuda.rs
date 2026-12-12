@@ -6692,7 +6692,6 @@ mod tests {
         }
     }
 
-    /// 要る 1 ビットだけで通り、それ以外の 12 値の 1 ビットだけと空は用途の拒否になる。
     /// 用途に `STORAGE` が無い束縛は、操作名と足りない用途の名前を含む `InvalidArgument` で拒む。
     #[test]
     fn binding_usage_without_storage_is_rejected_with_the_operation_and_usage_names() {
@@ -6747,6 +6746,7 @@ mod tests {
         }
     }
 
+    /// 要る 1 ビットだけで通り、それ以外の 12 値の 1 ビットだけと空は用途の拒否になる。
     #[test]
     fn access_range_accepts_the_required_bit_and_rejects_every_other_single_bit() {
         let all = all_usages_union();
