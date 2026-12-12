@@ -30894,6 +30894,450 @@ mod imp {
             assert_eq!(drawn(&device, &encoder).len(), 2);
         }
     }
+
+    /// 描画パスの固定機能の状態の 4 つの設定の操作が Metal の device の上で記録する値と拒否を確かめる、
+    /// device に触る試験専用の module（TASK-858 のポインタ）。
+    #[cfg(all(test, feature = "graphics"))]
+    mod fixed_state_device_tests {
+        use super::*;
+        use crate::backend_metal::{MetalScissorRect, MetalViewport};
+        use fandhe_silicon_core::graphics::{
+            CompareFunction, DepthConfig, DepthFormat, GraphicsOps, PixelFormat,
+        };
+
+        const SHADERS: &str = "#include <metal_stdlib>\n\
+            using namespace metal;\n\
+            vertex float4 bare_vertex(uint id [[vertex_id]], const device float4* points [[buffer(0)]]) {\n\
+                return points[id];\n\
+            }\n\
+            fragment float4 flat_fragment() { return float4(1.0); }\n";
+
+        /// 4 つの操作の名前。`call` の添字と同じ順。
+        const OPS: [&str; 4] = [
+            "set_viewport",
+            "set_scissor_rect",
+            "set_blend_constant",
+            "set_stencil_reference",
+        ];
+
+        fn new_graphics_device() -> MetalDevice {
+            let device = MTLCreateSystemDefaultDevice().expect("default device");
+            let queue = device.newCommandQueue().expect("queue");
+            let mut created = MetalDevice::new(
+                __backend_next_device_id().expect("id"),
+                take_next(&NEXT_GENERATION).expect("generation"),
+                String::new(),
+                LimitsTable {
+                    max_buffer_bytes: 1 << 20,
+                    max_dispatch_dims: [u32::MAX; 3],
+                    max_texture_size: MAX_TEXTURE_SIZE,
+                },
+                device,
+                queue,
+            );
+            created.graphics_enabled = true;
+            created
+        }
+
+        /// 幅 64・高さ 48 の描画先の記録先。
+        fn encoder_for(device: &MetalDevice) -> RenderEncoder {
+            let target = device
+                .create_offscreen_target(64, 48, PixelFormat::Rgba8Unorm)
+                .expect("create color target");
+            let encoder = device.create_render_encoder(&target);
+            assert!(encoder.__backend_rejected().is_none(), "{encoder:?}");
+            encoder
+        }
+
+        /// 深度の描画先を記録先の色に使うと、作成のときに `InvalidArgument` を保持する記録先になる。
+        fn invalid_argument_encoder(device: &MetalDevice) -> RenderEncoder {
+            let (_color, depth) = device
+                .create_offscreen_target_with_depth(
+                    64,
+                    48,
+                    PixelFormat::Rgba8Unorm,
+                    DepthConfig {
+                        format: DepthFormat::Depth32Float,
+                        clear_value: 1.0,
+                        compare: CompareFunction::Less,
+                        write_enabled: true,
+                    },
+                )
+                .expect("create color and depth targets");
+            let encoder = device.create_render_encoder(&depth);
+            assert!(
+                matches!(
+                    encoder.__backend_rejected(),
+                    Some(ContractError::InvalidArgument(_))
+                ),
+                "{encoder:?}"
+            );
+            encoder
+        }
+
+        /// 別の device の描画先から作った、拒否の値 `DeviceMismatch` を持つ記録先。
+        fn mismatch_encoder(device: &MetalDevice, other: &MetalDevice) -> RenderEncoder {
+            let foreign = other
+                .create_offscreen_target(64, 48, PixelFormat::Rgba8Unorm)
+                .expect("foreign target");
+            let encoder = device.create_render_encoder(&foreign);
+            assert_eq!(
+                encoder.__backend_rejected(),
+                Some(&ContractError::DeviceMismatch)
+            );
+            encoder
+        }
+
+        fn bare(device: &MetalDevice) -> PipelineHandle {
+            device
+                .create_render_pipeline(
+                    PipelineInput::Msl {
+                        source: SHADERS,
+                        entry_point: "bare_vertex",
+                    },
+                    PipelineInput::Msl {
+                        source: SHADERS,
+                        entry_point: "flat_fragment",
+                    },
+                    &BindingLayout::new(vec![0]),
+                )
+                .expect("bare render pipeline")
+        }
+
+        fn vertex_buffer(device: &MetalDevice) -> BufferHandle {
+            device
+                .allocate(48, BufferUsage::STORAGE)
+                .expect("vertex buffer")
+        }
+
+        fn fixed(device: &MetalDevice, encoder: &RenderEncoder) -> RecordedFixedState {
+            device
+                .recorded_fixed_state(encoder)
+                .expect("recorded fixed state")
+        }
+
+        fn viewport(x: f32, y: f32, width: f32, height: f32, near: f32, far: f32) -> Viewport {
+            Viewport {
+                x,
+                y,
+                width,
+                height,
+                min_depth: near,
+                max_depth: far,
+            }
+        }
+
+        fn scissor(x: u32, y: u32, width: u32, height: u32) -> ScissorRect {
+            ScissorRect {
+                x,
+                y,
+                width,
+                height,
+            }
+        }
+
+        /// 4 つの操作のうち添字 `op` のものを、通る値で呼ぶ。
+        fn call(
+            device: &MetalDevice,
+            encoder: &mut RenderEncoder,
+            op: usize,
+        ) -> Result<(), ContractError> {
+            match op {
+                0 => device.set_viewport(encoder, viewport(0.0, 0.0, 8.0, 8.0, 0.0, 1.0)),
+                1 => device.set_scissor_rect(encoder, scissor(0, 0, 8, 8)),
+                2 => device.set_blend_constant(encoder, [0.5; 4]),
+                _ => device.set_stencil_reference(encoder, 3),
+            }
+        }
+
+        /// 拒否の文言が `op` の完全一致の操作名（直後が `: `）で始まるか。接頭辞が同じ別の操作名は通さない。
+        fn reported_by(msg: &str, op: &str) -> bool {
+            msg.strip_prefix(op)
+                .is_some_and(|rest| rest.starts_with(": "))
+        }
+
+        /// `InvalidArgument` で、文が `op` で始まる。
+        fn assert_invalid(result: Result<(), ContractError>, op: &str) {
+            match result {
+                Err(ContractError::InvalidArgument(msg)) => {
+                    assert!(reported_by(&msg, op), "{op}: {msg}")
+                }
+                other => panic!("expected InvalidArgument from {op}, got {other:?}"),
+            }
+        }
+
+        // REND-57
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn initial_viewport_covers_the_target_with_depth_zero_to_one() {
+            let device = new_graphics_device();
+            let encoder = encoder_for(&device);
+            assert_eq!(
+                fixed(&device, &encoder).viewport,
+                MetalViewport {
+                    origin_x: 0.0,
+                    origin_y: 0.0,
+                    width: 64.0,
+                    height: 48.0,
+                    z_near: 0.0,
+                    z_far: 1.0,
+                }
+            );
+        }
+
+        // REND-56
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn initial_scissor_covers_the_target() {
+            let device = new_graphics_device();
+            let encoder = encoder_for(&device);
+            assert_eq!(
+                fixed(&device, &encoder).scissor,
+                MetalScissorRect {
+                    x: 0,
+                    y: 0,
+                    width: 64,
+                    height: 48,
+                }
+            );
+        }
+
+        // REND-53
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn initial_blend_constant_is_zero() {
+            let device = new_graphics_device();
+            let encoder = encoder_for(&device);
+            assert_eq!(fixed(&device, &encoder).blend_constant, [0.0; 4]);
+        }
+
+        // REND-58
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn initial_stencil_reference_is_zero() {
+            let device = new_graphics_device();
+            let encoder = encoder_for(&device);
+            assert_eq!(fixed(&device, &encoder).stencil_reference, 0);
+        }
+
+        // REND-57
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn set_viewport_records_the_values_and_later_calls_replace_them() {
+            let device = new_graphics_device();
+            let pipeline = bare(&device);
+            let buffer = vertex_buffer(&device);
+            let mut encoder = encoder_for(&device);
+            let first = MetalViewport {
+                origin_x: -4.0,
+                origin_y: 2.5,
+                width: 32.0,
+                height: 16.0,
+                z_near: 0.25,
+                z_far: 0.75,
+            };
+            assert_eq!(
+                device.set_viewport(&mut encoder, viewport(-4.0, 2.5, 32.0, 16.0, 0.25, 0.75)),
+                Ok(())
+            );
+            assert_eq!(fixed(&device, &encoder).viewport, first);
+            assert_eq!(device.draw(&mut encoder, &pipeline, &buffer, 3), Ok(()));
+            assert_eq!(fixed(&device, &encoder).viewport, first);
+            let second = MetalViewport {
+                origin_x: 1.0,
+                origin_y: 2.0,
+                width: 10.0,
+                height: 20.0,
+                z_near: 0.0,
+                z_far: 1.0,
+            };
+            assert_eq!(
+                device.set_viewport(&mut encoder, viewport(1.0, 2.0, 10.0, 20.0, 0.0, 1.0)),
+                Ok(())
+            );
+            assert_eq!(fixed(&device, &encoder).viewport, second);
+            assert_eq!(device.draw(&mut encoder, &pipeline, &buffer, 3), Ok(()));
+            assert_eq!(fixed(&device, &encoder).viewport, second);
+        }
+
+        // REND-56
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn set_scissor_rect_records_the_values() {
+            let device = new_graphics_device();
+            let mut encoder = encoder_for(&device);
+            assert_eq!(
+                device.set_scissor_rect(&mut encoder, scissor(8, 4, 32, 16)),
+                Ok(())
+            );
+            assert_eq!(
+                fixed(&device, &encoder).scissor,
+                MetalScissorRect {
+                    x: 8,
+                    y: 4,
+                    width: 32,
+                    height: 16,
+                }
+            );
+            assert_eq!(
+                device.set_scissor_rect(&mut encoder, scissor(0, 0, 64, 48)),
+                Ok(())
+            );
+            assert_eq!(
+                fixed(&device, &encoder).scissor,
+                MetalScissorRect {
+                    x: 0,
+                    y: 0,
+                    width: 64,
+                    height: 48,
+                }
+            );
+        }
+
+        // REND-53
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn set_blend_constant_records_the_values() {
+            let device = new_graphics_device();
+            let mut encoder = encoder_for(&device);
+            assert_eq!(
+                device.set_blend_constant(&mut encoder, [0.25, 0.5, 0.75, 1.0]),
+                Ok(())
+            );
+            assert_eq!(
+                fixed(&device, &encoder).blend_constant,
+                [0.25, 0.5, 0.75, 1.0]
+            );
+            assert_eq!(
+                device.set_blend_constant(&mut encoder, [1.0, 0.0, 0.5, 0.125]),
+                Ok(())
+            );
+            assert_eq!(
+                fixed(&device, &encoder).blend_constant,
+                [1.0, 0.0, 0.5, 0.125]
+            );
+        }
+
+        // REND-58
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn set_stencil_reference_accepts_any_value_without_a_stencil_attachment() {
+            let device = new_graphics_device();
+            let mut encoder = encoder_for(&device);
+            for reference in [0_u32, u32::MAX] {
+                assert_eq!(
+                    device.set_stencil_reference(&mut encoder, reference),
+                    Ok(())
+                );
+                assert_eq!(fixed(&device, &encoder).stencil_reference, reference);
+            }
+        }
+
+        // REND-57
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn invalid_viewport_and_scissor_are_rejected_and_leave_the_state_unchanged() {
+            let device = new_graphics_device();
+            let mut encoder = encoder_for(&device);
+            let before = fixed(&device, &encoder);
+            let too_big = (MAX_TEXTURE_SIZE + 1) as f32;
+            for bad in [
+                viewport(f32::NAN, 0.0, 8.0, 8.0, 0.0, 1.0),
+                viewport(0.0, 0.0, -1.0, 8.0, 0.0, 1.0),
+                viewport(0.0, 0.0, too_big, 8.0, 0.0, 1.0),
+            ] {
+                assert_invalid(device.set_viewport(&mut encoder, bad), "set_viewport");
+                assert_eq!(fixed(&device, &encoder), before);
+            }
+            for bad in [
+                scissor(60, 0, 5, 8),
+                scissor(0, 0, 8, 49),
+                scissor(u32::MAX, 0, 1, 8),
+            ] {
+                assert_invalid(
+                    device.set_scissor_rect(&mut encoder, bad),
+                    "set_scissor_rect",
+                );
+                assert_eq!(fixed(&device, &encoder), before);
+            }
+            assert_eq!(call(&device, &mut encoder, 0), Ok(()));
+            assert_eq!(call(&device, &mut encoder, 1), Ok(()));
+            let after = fixed(&device, &encoder);
+            assert_eq!(after.viewport.width, 8.0);
+            assert_eq!(after.scissor.width, 8);
+        }
+
+        // REND-57
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn values_do_not_carry_to_another_encoder() {
+            let device = new_graphics_device();
+            let mut first = encoder_for(&device);
+            let second = encoder_for(&device);
+            let initial = fixed(&device, &second);
+            for op in 0..4 {
+                assert_eq!(call(&device, &mut first, op), Ok(()));
+            }
+            assert_ne!(fixed(&device, &first), initial);
+            assert_eq!(fixed(&device, &second), initial);
+            let third = encoder_for(&device);
+            assert_eq!(fixed(&device, &third), initial);
+        }
+
+        // REND-93
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn state_calls_reject_lost_foreign_and_unknown_encoders() {
+            let device = new_graphics_device();
+            let other = new_graphics_device();
+            let mut encoder = encoder_for(&device);
+            let mut foreign = encoder_for(&other);
+            let mut unknown =
+                RenderEncoder::__backend_new(device.current_generation(), u64::MAX, device.id);
+            let mut kept = invalid_argument_encoder(&device);
+            let mut mismatched = mismatch_encoder(&device, &other);
+            let kept_rejection = kept.__backend_rejected().cloned().expect("kept rejection");
+            let before = fixed(&device, &encoder);
+            for (op, name) in OPS.iter().enumerate() {
+                assert_eq!(
+                    call(&device, &mut foreign, op),
+                    Err(ContractError::DeviceMismatch),
+                    "{name}"
+                );
+                match call(&device, &mut unknown, op) {
+                    Err(ContractError::InvalidArgument(msg)) => assert_eq!(
+                        msg,
+                        format!("{name}: RenderEncoder is not in this device's table")
+                    ),
+                    other => panic!("expected InvalidArgument from {name}, got {other:?}"),
+                }
+                assert_eq!(
+                    call(&device, &mut kept, op),
+                    Err(kept_rejection.clone()),
+                    "{name}"
+                );
+                assert_eq!(
+                    call(&device, &mut mismatched, op),
+                    Err(ContractError::DeviceMismatch),
+                    "{name}"
+                );
+            }
+            assert_eq!(fixed(&device, &encoder), before);
+            device
+                .enter_lost(DeviceLostReason::Unknown, "fixed_state_device_tests")
+                .expect("enter the lost state");
+            let lost = Err(ContractError::DeviceLost {
+                generation: device.current_generation(),
+            });
+            for (op, name) in OPS.iter().enumerate() {
+                assert_eq!(call(&device, &mut encoder, op), lost, "{name}");
+                assert_eq!(call(&device, &mut foreign, op), lost, "{name}");
+                assert_eq!(call(&device, &mut unknown, op), lost, "{name}");
+                assert_eq!(call(&device, &mut kept, op), lost, "{name}");
+            }
+            assert_eq!(fixed(&device, &encoder), before);
+        }
+    }
     /// 描画先の作成の 2 つの口が Metal の device の上で作るテクスチャの形を確かめる、device に触る試験専用の module
     /// （TASK-377 のポインタ）。実機の回でだけ流す。
     #[cfg(all(test, feature = "graphics"))]

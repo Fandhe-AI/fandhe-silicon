@@ -109,3 +109,33 @@ cargo test -p fandhe-silicon-contract --no-default-features --features backend-m
 | `state_request_stops_at_lookup_error` | 表に無ければ値の検査を呼ばない |
 | `state_request_returns_the_value_check_error` | 値の検査の失敗をそのまま返す |
 | `state_request_returns_the_looked_up_value` | すべて通れば引いた値を返す |
+
+## device の要る試験（3/4）
+
+`backend_metal::imp::fixed_state_device_tests`（feature `graphics` の試験の構成）は、4 つの設定の操作を Metal の device の上で呼び、`recorded_fixed_state` で記録した値を読む。どれも `#[ignore]` 付きで、`make verify` では流れない。
+期待の値はリテラルで書き、device の結果や `RecordedFixedState::initial` から作らない。記録先は 64×48 の `Rgba8Unorm` の描画先から作る。
+
+| 試験 | 内容 |
+| ---- | ---- |
+| `initial_viewport_covers_the_target_with_depth_zero_to_one` | 作った直後のビューポートが描画先の全体で、深度が 0〜1 |
+| `initial_scissor_covers_the_target` | 作った直後のシザー矩形が描画先の全体 |
+| `initial_blend_constant_is_zero` | 作った直後のブレンド定数が 0 |
+| `initial_stencil_reference_is_zero` | 作った直後の参照値が 0 |
+| `set_viewport_records_the_values_and_later_calls_replace_them` | 設定の記録と置き換え。`draw` を挟んでも値が変わらない |
+| `set_scissor_rect_records_the_values` | シザー矩形の記録と置き換え |
+| `set_blend_constant_records_the_values` | ブレンド定数の記録と置き換え |
+| `set_stencil_reference_accepts_any_value_without_a_stencil_attachment` | `0`・`u32::MAX` が `Ok(())` で、値が写しに入る |
+| `invalid_viewport_and_scissor_are_rejected_and_leave_the_state_unchanged` | 範囲外のビューポート（`NaN`・負の幅・上限超え）とシザー矩形（描画先の外・あふれ）が `InvalidArgument` で、値が変わらず、続けて通る設定が通る |
+| `values_do_not_carry_to_another_encoder` | 一方の記録先に設定しても、他方と後から作った記録先は初期値のまま |
+| `state_calls_reject_lost_foreign_and_unknown_encoders` | 4 つの操作で、別の device の記録先は `DeviceMismatch`、表に無い識別子は `InvalidArgument`、作成のときに保持した拒否は複製、ロストの後は `DeviceLost`。拒否のたびに値は変わらない |
+
+device に触らない確かめ方:
+
+```sh
+cargo test -p fandhe-silicon-contract --no-default-features --features backend-metal,graphics --lib fixed_state_check_tests
+cargo test -p fandhe-silicon-contract --no-default-features --features backend-metal,graphics --lib fixed_state_request_tests
+cargo test -p fandhe-silicon-contract --test backend_metal_no_recording --test backend_metal_unsafe_count
+make darwin-clippy
+```
+
+`make darwin-clippy` は上の試験の module を `aarch64-apple-darwin` の `--all-targets` で型検査する。
