@@ -7,6 +7,7 @@
 //! 背後実装の試験（TASK-173〜TASK-175 のポインタ）から呼ぶ。
 //! `check_webgpu_ports` は WebGPU の 2 つの口の鍵（DEV-35・DEV-36 のポインタ）の値の検査で、同じく背後実装の試験から呼べる。
 //! `check_custom_ports` は custom の 3 つの行の鍵の値の検査（TASK-2929 のポインタ）で、同じく背後実装の試験から呼べる。
+//! `check_render_custom_ports` は描画パイプラインと描画パスの 2 つの custom の鍵の値の検査（TASK-867 のポインタ）で、同じく背後実装の試験から呼べる。
 //! `check_native_ports` は鍵と値の組を渡して呼ぶ検査（TASK-198 のポインタ）で、背後実装の試験から行を渡して使う。
 //! 製品の経路からは使わない。ここに出てくる名前は仮で、列挙・device の本物の口が入る段
 //! （TASK-157 のポインタ）で形を合わせる。
@@ -17,7 +18,8 @@
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::capability::{
-    API_DEVICE_AS_CUSTOM, API_DEVICE_FROM_CUSTOM, API_INSTANCE_FROM_CORE, CORE_PORT_UNSUPPORTED,
+    API_DEVICE_AS_CUSTOM, API_DEVICE_FROM_CUSTOM, API_INSTANCE_FROM_CORE,
+    API_RENDER_PASS_AS_CUSTOM, API_RENDER_PIPELINE_AS_CUSTOM, CORE_PORT_UNSUPPORTED,
     CUSTOM_PORT_AVAILABLE, Capabilities, CapabilityLevel, CapabilityQuery, FeatureId, LimitsTable,
     WEBGPU_DEVICE_PORT, WEBGPU_HANDLE_PORT, WEBGPU_PORT_UNSUPPORTED,
 };
@@ -302,6 +304,32 @@ pub fn check_custom_ports<D: Capabilities + ?Sized>(
         let level = device.query(feature);
         let query = device.query_ex(feature);
         if level != expected.level || query != expected {
+            violations.push(CapabilityRuleViolation::CustomPortMismatch {
+                feature,
+                level,
+                query,
+            });
+        }
+    }
+    if violations.is_empty() {
+        Ok(())
+    } else {
+        Err(violations)
+    }
+}
+
+/// 描画パイプラインと描画パスの 2 つの custom の鍵が、`query` でも `query_ex` でも
+/// `CUSTOM_PORT_AVAILABLE` を返すことを確かめる。背後実装に依らない共通の検査。
+///
+/// 違反は鍵ごとに `CapabilityRuleViolation::CustomPortMismatch` として全部集めて返す。
+pub fn check_render_custom_ports<D: Capabilities + ?Sized>(
+    device: &D,
+) -> Result<(), Vec<CapabilityRuleViolation>> {
+    let mut violations = Vec::new();
+    for feature in [API_RENDER_PIPELINE_AS_CUSTOM, API_RENDER_PASS_AS_CUSTOM] {
+        let level = device.query(feature);
+        let query = device.query_ex(feature);
+        if level != CUSTOM_PORT_AVAILABLE.level || query != CUSTOM_PORT_AVAILABLE {
             violations.push(CapabilityRuleViolation::CustomPortMismatch {
                 feature,
                 level,

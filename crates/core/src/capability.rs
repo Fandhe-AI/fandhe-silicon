@@ -250,6 +250,18 @@ pub const API_DEVICE_AS_CUSTOM: FeatureId = FeatureId("api:wgpu/src/api/device.r
 pub const API_DEVICE_FROM_CUSTOM: FeatureId =
     FeatureId("api:wgpu/src/api/device.rs:from_custom:46");
 
+/// 描画パイプラインを利用者の具体型へ戻す口に当たる行の能力の問合せの鍵（TASK-867。ポインタ）。
+///
+/// この鍵に `CUSTOM_PORT_AVAILABLE` を求める規則を、`check_render_custom_ports` が確かめる。鍵の一覧には入れない。
+pub const API_RENDER_PIPELINE_AS_CUSTOM: FeatureId =
+    FeatureId("api:wgpu/src/api/render_pipeline.rs:as_custom:34");
+
+/// 描画パスを利用者の具体型へ戻す口に当たる行の能力の問合せの鍵（TASK-867。ポインタ）。
+///
+/// 扱いは `API_RENDER_PIPELINE_AS_CUSTOM` と同じ。
+pub const API_RENDER_PASS_AS_CUSTOM: FeatureId =
+    FeatureId("api:wgpu/src/api/render_pass.rs:as_custom:410");
+
 /// core の値から instance を作る口に当たる行の能力の問合せの鍵（TASK-2929。ポインタ）。
 ///
 /// この鍵に `CORE_PORT_UNSUPPORTED` を求める規則を、`check_custom_ports` が確かめる。鍵の一覧には入れない。
@@ -259,6 +271,7 @@ pub const API_INSTANCE_FROM_CORE: FeatureId =
 /// device の 2 つの custom の鍵に返す値。段階は `S2`、理由は無し、根拠は `RuntimeApi`。
 ///
 /// 2 つの鍵の `query_ex` にこの値を、`query` に同じ段階を求める規則を、`check_custom_ports` が確かめる。
+/// 描画パイプラインと描画パスの 2 つの鍵にも同じ値を求め、`check_render_custom_ports` が確かめる。
 pub const CUSTOM_PORT_AVAILABLE: CapabilityQuery = CapabilityQuery {
     level: CapabilityLevel::S2,
     unsupported_reason: None,
