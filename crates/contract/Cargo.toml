@@ -599,5 +599,9 @@ required-features = ["cpu-ops"]
 name = "error_scope_contract"
 required-features = ["fault-injection"]
 
+[[test]]
+name = "wgsl_front"
+required-features = ["wgsl"]
+
 [lints]
 workspace = true
