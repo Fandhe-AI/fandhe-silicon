@@ -2,6 +2,7 @@
 //!
 //! 呼び手は [`MeansTable::new`] で表を作り、[`MeansTable::set`] で組ごとの状態を入れ、
 //! [`MeansTable::render_json`] で 1 行の JSON を得る。この module は件数を数えず、ラベルを付けない。
+//! [`Ledger`] は一覧表を追記だけで並べ、[`Ledger::applied_columns`] で経路ごとに当てた列を返す。
 //!
 //! spec との対応: `docs/spec/05-tasks.md` の TASK-1084（ポインタのみ）。
 
@@ -169,6 +170,8 @@ pub enum TableError {
     InvalidReason,
     /// 件数が 0。
     ZeroCount,
+    /// 台帳に同じ ID の表が既にある。
+    DuplicateMeasurement,
 }
 
 impl fmt::Display for TableError {
@@ -177,6 +180,7 @@ impl fmt::Display for TableError {
             Self::InvalidId => "measurement id is invalid",
             Self::InvalidReason => "reason is invalid",
             Self::ZeroCount => "mutant count is zero",
+            Self::DuplicateMeasurement => "measurement id already exists in the ledger",
         };
         f.write_str(msg)
     }
@@ -292,6 +296,78 @@ impl MeansTable {
         }
         out.push_str("]}");
         out
+    }
+}
+
+impl MeansTable {
+    /// 経路の列のうち、状態の種類が `kind` のものを `Column::ALL` の順に返す。
+    pub fn columns_in(&self, route: TableRoute, kind: StateKind) -> Vec<Column> {
+        Column::ALL
+            .into_iter()
+            .filter(|c| self.get(route, *c).kind() == kind)
+            .collect()
+    }
+
+    /// 経路の列のうち、`Applied` のものを `Column::ALL` の順に返す。
+    pub fn applied_columns(&self, route: TableRoute) -> Vec<Column> {
+        self.columns_in(route, StateKind::Applied)
+    }
+}
+
+/// 測定ごとの一覧表を追記だけで並べる台帳。
+///
+/// 差し替え・削除・並べ替えの口は無い。同じ ID の表は 2 つ入らない。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Ledger {
+    tables: Vec<MeansTable>,
+}
+
+impl Ledger {
+    /// 空の台帳を作る。
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 表を末尾に足す。同じ ID の表が既にあるときは `DuplicateMeasurement` を返し、台帳を変えない。
+    pub fn push(&mut self, table: MeansTable) -> Result<(), TableError> {
+        if self.tables.iter().any(|t| t.id() == table.id()) {
+            return Err(TableError::DuplicateMeasurement);
+        }
+        self.tables.push(table);
+        Ok(())
+    }
+
+    /// 追記の順の表。
+    pub fn tables(&self) -> &[MeansTable] {
+        &self.tables
+    }
+
+    /// 表の数。
+    pub fn len(&self) -> usize {
+        self.tables.len()
+    }
+
+    /// 表が 1 つも無いか。
+    pub fn is_empty(&self) -> bool {
+        self.tables.is_empty()
+    }
+
+    /// 経路で、どれかの表が `Applied` にしている列を `Column::ALL` の順に重複なしで返す。
+    pub fn applied_columns(&self, route: TableRoute) -> Vec<Column> {
+        Column::ALL
+            .into_iter()
+            .filter(|c| {
+                self.tables
+                    .iter()
+                    .any(|t| t.get(route, *c).kind() == StateKind::Applied)
+            })
+            .collect()
+    }
+
+    /// 1 行の JSON（末尾の改行なし）。形は `{"measurements":[<表の JSON>,…]}`。
+    pub fn render_json(&self) -> String {
+        let parts: Vec<String> = self.tables.iter().map(MeansTable::render_json).collect();
+        format!("{{\"measurements\":[{}]}}", parts.join(","))
     }
 }
 
@@ -532,5 +608,153 @@ mod tests {
         );
         assert_eq!(TableError::InvalidReason.to_string(), "reason is invalid");
         assert_eq!(TableError::ZeroCount.to_string(), "mutant count is zero");
+    }
+
+    fn d(n: usize) -> Column {
+        Column::ALL[n]
+    }
+
+    fn applied(n: u64) -> CellState {
+        CellState::Applied { mutants: n }
+    }
+
+    #[test]
+    fn columns_in_splits_kinds_in_column_order() {
+        let mut t = table();
+        t.set(TableRoute::Metal, d(0), applied(2)).unwrap();
+        t.set(TableRoute::Metal, d(5), applied(3)).unwrap();
+        t.set(TableRoute::Metal, d(1), CellState::NotApplicable)
+            .unwrap();
+        t.set(
+            TableRoute::Metal,
+            Column::Reach,
+            CellState::NotRun {
+                reason: "r-x".to_owned(),
+                mutants: 1,
+            },
+        )
+        .unwrap();
+        assert_eq!(t.applied_columns(TableRoute::Metal), vec![d(0), d(5)]);
+        assert_eq!(
+            t.applied_columns(TableRoute::Metal),
+            t.columns_in(TableRoute::Metal, StateKind::Applied)
+        );
+        assert_eq!(
+            t.columns_in(TableRoute::Metal, StateKind::NotApplicable),
+            vec![d(1)]
+        );
+        assert_eq!(
+            t.columns_in(TableRoute::Metal, StateKind::NotRun),
+            vec![Column::Reach]
+        );
+        assert_eq!(
+            t.columns_in(TableRoute::Metal, StateKind::NotApplied),
+            vec![d(2), d(3), d(4), d(6), d(7), d(8)]
+        );
+    }
+
+    #[test]
+    fn columns_in_ignores_other_routes() {
+        let mut t = table();
+        t.set(TableRoute::Vulkan, d(0), applied(1)).unwrap();
+        assert!(t.applied_columns(TableRoute::Metal).is_empty());
+        assert_eq!(t.applied_columns(TableRoute::Vulkan), vec![d(0)]);
+    }
+
+    #[test]
+    fn ledger_new_is_empty() {
+        let l = Ledger::new();
+        assert_eq!(l, Ledger::default());
+        assert_eq!(l.len(), 0);
+        assert!(l.is_empty());
+        assert!(l.tables().is_empty());
+    }
+
+    #[test]
+    fn ledger_push_keeps_order() {
+        let mut l = Ledger::new();
+        l.push(MeansTable::new("m-a").unwrap()).unwrap();
+        l.push(MeansTable::new("m-b").unwrap()).unwrap();
+        let ids: Vec<&str> = l.tables().iter().map(MeansTable::id).collect();
+        assert_eq!(ids, vec!["m-a", "m-b"]);
+        assert_eq!(l.len(), 2);
+        assert!(!l.is_empty());
+    }
+
+    #[test]
+    fn ledger_rejects_duplicate_id_and_keeps_state() {
+        let mut l = Ledger::new();
+        l.push(MeansTable::new("m-a").unwrap()).unwrap();
+        let before = l.clone();
+        let mut other = MeansTable::new("m-a").unwrap();
+        other.set(TableRoute::Cuda, d(0), applied(1)).unwrap();
+        assert_eq!(l.push(other), Err(TableError::DuplicateMeasurement));
+        assert_eq!(l, before);
+        assert_eq!(
+            l.push(MeansTable::new("m-a").unwrap()),
+            Err(TableError::DuplicateMeasurement)
+        );
+        assert_eq!(l, before);
+    }
+
+    #[test]
+    fn ledger_applied_columns_is_union() {
+        let mut a = MeansTable::new("m-a").unwrap();
+        a.set(TableRoute::Cuda, d(0), applied(1)).unwrap();
+        a.set(TableRoute::Cuda, d(1), CellState::NotApplicable)
+            .unwrap();
+        a.set(TableRoute::Cuda, d(5), applied(2)).unwrap();
+        let mut b = MeansTable::new("m-b").unwrap();
+        b.set(TableRoute::Cuda, d(5), applied(4)).unwrap();
+        b.set(
+            TableRoute::Cuda,
+            d(1),
+            CellState::NotRun {
+                reason: "r-x".to_owned(),
+                mutants: 1,
+            },
+        )
+        .unwrap();
+        b.set(TableRoute::Cuda, d(0), CellState::NotApplied)
+            .unwrap();
+        let mut l = Ledger::new();
+        l.push(a).unwrap();
+        l.push(b).unwrap();
+        assert_eq!(l.applied_columns(TableRoute::Cuda), vec![d(0), d(5)]);
+        assert!(l.applied_columns(TableRoute::Metal).is_empty());
+    }
+
+    #[test]
+    fn ledger_render_json_empty() {
+        assert_eq!(Ledger::new().render_json(), "{\"measurements\":[]}");
+    }
+
+    #[test]
+    fn ledger_render_json_two_tables() {
+        let a = MeansTable::new("m-a").unwrap();
+        let mut b = MeansTable::new("m-b").unwrap();
+        b.set(TableRoute::Vulkan, d(1), applied(3)).unwrap();
+        let mut l = Ledger::new();
+        l.push(a.clone()).unwrap();
+        l.push(b.clone()).unwrap();
+        let json = l.render_json();
+        assert_eq!(
+            json,
+            format!(
+                "{{\"measurements\":[{},{}]}}",
+                a.render_json(),
+                b.render_json()
+            )
+        );
+        assert!(!json.contains('\n'));
+        assert!(json.find("\"m-a\"") < json.find("\"m-b\""));
+    }
+
+    #[test]
+    fn duplicate_measurement_display_is_fixed() {
+        assert_eq!(
+            TableError::DuplicateMeasurement.to_string(),
+            "measurement id already exists in the ledger"
+        );
     }
 }
