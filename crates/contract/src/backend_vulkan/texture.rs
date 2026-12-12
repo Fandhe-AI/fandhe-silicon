@@ -2340,3 +2340,114 @@ mod texture_copy_device_tests {
         d.destroy_texture(h);
     }
 }
+
+/// テクスチャの破棄を Vulkan の device で照らす試験。どの試験も `#[ignore]` 付き（TASK-402 のポインタ）。
+#[cfg(test)]
+mod texture_destroy_device_tests {
+    use super::super::open_device;
+    use super::*;
+    use fandhe_silicon_core::capability::BackendKind;
+    use fandhe_silicon_core::device::{DeviceOwnership, DeviceRequest, Profile};
+    use fandhe_silicon_core::texture::TextureExtent;
+
+    fn open() -> VulkanDevice {
+        open_device(&DeviceRequest {
+            backend: BackendKind::Vulkan,
+            profile: Profile::ComputeOnly,
+            ownership: DeviceOwnership::ProductIndependent,
+        })
+        .expect("open_device")
+    }
+
+    fn desc() -> TextureDescriptor<'static> {
+        TextureDescriptor::new(
+            TextureDimension::D2,
+            TextureExtent {
+                width: 8,
+                height: 8,
+                depth_or_array_layers: 1,
+            },
+            TextureFormat::Rgba8Unorm,
+            TextureUsage::TEXTURE_BINDING,
+        )
+    }
+
+    /// 作れたら handle を返す。`Unsupported` なら `None`。
+    fn create(d: &VulkanDevice) -> Option<TextureHandle> {
+        match d.create_texture(&desc()) {
+            Ok(h) => Some(h),
+            Err(ContractError::Unsupported {
+                op: "create_texture",
+                backend: BackendKind::Vulkan,
+            }) => None,
+            Err(e) => panic!("create_texture failed: {e:?}"),
+        }
+    }
+
+    // 錠は 1 回の呼び出しごとに取り、値を返す式の終わりで手放す。
+    fn table_len(d: &VulkanDevice) -> usize {
+        d.lock().textures.len()
+    }
+
+    fn in_table(d: &VulkanDevice, id: u64) -> bool {
+        d.lock().textures.map.contains_key(&id)
+    }
+
+    fn allocations(d: &VulkanDevice) -> usize {
+        d.lock().in_use_allocations()
+    }
+
+    // TEX-19
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn destroyed_texture_leaves_the_table_and_releases_the_memory() {
+        let d = open();
+        let len0 = table_len(&d);
+        let alloc0 = allocations(&d);
+        let Some(h) = create(&d) else {
+            return;
+        };
+        let id = h.__backend_id();
+        assert_eq!(table_len(&d), len0 + 1);
+        assert!(in_table(&d, id));
+        assert_eq!(allocations(&d), alloc0 + 1);
+
+        d.destroy_texture(h);
+
+        assert!(!in_table(&d, id));
+        assert_eq!(table_len(&d), len0);
+        assert_eq!(allocations(&d), alloc0);
+    }
+
+    // TEX-19
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn other_textures_stay_after_one_is_destroyed() {
+        let d = open();
+        let len0 = table_len(&d);
+        let alloc0 = allocations(&d);
+        let Some(a) = create(&d) else {
+            return;
+        };
+        let Some(b) = create(&d) else {
+            d.destroy_texture(a);
+            return;
+        };
+        let (id_a, id_b) = (a.__backend_id(), b.__backend_id());
+        assert_eq!(table_len(&d), len0 + 2);
+        assert_eq!(allocations(&d), alloc0 + 2);
+
+        d.destroy_texture(a);
+
+        assert!(!in_table(&d, id_a));
+        assert!(in_table(&d, id_b));
+        assert_eq!(table_len(&d), len0 + 1);
+        assert_eq!(allocations(&d), alloc0 + 1);
+
+        d.destroy_texture(b);
+
+        assert!(!in_table(&d, id_b));
+        assert_eq!(table_len(&d), len0);
+        assert_eq!(allocations(&d), alloc0);
+    }
+}
