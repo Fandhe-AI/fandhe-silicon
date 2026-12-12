@@ -74,7 +74,10 @@ pub enum D1Verdict {
 }
 
 fn baseline_completed(b: &RunReport) -> bool {
-    b.ended == Ended::Exited(0) && b.signals.is_empty() && b.tests.complete.iter().all(|c| *c)
+    b.ended == Ended::Exited(0)
+        && b.signals.is_empty()
+        && !b.tests.complete.is_empty()
+        && b.tests.complete.iter().all(|c| *c)
 }
 
 /// 基準の run と変異体の run から判定を返す（MAINT-6）。

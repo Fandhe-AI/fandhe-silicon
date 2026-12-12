@@ -83,20 +83,21 @@ make measure-verify
     - 試験の鍵は塊の番号（0 から）と名前の組。同じ名前でも塊が違えば別の鍵になる。名前は最後の ` ... ` で分ける。
     - 状態の語は `ok`・`FAILED`・`ignored`（`ignored, …` を含む）。ほかの語や状態の無い行は飛ばす。
     - 塊の中の `failures:`・`successes:` の行から `test result:` まで、試験の行は読まない。
+    - 詳細の中で塊を閉じるのは、名前の一覧の直後にあり、件数の合計が `running` の件数と合い、後ろに同じ件数の同形の集計行が無い集計行だけ。件数の合計が桁あふれする集計行は閉じる行として読まない。
     - 同じ鍵が 2 回出たとき、先に `FAILED` があればそれを残す。
     - `complete` は塊ごとに `test result:` で閉じたかを持つ。
-- `signal_reports`: 標準エラーの `process didn't exit successfully` を含む行から、`(signal: N` の番号を出た順に返す。`(exit status: N)` の行は取らない。
+- `signal_reports`: 標準エラーの `process didn't exit successfully` を含む行から、`(signal: N` の番号を出た順に返す。番号が `i32` に読めない行は数えず捨てる。`(exit status: N)` の行は取らない。
 - `report_from`: 取り込んだ出力が上限で切れていれば `D1Error::OutputLimit`。切れていなければ両方を読み、終わり方と合わせて `RunReport` にする。
 
 ### 判定（`d1::judge`）
 
-基準の run が次の 3 つをすべて満たさなければ、変異体を見ずに `D1Error::BaselineNotCompleted` を返す。
+基準の run が次の 4 つをすべて満たさなければ、変異体を見ずに `D1Error::BaselineNotCompleted` を返す。
 
 | 条件 |
 | ---- |
 | 終わり方が `Exited(0)` |
 | signal の報告が無い |
-| すべての塊が閉じている |
+| 塊が 1 つ以上あり、すべて閉じている |
 
 変異体の入力ごとの返しは次のとおり。理由は上から順に最初に当たるものを返す。
 
