@@ -18553,6 +18553,203 @@ mod native_kernel_tests {
         assert!(!NATIVE_KERNELS_CU[..first].contains("asm"));
         assert_eq!(NATIVE_KERNELS_CU.matches(DECL).count(), 8);
     }
+
+    /// `native_kernels.cu` の `fandhe_native_bits16_to_f32` と同じ手順の Rust の写し。
+    fn emu_bits16_to_f32(h: u16) -> u32 {
+        let sign = ((h as u32) & 0x8000) << 16;
+        let ex = ((h as u32) >> 10) & 0x1F;
+        let mut man = (h as u32) & 0x3FF;
+        if ex == 31 {
+            let mut out = sign | 0x7F80_0000 | (man << 13);
+            if man != 0 {
+                out |= 0x0040_0000;
+            }
+            out
+        } else if ex != 0 {
+            sign | ((ex + 112) << 23) | (man << 13)
+        } else if man == 0 {
+            sign
+        } else {
+            let mut e = 113u32;
+            while man & 0x400 == 0 {
+                man <<= 1;
+                e -= 1;
+            }
+            man &= 0x3FF;
+            sign | (e << 23) | (man << 13)
+        }
+    }
+
+    /// `native_kernels.cu` の `fandhe_native_f32_to_bits16` と同じ手順の Rust の写し。
+    fn emu_f32_to_bits16(f: u32) -> u16 {
+        let x = f;
+        let sign = (x >> 16) & 0x8000;
+        let ex = (x >> 23) & 0xFF;
+        let man = x & 0x7F_FFFF;
+        let e = ex as i32 - 112;
+        let mut r;
+        if ex == 255 {
+            r = 0x7C00;
+            if man != 0 {
+                r |= 0x200 | (man >> 13);
+            }
+        } else if e >= 31 {
+            r = 0x7C00;
+        } else if e <= 0 {
+            if e < -10 {
+                r = 0;
+            } else {
+                let m = man | 0x80_0000;
+                let shift = (14 - e) as u32;
+                r = m >> shift;
+                let rem = m & ((1u32 << shift) - 1);
+                let mid = 1u32 << (shift - 1);
+                if rem > mid || (rem == mid && r & 1 != 0) {
+                    r += 1;
+                }
+            }
+        } else {
+            r = ((e as u32) << 10) | (man >> 13);
+            let rem = man & 0x1FFF;
+            if rem > 0x1000 || (rem == 0x1000 && r & 1 != 0) {
+                r += 1;
+            }
+        }
+        (sign | r) as u16
+    }
+
+    /// 非負の有限な f16 のビット（0 以上 0x7BFF 以下）の値を f64 で返す（f64 では正確）。
+    fn half_value(bits: u16) -> f64 {
+        let ex = (bits >> 10) as i32;
+        let man = (bits & 0x3FF) as f64;
+        if ex == 0 {
+            man * 2f64.powi(-24)
+        } else {
+            (1.0 + man / 1024.0) * 2f64.powi(ex - 15)
+        }
+    }
+
+    /// 厳密な値の比べで f32 を f16 のビットへ丸める参照（最近の値・中間は偶数・65520 以上は無限大）。
+    fn reference_f32_to_bits16(f: u32) -> u16 {
+        let sign = ((f >> 16) & 0x8000) as u16;
+        let v = f32::from_bits(f);
+        if v.is_nan() {
+            return sign | 0x7E00 | (((f & 0x7F_FFFF) >> 13) as u16);
+        }
+        let a = (v.abs()) as f64;
+        if a >= 65520.0 {
+            return sign | 0x7C00;
+        }
+        // half_value は単調増加なので、a 以下で最大のビットを二分探索で求め、上の隣と比べる。
+        let (mut lo, mut hi) = (0u16, 0x7BFFu16);
+        while lo < hi {
+            let mid = lo + (hi - lo).div_ceil(2);
+            if half_value(mid) <= a {
+                lo = mid;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        let best = if lo == 0x7BFF {
+            lo
+        } else {
+            let (d_lo, d_hi) = (a - half_value(lo), half_value(lo + 1) - a);
+            if d_lo < d_hi || (d_lo == d_hi && lo & 1 == 0) {
+                lo
+            } else {
+                lo + 1
+            }
+        };
+        sign | best
+    }
+
+    // FB-21
+    /// 補助の関数の f16 から f32 への変換が、全 65536 通りで厳密な値と一致する（非正規化数・符号付きゼロ・無限大・NaN を含む）。
+    #[test]
+    fn emulated_f16_to_f32_matches_the_exact_value_for_every_bit_pattern() {
+        for h in 0..=u16::MAX {
+            let got = emu_bits16_to_f32(h);
+            let ex = (h >> 10) & 0x1F;
+            let man = h & 0x3FF;
+            let neg = h & 0x8000 != 0;
+            if ex == 31 && man != 0 {
+                let v = f32::from_bits(got);
+                assert!(v.is_nan(), "{h:#06x}");
+                assert_eq!(got >> 31 != 0, neg, "{h:#06x}");
+            } else if ex == 31 {
+                let expect = if neg {
+                    f32::NEG_INFINITY
+                } else {
+                    f32::INFINITY
+                };
+                assert_eq!(got, expect.to_bits(), "{h:#06x}");
+            } else {
+                let mag = half_value(h & 0x7FFF);
+                let expect = if neg { -mag } else { mag } as f32;
+                assert_eq!(got, expect.to_bits(), "{h:#06x}");
+            }
+        }
+    }
+
+    // FB-21
+    /// 補助の関数の f32 から f16 への丸めが、境界の入力と乱数の入力で厳密な参照と一致する。
+    #[test]
+    fn emulated_f32_to_f16_matches_the_exact_rounding_on_boundaries_and_samples() {
+        let mut inputs: Vec<u32> = Vec::new();
+        let mut push_around = |v: f64| {
+            let b = (v as f32).to_bits();
+            for d in [b.wrapping_sub(1), b, b + 1] {
+                inputs.push(d);
+                inputs.push(d | 0x8000_0000);
+            }
+        };
+        // 各 f16 の値と、隣の値との中間点（偶数への丸めの境界・桁上がり・非正規化数への移り目）。
+        for bits in 0..0x7BFFu16 {
+            let lo = half_value(bits);
+            let hi = half_value(bits + 1);
+            push_around(lo);
+            push_around((lo + hi) / 2.0);
+        }
+        push_around(half_value(0x7BFF));
+        // オーバーフロー・アンダーフローの境界。
+        for v in [
+            65504.0,
+            65519.0,
+            65520.0,
+            65536.0,
+            2f64.powi(-25),
+            2f64.powi(-24),
+            1e-30,
+        ] {
+            push_around(v);
+        }
+        for special in [
+            0u32,
+            0x8000_0000,
+            0x7F80_0000,
+            0xFF80_0000,
+            0x7FC0_0000,
+            0xFFC0_0000,
+            0x7F80_0001,
+            0x7FFF_FFFF,
+            1,
+            0x007F_FFFF,
+        ] {
+            inputs.push(special);
+        }
+        let mut s = 0x1234_5678_u32;
+        for _ in 0..3000 {
+            s = s.wrapping_mul(1664525).wrapping_add(1013904223);
+            // 指数を f16 の範囲の近くに寄せる。
+            let exp = 100 + ((s >> 3) % 40);
+            inputs.push((s & 0x8000_0000) | (exp << 23) | (s.rotate_left(11) & 0x7F_FFFF));
+        }
+        for f in inputs {
+            let got = emu_f32_to_bits16(f);
+            let expect = reference_f32_to_bits16(f);
+            assert_eq!(got, expect, "{f:#010x}");
+        }
+    }
 }
 
 #[cfg(all(test, feature = "native-blocking-wait"))]
