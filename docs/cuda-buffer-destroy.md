@@ -31,3 +31,23 @@ cargo test -p fandhe-silicon-contract --features backend-cuda --test backend_cud
 ```
 
 device に触らない試験だけで、`--ignored` は付けない。
+
+## device の要る試験（2/4）
+
+`crates/contract/src/backend_cuda.rs` の module `destroy_buffer_device_tests`（`#[cfg(all(test, feature = "fault-injection"))]`）に置く。`--features backend-cuda` だけのビルドにはこの module が無い。どの試験も本体を別のスレッドで流して 30 秒で打ち切る。
+
+| 試験 | 呼ぶ口 | 照らす値 |
+| ---- | ------ | -------- |
+| `destroying_an_unused_buffer_hands_it_back_without_the_pool` | `destroy_buffer`・対照の `free` | 表から外れる・解放の保留の数が 0・再利用の一覧の件数が増えない・手放した数が 1 増える。対照の `free` は一覧の件数が 1 増え、手放した数は変わらない |
+| `destroying_foreign_unknown_or_stale_handles_changes_nothing` | `destroy_buffer` | 別 device・表に無い識別子・世代の違う写し・`free` 済みと破棄済みの写しで、表の件数・一覧の件数・保留の数・手放した数が変わらない。自 device と別 device の同じ識別子のバッファが残り、後で破棄できる |
+| `a_destroyed_buffer_is_rejected_by_later_records_and_by_the_submit` | `copy_buffer_to_buffer`・`clear_buffer`・`submit` | 破棄したバッファの記録が `InvalidArgument`。破棄の前に記録したコピーを含む投入が `InvalidArgument` で、投入の数と投入済みの表の件数が変わらない |
+| `a_destroyed_bound_buffer_is_rejected_by_dispatch_and_by_the_submit` | `dispatch`・`dispatch_ex`・`submit` | 破棄したバッファを束縛する dispatch が `dispatch_ex: unknown buffer handle` で、記録先の記録が変わらない。束縛を記録した後の破棄で、投入が slot を含む `InvalidArgument` になり、投入の数が進まない |
+| `destroying_after_a_simulated_loss_removes_the_entry_without_panicking` | `destroy_buffer` | 模擬のロストの後でも panic せず表から外れる。写しの破棄は何も変えない |
+
+device の要る試験なので `#[ignore = "requires a CUDA device"]` を付けている。
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-cuda,fault-injection --lib backend_cuda::destroy_buffer_device_tests
+```
+
+device の無い環境では 5 件が `ignored` と数えられる。
