@@ -10335,6 +10335,265 @@ mod release_backlog_device_tests {
         });
     }
 }
+/// 明示の破棄の内部の入口を Vulkan の device で照らす試験。どの試験も `#[ignore]` 付き（TASK-337 のポインタ）。
+#[cfg(test)]
+mod buffer_destroy_device_tests {
+    use super::*;
+    #[cfg(feature = "fault-injection")]
+    use fandhe_silicon_core::fault::{HookFault, inject};
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    /// 試験 1 本の上限。
+    const LIMIT: Duration = Duration::from_secs(30);
+
+    const LEN: u64 = 64;
+
+    /// `body` を別のスレッドで流し、`LIMIT` を過ぎたら失敗とする。`body` の panic はそのまま送り直す。
+    fn within(body: impl FnOnce() + Send + 'static) {
+        let (sender, receiver) = mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            body();
+            let _ = sender.send(());
+        });
+        match receiver.recv_timeout(LIMIT) {
+            Ok(()) => {
+                let _ = handle.join();
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                if let Err(payload) = handle.join() {
+                    std::panic::resume_unwind(payload);
+                }
+                panic!("the test body ended without reporting");
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                panic!("the test body did not end within {LIMIT:?}")
+            }
+        }
+    }
+
+    fn open() -> VulkanDevice {
+        open_device(&DeviceRequest {
+            backend: BackendKind::Vulkan,
+            profile: Profile::ComputeOnly,
+            ownership: DeviceOwnership::ProductIndependent,
+        })
+        .expect("open_device")
+    }
+
+    fn usage() -> BufferUsage {
+        BufferUsage::UPLOAD | BufferUsage::DOWNLOAD
+    }
+
+    fn alloc(d: &VulkanDevice) -> BufferHandle {
+        d.allocate(LEN, usage()).expect("allocate")
+    }
+
+    /// 解放を遅らせているバッファの数。
+    fn held(d: &VulkanDevice) -> Option<u64> {
+        d.pending_release_count()
+    }
+
+    /// 再利用の一覧の長さ。
+    fn pool_len(d: &VulkanDevice) -> usize {
+        d.lock().pool.entries
+    }
+
+    /// バッファの表の件数。
+    fn table_len(d: &VulkanDevice) -> usize {
+        d.lock().map.len()
+    }
+
+    /// 表にそのバッファの識別子があるか。
+    fn in_table(d: &VulkanDevice, h: &BufferHandle) -> bool {
+        d.lock().map.contains_key(&h.__backend_id())
+    }
+
+    /// 投入済みの表の件数。
+    fn submitted(d: &VulkanDevice) -> usize {
+        d.lock_submit().submissions.pending.len()
+    }
+
+    /// 同じ欄を持つハンドルの写し。
+    fn copy_of(h: &BufferHandle) -> BufferHandle {
+        forged(
+            h,
+            h.__backend_generation(),
+            h.__backend_id(),
+            h.__backend_device_id(),
+        )
+    }
+
+    fn forged(h: &BufferHandle, generation: u64, id: u64, device_id: u64) -> BufferHandle {
+        BufferHandle::__backend_new(generation, id, device_id, h.size(), h.usage())
+    }
+
+    /// `poll` を 1 ms 間隔で繰り返し、`Complete` になるまで待つ。10 秒で失敗とする。
+    fn poll_until_complete(d: &VulkanDevice, t: &SubmitToken) {
+        let start = Instant::now();
+        loop {
+            let copy =
+                SubmitToken::__backend_new(t.generation, t.sequence, t.__backend_device_id());
+            match d.poll(copy) {
+                CompletionState::Complete => return,
+                CompletionState::Pending => {}
+                other => panic!("unexpected state: {other:?}"),
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "the token did not complete in time"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    // MEM-43
+    /// 使われていないバッファの破棄は、再利用の一覧に入れず表から外す。`free` は一覧に 1 つ入れる。
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn destroying_an_unused_buffer_releases_it_without_the_reuse_pool() {
+        within(|| {
+            let d = open();
+            let a = alloc(&d);
+            d.destroy_buffer(a);
+            assert_eq!(held(&d), Some(0));
+            assert_eq!(pool_len(&d), 0);
+            assert_eq!(table_len(&d), 0);
+            let b = alloc(&d);
+            d.free(b);
+            assert_eq!(held(&d), Some(0));
+            assert_eq!(pool_len(&d), 1);
+            assert_eq!(table_len(&d), 0);
+        });
+    }
+
+    // MEM-43
+    /// 別の device・表に無い・破棄済み・世代違いのハンドルの破棄は何も変えず、自分のバッファは残って後で破棄できる。
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn destroying_foreign_unknown_or_stale_handles_is_ignored() {
+        within(|| {
+            let d = open();
+            let own = alloc(&d);
+            let gone = alloc(&d);
+            let gone_copy = copy_of(&gone);
+            d.destroy_buffer(gone);
+            assert_eq!(table_len(&d), 1);
+            let bad = [
+                forged(
+                    &own,
+                    own.__backend_generation(),
+                    0,
+                    own.__backend_device_id(),
+                ),
+                forged(
+                    &own,
+                    own.__backend_generation(),
+                    u64::MAX,
+                    own.__backend_device_id(),
+                ),
+                gone_copy,
+                forged(
+                    &own,
+                    own.__backend_generation() + 1,
+                    own.__backend_id(),
+                    own.__backend_device_id(),
+                ),
+                forged(
+                    &own,
+                    own.__backend_generation(),
+                    own.__backend_id(),
+                    own.__backend_device_id() ^ u64::MAX,
+                ),
+            ];
+            for h in bad {
+                d.destroy_buffer(h);
+                assert!(in_table(&d, &own));
+                assert_eq!(table_len(&d), 1);
+                assert_eq!(held(&d), Some(0));
+                assert_eq!(pool_len(&d), 0);
+            }
+            assert_eq!(d.upload(&own, 0, &[0x5A; LEN as usize]), Ok(()));
+
+            let a = open();
+            let b = open();
+            let on_a = alloc(&a);
+            let on_b = alloc(&b);
+            assert_eq!(on_a.__backend_id(), on_b.__backend_id());
+            b.destroy_buffer(copy_of(&on_a));
+            assert!(in_table(&b, &on_b));
+            assert!(in_table(&a, &on_a));
+
+            d.destroy_buffer(own);
+            assert_eq!(table_len(&d), 0);
+        });
+    }
+
+    // MEM-43
+    /// 破棄したバッファを使う新しい記録と、破棄の前に記録したコピーを含む投入は `InvalidArgument` で、投入済みの表は増えない。
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn a_destroyed_buffer_is_rejected_by_later_records_and_submissions() {
+        within(|| {
+            let d = open();
+            let invalid = |m: &str| Err(ContractError::InvalidArgument(m.into()));
+            let src = alloc(&d);
+            let dst = alloc(&d);
+            let src_copy = copy_of(&src);
+            d.destroy_buffer(src);
+            let mut enc = d.create_encoder();
+            assert_eq!(
+                d.copy_buffer_to_buffer(&mut enc, &src_copy, 0, &dst, 0, 16),
+                invalid("unknown buffer handle")
+            );
+
+            let before = d.submit(d.create_encoder(), &[]).expect("submit");
+            poll_until_complete(&d, &before);
+            let count = submitted(&d);
+            let src2 = alloc(&d);
+            let mut enc = d.create_encoder();
+            assert_eq!(
+                d.copy_buffer_to_buffer(&mut enc, &src2, 0, &dst, 0, 16),
+                Ok(())
+            );
+            d.destroy_buffer(src2);
+            assert_eq!(
+                d.submit(enc, &[]).map(|_| ()),
+                invalid("a copied or cleared buffer was freed before submit")
+            );
+            assert_eq!(submitted(&d), count);
+            let after = d.submit(d.create_encoder(), &[]).expect("submit");
+            assert_eq!(after.sequence, before.sequence + 1);
+            poll_until_complete(&d, &after);
+        });
+    }
+
+    // MEM-43
+    /// 模擬のロストの後の破棄は panic せず、バッファは表から 1 回だけ外れる。
+    #[cfg(feature = "fault-injection")]
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn destroying_after_a_simulated_loss_removes_the_buffer_once() {
+        within(|| {
+            let d = open();
+            let h = alloc(&d);
+            let again = copy_of(&h);
+            assert_eq!(table_len(&d), 1);
+            assert_eq!(
+                inject(
+                    d.fault_hooks(),
+                    HookFault::DeviceLost(DeviceLostReason::Unknown)
+                ),
+                Ok(())
+            );
+            d.destroy_buffer(h);
+            assert_eq!(table_len(&d), 0);
+            d.destroy_buffer(again);
+            assert_eq!(table_len(&d), 0);
+            assert_eq!(pool_len(&d), 0);
+        });
+    }
+}
 #[cfg(test)]
 mod on_complete_tests {
     use super::*;
