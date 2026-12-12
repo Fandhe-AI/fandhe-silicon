@@ -65,7 +65,7 @@ pub fn parse_tests(stdout: &str) -> ParsedTests {
     let mut in_detail = false;
     for raw in stdout.lines() {
         let line = raw.trim_end_matches('\r');
-        if is_running_line(line) {
+        if !in_detail && is_running_line(line) {
             out.complete.push(false);
             open = true;
             in_detail = false;
@@ -168,6 +168,14 @@ mod tests {
         let s = "running 1 test\ntest src/lib.rs - f (line 3) ... ok\ntest result: ok.\n";
         let p = parse_tests(s);
         assert_eq!(p.tests[&key(0, "src/lib.rs - f (line 3)")], TestStatus::Ok);
+    }
+
+    #[test]
+    fn running_line_inside_detail_does_not_open_block() {
+        let s = "running 1 test\ntest t1 ... ok\n\nsuccesses:\n\n---- t1 stdout ----\nrunning 1 test\n\nsuccesses:\n    t1\n\ntest result: ok. 1 passed\n";
+        let p = parse_tests(s);
+        assert_eq!(p.complete, vec![true]);
+        assert_eq!(p.tests[&key(0, "t1")], TestStatus::Ok);
     }
 
     #[test]
