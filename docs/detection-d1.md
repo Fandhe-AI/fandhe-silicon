@@ -67,3 +67,64 @@
 cargo test --manifest-path measure/Cargo.toml --locked -p measure-detect --lib supervise
 make measure-verify
 ```
+
+## 試験の出力の読み取りと陽性の判定（2/5）
+
+### 所在
+
+| ファイル | 内容 |
+| -------- | ---- |
+| `measure/crates/detect/src/testout.rs` | `parse_tests`・`signal_reports`（純粋関数。Unix 以外でも使える） |
+| `measure/crates/detect/src/d1.rs` | `report_from`・`judge`・`to_pair_result`（Unix のみ） |
+
+### 出力の読み取り（`testout`）
+
+- `parse_tests`: 標準出力を読む。`running N tests`（1 件は `running 1 test`）の行で塊を始め、`test result:` の行で塊を閉じる。
+    - 試験の鍵は塊の番号（0 から）と名前の組。同じ名前でも塊が違えば別の鍵になる。名前は最後の ` ... ` で分ける。
+    - 状態の語は `ok`・`FAILED`・`ignored`（`ignored, …` を含む）。ほかの語や状態の無い行は飛ばす。
+    - 塊の中の `failures:`・`successes:` の行から `test result:` まで、試験の行は読まない。
+    - 同じ鍵が 2 回出たとき、先に `FAILED` があればそれを残す。
+    - `complete` は塊ごとに `test result:` で閉じたかを持つ。
+- `signal_reports`: 標準エラーの `process didn't exit successfully` を含む行から、`(signal: N` の番号を出た順に返す。`(exit status: N)` の行は取らない。
+- `report_from`: 取り込んだ出力が上限で切れていれば `D1Error::OutputLimit`。切れていなければ両方を読み、終わり方と合わせて `RunReport` にする。
+
+### 判定（`d1::judge`）
+
+基準の run が次の 3 つをすべて満たさなければ、変異体を見ずに `D1Error::BaselineNotCompleted` を返す。
+
+| 条件 |
+| ---- |
+| 終わり方が `Exited(0)` |
+| signal の報告が無い |
+| すべての塊が閉じている |
+
+変異体の入力ごとの返しは次のとおり。理由は上から順に最初に当たるものを返す。
+
+| 変異体 | 条件 | 返し |
+| ------ | ---- | ---- |
+| `TypeRejected` | なし | `TypeRejected` |
+| `Ran` | 基準で `FAILED` でない鍵が `FAILED`（基準に無い鍵を含む） | `Positive(TestFailed)` |
+| `Ran` | signal の報告がある、または `Signaled(_)` で終わった | `Positive(Signal)` |
+| `Ran` | `TimedOut` | `Positive(TimedOut)` |
+| `Ran` | 閉じない塊がある、塊の数が基準と違う、または基準で `ok` の鍵が無い | `Positive(Incomplete)` |
+| `Ran` | 上のどれでもなく `Exited(0)` | `Negative` |
+| `Ran` | 上のどれでもなく `Exited(0)` 以外 | `NotCompleted(ExitedWithoutFailure)` |
+
+基準で `ok` の鍵が `ignored` になっただけなら陽性にしない。
+
+### 組の結果への写し（`to_pair_result`）
+
+| 判定 | 返し |
+| ---- | ---- |
+| `Positive(_)` | `Some(PairResult::Positive)` |
+| `Negative` | `Some(PairResult::Negative)` |
+| `NotCompleted(_)` | `Some(PairResult::NotCompleted)` |
+| `TypeRejected` | `None`（`classify` では分母に入らない） |
+
+### 確かめ方
+
+```bash
+cargo test --manifest-path measure/Cargo.toml --locked -p measure-detect --lib testout
+cargo test --manifest-path measure/Cargo.toml --locked -p measure-detect --lib d1
+make measure-verify
+```
