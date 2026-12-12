@@ -70,3 +70,143 @@ cargo test -p fandhe-silicon-contract --features backend-cuda,fault-injection,na
 ```
 
 device の無い環境では 4 件が `ignored` と数えられる。
+
+## 完了の条件の確かめ（4/4）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-350。ポインタのみ）。
+
+時点のコミット: `b5c0e378`。`docs/spec` の gitlink は `c668517fef0b495bb417db26c37e8dff1aaa0556`。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| (1) | 入口と行き先の型・純粋関数の所在 | `b5c0e378` に `git grep -n -F` を当てる | 出力 (1) |
+| (2) | 試験の名前と行 | `git grep -n` で device に触らない 4 本と device の要る 9 本の名前、module の行と直前の `#[cfg(...)]` の行を引く | 出力 (2) |
+| (3) | 行頭の `#[ignore` の数 | 2 つの module の `#[ignore = "requires a CUDA device"]` を `awk` と `grep -c` で数える。段ごとの足した行は `git diff -U0` | 出力 (3) |
+| (4) | 依存の差 | 3 つの squash ごとの `git diff --stat`（空であること）、`make deps-check` | 出力 (4) |
+| (5) | unsafe の差 | 3 つの squash ごとの差の unsafe の行の数と、個数テストの `src/backend_cuda.rs` の行 | 出力 (5) |
+| (6) | CI | `b5c0e378` の main の push の run | 出力 (6) |
+
+`7de6b818`・`de58d3be`・`b5c0e378` は、それぞれ 1/4・2/4・3/4 の squash。(4) の `make deps-check` は作業木で流した。
+
+### `cargo test` の確かめ方と出力の読み方
+
+device に触らない試験（device の無い環境で流せる）:
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-cuda --lib tests::
+cargo test -p fandhe-silicon-contract --features backend-cuda --test backend_cuda_unsafe_count
+```
+
+device の要る試験の名前の一覧を出す（試験は流れない）:
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-cuda,fault-injection --lib backend_cuda::destroy_buffer_device_tests -- --list
+cargo test -p fandhe-silicon-contract --features backend-cuda,fault-injection,native-blocking-wait --lib backend_cuda::destroy_in_use_device_tests -- --list
+```
+
+device の要る試験を流す（CUDA の device がある環境で流す）:
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-cuda,fault-injection --lib backend_cuda::destroy_buffer_device_tests -- --ignored
+cargo test -p fandhe-silicon-contract --features backend-cuda,fault-injection,native-blocking-wait --lib backend_cuda::destroy_in_use_device_tests -- --ignored
+```
+
+出力の読み方:
+
+- 試験の名前は `backend_cuda::<module>::<試験名>` の形で出る。`--list` は名前の後ろに `: test` を付けて並べる
+- `--ignored` を付けない実行では、device の要る試験は `ignored` と数えられ、`test result:` の行の `ignored` の欄に入る
+- `--ignored` を付けた実行では、各試験が `ok` か `FAILED` で並び、`test result: ok.` で終われば全部通った
+- どの試験も本体を別のスレッドで流して 30 秒で打ち切るので、打ち切りは失敗として出る
+
+出力 (1):
+
+```text
+$ git grep -n -F -e 'fn destroy_buffer(' -e 'enum ReleaseTo' -e 'fn release_step(' b5c0e378 -- crates/contract/src/backend_cuda.rs
+b5c0e378:crates/contract/src/backend_cuda.rs:3759:enum ReleaseTo {
+b5c0e378:crates/contract/src/backend_cuda.rs:3786:fn release_step(to: ReleaseTo, unfinished: bool, transfer_left: bool) -> ReleaseStep {
+b5c0e378:crates/contract/src/backend_cuda.rs:5301:    fn destroy_buffer(&self, buffer: BufferHandle) {
+```
+
+出力 (2):
+
+```text
+$ git grep -n -E -e 'fn (release_step_holds_native_items_while_a_transfer_remains|pending_releases_take_ready_keeps_order_and_destination|take_ready_with_release_step_holds_native_until_the_transfer_ends|remove_issued_on_held_entries_ignores_forged_ids|destroying_an_unused_buffer_hands_it_back_without_the_pool|destroying_foreign_unknown_or_stale_handles_changes_nothing|a_destroyed_buffer_is_rejected_by_later_records_and_by_the_submit|a_destroyed_bound_buffer_is_rejected_by_dispatch_and_by_the_submit|destroying_after_a_simulated_loss_removes_the_entry_without_panicking|destroying_the_source_of_a_gated_copy_releases_it_after_completion|a_timed_out_wait_keeps_a_destroyed_buffer_until_completion|free_returns_a_gated_buffer_to_the_pool_while_destroy_does_not|destroy_and_free_on_one_submission_are_counted_together)\(' -e 'mod destroy_(buffer|in_use)_device_tests' b5c0e378 -- crates/contract/src/backend_cuda.rs
+b5c0e378:crates/contract/src/backend_cuda.rs:12836:    fn release_step_holds_native_items_while_a_transfer_remains() {
+b5c0e378:crates/contract/src/backend_cuda.rs:12859:    fn pending_releases_take_ready_keeps_order_and_destination() {
+b5c0e378:crates/contract/src/backend_cuda.rs:12881:    fn take_ready_with_release_step_holds_native_until_the_transfer_ends() {
+b5c0e378:crates/contract/src/backend_cuda.rs:12918:    fn remove_issued_on_held_entries_ignores_forged_ids() {
+b5c0e378:crates/contract/src/backend_cuda.rs:13361:mod destroy_buffer_device_tests {
+b5c0e378:crates/contract/src/backend_cuda.rs:13483:    fn destroying_an_unused_buffer_hands_it_back_without_the_pool() {
+b5c0e378:crates/contract/src/backend_cuda.rs:13510:    fn destroying_foreign_unknown_or_stale_handles_changes_nothing() {
+b5c0e378:crates/contract/src/backend_cuda.rs:13561:    fn a_destroyed_buffer_is_rejected_by_later_records_and_by_the_submit() {
+b5c0e378:crates/contract/src/backend_cuda.rs:13605:    fn a_destroyed_bound_buffer_is_rejected_by_dispatch_and_by_the_submit() {
+b5c0e378:crates/contract/src/backend_cuda.rs:13653:    fn destroying_after_a_simulated_loss_removes_the_entry_without_panicking() {
+b5c0e378:crates/contract/src/backend_cuda.rs:13678:mod destroy_in_use_device_tests {
+b5c0e378:crates/contract/src/backend_cuda.rs:13782:    fn destroying_the_source_of_a_gated_copy_releases_it_after_completion() {
+b5c0e378:crates/contract/src/backend_cuda.rs:13817:    fn a_timed_out_wait_keeps_a_destroyed_buffer_until_completion() {
+b5c0e378:crates/contract/src/backend_cuda.rs:13879:    fn free_returns_a_gated_buffer_to_the_pool_while_destroy_does_not() {
+b5c0e378:crates/contract/src/backend_cuda.rs:13891:    fn destroy_and_free_on_one_submission_are_counted_together() {
+$ git grep -n -B1 -E 'mod destroy_(buffer|in_use)_device_tests' b5c0e378 -- crates/contract/src/backend_cuda.rs
+b5c0e378:crates/contract/src/backend_cuda.rs-13360-#[cfg(all(test, feature = "fault-injection"))]
+b5c0e378:crates/contract/src/backend_cuda.rs:13361:mod destroy_buffer_device_tests {
+--
+b5c0e378:crates/contract/src/backend_cuda.rs-13677-#[cfg(all(test, feature = "fault-injection", feature = "native-blocking-wait"))]
+b5c0e378:crates/contract/src/backend_cuda.rs:13678:mod destroy_in_use_device_tests {
+```
+
+出力 (3):
+
+```text
+$ git show b5c0e378:crates/contract/src/backend_cuda.rs | awk '/^mod destroy_buffer_device_tests \{$/{f=1} f{print} f&&/^}$/{f=0}' | grep -c '^[[:space:]]*#\[ignore = "requires a CUDA device"\]' || true
+5
+$ git show b5c0e378:crates/contract/src/backend_cuda.rs | awk '/^mod destroy_in_use_device_tests \{$/{f=1} f{print} f&&/^}$/{f=0}' | grep -c '^[[:space:]]*#\[ignore = "requires a CUDA device"\]' || true
+4
+$ git diff -U0 7de6b818^ 7de6b818 -- crates | grep -c '^+[[:space:]]*#\[ignore' || true
+0
+$ git diff -U0 de58d3be^ de58d3be -- crates | grep -c '^+[[:space:]]*#\[ignore' || true
+5
+$ git diff -U0 b5c0e378^ b5c0e378 -- crates | grep -c '^+[[:space:]]*#\[ignore' || true
+4
+```
+
+出力 (4):
+
+```text
+$ git diff --stat 7de6b818^ 7de6b818 -- Cargo.lock deps-approved.toml Cargo.toml crates/core crates/contract/Cargo.toml
+$ git diff --stat de58d3be^ de58d3be -- Cargo.lock deps-approved.toml Cargo.toml crates/core crates/contract/Cargo.toml
+$ git diff --stat b5c0e378^ b5c0e378 -- Cargo.lock deps-approved.toml Cargo.toml crates/core crates/contract/Cargo.toml
+$ make deps-check 2>&1 | tail -1
+[deps-check.sh] ok: all dependency requirements are pinned to =x.y.z and match deps-approved.toml
+```
+
+出力 (5):
+
+```text
+$ git diff -U0 7de6b818^ 7de6b818 -- crates | grep '^[-+]' | grep -v -e '^--- ' -e '^+++ ' | grep -c unsafe || true
+0
+$ git diff -U0 de58d3be^ de58d3be -- crates | grep '^[-+]' | grep -v -e '^--- ' -e '^+++ ' | grep -c unsafe || true
+0
+$ git diff -U0 b5c0e378^ b5c0e378 -- crates | grep '^[-+]' | grep -v -e '^--- ' -e '^+++ ' | grep -c unsafe || true
+0
+$ git show b5c0e378:crates/contract/tests/backend_cuda_unsafe_count.rs | grep -n -A6 -F 'path: "src/backend_cuda.rs"'
+13:        path: "src/backend_cuda.rs",
+14-        source: include_str!("../src/backend_cuda.rs"),
+15-        expected: UnsafeCounts {
+16-            block: 8,
+17-            func: 1,
+18-            ..UnsafeCounts::ZERO
+19-        },
+```
+
+出力 (6):
+
+```text
+$ gh run list -R Fandhe-AI/fandhe-silicon --branch main --event push --commit b5c0e3788c40af9ccceaf7ac871d693e371d56b5 --workflow ci.yml --json databaseId --jq '.[].databaseId'
+48925022275
+$ gh run view 48925022275 -R Fandhe-AI/fandhe-silicon --json conclusion,headSha,jobs --jq '.conclusion, .headSha, (.jobs[]|select(.name|test("^make (verify|deny)"))|"\(.name): \(.conclusion)")'
+success
+b5c0e3788c40af9ccceaf7ac871d693e371d56b5
+make deny (cargo-deny): success
+make verify (fmt + clippy + test): success
+make verify + build-profiles (macos-latest): success
+```
