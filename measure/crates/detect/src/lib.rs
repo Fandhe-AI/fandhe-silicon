@@ -12,7 +12,7 @@
 //! 本 crate は device に触れない。`supervise`（Unix のみ）を除く module は、ファイルを読まず、時計を使わない。
 //! `supervise` は子プロセスを起動し、打ち切りの待ちに時計を使う。
 //!
-//! spec との対応: `docs/spec/05-tasks.md` の TASK-1082・TASK-1083（ポインタのみ）。
+//! spec との対応: `docs/spec/05-tasks.md` の TASK-1082・TASK-1083・TASK-1090（ポインタのみ）。
 
 pub mod aggregate;
 pub mod classify;

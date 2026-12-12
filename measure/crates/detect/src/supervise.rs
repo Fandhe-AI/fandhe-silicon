@@ -371,6 +371,12 @@ mod tests {
     }
 
     #[test]
+    fn huge_timeout_is_invalid() {
+        let r = supervise(sh("exit 0"), Duration::MAX, 1024);
+        assert_eq!(r.err(), Some(D1Error::InvalidTimeout));
+    }
+
+    #[test]
     fn default_timeout_constant() {
         assert_eq!(D1_TIMEOUT_SECS, 300);
     }
