@@ -827,6 +827,8 @@ fn open_device_with(
             #[cfg(test)]
             native_allocation_calls: AtomicU64::new(0),
             pipelines: Mutex::new(Pipelines::default()),
+            #[cfg(feature = "native-blocking-wait")]
+            native_pipelines: Mutex::new(std::collections::HashMap::new()),
             textures: Mutex::new(texture::TextureTable::default()),
             base_event: Arc::new(base_event),
             query_sets: Mutex::new(query::QuerySetTable::default()),
@@ -3925,6 +3927,17 @@ struct CudaDevice {
     #[cfg(test)]
     native_allocation_calls: AtomicU64,
     pipelines: Mutex<Pipelines>,
+    /// N のカーネルのパイプライン。(操作, 経路) ごとに初回の `native_pipeline` で作る。
+    #[cfg(feature = "native-blocking-wait")]
+    native_pipelines: Mutex<
+        std::collections::HashMap<
+            (
+                fandhe_silicon_core::native_kernel::NativeKernelOp,
+                fandhe_silicon_core::native_kernel::NativeKernelRoute,
+            ),
+            Arc<PipelineHandle>,
+        >,
+    >,
     /// テクスチャ（CUDA array）の表。バッファの表の錠と同時に持たない。
     textures: Mutex<texture::TextureTable>,
     /// device の作成で stream に記録し、同期した時刻つきの event。
@@ -5690,6 +5703,11 @@ impl Device for CudaDevice {
     fn compute(&self) -> Option<&dyn ComputeOps> {
         Some(self)
     }
+    /// N のカーネルを走らせる口（この型自身）を返す（TASK-952）。
+    #[cfg(feature = "native-blocking-wait")]
+    fn native_kernels(&self) -> Option<&dyn fandhe_silicon_core::native_kernel::NativeKernelOps> {
+        Some(self)
+    }
     /// テクスチャの作成と破棄の口（この型自身）を返す。
     fn textures(&self) -> Option<&dyn fandhe_silicon_core::texture::TextureOps> {
         Some(self)
@@ -6691,6 +6709,271 @@ impl CommandQueue for CudaDevice {
     /// `limits()` の `max_buffer_bytes` と同じ値を返す。
     fn max_buffer_bytes(&self) -> u64 {
         self.limits.max_buffer_bytes
+    }
+}
+
+/// N のカーネルを走らせる口の、device に触らない部品（TASK-952）。
+///
+/// 入口名・起動の値・params の配置・検査の順を持つ。`CudaDevice` の `NativeKernelOps::run` が使う。
+#[cfg(feature = "native-blocking-wait")]
+mod native_run {
+    use fandhe_silicon_core::capability::{BackendKind, CapabilityLevel, FeatureId};
+    use fandhe_silicon_core::error::ContractError;
+    use fandhe_silicon_core::memory::BufferHandle;
+    use fandhe_silicon_core::native_kernel::{
+        NativeKernelOp, NativeKernelRequest, NativeKernelRoute,
+    };
+
+    /// N の 4 入口を持つ CUDA C のソース。
+    pub(super) const NATIVE_KERNELS_CU: &str = include_str!("backend_cuda/native_kernels.cu");
+    /// 1 block の thread 数。CUDA C の `FANDHE_NATIVE_BLOCK` と同じ。
+    pub(super) const NATIVE_THREADS_PER_BLOCK: u32 = 256;
+    /// params 定数のバイト数。
+    pub(super) const NATIVE_PARAMS_BYTES: usize = 32;
+
+    /// 経路に合う入口名。`Native` の 4 操作以外は `None`。
+    pub(super) fn kernel_entry(
+        op: NativeKernelOp,
+        route: NativeKernelRoute,
+    ) -> Option<&'static str> {
+        match (route, op) {
+            (NativeKernelRoute::Native, NativeKernelOp::F16Fma) => Some("fandhe_native_f16_fma_n"),
+            (NativeKernelRoute::Native, NativeKernelOp::SubgroupSumU32) => {
+                Some("fandhe_native_subgroup_sum_u32_n")
+            }
+            (NativeKernelRoute::Native, NativeKernelOp::SubgroupSumF32) => {
+                Some("fandhe_native_subgroup_sum_f32_n")
+            }
+            (NativeKernelRoute::Native, NativeKernelOp::AtomicAdd) => {
+                Some("fandhe_native_atomic_add_f32_n")
+            }
+            _ => None,
+        }
+    }
+
+    /// 能力の段階が S2〜S6 なら走らせられる。
+    pub(super) fn level_runs(level: CapabilityLevel) -> bool {
+        matches!(
+            level,
+            CapabilityLevel::S2
+                | CapabilityLevel::S3
+                | CapabilityLevel::S4
+                | CapabilityLevel::S5
+                | CapabilityLevel::S6
+        )
+    }
+
+    /// 要求が束ねるバッファ。
+    pub(super) struct NativeOperands<'a> {
+        pub(super) inputs: &'a [&'a BufferHandle],
+        pub(super) output: &'a BufferHandle,
+        pub(super) marker: &'a BufferHandle,
+    }
+
+    /// 検査の順は、ロスト、値、別の device のバッファ、走らせられない経路。device に触らず、投入しない。
+    ///
+    /// `Native` は能力の段階が走らせられるときだけ通る。ほかの経路は `Unsupported`。
+    pub(super) fn precheck_native_run(
+        lost: Result<(), ContractError>,
+        request: &NativeKernelRequest,
+        operands: &NativeOperands<'_>,
+        device_id: u64,
+        max_buffer_bytes: u64,
+        level_of: impl Fn(FeatureId) -> CapabilityLevel,
+    ) -> Result<(), ContractError> {
+        lost?;
+        request.check_operands(
+            operands.inputs,
+            operands.output,
+            operands.marker,
+            max_buffer_bytes,
+        )?;
+        // atomic の加算は `m` 個の出力へ `i % m` で足すため、`m` が無い・0 の要求は device へ渡さない。
+        if request.op == NativeKernelOp::AtomicAdd && request.m.unwrap_or(0) == 0 {
+            return Err(ContractError::InvalidArgument(
+                "atomic add requires m > 0".into(),
+            ));
+        }
+        let foreign = operands
+            .inputs
+            .iter()
+            .copied()
+            .chain([operands.output, operands.marker])
+            .any(|b| b.__backend_device_id() != device_id);
+        if foreign {
+            return Err(ContractError::DeviceMismatch);
+        }
+        match request.route {
+            NativeKernelRoute::Native if level_runs(level_of(request.op.feature())) => Ok(()),
+            _ => Err(ContractError::Unsupported {
+                op: request.op.name(),
+                backend: BackendKind::Cuda,
+            }),
+        }
+    }
+
+    /// 1 回の dispatch の値。
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(super) struct NativeDispatch {
+        /// atomic の加算の段。0 が出力の 0 化、1 が加算。ほかの操作は 0。
+        pub(super) phase: u32,
+        /// この dispatch の先頭の block の、段の中での番号。
+        pub(super) base_group: u64,
+        /// block の数。
+        pub(super) blocks: u32,
+    }
+
+    /// 要求を、`max_blocks` 個以下の block ごとの dispatch に分ける。
+    ///
+    /// 段の順に並び、`base_group` は段の中で 0 から隙間なく進む。atomic の加算は phase 0（`m` 要素）の後に phase 1（`n` 要素）。
+    pub(super) fn native_launch_plan(
+        request: &NativeKernelRequest,
+        max_blocks: u32,
+    ) -> Result<Vec<NativeDispatch>, ContractError> {
+        let block = u64::from(NATIVE_THREADS_PER_BLOCK);
+        let max = u64::from(max_blocks.max(1));
+        let mut stages: Vec<(u32, u64)> = Vec::new();
+        match request.op {
+            NativeKernelOp::AtomicAdd => {
+                stages.push((0, request.output_len()?.div_ceil(block)));
+                stages.push((1, request.n.div_ceil(block)));
+            }
+            _ => stages.push((0, request.n.div_ceil(block))),
+        }
+        let mut plan = Vec::new();
+        for (phase, total) in stages {
+            let mut base = 0u64;
+            while base < total {
+                let blocks = u32::try_from((total - base).min(max))
+                    .map_err(|_| ContractError::InvalidArgument("block count overflows".into()))?;
+                plan.push(NativeDispatch {
+                    phase,
+                    base_group: base,
+                    blocks,
+                });
+                base += u64::from(blocks);
+            }
+        }
+        Ok(plan)
+    }
+
+    /// CUDA C の `Params` と同じ配置（n・m・base_group は u64、phase は u32、残りは 0）のバイト列。
+    pub(super) fn native_params_bytes(
+        n: u64,
+        m: u64,
+        base_group: u64,
+        phase: u32,
+    ) -> [u8; NATIVE_PARAMS_BYTES] {
+        let mut out = [0u8; NATIVE_PARAMS_BYTES];
+        out[0..8].copy_from_slice(&n.to_le_bytes());
+        out[8..16].copy_from_slice(&m.to_le_bytes());
+        out[16..24].copy_from_slice(&base_group.to_le_bytes());
+        out[24..28].copy_from_slice(&phase.to_le_bytes());
+        out
+    }
+}
+
+#[cfg(feature = "native-blocking-wait")]
+impl CudaDevice {
+    /// (操作, 経路) のパイプラインを返す。無ければ作って device の表に置く。作成の失敗はそのまま返す。
+    fn native_pipeline(
+        &self,
+        op: fandhe_silicon_core::native_kernel::NativeKernelOp,
+        route: fandhe_silicon_core::native_kernel::NativeKernelRoute,
+    ) -> Result<Arc<PipelineHandle>, ContractError> {
+        use self::native_run::{NATIVE_KERNELS_CU, kernel_entry};
+
+        let key = (op, route);
+        if let Some(found) = self
+            .native_pipelines
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&key)
+        {
+            return Ok(Arc::clone(found));
+        }
+        let unsupported = || ContractError::Unsupported {
+            op: op.name(),
+            backend: BACKEND,
+        };
+        let entry_point = kernel_entry(op, route).ok_or_else(unsupported)?;
+        let last = u32::try_from(op.input_count()).map_err(|_| unsupported())? + 2;
+        let handle = Arc::new(ComputeOps::create_pipeline(
+            self,
+            PipelineInput::CudaC {
+                source: NATIVE_KERNELS_CU,
+                entry_point,
+            },
+            &BindingLayout::new((0..=last).collect()),
+        )?);
+        self.native_pipelines
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(key, Arc::clone(&handle));
+        Ok(handle)
+    }
+}
+
+/// N のカーネルを投入し、完了を待って戻る。
+///
+/// 照らす順は `precheck_native_run`。経路 `GpuEmulated` は `Unsupported`。
+/// 製品のビルドでは投入の門で `Unsupported { op: "submit" }` になる。
+#[cfg(feature = "native-blocking-wait")]
+impl fandhe_silicon_core::native_kernel::NativeKernelOps for CudaDevice {
+    fn run(
+        &self,
+        request: &fandhe_silicon_core::native_kernel::NativeKernelRequest,
+        inputs: &[&BufferHandle],
+        output: &BufferHandle,
+        marker: &BufferHandle,
+    ) -> Result<(), ContractError> {
+        use self::native_run::{
+            NATIVE_THREADS_PER_BLOCK, NativeOperands, native_launch_plan, native_params_bytes,
+            precheck_native_run,
+        };
+
+        precheck_native_run(
+            self.check_not_lost(),
+            request,
+            &NativeOperands {
+                inputs,
+                output,
+                marker,
+            },
+            self.id,
+            self.limits.max_buffer_bytes,
+            |f| Capabilities::query_ex(self, f).level,
+        )?;
+        let pipeline = self.native_pipeline(request.op, request.route)?;
+        let plan = native_launch_plan(request, self.limits.max_dispatch_dims[0])?;
+        let const_slot = u32::try_from(inputs.len() + 2)
+            .map_err(|_| ContractError::InvalidArgument("too many inputs".into()))?;
+        let out_slot = const_slot - 2;
+        let mut bindings: Vec<Binding<'_>> = inputs
+            .iter()
+            .enumerate()
+            .map(|(i, b)| Binding::new(i as u32, b, 0))
+            .collect();
+        bindings.push(Binding::new(out_slot, output, 0));
+        bindings.push(Binding::new(out_slot + 1, marker, 0));
+        let mut encoder = CommandQueue::create_encoder(self);
+        for d in &plan {
+            let params =
+                native_params_bytes(request.n, request.m.unwrap_or(0), d.base_group, d.phase);
+            let consts = [ConstantBinding::new(const_slot, &params)];
+            CommandQueue::dispatch_ex(
+                self,
+                &mut encoder,
+                &pipeline,
+                &bindings,
+                &consts,
+                [d.blocks, 1, 1],
+                [NATIVE_THREADS_PER_BLOCK, 1, 1],
+                &[],
+            )?;
+        }
+        let token = CommandQueue::submit(self, encoder, &[])?;
+        CommandQueue::wait_blocking(self, token, None)
     }
 }
 
@@ -17902,6 +18185,447 @@ mod dispatch_device_tests {
                 Err(ContractError::DeviceMismatch)
             );
             assert_eq!(records_of(&d, &e), 0);
+        });
+    }
+}
+
+#[cfg(all(test, feature = "native-blocking-wait"))]
+mod native_kernel_tests {
+    use super::native_run::*;
+    use super::*;
+    use fandhe_silicon_core::native_kernel::{
+        NativeKernelOp, NativeKernelRequest, NativeKernelRoute,
+    };
+
+    const DEVICE: u64 = 7;
+    const OPS: [NativeKernelOp; 4] = [
+        NativeKernelOp::F16Fma,
+        NativeKernelOp::SubgroupSumU32,
+        NativeKernelOp::SubgroupSumF32,
+        NativeKernelOp::AtomicAdd,
+    ];
+    const LENGTHS: [u64; 13] = [
+        1,
+        31,
+        32,
+        33,
+        255,
+        256,
+        257,
+        1000,
+        65_539,
+        1 << 12,
+        1 << 16,
+        1 << 18,
+        1 << 22,
+    ];
+    const MS: [u64; 3] = [1, 64, 4096];
+
+    fn request(
+        op: NativeKernelOp,
+        route: NativeKernelRoute,
+        n: u64,
+        m: u64,
+    ) -> NativeKernelRequest {
+        NativeKernelRequest {
+            op,
+            route,
+            n,
+            m: (op == NativeKernelOp::AtomicAdd).then_some(m),
+        }
+    }
+
+    fn buf(size: u64, device: u64) -> BufferHandle {
+        BufferHandle::__backend_new(1, 1, device, size, BufferUsage::STORAGE)
+    }
+
+    fn level(compute_capability: (i32, i32), f: FeatureId) -> CapabilityLevel {
+        cuda_capability_of(
+            &CapabilitySnapshot {
+                compute_capability,
+                can_map_host_memory: None,
+            },
+            f,
+        )
+        .level
+    }
+
+    fn unsupported(op: NativeKernelOp) -> ContractError {
+        ContractError::Unsupported {
+            op: op.name(),
+            backend: BackendKind::Cuda,
+        }
+    }
+
+    fn all_requests() -> Vec<NativeKernelRequest> {
+        let mut v = Vec::new();
+        for op in OPS {
+            for n in LENGTHS {
+                if op == NativeKernelOp::AtomicAdd {
+                    for m in MS {
+                        v.push(request(op, NativeKernelRoute::Native, n, m));
+                    }
+                } else {
+                    v.push(request(op, NativeKernelRoute::Native, n, 0));
+                }
+            }
+        }
+        v
+    }
+
+    #[test]
+    fn entry_names_cover_the_native_route_only() {
+        let mut names = Vec::new();
+        for op in OPS {
+            names.push(kernel_entry(op, NativeKernelRoute::Native).unwrap());
+            assert_eq!(kernel_entry(op, NativeKernelRoute::GpuEmulated), None);
+        }
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), 4);
+        assert!(names.iter().all(|n| n.ends_with("_n")));
+    }
+
+    #[test]
+    fn params_bytes_follow_the_declared_layout() {
+        let b = native_params_bytes(0x0102_0304_0506_0708, 9, 0x1112_1314, 1);
+        assert_eq!(b.len(), 32);
+        assert_eq!(b[0..8], 0x0102_0304_0506_0708_u64.to_le_bytes());
+        assert_eq!(b[8..16], 9_u64.to_le_bytes());
+        assert_eq!(b[16..24], 0x1112_1314_u64.to_le_bytes());
+        assert_eq!(b[24..28], 1_u32.to_le_bytes());
+        assert!(b[28..].iter().all(|x| *x == 0));
+    }
+
+    #[test]
+    fn launch_plans_cover_each_stage_without_gaps() {
+        for req in all_requests() {
+            let plan = native_launch_plan(&req, u32::MAX).unwrap();
+            let out_len = req.output_len().unwrap();
+            let stages: Vec<(u32, u64)> = if req.op == NativeKernelOp::AtomicAdd {
+                vec![(0, out_len), (1, req.n)]
+            } else {
+                vec![(0, req.n)]
+            };
+            for (phase, elems) in stages {
+                let blocks: u64 = plan
+                    .iter()
+                    .filter(|d| d.phase == phase)
+                    .map(|d| u64::from(d.blocks))
+                    .sum();
+                assert!(blocks * 256 >= elems);
+                assert!((blocks - 1) * 256 < elems);
+            }
+            if matches!(
+                req.op,
+                NativeKernelOp::SubgroupSumU32 | NativeKernelOp::SubgroupSumF32
+            ) {
+                let blocks: u64 = plan.iter().map(|d| u64::from(d.blocks)).sum();
+                assert_eq!(blocks, out_len);
+            }
+        }
+    }
+
+    #[test]
+    fn launch_plans_split_by_the_block_limit_without_gaps() {
+        let req = request(
+            NativeKernelOp::AtomicAdd,
+            NativeKernelRoute::Native,
+            256 * 10,
+            256 * 4,
+        );
+        let plan = native_launch_plan(&req, 3).unwrap();
+        let phases: Vec<u32> = plan.iter().map(|d| d.phase).collect();
+        assert_eq!(phases, [0, 0, 1, 1, 1, 1]);
+        let bases: Vec<u64> = plan.iter().map(|d| d.base_group).collect();
+        assert_eq!(bases, [0, 3, 0, 3, 6, 9]);
+        assert!(plan.iter().all(|d| d.blocks <= 3));
+        let total: u64 = plan.iter().map(|d| u64::from(d.blocks)).sum();
+        assert_eq!(total, 4 + 10);
+    }
+
+    #[test]
+    fn precheck_orders_lost_values_foreign_buffers_then_capability() {
+        let ok = request(NativeKernelOp::F16Fma, NativeKernelRoute::Native, 4, 0);
+        let inputs = [buf(8, DEVICE), buf(8, DEVICE), buf(8, DEVICE)];
+        let refs: Vec<&BufferHandle> = inputs.iter().collect();
+        let out = buf(8, DEVICE);
+        type Args<'a> = (
+            Result<(), ContractError>,
+            &'a NativeKernelRequest,
+            &'a BufferHandle,
+            (i32, i32),
+        );
+        let run = |(lost, req, mark, cc): Args<'_>| {
+            precheck_native_run(
+                lost,
+                req,
+                &NativeOperands {
+                    inputs: &refs,
+                    output: &out,
+                    marker: mark,
+                },
+                DEVICE,
+                1 << 30,
+                |f| level(cc, f),
+            )
+        };
+        let bad = request(NativeKernelOp::F16Fma, NativeKernelRoute::Native, 0, 0);
+        let own_mark = buf(4, DEVICE);
+        let foreign_mark = buf(4, DEVICE + 1);
+        let lost = Err(ContractError::DeviceLost { generation: 1 });
+        assert!(matches!(
+            run((lost, &bad, &foreign_mark, (7, 0))),
+            Err(ContractError::DeviceLost { .. })
+        ));
+        assert!(matches!(
+            run((Ok(()), &bad, &foreign_mark, (7, 0))),
+            Err(ContractError::InvalidArgument(_))
+        ));
+        assert!(matches!(
+            run((Ok(()), &ok, &foreign_mark, (7, 0))),
+            Err(ContractError::DeviceMismatch)
+        ));
+        assert!(run((Ok(()), &ok, &own_mark, (7, 5))).is_ok());
+        assert!(matches!(
+            run((Ok(()), &ok, &own_mark, (7, 0))),
+            Err(e) if e == unsupported(NativeKernelOp::F16Fma)
+        ));
+    }
+
+    #[test]
+    fn precheck_rejects_atomic_add_without_a_positive_m() {
+        let op = NativeKernelOp::AtomicAdd;
+        let inputs = [buf(64, DEVICE)];
+        let refs: Vec<&BufferHandle> = inputs.iter().collect();
+        let (out, mark) = (buf(64, DEVICE), buf(4, DEVICE));
+        for m in [None, Some(0)] {
+            let req = NativeKernelRequest {
+                op,
+                route: NativeKernelRoute::Native,
+                n: 4,
+                m,
+            };
+            let got = precheck_native_run(
+                Ok(()),
+                &req,
+                &NativeOperands {
+                    inputs: &refs,
+                    output: &out,
+                    marker: &mark,
+                },
+                DEVICE,
+                1 << 30,
+                |f| level((8, 6), f),
+            );
+            assert!(
+                matches!(got, Err(ContractError::InvalidArgument(_))),
+                "{m:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn precheck_follows_the_capability_table() {
+        for op in OPS {
+            let req = request(op, NativeKernelRoute::Native, 4, 4);
+            let inputs: Vec<BufferHandle> =
+                (0..op.input_count()).map(|_| buf(64, DEVICE)).collect();
+            let refs: Vec<&BufferHandle> = inputs.iter().collect();
+            let (out, mark) = (buf(64, DEVICE), buf(4, DEVICE));
+            for cc in [(7, 0), (7, 5), (8, 6), (9, 0)] {
+                let got = precheck_native_run(
+                    Ok(()),
+                    &req,
+                    &NativeOperands {
+                        inputs: &refs,
+                        output: &out,
+                        marker: &mark,
+                    },
+                    DEVICE,
+                    1 << 30,
+                    |f| level(cc, f),
+                );
+                let expect = level_runs(level(cc, op.feature()));
+                assert_eq!(got.is_ok(), expect, "{op:?} {cc:?}");
+                if let Err(e) = got {
+                    assert_eq!(e, unsupported(op));
+                }
+            }
+            assert!(level_runs(level((7, 5), op.feature())));
+            assert!(!level_runs(level((7, 0), op.feature())));
+            let g = request(op, NativeKernelRoute::GpuEmulated, 4, 4);
+            let got = precheck_native_run(
+                Ok(()),
+                &g,
+                &NativeOperands {
+                    inputs: &refs,
+                    output: &out,
+                    marker: &mark,
+                },
+                DEVICE,
+                1 << 30,
+                |f| level((9, 0), f),
+            );
+            assert_eq!(got, Err(unsupported(op)));
+        }
+    }
+
+    #[test]
+    fn cuda_source_declares_the_native_entries_without_headers() {
+        let mut declared = Vec::new();
+        for op in OPS {
+            let name = kernel_entry(op, NativeKernelRoute::Native).unwrap();
+            let decl = format!("extern \"C\" __global__ void {name}(");
+            assert_eq!(NATIVE_KERNELS_CU.matches(&decl).count(), 1, "{name}");
+            declared.push(name);
+        }
+        assert_eq!(declared.len(), 4);
+        assert!(!NATIVE_KERNELS_CU.contains("#include"));
+        assert!(NATIVE_KERNELS_CU.contains("0x4E"));
+        assert!(NATIVE_KERNELS_CU.contains("#define FANDHE_NATIVE_BLOCK 256u"));
+        assert_eq!(NATIVE_THREADS_PER_BLOCK, 256);
+        assert_eq!(NativeKernelRoute::Native.marker(), 0x4E);
+    }
+}
+
+#[cfg(all(test, feature = "native-blocking-wait"))]
+mod native_kernel_device_tests {
+    use super::*;
+    use fandhe_silicon_core::native_kernel::{
+        NativeKernelOp, NativeKernelOps, NativeKernelRequest, NativeKernelRoute,
+    };
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    /// 各試験の上限。
+    const LIMIT: Duration = Duration::from_secs(60);
+    const SENTINEL: u8 = 0xA5;
+    const OPS: [NativeKernelOp; 4] = [
+        NativeKernelOp::F16Fma,
+        NativeKernelOp::SubgroupSumU32,
+        NativeKernelOp::SubgroupSumF32,
+        NativeKernelOp::AtomicAdd,
+    ];
+
+    /// `body` を別のスレッドで流し、`LIMIT` を過ぎたら失敗とする。`body` の panic はそのまま送り直す。
+    fn within(body: impl FnOnce() + Send + 'static) {
+        let (sender, receiver) = mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            body();
+            let _ = sender.send(());
+        });
+        match receiver.recv_timeout(LIMIT) {
+            Ok(()) => {
+                let _ = handle.join();
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                if let Err(payload) = handle.join() {
+                    std::panic::resume_unwind(payload);
+                }
+                panic!("the test body ended without reporting");
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                panic!("the test body did not end within {LIMIT:?}")
+            }
+        }
+    }
+
+    fn device() -> CudaDevice {
+        open_device(DeviceRequest {
+            backend: BACKEND,
+            profile: Profile::ComputeOnly,
+            ownership: DeviceOwnership::ProductIndependent,
+        })
+        .expect("CUDA device")
+    }
+
+    fn filled(d: &CudaDevice, bytes: u64, byte: u8) -> BufferHandle {
+        let h = d
+            .allocate(
+                bytes,
+                BufferUsage::STORAGE | BufferUsage::UPLOAD | BufferUsage::DOWNLOAD,
+            )
+            .expect("allocate");
+        d.upload(&h, 0, &vec![byte; bytes as usize])
+            .expect("upload");
+        h
+    }
+
+    fn request(op: NativeKernelOp, n: u64, m: u64) -> NativeKernelRequest {
+        NativeKernelRequest {
+            op,
+            route: NativeKernelRoute::Native,
+            n,
+            m: (op == NativeKernelOp::AtomicAdd).then_some(m),
+        }
+    }
+
+    fn elem(op: NativeKernelOp) -> u64 {
+        if op == NativeKernelOp::F16Fma { 2 } else { 4 }
+    }
+
+    /// 入力を 0 で、出力を番兵で、印を 0 で埋めて `run` を呼ぶ。バッファは終わりに解放する。
+    fn call(
+        d: &CudaDevice,
+        req: &NativeKernelRequest,
+    ) -> (Result<(), ContractError>, Vec<u8>, Vec<u8>) {
+        let inputs: Vec<BufferHandle> = (0..req.op.input_count())
+            .map(|_| filled(d, req.n * elem(req.op), 0))
+            .collect();
+        let refs: Vec<&BufferHandle> = inputs.iter().collect();
+        let out_bytes = req.output_len().expect("length") * elem(req.op);
+        let out = filled(d, out_bytes, SENTINEL);
+        let marker = filled(d, 4, 0);
+        let result = NativeKernelOps::run(d, req, &refs, &out, &marker);
+        let out_read = d.download_blocking(&out, 0, out_bytes).expect("output");
+        let marker_read = d.download_blocking(&marker, 0, 4).expect("marker");
+        for h in inputs.into_iter().chain([out, marker]) {
+            d.free(h);
+        }
+        (result, out_read, marker_read)
+    }
+
+    /// N の 4 操作を境界の長さで流し、出力の範囲が番兵から変わり、印が `0x4E` になる。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn native_route_changes_the_output_range_and_writes_the_marker() {
+        within(|| {
+            let d = device();
+            for op in OPS {
+                for n in [1_u64, 256, 257] {
+                    let req = request(op, n, 5);
+                    let (result, out, marker) = call(&d, &req);
+                    result.unwrap_or_else(|e| panic!("{op:?} n={n}: {e:?}"));
+                    assert!(out.iter().all(|b| *b != SENTINEL), "{op:?} n={n}");
+                    assert_eq!(marker, 0x4E_u32.to_le_bytes(), "{op:?} n={n}");
+                }
+            }
+        });
+    }
+
+    /// 能力の段階が S2 未満なら `Unsupported` で、出力と印は元のまま。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn native_route_below_the_capability_level_leaves_the_buffers_unchanged() {
+        within(|| {
+            let mut d = device();
+            d.capabilities.compute_capability = (7, 0);
+            d.probe = None;
+            for op in OPS {
+                let req = request(op, 257, 5);
+                let (result, out, marker) = call(&d, &req);
+                assert_eq!(
+                    result,
+                    Err(ContractError::Unsupported {
+                        op: op.name(),
+                        backend: BackendKind::Cuda,
+                    }),
+                    "{op:?}"
+                );
+                assert!(out.iter().all(|b| *b == SENTINEL), "{op:?}");
+                assert_eq!(marker, [0; 4], "{op:?}");
+            }
         });
     }
 }
