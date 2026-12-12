@@ -1,13 +1,14 @@
 # CUDA の N・G の 8 入口の PTX の検索の対応表と期待の判定
 
 CUDA の N・G のカーネル 8 入口（[cuda-native-kernels.md](cuda-native-kernels.md)）の PTX を入口ごとに検索し、件数を期待に照らす純粋な部品と試験（TASK-956 のポインタ）。
-検索は core の `ptx_search::search`（[ptx-instruction-search.md](ptx-instruction-search.md)）を 1 回呼ぶだけで、device には触れない。
+検索は core の `ptx_search::search`（[ptx-instruction-search.md](ptx-instruction-search.md)）を 1 回呼ぶだけで、この部品は device に触れない。NVRTC が出した PTX に当てる device の要る試験は別にある（後の節）。
 
 ## 所在
 
 | 内容 | 場所 |
 | ---- | ---- |
 | 対応表・判定・結果の行・試験 | `crates/contract/src/cuda_native_ptx_search_tests.rs` |
+| device に触らない表の照らしと、`#[ignore]` 付きの device の要る試験 | `crates/contract/src/backend_cuda.rs` の `native_ptx_search_device_tests`（`test`・`native-blocking-wait`・`test-support`。`backend-cuda` の裏の module の中） |
 | 有効になる条件 | `crates/contract/src/lib.rs` の cfg（`test`・feature `backend-cuda`・`native-blocking-wait`・`test-support`・wasm32 以外） |
 
 ## 対応表
@@ -69,3 +70,27 @@ entry=<入口名> route=<N|G> pattern=<id> count=<件数> verdict=<ok|ng> f16=<�
 ```text
 cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait,test-support --lib cuda_native_ptx_search_tests
 ```
+
+## NVRTC が出した PTX の検索（3/4）
+
+module `native_ptx_search_device_tests` に試験が 2 つある。
+
+| 試験 | 内容 |
+| ---- | ---- |
+| `the_entry_table_matches_the_kernel_entry_names` | device に触らない。対応表の各行が `kernel_entry` の値と等しく、2 経路 × 4 操作の 8 つの名前が表の名前と過不足なく一致する |
+| `nvrtc_ptx_of_the_eight_entries_meets_the_expected_counts` | `#[ignore = "requires a CUDA device"]` 付き。device を開き、能力の値で `compile_cuda_c` を呼んで `.cu` のソース全体の PTX を作り、`check_ptx` で判定して全行を標準出力へ出し、8 入口がすべて `Ok` であることを確かめる。GPU には何も投入しない |
+
+NVRTC のライブラリが無いとき（`Unsupported`）は成功に数えず、固定の文言で panic する。
+
+流し方（device の要る試験は行を見るため `--nocapture` を付ける）。
+
+```text
+cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait,test-support --lib backend_cuda::native_ptx_search_device_tests
+cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait,test-support --lib -- --ignored --nocapture backend_cuda::native_ptx_search_device_tests
+```
+
+出力の読み方。
+
+- 1 行目の `ptx sha256=` は `ptx_text` が返したテキスト（NUL の前まで）の SHA-256。
+- 続く 8 行は対応表の順で、`verdict=ng` が 1 つでもあれば試験は失敗する。
+- 件数の欄が `-` になるのは、入口が無いか検索が失敗したとき。
