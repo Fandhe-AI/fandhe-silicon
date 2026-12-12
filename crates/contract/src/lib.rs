@@ -220,6 +220,16 @@ mod cuda_cudac_options_device_tests;
 ))]
 mod cuda_cudac_flow_device_tests;
 
+// N・G のカーネルの出力の形（長さ・区切り・番兵・印）を確かめる試験とその純粋な部品（TASK-952 のポインタ）。
+#[cfg(all(
+    test,
+    feature = "backend-cuda",
+    feature = "native-blocking-wait",
+    feature = "test-support",
+    not(target_arch = "wasm32")
+))]
+mod cuda_native_kernel_device_tests;
+
 // 同じカーネルを同じ記録先に N 回記録して 1 回で投入する CUDA の試験の純粋な部品（TASK-639 のポインタ）。
 #[cfg(all(
     test,

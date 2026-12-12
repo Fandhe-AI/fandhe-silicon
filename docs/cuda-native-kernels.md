@@ -12,6 +12,7 @@ feature `native-blocking-wait` のビルドにだけある。
 | device に触らない部品（入口名・起動の値・params・検査の順） | `crates/contract/src/backend_cuda.rs` の `native_run` |
 | `CudaDevice` の `Device::native_kernels`・`NativeKernelOps::run`・パイプラインの表 `native_pipelines` | 同ファイル |
 | 試験 | 同ファイルの `native_kernel_tests`（device に触らない）と `native_kernel_device_tests`（`#[ignore]` 付き。境界の長さの出力の範囲・印（N は `0x4E`、G は `0x47`）、小さな整数の入力での出力の値と CPU の参照との一致（`both_routes_match_the_cpu_reference_values`。G・N の 4 操作、n は 1・256・257・1000）、能力の段階が低い device の拒否を device で確かめる） |
+| 出力の形の試験 | `crates/contract/src/cuda_native_kernel_device_tests.rs`（純粋な部品の試験 `pure_tests` と、`#[ignore]` 付きの device の要る試験 `device`） |
 
 ## 入口と束縛
 
@@ -51,4 +52,24 @@ G の入口は末尾が `_g` の同じ 4 本（`fandhe_native_f16_fma_g`・`fand
 ```bash
 cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait native_kernel_tests
 make verify
+```
+
+## 出力の形の試験（3/4）
+
+`cuda_native_kernel_device_tests.rs` は、8 つのカーネルの出力の形だけを確かめる。値は比べない。単体試験のビルドの中にだけある（投入の門が開くため）。
+
+- 長さの表 13 通り（`FALLBACK_LENGTHS`）と、atomic の加算の出力の要素数の表 3 通り（`ATOMIC_ADD_OUTPUT_COUNTS`）を使う。
+- 出力の長さは、f16 の積和が n、総和が 256 要素ごとのブロックの数、atomic の加算が m。共通の crate の `output_len` とは独立に書き、試験で一致を確かめる。
+- 出力のバッファは、出力の範囲と後ろの 64 バイトの余白を `0xA5` で埋めて渡し、印は 0 で渡す。判定は次の 4 点。
+    - バッファの長さが変わらない
+    - 出力の範囲の全要素が番兵から変わる
+    - 余白は番兵のまま
+    - 印が経路の値（N は `0x4E`、G は `0x47`）になる
+- 経路 `Native` が `Unsupported` を返す device では、能力の段階が S2 未満であることを確かめ、出力と印が元のままであることを確かめる。
+- 確保したバッファは、判定の前に解放する。
+- device に触らない試験は `pure_tests`。device の要る試験は `device` にあり、f16 の積和・u32 の総和・f32 の総和は N・G の 6 本、atomic の加算は N・G × m の 6 本。すべて `#[ignore = "requires a CUDA device"]` 付きで、1 本が 13 通りの長さを流す。
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait,test-support cuda_native_kernel_device_tests
+cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait,test-support cuda_native_kernel_device_tests -- --ignored
 ```
