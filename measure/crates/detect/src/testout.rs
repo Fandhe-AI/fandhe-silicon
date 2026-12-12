@@ -46,6 +46,13 @@ fn is_running_line(line: &str) -> bool {
     }
 }
 
+/// ハーネス末尾の集計行（`test result: ok. N passed; ...; finished in Ts`）の形か。
+fn is_summary_line(line: &str) -> bool {
+    (line.starts_with("test result: ok. ") || line.starts_with("test result: FAILED. "))
+        && line.contains(" passed; ")
+        && line.contains("finished in ")
+}
+
 fn status_of(word: &str) -> Option<TestStatus> {
     match word.trim_end_matches(',') {
         "ok" => Some(TestStatus::Ok),
@@ -58,7 +65,8 @@ fn status_of(word: &str) -> Option<TestStatus> {
 /// `cargo test` の標準出力から試験ごとの結果と塊の終わりを読む。
 ///
 /// 同じ鍵が 2 回出たとき、先に `Failed` があればそれを残し、ほかは後の行で上書きする。
-/// 塊の中で `failures:`・`successes:` の行を見た後は、`test result:` まで試験の行を読まない。
+/// 塊の中で `failures:`・`successes:` の行を見た後は、ハーネス末尾の集計行まで試験の行を読まない
+/// （詳細の本文にある `test result:` や `running` の行では塊を閉じも開きもしない）。
 pub fn parse_tests(stdout: &str) -> ParsedTests {
     let mut out = ParsedTests::default();
     let mut open = false;
@@ -74,7 +82,7 @@ pub fn parse_tests(stdout: &str) -> ParsedTests {
         if !open {
             continue;
         }
-        if line.starts_with("test result:") {
+        if line.starts_with("test result:") && (!in_detail || is_summary_line(line)) {
             if let Some(last) = out.complete.last_mut() {
                 *last = true;
             }
@@ -172,9 +180,18 @@ mod tests {
 
     #[test]
     fn running_line_inside_detail_does_not_open_block() {
-        let s = "running 1 test\ntest t1 ... ok\n\nsuccesses:\n\n---- t1 stdout ----\nrunning 1 test\n\nsuccesses:\n    t1\n\ntest result: ok. 1 passed\n";
+        let s = "running 1 test\ntest t1 ... ok\n\nsuccesses:\n\n---- t1 stdout ----\nrunning 1 test\n\nsuccesses:\n    t1\n\ntest result: ok. 1 passed; 0 failed; finished in 0.00s\n";
         let p = parse_tests(s);
         assert_eq!(p.complete, vec![true]);
+        assert_eq!(p.tests[&key(0, "t1")], TestStatus::Ok);
+    }
+
+    #[test]
+    fn result_line_inside_detail_does_not_close_block() {
+        let s = "running 1 test\ntest t1 ... ok\n\nsuccesses:\n\n---- t1 stdout ----\ntest result: ok. fake\nrunning 1 test\ntest fake ... ok\n\nsuccesses:\n    t1\n\ntest result: ok. 1 passed; 0 failed; finished in 0.00s\n";
+        let p = parse_tests(s);
+        assert_eq!(p.complete, vec![true]);
+        assert_eq!(p.tests.len(), 1);
         assert_eq!(p.tests[&key(0, "t1")], TestStatus::Ok);
     }
 
@@ -187,7 +204,7 @@ mod tests {
 
     #[test]
     fn lines_after_failures_are_not_keys() {
-        let s = "running 1 test\ntest t1 ... FAILED\n\nfailures:\n\n---- t1 stdout ----\ntest fake ... ok\n\nfailures:\n    t1\n\ntest result: FAILED.\n";
+        let s = "running 1 test\ntest t1 ... FAILED\n\nfailures:\n\n---- t1 stdout ----\ntest fake ... ok\n\nfailures:\n    t1\n\ntest result: FAILED. 0 passed; 1 failed; finished in 0.00s\n";
         let p = parse_tests(s);
         assert_eq!(p.tests.len(), 1);
         assert_eq!(p.tests[&key(0, "t1")], TestStatus::Failed);
