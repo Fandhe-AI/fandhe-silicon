@@ -31094,6 +31094,84 @@ mod imp {
             assert!(usable.__backend_rejected().is_none());
             assert!(device.lock_targets().map.contains_key(&kept.__backend_id()));
         }
+
+        /// 次に払い出す識別子。guard はこの関数の中で落とす。
+        fn target_next_id(device: &MetalDevice) -> u64 {
+            device.lock_targets().next_id
+        }
+
+        // TEX-13
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn foreign_target_handle_changes_nothing() {
+            let a = new_graphics_device();
+            let b = new_graphics_device();
+            let a_target = a
+                .create_offscreen_target(64, 64, PixelFormat::Rgba8Unorm)
+                .expect("create target");
+            let b_target = b
+                .create_offscreen_target(64, 64, PixelFormat::Rgba8Unorm)
+                .expect("create target");
+            assert_eq!(a_target.__backend_id(), b_target.__backend_id());
+            assert_ne!(a.id, b.id);
+            let id = b_target.__backend_id();
+            let a_len = target_count(&a);
+            let b_len = target_count(&b);
+            let a_texture = target_texture(&a, a_target.__backend_id());
+            let b_texture = target_texture(&b, id);
+            let a_before = a_texture.retainCount();
+            let b_before = b_texture.retainCount();
+
+            let foreign =
+                RenderTargetHandle::__backend_new(b_target.__backend_generation(), id, b.id);
+            a.destroy_offscreen_target(foreign);
+
+            assert_eq!(target_count(&a), a_len);
+            assert_eq!(target_count(&b), b_len);
+            assert!(a.lock_targets().map.contains_key(&a_target.__backend_id()));
+            assert!(b.lock_targets().map.contains_key(&id));
+            assert_eq!(a_texture.retainCount(), a_before);
+            assert_eq!(b_texture.retainCount(), b_before);
+
+            let usable = b.create_render_encoder(&b_target);
+            assert!(usable.__backend_rejected().is_none());
+        }
+
+        // TEX-13
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn unknown_and_repeated_destroy_changes_nothing() {
+            let device = new_graphics_device();
+            let first = device
+                .create_offscreen_target(64, 64, PixelFormat::Rgba8Unorm)
+                .expect("create target");
+            let generation = first.__backend_generation();
+            let first_id = first.__backend_id();
+            device.destroy_offscreen_target(first);
+            let later = device
+                .create_offscreen_target(64, 64, PixelFormat::Rgba8Unorm)
+                .expect("create target");
+            let later_id = later.__backend_id();
+            assert!(later_id > first_id);
+            let later_texture = target_texture(&device, later_id);
+            let later_before = later_texture.retainCount();
+
+            for id in [u64::MAX, 0, first_id] {
+                let len = target_count(&device);
+                let next = target_next_id(&device);
+                let fake = RenderTargetHandle::__backend_new(generation, id, device.id);
+
+                device.destroy_offscreen_target(fake);
+
+                assert_eq!(target_count(&device), len);
+                assert_eq!(target_next_id(&device), next);
+            }
+
+            assert!(device.lock_targets().map.contains_key(&later_id));
+            assert_eq!(later_texture.retainCount(), later_before);
+            let usable = device.create_render_encoder(&later);
+            assert!(usable.__backend_rejected().is_none());
+        }
     }
 
     /// 描画のパイプラインの作成の 2 つの口を Metal の device の上で確かめ、表の項目を読む、device に触る試験専用の module
