@@ -2,16 +2,18 @@
 //!
 //! [`parse`] は [`tokenize`] の結果から空白とコメントを外した列を読み、翻訳単位を作る。
 //! 式は演算子の優先順位どおりの木にする。括弧のない鎖はループで読み、1 つのノードに並べる。
-//! 再帰は `(`・`[`・テンプレート引数に入るときだけで、深さは [`MAX_NESTING_DEPTH`] で抑える。
-//! 関数の本体は字句の範囲として切り出す。最初の誤りで止まり、文言は入力の断片を含まない固定の句。
+//! 再帰は `(`・`[`・テンプレート引数・`{` に入るときだけで、深さは [`MAX_NESTING_DEPTH`] で抑える。
+//! 関数の本体は文の列にする。最初の誤りで止まり、文言は入力の断片を含まない固定の句。
 
 use super::ast::{
-    Accessor, AliasDecl, Attribute, BinaryExpression, BinaryOperand, BinaryOperator, Block,
-    CallExpression, ConstAssertDecl, ConstDecl, Declaration, DiagnosticControl, Directive,
-    Expression, ExpressionKind, ExtensionList, FunctionDecl, Ident, Literal, OverrideDecl,
-    Parameter, PostfixExpression, ReturnType, StructDecl, StructMember, TemplateElaboratedIdent,
-    TemplateList, TranslationUnit, TypeSpecifier, UnaryExpression, UnaryOperation, UnaryOperator,
-    VariableDecl,
+    Accessor, AliasDecl, AssignmentOperator, AssignmentStatement, Attribute, BinaryExpression,
+    BinaryOperand, BinaryOperator, Block, CallExpression, CaseSelector, ConstAssertDecl, ConstDecl,
+    ContinuingStatement, Declaration, DiagnosticControl, Directive, ElseIfClause, Expression,
+    ExpressionKind, ExtensionList, ForStatement, FunctionDecl, Ident, IfStatement, LetDecl,
+    Literal, LoopStatement, OverrideDecl, Parameter, PostfixExpression, ReturnType, Statement,
+    StatementKind, StructDecl, StructMember, SwitchClause, SwitchStatement,
+    TemplateElaboratedIdent, TemplateList, TranslationUnit, TypeSpecifier, UnaryExpression,
+    UnaryOperation, UnaryOperator, VariableDecl, WhileStatement,
 };
 use super::error::SyntaxError;
 use super::lexer::{Symbol, Token, TokenKind, tokenize};
@@ -19,6 +21,14 @@ use super::span::Span;
 
 /// 括弧・添字・テンプレート引数・ブロックの入れ子の深さの上限。超えると `nesting too deep`。
 pub const MAX_NESTING_DEPTH: usize = 128;
+
+type ForHeader = (
+    Option<Box<Statement>>,
+    Option<Expression>,
+    Option<Box<Statement>>,
+);
+
+type ElseClauses = (Vec<ElseIfClause>, Option<Block>);
 
 type PResult<T> = Result<T, SyntaxError>;
 
@@ -48,16 +58,6 @@ pub fn parse(source: &str) -> Result<TranslationUnit, SyntaxError> {
     .translation_unit()
 }
 
-/// 開きの記号に対応する閉じの記号。
-fn closer_of(symbol: Symbol) -> Option<Symbol> {
-    match symbol {
-        Symbol::ParenLeft => Some(Symbol::ParenRight),
-        Symbol::BracketLeft => Some(Symbol::BracketRight),
-        Symbol::TemplateArgsStart => Some(Symbol::TemplateArgsEnd),
-        _ => None,
-    }
-}
-
 /// 鎖で使う二項演算子に当たる字句の種類。
 fn symbol_of(operator: BinaryOperator) -> Option<TokenKind> {
     let symbol = match operator {
@@ -71,18 +71,11 @@ fn symbol_of(operator: BinaryOperator) -> Option<TokenKind> {
     Some(TokenKind::Symbol(symbol))
 }
 
-fn is_closer(symbol: Symbol) -> bool {
-    matches!(
-        symbol,
-        Symbol::ParenRight | Symbol::BracketRight | Symbol::TemplateArgsEnd
-    )
-}
-
 struct Parser<'a> {
     source: &'a str,
     tokens: Vec<Token>,
     pos: usize,
-    /// 式の中で開いている `(`・`[`・テンプレート引数の数。
+    /// 開いている `(`・`[`・テンプレート引数・`{` の数。
     depth: usize,
 }
 
@@ -470,22 +463,35 @@ impl<'a> Parser<'a> {
             });
         }
         let operand = self.singular()?;
+        Ok(self.wrap_unary(start, operators, operand))
+    }
+
+    fn wrap_unary(
+        &self,
+        start: u32,
+        operators: Vec<UnaryOperation>,
+        operand: Expression,
+    ) -> Expression {
         if operators.is_empty() {
-            return Ok(operand);
+            return operand;
         }
-        Ok(Expression {
+        Expression {
             kind: ExpressionKind::Unary(UnaryExpression {
                 operators,
                 operand: Box::new(operand),
             }),
             span: self.span_from(start),
-        })
+        }
     }
 
     /// 基本の式に続く `[式]`・`.名前` の並び。
     fn singular(&mut self) -> PResult<Expression> {
         let start = self.next_offset();
         let base = self.primary()?;
+        self.postfix_from(start, base)
+    }
+
+    fn postfix_from(&mut self, start: u32, base: Expression) -> PResult<Expression> {
         let mut accessors = Vec::new();
         loop {
             match self.peek() {
@@ -542,20 +548,8 @@ impl<'a> Parser<'a> {
                 }
                 let callee = self.template_elaborated_ident()?;
                 match self.peek() {
-                    Some(open) if open.kind == TokenKind::Symbol(Symbol::ParenLeft) => {
-                        self.enter(open)?;
-                        self.advance();
-                        let mut arguments = Vec::new();
-                        while !self.at_symbol(Symbol::ParenRight) {
-                            arguments.push(self.expression()?);
-                            if self.at_symbol(Symbol::Comma) {
-                                self.advance();
-                            } else {
-                                break;
-                            }
-                        }
-                        self.expect_symbol(Symbol::ParenRight, "expected ')'")?;
-                        self.leave();
+                    _ if self.at_symbol(Symbol::ParenLeft) => {
+                        let arguments = self.call_arguments()?;
                         let span = self.span_from(token.span.offset);
                         Ok(Expression {
                             kind: ExpressionKind::Call(CallExpression {
@@ -588,6 +582,24 @@ impl<'a> Parser<'a> {
             }
             _ => Err(self.error_here("expected expression")),
         }
+    }
+
+    /// `(` から `)` までの引数の並び。
+    fn call_arguments(&mut self) -> PResult<Vec<Expression>> {
+        let open = self.expect_symbol(Symbol::ParenLeft, "expected '('")?;
+        self.enter(open)?;
+        let mut arguments = Vec::new();
+        while !self.at_symbol(Symbol::ParenRight) {
+            arguments.push(self.expression()?);
+            if self.at_symbol(Symbol::Comma) {
+                self.advance();
+            } else {
+                break;
+            }
+        }
+        self.expect_symbol(Symbol::ParenRight, "expected ')'")?;
+        self.leave();
+        Ok(arguments)
     }
 
     fn template_elaborated_ident(&mut self) -> PResult<TemplateElaboratedIdent> {
@@ -647,36 +659,575 @@ impl<'a> Parser<'a> {
         })
     }
 
-    /// `{` から対応する `}` までを字句の範囲として切り出す。
+    /// `{` から `}` までの複文。中の文を読む。
     fn block(&mut self, attributes: Vec<Attribute>) -> PResult<Block> {
         let open = self.expect_symbol(Symbol::BraceLeft, "expected '{'")?;
-        let mut stack = vec![Symbol::BraceRight];
-        while !stack.is_empty() {
-            let Some(token) = self.peek() else {
+        self.enter(open)?;
+        let mut statements = Vec::new();
+        while self.next_statement_start()? {
+            statements.push(self.statement()?);
+        }
+        Ok(self.close_block(attributes, statements, open))
+    }
+
+    /// 本体の `{` の前の属性を読んでから複文を読む。
+    fn attributed_block(&mut self) -> PResult<Block> {
+        let attributes = self.attributes()?;
+        self.block(attributes)
+    }
+
+    /// 文を読む位置なら `true`、`}` なら `false`。空の `;` は読み捨てる。
+    fn next_statement_start(&mut self) -> PResult<bool> {
+        loop {
+            if self.peek().is_none() {
                 return Err(self.error_here("unexpected end of source"));
-            };
-            if let TokenKind::Symbol(symbol) = token.kind {
-                if let Some(close) = closer_of(symbol)
-                    .or_else(|| (symbol == Symbol::BraceLeft).then_some(Symbol::BraceRight))
-                {
-                    if stack.len() >= MAX_NESTING_DEPTH {
-                        return Err(SyntaxError::new("nesting too deep", token.span));
-                    }
-                    stack.push(close);
-                } else if is_closer(symbol) || symbol == Symbol::BraceRight {
-                    if stack.last() == Some(&symbol) {
-                        stack.pop();
-                    } else {
-                        return Err(SyntaxError::new("unexpected token", token.span));
-                    }
-                }
+            }
+            if self.at_symbol(Symbol::BraceRight) {
+                return Ok(false);
+            }
+            if !self.at_symbol(Symbol::Semicolon) {
+                return Ok(true);
             }
             self.advance();
         }
-        Ok(Block {
+    }
+
+    /// `}` を読んで深さを戻し、ブロックを組む。
+    fn close_block(
+        &mut self,
+        attributes: Vec<Attribute>,
+        statements: Vec<Statement>,
+        open: Token,
+    ) -> Block {
+        self.advance();
+        self.leave();
+        Block {
             attributes,
+            statements,
             span: self.span_from(open.span.offset),
+        }
+    }
+
+    /// `loop` の本体。`continuing` を許す。
+    fn loop_body(
+        &mut self,
+        attributes: Vec<Attribute>,
+    ) -> PResult<(Block, Option<Box<ContinuingStatement>>)> {
+        let open = self.expect_symbol(Symbol::BraceLeft, "expected '{'")?;
+        self.enter(open)?;
+        let mut statements = Vec::new();
+        let mut continuing = None;
+        while self.next_statement_start()? {
+            if self.peek_word() == Some("continuing") {
+                continuing = Some(Box::new(self.continuing_statement()?));
+                self.expect_closing_brace()?;
+                break;
+            }
+            statements.push(self.statement()?);
+        }
+        Ok((self.close_block(attributes, statements, open), continuing))
+    }
+
+    fn continuing_statement(&mut self) -> PResult<ContinuingStatement> {
+        let start = self.next_offset();
+        self.advance();
+        let attributes = self.attributes()?;
+        let open = self.expect_symbol(Symbol::BraceLeft, "expected '{'")?;
+        self.enter(open)?;
+        let mut statements = Vec::new();
+        let mut break_if = None;
+        while self.next_statement_start()? {
+            if self.peek_word() == Some("break") && self.word_after(1) == Some("if") {
+                self.advance();
+                self.advance();
+                break_if = Some(self.expression()?);
+                self.expect_symbol(Symbol::Semicolon, "expected ';'")?;
+                self.expect_closing_brace()?;
+                break;
+            }
+            statements.push(self.statement()?);
+        }
+        let body = self.close_block(attributes, statements, open);
+        Ok(ContinuingStatement {
+            body,
+            break_if,
+            span: self.span_from(start),
         })
+    }
+
+    /// 次が `}` であることを確かめる（読み進めない）。
+    fn expect_closing_brace(&self) -> PResult<()> {
+        if self.peek().is_none() {
+            return Err(self.error_here("unexpected end of source"));
+        }
+        if self.at_symbol(Symbol::BraceRight) {
+            Ok(())
+        } else {
+            Err(self.error_here("expected '}'"))
+        }
+    }
+
+    /// `n` 字句先が識別子ならその綴り。
+    fn word_after(&self, n: usize) -> Option<&'a str> {
+        let token = self.tokens.get(self.pos.checked_add(n)?).copied()?;
+        if token.kind == TokenKind::Identifier {
+            token.text(self.source)
+        } else {
+            None
+        }
+    }
+
+    fn statement(&mut self) -> PResult<Statement> {
+        let attributes = self.attributes()?;
+        let start = match attributes.first() {
+            Some(a) => a.span.offset,
+            None => self.next_offset(),
+        };
+        let kind = self.statement_kind(attributes, start)?;
+        Ok(Statement {
+            kind,
+            span: self.span_from(start),
+        })
+    }
+
+    /// 先頭の字句で文の種類を振り分ける。入れ子の経路の枠を小さく保つため、各枝は値をそのまま返す。
+    fn statement_kind(&mut self, attributes: Vec<Attribute>, start: u32) -> PResult<StatementKind> {
+        if self.peek().is_none() {
+            return Err(self.error_here("unexpected end of source"));
+        }
+        let word = self.peek_word();
+        let attributed = matches!(word, Some("if" | "switch" | "loop" | "for" | "while"))
+            || self.at_symbol(Symbol::BraceLeft);
+        if !attributes.is_empty() && !attributed {
+            return Err(self.error_here("attributes are not allowed here"));
+        }
+        if self.at_symbol(Symbol::BraceLeft) {
+            return self.block(attributes).map(StatementKind::Block);
+        }
+        match word {
+            Some("if") => self.if_statement(attributes, start),
+            Some("switch") => self.switch_statement(attributes, start),
+            Some("loop") => self.loop_statement(attributes, start),
+            Some("for") => self.for_statement(attributes, start),
+            Some("while") => self.while_statement(attributes, start),
+            Some("continuing" | "case" | "default" | "else") => {
+                Err(self.error_here("unexpected token"))
+            }
+            _ => self.terminated_statement(word, start),
+        }
+    }
+
+    /// `;` で終わる単文（入れ子を作らないもの）。
+    fn terminated_statement(&mut self, word: Option<&str>, start: u32) -> PResult<StatementKind> {
+        let kind = match word {
+            Some("return") => {
+                self.advance();
+                let value = if self.at_symbol(Symbol::Semicolon) {
+                    None
+                } else {
+                    Some(self.expression()?)
+                };
+                StatementKind::Return(value)
+            }
+            Some("discard") => {
+                self.advance();
+                StatementKind::Discard
+            }
+            Some("break") => {
+                self.advance();
+                StatementKind::Break
+            }
+            Some("continue") => {
+                self.advance();
+                StatementKind::Continue
+            }
+            Some("const_assert") => {
+                self.advance();
+                let expression = self.expression()?;
+                StatementKind::ConstAssert(ConstAssertDecl {
+                    expression,
+                    span: self.span_from(start),
+                })
+            }
+            _ => self.simple_kind(true)?,
+        };
+        self.expect_symbol(Symbol::Semicolon, "expected ';'")?;
+        let end = self.span_from(start);
+        Ok(match kind {
+            StatementKind::Let(mut d) => {
+                d.span = end;
+                StatementKind::Let(d)
+            }
+            StatementKind::Const(mut d) => {
+                d.span = end;
+                StatementKind::Const(d)
+            }
+            StatementKind::Variable(mut d) => {
+                d.span = end;
+                StatementKind::Variable(d)
+            }
+            StatementKind::ConstAssert(mut d) => {
+                d.span = end;
+                StatementKind::ConstAssert(d)
+            }
+            other => other,
+        })
+    }
+
+    fn while_statement(
+        &mut self,
+        attributes: Vec<Attribute>,
+        start: u32,
+    ) -> PResult<StatementKind> {
+        self.advance();
+        let condition = self.expression()?;
+        let body = self.attributed_block()?;
+        Ok(StatementKind::While(Box::new(WhileStatement {
+            attributes,
+            condition,
+            body,
+            span: self.span_from(start),
+        })))
+    }
+
+    fn if_statement(&mut self, attributes: Vec<Attribute>, start: u32) -> PResult<StatementKind> {
+        self.advance();
+        let condition = self.expression()?;
+        let body = self.attributed_block()?;
+        let (else_ifs, otherwise) = self.else_clauses()?;
+        Ok(StatementKind::If(Box::new(IfStatement {
+            attributes,
+            condition,
+            body,
+            else_ifs,
+            otherwise,
+            span: self.span_from(start),
+        })))
+    }
+
+    /// `else if` の鎖（ループで読む）と最後の `else`。
+    fn else_clauses(&mut self) -> PResult<ElseClauses> {
+        let mut else_ifs = Vec::new();
+        while self.peek_word() == Some("else") {
+            let else_start = self.next_offset();
+            self.advance();
+            if self.peek_word() != Some("if") {
+                return Ok((else_ifs, Some(self.attributed_block()?)));
+            }
+            self.advance();
+            let condition = self.expression()?;
+            let body = self.attributed_block()?;
+            else_ifs.push(ElseIfClause {
+                condition,
+                body,
+                span: self.span_from(else_start),
+            });
+        }
+        Ok((else_ifs, None))
+    }
+
+    fn switch_statement(
+        &mut self,
+        attributes: Vec<Attribute>,
+        start: u32,
+    ) -> PResult<StatementKind> {
+        self.advance();
+        let selector = self.expression()?;
+        let body_attributes = self.attributes()?;
+        let open = self.expect_symbol(Symbol::BraceLeft, "expected '{'")?;
+        self.enter(open)?;
+        let mut clauses = Vec::new();
+        loop {
+            let clause_start = self.next_offset();
+            let mut selectors = Vec::new();
+            match self.peek_word() {
+                Some("case") => {
+                    self.advance();
+                    loop {
+                        selectors.push(self.case_selector()?);
+                        if self.at_symbol(Symbol::Comma) {
+                            self.advance();
+                            if self.at_symbol(Symbol::Colon)
+                                || self.at_symbol(Symbol::BraceLeft)
+                                || self.at_symbol(Symbol::At)
+                            {
+                                break;
+                            }
+                        } else {
+                            break;
+                        }
+                    }
+                }
+                Some("default") => selectors.push(self.case_selector()?),
+                _ => break,
+            }
+            if self.at_symbol(Symbol::Colon) {
+                self.advance();
+            }
+            let body = self.attributed_block()?;
+            clauses.push(SwitchClause {
+                selectors,
+                body,
+                span: self.span_from(clause_start),
+            });
+        }
+        if clauses.is_empty() {
+            return Err(self.error_here("expected 'case' or 'default'"));
+        }
+        self.expect_symbol(Symbol::BraceRight, "expected '}'")?;
+        self.leave();
+        Ok(StatementKind::Switch(Box::new(SwitchStatement {
+            attributes,
+            selector,
+            body_attributes,
+            clauses,
+            span: self.span_from(start),
+        })))
+    }
+
+    fn case_selector(&mut self) -> PResult<CaseSelector> {
+        match self.peek() {
+            Some(t) if self.peek_word() == Some("default") => {
+                self.advance();
+                Ok(CaseSelector::Default(t.span))
+            }
+            _ => Ok(CaseSelector::Expression(self.expression()?)),
+        }
+    }
+
+    fn loop_statement(&mut self, attributes: Vec<Attribute>, start: u32) -> PResult<StatementKind> {
+        self.advance();
+        let body_attributes = self.attributes()?;
+        let (body, continuing) = self.loop_body(body_attributes)?;
+        Ok(StatementKind::Loop(Box::new(LoopStatement {
+            attributes,
+            body,
+            continuing,
+            span: self.span_from(start),
+        })))
+    }
+
+    fn for_statement(&mut self, attributes: Vec<Attribute>, start: u32) -> PResult<StatementKind> {
+        let header = self.for_header()?;
+        let body = self.attributed_block()?;
+        Ok(StatementKind::For(Box::new(ForStatement {
+            attributes,
+            initializer: header.0,
+            condition: header.1,
+            update: header.2,
+            body,
+            span: self.span_from(start),
+        })))
+    }
+
+    /// `for (初期化?; 条件?; 更新?)`。`(` は深さに数えない。
+    fn for_header(&mut self) -> PResult<ForHeader> {
+        self.advance();
+        self.expect_symbol(Symbol::ParenLeft, "expected '('")?;
+        let initializer = if self.at_symbol(Symbol::Semicolon) {
+            None
+        } else {
+            Some(Box::new(self.for_part(true)?))
+        };
+        self.expect_symbol(Symbol::Semicolon, "expected ';'")?;
+        let condition = if self.at_symbol(Symbol::Semicolon) {
+            None
+        } else {
+            Some(self.expression()?)
+        };
+        self.expect_symbol(Symbol::Semicolon, "expected ';'")?;
+        let update = if self.at_symbol(Symbol::ParenRight) {
+            None
+        } else {
+            Some(Box::new(self.for_part(false)?))
+        };
+        self.expect_symbol(Symbol::ParenRight, "expected ')'")?;
+        Ok((initializer, condition, update))
+    }
+
+    fn for_part(&mut self, allow_decl: bool) -> PResult<Statement> {
+        let start = self.next_offset();
+        let kind = self.simple_kind(allow_decl)?;
+        Ok(Statement {
+            kind,
+            span: self.span_from(start),
+        })
+    }
+
+    /// `;` を含まない単文。宣言・代入・増減・呼び出し。
+    fn simple_kind(&mut self, allow_decl: bool) -> PResult<StatementKind> {
+        let start = self.next_offset();
+        match self.peek_symbol() {
+            Some(Symbol::Underscore) => {
+                self.advance();
+                let equal = self.expect_symbol(Symbol::Equal, "expected '='")?;
+                let value = self.expression()?;
+                return Ok(StatementKind::Assignment(AssignmentStatement {
+                    target: None,
+                    operator: AssignmentOperator::Assign,
+                    operator_span: equal.span,
+                    value,
+                }));
+            }
+            Some(Symbol::Star | Symbol::And | Symbol::ParenLeft) => {
+                return self.assignment_or_step();
+            }
+            _ => {}
+        }
+        let Some(word) = self.peek_word() else {
+            return Err(self.error_here("expected statement"));
+        };
+        match word {
+            "let" | "var" | "const" if !allow_decl => Err(self.error_here("expected statement")),
+            "let" => {
+                self.advance();
+                let name = self.expect_ident()?;
+                let ty = self.optional_type()?;
+                self.expect_symbol(Symbol::Equal, "expected '='")?;
+                let initializer = self.expression()?;
+                Ok(StatementKind::Let(LetDecl {
+                    name,
+                    ty,
+                    initializer,
+                    span: self.span_from(start),
+                }))
+            }
+            "var" => {
+                self.advance();
+                let template_list = if self.at_symbol(Symbol::TemplateArgsStart) {
+                    Some(self.template_list()?)
+                } else {
+                    None
+                };
+                let name = self.expect_ident()?;
+                let ty = self.optional_type()?;
+                let initializer = self.optional_initializer()?;
+                Ok(StatementKind::Variable(VariableDecl {
+                    attributes: Vec::new(),
+                    template_list,
+                    name,
+                    ty,
+                    initializer,
+                    span: self.span_from(start),
+                }))
+            }
+            "const" => {
+                self.advance();
+                let name = self.expect_ident()?;
+                let ty = self.optional_type()?;
+                self.expect_symbol(Symbol::Equal, "expected '='")?;
+                let initializer = self.expression()?;
+                Ok(StatementKind::Const(ConstDecl {
+                    name,
+                    ty,
+                    initializer,
+                    span: self.span_from(start),
+                }))
+            }
+            _ => {
+                let next = self.tokens.get(self.pos.saturating_add(1)).map(|t| t.kind);
+                if matches!(
+                    next,
+                    Some(TokenKind::Symbol(
+                        Symbol::ParenLeft | Symbol::TemplateArgsStart
+                    ))
+                ) {
+                    let callee = self.template_elaborated_ident()?;
+                    let arguments = self.call_arguments()?;
+                    Ok(StatementKind::Call(CallExpression {
+                        callee,
+                        arguments,
+                        span: self.span_from(start),
+                    }))
+                } else {
+                    self.assignment_or_step()
+                }
+            }
+        }
+    }
+
+    /// 左辺に続く代入演算子か `++`・`--`。
+    fn assignment_or_step(&mut self) -> PResult<StatementKind> {
+        let target = self.lhs_expression()?;
+        let Some(token) = self.peek() else {
+            return Err(self.error_here("expected assignment operator"));
+        };
+        let operator = match token.kind {
+            TokenKind::Symbol(Symbol::PlusPlus) => {
+                self.advance();
+                return Ok(StatementKind::Increment(target));
+            }
+            TokenKind::Symbol(Symbol::MinusMinus) => {
+                self.advance();
+                return Ok(StatementKind::Decrement(target));
+            }
+            TokenKind::Symbol(Symbol::Equal) => AssignmentOperator::Assign,
+            TokenKind::Symbol(Symbol::PlusEqual) => AssignmentOperator::Add,
+            TokenKind::Symbol(Symbol::MinusEqual) => AssignmentOperator::Subtract,
+            TokenKind::Symbol(Symbol::TimesEqual) => AssignmentOperator::Multiply,
+            TokenKind::Symbol(Symbol::DivisionEqual) => AssignmentOperator::Divide,
+            TokenKind::Symbol(Symbol::ModuloEqual) => AssignmentOperator::Modulo,
+            TokenKind::Symbol(Symbol::AndEqual) => AssignmentOperator::And,
+            TokenKind::Symbol(Symbol::OrEqual) => AssignmentOperator::Or,
+            TokenKind::Symbol(Symbol::XorEqual) => AssignmentOperator::Xor,
+            TokenKind::Symbol(Symbol::ShiftLeftAssign) => AssignmentOperator::ShiftLeft,
+            TokenKind::Symbol(Symbol::ShiftRightAssign) => AssignmentOperator::ShiftRight,
+            _ => return Err(self.error_here("expected assignment operator")),
+        };
+        self.advance();
+        let value = self.expression()?;
+        Ok(StatementKind::Assignment(AssignmentStatement {
+            target: Some(target),
+            operator,
+            operator_span: token.span,
+            value,
+        }))
+    }
+
+    /// 代入の左辺。前置の `*`・`&`、識別子か括弧つきの左辺、後置の `[式]`・`.名前`。
+    fn lhs_expression(&mut self) -> PResult<Expression> {
+        let start = self.next_offset();
+        let mut operators = Vec::new();
+        while let Some(token) = self.peek() {
+            let operator = match token.kind {
+                TokenKind::Symbol(Symbol::Star) => UnaryOperator::Indirection,
+                TokenKind::Symbol(Symbol::And) => UnaryOperator::AddressOf,
+                _ => break,
+            };
+            self.advance();
+            operators.push(UnaryOperation {
+                operator,
+                operator_span: token.span,
+            });
+        }
+        let core_start = self.next_offset();
+        let core = match self.peek() {
+            Some(t) if t.kind == TokenKind::Identifier => {
+                self.advance();
+                Expression {
+                    kind: ExpressionKind::Identifier(TemplateElaboratedIdent {
+                        name: Ident { span: t.span },
+                        template_list: None,
+                        span: t.span,
+                    }),
+                    span: t.span,
+                }
+            }
+            Some(t) if t.kind == TokenKind::Symbol(Symbol::ParenLeft) => {
+                self.enter(t)?;
+                self.advance();
+                let inner = self.lhs_expression()?;
+                self.expect_symbol(Symbol::ParenRight, "expected ')'")?;
+                self.leave();
+                Expression {
+                    kind: ExpressionKind::Paren(Box::new(inner)),
+                    span: self.span_from(t.span.offset),
+                }
+            }
+            _ => return Err(self.error_here("unexpected token")),
+        };
+        let operand = self.postfix_from(core_start, core)?;
+        Ok(self.wrap_unary(start, operators, operand))
     }
 
     fn optional_type(&mut self) -> PResult<Option<TypeSpecifier>> {
@@ -1221,7 +1772,7 @@ mod tests {
         assert_eq!(parse(&too).unwrap_err().message(), "nesting too deep");
         let huge = format!("fn f() {}", "{".repeat(100_000));
         assert_eq!(parse(&huge).unwrap_err().message(), "nesting too deep");
-        let mixed = format!("fn f() {{ {} }}", "[".repeat(100_000));
+        let mixed = format!("fn f() {{ _ = a{}", "[a".repeat(100_000));
         assert_eq!(parse(&mixed).unwrap_err().message(), "nesting too deep");
     }
 
@@ -1660,5 +2211,386 @@ mod tests {
             }
         }
         assert!(ok > 50 && bad > 50, "ok={ok} bad={bad}");
+    }
+
+    fn stmts(src: &str) -> Vec<Statement> {
+        let full = format!("fn f() {{ {src} }}");
+        only_fn(&full).body.statements
+    }
+
+    fn kind_names(src: &str) -> Vec<&'static str> {
+        stmts(src)
+            .iter()
+            .map(|s| match &s.kind {
+                StatementKind::Block(_) => "block",
+                StatementKind::Return(_) => "return",
+                StatementKind::If(_) => "if",
+                StatementKind::Switch(_) => "switch",
+                StatementKind::Loop(_) => "loop",
+                StatementKind::For(_) => "for",
+                StatementKind::While(_) => "while",
+                StatementKind::Call(_) => "call",
+                StatementKind::Let(_) => "let",
+                StatementKind::Variable(_) => "var",
+                StatementKind::Const(_) => "const",
+                StatementKind::ConstAssert(_) => "const_assert",
+                StatementKind::Assignment(_) => "assign",
+                StatementKind::Increment(_) => "inc",
+                StatementKind::Decrement(_) => "dec",
+                StatementKind::Break => "break",
+                StatementKind::Continue => "continue",
+                StatementKind::Discard => "discard",
+            })
+            .collect()
+    }
+
+    // TASK-1617: 文の種類ごとに木の種類を確かめる。
+    #[test]
+    fn statement_kinds() {
+        let src = [
+            "return; return 1; let a: i32 = 1; var<function> b: f32; var c = 2;",
+            "const d = 3; const_assert true; f(1); array<i32, 2>(1, 2); x = 1;",
+            "x++; x--; _ = f(); break; continue; discard; { } ;;",
+        ]
+        .join(" ");
+        let src = src.as_str();
+        assert_eq!(
+            kind_names(src),
+            [
+                "return",
+                "return",
+                "let",
+                "var",
+                "var",
+                "const",
+                "const_assert",
+                "call",
+                "call",
+                "assign",
+                "inc",
+                "dec",
+                "assign",
+                "break",
+                "continue",
+                "discard",
+                "block"
+            ]
+        );
+    }
+
+    // TASK-1617: 複合代入 10 種と左辺の形。
+    #[test]
+    fn assignments() {
+        let ops = [
+            ("=", AssignmentOperator::Assign),
+            ("+=", AssignmentOperator::Add),
+            ("-=", AssignmentOperator::Subtract),
+            ("*=", AssignmentOperator::Multiply),
+            ("/=", AssignmentOperator::Divide),
+            ("%=", AssignmentOperator::Modulo),
+            ("&=", AssignmentOperator::And),
+            ("|=", AssignmentOperator::Or),
+            ("^=", AssignmentOperator::Xor),
+            ("<<=", AssignmentOperator::ShiftLeft),
+            (">>=", AssignmentOperator::ShiftRight),
+        ];
+        for (text, op) in ops {
+            let src = format!("a[i].b {text} 2;");
+            let st = stmts(&src);
+            match &st[0].kind {
+                StatementKind::Assignment(a) => {
+                    assert_eq!(a.operator, op, "{text}");
+                    assert!(a.target.is_some());
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+        for lhs in ["*p", "(*p).x", "&a", "*(p)", "((a))[0]", "a.b.c[1][2]"] {
+            let src = format!("{lhs} = 1;");
+            assert_eq!(kind_names(&src), ["assign"], "{lhs}");
+        }
+        match &stmts("_ = 1;")[0].kind {
+            StatementKind::Assignment(a) => assert!(a.target.is_none()),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    // TASK-1617: if・else if・else は鎖を Vec に並べる。
+    #[test]
+    fn if_chain() {
+        let st =
+            stmts("@diagnostic(off, x.y) if a { } else if b { } else if (c) { return; } else { }");
+        match &st[0].kind {
+            StatementKind::If(i) => {
+                assert_eq!(i.attributes.len(), 1);
+                assert_eq!(i.else_ifs.len(), 2);
+                assert!(i.otherwise.is_some());
+                assert_eq!(i.else_ifs[1].body.statements.len(), 1);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    // TASK-1617: 制御文の本体の `{` の前の属性を Block に保持する。
+    #[test]
+    fn control_bodies_accept_attributes() {
+        let src = [
+            "if a @diagnostic(off, x.y) { } else if b @diagnostic(off, x.y) { }",
+            "else @diagnostic(off, x.y) { }",
+            "while a @diagnostic(off, x.y) { } for (;;) @diagnostic(off, x.y) { }",
+            "switch x { case 1, @diagnostic(off, x.y) { } case 2: @diagnostic(off, x.y) { }",
+            "default @diagnostic(off, x.y) { } }",
+        ]
+        .join(" ");
+        let st = stmts(&src);
+        assert_eq!(st.len(), 4);
+        match &st[0].kind {
+            StatementKind::If(i) => {
+                assert_eq!(i.body.attributes.len(), 1);
+                assert_eq!(i.else_ifs[0].body.attributes.len(), 1);
+                assert_eq!(i.otherwise.as_ref().unwrap().attributes.len(), 1);
+            }
+            other => panic!("{other:?}"),
+        }
+        match &st[3].kind {
+            StatementKind::Switch(s) => {
+                assert!(s.clauses.iter().all(|c| c.body.attributes.len() == 1));
+            }
+            other => panic!("{other:?}"),
+        }
+        let bad = "fn f() { if a @diagnostic(off, x.y) return; }";
+        assert!(parse(bad).is_err());
+    }
+
+    // TASK-1617: 通常の文の宣言の範囲は末尾の `;` を含む。
+    #[test]
+    fn local_declaration_span_includes_semicolon() {
+        let src = "let a = 1; var b = 2; const c = 3; const_assert true;";
+        let full = format!("fn f() {{ {src} }}");
+        let base = 9u32;
+        let st = only_fn(&full).body.statements;
+        let spans: Vec<_> = st
+            .iter()
+            .map(|s| match &s.kind {
+                StatementKind::Let(d) => d.span,
+                StatementKind::Variable(d) => d.span,
+                StatementKind::Const(d) => d.span,
+                StatementKind::ConstAssert(d) => d.span,
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        let ends = [10u32, 21, 34, 53];
+        for (sp, e) in spans.iter().zip(ends) {
+            assert_eq!(sp.end(), Some(base + e));
+        }
+    }
+
+    // TASK-1617: switch の節（複数の選択子・default・省略できる `:`・末尾の `,`）。
+    #[test]
+    fn switch_clauses() {
+        let st = stmts(
+            "switch x { case 1, 2, { } case 3: { break; } case default { } default: { } default { } }",
+        );
+        match &st[0].kind {
+            StatementKind::Switch(s) => {
+                assert_eq!(s.clauses.len(), 5);
+                assert_eq!(s.clauses[0].selectors.len(), 2);
+                assert!(matches!(
+                    s.clauses[2].selectors[0],
+                    CaseSelector::Default(_)
+                ));
+                assert!(matches!(
+                    s.clauses[3].selectors[0],
+                    CaseSelector::Default(_)
+                ));
+            }
+            other => panic!("{other:?}"),
+        }
+        let st = stmts("@a switch x @b { default { } }");
+        match &st[0].kind {
+            StatementKind::Switch(s) => {
+                assert_eq!((s.attributes.len(), s.body_attributes.len()), (1, 1));
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    // TASK-1617: loop・continuing・break if。
+    #[test]
+    fn loop_continuing_break_if() {
+        let st = stmts("loop { a(); continuing { b(); break if c; } }");
+        match &st[0].kind {
+            StatementKind::Loop(l) => {
+                assert_eq!(l.body.statements.len(), 1);
+                let c = l.continuing.as_ref().unwrap();
+                assert_eq!(c.body.statements.len(), 1);
+                assert!(c.break_if.is_some());
+            }
+            other => panic!("{other:?}"),
+        }
+        let st = stmts("@a loop @b { break; continuing { } }");
+        match &st[0].kind {
+            StatementKind::Loop(l) => {
+                assert_eq!(l.attributes.len(), 1);
+                assert_eq!(l.body.attributes.len(), 1);
+                assert!(l.continuing.as_ref().unwrap().break_if.is_none());
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    // TASK-1617: for の頭の 3 欄の有無と while。
+    #[test]
+    fn for_and_while() {
+        for (head, init, cond, upd) in [
+            (";;", false, false, false),
+            ("var i = 0; i < 4; i++", true, true, true),
+            ("let i = 0;; i += 1", true, false, true),
+            (";a;f()", false, true, true),
+            ("i = 0;;", true, false, false),
+        ] {
+            let st = stmts(&format!("for ({head}) {{ }}"));
+            match &st[0].kind {
+                StatementKind::For(f) => {
+                    assert_eq!(
+                        (
+                            f.initializer.is_some(),
+                            f.condition.is_some(),
+                            f.update.is_some()
+                        ),
+                        (init, cond, upd),
+                        "{head}"
+                    );
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+        assert_eq!(kind_names("@a while x < 2 { }"), ["while"]);
+    }
+
+    // TASK-1617: 文の誤りの文言と位置。
+    #[test]
+    fn statement_error_positions() {
+        let cases = [
+            ("fn f() { return 1 }", ("expected ';'", 1, 19, 18, 1)),
+            ("fn f() { else {} }", ("unexpected token", 1, 10, 9, 4)),
+            ("fn f() { case 1: {} }", ("unexpected token", 1, 10, 9, 4)),
+            (
+                "fn f() { continuing {} }",
+                ("unexpected token", 1, 10, 9, 10),
+            ),
+            (
+                "fn f() { @a return; }",
+                ("attributes are not allowed here", 1, 13, 12, 6),
+            ),
+            ("fn f() { ; ] }", ("expected statement", 1, 12, 11, 1)),
+            (
+                "fn f() { a }",
+                ("expected assignment operator", 1, 12, 11, 1),
+            ),
+            ("fn f() { _ += 1; }", ("expected '='", 1, 12, 11, 2)),
+            ("fn f() { a<b>; }", ("expected '('", 1, 14, 13, 1)),
+            (
+                "fn f() { switch a { } }",
+                ("expected 'case' or 'default'", 1, 21, 20, 1),
+            ),
+            (
+                "fn f() { loop { continuing {} a(); } }",
+                ("expected '}'", 1, 31, 30, 1),
+            ),
+            (
+                "fn f() { loop { continuing { break if a; b(); } } }",
+                ("expected '}'", 1, 42, 41, 1),
+            ),
+            ("fn f() { break if a; }", ("expected ';'", 1, 16, 15, 2)),
+            (
+                "fn f() { for (a b) { } }",
+                ("expected assignment operator", 1, 17, 16, 1),
+            ),
+            (
+                "fn f() { for (;;a=1;) { } }",
+                ("expected ')'", 1, 20, 19, 1),
+            ),
+            (
+                "fn f() { for (;; let a = 1) { } }",
+                ("expected statement", 1, 18, 17, 3),
+            ),
+            ("fn f() { let a; }", ("expected '='", 1, 15, 14, 1)),
+            ("fn f() { if a { } else }", ("expected '{'", 1, 24, 23, 1)),
+            ("fn f() { x = ", ("expected expression", 1, 14, 13, 0)),
+        ];
+        for (src, want) in cases {
+            assert_eq!(err(src), want, "{src}");
+        }
+        assert_eq!(
+            err("fn f() { loop { "),
+            ("unexpected end of source", 1, 17, 16, 0)
+        );
+        assert_eq!(
+            err("fn f() { loop { continuing { "),
+            ("unexpected end of source", 1, 30, 29, 0)
+        );
+    }
+
+    // TASK-1617: 構文ごとの入れ子の深さ。本体の `{` も 1 と数える。
+    #[test]
+    fn statement_nesting_limit() {
+        let wraps = [
+            ("{ ", " }"),
+            ("if a { ", " }"),
+            ("while a { ", " }"),
+            ("for (;;) { ", " }"),
+            ("loop { ", " }"),
+            ("switch a { default { ", " } }"),
+        ];
+        for (open, close) in wraps {
+            // 各 wrap が使う深さ（`{` の数）。
+            let per = open.matches('{').count();
+            let ok_n = (MAX_NESTING_DEPTH - 1) / per;
+            let src = format!("fn f() {{ {}{}", open.repeat(ok_n), close.repeat(ok_n));
+            let src = format!("{src} }}");
+            assert!(parse(&src).is_ok(), "{open} ok");
+            let bad_n = ok_n + 1;
+            let src = format!("fn f() {{ {}{} }}", open.repeat(bad_n), close.repeat(bad_n));
+            assert_eq!(
+                parse(&src).unwrap_err().message(),
+                "nesting too deep",
+                "{open}"
+            );
+        }
+        let lhs = |n: usize| format!("fn f() {{ {}a{} = 1; }}", "(".repeat(n), ")".repeat(n));
+        assert!(parse(&lhs(MAX_NESTING_DEPTH - 1)).is_ok());
+        assert_eq!(
+            parse(&lhs(MAX_NESTING_DEPTH)).unwrap_err().message(),
+            "nesting too deep"
+        );
+        // 複文と式の括弧を混ぜた上限ちょうどの入力。
+        let mixed = format!(
+            "fn f() {{ {}x = {}1{};{} }}",
+            "{ ".repeat(60),
+            "(".repeat(67),
+            ")".repeat(67),
+            " }".repeat(60)
+        );
+        assert!(parse(&mixed).is_ok());
+        let mixed = mixed.replacen("((", "(((", 1).replacen("))", ")))", 1);
+        assert_eq!(parse(&mixed).unwrap_err().message(), "nesting too deep");
+    }
+
+    // TASK-1617: 長い並びは再帰せず、スタックを使い切らない。
+    #[test]
+    fn long_statement_lists_do_not_overflow_the_stack() {
+        let n = 100_000;
+        let inputs = [
+            format!("fn f() {{ if a {{ }}{} }}", " else if b { }".repeat(n)),
+            format!("fn f() {{ {} }}", "a = 1;".repeat(n)),
+            format!("fn f() {{ switch a {{ {} }} }}", "case 1 { }".repeat(n)),
+        ];
+        for src in &inputs {
+            let unit = parse(src).unwrap();
+            let copy = unit.clone();
+            assert!(unit == copy);
+            assert!(!format!("{unit:?}").is_empty());
+        }
     }
 }
