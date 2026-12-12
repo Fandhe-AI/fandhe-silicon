@@ -11,9 +11,9 @@ private spec 側の記録に従う（ポインタのみ）。
 | `check_render_custom_ports`（`crates/core/src/capability_rule.rs`。`test-support`） | 2 鍵の値の共通の検査 | 下の試験 |
 | `StubCaps`・`StubDevice` の返し（`crates/core/src/stub_device.rs`。`test-support`） | 試験用の device が 2 鍵に値を返す | 下の試験 |
 | `metal_capability_of`（`crates/contract/src/backend_metal.rs`） | Metal が 2 鍵に値を返す分岐 | 下の「Metal の返し（2/4）」 |
-| 試験の module `render_custom_port_tests`（同じファイル） | device に触れない単体試験 | 下の「Metal の返し（2/4）」 |
+| 試験の module `render_custom_port_tests`（`crates/contract/src/backend_metal.rs`） | device に触れない単体試験 | 下の「Metal の返し（2/4）」 |
+| 試験の module `render_custom_port_device_tests`（`crates/contract/src/backend_metal.rs` の `imp` の中） | device の要る試験 | 下の「Metal の device の要る試験（3/4）」 |
 | `crates/core/tests/capability_render_custom_ports.rs` | device に触れない統合テスト | 下の「確かめ方」 |
-| 試験の module `render_custom_port_device_tests`（同じファイルの `imp` の中） | device の要る試験 | 下の「Metal の device の要る試験（3/4）」 |
 | `crates/contract/tests/backend_metal_render_custom_ports.rs` | 公開の口だけから呼ぶ契約テスト | 下の「公開の口だけから呼ぶ契約テスト（3/4）」 |
 
 ## 能力の問合せの鍵と値（1/4）
