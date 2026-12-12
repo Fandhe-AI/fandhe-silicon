@@ -30545,6 +30545,109 @@ mod imp {
         }
     }
 
+    /// 描画先の破棄が Metal の device の上で表から外れ、表が持っていたテクスチャの参照を手放すことを確かめる、
+    /// device に触る試験専用の module（TASK-387 のポインタ）。
+    #[cfg(all(test, feature = "graphics"))]
+    mod texture_destroy_device_tests {
+        use super::*;
+        use fandhe_silicon_core::graphics::{GraphicsOps, PixelFormat};
+
+        /// `Graphics` の device を具体型で作る。具体型の表を引くため、`request_with` を通さず同じ手順で作る。
+        fn new_graphics_device() -> MetalDevice {
+            let device = MTLCreateSystemDefaultDevice().expect("default device");
+            let queue = device.newCommandQueue().expect("queue");
+            let mut created = MetalDevice::new(
+                __backend_next_device_id().expect("id"),
+                take_next(&NEXT_GENERATION).expect("generation"),
+                String::new(),
+                LimitsTable {
+                    max_buffer_bytes: 1 << 20,
+                    max_dispatch_dims: [u32::MAX; 3],
+                    max_texture_size: MAX_TEXTURE_SIZE,
+                },
+                device,
+                queue,
+            );
+            created.graphics_enabled = true;
+            created
+        }
+
+        /// 拒否の文言が `op` の完全一致の操作名（直後が `: `）で始まるか。
+        fn reported_by(msg: &str, op: &str) -> bool {
+            msg.strip_prefix(op)
+                .is_some_and(|rest| rest.starts_with(": "))
+        }
+
+        /// 描画先の表の件数。guard はこの関数の中で落とす。
+        fn target_count(device: &MetalDevice) -> usize {
+            device.lock_targets().map.len()
+        }
+
+        /// 表の項目のテクスチャの参照を 1 つ増やして返す。guard は返す前に落とす。
+        fn target_texture(
+            device: &MetalDevice,
+            id: u64,
+        ) -> Retained<ProtocolObject<dyn MTLTexture>> {
+            let targets = device.lock_targets();
+            targets.map.get(&id).expect("target entry").texture.clone()
+        }
+
+        // TEX-13
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn destroyed_target_leaves_the_table_and_releases_the_texture() {
+            let device = new_graphics_device();
+            let target = device
+                .create_offscreen_target(64, 64, PixelFormat::Rgba8Unorm)
+                .expect("create target");
+            let id = target.__backend_id();
+            let before_len = target_count(&device);
+            let texture = target_texture(&device, id);
+            let before = texture.retainCount();
+
+            device.destroy_offscreen_target(target);
+
+            assert_eq!(target_count(&device), before_len - 1);
+            assert!(!device.lock_targets().map.contains_key(&id));
+            assert_eq!(before - texture.retainCount(), 1);
+        }
+
+        // TEX-13
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn destroyed_target_is_rejected_and_others_stay_usable() {
+            let device = new_graphics_device();
+            let gone = device
+                .create_offscreen_target(64, 64, PixelFormat::Rgba8Unorm)
+                .expect("create target");
+            let kept = device
+                .create_offscreen_target(64, 64, PixelFormat::Rgba8Unorm)
+                .expect("create target");
+            let stale = RenderTargetHandle::__backend_new(
+                gone.__backend_generation(),
+                gone.__backend_id(),
+                device.id,
+            );
+            device.destroy_offscreen_target(gone);
+            let encoders_before = device.lock_render_encoders().map.len();
+
+            let rejected = device.create_render_encoder(&stale);
+
+            match rejected.__backend_rejected().expect("rejected") {
+                ContractError::InvalidArgument(msg) => {
+                    assert!(reported_by(msg, "create_render_encoder"), "{msg}")
+                }
+                other => panic!("{other:?}"),
+            }
+            assert_eq!(rejected.__backend_id(), 0);
+            assert_eq!(device.lock_render_encoders().map.len(), encoders_before);
+
+            let usable = device.create_render_encoder(&kept);
+            assert!(usable.__backend_rejected().is_none());
+            assert!(device.lock_targets().map.contains_key(&kept.__backend_id()));
+        }
+    }
+
     /// 描画のパイプラインの作成の 2 つの口を Metal の device の上で確かめ、表の項目を読む、device に触る試験専用の module
     /// （TASK-842 のポインタ）。実機の回でだけ流す。Metal の API の検証（`MTL_DEBUG_LAYER=1`）を有効にして流すと、検証が
     /// 異常終了させる入力では試験のプロセスごと落ちるので、異常終了の有無も見える。
