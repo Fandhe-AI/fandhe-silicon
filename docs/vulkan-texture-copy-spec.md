@@ -65,3 +65,39 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan --lib texture_co
 cargo test -p fandhe-silicon-contract --all-features --lib texture_copy_location_tests
 cargo test -p fandhe-silicon-contract --features backend-vulkan --test backend_vulkan_unsafe_count
 ```
+
+## device の表を引く照らし（2/4）
+
+### 所在
+
+`crates/contract/src/backend_vulkan/texture.rs` の `resolve_texture_copy`・`TextureTable::contains_issued`・`VulkanDevice::texture_copy_location`。どれも crate 内の可視性で、公開の面には出ない。
+
+### 照らす順と返す値
+
+| 順 | 条件 | 返す値 |
+| -- | ---- | ------ |
+| 1 | device がロストしている | `DeviceLost` |
+| 2 | ハンドルの device の識別子が違う（表は引かない） | `DeviceMismatch` |
+| 3 | 表に無い識別子、または払い出しの世代が違う | `InvalidArgument`（文面に `texture_copy_location`） |
+| 4 | 上を通った | 1/4 の写しの関数の結果 |
+
+表は変えない。ロスト確認（未回収の投入があれば `vkGetFenceStatus`）のほかに Vulkan の関数は呼ばない。
+
+### 試験
+
+`texture_copy_resolve_tests` の 5 本。
+
+| 試験 | 内容 |
+| ---- | ---- |
+| `foreign_device_is_mismatch_without_lookup` | 識別子が違うと `DeviceMismatch` で、表を引かない |
+| `missing_texture_is_invalid_argument` | 表に無いと `InvalidArgument` |
+| `stale_generation_is_invalid_argument` | 世代違い・別の識別子は `InvalidArgument`、表の件数は変わらない |
+| `issued_texture_resolves` | 払い出した識別子・世代・同じ device は通り、表は変わらない |
+| `mismatch_comes_before_lookup` | 別の device で表にも無いときは `DeviceMismatch` |
+
+### 確かめ方
+
+```sh
+cargo test -p fandhe-silicon-contract --features backend-vulkan --lib texture_copy_resolve_tests
+cargo test -p fandhe-silicon-contract --all-features --lib texture_copy_resolve_tests
+```
