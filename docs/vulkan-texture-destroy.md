@@ -85,3 +85,47 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan --test backend_v
 ### 確かめ方
 
 1/4 の確かめ方と同じコマンドで、`-- --list --ignored` が module の 5 本を数える。
+
+## 描画先の破棄のロストの後の device の要る試験（3/4）
+
+### 所在
+
+| 項目 | 事実 | 確かめ方 |
+| ---- | ---- | -------- |
+| 破棄の入口 | `crates/contract/src/backend_vulkan/graphics.rs` の `destroy_offscreen_target`。`RenderTargetHandle` を値で受け、戻り値は無い | `git grep -n "fn destroy_offscreen_target" -- crates/contract/src/backend_vulkan/graphics.rs` |
+| 表 | `Buffers` の欄 `targets`（`TargetTable`）。識別子は 1 から払い出して再利用しない | `git grep -n "struct TargetTable" -- crates/contract/src/backend_vulkan/graphics.rs` |
+| 確保の数 | `Buffers::in_use_allocations()`。描画先 1 件で 1 つ数える | `git grep -n "fn in_use_allocations" -- crates/contract/src/backend_vulkan.rs` |
+| 試験の module | `graphics.rs` の末尾の `target_destroy_lost_device_tests`。cfg は `graphics` と `fault-injection` の両方が有効なとき | `git grep -n "mod target_destroy_lost_device_tests" -- crates/contract/src/backend_vulkan/graphics.rs` |
+
+### 破棄の動き
+
+錠を取り、device の識別子を照らし、払い出しの世代と識別子を照らして、表から外し、view・image・メモリを解放する。
+照らす世代は払い出したときの世代で、device の今の世代は見ない。このため、ロストの後も、ロストの前に作った描画先を解放する。
+別の device の handle と表に無い handle は何もしない。`Result` を返さない。
+
+### ロストのさせ方と観測の方法
+
+ロストは `inject(fault_hooks(), HookFault::DeviceLost(DeviceLostReason::Unknown))` で起こす。
+各試験は `Profile::Graphics` で自分の device を開き、表の件数・`map.contains_key`・`in_use_allocations()` を、作る前・ロストの後・破棄の後に引いて比べる。件数は作る前の値との差で照らす。
+描画先を作れない device（`Unsupported`）では、試験はそこで抜ける。
+
+### 試験
+
+どの試験も `#[ignore = "requires a Vulkan device"]` 付き。
+
+| 試験 | 照らす値 |
+| ---- | -------- |
+| `target_made_before_the_loss_is_released_by_destroy_after_it` | 作った後にロストにし、破棄すると、表の件数と確保の数が 1 ずつ減って作る前に戻り、その識別子が表に無い |
+| `destroying_after_the_loss_twice_changes_nothing` | ロストの後、同じ値の handle で 2 回破棄しても、2 回目は表も確保の数も変えず panic しない。色と深度の組は、ロストの後に 1 つずつ破棄すると 1 ずつ減り、色の識別子が表から消えても深度は残り、両方で作る前に戻る |
+
+### 確かめ方
+
+device のある環境だけで流す。通常の実行（`--ignored` なし）では数えられるだけで、流れない。
+
+```sh
+cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics,fault-injection --lib target_destroy_lost_device_tests -- --ignored
+cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics,fault-injection --lib target_destroy_lost_device_tests -- --list --ignored
+cargo test -p fandhe-silicon-contract --features backend-vulkan --test backend_vulkan_unsafe_count
+```
+
+`-- --list --ignored` は module の 2 本を数える。
