@@ -215,6 +215,18 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 入れ子の上限 | 括弧・呼び出し・添字・`{` は上限を超えた開きを 1 文字で指し、10 万段でも診断で返る。閉じのある入れ子は上限ちょうどを受理し 1 つ上を拒む | 試験 `nesting_limit_points_at_the_opening_token`・`nesting_limit_boundary_with_closers` |
 | 固定の種の入力 | 固定の種で作った断片の並びでパニックせず、拒否は共通の照らしを通り断片が出ない | 試験 `seeded_fragments_never_panic` |
 
+## 契約の crate の feature 越しの試験（11/12）
+
+`crates/contract/tests/wgsl_front.rs` は、契約の crate の feature `wgsl` を有効にしたビルドから core の入口 `parse_source` と写し（`artifact_rejected`・`SyntaxFailure::to_contract_error`）を呼ぶ統合テストで、`crates/contract/Cargo.toml` の `[[test]]`（`required-features = ["wgsl"]`）で宣言する。背後実装の feature の分岐を書かず、device・背後実装・`create_pipeline` を呼ばない。値はすべてリテラルで、背後実装の feature の組を変えた実行が同じリテラルで通ることが結果の一致の証になる。
+
+| 項目 | 事実 | 確かめ方 |
+| ---- | ---- | -------- |
+| 誤りの表 | 7 入力の文言・行・列・offset・長さと `reason` の全文（`<行>:<列>: <文言>`）。2 つの写しの経路が等しく、失敗の種類は初期化失敗 | 試験 `error_table_is_identical_across_feature_sets` |
+| 組ごとの記録 | 表の `reason` と位置を連ねたバイト列の SHA-256 を、有効な背後実装の名前とともに 1 行で出し、リテラルと照らす | 同上（`-- --nocapture`） |
+| 入力の型 | `PipelineInput::Wgsl` の `source` を通した結果が、直接渡した結果と同じ（受理・拒否の各 1 件） | 試験 `pipeline_input_source_matches_direct_call` |
+| 受理 | 指示・宣言・文を含む入力は `Ok` | 試験 `accepts_directives_and_declarations` |
+| 断片を載せない | 診断・`reason`・両方の表示・Debug に入力の語が出ず、文言は 128 バイト以下 | 試験 `messages_never_echo_input` |
+
 ## 確かめ方
 
 ```sh
@@ -234,4 +246,7 @@ cargo test -p fandhe-silicon-core --features wgsl --test wgsl_lexer
 cargo test -p fandhe-silicon-core --features wgsl --test wgsl_decls
 cargo test -p fandhe-silicon-core --features wgsl --test wgsl_exprs_stmts
 cargo test -p fandhe-silicon-core --features wgsl --test wgsl_syntax_errors
+cargo test -p fandhe-silicon-contract --features wgsl --test wgsl_front
+cargo test -p fandhe-silicon-contract --features wgsl,backend-vulkan --test wgsl_front
+cargo test -p fandhe-silicon-contract --features wgsl,backend-cuda --test wgsl_front
 ```
