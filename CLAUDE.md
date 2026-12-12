@@ -348,7 +348,7 @@ fandhe-silicon/
 ├── docs/cuda-ptx-signed-zero-run.md  # CUDA の `Ptx` の経路の -0.0 の追加入力（TASK-981）の所在と本リポの現状・試験（1/2）・完了の条件の確かめ（2/2）
 ├── docs/cuda-submission-state.md  # CUDA の背後実装の投入状態と資源の寿命（TASK-347）の所在と、本リポの現状の事実・投入状態と資源の寿命の device の要る試験（1/2）・完了の条件の確かめ（2/2）
 ├── docs/cuda-cudac-flow.md  # CUDA の背後実装の `CudaC` の入力のフローの投入（TASK-525）の所在と、本リポの現状の事実・`CudaC` の入力のフローの device の要る試験（1/2）・完了の条件の確かめ（2/2）
-├── docs/cuda-native-kernels.md  # CUDA の N のカーネル 4 入口と投入（TASK-952）の所在・入口と束縛・動き・確かめ方・G のカーネル 4 入口（2/4）・出力の形の試験（3/4）
+├── docs/cuda-native-kernels.md  # CUDA の N のカーネル 4 入口と投入（TASK-952）の所在・入口と束縛・動き・確かめ方・G のカーネル 4 入口（2/4）・出力の形の試験（3/4）・完了の条件の確かめ（4/4）
 ├── docs/cuda-cudac-options.md  # CUDA の背後実装のオプション付きの CUDA C（TASK-526）の所在と、本リポの現状の事実・渡す列・キー・拒否の値・試験・確かめ方・段
 ├── docs/cuda-fandhe-ai-kernels.md  # CUDA の文字列リテラルのカーネルの取り出しと実行の試験（TASK-527）の所在・外から渡す入力・取り出しと照らし・試験・出力の行・確かめ方・段
 ├── docs/cuda-multi-dispatch-submit.md  # CUDA で同じカーネルを N 回記録して 1 回で投入する試験（TASK-639）の所在と、本リポの現状の事実・CUDA C のカーネルと CPU の参照（1/4）・N=1 と N=8 の device の要る試験（2/4）・N を増やす device の要る試験（3/4）・完了の条件の確かめ（4/4）
@@ -401,7 +401,7 @@ fandhe-silicon/
 ├── docs/vulkan-query-set.md  # Vulkan の背後実装の問合せの組（TASK-616）の所在と、本リポの現状の事実・作成で照らす順と返す値・タイムスタンプの書き込みと投入の動き・問合せの結果の解決と確かめていない解決先の拒否・device の要る試験（4/5）・完了の条件の確かめ（5/5）
 ├── docs/vulkan-texture-format-query.md  # Vulkan の背後実装のテクスチャの形式の鍵の値（TASK-1322）の所在と、本リポの現状の事実・捕捉と 8 ビット系 15 行の値・8 ビット系 15 鍵の問合せと作成の device の要る試験（4/6）・完了の条件の確かめ（6/6）・16 ビット系 15 形式の行（TASK-1323 の 1/4）・16 ビット系 15 鍵の値の試験（TASK-1323 の 2/4）・完了の条件の確かめ（TASK-1323 の 4/4）・32 ビット系・詰め形式 13 形式の行（TASK-1324 の 2/6）・32 ビット系・詰め形式 13 鍵の値の device に触らない試験（TASK-1324 の 3/6）・32 ビット系・詰め形式 13 鍵の問合せと作成の device の要る試験（TASK-1324 の 4/6）・完了の条件の確かめ（TASK-1324 の 6/6）・BC 系 14 形式の行と機能の有効化（TASK-1326 の 1/4）・BC 系 14 鍵の値の試験（TASK-1326 の 2/4）・完了の条件の確かめ（BC 系）・ETC2・EAC 10 形式と ASTC の LDR 28 鍵の行と機能の有効化（TASK-1327 の 2/6）・ASTC の Hdr 14 鍵の行と機能の有効化（TASK-1327 の 3/6）・ETC2・EAC・ASTC の値の試験（TASK-1327 の 4/6）・完了の条件の確かめ（ETC2・EAC・ASTC）・`R64Uint` の行と機能の有効化（TASK-1325 の 2/6）・`NV12`・`P010` の行と機能の有効化（TASK-1325 の 3/6）・深度・ステンシル 5 形式の行と形式の選び（TASK-1328 の 2/6）・`R64Uint`・`NV12`・`P010` の値の試験（TASK-1325 の 4/6）・完了の条件の確かめ（TASK-1325 の 6/6）・選んだ形式でのテクスチャの作成（TASK-1328 の 3/6）・深度・ステンシルの問合せと作成の試験（TASK-1328 の 4/6）・完了の条件の確かめ（TASK-1328 の 6/6）
 ├── docs/vulkan-texture-create.md  # Vulkan の背後実装のテクスチャの作成（TASK-400）の所在と、本リポの現状の事実・テクスチャの作成と作成の鍵（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）
-├── docs/vulkan-texture-copy-spec.md  # Vulkan の背後実装のコピーの指定の写し（TASK-403）の所在と、本リポの現状の事実・写しの関数と試験（1/4）・device の表を引く照らし（2/4）・device の要る試験（3/4）
+├── docs/vulkan-texture-copy-spec.md  # Vulkan の背後実装のコピーの指定の写し（TASK-403）の所在と、本リポの現状の事実・写しの関数と試験（1/4）・device の表を引く照らし（2/4）・device の要る試験（3/4）・完了の条件の確かめ（4/4）
 ├── docs/vulkan-texture-destroy.md  # Vulkan の背後実装のテクスチャの破棄（TASK-402）の所在と、本リポの現状の事実・テクスチャの破棄と device の要る試験（1/4）・受け付けない handle の破棄と識別子の再利用の device の要る試験（2/4）・描画先の破棄のロストの後の device の要る試験（3/4）
 ├── docs/vulkan-shader-arith.md  # Vulkan の背後実装の f16・16bit storage・float の atomic の加算の有効化（TASK-942）の所在と、本リポの現状の事実・feature と有効にする機能の選び方（1/3）・device の要る試験（2/3）・完了の条件の確かめ（3/3）
 ├── docs/vulkan-offscreen-target-formats.md  # Vulkan の背後実装の `Bgra8Unorm`・`Rgba32Float` の描画先の作成の試験（TASK-395）の所在と、本リポの現状の事実・`Bgra8Unorm` の描画先の作成の試験（2/4）・`Rgba32Float` の描画先の作成の試験と公開の口の 2 形式の試験（3/4）・確かめ方・段

@@ -11,6 +11,7 @@ N・G のカーネルを走らせる口の型・`Device` の読み出し・試�
 | 試験用の device の答え | `crates/core/src/stub_device.rs` |
 | `Device` を包む `CallProbe` の転送 | `crates/contract/src/dispatch_call_probe.rs` |
 | 試験 | `crates/core/tests/native_kernel_stub.rs`・`crates/core/tests/native_kernel_device_default.rs` |
+| CUDA の実装 | `crates/contract/src/backend_cuda.rs`（説明は [cuda-native-kernels.md](cuda-native-kernels.md)） |
 
 ## 型の動き
 

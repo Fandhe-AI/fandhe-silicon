@@ -123,7 +123,7 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan --test backend_v
 device のある環境だけで流す。通常の実行（`--ignored` なし）では数えられるだけで、流れない。
 
 ```sh
-cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics,fault-injection --lib target_destroy_lost_device_tests
+cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics,fault-injection --lib target_destroy_lost_device_tests -- --ignored
 cargo test -p fandhe-silicon-contract --features backend-vulkan,graphics,fault-injection --lib target_destroy_lost_device_tests -- --list --ignored
 cargo test -p fandhe-silicon-contract --features backend-vulkan --test backend_vulkan_unsafe_count
 ```
