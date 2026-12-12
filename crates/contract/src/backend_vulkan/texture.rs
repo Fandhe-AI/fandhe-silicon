@@ -2450,4 +2450,118 @@ mod texture_destroy_device_tests {
         assert_eq!(table_len(&d), len0);
         assert_eq!(allocations(&d), alloc0);
     }
+
+    fn forge(generation: u64, id: u64, device_id: u64) -> TextureHandle {
+        TextureHandle::__backend_new(generation, id, device_id, &desc())
+    }
+
+    fn state(d: &VulkanDevice) -> (usize, usize) {
+        (table_len(d), allocations(d))
+    }
+
+    // TEX-19
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn foreign_and_unknown_texture_destroy_changes_nothing() {
+        let a = open();
+        let b = open();
+        let before_a = state(&a);
+        let before_b = state(&b);
+        let Some(ta) = create(&a) else {
+            return;
+        };
+        let Some(tb) = create(&b) else {
+            a.destroy_texture(ta);
+            return;
+        };
+        let (g_a, id_a, dev_a) = (
+            ta.__backend_generation(),
+            ta.__backend_id(),
+            ta.__backend_device_id(),
+        );
+        let (g_b, id_b, dev_b) = (
+            tb.__backend_generation(),
+            tb.__backend_id(),
+            tb.__backend_device_id(),
+        );
+        assert_eq!(id_a, id_b);
+        assert_ne!(dev_a, dev_b);
+        let after_a = state(&a);
+        let after_b = state(&b);
+
+        let forged = [
+            forge(g_b, id_b, dev_b),
+            forge(g_a, u64::MAX, dev_a),
+            forge(g_a, 0, dev_a),
+            forge(g_a.wrapping_add(1), id_a, dev_a),
+        ];
+        for h in forged {
+            a.destroy_texture(h);
+            assert_eq!(state(&a), after_a);
+            assert!(in_table(&a, id_a));
+            assert_eq!(state(&b), after_b);
+            assert!(in_table(&b, id_b));
+        }
+
+        a.destroy_texture(ta);
+        b.destroy_texture(tb);
+        assert_eq!(state(&a), before_a);
+        assert_eq!(state(&b), before_b);
+    }
+
+    // TEX-19
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn repeated_texture_destroy_changes_nothing() {
+        let d = open();
+        let before = state(&d);
+        let Some(h) = create(&d) else {
+            return;
+        };
+        let (g, id, dev) = (
+            h.__backend_generation(),
+            h.__backend_id(),
+            h.__backend_device_id(),
+        );
+
+        d.destroy_texture(h);
+        assert_eq!(state(&d), before);
+        assert!(!in_table(&d, id));
+
+        d.destroy_texture(forge(g, id, dev));
+        assert_eq!(state(&d), before);
+
+        let Some(h2) = create(&d) else {
+            return;
+        };
+        let id2 = h2.__backend_id();
+        assert_ne!(id2, id);
+        let after_second = state(&d);
+
+        d.destroy_texture(forge(g, id, dev));
+        assert!(in_table(&d, id2));
+        assert_eq!(state(&d), after_second);
+
+        d.destroy_texture(h2);
+        assert_eq!(state(&d), before);
+    }
+
+    // TEX-19
+    #[test]
+    #[ignore = "requires a Vulkan device"]
+    fn texture_ids_are_not_reused_after_destroy() {
+        let d = open();
+        let before = state(&d);
+        let Some(h1) = create(&d) else {
+            return;
+        };
+        let id1 = h1.__backend_id();
+        d.destroy_texture(h1);
+        let Some(h2) = create(&d) else {
+            return;
+        };
+        assert!(h2.__backend_id() > id1);
+        d.destroy_texture(h2);
+        assert_eq!(state(&d), before);
+    }
 }
