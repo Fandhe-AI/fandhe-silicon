@@ -46,10 +46,10 @@ mod unix {
             let a = &args[i];
             let n = i + 1;
             if a == "--" {
-                for t in &args[i + 1..] {
+                for (j, t) in args[i + 1..].iter().enumerate() {
                     let s = t
                         .to_str()
-                        .ok_or_else(|| format!("error: arg {}: not valid UTF-8", n + 1))?;
+                        .ok_or_else(|| format!("error: arg {}: not valid UTF-8", n + 1 + j))?;
                     test_args.push(s.to_string());
                 }
                 break;
@@ -239,6 +239,20 @@ mod unix {
             v.extend(["--", "--lib", "--group"]);
             let a = parse_args(&os(&v)).unwrap();
             assert_eq!(a.test_args, vec!["--lib", "--group"]);
+        }
+
+        #[cfg(unix)]
+        #[test]
+        fn non_utf8_rest_arg_reports_its_own_position() {
+            use std::os::unix::ffi::OsStringExt;
+            let mut v = os(&BASE);
+            v.extend(os(&["--", "ok"]));
+            v.push(OsString::from_vec(vec![0xff, 0xfe]));
+            // BASE は 6 個、"--" が 7、"ok" が 8、不正な引数が 9。
+            assert_eq!(
+                parse_args(&v).err().as_deref(),
+                Some("error: arg 9: not valid UTF-8")
+            );
         }
 
         #[test]
