@@ -115,6 +115,7 @@ extern "C" __global__ void fandhe_native_atomic_add_f32_n(
 
 // G の 4 入口。warp の shuffle と float の atomic の加算の命令を使わず、共有メモリと整数の比較交換で再現する。
 // 印は全体の番号 0 の thread 0 だけが 0x47 を 1 回書く。
+// f16 の積和は f32 の fmaf の後に f16 へ丸めるため、N の fma.rn.f16 と二重丸めでまれに最終ビットがずれうる。
 extern "C" __global__ void fandhe_native_f16_fma_g(
     const unsigned short* a,
     const unsigned short* b,
