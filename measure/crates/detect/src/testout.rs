@@ -67,19 +67,11 @@ enum Phase {
 }
 
 /// `cargo test` の標準出力から試験ごとの結果と塊の終わりを読む。
+/// - 前提: 試験の引数に `--show-output`・`--nocapture` を渡さない。
+/// - 戻り値: 試験ごとの結果。`test result:` で閉じない塊は完走していないものとして残す。
+/// - 同じ鍵が 2 回出たとき、先に `Failed` があればそれを残し、ほかは後の行で上書きする。
 ///
-/// 1 行ずつ `Outside`・`Results`・`Detail` の状態を遷移する。
-/// `Results` では試験の行を記録し、`failures:`・`successes:` の行で `Detail` へ移り、
-/// `test result:` で始まる行で塊を完走として閉じる。
-/// `Detail` では `test result:` で始まる行でだけ塊を閉じ、ほかの行（取り込まれた試験の出力、
-/// `running` の行を含む）は読み捨てる。
-/// `Results` で `test result:` の無いまま `running` の行が来たとき、また出力の終わりで
-/// 閉じていない塊は、完走していない塊として残す。
-/// 同じ鍵が 2 回出たとき、先に `Failed` があればそれを残し、ほかは後の行で上書きする。
-///
-/// 試験の引数に `--show-output`・`--nocapture` を渡さない前提で読む。この前提の下では、
-/// 詳細の本文は失敗した試験があるときにしか出ない。失敗した試験の `FAILED` の行は詳細より前に
-/// 記録されるので、本文の行が何であっても陽性の判定は変わらない。
+/// 状態の遷移と前提の根拠は `docs/detection-d1.md` を参照。
 pub fn parse_tests(stdout: &str) -> ParsedTests {
     let mut out = ParsedTests::default();
     let mut phase = Phase::Outside;
