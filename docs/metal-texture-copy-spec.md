@@ -15,6 +15,9 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 写す関数 | 同ファイルの `texture_copy_location`（`imp` の外。非公開） | 同ファイル |
 | cfg | 型・関数・試験とも `target_os = "macos"` と feature `graphics` の組（`MTLOrigin` が macOS 向けの依存の型のため） | 同ファイル |
 | 試験の module | `backend_metal::texture_copy_location_tests`。device に触らない | 下の「確かめ方」 |
+| 表への照らし | 同ファイルの `resolve_texture_copy`（`imp` の外。非公開。feature `graphics` だけで gate し、macOS 以外でも組める） | 同ファイル |
+| device の口 | 同ファイルの `MetalDevice::texture_copy_location`（`imp` の中。非公開） | 同ファイル |
+| 照らしの試験の module | `backend_metal::texture_copy_resolve_tests`。device に触らない | 下の「確かめ方」 |
 | `unsafe` の個数 | `crates/contract/tests/backend_metal_unsafe_count.rs` の `EXPECTED`（この変更で増減しない） | 同ファイル |
 
 ## コピーの指定の写し（1/4）
@@ -37,3 +40,18 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 - macOS: `cargo test -p fandhe-silicon-contract --lib --features backend-metal,graphics texture_copy_location_tests`
 - Linux: `make darwin-clippy`（試験を含む型検査）
+
+## device の表を引く照らし（2/4）
+
+- `MetalDevice::texture_copy_location` は、コピーの指定を表に照らしてから 1/4 の `texture_copy_location` で写す。Metal の API は呼ばず、表は読むだけで変えない。
+- 照らす順:
+    1. ロストの後は `DeviceLost`。
+    2. テクスチャの device の識別子が自 device と違えば `DeviceMismatch`。表は引かない。
+    3. 表に無ければ `InvalidArgument`。文面は `texture_copy_location:` で始まり、欄の名前 `texture` を含む。
+    4. 通ったときだけ 1/4 の写しと範囲の検査を行う。
+- 試験: `foreign_device_is_a_mismatch_without_looking_up`・`missing_texture_is_invalid_argument_naming_the_operation`・`present_texture_passes`・`foreign_and_missing_is_a_mismatch_first`。
+
+### 確かめ方
+
+- どこでも: `cargo test -p fandhe-silicon-contract --lib --features backend-metal,graphics texture_copy_resolve_tests`
+- Linux: `make darwin-clippy`

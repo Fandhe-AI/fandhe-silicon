@@ -3387,6 +3387,28 @@ fn resolve_render_target(
     })
 }
 
+/// コピーの指定のテクスチャ 1 つを表に照らす（TASK-388）。device の識別子が自 device と違えば `DeviceMismatch`
+/// （`contains` は呼ばない）、表に無ければ操作の名前と欄の名前を載せた `InvalidArgument`。
+#[cfg(feature = "graphics")]
+#[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
+fn resolve_texture_copy(
+    handle_device_id: u64,
+    own_device_id: u64,
+    id: u64,
+    contains: impl FnOnce(u64) -> bool,
+) -> Result<(), ContractError> {
+    if handle_device_id != own_device_id {
+        return Err(ContractError::DeviceMismatch);
+    }
+    if contains(id) {
+        Ok(())
+    } else {
+        Err(ContractError::InvalidArgument(
+            "texture_copy_location: texture is not in this device's table".to_owned(),
+        ))
+    }
+}
+
 /// 色だけを受ける記録先の描画先を照らす。深度の設定を持つ描画先は `InvalidArgument`。
 #[cfg(feature = "graphics")]
 #[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
@@ -6012,6 +6034,61 @@ mod texture_copy_location_tests {
         desc.mip_level_count = 4;
         let other = TextureHandle::__backend_new(7, 9, 5, &desc);
         assert_eq!(first, texture_copy_location(&other, 1, org(1, 2, 3)));
+    }
+}
+
+/// コピーの指定のテクスチャを表に照らす（`resolve_texture_copy`）単体試験（TASK-388）。device に触らない。
+#[cfg(all(test, feature = "graphics"))]
+mod texture_copy_resolve_tests {
+    use super::*;
+    use std::cell::Cell;
+
+    // TEX-20
+    #[test]
+    fn foreign_device_is_a_mismatch_without_looking_up() {
+        let calls = Cell::new(0);
+        let result = resolve_texture_copy(2, 1, 7, |_| {
+            calls.set(calls.get() + 1);
+            true
+        });
+        assert_eq!(result, Err(ContractError::DeviceMismatch));
+        assert_eq!(calls.get(), 0);
+    }
+
+    // TEX-20
+    #[test]
+    fn missing_texture_is_invalid_argument_naming_the_operation() {
+        let result = resolve_texture_copy(1, 1, 9, |_| false);
+        let Err(ContractError::InvalidArgument(m)) = result else {
+            panic!("expected InvalidArgument, got {result:?}");
+        };
+        assert!(m.contains("texture_copy_location"), "{m}");
+        assert!(m.contains("texture"), "{m}");
+    }
+
+    // TEX-20
+    #[test]
+    fn present_texture_passes() {
+        let calls = Cell::new(0);
+        let result = resolve_texture_copy(1, 1, 3, |id| {
+            assert_eq!(id, 3);
+            calls.set(calls.get() + 1);
+            true
+        });
+        assert_eq!(result, Ok(()));
+        assert_eq!(calls.get(), 1);
+    }
+
+    // TEX-20
+    #[test]
+    fn foreign_and_missing_is_a_mismatch_first() {
+        let calls = Cell::new(0);
+        let result = resolve_texture_copy(2, 1, 9, |_| {
+            calls.set(calls.get() + 1);
+            false
+        });
+        assert_eq!(result, Err(ContractError::DeviceMismatch));
+        assert_eq!(calls.get(), 0);
     }
 }
 
@@ -16352,6 +16429,8 @@ mod imp {
         metal_capability_with_ledger, metal_probe_inject, metal_probe_run,
     };
     #[cfg(feature = "graphics")]
+    use super::{MetalCopyLocation, resolve_texture_copy};
+    #[cfg(feature = "graphics")]
     use super::{RenderStage, check_render_inputs};
     #[cfg(feature = "graphics")]
     use super::{TextureKind, TexturePlan, bc_creatable, texture_plan};
@@ -16375,6 +16454,8 @@ mod imp {
     use fandhe_silicon_core::render_target::RenderTargetHandle;
     #[cfg(feature = "graphics")]
     use fandhe_silicon_core::sampler::{SamplerDescriptor, SamplerHandle};
+    #[cfg(feature = "graphics")]
+    use fandhe_silicon_core::texture::TextureCopySpec;
     #[cfg(feature = "graphics")]
     use fandhe_silicon_core::texture::{TextureDescriptor, TextureHandle, TextureOps, TextureView};
     #[cfg(feature = "graphics")]
@@ -22183,6 +22264,25 @@ mod imp {
             &self,
         ) -> MutexGuard<'_, TargetTable<Retained<ProtocolObject<dyn MTLTexture>>>> {
             self.textures.lock().unwrap_or_else(|e| e.into_inner())
+        }
+
+        /// コピーの指定を表に照らしてから Metal の level・slice・原点へ写す（TASK-388）。Metal の API は呼ばない。
+        /// ロストの後は `DeviceLost`、別の device のテクスチャは `DeviceMismatch`、表に無いテクスチャは `InvalidArgument`、
+        /// 範囲の外は `texture_copy_location` の `InvalidArgument`。
+        #[allow(dead_code)]
+        fn texture_copy_location(
+            &self,
+            spec: &TextureCopySpec<&TextureHandle>,
+        ) -> Result<MetalCopyLocation, ContractError> {
+            self.check_not_lost()?;
+            let texture = spec.texture;
+            resolve_texture_copy(
+                texture.__backend_device_id(),
+                self.id,
+                texture.__backend_id(),
+                |id| self.lock_textures().map.contains_key(&id),
+            )?;
+            super::texture_copy_location(texture, spec.mip_level, spec.origin)
         }
 
         /// 計画のとおりの記述子でテクスチャを 1 つ作る。`create_texture` が使う。Metal が作れなかった場合は `None`。
