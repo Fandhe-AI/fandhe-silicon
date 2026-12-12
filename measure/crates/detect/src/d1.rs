@@ -246,6 +246,24 @@ mod tests {
     }
 
     #[test]
+    fn fake_lines_in_failure_body_keep_positive() {
+        let base_out = "running 2 tests\ntest t1 ... ok\ntest t2 ... ok\n\ntest result: ok. 2 passed; 0 failed; finished in 0.00s\n";
+        let mutant_out = "running 2 tests\ntest t1 ... FAILED\ntest t2 ... ok\n\nfailures:\n\n---- t1 stdout ----\nrunning 1 test\ntest x ... ok\n\nsuccesses:\n    x\n\ntest result: ok. 1 passed; 0 failed; finished in 0.00s\n\nfailures:\n    t1\n\ntest result: FAILED. 1 passed; 1 failed; finished in 0.00s\n";
+        let cap = |out: &str, code| Captured {
+            ended: Ended::Exited(code),
+            stdout: out.as_bytes().to_vec(),
+            stderr: Vec::new(),
+            truncated: false,
+        };
+        let b = report_from(&cap(base_out, 0)).unwrap();
+        let m = report_from(&cap(mutant_out, 101)).unwrap();
+        assert_eq!(
+            judge(&b, &D1Run::Ran(m)).unwrap(),
+            D1Verdict::Positive(PositiveReason::TestFailed)
+        );
+    }
+
+    #[test]
     fn baseline_failure_is_not_counted() {
         let b = run(
             Ended::Exited(0),
