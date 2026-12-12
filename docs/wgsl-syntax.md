@@ -109,7 +109,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | ---- | ---- | -------- |
 | 所在 | `ast.rs` の `Expression { kind, span }` と `ExpressionKind`（`Literal`・`Identifier`・`Call`・`Paren`・`Unary`・`Postfix`・`Binary`）。`parser.rs` の `expression` 以下 | `grep -n "pub " crates/core/src/wgsl/ast.rs` |
 | 鎖の形 | 括弧のない鎖は 1 つのノードの `Vec` に並べる。`BinaryExpression { first, rest }`（意味は左結合）・`UnaryExpression { operators, operand }`・`PostfixExpression { base, accessors }`・`CallExpression` の引数。木の深さは括弧・呼び出し・添字・テンプレート引数の入れ子だけで増える | 試験 `precedence_and_associativity`・`unary_and_postfix_sequences`・`long_chains_do_not_overflow_the_stack` |
-| 優先順位 | 前置（`-`・`!`・`~`・`*`・`&`）と後置（`[式]`・`.名前`）が最も強く、続いて `*`・`/`・`%`、`+`・`-`、`<<`・`>>`、比較、`&&`・`\|\|` の順。演算子のない段ではノードを包まない | 試験 `precedence_and_associativity` |
+| 優先順位 | 前置（`-`・`!`・`~`・`*`・`&`）と後置（`[式]`・`.名前`）が最も強く、続いて `*`・`/`・`%`、`+`・`-`、比較、`&&`・`\|\|` の順。`<<`・`>>` は両辺が前置・後置までの式で、`+` などと混ぜるには括弧が要る（`a + b << c`・`a << b * c` は拒否）。演算子のない段ではノードを包まない | 試験 `precedence_and_associativity` |
 | 組み合わせの制限 | `&`・`\|`・`^` は同じ演算子の鎖だけで、他の演算とは括弧なしで混ぜられない。`&&` と `\|\|` も混ぜられない。比較と shift は 1 回まで。制限に反した所では式がそこで終わり、呼び出し元の期待（`expected ';'` など）の誤りがその字句で出る | 試験 `combination_restrictions` |
 | 呼び出しとリテラル | 呼ぶ先は識別子（テンプレート引数つき可）だけ。引数の末尾の `,` は可。`true`・`false` は `Literal::Bool`、数値は `Literal::Number(NumberKind)`（値は評価しない） | 試験 `calls`・`literals` |
 | テンプレート引数 | 字句解析が決めた `TemplateArgsStart` が来たらテンプレート引数の並びとして読み、`LessThan` は比較として読む。戻り読みはしない | 試験 `template_arguments_versus_comparison`・`types_hold_expression_trees` |

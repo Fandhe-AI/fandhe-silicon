@@ -386,6 +386,7 @@ impl<'a> Parser<'a> {
     }
 
     /// `<<`・`>>` 1 回、なければ加減算の鎖。
+    /// WGSL の文法は shift の両辺を単項式に限る（`a + b << c` は括弧が要り、拒否が正しい）。
     fn shift_from(&mut self, start: u32, first: Expression) -> PResult<Expression> {
         let operator = match self.peek_symbol() {
             Some(Symbol::ShiftLeft) => Some(BinaryOperator::ShiftLeft),
@@ -465,7 +466,7 @@ impl<'a> Parser<'a> {
             self.advance();
             operators.push(UnaryOperation {
                 operator,
-                span: token.span,
+                operator_span: token.span,
             });
         }
         let operand = self.singular()?;
@@ -1430,6 +1431,9 @@ mod tests {
             ("expected ';'", 1, 18, 17, 2)
         );
         assert_eq!(err("const x = a << b + c;"), ("expected ';'", 1, 18, 17, 1));
+        // WGSL の文法では shift の両辺は単項式。加減算・乗算と混ぜる形は括弧が要り拒否が正しい。
+        assert_eq!(err("const x = a + b << c;"), ("expected ';'", 1, 17, 16, 2));
+        assert_eq!(err("const x = a << b * c;"), ("expected ';'", 1, 18, 17, 1));
         assert_eq!(
             err("const x = a == b == c;"),
             ("expected ';'", 1, 18, 17, 2)
@@ -1588,7 +1592,7 @@ mod tests {
         assert_eq!(parse(&open_only).unwrap_err().message(), "nesting too deep");
     }
 
-    // TASK-1617: 長い鎖でスタックを使い切らない
+    // TASK-1617: 長い鎖でスタックを使い切らない（5 入力とも入れ子の深さは 0 か 1 なので必ず受理される）
     #[test]
     fn long_chains_do_not_overflow_the_stack() {
         let n = 100_000;
@@ -1600,14 +1604,10 @@ mod tests {
             format!("const x = f(1{});", ",1".repeat(n)),
         ];
         for src in &chains {
-            match parse(src) {
-                Ok(unit) => {
-                    let copy = unit.clone();
-                    assert_eq!(copy, unit);
-                    assert!(!format!("{unit:?}").is_empty());
-                }
-                Err(e) => assert_eq!(e.message(), "nesting too deep"),
-            }
+            let unit = parse(src).unwrap();
+            let copy = unit.clone();
+            assert_eq!(copy, unit);
+            assert!(!format!("{unit:?}").is_empty());
         }
     }
 

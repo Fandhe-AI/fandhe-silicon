@@ -139,10 +139,13 @@ pub struct UnaryOperation {
     /// 演算子。
     pub operator: UnaryOperator,
     /// 演算子の範囲。
-    pub span: Span,
+    pub operator_span: Span,
 }
 
 /// 前置の演算子の並びと被演算子。
+///
+/// 式の範囲は包む `Expression` が持つ。この型と `PostfixExpression`・`BinaryExpression` は範囲を持たず、
+/// 演算子の字句の範囲（`operator_span`）だけを持つ。
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct UnaryExpression {
