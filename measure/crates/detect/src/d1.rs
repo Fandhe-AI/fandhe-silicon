@@ -1,5 +1,6 @@
-//! 基準の run と変異体の run から陽性・陰性・完走しない・型で拒否を返す純粋関数。
+//! 基準の run と変異体の run から陽性・陰性・完走しない・型で拒否を返す関数 `judge` と、作業ツリーで `cargo` を流す `run_tree`・`run_d1`。
 //!
+//! `judge` は純粋関数。`run_tree`・`run_d1` は子プロセスを起動し、作業ツリーを参照する。
 //! `cargo test` の出力の読み取りは `testout`、プロセスの取り込みは `supervise` が持つ。
 
 use std::path::Path;
@@ -169,7 +170,8 @@ impl Default for D1Config {
 
 fn cargo_cmd(tree: &Path, cfg: &D1Config, fixed: &[&str]) -> Command {
     let mut cmd = Command::new(&cfg.cargo);
-    cmd.args(["test", "--locked"])
+    // 作業ツリーごとの出力先を明示する。コマンドラインの指定は環境変数と Cargo 設定の `build.target-dir` に優先する。
+    cmd.args(["test", "--locked", "--target-dir", "target"])
         .args(fixed)
         .args(&cfg.test_args)
         .current_dir(tree)
@@ -179,14 +181,33 @@ fn cargo_cmd(tree: &Path, cfg: &D1Config, fixed: &[&str]) -> Command {
     cmd
 }
 
+/// 出力先を差し替える引数（`--target-dir`・target-dir を含む `--config`）を拒む。
+fn check_target_dir_args(args: &[String]) -> Result<(), D1Error> {
+    let mut after_config = false;
+    for a in args {
+        if a == "--target-dir" || a.starts_with("--target-dir=") {
+            return Err(D1Error::UnsupportedTargetDir);
+        }
+        let config_val = a
+            .strip_prefix("--config=")
+            .or(after_config.then_some(a.as_str()));
+        if config_val.is_some_and(|v| v.contains("target-dir")) {
+            return Err(D1Error::UnsupportedTargetDir);
+        }
+        after_config = a == "--config";
+    }
+    Ok(())
+}
+
 /// 作業ツリーで `cargo test` のビルドと試験を流し、判定の入力を返す。
-/// - 試験の引数が出力の取り込みを壊す形なら、何も起動せず `UnsupportedTestOutput`。
+/// - 試験の引数が出力の取り込みを壊す形なら、何も起動せず `UnsupportedTestOutput`。出力先を差し替える形なら `UnsupportedTargetDir`。
 /// - ビルド（`--no-run`）が終了コード 0 でなければ `D1Run::TypeRejected`。
 /// - ビルドの打ち切り・signal・出力の上限超えは `Err`（型で拒否にしない）。
 /// - ビルドが通れば `--no-fail-fast` で試験を流し、`D1Run::Ran` を返す。
 ///
-/// 作業ツリーごとに別の `target/` を使う（`MAINT-6`）。
+/// 作業ツリーごとに別の `target/` を使う。`--target-dir target` を明示するので、環境変数・Cargo 設定の出力先に左右されない（`MAINT-6`）。
 pub fn run_tree(tree: &Path, cfg: &D1Config) -> Result<D1Run, D1Error> {
+    check_target_dir_args(&cfg.test_args)?;
     let test_cmd = cargo_cmd(tree, cfg, &["--no-fail-fast"]);
     check_test_command(&test_cmd)?;
     let built = supervise(
@@ -208,13 +229,16 @@ pub fn run_tree(tree: &Path, cfg: &D1Config) -> Result<D1Run, D1Error> {
 }
 
 /// 基準の作業ツリーと変異体の作業ツリーを `run_tree` で流し、判定を返す。
-/// 基準が型で拒否されたときは `D1Error::BaselineNotCompleted`。
+/// 基準が型で拒否された、または完走しなかったときは、変異体を流さず `D1Error::BaselineNotCompleted`。
 /// 基準の結果を使い回すときは、呼び手が `run_tree` と `judge` を直に呼ぶ。
 pub fn run_d1(baseline: &Path, mutant: &Path, cfg: &D1Config) -> Result<D1Verdict, D1Error> {
     let b = match run_tree(baseline, cfg)? {
         D1Run::Ran(b) => b,
         D1Run::TypeRejected => return Err(D1Error::BaselineNotCompleted),
     };
+    if !baseline_completed(&b) {
+        return Err(D1Error::BaselineNotCompleted);
+    }
     judge(&b, &run_tree(mutant, cfg)?)
 }
 
@@ -492,6 +516,26 @@ mod tests {
             assert_eq!(
                 run_tree(Path::new("."), &cfg),
                 Err(D1Error::UnsupportedTestOutput)
+            );
+        }
+    }
+
+    #[test]
+    fn target_dir_args_rejected_before_spawn() {
+        for a in [
+            vec!["--target-dir", "x"],
+            vec!["--target-dir=x"],
+            vec!["--config", "build.target-dir=\"x\""],
+            vec!["--config=build.target-dir=\"x\""],
+        ] {
+            let cfg = D1Config {
+                cargo: "/nonexistent/cargo".into(),
+                test_args: a.iter().map(|s| s.to_string()).collect(),
+                ..D1Config::default()
+            };
+            assert_eq!(
+                run_tree(Path::new("."), &cfg),
+                Err(D1Error::UnsupportedTargetDir)
             );
         }
     }

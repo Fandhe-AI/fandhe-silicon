@@ -163,6 +163,7 @@ make measure-verify
 | 場面 | 返し |
 | ---- | ---- |
 | `test_args` が出力の取り込みを壊す形 | 何も起動せず `Err(UnsupportedTestOutput)` |
+| `test_args` が出力先を差し替える形（`--target-dir`・target-dir を含む `--config`） | 何も起動せず `Err(UnsupportedTargetDir)`（出力先は `--target-dir target` で作業ツリーごとに明示する） |
 | ビルドの出力が上限を超えた | `Err(OutputLimit)` |
 | ビルドが `Exited(0)` | 試験へ進む |
 | ビルドが `Exited(0)` 以外 | `Ok(D1Run::TypeRejected)` |
@@ -175,7 +176,8 @@ make measure-verify
 | 場面 | 返し |
 | ---- | ---- |
 | 基準の作業ツリーが `TypeRejected` | `Err(BaselineNotCompleted)` |
-| 基準が `Ran` | 変異体を `run_tree` で流し、`judge` の返し |
+| 基準が `Ran` だが完走していない | 変異体を流さず `Err(BaselineNotCompleted)` |
+| 基準が `Ran` で完走 | 変異体を `run_tree` で流し、`judge` の返し |
 
 ### `is_rebuild_target`
 
