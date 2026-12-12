@@ -67,3 +67,68 @@
 cargo test --manifest-path measure/Cargo.toml --locked -p measure-detect --lib supervise
 make measure-verify
 ```
+
+## 試験の出力の読み取りと陽性の判定（2/5）
+
+### 所在
+
+| ファイル | 内容 |
+| -------- | ---- |
+| `measure/crates/detect/src/testout.rs` | `parse_tests`・`signal_reports`（純粋関数。Unix 以外でも使える） |
+| `measure/crates/detect/src/d1.rs` | `report_from`・`judge`・`to_pair_result`（Unix のみ） |
+
+### 出力の読み取り（`testout`）
+
+- `parse_tests`: 標準出力を読む。`running N tests`（1 件は `running 1 test`）の行で塊を始め、`test result:` の行で塊を閉じる。
+    - 試験の鍵は塊の番号（0 から）と名前の組。同じ名前でも塊が違えば別の鍵になる。名前は最後の ` ... ` で分ける。
+    - 状態の語は `ok`・`FAILED`・`ignored`（`ignored, …` を含む）。ほかの語や状態の無い行は飛ばす。
+    - 1 行ずつ「塊の外・試験の行・詳細」の状態を遷移する。塊の外は `running` の行だけを見る。
+    - 試験の行の状態で `failures:`・`successes:` の行が来たら詳細へ移る。詳細では、`test result:` で始まる行でだけ塊を閉じ、ほかの行（取り込まれた試験の出力、`running` の行を含む）は読み捨てる。同じ件数の対象が続いても、後ろの行は見ない。
+    - 試験の引数に `--show-output`・`--nocapture` を渡さない前提で読む。この前提は `supervise_tests` が実行の前に確かめ、引数、または子へ明示に設定した環境変数 `RUST_TEST_NOCAPTURE` に当たれば `D1Error::UnsupportedTestOutput` で拒み、親から継承する同名の変数は子の環境から除く。この前提の下では、詳細の本文は失敗した試験があるときにしか出ない。失敗した試験の `FAILED` の行は詳細より前に記録されるので、本文の行が何であっても陽性の判定は変わらない。
+    - 試験の行の状態で `test result:` の無いまま `running` の行が来たとき、また出力の終わりで閉じていない塊は、閉じていない塊として残す。
+    - 同じ鍵が 2 回出たとき、先に `FAILED` があればそれを残す。
+    - `complete` は塊ごとに `test result:` で閉じたかを持つ。
+- `signal_reports`: 標準エラーの `process didn't exit successfully` を含む行から、`(signal: N` の番号を出た順に返す。番号が `i32` に読めない行は数えず捨てる。`(exit status: N)` の行は取らない。
+- `report_from`: 取り込んだ出力が上限で切れていれば `D1Error::OutputLimit`。切れていなければ両方を読み、終わり方と合わせて `RunReport` にする。
+
+### 判定（`d1::judge`）
+
+基準の run が次の 4 つをすべて満たさなければ、変異体を見ずに `D1Error::BaselineNotCompleted` を返す。
+
+| 条件 |
+| ---- |
+| 終わり方が `Exited(0)` |
+| signal の報告が無い |
+| 塊が 1 つ以上あり、すべて閉じている |
+| `ok` の試験が 1 件以上ある |
+
+変異体の入力ごとの返しは次のとおり。理由は上から順に最初に当たるものを返す。
+
+| 変異体 | 条件 | 返し |
+| ------ | ---- | ---- |
+| `TypeRejected` | なし | `TypeRejected` |
+| `Ran` | 基準で `FAILED` でない鍵が `FAILED`（基準に無い鍵を含む） | `Positive(TestFailed)` |
+| `Ran` | signal の報告がある、または `Signaled(_)` で終わった | `Positive(Signal)` |
+| `Ran` | `TimedOut` | `Positive(TimedOut)` |
+| `Ran` | 閉じない塊がある、塊の数が基準と違う、または基準で `ok` の鍵が無い | `Positive(Incomplete)` |
+| `Ran` | 上のどれでもなく `Exited(0)` | `Negative` |
+| `Ran` | 上のどれでもなく `Exited(0)` 以外 | `NotCompleted(ExitedWithoutFailure)` |
+
+基準で `ok` の鍵が `ignored` になっただけなら陽性にしない。
+
+### 組の結果への写し（`to_pair_result`）
+
+| 判定 | 返し |
+| ---- | ---- |
+| `Positive(_)` | `Some(PairResult::Positive)` |
+| `Negative` | `Some(PairResult::Negative)` |
+| `NotCompleted(_)` | `Some(PairResult::NotCompleted)` |
+| `TypeRejected` | `None`（`classify` では分母に入らない） |
+
+### 確かめ方
+
+```bash
+cargo test --manifest-path measure/Cargo.toml --locked -p measure-detect --lib testout
+cargo test --manifest-path measure/Cargo.toml --locked -p measure-detect --lib d1
+make measure-verify
+```

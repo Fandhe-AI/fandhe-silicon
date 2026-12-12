@@ -65,6 +65,8 @@ pub enum D1Error {
     OutputRead,
     /// 原型の run が完走しなかった。
     BaselineNotCompleted,
+    /// 試験の出力を取り込めない引数・環境変数が付いていた。
+    UnsupportedTestOutput,
     /// ビルドが時間切れになった。
     BuildTimedOut,
     /// ビルドが異常終了した。
@@ -82,6 +84,7 @@ impl fmt::Display for D1Error {
             Self::OutputLimit => f.write_str("captured output exceeded the limit"),
             Self::OutputRead => f.write_str("failed to read the process output"),
             Self::BaselineNotCompleted => f.write_str("baseline run did not complete"),
+            Self::UnsupportedTestOutput => f.write_str("unsupported test output option"),
             Self::BuildTimedOut => f.write_str("build timed out"),
             Self::BuildAbnormal => f.write_str("build ended abnormally"),
             Self::Detect(e) => write!(f, "detect error: {e}"),
@@ -184,6 +187,41 @@ fn detach_wait(mut child: Child) {
     let _ = thread::Builder::new().spawn(move || {
         let _ = child.wait();
     });
+}
+
+/// 試験の出力を取り込めなくする引数。
+const CAPTURE_ARGS: [&str; 3] = ["--show-output", "--nocapture", "--no-capture"];
+
+/// 試験の出力を取り込めなくする環境変数。
+const CAPTURE_ENV: &str = "RUST_TEST_NOCAPTURE";
+
+/// 試験の run の前に、出力の読み取りが前提とする形を壊す設定が無いか確かめる。
+/// - 引数に `--show-output`・`--nocapture`・`--no-capture` があるか、環境変数 `RUST_TEST_NOCAPTURE` が子へ明示に設定されているとき `UnsupportedTestOutput`。親から継承する分は `supervise_tests` が除去する。
+/// - 試験の本文が標準出力へ集計行と同じ形の行を出す設定を、実行の前に断つ（`docs/detection-d1.md`）。
+pub fn check_test_command(cmd: &Command) -> Result<(), D1Error> {
+    if cmd
+        .get_args()
+        .any(|a| CAPTURE_ARGS.iter().any(|c| a == std::ffi::OsStr::new(c)))
+    {
+        return Err(D1Error::UnsupportedTestOutput);
+    }
+    let set = cmd.get_envs().any(|(k, v)| k == CAPTURE_ENV && v.is_some());
+    if set {
+        return Err(D1Error::UnsupportedTestOutput);
+    }
+    Ok(())
+}
+
+/// 試験の run を `check_test_command` で確かめてから `supervise` で流す。
+/// 親から継承する `RUST_TEST_NOCAPTURE` は子の環境から除く。
+pub fn supervise_tests(
+    mut cmd: Command,
+    timeout: Duration,
+    max_capture: usize,
+) -> Result<Captured, D1Error> {
+    check_test_command(&cmd)?;
+    cmd.env_remove(CAPTURE_ENV);
+    supervise(cmd, timeout, max_capture)
 }
 
 /// 子プロセスを新しいプロセスグループで起動し、終わり方と出力を返す。
@@ -405,6 +443,29 @@ mod tests {
     }
 
     #[test]
+    fn capture_options_are_rejected_before_spawn() {
+        for a in ["--show-output", "--nocapture", "--no-capture"] {
+            let mut c = Command::new("/nonexistent/prog");
+            c.args(["test", "--", a]);
+            assert_eq!(check_test_command(&c), Err(D1Error::UnsupportedTestOutput));
+            assert_eq!(
+                supervise_tests(c, LIMIT, 1024).err(),
+                Some(D1Error::UnsupportedTestOutput)
+            );
+        }
+        let mut c = Command::new("/bin/sh");
+        c.env(CAPTURE_ENV, "1");
+        assert_eq!(check_test_command(&c), Err(D1Error::UnsupportedTestOutput));
+        let mut cleared = Command::new("/bin/sh");
+        cleared.env_clear();
+        assert_eq!(check_test_command(&cleared), Ok(()));
+        let mut ok = Command::new("/bin/sh");
+        ok.args(["test", "--", "--test-threads=1"])
+            .env_remove(CAPTURE_ENV);
+        assert_eq!(check_test_command(&ok), Ok(()));
+    }
+
+    #[test]
     fn spawn_failure() {
         let path = "/nonexistent/secret-program-path";
         let e = supervise(Command::new(path), LIMIT, 1024).unwrap_err();
@@ -434,6 +495,10 @@ mod tests {
             (
                 D1Error::BaselineNotCompleted,
                 "baseline run did not complete",
+            ),
+            (
+                D1Error::UnsupportedTestOutput,
+                "unsupported test output option",
             ),
             (D1Error::BuildTimedOut, "build timed out"),
             (D1Error::BuildAbnormal, "build ended abnormally"),
