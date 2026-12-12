@@ -1,0 +1,62 @@
+# CUDA の dispatch の束縛の用途の検査（TASK-1812）の所在と本リポの現状
+
+TASK-1812 の作業のうち、CUDA の背後実装の `CommandQueue::dispatch_ex`（`dispatch` と `dispatch_checked` から届く経路を含む）が、束縛のバッファの用途を記録の時点に照らす形と、device に触らない試験の所在を置く。
+private spec 側の記録に従う（ポインタのみ）。spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）。
+
+## 記録の所在
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-1812。ポインタのみ）。
+
+## 所在
+
+| 項目 | 事実 | 確かめ方 |
+| ---- | ---- | -------- |
+| 口 | `crates/contract/src/backend_cuda.rs` の `dispatch_ex` | `git grep -n -F "fn dispatch_ex(" -- crates/contract/src/backend_cuda.rs` |
+| 用途の照らし | 同じファイルの `check_binding_usage` | `git grep -n -F "fn check_binding_usage(" -- crates/contract/src/backend_cuda.rs` |
+| 役割 | `UsageRole::StorageBinding` を渡す | `git grep -n -F "UsageRole::StorageBinding" -- crates/contract/src/backend_cuda.rs` |
+| 共通の判定 | core の `validate_usage_for_role` | `git grep -n -F "pub use usage_check::" -- crates/core/src/memory.rs` |
+
+## 束縛の用途の照らし（1/4）
+
+- 契約の束縛はすべて storage の束縛として扱う。確保のときに表へ記録した用途に `STORAGE` が無いバッファの束縛は、記録の時点で `InvalidArgument` で拒む。
+- 判定は表の記録の値で行い、呼び手が渡すハンドルの `usage()` は使わない。
+- 文言に操作の名前 `dispatch_ex` と足りない用途の名前 `STORAGE` を含む。
+- 拒否のときは `Err` を返すだけで、記録先・表・device を変えない。
+
+`dispatch_ex` の照らす順:
+
+| 段 | 照らす内容 | 返す値 |
+| -- | ---------- | ------ |
+| 1 | ロスト（`check_not_lost`） | ロストの失敗 |
+| 2 | 記録先が開いている | `InvalidArgument` |
+| 3 | パイプライン | `DeviceMismatch`・`InvalidArgument` |
+| 4 | 全部の束縛のバッファの表での照らし（別の device・世代違い・表に無い・大きさ） | `DeviceMismatch`・`InvalidArgument` |
+| 5 | 束縛の用途（並びの順。`STORAGE`） | `InvalidArgument` |
+| 6 | `dispatch_dims`（`check_dispatch_dims`） | `InvalidArgument` |
+| 7 | `offset` と定数の合計（`check_dispatch_extents`） | `InvalidArgument` |
+| 8 | slot・空の定数・共有メモリ（`check_dispatch_record`） | `InvalidArgument` |
+| 9 | 能力の要求 | `CapabilityInsufficient` |
+
+## device に触らない試験
+
+`crates/contract/src/backend_cuda.rs` の `tests` module。どの OS でも流れる。
+
+| 試験 | 入力 | 期待 |
+| ---- | ---- | ---- |
+| `binding_usage_without_storage_is_rejected_with_the_operation_and_usage_names` | 空、`UPLOAD \| DOWNLOAD \| UNIFORM`、`STORAGE` 以外の 12 値の各 1 値 | `InvalidArgument`。文言が `dispatch_ex: ` で始まり `STORAGE` を含む |
+| `binding_usage_with_storage_passes` | `STORAGE` を含む 4 通り | 通る |
+| `binding_usage_passes_exactly_for_subsets_containing_storage` | 13 値の全部分集合（8192 通り） | 通るのは `STORAGE` を含むときだけ |
+
+## 確かめ方
+
+```sh
+cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda::tests::binding_usage_
+```
+
+3 件が通る。
+
+## 段
+
+| 段 | 内容 | Issue |
+| -- | ---- | ----- |
+| 1/4 | dispatch の束縛に storage の用途の検査を呼ぶ | #16782 |

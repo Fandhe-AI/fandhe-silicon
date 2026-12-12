@@ -2859,6 +2859,14 @@ fn check_transfer_usage(
     }
 }
 
+/// `dispatch_ex` の束縛のバッファの用途の照らし。device に触らない。
+///
+/// 確保のときの用途の記録に `STORAGE` が無ければ `InvalidArgument`（文言に `dispatch_ex` と足りない用途の名前を含む）。
+/// 契約の束縛はすべて storage の束縛として扱う（TASK-1812 のポインタ）。
+fn check_binding_usage(usage: BufferUsage) -> Result<(), ContractError> {
+    check_transfer_usage("dispatch_ex", usage, UsageRole::StorageBinding)
+}
+
 /// コピーの元・先とクリアの対象の offset と長さの整列を照らす。
 fn check_transfer_alignment(op: &str, offsets: &[u64], size: u64) -> Result<(), ContractError> {
     if offsets
@@ -6486,6 +6494,7 @@ impl CommandQueue for CudaDevice {
     ///
     /// 照らす順は、記録先（開いていなければ `InvalidArgument`）、パイプライン（別の device は `DeviceMismatch`、
     /// 表に無ければ `InvalidArgument`）、束縛の各バッファ（`copy_buffer_to_buffer` と同じ device・世代・表・大きさ）、
+    /// 全部の束縛の照らしの後に並びの順で束縛の用途（確保のときの用途の記録に `STORAGE` が無ければ `InvalidArgument`）、
     /// `dispatch_dims`（`check_dispatch_dims`。0 と `limits().max_dispatch_dims` の超過）、
     /// `offset` と定数の合計（`check_dispatch_extents`）、slot・定数・共有メモリ（`check_dispatch_record`）、最後にパイプラインの印が持つ能力の要求の当て直し
     /// （この device の能力の問合せに当て、最初の不足 1 件を `CapabilityInsufficient` で返す）。拒否は記録先を変えない。定数の bytes は記録の時点に写す。
@@ -6517,12 +6526,14 @@ impl CommandQueue for CudaDevice {
                     ContractError::InvalidArgument("dispatch_ex: unknown pipeline".into())
                 })?
         };
+        let mut usages = Vec::with_capacity(bindings.len());
         let buffer_args = {
             let buffers = self.lock();
             bindings
                 .iter()
                 .map(|binding| {
                     check_transfer_operand(self.transfer_operand(&buffers, binding.buffer))
+                        .inspect(|entry| usages.push(entry.usage))
                         .map(|entry| DispatchBufferArg {
                             slot: binding.slot,
                             buffer: RecordedBuffer {
@@ -6541,6 +6552,9 @@ impl CommandQueue for CudaDevice {
                 })
                 .collect::<Result<Vec<_>, _>>()?
         };
+        for usage in usages {
+            check_binding_usage(usage)?;
+        }
         check_dispatch_dims(dispatch_dims, self.limits.max_dispatch_dims)?;
         let const_lens: Vec<u64> = consts.iter().map(|c| c.bytes.len() as u64).collect();
         check_dispatch_extents(
@@ -6675,6 +6689,60 @@ mod tests {
                 assert!(msg.contains(usage_name), "{msg}");
             }
             other => panic!("unexpected: {other:?}"),
+        }
+    }
+
+    /// 用途に `STORAGE` が無い束縛は、操作名と足りない用途の名前を含む `InvalidArgument` で拒む。
+    #[test]
+    fn binding_usage_without_storage_is_rejected_with_the_operation_and_usage_names() {
+        assert_eq!(ALL_USAGES[0], BufferUsage::STORAGE);
+        let mut cases = vec![
+            BufferUsage::empty(),
+            BufferUsage::UPLOAD | BufferUsage::DOWNLOAD | BufferUsage::UNIFORM,
+        ];
+        cases.extend_from_slice(&ALL_USAGES[1..]);
+        for usage in cases {
+            match check_binding_usage(usage) {
+                Err(ContractError::InvalidArgument(msg)) => {
+                    assert!(msg.starts_with("dispatch_ex: "), "{msg}");
+                    assert!(msg.contains("STORAGE"), "{msg}");
+                }
+                other => panic!("unexpected result for {usage:?}: {other:?}"),
+            }
+        }
+    }
+
+    /// 用途に `STORAGE` を含む束縛は通る。
+    #[test]
+    fn binding_usage_with_storage_passes() {
+        for usage in [
+            BufferUsage::STORAGE,
+            BufferUsage::STORAGE | BufferUsage::UPLOAD | BufferUsage::DOWNLOAD,
+            BufferUsage::STORAGE | BufferUsage::UNIFORM,
+            all_usages_union(),
+        ] {
+            assert!(check_binding_usage(usage).is_ok(), "{usage:?}");
+        }
+    }
+
+    /// 13 値の全部分集合で、通るのは `STORAGE` を含むときだけ。
+    #[test]
+    fn binding_usage_passes_exactly_for_subsets_containing_storage() {
+        for mask in 0u32..(1 << 13) {
+            let usage = ALL_USAGES
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| mask & (1 << i) != 0)
+                .fold(BufferUsage::empty(), |acc, (_, u)| acc | *u);
+            let result = check_binding_usage(usage);
+            if mask & 1 != 0 {
+                assert!(result.is_ok(), "mask {mask:#x}");
+            } else {
+                assert!(
+                    matches!(result, Err(ContractError::InvalidArgument(_))),
+                    "mask {mask:#x}"
+                );
+            }
         }
     }
 
