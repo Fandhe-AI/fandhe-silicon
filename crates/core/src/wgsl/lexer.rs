@@ -2,7 +2,7 @@
 //!
 //! [`tokenize`] はソースを、空白・コメントも含めて隙間なく並ぶ字句の列にする。
 //! 再帰を使わず、offset と長さは検査つきの変換で作るのでパニックしない。
-//! 識別子の Unicode の判定は標準ライブラリの判定による近似である。
+//! 識別子の Unicode の判定は Unicode 16.0 の `XID_Start`・`XID_Continue` の範囲表による。
 
 use super::error::SyntaxError;
 use super::span::Span;
