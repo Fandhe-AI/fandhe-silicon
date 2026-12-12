@@ -31506,6 +31506,90 @@ mod imp {
             let usable = device.create_render_encoder(&later);
             assert!(usable.__backend_rejected().is_none());
         }
+
+        // TEX-13
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn color_and_depth_pair_are_destroyed_one_by_one() {
+            use fandhe_silicon_core::graphics::{CompareFunction, DepthConfig, DepthFormat};
+            let device = new_graphics_device();
+            let (color, depth) = device
+                .create_offscreen_target_with_depth(
+                    64,
+                    64,
+                    PixelFormat::Rgba8Unorm,
+                    DepthConfig {
+                        format: DepthFormat::Depth32Float,
+                        clear_value: 1.0,
+                        compare: CompareFunction::Less,
+                        write_enabled: true,
+                    },
+                )
+                .expect("create color and depth targets");
+            let color_id = color.__backend_id();
+            let depth_id = depth.__backend_id();
+            let stale_color = RenderTargetHandle::__backend_new(
+                color.__backend_generation(),
+                color_id,
+                device.id,
+            );
+            let before_len = target_count(&device);
+            let color_texture = target_texture(&device, color_id);
+            let depth_texture = target_texture(&device, depth_id);
+            let color_before = color_texture.retainCount();
+            let depth_before = depth_texture.retainCount();
+
+            device.destroy_offscreen_target(color);
+
+            assert_eq!(target_count(&device), before_len - 1);
+            assert!(!device.lock_targets().map.contains_key(&color_id));
+            assert!(device.lock_targets().map.contains_key(&depth_id));
+            assert_eq!(color_before - color_texture.retainCount(), 1);
+            assert_eq!(depth_texture.retainCount(), depth_before);
+
+            let encoders_before = device.lock_render_encoders().map.len();
+            let rejected = device.create_render_encoder_with_depth(&stale_color, &depth, [0.0; 4]);
+            match rejected.__backend_rejected().expect("rejected") {
+                ContractError::InvalidArgument(msg) => {
+                    assert!(
+                        reported_by(msg, "create_render_encoder_with_depth"),
+                        "{msg}"
+                    )
+                }
+                other => panic!("{other:?}"),
+            }
+            assert_eq!(rejected.__backend_id(), 0);
+            assert_eq!(device.lock_render_encoders().map.len(), encoders_before);
+
+            device.destroy_offscreen_target(depth);
+
+            assert_eq!(target_count(&device), before_len - 2);
+            assert!(!device.lock_targets().map.contains_key(&depth_id));
+            assert_eq!(depth_before - depth_texture.retainCount(), 1);
+        }
+
+        // TEX-13
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn target_ids_are_not_reused_after_destroy() {
+            let device = new_graphics_device();
+            let first = device
+                .create_offscreen_target(64, 64, PixelFormat::Rgba8Unorm)
+                .expect("create target");
+            let first_id = first.__backend_id();
+            let next_before = target_next_id(&device);
+
+            device.destroy_offscreen_target(first);
+
+            assert_eq!(target_next_id(&device), next_before);
+            let second = device
+                .create_offscreen_target(64, 64, PixelFormat::Rgba8Unorm)
+                .expect("create target");
+            let second_id = second.__backend_id();
+            assert!(second_id > first_id);
+            assert!(!device.lock_targets().map.contains_key(&first_id));
+            assert!(device.lock_targets().map.contains_key(&second_id));
+        }
     }
 
     /// 描画のパイプラインの作成の 2 つの口を Metal の device の上で確かめ、表の項目を読む、device に触る試験専用の module

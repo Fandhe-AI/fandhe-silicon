@@ -39,6 +39,15 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | `foreign_target_handle_changes_nothing` | 識別子が同じ 2 つの device で、別の device の handle を破棄に渡しても、両方の表の件数・項目・テクスチャの参照の数は変わらない。元の device で記録先を作れる |
 | `unknown_and_repeated_destroy_changes_nothing` | 識別子 `u64::MAX`・0、破棄済みの識別子の handle を破棄しても、件数と次に払い出す識別子は変わらない。後から作った描画先の項目とテクスチャの参照の数も変わらず、記録先を作れる |
 
+## 色と深度の組の破棄と識別子の払い出しの試験（3/5）
+
+色と深度は表の別々の項目で、`destroy_offscreen_target` は渡した handle の項目だけを外す。表は識別子を戻さないので、次に払い出す識別子は破棄で変わらない。
+
+| 試験 | 確かめる動き |
+| ---- | ------------ |
+| `color_and_depth_pair_are_destroyed_one_by_one` | 色を破棄すると件数が 1 減って深度は残り、テクスチャの参照は色だけ 1 減る。破棄した色の handle と深度で `create_render_encoder_with_depth` を呼ぶと、`create_render_encoder_with_depth: ` で始まる文言の `InvalidArgument` で拒まれ、識別子は 0、記録先の表の件数は変わらない。深度を破棄するとさらに 1 減り、深度の参照も 1 減る |
+| `target_ids_are_not_reused_after_destroy` | 破棄の前後で次に払い出す識別子は変わらず、後から作った描画先の識別子は前のものより大きい |
+
 ## 確かめ方
 
 device の要る試験は device に触る。宣言の一覧は device を使わずに出せる。
