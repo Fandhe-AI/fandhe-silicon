@@ -13,6 +13,71 @@ struct Params {
   unsigned int pad;
 };
 
+// 16 ビットの浮動小数のビット列と f32 の間を整数演算だけで変換する。G の積和が使う。
+// 16 ビットへの丸めは偶数への丸めで、非正規化数・無限大・NaN・オーバーフローとアンダーフローを扱う。
+static __device__ float fandhe_native_bits16_to_f32(unsigned short h) {
+  unsigned int sign = ((unsigned int)h & 0x8000u) << 16;
+  unsigned int ex = ((unsigned int)h >> 10) & 0x1Fu;
+  unsigned int man = (unsigned int)h & 0x3FFu;
+  unsigned int out;
+  if (ex == 31u) {
+    out = sign | 0x7F800000u | (man << 13);
+    if (man != 0u) {
+      out |= 0x00400000u;
+    }
+  } else if (ex != 0u) {
+    out = sign | ((ex + 112u) << 23) | (man << 13);
+  } else if (man == 0u) {
+    out = sign;
+  } else {
+    unsigned int e = 113u;
+    while ((man & 0x400u) == 0u) {
+      man <<= 1;
+      e -= 1u;
+    }
+    man &= 0x3FFu;
+    out = sign | (e << 23) | (man << 13);
+  }
+  return __uint_as_float(out);
+}
+
+static __device__ unsigned short fandhe_native_f32_to_bits16(float f) {
+  unsigned int x = __float_as_uint(f);
+  unsigned int sign = (x >> 16) & 0x8000u;
+  unsigned int ex = (x >> 23) & 0xFFu;
+  unsigned int man = x & 0x7FFFFFu;
+  int e = (int)ex - 112;
+  unsigned int r;
+  if (ex == 255u) {
+    r = 0x7C00u;
+    if (man != 0u) {
+      r |= 0x200u | (man >> 13);
+    }
+  } else if (e >= 31) {
+    r = 0x7C00u;
+  } else if (e <= 0) {
+    if (e < -10) {
+      r = 0u;
+    } else {
+      unsigned int m = man | 0x800000u;
+      unsigned int shift = (unsigned int)(14 - e);
+      r = m >> shift;
+      unsigned int rem = m & ((1u << shift) - 1u);
+      unsigned int mid = 1u << (shift - 1u);
+      if (rem > mid || (rem == mid && (r & 1u) != 0u)) {
+        r += 1u;
+      }
+    }
+  } else {
+    r = ((unsigned int)e << 10) | (man >> 13);
+    unsigned int rem = man & 0x1FFFu;
+    if (rem > 0x1000u || (rem == 0x1000u && (r & 1u) != 0u)) {
+      r += 1u;
+    }
+  }
+  return (unsigned short)(sign | r);
+}
+
 extern "C" __global__ void fandhe_native_f16_fma_n(
     const unsigned short* a,
     const unsigned short* b,
@@ -129,16 +194,11 @@ extern "C" __global__ void fandhe_native_f16_fma_g(
     marker[0] = 0x47;
   }
   if (i < p.n) {
-    float fa;
-    float fb;
-    float fc;
-    asm("cvt.f32.f16 %0, %1;" : "=f"(fa) : "h"(a[i]));
-    asm("cvt.f32.f16 %0, %1;" : "=f"(fb) : "h"(b[i]));
-    asm("cvt.f32.f16 %0, %1;" : "=f"(fc) : "h"(c[i]));
+    float fa = fandhe_native_bits16_to_f32(a[i]);
+    float fb = fandhe_native_bits16_to_f32(b[i]);
+    float fc = fandhe_native_bits16_to_f32(c[i]);
     float v = fmaf(fa, fb, fc);
-    unsigned short r;
-    asm("cvt.rn.f16.f32 %0, %1;" : "=h"(r) : "f"(v));
-    out[i] = r;
+    out[i] = fandhe_native_f32_to_bits16(v);
   }
 }
 
