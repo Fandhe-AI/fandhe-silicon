@@ -10,6 +10,8 @@ private spec 側の記録に従う（ポインタのみ）。
 | `API_RENDER_PIPELINE_AS_CUSTOM`・`API_RENDER_PASS_AS_CUSTOM`・`CUSTOM_PORT_AVAILABLE`（`crates/core/src/capability.rs`） | 2 つの鍵と返す値 | 下の試験 |
 | `check_render_custom_ports`（`crates/core/src/capability_rule.rs`。`test-support`） | 2 鍵の値の共通の検査 | 下の試験 |
 | `StubCaps`・`StubDevice` の返し（`crates/core/src/stub_device.rs`。`test-support`） | 試験用の device が 2 鍵に値を返す | 下の試験 |
+| `metal_capability_of`（`crates/contract/src/backend_metal.rs`） | Metal が 2 鍵に値を返す分岐 | 下の「Metal の返し（2/4）」 |
+| 試験の module `render_custom_port_tests`（同じファイル） | device に触れない単体試験 | 下の「Metal の返し（2/4）」 |
 | `crates/core/tests/capability_render_custom_ports.rs` | device に触れない統合テスト | 下の「確かめ方」 |
 
 ## 能力の問合せの鍵と値（1/4）
@@ -37,4 +39,22 @@ private spec 側の記録に従う（ポインタのみ）。
 
 ```sh
 cargo test -p fandhe-silicon-core --features test-support --test capability_render_custom_ports
+```
+
+## Metal の返し（2/4）
+
+`metal_capability_of` の `API_DEVICE_AS_CUSTOM`・`API_DEVICE_FROM_CUSTOM` の分岐の隣に、2 鍵のとき `CUSTOM_PORT_AVAILABLE` を返す分岐を置く。表と捕捉の値を読まず、捕捉・probe・プロファイル・feature `graphics` の有無によらない固定の値になる。`metal_capability_with_probe`・`metal_capability_with_ledger`・`query`・`query_ex` はこの関数を通るので、どの経路でも同じ値になる。
+
+| 試験 | 確かめる中身 | cfg |
+| ---- | ------------ | --- |
+| `render_custom_ports_return_the_fixed_value_for_every_capture_and_probe` | 捕捉の値のすべてと probe の 3 通りで、3 つの関数が `CUSTOM_PORT_AVAILABLE` を返す | なし |
+| `render_custom_ports_are_outside_every_key_list_table_probe_and_ledger` | 4 つの鍵の一覧・3 つの表・probe の登録・台帳のどこにも無く、ほかの口の鍵と違う | なし |
+| `render_custom_ports_pass_the_common_check` | `check_render_custom_ports` と `check_custom_ports` が全組で `Ok` | `test-support` |
+| `other_keys_keep_their_values` | custom の 3 鍵・WebGPU の 2 鍵・鍵の一覧の各鍵の値が変わらない | なし |
+| `user_device_finds_its_pipeline_by_handle_ids` | 利用者の device を `as_custom` で戻し、`PipelineHandle` の識別で自分の表を引ける。device の識別が違う handle・表に無い識別は引けない。別の型には `None` | なし |
+| `user_device_finds_its_render_pass_by_encoder_ids` | 同じことを `RenderEncoder` の識別で確かめる | `graphics` |
+
+```sh
+cargo test -p fandhe-silicon-contract --features backend-metal,test-support --lib render_custom_port_tests
+cargo test -p fandhe-silicon-contract --features backend-metal,test-support,graphics --lib render_custom_port_tests
 ```
