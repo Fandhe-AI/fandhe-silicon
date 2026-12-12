@@ -125,7 +125,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | ---- | ---- | -------- |
 | 所在 | `ast.rs` の `Statement`・`StatementKind` ほか、`parser.rs` の `statement` 以下、`entry.rs` の入口と写し | `grep -n "pub " crates/core/src/wgsl/ast.rs crates/core/src/wgsl/entry.rs` |
 | 文の種類 | `StatementKind` は複文・`return`（式は任意）・`if`・`switch`・`loop`・`for`・`while`・呼び出し・`let`・`var`・`const`・`const_assert`・代入・`++`・`--`・`break`・`continue`・`discard`。空の `;` は木に持たない | 試験 `statement_kinds` |
-| 属性 | `if`・`switch`・`loop`・`for`・`while`・複文の前に置ける。ほかの文の前では `attributes are not allowed here`。`switch` と `loop` は本体の `{` の前にも置ける | 試験 `if_chain`・`switch_clauses`・`statement_error_positions` |
+| 属性 | `if`・`switch`・`loop`・`for`・`while`・複文の前に置ける。ほかの文の前では `attributes are not allowed here`。`if`・`else if`・`else`・`while`・`for`・`loop`・`switch` の本体と各節・`continuing` の本体は、`{` の前にも置ける（本体の複文が持つ） | 試験 `if_chain`・`switch_clauses`・`statement_error_positions`・`control_bodies_accept_attributes` |
 | 代入 | `=` と複合代入 10 種（`+=`・`-=`・`*=`・`/=`・`%=`・`&=`・`\|=`・`^=`・`<<=`・`>>=`）。`_ = 式` は `target` が `None`。左辺は前置の `*`・`&`、識別子か括弧つきの左辺、後置の `[式]`・`.名前` | 試験 `assignments` |
 | `if` | `else if` は鎖の長さに依らず `Vec` に並べ、最後の `else` は別に持つ。条件の括弧は任意 | 試験 `if_chain`・`long_statement_lists_do_not_overflow_the_stack` |
 | `switch` | 節は `case` の選択子（`,` 区切り・末尾の `,` 可・`default` も可）か `default`。`:` は省ける。節が 0 個なら `expected 'case' or 'default'` | 試験 `switch_clauses`・`statement_error_positions` |
