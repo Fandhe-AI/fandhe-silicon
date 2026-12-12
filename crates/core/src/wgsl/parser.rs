@@ -311,7 +311,10 @@ impl<'a> Parser<'a> {
                     if stack.is_empty() {
                         break;
                     }
-                    return Err(SyntaxError::new("unexpected token", token.span));
+                    // 括弧の内側では引数の区切りの `,` と `:` を式の一部として読む。
+                    if !matches!(symbol, Symbol::Comma | Symbol::Colon) {
+                        return Err(SyntaxError::new("unexpected token", token.span));
+                    }
                 }
             }
             self.advance();
@@ -883,6 +886,19 @@ mod tests {
             err("const a = (1"),
             ("unexpected end of source", 1, 13, 12, 0)
         );
+    }
+
+    #[test]
+    fn commas_inside_brackets_are_part_of_expression() {
+        for src in [
+            "const x = vec2<f32>(1.0, 2.0);",
+            "const x = f(a, b);",
+            "const y = (a, b);",
+            "const x = a[1,2];",
+            "@a(f(1,2)) fn f() {}",
+        ] {
+            assert!(parse(src).is_ok(), "{src}");
+        }
     }
 
     #[test]
