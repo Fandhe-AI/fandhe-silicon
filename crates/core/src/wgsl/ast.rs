@@ -1,7 +1,7 @@
 //! 翻訳単位の構文木（TASK-1617）。
 //!
 //! 名前・式・型・ブロックはソース上の範囲を持ち、綴りは `text(source)` で引く。
-//! 式と型のテンプレート引数は木にする。ブロックの中身は字句の範囲として持つ。
+//! 式と型のテンプレート引数は木にする。ブロックは中の文を [`Statement`] の列として持つ。
 //! 括弧のない鎖（二項演算・前置・後置）は 1 つのノードの `Vec` に並べ、木の深さを式の長さに比例させない。
 
 use super::lexer::NumberKind;
@@ -435,12 +435,14 @@ pub struct ReturnType {
     pub span: Span,
 }
 
-/// `{` から対応する `}` までの範囲。中の文は木にしない。
+/// `{` から対応する `}` までの範囲と、中の文。
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Block {
     /// ブロックの前に置いた属性。
     pub attributes: Vec<Attribute>,
+    /// 中の文（空の `;` は含まない）。
+    pub statements: Vec<Statement>,
     /// `{` から `}` までの範囲。
     pub span: Span,
 }
@@ -450,6 +452,249 @@ impl Block {
     pub fn text<'a>(&self, source: &'a str) -> Option<&'a str> {
         text_of(self.span, source)
     }
+}
+
+/// 文。範囲と種類を持つ。
+///
+/// ```
+/// use fandhe_silicon_core::wgsl::ast::{Declaration, StatementKind};
+/// use fandhe_silicon_core::wgsl::parse_source;
+/// let unit = parse_source("fn f() { x += 1; return; }").unwrap();
+/// let Declaration::Function(f) = &unit.declarations[0] else { panic!() };
+/// assert!(matches!(f.body.statements[0].kind, StatementKind::Assignment(_)));
+/// assert!(matches!(f.body.statements[1].kind, StatementKind::Return(None)));
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Statement {
+    /// 文の種類。
+    pub kind: StatementKind,
+    /// 先頭の字句から末尾の字句までの範囲。
+    pub span: Span,
+}
+
+/// 文の種類。
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum StatementKind {
+    /// 複文。
+    Block(Block),
+    /// `return`。
+    Return(Option<Expression>),
+    /// `if`。
+    If(Box<IfStatement>),
+    /// `switch`。
+    Switch(Box<SwitchStatement>),
+    /// `loop`。
+    Loop(Box<LoopStatement>),
+    /// `for`。
+    For(Box<ForStatement>),
+    /// `while`。
+    While(Box<WhileStatement>),
+    /// 呼び出し文。
+    Call(CallExpression),
+    /// `let`。
+    Let(LetDecl),
+    /// `var`。
+    Variable(VariableDecl),
+    /// `const`。
+    Const(ConstDecl),
+    /// `const_assert`。
+    ConstAssert(ConstAssertDecl),
+    /// 代入・複合代入・`_ = e`。
+    Assignment(AssignmentStatement),
+    /// `x++`。
+    Increment(Expression),
+    /// `x--`。
+    Decrement(Expression),
+    /// `break`。
+    Break,
+    /// `continue`。
+    Continue,
+    /// `discard`。
+    Discard,
+}
+
+/// `let` の宣言。
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct LetDecl {
+    /// 名前。
+    pub name: Ident,
+    /// 型。
+    pub ty: Option<TypeSpecifier>,
+    /// 初期値。
+    pub initializer: Expression,
+    /// 宣言全体の範囲。
+    pub span: Span,
+}
+
+/// 代入演算子。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum AssignmentOperator {
+    /// `=`
+    Assign,
+    /// `+=`
+    Add,
+    /// `-=`
+    Subtract,
+    /// `*=`
+    Multiply,
+    /// `/=`
+    Divide,
+    /// `%=`
+    Modulo,
+    /// `&=`
+    And,
+    /// `|=`
+    Or,
+    /// `^=`
+    Xor,
+    /// `<<=`
+    ShiftLeft,
+    /// `>>=`
+    ShiftRight,
+}
+
+/// 代入。
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct AssignmentStatement {
+    /// 左辺。`_ = e` のときは `None`。
+    pub target: Option<Expression>,
+    /// 演算子。
+    pub operator: AssignmentOperator,
+    /// 演算子の範囲。
+    pub operator_span: Span,
+    /// 右辺。
+    pub value: Expression,
+}
+
+/// `else if` の節。
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ElseIfClause {
+    /// 条件。
+    pub condition: Expression,
+    /// 本体。
+    pub body: Block,
+    /// `else` から本体の終わりまでの範囲。
+    pub span: Span,
+}
+
+/// `if` 文。`else if` は鎖の長さに依らず `Vec` に並べる。
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct IfStatement {
+    /// `if` の前に置いた属性。
+    pub attributes: Vec<Attribute>,
+    /// 条件。
+    pub condition: Expression,
+    /// 本体。
+    pub body: Block,
+    /// `else if` の節。
+    pub else_ifs: Vec<ElseIfClause>,
+    /// 最後の `else` の本体。
+    pub otherwise: Option<Block>,
+    /// 範囲。
+    pub span: Span,
+}
+
+/// `case` の選択子。
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CaseSelector {
+    /// `default`（範囲）。
+    Default(Span),
+    /// 式。
+    Expression(Expression),
+}
+
+/// `switch` の節。`default:` は選択子が `Default` だけの節。
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SwitchClause {
+    /// 選択子。
+    pub selectors: Vec<CaseSelector>,
+    /// 本体。
+    pub body: Block,
+    /// 範囲。
+    pub span: Span,
+}
+
+/// `switch` 文。
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SwitchStatement {
+    /// `switch` の前に置いた属性。
+    pub attributes: Vec<Attribute>,
+    /// 判定する式。
+    pub selector: Expression,
+    /// `{` の前に置いた属性。
+    pub body_attributes: Vec<Attribute>,
+    /// 節。
+    pub clauses: Vec<SwitchClause>,
+    /// 範囲。
+    pub span: Span,
+}
+
+/// `continuing` の節。
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ContinuingStatement {
+    /// 本体（`break if` を含まない）。
+    pub body: Block,
+    /// 末尾の `break if` の条件。
+    pub break_if: Option<Expression>,
+    /// 範囲。
+    pub span: Span,
+}
+
+/// `loop` 文。
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct LoopStatement {
+    /// `loop` の前に置いた属性。
+    pub attributes: Vec<Attribute>,
+    /// 本体（`continuing` を含まない）。
+    pub body: Block,
+    /// `continuing` の節。
+    pub continuing: Option<Box<ContinuingStatement>>,
+    /// 範囲。
+    pub span: Span,
+}
+
+/// `for` 文。
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ForStatement {
+    /// `for` の前に置いた属性。
+    pub attributes: Vec<Attribute>,
+    /// 初期化。
+    pub initializer: Option<Box<Statement>>,
+    /// 条件。
+    pub condition: Option<Expression>,
+    /// 更新。
+    pub update: Option<Box<Statement>>,
+    /// 本体。
+    pub body: Block,
+    /// 範囲。
+    pub span: Span,
+}
+
+/// `while` 文。
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct WhileStatement {
+    /// `while` の前に置いた属性。
+    pub attributes: Vec<Attribute>,
+    /// 条件。
+    pub condition: Expression,
+    /// 本体。
+    pub body: Block,
+    /// 範囲。
+    pub span: Span,
 }
 
 /// `fn` の宣言。
