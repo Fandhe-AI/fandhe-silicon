@@ -145,3 +145,43 @@ cargo test --manifest-path measure/Cargo.toml --locked -p measure-detect --test 
 cargo test --manifest-path measure/Cargo.toml --locked -p measure-detect --test detect_means_table_cmd
 make measure-verify
 ```
+
+## 完了の条件の確かめ（4/4）
+
+4/4 で記録した。本リポで観測できる事実だけを書く（ポインタ: `docs/spec/05-tasks.md` の TASK-1084）。
+件数は末尾の base で実測した値。
+
+| 成果物 | 本書の節 | 試験 |
+| ------ | -------- | ---- |
+| `means_table` の型と 1 行の JSON | 一覧表の型と 1 行の JSON（1/4） | `measure/crates/detect/src/means_table.rs` の単体試験 |
+| 台帳と読み出し | 測定ごとの台帳と適用範囲の読み出し（2/4） | 同じファイルの単体試験 |
+| 期待との照らし | 期待との照らしとコマンドと境界の入力の試験（3/4） | 同じファイルの単体試験 |
+| 連鎖の試験 | 同上 | `measure/crates/detect/tests/means_table.rs` |
+| `detect-means-table` | 同上 | `measure/crates/detect/tests/detect_means_table_cmd.rs` |
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| 1 | 一覧表の型と JSON の試験が通る | `cargo test --manifest-path measure/Cargo.toml --locked -p measure-detect --lib means_table` | 30 passed; 0 failed; 0 ignored |
+| 2 | 台帳と読み出しの試験が通る | (1) と同じ実行の一部 | `columns_in_splits_kinds_in_column_order`・`columns_in_ignores_other_routes`・`ledger_new_is_empty`・`ledger_push_keeps_order`・`ledger_rejects_duplicate_id_and_keeps_state`・`ledger_applied_columns_is_union`・`ledger_render_json_empty`・`ledger_render_json_two_tables`・`duplicate_measurement_display_is_fixed` がいずれも `ok` |
+| 3 | 期待との照らしの試験が通る | (1) と同じ実行の一部 | `check_matches_all_four_kinds`・`check_reports_kind_mismatch`・`check_not_run_reason_cases`・`check_rejects_duplicate_expectation`・`check_empty_unlisted_and_order`・`expectation_new_rejects_bad_reason` がいずれも `ok` |
+| 4 | 連鎖の試験とコマンドの試験が通り、合成の引数の出力が得られる | 同じ形に `--test means_table`、`--test detect_means_table_cmd`、`cargo run --manifest-path measure/Cargo.toml --locked -p measure-detect --bin detect-means-table -- --id m-a --cell metal:d1:applied:2 --cell vulkan:d2:not-applicable --cell cuda:d6:not-run:r-x:3 --cell interop:reach:not-applied` | `--test means_table` は 5 passed、`--test detect_means_table_cmd` は 9 passed（いずれも 0 failed; 0 ignored）。出力は 1 行の JSON で、`"id":"m-a"`、セル 40 個、`state` は `applied` 1・`not-applicable` 1・`not-run` 1・`not-applied` 37、終了コード 0 |
+| 5 | 既存の module・試験が変わっていない | 1/4〜3/4 の各 squash で `git diff --name-only <squash>^ <squash> -- <classify・rate・route・harmless・false_positive・aggregate・report の各 .rs と tests の counting・aggregation・detect_bounds_cmd・detect_aggregate_cmd>` | 3 件の squash とも差のファイルは 0 |
+| 6 | 依存 0・unsafe 0・lock の差が無い | `measure/crates/detect/Cargo.toml` の依存の欄、`grep -rc unsafe measure/crates/detect`、`make deps-check`、1/4〜3/4 の各 squash の `git diff --name-only <squash>^ <squash> -- measure/Cargo.toml measure/Cargo.lock measure/deps-approved.toml Cargo.toml Cargo.lock deps-approved.toml` | `[dependencies]` は空で `[dev-dependencies]` なし。`unsafe` の件数はすべてのファイルで 0。`make deps-check` の終了コードは 0。3 件の squash とも差のファイルは 0 |
+| 7 | ファイル・環境変数を使わない | `grep -rn 'env::var\|std::env\|std::fs' measure/crates/detect/src/means_table.rs`、`grep -n 'std::env' measure/crates/detect/src/bin/detect-means-table.rs` | 前者は 0 件。後者のヒットは 177 行目の `std::env::args_os()` の 1 件 |
+| 8 | CI で流れる場所 | `make measure-verify`（CI の `deny` ジョブが呼ぶ）、`gh run view 49039618884 --json conclusion,headSha` | `measure-detect` の lib 164 passed、`tests/means_table.rs` 5 passed、`tests/detect_means_table_cmd.rs` 9 passed（いずれも 0 failed; 0 ignored）。終了コードは 0。main の push の CI の run `49039618884` は commit `020eeab2` で `conclusion` が `success` |
+
+### 1/4〜3/4 の対応
+
+| 段 | PR | commit |
+| -- | -- | ------ |
+| 1/4 | #22217 | `75482b60` |
+| 2/4 | #22218 | `c173cf23` |
+| 3/4 | #22219 | `020eeab2` |
+
+### 再実行の契機
+
+- `measure/crates/detect/src/` の各ファイルまたは `measure/crates/detect/tests/` を変えたとき
+- `measure/Cargo.toml` または `measure/Cargo.lock` を変えたとき
+
+確かめた base は `020eeab2`、`docs/spec` の gitlink は `48cbc93f`。
+完了の条件の正は private spec 側の記録に従う（ポインタのみ。`docs/spec/05-tasks.md` の TASK-1084）。
