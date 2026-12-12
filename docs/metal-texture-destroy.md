@@ -30,6 +30,15 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | `destroyed_target_leaves_the_table_and_releases_the_texture` | 64×64・`Rgba8Unorm` の描画先を破棄すると、表の件数が 1 減り、識別子が表から消え、テクスチャの参照が 1 減る |
 | `destroyed_target_is_rejected_and_others_stay_usable` | 破棄した描画先の handle で `create_render_encoder` を呼ぶと、`create_render_encoder: ` で始まる文言の `InvalidArgument` で拒まれ、識別子は 0、記録先の表の件数は変わらない。残した描画先では通る |
 
+## 受け付けない handle の破棄の試験（2/5）
+
+`destroy_offscreen_target` は、handle の device の識別子が自分のものと違えば何もしない。同じでも、表に無い識別子なら何も外さない。どちらも panic しない。
+
+| 試験 | 確かめる動き |
+| ---- | ------------ |
+| `foreign_target_handle_changes_nothing` | 識別子が同じ 2 つの device で、別の device の handle を破棄に渡しても、両方の表の件数・項目・テクスチャの参照の数は変わらない。元の device で記録先を作れる |
+| `unknown_and_repeated_destroy_changes_nothing` | 識別子 `u64::MAX`・0、破棄済みの識別子の handle を破棄しても、件数と次に払い出す識別子は変わらない。後から作った描画先の項目とテクスチャの参照の数も変わらず、記録先を作れる |
+
 ## 確かめ方
 
 device の要る試験は device に触る。宣言の一覧は device を使わずに出せる。
