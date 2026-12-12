@@ -89,9 +89,10 @@ use std::sync::{Mutex, MutexGuard};
 
 use fandhe_silicon_core::capability::Capabilities;
 use fandhe_silicon_core::capability::{
-    API_DEVICE_AS_CUSTOM, API_DEVICE_FROM_CUSTOM, API_INSTANCE_FROM_CORE, BackendKind,
-    CORE_PORT_UNSUPPORTED, CUSTOM_PORT_AVAILABLE, CapabilityEvidence, CapabilityLevel,
-    CapabilityQuery, FeatureId, WEBGPU_DEVICE_PORT, WEBGPU_HANDLE_PORT, WEBGPU_PORT_UNSUPPORTED,
+    API_DEVICE_AS_CUSTOM, API_DEVICE_FROM_CUSTOM, API_INSTANCE_FROM_CORE,
+    API_RENDER_PASS_AS_CUSTOM, API_RENDER_PIPELINE_AS_CUSTOM, BackendKind, CORE_PORT_UNSUPPORTED,
+    CUSTOM_PORT_AVAILABLE, CapabilityEvidence, CapabilityLevel, CapabilityQuery, FeatureId,
+    WEBGPU_DEVICE_PORT, WEBGPU_HANDLE_PORT, WEBGPU_PORT_UNSUPPORTED,
 };
 use fandhe_silicon_core::capability_requirement::{
     Requirement, check_requirements, merge_requirements,
@@ -7982,6 +7983,8 @@ static METAL_SURFACE_TABLE: [FeatureRow<MetalRule>; 1] = [FeatureRow {
 /// 表を引かずに捕捉の値によらず `WEBGPU_PORT_UNSUPPORTED` を返す。
 /// custom の 3 つの鍵（TASK-2929）も鍵の一覧の外にあり、device の 2 つの鍵に `CUSTOM_PORT_AVAILABLE`、
 /// `API_INSTANCE_FROM_CORE` に `CORE_PORT_UNSUPPORTED` を、表を引かずに返す。
+/// 描画パイプラインと描画パスの 2 つの鍵（TASK-867）も鍵の一覧の外にあり、捕捉の値・probe によらず
+/// `CUSTOM_PORT_AVAILABLE` を、表を引かずに返す。`check_render_custom_ports` がこの値を確かめる。
 /// ネイティブの物を受け渡す 5 つの鍵（TASK-198）も鍵の一覧の外にあり、捕捉の値・probe によらない。
 /// instance の 2 つの鍵には `NATIVE_PORT_NO_API`、device の 3 つの鍵には feature `native-handles`
 /// （テクスチャを取り込む鍵は `graphics` も）が有効なら `NATIVE_PORT_AVAILABLE`、でなければ
@@ -7996,6 +7999,9 @@ fn metal_capability_of(
         return WEBGPU_PORT_UNSUPPORTED;
     }
     if feature == API_DEVICE_AS_CUSTOM || feature == API_DEVICE_FROM_CUSTOM {
+        return CUSTOM_PORT_AVAILABLE;
+    }
+    if feature == API_RENDER_PIPELINE_AS_CUSTOM || feature == API_RENDER_PASS_AS_CUSTOM {
         return CUSTOM_PORT_AVAILABLE;
     }
     if feature == API_INSTANCE_FROM_CORE {
@@ -9667,6 +9673,464 @@ mod custom_port_tests {
             let expected = UNLISTED_FEATURE_QUERY;
             assert_eq!(metal_capability_of(s, create), expected, "{s:?}");
         }
+    }
+}
+
+/// 描画パイプラインと描画パスの `as_custom` の 2 つの行の鍵の値の試験（TASK-867。どの OS でも流れる）。
+#[cfg(test)]
+mod render_custom_port_tests {
+    use super::vulkan_only_feature_tests::captures;
+    use super::*;
+    use fandhe_silicon_core::capability::{
+        API_DEVICE_CREATE_TEXTURE, API_RENDER_PASS_AS_CUSTOM, API_RENDER_PIPELINE_AS_CUSTOM,
+        KeyList, LimitsTable,
+    };
+    use fandhe_silicon_core::device::{Device, DeviceDiagnostics, DeviceOwnership, as_custom};
+    use fandhe_silicon_core::execution::{
+        Binding, CommandEncoder, CommandQueue, ConstantBinding, PipelineHandle, ThreadgroupMemory,
+    };
+    #[cfg(feature = "graphics")]
+    use fandhe_silicon_core::graphics::RenderEncoder;
+    use fandhe_silicon_core::memory::{BufferHandle, MemoryOps};
+
+    const ROWS: [(FeatureId, CapabilityQuery); 2] = [
+        (API_RENDER_PIPELINE_AS_CUSTOM, CUSTOM_PORT_AVAILABLE),
+        (API_RENDER_PASS_AS_CUSTOM, CUSTOM_PORT_AVAILABLE),
+    ];
+
+    static LIMITS: LimitsTable = LimitsTable {
+        max_buffer_bytes: 0,
+        max_dispatch_dims: [0; 3],
+        max_texture_size: 0,
+    };
+
+    static OWNERSHIP: DeviceOwnership = DeviceOwnership::ProductIndependent;
+
+    /// probe の結果 3 通り: なし・全通過・全不通過。
+    fn probes() -> [Option<MetalProbeSnapshot>; 3] {
+        [
+            None,
+            Some(MetalProbeSnapshot {
+                passed: [true; METAL_PROBE_COUNT],
+            }),
+            Some(MetalProbeSnapshot {
+                passed: [false; METAL_PROBE_COUNT],
+            }),
+        ]
+    }
+
+    /// 捕捉の値は `captures()` の 11 個と、それぞれの BC 圧縮ありの変種。
+    fn all_captures() -> Vec<Option<MetalCapabilitySnapshot>> {
+        let mut all = captures();
+        let variants: Vec<_> = all
+            .iter()
+            .flatten()
+            .map(|s| MetalCapabilitySnapshot {
+                bc_texture_compression: true,
+                ..*s
+            })
+            .map(Some)
+            .collect();
+        all.extend(variants);
+        all
+    }
+
+    // TASK-867 のポインタ。
+    #[test]
+    fn render_custom_ports_return_the_fixed_value_for_every_capture_and_probe() {
+        for s in all_captures() {
+            for (key, expected) in ROWS {
+                assert_eq!(metal_capability_of(s.as_ref(), key), expected, "{key:?}");
+                for p in probes() {
+                    assert_eq!(
+                        metal_capability_with_probe(s.as_ref(), p.as_ref(), key),
+                        expected,
+                        "{key:?} {s:?} {p:?}"
+                    );
+                    assert_eq!(
+                        metal_capability_with_ledger(s.as_ref(), p.as_ref(), key),
+                        expected,
+                        "{key:?} {s:?} {p:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    // TASK-867 のポインタ。
+    #[test]
+    fn render_custom_ports_are_outside_every_key_list_table_probe_and_ledger() {
+        for (key, _) in ROWS {
+            for list in [
+                KeyList::Features,
+                KeyList::Downlevel,
+                KeyList::Limits,
+                KeyList::TextureFormats,
+            ] {
+                assert!(!list.keys().contains(&key), "{key:?} {list:?}");
+            }
+            assert!(find_row(&METAL_FEATURE_TABLE, key).is_none(), "{key:?}");
+            assert!(
+                find_row(&METAL_TEXTURE_FORMAT_TABLE, key).is_none(),
+                "{key:?}"
+            );
+            assert!(find_row(&METAL_SURFACE_TABLE, key).is_none(), "{key:?}");
+            assert!(
+                METAL_PROBE_TABLE.iter().all(|row| row.feature != key),
+                "{key:?}"
+            );
+            assert!(
+                METAL_LEDGER_TABLE.iter().all(|row| row.feature != key),
+                "{key:?}"
+            );
+            for other in [
+                API_DEVICE_AS_CUSTOM,
+                API_DEVICE_FROM_CUSTOM,
+                API_INSTANCE_FROM_CORE,
+                WEBGPU_DEVICE_PORT,
+                WEBGPU_HANDLE_PORT,
+            ] {
+                assert_ne!(key, other);
+            }
+        }
+        assert_ne!(ROWS[0].0, ROWS[1].0);
+    }
+
+    // TASK-867 のポインタ。
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn render_custom_ports_pass_the_common_check() {
+        use fandhe_silicon_core::capability_rule::{
+            check_custom_ports, check_query, check_render_custom_ports,
+        };
+
+        /// 捕捉の値と probe の結果を固定して台帳つきの `query_ex` を返す、device に触らない口。
+        struct Captured(Option<MetalCapabilitySnapshot>, Option<MetalProbeSnapshot>);
+
+        impl Capabilities for Captured {
+            fn query(&self, f: FeatureId) -> CapabilityLevel {
+                self.query_ex(f).level
+            }
+            fn limits(&self) -> &LimitsTable {
+                &LIMITS
+            }
+            fn query_ex(&self, f: FeatureId) -> CapabilityQuery {
+                metal_capability_with_ledger(self.0.as_ref(), self.1.as_ref(), f)
+            }
+        }
+
+        for s in all_captures() {
+            for p in probes() {
+                let device = Captured(s, p);
+                assert_eq!(check_render_custom_ports(&device), Ok(()), "{s:?} {p:?}");
+                assert_eq!(check_custom_ports(&device), Ok(()), "{s:?} {p:?}");
+                for (key, expected) in ROWS {
+                    assert_eq!(check_query(key, device.query_ex(key)), Ok(()));
+                    assert_eq!(device.query_ex(key), expected);
+                }
+            }
+        }
+    }
+
+    // TASK-867 のポインタ。
+    #[test]
+    fn other_keys_keep_their_values() {
+        for s in all_captures() {
+            let s = s.as_ref();
+            for key in [API_DEVICE_AS_CUSTOM, API_DEVICE_FROM_CUSTOM] {
+                assert_eq!(metal_capability_of(s, key), CUSTOM_PORT_AVAILABLE);
+            }
+            assert_eq!(
+                metal_capability_of(s, API_INSTANCE_FROM_CORE),
+                CORE_PORT_UNSUPPORTED
+            );
+            for key in [WEBGPU_DEVICE_PORT, WEBGPU_HANDLE_PORT] {
+                assert_eq!(metal_capability_of(s, key), WEBGPU_PORT_UNSUPPORTED);
+            }
+            for list in [
+                KeyList::Features,
+                KeyList::Downlevel,
+                KeyList::Limits,
+                KeyList::TextureFormats,
+            ] {
+                for &key in list.keys() {
+                    if key == API_DEVICE_CREATE_TEXTURE {
+                        continue;
+                    }
+                    let table: &[FeatureRow<MetalRule>] =
+                        if find_row(&METAL_FEATURE_TABLE, key).is_some() {
+                            &METAL_FEATURE_TABLE
+                        } else if find_row(&METAL_TEXTURE_FORMAT_TABLE, key).is_some() {
+                            &METAL_TEXTURE_FORMAT_TABLE
+                        } else {
+                            &METAL_SURFACE_TABLE
+                        };
+                    assert_eq!(
+                        metal_capability_of(s, key),
+                        query_from_table(table, key, |r| metal_evaluate(r, s)),
+                        "{key:?} {s:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// 記憶域を持たない最小のメモリ操作。
+    struct UserMemory;
+
+    impl MemoryOps for UserMemory {
+        fn copy_buffer_to_buffer(
+            &self,
+            _: &mut CommandEncoder,
+            _: &BufferHandle,
+            _: u64,
+            _: &BufferHandle,
+            _: u64,
+            _: u64,
+        ) -> Result<(), ContractError> {
+            Ok(())
+        }
+
+        fn clear_buffer(
+            &self,
+            _: &mut CommandEncoder,
+            _: &BufferHandle,
+            _: u64,
+            _: u64,
+        ) -> Result<(), ContractError> {
+            Ok(())
+        }
+
+        fn allocate(
+            &self,
+            byte_len: u64,
+            usage: BufferUsage,
+        ) -> Result<BufferHandle, ContractError> {
+            Ok(BufferHandle::__backend_new(0, 1, 1, byte_len, usage))
+        }
+
+        fn upload(&self, _: &BufferHandle, _: u64, _: &[u8]) -> Result<(), ContractError> {
+            Ok(())
+        }
+
+        #[cfg(feature = "native-blocking-wait")]
+        fn download_blocking(
+            &self,
+            _: &BufferHandle,
+            _: u64,
+            _: u64,
+        ) -> Result<Vec<u8>, ContractError> {
+            Ok(Vec::new())
+        }
+
+        fn download_async(
+            &self,
+            _: &BufferHandle,
+            _: u64,
+            _: u64,
+            callback: Box<dyn FnOnce(Result<Vec<u8>, ContractError>) + Send>,
+        ) {
+            callback(Ok(Vec::new()));
+        }
+
+        fn free(&self, _: BufferHandle) {}
+    }
+
+    /// 何も投入しない最小の投入の窓口。
+    struct UserQueue;
+
+    impl CommandQueue for UserQueue {
+        fn dispatch_ex(
+            &self,
+            _: &mut CommandEncoder,
+            _: &PipelineHandle,
+            _: &[Binding<'_>],
+            _: &[ConstantBinding<'_>],
+            _: [u32; 3],
+            _: [u32; 3],
+            _: &[ThreadgroupMemory],
+        ) -> Result<(), ContractError> {
+            Err(ContractError::Unsupported {
+                op: "dispatch_ex",
+                backend: BackendKind::Metal,
+            })
+        }
+
+        fn create_encoder(&self) -> CommandEncoder {
+            CommandEncoder::__backend_new(1, None)
+        }
+
+        fn submit(
+            &self,
+            _: CommandEncoder,
+            _: &[ImportedSemaphoreHandle],
+        ) -> Result<SubmitToken, ContractError> {
+            Ok(SubmitToken::__backend_new(1, 1, 1))
+        }
+
+        fn submit_many(
+            &self,
+            _: Vec<CommandEncoder>,
+            _: &[SubmitToken],
+            _: &[ImportedSemaphoreHandle],
+        ) -> Result<SubmitToken, ContractError> {
+            Ok(SubmitToken::__backend_new(1, 1, 1))
+        }
+
+        fn poll(&self, _: SubmitToken) -> CompletionState {
+            CompletionState::Complete
+        }
+
+        fn on_complete(
+            &self,
+            token: SubmitToken,
+            callback: Box<dyn FnOnce(CompletionState) + Send>,
+        ) {
+            callback(self.poll(token));
+        }
+
+        #[cfg(feature = "native-blocking-wait")]
+        fn wait_blocking(
+            &self,
+            _: SubmitToken,
+            _: Option<std::time::Duration>,
+        ) -> Result<(), ContractError> {
+            Ok(())
+        }
+
+        fn max_buffer_bytes(&self) -> u64 {
+            0
+        }
+    }
+
+    /// 利用者が実装した device を模す型。内側に Metal の device を持たず、識別から名前を引く表を持つ。
+    /// `KIND` が違う型は別の型として扱われる。
+    struct UserDevice<const KIND: u8> {
+        device_id: u64,
+        pipelines: BTreeMap<u64, &'static str>,
+        #[cfg(feature = "graphics")]
+        passes: BTreeMap<u64, &'static str>,
+        memory: UserMemory,
+        queue: UserQueue,
+    }
+
+    impl<const KIND: u8> UserDevice<KIND> {
+        fn new(device_id: u64) -> Self {
+            Self {
+                device_id,
+                pipelines: BTreeMap::new(),
+                #[cfg(feature = "graphics")]
+                passes: BTreeMap::new(),
+                memory: UserMemory,
+                queue: UserQueue,
+            }
+        }
+
+        fn create_pipeline(&mut self, id: u64, name: &'static str) -> PipelineHandle {
+            self.pipelines.insert(id, name);
+            PipelineHandle::__backend_new(id, self.device_id)
+        }
+
+        /// device の識別が自分のものと一致する handle だけを識別で引く。
+        fn lookup_pipeline(&self, handle: &PipelineHandle) -> Option<&'static str> {
+            if handle.__backend_device_id() != self.device_id {
+                return None;
+            }
+            self.pipelines.get(&handle.__backend_id()).copied()
+        }
+
+        #[cfg(feature = "graphics")]
+        fn create_pass(&mut self, id: u64, name: &'static str) -> RenderEncoder {
+            self.passes.insert(id, name);
+            RenderEncoder::__backend_new(1, id, self.device_id)
+        }
+
+        #[cfg(feature = "graphics")]
+        fn lookup_pass(&self, encoder: &RenderEncoder) -> Option<&'static str> {
+            if encoder.__backend_device_id() != self.device_id {
+                return None;
+            }
+            self.passes.get(&encoder.__backend_id()).copied()
+        }
+    }
+
+    impl<const KIND: u8> Capabilities for UserDevice<KIND> {
+        fn query(&self, _: FeatureId) -> CapabilityLevel {
+            CapabilityLevel::S1
+        }
+
+        fn limits(&self) -> &LimitsTable {
+            &LIMITS
+        }
+    }
+
+    impl<const KIND: u8> Device for UserDevice<KIND> {
+        fn backend(&self) -> BackendKind {
+            BackendKind::Metal
+        }
+
+        fn ownership(&self) -> &DeviceOwnership {
+            &OWNERSHIP
+        }
+
+        fn generation(&self) -> u64 {
+            1
+        }
+
+        fn memory(&self) -> &dyn MemoryOps {
+            &self.memory
+        }
+
+        fn queue(&self) -> &dyn CommandQueue {
+            &self.queue
+        }
+
+        fn diagnostics(&self) -> DeviceDiagnostics {
+            DeviceDiagnostics {
+                adapter_name: "user-adapter".to_string(),
+                backend_name: "user-backend",
+            }
+        }
+    }
+
+    // TASK-867 のポインタ。
+    #[test]
+    fn user_device_finds_its_pipeline_by_handle_ids() {
+        let mut user = UserDevice::<1>::new(7);
+        let handle = user.create_pipeline(3, "main");
+        let device: Box<dyn Device> = Box::new(user);
+        assert!(as_custom::<UserDevice<2>>(&*device).is_none());
+        let back = as_custom::<UserDevice<1>>(&*device).expect("user type");
+        assert_eq!(back.lookup_pipeline(&handle), Some("main"));
+        // 識別が同じで device の識別が違う handle・表に無い識別の handle は引けない。
+        assert_eq!(
+            back.lookup_pipeline(&PipelineHandle::__backend_new(3, 8)),
+            None
+        );
+        assert_eq!(
+            back.lookup_pipeline(&PipelineHandle::__backend_new(4, 7)),
+            None
+        );
+    }
+
+    // TASK-867 のポインタ。
+    #[cfg(feature = "graphics")]
+    #[test]
+    fn user_device_finds_its_render_pass_by_encoder_ids() {
+        let mut user = UserDevice::<1>::new(7);
+        let encoder = user.create_pass(3, "pass");
+        let device: Box<dyn Device> = Box::new(user);
+        assert!(as_custom::<UserDevice<2>>(&*device).is_none());
+        let back = as_custom::<UserDevice<1>>(&*device).expect("user type");
+        assert_eq!(back.lookup_pass(&encoder), Some("pass"));
+        assert_eq!(
+            back.lookup_pass(&RenderEncoder::__backend_new(1, 3, 8)),
+            None
+        );
+        assert_eq!(
+            back.lookup_pass(&RenderEncoder::__backend_new(1, 4, 7)),
+            None
+        );
     }
 }
 
