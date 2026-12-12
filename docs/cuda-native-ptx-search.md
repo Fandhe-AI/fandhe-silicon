@@ -94,3 +94,38 @@ cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wa
 - 1 行目の `ptx sha256=` は `ptx_text` が返したテキスト（NUL の前まで）の SHA-256。
 - 続く 8 行は対応表の順で、`verdict=ng` が 1 つでもあれば試験は失敗する。
 - 件数の欄が `-` になるのは、入口が無いか検索が失敗したとき。
+
+## 完了の条件の確かめ（4/4）
+
+### 時点
+
+- 時点のコミットは `521fd83b`（`521fd83be5370dbf8a51e0405ee6f28c5370fdd0`）。3/4 の squash 自身である。
+- main の push の CI（`ci.yml`）の run `48960442380` の結論は `success`（headSha は上の 40 桁）。
+- 1/4〜3/4 の squash（`77c61199`・`88825abf`・`521fd83b`）のそれぞれの差に、`Cargo.lock`・`deps-approved.toml`・`Cargo.toml`・`crates/contract/Cargo.toml` は無い。
+
+### 依存と unsafe の差
+
+各 squash `<s>` について次を測った。
+
+```bash
+git diff --name-only <s>^ <s> -- Cargo.lock deps-approved.toml Cargo.toml crates/contract/Cargo.toml
+git diff -U0 <s>^ <s> -- crates | grep '^[-+]' | grep -v -e '^--- ' -e '^+++ ' | grep -c unsafe
+```
+
+- 1 本目の出力は 3 つとも空。
+- 2 本目の数は 3 つとも 0。
+
+### 確かめ方（device に触れない）
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait,test-support --lib cuda_native_ptx_search_tests
+cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait,test-support --lib backend_cuda::native_ptx_search_device_tests
+cargo test -p fandhe-silicon-contract --features backend-cuda --test backend_cuda_unsafe_count
+make verify
+```
+
+### 出力の見方
+
+- 各コマンドの結果の行が `test result: ok.` で、`0 failed` であること。
+- device の要る試験 `nvrtc_ptx_of_the_eight_entries_meets_the_expected_counts` は `--ignored` を付けない限り流れず、`... ignored, requires a CUDA device` の行で出る。
+- CI のログは `gh run view --job <job の ID> --log | grep native_ptx_search` で絞れる。Linux の `make verify` の job では、対応表の試験は `... ok`、device の要る試験は `... ignored, requires a CUDA device` で出る（run `48960442380` のログで確かめた形）。

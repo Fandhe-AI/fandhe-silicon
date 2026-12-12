@@ -2,6 +2,7 @@
 
 PTX のテキストを関数ごとに分け、命令の opcode に名前つきのパターンを当てて件数を数える、試験用の純粋関数の所在と、本リポの現状の事実をまとめる。
 決定の記録は private spec 側の記録に従う（ポインタのみ）。`docs/spec/05-tasks.md` の TASK-100（親の Issue は #389）。
+CUDA の N・G の 8 入口の PTX にこの検索を当てる対応表と判定は [cuda-native-ptx-search.md](cuda-native-ptx-search.md)（TASK-956）。
 
 ## 本リポの現状の事実
 
