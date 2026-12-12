@@ -260,7 +260,7 @@ fn is_ident_start(c: char) -> bool {
     if c.is_ascii() {
         c.is_ascii_alphabetic() || c == '_'
     } else {
-        c.is_alphabetic()
+        c.is_alphabetic() || is_other_id_start(c)
     }
 }
 
@@ -268,8 +268,46 @@ fn is_ident_continue(c: char) -> bool {
     if c.is_ascii() {
         c.is_ascii_alphanumeric() || c == '_'
     } else {
-        c.is_alphanumeric()
+        is_xid_continue_non_ascii(c)
     }
+}
+
+/// `XID_Start` のうち `is_alphabetic` に入らない文字（`Nl` の主なもの）。
+fn is_other_id_start(c: char) -> bool {
+    matches!(c, '\u{2160}'..='\u{2188}' | '\u{3007}' | '\u{3021}'..='\u{3029}' | '\u{3038}'..='\u{303A}')
+}
+
+/// `No`（`²`・`¼`・丸数字など）の主な範囲。`XID_Continue` ではない。
+fn is_other_number(c: char) -> bool {
+    matches!(
+        c,
+        '\u{B2}' | '\u{B3}' | '\u{B9}' | '\u{BC}'..='\u{BE}'
+            | '\u{2070}'..='\u{2079}' | '\u{2080}'..='\u{2089}' | '\u{2150}'..='\u{215F}'
+            | '\u{2189}' | '\u{2460}'..='\u{249B}' | '\u{24EA}'..='\u{24FF}'
+            | '\u{2776}'..='\u{2793}' | '\u{2CFD}' | '\u{3192}'..='\u{3195}'
+            | '\u{3220}'..='\u{3229}' | '\u{3248}'..='\u{324F}' | '\u{3251}'..='\u{325F}'
+            | '\u{3280}'..='\u{3289}' | '\u{32B1}'..='\u{32BF}'
+    )
+}
+
+/// 結合文字（`Mn`・`Mc` の主な範囲）・`Pc`・`Other_ID_Continue` の主なもの。
+///
+/// 表は主な範囲に限る近似で、`XID_Continue` の全体とは一致しない。
+fn is_continue_mark(c: char) -> bool {
+    matches!(
+        c,
+        '\u{B7}' | '\u{300}'..='\u{36F}' | '\u{387}' | '\u{483}'..='\u{487}'
+            | '\u{591}'..='\u{5BD}' | '\u{610}'..='\u{61A}' | '\u{64B}'..='\u{65F}'
+            | '\u{900}'..='\u{903}' | '\u{93A}'..='\u{93C}' | '\u{93E}'..='\u{94F}'
+            | '\u{1AB0}'..='\u{1ABD}' | '\u{1DC0}'..='\u{1DFF}'
+            | '\u{203F}' | '\u{2040}' | '\u{2054}' | '\u{20D0}'..='\u{20DC}' | '\u{20E1}'
+            | '\u{20E5}'..='\u{20F0}' | '\u{FE00}'..='\u{FE0F}' | '\u{FE20}'..='\u{FE2F}'
+            | '\u{FE33}' | '\u{FE34}' | '\u{FE4D}'..='\u{FE4F}' | '\u{FF3F}'
+    )
+}
+
+fn is_xid_continue_non_ascii(c: char) -> bool {
+    (c.is_alphanumeric() && !is_other_number(c)) || is_other_id_start(c) || is_continue_mark(c)
 }
 
 /// ソースの長さを `u32` にする。収まらないときは誤り。
@@ -432,7 +470,10 @@ impl Lexer<'_> {
                     prev == 'e' || prev == 'E'
                 }
             } else {
-                c.is_ascii_alphanumeric() || c == '_' || c == '.' || c.is_alphanumeric()
+                c.is_ascii_alphanumeric()
+                    || c == '_'
+                    || c == '.'
+                    || (!c.is_ascii() && is_ident_continue(c))
             };
             if !take {
                 break;
@@ -522,6 +563,7 @@ impl Lexer<'_> {
                         depth = depth.saturating_sub(1);
                         pos.saturating_add(1)
                     }
+                    '-' if two("->") => pos.saturating_add(2),
                     '!' | '=' if two("!=") || two("==") => pos.saturating_add(2),
                     '=' | ';' | '{' | ':' => {
                         depth = 0;
@@ -891,7 +933,7 @@ mod tests {
         }
         for src in [
             "01", "0x", "1e", "1e+", "0x1p", "1.0u", "0x1h", "1_0", "2x", "1.2.3", "1.0i", "00",
-            "0x.", "0xg", "1é",
+            "0x.", "0xg", "1é", "01f", "00h",
         ] {
             let e = err(src);
             assert_eq!(e.message(), "invalid numeric literal", "{src}");
@@ -997,6 +1039,14 @@ mod tests {
     }
 
     #[test]
+    fn identifier_unicode_classes() {
+        for src in ["cafe\u{301}", "\u{3b1}\u{300}x", "a\u{b7}b"] {
+            assert_eq!(sig(src), vec![TokenKind::Identifier], "{src}");
+        }
+        assert!(tokenize("a\u{b2}").is_err());
+    }
+
+    #[test]
     fn template_lists() {
         assert_eq!(template_marks("array<vec4<f32>>"), vec!['[', '[', ']', ']']);
         assert_eq!(
@@ -1021,6 +1071,8 @@ mod tests {
         ] {
             assert_eq!(template_marks(src), Vec::<char>::new(), "{src}");
         }
+        assert_eq!(template_marks("a < b -> c"), Vec::<char>::new());
+        assert_eq!(template_marks("a<b> -> c"), vec!['[', ']']);
         let k = sig("a<b>=c");
         assert_eq!(
             k,
