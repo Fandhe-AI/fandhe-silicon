@@ -64,9 +64,135 @@ cargo test -p fandhe-silicon-contract --test backend_cuda_unsafe_count
 
 device の無い環境では、1 本目は 2 件、2 本目は 1 件が `ignored` と数えられる。device のある環境では `-- --ignored` を付けて流す。
 
+## 完了の条件の確かめ（1/6）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-341。ポインタのみ）。
+
+時点のコミット: `8463c40f`。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| (1) | 試験の宣言 | `8463c40f` の `backend_cuda.rs` の `allocate_limit_device_tests` と `oom_device_tests` に `grep -c` を当てる | 出力 (1) |
+| (2) | 試験の名前 | `git grep -n` で 3 個の関数名を 1 つずつ引く | 出力 (2) |
+| (3) | 値と部品の所在 | `git grep -n` で `validate_allocation_size`・`allocation_failure`・`native_allocation_calls`・`AllocationFails` を引く | 出力 (3) |
+| (4) | device に触らない側 | `cargo test -p fandhe-silicon-contract` の 2 つの実行 | 出力 (4) |
+| (5) | 依存 | 確保の上限の試験の squash `fec1a909` の親との差と `make deps-check` の終了コード | 出力 (5) |
+| (6) | unsafe | `fec1a909` の親との差の `grep -c unsafe`、`8463c40f` の `backend_cuda.rs` の `grep -c unsafe` と個数の試験 | 出力 (6) |
+| (7) | CI | `fec1a909` を祖先に持つ次の main の push の run | 出力 (7) |
+
+`fec1a909^` は squash `fec1a909` の親。(4) の 2 つの `cargo test` と (5) の `make deps-check` と (6) の個数の試験の `cargo test` は作業木で流した。作業木の `crates/contract/src/backend_cuda.rs` は `8463c40f` と同じ内容。(4) は device の要る試験を流す引数を付けずに流す。(7) は、`fec1a909` の push の run が後続の push に取り消されたため、`fec1a909` を祖先に持つ次の push の run を使う。
+
+出力 (1):
+
+```text
+$ git show 8463c40f:crates/contract/src/backend_cuda.rs | awk '/^mod allocate_limit_device_tests \{$/{f=1} f{print} f&&/^}$/{exit}' | grep -c '^[[:space:]]*#\[test\]'
+2
+$ git show 8463c40f:crates/contract/src/backend_cuda.rs | awk '/^mod allocate_limit_device_tests \{$/{f=1} f{print} f&&/^}$/{exit}' | grep -c '^[[:space:]]*#\[ignore'
+2
+$ git show 8463c40f:crates/contract/src/backend_cuda.rs | awk '/^mod oom_device_tests \{$/{f=1} f{print} f&&/^}$/{exit}' | grep -c '^[[:space:]]*#\[test\]'
+1
+$ git show 8463c40f:crates/contract/src/backend_cuda.rs | awk '/^mod oom_device_tests \{$/{f=1} f{print} f&&/^}$/{exit}' | grep -c '^[[:space:]]*#\[ignore'
+1
+```
+
+出力 (2):
+
+```text
+$ git grep -n "fn one_byte_over_the_limit_is_rejected_without_the_native_call" 8463c40f -- crates
+8463c40f:crates/contract/src/backend_cuda.rs:9798:    fn one_byte_over_the_limit_is_rejected_without_the_native_call() {
+8463c40f:crates/contract/src/backend_vulkan.rs:8505:    fn one_byte_over_the_limit_is_rejected_without_the_native_call() {
+$ git grep -n "fn a_rejected_allocation_leaves_the_next_one_at_the_limit_working" 8463c40f -- crates
+8463c40f:crates/contract/src/backend_cuda.rs:9812:    fn a_rejected_allocation_leaves_the_next_one_at_the_limit_working() {
+8463c40f:crates/contract/src/backend_metal.rs:33271:        fn a_rejected_allocation_leaves_the_next_one_at_the_limit_working() {
+8463c40f:crates/contract/src/backend_vulkan.rs:8518:    fn a_rejected_allocation_leaves_the_next_one_at_the_limit_working() {
+$ git grep -n "fn the_third_allocation_fails_and_the_device_keeps_working" 8463c40f -- crates
+8463c40f:crates/contract/src/backend_cuda.rs:9883:    fn the_third_allocation_fails_and_the_device_keeps_working() {
+8463c40f:crates/contract/src/backend_metal.rs:33378:        fn the_third_allocation_fails_and_the_device_keeps_working() {
+8463c40f:crates/contract/src/backend_vulkan.rs:8586:    fn the_third_allocation_fails_and_the_device_keeps_working() {
+```
+
+出力 (3):
+
+```text
+$ git grep -n "validate_allocation_size\|fn allocation_failure\|native_allocation_calls" 8463c40f -- crates/contract/src/backend_cuda.rs
+8463c40f:crates/contract/src/backend_cuda.rs:189:    BufferHandle, BufferUsage, MemoryOps, UsageRole, validate_allocation_size,
+8463c40f:crates/contract/src/backend_cuda.rs:825:            native_allocation_calls: AtomicU64::new(0),
+8463c40f:crates/contract/src/backend_cuda.rs:1340:fn allocation_failure(op: &'static str, requested_bytes: u64, e: DriverError) -> ContractError {
+8463c40f:crates/contract/src/backend_cuda.rs:3862:    native_allocation_calls: AtomicU64,
+8463c40f:crates/contract/src/backend_cuda.rs:4743:    fn test_native_allocation_calls(&self) -> u64 {
+8463c40f:crates/contract/src/backend_cuda.rs:4744:        self.native_allocation_calls.load(Ordering::SeqCst)
+8463c40f:crates/contract/src/backend_cuda.rs:5810:        validate_allocation_size(byte_len, self.limits.max_buffer_bytes)?;
+8463c40f:crates/contract/src/backend_cuda.rs:5835:                    self.native_allocation_calls.fetch_add(1, Ordering::SeqCst);
+8463c40f:crates/contract/src/backend_cuda.rs:9778:    /// 上限を超える確保の拒否の値（共通の `validate_allocation_size` の文言）。
+8463c40f:crates/contract/src/backend_cuda.rs:9804:        assert_eq!(d.test_native_allocation_calls(), 0);
+8463c40f:crates/contract/src/backend_cuda.rs:9817:        assert_eq!(d.test_native_allocation_calls(), 0);
+8463c40f:crates/contract/src/backend_cuda.rs:9820:        assert_eq!(d.test_native_allocation_calls(), 1);
+8463c40f:crates/contract/src/backend_cuda.rs:9875:            d.test_native_allocation_calls(),
+8463c40f:crates/contract/src/backend_cuda.rs:22712:            d.test_native_allocation_calls(),
+$ git grep -n "AllocationFails" 8463c40f -- crates/core/src/fault/decorator.rs
+8463c40f:crates/core/src/fault/decorator.rs:49:    AllocationFails,
+8463c40f:crates/core/src/fault/decorator.rs:134:    /// 確保の差し込み。`AllocationFails` なら `call_inner` を呼ばず
+8463c40f:crates/core/src/fault/decorator.rs:145:            FaultScript::AllocationFails => {
+8463c40f:crates/core/src/fault/decorator.rs:171:            | FaultScript::AllocationFails => call_inner(&self.inner),
+8463c40f:crates/core/src/fault/decorator.rs:189:            | FaultScript::AllocationFails => call_inner(&self.inner),
+8463c40f:crates/core/src/fault/decorator.rs:206:            | FaultScript::AllocationFails => call_inner(&self.inner),
+8463c40f:crates/core/src/fault/decorator.rs:228:            | FaultScript::AllocationFails
+```
+
+出力 (4):
+
+```text
+$ cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda::allocate_limit_device_tests 2>&1 | grep -E "^(running|test result:)"
+running 2 tests
+test result: ok. 0 passed; 0 failed; 2 ignored; 0 measured; 408 filtered out; finished in 0.00s
+$ cargo test -p fandhe-silicon-contract --features backend-cuda,fault-injection,native-blocking-wait --lib backend_cuda::oom_device_tests 2>&1 | grep -E "^(running|test result:)"
+running 1 test
+test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 539 filtered out; finished in 0.00s
+```
+
+出力 (5):
+
+```text
+$ git diff --stat fec1a909^ fec1a909 -- Cargo.lock deps-approved.toml Cargo.toml crates/contract/Cargo.toml
+$ make deps-check > /dev/null 2>&1; echo "exit=$?"
+exit=0
+```
+
+出力 (6):
+
+```text
+$ git diff -U0 fec1a909^ fec1a909 -- crates | grep '^[-+]' | grep -v -e '^--- ' -e '^+++ ' | grep -c unsafe
+0
+$ git show 8463c40f:crates/contract/src/backend_cuda.rs | grep -c unsafe
+10
+$ cargo test -p fandhe-silicon-contract --features backend-cuda --test backend_cuda_unsafe_count 2>&1 | grep -E "^(running|test result:)"
+running 1 test
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+```
+
+出力 (7):
+
+```text
+$ gh run list --branch main --event push --commit fec1a909f82b99eca8e781f78a1d2c5f41a17a5f --workflow ci.yml --json databaseId,conclusion,headSha
+[{"conclusion":"cancelled","databaseId":47284567019,"headSha":"fec1a909f82b99eca8e781f78a1d2c5f41a17a5f"}]
+$ git merge-base --is-ancestor fec1a909f82b99eca8e781f78a1d2c5f41a17a5f cf6b4b113ae1e5aa4e2068623eafccc9404008a1; echo "exit=$?"
+exit=0
+$ gh run view 47285833229 --json conclusion,headSha,jobs --jq '.conclusion,.headSha,(.jobs[]|select(.name|test("make deny|make verify"))|[.name,.conclusion,.databaseId]|@tsv)'
+success
+cf6b4b113ae1e5aa4e2068623eafccc9404008a1
+make deny (cargo-deny)	success	144882353817
+make verify (fmt + clippy + test)	success	144882353947
+make verify + build-profiles (macos-latest)	success	144882562765
+$ gh run view --job 144882353947 --log | grep -oE 'backend_cuda::(allocate_limit_device_tests|oom_device_tests)::[a-z_0-9]+ \.\.\. [a-zA-Z ,]+' | sort | uniq -c
+      6 backend_cuda::allocate_limit_device_tests::a_rejected_allocation_leaves_the_next_one_at_the_limit_working ... ignored, requires a CUDA device
+      6 backend_cuda::allocate_limit_device_tests::one_byte_over_the_limit_is_rejected_without_the_native_call ... ignored, requires a CUDA device
+      2 backend_cuda::oom_device_tests::the_third_allocation_fails_and_the_device_keeps_working ... ignored, requires a CUDA device
+```
+
 ## 段
 
 | 段 | 内容 | Issue |
 | -- | ---- | ----- |
 | 2/6・3/6 | 上限の確保の device の要る試験を ignore 付きで足す | #4438・#4439 |
 | 4/6・5/6 | 模擬の OOM の後の継続の device の要る試験を ignore 付きで足す | #4440・#4441 |
+| 1/6 | 完了の条件の確かめ | #4437 |
