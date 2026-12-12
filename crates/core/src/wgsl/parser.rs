@@ -670,6 +670,12 @@ impl<'a> Parser<'a> {
         Ok(self.close_block(attributes, statements, open))
     }
 
+    /// 本体の `{` の前の属性を読んでから複文を読む。
+    fn attributed_block(&mut self) -> PResult<Block> {
+        let attributes = self.attributes()?;
+        self.block(attributes)
+    }
+
     /// 文を読む位置なら `true`、`}` なら `false`。空の `;` は読み捨てる。
     fn next_statement_start(&mut self) -> PResult<bool> {
         loop {
@@ -846,7 +852,26 @@ impl<'a> Parser<'a> {
             _ => self.simple_kind(true)?,
         };
         self.expect_symbol(Symbol::Semicolon, "expected ';'")?;
-        Ok(kind)
+        let end = self.span_from(start);
+        Ok(match kind {
+            StatementKind::Let(mut d) => {
+                d.span = end;
+                StatementKind::Let(d)
+            }
+            StatementKind::Const(mut d) => {
+                d.span = end;
+                StatementKind::Const(d)
+            }
+            StatementKind::Variable(mut d) => {
+                d.span = end;
+                StatementKind::Variable(d)
+            }
+            StatementKind::ConstAssert(mut d) => {
+                d.span = end;
+                StatementKind::ConstAssert(d)
+            }
+            other => other,
+        })
     }
 
     fn while_statement(
@@ -856,7 +881,7 @@ impl<'a> Parser<'a> {
     ) -> PResult<StatementKind> {
         self.advance();
         let condition = self.expression()?;
-        let body = self.block(Vec::new())?;
+        let body = self.attributed_block()?;
         Ok(StatementKind::While(Box::new(WhileStatement {
             attributes,
             condition,
@@ -868,7 +893,7 @@ impl<'a> Parser<'a> {
     fn if_statement(&mut self, attributes: Vec<Attribute>, start: u32) -> PResult<StatementKind> {
         self.advance();
         let condition = self.expression()?;
-        let body = self.block(Vec::new())?;
+        let body = self.attributed_block()?;
         let (else_ifs, otherwise) = self.else_clauses()?;
         Ok(StatementKind::If(Box::new(IfStatement {
             attributes,
@@ -887,11 +912,11 @@ impl<'a> Parser<'a> {
             let else_start = self.next_offset();
             self.advance();
             if self.peek_word() != Some("if") {
-                return Ok((else_ifs, Some(self.block(Vec::new())?)));
+                return Ok((else_ifs, Some(self.attributed_block()?)));
             }
             self.advance();
             let condition = self.expression()?;
-            let body = self.block(Vec::new())?;
+            let body = self.attributed_block()?;
             else_ifs.push(ElseIfClause {
                 condition,
                 body,
@@ -922,7 +947,10 @@ impl<'a> Parser<'a> {
                         selectors.push(self.case_selector()?);
                         if self.at_symbol(Symbol::Comma) {
                             self.advance();
-                            if self.at_symbol(Symbol::Colon) || self.at_symbol(Symbol::BraceLeft) {
+                            if self.at_symbol(Symbol::Colon)
+                                || self.at_symbol(Symbol::BraceLeft)
+                                || self.at_symbol(Symbol::At)
+                            {
                                 break;
                             }
                         } else {
@@ -936,7 +964,7 @@ impl<'a> Parser<'a> {
             if self.at_symbol(Symbol::Colon) {
                 self.advance();
             }
-            let body = self.block(Vec::new())?;
+            let body = self.attributed_block()?;
             clauses.push(SwitchClause {
                 selectors,
                 body,
@@ -981,7 +1009,7 @@ impl<'a> Parser<'a> {
 
     fn for_statement(&mut self, attributes: Vec<Attribute>, start: u32) -> PResult<StatementKind> {
         let header = self.for_header()?;
-        let body = self.block(Vec::new())?;
+        let body = self.attributed_block()?;
         Ok(StatementKind::For(Box::new(ForStatement {
             attributes,
             initializer: header.0,
@@ -2300,6 +2328,60 @@ mod tests {
                 assert_eq!(i.else_ifs[1].body.statements.len(), 1);
             }
             other => panic!("{other:?}"),
+        }
+    }
+
+    // TASK-1617: 制御文の本体の `{` の前の属性を Block に保持する。
+    #[test]
+    fn control_bodies_accept_attributes() {
+        let src = [
+            "if a @diagnostic(off, x.y) { } else if b @diagnostic(off, x.y) { }",
+            "else @diagnostic(off, x.y) { }",
+            "while a @diagnostic(off, x.y) { } for (;;) @diagnostic(off, x.y) { }",
+            "switch x { case 1, @diagnostic(off, x.y) { } case 2: @diagnostic(off, x.y) { }",
+            "default @diagnostic(off, x.y) { } }",
+        ]
+        .join(" ");
+        let st = stmts(&src);
+        assert_eq!(st.len(), 4);
+        match &st[0].kind {
+            StatementKind::If(i) => {
+                assert_eq!(i.body.attributes.len(), 1);
+                assert_eq!(i.else_ifs[0].body.attributes.len(), 1);
+                assert_eq!(i.otherwise.as_ref().unwrap().attributes.len(), 1);
+            }
+            other => panic!("{other:?}"),
+        }
+        match &st[3].kind {
+            StatementKind::Switch(s) => {
+                assert!(s.clauses.iter().all(|c| c.body.attributes.len() == 1));
+            }
+            other => panic!("{other:?}"),
+        }
+        let bad = "fn f() { if a @diagnostic(off, x.y) return; }";
+        assert!(parse(bad).is_err());
+    }
+
+    // TASK-1617: 通常の文の宣言の範囲は末尾の `;` を含む。
+    #[test]
+    fn local_declaration_span_includes_semicolon() {
+        let src = "let a = 1; var b = 2; const c = 3; const_assert true;";
+        let full = format!("fn f() {{ {src} }}");
+        let base = 9u32;
+        let st = only_fn(&full).body.statements;
+        let spans: Vec<_> = st
+            .iter()
+            .map(|s| match &s.kind {
+                StatementKind::Let(d) => d.span,
+                StatementKind::Variable(d) => d.span,
+                StatementKind::Const(d) => d.span,
+                StatementKind::ConstAssert(d) => d.span,
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        let ends = [10u32, 21, 34, 53];
+        for (sp, e) in spans.iter().zip(ends) {
+            assert_eq!(sp.end(), Some(base + e));
         }
     }
 
