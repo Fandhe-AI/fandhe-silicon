@@ -92,6 +92,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 4033:fn texture_copy_location(
 5881:mod texture_copy_location_tests {
 6042:mod texture_copy_resolve_tests {
+22273:        fn texture_copy_location(
 32001:    mod texture_copy_device_tests {
 ```
 
