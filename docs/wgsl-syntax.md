@@ -199,6 +199,22 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | そのほかの文 | 増減・`let`・`var`・`const`・`const_assert`・`return`・`discard`・`break`・`continue`・呼び出し文・複文・`if` の鎖を種類ごとに読む。文の範囲の綴りが文全体になる | 試験 `increments_and_other_statements`・`statement_spans` |
 | compute のモジュール | 制御構文と複合代入を混ぜたエントリ関数の文の並びが書いた順に残る | 試験 `compute_shader_module` |
 
+## 構文の誤りの試験（10/12）
+
+`crates/core/tests/wgsl_syntax_errors.rs` は構文の誤りの入力を、公開のパスだけから外の crate として確かめる統合テストで、`crates/core/Cargo.toml` の `[[test]]`（`required-features = ["wgsl"]`）で宣言する。各入力は共通の照らしで、`Err`・診断 1 件・重大度 `Error`・位置つき・行列と offset の突き合わせ・範囲がソースの内・`ArtifactRejected` への写しと 2 つの表示を確かめる。
+
+| 項目 | 事実 | 確かめ方 |
+| ---- | ---- | -------- |
+| 字句の誤り | 不明な文字・閉じないブロックコメント（先頭の `/*` を指す）・不正な数値・`__` 始まりの識別子の文言と範囲 | 試験 `lexical_errors` |
+| 指示・宣言の誤り | 指示の順・宣言の欠け・型や識別子や記号の期待・ソースの終わりの文言と範囲 | 試験 `directive_and_declaration_errors` |
+| 式・文の誤り | 式と文の入力ごとの文言と範囲 | 試験 `expression_errors`・`statement_errors` |
+| 文言の網羅 | 入口から届く 25 種の文言が表と入れ子の試験で全部使われる | 試験 `table_covers_every_reachable_message` |
+| 位置 | `\r\n`・全角・絵文字の後でも列と offset はバイトで数え、行は `\n` だけで分ける | 試験 `positions_after_multibyte_and_line_breaks` |
+| ソースの終わり | 末尾の空白・改行・コメントの有無に依らず、offset はソースの長さ、長さは 0 | 試験 `errors_at_end_of_source` |
+| 断片を載せない | 診断・理由・両方の表示・Debug に入力の識別子や数字の列が出ない | 試験 `messages_never_echo_input` |
+| 入れ子の上限 | 括弧・呼び出し・添字・`{` は上限を超えた開きを 1 文字で指し、10 万段でも診断で返る。閉じのある入れ子は上限ちょうどを受理し 1 つ上を拒む | 試験 `nesting_limit_points_at_the_opening_token`・`nesting_limit_boundary_with_closers` |
+| 固定の種の入力 | 固定の種で作った断片の並びでパニックせず、拒否は共通の照らしを通り断片が出ない | 試験 `seeded_fragments_never_panic` |
+
 ## 確かめ方
 
 ```sh
@@ -217,4 +233,5 @@ cargo test -p fandhe-silicon-core --features wgsl --doc wgsl
 cargo test -p fandhe-silicon-core --features wgsl --test wgsl_lexer
 cargo test -p fandhe-silicon-core --features wgsl --test wgsl_decls
 cargo test -p fandhe-silicon-core --features wgsl --test wgsl_exprs_stmts
+cargo test -p fandhe-silicon-core --features wgsl --test wgsl_syntax_errors
 ```

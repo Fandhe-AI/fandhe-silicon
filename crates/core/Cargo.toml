@@ -491,3 +491,7 @@ required-features = ["wgsl"]
 [[test]]
 name = "wgsl_exprs_stmts"
 required-features = ["wgsl"]
+
+[[test]]
+name = "wgsl_syntax_errors"
+required-features = ["wgsl"]
