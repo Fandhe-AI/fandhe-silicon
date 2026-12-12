@@ -57,7 +57,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | ---- | ---- | -------- |
 | feature `wgsl` | core は `wgsl = []`、契約の crate は `wgsl = ["fandhe-silicon-core/wgsl"]`。どちらも既定で無効で、`backend-*` や `default` には入らない | `grep -n wgsl crates/core/Cargo.toml crates/contract/Cargo.toml` |
 | module の所在 | `crates/core/src/wgsl/mod.rs`（`pub mod error;`・`pub mod lexer;`・`pub mod span;`）と `span.rs`。`lib.rs` で `#[cfg(feature = "wgsl")] pub mod wgsl;` | `grep -n wgsl crates/core/src/lib.rs` |
-| 公開面 | `wgsl::span::Span`（`new`・`end`・`end_of_source`・`location`）と関数 `wgsl::span::line_column_of_offset`。`Span` は `#[non_exhaustive]` | `grep -n "pub " crates/core/src/wgsl/span.rs` |
+| 公開面 | `wgsl::span::Span`（`new`・`end`・`end_of_source`・`location`）と関数 `wgsl::span::line_column_of_offset`。`Span` は `#[non_exhaustive]`。字句解析の公開面（`wgsl::lexer` と `wgsl::error`）は下の「字句解析（3/12）」の節 | `grep -n "pub " crates/core/src/wgsl/span.rs` |
 | 位置の基準 | [compile-diagnostics](compile-diagnostics.md) と同じ（行・列 1 始まり、offset 0 始まり、列・offset・長さは UTF-8 のバイト、`\r` は行の一部）。有効な offset では `offset_of_line_column` の逆になる | 下の試験 |
 | `None` を返す入力 | `line_column_of_offset`: offset がソースの長さを超える・文字の途中・結果が `u32` に収まらない。`Span::location`: 終わりがあふれる・ソースの外・先頭か終わりが文字の途中。`Span::end_of_source`: 長さが `u32` に収まらない | 下の試験 |
 | 対応する試験 | `span.rs` の `#[cfg(test)]`（空・複数行・`\r\n`・全角・往復・あふれ・数の変換の境界）と各公開アイテムの doctest | `cargo test -p fandhe-silicon-core --features wgsl --lib wgsl::` と `cargo test -p fandhe-silicon-core --features wgsl --doc wgsl` |
