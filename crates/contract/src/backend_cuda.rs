@@ -3741,8 +3741,8 @@ struct Buffers {
     next_slot: u64,
     map: BTreeMap<u64, BufferEntry>,
     pool: ReusePool<CudaSlice<u8>, CudaEvent>,
-    /// 表から外したが、最後に使った投入の完了を確かめられていないバッファ。
-    pending: PendingReleases<BufferEntry>,
+    /// 表から外したが、最後に使った投入の完了を確かめられていないバッファ。破棄が手放しを遅らせた項目も積む。
+    pending: PendingReleases<Held<BufferEntry>>,
     /// 解決先のバッファごとの、解決の投入の完了を確かめたかの台帳。
     resolves: ResolveLedger,
     /// 投入の通し番号ごとの、ホストが解決先へ書く値の元。完了を最初に観測した呼び出しの中で書いて外す。
@@ -3752,6 +3752,49 @@ struct Buffers {
     /// 終わりを確かめられないまま手放した解決の転送がある。立てたら下ろさない。
     /// 転送先のバッファを `Drop` で解放してよいかの判定に使う。
     unconfirmed_resolve_transfer: bool,
+}
+
+/// 手放しの行き先。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ReleaseTo {
+    /// ゼロ化して再利用の一覧へ回す（`free`）。
+    Pool,
+    /// ゼロ化せず、一覧にも入れずに手放す（破棄）。
+    Native,
+}
+
+/// 手放しを遅らせる列の 1 件。表から外した項目と、手放しの行き先。
+struct Held<E> {
+    entry: E,
+    to: ReleaseTo,
+}
+
+/// 手放しを遅らせた項目の次の一歩。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ReleaseStep {
+    /// 列に残す。
+    Hold,
+    /// ゼロ化して再利用の一覧へ回す。
+    Retire,
+    /// ゼロ化せずに手放す。
+    Release,
+}
+
+/// 行き先・最後に使った投入の完了を確かめていないか・解決の転送が残るかから、次の一歩を決める純粋関数。
+///
+/// 一覧へ回す項目は投入の完了だけで決まる。ネイティブへ手放す項目は、解決の転送が残る間も列に残す。
+fn release_step(to: ReleaseTo, unfinished: bool, transfer_left: bool) -> ReleaseStep {
+    match to {
+        ReleaseTo::Pool if unfinished => ReleaseStep::Hold,
+        ReleaseTo::Pool => ReleaseStep::Retire,
+        ReleaseTo::Native if unfinished || transfer_left => ReleaseStep::Hold,
+        ReleaseTo::Native => ReleaseStep::Release,
+    }
+}
+
+/// 積んだが終わりを確かめていない解決の転送、または確かめられなかった転送があるか。
+fn transfer_left(buffers: &Buffers) -> bool {
+    !buffers.resolve_inflight.is_empty() || buffers.unconfirmed_resolve_transfer
 }
 
 /// 専用の stream に積んだ解決の転送。`event` は積み終えた後に記録する。
@@ -3782,18 +3825,24 @@ impl<B> PendingReleases<B> {
     }
 
     /// `unfinished` が偽の通し番号の項目を積んだ順に外して返す。真の項目は相対の順を保って残す（先頭で止めない）。
+    #[cfg(test)]
     fn take_finished(&mut self, unfinished: impl Fn(u64) -> bool) -> Vec<B> {
-        let mut finished = Vec::new();
+        self.take_ready(|sequence, _| !unfinished(sequence))
+    }
+
+    /// `ready` が真の項目を積んだ順に外して返す。偽の項目は相対の順を保って残す（先頭で止めない）。
+    fn take_ready(&mut self, ready: impl Fn(u64, &B) -> bool) -> Vec<B> {
+        let mut taken = Vec::new();
         let mut kept = Vec::new();
         for (sequence, item) in self.items.drain(..) {
-            if unfinished(sequence) {
-                kept.push((sequence, item));
+            if ready(sequence, &item) {
+                taken.push(item);
             } else {
-                finished.push(item);
+                kept.push((sequence, item));
             }
         }
         self.items = kept;
-        finished
+        taken
     }
 
     /// 積んである件数。
@@ -5175,7 +5224,10 @@ impl CudaDevice {
         Ok(jobs)
     }
 
-    /// 解放を保留したバッファのうち、最後に使った投入の完了を確かめられたものを再利用の一覧へ回す。
+    /// 手放しを遅らせたバッファのうち、手放せるものを手放す。
+    ///
+    /// 行き先が一覧の項目は、最後に使った投入の完了を確かめられたとき一覧へ回す。行き先がネイティブの項目は、
+    /// 解決の転送が残らないときだけ `release_slice` に渡す。
     ///
     /// 保留が無ければ錠を取らずに戻る。錠は「バッファの表 → 投入済みの表」の順に取り、解放と一覧への回しは錠を放してから行う。
     fn release_finished(&self) {
@@ -5184,15 +5236,19 @@ impl CudaDevice {
         }
         let finished = catch_unwind(AssertUnwindSafe(|| {
             let (mut buffers, subs) = self.lock_observed();
-            let finished = buffers
-                .pending
-                .take_finished(|sequence| subs.is_unfinished(sequence));
+            let left = transfer_left(&buffers);
+            let finished = buffers.pending.take_ready(|sequence, item| {
+                release_step(item.to, subs.is_unfinished(sequence), left) != ReleaseStep::Hold
+            });
             self.held.store(buffers.pending.len(), Ordering::Release);
             finished
         }))
         .unwrap_or_default();
-        for entry in finished {
-            self.retire_entry(entry);
+        for item in finished {
+            match item.to {
+                ReleaseTo::Pool => self.retire_entry(item.entry),
+                ReleaseTo::Native => self.release_slice(item.entry.slice),
+            }
         }
     }
 
@@ -5235,7 +5291,60 @@ impl CudaDevice {
         }
     }
 
-    /// 表と一覧から外したバッファを GPU に返す。錠を持たずに呼ぶ。`retire_entry`・`settle_pool`・`allocate` から呼ばれる。
+    /// バッファを明示に破棄する内部の入口。ゼロ化も再利用の一覧への回しもせず、ネイティブの資源として手放す。
+    ///
+    /// 検査は `free` と同じで、別 device の識別子・表に無い識別子・世代の違うハンドルは何もしない。
+    /// 最後に使った投入の完了を確かめていない、または解決の転送が残るときは待たず、手放しを遅らせる列に積み、
+    /// 既存の回収の点で手放す（TASK-350）。
+    // 契約の口（`MemoryOps`）からは呼ばない。この module の試験だけが呼ぶ。
+    #[allow(dead_code)]
+    fn destroy_buffer(&self, buffer: BufferHandle) {
+        let _deliver = self.lost_delivery();
+        if buffer.__backend_device_id() != self.id {
+            return;
+        }
+        let release = {
+            let mut buffers = self.lock();
+            let removed = remove_issued(
+                &mut buffers.map,
+                buffer.__backend_id(),
+                buffer.__backend_generation(),
+                |entry| entry.generation,
+            );
+            let Some(entry) = removed else {
+                return;
+            };
+            buffers.resolves.release(buffer.__backend_id());
+            let mut subs = self.lock_submissions();
+            self.observe_completions(&mut buffers, &mut subs);
+            let unfinished = entry
+                .last_submission
+                .is_some_and(|sequence| subs.is_unfinished(sequence));
+            let left = transfer_left(&buffers);
+            match release_step(ReleaseTo::Native, unfinished, left) {
+                ReleaseStep::Hold => {
+                    // 番号 0 は払い出さないので、投入が無いときは解決の転送が無くなった次の回収の点で手放される。
+                    let sequence = entry.last_submission.unwrap_or(0);
+                    buffers.pending.push(
+                        sequence,
+                        Held {
+                            entry,
+                            to: ReleaseTo::Native,
+                        },
+                    );
+                    self.held.store(buffers.pending.len(), Ordering::Release);
+                    None
+                }
+                ReleaseStep::Retire | ReleaseStep::Release => Some(entry),
+            }
+        };
+        if let Some(entry) = release {
+            self.release_slice(entry.slice);
+        }
+    }
+
+    /// 表と一覧から外したバッファを GPU に返す。錠を持たずに呼ぶ。`retire_entry`・`settle_pool`・`allocate` と、
+    /// 破棄の経路（`destroy_buffer`・`release_finished`）から呼ばれる。
     ///
     /// 一部を積んだ後に失敗した投入や、完了を確かめられないゼロ化が、まだこのバッファに触りうる。memory pool を持つ device では
     /// cudarc の `CudaSlice` の `Drop` が解放を同じ stream に積むので、同期せずに落とす。持たない device の `Drop` は、同期に
@@ -5996,13 +6105,16 @@ impl MemoryOps for CudaDevice {
                     let mut subs = self.lock_submissions();
                     self.observe_completions(&mut buffers, &mut subs);
                     let released = hold_or_release(
-                        entry,
+                        Held {
+                            entry,
+                            to: ReleaseTo::Pool,
+                        },
                         Some(sequence),
                         |sequence| subs.is_unfinished(sequence),
                         &mut buffers.pending,
                     );
                     self.held.store(buffers.pending.len(), Ordering::Release);
-                    released
+                    released.map(|held| held.entry)
                 }
             }
         };
@@ -6013,7 +6125,7 @@ impl MemoryOps for CudaDevice {
 
     /// 解放を保留しているバッファの数を返す。
     ///
-    /// 数えるのは `free` が保留したバッファだけで、再利用の一覧で 0 にし終えるのを待つバッファは数えない。
+    /// 数えるのは `free` と破棄が手放しを遅らせたバッファの合計で、再利用の一覧で 0 にし終えるのを待つバッファは数えない。
     /// 読むだけで回収はしない（TASK-345）。
     fn pending_release_count(&self) -> Option<u64> {
         Some(u64::try_from(self.held.load(Ordering::Acquire)).unwrap_or(u64::MAX))
@@ -12721,6 +12833,106 @@ mod copy_clear_tests {
     }
 
     #[test]
+    fn release_step_holds_native_items_while_a_transfer_remains() {
+        use ReleaseStep::{Hold, Release, Retire};
+        use ReleaseTo::{Native, Pool};
+        let table = [
+            (Pool, false, false, Retire),
+            (Pool, false, true, Retire),
+            (Pool, true, false, Hold),
+            (Pool, true, true, Hold),
+            (Native, false, false, Release),
+            (Native, false, true, Hold),
+            (Native, true, false, Hold),
+            (Native, true, true, Hold),
+        ];
+        for (to, unfinished, left, expected) in table {
+            assert_eq!(
+                release_step(to, unfinished, left),
+                expected,
+                "{to:?} {unfinished} {left}"
+            );
+        }
+    }
+
+    #[test]
+    fn pending_releases_take_ready_keeps_order_and_destination() {
+        let held = |entry, to| Held { entry, to };
+        let mut pending = PendingReleases::<Held<char>>::default();
+        pending.push(3, held('a', ReleaseTo::Pool));
+        pending.push(1, held('b', ReleaseTo::Native));
+        pending.push(2, held('c', ReleaseTo::Pool));
+        pending.push(4, held('d', ReleaseTo::Native));
+        assert_eq!(pending.len(), 4);
+        let taken = pending.take_ready(|sequence, _| sequence == 1 || sequence == 2);
+        let taken: Vec<(char, ReleaseTo)> = taken.into_iter().map(|h| (h.entry, h.to)).collect();
+        assert_eq!(
+            taken,
+            vec![('b', ReleaseTo::Native), ('c', ReleaseTo::Pool)]
+        );
+        assert_eq!(pending.len(), 2);
+        let rest = pending.take_ready(|_, _| true);
+        let rest: Vec<(char, ReleaseTo)> = rest.into_iter().map(|h| (h.entry, h.to)).collect();
+        assert_eq!(rest, vec![('a', ReleaseTo::Pool), ('d', ReleaseTo::Native)]);
+        assert_eq!(pending.len(), 0);
+    }
+
+    #[test]
+    fn take_ready_with_release_step_holds_native_until_the_transfer_ends() {
+        let fill = || {
+            let mut pending = PendingReleases::<Held<char>>::default();
+            pending.push(
+                0,
+                Held {
+                    entry: 'n',
+                    to: ReleaseTo::Native,
+                },
+            );
+            pending.push(
+                0,
+                Held {
+                    entry: 'p',
+                    to: ReleaseTo::Pool,
+                },
+            );
+            pending
+        };
+        let ready = |left: bool| {
+            move |_: u64, item: &Held<char>| release_step(item.to, false, left) != ReleaseStep::Hold
+        };
+        let mut pending = fill();
+        let out = pending.take_ready(ready(true));
+        assert_eq!(out.iter().map(|h| h.entry).collect::<Vec<_>>(), vec!['p']);
+        assert_eq!(pending.len(), 1);
+        let out = pending.take_ready(ready(false));
+        assert_eq!(out.iter().map(|h| h.entry).collect::<Vec<_>>(), vec!['n']);
+        let mut pending = fill();
+        let out = pending.take_ready(ready(false));
+        assert_eq!(
+            out.iter().map(|h| h.entry).collect::<Vec<_>>(),
+            vec!['n', 'p']
+        );
+    }
+
+    #[test]
+    fn remove_issued_on_held_entries_ignores_forged_ids() {
+        let mut map = BTreeMap::new();
+        map.insert(
+            1u64,
+            (
+                Held {
+                    entry: 'a',
+                    to: ReleaseTo::Native,
+                },
+                1u64,
+            ),
+        );
+        assert!(remove_issued(&mut map, 2, 1, |e| e.1).is_none());
+        assert!(remove_issued(&mut map, 1, 9, |e| e.1).is_none());
+        assert_eq!(map.len(), 1);
+    }
+
+    #[test]
     fn pending_releases_take_finished_keeps_the_unfinished_in_order() {
         let mut pending = PendingReleases::<char>::default();
         pending.push(3, 'a');
@@ -16679,6 +16891,47 @@ mod dispatch_device_tests {
                 let expected = if i < 50 { input[i] * 3.0 + 0.5 } else { 0.0 };
                 assert_eq!(value.to_bits(), expected.to_bits(), "element {i}");
             }
+        });
+    }
+
+    /// `UPLOAD` の無い対象へのクリアは拒み、同じ記録先の投入の後も、カーネルが書いた非ゼロの内容が残る。
+    /// 公開の口からは `UPLOAD` の無いバッファへ書けないので、dispatch で非ゼロを置く（dispatch の投入は単体の試験のビルドだけで通る）。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn a_rejected_clear_keeps_the_nonzero_contents_written_by_a_kernel() {
+        within(|| {
+            let d = device();
+            let p = pipeline(&d, SHAPE, "shape", vec![0]);
+            let target = d
+                .allocate(16, BufferUsage::STORAGE | BufferUsage::DOWNLOAD)
+                .expect("allocate");
+            let mut e = d.create_encoder();
+            d.dispatch_ex(
+                &mut e,
+                &p,
+                &[Binding::new(0, &target, 0)],
+                &[],
+                [1, 1, 1],
+                [2, 1, 1],
+                &[],
+            )
+            .expect("dispatch_ex");
+            let rejected = d.clear_buffer(&mut e, &target, 0, 16);
+            assert!(
+                matches!(rejected, Err(ContractError::InvalidArgument(_))),
+                "{rejected:?}"
+            );
+            assert_eq!(records_of(&d, &e), 1);
+            d.submit(e, &[]).expect("submit");
+            let expected: Vec<u8> = [0_u32, 2, 0, 2]
+                .iter()
+                .flat_map(|v| v.to_ne_bytes())
+                .collect();
+            assert_eq!(
+                d.download_blocking(&target, 0, 16).expect("download"),
+                expected
+            );
+            d.free(target);
         });
     }
 

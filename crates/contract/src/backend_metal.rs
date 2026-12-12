@@ -31996,6 +31996,231 @@ mod imp {
         }
     }
 
+    /// コピーの指定の写しと表の照らしを device のテクスチャで確かめる、device の要る試験（TASK-388）。
+    #[cfg(all(test, feature = "graphics"))]
+    mod texture_copy_device_tests {
+        use super::super::MetalCopyLocation;
+        use super::*;
+        use fandhe_silicon_core::texture::{
+            TextureCopySpec, TextureDescriptor, TextureDimension, TextureExtent, TextureOrigin,
+            TextureUsage,
+        };
+        use fandhe_silicon_core::texture_format::TextureFormat;
+        use objc2_metal::MTLOrigin;
+
+        fn new_graphics_device() -> MetalDevice {
+            let device = MTLCreateSystemDefaultDevice().expect("default device");
+            let queue = device.newCommandQueue().expect("queue");
+            let mut created = MetalDevice::new(
+                __backend_next_device_id().expect("id"),
+                take_next(&NEXT_GENERATION).expect("generation"),
+                String::new(),
+                LimitsTable {
+                    max_buffer_bytes: 1 << 20,
+                    max_dispatch_dims: [u32::MAX; 3],
+                    max_texture_size: MAX_TEXTURE_SIZE,
+                },
+                device,
+                queue,
+            );
+            created.graphics_enabled = true;
+            created
+        }
+
+        fn desc(
+            dimension: TextureDimension,
+            w: u32,
+            h: u32,
+            layers: u32,
+            mips: u32,
+        ) -> TextureDescriptor<'static> {
+            let mut d = TextureDescriptor::new(
+                dimension,
+                TextureExtent {
+                    width: w,
+                    height: h,
+                    depth_or_array_layers: layers,
+                },
+                TextureFormat::Rgba8Unorm,
+                TextureUsage::COPY_SRC | TextureUsage::COPY_DST | TextureUsage::TEXTURE_BINDING,
+            );
+            d.mip_level_count = mips;
+            d
+        }
+
+        fn create(device: &MetalDevice, d: &TextureDescriptor<'_>) -> TextureHandle {
+            device.create_texture(d).expect("create texture")
+        }
+
+        /// 表の Metal のテクスチャの (幅, 奥行き, 配列の長さ, mip の段数)。
+        fn metal_shape(device: &MetalDevice, h: &TextureHandle) -> (usize, usize, usize, usize) {
+            let textures = device.lock_textures();
+            let t = textures
+                .map
+                .get(&h.__backend_id())
+                .expect("texture in the table");
+            (t.width(), t.depth(), t.arrayLength(), t.mipmapLevelCount())
+        }
+
+        fn at(
+            device: &MetalDevice,
+            h: &TextureHandle,
+            mip: u32,
+            x: u32,
+            y: u32,
+            z: u32,
+        ) -> Result<MetalCopyLocation, ContractError> {
+            device.texture_copy_location(&TextureCopySpec::new(h, mip, TextureOrigin { x, y, z }))
+        }
+
+        fn loc(level: usize, slice: usize, x: usize, y: usize, z: usize) -> MetalCopyLocation {
+            MetalCopyLocation {
+                level,
+                slice,
+                origin: MTLOrigin { x, y, z },
+            }
+        }
+
+        fn rejected(r: Result<MetalCopyLocation, ContractError>, field: &str) {
+            match r {
+                Err(ContractError::InvalidArgument(m)) => {
+                    assert!(m.starts_with("texture_copy_location:"), "{m}");
+                    assert!(m.contains(field), "{m}");
+                }
+                other => panic!("expected InvalidArgument: {other:?}"),
+            }
+        }
+
+        // TEX-20
+        /// 2 次元の mip の段が level に写り、段数が表の Metal のテクスチャと合う。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn d2_mip_levels_map_to_level() {
+            let device = new_graphics_device();
+            let h = create(&device, &desc(TextureDimension::D2, 8, 8, 1, 4));
+            assert_eq!(metal_shape(&device, &h).3, 4);
+            assert_eq!(h.mip_level_count(), 4);
+            for mip in 0..4u32 {
+                assert_eq!(
+                    at(&device, &h, mip, 0, 0, 0).expect("in range"),
+                    loc(mip as usize, 0, 0, 0, 0)
+                );
+            }
+            rejected(at(&device, &h, 4, 0, 0, 0), "mip_level");
+            device.destroy_texture(h);
+        }
+
+        // TEX-20
+        /// 2 次元の配列の原点の z が slice に写り、層の数が表の Metal のテクスチャと合う。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn d2_array_layers_map_to_slice() {
+            let device = new_graphics_device();
+            let h = create(&device, &desc(TextureDimension::D2, 4, 4, 4, 1));
+            assert_eq!(metal_shape(&device, &h).2, 4);
+            for z in 0..4u32 {
+                assert_eq!(
+                    at(&device, &h, 0, 0, 0, z).expect("in range"),
+                    loc(0, z as usize, 0, 0, 0)
+                );
+            }
+            rejected(at(&device, &h, 0, 0, 0, 4), "origin.z");
+            device.destroy_texture(h);
+        }
+
+        // TEX-20
+        /// 3 次元の原点の z が `MTLOrigin.z` に写り、奥行きと段数が表の Metal のテクスチャと合う。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn d3_origin_z_maps_to_origin_z() {
+            let device = new_graphics_device();
+            let h = create(&device, &desc(TextureDimension::D3, 4, 4, 4, 3));
+            let shape = metal_shape(&device, &h);
+            assert_eq!((shape.1, shape.3), (4, 3));
+            for z in 0..4u32 {
+                assert_eq!(
+                    at(&device, &h, 0, 1, 2, z).expect("in range"),
+                    loc(0, 0, 1, 2, z as usize)
+                );
+            }
+            assert_eq!(
+                at(&device, &h, 1, 0, 0, 1).expect("in range"),
+                loc(1, 0, 0, 0, 1)
+            );
+            rejected(at(&device, &h, 1, 0, 0, 2), "origin.z");
+            device.destroy_texture(h);
+        }
+
+        // TEX-20
+        /// 1 次元の原点の x が `MTLOrigin.x` に写り、幅が表の Metal のテクスチャと合う。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn d1_origin_x_maps_to_x() {
+            let device = new_graphics_device();
+            let h = create(&device, &desc(TextureDimension::D1, 64, 1, 1, 1));
+            assert_eq!(metal_shape(&device, &h).0, h.width() as usize);
+            for x in [0u32, 63] {
+                assert_eq!(
+                    at(&device, &h, 0, x, 0, 0).expect("in range"),
+                    loc(0, 0, x as usize, 0, 0)
+                );
+            }
+            rejected(at(&device, &h, 0, 64, 0, 0), "origin.x");
+            device.destroy_texture(h);
+        }
+
+        // TEX-20
+        /// 破棄したテクスチャの指定は、破棄の前は通り、後は表に無いとして `InvalidArgument`。
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn destroyed_texture_is_invalid_argument() {
+            let device = new_graphics_device();
+            let d = desc(TextureDimension::D2, 8, 8, 1, 1);
+            let h = create(&device, &d);
+            let twin = TextureHandle::__backend_new(
+                h.__backend_generation(),
+                h.__backend_id(),
+                h.__backend_device_id(),
+                &d,
+            );
+            assert!(
+                device
+                    .texture_copy_location(&TextureCopySpec::whole(&twin))
+                    .is_ok()
+            );
+            device.destroy_texture(h);
+            rejected(
+                device.texture_copy_location(&TextureCopySpec::whole(&twin)),
+                "texture",
+            );
+        }
+
+        // TEX-20
+        /// ロストの後は、範囲の外の指定でも `DeviceLost` が先に返る。
+        #[cfg(feature = "fault-injection")]
+        #[test]
+        #[ignore = "touches the Metal device; run only in a dedicated device session"]
+        fn lost_device_is_device_lost() {
+            use fandhe_silicon_core::fault::{HookFault, inject};
+
+            let device = new_graphics_device();
+            let h = create(&device, &desc(TextureDimension::D2, 8, 8, 1, 1));
+            assert!(at(&device, &h, 0, 0, 0, 0).is_ok());
+            inject(
+                device.fault_hooks(),
+                HookFault::DeviceLost(DeviceLostReason::Unknown),
+            )
+            .expect("loss");
+            let generation = device.current_generation();
+            for mip in [0u32, 99] {
+                assert!(matches!(
+                    at(&device, &h, mip, 0, 0, 0),
+                    Err(ContractError::DeviceLost { generation: g }) if g == generation
+                ));
+            }
+        }
+    }
+
     #[cfg(test)]
     mod vulkan_only_feature_device_tests {
         //! Vulkan 専用の 4 機能の問合せの値の device の要る確かめ（TASK-1226 のポインタ）。
