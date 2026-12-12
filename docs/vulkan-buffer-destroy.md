@@ -73,3 +73,141 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection 
 ```sh
 cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection,native-blocking-wait --lib buffer_destroy_device_tests -- --list --ignored
 ```
+
+## 確かめ方と出力の読み方
+
+device に触らない試験（上の表の 4 本）は、次の 2 つで流す。
+
+```sh
+cargo test -p fandhe-silicon-contract --features backend-vulkan --lib -- plan_release pending_ take_issued
+cargo test -p fandhe-silicon-contract --test backend_vulkan_unsafe_count
+```
+
+- 1 つ目の出力では、表の 4 本が `test backend_vulkan::copy_clear_tests::<名前> ... ok` の行で出る。末尾の `test result: ok.` の行で失敗の数が 0 であることを見る。フィルタに当たるほかの試験の行も同じ形で並ぶ
+- 2 つ目の出力は、`test result: ok.` の行を見る
+- device の要る試験は、`--ignored` を付けない限り `... ignored, requires a Vulkan device` の行で出て、流れない
+
+## device の要る試験の流し方
+
+試験の名前は、上の「試験（device の要る）」と「試験（使用中のバッファの破棄・device の要る）」の表にある。
+
+```sh
+cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection,native-blocking-wait --lib backend_vulkan::buffer_destroy_device_tests -- --ignored
+cargo test -p fandhe-silicon-contract --features backend-vulkan,fault-injection,native-blocking-wait --lib backend_vulkan::buffer_destroy_device_tests::destroying_a_source_of_a_gated_copy_waits_for_completion_and_keeps_the_copy -- --ignored --exact
+```
+
+- 2 つ目は 1 本だけ流す形で、`--exact` を付けるときは完全なパスを渡す
+- feature `fault-injection` を外すと、模擬のロストの 1 本と使用中の 3 本がビルドされない
+- feature `native-blocking-wait` を外すと、使用中の 3 本がビルドされない
+
+## 完了の条件の確かめ（4/4）
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-337。ポインタのみ）。
+
+時点のコミット: `dcb88c0e`。`docs/spec` の gitlink は `c668517fef0b495bb417db26c37e8dff1aaa0556`。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| (1) | 試験の名前 | `git grep -n "fn <名前>(" dcb88c0e -- crates` を 11 本で 1 つずつ引く | 出力 (1) |
+| (2) | 入口と module の所在 | `git grep -n` で 2 つの module・`destroy_buffer`・`pending_release_count` を引く | 出力 (2) |
+| (3) | 共通の口 | `MemoryOps` の定義に `destroy` が無いことと、1/4 から 3/4 の間の `crates/core` の差が無いこと | 出力 (3) |
+| (4) | 依存 | 1/4 から 3/4 の間の依存の定義の差と `make deps-check` の終了コード | 出力 (4) |
+| (5) | unsafe | 1/4・2/4・3/4 の squash ごとの `unsafe` を含む差の行数と、個数の試験 | 出力 (5) |
+| (6) | CI | 3/4 の squash を祖先に持つ main の push の run | 出力 (6) |
+
+1/4・2/4・3/4 の squash は `55088003`・`0b4724bf`・`59c3092c`（各段の Issue を閉じた PR の merge commit）。3/4 の squash の push の run は後の push で `cancelled` になったため、(6) は 3/4 の squash を祖先に持つ後の push の run を使う。(4)・(5) の `make deps-check` と個数の試験は作業木で流し、作業木の `backend_vulkan.rs` は `dcb88c0e` と同じ内容である。
+
+出力 (1):
+
+```text
+$ git grep -n "fn plan_release_decides_now_or_after_from_the_last_submission(" dcb88c0e -- crates
+dcb88c0e:crates/contract/src/backend_vulkan.rs:7966:    fn plan_release_decides_now_or_after_from_the_last_submission() {
+$ git grep -n "fn pending_releases_keep_order_and_release_to(" dcb88c0e -- crates
+dcb88c0e:crates/contract/src/backend_vulkan.rs:7985:    fn pending_releases_keep_order_and_release_to() {
+$ git grep -n "fn pending_len_counts_entries_from_both_paths(" dcb88c0e -- crates
+dcb88c0e:crates/contract/src/backend_vulkan.rs:8005:    fn pending_len_counts_entries_from_both_paths() {
+$ git grep -n "fn take_issued_buffer_ignores_foreign_unknown_and_stale_handles(" dcb88c0e -- crates
+dcb88c0e:crates/contract/src/backend_vulkan.rs:8014:    fn take_issued_buffer_ignores_foreign_unknown_and_stale_handles() {
+$ git grep -n "fn destroying_an_unused_buffer_releases_it_without_the_reuse_pool(" dcb88c0e -- crates
+dcb88c0e:crates/contract/src/backend_vulkan.rs:10465:    fn destroying_an_unused_buffer_releases_it_without_the_reuse_pool() {
+$ git grep -n "fn destroying_foreign_unknown_or_stale_handles_is_ignored(" dcb88c0e -- crates
+dcb88c0e:crates/contract/src/backend_vulkan.rs:10485:    fn destroying_foreign_unknown_or_stale_handles_is_ignored() {
+$ git grep -n "fn a_destroyed_buffer_is_rejected_by_later_records_and_submissions(" dcb88c0e -- crates
+dcb88c0e:crates/contract/src/backend_vulkan.rs:10547:    fn a_destroyed_buffer_is_rejected_by_later_records_and_submissions() {
+$ git grep -n "fn destroying_after_a_simulated_loss_removes_the_buffer_once(" dcb88c0e -- crates
+dcb88c0e:crates/contract/src/backend_vulkan.rs:10587:    fn destroying_after_a_simulated_loss_removes_the_buffer_once() {
+$ git grep -n "fn destroying_a_source_of_a_gated_copy_waits_for_completion_and_keeps_the_copy(" dcb88c0e -- crates
+dcb88c0e:crates/contract/src/backend_vulkan.rs:10653:    fn destroying_a_source_of_a_gated_copy_waits_for_completion_and_keeps_the_copy() {
+$ git grep -n "fn destroying_a_buffer_keeps_it_while_a_timed_wait_returns_timeout(" dcb88c0e -- crates
+dcb88c0e:crates/contract/src/backend_vulkan.rs:10691:    fn destroying_a_buffer_keeps_it_while_a_timed_wait_returns_timeout() {
+$ git grep -n "fn free_returns_a_used_buffer_to_the_reuse_pool_but_destroy_does_not(" dcb88c0e -- crates
+dcb88c0e:crates/contract/src/backend_vulkan.rs:10720:    fn free_returns_a_used_buffer_to_the_reuse_pool_but_destroy_does_not() {
+```
+
+出力 (2):
+
+```text
+$ git grep -n -e '^mod copy_clear_tests' -e '^mod buffer_destroy_device_tests' -e 'fn destroy_buffer(' -e 'fn pending_release_count(' dcb88c0e -- crates/contract/src/backend_vulkan.rs
+dcb88c0e:crates/contract/src/backend_vulkan.rs:3937:    fn pending_release_count(&self) -> Option<u64> {
+dcb88c0e:crates/contract/src/backend_vulkan.rs:3949:    fn destroy_buffer(&self, buffer: BufferHandle) {
+dcb88c0e:crates/contract/src/backend_vulkan.rs:7534:mod copy_clear_tests {
+dcb88c0e:crates/contract/src/backend_vulkan.rs:10351:mod buffer_destroy_device_tests {
+```
+
+出力 (3):
+
+```text
+$ git grep -n 'fn destroy(' dcb88c0e -- crates/core/src/memory/ops.rs
+$ git diff --stat 55088003^ 59c3092c -- crates/core
+```
+
+出力 (4):
+
+```text
+$ git diff --stat 55088003^ 59c3092c -- Cargo.lock deps-approved.toml Cargo.toml crates/contract/Cargo.toml
+$ make deps-check > /dev/null 2>&1; echo "exit=$?"
+exit=0
+```
+
+出力 (5):
+
+```text
+$ for s in 55088003 0b4724bf 59c3092c; do git diff -U0 $s^ $s -- crates | grep '^[-+]' | grep -v -e '^--- ' -e '^+++ ' | grep -c unsafe; done
+0
+0
+0
+$ cargo test -p fandhe-silicon-contract --test backend_vulkan_unsafe_count 2>&1 | grep -oE '^test result: ok\.'
+test result: ok.
+```
+
+出力 (6):
+
+```text
+$ gh run list --branch main --event push --commit 59c3092cf8302e9ae074ce4809b72488dccc05f3 --workflow ci.yml --json databaseId,conclusion --jq '.[]|"\(.databaseId) \(.conclusion)"'
+48912021306 cancelled
+$ git merge-base --is-ancestor 59c3092c dcb88c0e; echo "exit=$?"
+exit=0
+$ gh run view 48913287927 --json conclusion,headSha,jobs --jq '.conclusion, .headSha, (.jobs[]|select(.name|test("^make (verify|deny)"))|"\(.name): \(.conclusion)")'
+success
+dcb88c0e08e26744755443bc7b2e80e55b275650
+make deny (cargo-deny): success
+make verify (fmt + clippy + test): success
+make verify + build-profiles (macos-latest): success
+$ gh run view --job 150436798416 --log | grep -oE 'buffer_destroy_device_tests::[a-z_0-9]+ \.\.\. ignored, requires a Vulkan device' | sort -u
+buffer_destroy_device_tests::a_destroyed_buffer_is_rejected_by_later_records_and_submissions ... ignored, requires a Vulkan device
+buffer_destroy_device_tests::destroying_a_buffer_keeps_it_while_a_timed_wait_returns_timeout ... ignored, requires a Vulkan device
+buffer_destroy_device_tests::destroying_a_source_of_a_gated_copy_waits_for_completion_and_keeps_the_copy ... ignored, requires a Vulkan device
+buffer_destroy_device_tests::destroying_after_a_simulated_loss_removes_the_buffer_once ... ignored, requires a Vulkan device
+buffer_destroy_device_tests::destroying_an_unused_buffer_releases_it_without_the_reuse_pool ... ignored, requires a Vulkan device
+buffer_destroy_device_tests::destroying_foreign_unknown_or_stale_handles_is_ignored ... ignored, requires a Vulkan device
+buffer_destroy_device_tests::free_returns_a_used_buffer_to_the_reuse_pool_but_destroy_does_not ... ignored, requires a Vulkan device
+```
+
+## 段
+
+| 段 | 題 | Issue |
+| -- | -- | ----- |
+| 1/4 | バッファの明示の破棄の内部の入口を実装する | #13875 |
+| 2/4 | 破棄したバッファの扱いの device の要る試験を足す | #13876 |
+| 3/4 | 使用中のバッファの破棄と `free` との違いの device の要る試験を足す | #13877 |
+| 4/4 | 完了の条件の確かめ | #13878 |
