@@ -13673,6 +13673,242 @@ mod destroy_buffer_device_tests {
     }
 }
 
+/// 使用中のバッファの破棄と `free` との違いの、CUDA の device に触る試験。device の無い環境では流さない（TASK-350 のポインタ）。
+#[cfg(all(test, feature = "fault-injection", feature = "native-blocking-wait"))]
+mod destroy_in_use_device_tests {
+    use super::*;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    /// 各試験の上限。
+    const LIMIT: Duration = Duration::from_secs(30);
+
+    const LEN: u64 = 64;
+
+    /// 期限つきの待ちの期限。門が自分で開く時間より短い。
+    const WAIT: Duration = Duration::from_millis(100);
+
+    /// `body` を別のスレッドで流し、`LIMIT` を過ぎたら失敗とする。`body` の panic はそのまま送り直す。
+    fn within(body: impl FnOnce() + Send + 'static) {
+        let (sender, receiver) = mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            body();
+            let _ = sender.send(());
+        });
+        match receiver.recv_timeout(LIMIT) {
+            Ok(()) => {
+                let _ = handle.join();
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                if let Err(payload) = handle.join() {
+                    std::panic::resume_unwind(payload);
+                }
+                panic!("the test body ended without reporting");
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                panic!("the test body did not end within {LIMIT:?}")
+            }
+        }
+    }
+
+    fn device() -> CudaDevice {
+        open_device(DeviceRequest {
+            backend: BACKEND,
+            profile: Profile::ComputeOnly,
+            ownership: DeviceOwnership::ProductIndependent,
+        })
+        .expect("CUDA device")
+    }
+
+    /// 印の写しを返す。
+    fn copy_of(t: &SubmitToken) -> SubmitToken {
+        SubmitToken::__backend_new(t.generation, t.sequence, t.__backend_device_id())
+    }
+
+    fn usage() -> BufferUsage {
+        BufferUsage::UPLOAD | BufferUsage::DOWNLOAD
+    }
+
+    /// 解放の保留の数。
+    fn held(d: &CudaDevice) -> u64 {
+        d.pending_release_count().expect("pending count")
+    }
+
+    /// 手放した数と、手放せず漏らした数。
+    fn released(d: &CudaDevice) -> (u64, u64) {
+        (
+            d.returned_buffers.load(Ordering::SeqCst),
+            d.leaked_buffers.load(Ordering::SeqCst),
+        )
+    }
+
+    /// 再利用の一覧の件数。
+    fn pool_len(d: &CudaDevice) -> usize {
+        d.lock().pool.entries
+    }
+
+    /// 投入済みの表の件数。
+    fn submitted_table(d: &CudaDevice) -> usize {
+        d.lock_submissions().pending.len()
+    }
+
+    /// 門で止めたコピーの準備。元・先・同期用のバッファと、元に書いた内容を返す。
+    /// 3 つとも門を仕込む前に確保して書き終える。
+    fn prepare(d: &CudaDevice) -> (BufferHandle, BufferHandle, BufferHandle, Vec<u8>) {
+        let src = d.allocate(LEN, usage()).expect("allocate");
+        let dst = d.allocate(LEN, usage()).expect("allocate");
+        let sync = d.allocate(LEN, usage()).expect("allocate");
+        let bytes = vec![5u8; LEN as usize];
+        d.upload(&src, 0, &bytes).expect("upload");
+        (src, dst, sync, bytes)
+    }
+
+    /// 門を仕込み、`src` から `dst` へのコピーを投入する。
+    fn submit_gated_copy(d: &CudaDevice, src: &BufferHandle, dst: &BufferHandle) -> SubmitToken {
+        assert_eq!(d.arm_gate(), Ok(()));
+        let mut enc = d.create_encoder();
+        assert_eq!(
+            d.copy_buffer_to_buffer(&mut enc, src, 0, dst, 0, LEN),
+            Ok(())
+        );
+        d.submit(enc, &[]).expect("submit")
+    }
+
+    // MEM-43
+    /// 門で止めたコピーの元を破棄しても、完了までは手放さない。投入済みの表の件数と投入の結果は変わらない。
+    /// 完了の前の `poll` は回収の点だが、手放さない。完了の後の回収の点で手放し、再利用の一覧には入れない。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn destroying_the_source_of_a_gated_copy_releases_it_after_completion() {
+        within(|| {
+            let d = device();
+            let (src, dst, sync, bytes) = prepare(&d);
+            let (pool, (returned, leaked)) = (pool_len(&d), released(&d));
+            let t = submit_gated_copy(&d, &src, &dst);
+            d.destroy_buffer(src);
+            assert_eq!(held(&d), 1);
+            assert_eq!(submitted_table(&d), 1);
+            assert_eq!(released(&d), (returned, leaked));
+            assert_eq!(d.poll(copy_of(&t)), CompletionState::Pending);
+            assert_eq!(held(&d), 1);
+            assert_eq!(released(&d), (returned, leaked));
+
+            assert_eq!(d.open_gate(), Ok(()));
+            // 4 バイトの書き込みは stream を同期するが、保留の回収はしない。
+            d.upload(&sync, 0, &[2u8; 4]).expect("upload");
+            assert_eq!(held(&d), 1);
+            assert_eq!(released(&d), (returned, leaked));
+
+            assert_eq!(d.poll(copy_of(&t)), CompletionState::Complete);
+            assert_eq!(held(&d), 0);
+            assert_eq!(released(&d), (returned + 1, leaked));
+            assert_eq!(pool_len(&d), pool);
+            assert_eq!(d.download_blocking(&dst, 0, LEN), Ok(bytes));
+            d.free(dst);
+            d.free(sync);
+        });
+    }
+
+    // MEM-43
+    /// 期限つきの `wait_blocking` が `Timeout` を返している間は、破棄したバッファを手放さない。
+    /// 完了まで待つ `wait_blocking` の回収の点で手放す。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn a_timed_out_wait_keeps_a_destroyed_buffer_until_completion() {
+        within(|| {
+            let d = device();
+            let (src, dst, sync, bytes) = prepare(&d);
+            let (pool, (returned, leaked)) = (pool_len(&d), released(&d));
+            let t = submit_gated_copy(&d, &src, &dst);
+            d.destroy_buffer(src);
+            assert_eq!(held(&d), 1);
+            assert_eq!(
+                d.wait_blocking(copy_of(&t), Some(WAIT)),
+                Err(ContractError::Timeout)
+            );
+            assert_eq!(held(&d), 1);
+            assert_eq!(submitted_table(&d), 1);
+            assert_eq!(released(&d), (returned, leaked));
+            assert_eq!(
+                d.poll_ex(copy_of(&t)),
+                fandhe_silicon_core::error::CompletionStateEx::Pending
+            );
+            assert_eq!(held(&d), 1);
+
+            assert_eq!(d.open_gate(), Ok(()));
+            assert_eq!(d.wait_blocking(copy_of(&t), None), Ok(()));
+            assert_eq!(held(&d), 0);
+            assert_eq!(released(&d), (returned + 1, leaked));
+            assert_eq!(pool_len(&d), pool);
+            assert_eq!(d.download_blocking(&dst, 0, LEN), Ok(bytes));
+            d.free(dst);
+            d.free(sync);
+        });
+    }
+
+    /// 門で止めたコピーの元を `free` か破棄で手放し、完了の後の回収の点を通す。
+    /// 返す値は、回収の前の解放の保留の数・回収の後の解放の保留の数・再利用の一覧の件数の増え・手放した数の増え。
+    /// 腕ごとに新しい device を使うので、確保による一覧の再利用が基準の値を動かさない。
+    fn hand_back_under_gate(destroy: bool) -> (u64, u64, usize, u64) {
+        let d = device();
+        let (src, dst, sync, _) = prepare(&d);
+        let (pool, (returned, _)) = (pool_len(&d), released(&d));
+        let t = submit_gated_copy(&d, &src, &dst);
+        if destroy {
+            d.destroy_buffer(src);
+        } else {
+            d.free(src);
+        }
+        let before = held(&d);
+        assert_eq!(d.open_gate(), Ok(()));
+        d.upload(&sync, 0, &[2u8; 4]).expect("upload");
+        assert_eq!(d.poll(copy_of(&t)), CompletionState::Complete);
+        (
+            before,
+            held(&d),
+            pool_len(&d) - pool,
+            released(&d).0 - returned,
+        )
+    }
+
+    // MEM-43
+    /// 同じ手順で、`free` は再利用の一覧の件数を 1 増やし、破棄は増やさずネイティブへ手放す。
+    /// どちらも完了までは手放しを遅らせ、完了の後の回収の点で 0 に戻る。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn free_returns_a_gated_buffer_to_the_pool_while_destroy_does_not() {
+        within(|| {
+            assert_eq!(hand_back_under_gate(false), (1, 0, 1, 0));
+            assert_eq!(hand_back_under_gate(true), (1, 0, 0, 1));
+        });
+    }
+
+    // MEM-43
+    /// 同じ投入に使った 2 つのバッファの片方を破棄し、もう片方を `free` すると、解放の保留の数は合計で 2 になる。
+    /// 完了の後の回収の点で、`free` の側だけが再利用の一覧に入る。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn destroy_and_free_on_one_submission_are_counted_together() {
+        within(|| {
+            let d = device();
+            let (src, dst, sync, _) = prepare(&d);
+            let (pool, (returned, leaked)) = (pool_len(&d), released(&d));
+            let t = submit_gated_copy(&d, &src, &dst);
+            d.destroy_buffer(src);
+            d.free(dst);
+            assert_eq!(held(&d), 2);
+            assert_eq!(released(&d), (returned, leaked));
+            assert_eq!(d.open_gate(), Ok(()));
+            d.upload(&sync, 0, &[2u8; 4]).expect("upload");
+            assert_eq!(d.poll(copy_of(&t)), CompletionState::Complete);
+            assert_eq!(held(&d), 0);
+            assert_eq!(pool_len(&d), pool + 1);
+            assert_eq!(released(&d), (returned + 1, leaked));
+            d.free(sync);
+        });
+    }
+}
+
 /// 解放の保留の数の数え方の、device に触らない試験（TASK-345 のポインタ）。
 #[cfg(test)]
 mod pending_release_count_tests {

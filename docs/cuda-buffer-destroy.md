@@ -51,3 +51,22 @@ cargo test -p fandhe-silicon-contract --features backend-cuda,fault-injection --
 ```
 
 device の無い環境では 5 件が `ignored` と数えられる。
+
+## device の要る試験（3/4）
+
+`crates/contract/src/backend_cuda.rs` の module `destroy_in_use_device_tests`（`#[cfg(all(test, feature = "fault-injection", feature = "native-blocking-wait"))]`）に置く。`--features backend-cuda` だけ、または `fault-injection` だけのビルドにはこの module が無い。どの試験も本体を別のスレッドで流して 30 秒で打ち切る。門は仕込む前に、バッファの確保と書き込みを済ませる。
+
+| 試験 | 呼ぶ口 | 照らす値 |
+| ---- | ------ | -------- |
+| `destroying_the_source_of_a_gated_copy_releases_it_after_completion` | `destroy_buffer`・`poll`・`upload` | 門で止めたコピーの元を破棄すると、解放の保留の数が 1・投入済みの表の件数が 1・手放した数が変わらない。完了の前の `poll` は `Pending` で、同じ値のまま。門を開けて 4 バイトを書いて stream を同期しても変わらない。完了の後の `poll` で保留が 0・手放した数が 1 増え、再利用の一覧の件数は変わらない。コピー先の読み戻しは元の内容と一致する |
+| `a_timed_out_wait_keeps_a_destroyed_buffer_until_completion` | `destroy_buffer`・`wait_blocking`・`poll_ex` | 期限つきの `wait_blocking` が `Timeout` を返した後も、保留の数・投入済みの表の件数・手放した数が変わらず、`poll_ex` は `Pending`。門を開けて完了まで待つ `wait_blocking` の後に保留が 0・手放した数が 1 増える。読み戻しは元の内容と一致する |
+| `free_returns_a_gated_buffer_to_the_pool_while_destroy_does_not` | `free`・`destroy_buffer`・`poll` | 腕ごとに新しい device で、門で止めたコピーの元を手放す。どちらも完了の前は保留が 1。完了の後の回収の点で保留が 0 になり、`free` は再利用の一覧の件数が 1 増えて手放した数は変わらない。破棄は一覧の件数が変わらず、手放した数が 1 増える |
+| `destroy_and_free_on_one_submission_are_counted_together` | `destroy_buffer`・`free`・`poll` | 同じ投入の元を破棄し、先を `free` すると、保留の数は合計 2。完了の後の回収の点で 0 になり、一覧の件数が 1 増え、手放した数が 1 増える |
+
+device の要る試験なので `#[ignore = "requires a CUDA device"]` を付けている。
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-cuda,fault-injection,native-blocking-wait --lib backend_cuda::destroy_in_use_device_tests
+```
+
+device の無い環境では 4 件が `ignored` と数えられる。
