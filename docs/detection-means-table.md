@@ -61,3 +61,32 @@ ID と理由は形の検査を通った値だけなので、エスケープし�
 cargo test --manifest-path measure/Cargo.toml --locked -p measure-detect --lib means_table
 make measure-verify
 ```
+
+## 測定ごとの台帳と適用範囲の読み出し（2/4）
+
+所在は `measure/crates/detect/src/means_table.rs` の `MeansTable::columns_in`・`MeansTable::applied_columns`・`Ledger`。
+
+### 台帳の動き
+
+- `Ledger::push` だけで表を足す。足した表は追記の順に `Ledger::tables` で読める。
+- 同じ ID の表が既にあるときは `TableError::DuplicateMeasurement` を返し、台帳は変わらない。
+- 差し替え・削除・並べ替えの口は無い。
+
+### 読み出しの関数
+
+| 関数 | 返す列 |
+| ---- | ------ |
+| `MeansTable::columns_in(route, kind)` | 経路で状態の種類が `kind` の列（`Column::ALL` の順） |
+| `MeansTable::applied_columns(route)` | `columns_in(route, StateKind::Applied)` と同じ |
+| `Ledger::applied_columns(route)` | 経路で、どれかの表が `Applied` にしている列（`Column::ALL` の順・重複なし） |
+
+### 台帳の 1 行の JSON
+
+`Ledger::render_json` は 1 行で、末尾の改行は無い。形は `{"measurements":[<表の JSON>,…]}` で、表は追記の順に並ぶ。表の JSON は上の節の形のまま。空の台帳は `{"measurements":[]}`。
+
+### 確かめ方
+
+```bash
+cargo test --manifest-path measure/Cargo.toml --locked -p measure-detect --lib means_table
+make measure-verify
+```
