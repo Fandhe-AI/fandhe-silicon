@@ -62,8 +62,11 @@ enum Phase {
     Outside,
     /// 塊の中で、試験ごとの行を読む。
     Results,
-    /// `failures:`・`successes:` の後。`test result:` の行までの行は全部読み捨てる。
+    /// `failures:`・`successes:` の後の詳細本文。行は全部読み捨てる。
     Detail,
+    /// 詳細の後ろの名前の一覧。`failures:`・`successes:` の行の後で、字下げした名前の行と空行が続く間だけ。
+    /// この状態の `test result:` の行でだけ塊を閉じる。
+    List,
 }
 
 /// `cargo test` の標準出力から試験ごとの結果と塊の終わりを読む。
@@ -71,8 +74,9 @@ enum Phase {
 /// 1 行ずつ `Outside`・`Results`・`Detail` の状態を遷移する。
 /// `Results` では試験の行を記録し、`failures:`・`successes:` の行で `Detail` へ移り、
 /// `test result:` で始まる行で塊を完走として閉じる。
-/// `Detail` では `test result:` で始まる行でだけ塊を閉じ、ほかの行（取り込まれた試験の出力、
-/// `running` の行を含む）は読み捨てる。
+/// `Detail` では行を読み捨て（取り込まれた試験の出力の `test result:`・`running` の行を含む）、
+/// `failures:`・`successes:` の行の後の名前の一覧（字下げした行と空行）を `List` として読む。
+/// 塊を閉じるのは `List` の中の `test result:` の行だけで、一覧でない行が来たら `Detail` へ戻る。
 /// `Results` で `test result:` の無いまま `running` の行が来たとき、また出力の終わりで
 /// 閉じていない塊は、完走していない塊として残す。
 /// 同じ鍵が 2 回出たとき、先に `Failed` があればそれを残し、ほかは後の行で上書きする。
@@ -88,10 +92,16 @@ pub fn parse_tests(stdout: &str) -> ParsedTests {
                 }
                 continue;
             }
-            Phase::Detail => {
-                if line.starts_with("test result:") {
+            Phase::Detail | Phase::List => {
+                if line.starts_with("failures:") || line.starts_with("successes:") {
+                    phase = Phase::List;
+                } else if phase == Phase::List && line.starts_with("test result:") {
                     close_block(&mut out);
                     phase = Phase::Outside;
+                } else if phase == Phase::List && (line.is_empty() || line.starts_with("    ")) {
+                    // 名前の一覧の続き。
+                } else {
+                    phase = Phase::Detail;
                 }
                 continue;
             }
@@ -235,6 +245,16 @@ mod tests {
         assert_eq!(p.complete, vec![true, true]);
         assert_eq!(p.tests[&key(0, "x")], TestStatus::Failed);
         assert_eq!(p.tests[&key(1, "y")], TestStatus::Failed);
+    }
+
+    #[test]
+    fn test_result_and_running_inside_detail_body_do_not_close_block() {
+        let s = "running 1 test\ntest t1 ... ok\n\nsuccesses:\n\n---- t1 stdout ----\ntest result: ok. 0 passed\nrunning 1 test\ntest z ... ok\n\nsuccesses:\n    t1\n\ntest result: ok. 1 passed; 0 failed; finished in 0.00s\n\nrunning 1 test\ntest t2 ... ok\n\ntest result: ok. 1 passed\n";
+        let p = parse_tests(s);
+        assert_eq!(p.complete, vec![true, true]);
+        assert_eq!(p.tests.len(), 2);
+        assert_eq!(p.tests[&key(0, "t1")], TestStatus::Ok);
+        assert_eq!(p.tests[&key(1, "t2")], TestStatus::Ok);
     }
 
     #[test]

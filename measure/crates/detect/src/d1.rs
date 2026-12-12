@@ -78,6 +78,7 @@ fn baseline_completed(b: &RunReport) -> bool {
         && b.signals.is_empty()
         && !b.tests.complete.is_empty()
         && b.tests.complete.iter().all(|c| *c)
+        && b.tests.tests.values().any(|st| *st == TestStatus::Ok)
 }
 
 /// 基準の run と変異体の run から判定を返す（MAINT-6）。
