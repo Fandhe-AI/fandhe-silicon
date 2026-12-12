@@ -56,11 +56,33 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 項目 | 事実 | 確かめ方 |
 | ---- | ---- | -------- |
 | feature `wgsl` | core は `wgsl = []`、契約の crate は `wgsl = ["fandhe-silicon-core/wgsl"]`。どちらも既定で無効で、`backend-*` や `default` には入らない | `grep -n wgsl crates/core/Cargo.toml crates/contract/Cargo.toml` |
-| module の所在 | `crates/core/src/wgsl/mod.rs`（`pub mod span;`）と `span.rs`。`lib.rs` で `#[cfg(feature = "wgsl")] pub mod wgsl;` | `grep -n wgsl crates/core/src/lib.rs` |
+| module の所在 | `crates/core/src/wgsl/mod.rs`（`pub mod error;`・`pub mod lexer;`・`pub mod span;`）と `span.rs`。`lib.rs` で `#[cfg(feature = "wgsl")] pub mod wgsl;` | `grep -n wgsl crates/core/src/lib.rs` |
 | 公開面 | `wgsl::span::Span`（`new`・`end`・`end_of_source`・`location`）と関数 `wgsl::span::line_column_of_offset`。`Span` は `#[non_exhaustive]` | `grep -n "pub " crates/core/src/wgsl/span.rs` |
 | 位置の基準 | [compile-diagnostics](compile-diagnostics.md) と同じ（行・列 1 始まり、offset 0 始まり、列・offset・長さは UTF-8 のバイト、`\r` は行の一部）。有効な offset では `offset_of_line_column` の逆になる | 下の試験 |
 | `None` を返す入力 | `line_column_of_offset`: offset がソースの長さを超える・文字の途中・結果が `u32` に収まらない。`Span::location`: 終わりがあふれる・ソースの外・先頭か終わりが文字の途中。`Span::end_of_source`: 長さが `u32` に収まらない | 下の試験 |
 | 対応する試験 | `span.rs` の `#[cfg(test)]`（空・複数行・`\r\n`・全角・往復・あふれ・数の変換の境界）と各公開アイテムの doctest | `cargo test -p fandhe-silicon-core --features wgsl --lib wgsl::` と `cargo test -p fandhe-silicon-core --features wgsl --doc wgsl` |
+
+## 字句解析（3/12）
+
+`wgsl::lexer::tokenize(source: &str) -> Result<Vec<Token>, SyntaxError>` は純粋関数で、ファイル・環境変数・時刻・背後実装に触れない。
+
+| 項目 | 事実 | 確かめ方 |
+| ---- | ---- | -------- |
+| 所在 | `crates/core/src/wgsl/lexer.rs`（字句の型と `tokenize`）と `error.rs`（構文の誤りの型 `SyntaxError`） | `grep -n "pub " crates/core/src/wgsl/lexer.rs crates/core/src/wgsl/error.rs` |
+| 字句の列 | 空白とコメントも字句として返す。返る範囲はソースの先頭から終わりまで隙間なく並ぶ。`Token { kind, span }` は `#[non_exhaustive]`。`text(source)` は綴り、`is_trivia()` は空白とコメントで真 | 試験 `tokens_tile_the_source`・`pseudo_random_inputs_hold_invariants` |
+| 字句の種類 | `TokenKind` は `Blankspace`・`LineComment`・`BlockComment`・`Identifier`・`Number(NumberKind)`・`Symbol(Symbol)`。予約語・キーワードも `Identifier` で返す | 試験 `identifiers` |
+| 空白 | U+0020・U+0009・U+000A・U+000B・U+000C・U+000D・U+0085・U+200E・U+200F・U+2028・U+2029 の 11 文字。並びは 1 つの字句にまとめる。U+00A0・U+3000 などは空白でなく不明な文字になる | 試験 `blank_characters` |
+| 行コメント | `//` から、U+000A・U+000B・U+000C・U+000D・U+0085・U+2028・U+2029 の前まで（改行は次の空白の字句）。ファイルの終わりでも閉じる。診断の行の数え方は `\n` だけで変わらない | 試験 `line_comments` |
+| ブロックコメント | `/*` から `*/` まで。入れ子を数え、外側の `*/` で閉じる。深さは再帰でなくカウンタで数える。`/*/` は閉じない形 | 試験 `block_comments`・`deep_nesting_does_not_overflow_stack` |
+| 識別子 | 先頭は `_` か XID_Start、続きは XID_Continue。ASCII は厳密に、ASCII の外は標準ライブラリの `char::is_alphabetic`・`char::is_alphanumeric` による近似。`_` 1 文字は `Symbol::Underscore`。`__` で始まる識別子は誤り | 試験 `identifiers` |
+| 数値 | 整数は 10 進（`0` か先頭が 0 でない並び）と 16 進（`0x`・`0X`）で、接尾辞 `i`・`u`。浮動小数点は 10 進（小数点か指数が要る）と 16 進（小数点か `p` 指数が要る）で、接尾辞 `f`・`h`。16 進は指数の後だけ接尾辞を取る。種類は `NumberKind`（`AbstractInt`・`I32`・`U32`・`AbstractFloat`・`F32`・`F16`）で、値は評価しない | 試験 `numbers` |
+| 数値の誤り | 英数字・`_`・`.` の塊（指数の文字の直後の `+`・`-` を含む）が形に合わないときの誤り。範囲は塊の全体。例: `01`・`0x`・`1e`・`1e+`・`0x1p`・`1.0u`・`0x1h`・`1_0`・`2x`・`1.2.3` | 試験 `numbers` |
+| 記号 | 最長一致。2 文字・3 文字の記号（`&&`・`->`・`==`・`!=`・`>=`・`>>`・`<=`・`<<`・`--`・`++`・`||`・複合代入・`>>=`・`<<=`）と 1 文字の記号（`@` を含む）。種類は `Symbol` | 試験 `symbols_longest_match` |
+| テンプレート引数の `<`・`>` | 識別子（コメントを挟んでよい）の直後の `<` を候補とし、括弧の深さが同じ `>` に出会ったとき、その組を `Symbol::TemplateArgsStart`・`Symbol::TemplateArgsEnd`（どちらも長さ 1）にする。`=`・`;`・`{`・`:` で候補を捨て、`)`・`]`・`&&`・`||` では内側の候補を捨てる。組にならない `<`・`>` は `LessThan` などの最長一致で、組の位置で延ばすのを止める。`array<vec4<f32>>` の終わりの `>>` は 2 つの `TemplateArgsEnd` になる | 試験 `template_lists` |
+| 誤り | `SyntaxError`（`message()`・`span()`・`to_diagnostic(source)`）。最初の 1 件で止める。文言は入力の断片を含まない固定の英語で 128 バイト以下。`to_diagnostic` は重大度 `Error` で、位置は `Span::location` で作る（作れないときは位置なし） | 試験 `diagnostic_positions`・`pseudo_random_inputs_hold_invariants` |
+| 誤りの文言と範囲 | `unterminated block comment`（外側の `/*` の先頭・長さ 2）・`invalid numeric literal`（塊の全体）・`identifier must not start with two underscores`（識別子の全体）・`unexpected character`（その 1 文字）・`source too large`（ソースが `u32::MAX` バイトを超えるとき。先頭の長さ 0） | 試験 `block_comments`・`numbers`・`identifiers`・`source_len_bounds` |
+| パニックの無さ | 走査は `char_indices` 相当の取り出しと `str::get`・`checked_*`・`try_from` で行い、添字・範囲のスライス・`unwrap` を解析の経路に置かない。固定の種で作った入力 4000 件で、`Ok` の字句が隙間なく並ぶことと `Err` の範囲・文言を確かめる | 試験 `pseudo_random_inputs_hold_invariants` |
+| 対応する試験 | `lexer.rs` の `#[cfg(test)]` と、`error.rs`・`lexer.rs` の doctest | `cargo test -p fandhe-silicon-core --features wgsl --lib wgsl::` と `cargo test -p fandhe-silicon-core --features wgsl --doc wgsl` |
 
 ## 確かめ方
 
@@ -73,6 +95,7 @@ grep -n -A5 "Wgsl {" crates/core/src/execution.rs
 git grep -n Wgsl -- crates/contract crates/upper crates/exec
 grep -n "fandhe-silicon-core/" crates/contract/Cargo.toml
 grep -n wgsl crates/core/Cargo.toml crates/contract/Cargo.toml
+grep -n "pub " crates/core/src/wgsl/lexer.rs crates/core/src/wgsl/error.rs
 cargo test -p fandhe-silicon-core --features wgsl --lib wgsl::
 cargo test -p fandhe-silicon-core --features wgsl --doc wgsl
 ```
