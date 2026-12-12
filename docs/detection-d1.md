@@ -262,3 +262,55 @@ cargo test --manifest-path measure/Cargo.toml --locked -p measure-detect --test 
 cargo test --manifest-path measure/Cargo.toml --locked -p measure-detect --bin detect-d1
 make measure-verify
 ```
+
+## 完了の条件の確かめ（5/5）
+
+5/5 で記録した。本リポで観測できる事実だけを書く（ポインタ: `docs/spec/05-tasks.md` の TASK-1090）。
+末尾の base で実行した値。件数は実測。
+
+| 成果物 | 本書の節 | 試験 |
+| ------ | -------- | ---- |
+| `supervise` | プロセスの監督（1/5） | `measure/crates/detect/src/supervise.rs` の単体試験 |
+| `testout`・`d1::judge` | 試験の出力の読み取りと陽性の判定（2/5） | `measure/crates/detect/src/testout.rs`・`d1.rs` の単体試験 |
+| `run_tree`・`run_d1` | ビルドと試験の実行器と型で拒否の扱い（3/5） | `measure/crates/detect/tests/d1_runner.rs` |
+| `detect-d1`・見本の変異体 | 判定を 1 行で出すコマンドと見本の変異体の試験（4/5） | `measure/crates/detect/tests/d1_samples.rs`・`tests/detect_d1_cmd.rs` |
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| 1 | プロセスの監督の試験が通る | `cargo test --manifest-path measure/Cargo.toml --locked -p measure-detect --lib supervise::` | 16 passed; 0 failed; 0 ignored |
+| 2 | 出力の読み取りと判定の試験が通る | 同じ形に `--lib testout::`、`--lib d1::` | `testout::` は 17 passed、`d1::` は 14 passed（いずれも 0 failed; 0 ignored） |
+| 3 | 見本の変異体の判定が通る | 同じ形に `--test d1_runner`、`--test d1_samples` | `d1_runner` は 9 passed、`d1_samples` は 8 passed（いずれも 0 failed; 0 ignored）。見本ごとの判定は下の表 |
+| 4 | コマンドの試験が通り、見本の組の出力が得られる | 同じ形に `--test detect_d1_cmd`、`--bin detect-d1` | `detect_d1_cmd` は 6 passed、`detect-d1` の単体試験は 6 passed（いずれも 0 failed; 0 ignored）。差し替えなしの組の出力は `{"means":"d1","group":"s1","result":"negative","reason":null,"rebuild":false}`（試験の期待の文字列） |
+| 5 | 打ち切りが定数で、規則を差し替える口が無い | `grep -n 'pub const D1_TIMEOUT_SECS' measure/crates/detect/src/supervise.rs`、`grep -rn 'env::var\|std::env' measure/crates/detect/src` | 前者は 18 行目で値は 300。後者のヒットは 4 件で、`src/d1.rs` の `std::env::var_os("CARGO")` が 1 件、`src/bin/detect-aggregate.rs`・`detect-bounds.rs`・`detect-d1.rs` の `std::env::args_os()` が各 1 件 |
+| 6 | 依存 0・unsafe 0・lock の差が無い | `measure/crates/detect/Cargo.toml` の `[dependencies]`、`grep -rc unsafe measure/crates/detect`、`make deps-check`、1/5〜4/5 の各 squash の `git diff --name-only <squash>^ <squash> -- measure/Cargo.toml measure/Cargo.lock measure/deps-approved.toml Cargo.toml Cargo.lock deps-approved.toml` | `[dependencies]` は空で `[dev-dependencies]` なし。`unsafe` の件数はすべてのファイルで 0。`make deps-check` の終了コードは 0。4 件の squash とも差のファイルは 0 |
+| 7 | CI で流れる場所 | `make measure-verify`（CI の `deny` ジョブと `verify-macos` ジョブが呼ぶ）、`gh run view 49000368502 --json conclusion,headSha` | `measure-detect` の lib 134 passed、`src/bin/detect-d1.rs` 6 passed、`tests/d1_runner.rs` 9 passed、`tests/d1_samples.rs` 8 passed、`tests/detect_d1_cmd.rs` 6 passed、`tests/aggregation.rs` 9 passed、`tests/counting.rs` 9 passed、`tests/detect_aggregate_cmd.rs` 13 passed、`tests/detect_bounds_cmd.rs` 9 passed（いずれも 0 failed; 0 ignored）。終了コードは 0。main の push の CI の run `49000368502` は commit `8a2a7983` で `conclusion` が `success` |
+
+### 見本ごとの判定（行 3）
+
+| 見本 | 試験（`tests/d1_samples.rs`） | 判定 |
+| ---- | ----------------------------- | ---- |
+| 変更なし | `identical_is_negative` | `Negative` |
+| 足し算を引き算に変える | `failing_test_is_positive` | `Positive(TestFailed)` |
+| 試験の本文が `abort` | `abort_is_positive_signal` | `Positive(Signal)` |
+| 無限ループと短い打ち切り | `infinite_loop_is_positive_timed_out` | `Positive(TimedOut)` |
+| 型エラー | `type_error_is_rebuild_target` | `TypeRejected`（`is_rebuild_target` が真、`to_pair_result` が `None`） |
+| `harness = false` の対象が `exit(3)` | `plain_target_exit_is_not_completed` | `NotCompleted(ExitedWithoutFailure)` |
+| 試験の本文が `exit(3)` | `exit_inside_test_is_positive_incomplete` | `Positive(Incomplete)` |
+| 失敗する試験を持つ作業ツリーを基準に渡す | `failing_baseline_is_error` | `Err(BaselineNotCompleted)` |
+
+### 1/5〜4/5 の対応
+
+| 段 | PR | commit |
+| -- | -- | ------ |
+| 1/5 | #22201 | `5b542813` |
+| 2/5 | #22204 | `c0db2adf` |
+| 3/5 | #22207 | `ef0c4b0a` |
+| 4/5 | #22208 | `8a2a7983` |
+
+### 再実行の契機
+
+- `measure/crates/detect/src/` の各ファイルまたは `measure/crates/detect/tests/` を変えたとき
+- `measure/Cargo.toml` または `measure/Cargo.lock` を変えたとき
+
+確かめた base は `8a2a7983`、`docs/spec` の gitlink は `48cbc93f`。
+完了の条件の正は private spec 側の記録に従う（ポインタのみ。`docs/spec/05-tasks.md` の TASK-1090）。
