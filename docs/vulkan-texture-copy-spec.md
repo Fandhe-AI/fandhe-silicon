@@ -134,7 +134,7 @@ cargo test -p fandhe-silicon-contract --all-features --lib texture_copy_device_t
 
 | # | 確かめる項目 | 方法 | 結果 |
 | - | ------------ | ---- | ---- |
-| 1 | 写しの値・関数の所在 | 出力 (1) の `git grep` | `VulkanCopyLocation`・`texture_copy_location`（自由関数と `VulkanDevice` の口）・`resolve_texture_copy`・`TextureTable::contains_issued` が `crates/contract/src/backend_vulkan/texture.rs` にある。`pub` は付かない |
+| 1 | 写しの値・関数の所在 | 出力 (1) の `git grep` | `VulkanCopyLocation`・`texture_copy_location`（自由関数と `VulkanDevice` の口）・`resolve_texture_copy`・`TextureTable::contains_issued` が `crates/contract/src/backend_vulkan/texture.rs` にある。公開の面には出ない（`pub(super)` 以下） |
 | 2 | device に触らない試験 | 出力 (2) の `--list` と `test result:` | `texture_copy_location_tests` は 9 本、`texture_copy_resolve_tests` は 5 本。`backend-vulkan` と `--all-features` のどちらも全て通る |
 | 3 | device の要る試験が数えられること | 出力 (3)。`--ignored` は付けていない | `texture_copy_device_tests` は `backend-vulkan` だけで 5 本、`--all-features` で 6 本が ignored。差の 1 本は `lost_device_is_device_lost` で、`fault-injection` の下にある |
 | 4 | unsafe の個数の試験 | 出力 (4) | `backend_vulkan_unsafe_count` が通る。期待の個数は前の段と同じ |
