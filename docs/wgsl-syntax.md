@@ -178,6 +178,27 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | `const_assert` | 括弧の有無にかかわらず式を 1 つ持つ | 試験 `const_assert_declarations` |
 | 全種の宣言 | コメント・空の `;` を挟んだ 7 種の宣言が書いた順に並び、各宣言の範囲の綴りが宣言の全体になる | 試験 `module_with_all_declarations` |
 
+## 型・式・文の受理の試験（9/12）
+
+`crates/core/tests/wgsl_exprs_stmts.rs` は型・式・文を受理する入力を、公開のパスだけから外の crate として確かめる統合テストで、`crates/core/Cargo.toml` の `[[test]]`（`required-features = ["wgsl"]`）で宣言する。各入力は `parse_source` と `parser::parse` が同じ木を返すことも確かめる。機材は要らない。
+
+| 項目 | 事実 | 確かめ方 |
+| ---- | ---- | -------- |
+| 入れ子の型 | `array<vec4<f32>, 4>` のテンプレート引数が木になり、型全体の綴りが範囲に一致する。`>>` で閉じる入れ子も 2 つの閉じとして読む | 試験 `types_with_nested_template_arguments`・`nested_template_closed_by_double_angle` |
+| ポインタ・アトミック型 | `ptr<function, i32>`・`atomic<u32>` の引数を仮引数・`var`・構造体メンバーで読む | 試験 `pointer_and_atomic_types` |
+| 構築式の型 | `let` の型と構築式の呼ぶ先のテンプレート引数が同じ形になる | 試験 `types_in_let_var_and_constructor` |
+| 優先順位と結合 | 二項演算子の段ごとの優先順位と左結合を木の形で確かめる | 試験 `precedence_and_associativity` |
+| 前置・後置 | 前置の演算子の並びと添字・メンバーの並びがソースの順に残り、各範囲が綴りに一致する | 試験 `unary_and_postfix_chains` |
+| 呼び出しとリテラル | 引数の入れ子・末尾の `,`・テンプレート引数つきの呼ぶ先を読み、真偽値と数値の種類（接尾辞・16 進）を区別する | 試験 `calls_and_literals` |
+| テンプレートと比較 | `f<T>(x)`・`a < b > (c)` はテンプレート引数つきの呼び出し、`a < b \|\| c > d` などは比較として読む | 試験 `template_arguments_versus_comparison` |
+| 式の範囲 | 二項・呼び出し・添字・単項・括弧の式の範囲の綴りが式全体になる | 試験 `expression_spans` |
+| `for`・`while` | `for` の 3 欄は文・式・文として読まれ、省略できる。`while` の条件は括弧の有無に依らない | 試験 `for_statements`・`while_statements` |
+| `switch` | 節の選択子（式・`default`）・`:` の有無・末尾の `,` を読む | 試験 `switch_statements` |
+| `loop` | `continuing` と `break if` を本体から分けて持つ | 試験 `loop_continuing_break_if` |
+| 代入 | `=` と複合代入 10 種の演算子と範囲、左辺の形、`_ = e` を読む | 試験 `assignments_and_compound_assignments` |
+| そのほかの文 | 増減・`let`・`var`・`const`・`const_assert`・`return`・`discard`・`break`・`continue`・呼び出し文・複文・`if` の鎖を種類ごとに読む。文の範囲の綴りが文全体になる | 試験 `increments_and_other_statements`・`statement_spans` |
+| compute のモジュール | 制御構文と複合代入を混ぜたエントリ関数の文の並びが書いた順に残る | 試験 `compute_shader_module` |
+
 ## 確かめ方
 
 ```sh
@@ -195,4 +216,5 @@ cargo test -p fandhe-silicon-core --features wgsl --lib wgsl::
 cargo test -p fandhe-silicon-core --features wgsl --doc wgsl
 cargo test -p fandhe-silicon-core --features wgsl --test wgsl_lexer
 cargo test -p fandhe-silicon-core --features wgsl --test wgsl_decls
+cargo test -p fandhe-silicon-core --features wgsl --test wgsl_exprs_stmts
 ```
