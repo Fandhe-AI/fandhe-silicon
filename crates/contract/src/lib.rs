@@ -230,6 +230,16 @@ mod cuda_cudac_flow_device_tests;
 ))]
 mod cuda_native_kernel_device_tests;
 
+// N・G の 8 入口の PTX の検索の対応表と期待の判定の純粋な部品と試験（TASK-956 のポインタ）。
+#[cfg(all(
+    test,
+    feature = "backend-cuda",
+    feature = "native-blocking-wait",
+    feature = "test-support",
+    not(target_arch = "wasm32")
+))]
+mod cuda_native_ptx_search_tests;
+
 // 同じカーネルを同じ記録先に N 回記録して 1 回で投入する CUDA の試験の純粋な部品（TASK-639 のポインタ）。
 #[cfg(all(
     test,
