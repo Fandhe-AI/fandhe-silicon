@@ -18524,6 +18524,35 @@ mod native_kernel_tests {
         assert_eq!(NATIVE_THREADS_PER_BLOCK, 256);
         assert_eq!(NativeKernelRoute::Native.marker(), 0x4E);
     }
+
+    // FB-21
+    /// G の 4 入口の本文に inline PTX と 16 ビットの浮動小数の字句が無いことを確かめる。
+    #[test]
+    fn cuda_source_emulated_entries_carry_no_inline_ptx_or_sixteen_bit_float_words() {
+        const DECL: &str = "extern \"C\" __global__ void";
+        for op in OPS {
+            let name = kernel_entry(op, NativeKernelRoute::GpuEmulated).unwrap();
+            let decl = format!("{DECL} {name}(");
+            let start = NATIVE_KERNELS_CU.find(&decl).unwrap();
+            let rest = &NATIVE_KERNELS_CU[start + decl.len()..];
+            let body = &rest[..rest.find(DECL).unwrap_or(rest.len())];
+            for word in ["asm", "cvt", "f16", "half"] {
+                assert!(!body.contains(word), "{name} {word}");
+            }
+        }
+    }
+
+    // FB-21
+    /// 最初の入口より前の補助の関数に inline PTX が無く、入口が 8 つのままであることを確かめる。
+    #[test]
+    fn cuda_source_helpers_before_the_first_entry_carry_no_inline_ptx() {
+        const DECL: &str = "extern \"C\" __global__ void";
+        let first = NATIVE_KERNELS_CU
+            .find(DECL)
+            .expect("the source declares entries");
+        assert!(!NATIVE_KERNELS_CU[..first].contains("asm"));
+        assert_eq!(NATIVE_KERNELS_CU.matches(DECL).count(), 8);
+    }
 }
 
 #[cfg(all(test, feature = "native-blocking-wait"))]
