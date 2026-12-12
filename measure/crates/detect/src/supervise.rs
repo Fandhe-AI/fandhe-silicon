@@ -196,7 +196,7 @@ const CAPTURE_ARGS: [&str; 3] = ["--show-output", "--nocapture", "--no-capture"]
 const CAPTURE_ENV: &str = "RUST_TEST_NOCAPTURE";
 
 /// 試験の run の前に、出力の読み取りが前提とする形を壊す設定が無いか確かめる。
-/// - 引数に `--show-output`・`--nocapture`・`--no-capture` があるか、環境変数 `RUST_TEST_NOCAPTURE` が子に渡るとき `UnsupportedTestOutput`。
+/// - 引数に `--show-output`・`--nocapture`・`--no-capture` があるか、環境変数 `RUST_TEST_NOCAPTURE` が子へ明示に設定されているとき `UnsupportedTestOutput`。親から継承する分は `supervise_tests` が除去する。
 /// - 試験の本文が標準出力へ集計行と同じ形の行を出す設定を、実行の前に断つ（`docs/detection-d1.md`）。
 pub fn check_test_command(cmd: &Command) -> Result<(), D1Error> {
     if cmd
@@ -205,24 +205,22 @@ pub fn check_test_command(cmd: &Command) -> Result<(), D1Error> {
     {
         return Err(D1Error::UnsupportedTestOutput);
     }
-    let explicit = cmd.get_envs().find(|(k, _)| *k == CAPTURE_ENV);
-    let passed = match explicit {
-        Some((_, v)) => v.is_some(),
-        None => std::env::var_os(CAPTURE_ENV).is_some(),
-    };
-    if passed {
+    let set = cmd.get_envs().any(|(k, v)| k == CAPTURE_ENV && v.is_some());
+    if set {
         return Err(D1Error::UnsupportedTestOutput);
     }
     Ok(())
 }
 
 /// 試験の run を `check_test_command` で確かめてから `supervise` で流す。
+/// 親から継承する `RUST_TEST_NOCAPTURE` は子の環境から除く。
 pub fn supervise_tests(
-    cmd: Command,
+    mut cmd: Command,
     timeout: Duration,
     max_capture: usize,
 ) -> Result<Captured, D1Error> {
     check_test_command(&cmd)?;
+    cmd.env_remove(CAPTURE_ENV);
     supervise(cmd, timeout, max_capture)
 }
 
@@ -458,6 +456,9 @@ mod tests {
         let mut c = Command::new("/bin/sh");
         c.env(CAPTURE_ENV, "1");
         assert_eq!(check_test_command(&c), Err(D1Error::UnsupportedTestOutput));
+        let mut cleared = Command::new("/bin/sh");
+        cleared.env_clear();
+        assert_eq!(check_test_command(&cleared), Ok(()));
         let mut ok = Command::new("/bin/sh");
         ok.args(["test", "--", "--test-threads=1"])
             .env_remove(CAPTURE_ENV);

@@ -84,7 +84,7 @@ make measure-verify
     - 状態の語は `ok`・`FAILED`・`ignored`（`ignored, …` を含む）。ほかの語や状態の無い行は飛ばす。
     - 1 行ずつ「塊の外・試験の行・詳細」の状態を遷移する。塊の外は `running` の行だけを見る。
     - 試験の行の状態で `failures:`・`successes:` の行が来たら詳細へ移る。詳細では、`test result:` で始まる行でだけ塊を閉じ、ほかの行（取り込まれた試験の出力、`running` の行を含む）は読み捨てる。同じ件数の対象が続いても、後ろの行は見ない。
-    - 試験の引数に `--show-output`・`--nocapture` を渡さない前提で読む。この前提は `supervise_tests` が実行の前に確かめ、引数・環境変数 `RUST_TEST_NOCAPTURE` に当たれば `D1Error::UnsupportedTestOutput` で拒む。この前提の下では、詳細の本文は失敗した試験があるときにしか出ない。失敗した試験の `FAILED` の行は詳細より前に記録されるので、本文の行が何であっても陽性の判定は変わらない。
+    - 試験の引数に `--show-output`・`--nocapture` を渡さない前提で読む。この前提は `supervise_tests` が実行の前に確かめ、引数、または子へ明示に設定した環境変数 `RUST_TEST_NOCAPTURE` に当たれば `D1Error::UnsupportedTestOutput` で拒み、親から継承する同名の変数は子の環境から除く。この前提の下では、詳細の本文は失敗した試験があるときにしか出ない。失敗した試験の `FAILED` の行は詳細より前に記録されるので、本文の行が何であっても陽性の判定は変わらない。
     - 試験の行の状態で `test result:` の無いまま `running` の行が来たとき、また出力の終わりで閉じていない塊は、閉じていない塊として残す。
     - 同じ鍵が 2 回出たとき、先に `FAILED` があればそれを残す。
     - `complete` は塊ごとに `test result:` で閉じたかを持つ。
