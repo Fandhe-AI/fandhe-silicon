@@ -18666,6 +18666,122 @@ mod native_kernel_device_tests {
         });
     }
 
+    /// 0 以上 2047 以下の整数を f16 のビットへ写す（整数は正確に表せる）。
+    fn f16_bits(v: u32) -> u16 {
+        assert!(v < 2048);
+        if v == 0 {
+            return 0;
+        }
+        let e = 31 - v.leading_zeros();
+        let frac = (v - (1 << e)) << (10 - e);
+        (((e + 15) << 10) | frac) as u16
+    }
+
+    /// 小さな整数だけの入力で、出力の値を CPU の参照と比べる。整数なので、和の順や丸めの違いは出ない。
+    fn run_values(
+        d: &CudaDevice,
+        route: NativeKernelRoute,
+        op: NativeKernelOp,
+        n: u64,
+        m: u64,
+    ) -> Vec<u8> {
+        let req = NativeKernelRequest {
+            route,
+            ..request(op, n, m)
+        };
+        let count = n as usize;
+        let columns: Vec<Vec<u8>> = (0..op.input_count())
+            .map(|col| {
+                (0..count)
+                    .flat_map(|i| {
+                        let v = ((i * 7 + col * 3) % 9) as u32;
+                        match op {
+                            NativeKernelOp::F16Fma => f16_bits(v).to_le_bytes().to_vec(),
+                            NativeKernelOp::SubgroupSumU32 => v.to_le_bytes().to_vec(),
+                            _ => (v as f32).to_le_bytes().to_vec(),
+                        }
+                    })
+                    .collect()
+            })
+            .collect();
+        let inputs: Vec<BufferHandle> = columns
+            .iter()
+            .map(|bytes| {
+                let h = filled(d, bytes.len() as u64, 0);
+                d.upload(&h, 0, bytes).expect("upload");
+                h
+            })
+            .collect();
+        let refs: Vec<&BufferHandle> = inputs.iter().collect();
+        let out_bytes = req.output_len().expect("length") * elem(op);
+        let out = filled(d, out_bytes, SENTINEL);
+        let marker = filled(d, 4, 0);
+        NativeKernelOps::run(d, &req, &refs, &out, &marker)
+            .unwrap_or_else(|e| panic!("{op:?} n={n}: {e:?}"));
+        let read = d.download_blocking(&out, 0, out_bytes).expect("output");
+        for h in inputs.into_iter().chain([out, marker]) {
+            d.free(h);
+        }
+        read
+    }
+
+    /// 入力の `i` 番目の整数（`run_values` と同じ式）。
+    fn input_value(i: u64, col: u64) -> u32 {
+        ((i * 7 + col * 3) % 9) as u32
+    }
+
+    /// G と N の出力の値を CPU の参照と比べる。n は 1・256・257 と複数の block にまたがる長さ。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn both_routes_match_the_cpu_reference_values() {
+        within(|| {
+            let d = device();
+            for route in [NativeKernelRoute::GpuEmulated, NativeKernelRoute::Native] {
+                for n in [1_u64, 256, 257, 1000] {
+                    let blocks = n.div_ceil(256);
+                    let out = run_values(&d, route, NativeKernelOp::F16Fma, n, 0);
+                    for i in 0..n {
+                        let expect =
+                            f16_bits(input_value(i, 0) * input_value(i, 1) + input_value(i, 2));
+                        let at = i as usize * 2;
+                        let got = u16::from_le_bytes([out[at], out[at + 1]]);
+                        assert_eq!(got, expect, "{route:?} f16 n={n} i={i}");
+                    }
+                    let out = run_values(&d, route, NativeKernelOp::SubgroupSumU32, n, 0);
+                    for b in 0..blocks {
+                        let expect: u32 = (b * 256..((b + 1) * 256).min(n))
+                            .map(|i| input_value(i, 0))
+                            .sum();
+                        let at = b as usize * 4;
+                        let got = u32::from_le_bytes(out[at..at + 4].try_into().unwrap());
+                        assert_eq!(got, expect, "{route:?} sum_u32 n={n} block={b}");
+                    }
+                    let out = run_values(&d, route, NativeKernelOp::SubgroupSumF32, n, 0);
+                    for b in 0..blocks {
+                        let expect: u32 = (b * 256..((b + 1) * 256).min(n))
+                            .map(|i| input_value(i, 0))
+                            .sum();
+                        let at = b as usize * 4;
+                        let got = f32::from_le_bytes(out[at..at + 4].try_into().unwrap());
+                        assert_eq!(got, expect as f32, "{route:?} sum_f32 n={n} block={b}");
+                    }
+                    for m in [1_u64, 5] {
+                        let out = run_values(&d, route, NativeKernelOp::AtomicAdd, n, m);
+                        for j in 0..m {
+                            let expect: u32 = (0..n)
+                                .filter(|i| i % m == j)
+                                .map(|i| input_value(i, 0))
+                                .sum();
+                            let at = j as usize * 4;
+                            let got = f32::from_le_bytes(out[at..at + 4].try_into().unwrap());
+                            assert_eq!(got, expect as f32, "{route:?} atomic n={n} m={m} j={j}");
+                        }
+                    }
+                }
+            }
+        });
+    }
+
     /// 能力の段階が S2 未満なら `Unsupported` で、出力と印は元のまま。
     #[test]
     #[ignore = "requires a CUDA device"]

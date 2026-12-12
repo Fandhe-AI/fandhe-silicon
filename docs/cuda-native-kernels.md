@@ -11,7 +11,7 @@ feature `native-blocking-wait` のビルドにだけある。
 | CUDA C のソース（N・G の 8 入口） | `crates/contract/src/backend_cuda/native_kernels.cu` |
 | device に触らない部品（入口名・起動の値・params・検査の順） | `crates/contract/src/backend_cuda.rs` の `native_run` |
 | `CudaDevice` の `Device::native_kernels`・`NativeKernelOps::run`・パイプラインの表 `native_pipelines` | 同ファイル |
-| 試験 | 同ファイルの `native_kernel_tests`（device に触らない）と `native_kernel_device_tests`（`#[ignore]` 付き。境界の長さの出力の範囲・印（N は `0x4E`、G は `0x47`）と、能力の段階が低い device の拒否を device で確かめる） |
+| 試験 | 同ファイルの `native_kernel_tests`（device に触らない）と `native_kernel_device_tests`（`#[ignore]` 付き。境界の長さの出力の範囲・印（N は `0x4E`、G は `0x47`）、小さな整数の入力での出力の値と CPU の参照との一致（`both_routes_match_the_cpu_reference_values`。G・N の 4 操作、n は 1・256・257・1000）、能力の段階が低い device の拒否を device で確かめる） |
 
 ## 入口と束縛
 
@@ -33,7 +33,7 @@ G の入口は末尾が `_g` の同じ 4 本（`fandhe_native_f16_fma_g`・`fand
 ## G のカーネル
 
 - f16 の積和は a・b・c を `cvt.f32.f16` で f32 にし、`fmaf` で計算して `cvt.rn.f16.f32` で f16 のビットへ丸める。
-  積は f32 で正確だが、和を f32 に丸めてから f16 へ丸めるため、N の `fma.rn.f16`（1 回の丸め）とは二重丸めでまれに最終ビットが 1 つずれうる。N との比べは、ビット一致でなく許容差の比べで行う。
+  積は f32 で正確だが、和を f32 に丸めてから f16 へ丸めるため、N の `fma.rn.f16`（1 回の丸め）とは二重丸めでまれに最終ビットが 1 つずれうる。値の試験は整数だけの入力でビット一致を確かめる。非整数の入力での N との比べは許容差で行う（この比べの試験はまだない）。
 - 総和は共有メモリに 256 要素を置き、128 から 1 までの幅の木の和で束ねる。各段の `__syncthreads` は全 thread が通る位置に置く。
 - atomic の加算は `unsigned int*` への `atomicCAS` を成功するまで繰り返して f32 の和を書く。phase の流れは N と同じ。
 - G の入口は `__shfl` 系の命令と float の `atomicAdd` を使わない（ソースの走査で確かめる）。
