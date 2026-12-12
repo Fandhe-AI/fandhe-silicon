@@ -67,6 +67,8 @@ pub enum D1Error {
     BaselineNotCompleted,
     /// 試験の出力を取り込めない引数・環境変数が付いていた。
     UnsupportedTestOutput,
+    /// 作業ツリーごとの出力先を壊す引数（`--target-dir`・target-dir を設定する `--config`）が付いていた。
+    UnsupportedTargetDir,
     /// ビルドが時間切れになった。
     BuildTimedOut,
     /// ビルドが異常終了した。
@@ -85,6 +87,7 @@ impl fmt::Display for D1Error {
             Self::OutputRead => f.write_str("failed to read the process output"),
             Self::BaselineNotCompleted => f.write_str("baseline run did not complete"),
             Self::UnsupportedTestOutput => f.write_str("unsupported test output option"),
+            Self::UnsupportedTargetDir => f.write_str("unsupported target directory option"),
             Self::BuildTimedOut => f.write_str("build timed out"),
             Self::BuildAbnormal => f.write_str("build ended abnormally"),
             Self::Detect(e) => write!(f, "detect error: {e}"),
