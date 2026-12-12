@@ -440,6 +440,21 @@ mod tests {
     }
 
     #[test]
+    fn set_checks_reason_before_count() {
+        let mut t = table();
+        let before = t.clone();
+        let st = CellState::NotRun {
+            reason: "R-x".to_owned(),
+            mutants: 0,
+        };
+        assert_eq!(
+            t.set(TableRoute::Metal, Column::Reach, st),
+            Err(TableError::InvalidReason)
+        );
+        assert_eq!(t, before);
+    }
+
+    #[test]
     fn set_replaces_same_pair() {
         let mut t = table();
         let (r, c) = (TableRoute::Vulkan, Column::Means(Means::D2));
