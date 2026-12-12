@@ -55,8 +55,28 @@ cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda
 
 3 件が通る。
 
+## 用途の申告と申告のない操作の拒否の device の要る試験（2/4）
+
+`crates/contract/tests/backend_cuda_usage_binding.rs`。公開の `Device` の口だけを呼ぶ。どれも `#[ignore = "requires a CUDA device"]` を付ける。
+
+| 試験 | 入力 | 期待 |
+| ---- | ---- | ---- |
+| `a_dispatch_binding_without_storage_is_rejected_and_records_nothing` | `UPLOAD \| DOWNLOAD` のバッファを束縛した dispatch、続けて `STORAGE` を含むバッファを束縛した dispatch | 前者は `InvalidArgument`（`dispatch_ex`・`STORAGE` を含む）で、その記録先の `submit` は `Ok`、バッファの内容は変わらない。後者は `Ok` で、製品のビルドの `submit` は `Unsupported { op: "submit" }` |
+| `a_storage_binding_is_accepted_with_any_other_usages_declared` | `STORAGE`、`STORAGE \| UNIFORM`、`STORAGE \| UPLOAD \| DOWNLOAD \| UNIFORM` | どれも `Ok` |
+| `binding_handle_checks_come_before_the_usage_check` | slot 0 に用途の足りないバッファ、slot 1 に別の device のバッファ | `DeviceMismatch` |
+| `copy_and_clear_without_the_needed_usage_are_rejected_and_keep_the_contents` | `DOWNLOAD` の無いコピーの元、`UPLOAD` の無いコピーの先とクリアの対象。対照に必要な用途を持つ組 | 前者は `InvalidArgument` で内容は変わらない。対照は `Ok` で、コピーとクリアが効く |
+| `a_copy_length_that_is_not_a_multiple_of_four_is_rejected` | 長さ 6、元の offset 2、先の offset 2。続けて長さ 8・offset 4 | 前の 3 つは `InvalidArgument`。後の 1 つは `Ok` で、同じ記録先で投入できる |
+| `declared_uniform_and_storage_usages_are_accepted_and_the_query_returns_them` | `UNIFORM`、`STORAGE`、`UNIFORM \| STORAGE` | `allocate` が `Ok`。`BufferHandle::usage()` が渡した値を返す |
+
+```sh
+cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait --test backend_cuda_usage_binding
+```
+
+device が無い環境では 6 件が `ignored` と数えられる。
+
 ## 段
 
 | 段 | 内容 | Issue |
 | -- | ---- | ----- |
 | 1/4 | dispatch の束縛に storage の用途の検査を呼ぶ | #16782 |
+| 2/4 | 用途の申告と申告のない操作の拒否の device の要る試験 | #16783 |
