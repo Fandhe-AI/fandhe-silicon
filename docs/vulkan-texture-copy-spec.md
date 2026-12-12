@@ -101,3 +101,25 @@ cargo test -p fandhe-silicon-contract --features backend-vulkan --test backend_v
 cargo test -p fandhe-silicon-contract --features backend-vulkan --lib texture_copy_resolve_tests
 cargo test -p fandhe-silicon-contract --all-features --lib texture_copy_resolve_tests
 ```
+
+## device の要る試験（3/4）
+
+module `backend_vulkan::texture::texture_copy_device_tests`。すべて `#[ignore = "requires a Vulkan device"]` 付き。device は `Profile::ComputeOnly` で開き、テクスチャは形式 `Rgba8Unorm`・用途 `COPY_SRC | COPY_DST | TEXTURE_BINDING` で作る。`create_texture` が `Unsupported` を返す device では、試験はそこで抜ける。作った handle は、`dimension`・`width`・`height`・`depth_or_array_layers`・`mip_level_count` が記述子と等しいことを確かめてから使う。期待の値は device の結果から作らず、1/4 の写しの表から組む。
+
+| 試験 | 内容 |
+| ---- | ---- |
+| `d2_mip_levels_map_to_level` | 2 次元（8×8・mip 4 段）。mip 0〜3 が `mip_level` に写り、mip 4 と、mip 3 の幅（1）を超える x は `InvalidArgument` |
+| `d2_array_layers_map_to_base_array_layer` | 2 次元の配列（4 層）。原点 z 0〜3 が `base_array_layer` に写り `offset.z` は 0。z 4 は `InvalidArgument` |
+| `d3_origin_z_maps_to_offset_z` | 3 次元（4×4×4・mip 3 段）。原点 z が `offset.z` に写り `base_array_layer` は 0。mip 1 は z 2、mip 2 は z 1 から `InvalidArgument` |
+| `d1_origin_x_maps_to_offset_x` | 1 次元（8×1×1）。原点 x 0〜7 が `offset.x` に写り、x 8 と y 1 は `InvalidArgument` |
+| `destroyed_or_foreign_texture_is_rejected` | 別の device の handle は `DeviceMismatch`。`destroy_texture` の後の同じ値の handle は `InvalidArgument` |
+| `lost_device_is_device_lost` | feature `fault-injection` の下。ロストにした後は、範囲の中でも外でも `DeviceLost` |
+
+### 確かめ方
+
+流すのは device のある環境で、通常の実行（`--ignored` なし）では数えられるだけ。
+
+```sh
+cargo test -p fandhe-silicon-contract --features backend-vulkan --lib texture_copy_device_tests -- --list
+cargo test -p fandhe-silicon-contract --all-features --lib texture_copy_device_tests -- --list
+```
