@@ -18,7 +18,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 
 ## `offset` と定数の合計の照らし（1/3）
 
-`dispatch_ex` の照らす順は、記録先、パイプライン、束縛の各バッファ、`dispatch_dims`、`offset` と定数の合計（`check_dispatch_extents`）、slot・空の定数・共有メモリ（`check_dispatch_record`）、能力の要求の当て直し。拒否は記録先を変えない。
+`dispatch_ex` の照らす順は、記録先、パイプライン、束縛の各バッファ、束縛の用途（`STORAGE`）、`dispatch_dims`、`offset` と定数の合計（`check_dispatch_extents`）、slot・空の定数・共有メモリ（`check_dispatch_record`）、能力の要求の当て直し。拒否は記録先を変えない。
 
 上限の値（1 回の `dispatch_ex` に渡す定数の `bytes` の長さの合計）:
 
