@@ -3729,6 +3729,30 @@ fn check_scissor_rect(
     })
 }
 
+/// 固定機能の状態の設定の受け付けの順を固定する。ロスト、記録先の device の識別子の食い違い（`DeviceMismatch`）、
+/// `rejected` の複製、`lookup`、`check_values` の順に当て、先に当たった拒否の後の関数は呼ばない。
+#[cfg(feature = "graphics")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn fixed_state_request<T>(
+    own_device_id: u64,
+    check_not_lost: impl FnOnce() -> Result<(), ContractError>,
+    encoder_device_id: u64,
+    rejected: Option<&ContractError>,
+    lookup: impl FnOnce() -> Result<T, ContractError>,
+    check_values: impl FnOnce(&T) -> Result<(), ContractError>,
+) -> Result<T, ContractError> {
+    check_not_lost()?;
+    if encoder_device_id != own_device_id {
+        return Err(ContractError::DeviceMismatch);
+    }
+    if let Some(e) = rejected {
+        return Err(e.clone());
+    }
+    let found = lookup()?;
+    check_values(&found)?;
+    Ok(found)
+}
+
 /// `create_render_encoder` が使う消去の色。
 #[cfg(feature = "graphics")]
 #[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
@@ -4815,6 +4839,134 @@ mod fixed_state_check_tests {
         assert!(
             check_scissor_rect("set_scissor_rect", &sc(u32::MAX, 0, 0, 0), (u32::MAX, 1)).is_ok()
         );
+    }
+}
+
+/// 固定機能の状態の設定の照らす順（`fixed_state_request`）の単体試験。device に触らない。
+#[cfg(all(test, feature = "graphics"))]
+mod fixed_state_request_tests {
+    use std::cell::RefCell;
+
+    use super::*;
+
+    struct Probe {
+        calls: RefCell<Vec<&'static str>>,
+    }
+
+    impl Probe {
+        fn run(
+            &self,
+            lost: Option<ContractError>,
+            encoder_device_id: u64,
+            rejected: Option<&ContractError>,
+            lookup: Result<u32, ContractError>,
+            values: Result<(), ContractError>,
+        ) -> Result<u32, ContractError> {
+            fixed_state_request(
+                7,
+                || {
+                    self.calls.borrow_mut().push("lost");
+                    lost.map_or(Ok(()), Err)
+                },
+                encoder_device_id,
+                rejected,
+                || {
+                    self.calls.borrow_mut().push("lookup");
+                    lookup
+                },
+                |_| {
+                    self.calls.borrow_mut().push("values");
+                    values
+                },
+            )
+        }
+    }
+
+    fn probe() -> Probe {
+        Probe {
+            calls: RefCell::new(Vec::new()),
+        }
+    }
+
+    fn lost_err() -> ContractError {
+        ContractError::DeviceLost { generation: 3 }
+    }
+
+    // REND-93
+    #[test]
+    fn state_request_stops_at_lost() {
+        let p = probe();
+        let r = p.run(Some(lost_err()), 7, None, Ok(1), Ok(()));
+        assert_eq!(r, Err(lost_err()));
+        assert_eq!(*p.calls.borrow(), vec!["lost"]);
+    }
+
+    // REND-93
+    #[test]
+    fn state_request_stops_at_device_mismatch() {
+        let p = probe();
+        let r = p.run(None, 8, None, Ok(1), Ok(()));
+        assert_eq!(r, Err(ContractError::DeviceMismatch));
+        assert_eq!(*p.calls.borrow(), vec!["lost"]);
+    }
+
+    // REND-93
+    #[test]
+    fn state_request_returns_the_rejected_value() {
+        let p = probe();
+        let rej = ContractError::InvalidArgument("rejected".into());
+        let r = p.run(None, 7, Some(&rej), Ok(1), Ok(()));
+        assert_eq!(r, Err(rej));
+        assert_eq!(*p.calls.borrow(), vec!["lost"]);
+    }
+
+    // REND-93
+    #[test]
+    fn state_request_checks_lost_before_rejected() {
+        let p = probe();
+        let rej = ContractError::InvalidArgument("rejected".into());
+        let r = p.run(Some(lost_err()), 7, Some(&rej), Ok(1), Ok(()));
+        assert_eq!(r, Err(lost_err()));
+        assert_eq!(*p.calls.borrow(), vec!["lost"]);
+    }
+
+    // REND-93
+    #[test]
+    fn state_request_checks_mismatch_before_rejected() {
+        let p = probe();
+        let rej = ContractError::InvalidArgument("rejected".into());
+        let r = p.run(None, 8, Some(&rej), Ok(1), Ok(()));
+        assert_eq!(r, Err(ContractError::DeviceMismatch));
+        assert_eq!(*p.calls.borrow(), vec!["lost"]);
+    }
+
+    // REND-93
+    #[test]
+    fn state_request_stops_at_lookup_error() {
+        let p = probe();
+        let e = ContractError::InvalidArgument("missing".into());
+        let r = p.run(None, 7, None, Err(e.clone()), Ok(()));
+        assert_eq!(r, Err(e));
+        assert_eq!(*p.calls.borrow(), vec!["lost", "lookup"]);
+    }
+
+    // REND-93
+    #[test]
+    fn state_request_returns_the_value_check_error() {
+        let p = probe();
+        let e = ContractError::InvalidArgument("bad value".into());
+        let r = p.run(None, 7, None, Ok(1), Err(e.clone()));
+        assert_eq!(r, Err(e));
+        assert_eq!(*p.calls.borrow(), vec!["lost", "lookup", "values"]);
+    }
+
+    // REND-93
+    #[test]
+    fn state_request_returns_the_looked_up_value() {
+        let p = probe();
+        let r = p.run(None, 7, None, Ok(42), Ok(()));
+        assert_eq!(r, Ok(42));
+        assert_eq!(*p.calls.borrow(), vec!["lost", "lookup", "values"]);
     }
 }
 
@@ -22405,6 +22557,8 @@ mod imp {
             if let Some(state) = &depth_state {
                 encoder.setDepthStencilState(Some(state));
             }
+            #[cfg(test)]
+            let fixed_state = RecordedFixedState::initial(color.width(), color.height());
             let recording = RenderRecording {
                 command_buffer,
                 encoder,
@@ -22417,6 +22571,8 @@ mod imp {
                 descriptor,
                 #[cfg(test)]
                 drawn: Vec::new(),
+                #[cfg(test)]
+                fixed_state,
             };
             let inserted = self.lock_render_encoders().try_insert(recording);
             match inserted {
@@ -22456,6 +22612,66 @@ mod imp {
             .any(|held| std::ptr::eq(Retained::as_ptr(held), Retained::as_ptr(item)))
         {
             list.push(item.clone());
+        }
+    }
+
+    #[cfg(feature = "graphics")]
+    impl MetalDevice {
+        /// 開いたままの記録先に、固定機能の状態の設定を 1 つ記録する。
+        ///
+        /// 照らす順は `fixed_state_request` のとおり。`check_values` は描画先の (幅, 高さ) を受けて値を検査し、
+        /// 通った値を `apply` へ渡す。拒否したときは `apply` を呼ばず、記録先は続けて使える。
+        /// `apply` は記録先の表の錠を持つ間に呼び、その間はほかの錠を取らない。
+        fn record_fixed_state<V>(
+            &self,
+            op: &'static str,
+            encoder: &RenderEncoder,
+            check_values: impl FnOnce((u32, u32)) -> Result<V, ContractError>,
+            apply: impl FnOnce(&mut RenderRecording, V),
+        ) -> Result<(), ContractError> {
+            let missing = || {
+                ContractError::InvalidArgument(format!(
+                    "{op}: RenderEncoder is not in this device's table"
+                ))
+            };
+            let mut checked: Option<V> = None;
+            super::fixed_state_request(
+                self.id,
+                || self.check_not_lost(),
+                encoder.__backend_device_id(),
+                encoder.__backend_rejected(),
+                || {
+                    let table = self.lock_render_encoders();
+                    let entry = table.map.get(&encoder.__backend_id()).ok_or_else(missing)?;
+                    let size = |what: &str, value: usize| {
+                        u32::try_from(value).map_err(|_| {
+                            ContractError::InvalidArgument(format!(
+                                "{op}: target {what} {value} does not fit u32"
+                            ))
+                        })
+                    };
+                    Ok((
+                        size("width", entry.color.width())?,
+                        size("height", entry.color.height())?,
+                    ))
+                },
+                |&target| {
+                    checked = Some(check_values(target)?);
+                    Ok(())
+                },
+            )?;
+            let Some(value) = checked else {
+                return Err(ContractError::InvalidArgument(format!(
+                    "{op}: the checked value is missing"
+                )));
+            };
+            let mut table = self.lock_render_encoders();
+            let entry = table
+                .map
+                .get_mut(&encoder.__backend_id())
+                .ok_or_else(missing)?;
+            apply(entry, value);
+            Ok(())
         }
     }
 
@@ -22651,6 +22867,9 @@ mod imp {
         /// 試験専用。呼んだ描画の引数の記録。製品のビルドには無い。
         #[cfg(test)]
         drawn: Vec<RecordedDraw>,
+        /// 試験専用。設定した固定機能の状態の写し。製品のビルドには無い。
+        #[cfg(test)]
+        fixed_state: RecordedFixedState,
     }
 
     /// 試験専用。描画の記録で呼んだ引数の写し。複製した定数は (slot, bytes) の並び。
@@ -22662,6 +22881,44 @@ mod imp {
         vertex_buffer_index: usize,
         vertex_buffer_offset: usize,
         constants: Vec<(usize, Vec<u8>)>,
+    }
+
+    /// 試験専用。固定機能の状態の設定の写し。作った時点は描画先の全体・深度 0〜1・ブレンド定数 0・参照値 0。
+    /// `recorded_fixed_state` が返す。製品のビルドには無い。
+    #[cfg(all(test, feature = "graphics"))]
+    #[allow(dead_code)]
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    struct RecordedFixedState {
+        viewport: super::MetalViewport,
+        scissor: super::MetalScissorRect,
+        blend_constant: [f32; 4],
+        stencil_reference: u32,
+    }
+
+    #[cfg(all(test, feature = "graphics"))]
+    impl RecordedFixedState {
+        /// 描画先の幅・高さから作った時点の値を作る。
+        #[allow(dead_code)]
+        fn initial(width: usize, height: usize) -> Self {
+            Self {
+                viewport: super::MetalViewport {
+                    origin_x: 0.0,
+                    origin_y: 0.0,
+                    width: width as f64,
+                    height: height as f64,
+                    z_near: 0.0,
+                    z_far: 1.0,
+                },
+                scissor: super::MetalScissorRect {
+                    x: 0,
+                    y: 0,
+                    width,
+                    height,
+                },
+                blend_constant: [0.0; 4],
+                stencil_reference: 0,
+            }
+        }
     }
 
     /// 深度の添え物と depth-stencil 状態の設定に使う、表から引いた値。
@@ -23745,36 +24002,101 @@ mod imp {
             graphics_unsupported("set_immediates")
         }
 
+        /// ビューポートを記録先へ設定する。照らす順は ロスト・別の device・保持した拒否・表の引き・値の検査。
+        /// 拒否したときは Metal を呼ばず、記録先の状態を変えない。
         fn set_viewport(
             &self,
             _encoder: &mut RenderEncoder,
             _viewport: Viewport,
         ) -> Result<(), ContractError> {
-            graphics_unsupported("set_viewport")
+            self.record_fixed_state(
+                "set_viewport",
+                &*_encoder,
+                |_| super::check_viewport("set_viewport", &_viewport, self.limits.max_texture_size),
+                |entry, v| {
+                    entry.encoder.setViewport(objc2_metal::MTLViewport {
+                        originX: v.origin_x,
+                        originY: v.origin_y,
+                        width: v.width,
+                        height: v.height,
+                        znear: v.z_near,
+                        zfar: v.z_far,
+                    });
+                    #[cfg(test)]
+                    {
+                        entry.fixed_state.viewport = v;
+                    }
+                },
+            )
         }
 
+        /// シザー矩形を記録先へ設定する。照らす順は `set_viewport` と同じで、値は描画先の大きさの内に収まるものだけを通す。
+        /// 拒否したときは Metal を呼ばず、記録先の状態を変えない。
         fn set_scissor_rect(
             &self,
             _encoder: &mut RenderEncoder,
             _rect: ScissorRect,
         ) -> Result<(), ContractError> {
-            graphics_unsupported("set_scissor_rect")
+            self.record_fixed_state(
+                "set_scissor_rect",
+                &*_encoder,
+                |target| super::check_scissor_rect("set_scissor_rect", &_rect, target),
+                |entry, r| {
+                    entry.encoder.setScissorRect(objc2_metal::MTLScissorRect {
+                        x: r.x,
+                        y: r.y,
+                        width: r.width,
+                        height: r.height,
+                    });
+                    #[cfg(test)]
+                    {
+                        entry.fixed_state.scissor = r;
+                    }
+                },
+            )
         }
 
+        /// ブレンド定数を記録先へ設定する。値は検査しない。照らす順は `set_viewport` と同じ。
         fn set_blend_constant(
             &self,
             _encoder: &mut RenderEncoder,
             _color: [f32; 4],
         ) -> Result<(), ContractError> {
-            graphics_unsupported("set_blend_constant")
+            self.record_fixed_state(
+                "set_blend_constant",
+                &*_encoder,
+                |_| Ok(_color),
+                |entry, c| {
+                    entry
+                        .encoder
+                        .setBlendColorRed_green_blue_alpha(c[0], c[1], c[2], c[3]);
+                    #[cfg(test)]
+                    {
+                        entry.fixed_state.blend_constant = c;
+                    }
+                },
+            )
         }
 
+        /// ステンシルの参照値を記録先へ設定する。値は検査せず、ステンシルを持たない描画先でも受け付ける。
+        /// 照らす順は `set_viewport` と同じ。
         fn set_stencil_reference(
             &self,
             _encoder: &mut RenderEncoder,
             _reference: u32,
         ) -> Result<(), ContractError> {
-            graphics_unsupported("set_stencil_reference")
+            self.record_fixed_state(
+                "set_stencil_reference",
+                &*_encoder,
+                |_| Ok(_reference),
+                |entry, reference| {
+                    entry.encoder.setStencilReferenceValue(reference);
+                    #[cfg(test)]
+                    {
+                        entry.fixed_state.stencil_reference = reference;
+                    }
+                },
+            )
         }
 
         fn draw_mesh_tasks(
@@ -29222,6 +29544,18 @@ mod imp {
             let table = self.lock_render_encoders();
             let recording = table.map.get(&encoder.__backend_id())?;
             Some(recording.drawn.clone())
+        }
+
+        /// 記録先に設定した固定機能の状態の写しを返す。設定した引数の記録で、Metal が受けた状態の読み戻しではない。
+        /// 拒否の値を持つ記録先・別の device・表に無い記録先は `None`。
+        #[allow(dead_code)]
+        fn recorded_fixed_state(&self, encoder: &RenderEncoder) -> Option<RecordedFixedState> {
+            if encoder.__backend_rejected().is_some() || encoder.__backend_device_id() != self.id {
+                return None;
+            }
+            let table = self.lock_render_encoders();
+            let recording = table.map.get(&encoder.__backend_id())?;
+            Some(recording.fixed_state)
         }
     }
 

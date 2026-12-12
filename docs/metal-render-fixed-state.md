@@ -1,6 +1,7 @@
 # Metal の背後実装の描画パスの固定機能の状態（TASK-858）の所在と本リポの現状
 
 Metal の背後実装が、描画パスのビューポートとシザー矩形の値を受け付けるときの検査を、device にも Metal の API にも触れない純粋な関数として置く。
+4 つの設定の操作（ビューポート・シザー矩形・ブレンド定数・ステンシルの参照値）は、照らす順の部品を通してから Metal の render encoder へ設定する（2/4）。
 spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）。
 
 ## 記録の所在
@@ -58,3 +59,53 @@ cargo test -p fandhe-silicon-contract --no-default-features --features backend-m
 | `scissor_covering_the_target_and_zero_size_at_the_edge_pass` | 全体と、端の位置の幅・高さ 0 が通る |
 | `scissor_far_edge_is_inclusive_and_one_more_is_rejected` | `x + width`・`y + height` が描画先ちょうどは通り、+1 は拒否 |
 | `scissor_rect_overflow_is_rejected_without_panic` | `u32::MAX` の足し算のあふれの拒否 |
+
+## 4 つの設定の操作の照らす順と返す値（2/4）
+
+`set_viewport`・`set_scissor_rect`・`set_blend_constant`・`set_stencil_reference` は `fixed_state_request`（crate 内の関数）の順で受け付ける。先に当たった拒否の後の関数は呼ばない。
+
+| 段 | 内容 | 返す値 |
+| -- | ---- | ------ |
+| 1 | device のロスト | `DeviceLost` |
+| 2 | 記録先の device の識別子が違う | `DeviceMismatch` |
+| 3 | 記録先が作成のときに保持した拒否 | その複製 |
+| 4 | 記録先の表の引き（描画先の幅・高さも読む） | 表に無ければ `InvalidArgument`（`{op}: RenderEncoder is not in this device's table`） |
+| 5 | 値の検査（ビューポートは `check_viewport`、シザー矩形は `check_scissor_rect`） | `InvalidArgument` |
+
+- ブレンド定数と参照値は値を検査しない（`NaN`・`u32::MAX` も通る）。ステンシルを持たない描画先でも参照値は `Ok(())`。
+- 拒否したときは Metal を呼ばず、記録先の状態を変えない。続けて使える。
+- 設定は記録先の表の錠を持つ間に行い、その間はほかの錠を取らない。
+- 作った時点では Metal の設定を呼ばない（Metal の既定が、描画先の全体・深度 0〜1・ブレンド定数 0・参照値 0 のため）。
+
+## Metal の API と渡す値（2/4）
+
+どれも safe な呼び出しで、`unsafe` は足さない。
+
+| 操作 | Metal の API | 渡す値 |
+| ---- | ------------ | ------ |
+| `set_viewport` | `setViewport` | `MetalViewport` の `origin_x`・`origin_y`・`width`・`height`・`z_near`・`z_far` を `MTLViewport` の `originX`・`originY`・`width`・`height`・`znear`・`zfar` へ |
+| `set_scissor_rect` | `setScissorRect` | `MetalScissorRect` の `x`・`y`・`width`・`height` を `MTLScissorRect` へ |
+| `set_blend_constant` | `setBlendColorRed_green_blue_alpha` | `[f32; 4]` の 4 成分を赤・緑・青・アルファの順に |
+| `set_stencil_reference` | `setStencilReferenceValue` | `u32` |
+
+## 試験専用の写し（2/4）
+
+`RecordedFixedState`（ビューポート・シザー矩形・ブレンド定数・参照値）を `RenderRecording` が `#[cfg(test)]` で持ち、4 つの操作が Metal へ設定した後に更新する。`recorded_fixed_state` が読む。製品のビルドには無い。
+作った時点の値は描画先の全体・深度 0〜1・ブレンド定数 0・参照値 0。Metal の render encoder には設定を読む口が無いので、これは設定した引数の記録で、Metal が受けた状態の読み戻しではない。
+
+## 照らす順の試験（2/4）
+
+```sh
+cargo test -p fandhe-silicon-contract --no-default-features --features backend-metal,graphics --lib fixed_state_request_tests
+```
+
+| 試験 | 内容 |
+| ---- | ---- |
+| `state_request_stops_at_lost` | ロストで止まり、後の関数を呼ばない |
+| `state_request_stops_at_device_mismatch` | 識別子が違えば `DeviceMismatch` |
+| `state_request_returns_the_rejected_value` | 保持した拒否の複製を返す |
+| `state_request_checks_lost_before_rejected` | ロストが保持した拒否より先 |
+| `state_request_checks_mismatch_before_rejected` | 識別子の食い違いが保持した拒否より先 |
+| `state_request_stops_at_lookup_error` | 表に無ければ値の検査を呼ばない |
+| `state_request_returns_the_value_check_error` | 値の検査の失敗をそのまま返す |
+| `state_request_returns_the_looked_up_value` | すべて通れば引いた値を返す |
