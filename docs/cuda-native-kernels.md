@@ -73,3 +73,51 @@ make verify
 cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait,test-support cuda_native_kernel_device_tests
 cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait,test-support cuda_native_kernel_device_tests -- --ignored
 ```
+
+## 完了の条件の確かめ（4/4）
+
+### 時点
+
+- 時点のコミットは `8c0e075c`（`8c0e075c4842f4d13bfe6a9b990f613ea7d5ee8f`）。3/4 の `9b51895c` を祖先に持つ（`git merge-base --is-ancestor 9b51895c 8c0e075c` が終了コード 0）。
+- main の push の CI（`ci.yml`）の run `48936616360` の結論は `success`（headSha は上の 40 桁）。
+- `9b51895c` と `8c0e075c` の間の差は、CUDA の N・G のカーネルと試験のどのファイルにも及ばない。
+- 1/4〜3/4 の squash（`ec07416e`・`0ede70bf`・`9b51895c`）のそれぞれの差に、`Cargo.lock`・`deps-approved.toml`・`Cargo.toml`・`crates/contract/Cargo.toml` は無い。
+
+### 確かめ方（device に触れない）
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait --lib backend_cuda::native_kernel_tests
+cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait,test-support --lib cuda_native_kernel_device_tests::pure_tests
+cargo test -p fandhe-silicon-contract --features backend-cuda --test backend_cuda_unsafe_count
+make verify
+```
+
+### 出力の見方
+
+- 各コマンドの結果の行が `test result: ok.` で、`0 failed` であること。
+- device の要る試験は `--ignored` を付けない限り流れず、`... ignored, requires a CUDA device` の行で出る。
+- CI のログは `gh run view --job <job の ID> --log | grep native_kernel` で絞れる。Linux の `make verify` の job と macOS の `make verify + build-profiles` の job のどちらでも、CUDA の純粋な試験は `... ok`、device の要る試験は `... ignored, requires a CUDA device` で出る（run `48936616360` のログで確かめた形）。
+
+### device の要る試験の名前と流し方
+
+`backend_cuda::native_kernel_device_tests`
+
+- `emulated_route_changes_the_output_range_and_writes_the_marker`
+- `native_route_changes_the_output_range_and_writes_the_marker`
+- `both_routes_match_the_cpu_reference_values`
+- `native_route_below_the_capability_level_leaves_the_buffers_unchanged`
+
+`cuda_native_kernel_device_tests::device`
+
+- `f16_fma_native_output_shape`・`f16_fma_gpu_emulated_output_shape`
+- `subgroup_sum_u32_native_output_shape`・`subgroup_sum_u32_gpu_emulated_output_shape`
+- `subgroup_sum_f32_native_output_shape`・`subgroup_sum_f32_gpu_emulated_output_shape`
+- `atomic_add_native_m1_output_shape`・`atomic_add_native_m64_output_shape`・`atomic_add_native_m4096_output_shape`
+- `atomic_add_gpu_emulated_m1_output_shape`・`atomic_add_gpu_emulated_m64_output_shape`・`atomic_add_gpu_emulated_m4096_output_shape`
+
+CUDA の device のある Linux で、`--ignored` を付けてパスの前方一致で絞って流す。
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait,test-support --lib -- --ignored cuda_native_kernel_device_tests::device
+cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait --lib -- --ignored backend_cuda::native_kernel_device_tests
+```
