@@ -5,12 +5,13 @@
 //! spec との対応: `docs/spec/05-tasks.md` の TASK-1090（ポインタのみ）。
 
 use std::fmt;
-use std::io::Read;
+use std::fs::{File, OpenOptions};
+use std::io::{Read, Seek, SeekFrom};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::DetectError;
 
@@ -22,7 +23,6 @@ pub const MAX_CAPTURE_BYTES: usize = 16 * 1024 * 1024;
 
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
 const REAP_GRACE: Duration = Duration::from_secs(5);
-const DRAIN_GRACE: Duration = Duration::from_secs(2);
 
 /// 子プロセスの終わり方。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -96,39 +96,41 @@ impl From<DetectError> for D1Error {
     }
 }
 
-type ReadResult = Result<(Vec<u8>, bool), ()>;
+/// 取り込み先の無名の一時ファイル。作ってすぐ名前を消すので、孫が握り続けても残骸は残らない。
+fn capture_file() -> Result<File, D1Error> {
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let path = std::env::temp_dir().join(format!(
+        "fandhe-detect-{}-{}-{nanos}",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    let f = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .map_err(|_| D1Error::Spawn)?;
+    let _ = std::fs::remove_file(&path);
+    Ok(f)
+}
 
-/// 読み取りスレッドの本体。上限を超えた分は読み捨てて子を塞がない。
-fn read_capped<R: Read>(mut r: R, max: usize) -> ReadResult {
+/// 取り込み先の先頭から上限までを読む。上限を超えて書かれていたら `truncated` を真にする。
+fn read_capped(mut f: File, max: usize) -> Result<(Vec<u8>, bool), D1Error> {
+    let len = f.metadata().map_err(|_| D1Error::OutputRead)?.len();
+    f.seek(SeekFrom::Start(0))
+        .map_err(|_| D1Error::OutputRead)?;
     let mut buf = Vec::new();
-    let mut chunk = [0u8; 8192];
-    let mut truncated = false;
-    loop {
-        match r.read(&mut chunk) {
-            Ok(0) => return Ok((buf, truncated)),
-            Ok(n) => {
-                let room = max.saturating_sub(buf.len());
-                let take = n.min(room);
-                buf.extend_from_slice(&chunk[..take]);
-                if take < n {
-                    truncated = true;
-                }
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(_) => return Err(()),
-        }
-    }
+    f.take(max as u64)
+        .read_to_end(&mut buf)
+        .map_err(|_| D1Error::OutputRead)?;
+    Ok((buf, len > max as u64))
 }
 
-fn spawn_reader<R: Read + Send + 'static>(r: R, max: usize) -> Option<Receiver<ReadResult>> {
-    let (tx, rx) = mpsc::channel();
-    thread::Builder::new()
-        .spawn(move || {
-            let _ = tx.send(read_capped(r, max));
-        })
-        .ok()?;
-    Some(rx)
-}
+/// 取り込み先が上限の何倍を超えたら止めるか。無制限にディスクを使わせないための歯止め。
+const DISK_FACTOR: u64 = 8;
 
 /// プロセスグループ全体に KILL を送る。成功したとき真。
 fn kill_group(pgid: u32) -> bool {
@@ -169,31 +171,8 @@ fn detach_wait(mut child: Child) {
     });
 }
 
-/// 受け手 2 つが届くのを待つ。孫がパイプを握り続けるときはグループを止めて再度待つ。
-fn collect(
-    out: &Receiver<ReadResult>,
-    err: &Receiver<ReadResult>,
-    pgid: u32,
-) -> Result<(Vec<u8>, Vec<u8>, bool), D1Error> {
-    let mut o = out.recv_timeout(DRAIN_GRACE);
-    let mut e = err.recv_timeout(DRAIN_GRACE);
-    if matches!(o, Err(RecvTimeoutError::Timeout)) || matches!(e, Err(RecvTimeoutError::Timeout)) {
-        let _ = kill_group(pgid);
-        if matches!(o, Err(RecvTimeoutError::Timeout)) {
-            o = out.recv_timeout(DRAIN_GRACE);
-        }
-        if matches!(e, Err(RecvTimeoutError::Timeout)) {
-            e = err.recv_timeout(DRAIN_GRACE);
-        }
-    }
-    match (o, e) {
-        (Ok(Ok((so, to))), Ok(Ok((se, te)))) => Ok((so, se, to || te)),
-        _ => Err(D1Error::OutputRead),
-    }
-}
-
 /// 子プロセスを新しいプロセスグループで起動し、終わり方と出力を返す。
-/// - 標準入力は閉じ、標準出力・標準エラーは別々に最大 `max_capture` バイトまで取り込む。上限を超えた分は捨てて `truncated` を真にする。
+/// - 標準入力は閉じ、標準出力・標準エラーは名前を消した一時ファイルへ向け（孫が離れて握っても読み取りのスレッドを残さない）、別々に最大 `max_capture` バイトまで取り込む。上限を超えた分は捨てて `truncated` を真にする。
 /// - `timeout` を過ぎたらプロセスグループ全体（孫を含む）を止めて回収し、`Ended::TimedOut` を返す。
 /// - 終了は終了コードがあれば `Exited`、無ければ signal 番号の `Signaled`。
 /// - 起動・待ち・出力の読み取りの失敗は `Err`（MAINT-6）。
@@ -205,32 +184,19 @@ pub fn supervise(
     let deadline = Instant::now()
         .checked_add(timeout)
         .ok_or(D1Error::InvalidTimeout)?;
+    let out_file = capture_file()?;
+    let err_file = capture_file()?;
+    let out_view = out_file.try_clone().map_err(|_| D1Error::Spawn)?;
+    let err_view = err_file.try_clone().map_err(|_| D1Error::Spawn)?;
     cmd.stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stdout(Stdio::from(out_file))
+        .stderr(Stdio::from(err_file))
         .process_group(0);
     let mut child = cmd.spawn().map_err(|_| D1Error::Spawn)?;
+    drop(cmd);
     let pgid = child.id();
-
-    let readers = (
-        child
-            .stdout
-            .take()
-            .and_then(|s| spawn_reader(s, max_capture)),
-        child
-            .stderr
-            .take()
-            .and_then(|s| spawn_reader(s, max_capture)),
-    );
-    let (out_rx, err_rx) = match readers {
-        (Some(o), Some(e)) => (o, e),
-        _ => {
-            if !stop_and_reap(&mut child, pgid) {
-                detach_wait(child);
-            }
-            return Err(D1Error::Spawn);
-        }
-    };
+    let disk_limit = (max_capture as u64).saturating_mul(DISK_FACTOR);
+    let mut flooded = false;
 
     let ended = loop {
         match child.try_wait() {
@@ -251,6 +217,13 @@ pub fn supervise(
                 return Err(D1Error::Wait);
             }
         }
+        if !flooded {
+            let over = |f: &File| f.metadata().is_ok_and(|m| m.len() > disk_limit);
+            if over(&out_view) || over(&err_view) {
+                flooded = true;
+                let _ = kill_group(pgid);
+            }
+        }
         let now = Instant::now();
         if now >= deadline {
             if !stop_and_reap(&mut child, pgid) {
@@ -262,12 +235,14 @@ pub fn supervise(
         thread::sleep(POLL_INTERVAL.min(deadline - now));
     };
 
-    let (stdout, stderr, truncated) = collect(&out_rx, &err_rx, pgid)?;
+    // 孫が離れて書き続けても、ここで読むのは上限までで、読み取りの待ちは無い。
+    let (stdout, to) = read_capped(out_view, max_capture)?;
+    let (stderr, te) = read_capped(err_view, max_capture)?;
     Ok(Captured {
         ended,
         stdout,
         stderr,
-        truncated,
+        truncated: to || te || flooded,
     })
 }
 
