@@ -193,3 +193,72 @@ cargo test --manifest-path measure/Cargo.toml --locked -p measure-detect --lib d
 cargo test --manifest-path measure/Cargo.toml --locked -p measure-detect --test d1_runner
 make measure-verify
 ```
+
+## 判定を 1 行で出すコマンドと見本の変異体の試験（4/5）
+
+### 所在
+
+| 物 | 所在 |
+| -- | ---- |
+| コマンド `detect-d1`（Unix のみ。Unix でないときは標準エラーに英語 1 行を出して終了コード 2） | `measure/crates/detect/src/bin/detect-d1.rs` |
+| 見本の作業ツリーで `run_d1`・`run_tree`・`judge` の判定を確かめる試験 | `measure/crates/detect/tests/d1_samples.rs` |
+| コマンドを見本の作業ツリーで流して出力の 1 行と終了コードを確かめる試験 | `measure/crates/detect/tests/detect_d1_cmd.rs` |
+
+### 使い方
+
+```text
+detect-d1 --group <名前> --baseline <作業ツリー> --mutant <作業ツリー> [-- <cargo test に渡す引数>...]
+```
+
+- `--group`・`--baseline`・`--mutant` は、それぞれちょうど 1 回、値つきで渡す
+- `--group` の値は `[a-z0-9-]{1,64}`
+- `--` より後ろは、そのまま `D1Config` の `test_args` になる
+- 打ち切りの長さを変えるオプションは無い。環境変数は `D1Config::default` が読む `CARGO` だけ
+
+### 出力の欄
+
+標準出力に 1 行の JSON と改行を出す。
+
+| キー | 値 |
+| ---- | -- |
+| `means` | `"d1"` |
+| `group` | `--group` の値 |
+| `result` | `positive`・`negative`・`not-completed`・`type-rejected` |
+| `reason` | 陽性は `test-failed`・`signal`・`timed-out`・`incomplete`。完走しないときは `exited-without-failure`。ほかは `null` |
+| `rebuild` | `is_rebuild_target` の値（型で拒否のときだけ `true`） |
+
+### 終了コード
+
+| 終了コード | 場面 |
+| ---------- | ---- |
+| 0 | 判定を出した |
+| 2 | 未知のオプション・位置引数・値の欠け・同じオプションの 2 回目・必須の欠け・`--group` の値が不正・UTF-8 でない `--group` の値や試験の引数・作業ツリーがディレクトリでない・`run_d1` の `Err` |
+
+2 のとき標準出力は空で、標準エラーは固定の英語 1 行。入力の値・パスは出さない。
+
+### 見本の変異体と判定
+
+基準の作業ツリーは、足し算の関数と通常の試験 1 件、`harness = false` の試験の対象 1 件（`fn main() {}`）を持つ。
+変異体は、その写しの 1 か所を差し替える。
+
+| 差し替え | `run_d1` の返し |
+| -------- | --------------- |
+| 差し替えなし | `Negative` |
+| 足し算を引き算にして試験が失敗 | `Positive(TestFailed)` |
+| 試験の本文を `std::process::abort()` だけにする | `Positive(Signal)` |
+| 試験の本文を無限ループにして短い `timeout` で流す（`run_tree` と `judge`） | `Positive(TimedOut)`（経過は打ち切りに数秒を足した内） |
+| 型エラーの 1 行を足す | `TypeRejected`（`is_rebuild_target` が真、`to_pair_result` が `None`） |
+| `harness = false` の試験の対象が `exit(3)` で終わる | `NotCompleted(ExitedWithoutFailure)` |
+| 試験の本文を `std::process::exit(3)` だけにする | `Positive(Incomplete)` |
+| 失敗する試験を持つ作業ツリーを基準に渡す | `Err(BaselineNotCompleted)` |
+
+`detect_d1_cmd` は、差し替えなし・試験の失敗・`abort`・型エラーの 4 つの出力の 1 行を文字列の完全一致で照らし、誤用の入力が終了コード 2 になることを確かめる。
+
+### 確かめ方
+
+```bash
+cargo test --manifest-path measure/Cargo.toml --locked -p measure-detect --test d1_samples
+cargo test --manifest-path measure/Cargo.toml --locked -p measure-detect --test detect_d1_cmd
+cargo test --manifest-path measure/Cargo.toml --locked -p measure-detect --bin detect-d1
+make measure-verify
+```
