@@ -223,7 +223,8 @@ fn copy_and_clear_without_the_needed_usage_are_rejected_and_keep_the_contents() 
         let clear_no_upload = memory
             .allocate(LEN, BufferUsage::DOWNLOAD | BufferUsage::STORAGE)
             .expect("allocate");
-        // UPLOAD の無いバッファへは公開の口から非ゼロを置けないので、ここではゼロのまま残ることを確かめる。
+        // UPLOAD の無いバッファへは公開の口から非ゼロを置けないので、ここではゼロのまま残ることだけを確かめる。
+        // 非ゼロの内容が残ることは `backend_cuda` の単体試験 `a_rejected_clear_keeps_the_nonzero_contents_written_by_a_kernel` が確かめる。
         memory.upload(&src_no_download, 0, &a).expect("upload");
         memory.upload(&dst_ok, 0, &b).expect("upload");
         memory.upload(&src_ok, 0, &a).expect("upload");
