@@ -157,6 +157,27 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 位置 | 行・列は 1 始まり、列と offset は UTF-8 のバイト。複数行・全角・絵文字・`\r\n` を含むソースで確かめる。`\r` だけでは行を分けない | 試験 `positions_multiline_wide_and_emoji` |
 | 入口との一致 | 字句の誤りは `parse_source` を通っても同じ位置・文言で、`to_contract_error()` は `ArtifactRejected { kind: "wgsl", reason }` になる | 試験 `lexical_errors_through_parse_source` |
 
+## 宣言・属性・指示の受理の試験（8/12）
+
+`crates/core/tests/wgsl_decls.rs` は指示・宣言・属性を受理する入力を、公開のパスだけから外の crate として確かめる統合テストで、`crates/core/Cargo.toml` の `[[test]]`（`required-features = ["wgsl"]`）で宣言する。各入力は `parse_source` と `parser::parse` が同じ木を返すことも確かめる。機材は要らない。
+
+| 項目 | 事実 | 確かめ方 |
+| ---- | ---- | -------- |
+| `enable` | 拡張名の並びを書いた順に持ち、末尾の `,` を許す。指示の範囲はキーワードから `;` まで | 試験 `enable_directive` |
+| `requires` | 名前の並びを持つ。1 個・複数の両方を受理する | 試験 `requires_directive` |
+| 指示と宣言の並び | `enable`・`requires`・`diagnostic` が書いた順に並び、後に宣言が続く。空の `;` は木に出ない。`diagnostic` は重大度・規則・任意のメンバー名を持つ | 試験 `directives_then_declarations`・`empty_semicolons_are_dropped` |
+| シェーダー段の属性 | `compute`・`vertex`・`fragment`・`task` は引数なし、`mesh`・`workgroup_size` は引数つきで関数に付く。属性の範囲は `@` から終わりまで、関数の範囲は先頭の属性から始まる | 試験 `shader_stage_attributes` |
+| 入出力の属性 | `builtin`・`location`・`interpolate` が仮引数と戻り値の属性に載る | 試験 `io_attributes_on_parameters_and_returns` |
+| 構造体メンバーの属性 | `builtin`・`location`・`interpolate`・`blend_src` がメンバーに付き、末尾の `,` はあってもなくてもよい | 試験 `attributes_on_struct_members` |
+| 属性 10 種 | `compute`・`vertex`・`fragment`・`task`・`mesh`・`workgroup_size`・`builtin`・`location`・`interpolate`・`blend_src` を、付けられる場所ごとに受理する | 試験 `ten_attribute_kinds` |
+| 属性の引数 | 引数は式で、二項演算・括弧・呼び出し・末尾の `,` を含められる。`var`・`override` の属性にも付く | 試験 `attribute_arguments_hold_expressions` |
+| `struct`・`alias` | メンバーの名前と型の綴り、型のテンプレート引数の有無が木に残る | 試験 `struct_declarations`・`alias_declarations` |
+| `const`・`override` | `const` は型の有無にかかわらず初期値を持つ。`override` は属性・型・初期値を省ける | 試験 `const_declarations`・`override_declarations` |
+| `var` | テンプレート引数（アドレス空間・アクセス）・属性・型・初期値を持ち、テンプレート引数なしの形も受理する | 試験 `var_declarations` |
+| `fn` | 仮引数・戻り値・本体を持ち、仮引数の末尾の `,` を許す。本体の綴りは `{` から `}` まで | 試験 `function_declarations` |
+| `const_assert` | 括弧の有無にかかわらず式を 1 つ持つ | 試験 `const_assert_declarations` |
+| 全種の宣言 | コメント・空の `;` を挟んだ 7 種の宣言が書いた順に並び、各宣言の範囲の綴りが宣言の全体になる | 試験 `module_with_all_declarations` |
+
 ## 確かめ方
 
 ```sh
@@ -173,4 +194,5 @@ grep -n "pub " crates/core/src/wgsl/ast.rs crates/core/src/wgsl/parser.rs crates
 cargo test -p fandhe-silicon-core --features wgsl --lib wgsl::
 cargo test -p fandhe-silicon-core --features wgsl --doc wgsl
 cargo test -p fandhe-silicon-core --features wgsl --test wgsl_lexer
+cargo test -p fandhe-silicon-core --features wgsl --test wgsl_decls
 ```

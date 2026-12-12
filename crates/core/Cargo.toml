@@ -483,3 +483,7 @@ required-features = ["fault-injection"]
 [[test]]
 name = "wgsl_lexer"
 required-features = ["wgsl"]
+
+[[test]]
+name = "wgsl_decls"
+required-features = ["wgsl"]
