@@ -2414,9 +2414,7 @@ mod texture_destroy_device_tests {
 
         d.destroy_texture(h);
 
-        assert_eq!(table_len(&d) + 1, len0 + 1);
         assert!(!in_table(&d, id));
-        assert_eq!(allocations(&d) + 1, alloc0 + 1);
         assert_eq!(table_len(&d), len0);
         assert_eq!(allocations(&d), alloc0);
     }
@@ -2449,7 +2447,6 @@ mod texture_destroy_device_tests {
         d.destroy_texture(b);
 
         assert!(!in_table(&d, id_b));
-        assert_eq!(table_len(&d), 0);
         assert_eq!(table_len(&d), len0);
         assert_eq!(allocations(&d), alloc0);
     }
