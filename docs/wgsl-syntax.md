@@ -227,6 +227,43 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | 受理 | 指示・宣言・文を含む入力は `Ok` | 試験 `accepts_directives_and_declarations` |
 | 断片を載せない | 診断・`reason`・両方の表示・Debug に入力の語が出ず、文言は 128 バイト以下 | 試験 `messages_never_echo_input` |
 
+## 完了の条件の確かめ（12/12）
+
+確かめの基準は `dbcc6207`（11/12 のマージ commit）。値はすべて、基準の worktree で下のコマンドを流して見た出力である。段ごとの commit は PR 番号（件名の末尾の `(#<番号>)`）で取った。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| 1 | feature `wgsl` が既定で無効で、`lib.rs` では feature の裏に置かれる | `grep -n -e "pub mod" -e "cfg(feature" crates/core/src/lib.rs`・`grep -n wgsl crates/core/Cargo.toml crates/contract/Cargo.toml`・`grep -n -e '^default' -e '^backend-' crates/contract/Cargo.toml` | `lib.rs` は `#[cfg(feature = "wgsl")]` の次の行が `pub mod wgsl;`。core は `wgsl = []`、契約の crate は `wgsl = ["fandhe-silicon-core/wgsl"]`。契約の crate の `default` と `backend-*` の行に `wgsl` は無い。core に `default` の行は無い |
+| 2 | 構文の誤りの入力で `Err` と位置つきの診断（重大度 `Error`・1 件）が返る | `cargo test -p fandhe-silicon-core --features wgsl --test wgsl_syntax_errors` | 11 passed・exit 0 |
+| 3 | 解析の本体の単体試験と doctest | `cargo test -p fandhe-silicon-core --features wgsl --lib wgsl::`・`--doc wgsl` | lib 71 passed・exit 0。doctest は 11 passed と 5 passed の 2 行・exit 0 |
+| 4 | 受理する入力 | `--test wgsl_lexer`・`--test wgsl_decls`・`--test wgsl_exprs_stmts`（同じ `--features wgsl`） | 16 passed・17 passed・17 passed・どれも exit 0 |
+| 5 | 契約の crate の feature 越しの写しが背後実装の feature に依らず同じ | `cargo test -p fandhe-silicon-contract --features <組> --test wgsl_front -- --nocapture`（組は `wgsl`・`wgsl,backend-vulkan`・`wgsl,backend-cuda`） | 3 組とも 4 passed・exit 0。出力の `digest=` は 3 組とも `1e8eb3e9d9e1398e820cda2c172766755475500499235d422ebea25728889b6b` |
+| 6 | feature を付けない構成の依存の木が変わらない | `cargo tree -p fandhe-silicon-core -e normal --depth 1` | 根の 1 行だけで、子が無い |
+| 7 | feature を付けない構成の試験が通る | `cargo test -p fandhe-silicon-core` | exit 0。lib は 230 passed（`wgsl::` の 71 を含まない）。`wgsl` の 4 つの試験ファイルは `required-features` で実行されない |
+| 8 | 11 個の commit が feature を付けない構成の面を変えない | commit ごとに `git show --stat --format= <sha> -- crates/core/src/lib.rs crates/core/Cargo.toml crates/contract/Cargo.toml` と `git show --stat --format= <sha> -- crates/contract/src crates/contract/tests` | `lib.rs` の差は 2/12 の 5 行だけ（`#[cfg(feature = "wgsl")] pub mod wgsl;` を足す）。`Cargo.toml` の差は、2/12 の core と契約の crate の `[features]` の各 1 行、7/12〜10/12 の core の `[[test]]` 各 4 行、11/12 の契約の crate の `[[test]]` 4 行。`crates/contract/src` の差は 0 件。`crates/contract/tests` の差は 11/12 の `wgsl_front.rs` の追加 1 件だけ |
+| 9 | 依存と CI の増減が 0 | commit ごとに `git show --stat --format= <sha> -- Cargo.lock deps-approved.toml .github scripts` | 11 個とも出力が空 |
+| 10 | unsafe の増減が 0 | commit ごとに `git show -U0 --format= <sha> -- crates scripts` の追加・削除行のうち `unsafe` を含む行を数える。`grep -n forbid crates/core/src/lib.rs`・`grep -rn unsafe crates/core/src/wgsl/` | 11 個とも 0 行。`lib.rs` の 48 行目は `#![forbid(unsafe_code)]`。`crates/core/src/wgsl/` に `unsafe` を含む行は 0 行 |
+| 11 | CI | `gh run view 49027001615 --json status,conclusion,headSha,jobs` | `ci.yml` の main への push の run。headSha は `dbcc6207d1e568377cdd349943ff130c1ed770a7`、status は completed、conclusion は success。`make verify + build-profiles (macos-latest)` と `ci-complete` を含む 8 つの job が success、`PR title` の job は skipped |
+
+## 段の表
+
+| 段 | Issue | 内容 |
+| -- | ----- | ---- |
+| 1/12 | #16054 | 頁の骨組みと現状 |
+| 2/12 | #16055 | feature `wgsl` と解析の module の骨組み・ソース上の位置の型 |
+| 3/12 | #16056 | 字句解析 |
+| 4/12 | #16057 | 宣言・属性・指示の構文の解析 |
+| 5/12 | #16058 | 型と式の構文の解析 |
+| 6/12 | #16059 | 文の構文の解析と、構文の誤りの診断・入口の関数 |
+| 7/12 | #16060 | 字句解析の入力ごとの試験 |
+| 8/12 | #16061 | 宣言・属性・指示の受理の試験 |
+| 9/12 | #16062 | 型・式・文の受理の試験 |
+| 10/12 | #16063 | 構文の誤りの入力ごとの診断と `Err` の試験 |
+| 11/12 | #16064 | 契約の crate の feature 越しの試験 |
+| 12/12 | #16065 | 完了の条件の確かめ（本節） |
+
+親 Issue は #1655。
+
 ## 確かめ方
 
 ```sh
@@ -249,4 +286,11 @@ cargo test -p fandhe-silicon-core --features wgsl --test wgsl_syntax_errors
 cargo test -p fandhe-silicon-contract --features wgsl --test wgsl_front
 cargo test -p fandhe-silicon-contract --features wgsl,backend-vulkan --test wgsl_front
 cargo test -p fandhe-silicon-contract --features wgsl,backend-cuda --test wgsl_front
+cargo test -p fandhe-silicon-core
+grep -n -e '^default' -e '^backend-' crates/contract/Cargo.toml
+git show --stat --format= <sha> -- crates/core/src/lib.rs crates/core/Cargo.toml crates/contract/Cargo.toml
+git show --stat --format= <sha> -- crates/contract/src crates/contract/tests
+git show --stat --format= <sha> -- Cargo.lock deps-approved.toml .github scripts
+grep -rn unsafe crates/core/src/wgsl/
+gh run view 49027001615 --json status,conclusion,headSha,jobs
 ```
