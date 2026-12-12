@@ -206,6 +206,10 @@ name = "backend_metal_custom_ports"
 required-features = ["backend-metal", "test-support"]
 
 [[test]]
+name = "backend_metal_render_custom_ports"
+required-features = ["backend-metal", "test-support", "graphics"]
+
+[[test]]
 name = "backend_metal_capability_list"
 required-features = ["backend-metal", "test-support"]
 
