@@ -11,6 +11,8 @@ use std::fmt;
 
 use measure_perf::jsonread::{self, Value};
 
+use crate::manifest::ManifestError;
+
 /// 確認の対象の 4 種類。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum ProhibitedKind {
@@ -192,6 +194,10 @@ pub enum ReviewError {
     DuplicateEntryId,
     /// `notes` の `id` が重複している。
     DuplicateNoteId,
+    /// 突き合わせる一覧の検査に失敗した。
+    Manifest(ManifestError),
+    /// 必須の注記の ID が重複している。
+    DuplicateRequiredNote,
 }
 
 impl fmt::Display for ReviewError {
@@ -205,6 +211,8 @@ impl fmt::Display for ReviewError {
             Self::InvalidValue(n) => write!(f, "invalid value: {n}"),
             Self::DuplicateEntryId => f.write_str("duplicate entry id"),
             Self::DuplicateNoteId => f.write_str("duplicate note id"),
+            Self::Manifest(e) => write!(f, "manifest: {e}"),
+            Self::DuplicateRequiredNote => f.write_str("duplicate required note"),
         }
     }
 }
