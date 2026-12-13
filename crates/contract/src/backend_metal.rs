@@ -34198,7 +34198,7 @@ mod imp {
             BufferUsage::STORAGE | BufferUsage::UPLOAD | BufferUsage::DOWNLOAD
         }
 
-        /// コピーの投入（確定を遅らせる）が使う先のバッファに `download_async` を登録し、書き込み元の内容と記録先の置き場を返す。
+        /// コピーの投入（確定を遅らせる）が使う先のバッファに `download_async` を登録し、書き込み元の内容と投入の印（`SubmitToken`）を返す。
         ///
         /// 戻った時点では callback は呼ばれていない。
         fn register_waiting_read(
@@ -34234,7 +34234,9 @@ mod imp {
         }
 
         /// 1 件目で panic する callback と、結果を記録する 2 件目を登録する。
-        fn panicking_then_recording_read(device: &MetalDevice) -> (Arc<Mutex<u32>>, Reads) {
+        fn panicking_then_recording_read(
+            device: &MetalDevice,
+        ) -> (Arc<Mutex<u32>>, Reads, Vec<u8>) {
             let first: Arc<Mutex<u32>> = Arc::default();
             let counter = Arc::clone(&first);
             register_waiting_read(
@@ -34244,8 +34246,8 @@ mod imp {
                     panic!("read callback panics");
                 }),
             );
-            let (second, _, _) = recording_read(device);
-            (first, second)
+            let (second, content, _) = recording_read(device);
+            (first, second, content)
         }
 
         /// TASK-318 のポインタ。待っている読み戻しは、明示の破棄で完了を待たずに `DeviceLost` で 1 回だけ呼ばれる。
@@ -34284,7 +34286,7 @@ mod imp {
         #[ignore = "touches the Metal device; run only in a dedicated device session"]
         fn a_panicking_read_callback_does_not_stop_the_others_on_destroy() {
             let device = new_device();
-            let (first, second) = panicking_then_recording_read(&device);
+            let (first, second, _content) = panicking_then_recording_read(&device);
             let boxed = Box::new(device) as Box<dyn Device>;
             let result =
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || boxed.destroy()));
@@ -34303,12 +34305,14 @@ mod imp {
         #[ignore = "touches the Metal device; run only in a dedicated device session"]
         fn a_panicking_read_callback_does_not_stop_the_others_on_drop() {
             let device = new_device();
-            let (first, second) = panicking_then_recording_read(&device);
+            let (first, second, content) = panicking_then_recording_read(&device);
             let result =
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(device)));
             assert!(result.is_ok());
             assert_eq!(*first.lock().expect("lock"), 1);
-            assert_eq!(second.lock().expect("lock").len(), 1);
+            let second = second.lock().expect("lock");
+            assert_eq!(second.len(), 1);
+            assert_eq!(second[0], Ok(content));
         }
 
         /// ロストの通知と明示の破棄（`fault-injection` のビルドだけ）。
