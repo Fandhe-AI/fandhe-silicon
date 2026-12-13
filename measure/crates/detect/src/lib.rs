@@ -21,6 +21,7 @@
 //! 2 つの一覧の差を種類別に返す `manifest_diff::diff` も持つ。
 //! 一覧の件数を経路と分類の組ごとに期待と照らし、無害な要素の審査の記録と `observations` の ID を照らす `manifest_check::check` も持つ。
 //! 一覧と凍結の記録のファイルを引数で受けて、検査・凍結の記録の書き出し・照らし・差の列挙をするコマンド `detect-manifest`（`src/bin/`）もある。
+//! 審査の確認の記録の型と、JSON を読む `review_record::parse`・正規の形で書き出す `ReviewRecord::render_json` も持つ。
 //!
 //! spec との対応: `docs/spec/05-tasks.md` の TASK-1082・TASK-1083・TASK-1090（ポインタのみ）。
 
@@ -37,6 +38,7 @@ pub mod manifest_diff;
 pub mod means_table;
 pub mod rate;
 pub mod report;
+pub mod review_record;
 pub mod route;
 #[cfg(unix)]
 pub mod supervise;
