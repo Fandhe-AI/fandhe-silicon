@@ -185,10 +185,10 @@ make measure-verify
 | 値 | 当たる入力 |
 | -- | ---------- |
 | `InvalidJson` | JSON として読めない（空・末尾の余り・非 ASCII・重複キー） |
-| `NotObject` | 頭または `files` の要素が object でない |
+| `NotObject` | 頭が object でない |
 | `MissingField` | 必須のキーが無い |
 | `UnknownField` | 未知のキーがある |
-| `WrongType` | 型が違う（配列の要素が文字列でないものを含む） |
+| `WrongType` | 型が違う（配列の要素が文字列でないもの、`files` の要素が object でないものを含む） |
 | `InvalidValue` | 形が違う・`role` が未知 |
 | `DuplicatePath` | `files` の `path` が重複している |
 | `DuplicateRule` | 規則の配列の要素が重複している |
