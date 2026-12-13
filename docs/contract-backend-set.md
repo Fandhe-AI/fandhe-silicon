@@ -1,0 +1,32 @@
+# 背後実装の集合とビルドが持つ背後実装の問合せ（TASK-139）の所在と本リポの現状
+
+TASK-139 の作業を進めるにあたり、記録の所在と本リポの現状の事実を置く。spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）。
+
+## 記録の所在
+
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-139。ポインタのみ）。内容・理由・経緯は本書に置かない。
+`docs/spec` は submodule（`update = none`）で、指している版は `git ls-tree origin/main docs/spec` で確かめる。
+
+## 本リポの現状
+
+| 項目 | 事実 | 確かめ方 |
+| ---- | ---- | -------- |
+| `BackendKind` | `crates/core/src/capability.rs` にある。`#[non_exhaustive]`。値は `Metal`・`Vulkan`・`Cuda`・`Dx12Compute` の 4 つで、この順に宣言されている | `grep -n 'pub enum BackendKind' -A 10 crates/core/src/capability.rs` |
+| `DeviceRequest` | `crates/core/src/device.rs` にある。フィールドは `backend`・`profile`・`ownership` の 3 つ | `grep -n 'pub struct DeviceRequest' -A 8 crates/core/src/device.rs` |
+| `ContractError::InvalidCombination` | `crates/core/src/error.rs` にある。`String` を 1 つ持つ | `grep -n 'InvalidCombination' crates/core/src/error.rs` |
+| 背後実装の種類の不一致の照らし | 3 つの背後実装の `request` が、device を作る前に `DeviceRequest` の `backend` を自分の種類と比べ、違えば `InvalidCombination` を返す。置き場は Metal が `backend_metal.rs` の `request_build` の先頭、Vulkan・CUDA が `backend_vulkan.rs`・`backend_cuda.rs` の `check_request` の先頭 | `grep -n 'cannot serve backend' crates/contract/src/backend_*.rs` |
+| `request` の呼び出しの数 | 各 module に `request_call_count` がある。feature `fault-injection` の裏にある。Metal は `cfg(target_os = "macos")` の module `imp` の中にある | `grep -n 'fn request_call_count' -B 1 crates/contract/src/backend_*.rs` |
+| 背後実装の module の条件 | 下の表のとおり（`crates/contract/src/lib.rs`） | `grep -n 'backend_' -B 3 crates/contract/src/lib.rs` |
+| target ごとの依存の宣言 | objc2 系の 4 件は `cfg(target_os = "macos")` の下、`ash`・`cudarc` は `cfg(not(target_arch = "wasm32"))` の下にある | `grep -n "^\[target" -A 4 crates/contract/Cargo.toml` |
+| 集合の型と問合せの関数 | `BackendKind` の値を要素にする集合の型と、ビルドが持つ背後実装を返す関数は `crates/` に無い。`crates/contract/src/lib.rs` は `BackendKind` を参照していない | `git grep -n 'BackendKind' -- crates/contract/src/lib.rs`（0 件）。`git grep -n -e bitflags -e '[Bb]ackend[A-Za-z]*Set' -- crates`（0 件） |
+| `contract` の公開 module | `lib.rs` の `pub mod` は `cfg_gate_doctest`・`memory_free_doctest`・`callback_send_doctest`・`backend_metal`・`backend_vulkan`・`backend_cuda`・`cpu_ops` | `grep -n 'pub mod' crates/contract/src/lib.rs` |
+| 走る場所 | 本書の対象は device を使わない | — |
+
+### 背後実装の module の条件
+
+| feature | module | 条件 |
+| ------- | ------ | ---- |
+| `backend-metal` | `backend_metal` | feature だけ。macOS 以外では実装が空で、公開の項目を持たない（feature `native-handles` の下の返す型 `NativeDeviceObjects` は除く。module の `//!` のとおり） |
+| `backend-vulkan` | `backend_vulkan` | feature かつ wasm32 でない |
+| `backend-cuda` | `backend_cuda` | feature かつ wasm32 でない |
+| `backend-dx12-compute` | なし | `Cargo.toml` の feature は `contract-core` だけを有効にし、対応する module は無い |
