@@ -11,5 +11,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+# SHA-256 の関数（条件なしの `hash`）に使う。試験専用の feature は要求しない。
+fandhe-silicon-core = { path = "../../../crates/core" }
 # JSON の読み込みに使う、測定の crate への path 依存。向きは測定の crate どうし。
 measure-perf = { path = "../perf" }
