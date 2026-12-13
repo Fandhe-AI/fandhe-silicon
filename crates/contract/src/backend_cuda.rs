@@ -2323,6 +2323,19 @@ impl<G> Submissions<G> {
         due
     }
 
+    /// 登録の世代が `current_generation` より小さい読み戻しだけを外して返す。残りは順を保つ。
+    fn take_stale_readbacks(&mut self, current_generation: u64) -> Vec<ReadbackWait> {
+        let mut stale = Vec::new();
+        for wait in std::mem::take(&mut self.readbacks) {
+            if wait.device_generation < current_generation {
+                stale.push(wait);
+            } else {
+                self.readbacks.push(wait);
+            }
+        }
+        stale
+    }
+
     /// 識別子と世代が一致する読み戻しだけを外して返す。残りは順を保つ。
     #[cfg_attr(not(test), allow(dead_code))]
     fn take_readbacks_of(&mut self, buffer_id: u64, buffer_generation: u64) -> Vec<ReadbackWait> {
@@ -2338,7 +2351,6 @@ impl<G> Submissions<G> {
     }
 
     /// 配達待ちの読み戻しを全て外して返す。
-    #[cfg_attr(not(test), allow(dead_code))]
     fn take_all_readbacks(&mut self) -> Vec<ReadbackWait> {
         std::mem::take(&mut self.readbacks)
     }
@@ -4170,6 +4182,14 @@ impl Drop for CudaDevice {
         if let Some(payload) = run_callbacks(ready) {
             discard_panic(payload);
         }
+        let readbacks = self
+            .submissions
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take_all_readbacks();
+        if let Some(payload) = self.fail_readbacks(readbacks) {
+            discard_panic(payload);
+        }
         let buffers = std::mem::take(
             self.buffers
                 .get_mut()
@@ -4642,13 +4662,45 @@ impl CudaDevice {
     /// 未通知のロストがあれば、錠の外でロストの通知を 1 回呼び、世代の古い完了の callback を `Lost` で呼ぶ。
     /// device の錠を持たずに呼ぶ。最初の panic の中身を返す（残りは捨てる）。
     fn deliver_lost(&self) -> Option<Box<dyn std::any::Any + Send>> {
-        let (reason, callback) = self.lost.take_notice()?;
-        let lost_panic =
-            callback.and_then(|callback| catch_unwind(AssertUnwindSafe(|| callback(reason))).err());
-        let stale = self
-            .lock_submissions()
-            .take_stale(self.current_generation());
-        first_panic_of(lost_panic, run_callbacks(stale))
+        let notice = self.lost.take_notice();
+        if notice.is_none() && !self.is_lost() {
+            return None;
+        }
+        let lost_panic = notice.and_then(|(reason, callback)| {
+            callback.and_then(|callback| catch_unwind(AssertUnwindSafe(|| callback(reason))).err())
+        });
+        let generation = self.current_generation();
+        let (stale, stale_readbacks) = {
+            let mut subs = self.lock_submissions();
+            (
+                subs.take_stale(generation),
+                subs.take_stale_readbacks(generation),
+            )
+        };
+        let callback_panic = first_panic_of(lost_panic, run_callbacks(stale));
+        first_panic_of(callback_panic, self.fail_readbacks(stale_readbacks))
+    }
+
+    /// 取り出した読み戻しを、印を外してから `DeviceLost`（今の世代）で全部配達する。錠を持たずに呼ぶ。
+    ///
+    /// 世代の古い読み戻しの配達と、破棄・`Drop` の終了で使う。最初の panic の中身を返す。
+    fn fail_readbacks(&self, waits: Vec<ReadbackWait>) -> Option<Box<dyn std::any::Any + Send>> {
+        let generation = self.current_generation();
+        let ready = waits
+            .into_iter()
+            .map(|wait| {
+                let ReadbackWait {
+                    buffer_id,
+                    out,
+                    callback,
+                    ..
+                } = wait;
+                drop(out);
+                drop(ReadbackMark::adopt(&self.readback, buffer_id));
+                (callback, Err(ContractError::DeviceLost { generation }))
+            })
+            .collect();
+        run_readbacks(ready)
     }
 
     /// 戻る時に `deliver_lost` を呼ぶ印を作る。device の操作の先頭で、錠の guard より先に作る。
@@ -5058,6 +5110,13 @@ impl CudaDevice {
         buffers: &mut Buffers,
         jobs: &[TransferJob],
     ) -> Result<SubmitToken, ContractError> {
+        // 読み戻しの登録は表の錠の中で印を足すので、錠を持つここで照らせば取りこぼさない。
+        let touched: Vec<u64> = jobs.iter().flat_map(TransferJob::buffer_ids).collect();
+        if self.readback_marked(&touched).is_some() {
+            return Err(ContractError::InvalidArgument(
+                "submit: buffer is being read back".into(),
+            ));
+        }
         let map = &mut buffers.map;
         check_writes_unshared(map, jobs)?;
         let mut launches = self.prepare_launches(map, jobs)?;
@@ -5815,7 +5874,7 @@ impl CudaDevice {
                 match judgement {
                     ReadbackJudgement::Ready => match source {
                         Ok(Some((slice, start, end))) => {
-                            let value = self.transfer_into(&slice, start, end, out);
+                            let value = self.transfer_into_detached(&slice, start, end, out);
                             drop(slice);
                             value
                         }
@@ -5835,7 +5894,9 @@ impl CudaDevice {
             drop(mark);
             ready.push((callback, value));
         }
-        run_readbacks(ready)
+        // 転送の中でロストへ移した場合は、読み戻しの callback より先にロストの通知を配る。
+        let lost_panic = self.deliver_lost();
+        first_panic_of(lost_panic, run_readbacks(ready))
     }
 
     /// バッファの表のロックを取る。poison されていても中身を使う。
@@ -5943,26 +6004,65 @@ impl CudaDevice {
         slice: &CudaSlice<u8>,
         start: usize,
         end: usize,
+        out: Vec<u8>,
+    ) -> Result<Vec<u8>, ContractError> {
+        self.transfer_into_on(&self.stream, slice, start, end, out)
+    }
+
+    /// `transfer_into` と同じ流れを `stream` で行う。待つのは `stream` だけ。
+    fn transfer_into_on(
+        &self,
+        stream: &Arc<CudaStream>,
+        slice: &CudaSlice<u8>,
+        start: usize,
+        end: usize,
         mut out: Vec<u8>,
     ) -> Result<Vec<u8>, ContractError> {
+        let on_device_stream = Arc::ptr_eq(stream, &self.stream);
         let copied = transfer_flow(
             "memcpy_dtoh",
             || {
-                let copied = self
-                    .stream
-                    .memcpy_dtoh(&slice.slice(start..end), out.as_mut_slice());
+                let copied = stream.memcpy_dtoh(&slice.slice(start..end), out.as_mut_slice());
                 self.driver_result("memcpy_dtoh", copied, |e| backend_failure("memcpy_dtoh", e))
             },
             || {
                 #[cfg(test)]
                 self.leave_transfer_record();
-                self.driver_result("synchronize", self.stream.synchronize(), |e| {
+                self.driver_result("synchronize", stream.synchronize(), |e| {
                     backend_failure("synchronize", e)
                 })
             },
-            || self.confirm_transfer(),
+            || {
+                if on_device_stream {
+                    self.confirm_transfer()
+                } else {
+                    confirmed_after_record(
+                        || self.take_record("transfer_synchronize"),
+                        || self.synchronize_stream_observed(stream, "transfer_synchronize"),
+                    )
+                }
+            },
         );
         finish_transfer(copied, out)
+    }
+
+    /// 配達の読み戻し用に、device の stream とは別の stream で転送する。
+    ///
+    /// 待つ投入の完了は確かめ済みで、そのバッファを触る後続の投入は印で拒まれているので、device の stream に
+    /// 積まれた別のバッファの未完了の仕事を待たずに読める。stream を作れなければその失敗を返す。
+    fn transfer_into_detached(
+        &self,
+        slice: &CudaSlice<u8>,
+        start: usize,
+        end: usize,
+        out: Vec<u8>,
+    ) -> Result<Vec<u8>, ContractError> {
+        let stream = guard_memory_panic("new_stream", || {
+            self.driver_result("new_stream", self.stream.context().new_stream(), |e| {
+                backend_failure("new_stream", e)
+            })
+        })?;
+        self.transfer_into_on(&stream, slice, start, end, out)
     }
 
     /// バッファの範囲を host へ読む。同期まで同じ関数の中で終える。未通知のロストは呼ぶ側が配る。
@@ -6187,13 +6287,17 @@ impl Device for CudaDevice {
     /// `fault-injection` のビルドでは、同期の前に門を全部開ける。
     fn destroy(self: Box<Self>) {
         let flush = |d: &Self| {
-            let callbacks = d.lock_submissions().take_all_callbacks();
-            run_callbacks(
+            let (callbacks, readbacks) = {
+                let mut subs = d.lock_submissions();
+                (subs.take_all_callbacks(), subs.take_all_readbacks())
+            };
+            let first = run_callbacks(
                 callbacks
                     .into_iter()
                     .map(|callback| (callback, CompletionState::Lost))
                     .collect(),
-            )
+            );
+            first_panic_of(first, d.fail_readbacks(readbacks))
         };
         let sync = |d: &Self| {
             #[cfg(feature = "fault-injection")]
@@ -6491,6 +6595,15 @@ impl MemoryOps for CudaDevice {
             ));
         }
         let mut buffers = self.lock();
+        // 読み戻しの登録は表の錠の中で印を足すので、錠を持つここでも照らす。
+        if dst.__backend_device_id() == self.id
+            && dst.__backend_generation() == self.current_generation()
+            && self.readback_marked(&[dst.__backend_id()]).is_some()
+        {
+            return Err(ContractError::InvalidArgument(
+                "upload: buffer is being read back".into(),
+            ));
+        }
         let (start, _end) = self.range(
             "upload",
             UsageRole::UploadDestination,
@@ -26908,6 +27021,22 @@ mod readback_wait_tests {
         assert_eq!(t.readbacks[0].buffer_generation, 2);
         assert_eq!(t.readbacks[1].buffer_id, 8);
         assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    // MEM-6
+    /// 登録の世代が古いものだけを外し、残りは順を保つ。
+    #[test]
+    fn taking_stale_removes_only_older_generations() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mut t = Submissions::<GroupState>::new();
+        t.register_readback(wait_of(7, 1, 1, 1, &calls));
+        t.register_readback(wait_of(8, 1, 2, 2, &calls));
+        let stale = t.take_stale_readbacks(2);
+        assert_eq!(stale.len(), 1);
+        assert_eq!(stale[0].buffer_id, 7);
+        assert_eq!(t.readbacks.len(), 1);
+        assert_eq!(t.readbacks[0].buffer_id, 8);
+        assert!(t.take_stale_readbacks(2).is_empty());
     }
 
     // MEM-6
