@@ -200,3 +200,72 @@ make measure-verify
 cargo test --manifest-path measure/Cargo.toml --locked -p measure-detect --lib view_check
 make measure-verify
 ```
+
+## 検査のコマンドと合成の記入例（4/6）
+
+### 所在
+
+| 物 | 場所 |
+| -- | ---- |
+| コマンド `detect-order` | `measure/crates/detect/src/bin/detect-order.rs` |
+| 順序の記録の記入例 | `docs/detection-order.example.json` |
+| 作業の場の記録の記入例 | `docs/detection-view.example.json` |
+| 規則の記入例 | `docs/detection-view-rules.example.json` |
+
+記入例は合成の値だけで、正規の形の 1 行と末尾の改行。順序の記録の記入例は、`docs/detection-manifest.example.json` と `docs/detection-freeze.example.json` に照らす値で作ってある。
+
+### 使い方
+
+```text
+detect-order order <manifest> <freeze> <order>
+detect-order view <view> <rules>
+```
+
+- オプションは受けない（`-` で始まる引数は誤用）
+- 読むのは通常のファイルで `MAX_BYTES` 以下のものだけ。ファイルは書かない
+- `--help`・`-h` が単独で来たときは使い方を標準出力に出す
+
+### 判定の順
+
+引数の形、全ファイルの読み込み（位置引数の順）、各ファイルの形（位置の順）、検査の順。
+
+### 出力の行と終了コード
+
+| 場合 | 標準出力・標準エラー | 終了コード |
+| ---- | -------------------- | ---------- |
+| 違反なし（`order`） | 標準出力に `ok stages=<n>` | 0 |
+| 違反なし（`view`） | 標準出力に `ok files=<n>` | 0 |
+| 違反あり（`order`） | 標準エラーに 1 件 1 行 `finding: <kind>`。段があれば ` <stage>`、一覧の `id` があれば ` <id>` を足す | 1 |
+| 違反あり（`view`） | 標準エラーに 1 件 1 行 `finding: <kind> file=<添字>` | 1 |
+| 形の違反・検査の `Err` | 標準エラーに `error: <内容>` | 1 |
+| 誤用（引数の形・読めないファイル・Unicode でない引数） | 標準エラーに `error: arg <n>: <文言>` と使い方 | 2 |
+
+標準エラーにパスと入力の値は出さない（`finding:` の段・ID・添字を除く）。
+
+### 記入例
+
+| 入力 | 出力 | 終了コード |
+| ---- | ---- | ---------- |
+| `order` に一覧・凍結の記録・順序の記録の記入例 | `finding: rebuilt-after-freeze m-05`（標準エラー） | 1 |
+| `view` に作業の場の記録・規則の記入例 | `ok files=3`（標準出力） | 0 |
+
+### 試験
+
+`detect-order` の bin の中の試験。
+
+| 試験 | 入力と期待 |
+| ---- | ---------- |
+| `order_example_reports_rebuilt_after_freeze` | `order` の記入例は終了コード 1・標準エラーが上の 1 行だけ |
+| `view_example_passes` | `view` の記入例は終了コード 0・標準出力が `ok files=3` |
+| `examples_are_in_canonical_form` | 記入例 3 つを読んで書き出した結果が、ファイルの中身（末尾の改行を除く）とバイトで一致 |
+| `misuse_exits_with_two` | サブコマンドなし・未知・位置引数の数違い・未知のオプション・存在しないパス・ディレクトリは終了コード 2、標準エラーにパスが出ない |
+| `help_exits_zero` | `--help`・`-h` は終了コード 0 |
+
+### 確かめ方
+
+```text
+cargo test --manifest-path measure/Cargo.toml --locked -p measure-detect --bin detect-order
+cargo run --manifest-path measure/Cargo.toml --locked -p measure-detect --bin detect-order -- order docs/detection-manifest.example.json docs/detection-freeze.example.json docs/detection-order.example.json
+cargo run --manifest-path measure/Cargo.toml --locked -p measure-detect --bin detect-order -- view docs/detection-view.example.json docs/detection-view-rules.example.json
+make measure-verify
+```
