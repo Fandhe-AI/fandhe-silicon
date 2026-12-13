@@ -16,6 +16,7 @@
 //! 作業ツリーで `supervise` を通して `cargo` のビルドと試験を流す `d1::run_tree`・`d1::run_d1`（Unix のみ）と、型で拒否を作り直しの対象とする `d1::is_rebuild_target` も持つ。
 //! 本 crate は device に触れない。`supervise`・`d1`（どちらも Unix のみ）を除く module は、ファイルを読まず、時計を使わない。
 //! `supervise` は子プロセスを起動し、打ち切りの待ちに時計を使う。`d1` の `run_tree`・`run_d1` は作業ツリーを指定して子プロセスを起動する（`d1::judge` は純粋関数）。
+//! 変異体の一覧の型と、JSON を読む `manifest::parse`・正規の形で書き出す `Manifest::render_json` も持つ。
 //!
 //! spec との対応: `docs/spec/05-tasks.md` の TASK-1082・TASK-1083・TASK-1090（ポインタのみ）。
 
@@ -25,6 +26,7 @@ pub mod classify;
 pub mod d1;
 pub mod false_positive;
 pub mod harmless;
+pub mod manifest;
 pub mod means_table;
 pub mod rate;
 pub mod report;
