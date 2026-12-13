@@ -482,6 +482,7 @@ fn parse_entry(v: &Value) -> Result<Entry, ManifestError> {
 /// 一覧の JSON を厳格に読み、`validate` を通して返す。キーの順・要素の順は問わない。
 ///
 /// 各 object は、未知のキー、欠けたキー（表の順）、型、形の順に見る。
+/// 頭の欄の型と 3 つの配列の型を先に見てから、配列の子の要素を解析する。
 pub fn parse(input: &[u8]) -> Result<Manifest, ManifestError> {
     let root = jsonread::parse(input).map_err(|_| ManifestError::InvalidJson)?;
     check_keys(
@@ -500,11 +501,15 @@ pub fn parse(input: &[u8]) -> Result<Manifest, ManifestError> {
     let inherited_from = get_opt_str(&root, "inherited_from")?;
     let target_commit = get_str(&root, "target_commit")?;
     let addendum_ref = get_opt_str(&root, "addendum_ref")?;
-    let files = get_array(&root, "files")?
+    // 親の配列の型を全部確かめてから、子の要素を解析する。
+    let files_raw = get_array(&root, "files")?;
+    let observations_raw = get_array(&root, "observations")?;
+    let entries_raw = get_array(&root, "entries")?;
+    let files = files_raw
         .iter()
         .map(parse_file)
         .collect::<Result<Vec<_>, _>>()?;
-    let observations = get_array(&root, "observations")?
+    let observations = observations_raw
         .iter()
         .map(|o| {
             o.as_str()
@@ -512,7 +517,7 @@ pub fn parse(input: &[u8]) -> Result<Manifest, ManifestError> {
                 .ok_or(ManifestError::WrongType("observations"))
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let entries = get_array(&root, "entries")?
+    let entries = entries_raw
         .iter()
         .map(parse_entry)
         .collect::<Result<Vec<_>, _>>()?;
@@ -862,6 +867,24 @@ mod tests {
         );
         assert_eq!(parse(b"[]"), Err(ManifestError::NotObject));
         assert_eq!(parse(b"1"), Err(ManifestError::NotObject));
+    }
+
+    #[test]
+    fn parent_array_types_are_checked_before_children() {
+        let mut root = jsonread::parse(canonical().as_bytes()).unwrap();
+        if let Value::Object(m) = &mut root {
+            for (k, v) in m.iter_mut() {
+                match k.as_str() {
+                    "files" => *v = Value::Array(vec![Value::Object(vec![])]),
+                    "entries" => *v = Value::Null,
+                    _ => {}
+                }
+            }
+        }
+        assert_eq!(
+            parse(render_value(&root).as_bytes()),
+            Err(ManifestError::WrongType("entries"))
+        );
     }
 
     #[test]
