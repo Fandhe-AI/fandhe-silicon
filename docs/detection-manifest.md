@@ -140,3 +140,45 @@ SHA-256 は `crates/core` の `hash::sha256_bytes`、JSON の読み込みは `me
 cargo test --manifest-path measure/Cargo.toml --locked -p measure-detect --lib freeze::
 make measure-verify
 ```
+
+## 凍結の後の改変の検出（3/6）
+
+### 所在
+
+| 物 | パス |
+| -- | ---- |
+| 2 つの一覧の差を種類別に返す関数・差の型と、crate の中の試験 | `measure/crates/detect/src/manifest_diff.rs` |
+
+`manifest_diff::diff(old, new)` は 2 つの `Manifest` を比べて `Vec<Change>` を返す。ファイル・環境変数・時計を使わない。
+
+### 差の種類
+
+| `Change` | `kind_str` | 当たる条件 | `id()` |
+| -------- | ---------- | ---------- | ------ |
+| `HeaderChanged` | `header-changed` | `schema`・`inherited_from`・`target_commit`・`addendum_ref` の値、`files`・`observations` の中身のどれかが違う | `None` |
+| `Added { id }` | `added` | `new` だけにある要素 | `Some(id)` |
+| `Removed { id }` | `removed` | `old` だけにある要素 | `Some(id)` |
+| `Replaced { id }` | `replaced` | 両方にある要素で `diff_sha256` か `detail_sha256` が違う | `Some(id)` |
+| `Reclassified { id }` | `reclassified` | 両方にある要素で `classification` が違う | `Some(id)` |
+| `Modified { id }` | `modified` | 両方にある要素で `class`・`route`・`feature`・`review_recorded`・`deviation` のどれかが違う | `Some(id)` |
+
+### 出力の順序
+
+- `HeaderChanged` は違いがあれば先頭に 1 件だけ出す。
+- 続けて要素を `id` の昇順（バイト順）で並べる。同じ `id` の中は `Replaced`・`Reclassified`・`Modified` の順。
+- `entries`・`files`・`observations` の並び順の違いだけでは何も出さない。差が無ければ空。
+
+### `Err` になる入力
+
+`old`、`new` の順に `Manifest::validate` を当て、最初の失敗（`ManifestError`）を返す。
+
+### `verify` との関係
+
+`freeze::verify` は SHA-256 の比べで改変の有無を返し、`diff` は 2 つの一覧から改変の種類を返す。試験では同じ改変に両方を当てている。
+
+### 確かめ方
+
+```text
+cargo test --manifest-path measure/Cargo.toml --locked -p measure-detect --lib manifest_diff::
+make measure-verify
+```
