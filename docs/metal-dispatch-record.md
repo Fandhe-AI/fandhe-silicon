@@ -57,7 +57,7 @@ cargo test -p fandhe-silicon-contract --features backend-metal --lib backend_met
 
 - `free` は、そのバッファを最後に使った投入が終わっていなければ、ゼロ化も pool への回しもせず、解放の保留へ置く。
 - 投入が終わった（完了または失敗）後、駆動する 6 つの呼び出しの中で回収し、ゼロ化して pool へ回す。
-- 使用中のバッファへの `upload`・`download_blocking`・`download_async` は `InvalidArgument` で、内容を変えない。完了の後は通る。
+- 使用中のバッファへの `upload`・`download_blocking` は `InvalidArgument` で、内容を変えない。`download_async` は登録して戻り、投入が終わった後の駆動で 1 回渡す。完了の後は通る。
 
 | 試験（`pending_release_tests`） | 期待 |
 | ------------------------------- | ---- |

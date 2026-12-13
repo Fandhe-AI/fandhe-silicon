@@ -27,7 +27,7 @@ spec の本文は転記しない（[spec-confidentiality](../.claude/rules/spec-
 | `wgsl_and_the_operations_the_metal_device_does_not_provide_return_unsupported_with_their_names` | `Wgsl` の入力で `create_pipeline`・`create_pipeline_checked`・`create_render_pipeline`・`create_render_pipeline_with_depth`、`TextureOps::create_sampler`、空でない `wait` つきの `submit`・`submit_many` | `Unsupported { backend: Metal }` で、`op` は順に `create_pipeline`・`create_render_pipeline`・`create_render_pipeline_with_depth`・`create_sampler`・`submit(wait)`・`submit_many(wait)`。`failure_class()` は `Capability`。拒否の後の `wait` の無い `submit` は成功し、`SubmitToken` の `sequence` は 1 |
 | `download_async_is_provided_and_returns_the_bytes_instead_of_unsupported` | `upload` の後の `download_async` | callback が 1 回呼ばれ、`Ok` で書いた 16 バイトを受ける |
 
-`download_async` は feature によらず提供され、読み出した値をそのまま callback に渡す。`download_blocking` は feature `native-blocking-wait` の裏にある。
+`download_async` は feature によらず提供され、読み出した値をそのまま callback に渡す（終わったバッファではその場で、使用中なら投入の終わった後の駆動で 1 回）。`download_blocking` は feature `native-blocking-wait` の裏にある。
 
 | 項目 | 値 |
 | ---- | -- |

@@ -245,7 +245,7 @@ test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; fini
 | `copy_clear_check_tests` | `touched_buffers_cover_bindings_copies_and_clears_once_in_order` | 足す相手の一覧 |
 | `tests/backend_metal_no_recording.rs` | `backend_metal_submission_is_registered_before_the_commit` | 登録が確定の前にあること（ソースの文字列） |
 | `imp::copy_clear_device_tests`（`#[ignore]` 付き） | `a_buffer_read_by_an_unfinished_earlier_submission_rejects_reads_and_writes`・`freeing_a_buffer_read_by_an_unfinished_earlier_submission_is_deferred` | 先の投入を確定せずに後の投入だけを終わらせ、共有するバッファの拒否と保留、後の投入だけが使ったバッファの読み出しと解放 |
-| 同上 | `reads_and_writes_of_copy_and_clear_buffers_are_rejected_until_completion` | 確定を止めたコピー・クリアの `src`・`dst`・対象の `upload`・`download_blocking`・`download_async` が `InvalidArgument`（`buffer is in use by an unfinished submission`）。完了の後は通り、拒んだ書き込みは内容に出ない |
+| 同上 | `reads_and_writes_of_copy_and_clear_buffers_are_rejected_until_completion` | 確定を止めたコピー・クリアの `src`・`dst`・対象の `upload`・`download_blocking` が `InvalidArgument`（`buffer is in use by an unfinished submission`）。`download_async` は登録して戻り、完了の後に `Ok` を 1 回渡す。完了の後は通り、拒んだ書き込みは内容に出ない |
 | 同上 | `a_dispatch_after_a_copy_and_a_clear_in_the_same_encoder_sees_their_results` | コピー → クリア → 同じバッファをその場で書き換える dispatch の出力が、写した値と 0 埋めの後の値から計算した期待と一致 |
 | 同上 | `submit_many_runs_copies_and_clears_in_the_given_order` | コピーの記録先と、クリア → コピーの記録先を渡した順に流した結果。通し番号が 1 だけ進む |
 | 同上 | `submit_many_with_one_freed_buffer_enqueues_nothing` | 先頭・末尾のどちらの記録先に解放済みのバッファがあっても `InvalidArgument`。通し番号が進まず、もう片方の記録先のバッファは読み書きできる |

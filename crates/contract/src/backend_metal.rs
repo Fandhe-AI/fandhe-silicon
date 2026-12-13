@@ -2128,6 +2128,28 @@ impl<G, C> Submissions<G, C> {
             CompletionStateEx::Unknown
         }
     }
+
+    /// 読み戻しが待つ投入 1 つの状態。呼ぶ前に `reclaim` しなくてよい（読み取りだけ）。
+    ///
+    /// 走っている列と状態の分からない番号（0・未払い出しを含む）は `Running`、完了は `Done`、失敗は説明つきの `Failed`。
+    /// 説明は差し込みで失敗にした投入のもの、無ければ回収済みの失敗のもの。
+    fn waited_state(
+        &self,
+        sequence: u64,
+        classify: impl Fn(&G) -> GroupState,
+    ) -> WaitedState<Option<String>> {
+        match self.state_ex_of(sequence, classify) {
+            CompletionStateEx::Complete => WaitedState::Done,
+            CompletionStateEx::RuntimeError => WaitedState::Failed(
+                self.armed
+                    .get(&sequence)
+                    .cloned()
+                    .or_else(|| self.failed.entries.get(&sequence).cloned().flatten()),
+            ),
+            // 読めると分かっていない状態（未完了・不明・将来の値）は読まない側に倒す。
+            _ => WaitedState::Running,
+        }
+    }
 }
 
 /// 開いている記録先の識別子と、その記録先に積んだ dispatch とバッファのコピー・クリアの記録の表。`CommandEncoder` の後始末の hook を兼ねる。
@@ -2651,6 +2673,15 @@ impl InFlightUses {
     fn in_use(&self, is_finished: impl Fn(u64) -> bool) -> bool {
         self.sequences.iter().any(|used| !is_finished(*used))
     }
+
+    /// 終わっていない番号を、持っている順に返す。中身は変えない。
+    fn unfinished(&self, is_finished: impl Fn(u64) -> bool) -> Vec<u64> {
+        self.sequences
+            .iter()
+            .copied()
+            .filter(|used| !is_finished(*used))
+            .collect()
+    }
 }
 
 /// 表から外したが、使った投入が終わっていないバッファの一覧。`device` の表の錠の中に置く。
@@ -2764,12 +2795,17 @@ struct PendingRead<T> {
 #[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
 struct PendingReads<T> {
     items: Vec<PendingRead<T>>,
+    /// 外したが内容をまだ読み出していない項目のバッファ。`is_waiting` に数える。
+    delivering: Vec<u64>,
 }
 
 #[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
 impl<T> PendingReads<T> {
     fn new() -> Self {
-        Self { items: Vec::new() }
+        Self {
+            items: Vec::new(),
+            delivering: Vec::new(),
+        }
     }
 
     /// 登録の時点で決まる項目は積まずに `(item, 結果)` で返す。待ち続ける項目だけを末尾へ積んで `None` を返す。
@@ -2843,7 +2879,21 @@ impl<T> PendingReads<T> {
 
     /// そのバッファの項目が 1 つでもあるか。
     fn is_waiting(&self, buffer: u64) -> bool {
-        self.items.iter().any(|read| read.buffer == buffer)
+        self.delivering.contains(&buffer) || self.items.iter().any(|read| read.buffer == buffer)
+    }
+
+    /// 外した項目の内容を読み出し終えるまで、そのバッファを待ちとして数える。
+    fn hold_delivering(&mut self, buffers: impl IntoIterator<Item = u64>) {
+        self.delivering.extend(buffers);
+    }
+
+    /// `hold_delivering` で数えた分を 1 件ずつ戻す。
+    fn release_delivering(&mut self, buffers: impl IntoIterator<Item = u64>) {
+        for buffer in buffers {
+            if let Some(i) = self.delivering.iter().position(|b| *b == buffer) {
+                self.delivering.swap_remove(i);
+            }
+        }
     }
 
     /// 積んである件数。
@@ -17586,12 +17636,15 @@ mod imp {
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::sync::{Arc, Mutex, MutexGuard};
 
+    use super::PendingReads;
+    use super::ReadOutcome;
     use super::accept_compute_request;
     use super::check_requirements;
     use super::compile_diagnostics_parts::{
         check_entry_point_without_nul, classify_for_diagnostics, diagnostics_from_description,
         rename_unsupported_op,
     };
+    use super::discard_panic;
     #[cfg(feature = "graphics")]
     use super::merge_requirements;
     #[cfg(feature = "native-blocking-wait")]
@@ -19517,6 +19570,19 @@ mod imp {
         }
     }
 
+    /// 読み戻しの結果を受ける callback。投入が終わった後の駆動の中で 1 回だけ呼ぶ。
+    type ReadCallback = Box<dyn FnOnce(Result<Vec<u8>, ContractError>) + Send>;
+
+    /// `download_async` の待ちの 1 件。ハンドルは作り直せるよう、払い出しの世代・大きさ・用途を持つ（識別子は一覧側が持つ）。
+    struct ReadRequest {
+        buffer_generation: u64,
+        size: u64,
+        usage: BufferUsage,
+        src_offset: u64,
+        byte_len: u64,
+        callback: ReadCallback,
+    }
+
     /// device が持つバッファの 1 本。
     struct BufferEntry {
         /// Metal のバッファ。`free` で表から外すまで device が保持する。
@@ -19630,6 +19696,9 @@ mod imp {
         open: Arc<OpenEncoders>,
         /// 投入済みの表。Objective-C の型を持つので、この錠の中だけに置く。
         submissions: Mutex<Submissions<Vec<CommandBuffer>>>,
+        /// `download_async` の待ちの一覧。錠の順は、バッファの表、この一覧、投入済みの表、葉の錠（解決の表・差し込みの表）。
+        /// callback と `read_range` は、どの錠も持たずに呼ぶ。
+        reads: Mutex<PendingReads<ReadRequest>>,
         /// 投入ごとの、完了の後に CPU が行う問合せの結果の解決。投入済みの表の錠の中から取る葉の錠で、持つ間にほかの錠を取らない
         /// （Metal の読み出しと解決先への書き込みはこの錠を握ったまま行い、書き終わるまで同じ列の分類を待たせる）。
         cpu_resolves: Mutex<CpuResolves>,
@@ -20577,11 +20646,14 @@ mod imp {
                 })?;
             if first {
                 // 錠はどちらも放してある。掃き出しに渡す世代はここで読む。
-                sweep_stale_table(
-                    &self.submissions,
-                    self.current_generation(),
-                    |callback: Callback, state| callback(state),
-                );
+                // 待っている読み戻しにも `DeviceLost` を 1 回渡す。掃き出しの callback が panic しても必ず渡す。
+                self.then_drive_reads(|| {
+                    sweep_stale_table(
+                        &self.submissions,
+                        self.current_generation(),
+                        |callback: Callback, state| callback(state),
+                    )
+                });
             }
             Ok(())
         }
@@ -20638,6 +20710,187 @@ mod imp {
         /// 投入済みの表の錠を取る。表は壊れない更新だけなので、汚れていても中身を使う。
         fn lock_submissions(&self) -> MutexGuard<'_, Submissions<Vec<CommandBuffer>>> {
             self.submissions.lock().unwrap_or_else(|e| e.into_inner())
+        }
+
+        /// 読み戻しの待ちの一覧の錠を取る。一覧は壊れない更新だけなので、汚れていても中身を使う。
+        fn lock_reads(&self) -> MutexGuard<'_, PendingReads<ReadRequest>> {
+            self.reads.lock().unwrap_or_else(|e| e.into_inner())
+        }
+
+        /// 決まった読み戻しを 1 回だけ配達する。どの錠も持たずに呼ぶ。
+        ///
+        /// 世代が進んでいれば `DeviceLost`、待った投入が失敗なら内容を渡さず `BackendFailure`、
+        /// 全部正常なら `read_range` の結果（用途・範囲・使用中の照らしも通る）を渡す。
+        fn deliver_read(
+            &self,
+            buffer: u64,
+            request: ReadRequest,
+            outcome: ReadOutcome<Option<String>>,
+        ) {
+            let (callback, result) = self.resolve_read(buffer, request, outcome);
+            callback(result);
+        }
+
+        /// 配達する結果を決める。`Read` のときは、ここで内容を読み出す（callback は呼ばない）。
+        fn resolve_read(
+            &self,
+            buffer: u64,
+            request: ReadRequest,
+            outcome: ReadOutcome<Option<String>>,
+        ) -> (ReadCallback, Result<Vec<u8>, ContractError>) {
+            let ReadRequest {
+                buffer_generation,
+                size,
+                usage,
+                src_offset,
+                byte_len,
+                callback,
+            } = request;
+            let lost = || ContractError::DeviceLost {
+                generation: self.current_generation(),
+            };
+            let result = if buffer_generation < self.current_generation() {
+                Err(lost())
+            } else {
+                match outcome {
+                    ReadOutcome::Lost => Err(lost()),
+                    ReadOutcome::Failed(detail) => Err(ContractError::BackendFailure {
+                        op: "download_async",
+                        backend: BACKEND,
+                        detail: detail
+                            .unwrap_or_else(|| "the submission ended with an error".into()),
+                    }),
+                    ReadOutcome::Read => {
+                        let handle = BufferHandle::__backend_new(
+                            buffer_generation,
+                            buffer,
+                            self.id,
+                            size,
+                            usage,
+                        );
+                        self.read_range("download_async", &handle, src_offset, byte_len)
+                    }
+                }
+            };
+            (callback, result)
+        }
+
+        /// 待っている投入が終わった読み戻しを、呼んだスレッドで 1 回ずつ配達する。
+        ///
+        /// 先にロストの印を確かめてから判定する。callback が panic しても残りを配達し切り、最初の panic を最後に伝える。
+        fn drive_reads(&self) {
+            if self.lock_reads().len() == 0 {
+                return;
+            }
+            self.observe_pending();
+            let _ = self.enter_observed_loss();
+            let settled = {
+                let mut reads = self.lock_reads();
+                let subs = self.lock_submissions();
+                let current = self.current_generation();
+                let settled = reads.take_settled(current, |sequence| {
+                    subs.waited_state(sequence, |group| self.group_state_settled(group))
+                });
+                // 内容を読み出すまで、upload が通らないようにする。
+                reads.hold_delivering(
+                    settled
+                        .iter()
+                        .filter(|(_, _, o)| matches!(o, ReadOutcome::Read))
+                        .map(|(b, _, _)| *b),
+                );
+                settled
+            };
+            if let Some(payload) = self.deliver_all(settled) {
+                std::panic::resume_unwind(payload);
+            }
+        }
+
+        /// 決まった読み戻しを順に配達する。callback が panic しても残りを配達し切り、最初の panic の中身を返す
+        /// （2 つ目以降は `discard_panic` で捨てる）。どの錠も持たずに呼ぶ。
+        fn deliver_all(
+            &self,
+            items: Vec<(u64, ReadRequest, ReadOutcome<Option<String>>)>,
+        ) -> Option<Box<dyn std::any::Any + Send>> {
+            // 先に全件の内容を読み出す。callback の中の upload が後続の内容を変えない。
+            let held: Vec<u64> = items
+                .iter()
+                .filter(|(_, _, o)| matches!(o, ReadOutcome::Read))
+                .map(|(b, _, _)| *b)
+                .collect();
+            let resolved: Vec<_> = items
+                .into_iter()
+                .map(|(buffer, request, outcome)| self.resolve_read(buffer, request, outcome))
+                .collect();
+            self.lock_reads().release_delivering(held);
+            let mut first_panic = None;
+            for (callback, result) in resolved {
+                let delivered =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| callback(result)));
+                if let Err(payload) = delivered {
+                    if first_panic.is_none() {
+                        first_panic = Some(payload);
+                    } else {
+                        discard_panic(payload);
+                    }
+                }
+            }
+            first_panic
+        }
+
+        /// `front` を実行し、panic の有無に関わらず続けて `drive_reads` を実行する。
+        /// 両方で panic したら、`front` の最初の panic を再送出し、もう一方は捨てる。
+        fn then_drive_reads(&self, front: impl FnOnce()) {
+            let first = std::panic::catch_unwind(std::panic::AssertUnwindSafe(front)).err();
+            let second =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.drive_reads())).err();
+            match (first, second) {
+                (Some(first), Some(second)) => {
+                    discard_panic(second);
+                    std::panic::resume_unwind(first);
+                }
+                (Some(payload), None) | (None, Some(payload)) => std::panic::resume_unwind(payload),
+                (None, None) => {}
+            }
+        }
+
+        /// 待っている読み戻しを全部外して `DeviceLost` で配達する（`destroy` 用）。最初の panic の中身を返す。
+        fn lose_all_reads(&self) -> Option<Box<dyn std::any::Any + Send>> {
+            let all = self.lock_reads().take_all();
+            self.deliver_all(
+                all.into_iter()
+                    .map(|(buffer, request)| (buffer, request, ReadOutcome::Lost))
+                    .collect(),
+            )
+        }
+
+        /// 投入の完了を待った後に残る読み戻しを 1 回ずつ配達する（`Drop` 用）。決まったものはその結果で、
+        /// 決まらないものは `DeviceLost` で渡す。ロストの通知は呼ばない。callback の panic は捨てる。
+        fn finish_reads(&self) {
+            let settled = {
+                let mut reads = self.lock_reads();
+                let subs = self.lock_submissions();
+                let current = self.current_generation();
+                let settled = reads.take_settled(current, |sequence| {
+                    subs.waited_state(sequence, |group| self.group_state_settled(group))
+                });
+                // 内容を読み出すまで、upload が通らないようにする。
+                reads.hold_delivering(
+                    settled
+                        .iter()
+                        .filter(|(_, _, o)| matches!(o, ReadOutcome::Read))
+                        .map(|(b, _, _)| *b),
+                );
+                settled
+            };
+            let rest = self.lock_reads().take_all();
+            let mut items = settled;
+            items.extend(
+                rest.into_iter()
+                    .map(|(buffer, request)| (buffer, request, ReadOutcome::Lost)),
+            );
+            if let Some(payload) = self.deliver_all(items) {
+                discard_panic(payload);
+            }
         }
 
         /// 差し込みで失敗にした投入の説明。錠は読んですぐ放す。
@@ -21024,6 +21277,7 @@ mod imp {
                 }),
                 open: Arc::new(OpenEncoders::new()),
                 submissions: Mutex::new(Submissions::new()),
+                reads: Mutex::new(PendingReads::new()),
                 cpu_resolves: Mutex::new(HashMap::new()),
                 query_support,
                 timestamp_counter_set,
@@ -21108,22 +21362,25 @@ mod imp {
         /// `generation` は呼び出した操作が読んだ今の世代。世代がこれと違う登録は、列の状態に関わらず `Lost` で呼ぶ。
         ///
         /// `submit`・`submit_many`・`poll`・`poll_ex`・`wait_blocking`・`allocate` の中で呼ぶ駆動点。本体は `drive_table_with`。
+        /// 続けて、待つ投入が終わった `download_async` の読み戻しも配達する（`drive_reads`）。
         ///
         /// 回収はロストの印を立てる分類（`observe_group`）で行う。分類のあと、取り出した callback を呼ぶ前に
         /// `enter_observed_loss` を呼び、印があればロストへ移す。戻り値が無いので、`enter_observed_loss` の `Err` は
         /// ここでは捨てる。
         fn drive_callbacks(&self, generation: u64) {
-            drive_table_with(
-                &self.submissions,
-                generation,
-                || self.current_generation(),
-                |group: &Vec<CommandBuffer>| self.observe_group(group),
-                // 分類で見つけたロストを、callback を呼ぶ前に世代へ反映する（錠は放してある）。
-                || {
-                    let _ = self.enter_observed_loss();
-                },
-                |callback: Callback, state| callback(state),
-            );
+            self.then_drive_reads(|| {
+                drive_table_with(
+                    &self.submissions,
+                    generation,
+                    || self.current_generation(),
+                    |group: &Vec<CommandBuffer>| self.observe_group(group),
+                    // 分類で見つけたロストを、callback を呼ぶ前に世代へ反映する（錠は放してある）。
+                    || {
+                        let _ = self.enter_observed_loss();
+                    },
+                    |callback: Callback, state| callback(state),
+                )
+            });
         }
 
         /// 駆動してから、照合と払い出しに使う今の世代を返す（理由は `driven_generation`）。
@@ -21616,6 +21873,8 @@ mod imp {
                 },
                 |callback: Callback, state| callback(state),
             );
+            // 待っていた投入は全部終わった。残る読み戻しにも 1 回ずつ渡す。
+            self.finish_reads();
         }
     }
 
@@ -21930,11 +22189,20 @@ mod imp {
         fn destroy(self: Box<Self>) {
             let flush = |d: &Self| {
                 let ready = d.lock_submissions().take_all_lost();
-                run_callbacks(
+                let callbacks = run_callbacks(
                     ready,
                     || d.current_generation(),
                     |callback: Callback, state| callback(state),
-                )
+                );
+                // 待っている読み戻しにも `DeviceLost` を 1 回渡す。
+                let reads = d.lose_all_reads();
+                match (callbacks, reads) {
+                    (Some(first), Some(second)) => {
+                        discard_panic(second);
+                        Some(first)
+                    }
+                    (first, second) => first.or(second),
+                }
             };
             let wait = |d: &Self| {
                 #[cfg(feature = "fault-injection")]
@@ -25218,7 +25486,11 @@ mod imp {
                     "upload",
                     UsageRole::UploadDestination,
                     entry.usage,
-                    || self.check_not_in_use(entry).is_err(),
+                    // 読み戻しが配達を待っているバッファも、使用中と同じく拒む（配達の前に上書きさせない）。
+                    || {
+                        self.check_not_in_use(entry).is_err()
+                            || self.lock_reads().is_waiting(dst.__backend_id())
+                    },
                     dst_offset,
                     len,
                     entry.allocation_len,
@@ -25241,10 +25513,13 @@ mod imp {
             self.read_range("download_blocking", src, src_offset, byte_len)
         }
 
-        /// 読み出してから、その場で `callback` を 1 回だけ呼ぶ。失敗も `callback` に渡す。
+        /// 読み出しを `callback` に 1 回だけ渡す。失敗も `callback` に渡す。待たずに返る。
         ///
-        /// 記録した用途に `DOWNLOAD` が無いバッファ（長さ 0 の読み出しを含む）は `InvalidArgument` を渡し、読まない。
-        /// 使った投入が 1 つでも終わっていないバッファも `InvalidArgument` を渡し、読まない。
+        /// 呼んだ時点の検査（ロスト・別の device・表に無い・世代違い・確かめていない解決先・用途・範囲）に当たるとき、
+        /// 長さ 0 のとき、使った投入が全部終わっているときは、その場で `callback` を呼ぶ。
+        /// 終わっていない投入があるバッファは登録して戻り、その投入が終わった後の駆動
+        /// （`submit`・`submit_many`・`allocate`・`poll`・`poll_ex`・`wait_blocking`）の中で、呼んだスレッドが 1 回だけ渡す。
+        /// 待った投入が失敗なら内容を渡さず `BackendFailure`、ロストなら `DeviceLost` を渡す。
         fn download_async(
             &self,
             src: &BufferHandle,
@@ -25252,7 +25527,71 @@ mod imp {
             byte_len: u64,
             callback: Box<dyn FnOnce(Result<Vec<u8>, ContractError>) + Send>,
         ) {
-            callback(self.read_range("download_async", src, src_offset, byte_len));
+            if let Err(e) = self.check_not_lost() {
+                callback(Err(e));
+                return;
+            }
+            // 閉じの中では callback も `read_range` も呼ばない（表の錠は再入できない）。
+            let checked = self.with_host_buffer(src, |entry| {
+                let (_, len) = usage_access_range(
+                    "download_async",
+                    UsageRole::ReadbackSource,
+                    entry.usage,
+                    || false,
+                    src_offset,
+                    byte_len,
+                    entry.allocation_len,
+                )?;
+                let subs = self.lock_submissions();
+                let waits = entry.in_flight.unfinished(|used| {
+                    subs.is_finished(used, |group| self.group_state_settled(group))
+                });
+                Ok((len, waits))
+            });
+            let (len, waits) = match checked {
+                Ok(checked) => checked,
+                Err(e) => {
+                    callback(Err(e));
+                    return;
+                }
+            };
+            if len == 0 {
+                callback(Ok(Vec::new()));
+                return;
+            }
+            // 待つ投入が無いときは、`read_range` が結果の領域の確保（失敗は `AllocationFailed`）まで行う。
+            if waits.is_empty() {
+                callback(self.read_range("download_async", src, src_offset, byte_len));
+                return;
+            }
+            // 登録して待つ前に、結果の領域が確保できるかだけ確かめる。確保できないときは待たずにその場で返す。
+            if Vec::<u8>::new().try_reserve_exact(len).is_err() {
+                callback(Err(ContractError::AllocationFailed {
+                    requested_bytes: byte_len,
+                }));
+                return;
+            }
+            let generation = src.__backend_generation();
+            let buffer = src.__backend_id();
+            let request = ReadRequest {
+                buffer_generation: generation,
+                size: src.size(),
+                usage: src.usage(),
+                src_offset,
+                byte_len,
+                callback,
+            };
+            let settled = {
+                let mut reads = self.lock_reads();
+                let subs = self.lock_submissions();
+                let current = self.current_generation();
+                reads.register(buffer, generation, current, waits, request, |sequence| {
+                    subs.waited_state(sequence, |group| self.group_state_settled(group))
+                })
+            };
+            if let Some((request, outcome)) = settled {
+                self.deliver_read(buffer, request, outcome);
+            }
         }
 
         /// この device のハンドルなら、表から外す。使った投入が全部終わっていれば（使った投入が無い場合を含む）、
@@ -28038,7 +28377,7 @@ mod imp {
                 assert_eq!(device.test_pool_len(), pool_before + 1);
             }
 
-            /// 使用中のバッファの `upload`・`download_async`・`read_range` は拒まれ、完了の後は通る。
+            /// 使用中のバッファの `upload`・`read_range` は拒まれ、`download_async` は登録して戻り完了の後に 1 回だけ内容を渡す。
             #[test]
             #[ignore = "touches the Metal device; run only in a dedicated device session"]
             fn reads_and_writes_of_an_in_use_buffer_are_rejected_until_completion() {
@@ -28069,19 +28408,17 @@ mod imp {
                     16,
                     Box::new(move |result| sink.lock().expect("lock").push(result)),
                 );
-                {
-                    let calls = seen.lock().expect("lock");
-                    assert_eq!(calls.len(), 1);
-                    assert!(
-                        matches!(calls[0], Err(ContractError::InvalidArgument(_))),
-                        "{:?}",
-                        calls[0]
-                    );
-                }
+                assert!(seen.lock().expect("lock").is_empty());
                 let r = device.read_range("download_blocking", &dst, 0, 16);
                 assert!(matches!(r, Err(ContractError::InvalidArgument(_))), "{r:?}");
                 held.release();
                 wait_done(&device, token);
+                {
+                    let calls = seen.lock().expect("lock");
+                    let expected: Vec<u8> = input.iter().flat_map(|w| w.to_le_bytes()).collect();
+                    assert_eq!(calls.len(), 1);
+                    assert_eq!(calls[0], Ok(expected));
+                }
                 assert_eq!(read_u32s(&device, &dst, 4), input);
                 device.upload(&dst, 0, &[0xAB; 16]).expect("upload");
                 assert_eq!(
@@ -35125,8 +35462,8 @@ mod imp {
         /// 使った投入が終わっていないバッファの読み書きを拒む文。
         const IN_USE: &str = "buffer is in use by an unfinished submission";
 
-        /// コピー・クリアの投入が終わるまで、コピーの元と先・クリアの対象の読み書きは `IN_USE` で拒まれる。
-        /// 完了の後は通り、拒まれた書き込みは内容に出ない。
+        /// コピー・クリアの投入が終わるまで、コピーの元と先・クリアの対象の `upload`・`download_blocking` は `IN_USE` で拒まれる。
+        /// `download_async` は登録して戻り、完了の後に内容を 1 回渡す。拒まれた書き込みは内容に出ない。
         #[test]
         #[ignore = "touches the Metal device; run only in a dedicated device session"]
         fn reads_and_writes_of_copy_and_clear_buffers_are_rejected_until_completion() {
@@ -35144,6 +35481,8 @@ mod imp {
                 .expect("clear");
             let token = device.submit(enc, &[]).expect("submit");
             let in_use = ContractError::InvalidArgument(IN_USE.into());
+            type Downloads = Arc<Mutex<Vec<Result<Vec<u8>, ContractError>>>>;
+            let mut sinks: Vec<(&str, Downloads)> = Vec::new();
             for (name, buffer) in [("src", &src), ("dst", &dst), ("cleared", &cleared)] {
                 assert_eq!(
                     device.upload(buffer, 0, &[0xFF; LEN as usize]),
@@ -35155,7 +35494,6 @@ mod imp {
                     Err(in_use.clone()),
                     "{name}"
                 );
-                type Downloads = Arc<Mutex<Vec<Result<Vec<u8>, ContractError>>>>;
                 let seen: Downloads = Arc::new(Mutex::new(Vec::new()));
                 let sink = Arc::clone(&seen);
                 device.download_async(
@@ -35164,10 +35502,20 @@ mod imp {
                     LEN,
                     Box::new(move |result| sink.lock().expect("lock").push(result)),
                 );
-                assert_eq!(*seen.lock().expect("lock"), [Err(in_use.clone())], "{name}");
+                assert!(seen.lock().expect("lock").is_empty(), "{name}");
+                sinks.push((name, seen));
             }
             held.release();
             device.wait_blocking(token, None).expect("wait_blocking");
+            let mut cleared_expected = vec![0xEE_u8; LEN as usize];
+            cleared_expected[..32].fill(0);
+            for (name, seen) in &sinks {
+                let want = match *name {
+                    "cleared" => cleared_expected.clone(),
+                    _ => ramp(),
+                };
+                assert_eq!(*seen.lock().expect("lock"), [Ok(want)], "{name}");
+            }
             assert_eq!(read_all(&device, &src), ramp());
             assert_eq!(read_all(&device, &dst), ramp());
             let mut expected = vec![0xEE_u8; LEN as usize];
@@ -40087,6 +40435,17 @@ mod pending_read_tests {
     }
 
     #[test]
+    fn delivering_buffer_stays_waiting_until_released() {
+        let mut list: PendingReads<&str> = PendingReads::new();
+        list.hold_delivering([7, 7]);
+        assert!(list.is_waiting(7));
+        list.release_delivering([7]);
+        assert!(list.is_waiting(7));
+        list.release_delivering([7]);
+        assert!(!list.is_waiting(7));
+    }
+
+    #[test]
     fn take_all_returns_everything_once() {
         let mut list = PendingReads::new();
         let rows = [running(1)];
@@ -41021,6 +41380,68 @@ mod precheck_tests {
         assert!(subs.failed.contains(&1) && subs.failed.contains(&2));
         assert_eq!(subs.failure_detail(1), Some("d"));
         assert_eq!(subs.failure_detail(2), None);
+    }
+
+    /// 読み戻しが待つ投入の状態を、比べやすい文字列にする。
+    fn waited(subs: &Submissions<Vec<BufState>>, sequence: u64) -> String {
+        match subs.waited_state(sequence, classify) {
+            WaitedState::Running => "running".into(),
+            WaitedState::Done => "done".into(),
+            WaitedState::Failed(detail) => format!("failed:{detail:?}"),
+        }
+    }
+
+    #[test]
+    fn waited_state_maps_each_sequence_state() {
+        let mut subs = table(&[vec![Running], vec![Done], vec![Failed], vec![Done]]);
+        subs.armed.insert(4, "d".into());
+        let cases: [(u64, &str); 6] = [
+            (1, "running"),
+            (2, "done"),
+            (3, "failed:None"),
+            (4, "failed:Some(\"d\")"),
+            (0, "running"),
+            (99, "running"),
+        ];
+        for (sequence, expected) in cases {
+            assert_eq!(waited(&subs, sequence), expected, "sequence {sequence}");
+        }
+        subs.reclaim(classify);
+        let after: [(u64, &str); 5] = [
+            (1, "running"),
+            (2, "done"),
+            (3, "failed:None"),
+            (4, "failed:Some(\"d\")"),
+            (99, "running"),
+        ];
+        for (sequence, expected) in after {
+            assert_eq!(waited(&subs, sequence), expected, "reclaimed {sequence}");
+        }
+    }
+
+    #[test]
+    fn unfinished_keeps_order_and_only_waits_for_what_is_still_running() {
+        let mut uses = InFlightUses::default();
+        assert!(uses.unfinished(|_| false).is_empty());
+        for sequence in [1, 2, 3] {
+            uses.add(sequence, |_| false);
+        }
+        assert_eq!(uses.unfinished(|_| true), Vec::<u64>::new());
+        assert_eq!(uses.unfinished(|s| s == 2), vec![1, 3]);
+        assert_eq!(uses.sequences, vec![1, 2, 3]);
+
+        // 前に失敗で終わった投入は待つ番号に載らず、残りが終われば `Read` になる。
+        let subs = table(&[vec![Failed], vec![Running]]);
+        let mut pair = InFlightUses::default();
+        pair.add(1, |_| false);
+        pair.add(2, |_| false);
+        let waits = pair.unfinished(|s| subs.is_finished(s, classify));
+        assert_eq!(waits, vec![2]);
+        let outcome = judge_read(1, 1, &waits, |s| subs.waited_state(s, classify));
+        assert!(outcome.is_none());
+        let subs = table(&[vec![Failed], vec![Done]]);
+        let outcome = judge_read(1, 1, &waits, |s| subs.waited_state(s, classify));
+        assert_eq!(outcome, Some(ReadOutcome::Read));
     }
 
     #[test]
