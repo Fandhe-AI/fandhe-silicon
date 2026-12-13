@@ -14,12 +14,13 @@
 //! 一覧表を期待と照らす `means_table::check_expectations` と、一覧表を引数で組み立てて照らし 1 行の JSON で出すコマンド `detect-means-table`（`src/bin/`）もある。
 //! `cargo test` の標準出力から試験ごとの結果を読む `testout::parse_tests`・標準エラーから signal の番号を読む `testout::signal_reports` と、基準と変異体の run から判定を返す `d1::judge`（Unix のみ）も持つ。
 //! 作業ツリーで `supervise` を通して `cargo` のビルドと試験を流す `d1::run_tree`・`d1::run_d1`（Unix のみ）と、型で拒否を作り直しの対象とする `d1::is_rebuild_target` も持つ。
-//! 本 crate は device に触れない。`supervise`・`d1`（どちらも Unix のみ）を除く module は、ファイルを読まず、時計を使わない。
+//! 本 crate は device に触れない。`supervise`・`d1`（どちらも Unix のみ）を除く lib の module は、ファイルを読まず、時計を使わない（ファイルを読むのは `src/bin/` のコマンドで、`detect-manifest` は引数のパスの通常のファイルだけを読む）。
 //! `supervise` は子プロセスを起動し、打ち切りの待ちに時計を使う。`d1` の `run_tree`・`run_d1` は作業ツリーを指定して子プロセスを起動する（`d1::judge` は純粋関数）。
 //! 変異体の一覧の型と、JSON を読む `manifest::parse`・正規の形で書き出す `Manifest::render_json` も持つ。
 //! 一覧の SHA-256 `freeze::manifest_digest` と、凍結の記録の書き出し・読み込み・照らし `freeze::freeze`・`freeze::verify` も持つ。
 //! 2 つの一覧の差を種類別に返す `manifest_diff::diff` も持つ。
 //! 一覧の件数を経路と分類の組ごとに期待と照らし、無害な要素の審査の記録と `observations` の ID を照らす `manifest_check::check` も持つ。
+//! 一覧と凍結の記録のファイルを引数で受けて、検査・凍結の記録の書き出し・照らし・差の列挙をするコマンド `detect-manifest`（`src/bin/`）もある。
 //!
 //! spec との対応: `docs/spec/05-tasks.md` の TASK-1082・TASK-1083・TASK-1090（ポインタのみ）。
 
