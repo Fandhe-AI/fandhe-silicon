@@ -6,10 +6,9 @@
 
 use std::ffi::OsString;
 use std::fmt;
-use std::fs::{self, File};
-use std::io::Read;
 use std::path::Path;
 
+use crate::source_read::{parse_digest, read_capped};
 use fandhe_silicon_core::hash::sha256_bytes;
 use wgpu::naga::valid::{Capabilities, ValidationFlags, Validator};
 use wgpu::naga::{AddressSpace, ArraySize, Module, Scalar, ShaderStage, StorageAccess, TypeInner};
@@ -105,8 +104,8 @@ impl ExternalWgsl {
             (Some(path), Some(digest)) => (path, digest),
             _ => return Err(ExternalWgslError::Missing),
         };
-        let expected = parse_digest(&digest)?;
-        let bytes = read_capped(Path::new(&path))?;
+        let expected = parse_digest(&digest).ok_or(ExternalWgslError::InvalidDigest)?;
+        let bytes = read_capped(Path::new(&path)).ok_or(ExternalWgslError::Unreadable)?;
         if bytes.len() > MAX_SOURCE_BYTES {
             return Err(ExternalWgslError::TooLarge);
         }
@@ -131,48 +130,6 @@ impl ExternalWgsl {
     pub fn sha256(&self) -> [u8; 32] {
         self.sha256
     }
-}
-
-/// 64 桁の小文字の 16 進を 32 バイトへ直す。
-fn parse_digest(value: &OsString) -> Result<[u8; 32], ExternalWgslError> {
-    let text = value.to_str().ok_or(ExternalWgslError::InvalidDigest)?;
-    let bytes = text.as_bytes();
-    if bytes.len() != 64 {
-        return Err(ExternalWgslError::InvalidDigest);
-    }
-    let nibble = |c: u8| match c {
-        b'0'..=b'9' => Some(c - b'0'),
-        b'a'..=b'f' => Some(c - b'a' + 10),
-        _ => None,
-    };
-    let mut out = [0u8; 32];
-    for (index, slot) in out.iter_mut().enumerate() {
-        let hi = bytes.get(index * 2).copied().and_then(nibble);
-        let lo = bytes.get(index * 2 + 1).copied().and_then(nibble);
-        match (hi, lo) {
-            (Some(hi), Some(lo)) => *slot = (hi << 4) | lo,
-            _ => return Err(ExternalWgslError::InvalidDigest),
-        }
-    }
-    Ok(out)
-}
-
-/// 通常のファイルを上限 + 1 バイトまで読む。開いた後のファイルでも通常のファイルかを確かめ直す。
-fn read_capped(path: &Path) -> Result<Vec<u8>, ExternalWgslError> {
-    let meta = fs::metadata(path).map_err(|_| ExternalWgslError::Unreadable)?;
-    if !meta.is_file() {
-        return Err(ExternalWgslError::Unreadable);
-    }
-    let file = File::open(path).map_err(|_| ExternalWgslError::Unreadable)?;
-    let opened = file.metadata().map_err(|_| ExternalWgslError::Unreadable)?;
-    if !opened.is_file() {
-        return Err(ExternalWgslError::Unreadable);
-    }
-    let mut buf = Vec::new();
-    file.take(MAX_SOURCE_BYTES as u64 + 1)
-        .read_to_end(&mut buf)
-        .map_err(|_| ExternalWgslError::Unreadable)?;
-    Ok(buf)
 }
 
 /// 解析・検証を通し、入口と束縛の形を照らす。入口の名前は比べない。

@@ -6,8 +6,6 @@
 
 use std::ffi::OsString;
 use std::fmt;
-use std::fs::{self, File};
-use std::io::Read;
 use std::path::Path;
 
 use fandhe_silicon_core::hash::sha256_bytes;
@@ -16,6 +14,7 @@ use fandhe_silicon_core::parity::gemm_inputs::GemmInputDtype;
 
 use crate::device::ArmError;
 pub use crate::external::{KERNEL_SHA256_ENV, KERNEL_SOURCE_ENV, MAX_SOURCE_BYTES};
+use crate::source_read::{parse_digest, read_capped};
 
 /// 入口名を受ける環境変数の名前。
 pub const KERNEL_ENTRY_ENV: &str = "FANDHE_SILICON_KERNEL_ENTRY";
@@ -219,9 +218,9 @@ impl PassthroughMsl {
             (Some(p), Some(d), Some(e)) => (p, d, e),
             _ => return Err(PassthroughSourceError::Missing),
         };
-        let expected = parse_digest(&digest)?;
+        let expected = parse_digest(&digest).ok_or(PassthroughSourceError::InvalidDigest)?;
         let entry = parse_entry(&entry)?;
-        let bytes = read_capped(Path::new(&path))?;
+        let bytes = read_capped(Path::new(&path)).ok_or(PassthroughSourceError::Unreadable)?;
         if bytes.len() > MAX_SOURCE_BYTES {
             return Err(PassthroughSourceError::TooLarge);
         }
@@ -253,32 +252,6 @@ impl PassthroughMsl {
     }
 }
 
-/// 64 桁の小文字の 16 進を 32 バイトへ直す。
-fn parse_digest(value: &OsString) -> Result<[u8; 32], PassthroughSourceError> {
-    let text = value
-        .to_str()
-        .ok_or(PassthroughSourceError::InvalidDigest)?;
-    let bytes = text.as_bytes();
-    if bytes.len() != 64 {
-        return Err(PassthroughSourceError::InvalidDigest);
-    }
-    let nibble = |c: u8| match c {
-        b'0'..=b'9' => Some(c - b'0'),
-        b'a'..=b'f' => Some(c - b'a' + 10),
-        _ => None,
-    };
-    let mut out = [0u8; 32];
-    for (index, slot) in out.iter_mut().enumerate() {
-        let hi = bytes.get(index * 2).copied().and_then(nibble);
-        let lo = bytes.get(index * 2 + 1).copied().and_then(nibble);
-        match (hi, lo) {
-            (Some(hi), Some(lo)) => *slot = (hi << 4) | lo,
-            _ => return Err(PassthroughSourceError::InvalidDigest),
-        }
-    }
-    Ok(out)
-}
-
 /// 入口名を `[A-Za-z_][A-Za-z0-9_]{0,63}` で照らす。
 fn parse_entry(value: &OsString) -> Result<String, PassthroughSourceError> {
     let text = value.to_str().ok_or(PassthroughSourceError::InvalidEntry)?;
@@ -293,26 +266,6 @@ fn parse_entry(value: &OsString) -> Result<String, PassthroughSourceError> {
         return Err(PassthroughSourceError::InvalidEntry);
     }
     Ok(text.to_owned())
-}
-
-/// 通常のファイルを上限 + 1 バイトまで読む。リンクと通常でないものは開く前に拒み、開いた後にも確かめ直す。
-fn read_capped(path: &Path) -> Result<Vec<u8>, PassthroughSourceError> {
-    let meta = fs::symlink_metadata(path).map_err(|_| PassthroughSourceError::Unreadable)?;
-    if !meta.is_file() {
-        return Err(PassthroughSourceError::Unreadable);
-    }
-    let file = File::open(path).map_err(|_| PassthroughSourceError::Unreadable)?;
-    let opened = file
-        .metadata()
-        .map_err(|_| PassthroughSourceError::Unreadable)?;
-    if !opened.is_file() {
-        return Err(PassthroughSourceError::Unreadable);
-    }
-    let mut buf = Vec::new();
-    file.take(MAX_SOURCE_BYTES as u64 + 1)
-        .read_to_end(&mut buf)
-        .map_err(|_| PassthroughSourceError::Unreadable)?;
-    Ok(buf)
 }
 
 /// pipeline を作れなかったときの失敗の種類。値は持たない。

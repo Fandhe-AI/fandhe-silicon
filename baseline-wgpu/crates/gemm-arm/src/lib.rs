@@ -24,6 +24,7 @@ pub mod layout;
 pub mod msl;
 pub mod passthrough;
 pub mod prime;
+mod source_read;
 
 pub use bridge::{run_g2, run_g3prime};
 
