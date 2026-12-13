@@ -6,8 +6,11 @@
 
 use crate::capability::BackendKind;
 
-/// 既知の要素の bit の和。
-const KNOWN: u32 = 0b1111;
+/// 既知の要素の bit の和。各要素の bit 定数の和として作る。
+const KNOWN: u32 = BackendSet::METAL.bits
+    | BackendSet::VULKAN.bits
+    | BackendSet::CUDA.bits
+    | BackendSet::DX12_COMPUTE.bits;
 
 /// 背後実装の種類の集合。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -50,6 +53,11 @@ impl BackendSet {
     }
 
     /// bit から作る。未知の bit も保つ。
+    ///
+    /// 未知の bit を持つ集合は `is_all` が真でも `to_kind` が `None` になるなど、
+    /// 既知の要素だけの集合と振る舞いが分かれる。外から受けた bit には
+    /// [`Self::from_bits`] か [`Self::from_bits_truncate`] を使い、
+    /// この口は未知の bit を意図して保つ箇所に限る。
     pub const fn from_bits_retain(bits: u32) -> Self {
         Self { bits }
     }
@@ -104,12 +112,16 @@ impl BackendSet {
     /// 既知の 1 要素だけを持つときその種類を返す。
     /// 0 要素・2 要素以上・未知の bit を含む集合は `None`。
     pub const fn to_kind(self) -> Option<BackendKind> {
-        match self.bits {
-            1 => Some(BackendKind::Metal),
-            2 => Some(BackendKind::Vulkan),
-            4 => Some(BackendKind::Cuda),
-            8 => Some(BackendKind::Dx12Compute),
-            _ => None,
+        if self.bits == Self::METAL.bits {
+            Some(BackendKind::Metal)
+        } else if self.bits == Self::VULKAN.bits {
+            Some(BackendKind::Vulkan)
+        } else if self.bits == Self::CUDA.bits {
+            Some(BackendKind::Cuda)
+        } else if self.bits == Self::DX12_COMPUTE.bits {
+            Some(BackendKind::Dx12Compute)
+        } else {
+            None
         }
     }
 }
@@ -202,6 +214,33 @@ mod tests {
         for n in ["", "metal", "DX12", "UNKNOWN"] {
             assert_eq!(BackendSet::from_name(n), None);
         }
+    }
+
+    /// `BackendKind` に要素が増えるとここが網羅の誤りでコンパイルできなくなり、
+    /// bit の割り当てと `KNOWN` の更新漏れに気づける。
+    const fn declaration_index(kind: BackendKind) -> u32 {
+        match kind {
+            BackendKind::Metal => 0,
+            BackendKind::Vulkan => 1,
+            BackendKind::Cuda => 2,
+            BackendKind::Dx12Compute => 3,
+        }
+    }
+
+    #[test]
+    fn every_kind_has_its_declaration_order_bit() {
+        let mut union = 0;
+        for k in [
+            BackendKind::Metal,
+            BackendKind::Vulkan,
+            BackendKind::Cuda,
+            BackendKind::Dx12Compute,
+        ] {
+            let bits = BackendSet::from_kind(k).bits();
+            assert_eq!(bits, 1 << declaration_index(k));
+            union |= bits;
+        }
+        assert_eq!(union, BackendSet::all().bits());
     }
 
     #[test]
