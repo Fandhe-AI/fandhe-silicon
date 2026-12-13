@@ -444,28 +444,36 @@ fn parse_entry(v: &Value) -> Result<Entry, ManifestError> {
             "deviation",
         ],
     )?;
-    let route = ManifestRoute::from_str_id(&get_str(v, "route")?)
-        .ok_or(ManifestError::InvalidValue("route"))?;
-    let classification = Classification::from_str_id(&get_str(v, "classification")?)
-        .ok_or(ManifestError::InvalidValue("classification"))?;
+    let id = get_str(v, "id")?;
+    let class = get_str(v, "class")?;
+    let route_id = get_str(v, "route")?;
+    let feature = get_str(v, "feature")?;
+    let classification_id = get_str(v, "classification")?;
+    let diff_sha256 = get_str(v, "diff_sha256")?;
+    let detail_sha256 = get_str(v, "detail_sha256")?;
     let review_recorded = match field(v, "review_recorded")? {
         Value::Bool(b) => *b,
         _ => return Err(ManifestError::WrongType("review_recorded")),
     };
-    let deviation = match get_opt_str(v, "deviation")? {
+    let deviation_id = get_opt_str(v, "deviation")?;
+    let route =
+        ManifestRoute::from_str_id(&route_id).ok_or(ManifestError::InvalidValue("route"))?;
+    let classification = Classification::from_str_id(&classification_id)
+        .ok_or(ManifestError::InvalidValue("classification"))?;
+    let deviation = match deviation_id {
         None => None,
         Some(s) => {
             Some(DeviationKind::from_str_id(&s).ok_or(ManifestError::InvalidValue("deviation"))?)
         }
     };
     Ok(Entry {
-        id: get_str(v, "id")?,
-        class: get_str(v, "class")?,
+        id,
+        class,
         route,
-        feature: get_str(v, "feature")?,
+        feature,
         classification,
-        diff_sha256: get_str(v, "diff_sha256")?,
-        detail_sha256: get_str(v, "detail_sha256")?,
+        diff_sha256,
+        detail_sha256,
         review_recorded,
         deviation,
     })
@@ -488,6 +496,10 @@ pub fn parse(input: &[u8]) -> Result<Manifest, ManifestError> {
             "entries",
         ],
     )?;
+    let schema = get_str(&root, "schema")?;
+    let inherited_from = get_opt_str(&root, "inherited_from")?;
+    let target_commit = get_str(&root, "target_commit")?;
+    let addendum_ref = get_opt_str(&root, "addendum_ref")?;
     let files = get_array(&root, "files")?
         .iter()
         .map(parse_file)
@@ -505,11 +517,11 @@ pub fn parse(input: &[u8]) -> Result<Manifest, ManifestError> {
         .map(parse_entry)
         .collect::<Result<Vec<_>, _>>()?;
     let m = Manifest {
-        schema: get_str(&root, "schema")?,
-        inherited_from: get_opt_str(&root, "inherited_from")?,
-        target_commit: get_str(&root, "target_commit")?,
+        schema,
+        inherited_from,
+        target_commit,
         files,
-        addendum_ref: get_opt_str(&root, "addendum_ref")?,
+        addendum_ref,
         observations,
         entries,
     };
