@@ -73,3 +73,26 @@ cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wa
 ```
 
 device の無い環境では `4 passed; 0 failed; 2 ignored`（`pure_tests` の 4 本が passed、`device` の 2 本が ignored）。
+
+## 3 機能の問合せの値を device で読む試験（5/6）
+
+`crates/contract/src/cuda_subgroup_device_tests.rs` の `device` module に置く。device は ComputeOnly・ProductIndependent の request で開き、compute capability は診断の `adapter_name` の末尾から読む。
+
+| 試験 | 鍵 | 7.5 以上 | 7.5 より低い |
+| ---- | -- | -------- | ------------ |
+| `cuda_subgroup_device_tests::device::the_subgroup_vertex_value_is_s2_by_runtime_api_over_the_device` | `FEATURE_SUBGROUP_VERTEX` | `S2`・理由なし・根拠 `RuntimeApi` | `Unsupported`・`NotSupported`・`RuntimeApi` |
+| `cuda_subgroup_device_tests::device::the_subgroup_and_barrier_values_are_s2_or_the_probed_s3_over_the_device` | `FEATURE_SUBGROUP`・`FEATURE_SUBGROUP_BARRIER` | `S2`・`RuntimeApi`、または `S3`・`ProbeCompile` | `Unsupported`・`NotSupported`・`RuntimeApi` |
+
+どちらも `query` の段階が `query_ex` の段階と等しいことも確かめる。値は 1 行で標準出力に出す。
+
+```text
+query: feature=<鍵> level=<段階> reason=<理由> evidence=<根拠>
+```
+
+2 本とも `#[ignore]` 付きで、理由の文は `requires a CUDA device`。
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait,test-support --lib cuda_subgroup_device_tests
+```
+
+device の無い環境では `4 passed; 0 failed; 4 ignored`（TASK-1135 の 4/6 の 2 本と 5/6 の 2 本が ignored）。
