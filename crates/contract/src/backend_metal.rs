@@ -20627,13 +20627,14 @@ mod imp {
                 })?;
             if first {
                 // 錠はどちらも放してある。掃き出しに渡す世代はここで読む。
-                sweep_stale_table(
-                    &self.submissions,
-                    self.current_generation(),
-                    |callback: Callback, state| callback(state),
-                );
-                // 待っている読み戻しにも `DeviceLost` を 1 回渡す。
-                self.drive_reads();
+                // 待っている読み戻しにも `DeviceLost` を 1 回渡す。掃き出しの callback が panic しても必ず渡す。
+                self.then_drive_reads(|| {
+                    sweep_stale_table(
+                        &self.submissions,
+                        self.current_generation(),
+                        |callback: Callback, state| callback(state),
+                    )
+                });
             }
             Ok(())
         }
@@ -20761,8 +20762,19 @@ mod imp {
                     subs.waited_state(sequence, |group| self.group_state_settled(group))
                 })
             };
+            if let Some(payload) = self.deliver_all(settled) {
+                std::panic::resume_unwind(payload);
+            }
+        }
+
+        /// 決まった読み戻しを順に配達する。callback が panic しても残りを配達し切り、最初の panic の中身を返す
+        /// （2 つ目以降は `discard_panic` で捨てる）。どの錠も持たずに呼ぶ。
+        fn deliver_all(
+            &self,
+            items: Vec<(u64, ReadRequest, ReadOutcome<Option<String>>)>,
+        ) -> Option<Box<dyn std::any::Any + Send>> {
             let mut first_panic = None;
-            for (buffer, request, outcome) in settled {
+            for (buffer, request, outcome) in items {
                 let delivered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     self.deliver_read(buffer, request, outcome)
                 }));
@@ -20774,8 +20786,54 @@ mod imp {
                     }
                 }
             }
-            if let Some(payload) = first_panic {
-                std::panic::resume_unwind(payload);
+            first_panic
+        }
+
+        /// `front` を実行し、panic の有無に関わらず続けて `drive_reads` を実行する。
+        /// 両方で panic したら、`front` の最初の panic を再送出し、もう一方は捨てる。
+        fn then_drive_reads(&self, front: impl FnOnce()) {
+            let first = std::panic::catch_unwind(std::panic::AssertUnwindSafe(front)).err();
+            let second =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.drive_reads())).err();
+            match (first, second) {
+                (Some(first), Some(second)) => {
+                    discard_panic(second);
+                    std::panic::resume_unwind(first);
+                }
+                (Some(payload), None) | (None, Some(payload)) => std::panic::resume_unwind(payload),
+                (None, None) => {}
+            }
+        }
+
+        /// 待っている読み戻しを全部外して `DeviceLost` で配達する（`destroy` 用）。最初の panic の中身を返す。
+        fn lose_all_reads(&self) -> Option<Box<dyn std::any::Any + Send>> {
+            let all = self.lock_reads().take_all();
+            self.deliver_all(
+                all.into_iter()
+                    .map(|(buffer, request)| (buffer, request, ReadOutcome::Lost))
+                    .collect(),
+            )
+        }
+
+        /// 投入の完了を待った後に残る読み戻しを 1 回ずつ配達する（`Drop` 用）。決まったものはその結果で、
+        /// 決まらないものは `DeviceLost` で渡す。ロストの通知は呼ばない。callback の panic は捨てる。
+        fn finish_reads(&self) {
+            let settled = {
+                let mut reads = self.lock_reads();
+                let subs = self.lock_submissions();
+                let current = self.current_generation();
+                reads.take_settled(current, |sequence| {
+                    subs.waited_state(sequence, |group| self.group_state_settled(group))
+                })
+            };
+            let rest = self.lock_reads().take_all();
+            let mut items = settled;
+            items.extend(
+                rest.into_iter()
+                    .map(|(buffer, request)| (buffer, request, ReadOutcome::Lost)),
+            );
+            if let Some(payload) = self.deliver_all(items) {
+                discard_panic(payload);
             }
         }
 
@@ -21254,18 +21312,19 @@ mod imp {
         /// `enter_observed_loss` を呼び、印があればロストへ移す。戻り値が無いので、`enter_observed_loss` の `Err` は
         /// ここでは捨てる。
         fn drive_callbacks(&self, generation: u64) {
-            drive_table_with(
-                &self.submissions,
-                generation,
-                || self.current_generation(),
-                |group: &Vec<CommandBuffer>| self.observe_group(group),
-                // 分類で見つけたロストを、callback を呼ぶ前に世代へ反映する（錠は放してある）。
-                || {
-                    let _ = self.enter_observed_loss();
-                },
-                |callback: Callback, state| callback(state),
-            );
-            self.drive_reads();
+            self.then_drive_reads(|| {
+                drive_table_with(
+                    &self.submissions,
+                    generation,
+                    || self.current_generation(),
+                    |group: &Vec<CommandBuffer>| self.observe_group(group),
+                    // 分類で見つけたロストを、callback を呼ぶ前に世代へ反映する（錠は放してある）。
+                    || {
+                        let _ = self.enter_observed_loss();
+                    },
+                    |callback: Callback, state| callback(state),
+                )
+            });
         }
 
         /// 駆動してから、照合と払い出しに使う今の世代を返す（理由は `driven_generation`）。
@@ -21758,6 +21817,8 @@ mod imp {
                 },
                 |callback: Callback, state| callback(state),
             );
+            // 待っていた投入は全部終わった。残る読み戻しにも 1 回ずつ渡す。
+            self.finish_reads();
         }
     }
 
@@ -22072,11 +22133,20 @@ mod imp {
         fn destroy(self: Box<Self>) {
             let flush = |d: &Self| {
                 let ready = d.lock_submissions().take_all_lost();
-                run_callbacks(
+                let callbacks = run_callbacks(
                     ready,
                     || d.current_generation(),
                     |callback: Callback, state| callback(state),
-                )
+                );
+                // 待っている読み戻しにも `DeviceLost` を 1 回渡す。
+                let reads = d.lose_all_reads();
+                match (callbacks, reads) {
+                    (Some(first), Some(second)) => {
+                        discard_panic(second);
+                        Some(first)
+                    }
+                    (first, second) => first.or(second),
+                }
             };
             let wait = |d: &Self| {
                 #[cfg(feature = "fault-injection")]
@@ -25360,7 +25430,11 @@ mod imp {
                     "upload",
                     UsageRole::UploadDestination,
                     entry.usage,
-                    || self.check_not_in_use(entry).is_err(),
+                    // 読み戻しが配達を待っているバッファも、使用中と同じく拒む（配達の前に上書きさせない）。
+                    || {
+                        self.check_not_in_use(entry).is_err()
+                            || self.lock_reads().is_waiting(dst.__backend_id())
+                    },
                     dst_offset,
                     len,
                     entry.allocation_len,
@@ -25429,15 +25503,16 @@ mod imp {
                 callback(Ok(Vec::new()));
                 return;
             }
-            // 結果の領域が確保できないときは、待たずにその場で返す。
+            // 待つ投入が無いときは、`read_range` が結果の領域の確保（失敗は `AllocationFailed`）まで行う。
+            if waits.is_empty() {
+                callback(self.read_range("download_async", src, src_offset, byte_len));
+                return;
+            }
+            // 登録して待つ前に、結果の領域が確保できるかだけ確かめる。確保できないときは待たずにその場で返す。
             if Vec::<u8>::new().try_reserve_exact(len).is_err() {
                 callback(Err(ContractError::AllocationFailed {
                     requested_bytes: byte_len,
                 }));
-                return;
-            }
-            if waits.is_empty() {
-                callback(self.read_range("download_async", src, src_offset, byte_len));
                 return;
             }
             let generation = src.__backend_generation();
