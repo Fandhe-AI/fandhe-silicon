@@ -226,3 +226,90 @@ make measure-verify
 cargo test --manifest-path measure/Cargo.toml --locked -p measure-detect --lib manifest_check::
 make measure-verify
 ```
+
+## 検査のコマンドと合成の記入例と境界の入力の試験（5/6）
+
+### 所在
+
+| 物 | パス |
+| -- | ---- |
+| コマンド `detect-manifest` | `measure/crates/detect/src/bin/detect-manifest.rs` |
+| 公開のパスだけで連鎖を通す試験 | `measure/crates/detect/tests/manifest_chain.rs` |
+| コマンドを起動して出力と終了コードを見る試験 | `measure/crates/detect/tests/detect_manifest_cmd.rs` |
+| 合成の一覧の記入例 | `docs/detection-manifest.example.json` |
+| 記入例の凍結の記録（`freeze` の出力そのもの） | `docs/detection-freeze.example.json` |
+
+### 使い方
+
+```text
+detect-manifest check <manifest> [--expect <route>:<classification>=<n>]... [--expect-total <n>]
+detect-manifest freeze <manifest> --seed <u64> --harness-sha256 <hex> --on <YYYY-MM-DD>
+detect-manifest verify <manifest> <freeze>
+detect-manifest diff <old> <new>
+```
+
+- `<route>` は `metal`・`vulkan`・`cuda`・`interop`、`<classification>` は `valid`・`unknown`・`equivalent`・`harmless`。
+- 件数と `--seed` は ASCII の 10 進の非負整数（`+`・空・小数・`u64` 超えは誤用）。
+- 同じ経路と分類の `--expect` の重複、`--expect-total` の 2 回、`freeze` のオプションの欠けと重複は誤用。
+- ファイルは通常のファイルで、大きさが `measure_perf::jsonread::MAX_BYTES` 以下のものだけ読む。書き込みはしない。
+
+### 判定の順
+
+1. 引数の形（`--harness-sha256`・`--on` の形を含む）。違えば終了コード 2。
+2. ファイルの読み込み（位置引数の順）。読めなければ終了コード 2。
+3. 中身の読み込みと計算。違反は終了コード 1。
+
+### 出力の行と終了コード
+
+| 場合 | 出力 | 終了コード |
+| ---- | ---- | ---------- |
+| `check` が通る | 標準出力に `ok entries=<n>` | 0 |
+| `check` の違反 | 標準エラーに 1 件 1 行。`violation: count-mismatch <route> <classification> expected=<n> actual=<n>`・`violation: total-mismatch expected=<n> actual=<n>`・`violation: harmless-not-reviewed <id>`・`violation: observation-in-entries <id>` | 1 |
+| `freeze` | 標準出力に記録の 1 行の JSON | 0 |
+| `verify` が通る | 標準出力に `ok` | 0 |
+| `verify` の不一致 | 標準エラーに `digest mismatch` | 1 |
+| `diff` に差が無い | 標準出力に `ok` | 0 |
+| `diff` に差がある | 標準出力に 1 件 1 行 `change: <kind>[ <id>]` | 1 |
+| 一覧・記録の形の違反 | 標準エラーに `error: <Display>` | 1 |
+| `--help`・`-h` | 標準出力に使い方 | 0 |
+| 誤用・読めないファイル・Unicode でない引数（Unix） | 標準エラーに `error: arg <n>: <固定の文言>` | 2 |
+
+標準エラーにパスと入力の値は出さない（`violation:` と `change:` の行の ID を除く）。
+
+### 記入例
+
+`docs/detection-manifest.example.json` は合成の 6 要素（4 経路・4 分類・`deviation` の有無・`review_recorded` の真偽を含み、`harmless` はどちらも `true`）。
+通る期待の引数は次のとおり。
+
+```text
+--expect metal:valid=1 --expect vulkan:unknown=1 --expect cuda:equivalent=1 --expect interop:harmless=1 --expect metal:harmless=1 --expect cuda:valid=1 --expect-total 6
+```
+
+`docs/detection-freeze.example.json` は、`--seed 0`・繰り返しの合成の `--harness-sha256`・`--on 2000-01-01` で `freeze` を流した標準出力。
+
+### 試験
+
+| ファイル | 試験 | 入力と期待 |
+| -------- | ---- | ---------- |
+| `manifest_chain.rs` | `freeze_matches_example_record` | 記入例の `freeze` が記入例の記録と一致 |
+| 同 | `verify_passes_for_example_pair` | 記入例の 2 ファイルで `verify` が通る |
+| 同 | `check_passes_with_synthetic_expectation` | 上の期待で違反が空 |
+| 同 | `each_alteration_breaks_verify_and_is_diffed` | 追加・削除・差し替え・分類の変更・そのほかの変更で `DigestMismatch` と対応する `Change` |
+| 同 | `rebuilt_mark_breaks_verify_until_refrozen` | 印を足すと不一致、`freeze` し直すと通る |
+| 同 | `shifted_expectation_yields_count_mismatch` | 期待を 1 つずらすと `CountMismatch` だけ |
+| `detect_manifest_cmd.rs` | `success_outputs` | 4 つのサブコマンドと `--help`・`-h` の出力の完全一致 |
+| 同 | `verify_mismatch_is_exit_one`・`check_violations_are_exit_one`・`diff_changes_are_exit_one`・`malformed_contents_are_exit_one` | 終了コード 1 と各行 |
+| 同 | `argument_misuse_is_exit_two` | 引数の誤り 34 通り |
+| 同 | `unreadable_inputs_are_exit_two_without_path` | 存在しないパス・ディレクトリ。標準エラーにパスが無い |
+| 同 | `size_limit_boundary` | `MAX_BYTES` ちょうどは 1、1 バイト超は 2 |
+| 同 | `misuse_wins_over_content_errors` | 引数の誤りと中身の違反が同時なら 2 |
+| 同 | `non_unicode_arguments_are_exit_two` | Unix で位置ごとに 2 |
+
+### 確かめ方
+
+```text
+cargo test --manifest-path measure/Cargo.toml --locked -p measure-detect --test manifest_chain
+cargo test --manifest-path measure/Cargo.toml --locked -p measure-detect --test detect_manifest_cmd
+cargo run --manifest-path measure/Cargo.toml --locked -p measure-detect --bin detect-manifest -- verify docs/detection-manifest.example.json docs/detection-freeze.example.json
+make measure-verify
+```

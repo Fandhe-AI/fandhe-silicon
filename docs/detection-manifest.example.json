@@ -1,0 +1,87 @@
+{
+  "schema": "example-schema-1",
+  "inherited_from": "example-origin",
+  "target_commit": "0123456789abcdef0123456789abcdef01234567",
+  "files": [
+    {
+      "path": "example/dir/file-one.txt",
+      "sha256": "7777777777777777777777777777777777777777777777777777777777777777"
+    },
+    {
+      "path": "example/dir/file-two.txt",
+      "sha256": "8888888888888888888888888888888888888888888888888888888888888888"
+    }
+  ],
+  "addendum_ref": null,
+  "observations": [
+    "m-90"
+  ],
+  "entries": [
+    {
+      "id": "m-01",
+      "class": "cls-a",
+      "route": "metal",
+      "feature": "feat-x",
+      "classification": "valid",
+      "diff_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+      "detail_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "review_recorded": false,
+      "deviation": null
+    },
+    {
+      "id": "m-02",
+      "class": "cls-a",
+      "route": "vulkan",
+      "feature": "feat-x",
+      "classification": "unknown",
+      "diff_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+      "detail_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "review_recorded": false,
+      "deviation": null
+    },
+    {
+      "id": "m-03",
+      "class": "cls-b",
+      "route": "cuda",
+      "feature": "feat-y",
+      "classification": "equivalent",
+      "diff_sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+      "detail_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "review_recorded": true,
+      "deviation": null
+    },
+    {
+      "id": "m-04",
+      "class": "cls-b",
+      "route": "interop",
+      "feature": "feat-y",
+      "classification": "harmless",
+      "diff_sha256": "4444444444444444444444444444444444444444444444444444444444444444",
+      "detail_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "review_recorded": true,
+      "deviation": null
+    },
+    {
+      "id": "m-05",
+      "class": "cls-c",
+      "route": "metal",
+      "feature": "feat-z",
+      "classification": "harmless",
+      "diff_sha256": "5555555555555555555555555555555555555555555555555555555555555555",
+      "detail_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "review_recorded": true,
+      "deviation": "rebuilt-after-freeze"
+    },
+    {
+      "id": "m-06",
+      "class": "cls-c",
+      "route": "cuda",
+      "feature": "feat-z",
+      "classification": "valid",
+      "diff_sha256": "6666666666666666666666666666666666666666666666666666666666666666",
+      "detail_sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "review_recorded": true,
+      "deviation": null
+    }
+  ]
+}
