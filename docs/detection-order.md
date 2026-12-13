@@ -269,3 +269,44 @@ cargo run --manifest-path measure/Cargo.toml --locked -p measure-detect --bin de
 cargo run --manifest-path measure/Cargo.toml --locked -p measure-detect --bin detect-order -- view docs/detection-view.example.json docs/detection-view-rules.example.json
 make measure-verify
 ```
+
+## 順序の逆転・混入・作り直しの見本と境界の入力の試験（5/6）
+
+### 所在
+
+- `measure/crates/detect/tests/order_samples.rs`: 公開のパス `measure_detect::…` だけから、記入例と改変した記録を検査に流す。
+- `measure/crates/detect/tests/detect_order_cmd.rs`: コマンド `detect-order` を起動して、出力の行・終了コード・標準エラーを確かめる。
+
+### 見本の試験
+
+| 試験 | 入力 | 期待 |
+| ---- | ---- | ---- |
+| `date_reversal_and_same_day_swap` | 記入例の隣り合う 2 段の `on` を入れ替える。別に、同じ日にした 2 段の `sha256` と `after_sha256` を段ごとに入れ替える | 前者は `DateReversed`（`mutant-creation`）。同じ日だけでは逆転にならず、後者は `ChainBroken` が `mutant-creation`・`review`・`manifest-freeze` の 3 件 |
+| `maker_and_reviewer_mixing` | 作る側に禁止の接頭辞の下の path、規則の SHA-256 と同じ SHA-256 を持つ別の path を足す。審査する側に `allowed_sha256` の外のファイルを足す | `ForbiddenPath`・`ForbiddenHash`・`NotAllowed`（添字は `path` の昇順の位置）。足さない審査する側は違反なし |
+| `rebuild_after_freeze` | 印の無い一覧を凍結し、要素の 1 つの `diff_sha256` を変える。続けて印を付け、新しい凍結の記録と順序の記録で照らす | `ManifestDigestMismatch` と `freeze::verify` の `DigestMismatch`。印を付けると `RebuiltAfterFreeze`。新しい凍結の記録では数え直しの違反は消え、印の違反は残る |
+| `aligned_sample_passes` | 印の無い一覧と、それに合わせた凍結の記録・順序の記録 | 違反なし、`freeze::verify` は `Ok` |
+| `examples_report_only_rebuilt_mark` | 記入例の一覧・凍結の記録・順序の記録 | `RebuiltAfterFreeze`（`m-05`）の 1 件だけ |
+| `example_view_passes` | 記入例の作業の場の記録と規則 | 違反なし |
+
+### コマンドの試験
+
+| 試験 | 入力 | 期待 |
+| ---- | ---- | ---- |
+| `success_outputs` | `view` の記入例、合わせた 3 ファイルの `order`、`order` の記入例、`--help`・`-h` | `ok files=3`（0）、`ok stages=6`（0）、`finding: rebuilt-after-freeze m-05` の 1 行（1）、`usage: detect-order` で始まる出力（0） |
+| `order_violations_are_exit_one` | 日付の逆転・連鎖の切れ・段の欠け・`harness-freeze` の `sha256` の違い・`manifest-freeze` の `on` の違い | 終了コード 1、標準エラーが `finding:` の行の列（行の列全体で比べる） |
+| `view_violations_are_exit_one` | 禁止の接頭辞の下の path・規則と同じ SHA-256・許可の外のファイル | 終了コード 1、`finding: <kind> file=<添字>` の 1 行、足した path が標準エラーに出ない |
+| `malformed_contents_are_exit_one` | 各位置に `{}`・`not json`・`[]`。禁止の 2 配列が空の規則 | 終了コード 1、標準エラーに一時ディレクトリのパスが出ない |
+| `argument_misuse_is_exit_two` | 引数なし・未知のサブコマンド・位置引数の数違い・サブコマンドの後の `-` で始まる引数・`--help` に続く引数 | 終了コード 2 |
+| `misuse_wins_over_content_errors` | 壊れたファイルの後に存在しないファイル、壊れたファイルで位置引数の数違い | 終了コード 2 |
+| `unreadable_inputs_are_exit_two_without_path` | 存在しないパス・ディレクトリを各位置に | 終了コード 2、標準エラーにパスが出ない |
+| `size_limit_boundary` | 各位置に `MAX_BYTES` ちょうどのファイル、1 バイト多いファイル | ちょうどは形の違反で 1、多いものは 2、標準エラーにパスが出ない |
+| `non_unicode_arguments_are_exit_two`（Unix のみ） | Unicode でない引数を先頭・サブコマンドの後・最後の位置に | 終了コード 2 |
+
+### 確かめ方
+
+```text
+cargo test --manifest-path measure/Cargo.toml --locked -p measure-detect --test order_samples
+cargo test --manifest-path measure/Cargo.toml --locked -p measure-detect --test detect_order_cmd
+cargo run --manifest-path measure/Cargo.toml --locked -p measure-detect --bin detect-order -- view docs/detection-view.example.json docs/detection-view-rules.example.json
+make measure-verify
+```
