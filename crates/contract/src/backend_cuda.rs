@@ -2123,6 +2123,9 @@ struct Submissions<G> {
     failed: BTreeSet<u64>,
     /// 終端を待つ登録済みの callback。通し番号と、登録した印の世代と組で持つ。
     callbacks: Vec<(u64, u64, CompletionCallback)>,
+    /// 配達を待つ読み戻し。登録の順に持つ。
+    #[cfg_attr(not(test), allow(dead_code))]
+    readbacks: Vec<ReadbackWait>,
     /// 直近の `reclaim` で未完了のまま止まった先頭の番号。同じ錠の間はその判定を使い、再び問い合わせない。
     stalled: Option<u64>,
     /// `wait_blocking` の待ちが失敗した通し番号と、その呼び出しが返した値。
@@ -2136,6 +2139,43 @@ struct Submissions<G> {
 /// `on_complete` に渡された callback。
 type CompletionCallback = Box<dyn FnOnce(CompletionState) + Send>;
 
+/// 配達待ちの読み戻しが、結果の領域か失敗を受け取る callback。
+#[cfg_attr(not(test), allow(dead_code))]
+type ReadbackCallback = Box<dyn FnOnce(Result<Vec<u8>, ContractError>) + Send>;
+
+/// 配達を待つ読み戻し 1 件。登録の時点のバッファの識別子・世代と device の世代、待つ投入の通し番号を持つ。
+#[cfg_attr(not(test), allow(dead_code))]
+struct ReadbackWait {
+    /// 読み戻すバッファの識別子。
+    buffer_id: u64,
+    /// 登録の時点のバッファの世代。
+    buffer_generation: u64,
+    /// 登録の時点の device の世代。
+    device_generation: u64,
+    /// 読み出しの開始位置（バイト）。
+    src_offset: u64,
+    /// 読み出す長さ（バイト）。
+    byte_len: u64,
+    /// 完了を待つ投入の通し番号。
+    wait_sequence: u64,
+    /// 登録の前に確保した結果の領域。
+    out: Vec<u8>,
+    /// 配達の値を受け取る callback。
+    callback: ReadbackCallback,
+}
+
+/// 配達待ちの読み戻しの判定。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(test), allow(dead_code))]
+enum ReadbackJudgement {
+    /// 待つ投入が完了した。
+    Ready,
+    /// 待つ投入が失敗した。
+    Failed,
+    /// 登録の世代が古い。
+    Lost,
+}
+
 impl<G> Submissions<G> {
     /// 何も投入していない表。
     fn new() -> Self {
@@ -2145,6 +2185,7 @@ impl<G> Submissions<G> {
             pending: BTreeMap::new(),
             failed: BTreeSet::new(),
             callbacks: Vec::new(),
+            readbacks: Vec::new(),
             stalled: None,
             wait_failures: BTreeMap::new(),
             host_writes_due: BTreeSet::new(),
@@ -2241,6 +2282,61 @@ impl<G> Submissions<G> {
             }
         }
         stale
+    }
+
+    /// 配達を待つ読み戻しを末尾に積む。
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn register_readback(&mut self, wait: ReadbackWait) {
+        self.readbacks.push(wait);
+    }
+
+    /// 配達の時点になった読み戻しを表から外し、判定を付けて返す。呼ぶのは錠を放してから。
+    ///
+    /// 登録の世代が `current_generation` より小さいものは列の状態に関わらず `Lost`、大きいものと未完了のものは残す。
+    /// 同じ世代では、待つ投入が完了なら `Ready`、失敗なら `Failed`。
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn take_due_readbacks(
+        &mut self,
+        current_generation: u64,
+        classify: impl Fn(&G) -> GroupState,
+    ) -> Vec<(ReadbackWait, ReadbackJudgement)> {
+        let mut due = Vec::new();
+        for wait in std::mem::take(&mut self.readbacks) {
+            let judgement = match wait.device_generation.cmp(&current_generation) {
+                std::cmp::Ordering::Less => Some(ReadbackJudgement::Lost),
+                std::cmp::Ordering::Greater => None,
+                std::cmp::Ordering::Equal => match self.state_of(wait.wait_sequence, &classify) {
+                    CompletionState::Complete => Some(ReadbackJudgement::Ready),
+                    CompletionState::Lost => Some(ReadbackJudgement::Failed),
+                    CompletionState::Pending => None,
+                },
+            };
+            match judgement {
+                Some(judgement) => due.push((wait, judgement)),
+                None => self.readbacks.push(wait),
+            }
+        }
+        due
+    }
+
+    /// 識別子と世代が一致する読み戻しだけを外して返す。残りは順を保つ。
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn take_readbacks_of(&mut self, buffer_id: u64, buffer_generation: u64) -> Vec<ReadbackWait> {
+        let mut taken = Vec::new();
+        for wait in std::mem::take(&mut self.readbacks) {
+            if wait.buffer_id == buffer_id && wait.buffer_generation == buffer_generation {
+                taken.push(wait);
+            } else {
+                self.readbacks.push(wait);
+            }
+        }
+        taken
+    }
+
+    /// 配達待ちの読み戻しを全て外して返す。
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn take_all_readbacks(&mut self) -> Vec<ReadbackWait> {
+        std::mem::take(&mut self.readbacks)
     }
 
     /// `make` が成功したときだけ通し番号を払い出して表に入れる。
@@ -4236,6 +4332,16 @@ fn discard_panic(payload: Box<dyn std::any::Any + Send>) {
     if let Err(inner) = catch_unwind(AssertUnwindSafe(|| drop(payload))) {
         std::mem::forget(inner);
     }
+}
+
+/// 読み戻しが待つ投入の通し番号。直近の投入が未完了のときだけその番号を返し、無い・完了・失敗は `None`。
+#[cfg_attr(not(test), allow(dead_code))]
+fn wait_target(
+    last_submission: Option<u64>,
+    state_of: impl Fn(u64) -> CompletionState,
+) -> Option<u64> {
+    let sequence = last_submission?;
+    (state_of(sequence) == CompletionState::Pending).then_some(sequence)
 }
 
 /// 駆動が `judged` の世代で決めた値を、呼ぶ直前の世代 `current` で直す。世代が進んでいれば `Lost`、そうでなければ決めた値。
@@ -26159,5 +26265,187 @@ mod sticky_buffer_device_tests {
             round_trip(fresh.as_ref());
             assert_eq!(fresh.generation(), created);
         });
+    }
+}
+
+/// 配達待ちの読み戻しの登録簿の試験（device に触らない。TASK-344 のポインタ）。
+#[cfg(test)]
+mod readback_wait_tests {
+    use super::*;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn wait_of(
+        buffer_id: u64,
+        buffer_generation: u64,
+        device_generation: u64,
+        wait_sequence: u64,
+        calls: &Arc<AtomicUsize>,
+    ) -> ReadbackWait {
+        let calls = Arc::clone(calls);
+        ReadbackWait {
+            buffer_id,
+            buffer_generation,
+            device_generation,
+            src_offset: 4,
+            byte_len: 8,
+            wait_sequence,
+            out: vec![0; 8],
+            callback: Box::new(move |_| {
+                calls.fetch_add(1, Ordering::SeqCst);
+            }),
+        }
+    }
+
+    /// 外した 1 件の全欄を読み、callback を呼んで回数を数える。
+    fn check_and_call(wait: ReadbackWait, expected: (u64, u64, u64, u64)) {
+        assert_eq!(wait.buffer_id, expected.0);
+        assert_eq!(wait.buffer_generation, expected.1);
+        assert_eq!(wait.device_generation, expected.2);
+        assert_eq!(wait.wait_sequence, expected.3);
+        assert_eq!(wait.src_offset, 4);
+        assert_eq!(wait.byte_len, 8);
+        assert_eq!(wait.out.len(), 8);
+        (wait.callback)(Ok(wait.out));
+    }
+
+    // MEM-6
+    /// 直近の投入が無ければ待つ先も無い。
+    #[test]
+    fn a_wait_target_is_none_without_a_last_submission() {
+        assert_eq!(wait_target(None, |_| CompletionState::Pending), None);
+    }
+
+    // MEM-6
+    /// 完了・失敗で終端の投入は待たない。
+    #[test]
+    fn a_wait_target_is_none_for_a_completed_or_failed_sequence() {
+        assert_eq!(wait_target(Some(3), |_| CompletionState::Complete), None);
+        assert_eq!(wait_target(Some(3), |_| CompletionState::Lost), None);
+    }
+
+    // MEM-6
+    /// 未完了の間は直近の通し番号が待つ先になる。
+    #[test]
+    fn a_wait_target_is_the_sequence_while_it_is_pending() {
+        assert_eq!(wait_target(Some(3), |_| CompletionState::Pending), Some(3));
+    }
+
+    // MEM-6
+    /// 待つ投入が未完了の間は表に残り、完了すると配達の対象になる。
+    #[test]
+    fn a_pending_wait_is_kept_until_its_sequence_completes() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mut t = Submissions::<GroupState>::new();
+        let _ = t.issue(|| Ok(GroupState::Pending));
+        t.register_readback(wait_of(7, 1, 1, 1, &calls));
+        assert!(t.take_due_readbacks(1, |g| *g).is_empty());
+        assert_eq!(t.readbacks.len(), 1);
+        t.pending.insert(1, GroupState::Completed);
+        let due = t.take_due_readbacks(1, |g| *g);
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].1, ReadbackJudgement::Ready);
+        assert!(t.readbacks.is_empty());
+        for (wait, _) in due {
+            check_and_call(wait, (7, 1, 1, 1));
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    // MEM-6
+    /// 待つ投入が完了していれば `Ready`。
+    #[test]
+    fn a_wait_whose_sequence_completed_is_due_ready() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mut t = Submissions::<GroupState>::new();
+        let _ = t.issue(|| Ok(GroupState::Completed));
+        t.register_readback(wait_of(7, 1, 1, 1, &calls));
+        let due = t.take_due_readbacks(1, |g| *g);
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].1, ReadbackJudgement::Ready);
+        for (wait, _) in due {
+            check_and_call(wait, (7, 1, 1, 1));
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    // MEM-6
+    /// 待つ投入が失敗していれば `Failed`。
+    #[test]
+    fn a_wait_whose_sequence_failed_is_due_failed() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mut t = Submissions::<GroupState>::new();
+        let _ = t.issue(|| Ok(GroupState::Failed));
+        t.register_readback(wait_of(7, 1, 1, 1, &calls));
+        let due = t.take_due_readbacks(1, |g| *g);
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].1, ReadbackJudgement::Failed);
+        for (wait, _) in due {
+            check_and_call(wait, (7, 1, 1, 1));
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    // MEM-6
+    /// 登録の世代が小さければ列の状態に関わらず `Lost`、大きければ表に残す。
+    #[test]
+    fn a_wait_of_an_older_generation_is_due_lost() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mut t = Submissions::<GroupState>::new();
+        for _ in 0..2 {
+            let _ = t.issue(|| Ok(GroupState::Completed));
+        }
+        t.register_readback(wait_of(7, 1, 1, 1, &calls));
+        t.register_readback(wait_of(8, 1, 3, 2, &calls));
+        let due = t.take_due_readbacks(2, |g| *g);
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].1, ReadbackJudgement::Lost);
+        assert_eq!(t.readbacks.len(), 1);
+        assert_eq!(t.readbacks[0].device_generation, 3);
+        for (wait, _) in due {
+            check_and_call(wait, (7, 1, 1, 1));
+        }
+        for wait in t.take_all_readbacks() {
+            check_and_call(wait, (8, 1, 3, 2));
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    // MEM-6
+    /// 識別子と世代が一致する読み戻しだけを外す。
+    #[test]
+    fn taking_for_a_buffer_removes_only_that_buffers_waits() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mut t = Submissions::<GroupState>::new();
+        t.register_readback(wait_of(7, 1, 1, 1, &calls));
+        t.register_readback(wait_of(7, 2, 1, 2, &calls));
+        t.register_readback(wait_of(8, 1, 1, 3, &calls));
+        let taken = t.take_readbacks_of(7, 1);
+        assert_eq!(taken.len(), 1);
+        for wait in taken {
+            check_and_call(wait, (7, 1, 1, 1));
+        }
+        assert_eq!(t.readbacks.len(), 2);
+        assert_eq!(t.readbacks[0].buffer_generation, 2);
+        assert_eq!(t.readbacks[1].buffer_id, 8);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    // MEM-6
+    /// 全部を一度だけ返し、2 回目は空。
+    #[test]
+    fn taking_all_returns_every_wait_once() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mut t = Submissions::<GroupState>::new();
+        t.register_readback(wait_of(7, 1, 1, 1, &calls));
+        t.register_readback(wait_of(8, 1, 1, 2, &calls));
+        let all = t.take_all_readbacks();
+        assert_eq!(all.len(), 2);
+        let mut expected = [(7, 1, 1, 1), (8, 1, 1, 2)].into_iter();
+        for wait in all {
+            check_and_call(wait, expected.next().unwrap());
+        }
+        assert!(t.take_all_readbacks().is_empty());
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 }
