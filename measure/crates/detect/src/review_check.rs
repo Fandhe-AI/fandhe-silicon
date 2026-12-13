@@ -117,7 +117,7 @@ fn is_id32(s: &str) -> bool {
 /// 一覧と記録を突き合わせ、違反を返す。
 ///
 /// 入力の検査は一覧の `validate`、記録の `validate`、`bounded_class` の形、
-/// `required_notes` の形と重複の順で、最初の失敗を `Err` で返す。
+/// `required_notes` は全要素の形を先に見てから重複を見る順で、最初の失敗を `Err` で返す。
 /// 違反は種類の順（`MissingReview`・`UnknownReview`・`ProhibitedKind`・`TimeoutOutOfGuard`・
 /// `BoundsMissing`・`BoundsUnexpected`・`OutsideAllocation`・`NoteMissing`・`NoteNotConjecture`）に
 /// 並べ、種類の中は `id` の昇順にする。`ProhibitedKind` は要素ごとに `ProhibitedKind::ALL` の順。
@@ -132,11 +132,11 @@ pub fn check(
     if !is_id32(opts.bounded_class) {
         return Err(ReviewError::InvalidValue("bounded_class"));
     }
+    if !opts.required_notes.iter().all(|n| is_id32(n)) {
+        return Err(ReviewError::InvalidValue("required_notes"));
+    }
     let mut required = BTreeSet::new();
     for n in opts.required_notes {
-        if !is_id32(n) {
-            return Err(ReviewError::InvalidValue("required_notes"));
-        }
         if !required.insert(n.as_str()) {
             return Err(ReviewError::DuplicateRequiredNote);
         }
@@ -588,6 +588,10 @@ mod tests {
         let (m, r) = base();
         let dup = ["note-a", "note-a"];
         assert_eq!(run(&m, &r, &dup), Err(ReviewError::DuplicateRequiredNote));
+        assert_eq!(
+            run(&m, &r, &["note-a", "note-a", "bad.id"]),
+            Err(ReviewError::InvalidValue("required_notes"))
+        );
         for bad in ["", &"x".repeat(33), "a.b"] {
             assert_eq!(
                 run(&m, &r, &[bad]),
