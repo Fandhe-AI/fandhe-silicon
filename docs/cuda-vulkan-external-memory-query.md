@@ -245,3 +245,11 @@ cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda
 | 「所在」の device に触らない試験と device の要る試験 | 4 本・3 本 → 6 本・4 本 | `cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda::vulkan_only_feature` |
 | 「`NoApi` のほかの表の」で始まる行（`the_other_seven_rows_keep_their_keys_and_rules`・`the_other_rows_are_not_supported_below_7_5`） | `NoApi` のほかの 7 行 → `NoApi`・`ProvidedByVulkan` のほかの 7 行（鍵と規則は同じ） | `cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda::vulkan_only_feature_tests` |
 | device の要る試験の共通の関数 | `assert_no_api_over_the_device` → 理由を引数で受ける `assert_unsupported_over_the_device`。外部メモリの 3 本が照らす値は同じ | `grep -n 'fn assert_unsupported_over_the_device' crates/contract/src/backend_cuda.rs` |
+
+## 今の値の補い（base 6b71d17e）
+
+記録時点の表と既存の節は書き換えない。以下は base `6b71d17e` で、能力の表に `FEATURE_SUBGROUP_VERTEX` の行がある今の値（[cuda-subgroup-feature-query](cuda-subgroup-feature-query.md)）。
+
+| 表の行 | 前の値 → 今の値 | 測ったコマンド |
+| ------ | --------------- | -------------- |
+| 「`NoApi` のほかの表の」で始まる行（`the_other_seven_rows_keep_their_keys_and_rules`・`the_other_rows_are_not_supported_below_7_5`） | `NoApi`・`ProvidedByVulkan` のほかの 7 行 → 8 行（`FEATURE_SUBGROUP_VERTEX` を含む。鍵と規則は上の表のとおり。試験の名前は `seven` のまま） | `cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda::vulkan_only_feature_tests` |
