@@ -71,6 +71,10 @@
 //! 前の失敗の記録を取り出してからもう 1 度同期し、最初の失敗を返す。それも失敗したときは、転送が触りうる自前のメモリを
 //! 解放しない（TASK-342）。
 //!
+//! `download_async` は待たずに戻る。最後に使った投入が未完了なら登録し、`submit`・`submit_many`・`poll`・`on_complete`・
+//! `allocate`・`wait_blocking` の中で投入の終端が分かった時に、呼んだスレッドが配達する（TASK-344）。
+//! `download_blocking` は検査と印を表の錠の中で済ませ、錠を放してから転送と同期を行う。読み戻しが領域を持つ間の `free` は保留に回る。
+//!
 //! `fault-injection` のビルドでは `arm_gate` が門を仕込み、次に成功する投入の event の前に stream へ門を待つ host の関数を積む。
 //! `open_gate` が門を開け、門の待ちには上限があって、過ぎると門は開かずに stream が先へ進む。
 //! `Drop`・`Device::destroy` は同期の前に門を開ける（TASK-345）。
@@ -2130,7 +2134,6 @@ struct Submissions<G> {
     /// 終端を待つ登録済みの callback。通し番号と、登録した印の世代と組で持つ。
     callbacks: Vec<(u64, u64, CompletionCallback)>,
     /// 配達を待つ読み戻し。登録の順に持つ。
-    #[cfg_attr(not(test), allow(dead_code))]
     readbacks: Vec<ReadbackWait>,
     /// 直近の `reclaim` で未完了のまま止まった先頭の番号。同じ錠の間はその判定を使い、再び問い合わせない。
     stalled: Option<u64>,
@@ -2146,11 +2149,9 @@ struct Submissions<G> {
 type CompletionCallback = Box<dyn FnOnce(CompletionState) + Send>;
 
 /// 配達待ちの読み戻しが、結果の領域か失敗を受け取る callback。
-#[cfg_attr(not(test), allow(dead_code))]
 type ReadbackCallback = Box<dyn FnOnce(Result<Vec<u8>, ContractError>) + Send>;
 
 /// 配達を待つ読み戻し 1 件。登録の時点のバッファの識別子・世代と device の世代、待つ投入の通し番号を持つ。
-#[cfg_attr(not(test), allow(dead_code))]
 struct ReadbackWait {
     /// 読み戻すバッファの識別子。
     buffer_id: u64,
@@ -2172,7 +2173,6 @@ struct ReadbackWait {
 
 /// 配達待ちの読み戻しの判定。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(not(test), allow(dead_code))]
 enum ReadbackJudgement {
     /// 待つ投入が完了した。
     Ready,
@@ -2291,7 +2291,6 @@ impl<G> Submissions<G> {
     }
 
     /// 配達を待つ読み戻しを末尾に積む。
-    #[cfg_attr(not(test), allow(dead_code))]
     fn register_readback(&mut self, wait: ReadbackWait) {
         self.readbacks.push(wait);
     }
@@ -2300,7 +2299,6 @@ impl<G> Submissions<G> {
     ///
     /// 登録の世代が `current_generation` より小さいものは列の状態に関わらず `Lost`、大きいものと未完了のものは残す。
     /// 同じ世代では、待つ投入が完了なら `Ready`、失敗なら `Failed`。
-    #[cfg_attr(not(test), allow(dead_code))]
     fn take_due_readbacks(
         &mut self,
         current_generation: u64,
@@ -3526,9 +3524,10 @@ impl __BackendSharedEncoderCloser for OpenEncoders {
     }
 }
 
-/// `download_blocking`・`download_async` が読み戻している間のバッファの印。バッファの識別子ごとに、窓の中の読み戻しの数を持つ。
+/// `download_blocking` が読み戻している間と、`download_async` が配達を待つ間のバッファの印。
+/// バッファの識別子ごとに、窓の中の読み戻しの数を持つ。
 ///
-/// device に触らない。`CudaDevice::read` が `ReadbackMark` で足し、`upload`・`submit`・`submit_many` が拒否の前に読む。
+/// device に触らない。`CudaDevice::read` と `download_async` が足し、`upload`・`submit`・`submit_many` が拒否の前に読む。
 #[derive(Default)]
 struct ReadbackMarks {
     counts: BTreeMap<u64, usize>,
@@ -3557,9 +3556,10 @@ impl ReadbackMarks {
     }
 }
 
-/// 窓の間だけ `ReadbackMarks` に印を残す guard。作るときに足し、`Drop` で外す。
+/// 窓の間だけ `ReadbackMarks` に印を残す guard。`Drop` で外す。
 ///
-/// `CudaDevice::read` が表の錠を取った後に作るので、戻るときは表の錠より先に外れる。
+/// `CudaDevice::read` は表の錠の中で作り、転送の後に外す。配達を待つ読み戻しの印は登録のときに足し、
+/// 配達のときに `adopt` で包んで外す。
 struct ReadbackMark<'a> {
     marks: &'a Mutex<ReadbackMarks>,
     id: u64,
@@ -3572,6 +3572,13 @@ impl<'a> ReadbackMark<'a> {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .enter(id);
+        Self { marks, id }
+    }
+}
+
+impl<'a> ReadbackMark<'a> {
+    /// 足し済みの印を 1 つ引き取る。印は足さず、`Drop` で外す。
+    fn adopt(marks: &'a Mutex<ReadbackMarks>, id: u64) -> Self {
         Self { marks, id }
     }
 }
@@ -3786,7 +3793,8 @@ fn retire_flow<B, E, X>(
 
 /// バッファの表の 1 件。`slot` は device の中で確保ごとに払い出す番号、`usage` は確保のときの用途。
 struct BufferEntry {
-    slice: CudaSlice<u8>,
+    /// 確保した領域。読み戻しは `Arc` の写しを持って表の錠の外で転送し、写しが生きている間は解放も書き換えもされない。
+    slice: Arc<CudaSlice<u8>>,
     slot: u64,
     usage: BufferUsage,
     /// 払い出したときの device の世代。
@@ -3809,6 +3817,52 @@ fn remove_issued<T>(
         Some(entry) if issued_generation(entry) == generation => map.remove(&id),
         _ => None,
     }
+}
+
+/// 読み戻しが写しを持っていない `slice` だけ可変で借りる。持っていれば `op` を前置した `InvalidArgument`。
+///
+/// 写しは表の錠の中でしか増えないので、錠を持つ呼び出しが一度通れば、その錠の間は借りられる。
+fn unshared_slice<'a>(
+    slice: &'a mut Arc<CudaSlice<u8>>,
+    op: &'static str,
+) -> Result<&'a mut CudaSlice<u8>, ContractError> {
+    Arc::get_mut(slice)
+        .ok_or_else(|| ContractError::InvalidArgument(format!("{op}: buffer is being read back")))
+}
+
+/// 表から外した項目の領域を値で取り出す。読み戻しが写しを持っていれば `None`（`Arc` を落とすだけで、最後の持ち主が解放する）。
+fn owned_slice(slice: Arc<CudaSlice<u8>>) -> Option<CudaSlice<u8>> {
+    Arc::try_unwrap(slice).ok()
+}
+
+/// コピーの書き込み先とクリアの対象のバッファを、読み戻しが写しを持っていないか積む前に全件確かめる。
+///
+/// 持っていれば何も積まずに `InvalidArgument`。呼ぶ側が表の錠を持つ間は写しが増えないので、通れば積む途中で借りに失敗しない。
+fn check_writes_unshared(
+    map: &BTreeMap<u64, BufferEntry>,
+    jobs: &[TransferJob],
+) -> Result<(), ContractError> {
+    let written = jobs.iter().filter_map(|job| match job {
+        TransferJob::Copy { dst, .. } => Some(*dst),
+        TransferJob::Clear { buffer, .. } => Some(*buffer),
+        _ => None,
+    });
+    for id in written {
+        if map
+            .get(&id)
+            .is_some_and(|entry| held_by_reader(&entry.slice))
+        {
+            return Err(ContractError::InvalidArgument(
+                "submit: buffer is being read back".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// 読み戻しが領域の写しを持っているか。
+fn held_by_reader(slice: &Arc<CudaSlice<u8>>) -> bool {
+    Arc::strong_count(slice) > 1
 }
 
 /// 記録した用途が操作の役割を満たすかを範囲より先に照らし、通れば `[start, end)` を返す純粋関数。
@@ -4341,7 +4395,6 @@ fn discard_panic(payload: Box<dyn std::any::Any + Send>) {
 }
 
 /// 読み戻しが待つ投入の通し番号。直近の投入が未完了のときだけその番号を返し、無い・完了・失敗は `None`。
-#[cfg_attr(not(test), allow(dead_code))]
 fn wait_target(
     last_submission: Option<u64>,
     state_of: impl Fn(u64) -> CompletionState,
@@ -4370,6 +4423,23 @@ fn run_callbacks<C: FnOnce(CompletionState)>(
     let mut first_panic = None;
     for (callback, state) in ready {
         if let Err(payload) = catch_unwind(AssertUnwindSafe(|| callback(state))) {
+            if first_panic.is_none() {
+                first_panic = Some(payload);
+            } else {
+                discard_panic(payload);
+            }
+        }
+    }
+    first_panic
+}
+
+/// 配達する読み戻しの callback を全部呼ぶ。panic の扱いは `run_callbacks` と同じ。
+fn run_readbacks(
+    ready: Vec<(ReadbackCallback, Result<Vec<u8>, ContractError>)>,
+) -> Option<Box<dyn std::any::Any + Send>> {
+    let mut first_panic = None;
+    for (callback, value) in ready {
+        if let Err(payload) = catch_unwind(AssertUnwindSafe(|| callback(value))) {
             if first_panic.is_none() {
                 first_panic = Some(payload);
             } else {
@@ -4810,7 +4880,8 @@ impl CudaDevice {
                 staging.fill(&bytes);
                 inflight.stagings.push(staging);
                 let staging = inflight.stagings.last().expect("pushed just above");
-                self.enqueue_resolve_chunk(&inflight.stream, &mut entry.slice, from, staging)?;
+                let slice = unshared_slice(&mut entry.slice, "submit")?;
+                self.enqueue_resolve_chunk(&inflight.stream, slice, from, staging)?;
             }
         }
         Ok(())
@@ -4988,6 +5059,7 @@ impl CudaDevice {
         jobs: &[TransferJob],
     ) -> Result<SubmitToken, ContractError> {
         let map = &mut buffers.map;
+        check_writes_unshared(map, jobs)?;
         let mut launches = self.prepare_launches(map, jobs)?;
         let mut staged = Vec::new();
         let mut resolves = Vec::new();
@@ -5047,8 +5119,7 @@ impl CudaDevice {
                         .slice
                         .try_slice(src_range.0..src_range.1)
                         .ok_or_else(unknown)?;
-                    let mut target = dst_entry
-                        .slice
+                    let mut target = unshared_slice(&mut dst_entry.slice, "submit")?
                         .try_slice_mut(dst_range.0..dst_range.1)
                         .ok_or_else(unknown)?;
                     guard_memory_panic("memcpy_dtod", || {
@@ -5061,8 +5132,7 @@ impl CudaDevice {
                 }
                 TransferJob::Clear { buffer, range } => {
                     let entry = map.get_mut(&buffer).ok_or_else(unknown)?;
-                    let mut target = entry
-                        .slice
+                    let mut target = unshared_slice(&mut entry.slice, "submit")?
                         .try_slice_mut(range.0..range.1)
                         .ok_or_else(unknown)?;
                     guard_memory_panic("memset_zeros", || {
@@ -5366,6 +5436,7 @@ impl CudaDevice {
             let left = transfer_left(&buffers);
             let finished = buffers.pending.take_ready(|sequence, item| {
                 release_step(item.to, subs.is_unfinished(sequence), left) != ReleaseStep::Hold
+                    && !held_by_reader(&item.entry.slice)
             });
             self.held.store(buffers.pending.len(), Ordering::Release);
             finished
@@ -5374,7 +5445,11 @@ impl CudaDevice {
         for item in finished {
             match item.to {
                 ReleaseTo::Pool => self.retire_entry(item.entry),
-                ReleaseTo::Native => self.release_slice(item.entry.slice),
+                ReleaseTo::Native => {
+                    if let Some(slice) = owned_slice(item.entry.slice) {
+                        self.release_slice(slice);
+                    }
+                }
             }
         }
     }
@@ -5387,6 +5462,9 @@ impl CudaDevice {
         let BufferEntry {
             slice, slot, usage, ..
         } = entry;
+        let Some(slice) = owned_slice(slice) else {
+            return;
+        };
         let byte_len = slice.len() as u64;
         let key = (byte_len, usage.bits());
         let rejected = catch_unwind(AssertUnwindSafe(|| {
@@ -5462,12 +5540,35 @@ impl CudaDevice {
                     self.held.store(buffers.pending.len(), Ordering::Release);
                     None
                 }
-                ReleaseStep::Retire | ReleaseStep::Release => Some(entry),
+                ReleaseStep::Retire | ReleaseStep::Release => {
+                    self.hold_while_read(&mut buffers, entry, ReleaseTo::Native)
+                }
             }
         };
-        if let Some(entry) = release {
-            self.release_slice(entry.slice);
+        if let Some(entry) = release
+            && let Some(slice) = owned_slice(entry.slice)
+        {
+            self.release_slice(slice);
         }
+    }
+
+    /// 手放せる項目を、読み戻しが領域の写しを持っている間だけ保留の列へ回す。手放してよければそのまま返す。
+    ///
+    /// 保留の通し番号は最後に使った投入（無ければ 0。0 は払い出さないので完了済みと同じ扱い）。写しが外れた後の回収の点で手放す。
+    /// 呼ぶ側がバッファの表の錠を持つ。
+    fn hold_while_read(
+        &self,
+        buffers: &mut Buffers,
+        entry: BufferEntry,
+        to: ReleaseTo,
+    ) -> Option<BufferEntry> {
+        if !held_by_reader(&entry.slice) {
+            return Some(entry);
+        }
+        let sequence = entry.last_submission.unwrap_or(0);
+        buffers.pending.push(sequence, Held { entry, to });
+        self.held.store(buffers.pending.len(), Ordering::Release);
+        None
     }
 
     /// 表と一覧から外したバッファを GPU に返す。錠を持たずに呼ぶ。`retire_entry`・`settle_pool`・`allocate` と、
@@ -5643,13 +5744,33 @@ impl CudaDevice {
     }
 
     /// `drive_callbacks` の本体。最初の panic の中身を再送出せずに返す。
+    ///
+    /// 終端になった登録済みの callback に加え、待つ投入が終端になった読み戻しも配達する。読み戻しの転送は錠の外で行う。
     fn drive_callbacks_catching(&self) -> Option<Box<dyn std::any::Any + Send>> {
         // ロストへ移した後の通知と古い世代の callback を、終端になった callback より先に呼ぶ（模擬のロストと同じ順）。
         let early_panic = self.deliver_lost();
-        let (judged, ready) = {
-            let (_buffers, mut subs) = self.lock_observed();
+        let (judged, ready, due) = {
+            let (buffers, mut subs) = self.lock_observed();
             let judged = self.current_generation();
-            (judged, subs.take_ready(judged, |e| self.classify_event(e)))
+            let ready = subs.take_ready(judged, |e| self.classify_event(e));
+            let due: Vec<DueReadback<'_>> = subs
+                .take_due_readbacks(judged, |e| self.classify_event(e))
+                .into_iter()
+                .map(|(wait, judgement)| {
+                    let mark = ReadbackMark::adopt(&self.readback, wait.buffer_id);
+                    let source = match judgement {
+                        ReadbackJudgement::Ready => readback_source(&buffers, &wait),
+                        _ => Ok(None),
+                    };
+                    DueReadback {
+                        wait,
+                        judgement,
+                        source,
+                        mark,
+                    }
+                })
+                .collect();
+            (judged, ready, due)
         };
         // 回収と取り出しの中で移した場合も含めるため、錠を放した後にもう一度配る。
         let lost_panic = first_panic_of(early_panic, self.deliver_lost());
@@ -5663,7 +5784,58 @@ impl CudaDevice {
                 (deliver, state)
             })
             .collect();
-        first_panic_of(lost_panic, run_callbacks(ready))
+        let callback_panic = first_panic_of(lost_panic, run_callbacks(ready));
+        first_panic_of(callback_panic, self.deliver_readbacks(judged, due))
+    }
+
+    /// 取り出した読み戻しの値を決めて callback に渡す。錠を持たずに呼ぶ。
+    ///
+    /// 呼ぶ直前に世代を読み直し、`judged` より進んでいれば読まずに `DeviceLost`。印は値を決めた後に外す
+    /// （領域の写しを先に落とす）。
+    fn deliver_readbacks(
+        &self,
+        judged: u64,
+        due: Vec<DueReadback<'_>>,
+    ) -> Option<Box<dyn std::any::Any + Send>> {
+        let mut ready = Vec::with_capacity(due.len());
+        for item in due {
+            let DueReadback {
+                wait,
+                judgement,
+                source,
+                mark,
+            } = item;
+            let ReadbackWait { out, callback, .. } = wait;
+            let current = self.current_generation();
+            let value = if current > judged {
+                Err(ContractError::DeviceLost {
+                    generation: current,
+                })
+            } else {
+                match judgement {
+                    ReadbackJudgement::Ready => match source {
+                        Ok(Some((slice, start, end))) => {
+                            let value = self.transfer_into(&slice, start, end, out);
+                            drop(slice);
+                            value
+                        }
+                        Ok(None) => Ok(out),
+                        Err(e) => Err(e),
+                    },
+                    ReadbackJudgement::Failed => Err(ContractError::BackendFailure {
+                        op: "download_async",
+                        backend: BACKEND,
+                        detail: "the submission the read-back waited for failed".into(),
+                    }),
+                    ReadbackJudgement::Lost => Err(ContractError::DeviceLost {
+                        generation: current,
+                    }),
+                }
+            };
+            drop(mark);
+            ready.push((callback, value));
+        }
+        run_readbacks(ready)
     }
 
     /// バッファの表のロックを取る。poison されていても中身を使う。
@@ -5717,19 +5889,18 @@ impl CudaDevice {
         access_range(op, role, entry.usage, entry.slice.len() as u64, offset, len)
     }
 
-    /// バッファの範囲を host へ読む。同期まで同じ関数の中で終える。未通知のロストは呼ぶ側が配る。
+    /// 読み戻しの検査と結果の領域の確保。呼ぶ側がバッファの表の錠を持つ。
     ///
-    /// 転送を積む呼び出しか最初の同期が失敗または panic したら `confirm_transfer` で待ち直し、最初の失敗を返す。
-    /// 待ち直しでも終わりを確かめられなければ、書き込み先を解放しない。
-    fn read(
+    /// 順は、範囲（別 device・世代・表・用途・範囲）、解決の待ち、結果の領域の確保（確保できなければ `AllocationFailed`）。
+    /// 範囲が空でなければ、転送に使う領域の写しを返す。
+    fn begin_read(
         &self,
         op: &'static str,
+        buffers: &Buffers,
         src: &BufferHandle,
         offset: u64,
         len: u64,
-    ) -> Result<Vec<u8>, ContractError> {
-        self.check_not_lost()?;
-        let buffers = self.lock();
+    ) -> Result<ReadStart, ContractError> {
         let (start, end) = self.range(
             op,
             UsageRole::ReadbackSource,
@@ -5739,8 +5910,6 @@ impl CudaDevice {
             len,
         )?;
         buffers.resolves.check_host_access(src.__backend_id())?;
-        // 表の錠より後に宣言するので、戻るときは表の錠より先に印が外れる。
-        let _mark = ReadbackMark::new(&self.readback, src.__backend_id());
         // 確保できなければ abort せず `AllocationFailed` で返す。
         let mut out: Vec<u8> = Vec::new();
         out.try_reserve_exact(end - start)
@@ -5748,14 +5917,34 @@ impl CudaDevice {
                 requested_bytes: len,
             })?;
         out.resize(end - start, 0);
-        if out.is_empty() {
-            return Ok(out);
-        }
-        let slice = &buffers
-            .map
-            .get(&src.__backend_id())
-            .ok_or_else(|| ContractError::InvalidArgument("unknown buffer handle".into()))?
-            .slice;
+        let slice = if out.is_empty() {
+            None
+        } else {
+            let entry = buffers
+                .map
+                .get(&src.__backend_id())
+                .ok_or_else(|| ContractError::InvalidArgument("unknown buffer handle".into()))?;
+            Some(Arc::clone(&entry.slice))
+        };
+        Ok(ReadStart {
+            start,
+            end,
+            out,
+            slice,
+        })
+    }
+
+    /// 領域の `[start, end)` を `out` へ写して stream を同期する。表の錠を持たずに呼ぶ。未通知のロストは呼ぶ側が配る。
+    ///
+    /// 転送を積む呼び出しか最初の同期が失敗または panic したら `confirm_transfer` で待ち直し、最初の失敗を返す。
+    /// 待ち直しでも終わりを確かめられなければ、書き込み先を解放しない。
+    fn transfer_into(
+        &self,
+        slice: &CudaSlice<u8>,
+        start: usize,
+        end: usize,
+        mut out: Vec<u8>,
+    ) -> Result<Vec<u8>, ContractError> {
         let copied = transfer_flow(
             "memcpy_dtoh",
             || {
@@ -5775,6 +5964,154 @@ impl CudaDevice {
         );
         finish_transfer(copied, out)
     }
+
+    /// バッファの範囲を host へ読む。同期まで同じ関数の中で終える。未通知のロストは呼ぶ側が配る。
+    ///
+    /// 検査と読み戻しの印は表の錠の中で済ませ、錠を放してから転送と同期を行う。領域の写しは印より先に落とす。
+    #[cfg(any(test, feature = "native-blocking-wait"))]
+    fn read(
+        &self,
+        op: &'static str,
+        src: &BufferHandle,
+        offset: u64,
+        len: u64,
+    ) -> Result<Vec<u8>, ContractError> {
+        self.check_not_lost()?;
+        let (started, mark) = {
+            let buffers = self.lock();
+            let started = self.begin_read(op, &buffers, src, offset, len)?;
+            (
+                started,
+                ReadbackMark::new(&self.readback, src.__backend_id()),
+            )
+        };
+        self.finish_read(started, mark)
+    }
+
+    /// 検査を終えた読み戻しの転送を行い、領域の写しを落としてから印を外す。表の錠を持たずに呼ぶ。
+    fn finish_read(
+        &self,
+        started: ReadStart,
+        mark: ReadbackMark<'_>,
+    ) -> Result<Vec<u8>, ContractError> {
+        let ReadStart {
+            start,
+            end,
+            out,
+            slice,
+        } = started;
+        let result = match &slice {
+            Some(slice) => self.transfer_into(slice, start, end, out),
+            None => Ok(out),
+        };
+        drop(slice);
+        drop(mark);
+        result
+    }
+
+    /// `download_async` の呼び出しの時点の検査。その場で読むなら読む元と印を、待つなら登録して `Registered` を返す。
+    ///
+    /// 検査・待つ投入の判定・登録は、バッファの表 → 投入済みの表の錠の中で 1 回に行う。登録するときは印を 1 つ足す。
+    /// 待つ投入が無い・完了・失敗で終端のときは、登録せずにその場で読む。
+    fn begin_async_read(
+        &self,
+        src: &BufferHandle,
+        offset: u64,
+        len: u64,
+        callback: &mut Option<ReadbackCallback>,
+    ) -> Result<AsyncStart<'_>, ContractError> {
+        // 世代はロストの照らしの前に読み、照らしが通れば登録にその値を使う。
+        let generation = self.current_generation();
+        self.check_not_lost()?;
+        let (buffers, mut subs) = self.lock_observed();
+        let started = self.begin_read("download_async", &buffers, src, offset, len)?;
+        let id = src.__backend_id();
+        let last = buffers.map.get(&id).and_then(|entry| entry.last_submission);
+        let target = wait_target(last, |sequence| {
+            subs.state_of(sequence, |e| self.classify_event(e))
+        });
+        match (target, callback.take()) {
+            (Some(wait_sequence), Some(callback)) => {
+                let ReadStart { out, slice, .. } = started;
+                drop(slice);
+                self.readback
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .enter(id);
+                subs.register_readback(ReadbackWait {
+                    buffer_id: id,
+                    buffer_generation: src.__backend_generation(),
+                    device_generation: generation,
+                    src_offset: offset,
+                    byte_len: len,
+                    wait_sequence,
+                    out,
+                    callback,
+                });
+                Ok(AsyncStart::Registered)
+            }
+            (_, taken) => {
+                *callback = taken;
+                let mark = ReadbackMark::new(&self.readback, id);
+                Ok(AsyncStart::Now { started, mark })
+            }
+        }
+    }
+}
+
+/// `begin_async_read` の結果。
+enum AsyncStart<'a> {
+    /// 配達を待つ読み戻しとして登録した。callback は呼ばない。
+    Registered,
+    /// 待つ投入が無いので、その場で読む。
+    Now {
+        started: ReadStart,
+        mark: ReadbackMark<'a>,
+    },
+}
+
+/// 配達で読む元。領域の写しと `[start, end)`。
+type ReadSource = (Arc<CudaSlice<u8>>, usize, usize);
+
+/// 配達の時点になった読み戻し 1 件。判定・読む元・印を持つ。
+struct DueReadback<'a> {
+    wait: ReadbackWait,
+    judgement: ReadbackJudgement,
+    /// `Ready` のときの読む元（領域の写しと範囲）。範囲が空なら `None`。照らしに外れたら拒否の値。
+    source: Result<Option<ReadSource>, ContractError>,
+    mark: ReadbackMark<'a>,
+}
+
+/// 配達の時点で、登録した読み戻しの読む元を表から引き直す。呼ぶ側がバッファの表の錠を持つ。
+///
+/// 表に無い・世代が違うバッファと、範囲・用途・解決の待ちの照らしに外れる場合は `InvalidArgument` などの拒否の値。
+fn readback_source(
+    buffers: &Buffers,
+    wait: &ReadbackWait,
+) -> Result<Option<ReadSource>, ContractError> {
+    let entry = buffers
+        .map
+        .get(&wait.buffer_id)
+        .filter(|entry| entry.generation == wait.buffer_generation)
+        .ok_or_else(|| ContractError::InvalidArgument("unknown buffer handle".into()))?;
+    let (start, end) = access_range(
+        "download_async",
+        UsageRole::ReadbackSource,
+        entry.usage,
+        entry.slice.len() as u64,
+        wait.src_offset,
+        wait.byte_len,
+    )?;
+    buffers.resolves.check_host_access(wait.buffer_id)?;
+    Ok((end > start).then(|| (Arc::clone(&entry.slice), start, end)))
+}
+
+/// `begin_read` の結果。結果の領域と、範囲が空でないときの領域の写し。
+struct ReadStart {
+    start: usize,
+    end: usize,
+    out: Vec<u8>,
+    slice: Option<Arc<CudaSlice<u8>>>,
 }
 
 impl Capabilities for CudaDevice {
@@ -6067,6 +6404,7 @@ impl MemoryOps for CudaDevice {
         let len = usize::try_from(byte_len)
             .map_err(|_| ContractError::InvalidArgument("length exceeds usize".into()))?;
         self.release_finished();
+        self.drive_callbacks();
         self.settle_pool();
         self.check_not_lost()?;
         // id は確保の前に払い出す。尽きたときに device のメモリを確保しない。
@@ -6116,7 +6454,7 @@ impl MemoryOps for CudaDevice {
         self.lock().map.insert(
             id,
             BufferEntry {
-                slice,
+                slice: Arc::new(slice),
                 slot,
                 usage,
                 generation,
@@ -6165,11 +6503,14 @@ impl MemoryOps for CudaDevice {
         if bytes.is_empty() {
             return Ok(());
         }
-        let slice = &mut buffers
-            .map
-            .get_mut(&dst.__backend_id())
-            .ok_or_else(|| ContractError::InvalidArgument("unknown buffer handle".into()))?
-            .slice;
+        let slice = unshared_slice(
+            &mut buffers
+                .map
+                .get_mut(&dst.__backend_id())
+                .ok_or_else(|| ContractError::InvalidArgument("unknown buffer handle".into()))?
+                .slice,
+            "upload",
+        )?;
         upload_in_chunks(
             bytes,
             UploadStaging::with_capacity,
@@ -6190,6 +6531,13 @@ impl MemoryOps for CudaDevice {
         self.read("download_blocking", src, src_offset, byte_len)
     }
 
+    /// 呼び出しは待たずに戻る。
+    ///
+    /// ロスト済み・検査に外れる・結果の領域を確保できない場合と、待つ投入が無い（最後に使った投入が無い・完了・失敗で終端）場合は、
+    /// この呼び出しの中で callback を 1 回呼ぶ。最後に使った投入が未完了なら登録して戻り、`submit`・`submit_many`・`poll`・
+    /// `poll_ex`・`on_complete`・`allocate`・`wait_blocking`（feature `native-blocking-wait` の下）のどれかの中で、
+    /// 投入の終端が分かった時にその呼び出しを行ったスレッドで呼ぶ。待つ間、そのバッファを使う `upload`・`submit`・`submit_many` は
+    /// `InvalidArgument` で拒まれ、ほかの読み戻しは拒まれない。callback は錠を持たずに呼ぶ。
     fn download_async(
         &self,
         src: &BufferHandle,
@@ -6197,11 +6545,17 @@ impl MemoryOps for CudaDevice {
         byte_len: u64,
         callback: Box<dyn FnOnce(Result<Vec<u8>, ContractError>) + Send>,
     ) {
-        // ロックは `read` の中で離れているので、コールバックはロックの外で呼ばれる。
-        let result = self.read("download_async", src, src_offset, byte_len);
+        let mut callback = Some(callback);
+        let result = match self.begin_async_read(src, src_offset, byte_len, &mut callback) {
+            Ok(AsyncStart::Registered) => None,
+            Ok(AsyncStart::Now { started, mark }) => Some(self.finish_read(started, mark)),
+            Err(e) => Some(Err(e)),
+        };
         // ロストの通知と古い世代の完了の callback が panic しても、コールバックに結果を渡してから最初の panic を再送出する。
         let lost_panic = self.deliver_lost();
-        let own_panic = catch_unwind(AssertUnwindSafe(|| callback(result))).err();
+        let own_panic = result.zip(callback).and_then(|(result, callback)| {
+            catch_unwind(AssertUnwindSafe(|| callback(result))).err()
+        });
         if let Some(payload) = first_panic_of(lost_panic, own_panic) {
             std::panic::resume_unwind(payload);
         }
@@ -6230,7 +6584,7 @@ impl MemoryOps for CudaDevice {
                 return;
             };
             buffers.resolves.release(buffer.__backend_id());
-            match entry.last_submission {
+            let released = match entry.last_submission {
                 // 番号を持つ投入が使っていないバッファは、投入済みの表に触らない。
                 None => Some(entry),
                 Some(sequence) => {
@@ -6248,7 +6602,8 @@ impl MemoryOps for CudaDevice {
                     self.held.store(buffers.pending.len(), Ordering::Release);
                     released.map(|held| held.entry)
                 }
-            }
+            };
+            released.and_then(|entry| self.hold_while_read(&mut buffers, entry, ReleaseTo::Pool))
         };
         if let Some(entry) = release {
             self.retire_entry(entry);
@@ -6615,7 +6970,7 @@ impl CommandQueue for CudaDevice {
     }
     /// 終端の状態で `callback` をちょうど 1 回呼ぶ。待たない。
     ///
-    /// 終端ならこの呼び出しの中で呼ぶ。未完了なら登録して戻り、`submit`・`submit_many`・`poll`・`poll_ex`・`on_complete`・
+    /// 終端ならこの呼び出しの中で呼ぶ。未完了なら登録して戻り、`submit`・`submit_many`・`poll`・`poll_ex`・`on_complete`・`allocate`・
     /// `wait_blocking`（feature `native-blocking-wait` の下）のどれかの中で終端と分かった時に、その呼び出しを行ったスレッドで呼ぶ。
     fn on_complete(&self, token: SubmitToken, callback: Box<dyn FnOnce(CompletionState) + Send>) {
         let _deliver = self.lost_delivery();
@@ -10939,8 +11294,9 @@ mod readback_wait_device_tests {
     }
 
     // MEM-123
-    /// `download_blocking` の待ちの間に、同じバッファへの別の `download_blocking` と `download_async` は拒まれず、門を開けるまで戻らない。
-    /// 門を開けると 3 つとも同じ値を返し、印は 0 になる。
+    /// `download_blocking` の待ちの間に、同じバッファへの別の `download_blocking` と `download_async` は拒まれない。
+    /// `download_blocking` は門を開けるまで戻らず、`download_async` は登録して戻り、門を開けても `wait_blocking` の中で
+    /// 1 回だけ同じ値を受け取る。印は配達の後に 0 になる。
     #[test]
     #[ignore = "requires a CUDA device"]
     fn other_read_backs_of_a_buffer_under_download_blocking_are_not_rejected() {
@@ -10993,7 +11349,11 @@ mod readback_wait_device_tests {
                 std::thread::sleep(Duration::from_millis(20));
                 assert!(!reader.is_finished());
                 assert!(!second.is_finished(), "the second read returned early");
-                assert!(!third.is_finished(), "the third read returned early");
+                third.join().expect("third");
+                assert!(
+                    receiver.try_recv().is_err(),
+                    "the registered read was called before the gate opened"
+                );
                 assert!(
                     started.elapsed() < GATE_EXPIRY / 2,
                     "the added reads were called too late"
@@ -11002,16 +11362,125 @@ mod readback_wait_device_tests {
                 let expected = Ok(bytes_of(&[5, 6, 7, 8]));
                 assert_eq!(reader.join().expect("reader"), expected);
                 assert_eq!(second.join().expect("second"), expected);
-                third.join().expect("third");
             });
+            assert!(
+                receiver.try_recv().is_err(),
+                "the registered read was called outside the driving points"
+            );
+            assert_eq!(d.wait_blocking(token, None), Ok(()));
             assert_eq!(
                 receiver.recv_timeout(LIMIT).expect("async result"),
                 Ok(bytes_of(&[5, 6, 7, 8]))
             );
+            assert!(receiver.try_recv().is_err(), "the read was called twice");
             assert_eq!(d.test_readback_marks(&x), 0);
-            assert_eq!(d.wait_blocking(token, None), Ok(()));
             d.free(x);
             d.free(z);
+        });
+    }
+
+    // MEM-123
+    /// `download_blocking` の最中に `free` したバッファは保留に回り、読み戻しは解放前の内容を返す。読み戻しが終わった後の回収で保留が 0 になる。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn freeing_a_buffer_under_download_blocking_holds_it_until_the_read_ends() {
+        within(|| {
+            let d = device();
+            let p = pipeline(&d);
+            let w = words(&d, &[1, 2, 3, 4]);
+            let x = words(&d, &[0; 4]);
+            let z = words(&d, &[5, 6, 7, 8]);
+            let mut fill = d.create_encoder();
+            record_copy(&d, &mut fill, &p, &x, &z);
+            let started = Instant::now();
+            assert_eq!(d.arm_gate(), Ok(()));
+            let token = d.submit(fill, &[]).expect("submit");
+            // 読み手のスレッドが借りる別名。`free` には元のハンドルを渡す。
+            let alias = BufferHandle::__backend_new(
+                w.__backend_generation(),
+                w.__backend_id(),
+                w.__backend_device_id(),
+                w.size(),
+                w.usage(),
+            );
+            std::thread::scope(|s| {
+                let reader = s.spawn(|| d.download_blocking(&alias, 0, 16));
+                while d.test_readback_marks(&w) != 1 {
+                    assert!(!reader.is_finished(), "the read ended before the window");
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                assert!(
+                    started.elapsed() < GATE_EXPIRY / 2,
+                    "the window was reached too late"
+                );
+                d.free(w);
+                assert_eq!(d.pending_release_count(), Some(1));
+                assert!(!reader.is_finished());
+                assert_eq!(d.open_gate(), Ok(()));
+                assert_eq!(reader.join().expect("reader"), Ok(bytes_of(&[1, 2, 3, 4])));
+            });
+            assert_eq!(d.wait_blocking(token, None), Ok(()));
+            d.poll(token);
+            assert_eq!(d.pending_release_count(), Some(0));
+            d.free(x);
+            d.free(z);
+        });
+    }
+
+    // MEM-123
+    /// `download_blocking` の最中でも、`poll`・ほかのバッファの `free`・記録先の作成と記録・ほかのバッファの `download_async` は、
+    /// 読み戻しの終わりを待たずに戻る。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn other_operations_do_not_wait_for_a_download_blocking_in_progress() {
+        within(|| {
+            let d = device();
+            let p = pipeline(&d);
+            let x = words(&d, &[0; 4]);
+            let z = words(&d, &[5, 6, 7, 8]);
+            let other = words(&d, &[9; 4]);
+            let spare = words(&d, &[1; 4]);
+            let mut fill = d.create_encoder();
+            record_copy(&d, &mut fill, &p, &x, &z);
+            let started = Instant::now();
+            assert_eq!(d.arm_gate(), Ok(()));
+            let token = d.submit(fill, &[]).expect("submit");
+            let (sender, receiver) = mpsc::channel();
+            std::thread::scope(|s| {
+                let reader = s.spawn(|| d.download_blocking(&x, 0, 16));
+                while d.test_readback_marks(&x) != 1 {
+                    assert!(!reader.is_finished(), "the read ended before the window");
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                let _ = d.poll(token);
+                d.free(spare);
+                let mut encoder = d.create_encoder();
+                d.clear_buffer(&mut encoder, &other, 0, 16).expect("clear");
+                // `z` を最後に使った投入が門で止まっているので、登録して戻る。
+                d.download_async(
+                    &z,
+                    0,
+                    16,
+                    Box::new(move |r| {
+                        let _ = sender.send(r);
+                    }),
+                );
+                assert!(
+                    started.elapsed() < GATE_EXPIRY / 2,
+                    "the operations waited for the read"
+                );
+                assert!(!reader.is_finished());
+                assert_eq!(d.open_gate(), Ok(()));
+                assert_eq!(reader.join().expect("reader"), Ok(bytes_of(&[5, 6, 7, 8])));
+            });
+            assert_eq!(d.wait_blocking(token, None), Ok(()));
+            assert_eq!(
+                receiver.recv_timeout(LIMIT).expect("async result"),
+                Ok(bytes_of(&[5, 6, 7, 8]))
+            );
+            d.free(x);
+            d.free(z);
+            d.free(other);
         });
     }
 }
