@@ -2795,12 +2795,17 @@ struct PendingRead<T> {
 #[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
 struct PendingReads<T> {
     items: Vec<PendingRead<T>>,
+    /// 外したが内容をまだ読み出していない項目のバッファ。`is_waiting` に数える。
+    delivering: Vec<u64>,
 }
 
 #[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
 impl<T> PendingReads<T> {
     fn new() -> Self {
-        Self { items: Vec::new() }
+        Self {
+            items: Vec::new(),
+            delivering: Vec::new(),
+        }
     }
 
     /// 登録の時点で決まる項目は積まずに `(item, 結果)` で返す。待ち続ける項目だけを末尾へ積んで `None` を返す。
@@ -2874,7 +2879,21 @@ impl<T> PendingReads<T> {
 
     /// そのバッファの項目が 1 つでもあるか。
     fn is_waiting(&self, buffer: u64) -> bool {
-        self.items.iter().any(|read| read.buffer == buffer)
+        self.delivering.contains(&buffer) || self.items.iter().any(|read| read.buffer == buffer)
+    }
+
+    /// 外した項目の内容を読み出し終えるまで、そのバッファを待ちとして数える。
+    fn hold_delivering(&mut self, buffers: impl IntoIterator<Item = u64>) {
+        self.delivering.extend(buffers);
+    }
+
+    /// `hold_delivering` で数えた分を 1 件ずつ戻す。
+    fn release_delivering(&mut self, buffers: impl IntoIterator<Item = u64>) {
+        for buffer in buffers {
+            if let Some(i) = self.delivering.iter().position(|b| *b == buffer) {
+                self.delivering.swap_remove(i);
+            }
+        }
     }
 
     /// 積んである件数。
@@ -20708,6 +20727,17 @@ mod imp {
             request: ReadRequest,
             outcome: ReadOutcome<Option<String>>,
         ) {
+            let (callback, result) = self.resolve_read(buffer, request, outcome);
+            callback(result);
+        }
+
+        /// 配達する結果を決める。`Read` のときは、ここで内容を読み出す（callback は呼ばない）。
+        fn resolve_read(
+            &self,
+            buffer: u64,
+            request: ReadRequest,
+            outcome: ReadOutcome<Option<String>>,
+        ) -> (ReadCallback, Result<Vec<u8>, ContractError>) {
             let ReadRequest {
                 buffer_generation,
                 size,
@@ -20742,7 +20772,7 @@ mod imp {
                     }
                 }
             };
-            callback(result);
+            (callback, result)
         }
 
         /// 待っている投入が終わった読み戻しを、呼んだスレッドで 1 回ずつ配達する。
@@ -20758,9 +20788,17 @@ mod imp {
                 let mut reads = self.lock_reads();
                 let subs = self.lock_submissions();
                 let current = self.current_generation();
-                reads.take_settled(current, |sequence| {
+                let settled = reads.take_settled(current, |sequence| {
                     subs.waited_state(sequence, |group| self.group_state_settled(group))
-                })
+                });
+                // 内容を読み出すまで、upload が通らないようにする。
+                reads.hold_delivering(
+                    settled
+                        .iter()
+                        .filter(|(_, _, o)| matches!(o, ReadOutcome::Read))
+                        .map(|(b, _, _)| *b),
+                );
+                settled
             };
             if let Some(payload) = self.deliver_all(settled) {
                 std::panic::resume_unwind(payload);
@@ -20773,11 +20811,21 @@ mod imp {
             &self,
             items: Vec<(u64, ReadRequest, ReadOutcome<Option<String>>)>,
         ) -> Option<Box<dyn std::any::Any + Send>> {
+            // 先に全件の内容を読み出す。callback の中の upload が後続の内容を変えない。
+            let held: Vec<u64> = items
+                .iter()
+                .filter(|(_, _, o)| matches!(o, ReadOutcome::Read))
+                .map(|(b, _, _)| *b)
+                .collect();
+            let resolved: Vec<_> = items
+                .into_iter()
+                .map(|(buffer, request, outcome)| self.resolve_read(buffer, request, outcome))
+                .collect();
+            self.lock_reads().release_delivering(held);
             let mut first_panic = None;
-            for (buffer, request, outcome) in items {
-                let delivered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    self.deliver_read(buffer, request, outcome)
-                }));
+            for (callback, result) in resolved {
+                let delivered =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| callback(result)));
                 if let Err(payload) = delivered {
                     if first_panic.is_none() {
                         first_panic = Some(payload);
@@ -20822,9 +20870,17 @@ mod imp {
                 let mut reads = self.lock_reads();
                 let subs = self.lock_submissions();
                 let current = self.current_generation();
-                reads.take_settled(current, |sequence| {
+                let settled = reads.take_settled(current, |sequence| {
                     subs.waited_state(sequence, |group| self.group_state_settled(group))
-                })
+                });
+                // 内容を読み出すまで、upload が通らないようにする。
+                reads.hold_delivering(
+                    settled
+                        .iter()
+                        .filter(|(_, _, o)| matches!(o, ReadOutcome::Read))
+                        .map(|(b, _, _)| *b),
+                );
+                settled
             };
             let rest = self.lock_reads().take_all();
             let mut items = settled;
@@ -40376,6 +40432,17 @@ mod pending_read_tests {
         assert!(list.cancel_buffer(1).is_empty());
         assert!(list.cancel_buffer(99).is_empty());
         assert_eq!(list.len(), 1);
+    }
+
+    #[test]
+    fn delivering_buffer_stays_waiting_until_released() {
+        let mut list: PendingReads<&str> = PendingReads::new();
+        list.hold_delivering([7, 7]);
+        assert!(list.is_waiting(7));
+        list.release_delivering([7]);
+        assert!(list.is_waiting(7));
+        list.release_delivering([7]);
+        assert!(!list.is_waiting(7));
     }
 
     #[test]
