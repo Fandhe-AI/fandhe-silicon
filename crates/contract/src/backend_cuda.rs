@@ -180,8 +180,9 @@ use fandhe_silicon_core::feature_key::{
     FEATURE_EXPERIMENTAL_COOPERATIVE_MATRIX, FEATURE_IMMEDIATES, FEATURE_MAPPABLE_PRIMARY_BUFFERS,
     FEATURE_POLYGON_MODE_LINE, FEATURE_POLYGON_MODE_POINT, FEATURE_SHADER_F16,
     FEATURE_SHADER_FLOAT32_ATOMIC, FEATURE_SUBGROUP, FEATURE_SUBGROUP_BARRIER,
-    FEATURE_VULKAN_EXTERNAL_MEMORY_DMA_BUF, FEATURE_VULKAN_EXTERNAL_MEMORY_FD,
-    FEATURE_VULKAN_EXTERNAL_MEMORY_WIN32, FEATURE_VULKAN_GOOGLE_DISPLAY_TIMING,
+    FEATURE_SUBGROUP_VERTEX, FEATURE_VULKAN_EXTERNAL_MEMORY_DMA_BUF,
+    FEATURE_VULKAN_EXTERNAL_MEMORY_FD, FEATURE_VULKAN_EXTERNAL_MEMORY_WIN32,
+    FEATURE_VULKAN_GOOGLE_DISPLAY_TIMING,
 };
 use fandhe_silicon_core::hash::sha256_u64;
 #[cfg(feature = "ext-interop")]
@@ -925,7 +926,7 @@ const VENDOR_TABLE_QUERY: CapabilityQuery = CapabilityQuery {
 
 /// CUDA の能力の表。行の無い鍵は `UNLISTED_FEATURE_QUERY` になる。
 /// `VendorTable` の行の `source` は `<資料の名前> <版>: <節>` の形で書く。
-static CUDA_FEATURE_TABLE: [FeatureRow<CudaRule>; 16] = [
+static CUDA_FEATURE_TABLE: [FeatureRow<CudaRule>; 17] = [
     FeatureRow {
         feature: FEATURE_EXPERIMENTAL_COOPERATIVE_MATRIX,
         rule: CudaRule::MinComputeCapability { major: 7, minor: 0 },
@@ -945,6 +946,11 @@ static CUDA_FEATURE_TABLE: [FeatureRow<CudaRule>; 16] = [
         feature: FEATURE_SUBGROUP_BARRIER,
         rule: CudaRule::MinComputeCapability { major: 7, minor: 0 },
         source: "CUDA C++ Programming Guide: Independent Thread Scheduling",
+    },
+    FeatureRow {
+        feature: FEATURE_SUBGROUP_VERTEX,
+        rule: CudaRule::MinComputeCapability { major: 5, minor: 0 },
+        source: "CUDA C++ Programming Guide: Warp Shuffle Functions",
     },
     FeatureRow {
         feature: FEATURE_SHADER_FLOAT32_ATOMIC,
@@ -23584,6 +23590,10 @@ mod vulkan_only_feature_tests {
                     CudaRule::MinComputeCapability { major: 7, minor: 0 }
                 ),
                 (
+                    FEATURE_SUBGROUP_VERTEX,
+                    CudaRule::MinComputeCapability { major: 5, minor: 0 }
+                ),
+                (
                     FEATURE_SHADER_FLOAT32_ATOMIC,
                     CudaRule::MinComputeCapability { major: 2, minor: 0 }
                 ),
@@ -25421,8 +25431,8 @@ mod raster_blend_feature_tests {
     // COVF-93・COVF-162・COVF-163・COVF-164・COVF-165
     #[test]
     fn the_five_rows_follow_the_existing_rows() {
-        assert_eq!(CUDA_FEATURE_TABLE.len(), 16);
-        let tail: Vec<FeatureId> = CUDA_FEATURE_TABLE[11..].iter().map(|r| r.feature).collect();
+        assert_eq!(CUDA_FEATURE_TABLE.len(), 17);
+        let tail: Vec<FeatureId> = CUDA_FEATURE_TABLE[12..].iter().map(|r| r.feature).collect();
         assert_eq!(tail, RASTER_BLEND_KEYS.to_vec());
     }
 }
@@ -26447,5 +26457,98 @@ mod readback_wait_tests {
         }
         assert!(t.take_all_readbacks().is_empty());
         assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+}
+
+/// `FEATURE_SUBGROUP_VERTEX` の行の、device に触らない試験（TASK-1135）。
+#[cfg(test)]
+mod subgroup_vertex_feature_tests {
+    use super::*;
+
+    fn snapshot(cc: (i32, i32), map: Option<bool>) -> CapabilitySnapshot {
+        CapabilitySnapshot {
+            compute_capability: cc,
+            can_map_host_memory: map,
+        }
+    }
+
+    const BELOW: [(i32, i32); 4] = [(1, 0), (5, 3), (7, 0), (7, 4)];
+    const ABOVE: [(i32, i32); 3] = [(7, 5), (9, 0), (99, 9)];
+    const MAPS: [Option<bool>; 3] = [None, Some(false), Some(true)];
+
+    /// 行はちょうど 1 つで、規則と資料の名前が `FEATURE_SUBGROUP` の行と等しい。
+    // COVF-35
+    #[test]
+    fn the_subgroup_vertex_key_has_one_row_equal_to_the_subgroup_row() {
+        let rows: Vec<_> = CUDA_FEATURE_TABLE
+            .iter()
+            .filter(|r| r.feature == FEATURE_SUBGROUP_VERTEX)
+            .collect();
+        assert_eq!(rows.len(), 1);
+        let base = CUDA_FEATURE_TABLE
+            .iter()
+            .find(|r| r.feature == FEATURE_SUBGROUP)
+            .expect("subgroup row");
+        assert_eq!(rows[0].rule, base.rule);
+        assert_eq!(rows[0].source, base.source);
+    }
+
+    /// 値は compute capability の床だけで決まり、ホストメモリの属性に依らない。
+    // COVF-30
+    #[test]
+    fn the_subgroup_vertex_value_follows_the_compute_capability() {
+        for map in MAPS {
+            for cc in BELOW {
+                assert_eq!(
+                    cuda_capability_of(&snapshot(cc, map), FEATURE_SUBGROUP_VERTEX),
+                    runtime_decided(false),
+                    "cc {cc:?} map {map:?}"
+                );
+            }
+            for cc in ABOVE {
+                assert_eq!(
+                    cuda_capability_of(&snapshot(cc, map), FEATURE_SUBGROUP_VERTEX),
+                    runtime_decided(true),
+                    "cc {cc:?} map {map:?}"
+                );
+            }
+        }
+    }
+
+    /// どの捕捉の値でも `FEATURE_SUBGROUP` の値と等しい。
+    // COVF-35
+    #[test]
+    fn the_subgroup_vertex_value_equals_the_subgroup_value_for_every_snapshot() {
+        for map in MAPS {
+            for cc in BELOW.into_iter().chain(ABOVE) {
+                let s = snapshot(cc, map);
+                assert_eq!(
+                    cuda_capability_of(&s, FEATURE_SUBGROUP_VERTEX),
+                    cuda_capability_of(&s, FEATURE_SUBGROUP),
+                    "cc {cc:?} map {map:?}"
+                );
+            }
+        }
+    }
+
+    /// probe の表に載せないので、probe が全部通っても `S2` のまま。
+    // COVF-35
+    #[test]
+    fn the_subgroup_vertex_key_is_not_registered_in_the_probe_table() {
+        let all = CudaProbeSnapshot::from_passed([true; CUDA_PROBE_TABLE.len()]);
+        let s = snapshot((7, 5), Some(true));
+        assert_eq!(
+            cuda_capability_with_probe(&s, Some(&all), FEATURE_SUBGROUP_VERTEX),
+            runtime_decided(true)
+        );
+        assert_eq!(
+            cuda_capability_with_probe(&s, Some(&all), FEATURE_SUBGROUP),
+            CUDA_PROBE_PASSED_QUERY
+        );
+        assert!(
+            CUDA_PROBE_TABLE
+                .iter()
+                .all(|r| r.feature != FEATURE_SUBGROUP_VERTEX)
+        );
     }
 }
