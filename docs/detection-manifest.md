@@ -1,0 +1,89 @@
+# 変異体の一覧（TASK-1085）の所在と現状の事実
+
+変異体の一覧の現状について、本リポのコードと公開テストから説明できる事実を記録する。
+記録の正は private spec 側にある（`docs/spec/05-tasks.md` の TASK-1085。ポインタのみ）。spec の本文・値・規則は転記しない（[spec-confidentiality](../.claude/rules/spec-confidentiality.md)）。
+
+親 Issue は #1454。
+
+## 一覧の型と JSON の書き出し・読み込み（1/6）
+
+### 所在
+
+| 物 | パス |
+| -- | ---- |
+| 一覧・要素・列挙・エラーの型、検査、読み込み、書き出し | `measure/crates/detect/src/manifest.rs` |
+
+この module はファイル・環境変数・時計を使わない。JSON の読み込みは `measure-perf` の `jsonread` を使う（外部 crate は使わない）。
+`route::Route`・`means_table` の経路の型とは別の独立した型を持つ。
+
+### 型
+
+| 型 | 値と JSON の識別子（`ALL` は宣言の順） |
+| -- | -------------------------------------- |
+| `ManifestRoute`（`ALL`・`as_str`・`from_str_id`） | `metal`・`vulkan`・`cuda`・`interop` |
+| `Classification`（`ALL`・`as_str`・`from_str_id`） | `valid`・`unknown`・`equivalent`・`harmless` |
+| `DeviationKind`（`as_str`・`from_str_id`） | `rebuilt-after-freeze` |
+
+### 一覧の JSON のキー
+
+JSON は object 1 つで、キーは次の 7 つ。未知のキーも欠けたキーも誤りになる。
+
+| キー | 型・形 |
+| ---- | ------ |
+| `schema` | 文字列。`[A-Za-z0-9._-]` の 1〜64 字 |
+| `inherited_from` | `null` または `schema` と同じ形の文字列 |
+| `target_commit` | 小文字 16 進 40 字 |
+| `files` | 配列。要素は `{"path","sha256"}`。`path` は `[A-Za-z0-9._/-]` の 1〜200 字で先頭が `/` でなく `..` の要素を含まない。`sha256` は小文字 16 進 64 字。`path` は重複しない |
+| `addendum_ref` | `null` または `schema` と同じ形の文字列 |
+| `observations` | 配列。要素は `[A-Za-z0-9_-]` の 1〜32 字の文字列。重複しない |
+| `entries` | 配列。要素は下の表の object。`id` は重複しない |
+
+`entries` の要素のキー（過不足があれば誤り）。
+
+| キー | 型・形 |
+| ---- | ------ |
+| `id` | `[A-Za-z0-9_-]` の 1〜32 字 |
+| `class` | `id` と同じ形 |
+| `route` | `metal`・`vulkan`・`cuda`・`interop` |
+| `feature` | `id` と同じ形 |
+| `classification` | `valid`・`unknown`・`equivalent`・`harmless` |
+| `diff_sha256` | 小文字 16 進 64 字 |
+| `detail_sha256` | 小文字 16 進 64 字 |
+| `review_recorded` | `true` または `false` |
+| `deviation` | `null` または `rebuilt-after-freeze` |
+
+### 正規の形
+
+`Manifest::render_json` は `validate` の後に次の形で書き出す。
+
+- キーの順は上の表の順
+- `files` は `path`、`observations` は文字列、`entries` は `id` の昇順（バイト順）
+- 1 行で、空白と末尾の改行を含まない
+- 文字列は検査を通った形だけなのでエスケープしない
+- `self` は変えない
+
+`parse` はキーの順・要素の順を問わず受け、書き出すと正規の形になる。
+
+### `Err` になる入力
+
+`parse` は `jsonread` の後に各 object で次の順に見る。未知のキーを欠けたキーより先に見て、欠けたキーは表の順に見る。最後に `validate` を通す。
+
+| `ManifestError` | 当たる入力 |
+| --------------- | ---------- |
+| `InvalidJson` | `jsonread` のどの失敗でも（8 MiB 超え・深すぎる入れ子・非 ASCII・重複キー・空・末尾の余り） |
+| `NotObject` | 頭が object でない |
+| `UnknownField` | 頭・`files` の要素・`entries` の要素に未知のキーがある |
+| `MissingField(キー)` | 欠けたキー |
+| `WrongType(キー)` | 型が違う（文字列の欄・`null` を許す欄・`review_recorded`・配列の欄・`observations` の要素・`files`/`entries` の要素が object でない） |
+| `InvalidValue(欄)` | 形が違う欄、未知の `route`・`classification`・`deviation` |
+| `DuplicateEntryId`・`DuplicateFilePath`・`DuplicateObservation` | 重複 |
+
+`validate` の順は、頭の欄（`schema`・`inherited_from`・`target_commit`・`addendum_ref`）、`files`（要素ごとに形、その後 `path` の重複）、`observations`（形、重複）、`entries`（入力の順に要素ごとに形、`id` の重複）で、最初の違反を返す。
+`Display` は固定の英語で、入力の値を含めない（欄の名前だけを出す）。
+
+### 確かめ方
+
+```text
+cargo test --manifest-path measure/Cargo.toml --locked -p measure-detect --lib manifest
+make measure-verify
+```

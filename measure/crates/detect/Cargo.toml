@@ -11,3 +11,5 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+# JSON の読み込みに使う、測定の crate への path 依存。向きは測定の crate どうし。
+measure-perf = { path = "../perf" }
