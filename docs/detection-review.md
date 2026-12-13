@@ -117,3 +117,80 @@ make measure-verify
 cargo test --manifest-path measure/Cargo.toml --locked -p measure-detect --lib review_check
 make measure-verify
 ```
+
+## 検査のコマンドと合成の記入例と見本の変異体の試験（3/4）
+
+### 所在
+
+| 物 | パス |
+| -- | ---- |
+| コマンド `detect-review` | `measure/crates/detect/src/bin/detect-review.rs` |
+| 公開のパスだけで見本を突き合わせる試験 | `measure/crates/detect/tests/review_samples.rs` |
+| コマンドを起動して出力と終了コードを見る試験 | `measure/crates/detect/tests/detect_review_cmd.rs` |
+| 合成の記録の記入例（`docs/detection-manifest.example.json` の 6 要素に 1 件ずつ） | `docs/detection-review.example.json` |
+
+### 使い方
+
+```text
+detect-review check <manifest> <review> --bounded-class <id> [--require-note <id>]...
+```
+
+- `--bounded-class` は必須で 1 回だけ。`--require-note` は 0 回以上で、同じ値の重複は誤用。どちらの値も `[A-Za-z0-9_-]` の 1〜32 字。
+- ファイルは通常のファイルで、大きさが `measure_perf::jsonread::MAX_BYTES` 以下のものだけ読む。書き込みはしない。
+- 引数の `<id>` は `review_check::check` の `CheckOptions` にそのまま渡す。
+
+### 判定の順
+
+1. 引数の形。違えば終了コード 2。
+2. 2 つのファイルの読み込み（位置引数の順）。読めなければ終了コード 2。
+3. 一覧・記録の読み込みと `review_check::check`。違反は終了コード 1。
+
+### 出力の行と終了コード
+
+| 場合 | 出力 | 終了コード |
+| ---- | ---- | ---------- |
+| 違反が無い | 標準出力に `ok entries=<一覧の要素数>` | 0 |
+| 検査の違反 | 標準エラーに 1 件 1 行 `violation: <kind> <id>`（`prohibited-kind` は `violation: prohibited-kind <id> <kind>`）。順は 2/4 の節のとおり | 1 |
+| 一覧・記録の形の違反 | 標準エラーに `error: <Display>` | 1 |
+| `--help`・`-h` | 標準出力に使い方 | 0 |
+| 誤用・読めないファイル・Unicode でない引数 | 標準エラーに `error: arg <n>: <固定の文言>` | 2 |
+
+標準エラーにパスと入力の値は出さない（`violation:` の行の ID を除く）。
+
+### 記入例
+
+`docs/detection-review.example.json` は `m-01`〜`m-06` の全件を持つ。4 種類の確認は全部 `absent`、`timeout_secs` は 60。`cls-a` の `m-01`・`m-02` だけ `bounds` を持ち（`m-01` は `max_end_bytes` が `alloc_bytes` と等しい）、ほかは `null`。`notes` は `note-a`（`conjecture`）が 1 件。
+次の引数で通る。
+
+```text
+detect-review check docs/detection-manifest.example.json docs/detection-review.example.json --bounded-class cls-a --require-note note-a
+```
+
+### 試験
+
+| ファイル | 試験 | 入力と期待 |
+| -------- | ---- | ---------- |
+| `review_samples.rs` | `each_prohibited_kind_is_rejected` | 4 種類を 1 つずつ `present` にすると `ProhibitedKind` だけ |
+| 同 | `access_inside_allocation_passes` | `max_end_bytes` が `alloc_bytes` 以内（等しい場合を含む）で違反が空 |
+| 同 | `access_outside_allocation_is_rejected` | `max_end_bytes` が 1 超えると `OutsideAllocation` だけ |
+| 同 | `timeout_boundary` | 0・301 は `TimeoutOutOfGuard`、1・300 は空 |
+| 同 | `every_manifest_entry_needs_a_review` | 記録から 1 件外すと `MissingReview` だけ |
+| 同 | `conjecture_note_stated_as_fact_is_rejected` | `fact` にすると `NoteNotConjecture` だけ |
+| 同 | `entry_added_after_freeze_is_rejected` | 凍結の後に要素を足すと `DigestMismatch`・`Change::Added`・`MissingReview`。割り当ての外の記録を足すと `ProhibitedKind` と `OutsideAllocation` |
+| 同 | `example_pair_passes` | 記入例の 2 ファイルで違反が空 |
+| `detect_review_cmd.rs` | `success_outputs` | `ok entries=6` の完全一致と `--help`・`-h` |
+| 同 | `prohibited_kinds_are_exit_one`・`other_violations_are_exit_one`・`violations_are_listed_in_order`・`malformed_contents_are_exit_one` | 終了コード 1 と各行 |
+| 同 | `argument_misuse_is_exit_two` | 引数の誤り 18 通り |
+| 同 | `misuse_wins_over_content_errors` | 引数の誤りと中身の違反が同時なら 2 |
+| 同 | `unreadable_inputs_are_exit_two_without_path` | 存在しないパス・ディレクトリを両方の位置で。標準エラーにパスが無い |
+| 同 | `size_limit_boundary` | `MAX_BYTES` ちょうどは 1、1 バイト超は 2 |
+| 同 | `non_unicode_arguments_are_exit_two` | Unix で位置ごとに 2 |
+
+### 確かめ方
+
+```text
+cargo test --manifest-path measure/Cargo.toml --locked -p measure-detect --test review_samples
+cargo test --manifest-path measure/Cargo.toml --locked -p measure-detect --test detect_review_cmd
+cargo run --manifest-path measure/Cargo.toml --locked -p measure-detect --bin detect-review -- check docs/detection-manifest.example.json docs/detection-review.example.json --bounded-class cls-a --require-note note-a
+make measure-verify
+```

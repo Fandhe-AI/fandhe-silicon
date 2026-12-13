@@ -23,6 +23,7 @@
 //! 一覧と凍結の記録のファイルを引数で受けて、検査・凍結の記録の書き出し・照らし・差の列挙をするコマンド `detect-manifest`（`src/bin/`）もある。
 //! 審査の確認の記録の型と、JSON を読む `review_record::parse`・正規の形で書き出す `ReviewRecord::render_json` も持つ。
 //! 一覧と審査の確認の記録を突き合わせて、4 種類・打ち切りの秒数・`bounds`・必須の注記の違反を返す `review_check::check` も持つ。
+//! 一覧と審査の確認の記録のファイルを引数で受けて違反を出すコマンド `detect-review`（`src/bin/`）もある。
 //!
 //! spec との対応: `docs/spec/05-tasks.md` の TASK-1082・TASK-1083・TASK-1090（ポインタのみ）。
 

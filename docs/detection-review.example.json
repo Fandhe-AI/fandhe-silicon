@@ -1,0 +1,84 @@
+{
+  "schema": "example-review-1",
+  "entries": [
+    {
+      "id": "m-01",
+      "checks": {
+        "out-of-allocation": "absent",
+        "non-terminating-loop": "absent",
+        "divergent-barrier": "absent",
+        "over-limit-allocation": "absent"
+      },
+      "timeout_secs": 60,
+      "bounds": {
+        "alloc_bytes": 4096,
+        "max_end_bytes": 4096
+      }
+    },
+    {
+      "id": "m-02",
+      "checks": {
+        "out-of-allocation": "absent",
+        "non-terminating-loop": "absent",
+        "divergent-barrier": "absent",
+        "over-limit-allocation": "absent"
+      },
+      "timeout_secs": 60,
+      "bounds": {
+        "alloc_bytes": 4096,
+        "max_end_bytes": 2048
+      }
+    },
+    {
+      "id": "m-03",
+      "checks": {
+        "out-of-allocation": "absent",
+        "non-terminating-loop": "absent",
+        "divergent-barrier": "absent",
+        "over-limit-allocation": "absent"
+      },
+      "timeout_secs": 60,
+      "bounds": null
+    },
+    {
+      "id": "m-04",
+      "checks": {
+        "out-of-allocation": "absent",
+        "non-terminating-loop": "absent",
+        "divergent-barrier": "absent",
+        "over-limit-allocation": "absent"
+      },
+      "timeout_secs": 60,
+      "bounds": null
+    },
+    {
+      "id": "m-05",
+      "checks": {
+        "out-of-allocation": "absent",
+        "non-terminating-loop": "absent",
+        "divergent-barrier": "absent",
+        "over-limit-allocation": "absent"
+      },
+      "timeout_secs": 60,
+      "bounds": null
+    },
+    {
+      "id": "m-06",
+      "checks": {
+        "out-of-allocation": "absent",
+        "non-terminating-loop": "absent",
+        "divergent-barrier": "absent",
+        "over-limit-allocation": "absent"
+      },
+      "timeout_secs": 60,
+      "bounds": null
+    }
+  ],
+  "notes": [
+    {
+      "id": "note-a",
+      "label": "conjecture",
+      "detail_sha256": "1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef"
+    }
+  ]
+}
