@@ -222,3 +222,13 @@ record: commit=49185a2513f3ac9e2299c3ad9eaa3463b84ba558 documents=10 public_item
 | 「完了の条件の確かめ（4/4）」の (5) の出力 | `0 passed; 0 failed; 2 ignored` → `0 passed; 0 failed; 5 ignored` | 同上 |
 | 「完了の条件の確かめ（4/4）」の (1)〜(3) の出力（`--features backend-cuda --lib backend_cuda`） | `running 76 tests`・`57 passed; 0 failed; 19 ignored` → `running 319 tests`・`248 passed; 0 failed; 71 ignored; 0 measured; 13 filtered out`（`probe_device_tests` の `#[ignore]` 5 本を含む） | `cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda` |
 | (4) の行と出力（`--features backend-cuda,test-support --lib backend_cuda`） | `running 77 tests`・`58 passed; 0 failed; 19 ignored` → `running 323 tests`・`252 passed; 0 failed; 71 ignored; 0 measured; 48 filtered out` | `cargo test -p fandhe-silicon-contract --features backend-cuda,test-support --lib backend_cuda` |
+
+## 今の値の補い（base 743844ce）
+
+記録時点の表と既存の節は書き換えない。以下は base `743844ce` で、能力の表に `FEATURE_SUBGROUP_VERTEX` の行がある今の値（TASK-1135。[cuda-subgroup-feature-query](cuda-subgroup-feature-query.md)）。
+
+| 表の行 | 前の値 → 今の値 | 測ったコマンド |
+| ------ | --------------- | -------------- |
+| 「能力の表と問合せ（1/4）」の「表は次の 6 行」 | 16 行 → 17 行（`FEATURE_SUBGROUP_VERTEX` の 1 行が `FEATURE_SUBGROUP_BARRIER` の行の次にある。規則は 5.0 以上、`source` は `CUDA C++ Programming Guide: Warp Shuffle Functions`） | `grep -n 'static CUDA_FEATURE_TABLE\|FEATURE_SUBGROUP_VERTEX,' crates/contract/src/backend_cuda.rs` |
+| 同じ節の「表に行の無い鍵」 | `FEATURE_SUBGROUP_VERTEX` は行のある鍵になり、`Unsupported`・`UnknownFeature`・根拠なし → 7.5 以上で `S2`・理由なし・`RuntimeApi`、7.5 より低いと `Unsupported`・`NotSupported`・`RuntimeApi` | `cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda::subgroup_vertex_feature_tests` |
+| 同じ節の「登録の 3 鍵」 | 登録の表は 3 行のまま。`FEATURE_SUBGROUP_VERTEX` は登録の表に無く、probe が全部通っても `S2` | `grep -n 'const CUDA_PROBE_TABLE' crates/contract/src/backend_cuda.rs` |
