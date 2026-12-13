@@ -18,7 +18,7 @@ TASK-139 の作業を進めるにあたり、記録の所在と本リポの現�
 | `request` の呼び出しの数 | 各 module に `request_call_count` がある。feature `fault-injection` の裏にある。Metal は `cfg(target_os = "macos")` の module `imp` の中にある | `grep -n 'fn request_call_count' -B 1 crates/contract/src/backend_*.rs` |
 | 背後実装の module の条件 | 下の表のとおり（`crates/contract/src/lib.rs`） | `grep -n 'backend_' -B 3 crates/contract/src/lib.rs` |
 | target ごとの依存の宣言 | objc2 系の 4 件は `cfg(target_os = "macos")` の下、`ash`・`cudarc` は `cfg(not(target_arch = "wasm32"))` の下にある | `grep -n "^\[target" -A 4 crates/contract/Cargo.toml` |
-| 集合の型と問合せの関数 | `BackendKind` の値を要素にする集合の型と、ビルドが持つ背後実装を返す関数は `crates/` に無い。`crates/contract/src/lib.rs` は `BackendKind` を参照していない | `git grep -n 'BackendKind' -- crates/contract/src/lib.rs`（0 件）。`git grep -nE 'bitflags\|[Bb]ackend[A-Za-z]*Set' -- crates`（0 件） |
+| 集合の型と問合せの関数 | `BackendKind` の値を要素にする集合の型と、ビルドが持つ背後実装を返す関数は `crates/` に無い。`crates/contract/src/lib.rs` は `BackendKind` を参照していない | `git grep -n 'BackendKind' -- crates/contract/src/lib.rs`（0 件）。`git grep -n -e bitflags -e '[Bb]ackend[A-Za-z]*Set' -- crates`（0 件） |
 | `contract` の公開 module | `lib.rs` の `pub mod` は `cfg_gate_doctest`・`memory_free_doctest`・`callback_send_doctest`・`backend_metal`・`backend_vulkan`・`backend_cuda`・`cpu_ops` | `grep -n 'pub mod' crates/contract/src/lib.rs` |
 | 走る場所 | 本書の対象は device を使わない | — |
 
@@ -26,7 +26,7 @@ TASK-139 の作業を進めるにあたり、記録の所在と本リポの現�
 
 | feature | module | 条件 |
 | ------- | ------ | ---- |
-| `backend-metal` | `backend_metal` | feature だけ。macOS 以外では実装が空で、公開の項目を持たない（module の `//!` のとおり） |
+| `backend-metal` | `backend_metal` | feature だけ。macOS 以外では実装が空で、公開の項目を持たない（feature `native-handles` の下の返す型 `NativeDeviceObjects` は除く。module の `//!` のとおり） |
 | `backend-vulkan` | `backend_vulkan` | feature かつ wasm32 でない |
 | `backend-cuda` | `backend_cuda` | feature かつ wasm32 でない |
 | `backend-dx12-compute` | なし | `Cargo.toml` の feature は `contract-core` だけを有効にし、対応する module は無い |
