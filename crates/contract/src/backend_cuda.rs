@@ -6238,20 +6238,38 @@ impl CudaDevice {
                     generation: current,
                 }))
             } else {
-                if block {
-                    let _ = catch_unwind(AssertUnwindSafe(|| item.event.synchronize()));
-                }
-                match self.classify_event(&item.event) {
-                    GroupState::Pending => None,
-                    GroupState::Completed => {
-                        let out = std::mem::take(&mut item.out);
-                        Some(self.collect_transfer(&mut item.pinned, out))
+                // 完了を待つ同期の失敗・panic は、この読み戻しの失敗として配達する。
+                let sync_failure = if block {
+                    match catch_unwind(AssertUnwindSafe(|| item.event.synchronize())) {
+                        Ok(result) => self
+                            .driver_result("synchronize", result, |e| {
+                                backend_failure("synchronize", e)
+                            })
+                            .err(),
+                        Err(_) => Some(ContractError::BackendFailure {
+                            op: "download_async",
+                            backend: BACKEND,
+                            detail: "the read-back synchronize panicked".into(),
+                        }),
                     }
-                    GroupState::Failed => Some(Err(ContractError::BackendFailure {
-                        op: "download_async",
-                        backend: BACKEND,
-                        detail: "the read-back transfer failed".into(),
-                    })),
+                } else {
+                    None
+                };
+                if let Some(e) = sync_failure {
+                    Some(Err(e))
+                } else {
+                    match self.classify_event(&item.event) {
+                        GroupState::Pending => None,
+                        GroupState::Completed => {
+                            let out = std::mem::take(&mut item.out);
+                            Some(self.collect_transfer(&mut item.pinned, out))
+                        }
+                        GroupState::Failed => Some(Err(ContractError::BackendFailure {
+                            op: "download_async",
+                            backend: BACKEND,
+                            detail: "the read-back transfer failed".into(),
+                        })),
+                    }
                 }
             };
             match decided {
@@ -6294,35 +6312,39 @@ impl CudaDevice {
         run_readbacks(ready)
     }
 
-    /// 検査を終えた読み戻しを、別の stream の上の転送で行って完了を待つ。device の stream は同期しない。
+    /// 検査を終えた読み戻しの転送を別の stream に積んで戻る。待たない。
     ///
-    /// 待つのはこの転送だけで、ほかのバッファの未完了の投入は待たない。領域の写しを落としてから印を外す。
-    fn finish_read_detached(
+    /// - 積めたら `None`（callback は駆動の点が完了を問い合わせて配る。印は配達まで残す）。
+    /// - 領域が無い・積めなかったら、その値を返す（印は外す）。
+    fn start_immediate_read(
         &self,
         started: ReadStart,
         mark: ReadbackMark<'_>,
-    ) -> Result<Vec<u8>, ContractError> {
+        callback: &mut Option<ReadbackCallback>,
+    ) -> Option<Result<Vec<u8>, ContractError>> {
         let ReadStart {
             start,
             end,
             out,
             slice,
         } = started;
-        let result = match &slice {
-            Some(slice) => {
-                self.enqueue_transfer(slice, start, end)
-                    .and_then(|(mut pinned, event, _stream)| {
-                        self.driver_result("synchronize", event.synchronize(), |e| {
-                            backend_failure("synchronize", e)
-                        })?;
-                        self.collect_transfer(&mut pinned, out)
-                    })
-            }
-            None => Ok(out),
+        let (Some(slice), Some(cb)) = (slice, callback.take()) else {
+            drop(mark);
+            return Some(Ok(out));
         };
-        drop(slice);
-        drop(mark);
-        result
+        let buffer_id = mark.id;
+        let judged = self.current_generation();
+        match self.start_transfer(slice, start, end, out, cb, buffer_id, judged) {
+            Ok(()) => {
+                std::mem::forget(mark);
+                None
+            }
+            Err((e, returned)) => {
+                *callback = Some(returned);
+                drop(mark);
+                Some(Err(e))
+            }
+        }
     }
 
     /// バッファの範囲を host へ読む。同期まで同じ関数の中で終える。未通知のロストは呼ぶ側が配る。
@@ -6924,7 +6946,9 @@ impl MemoryOps for CudaDevice {
         let mut callback = Some(callback);
         let result = match self.begin_async_read(src, src_offset, byte_len, &mut callback) {
             Ok(AsyncStart::Registered) => None,
-            Ok(AsyncStart::Now { started, mark }) => Some(self.finish_read_detached(started, mark)),
+            Ok(AsyncStart::Now { started, mark }) => {
+                self.start_immediate_read(started, mark, &mut callback)
+            }
             Err(e) => Some(Err(e)),
         };
         // ロストの通知と古い世代の完了の callback が panic しても、コールバックに結果を渡してから最初の panic を再送出する。
