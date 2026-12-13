@@ -124,6 +124,91 @@ impl BackendSet {
             None
         }
     }
+
+    /// 既知の要素の宣言の順の表。列挙の順と名前を決める。
+    const NAMED: [(&'static str, Self); 4] = [
+        ("METAL", Self::METAL),
+        ("VULKAN", Self::VULKAN),
+        ("CUDA", Self::CUDA),
+        ("DX12_COMPUTE", Self::DX12_COMPUTE),
+    ];
+
+    /// 既知の要素のうち持っていないものの集合を返す。未知の bit は結果に残らない。
+    pub const fn complement(self) -> Self {
+        Self {
+            bits: !self.bits & KNOWN,
+        }
+    }
+
+    /// `self` から `other` の bit を除いた集合を返す。
+    /// `other` の未知の bit も `self` から落ちる。
+    pub const fn difference(self, other: Self) -> Self {
+        Self {
+            bits: self.bits & !other.bits,
+        }
+    }
+
+    /// 両方が持つ bit の集合を返す。未知の bit も bit の演算どおりに扱う。
+    pub const fn intersection(self, other: Self) -> Self {
+        Self {
+            bits: self.bits & other.bits,
+        }
+    }
+
+    /// どちらか一方だけが持つ bit の集合を返す。未知の bit も bit の演算どおりに扱う。
+    pub const fn symmetric_difference(self, other: Self) -> Self {
+        Self {
+            bits: self.bits ^ other.bits,
+        }
+    }
+
+    /// どちらかが持つ bit の集合を返す。未知の bit も保つ。
+    pub const fn union(self, other: Self) -> Self {
+        Self {
+            bits: self.bits | other.bits,
+        }
+    }
+
+    /// `other` の要素を加える（`union` と同じ結果）。
+    pub const fn insert(&mut self, other: Self) {
+        self.bits |= other.bits;
+    }
+
+    /// `other` の要素を除く（`difference` と同じ結果）。
+    pub const fn remove(&mut self, other: Self) {
+        self.bits &= !other.bits;
+    }
+
+    /// `value` が真なら `other` を加え、偽なら除く。
+    pub const fn set(&mut self, other: Self, value: bool) {
+        if value {
+            self.insert(other);
+        } else {
+            self.remove(other);
+        }
+    }
+
+    /// `other` の要素の有無を反転する（`symmetric_difference` と同じ結果）。
+    pub const fn toggle(&mut self, other: Self) {
+        self.bits ^= other.bits;
+    }
+
+    /// 持っている既知の要素を宣言の順に 1 要素の集合として返す。
+    /// 未知の bit があれば、末尾にそれらをまとめた 1 つの値を返す。
+    pub fn iter(self) -> impl Iterator<Item = Self> {
+        let unknown = self.bits & !KNOWN;
+        self.iter_names()
+            .map(|(_, s)| s)
+            .chain((unknown != 0).then(|| Self::from_bits_retain(unknown)))
+    }
+
+    /// 持っている既知の要素を宣言の順に `(名前, 1 要素の集合)` として返す。
+    /// 未知の bit は返さない。名前は [`Self::from_name`] が受ける字句。
+    pub fn iter_names(self) -> impl Iterator<Item = (&'static str, Self)> {
+        Self::NAMED
+            .into_iter()
+            .filter(move |&(_, s)| self.contains(s))
+    }
 }
 
 #[cfg(test)]
@@ -262,5 +347,116 @@ mod tests {
         assert_eq!(BackendSet::all().to_kind(), None);
         assert_eq!(BackendSet::from_bits_retain(UNKNOWN).to_kind(), None);
         assert_eq!(BackendSet::from_bits_retain(1 | UNKNOWN).to_kind(), None);
+    }
+
+    #[test]
+    fn complement_cases() {
+        assert_eq!(BackendSet::empty().complement(), BackendSet::all());
+        assert_eq!(BackendSet::all().complement(), BackendSet::empty());
+        let s = BackendSet::from_bits_retain(1 | UNKNOWN);
+        assert_eq!(s.complement().bits(), 0b1110);
+    }
+
+    #[test]
+    fn difference_cases() {
+        assert_eq!(
+            BackendSet::all().difference(BackendSet::METAL).bits(),
+            0b1110
+        );
+        let s = BackendSet::from_bits_retain(1 | UNKNOWN);
+        assert_eq!(
+            s.difference(BackendSet::from_bits_retain(UNKNOWN)).bits(),
+            1
+        );
+        assert_eq!(s.difference(BackendSet::METAL).bits(), UNKNOWN);
+    }
+
+    #[test]
+    fn intersection_union_symmetric_difference() {
+        let a = BackendSet::METAL.union(BackendSet::VULKAN);
+        let b = BackendSet::VULKAN.union(BackendSet::CUDA);
+        assert_eq!(a.intersection(b), BackendSet::VULKAN);
+        assert_eq!(a.union(b).bits(), 0b0111);
+        assert_eq!(a.symmetric_difference(b).bits(), 0b0101);
+        let u = BackendSet::from_bits_retain(UNKNOWN);
+        assert_eq!(a.union(u).bits(), 3 | UNKNOWN);
+        assert_eq!(a.union(u).intersection(u).bits(), UNKNOWN);
+        assert_eq!(a.union(u).intersection(a).bits(), 3);
+        assert_eq!(a.union(u).symmetric_difference(u).bits(), 3);
+        assert_eq!(a.symmetric_difference(u).bits(), 3 | UNKNOWN);
+    }
+
+    #[test]
+    fn in_place_ops_match_pure_ops() {
+        let base = BackendSet::from_bits_retain(0b0011 | UNKNOWN);
+        let other = BackendSet::from_bits_retain(0b0110);
+        let mut s = base;
+        s.insert(other);
+        assert_eq!(s, base.union(other));
+        let mut s = base;
+        s.remove(other);
+        assert_eq!(s, base.difference(other));
+        let mut s = base;
+        s.toggle(other);
+        assert_eq!(s, base.symmetric_difference(other));
+        s.toggle(other);
+        assert_eq!(s, base);
+    }
+
+    #[test]
+    fn set_true_and_false() {
+        let base = BackendSet::METAL;
+        let mut s = base;
+        s.set(BackendSet::CUDA, true);
+        assert_eq!(s, base.union(BackendSet::CUDA));
+        s.set(BackendSet::METAL, false);
+        assert_eq!(s, BackendSet::CUDA);
+    }
+
+    #[test]
+    fn iter_cases() {
+        assert_eq!(BackendSet::empty().iter().count(), 0);
+        let all: Vec<_> = BackendSet::all().iter().collect();
+        assert_eq!(
+            all,
+            [
+                BackendSet::METAL,
+                BackendSet::VULKAN,
+                BackendSet::CUDA,
+                BackendSet::DX12_COMPUTE
+            ]
+        );
+        let mixed = BackendSet::from_bits_retain(1 | 4 | UNKNOWN);
+        let v: Vec<_> = mixed.iter().collect();
+        assert_eq!(
+            v,
+            [
+                BackendSet::METAL,
+                BackendSet::CUDA,
+                BackendSet::from_bits_retain(UNKNOWN)
+            ]
+        );
+        let only: Vec<_> = BackendSet::from_bits_retain(UNKNOWN).iter().collect();
+        assert_eq!(only, [BackendSet::from_bits_retain(UNKNOWN)]);
+    }
+
+    #[test]
+    fn iter_names_cases() {
+        let all: Vec<_> = BackendSet::all().iter_names().collect();
+        assert_eq!(
+            all,
+            [
+                ("METAL", BackendSet::METAL),
+                ("VULKAN", BackendSet::VULKAN),
+                ("CUDA", BackendSet::CUDA),
+                ("DX12_COMPUTE", BackendSet::DX12_COMPUTE)
+            ]
+        );
+        let mixed = BackendSet::from_bits_retain(2 | UNKNOWN);
+        let v: Vec<_> = mixed.iter_names().collect();
+        assert_eq!(v, [("VULKAN", BackendSet::VULKAN)]);
+        for (name, set) in BackendSet::all().iter_names() {
+            assert_eq!(BackendSet::from_name(name), Some(set));
+        }
     }
 }
