@@ -129,7 +129,7 @@ fn assert_code(args: &[&str], code: i32) -> Output {
 
 /// 記入例の一覧と凍結の記録に、順序の記録だけを差し替えて流す。
 fn order_with(o: &str) -> Output {
-    run(&["order", &manifest_ex(), &freeze_ex(), o])
+    assert_code(&["order", &manifest_ex(), &freeze_ex(), o], 1)
 }
 
 fn view_with(v: &str) -> Output {
@@ -204,12 +204,10 @@ fn order_violations_are_exit_one() {
     let p = t.edited_order("freeze-date.json", |r| {
         stage_mut(r, Stage::ManifestFreeze).on = "1999-12-31".into();
     });
-    let l = lines(&order_with(&p));
-    assert!(
-        l.contains(&"finding: freeze-date-mismatch".to_owned()),
-        "{l:?}"
+    assert_eq!(
+        lines(&order_with(&p)),
+        vec!["finding: freeze-date-mismatch", REBUILT]
     );
-    assert_eq!(l.last().map(String::as_str), Some(REBUILT));
 }
 
 #[test]
@@ -367,10 +365,14 @@ fn non_unicode_arguments_are_exit_two() {
     use std::os::unix::ffi::OsStringExt;
 
     let bad = OsString::from_vec(vec![0xff, 0xfe, 0x80]);
-    let a = manifest_ex();
     let cases: Vec<Vec<OsString>> = vec![
         vec![bad.clone()],
-        vec!["order".into(), bad.clone(), a.clone().into()],
+        vec![
+            "order".into(),
+            bad.clone(),
+            freeze_ex().into(),
+            order_ex().into(),
+        ],
         vec!["view".into(), view_ex().into(), bad.clone()],
     ];
     for args in cases {
@@ -379,5 +381,10 @@ fn non_unicode_arguments_are_exit_two() {
             .output()
             .unwrap();
         assert_eq!(o.status.code(), Some(2), "{args:?}");
+        assert!(
+            err(&o).contains("argument is not valid unicode"),
+            "{args:?} {}",
+            err(&o)
+        );
     }
 }
