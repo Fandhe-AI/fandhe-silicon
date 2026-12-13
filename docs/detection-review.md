@@ -64,3 +64,56 @@ JSON は object 1 つで、どの object も過不足のあるキーは誤りに
 cargo test --manifest-path measure/Cargo.toml --locked -p measure-detect --lib review_record
 make measure-verify
 ```
+
+## 4 種類・割り当ての内側・打ち切りの秒数・推測の記録の検査（2/4）
+
+### 所在
+
+| 項目 | 内容 |
+| ---- | ---- |
+| 置き場 | `measure/crates/detect/src/review_check.rs` |
+| 入口 | `review_check::check(&Manifest, &ReviewRecord, &CheckOptions)` が違反の列を返す |
+| 性質 | 純粋関数。ファイル・環境変数・時計を使わない |
+
+`bounded_class`（`bounds` を持つべき要素の一覧の `class`）と `required_notes`（`conjecture` で在るべき注記の `id`）は呼び手が `CheckOptions` で渡す。module は識別子の値を持たない。
+
+### 違反（返す順）
+
+| 順 | `kind_str` | 当たる条件 |
+| -- | ---------- | ---------- |
+| 1 | `missing-review` | 一覧にあり、記録の `entries` に無い |
+| 2 | `unknown-review` | 記録にあり、一覧に無い |
+| 3 | `prohibited-kind` | 4 種類の確認が `present`（種類ごとに 1 件） |
+| 4 | `timeout-out-of-guard` | `timeout_secs` が 0 か `RUN_TIMEOUT_GUARD_SECS`（300）を超える |
+| 5 | `bounds-missing` | 一覧の `class` が `bounded_class` で、`bounds` が無い |
+| 6 | `bounds-unexpected` | 一覧の `class` が `bounded_class` でなく、`bounds` がある |
+| 7 | `outside-allocation` | `max_end_bytes` が `alloc_bytes` を超える |
+| 8 | `note-missing` | `required_notes` の注記が `notes` に無い |
+| 9 | `note-not-conjecture` | `required_notes` の注記の区別が `conjecture` でない |
+
+3・4・7 は記録の全要素に、5・6 は一覧と記録の両方にある要素に当てる。分類は問わない。
+
+### 順序
+
+種類の順に並べ、種類の中は `id` の昇順。`prohibited-kind` は要素ごとに `ProhibitedKind::ALL` の順。`required_notes` は入力の順によらず昇順で返す。
+
+### `Err` になる入力
+
+検査は次の順に見て、最初の失敗を返す。
+
+| 順 | 値 | 当たる入力 |
+| -- | -- | ---------- |
+| 1 | `Manifest(..)` | 一覧の `validate` の失敗 |
+| 2 | 記録の `validate` の失敗 | 1/4 の節の表のとおり |
+| 3 | `InvalidValue("bounded_class")` | `[A-Za-z0-9_-]` の 1〜32 字でない |
+| 4 | `InvalidValue("required_notes")` | 要素が同じ形でない |
+| 5 | `DuplicateRequiredNote` | `required_notes` の重複 |
+
+`Display` は固定の英語で、入力の値を含まない。
+
+### 確かめ方
+
+```text
+cargo test --manifest-path measure/Cargo.toml --locked -p measure-detect --lib review_check
+make measure-verify
+```
