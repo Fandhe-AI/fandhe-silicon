@@ -32,6 +32,10 @@ pub const fn enabled_backends() -> BackendSet {
 ///
 /// 含まれれば `Ok(())`、含まれなければ要求した値の名前を含む
 /// `ContractError::InvalidCombination` を返す。副作用は無い。
+///
+/// 各背後実装の `request` から呼ぶが、背後実装の module は集合と同じ cfg の条件で
+/// コンパイルされるため、今の構成では種類の照らしを通れば常に `Ok` になる。
+/// cfg の条件がずれたときの安全網として残している。
 pub fn check_backend_in_build(req: &DeviceRequest) -> Result<(), ContractError> {
     if enabled_backends().contains(BackendSet::from_kind(req.backend)) {
         Ok(())
