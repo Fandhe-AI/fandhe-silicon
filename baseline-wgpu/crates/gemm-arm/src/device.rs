@@ -26,6 +26,7 @@ use crate::layout::{
     pad_b_f32, tiled_constants_bytes, tiled_workgroup_count, workgroup_count,
 };
 use crate::msl::MslError;
+use crate::passthrough::PassthroughSourceError;
 use crate::{COOPMAT_F16ACC_WGSL, COOPMAT_F32_WGSL, ENTRY_POINT};
 
 /// device の経路の失敗。文言は固定の英語で、wgpu のエラーの中身・アダプタの名前・入力の値を含まない。
@@ -54,6 +55,8 @@ pub enum ArmError {
     ValidationLayerRequired,
     /// 実行時に受けるソースの受け取りに失敗した。
     Source(ExternalWgslError),
+    /// 実行時に受ける MSL の読み込みに失敗した。
+    PassthroughSource(PassthroughSourceError),
     /// この target ではその経路を流せない。
     UnsupportedTarget,
     /// pipeline の作成の間の記録の受け取りに失敗した。
@@ -92,6 +95,7 @@ impl std::fmt::Display for ArmError {
             Self::LengthMismatch => "the input length does not match the cell row",
             Self::ValidationLayerRequired => "the validation layer is not enabled",
             Self::Source(_) => "the kernel source was rejected",
+            Self::PassthroughSource(_) => "the passthrough kernel source was rejected",
             Self::UnsupportedTarget => "this path is not available on this target",
             Self::Capture(_) => "the shader record could not be captured",
             Self::Text(_) => "the captured shader text was rejected",
@@ -131,6 +135,12 @@ impl From<MslError> for ArmError {
 impl From<ExternalWgslError> for ArmError {
     fn from(e: ExternalWgslError) -> Self {
         Self::Source(e)
+    }
+}
+
+impl From<PassthroughSourceError> for ArmError {
+    fn from(e: PassthroughSourceError) -> Self {
+        Self::PassthroughSource(e)
     }
 }
 
