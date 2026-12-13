@@ -13,7 +13,7 @@
 | 置き場 | `baseline-wgpu/crates/gemm-arm`（crate の所在は [baseline-gemm-arm](baseline-gemm-arm.md)） | `baseline-wgpu/Cargo.toml` の `members` |
 | device の前の部品 | `src/passthrough.rs`（検査・function constant の組・MSL の読み込み・結果の型。`unsafe` を書かない） | `pub mod passthrough;`（`src/lib.rs`） |
 | 橋 | `src/bridge.rs`（`src/` で `unsafe` を持つ唯一の module） | `#[allow(unsafe_code)] mod bridge;`（`src/lib.rs`） |
-| 試験 | `baseline-wgpu/crates/gemm-arm/tests/passthrough_request.rs`（device に触れない）と `tests/unsafe_count.rs` | ファイルの有無 |
+| 試験 | `baseline-wgpu/crates/gemm-arm/tests/passthrough_request.rs`（device に触れない）・`tests/pipeline_passthrough.rs`（device の要る試験 2 本は `#[ignore]` 付き・device に触れない試験）と `tests/unsafe_count.rs` | ファイルの有無 |
 | 流れる場所 | `make baseline-verify`（fmt --check / clippy `-D warnings` / test）に含まれる | `scripts/baseline-verify.sh` |
 
 ## passthrough と hal の pipeline の作成の橋（2/4）
@@ -67,7 +67,7 @@ arm=g8 pipeline=not-created(pipeline) passed=none not-passed=function-constants,
 
 ### unsafe
 
-- `src/` で `unsafe` を持つのは `src/bridge.rs` だけ。`#[allow(unsafe_code)]` は `src/lib.rs` の `mod bridge;` と、既存の device の試験（`tests/gate_external.rs`・`tests/gate_prime.rs` のファイル先頭の `#![allow(unsafe_code)]`）に限る。
+- `src/` で `unsafe` を持つのは `src/bridge.rs` だけ。`#[allow(unsafe_code)]` は `src/lib.rs` の `mod bridge;` と、既存の device の試験（`tests/gate_external.rs`・`tests/gate_prime.rs`・`tests/pipeline_passthrough.rs` のファイル先頭の `#![allow(unsafe_code)]`）に限る。
 - 個数は `tests/unsafe_count.rs` の表が持ち、ブロックごとに `// SAFETY:`、`unsafe fn` ごとに `/// # Safety` を書く。
 - 呼び出し側の条件は、渡す MSL が固定の sha256 で照らしたバイト列であることと、その入口が束縛を宣言どおりにだけ使う監査済みのカーネルであること。
 
@@ -75,7 +75,32 @@ arm=g8 pipeline=not-created(pipeline) passed=none not-passed=function-constants,
 
 ```bash
 make baseline-verify
-cargo test --manifest-path baseline-wgpu/Cargo.toml --locked -p baseline-wgpu-gemm-arm --test unsafe_count --test passthrough_request
+cargo test --manifest-path baseline-wgpu/Cargo.toml --locked -p baseline-wgpu-gemm-arm --test unsafe_count --test passthrough_request --test pipeline_passthrough
 ```
 
-device の要る確かめは含まない。
+`--ignored` は付けない。device の要る確かめは含まない。
+
+## pipeline の作成の device の要る試験（3/4）
+
+`baseline-wgpu/crates/gemm-arm/tests/pipeline_passthrough.rs` に、G4・G8 の pipeline の作成を流す試験を置く。pipeline を作って捨てるだけで、投入はしない。
+
+| 試験 | `#[ignore]` | 呼ぶ口 | 出すもの |
+| ---- | ----------- | ------ | -------- |
+| `g4_passthrough_pipeline` | あり | `run_g4_pipeline` | 結果の行を標準出力に 1 行 |
+| `g8_hal_pipeline` | あり | `run_g8_pipeline` | 同上 |
+| `odd_row_constants_cover_every_index` | なし | `FunctionConstants` | なし |
+| `missing_source_fails_before_device` | なし | `PassthroughMsl::from_lookup` | なし（英語の panic を確かめる） |
+| `report_line_has_fixed_names_only` | なし | `PipelineReport` の `Display` | なし |
+
+### device の試験の順と失敗のしかた
+
+1. 2 本は静的な lock で直列に流れる。
+2. `FANDHE_SILICON_KERNEL_SOURCE`・`FANDHE_SILICON_KERNEL_SHA256`・`FANDHE_SILICON_KERNEL_ENTRY` を読む。通らなければ device を作る前に panic する。
+3. 検証レイヤーの `MTL_DEBUG_LAYER`・`MTL_SHADER_VALIDATION` が無効なら、橋が device を作る前に `Err` を返し、試験は panic する。
+4. `Err` は panic、`Ok` は結果の行を標準出力に 1 行出す。結果の値（作れたか・項目の渡せた数）は assert しない。標準エラーには何も書かない。
+
+### 渡す固定の値
+
+- function constant: odd の行の 18 個の組（`measure/crates/metal-gemm-arm/src/launch.rs` の `constants` の odd の行の組と同じ値）
+- workgroup の大きさ: `[32, 1, 1]`
+- 入力: odd の行の f32 の入力、dtype は f32
