@@ -97,7 +97,7 @@ cargo test --manifest-path baseline-wgpu/Cargo.toml --locked -p baseline-wgpu-ge
 1. 2 本は静的な lock で直列に流れる。
 2. `FANDHE_SILICON_KERNEL_SOURCE`・`FANDHE_SILICON_KERNEL_SHA256`・`FANDHE_SILICON_KERNEL_ENTRY` を読む。通らなければ device を作る前に panic する。
 3. 検証レイヤーの `MTL_DEBUG_LAYER`・`MTL_SHADER_VALIDATION` が無効なら、橋が device を作る前に `Err` を返し、試験は panic する。
-4. `Err` は panic、`Ok` は結果の行を標準出力に 1 行出す。結果の値（作れたか・項目の渡せた数）は assert しない。標準エラーには何も書かない。
+4. `Err` は panic、`Ok` は結果の行を標準出力に 1 行出す。結果の値（作れたか・項目の渡せた数）は assert しない（腕の一致だけ assert する）。標準エラーには何も書かない。
 
 ### 渡す固定の値
 
@@ -141,7 +141,7 @@ cargo clippy --manifest-path baseline-wgpu/Cargo.toml -p baseline-wgpu-gemm-arm 
 | `passed=` / `not-passed=` | 4 項目名（`function-constants`・`threadgroup-memory`・`math-mode`・`function-precision`）を固定の順にカンマでつなぐ。空のときは `none` |
 
 - 行に入口名・パス・テキストの断片は入らない。
-- 試験は行を標準出力に出すだけで、値は assert しない。標準エラーには何も書かない。
+- 試験は行を標準出力に出す。結果の値（作れたか・項目の渡せた数）は assert せず、腕の一致だけ assert する。標準エラーには何も書かない。
 - `Err` のときは英語の panic の文で終わる（例: `kernel source was not accepted: …`）。
 
 ### device の要る試験の名前と流し方
