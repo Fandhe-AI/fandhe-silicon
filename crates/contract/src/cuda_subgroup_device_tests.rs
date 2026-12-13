@@ -141,3 +141,130 @@ mod pure_tests {
         assert_eq!(firsts, expected);
     }
 }
+
+#[cfg(test)]
+mod device {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    use fandhe_silicon_core::capability::BackendKind;
+    use fandhe_silicon_core::device::Device;
+    use fandhe_silicon_core::error::ContractError;
+    use fandhe_silicon_core::execution::{Binding, BindingLayout, PipelineInput};
+    use fandhe_silicon_core::memory::BufferUsage;
+
+    use super::{
+        BARRIER_ENTRY, BARRIER_SOURCE, GROUPS, OPS_ENTRY, OPS_SOURCE, THREADS,
+        cpu_barrier_reference, cpu_ops_reference,
+    };
+    use crate::backend_cuda::CudaDeviceProvider;
+    use crate::dispatch_flow::{self, RunError, error_kind};
+
+    /// device の部分（device の作成から最後の解放まで）の上限。
+    const LIMIT: Duration = Duration::from_secs(60);
+
+    /// `body` を別のスレッドで流し、`LIMIT` を過ぎたら失敗とする。`body` の panic はそのまま送り直す。
+    fn within(body: impl FnOnce() + Send + 'static) {
+        let (sender, receiver) = mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            body();
+            let _ = sender.send(());
+        });
+        match receiver.recv_timeout(LIMIT) {
+            Ok(()) => {
+                let _ = handle.join();
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                if let Err(payload) = handle.join() {
+                    std::panic::resume_unwind(payload);
+                }
+                panic!("the test body ended without reporting");
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                panic!("the test body did not end within {LIMIT:?}")
+            }
+        }
+    }
+
+    fn open_device() -> Result<Box<dyn Device>, RunError> {
+        dispatch_flow::open_device::<CudaDeviceProvider>(BackendKind::Cuda)
+    }
+
+    /// 失敗の値を種類の語に写して panic する。値は出さない。
+    fn ok<T>(step: &str, r: Result<T, ContractError>) -> T {
+        r.unwrap_or_else(|e| panic!("{step} failed: {}", error_kind(&e)))
+    }
+
+    fn bytes_u32(bytes: &[u8]) -> Vec<u32> {
+        let (chunks, _) = bytes.as_chunks::<4>();
+        chunks.iter().map(|c| u32::from_ne_bytes(*c)).collect()
+    }
+
+    /// `source` の `entry` を 1 block・32 スレッドで走らせ、`words` 語の出力を返す。
+    fn run(entry: &'static str, source: &'static str, words: usize) -> Vec<u32> {
+        let device = open_device().unwrap_or_else(|e| panic!("{e}"));
+        let compute = device.compute().expect("compute");
+        let p = ok(
+            "create_pipeline",
+            compute.create_pipeline(
+                PipelineInput::CudaC {
+                    source,
+                    entry_point: entry,
+                },
+                &BindingLayout::new(vec![0]),
+            ),
+        );
+        let memory = device.memory();
+        let bytes = (words * 4) as u64;
+        let out = ok(
+            "allocate",
+            memory.allocate(
+                bytes,
+                BufferUsage::STORAGE | BufferUsage::UPLOAD | BufferUsage::DOWNLOAD,
+            ),
+        );
+        let queue = device.queue();
+        let mut enc = queue.create_encoder();
+        ok(
+            "dispatch_ex",
+            queue.dispatch_ex(
+                &mut enc,
+                &p,
+                &[Binding::new(0, &out, 0)],
+                &[],
+                GROUPS,
+                THREADS,
+                &[],
+            ),
+        );
+        let token = ok("submit", queue.submit(enc, &[]));
+        ok(
+            "wait_blocking",
+            queue.wait_blocking(token, Some(Duration::from_secs(10))),
+        );
+        let read = ok("download", memory.download_blocking(&out, 0, bytes));
+        memory.free(out);
+        bytes_u32(&read)
+    }
+
+    /// shuffle・shuffle down・ballot のカーネルの出力が CPU の参照とビットで一致する。
+    #[test]
+    #[ignore = "requires a CUDA device with compute capability 7.5 or later"]
+    fn subgroup_operations_match_the_cpu_reference() {
+        within(|| {
+            assert_eq!(run(OPS_ENTRY, OPS_SOURCE, 96), cpu_ops_reference());
+        });
+    }
+
+    /// shared memory と `__syncwarp` で隣のレーンの値を受け取るカーネルの出力が CPU の参照とビットで一致する。
+    #[test]
+    #[ignore = "requires a CUDA device with compute capability 7.5 or later"]
+    fn a_syncwarp_exchange_matches_the_cpu_reference() {
+        within(|| {
+            assert_eq!(
+                run(BARRIER_ENTRY, BARRIER_SOURCE, 32),
+                cpu_barrier_reference()
+            );
+        });
+    }
+}

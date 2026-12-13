@@ -56,3 +56,20 @@ cargo test -p fandhe-silicon-contract --features backend-cuda --lib backend_cuda
 ```
 
 1 本目は `4 passed; 0 failed; 0 ignored`。2 本目は `6 passed; 0 failed; 4 ignored`。3 本目は `3 passed; 0 failed; 0 ignored`。4 本目は `10 passed; 0 failed; 0 ignored`。
+
+## warp 組み込み関数のカーネルを実行する device の要る試験（4/6）
+
+`crates/contract/src/cuda_subgroup_device_tests.rs` の `device` module に置く。契約の crate の単体試験のビルドにだけ入り、cfg は `lib.rs` の宣言に従う。どちらも 1 block・32 スレッドで `dispatch_ex` を呼び、出力を CPU の参照と `u32` のビットで比べる。
+
+| 試験 | 入力 | 期待 |
+| ---- | ---- | ---- |
+| `cuda_subgroup_device_tests::device::subgroup_operations_match_the_cpu_reference` | 入口 `subgroup_ops`（`CudaC`）・出力 96 語のバッファを slot 0 に束縛 | `cpu_ops_reference()` と一致 |
+| `cuda_subgroup_device_tests::device::a_syncwarp_exchange_matches_the_cpu_reference` | 入口 `subgroup_barrier_exchange`（`CudaC`）・出力 32 語のバッファを slot 0 に束縛 | `cpu_barrier_reference()` と一致 |
+
+2 本とも `#[ignore]` 付きで、理由の文は `requires a CUDA device with compute capability 7.5 or later`。
+
+```bash
+cargo test -p fandhe-silicon-contract --features backend-cuda,native-blocking-wait,test-support --lib cuda_subgroup_device_tests
+```
+
+device の無い環境では `4 passed; 0 failed; 2 ignored`（`pure_tests` の 4 本が passed、`device` の 2 本が ignored）。
