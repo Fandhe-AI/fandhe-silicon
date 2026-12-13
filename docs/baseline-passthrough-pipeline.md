@@ -104,3 +104,63 @@ cargo test --manifest-path baseline-wgpu/Cargo.toml --locked -p baseline-wgpu-ge
 - function constant: odd の行の 18 個の組（`measure/crates/metal-gemm-arm/src/launch.rs` の `constants` の odd の行の組と同じ値）
 - workgroup の大きさ: `[32, 1, 1]`
 - 入力: odd の行の f32 の入力、dtype は f32
+
+## 完了の条件の確かめ（4/4）
+
+2/4 の橋と 3/4 の試験を、本リポで観測できる形で確かめる手順を置く。完了の条件の正は private spec 側の記録に従う（ポインタのみ。`docs/spec/05-tasks.md` の TASK-1012）。
+
+### 所在の一覧
+
+| 対象 | 置き場 | 頁の節 |
+| ---- | ------ | ------ |
+| 橋（`run_g4_pipeline`・`run_g8_pipeline`） | `baseline-wgpu/crates/gemm-arm/src/bridge.rs` | [passthrough と hal の pipeline の作成の橋（2/4）](#passthrough-と-hal-の-pipeline-の作成の橋24) |
+| device の前の部品 | `baseline-wgpu/crates/gemm-arm/src/passthrough.rs` | 同上 |
+| request の試験 | `baseline-wgpu/crates/gemm-arm/tests/passthrough_request.rs` | 同上 |
+| device の要る試験 | `baseline-wgpu/crates/gemm-arm/tests/pipeline_passthrough.rs` | [pipeline の作成の device の要る試験（3/4）](#pipeline-の作成の-device-の要る試験34) |
+| `unsafe` の個数 | `baseline-wgpu/crates/gemm-arm/tests/unsafe_count.rs` | 同上の「unsafe」 |
+
+### 確かめ方（device に触れない）
+
+```bash
+make baseline-verify
+cargo test --manifest-path baseline-wgpu/Cargo.toml --locked -p baseline-wgpu-gemm-arm --test passthrough_request --test pipeline_passthrough --test unsafe_count
+cargo clippy --manifest-path baseline-wgpu/Cargo.toml -p baseline-wgpu-gemm-arm --all-targets --locked --target aarch64-apple-darwin -- -D warnings
+```
+
+- `--ignored` は付けない。既定の `cargo test` では `g4_passthrough_pipeline`・`g8_hal_pipeline` は ignored として数えられ、流れない。
+- 3 行目は macOS 向けの型検査で、device には触れない。
+
+### 出力の読み方
+
+`PipelineReport` の `Display` は 1 行で、欄は次のとおり。
+
+| 欄 | 値 |
+| -- | -- |
+| `arm=` | `g4` か `g8` |
+| `pipeline=` | `created` か `not-created(<種類>)`。種類は `shader-module`・`pipeline`・`hal-unavailable`。手順の表のどの段で作れなかったかに当たる |
+| `passed=` / `not-passed=` | 4 項目名（`function-constants`・`threadgroup-memory`・`math-mode`・`function-precision`）を固定の順にカンマでつなぐ。空のときは `none` |
+
+- 行に入口名・パス・テキストの断片は入らない。
+- 試験は行を標準出力に出すだけで、値は assert しない。標準エラーには何も書かない。
+- `Err` のときは英語の panic の文で終わる（例: `kernel source was not accepted: …`）。
+
+### device の要る試験の名前と流し方
+
+試験は `g4_passthrough_pipeline` と `g8_hal_pipeline`。どちらも `#[ignore = "touches the Metal device; run only in a dedicated device session"]` を持つ。
+
+```bash
+scripts/metal-session.sh run --combination <名前> --validation-layer -- env FANDHE_SILICON_KERNEL_SOURCE=<ファイル> FANDHE_SILICON_KERNEL_SHA256=<値> FANDHE_SILICON_KERNEL_ENTRY=<入口名> cargo test --manifest-path baseline-wgpu/Cargo.toml --locked -p baseline-wgpu-gemm-arm --test pipeline_passthrough -- --ignored --nocapture
+```
+
+- 回の前後の手順・回のディレクトリ・`probe` は [metal-run-procedure](metal-run-procedure.md) を引く。組み合わせの名前の正は `crates/core/src/test_frame/combination.rs`。
+- `--validation-layer` を付けないと、橋が device を作る前に `Err` を返し、試験は panic する。
+- `--nocapture` を付けないと、通った試験の結果の行は表示されない。
+
+### 段
+
+| 段 | Issue | 内容 |
+| -- | ----- | ---- |
+| 1/4 | #14758 | 所在と本リポの現状 |
+| 2/4 | #14759 | passthrough と hal の pipeline の作成の橋 |
+| 3/4 | #14760 | pipeline の作成の device の要る試験 |
+| 4/4 | #14761 | 完了の条件の確かめ |
