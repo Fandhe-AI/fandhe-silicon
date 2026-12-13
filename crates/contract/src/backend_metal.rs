@@ -17729,6 +17729,8 @@ mod imp {
                 req.backend
             )));
         }
+        // ビルドに含まれない背後実装の要求を拒む（TASK-139 のポインタ）。
+        crate::build_backends::check_backend_in_build(&req)?;
         match req.profile {
             Profile::ComputeOnly => {}
             Profile::Graphics => {

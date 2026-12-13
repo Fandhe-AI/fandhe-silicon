@@ -14,12 +14,12 @@ TASK-139 の作業を進めるにあたり、記録の所在と本リポの現�
 | `BackendKind` | `crates/core/src/capability.rs` にある。`#[non_exhaustive]`。値は `Metal`・`Vulkan`・`Cuda`・`Dx12Compute` の 4 つで、この順に宣言されている | `grep -n 'pub enum BackendKind' -A 10 crates/core/src/capability.rs` |
 | `DeviceRequest` | `crates/core/src/device.rs` にある。フィールドは `backend`・`profile`・`ownership` の 3 つ | `grep -n 'pub struct DeviceRequest' -A 8 crates/core/src/device.rs` |
 | `ContractError::InvalidCombination` | `crates/core/src/error.rs` にある。`String` を 1 つ持つ | `grep -n 'InvalidCombination' crates/core/src/error.rs` |
-| 背後実装の種類の不一致の照らし | 3 つの背後実装の `request` が、device を作る前に `DeviceRequest` の `backend` を自分の種類と比べ、違えば `InvalidCombination` を返す。置き場は Metal が `backend_metal.rs` の `request_build` の先頭、Vulkan・CUDA が `backend_vulkan.rs`・`backend_cuda.rs` の `check_request` の先頭 | `grep -n 'cannot serve backend' crates/contract/src/backend_*.rs` |
+| 背後実装の種類の不一致の照らし | 3 つの背後実装の `request` が、device を作る前に `DeviceRequest` の `backend` を自分の種類と比べ、違えば `InvalidCombination` を返す。置き場は Metal が `backend_metal.rs` の `request_build` の先頭、Vulkan・CUDA が `backend_vulkan.rs`・`backend_cuda.rs` の `check_request` の先頭。3 か所とも、この照らしの直後に `check_backend_in_build` を呼び、`enabled_backends()` に無い背後実装の要求を `InvalidCombination` で拒む | `grep -n 'cannot serve backend' crates/contract/src/backend_*.rs`。`grep -n 'check_backend_in_build' crates/contract/src/backend_*.rs`（3 件） |
 | `request` の呼び出しの数 | 各 module に `request_call_count` がある。feature `fault-injection` の裏にある。Metal は `cfg(target_os = "macos")` の module `imp` の中にある | `grep -n 'fn request_call_count' -B 1 crates/contract/src/backend_*.rs` |
 | 背後実装の module の条件 | 下の表のとおり（`crates/contract/src/lib.rs`） | `grep -n 'backend_' -B 3 crates/contract/src/lib.rs` |
 | target ごとの依存の宣言 | objc2 系の 4 件は `cfg(target_os = "macos")` の下、`ash`・`cudarc` は `cfg(not(target_arch = "wasm32"))` の下にある | `grep -n "^\[target" -A 4 crates/contract/Cargo.toml` |
-| 集合の型と問合せの関数 | 集合の型 `BackendSet` は `crates/core/src/backend_set.rs` にあり、`lib.rs` が条件なしで `pub mod backend_set` を置く。要素の定数 `METAL`・`VULKAN`・`CUDA`・`DX12_COMPUTE` の bit は `BackendKind` の宣言の順に 1・2・4・8。同じ module に、集合の演算 5 つ（`complement`・`difference`・`intersection`・`symmetric_difference`・`union`）、その場で変える口 4 つ（`insert`・`remove`・`set`・`toggle`）、列挙 2 つ（`iter`・`iter_names`）がある。`complement` は未知の bit を落とし、`difference` は `other` の未知の bit も落とし、ほかの演算は未知の bit を bit の演算のまま保つ。`iter` は宣言の順に 1 要素ずつ返して未知の bit を末尾に 1 つの値でまとめ、`iter_names` は名前のある要素だけを返す。ビルドが持つ背後実装を返す関数は `crates/` に無く、`crates/contract/src/lib.rs` は `BackendKind` を参照していない | `grep -n 'pub struct BackendSet' crates/core/src/backend_set.rs`（1 件）。`git grep -n 'BackendKind' -- crates/contract/src/lib.rs`（0 件）。`git grep -n -e bitflags -- crates`（0 件）。`grep -n -e 'pub const fn complement' -e 'pub fn iter' crates/core/src/backend_set.rs`（3 件）。`cargo test -p fandhe-silicon-core backend_set` |
-| `contract` の公開 module | `lib.rs` の `pub mod` は `cfg_gate_doctest`・`memory_free_doctest`・`callback_send_doctest`・`backend_metal`・`backend_vulkan`・`backend_cuda`・`cpu_ops` | `grep -n 'pub mod' crates/contract/src/lib.rs` |
+| 集合の型と問合せの関数 | 集合の型 `BackendSet` は `crates/core/src/backend_set.rs` にあり、`lib.rs` が条件なしで `pub mod backend_set` を置く。要素の定数 `METAL`・`VULKAN`・`CUDA`・`DX12_COMPUTE` の bit は `BackendKind` の宣言の順に 1・2・4・8。同じ module に、集合の演算 5 つ（`complement`・`difference`・`intersection`・`symmetric_difference`・`union`）、その場で変える口 4 つ（`insert`・`remove`・`set`・`toggle`）、列挙 2 つ（`iter`・`iter_names`）がある。`complement` は未知の bit を落とし、`difference` は `other` の未知の bit も落とし、ほかの演算は未知の bit を bit の演算のまま保つ。`iter` は宣言の順に 1 要素ずつ返して未知の bit を末尾に 1 つの値でまとめ、`iter_names` は名前のある要素だけを返す。ビルドが持つ背後実装は、契約の crate の `crates/contract/src/build_backends.rs` の `enabled_backends`（引数なしの `const fn`）が返す。`lib.rs` は `#[cfg(feature = "contract-core")] pub mod build_backends` を置く | `grep -n 'pub struct BackendSet' crates/core/src/backend_set.rs`（1 件）。`grep -n 'pub const fn enabled_backends' crates/contract/src/build_backends.rs`（1 件）。`cargo test -p fandhe-silicon-contract build_backends`。`git grep -n -e bitflags -- crates`（0 件）。`grep -n -e 'pub const fn complement' -e 'pub fn iter' crates/core/src/backend_set.rs`（3 件）。`cargo test -p fandhe-silicon-core backend_set` |
+| `contract` の公開 module | `lib.rs` の `pub mod` は `cfg_gate_doctest`・`memory_free_doctest`・`callback_send_doctest`・`backend_metal`・`backend_vulkan`・`backend_cuda`・`build_backends`・`cpu_ops` | `grep -n 'pub mod' crates/contract/src/lib.rs` |
 | 走る場所 | 本書の対象は device を使わない | — |
 
 ### 背後実装の module の条件
@@ -30,3 +30,12 @@ TASK-139 の作業を進めるにあたり、記録の所在と本リポの現�
 | `backend-vulkan` | `backend_vulkan` | feature かつ wasm32 でない |
 | `backend-cuda` | `backend_cuda` | feature かつ wasm32 でない |
 | `backend-dx12-compute` | なし | `Cargo.toml` の feature は `contract-core` だけを有効にし、対応する module は無い |
+
+### `enabled_backends()` が数える背後実装
+
+| 背後実装 | 数える条件（`cfg!`） |
+| -------- | -------------------- |
+| Metal | feature `backend-metal` かつ macOS |
+| Vulkan | feature `backend-vulkan` かつ wasm32 でない |
+| CUDA | feature `backend-cuda` かつ wasm32 でない |
+| DX12 の compute | 数えない |

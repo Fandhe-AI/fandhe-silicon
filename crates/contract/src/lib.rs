@@ -27,6 +27,10 @@ pub mod memory_free_doctest;
 #[doc(hidden)]
 pub mod callback_send_doctest;
 
+// ビルドが持つ背後実装の集合と、含まれない背後実装の要求の照らし（TASK-139 のポインタ）。
+#[cfg(feature = "contract-core")]
+pub mod build_backends;
+
 // 背後実装のモジュール。
 // Metal は feature のみでゲートする（spec BUILD-22）。
 #[cfg(feature = "backend-metal")]
