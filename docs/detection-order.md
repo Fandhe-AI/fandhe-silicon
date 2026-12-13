@@ -310,3 +310,37 @@ cargo test --manifest-path measure/Cargo.toml --locked -p measure-detect --test 
 cargo run --manifest-path measure/Cargo.toml --locked -p measure-detect --bin detect-order -- view docs/detection-view.example.json docs/detection-view-rules.example.json
 make measure-verify
 ```
+
+## 完了の条件の確かめ（6/6）
+
+本リポで観測できるコマンドの出力だけを記録する（`docs/spec/05-tasks.md` の TASK-1087）。コマンドは `measure/` の別 workspace をリポジトリのルートから流した。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| 1 | 順序の記録の型と JSON の試験が通る | `cargo test --manifest-path measure/Cargo.toml --locked -p measure-detect --lib order_record::` | 17 passed、0 failed、0 ignored。終了コード 0 |
+| 2 | 順序の検査の試験が通る | 同じ形に `--lib order_check::` | 14 passed、0 failed、0 ignored。終了コード 0 |
+| 3 | 作業の場の記録・規則の型と混入の検査の試験が通る | 同じ形に `--lib view_check::` | 42 passed、0 failed、0 ignored。終了コード 0 |
+| 4 | 順序の逆転・混入・作り直しの見本の試験が通る | 同じ形に `--test order_samples` | 6 passed、0 failed、0 ignored。終了コード 0 |
+| 5 | コマンドの試験が通る。記入例への `order`・`view` の出力 | 同じ形に `--test detect_order_cmd`。さらに `detect-order order docs/detection-manifest.example.json docs/detection-freeze.example.json docs/detection-order.example.json` と `detect-order view docs/detection-view.example.json docs/detection-view-rules.example.json` | `detect_order_cmd` は 9 passed、0 failed、0 ignored。`order` は標準エラー `finding: rebuilt-after-freeze m-05` の 1 行・終了コード 1。`view` は標準出力 `ok files=3`・終了コード 0 |
+| 6 | 規則の値の表が無い | `grep -rn 'forbidden_prefixes\|allowed_sha256' measure/crates/detect/src` と `grep -rnE 'const .*(FORBIDDEN\|ALLOWED)\|static .*(FORBIDDEN\|ALLOWED)' measure/crates/detect` | 前者は `src/view_check.rs` だけに当たる（型の定義・検証・書き出しと読み込み・検査・試験）。後者は 0 件 |
+| 7 | 外部依存 0・unsafe 0・path 依存 2 件・依存の差 0 | `measure/crates/detect/Cargo.toml` の `[dependencies]`、`grep -rc unsafe measure/crates/detect`、`make deps-check`、1/6〜5/6 の各 commit の `<commit>^..<commit>` の差 | `[dependencies]` は `fandhe-silicon-core`（`../../../crates/core`）と `measure-perf`（`../perf`）の path 依存 2 件だけ。`unsafe` は全ファイルで 0。`make deps-check` は終了コード 0。各 commit の `measure/Cargo.toml`・`measure/Cargo.lock`・`measure/deps-approved.toml`・`measure/crates/detect/Cargo.toml`・ルートの `Cargo.toml`・`Cargo.lock`・`deps-approved.toml` の差は空 |
+| 8 | CI で流れる場所 | `make measure-verify`（CI の `deny` ジョブが呼ぶ）。main の push の CI の run `49105706560`（`gh run view`） | `make measure-verify` は終了コード 0。`measure-detect` は lib が 307 passed、`detect-order` の bin が 5 passed、`order_samples` が 6 passed、`detect_order_cmd` が 9 passed（いずれも 0 failed、0 ignored）。run `49105706560` は `conclusion` が `success`、`headSha` が `f30297e2c94e42a43449be55836d8e93b83f2178`（5/6 の commit） |
+
+### 1/6〜5/6 の対応
+
+| 段 | PR | commit |
+| -- | -- | ------ |
+| 1/6 | #22240 | `c2a68c9a` |
+| 2/6 | #22241 | `56768cda` |
+| 3/6 | #22242 | `06064a42` |
+| 4/6 | #22243 | `ba450488` |
+| 5/6 | #22244 | `f30297e2` |
+
+### 再実行の契機
+
+- `measure/crates/detect/src/` か `measure/crates/detect/tests/` を変えたとき
+- `measure/Cargo.toml` か `measure/Cargo.lock` を変えたとき
+- 記入例（`docs/detection-order.example.json`・`docs/detection-view.example.json`・`docs/detection-view-rules.example.json`・`docs/detection-manifest.example.json`・`docs/detection-freeze.example.json`）を変えたとき
+
+確かめた base は `f30297e2`、`docs/spec` の gitlink は `65d7c1eb`。
+完了の条件の正は private spec 側の記録に従う（ポインタのみ。`docs/spec/05-tasks.md` の TASK-1087）。
