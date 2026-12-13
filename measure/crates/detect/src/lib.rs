@@ -25,6 +25,7 @@
 //! 一覧と審査の確認の記録を突き合わせて、4 種類・打ち切りの秒数・`bounds`・必須の注記の違反を返す `review_check::check` も持つ。
 //! 一覧と審査の確認の記録のファイルを引数で受けて違反を出すコマンド `detect-review`（`src/bin/`）もある。
 //! 順序の記録の型と、JSON を読む `order_record::parse`・正規の形で書き出す `OrderRecord::render_json` も持つ。
+//! 順序の記録と一覧と凍結の記録を照らして違反を返す `order_check::check_order` も持つ。
 //!
 //! spec との対応: `docs/spec/05-tasks.md` の TASK-1082・TASK-1083・TASK-1090（ポインタのみ）。
 
@@ -39,6 +40,7 @@ pub mod manifest;
 pub mod manifest_check;
 pub mod manifest_diff;
 pub mod means_table;
+pub mod order_check;
 pub mod order_record;
 pub mod rate;
 pub mod report;

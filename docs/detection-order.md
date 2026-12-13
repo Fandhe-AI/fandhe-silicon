@@ -61,3 +61,46 @@ JSON は object 1 つで、どの object も過不足のあるキーは誤りに
 cargo test --manifest-path measure/Cargo.toml --locked -p measure-detect --lib order_record
 make measure-verify
 ```
+
+## 順序の検査（2/6）
+
+### 所在
+
+| 物 | パス |
+| -- | ---- |
+| 違反の型 `OrderFinding` と検査 `check_order` | `measure/crates/detect/src/order_check.rs` |
+
+`check_order(record, m, freeze)` は順序の記録・一覧（`Manifest`）・凍結の記録（`FreezeRecord`）を受けて、違反の列を返す。違反が無ければ空。ファイル・環境変数・時計を使わない。`on` は文字列の比べだけで扱う。
+
+### 違反
+
+`kind_str` の識別子の順に並べる。種類の中は `Stage::ALL` の順で、`rebuilt-after-freeze` だけは `id` の昇順。
+
+| `kind_str` | 当たる条件 | 識別子 |
+| ---------- | ---------- | ------ |
+| `stage-missing` | 記録に無い段 | `stage()` |
+| `date-reversed` | 直前に記録のある段より `on` が小さい段（同じ値は当たらない） | `stage()` |
+| `chain-broken` | `target-copy` は `after_sha256` が `null` でない。ほかの段は `after_sha256` が 1 つ前の段の `sha256` と等しくない（`null` も当たる。1 つ前の段が無ければ見ない） | `stage()` |
+| `harness-digest-mismatch` | `harness-freeze` の `sha256` が凍結の記録の `harness_sha256` と違う（段が無ければ見ない） | なし |
+| `manifest-digest-mismatch` | `manifest_digest(一覧)` が凍結の記録の `manifest_sha256` と違う、または `manifest-freeze` の `sha256` が違う（どちらでも 1 件） | なし |
+| `freeze-date-mismatch` | `manifest-freeze` の `on` が凍結の記録の `frozen_on` と違う（段が無ければ見ない） | なし |
+| `rebuilt-after-freeze` | 一覧の要素の `deviation` が `Some` | `id()` |
+
+### `Err` になる入力
+
+検査は次の順に行い、最初の失敗を返す。違反の列にはしない。
+
+| 値 | 当たる入力 |
+| -- | ---------- |
+| `OrderError::Manifest` | 一覧が `validate` に失敗する・`manifest_digest` が失敗する |
+| `OrderError::Freeze` | 凍結の記録の形が誤り（`FreezeRecord::render_json` が失敗する） |
+| `OrderError` のほかの値 | 順序の記録が `validate` に失敗する |
+
+`Display` は `manifest: …`・`freeze: …` の形で、入力の値を含まない。
+
+### 確かめ方
+
+```text
+cargo test --manifest-path measure/Cargo.toml --locked -p measure-detect --lib order_check
+make measure-verify
+```

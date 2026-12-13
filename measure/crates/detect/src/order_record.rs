@@ -11,6 +11,9 @@ use std::fmt;
 
 use measure_perf::jsonread::{self, Value};
 
+use crate::freeze::FreezeError;
+use crate::manifest::ManifestError;
+
 /// 順序の段。宣言の順が段の順。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Stage {
@@ -97,6 +100,10 @@ pub enum OrderError {
     InvalidValue(&'static str),
     /// `stages` の `stage` が重複している。
     DuplicateStage,
+    /// 一覧の検査・数え直しの失敗。
+    Manifest(ManifestError),
+    /// 凍結の記録の形の失敗。
+    Freeze(FreezeError),
 }
 
 impl fmt::Display for OrderError {
@@ -109,6 +116,8 @@ impl fmt::Display for OrderError {
             Self::WrongType(n) => write!(f, "wrong type: {n}"),
             Self::InvalidValue(n) => write!(f, "invalid value: {n}"),
             Self::DuplicateStage => f.write_str("duplicate stage"),
+            Self::Manifest(e) => write!(f, "manifest: {e}"),
+            Self::Freeze(e) => write!(f, "freeze: {e}"),
         }
     }
 }
