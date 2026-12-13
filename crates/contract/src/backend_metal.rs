@@ -19573,6 +19573,12 @@ mod imp {
     /// 読み戻しの結果を受ける callback。投入が終わった後の駆動の中で 1 回だけ呼ぶ。
     type ReadCallback = Box<dyn FnOnce(Result<Vec<u8>, ContractError>) + Send>;
 
+    /// 読み戻しの待ちの間に、そのバッファを使う投入・記録・`upload` を拒むときの文言。
+    const PENDING_READ: &str = "buffer has a download_async read waiting for delivery";
+
+    /// `free` が読み戻しの待ちを取り消すときに callback へ渡す文言。
+    const CANCELLED_READ: &str = "download_async was cancelled because the buffer was freed";
+
     /// `download_async` の待ちの 1 件。ハンドルは作り直せるよう、払い出しの世代・大きさ・用途を持つ（識別子は一覧側が持つ）。
     struct ReadRequest {
         buffer_generation: u64,
@@ -19581,6 +19587,18 @@ mod imp {
         src_offset: u64,
         byte_len: u64,
         callback: ReadCallback,
+    }
+
+    /// `download_async` の表の錠の下での照らしの結果。callback は錠の外で呼ぶ。
+    enum ReadStep {
+        /// 長さ 0 で範囲内。空の内容をその場で渡す。
+        Empty,
+        /// 待つ投入が無い。その場で読んで渡す。
+        Now,
+        /// 結果の領域を確保できない。
+        NoMemory,
+        /// 登録した。すでに決まっていれば、その項目と結果を持つ。
+        Registered(Option<(ReadRequest, ReadOutcome<Option<String>>)>),
     }
 
     /// device が持つバッファの 1 本。
@@ -20853,6 +20871,30 @@ mod imp {
             }
         }
 
+        /// 取り消した読み戻しを順に `InvalidArgument` で 1 回ずつ呼ぶ。どの錠も持たずに呼ぶ。
+        ///
+        /// callback が panic しても残りを呼び切り、最初の panic の中身を返す（2 つ目以降は `discard_panic` で捨てる）。
+        fn cancel_reads(
+            &self,
+            cancelled: Vec<ReadRequest>,
+        ) -> Option<Box<dyn std::any::Any + Send>> {
+            let mut first_panic = None;
+            for request in cancelled {
+                let callback = request.callback;
+                let delivered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    callback(Err(ContractError::InvalidArgument(CANCELLED_READ.into())))
+                }));
+                if let Err(payload) = delivered {
+                    if first_panic.is_none() {
+                        first_panic = Some(payload);
+                    } else {
+                        discard_panic(payload);
+                    }
+                }
+            }
+            first_panic
+        }
+
         /// 待っている読み戻しを全部外して `DeviceLost` で配達する（`destroy` 用）。最初の panic の中身を返す。
         fn lose_all_reads(&self) -> Option<Box<dyn std::any::Any + Send>> {
             let all = self.lock_reads().take_all();
@@ -21010,6 +21052,13 @@ mod imp {
                 });
             }
             let touched_ids = touched_buffer_ids(&records);
+            // 読み戻しの待ちの間のバッファを使う投入は、通し番号も command buffer も作る前に拒む。
+            {
+                let reads = self.lock_reads();
+                if touched_ids.iter().any(|id| reads.is_waiting(*id)) {
+                    return Err(ContractError::InvalidArgument(PENDING_READ.into()));
+                }
+            }
             let touched_set_ids = touched_query_set_ids(&records);
             // encoder を開く前に、失敗しうる変換と表の引き直しを済ませる。
             let mut steps: Vec<Step> = Vec::new();
@@ -22256,6 +22305,7 @@ mod imp {
         /// 空でない `wait` は何も投入せず `Unsupported`。記録先がこの device の開いている表に無ければ
         /// `InvalidArgument`（別の device の記録先を含む）で、何も投入しない。記録先は取り出した時点で消費され、
         /// 記録したバッファが投入の前に解放されていた場合（COMP-39）も `InvalidArgument` で、何も積まず通し番号も払い出さない。
+        /// 記録したバッファに `download_async` の読み戻しの待ちがある場合も同じ。
         /// 使う各バッファの使っている投入の組に、払い出した通し番号を足す。記録が無いときは空のコマンドバッファを確定する。
         fn submit(
             &self,
@@ -22277,7 +22327,8 @@ mod imp {
         ///
         /// 順は、`after` の照合（別 device は `DeviceMismatch`、世代違いは `DeviceLost`）、
         /// 空の列（`InvalidArgument`）、`wait`（`Unsupported`）、記録先の所属（`InvalidArgument`）、
-        /// 記録したバッファ（束縛、コピーの元と先、クリアの対象）の確かめ（`InvalidArgument`）。検査に当たると何も投入しない。
+        /// 記録したバッファ（束縛、コピーの元と先、クリアの対象）の確かめ（`InvalidArgument`。`download_async` の読み戻しの待ちの間のバッファを含む）。
+        /// 検査に当たると何も投入しない。
         /// コマンドバッファは 1 つで、記録のある記録先ごとに、記録の順に compute encoder と blit encoder を渡した順に積む（記録の無い記録先は開かない）。
         /// `after` は照合だけで、追加の待ちは入れない。投入が印の順に終わることは前提にせず、使用中の判定はバッファごとに行う。
         fn submit_many(
@@ -22422,6 +22473,7 @@ mod imp {
         /// 確保のときの用途の記録に `STORAGE` が無ければ `InvalidArgument`、その後に引数の値の検査。
         /// 引数の値の検査の後に、パイプラインの handle が持つ能力の要求の列を能力の問合せに当て直し、
         /// 最初の不足 1 件を `CapabilityInsufficient` で返す（TASK-176 のポインタ）。列が空なら問い合わせない。
+        /// 最後に、束縛のバッファが `download_async` の読み戻しの待ちの間なら `InvalidArgument`。
         /// 拒否は記録先の表・device の状態を変えない。通ったら記録を積んで `Ok(())` を返す。
         fn dispatch_ex(
             &self,
@@ -22505,6 +22557,15 @@ mod imp {
                 max_dispatch_dims: self.limits.max_dispatch_dims,
             })?;
             check_requirements(self, pipeline.__backend_requirements())?;
+            {
+                let reads = self.lock_reads();
+                if bindings
+                    .iter()
+                    .any(|binding| reads.is_waiting(binding.buffer.__backend_id()))
+                {
+                    return Err(ContractError::InvalidArgument(PENDING_READ.into()));
+                }
+            }
 
             let record = DispatchRecord {
                 pipeline: pipeline.__backend_id(),
@@ -25351,7 +25412,8 @@ mod imp {
         /// 記録先にバッファ間のコピーを積む。投入が blit encoder に積む。
         ///
         /// 照らす順は、ロスト・記録先（この device の開いている表）・device・表と世代と大きさ・用途・範囲・整列・
-        /// 同じバッファの拒否・長さ 0。長さ 0 は何も記録せず `Ok(())`。拒否は記録先・表・バッファを変えない。
+        /// 同じバッファの拒否・長さ 0。長さ 0 は何も記録せず `Ok(())`。その後、元か先が `download_async` の
+        /// 読み戻しの待ちの間なら `InvalidArgument`。拒否は記録先・表・バッファを変えない。
         fn copy_buffer_to_buffer(
             &self,
             encoder: &mut CommandEncoder,
@@ -25375,6 +25437,12 @@ mod imp {
             else {
                 return Ok(());
             };
+            {
+                let reads = self.lock_reads();
+                if reads.is_waiting(src.__backend_id()) || reads.is_waiting(dst.__backend_id()) {
+                    return Err(ContractError::InvalidArgument(PENDING_READ.into()));
+                }
+            }
             self.open.record(encoder.__backend_id(), record)?;
             encoder.__backend_record();
             Ok(())
@@ -25383,7 +25451,8 @@ mod imp {
         /// 記録先にバッファの 0 埋めを積む。投入が blit encoder に積む。
         ///
         /// 照らす順は、ロスト・記録先・device・表と世代と大きさ・用途（`UPLOAD`）・範囲・整列・長さ 0。
-        /// 長さ 0 は何も記録せず `Ok(())`。拒否は記録先・表・バッファを変えない。
+        /// 長さ 0 は何も記録せず `Ok(())`。その後、対象が `download_async` の読み戻しの待ちの間なら `InvalidArgument`。
+        /// 拒否は記録先・表・バッファを変えない。
         fn clear_buffer(
             &self,
             encoder: &mut CommandEncoder,
@@ -25400,6 +25469,9 @@ mod imp {
             let Some(record) = check_clear_record(operand, offset, size)? else {
                 return Ok(());
             };
+            if self.lock_reads().is_waiting(buffer.__backend_id()) {
+                return Err(ContractError::InvalidArgument(PENDING_READ.into()));
+            }
             self.open.record(encoder.__backend_id(), record)?;
             encoder.__backend_record();
             Ok(())
@@ -25532,6 +25604,11 @@ mod imp {
                 return;
             }
             // 閉じの中では callback も `read_range` も呼ばない（表の錠は再入できない）。
+            // 登録は表の錠の下で行い、登録の前に照らした投入・`upload`・`free` が登録を擦り抜けないようにする。
+            let mut slot = Some(callback);
+            let generation = src.__backend_generation();
+            let buffer = src.__backend_id();
+            let (size, usage) = (src.size(), src.usage());
             let checked = self.with_host_buffer(src, |entry| {
                 let (_, len) = usage_access_range(
                     "download_async",
@@ -25542,55 +25619,74 @@ mod imp {
                     byte_len,
                     entry.allocation_len,
                 )?;
-                let subs = self.lock_submissions();
-                let waits = entry.in_flight.unfinished(|used| {
-                    subs.is_finished(used, |group| self.group_state_settled(group))
-                });
-                Ok((len, waits))
-            });
-            let (len, waits) = match checked {
-                Ok(checked) => checked,
-                Err(e) => {
-                    callback(Err(e));
-                    return;
+                let waits = {
+                    let subs = self.lock_submissions();
+                    entry.in_flight.unfinished(|used| {
+                        subs.is_finished(used, |group| self.group_state_settled(group))
+                    })
+                };
+                if len == 0 {
+                    return Ok(ReadStep::Empty);
                 }
-            };
-            if len == 0 {
-                callback(Ok(Vec::new()));
-                return;
-            }
-            // 待つ投入が無いときは、`read_range` が結果の領域の確保（失敗は `AllocationFailed`）まで行う。
-            if waits.is_empty() {
-                callback(self.read_range("download_async", src, src_offset, byte_len));
-                return;
-            }
-            // 登録して待つ前に、結果の領域が確保できるかだけ確かめる。確保できないときは待たずにその場で返す。
-            if Vec::<u8>::new().try_reserve_exact(len).is_err() {
-                callback(Err(ContractError::AllocationFailed {
-                    requested_bytes: byte_len,
-                }));
-                return;
-            }
-            let generation = src.__backend_generation();
-            let buffer = src.__backend_id();
-            let request = ReadRequest {
-                buffer_generation: generation,
-                size: src.size(),
-                usage: src.usage(),
-                src_offset,
-                byte_len,
-                callback,
-            };
-            let settled = {
+                // 待つ投入が無いときは、`read_range` が結果の領域の確保（失敗は `AllocationFailed`）まで行う。
+                if waits.is_empty() {
+                    return Ok(ReadStep::Now);
+                }
+                // 登録して待つ前に、結果の領域が確保できるかだけ確かめる。
+                if Vec::<u8>::new().try_reserve_exact(len).is_err() {
+                    return Ok(ReadStep::NoMemory);
+                }
+                let Some(callback) = slot.take() else {
+                    return Ok(ReadStep::Now);
+                };
+                let request = ReadRequest {
+                    buffer_generation: generation,
+                    size,
+                    usage,
+                    src_offset,
+                    byte_len,
+                    callback,
+                };
                 let mut reads = self.lock_reads();
                 let subs = self.lock_submissions();
                 let current = self.current_generation();
-                reads.register(buffer, generation, current, waits, request, |sequence| {
-                    subs.waited_state(sequence, |group| self.group_state_settled(group))
-                })
-            };
-            if let Some((request, outcome)) = settled {
-                self.deliver_read(buffer, request, outcome);
+                Ok(ReadStep::Registered(reads.register(
+                    buffer,
+                    generation,
+                    current,
+                    waits,
+                    request,
+                    |sequence| subs.waited_state(sequence, |group| self.group_state_settled(group)),
+                )))
+            });
+            match checked {
+                Err(e) => {
+                    if let Some(callback) = slot.take() {
+                        callback(Err(e));
+                    }
+                }
+                Ok(ReadStep::Empty) => {
+                    if let Some(callback) = slot.take() {
+                        callback(Ok(Vec::new()));
+                    }
+                }
+                Ok(ReadStep::Now) => {
+                    if let Some(callback) = slot.take() {
+                        callback(self.read_range("download_async", src, src_offset, byte_len));
+                    }
+                }
+                Ok(ReadStep::NoMemory) => {
+                    if let Some(callback) = slot.take() {
+                        callback(Err(ContractError::AllocationFailed {
+                            requested_bytes: byte_len,
+                        }));
+                    }
+                }
+                Ok(ReadStep::Registered(settled)) => {
+                    if let Some((request, outcome)) = settled {
+                        self.deliver_read(buffer, request, outcome);
+                    }
+                }
             }
         }
 
@@ -25603,11 +25699,13 @@ mod imp {
         /// 一覧に入ったバッファは device の Drop まで保持される（合計の上限は 64 MiB）。
         /// 別の device のハンドルは何もしない（同じ識別子を持つ自 device のバッファを巻き込まない）。
         /// 照合は device の今の世代ではなく、表の項目を払い出したときの世代と比べるので、ロストの後でもロスト前のハンドルで解放できる。
+        /// そのバッファに `download_async` の読み戻しの待ちがあれば取り消し、待ちごとに callback を `free` の中で
+        /// 1 回だけ `InvalidArgument` で呼ぶ（内容は渡さない。どの錠も持たずに呼ぶ）。
         fn free(&self, buffer: BufferHandle) {
             if buffer.__backend_device_id() != self.id {
                 return;
             }
-            let entry = {
+            let (entry, cancelled) = {
                 let mut buffers = self.lock_buffers();
                 // ロストの後でも、払い出したときの世代と一致するハンドルなら外して解放する（device の世代とは比べない）。
                 let removed = remove_issued(
@@ -25620,6 +25718,8 @@ mod imp {
                     return;
                 };
                 buffers.resolves.release(buffer.__backend_id());
+                // 待っている読み戻しは取り消す。表の錠の下で外すので、取り消しの後に登録が入らない（錠の順は表 → 待ちの一覧）。
+                let cancelled = self.lock_reads().cancel_buffer(buffer.__backend_id());
                 // 錠の順は表 → 投入済みの表。
                 let in_use = {
                     let subs = self.lock_submissions();
@@ -25630,11 +25730,17 @@ mod imp {
                 if in_use {
                     let uses = std::mem::take(&mut entry.in_flight);
                     buffers.pending.push(uses, entry);
-                    return;
+                    (None, cancelled)
+                } else {
+                    (Some(entry), cancelled)
                 }
-                entry
             };
-            self.retire_entry(entry);
+            if let Some(entry) = entry {
+                self.retire_entry(entry);
+            }
+            if let Some(payload) = self.cancel_reads(cancelled) {
+                std::panic::resume_unwind(payload);
+            }
         }
 
         /// 解放の保留の一覧にあるバッファの数を `Some` で返す。
@@ -28427,6 +28533,116 @@ mod imp {
                         .expect("read"),
                     vec![0xAB; 16]
                 );
+            }
+
+            type Downloads = Arc<Mutex<Vec<Result<Vec<u8>, ContractError>>>>;
+
+            fn watch_download(device: &MetalDevice, buffer: &BufferHandle) -> Downloads {
+                let seen: Downloads = Arc::new(Mutex::new(Vec::new()));
+                let sink = Arc::clone(&seen);
+                device.download_async(
+                    buffer,
+                    0,
+                    16,
+                    Box::new(move |result| sink.lock().expect("lock").push(result)),
+                );
+                seen
+            }
+
+            fn dispatch_copy(
+                device: &MetalDevice,
+                p: &PipelineHandle,
+                src: &BufferHandle,
+                dst: &BufferHandle,
+            ) -> CommandEncoder {
+                let mut enc = device.create_encoder();
+                device
+                    .dispatch(
+                        &mut enc,
+                        p,
+                        &[Binding::new(0, src, 0), Binding::new(1, dst, 0)],
+                        [4, 1, 1],
+                    )
+                    .expect("dispatch");
+                enc
+            }
+
+            /// TASK-318 のポインタ。読み戻しの待ちの間、そのバッファを使う記録・投入・`upload` は拒まれ、ほかの読み戻しは登録できる。
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn submit_of_a_buffer_with_a_waiting_read_is_rejected() {
+                let device = new_device();
+                let held = HeldCommits::new(&device);
+                let p = pipeline(&device, "copy_u32", vec![0, 1]);
+                let src = buffer_of(&device, &[1, 2, 3, 4]);
+                let dst = zeroed(&device, 4);
+                let token = device
+                    .submit(dispatch_copy(&device, &p, &src, &dst), &[])
+                    .expect("submit");
+                // 読み戻しを登録する前に記録した投入。
+                let recorded = dispatch_copy(&device, &p, &src, &dst);
+                let first = watch_download(&device, &dst);
+                assert!(first.lock().expect("lock").is_empty());
+
+                let mut enc = device.create_encoder();
+                let id = enc.__backend_id();
+                let rejected = |r: Result<(), ContractError>| {
+                    assert!(matches!(r, Err(ContractError::InvalidArgument(_))), "{r:?}");
+                };
+                rejected(device.dispatch(
+                    &mut enc,
+                    &p,
+                    &[Binding::new(0, &src, 0), Binding::new(1, &dst, 0)],
+                    [4, 1, 1],
+                ));
+                rejected(device.copy_buffer_to_buffer(&mut enc, &src, 0, &dst, 0, 16));
+                rejected(device.copy_buffer_to_buffer(&mut enc, &dst, 0, &src, 0, 16));
+                rejected(device.clear_buffer(&mut enc, &dst, 0, 16));
+                assert_eq!(record_count(&device, id), Some(0));
+                rejected(device.submit(recorded, &[]).map(|_| ()));
+                rejected(device.upload(&dst, 0, &[0xFF; 16]));
+
+                let second = watch_download(&device, &dst);
+                assert!(second.lock().expect("lock").is_empty());
+                held.release();
+                wait_done(&device, token);
+                let expected: Vec<u8> = [1_u32, 2, 3, 4]
+                    .iter()
+                    .flat_map(|w| w.to_le_bytes())
+                    .collect();
+                assert_eq!(*first.lock().expect("lock"), [Ok(expected.clone())]);
+                assert_eq!(*second.lock().expect("lock"), [Ok(expected)]);
+                submit_and_wait(&device, dispatch_copy(&device, &p, &src, &dst));
+                device.upload(&dst, 0, &[0xAB; 16]).expect("upload");
+            }
+
+            /// TASK-318 のポインタ。待ちの間の `free` は待ちを取り消し、callback を `free` の中で 1 回だけ `InvalidArgument` で呼ぶ。
+            #[test]
+            #[ignore = "touches the Metal device; run only in a dedicated device session"]
+            fn free_of_a_buffer_with_a_waiting_read_cancels_it_once() {
+                let device = new_device();
+                let held = HeldCommits::new(&device);
+                let p = pipeline(&device, "copy_u32", vec![0, 1]);
+                let src = buffer_of(&device, &[5, 6, 7, 8]);
+                let dst = zeroed(&device, 4);
+                let token = device
+                    .submit(dispatch_copy(&device, &p, &src, &dst), &[])
+                    .expect("submit");
+                let seen = watch_download(&device, &dst);
+                device.free(dst);
+                {
+                    let calls = seen.lock().expect("lock");
+                    assert_eq!(calls.len(), 1);
+                    assert!(
+                        matches!(calls[0], Err(ContractError::InvalidArgument(_))),
+                        "{:?}",
+                        calls[0]
+                    );
+                }
+                held.release();
+                wait_done(&device, token);
+                assert_eq!(seen.lock().expect("lock").len(), 1);
+                assert_eq!(device.test_pending_release_count(), 0);
             }
 
             /// 使用中のバッファの `download_blocking` は拒まれ、完了の後は通る。
