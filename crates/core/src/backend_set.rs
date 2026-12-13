@@ -1,0 +1,227 @@
+//! 背後実装の種類 [`BackendKind`] を要素にする集合の型（TASK-139）。
+//!
+//! 要素ごとに 1 bit を割り当て、`BackendKind` の宣言の順に下位から並べる。
+//! `from_bits_retain` は未知の bit を保ち、`from_bits_truncate` は落とし、
+//! `from_bits` は未知の bit があれば `None` で拒む。
+
+use crate::capability::BackendKind;
+
+/// 既知の要素の bit の和。
+const KNOWN: u32 = 0b1111;
+
+/// 背後実装の種類の集合。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct BackendSet {
+    bits: u32,
+}
+
+impl BackendSet {
+    /// Metal だけの集合（bit 0）。
+    pub const METAL: Self = Self { bits: 1 << 0 };
+    /// Vulkan だけの集合（bit 1）。
+    pub const VULKAN: Self = Self { bits: 1 << 1 };
+    /// CUDA だけの集合（bit 2）。
+    pub const CUDA: Self = Self { bits: 1 << 2 };
+    /// DX12 の compute だけの集合（bit 3）。
+    pub const DX12_COMPUTE: Self = Self { bits: 1 << 3 };
+
+    /// 既知の全要素を持つ集合を返す。
+    pub const fn all() -> Self {
+        Self { bits: KNOWN }
+    }
+
+    /// 要素を持たない集合を返す。
+    pub const fn empty() -> Self {
+        Self { bits: 0 }
+    }
+
+    /// 持っている bit をそのまま返す（未知の bit も含む）。
+    pub const fn bits(self) -> u32 {
+        self.bits
+    }
+
+    /// bit から作る。既知の外の bit が 1 つでもあれば `None`。
+    pub const fn from_bits(bits: u32) -> Option<Self> {
+        if bits & !KNOWN == 0 {
+            Some(Self { bits })
+        } else {
+            None
+        }
+    }
+
+    /// bit から作る。未知の bit も保つ。
+    pub const fn from_bits_retain(bits: u32) -> Self {
+        Self { bits }
+    }
+
+    /// bit から作る。未知の bit は落とす。
+    pub const fn from_bits_truncate(bits: u32) -> Self {
+        Self { bits: bits & KNOWN }
+    }
+
+    /// `other` の要素をすべて持つなら真。`other` が空なら常に真。
+    pub const fn contains(self, other: Self) -> bool {
+        self.bits & other.bits == other.bits
+    }
+
+    /// `other` と共通の要素があれば真。`other` が空なら偽。
+    pub const fn intersects(self, other: Self) -> bool {
+        self.bits & other.bits != 0
+    }
+
+    /// 既知の全要素を持つなら真。未知の bit が残っていても真になる。
+    pub const fn is_all(self) -> bool {
+        self.bits & KNOWN == KNOWN
+    }
+
+    /// bit が 0 なら真。未知の bit だけの集合は偽。
+    pub const fn is_empty(self) -> bool {
+        self.bits == 0
+    }
+
+    /// 定数名（`"METAL"`・`"VULKAN"`・`"CUDA"`・`"DX12_COMPUTE"`）と
+    /// 大小文字を区別して完全一致した 1 要素の集合を返す。一致しなければ `None`。
+    pub const fn from_name(name: &str) -> Option<Self> {
+        match name.as_bytes() {
+            b"METAL" => Some(Self::METAL),
+            b"VULKAN" => Some(Self::VULKAN),
+            b"CUDA" => Some(Self::CUDA),
+            b"DX12_COMPUTE" => Some(Self::DX12_COMPUTE),
+            _ => None,
+        }
+    }
+
+    /// `kind` だけを持つ集合を返す。
+    pub const fn from_kind(kind: BackendKind) -> Self {
+        match kind {
+            BackendKind::Metal => Self::METAL,
+            BackendKind::Vulkan => Self::VULKAN,
+            BackendKind::Cuda => Self::CUDA,
+            BackendKind::Dx12Compute => Self::DX12_COMPUTE,
+        }
+    }
+
+    /// 既知の 1 要素だけを持つときその種類を返す。
+    /// 0 要素・2 要素以上・未知の bit を含む集合は `None`。
+    pub const fn to_kind(self) -> Option<BackendKind> {
+        match self.bits {
+            1 => Some(BackendKind::Metal),
+            2 => Some(BackendKind::Vulkan),
+            4 => Some(BackendKind::Cuda),
+            8 => Some(BackendKind::Dx12Compute),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const UNKNOWN: u32 = 1 << 20;
+
+    #[test]
+    fn all_and_empty() {
+        assert_eq!(BackendSet::all().bits(), 0b1111);
+        assert_eq!(BackendSet::empty().bits(), 0);
+    }
+
+    #[test]
+    fn bit_values_follow_declaration_order() {
+        assert_eq!(BackendSet::METAL.bits(), 1);
+        assert_eq!(BackendSet::VULKAN.bits(), 2);
+        assert_eq!(BackendSet::CUDA.bits(), 4);
+        assert_eq!(BackendSet::DX12_COMPUTE.bits(), 8);
+        assert_eq!(BackendSet::from_bits_retain(UNKNOWN).bits(), UNKNOWN);
+    }
+
+    #[test]
+    fn from_bits_rejects_unknown() {
+        assert!(BackendSet::from_bits(0).is_some());
+        assert_eq!(BackendSet::from_bits(0b1111), Some(BackendSet::all()));
+        assert!(BackendSet::from_bits(1 << 4).is_none());
+        assert!(BackendSet::from_bits(1 | UNKNOWN).is_none());
+    }
+
+    #[test]
+    fn retain_keeps_and_truncate_drops_unknown() {
+        assert_eq!(
+            BackendSet::from_bits_retain(1 | UNKNOWN).bits(),
+            1 | UNKNOWN
+        );
+        assert_eq!(
+            BackendSet::from_bits_truncate(1 | UNKNOWN),
+            BackendSet::METAL
+        );
+    }
+
+    #[test]
+    fn contains_cases() {
+        let all = BackendSet::all();
+        assert!(all.contains(BackendSet::CUDA));
+        assert!(!BackendSet::CUDA.contains(all));
+        for s in [all, BackendSet::METAL, BackendSet::empty()] {
+            assert!(s.contains(BackendSet::empty()));
+        }
+        let a = BackendSet::from_bits_retain(1 | UNKNOWN);
+        let b = BackendSet::from_bits_retain(UNKNOWN);
+        assert!(a.contains(b));
+        assert!(!b.contains(a));
+    }
+
+    #[test]
+    fn intersects_cases() {
+        assert!(BackendSet::all().intersects(BackendSet::VULKAN));
+        assert!(!BackendSet::METAL.intersects(BackendSet::VULKAN));
+        assert!(!BackendSet::all().intersects(BackendSet::empty()));
+    }
+
+    #[test]
+    fn is_all_cases() {
+        assert!(BackendSet::all().is_all());
+        assert!(BackendSet::from_bits_retain(0b1111 | UNKNOWN).is_all());
+        assert!(!BackendSet::from_bits_retain(0b0111).is_all());
+    }
+
+    #[test]
+    fn is_empty_cases() {
+        assert!(BackendSet::empty().is_empty());
+        assert!(!BackendSet::from_bits_retain(UNKNOWN).is_empty());
+        assert!(!BackendSet::METAL.is_empty());
+    }
+
+    #[test]
+    fn from_name_cases() {
+        assert_eq!(BackendSet::from_name("METAL"), Some(BackendSet::METAL));
+        assert_eq!(BackendSet::from_name("VULKAN"), Some(BackendSet::VULKAN));
+        assert_eq!(BackendSet::from_name("CUDA"), Some(BackendSet::CUDA));
+        assert_eq!(
+            BackendSet::from_name("DX12_COMPUTE"),
+            Some(BackendSet::DX12_COMPUTE)
+        );
+        for n in ["", "metal", "DX12", "UNKNOWN"] {
+            assert_eq!(BackendSet::from_name(n), None);
+        }
+    }
+
+    #[test]
+    fn kind_round_trip() {
+        for k in [
+            BackendKind::Metal,
+            BackendKind::Vulkan,
+            BackendKind::Cuda,
+            BackendKind::Dx12Compute,
+        ] {
+            assert_eq!(BackendSet::from_kind(k).to_kind(), Some(k));
+        }
+    }
+
+    #[test]
+    fn to_kind_none_cases() {
+        assert_eq!(BackendSet::empty().to_kind(), None);
+        assert_eq!(BackendSet::from_bits_retain(1 | 2).to_kind(), None);
+        assert_eq!(BackendSet::all().to_kind(), None);
+        assert_eq!(BackendSet::from_bits_retain(UNKNOWN).to_kind(), None);
+        assert_eq!(BackendSet::from_bits_retain(1 | UNKNOWN).to_kind(), None);
+    }
+}

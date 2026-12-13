@@ -48,6 +48,7 @@
 #![forbid(unsafe_code)]
 
 pub mod artifact_cache;
+pub mod backend_set;
 pub mod binding;
 pub mod capability;
 pub mod capability_requirement;
