@@ -1,13 +1,21 @@
 //! 下位の API（wgpu の実験的な機能の同意の印・検査を外したシェーダーの作成）の unsafe な口を呼ぶ橋（spec TASK-1010 のポインタ）。
 //!
 //! この crate で `unsafe` を持つのはこの module だけ。`device` の経路が device の要求に渡す値をここから受け取る。
-//! 外へ出すのは `unsafe fn` の [`run_g2`] と [`run_g3prime`] で、実行時に受けるシェーダーの条件は呼び出し側が保証する。
+//! 外へ出すのは `unsafe fn` の [`run_g2`]・[`run_g3prime`]・[`run_g4_pipeline`]・[`run_g8_pipeline`] で、実行時に受けるシェーダーの条件は呼び出し側が保証する。
+//! `run_g4_pipeline`・`run_g8_pipeline` は受けた MSL から pipeline を作って捨てるだけで、投入しない（TASK-1012 のポインタ）。
 //! `run_g3prime` の Metal を直接呼ぶ後半と、その部品（それぞれ `unsafe` を 1 つずつ持つ private の関数）もこの module にある。
 
 use fandhe_silicon_core::parity::gemm_gate::{GateInputs, GateOutput};
 use fandhe_silicon_core::parity::gemm_population::{GemmGateArm, GemmGateCell};
 
+use fandhe_silicon_core::parity::gemm_inputs::GemmInputDtype;
+
 use crate::device::{ArmError, check_g2_request, run_tiled};
+use crate::passthrough::{
+    FunctionConstants, PassthroughArm, PassthroughMsl, PipelineReport, check_passthrough_request,
+};
+#[cfg(target_os = "macos")]
+use crate::passthrough::{ItemDelivery, PassthroughItem, PipelineFailure, PipelineOutcome};
 use crate::prime::PrimeJob;
 
 #[cfg(target_os = "macos")]
@@ -393,4 +401,386 @@ fn set_bytes(encoder: &ProtocolObject<dyn MTLComputeCommandEncoder>, bytes: &[u8
     unsafe {
         encoder.setBytes_length_atIndex(pointer, bytes.len(), index);
     }
+}
+
+/// pipeline の作成の結果に当てる、項目ごとの渡せた・渡せなかった。G4・G8 に共通。
+///
+/// - function-constants: 記述子の欄（G4 は `compilation_options.constants`、G8 は `ProgrammableStage.constants`）には
+///   渡すが、wgpu-hal 30.0.1 の `src/metal/device.rs` の `create_compute_pipeline` の passthrough の分岐は
+///   欄を読まず `newFunctionWithName` で関数を作る。
+/// - threadgroup-memory: pipeline の記述子にメモリ長の欄が無く、同じ分岐は `wg_memory_sizes` を空にする。
+/// - math-mode・function-precision: シェーダーの記述子に欄が無く、`ShaderInput::Msl` は既定の
+///   `MTLCompileOptions` で compile する（同じファイルの `create_shader_module`）。
+#[cfg(target_os = "macos")]
+const ITEM_DELIVERY: [(PassthroughItem, ItemDelivery); 4] = [
+    (PassthroughItem::FunctionConstants, ItemDelivery::NotPassed),
+    (PassthroughItem::ThreadgroupMemory, ItemDelivery::NotPassed),
+    (PassthroughItem::MathMode, ItemDelivery::NotPassed),
+    (PassthroughItem::FunctionPrecision, ItemDelivery::NotPassed),
+];
+
+/// 結果に項目の表を当てる。
+#[cfg(target_os = "macos")]
+fn report(arm: PassthroughArm, outcome: PipelineOutcome) -> PipelineReport {
+    ITEM_DELIVERY
+        .iter()
+        .fold(PipelineReport::new(arm, outcome), |r, (item, delivery)| {
+            r.with_item(*item, *delivery)
+        })
+}
+
+/// 受け取った MSL を wgpu の passthrough のシェーダーとして作り、compute の pipeline の作成まで進めて捨てる。
+///
+/// 手順は `check_passthrough_request`（腕・dtype と入力の種類・検証レイヤー）、passthrough の機能つきの
+/// device の要求、エラーの範囲で囲んだシェーダーの作成、同じく囲んだ pipeline の作成の順。
+/// 投入・読み戻しはしない。作成の成否と項目ごとの渡せた・渡せなかったを返し、失敗の中身は読まない。
+/// macOS でない target では検査の後に固定の `Err` を返す。
+///
+/// # Safety
+///
+/// passthrough のシェーダーはテキストを検査せずに下位へ渡す。呼び出し側は、`msl` が固定の sha256 で
+/// 照らしたバイト列であることと、その入口が束縛を宣言どおりにだけ使う監査済みのカーネルであることを
+/// 保証しなければならない。この関数は pipeline を作って捨てるだけで、投入しない。
+pub unsafe fn run_g4_pipeline(
+    arm: PassthroughArm,
+    dtype: GemmInputDtype,
+    inputs: &GateInputs,
+    msl: &PassthroughMsl,
+    constants: &FunctionConstants,
+    workgroup_size: [u32; 3],
+) -> Result<PipelineReport, ArmError> {
+    check_passthrough_request(PassthroughArm::G4, arm, dtype, inputs)?;
+    prepared_g4(msl, constants, workgroup_size)
+}
+
+/// 受け取った MSL を `wgpu::hal` の Metal の device で直接 pipeline にして捨てる。
+///
+/// 手順は `check_passthrough_request`、passthrough の機能つきの device の要求、hal の device の取り出し、
+/// シェーダー・pipeline の配置・compute の pipeline の作成の順で、作った物は逆順に破棄する。
+/// 投入・読み戻しはしない。作成の成否と項目ごとの渡せた・渡せなかったを返す。
+/// macOS でない target では検査の後に固定の `Err` を返す。
+///
+/// # Safety
+///
+/// 呼び出し側は、`msl` が固定の sha256 で照らしたバイト列であることと、その入口が束縛を宣言どおりに
+/// だけ使う監査済みのカーネルであることを保証しなければならない。この関数は wgpu-hal の呼び出しの
+/// 前提（作った device の物だけを渡す・破棄は 1 回だけ・投入していない物だけを破棄する）を中で守り、
+/// pipeline を作って捨てるだけで、投入しない。
+pub unsafe fn run_g8_pipeline(
+    arm: PassthroughArm,
+    dtype: GemmInputDtype,
+    inputs: &GateInputs,
+    msl: &PassthroughMsl,
+    constants: &FunctionConstants,
+    workgroup_size: [u32; 3],
+) -> Result<PipelineReport, ArmError> {
+    check_passthrough_request(PassthroughArm::G8, arm, dtype, inputs)?;
+    prepared_g8(msl, constants, workgroup_size)
+}
+
+/// macOS でない target では、device に触れず固定の `Err` を返す。
+#[cfg(not(target_os = "macos"))]
+fn prepared_g4(
+    msl: &PassthroughMsl,
+    constants: &FunctionConstants,
+    workgroup_size: [u32; 3],
+) -> Result<PipelineReport, ArmError> {
+    let _ = (msl, constants, workgroup_size);
+    Err(ArmError::UnsupportedTarget)
+}
+
+/// macOS でない target では、device に触れず固定の `Err` を返す。
+#[cfg(not(target_os = "macos"))]
+fn prepared_g8(
+    msl: &PassthroughMsl,
+    constants: &FunctionConstants,
+    workgroup_size: [u32; 3],
+) -> Result<PipelineReport, ArmError> {
+    let _ = (msl, constants, workgroup_size);
+    Err(ArmError::UnsupportedTarget)
+}
+
+/// passthrough の機能だけを要求した Metal の device を開く。実験的な機能は要求しない。
+#[cfg(target_os = "macos")]
+fn open_passthrough_device() -> Result<(wgpu::Device, wgpu::Queue), ArmError> {
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+        backends: wgpu::Backends::METAL,
+        ..wgpu::InstanceDescriptor::new_without_display_handle()
+    });
+    let adapter = crate::device::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::HighPerformance,
+        ..Default::default()
+    }))
+    .map_err(|_| ArmError::NoAdapter)?;
+    if adapter.get_info().backend != wgpu::Backend::Metal {
+        return Err(ArmError::NoAdapter);
+    }
+    let features = wgpu::Features::PASSTHROUGH_SHADERS;
+    if !adapter.features().contains(features) {
+        return Err(ArmError::MissingFeatures);
+    }
+    crate::device::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        label: Some("gemm-arm-passthrough"),
+        required_features: features,
+        required_limits: adapter.limits(),
+        experimental_features: wgpu::ExperimentalFeatures::disabled(),
+        memory_hints: wgpu::MemoryHints::Performance,
+        trace: wgpu::Trace::Off,
+    }))
+    .map_err(|_| ArmError::RequestDevice)
+}
+
+/// 3 つのエラーの範囲で `create` を囲み、いずれかのエラーか未捕捉のエラーがあれば `true` を添えて返す。
+#[cfg(target_os = "macos")]
+fn with_error_scopes<T>(
+    device: &wgpu::Device,
+    flag: &std::sync::atomic::AtomicBool,
+    create: impl FnOnce() -> T,
+) -> (T, bool) {
+    use std::sync::atomic::Ordering;
+    let oom = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+    let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
+    let created = create();
+    let internal = crate::device::block_on(internal.pop());
+    let validation = crate::device::block_on(validation.pop());
+    let oom = crate::device::block_on(oom.pop());
+    let failed =
+        internal.is_some() || validation.is_some() || oom.is_some() || flag.load(Ordering::SeqCst);
+    (created, failed)
+}
+
+/// wgpu の passthrough の経路。
+#[cfg(target_os = "macos")]
+fn prepared_g4(
+    msl: &PassthroughMsl,
+    constants: &FunctionConstants,
+    workgroup_size: [u32; 3],
+) -> Result<PipelineReport, ArmError> {
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+
+    let (device, _queue) = open_passthrough_device()?;
+    let flag = Arc::new(AtomicBool::new(false));
+    {
+        let flag = Arc::clone(&flag);
+        device.on_uncaptured_error(Arc::new(move |_e: wgpu::Error| {
+            flag.store(true, std::sync::atomic::Ordering::SeqCst);
+        }));
+    }
+    let not_created = |why| Ok(report(PassthroughArm::G4, PipelineOutcome::NotCreated(why)));
+
+    let (module, failed) = with_error_scopes(&device, &flag, || {
+        create_passthrough_module(&device, msl, workgroup_size)
+    });
+    if failed {
+        return not_created(PipelineFailure::ShaderModule);
+    }
+
+    let pairs = constants.override_pairs();
+    let named: Vec<(&str, f64)> = pairs.iter().map(|(k, v)| (k.as_str(), *v)).collect();
+    let (_pipeline, failed) = with_error_scopes(&device, &flag, || {
+        device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("gemm-arm-passthrough"),
+            layout: None,
+            module: &module,
+            entry_point: Some(msl.entry()),
+            compilation_options: wgpu::PipelineCompilationOptions {
+                constants: &named,
+                zero_initialize_workgroup_memory: true,
+            },
+            cache: None,
+        })
+    });
+    if failed {
+        return not_created(PipelineFailure::Pipeline);
+    }
+    Ok(report(PassthroughArm::G4, PipelineOutcome::Created))
+}
+
+/// 検査を通した MSL を、入口 1 件の宣言つきの passthrough のシェーダーとして作る。
+#[cfg(target_os = "macos")]
+fn create_passthrough_module(
+    device: &wgpu::Device,
+    msl: &PassthroughMsl,
+    workgroup_size: [u32; 3],
+) -> wgpu::ShaderModule {
+    let [x, y, z] = workgroup_size;
+    let entry_points = [wgpu::PassthroughShaderEntryPoint {
+        name: msl.entry().into(),
+        workgroup_size: (x, y, z),
+    }];
+    // SAFETY: テキストは `PassthroughMsl` が sha256 と入口名の字句を照らしたもので、device は
+    // `PASSTHROUGH_SHADERS` を要求して作った。入口の表は照らした入口の 1 件だけ。入口が束縛を
+    // 宣言どおりにだけ使うことは `run_g4_pipeline` の `# Safety` で呼び出し側が保証し、
+    // この関数の結果は pipeline の作成にだけ使い、投入しない。
+    unsafe {
+        device.create_shader_module_passthrough(wgpu::ShaderModuleDescriptorPassthrough {
+            label: Some("gemm-arm-passthrough"),
+            entry_points: entry_points.as_slice().into(),
+            msl: Some(msl.text().into()),
+            ..Default::default()
+        })
+    }
+}
+
+/// `wgpu::hal` の Metal の device の型。
+#[cfg(target_os = "macos")]
+type HalDevice = <wgpu::hal::api::Metal as wgpu::hal::Api>::Device;
+
+/// `wgpu::hal` の経路。
+#[cfg(target_os = "macos")]
+fn prepared_g8(
+    msl: &PassthroughMsl,
+    constants: &FunctionConstants,
+    workgroup_size: [u32; 3],
+) -> Result<PipelineReport, ArmError> {
+    let (device, _queue) = open_passthrough_device()?;
+    let outcome = {
+        let hal = hal_device(&device);
+        match hal {
+            Some(hal) => create_hal_pipeline(&hal, msl, constants, workgroup_size),
+            None => PipelineOutcome::NotCreated(PipelineFailure::HalUnavailable),
+        }
+    };
+    Ok(report(PassthroughArm::G8, outcome))
+}
+
+/// wgpu の device から hal の Metal の device を取り出す。
+#[cfg(target_os = "macos")]
+fn hal_device(device: &wgpu::Device) -> Option<impl std::ops::Deref<Target = HalDevice>> {
+    // SAFETY: 返る device は破棄しない。返す値は呼び出し元の `prepared_g8` が、wgpu の device より
+    // 先に落とす局所の値で、hal の呼び出しはその関数の中だけで行い、ほかのスレッドへ渡さない。
+    unsafe { device.as_hal::<wgpu::hal::api::Metal>() }
+}
+
+/// hal でシェーダー・配置・pipeline を作り、作れた物を逆順に破棄して成否を返す。
+#[cfg(target_os = "macos")]
+fn create_hal_pipeline(
+    hal: &HalDevice,
+    msl: &PassthroughMsl,
+    constants: &FunctionConstants,
+    workgroup_size: [u32; 3],
+) -> PipelineOutcome {
+    let Ok(module) = hal_create_module(hal, msl, workgroup_size) else {
+        return PipelineOutcome::NotCreated(PipelineFailure::ShaderModule);
+    };
+    let Ok(layout) = hal_create_layout(hal) else {
+        hal_destroy_module(hal, module);
+        return PipelineOutcome::NotCreated(PipelineFailure::Pipeline);
+    };
+    let created = hal_create_pipeline(
+        hal,
+        &layout,
+        &module,
+        msl.entry(),
+        constants.override_pairs(),
+    );
+    let outcome = match created {
+        Ok(pipeline) => {
+            hal_destroy_pipeline(hal, pipeline);
+            PipelineOutcome::Created
+        }
+        Err(()) => PipelineOutcome::NotCreated(PipelineFailure::Pipeline),
+    };
+    hal_destroy_layout(hal, layout);
+    hal_destroy_module(hal, module);
+    outcome
+}
+
+#[cfg(target_os = "macos")]
+type HalApi = wgpu::hal::api::Metal;
+
+/// hal でシェーダーを作る。入口の表は照らした入口の 1 件だけにする。
+#[cfg(target_os = "macos")]
+fn hal_create_module(
+    hal: &HalDevice,
+    msl: &PassthroughMsl,
+    workgroup_size: [u32; 3],
+) -> Result<<HalApi as wgpu::hal::Api>::ShaderModule, ()> {
+    use wgpu::hal::Device as _;
+    let [x, y, z] = workgroup_size;
+    let descriptor = wgpu::hal::ShaderModuleDescriptor {
+        label: Some("gemm-arm-passthrough"),
+        runtime_checks: wgpu::ShaderRuntimeChecks::unchecked(),
+    };
+    let input = wgpu::hal::ShaderInput::Msl {
+        shader: msl.text(),
+        num_workgroups: [(msl.entry().to_owned(), (x, y, z))].into_iter().collect(),
+    };
+    // SAFETY: `hal` は生きている Metal の device。テキストは `PassthroughMsl` が照らしたもので、
+    // 入口の表に `msl.entry()` がある（無いと下位が添字で引いて落ちる）。入口が束縛を宣言どおりに
+    // だけ使うことは `run_g8_pipeline` の `# Safety` で呼び出し側が保証し、作ったシェーダーは
+    // pipeline の作成にだけ使って破棄する。
+    unsafe { hal.create_shader_module(&descriptor, input) }.map_err(|_| ())
+}
+
+/// hal で束縛の組を持たない pipeline の配置を作る。
+#[cfg(target_os = "macos")]
+fn hal_create_layout(hal: &HalDevice) -> Result<<HalApi as wgpu::hal::Api>::PipelineLayout, ()> {
+    use wgpu::hal::Device as _;
+    let descriptor = wgpu::hal::PipelineLayoutDescriptor {
+        label: Some("gemm-arm-passthrough"),
+        flags: wgpu::hal::PipelineLayoutFlags::empty(),
+        bind_group_layouts: &[],
+        immediate_size: 0,
+    };
+    // SAFETY: `hal` は生きている Metal の device で、記述子の `bind_group_layouts` は空。
+    // 作った配置は pipeline の作成にだけ使って破棄する。
+    unsafe { hal.create_pipeline_layout(&descriptor) }.map_err(|_| ())
+}
+
+/// hal で compute の pipeline を作る。function constant の組は欄に渡す。
+#[cfg(target_os = "macos")]
+fn hal_create_pipeline(
+    hal: &HalDevice,
+    layout: &<HalApi as wgpu::hal::Api>::PipelineLayout,
+    module: &<HalApi as wgpu::hal::Api>::ShaderModule,
+    entry: &str,
+    pairs: Vec<(String, f64)>,
+) -> Result<<HalApi as wgpu::hal::Api>::ComputePipeline, ()> {
+    use wgpu::hal::Device as _;
+    let collected = pairs.into_iter().collect();
+    let descriptor = wgpu::hal::ComputePipelineDescriptor {
+        label: Some("gemm-arm-passthrough"),
+        layout,
+        stage: wgpu::hal::ProgrammableStage {
+            module,
+            entry_point: entry,
+            constants: &collected,
+            zero_initialize_workgroup_memory: true,
+        },
+        cache: None,
+    };
+    // SAFETY: `hal` は生きている Metal の device で、`layout` と `module` は同じ device から作った
+    // 生きている物。入口名は `module` の入口の表にある。作った pipeline は投入せず、呼び出し元が
+    // 破棄する。
+    unsafe { hal.create_compute_pipeline(&descriptor) }.map_err(|_| ())
+}
+
+/// hal の pipeline を破棄する。
+#[cfg(target_os = "macos")]
+fn hal_destroy_pipeline(hal: &HalDevice, pipeline: <HalApi as wgpu::hal::Api>::ComputePipeline) {
+    use wgpu::hal::Device as _;
+    // SAFETY: `pipeline` は同じ `hal` から作った物で、ここで 1 回だけ破棄する。投入していないので
+    // GPU は使っていない。作った逆順の最初に破棄する。
+    unsafe { hal.destroy_compute_pipeline(pipeline) }
+}
+
+/// hal の pipeline の配置を破棄する。
+#[cfg(target_os = "macos")]
+fn hal_destroy_layout(hal: &HalDevice, layout: <HalApi as wgpu::hal::Api>::PipelineLayout) {
+    use wgpu::hal::Device as _;
+    // SAFETY: `layout` は同じ `hal` から作った物で、ここで 1 回だけ破棄する。それを使った pipeline は
+    // 破棄済みで、投入していないので GPU は使っていない。
+    unsafe { hal.destroy_pipeline_layout(layout) }
+}
+
+/// hal のシェーダーを破棄する。
+#[cfg(target_os = "macos")]
+fn hal_destroy_module(hal: &HalDevice, module: <HalApi as wgpu::hal::Api>::ShaderModule) {
+    use wgpu::hal::Device as _;
+    // SAFETY: `module` は同じ `hal` から作った物で、ここで 1 回だけ破棄する。それを使った pipeline は
+    // 破棄済みで、投入していないので GPU は使っていない。
+    unsafe { hal.destroy_shader_module(module) }
 }
