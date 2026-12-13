@@ -61,7 +61,7 @@ TASK-139 の作業を進めるにあたり、記録の所在と本リポの現�
 | - | ------------ | ---- | ---- |
 | 1 | 集合の行の試験 | `cargo test -p fandhe-silicon-core --test backend_set_rows` | 24 passed・0 failed・0 ignored（終了コード 0） |
 | 2 | 集合の module 内の試験 | `cargo test -p fandhe-silicon-core backend_set` | lib の試験 19 passed・0 failed（終了コード 0） |
-| 3 | 公開の口 22 個が行の試験から呼ばれる | 口ごとに `grep -c "\b<名前>(" crates/core/tests/backend_set_rows.rs` | 22 個すべてが 1 回以上（最少は `from_name`・`from_kind`・`to_kind` の 3 回） |
+| 3 | 公開の口 24 個が行の試験から呼ばれる | 口ごとに `grep -c "\b<名前>(" crates/core/tests/backend_set_rows.rs` | 24 個すべてが 1 回以上（最少は `from_name`・`from_kind`・`to_kind` の 3 回） |
 | 4 | feature の組: 既定 | `cargo test -p fandhe-silicon-contract --test build_backends` | 7 passed（終了コード 0） |
 | 5 | feature の組: `backend-vulkan` | `--features backend-vulkan` を付ける | 8 passed（終了コード 0） |
 | 6 | feature の組: `backend-cuda` | `--features backend-cuda` を付ける | 8 passed（終了コード 0） |
