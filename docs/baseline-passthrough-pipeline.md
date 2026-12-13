@@ -12,7 +12,7 @@
 | ---- | ---- | -------- |
 | 置き場 | `baseline-wgpu/crates/gemm-arm`（crate の所在は [baseline-gemm-arm](baseline-gemm-arm.md)） | `baseline-wgpu/Cargo.toml` の `members` |
 | device の前の部品 | `src/passthrough.rs`（検査・function constant の組・MSL の読み込み・結果の型。`unsafe` を書かない） | `pub mod passthrough;`（`src/lib.rs`） |
-| 橋 | `src/bridge.rs`（この crate で `unsafe` を持てる唯一の module） | `#[allow(unsafe_code)] mod bridge;`（`src/lib.rs`） |
+| 橋 | `src/bridge.rs`（`src/` で `unsafe` を持つ唯一の module） | `#[allow(unsafe_code)] mod bridge;`（`src/lib.rs`） |
 | 試験 | `baseline-wgpu/crates/gemm-arm/tests/passthrough_request.rs`（device に触れない）と `tests/unsafe_count.rs` | ファイルの有無 |
 | 流れる場所 | `make baseline-verify`（fmt --check / clippy `-D warnings` / test）に含まれる | `scripts/baseline-verify.sh` |
 
@@ -36,7 +36,7 @@
 | 2 | macOS でない target では device に触れずに返す | `UnsupportedTarget` |
 | 3 | Metal の adapter を選び、`PASSTHROUGH_SHADERS` だけを要求して device を開く（実験的な機能は要求しない） | `NoAdapter`・`MissingFeatures`・`RequestDevice` |
 | 4 | 入口 1 件の宣言つきでシェーダーを作る（G4 は `create_shader_module_passthrough`、G8 は hal の `create_shader_module`） | `NotCreated(shader-module)` |
-| 5 | compute の pipeline を作る。G4 は `layout: None`、G8 は束縛の組を持たない配置を作って渡す | `NotCreated(pipeline)` |
+| 5 | compute の pipeline を作る。G4・G8 とも、束縛の組を持たない配置を明示して作って渡す（passthrough のシェーダーには配置を推論する反射情報が無いため、自動配置にしない） | `NotCreated(pipeline)` |
 | 6 | 作った物を捨てる（G8 は作った逆順に破棄）。投入・読み戻しはしない | なし |
 
 - G4 はシェーダーの作成と pipeline の作成を、それぞれ 3 種類のエラーの範囲（OutOfMemory・Validation・Internal）と未捕捉のエラーの旗で囲む。エラーの中身は読まない。
@@ -67,7 +67,7 @@ arm=g8 pipeline=not-created(pipeline) passed=none not-passed=function-constants,
 
 ### unsafe
 
-- `unsafe` と `#[allow(unsafe_code)]` は `src/bridge.rs` の外に無い。
+- `src/` で `unsafe` を持つのは `src/bridge.rs` だけ。`#[allow(unsafe_code)]` は `src/lib.rs` の `mod bridge;` と、既存の device の試験（`tests/gate_external.rs`・`tests/gate_prime.rs` のファイル先頭の `#![allow(unsafe_code)]`）に限る。
 - 個数は `tests/unsafe_count.rs` の表が持ち、ブロックごとに `// SAFETY:`、`unsafe fn` ごとに `/// # Safety` を書く。
 - 呼び出し側の条件は、渡す MSL が固定の sha256 で照らしたバイト列であることと、その入口が束縛を宣言どおりにだけ使う監査済みのカーネルであること。
 

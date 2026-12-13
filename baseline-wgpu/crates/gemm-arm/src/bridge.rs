@@ -579,10 +579,17 @@ fn prepared_g4(
 
     let pairs = constants.override_pairs();
     let named: Vec<(&str, f64)> = pairs.iter().map(|(k, v)| (k.as_str(), *v)).collect();
+    // passthrough のシェーダーには配置を推論する反射情報が無いので、自動配置（`None`）にせず、
+    // 束縛の組を持たない配置を明示して渡す（G8 の hal の配置と同じ形）。
+    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("gemm-arm-passthrough"),
+        bind_group_layouts: &[],
+        immediate_size: 0,
+    });
     let (_pipeline, failed) = with_error_scopes(&device, &flag, || {
         device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("gemm-arm-passthrough"),
-            layout: None,
+            layout: Some(&pipeline_layout),
             module: &module,
             entry_point: Some(msl.entry()),
             compilation_options: wgpu::PipelineCompilationOptions {
