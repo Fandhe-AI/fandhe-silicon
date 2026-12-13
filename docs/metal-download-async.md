@@ -260,7 +260,7 @@ gh run view 49135150888 --job <ジョブの番号> --log \
 同じ名前が複数回出るのは、feature の組ごとに流れるため。件数の行頭の空白は除いた。`make verify + build-profiles (macos-latest)`（ジョブ `151149214431`）は 26 行で、触らない 11 本が `ok`、device の要る 15 本が `ignored`。
 
 ```text
-      2 copy_clear_device_tests::reads_and_writes_of_copy_and_clear_buffers_are_rejected_until_completion ... ignored
+2 copy_clear_device_tests::reads_and_writes_of_copy_and_clear_buffers_are_rejected_until_completion ... ignored
 10 device_tests::dispatch::free_of_a_buffer_with_a_waiting_read_cancels_it_once ... ignored
 10 device_tests::dispatch::reads_and_writes_of_an_in_use_buffer_are_rejected_until_completion ... ignored
 10 device_tests::dispatch::submit_of_a_buffer_with_a_waiting_read_is_rejected ... ignored
