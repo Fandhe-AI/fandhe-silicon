@@ -7415,6 +7415,7 @@ impl CommandQueue for CudaDevice {
     /// 失敗した投入（`BackendFailure`）、回収済み（`Ok(())`）、待つ、の順。`None` は event を同期し、`Some` は期限まで
     /// 完了を確かめ直して届かなければ `Timeout`。失敗した投入・回収済み・待った後は、戻る前に解放を保留した
     /// バッファを回し、終端になった登録済みの callback を錠の外で呼ぶ。
+    /// 積んだ読み戻しの転送は、`None` のときだけ完了を待って配り、`Some` のときは待たずに完了したものだけを配る。
     #[cfg(feature = "native-blocking-wait")]
     fn wait_blocking(
         &self,
@@ -7458,7 +7459,12 @@ impl CommandQueue for CudaDevice {
             self.record_wait_timing(token.sequence, span);
         }
         self.release_finished();
-        self.drive_callbacks_blocking();
+        // 期限なしのときだけ読み戻しの転送の完了を待つ。期限付きは転送を待たず、完了したものだけを配る。
+        if timeout.is_none() {
+            self.drive_callbacks_blocking();
+        } else {
+            self.drive_callbacks();
+        }
         let outcome = self.check_not_lost().and(result);
         self.lock()
             .resolves
