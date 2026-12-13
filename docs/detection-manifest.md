@@ -87,3 +87,56 @@ JSON は object 1 つで、キーは次の 7 つ。未知のキーも欠けた�
 cargo test --manifest-path measure/Cargo.toml --locked -p measure-detect --lib manifest
 make measure-verify
 ```
+
+## 凍結の記録と一覧の SHA-256（2/6）
+
+### 所在
+
+| 物 | パス |
+| -- | ---- |
+| 実装と crate の中の試験 | `measure/crates/detect/src/freeze.rs` |
+
+SHA-256 は `crates/core` の `hash::sha256_bytes`、JSON の読み込みは `measure-perf` の `jsonread` を使う。外部 crate は無い。
+
+### 一覧の SHA-256
+
+`manifest_digest` は `Manifest::render_json` の正規の形のバイト列の SHA-256 を、小文字 16 進 64 字で返す。入力の順序が違う一覧は同じ値になる。一覧が `validate` を通らないときは、その失敗を返す。
+
+### 記録の JSON
+
+`FreezeRecord::render_json` は形の検査の後に、次の順のキーで 1 行に書き出す。空白と末尾の改行を含まない。`parse` はキーの順を問わず受ける。
+
+| キー | 形 |
+| ---- | -- |
+| `manifest_sha256` | 小文字 16 進 64 字 |
+| `seed` | 呼び手が渡す `u64`（10 進の数） |
+| `harness_sha256` | 小文字 16 進 64 字 |
+| `frozen_on` | `YYYY-MM-DD` の形の文字列（月は 01〜12、日は 01〜31 の範囲だけを見る） |
+
+### `Err` になる入力
+
+| `FreezeError` | 当たる入力 |
+| ------------- | ---------- |
+| `InvalidJson` | `jsonread` のどの失敗でも。`seed` の先頭 0 も含む |
+| `NotObject` | 頭が object でない |
+| `UnknownField` | 未知のキーがある |
+| `MissingField(キー)` | 欠けたキー（表の順に見る） |
+| `WrongType(キー)` | 文字列の欄が文字列でない。`seed` が数でない |
+| `InvalidValue(欄)` | 16 進・日付の形が違う。`seed` が `u64` に入らない（上限超え・負・小数・指数） |
+| `Manifest(e)` | 一覧が `validate` を通らない |
+| `DigestMismatch` | `verify` で一覧の SHA-256 が記録と違う |
+
+検査の順:
+
+- `parse`: JSON、object、未知のキー、欠けたキー、型、形。
+- `freeze`: 一覧、`harness_sha256` の形、`frozen_on` の形。
+- `verify`: 一覧、記録の形（`manifest_sha256`・`harness_sha256`・`frozen_on` の順）、SHA-256 の比べ。
+
+`Display` は固定の英語で、入力の値を含めない（欄の名前だけを出す）。
+
+### 確かめ方
+
+```text
+cargo test --manifest-path measure/Cargo.toml --locked -p measure-detect --lib freeze::
+make measure-verify
+```
