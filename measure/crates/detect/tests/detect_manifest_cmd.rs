@@ -442,7 +442,7 @@ fn non_unicode_arguments_are_exit_two() {
 
 #[test]
 fn arg_number_ignores_option_values_equal_to_path() {
-    // 先行するオプション値 `0` と同じ名前のパスでも、番号は位置から決まる（--seed 0 は arg 3・4、パスは arg 5）。
+    // 先行するオプション値 `0` と同じ名前のパスでも、番号は位置から決まる（--seed 0 は arg 2・3、パスは arg 8）。
     let o = run(&[
         "freeze",
         "--seed",
