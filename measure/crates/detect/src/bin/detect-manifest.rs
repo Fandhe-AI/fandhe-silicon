@@ -14,6 +14,7 @@
 //! 環境変数・時計・ネットワークは使わず、ファイルを作らない。手元でも CI でも同じ引数で流せる。
 
 use std::ffi::OsString;
+use std::io::Read;
 use std::process::ExitCode;
 
 use measure_detect::freeze::{self, FreezeError, FreezeRecord};
@@ -68,23 +69,23 @@ fn parse_expect(s: &str) -> Option<ExpectedCount> {
 /// 読み終えた引数。
 enum Cmd {
     Check {
-        path: String,
+        path: Positional,
         expected: Vec<ExpectedCount>,
         total: Option<u64>,
     },
     Freeze {
-        path: String,
+        path: Positional,
         seed: u64,
         harness: String,
         on: String,
     },
     Verify {
-        manifest: String,
-        freeze: String,
+        manifest: Positional,
+        freeze: Positional,
     },
     Diff {
-        old: String,
-        new: String,
+        old: Positional,
+        new: Positional,
     },
 }
 
@@ -151,7 +152,7 @@ fn parse(args: &[String]) -> Result<Cmd, (u8, String)> {
                     total = Some(n);
                 }
             }
-            let [(_, path)] = &pos[..] else {
+            let [path] = &pos[..] else {
                 return Err(misuse(1, "expected exactly one manifest path"));
             };
             Ok(Cmd::Check {
@@ -197,7 +198,7 @@ fn parse(args: &[String]) -> Result<Cmd, (u8, String)> {
             if probe.render_json().is_err() {
                 return Err(misuse(1, "malformed --harness-sha256 or --on value"));
             }
-            let [(_, path)] = &pos[..] else {
+            let [path] = &pos[..] else {
                 return Err(misuse(1, "expected exactly one manifest path"));
             };
             Ok(Cmd::Freeze {
@@ -209,7 +210,7 @@ fn parse(args: &[String]) -> Result<Cmd, (u8, String)> {
         }
         "verify" | "diff" => {
             let (pos, _) = split_args(rest, &[])?;
-            let [(_, a), (_, b)] = &pos[..] else {
+            let [a, b] = &pos[..] else {
                 return Err(misuse(1, "expected exactly two paths"));
             };
             if sub == "verify" {
@@ -231,11 +232,20 @@ fn parse(args: &[String]) -> Result<Cmd, (u8, String)> {
 /// 通常のファイルで上限以下のものだけを読む。引数の番号は 1 始まり。
 fn read_file(index: usize, path: &str) -> Result<Vec<u8>, (u8, String)> {
     let fail = || misuse(index, "cannot read file");
-    let meta = std::fs::metadata(path).map_err(|_| fail())?;
+    let file = std::fs::File::open(path).map_err(|_| fail())?;
+    let meta = file.metadata().map_err(|_| fail())?;
     if !meta.is_file() || meta.len() > MAX_BYTES as u64 {
         return Err(fail());
     }
-    std::fs::read(path).map_err(|_| fail())
+    // 取得後に伸びたファイルも上限を 1 バイト超えた所で読むのをやめて拒む。
+    let mut buf = Vec::new();
+    file.take(MAX_BYTES as u64 + 1)
+        .read_to_end(&mut buf)
+        .map_err(|_| fail())?;
+    if buf.len() > MAX_BYTES {
+        return Err(fail());
+    }
+    Ok(buf)
 }
 
 fn bad(e: impl std::fmt::Display) -> (u8, String) {
@@ -273,8 +283,7 @@ fn violation_line(v: &Violation) -> String {
     }
 }
 
-/// 位置引数のパスの引数の番号は、サブコマンドの後ろでの位置から決める。
-/// ここでは分かりやすさのため、パスの番号はサブコマンドを 1 として数え直す。
+/// パスの引数の番号は `split_args` が数えた 1 始まりの番号（サブコマンドが 1）をそのまま使う。
 fn run(args: &[String]) -> Result<Done, (u8, String)> {
     if args.len() == 1 && (args[0] == "--help" || args[0] == "-h") {
         return Ok(Done::ok(USAGE.to_string()));
@@ -286,7 +295,7 @@ fn run(args: &[String]) -> Result<Done, (u8, String)> {
             expected,
             total,
         } => {
-            let m = parse_manifest(&read_file(path_index(args, &path), &path)?)?;
+            let m = parse_manifest(&read_file(path.0, &path.1)?)?;
             let violations = manifest_check::check(&m, &expected, total).map_err(bad)?;
             if violations.is_empty() {
                 Ok(Done::ok(format!("ok entries={}", m.entries.len())))
@@ -305,7 +314,7 @@ fn run(args: &[String]) -> Result<Done, (u8, String)> {
             harness,
             on,
         } => {
-            let m = parse_manifest(&read_file(path_index(args, &path), &path)?)?;
+            let m = parse_manifest(&read_file(path.0, &path.1)?)?;
             let record = freeze::freeze(&m, seed, &harness, &on).map_err(bad)?;
             Ok(Done::ok(record.render_json().map_err(bad)?))
         }
@@ -313,9 +322,7 @@ fn run(args: &[String]) -> Result<Done, (u8, String)> {
             manifest: mp,
             freeze: fp,
         } => {
-            let ia = path_index(args, &mp);
-            let ib = path_index_after(args, &fp, ia);
-            let (ma, fb) = (read_file(ia, &mp)?, read_file(ib, &fp)?);
+            let (ma, fb) = (read_file(mp.0, &mp.1)?, read_file(fp.0, &fp.1)?);
             let m = parse_manifest(&ma)?;
             let record = parse_freeze(&fb)?;
             match freeze::verify(&m, &record) {
@@ -329,9 +336,7 @@ fn run(args: &[String]) -> Result<Done, (u8, String)> {
             }
         }
         Cmd::Diff { old, new } => {
-            let ia = path_index(args, &old);
-            let ib = path_index_after(args, &new, ia);
-            let (ba, bb) = (read_file(ia, &old)?, read_file(ib, &new)?);
+            let (ba, bb) = (read_file(old.0, &old.1)?, read_file(new.0, &new.1)?);
             let a = parse_manifest(&ba)?;
             let b = parse_manifest(&bb)?;
             let changes = manifest_diff::diff(&a, &b).map_err(bad)?;
@@ -353,20 +358,6 @@ fn run(args: &[String]) -> Result<Done, (u8, String)> {
             }
         }
     }
-}
-
-/// `path` が最初に現れる引数の番号（1 始まり）。見つからなければ 1。
-fn path_index(args: &[String], path: &str) -> usize {
-    path_index_after(args, path, 1)
-}
-
-/// `after` より後ろで `path` が最初に現れる引数の番号（1 始まり）。見つからなければ `after`。
-fn path_index_after(args: &[String], path: &str, after: usize) -> usize {
-    args.iter()
-        .enumerate()
-        .skip(after)
-        .find(|(_, a)| a.as_str() == path)
-        .map_or(after, |(i, _)| i + 1)
 }
 
 fn main() -> ExitCode {

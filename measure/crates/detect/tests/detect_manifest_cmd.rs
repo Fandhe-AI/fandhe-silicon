@@ -24,10 +24,10 @@ struct Tmp(PathBuf);
 
 impl Tmp {
     fn new(name: &str) -> Self {
+        // 既存のディレクトリは消さない。同名があれば `create_dir` が失敗して試験が落ちる。
         let p =
             std::env::temp_dir().join(format!("detect-manifest-{}-{}", std::process::id(), name));
-        let _ = fs::remove_dir_all(&p);
-        fs::create_dir_all(&p).unwrap();
+        fs::create_dir(&p).unwrap();
         Self(p)
     }
     fn path(&self, f: &str) -> String {
@@ -438,4 +438,25 @@ fn non_unicode_arguments_are_exit_two() {
         let o = run_os(args);
         assert_eq!(o.status.code(), Some(2));
     }
+}
+
+#[test]
+fn arg_number_ignores_option_values_equal_to_path() {
+    // 先行するオプション値 `0` と同じ名前のパスでも、番号は位置から決まる（--seed 0 は arg 3・4、パスは arg 5）。
+    let o = run(&[
+        "freeze",
+        "--seed",
+        "0",
+        "--harness-sha256",
+        H9,
+        "--on",
+        "2026-01-01",
+        "0",
+    ]);
+    assert_eq!(o.status.code(), Some(2));
+    assert!(
+        String::from_utf8(o.stderr)
+            .unwrap()
+            .contains("arg 8: cannot read file"),
+    );
 }
