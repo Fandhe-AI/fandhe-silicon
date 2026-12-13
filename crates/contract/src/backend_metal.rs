@@ -2694,6 +2694,164 @@ impl<B> PendingReleases<B> {
     }
 }
 
+/// 読み戻しが待つ投入 1 つの状態。呼び出し側の閉包が通し番号ごとに返す。
+#[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
+enum WaitedState<E> {
+    Running,
+    Done,
+    Failed(E),
+}
+
+/// 読み戻しの待ちの判定の結果。
+#[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
+#[derive(Debug, PartialEq, Eq)]
+enum ReadOutcome<E> {
+    /// 待つ投入が全部正常に終わった。
+    Read,
+    /// 待つ投入のどれかが失敗で終わった。値は待つ番号の並びで最初の失敗。
+    Failed(E),
+    /// 登録の後に世代が進んだ（ロスト）。
+    Lost,
+}
+
+/// 登録の世代と今の世代と待つ投入の状態から配達の結果を決める。`None` は待ち続けること。
+///
+/// 順は、ロスト（登録の世代が古い）、登録の世代が新しいなら待ち続け、未完了が 1 つでもあれば待ち続け、
+/// 失敗があれば最初の失敗、それ以外は `Read`。待つ番号が空なら `Read`。
+#[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
+fn judge_read<E>(
+    generation: u64,
+    current_generation: u64,
+    waits: &[u64],
+    state: impl Fn(u64) -> WaitedState<E>,
+) -> Option<ReadOutcome<E>> {
+    if generation < current_generation {
+        return Some(ReadOutcome::Lost);
+    }
+    if generation > current_generation {
+        return None;
+    }
+    let mut failed = None;
+    for &sequence in waits {
+        match state(sequence) {
+            WaitedState::Running => return None,
+            WaitedState::Done => {}
+            WaitedState::Failed(e) => {
+                if failed.is_none() {
+                    failed = Some(e);
+                }
+            }
+        }
+    }
+    Some(match failed {
+        Some(e) => ReadOutcome::Failed(e),
+        None => ReadOutcome::Read,
+    })
+}
+
+/// 読み戻しの待ち 1 件。
+#[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
+struct PendingRead<T> {
+    buffer: u64,
+    generation: u64,
+    waits: Vec<u64>,
+    item: T,
+}
+
+/// 読み戻しの待ちの一覧。`device` の錠の中に置く。
+///
+/// 取り出した項目は所有の値で返し、一覧には残らない。callback の呼び出しは呼び出し側が錠の外で行う。
+#[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
+struct PendingReads<T> {
+    items: Vec<PendingRead<T>>,
+}
+
+#[cfg_attr(any(not(target_os = "macos"), not(test)), allow(dead_code))]
+impl<T> PendingReads<T> {
+    fn new() -> Self {
+        Self { items: Vec::new() }
+    }
+
+    /// 登録の時点で決まる項目は積まずに `(item, 結果)` で返す。待ち続ける項目だけを末尾へ積んで `None` を返す。
+    fn register<E>(
+        &mut self,
+        buffer: u64,
+        generation: u64,
+        current_generation: u64,
+        waits: Vec<u64>,
+        item: T,
+        state: impl Fn(u64) -> WaitedState<E>,
+    ) -> Option<(T, ReadOutcome<E>)> {
+        if let Some(outcome) = judge_read(generation, current_generation, &waits, state) {
+            return Some((item, outcome));
+        }
+        self.items.push(PendingRead {
+            buffer,
+            generation,
+            waits,
+            item,
+        });
+        None
+    }
+
+    /// 決まった項目を `(バッファ, 項目, 結果)` で外して返す。判定を全項目で済ませてから外すので、
+    /// 閉包が panic しても項目は失われない。待ち続ける項目は相対の順を保って残す。
+    fn take_settled<E>(
+        &mut self,
+        current_generation: u64,
+        state: impl Fn(u64) -> WaitedState<E>,
+    ) -> Vec<(u64, T, ReadOutcome<E>)> {
+        let outcomes: Vec<Option<ReadOutcome<E>>> = self
+            .items
+            .iter()
+            .map(|read| judge_read(read.generation, current_generation, &read.waits, &state))
+            .collect();
+        let mut settled = Vec::new();
+        let mut kept = Vec::new();
+        for (read, outcome) in self.items.drain(..).zip(outcomes) {
+            match outcome {
+                Some(outcome) => settled.push((read.buffer, read.item, outcome)),
+                None => kept.push(read),
+            }
+        }
+        self.items = kept;
+        settled
+    }
+
+    /// そのバッファの項目を全部外して返す。ほかのバッファの項目は残す。
+    fn cancel_buffer(&mut self, buffer: u64) -> Vec<T> {
+        let mut cancelled = Vec::new();
+        let mut kept = Vec::new();
+        for read in self.items.drain(..) {
+            if read.buffer == buffer {
+                cancelled.push(read.item);
+            } else {
+                kept.push(read);
+            }
+        }
+        self.items = kept;
+        cancelled
+    }
+
+    /// 判定せずに全項目を外して返す。
+    fn take_all(&mut self) -> Vec<(u64, T)> {
+        self.items
+            .drain(..)
+            .map(|read| (read.buffer, read.item))
+            .collect()
+    }
+
+    /// そのバッファの項目が 1 つでもあるか。
+    fn is_waiting(&self, buffer: u64) -> bool {
+        self.items.iter().any(|read| read.buffer == buffer)
+    }
+
+    /// 積んである件数。
+    fn len(&self) -> usize {
+        self.items.len()
+    }
+}
+
 /// 解放されたバッファを、ゼロ化してから再利用の一覧へ回す流れ。受け入れられなかったバッファを返す
 /// （呼び出し側が解放する）。device に触らず、錠の取り方は呼び出し側の閉包に任せる。
 ///
@@ -39721,6 +39879,287 @@ mod pending_release_count_tests {
         assert_eq!(list.len(), 1);
         assert_eq!(list.take_finished(|_| true), vec!["c"]);
         assert_eq!(list.len(), 0);
+    }
+}
+
+/// 読み戻しの待ちの一覧と配達の判定の、device に触らない試験（TASK-318）。
+#[cfg(test)]
+mod pending_read_tests {
+    use super::{PendingReads, ReadOutcome, WaitedState, judge_read};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    /// 通し番号から状態を引く。表に無い番号は `Running`。
+    fn table(rows: &[Row]) -> impl Fn(u64) -> WaitedState<&'static str> {
+        let rows = rows.to_vec();
+        move |sequence| {
+            for &(s, failed, done) in &rows {
+                if s == sequence {
+                    return match (failed, done) {
+                        (Some(e), _) => WaitedState::Failed(e),
+                        (None, true) => WaitedState::Done,
+                        (None, false) => WaitedState::Running,
+                    };
+                }
+            }
+            WaitedState::Running
+        }
+    }
+
+    type Row = (u64, Option<&'static str>, bool);
+
+    type JudgeCase = (
+        &'static str,
+        u64,
+        u64,
+        Vec<u64>,
+        Vec<Row>,
+        Option<ReadOutcome<&'static str>>,
+    );
+
+    fn done(s: u64) -> Row {
+        (s, None, true)
+    }
+    fn running(s: u64) -> Row {
+        (s, None, false)
+    }
+    fn failed(s: u64, e: &'static str) -> Row {
+        (s, Some(e), true)
+    }
+
+    #[test]
+    fn judge_follows_the_priority_table() {
+        let cases: Vec<JudgeCase> = vec![
+            (
+                "all done",
+                1,
+                1,
+                vec![1, 2],
+                vec![done(1), done(2)],
+                Some(ReadOutcome::Read),
+            ),
+            ("empty waits", 1, 1, vec![], vec![], Some(ReadOutcome::Read)),
+            (
+                "partly running",
+                1,
+                1,
+                vec![1, 2],
+                vec![done(1), running(2)],
+                None,
+            ),
+            (
+                "failed and done",
+                1,
+                1,
+                vec![1, 2],
+                vec![failed(1, "e1"), done(2)],
+                Some(ReadOutcome::Failed("e1")),
+            ),
+            (
+                "failed and running",
+                1,
+                1,
+                vec![1, 2],
+                vec![failed(1, "e1"), running(2)],
+                None,
+            ),
+            (
+                "first failure wins",
+                1,
+                1,
+                vec![2, 1],
+                vec![failed(1, "e1"), failed(2, "e2")],
+                Some(ReadOutcome::Failed("e2")),
+            ),
+            (
+                "lost beats running",
+                1,
+                2,
+                vec![1],
+                vec![running(1)],
+                Some(ReadOutcome::Lost),
+            ),
+            (
+                "lost with empty waits",
+                1,
+                2,
+                vec![],
+                vec![],
+                Some(ReadOutcome::Lost),
+            ),
+            ("newer generation waits", 3, 2, vec![1], vec![done(1)], None),
+        ];
+        for (name, generation, current, waits, rows, expected) in cases {
+            let got = judge_read(generation, current, &waits, table(&rows));
+            assert_eq!(got, expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn register_keeps_a_running_read_and_take_settled_returns_it_once() {
+        let mut list = PendingReads::new();
+        let running_rows = [running(1), running(2)];
+        assert!(
+            list.register(10, 1, 1, vec![1, 2], "a", table(&running_rows))
+                .is_none()
+        );
+        assert!(list.is_waiting(10));
+        assert_eq!(list.len(), 1);
+        assert!(list.take_settled(1, table(&running_rows)).is_empty());
+        assert_eq!(list.len(), 1);
+        let partly = [done(1), running(2)];
+        assert!(list.take_settled(1, table(&partly)).is_empty());
+        assert!(list.is_waiting(10));
+        let all = [done(1), done(2)];
+        assert_eq!(
+            list.take_settled(1, table(&all)),
+            vec![(10, "a", ReadOutcome::Read)]
+        );
+        assert!(list.take_settled(1, table(&all)).is_empty());
+        assert!(!list.is_waiting(10));
+        assert_eq!(list.len(), 0);
+    }
+
+    #[test]
+    fn take_settled_reports_failure_and_lost_and_keeps_the_rest() {
+        let mut list = PendingReads::new();
+        let none: [Row; 0] = [];
+        assert!(
+            list.register(1, 1, 1, vec![1], "fail", table(&[running(1)]))
+                .is_none()
+        );
+        assert!(
+            list.register(2, 1, 1, vec![2], "wait", table(&[running(2)]))
+                .is_none()
+        );
+        assert!(
+            list.register(3, 1, 1, vec![3], "lost", table(&[running(3)]))
+                .is_none()
+        );
+        let rows = [failed(1, "boom"), running(2), running(3)];
+        let settled = list.take_settled(1, table(&rows));
+        assert_eq!(settled, vec![(1, "fail", ReadOutcome::Failed("boom"))]);
+        assert_eq!(list.len(), 2);
+        let settled = list.take_settled(2, table(&none));
+        assert_eq!(
+            settled,
+            vec![
+                (2, "wait", ReadOutcome::Lost),
+                (3, "lost", ReadOutcome::Lost)
+            ]
+        );
+        assert_eq!(list.len(), 0);
+    }
+
+    #[test]
+    fn register_returns_a_decided_read_without_keeping_it() {
+        let none: [Row; 0] = [];
+        let all = [done(1)];
+        let bad = [failed(1, "e")];
+        let cases = [
+            ("done", 1, 1, vec![1], &all[..], ReadOutcome::Read),
+            ("empty", 1, 1, vec![], &none[..], ReadOutcome::Read),
+            ("lost", 1, 2, vec![1], &none[..], ReadOutcome::Lost),
+            ("failed", 1, 1, vec![1], &bad[..], ReadOutcome::Failed("e")),
+        ];
+        for (name, generation, current, waits, rows, expected) in cases {
+            let mut list = PendingReads::new();
+            let got = list.register(5, generation, current, waits, "item", table(rows));
+            assert_eq!(got, Some(("item", expected)), "{name}");
+            assert_eq!(list.len(), 0, "{name}");
+            assert!(!list.is_waiting(5), "{name}");
+        }
+    }
+
+    #[test]
+    fn cancel_buffer_takes_only_that_buffer() {
+        let mut list = PendingReads::new();
+        let rows = [running(1)];
+        list.register(1, 1, 1, vec![1], "a1", table(&rows));
+        list.register(2, 1, 1, vec![1], "b", table(&rows));
+        list.register(1, 1, 1, vec![1], "a2", table(&rows));
+        assert_eq!(list.cancel_buffer(1), vec!["a1", "a2"]);
+        assert!(!list.is_waiting(1));
+        assert!(list.is_waiting(2));
+        assert!(list.cancel_buffer(1).is_empty());
+        assert!(list.cancel_buffer(99).is_empty());
+        assert_eq!(list.len(), 1);
+    }
+
+    #[test]
+    fn take_all_returns_everything_once() {
+        let mut list = PendingReads::new();
+        let rows = [running(1)];
+        list.register(1, 1, 1, vec![1], "a", table(&rows));
+        list.register(2, 1, 1, vec![1], "b", table(&rows));
+        assert_eq!(list.take_all(), vec![(1, "a"), (2, "b")]);
+        assert!(list.take_all().is_empty());
+        let all = [done(1)];
+        assert!(list.take_settled(1, table(&all)).is_empty());
+        assert_eq!(list.len(), 0);
+    }
+
+    #[test]
+    fn taken_callbacks_run_outside_the_lock() {
+        type Callback = Box<dyn FnOnce(ReadOutcome<&'static str>) + Send>;
+        let list: Arc<Mutex<PendingReads<Callback>>> = Arc::new(Mutex::new(PendingReads::new()));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let rows = [running(1)];
+        for buffer in 0..3u64 {
+            let calls = Arc::clone(&calls);
+            let again = Arc::clone(&list);
+            let callback: Callback = Box::new(move |outcome| {
+                assert_eq!(outcome, ReadOutcome::Read);
+                calls.fetch_add(1, Ordering::SeqCst);
+                // 錠を放した後なので、callback の中で同じ一覧へ登録しても詰まらない。
+                let mut guard = again.lock().unwrap();
+                let rows = [running(9)];
+                assert!(
+                    guard
+                        .register(100, 1, 1, vec![9], Box::new(|_| {}), table(&rows))
+                        .is_none()
+                );
+            });
+            assert!(
+                list.lock()
+                    .unwrap()
+                    .register(buffer, 1, 1, vec![1], callback, table(&rows))
+                    .is_none()
+            );
+        }
+        let all = [done(1)];
+        let settled = {
+            let mut guard = list.lock().unwrap();
+            guard.take_settled(1, table(&all))
+        };
+        assert_eq!(settled.len(), 3);
+        for (_, callback, outcome) in settled {
+            callback(outcome);
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+        assert_eq!(list.lock().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn a_panicking_judgement_does_not_lose_reads() {
+        let mut list = PendingReads::new();
+        let rows = [running(1)];
+        list.register(1, 1, 1, vec![1], "a", table(&rows));
+        list.register(2, 1, 1, vec![2], "b", table(&rows));
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            list.take_settled(1, |sequence| -> WaitedState<&'static str> {
+                assert!(sequence != 2, "judgement failed");
+                WaitedState::Done
+            })
+        }));
+        assert!(result.is_err());
+        assert_eq!(list.len(), 2);
+        let all = [done(1), done(2)];
+        let settled = list.take_settled(1, table(&all));
+        assert_eq!(
+            settled,
+            vec![(1, "a", ReadOutcome::Read), (2, "b", ReadOutcome::Read)]
+        );
     }
 }
 
