@@ -194,3 +194,34 @@ cargo test --manifest-path measure/Cargo.toml --locked -p measure-detect --test 
 cargo run --manifest-path measure/Cargo.toml --locked -p measure-detect --bin detect-review -- check docs/detection-manifest.example.json docs/detection-review.example.json --bounded-class cls-a --require-note note-a
 make measure-verify
 ```
+
+## 完了の条件の確かめ（4/4）
+
+本リポで観測できるコマンドの出力だけを記録する（`docs/spec/05-tasks.md` の TASK-1086）。コマンドは `measure/` の別 workspace をリポジトリのルートから流した。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| 1 | 記録の型と JSON の試験が通る | `cargo test --manifest-path measure/Cargo.toml --locked -p measure-detect --lib review_record` | 12 passed、0 failed、0 ignored。終了コード 0 |
+| 2 | 検査の試験が通る | 同じ形に `--lib review_check` | 16 passed、0 failed、0 ignored。終了コード 0 |
+| 3 | 4 種類の見本の拒否と割り当ての内側の通過・凍結の後の追加の拒否の試験が通る | 同じ形に `--test review_samples` | 8 passed、0 failed、0 ignored。終了コード 0 |
+| 4 | コマンドの試験が通り、記入例が通る | 同じ形に `--test detect_review_cmd`。さらに `detect-review check docs/detection-manifest.example.json docs/detection-review.example.json --bounded-class cls-a --require-note note-a` | `detect_review_cmd` は 10 passed、0 failed、0 ignored。終了コード 0。`check` は標準出力 `ok entries=6`・終了コード 0 |
+| 5 | 実物の値が公開側に無い | `grep -rn 'bounded_class\|required_notes' measure/crates/detect/src` と `grep -rn 'const .*\(CLASS\|NOTE\)' measure/crates/detect/src/review_check.rs` | 前者は `src/review_check.rs`（型の欄・入力の検査・規則の判定・試験）と `src/bin/detect-review.rs`（引数の読みと受け渡し）に当たる。後者は 0 件 |
+| 6 | 外部依存 0・unsafe 0・path 依存 2 件 | `measure/crates/detect/Cargo.toml` の `[dependencies]`、`grep -rc unsafe measure/crates/detect`、`make deps-check`、1/4〜3/4 の各 commit の `<commit>^` との差 | `[dependencies]` は `fandhe-silicon-core`（`../../../crates/core`）と `measure-perf`（`../perf`）の path 依存 2 件だけ。`unsafe` は全ファイルで 0。`make deps-check` は終了コード 0。各 commit の `measure/Cargo.toml`・`measure/Cargo.lock`・`measure/deps-approved.toml`・`measure/crates/detect/Cargo.toml`・ルートの `Cargo.toml`・`Cargo.lock`・`deps-approved.toml` の差は空 |
+| 7 | CI で流れる場所 | `make measure-verify`（CI の `deny` ジョブが呼ぶ）。main の push の CI の run `49088644509`（`gh run view`） | `make measure-verify` は終了コード 0。`measure-detect` は lib が 250 passed、`review_samples` が 8 passed、`detect_review_cmd` が 10 passed（いずれも 0 failed、0 ignored）。run `49088644509` は `conclusion` が `success`、`headSha` が `6eaf414eda241107eaf56845d0a401a73d124c2a`（3/4 の commit） |
+
+### 1/4〜3/4 の対応
+
+| 段 | PR | commit |
+| -- | -- | ------ |
+| 1/4 | #22236 | `7af5a6c9` |
+| 2/4 | #22237 | `b1c96128` |
+| 3/4 | #22238 | `6eaf414e` |
+
+### 再実行の契機
+
+- `measure/crates/detect/src/` か `measure/crates/detect/tests/` を変えたとき
+- `measure/Cargo.toml` か `measure/Cargo.lock` を変えたとき
+- 記入例（`docs/detection-manifest.example.json`・`docs/detection-review.example.json`）を変えたとき
+
+確かめた base は `6eaf414e`、`docs/spec` の gitlink は `65d7c1eb`。
+完了の条件の正は private spec 側の記録に従う（ポインタのみ。`docs/spec/05-tasks.md` の TASK-1086）。
