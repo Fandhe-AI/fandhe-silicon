@@ -182,3 +182,47 @@ make measure-verify
 cargo test --manifest-path measure/Cargo.toml --locked -p measure-detect --lib manifest_diff::
 make measure-verify
 ```
+
+## 件数と内訳・審査の記録・対象外の記録の検査（4/6）
+
+### 所在
+
+| 物 | パス |
+| -- | ---- |
+| 一覧を期待と照らす関数・期待と違反の型と、crate の中の試験 | `measure/crates/detect/src/manifest_check.rs` |
+
+`manifest_check::check(m, expected, expected_total)` は `Manifest` を期待と照らして `Vec<Violation>` を返す。ファイル・環境変数・時計を使わない。
+
+### 期待の渡し方
+
+- 期待は `&[ExpectedCount]`（経路・分類・件数）と `Option<u64>`（全体の件数）の引数で受ける。本 crate は期待の値を持たない。
+- `ManifestRoute::ALL` と `Classification::ALL` の 16 組を見る。期待に無い組は 0 件として照らす。
+- `expected_total` が `None` のとき全体の件数は照らさない。
+
+### 違反の種類
+
+| `Violation` | `kind_str` | 当たる条件 |
+| ----------- | ---------- | ---------- |
+| `CountMismatch { route, classification, expected, actual }` | `count-mismatch` | 経路と分類の組の件数が期待と違う |
+| `TotalMismatch { expected, actual }` | `total-mismatch` | `entries` の件数が `expected_total` と違う |
+| `HarmlessNotReviewed { id }` | `harmless-not-reviewed` | 分類が `harmless` の要素の `review_recorded` が `false` |
+| `ObservationInEntries { id }` | `observation-in-entries` | `observations` の ID が `entries` の `id` にもある |
+
+### 出力の順序
+
+`CountMismatch`（経路・分類の宣言の順）、`TotalMismatch`、`HarmlessNotReviewed`（`id` の昇順）、`ObservationInEntries`（`id` の昇順）の順。違反が無ければ空。
+
+### `Err` になる入力
+
+- `Manifest::validate` の失敗は、その `ManifestError`（最初に判定する）。
+- 同じ経路と分類の組の期待が 2 つ以上あると `ManifestError::DuplicateExpectation`。
+- 件数の計算があふれると `ManifestError::Overflow`。
+
+`Display` は固定の英語で、入力の値を含めない。
+
+### 確かめ方
+
+```text
+cargo test --manifest-path measure/Cargo.toml --locked -p measure-detect --lib manifest_check::
+make measure-verify
+```
