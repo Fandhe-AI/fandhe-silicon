@@ -174,6 +174,10 @@ pub enum ManifestError {
     DuplicateFilePath,
     /// `observations` が重複している。
     DuplicateObservation,
+    /// 期待に同じ経路と分類の組が 2 つ以上ある。
+    DuplicateExpectation,
+    /// 件数の計算があふれた。
+    Overflow,
 }
 
 impl fmt::Display for ManifestError {
@@ -188,6 +192,8 @@ impl fmt::Display for ManifestError {
             Self::DuplicateEntryId => f.write_str("duplicate entry id"),
             Self::DuplicateFilePath => f.write_str("duplicate file path"),
             Self::DuplicateObservation => f.write_str("duplicate observation"),
+            Self::DuplicateExpectation => f.write_str("duplicate expectation"),
+            Self::Overflow => f.write_str("arithmetic overflow"),
         }
     }
 }
