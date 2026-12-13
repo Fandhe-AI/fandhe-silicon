@@ -148,9 +148,16 @@ mod device {
     use std::time::Duration;
 
     use fandhe_silicon_core::capability::BackendKind;
+    use fandhe_silicon_core::capability::{
+        CapabilityEvidence, CapabilityLevel, CapabilityQuery, FeatureId,
+    };
     use fandhe_silicon_core::device::Device;
     use fandhe_silicon_core::error::ContractError;
+    use fandhe_silicon_core::error::UnsupportedReason;
     use fandhe_silicon_core::execution::{Binding, BindingLayout, PipelineInput};
+    use fandhe_silicon_core::feature_key::{
+        FEATURE_SUBGROUP, FEATURE_SUBGROUP_BARRIER, FEATURE_SUBGROUP_VERTEX,
+    };
     use fandhe_silicon_core::memory::BufferUsage;
 
     use super::{
@@ -265,6 +272,84 @@ mod device {
                 run(BARRIER_ENTRY, BARRIER_SOURCE, 32),
                 cpu_barrier_reference()
             );
+        });
+    }
+
+    /// 実行時の API の問合せで決まる `S2` の値。
+    const RUNTIME_S2: CapabilityQuery = CapabilityQuery {
+        level: CapabilityLevel::S2,
+        unsupported_reason: None,
+        evidence: Some(CapabilityEvidence::RuntimeApi),
+    };
+
+    /// 試しのコンパイルが通って決まる `S3` の値。
+    const PROBED_S3: CapabilityQuery = CapabilityQuery {
+        level: CapabilityLevel::S3,
+        unsupported_reason: None,
+        evidence: Some(CapabilityEvidence::ProbeCompile),
+    };
+
+    /// compute capability が足りない device の値。
+    const RUNTIME_UNSUPPORTED: CapabilityQuery = CapabilityQuery {
+        level: CapabilityLevel::Unsupported,
+        unsupported_reason: Some(UnsupportedReason::NotSupported),
+        evidence: Some(CapabilityEvidence::RuntimeApi),
+    };
+
+    /// `adapter_name` の末尾の ` (cuda compute_capability=<major>.<minor>)` から値を読む。
+    fn compute_capability(device: &dyn Device) -> (i32, i32) {
+        let name = device.diagnostics().adapter_name;
+        let tail = name
+            .rsplit_once("compute_capability=")
+            .map(|(_, t)| t.trim_end_matches(')'))
+            .expect("compute capability in adapter_name");
+        let (major, minor) = tail.split_once('.').expect("major.minor");
+        (major.parse().expect("major"), minor.parse().expect("minor"))
+    }
+
+    fn print_query(key: FeatureId, q: &CapabilityQuery) {
+        println!(
+            "query: feature={} level={:?} reason={:?} evidence={:?}",
+            key.0, q.level, q.unsupported_reason, q.evidence
+        );
+    }
+
+    /// `FEATURE_SUBGROUP_VERTEX` は 7.5 以上で実行時の API による `S2`、未満で非対応になる。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn the_subgroup_vertex_value_is_s2_by_runtime_api_over_the_device() {
+        within(|| {
+            let device = open_device().unwrap_or_else(|e| panic!("{e}"));
+            let cc = compute_capability(device.as_ref());
+            let q = device.query_ex(FEATURE_SUBGROUP_VERTEX);
+            print_query(FEATURE_SUBGROUP_VERTEX, &q);
+            let expected = if cc >= (7, 5) {
+                RUNTIME_S2
+            } else {
+                RUNTIME_UNSUPPORTED
+            };
+            assert_eq!(q, expected);
+            assert_eq!(device.query(FEATURE_SUBGROUP_VERTEX), expected.level);
+        });
+    }
+
+    /// `FEATURE_SUBGROUP`・`FEATURE_SUBGROUP_BARRIER` は 7.5 以上で `S2` か試しの `S3`、未満で非対応になる。
+    #[test]
+    #[ignore = "requires a CUDA device"]
+    fn the_subgroup_and_barrier_values_are_s2_or_the_probed_s3_over_the_device() {
+        within(|| {
+            let device = open_device().unwrap_or_else(|e| panic!("{e}"));
+            let cc = compute_capability(device.as_ref());
+            for key in [FEATURE_SUBGROUP, FEATURE_SUBGROUP_BARRIER] {
+                let q = device.query_ex(key);
+                print_query(key, &q);
+                if cc >= (7, 5) {
+                    assert!(q == RUNTIME_S2 || q == PROBED_S3, "{}: {q:?}", key.0);
+                } else {
+                    assert_eq!(q, RUNTIME_UNSUPPORTED, "{}", key.0);
+                }
+                assert_eq!(device.query(key), q.level, "{}", key.0);
+            }
         });
     }
 }
