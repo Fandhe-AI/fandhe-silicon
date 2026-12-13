@@ -174,6 +174,136 @@ cargo test -p fandhe-silicon-contract --features backend-metal,fault-injection -
 
 `--ignored` を付けない流しでは、device の要る試験は `ignored` と数えられる。
 
+## 完了の条件の確かめ（7/7）
+
+記録の正は private spec 側にある（TASK-318。ポインタのみ）。
+
+時点のコミット: `d366c98f`（段 1/7〜6/7 がそろった main）。(2) は `98762ee0` を base にした作業木で流した。
+
+| # | 確かめる項目 | 方法 | 結果 |
+| - | ------------ | ---- | ---- |
+| 1 | 試験の名前 | 「試験の対応」の 26 本を名前ごとに `git grep -n "fn <名前>(" d366c98f -- crates` で引く | 26 本とも 1 件ずつ当たる（下の出力） |
+| 2 | 流した件数 | `cargo test -p fandhe-silicon-contract` と、「確かめ方」の 3 本、`backend_metal_unsafe_count` | 下の出力 |
+| 3 | 依存の差 | 段 1/7〜6/7 の各 squash の `<squash>^ <squash>` で `git diff --stat -- Cargo.toml Cargo.lock deps-approved.toml 'crates/*/Cargo.toml'`。`make deps-check` | 5/7 だけ `crates/contract/Cargo.toml` に 4 行（`[[test]]` の 1 節）。ほかは出力なし。`make deps-check` は終了コード 0 |
+| 4 | unsafe の差 | 各 squash で `git diff <squash>^ <squash> -- crates` の `+`・`-` の行（`---`・`+++` を除く）のうち `unsafe` を含む行の数と、`crates/contract/tests/backend_metal_unsafe_count.rs` の差 | 6 本とも 0 行。個数の試験のファイルは 6 本とも差なし（期待は `block: 28`・`func: 3`） |
+| 5 | CI | `gh run view 49135150888 --json event,headBranch,headSha,conclusion,jobs`、`verify-macos` と Linux の `make verify` のジョブのログの試験の行 | event `push`、branch `main`、conclusion `success`、headSha `d366c98f6c2dddd94f957785bdb9319f424797da`。`make verify (fmt + clippy + test)`・`make verify + build-profiles (macos-latest)`・`make deny (cargo-deny)` が `success`。ログの行は下の出力 |
+
+段ごとの squash は 1/7 `8075c4d5`、2/7 `19e3a446`、3/7 `9de25737`、4/7 `84cb8318`、5/7 `4a6e449c`、6/7 `d366c98f`。
+
+(1) の出力。名前は `for n in <26 本の名前>; do git grep -n "fn $n(" d366c98f -- crates; done` で引き、先頭の `d366c98f:` を除いた。
+
+```text
+crates/contract/src/backend_metal.rs:40642: fn judge_follows_the_priority_table() {
+crates/contract/src/backend_metal.rs:40710: fn register_keeps_a_running_read_and_take_settled_returns_it_once() {
+crates/contract/src/backend_metal.rs:40735: fn take_settled_reports_failure_and_lost_and_keeps_the_rest() {
+crates/contract/src/backend_metal.rs:40766: fn register_returns_a_decided_read_without_keeping_it() {
+crates/contract/src/backend_metal.rs:40786: fn cancel_buffer_takes_only_that_buffer() {
+crates/contract/src/backend_metal.rs:40801: fn delivering_buffer_stays_waiting_until_released() {
+crates/contract/src/backend_metal.rs:40812: fn take_all_returns_everything_once() {
+crates/contract/src/backend_metal.rs:40825: fn taken_callbacks_run_outside_the_lock() {
+crates/contract/src/backend_metal.rs:40866: fn a_panicking_judgement_does_not_lose_reads() {
+crates/contract/src/backend_metal.rs:41758: fn waited_state_maps_each_sequence_state() {
+crates/contract/src/backend_metal.rs:41786: fn unfinished_keeps_order_and_only_waits_for_what_is_still_running() {
+crates/contract/src/backend_metal.rs:28490: fn reads_and_writes_of_an_in_use_buffer_are_rejected_until_completion() {
+crates/contract/src/backend_metal.rs:28574: fn submit_of_a_buffer_with_a_waiting_read_is_rejected() {
+crates/contract/src/backend_metal.rs:28623: fn free_of_a_buffer_with_a_waiting_read_cancels_it_once() {
+crates/contract/src/backend_metal.rs:35832: fn reads_and_writes_of_copy_and_clear_buffers_are_rejected_until_completion() {
+crates/contract/src/backend_metal.rs:34256: fn destroying_the_device_gives_device_lost_to_a_waiting_read_once() {
+crates/contract/src/backend_metal.rs:34274: fn dropping_the_device_delivers_a_waiting_read_once_after_completion() {
+crates/contract/src/backend_metal.rs:34287: fn a_panicking_read_callback_does_not_stop_the_others_on_destroy() {
+crates/contract/src/backend_metal.rs:34306: fn a_panicking_read_callback_does_not_stop_the_others_on_drop() {
+crates/contract/src/backend_metal.rs:34369: fn a_loss_after_registration_gives_device_lost_once() {
+crates/contract/tests/backend_metal_download_async.rs:140:fn download_async_delivers_the_written_bytes_once() {
+crates/contract/tests/backend_metal_download_async.rs:166:fn download_async_out_of_range_calls_back_synchronously_once() {
+crates/contract/tests/backend_metal_download_async.rs:202:fn download_async_of_zero_bytes_calls_back_once_with_an_empty_vec() {
+crates/contract/tests/backend_metal_download_async.rs:219:fn download_async_after_the_loss_calls_back_synchronously_with_device_lost() {
+crates/contract/tests/backend_metal_download_async.rs:245:fn download_async_caller_handles_sync_and_async_delivery() {
+crates/contract/tests/backend_metal_download_async.rs:265:fn download_async_behaves_the_same_without_native_blocking_wait() {
+```
+
+(2) の出力。`cargo test -p fandhe-silicon-contract` は終了コード 0 で、`test result:` の行の合計は `188 passed; 0 failed; 0 ignored`（`awk '/^test result:/{p+=$4;f+=$6;i+=$8} END{print p" passed; "f" failed; "i" ignored"}'`）。
+
+```text
+$ cargo test -p fandhe-silicon-contract --features backend-metal --lib pending_read_tests
+running 9 tests
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 434 filtered out
+$ cargo test -p fandhe-silicon-contract --features backend-metal --lib precheck_tests::waited_state_maps_each_sequence_state
+running 1 test
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 442 filtered out
+$ cargo test -p fandhe-silicon-contract --features backend-metal --lib precheck_tests::unfinished_keeps_order_and_only_waits_for_what_is_still_running
+running 1 test
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 442 filtered out
+$ cargo test -p fandhe-silicon-contract --test backend_metal_unsafe_count
+running 1 test
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+```
+
+4 本とも終了コードは 0。
+
+(3) の出力。5/7 の差は次の 4 行だけ。
+
+```text
++[[test]]
++name = "backend_metal_download_async"
++required-features = ["backend-metal", "fault-injection"]
++
+```
+
+(5) の出力。26 本の名前を `|` でつないだ正規表現 `RE` で絞る。
+
+```bash
+gh run view 49135150888 --job <ジョブの番号> --log \
+  | grep -E "test ([a-z_0-9:]*::)?($RE) \.\.\. " \
+  | sed -E 's/^.*Z //; s/(ignored), .*/\1/; s/^test (backend_metal::(imp::)?)?//' | sort | uniq -c
+```
+
+同じ名前が複数回出るのは、feature の組ごとに流れるため。件数の行頭の空白は除いた。`make verify + build-profiles (macos-latest)`（ジョブ `151149214431`）は 26 行で、触らない 11 本が `ok`、device の要る 15 本が `ignored`。
+
+```text
+2 copy_clear_device_tests::reads_and_writes_of_copy_and_clear_buffers_are_rejected_until_completion ... ignored
+10 device_tests::dispatch::free_of_a_buffer_with_a_waiting_read_cancels_it_once ... ignored
+10 device_tests::dispatch::reads_and_writes_of_an_in_use_buffer_are_rejected_until_completion ... ignored
+10 device_tests::dispatch::submit_of_a_buffer_with_a_waiting_read_is_rejected ... ignored
+3 download_async_after_the_loss_calls_back_synchronously_with_device_lost ... ignored
+3 download_async_behaves_the_same_without_native_blocking_wait ... ignored
+3 download_async_caller_handles_sync_and_async_delivery ... ignored
+3 download_async_delivers_the_written_bytes_once ... ignored
+3 download_async_of_zero_bytes_calls_back_once_with_an_empty_vec ... ignored
+3 download_async_out_of_range_calls_back_synchronously_once ... ignored
+10 pending_read_tests::a_panicking_judgement_does_not_lose_reads ... ok
+10 pending_read_tests::cancel_buffer_takes_only_that_buffer ... ok
+10 pending_read_tests::delivering_buffer_stays_waiting_until_released ... ok
+10 pending_read_tests::judge_follows_the_priority_table ... ok
+10 pending_read_tests::register_keeps_a_running_read_and_take_settled_returns_it_once ... ok
+10 pending_read_tests::register_returns_a_decided_read_without_keeping_it ... ok
+10 pending_read_tests::take_all_returns_everything_once ... ok
+10 pending_read_tests::take_settled_reports_failure_and_lost_and_keeps_the_rest ... ok
+10 pending_read_tests::taken_callbacks_run_outside_the_lock ... ok
+10 precheck_tests::unfinished_keeps_order_and_only_waits_for_what_is_still_running ... ok
+10 precheck_tests::waited_state_maps_each_sequence_state ... ok
+10 teardown_device_tests::a_panicking_read_callback_does_not_stop_the_others_on_destroy ... ignored
+10 teardown_device_tests::a_panicking_read_callback_does_not_stop_the_others_on_drop ... ignored
+10 teardown_device_tests::destroying_the_device_gives_device_lost_to_a_waiting_read_once ... ignored
+10 teardown_device_tests::dropping_the_device_delivers_a_waiting_read_once_after_completion ... ignored
+3 teardown_device_tests::lost_notify::a_loss_after_registration_gives_device_lost_once ... ignored
+```
+
+`make verify (fmt + clippy + test)`（ジョブ `151149055827`）は 11 行で、触らない 11 本が `ok`。
+
+```text
+10 pending_read_tests::a_panicking_judgement_does_not_lose_reads ... ok
+10 pending_read_tests::cancel_buffer_takes_only_that_buffer ... ok
+10 pending_read_tests::delivering_buffer_stays_waiting_until_released ... ok
+10 pending_read_tests::judge_follows_the_priority_table ... ok
+10 pending_read_tests::register_keeps_a_running_read_and_take_settled_returns_it_once ... ok
+10 pending_read_tests::register_returns_a_decided_read_without_keeping_it ... ok
+10 pending_read_tests::take_all_returns_everything_once ... ok
+10 pending_read_tests::take_settled_reports_failure_and_lost_and_keeps_the_rest ... ok
+10 pending_read_tests::taken_callbacks_run_outside_the_lock ... ok
+10 precheck_tests::unfinished_keeps_order_and_only_waits_for_what_is_still_running ... ok
+10 precheck_tests::waited_state_maps_each_sequence_state ... ok
+```
+
 ## 段
 
 | 段 | 内容 | Issue |
@@ -184,3 +314,4 @@ cargo test -p fandhe-silicon-contract --features backend-metal,fault-injection -
 | 4/7 | device の破棄と `Drop` で配達前の読み戻しを呼び切る | #13844 |
 | 5/7 | `download_async` の device の要る試験を足す | #13845 |
 | 6/7 | `download_async` の頁を足す | #13846 |
+| 7/7 | 完了の条件の確かめ | #13847 |
