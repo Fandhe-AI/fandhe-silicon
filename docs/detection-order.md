@@ -104,3 +104,99 @@ make measure-verify
 cargo test --manifest-path measure/Cargo.toml --locked -p measure-detect --lib order_check
 make measure-verify
 ```
+
+## 作業の場の記録・規則の型と見てはいけない物の混入の検査（3/6）
+
+### 所在
+
+| 物 | パス |
+| -- | ---- |
+| 役割・記録・規則・違反・エラーの型、検査、読み込み、書き出し | `measure/crates/detect/src/view_check.rs` |
+
+この module はファイル・環境変数・時計を使わない。JSON の読み込みは `measure-perf` の `jsonread` を使う（外部 crate は使わない）。規則の値は呼び手が引数で渡し、module は禁止・許可の値を持たない。
+
+### 型
+
+| 型 | 内容 |
+| -- | ---- |
+| `Role`（`ALL`・`as_str`・`from_str_id`） | `maker`・`reviewer` |
+| `ViewFile` | `path`・`sha256` |
+| `ViewRecord` | `schema`・`role`・`files` |
+| `ViewRules` | `schema`・`forbidden_prefixes`・`forbidden_sha256`・`allowed_sha256` |
+| `ViewFinding`（`kind_str`・`index`） | 違反。下の表 |
+| `ViewError` | 読み込み・検査の失敗。`Display` は固定の英語で入力の値を含まない |
+
+読み込みは `parse_record`・`parse_rules`、書き出しは `ViewRecord::render_json`・`ViewRules::render_json`。どちらも `validate` を通す。
+
+### 記録の JSON のキー
+
+過不足は拒む。
+
+| キー | 形 |
+| ---- | -- |
+| `schema` | `[A-Za-z0-9._-]` の 1〜64 字 |
+| `role` | `maker` か `reviewer` |
+| `files` | 配列（空でもよい）。要素は `path` と `sha256` のオブジェクト |
+
+`files` の要素の `path` は `[A-Za-z0-9._/-]` の 1〜200 字で、先頭が `/` でなく、`.`・`..`・空の要素（`a//b`・末尾の `/`）を含まない。`sha256` は小文字 16 進 64 字。`path` の重複は誤り。
+
+### 規則の JSON のキー
+
+過不足は拒む。
+
+| キー | 形 |
+| ---- | -- |
+| `schema` | 記録と同じ |
+| `forbidden_prefixes` | 配列（空でもよい）。要素は `path` と同じ形 |
+| `forbidden_sha256` | 配列（空でもよい）。要素は小文字 16 進 64 字 |
+| `allowed_sha256` | 配列（空でもよい）。要素は小文字 16 進 64 字 |
+
+各配列の要素の重複は誤り。
+
+### 正規の形
+
+キーの順は上の表の順。記録の `files` は `path` の昇順、規則の各配列は昇順。1 行・空白なし・末尾の改行なし。読み込みはキーの順・要素の順・空白を問わず、書き出しで正規の形になる。
+
+### 検査の規則
+
+`check_view(record, rules)` は記録と規則を `validate` した後、役割ごとに見る。
+
+| `role` | 見るもの | `Err(EmptyRules)` になる規則 |
+| ------ | -------- | ---------------------------- |
+| `maker` | `forbidden_prefixes`・`forbidden_sha256`（`allowed_sha256` は見ない） | 2 つの配列がどちらも空 |
+| `reviewer` | `allowed_sha256`（禁止の 2 配列は見ない） | `allowed_sha256` が空 |
+
+接頭辞は、`path` が接頭辞と等しいか、接頭辞 + `/` で始まるときに当たる（`forbidden-x/…` は `forbidden` に当たらない。`.`・空の要素・末尾の `/` を含む `path` と接頭辞は形の検査で拒否する）。複数の接頭辞に当たっても 1 件。
+
+### 違反
+
+添字 `index` は、`files` を `path` の昇順に並べた位置（0 始まり）。違反は添字の昇順で、同じ添字の中は表の順。
+
+| `kind_str` | 当たる条件 | 識別子 |
+| ---------- | ---------- | ------ |
+| `forbidden-path` | `maker` で `path` が禁止の接頭辞に当たる | `index()` |
+| `forbidden-hash` | `maker` で `sha256` が `forbidden_sha256` にある（名前を変えた複製も当たる） | `index()` |
+| `not-allowed` | `reviewer` で `sha256` が `allowed_sha256` に無い | `index()` |
+
+### `Err` になる入力
+
+読み込み・`validate` は最初の違反を返す。検査の順は、記録は `schema` → `files` の各要素（`path` → `sha256`）→ `path` の重複、規則は `schema` → `forbidden_prefixes` → `forbidden_sha256` → `allowed_sha256` → 各配列の重複。`check_view` は `validate` の失敗を `EmptyRules` より先に返す。
+
+| 値 | 当たる入力 |
+| -- | ---------- |
+| `InvalidJson` | JSON として読めない（空・末尾の余り・非 ASCII・重複キー） |
+| `NotObject` | 頭が object でない |
+| `MissingField` | 必須のキーが無い |
+| `UnknownField` | 未知のキーがある |
+| `WrongType` | 型が違う（配列の要素が文字列でないもの、`files` の要素が object でないものを含む） |
+| `InvalidValue` | 形が違う・`role` が未知 |
+| `DuplicatePath` | `files` の `path` が重複している |
+| `DuplicateRule` | 規則の配列の要素が重複している |
+| `EmptyRules` | 上の検査の規則の表の入力 |
+
+### 確かめ方
+
+```text
+cargo test --manifest-path measure/Cargo.toml --locked -p measure-detect --lib view_check
+make measure-verify
+```
